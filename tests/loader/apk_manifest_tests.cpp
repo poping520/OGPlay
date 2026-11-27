@@ -1972,3 +1972,52 @@ TEST_CASE("Manifest reads package configurations, instrumentation, libraries and
     CHECK(provider.uri_permission_patterns[1].path == "/prefix");
     CHECK(provider.uri_permission_patterns[1].type == 1);
 }
+
+TEST_CASE("binary AndroidManifest hardware acceleration follows API19 application Activity and alias rules") {
+    using namespace ogplay::loader;
+    for (const auto sdk : {std::optional<std::uint32_t>{}, {13U}, {14U}, {18U}}) {
+        for (const auto application : {std::optional<bool>{}, {false}, {true}}) {
+            for (const auto activity : {std::optional<bool>{}, {false}, {true}}) {
+                INFO("targetSdk=", sdk.value_or(0), " application=", application.value_or(sdk.value_or(0) >= 14),
+                     " activity=", activity.value_or(application.value_or(sdk.value_or(0) >= 14)));
+                Api19Manifest xml;
+                xml.Root();
+                if (sdk) {
+                    xml.Start("uses-sdk", {xml.Value("targetSdkVersion", 0x10, *sdk)});
+                    xml.End("uses-sdk");
+                }
+                std::vector<Attribute> attrs;
+                if (application) attrs.push_back(xml.Value("hardwareAccelerated", 0x12, *application ? 1U : 0U));
+                xml.Start("application", attrs);
+                attrs = {xml.Text("name", ".Main")};
+                if (activity) attrs.push_back(xml.Value("hardwareAccelerated", 0x12, *activity ? 1U : 0U));
+                xml.Start("activity", attrs);
+                xml.End("activity");
+                const auto expected = activity.value_or(application.value_or(sdk.value_or(0) >= 14));
+                xml.Start("activity-alias", {xml.Text("name", ".Alias"), xml.Text("targetActivity", ".Main"),
+                                             xml.Value("hardwareAccelerated", 0x12, expected ? 0U : 1U)});
+                xml.End("activity-alias");
+                xml.End("application");
+                xml.End("manifest");
+                const auto facts = ParseAndroidBinaryManifest(xml.Bytes());
+                REQUIRE(facts.activity_components.size() == 2);
+                CHECK(facts.activity_components[0].hardware_accelerated == expected);
+                CHECK(facts.activity_components[1].hardware_accelerated == expected);
+            }
+        }
+    }
+    // PackageParser snapshots the SDK known when it enters <application>.
+    Api19Manifest late_sdk;
+    late_sdk.Root();
+    late_sdk.Start("application");
+    late_sdk.Start("activity", {late_sdk.Text("name", ".Main")});
+    late_sdk.End("activity");
+    late_sdk.End("application");
+    late_sdk.Start("uses-sdk", {late_sdk.Value("targetSdkVersion", 0x10, 18)});
+    late_sdk.End("uses-sdk");
+    late_sdk.End("manifest");
+    const auto facts = ParseAndroidBinaryManifest(late_sdk.Bytes());
+    CHECK(facts.target_sdk == 18);
+    REQUIRE(facts.activity_components.size() == 1);
+    CHECK_FALSE(facts.activity_components[0].hardware_accelerated);
+}

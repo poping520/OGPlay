@@ -115,20 +115,16 @@ public:
                        source, receiver, dispatch_class, method, arguments});
     }
 
-    [[nodiscard]] JniValue Static(
-        const std::uint64_t thread_id,
-        const JniObjectIdentity dispatch_class, const JniMethodId method_id,
-        const std::span<const JniValue> arguments,
-        const JniArgumentSource source) const {
+    [[nodiscard]] JniValue Static(const std::uint64_t thread_id, const JniObjectIdentity /*dispatch_class*/,
+                                  const JniMethodId method_id, const std::span<const JniValue> arguments,
+                                  const JniArgumentSource source) const {
         if (thread_id == 0) InvalidThread();
         const auto method = classes_->ResolveMethod(method_id);
         if (!method.declaration.is_static) WrongKind();
-        if (!classes_->IsAssignableFrom(method.declaring_class,
-                                        dispatch_class)) {
-            Incompatible();
-        }
-        return Invoke({thread_id, JniInvocationKind::static_method, source,
-                       JniReference{}, dispatch_class, method, arguments});
+        // API19 Dalvik Jni.cpp CALL_STATIC ignores jclazz and invokes the
+        // method ID directly, including when the supplied class is unrelated.
+        return Invoke({thread_id, JniInvocationKind::static_method, source, JniReference{}, method.declaring_class,
+                       method, arguments});
     }
 
 private:

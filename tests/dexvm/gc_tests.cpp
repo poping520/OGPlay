@@ -845,6 +845,7 @@ TEST_CASE("DVM-260 direct String pins survive GC until final cross-kind release"
     GcVm f;
     const auto text = f.model.NewString(std::u16string_view(u"A\0\U0001f600", 4));
     const auto id = f.model.ToIdentity(text);
+    const auto snapshot = f.model.ModifiedUtf8Region(id, 0, f.model.Length(id));
     const auto string_class = f.model.ObjectClass(text);
     const auto field = f.linker.FindFieldRecursive(string_class, "value", "[C");
     REQUIRE(field);
@@ -859,13 +860,14 @@ TEST_CASE("DVM-260 direct String pins survive GC until final cross-kind release"
             auto second = f.model.Acquire(id, JniStringAccessKind::critical);
             CHECK(second.address == pin.address);
             CHECK(f.arrays.PinCount(array) == 2);
-            f.model.Release(id, 0, JniStringAccessKind::chars);
+            f.model.Release(id, JniStringAccessKind::chars);
         }
         CHECK_FALSE(pin.is_copy);
-        f.model.Release(id, 0, JniStringAccessKind::critical);
+        f.model.Release(id, JniStringAccessKind::critical);
     }
     static_cast<void>(f.vm.CollectGarbage());
     CHECK_FALSE(f.model.Contains(id));
+    CHECK(snapshot == std::vector<std::uint8_t>{0x41, 0xc0, 0x80, 0xed, 0xa0, 0xbd, 0xed, 0xb8, 0x80});
     CHECK_THROWS_AS(static_cast<void>(f.arrays.Length(array)), JniArrayError);
 }
 

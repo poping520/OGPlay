@@ -298,7 +298,7 @@ TEST_CASE("WU7-6 JNI chars leases keep strings alive across guest cleanup GC") {
                 static_cast<void>(vm.CollectGarbage("active-string-lease"));
                 CHECK(strings.Contains(identity));
                 CHECK(vm.StringUtf8(text) == "leased");
-                strings.Release(identity, access.token, access.kind);
+                strings.Release(identity, access.kind);
             }
             static_cast<void>(vm.CollectGarbage("released-string-lease"));
             CHECK_FALSE(strings.Contains(identity));
@@ -462,9 +462,9 @@ TEST_CASE("DVM-260 guest String backing preserves char array builder substring a
             CHECK(a.address == model.PrimitiveArrayAddress(value));
             CHECK(a.address != c.address);
             CHECK(b.address != c.address);
-            strings.Release(model.ToIdentity(text), 0, runtime::JniStringAccessKind::chars);
-            strings.Release(model.ToIdentity(sub), 0, runtime::JniStringAccessKind::chars);
-            strings.Release(model.ToIdentity(snapshot), 0, runtime::JniStringAccessKind::critical);
+            strings.Release(model.ToIdentity(text), runtime::JniStringAccessKind::chars);
+            strings.Release(model.ToIdentity(sub), runtime::JniStringAccessKind::chars);
+            strings.Release(model.ToIdentity(snapshot), runtime::JniStringAccessKind::critical);
             const auto accent = model.NewString(u"\u00e9");
             const auto caps = model.NewString(u"\u00c9");
             CHECK(f.On(accent, "equalsIgnoreCase", "(Ljava/lang/String;)Z", {VmValue::Ref(caps)}).AsInt() == 1);

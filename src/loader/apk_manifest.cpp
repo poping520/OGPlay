@@ -283,6 +283,7 @@ std::uint32_t ManifestAttributeId(const std::string_view name) {
         {"isolatedProcess", 0x010103a9U},
         {"label", 0x01010001U},
         {"largeHeap", 0x0101035aU},
+        {"hardwareAccelerated", 0x010102d3U},
         {"launchMode", 0x0101001dU},
         {"logo", 0x010102beU},
         {"maxSdkVersion", 0x01010271U},
@@ -724,6 +725,7 @@ AndroidManifestFacts ParseAndroidBinaryManifest(const std::span<const std::byte>
                                                       "android.permission-group.DEVELOPMENT_TOOLS"};
     std::optional<std::size_t> skip_depth;
     std::optional<std::string> application_task_affinity;
+    bool application_hardware_accelerated{};
     std::optional<std::size_t> current_component;
     std::optional<std::size_t> current_service;
     std::optional<std::size_t> current_receiver;
@@ -800,6 +802,10 @@ AndroidManifestFacts ParseAndroidBinaryManifest(const std::span<const std::byte>
                 saw_application = true;
                 if (const auto* large_heap = FindAttribute(attributes, "largeHeap", kAndroidNamespace))
                     facts.application_large_heap = ReadBooleanAttribute(*large_heap, "application largeHeap", strings);
+                application_hardware_accelerated = facts.target_sdk.value_or(0) >= 14;
+                if (const auto* accelerated = FindAttribute(attributes, "hardwareAccelerated", kAndroidNamespace))
+                    application_hardware_accelerated = ReadBooleanAttribute(
+                        *accelerated, "application hardwareAccelerated", strings, application_hardware_accelerated);
                 if (const auto* affinity = FindAttribute(attributes, "taskAffinity", kAndroidNamespace))
                     application_task_affinity = ReadOptionalStringAttribute(*affinity, strings);
                 if (const auto* enabled = FindAttribute(attributes, "enabled", kAndroidNamespace)) {
@@ -936,6 +942,10 @@ AndroidManifestFacts ParseAndroidBinaryManifest(const std::span<const std::byte>
                         component.exported = ReadBooleanAttribute(*exported, name + " exported", strings);
                 }
                 if (component.kind == AndroidManifestComponentKind::activity) {
+                    component.hardware_accelerated = application_hardware_accelerated;
+                    if (const auto* accelerated = FindAttribute(attributes, "hardwareAccelerated", kAndroidNamespace))
+                        component.hardware_accelerated = ReadBooleanAttribute(
+                            *accelerated, "activity hardwareAccelerated", strings, application_hardware_accelerated);
                     component.task_affinity = application_task_affinity.value_or(facts.package);
                     if (const auto* affinity = FindAttribute(attributes, "taskAffinity", kAndroidNamespace))
                         if (const auto value = ReadOptionalStringAttribute(*affinity, strings))
@@ -978,6 +988,7 @@ AndroidManifestFacts ParseAndroidBinaryManifest(const std::span<const std::byte>
                     component.task_affinity = target_activity->task_affinity;
                     component.screen_orientation = target_activity->screen_orientation;
                     component.config_changes = target_activity->config_changes;
+                    component.hardware_accelerated = target_activity->hardware_accelerated;
                 }
                 facts.activity_components.push_back(std::move(component));
                 current_component = facts.activity_components.size() - 1U;

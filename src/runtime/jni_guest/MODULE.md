@@ -70,7 +70,8 @@ nonvirtual、monitor、JavaVM)与 root `JNI_OnLoad` 库生命周期。语义本�
 - 10 种 `CallStatic*Method` 返回类型的普通、`V`、`A` 共 30 个槽按 method descriptor
   分别解码 A32 variadic、对齐 `va_list` 与 8 字节步长 `jvalue[]`,再进入统一 invocation
   engine;小整数符号/零扩展、float/double/long 双字返回及 void 均遵循 A32 guest ABI,
-  除下述 Object 调用兼容规则外，调用名与 descriptor 返回类型不符、错误 return kind、class、method、handler、array
+  按 API19 Dalvik `CALL_STATIC` 忽略且不解析 jclass 参数，由 method ID 决定声明类；
+  除下述 Object 调用兼容规则外，调用名与 descriptor 返回类型不符、错误 return kind、method、handler、array
   reference/type/region 或输出缓冲明确失败,成功查询只发布统一 Guest JNI ABI 地址。
   static call 与 static field 的 primitive/reference 返回编码共用同一 value codec；void
   是否允许由调用方策略显式决定，原 family 错误文案保持稳定。
@@ -113,14 +114,19 @@ nonvirtual、monitor、JavaVM)与 root `JNI_OnLoad` 库生命周期。语义本�
   F 取位模式，J/D 取低字。低字为零时两种模式均返回 NULL；非零时沿用 JNIEnv 的旧版
   local reference 兼容开关（targetSdk 1..13），开启时直接返回低字且不登记引用，
   关闭时记账并明确失败，错误包含方法名及 descriptor。其他返回族错配继续在调用前失败。
-- modified UTF-8 访问族解析同一 `JniStringBackend`，编码从 UTF-16 backing 读取；经 AddressSpace
-  按需映射 copy buffer，默认 16 MiB 页对齐预算仅用于 MUTF-8，Release 解除映射并归还预算。
-  isCopy=TRUE，lease 仍以 string identity/pointer/token 配对；owner 析构不得反向访问已销毁 store。
-  API19 null MUTF-8 string：length=0、chars=null 且不改 isCopy；ReleaseStringUTFChars 忽略 jstr，
-  null 指针无操作，未知/重复非空指针明确失败。MUTF-8 lease 与 UTF-16 pin 互不消耗对方计数。
+- modified UTF-8 访问族解析同一 `JniStringBackend`，从 UTF-16 backing 取得独立快照并追加 NUL，
+  不登记 VM lease、不固定 String，副本在原 String 被 GC 回收后仍有效。短串（含 NUL ≤2048 字节）
+  按 16/32/64/…/2048 字节分级，64 KiB slab 用 bitmap 管理槽位，地址至少 8 字节对齐；
+  大串单独整页映射。默认 16 MiB 预算只计 MUTF-8 实际映射字节（整块 slab 与大串页对齐大小）。
+  每级最多缓存一块空 slab，其余空 slab 及已释放大串解除映射并归还预算；析构清理全部映射。
+  ReleaseStringUTFChars 忽略 jstr，仅按指针 O(1) 查询所属 slab/大块；null 指针无操作，
+  未知、未对齐、未占用槽及重复释放明确失败。UTF-16 pin 与 MUTF-8 副本互不计数。
+  API19 null string：UTF length=0、chars=null 且不改 isCopy；非空 string 的 isCopy 在分配前写 TRUE。
+  预算不足或分配 bad_alloc 回滚并挂起 OutOfMemoryError（native heap string alloc failed），返回 NULL；
+  首次达到 50%/90% 预算各记结构化 warning 与 ledger（映射字节/预算、活跃副本数、guest LR）。
+  坏引用、超过单串长度预算、Region/isCopy/guest 写入错误仍明确失败；写入失败回滚槽位与新增映射。
   UTF-16 length/Region 以码元计，NewString 先完整预检输入并保留输入长度预算，发布引用失败
-  的实例由普通 GC 回收。坏引用/Region/输出、UTF8 lease 失配或复制预算耗尽明确失败；
-  分配/编码/发布失败回滚映射、预算与 semantic access，VM 堆/提交失败发布 Java OOME。
+  的实例由普通 GC 回收；VM 堆/提交失败发布 Java OOME。
 - primitive array 42 槽由统一 binder 批量接入 `JniPrimitiveArrayStore`;8 类 New/Region/
   Elements 都按 little-endian ARM32 ABI 搬运,第五个 region buffer 从 guest 栈读取并在
   semantic mutation 前完整预检。八类 Elements 与 PrimitiveCritical 直接借用唯一 guest payload，

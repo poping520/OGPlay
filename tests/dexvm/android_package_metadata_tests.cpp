@@ -136,7 +136,7 @@ TEST_CASE("DVM-180 getPackageInfo returns current-package Activity metadata") {
         f.context->granted_permissions.insert("android.permission.CAMERA");
         f.context->activity_components = {
             {AndroidManifestComponentKind::activity,
-             ".Main",
+             "org.example.game.Main",
              std::nullopt,
              true,
              {{{"android.intent.action.MAIN"}, {"android.intent.category.LAUNCHER"}, false}},
@@ -164,13 +164,19 @@ TEST_CASE("DVM-180 getPackageInfo returns current-package Activity metadata") {
              std::nullopt,
              false},
             {AndroidManifestComponentKind::activity_alias,
-             ".Alias",
-             std::optional<std::string>{".Main"},
+             "org.example.game.Alias",
+             std::optional<std::string>{"org.example.game.Main"},
              true,
              {{{"android.intent.action.MAIN"}, {"android.intent.category.DEFAULT"}, false}},
              kActivityTheme,
              std::nullopt},
         };
+
+        f.context->activity_inventory_known = true;
+        f.context->activity_components.front().hardware_accelerated = true;
+        f.context->activity_components.back().hardware_accelerated = true;
+        f.context->receiver_inventory_known = true;
+        f.context->receiver_components = {{.name = "org.example.game.Listener"}};
 
         const auto manager = ogplay::runtime::android_intrinsics::CallAndroidMethod(
                                  f.vm, ogplay::test::MakeRomAppContext(f.vm, f.context), "getPackageManager",
@@ -233,6 +239,25 @@ TEST_CASE("DVM-180 getPackageInfo returns current-package Activity metadata") {
         const auto hidden = activity_at(activities, 1);
         const auto forced_private = activity_at(activities, 2);
         const auto alias = activity_at(activities, 3);
+        CHECK(field(main, "flags", "I").bits == 0x200);
+        CHECK(field(alias, "flags", "I").bits == 0x200);
+        CHECK(field(hidden, "flags", "I").bits == 0);
+        CHECK(field(forced_private, "flags", "I").bits == 0);
+        for (const auto listed : {main, hidden, alias}) {
+            const auto component = f.New("Landroid/content/ComponentName;", "(Ljava/lang/String;Ljava/lang/String;)V",
+                                         {VmValue::Ref(package), VmValue::Ref(f.vm.NewStringUtf8(name_of(listed)))});
+            const auto root = f.vm.ProtectReferences(std::array{component});
+            const auto direct =
+                f.On(manager, "getActivityInfo", "(Landroid/content/ComponentName;I)Landroid/content/pm/ActivityInfo;",
+                     {VmValue::Ref(component), VmValue::Int(0)})
+                    .ref;
+            REQUIRE(direct.IsValid());
+            CHECK(field(direct, "flags", "I").bits == field(listed, "flags", "I").bits);
+        }
+        const auto with_receivers = query(0x2);
+        const auto receiver =
+            activity_at(ref_field(with_receivers.ref, "receivers", "[Landroid/content/pm/ActivityInfo;"), 0);
+        CHECK(field(receiver, "flags", "I").bits == 0);
         CHECK(name_of(main) == "org.example.game.Main");
         CHECK(name_of(hidden) == "org.example.game.Hidden");
         CHECK(name_of(forced_private) == "org.example.game.ForcedPrivate");

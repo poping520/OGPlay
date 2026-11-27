@@ -1315,6 +1315,9 @@ void SetComponentMetaData(dx::IntrinsicContext& call, const Context& context, co
     SetInt(call, info, "launchMode", static_cast<std::int32_t>(component.launch_mode));
     SetInt(call, info, "screenOrientation", component.screen_orientation);
     SetInt(call, info, "configChanges", static_cast<int>(component.config_changes));
+    if (component.hardware_accelerated)
+        SetInt(call, info, "flags",
+               PackageIntConstant(call, "Landroid/content/pm/ActivityInfo;", "FLAG_HARDWARE_ACCELERATED"));
     const auto affinity = component.task_affinity.value_or(context->package_name);
     SetRef(call, info, "taskAffinity", "Ljava/lang/String;",
            affinity.empty() ? dx::VmObjectRef{} : String(call, affinity));

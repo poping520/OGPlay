@@ -29,6 +29,7 @@ Java EGL 生产者与会话 Clock 双向同步。My Boy! 的浏览器、GLES/输
 | Wild Blood 1.0.4 | Win / macOS | 中文菜单/教学；macOS 安装器 Large ProgressBar 已封存，原命令 120 秒 5550 帧退出 0 | 进关 MyVideoView 的 setText(NORMAL) 崩溃已修（DVM-372），手测正常；GAThread `ContentValues$1.<init>` 未实现；CG/Win 待验 | DVM-257、DVM-372 |
 | Tales From Deep Space 1.0.0 | macOS | 1920×1080 存档重载，初始场景 80 FPS；2560×1600 菜单爆音已修，20 秒输出与 guest 音乐 PCM 逐样本一致 | **退出读 0x315f0001**；偶发启动黑屏；800×480/1280×720 菜单裁剪 | DVM-218、BND-29、DVM-373 |
 | Dead Trigger 1.1.0 | Win / macOS | Win 第一关/存档重载；macOS 场景 1200 帧 | macOS 退出 native futex 超 2 秒预算；隔离 f=4740 receiver 错、默认存档缺 `Dialog(Context)` | DVM-204 |
+| Dead Trigger 1.8.3（deadtrigger.mi） | macOS | Manifest hardwareAccelerated 按 API19 应用默认/Activity 覆盖/alias 继承发布 ActivityInfo.flags，Tapjoy 初始化成功，原 setEarnedPointsNotifier NPE 消失；Manifest/包元数据定向验证通过，原库 Release 单次约 61.7 秒呈现 2,129 帧，SIGINT 退出 0 | 本次未见新的 integrationCheck 或阻断首错；硬件 Canvas 仍不可用，窗口/呈现正常，触摸交互与长时待验 | — |
 | Dungeon Hunter（P1000） | macOS | 1024×600：CG → 标题 → 建档/选职业 → 第一关可移动攻击，SIGTERM 退出 0 | 精灵/光晕白块由 VFS 拒绝纹理父目录路径导致，已修，第一关 MCP 复核；800×480 CG 后 nativeRender 读 0 | VFS-09、VFS-11、DVM-251 |
 | Asphalt 6 1.3.2 | macOS | CG → 中文主菜单 → 自由竞速拿索赛道，车辆/HUD/暂停交互正常，SIGINT 退出 0 | 混合链接 glGetString 错报 ES1、JNI 音频回调关闭取消误报已修；全赛程/跨平台待验 | BND-55 |
 | Asphalt 7 1.1.2h | macOS | 越过加载界面 `GL2JNILib.step` 读取约 1.4 MiB 车辆属性 XML 时的 strlen 拦截 1 MiB 上限故障；库运行约 4 分钟呈现 26,961 帧，SIGTERM 退出 0 | 本次未见新的阻断错误；画面与交互待验 | — |
@@ -58,7 +59,9 @@ Java EGL 生产者与会话 Clock 双向同步。My Boy! 的浏览器、GLES/输
 | Mass Effect Infiltrator 1.0.58（mod） | macOS | 原 APK 用既有数据越过路径型 `DT_NEEDED`、FreeType 和 EA Text 字体选择，Release 呈现 180 帧并按上限退出 0 | 180 帧后的进度与交互待验证 | — |
 | N.O.V.A. 3 | macOS | 原 `libOpenSLES.so` 显式加载错误消失，`libNOVA3_neon.so` 已加载并完成 JNI_OnLoad；日志到达 GameInstaller，60 秒 7 帧，SIGINT 退出 0 | 下一阻断首错未触发；加载后首个能力缺口为 `exec("ls")` 未注册命令（警告后继续）；安装器后续与游戏内未验 | — |
 | MC4 1.2.3e | macOS | Google Play 开启，越过 GameInstaller 的 `getInstalledPackages(GET_META_DATA)`，`libModernCombat4.so` 完成 JNI_OnLoad；90 秒呈现 200 帧，SIGTERM 退出 0 | 授权回调报 `Parcel underflow`，`LicenseChecker` 随后超时；本次缺失报告未列 OBB，弹框、画面及交互未验 | — |
-| GloftG4HM（com.gameloft.android.ANMP.GloftG4HM） | macOS | 新增 /dev/zero、/dev/null 后，原 `ANONYMOUS mmap failed` 未再出现；字符设备/mmap 定向 21 用例通过，原库命令单次约 2.7 秒启动失败、0 帧 | 加固壳先报 `libdvm.so` 不可用，随后 `Native.attachBaseContext` 在 `libdexload.so+0xe79a` 读空指针；仅 reached-fault 证据，下一阻断未修 | — |
+| 蝙蝠侠 1.1.6（AMAZ.GloftKRAS） | macOS | 静态 JNI 调用按 API19 Dalvik 忽略 jclass、按 method ID 执行，越过原第 479 帧的类不兼容故障，到达 SplashScreenActivity；同库配置 Release 运行约 60 秒呈现 2,460 帧，SIGINT 退出 0 | 本次未见新的阻断错误；画面、游戏内交互与长时待验 | — |
+| Gangstar Rio 1.2.2b（当前库 GloftG4HM） | macOS | MUTF-8 副本改为 slab 快照，移除 VM lease/GC 根，分配不足返回 NULL 并挂 OOME；字符串定向 16 用例、JNI threaded 字符串 21/21 通过。原库 Release 单次约 180 秒呈现 16,030 帧，原第 151 呈现帧后的预算首错消失，SIGINT 退出 0 | 本次未触发下一首错；158.259 秒触发 50% 预算告警（507,908 活跃副本），90% 未触发。游戏自身仍泄漏，单点估算 16 MiB 约 5.3 分钟耗尽，默认未改；画面、交互与长时待验 | — |
+| GloftG4HM（旧加固包，com.gameloft.android.ANMP.GloftG4HM） | macOS | 新增 /dev/zero、/dev/null 后，原 `ANONYMOUS mmap failed` 未再出现；字符设备/mmap 定向 21 用例通过，原库命令单次约 2.7 秒启动失败、0 帧 | 加固壳先报 `libdvm.so` 不可用，随后 `Native.attachBaseContext` 在 `libdexload.so+0xe79a` 读空指针；仅 reached-fault 证据，下一阻断未修 | — |
 
 ## 未闭合问题
 

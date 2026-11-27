@@ -374,10 +374,7 @@ void BindOne(JniGuestCallDispatcher& dispatcher, JniEnvironment& environment, Jn
     dispatcher.BindEnvironment(EnvironmentSlot(name), [&dispatcher, &environment, &classes, &invocations,
                                                        &address_space, type, source,
                                                        name](const JniGuestCallFrame& frame) {
-        const auto dispatch_class = environment.ResolveObjectForHle(frame.thread_id, JniReference{frame.registers[1]});
-        if (!dispatch_class.has_value()) {
-            throw JniGuestBindingError(name + " requires a valid class reference");
-        }
+        // API19 Dalvik CALL_STATIC does not decode the unused jclazz argument.
         const auto method = classes.ResolveMethod(JniMethodId{frame.registers[2]});
         ValidateCallResultType(type.result, method, name);
         std::vector<JniValue> arguments;
@@ -388,7 +385,8 @@ void BindOne(JniGuestCallDispatcher& dispatcher, JniEnvironment& environment, Jn
             arguments = ReadValueArrayArguments(address_space, frame, method.layout);
             break;
         }
-        const auto result = invocations.InvokeStatic(frame.thread_id, *dispatch_class, method.id, arguments, source);
+        const auto result =
+            invocations.InvokeStatic(frame.thread_id, method.declaring_class, method.id, arguments, source);
         return EncodeCallResult(result, type.result, method, environment, dispatcher, frame, name);
     });
 }

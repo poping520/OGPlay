@@ -17,14 +17,11 @@ namespace ogplay::runtime {
 
 enum class JniStringAccessKind : std::uint8_t {
     chars,
-    modified_utf8,
     critical,
 };
 
 struct JniStringAccess final {
-    std::uint64_t token{};
     JniStringAccessKind kind{JniStringAccessKind::chars};
-    std::vector<std::uint8_t> modified_utf8;
     bool is_copy{true};
     memory::GuestAddress address;
     std::size_t pin_count{};
@@ -69,7 +66,7 @@ public:
     [[nodiscard]] virtual std::vector<std::uint8_t> ModifiedUtf8Region(JniObjectIdentity string, JniSize start,
                                                                        JniSize length) const = 0;
     [[nodiscard]] virtual JniStringAccess Acquire(JniObjectIdentity string, JniStringAccessKind kind) = 0;
-    virtual bool Release(JniObjectIdentity string, std::uint64_t token, JniStringAccessKind kind) = 0;
+    virtual bool Release(JniObjectIdentity string, JniStringAccessKind kind) = 0;
 };
 
 }  // namespace ogplay::runtime

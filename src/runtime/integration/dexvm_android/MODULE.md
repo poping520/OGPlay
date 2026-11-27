@@ -87,6 +87,8 @@ Libcore.os 的 Posix native 读取本进程事实，优先级不映射宿主调�
 本地 PMS 发布 session 封存的当前 APK Manifest/path/label/permission/feature，并从由 `google_play` 过滤的固定系统包表回答受支持的单包查询。
 值对象来自 BootDex，Context 保持稳定 ApplicationInfo，查询返回独立值；FLAG_INSTALLED 是已知事实。
 ApplicationInfo.theme 和 ActivityInfo.theme 发布各自的 Manifest 值，未声明为 0。alias 沿用目标快照，ActivityInfo.getThemeResource() 由 ROM 回落到应用主题。
+ActivityInfo.flags 目前只发布 Manifest 已解析的 FLAG_HARDWARE_ACCELERATED（常量读取 ROM），其他位暂未解析；
+receiver 不发布该位，ApplicationInfo 不添加对应位。此标记不改变现有宿主硬件 Canvas 不可用的事实。
 meta-data 的 value 解码 ARSC 类型（含 float→Bundle.putFloat），非 RIGID 不支持类型告警忽略，
 TYPE_NULL 缺 value/resource 仍失败；Manifest TYPE_STRING 转换失败保留 Bundle null string，
 key 仍必须存在，NUL/孤立 surrogate 保留 Java code units；resource 保留 ID，application/组件分别物化；selected-ABI 库

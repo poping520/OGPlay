@@ -159,6 +159,9 @@ struct AndroidManifestActivityComponent final {
     // API19 ActivityInfo orientation; aliases inherit their preceding target.
     std::int32_t screen_orientation{-1};
     std::uint32_t config_changes{};
+    // Binary parsing resolves the application default and Activity override;
+    // aliases inherit the preceding target. Synthetic inventories default false.
+    bool hardware_accelerated{false};
 };
 
 [[nodiscard]] inline bool AndroidManifestActivityExported(const AndroidManifestActivityComponent& component) {

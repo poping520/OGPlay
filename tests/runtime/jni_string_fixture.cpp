@@ -1,7 +1,5 @@
 #include "jni_string_fixture.h"
 
-#include <algorithm>
-
 #include "ogplay/runtime/jni/jni_utf.h"
 
 namespace ogplay::runtime {
@@ -53,34 +51,22 @@ JniStringAccess TestJniStrings::Acquire(JniObjectIdentity string, JniStringAcces
     std::scoped_lock lock(mutex_);
     JniStringAccess result;
     result.kind = kind;
-    if (kind == JniStringAccessKind::modified_utf8) {
-        result.modified_utf8 = ModifiedUtf8Region(string, 0, Length(string));
-        result.token = next_lease_++;
-        leases_.emplace(result.token, string);
-    } else {
-        const auto pin = arrays_.Acquire(string, JniArrayAccessKind::critical);
-        result.address = pin.address;
-        result.pin_count = pin.pin_count;
-        result.warn_threshold = pin.warn_threshold;
-        result.is_copy = false;
-    }
+    const auto pin = arrays_.Acquire(string, JniArrayAccessKind::critical);
+    result.address = pin.address;
+    result.pin_count = pin.pin_count;
+    result.warn_threshold = pin.warn_threshold;
+    result.is_copy = false;
     return result;
 }
 
-bool TestJniStrings::Release(JniObjectIdentity string, std::uint64_t token, JniStringAccessKind kind) {
+bool TestJniStrings::Release(JniObjectIdentity string, JniStringAccessKind /*kind*/) {
     std::scoped_lock lock(mutex_);
-    if (kind != JniStringAccessKind::modified_utf8) return arrays_.Release(string, JniArrayReleaseMode::abort);
-    const auto it = leases_.find(token);
-    if (it == leases_.end() || it->second != string)
-        throw JniStringError(JniStringErrorReason::invalid_access, "invalid test string lease");
-    leases_.erase(it);
-    return true;
+    return arrays_.Release(string, JniArrayReleaseMode::abort);
 }
 
 void TestJniStrings::Delete(JniObjectIdentity string) {
     std::scoped_lock lock(mutex_);
-    if (arrays_.PinCount(string) ||
-        std::ranges::any_of(leases_, [&](const auto& lease) { return lease.second == string; }))
+    if (arrays_.PinCount(string))
         throw JniStringError(JniStringErrorReason::access_still_active, "test string is pinned");
     arrays_.Delete(string);
 }

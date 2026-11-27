@@ -11,7 +11,8 @@
 #include <string>
 #include <string_view>
 #include <vector>
-#include <optional>
+#include <new>
+#include <unordered_map>
 
 #include "ogplay/memory/address_space.h"
 #include "ogplay/runtime/jni_guest/jni_guest_bindings.h"
@@ -53,27 +54,15 @@ const memory::GuestRange kStringCopyBounds{memory::GuestAddress{0x60000000U}, 0x
     return *identity;
 }
 
-struct GuestStringLease final {
-    memory::GuestAddress pointer;
-    std::size_t size{};
-    JniObjectIdentity string;
-    std::uint64_t token{};
-};
-
 class GuestStringLeaseArena final {
 public:
-    using Iterator = std::vector<GuestStringLease>::iterator;
-
     class Budget final {
     public:
         explicit Budget(const std::size_t limit) : limit_(limit) {}
 
         void Reserve(const std::size_t bytes) {
             std::scoped_lock lock(mutex_);
-            if (bytes > limit_ - used_)
-                throw JniGuestBindingError(
-                    "JNI string copy resource budget exhausted: requested_bytes=" + std::to_string(bytes) +
-                    " used_bytes=" + std::to_string(used_) + " budget=" + std::to_string(limit_));
+            if (bytes > limit_ - used_) throw std::bad_alloc();
             used_ += bytes;
         }
 
@@ -82,8 +71,13 @@ public:
             used_ -= bytes;
         }
 
+        [[nodiscard]] std::size_t Used() const {
+            std::scoped_lock lock(mutex_);
+            return used_;
+        }
+
     private:
-        std::mutex mutex_;
+        mutable std::mutex mutex_;
         std::size_t limit_{}, used_{};
     };
 
@@ -91,64 +85,182 @@ public:
         : space_(&space), budget_(std::move(budget)) {}
 
     ~GuestStringLeaseArena() {
-        for (const auto& lease : leases_)
-            Discard(lease.pointer, lease.size);
+        for (const auto& [_, slab] : slabs_)
+            DiscardMapping(slab.base, kSlabBytes);
+        for (const auto& [pointer, bytes] : large_)
+            DiscardMapping(memory::GuestAddress{pointer}, bytes);
     }
 
-    [[nodiscard]] memory::GuestAddress Allocate(const std::size_t requested) const {
-        const auto mapped = MappedSize(requested);
-        budget_->Reserve(mapped);
-        try {
-            return space_->MapAnywhere(kStringCopyBounds, mapped,
-                                       memory::PageProtection::read | memory::PageProtection::write);
-        } catch (const std::bad_alloc&) {
-            budget_->Release(mapped);
-            throw JniGuestBindingError("JNI string copy allocation failed");
-        } catch (...) {
-            budget_->Release(mapped);
-            throw;
+    [[nodiscard]] memory::GuestAddress Allocate(const std::size_t requested) {
+        if (requested > kLargestSlot) {
+            const auto bytes = MappedSize(requested);
+            const auto pointer = Map(bytes);
+            try {
+                large_.emplace(pointer.Value(), bytes);
+            } catch (...) {
+                DiscardMapping(pointer, bytes);
+                throw;
+            }
+            ++active_;
+            return pointer;
         }
-    }
-
-    void Discard(const memory::GuestAddress pointer, const std::size_t size) noexcept {
-        const auto mapped = MappedSize(size);
-        try {
-            space_->Unmap({pointer, mapped});
-        } catch (...) {
+        const auto slot_bytes = std::bit_ceil(std::max(requested, std::size_t{16}));
+        const auto size_class = static_cast<std::size_t>(std::countr_zero(slot_bytes) - 4);
+        auto& group = classes_[size_class];
+        auto* slab = group.available;
+        if (!slab) slab = &NewSlab(size_class, slot_bytes);
+        if (group.empty == slab) group.empty = nullptr;
+        auto& word = slab->occupied[slab->first_word];
+        const auto bit = static_cast<std::size_t>(std::countr_zero(~word));
+        const auto slot = slab->first_word * 64 + bit;
+        word |= std::uint64_t{1} << bit;
+        ++slab->used;
+        ++active_;
+        if (slab->used == kSlabBytes / slot_bytes) {
+            RemoveAvailable(*slab);
+        } else {
+            while (slab->occupied[slab->first_word] == ~std::uint64_t{})
+                ++slab->first_word;
         }
-        budget_->Release(mapped);
+        return slab->base.Add(slot * slot_bytes);
     }
 
-    void Publish(const memory::GuestAddress pointer, const std::size_t size, const JniObjectIdentity string,
-                 const std::uint64_t token) {
-        leases_.push_back({pointer, size, string, token});
-    }
-
-    [[nodiscard]] Iterator RequirePointer(const memory::GuestAddress pointer, const std::string_view mismatch_error) {
-        const auto found = std::ranges::find_if(
-            leases_, [pointer](const GuestStringLease& lease) { return lease.pointer == pointer; });
-        if (found == leases_.end()) {
-            throw JniGuestBindingError(std::string(mismatch_error));
+    void Release(const memory::GuestAddress pointer, const bool cache_empty = true) {
+        const auto page = pointer.Value() / space_->PageSize();
+        if (const auto found = slab_pages_.find(page); found != slab_pages_.end()) {
+            auto& slab = *found->second;
+            const auto offset = pointer.Value() - slab.base.Value();
+            const auto slot = offset / slab.slot_bytes;
+            if (offset >= kSlabBytes || offset % slab.slot_bytes != 0 ||
+                !(slab.occupied[slot / 64] & (std::uint64_t{1} << (slot % 64))))
+                InvalidPointer();
+            auto& group = classes_[slab.size_class];
+            if (slab.used == 1 && (!cache_empty || group.empty)) {
+                RemoveSlab(slab);
+            } else {
+                if (slab.used == kSlabBytes / slab.slot_bytes) AddAvailable(slab);
+                slab.occupied[slot / 64] &= ~(std::uint64_t{1} << (slot % 64));
+                slab.first_word = std::min(slab.first_word, slot / 64);
+                if (--slab.used == 0) group.empty = &slab;
+            }
+        } else {
+            const auto large_found = large_.find(pointer.Value());
+            if (large_found == large_.end()) InvalidPointer();
+            space_->Unmap({pointer, large_found->second});
+            budget_->Release(large_found->second);
+            large_.erase(large_found);
         }
-        return found;
+        --active_;
     }
 
-    void Erase(const Iterator lease) {
-        const auto mapped = MappedSize(lease->size);
-        space_->Unmap({lease->pointer, mapped});
-        budget_->Release(mapped);
-        leases_.erase(lease);
-    }
+    [[nodiscard]] std::size_t UsedBytes() const { return budget_->Used(); }
+
+    [[nodiscard]] std::size_t ActiveCopies() const { return active_; }
 
 private:
+    static constexpr std::size_t kSlabBytes = 64U * 1024U;
+    static constexpr std::size_t kLargestSlot = 2048;
+
+    struct Slab final {
+        memory::GuestAddress base;
+        std::size_t size_class{}, slot_bytes{}, used{}, first_word{};
+        std::vector<std::uint64_t> occupied;
+        Slab* previous{};
+        Slab* next{};
+    };
+
+    struct SizeClass final {
+        Slab* available{};
+        Slab* empty{};
+    };
+
+    [[noreturn]] static void InvalidPointer() {
+        throw JniGuestBindingError("ReleaseStringUTFChars pointer does not match an active lease");
+    }
+
     [[nodiscard]] std::size_t MappedSize(const std::size_t size) const noexcept {
         const auto page = static_cast<std::size_t>(space_->PageSize());
         return ((size + page - 1U) / page) * page;
     }
 
+    [[nodiscard]] memory::GuestAddress Map(const std::size_t bytes) {
+        budget_->Reserve(bytes);
+        try {
+            return space_->MapAnywhere(kStringCopyBounds, bytes,
+                                       memory::PageProtection::read | memory::PageProtection::write);
+        } catch (...) {
+            budget_->Release(bytes);
+            throw;
+        }
+    }
+
+    void DiscardMapping(const memory::GuestAddress pointer, const std::size_t bytes) noexcept {
+        try {
+            space_->Unmap({pointer, bytes});
+        } catch (...) {
+        }
+        budget_->Release(bytes);
+    }
+
+    Slab& NewSlab(const std::size_t size_class, const std::size_t slot_bytes) {
+        Slab value;
+        value.size_class = size_class;
+        value.slot_bytes = slot_bytes;
+        const auto slots = kSlabBytes / slot_bytes;
+        value.occupied.resize((slots + 63) / 64);
+        if (slots % 64) value.occupied.back() = ~((std::uint64_t{1} << (slots % 64)) - 1);
+        value.base = Map(kSlabBytes);
+        const auto base = value.base;
+        try {
+            auto& slab = slabs_.emplace(base.Value(), std::move(value)).first->second;
+            for (std::size_t offset = 0; offset < kSlabBytes; offset += space_->PageSize())
+                slab_pages_.emplace(base.Add(offset).Value() / space_->PageSize(), &slab);
+            AddAvailable(slab);
+            return slab;
+        } catch (...) {
+            for (std::size_t offset = 0; offset < kSlabBytes; offset += space_->PageSize())
+                slab_pages_.erase(base.Add(offset).Value() / space_->PageSize());
+            slabs_.erase(base.Value());
+            DiscardMapping(base, kSlabBytes);
+            throw;
+        }
+    }
+
+    void AddAvailable(Slab& slab) noexcept {
+        auto& head = classes_[slab.size_class].available;
+        slab.next = head;
+        slab.previous = nullptr;
+        if (head) head->previous = &slab;
+        head = &slab;
+    }
+
+    void RemoveAvailable(Slab& slab) noexcept {
+        if (slab.previous)
+            slab.previous->next = slab.next;
+        else
+            classes_[slab.size_class].available = slab.next;
+        if (slab.next) slab.next->previous = slab.previous;
+        slab.previous = slab.next = nullptr;
+    }
+
+    void RemoveSlab(Slab& slab) {
+        const auto base = slab.base;
+        space_->Unmap({base, kSlabBytes});
+        RemoveAvailable(slab);  // A slab with one live slot cannot be full.
+        if (classes_[slab.size_class].empty == &slab) classes_[slab.size_class].empty = nullptr;
+        for (std::size_t offset = 0; offset < kSlabBytes; offset += space_->PageSize())
+            slab_pages_.erase(base.Add(offset).Value() / space_->PageSize());
+        slabs_.erase(base.Value());
+        budget_->Release(kSlabBytes);
+    }
+
     memory::AddressSpace* space_;
     std::shared_ptr<Budget> budget_;
-    std::vector<GuestStringLease> leases_;
+    std::array<SizeClass, 8> classes_{};
+    std::unordered_map<std::uint32_t, Slab> slabs_;
+    std::unordered_map<std::uint64_t, Slab*> slab_pages_;
+    std::unordered_map<std::uint32_t, std::size_t> large_;
+    std::size_t active_{};
 };
 
 bool ValidateStringRegion(JniEnvironment& env, JniClassRegistry& classes, const JniGuestCallFrame& frame, JniSize total,
@@ -163,58 +275,83 @@ bool ValidateStringRegion(JniEnvironment& env, JniClassRegistry& classes, const 
 
 class ModifiedUtf8Leases final {
 public:
-    ModifiedUtf8Leases(JniEnvironment& environment, JniStringBackend& strings, memory::AddressSpace& address_space,
-                       const JniGuestStringLimits limits, std::shared_ptr<GuestStringLeaseArena::Budget> budget)
-        : environment_(&environment), strings_(&strings), address_space_(&address_space), limits_(limits),
-          arena_(address_space, std::move(budget)) {}
+    ModifiedUtf8Leases(JniEnvironment& environment, JniClassRegistry& classes, JniStringBackend& strings,
+                       memory::AddressSpace& address_space, const JniGuestStringLimits limits,
+                       std::shared_ptr<GuestStringLeaseArena::Budget> budget, JniGuestCallDispatcher& dispatcher,
+                       core::Logger* logger)
+        : environment_(&environment), classes_(&classes), strings_(&strings), address_space_(&address_space),
+          limits_(limits), arena_(address_space, std::move(budget)), dispatcher_(&dispatcher), logger_(logger) {}
 
     [[nodiscard]] std::uint32_t Acquire(const JniGuestCallFrame& frame) {
         const auto string = ResolveString(*environment_, frame, "GetStringUTFChars");
         const auto is_copy = memory::GuestAddress{frame.registers[2]};
-        if (!is_copy.IsNull()) address_space_->Validate({is_copy, 1U}, memory::AccessType::write, frame.thread_id);
+        if (!is_copy.IsNull()) address_space_->Write8(is_copy, 1U, frame.thread_id);
         const auto backend_lock = strings_->Lock();
         const auto length = static_cast<std::size_t>(strings_->ModifiedUtf8Length(string));
         if (length > limits_.maximum_modified_utf8_bytes)
             throw JniGuestBindingError("JNI string modified UTF-8 resource budget exceeded");
         std::scoped_lock lock(mutex_);
-        const auto requested = length + 1U;
-        const auto pointer = arena_.Allocate(requested);
-        std::optional<JniStringAccess> access;
+        std::vector<std::uint8_t> snapshot;
+        memory::GuestAddress pointer;
         try {
-            access = strings_->Acquire(string, JniStringAccessKind::modified_utf8);
-            access->modified_utf8.push_back(0U);
-            address_space_->Write(pointer, std::as_bytes(std::span{access->modified_utf8}), frame.thread_id);
-            if (frame.registers[2] != 0U) {
-                const std::byte copied{1};
-                address_space_->Write(memory::GuestAddress{frame.registers[2]}, std::span{&copied, 1}, frame.thread_id);
-            }
-            arena_.Publish(pointer, requested, string, access->token);
-            return pointer.Value();
+            snapshot = strings_->ModifiedUtf8Region(string, 0, strings_->Length(string));
+            snapshot.push_back(0U);
+            pointer = arena_.Allocate(snapshot.size());
+        } catch (const std::bad_alloc&) {
+            jni_guest_detail::ThrowJavaError(*environment_, *classes_, frame.thread_id, "java/lang/OutOfMemoryError",
+                                             "native heap string alloc failed");
+            return 0U;
+        }
+        try {
+            address_space_->Write(pointer, std::as_bytes(std::span{snapshot}), frame.thread_id);
         } catch (...) {
-            arena_.Discard(pointer, requested);
-            if (access) strings_->Release(string, access->token, JniStringAccessKind::modified_utf8);
+            arena_.Release(pointer, false);
             throw;
         }
+        Warn(frame);
+        return pointer.Value();
     }
 
     void Release(const JniGuestCallFrame& frame) {
         const auto pointer = memory::GuestAddress{frame.registers[2]};
         if (pointer.IsNull()) return;
-        const auto backend_lock = strings_->Lock();
         std::scoped_lock lock(mutex_);
-        const auto found =
-            arena_.RequirePointer(pointer, "ReleaseStringUTFChars pointer does not match an active lease");
-        strings_->Release(found->string, found->token, JniStringAccessKind::modified_utf8);
-        arena_.Erase(found);
+        arena_.Release(pointer);
     }
 
 private:
+    void Warn(const JniGuestCallFrame& frame) {
+        const auto used = arena_.UsedBytes();
+        for (const auto percent : {50U, 90U}) {
+            const auto bit = percent == 50U ? 1U : 2U;
+            if ((warned_ & bit) || static_cast<std::uint64_t>(used) * 100U <
+                                       static_cast<std::uint64_t>(limits_.maximum_copy_bytes) * percent)
+                continue;
+            warned_ |= bit;
+            dispatcher_->RecordWarning("runtime.jni.string.copy_budget." + std::to_string(percent),
+                                       frame.link_register);
+            if (logger_)
+                logger_->Write(core::LogLevel::warn, "runtime.jni.string.copy_budget",
+                               "JNI string copy budget threshold", {.guest_thread = frame.thread_id},
+                               {{"threshold_percent", static_cast<std::uint64_t>(percent)},
+                                {"used_bytes", static_cast<std::uint64_t>(used)},
+                                {"budget_bytes", static_cast<std::uint64_t>(limits_.maximum_copy_bytes)},
+                                {"active_copies", static_cast<std::uint64_t>(arena_.ActiveCopies())},
+                                {"guest_lr", core::GuestAddress{frame.link_register}}},
+                               {.mode = core::RateLimitMode::none});
+        }
+    }
+
     JniEnvironment* environment_{};
+    JniClassRegistry* classes_{};
     JniStringBackend* strings_{};
     memory::AddressSpace* address_space_{};
-    mutable std::mutex mutex_;
+    std::mutex mutex_;
     JniGuestStringLimits limits_;
     GuestStringLeaseArena arena_;
+    JniGuestCallDispatcher* dispatcher_{};
+    core::Logger* logger_{};
+    unsigned warned_{};
 };
 
 class Utf16Leases final {
@@ -234,7 +371,7 @@ public:
         try {
             if (!is_copy.IsNull()) space_->Write8(is_copy, 0, frame.thread_id);
         } catch (...) {
-            strings_->Release(string, 0, kind_);
+            strings_->Release(string, kind_);
             throw;
         }
         if (access.warn_threshold) Warn(frame, string, "pin_threshold", access.pin_count);
@@ -244,7 +381,7 @@ public:
     void Release(const JniGuestCallFrame& frame) {
         const auto string = ResolveString(
             *environment_, frame, kind_ == JniStringAccessKind::chars ? "ReleaseStringChars" : "ReleaseStringCritical");
-        if (!strings_->Release(string, 0, kind_)) Warn(frame, string, "unmatched_unpin", 0);
+        if (!strings_->Release(string, kind_)) Warn(frame, string, "unmatched_unpin", 0);
     }
 
 private:
@@ -277,7 +414,8 @@ void BindJniGuestStringSlots(JniGuestCallDispatcher& dispatcher, JniEnvironment&
                              const JniGuestStringLimits limits, core::Logger* logger) {
     ValidateJniGuestStringLimits(limits);
     const auto budget = std::make_shared<GuestStringLeaseArena::Budget>(limits.maximum_copy_bytes);
-    const auto leases = std::make_shared<ModifiedUtf8Leases>(environment, strings, address_space, limits, budget);
+    const auto leases = std::make_shared<ModifiedUtf8Leases>(environment, classes, strings, address_space, limits,
+                                                             budget, dispatcher, logger);
     dispatcher.BindEnvironment(Slot("GetStringUTFLength"), [&environment, &strings](const JniGuestCallFrame& frame) {
         if (frame.registers[1] == 0U) return Int(0);
         return Int(strings.ModifiedUtf8Length(ResolveString(environment, frame, "GetStringUTFLength")));

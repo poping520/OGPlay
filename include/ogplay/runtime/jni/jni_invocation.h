@@ -81,6 +81,7 @@ public:
         JniObjectIdentity receiver_class, JniObjectIdentity dispatch_class,
         JniMethodId method, std::span<const JniValue> arguments,
         JniArgumentSource source) const;
+    // API19 Dalvik ignores dispatch_class; the method ID selects the declaring class.
     [[nodiscard]] JniValue InvokeStatic(
         std::uint64_t thread_id, JniObjectIdentity dispatch_class,
         JniMethodId method, std::span<const JniValue> arguments,

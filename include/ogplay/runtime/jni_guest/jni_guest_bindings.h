@@ -33,7 +33,7 @@ class JniStringBackend;
 struct JniGuestStringLimits final {
     std::size_t maximum_modified_utf8_bytes{3U * 1024U * 1024U};
     std::size_t maximum_utf16_code_units{1024U * 1024U};
-    // Aggregate page-rounded guest copies, shared by both encodings.
+    // MUTF-8 copies only; budget counts mapped slab and page-rounded large-block bytes.
     std::size_t maximum_copy_bytes{16U * 1024U * 1024U};
 };
 

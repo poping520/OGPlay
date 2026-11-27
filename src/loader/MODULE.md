@@ -29,6 +29,8 @@
   Application 类与 largeHeap 布尔事实，以及按声明顺序保留 enabled、逐 intent-filter、alias target 的 Activity
   组件事实；Activity 另保留原始整数 launchMode（缺省 standard）及继承 application/package
   默认值的 taskAffinity（保留显式空值）、原始 screenOrientation 整数（缺省 -1）和 configChanges 位集（缺省 0），上层决定支持边界。
+  hardwareAccelerated 在进入 application 时按已知 targetSdkVersion ≥14 默认开启（无 uses-sdk 为 false），
+  application 显式值覆盖默认，Activity 显式值再覆盖应用值；alias 继承首个先前 target 的值，忽略自身该属性。
   同名 Activity/alias 按 API19 保留各声明及过滤器；Activity 过滤器保留 MIME、scheme、authority、路径及 SSP 数据约束，供上层 ROM IntentFilter 匹配。
   `FindAndroidManifestActivityComponent` 按组件名取最后声明。alias 的受支持 theme/launchMode/taskAffinity/screenOrientation/configChanges
   在解析时继承首个先前声明的目标，不随后续同名目标改变。

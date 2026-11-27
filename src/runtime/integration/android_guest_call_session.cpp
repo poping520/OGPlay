@@ -676,8 +676,8 @@ public:
         return Backend().Acquire(string, kind);
     }
 
-    bool Release(JniObjectIdentity string, std::uint64_t token, JniStringAccessKind kind) override {
-        return Backend().Release(string, token, kind);
+    bool Release(JniObjectIdentity string, JniStringAccessKind kind) override {
+        return Backend().Release(string, kind);
     }
 
 private:

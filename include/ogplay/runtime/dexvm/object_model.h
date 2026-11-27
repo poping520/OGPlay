@@ -165,7 +165,7 @@ public:
     [[nodiscard]] std::vector<std::uint8_t> ModifiedUtf8Region(JniObjectIdentity string, JniSize start,
                                                                JniSize length) const override;
     [[nodiscard]] JniStringAccess Acquire(JniObjectIdentity string, JniStringAccessKind kind) override;
-    bool Release(JniObjectIdentity string, std::uint64_t token, JniStringAccessKind kind) override;
+    bool Release(JniObjectIdentity string, JniStringAccessKind kind) override;
 
     [[nodiscard]] std::u16string_view CharArrayChars(VmObjectRef ref) const;
     void WriteCharArray(VmObjectRef ref, std::span<const JniChar> chars);

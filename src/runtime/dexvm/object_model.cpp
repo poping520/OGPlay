@@ -120,8 +120,6 @@ public:
     std::vector<std::uint32_t> free_fallback_object_arrays;
     std::unordered_set<VmObjectRef, InternHash, InternEqual> intern_table;
     std::unordered_set<VmObjectRef, InternHash, InternEqual> weak_intern_table;
-    std::unordered_map<std::uint64_t, JniObjectIdentity> utf_leases;
-    std::uint64_t next_utf_lease{1};
     std::unordered_map<std::uint32_t, std::weak_ptr<JavaPayloadHostBytes>> borrowed_byte_arrays;
     std::unordered_map<std::uint32_t, VmObjectRef> class_objects;
     std::function<std::string(DexClassId)> class_descriptor_resolver;
@@ -433,8 +431,6 @@ void JavaObjectModel::VisitPermanentRoots(const RootVisitor& visitor) const {
         visitor(ref);
     for (const auto& [_, ref] : impl_->class_objects)
         visitor(ref);
-    for (const auto& [_, identity] : impl_->utf_leases)
-        visitor(FindIdentity(identity));
     std::erase_if(impl_->borrowed_byte_arrays, [&](const auto& entry) {
         if (entry.second.expired()) return true;
         visitor(VmObjectRef{entry.first});
@@ -849,14 +845,6 @@ JniStringAccess JavaObjectModel::Acquire(JniObjectIdentity string, JniStringAcce
     const auto ref = RequireJniString(string);
     JniStringAccess result;
     result.kind = kind;
-    if (kind == JniStringAccessKind::modified_utf8) {
-        const auto chars = StringChars(ref);
-        result.modified_utf8 = EncodeJniModifiedUtf8({chars.data(), chars.size()});
-        if (!impl_->next_utf_lease) throw std::length_error("JNI string lease space exhausted");
-        result.token = impl_->next_utf_lease++;
-        impl_->utf_leases.emplace(result.token, string);
-        return result;
-    }
     const auto& layout = impl_->string_layout;
     const auto fields = InstanceSlots(ref);
     const auto array = ToIdentity(VmObjectRef{fields[layout.value].bits});
@@ -870,15 +858,8 @@ JniStringAccess JavaObjectModel::Acquire(JniObjectIdentity string, JniStringAcce
     return result;
 }
 
-bool JavaObjectModel::Release(JniObjectIdentity string, std::uint64_t token, JniStringAccessKind kind) {
+bool JavaObjectModel::Release(JniObjectIdentity string, JniStringAccessKind /*kind*/) {
     const auto lock = Lock();
-    if (kind == JniStringAccessKind::modified_utf8) {
-        const auto lease = impl_->utf_leases.find(token);
-        if (lease == impl_->utf_leases.end() || lease->second != string)
-            throw JniStringError(JniStringErrorReason::invalid_access, "JNI string lease is invalid");
-        impl_->utf_leases.erase(lease);
-        return true;
-    }
     const auto fields = InstanceSlots(RequireJniString(string));
     const auto array = ToIdentity(VmObjectRef{fields[impl_->string_layout.value].bits});
     return impl_->arrays->Release(array, JniArrayReleaseMode::abort);

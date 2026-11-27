@@ -41,11 +41,13 @@ Bionic、syscall、execution 或 integration。
   新的真实 Java 异常可替换旧 pending。特殊入口清单见 ADR-0153。
 - 已解析方法缺少 implementation handler 时，错误必须携带规范 implementation ID，禁止
   丢失定位所需的注册表身份。
+- static invocation 按 API19 Dalvik `CALL_STATIC` 忽略传入的 dispatch class，按 method ID
+  的声明类调用；仍校验线程、方法的 static 属性、参数及返回类型。实例调用的类型约束不变。
 - guest handle 保持固定宽度，不暴露宿主指针。引用 handle 低位编码类别，表项决定存活性；
   GetObjectRefType 不解引用 handle，严格模式下已删除 local 按 Dalvik ReportJniError 致命失败。
 - byte[] 可通过宿主借用取得与受保护 guest payload 共址的跨度。对象模型负责 GC 保活，
   消费者须在退役前释放借用，且按既有 guest 内存同步规则协调读写。
-- Chars/Critical 的 GC 强根由 primitive array pin 表提供；MUTF-8 lease 由 VM 管理。
+- Chars/Critical 的 GC 强根由 primitive array pin 表提供；MUTF-8 副本为独立快照，不计入 VM GC 根。
 - 默认严格执行 local reference 生命周期。仅由上层根据 Manifest `targetSdkVersion` 1..13
   显式启用 Dalvik app-bug 兼容：同一对象复用稳定 direct-style handle，失效 handle 可解析但
   不属于 GC roots；首次跨 frame 重发必须通过回调警告，不能静默兼容或取消 frame 清理。
@@ -124,7 +126,7 @@ integration 注入 JniStringBackend，VM 在执行锁内按真实 String 对象�
 Chars/Critical 借用 ROM value 数组的 payload，从 offset 起返回 FALSE。
 重复获取同址并按数组身份计数。Release 重读 value 后解除一次 pin，忽略指针及访问种类。
 未配对只 warn/ledger，首次 pin>10 告警一次。数组 pin 是 GC 强根并沿数组 store 退役。
-MUTF-8 独立复制并返回 TRUE，以 token/指针配对并受 copy arena 预算限制。
+MUTF-8 经 ModifiedUtf8Region 取得独立快照，不使用 Acquire/Release 或 VM lease；guest 副本预算与指针释放归 jni_guest。
 
 VM 装配通过 ConfigurePayloadHeap 传 maximum/growth 到 provider 的 backing 策略，
 allocation context 另提供显式 emergency 状态查询；New 在已进入上下文/收费后传给

@@ -4,7 +4,6 @@
 #include "ogplay/runtime/jni/jni_object.h"
 
 #include <mutex>
-#include <unordered_map>
 
 namespace ogplay::runtime {
 
@@ -20,7 +19,7 @@ public:
     std::vector<std::uint8_t> ModifiedUtf8Region(JniObjectIdentity string, JniSize start,
                                                  JniSize length) const override;
     JniStringAccess Acquire(JniObjectIdentity string, JniStringAccessKind kind) override;
-    bool Release(JniObjectIdentity string, std::uint64_t token, JniStringAccessKind kind) override;
+    bool Release(JniObjectIdentity string, JniStringAccessKind kind) override;
 
     void Delete(JniObjectIdentity string);
     std::size_t PinCount(JniObjectIdentity string) const;
@@ -28,8 +27,6 @@ public:
 private:
     JniPrimitiveArrayStore arrays_;
     std::mutex mutex_;
-    std::unordered_map<std::uint64_t, JniObjectIdentity> leases_;
-    std::uint64_t next_lease_{1};
 };
 
 }  // namespace ogplay::runtime

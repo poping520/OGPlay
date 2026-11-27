@@ -590,12 +590,13 @@ TEST_CASE("guest JNI long strings round trip beyond both former copy arenas") {
 }
 
 TEST_CASE("guest JNI string copy budget is shared released and failed outputs do not leak") {
-    auto limits = ogplay::runtime::JniGuestStringLimits{};
+    using namespace ogplay::runtime;
+    auto limits = JniGuestStringLimits{};
     limits.maximum_copy_bytes = 4096U;
     GuestBindingsFixture fixture(false, limits);
-    REQUIRE(fixture.java_vm.AttachCurrentThread(402U, ogplay::runtime::kJniVersion1_6).status ==
-            ogplay::runtime::JniStatus::ok);
-    const std::array<ogplay::runtime::JniChar, 1> chars{'A'};
+    REQUIRE(fixture.java_vm.AttachCurrentThread(402U, kJniVersion1_6).status == JniStatus::ok);
+    // A large copy maps one page; short copies require a 64 KiB slab.
+    const std::vector<JniChar> chars(3000, 'A');
     const auto identity = fixture.strings.Create(chars);
     const auto reference = fixture.environment.PublishLocalObject(402U, identity).Value();
     const ogplay::memory::GuestAddress bad_output{0x73000000U};
@@ -609,15 +610,114 @@ TEST_CASE("guest JNI string copy budget is shared released and failed outputs do
     REQUIRE(first != 0U);
     const auto direct = fixture.CallEnvironment("GetStringChars", 402U, reference);
     CHECK(direct != 0);
-    CHECK_THROWS_WITH_AS(static_cast<void>(fixture.CallEnvironment("GetStringUTFChars", 402U, reference)),
-                         "JNI string copy resource budget exhausted: requested_bytes=4096 used_bytes=4096 budget=4096",
-                         ogplay::runtime::JniGuestBindingError);
+    const auto copy_flag = fixture.output.Add(0x200U);
+    fixture.memory.Write8(copy_flag, 0);
+    CHECK(fixture.CallEnvironment("GetStringUTFChars", 402U, reference, copy_flag.Value()) == 0U);
+    CHECK(fixture.memory.Read8(copy_flag) == 1);
+    const auto pending = fixture.environment.PendingExceptionMetadata(402U);
+    REQUIRE(pending);
+    CHECK(fixture.classes.ClassName(pending->exception_class) == "java/lang/OutOfMemoryError");
+    CHECK(pending->modified_utf8_message == "native heap string alloc failed");
+    fixture.environment.ExceptionClear(402U);
     static_cast<void>(fixture.CallEnvironment("ReleaseStringCritical", 402U, reference, 0xdeadbeefU));
     static_cast<void>(fixture.CallEnvironment("ReleaseStringUTFChars", 402U, reference, first));
-    const auto second = fixture.CallEnvironment("GetStringChars", 402U, reference);
-    REQUIRE(second != 0U);
-    static_cast<void>(fixture.CallEnvironment("ReleaseStringChars", 402U, reference, second));
+    const auto second = fixture.CallEnvironment("GetStringUTFChars", 402U, reference);
+    REQUIRE(second != 0U);  // Failed allocation retained neither a lease nor budget.
+    static_cast<void>(fixture.CallEnvironment("ReleaseStringUTFChars", 402U, 0U, second));
     CHECK_NOTHROW(fixture.strings.Delete(identity));
+}
+
+TEST_CASE("guest JNI short string copies share slabs reuse slots and validate releases") {
+    using namespace ogplay::runtime;
+    using ogplay::memory::GuestAddress;
+    auto limits = JniGuestStringLimits{};
+    limits.maximum_copy_bytes = 64U * 1024U;
+    GuestBindingsFixture fixture(false, limits);
+    constexpr std::uint64_t thread = 402;
+    REQUIRE(fixture.java_vm.AttachCurrentThread(thread, kJniVersion1_6).status == JniStatus::ok);
+    const std::array<std::uint8_t, 4> encoded{'A', 0xc0, 0x80, 'B'};
+    const auto string = fixture.strings.CreateModifiedUtf8(encoded);
+    const auto reference = fixture.environment.PublishLocalObject(thread, string).Value();
+    fixture.Seal();
+    std::set<std::uint32_t> pointers;
+    for (int i = 0; i < 2000; ++i) {
+        const auto pointer = fixture.CallEnvironment("GetStringUTFChars", thread, reference);
+        REQUIRE(pointer != 0);
+        CHECK(pointers.insert(pointer).second);
+        CHECK(pointer % 8 == 0);
+        std::array<std::byte, 5> bytes{};
+        fixture.memory.Read(GuestAddress{pointer}, bytes);
+        CHECK(bytes ==
+              std::array<std::byte, 5>{std::byte{'A'}, std::byte{0xc0}, std::byte{0x80}, std::byte{'B'}, std::byte{}});
+    }
+    CHECK(*pointers.rbegin() - *pointers.begin() == (pointers.size() - 1) * 16);
+    std::set<std::uint32_t> freed;
+    auto it = pointers.begin();
+    for (int i = 0; i < 1000; ++i, ++it) {
+        freed.insert(*it);
+        static_cast<void>(fixture.CallEnvironment("ReleaseStringUTFChars", thread, 0U, *it));
+    }
+    for (const auto invalid : {*freed.begin(), *pointers.rbegin() + 1U, 0xdeadbeefU}) {
+        CHECK_THROWS_WITH_AS(static_cast<void>(fixture.CallEnvironment("ReleaseStringUTFChars", thread, 0U, invalid)),
+                             "ReleaseStringUTFChars pointer does not match an active lease", JniGuestBindingError);
+    }
+    for (int i = 0; i < 1000; ++i) {
+        const auto pointer = fixture.CallEnvironment("GetStringUTFChars", thread, reference);
+        CHECK(freed.erase(pointer) == 1);
+    }
+    CHECK(freed.empty());
+    for (const auto pointer : pointers)
+        static_cast<void>(fixture.CallEnvironment("ReleaseStringUTFChars", thread, 0U, pointer));
+    // A full empty slab is cached and remains usable after the String dies.
+    fixture.strings.Delete(string);
+    CHECK(fixture.memory.Read8(GuestAddress{*pointers.begin()}) == 'A');
+
+    const std::vector<JniChar> large_chars(2048, 'Z');  // NUL makes this exceed 2048 bytes.
+    const auto large_string = fixture.strings.Create(large_chars);
+    const auto large_ref = fixture.environment.PublishLocalObject(thread, large_string).Value();
+    // The cached slab still consumes the entire mapping budget.
+    CHECK(fixture.CallEnvironment("GetStringUTFChars", thread, large_ref) == 0U);
+    REQUIRE(fixture.environment.ExceptionCheck(thread));
+    fixture.environment.ExceptionClear(thread);
+
+    GuestBindingsFixture large_fixture;
+    REQUIRE(large_fixture.java_vm.AttachCurrentThread(thread, kJniVersion1_6).status == JniStatus::ok);
+    const auto large_id = large_fixture.strings.Create(large_chars);
+    const auto large_reference = large_fixture.environment.PublishLocalObject(thread, large_id).Value();
+    large_fixture.Seal();
+    const auto large_pointer = large_fixture.CallEnvironment("GetStringUTFChars", thread, large_reference);
+    REQUIRE(large_pointer != 0);
+    CHECK(large_fixture.memory.Read8(GuestAddress{large_pointer}.Add(2048)) == 0);
+    static_cast<void>(large_fixture.CallEnvironment("ReleaseStringUTFChars", thread, 0U, large_pointer));
+    CHECK_THROWS_AS(static_cast<void>(large_fixture.memory.Read8(GuestAddress{large_pointer})),
+                    ogplay::memory::MemoryFault);
+    CHECK_THROWS_AS(
+        static_cast<void>(large_fixture.CallEnvironment("ReleaseStringUTFChars", thread, 0U, large_pointer)),
+        JniGuestBindingError);
+    // Exercise the partially filled bitmap word of the 2048-byte size class.
+    const auto medium_id = large_fixture.strings.Create(std::vector<JniChar>(2047, 'M'));
+    const auto medium_ref = large_fixture.environment.PublishLocalObject(thread, medium_id).Value();
+    std::vector<std::uint32_t> medium;
+    for (int i = 0; i < 33; ++i) {
+        const auto address = large_fixture.CallEnvironment("GetStringUTFChars", thread, medium_ref);
+        REQUIRE(address != 0);
+        medium.push_back(address);
+    }
+    for (const auto address : medium)
+        static_cast<void>(large_fixture.CallEnvironment("ReleaseStringUTFChars", thread, 0U, address));
+    CHECK(large_fixture.memory.Read8(GuestAddress{medium.front()}) == 'M');
+    CHECK_THROWS_AS(static_cast<void>(large_fixture.memory.Read8(GuestAddress{medium.back()})),
+                    ogplay::memory::MemoryFault);
+    // Other classes keep independent empty caches and preserve their bitmap bounds.
+    for (const auto size : {16U, 32U, 64U, 128U, 256U, 512U, 1024U}) {
+        const auto id = large_fixture.strings.Create(std::vector<JniChar>(size - 1, 'S'));
+        const auto ref = large_fixture.environment.PublishLocalObject(thread, id).Value();
+        const auto address = large_fixture.CallEnvironment("GetStringUTFChars", thread, ref);
+        REQUIRE(address != 0);
+        CHECK(large_fixture.memory.Read8(GuestAddress{address}.Add(size - 1)) == 0);
+        static_cast<void>(large_fixture.CallEnvironment("ReleaseStringUTFChars", thread, 0U, address));
+        large_fixture.strings.Delete(id);
+    }
 }
 
 TEST_CASE("guest JNI modified UTF string family owns checked guest leases") {

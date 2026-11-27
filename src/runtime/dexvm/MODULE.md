@@ -377,7 +377,7 @@ String 使用 API19 BootDex 普通实例布局。启动链接 String 与 [C 后�
 宿主直接构造 String 与 char[]，<clinit> 仍按 Java 语义运行。两对象分别计费并由普通 GC 追踪，
 StringChars 视图在 String 可达时有效；hashCode 缓存与 ROM 字段共用。强/弱 intern 集合
 按 VmObjectRef 保存、按 payload 内容查询，weak 在回收引用前移除。JNI Chars/Critical
-借用 value+offset 并按 value 数组计 pin，UTF8 复制 lease 独立配对。
+借用 value+offset 并按 value 数组计 pin，MUTF-8 由 Region 导出独立快照，不登记 lease 或 GC 根。
 
 DiagnosticThrowableCause 只读固定 ROM InvocationTargetException.target、
 ExceptionInInitializerError.exception、ClassNotFoundException.ex，否则读取 Throwable.cause；

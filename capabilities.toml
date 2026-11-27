@@ -751,7 +751,7 @@ note = "API19 Manifest：声明 header/size 与根结束边界，惰性 UTF8/UTF
 [loader.apk_startup_manifest]
 status = "complete"
 test = "tests/loader/apk_manifest_tests.cpp"
-note = "API19 Application/Activity/alias/enabled/intent-filter 事实和确定性 launcher；组件同名声明独立保留，按名取后项。launchMode 保存原整数。permission 保留声明并标注首个已知 group 的注册事实；uses-permission 忽略 null、保留空串并过滤 maxSdkVersion。supports-gl-texture 按 ADR-0128 保序去重保留原始声明，非法名称跳过并记诊断。"
+note = "API19 Application/Activity/alias/enabled/intent-filter 事实和确定性 launcher；组件同名声明独立保留，按名取后项。launchMode 保存原整数；hardwareAccelerated 按应用解析时 SDK 默认、应用/Activity 覆盖及 alias 目标继承。permission 保留声明并标注首个已知 group 的注册事实；uses-permission 忽略 null、保留空串并过滤 maxSdkVersion。supports-gl-texture 按 ADR-0128 保序去重保留原始声明，非法名称跳过并记诊断。"
 
 [loader.apk_arm_native_catalog]
 status = "complete"
@@ -1546,7 +1546,7 @@ note = "ROM 按构造时目标 SDK 检查 Looper。provider 销毁释放客户�
 [dexvm.package_info_activities]
 status = "partial"
 test = "tests/dexvm/android_package_metadata_tests.cpp#DVM-180; tests/dexvm/android_component_services_tests.cpp#DVM-195; tests/loader/apk_manifest_tests.cpp#DVM-180; tests/loader/apk_manifest_tests.cpp#DVM-195; tests/dexvm/android_package_metadata_tests.cpp#PMS entry points"
-note = "当前 APK PackageInfo 按 API19 flags 发布 activity/alias、receiver、service、provider、instrumentation、权限、配置与 GID，签名见 dexvm.package_signatures；Provider 支持 URI 授权模式。无关位忽略，无法解析的共享库记账拒绝。无外部包或组件启动。"
+note = "当前 APK PackageInfo 按 API19 flags 发布 activity/alias、receiver、service、provider、instrumentation、权限、配置与 GID，签名见 dexvm.package_signatures；Provider 支持 URI 授权模式。ActivityInfo.flags 仅发布 Manifest 的 FLAG_HARDWARE_ACCELERATED，receiver 不发布该位，其他 ActivityInfo 位未解析。无关位忽略，无法解析的共享库记账拒绝。无外部包或组件启动。"
 
 [dexvm.package_signatures]
 status = "partial"

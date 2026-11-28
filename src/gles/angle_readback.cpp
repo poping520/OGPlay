@@ -172,7 +172,7 @@ private:
                 AngleFrame::CreatePbuffer(backend_, 1, 1, version_, context_, CompressedTextureFamily::all, trace_));
             if (collector->NativeDisplay() != display_) throw std::runtime_error("presentation collector display differs");
             for (auto& slot : slots_) {
-                glGenBuffers(1, &slot.buffer);
+                slot.buffer = collector->GeneratePrivateBuffers(1, 0x88EBU).front();
                 glBindBuffer(0x88EBU, slot.buffer);
                 glBufferData(0x88EBU, static_cast<GLsizeiptr>(ByteSize()), nullptr, 0x88E1U);
                 CheckGl("presentation buffer allocation");
@@ -245,7 +245,14 @@ private:
         if (collector) {
             for (auto& slot : slots_) {
                 if (slot.fence != EGL_NO_SYNC_KHR) destroy_sync_(reinterpret_cast<EGLDisplay>(display_), slot.fence);
-                if (slot.buffer) glDeleteBuffers(1, &slot.buffer);
+                if (slot.buffer) {
+                    try {
+                        collector->DeletePrivateBuffers({&slot.buffer, 1});
+                    } catch (...) {
+                        std::scoped_lock lock(mutex_);
+                        if (!failure_) failure_ = std::current_exception();
+                    }
+                }
             }
         }
 #endif

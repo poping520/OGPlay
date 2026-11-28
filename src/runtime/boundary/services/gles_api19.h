@@ -6,6 +6,8 @@
 
 #include "ogplay/core/capability_ledger.h"
 #include "ogplay/core/logger.h"
+#include "ogplay/gles/angle_frame.h"
+#include "ogplay/gles/private_buffers.h"
 #include "runtime/boundary/core/boundary_binding.h"
 
 namespace ogplay::runtime {
@@ -21,6 +23,16 @@ constexpr std::size_t GlesCoreAlias(const std::string_view name, const Functions
     for (std::size_t index = 0; index < functions.size(); ++index)
         if (functions[index].name == core) return index;
     return kNoGlesAlias;
+}
+
+inline void GuardGuestBufferBinding(BoundaryCallServices& services, const A32CallFrame& call,
+                                    const std::string_view symbol, const std::uint32_t name) {
+    if (!gles::IsPrivateBufferName(name)) return;
+    if (services.logger)
+        services.logger->Write(core::LogLevel::warn, "runtime.gles.reserved_buffer",
+                               "guest attempted to bind a reserved private buffer", {.guest_thread = call.ThreadId()},
+                               {{"symbol", std::string(symbol)}, {"buffer", static_cast<std::uint64_t>(name)}});
+    throw gles::GlesApiError(symbol, 0x0502U);
 }
 
 inline std::uint32_t UnimplementedGl(BoundaryCallServices& services, const A32CallFrame& call,

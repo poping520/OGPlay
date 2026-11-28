@@ -58,6 +58,7 @@ public:
                 throw std::invalid_argument("GL object query requires a guest output pointer");
         }
         try {
+            if constexpr (FunctionId == 3U) GuardGuestBufferBinding(calls_, call, "glBindBuffer", call.Argument(1));
             return InvokeChecked<FunctionId>(call);
         } catch (const gles::GlesTransferStateError&) {
             if constexpr (FunctionId == 72U || FunctionId == 73U || FunctionId == 107U || FunctionId == 109U) {
@@ -320,7 +321,8 @@ private:
             frame.StencilOperationSeparate(args[0], args[1], args[2], args[3]);
             return 0U;
         }
-        if constexpr (FunctionId == 81U) return frame.IsBuffer(args[0]) ? 1U : 0U;
+        if constexpr (FunctionId == 81U)
+            return !gles::IsPrivateBufferName(args[0]) && frame.IsBuffer(args[0]) ? 1U : 0U;
         if constexpr (FunctionId == 83U) return frame.IsFramebuffer(args[0]) ? 1U : 0U;
         if constexpr (FunctionId == 84U) return frame.IsProgram(args[0]) ? 1U : 0U;
         if constexpr (FunctionId == 85U) return frame.IsRenderbuffer(args[0]) ? 1U : 0U;

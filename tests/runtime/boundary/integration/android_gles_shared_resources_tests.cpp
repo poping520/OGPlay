@@ -957,3 +957,54 @@ TEST_CASE("BND34 ES3 buffers VAOs pixel stores and map identities are isolated")
     CHECK(f.bus.Read32(f.output.Add(292), 1) == 0xFF0000FFU);
     CHECK(AuditGl(f, "glGetError") == 0U);
 }
+
+TEST_CASE("Android boundary guards reserved private buffer names across GLES and Java") {
+    if (!ogplay::gles::IsNativeAngleEglAvailable()) {
+        MESSAGE("ANGLE unavailable");
+        return;
+    }
+    for (const auto version : {1U, 2U, 3U}) {
+        CAPTURE(version);
+        BoundaryFixture fixture;
+        REQUIRE(fixture.Call("libEGL.so", "eglInitialize", {1U}) == 1U);
+        const auto surface = AuditSurface(fixture);
+        const auto context = AuditContext(fixture, version);
+        AuditBind(fixture, context, surface);
+        const auto library = version == 1U ? "libGLESv1_CM.so" : "libGLESv2.so";
+        const auto api = version == 1U ? ogplay::gles::GlesApi::gles1 : ogplay::gles::GlesApi::gles2;
+        for (const auto reserved : {0xF0000000U, 0xFFFFFFFFU}) {
+            CAPTURE(reserved);
+            fixture.Call(library, "glBindBuffer", {0x8892U, 1U});
+            REQUIRE(fixture.Call(library, "glGetError") == 0U);
+            fixture.Call(library, "glBindBuffer", {0x8892U, reserved});
+            CHECK(fixture.Call(library, "glGetError") == 0x0502U);
+            CHECK(AuditInteger(fixture, 0x8894U) == 1U);
+            const std::array bind{0x8892U, reserved};
+            static_cast<void>(fixture.boundary.InvokeManagedGles(api, "glBindBuffer", bind, 1U));
+            CHECK(fixture.Call(library, "glGetError") == 0x0502U);
+            CHECK(fixture.Call(library, "glIsBuffer", {reserved}) == 0U);
+            const std::array is{reserved};
+            CHECK(fixture.boundary.InvokeManagedGles(api, "glIsBuffer", is, 1U) == 0U);
+            fixture.bus.Write32(fixture.output, reserved, 1U);
+            fixture.bus.Write32(fixture.output.Add(4), 1U, 1U);
+            const std::array remove{1U, fixture.output.Value()};
+            static_cast<void>(fixture.boundary.InvokeManagedGles(api, "glDeleteBuffers", remove, 1U));
+            CHECK(fixture.Call(library, "glIsBuffer", {1U}) == 1U);
+            fixture.Call(library, "glDeleteBuffers", {2U, fixture.output.Value()});
+            CHECK(fixture.Call(library, "glIsBuffer", {1U}) == 0U);
+            CHECK(fixture.Call(library, "glGetError") == 0U);
+            if (version == 3U) {
+                for (const auto name : {"glBindBufferBase", "glBindBufferRange"}) {
+                    const std::array words{0x8A11U, 0U, reserved, 0U, 16U};
+                    const auto args = std::span(words).first(name == std::string_view("glBindBufferBase") ? 3U : 5U);
+                    static_cast<void>(fixture.boundary.InvokeManagedGles(ogplay::gles::GlesApi::gles3, name, args, 1U));
+                    CHECK(fixture.Call(library, "glGetError") == 0x0502U);
+                    const auto entry = fixture.boundary.Symbols().Lookup(library, name);
+                    REQUIRE(entry.has_value());
+                    BoundaryCallAddress(fixture, entry->Value(), args);
+                    CHECK(fixture.Call(library, "glGetError") == 0x0502U);
+                }
+            }
+        }
+    }
+}

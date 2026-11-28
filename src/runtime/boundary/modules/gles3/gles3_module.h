@@ -97,6 +97,8 @@ public:
                                    std::string(symbol));
         }
         try {
+            if constexpr (FunctionId == 2U || FunctionId == 3U)
+                GuardGuestBufferBinding(calls_, call, symbol, call.Argument(2));
             auto& frame = graphics_.RequireFrame(symbol);
             const auto result = frame.InvokeGles3Scalar(FunctionId, call.Arguments());
             if constexpr (FunctionId == 6U) {

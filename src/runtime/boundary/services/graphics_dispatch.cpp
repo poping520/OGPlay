@@ -1,3 +1,4 @@
+#include "ogplay/gles/private_buffers.h"
 #include "runtime/boundary/services/buffer_mapping.h"
 #include "runtime/boundary/services/graphics_dispatch.h"
 
@@ -287,8 +288,9 @@ public:
             function_id == Id(Gles2Function::delete_framebuffers) ||
             function_id == Id(Gles2Function::delete_renderbuffers)) {
             auto call = PrepareCall(function_id, std::span(args).first<2>(), tid);
-            const auto names = ReadWords(Pointer(call));
+            auto names = ReadWords(Pointer(call));
             if (function_id == Id(Gles2Function::delete_buffers)) {
+                std::erase_if(names, gles::IsPrivateBufferName);
                 RequireFrame(frame, symbol).DeleteBuffers(names);
                 if (mappings_) mappings_->RetireBuffers(context_.ShareGroup(), names);
                 context_.Shared().transfer.DeleteBuffers(names);
@@ -941,13 +943,13 @@ private:
 
     void EnsureStagingBuffers(gles::AngleFrame& frame) {
         if (!context_.Programmable().staging_buffers.empty()) return;
-        context_.Programmable().staging_buffers = frame.GenerateBuffers(kMaximumVertexAttributes);
+        context_.Programmable().staging_buffers = frame.GeneratePrivateBuffers(kMaximumVertexAttributes, kArrayBuffer);
         context_.Programmable().client_array_staging.resize(kMaximumVertexAttributes);
     }
 
     void EnsureIndexStagingBuffer(gles::AngleFrame& frame) {
         if (context_.Programmable().index_staging_buffer != 0U) return;
-        const auto buffers = frame.GenerateBuffers(1);
+        const auto buffers = frame.GeneratePrivateBuffers(1, kElementArrayBuffer);
         context_.Programmable().index_staging_buffer = buffers.front();
     }
 

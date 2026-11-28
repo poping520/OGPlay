@@ -83,6 +83,8 @@
 
 ## 不变量
 
+- 宿主私有 buffer 名只取保留高位区间 `[0xF0000000, 0xFFFFFFFF]`，删除成功后回收；
+  guest 名字不得落入该区间，区间以外的 guest 名字原样传递，不做转换。
 - GLES 语义与能力来自 ANGLE，边界函数由 IDL 生成。
 - `GlesApiError` 只表达原生 GLES 状态机错误；guest 内存、搬运、生命周期和宿主逻辑故障
   使用原有异常类型，调用方不得把两类失败混为 `glGetError`。

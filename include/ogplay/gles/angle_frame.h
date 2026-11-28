@@ -149,6 +149,8 @@ public:
                       std::uint32_t format, std::span<const std::byte> binary);
     [[nodiscard]] std::vector<std::uint32_t> GenerateBuffers(std::size_t count);
     void DeleteBuffers(std::span<const std::uint32_t> buffers);
+    [[nodiscard]] std::vector<std::uint32_t> GeneratePrivateBuffers(std::size_t count, std::uint32_t target);
+    void DeletePrivateBuffers(std::span<const std::uint32_t> buffers);
     void BindBuffer(std::uint32_t target, std::uint32_t buffer);
     void BufferData(std::uint32_t target, std::uint32_t byte_size,
                     std::optional<std::span<const std::byte>> data,

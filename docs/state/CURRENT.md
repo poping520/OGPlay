@@ -1,6 +1,6 @@
 # 当前状态
 
-更新：2026-11-27。
+更新：2026-11-28。
 
 本文件是项目当前状态的快照：只写“现在怎样”，不写过程。修改时覆盖对应行，不追加流水；
 跨会话在办事项写入任务单，完成后的过程、验证明细及证据留在提交说明中。能力见 [capabilities.toml](../../capabilities.toml)，
@@ -31,6 +31,7 @@ Java EGL 生产者与会话 Clock 双向同步。My Boy! 的浏览器、GLES/输
 | Dead Trigger 1.1.0 | Win / macOS | Win 第一关/存档重载；macOS 场景 1200 帧 | macOS 退出 native futex 超 2 秒预算；隔离 f=4740 receiver 错、默认存档缺 `Dialog(Context)` | DVM-204 |
 | Dead Trigger 1.8.3（deadtrigger.mi） | macOS | Manifest hardwareAccelerated 按 API19 应用默认/Activity 覆盖/alias 继承发布 ActivityInfo.flags，Tapjoy 初始化成功，原 setEarnedPointsNotifier NPE 消失；Manifest/包元数据定向验证通过，原库 Release 单次约 61.7 秒呈现 2,129 帧，SIGINT 退出 0 | 本次未见新的 integrationCheck 或阻断首错；硬件 Canvas 仍不可用，窗口/呈现正常，触摸交互与长时待验 | — |
 | Dungeon Hunter（P1000） | macOS | 1024×600：CG → 标题 → 建档/选职业 → 第一关可移动攻击，SIGTERM 退出 0 | 精灵/光晕白块由 VFS 拒绝纹理父目录路径导致，已修，第一关 MCP 复核；800×480 CG 后 nativeRender 读 0 | VFS-09、VFS-11、DVM-251 |
+| Dungeon Hunter 2 HD 1.0.2（GloftD2SS） | macOS | 宿主私有 GL buffer 改用保留高位编号并拦截 guest 保留编号；定向 9 用例/832 断言通过。原库 Release 越过 CG 后 splash 加载，150.4 秒呈现 4,387 帧，SIGINT 退出 0 | 原异步读回 GLES 1282 消失，本次未触发下一阻断首错；游戏内交互与长时待验 | — |
 | Asphalt 6 1.3.2 | macOS | CG → 中文主菜单 → 自由竞速拿索赛道，车辆/HUD/暂停交互正常，SIGINT 退出 0 | 混合链接 glGetString 错报 ES1、JNI 音频回调关闭取消误报已修；全赛程/跨平台待验 | BND-55 |
 | Asphalt 7 1.1.2h | macOS | 越过加载界面 `GL2JNILib.step` 读取约 1.4 MiB 车辆属性 XML 时的 strlen 拦截 1 MiB 上限故障；库运行约 4 分钟呈现 26,961 帧，SIGTERM 退出 0 | 本次未见新的阻断错误；画面与交互待验 | — |
 | Asphalt 5 1.1.3 | macOS | 语言选择界面 | 无 Profile 场景 600 帧退出 0；交互未验 | DVM-19、WU5 |

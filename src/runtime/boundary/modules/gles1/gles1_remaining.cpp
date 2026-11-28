@@ -1,3 +1,4 @@
+#include "ogplay/gles/private_buffers.h"
 #include "gles1_remaining.h"
 #include "ogplay/gles/atc.h"
 
@@ -232,7 +233,7 @@ void BindAndroidBoundaryGles1Remaining(gles::GlesDispatchTable& dispatch,
                       return 0U;
                   });
     dispatch.Bind("glIsBuffer", [require_frame](const auto a, const auto) {
-        return require_frame("glIsBuffer").IsBuffer(a[0]) ? 1U : 0U;
+        return !gles::IsPrivateBufferName(a[0]) && require_frame("glIsBuffer").IsBuffer(a[0]) ? 1U : 0U;
     });
     dispatch.Bind("glIsTexture", [require_frame](const auto a, const auto) {
         return require_frame("glIsTexture").IsTexture(a[0]) ? 1U : 0U;

@@ -1,3 +1,4 @@
+#include "ogplay/gles/private_buffers.h"
 #include "ogplay/gles/atc.h"
 #include "gles1_query.h"
 #include "gles1_fixed.h"
@@ -677,7 +678,8 @@ void BindAndroidBoundaryGles1Textures(
             address_space, memory::GuestAddress{arguments[1]},
             count * sizeof(std::uint32_t), gles::GuestTransferDirection::input,
             false, thread_id);
-        const auto names = ReadGuestNames(input);
+        auto names = ReadGuestNames(input);
+        std::erase_if(names, gles::IsPrivateBufferName);
         require_frame("glDeleteBuffers").DeleteBuffers(names);
         mappings.RetireBuffers(state.Shared().resource_group, names);
         state.DeleteBufferData(names);

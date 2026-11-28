@@ -10,6 +10,7 @@
 #include <thread>
 
 #include "ogplay/gles/angle_frame.h"
+#include "ogplay/gles/private_buffers.h"
 #include "ogplay/gles/angle_readback.h"
 #include "ogplay/gles/egl_lifecycle.h"
 #include "ogplay/hal/clock.h"
@@ -802,4 +803,85 @@ TEST_CASE("BND54 compressed policy preserves reported GLES3 core formats") {
     const auto all = BuildCompressedTextureCapabilities(native, CompressedTextureFamily::all, 3);
     CHECK(std::count(all.formats.begin(), all.formats.end(), 0x83f0) == 1);
     CHECK(std::count(all.formats.begin(), all.formats.end(), 0x8c00) == 1);
+}
+
+TEST_CASE("ANGLE private buffers reserve high names and recycle after deletion") {
+    using namespace ogplay::gles;
+    if (!IsNativeAngleEglAvailable()) {
+        MESSAGE("ANGLE unavailable");
+        return;
+    }
+    auto frame = AngleFrame::CreatePbuffer({kNativeRenderer, AngleDevice::hardware}, 5, 3, 2);
+    frame.BindBuffer(0x8892U, 1U);
+    const auto names = frame.GeneratePrivateBuffers(2, 0x8892U);
+    REQUIRE(names.size() == 2);
+    CHECK(names[0] != names[1]);
+    for (const auto name : names) {
+        CHECK(IsPrivateBufferName(name));
+        CHECK(frame.IsBuffer(name));
+    }
+    CHECK(frame.GetIntegers(0x8894U, 1).front() == 1);
+    const auto guest = frame.GenerateBuffers(4);
+    for (const auto name : guest)
+        CHECK_FALSE(IsPrivateBufferName(name));
+    frame.DeletePrivateBuffers(names);
+    for (const auto name : names)
+        CHECK_FALSE(frame.IsBuffer(name));
+    const auto reused = frame.GeneratePrivateBuffers(2, 0x8893U);
+    CHECK(std::is_permutation(names.begin(), names.end(), reused.begin(), reused.end()));
+    CHECK(frame.GetIntegers(0x8895U, 1).front() == 0);
+    frame.DeletePrivateBuffers(reused);
+    // A recycled name may already exist in the current share group. Never steal it.
+    frame.BindBuffer(0x8892U, reused.back());
+    frame.BufferData(0x8892U, 12, std::nullopt, 0x88E4U);
+    const auto skipped = frame.GeneratePrivateBuffers(1, 0x8892U);
+    CHECK(skipped.front() != reused.back());
+    CHECK(frame.GetBufferParameter(0x8892U, 0x8764U) == 12);
+    frame.DeletePrivateBuffers(skipped);
+    frame.DeleteBuffers(guest);
+    frame.DeleteBuffers({&reused.back(), 1});
+}
+
+TEST_CASE("ANGLE async private buffers survive guest implicit low buffer names") {
+    using namespace ogplay::gles;
+    if (!IsNativeAngleEglAvailable()) {
+        MESSAGE("ANGLE unavailable");
+        return;
+    }
+    auto frame = AngleFrame::CreatePbuffer({kNativeRenderer, AngleDevice::hardware}, 5, 3, 2);
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::vector<std::uint8_t> captured;
+    auto pipeline = AsyncAngleReadback::Create(frame, [&](auto pixels) {
+        std::scoped_lock lock(mutex);
+        captured = std::move(pixels);
+        changed.notify_all();
+    });
+    if (!pipeline) {
+        MESSAGE("Metal PBO/map/fence async readback unavailable; regression skipped");
+        return;
+    }
+    for (const auto name : {1U, 2U}) {
+        frame.BindBuffer(0x8892U, name);
+        frame.BufferData(0x8892U, 12, std::nullopt, 0x88E4U);
+    }
+    const auto generated = frame.GenerateBuffers(2);
+    for (const auto name : generated)
+        CHECK_FALSE(IsPrivateBufferName(name));
+    frame.ClearColor(0, 1, 0, 1);
+    frame.Clear(0x4000U);
+    REQUIRE(pipeline->Enqueue());
+    {
+        std::unique_lock lock(mutex);
+        REQUIRE(changed.wait_for(lock, std::chrono::seconds(3), [&] { return !captured.empty(); }));
+        CHECK(captured.size() == 5 * 3 * 4);
+        CHECK(captured[0] == 0);
+        CHECK(captured[1] == 255);
+        CHECK(captured[2] == 0);
+    }
+    pipeline->Stop();
+    CHECK_NOTHROW(pipeline->RethrowFailure());
+    const std::array low{1U, 2U};
+    frame.DeleteBuffers(low);
+    frame.DeleteBuffers(generated);
 }

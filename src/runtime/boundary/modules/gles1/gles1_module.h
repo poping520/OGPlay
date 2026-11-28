@@ -66,6 +66,7 @@ private:
                                    (Id == 35U || Id == 36U);
         const auto symbol = gles::DescribeGlesFunction(Api, Id).name;
         try {
+            if (symbol == "glBindBuffer") GuardGuestBufferBinding(calls_, call, symbol, call.Argument(1));
             if constexpr (Api == gles::GlesApi::gles1 && Id == 51U)
                 return InvokeBufferParameter(call, graphics_, calls_);
             if constexpr (Api == gles::GlesApi::gles1 && Id == 63U) {

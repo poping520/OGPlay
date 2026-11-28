@@ -306,6 +306,7 @@ target_include_directories(ogplay_atc_vendor PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/compressonator")
 
 ogplay_add_module(ogplay_gles Gles
+    src/gles/private_buffers.cpp
     src/gles/angle_readback.cpp
     $<TARGET_OBJECTS:ogplay_atc_vendor>
     src/gles/atc.cpp

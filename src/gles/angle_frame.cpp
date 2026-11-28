@@ -1,4 +1,5 @@
 #include "ogplay/gles/angle_frame.h"
+#include "ogplay/gles/private_buffers.h"
 
 #include "ogplay/gles/etc1.h"
 #include "ogplay/gles/atc.h"
@@ -579,6 +580,14 @@ std::vector<std::uint32_t> AngleFrame::GenerateBuffers(const std::size_t count) 
 #else
     throw EglLifecycleError(EglOperation::unavailable, 0);
 #endif
+}
+
+std::vector<std::uint32_t> AngleFrame::GeneratePrivateBuffers(const std::size_t count, const std::uint32_t target) {
+    return GeneratePrivateBufferNames(count, target);
+}
+
+void AngleFrame::DeletePrivateBuffers(const std::span<const std::uint32_t> buffers) {
+    DeletePrivateBufferNames(buffers);
 }
 
 void AngleFrame::DeleteBuffers(const std::span<const std::uint32_t> buffers) {
@@ -1318,8 +1327,7 @@ void AngleFrame::ReadRgba8(std::vector<std::uint8_t>& result) {
     GLuint readback_buffer{};
     try {
         if (use_pbo) {
-            glGenBuffers(1, &readback_buffer);
-            RequireNoError("presentation glGenBuffers");
+            readback_buffer = GeneratePrivateBuffers(1, 0x88EBU).front();
             glBindBuffer(0x88EBU, readback_buffer);
             glBufferData(0x88EBU, static_cast<GLsizeiptr>(result.size()), nullptr,
                          0x88E1U /* GL_STREAM_READ */);
@@ -1340,14 +1348,15 @@ void AngleFrame::ReadRgba8(std::vector<std::uint8_t>& result) {
             const auto valid = es3 ? UnmapBuffer(0x88EBU) : glUnmapBufferOES(0x88EBU) == GL_TRUE;
             RequireNoError("presentation PBO unmap");
             if (!valid) throw std::runtime_error("presentation PBO contents invalidated");
-            glDeleteBuffers(1, &readback_buffer);
+            DeletePrivateBuffers({&readback_buffer, 1});
             readback_buffer = 0U;
-            RequireNoError("presentation glDeleteBuffers");
         }
     } catch (...) {
         if (readback_buffer != 0U) {
-            glDeleteBuffers(1, &readback_buffer);
-            static_cast<void>(glGetError());
+            try {
+                DeletePrivateBuffers({&readback_buffer, 1});
+            } catch (...) {
+            }
         }
         if (reverse_rows) {
             glPixelStorei(GL_PACK_REVERSE_ROW_ORDER_ANGLE,

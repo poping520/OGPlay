@@ -542,7 +542,7 @@ AndroidBoundaryGles1DrawState::EnsureProgram(
                 frame.GetUniformLocation(program.name, name);
         }
     }
-    const auto buffers = frame.GenerateBuffers(program.buffers.size());
+    const auto buffers = frame.GeneratePrivateBuffers(program.buffers.size(), kArrayBuffer);
     std::ranges::copy(buffers, program.buffers.begin());
     return program;
 }

@@ -4,6 +4,8 @@
 
 保存多个 runtime 子模块共同消费、没有上层所有权的稳定 POD/枚举契约。
 跨子模块复用的内存映射入口也在此声明，页大小与请求字段由 API19 ABI 定义，回调只传 guest 值与 Linux 结果，映射状态由 syscall 层持有。
+`GuestMemoryMappings::describe` 返回拥有路径字符串的文件映射值快照，包含区间、字节 offset、
+guest device/inode 与共享属性；调用方不得据此访问实现账本。
 
 ## 不变量
 

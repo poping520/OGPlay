@@ -1,4 +1,6 @@
 #include "ogplay/runtime/dexvm/vm_monitors.h"
+#include "ogplay/runtime/process/virtual_process.h"
+#include "ogplay/runtime/integration/android_guest_call_session.h"
 // DVM-80: API-family translation unit. Physical consolidation only.
 
 #include "ogplay/runtime/dexvm/io_runtime.h"
@@ -1585,7 +1587,12 @@ Decl Declare_android_os_Process_Natives(const Context& context) {
     builder.StaticMethod(
         "setArgV0", "(Ljava/lang/String;)V",
         [context](dx::IntrinsicContext& call) {
-            context->guest_process_name = call.vm.StringUtf8(dx::IntrinsicCall(call).NonNullRef(0, "name"));
+            const auto name = call.vm.StringUtf8(dx::IntrinsicCall(call).NonNullRef(0, "name"));
+            if (!context->session) {
+                if (auto* ledger = call.vm.Ledger()) ledger->RecordUnimplemented("android.os.Process.setArgV0", 0);
+                throw dx::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;", "guest process session unavailable"};
+            }
+            context->session->Process().VirtualProcesses().SetApplicationName(name);
             return dx::VmValue::Void();
         },
         flags);

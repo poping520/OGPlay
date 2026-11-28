@@ -92,6 +92,9 @@ struct VfsMappingSource final {
     // Set for writable descriptors only.
     std::shared_ptr<VfsMappingWriter> writer;
     std::uint64_t node_id{};
+    // Captured from the same open node as the reader, with aliases resolved.
+    std::string path;
+    std::uint64_t device{}, inode{};
 };
 
 struct VfsOpenOptions final {

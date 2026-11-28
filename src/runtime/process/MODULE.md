@@ -26,6 +26,8 @@ integration 经 `CoreIntrinsicServices` 接入，两者共用同一个 `VirtualP
     （SIGCHLD/SIGCONT/SIGURG/SIGWINCH 及作业控制）无效果；其余经停止令牌协作终止命令，状态记为
     该信号。`forked` 子进程在父线程上运行 guest 代码，不能从外部终止，记账 `process.kill.forked_child`。
   - `ResolveExecutable` 按 execvp 规则解析：含 `/` 视为路径，否则沿 PATH 查注册命令。
+- `SetApplicationName`/`ApplicationName` 在进程表锁内更新/读取唯一应用名；初始为 integration
+  发布的包名，ROM native setArgV0 可更新。ps 与 /proc/self/cmdline 共用此来源。
 - `SetSystemPropertySource` 注入模拟设备的系统属性（由 integration 提供，与 SystemProperties 同源）；
   替换或清除会等待进行中的读取，未注入时属性集为空。`SystemProperties()` 按键排序返回。
 - `RegisterBuiltinCommands` 注册 `/system/bin/sh`、`/system/bin/ps`、`/system/bin/getprop` 与按 argv[1]

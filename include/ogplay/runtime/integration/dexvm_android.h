@@ -325,7 +325,6 @@ struct DexVmAndroidContext final {
     bool strict_webview_errors{};
     std::uint32_t application_uid{10000U};
     std::string application_class_name;
-    std::string guest_process_name;
     std::string application_process_name;
     std::optional<loader::AndroidManifestLabel> application_label;
     std::uint32_t application_icon{};

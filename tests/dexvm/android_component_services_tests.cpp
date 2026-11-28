@@ -33,6 +33,7 @@
 #include "ogplay/runtime/integration/dexvm_android.h"
 #include "ogplay/runtime/integration/android_guest_call_session.h"
 #include "ogplay/runtime/vfs/vfs.h"
+#include "ogplay/runtime/process/virtual_process.h"
 #include "../fixtures/bitmap_decode_data.h"
 
 #include "android_value_fixture.h"
@@ -981,7 +982,7 @@ TEST_CASE("ROM ActivityThread attaches to the local activity service and binds a
     const auto application =
         f.Static("Landroid/app/ActivityThread;", "currentApplication", "()Landroid/app/Application;").ref;
     REQUIRE(application.IsValid());
-    CHECK(f.context->guest_process_name == f.context->package_name);
+    CHECK(f.context->session->Process().VirtualProcesses().ApplicationName() == f.context->package_name);
     const auto manager = f.On(application, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;",
                               {VmValue::Ref(f.vm.NewStringUtf8("activity"))})
                              .ref;

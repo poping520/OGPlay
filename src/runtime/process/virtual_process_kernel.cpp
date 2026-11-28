@@ -347,6 +347,11 @@ std::int32_t VirtualProcessKernel::ApplicationPid() const noexcept {
     return impl_->config.application_pid;
 }
 
+std::string VirtualProcessKernel::ApplicationName() const {
+    std::scoped_lock lock(impl_->mutex);
+    return impl_->FindLocked(impl_->config.application_pid).name;
+}
+
 void VirtualProcessKernel::SetApplicationName(std::string name) {
     std::scoped_lock lock(impl_->mutex);
     impl_->FindLocked(impl_->config.application_pid).name = std::move(name);

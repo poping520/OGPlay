@@ -1975,6 +1975,46 @@ TEST_CASE("VFS-11 file syscalls resolve parent segments without changing cwd") {
     CHECK(fixture.vfs.WorkingDirectory() == "/scene/models");
 }
 
+TEST_CASE("VFS-05 file mapping descriptions preserve identity offsets and splits") {
+    for (const auto flags : {1U, 2U}) {
+        ogplay::core::CapabilityLedger ledger;
+        auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
+        ogplay::memory::AddressSpace memory;
+        ogplay::runtime::VirtualFileSystem vfs;
+        vfs.PutFile("/Package.apk", std::vector<std::byte>(5 * 4096), false);
+        vfs.AddPathAlias("/alias", "/Package.apk");
+        const auto fd = vfs.Open("/alias", {.read = true});
+        const auto info = vfs.DescriptorInfo(fd);
+        ogplay::runtime::BindAndroidMemorySyscalls(dispatcher, memory);
+        ogplay::runtime::BindAndroidFileSyscalls(dispatcher, vfs, memory);
+        const auto& api = dispatcher.memory_mappings;
+        const auto result = api.map({ogplay::memory::GuestAddress{}, 3 * 4096, 1, flags, fd, 1});
+        REQUIRE(result > 0);
+        const ogplay::memory::GuestAddress address{static_cast<std::uint32_t>(result)};
+        vfs.Close(fd);
+        auto files = api.describe();
+        REQUIRE(files.size() == 1);
+        CHECK(files[0].path == "/Package.apk");
+        CHECK(files[0].offset == 4096);
+        CHECK(files[0].device == info.device);
+        CHECK(files[0].inode == info.inode);
+        CHECK(files[0].shared == (flags == 1));
+        REQUIRE(api.unmap(address.Add(4096), 4096) == 0);
+        files = api.describe();
+        REQUIRE(files.size() == 2);
+        CHECK(files[0].range == ogplay::memory::GuestRange{address, 4096});
+        CHECK(files[0].offset == 4096);
+        CHECK(files[1].range == ogplay::memory::GuestRange{address.Add(8192), 4096});
+        CHECK(files[1].offset == 12288);
+        CHECK(files[1].path == "/Package.apk");
+        // A fixed anonymous replacement removes the remaining right interval.
+        REQUIRE(api.map({address.Add(8192), 4096, 1, 0x32, -1, 0}) == result + 8192);
+        REQUIRE(api.describe().size() == 1);
+        REQUIRE(api.unmap(address, 4096) == 0);
+        CHECK(api.describe().empty());
+    }
+}
+
 TEST_CASE("VFS-05 generated proc files share ARM access open and read semantics") {
     MetadataSyscallFixture fixture;
     auto registration = fixture.vfs.RegisterGeneratedReadOnly("/proc/self/maps", 64, [] {

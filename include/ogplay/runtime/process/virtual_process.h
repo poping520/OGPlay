@@ -149,6 +149,7 @@ public:
     [[nodiscard]] std::int32_t ApplicationPid() const noexcept;
     // ps NAME of the application, normally its package (process) name.
     void SetApplicationName(std::string name);
+    [[nodiscard]] std::string ApplicationName() const;
     // System properties of the simulated device, as SystemProperties.get
     // answers them (key, value); getprop reads them. Replacing or clearing
     // the source waits for calls in flight, so its owner can retire safely.

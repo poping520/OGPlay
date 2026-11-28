@@ -132,10 +132,19 @@ Android API 的详细行为以 [dexvm_android](dexvm_android/MODULE.md)为准；
   AndroidGuestCallSession.Start 是 legacy adapter；AdoptProcess 仅包装既有 owner。
   `RethrowAsyncFailure` 经 session 暴露已保存的 clone/OpenSL worker 原异常，无需再次进入
   guest；观察不消费首错，仍由原 owner 保存，退出阶段的二次异常不得覆盖。
-- `/proc/self/maps` 与 `/proc/<guest PID>/maps` 为按打开冻结的 guest 地址空间快照，
-  最多 8192 个区间/1 MiB。输出实际权限（含 PROT_NONE）；ELF 区间使用与 dladdr 共用的
-  guest 路径，匿名区间路径为空。私有 backing 的 offset/device/inode 为 0。
-  provider 在 owner 析构前同步撤销，已打开快照由 VFS 继续持有。procfs 的 stat/status 暂缺。
+- `/proc/self/cmdline` 为 VirtualProcessKernel 当前应用名加 NUL 的按打开冻结快照，按 Linux 3.4
+  最多一页（4096 字节，超长名截断）；初始包名由
+  DexVM 桥发布，ROM native `Process.setArgV0` 更新同一应用名，ps 共用此来源，无独立名称副本。
+  缺 session 时 setArgV0 记账并抛 UnsupportedOperationException。`/proc/<guest PID>` 别名共用这些文件。
+- `/proc/self/maps` 为按打开冻结的 guest 地址空间快照，最多 8192 个区间/1 MiB。
+  输出实际权限（含 PROT_NONE）；ELF 区间使用与 dladdr 共用的 guest 路径，匿名区间路径为空，
+  二者 offset/device/inode 为 0。文件 mmap 经 `GuestMemoryMappings::describe` 提供规范 guest 路径、
+  真实字节 offset、guest device/inode 和 s/p 属性；页权限变化处分行并推进 offset。
+  maps/cmdline provider 在 owner 析构前同步撤销，已打开快照由 VFS 继续持有。procfs 的 stat/status 暂缺。
+- `MapApplicationArchiveDirectory(path)` 在 APK 挂载后经 VFS 有界扫描 ZIP EOCD，按 API19 ZipFileRO
+  从中央目录所在 4096 字节页到 EOF 做真实 PROT_READ/MAP_SHARED 非固定映射，完成后关闭 fd。
+  只保留目录尾部映射，不改变 AssetManager 读取路径；缺 EOCD、非法目录或映射失败记账并跳过，
+  不阻止启动。不支持 ZIP64 或多卷归档。
   NDK Bitmap hooks 在 DexVM bridge 完成构造后发布，退役等待活跃调用完成；JNI env/
   reference 解析与 pending throwable 归 bridge，boundary 仅处理 ABI。活跃像素锁是
   VM 强根，recycle 延后退役 guest view，bridge 停止线程后解除 hooks 并清理 lease。

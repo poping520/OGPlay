@@ -89,7 +89,8 @@ struct GuestModuleMapping {
 };
 
 std::vector<std::byte> BuildGuestProcMaps(const memory::AddressSpace& space,
-                                          std::span<const GuestModuleMapping> modules) {
+                                          std::span<const GuestModuleMapping> modules,
+                                          std::span<const GuestFileMapping> files) {
     constexpr std::size_t kMaximumRanges = 8192;
     constexpr std::size_t kMaximumBytes = 1024U * 1024U;
     std::vector<memory::MemoryMappingInfo> mappings;
@@ -109,7 +110,7 @@ std::vector<std::byte> BuildGuestProcMaps(const memory::AddressSpace& space,
     };
     std::size_t line_count = 0;
     const auto append_mapping = [&](std::uint64_t start, std::uint64_t end, memory::PageProtection protection,
-                                    std::string_view path) {
+                                    std::string_view path, const GuestFileMapping* file = nullptr) {
         if (++line_count > kMaximumRanges || path.size() + 64 > kMaximumBytes - text.size())
             throw VfsError(27, "guest proc maps snapshot limit exceeded");
         append_hex(start);
@@ -120,7 +121,26 @@ std::vector<std::byte> BuildGuestProcMaps(const memory::AddressSpace& space,
         text += (permissions & 1U) ? 'r' : '-';
         text += (permissions & 2U) ? 'w' : '-';
         text += (permissions & 4U) ? 'x' : '-';
-        text += "p 00000000 00:00 0";
+        text += file && file->shared ? 's' : 'p';
+        text += ' ';
+        append_hex(file ? file->offset + start - file->range.Start().Value() : 0);
+        text += ' ';
+        if (file) {
+            // Linux dev_t encoding, as used by guest stat64.
+            const auto hex_device = [&](std::uint64_t value) {
+                std::array<char, 16> buffer{};
+                const auto last = std::to_chars(buffer.data(), buffer.data() + buffer.size(), value, 16).ptr;
+                if (last - buffer.data() < 2) text += '0';
+                text.append(buffer.data(), last);
+            };
+            hex_device((file->device >> 8U) & 0xfffU);
+            text += ':';
+            hex_device((file->device & 0xffU) | ((file->device >> 12U) & 0xfff00U));
+            text += ' ';
+            text += std::to_string(file->inode);
+        } else {
+            text += "00:00 0";
+        }
         if (!path.empty()) {
             text += ' ';
             for (const auto ch : path) {
@@ -134,19 +154,32 @@ std::vector<std::byte> BuildGuestProcMaps(const memory::AddressSpace& space,
         if (text.size() > kMaximumBytes) throw VfsError(27, "guest proc maps snapshot limit exceeded");
     };
     auto region = modules.begin();
+    auto file = files.begin();
     for (const auto& mapping : mappings) {
         std::uint64_t cursor = mapping.range.Start().Value();
         const auto end = mapping.range.EndExclusive();
         while (cursor < end) {
             while (region != modules.end() && region->range.EndExclusive() <= cursor)
                 ++region;
-            if (region == modules.end() || region->range.Start().Value() >= end) {
-                append_mapping(cursor, end, mapping.protection, {});
-                break;
+            while (file != files.end() && file->range.EndExclusive() <= cursor)
+                ++file;
+            auto next = end;
+            std::string_view path;
+            if (region != modules.end()) {
+                const auto start = region->range.Start().Value();
+                next = std::min(next, cursor < start ? start : region->range.EndExclusive());
+                if (cursor >= start) path = region->path;
             }
-            const auto start = region->range.Start().Value();
-            const auto next = cursor < start ? start : std::min(end, region->range.EndExclusive());
-            append_mapping(cursor, next, mapping.protection, cursor < start ? std::string_view{} : region->path);
+            const GuestFileMapping* source = nullptr;
+            if (file != files.end()) {
+                const auto start = file->range.Start().Value();
+                next = std::min(next, cursor < start ? start : file->range.EndExclusive());
+                if (cursor >= start) {
+                    source = &*file;
+                    path = file->path;
+                }
+            }
+            append_mapping(cursor, next, mapping.protection, path, source);
             cursor = next;
         }
     }
@@ -760,6 +793,15 @@ public:
         cpu_environment_.Publish(*filesystem_);
         proc_maps_ =
             filesystem_->RegisterGeneratedReadOnly("/proc/self/maps", 1024U * 1024U, [this] { return ProcMaps(); });
+        // Linux 3.4 proc_pid_cmdline returns at most one page.
+        constexpr std::size_t kCmdlineBytes = kApi19MmapPageSize;
+        proc_cmdline_ = filesystem_->RegisterGeneratedReadOnly("/proc/self/cmdline", kCmdlineBytes, [this] {
+            auto name = virtual_processes_->ApplicationName();
+            if (name.size() >= kCmdlineBytes) name.resize(kCmdlineBytes - 1);
+            name += '\0';
+            const auto bytes = std::as_bytes(std::span{name.data(), name.size()});
+            return std::vector<std::byte>{bytes.begin(), bytes.end()};
+        });
         const auto proc_pid = "/proc/" + std::to_string(kGuestProcessId);
         if (filesystem_->CanonicalPath(proc_pid) != "/proc/self") filesystem_->AddPathAlias(proc_pid, "/proc/self");
         BindAndroidGuestJavaAudioHandlers(invocations_, sound_pool_,
@@ -934,6 +976,7 @@ public:
     }
 
     ~Impl() {
+        proc_cmdline_.reset();
         proc_maps_.reset();
         if (diagnostics_) diagnostics_->SetFutexProvider({});
         if (running_) {
@@ -1666,7 +1709,8 @@ public:
                 modules.push_back({range, path->second});
         }
         std::ranges::sort(modules, {}, [](const auto& module) { return module.range.Start(); });
-        return BuildGuestProcMaps(address_space_, modules);
+        const auto files = dispatcher_.memory_mappings.describe();
+        return BuildGuestProcMaps(address_space_, modules, files);
     }
 
     memory::GuestAddress InternLinkerName(const std::string& name) {
@@ -2187,6 +2231,55 @@ public:
     }
 
     dexvm::GuestMemoryAccess GuestMemoryAccess() const { return direct_memory_access_; }
+
+    void MapApplicationArchiveDirectory(const std::string_view path) {
+        std::int32_t fd = -1;
+        try {
+            fd = filesystem_->Open(path, {.read = true});
+            const auto size = filesystem_->DescriptorInfo(fd).size;
+            const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(size, 65535U + 22U));
+            std::vector<std::byte> tail(count);
+            const auto start = size - count;
+            std::size_t read = 0;
+            while (read < count) {
+                const auto got = filesystem_->ReadAt(fd, start + read, std::span{tail}.subspan(read));
+                if (!got) throw VfsError(5, "short APK EOCD read");
+                read += got;
+            }
+            const auto u16 = [&](std::size_t at) {
+                return std::to_integer<std::uint32_t>(tail[at]) | (std::to_integer<std::uint32_t>(tail[at + 1]) << 8U);
+            };
+            const auto u32 = [&](std::size_t at) { return u16(at) | (u16(at + 2) << 16U); };
+            bool mapped = false;
+            if (count >= 22) {
+                for (auto pos = count - 22;; --pos) {
+                    if (u32(pos) == 0x06054b50U && pos + 22U + u16(pos + 20) == count && u16(pos + 4) == 0 &&
+                        u16(pos + 6) == 0 && u16(pos + 8) == u16(pos + 10)) {
+                        const auto offset = std::uint64_t{u32(pos + 16)};
+                        const auto length = std::uint64_t{u32(pos + 12)};
+                        if (length == 0 || offset + length != start + pos)
+                            throw VfsError(22, "invalid APK central directory");
+                        const auto page = offset & ~std::uint64_t{kApi19MmapPageSize - 1};
+                        if (size - page > UINT32_MAX) throw VfsError(27, "APK directory mapping too large");
+                        const auto result = dispatcher_.memory_mappings.map(
+                            {memory::GuestAddress{}, static_cast<std::uint32_t>(size - page), 1U, 1U, fd,
+                             static_cast<std::uint32_t>(page / kApi19MmapPageSize)});
+                        if (result < 0) throw VfsError(static_cast<int>(-result), "APK directory mmap failed");
+                        mapped = true;
+                        break;
+                    }
+                    if (pos == 0) break;
+                }
+            }
+            if (!mapped) throw VfsError(22, "APK EOCD not found");
+        } catch (const std::exception& error) {
+            ledger_.RecordUnimplemented("asset.archive_directory_mapping", 0);
+            if (logger_)
+                logger_->Write(core::LogLevel::warn, "runtime.asset", "APK central directory mapping skipped", {},
+                               {{"path", std::string(path)}, {"reason", std::string(error.what())}});
+        }
+        if (fd >= 0) filesystem_->Close(fd);
+    }
 
     const GuestMemoryMappings& MemoryMappings() const noexcept { return dispatcher_.memory_mappings; }
 
@@ -2809,6 +2902,7 @@ private:
     // Declared after address_space_: provider revocation precedes memory teardown,
     // including constructor failure. Callback captures only the address space.
     std::unique_ptr<VfsGeneratedFileRegistration> proc_maps_;
+    std::unique_ptr<VfsGeneratedFileRegistration> proc_cmdline_;
     std::unique_ptr<VfsCharacterDeviceRegistration> urandom_, random_, zero_, null_;
     GuestCpuEnvironment cpu_environment_;
     GuestMemorySnapshot memory_snapshot_;
@@ -3068,6 +3162,10 @@ dexvm::GuestMemoryAccess AndroidGuestProcess::GuestMemoryAccess() const {
 
 const GuestMemoryMappings& AndroidGuestProcess::MemoryMappings() const noexcept {
     return impl_->MemoryMappings();
+}
+
+void AndroidGuestProcess::MapApplicationArchiveDirectory(const std::string_view path) {
+    impl_->MapApplicationArchiveDirectory(path);
 }
 
 void AndroidGuestProcess::ProtectGuestReadOnly(memory::GuestAddress address, std::uint32_t size) {

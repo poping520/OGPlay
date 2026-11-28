@@ -46,7 +46,9 @@
   不通过无界重开或提高 OS/CRT 上限兜底。小读不触发全文件物化；宿主外部
   原地修改不承诺快照，截断造成短读时明确 `-EIO`。
 - `CaptureMappingSource` 在打开状态、节点、元数据锁序下捕获稳定普通节点的
-  positioned reader、尺寸和访问模式，不依赖 fd 后续存活或数字复用。读取源持有读保护，
+  positioned reader、尺寸和访问模式，以及同一打开节点的规范 guest 路径拼写和
+  `DescriptorInfo` 同源的 guest device/inode，不依赖 fd 后续存活或数字复用。
+  来源元数据只读，不读取 backing；映射按捕获时路径报告。读取源持有读保护，
   活跃期间 Write/WriteAt/Truncate、O_TRUNC 与 rename 的源/替换目标返回 EBUSY；
   拒绝与保护登记在同一元数据锁下排序，回调记账且不得重入 VFS。弱 token 关联节点身份，
   最后读取源释放后自动解除；unlink 后旧节点仍受保护，同名新节点独立。

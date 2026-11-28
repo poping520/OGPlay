@@ -489,6 +489,7 @@ void BindAndroidMemorySyscalls(A32SyscallDispatcher& dispatcher, memory::Address
         struct Mapping final {
             std::uint64_t begin, end;
             std::shared_ptr<const SharedSource> shared;  // null for private mappings
+            GuestFileMapping file;
         };
 
         std::mutex mapping_mutex;
@@ -502,8 +503,17 @@ void BindAndroidMemorySyscalls(A32SyscallDispatcher& dispatcher, memory::Address
                 if (m.end <= begin || m.begin >= end)
                     result.push_back(m);
                 else {
-                    if (m.begin < begin) result.push_back({m.begin, begin, m.shared});
-                    if (m.end > end) result.push_back({end, m.end, m.shared});
+                    if (m.begin < begin) {
+                        auto left = m;
+                        left.end = begin;
+                        result.push_back(std::move(left));
+                    }
+                    if (m.end > end) {
+                        auto right = m;
+                        right.file.offset += end - m.begin;
+                        right.begin = end;
+                        result.push_back(std::move(right));
+                    }
                 }
             }
             return result;
@@ -568,6 +578,18 @@ void BindAndroidMemorySyscalls(A32SyscallDispatcher& dispatcher, memory::Address
     };
 
     auto& mappings = dispatcher.memory_mappings;
+    mappings.describe = [state] {
+        std::scoped_lock lock(state->mapping_mutex);
+        std::vector<GuestFileMapping> result;
+        result.reserve(state->mappings.size());
+        for (const auto& mapping : state->mappings) {
+            auto file = mapping.file;
+            file.range = {memory::GuestAddress{static_cast<std::uint32_t>(mapping.begin)},
+                          static_cast<std::uint32_t>(mapping.end - mapping.begin)};
+            result.push_back(std::move(file));
+        }
+        return result;
+    };
     mappings.map = [&address_space, state, binding = dispatcher.filesystem_binding,
                     rejected = dispatcher.MappingMutationRecorder(),
                     window_rejected = dispatcher.ReservedWindowRecorder(), page_size, aligned_size,
@@ -594,6 +616,7 @@ void BindAndroidMemorySyscalls(A32SyscallDispatcher& dispatcher, memory::Address
                 }
             }
             std::shared_ptr<State::SharedSource> shared;
+            GuestFileMapping file{{request.address, size}, {}, 0, 0, 0, false};
             std::shared_ptr<const VfsResourceReservation> reservation;
             std::vector<std::byte> snapshot;
             bool anonymous = (flags & kMapAnonymous) != 0;
@@ -618,6 +641,11 @@ void BindAndroidMemorySyscalls(A32SyscallDispatcher& dispatcher, memory::Address
                 if ((prot & 4U) != 0 || (prot != 1U && prot != 3U)) return -kLinuxEnosys;
                 if (kind == 1U && source.writable && !shared_write) return -kLinuxEnosys;
                 const auto offset = std::uint64_t{request.page_offset} * kApi19MmapPageSize;
+                file.path = source.path;
+                file.offset = offset;
+                file.device = source.device;
+                file.inode = source.inode;
+                file.shared = kind == 1U;
                 if (source.lease->Size() == 0 || offset + size - page_size >= source.lease->Size())
                     return -kLinuxEnosys;
                 const auto count = std::min<std::uint64_t>(size, source.lease->Size() - offset);
@@ -662,7 +690,7 @@ void BindAndroidMemorySyscalls(A32SyscallDispatcher& dispatcher, memory::Address
                 }
             }
             if (shared) shared->address = address;
-            if (!anonymous) next.push_back({address, std::uint64_t{address} + size, shared});
+            if (!anonymous) next.push_back({address, std::uint64_t{address} + size, shared, std::move(file)});
             std::ranges::sort(next, {}, &State::Mapping::begin);
             state->mappings.swap(next);
             if (shared && shared->writer)

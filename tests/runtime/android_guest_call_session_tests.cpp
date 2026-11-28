@@ -1,3 +1,7 @@
+#include "native_library_fixture.h"
+#include "ogplay/session/android_app_process.h"
+#include "ogplay/runtime/integration/dexvm_bridge.h"
+#include "ogplay/runtime/process/virtual_process.h"
 #include "jni_string_fixture.h"
 #include "ogplay/runtime/jni/host_copy_payload_provider.h"
 #include <algorithm>
@@ -361,6 +365,64 @@ TEST_CASE("Android guest process starts and stops without an application ELF") {
     process->Stop();
 }
 
+TEST_CASE("VFS-05 cmdline follows ROM setArgV0 and freezes each open") {
+    using namespace ogplay::runtime::dexvm;
+    ogplay::test::native_library::OrchestratedApp fixture{"fixture.LauncherActivity", true, false};
+    auto& filesystem = fixture.filesystem;
+    const auto original = fixture.app->NativeProcess().VirtualProcesses().ApplicationName();
+    CHECK(ReadVfsText(filesystem, "/proc/self/cmdline") == original + '\0');
+    CHECK(original == fixture.context->package_name);
+    fixture.app->StartApplication();
+    const auto frozen = filesystem.Open("/proc/self/cmdline", {.read = true});
+    fixture.RunOnMainThread([&] {
+        auto& vm = fixture.app->DexVm().Vm();
+        const auto cls = vm.Linker().ResolveDescriptor("Landroid/os/Process;");
+        const auto method = vm.Linker().FindDirectMethod(cls, "setArgV0", "(Ljava/lang/String;)V");
+        REQUIRE(method.has_value());
+        const auto name = vm.NewStringUtf8("fixture:worker");
+        const auto root = vm.ProtectReferences(std::array{name});
+        REQUIRE_FALSE(vm.Call(*method, std::array{VmValue::Ref(name)}).exception.IsValid());
+    });
+    CHECK(fixture.app->NativeProcess().VirtualProcesses().ApplicationName() == "fixture:worker");
+    const auto changed = std::string{"fixture:worker"} + '\0';
+    CHECK(ReadVfsText(filesystem, "/proc/self/cmdline") == changed);
+    CHECK(ReadVfsText(filesystem, "/proc/" + std::to_string(ogplay::runtime::kGuestProcessId) + "/cmdline") == changed);
+    std::vector<std::byte> bytes(original.size() + 1);
+    REQUIRE(filesystem.Read(frozen, bytes) == bytes.size());
+    CHECK(std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size()) == original + '\0');
+    filesystem.Close(frozen);
+    fixture.RunOnMainThread([&] {
+        auto& vm = fixture.app->DexVm().Vm();
+        const auto cls = vm.Linker().ResolveDescriptor("Landroid/os/Process;");
+        const auto method = vm.Linker().FindDirectMethod(cls, "setArgV0", "(Ljava/lang/String;)V");
+        REQUIRE(method.has_value());
+        const auto name = vm.NewStringUtf8(std::string(5000, 'n'));
+        const auto root = vm.ProtectReferences(std::array{name});
+        REQUIRE_FALSE(vm.Call(*method, std::array{VmValue::Ref(name)}).exception.IsValid());
+    });
+    CHECK(ReadVfsText(filesystem, "/proc/self/cmdline") == std::string(4095, 'n') + '\0');
+}
+
+TEST_CASE("VFS-05 guest file mmap publishes path offset and disappears after munmap") {
+    auto libc = MinimalLibcElf();
+    const ogplay::loader::Elf32ModuleInput module{"libc.so", libc, ogplay::memory::GuestAddress{0x10000000U}};
+    ogplay::runtime::VirtualFileSystem filesystem;
+    auto process =
+        ogplay::runtime::AndroidGuestProcess::Start({19, std::span{&module, 1}, {}, 64, 36, 1000, 1, &filesystem, {}});
+    filesystem.PutFile("/data/app/fixture-1.apk", std::vector<std::byte>(8192), false);
+    const auto fd = filesystem.Open("/data/app/fixture-1.apk", {.read = true});
+    const auto info = filesystem.DescriptorInfo(fd);
+    const auto& api = process->MemoryMappings();
+    const auto result = api.map({ogplay::memory::GuestAddress{}, 4096, 1, 1, fd, 1});
+    REQUIRE(result > 0);
+    filesystem.Close(fd);
+    const auto maps = ReadVfsText(filesystem, "/proc/self/maps");
+    CHECK(maps.find("r--s 00001000 00:02 " + std::to_string(info.inode) + " /data/app/fixture-1.apk\n") !=
+          std::string::npos);
+    REQUIRE(api.unmap(ogplay::memory::GuestAddress{static_cast<std::uint32_t>(result)}, 4096) == 0);
+    CHECK(ReadVfsText(filesystem, "/proc/self/maps").find("/data/app/fixture-1.apk") == std::string::npos);
+}
+
 TEST_CASE("VFS-05 guest proc maps exposes actual address space and retires with process") {
     auto libc = MinimalLibcElf();
     const ogplay::loader::Elf32ModuleInput module{"libc.so", libc, ogplay::memory::GuestAddress{0x10000000U}};
@@ -369,6 +431,7 @@ TEST_CASE("VFS-05 guest proc maps exposes actual address space and retires with 
         ogplay::runtime::AndroidGuestProcess::Start({19, std::span{&module, 1}, {}, 64, 36, 1000, 1, &filesystem, {}});
     CHECK(filesystem.Stat("/proc/self/maps").size == 0);
     const auto fd = filesystem.Open("/proc/self/maps", {.read = true});
+    const auto cmdline_fd = filesystem.Open("/proc/self/cmdline", {.read = true});
     std::string maps;
     std::array<std::byte, 17> chunk{};
     for (;;) {
@@ -387,6 +450,9 @@ TEST_CASE("VFS-05 guest proc maps exposes actual address space and retires with 
     CHECK(filesystem.Seek(fd, 0, ogplay::runtime::VfsSeekWhence::begin) == 0);
     CHECK(filesystem.Read(fd, chunk) > 0);
     filesystem.Close(fd);
+    CHECK_THROWS_AS(static_cast<void>(filesystem.Stat("/proc/self/cmdline")), ogplay::runtime::VfsError);
+    CHECK(filesystem.Read(cmdline_fd, chunk) == std::string_view{"app_process"}.size() + 1);
+    filesystem.Close(cmdline_fd);
 }
 
 TEST_CASE("Android guest proc memory values come from injected facts") {

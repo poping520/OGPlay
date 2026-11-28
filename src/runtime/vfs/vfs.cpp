@@ -1140,7 +1140,9 @@ VfsMappingSource VirtualFileSystem::CaptureMappingSource(const std::int32_t desc
     file->mapping_readers.push_back(token);
     std::shared_ptr<VfsMappingWriter> writer;
     if (open->writable) writer = std::make_shared<Impl::MappingWriter>(*impl_, file);
-    return {std::move(lease), open->readable, open->writable, std::move(writer), file->node_id};
+    const auto info = impl_->FileInfoLocked(*file, open->owner_id);
+    return {std::move(lease), open->readable, open->writable, std::move(writer),
+            file->node_id,    file->spelling, info.device,    info.inode};
 }
 
 std::shared_ptr<const VfsReadLease> VirtualFileSystem::Impl::CaptureReadLease(const std::int32_t descriptor,

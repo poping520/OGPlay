@@ -288,6 +288,8 @@ public:
     void NotifyLooperPollers();
     [[nodiscard]] dexvm::GuestMemoryAccess GuestMemoryAccess() const;
     [[nodiscard]] const GuestMemoryMappings& MemoryMappings() const noexcept;
+    // Best effort API19 ZipFileRO central-directory mapping; failures are recorded.
+    void MapApplicationArchiveDirectory(std::string_view path);
     void ProtectGuestReadOnly(memory::GuestAddress address, std::uint32_t size);
     void SetBitmapHooks(AndroidBitmapHooks hooks);
     void SetAssetManagerHooks(AndroidAssetManagerHooks hooks);

@@ -358,6 +358,7 @@ public:
                                 return count;
                             });
                     }
+                    session->Process().MapApplicationArchiveDirectory(context->package_resource_path);
                     context->package_version_code = manifest.version_code;
                     context->package_version_name = manifest.version_name.value_or("");
                     context->target_sdk_version = manifest.target_sdk.value_or(0U);

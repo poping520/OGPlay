@@ -1,6 +1,7 @@
 #include "runtime/boundary/core/boundary_symbols.h"
 #include "ogplay/runtime/dexvm/big_int_runtime.h"
 #include <set>
+#include "ogplay/core/byte_order.h"
 #include "ogplay/runtime/integration/native_activity_runtime.h"
 #include "ogplay/runtime/dexvm/guest_memory.h"
 #include "runtime/integration/dexvm_android/shared.h"
@@ -64,6 +65,68 @@ TEST_CASE("DexVM bridge publishes the guest VFS working directory") {
 TEST_CASE("Android app process installs the default encoded audio loader") {
     OrchestratedApp fixture{"fixture.MainActivity", true, false};
     CHECK(fixture.app->NativeProcess().SoundPoolMixer().Enabled());
+}
+
+TEST_CASE("VFS-05 APK startup maps the real central directory read only shared") {
+    OrchestratedApp fixture{"fixture.MainActivity", true, false};
+    auto& process = fixture.app->NativeProcess();
+    const auto mappings = process.MemoryMappings().describe();
+    const auto found =
+        std::ranges::find(mappings, fixture.context->package_resource_path, &ogplay::runtime::GuestFileMapping::path);
+    REQUIRE(found != mappings.end());
+    CHECK(found->shared);
+    CHECK(found->path == "/data/app/fixture-1.apk");
+    const auto& apk = *fixture.context->sealed_apk_bytes;
+    const auto eocd = apk.size() - 22;
+    const auto central = ogplay::core::ReadLittleEndian<std::uint32_t>(std::span{apk}, eocd + 16);
+    CHECK(found->offset == (central & ~4095U));
+    CHECK(found->range.Size() == ((apk.size() - found->offset + 4095) & ~std::uint64_t{4095}));
+    std::vector<std::byte> actual(apk.size() - found->offset);
+    process.GuestMemoryAccess().read(found->range.Start(), actual);
+    CHECK(std::equal(actual.begin(), actual.end(), apk.begin() + static_cast<std::ptrdiff_t>(found->offset)));
+    const auto fd = fixture.filesystem.Open("/proc/self/maps", {.read = true});
+    std::vector<std::byte> bytes(fixture.filesystem.DescriptorInfo(fd).size);
+    REQUIRE(fixture.filesystem.Read(fd, bytes) == bytes.size());
+    fixture.filesystem.Close(fd);
+    const std::string maps(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    CHECK(maps.find("r--s ") != std::string::npos);
+    CHECK(maps.find(" /data/app/fixture-1.apk\n") != std::string::npos);
+    CHECK_THROWS_AS(process.GuestMemoryAccess().write(found->range.Start(), std::span{actual}.first(1)),
+                    ogplay::memory::MemoryFault);
+}
+
+TEST_CASE("VFS-05 APK directory mapping stays bounded and skips malformed archives") {
+    using namespace ogplay;
+    OrchestratedApp fixture{"fixture.MainActivity", true, false};
+    auto& process = fixture.app->NativeProcess();
+    const std::array entries{std::pair{std::string{"asset"}, std::vector<std::byte>(128 * 1024, std::byte{0x71})}};
+    const auto apk = std::make_shared<const std::vector<std::byte>>(test::resources::Zip(entries));
+    const auto bytes_read = std::make_shared<std::uint64_t>(0);
+    fixture.filesystem.PutReadOnlyFile("/data/app/large-1.apk", apk->size(),
+                                       [apk, bytes_read](std::uint64_t offset, std::span<std::byte> destination) {
+                                           const auto count =
+                                               std::min<std::uint64_t>(destination.size(), apk->size() - offset);
+                                           std::copy_n(apk->data() + offset, count, destination.begin());
+                                           *bytes_read += count;
+                                           return static_cast<std::size_t>(count);
+                                       });
+    const auto before = process.MemoryMappings().describe().size();
+    process.MapApplicationArchiveDirectory("/data/app/large-1.apk");
+    auto files = process.MemoryMappings().describe();
+    REQUIRE(files.size() == before + 1);
+    const auto found = std::ranges::find(files, "/data/app/large-1.apk", &runtime::GuestFileMapping::path);
+    REQUIRE(found != files.end());
+    CHECK(found->offset == 128 * 1024);
+    CHECK(found->range.Size() == 4096);
+    CHECK(found->shared);
+    CHECK(*bytes_read <= 65557 + 4096);
+    std::vector<std::byte> actual(apk->size() - found->offset);
+    process.GuestMemoryAccess().read(found->range.Start(), actual);
+    CHECK(std::equal(actual.begin(), actual.end(), apk->begin() + static_cast<std::ptrdiff_t>(found->offset)));
+    fixture.filesystem.PutFile("/data/app/bad-1.apk", std::vector<std::byte>(22), false);
+    process.MapApplicationArchiveDirectory("/data/app/bad-1.apk");
+    CHECK(process.MemoryMappings().describe().size() == files.size());
+    CHECK(fixture.logger.Snapshot(core::LogLevel::warn, "runtime.asset").size() == 1);
 }
 
 TEST_CASE("ROM Application startup preserves order identity and native loads") {

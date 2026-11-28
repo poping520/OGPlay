@@ -2030,8 +2030,8 @@ note = "ROM Theme/TypedArray 使用 framework 和应用 ARSC 的真实配置、b
 
 [runtime.guest_proc_maps]
 status = "partial"
-test = "tests/memory/address_space_tests.cpp#VFS-05; tests/runtime/vfs_tests.cpp#VFS-05; tests/runtime/syscall_tests.cpp#VFS-05; tests/runtime/android_guest_call_session_tests.cpp#VFS-05"
-note = "按打开冻结的 /proc/self/maps 及当前 PID 别名报告 guest 页权限（含 PROT_NONE）。ELF 路径与 dladdr 同源，匿名区间路径为空，offset/device/inode 为 0。限制为 8192 个区间和 1 MiB；provider 退役后，旧 FD 仍可读取快照。未实现完整 procfs、stat/status。"
+test = "tests/memory/address_space_tests.cpp#VFS-05; tests/runtime/vfs_tests.cpp#VFS-05; tests/runtime/syscall_tests.cpp#VFS-05; tests/runtime/android_guest_call_session_tests.cpp#VFS-05; tests/runtime/application_startup_tests.cpp#VFS-05"
+note = "按打开冻结的 cmdline 与 ps/setArgV0 共用应用名；maps 报告 guest 页权限、ELF 路径及文件 mmap 路径、真实 offset、guest device/inode、s/p，支持当前 PID 别名。APK 启动只读共享映射中央目录所在页到 EOF，失败记账跳过。maps 上限 8192 区间/1 MiB，provider 退役后旧 FD 可读。未实现完整 procfs、stat/status、ZIP64 或多卷归档。"
 
 [runtime.guest_signals]
 status = "partial"

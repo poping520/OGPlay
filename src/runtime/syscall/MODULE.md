@@ -43,6 +43,10 @@ framework、execution 或 integration。
   SHARED WRITE 的只读 fd 及不可读 fd 返回 EACCES，非普通文件 ENODEV，坏 fd EBADF。
   文件绑定通过 dispatcher 共享间接状态提供同一个 VFS，先后绑定次序均支持。
   Java Posix.mmap/munmap/msync 和 native syscall 经同一进程映射入口使用相同地址空间、VFS fd 和区间账本。
+  所有 PRIVATE/SHARED 文件映射捕获同一 VFS 打开节点的规范 guest 路径及 guest device/inode，
+  另存文件字节 offset 与共享属性；关闭 fd 不影响记录。部分 munmap 和 MAP_FIXED 覆盖拆分时推进
+  右段 offset，完全退役时删除。`GuestMemoryMappings::describe` 在映射锁内返回按地址排序的
+  `GuestFileMapping` 值快照（区间、路径、起始 offset、device/inode、shared），不暴露内部状态。
   munmap/固定覆盖先准备拆分，再提交内存与区间账本；
   共享 R 区间持有 VFS 节点读保护，最后区间释放或进程 owner 退役时解除。
   msync 校验页对齐、标志及整个映射范围，PRIVATE 和 SHARED R 文件快照校验后成功，无需回写。

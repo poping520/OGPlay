@@ -12,6 +12,10 @@ JSON 值为所属文档的借用视图，回调结束/文档销毁后失效；�
 SDL 动态库与桌面共享；RunGame 的状态行默认 stdout，CLI library run 可选 stderr 以保持 JSON 输出。
 验证：ogplay_app_tests、frontend.app_entrypoints（含导出/导入审计）、frontend.run_apk_options 和真实 APK 有界复跑。
 
+`HttpsGet`（https.h）：启动器元数据用的阻塞 HTTPS GET（目前只有新版本检查），经 HAL 宿主 socket、解析器与宿主 TLS 引擎，
+端口 443、HTTP/1.1 `Connection: close`，支持 Content-Length/chunked/至关闭；服务端链须通过宿主信任根，主机名仅作 SNI、不与证书比对。
+整次交换受超时与取消回调约束（解析器阻塞除外），超出体积上限、TLS/帧错误抛 runtime_error；不承载 guest 流量。
+
 `UiMessage`（ui_message.h）是启动器界面消息：Web UI 目录的语义 ID 加 ICU 参数，宿主不措辞界面文字；
 `UiError<Base>` 与 LibraryError 经导出的 `UiMessageSource` 携带它，`FindUiMessage` 取出，what() 留作 CLI/日志诊断文本。
 `UiLanguage`/`UiText` 提供并排、编译期完整性校验的九语宿主文案（原生菜单、托盘、选择器、关闭确认，不经 Web UI）；只接受 zh-CN/zh-TW/en-US/ja-JP/ko-KR/ru-RU/es-ES/pt-BR/fr-FR，

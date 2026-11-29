@@ -206,6 +206,39 @@ app::ConsoleResponse GuiRpcService::Request(std::string_view method, app::JsonVa
             writer.Add(root, "result", result);
             return {true, writer.Serialize(root)};
         }
+        if (method == "update.status" || method == "update.check") {
+            CheckFields(params, {});
+            if (!host_.update_status || !host_.check_update) throw GuiTextError({"host.error.noUpdateCheck"});
+            const auto started = method == "update.check" && host_.check_update();
+            const auto status = host_.update_status();
+            app::JsonWriter writer;
+            const auto root = writer.Object(), result = writer.Object();
+            writer.AddString(result, "current", status.current);
+            if (status.latest)
+                writer.AddString(result, "latest", *status.latest);
+            else
+                writer.AddNull(result, "latest");
+            if (status.checked_at)
+                writer.AddInteger(result, "checked_at", *status.checked_at);
+            else
+                writer.AddNull(result, "checked_at");
+            writer.AddBool(result, "checking", status.checking);
+            writer.AddBool(result, "failed", status.failed);
+            writer.AddBool(result, "available", status.available);
+            if (method == "update.check") writer.AddBool(result, "started", started);
+            writer.Add(root, "result", result);
+            return {true, writer.Serialize(root)};
+        }
+        if (method == "update.open_release") {
+            CheckFields(params, {});
+            if (!host_.open_url) throw GuiTextError({"host.error.noOpenUrl"});
+            host_.open_url(kOgplayLatestReleaseUrl);
+            app::JsonWriter writer;
+            const auto root = writer.Object(), result = writer.Object();
+            writer.AddBool(result, "opened", true);
+            writer.Add(root, "result", result);
+            return {true, writer.Serialize(root)};
+        }
         if (method == "controls.open") {
             CheckFields(params, {"installation_id"});
             const auto id = RequiredString(params, "installation_id");

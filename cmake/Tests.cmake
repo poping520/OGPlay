@@ -339,7 +339,7 @@ ogplay_add_test_executable(ogplay_app_tests
     tests/frontend/library_store_tests.cpp tests/frontend/library_lock_tests.cpp
     tests/frontend/cli_library_tests.cpp tests/frontend/apk_fixture.cpp tests/frontend/app_serialization_tests.cpp
     tests/frontend/gui_import_tests.cpp tests/frontend/gui_launch_tests.cpp
-    tests/frontend/gui_rpc_tests.cpp tests/frontend/gui_view_model_tests.cpp
+    tests/frontend/gui_rpc_tests.cpp tests/frontend/gui_update_check_tests.cpp tests/frontend/gui_view_model_tests.cpp
     tests/frontend/library_visuals_tests.cpp tests/frontend/data_hint_tests.cpp
     tests/frontend/archive_import_tests.cpp tests/frontend/zip_fixture.cpp)
 target_link_libraries(ogplay_app_tests PRIVATE ogplaycore ogplay_cli_app ogplay_desktop_app)

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import type { LibraryItem } from '../shared/rpc';
 import { t } from '../shared/i18n';
 import { has } from '../shared/features';
+import { useUpdate } from '../shared/update';
 import { externalText, filters as allFilters, lastRunText, profileText, statusDetail, statusOf, versionLabel, visibleItems } from '../library/library';
 import { useLauncher, type Launcher } from '../library/launcher';
 import { sorts } from '../library/sort-menu';
@@ -42,6 +43,7 @@ export function PhoneApp() {
   const [info, setInfo] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [splash, setSplash] = useState(true);
+  const update = useUpdate();
   useEffect(() => { if (!filters.some(([value]) => value === filter)) setFilter('all'); }, [filter]);
   // The filter row scrolls away with the games and slides back on the first scroll up (sticky, moved off screen).
   // Over the page background it is bare, like the top bar; only games scrolled under it get a backing.
@@ -176,7 +178,7 @@ export function PhoneApp() {
         {library.items.length > 0 && <button class="ph-icon" aria-label={view === 'carts' ? t('library.viewIcons') : t('library.viewCartridges')}
           onClick={() => setView(view === 'carts' ? 'icons' : 'carts')}><Glyph name={view === 'carts' ? 'icons' : 'cartridge'} /></button>}
         <button class="ph-icon" aria-label={t('library.search.label')} aria-pressed={searchOpen || !!query} onClick={() => searchOpen || query ? closeSearch() : openSearch()}><Glyph name="search" /></button>
-        <button class="ph-icon" aria-label={t('common.settings')} disabled={busy || importing} onClick={() => push({ kind: 'settings' })}><Glyph name="settings" /></button>
+        <button class="ph-icon" aria-label={update?.available ? t('library.settingsUpdate') : t('common.settings')} disabled={busy || importing} onClick={() => push({ kind: 'settings' })}><Glyph name="settings" />{update?.available && <i class="update-dot" aria-hidden="true" />}</button>
       </header>
       {(searchOpen || query) && <div class="ph-search">
         <Glyph name="search" />

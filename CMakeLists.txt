@@ -648,7 +648,7 @@ endif()
 # Application facade aggregates runtime and shared library domain only.
 add_library(ogplaycore SHARED
     src/frontend/app/json.cpp src/frontend/app/logging.cpp src/frontend/app/encoding.cpp
-    src/frontend/app/dex_surface.cpp src/frontend/app/dex_run.cpp src/frontend/app/ui_text.cpp src/frontend/app/game_run.cpp src/frontend/app/services.cpp src/frontend/game/run_options.cpp
+    src/frontend/app/dex_surface.cpp src/frontend/app/dex_run.cpp src/frontend/app/ui_text.cpp src/frontend/app/game_run.cpp src/frontend/app/services.cpp src/frontend/app/https.cpp src/frontend/game/run_options.cpp
     src/frontend/game/run_game.cpp src/frontend/game/run_report.cpp)
 target_link_libraries(ogplaycore PRIVATE
     OGPlay::Frontend "$<LINK_LIBRARY:WHOLE_ARCHIVE,ogplay_library>" OGPlay::Hal OGPlay::Loader OGPlay::Runtime)
@@ -701,7 +701,8 @@ add_library(ogplay_launcher_rpc STATIC EXCLUDE_FROM_ALL
     src/frontend/gui/launch.cpp src/frontend/gui/dashboard.cpp
     src/frontend/gui/rpc.cpp src/frontend/gui/rpc_import.cpp
     src/frontend/gui/rpc_settings.cpp src/frontend/gui/rpc_data_hint.cpp src/frontend/gui/view_model.cpp
-    src/frontend/gui/credits.cpp src/frontend/gui/platform.cpp src/frontend/gui/launcher_services.cpp)
+    src/frontend/gui/credits.cpp src/frontend/gui/platform.cpp src/frontend/gui/launcher_services.cpp
+    src/frontend/gui/update_check.cpp)
 target_link_libraries(ogplay_launcher_rpc PUBLIC ogplaycore)
 target_include_directories(ogplay_launcher_rpc PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_include_directories(ogplay_launcher_rpc SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ext-boost")

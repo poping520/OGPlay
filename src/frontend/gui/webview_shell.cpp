@@ -161,6 +161,8 @@ int RunGuiCommand(int argc, const char* const argv[], app::Logger& logger) {
             view->SetShellText(ShellText(language));
         };
         GuiRpcService rpc(store, app::ExecutablePath(), std::move(host));
+        // Smoke runs stay offline.
+        if (!options.smoke_frames) services.StartUpdateCheck();
         // WebView teardown drains callbacks the page already queued: destroy it while rpc is
         // still alive, and refuse those late callbacks because view is already null by then.
         bool closing{};

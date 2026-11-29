@@ -87,6 +87,10 @@ std::string UtcTimestamp() {
     return hal::Clock::UtcTimestamp();
 }
 
+std::int64_t UnixTimeMillis() {
+    return hal::Clock::HostUnixTimeMillis();
+}
+
 std::uint64_t MonotonicClock::NowNs() {
     return hal::Clock::SteadyTimestampNs();
 }

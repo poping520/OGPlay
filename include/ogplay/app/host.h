@@ -25,6 +25,8 @@ OGPLAYCORE_API LibraryRootLocation DefaultLibraryLocation();
 // The host OS as CMAKE_SYSTEM_NAME spells it: Windows, Darwin, Linux or Android.
 OGPLAYCORE_API std::string HostPlatformName();
 OGPLAYCORE_API std::string UtcTimestamp();
+// Host UTC wall time in Unix milliseconds, for launcher metadata (never guest time).
+OGPLAYCORE_API std::int64_t UnixTimeMillis();
 OGPLAYCORE_API std::string NewControlToken();
 
 class OGPLAYCORE_API MonotonicClock final {

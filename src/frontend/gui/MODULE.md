@@ -95,6 +95,14 @@ ogplay_desktop_app，Android 外壳见 `frontend/android`。
   只对就绪实例打开；`dashboard.list` 带 `key_editor_status/detail`，从不返回令牌。
 - `about.open_repository {}`：用系统浏览器打开 OGPlay 的 GitHub 仓库（关于页 Star 卡片）；URL 固定在宿主
   （`kOgplayRepositoryUrl`），页面不传网址。桌面经 `SDL_OpenURL`，Android 经 `LauncherBridge.openUrl`（ACTION_VIEW）。
+- `update.status {}` / `update.check {}` / `update.open_release {}`：OGPlay 新版本检查（`UpdateChecker`，`LauncherServices` 持有）。
+  返回 `{current, latest|null, checked_at|null（Unix ms）, checking, failed, available}`，check 另带 `started`。
+  后台线程经 `app::HttpsGet` 读 GitHub `releases/latest` 的 `tag_name`（404 视为尚无发布），数字点分版本比较（忽略前缀 v
+  与 -/+ 后缀，不可解析不算新版）。自动检查（桌面非冒烟启动、Android 启动器创建时各一次）受 24 小时节流：
+  上次成功检查不足 24 小时（时钟回拨不阻止）不联网，沿用保存结果；`update.check` 为手动检查，不受节流（仅检查进行中时
+  `started:false`），成功后同样计入节流。只有成功才计入并原子写入 `<library-root>/update-check.json`，失败仅置 `failed`。
+  宿主析构取消并 join 检查线程。
+  open_release 只打开固定的 `kOgplayLatestReleaseUrl`，页面不传网址；本版不下载安装包。
 - `about.credits {}` / `about.notices {id}`：关于页开源致谢；`parent` 指向引入该项目的已列项目（须排在其前），OGPlay 直接使用的项目没有此字段。单文件 `data/credits.json` 内嵌许可证原文，由
   `tools/credits.py` 生成（`--check` 检查过期）；项目可带非空 `platforms` 数组（`Windows`/`Darwin`/`Linux`），省略则通用。
   可选 `original_url` 记录原始仓库，经 RPC 原样传递；填写时界面分别显示“当前使用仓库”（`url`）和“原始仓库”，未填写保持单一 URL 展示。

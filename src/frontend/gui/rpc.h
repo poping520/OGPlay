@@ -12,6 +12,7 @@
 #include "ogplay/app/ui_text.h"
 #include "frontend/gui/launch.h"
 #include "frontend/gui/platform.h"
+#include "frontend/gui/update_check.h"
 #include "frontend/gui/view_model.h"
 
 namespace ogplay::frontend {
@@ -23,6 +24,8 @@ using namespace ogplay::app;
 
 // The project page the About page's Star card opens; fixed here so the page never names a URL to open.
 inline constexpr std::string_view kOgplayRepositoryUrl = "https://github.com/poping520/OGPlay";
+// The release page the About page's update button opens.
+inline constexpr std::string_view kOgplayLatestReleaseUrl = "https://github.com/poping520/OGPlay/releases/latest";
 
 // Host operations are explicit callbacks; the RPC model has no SDL/WebView dependency.
 struct GuiRpcHost final {
@@ -58,8 +61,12 @@ struct GuiRpcHost final {
     // single_game platforms: bring the running game (by installation id) back to the front, or ask it to quit.
     std::function<void(std::string_view)> resume;
     std::function<void(std::string_view)> stop;
-    // Opens an http(s) page in the system browser (about.open_repository).
+    // Opens an http(s) page in the system browser (about.open_repository, update.open_release).
     std::function<void(std::string_view)> open_url;
+    // OGPlay release check (update.status / update.check); update.check is a check by hand, never held off by the
+    // 24-hour limit of the automatic one. False when a check is already running.
+    std::function<UpdateStatus()> update_status;
+    std::function<bool()> check_update;
 };
 
 class GuiRpcService final {

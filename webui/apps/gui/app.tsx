@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { rpc, type LibraryItem } from './shared/rpc';
 import { t, tj } from './shared/i18n';
 import { has } from './shared/features';
+import { useUpdate } from './shared/update';
 import { cycle, externalText, filters, lastRunText, profileText, statusDetail, statusOf, versionLabel, visibleItems } from './library/library';
 import { useLauncher } from './library/launcher';
 import { SettingsPage } from './settings/settings-page';
@@ -37,6 +38,8 @@ export function App() {
   const [context, setContext] = useState<{ id: string; x: number; y: number } | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const update = useUpdate();
+  const settingsLabel = update?.available ? t('library.settingsUpdate') : t('common.settings');
   const [viewing, setViewing] = useState(false);
   const [splash, setSplash] = useState(true);
   const [heroShown, setHeroShown] = useState(false);
@@ -307,7 +310,7 @@ export function App() {
         <button class="round" aria-label={view === 'icons' ? t('library.viewCartridges') : t('library.viewIcons')} title={view === 'icons' ? t('library.viewCartridges') : t('library.viewIcons')}
           disabled={!library.items.length} onClick={() => setView(view === 'icons' ? 'carts' : 'icons')}><Glyph name={view === 'icons' ? 'cartridge' : 'icons'} /></button>
         <button class="round" aria-label={t('library.refresh.label')} title={t('library.refresh.short')} disabled={busy || loading} onClick={() => void refresh().catch(report)}><Glyph name="reload" /></button>
-        <button class="round" aria-label={t('common.settings')} title={t('common.settings')} disabled={busy || importing} onClick={() => setSettingsOpen(true)}><Glyph name="settings" /></button>
+        <button class="round" aria-label={settingsLabel} title={settingsLabel} disabled={busy || importing} onClick={() => setSettingsOpen(true)}><Glyph name="settings" />{update?.available && <i class="update-dot" aria-hidden="true" />}</button>
         <Clock />
       </div>
     </header>

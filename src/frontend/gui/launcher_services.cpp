@@ -66,7 +66,11 @@ LibraryViewContext BuildContext(const LibraryStore& store, std::vector<std::stri
 
 }  // namespace
 
-LauncherServices::LauncherServices(LibraryStore& store, app::Logger& logger) : store_(store), logger_(logger) {
+LauncherServices::LauncherServices(LibraryStore& store, app::Logger& logger)
+    : store_(store),
+      logger_(logger),
+      updates_(std::make_unique<UpdateChecker>(store.Root() / "update-check.json", OGPLAY_VERSION,
+                                               FetchLatestOgplayRelease, [] { return UnixTimeMillis(); }, &logger)) {
     // Bundled demos are read once; a broken one is logged and leaves the launcher without demos.
     try {
         demos_ = FindBundledDemos(BundledDataPaths().root / "demos", ProfileCatalog::LoadBundled());
@@ -81,6 +85,10 @@ void LauncherServices::SeedDemos() {
     for (const auto& id : SeedBundledDemos(store_, demos_, UtcTimestamp()))
         logger_.Write(LogLevel::info, "frontend.gui.demo", "demo game added to the library", {},
                       {{"installation_id", id}});
+}
+
+void LauncherServices::StartUpdateCheck() {
+    static_cast<void>(updates_->Check());
 }
 
 UiLanguage LauncherServices::Language() const {
@@ -137,6 +145,8 @@ GuiRpcHost LauncherServices::Host(std::function<std::vector<std::string>()> runn
         return packages;
     };
     host.seed_demos = [this] { SeedDemos(); };
+    host.update_status = [this] { return updates_->Status(); };
+    host.check_update = [this] { return updates_->Check(true); };
     return host;
 }
 

@@ -7,6 +7,8 @@ import { Note, Paths, SettingsFrame, useAutoSave, useToast } from './settings-ui
 import { IconPreview } from './icon-preview';
 import { Credits } from './credits';
 import { StarCard } from './star-card';
+import { UpdateCard } from './update-card';
+import { useUpdate } from '../shared/update';
 import { deviceDisplay, ScreenSizeNote, screenFields } from './screen-size';
 import { groupAvailable, has } from '../shared/features';
 import { skinOf } from '../kit';
@@ -16,6 +18,7 @@ export function SettingsPage({ onBack, onSaved }: { onBack: () => void; onSaved:
   const [group, setGroup] = useState<string>('general');
   const [busy, setBusy] = useState(false);
   const [toast, say] = useToast();
+  const update = useUpdate();
   const lock = useRef(false);
   const store = useAutoSave<Settings>({
     load: () => rpc<Settings>('settings.get'),
@@ -49,6 +52,7 @@ export function SettingsPage({ onBack, onSaved }: { onBack: () => void; onSaved:
       <Paths rows={[[t('common.version'), saved.facts.ogplay_version ?? t('common.unknown')]]} />
       {factRows(facts).map(([label, value]) => <details key={label} class="fact"><summary>{label}</summary><pre>{value}</pre></details>)}
       {actions(<button class="mini" disabled>{t('settings.global.exportDiagnostics')}<em>{t('settings.notAvailableYet')}</em></button>)}</Note>
+      <UpdateCard onError={setError} />
       <Credits /></>,
   } : {};
   const end: Record<string, ComponentChildren> = {
@@ -62,7 +66,7 @@ export function SettingsPage({ onBack, onSaved }: { onBack: () => void; onSaved:
   const resetKeys = saved ? shownFields(saved.fields, saved.reserved_visible).filter(field => draft[field.key] !== field.initial).map(field => field.key) : [];
   return <SettingsFrame skin={skin} crumb={<b>{t('settings.global.title')}</b>} idle={t('settings.global.subtitle')} resetLabel={t('settings.restoreDefaults')}
     resetTitle={t('settings.confirmRestoreDefaults', { n: resetKeys.length })} resetKeys={resetKeys} busy={busy} saving={store.saving} loaded={!!saved}
-    groupsTitle={t('settings.global.title')} groups={groups.filter(([key]) => groupAvailable(key))} group={group} setGroup={setGroup} fields={overlayFields(screenFields(saved?.fields ?? [], draft, display), draft)} reservedVisible={saved?.reserved_visible ?? true}
+    groupsTitle={t('settings.global.title')} groups={groups.filter(([key]) => groupAvailable(key))} group={group} setGroup={setGroup} badges={{ about: !!update?.available }} fields={overlayFields(screenFields(saved?.fields ?? [], draft, display), draft)} reservedVisible={saved?.reserved_visible ?? true}
     model={field => ({ value: draft[field.key] ?? field.initial, disabled: busy })}
     change={(field, value) => store.edit(current => ({ ...current, [field.key]: value }))}
     browse={field => void run(async () => { const path = await pickPath('directory'); if (path) store.edit(current => ({ ...current, [field.key]: path })); })}

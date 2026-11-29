@@ -355,3 +355,7 @@
   .float, .ghost-cart, .floor, .splash, .splash *, .viewer-info > *, .splash-bar::after, .hero-cart .cart-foil, .cart-led.running::after, .led.running { animation: none; }
   .console .pill, .tilt { transition: none; }
 }
+
+/* An OGPlay update is waiting (shared/update.ts): a red dot on the settings button's corner. */
+.update-dot { position: absolute; top: 2px; right: 2px; width: 9px; height: 9px; border-radius: 50%; background: #ff3b30; box-shadow: 0 0 0 2px rgba(10,10,16,.85); pointer-events: none; }
+.console .round, .ph-icon { position: relative; }

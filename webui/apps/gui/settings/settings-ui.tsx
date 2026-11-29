@@ -26,13 +26,14 @@ const ICON: Record<string, string> = {
   data: '<path d="M21 8v12H3V8"/><path d="M1 4h22v4H1zM10 12h4"/>',
   compatibility: '<path d="M10 3h4v3a2 2 0 1 0 0 4v0h3v4h-3a2 2 0 1 0 0 4v3h-4v-3a2 2 0 1 0-4 0v3H3v-7h3a2 2 0 1 0 0-4H3V6h7z"/>',
   about: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v0"/>',
+  update: '<path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4"/><path d="M12 8v7M9 12l3 3 3-3"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v0"/>',
 };
 // glass skin: each group has its own glossy chip colours
 const TINT: Record<string, [string, string]> = {
   general: ['#ff8be0', '#c13dff'], display: ['#ffd36e', '#ff6a3d'], data: ['#9bf3b4', '#16a34a'], input: ['#b9c3ff', '#5b4cf0'],
   audio: ['#7ff5cf', '#10a39a'], device: ['#86e3ff', '#5b4cf0'], performance: ['#ffd36e', '#ff4f7b'], network: ['#9fd0ff', '#2563eb'],
-  diagnostics: ['#ffb1c1', '#e11d5c'], developer: ['#d2c2ff', '#7c3aed'], about: ['#fff07a', '#f59e0b'], compatibility: ['#f7b5ff', '#a21caf'],
+  diagnostics: ['#ffb1c1', '#e11d5c'], developer: ['#d2c2ff', '#7c3aed'], about: ['#fff07a', '#f59e0b'], update: ['#9bf3b4', '#16a34a'], compatibility: ['#f7b5ff', '#a21caf'],
   info: ['#9fd0ff', '#2563eb'], warn: ['#ffd36e', '#ff8a3d'],
 };
 // `glyph` draws a setting's own icon (setting-icons.ts) on its group's chip.
@@ -357,6 +358,7 @@ export interface FrameProps {
   groups: readonly (readonly [string, string])[];
   group: string;
   setGroup: (group: string) => void;
+  badges?: Record<string, boolean>;               // groups marked with a dot (About: an OGPlay update)
   fields: SettingField[];                        // all fields of the page
   reservedVisible: boolean;                      // false in release builds: reserved rows (and groups left empty) hidden
   sectionBefore?: Record<string, string>;
@@ -470,7 +472,7 @@ function ConsoleFrame(props: FrameProps) {
       <nav class="groups" aria-label={props.groupsTitle}>{groups.map(([key, label]) => {
         const count = fields.filter(field => field.group === key).length;
         return <button key={key} class={key === group ? 'on' : ''} aria-current={key === group ? 'page' : undefined} onClick={() => selectGroup(key)}>
-          <GroupIcon name={key} />{t(label)}<span class="n">{count || ''}</span></button>;
+          <GroupIcon name={key} />{t(label)}{props.badges?.[key] && <i class="update-dot" aria-hidden="true" />}<span class="n">{count || ''}</span></button>;
       })}</nav>
       <div class="cfg-file">{props.fileLabel}<span title={props.filePath}><span dir="ltr">{props.filePath}</span></span></div>
     </aside>
@@ -560,7 +562,7 @@ function PhoneFrame(props: FrameProps) {
           <p class="cfg-idle">{props.idle}</p>
           <nav class="groups" aria-label={props.groupsTitle}>{groups.map(([key, label]) => {
             const count = fields.filter(field => field.group === key).length;
-            return <button key={key} onClick={() => openGroup(key)}><GroupIcon name={key} />{t(label)}<span class="n">{count || ''}</span><NextIcon /></button>;
+            return <button key={key} onClick={() => openGroup(key)}><GroupIcon name={key} />{t(label)}{props.badges?.[key] && <i class="update-dot" aria-hidden="true" />}<span class="n">{count || ''}</span><NextIcon /></button>;
           })}</nav>
           <div class="cfg-acts">
             <button disabled={props.busy || props.saving} onClick={props.reload}><Glyph name="reload" />{t('settings.reload')}</button>

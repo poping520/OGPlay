@@ -362,3 +362,9 @@ details.credit details.credit { background: rgba(255,255,255,.04); }
 .cfg.skin-glass dialog { border-radius: 30px; }
 .cfg.skin-glass dialog .kicker { color: #ffd65c; }
 .cfg.skin-glass dialog li { background: rgba(255,255,255,.12); }
+
+/* About: OGPlay release check (update-card.tsx); the About group carries the same dot as the settings button. */
+.cfg .groups .update-dot { position: static; flex: none; margin-left: -6px; box-shadow: none; }
+.note p.update-new { color: #9bf3b4; }
+.cfg .mini.accent { background: linear-gradient(135deg, #22c55e, #16a34a); color: #fff; }
+.cfg .mini.accent:hover:not(:disabled) { background: linear-gradient(135deg, #34d870, #1bb455); }

@@ -175,6 +175,7 @@ public:
         };
         rpc_ =
             std::make_unique<GuiRpcService>(*store_, std::filesystem::path{}, std::move(host), GuiPlatform::Android());
+        services_->StartUpdateCheck();
         logger_.Write(app::LogLevel::info, "frontend.android.launcher", "launcher ready", {},
                       {{"library_root", PathUtf8(root)}});
     }

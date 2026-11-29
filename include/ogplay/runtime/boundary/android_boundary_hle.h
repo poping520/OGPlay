@@ -247,6 +247,9 @@ public:
     void CloseManagedSurface();
     [[nodiscard]] const BionicHleSymbolProvider& Symbols() const noexcept;
     [[nodiscard]] cpu::HostCallHook FastHostCallHook() noexcept;
+    // For renewable native frames: watchdog-renewing exports stay on the
+    // slow boundary so HandleWithProgress classifies them.
+    [[nodiscard]] cpu::HostCallHook RenewableFastHostCallHook() noexcept;
     [[nodiscard]] SupervisorCallProgress HandleWithProgress(cpu::Cpu& cpu, const cpu::RunResult& stopped);
     // Compatibility wrapper for boundary-only consumers.
     [[nodiscard]] bool Handle(cpu::Cpu& cpu, const cpu::RunResult& stopped);

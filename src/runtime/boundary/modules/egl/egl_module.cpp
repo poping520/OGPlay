@@ -1045,7 +1045,8 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
                 if (presentation) {
                     // Like a BufferQueue swap: queue the frame behind a fence and return. The collector
                     // publishes it once the GPU completes; a surface change retires the pipeline first.
-                    if (guest_graphics_retired_.load(std::memory_order_acquire) || !presentation->readback->Enqueue()) {
+                    if (guest_graphics_retired_.load(std::memory_order_acquire) ||
+                        !presentation->readback->Enqueue(*frame)) {
                         restore();
                         SetError(tid, kEglBadNativeWindow);
                         return 0U;

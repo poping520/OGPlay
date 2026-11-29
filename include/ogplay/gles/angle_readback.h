@@ -21,9 +21,11 @@ public:
     AsyncAngleReadback(const AsyncAngleReadback&) = delete;
     AsyncAngleReadback& operator=(const AsyncAngleReadback&) = delete;
     [[nodiscard]] bool Matches(const AngleFrame& source) const noexcept;
-    // False when retired; otherwise queues current pixels. Backpressure only
-    // when both bounded slots are occupied. All producer pack state is restored.
-    [[nodiscard]] bool Enqueue();
+    // False when retired; otherwise queues the current pixels of source, which
+    // must be the frame this pipeline was created from and current on the
+    // calling thread. Backpressure only when both bounded slots are occupied.
+    // All producer pack state is restored.
+    [[nodiscard]] bool Enqueue(AngleFrame& source);
     void RethrowFailure() const;
     void Stop();
 private:

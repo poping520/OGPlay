@@ -70,10 +70,12 @@
   两种编码均使用仓库固定 commit 的官方 `stb_image_write`，禁止退回 stored-block PNG。
 - 调试接口与 CI 断言读取同一份状态。
 - Dashboard 响应附带真实宿主 `process_id`，供启动器核对所跟踪进程，避免端口冲突误连。
-- Dashboard schema 1 的 section 为 session/diagnostics/gpu/vfs/audio/capabilities/log/dexvm/jni/memory/cpu/libraries/ui/video，携带
+- Dashboard schema 1 的 section 为 session/diagnostics/gpu/vfs/audio/capabilities/log/dexvm/jni/memory/cpu/libraries/ui/video/perf，携带
   status/captured_at_steady_ns/generation；未连接、忙碌、异常为 unavailable + null，部分来源
   与截断为 partial。无来源 generation 沿用诊断约定 0，不冒充 frame。overview 保留 session
   顶栏数据，其余只给状态；thread 用 guest_tid/context_token 关联，pacer/lifecycle 为共享状态。
+  perf 为 `core::PerfSnapshot` 的进程级单调累计（CPU 退出原因、快速宿主调用、native 调用与耗时、
+  呈现读回/上传次数与耗时），速率由两次快照之差除以 captured_at_steady_ns 之差得出。
 - Dashboard 事件环默认 4096（上限 4096），每次最多 1000；sequence 是服务观察顺序，
   source_sequence 保留来源序号。支持 syscall/native/dexvm/lifecycle；gc/gles_error/audio_underrun/capability_miss/vfs_flush
   来自累计计数观测差值，显式 observed_only/observed_at_steady_ns/delta，首次从零基线观测。

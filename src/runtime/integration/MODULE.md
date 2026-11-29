@@ -381,8 +381,9 @@ glue child 和销毁；child 异常必须唤醒 waiter，在 root/帧/输入边�
 supersample_factor 受检为 1..4，guest 保持逻辑尺寸，由 ANGLE 放大并确定性 resolve。
 DiagnosticState 只收稳定 ID/整数/执行进展；A32 slice observer 由上层注入，可限定宿主线程。
 外部 observer 未限定时覆盖所有线程；限定后仅在该线程调用，其他线程可使用普通 HLE
-快路。内部诊断、取消、预算与 clone 首错观察不受该限定影响，renewable/cleanup 仍走
-runner。JNI 保留 runner 分派以先发布当前 CPU，支持 Java→native 嵌套重入；JNI fast fault
+快路。内部诊断、取消、预算与 clone 首错观察不受该限定影响；cleanup 全走 runner，renewable
+JNI 帧只把集中进展清单中的续期导出（eglSwapBuffers、BufferQueue.Enqueue）留给 runner 分类，其余
+HLE 走快路，取消与诊断在时间片边界观察。JNI 保留 runner 分派以先发布当前 CPU，支持 Java→native 嵌套重入；JNI fast fault
 交回原 dispatcher 还原首错。GPU trace 只写
 固定 raw ring（最近 2048 调用）与独立 mutex，文本延迟格式化；TryTrace 不竞争主 boundary
 锁，不伪造扩展/FBO/限制。debug 层不得反向依赖 integration。

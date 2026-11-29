@@ -35,7 +35,7 @@
 - **EGL 与窗口验收**：原生 EGL 生产者仍沿单向 pacer；真实 context loss、多窗口/透明 Activity、GLES1 vertex-array 原路径及跨平台未验收。
   复核入口：原生 EGL 游戏帧推进/关闭、窗口 relaunch 和现有场景；Java EGL 双向同步不覆盖原生自建循环。
 - **呈现读回**（后续优化）：实时会话的 Java EGL 窗口 swap 与 FrameService 已用 PBO+fence 异步读回，
-  但仅 Metal 启用，D3D11/Vulkan 等后端仍在生产线程同步读回；超采样仍整帧读回后在 collector 上 CPU
+  Metal/Vulkan 启用（RGB565 surface 先经 GPU 转为 RGBA8），D3D11 仍在生产线程同步读回；超采样仍整帧读回后在 collector 上 CPU
   降采样，可改为 GPU blit 后只读逻辑尺寸。终态是 GPU 常驻 buffer 队列（IOSurface/D3D 共享句柄/
   AHardwareBuffer）与 GPU 合成，只在截图/诊断时读回，需先把 WindowSystem 改为 GPU 合成。
   复核入口：`rom_window_integration_tests.cpp` 的 realtime GLSurfaceView 用例与 Wild Blood 菜单帧率对照。

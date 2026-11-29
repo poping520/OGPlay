@@ -4,6 +4,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #if OGPLAY_HAS_ANGLE
@@ -23,7 +24,98 @@ void ValidateCount(const std::size_t count, const char* resource) {
     }
 }
 
+#if OGPLAY_HAS_ANGLE
+bool HasExtensionToken(const char* const extensions, const std::string_view token) {
+    if (extensions == nullptr) return false;
+    const std::string_view list(extensions);
+    for (std::size_t start = 0; start < list.size();) {
+        const auto end = list.find(' ', start);
+        if (list.substr(start, end - start) == token) return true;
+        if (end == std::string_view::npos) break;
+        start = end + 1;
+    }
+    return false;
+}
+#endif
+
 }  // namespace
+
+AngleFrame::PresentationReadScope::PresentationReadScope(AngleFrame& frame)
+    : converted_(frame.ConvertPresentationSource()) {}
+
+AngleFrame::PresentationReadScope::~PresentationReadScope() {
+#if OGPLAY_HAS_ANGLE
+    // Conversion only runs while the read binding is the default surface.
+    if (converted_) glBindFramebuffer(GL_READ_FRAMEBUFFER, 0U);
+#endif
+}
+
+bool AngleFrame::ConvertPresentationSource() {
+#if OGPLAY_HAS_ANGLE
+    // Packed and multisampled defaults are private FBOs with their own read
+    // path; RGBA8/RGB888 surfaces already read without a format conversion.
+    if (color_format_ != EglColorFormat::rgb565 || private_default_ || multisample_framebuffer_ != 0U ||
+        presentation_conversion_unavailable_ || width_ == 0U || height_ == 0U ||
+        width_ > static_cast<std::uint32_t>((std::numeric_limits<GLint>::max)()) ||
+        height_ > static_cast<std::uint32_t>((std::numeric_limits<GLint>::max)()))
+        return false;
+    const bool es3 = ClientVersion() >= 3;
+    using Blit = void (*)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum);
+    Blit blit{};
+    if (es3) {
+        blit = &glBlitFramebuffer;
+    } else if (HasExtensionToken(reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS)), "GL_NV_framebuffer_blit") &&
+               HasExtensionToken(reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS)), "GL_OES_rgb8_rgba8")) {
+        blit = reinterpret_cast<Blit>(eglGetProcAddress("glBlitFramebufferNV"));
+    }
+    if (blit == nullptr) {
+        presentation_conversion_unavailable_ = true;
+        return false;
+    }
+    GLint read{}, draw{}, renderbuffer{};
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+    if (read != 0) return false;
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
+    glGetIntegerv(GL_RENDERBUFFER_BINDING, &renderbuffer);
+    const bool scissor = glIsEnabled(GL_SCISSOR_TEST) == GL_TRUE;
+    const bool discard = es3 && glIsEnabled(GL_RASTERIZER_DISCARD) == GL_TRUE;
+    const auto width = static_cast<GLint>(width_), height = static_cast<GLint>(height_);
+    bool complete = true;
+    if (presentation_framebuffer_ == 0U || presentation_width_ != width_ || presentation_height_ != height_) {
+        if (presentation_framebuffer_ == 0U) glGenFramebuffers(1, &presentation_framebuffer_);
+        GLuint storage{};
+        glGenRenderbuffers(1, &storage);
+        glBindRenderbuffer(GL_RENDERBUFFER, storage);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, width, height);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, presentation_framebuffer_);
+        glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, storage);
+        complete = glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        // The attachment keeps the storage; the name must never meet guest renderbuffer names.
+        glDeleteRenderbuffers(1, &storage);
+        glBindRenderbuffer(GL_RENDERBUFFER, static_cast<GLuint>(renderbuffer));
+        presentation_width_ = width_;
+        presentation_height_ = height_;
+    }
+    if (complete) {
+        if (scissor) glDisable(GL_SCISSOR_TEST);
+        if (discard) glDisable(GL_RASTERIZER_DISCARD);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, presentation_framebuffer_);
+        blit(0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        if (scissor) glEnable(GL_SCISSOR_TEST);
+        if (discard) glEnable(GL_RASTERIZER_DISCARD);
+    }
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(draw));
+    // A backend that rejects the conversion keeps the direct read for this context.
+    if (!complete || glGetError() != GL_NO_ERROR) {
+        presentation_conversion_unavailable_ = true;
+        return false;
+    }
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, presentation_framebuffer_);
+    return true;
+#else
+    return false;
+#endif
+}
 
 void AngleFrame::BindPackedDefault(EglHandle draw_image, EglHandle read_image, EglHandle draw_depth, EglHandle read_depth) {
 #if OGPLAY_HAS_ANGLE

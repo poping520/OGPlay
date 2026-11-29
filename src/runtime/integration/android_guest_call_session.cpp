@@ -1122,10 +1122,14 @@ public:
             stack_top = dexvm_context->stack_top;
         }
         const auto previous = active == active_guest_calls.end() ? ActiveGuestCall{} : active->second;
-        // Renewable frames must observe each HLE result in the slow consumer;
-        // a fast host call continues inside Cpu::Run and cannot report its
-        // progress category to the watchdog loop.
-        if (frame.renewable_native_frame || cleanup) target->SetHostCallHook({});
+        // A fast host call continues inside Cpu::Run and cannot report its
+        // progress category, so renewable frames keep watchdog-renewing
+        // exports on the slow consumer and take every other call fast.
+        // Cleanup charges each slice against its budget and stays slow.
+        if (cleanup)
+            target->SetHostCallHook({});
+        else if (frame.renewable_native_frame)
+            ConfigureFastHostCalls(*target, true);
         active_guest_calls[this] = {target, active == active_guest_calls.end() ? 0U : active->second.depth + 1U};
         const auto execution =
             diagnostics_ ? diagnostics_->EnterExecution(target->GetState().ThreadId(), frame.context_token,
@@ -1424,14 +1428,26 @@ public:
         return slice_observer_ && (!slice_observer_thread_ || *slice_observer_thread_ == std::this_thread::get_id());
     }
 
-    void ConfigureFastHostCalls(cpu::Cpu& cpu) {
+    void ConfigureFastHostCalls(cpu::Cpu& cpu, const bool renewable = false) {
         if (!slice_observer_ || slice_observer_thread_) {
-            cpu.SetHostCallHook({&DispatchFastHostCall, this});
+            cpu.SetHostCallHook({renewable ? &DispatchRenewableFastHostCall : &DispatchFastHostCall, this});
+        } else if (renewable) {
+            cpu.SetHostCallHook({});
         }
     }
 
     static cpu::HostCallResult DispatchFastHostCall(void* userdata, const std::uint32_t svc,
                                                     cpu::A32HostCallContext& call) noexcept {
+        return DispatchFastHostCallFor(userdata, svc, call, false);
+    }
+
+    static cpu::HostCallResult DispatchRenewableFastHostCall(void* userdata, const std::uint32_t svc,
+                                                             cpu::A32HostCallContext& call) noexcept {
+        return DispatchFastHostCallFor(userdata, svc, call, true);
+    }
+
+    static cpu::HostCallResult DispatchFastHostCallFor(void* userdata, const std::uint32_t svc,
+                                                       cpu::A32HostCallContext& call, const bool renewable) noexcept {
         if (userdata == nullptr) return cpu::HostCallResult::unhandled;
         auto& self = *static_cast<Impl*>(userdata);
         if (self.ObservesCurrentThread()) return cpu::HostCallResult::unhandled;
@@ -1439,7 +1455,8 @@ public:
         // publish the current CPU before that reentry; live JIT registers
         // alone are insufficient for a native clone's thread context.
         if (svc == 3U) return cpu::HostCallResult::unhandled;
-        const auto boundary = self.boundary_.FastHostCallHook();
+        const auto boundary =
+            renewable ? self.boundary_.RenewableFastHostCallHook() : self.boundary_.FastHostCallHook();
         return boundary.invoke(boundary.userdata, svc, call);
     }
 

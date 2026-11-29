@@ -286,6 +286,8 @@ public:
 
     [[nodiscard]] cpu::HostCallHook FastHostCallHook() noexcept { return fast_router_.Hook(); }
 
+    [[nodiscard]] cpu::HostCallHook RenewableFastHostCallHook() noexcept { return fast_router_.RenewableHook(); }
+
     void OpenManagedSurface() {
         if (angle_frame_.has_value()) {
             throw std::logic_error("Android boundary already has a current ANGLE frame");
@@ -904,6 +906,9 @@ private:
             auto& proc = proc_forwarders_.back();
             fast_router_.Entry(slot) = {&InvokeProcFast, &proc, &InvokeProcSlow, true};
         }
+        for (std::size_t slot = 0; slot < descriptors_.size(); ++slot)
+            fast_router_.Entry(slot).renews_watchdog =
+                detail::RenewsAndroidBoundaryWatchdog(descriptors_[slot].library, descriptors_[slot].name);
         const auto hot = fast_router_.Entries();
         if (std::any_of(hot.begin(), hot.end(),
                         [](const auto& entry) { return entry.invoke == nullptr || entry.slow == nullptr; })) {
@@ -1184,6 +1189,10 @@ void AndroidBoundaryHle::CloseManagedSurface() {
 
 const BionicHleSymbolProvider& AndroidBoundaryHle::Symbols() const noexcept {
     return impl_->Symbols();
+}
+
+cpu::HostCallHook AndroidBoundaryHle::RenewableFastHostCallHook() noexcept {
+    return impl_->RenewableFastHostCallHook();
 }
 
 cpu::HostCallHook AndroidBoundaryHle::FastHostCallHook() noexcept {

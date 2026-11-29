@@ -1,4 +1,5 @@
 #include "ogplay/agent/dashboard.h"
+#include "ogplay/core/perf_counters.h"
 #include "ogplay/core/text.h"
 #include "ogplay/hal/clock.h"
 #include "ogplay/hal/diagnostic_trigger.h"
@@ -15,9 +16,9 @@ using Writer = core::JsonWriter;
 using Value = Writer::Value;
 using Snapshot = runtime::debug::GuestStallSnapshot;
 using Status = runtime::debug::DiagnosticSectionStatus;
-constexpr std::array<std::string_view, 14> sections{"session",      "diagnostics", "gpu",   "vfs",  "audio",
-                                                    "capabilities", "log",         "dexvm", "jni",  "memory",
-                                                    "cpu",          "libraries",   "ui",    "video"};
+constexpr std::array<std::string_view, 15> sections{"session",      "diagnostics", "gpu",   "vfs",   "audio",
+                                                    "capabilities", "log",         "dexvm", "jni",   "memory",
+                                                    "cpu",          "libraries",   "ui",    "video", "perf"};
 constexpr std::array<std::string_view, 9> kinds{
     "gc", "gles_error", "syscall", "native", "dexvm", "capability_miss", "audio_underrun", "lifecycle", "vfs_flush"};
 
@@ -461,6 +462,15 @@ ControlResponse DashboardService::Request(std::string_view method, core::JsonVal
                                 section(name, "complete", 0, "", value);
                                 continue;
                             }
+                    } else if (name == "perf") {
+                        // Process-wide monotonic totals; rates come from deltas of captured_at_steady_ns.
+                        const auto values = core::PerfSnapshot();
+                        const auto value = writer.Object();
+                        for (std::size_t index = 0; index < values.size(); ++index)
+                            writer.AddUnsignedInteger(value, core::ToString(static_cast<core::PerfCounter>(index)),
+                                                      values[index]);
+                        section(name, "complete", 0, "", value);
+                        continue;
                     } else if (name == "video") {
                         connected = static_cast<bool>(sources_.video);
                         if (connected)

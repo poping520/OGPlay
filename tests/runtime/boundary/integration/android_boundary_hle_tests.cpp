@@ -107,6 +107,48 @@ TEST_CASE("Android boundary fast host call continues inside Dynarmic run") {
     CHECK(cpu.GetState().Register(ogplay::cpu::CoreRegister::r0) == 1U);
 }
 
+TEST_CASE("Android renewable fast boundary leaves watchdog-renewing exports to the runner") {
+    using ogplay::runtime::detail::RenewsAndroidBoundaryWatchdog;
+    CHECK(RenewsAndroidBoundaryWatchdog("libEGL.so", "eglSwapBuffers"));
+    CHECK(RenewsAndroidBoundaryWatchdog("libOpenSLES.so", "$BufferQueue.Enqueue"));
+    CHECK_FALSE(RenewsAndroidBoundaryWatchdog("libEGL.so", "eglGetDisplay"));
+    CHECK_FALSE(RenewsAndroidBoundaryWatchdog("libGLESv2.so", "glDrawArrays"));
+
+    BoundaryFixture fixture;
+    const ogplay::memory::GuestAddress return_trap{0x6e102000U};
+    fixture.memory.Map({return_trap, fixture.memory.PageSize()},
+                       ogplay::memory::PageProtection::read | ogplay::memory::PageProtection::write);
+    fixture.bus.Write16(return_trap, 0xdf01U);
+    fixture.memory.Protect({return_trap, fixture.memory.PageSize()},
+                           ogplay::memory::PageProtection::read | ogplay::memory::PageProtection::execute);
+    ogplay::cpu::DynarmicCpu cpu(fixture.bus);
+    cpu.SetHostCallHook(fixture.boundary.RenewableFastHostCallHook());
+    const auto run = [&](const std::string_view name) {
+        const auto address = fixture.boundary.Symbols().Lookup("libEGL.so", name);
+        REQUIRE(address.has_value());
+        ogplay::cpu::A32State state;
+        state.SetState(ogplay::cpu::ExecutionState::thumb);
+        state.SetThreadId(1U);
+        state.SetRegister(ogplay::cpu::CoreRegister::pc, address->Value() & ~UINT32_C(1));
+        state.SetRegister(ogplay::cpu::CoreRegister::lr, return_trap.Value() | UINT32_C(1));
+        state.SetRegister(ogplay::cpu::CoreRegister::sp, fixture.stack.Value());
+        cpu.SetState(state);
+        return std::pair{cpu.Run(16U), address->Value() & ~UINT32_C(1)};
+    };
+
+    // Idle exports complete inside Run and stop only at the return trap.
+    const auto [idle, idle_thunk] = run("eglGetDisplay");
+    CHECK(idle.reason == ogplay::cpu::RunStopReason::supervisor_call);
+    CHECK(idle.immediate == 1U);
+    CHECK(cpu.GetState().Register(ogplay::cpu::CoreRegister::r0) == 1U);
+    // A renewing export stops at its own thunk for the slow consumer.
+    const auto [renewing, renewing_thunk] = run("eglSwapBuffers");
+    CHECK(renewing.reason == ogplay::cpu::RunStopReason::supervisor_call);
+    CHECK(renewing.immediate == 2U);
+    CHECK(renewing.pc.Value() == renewing_thunk);
+    static_cast<void>(idle_thunk);
+}
+
 TEST_CASE("Android boundary fast and slow failures preserve memory fault identity") {
     BoundaryFixture fixture;
     const auto address = fixture.boundary.Symbols().Lookup("libEGL.so", "eglInitialize");

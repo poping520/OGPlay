@@ -5,7 +5,11 @@
 #include <cstdint>
 #include <string>
 #include <array>
+#include <chrono>
 #include <condition_variable>
+#include <future>
+#include <memory>
+#include <optional>
 #include <mutex>
 #include <thread>
 
@@ -327,6 +331,81 @@ TEST_CASE("ANGLE presentation readback preserves pack buffers state and top row"
     }
 }
 
+namespace {
+
+// RGB565 presentation: the GPU-converted RGBA8 read matches the guest-visible
+// direct read for every 5/6-bit channel level, keeps the guest bindings, and
+// the asynchronous pipeline publishes the same top-first pixels.
+void CheckRgb565PresentationReadback(const ogplay::gles::AngleBackend backend) {
+    using namespace ogplay::gles;
+    auto display = EglDisplayResources::Create(backend);
+    if (!display->SupportsRgb565Surface()) {
+        MESSAGE("RGB565 surfaces unsupported; presentation conversion not executed");
+        return;
+    }
+    constexpr std::uint32_t kWidth = 64, kHeight = 2;
+    for (const int version : {2, 3}) {
+        CAPTURE(version);
+        auto surface = EglSurfaceResources::Create(display, kWidth, kHeight, 0x305CU, false, EglColorFormat::rgb565);
+        std::optional<AngleFrame> created;
+        try {
+            created.emplace(AngleFrame::CreateContext(display, version, 0, EglColorFormat::rgb565));
+        } catch (const EglLifecycleError&) {
+            MESSAGE("backend has no RGB565 config for this client version");
+            continue;
+        }
+        auto& frame = *created;
+        frame.BindSurfaces(surface, surface);
+        frame.SetScissorEnabled(true);
+        for (std::uint32_t x = 0; x < kWidth; ++x) {
+            for (std::uint32_t y = 0; y < kHeight; ++y) {
+                const auto level = (x + y * 17U) % 64U;
+                frame.Scissor(static_cast<std::int32_t>(x), static_cast<std::int32_t>(y), 1, 1);
+                frame.ClearColor(static_cast<float>(level % 32U) / 31.0f, static_cast<float>(level) / 63.0f,
+                                 static_cast<float>(31U - level % 32U) / 31.0f, 1.0f);
+                frame.Clear(0x4000U);
+            }
+        }
+        frame.Scissor(1, 0, 3, 1);  // guest scissor state survives the conversion blit
+        frame.Finish();
+        std::vector<std::byte> direct(kWidth * kHeight * 4U);
+        frame.ReadPixels(0, 0, static_cast<std::int32_t>(kWidth), static_cast<std::int32_t>(kHeight), 0x1908U, 0x1401U,
+                         direct);
+        std::vector<std::uint8_t> expected(direct.size());
+        for (std::uint32_t row = 0; row < kHeight; ++row)
+            for (std::uint32_t byte = 0; byte < kWidth * 4U; ++byte)
+                expected[row * kWidth * 4U + byte] =
+                    static_cast<std::uint8_t>(direct[(kHeight - 1U - row) * kWidth * 4U + byte]);
+        {
+            const AngleFrame::PresentationReadScope scope(frame);
+            if (!display->UsesPackedRgbFramebuffer()) CHECK(scope.Converted());
+        }
+        CHECK(frame.GetIntegers(0x8CA6U, 1).front() == 0);
+        CHECK(frame.GetIntegers(0x0C10U, 4) == std::vector<std::int32_t>{1, 0, 3, 1});
+        CHECK(frame.ReadRgba8() == expected);
+        auto published = std::make_shared<std::promise<std::vector<std::uint8_t>>>();
+        auto pipeline = AsyncAngleReadback::Create(
+            frame, [published](std::vector<std::uint8_t> pixels) { published->set_value(std::move(pixels)); });
+        if (!pipeline) continue;
+        auto result = published->get_future();
+        REQUIRE(pipeline->Enqueue(frame));
+        REQUIRE(result.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+        CHECK(result.get() == expected);
+        pipeline->Stop();
+        frame.ReleaseCurrent();
+    }
+}
+
+}  // namespace
+
+TEST_CASE("ANGLE RGB565 presentation converts on the GPU and matches the direct read") {
+    if (!ogplay::gles::IsNativeAngleEglAvailable()) return;
+    CheckRgb565PresentationReadback({kNativeRenderer, ogplay::gles::AngleDevice::hardware});
+#if OGPLAY_ANGLE_HAS_SWIFTSHADER
+    CheckRgb565PresentationReadback({ogplay::gles::AngleRenderer::vulkan, ogplay::gles::AngleDevice::swiftshader});
+#endif
+}
+
 TEST_CASE("ANGLE uniform discovery accepts OES texture 3D samplers") {
     if (!ogplay::gles::IsNativeAngleEglAvailable()) return;
     auto frame = ogplay::gles::AngleFrame::CreatePbuffer(
@@ -493,7 +572,7 @@ TEST_CASE("ANGLE async readback preserves pack state and current pixels while co
             }
             capture.changed.notify_all();
         });
-        if (kNativeRenderer != ogplay::gles::AngleRenderer::metal) {
+        if (kNativeRenderer == ogplay::gles::AngleRenderer::d3d11) {
             CHECK(pipeline == nullptr);
             continue;
         }
@@ -521,7 +600,7 @@ TEST_CASE("ANGLE async readback preserves pack state and current pixels while co
         frame.Clear(0x4000U);
         frame.SetScissorEnabled(false);
         const auto expected = frame.ReadRgba8();
-        REQUIRE(pipeline->Enqueue());
+        REQUIRE(pipeline->Enqueue(frame));
         {
             std::unique_lock lock(capture.mutex);
             REQUIRE(capture.changed.wait_for(lock, std::chrono::seconds(3), [&] { return capture.blocked; }));
@@ -537,7 +616,7 @@ TEST_CASE("ANGLE async readback preserves pack state and current pixels while co
                 capture.changed.notify_all();
             }
         });
-        REQUIRE(pipeline->Enqueue());
+        REQUIRE(pipeline->Enqueue(frame));
         {
             std::scoped_lock lock(capture.mutex);
             CHECK_FALSE(capture.released);
@@ -567,7 +646,7 @@ TEST_CASE("ANGLE async readback preserves pack state and current pixels while co
         }
         pipeline->Stop();
         pipeline->RethrowFailure();
-        CHECK_FALSE(pipeline->Enqueue());
+        CHECK_FALSE(pipeline->Enqueue(frame));
         frame.DeleteBuffers(buffers);
     }
 }
@@ -870,7 +949,7 @@ TEST_CASE("ANGLE async private buffers survive guest implicit low buffer names")
         CHECK_FALSE(IsPrivateBufferName(name));
     frame.ClearColor(0, 1, 0, 1);
     frame.Clear(0x4000U);
-    REQUIRE(pipeline->Enqueue());
+    REQUIRE(pipeline->Enqueue(frame));
     {
         std::unique_lock lock(mutex);
         REQUIRE(changed.wait_for(lock, std::chrono::seconds(3), [&] { return !captured.empty(); }));

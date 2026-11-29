@@ -29,6 +29,8 @@
   共享词法校验，供 session、input 与前端复用。
 - `atomic_shared_ptr.h`：`AtomicSharedPtr` 原子发布/获取 shared_ptr；标准库提供
   `std::atomic<std::shared_ptr>` 时使用它，否则（libc++）退回 `std::atomic_load/store`。
+- `perf_counters.h`：进程级单调性能计数器 `PerfAdd/PerfSnapshot`，每项独占缓存行、relaxed 原子累加，
+  只供诊断读取差值，不参与行为判断；耗时由调用方用 hal Clock 计量后累加纳秒。
 - `encoding.h`：标准/URL-safe Base64（padding/wrap/newline 可配置）与大小写可选 hex；
   Android flags 仍由 runtime adapter 解释。
 

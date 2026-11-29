@@ -325,6 +325,24 @@ public:
                     std::uint32_t format, std::uint32_t type,
                     std::span<std::byte> output);
     void ReadRgba8(std::vector<std::uint8_t>& output);
+
+    // Read source for one presentation readback. An RGB565 default read
+    // surface is first converted to a private RGBA8 framebuffer on the GPU
+    // and bound for reading, so the RGBA8 read is a straight copy rather than
+    // a per-pixel conversion on the CPU. Other sources are left as bound.
+    // The scope restores the read binding; the context must stay current.
+    class PresentationReadScope final {
+    public:
+        explicit PresentationReadScope(AngleFrame& frame);
+        ~PresentationReadScope();
+        PresentationReadScope(const PresentationReadScope&) = delete;
+        PresentationReadScope& operator=(const PresentationReadScope&) = delete;
+
+        [[nodiscard]] bool Converted() const noexcept { return converted_; }
+
+    private:
+        bool converted_{};
+    };
     [[nodiscard]] std::uint32_t InvokeGles3Scalar(
         std::uint16_t function_id, std::span<const std::uint32_t> arguments);
     void InvokeGles3Names(std::uint16_t function_id,
@@ -412,6 +430,7 @@ private:
     std::uint64_t program_link_count_{};
     void BindMultisampleDefault(const std::shared_ptr<EglSurfaceResources>& draw);
     void ResolveMultisampleForRead();
+    bool ConvertPresentationSource();
 
     struct MultisampleTarget final {
         std::weak_ptr<EglSurfaceResources> surface;
@@ -430,6 +449,10 @@ private:
     std::array<std::uint32_t,2> guest_framebuffer_bindings_{};
     std::unordered_map<std::uint32_t,std::uint32_t> framebuffer_names_;
     std::uint32_t next_framebuffer_name_{1};
+    // Private RGBA8 conversion target for RGB565 presentation readback.
+    std::uint32_t presentation_framebuffer_{};
+    std::uint32_t presentation_width_{}, presentation_height_{};
+    bool presentation_conversion_unavailable_{};
 };
 
 }  // namespace ogplay::gles

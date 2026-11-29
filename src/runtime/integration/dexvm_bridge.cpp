@@ -4,7 +4,9 @@
 #include "ogplay/runtime/integration/dexvm_bridge.h"
 #include "ogplay/runtime/debug/stall_diagnostics.h"
 
+#include "ogplay/core/perf_counters.h"
 #include "ogplay/core/text.h"
+#include "ogplay/hal/clock.h"
 #include "ogplay/runtime/jni/jni_utf.h"
 #include "ogplay/runtime/dexvm/reflection.h"
 #include "ogplay/runtime/dexvm/nio_buffer_access.h"
@@ -1507,7 +1509,18 @@ public:
         }
         const dx::Interpreter::JniClassLoaderScope jni_loader(*vm, owner_class.defining_loader);
         const auto execution_depth = execution_lock.ReleaseForBlocking(notify_blocking);
+        const auto native_start = hal::Clock::SteadyTimestampNs();
+
+        struct NativeTiming final {
+            std::uint64_t start;
+
+            ~NativeTiming() {
+                core::PerfAdd(core::PerfCounter::native_calls);
+                core::PerfAdd(core::PerfCounter::native_call_ns, hal::Clock::SteadyTimestampNs() - start);
+            }
+        };
         try {
+            const NativeTiming native_timing{native_start};
             bool invoked = false;
             if (identity) {
                 const auto registered =

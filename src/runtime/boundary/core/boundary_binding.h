@@ -57,6 +57,9 @@ struct BoundaryHotEntry final {
     void* self{};
     BoundarySlowInvokeFn slow{};
     bool gpu{};
+    // Renewable native frames route these through the slow boundary, which
+    // reports their progress category to the watchdog loop.
+    bool renews_watchdog{};
 };
 
 template <typename Module, auto Method>

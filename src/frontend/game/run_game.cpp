@@ -20,6 +20,7 @@
 #include <thread>
 #include <vector>
 
+#include "ogplay/core/perf_counters.h"
 #include "ogplay/agent/control_editor.h"
 #include "ogplay/agent/mcp_protocol.h"
 #include "ogplay/agent/mcp_session_control.h"
@@ -820,6 +821,19 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
         bool host_background = false;
         bool host_suspended_session = false;
         publish_session();
+        const auto perf_start = core::PerfSnapshot();
+        const auto perf_start_ns = hal::Clock::SteadyTimestampNs();
+        const auto log_perf = [&] {
+            const auto end = core::PerfSnapshot();
+            std::vector<core::LogField> fields{
+                {"seconds", static_cast<double>(hal::Clock::SteadyTimestampNs() - perf_start_ns) / 1e9},
+                {"presented", presented}};
+            for (std::size_t index = 0; index < end.size(); ++index)
+                fields.push_back({std::string(core::ToString(static_cast<core::PerfCounter>(index))),
+                                  end[index] - perf_start[index]});
+            logger.Write(core::LogLevel::info, "frontend.run_apk.perf", "APK session performance totals", {},
+                         std::move(fields), kUnrestrictedLog);
+        };
         Write(mcp_manual_step ? "OGPlay: APK guest execution started in MCP manual-step mode.\n"
                               : "OGPlay: APK guest execution started; close the window to stop.\n");
         // F1 hints are drawn on a host copy; the guest frame and MCP/editor snapshots stay clean.
@@ -1266,6 +1280,7 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
         publish_session();
         if (missing_data) missing_data->Write(run_end);
         write_survey();
+        log_perf();
         if (failure) std::rethrow_exception(failure);
     }
     window->Close();

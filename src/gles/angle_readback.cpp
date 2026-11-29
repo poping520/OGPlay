@@ -1,4 +1,6 @@
 #include "ogplay/gles/angle_readback.h"
+#include "ogplay/core/perf_counters.h"
+#include "ogplay/hal/clock.h"
 
 #include <algorithm>
 #include <array>
@@ -102,7 +104,8 @@ public:
         return source.NativeContext() == context_ && source.NativeSurface() == surface_ &&
                source.NativeDisplay() == display_ && info.width == info_.width && info.height == info_.height;
     }
-    bool Enqueue() {
+
+    bool Enqueue(AngleFrame& source) {
 #if OGPLAY_HAS_ANGLE
         // Retirement wakes backpressure before collector cleanup waits for
         // this producer scope. No buffer can be deleted during submission.
@@ -122,8 +125,10 @@ public:
             index = slots_[0].free ? 0U : 1U;
             slots_[index].free = false;
         }
+        const auto submit_start = hal::Clock::SteadyTimestampNs();
         try {
             PackScope pack(version_ >= 3, reverse_);
+            const AngleFrame::PresentationReadScope read_source(source);
             glBindBuffer(0x88EBU, slots_[index].buffer);
             glReadPixels(0, 0, static_cast<GLsizei>(info_.width), static_cast<GLsizei>(info_.height),
                          GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
@@ -139,6 +144,7 @@ public:
                 if (!stopping_) pending_.push_back(index);
             }
             changed_.notify_all();
+            core::PerfAdd(core::PerfCounter::present_readback_ns, hal::Clock::SteadyTimestampNs() - submit_start);
             return true;
         } catch (...) {
             std::scoped_lock lock(mutex_);
@@ -147,6 +153,7 @@ public:
             throw;
         }
 #else
+        static_cast<void>(source);
         return false;
 #endif
     }
@@ -227,6 +234,7 @@ private:
                 }
                 if (!destroy_sync_(reinterpret_cast<EGLDisplay>(display_), slot.fence)) throw std::runtime_error("presentation fence destruction failed");
                 slot.fence = EGL_NO_SYNC_KHR;
+                core::PerfAdd(core::PerfCounter::present_readbacks);
                 publish_(std::move(pixels));
                 {
                     std::scoped_lock lock(mutex_);
@@ -290,10 +298,13 @@ std::shared_ptr<AsyncAngleReadback> AsyncAngleReadback::Create(const AngleFrame&
     const bool es3 = source.ClientVersion() >= 3;
     if (info.width == 0 || info.height == 0 ||
         static_cast<std::uint64_t>(info.width) * info.height * 4U > 64U * 1024U * 1024U ||
-        source.Backend().renderer != AngleRenderer::metal ||
+        // D3D11 keeps the synchronous read until its PBO/fence path is validated.
+        source.Backend().renderer == AngleRenderer::d3d11 ||
         !(es3 || (HasToken(extensions, "GL_NV_pixel_buffer_object") &&
                   HasToken(extensions, "GL_EXT_map_buffer_range") && HasToken(extensions, "GL_OES_mapbuffer"))) ||
-        !HasToken(eglQueryString(reinterpret_cast<EGLDisplay>(source.NativeDisplay()), EGL_EXTENSIONS), "EGL_KHR_fence_sync")) return nullptr;
+        !HasToken(eglQueryString(reinterpret_cast<EGLDisplay>(source.NativeDisplay()), EGL_EXTENSIONS),
+                  "EGL_KHR_fence_sync"))
+        return nullptr;
     return std::shared_ptr<AsyncAngleReadback>(
         new AsyncAngleReadback(std::make_unique<Impl>(source, std::move(publish), trace)));
 #else
@@ -306,7 +317,7 @@ std::shared_ptr<AsyncAngleReadback> AsyncAngleReadback::Create(const AngleFrame&
 AsyncAngleReadback::AsyncAngleReadback(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 AsyncAngleReadback::~AsyncAngleReadback() = default;
 bool AsyncAngleReadback::Matches(const AngleFrame& source) const noexcept { return impl_->Matches(source); }
-bool AsyncAngleReadback::Enqueue() { return impl_->Enqueue(); }
+bool AsyncAngleReadback::Enqueue(AngleFrame& source) { return impl_->Enqueue(source); }
 void AsyncAngleReadback::RethrowFailure() const { impl_->RethrowFailure(); }
 void AsyncAngleReadback::Stop() { impl_->Stop(); }
 }  // namespace ogplay::gles

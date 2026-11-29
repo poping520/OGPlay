@@ -1,5 +1,7 @@
 #include "ogplay/hal/window_input.h"
 #include "ogplay/hal/host_environment.h"
+#include "ogplay/core/perf_counters.h"
+#include "ogplay/hal/clock.h"
 
 #include <algorithm>
 #include <array>
@@ -478,9 +480,12 @@ public:
         }
 
         EnsureFrameTexture(width, height);
+        const auto upload_start = Clock::SteadyTimestampNs();
         if (!SDL_UpdateTexture(texture_, nullptr, pixels.data(), static_cast<int>(row_bytes))) {
             throw SdlError("SDL_UpdateTexture");
         }
+        core::PerfAdd(core::PerfCounter::present_uploads);
+        core::PerfAdd(core::PerfCounter::present_upload_ns, Clock::SteadyTimestampNs() - upload_start);
         int output_width{};
         int output_height{};
         if (!SDL_GetCurrentRenderOutputSize(renderer_, &output_width, &output_height)) {

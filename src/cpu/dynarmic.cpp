@@ -1,4 +1,5 @@
 #include "ogplay/cpu/dynarmic.h"
+#include "ogplay/core/perf_counters.h"
 #include "ogplay/cpu/execution_budget.h"
 #include "ogplay/hal/clock.h"
 #include "dynarmic_guest_fault.h"
@@ -269,7 +270,10 @@ public:
                                         thread_id_, pc};
                 const auto result = host_call_.invoke(
                     host_call_.userdata, immediate, call);
-                if (result == HostCallResult::handled) return;
+                if (result == HostCallResult::handled) {
+                    core::PerfAdd(core::PerfCounter::fast_host_calls);
+                    return;
+                }
                 if (result == HostCallResult::fault) {
                     RecordStop({RunStopReason::host_call_fault, pc, instruction,
                                 immediate, std::nullopt});
@@ -568,8 +572,11 @@ RunResult DynarmicCpu::Run(const std::uint64_t tick_budget) {
       if (lock.owns_lock()) impl_->context->impl_->snapshots[impl_->processor_id] = {impl_->processor_id, cache[0], cache[1], cache[2], hal::Clock::SteadyTimestampNs()}; }
 #endif
 
+    core::PerfAdd(core::PerfCounter::cpu_runs);
     if (impl_->callbacks.Pending().has_value()) {
         auto pending = *impl_->callbacks.Pending();
+        core::PerfAdd(pending.reason == RunStopReason::supervisor_call ? core::PerfCounter::cpu_exit_host_call
+                                                                       : core::PerfCounter::cpu_exit_other);
         if (pending.fault && pending.fault->access != memory::AccessType::execute) {
             pending.pc = memory::GuestAddress{impl_->jit.Regs()[15]};
             pending.fault->precise_state = impl_->callbacks.PreciseDataFaults(pending.pc.Value());
@@ -579,10 +586,12 @@ RunResult DynarmicCpu::Run(const std::uint64_t tick_budget) {
     }
     if (Dynarmic::Has(halt_reason, kExternalHalt) ||
         halt_requested_.exchange(false)) {
+        core::PerfAdd(core::PerfCounter::cpu_exit_halt);
         return {ticks, RunStopReason::halt_requested,
                 memory::GuestAddress{impl_->jit.Regs()[15]}, 0, 0,
                 std::nullopt};
     }
+    core::PerfAdd(core::PerfCounter::cpu_exit_budget);
     return {ticks, RunStopReason::budget_exhausted,
             memory::GuestAddress{impl_->jit.Regs()[15]}, 0, 0,
             std::nullopt};

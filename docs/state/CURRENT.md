@@ -101,6 +101,10 @@ Java EGL 生产者与会话 Clock 双向同步。My Boy! 的浏览器、GLES/输
 - Android（[AND-1](KNOWN-ISSUES.md)）：一加 7 Pro（Adreno 640，ANGLE 仅 ES 2.0）上 Demo 标题画面呈现、触摸进入选关；退出、切后台与屏幕方向未验。
   启动器已换成 WebView 承载的 webui（[AND-LAUNCHER](../tasks/AND-LAUNCHER.md)），PJZ110 上导入（含 ZIP/RAR 游戏压缩包，SAF 选取不再先复制）、设置、启动与退出回报实测；Android 构建只含竖屏触屏的手机布局（平板暂同），桌面构建只含游戏机布局。
   游戏压缩包已切到 7-Zip 动态库，macOS CLI 已验证 ZIP/RAR 导入及 solid 7z 定向用例，Android APK 已确认打包；新库真机待验。
+- 性能（狂野之血 GloftWBHM 1.1.5 动态主菜单，Release）：renewable JNI 帧除 eglSwapBuffers/BufferQueue.Enqueue
+  外走快速宿主调用，M1 Pro 720p 解锁副本 101→133.7 FPS；Vulkan 呈现读回改为 RGB565 先在 GPU 转 RGBA8 并启用
+  PBO 异步，一加 13 1080p 原 APK 19.6→60.3 FPS（达 60 Hz 上限）。D3D11 仍同步读回；计数见 Dashboard `perf`，
+  基准 `tools/perf_bench.py`。此前偶发的 `UObject::execLetBool` 读 0x64 首错本次 264 秒/28,969 帧未复现。
 - WebView 仅基础配置与回调（[DVM-187](KNOWN-ISSUES.md)/[188](KNOWN-ISSUES.md)），
   页面、JavaScript、TextToSpeech 未实现。
 - NDK Looper 支持 pipe 的 ident 和 callback 轮询；非 pipe fd、完整 mmap/lock 待验收。网络见 [runtime/net](../../src/runtime/net/MODULE.md)：

@@ -1,5 +1,7 @@
 #include "ogplay/gles/angle_frame.h"
 #include "ogplay/gles/private_buffers.h"
+#include "ogplay/core/perf_counters.h"
+#include "ogplay/hal/clock.h"
 
 #include "ogplay/gles/etc1.h"
 #include "ogplay/gles/atc.h"
@@ -1271,6 +1273,7 @@ void AngleFrame::ReadPixels(
 }
 
 void AngleFrame::ReadRgba8(std::vector<std::uint8_t>& result) {
+    const auto readback_start = hal::Clock::SteadyTimestampNs();
     constexpr std::uint64_t kChannels = 4;
     const auto pixels = static_cast<std::uint64_t>(width_) * height_;
     if (pixels > (std::numeric_limits<std::size_t>::max)() / kChannels) {
@@ -1279,6 +1282,7 @@ void AngleFrame::ReadRgba8(std::vector<std::uint8_t>& result) {
     result.resize(static_cast<std::size_t>(pixels * kChannels));
 #if OGPLAY_HAS_ANGLE
     ResolveMultisampleForRead();
+    const PresentationReadScope source(*this);
     // Presentation uses host memory with a tight layout even when the guest
     // has a PBO and non-default pixel-store state bound.
     GLint pack_alignment{};
@@ -1385,7 +1389,10 @@ void AngleFrame::ReadRgba8(std::vector<std::uint8_t>& result) {
         }
     }
     ++readback_count_;
+    core::PerfAdd(core::PerfCounter::present_readbacks);
+    core::PerfAdd(core::PerfCounter::present_readback_ns, hal::Clock::SteadyTimestampNs() - readback_start);
 #else
+    static_cast<void>(readback_start);
     throw EglLifecycleError(EglOperation::unavailable, 0);
 #endif
 }

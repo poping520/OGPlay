@@ -176,7 +176,12 @@
   `GL_ANGLE_pack_reverse_row_order` 时由驱动直接反向打包并恢复既有 pack 状态，否则
   在宿主内翻转，禁止把坐标系差异泄漏到每个消费者。`glReadPixels` 自身的同步语义已足够，
   全帧 readback 前不得额外强制 `glFinish`。
-- `AsyncAngleReadback`：显式实时窗口优化，Metal + 实际 PBO/map/EGL fence 能力才启用。
+- 呈现读回（`ReadRgba8` 与 `AsyncAngleReadback::Enqueue`）经 `PresentationReadScope` 取源：非 packed、
+  非多重采样的 RGB565 默认读 surface 先在 GPU 上 blit 到私有 RGBA8 framebuffer（ES3 core 或
+  `GL_NV_framebuffer_blit` + `GL_OES_rgb8_rgba8`），再按 RGBA8 直读，避免驱动逐像素 CPU 转换；
+  guest 读绑定非 0、后端拒绝或缺扩展时保持直读并对该 context 不再尝试。renderbuffer 名字附着后即删，
+  scissor/discard/draw/renderbuffer 绑定原样恢复，读绑定在 scope 结束时复位为 0。
+- `AsyncAngleReadback`：显式实时窗口优化，Metal/Vulkan + 实际 PBO/map/EGL fence 能力才启用，D3D11 未验证前保持同步。
   两个私有槽各 ≤64 MiB；producer 只读当前 framebuffer、插入 fence 并 flush，collector
   在内部共享 context 等待完成、map/copy。两槽占用时背压，末帧不依赖下一次 swap。
   此宿主 context 不进入 guest registry、不调用 guest；同步 ReadRgba8/ReadPixels 保持原样。

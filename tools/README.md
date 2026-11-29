@@ -55,6 +55,20 @@ python3 tools/capabilities.py verify runtime.ui_inflater --build-dir build/dev
 `verify` 按条目的 test 入口运行 doctest 过滤、ctest、tools 命令或 vitest；`--dry-run` 只打印命令，
 多配置生成器用 `--config`。`check` 由 ctest `tools.capabilities_current` 执行。
 
+## 性能基准
+
+`perf_bench.py` 固定预热与测量窗口，结果 JSON 保留全部采样。desktop 模式启动 Release
+`ogplay-cli run-apk --mcp`，重复点击直到出现就绪日志，再每秒读 Dashboard `session`/`perf`，
+给出 FPS 与每帧 CPU 退出、快速宿主调用、native 耗时、读回/上传耗时；android 模式对已在
+设备上运行的游戏读取 SurfaceFlinger 呈现时间戳，给出 FPS 与帧间隔分位。会话结束时
+`frontend.run_apk.perf` 日志另记整场累计，Android 也适用。测量时不要挂采样器。
+
+```bash
+python3 tools/perf_bench.py --out .local/perf/run.json desktop --click 425,625 \
+  --ready-log "borrowed full-screen EGL window pixels" -- <apk> <run-apk 参数...>
+python3 tools/perf_bench.py --out .local/perf/android.json android
+```
+
 ## AOSP 参考源码与 ROM 输入
 
 `aosp_sources.py` 按 `aosp_sources.json` 在 `.aosp/`（已忽略，`OGPLAY_AOSP_DIR` 可覆盖）准备

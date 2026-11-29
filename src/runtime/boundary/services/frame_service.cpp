@@ -115,7 +115,7 @@ void FrameService::PublishAngleFrame(gles::AngleFrame& angle_frame) {
         pipeline.reset();
     }
     if (pipeline) {
-        static_cast<void>(pipeline->Enqueue());
+        static_cast<void>(pipeline->Enqueue(angle_frame));
         return;
     }
     std::vector<std::uint8_t> readback;

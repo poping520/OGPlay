@@ -1,3 +1,4 @@
+#include "ogplay/core/perf_counters.h"
 #include <doctest/doctest.h>
 #include <atomic>
 #include <chrono>
@@ -267,6 +268,19 @@ TEST_CASE("Dashboard counter events retain deltas and never invent frame or occu
     auto snap=Call(service,"dash.snapshot",R"({"sections":["dexvm","jni","memory","cpu","libraries","ui","video"]})");
     CHECK(Uint(At(At(Result(snap),"dexvm"),"data"),"heap_used")==123);
     for (const auto name : {"jni","memory","cpu","libraries","ui","video"}) CHECK(At(At(Result(snap),name),"data").IsNull());
+}
+
+TEST_CASE("Dashboard perf section publishes monotonic process counters") {
+    agent::DashboardService service({});
+    const auto read = [&] {
+        const auto snapshot = Call(service, "dash.snapshot", R"({"sections":["perf"]})");
+        const auto perf = At(Result(snapshot), "perf");
+        CHECK(At(perf, "status").String() == "complete");
+        return Uint(At(perf, "data"), "native_call_ns");
+    };
+    const auto before = read();
+    core::PerfAdd(core::PerfCounter::native_call_ns, 7U);
+    CHECK(read() == before + 7U);
 }
 
 TEST_CASE("Dashboard unpublished CPU samples are unavailable rather than zero") {

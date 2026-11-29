@@ -120,6 +120,7 @@ ogplay_add_module(ogplay_core Core
     src/core/frame_compare.cpp
     src/core/json.cpp
     src/core/logger.cpp
+    src/core/perf_counters.cpp
     src/core/software_surface.cpp
     src/core/text.cpp
 )
@@ -135,6 +136,7 @@ ogplay_add_module(ogplay_hal Hal
     src/hal/sdl_window_input.cpp
     src/hal/thread.cpp
 )
+target_link_libraries(ogplay_hal PRIVATE OGPlay::Core)
 if(WIN32)
     target_sources(ogplay_hal PRIVATE src/hal/rgb_surface_storage.cpp)
     target_link_libraries(ogplay_hal PRIVATE bcrypt d2d1 dwmapi dwrite shell32 ws2_32)
@@ -247,7 +249,7 @@ ogplay_add_module(ogplay_cpu Cpu
     src/cpu/state.cpp
     src/cpu/thread_group.cpp
 )
-target_link_libraries(ogplay_cpu PUBLIC OGPlay::Memory PRIVATE OGPlay::Hal)
+target_link_libraries(ogplay_cpu PUBLIC OGPlay::Memory PRIVATE OGPlay::Hal OGPlay::Core)
 if(OGPLAY_ENABLE_DYNARMIC)
     target_sources(ogplay_cpu PRIVATE src/cpu/dynarmic.cpp)
     target_compile_definitions(ogplay_cpu PUBLIC OGPLAY_HAS_DYNARMIC=1)
@@ -337,7 +339,7 @@ target_include_directories(ogplay_gles PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/powervr"
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/compressonator"
 )
-target_link_libraries(ogplay_gles PRIVATE OGPlay::Hal OGPlay::Memory)
+target_link_libraries(ogplay_gles PRIVATE OGPlay::Core OGPlay::Hal OGPlay::Memory)
 if(OGPLAY_ENABLE_ANGLE)
     target_compile_definitions(ogplay_gles PRIVATE
         OGPLAY_HAS_ANGLE=1

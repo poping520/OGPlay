@@ -75,6 +75,11 @@
 .console .sort .menu button { display: flex; align-items: center; gap: 8px; }
 .console .sort .menu button:not([aria-checked=true]) { padding-left: 34px; }
 .sort .menu .glyph { width: 14px; height: 14px; stroke-width: 2.6; color: var(--accent); }
+/* the list header's import button, in the sort picker's pill style with the import tile's accent plus */
+.console .rail-import { display: flex; align-items: center; gap: 5px; padding: 3px 10px 3px 8px; border-radius: 999px; background: var(--glass); color: var(--soft); font: 800 12px var(--font); white-space: nowrap; }
+.rail-import b { color: var(--accent); font-size: 14px; line-height: 1; }
+.console .rail-import:hover:not(:disabled) { background: var(--glass2); color: var(--ink); }
+.console .rail-import:disabled { opacity: .4; cursor: not-allowed; }
 /* the strip scrolls beside the pinned import tile: cards dissolve before its border, and the end padding keeps the
    last card and its selection ring clear of the fade */
 .rail-body { --tile-em: clamp(3.3px, .47vh, 4.2px); display: flex; align-items: flex-start; }

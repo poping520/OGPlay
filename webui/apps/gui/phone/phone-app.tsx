@@ -157,7 +157,7 @@ export function PhoneApp() {
 
   // Full-screen views take the whole window, as on the console; the back key reaches them as Esc.
   if (page.kind === 'settings') return <SettingsPage onBack={() => { pop(); void refresh().catch(launcher.report); }} onSaved={applySettings} />;
-  if (page.kind === 'game-settings') return <GameSettingsPage id={page.id} item={find(page.id)} skin={skin} cart3d={cart3d}
+  if (page.kind === 'game-settings') return <GameSettingsPage id={page.id} item={find(page.id)} skin={skin} cart3d={cart3d} icons={view === 'icons'}
     onBack={() => { pop(); void refresh().catch(launcher.report); }}
     clearData={() => { const game = find(page.id); pop(); if (game) setClearing(game); }} />;
   const viewed = page.kind === 'viewer' ? find(page.id) : undefined;

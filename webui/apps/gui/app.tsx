@@ -161,21 +161,24 @@ export function App() {
   if (viewing && viewer && item) return <CartViewer api={viewer} items={items} selected={item} skin={skin} select={setSelected} onBack={() => setViewing(false)} />;
   if (settingsOpen) return <SettingsPage onBack={() => { setSettingsOpen(false); void refresh().catch(report); }} onSaved={applySettings} />;
   if (gameSettingsId) return <GameSettingsPage id={gameSettingsId} item={library.items.find(game => game.installation_id === gameSettingsId)}
-    skin={skin} cart3d={cart3d}
+    skin={skin} cart3d={cart3d} icons={view === 'icons'}
     onBack={() => { setGameSettingsId(''); void refresh().catch(report); }}
     clearData={() => { const game = library.items.find(entry => entry.installation_id === gameSettingsId); setGameSettingsId(''); if (game) setClearing(game); }} />;
 
+  const importKeys = /Mac|iP(hone|ad|od)/.test(navigator.platform) ? '⌘O' : 'Ctrl+O';
   const filterLabel = t(filters.find(([value]) => value === filter)![1]);
   const railHead = <div class="rail-head"><b>{filterLabel}</b><span role="status">{t('library.gameCount', { n: items.length })}{query ? t('library.search.summary', { query }) : ''}</span>
     <SortMenu value={sort} change={setSort} />
+    {/* Pinned above the scrolling list in both views, so importing never needs a scroll to the end. */}
+    <button class="rail-import" title={t('library.import.shortcut')} disabled={importing} onClick={startImport}><b aria-hidden="true">＋</b>{t('common.importGame')}</button>
   </div>;
   // The game's own entries: the 'common.more' menu, and its right-click menu after the actions.
   const menuEntries = (game: LibraryItem) => <>
     {game.running && <button role="menuitem" disabled={busy || importing} onClick={() => openGameSettings(game)}>{t('common.gameSettings')}<small>{t('common.appliesNextLaunch')}</small></button>}
     <button role="menuitem" disabled={!viewer} onClick={openViewer}>{t('library.viewCartridge')}<small>{viewer ? t('library.viewCartridgeHint') : t('cartridge.needs3d')}</small></button>
     {has('open_directory') && <>
-      <button role="menuitem" disabled={busy} onClick={() => { closeMenus(); void act('library.open_dir', game, 'sandbox'); }}>{t('common.openSandboxFolder')}</button>
-      <button role="menuitem" disabled={busy} onClick={() => { closeMenus(); void act('library.open_dir', game, 'log'); }}>{t('common.openLogFolder')}</button></>}
+      <button role="menuitem" disabled={busy} onClick={() => { closeMenus(); void act('library.open_dir', game, 'log'); }}>{t('common.openInstallFolder')}</button>
+      <button role="menuitem" disabled={busy} onClick={() => { closeMenus(); void act('library.open_dir', game, 'sandbox'); }}>{t('common.openSandboxFolder')}</button></>}
     <button role="menuitem" onClick={() => { closeMenus(); setInfoOpen(true); }}>{t('common.installInfo')}</button>
     <hr />
       <button role="menuitem" class="danger" disabled={busy || importing || game.running} title={game.running ? t('library.clear.running') : undefined} onClick={() => { closeMenus(); setClearing(game); }}>{t('common.clearGameData')}<small>{t('library.clearDataHint')}</small></button>
@@ -338,6 +341,7 @@ export function App() {
       <span class="hint"><Key>{desk ? '↑ ↓ ← →' : '← →'}</Key>{t('common.select')}</span><span class="hint"><Key>A</Key>{t('common.start')}<kbd>Enter</kbd></span><span class="hint"><Key>B</Key>{t('common.back')}<kbd>Esc</kbd></span>
       {has('key_editor') && <span class="hint"><Key>X</Key>{t('common.keySettings')}</span>}<span class="hint"><Key>Y</Key>{t('common.gameSettings')}</span>
       {viewer && <span class="hint"><Key>⧉</Key>{t('library.viewCartridge')}<kbd>V</kbd></span>}<span class="hint"><Key>L R</Key>{t('library.filter.switchCategory')}<kbd>Q E</kbd></span>
+      <span class="hint"><Key>＋</Key>{t('common.importGame')}<kbd>{importKeys}</kbd></span>
     </footer>
     {splash && <Splash ready={startReady} onDone={() => setSplash(false)} />}
     {dragging && <div class="drop" aria-live="polite"><div class="slot" /><h2>{t('library.drop.release')}</h2><p>{t('library.drop.singleApk')}</p></div>}

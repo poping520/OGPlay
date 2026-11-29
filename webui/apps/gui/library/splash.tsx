@@ -21,6 +21,6 @@ export function Splash({ ready, onDone }: { ready: boolean; onDone: () => void }
     return () => window.clearTimeout(timer);
   }, [leaving]);
   return <div class={`splash glass-sky ${leaving ? 'leaving' : ''}`} role="status" aria-label={t('common.starting')}>
-    <img src={logo} alt="" /><b><span>OG</span>Play</b><small>{t('common.taglineLong')}</small><i class="splash-bar" />
+    <img src={logo} alt="" /><b><span>OG</span>Play</b><i class="splash-bar" />
   </div>;
 }

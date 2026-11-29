@@ -157,7 +157,6 @@
 /* launch splash: icon and wordmark sized for a phone screen */
 :root[data-layout="phone"] .splash img { width: 88px; height: 88px; }
 :root[data-layout="phone"] .splash b { margin-top: 14px; font-size: 30px; }
-:root[data-layout="phone"] .splash small { margin-top: 8px; font-size: 11px; letter-spacing: .28em; }
 :root[data-layout="phone"] .splash-bar { width: 100px; margin-top: 24px; }
 @keyframes ph-sheet { from { transform: translateY(40px); opacity: 0; } }
 

@@ -87,8 +87,8 @@ export function InstallInfoDialog({ item, busy, openDir, onClose }: {
       {hasExternal && <div><small>{t('common.dataPack')}</small><b>{storageText(storage, measured?.external_bytes, 'library.info.directoryUnavailable')}</b></div>}
       <div><small>{t('library.info.gameData')}</small><b>{storageText(storage, measured?.sandbox_bytes, 'library.info.notCreated')}</b></div>
     </div>
+    {path(t('library.info.installDirectory'), item.log_directory, 'log')}
     {path(t('library.info.sandboxPath'), item.sandbox_path, 'sandbox')}
-    {path(t('library.info.logDirectory'), item.log_directory, 'log')}
     <div class="modal-actions"><button autoFocus onClick={onClose}>{t('common.close')}</button></div>
   </dialog>;
 }

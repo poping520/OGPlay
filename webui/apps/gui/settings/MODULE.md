@@ -12,7 +12,7 @@ Esc 放弃；写入串行，进行中的改动合并为下一次写入；本地�
 字段文案按 key 取 `setting.<key>.label` 与 `.hint`（两页相同，不加“默认”前缀），单位与预留原因取
 `setting.unit.<unit>`、`setting.reserved.<reserved>`，有 reserved 才标为预留；宿主 `reserved_visible` 为 false（release 构建）时两页都不显示预留行、
 因此变空的分组、预留图例与预留说明（shownFields/shownGroups），重置与继承计数也只算可见项。
-实例页侧栏卡带与主界面一致（3D 静帧，css/失败时 CSS 卡带）。
+实例页侧栏跟随游戏库展示方式：图标模式显示游戏图标，卡带模式显示与主界面一致的卡带（3D 静帧，css/失败时 CSS 卡带）。
 紧跟 `running_icon` 字段行的运行中游戏图标预览（icon-preview.tsx，经 SettingsFrame `after` 插槽）只显示宿主 `settings.icon_preview` 的图，不在前端重画；
 点击卡片与 `running_icon` 字段行编辑同一草稿值，取图失败显示错误而不隐藏选择。
 两页共用一张分组表（settings.ts `groups`）：常规、显示、数据与沙盒、输入、音频、虚拟设备、性能、网络、诊断与日志、开发者工具、关于；

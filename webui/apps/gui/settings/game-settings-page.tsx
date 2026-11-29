@@ -7,6 +7,7 @@ import { gameGroups, gameSettingsError, inheritAllSettings, inheritSetting, isIn
 import { statuses, versionLabel } from '../library/library';
 import { useIconColor } from '../cartridge/cartridge';
 import { TileCart } from '../cartridge/cartridge3d';
+import { GameIcon } from '../library/game-icon';
 import type { Cart3D } from '../cartridge/cart3d/api';
 import { Note, Paths, SettingsFrame, useAutoSave, useToast } from './settings-ui';
 import { deviceDisplay, ScreenSizeNote, screenFields } from './screen-size';
@@ -24,8 +25,9 @@ function Argv({ argv }: { argv: string[] }) {
 }
 
 // `clearData` returns to the library, whose confirmation dialog clears the saves.
-export function GameSettingsPage({ id, item, skin, cart3d, onBack, clearData }: {
-  id: string; item?: LibraryItem; skin: Skin; cart3d: Cart3D | 'waiting' | null; onBack: () => void; clearData: () => void;
+// `icons` follows the library's view: the game's icon there, its cartridge otherwise.
+export function GameSettingsPage({ id, item, skin, cart3d, icons, onBack, clearData }: {
+  id: string; item?: LibraryItem; skin: Skin; cart3d: Cart3D | 'waiting' | null; icons: boolean; onBack: () => void; clearData: () => void;
 }) {
   const [group, setGroup] = useState<string>(gameGroups[0][0]);
   const [mode, setMode] = useState<string>('normal');
@@ -65,8 +67,8 @@ export function GameSettingsPage({ id, item, skin, cart3d, onBack, clearData }: 
     input: <Note icon="input" title={t('common.keySettings')}><p>{t('settings.keysHint')}</p></Note>,
     device: <Note icon="device" title="Android 4.4.4 · API 19"><p>{t('settings.game.deviceNote')}{saved.reserved_visible && t('settings.game.presetNote')}</p>
       {actions(<button class="mini" disabled>{t('settings.game.androidId')}<em>{t('settings.game.managementPending')}</em></button>)}</Note>,
-    data: <Note icon="data" title={t('settings.game.savesFolders')}><Paths rows={[...(item ? [[t('settings.game.sandbox'), item.sandbox_path], [t('settings.game.logs'), item.log_directory]] as [string, string][] : []), [t('settings.game.config'), saved.config_path]]} />
-      {actions(...(has('open_directory') ? [<button class="mini" disabled={busy} onClick={() => open('sandbox')}>{t('common.openSandboxFolder')}</button>, <button class="mini" disabled={busy} onClick={() => open('log')}>{t('common.openLogFolder')}</button>,
+    data: <Note icon="data" title={t('settings.game.savesFolders')}><Paths rows={[...(item ? [[t('settings.game.install'), item.log_directory], [t('settings.game.sandbox'), item.sandbox_path]] as [string, string][] : []), [t('settings.game.config'), saved.config_path]]} />
+      {actions(...(has('open_directory') ? [<button class="mini" disabled={busy} onClick={() => open('log')}>{t('common.openInstallFolder')}</button>, <button class="mini" disabled={busy} onClick={() => open('sandbox')}>{t('common.openSandboxFolder')}</button>,
         <button class="mini" disabled={busy} onClick={() => open('external')}>{t('settings.game.openDataFolder')}</button>] : []),
         saved.reserved_visible && <button class="mini" disabled>{t('settings.game.exportImportSaves')}<em>{t('settings.reservedTag')}</em></button>,
         <button class="mini" disabled={busy || !item || item.running} title={item?.running ? t('library.clear.running') : undefined}
@@ -85,9 +87,11 @@ export function GameSettingsPage({ id, item, skin, cart3d, onBack, clearData }: 
     crumb={<>{t('common.gameSettings')} · <b>{name}</b></>} idle={t('common.appliesNextLaunch')} resetLabel={t('settings.inheritAll')}
     resetTitle={t('settings.confirmInheritAll', { n: resetKeys.length })} resetKeys={resetKeys} busy={busy} saving={saving} loaded={!!saved}
     who={<div class="who">
-      <span class="cart">{item && <TileCart api={cart3d} item={item} tone={tone} />}</span>
+      {icons ? item && <GameIcon game={item} /> : <span class="cart">{item && <TileCart api={cart3d} item={item} tone={tone} />}</span>}
       <div><b>{name}</b><small>{id}</small>
-        <span class="chip"><i class={`led ${tone}`} />{item ? versionLabel(item) : ''}{saved ? t('settings.customizedCount', { n: Object.keys(saved.values).filter(key => !isInstanceOnlySetting(key)).length }) : ''}</span></div>
+        {/* The count holds its place (hidden) until the settings load, so a line it wraps onto does not shift the header. */}
+        <span class="chip"><i class={`led ${tone}`} /><span>{item ? versionLabel(item) : ''}<span class={saved ? undefined : 'pending'}>{t('settings.customizedCount',
+          { n: saved ? Object.keys(saved.values).filter(key => !isInstanceOnlySetting(key)).length : 0 })}</span></span></span></div>
     </div>}
     groupsTitle={t('common.gameSettings')} groups={gameGroups.filter(([key]) => groupAvailable(key))} group={group} setGroup={setGroup} fields={overlayFields(screenFields(saved?.fields ?? [], effective, display), effective)} reservedVisible={reservedVisible}
     sectionBefore={{ brand: t('settings.game.identityReserved') }}

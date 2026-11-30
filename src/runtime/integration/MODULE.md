@@ -91,7 +91,11 @@ Android API 的详细行为以 [dexvm_android](dexvm_android/MODULE.md)为准；
   原因，槽位可重试；线程上限、栈大小、CPU fault 隔离与文件身份不变。
 
 - FindLibraryExport 按库身份查询完整的已加载命名空间；缺库或导出返回 optional，
-  不隐式加载。创建 VM 前经现有加载入口准备随附 JNI 库的 ICU 依赖闭包；版本查询遵循 VM 锁释放/恢复协议。
+  不隐式加载。
+- FindNativeExport 先长名后短名扫描整个命名空间，查找与缓存都在 `dynamic_link_mutex_` 下进行：
+  - 命中结果按 JNI 长名缓存。命名空间只增不减，模块数一变化就清空缓存，因为后加载的库可能提供优先级更高的长名。
+  - 未找到的结果不缓存。
+  - 结果与 RegisterNatives 无关：bridge 每次调用都先查注册表，再查导出。创建 VM 前经现有加载入口准备随附 JNI 库的 ICU 依赖闭包；版本查询遵循 VM 锁释放/恢复协议。
 
 - 锁顺序：持有 VM 执行锁时，禁止获取进程 `guest_call_mutex_`、`native_load_mutex_`
   或 DexVM native context 的 `call_mutex`。进入可能等待这些锁或执行 guest 的边界前，

@@ -389,3 +389,40 @@ TEST_CASE("native dlopen matches an unloaded virtual SO by basename regardless o
     CHECK(fixture.process->ApplicationModuleCount() == 0U);
     CHECK(java.Records().empty());
 }
+
+TEST_CASE("native export lookup prefers a long name from a library loaded after a cached short hit") {
+    using namespace ogplay;
+    FixtureProcess fixture;
+    const auto image = [](const std::string& soname, const std::string& name) {
+        auto bytes = AppElf({soname, "", runtime::kJniVersion1_6, false});
+        const std::string old = "JNI_OnLoad";
+        const auto needle = std::as_bytes(std::span(old));
+        const auto where = std::search(bytes.begin(), bytes.end(), needle.begin(), needle.end());
+        REQUIRE(where != bytes.end());
+        REQUIRE(name.size() <= old.size());
+        std::fill(where, where + old.size(), std::byte{});
+        for (std::size_t i = 0; i < name.size(); ++i)
+            where[static_cast<std::ptrdiff_t>(i)] = static_cast<std::byte>(name[i]);
+        return bytes;
+    };
+    loader::ApkNativeLibraryInventory inventory{{
+        Library("libshort.so", image("libshort.so", "Java_A_f")),
+        Library("liblong.so", image("liblong.so", "Java_A_f__")),
+    }};
+    const auto selected = loader::SelectApkNativeLibraries(inventory, loader::AndroidArmAbi::armeabi_v7a);
+    runtime::NativeLibraryLoader libraries(*fixture.process, selected);
+    const auto lookup = [&] { return fixture.process->FindNativeExport("A", "f", "()I"); };
+
+    // A miss is not cached: the export resolves once its library loads.
+    CHECK_FALSE(lookup());
+    const auto short_library = libraries.LoadLibrary("short", 7);
+    const auto short_export = fixture.process->FindModuleExport(short_library.module_index, "Java_A_f");
+    CHECK(lookup() == short_export);
+    CHECK(lookup() == short_export);
+
+    // The long JNI name wins globally, so a later library invalidates the cached short hit.
+    const auto long_library = libraries.LoadLibrary("long", 7);
+    const auto long_export = fixture.process->FindModuleExport(long_library.module_index, "Java_A_f__");
+    CHECK(lookup() == long_export);
+    CHECK(lookup() == long_export);
+}

@@ -3044,6 +3044,11 @@ private:
     bool jni_library_initialized_{};
     bool running_{};
     mutable std::mutex dynamic_link_mutex_;
+    // Resolved Java_ exports keyed by long JNI name, guarded by dynamic_link_mutex_.
+    // The namespace only grows; a new module may supply a preferred long name, so
+    // any growth clears the cache. Misses are not cached.
+    mutable std::unordered_map<std::string, memory::GuestAddress> native_export_cache_;
+    mutable std::size_t native_export_cache_modules_{};
     std::recursive_mutex native_load_mutex_;
     std::function<AndroidGuestApplicationLoad(std::string_view, std::uint64_t)> native_library_load_;
     std::set<std::size_t> constructors_started_;
@@ -3053,15 +3058,25 @@ public:
     [[nodiscard]] std::optional<memory::GuestAddress> FindNativeExport(const std::string_view class_name,
                                                                        const std::string_view method_name,
                                                                        const std::string_view descriptor) const {
-        const auto names = BuildJniNativeExportNames(class_name, method_name, descriptor);
+        auto names = BuildJniNativeExportNames(class_name, method_name, descriptor);
+        std::scoped_lock lock(dynamic_link_mutex_);
+        const auto& modules = loaded_.link_namespace.modules;
+        if (native_export_cache_modules_ != modules.size()) {
+            native_export_cache_.clear();
+            native_export_cache_modules_ = modules.size();
+        }
+        if (const auto cached = native_export_cache_.find(names.long_name); cached != native_export_cache_.end())
+            return cached->second;
         for (const auto* candidate : {&names.long_name, &names.short_name}) {
-            for (const auto& module : loaded_.link_namespace.modules) {
+            for (const auto& module : modules) {
                 for (std::size_t index = 0; index < module.symbols.symbols.size(); ++index) {
                     const auto& symbol = module.symbols.symbols[index];
                     if (symbol.name != *candidate || !symbol.IsExported()) {
                         continue;
                     }
-                    return memory::GuestAddress(module.load_bias.Value() + symbol.value.Value());
+                    const memory::GuestAddress target(module.load_bias.Value() + symbol.value.Value());
+                    native_export_cache_.emplace(std::move(names.long_name), target);
+                    return target;
                 }
             }
         }

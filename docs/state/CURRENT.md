@@ -104,7 +104,9 @@ Java EGL 生产者与会话 Clock 双向同步。My Boy! 的浏览器、GLES/输
 - 性能（狂野之血 GloftWBHM 1.1.5 动态主菜单，Release）：renewable JNI 帧除 eglSwapBuffers/BufferQueue.Enqueue
   外走快速宿主调用，M1 Pro 720p 解锁副本 101→133.7 FPS；Vulkan 呈现读回改为 RGB565 先在 GPU 转 RGBA8 并启用
   PBO 异步，一加 13 1080p 原 APK 19.6→60.3 FPS（达 60 Hz 上限）。D3D11 仍同步读回；计数见 Dashboard `perf`，
-  基准 `tools/perf_bench.py`。此前偶发的 `UObject::execLetBool` 读 0x64 首错本次 264 秒/28,969 帧未复现。
+  基准 `tools/perf_bench.py`。
+  - JNI native 导出解析结果按长名缓存（每次未命中要扫描约 9.2 万个符号）：macOS 同机交替各跑 5 轮，中位数 130.3→154.8 FPS。
+  - `UObject::execLetBool` 读 0x64 的首错仍会间歇出现：P2 实验中只加了插桩的对照版本在长跑约 73 秒时复现。
 - WebView 仅基础配置与回调（[DVM-187](KNOWN-ISSUES.md)/[188](KNOWN-ISSUES.md)），
   页面、JavaScript、TextToSpeech 未实现。
 - NDK Looper 支持 pipe 的 ident 和 callback 轮询；非 pipe fd、完整 mmap/lock 待验收。网络见 [runtime/net](../../src/runtime/net/MODULE.md)：

@@ -489,8 +489,9 @@ public:
     [[nodiscard]] const GuestCpuConfig& CpuConfig() const noexcept;
     [[nodiscard]] const GuestMemorySnapshot& MemorySnapshot() const noexcept;
     [[nodiscard]] AndroidGuestProcess& Process() noexcept;
-    // Resolves a Java_ native export (short then long JNI name) across the
-    // loaded guest namespace; empty when the method is not exported.
+    // Resolves a Java_ native export (long then short JNI name) across the
+    // loaded guest namespace; empty when the method is not exported. Hits are
+    // cached until another module joins the namespace.
     [[nodiscard]] std::optional<memory::GuestAddress>
     FindNativeExport(std::string_view class_name, std::string_view method_name, std::string_view descriptor) const;
     void InitializeJniLibrary();

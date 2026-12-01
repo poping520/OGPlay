@@ -108,7 +108,7 @@
   START 投影。chunk、节点扩展、属性及字符串读取范围受检，残缺尾部仍明确失败。
 - [资源表核心](resources/MODULE.md)：唯一 API19 ARSC 解析器、字符串池和配置匹配，供清单、游戏库与运行时共用。清单标量引用按默认配置和 API19 读取；loader 不持有主题或 VM 状态。
 - `ReadApkArmNativeLibraries` / `ReadApkNativeLibraryInventory`：稳定枚举
-  `lib/armeabi[-v7a]/*.so`，拥有解压字节与小写 SHA-256，并按 ABI、entry basename
+  `lib/armeabi[-v7a]/*.so`，以共享不可变缓冲持有解压字节（库记录的副本与发布的 VFS 文件共用一份）与小写 SHA-256，并按 ABI、entry basename
   soname、`lib<logical>.so` logical name 建立不可变 inventory；此阶段不解析 ELF
   `DT_SONAME`；selected view 还可枚举当前 ABI 或按精确 APK entry 查询，但不允许跨
   ABI。动态装载保留 entry basename 为规范 inventory identity，若 ELF `DT_SONAME`

@@ -107,6 +107,7 @@ Java EGL 生产者与会话 Clock 双向同步。My Boy! 的浏览器、GLES/输
   基准 `tools/perf_bench.py`。
   - JNI native 导出解析结果按长名缓存（每次未命中要扫描约 9.2 万个符号）：macOS 同机交替各跑 5 轮，中位数 130.3→154.8 FPS。
   - ARM64 Dynarmic dispatcher 先查每 CPU 直接映射表再回落 C++ 查找：macOS 交替各 5 轮中位数 149.5→161.1 FPS，240 秒长跑无故障。
+  - APK native 库映像改为共享不可变缓冲，inventory 各副本与 `/data/app-lib` VFS 文件共用一份：Wild Blood 菜单（120 FPS 限帧）进程 footprint 约 1170→950 MB，帧率不变。
   - `UObject::execLetBool` 读 0x64 的间歇首错已定位为游戏自身的线程竞争（[应用差异](KNOWN-ISSUES.md#title-validation)），
     不是模拟层错误；派发线程与 API 19 一致，未加修复。当前制品无插桩菜单累计 800 秒未复现。
 - WebView 仅基础配置与回调（[DVM-187](KNOWN-ISSUES.md)/[188](KNOWN-ISSUES.md)），

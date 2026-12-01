@@ -318,8 +318,17 @@ public:
                     if (request.filesystem) {
                         for (const auto& library : selected->Libraries()) {
                             if (library.abi != selected->Abi()) continue;
-                            request.filesystem->PutFile(
-                                runtime::NativeLibraryLoader::SyntheticGuestPath(library.soname), library.image, false);
+                            // The guest file reads the inventory's buffer instead of keeping a copy.
+                            request.filesystem->PutReadOnlyFile(
+                                runtime::NativeLibraryLoader::SyntheticGuestPath(library.soname), library.image.size(),
+                                [image = library.image](const std::uint64_t offset,
+                                                        const std::span<std::byte> destination) {
+                                    if (offset >= image.size()) return std::size_t{};
+                                    const auto bytes = image.Span().subspan(static_cast<std::size_t>(offset));
+                                    const auto count = std::min(bytes.size(), destination.size());
+                                    std::copy_n(bytes.begin(), count, destination.begin());
+                                    return count;
+                                });
                         }
                     }
                     request.filesystem->SetApplicationOwner("/data/data/" + manifest.package, context->application_uid);

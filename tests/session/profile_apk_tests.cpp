@@ -31,10 +31,9 @@ ogplay::session::TitleProfile PackageProfile() {
 ogplay::loader::ApkNativeLibrary Library(
     const std::string_view name, const std::string_view hash,
     const ogplay::loader::AndroidArmAbi abi) {
-    return {std::string("lib/") + std::string(ogplay::loader::ToString(abi)) + "/" +
-                std::string(name),
+    return {std::string("lib/") + std::string(ogplay::loader::ToString(abi)) + "/" + std::string(name),
             std::string(name), abi, std::string(hash),
-            {std::byte{0x7f}, std::byte{'E'}, std::byte{'L'}, std::byte{'F'}}};
+            std::vector{std::byte{0x7f}, std::byte{'E'}, std::byte{'L'}, std::byte{'F'}}};
 }
 
 const ogplay::loader::AndroidManifestFacts kManifest{

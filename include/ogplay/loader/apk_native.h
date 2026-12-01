@@ -1,12 +1,15 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "ogplay/loader/apk.h"
@@ -20,12 +23,45 @@ enum class AndroidArmAbi : std::uint8_t {
 
 [[nodiscard]] std::string_view ToString(AndroidArmAbi abi) noexcept;
 
+// Immutable library bytes. Copies share one buffer, so an inventory, its
+// per-process copies and the published VFS file keep a single image.
+class SharedLibraryImage final {
+public:
+    SharedLibraryImage() = default;
+
+    SharedLibraryImage(std::vector<std::byte> bytes)  // NOLINT(google-explicit-constructor)
+        : bytes_(std::make_shared<const std::vector<std::byte>>(std::move(bytes))) {}
+
+    operator std::span<const std::byte>() const noexcept { return Span(); }  // NOLINT(google-explicit-constructor)
+
+    [[nodiscard]] std::span<const std::byte> Span() const noexcept {
+        return bytes_ ? std::span<const std::byte>{*bytes_} : std::span<const std::byte>{};
+    }
+
+    [[nodiscard]] std::size_t size() const noexcept { return Span().size(); }
+
+    [[nodiscard]] bool empty() const noexcept { return Span().empty(); }
+
+    [[nodiscard]] const std::byte* data() const noexcept { return Span().data(); }
+
+    [[nodiscard]] auto begin() const noexcept { return Span().begin(); }
+
+    [[nodiscard]] auto end() const noexcept { return Span().end(); }
+
+    friend bool operator==(const SharedLibraryImage& left, const std::span<const std::byte> right) noexcept {
+        return std::ranges::equal(left.Span(), right);
+    }
+
+private:
+    std::shared_ptr<const std::vector<std::byte>> bytes_;
+};
+
 struct ApkNativeLibrary final {
     std::string entry_name;
     std::string basename;
     AndroidArmAbi abi{AndroidArmAbi::armeabi_v7a};
     std::string sha256;
-    std::vector<std::byte> image;
+    SharedLibraryImage image;
     // Stable inventory identity derived from the APK entry basename. The
     // dynamic loader may additionally index a differing ELF DT_SONAME as an
     // alias for this same library.

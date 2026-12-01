@@ -109,6 +109,7 @@ def desktop(args: argparse.Namespace) -> dict:
             time.sleep(0.25)
 
     samples: list[dict] = []
+    skipped = 0
     try:
         deadline = time.monotonic() + args.ready_timeout
         wait_for("APK guest execution started", deadline)
@@ -122,7 +123,12 @@ def desktop(args: argparse.Namespace) -> dict:
             alive()
             now = time.monotonic()
             result = rpc(DASH.format(port=port), "dash.snapshot", {"sections": ["session", "perf"]})
-            samples.append({"time": now, "session": result["session"]["data"], "perf": result["perf"]["data"]})
+            session, perf = result["session"]["data"], result["perf"]["data"]
+            # A busy section reports unavailable with null data; rates span the gap.
+            if session is None or perf is None:
+                skipped += 1
+            else:
+                samples.append({"time": now, "session": session, "perf": perf})
             if index < args.seconds:
                 time.sleep(1.0)
     finally:
@@ -134,8 +140,10 @@ def desktop(args: argparse.Namespace) -> dict:
             process.kill()
             process.wait()
         log.close()
+    if len(samples) < 2:
+        raise RuntimeError(f"only {len(samples)} usable Dashboard samples ({skipped} unavailable)")
     return {"mode": "desktop", "command": command, "exit_code": process.returncode,
-            "summary": summarize_desktop(samples), "samples": samples}
+            "summary": summarize_desktop(samples), "unavailable_samples": skipped, "samples": samples}
 
 
 def android(args: argparse.Namespace) -> dict:

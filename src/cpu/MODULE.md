@@ -85,6 +85,9 @@
 - ARM64 A32 的 guest FPSR 在一次 Run 内可跨链接块保留；C++/dispatcher 入口发布、
   出口从 guest 状态恢复，软件浮点 helper 修改的累积异常不能丢失。VMSR/VMRS、停止、
   fault 与快照保持可观察语义；Run 保存/恢复宿主调用者 FPSR，x64 不变。
+- ARM64 A32 dispatcher 先查每个地址空间独占的直接映射表（完整 location descriptor 为键），
+  命中直接跳转且不经 FPSR 发布/恢复，未命中走原 C++ 查找并回填。表只由所属执行线程访问；
+  任何块失效或整体清缓存都先清空该表，跨线程失效仍排队到所属 Run 边界执行。
 - `Run` 的 tick 预算和消费量必须确定且可测试。
 - 所有停止结果必须显式初始化指令、立即数和 fault 字段，跨编译器不得依赖聚合尾字段补零。
 - Dynarmic 指令能力缺口返回 `unsupported_instruction`，不是 guest 非法指令；其 fallback

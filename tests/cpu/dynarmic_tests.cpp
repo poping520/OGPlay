@@ -1418,3 +1418,35 @@ TEST_CASE("Dynarmic ASIMD narrowing and saturating long instructions preserve re
         CHECK((ordinary.Fpscr() & (1U << 27U)) == 0);
     }
 }
+
+TEST_CASE("Dynarmic indirect dispatch drops warm targets after code invalidation") {
+    using namespace ogplay;
+    memory::AddressSpace space;
+    const memory::GuestAddress code{0x10000};
+    space.Map({code, 4096},
+              memory::PageProtection::read | memory::PageProtection::write | memory::PageProtection::execute);
+    memory::CheckedMemoryBus bus(space);
+    bus.Write32(code, 0xe12fff11U);           // bx r1
+    bus.Write32(code.Add(256), 0xe3a00001U);  // mov r0, #1
+    bus.Write32(code.Add(260), 0xef000001U);  // svc #1
+    cpu::DynarmicCpu cpu(bus);
+    cpu::A32State initial;
+    initial.SetRegister(cpu::CoreRegister::pc, code.Value());
+    initial.SetRegister(cpu::CoreRegister::r1, code.Add(256).Value());
+    const auto run = [&] {
+        cpu.SetState(initial);
+        REQUIRE(cpu.Run(16).reason == cpu::RunStopReason::supervisor_call);
+        return cpu.GetState().Register(cpu::CoreRegister::r0);
+    };
+    // The first run fills the dispatcher entry for the bx target; the second hits it.
+    REQUIRE(run() == 1);
+    REQUIRE(run() == 1);
+    bus.Write32(code.Add(256), 0xe3a00002U);
+    cpu.InvalidateCodeRange({code.Add(256), 4});
+    CHECK(run() == 2);
+    // Permission publication invalidates subscribers without an explicit flush.
+    bus.Write32(code.Add(256), 0xe3a00003U);
+    space.Protect({code, 4096},
+                  memory::PageProtection::read | memory::PageProtection::write | memory::PageProtection::execute);
+    CHECK(run() == 3);
+}

@@ -90,6 +90,45 @@ macro(_rp_exclusive_epoch relative)
     endif()
 endmacro()
 
+# ---- ARM64 A32 fast dispatch ----
+# Direct-mapped location descriptor -> entry table probed by return_to_dispatcher
+# before the C++ hash lookup. Each address space owns its table and only its
+# executing thread touches it; every block removal or cache clear empties it.
+macro(_rp_fast_dispatch relative)
+    if(relative STREQUAL "dynarmic/backend/arm64/address_space.h")
+        string(REPLACE "    void ClearCache();"
+            "    void ClearCache();\n    virtual void ClearFastDispatch() {}" _source "${_source}")
+    elseif(relative STREQUAL "dynarmic/backend/arm64/address_space.cpp")
+        string(REPLACE "    UnprotectCodeMemory();\n\n    for (const auto& descriptor : descriptors)"
+            "    ClearFastDispatch();\n    UnprotectCodeMemory();\n\n    for (const auto& descriptor : descriptors)" _source "${_source}")
+        string(REPLACE "void AddressSpace::ClearCache() {"
+            "void AddressSpace::ClearCache() {\n    ClearFastDispatch();" _source "${_source}")
+        if(NOT _source MATCHES "ClearFastDispatch\\(\\);\n    UnprotectCodeMemory" OR NOT _source MATCHES "ClearCache\\(\\) {\n    ClearFastDispatch")
+            message(FATAL_ERROR "Dynarmic ARM64 fast dispatch invalidation adaptation did not apply")
+        endif()
+    elseif(relative STREQUAL "dynarmic/backend/arm64/a32_address_space.h")
+        string(REPLACE "#include \"dynarmic/backend/arm64/address_space.h\""
+            "#include <array>\n\n#include \"dynarmic/backend/arm64/address_space.h\"" _source "${_source}")
+        string(REPLACE "    BlockRangeInformation<u32> block_ranges;"
+            "    BlockRangeInformation<u32> block_ranges;\n\n    struct FastDispatchEntry {\n        u64 descriptor{};\n        CodePtr entry{};\n    };\n    static_assert(sizeof(FastDispatchEntry) == 16);\n    static constexpr size_t kFastDispatchSize = 16384;\n    static size_t FastDispatchIndex(u64 descriptor) {\n        return ((descriptor >> 2) ^ (descriptor >> 18) ^ (descriptor >> 32)) & (kFastDispatchSize - 1);\n    }\n    void ClearFastDispatch() override { fast_dispatch.fill({}); }\n    std::array<FastDispatchEntry, kFastDispatchSize> fast_dispatch{};"
+            _source "${_source}")
+    elseif(relative STREQUAL "dynarmic/backend/arm64/a32_address_space.cpp")
+        set(_dispatch_call "        code.LDR(X0, l_this);\n        code.MOV(X1, Xstate);")
+        string(FIND "${_source}" "${_dispatch_call}" _found)
+        if(_found LESS 0)
+            message(FATAL_ERROR "Dynarmic ARM64 dispatcher changed; review the fast dispatch probe")
+        endif()
+        string(REPLACE "${_dispatch_call}"
+            "#include \"${PROJECT_SOURCE_DIR}/src/cpu/dynarmic_arm64_fast_dispatch.inc\"\n${_dispatch_call}" _source "${_source}")
+        string(REPLACE "            return self.GetOrEmit(context.GetLocationDescriptor());"
+            "            const auto descriptor = context.GetLocationDescriptor();\n            const auto entry = self.GetOrEmit(descriptor);\n            self.fast_dispatch[FastDispatchIndex(descriptor.Value())] = {descriptor.Value(), entry};\n            return entry;"
+            _source "${_source}")
+        if(NOT _source MATCHES "fast_dispatch\\[FastDispatchIndex")
+            message(FATAL_ERROR "Dynarmic ARM64 fast dispatch refill adaptation did not apply")
+        endif()
+    endif()
+endmacro()
+
 # ---- A32 coprocessor (all hosts) ----
 # Checked A32 frontend adaptation. Never edit the pinned submodule in place.
 # Keep original decoding/architectural checks and conditional dispatch; replace
@@ -512,6 +551,7 @@ function(_rp_adapt relative expected)
     endif()
     _rp_retain_fpsr("${relative}")
     _rp_exclusive_epoch("${relative}")
+    _rp_fast_dispatch("${relative}")
     get_filename_component(_parent "${_rp_output}/${relative}" DIRECTORY)
     file(MAKE_DIRECTORY "${_parent}")
     file(WRITE "${_rp_output}/${relative}.in" "${_source}")
@@ -536,6 +576,9 @@ endfunction()
 
 _rp_adapt(dynarmic/interface/A32/config.h ${_precise_config_hash})
 _rp_adapt(dynarmic/backend/arm64/emit_arm64.h 8eb97a435794853634320229bd4909834570a8d5ab8892810992a6a760ab28c4)
+_rp_adapt(dynarmic/backend/arm64/address_space.h a005050c669aa6aecdecbc37cf86644cda4590e6b4f9b929383b9c9239235c3d)
+_rp_adapt(dynarmic/backend/arm64/address_space.cpp bb96be5698b0de459937a6dd10914c72db4129bb3b9718251d7b0785f618c38d)
+_rp_adapt(dynarmic/backend/arm64/a32_address_space.h 8e39c0f46e7d30886729e04b0e15b92229d83f299598009dd391ac86695a4396)
 _rp_adapt(dynarmic/backend/arm64/a32_address_space.cpp 69a0ee103e8c366cff937482514b4c6284a2569b62088616af6021c3fb8f2668)
 _rp_adapt(dynarmic/backend/arm64/emit_arm64_memory.cpp 6bd36b28a27a9b071fe0dd7709276caa059a471ff3641df933fbbcf6db4155b6)
 _rp_adapt(dynarmic/backend/arm64/emit_arm64_a32.cpp 15e1ec18fc34c613557d2cba54677a7a8a8d114afc0607f0098a4653fe79eb53)
@@ -552,7 +595,7 @@ target_include_directories(dynarmic BEFORE PUBLIC "$<BUILD_INTERFACE:${_rp_outpu
 # A newly shadowed vendor header is absent from existing dependency files.
 # Bump the ABI marker when adding such a header so incremental builds rebuild
 # both the backend and its consumers rather than mixing object layouts.
-target_compile_definitions(dynarmic PUBLIC OGPLAY_DYNARMIC_READ_PAGES_ABI=10)
+target_compile_definitions(dynarmic PUBLIC OGPLAY_DYNARMIC_READ_PAGES_ABI=11)
 endif()
 
 # ---- x64 precise data faults ----

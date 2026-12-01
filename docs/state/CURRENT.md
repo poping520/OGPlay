@@ -106,7 +106,8 @@ Java EGL 生产者与会话 Clock 双向同步。My Boy! 的浏览器、GLES/输
   PBO 异步，一加 13 1080p 原 APK 19.6→60.3 FPS（达 60 Hz 上限）。D3D11 仍同步读回；计数见 Dashboard `perf`，
   基准 `tools/perf_bench.py`。
   - JNI native 导出解析结果按长名缓存（每次未命中要扫描约 9.2 万个符号）：macOS 同机交替各跑 5 轮，中位数 130.3→154.8 FPS。
-  - `UObject::execLetBool` 读 0x64 的首错仍会间歇出现：P2 实验中只加了插桩的对照版本在长跑约 73 秒时复现。
+  - `UObject::execLetBool` 读 0x64 的间歇首错已定位为游戏自身的线程竞争（[应用差异](KNOWN-ISSUES.md#title-validation)），
+    不是模拟层错误；派发线程与 API 19 一致，未加修复。当前制品无插桩菜单累计 800 秒未复现。
 - WebView 仅基础配置与回调（[DVM-187](KNOWN-ISSUES.md)/[188](KNOWN-ISSUES.md)），
   页面、JavaScript、TextToSpeech 未实现。
 - NDK Looper 支持 pipe 的 ident 和 callback 轮询；非 pipe fd、完整 mmap/lock 待验收。网络见 [runtime/net](../../src/runtime/net/MODULE.md)：

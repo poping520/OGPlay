@@ -56,6 +56,10 @@
   复现：同一测试 ROM 和 APK；API19 真机、更广 ROM 与跨平台仍未验。
 - **文件 URL 与并发画面**：My Boy! 金手指配置重载仍有应用捕获的 IOException；并发压力下偶发局部/黑色半帧，根因未定位。
   复现：金手指导入/重载、并发运行后进入声音菜单；独占 basic 三轮通过不关闭此项。
+- **Wild Blood 脚本全局状态竞争**：主线程 legacy orientation 回调（SENSOR_DELAY_NORMAL）调用 `NativeIsInAP` 执行
+  UnrealScript，与 GLThread 共用进程全局 `GProperty`/`GPropAddr`，可使 `execLetBool` 读到另一属性并读 0x64 崩溃。
+  API 19 同样把该监听器派发到主 Looper，属游戏固有竞争；真机概率与模拟执行变慢的放大程度未测，未选定缓解方案。
+  复现：扩大 GLThread 求值后的交错窗口可稳定重现，无插桩时间歇（历史 1～2 分钟到 800 秒未出现不等）。
 - **游戏路径**：各游戏当前首错、到达点及交互/退出待验继续以 [CURRENT 游戏进度](CURRENT.md#游戏进度) 为准。
   Tales 的尺寸裁剪/偶发黑屏、Bad Piggies JNI 字符串归属、Sacred Odyssey 黑色 3D 区域等尚未完成正式 title gate。
 - **回归与平台**：现有测试并非全绿；受影响主题的已有失败、dalvik 输出差异和场景失败未全部闭合，不能把历史局部通过当当前全量结果。

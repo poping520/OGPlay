@@ -23,10 +23,10 @@
 VFS 是 syscall、Java 文件、Preferences、数据库及媒体的唯一存储语义；APK/OBB 只读，
 写入进入本安装实例 sandbox overlay，读取覆盖层优先；外部数据目录（数据包）由游戏原地读写删，
 如同真机共享存储（临时沙盒除外）。删除只移除已存副本，不留删除标记。
-library 与 sandbox 使用同一 installation id，版本不参与身份；新安装先沿用无库条目且
-meta package 匹配的最小残留沙盒，否则从两侧占用并集取 package、package-2 等最小空缺。
-沙盒 schema 3 只接受 internal/external/obb/sdcard 四根和匹配 meta，每实例 ANDROID_ID 持久；
-旧 fs/、错配/混合布局不迁移或降为空。语义根不可删除，缺根可重建并告警。
+每个安装实例一个目录 `library/<id>/`（instance.toml、设置、app/、storage/、run/），版本不参与身份；
+新安装先沿用只剩 storage/ 且 identity package 匹配的最小编号目录，否则取库内 package、package-2 等最小空缺。
+storage/ 只接受 identity.toml 与按 guest 路径镜像的 data/（/data/data/<包名>）、sdcard/（/sdcard）两根，
+每实例 ANDROID_ID 持久；未知或旧布局不迁移、不降为空。语义根不可删除，缺根可重建并告警。
 配额、文件名编码、大小写索引、原子替换与 flush 集中在 VFS/SandboxStore；真实 IO 失败传播。
 普通 guest 路径的 `..` 只在虚拟命名空间内逐目录解析，根的父目录保持根；缺目录/文件作目录
 明确失败。挂载条目、沙盒编码与宿主 backing 仍拒绝 traversal，不把原始 guest 路径交给宿主。
@@ -34,10 +34,10 @@ node/backing/open-state 分离，耗时读取/CRC/解压不持全局索引锁，
 lease 固定来源版本和窗口，独立于 Close/unlink/rename，可写捕获受统一快照预算约束。
 音视频只经消费者定义的窄 ReadAt 接口使用同一 lease，不反查 host 路径或复制完整编码源。
 external_guest_dir 属于实例用户数据，只允许 /sdcard 子树，不改变初始 cwd=/。
-数据包导入默认 copy 入 library/<id>/data，先库锁外暂存，发布时加锁；link 为显式绝对路径引用。
+数据包导入默认 copy 进实例 storage/sdcard 的挂载位置，先库锁外暂存，发布时加锁；link 为显式绝对路径引用。
 只复制普通文件/目录，可用宿主 CoW 克隆，不支持时有界流式复制；不移动原目录。
-数据包配置只存 settings.toml（引用路径、挂载位置），库内数据由条目 data/ 目录表明，meta.toml 不记录。
-移除默认保留沙盒与引用素材，库内数据随条目删除；显式 delete_saves 先删存档再删条目。
+复制的数据包位置记在 instance.toml data_dir，改挂载位置即在存储内搬移；引用的路径与挂载位置只存 settings.toml。
+移除默认保留 storage/（含复制的数据包）与引用素材；显式 delete_saves 删除整个实例目录。
 运行缺失路径报告只观察真实查找结果，不改变 guest 结果；只有游戏未能正常运行（启动失败、故障、
 崩溃、无呈现帧）时库层才比对实际数据包提出挂载建议，且不建议移走游戏正从当前位置读取的数据包；
 GUI 在退出后提示，须用户确认才改实例设置，不在运行中自动重挂。

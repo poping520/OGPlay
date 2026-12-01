@@ -478,7 +478,11 @@ void VirtualFileSystem::Impl::FlushFileLocked(File& file) {
         if (root == nullptr) throw VfsError(kEio, "in-place host mount is not registered");
         WriteHostFileAtomic(HostWritePathLocked(*root, file.overlay_path, file.spelling), file.contents);
     } else {
-        sandbox_->WriteFileAtomic(file.overlay_path, file.contents);
+        // The store keeps the guest's spelling for new host names.
+        sandbox_->WriteFileAtomic(file.spelling.size() == file.overlay_path.size()
+                                      ? std::string_view(file.spelling)
+                                      : std::string_view(file.overlay_path),
+                                  file.contents);
     }
     dirty_overlay_delta_ -= DirtyContribution(file);
     file.persisted_size = file.size;
@@ -512,7 +516,7 @@ void VirtualFileSystem::Impl::PersistDirectoryLocked(const std::string& path, co
         if (error) throw VfsError(kEio, "cannot create a host directory");
         return;
     }
-    sandbox_->CreateDirectory(path);
+    sandbox_->CreateDirectory(spelling.size() == path.size() ? spelling : std::string_view(path));
 }
 
 // A deletion removes the stored copy and nothing more: an overlay-mode base
@@ -938,8 +942,22 @@ void VirtualFileSystem::Impl::AttachSandbox(SandboxStore& store, const std::span
             file->source = VfsSource::sandbox;
             file->overlay_path = normalized;
             file->persisted_size = entry.size;
-            const auto guest_path = entry.path;
-            file->read_all = [&store, guest_path] { return store.ReadFile(guest_path); };
+            // Positioned reads straight from the stored file: a multi-GB data
+            // pack is never loaded whole just to be opened.
+            const auto reader = std::make_shared<HostFileBacking>(host_pool_, store.Directory(),
+                                                                  store.HostPath(entry.path), entry.size);
+            const auto size = entry.size;
+            file->read_all = [reader, size] {
+                if (size > std::numeric_limits<std::size_t>::max())
+                    throw std::runtime_error("stored file is too large to materialize");
+                std::vector<std::byte> result(static_cast<std::size_t>(size));
+                if (reader->ReadAt(0, result) != result.size()) throw std::runtime_error("stored file was truncated");
+                return result;
+            };
+            file->read_at = [reader](const std::uint64_t offset, const std::span<std::byte> destination,
+                                     const std::stop_token stop) { return reader->ReadAt(offset, destination, stop); };
+            file->host_backing = reader;
+            file->host_mounted = true;
             item.file = std::move(file);
         }
         pending.push_back(std::move(item));

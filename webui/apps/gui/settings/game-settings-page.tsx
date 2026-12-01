@@ -14,6 +14,7 @@ import { deviceDisplay, ScreenSizeNote, screenFields } from './screen-size';
 import type { Skin } from '../kit';
 import { t, uiText } from '../shared/i18n';
 import { groupAvailable, has } from '../shared/features';
+import { FolderRows, relativePath } from '../shared/folders';
 
 const modes = [['normal', 'settings.game.launchNormal'], ['preflight', 'settings.game.launchPreflight'], ['diagnostic', 'settings.game.launchDiagnostics']] as const;
 // argv from the host, one flag per line; the page never assembles arguments itself.
@@ -53,6 +54,9 @@ export function GameSettingsPage({ id, item, skin, cart3d, icons, onBack, clearD
   const tone = item?.running ? 'running' : statuses[item?.status ?? '']?.tone ?? 'warning';
   const preview = saved?.previews[mode];
   const actions = (...buttons: ComponentChildren[]) => <div class="acts">{buttons}</div>;
+  const canOpen = has('open_directory');
+  // A copied data pack is part of the game data: the folder field names only a linked folder.
+  const copiedPack = !!item?.external.owned && !!item.external.value;
   const launch = <div class="launch">
     <div class="launch-h"><b>{t('settings.game.launchPreview')}</b><span class="tag over">{t('settings.game.fromSaved')}</span>
       <div class="seg" role="radiogroup" aria-label={t('settings.game.launchMode')}>{modes.filter(([key]) => key === 'normal' || has('launch_modes')).map(([key, label]) =>
@@ -67,12 +71,19 @@ export function GameSettingsPage({ id, item, skin, cart3d, icons, onBack, clearD
     input: <Note icon="input" title={t('common.keySettings')}><p>{t('settings.keysHint')}</p></Note>,
     device: <Note icon="device" title="Android 4.4.4 · API 19"><p>{t('settings.game.deviceNote')}{saved.reserved_visible && t('settings.game.presetNote')}</p>
       {actions(<button class="mini" disabled>{t('settings.game.androidId')}<em>{t('settings.game.managementPending')}</em></button>)}</Note>,
-    data: <Note icon="data" title={t('settings.game.savesFolders')}><Paths rows={[...(item ? [[t('settings.game.install'), item.log_directory], [t('settings.game.sandbox'), item.sandbox_path]] as [string, string][] : []), [t('settings.game.config'), saved.config_path]]} />
-      {actions(...(has('open_directory') ? [<button class="mini" disabled={busy} onClick={() => open('log')}>{t('common.openInstallFolder')}</button>, <button class="mini" disabled={busy} onClick={() => open('sandbox')}>{t('common.openSandboxFolder')}</button>,
-        <button class="mini" disabled={busy} onClick={() => open('external')}>{t('settings.game.openDataFolder')}</button>] : []),
-        saved.reserved_visible && <button class="mini" disabled>{t('settings.game.exportImportSaves')}<em>{t('settings.reservedTag')}</em></button>,
+    // The game folder once in full; its data and configuration by their names inside it.
+    data: <Note icon="data" title={t('settings.game.savesFolders')}>
+      {item ? <FolderRows label={t('settings.game.gameFolder')} path={item.game_directory} busy={busy}
+        open={canOpen ? () => open('game') : undefined}
+        places={[{ label: t('settings.game.gameData'), name: `${relativePath(item.game_directory, item.data_directory)}/`, path: item.data_directory, note: t('settings.game.gameDataNote'), open: canOpen ? () => open('data') : undefined },
+          ...(copiedPack ? [{ label: t('common.dataPack'), name: relativePath(item.game_directory, item.external.value), path: item.external.value,
+            open: canOpen ? () => open('external') : undefined }] : []),
+          { label: t('settings.game.config'), name: relativePath(item.game_directory, saved.config_path), path: saved.config_path, note: t('settings.game.configNote') }]} />
+        : <Paths rows={[[t('settings.game.config'), saved.config_path]]} />}
+      <div class="acts end">
+        {saved.reserved_visible && <button class="mini" disabled>{t('settings.game.exportImportSaves')}<em>{t('settings.reservedTag')}</em></button>}
         <button class="mini" disabled={busy || !item || item.running} title={item?.running ? t('library.clear.running') : undefined}
-          onClick={() => store.afterSave(clearData)}>{t('library.clear.menu')}</button>)}</Note>,
+          onClick={() => store.afterSave(clearData)}>{t('library.clear.menu')}</button></div></Note>,
     network: <Note icon="network" title={t('settings.intentOnly')} warn><p>{t('settings.game.networkNote')}</p></Note>,
   } : {};
   // The compatibility profile this game resolved, beside the folder setting that chooses where profiles come from.
@@ -98,8 +109,10 @@ export function GameSettingsPage({ id, item, skin, cart3d, icons, onBack, clearD
     after={saved ? { screen_resolution: <ScreenSizeNote values={effective} display={display} /> } : undefined}
     model={field => {
       const overridden = Object.hasOwn(draft, field.key);
+      const copied = field.key === 'external_dir' && copiedPack && !overridden;
       return {
-        value: overridden ? draft[field.key] : saved!.inherited[field.key], disabled: busy, confirmed: isInstanceOnlySetting(field.key),
+        value: overridden ? draft[field.key] : copied ? '' : saved!.inherited[field.key],
+        placeholder: copied ? t('settings.game.copiedPackPlaceholder') : undefined, placeholderIsValue: copied, disabled: busy, confirmed: isInstanceOnlySetting(field.key),
         inherit: isInstanceOnlySetting(field.key) ? undefined : { overridden,
           shown: displayValue(field, saved!.inherited[field.key]), fromDefault: field.scope === 'game' },
       };

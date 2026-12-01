@@ -109,7 +109,7 @@ TEST_CASE("VFS sandbox preinstalls semantic roots for obb mkdirs and preserves t
     const TemporaryRoot root("semantic-roots");
     constexpr auto obb = "/sdcard/Android/obb/com.example.game";
     {
-        auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+        auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
         VirtualFileSystem vfs;
         vfs.AttachSandbox(*store, kWritableRoots);
         vfs.AddPathAlias("/storage/emulated/0", "/sdcard");
@@ -129,8 +129,8 @@ TEST_CASE("VFS sandbox preinstalls semantic roots for obb mkdirs and preserves t
         WriteThrough(vfs, "/storage/emulated/0/Android/obb/com.example.game/new.obb", "obb");
         WriteThrough(vfs, "/storage/emulated/0/root.sav", "root");
     }
-    CHECK(std::filesystem::is_directory(root.path / kPackage / "obb"));
-    auto reopened = SandboxStore::Open(root.path, kPackage, kPackage);
+    CHECK(std::filesystem::is_directory(root.path / kPackage / "sdcard/android/obb/com.example.game"));
+    auto reopened = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
     CHECK(reopened->RecreatedSemanticRoots().empty());
     VirtualFileSystem vfs;
     vfs.AttachSandbox(*reopened, kWritableRoots);
@@ -143,7 +143,8 @@ TEST_CASE("VFS sandbox preinstalls semantic roots for obb mkdirs and preserves t
 TEST_CASE("DVM-243 sandbox statvfs shares alias identity and dirty quota facts") {
     const TemporaryRoot root("statvfs");
     constexpr std::uint64_t quota = 8 * 4096;
-    auto store = SandboxStore::Open(root.path, kPackage, kPackage, {.byte_quota = quota, .maximum_files = 8});
+    auto store =
+        SandboxStore::Open(root.path / kPackage, kPackage, kPackage, {.byte_quota = quota, .maximum_files = 8});
     VirtualFileSystem vfs;
     vfs.AttachSandbox(*store, kWritableRoots);
     vfs.AddPathAlias("/storage/emulated/0", "/sdcard");
@@ -265,7 +266,7 @@ TEST_CASE("DVM-243 statvfs classifies paths and live descriptors by volume") {
     vfs.Close(moved);
 
     const TemporaryRoot root("statvfs-volumes");
-    auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+    auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
     VirtualFileSystem sandbox;
     sandbox.AttachSandbox(*store, kWritableRoots);
     sandbox.AddPathAlias("/storage/emulated/0", "/sdcard");
@@ -295,7 +296,7 @@ TEST_CASE("VFS sandbox preserves mixed-case package roots across reload and dele
                            "/sdcard/Android/data/com.example.MixedGame/files/state.dat",
                            "/sdcard/Android/obb/com.example.MixedGame/main.obb"};
     {
-        auto store = SandboxStore::Open(root.path, package, package);
+        auto store = SandboxStore::Open(root.path / package, package, package);
         VirtualFileSystem vfs;
         vfs.AttachSandbox(*store, roots);
         for (const auto* path : paths) {
@@ -321,12 +322,13 @@ TEST_CASE("VFS sandbox preserves mixed-case package roots across reload and dele
         WriteThrough(vfs, paths[0], "new");
         CHECK(store->UsedBytes() == 13);
         vfs.FlushAll();
-        CHECK(std::filesystem::exists(root.path / package / "internal/files/state.dat"));
-        CHECK(std::filesystem::exists(root.path / package / "external/files/state.dat"));
-        CHECK(std::filesystem::exists(root.path / package / "obb/main.obb"));
+        CHECK(std::filesystem::exists(root.path / package / "data/files/state.dat"));
+        CHECK(
+            std::filesystem::exists(root.path / package / "sdcard/Android/data/com.example.MixedGame/files/state.dat"));
+        CHECK(std::filesystem::exists(root.path / package / "sdcard/Android/obb/com.example.MixedGame/main.obb"));
     }
     {
-        auto store = SandboxStore::Open(root.path, package, package);
+        auto store = SandboxStore::Open(root.path / package, package, package);
         VirtualFileSystem vfs;
         vfs.AttachSandbox(*store, roots);
         CHECK(ReadAll(vfs, paths[0]) == "new");
@@ -335,13 +337,14 @@ TEST_CASE("VFS sandbox preserves mixed-case package roots across reload and dele
         vfs.RemoveFile(paths[0]);
         CHECK(store->UsedBytes() == 10);
         CHECK(ErrnoOf([&] { store->CreateDirectory("/data/data/com.example.Other/app_sdk"); }) == 22);
-        auto other = SandboxStore::Open(root.path, std::string(package) + "-2", package);
+        auto other =
+            SandboxStore::Open(root.path / (std::string(package) + "-2"), std::string(package) + "-2", package);
         VirtualFileSystem isolated;
         isolated.AttachSandbox(*other, roots);
         CHECK(ErrnoOf([&] { static_cast<void>(isolated.Stat(paths[1])); }) == 2);
     }
     {
-        auto store = SandboxStore::Open(root.path, package, package);
+        auto store = SandboxStore::Open(root.path / package, package, package);
         VirtualFileSystem vfs;
         vfs.AttachSandbox(*store, roots);
         CHECK(ErrnoOf([&] { static_cast<void>(vfs.Stat(paths[0])); }) == 2);
@@ -352,7 +355,7 @@ TEST_CASE("VFS sandbox preserves mixed-case package roots across reload and dele
 TEST_CASE("VFS sandbox keeps guest writes across two sessions") {
     const TemporaryRoot root("crosssession");
     {
-        auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+        auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
         VirtualFileSystem vfs;
         vfs.AttachSandbox(*store, kWritableRoots);
         CHECK(vfs.SandboxAttached());
@@ -366,7 +369,7 @@ TEST_CASE("VFS sandbox keeps guest writes across two sessions") {
     }
 
     // Session two: a fresh store and a fresh VFS over the same directory.
-    auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+    auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
     VirtualFileSystem vfs;
     vfs.AttachSandbox(*store, kWritableRoots);
     CHECK(ReadAll(vfs, "/sdcard/game/saves/slot0.sav") == "progress-42");
@@ -385,7 +388,7 @@ TEST_CASE("VFS sandbox overlays a base layer and keeps its deletions to the sess
                                              {"deleted.dat", {base.begin(), base.end()}}};
 
     {
-        auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+        auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
         VirtualFileSystem vfs;
         vfs.Mount(VfsSource::external, "/sdcard/data", entries);
         vfs.AttachSandbox(*store, kWritableRoots);
@@ -398,11 +401,13 @@ TEST_CASE("VFS sandbox overlays a base layer and keeps its deletions to the sess
               std::vector<VfsDirectoryEntry>{{"keep.dat", false}, {"shadowed.dat", false}});
         vfs.FlushAll();
         // Nothing records a deletion: only the rewritten file reaches the sandbox.
-        REQUIRE(store->Entries().size() == 1U);
-        CHECK(store->Entries().front().path == "/sdcard/data/shadowed.dat");
+        std::vector<std::string> files;
+        for (const auto& entry : store->Entries())
+            if (!entry.is_directory) files.push_back(entry.path);
+        CHECK(files == std::vector<std::string>{"/sdcard/data/shadowed.dat"});
     }
 
-    auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+    auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
     VirtualFileSystem vfs;
     vfs.Mount(VfsSource::external, "/sdcard/data", entries);
     vfs.AttachSandbox(*store, kWritableRoots);
@@ -418,7 +423,7 @@ TEST_CASE("VFS sandbox reopens after rmdir of a directory whose files were delet
     const std::string files = "/data/data/com.example.game/files";
     const std::string unpack = files + "/unpack";
     {
-        auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+        auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
         VirtualFileSystem vfs;
         vfs.AttachSandbox(*store, kWritableRoots);
         vfs.CreateDirectory(files);
@@ -428,7 +433,7 @@ TEST_CASE("VFS sandbox reopens after rmdir of a directory whose files were delet
         CHECK(vfs.StatVfs(files).values == before);
         CHECK(vfs.ListDirectory(files).empty());
         vfs.FlushAll();
-        CHECK_FALSE(std::filesystem::exists(root.path / kPackage / "internal/files/unpack"));
+        CHECK_FALSE(std::filesystem::exists(root.path / kPackage / "data/files/unpack"));
         vfs.CreateDirectory(unpack);
         const auto orphan = create();
         CHECK(vfs.Write(orphan, Bytes("a")) == 1);
@@ -442,10 +447,10 @@ TEST_CASE("VFS sandbox reopens after rmdir of a directory whose files were delet
         CHECK(vfs.Write(orphan, Bytes("orphan")) == 6);
         vfs.Flush(orphan);
         vfs.Close(orphan);
-        CHECK_FALSE(std::filesystem::exists(root.path / kPackage / "internal/files/unpack/a.dat"));
+        CHECK_FALSE(std::filesystem::exists(root.path / kPackage / "data/files/unpack/a.dat"));
     }
     {
-        auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+        auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
         VirtualFileSystem vfs;
         vfs.AttachSandbox(*store, kWritableRoots);
         CHECK(ErrnoOf([&] { static_cast<void>(vfs.Stat(unpack)); }) == 2);
@@ -458,7 +463,7 @@ TEST_CASE("VFS sandbox reopens after rmdir of a directory whose files were delet
         vfs.CreateDirectory(unpack);
         WriteThrough(vfs, unpack + "/a.dat", "again");
     }
-    auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+    auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
     VirtualFileSystem vfs;
     vfs.AttachSandbox(*store, kWritableRoots);
     CHECK(ReadAll(vfs, unpack + "/a.dat") == "again");
@@ -471,7 +476,7 @@ TEST_CASE("VFS sandbox recreate after delete persists a read-only create") {
     const std::vector<VfsMountEntry> entries{{"save.dat", base}};
 
     {
-        auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+        auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
         VirtualFileSystem vfs;
         vfs.Mount(VfsSource::external, "/sdcard/data", entries);
         vfs.AttachSandbox(*store, kWritableRoots);
@@ -488,7 +493,7 @@ TEST_CASE("VFS sandbox recreate after delete persists a read-only create") {
         vfs.Close(recreated);
     }
 
-    auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+    auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
     VirtualFileSystem vfs;
     vfs.Mount(VfsSource::external, "/sdcard/data", entries);
     vfs.AttachSandbox(*store, kWritableRoots);
@@ -506,7 +511,7 @@ TEST_CASE("VFS sandbox changes a host data directory in place across sessions") 
     WriteHostFile(data / "gone" / "sub" / "b.dat", "b");
     WriteHostFile(data / "Saves" / "slot.sav", "slot");
     const auto session = [&](const auto& body) {
-        auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+        auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
         VirtualFileSystem vfs;
         vfs.MountHostDirectory("/sdcard/game", data);
         vfs.AttachSandbox(*store, kWritableRoots);
@@ -571,10 +576,10 @@ TEST_CASE("VFS sandbox in-place host mount wins over sandbox copies and clears w
     WriteHostFile(data / "save.dat", "host");
     WriteHostFile(data / "save.dat.__ogplay_tmp__", "half");
     {
-        auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+        auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
         store->WriteFileAtomic("/sdcard/game/save.dat", Bytes("stale"));
     }
-    auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+    auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
     VirtualFileSystem vfs;
     vfs.MountHostDirectory("/sdcard/game", data);
     vfs.AttachSandbox(*store, kWritableRoots);
@@ -589,7 +594,7 @@ TEST_CASE("VFS sandbox overlay host mount leaves the host directory untouched") 
     std::filesystem::create_directories(data);
     WriteHostFile(data / "save.dat", "host");
     WriteHostFile(data / "level.bin", "level");
-    auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+    auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
     VirtualFileSystem vfs;
     vfs.MountHostDirectory("/sdcard/game", data, VfsHostWrites::overlay);
     vfs.AttachSandbox(*store, kWritableRoots);
@@ -606,7 +611,7 @@ TEST_CASE("VFS sandbox overlay host mount leaves the host directory untouched") 
 
 TEST_CASE("VFS sandbox refuses writes outside the writable namespace") {
     const TemporaryRoot root("namespace");
-    auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+    auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
     VirtualFileSystem vfs;
     const std::array base{std::byte{'x'}};
     const std::vector<VfsMountEntry> entries{{"asset.bin", {base.begin(), base.end()}}};
@@ -622,7 +627,7 @@ TEST_CASE("VFS sandbox refuses writes outside the writable namespace") {
 
 TEST_CASE("VFS sandbox flushes at close and fsync but not before") {
     const TemporaryRoot root("flushpoints");
-    auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+    auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
     VirtualFileSystem vfs;
     vfs.AttachSandbox(*store, kWritableRoots);
 
@@ -650,7 +655,7 @@ TEST_CASE("VFS sandbox quota includes dirty bytes before close") {
     const TemporaryRoot root("dirty-quota");
     SandboxConfig config;
     config.byte_quota = 5;
-    auto store = SandboxStore::Open(root.path, kPackage, kPackage, config);
+    auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage, config);
     VirtualFileSystem vfs;
     vfs.AttachSandbox(*store, kWritableRoots);
 
@@ -669,7 +674,7 @@ TEST_CASE("VFS sandbox does not rewrite a clean write-opened base file") {
     const TemporaryRoot root("clean-open");
     const auto base = Bytes("base");
     const std::vector<VfsMountEntry> entries{{"save.dat", base}};
-    auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+    auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
     VirtualFileSystem vfs;
     vfs.Mount(VfsSource::external, "/sdcard", entries);
     vfs.AttachSandbox(*store, kWritableRoots);
@@ -683,7 +688,7 @@ TEST_CASE("VFS sandbox does not rewrite a clean write-opened base file") {
 TEST_CASE("VFS sandbox persists rename and rmdir metadata immediately") {
     const TemporaryRoot root("metadata");
     {
-        auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+        auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
         VirtualFileSystem vfs;
         vfs.AttachSandbox(*store, kWritableRoots);
         vfs.CreateDirectory("/sdcard/tmpdir");
@@ -691,7 +696,7 @@ TEST_CASE("VFS sandbox persists rename and rmdir metadata immediately") {
         vfs.Rename("/sdcard/old.sav", "/sdcard/new.sav");
         vfs.RemoveDirectory("/sdcard/tmpdir");
     }
-    auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+    auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
     VirtualFileSystem vfs;
     vfs.AttachSandbox(*store, kWritableRoots);
     CHECK(ReadAll(vfs, "/sdcard/new.sav") == "body");
@@ -701,7 +706,7 @@ TEST_CASE("VFS sandbox persists rename and rmdir metadata immediately") {
 
 TEST_CASE("VFS rename over an open target orphans the replaced node") {
     const TemporaryRoot root("rename-orphan");
-    auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+    auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
     VirtualFileSystem vfs;
     vfs.AttachSandbox(*store, kWritableRoots);
 
@@ -733,8 +738,8 @@ TEST_CASE("VFS without a sandbox keeps its in-memory behaviour") {
 
 TEST_CASE("VFS refuses a second sandbox attachment") {
     const TemporaryRoot root("double");
-    auto first = SandboxStore::Open(root.path, kPackage, kPackage);
-    auto second = SandboxStore::Open(root.path, "com.example.other", "com.example.other");
+    auto first = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
+    auto second = SandboxStore::Open(root.path / "com.example.other", "com.example.other", "com.example.other");
     VirtualFileSystem vfs;
     vfs.AttachSandbox(*first, kWritableRoots);
     CHECK(ErrnoOf([&] { vfs.AttachSandbox(*second, kWritableRoots); }) == 17);
@@ -746,7 +751,7 @@ TEST_CASE("VFS-08 append respects dirty quota and persists across reopen") {
     SandboxConfig config;
     config.byte_quota = 6;
     {
-        auto store = SandboxStore::Open(root.path, kPackage, kPackage, config);
+        auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage, config);
         VirtualFileSystem vfs;
         vfs.AttachSandbox(*store, kWritableRoots);
         WriteThrough(vfs, "/sdcard/log", "abc");
@@ -765,7 +770,7 @@ TEST_CASE("VFS-08 append respects dirty quota and persists across reopen") {
         CHECK(store->UsedBytes() == 6);
     }
     {
-        auto store = SandboxStore::Open(root.path, kPackage, kPackage, config);
+        auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage, config);
         VirtualFileSystem vfs;
         vfs.AttachSandbox(*store, kWritableRoots);
         CHECK(ReadAll(vfs, "/sdcard/log") == "abcdef");
@@ -778,7 +783,7 @@ TEST_CASE("VFS-08 append respects dirty quota and persists across reopen") {
 
 TEST_CASE("VFS guest volume devices cover sandbox base nodes and unlinked descriptors") {
     const TemporaryRoot root("file-identities");
-    auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+    auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
     store->WriteFileAtomic("/data/data/com.example.game/save", Bytes("disk"));
     VirtualFileSystem vfs;
     vfs.PutFile("/data/data/com.example.game/save", {}, true);
@@ -842,7 +847,7 @@ TEST_CASE("VFS guest volume devices cover sandbox base nodes and unlinked descri
 
 TEST_CASE("VFS directory listing survives children whose own stat fails") {
     const TemporaryRoot root("listing-identities");
-    auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+    auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
     VirtualFileSystem vfs;
     vfs.AttachSandbox(*store, kWritableRoots);
     std::string parent = "/sdcard";
@@ -876,7 +881,7 @@ TEST_CASE("VFS directory listing survives children whose own stat fails") {
 TEST_CASE("sandbox flush persists pages of a live writable mapping") {
     TemporaryRoot root("mapping-flush");
     {
-        auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+        auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
         VirtualFileSystem vfs;
         vfs.AttachSandbox(*store, kWritableRoots);
         WriteThrough(vfs, "/sdcard/pool", "abcd");
@@ -891,7 +896,7 @@ TEST_CASE("sandbox flush persists pages of a live writable mapping") {
         const auto reader = vfs.Open("/sdcard/pool", {.read = true});
         CHECK(vfs.CaptureMappingSource(reader, [] {}).writer == nullptr);
     }
-    auto reopened = SandboxStore::Open(root.path, kPackage, kPackage);
+    auto reopened = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
     VirtualFileSystem vfs;
     vfs.AttachSandbox(*reopened, kWritableRoots);
     CHECK(ReadAll(vfs, "/sdcard/pool") == "aXcd");

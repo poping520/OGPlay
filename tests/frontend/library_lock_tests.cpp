@@ -38,7 +38,7 @@ TEST_CASE("Library running lock prevents concurrent launch and remove and releas
     CHECK_FALSE(f.store.IsRunning("org.example.lock"));
     f.store.Remove("org.example.lock");
     CHECK(f.store.LoadEntries().empty());
-    CHECK(std::filesystem::is_directory(f.root / "sandbox/org.example.lock"));
+    CHECK(std::filesystem::is_directory(f.root / "library/org.example.lock/storage"));
 }
 TEST_CASE("Library import duplicate policy is checked atomically") {
     Fixture f;

@@ -117,8 +117,8 @@ TEST_CASE("CLI library inspect import duplicates and remove retain saves") {
     JsonSuccess(f.Run({"import", f.Text("sample.apk"), "--new-instance"}));
     CHECK(f.Run({"remove", "org.example.game"}).code == 1);
     JsonSuccess(f.Run({"remove", "org.example.game", "--yes"}));
-    CHECK(std::filesystem::exists(f.root / "sandbox/org.example.game/meta.toml"));
-    CHECK(std::filesystem::exists(f.root / "library/org.example.game-2/base.apk"));
+    CHECK(std::filesystem::exists(f.root / "library/org.example.game/storage/identity.toml"));
+    CHECK(std::filesystem::exists(f.root / "library/org.example.game-2/app/base.apk"));
 }
 
 TEST_CASE("GUI-23 last run report round trips and drives the CLI attention filter") {
@@ -135,8 +135,8 @@ TEST_CASE("GUI-23 last run report round trips and drives the CLI attention filte
                               .end = "fault",
                               .presented = 12,
                               .error = std::string("java/lang/IllegalStateException: bad \xff byte")};
-    ogplay::app::WriteLastRunReport(entries / "org.example.game" / "last-run.json", fault);
-    const auto loaded = ogplay::app::LoadLastRunReport(entries / "org.example.game" / "last-run.json");
+    ogplay::app::WriteLastRunReport(entries / "org.example.game" / "run" / "last-run.json", fault);
+    const auto loaded = ogplay::app::LoadLastRunReport(entries / "org.example.game" / "run" / "last-run.json");
     REQUIRE(loaded.has_value());
     CHECK(loaded->error == "java/lang/IllegalStateException: bad ? byte");
     auto expected = fault;
@@ -153,9 +153,9 @@ TEST_CASE("GUI-23 last run report round trips and drives the CLI attention filte
     CHECK(ogplay::app::LastRunOutcome(unfinished, true) == "running");
     CHECK_FALSE(ogplay::app::LastRunFailed(unfinished, true));
     CHECK(ogplay::app::LastRunOutcome(unfinished, false) == "interrupted");
-    ogplay::app::WriteLastRunReport(entries / "org.example.game-2" / "last-run.json", unfinished);
+    ogplay::app::WriteLastRunReport(entries / "org.example.game-2" / "run" / "last-run.json", unfinished);
     ogplay::app::WriteLastRunReport(
-        entries / "org.example.game-3" / "last-run.json",
+        entries / "org.example.game-3" / "run" / "last-run.json",
         LastRunReport{.finished = true, .started_at = "t", .end = "exited", .presented = 9});
     const auto attention = f.Run({"list", "--filter", "attention"});
     JsonSuccess(attention);
@@ -175,7 +175,7 @@ TEST_CASE("GUI-23 last run report round trips and drives the CLI attention filte
     CHECK(launchable.out.find("org.example.game-3") != std::string::npos);
     CHECK(launchable.out.find("\"status\":\"last_run_failed\"") != std::string::npos);
     // A report this build cannot read is no run information, not entry damage.
-    std::ofstream(entries / "org.example.game-3" / "last-run.json") << "{\"schema\":99}";
+    std::ofstream(entries / "org.example.game-3" / "run" / "last-run.json") << "{\"schema\":99}";
     const auto all = f.Run({"list"});
     JsonSuccess(all);
     CHECK(all.out.find("\"damaged\":true") == std::string::npos);

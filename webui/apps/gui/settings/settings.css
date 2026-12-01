@@ -192,6 +192,10 @@
 .icon-preview small { color: var(--muted); font-size: 12px; font-weight: 700; line-height: 1.4; }
 .row-extra .err { color: #ffb4ae; }
 .note .acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+/* a destructive action stands apart from the folder rows above it */
+.note .acts.end { justify-content: flex-end; }
+/* an empty path whose placeholder says what applies instead (a copied data pack) reads as a value, not as "not set" */
+.path-field.stated textarea::placeholder { color: var(--ink); opacity: 1; }
 .cfg .mini { display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 14px; border-radius: 999px; background: var(--glass2); font-size: 12.5px; font-weight: 800; line-height: 1; white-space: nowrap; }
 .cfg .mini:hover:not(:disabled) { background: rgba(255,255,255,.16); }
 .cfg .mini:disabled { opacity: .45; }

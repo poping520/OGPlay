@@ -95,9 +95,9 @@ struct Fixture {
         std::filesystem::create_directories(root);
         std::ofstream(root / "ogplay.exe") << "fixture";
         const auto entry = root / "library/org.example.game";
-        std::filesystem::create_directories(entry);
-        std::ofstream(entry / "base.apk") << "fixture";
-        std::ofstream(entry / "meta.toml")
+        std::filesystem::create_directories(entry / "app");
+        std::ofstream(entry / "app/base.apk") << "fixture";
+        std::ofstream(entry / "instance.toml")
             << "schema = 1\npackage = \"org.example.game\"\ndisplay_name = \"游戏 <script>\"\n"
                "version_code = 1\nversion_name = \"1.0\"\nimported_at = \"now\"\n";
         const auto profiles = root / "profiles";
@@ -215,7 +215,7 @@ TEST_CASE("GUI settings RPC applies validated patches and rejects stale writes")
     writer.AddString(analyze, "jsonrpc", "2.0");
     writer.AddUnsignedInteger(analyze, "id", 4);
     writer.AddString(analyze, "method", "library.analyze");
-    writer.AddString(params, "path", (fixture.root / "library/org.example.game/base.apk").generic_string());
+    writer.AddString(params, "path", (fixture.root / "library/org.example.game/app/base.apk").generic_string());
     writer.Add(analyze, "params", params);
     REQUIRE(Decode(fixture.rpc.Handle(writer.Serialize(analyze))).Root().Member("result"));
     CHECK(update(token, "theme", "dark").Root().Member("error").has_value());
@@ -346,7 +346,7 @@ TEST_CASE("GUI game settings save past a linked pack that went away but reject a
 TEST_CASE("GUI library facts use instance external directory and isolate broken settings") {
     Fixture fixture;
     const auto directory = fixture.root / "library/org.example.game";
-    std::ofstream(directory / "meta.toml", std::ios::app) << "profile_id = \"org.example.game\"\n";
+    std::ofstream(directory / "instance.toml", std::ios::app) << "profile_id = \"org.example.game\"\n";
     const auto list = [&] { return Decode(fixture.rpc.Handle(R"({"jsonrpc":"2.0","id":1,"method":"library.list"})")); };
     auto before = list();
     CHECK(before.Root().Member("result")->Member("items")->Element(0)->Member("status")->String() == "ready");
@@ -389,8 +389,10 @@ TEST_CASE("GUI RPC serializes model facts and enforces launch eligibility") {
     CHECK(items->Element(0)->Member("version_name")->String() == "1.0");
     CHECK(items->Element(0)->Member("version_code")->UnsignedInteger() == 1);
     CHECK(items->Element(0)->Member("imported_at")->String() == "now");
-    CHECK(items->Element(0)->Member("sandbox_path")->String()->ends_with("/sandbox/org.example.game"));
-    CHECK(items->Element(0)->Member("log_directory")->String()->ends_with("/library/org.example.game"));
+    CHECK(items->Element(0)->Member("game_directory")->String()->ends_with("/library/org.example.game"));
+    CHECK(items->Element(0)->Member("data_directory")->String()->ends_with("/library/org.example.game/storage/data"));
+    CHECK(items->Element(0)->Member("log_directory")->String()->ends_with("/library/org.example.game/run"));
+    CHECK_FALSE(items->Element(0)->Member("sandbox_path").has_value());
     // Facts only: codes, ids and paths; the launcher writes every sentence.
     CHECK(items->Element(0)->Member("damage_reason")->IsNull());
     CHECK_FALSE(items->Element(0)->Member("detail").has_value());
@@ -406,7 +408,7 @@ TEST_CASE("GUI RPC serializes model facts and enforces launch eligibility") {
     const auto id = std::find(fixture.plan->argv.begin(), fixture.plan->argv.end(), "--installation-id");
     REQUIRE(id + 1 < fixture.plan->argv.end());
     CHECK(*(id + 1) == "org.example.game");
-    CHECK(fixture.plan->log_path == fixture.root / "library/org.example.game/last-run.log");
+    CHECK(fixture.plan->log_path == fixture.root / "library/org.example.game/run/last-run.log");
     fixture.context.running_packages = {"org.example.game"};
     CHECK(Decode(fixture.rpc.Handle(launch)).Root().Member("error").has_value());
     fixture.context.running_packages.clear();
@@ -545,18 +547,23 @@ TEST_CASE("GUI credits read optional repository origins without replacing the cu
 
 TEST_CASE("GUI RPC opens only an existing instance directory") {
     Fixture fixture;
-    const auto* log =
-        R"({"jsonrpc":"2.0","id":1,"method":"library.open_dir","params":{"installation_id":"org.example.game","kind":"log"}})";
-    CHECK(Decode(fixture.rpc.Handle(log)).Root().Member("result").has_value());
+    const auto open = [&](std::string_view kind) {
+        return Decode(fixture.rpc.Handle(
+            R"({"jsonrpc":"2.0","id":1,"method":"library.open_dir","params":{"installation_id":"org.example.game","kind":")" +
+            std::string(kind) + "\"}}"));
+    };
+    CHECK(open("game").Root().Member("result").has_value());
     CHECK(fixture.opened == fixture.root / "library/org.example.game");
-    const auto* sandbox =
-        R"({"jsonrpc":"2.0","id":1,"method":"library.open_dir","params":{"installation_id":"org.example.game","kind":"sandbox"}})";
-    CHECK(Decode(fixture.rpc.Handle(sandbox)).Root().Member("error").has_value());
-    CHECK_FALSE(std::filesystem::exists(fixture.root / "sandbox/org.example.game"));
+    CHECK(open("log").Root().Member("result").has_value());
+    CHECK(fixture.opened == fixture.root / "library/org.example.game/run");
+    // Game data exists only once the game has run; the old sandbox kind is gone.
+    CHECK(open("data").Root().Member("error").has_value());
+    CHECK(open("sandbox").Root().Member("error").has_value());
+    CHECK_FALSE(std::filesystem::exists(fixture.root / "library/org.example.game/storage"));
     const auto traversal = Decode(fixture.rpc.Handle(
         R"({"jsonrpc":"2.0","id":1,"method":"library.open_dir","params":{"installation_id":"../../","kind":"log"}})"));
     CHECK(traversal.Root().Member("error")->Member("code")->Integer() == -32004);
-    CHECK(fixture.opens == 1);
+    CHECK(fixture.opens == 2);
 }
 
 TEST_CASE("GUI RPC measures APK, data pack and game data storage on request") {
@@ -570,7 +577,7 @@ TEST_CASE("GUI RPC measures APK, data pack and game data storage on request") {
     auto result = before.Root().Member("result");
     REQUIRE(result);
     CHECK(result->Member("apk_bytes")->Integer() ==
-          static_cast<std::int64_t>(std::filesystem::file_size(directory / "base.apk")));
+          static_cast<std::int64_t>(std::filesystem::file_size(directory / "app/base.apk")));
     // No data pack configured and the game has not run yet: nothing to measure.
     CHECK(result->Member("external_bytes")->IsNull());
     CHECK(result->Member("external_guest_dir")->IsNull());
@@ -582,7 +589,7 @@ TEST_CASE("GUI RPC measures APK, data pack and game data storage on request") {
     std::ofstream(external / "nested/b.bin", std::ios::binary) << std::string(23, 'b');
     ogplay::app::SaveGameSettings(directory, {{{"external_dir", external.generic_string()},
                                                {"external_guest_dir", std::string("/sdcard/Android/obb")}}});
-    const auto sandbox = fixture.root / "sandbox/org.example.game";
+    const auto sandbox = directory / "storage/data";
     std::filesystem::create_directories(sandbox);
     std::ofstream(sandbox / "save.dat", std::ios::binary) << std::string(7, 's');
     auto after = storage();
@@ -619,7 +626,7 @@ TEST_CASE("GUI RPC hides demo games with the setting, and removing one turns dem
     ogplay::app::SaveLibraryConfig(fixture.root, config);
     CHECK(list().Root().Member("result")->Member("items")->Size() == 0);
     // Hidden only from the list: the entry and its directories stay.
-    CHECK(std::filesystem::exists(fixture.root / "library/org.example.game/meta.toml"));
+    CHECK(std::filesystem::exists(fixture.root / "library/org.example.game/instance.toml"));
 
     // Turning demos back on restores missing demos through the host.
     const auto settings = Decode(fixture.rpc.Handle(R"({"jsonrpc":"2.0","id":2,"method":"settings.get"})"));
@@ -653,7 +660,7 @@ TEST_CASE("GUI RPC hides demo games with the setting, and removing one turns dem
 
 TEST_CASE("GUI RPC exposes missing metadata as null facts") {
     Fixture fixture;
-    std::ofstream(fixture.root / "library/org.example.game/meta.toml") << "broken";
+    std::ofstream(fixture.root / "library/org.example.game/instance.toml") << "broken";
     const auto response = Decode(fixture.rpc.Handle(R"({"jsonrpc":"2.0","id":1,"method":"library.list"})"));
     const auto item = response.Root().Member("result")->Member("items")->Element(0);
     CHECK(item->Member("status")->String() == "damaged");
@@ -714,16 +721,18 @@ TEST_CASE("GUI import snapshot creates a distinct instance and rejects repeated 
         Decode(ImportCall(fixture, "library.import", R"({"job":"1","new_instance":true})")).Root().Member("result"));
     CHECK(fixture.store.LoadEntries().size() == 2);
     CHECK_FALSE(std::filesystem::exists(fixture.root / ".gui-import-1"));
-    CHECK(std::filesystem::file_size(fixture.root / "library/org.example.game-2/base.apk") == 7);
+    CHECK(std::filesystem::file_size(fixture.root / "library/org.example.game-2/app/base.apk") == 7);
 }
 
 TEST_CASE("GUI import overwrites an instance in place, keeping saves and settings") {
     Fixture fixture;
     const auto entry = fixture.root / "library/org.example.game";
-    std::filesystem::create_directories(entry / "data");
-    std::ofstream(entry / "data/old.obb") << "old";
-    ogplay::app::SaveGameSettings(entry, {{{"external_guest_dir", std::string("/sdcard/Old")}}});
-    const auto saves = fixture.root / "sandbox/org.example.game/internal";
+    // A copied pack lives in the instance's storage at the place instance.toml records.
+    std::filesystem::create_directories(entry / "storage/sdcard/Old");
+    std::ofstream(entry / "storage/sdcard/Old/old.obb") << "old";
+    std::ofstream(entry / "instance.toml", std::ios::app) << "data_dir = \"/sdcard/Old\"\n";
+    ogplay::app::SaveGameSettings(entry, {{{"density_dpi", std::uint32_t{240}}}});
+    const auto saves = entry / "storage/data";
     std::filesystem::create_directories(saves);
     std::ofstream(saves / "save.dat") << "save";
     const auto upload = [&](std::string_view job) {
@@ -776,11 +785,12 @@ TEST_CASE("GUI import overwrites an instance in place, keeping saves and setting
     REQUIRE(entries.size() == 1);
     CHECK(entries[0].metadata->display_name == "导入游戏");
     CHECK(entries[0].metadata->version_code == 0);
-    CHECK(read(entry / "base.apk") == "updated");
-    CHECK(read(entry / "data/old.obb") == "old");
+    CHECK(read(entry / "app/base.apk") == "updated");
+    CHECK(read(entry / "storage/sdcard/Old/old.obb") == "old");
     CHECK(read(saves / "save.dat") == "save");
-    CHECK(std::get<std::string>(ogplay::app::LoadGameSettings(entry).values.at("external_guest_dir")) == "/sdcard/Old");
-    // A data pack chosen with the overwrite replaces the old one and its mount.
+    CHECK(entries[0].external_guest_dir == "/sdcard/Old");
+    CHECK(std::get<std::uint32_t>(ogplay::app::LoadGameSettings(entry).values.at("density_dpi")) == 240);
+    // A data pack chosen with the overwrite lands in storage like files copied onto a phone.
     const auto pack = fixture.root.parent_path() / (fixture.root.filename().string() + "-pack");
 
     struct PackCleanup {
@@ -802,11 +812,13 @@ TEST_CASE("GUI import overwrites an instance in place, keeping saves and setting
                 .Root()
                 .Member("result"));
     CHECK(settle("2").Root().Member("result")->Member("state")->String() == "imported");
-    CHECK(read(entry / "data/new.obb") == "new");
-    CHECK_FALSE(std::filesystem::exists(entry / "data/old.obb"));
+    CHECK(read(entry / "storage/sdcard/New/new.obb") == "new");
+    CHECK(read(entry / "storage/sdcard/Old/old.obb") == "old");
     CHECK(read(pack / "new.obb") == "new");
     CHECK(read(saves / "save.dat") == "save");
-    CHECK(std::get<std::string>(ogplay::app::LoadGameSettings(entry).values.at("external_guest_dir")) == "/sdcard/New");
+    entries = fixture.store.LoadEntries();
+    CHECK(entries[0].external_guest_dir == "/sdcard/New");
+    CHECK_FALSE(ogplay::app::LoadGameSettings(entry).values.contains("external_guest_dir"));
     for (const auto& item : std::filesystem::directory_iterator(fixture.root / "library"))
         CHECK_FALSE(item.path().filename().string().ends_with(".importing"));
 }
@@ -841,8 +853,10 @@ TEST_CASE("GUI import takes the APK and data pack out of a game archive") {
     }
     const std::string target = replacing ? R"("replace":"org.example.game")" : R"("new_instance":true)";
     const auto original = fixture.root / "library/org.example.game";
-    std::filesystem::create_directories(original / "data");
-    std::ofstream(original / "data/old.obb") << "old";
+    const auto old_pack = original / "storage/sdcard/Android/obb/org.example.game";
+    std::filesystem::create_directories(old_pack);
+    std::ofstream(old_pack / "old.obb") << "old";
+    std::ofstream(original / "instance.toml", std::ios::app) << "data_dir = \"/sdcard/Android/obb/org.example.game\"\n";
     const auto pack = fixture.root / "pack.zip";
     std::filesystem::create_directories(fixture.root);
     ogplay::test::WriteZip(pack, {{"game.apk", "apk-a"},
@@ -894,10 +908,11 @@ TEST_CASE("GUI import takes the APK and data pack out of a game archive") {
     const std::string id(*done.Root().Member("result")->Member("installation_id")->String());
     CHECK(id == (replacing ? "org.example.game" : "org.example.game-2"));
     const auto entry = fixture.root / "library" / id;
-    CHECK(std::filesystem::file_size(entry / "base.apk") == 5);
-    CHECK(std::filesystem::exists(entry / "data/Android/obb/org.example.game/main.3.org.example.game.obb"));
-    CHECK(std::filesystem::exists(entry / "data/picture/cover.png"));
-    CHECK(std::filesystem::exists(original / "data/old.obb") == !replacing);
+    CHECK(std::filesystem::file_size(entry / "app/base.apk") == 5);
+    CHECK(std::filesystem::exists(entry / "storage/sdcard/Android/obb/org.example.game/main.3.org.example.game.obb"));
+    CHECK(std::filesystem::exists(entry / "storage/sdcard/picture/cover.png"));
+    // New data is added to storage; nothing already there is deleted.
+    CHECK(std::filesystem::exists(old_pack / "old.obb"));
     std::ifstream settings(entry / "settings.toml");
     const std::string text{std::istreambuf_iterator<char>(settings), {}};
     CHECK(text.find("external_guest_dir") == std::string::npos);  // /sdcard is the default
@@ -913,8 +928,8 @@ TEST_CASE("GUI import takes the APK and data pack out of a game archive") {
     CHECK(failed->Member("failure")->Member("params")->Member("detail")->String() == "Reduce1");
     CHECK_FALSE(failed->Member("progress"));
     CHECK(fixture.store.LoadEntries().size() == imported_count);
-    CHECK(std::filesystem::file_size(entry / "base.apk") == 5);
-    CHECK(std::filesystem::exists(entry / "data/picture/cover.png"));
+    CHECK(std::filesystem::file_size(entry / "app/base.apk") == 5);
+    CHECK(std::filesystem::exists(entry / "storage/sdcard/picture/cover.png"));
 }
 
 TEST_CASE("GUI import takes the data pack out of a separately picked archive") {
@@ -954,9 +969,9 @@ TEST_CASE("GUI import takes the data pack out of a separately picked archive") {
     REQUIRE(done.Root().Member("result")->Member("state")->String() == "imported");
     const auto entry =
         fixture.root / "library" / std::string(*done.Root().Member("result")->Member("installation_id")->String());
-    CHECK(std::filesystem::exists(entry / "data/Android/obb/org.example.game/main.3.org.example.game.obb"));
-    CHECK(std::filesystem::exists(entry / "data/picture/cover.png"));
-    CHECK_FALSE(std::filesystem::exists(entry / "data/game.apk"));
+    CHECK(std::filesystem::exists(entry / "storage/sdcard/Android/obb/org.example.game/main.3.org.example.game.obb"));
+    CHECK(std::filesystem::exists(entry / "storage/sdcard/picture/cover.png"));
+    CHECK_FALSE(std::filesystem::exists(entry / "storage/sdcard/game.apk"));
 }
 
 TEST_CASE("GUI import takes only the package's own directories out of a picked data directory") {
@@ -1008,9 +1023,9 @@ TEST_CASE("GUI import takes only the package's own directories out of a picked d
     REQUIRE(done.Root().Member("result")->Member("state")->String() == "imported");
     auto entry =
         fixture.root / "library" / std::string(*done.Root().Member("result")->Member("installation_id")->String());
-    CHECK(std::filesystem::exists(entry / "data/data/org.example.game/files/a.pak"));
-    CHECK(std::filesystem::exists(entry / "data/obb/org.example.game/main.1.org.example.game.obb"));
-    CHECK_FALSE(std::filesystem::exists(entry / "data/data/com.other"));
+    CHECK(std::filesystem::exists(entry / "storage/sdcard/Android/data/org.example.game/files/a.pak"));
+    CHECK(std::filesystem::exists(entry / "storage/sdcard/Android/obb/org.example.game/main.1.org.example.game.obb"));
+    CHECK_FALSE(std::filesystem::exists(entry / "storage/sdcard/Android/data/com.other"));
     CHECK(std::filesystem::exists(picked / "Android/data/com.other/x"));  // copied, never moved
 
     // With only the data directory present, picking Android links the package directory itself.
@@ -1049,7 +1064,7 @@ TEST_CASE("GUI import takes only the package's own directories out of a picked d
     const std::string text{std::istreambuf_iterator<char>(settings), {}};
     CHECK(text.find("/sdcard/Android/data/org.example.game") != std::string::npos);
     CHECK(text.find("Android/data/org.example.game\"") != std::string::npos);
-    CHECK_FALSE(std::filesystem::exists(entry / "data"));
+    CHECK_FALSE(std::filesystem::exists(entry / "storage/sdcard/Android"));
 }
 
 TEST_CASE("GUI import invalid external directory preserves ready analysis for retry") {
@@ -1095,9 +1110,10 @@ TEST_CASE("GUI RPC removes only the confirmed stopped installation") {
     Fixture fixture;
     const auto entry = fixture.store.EntriesRoot() / "org.example.game";
     const auto sibling = fixture.store.EntriesRoot() / "org.example.game-2";
-    const auto sandbox = ogplay::app::LauncherSandboxRoot(fixture.root) / "org.example.game";
+    const auto sandbox = entry / "storage" / "data";
     const auto external = fixture.root / "external";
     std::filesystem::create_directories(sibling);
+    std::ofstream(sibling / "instance.toml") << "damaged";
     std::filesystem::create_directories(sandbox);
     std::filesystem::create_directories(external);
     std::ofstream(sandbox / "save.dat") << "save";
@@ -1112,33 +1128,36 @@ TEST_CASE("GUI RPC removes only the confirmed stopped installation") {
         const auto response = Decode(fixture.rpc.Handle(
             std::string(R"({"jsonrpc":"2.0","id":1,"method":"library.remove","params":)") + params + "}"));
         CHECK(response.Root().Member("error").has_value());
-        CHECK(std::filesystem::exists(entry / "base.apk"));
+        CHECK(std::filesystem::exists(entry / "app/base.apk"));
     }
     const auto request =
         R"({"jsonrpc":"2.0","id":1,"method":"library.remove","params":{"installation_id":"org.example.game","confirmed":true}})";
     fixture.context.running_packages = {"org.example.game"};
     std::ofstream(entry / "settings.toml") << "invalid TOML [";
     CHECK(Decode(fixture.rpc.Handle(request)).Root().Member("error").has_value());
-    CHECK(std::filesystem::exists(entry / "base.apk"));
+    CHECK(std::filesystem::exists(entry / "app/base.apk"));
     fixture.context.running_packages.clear();
     {
         ogplay::app::RunningLease externally_running(fixture.root, "org.example.game");
         auto rejected = Decode(fixture.rpc.Handle(request));
         REQUIRE(rejected.Root().Member("error"));
         CHECK(rejected.Root().Member("error")->Member("code")->Integer() == -32002);
-        CHECK(std::filesystem::exists(entry / "base.apk"));
+        CHECK(std::filesystem::exists(entry / "app/base.apk"));
     }
     const auto removed = Decode(fixture.rpc.Handle(request));
     REQUIRE(removed.Root().Member("result").has_value());
     CHECK(removed.Root().Member("result")->Member("removed")->Bool() == true);
-    CHECK_FALSE(std::filesystem::exists(entry));
+    // Only the storage stays, for the next import of the package.
+    CHECK_FALSE(std::filesystem::exists(entry / "instance.toml"));
+    CHECK_FALSE(std::filesystem::exists(entry / "app"));
+    CHECK_FALSE(std::filesystem::exists(entry / "settings.toml"));
     CHECK(std::filesystem::is_directory(sibling));
     CHECK(std::filesystem::exists(sandbox / "save.dat"));
     CHECK(std::filesystem::exists(external / "data.obb"));
     CHECK(std::filesystem::exists(fixture.root / "original.apk"));
     CHECK(Decode(fixture.rpc.Handle(request)).Root().Member("error").has_value());
 
-    const auto sibling_saves = ogplay::app::LauncherSandboxRoot(fixture.root) / "org.example.game-2";
+    const auto sibling_saves = sibling / "storage";
     std::filesystem::create_directories(sibling_saves);
     std::ofstream(sibling_saves / "save.dat") << "save";
     const auto with_saves = Decode(fixture.rpc.Handle(
@@ -1152,18 +1171,19 @@ TEST_CASE("GUI RPC removes only the confirmed stopped installation") {
 TEST_CASE("GUI RPC clears the saves of a confirmed stopped installation and keeps its identity") {
     Fixture fixture;
     const auto entry = fixture.store.EntriesRoot() / "org.example.game";
-    // A sandbox as the runtime writes it: identity in meta.toml, guest writes 1:1 under the four roots.
-    const auto sandbox = ogplay::app::LauncherSandboxRoot(fixture.root) / "org.example.game";
-    const std::string meta =
-        "schema = 3\npackage = \"org.example.game\"\nversion_code = 1\nandroid_id = \"0123456789abcdef\"\n";
-    for (const auto* root : {"internal/files", "external", "obb", "sdcard/vendor"})
+    // Storage as the runtime writes it: identity.toml, then guest paths 1:1 under data/ and sdcard/.
+    const auto sandbox = entry / "storage";
+    const std::string meta = "schema = 1\npackage = \"org.example.game\"\nandroid_id = \"0123456789abcdef\"\n";
+    for (const auto* root : {"data/files", "sdcard/Android/data/org.example.game/files", "sdcard/vendor"})
         std::filesystem::create_directories(sandbox / root);
-    std::ofstream(sandbox / "meta.toml") << meta;
-    std::ofstream(sandbox / "internal/files/save.dat") << "save";
+    std::ofstream(sandbox / "identity.toml") << meta;
+    std::ofstream(sandbox / "data/files/save.dat") << "save";
+    std::ofstream(sandbox / "sdcard/Android/data/org.example.game/files/cache.bin") << "cache";
     std::ofstream(sandbox / "sdcard/vendor/profile.sav") << "profile";
+    // What Android's clear data removes: the app's private and app-specific external files.
     const auto saved = [&] {
         std::size_t count{};
-        for (const auto* root : {"internal", "external", "obb", "sdcard"})
+        for (const auto* root : {"data", "sdcard/Android/data/org.example.game"})
             count += static_cast<std::size_t>(
                 std::distance(std::filesystem::recursive_directory_iterator(sandbox / root), {}));
         return count;
@@ -1192,10 +1212,12 @@ TEST_CASE("GUI RPC clears the saves of a confirmed stopped installation and keep
     REQUIRE(cleared.Root().Member("result").has_value());
     CHECK(cleared.Root().Member("result")->Member("cleared")->Bool() == true);
     CHECK(saved() == 0);
-    std::ifstream input(sandbox / "meta.toml");
+    // Shared storage outside the app's own directories stays, as on a device.
+    CHECK(std::filesystem::exists(sandbox / "sdcard/vendor/profile.sav"));
+    std::ifstream input(sandbox / "identity.toml");
     CHECK(std::string(std::istreambuf_iterator<char>(input), {}) == meta);
-    CHECK(std::filesystem::exists(entry / "base.apk"));
-    CHECK(std::filesystem::exists(entry / "meta.toml"));
+    CHECK(std::filesystem::exists(entry / "app/base.apk"));
+    CHECK(std::filesystem::exists(entry / "instance.toml"));
 }
 
 TEST_CASE("INP-7 GUI opens the key editor only for a running instance whose editor is ready") {
@@ -1299,10 +1321,10 @@ std::optional<std::int64_t> ErrorCode(Fixture& fixture, const std::string& reque
 TEST_CASE("gui_platform android returns to the one running game and starts no second one beside it") {
     Fixture fixture(frontend::GuiPlatform::Android());
     const auto other = fixture.root / "library/org.example.other";
-    std::filesystem::create_directories(other);
-    std::ofstream(other / "base.apk") << "fixture";
-    std::ofstream(other / "meta.toml") << "schema = 1\npackage = \"org.example.other\"\ndisplay_name = \"另一个\"\n"
-                                          "version_code = 1\nversion_name = \"1.0\"\nimported_at = \"now\"\n";
+    std::filesystem::create_directories(other / "app");
+    std::ofstream(other / "app/base.apk") << "fixture";
+    std::ofstream(other / "instance.toml") << "schema = 1\npackage = \"org.example.other\"\ndisplay_name = \"另一个\"\n"
+                                              "version_code = 1\nversion_name = \"1.0\"\nimported_at = \"now\"\n";
     fixture.context.running_packages = {"org.example.game"};
     const auto call = [&](std::string_view method, std::string_view id) {
         return "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"" + std::string(method) +

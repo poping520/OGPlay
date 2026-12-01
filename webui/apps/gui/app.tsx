@@ -179,9 +179,9 @@ export function App() {
   const menuEntries = (game: LibraryItem) => <>
     {game.running && <button role="menuitem" disabled={busy || importing} onClick={() => openGameSettings(game)}>{t('common.gameSettings')}<small>{t('common.appliesNextLaunch')}</small></button>}
     <button role="menuitem" disabled={!viewer} onClick={openViewer}>{t('library.viewCartridge')}<small>{viewer ? t('library.viewCartridgeHint') : t('cartridge.needs3d')}</small></button>
-    {has('open_directory') && <>
-      <button role="menuitem" disabled={busy} onClick={() => { closeMenus(); void act('library.open_dir', game, 'log'); }}>{t('common.openInstallFolder')}</button>
-      <button role="menuitem" disabled={busy} onClick={() => { closeMenus(); void act('library.open_dir', game, 'sandbox'); }}>{t('common.openSandboxFolder')}</button></>}
+    {/* One folder holds the game, its data and its logs. */}
+    {has('open_directory') &&
+      <button role="menuitem" disabled={busy} onClick={() => { closeMenus(); void act('library.open_dir', game, 'game'); }}>{t('common.openGameFolder')}</button>}
     <button role="menuitem" onClick={() => { closeMenus(); setInfoOpen(true); }}>{t('common.installInfo')}</button>
     <hr />
       <button role="menuitem" class="danger" disabled={busy || importing || game.running} title={game.running ? t('library.clear.running') : undefined} onClick={() => { closeMenus(); setClearing(game); }}>{t('common.clearGameData')}<small>{t('library.clearDataHint')}</small></button>

@@ -72,8 +72,8 @@ struct StatFsTestRoot final {
 TEST_CASE("Android ARM statfs64 encodes quota and fstatfs64 returns the same 84 bytes") {
     const StatFsTestRoot root;
     constexpr auto blocks = (UINT64_C(1) << 32U) + 17;
-    auto store =
-        SandboxStore::Open(root.path, "fixture", "fixture", {.byte_quota = blocks * 4096, .maximum_files = 37});
+    auto store = SandboxStore::Open(root.path / "fixture", "fixture", "fixture",
+                                    {.byte_quota = blocks * 4096, .maximum_files = 37});
     StatFsSyscallFixture fixture;
     constexpr auto path = "/sdcard/save";
     fixture.vfs.AttachSandbox(*store, std::array{std::string{"/sdcard"}});

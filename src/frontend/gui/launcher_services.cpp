@@ -67,10 +67,9 @@ LibraryViewContext BuildContext(const LibraryStore& store, std::vector<std::stri
 }  // namespace
 
 LauncherServices::LauncherServices(LibraryStore& store, app::Logger& logger)
-    : store_(store),
-      logger_(logger),
-      updates_(std::make_unique<UpdateChecker>(store.Root() / "update-check.json", OGPLAY_VERSION,
-                                               FetchLatestOgplayRelease, [] { return UnixTimeMillis(); }, &logger)) {
+    : store_(store), logger_(logger), updates_(std::make_unique<UpdateChecker>(
+                                          store.Root() / "cache" / "update-check.json", OGPLAY_VERSION,
+                                          FetchLatestOgplayRelease, [] { return UnixTimeMillis(); }, &logger)) {
     // Bundled demos are read once; a broken one is logged and leaves the launcher without demos.
     try {
         demos_ = FindBundledDemos(BundledDataPaths().root / "demos", ProfileCatalog::LoadBundled());

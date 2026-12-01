@@ -179,29 +179,101 @@ void WriteText(const std::filesystem::path& path, const std::string_view text) {
     return found == fields.end() ? nullptr : &*found;
 }
 
-constexpr std::string_view kLibraryApkName = "base.apk";
-constexpr std::string_view kLegacyLibraryApkName = "game.apk";
+constexpr std::string_view kInstanceFile = "instance.toml";
 
-// Renames a pre-base.apk entry's game.apk; failure (e.g. the file is open on Windows)
-// leaves it for LibraryApkPath's fallback and the next listing.
-void MigrateLegacyLibraryApk(const std::filesystem::path& directory) {
+[[nodiscard]] std::string FoldName(std::string_view text) {
+    std::string folded(text);
+    for (auto& character : folded)
+        if (character >= 'A' && character <= 'Z') character = static_cast<char>(character - 'A' + 'a');
+    return folded;
+}
+
+// Gives every name below directory the host spelling storage uses for it (SandboxStore::EscapeSegment).
+void EscapeTree(const std::filesystem::path& directory) {
+    std::vector<std::filesystem::path> children;
+    for (const auto& child : std::filesystem::directory_iterator(directory))
+        children.push_back(child.path());
+    for (auto child : children) {
+        const auto escaped = Utf8Path(runtime::SandboxStore::EscapeSegment(PathUtf8(child.filename())));
+        if (escaped != child.filename()) {
+            std::filesystem::rename(child, directory / escaped);
+            child = directory / escaped;
+        }
+        if (std::filesystem::is_directory(child) && !std::filesystem::is_symlink(child)) EscapeTree(child);
+    }
+}
+
+// Moves every file of source into target, replacing files of the same path and
+// keeping everything else target already holds; source is gone afterwards.
+// Names in source must already be storage host names (EscapeTree).
+void MergeDirectory(const std::filesystem::path& source, const std::filesystem::path& target) {
     std::error_code error;
-    const auto legacy = directory / kLegacyLibraryApkName;
-    const auto current = directory / kLibraryApkName;
-    if (std::filesystem::exists(current, error) || error) return;
-    if (!std::filesystem::is_regular_file(legacy, error) || error) return;
-    std::filesystem::rename(legacy, current, error);
+    if (!std::filesystem::exists(target, error)) {
+        std::filesystem::create_directories(target.parent_path());
+        std::filesystem::rename(source, target);
+        return;
+    }
+    if (!std::filesystem::is_directory(target))
+        throw std::runtime_error("data pack target is a file: " + target.string());
+    std::vector<std::filesystem::path> children;
+    for (const auto& child : std::filesystem::directory_iterator(source))
+        children.push_back(child.path());
+    for (const auto& child : children) {
+        // Same rule as the guest: an existing name that differs only in ASCII case is the same entry.
+        auto destination = target / child.filename();
+        for (const auto& existing : std::filesystem::directory_iterator(target))
+            if (FoldName(existing.path().filename().string()) == FoldName(child.filename().string()))
+                destination = existing.path();
+        if (std::filesystem::is_directory(child) && std::filesystem::is_directory(destination)) {
+            MergeDirectory(child, destination);
+            continue;
+        }
+        if (std::filesystem::exists(destination)) std::filesystem::remove_all(destination);
+        std::filesystem::rename(child, destination);
+    }
+    std::filesystem::remove(source);
 }
 
 }  // namespace
 
 std::filesystem::path LibraryApkPath(const std::filesystem::path& entry_directory) {
-    auto current = entry_directory / kLibraryApkName;
-    std::error_code error;
-    if (std::filesystem::exists(current, error)) return current;
-    auto legacy = entry_directory / kLegacyLibraryApkName;
-    if (std::filesystem::is_regular_file(legacy, error)) return legacy;
-    return current;
+    return entry_directory / "app" / "base.apk";
+}
+
+std::filesystem::path LibraryIconPath(const std::filesystem::path& entry_directory) {
+    return entry_directory / "app" / "icon.png";
+}
+
+std::filesystem::path LibraryStoragePath(const std::filesystem::path& entry_directory) {
+    return entry_directory / "storage";
+}
+
+std::filesystem::path LibraryRunPath(const std::filesystem::path& entry_directory) {
+    return entry_directory / "run";
+}
+
+std::filesystem::path LibraryStorageDirectory(const std::filesystem::path& entry_directory,
+                                              const std::string_view guest_dir) {
+    ValidateExternalGuestDirectory(guest_dir);
+    auto host = LibraryStoragePath(entry_directory) / "sdcard";
+    auto rest = guest_dir.substr(std::string_view("/sdcard").size());
+    while (!rest.empty()) {
+        rest.remove_prefix(1);
+        const auto slash = rest.find('/');
+        const auto segment = rest.substr(0, slash);
+        rest = slash == std::string_view::npos ? std::string_view{} : rest.substr(slash);
+        auto name = runtime::SandboxStore::EscapeSegment(segment);
+        std::error_code error;
+        if (std::filesystem::is_directory(host, error)) {
+            for (std::filesystem::directory_iterator it(host, error), end; !error && it != end; it.increment(error))
+                if (FoldName(PathUtf8(it->path().filename())) == FoldName(name)) {
+                    name = PathUtf8(it->path().filename());
+                    break;
+                }
+        }
+        host /= Utf8Path(name);
+    }
+    return host;
 }
 
 bool IsLibraryLocaleTag(const std::string_view tag) {
@@ -247,6 +319,7 @@ void ValidateMetadata(const LibraryMetadata& metadata) {
     if (metadata.profile_id.has_value() && (metadata.profile_id->empty() || !core::IsValidUtf8(*metadata.profile_id))) {
         throw LibraryError(LibraryErrorCode::invalid_argument, "library profile id is invalid");
     }
+    if (metadata.data_dir.has_value()) ValidateExternalGuestDirectory(*metadata.data_dir);
 }
 
 [[nodiscard]] std::string EncodeMetadata(const LibraryMetadata& metadata) {
@@ -261,6 +334,8 @@ void ValidateMetadata(const LibraryMetadata& metadata) {
     if (metadata.profile_id.has_value()) {
         text.append("profile_id = ").append(EscapeToml(*metadata.profile_id)).push_back('\n');
     }
+    if (metadata.data_dir.has_value())
+        text.append("data_dir = ").append(EscapeToml(*metadata.data_dir)).push_back('\n');
     return text;
 }
 
@@ -282,6 +357,8 @@ void ValidateMetadata(const LibraryMetadata& metadata) {
     if (const auto item = values.find("profile_id"); item != values.end()) {
         metadata.profile_id = ParseTomlString(item->second);
     }
+    if (const auto item = values.find("data_dir"); item != values.end())
+        metadata.data_dir = ParseTomlString(item->second);
     ValidateMetadata(metadata);
     return metadata;
 }
@@ -523,6 +600,47 @@ void SaveGameSettings(const std::filesystem::path& directory, const GameSettings
     SaveGameSettingsUnlocked(directory, settings);
 }
 
+namespace {
+// Moves the copied pack's files to guest in storage and records the new place. Callers hold the library lock.
+void MoveDataPack(const LibraryStore& store, const LibraryEntry& entry, const std::string& guest) {
+    auto metadata = *entry.metadata;
+    if (FoldName(*metadata.data_dir) == FoldName(guest)) return;
+    const auto running = TryRunningLock(store, entry.key);
+    if (!running)
+        throw LibraryError(LibraryErrorCode::running,
+                           "instance_running: game is running; stop it before moving its data pack",
+                           UiMessage{"host.error.gameRunning"}, entry.directory);
+    const auto source = LibraryStorageDirectory(entry.directory, *metadata.data_dir);
+    const auto destination = LibraryStorageDirectory(entry.directory, guest);
+    try {
+        if (std::filesystem::exists(source)) {
+            // Through run/ first: the new place may lie inside or above the old one.
+            const auto staging = LibraryRunPath(entry.directory) / "data-move";
+            std::filesystem::create_directories(staging.parent_path());
+            std::filesystem::remove_all(staging);
+            std::filesystem::rename(source, staging);
+            try {
+                MergeDirectory(staging, destination);
+            } catch (...) {
+                std::error_code restore;
+                if (std::filesystem::exists(staging, restore)) {
+                    std::filesystem::create_directories(source.parent_path(), restore);
+                    std::filesystem::rename(staging, source, restore);
+                }
+                throw;
+            }
+        }
+        metadata.data_dir = guest;
+        SaveConfigFile(entry.directory / kInstanceFile, EncodeMetadata(metadata));
+    } catch (const LibraryError&) {
+        throw;
+    } catch (const std::exception& exception) {
+        throw LibraryError(LibraryErrorCode::io_error, std::string("cannot move data pack: ") + exception.what(),
+                           destination);
+    }
+}
+}  // namespace
+
 GameSettings PatchGameSettings(const LibraryStore& store, std::string_view id, const GameSettings& changes,
                                std::span<const std::string> unset) {
     ValidateGameSettings(changes, true);
@@ -541,6 +659,18 @@ GameSettings PatchGameSettings(const LibraryStore& store, std::string_view id, c
         result.values.erase(key);
     // Only the changes must exist now: an unplugged linked pack must not block unrelated edits.
     ValidateGameSettings(result);
+    // A copied data pack lives in storage, so mounting it elsewhere moves its files.
+    const auto link = result.values.find("external_dir");
+    const bool linked = link != result.values.end() && !std::get<std::string>(link->second).empty();
+    const bool remount = changes.values.contains("external_guest_dir") ||
+                         std::ranges::find(unset, std::string("external_guest_dir")) != unset.end();
+    if (found->metadata && found->metadata->data_dir && !linked && remount) {
+        const auto guest = result.values.contains("external_guest_dir")
+                               ? std::get<std::string>(result.values.at("external_guest_dir"))
+                               : std::string("/sdcard");
+        result.values.erase("external_guest_dir");
+        MoveDataPack(store, *found, guest);
+    }
     SaveGameSettingsUnlocked(found->directory, result);
     return result;
 }
@@ -578,7 +708,6 @@ std::string LibraryStore::NextInstallationId(const std::string_view package) con
         }
     };
     collect(EntriesRoot());
-    collect(root_ / "sandbox");
     std::uint32_t number = 1U;
     while (occupied.contains(number))
         ++number;
@@ -588,23 +717,26 @@ std::string LibraryStore::NextInstallationId(const std::string_view package) con
 std::optional<std::string> LibraryStore::ReusableInstallationId(const std::string_view package) const {
     std::map<std::uint32_t, std::string> orphans;
     std::error_code error;
-    const auto sandbox_root = root_ / "sandbox";
-    if (!std::filesystem::exists(sandbox_root, error)) return std::nullopt;
-    for (std::filesystem::directory_iterator it(sandbox_root, error), end; !error && it != end; it.increment(error)) {
+    if (!std::filesystem::exists(EntriesRoot(), error)) return std::nullopt;
+    for (std::filesystem::directory_iterator it(EntriesRoot(), error), end; !error && it != end; it.increment(error)) {
         if (!it->is_directory(error)) continue;
         auto name = PathUtf8(it->path().filename());
         const auto number = InstallationNumber(name, package);
-        if (!number || std::filesystem::exists(EntriesRoot() / it->path().filename())) continue;
+        // A removed entry leaves its storage and nothing else.
+        if (!number || std::filesystem::exists(it->path() / kInstanceFile) ||
+            !std::filesystem::is_directory(LibraryStoragePath(it->path())))
+            continue;
         orphans.emplace(*number, std::move(name));
     }
     if (error) {
-        throw LibraryError(LibraryErrorCode::io_error, "cannot inspect saves", sandbox_root);
+        throw LibraryError(LibraryErrorCode::io_error, "cannot inspect saves", EntriesRoot());
     }
     for (const auto& [number, id] : orphans) {
         static_cast<void>(number);
-        // Open validates the stored package; foreign or damaged saves stay untouched.
+        // Open validates the stored package; foreign or damaged storage stays untouched.
         try {
-            static_cast<void>(runtime::SandboxStore::Open(sandbox_root, id, package));
+            static_cast<void>(
+                runtime::SandboxStore::Open(LibraryStoragePath(EntriesRoot() / Utf8Path(id)), id, package));
             return id;
         } catch (const runtime::VfsError&) {
         }
@@ -647,22 +779,26 @@ std::vector<LibraryEntry> LibraryStore::LoadEntries() const {
         }
         const auto key = PathUtf8(iterator->path().filename());
         if (ImportTemporaryKey(key)) continue;
+        // Storage alone is what a removed entry leaves for the next import.
+        if (!std::filesystem::exists(iterator->path() / kInstanceFile) &&
+            std::filesystem::is_directory(LibraryStoragePath(iterator->path())))
+            continue;
         LibraryEntry entry{.key = key, .directory = iterator->path()};
-        if (cleanup_lock) MigrateLegacyLibraryApk(iterator->path());
         try {
-            auto metadata = DecodeMetadata(ReadText(iterator->path() / "meta.toml"));
+            auto metadata = DecodeMetadata(ReadText(iterator->path() / kInstanceFile));
             const auto expected_prefix = metadata.package + "-";
             if (key != metadata.package && !key.starts_with(expected_prefix))
                 throw std::runtime_error("metadata package does not match installation id");
             if (!std::filesystem::is_regular_file(LibraryApkPath(iterator->path()))) {
                 throw std::runtime_error("library APK copy is missing");
             }
-            entry.metadata = std::move(metadata);
-            if (std::error_code data_error; std::filesystem::is_directory(iterator->path() / "data", data_error)) {
-                entry.external_dir = (iterator->path() / "data").lexically_normal();
+            if (metadata.data_dir) {
+                entry.external_dir = LibraryStorageDirectory(iterator->path(), *metadata.data_dir).lexically_normal();
+                entry.external_guest_dir = *metadata.data_dir;
                 entry.external_owned = true;
             }
-            entry.icon_png = ReadIcon(iterator->path() / "icon.png");
+            entry.metadata = std::move(metadata);
+            entry.icon_png = ReadIcon(LibraryIconPath(iterator->path()));
         } catch (const std::exception& exception) {
             entry.damage_reason = exception.what();
         }
@@ -680,6 +816,15 @@ std::vector<LibraryEntry> LibraryStore::LoadEntries() const {
     return entries;
 }
 
+namespace {
+void WriteIcon(const std::filesystem::path& path, const std::span<const std::byte> png) {
+    std::ofstream icon(path, std::ios::binary | std::ios::trunc);
+    if (!icon) throw std::runtime_error("cannot create icon cache");
+    icon.write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
+    if (!icon) throw std::runtime_error("cannot write icon cache");
+}
+}  // namespace
+
 std::string LibraryStore::Import(const LibraryImport& request, bool new_instance, ImportProgress* progress) {
     ValidateMetadata(request.metadata);
     ValidateExternalGuestDirectory(request.external_guest_dir);
@@ -691,12 +836,17 @@ std::string LibraryStore::Import(const LibraryImport& request, bool new_instance
     std::optional<StagedExternalData> staged_data;
     if (copy_data) staged_data.emplace(root_, *request.external_dir, progress);
     const bool move_data = request.external_dir.has_value() && request.external_mode == ExternalDataMode::move;
+    const bool owned_data = copy_data || move_data;
     auto library_lock = RequireLibraryLock(root_);
     GameSettings initial_settings;
-    if (request.external_dir.has_value() && request.external_mode == ExternalDataMode::link)
+    if (request.external_dir.has_value() && request.external_mode == ExternalDataMode::link) {
         initial_settings.values["external_dir"] = PathUtf8(*request.external_dir);
-    if (request.external_guest_dir != "/sdcard")
-        initial_settings.values["external_guest_dir"] = request.external_guest_dir;
+        if (request.external_guest_dir != "/sdcard")
+            initial_settings.values["external_guest_dir"] = request.external_guest_dir;
+    }
+    auto metadata = request.metadata;
+    metadata.data_dir.reset();
+    if (owned_data) metadata.data_dir = request.external_guest_dir;
     std::error_code error;
     if (!std::filesystem::is_regular_file(request.source_apk, error) || error) {
         throw LibraryError(LibraryErrorCode::not_found, "source APK is unavailable", request.source_apk);
@@ -705,18 +855,14 @@ std::string LibraryStore::Import(const LibraryImport& request, bool new_instance
     if (error) {
         throw LibraryError(LibraryErrorCode::io_error, "cannot create game library", EntriesRoot());
     }
-    std::filesystem::create_directories(root_ / "sandbox", error);
-    if (error) {
-        throw LibraryError(LibraryErrorCode::io_error, "cannot create sandbox root", root_ / "sandbox");
-    }
     if (!new_instance) {
         for (const auto& entry : std::filesystem::directory_iterator(EntriesRoot())) {
-            if (!entry.is_directory()) continue;
+            if (!entry.is_directory() || !std::filesystem::exists(entry.path() / kInstanceFile)) continue;
             const auto key = PathUtf8(entry.path().filename());
-            bool duplicate = key == request.metadata.package || key.starts_with(request.metadata.package + "-");
+            bool duplicate = key == metadata.package || key.starts_with(metadata.package + "-");
             try {
-                duplicate = duplicate ||
-                            DecodeMetadata(ReadText(entry.path() / "meta.toml")).package == request.metadata.package;
+                duplicate =
+                    duplicate || DecodeMetadata(ReadText(entry.path() / kInstanceFile)).package == metadata.package;
             } catch (const std::exception&) { /* Unrelated damaged entries remain visible and occupied. */
             }
             if (duplicate)
@@ -728,7 +874,7 @@ std::string LibraryStore::Import(const LibraryImport& request, bool new_instance
     std::filesystem::path temporary;
     for (;;) {
         const auto token = next_import_token.fetch_add(1U, std::memory_order_relaxed);
-        temporary = EntriesRoot() / ("." + request.metadata.package + "." + std::to_string(token) + ".importing");
+        temporary = EntriesRoot() / ("." + metadata.package + "." + std::to_string(token) + ".importing");
         error.clear();
         if (std::filesystem::create_directory(temporary, error)) break;
         if (error) {
@@ -736,64 +882,47 @@ std::string LibraryStore::Import(const LibraryImport& request, bool new_instance
         }
     }
     std::filesystem::path target;
-    std::filesystem::path reserved_sandbox;
+    std::vector<std::filesystem::path> published;
     try {
-        std::filesystem::copy_file(request.source_apk, temporary / kLibraryApkName,
-                                   std::filesystem::copy_options::none);
-        if (staged_data) staged_data->Publish(temporary / "data");
-        if (move_data) std::filesystem::rename(*request.external_dir, temporary / "data");
-        WriteText(temporary / "meta.toml", EncodeMetadata(request.metadata));
+        std::filesystem::create_directory(temporary / "app");
+        std::filesystem::copy_file(request.source_apk, LibraryApkPath(temporary), std::filesystem::copy_options::none);
+        if (!request.icon_png.empty()) WriteIcon(LibraryIconPath(temporary), request.icon_png);
+        const auto pack = temporary / "data";
+        if (staged_data) staged_data->Publish(pack);
+        if (move_data) std::filesystem::rename(*request.external_dir, pack);
+        if (owned_data) EscapeTree(pack);
+        WriteText(temporary / "instance.toml.pending", EncodeMetadata(metadata));
         if (!initial_settings.values.empty()) SaveGameSettingsUnlocked(temporary, initial_settings);
-        if (!request.icon_png.empty()) {
-            std::ofstream icon(temporary / "icon.png", std::ios::binary | std::ios::trunc);
-            if (!icon) throw std::runtime_error("cannot create icon cache");
-            icon.write(reinterpret_cast<const char*>(request.icon_png.data()),
-                       static_cast<std::streamsize>(request.icon_png.size()));
-            if (!icon) throw std::runtime_error("cannot write icon cache");
-        }
         // Last point where a cancel request discards the import.
         ThrowIfImportCancelled(progress);
-        // Saves left by a removed entry are adopted, keeping the id and identity.
-        if (const auto reused = ReusableInstallationId(request.metadata.package)) {
+        // Storage left by a removed entry is adopted, keeping the id, saves and identity.
+        if (const auto reused = ReusableInstallationId(metadata.package)) {
             target = EntriesRoot() / Utf8Path(*reused);
-            std::filesystem::rename(temporary, target);
-        } else
-            for (;;) {
-                const auto installation_id = NextInstallationId(request.metadata.package);
-                target = EntriesRoot() / installation_id;
-                try {
-                    auto reservation =
-                        runtime::SandboxStore::Create(root_ / "sandbox", installation_id, request.metadata.package);
-                    reserved_sandbox = reservation->Directory();
-                } catch (const runtime::VfsError& reservation_error) {
-                    if (reservation_error.ErrorNumber() == 17) continue;
-                    throw;
-                }
-                error.clear();
-                std::filesystem::rename(temporary, target, error);
-                if (!error) break;
-                std::error_code exists_error;
-                const bool collision = std::filesystem::exists(target, exists_error);
-                if (exists_error || !collision) {
-                    throw std::filesystem::filesystem_error("rename", temporary, target,
-                                                            exists_error ? exists_error : error);
-                }
-                std::filesystem::remove_all(reserved_sandbox, exists_error);
-                if (exists_error) {
-                    throw std::filesystem::filesystem_error("remove sandbox reservation", reserved_sandbox,
-                                                            exists_error);
-                }
-                reserved_sandbox.clear();
+            if (owned_data) MergeDirectory(pack, LibraryStorageDirectory(target, request.external_guest_dir));
+            for (const auto* name : {"app", "settings.toml"}) {
+                if (!std::filesystem::exists(temporary / name)) continue;
+                std::filesystem::rename(temporary / name, target / name);
+                published.push_back(target / name);
             }
-    } catch (const LibraryError&) {
-        if (std::filesystem::exists(temporary)) RemoveTree(temporary);
-        throw;
+            // instance.toml makes the entry visible, so it goes last.
+            std::filesystem::rename(temporary / "instance.toml.pending", target / kInstanceFile);
+            published.clear();
+            RemoveTree(temporary);
+        } else {
+            const auto installation_id = NextInstallationId(metadata.package);
+            target = EntriesRoot() / installation_id;
+            static_cast<void>(
+                runtime::SandboxStore::Create(LibraryStoragePath(temporary), installation_id, metadata.package));
+            if (owned_data) MergeDirectory(pack, LibraryStorageDirectory(temporary, request.external_guest_dir));
+            std::filesystem::rename(temporary / "instance.toml.pending", temporary / kInstanceFile);
+            std::filesystem::rename(temporary, target);
+        }
     } catch (const std::exception& exception) {
         std::error_code cleanup_error;
+        for (const auto& path : published)
+            static_cast<void>(std::filesystem::remove_all(path, cleanup_error));
         static_cast<void>(std::filesystem::remove_all(temporary, cleanup_error));
-        if (!reserved_sandbox.empty()) {
-            static_cast<void>(std::filesystem::remove_all(reserved_sandbox, cleanup_error));
-        }
+        if (dynamic_cast<const LibraryError*>(&exception) != nullptr) throw;
         throw LibraryError(LibraryErrorCode::io_error, std::string("cannot import game: ") + exception.what(), target);
     }
     return PathUtf8(target.filename());
@@ -807,6 +936,7 @@ void LibraryStore::Replace(const std::string_view key, const LibraryImport& requ
         throw LibraryError(LibraryErrorCode::invalid_argument, "library external directory must be absolute");
     }
     const bool replace_data = request.external_dir.has_value();
+    const bool owned_data = replace_data && request.external_mode != ExternalDataMode::link;
     std::optional<StagedExternalData> staged_data;
     if (replace_data && request.external_mode == ExternalDataMode::copy)
         staged_data.emplace(root_, *request.external_dir, progress);
@@ -815,8 +945,10 @@ void LibraryStore::Replace(const std::string_view key, const LibraryImport& requ
     std::error_code error;
     if (!std::filesystem::is_directory(target, error) || error)
         throw LibraryError(LibraryErrorCode::not_found, "library entry does not exist", target);
+    LibraryMetadata previous;
     try {
-        if (DecodeMetadata(ReadText(target / "meta.toml")).package != request.metadata.package)
+        previous = DecodeMetadata(ReadText(target / kInstanceFile));
+        if (previous.package != request.metadata.package)
             throw LibraryError(LibraryErrorCode::invalid_argument, "replacement APK is another package", target);
     } catch (const LibraryError&) {
         throw;
@@ -840,14 +972,20 @@ void LibraryStore::Replace(const std::string_view key, const LibraryImport& requ
             throw LibraryError(LibraryErrorCode::invalid_argument, "replacement data must be outside the entry",
                                *request.external_dir);
     }
+    auto metadata = request.metadata;
+    // Without new data the copied pack, if any, stays where it is.
+    metadata.data_dir = replace_data ? std::nullopt : previous.data_dir;
+    if (owned_data) metadata.data_dir = request.external_guest_dir;
     GameSettings settings;
     if (replace_data) {
         settings = LoadGameSettingsUnlocked(target);
         settings.values.erase("external_dir");
         settings.values.erase("external_guest_dir");
-        if (request.external_mode == ExternalDataMode::link)
+        if (request.external_mode == ExternalDataMode::link) {
             settings.values["external_dir"] = PathUtf8(*request.external_dir);
-        if (request.external_guest_dir != "/sdcard") settings.values["external_guest_dir"] = request.external_guest_dir;
+            if (request.external_guest_dir != "/sdcard")
+                settings.values["external_guest_dir"] = request.external_guest_dir;
+        }
     }
     if (!std::filesystem::is_regular_file(request.source_apk, error) || error)
         throw LibraryError(LibraryErrorCode::not_found, "source APK is unavailable", request.source_apk);
@@ -871,28 +1009,22 @@ void LibraryStore::Replace(const std::string_view key, const LibraryImport& requ
         bool published{};
     };
 
-    std::vector<Swap> swaps{{kLibraryApkName}, {kLegacyLibraryApkName}, {"meta.toml"}};
+    std::vector<Swap> swaps{{"app"}, {"instance.toml"}};
     if (replace_data) {
-        swaps.push_back({"data"});
         swaps.push_back({"settings.toml"});
         swaps.push_back({"settings.toml.bak"});
     }
-    swaps.push_back({"icon.png"});
     bool backup_created = false;
+    const auto pack = temporary / "data";
     try {
-        std::filesystem::copy_file(request.source_apk, temporary / kLibraryApkName,
-                                   std::filesystem::copy_options::none);
-        if (staged_data) staged_data->Publish(temporary / "data");
+        std::filesystem::create_directory(temporary / "app");
+        std::filesystem::copy_file(request.source_apk, LibraryApkPath(temporary), std::filesystem::copy_options::none);
+        if (!request.icon_png.empty()) WriteIcon(LibraryIconPath(temporary), request.icon_png);
+        if (staged_data) staged_data->Publish(pack);
         if (replace_data && request.external_mode == ExternalDataMode::move)
-            std::filesystem::rename(*request.external_dir, temporary / "data");
-        WriteText(temporary / "meta.toml", EncodeMetadata(request.metadata));
-        if (!request.icon_png.empty()) {
-            std::ofstream icon(temporary / "icon.png", std::ios::binary | std::ios::trunc);
-            if (!icon) throw std::runtime_error("cannot create icon cache");
-            icon.write(reinterpret_cast<const char*>(request.icon_png.data()),
-                       static_cast<std::streamsize>(request.icon_png.size()));
-            if (!icon) throw std::runtime_error("cannot write icon cache");
-        }
+            std::filesystem::rename(*request.external_dir, pack);
+        if (owned_data) EscapeTree(pack);
+        WriteText(temporary / kInstanceFile, EncodeMetadata(metadata));
         if (replace_data) SaveGameSettingsUnlocked(temporary, settings);
         // Last point where a cancel request leaves the instance untouched.
         ThrowIfImportCancelled(progress);
@@ -921,6 +1053,9 @@ void LibraryStore::Replace(const std::string_view key, const LibraryImport& requ
         }
         // Publication has succeeded. A cleanup error must not report a failed update.
         static_cast<void>(std::filesystem::remove_all(backup, error));
+        backup_created = false;
+        // New data lands like files copied onto a phone: same names are replaced, the rest stays.
+        if (owned_data) MergeDirectory(pack, LibraryStorageDirectory(target, request.external_guest_dir));
         static_cast<void>(std::filesystem::remove_all(temporary, error));
     } catch (const LibraryError&) {
         if (std::filesystem::exists(temporary)) RemoveTree(temporary);
@@ -940,7 +1075,9 @@ void LibraryStore::Remove(const std::string_view key, const bool delete_saves) {
     }
     const auto target = EntriesRoot() / Utf8Path(key);
     std::error_code error;
-    if (!std::filesystem::is_directory(target, error) || error) {
+    // Storage left by an earlier removal is not an entry.
+    if (!std::filesystem::is_directory(target, error) || error ||
+        (!std::filesystem::exists(target / kInstanceFile) && std::filesystem::exists(LibraryStoragePath(target)))) {
         throw LibraryError(LibraryErrorCode::not_found, "library entry does not exist", target);
     }
     auto running = TryRunningLock(*this, key);
@@ -949,18 +1086,22 @@ void LibraryStore::Remove(const std::string_view key, const bool delete_saves) {
                            "instance_running: game is running; stop it before removing this instance", target);
     // The library lock prevents another launch while the directory is removed.
     running.reset();
-    // Saves go first: a failure then leaves the entry to retry, never orphaned partial saves.
-    if (delete_saves) {
-        const auto saves = root_ / "sandbox" / Utf8Path(key);
-        try {
-            RemoveTree(saves);
-        } catch (const std::exception& exception) {
-            throw LibraryError(LibraryErrorCode::io_error, std::string("cannot remove saves: ") + exception.what(),
-                               saves);
-        }
-    }
     try {
-        RemoveTree(target);
+        if (delete_saves) {
+            RemoveTree(target);
+            return;
+        }
+        // Everything but storage goes; instance.toml last, so a failure leaves a visible entry to retry.
+        std::vector<std::filesystem::path> doomed;
+        for (const auto& child : std::filesystem::directory_iterator(target)) {
+            const auto name = child.path().filename();
+            if (name != "storage" && name != kInstanceFile) doomed.push_back(child.path());
+        }
+        for (const auto& path : doomed)
+            RemoveTree(path);
+        RemoveTree(target / kInstanceFile);
+        // Nothing to keep: the directory goes too.
+        if (!std::filesystem::exists(LibraryStoragePath(target))) RemoveTree(target);
     } catch (const std::exception& exception) {
         throw LibraryError(LibraryErrorCode::io_error, std::string("cannot remove library entry: ") + exception.what(),
                            target);
@@ -982,11 +1123,14 @@ void LibraryStore::ClearSaves(const std::string_view key) {
     if (!running)
         throw LibraryError(LibraryErrorCode::running,
                            "instance_running: game is running; stop it before clearing its saves", found->directory);
-    const auto saves = root_ / "sandbox" / Utf8Path(key);
+    const auto storage = LibraryStoragePath(found->directory);
+    // A copied data pack is game data, not a save.
+    std::vector<std::string> keep;
+    if (found->metadata->data_dir) keep.push_back(*found->metadata->data_dir);
     try {
-        runtime::SandboxStore::Open(root_ / "sandbox", key, found->metadata->package)->Clear();
+        runtime::SandboxStore::Open(storage, key, found->metadata->package)->Clear(keep);
     } catch (const runtime::VfsError& error) {
-        throw LibraryError(LibraryErrorCode::io_error, std::string("cannot clear saves: ") + error.what(), saves);
+        throw LibraryError(LibraryErrorCode::io_error, std::string("cannot clear saves: ") + error.what(), storage);
     }
 }
 

@@ -100,7 +100,7 @@ ogplay_desktop_app，Android 外壳见 `frontend/android`。
   后台线程经 `app::HttpsGet` 读 GitHub `releases/latest` 的 `tag_name`（404 视为尚无发布），数字点分版本比较（忽略前缀 v
   与 -/+ 后缀，不可解析不算新版）。自动检查（桌面非冒烟启动、Android 启动器创建时各一次）受 24 小时节流：
   上次成功检查不足 24 小时（时钟回拨不阻止）不联网，沿用保存结果；`update.check` 为手动检查，不受节流（仅检查进行中时
-  `started:false`），成功后同样计入节流。只有成功才计入并原子写入 `<library-root>/update-check.json`，失败仅置 `failed`。
+  `started:false`），成功后同样计入节流。只有成功才计入并原子写入 `<library-root>/cache/update-check.json`，失败仅置 `failed`。
   宿主析构取消并 join 检查线程。
   open_release 只打开固定的 `kOgplayLatestReleaseUrl`，页面不传网址；本版不下载安装包。
 - `about.credits {}` / `about.notices {id}`：关于页开源致谢；`parent` 指向引入该项目的已列项目（须排在其前），OGPlay 直接使用的项目没有此字段。单文件 `data/credits.json` 内嵌许可证原文，由
@@ -133,14 +133,15 @@ ogplay_desktop_app，Android 外壳见 `frontend/android`。
 - Node 仅用于构建；默认 CMake 不联网，SDK 需显式准备。GUI 构建校验 manifest 文件 SHA-256，
   缺失/不匹配明确失败；运行时找不到 Web UI 明确失败，不退回旧界面。
 - 模型/RPC 层不 include SDL/WebView，不直接调用窗口或进程 API。
-- `library.open_dir` 只由已枚举 installation id 映射 sandbox/log/external；目录不存在明确失败，
-  不创建沙盒。log 为保存 last-run.log 的条目目录。
+- `library.list` 每项给出 `game_directory`（`library/<id>`）、`data_directory`（storage/data，即 /data/data/<包名>）与 `log_directory`（run/）。
+  `library.open_dir` 只由已枚举 installation id 映射 game/data/log（不存在时创建）/external；data 与 external
+  目录不存在明确失败，不创建存储。界面称 storage/data 为“游戏数据”，右键菜单只给“打开游戏目录”。
 - 内置 Demo：启动器启动时读一次随包 `demos/` 并在 `show_demo_games` 开时补入缺失的 Demo（失败只记 warn）；
   `library.list` 在该项关时剔除 Demo 条目（条目与存档不动），每项带 `builtin_demo`；`library.remove`
   删除 Demo 时同时关闭该项并返回 `demo_hidden`；`settings.set` 把它由关改开时立即补入。
-- `library.storage` 只在请求时（安装信息弹窗）统计 APK、数据包目录与沙盒（游戏数据）的普通文件字节数，
-  不跟随链接，尚不存在为 null；有数据包时同时返回生效的 guest 挂载位置。`library.list` 不做目录统计。
-- GUI 日志覆盖写入 `<library-root>/gui.log`，桌面入口同时保留 stderr sink。
+- `library.storage` 只在请求时（安装信息弹窗）统计 APK、数据包目录与存储（游戏数据）的普通文件字节数，
+  不跟随链接，尚不存在为 null；复制的数据包在存储内，只计入数据包；有数据包时同时返回生效的 guest 挂载位置。`library.list` 不做目录统计。
+- GUI 日志覆盖写入 `<library-root>/logs/gui.log`，桌面入口同时保留 stderr sink。
   `frontend.user_data` 记录有效根与便携模式状态，便携启动时若标准根存在则附记其路径。
 - Windows WebView2 数据根直接使用 `<library-root>`，浏览器在其下管理 `EBWebView/`。标准默认位置为
   `%APPDATA%\OGPlay\EBWebView`，便携模式为 `<EXE目录>\userdata\EBWebView`。
@@ -149,8 +150,8 @@ ogplay_desktop_app，Android 外壳见 `frontend/android`。
   不再声称 ANGLE present 次数；未完成前关闭窗口视为失败。
 - 100ms 宿主事件计时器回收进程，不忙轮询。退出 0 静默，非零结构化退出码及有界 UTF-8
   日志尾部经前端队列呈现；不据此推断兼容性。
-- 子进程使用宿主绝对 EXE 路径和 `--run-game`，不查找 CLI，stdin 关闭、stdout 继承、stderr 覆盖 last-run.log；显式传递
-  `--sandbox-dir <library-root>/sandbox`、`--library-root` 与 `--installation-id`；单实例/移除由 OS 运行锁判定，进程表仅补充。
+- 子进程使用宿主绝对 EXE 路径和 `--run-game`，不查找 CLI，stdin 关闭、stdout 继承、stderr 覆盖 run/last-run.log；显式传递
+  `--sandbox-dir <实例>/storage`、`--library-root` 与 `--installation-id`；单实例/移除由 OS 运行锁判定，进程表仅补充。
 - 全局设置仅将超采样、解释器和 MCP 端口转为已支持的 CLI 参数；预留选项只保存，
   不改变运行时行为。启动成功后通过宿主回调最小化；GUI 配置不覆盖正在运行的进程。
 - ResolveLaunch 在共享库内从实例配置合并全局值，支持 Profile/数据目录、逻辑宽高、超采样、解释器、MCP
@@ -162,7 +163,7 @@ ogplay_desktop_app，Android 外壳见 `frontend/android`。
   接受完整 uint32。禁止把含控制字符的 label 直接持久化。
 - 导入未知 Profile 或未选外部目录 可以入库；无效目录、损坏 APK 和未解决的实例
   占位冲突必须阻止发布。重复 package 要求明确选择新增副本或覆盖某个同包名实例。
-- 删除只移除 `library/<installation-id>`；external 与持久存档不删除，运行中不删除。
+- 删除默认只留 `library/<installation-id>/storage`；external 不删除，运行中不删除。
 
 - 本启动器入库期间枚举/启动/目录 RPC 返回忙；跨进程库锁有界等待超时映射 -32002，库列表整体返回忙而不把条目标为损坏，List 不删除活动 `.importing`；
   作业轮询始终可用。分析与入库线程在服务销毁时 join，再移除本服务持有的快照。
@@ -185,9 +186,9 @@ library_lock/cli_library/game_run_args 按主题验证；
 `frontend.gui_smoke` / `frontend.gui_library_smoke` 验证真实 WebView 加载与空库/CJK 非空库 RPC。
 
 - `library.remove {installation_id, confirmed:true, delete_saves?}` 只作用于当前枚举的安装实例；请求字段严格校验，
-  入库忙碌或实例运行中（包括损坏条目）拒绝移除。复用 LibraryStore::Remove，删除库内 APK、
-  库内数据包、设置与日志，保留引用的 external 和原始 APK；sandbox 默认保留，
-  `delete_saves:true` 时先删除。保留的存档由同包下次导入沿用原 id（ADR-0145）。
+  入库忙碌或实例运行中（包括损坏条目）拒绝移除。复用 LibraryStore::Remove，删除 app、设置与日志，
+  保留引用的 external 和原始 APK；存储（含复制的数据包）默认保留，`delete_saves:true` 时整目录删除。
+  保留的存储由同包下次导入沿用原 id（ADR-0145）。
 - `library.clear_data {installation_id, confirmed:true}` 同样只作用于当前枚举实例、字段严格校验，入库忙碌或运行中拒绝；
   复用 LibraryStore::ClearSaves 清空存档并保留沙盒身份与库内文件。
 

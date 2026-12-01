@@ -92,13 +92,7 @@ std::optional<std::filesystem::path> UserDataDirectory() {
     return std::move(location->root);
 }
 
-std::optional<std::filesystem::path> DefaultSandboxRoot() {
-    const auto base = UserDataDirectory();
-    if (!base.has_value()) return std::nullopt;
-    return *base / "sandbox";
-}
-
-std::optional<std::filesystem::path> DefaultLibraryRoot() {
+std::optional<std::filesystem::path> DefaultInstancesRoot() {
     const auto base = UserDataDirectory();
     if (!base.has_value()) return std::nullopt;
     return *base / "library";

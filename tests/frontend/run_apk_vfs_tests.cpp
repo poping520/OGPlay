@@ -41,10 +41,10 @@ public:
 TEST_CASE("run-apk attaches a persistent sandbox with a UTF-8 host path") {
     TemporaryDirectory temporary;
     const auto root = temporary.path / u8"存档 目录";
-    auto sandbox = ogplay::frontend::OpenSandbox({.directory = root}, "org.example.game", 1);
+    auto sandbox = ogplay::frontend::OpenSandbox({.directory = root}, "org.example.game");
     ogplay::runtime::VirtualFileSystem filesystem;
     ogplay::core::Logger logger;
-    const auto shadowed = sandbox.store->Directory() / "internal" / "lib";
+    const auto shadowed = sandbox.store->Directory() / "data" / "lib";
     std::filesystem::create_directory(shadowed);
     const auto retained = shadowed / "keep.bin";
     {
@@ -71,39 +71,31 @@ TEST_CASE("run-apk attaches a persistent sandbox with a UTF-8 host path") {
     CHECK(sandbox.Describe().find("\xe5\xad\x98\xe6\xa1\xa3") != std::string::npos);
 }
 
-TEST_CASE("direct run-apk allocates and reuses an unambiguous installation") {
+TEST_CASE("direct run-apk uses an explicit directory as the storage itself") {
     TemporaryDirectory tree;
-    const auto root = tree.path / "sandbox";
+    const auto root = tree.path / "evidence" / "sandbox";
     {
-        auto sandbox = ogplay::frontend::OpenSandbox({.directory = root}, "org.example.game", 1U);
+        auto sandbox = ogplay::frontend::OpenSandbox({.directory = root}, "org.example.game");
         CHECK(sandbox.installation_id == "org.example.game");
-        CHECK(std::filesystem::is_directory(root / "org.example.game"));
+        CHECK(std::filesystem::is_regular_file(root / "identity.toml"));
+        CHECK(std::filesystem::is_directory(root / "data"));
+        CHECK(std::filesystem::is_directory(root / "sdcard"));
     }
-    {
-        auto sandbox = ogplay::frontend::OpenSandbox({.directory = root}, "org.example.game", 2U);
-        CHECK(sandbox.installation_id == "org.example.game");
-    }
+    auto again =
+        ogplay::frontend::OpenSandbox({.directory = root, .installation_id = "org.example.game-2"}, "org.example.game");
+    CHECK(again.installation_id == "org.example.game-2");
 }
 
-TEST_CASE("direct run-apk reuses a unique suffixed installation") {
+TEST_CASE("direct run-apk resolves the one library instance of a package") {
     TemporaryDirectory tree;
-    const auto root = tree.path / "sandbox";
-    std::filesystem::create_directories(root);
-    auto created = ogplay::runtime::SandboxStore::Create(root, "org.example.game-2", "org.example.game");
-    created.reset();
-    auto sandbox = ogplay::frontend::OpenSandbox({.directory = root}, "org.example.game", 1U);
-    CHECK(sandbox.installation_id == "org.example.game-2");
-}
-
-TEST_CASE("direct run-apk requires disambiguation for multiple installations") {
-    TemporaryDirectory tree;
-    const auto root = tree.path / "sandbox";
-    std::filesystem::create_directories(root);
-    auto first = ogplay::runtime::SandboxStore::Create(root, "org.example.game", "org.example.game");
-    auto second = ogplay::runtime::SandboxStore::Create(root, "org.example.game-2", "org.example.game");
-    first.reset();
-    second.reset();
-    CHECK_THROWS_WITH(static_cast<void>(ogplay::frontend::OpenSandbox({.directory = root}, "org.example.game", 1U)),
+    const auto library = tree.path / "library";
+    std::filesystem::create_directories(library);
+    CHECK(ogplay::frontend::ResolveInstallationId(library, "org.example.game") == "org.example.game");
+    std::filesystem::create_directories(library / "org.example.game-2" / "storage");
+    std::filesystem::create_directories(library / "org.example.game.other");
+    CHECK(ogplay::frontend::ResolveInstallationId(library, "org.example.game") == "org.example.game-2");
+    std::filesystem::create_directories(library / "org.example.game");
+    CHECK_THROWS_WITH(static_cast<void>(ogplay::frontend::ResolveInstallationId(library, "org.example.game")),
                       "multiple save sandbox installations exist for package "
                       "org.example.game; pass --installation-id <id>");
 }

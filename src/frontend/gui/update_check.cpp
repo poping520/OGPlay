@@ -144,6 +144,7 @@ void UpdateChecker::Save(const std::optional<std::string>& latest, std::int64_t 
     const auto text = writer.Serialize(root);
     auto partial = state_file_;
     partial += ".partial";
+    std::filesystem::create_directories(state_file_.parent_path());
     {
         std::ofstream file(partial, std::ios::binary | std::ios::trunc);
         file.write(text.data(), static_cast<std::streamsize>(text.size()));

@@ -1,7 +1,7 @@
 #pragma once
 
-// Per-title persistent sandbox storage (ADR-0020, docs/design/storage-security.md).
-// The only code that touches a sandbox directory: everything above it sees
+// Per-installation persistent storage (ADR-0020, docs/design/storage-security.md).
+// The only code that touches a storage directory: everything above it sees
 // the VirtualFileSystem. Depends on the standard library alone.
 
 #include <cstddef>
@@ -23,24 +23,25 @@ struct SandboxConfig final {
     std::uint64_t maximum_files{65536};
 };
 
-// One overlay entry as it exists on the host, keyed by guest absolute path.
+// One stored entry as it exists on the host.
 struct SandboxEntry final {
-    std::string path;  // guest absolute path, already VFS-normalized
+    std::string path;  // guest absolute path, spelled as stored
     std::uint64_t size{};
     bool is_directory{};
 };
 
 class SandboxStore final {
 public:
-    // Opens (creating if needed) <root>/<installation_id>/ and loads the overlay.
-    // index. Leftover crash temporaries are removed; the count is reported
-    // through TemporaryFilesRemoved so the caller can log it.
-    [[nodiscard]] static std::unique_ptr<SandboxStore> Open(const std::filesystem::path& root,
+    // Opens (creating if needed) the storage directory itself: identity.toml,
+    // data/ (/data/data/<package>) and sdcard/ (/sdcard). Leftover crash
+    // temporaries are removed; the count is reported through
+    // TemporaryFilesRemoved so the caller can log it. installation_id names
+    // the instance for statistics and must belong to package.
+    [[nodiscard]] static std::unique_ptr<SandboxStore> Open(const std::filesystem::path& directory,
                                                             std::string_view installation_id, std::string_view package,
                                                             SandboxConfig config = {});
-    // Atomically reserves a previously unused installation id. Existing
-    // directories fail with EEXIST instead of being opened.
-    [[nodiscard]] static std::unique_ptr<SandboxStore> Create(const std::filesystem::path& root,
+    // Creates a storage directory that must not exist yet (EEXIST otherwise).
+    [[nodiscard]] static std::unique_ptr<SandboxStore> Create(const std::filesystem::path& directory,
                                                               std::string_view installation_id,
                                                               std::string_view package, SandboxConfig config = {});
     ~SandboxStore();
@@ -50,12 +51,16 @@ public:
     // Index snapshot in guest-path order, so directory enumeration built on
     // top of it is deterministic.
     [[nodiscard]] std::vector<SandboxEntry> Entries() const;
-    // Canonical guest mount roots; they exist independently of overlay entries.
+    // Folded guest directories every device has and the guest cannot remove:
+    // /data/data/<package>, /sdcard and the package's Android/data and Android/obb.
     [[nodiscard]] std::span<const std::string> SemanticRoots() const;
     [[nodiscard]] std::vector<std::byte> ReadFile(std::string_view guest_path) const;
+    // The host file of a stored guest file, for positioned reads.
+    [[nodiscard]] std::filesystem::path HostPath(std::string_view guest_path) const;
 
     // tmp + rename in the same directory: a crash leaves either the old or
-    // the new contents, never a half-written file.
+    // the new contents, never a half-written file. New host names take the
+    // guest's spelling; existing directories keep theirs.
     void WriteFileAtomic(std::string_view guest_path, std::span<const std::byte> contents);
     void CreateDirectory(std::string_view guest_path);
     // Removes a file or empty directory; an absent path is already removed.
@@ -63,11 +68,11 @@ public:
     // the VFS (write the new name, remove the old one); the store has no
     // rename of its own.
     void Remove(std::string_view guest_path);
-    // Empties the four overlay roots (every guest write and directory) and
-    // keeps meta.toml, so the installation id and ANDROID_ID
-    // survive. A failure part way leaves a valid, partly cleared sandbox that
-    // clearing again finishes.
-    void Clear();
+    // Android's "clear data": empties /data/data/<package> and
+    // /sdcard/Android/data/<package> except the guest subtrees in keep; the
+    // rest of /sdcard and identity.toml (ANDROID_ID) stay. A failure part way
+    // leaves a valid, partly cleared store that clearing again finishes.
+    void Clear(std::span<const std::string> keep = {});
 
     [[nodiscard]] std::uint64_t UsedBytes() const;
     [[nodiscard]] std::uint64_t FileCount() const;
@@ -80,13 +85,11 @@ public:
     [[nodiscard]] std::uint64_t TemporaryFilesRemoved() const;
     // Host root names recreated while opening; the frontend logs the recovery.
     [[nodiscard]] std::span<const std::string> RecreatedSemanticRoots() const;
-    // Diagnostic fact recorded in meta.toml; never used to pick behaviour.
-    void RecordVersionCode(std::uint32_t version_code);
-    // Returns the sandbox-stable API 19 ANDROID_ID. The caller supplies
-    // exactly 64 bits of OS entropy; it is consumed only when an older or new
-    // sandbox has no identity yet. Persistence remains owned by this store.
+    // Returns the storage-stable API 19 ANDROID_ID. The caller supplies
+    // exactly 64 bits of OS entropy; it is consumed only when the storage has
+    // no identity yet. Persistence remains owned by this store.
     [[nodiscard]] std::string EnsureAndroidId(std::span<const std::byte> entropy);
-    // Empty for an untouched schema-1 sandbox.
+    // Empty until the first EnsureAndroidId.
     [[nodiscard]] std::optional<std::string> AndroidId() const;
     // Sandbox-stable ro.serialno (Build.SERIAL): 16 lowercase hex digits drawn
     // from its own 64 bits of OS entropy, independent of ANDROID_ID, and

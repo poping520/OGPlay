@@ -38,8 +38,12 @@ std::optional<hal::FileLock> TryRunningLock(const LibraryStore& store, std::stri
     const auto text = std::u8string_view(reinterpret_cast<const char8_t*>(id.data()), id.size());
     const auto directory = store.EntriesRoot() / std::filesystem::path(text);
     if (!std::filesystem::is_directory(directory)) throw LibraryError(LibraryErrorCode::not_found, "library entry does not exist", directory);
-    try { return hal::FileLock::TryAcquire(directory / ".running.lock"); }
-    catch (const std::exception& e) { throw LibraryError(LibraryErrorCode::io_error, std::string("running lock IO failed: ") + e.what(), directory); }
+    try {
+        std::filesystem::create_directories(LibraryRunPath(directory));
+        return hal::FileLock::TryAcquire(LibraryRunPath(directory) / ".running.lock");
+    } catch (const std::exception& e) {
+        throw LibraryError(LibraryErrorCode::io_error, std::string("running lock IO failed: ") + e.what(), directory);
+    }
 }
 struct RunningLease::Impl {
     hal::FileLock lock;

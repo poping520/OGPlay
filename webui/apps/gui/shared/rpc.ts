@@ -16,7 +16,8 @@ export interface LibraryItem {
   builtin_demo: boolean;
   profile: Condition | null; external: Condition;
   version_name: string | null; version_code: number | null; imported_at: string | null;
-  sandbox_path: string; log_directory: string;
+  /** library/<id>, its storage/ (saves and copied data) and its run/ (last-run log and report). */
+  game_directory: string; data_directory: string; log_directory: string;
   last_run: LastRun | null;
 }
 export interface Library { items: LibraryItem[]; library_root: string }

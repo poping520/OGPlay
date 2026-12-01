@@ -105,8 +105,8 @@ struct GuiOptions final {
 }
 
 void PrepareLog(app::Logger& logger, const std::filesystem::path& root) {
-    std::filesystem::create_directories(root);
-    const auto path = root / "gui.log";
+    std::filesystem::create_directories(root / "logs");
+    const auto path = root / "logs" / "gui.log";
     {
         std::ofstream truncate(path, std::ios::binary | std::ios::trunc);
         if (!truncate) {

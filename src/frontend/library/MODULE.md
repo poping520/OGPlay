@@ -3,16 +3,21 @@
 游戏库领域，编入 ogplay_library 并由 ogplaycore 的 app C++ 外观导出。拥有 APK 检视、图标提取、Profile 外观、原子导入、全局/实例 schema 与继承、ResolveLaunch。
 公开头只含 std 与 app 类型；内核 Profile、Manifest、沙盒及文件锁只在实现内使用。
 
-库根 library/.lock：导入、移除、配置写入及运行租约获取持排他锁；读全局/实例设置与运行探测持共享锁。两者有界等待约 2 秒，超时报 busy 并提示重试；List 只非阻塞尝试清理锁，冲突时跳过残留，busy 不得记为条目损坏。配置读取不改写文件，主文件缺失时只读 `.bak`，下次保存重新发布。运行租约在排他库锁内获取实例 .running.lock，保持至 RunGame 返回/异常；移除与单实例检查用同一 OS 锁。锁文件不得主动 unlink。
-条目目录内的 APK 副本名为 base.apk（`LibraryApkPath`）；旧条目的 game.apk 由 LoadEntries 持清理锁时改名，改名前 `LibraryApkPath` 回退到旧文件。
-删除条目保留引用的外部目录，库内 `data/` 随条目删除；sandbox 默认保留，`delete_saves` 时先删除。
+库根 library/.lock：导入、移除、配置写入及运行租约获取持排他锁；读全局/实例设置与运行探测持共享锁。两者有界等待约 2 秒，超时报 busy 并提示重试；List 只非阻塞尝试清理锁，冲突时跳过残留，busy 不得记为条目损坏。配置读取不改写文件，主文件缺失时只读 `.bak`，下次保存重新发布。运行租约在排他库锁内获取实例 run/.running.lock，保持至 RunGame 返回/异常；移除与单实例检查用同一 OS 锁。锁文件不得主动 unlink。
+每个实例一个目录 `library/<id>/`：`instance.toml`（导入事实）、`settings.toml`、`input.toml`；`app/`（base.apk、icon.png）；
+`storage/`（SandboxStore：identity.toml、data/、sdcard/，含复制入库的数据包）；`run/`（last-run.*、.running.lock）。
+路径只经 `LibraryApkPath`/`LibraryIconPath`/`LibraryStoragePath`/`LibraryRunPath` 取得。只剩 `storage/`、没有
+instance.toml 的目录是已删除条目留下的存储，不列出、不可删除，由同包下次导入沿用（ReusableInstallationId 取最小编号，
+ADR-0145）；新 id 取库内同包目录的最小空缺编号（首份裸名，后续 `-2`、`-3`）。导入在 `library/.<pkg>.N.importing`
+内建 app、存储（SandboxStore::Create）并放入数据包，最后整体改名发布；沿用存储时只移入 app、设置与数据包，instance.toml 最后写入。
+删除条目默认只留 `storage/`（存档与复制的数据包），`delete_saves` 时整目录删除；引用的外部目录从不删除。
 `Replace` 按 installation id 覆盖同包名实例，不校验版本或签名；持排他库锁与实例运行锁，运行中拒绝。
-替换 APK、meta 与图标（新 APK 无图标则清除旧图标），保留沙盒身份、存档和其他实例；不带数据包时原样保留设置及数据包，
-带数据包时按 copy/link/move 替换数据包及挂载设置，其他游戏设置保留，引用的旧宿主目录不删除。
-文件和设置先暂存，发布出错则回滚；回滚失败时旧文件保留于条目 `.replace-backup/` 并明确报错，后续覆盖拒绝，需人工恢复。
-进程在发布中异常退出的自动恢复尚未实现。
-`ClearSaves` 在排他库锁内持实例运行锁清空 sandbox 覆盖层（SandboxStore::Clear），保留 meta 身份（id、ANDROID_ID）、库内 APK/数据包（游戏对数据包的原地改动不还原）、设置与日志；运行中或损坏条目拒绝。
-导入优先沿用无库条目且 meta package 一致的残留 sandbox 的最小编号 id（ReusableInstallationId，ADR-0145）。settings 校验、未知键和预留字段规则为两个 EXE 的唯一来源：读取 config/settings/meta 文件时跳过未知键，写入与修改请求仍拒绝未知键；ResolveLaunch 产出值，参数格式仅由 FormatGameRunArgs 维护。
+替换 app/ 与 instance.toml（新 APK 无图标则不再有图标），保留存储与其他实例；不带数据包时原样保留设置及数据包位置，
+带数据包时 copy/move 合并进存储（同名覆盖、其余保留）并记录新位置，link 写入设置，其他游戏设置保留。
+app、instance.toml 与设置先暂存，交换出错则回滚，数据包在交换成功后合并；回滚失败时旧文件保留于条目
+`.replace-backup/` 并明确报错，后续覆盖拒绝，需人工恢复。进程在发布中异常退出的自动恢复尚未实现。
+`ClearSaves` 在排他库锁内持实例运行锁执行 SandboxStore::Clear（Android“清除数据”），保留复制的数据包、
+identity、app、设置与日志；运行中或损坏条目拒绝。settings 校验、未知键和预留字段规则为两个 EXE 的唯一来源：读取 config/settings/instance 文件时跳过未知键，写入与修改请求仍拒绝未知键；ResolveLaunch 产出值，参数格式仅由 FormatGameRunArgs 维护。
 SettingDefinition 的 label/pending 为英文（CLI、日志），界面文案只在 Web UI 目录：字段另带 `unit`、`reserved`（预留原因代码）与
 `global_only`（只作用于启动器）。分组只在全局定义中写一次：全局表按分组与页面顺序排列，`GameSettingDefinitions`
 由全局表中非 `global_only` 的字段原样派生（同组、同标签、同顺序），再按锚点插入仅属单个游戏、无全局值的字段
@@ -23,7 +28,7 @@ SettingDefinition 的 label/pending 为英文（CLI、日志），界面文案�
 Profile 摘要只含 id，不提供显示名或 required external。显示名称来自
 APK；数据目录由实例设置/导入选项提供，目录有效性独立于 Profile。
 名称和图标通过 Loader 的唯一资源表核心读取；图标仍按像素面积及密度选择可解码 PNG。
-APK label 为资源时，默认配置值为 `display_name`，各语言资源（`zh-TW` 形式）存入 meta.toml
+APK label 为资源时，默认配置值为 `display_name`，各语言资源（`zh-TW` 形式）存入 instance.toml
 `display_name.<locale>`。`LocalizedDisplayName` 按启动器语言依次取完全匹配、仅语言、同语言其他地区、
 默认值；运行窗口标题和 GUI（webui `gameName` 同规则）都按此显示。
 解释器设置用 `default` 选择通用默认值，`switch/threaded` 为用户显式覆盖。
@@ -45,13 +50,15 @@ density_dpi 默认 320，范围 72..1280；supersample 范围 1..4；max_fps（�
 转为 GameRunOptions.fps_overlay，GUI 只在开启时显示位置行。均经 EffectiveGameSetting 解析游戏 > 全局 > 默认，GUI 编辑同一 schema；不读取 Profile。
 类型模板及 input_template 设置已删除，未知旧设置明确失败。
 
-数据包配置只有一个来源：meta.toml 只记录导入事实，不含任何数据包字段；external_guest_dir
-与引用的 external_dir 只存于 settings.toml，导入时写入选择的值（/sdcard 不写），之后同样经
-设置修改。external_guest_dir 默认 /sdcard，不提供全局选项。只接受 /sdcard 或其子目录，拒绝越界、
-点段、反斜线与控制字符。ResolveLaunch 仅在启用 external_dir 时转为 --external-guest-dir。
-不依赖 Profile，也不移动宿主数据。目录存在性只校验本次修改的值，已引用目录暂时缺失不阻止其他修改。
+数据包：复制（copy/move）的数据包放进 `storage/sdcard` 的挂载位置，位置作为导入事实记在 instance.toml
+`data_dir`，LoadEntries 解析为存储内路径并标记 owned；它本身就是实例 /sdcard 的一部分，ResolveLaunch 不再挂载。
+设置页或挂载提示修改 owned 数据包的 external_guest_dir 时，PatchGameSettings 在运行锁外（运行中拒绝）
+经 run/data-move 把文件搬到新位置并改写 data_dir，设置里不存该键。引用（link）的 external_dir 与
+external_guest_dir 只存于 settings.toml（/sdcard 不写），ResolveLaunch 仅为它传 --external-dir/--external-guest-dir；
+设置另一目录即以引用覆盖，复制的数据包仍留在存储。external_guest_dir 只接受 /sdcard 或其子目录，拒绝越界、
+点段、反斜线与控制字符。不依赖 Profile。目录存在性只校验本次修改的值，已引用目录暂时缺失不阻止其他修改。
 
-数据包挂载提示（ADR-0146）：ResolveLaunch 在非 preflight 时传条目 `last-run-missing.json`。
+数据包挂载提示（ADR-0146）：ResolveLaunch 在非 preflight 时传 `run/last-run-missing.json`。
 只推断失败运行（end 为 startup_failed/fault/crashed/no_frame）；closed/exited 表示游戏已跑起来，
 其缺失视为可选探测，恒为 none。InferDataMount 只比对报告缺失路径与数据目录实际文件（ASCII 折叠）：
 `X/r` 中 r 存在则 X 为候选，按解释的不同缺失数、再按 r 深度排序；忽略单条且 r 只有一级的巧合
@@ -61,7 +68,7 @@ needs_data（示例与最深共同目录只取扩展文件），否则缺失 ≥
 `data_mount_hint` 关闭、报告缺失/损坏/旧 schema 或与当前挂载不符时为 none；用户新选目录单独评估。
 CLI `library data-hint` 同源。
 
-运行结果：ResolveLaunch 在非 preflight 时同时传条目 `last-run.json`（`--run-report`）。报告由游戏进程写，
+运行结果：ResolveLaunch 在非 preflight 时同时传 `run/last-run.json`（`--run-report`）。报告由游戏进程写，
 格式、失败判定与列表 JSON（`LastRunJson`）只在 `app/run_report.h` 定义：未完成且无运行锁为 interrupted；
 startup_failed/fault/crashed/no_frame、interrupted 或带 exit_error 为失败。读不出的报告视为无运行信息，不改变条目状态。
 导入前 GuessDataMount 只看宿主路径：最内层 `Android/data|obb|media`、`sdcard`、`emulated/0`
@@ -69,14 +76,13 @@ startup_failed/fault/crashed/no_frame、interrupted 或带 exit_error 为失败�
 `/sdcard/<目录名>`（Gameloft 早期游戏为 `/sdcard/gameloft/games/<目录名>`）；顶层含 Android/ 或 gameloft/
 的 sdcard 副本保持 /sdcard。
 
-数据包导入模式（ADR-0144）：copy（默认）把所选目录复制为条目 `data/`，不写配置，加载时条目
-存在 `data/` 目录即解析为该绝对路径并标记 owned（目录被手动删除后视为无数据包）；link 把宿主
+数据包导入模式（ADR-0144）：copy（默认）把所选目录复制进实例存储（见上），不写设置；link 把宿主
 绝对路径写入 settings.toml 的 external_dir。复制在库锁外进行：库根 `import-staging/data-N`
 由同名 `.lock` 标记存活，导入开始时清理无持有者的残留；逐文件先 hal::TryCloneFile，
 不支持时检查剩余空间后流式复制。只接受普通文件和目录，与库根互相包含、符号链接/特殊文件
 明确失败。ImportProgress 报告字节并在发布前接受取消（`import_cancelled`）。游戏设置
 external_dir 与库内路径不同时即按 link 解析。move 把调用方已解到库卷上的目录（`ImportWorkDirectory`，
-库根 `import-staging/work-N`，同样持锁并清理残留）直接改名为 `data/`，不再复制。
+库根 `import-staging/work-N`，同样持锁并清理残留）直接改名移入存储，不再复制。
 
 游戏压缩包（`ogplay/app/archive_import.h`）：`DetectImportSource` 只看内容。含根 AndroidManifest.xml
 的 ZIP 是 APK，仍由 Loader 读取。其他 ZIP（含 ZIP64）、RAR4/RAR5 和 7z 由
@@ -106,10 +112,10 @@ Gameloft 早期游戏（包名含 gameloft，不区分大小写）在没有其�
 
 图标：入库与导入分析按 API19 设备配置将 application icon 引用链解析到最终 drawable，再从 `sdkVersion` ≤ 19 的全部密度变体中选面积最大且可解码的 PNG（跳过 XML、.9.png），
 存方形 RGBA PNG，不放大、超过 kLauncherIconMaxSize（256）才缩小。`RefreshIcons`/CLI `library refresh-icons`
-在库锁内按当前规则从各条目 APK 副本重提 icon.png，原子替换，读不出的条目保留原图标。
+在库锁内按当前规则从各条目 APK 副本重提 app/icon.png，原子替换，读不出的条目保留原图标。
 运行中游戏图标：`ComposeRunningIcon` 把条目图标与随包 OGPlay 卡带合成为方形 RGBA，`badge`（默认，圆形角标）或
 `cradle`（卡带插槽）；游戏图标不加底，裁透明边/软投影后放大至多 20% 直到 macOS 圆角内无透明像素。全局 `running_icon`
-选择样式；ResolveLaunch 仅在条目有 icon.png 时传 window_icon 与样式。
+选择样式；ResolveLaunch 仅在条目有 app/icon.png 时传 window_icon 与样式。
 Windows 合成使用更紧凑的留白（底板占边长约 91%、卡槽宽度占 98%），与裁透明边后的应用 ICO 保持接近的视觉尺寸，角标保持在画布内；macOS 沿用原有 Dock 网格。设置预览与运行图标使用相同的平台参数。
 
 游戏级 screen_resolution=custom 保存为 surface_size_explicit；预设与全局尺寸保留继承来源，

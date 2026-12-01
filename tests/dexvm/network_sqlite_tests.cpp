@@ -229,7 +229,8 @@ struct NetworkSqliteVm final {
         vm.IO().SetFileSystem(&io_file_system);
         vm.SetLogger(&logger);
         vm.Monitors().SetTimeSource([] { return std::int64_t{1000}; });
-        sandbox = SandboxStore::Open(sandbox_root.path, context->package_name, context->package_name);
+        sandbox =
+            SandboxStore::Open(sandbox_root.path / context->package_name, context->package_name, context->package_name);
         const std::vector<std::string> roots{"/data/data/" + context->package_name, "/sdcard"};
         vfs.AttachSandbox(*sandbox, roots);
         REQUIRE(vfs.StatVfs("/data").values[0] > 0);

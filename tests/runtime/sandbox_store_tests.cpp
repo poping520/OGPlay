@@ -72,16 +72,16 @@ constexpr const char* kPackage = "com.example.game";
 TEST_CASE("sandbox store round-trips its layout across two openings") {
     const TemporaryRoot root("roundtrip");
     {
-        auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+        auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
         store->WriteFileAtomic("/data/data/com.example.game/files/save0.dat", Bytes("progress"));
         store->CreateDirectory("/sdcard/game/empty");
         CHECK(store->UsedBytes() == 8);
     }
 
-    // Internal data omits both the legacy fs/ mirror and repeated package.
-    CHECK(std::filesystem::exists(root.path / kPackage / "internal" / "files" / "save0.dat"));
+    // Private data omits the repeated package.
+    CHECK(std::filesystem::exists(root.path / kPackage / "data" / "files" / "save0.dat"));
 
-    auto reopened = SandboxStore::Open(root.path, kPackage, kPackage);
+    auto reopened = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
     const auto entries = reopened->Entries();
     const auto* save = Find(entries, "/data/data/com.example.game/files/save0.dat");
     REQUIRE(save != nullptr);
@@ -101,7 +101,7 @@ TEST_CASE("sandbox store replaces files atomically and clears crash residue") {
     const TemporaryRoot root("atomic");
     const auto target = root.path / kPackage / "sdcard" / "save.dat";
     {
-        auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+        auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
         store->WriteFileAtomic("/sdcard/save.dat", Bytes("first"));
         store->WriteFileAtomic("/sdcard/save.dat", Bytes("second-longer"));
         CHECK(Text(store->ReadFile("/sdcard/save.dat")) == "second-longer");
@@ -115,7 +115,7 @@ TEST_CASE("sandbox store replaces files atomically and clears crash residue") {
         std::ofstream residue(root.path / kPackage / "sdcard" / "save.dat.__ogplay_tmp__");
         residue << "half";
     }
-    auto reopened = SandboxStore::Open(root.path, kPackage, kPackage);
+    auto reopened = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
     CHECK(reopened->TemporaryFilesRemoved() == 1);
     CHECK(Text(reopened->ReadFile("/sdcard/save.dat")) == "second-longer");
     CHECK(std::filesystem::exists(target));
@@ -147,10 +147,10 @@ TEST_CASE("sandbox store escapes host-hostile names without losing bytes") {
 TEST_CASE("sandbox store persists escaped names across openings") {
     const TemporaryRoot root("escape");
     {
-        auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+        auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
         store->WriteFileAtomic("/sdcard/weird/a:b?c*/con", Bytes("x"));
     }
-    auto reopened = SandboxStore::Open(root.path, kPackage, kPackage);
+    auto reopened = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
     const auto entries = reopened->Entries();
     REQUIRE(Find(entries, "/sdcard/weird/a:b?c*/con") != nullptr);
     CHECK(Text(reopened->ReadFile("/sdcard/weird/a:b?c*/con")) == "x");
@@ -158,7 +158,7 @@ TEST_CASE("sandbox store persists escaped names across openings") {
 
 TEST_CASE("sandbox store refuses to escape its own root") {
     const TemporaryRoot root("traversal");
-    auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+    auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
     CHECK_THROWS_AS(store->WriteFileAtomic("/sdcard/../../escape", Bytes("x")), VfsError);
     CHECK_THROWS_AS(store->WriteFileAtomic("relative/path", Bytes("x")), VfsError);
     // The temporary suffix is an implementation name, not a guest path.
@@ -170,7 +170,7 @@ TEST_CASE("sandbox store enforces byte and file quotas with -ENOSPC") {
     SandboxConfig config;
     config.byte_quota = 16;
     config.maximum_files = 3;
-    auto store = SandboxStore::Open(root.path, kPackage, kPackage, config);
+    auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage, config);
 
     store->WriteFileAtomic("/sdcard/a", Bytes("0123456789"));
     // Rewriting the same path only counts its new size, not both.
@@ -196,7 +196,7 @@ TEST_CASE("sandbox store enforces byte and file quotas with -ENOSPC") {
 
 TEST_CASE("sandbox store removes only empty directories") {
     const TemporaryRoot root("remove");
-    auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+    auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
     store->CreateDirectory("/sdcard/dir");
     store->WriteFileAtomic("/sdcard/dir/file", Bytes("body"));
     CHECK(store->UsedBytes() == 4);
@@ -218,116 +218,78 @@ TEST_CASE("sandbox store removes only empty directories") {
     CHECK_NOTHROW(store->Remove("/sdcard/dir"));
 }
 
-TEST_CASE("sandbox store rejects a meta.toml it did not write") {
+TEST_CASE("sandbox store rejects an identity.toml it did not write") {
     const TemporaryRoot root("meta");
+    const auto directory = root.path / kPackage;
     {
-        const auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+        const auto store = SandboxStore::Open(directory, kPackage, kPackage);
     }
-    const auto meta = root.path / kPackage / "meta.toml";
-
-    {
-        std::ofstream output(meta, std::ios::trunc);
-        output << "schema = 99\npackage = \"" << kPackage << "\"\n";
+    const auto meta = directory / "identity.toml";
+    for (const std::string text : {"schema = 99\npackage = \"" + std::string(kPackage) + "\"\n",
+                                   std::string("schema = 1\npackage = \"other.package\"\n"),
+                                   "schema = 1\npackage = \"" + std::string(kPackage) + "\"\nfuture_key = 1\n",
+                                   "schema = not-a-number\npackage = \"" + std::string(kPackage) + "\"\n",
+                                   "schema = 1\npackage = \"" + std::string(kPackage) + "\"\nandroid_id = \"ABC\"\n"}) {
+        CAPTURE(text);
+        std::ofstream(meta, std::ios::trunc) << text;
+        CHECK_THROWS_AS(static_cast<void>(SandboxStore::Open(directory, kPackage, kPackage)), VfsError);
     }
-    CHECK_THROWS_AS(static_cast<void>(SandboxStore::Open(root.path, kPackage, kPackage)), VfsError);
-
-    {
-        std::ofstream output(meta, std::ios::trunc);
-        output << "schema = 1\npackage = \"other.package\"\n";
-    }
-    CHECK_THROWS_AS(static_cast<void>(SandboxStore::Open(root.path, kPackage, kPackage)), VfsError);
-
-    {
-        std::ofstream output(meta, std::ios::trunc);
-        output << "schema = 1\npackage = \"" << kPackage << "\"\nfuture_key = 1\n";
-    }
-    CHECK_THROWS_AS(static_cast<void>(SandboxStore::Open(root.path, kPackage, kPackage)), VfsError);
-
-    {
-        std::ofstream output(meta, std::ios::trunc);
-        output << "schema = not-a-number\npackage = \"" << kPackage << "\"\n";
-    }
-    CHECK_THROWS_AS(static_cast<void>(SandboxStore::Open(root.path, kPackage, kPackage)), VfsError);
-
-    {
-        std::ofstream output(meta, std::ios::trunc);
-        output << "schema = 2\npackage = \"" << kPackage << "\"\nversion_code = 0\nandroid_id = \"ABC\"\n";
-    }
-    CHECK_THROWS_AS(static_cast<void>(SandboxStore::Open(root.path, kPackage, kPackage)), VfsError);
+    std::filesystem::remove(meta);
+    CHECK_THROWS_AS(static_cast<void>(SandboxStore::Open(directory, kPackage, kPackage)), VfsError);
 }
 
 TEST_CASE("sandbox store rejects ASCII case-folding conflicts on attach") {
     const TemporaryRoot root("case-conflict");
     {
-        const auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+        const auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
     }
     const auto directory = root.path / kPackage / "sdcard";
-    std::error_code error;
-    std::filesystem::create_directories(directory, error);
-    REQUIRE_FALSE(error);
     // %53 decodes to uppercase S, so these host names are distinct even on
     // Windows but collapse to one guest path under the VFS ASCII rule.
-    {
-        std::ofstream(directory / "%53ave.dat") << "upper";
-    }
-    {
-        std::ofstream(directory / "save.dat") << "lower";
-    }
-
-    CHECK_THROWS_AS(static_cast<void>(SandboxStore::Open(root.path, kPackage, kPackage)), VfsError);
+    std::ofstream(directory / "%53ave.dat") << "upper";
+    std::ofstream(directory / "save.dat") << "lower";
+    CHECK_THROWS_AS(static_cast<void>(SandboxStore::Open(root.path / kPackage, kPackage, kPackage)), VfsError);
 }
 
-TEST_CASE("sandbox store records the version code as a diagnostic fact") {
-    const TemporaryRoot root("version");
-    {
-        auto store = SandboxStore::Open(root.path, kPackage, kPackage);
-        store->RecordVersionCode(132);
-    }
-    // Reopening the same installation accepts a changed diagnostic version;
-    // the selected installation id, not the version, owns the saves.
-    auto reopened = SandboxStore::Open(root.path, kPackage, kPackage);
-    reopened->RecordVersionCode(133);
-    reopened->RecordVersionCode(0);
-    std::ifstream meta(reopened->Directory() / "meta.toml", std::ios::binary);
-    const std::string persisted{std::istreambuf_iterator<char>(meta), {}};
-    CHECK(persisted.find("version_code = 0\n") != std::string::npos);
-    reopened.reset();
-    reopened = SandboxStore::Open(root.path, kPackage, kPackage);
-    CHECK(reopened->Package() == kPackage);
-}
-
-TEST_CASE("sandbox store maps four semantic roots without leaking host names") {
+TEST_CASE("sandbox store mirrors data/data and sdcard and keeps existing spellings") {
     const TemporaryRoot root("semantic-roots");
-    auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+    const auto directory = root.path / kPackage;
+    auto store = SandboxStore::Open(directory, kPackage, kPackage);
     store->WriteFileAtomic("/data/data/com.example.game/files/internal.dat", Bytes("i"));
-    store->WriteFileAtomic("/sdcard/android/data/com.example.game/files/external.dat", Bytes("e"));
+    store->WriteFileAtomic("/sdcard/Android/data/com.example.game/files/external.dat", Bytes("e"));
     store->WriteFileAtomic("/sdcard/android/obb/com.example.game/main.obb", Bytes("o"));
     store->WriteFileAtomic("/sdcard/shared.dat", Bytes("s"));
-    store->WriteFileAtomic("/sdcard/android/data/other.pkg/fallback.dat", Bytes("f"));
 
-    CHECK(std::filesystem::exists(root.path / kPackage / "internal" / "files" / "internal.dat"));
-    CHECK(std::filesystem::exists(root.path / kPackage / "external" / "files" / "external.dat"));
-    CHECK(std::filesystem::exists(root.path / kPackage / "obb" / "main.obb"));
-    CHECK(std::filesystem::exists(root.path / kPackage / "sdcard" / "shared.dat"));
-    CHECK(std::filesystem::exists(root.path / kPackage / "sdcard" / "android" / "data" / "other.pkg" / "fallback.dat"));
-    CHECK_FALSE(std::filesystem::exists(root.path / kPackage / "fs"));
+    CHECK(std::filesystem::exists(directory / "data" / "files" / "internal.dat"));
+    CHECK(std::filesystem::exists(directory / "sdcard" / "Android" / "data" / kPackage / "files" / "external.dat"));
+    CHECK(std::filesystem::exists(directory / "sdcard" / "shared.dat"));
+    // A later name below an existing directory reuses that directory, whatever the guest's case.
+    std::vector<std::string> android;
+    for (const auto& item : std::filesystem::directory_iterator(directory / "sdcard"))
+        android.push_back(item.path().filename().string());
+    CHECK(std::ranges::count(android, std::string("Android")) == 1);
+    CHECK(std::ranges::count(android, std::string("android")) == 0);
+    CHECK(std::filesystem::exists(directory / "sdcard" / "Android" / "obb" / kPackage / "main.obb"));
+    CHECK(store->HostPath("/SDCARD/shared.dat") == directory / "sdcard" / "shared.dat");
 
-    auto reopened = SandboxStore::Open(root.path, kPackage, kPackage);
+    auto reopened = SandboxStore::Open(directory, kPackage, kPackage);
     const auto entries = reopened->Entries();
     CHECK(Find(entries, "/data/data/com.example.game/files/internal.dat") != nullptr);
-    CHECK(Find(entries, "/sdcard/android/data/com.example.game/files/external.dat") != nullptr);
-    CHECK(Find(entries, "/sdcard/android/obb/com.example.game/main.obb") != nullptr);
+    CHECK(Find(entries, "/sdcard/Android/data/com.example.game/files/external.dat") != nullptr);
+    CHECK(Find(entries, "/sdcard/Android/obb/com.example.game/main.obb") != nullptr);
     CHECK(Find(entries, "/sdcard/shared.dat") != nullptr);
-    CHECK(Find(entries, "/sdcard/android/data/other.pkg/fallback.dat") != nullptr);
     CHECK(reopened->InstallationId() == kPackage);
+    CHECK_THROWS_AS(store->WriteFileAtomic("/data/data/other.package/x", Bytes("x")), VfsError);
 }
 
 TEST_CASE("sandbox store semantic roots survive mkdir and reject deletion with EBUSY") {
     const TemporaryRoot root("semantic-root-lifetime");
-    auto store = SandboxStore::Open(root.path, kPackage, kPackage, {.maximum_files = 1});
+    const auto directory = root.path / kPackage;
+    auto store = SandboxStore::Open(directory, kPackage, kPackage, {.maximum_files = 1});
     const std::array paths{"/DATA/data/COM.EXAMPLE.GAME/.", "/sdcard/Android/data/com.example.game/",
                            "/sdcard/Android/obb/com.example.game", "/SDCARD/"};
-    const std::array host_names{"internal", "external", "obb", "sdcard"};
+    const std::array host_paths{"data", "sdcard/Android/data/com.example.game", "sdcard/Android/obb/com.example.game",
+                                "sdcard"};
     const auto rejects_busy = [](const auto& action) {
         try {
             action();
@@ -338,86 +300,64 @@ TEST_CASE("sandbox store semantic roots survive mkdir and reject deletion with E
     };
     for (std::size_t i = 0; i < paths.size(); ++i) {
         CAPTURE(paths[i]);
+        // Roots never count against the quota, even when it is full.
         store->CreateDirectory(paths[i]);
         store->CreateDirectory(paths[i]);
-        CHECK(store->Entries().empty());
-        CHECK(store->FileCount() == 0);
         rejects_busy([&] { store->Remove(paths[i]); });
-        CHECK(std::filesystem::is_directory(root.path / kPackage / host_names[i]));
+        CHECK(std::filesystem::is_directory(directory / host_paths[i]));
         store.reset();
-        store = SandboxStore::Open(root.path, kPackage, kPackage, {.maximum_files = 1});
+        store = SandboxStore::Open(directory, kPackage, kPackage, {.maximum_files = 1});
         CHECK(store->RecreatedSemanticRoots().empty());
-    }
-    // Roots remain idempotent even when the ordinary-entry quota is full.
-    store->WriteFileAtomic("/sdcard/save", Bytes("keep"));
-    for (const auto* path : paths)
-        CHECK_NOTHROW(store->CreateDirectory(path));
-    CHECK(store->FileCount() == 1);
-    CHECK(Text(store->ReadFile("/sdcard/save")) == "keep");
-    store->Remove("/sdcard/save");
-    // Ordinary child directories below each root come and go.
-    for (const auto& path : store->SemanticRoots()) {
-        const auto child = path + "/child";
-        store->CreateDirectory(child);
-        CHECK(store->Entries().front().is_directory);
-        store->Remove(child);
-        CHECK(store->Entries().empty());
     }
 }
 
-TEST_CASE("sandbox store recreates missing semantic roots without changing surviving data") {
-    for (const auto* missing : {"internal", "external", "obb", "sdcard"}) {
+TEST_CASE("sandbox store recreates missing roots without changing surviving data") {
+    for (const auto* missing : {"data", "sdcard"}) {
         CAPTURE(missing);
         const TemporaryRoot root(std::string("recover-") + missing);
-        const auto survivor = std::string(missing) == "internal" ? "/sdcard/save" : "/data/data/com.example.game/save";
+        const auto directory = root.path / kPackage;
+        const auto survivor = std::string(missing) == "data" ? "/sdcard/save" : "/data/data/com.example.game/save";
         {
-            auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+            auto store = SandboxStore::Open(directory, kPackage, kPackage);
             store->WriteFileAtomic(survivor, Bytes("progress"));
         }
-        const auto meta = root.path / kPackage / "meta.toml";
-        std::ifstream before(meta);
-        const std::string metadata{std::istreambuf_iterator<char>(before), {}};
-        REQUIRE(std::filesystem::remove(root.path / kPackage / missing));
-        auto reopened = SandboxStore::Open(root.path, kPackage, kPackage);
-        CHECK(std::filesystem::is_directory(root.path / kPackage / missing));
+        std::ifstream before(directory / "identity.toml");
+        const std::string identity{std::istreambuf_iterator<char>(before), {}};
+        REQUIRE(std::filesystem::remove(directory / missing));
+        auto reopened = SandboxStore::Open(directory, kPackage, kPackage);
+        CHECK(std::filesystem::is_directory(directory / missing));
         REQUIRE(reopened->RecreatedSemanticRoots().size() == 1);
         CHECK(reopened->RecreatedSemanticRoots().front() == missing);
         CHECK(Text(reopened->ReadFile(survivor)) == "progress");
-        std::ifstream after(meta);
-        CHECK(std::string(std::istreambuf_iterator<char>(after), {}) == metadata);
+        std::ifstream after(directory / "identity.toml");
+        CHECK(std::string(std::istreambuf_iterator<char>(after), {}) == identity);
         reopened.reset();
-        CHECK(SandboxStore::Open(root.path, kPackage, kPackage)->RecreatedSemanticRoots().empty());
+        CHECK(SandboxStore::Open(directory, kPackage, kPackage)->RecreatedSemanticRoots().empty());
     }
 }
 
-TEST_CASE("sandbox store does not repair invalid layouts or replace a root file") {
+TEST_CASE("sandbox store does not repair unknown layouts or replace a root file") {
     const TemporaryRoot root("invalid-recovery");
+    const auto directory = root.path / kPackage;
     {
-        auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+        auto store = SandboxStore::Open(directory, kPackage, kPackage);
     }
-    const auto obb = root.path / kPackage / "obb";
-    REQUIRE(std::filesystem::remove(obb));
-    const auto legacy = root.path / kPackage / "fs";
-    std::filesystem::create_directory(legacy);
-    CHECK_THROWS_AS(static_cast<void>(SandboxStore::Open(root.path, kPackage, kPackage)), VfsError);
-    CHECK_FALSE(std::filesystem::exists(obb));
-    std::filesystem::remove(legacy);
-    const auto meta = root.path / kPackage / "meta.toml";
-    std::ifstream input(meta);
-    const std::string metadata{std::istreambuf_iterator<char>(input), {}};
-    {
-        std::ofstream(meta) << "schema = 99\n";
+    const auto data = directory / "data";
+    REQUIRE(std::filesystem::remove(data));
+    for (const auto* unknown : {"fs", "internal", "meta.toml"}) {
+        CAPTURE(unknown);
+        std::filesystem::create_directory(directory / unknown);
+        CHECK_THROWS_AS(static_cast<void>(SandboxStore::Open(directory, kPackage, kPackage)), VfsError);
+        CHECK_FALSE(std::filesystem::exists(data));
+        std::filesystem::remove(directory / unknown);
     }
-    CHECK_THROWS_AS(static_cast<void>(SandboxStore::Open(root.path, kPackage, kPackage)), VfsError);
-    CHECK_FALSE(std::filesystem::exists(obb));
-    {
-        std::ofstream(meta) << metadata;
-    }
-    {
-        std::ofstream(obb) << "keep";
-    }
-    CHECK_THROWS_AS(static_cast<void>(SandboxStore::Open(root.path, kPackage, kPackage)), VfsError);
-    CHECK(std::filesystem::is_regular_file(obb));
+    // Hidden files a host file manager leaves behind are not layout.
+    std::ofstream(directory / ".DS_Store") << "finder";
+    CHECK_NOTHROW(static_cast<void>(SandboxStore::Open(directory, kPackage, kPackage)));
+    REQUIRE(std::filesystem::remove(data));
+    std::ofstream(data) << "keep";
+    CHECK_THROWS_AS(static_cast<void>(SandboxStore::Open(directory, kPackage, kPackage)), VfsError);
+    CHECK(std::filesystem::is_regular_file(data));
 }
 
 TEST_CASE("same-package installation instances isolate saves and ANDROID_ID") {
@@ -427,63 +367,20 @@ TEST_CASE("same-package installation instances isolate saves and ANDROID_ID") {
     constexpr std::array<std::byte, 8> second_id{std::byte{8}, std::byte{7}, std::byte{6}, std::byte{5},
                                                  std::byte{4}, std::byte{3}, std::byte{2}, std::byte{1}};
     {
-        auto first = SandboxStore::Open(root.path, kPackage, kPackage);
-        auto second = SandboxStore::Open(root.path, "com.example.game-2", kPackage);
+        auto first = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
+        auto second = SandboxStore::Open(root.path / "com.example.game-2", "com.example.game-2", kPackage);
         first->WriteFileAtomic("/data/data/com.example.game/files/save.dat", Bytes("one"));
         second->WriteFileAtomic("/data/data/com.example.game/files/save.dat", Bytes("two"));
         CHECK(first->EnsureAndroidId(first_id) != second->EnsureAndroidId(second_id));
     }
-    auto first = SandboxStore::Open(root.path, kPackage, kPackage);
-    auto second = SandboxStore::Open(root.path, "com.example.game-2", kPackage);
+    auto first = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
+    auto second = SandboxStore::Open(root.path / "com.example.game-2", "com.example.game-2", kPackage);
     CHECK(first->ReadFile("/data/data/com.example.game/files/save.dat") == Bytes("one"));
     CHECK(second->ReadFile("/data/data/com.example.game/files/save.dat") == Bytes("two"));
     CHECK(first->AndroidId() != second->AndroidId());
-}
-
-TEST_CASE("sandbox store rejects legacy mixed and mismatched instance layouts") {
-    const TemporaryRoot old("legacy-layout");
-    std::filesystem::create_directories(old.path / kPackage / "fs");
-    {
-        std::ofstream(old.path / kPackage / "meta.toml") << "schema = 2\npackage = \"" << kPackage
-                                                         << "\"\n"
-                                                            "version_code = 1\nandroid_id = \"0123456789abcdef\"\n";
-    }
-    CHECK_THROWS_AS(static_cast<void>(SandboxStore::Open(old.path, kPackage, kPackage)), VfsError);
-    CHECK(std::filesystem::is_directory(old.path / kPackage / "fs"));
-
-    const TemporaryRoot unknown("missing-meta-layout");
-    const auto survivor = unknown.path / kPackage / "internal" / "save.dat";
-    std::filesystem::create_directories(survivor.parent_path());
-    {
-        std::ofstream(survivor) << "keep";
-    }
-    CHECK_THROWS_AS(static_cast<void>(SandboxStore::Open(unknown.path, kPackage, kPackage)), VfsError);
-    CHECK(std::filesystem::is_regular_file(survivor));
-
-    const TemporaryRoot mixed("mixed-layout");
-    {
-        auto created = SandboxStore::Open(mixed.path, kPackage, kPackage);
-    }
-    std::filesystem::create_directory(mixed.path / kPackage / "fs");
-    CHECK_THROWS_AS(static_cast<void>(SandboxStore::Open(mixed.path, kPackage, kPackage)), VfsError);
-    CHECK_THROWS_AS(static_cast<void>(SandboxStore::Open(mixed.path, "com.example.game-2", "other.package")), VfsError);
-}
-
-TEST_CASE("sandbox store rejects duplicate reverse mappings across semantic roots") {
-    const TemporaryRoot root("duplicate-semantic-root");
-    {
-        auto created = SandboxStore::Open(root.path, kPackage, kPackage);
-    }
-    const auto instance = root.path / kPackage;
-    std::filesystem::create_directories(instance / "external" / "files");
-    std::filesystem::create_directories(instance / "sdcard" / "android" / "data" / kPackage / "files");
-    {
-        std::ofstream(instance / "external" / "files" / "save.dat") << "one";
-    }
-    {
-        std::ofstream(instance / "sdcard" / "android" / "data" / kPackage / "files" / "SAVE.DAT") << "two";
-    }
-    CHECK_THROWS_AS(static_cast<void>(SandboxStore::Open(root.path, kPackage, kPackage)), VfsError);
+    CHECK_THROWS_AS(static_cast<void>(SandboxStore::Open(root.path / kPackage, "com.example.game-2", "other.package")),
+                    VfsError);
+    CHECK_THROWS_AS(static_cast<void>(SandboxStore::Create(root.path / kPackage, kPackage, kPackage)), VfsError);
 }
 
 TEST_CASE("sandbox store creates and preserves one API 19 ANDROID_ID") {
@@ -494,19 +391,19 @@ TEST_CASE("sandbox store creates and preserves one API 19 ANDROID_ID") {
                                                std::byte{0xbb}, std::byte{0xaa}, std::byte{0x99}, std::byte{0x88}};
 
     {
-        auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+        auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
         CHECK(store->EnsureAndroidId(first) == "0123456789abcdef");
         CHECK(store->EnsureAndroidId(ignored) == "0123456789abcdef");
     }
-    auto reopened = SandboxStore::Open(root.path, kPackage, kPackage);
+    auto reopened = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
     CHECK(reopened->EnsureAndroidId(ignored) == "0123456789abcdef");
 
-    std::ifstream input(root.path / kPackage / "meta.toml");
+    std::ifstream input(root.path / kPackage / "identity.toml");
     const std::string meta{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
-    CHECK(meta.find("schema = 3") != std::string::npos);
+    CHECK(meta.find("schema = 1") != std::string::npos);
     CHECK(meta.find("android_id = \"0123456789abcdef\"") != std::string::npos);
     const TemporaryRoot invalid_root("android-id-invalid");
-    auto invalid = SandboxStore::Open(invalid_root.path, kPackage, kPackage);
+    auto invalid = SandboxStore::Open(invalid_root.path / kPackage, kPackage, kPackage);
     CHECK_THROWS_AS(static_cast<void>(invalid->EnsureAndroidId(std::span{first}.first(7))), VfsError);
 }
 
@@ -519,62 +416,64 @@ TEST_CASE("sandbox store creates and preserves one serial number apart from ANDR
     constexpr std::array<std::byte, 8> ignored{std::byte{0xff}, std::byte{0xee}, std::byte{0xdd}, std::byte{0xcc},
                                                std::byte{0xbb}, std::byte{0xaa}, std::byte{0x99}, std::byte{0x88}};
     {
-        auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+        auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
         CHECK_FALSE(store->SerialNumber().has_value());
         CHECK(store->EnsureAndroidId(android) == "0123456789abcdef");
         CHECK(store->EnsureSerialNumber(serial) == "4df12a009c3e7105");
         CHECK(store->EnsureSerialNumber(ignored) == "4df12a009c3e7105");
     }
-    auto reopened = SandboxStore::Open(root.path, kPackage, kPackage);
+    auto reopened = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
     CHECK(reopened->SerialNumber() == "4df12a009c3e7105");
     CHECK(reopened->AndroidId() == "0123456789abcdef");
-    std::ifstream input(root.path / kPackage / "meta.toml");
+    std::ifstream input(root.path / kPackage / "identity.toml");
     const std::string meta{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
     CHECK(meta.find("serialno = \"4df12a009c3e7105\"") != std::string::npos);
     input.close();
-    std::ofstream(root.path / kPackage / "meta.toml", std::ios::trunc)
-        << "schema = 3\npackage = \"" << kPackage << "\"\nversion_code = 0\nserialno = \"NOT-HEX\"\n";
-    CHECK_THROWS_AS(static_cast<void>(SandboxStore::Open(root.path, kPackage, kPackage)), VfsError);
+    std::ofstream(root.path / kPackage / "identity.toml", std::ios::trunc)
+        << "schema = 1\npackage = \"" << kPackage << "\"\nserialno = \"NOT-HEX\"\n";
+    CHECK_THROWS_AS(static_cast<void>(SandboxStore::Open(root.path / kPackage, kPackage, kPackage)), VfsError);
 }
 
-TEST_CASE("sandbox store clears every guest write and keeps its identity") {
+TEST_CASE("sandbox store clears app data like Android and keeps shared storage and its identity") {
     const TemporaryRoot root("clear");
+    const auto directory = root.path / kPackage;
     constexpr std::array<std::byte, 8> entropy{std::byte{0x01}, std::byte{0x23}, std::byte{0x45}, std::byte{0x67},
                                                std::byte{0x89}, std::byte{0xab}, std::byte{0xcd}, std::byte{0xef}};
     {
-        auto store = SandboxStore::Open(root.path, kPackage, kPackage);
-        const auto android_id = store->EnsureAndroidId(entropy);
+        auto store = SandboxStore::Open(directory, kPackage, kPackage);
+        static_cast<void>(store->EnsureAndroidId(entropy));
         store->WriteFileAtomic("/data/data/com.example.game/shared_prefs/progress.xml", Bytes("level=9"));
-        store->WriteFileAtomic("/sdcard/android/data/com.example.game/files/cache.bin", Bytes("cache"));
-        store->WriteFileAtomic("/sdcard/android/obb/com.example.game/download.obb", Bytes("download"));
+        store->WriteFileAtomic("/sdcard/Android/data/com.example.game/files/cache.bin", Bytes("cache"));
+        store->WriteFileAtomic("/sdcard/Android/data/com.example.game/pack/level.bin", Bytes("level"));
+        store->WriteFileAtomic("/sdcard/Android/obb/com.example.game/main.obb", Bytes("obb"));
         store->WriteFileAtomic("/sdcard/vendor/profile.sav", Bytes("profile"));
-        store->CreateDirectory("/sdcard/empty");
-        REQUIRE(store->UsedBytes() > 0);
-
-        store->Clear();
-        CHECK(store->Entries().empty());
-        CHECK(store->UsedBytes() == 0);
-        CHECK(store->FileCount() == 0);
+        const std::array keep{std::string("/sdcard/android/data/com.example.game/pack")};
+        store->Clear(keep);
+        for (const auto* gone : {"/data/data/com.example.game/shared_prefs/progress.xml",
+                                 "/sdcard/Android/data/com.example.game/files/cache.bin"})
+            CHECK_THROWS_AS(static_cast<void>(store->ReadFile(gone)), VfsError);
+        CHECK(Text(store->ReadFile("/sdcard/Android/data/com.example.game/pack/level.bin")) == "level");
+        CHECK(Text(store->ReadFile("/sdcard/Android/obb/com.example.game/main.obb")) == "obb");
+        CHECK(Text(store->ReadFile("/sdcard/vendor/profile.sav")) == "profile");
+        CHECK(store->UsedBytes() == 5 + 3 + 7);
         // Still a working store after clearing.
-        store->WriteFileAtomic("/sdcard/vendor/profile.sav", Bytes("fresh"));
-        CHECK(Text(store->ReadFile("/sdcard/vendor/profile.sav")) == "fresh");
+        store->WriteFileAtomic("/data/data/com.example.game/files/new.sav", Bytes("fresh"));
         store->Clear();
-        CHECK(android_id == "0123456789abcdef");
+        CHECK_THROWS_AS(static_cast<void>(store->ReadFile("/sdcard/Android/data/com.example.game/pack/level.bin")),
+                        VfsError);
     }
-    for (const auto* name : {"internal", "external", "obb", "sdcard"}) {
-        CHECK(std::filesystem::is_directory(root.path / kPackage / name));
-        CHECK(std::filesystem::is_empty(root.path / kPackage / name));
-    }
-    auto reopened = SandboxStore::Open(root.path, kPackage, kPackage);
-    CHECK(reopened->Entries().empty());
+    CHECK(std::filesystem::is_empty(directory / "data"));
+    CHECK(std::filesystem::is_empty(directory / "sdcard" / "Android" / "data" / kPackage));
+    auto reopened = SandboxStore::Open(directory, kPackage, kPackage);
     CHECK(reopened->AndroidId() == std::optional<std::string>{"0123456789abcdef"});
+    CHECK(Text(reopened->ReadFile("/sdcard/vendor/profile.sav")) == "profile");
     CHECK(reopened->RecreatedSemanticRoots().empty());
 }
 
 TEST_CASE("sandbox store rejects an unusable package key") {
     const TemporaryRoot root("package");
-    CHECK_THROWS_AS(static_cast<void>(SandboxStore::Open(root.path, "", "")), VfsError);
-    CHECK_THROWS_AS(static_cast<void>(SandboxStore::Open(root.path, "../escape", "../escape")), VfsError);
-    CHECK_THROWS_AS(static_cast<void>(SandboxStore::Open(root.path, "with/slash", "with/slash")), VfsError);
-    CHECK_THROWS_AS(static_cast<void>(SandboxStore::Open(root.path, ".leading", ".leading")), VfsError);
+    CHECK_THROWS_AS(static_cast<void>(SandboxStore::Open(root.path / "x", "", "")), VfsError);
+    CHECK_THROWS_AS(static_cast<void>(SandboxStore::Open(root.path / "x", "../escape", "../escape")), VfsError);
+    CHECK_THROWS_AS(static_cast<void>(SandboxStore::Open(root.path / "x", "with/slash", "with/slash")), VfsError);
+    CHECK_THROWS_AS(static_cast<void>(SandboxStore::Open(root.path / "x", ".leading", ".leading")), VfsError);
 }

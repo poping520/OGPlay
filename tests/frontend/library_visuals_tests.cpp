@@ -536,7 +536,7 @@ TEST_CASE("launcher extracts resource label and normalized PNG then caches it") 
                    "2026-08-13T00:00:00Z", std::nullopt},
                   visuals.icon_png},
                  true);
-    CHECK(std::filesystem::file_size(store.EntriesRoot() / visuals.manifest.package / "icon.png") ==
+    CHECK(std::filesystem::file_size(store.EntriesRoot() / visuals.manifest.package / "app/icon.png") ==
           visuals.icon_png.size());
 }
 

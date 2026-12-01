@@ -190,7 +190,7 @@ EntryState LoadEntryState(const LibraryStore& store, LibraryEntry entry) {
                          (!std::filesystem::is_directory(*entry.external_dir, missing_error) || missing_error);
     const bool problem = entry.Damaged() || !entry.metadata || state.data_missing;
     // GUI-23: a failed last run puts a launchable entry under attention too.
-    state.last_run = LoadLastRunReport(entry.directory / "last-run.json");
+    state.last_run = LoadLastRunReport(LibraryRunPath(entry.directory) / "last-run.json");
     state.attention = problem || (state.last_run && LastRunFailed(*state.last_run, state.running));
     state.launchable = !problem && !state.running;
     state.entry = std::move(entry);
@@ -246,7 +246,7 @@ Value EntryJson(JsonWriter& writer, const EntryState& state) {
     writer.AddBool(item, "launchable", state.launchable);
     writer.AddBool(item, "attention", state.attention);
     writer.AddString(item, "status", Status(state));
-    writer.AddString(item, "log", Text(entry.directory / "last-run.log"));
+    writer.AddString(item, "log", Text(LibraryRunPath(entry.directory) / "last-run.log"));
     if (state.last_run)
         writer.Add(item, "last_run", LastRunJson(writer, *state.last_run, state.running));
     else
@@ -521,7 +521,7 @@ int RunLibraryCommand(std::span<const char* const> raw_args) {
         auto resolved = ResolveLaunch(store, id, mode);
         LogConfig logging;
         logging.status_to_stderr = true;
-        logging.file = resolved.options.apk_path.parent_path() / "last-run.log";
+        logging.file = resolved.options.apk_path.parent_path().parent_path() / "run" / "last-run.log";
         const auto code = RunGame(std::move(resolved.options), logging);
         if (code != 0) throw std::runtime_error("library run failed; inspect the runtime log");
         result = writer.Object();

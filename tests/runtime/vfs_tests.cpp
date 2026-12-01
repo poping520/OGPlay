@@ -116,7 +116,7 @@ TEST_CASE("VFS-06 character devices read fresh bytes and share descriptor lifeti
 TEST_CASE("VFS-06 writable character devices bypass sandbox storage and retain device restrictions") {
     using namespace ogplay::runtime;
     HostMountFixture root;
-    auto sandbox = SandboxStore::Open(root.root, "com.test.devices", "com.test.devices");
+    auto sandbox = SandboxStore::Open(root.root / "com.test.devices", "com.test.devices", "com.test.devices");
     VirtualFileSystem vfs;
     const std::array<std::string, 1> writable_roots{"/sdcard"};
     vfs.AttachSandbox(*sandbox, writable_roots);

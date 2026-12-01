@@ -541,7 +541,7 @@ note = "VFS 目录创建/删除、文件删除/改名、Truncate/Flush/FlushAll�
 [runtime.vfs_sandbox_persistence]
 status = "partial"
 test = "tests/runtime/sandbox_store_tests.cpp; tests/runtime/vfs_sandbox_tests.cpp; tests/runtime/preferences_xml_tests.cpp"
-note = "ADR-0071/：沙盒按安装层显式 installation id 隔离，schema 3 仅 internal/external/obb/sdcard 四根，旧布局拒绝且不迁移；同包多实例存档与 ANDROID_ID 隔离并跨重开稳定；语义根 ASCII case-fold、挂载即存在且删除返回 EBUSY，缺失根自动重建并记 warn，meta/未知布局/非目录根仍失败。用户级真实游戏存档闭环未演示。"
+note = "ADR-0071/：存储按安装实例 library/<id>/storage 隔离，identity.toml 加按 guest 路径镜像的 data/、sdcard/ 两根，复制的数据包在 sdcard 内，文件按区间读取；旧布局拒绝且不迁移；同包多实例存档与 ANDROID_ID 隔离并跨重开稳定；语义根挂载即存在且删除返回 EBUSY，缺根重建记 warn，清除数据按 Android 规则保留共享存储。用户级真实游戏存档闭环未演示。"
 
 [runtime.vfs]
 status = "complete"

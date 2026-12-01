@@ -94,6 +94,8 @@ SettingValue EffectiveGameSetting(const GameSettings& settings, const LibraryCon
         const auto text = entry.external_dir->generic_u8string();
         return std::string(reinterpret_cast<const char*>(text.data()), text.size());
     }
+    // A copied pack's place is an import fact; a linked folder without a setting mounts at /sdcard.
+    if (key == "external_guest_dir") return entry.external_guest_dir;
     const auto& globals = SettingDefinitions();
     if (std::any_of(globals.begin(), globals.end(), [&](const auto& value) { return value.key == key; }))
         return Setting(global, key);
@@ -118,11 +120,16 @@ LibraryEntry EffectiveGameEntry(const LibraryEntry& entry, const GameSettings& s
             text.empty()
                 ? std::optional<std::filesystem::path>()
                 : std::filesystem::path(std::u8string_view(reinterpret_cast<const char8_t*>(text.data()), text.size()));
-        // Any other per-game directory links; library-owned data stays unused on disk.
-        if (selected != result.external_dir) result.external_owned = false;
+        // Any other per-game directory links over the copied pack, which stays in storage.
+        if (selected != result.external_dir) {
+            result.external_owned = false;
+            result.external_guest_dir = "/sdcard";
+        }
         result.external_dir = std::move(selected);
     }
-    if (const auto it = settings.values.find("external_guest_dir"); it != settings.values.end())
+    // The mount setting only places a linked folder; a copied pack is moved instead (PatchGameSettings).
+    if (const auto it = settings.values.find("external_guest_dir");
+        it != settings.values.end() && !result.external_owned)
         result.external_guest_dir = std::get<std::string>(it->second);
     return result;
 }

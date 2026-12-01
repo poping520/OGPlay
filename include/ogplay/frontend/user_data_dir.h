@@ -25,10 +25,8 @@ void EnsureWritableUserDataRoot(const std::filesystem::path& root);
 // callers report that and offer an explicit flag rather than guessing.
 [[nodiscard]] std::optional<std::filesystem::path> UserDataDirectory();
 
-// <user data>/sandbox: per-title save sandboxes (ADR-0020).
-[[nodiscard]] std::optional<std::filesystem::path> DefaultSandboxRoot();
-
-// <user data>/library: the launcher game library (docs/design/frontend.md).
-[[nodiscard]] std::optional<std::filesystem::path> DefaultLibraryRoot();
+// <user data>/library: one directory per installed instance, whose storage/
+// holds its saves (ADR-0020, docs/design/frontend.md).
+[[nodiscard]] std::optional<std::filesystem::path> DefaultInstancesRoot();
 
 }  // namespace ogplay::frontend

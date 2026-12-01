@@ -50,27 +50,6 @@ constexpr core::RateLimitPolicy kUnrestrictedLog{.mode = core::RateLimitMode::no
     return parsed.ec == std::errc{} && parsed.ptr == suffix.data() + suffix.size() && number >= 2U;
 }
 
-[[nodiscard]] std::string ResolveInstallationId(const std::filesystem::path& root, const std::string_view package) {
-    std::vector<std::string> matches;
-    std::error_code error;
-    for (std::filesystem::directory_iterator iterator(root, error), end; !error && iterator != end;
-         iterator.increment(error)) {
-        if (!iterator->is_directory(error)) continue;
-        const auto name = iterator->path().filename().string();
-        if (IsInstallationIdForPackage(name, package)) {
-            matches.push_back(name);
-        }
-    }
-    if (error) {
-        throw std::runtime_error("cannot inspect save sandbox installation ids at " + PathUtf8(root));
-    }
-    if (matches.empty()) return std::string(package);
-    if (matches.size() == 1U) return matches.front();
-    std::sort(matches.begin(), matches.end());
-    throw std::runtime_error("multiple save sandbox installations exist for package " + std::string(package) +
-                             "; pass --installation-id <id>");
-}
-
 }  // namespace
 
 std::function<std::vector<std::byte>(std::string_view)>
@@ -319,8 +298,28 @@ void MountExternalDirectory(const std::optional<std::filesystem::path>& director
     filesystem.MountHostDirectory(guest, *directory, writes);
 }
 
-SandboxSession OpenSandbox(const SandboxOptions& options, const std::string& package,
-                           const std::uint32_t version_code) {
+std::string ResolveInstallationId(const std::filesystem::path& root, const std::string_view package) {
+    std::vector<std::string> matches;
+    std::error_code error;
+    for (std::filesystem::directory_iterator iterator(root, error), end; !error && iterator != end;
+         iterator.increment(error)) {
+        if (!iterator->is_directory(error)) continue;
+        const auto name = iterator->path().filename().string();
+        if (IsInstallationIdForPackage(name, package)) {
+            matches.push_back(name);
+        }
+    }
+    if (error) {
+        throw std::runtime_error("cannot inspect save sandbox installation ids at " + PathUtf8(root));
+    }
+    if (matches.empty()) return std::string(package);
+    if (matches.size() == 1U) return matches.front();
+    std::sort(matches.begin(), matches.end());
+    throw std::runtime_error("multiple save sandbox installations exist for package " + std::string(package) +
+                             "; pass --installation-id <id>");
+}
+
+SandboxSession OpenSandbox(const SandboxOptions& options, const std::string& package) {
     SandboxSession session;
     if (options.ephemeral) {
         const auto entropy = AndroidIdEntropy();
@@ -333,34 +332,34 @@ SandboxSession OpenSandbox(const SandboxOptions& options, const std::string& pac
         if (!std::filesystem::create_directory(*directory))
             throw std::runtime_error("cannot reserve a temporary save sandbox");
         session.temporary_root.reset(directory.release());
-        session.root = *session.temporary_root;
+        session.root = *session.temporary_root / "storage";
         session.store = runtime::SandboxStore::Create(session.root, session.installation_id, package);
         session.android_id = session.store->EnsureAndroidId(entropy);
         session.serialno = session.store->EnsureSerialNumber(AndroidIdEntropy());
-        session.store->RecordVersionCode(version_code);
         return session;
     }
+    if (options.installation_id.has_value() && options.installation_id->empty()) {
+        throw std::runtime_error("--installation-id requires a non-empty id");
+    }
     if (options.directory.has_value()) {
+        // An explicit directory is the storage itself.
         session.root = *options.directory;
+        session.installation_id = options.installation_id.value_or(package);
     } else {
-        const auto resolved = DefaultSandboxRoot();
-        if (!resolved.has_value()) {
+        // Direct launches share storage with the library instance of the same id.
+        const auto instances = DefaultInstancesRoot();
+        if (!instances.has_value()) {
             throw std::runtime_error("cannot resolve the user data directory for saves; pass "
                                      "--sandbox-dir <dir> or --ephemeral-sandbox");
         }
-        session.root = *resolved;
-    }
-    std::error_code root_error;
-    std::filesystem::create_directories(session.root, root_error);
-    if (root_error) {
-        throw std::runtime_error("cannot create the save sandbox root at " + PathUtf8(session.root));
+        std::error_code root_error;
+        std::filesystem::create_directories(*instances, root_error);
+        if (root_error) throw std::runtime_error("cannot create the library at " + PathUtf8(*instances));
+        session.installation_id =
+            options.installation_id.has_value() ? *options.installation_id : ResolveInstallationId(*instances, package);
+        session.root = *instances / session.installation_id / "storage";
     }
     try {
-        if (options.installation_id.has_value() && options.installation_id->empty()) {
-            throw std::runtime_error("--installation-id requires a non-empty id");
-        }
-        session.installation_id = options.installation_id.has_value() ? *options.installation_id
-                                                                      : ResolveInstallationId(session.root, package);
         session.store = runtime::SandboxStore::Open(session.root, session.installation_id, package);
         session.android_id = session.store->AndroidId().value_or("");
         if (session.android_id.empty()) {
@@ -368,7 +367,6 @@ SandboxSession OpenSandbox(const SandboxOptions& options, const std::string& pac
         }
         session.serialno = session.store->SerialNumber().value_or("");
         if (session.serialno.empty()) session.serialno = session.store->EnsureSerialNumber(AndroidIdEntropy());
-        session.store->RecordVersionCode(version_code);
     } catch (const runtime::VfsError& error) {
         // The repair action has to be in the message: the user owns this
         // directory and may well have edited it.
@@ -389,7 +387,7 @@ void AttachSandbox(const SandboxSession& sandbox, const std::string& package, ru
     filesystem.AttachSandbox(*sandbox.store, writable_roots);
     // Host sandbox diagnostics stay at the storage boundary; the session
     // establishes the platform alias for every frontend.
-    const auto native_lib_directory = sandbox.store->Directory() / "internal" / "lib";
+    const auto native_lib_directory = sandbox.store->Directory() / "data" / "lib";
     std::error_code native_lib_error;
     if (std::filesystem::is_directory(native_lib_directory, native_lib_error)) {
         logger.Write(core::LogLevel::warn, "runtime.native.lib_alias_shadowed",

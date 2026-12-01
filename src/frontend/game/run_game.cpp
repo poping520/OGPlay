@@ -257,8 +257,7 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
     }
     // Declared before the filesystem so the overlay outlives every node
     // that flushes into it.
-    const auto sandbox =
-        OpenSandbox({sandbox_directory, ephemeral_sandbox, installation_id}, manifest.package, manifest.version_code);
+    const auto sandbox = OpenSandbox({sandbox_directory, ephemeral_sandbox, installation_id}, manifest.package);
     // User key layout (ADR-0134): --input-config, else beside the persistent sandbox; an
     // ephemeral sandbox edits in memory only. A missing file is an empty layout.
     if (!input_config_path.has_value() && !sandbox.temporary_root)

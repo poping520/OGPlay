@@ -10,13 +10,6 @@ void RequireDirectory(const std::filesystem::path& path, std::string_view name) 
 }
 }  // namespace
 
-std::filesystem::path LauncherSandboxRoot(const std::filesystem::path& library_root) {
-    if (library_root.empty()) {
-        throw LibraryError(LibraryErrorCode::invalid_argument, "library root must not be empty");
-    }
-    return (std::filesystem::absolute(library_root).lexically_normal() / "sandbox").lexically_normal();
-}
-
 ResolvedLaunch ResolveLaunch(const LibraryStore& store, std::string_view id, LaunchMode mode) {
     const auto entries = store.LoadEntries();
     const auto entry = std::find_if(entries.begin(), entries.end(), [&](const auto& e) { return e.key == id; });
@@ -38,14 +31,15 @@ ResolvedLaunch ResolveLaunch(const LibraryStore& store, const LibraryEntry& sour
         throw LibraryError(LibraryErrorCode::corrupt_config, "damaged library entry cannot be launched",
                            entry.directory);
     if (config.profiles_dir) RequireDirectory(*config.profiles_dir, "Profile directory");
-    if (entry.external_dir) RequireDirectory(*entry.external_dir, "external data directory");
+    // A copied pack is already part of the instance's storage; only a linked folder is mounted.
+    if (entry.external_dir && !entry.external_owned) RequireDirectory(*entry.external_dir, "external data directory");
     ResolvedLaunch result;
     auto& o = result.options;
     o.apk_path = std::filesystem::absolute(LibraryApkPath(entry.directory)).lexically_normal();
     if (!std::filesystem::is_regular_file(o.apk_path))
         throw LibraryError(LibraryErrorCode::not_found, "library APK copy is missing", o.apk_path);
     o.profiles_directory = config.profiles_dir;
-    o.external_directory = entry.external_dir;
+    if (!entry.external_owned) o.external_directory = entry.external_dir;
     if (o.external_directory) o.external_guest_directory = entry.external_guest_dir;
     const auto text = [&](std::string_view key) {
         return std::get<std::string>(EffectiveGameSetting(settings, global, entry, key));
@@ -100,15 +94,17 @@ ResolvedLaunch ResolveLaunch(const LibraryStore& store, const LibraryEntry& sour
     o.preflight = mode == LaunchMode::preflight;
     o.diagnostics_enabled = mode == LaunchMode::diagnostic;
     o.ephemeral_sandbox = std::get<bool>(EffectiveGameSetting(settings, global, entry, "ephemeral_sandbox"));
-    if (!o.ephemeral_sandbox) o.sandbox_directory = LauncherSandboxRoot(store.Root());
+    if (!o.ephemeral_sandbox)
+        o.sandbox_directory = std::filesystem::absolute(LibraryStoragePath(entry.directory)).lexically_normal();
     o.installation_id = entry.key;
     o.library_root = store.Root();
     o.input_config_path = std::filesystem::absolute(entry.directory / "input.toml").lexically_normal();
     // ADR-0146: what the game failed to find, read by the launcher after exit.
     // GUI-23: how the run went, read back by the library list and the attention filter.
     if (mode != LaunchMode::preflight) {
-        o.missing_data_report = std::filesystem::absolute(entry.directory / "last-run-missing.json").lexically_normal();
-        o.run_report = std::filesystem::absolute(entry.directory / "last-run.json").lexically_normal();
+        const auto run = std::filesystem::absolute(LibraryRunPath(entry.directory)).lexically_normal();
+        o.missing_data_report = run / "last-run-missing.json";
+        o.run_report = run / "last-run.json";
     }
     // The window is named in the launcher's language, like the library tile.
     o.ui_language = ResolveUiLanguage(std::get<std::string>(Setting(global, "language")));
@@ -116,7 +112,7 @@ ResolvedLaunch ResolveLaunch(const LibraryStore& store, const LibraryEntry& sour
     if (app_language != "ui") o.app_language = ParseUiLanguage(app_language);
     o.window_title = LocalizedDisplayName(*entry.metadata, UiLanguageTag(*o.ui_language));
     // The running window carries the game's own icon with the OGPlay mark; entries without one keep the default.
-    if (const auto icon = entry.directory / "icon.png"; std::filesystem::is_regular_file(icon)) {
+    if (const auto icon = LibraryIconPath(entry.directory); std::filesystem::is_regular_file(icon)) {
         o.window_icon = std::filesystem::absolute(icon).lexically_normal();
         o.window_icon_style = ParseRunningIconStyle(std::get<std::string>(Setting(global, "running_icon")))
                                   .value_or(RunningIconStyle::badge);

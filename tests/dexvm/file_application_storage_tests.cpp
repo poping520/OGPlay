@@ -355,7 +355,7 @@ TEST_CASE("Context getDir private directories persist across sessions") {
         const TemporaryRoot root(backend == InterpreterBackend::threaded
                                  ? "getdir-threaded" : "getdir-switch");
         for (const auto reload : {false, true}) {
-            auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+            auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
             FileVm vm(store.get(), true, config);
             const auto context = ogplay::test::MakeRomAppContext(vm.interpreter, vm.context);
             const auto directory = vm.CallOn(context, "getDir",
@@ -390,7 +390,7 @@ TEST_CASE("ROM Context file access uses the VFS already bound to its VM") {
 TEST_CASE("Java file writes survive into the next session") {
     const TemporaryRoot root("crosssession");
     {
-        auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+        auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
         FileVm vm(store.get());
         const auto directory = vm.NewFile("/sdcard/game/saves");
         CHECK(vm.BoolOn(directory, "mkdirs"));
@@ -398,7 +398,7 @@ TEST_CASE("Java file writes survive into the next session") {
         vm.vfs.FlushAll();  // clean shutdown
     }
 
-    auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+    auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
     FileVm vm(store.get());
     const auto file = vm.NewFile("/sdcard/game/saves/slot0.sav");
     CHECK(vm.BoolOn(file, "exists"));
@@ -425,7 +425,7 @@ TEST_CASE("PreferenceManager default preferences persist across sessions") {
         return outcome.value.ref;
     };
     {
-        auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+        auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
         FileVm vm(store.get());
         const auto prefs = open_default(vm);
         const auto editor = vm.CallOn(prefs, "edit",
@@ -447,7 +447,7 @@ TEST_CASE("PreferenceManager default preferences persist across sessions") {
               std::string::npos);
     }
     {
-        auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+        auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
         FileVm vm(store.get());
         const auto prefs = open_default(vm);
         CHECK(vm.CallOn(prefs, "getInt", "(Ljava/lang/String;I)I",
@@ -461,7 +461,7 @@ TEST_CASE("PreferenceManager default preferences persist across sessions") {
 
 TEST_CASE("ROM SharedPreferences caches an empty map after malformed XML") {
     const TemporaryRoot root("retry-prefs");
-    auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+    auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
     FileVm vm(store.get());
     const std::string path = "/data/data/com.example.game/shared_prefs/broken.xml";
     vm.vfs.CreateDirectory("/data/data/com.example.game/shared_prefs");
@@ -478,7 +478,7 @@ TEST_CASE("ROM SharedPreferences caches an empty map after malformed XML") {
 TEST_CASE("SharedPreferences persist as platform XML across sessions") {
     const TemporaryRoot root("prefs");
     {
-        auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+        auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
         FileVm vm(store.get());
         PrefsDriver driver{vm};
         const auto prefs = driver.Open("settings");
@@ -505,7 +505,7 @@ TEST_CASE("SharedPreferences persist as platform XML across sessions") {
         vm.vfs.FlushAll();
     }
 
-    auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+    auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
     FileVm vm(store.get());
     PrefsDriver driver{vm};
     const auto prefs = driver.Open("settings");

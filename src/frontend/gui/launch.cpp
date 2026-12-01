@@ -51,7 +51,7 @@ LaunchPlan BuildLaunchPlan(const std::filesystem::path& game_executable, const s
         plan.argv = {PathUtf8(std::filesystem::absolute(game_executable).lexically_normal()), "--run-game"};
     const auto args = app::FormatGameRunArgs(resolved.options);
     plan.argv.insert(plan.argv.end(), args.begin(), args.end());
-    plan.log_path = std::filesystem::absolute(entry.directory / "last-run.log").lexically_normal();
+    plan.log_path = std::filesystem::absolute(LibraryRunPath(entry.directory) / "last-run.log").lexically_normal();
     return plan;
 }
 

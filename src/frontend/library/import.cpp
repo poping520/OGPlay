@@ -45,7 +45,9 @@ std::vector<std::string> LibraryStore::RefreshIcons() {
          iterator.increment(error)) {
         const auto name = iterator->path().filename().u8string();
         std::error_code entry_error;
-        if (name.empty() || name.front() == u8'.' || !iterator->is_directory(entry_error)) continue;
+        if (name.empty() || name.front() == u8'.' || !iterator->is_directory(entry_error) ||
+            !std::filesystem::is_directory(iterator->path() / "app", entry_error))
+            continue;
         const auto directory = iterator->path();
         std::vector<std::byte> icon;
         try {
@@ -54,14 +56,14 @@ std::vector<std::string> LibraryStore::RefreshIcons() {
             continue;  // damaged entries are reported by LoadEntries, not here
         }
         if (icon.empty()) continue;
-        const auto target = directory / "icon.png";
+        const auto target = LibraryIconPath(directory);
         std::ifstream current(target, std::ios::binary);
         const std::vector<char> existing{std::istreambuf_iterator<char>(current), {}};
         if (existing.size() == icon.size() &&
             std::equal(existing.begin(), existing.end(), icon.begin(),
                        [](const char left, const std::byte right) { return static_cast<std::byte>(left) == right; }))
             continue;
-        const auto temporary = directory / ".icon.png.refresh";
+        const auto temporary = directory / "app" / ".icon.png.refresh";
         {
             std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
             output.write(reinterpret_cast<const char*>(icon.data()), static_cast<std::streamsize>(icon.size()));

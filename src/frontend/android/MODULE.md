@@ -5,7 +5,7 @@ Android 原生入口，对应桌面的 `frontend/desktop`。`libogplay_android.s
 run-apk 选项），经 `app::ParseGameRunArgs` 进入 `app::RunGame`，与桌面共用运行服务。
 
 `libogplay_launcher.so`（`launcher.cpp`）供主进程 `LauncherActivity` 的 WebView 使用：以 `GuiPlatform::Android()` 构造
-`GuiRpcService`，库根为宿主用户数据目录，`gui.log` 写在库根。所有 Handle/Poll 在 Java 桥的单一工作线程执行；
+`GuiRpcService`，库根为宿主用户数据目录，日志写 `logs/gui.log`。所有 Handle/Poll 在 Java 桥的单一工作线程执行；
 RPC 文本与路径以 UTF-8 字节数组跨 JNI。启动回调把启动计划的 argv 交给 `GameActivity`；`Poll` 依据运行锁与
 `last-run.json` 是否改写判断游戏结束（30 秒内既未持锁也未改写视为启动前失败），产出 `ogplay-exit` 事件。
 选择不复制：选中的文件由 Activity 持有其 fd，路径为 `/proc/self/fd/<n>`（HAL 复制该 fd 读取，APK 快照与压缩包

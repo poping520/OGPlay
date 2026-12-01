@@ -38,7 +38,7 @@ describe('settings drafts', () => {
     const jit = { ...field('jit_cache_mb', 64), unit: 'mb', reserved: 'runtimeConfig' };
     expect(fieldMeta(jit)).toEqual({ label: 'JIT 缓存', unit: 'MB', hint: '', reserved: '运行时配置入口尚未接入' });
     expect(fieldMeta(field('cpu_cores', 1))).toEqual({ label: '虚拟 CPU 核数', unit: '', hint: '游戏查询到的核数；不限制宿主线程', reserved: '' });
-    expect(fieldMeta(field('ephemeral_sandbox', false))).toEqual({ label: '临时沙盒', unit: '', hint: '退出不保留本次存档', reserved: '' });
+    expect(fieldMeta(field('ephemeral_sandbox', false))).toEqual({ label: '临时存档', unit: '', hint: '退出不保留本次存档', reserved: '' });
     expect(fieldMeta(field('max_fps', 'unlimited')).label).toBe('帧率上限');
     expect(displayValue({ ...jit }, 128)).toBe('128 MB');
     expect(displayValue({ ...field('dir', ''), directory: true }, '')).toBe('默认');

@@ -252,7 +252,7 @@ TEST_CASE("ADR-0146 GUI suggests and applies a mount for the current configurati
     const auto entry = store.EntriesRoot() / id;
     const auto report = [&](std::string_view guest, bool data, std::string_view end = "fault") {
         Write(
-            entry / "last-run-missing.json",
+            entry / "run" / "last-run-missing.json",
             std::string(R"({"schema":2,"end":")") + std::string(end) + R"(","external_dir":)" +
                 (data ? "\"/x\"" : "null") + R"(,"external_guest_dir":")" + std::string(guest) +
                 R"(","missing":["/sdcard/vendor/title/data/menus/map.tga","/sdcard/vendor/title/data/3d/camera/intro.bdae"],"truncated":false,"found":[]})");
@@ -309,7 +309,7 @@ TEST_CASE("ADR-0146 GUI suggests and applies a mount for the current configurati
     // An entry without data: the hint only asks for a directory, then judges the pick.
     const auto bare_id = store.Import({.source_apk = tree.path / "game.apk", .metadata = metadata}, true);
     Write(
-        store.EntriesRoot() / bare_id / "last-run-missing.json",
+        store.EntriesRoot() / bare_id / "run" / "last-run-missing.json",
         R"({"schema":2,"end":"no_frame","external_dir":null,"external_guest_dir":"/sdcard","missing":["/sdcard/vendor/title/data/menus/map.tga","/sdcard/vendor/title/data/3d/camera/intro.bdae","/sdcard/vendor/title/data/x.bin"],"truncated":false,"found":[]})");
     CHECK(kind(R"({"installation_id":")" + bare_id + "\"}") == "needs_data");
     CHECK(kind(R"({"installation_id":")" + bare_id + R"(","external_dir":")" + pack.generic_string() + "\"}") ==

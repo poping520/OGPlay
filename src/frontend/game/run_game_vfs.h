@@ -27,7 +27,8 @@ std::function<std::vector<std::byte>(std::string_view)>
 MountApi19SystemPayload(runtime::VirtualFileSystem& filesystem, const std::filesystem::path& payload_root);
 
 struct SandboxOptions final {
-    // Explicit root wins; otherwise the platform user data directory.
+    // The storage directory itself; otherwise <user data>/library/<id>/storage,
+    // shared with the library instance of that id.
     std::optional<std::filesystem::path> directory;
     // Automation and debugging: run with no persistence at all.
     bool ephemeral{};
@@ -104,9 +105,10 @@ void MountExternalDirectory(
     runtime::VfsHostWrites writes = runtime::VfsHostWrites::in_place);
 // Opens the save sandbox for this package. Persistence never degrades
 // silently: either it opens or the launch fails with a fixable message.
-[[nodiscard]] SandboxSession OpenSandbox(const SandboxOptions& options,
-                                         const std::string& package,
-                                         std::uint32_t version_code);
+[[nodiscard]] SandboxSession OpenSandbox(const SandboxOptions& options, const std::string& package);
+// The instance a direct launch uses below root (<user data>/library): the
+// only one of package, or the package-named first one when there is none.
+[[nodiscard]] std::string ResolveInstallationId(const std::filesystem::path& root, std::string_view package);
 
 // Attaches the overlay after every read-only layer is mounted and reports
 // the sandbox facts.

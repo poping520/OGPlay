@@ -3,6 +3,8 @@ import type { ComponentChildren } from 'preact';
 import { rpc, type LibraryItem, type LibraryStorage } from '../shared/rpc';
 import { externalText, profileText, statuses, storageText, versionLabel } from './library';
 import { t } from '../shared/i18n';
+import { Copyable } from '../shared/copy';
+import { FolderRows, relativePath } from '../shared/folders';
 
 // Dialogs about one library entry, in the import wizard's console look: the same head, game card and pill buttons.
 
@@ -24,34 +26,10 @@ function importedAt(value: string | null) {
   return new Date(time).toLocaleString(undefined, { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
 }
 
-// Async clipboard first; a WebView without it copies a selection of the shown text instead.
-async function copyText(text: string, source: Element) {
-  try { await navigator.clipboard.writeText(text); return true; } catch { /* fall back to a selection copy */ }
-  const selection = getSelection();
-  if (!selection) return false;
-  const range = document.createRange();
-  range.selectNodeContents(source);
-  selection.removeAllRanges(); selection.addRange(range);
-  try { return document.execCommand('copy'); } finally { selection.removeAllRanges(); }
-}
-// A fact value with a copy pill; the pill reports success or failure for a moment, then resets.
-function Copyable({ text }: { text: string }) {
-  const value = useRef<HTMLSpanElement>(null);
-  const timer = useRef(0);
-  const [state, setState] = useState<'' | 'done' | 'failed'>('');
-  useEffect(() => () => clearTimeout(timer.current), []);
-  const copy = async () => {
-    setState(await copyText(text, value.current!) ? 'done' : 'failed');
-    clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => setState(''), 1500);
-  };
-  return <><span ref={value}>{text}</span>
-    <button class={`ii-copy ${state}`} aria-live="polite" onClick={copy}>{t(state === 'done' ? 'common.copied' : state === 'failed' ? 'common.copyFailed' : 'common.copy')}</button></>;
-}
 
 /** "更多 › 安装信息": install record, disk usage and directories of one entry. */
 export function InstallInfoDialog({ item, busy, openDir, onClose }: {
-  item: LibraryItem; busy: boolean; openDir?: (kind: 'sandbox' | 'log') => void; onClose: () => void;
+  item: LibraryItem; busy: boolean; openDir?: (kind: 'game' | 'data') => void; onClose: () => void;
 }) {
   const dialog = useModal();
   const status = statuses[item.status] ?? { label: 'library.status.unknown', tone: 'warning' };
@@ -66,10 +44,6 @@ export function InstallInfoDialog({ item, busy, openDir, onClose }: {
     return () => { live = false; };
   }, [item.installation_id]);
   const measured = typeof storage === 'object' ? storage : undefined;
-  const path = (label: string, value: string, kind: 'sandbox' | 'log') => <div class="ii-path">
-    <small>{label}</small>
-    <div class="ii-field"><code>{value}</code>{openDir && <button disabled={busy} onClick={() => openDir(kind)}>{t('common.open')}</button>}</div>
-  </div>;
   return <dialog ref={dialog} class="import-wizard install-info" aria-label={t('common.installInfo')} onCancel={event => { event.preventDefault(); onClose(); }}>
     <header class="iw-head"><h2>{t('common.installInfo')}</h2>
       <span class="iw-stage"><i class={`led ${item.running ? 'running' : status.tone}`} />{t(item.running ? 'library.status.running' : status.label)}</span></header>
@@ -87,8 +61,10 @@ export function InstallInfoDialog({ item, busy, openDir, onClose }: {
       {hasExternal && <div><small>{t('common.dataPack')}</small><b>{storageText(storage, measured?.external_bytes, 'library.info.directoryUnavailable')}</b></div>}
       <div><small>{t('library.info.gameData')}</small><b>{storageText(storage, measured?.sandbox_bytes, 'library.info.notCreated')}</b></div>
     </div>
-    {path(t('library.info.installDirectory'), item.log_directory, 'log')}
-    {path(t('library.info.sandboxPath'), item.sandbox_path, 'sandbox')}
+    <FolderRows label={t('library.info.gameDirectory')} path={item.game_directory} busy={busy}
+      open={openDir && (() => openDir('game'))}
+      places={[{ label: t('library.info.gameDataPath'), name: `${relativePath(item.game_directory, item.data_directory)}/`, path: item.data_directory,
+        note: t('settings.game.gameDataNote'), open: openDir && (() => openDir('data')) }]} />
     <div class="modal-actions"><button autoFocus onClick={onClose}>{t('common.close')}</button></div>
   </dialog>;
 }

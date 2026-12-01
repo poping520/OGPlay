@@ -264,7 +264,7 @@ LibraryDataHint SuggestDataMount(const LibraryStore& store, const std::string_vi
         return result;
     MissingDataReport report;
     try {
-        report = LoadMissingDataReport(found->directory / "last-run-missing.json");
+        report = LoadMissingDataReport(LibraryRunPath(found->directory) / "last-run-missing.json");
     } catch (const LibraryError&) {
         return result;  // no report, or one this build cannot read: nothing to suggest
     }

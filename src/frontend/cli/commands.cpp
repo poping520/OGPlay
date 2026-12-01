@@ -96,7 +96,7 @@ constexpr std::string_view kRunApkHelp =
     "  Window\n"
     "    --window-title <name>       Name shown in the window caption (default: APK file name)\n"
     "  Sandbox\n"
-    "    --sandbox-dir <host-dir>    Sandbox root directory\n"
+    "    --sandbox-dir <host-dir>    Storage directory of this run (default: the library instance's)\n"
     "    --installation-id <id>      Installation instance to run\n"
     "    --ephemeral-sandbox         Throw-away sandbox; excludes --sandbox-dir\n"
     "  Execution\n"

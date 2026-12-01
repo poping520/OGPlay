@@ -45,7 +45,7 @@
   同目录 tmp + rename 写回宿主文件，mkdir/unlink/rmdir/rename 立即作用于宿主目录；
   不计沙盒配额，挂载根 rmdir 返回 EBUSY。宿主名取节点拼写，已有中间目录沿用宿主目录名；
   新建名须能在各宿主原样保存（拒绝控制字符、`<>:"|?*\`、结尾点/空格、保留设备名），否则 EINVAL。
-  装载沙盒时跳过挂载根下的沙盒条目，宿主目录为准。`overlay`（临时沙盒）不写宿主，改动进沙盒，
+  装载沙盒时跳过挂载根下的沙盒条目，宿主目录为准（库内复制的数据包在存储里，不经此挂载）。`overlay`（临时沙盒）不写宿主，改动进沙盒，
   删除只在本会话生效。未挂沙盒时两种模式都只改内存。
   所有宿主挂载共用 `host_file_handle_budget`，默认 128；空闲句柄 LRU 回收，独立
   FD/dup 打开状态、只读 lease 与在途读取强引用保活，不能淘汰。全部占用返回 EMFILE。
@@ -143,47 +143,39 @@ fsync 返回 EINVAL。O_NONBLOCK 仅放行字符设备，reader 自身负责就�
 熵池或等待队列，也不扩展 PipePollEvents 的非 pipe 轮询范围。回调不得递归读/撤销自身。
 随机设备的 HAL 装配与具体策略见 [ADR-0129](https://github.com/poping520/OGPlay/blob/6beee68524f76d4a90e4957c9433171f30784425/docs/adr/runtime.md#adr-0129)。
 
-## 安装实例沙盒
+## 安装实例存储
 
-`SandboxStore::Open(root, installation_id, package)` 只接收安装层已选定的实例 id，不分配
-编号；安装层用 `Create` 原子占用尚未使用的 id。宿主布局固定为：
+`SandboxStore::Open(directory, installation_id, package)` 直接打开实例的存储目录（库内为
+`library/<id>/storage`），不分配编号；`Create` 要求目录尚不存在。id 只用于统计与校验属于 package。
+宿主布局固定为：
 
 ```text
-<root>/<installation_id>/
-  meta.toml
-  internal/
-  external/
-  obb/
-  sdcard/
+<directory>/
+  identity.toml   # schema 1：package、ANDROID_ID、serialno
+  data/           # /data/data/<package>
+  sdcard/         # /sdcard（含 Android/data/<package>、Android/obb/<package> 与复制入库的数据包）
 ```
 
-`meta.toml` 只接受 schema 3，并校验 installation id、真实 package、versionCode 诊断值与
-每实例 `ANDROID_ID` 与 `serialno`（`ro.serialno`，与 ANDROID_ID 各取独立 64 位熵，均为 16 位小写十六进制，
-缺失时首次启动生成并写回）。旧 `fs/`、旧/缺失 schema、未知或混合布局、不匹配 meta 明确失败；
-不迁移、不删除、不以空沙盒降级。
+`identity.toml` 校验 package，`ANDROID_ID` 与 `serialno`（`ro.serialno`）各取独立 64 位熵，均为 16 位
+小写十六进制，缺失时首次启动生成并写回。缺 identity、未知 schema/键、未知顶层项（含旧 `meta.toml`、
+`internal/` 等布局）明确失败，不迁移、不以空存储降级；顶层 tmp 残留清理并计数。
 
-映射唯一集中在 `SandboxStore`：语义根按 VFS 的 ASCII case-fold 匹配并规范化；
-package/meta/安装目录保留原始拼写，根内文件名保留既有宿主布局，不迁移存档。
-SandboxStore::Clear 原地清空四个语义根的全部内容并清零索引，meta.toml 不动；中途失败留下合法的部分清空沙盒，再次清空即可完成。
-四个语义根挂载时即为目录、不可删除（Remove/rmdir 返回 EBUSY）；SandboxStore::CreateDirectory 幂等且不计 entry，已有沙盒缺失根时自动重建空目录并由前端记 warn，meta/未知旧布局或根被文件替换仍严格失败。
-
-- `/data/data/<package>/...` → `internal/...`
-- `/sdcard/Android/data/<package>/...` → `external/...`
-- `/sdcard/Android/obb/<package>/...` → `obb/...`
-- 其他 `/sdcard/...` → `sdcard/...`
-
-专用根优先；其他包的 external/obb 路径仍落本实例通用 sdcard。反向枚举若发现两个宿主
-位置映射同一 guest 节点或大小写折叠后同一节点则拒绝。删除只移除沙盒中的副本，不记录删除标记；
-Remove 对不存在的路径直接返回，对非空目录返回 ENOTEMPTY。文件名转义、ASCII case-fold、越界拒绝、
-tmp 原子替换、16 GiB/65536 项配额继续保留。close/fsync/pause/shutdown 落文件内容；
+映射唯一集中在 `SandboxStore`：`/data/data/<package>/...` → `data/...`，`/sdcard/...` → `sdcard/...`，
+其他路径 EINVAL。宿主名按段转义；已有目录沿用其宿主拼写（ASCII 折叠匹配），新名取 guest 拼写，
+写入时把新建的中间目录登记为条目。反向枚举两个宿主名折叠后同一 guest 路径即拒绝。
+存储文件以 `HostPath` 按区间读取（VFS 挂沙盒时为其建宿主 backing），不整份载入。
+语义根为 `/data/data/<package>`、`/sdcard` 与包的 `Android/data`、`Android/obb`：挂载时即为目录，
+不可删除（Remove/rmdir 返回 EBUSY），CreateDirectory 幂等且不计配额；`data/`、`sdcard/` 缺失时重建并由前端记 warn，
+被文件替换仍失败。`Clear(keep)` 按 Android“清除数据”清空 `/data/data/<package>` 与
+`/sdcard/Android/data/<package>`，keep 列出的子树（库内复制的数据包）、其余 `/sdcard` 与 identity 保留；
+中途失败留下合法的部分清空存储，再次清空即可完成。
+删除只移除存储中的副本，不记录删除标记；Remove 对不存在的路径直接返回，对非空目录返回 ENOTEMPTY。
+文件名转义、越界拒绝、tmp 原子替换、16 GiB/65536 项配额继续保留。close/fsync/pause/shutdown 落文件内容；
 mkdir/unlink/rmdir/rename 立即落元数据。unlink/覆盖后的存活句柄不得复活旧路径。
 
-安装层导入时先沿用无库条目、meta package 一致的残留沙盒中编号最小者（ADR-0145），否则
-从 library 与 sandbox 目录并集按 package 精确匹配，使用最小空缺编号：首份裸名，
-后续 `-2`、`-3`。并发导入先原子创建对应 sandbox 目录占位，再发布同名 library 目录；
-冲突后重扫，失败只清理本次新建内容。GUI 启动传递选中 id；裸 CLI 在零/一个实例时分配或
-复用，多实例要求 `--installation-id` 消歧。SandboxStore 与 guest platform facts 始终传递
-同一 id；版本字段不参与身份判定。
+安装层（frontend/library）分配 id 与目录；GUI 启动传递选中 id 与其存储目录；裸 CLI 默认使用
+`<用户数据>/library/<id>/storage`，零/一个实例时分配或复用，多实例要求 `--installation-id` 消歧。
+SandboxStore 与 guest platform facts 始终传递同一 id；版本字段不参与身份判定。
 
 ## 不变量
 
@@ -202,8 +194,8 @@ mkdir/unlink/rmdir/rename 立即落元数据。unlink/覆盖后的存活句柄�
 
 - `tests/runtime/vfs_tests.cpp`：大虚拟/宿主来源的小窗口读取统计、全局锁隔离、FD
   close/reuse、同 FD 顺序、ReadAt/WriteAt、并发截断、lease 身份/快照/预算、宿主物化预留。
-- `tests/runtime/sandbox_store_tests.cpp`、`tests/runtime/vfs_sandbox_tests.cpp`：四根映射、
-  双实例隔离、旧布局拒绝、ANDROID_ID、配额、宿主目录原地写回、存活句柄和跨会话落盘。
+- `tests/runtime/sandbox_store_tests.cpp`、`tests/runtime/vfs_sandbox_tests.cpp`：两根映射与拼写、
+  双实例隔离、未知布局拒绝、ANDROID_ID、清除数据、配额、宿主目录原地写回、存活句柄和跨会话落盘。
 - syscall/Java 文件与 SQLite 定向回归验证定位 IO、alias 锁身份、空库/空 BLOB、journal
   恢复和 ENOSPC。
 

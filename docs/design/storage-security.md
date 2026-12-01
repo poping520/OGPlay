@@ -106,32 +106,33 @@ lease 是携带保活对象的读取租约，所以原 FD 关闭、unlink 或 re
 例如 unlink 后存活句柄关闭不能把已删除路径重新创建出来。
 这些精确不变量留在 [VFS MODULE](../../src/runtime/vfs/MODULE.md)。
 
-## 为什么按安装实例组织沙盒
+## 为什么按安装实例组织存储
 
 ```text
-sandbox/<installation-id>/
-  meta.toml
-  internal/
-  external/
-  obb/
-  sdcard/
+library/<installation-id>/
+  instance.toml  settings.toml  input.toml
+  app/        base.apk icon.png
+  storage/    identity.toml  data/  sdcard/
+  run/        last-run.*  .running.lock
 ```
 
 installation id 是安装层分配的实例身份，package 仍保存真实 Android 包名。
 同包副本可以有不同存档、设置与 ANDROID_ID；版本是元数据，不决定实例。
-安装库与沙盒使用同一 id，导入优先沿用无库条目且 meta 匹配的残留沙盒，
-否则原子占用两侧均空闲的最小编号。
+一个实例只有一个目录：备份、迁移或删除都只针对它，编号只看库内目录。
+删除条目默认只留 `storage/`，同包下次导入沿用它及其编号。
 
 按包名作为唯一存储键会使“再安装一份”共享存档，按版本作为键又会让升级丢失连续身份。
 [安装实例决定](../adr/session.md#adr-0020)选择独立实例，
 代价是多实例裸启动需要明确选择，并在导入、运行锁、设置与沙盒之间传递同一 id。
 
-internal、external、obb 和其余 sdcard 各自对应 Android 语义根，专用根优先于通用根。
+`storage/` 按 guest 路径镜像：`data/` 是 `/data/data/<包名>`，`sdcard/` 是整个 `/sdcard`，
+复制入库的数据包就放在它在 `/sdcard` 下的位置，与真机一样是共享存储；“清除数据”只清
+`/data/data/<包名>` 与 `/sdcard/Android/data/<包名>`，并保留复制的数据包。
 SandboxStore 集中处理正反映射、文件名编码、配额和持久化，
 Java、native 与 SQLite 不再各建一套落盘目录规则。
 这些宿主目录名不会作为 guest 文件系统布局泄漏给应用。
 
-schema 与 meta 不匹配时明确失败，不自动迁移或创建空沙盒掩盖旧数据。
+identity 缺失、schema 不符或出现未知顶层项时明确失败，不自动迁移或创建空存储掩盖旧数据。
 语义根不可删除，缺根可重建并告警，根被文件替代或混合布局继续拒绝。
 Clear 清空内容但保留 meta 与身份；close、fsync、pause 和 clean stop 按对应落点持久化。
 配额是兼容层限制，不是宿主物理剩余空间保证。

@@ -76,7 +76,7 @@ TEST_CASE("DVM-105/169/175-180 crypto and BKS use BootDex and real guest libcryp
         } sandbox_cleanup{sandbox_root};
 
         std::filesystem::create_directories(sandbox_root);
-        auto sandbox = runtime::SandboxStore::Open(sandbox_root, "fixture", "fixture");
+        auto sandbox = runtime::SandboxStore::Open(sandbox_root / "fixture", "fixture", "fixture");
         const std::array<std::string, 1> sandbox_roots{"/data/data/fixture"};
         runtime::VirtualFileSystem filesystem;
         filesystem.AttachSandbox(*sandbox, sandbox_roots);
@@ -1297,7 +1297,7 @@ TEST_CASE("DVM-105/169/175-180 crypto and BKS use BootDex and real guest libcryp
             static_cast<void>(app->Stop());
         }
         filesystem.FlushAll();
-        auto reopened = runtime::SandboxStore::Open(sandbox_root, "fixture", "fixture");
+        auto reopened = runtime::SandboxStore::Open(sandbox_root / "fixture", "fixture", "fixture");
         runtime::VirtualFileSystem reload_filesystem;
         reload_filesystem.AttachSandbox(*reopened, sandbox_roots);
         session::AndroidAppProcessRequest reload_request;
@@ -1388,7 +1388,7 @@ TEST_CASE("DVM-105/169/175-180 crypto and BKS use BootDex and real guest libcryp
                 CHECK(reload_invoke(key, "getEncoded", "()[B", {}).ref.IsValid());
             }
         });
-        auto other = runtime::SandboxStore::Open(sandbox_root, "fixture.other", "fixture.other");
+        auto other = runtime::SandboxStore::Open(sandbox_root / "fixture.other", "fixture.other", "fixture.other");
         runtime::VirtualFileSystem isolated;
         const std::array<std::string, 1> other_roots{"/data/data/fixture.other"};
         isolated.AttachSandbox(*other, other_roots);

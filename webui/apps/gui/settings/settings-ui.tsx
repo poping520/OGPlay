@@ -195,6 +195,8 @@ export interface RowModel {
   // shown: the value this game falls back to; fromDefault: it is the built-in default, there being no global value.
   inherit?: { overridden: boolean; shown: string; fromDefault?: boolean };
   confirmed?: boolean;                           // a wrong value stops the game: edits wait for the row's save button
+  placeholder?: string;                          // an empty path row's text, when "not set" would mislead
+  placeholderIsValue?: boolean;                  // the placeholder states what applies, so it reads as a value
 }
 // Per-game rows never lock: editing one makes it this game's own value (outlined, 'settings.customized'), and the restore
 // button beside the control drops it back to the inherited one.
@@ -265,8 +267,8 @@ function ConfirmedPathRow({ field, model, saving, focused, focus, change, browse
       {meta.hint && <div class="meta"><span>{meta.hint}</span></div>}
     </div>
     <div class="path-edit">
-      <div class="path-field">
-        <textarea ref={area} rows={1} value={shown} disabled={model.disabled} aria-label={meta.label} placeholder={t('common.notSet')} spellcheck={false}
+      <div class={`path-field ${model.placeholderIsValue ? 'stated' : ''}`}>
+        <textarea ref={area} rows={1} value={shown} disabled={model.disabled} aria-label={meta.label} placeholder={model.placeholder ?? t('common.notSet')} spellcheck={false}
           onInput={event => setText(event.currentTarget.value.replace(/[\r\n]+/g, ''))}
           onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); save(); } else if (event.key === 'Escape') setText(null); }} />
         {field.directory && <button disabled={model.disabled} onClick={() => browse(setText)}>{t('settings.browse')}</button>}

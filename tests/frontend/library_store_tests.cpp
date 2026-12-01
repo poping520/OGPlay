@@ -38,6 +38,12 @@ public:
     std::filesystem::path path;
 };
 
+void Append(const std::filesystem::path& path, const std::string_view text) {
+    std::ofstream output(path, std::ios::binary | std::ios::app);
+    output << text;
+    REQUIRE(output.good());
+}
+
 void Write(const std::filesystem::path& path, const std::string_view text) {
     std::filesystem::create_directories(path.parent_path());
     std::ofstream output(path, std::ios::binary | std::ios::trunc);
@@ -277,28 +283,46 @@ TEST_CASE("library import atomically copies APK metadata and optional icon") {
     CHECK(linked.external_dir == std::filesystem::absolute(external));
     CHECK_FALSE(linked.external_owned);
     CHECK(entries[0].icon_png == icon);
-    CHECK(std::filesystem::file_size(entries[0].directory / "base.apk") == 9);
-    CHECK(std::filesystem::file_size(entries[0].directory / "icon.png") == 2);
+    CHECK(std::filesystem::file_size(entries[0].directory / "app/base.apk") == 9);
+    CHECK(std::filesystem::file_size(entries[0].directory / "app/icon.png") == 2);
     CHECK(std::filesystem::is_regular_file(external / "keep.dat"));
     CHECK_FALSE(std::filesystem::exists(store.EntriesRoot() / ".org.example.game.importing"));
 }
 
-TEST_CASE("library records the mount only in settings.toml and only when it overrides /sdcard") {
+TEST_CASE("library records a copied pack's place in instance.toml and a linked mount in settings.toml") {
     TemporaryDirectory tree;
     const auto source = tree.path / "source.apk";
+    const auto pack = tree.path / "pack";
     Write(source, "apk");
+    Write(pack / "level.bin", "level");
     ogplay::app::LibraryStore store(tree.path / "root");
-    store.Import({.source_apk = source, .metadata = Metadata()}, true);
-    store.Import({.source_apk = source, .metadata = Metadata(), .external_guest_dir = "/sdcard/Games/Example"}, true);
+    const auto plain = store.Import({.source_apk = source, .metadata = Metadata()}, true);
+    const auto copied = store.Import({.source_apk = source,
+                                      .metadata = Metadata(),
+                                      .external_dir = std::filesystem::absolute(pack),
+                                      .external_guest_dir = "/sdcard/Games/Example"},
+                                     true);
+    const auto linked = store.Import({.source_apk = source,
+                                      .metadata = Metadata(),
+                                      .external_dir = std::filesystem::absolute(pack),
+                                      .external_mode = ogplay::app::ExternalDataMode::link,
+                                      .external_guest_dir = "/sdcard/Games/Example"},
+                                     true);
     const auto entries = store.LoadEntries();
-    REQUIRE(entries.size() == 2);
-    for (const auto& entry : entries) {
-        REQUIRE(entry.metadata.has_value());
-        CHECK(Read(entry.directory / "meta.toml").find("external") == std::string::npos);
-        CHECK(ogplay::app::LoadGameSettings(entry.directory).values.contains("external_guest_dir") ==
-              (entry.key == "org.example.game-2"));
-    }
-    CHECK(ogplay::app::EffectiveGameEntry(entries[1], ogplay::app::LoadGameSettings(entries[1].directory))
+    REQUIRE(entries.size() == 3);
+    const auto find = [&](const std::string& id) {
+        return *std::find_if(entries.begin(), entries.end(), [&](const auto& entry) { return entry.key == id; });
+    };
+    CHECK(Read(find(plain).directory / "instance.toml").find("data_dir") == std::string::npos);
+    CHECK_FALSE(std::filesystem::exists(find(plain).directory / "settings.toml"));
+    CHECK(Read(find(copied).directory / "instance.toml").find("data_dir = \"/sdcard/Games/Example\"") !=
+          std::string::npos);
+    CHECK_FALSE(std::filesystem::exists(find(copied).directory / "settings.toml"));
+    CHECK(find(copied).external_owned);
+    CHECK(find(copied).external_guest_dir == "/sdcard/Games/Example");
+    CHECK(Read(find(copied).directory / "storage/sdcard/Games/Example/level.bin") == "level");
+    CHECK(Read(find(linked).directory / "instance.toml").find("data_dir") == std::string::npos);
+    CHECK(ogplay::app::EffectiveGameEntry(find(linked), ogplay::app::LoadGameSettings(find(linked).directory))
               .external_guest_dir == "/sdcard/Games/Example");
 }
 
@@ -332,9 +356,9 @@ TEST_CASE("library assigns a distinct installation id to duplicate packages") {
     missing_version.version_code = 0;
     missing_version.version_name.clear();
     store.Import({.source_apk = third, .metadata = missing_version}, true);
-    CHECK(std::filesystem::file_size(store.EntriesRoot() / "org.example.game" / "base.apk") == 5);
-    CHECK(std::filesystem::file_size(store.EntriesRoot() / "org.example.game-2" / "base.apk") == 6);
-    CHECK(std::filesystem::file_size(store.EntriesRoot() / "org.example.game-3" / "base.apk") == 5);
+    CHECK(std::filesystem::file_size(store.EntriesRoot() / "org.example.game" / "app/base.apk") == 5);
+    CHECK(std::filesystem::file_size(store.EntriesRoot() / "org.example.game-2" / "app/base.apk") == 6);
+    CHECK(std::filesystem::file_size(store.EntriesRoot() / "org.example.game-3" / "app/base.apk") == 5);
 }
 
 TEST_CASE("library replacement updates only the selected copy and preserves its identity") {
@@ -348,12 +372,12 @@ TEST_CASE("library replacement updates only the selected copy and preserves its 
     const auto first = store.Import(initial, true);
     const auto second = store.Import(initial, true);
     const auto entry = store.EntriesRoot() / second;
-    const auto sandbox = store.Root() / "sandbox" / second;
-    const auto identity = Read(sandbox / "meta.toml");
-    Write(sandbox / "internal/save.dat", "saved progress");
+    const auto sandbox = entry / "storage";
+    const auto identity = Read(sandbox / "identity.toml");
+    Write(sandbox / "data/save.dat", "saved progress");
     Write(entry / "settings.toml", "schema = 1\nexternal_guest_dir = \"/sdcard/Old\"\nfuture_option = true\n");
-    Write(entry / "data/old.obb", "old pack");
-    Write(entry / "last-run.log", "old log");
+    Write(sandbox / "sdcard/Old/old.obb", "old pack");
+    Write(entry / "run/last-run.log", "old log");
     const auto settings = Read(entry / "settings.toml");
     auto updated = Metadata();
     updated.version_code = 0;  // A downgrade is allowed, just like an upgrade.
@@ -361,14 +385,14 @@ TEST_CASE("library replacement updates only the selected copy and preserves its 
     updated.display_name = "Updated";
     Write(source, "replacement apk");
     store.Replace(second, {.source_apk = source, .metadata = updated});
-    CHECK(Read(entry / "base.apk") == "replacement apk");
-    CHECK(Read(store.EntriesRoot() / first / "base.apk") == "old apk");
+    CHECK(Read(entry / "app/base.apk") == "replacement apk");
+    CHECK(Read(store.EntriesRoot() / first / "app/base.apk") == "old apk");
     CHECK(Read(entry / "settings.toml") == settings);
-    CHECK(Read(entry / "data/old.obb") == "old pack");
-    CHECK(Read(entry / "last-run.log") == "old log");
-    CHECK(Read(sandbox / "meta.toml") == identity);
-    CHECK(Read(sandbox / "internal/save.dat") == "saved progress");
-    CHECK_FALSE(std::filesystem::exists(entry / "icon.png"));
+    CHECK(Read(sandbox / "sdcard/Old/old.obb") == "old pack");
+    CHECK(Read(entry / "run/last-run.log") == "old log");
+    CHECK(Read(sandbox / "identity.toml") == identity);
+    CHECK(Read(sandbox / "data/save.dat") == "saved progress");
+    CHECK_FALSE(std::filesystem::exists(entry / "app/icon.png"));
     const auto entries = store.LoadEntries();
     REQUIRE(entries.size() == 2);
     const auto selected =
@@ -377,7 +401,7 @@ TEST_CASE("library replacement updates only the selected copy and preserves its 
     CHECK(selected->metadata == updated);
     // An icon from the next APK replaces the placeholder as well.
     store.Replace(second, initial);
-    CHECK(Read(entry / "icon.png") == std::string("\1\2", 2));
+    CHECK(Read(entry / "app/icon.png") == std::string("\1\2", 2));
     CHECK(store.Import(initial, true) == "org.example.game-3");
 }
 
@@ -401,14 +425,17 @@ TEST_CASE("library replacement replaces a chosen data pack in copy link and move
     }
     const auto id = store.Import({.source_apk = source, .metadata = Metadata()}, true);
     const auto entry = store.EntriesRoot() / id;
-    Write(entry / "data/old.obb", "old pack");
-    SaveGameSettings(entry, {{{"external_guest_dir", std::string("/sdcard/Old")}, {"max_fps", std::string("60")}}});
-    const auto identity = Read(store.Root() / "sandbox" / id / "meta.toml");
+    // A copied pack recorded at /sdcard/Old.
+    Write(entry / "storage/sdcard/Old/old.obb", "old pack");
+    Append(entry / "instance.toml", "data_dir = \"/sdcard/Old\"\n");
+    SaveGameSettings(entry, {{{"max_fps", std::string("60")}}});
+    const auto identity = Read(entry / "storage/identity.toml");
     store.Replace(id, {.source_apk = source, .metadata = Metadata(), .external_dir = pack, .external_mode = mode});
     const auto settings = LoadGameSettings(entry);
     CHECK(settings.values.at("max_fps") == SettingValue(std::string("60")));
     CHECK_FALSE(settings.values.contains("external_guest_dir"));
-    CHECK_FALSE(std::filesystem::exists(entry / "data/old.obb"));
+    // New data lands like files copied onto a phone: nothing already in storage is deleted.
+    CHECK(Read(entry / "storage/sdcard/Old/old.obb") == "old pack");
     const auto entries = store.LoadEntries();
     REQUIRE(entries.size() == 1);
     const auto effective = EffectiveGameEntry(entries[0], settings);
@@ -417,7 +444,7 @@ TEST_CASE("library replacement replaces a chosen data pack in copy link and move
     CHECK(effective.external_owned == (mode != ExternalDataMode::link));
     CHECK(effective.external_guest_dir == "/sdcard");
     CHECK(std::filesystem::exists(pack / "new.obb") == (mode != ExternalDataMode::move));
-    CHECK(Read(store.Root() / "sandbox" / id / "meta.toml") == identity);
+    CHECK(Read(entry / "storage/identity.toml") == identity);
     // An APK-only update also preserves a linked pack and its settings.
     const auto saved_settings = Read(entry / "settings.toml");
     store.Replace(id, {.source_apk = source, .metadata = Metadata()});
@@ -434,8 +461,8 @@ TEST_CASE("library replacement rejects invalid running and cancelled requests wi
     Write(source, "old apk");
     const auto id = store.Import({.source_apk = source, .metadata = Metadata()}, true);
     const auto entry = store.EntriesRoot() / id;
-    const auto metadata = Read(entry / "meta.toml");
-    Write(entry / "data/keep.dat", "keep");
+    const auto metadata = Read(entry / "instance.toml");
+    Write(entry / "storage/sdcard/keep.dat", "keep");
     Write(source, "new apk");
     const LibraryImport request{.source_apk = source, .metadata = Metadata()};
     SUBCASE("running") {
@@ -458,13 +485,13 @@ TEST_CASE("library replacement rejects invalid running and cancelled requests wi
     }
     SUBCASE("link into the data being replaced") {
         auto other = request;
-        other.external_dir = entry / "data";
+        other.external_dir = entry / "storage";
         other.external_mode = ExternalDataMode::link;
         CHECK_THROWS_AS(store.Replace(id, other), LibraryError);
     }
-    CHECK(Read(entry / "base.apk") == "old apk");
-    CHECK(Read(entry / "meta.toml") == metadata);
-    CHECK(Read(entry / "data/keep.dat") == "keep");
+    CHECK(Read(entry / "app/base.apk") == "old apk");
+    CHECK(Read(entry / "instance.toml") == metadata);
+    CHECK(Read(entry / "storage/sdcard/keep.dat") == "keep");
     CHECK(store.LoadEntries().size() == 1);
     CHECK_FALSE(std::filesystem::exists(entry / ".replace-backup"));
     for (const auto& item : std::filesystem::directory_iterator(store.EntriesRoot()))
@@ -482,23 +509,24 @@ TEST_CASE("library replacement rolls back files settings and data if publication
     Write(pack / "new.obb", "new pack");
     const auto id = store.Import({.source_apk = source, .metadata = Metadata()}, true);
     const auto entry = store.EntriesRoot() / id;
-    Write(entry / "data/old.obb", "old pack");
-    SaveGameSettings(entry, {{{"external_guest_dir", std::string("/sdcard/Old")}}});
-    const auto metadata = Read(entry / "meta.toml");
+    Write(entry / "storage/sdcard/Old/old.obb", "old pack");
+    Append(entry / "instance.toml", "data_dir = \"/sdcard/Old\"\n");
+    SaveGameSettings(entry, {{{"max_fps", std::string("60")}}});
+    const auto metadata = Read(entry / "instance.toml");
     const auto settings = Read(entry / "settings.toml");
-    // The icon is processed last. ELOOP forces a filesystem error after the
-    // APK, metadata, settings and data pack have already been swapped.
-    std::filesystem::create_symlink("icon.png", entry / "icon.png");
+    // The settings backup is swapped last. ELOOP forces a filesystem error after the
+    // APK, metadata and settings have already been swapped, before any data lands.
+    std::filesystem::create_symlink("settings.toml.bak", entry / "settings.toml.bak");
     Write(source, "new apk");
     CHECK_THROWS_AS(store.Replace(id, {.source_apk = source, .metadata = Metadata(), .external_dir = pack}),
                     LibraryError);
-    CHECK(Read(entry / "base.apk") == "old apk");
-    CHECK(Read(entry / "meta.toml") == metadata);
+    CHECK(Read(entry / "app/base.apk") == "old apk");
+    CHECK(Read(entry / "instance.toml") == metadata);
     CHECK(Read(entry / "settings.toml") == settings);
-    CHECK(Read(entry / "data/old.obb") == "old pack");
-    CHECK_FALSE(std::filesystem::exists(entry / "data/new.obb"));
+    CHECK(Read(entry / "storage/sdcard/Old/old.obb") == "old pack");
+    CHECK_FALSE(std::filesystem::exists(entry / "storage/sdcard/new.obb"));
     CHECK(Read(pack / "new.obb") == "new pack");
-    CHECK(std::filesystem::is_symlink(entry / "icon.png"));
+    CHECK(std::filesystem::is_symlink(entry / "settings.toml.bak"));
     CHECK_FALSE(std::filesystem::exists(entry / ".replace-backup"));
     for (const auto& item : std::filesystem::directory_iterator(store.EntriesRoot()))
         CHECK_FALSE(item.path().filename().string().ends_with(".importing"));
@@ -544,23 +572,21 @@ TEST_CASE("concurrent library imports reject busy operations and can be retried"
     CHECK(std::filesystem::is_directory(store.EntriesRoot() / "org.example.game"));
     CHECK(std::filesystem::is_directory(store.EntriesRoot() / "org.example.game-2"));
     for (const auto id : {"org.example.game", "org.example.game-2"}) {
-        const auto sandbox = tree.path / "root" / "sandbox" / id;
-        CHECK(std::filesystem::is_regular_file(sandbox / "meta.toml"));
-        CHECK(std::filesystem::is_directory(sandbox / "internal"));
-        CHECK(std::filesystem::is_directory(sandbox / "external"));
-        CHECK(std::filesystem::is_directory(sandbox / "obb"));
-        CHECK(std::filesystem::is_directory(sandbox / "sdcard"));
+        const auto storage = store.EntriesRoot() / id / "storage";
+        CHECK(std::filesystem::is_regular_file(storage / "identity.toml"));
+        CHECK(std::filesystem::is_directory(storage / "data"));
+        CHECK(std::filesystem::is_directory(storage / "sdcard"));
     }
 }
 
-TEST_CASE("library installation ids use the union of library and sandbox holes") {
+TEST_CASE("library installation ids fill the smallest hole, counting storage left by removed entries") {
     TemporaryDirectory tree;
     ogplay::app::LibraryStore store(tree.path / "root");
     std::filesystem::create_directories(store.EntriesRoot() / "org.example.game");
-    std::filesystem::create_directories(tree.path / "root" / "sandbox" / "org.example.game-3");
+    std::filesystem::create_directories(store.EntriesRoot() / "org.example.game-3" / "storage");
     std::filesystem::create_directories(store.EntriesRoot() / "org.example.game.similar");
     CHECK(store.NextInstallationId("org.example.game") == "org.example.game-2");
-    std::filesystem::create_directories(tree.path / "root" / "sandbox" / "org.example.game-2");
+    std::filesystem::create_directories(store.EntriesRoot() / "org.example.game-2" / "storage");
     CHECK(store.NextInstallationId("org.example.game") == "org.example.game-4");
     std::filesystem::remove_all(store.EntriesRoot() / "org.example.game");
     CHECK(store.NextInstallationId("org.example.game") == "org.example.game");
@@ -569,12 +595,12 @@ TEST_CASE("library installation ids use the union of library and sandbox holes")
 TEST_CASE("library exposes corrupt entries instead of silently skipping them") {
     TemporaryDirectory tree;
     ogplay::app::LibraryStore store(tree.path / "root");
-    Write(store.EntriesRoot() / "org.example.bad" / "meta.toml",
+    Write(store.EntriesRoot() / "org.example.bad" / "instance.toml",
           "schema = 1\npackage = \"org.example.other\"\n"
           "display_name = \"Bad\"\nversion_code = 1\nversion_name = \"1\"\n"
           "imported_at = \"now\"\n");
-    Write(store.EntriesRoot() / "org.example.bad" / "base.apk", "apk");
-    Write(store.EntriesRoot() / "org.example.missing" / "meta.toml",
+    Write(store.EntriesRoot() / "org.example.bad" / "app/base.apk", "apk");
+    Write(store.EntriesRoot() / "org.example.missing" / "instance.toml",
           "schema = 1\npackage = \"org.example.missing\"\n"
           "display_name = \"Missing\"\nversion_code = 1\nversion_name = \"1\"\n"
           "imported_at = \"now\"\nunknown = true\n");
@@ -587,43 +613,29 @@ TEST_CASE("library exposes corrupt entries instead of silently skipping them") {
     CHECK(entries[1].damage_reason->find("missing") != std::string::npos);
 }
 
-TEST_CASE("library migrates a legacy game.apk copy to base.apk") {
-    TemporaryDirectory tree;
-    ogplay::app::LibraryStore store(tree.path / "root");
-    const auto directory = store.EntriesRoot() / "org.example.legacy";
-    Write(directory / "meta.toml", "schema = 1\npackage = \"org.example.legacy\"\n"
-                                   "display_name = \"Legacy\"\nversion_code = 1\nversion_name = \"1\"\n"
-                                   "imported_at = \"now\"\n");
-    Write(directory / "game.apk", "legacy");
-    CHECK(ogplay::app::LibraryApkPath(directory) == directory / "game.apk");
-
-    const auto entries = store.LoadEntries();
-    REQUIRE(entries.size() == 1);
-    CHECK_FALSE(entries[0].Damaged());
-    CHECK_FALSE(std::filesystem::exists(directory / "game.apk"));
-    CHECK(std::filesystem::file_size(directory / "base.apk") == 6);
-    CHECK(ogplay::app::LibraryApkPath(directory) == directory / "base.apk");
-}
-
-TEST_CASE("library removal never touches external data or persistent sandbox") {
+TEST_CASE("library removal never touches a linked folder and keeps storage unless asked") {
     TemporaryDirectory tree;
     const auto source = tree.path / "source.apk";
     const auto external = tree.path / "external";
-    const auto sandbox = tree.path / "root" / "sandbox" / "org.example.game";
     Write(source, "apk");
     Write(external / "data.bin", "external");
-    Write(sandbox / "save.bin", "save");
     ogplay::app::LibraryStore store(tree.path / "root");
-    store.Import({.source_apk = source,
-                  .metadata = Metadata(),
-                  .external_dir = std::filesystem::absolute(external),
-                  .external_mode = ogplay::app::ExternalDataMode::link},
-                 true);
+    const auto id = store.Import({.source_apk = source,
+                                  .metadata = Metadata(),
+                                  .external_dir = std::filesystem::absolute(external),
+                                  .external_mode = ogplay::app::ExternalDataMode::link},
+                                 true);
+    const auto entry = store.EntriesRoot() / id;
+    Write(entry / "storage/data/save.bin", "save");
+    Write(entry / "run/last-run.log", "log");
 
-    store.Remove("org.example.game-2");
-    CHECK_FALSE(std::filesystem::exists(store.EntriesRoot() / "org.example.game-2"));
+    store.Remove(id);
+    // Storage alone is left, and no longer listed.
+    CHECK(store.LoadEntries().empty());
+    CHECK(std::filesystem::is_regular_file(entry / "storage/data/save.bin"));
+    for (const auto* gone : {"app", "run", "instance.toml", "settings.toml"})
+        CHECK_FALSE(std::filesystem::exists(entry / gone));
     CHECK(std::filesystem::is_regular_file(external / "data.bin"));
-    CHECK(std::filesystem::is_regular_file(sandbox / "save.bin"));
     CHECK_THROWS_AS(store.Remove("../sandbox"), ogplay::app::LibraryError);
 }
 
@@ -652,56 +664,77 @@ TEST_CASE("invalid import leaves no temporary library entry") {
     CHECK_FALSE(std::filesystem::exists(store.EntriesRoot() / ".org.example.game.importing"));
 }
 
-TEST_CASE("library copies owned external data and removes it with the entry") {
+TEST_CASE("library copies a data pack into storage, mounts nothing and moves it with its mount") {
     TemporaryDirectory tree;
     const auto source = tree.path / "source.apk";
     const auto external = tree.path / "download" / "Pack";
-    const auto sandbox = tree.path / "root" / "sandbox" / "org.example.game";
     Write(source, "apk");
     Write(external / "data" / "Level1.bin", "level-one");
     Write(external / "Readme.txt", "hi");
+    Write(external / "100%" / "con.txt", "odd");
     std::filesystem::create_directories(external / "empty");
     ogplay::app::LibraryStore store(tree.path / "root");
     ogplay::app::ImportProgress progress;
-    const auto id = store.Import(
-        {.source_apk = source, .metadata = Metadata(), .external_dir = std::filesystem::absolute(external)}, true,
-        &progress);
+    const auto id = store.Import({.source_apk = source,
+                                  .metadata = Metadata(),
+                                  .external_dir = std::filesystem::absolute(external),
+                                  .external_guest_dir = "/sdcard/Pack"},
+                                 true, &progress);
 
-    CHECK(progress.total_bytes == 11);
-    CHECK(progress.copied_bytes == 11);
+    CHECK(progress.total_bytes == 14);
+    CHECK(progress.copied_bytes == 14);
     const auto entry = store.EntriesRoot() / id;
-    CHECK(Read(entry / "meta.toml").find("external") == std::string::npos);
+    const auto pack = entry / "storage" / "sdcard" / "Pack";
     CHECK_FALSE(std::filesystem::exists(entry / "settings.toml"));
-    CHECK(Read(entry / "data" / "data" / "Level1.bin") == "level-one");
-    CHECK(Read(entry / "data" / "Readme.txt") == "hi");
-    CHECK(std::filesystem::is_directory(entry / "data" / "empty"));
+    CHECK(Read(pack / "data" / "Level1.bin") == "level-one");
+    CHECK(Read(pack / "Readme.txt") == "hi");
+    CHECK(std::filesystem::is_directory(pack / "empty"));
+    // Names land in storage's own host spelling, so the guest reads them back unchanged.
+    CHECK(Read(pack / "100%25" / "%63on.txt") == "odd");
     CHECK_FALSE(std::filesystem::exists(tree.path / "root" / "import-staging" / "data-0"));
 
     // The library copy no longer depends on the selected download directory.
     std::filesystem::remove_all(tree.path / "download");
-    const auto entries = store.LoadEntries();
+    auto entries = store.LoadEntries();
     REQUIRE(entries.size() == 1);
     REQUIRE(entries[0].metadata.has_value());
     CHECK(entries[0].external_owned);
-    CHECK(entries[0].external_dir == (entry / "data").lexically_normal());
+    CHECK(entries[0].external_dir == pack.lexically_normal());
+    // It is already part of the instance's /sdcard: nothing is mounted for it.
     const auto launch = ogplay::app::ResolveLaunch(store, id);
-    CHECK(launch.options.external_directory == (entry / "data").lexically_normal());
-    CHECK(launch.options.external_guest_directory == "/sdcard");
+    CHECK_FALSE(launch.options.external_directory.has_value());
+    CHECK(launch.options.sandbox_directory == std::filesystem::absolute(entry / "storage").lexically_normal());
 
-    // A different per-game directory links; the owned copy is left unused.
+    // A different per-game directory links over it; the copy stays in storage.
     const auto other = tree.path / "other";
     std::filesystem::create_directories(other);
     const auto linked = ogplay::app::EffectiveGameEntry(entries[0], {{{"external_dir", other.generic_string()}}});
     CHECK_FALSE(linked.external_owned);
     CHECK(linked.external_dir == other);
-    const auto same =
-        ogplay::app::EffectiveGameEntry(entries[0], {{{"external_dir", entries[0].external_dir->generic_string()}}});
-    CHECK(same.external_owned);
+    CHECK(linked.external_guest_dir == "/sdcard");
 
-    Write(sandbox / "save.bin", "save");
+    // Mounting the copy elsewhere moves its files, even into a directory it held.
+    for (const auto* guest : {"/sdcard/Games/pack/inner", "/sdcard/games"}) {
+        CAPTURE(guest);
+        static_cast<void>(
+            ogplay::app::PatchGameSettings(store, id, {{{"external_guest_dir", std::string(guest)}}}, {}));
+        entries = store.LoadEntries();
+        CHECK(entries[0].external_guest_dir == guest);
+        CHECK(Read(*entries[0].external_dir / "Readme.txt") == "hi");
+        CHECK_FALSE(ogplay::app::LoadGameSettings(entry).values.contains("external_guest_dir"));
+    }
+    CHECK(Read(entry / "storage/sdcard/Games/Readme.txt") == "hi");
+    CHECK_FALSE(std::filesystem::exists(pack));
+    {
+        const ogplay::app::RunningLease running(store.Root(), id);
+        CHECK_THROWS_AS(
+            ogplay::app::PatchGameSettings(store, id, {{{"external_guest_dir", std::string("/sdcard")}}}, {}),
+            ogplay::app::LibraryError);
+    }
+
     store.Remove(id);
-    CHECK_FALSE(std::filesystem::exists(entry));
-    CHECK(std::filesystem::is_regular_file(sandbox / "save.bin"));
+    CHECK(Read(entry / "storage/sdcard/Games/Readme.txt") == "hi");
+    CHECK_FALSE(std::filesystem::exists(entry / "instance.toml"));
 }
 
 TEST_CASE("owned external data import rejects links, overlap and cancellation") {
@@ -751,36 +784,49 @@ TEST_CASE("owned external data import rejects links, overlap and cancellation") 
     CHECK(staged_files() == 1);
     static_cast<void>(store.Import(owned(plain), true));
     CHECK(staged_files() == 0);
-    CHECK(Read(store.EntriesRoot() / "org.example.game" / "data" / "a.bin") == "aaaa");
+    CHECK(Read(store.EntriesRoot() / "org.example.game" / "storage" / "sdcard" / "a.bin") == "aaaa");
 }
 
-TEST_CASE("re-import adopts saves left by a removed entry and keeps its id") {
+TEST_CASE("re-import adopts storage left by a removed entry and keeps its id") {
     TemporaryDirectory tree;
     const auto source = tree.path / "source.apk";
+    const auto pack = tree.path / "pack";
     Write(source, "apk");
     ogplay::app::LibraryStore store(tree.path / "root");
-    const auto saves = tree.path / "root" / "sandbox";
+    const auto storage = store.EntriesRoot() / "org.example.game-2" / "storage";
     CHECK(store.Import({.source_apk = source, .metadata = Metadata()}, true) == "org.example.game");
     CHECK(store.Import({.source_apk = source, .metadata = Metadata()}, true) == "org.example.game-2");
-    Write(saves / "org.example.game-2" / "internal" / "save.bin", "progress");
-    const auto meta = Read(saves / "org.example.game-2" / "meta.toml");
+    Write(storage / "data" / "save.bin", "progress");
+    Write(storage / "sdcard" / "Pack" / "level.bin", "old level");
+    const auto identity = Read(storage / "identity.toml");
 
     store.Remove("org.example.game-2");
     CHECK_FALSE(store.ReusableInstallationId("org.example.other").has_value());
     CHECK(store.ReusableInstallationId("org.example.game") == "org.example.game-2");
-    CHECK(store.Import({.source_apk = source, .metadata = Metadata()}, true) == "org.example.game-2");
-    CHECK(Read(saves / "org.example.game-2" / "internal" / "save.bin") == "progress");
-    CHECK(Read(saves / "org.example.game-2" / "meta.toml") == meta);
+    // A data pack copied with the re-import joins what the storage kept.
+    Write(pack / "level.bin", "new level");
+    Write(pack / "extra.bin", "extra");
+    CHECK(store.Import({.source_apk = source,
+                        .metadata = Metadata(),
+                        .external_dir = std::filesystem::absolute(pack),
+                        .external_guest_dir = "/sdcard/pack"},
+                       true) == "org.example.game-2");
+    CHECK(Read(storage / "data" / "save.bin") == "progress");
+    CHECK(Read(storage / "identity.toml") == identity);
+    CHECK(Read(storage / "sdcard" / "Pack" / "level.bin") == "new level");
+    CHECK(Read(storage / "sdcard" / "Pack" / "extra.bin") == "extra");
+    CHECK(store.LoadEntries().size() == 2);
 
-    // Deleting saves frees the id; the next import starts from a fresh sandbox.
+    // Deleting saves frees the id; the next import starts from fresh storage.
     store.Remove("org.example.game-2", true);
-    CHECK_FALSE(std::filesystem::exists(saves / "org.example.game-2"));
+    CHECK_FALSE(std::filesystem::exists(storage.parent_path()));
     CHECK_FALSE(store.ReusableInstallationId("org.example.game").has_value());
     CHECK(store.Import({.source_apk = source, .metadata = Metadata()}, true) == "org.example.game-2");
-    CHECK_FALSE(std::filesystem::exists(saves / "org.example.game-2" / "internal" / "save.bin"));
+    CHECK_FALSE(std::filesystem::exists(storage / "data" / "save.bin"));
 
-    // Saves whose meta names another package are never adopted.
-    Write(saves / "org.example.game-5" / "meta.toml", "schema = 3\npackage = \"org.example.other\"\n");
+    // Storage whose identity names another package is never adopted.
+    Write(store.EntriesRoot() / "org.example.game-5" / "storage" / "identity.toml",
+          "schema = 1\npackage = \"org.example.other\"\n");
     store.Remove("org.example.game-2", true);
     CHECK_FALSE(store.ReusableInstallationId("org.example.game").has_value());
 }

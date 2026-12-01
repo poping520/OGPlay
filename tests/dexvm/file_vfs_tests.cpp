@@ -175,7 +175,8 @@ std::vector<IntrinsicClassDecl> FileFilterTestIntrinsics() {
 TEST_CASE("DVM-243 original StatFs snapshots refresh guest quota and preserve errors") {
     for (const auto backend : ogplay::test::InterpreterBackends()) {
         const TemporaryRoot root("statfs");
-        auto store = SandboxStore::Open(root.path, kPackage, kPackage, {.byte_quota = 16 * 4096, .maximum_files = 32});
+        auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage,
+                                        {.byte_quota = 16 * 4096, .maximum_files = 32});
         FileVm f(store.get(), true, {.backend = backend});
         f.vfs.AddPathAlias("/storage/emulated/0", "/sdcard");
         const auto type = f.linker.ResolveDescriptor("Landroid/os/StatFs;");
@@ -237,7 +238,7 @@ TEST_CASE("DVM-243 original StatFs retains long values and API19 int truncation"
     constexpr auto blocks = (UINT64_C(1) << 31) + 5;
     for (const auto backend : ogplay::test::InterpreterBackends()) {
         const TemporaryRoot root("statfs-large");
-        auto store = SandboxStore::Open(root.path, kPackage, kPackage, {.byte_quota = blocks * 4096});
+        auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage, {.byte_quota = blocks * 4096});
         FileVm f(store.get(), true, {.backend = backend});
         const auto stat = f.interpreter.NewIntrinsicInstance("Landroid/os/StatFs;");
         const auto roots = f.interpreter.ProtectReferences(std::array{stat});
@@ -256,7 +257,7 @@ TEST_CASE("DVM-217 AtomicFile commits rolls back and recovers through VFS") {
         InterpreterConfig config;
         config.backend = backend;
         {
-            auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+            auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
             FileVm vm(store.get(), true, config);
             const auto type = vm.linker.ResolveDescriptor("Lcom/android/internal/os/AtomicFile;");
             CHECK(vm.linker.Class(type).is_boot_dex);
@@ -300,7 +301,7 @@ TEST_CASE("DVM-217 AtomicFile commits rolls back and recovers through VFS") {
             vm.vfs.FlushAll();
         }
         {
-            auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+            auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
             FileVm vm(store.get(), true, config);
             const auto file = vm.interpreter.NewIntrinsicInstance("Lcom/android/internal/os/AtomicFile;");
             const auto file_root = vm.interpreter.ProtectReferences(std::array{file});

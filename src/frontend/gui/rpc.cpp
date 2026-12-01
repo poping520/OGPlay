@@ -329,8 +329,8 @@ app::ConsoleResponse GuiRpcService::Request(std::string_view method, app::JsonVa
         // Validate request shape before any library IO or host callback.
         const auto key = method == "library.list" ? std::string{} : RequiredString(params, "installation_id");
         const auto kind = method == "library.open_dir" ? RequiredString(params, "kind") : std::string{};
-        if (!kind.empty() && kind != "sandbox" && kind != "log" && kind != "external")
-            throw std::invalid_argument("kind must be sandbox, log or external");
+        if (!kind.empty() && kind != "game" && kind != "data" && kind != "log" && kind != "external")
+            throw std::invalid_argument("kind must be game, data, log or external");
         LaunchMode mode = LaunchMode::normal;
         if (method == "library.launch" && params.Member("mode")) {
             const auto value = RequiredString(params, "mode");
@@ -405,8 +405,10 @@ app::ConsoleResponse GuiRpcService::Request(std::string_view method, app::JsonVa
                     writer.AddNull(item, "version_code");
                     writer.AddNull(item, "imported_at");
                 }
-                writer.AddString(item, "sandbox_path", PathUtf8(LauncherSandboxRoot(store_.Root()) / entry->key));
-                writer.AddString(item, "log_directory", PathUtf8(entry->directory));
+                writer.AddString(item, "game_directory", PathUtf8(entry->directory));
+                // The app's own data, /data/data/<package>; storage/ also holds identity and the /sdcard tree.
+                writer.AddString(item, "data_directory", PathUtf8(LibraryStoragePath(entry->directory) / "data"));
+                writer.AddString(item, "log_directory", PathUtf8(LibraryRunPath(entry->directory)));
                 writer.AddString(item, "status", Status(tile.status));
                 if (detail.damage_reason)
                     writer.AddString(item, "damage_reason", *detail.damage_reason);
@@ -424,7 +426,7 @@ app::ConsoleResponse GuiRpcService::Request(std::string_view method, app::JsonVa
                     writer.AddNull(item, "profile");
                 writer.Add(item, "external", Condition(writer, detail.external));
                 // GUI-23: the last run, for the attention filter and the hero line.
-                if (const auto last_run = LoadLastRunReport(entry->directory / "last-run.json"))
+                if (const auto last_run = LoadLastRunReport(LibraryRunPath(entry->directory) / "last-run.json"))
                     writer.Add(item, "last_run", LastRunJson(writer, *last_run, tile.running));
                 else
                     writer.AddNull(item, "last_run");
@@ -463,11 +465,14 @@ app::ConsoleResponse GuiRpcService::Request(std::string_view method, app::JsonVa
             } else if (method == "library.storage") {
                 // Measured on request (the install info dialog), never for the list: data packs can be large.
                 const bool external = entry->external_dir.has_value();
+                const auto external_bytes = external ? StorageBytes(*entry->external_dir) : std::nullopt;
+                auto storage_bytes = StorageBytes(LibraryStoragePath(entry->directory));
+                // A copied pack lives in storage; count it once, as the data pack.
+                if (entry->external_owned && storage_bytes && external_bytes)
+                    storage_bytes = *storage_bytes > *external_bytes ? *storage_bytes - *external_bytes : 0;
                 AddBytes(writer, result, "apk_bytes", StorageBytes(LibraryApkPath(entry->directory)));
-                AddBytes(writer, result, "external_bytes",
-                         external ? StorageBytes(*entry->external_dir) : std::nullopt);
-                AddBytes(writer, result, "sandbox_bytes",
-                         StorageBytes(LauncherSandboxRoot(store_.Root()) / entry->key));
+                AddBytes(writer, result, "external_bytes", external_bytes);
+                AddBytes(writer, result, "sandbox_bytes", storage_bytes);
                 if (external)
                     writer.AddString(result, "external_guest_dir", entry->external_guest_dir);
                 else
@@ -506,7 +511,11 @@ app::ConsoleResponse GuiRpcService::Request(std::string_view method, app::JsonVa
                 writer.AddString(result, "installation_id", key);
                 writer.AddBool(result, "started", true);
             } else {
-                auto path = kind == "sandbox" ? LauncherSandboxRoot(store_.Root()) / entry->key : entry->directory;
+                auto path = kind == "game"   ? entry->directory
+                            : kind == "data" ? LibraryStoragePath(entry->directory) / "data"
+                                             : LibraryRunPath(entry->directory);
+                // Logs have a folder to show before the first run writes one.
+                if (kind == "log") std::filesystem::create_directories(path);
                 if (kind == "external") {
                     if (!entry->external_dir)
                         return Error(-32004, "external directory is not configured", "host.next.configureData");

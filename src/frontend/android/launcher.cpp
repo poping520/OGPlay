@@ -128,9 +128,9 @@ public:
             throw std::runtime_error("LauncherBridge callbacks are missing");
 
         const auto root = app::DefaultLibraryRoot();
-        std::filesystem::create_directories(root);
-        std::ofstream(root / "gui.log", std::ios::binary | std::ios::trunc);
-        logger_.SetFile(root / "gui.log");
+        std::filesystem::create_directories(root / "logs");
+        std::ofstream(root / "logs" / "gui.log", std::ios::binary | std::ios::trunc);
+        logger_.SetFile(root / "logs" / "gui.log");
         store_ = std::make_unique<app::LibraryStore>(root);
         services_ = std::make_unique<LauncherServices>(*store_, logger_);
         auto host = services_->Host([this] {

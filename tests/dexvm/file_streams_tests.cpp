@@ -437,7 +437,7 @@ TEST_CASE("DexVM IO adapter preserves VFS errno on descriptor failures") {
     expect_errno(2, [&] { adapter.Rename("/data/missing", "/data/new"); });
 
     const TemporaryRoot root("adapter-errno");
-    auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+    auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
     vfs.AttachSandbox(*store, std::array<std::string, 1>{"/data"});
     expect_errno(13, [&] { adapter.MakeDirectory("/system/blocked"); });
 }

@@ -66,6 +66,8 @@ struct LibraryMetadata final {
     std::string version_name;
     std::string imported_at;
     std::optional<std::string> profile_id;
+    // Where a copied or moved data pack was placed in the instance's /sdcard storage.
+    std::optional<std::string> data_dir;
     // Label translations from the APK, by resource locale ("en", "zh-TW"); display_name is the default.
     std::map<std::string, std::string> localized_names;
 
@@ -85,8 +87,8 @@ struct LibraryEntry final {
     std::optional<LibraryMetadata> metadata;
     std::vector<std::byte> icon_png;
     std::optional<std::string> damage_reason;
-    // Resolved data pack; nothing about it is stored in meta.toml. LoadEntries reports the
-    // entry's own data/ directory (owned); EffectiveGameEntry applies settings.toml.
+    // Resolved data pack. LoadEntries reports a copied pack inside the entry's storage (owned, at
+    // instance.toml data_dir); EffectiveGameEntry applies a linked folder from settings.toml.
     std::optional<std::filesystem::path> external_dir;
     std::string external_guest_dir{"/sdcard"};
     bool external_owned{};
@@ -94,15 +96,22 @@ struct LibraryEntry final {
     [[nodiscard]] bool Damaged() const noexcept { return damage_reason.has_value(); }
 };
 
-// The entry's copy of the imported APK, base.apk. Entries imported before the rename hold
-// game.apk until LoadEntries migrates them; until then this returns the legacy file.
+// One directory per instance, library/<id>/: instance.toml, settings.toml and input.toml; app/ (base.apk,
+// icon.png); storage/ (the instance's Android data, see SandboxStore); run/ (last-run.*, .running.lock).
 [[nodiscard]] OGPLAYCORE_API std::filesystem::path LibraryApkPath(const std::filesystem::path& entry_directory);
+[[nodiscard]] OGPLAYCORE_API std::filesystem::path LibraryIconPath(const std::filesystem::path& entry_directory);
+[[nodiscard]] OGPLAYCORE_API std::filesystem::path LibraryStoragePath(const std::filesystem::path& entry_directory);
+[[nodiscard]] OGPLAYCORE_API std::filesystem::path LibraryRunPath(const std::filesystem::path& entry_directory);
+// The host directory holding guest_dir (/sdcard or below) in the entry's storage; existing host
+// directories are matched ignoring ASCII case, like the guest does.
+[[nodiscard]] OGPLAYCORE_API std::filesystem::path LibraryStorageDirectory(const std::filesystem::path& entry_directory,
+                                                                           std::string_view guest_dir);
 
 enum class ExternalDataMode : std::uint8_t { copy, link, move };
 
-// external_dir is the selected data pack: copy publishes it as the entry's data/ directory,
-// link records its host path in settings.toml, move renames it into data/ (a directory the caller
-// extracted on the library volume, e.g. from a game archive). A non-default mount goes to settings.toml too.
+// external_dir is the selected data pack: copy places it in the instance's storage at external_guest_dir,
+// link records its host path (and a non-default mount) in settings.toml, move renames it into storage (a
+// directory the caller extracted on the library volume, e.g. from a game archive).
 struct LibraryImport final {
     std::filesystem::path source_apk;
     LibraryMetadata metadata;
@@ -126,20 +135,20 @@ public:
     [[nodiscard]] const std::filesystem::path& Root() const noexcept;
     [[nodiscard]] std::filesystem::path EntriesRoot() const;
     [[nodiscard]] std::string NextInstallationId(std::string_view package) const;
-    // Smallest id whose saves outlived their removed library entry.
+    // Smallest id whose storage outlived its removed library entry.
     [[nodiscard]] std::optional<std::string> ReusableInstallationId(std::string_view package) const;
     [[nodiscard]] std::vector<LibraryEntry> LoadEntries() const;
     std::string Import(const LibraryImport& request, bool new_instance = false, ImportProgress* progress = nullptr);
     // Overwrites an instance of the same package in place, like an app update without version or signature
     // checks: the APK, metadata and icon are replaced; saves and per-game settings stay. Without external_dir the
-    // data pack and its mount stay too; with one it replaces the entry's data pack and mount. Refused while running.
+    // data pack and its mount stay too; with one a copied pack is merged into storage (overwriting same names) or
+    // a folder is linked. Refused while running.
     void Replace(std::string_view key, const LibraryImport& request, ImportProgress* progress = nullptr);
     [[nodiscard]] bool IsRunning(std::string_view key) const;
-    // Saves stay by default and are adopted by the next import of the package.
+    // Storage (saves and copied data) stays by default and is adopted by the next import of the package.
     void Remove(std::string_view key, bool delete_saves = false);
-    // Empties the instance's saves (its whole sandbox overlay) and keeps the
-    // sandbox identity, game files, data pack, settings and logs. Refused
-    // while the game runs and for a damaged entry.
+    // Android's "clear data" (SandboxStore::Clear), keeping a copied data pack, the storage identity,
+    // game files, settings and logs. Refused while the game runs and for a damaged entry.
     void ClearSaves(std::string_view key);
     // Re-extracts each entry's icon.png from its own APK copy with the current icon
     // rule; returns the ids whose icon changed. Unreadable entries keep their icon.
@@ -206,7 +215,6 @@ struct ResolvedLaunch final {
     bool dashboard_auto_open{};
 };
 
-[[nodiscard]] OGPLAYCORE_API std::filesystem::path LauncherSandboxRoot(const std::filesystem::path& root);
 [[nodiscard]] OGPLAYCORE_API ResolvedLaunch ResolveLaunch(const LibraryStore& store, std::string_view installation_id,
                                                           LaunchMode mode = LaunchMode::normal);
 // Value overload supports previews with an explicit global configuration.

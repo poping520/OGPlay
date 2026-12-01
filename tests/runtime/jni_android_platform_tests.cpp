@@ -324,7 +324,7 @@ TEST_CASE("DVM-243 ARM JNI StatFs refresh observes the shared sandbox volume") {
         std::filesystem::remove_all(root);
         std::filesystem::create_directories(root);
         {
-            auto store = SandboxStore::Open(root, "fixture", "fixture", {.byte_quota = 16 * 4096});
+            auto store = SandboxStore::Open(root / "fixture", "fixture", "fixture", {.byte_quota = 16 * 4096});
             ApplicationProcess f(backend, std::string_view("/"));
             const std::array<std::string, 2> writable{"/data/data/fixture", "/sdcard"};
             f.filesystem.AttachSandbox(*store, writable);

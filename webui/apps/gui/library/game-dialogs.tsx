@@ -3,7 +3,7 @@ import type { ComponentChildren } from 'preact';
 import { rpc, type LibraryItem, type LibraryStorage } from '../shared/rpc';
 import { externalText, profileText, statuses, storageText, versionLabel } from './library';
 import { t } from '../shared/i18n';
-import { Copyable } from '../shared/copy';
+import { CopyPath } from '../shared/copy';
 import { FolderRows, relativePath } from '../shared/folders';
 
 // Dialogs about one library entry, in the import wizard's console look: the same head, game card and pill buttons.
@@ -29,12 +29,19 @@ function importedAt(value: string | null) {
 
 /** "更多 › 安装信息": install record, disk usage and directories of one entry. */
 export function InstallInfoDialog({ item, busy, openDir, onClose }: {
-  item: LibraryItem; busy: boolean; openDir?: (kind: 'game' | 'data') => void; onClose: () => void;
+  item: LibraryItem; busy: boolean; openDir?: (kind: 'game' | 'data' | 'external') => void; onClose: () => void;
 }) {
   const dialog = useModal();
   const status = statuses[item.status] ?? { label: 'library.status.unknown', tone: 'warning' };
   const profile = profileText(item), external = externalText(item);
   const hasExternal = item.external.status !== 'not_required';
+  // A ready pack's fact names how it is kept; its folder is a directory row below, not repeated here. A copied pack
+  // sits in the game folder at its mount path, so only a linked folder states where it mounts.
+  const { owned, value: packPath } = item.external;
+  const packReady = item.external.status === 'ready';
+  const packPlace = hasExternal && packPath && item.external.status !== 'unknown' ? (owned
+    ? { label: t('common.dataPack'), name: relativePath(item.game_directory, packPath), path: packPath, open: openDir && (() => openDir('external')) }
+    : { label: t('common.dataPack'), name: packPath, path: packPath, outside: true, open: openDir && (() => openDir('external')) }) : undefined;
   // Measured when the dialog opens, since data packs can be large; the list itself stays cheap.
   const [storage, setStorage] = useState<LibraryStorage | 'failed'>();
   useEffect(() => {
@@ -51,20 +58,22 @@ export function InstallInfoDialog({ item, busy, openDir, onClose }: {
       <ul class="iw-tags"><li title={item.imported_at ?? undefined}>{t('library.importedOn', { date: importedAt(item.imported_at) })}</li>
         {profile && <li title={profile.detail}>Profile · {profile.value}</li>}</ul></GameCard>
     <dl class="ii-facts">
-      <dt>{t('library.info.installId')}</dt><dd class="mono">{item.installation_id}</dd>
-      <dt>{t('library.info.package')}</dt>{item.package ? <dd class="mono ii-copyable"><Copyable text={item.package} /></dd> : <dd class="mono">{t('library.packageUnavailable')}</dd>}
-      <dt>{t('common.dataPack')}</dt><dd>{external.value}<small>{external.detail}</small></dd>
-      {hasExternal && measured?.external_guest_dir && <><dt>{t('common.mountAt')}</dt><dd class="mono">{measured.external_guest_dir}</dd></>}
+      {item.installation_id !== item.package && <><dt>{t('library.info.installId')}</dt><dd class="mono">{item.installation_id}</dd></>}
+      <dt>{t('library.info.package')}</dt>{item.package ? <dd class="mono"><CopyPath text={item.package} /></dd> : <dd class="mono">{t('library.packageUnavailable')}</dd>}
+      <dt>{t('common.dataPack')}</dt>{packReady
+        ? <dd>{external.value} · {t(owned ? 'import.mode.copy' : 'import.mode.link')}</dd>
+        : <dd>{external.value}<small>{external.detail}</small></dd>}
+      {hasExternal && !owned && measured?.external_guest_dir && <><dt>{t('common.mountAt')}</dt><dd class="mono">{measured.external_guest_dir}</dd></>}
     </dl>
     <div class={`ii-usage ${hasExternal ? '' : 'two'}`} aria-busy={storage === undefined}>
       <div><small>APK</small><b>{storageText(storage, measured?.apk_bytes, 'library.info.fileMissing')}</b></div>
       {hasExternal && <div><small>{t('common.dataPack')}</small><b>{storageText(storage, measured?.external_bytes, 'library.info.directoryUnavailable')}</b></div>}
-      <div><small>{t('library.info.gameData')}</small><b>{storageText(storage, measured?.sandbox_bytes, 'library.info.notCreated')}</b></div>
+      <div><small>{t('library.info.gameData')}</small><b>{storageText(storage, measured?.data_bytes, 'library.info.notCreated')}</b></div>
     </div>
     <FolderRows label={t('library.info.gameDirectory')} path={item.game_directory} busy={busy}
       open={openDir && (() => openDir('game'))}
-      places={[{ label: t('library.info.gameDataPath'), name: `${relativePath(item.game_directory, item.data_directory)}/`, path: item.data_directory,
-        note: t('settings.game.gameDataNote'), open: openDir && (() => openDir('data')) }]} />
+      places={[{ label: t('settings.game.gameData'), name: `${relativePath(item.game_directory, item.data_directory)}/`, path: item.data_directory,
+        note: t('settings.game.gameDataNote'), open: openDir && (() => openDir('data')) }, ...(packPlace ? [packPlace] : [])]} />
     <div class="modal-actions"><button autoFocus onClick={onClose}>{t('common.close')}</button></div>
   </dialog>;
 }

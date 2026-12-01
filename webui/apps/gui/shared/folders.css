@@ -6,10 +6,14 @@
 .folders .place .fr-label::before { content: ''; position: absolute; left: 3px; top: -10px; bottom: 50%; width: 7px; border: solid rgba(255,255,255,.18); border-width: 0 0 1.5px 1.5px; border-bottom-left-radius: 4px; }
 .folders .fr-path { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
 /* a path copies itself on click: plain text at rest, a faint underline on hover, a short note once copied */
-.folders .copy-path { display: inline; min-width: 0; margin: 0; padding: 0; border: 0; background: none; text-align: left; color: var(--ink); font: 12.5px/1.5 var(--code); overflow-wrap: anywhere; cursor: copy; }
-.folders .copy-path:hover > span { text-decoration: underline dotted rgba(255,255,255,.35); text-underline-offset: 3px; }
-.folders .copy-path em { margin-left: 8px; color: var(--ready); font: 800 11.5px var(--font); font-style: normal; }
-.folders .copy-path.failed em { color: var(--danger); }
+.folders .copy-path, .ii-facts .copy-path { display: inline; min-width: 0; margin: 0; padding: 0; border: 0; background: none; text-align: left; color: var(--ink); font: 12.5px/1.5 var(--code); overflow-wrap: anywhere; cursor: copy; }
+.folders .copy-path:hover > span, .ii-facts .copy-path:hover > span { text-decoration: underline dotted rgba(255,255,255,.35); text-underline-offset: 3px; }
+.folders .copy-path em, .ii-facts .copy-path em { margin-left: 8px; color: var(--ready); font: 800 11.5px var(--font); font-style: normal; }
+.folders .copy-path.failed em, .ii-facts .copy-path.failed em { color: var(--danger); }
+/* the library tag reads as the path's first name: joined to it by a separator, with no gap */
+.folders .fr-in-lib { display: inline-flex; align-items: baseline; min-width: 0; }
+.folders .fr-sep { flex: none; margin: 0 3px; color: var(--soft); font: 12.5px/1.5 var(--code); }
+.folders .fr-lib { flex: none; padding: 1px 6px; border-radius: 5px; background: var(--glass2); color: var(--soft); font-size: 11.5px; font-weight: 800; line-height: 16px; }
 .folders .fr-path small { color: var(--soft); font-size: 12px; font-weight: 700; }
 .folders .fr-btn { flex: none; height: 30px; margin: 0; padding: 0 14px; border: 0; border-radius: 999px; background: var(--glass2); color: var(--ink); font: 800 12px var(--font); white-space: nowrap; cursor: pointer; }
 .folders .fr-btn:hover:not(:disabled) { background: rgba(255,255,255,.16); }

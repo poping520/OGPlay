@@ -4,6 +4,7 @@ import { rpc } from '../shared/rpc';
 import { pickPath } from '../import/import';
 import { factRows, groups, isLauncherGroup, overlayFields, settingsError, shownFields, type Settings } from './settings';
 import { Note, Paths, SettingsFrame, useAutoSave, useToast } from './settings-ui';
+import { FolderRows, relativePath } from '../shared/folders';
 import { IconPreview } from './icon-preview';
 import { Credits } from './credits';
 import { StarCard } from './star-card';
@@ -39,17 +40,19 @@ export function SettingsPage({ onBack, onSaved }: { onBack: () => void; onSaved:
   useEffect(() => () => { const latest = store.latest(); if (latest) setLanguage(resolvedLanguage(latest.values.language, latest.system_language)); }, []);
   const openLibrary = () => void run(async () => { await rpc('settings.open_dir', { kind: 'library' }); });
   const actions = (...buttons: ComponentChildren[]) => <div class="acts">{buttons}</div>;
-  // The version is shown on its own line; the other facts stay folded.
+  // The version is the update card's current version; the other facts stay folded.
   const { ogplay_version: _version, ...facts } = saved?.facts ?? {};
   const top: Record<string, ComponentChildren> = saved ? {
     general: <Note icon="info" title={t('settings.global.keepRunning')}><p>{t('settings.global.keepRunningNote')}</p></Note>,
     input: <Note icon="input" title={t('common.keySettings')}><p>{t('settings.keysHint')}</p></Note>,
-    data: <Note icon="data" title={t('common.library')}><Paths rows={[[t('settings.global.libraryRoot'), saved.library_root], [t('settings.global.config'), saved.config_path], [t('settings.global.sandboxUsage'), t('settings.global.notMeasured')], ['FFmpeg', t('settings.global.notProbed')]]} />
-      {actions(has('open_directory') && <button class="mini" disabled={busy} onClick={openLibrary}>{t('settings.global.openLibrary')}</button>, <button class="mini" disabled>{t('settings.global.cleanSandboxes')}<em>{t('settings.notAvailableYet')}</em></button>)}</Note>,
+    // The library folder once, its configuration file by name inside it, as on a game's page.
+    data: <Note icon="data" title={t('common.library')}>
+      <FolderRows label={t('settings.global.libraryRoot')} path={saved.library_root} inLibrary={false} busy={busy}
+        open={has('open_directory') ? openLibrary : undefined}
+        places={[{ label: t('settings.global.config'), name: relativePath(saved.library_root, saved.config_path), path: saved.config_path }]} /></Note>,
     device: <Note icon="device" title="Android 4.4.4 · API 19"><p>{t('settings.game.deviceNote')}{saved.reserved_visible && t('settings.game.presetNote')}</p></Note>,
     network: <Note icon="network" title={t('settings.intentOnly')} warn><p>{t('settings.global.networkNote')}</p></Note>,
     about: <><StarCard onError={setError} /><Note icon="about" title="OGPlay"><p>{t('settings.global.about')}</p>
-      <Paths rows={[[t('common.version'), saved.facts.ogplay_version ?? t('common.unknown')]]} />
       {factRows(facts).map(([label, value]) => <details key={label} class="fact"><summary>{label}</summary><pre>{value}</pre></details>)}
       {actions(<button class="mini" disabled>{t('settings.global.exportDiagnostics')}<em>{t('settings.notAvailableYet')}</em></button>)}</Note>
       <UpdateCard onError={setError} />

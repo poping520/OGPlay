@@ -14,7 +14,7 @@ import { deviceDisplay, ScreenSizeNote, screenFields } from './screen-size';
 import type { Skin } from '../kit';
 import { t, uiText } from '../shared/i18n';
 import { groupAvailable, has } from '../shared/features';
-import { FolderRows, relativePath } from '../shared/folders';
+import { FolderRows, relativePath, shortPath } from '../shared/folders';
 
 const modes = [['normal', 'settings.game.launchNormal'], ['preflight', 'settings.game.launchPreflight'], ['diagnostic', 'settings.game.launchDiagnostics']] as const;
 // argv from the host, one flag per line; the page never assembles arguments itself.
@@ -57,6 +57,7 @@ export function GameSettingsPage({ id, item, skin, cart3d, icons, onBack, clearD
   const canOpen = has('open_directory');
   // A copied data pack is part of the game data: the folder field names only a linked folder.
   const copiedPack = !!item?.external.owned && !!item.external.value;
+  const linkedPack = !!item && !item.external.owned && !!item.external.value && item.external.status !== 'not_required';
   const launch = <div class="launch">
     <div class="launch-h"><b>{t('settings.game.launchPreview')}</b><span class="tag over">{t('settings.game.fromSaved')}</span>
       <div class="seg" role="radiogroup" aria-label={t('settings.game.launchMode')}>{modes.filter(([key]) => key === 'normal' || has('launch_modes')).map(([key, label]) =>
@@ -77,6 +78,8 @@ export function GameSettingsPage({ id, item, skin, cart3d, icons, onBack, clearD
         open={canOpen ? () => open('game') : undefined}
         places={[{ label: t('settings.game.gameData'), name: `${relativePath(item.game_directory, item.data_directory)}/`, path: item.data_directory, note: t('settings.game.gameDataNote'), open: canOpen ? () => open('data') : undefined },
           ...(copiedPack ? [{ label: t('common.dataPack'), name: relativePath(item.game_directory, item.external.value), path: item.external.value,
+            open: canOpen ? () => open('external') : undefined }] : []),
+          ...(linkedPack ? [{ label: t('common.dataPack'), name: item.external.value, path: item.external.value, outside: true,
             open: canOpen ? () => open('external') : undefined }] : []),
           { label: t('settings.game.config'), name: relativePath(item.game_directory, saved.config_path), path: saved.config_path, note: t('settings.game.configNote') }]} />
         : <Paths rows={[[t('settings.game.config'), saved.config_path]]} />}
@@ -112,7 +115,8 @@ export function GameSettingsPage({ id, item, skin, cart3d, icons, onBack, clearD
       const copied = field.key === 'external_dir' && copiedPack && !overridden;
       return {
         value: overridden ? draft[field.key] : copied ? '' : saved!.inherited[field.key],
-        placeholder: copied ? t('settings.game.copiedPackPlaceholder') : undefined, placeholderIsValue: copied, disabled: busy, confirmed: isInstanceOnlySetting(field.key),
+        // Shown as ~/…, with a break allowed after each separator so the field wraps between names.
+        placeholder: copied ? shortPath(item!.external.value).replace(/([\/\\.])/g, '$1\u200b') : undefined, placeholderIsValue: copied, disabled: busy, confirmed: isInstanceOnlySetting(field.key),
         inherit: isInstanceOnlySetting(field.key) ? undefined : { overridden,
           shown: displayValue(field, saved!.inherited[field.key]), fromDefault: field.scope === 'game' },
       };

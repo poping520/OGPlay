@@ -581,7 +581,7 @@ TEST_CASE("GUI RPC measures APK, data pack and game data storage on request") {
     // No data pack configured and the game has not run yet: nothing to measure.
     CHECK(result->Member("external_bytes")->IsNull());
     CHECK(result->Member("external_guest_dir")->IsNull());
-    CHECK(result->Member("sandbox_bytes")->IsNull());
+    CHECK(result->Member("data_bytes")->IsNull());
 
     const auto external = fixture.root / "external";
     std::filesystem::create_directories(external / "nested");
@@ -592,12 +592,15 @@ TEST_CASE("GUI RPC measures APK, data pack and game data storage on request") {
     const auto sandbox = directory / "storage/data";
     std::filesystem::create_directories(sandbox);
     std::ofstream(sandbox / "save.dat", std::ios::binary) << std::string(7, 's');
+    // Files the game writes on /sdcard are not game data.
+    std::filesystem::create_directories(directory / "storage/sdcard");
+    std::ofstream(directory / "storage/sdcard/shared.dat", std::ios::binary) << std::string(5, 'x');
     auto after = storage();
     result = after.Root().Member("result");
     REQUIRE(result);
     CHECK(result->Member("external_bytes")->Integer() == 123);
     CHECK(result->Member("external_guest_dir")->String() == "/sdcard/Android/obb");
-    CHECK(result->Member("sandbox_bytes")->Integer() == 7);
+    CHECK(result->Member("data_bytes")->Integer() == 7);
     CHECK(Decode(fixture.rpc.Handle(
                      R"({"jsonrpc":"2.0","id":1,"method":"library.storage","params":{"installation_id":"nope"}})"))
               .Root()

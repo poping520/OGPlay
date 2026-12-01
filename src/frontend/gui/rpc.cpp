@@ -466,13 +466,11 @@ app::ConsoleResponse GuiRpcService::Request(std::string_view method, app::JsonVa
                 // Measured on request (the install info dialog), never for the list: data packs can be large.
                 const bool external = entry->external_dir.has_value();
                 const auto external_bytes = external ? StorageBytes(*entry->external_dir) : std::nullopt;
-                auto storage_bytes = StorageBytes(LibraryStoragePath(entry->directory));
-                // A copied pack lives in storage; count it once, as the data pack.
-                if (entry->external_owned && storage_bytes && external_bytes)
-                    storage_bytes = *storage_bytes > *external_bytes ? *storage_bytes - *external_bytes : 0;
+                // Game data is the app's own /data/data/<package>, matching data_directory in library.list.
+                const auto data_bytes = StorageBytes(LibraryStoragePath(entry->directory) / "data");
                 AddBytes(writer, result, "apk_bytes", StorageBytes(LibraryApkPath(entry->directory)));
                 AddBytes(writer, result, "external_bytes", external_bytes);
-                AddBytes(writer, result, "sandbox_bytes", storage_bytes);
+                AddBytes(writer, result, "data_bytes", data_bytes);
                 if (external)
                     writer.AddString(result, "external_guest_dir", entry->external_guest_dir);
                 else

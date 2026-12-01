@@ -266,18 +266,11 @@
 .dh-foot code { color: var(--soft); font-family: var(--code); }
 .import-wizard .modal-actions { flex-wrap: wrap; }
 /* install info: the wizard's game card, then facts, disk usage and directory fields */
-.ii-facts { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 10px 14px; margin: 18px 0 0; padding: 14px 16px; border-radius: 14px; background: var(--glass); }
+.ii-facts { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 10px 14px; margin: 18px 0 0; padding: 14px 16px; border-radius: 14px; background: var(--glass); }
 .ii-facts dt { margin: 0; color: var(--soft); font-size: 13px; font-weight: 600; line-height: 20px; }
 .ii-facts dd { margin: 0; overflow-wrap: anywhere; color: var(--ink); font-size: 13px; font-weight: 600; line-height: 20px; }
 .ii-facts dd.mono { font-size: 13px; font-weight: 500; }
 .ii-facts dd small { display: block; margin-top: 2px; color: var(--soft); font-size: 12px; font-weight: 500; line-height: 18px; }
-/* copyable fact: the value, then a compact copy pill that keeps the row height */
-.ii-facts dd.ii-copyable { display: flex; align-items: center; gap: 10px; }
-.ii-copyable > span { flex: 1; min-width: 0; user-select: text; }
-.console .install-info .ii-copy { flex: none; height: 28px; margin: -4px 0; padding: 0 12px; border: 0; background: var(--glass2); font: 800 12px var(--font); }
-.console .install-info .ii-copy:hover:not(:disabled) { background: rgba(255,255,255,.16); }
-.console .install-info .ii-copy.done { color: var(--ready); }
-.console .install-info .ii-copy.failed { color: var(--danger); }
 .ii-path { margin-top: 14px; }
 .ii-path > small { display: block; margin-left: 4px; color: var(--soft); font-size: 13px; font-weight: 600; }
 /* paths wrap in full so every segment stays readable and selectable */
@@ -291,6 +284,13 @@
 .ii-usage small { display: block; color: var(--soft); font-size: 13px; font-weight: 600; }
 .ii-usage b { display: block; margin-top: 4px; color: var(--ink); font: 800 17px var(--code); font-variant-numeric: tabular-nums; }
 .ii-usage[aria-busy="true"] b { color: var(--muted); }
+/* directories: a card like the facts, labels in the facts' column and type; a clicked path wraps, unlike the dialog's buttons */
+.install-info .folders { gap: 4px; margin-top: 10px; padding: 8px 16px; border-radius: 14px; background: var(--glass); }
+.install-info .folders .fr { grid-template-columns: 84px minmax(0, 1fr) auto; gap: 14px; }
+.install-info .folders .fr-label { color: var(--soft); font-size: 13px; font-weight: 600; }
+.install-info .folders .fr-path { flex-wrap: wrap; column-gap: 10px; row-gap: 0; }
+.import-wizard .folders .copy-path, .import-wizard .ii-facts .copy-path { white-space: normal; }
+.install-info .ii-facts .copy-path { font-size: 13px; line-height: 20px; }
 /* remove game: what goes and what stays side by side, the saves opt-in turns red when ticked */
 .rg-scope { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 14px; }
 .rg-col { padding: 12px 16px; border-radius: 14px; background: var(--glass); }

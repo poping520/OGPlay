@@ -11,21 +11,11 @@ export async function copyText(text: string, source: Element) {
   selection.removeAllRanges(); selection.addRange(range);
   try { return document.execCommand('copy'); } finally { selection.removeAllRanges(); }
 }
-// A fact value with a copy pill; the pill reports success or failure for a moment, then resets.
-export function Copyable({ text }: { text: string }) {
-  const value = useRef<HTMLSpanElement>(null);
-  const timer = useRef(0);
-  const [state, setState] = useState<'' | 'done' | 'failed'>('');
-  useEffect(() => () => clearTimeout(timer.current), []);
-  const copy = async () => {
-    setState(await copyText(text, value.current!) ? 'done' : 'failed');
-    clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => setState(''), 1500);
-  };
-  return <><span ref={value}>{text}</span>
-    <button class={`ii-copy ${state}`} aria-live="polite" onClick={copy}>{t(state === 'done' ? 'common.copied' : state === 'failed' ? 'common.copyFailed' : 'common.copy')}</button></>;
+/** A path's text with a line break allowed after each separator and dot, so it wraps between names, not inside one. */
+export function breakablePath(text: string) {
+  return text.split(/(?<=[\/\\.])/).flatMap((part, index) => index ? [<wbr />, part] : [part]);
 }
-// A path that copies itself when clicked: the shown text may be shortened, the copy is always the full path.
+// A path or other value that copies itself when clicked: the shown text may be shortened, the copy is always the full text.
 export function CopyPath({ text, shown = text }: { text: string; shown?: string }) {
   const value = useRef<HTMLSpanElement>(null);
   const timer = useRef(0);
@@ -37,6 +27,6 @@ export function CopyPath({ text, shown = text }: { text: string; shown?: string 
     timer.current = window.setTimeout(() => setState(''), 1500);
   };
   return <button type="button" class={`copy-path ${state}`} title={`${text}\n${t('common.clickToCopy')}`} onClick={copy}>
-    <span ref={value}>{shown}</span>
+    <span ref={value}>{breakablePath(shown)}</span>
     {state && <em aria-live="polite">{t(state === 'done' ? 'common.copied' : 'common.copyFailed')}</em>}</button>;
 }

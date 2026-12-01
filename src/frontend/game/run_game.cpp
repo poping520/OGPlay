@@ -276,7 +276,8 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
     if (obb_path.has_value()) {
         filesystem.MountHostFile(runtime::VfsSource::obb, "/sdcard/Android/obb/" + manifest.package, *obb_path);
     }
-    MountExternalDirectory(external_directory, filesystem, external_guest_directory);
+    MountExternalDirectory(external_directory, filesystem, external_guest_directory,
+                           sandbox.temporary_root ? runtime::VfsHostWrites::overlay : runtime::VfsHostWrites::in_place);
     AttachSandbox(sandbox, manifest.package, filesystem, logger);
     filesystem.SetWorkingDirectory("/");
     std::optional<MissingDataRecorder> missing_data;

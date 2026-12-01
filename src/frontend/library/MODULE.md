@@ -11,7 +11,7 @@
 带数据包时按 copy/link/move 替换数据包及挂载设置，其他游戏设置保留，引用的旧宿主目录不删除。
 文件和设置先暂存，发布出错则回滚；回滚失败时旧文件保留于条目 `.replace-backup/` 并明确报错，后续覆盖拒绝，需人工恢复。
 进程在发布中异常退出的自动恢复尚未实现。
-`ClearSaves` 在排他库锁内持实例运行锁清空 sandbox 覆盖层（SandboxStore::Clear），保留 meta 身份（id、ANDROID_ID）、库内 APK/数据包、设置与日志；运行中或损坏条目拒绝。
+`ClearSaves` 在排他库锁内持实例运行锁清空 sandbox 覆盖层（SandboxStore::Clear），保留 meta 身份（id、ANDROID_ID）、库内 APK/数据包（游戏对数据包的原地改动不还原）、设置与日志；运行中或损坏条目拒绝。
 导入优先沿用无库条目且 meta package 一致的残留 sandbox 的最小编号 id（ReusableInstallationId，ADR-0145）。settings 校验、未知键和预留字段规则为两个 EXE 的唯一来源：读取 config/settings/meta 文件时跳过未知键，写入与修改请求仍拒绝未知键；ResolveLaunch 产出值，参数格式仅由 FormatGameRunArgs 维护。
 SettingDefinition 的 label/pending 为英文（CLI、日志），界面文案只在 Web UI 目录：字段另带 `unit`、`reserved`（预留原因代码）与
 `global_only`（只作用于启动器）。分组只在全局定义中写一次：全局表按分组与页面顺序排列，`GameSettingDefinitions`

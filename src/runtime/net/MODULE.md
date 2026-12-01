@@ -21,7 +21,7 @@ socket 对象与描述符号；AF_UNIX 与回环在进程内实现，其他目�
 - `Resolve/ReverseLookup`：数字地址、API19 hosts（localhost、ip6-localhost），联网模式再查宿主解析器。
 - `DecodeSockaddr/EncodeSockaddr/ParseNumericAddress/FormatNumericAddress/IsLoopback`：sockaddr_un/in/in6
   编解码与地址工具。
-- `NetworkMode`：`disabled`（启动器 `network_policy=disabled`，默认）、`loopback`、`online`（`allow`）。
+- `NetworkMode`：`disabled`（`network_policy=disabled`，CLI 默认；启动器设置默认 allow）、`loopback`、`online`（`allow`）。
 
 ## 不变量
 

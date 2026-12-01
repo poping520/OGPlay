@@ -23,8 +23,8 @@ ART/Dalvik、Play 服务、现代支付/社交/反作弊能力。允许进程内
 由 runtime/process 在游戏进程内模拟，exec 只运行注册的内置命令（宿主代码），不启动宿主进程。Google Play 只模拟“装有商店、未登录账号”的
 设备事实（vending/gsf 包、LVL 按设置回答且签名无效、IAB 计费不可用、商店链接静默成功），由 `google_play`
 开关控制；不实现 GMS、真实授权、购买或推送。网络由进程内 socket 栈提供（AF_UNIX、回环与 netd
-`dnsproxyd` 端点在进程内实现），只有启动器 `network_policy=allow` 时经宿主 socket 与宿主解析器真实联网，
-默认离线；TLS 默认由宿主 OpenSSL 引擎与宿主信任根承担（`tls_mode=guest` 用原版 libssl）。范围有争议时先与用户确认；用户已明确
+`dnsproxyd` 端点在进程内实现），只有 `network_policy=allow` 时经宿主 socket 与宿主解析器真实联网，
+启动器设置默认 allow，CLI 默认离线；TLS 默认由宿主 OpenSSL 引擎与宿主信任根承担（`tls_mode=guest` 用原版 libssl）。范围有争议时先与用户确认；用户已明确
 同意的决定不再补写 ADR，结论直接写进本文件或相关 `MODULE.md`。
 
 ## 架构规则

@@ -38,7 +38,7 @@ export const iconSampled = (icon: string) => !icon || sampled.has(icon);
 export const knownIconColor = (icon: string): Rgb | null => iconSampled(icon) ? sampled.get(icon) ?? fallback : null;
 // Backdrop art: the icon blurred and saturated once into a tiny bitmap that CSS only scales. A CSS blur of this size
 // is re-rasterised on every image change (and every frame of a crossfade) in the system WebView, stalling the hero.
-const BACKDROP_W = 64, BACKDROP_H = 40;
+const BACKDROP_W = 64, BACKDROP_H = 40, BACKDROP_LAYERS = 4;
 const backdrops = new Map<string, Promise<string>>();
 function blurredArt(icon: string): Promise<string> {
   let art = backdrops.get(icon);
@@ -49,6 +49,9 @@ function blurredArt(icon: string): Promise<string> {
       canvas.width = BACKDROP_W; canvas.height = BACKDROP_H;
       const context = canvas.getContext('2d', { willReadFrequently: true });
       if (!context) { resolve(''); return; }
+      // Opaque art: transparent icon corners would show the layer below through a crossfade.
+      context.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim() || '#090c16';
+      context.fillRect(0, 0, BACKDROP_W, BACKDROP_H);
       const side = BACKDROP_W;                          // cover: the square icon fills the width
       context.drawImage(image, 0, (BACKDROP_H - side) / 2, side, side);
       const pixels = context.getImageData(0, 0, BACKDROP_W, BACKDROP_H);
@@ -144,16 +147,20 @@ export function Backdrop({ item, skin }: { item: LibraryItem | undefined; skin: 
   const [layers, setLayers] = useState<{ key: number; welcome: boolean; style: Record<string, string> }[]>([]);
   const serial = useRef(0);
   const style: Record<string, string> = item ? { ...shellStyle(color), ...(art ? { backgroundImage: `url("${art}")` } : {}) } : {};
-  const signature = item ? JSON.stringify([art, style['--shell-l']]) : 'welcome';   // art: null while pending, '' when none
+  // art: null while pending, '' when none. The art hides the shell gradient, so a late icon colour adds no layer.
+  const signature = item ? JSON.stringify(art ? [art] : [art, style['--shell-l']]) : 'welcome';
   useEffect(() => {
     if (item && art === null) return;                 // wait for the blurred art instead of flashing the gradient
     const key = ++serial.current;
-    setLayers(current => [...current.slice(-1), { key, welcome: !item, style }]);
+    // Older layers stay under the fading one until it is fully opaque; quick browsing keeps only the newest few.
+    setLayers(current => [...current.slice(-(BACKDROP_LAYERS - 1)), { key, welcome: !item, style }]);
     const timer = window.setTimeout(() => setLayers(current => current.filter(layer => layer.key >= key)), 600);
     return () => window.clearTimeout(timer);
   }, [signature]);
   return <div class="backdrop" aria-hidden="true">
-    {layers.map(layer => <div key={layer.key} class={`backdrop-art glass-sky ${layer.welcome ? 'welcome' : ''}`} style={layer.style} />)}
+    <div class="backdrop-layers">
+      {layers.map(layer => <div key={layer.key} class={`backdrop-art glass-sky ${layer.welcome ? 'welcome' : ''}`} style={layer.style} />)}
+    </div>
     <div class="backdrop-fade" /><div class="backdrop-grain" />
   </div>;
 }

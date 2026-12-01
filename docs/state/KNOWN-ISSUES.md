@@ -17,9 +17,11 @@
   复核入口：CPU/GC/线程主题与现有游戏关闭路径；Windows 的稳定 payload 路径尚未实跑。
 - **位置服务**：位置更新订阅仍缺能力。
   复核入口：水果忍者的位置订阅路径，当前启动首错另见 CURRENT。
-- **网络与 TLS**：默认离线（`network_policy=allow` 才经宿主出口）；默认 TLS 为宿主 OpenSSL 3.5 与宿主信任根，
-  Linux 无 OpenSSL SDK 时宿主引擎不可用。guest 引擎（`tls_mode=guest`）仍是 OpenSSL 1.0.1 + 随附 CA，不承诺公网，
-  且 2/3 字节读写与 WANT 状态码歧义未修。游戏 .so 静态链接的 TLS 只获得 socket，不经宿主信任；URL 仍为替换类
+- **网络与 TLS**：`network_policy=allow` 才经宿主出口（启动器默认 allow，CLI 默认离线）；默认 TLS 为宿主 OpenSSL 3.5 与宿主信任根，
+  Linux 无 OpenSSL SDK 时宿主引擎不可用。guest 引擎（`tls_mode=guest`，OpenSSL 1.0.1）暂不开放，启动器隐藏该项：
+  正式 payload 不发布默认 CA 包 `/system/etc/security/cacerts.ogplay`（仓库只有测试根），`TrustManagerFactory.init(null)`
+  因缺包失败，只有游戏自带 KeyStore 时可握手；开放需把 AOSP 4.4 `system/ca-certificates` 打包为 OGPLAYCA 随 payload 注入。
+  该引擎不承诺公网，且 2/3 字节读写与 WANT 状态码歧义未修。游戏 .so 静态链接的 TLS 只获得 socket，不经宿主信任；URL 仍为替换类
   （jar: 资源、file: 未接 ROM）。SSLEngine、server TLS、AndroidKeyStore、完整 PKIX、组播成员、宿主监听、对外 IPv6 不支持。
   复核入口：`tests/runtime/guest_network_tests.cpp`、`tests/runtime/tls_trust_tests.cpp`（含 TLS-04 宿主引擎）。
 - **文件与 Looper**：Java Posix 与 native 共用 PRIVATE R/RW、只读 fd 的 SHARED R 文件映射及区间校验。

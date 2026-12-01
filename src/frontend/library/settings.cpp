@@ -631,7 +631,7 @@ const std::vector<SettingDefinition>& SettingDefinitions() {
         {"network_policy",
          "network",
          "Network policy",
-         std::string("disabled"),
+         std::string("allow"),
          {"disabled", "loopback", "allow"},
          0,
          0,

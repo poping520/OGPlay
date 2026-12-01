@@ -95,10 +95,13 @@ private:
 };
 
 // Mounts external data at /sdcard or an explicitly supplied storage subdirectory.
+// The game changes the data directory in place; an ephemeral session passes
+// overlay so its changes stay in the discarded sandbox.
 void MountExternalDirectory(
     const std::optional<std::filesystem::path>& directory,
     runtime::VirtualFileSystem& filesystem,
-    const std::optional<std::string>& guest_directory = std::nullopt);
+    const std::optional<std::string>& guest_directory = std::nullopt,
+    runtime::VfsHostWrites writes = runtime::VfsHostWrites::in_place);
 // Opens the save sandbox for this package. Persistence never degrades
 // silently: either it opens or the launch fails with a fixable message.
 [[nodiscard]] SandboxSession OpenSandbox(const SandboxOptions& options,

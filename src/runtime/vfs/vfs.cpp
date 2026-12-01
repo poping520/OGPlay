@@ -325,7 +325,8 @@ void VirtualFileSystem::Impl::MountLazy(const VfsSource source, const std::strin
                                         const std::span<const std::shared_ptr<HostFileBacking>> host_backings,
                                         const std::span<const std::string> empty_directories) {
     const auto valid_source = source == VfsSource::apk || source == VfsSource::obb || source == VfsSource::external;
-    if (!valid_source || entries.empty() || (!host_backings.empty() && host_backings.size() != entries.size()) ||
+    if (!valid_source || (entries.empty() && empty_directories.empty()) ||
+        (!host_backings.empty() && host_backings.size() != entries.size()) ||
         (writable && source != VfsSource::external)) {
         throw VfsError(kEinval, "lazy VFS mount requires a compatible source and entries");
     }
@@ -391,7 +392,8 @@ void VirtualFileSystem::Impl::MountLazy(const VfsSource source, const std::strin
     }
 }
 
-void VirtualFileSystem::Impl::MountHostDirectory(const std::string_view root, const std::filesystem::path& directory) {
+void VirtualFileSystem::Impl::MountHostDirectory(const std::string_view root, const std::filesystem::path& directory,
+                                                 const VfsHostWrites writes) {
     std::error_code error;
     const auto root_status = std::filesystem::symlink_status(directory, error);
     if (error || !std::filesystem::is_directory(root_status) || std::filesystem::is_symlink(root_status)) {
@@ -415,7 +417,14 @@ void VirtualFileSystem::Impl::MountHostDirectory(const std::string_view root, co
         if (std::filesystem::is_symlink(status)) {
             throw VfsError(kEacces, "external VFS backing contains a symbolic link");
         }
-        if (std::filesystem::is_regular_file(status)) {
+        if (std::filesystem::is_regular_file(status) && path.filename().string().ends_with(kHostTemporarySuffix)) {
+            // Residue of an in-place write that never committed; the
+            // committed file beside it is intact.
+            if (writes == VfsHostWrites::in_place) {
+                std::error_code ignored;
+                std::filesystem::remove(path, ignored);
+            }
+        } else if (std::filesystem::is_regular_file(status)) {
             const auto size = iterator->file_size(error);
             if (error) {
                 throw VfsError(kEio, "cannot size external VFS backing file");
@@ -455,10 +464,13 @@ void VirtualFileSystem::Impl::MountHostDirectory(const std::string_view root, co
             throw VfsError(kEio, "cannot continue external VFS backing enumeration");
         }
     }
-    if (entries.empty()) {
-        throw VfsError(kEinval, "external VFS backing directory has no files");
-    }
+    // In-place writes may have deleted every file; the root still mounts as a directory.
+    if (entries.empty()) empty_directories.emplace_back();
     MountLazy(VfsSource::external, root, entries, true, host_backings, empty_directories);
+    if (writes == VfsHostWrites::in_place) {
+        std::scoped_lock lock(mutex_);
+        host_write_roots_.push_back({NormalizePath(root), std::filesystem::absolute(directory).lexically_normal()});
+    }
 }
 
 void VirtualFileSystem::Impl::MountHostFile(const VfsSource source, const std::string_view root,
@@ -653,10 +665,10 @@ std::int32_t VirtualFileSystem::Impl::Open(const std::string_view path, const Vf
             throw VfsError(kEacces, "VFS path is outside the writable namespace");
         }
         const auto parent = normalized.substr(0, std::max<std::size_t>(1, normalized.rfind('/')));
-        if (tombstones_.contains(parent)) throw VfsError(kEnoent, "VFS parent directory was deleted");
         if (files_.contains(parent)) throw VfsError(kEnotdir, "VFS parent path is not a directory");
         if (!IsDirectoryLocked(parent)) throw VfsError(kEnoent, "VFS parent directory does not exist");
         auto spelling = NewPathSpellingLocked(normalized, path);
+        RequireHostNameLocked(normalized, spelling);
         const auto node_id = AllocateNodeIdLocked();
         found =
             files_.emplace(normalized, std::make_shared<File>(File{{}, 0, {}, {}, true, VfsSource::runtime, false, {}}))
@@ -664,10 +676,6 @@ std::int32_t VirtualFileSystem::Impl::Open(const std::string_view path, const Vf
         found->second->node_id = found->second->inode = node_id;
         found->second->canonical_path = normalized;
         found->second->spelling = std::move(spelling);
-        // Creation makes the path visible immediately. The host-side
-        // tombstone is cleared at the next flush, but it must stop
-        // shadowing the new in-memory node in this session now.
-        tombstones_.erase(normalized);
         MarkOverlayLocked(normalized, *found->second);
         SetNodeSizeDirtyLocked(*found->second, 0, !found->second->overlay_path.empty());
     }
@@ -1684,8 +1692,9 @@ void VirtualFileSystem::MountLazyReadOnly(const VfsSource source, const std::str
     impl_->MountLazy(source, root, entries, false);
 }
 
-void VirtualFileSystem::MountHostDirectory(const std::string_view root, const std::filesystem::path& directory) {
-    impl_->MountHostDirectory(root, directory);
+void VirtualFileSystem::MountHostDirectory(const std::string_view root, const std::filesystem::path& directory,
+                                           const VfsHostWrites writes) {
+    impl_->MountHostDirectory(root, directory, writes);
 }
 
 void VirtualFileSystem::MountHostFile(const VfsSource source, const std::string_view root,

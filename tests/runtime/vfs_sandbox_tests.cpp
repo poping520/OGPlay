@@ -8,7 +8,9 @@
 #include <algorithm>
 #include <array>
 #include <filesystem>
+#include <fstream>
 #include <functional>
+#include <iterator>
 #include <set>
 #include <string>
 #include <string_view>
@@ -58,6 +60,17 @@ void WriteThrough(VirtualFileSystem& vfs, const std::string_view path, const std
     const auto bytes = Bytes(text);
     CHECK(vfs.Write(descriptor, bytes) == bytes.size());
     vfs.Close(descriptor);  // close is a flush point
+}
+
+void WriteHostFile(const std::filesystem::path& path, const std::string_view text) {
+    std::ofstream output(path, std::ios::binary);
+    output.write(text.data(), static_cast<std::streamsize>(text.size()));
+    REQUIRE(output);
+}
+
+[[nodiscard]] std::string HostText(const std::filesystem::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
 }
 
 [[nodiscard]] std::string ReadAll(VirtualFileSystem& vfs, const std::string_view path) {
@@ -364,7 +377,7 @@ TEST_CASE("VFS sandbox keeps guest writes across two sessions") {
     CHECK(vfs.ListDirectory("/sdcard/game") == std::vector<VfsDirectoryEntry>{{"saves", true}});
 }
 
-TEST_CASE("VFS sandbox overlays and tombstones a read-only base layer") {
+TEST_CASE("VFS sandbox overlays a base layer and keeps its deletions to the session") {
     const TemporaryRoot root("overlay");
     const std::array base{std::byte{'b'}, std::byte{'a'}, std::byte{'s'}, std::byte{'e'}};
     const std::vector<VfsMountEntry> entries{{"keep.dat", {base.begin(), base.end()}},
@@ -380,53 +393,24 @@ TEST_CASE("VFS sandbox overlays and tombstones a read-only base layer") {
         CHECK(ReadAll(vfs, "/sdcard/data/shadowed.dat") == "base");
         WriteThrough(vfs, "/sdcard/data/shadowed.dat", "overlay");
         vfs.RemoveFile("/sdcard/data/deleted.dat");
-        // Deleting the overlay copy must not resurrect the base file.
         CHECK(ErrnoOf([&] { static_cast<void>(vfs.Stat("/sdcard/data/deleted.dat")); }) == 2);
+        CHECK(vfs.ListDirectory("/sdcard/data") ==
+              std::vector<VfsDirectoryEntry>{{"keep.dat", false}, {"shadowed.dat", false}});
         vfs.FlushAll();
+        // Nothing records a deletion: only the rewritten file reaches the sandbox.
+        REQUIRE(store->Entries().size() == 1U);
+        CHECK(store->Entries().front().path == "/sdcard/data/shadowed.dat");
     }
 
     auto store = SandboxStore::Open(root.path, kPackage, kPackage);
     VirtualFileSystem vfs;
-    // The base layer is mounted again exactly as before: it was never
-    // written to.
     vfs.Mount(VfsSource::external, "/sdcard/data", entries);
     vfs.AttachSandbox(*store, kWritableRoots);
 
     CHECK(ReadAll(vfs, "/sdcard/data/keep.dat") == "base");
     CHECK(ReadAll(vfs, "/sdcard/data/shadowed.dat") == "overlay");
-    CHECK(ErrnoOf([&] { static_cast<void>(vfs.Stat("/sdcard/data/deleted.dat")); }) == 2);
-    // A tombstoned path must not show up in enumeration either.
-    CHECK(vfs.ListDirectory("/sdcard/data") ==
-          std::vector<VfsDirectoryEntry>{{"keep.dat", false}, {"shadowed.dat", false}});
-}
-
-TEST_CASE("VFS sandbox deletion never resurrects a previously shadowed base file") {
-    const TemporaryRoot root("rewrite-delete-restart");
-    const auto base = Bytes("old-save");
-    const std::vector<VfsMountEntry> entries{{"save.dat", base}};
-
-    {
-        auto store = SandboxStore::Open(root.path, kPackage, kPackage);
-        VirtualFileSystem vfs;
-        vfs.Mount(VfsSource::external, "/sdcard/data", entries);
-        vfs.AttachSandbox(*store, kWritableRoots);
-        WriteThrough(vfs, "/sdcard/data/save.dat", "new-save");
-    }
-    {
-        auto store = SandboxStore::Open(root.path, kPackage, kPackage);
-        VirtualFileSystem vfs;
-        vfs.Mount(VfsSource::external, "/sdcard/data", entries);
-        vfs.AttachSandbox(*store, kWritableRoots);
-        CHECK(ReadAll(vfs, "/sdcard/data/save.dat") == "new-save");
-        vfs.RemoveFile("/sdcard/data/save.dat");
-    }
-
-    auto store = SandboxStore::Open(root.path, kPackage, kPackage);
-    VirtualFileSystem vfs;
-    vfs.Mount(VfsSource::external, "/sdcard/data", entries);
-    vfs.AttachSandbox(*store, kWritableRoots);
-    CHECK(ErrnoOf([&] { static_cast<void>(vfs.Stat("/sdcard/data/save.dat")); }) == 2);
-    CHECK(vfs.ListDirectory("/sdcard/data").empty());
+    // An overlay base file the guest deleted comes back with its base layer.
+    CHECK(ReadAll(vfs, "/sdcard/data/deleted.dat") == "base");
 }
 
 TEST_CASE("VFS sandbox reopens after rmdir of a directory whose files were deleted") {
@@ -481,7 +465,7 @@ TEST_CASE("VFS sandbox reopens after rmdir of a directory whose files were delet
     CHECK(ErrnoOf([&] { static_cast<void>(vfs.Stat(unpack + "/b.dat")); }) == 2);
 }
 
-TEST_CASE("VFS sandbox recreate clears a tombstone before close and persists read-only create") {
+TEST_CASE("VFS sandbox recreate after delete persists a read-only create") {
     const TemporaryRoot root("delete-recreate");
     const auto base = Bytes("base");
     const std::vector<VfsMountEntry> entries{{"save.dat", base}};
@@ -496,8 +480,7 @@ TEST_CASE("VFS sandbox recreate clears a tombstone before close and persists rea
         const auto descriptor = vfs.Open("/sdcard/data/save.dat", {.read = true, .create = true});
         CHECK(vfs.Stat("/sdcard/data/save.dat").size == 0);
         CHECK(vfs.ListDirectory("/sdcard/data") == std::vector<VfsDirectoryEntry>{{"save.dat", false}});
-        // A second delete must see the recreated node rather than the stale
-        // in-memory tombstone.
+        // A second delete must see the recreated node.
         vfs.RemoveFile("/sdcard/data/save.dat");
         vfs.Close(descriptor);
 
@@ -513,41 +496,112 @@ TEST_CASE("VFS sandbox recreate clears a tombstone before close and persists rea
     CHECK(ReadAll(vfs, "/sdcard/data/save.dat").empty());
 }
 
-TEST_CASE("VFS sandbox keeps emptied mounted directories and hides deleted ones across sessions") {
-    const TemporaryRoot root("mounted-directories");
-    const std::vector<VfsMountEntry> entries{{"keep/a.dat", Bytes("a")}, {"gone/sub/b.dat", Bytes("b")}};
+TEST_CASE("VFS sandbox changes a host data directory in place across sessions") {
+    const TemporaryRoot root("in-place");
+    const auto data = root.path / "data";
+    std::filesystem::create_directories(data / "Saves");
+    std::filesystem::create_directories(data / "gone" / "sub");
+    WriteHostFile(data / "save.dat", "old-save");
+    WriteHostFile(data / "level.bin", "level");
+    WriteHostFile(data / "gone" / "sub" / "b.dat", "b");
+    WriteHostFile(data / "Saves" / "slot.sav", "slot");
     const auto session = [&](const auto& body) {
         auto store = SandboxStore::Open(root.path, kPackage, kPackage);
         VirtualFileSystem vfs;
-        vfs.Mount(VfsSource::external, "/sdcard/data", entries);
+        vfs.MountHostDirectory("/sdcard/game", data);
         vfs.AttachSandbox(*store, kWritableRoots);
-        body(vfs, *store);
+        body(vfs);
         vfs.FlushAll();
+        // The data directory is not sandbox state.
+        CHECK(store->Entries().empty());
+        CHECK(store->UsedBytes() == 0);
     };
-    session([](VirtualFileSystem& vfs, SandboxStore& store) {
-        CHECK(store.Entries().empty());  // mounted directories are not overlay state
-        vfs.RemoveFile("/sdcard/data/keep/a.dat");
-        vfs.RemoveFile("/sdcard/data/gone/sub/b.dat");
-        vfs.RemoveDirectory("/sdcard/data/gone/sub");
-        vfs.RemoveDirectory("/sdcard/data/gone");
-        CHECK(vfs.ListDirectory("/sdcard/data") == std::vector<VfsDirectoryEntry>{{"keep", true}});
+    session([&](VirtualFileSystem& vfs) {
+        WriteThrough(vfs, "/sdcard/game/save.dat", "new-save");
+        CHECK(HostText(data / "save.dat") == "new-save");
+        vfs.RemoveFile("/sdcard/game/level.bin");
+        CHECK_FALSE(std::filesystem::exists(data / "level.bin"));
+        vfs.RemoveFile("/sdcard/game/gone/sub/b.dat");
+        vfs.RemoveDirectory("/sdcard/game/gone/sub");
+        vfs.RemoveDirectory("/sdcard/game/gone");
+        CHECK_FALSE(std::filesystem::exists(data / "gone"));
+        vfs.CreateDirectory("/sdcard/game/made");
+        CHECK(std::filesystem::is_directory(data / "made"));
+        // A new file below an existing directory keeps the host directory name.
+        WriteThrough(vfs, "/sdcard/game/saves/next.sav", "next");
+        CHECK(HostText(data / "Saves" / "next.sav") == "next");
+        WriteThrough(vfs, "/sdcard/game/made/tmp.sav", "moved");
+        vfs.Rename("/sdcard/game/made/tmp.sav", "/sdcard/game/made/final.sav");
+        CHECK_FALSE(std::filesystem::exists(data / "made" / "tmp.sav"));
+        CHECK(HostText(data / "made" / "final.sav") == "moved");
+        // Moving between the data directory and the sandbox moves the file.
+        WriteThrough(vfs, "/data/data/com.example.game/out.sav", "out");
+        vfs.Rename("/data/data/com.example.game/out.sav", "/sdcard/game/in.sav");
+        CHECK(HostText(data / "in.sav") == "out");
+        vfs.Rename("/sdcard/game/Saves/slot.sav", "/data/data/com.example.game/slot.sav");
+        CHECK_FALSE(std::filesystem::exists(data / "Saves" / "slot.sav"));
+        vfs.RemoveFile("/data/data/com.example.game/slot.sav");
+        // Names a host cannot store as is are refused up front.
+        CHECK(ErrnoOf([&] { static_cast<void>(vfs.Open("/sdcard/game/a:b", {.write = true, .create = true})); }) == 22);
+        CHECK(ErrnoOf([&] { vfs.CreateDirectory("/sdcard/game/con"); }) == 22);
+        CHECK(ErrnoOf([&] { vfs.RemoveDirectory("/sdcard/game"); }) == 16);
     });
-    session([](VirtualFileSystem& vfs, SandboxStore&) {
-        CHECK(vfs.ListDirectory("/sdcard/data") == std::vector<VfsDirectoryEntry>{{"keep", true}});
-        CHECK(ErrnoOf([&] { static_cast<void>(vfs.Stat("/sdcard/data/gone")); }) == 2);
-        CHECK(ErrnoOf([&] { vfs.CreateDirectory("/sdcard/data/gone/sub"); }) == 2);
-        CHECK(ErrnoOf([&] {
-                  static_cast<void>(vfs.Open("/sdcard/data/gone/b.dat", {.write = true, .create = true}));
-              }) == 2);
-        WriteThrough(vfs, "/sdcard/data/keep/a.dat", "new");
-        vfs.CreateDirectory("/sdcard/data/gone");
-        CHECK(vfs.ListDirectory("/sdcard/data/gone").empty());
-        WriteThrough(vfs, "/sdcard/data/gone/c.dat", "c");
+    session([&](VirtualFileSystem& vfs) {
+        CHECK(ReadAll(vfs, "/sdcard/game/save.dat") == "new-save");
+        CHECK(ErrnoOf([&] { static_cast<void>(vfs.Stat("/sdcard/game/level.bin")); }) == 2);
+        CHECK(ErrnoOf([&] { static_cast<void>(vfs.Stat("/sdcard/game/gone")); }) == 2);
+        CHECK(vfs.Stat("/sdcard/game/made").is_directory);
+        CHECK(ReadAll(vfs, "/sdcard/game/made/final.sav") == "moved");
+        CHECK(ReadAll(vfs, "/sdcard/game/Saves/next.sav") == "next");
+        CHECK(ReadAll(vfs, "/sdcard/game/in.sav") == "out");
+        // Emptying the data directory leaves a directory that still mounts.
+        for (const auto* file : {"save.dat", "in.sav", "made/final.sav", "Saves/next.sav"})
+            vfs.RemoveFile(std::string("/sdcard/game/") + file);
+        vfs.RemoveDirectory("/sdcard/game/made");
+        vfs.RemoveDirectory("/sdcard/game/Saves");
     });
-    session([](VirtualFileSystem& vfs, SandboxStore&) {
-        CHECK(ReadAll(vfs, "/sdcard/data/keep/a.dat") == "new");
-        CHECK(vfs.ListDirectory("/sdcard/data/gone") == std::vector<VfsDirectoryEntry>{{"c.dat", false}});
-    });
+    CHECK(std::filesystem::is_empty(data));
+    session([&](VirtualFileSystem& vfs) { CHECK(vfs.ListDirectory("/sdcard/game").empty()); });
+}
+
+TEST_CASE("VFS sandbox in-place host mount wins over sandbox copies and clears write residue") {
+    const TemporaryRoot root("in-place-owner");
+    const auto data = root.path / "data";
+    std::filesystem::create_directories(data);
+    WriteHostFile(data / "save.dat", "host");
+    WriteHostFile(data / "save.dat.__ogplay_tmp__", "half");
+    {
+        auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+        store->WriteFileAtomic("/sdcard/game/save.dat", Bytes("stale"));
+    }
+    auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+    VirtualFileSystem vfs;
+    vfs.MountHostDirectory("/sdcard/game", data);
+    vfs.AttachSandbox(*store, kWritableRoots);
+    CHECK(ReadAll(vfs, "/sdcard/game/save.dat") == "host");
+    CHECK(vfs.ListDirectory("/sdcard/game") == std::vector<VfsDirectoryEntry>{{"save.dat", false}});
+    CHECK_FALSE(std::filesystem::exists(data / "save.dat.__ogplay_tmp__"));
+}
+
+TEST_CASE("VFS sandbox overlay host mount leaves the host directory untouched") {
+    const TemporaryRoot root("overlay-host");
+    const auto data = root.path / "data";
+    std::filesystem::create_directories(data);
+    WriteHostFile(data / "save.dat", "host");
+    WriteHostFile(data / "level.bin", "level");
+    auto store = SandboxStore::Open(root.path, kPackage, kPackage);
+    VirtualFileSystem vfs;
+    vfs.MountHostDirectory("/sdcard/game", data, VfsHostWrites::overlay);
+    vfs.AttachSandbox(*store, kWritableRoots);
+    WriteThrough(vfs, "/sdcard/game/save.dat", "changed");
+    WriteThrough(vfs, "/sdcard/game/new.dat", "new");
+    vfs.RemoveFile("/sdcard/game/level.bin");
+    vfs.FlushAll();
+    CHECK(ReadAll(vfs, "/sdcard/game/save.dat") == "changed");
+    CHECK(HostText(data / "save.dat") == "host");
+    CHECK(HostText(data / "level.bin") == "level");
+    CHECK_FALSE(std::filesystem::exists(data / "new.dat"));
+    CHECK(Text(store->ReadFile("/sdcard/game/new.dat")) == "new");
 }
 
 TEST_CASE("VFS sandbox refuses writes outside the writable namespace") {
@@ -797,13 +851,6 @@ TEST_CASE("VFS directory listing survives children whose own stat fails") {
         REQUIRE(found != entries.end());
         return *found;
     };
-    SUBCASE("a backing publishes a child under a removed directory") {
-        vfs.CreateDirectory("/sdcard/cache");
-        const auto old = vfs.Stat("/sdcard/cache").inode;
-        vfs.RemoveDirectory("/sdcard/cache");
-        vfs.PutFile("/sdcard/cache/file", {}, false);
-        CHECK(find_entry(vfs.ListDirectory("/sdcard")).inode != old);
-    }
     SUBCASE("alias without its target") {
         vfs.CreateDirectory("/sdcard/cache");
         vfs.AddPathAlias("/sdcard/cache", "/data/missing");

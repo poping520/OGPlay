@@ -422,7 +422,9 @@ TEST_CASE("AssetManager openFd rejects a compressed APK entry") {
 
 TEST_CASE("Parcel and asset file descriptors preserve VFS identity and range") {
     FileVm vm;
-    vm.vfs.MountHostDirectory("/sdcard", std::filesystem::path{OGPLAY_SOURCE_DIR} / "tests/fixtures/audio");
+    // Overlay: the repository fixtures must never be written in place.
+    vm.vfs.MountHostDirectory("/sdcard", std::filesystem::path{OGPLAY_SOURCE_DIR} / "tests/fixtures/audio",
+                              VfsHostWrites::overlay);
     const auto file = vm.NewFile("/sdcard/short-vorbis.ogg");
     const auto pfd_class = vm.linker.ResolveDescriptor("Landroid/os/ParcelFileDescriptor;");
     const auto open =

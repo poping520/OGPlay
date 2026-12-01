@@ -1276,9 +1276,11 @@ TEST_CASE("VFS host directory mount rejects unsafe and ambiguous trees transacti
     }
     std::filesystem::remove_all(root);
     std::filesystem::create_directories(root);
+    // A data directory the game emptied in place still mounts as a directory.
     ogplay::runtime::VirtualFileSystem empty_vfs;
-    CHECK_THROWS_AS(empty_vfs.MountHostDirectory("/sdcard/game", root),
-                    ogplay::runtime::VfsError);
+    empty_vfs.MountHostDirectory("/sdcard/game", root);
+    CHECK(empty_vfs.Stat("/sdcard/game").is_directory);
+    CHECK(empty_vfs.ListDirectory("/sdcard/game").empty());
     std::filesystem::remove_all(root);
 }
 

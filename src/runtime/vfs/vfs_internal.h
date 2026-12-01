@@ -72,6 +72,9 @@ struct VfsCharacterDeviceState final {
     VfsCharacterDeviceOptions options;
 };
 
+// Suffix of an in-place host write before its atomic rename; never a guest file.
+inline constexpr std::string_view kHostTemporarySuffix = ".__ogplay_tmp__";
+
 struct File final {
     File() = default;
 
@@ -115,6 +118,9 @@ struct File final {
     // rename carries the persistence identity with the node.
     bool dirty{};
     std::string overlay_path;
+    // overlay_path lies in an in-place host directory mount: persistence goes
+    // to that host file and the sandbox quota does not count it.
+    bool in_place{};
     // Bytes already counted by SandboxStore::UsedBytes. Dirty quota checks
     // replace this amount with the node's current in-memory size.
     std::uint64_t persisted_size{};
@@ -262,7 +268,7 @@ public:
     void MountLazy(VfsSource source, std::string_view root, std::span<const VfsLazyMountEntry> entries, bool writable,
                    std::span<const std::shared_ptr<HostFileBacking>> host_backings = {},
                    std::span<const std::string> empty_directories = {});
-    void MountHostDirectory(std::string_view root, const std::filesystem::path& directory);
+    void MountHostDirectory(std::string_view root, const std::filesystem::path& directory, VfsHostWrites writes);
     void MountHostFile(VfsSource source, std::string_view root, const std::filesystem::path& file);
     void AddPathAlias(std::string_view alias, std::string_view target);
     void SetWorkingDirectory(std::string_view path);
@@ -363,8 +369,18 @@ public:
     // running dirty-byte aggregate consistent so quota checks stay O(1)
     // instead of rescanning every file per write.
     void SetNodeSizeDirtyLocked(File& file, std::uint64_t size, bool dirty);
-    void PersistDirectoryLocked(const std::string& path);
-    void PersistRemovalLocked(const std::string& path);
+    // spelling is the node's guest spelling; in-place host mounts use it for host names.
+    void PersistDirectoryLocked(const std::string& path, std::string_view spelling);
+    void PersistRemovalLocked(const std::string& path, std::string_view spelling);
+    struct HostWriteRoot final {
+        std::string root;  // canonical guest mount root
+        std::filesystem::path directory;
+    };
+    [[nodiscard]] const HostWriteRoot* HostWriteRootLocked(std::string_view path) const;
+    [[nodiscard]] std::filesystem::path HostWritePathLocked(const HostWriteRoot& root, const std::string& path,
+                                                            std::string_view spelling) const;
+    // A new name in an in-place host mount must be one every host accepts as is; EINVAL otherwise.
+    void RequireHostNameLocked(const std::string& path, std::string_view spelling) const;
     [[nodiscard]] std::int32_t AllocateDescriptor() const;
     [[nodiscard]] std::shared_ptr<OpenFile> FindDescriptor(std::int32_t descriptor) const;
     // The calling thread's table (VfsThreadBinding, else table 0).
@@ -422,8 +438,8 @@ public:
     // Sandbox overlay (ADR-0020). Absent until AttachSandbox.
     SandboxStore* sandbox_{};
     std::vector<std::string> writable_roots_;
-    // Paths the guest deleted that the read-only base layer still provides.
-    std::set<std::string, std::less<>> tombstones_;
+    // Host directory mounts whose files the attached sandbox changes in place.
+    std::vector<HostWriteRoot> host_write_roots_;
     // Σ over dirty overlay nodes of (size - persisted_size), maintained by
     // SetNodeSizeDirtyLocked and FlushFileLocked. Sizes are bounded by the
     // sandbox quota and host memory, so a signed 64-bit delta cannot wrap.

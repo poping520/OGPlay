@@ -127,6 +127,9 @@ struct VfsOpenStatus final {
 // sandbox: backed by the per-title persistent overlay (ADR-0020).
 enum class VfsSource : std::uint8_t { runtime, apk, obb, external, sandbox };
 
+// Where an attached sandbox persists guest changes below a host directory mount.
+enum class VfsHostWrites : std::uint8_t { in_place, overlay };
+
 struct VfsMountEntry final {
     std::string path;
     std::vector<std::byte> contents;
@@ -365,7 +368,11 @@ public:
     void PutReadOnlyFile(std::string_view path, std::uint64_t size, VfsReadAtLoader read_at);
     void Mount(VfsSource source, std::string_view root, std::span<const VfsMountEntry> entries);
     void MountLazyReadOnly(VfsSource source, std::string_view root, std::span<const VfsLazyMountEntry> entries);
-    void MountHostDirectory(std::string_view root, const std::filesystem::path& directory);
+    // With a sandbox attached, in_place writes, creates and deletes the host
+    // files themselves; overlay leaves the host directory untouched and keeps
+    // changes in the sandbox, where a deletion lasts only for the session.
+    void MountHostDirectory(std::string_view root, const std::filesystem::path& directory,
+                            VfsHostWrites writes = VfsHostWrites::in_place);
     void MountHostFile(VfsSource source, std::string_view root, const std::filesystem::path& file);
     // Canonicalizes a path prefix onto an already mounted namespace. Both
     // spellings then address the same nodes and overlay.

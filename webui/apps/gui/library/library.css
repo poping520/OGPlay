@@ -12,10 +12,15 @@
 
 /* backdrop: blurred icon art, vignette, grain */
 .backdrop { position: absolute; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; }
-/* art arrives pre-blurred (cartridge.tsx) and is only scaled here; layers fade in by opacity, no CSS filter */
+/* art arrives pre-blurred (cartridge.tsx) and is only scaled here; layers fade in by opacity, no CSS filter. Each
+   layer is opaque and the group carries the translucency, so a new layer fading in over the old one never lets the
+   two add up, and dropping the covered layer afterwards changes nothing on screen. */
+.backdrop-layers { position: absolute; inset: 0; opacity: .55; }
 .backdrop-art { position: absolute; inset: -10%; background: radial-gradient(circle at 70% 40%, var(--shell-l, #2f86eb), var(--shell-d, #090c16) 70%) center / cover;
-  opacity: .55; animation: backdrop-in .5s ease both; will-change: opacity; }
-.backdrop-art.welcome { background: radial-gradient(circle at 70% 35%, #2f86eb, transparent 55%), radial-gradient(circle at 30% 70%, #ffc21a, transparent 55%); opacity: .35; }
+  animation: backdrop-in .5s ease both; will-change: opacity; }
+/* the brand glow at .35 overall: colours pre-mixed with the page so the layer stays opaque inside the .55 group */
+.backdrop-art.welcome { background: radial-gradient(circle at 70% 35%, color-mix(in srgb, #2f86eb 64%, var(--bg)), transparent 55%),
+  radial-gradient(circle at 30% 70%, color-mix(in srgb, #ffc21a 64%, var(--bg)), transparent 55%), var(--bg); }
 @keyframes backdrop-in { from { opacity: 0; } }
 .backdrop-fade { position: absolute; inset: 0; background: radial-gradient(70% 60% at 75% 35%, transparent, rgba(9,12,22,.6) 70%),
   linear-gradient(180deg, rgba(9,12,22,.2), rgba(9,12,22,0) 30%, rgba(9,12,22,.85) 68%, var(--bg) 100%); }
@@ -333,7 +338,7 @@
 /* ================================================================== skin-glass · 玻璃紫
    Tokens, sky, pills, keys and the dialog surface come from ui-kit; accents follow --accent. Here: the backdrop
    layers (sky without art or vignette), the shapes and the glows this screen draws itself. */
-.console.skin-glass .backdrop-art { opacity: 1; }
+.console.skin-glass .backdrop-layers { opacity: 1; }
 .console.skin-glass .backdrop-fade { display: none; }
 .console.skin-glass .backdrop-grain { opacity: .06; }
 .console.skin-glass .pill { border-radius: 18px; }

@@ -1,11 +1,14 @@
 // Directory/metadata operations and the per-title sandbox overlay
-// (ADR-0020, docs/design/storage-security.md). Resolution order is
-// overlay file, then overlay tombstone (absent), then the read-only base
-// layer; writes inside the writable namespace land in the overlay and reach
-// the host at the enumerated flush points.
+// (ADR-0020, docs/design/storage-security.md). An overlay file wins over the
+// base layer; writes inside the writable namespace reach the host at the
+// enumerated flush points, either in the sandbox or, below an in-place host
+// directory mount, in that host directory itself.
 
 #include <algorithm>
+#include <array>
+#include <fstream>
 #include <limits>
+#include <system_error>
 #include <utility>
 
 #include "vfs_internal.h"
@@ -41,6 +44,49 @@ enum class Volume : std::uint32_t { rootfs = 1, data, sdcard, system, proc, dev,
     }
     id &= static_cast<std::uint64_t>(INT64_MAX);
     return id == 0 ? 1 : id;
+}
+
+// Names every supported host stores unchanged (the Windows rules are the strictest).
+[[nodiscard]] bool PortableHostName(const std::string_view name) {
+    if (name.empty() || name == "." || name == ".." || name.size() > 255U || name.back() == '.' || name.back() == ' ')
+        return false;
+    for (const auto character : name) {
+        const auto value = static_cast<unsigned char>(character);
+        if (value < 0x20U || value == 0x7fU ||
+            std::string_view(R"(<>:"|?*\)").find(character) != std::string_view::npos)
+            return false;
+    }
+    static constexpr std::array<std::string_view, 22> kReserved{
+        "con",  "prn",  "aux",  "nul",  "com1", "com2", "com3", "com4", "com5", "com6", "com7",
+        "com8", "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9"};
+    std::string stem(name.substr(0, name.find('.')));
+    for (auto& character : stem)
+        if (character >= 'A' && character <= 'Z') character = static_cast<char>(character - 'A' + 'a');
+    return std::ranges::find(kReserved, stem) == kReserved.end();
+}
+
+// tmp + rename beside the target: a crash leaves the old or the new file.
+void WriteHostFileAtomic(const std::filesystem::path& target, const std::span<const std::byte> contents) {
+    std::error_code error;
+    std::filesystem::create_directories(target.parent_path(), error);
+    if (error) throw VfsError(kEio, "cannot create a host directory");
+    auto temporary = target;
+    temporary += std::string(kHostTemporarySuffix);
+    {
+        std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+        if (output && !contents.empty())
+            output.write(reinterpret_cast<const char*>(contents.data()), static_cast<std::streamsize>(contents.size()));
+        if (!output) {
+            output.close();
+            std::filesystem::remove(temporary, error);
+            throw VfsError(kEio, "cannot write a host file");
+        }
+    }
+    std::filesystem::rename(temporary, target, error);
+    if (error) {
+        std::filesystem::remove(temporary, error);
+        throw VfsError(kEio, "cannot replace a host file");
+    }
 }
 
 [[nodiscard]] constexpr GuestFileSystemStats SyntheticVolumeStats(std::string_view name, std::uint32_t type,
@@ -145,9 +191,6 @@ VfsFileInfo VirtualFileSystem::Impl::Stat(const std::string_view path) const {
 }
 
 VfsFileInfo VirtualFileSystem::Impl::StatLocked(const std::string& normalized) const {
-    if (tombstones_.contains(normalized)) {
-        throw VfsError(kEnoent, "VFS file was deleted");
-    }
     const auto found = files_.find(normalized);
     if (found != files_.end()) {
         if (found->second->generated && !found->second->generated->active)
@@ -191,8 +234,7 @@ GuestFileSystemStats VirtualFileSystem::Impl::VolumeStatsLocked(std::string_view
     std::uint64_t nodes = 0;
     for (auto it = files_.lower_bound("/system"); it != files_.end() && it->first.starts_with("/system"); ++it) {
         const auto& [name, file] = *it;
-        if ((name != "/system" && !name.starts_with("/system/")) || tombstones_.contains(name) ||
-            (file->generated && !file->generated->active) ||
+        if ((name != "/system" && !name.starts_with("/system/")) || (file->generated && !file->generated->active) ||
             (file->character_device && !file->character_device->active))
             continue;
         if (file->size > UINT64_MAX - bytes) throw VfsError(75, "system volume size exceeds statistics range");
@@ -201,7 +243,7 @@ GuestFileSystemStats VirtualFileSystem::Impl::VolumeStatsLocked(std::string_view
     }
     for (auto it = directories_.lower_bound("/system"); it != directories_.end() && it->first.starts_with("/system");
          ++it) {
-        if (IsSystemPartitionPath(it->first) && !tombstones_.contains(it->first)) ++nodes;
+        if (IsSystemPartitionPath(it->first)) ++nodes;
     }
     stats.values[2] = bytes / kFilesystemBlockSize + (bytes % kFilesystemBlockSize != 0);
     stats.values[5] = nodes;
@@ -220,12 +262,12 @@ GuestFileSystemStats VirtualFileSystem::Impl::SandboxStatsLocked(std::uint32_t f
     if (used < 0 || static_cast<std::uint64_t>(used) > quota)
         throw VfsError(5, "sandbox dirty quota accounting is inconsistent");
     // Persisted metadata and pending new overlay files share the same entry
-    // budget. Immutable base entries and tombstones do not consume it.
+    // budget. Immutable base entries and in-place host files do not consume it.
     std::set<std::string, std::less<>> entries;
     for (const auto& entry : sandbox_->Entries())
-        if (!entry.is_tombstone) entries.insert(NormalizePath(entry.path));
+        entries.insert(NormalizePath(entry.path));
     for (const auto& [_, file] : files_)
-        if (file->dirty && !file->overlay_path.empty()) entries.insert(file->overlay_path);
+        if (file->dirty && !file->overlay_path.empty() && !file->in_place) entries.insert(file->overlay_path);
     const auto entry_quota = sandbox_->EntryQuota();
     const auto free_entries = entry_quota > entries.size() ? entry_quota - entries.size() : 0;
     const auto fsid = FilesystemId(sandbox_->InstallationId() + "/" + sandbox_->Package());
@@ -233,7 +275,7 @@ GuestFileSystemStats VirtualFileSystem::Impl::SandboxStatsLocked(std::uint32_t f
     const auto free = (quota - static_cast<std::uint64_t>(used)) / block;
     // Explicit virtual quota volume: no reserved blocks or mount-option
     // flags. namemax is the existing encoded backing-name upper bound;
-    // escaping/tombstone overhead can reject a guest name sooner.
+    // escaping overhead can reject a guest name sooner.
     return {{block, block, quota / block, free, free, entry_quota, free_entries, free_entries, fsid, 0,
              SandboxStore::MaximumEncodedNameBytes()},
             filesystem_type};
@@ -253,7 +295,6 @@ std::vector<VfsDirectoryEntry> VirtualFileSystem::Impl::ListDirectory(const std:
         const auto slash = remainder.find('/');
         const bool is_leaf = slash == std::string_view::npos;
         const bool is_directory = !is_leaf || leaf_is_directory;
-        if (!is_directory && tombstones_.contains(key)) return;
         const auto name = remainder.substr(0, slash);
         auto& entry = children[std::string(name)];
         if (entry.name.empty() || (is_directory && !entry.is_directory) || (is_leaf && leaf_is_directory)) {
@@ -355,21 +396,70 @@ bool VirtualFileSystem::Impl::IsWritableNamespaceLocked(const std::string& path)
     return false;
 }
 
-void VirtualFileSystem::Impl::MarkOverlayLocked(const std::string& path, File& file) {
-    if (sandbox_ == nullptr || !IsWritableNamespaceLocked(path)) return;
-    file.overlay_path = path;
-}
-
 namespace {
 
 // A dirty overlay node holds (size - persisted_size) bytes that the store
-// has not seen yet; everything else contributes nothing.
+// has not seen yet; everything else contributes nothing. In-place host
+// files live outside the sandbox quota.
 [[nodiscard]] std::int64_t DirtyContribution(const File& file) {
-    if (!file.dirty || file.overlay_path.empty()) return 0;
+    if (!file.dirty || file.overlay_path.empty() || file.in_place) return 0;
     return static_cast<std::int64_t>(file.size) - static_cast<std::int64_t>(file.persisted_size);
 }
 
 }  // namespace
+
+const VirtualFileSystem::Impl::HostWriteRoot*
+VirtualFileSystem::Impl::HostWriteRootLocked(const std::string_view path) const {
+    for (const auto& root : host_write_roots_) {
+        if (path == root.root ||
+            (path.starts_with(root.root) && path.size() > root.root.size() && path[root.root.size()] == '/'))
+            return &root;
+    }
+    return nullptr;
+}
+
+std::filesystem::path VirtualFileSystem::Impl::HostWritePathLocked(const HostWriteRoot& root, const std::string& path,
+                                                                   const std::string_view spelling) const {
+    // ASCII folding keeps the length, so a matching spelling lines up byte for byte.
+    const std::string_view spelled = spelling.size() == path.size() ? spelling : std::string_view(path);
+    auto host = root.directory;
+    for (auto cursor = root.root.size() + 1U; cursor < path.size();) {
+        const auto end = std::min(path.find('/', cursor), path.size());
+        auto name = spelled.substr(cursor, end - cursor);
+        // An existing directory keeps the name it already has on the host.
+        if (end != path.size()) {
+            if (const auto directory = directories_.find(std::string_view(path).substr(0, end));
+                directory != directories_.end() && directory->second.size() == end)
+                name = std::string_view(directory->second).substr(cursor, end - cursor);
+        }
+        host /= std::string(name);
+        cursor = end + 1U;
+    }
+    return host;
+}
+
+void VirtualFileSystem::Impl::RequireHostNameLocked(const std::string& path, const std::string_view spelling) const {
+    if (sandbox_ == nullptr || HostWriteRootLocked(path) == nullptr) return;
+    const auto spelled = spelling.size() == path.size() ? spelling : std::string_view(path);
+    if (!PortableHostName(spelled.substr(spelled.rfind('/') + 1U)))
+        throw VfsError(kEinval, "name cannot be stored in the host data directory");
+}
+
+void VirtualFileSystem::Impl::MarkOverlayLocked(const std::string& path, File& file) {
+    if (sandbox_ == nullptr || !IsWritableNamespaceLocked(path)) return;
+    const bool in_place = HostWriteRootLocked(path) != nullptr;
+    if (!file.overlay_path.empty() && file.in_place == in_place) {
+        file.overlay_path = path;
+        return;
+    }
+    // Joining a store, or moving between them: nothing of this node is
+    // persisted there yet.
+    dirty_overlay_delta_ -= DirtyContribution(file);
+    if (!file.overlay_path.empty()) file.persisted_size = 0;
+    file.overlay_path = path;
+    file.in_place = in_place;
+    dirty_overlay_delta_ += DirtyContribution(file);
+}
 
 void VirtualFileSystem::Impl::SetNodeSizeDirtyLocked(File& file, const std::uint64_t size, const bool dirty) {
     dirty_overlay_delta_ -= DirtyContribution(file);
@@ -383,8 +473,13 @@ void VirtualFileSystem::Impl::FlushFileLocked(File& file) {
         return;
     }
     Materialize(file);
-    sandbox_->WriteFileAtomic(file.overlay_path, file.contents);
-    tombstones_.erase(file.overlay_path);
+    if (file.in_place) {
+        const auto* root = HostWriteRootLocked(file.overlay_path);
+        if (root == nullptr) throw VfsError(kEio, "in-place host mount is not registered");
+        WriteHostFileAtomic(HostWritePathLocked(*root, file.overlay_path, file.spelling), file.contents);
+    } else {
+        sandbox_->WriteFileAtomic(file.overlay_path, file.contents);
+    }
     dirty_overlay_delta_ -= DirtyContribution(file);
     file.persisted_size = file.size;
     file.dirty = false;
@@ -392,7 +487,7 @@ void VirtualFileSystem::Impl::FlushFileLocked(File& file) {
 
 void VirtualFileSystem::Impl::RequireSandboxQuotaLocked(const File& target,
                                                         const std::uint64_t prospective_size) const {
-    if (sandbox_ == nullptr || target.overlay_path.empty()) return;
+    if (sandbox_ == nullptr || target.overlay_path.empty() || target.in_place) return;
     // Store bytes plus every dirty node's unpersisted delta, with the
     // target's contribution replaced by the prospective size. O(1): the
     // aggregate is maintained at each size/dirty mutation.
@@ -407,22 +502,31 @@ void VirtualFileSystem::Impl::RequireSandboxQuotaLocked(const File& target,
     }
 }
 
-void VirtualFileSystem::Impl::PersistDirectoryLocked(const std::string& path) {
+// Metadata changes land immediately: there is no later point that would
+// obviously own them.
+void VirtualFileSystem::Impl::PersistDirectoryLocked(const std::string& path, const std::string_view spelling) {
     if (sandbox_ == nullptr || !IsWritableNamespaceLocked(path)) return;
-    // Metadata changes land immediately: there is no later point that would
-    // obviously own them.
+    if (const auto* root = HostWriteRootLocked(path)) {
+        std::error_code error;
+        std::filesystem::create_directories(HostWritePathLocked(*root, path, spelling), error);
+        if (error) throw VfsError(kEio, "cannot create a host directory");
+        return;
+    }
     sandbox_->CreateDirectory(path);
-    tombstones_.erase(path);
 }
 
-void VirtualFileSystem::Impl::PersistRemovalLocked(const std::string& path) {
+// A deletion removes the stored copy and nothing more: an overlay-mode base
+// file (ephemeral sessions) is gone for this session only.
+void VirtualFileSystem::Impl::PersistRemovalLocked(const std::string& path, const std::string_view spelling) {
     if (sandbox_ == nullptr || !IsWritableNamespaceLocked(path)) return;
-    // Always record a deletion. Once an overlay has shadowed a base file the
-    // live node no longer retains enough provenance to prove that no lower
-    // layer exists. A redundant tombstone for an overlay-only path is
-    // harmless; omitting one can resurrect stale save data next session.
-    sandbox_->WriteTombstone(path);
-    tombstones_.insert(path);
+    if (const auto* root = HostWriteRootLocked(path)) {
+        std::error_code error;
+        std::filesystem::remove(HostWritePathLocked(*root, path, spelling), error);
+        if (error == std::errc::directory_not_empty) throw VfsError(kEnotempty, "host directory is not empty");
+        if (error) throw VfsError(kEio, "cannot remove a host path");
+        return;
+    }
+    sandbox_->Remove(path);
 }
 
 std::int32_t VirtualFileSystem::Impl::OpenDirectory(const std::string_view path, const bool large_file,
@@ -508,7 +612,8 @@ void VirtualFileSystem::Impl::CreateDirectory(const std::string_view path) {
         throw VfsError(kEnoent, "VFS parent directory does not exist");
     }
     auto spelling = NewPathSpellingLocked(normalized, path);
-    PersistDirectoryLocked(normalized);
+    RequireHostNameLocked(normalized, spelling);
+    PersistDirectoryLocked(normalized, spelling);
     directories_.emplace(normalized, std::move(spelling));
 }
 
@@ -516,7 +621,7 @@ void VirtualFileSystem::Impl::RemoveFile(const std::string_view path) {
     std::scoped_lock lock(mutex_);
     const auto normalized = ResolveDataPathLocked(path);
     const auto found = files_.find(normalized);
-    if (found == files_.end() || tombstones_.contains(normalized)) {
+    if (found == files_.end()) {
         if (IsDirectoryLocked(normalized)) {
             throw VfsError(kEisdir, "VFS path is a directory");
         }
@@ -526,7 +631,7 @@ void VirtualFileSystem::Impl::RemoveFile(const std::string_view path) {
     if (!found->second->writable || found->second->character_device) {
         throw VfsError(kEacces, "VFS file is read-only");
     }
-    PersistRemovalLocked(normalized);
+    PersistRemovalLocked(normalized, found->second->spelling);
     // Open descriptors may keep the unlinked node alive, but close/fsync on
     // that orphan must not publish the deleted pathname again.
     SetNodeSizeDirtyLocked(*found->second, found->second->size, false);
@@ -541,6 +646,10 @@ void VirtualFileSystem::Impl::RemoveDirectory(const std::string_view path) {
     if (sandbox_ != nullptr &&
         std::ranges::find(sandbox_->SemanticRoots(), normalized) != sandbox_->SemanticRoots().end()) {
         throw VfsError(kEbusy, "sandbox semantic root cannot be removed");
+    }
+    if (sandbox_ != nullptr &&
+        std::ranges::any_of(host_write_roots_, [&](const auto& root) { return root.root == normalized; })) {
+        throw VfsError(kEbusy, "host data directory mount root cannot be removed");
     }
     if (files_.contains(normalized)) {
         throw VfsError(kEnotdir, "VFS path is not a directory");
@@ -564,7 +673,7 @@ void VirtualFileSystem::Impl::RemoveDirectory(const std::string_view path) {
         // checks above proved there are none left.
         throw VfsError(kEnoent, "VFS directory not found");
     }
-    PersistRemovalLocked(normalized);
+    PersistRemovalLocked(normalized, directories_.at(normalized));
     directories_.erase(normalized);
     directory_metadata_.erase(normalized);
     directory_inodes_.erase(normalized);
@@ -587,7 +696,7 @@ void VirtualFileSystem::Impl::Rename(const std::string_view from, const std::str
     if ((found != files_.end() && (found->second->generated || found->second->character_device)) ||
         (target_file != files_.end() && (target_file->second->generated || target_file->second->character_device)))
         throw VfsError(kEacces, "VFS provider node cannot be renamed or replaced");
-    if (found == files_.end() || tombstones_.contains(source)) {
+    if (found == files_.end()) {
         if (source == target && IsDirectoryLocked(source)) return;
         if (IsDirectoryLocked(source)) {
             // Moving a subtree has no caller yet; guessing at it would be
@@ -615,6 +724,7 @@ void VirtualFileSystem::Impl::Rename(const std::string_view from, const std::str
     }
     auto file = found->second;
     auto spelling = NewPathSpellingLocked(target, to);
+    RequireHostNameLocked(target, spelling);
     RejectMappedMutationLocked(*file);
     if (target_file != files_.end()) RejectMappedMutationLocked(*target_file->second);
     const bool needs_materialization = sandbox_ != nullptr && file->dirty && !file->overlay_path.empty();
@@ -623,7 +733,7 @@ void VirtualFileSystem::Impl::Rename(const std::string_view from, const std::str
     if (needs_materialization) Materialize(*file);
     lock.lock();
     found = files_.find(source);
-    if (found == files_.end() || found->second != file || tombstones_.contains(source)) {
+    if (found == files_.end() || found->second != file) {
         throw VfsError(kEnoent, "VFS rename source changed concurrently");
     }
     if (IsDirectoryLocked(target)) {
@@ -643,6 +753,7 @@ void VirtualFileSystem::Impl::Rename(const std::string_view from, const std::str
     if (const auto replaced = files_.find(target); replaced != files_.end())
         RejectMappedMutationLocked(*replaced->second);
     auto canonical_target = target;
+    const auto source_spelling = file->spelling;
     files_.erase(found);
     if (const auto replaced = files_.find(target); replaced != files_.end() && replaced->second != file) {
         // The node being replaced may live on through open descriptors,
@@ -657,11 +768,10 @@ void VirtualFileSystem::Impl::Rename(const std::string_view from, const std::str
     ForEachOpenLocked([&](std::int32_t, const std::shared_ptr<OpenFile>& open) {
         if (open->file == file) open->owner_id = OwnerLocked(target);
     });
-    tombstones_.erase(target);
     MarkOverlayLocked(target, *file);
     SetNodeSizeDirtyLocked(*file, file->size, file->dirty || !file->overlay_path.empty());
     FlushFileLocked(*file);
-    PersistRemovalLocked(source);
+    PersistRemovalLocked(source, source_spelling);
 }
 
 void VirtualFileSystem::Impl::Truncate(const std::int32_t descriptor, const std::uint64_t size) {
@@ -801,18 +911,19 @@ void VirtualFileSystem::Impl::AttachSandbox(SandboxStore& store, const std::span
         std::string spelling;
         std::shared_ptr<File> file;
         bool is_directory{};
-        bool is_tombstone{};
     };
 
     std::vector<Pending> pending;
     for (const auto& entry : store.Entries()) {
         const auto normalized = NormalizePath(entry.path);
+        // An in-place host mount owns everything below it; a sandbox copy
+        // there would only shadow the host file with stale bytes.
+        if (HostWriteRootLocked(normalized) != nullptr) continue;
         Pending item;
         item.path = normalized;
         item.spelling = PreserveSpelling(normalized, entry.path);
         item.is_directory = entry.is_directory;
-        item.is_tombstone = entry.is_tombstone;
-        if (!entry.is_directory && !entry.is_tombstone) {
+        if (!entry.is_directory) {
             auto file = std::make_shared<File>();
             file->node_id = file->inode = AllocateNodeIdLocked();
             file->canonical_path = normalized;
@@ -837,18 +948,6 @@ void VirtualFileSystem::Impl::AttachSandbox(SandboxStore& store, const std::span
     for (auto& item : pending) {
         if (item.is_directory) {
             directories_.insert_or_assign(std::move(item.path), std::move(item.spelling));
-            continue;
-        }
-        if (item.is_tombstone) {
-            // The base layer keeps its entry; resolution hides it.
-            tombstones_.insert(item.path);
-            files_.erase(item.path);
-            // Mounted directories below a deleted one were deleted with it; a
-            // sandbox holds no live entry there.
-            directories_.erase(item.path);
-            const auto prefix = item.path + "/";
-            for (auto it = directories_.lower_bound(prefix); it != directories_.end() && it->first.starts_with(prefix);)
-                it = directories_.erase(it);
             continue;
         }
         // The overlay wins over any same-path base-layer file.

@@ -75,7 +75,6 @@ TEST_CASE("sandbox store round-trips its layout across two openings") {
         auto store = SandboxStore::Open(root.path, kPackage, kPackage);
         store->WriteFileAtomic("/data/data/com.example.game/files/save0.dat", Bytes("progress"));
         store->CreateDirectory("/sdcard/game/empty");
-        store->WriteTombstone("/sdcard/game/deleted.dat");
         CHECK(store->UsedBytes() == 8);
     }
 
@@ -91,9 +90,6 @@ TEST_CASE("sandbox store round-trips its layout across two openings") {
     const auto* empty = Find(entries, "/sdcard/game/empty");
     REQUIRE(empty != nullptr);
     CHECK(empty->is_directory);
-    const auto* deleted = Find(entries, "/sdcard/game/deleted.dat");
-    REQUIRE(deleted != nullptr);
-    CHECK(deleted->is_tombstone);
     CHECK(Text(reopened->ReadFile("/data/data/com.example.game/files/save0.dat")) == "progress");
     CHECK(reopened->UsedBytes() == 8);
     // Entries are ordered, so directory enumeration built on this is stable.
@@ -165,8 +161,7 @@ TEST_CASE("sandbox store refuses to escape its own root") {
     auto store = SandboxStore::Open(root.path, kPackage, kPackage);
     CHECK_THROWS_AS(store->WriteFileAtomic("/sdcard/../../escape", Bytes("x")), VfsError);
     CHECK_THROWS_AS(store->WriteFileAtomic("relative/path", Bytes("x")), VfsError);
-    // The reserved suffixes are implementation names, not guest paths.
-    CHECK_THROWS_AS(store->WriteFileAtomic("/sdcard/x.__ogplay_tombstone__", Bytes("x")), VfsError);
+    // The temporary suffix is an implementation name, not a guest path.
     CHECK_THROWS_AS(store->WriteFileAtomic("/sdcard/x.__ogplay_tmp__", Bytes("x")), VfsError);
 }
 
@@ -199,51 +194,12 @@ TEST_CASE("sandbox store enforces byte and file quotas with -ENOSPC") {
     }
 }
 
-TEST_CASE("sandbox tombstones do not consume the active file quota") {
-    const TemporaryRoot root("tombstone-quota");
-    SandboxConfig config;
-    config.maximum_files = 1;
-    auto store = SandboxStore::Open(root.path, kPackage, kPackage, config);
-    store->WriteFileAtomic("/sdcard/only", Bytes("x"));
-
-    // Deleting a base-layer path must remain possible even while the
-    // overlay's active-entry limit is full.
-    CHECK_NOTHROW(store->WriteTombstone("/sdcard/base-only"));
-    const auto entries = store->Entries();
-    const auto* deleted = Find(entries, "/sdcard/base-only");
-    REQUIRE(deleted != nullptr);
-    CHECK(deleted->is_tombstone);
-}
-
-TEST_CASE("sandbox store tombstones shadow and then release a path") {
-    const TemporaryRoot root("tombstone");
-    auto store = SandboxStore::Open(root.path, kPackage, kPackage);
-    store->WriteFileAtomic("/sdcard/save.dat", Bytes("body"));
-    CHECK(store->UsedBytes() == 4);
-
-    store->WriteTombstone("/sdcard/save.dat");
-    const auto shadowed_entries = store->Entries();
-    const auto* shadowed = Find(shadowed_entries, "/sdcard/save.dat");
-    REQUIRE(shadowed != nullptr);
-    CHECK(shadowed->is_tombstone);
-    // The overlay copy is gone, so nothing can read the old bytes back.
-    CHECK_THROWS_AS(static_cast<void>(store->ReadFile("/sdcard/save.dat")), VfsError);
-    CHECK(store->UsedBytes() == 0);
-
-    // Writing the path again lifts the tombstone.
-    store->WriteFileAtomic("/sdcard/save.dat", Bytes("new"));
-    const auto revived_entries = store->Entries();
-    const auto* revived = Find(revived_entries, "/sdcard/save.dat");
-    REQUIRE(revived != nullptr);
-    CHECK_FALSE(revived->is_tombstone);
-    CHECK_FALSE(std::filesystem::exists(root.path / kPackage / "sdcard" / "save.dat.__ogplay_tombstone__"));
-}
-
 TEST_CASE("sandbox store removes only empty directories") {
     const TemporaryRoot root("remove");
     auto store = SandboxStore::Open(root.path, kPackage, kPackage);
     store->CreateDirectory("/sdcard/dir");
-    store->WriteFileAtomic("/sdcard/dir/file", Bytes("x"));
+    store->WriteFileAtomic("/sdcard/dir/file", Bytes("body"));
+    CHECK(store->UsedBytes() == 4);
     try {
         store->Remove("/sdcard/dir");
         FAIL("a non-empty directory must not be removed");
@@ -251,9 +207,15 @@ TEST_CASE("sandbox store removes only empty directories") {
         CHECK(error.ErrorNumber() == 39);  // -ENOTEMPTY
     }
     store->Remove("/sdcard/dir/file");
+    // The file is gone for good: no bytes, no host name, nothing to read back.
+    CHECK(store->UsedBytes() == 0);
+    CHECK_FALSE(std::filesystem::exists(root.path / kPackage / "sdcard" / "dir" / "file"));
+    CHECK_THROWS_AS(static_cast<void>(store->ReadFile("/sdcard/dir/file")), VfsError);
     store->Remove("/sdcard/dir");
     CHECK(store->Entries().empty());
-    CHECK_THROWS_AS(store->Remove("/sdcard/dir"), VfsError);
+    CHECK_FALSE(std::filesystem::exists(root.path / kPackage / "sdcard" / "dir"));
+    // Removing an absent path is already done.
+    CHECK_NOTHROW(store->Remove("/sdcard/dir"));
 }
 
 TEST_CASE("sandbox store rejects a meta.toml it did not write") {
@@ -381,7 +343,6 @@ TEST_CASE("sandbox store semantic roots survive mkdir and reject deletion with E
         CHECK(store->Entries().empty());
         CHECK(store->FileCount() == 0);
         rejects_busy([&] { store->Remove(paths[i]); });
-        rejects_busy([&] { store->WriteTombstone(paths[i]); });
         CHECK(std::filesystem::is_directory(root.path / kPackage / host_names[i]));
         store.reset();
         store = SandboxStore::Open(root.path, kPackage, kPackage, {.maximum_files = 1});
@@ -394,15 +355,11 @@ TEST_CASE("sandbox store semantic roots survive mkdir and reject deletion with E
     CHECK(store->FileCount() == 1);
     CHECK(Text(store->ReadFile("/sdcard/save")) == "keep");
     store->Remove("/sdcard/save");
-    // Ordinary child-directory tombstones must still be cleared by mkdir.
+    // Ordinary child directories below each root come and go.
     for (const auto& path : store->SemanticRoots()) {
         const auto child = path + "/child";
         store->CreateDirectory(child);
-        store->WriteTombstone(child);
-        CHECK(store->Entries().front().is_tombstone);
-        store->CreateDirectory(child);
         CHECK(store->Entries().front().is_directory);
-        CHECK_FALSE(store->Entries().front().is_tombstone);
         store->Remove(child);
         CHECK(store->Entries().empty());
     }
@@ -512,99 +469,6 @@ TEST_CASE("sandbox store rejects legacy mixed and mismatched instance layouts") 
     CHECK_THROWS_AS(static_cast<void>(SandboxStore::Open(mixed.path, "com.example.game-2", "other.package")), VfsError);
 }
 
-TEST_CASE("sandbox store keeps a deleted directory as the container of its child tombstones") {
-    const TemporaryRoot root("directory-tombstone");
-    const std::string directory = "/data/data/com.example.game/files/unpack";
-    const auto host = root.path / kPackage / "internal" / "files";
-    {
-        auto store = SandboxStore::Open(root.path, kPackage, kPackage);
-        store->CreateDirectory(directory);
-        store->WriteFileAtomic(directory + "/a.dat", Bytes("a"));
-        store->WriteFileAtomic(directory + "/b.dat", Bytes("b"));
-        store->WriteTombstone(directory + "/a.dat");
-        store->WriteTombstone(directory + "/b.dat");
-        store->WriteTombstone(directory);
-        const auto entries = store->Entries();
-        const auto* deleted = Find(entries, directory);
-        REQUIRE(deleted != nullptr);
-        CHECK(deleted->is_tombstone);
-        CHECK_FALSE(deleted->is_directory);
-        for (const auto* child : {"/a.dat", "/nested/new.dat"}) {
-            try {
-                store->WriteFileAtomic(directory + child, Bytes("no"));
-                FAIL("cannot write below a deleted directory");
-            } catch (const VfsError& error) {
-                CHECK(error.ErrorNumber() == 2);
-            }
-        }
-        CHECK(store->UsedBytes() == 0);
-        CHECK_FALSE(std::filesystem::exists(host / "unpack/a.dat"));
-        CHECK_FALSE(std::filesystem::exists(host / "unpack/nested"));
-    }
-    // Child tombstones are exact-path; they stay inside the host directory.
-    CHECK(std::filesystem::is_directory(host / "unpack"));
-    CHECK(std::filesystem::exists(host / "unpack.__ogplay_tombstone__"));
-    CHECK(std::filesystem::exists(host / "unpack" / "a.dat.__ogplay_tombstone__"));
-    {
-        auto store = SandboxStore::Open(root.path, kPackage, kPackage);
-        const auto entries = store->Entries();
-        const auto* deleted = Find(entries, directory);
-        REQUIRE(deleted != nullptr);
-        CHECK(deleted->is_tombstone);
-        CHECK_FALSE(deleted->is_directory);
-        const auto* child = Find(entries, directory + "/b.dat");
-        REQUIRE(child != nullptr);
-        CHECK(child->is_tombstone);
-        CHECK(store->UsedBytes() == 0);
-
-        // Recreating the directory lifts only its own tombstone.
-        store->CreateDirectory(directory);
-        store->WriteFileAtomic(directory + "/new.dat", Bytes("restored"));
-    }
-    auto store = SandboxStore::Open(root.path, kPackage, kPackage);
-    const auto entries = store->Entries();
-    const auto* revived = Find(entries, directory);
-    REQUIRE(revived != nullptr);
-    CHECK(revived->is_directory);
-    CHECK_FALSE(revived->is_tombstone);
-    const auto* child = Find(entries, directory + "/a.dat");
-    REQUIRE(child != nullptr);
-    CHECK(child->is_tombstone);
-    CHECK_FALSE(std::filesystem::exists(host / "unpack.__ogplay_tombstone__"));
-    CHECK(Text(store->ReadFile(directory + "/new.dat")) == "restored");
-}
-
-TEST_CASE("sandbox store refuses to tombstone a directory with live entries") {
-    const TemporaryRoot root("directory-tombstone-live");
-    auto store = SandboxStore::Open(root.path, kPackage, kPackage);
-    store->CreateDirectory("/sdcard/dir");
-    store->WriteFileAtomic("/sdcard/dir/file", Bytes("x"));
-    try {
-        store->WriteTombstone("/sdcard/dir");
-        FAIL("a directory with live entries must not be tombstoned");
-    } catch (const VfsError& error) {
-        CHECK(error.ErrorNumber() == 39);  // -ENOTEMPTY
-    }
-    CHECK_FALSE(std::filesystem::exists(root.path / kPackage / "sdcard" / "dir.__ogplay_tombstone__"));
-    CHECK(Text(store->ReadFile("/sdcard/dir/file")) == "x");
-}
-
-TEST_CASE("sandbox store rejects a deleted directory that still holds live entries") {
-    const TemporaryRoot root("directory-tombstone-corrupt");
-    {
-        auto created = SandboxStore::Open(root.path, kPackage, kPackage);
-    }
-    const auto sdcard = root.path / kPackage / "sdcard";
-    std::filesystem::create_directories(sdcard / "dir");
-    {
-        std::ofstream(sdcard / "dir" / "save.dat") << "live";
-    }
-    {
-        std::ofstream(sdcard / "dir.__ogplay_tombstone__");
-    }
-    CHECK_THROWS_AS(static_cast<void>(SandboxStore::Open(root.path, kPackage, kPackage)), VfsError);
-}
-
 TEST_CASE("sandbox store rejects duplicate reverse mappings across semantic roots") {
     const TemporaryRoot root("duplicate-semantic-root");
     {
@@ -685,7 +549,6 @@ TEST_CASE("sandbox store clears every guest write and keeps its identity") {
         store->WriteFileAtomic("/sdcard/android/obb/com.example.game/download.obb", Bytes("download"));
         store->WriteFileAtomic("/sdcard/vendor/profile.sav", Bytes("profile"));
         store->CreateDirectory("/sdcard/empty");
-        store->WriteTombstone("/sdcard/base.dat");
         REQUIRE(store->UsedBytes() > 0);
 
         store->Clear();

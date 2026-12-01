@@ -590,9 +590,9 @@ TEST_CASE("FileInputStream rejects null and missing sources") {
 
 TEST_CASE("FileInputStream getFD keeps path identity independent of cursor") {
     FileVm vm;
-    vm.vfs.MountHostDirectory(
-        "/sdcard", std::filesystem::path{OGPLAY_SOURCE_DIR} /
-                       "tests/fixtures/audio");
+    // Overlay: the repository fixtures must never be written in place.
+    vm.vfs.MountHostDirectory("/sdcard", std::filesystem::path{OGPLAY_SOURCE_DIR} / "tests/fixtures/audio",
+                              VfsHostWrites::overlay);
     const auto stream = vm.interpreter.NewIntrinsicInstance(
         "Ljava/io/FileInputStream;");
     vm.CallOn(stream, "<init>", "(Ljava/lang/String;)V",

@@ -29,7 +29,8 @@ ogplay 拥有桌面模式分派、GUI/RPC 和自身子进程管理，ogplay-cli 
 - `HostBundledDataPaths`：优先读取可执行文件同目录（macOS bundle Resources）的
   Android 运行库与 `framework/` 启动类路径 jar，源码树仅作开发回退。内置 `profiles/` 缺失时
   使用空目录索引，显式配置的 Profile 目录仍须可读。
-- `--external-dir` 默认挂到 `/sdcard`；
+- `--external-dir` 默认挂到 `/sdcard`，游戏对其中文件的写入、创建与删除直接作用于该目录
+  （`--ephemeral-sandbox` 时改为进沙盒、不写目录）；
   可用 `--external-guest-dir` 指定 `/sdcard` 内的 guest 根。
   `/mnt/sdcard`、`/storage/emulated/0` 与 `/sdcard` 共用节点。`--obb` 将原文件只读挂到
   `/sdcard/Android/obb/<package>/<filename>`，不按 Profile 解包。
@@ -71,7 +72,7 @@ ogplay 拥有桌面模式分派、GUI/RPC 和自身子进程管理，ogplay-cli 
 - `--no-google-play` 关闭 Google Play 环境（默认开启），设备不再发布 Play 商店或 Google Services Framework；
   GUI 的 `google_play`（全局设置，游戏可覆盖）生效值关闭时传递该参数。`--play-license licensed|not-licensed|error-contacting-server`
   选择 LVL 授权验证的回答（默认 not-licensed，对应 `google_play_license`，非默认值才传递）。
-- `--network disabled|loopback|allow`（启动器 `network_policy`，默认 disabled）选择 socket 栈模式：disabled 为
+- `--network disabled|loopback|allow`（启动器 `network_policy`，设置默认 allow；CLI 默认 disabled）选择 socket 栈模式：disabled 为
   Wi-Fi 开启未连接的离线设备，allow 经宿主出口真实联网并报告已连接 Wi-Fi；`--tls host|guest`（`tls_mode`，
   默认 host）选择 OGPlayJSSE 的宿主引擎或 guest libssl。会话启动时 guest 墙钟原点取宿主 UTC 时间。
 

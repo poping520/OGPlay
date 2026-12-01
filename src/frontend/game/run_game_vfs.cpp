@@ -305,7 +305,8 @@ void MissingDataRecorder::Write(const RunEnd end) noexcept {
 }
 
 void MountExternalDirectory(const std::optional<std::filesystem::path>& directory,
-                            runtime::VirtualFileSystem& filesystem, const std::optional<std::string>& guest_directory) {
+                            runtime::VirtualFileSystem& filesystem, const std::optional<std::string>& guest_directory,
+                            const runtime::VfsHostWrites writes) {
     // Android primary-storage names must resolve to the same mounted nodes.
     // Canonicalizing the storage path preserves shared file and save state.
     filesystem.AddPathAlias("/storage/emulated/0", "/sdcard");
@@ -315,7 +316,7 @@ void MountExternalDirectory(const std::optional<std::filesystem::path>& director
     if (guest != "/sdcard" && !guest.starts_with("/sdcard/")) {
         throw std::invalid_argument("--external-guest-dir must be within /sdcard");
     }
-    filesystem.MountHostDirectory(guest, *directory);
+    filesystem.MountHostDirectory(guest, *directory, writes);
 }
 
 SandboxSession OpenSandbox(const SandboxOptions& options, const std::string& package,

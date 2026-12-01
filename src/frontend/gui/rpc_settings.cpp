@@ -26,9 +26,10 @@ constexpr bool kReservedVisible = true;
 
 // Settings kept off the global and per-game pages until they are polished; comment an entry out to show
 // it again. Like reserved ones, they stay in the schema: saved values, validation and launches are unchanged.
-constexpr std::array<std::string_view, 3> kHiddenSettings{
+constexpr std::array<std::string_view, 4> kHiddenSettings{
     "cartridge",            // 常规 · 主界面卡带
     "supersample",          // 显示 · 超采样（全局与游戏设置）
+    "tls_mode",             // 网络 · TLS 引擎（guest 引擎缺正式 CA 包，见 KNOWN-ISSUES）
     "dashboard_auto_open",  // 开发者工具 · 自动打开 Dashboard
 };
 

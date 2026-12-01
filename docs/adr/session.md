@@ -20,8 +20,9 @@
 
 ### 决定
 
-VFS 是 syscall、Java 文件、Preferences、数据库及媒体的唯一存储语义；APK/OBB/外部底层只读，
-写入进入本安装实例 sandbox overlay，读取覆盖层优先，删除用 tombstone，不反写素材。
+VFS 是 syscall、Java 文件、Preferences、数据库及媒体的唯一存储语义；APK/OBB 只读，
+写入进入本安装实例 sandbox overlay，读取覆盖层优先；外部数据目录（数据包）由游戏原地读写删，
+如同真机共享存储（临时沙盒除外）。删除只移除已存副本，不留删除标记。
 library 与 sandbox 使用同一 installation id，版本不参与身份；新安装先沿用无库条目且
 meta package 匹配的最小残留沙盒，否则从两侧占用并集取 package、package-2 等最小空缺。
 沙盒 schema 3 只接受 internal/external/obb/sdcard 四根和匹配 meta，每实例 ANDROID_ID 持久；

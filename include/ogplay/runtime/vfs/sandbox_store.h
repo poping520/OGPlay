@@ -28,9 +28,6 @@ struct SandboxEntry final {
     std::string path;  // guest absolute path, already VFS-normalized
     std::uint64_t size{};
     bool is_directory{};
-    // The guest deleted a base-layer file at this path; it must read as
-    // absent even though the read-only layer still has it.
-    bool is_tombstone{};
 };
 
 class SandboxStore final {
@@ -60,15 +57,14 @@ public:
     // tmp + rename in the same directory: a crash leaves either the old or
     // the new contents, never a half-written file.
     void WriteFileAtomic(std::string_view guest_path, std::span<const std::byte> contents);
-    void WriteTombstone(std::string_view guest_path);
     void CreateDirectory(std::string_view guest_path);
-    // Removes a file, tombstone or empty directory; absent is -ENOENT.
-    // Remove/WriteTombstone reject semantic roots with EBUSY.
-    // A guest rename is composed by the VFS overlay (write the new name,
-    // tombstone the old one); the store has no rename of its own.
+    // Removes a file or empty directory; an absent path is already removed.
+    // Semantic roots are rejected with EBUSY. A guest rename is composed by
+    // the VFS (write the new name, remove the old one); the store has no
+    // rename of its own.
     void Remove(std::string_view guest_path);
-    // Empties the four overlay roots (every guest write, directory and
-    // tombstone) and keeps meta.toml, so the installation id and ANDROID_ID
+    // Empties the four overlay roots (every guest write and directory) and
+    // keeps meta.toml, so the installation id and ANDROID_ID
     // survive. A failure part way leaves a valid, partly cleared sandbox that
     // clearing again finishes.
     void Clear();

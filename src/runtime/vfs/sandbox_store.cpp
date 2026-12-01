@@ -29,7 +29,6 @@ constexpr std::int32_t kEnospc = 28;
 constexpr std::int32_t kEnotempty = 39;
 constexpr std::int32_t kEnametoolong = 36;
 
-constexpr std::string_view kTombstoneSuffix = ".__ogplay_tombstone__";
 constexpr std::string_view kTemporarySuffix = ".__ogplay_tmp__";
 
 [[nodiscard]] std::string FoldGuestPath(const std::string_view path) {
@@ -165,7 +164,7 @@ void AppendEscaped(std::string& out, const char character) {
 }
 
 void RequireNoReservedSuffix(const std::string_view path) {
-    if (path.ends_with(kTombstoneSuffix) || path.ends_with(kTemporarySuffix)) {
+    if (path.ends_with(kTemporarySuffix)) {
         throw VfsError(kEinval, "sandbox reserved suffix is not a usable guest path");
     }
 }
@@ -195,9 +194,6 @@ public:
     std::string serialno;
     // Guest path -> entry, ordered so enumeration is deterministic.
     std::map<std::string, SandboxEntry, std::less<>> entries;
-    // Deleted directories whose host directory still holds child tombstones;
-    // only used while loading.
-    std::vector<std::string> tombstone_containers;
 
     [[nodiscard]] bool IsSemanticRoot(const std::string_view canonical_path) const {
         return std::ranges::find(semantic_roots, canonical_path) != semantic_roots.end();
@@ -228,7 +224,7 @@ public:
         return JoinGuestPath(segments);
     }
 
-    [[nodiscard]] std::filesystem::path HostPathFor(const std::string_view guest_path, const bool tombstone) const {
+    [[nodiscard]] std::filesystem::path HostPathFor(const std::string_view guest_path) const {
         const auto segments = SplitGuestPath(CanonicalGuestPath(guest_path));
         std::filesystem::path host;
         std::size_t begin{};
@@ -252,14 +248,8 @@ public:
         } else {
             throw VfsError(kEinval, "sandbox path is outside its semantic roots");
         }
-        if (tombstone && segments.size() == begin) {
-            throw std::logic_error("sandbox semantic root cannot have a tombstone path");
-        }
         for (std::size_t index = begin; index < segments.size(); ++index) {
-            auto name = SandboxStore::EscapeSegment(segments[index]);
-            if (tombstone && index + 1 == segments.size()) {
-                name.append(kTombstoneSuffix);
-            }
+            const auto name = SandboxStore::EscapeSegment(segments[index]);
             if (name.size() > kMaximumSegmentLength) {
                 throw VfsError(kEnametoolong, "sandbox host name is too long: " + std::string(guest_path));
             }
@@ -273,9 +263,7 @@ public:
         if (projected > config.byte_quota) {
             throw VfsError(kEnospc, "sandbox byte quota exhausted for " + package);
         }
-        const auto active_entries = static_cast<std::uint64_t>(
-            std::count_if(entries.begin(), entries.end(), [](const auto& item) { return !item.second.is_tombstone; }));
-        if (adds_entry && active_entries >= config.maximum_files) {
+        if (adds_entry && entries.size() >= config.maximum_files) {
             throw VfsError(kEnospc, "sandbox file count limit reached for " + package);
         }
     }
@@ -311,17 +299,11 @@ public:
             for (const auto& part : relative) {
                 segments.push_back(part.string());
             }
-            auto& last = segments.back();
-            const bool temporary = std::string_view(last).ends_with(kTemporarySuffix);
-            const bool tombstone = std::string_view(last).ends_with(kTombstoneSuffix);
-            if (temporary) {
+            if (std::string_view(segments.back()).ends_with(kTemporarySuffix)) {
                 temporaries.push_back(host);
                 iterator.increment(error);
                 if (error) throw VfsError(kEio, "cannot walk the sandbox");
                 continue;
-            }
-            if (tombstone) {
-                last.resize(last.size() - kTombstoneSuffix.size());
             }
             for (auto& segment : segments) {
                 segment = SandboxStore::UnescapeSegment(segment);
@@ -340,34 +322,17 @@ public:
             SandboxEntry entry;
             entry.path = guest_path;
             entry.is_directory = std::filesystem::is_directory(status);
-            entry.is_tombstone = tombstone;
-            if (entry.is_directory && tombstone) {
-                throw VfsError(kEinval, "sandbox tombstone must not be a directory");
-            }
             if (!entry.is_directory && !std::filesystem::is_regular_file(status)) {
                 throw VfsError(kEinval, "sandbox contains a special file: " + host.string());
             }
-            if (!entry.is_directory && !tombstone) {
+            if (!entry.is_directory) {
                 entry.size = HostFileSize(host);
                 used_bytes += entry.size;
             }
-            const auto [existing, inserted] = entries.emplace(guest_path, entry);
-            if (!inserted) {
-                // A deleted directory keeps its host directory while it still
-                // holds child tombstones: tombstones are exact-path, so they
-                // must survive to keep base-layer children hidden. The
-                // directory tombstone wins; Load() checks the subtree.
-                if (existing->second.is_directory != entry.is_directory &&
-                    existing->second.is_tombstone != entry.is_tombstone) {
-                    existing->second.is_directory = false;
-                    existing->second.is_tombstone = true;
-                    tombstone_containers.push_back(guest_path);
-                } else {
-                    // Any other pair of host names decoding to one guest path
-                    // can only happen if somebody edited the sandbox by hand.
-                    throw VfsError(kEexist, "sandbox has a duplicate guest path: " + guest_path);
-                }
-            }
+            // Two host names decoding to one guest path can only happen if
+            // somebody edited the sandbox by hand.
+            if (!entries.emplace(guest_path, entry).second)
+                throw VfsError(kEexist, "sandbox has a duplicate guest path: " + guest_path);
             iterator.increment(error);
             if (error) throw VfsError(kEio, "cannot walk the sandbox");
         }
@@ -385,31 +350,6 @@ public:
         LoadRoot("external", "/sdcard/android/data/" + package, folded_paths);
         LoadRoot("obb", "/sdcard/android/obb/" + package, folded_paths);
         LoadRoot("sdcard", "/sdcard", folded_paths);
-        for (const auto& container : tombstone_containers) {
-            if (const auto live = FindLiveDescendant(container)) {
-                throw VfsError(kEexist, "sandbox deleted directory still holds a live "
-                                        "entry: " +
-                                            *live);
-            }
-        }
-        tombstone_containers.clear();
-    }
-
-    [[nodiscard]] bool HasDescendant(const std::string_view path) const {
-        auto prefix = std::string(path);
-        prefix.push_back('/');
-        const auto it = entries.lower_bound(prefix);
-        return it != entries.end() && it->first.starts_with(prefix);
-    }
-
-    // First non-tombstone entry below a directory path, if any.
-    [[nodiscard]] std::optional<std::string> FindLiveDescendant(const std::string_view path) const {
-        auto prefix = std::string(path);
-        prefix.push_back('/');
-        for (auto it = entries.lower_bound(prefix); it != entries.end() && it->first.starts_with(prefix); ++it) {
-            if (!it->second.is_tombstone) return it->first;
-        }
-        return std::nullopt;
     }
 
     void LoadMeta() {
@@ -681,10 +621,10 @@ std::vector<SandboxEntry> SandboxStore::Entries() const {
 std::vector<std::byte> SandboxStore::ReadFile(const std::string_view raw_guest_path) const {
     const auto guest_path = impl_->CanonicalGuestPath(raw_guest_path);
     const auto found = impl_->entries.find(guest_path);
-    if (found == impl_->entries.end() || found->second.is_directory || found->second.is_tombstone) {
+    if (found == impl_->entries.end() || found->second.is_directory) {
         throw VfsError(kEnoent, "sandbox file not found");
     }
-    const auto host = impl_->HostPathFor(guest_path, false);
+    const auto host = impl_->HostPathFor(guest_path);
     std::ifstream input(host, std::ios::binary);
     if (!input) throw VfsError(kEio, "cannot open a sandbox file");
     std::vector<std::byte> contents(static_cast<std::size_t>(found->second.size));
@@ -698,20 +638,14 @@ std::vector<std::byte> SandboxStore::ReadFile(const std::string_view raw_guest_p
 void SandboxStore::WriteFileAtomic(const std::string_view raw_guest_path, const std::span<const std::byte> contents) {
     const auto guest_path = impl_->CanonicalGuestPath(raw_guest_path);
     RequireNoReservedSuffix(guest_path);
-    for (auto slash = guest_path.rfind('/'); slash != 0; slash = guest_path.rfind('/', slash - 1)) {
-        const auto parent = std::string_view(guest_path).substr(0, slash);
-        const auto ancestor = impl_->entries.find(parent);
-        if (ancestor != impl_->entries.end() && ancestor->second.is_tombstone)
-            throw VfsError(kEnoent, "sandbox ancestor directory was deleted: " + std::string(parent));
-    }
     const auto existing = impl_->entries.find(guest_path);
     if (existing != impl_->entries.end() && existing->second.is_directory) {
         throw VfsError(kEinval, "sandbox path is a directory");
     }
     const auto removed = existing == impl_->entries.end() ? 0 : existing->second.size;
-    impl_->RequireQuota(contents.size(), removed, existing == impl_->entries.end() || existing->second.is_tombstone);
+    impl_->RequireQuota(contents.size(), removed, existing == impl_->entries.end());
 
-    const auto target = impl_->HostPathFor(guest_path, false);
+    const auto target = impl_->HostPathFor(guest_path);
     impl_->CreateParentDirectories(target);
     auto temporary = target;
     temporary += std::string(kTemporarySuffix);
@@ -729,8 +663,6 @@ void SandboxStore::WriteFileAtomic(const std::string_view raw_guest_path, const 
         std::filesystem::remove(temporary, error);
         throw VfsError(kEio, "cannot replace a sandbox file");
     }
-    // A write also clears any tombstone that used to shadow the base layer.
-    std::filesystem::remove(impl_->HostPathFor(guest_path, true), error);
 
     impl_->used_bytes -= removed;
     impl_->used_bytes += contents.size();
@@ -741,72 +673,25 @@ void SandboxStore::WriteFileAtomic(const std::string_view raw_guest_path, const 
     impl_->entries.insert_or_assign(std::move(key), std::move(entry));
 }
 
-void SandboxStore::WriteTombstone(const std::string_view raw_guest_path) {
-    const auto guest_path = impl_->CanonicalGuestPath(raw_guest_path);
-    if (impl_->IsSemanticRoot(guest_path)) throw VfsError(kEbusy, "sandbox semantic root cannot be removed");
-    RequireNoReservedSuffix(guest_path);
-    const auto existing = impl_->entries.find(guest_path);
-    if (existing != impl_->entries.end() && existing->second.is_tombstone) {
-        return;
-    }
-    // A base-layer directory has no entry of its own but may still hold
-    // child tombstones, so look at the subtree rather than the entry kind.
-    const bool has_children = impl_->HasDescendant(guest_path);
-    if (has_children && impl_->FindLiveDescendant(guest_path)) {
-        throw VfsError(kEnotempty, "sandbox directory is not empty");
-    }
-    // Deletion must remain possible at the file limit. Tombstones do not
-    // consume the active-entry quota.
-    impl_->RequireQuota(0, 0, false);
-    const auto target = impl_->HostPathFor(guest_path, true);
-    impl_->CreateParentDirectories(target);
-    {
-        std::ofstream output(target, std::ios::binary | std::ios::trunc);
-        if (!output) throw VfsError(kEio, "cannot write a sandbox tombstone");
-    }
-    std::error_code error;
-    // The overlay node, if any, goes away with the same call: the guest
-    // asked for this path to be gone. A directory that still holds child
-    // tombstones stays as their container; they keep base-layer children
-    // hidden and Load() reads the pair as one deleted directory.
-    if (!has_children) {
-        std::filesystem::remove(impl_->HostPathFor(guest_path, false), error);
-        if (error) {
-            std::error_code rollback;
-            std::filesystem::remove(target, rollback);
-            throw VfsError(kEio, "cannot remove a sandbox path");
-        }
-    }
-    if (existing != impl_->entries.end()) {
-        impl_->used_bytes -= existing->second.size;
-    }
-    SandboxEntry entry;
-    entry.path = std::string(guest_path);
-    entry.is_tombstone = true;
-    auto key = entry.path;
-    impl_->entries.insert_or_assign(std::move(key), std::move(entry));
-}
-
 void SandboxStore::CreateDirectory(const std::string_view raw_guest_path) {
     const auto guest_path = impl_->CanonicalGuestPath(raw_guest_path);
     if (impl_->IsSemanticRoot(guest_path)) {
         std::error_code error;
-        std::filesystem::create_directories(impl_->HostPathFor(guest_path, false), error);
+        std::filesystem::create_directories(impl_->HostPathFor(guest_path), error);
         if (error) throw VfsError(kEio, "cannot create sandbox semantic root");
         return;
     }
     RequireNoReservedSuffix(guest_path);
     const auto existing = impl_->entries.find(guest_path);
-    if (existing != impl_->entries.end() && !existing->second.is_tombstone) {
+    if (existing != impl_->entries.end()) {
         if (existing->second.is_directory) return;
         throw VfsError(kEexist, "sandbox path already holds a file");
     }
-    impl_->RequireQuota(0, 0, existing == impl_->entries.end() || existing->second.is_tombstone);
-    const auto target = impl_->HostPathFor(guest_path, false);
+    impl_->RequireQuota(0, 0, true);
+    const auto target = impl_->HostPathFor(guest_path);
     std::error_code error;
     std::filesystem::create_directories(target, error);
     if (error) throw VfsError(kEio, "cannot create a sandbox directory");
-    std::filesystem::remove(impl_->HostPathFor(guest_path, true), error);
     SandboxEntry entry;
     entry.path = std::string(guest_path);
     entry.is_directory = true;
@@ -818,9 +703,7 @@ void SandboxStore::Remove(const std::string_view raw_guest_path) {
     const auto guest_path = impl_->CanonicalGuestPath(raw_guest_path);
     if (impl_->IsSemanticRoot(guest_path)) throw VfsError(kEbusy, "sandbox semantic root cannot be removed");
     const auto found = impl_->entries.find(guest_path);
-    if (found == impl_->entries.end()) {
-        throw VfsError(kEnoent, "sandbox path not found");
-    }
+    if (found == impl_->entries.end()) return;
     if (found->second.is_directory) {
         auto prefix = std::string(guest_path);
         prefix.push_back('/');
@@ -829,7 +712,7 @@ void SandboxStore::Remove(const std::string_view raw_guest_path) {
             throw VfsError(kEnotempty, "sandbox directory is not empty");
         }
     }
-    const auto host = impl_->HostPathFor(guest_path, found->second.is_tombstone);
+    const auto host = impl_->HostPathFor(guest_path);
     std::error_code error;
     std::filesystem::remove(host, error);
     if (error) throw VfsError(kEio, "cannot remove a sandbox path");

@@ -4,30 +4,15 @@
 #include "sqlite_vfs.h"
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <mutex>
 #include <shared_mutex>
 #include <stdexcept>
 #include <unordered_map>
 namespace ogplay::runtime::database {
 namespace {
-int authorize(void *, int action, const char *first, const char *second,
-              const char *, const char *) {
-  if (action == SQLITE_ATTACH || action == SQLITE_DETACH)
-    return SQLITE_DENY;
-  if (action == SQLITE_PRAGMA && first && second) {
-    auto pragma = std::string(first);
-    auto value = std::string(second);
-    std::ranges::transform(pragma, pragma.begin(), [](unsigned char c) {
-      return static_cast<char>(std::tolower(c));
-    });
-    std::ranges::transform(value, value.begin(), [](unsigned char c) {
-      return static_cast<char>(std::tolower(c));
-    });
-    if (pragma == "journal_mode" && value == "wal")
-      return SQLITE_DENY;
-  }
-  return SQLITE_OK;
+int authorize(void*, int action, const char*, const char*, const char*, const char*) {
+    if (action == SQLITE_ATTACH || action == SQLITE_DETACH) return SQLITE_DENY;
+    return SQLITE_OK;
 }
 
 [[noreturn]] void fail(sqlite3 *d, const char *m) {
@@ -142,6 +127,8 @@ std::shared_ptr<Connection> Connection::Open(VirtualFileSystem &v,
                      std::move(current_time), std::move(random_bytes),
                      options));
   c->impl_->d = c->impl_->backend->Open();
+  // API19 nativeOpen installs the same timeout; SQLite waits through the VFS xSleep.
+  if (sqlite3_busy_timeout(c->impl_->d, 2500) != SQLITE_OK) fail(c->impl_->d, "set busy timeout");
   if (sqlite3_set_authorizer(c->impl_->d, authorize, nullptr) != SQLITE_OK)
     fail(c->impl_->d, "install authorizer");
   c->Execute("PRAGMA journal_mode=DELETE");

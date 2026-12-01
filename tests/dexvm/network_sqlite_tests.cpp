@@ -13,6 +13,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <memory>
 #include <optional>
 #include <string>
@@ -402,8 +403,9 @@ TEST_CASE("DVM-186 memory databases stay memory only and file escapes fail") {
     CHECK_THROWS_WITH_AS(file->Execute("ATTACH '/data/other.db' AS other"), doctest::Contains("not authorized"),
                          std::runtime_error);
     CHECK_THROWS_AS(static_cast<void>(vfs.Stat("/data/other.db")), VfsError);
-    CHECK_THROWS_WITH_AS(file->Execute("PRAGMA journal_mode=WAL"), doctest::Contains("not authorized"),
-                         std::runtime_error);
+    const auto original_mode = std::get<std::string>(file->Query("PRAGMA journal_mode").rows.at(0).at(0));
+    CHECK(std::get<std::string>(file->Query("PRAGMA journal_mode=WAL").rows.at(0).at(0)) == original_mode);
+    CHECK(std::get<std::string>(file->Query("PRAGMA journal_mode").rows.at(0).at(0)) == original_mode);
 }
 
 TEST_CASE("DVM-186 SQLite time comes from the injected process clock") {
@@ -450,6 +452,30 @@ TEST_CASE("DVM-186 SQLite VFS journal and writer locks are real") {
     CHECK_THROWS_AS(static_cast<void>(vfs.Stat("/data/locks.db-journal")), VfsError);
     second->Execute("INSERT INTO values_table VALUES (3)");
     CHECK(std::get<std::int64_t>(second->Query("SELECT value FROM values_table").rows.at(0).at(0)) == 3);
+}
+
+TEST_CASE("DVM-186 SQLite busy timeout lets a waiting writer continue after commit") {
+    VirtualFileSystem vfs;
+    vfs.CreateDirectory("/data");
+    auto first = database::Connection::Open(vfs, "/data/busy.db");
+    first->Execute("CREATE TABLE values_table (value INTEGER)");
+    auto second = database::Connection::Open(vfs, "/data/busy.db");
+    CHECK(std::get<std::int64_t>(first->Query("PRAGMA busy_timeout").rows.at(0).at(0)) == 2500);
+    CHECK(std::get<std::int64_t>(second->Query("PRAGMA busy_timeout").rows.at(0).at(0)) == 2500);
+    first->Execute("BEGIN IMMEDIATE");
+    first->Execute("INSERT INTO values_table VALUES (1)");
+
+    std::promise<void> started;
+    auto ready = started.get_future();
+    auto writer = std::async(std::launch::async, [&] {
+        started.set_value();
+        second->Execute("INSERT INTO values_table VALUES (2)");
+    });
+    ready.wait();
+    CHECK(writer.wait_for(std::chrono::milliseconds(30)) == std::future_status::timeout);
+    first->Execute("COMMIT");
+    CHECK_NOTHROW(writer.get());
+    CHECK(std::get<std::int64_t>(second->Query("SELECT count(*) FROM values_table").rows.at(0).at(0)) == 2);
 }
 
 TEST_CASE("DVM-186 SQLite locks and journals share canonical VFS identity") {
@@ -623,6 +649,58 @@ TEST_CASE("DVM-186 CursorWindow enforces payload capacity and stale tokens") {
     fixture.Static("Landroid/database/CursorWindow;", "nativeDispose", "(I)V", {VmValue::Int(token)});
     CHECK(fixture.StaticOutcome("Landroid/database/CursorWindow;", "nativeGetNumRows", "(I)I", {VmValue::Int(token)})
               .exception.IsValid());
+}
+
+TEST_CASE("CursorWindow numeric getters follow API19 type conversions") {
+    for (const auto backend : ogplay::test::InterpreterBackends()) {
+        NetworkSqliteVm fixture(backend);
+        const auto database =
+            fixture
+                .Static("Landroid/database/sqlite/SQLiteDatabase;", "openOrCreateDatabase",
+                        "(Ljava/lang/String;Landroid/database/sqlite/SQLiteDatabase$CursorFactory;)"
+                        "Landroid/database/sqlite/SQLiteDatabase;",
+                        {VmValue::Ref(fixture.vm.NewStringUtf8(":memory:")), VmValue::Ref(VmObjectRef{})})
+                .ref;
+
+        struct Sample {
+            const char* sql;
+            std::int64_t integer;
+            double real;
+        };
+
+        // API19 android_database_CursorWindow.cpp uses strtoll(base 0), strtod and direct numeric casts.
+        const Sample samples[] = {
+            {"NULL", 0, 0.0},           {"''", 0, 0.0},
+            {"'not-a-number'", 0, 0.0}, {"'010'", 8, 10.0},
+            {"'0x10'", 16, 16.0},       {"'  -42suffix'", -42, -42.0},
+            {"'12.75'", 12, 12.75},     {"'9223372036854775808'", 9223372036854775807LL, 9223372036854775808.0},
+            {"19", 19, 19.0},           {"-12.75", -12, -12.75}};
+        const auto query = [&](const std::string& sql) {
+            const auto cursor =
+                fixture
+                    .On(database, "rawQuery", "(Ljava/lang/String;[Ljava/lang/String;)Landroid/database/Cursor;",
+                        {VmValue::Ref(fixture.vm.NewStringUtf8(sql)), VmValue::Ref(VmObjectRef{})})
+                    .ref;
+            REQUIRE(fixture.On(cursor, "moveToFirst", "()Z").AsInt() == 1);
+            return cursor;
+        };
+        for (const auto& sample : samples) {
+            CAPTURE(sample.sql);
+            const auto cursor = query(std::string("SELECT ") + sample.sql);
+            CHECK(fixture.On(cursor, "getLong", "(I)J", {VmValue::Int(0)}).AsLong() == sample.integer);
+            CHECK(fixture.On(cursor, "getDouble", "(I)D", {VmValue::Int(0)}).AsDouble() == sample.real);
+            fixture.On(cursor, "close", "()V");
+        }
+        const auto blob = query("SELECT x'31'");
+        for (const auto& [name, descriptor] : {std::pair{"getLong", "(I)J"}, std::pair{"getDouble", "(I)D"}}) {
+            const auto outcome = fixture.OnOutcome(blob, name, descriptor, {VmValue::Int(0)});
+            REQUIRE(outcome.exception.IsValid());
+            CHECK(fixture.linker.Class(outcome.exception_class).descriptor ==
+                  "Landroid/database/sqlite/SQLiteException;");
+        }
+        fixture.On(blob, "close", "()V");
+        fixture.On(database, "close", "()V");
+    }
 }
 
 TEST_CASE("DVM-186 CursorWindow streams required rows within its budget") {

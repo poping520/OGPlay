@@ -1,6 +1,6 @@
 # 当前状态
 
-更新：2026-11-28。
+更新：2026-12-01。
 
 本文件是项目当前状态的快照：只写“现在怎样”，不写过程。修改时覆盖对应行，不追加流水；
 跨会话在办事项写入任务单，完成后的过程、验证明细及证据留在提交说明中。能力见 [capabilities.toml](../../capabilities.toml)，
@@ -58,6 +58,8 @@ Java EGL 生产者与会话 Clock 双向同步。My Boy! 的浏览器、GLES/输
 | Assassin's Creed Pirates 2.9.1 | macOS | 原 APK 库诊断运行呈现 2,535 帧；MediaPlayer 构造错误和 Kontagent handler NPE 均为零 | Kontagent DNS resolver 初始化仍失败；上次关窗卡在 NativeActivity.onDestroy，CLI 退出 1；宿主关闭已改为 stop 后结束进程，原 APK 关窗及关卡待验 | — |
 | Anomaly HD 1.18 | macOS | 越过 GCM 的设备检查、清单检查和注册调用，读取主 OBB，进入 GameActivity 的原生初始化，呈现 8,883 帧 | 90 秒库诊断 SIGINT 退出 0，未见新的阻断错误；GCM 后首条错误日志为 Bionic 缺 tzdata，运行继续；菜单 AudioTrack 周期欠载爆音已修；画面与交互待验 | — |
 | Horn 1.3.2.7 | macOS | Play 授权弹框消失，启动阶段持续呈现；60 秒 2,921 帧，SIGINT 退出 0 | 后续画面/交互未验；该 APK 的首次授权检查已恒允许，弹框来自 ShowSplash 的诱饵公钥二次校验 | — |
+| Godfire 1.1.16（220106） | macOS | CursorWindow 数值 getter 按 API19 处理 NULL、字符串及 BLOB，5 个定向用例/293 断言通过；原库 Release 单次 60 秒呈现 9 帧，原 `stoll: no conversion` 首错消失，SIGINT 退出 0 | 到达下载器：请求 `main.230101.com.vividgames.godfire.obb` 返回 HTTP 404，库中只有 `main.220106.com.vividgames.godfire.obb`；未进入游戏，画面/交互待验 | — |
+| Sonic Dash 5.7.0 | macOS | SQLite 移除 WAL 请求拒绝并设置 API19 的 2500ms busy timeout；threaded 定向 31 用例/543 断言通过（2 条外部制品路径未执行）。原库 Release 单次约 3.7 秒、0 帧，原 WorkManager `prepare: not authorized` 消失，ROM 警告保持 `delete`，未见 SQLiteDatabaseLockedException | 下一首错为 Facebook Ads `XW.A07` 的 new-array（dex_pc=2）报 `class is declared twice: B`，CLI 退出 1；本次未见 `libunity.so+0x179b90` 写 `0x4`，仍待复测，不代表已修复 | — |
 | Mass Effect Infiltrator 1.0.58（mod） | macOS | 原 APK 用既有数据越过路径型 `DT_NEEDED`、FreeType 和 EA Text 字体选择，Release 呈现 180 帧并按上限退出 0 | 180 帧后的进度与交互待验证 | — |
 | N.O.V.A. 3 | macOS | 原 `libOpenSLES.so` 显式加载错误消失，`libNOVA3_neon.so` 已加载并完成 JNI_OnLoad；日志到达 GameInstaller，60 秒 7 帧，SIGINT 退出 0 | 下一阻断首错未触发；加载后首个能力缺口为 `exec("ls")` 未注册命令（警告后继续）；安装器后续与游戏内未验 | — |
 | MC4 1.2.3e | macOS | Google Play 开启，越过 GameInstaller 的 `getInstalledPackages(GET_META_DATA)`，`libModernCombat4.so` 完成 JNI_OnLoad；90 秒呈现 200 帧，SIGTERM 退出 0 | 授权回调报 `Parcel underflow`，`LicenseChecker` 随后超时；本次缺失报告未列 OBB，弹框、画面及交互未验 | — |

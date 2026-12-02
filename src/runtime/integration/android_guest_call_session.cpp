@@ -64,8 +64,11 @@
 namespace ogplay::runtime {
 namespace {
 
-constexpr std::uint64_t kOpenSlesCallbackThreadId = UINT64_C(0x4f50);
 constexpr std::uint32_t kOpenSlesCallbackAllocationSlot = kDexVmThreadMaximum - 1U;
+// One Dynarmic processor per live guest CPU: root, every DexVM native context
+// (including the OpenSL callback), clone(2) threads and nested guest calls.
+// Inline exclusives scan only up to the processors' high-water mark.
+constexpr std::size_t kGuestProcessorMaximum = 512U;
 
 [[nodiscard]] memory::AddressSpace MakeProcessAddressSpace() {
     memory::AddressSpace space;
@@ -727,14 +730,13 @@ private:
 class AndroidGuestProcess::Impl final {
 public:
     struct DexVmThreadContext final {
-        DexVmThreadContext(const std::uint64_t id, const memory::GuestRange info,
-                           const memory::GuestRange stack_mapping)
-            : thread_id(id), thread_info(info), stack(stack_mapping) {}
+        DexVmThreadContext(const std::uint64_t id, const memory::GuestRange info) : thread_id(id), thread_info(info) {}
 
         std::uint64_t thread_id{};
         std::optional<BionicTlsBlock> tls;
         memory::GuestRange thread_info;
-        memory::GuestRange stack;
+        // Whole pthread-style stack mapping: the lowest page is the PROT_NONE guard.
+        std::optional<memory::GuestRange> stack;
         memory::GuestAddress stack_top;
         std::unique_ptr<cpu::DynarmicCpu> cpu;
         std::recursive_mutex call_mutex;
@@ -1266,13 +1268,9 @@ public:
         const memory::GuestAddress thread_info_address{open_sles_callback ? kOpenSlesCallbackThreadInfo
                                                                           : tls_address.Value() +
                                                                                 static_cast<std::uint32_t>(page_size)};
-        const memory::GuestAddress stack_address{
-            open_sles_callback ? kOpenSlesCallbackStack : kDexVmStackBase + allocation_slot * kDexVmStackSize};
         auto context =
-            std::make_shared<DexVmThreadContext>(thread_id, memory::GuestRange{thread_info_address, page_size},
-                                                 memory::GuestRange{stack_address, kDexVmStackSize});
+            std::make_shared<DexVmThreadContext>(thread_id, memory::GuestRange{thread_info_address, page_size});
         bool info_mapped{};
-        bool stack_mapped{};
         bool lifecycle_registered{};
         bool jni_attached{};
         std::optional<memory::GuestRange> mapping;
@@ -1284,10 +1282,29 @@ public:
             mapping = memory::GuestRange{tls_address, page_size};
             context->tls =
                 CreateBionicTlsBlock(address_space_, tls_address, thread_info_address, kApi19GuestPreinitAddress);
+            // Like bionic pthread_create, worker stacks are anonymous mmap-area mappings
+            // with a bottom guard page; only the OpenSL callback keeps its fixed stack.
+            if (open_sles_callback) {
+                mapping = memory::GuestRange{memory::GuestAddress{kOpenSlesCallbackStack}, kDexVmStackSize};
+                address_space_.Map(*mapping, rw);
+                context->stack = mapping;
+            } else {
+                mapping = guest_layout::kMmapArea;
+                try {
+                    context->stack =
+                        memory::GuestRange{address_space_.MapAnywhere(guest_layout::kMmapArea, kDexVmStackSize, rw, {},
+                                                                      memory::MapPlacement::highest),
+                                           kDexVmStackSize};
+                } catch (const std::bad_alloc&) {
+                    mapping = guest_layout::kMmapFallback;
+                    context->stack = memory::GuestRange{
+                        address_space_.MapAnywhere(guest_layout::kMmapFallback, kDexVmStackSize, rw), kDexVmStackSize};
+                }
+            }
             mapping = context->stack;
-            address_space_.Map(context->stack, rw);
-            stack_mapped = true;
+            address_space_.Protect({context->stack->Start(), page_size}, memory::PageProtection::none);
             mapping.reset();
+            const auto stack_address = context->stack->Start();
             context->stack_top = stack_address.Add(kDexVmStackSize - 64U);
 
             const auto tid32 = static_cast<std::uint32_t>(thread_id);
@@ -1323,7 +1340,7 @@ public:
                 static_cast<void>(lifecycle_.Reap(thread_id));
                 if (dispatcher_.signal_binding->runtime) dispatcher_.signal_binding->runtime->Retire(thread_id);
             }
-            if (stack_mapped) address_space_.Unmap(context->stack);
+            if (context->stack) address_space_.Unmap(*context->stack);
             if (context->tls.has_value()) {
                 DestroyBionicTlsBlock(address_space_, *context->tls);
             }
@@ -1377,7 +1394,7 @@ public:
             static_cast<void>(lifecycle_.CompleteExit(thread_id));
             static_cast<void>(lifecycle_.Reap(thread_id));
             if (dispatcher_.signal_binding->runtime) dispatcher_.signal_binding->runtime->Retire(thread_id);
-            address_space_.Unmap(context->stack);
+            if (context->stack) address_space_.Unmap(*context->stack);
             DestroyBionicTlsBlock(address_space_, *context->tls);
             address_space_.Unmap(context->thread_info);
         } catch (const std::exception&) {
@@ -2828,6 +2845,14 @@ public:
         return false;
     }
 
+    bool IsGuestThreadLive(const std::uint64_t thread) const {
+        try {
+            return lifecycle_.State(thread).status != GuestThreadStatus::exited;
+        } catch (const GuestThreadLifecycleError&) {
+            return false;
+        }
+    }
+
     std::optional<memory::MemoryStatistics> TryMemorySnapshot() const { return address_space_.TrySnapshot(); }
 
     std::optional<std::vector<cpu::DynarmicCacheSnapshot>> TryCpuSnapshot() const {
@@ -2969,7 +2994,7 @@ private:
     std::mutex vma_mutex_;
     std::shared_ptr<cpu::ExecutionBudget> execution_budget_ = cpu_environment_.MakeExecutionBudget();
     std::shared_ptr<cpu::DynarmicExecutionContext> execution_context_ =
-        std::make_shared<cpu::DynarmicExecutionContext>(64, execution_budget_);
+        std::make_shared<cpu::DynarmicExecutionContext>(kGuestProcessorMaximum, execution_budget_);
     cpu::GuestThreadGroup threads_;
     detail::NestedGuestCpuPool nested_guest_cpus_;
     std::function<std::uint64_t()> monotonic_nanos_;
@@ -3898,6 +3923,10 @@ std::optional<core::GpuStats> AndroidGuestProcess::TryStats() const {
 
 bool AndroidGuestProcess::IsNativeThreadWaiting(std::uint64_t thread) const {
     return impl_->IsNativeThreadWaiting(thread);
+}
+
+bool AndroidGuestProcess::IsGuestThreadLive(const std::uint64_t thread) const {
+    return impl_->IsGuestThreadLive(thread);
 }
 
 std::optional<memory::MemoryStatistics> AndroidGuestProcess::TryMemorySnapshot() const {

@@ -25,7 +25,7 @@
   （jar: 资源、file: 未接 ROM）。SSLEngine、server TLS、AndroidKeyStore、完整 PKIX、组播成员、宿主监听、对外 IPv6 不支持。
   复核入口：`tests/runtime/guest_network_tests.cpp`、`tests/runtime/tls_trust_tests.cpp`（含 TLS-04 宿主引擎）。
 - **文件与 Looper**：Java Posix 与 native 共用 PRIVATE R/RW、只读 fd 的 SHARED R 文件映射及区间校验。
-  共享回写、文件执行映射、MS_INVALIDATE、跨进程文件锁、目录树 rename、WAL/跨进程共享以及 NDK Looper 非 pipe fd 仍未实现。
+  共享回写、文件执行映射、MS_INVALIDATE、跨进程文件锁、WAL/跨进程共享以及 NDK Looper 非 pipe fd 仍未实现。
   复核入口：VFS/syscall/guest_looper 主题；临时沙盒的 Dungeon Hunter `/sdcard` 路径仍待相同启动复核。
 
 ## 窗口、图形与媒体

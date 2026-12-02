@@ -34,6 +34,7 @@ inline constexpr std::int32_t kEagain = 11;
 inline constexpr std::int32_t kEacces = 13;
 inline constexpr std::int32_t kEbusy = 16;
 inline constexpr std::int32_t kEexist = 17;
+inline constexpr std::int32_t kExdev = 18;
 inline constexpr std::int32_t kEnotdir = 20;
 inline constexpr std::int32_t kEisdir = 21;
 inline constexpr std::int32_t kEinval = 22;
@@ -323,7 +324,14 @@ public:
     void RemoveFile(std::string_view path);
     void RemoveDirectory(std::string_view path);
     void Rename(std::string_view from, std::string_view to);
+    void MoveFileNodeLocked(const std::string& source, const std::string& target, const std::shared_ptr<File>& file,
+                            std::string spelling);
+    void RenameDirectoryLocked(const std::string& source, const std::string& target, std::string_view to,
+                               std::unique_lock<std::mutex>& lock);
     void Truncate(std::int32_t descriptor, std::uint64_t size);
+    void Truncate(std::string_view path, std::uint64_t size);
+    // Shared tail of both truncates: takes the node lock itself.
+    void TruncateFileNode(const std::shared_ptr<File>& file, std::uint64_t size);
     void Flush(std::int32_t descriptor);
     void FlushAll();
     void AttachSandbox(SandboxStore& store, std::span<const std::string> writable_roots);

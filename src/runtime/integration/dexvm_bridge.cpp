@@ -2,6 +2,7 @@
 #include "ogplay/runtime/raster/bitmap.h"
 #include "ogplay/runtime/integration/native_activity_runtime.h"
 #include "ogplay/runtime/integration/dexvm_bridge.h"
+#include "ogplay/runtime/common/guest_address_layout.h"
 #include "ogplay/runtime/debug/stall_diagnostics.h"
 
 #include "ogplay/core/perf_counters.h"
@@ -125,11 +126,12 @@ namespace {
 
 constexpr std::uint64_t kRootThreadId = 1;
 // API 19 Bionic stores pthread mutex owners in the high 16 bits of the mutex
-// word and compares that value with pthread_internal_t::tid. Keep the native
-// execution contexts in a compact, reserved guest-TID range.
-constexpr std::uint64_t kDexVmProcessThreadBase = UINT64_C(0x4000);
+// word and compares that value with pthread_internal_t::tid. Java threads take
+// their TIDs from this reserved range, which clone(2) never hands out.
+constexpr std::uint64_t kDexVmProcessThreadBase = kDexVmThreadIdBegin;
+constexpr std::uint64_t kDexVmProcessThreadEnd = kDexVmThreadIdEnd;
 // The final process slot is reserved for the OpenSL callback worker.
-constexpr std::uint32_t kDexVmNativeContextSlots = 31;
+constexpr std::uint32_t kDexVmNativeContextSlots = kDexVmThreadMaximum - 1U;
 
 namespace dx = ogplay::runtime::dexvm;
 
@@ -410,8 +412,17 @@ public:
     std::unordered_map<std::uint64_t, std::uint64_t> token_to_process_thread{{1, kRootThreadId}};
     std::unordered_map<std::uint64_t, std::uint64_t> process_thread_to_token{{kRootThreadId, 1}};
     std::unordered_map<std::uint64_t, std::uint32_t> process_thread_slots;
+    // Identity of Java threads: a TID is assigned on first query (gettid/myTid)
+    // without preparing native resources, and kept when a native context follows.
+    std::unordered_map<std::uint64_t, std::uint64_t> token_to_tid{{1, kRootThreadId}};
+    std::unordered_map<std::uint64_t, std::uint64_t> tid_to_token{{kRootThreadId, 1}};
     std::unordered_set<std::uint64_t> java_thread_tokens;
     std::unordered_map<std::uint64_t, dx::InterpreterExecutionContext> native_attachments;
+    // Guest nice per execution token; absent means the default ANDROID_PRIORITY_NORMAL (0).
+    std::unordered_map<std::uint64_t, std::int32_t> thread_nice;
+    // Guest nice of native (clone) threads without an execution context, by TID. Clone TIDs are
+    // never reused, so entries of exited threads are only pruned, never inherited.
+    std::unordered_map<std::uint64_t, std::int32_t> native_thread_nice;
 
     DexVmGuestBridge* owner{};
     std::unordered_map<std::uint64_t, memory::GuestAddress> asset_managers;
@@ -705,6 +716,27 @@ public:
         execution_lock.ReacquireAfterBlocking(depth, false);
     }
 
+    [[nodiscard]] std::uint64_t ThreadIdForTokenLocked(const std::uint64_t token) {
+        if (const auto found = token_to_process_thread.find(token); found != token_to_process_thread.end())
+            return found->second;
+        if (const auto found = token_to_tid.find(token); found != token_to_tid.end()) return found->second;
+        if (!java_thread_tokens.contains(token))
+            throw DexVmBridgeError("DexVM execution context has no guest thread identity");
+        for (auto tid = kDexVmProcessThreadBase; tid < kDexVmProcessThreadEnd; ++tid) {
+            if (tid_to_token.contains(tid) || process_thread_to_token.contains(tid)) continue;
+            token_to_tid.emplace(token, tid);
+            tid_to_token.emplace(tid, token);
+            return tid;
+        }
+        throw DexVmBridgeError("DexVM guest thread identity range is exhausted");
+    }
+
+    // Guest TID of a VM execution context; allocates no CPU, TLS, stack or JNI attachment.
+    [[nodiscard]] std::uint64_t ThreadIdForToken(const std::uint64_t token) {
+        const std::scoped_lock lock(thread_contexts_mutex);
+        return ThreadIdForTokenLocked(token);
+    }
+
     [[nodiscard]] std::uint64_t ProcessThreadForToken(const std::uint64_t token) {
         {
             const std::scoped_lock lock(thread_contexts_mutex);
@@ -749,7 +781,7 @@ public:
                 if (slot == kDexVmNativeContextSlots) {
                     throw DexVmBridgeError("DexVM native thread context pool is exhausted");
                 }
-                process_thread = kDexVmProcessThreadBase + slot;
+                process_thread = ThreadIdForTokenLocked(token);
                 process_thread_slots.emplace(process_thread, slot);
             }
             try {
@@ -769,6 +801,18 @@ public:
             execution_lock.ReacquireAfterBlocking(depth);
             throw;
         }
+    }
+
+    // TID 0 names the caller; any other TID must belong to a live process thread.
+    [[nodiscard]] std::optional<std::uint64_t> PriorityTokenLocked(const std::uint64_t caller,
+                                                                   const std::int32_t tid) const {
+        if (tid == 0) return caller;
+        if (tid < 0) return std::nullopt;
+        const auto thread = static_cast<std::uint64_t>(tid);
+        if (const auto found = process_thread_to_token.find(thread); found != process_thread_to_token.end())
+            return found->second;
+        if (const auto found = tid_to_token.find(thread); found != tid_to_token.end()) return found->second;
+        return std::nullopt;
     }
 
     [[nodiscard]] dx::InterpreterExecutionContext ContextForJniThread(const std::uint64_t thread) {
@@ -1800,6 +1844,33 @@ DexVmGuestBridge::DexVmGuestBridge(AndroidGuestCallSession& session, std::vector
         android_context->native_thread_for_context = [bridge_state](std::uint64_t token) {
             return bridge_state->ProcessThreadForToken(token);
         };
+        android_context->thread_id_for_context = [bridge_state](std::uint64_t token) {
+            return bridge_state->ThreadIdForToken(token);
+        };
+        android_context->thread_nice = [bridge_state](const std::uint64_t caller,
+                                                      const std::int32_t tid) -> std::optional<std::int32_t> {
+            const std::scoped_lock lock(bridge_state->thread_contexts_mutex);
+            const auto token = bridge_state->PriorityTokenLocked(caller, tid);
+            const auto& table = token ? bridge_state->thread_nice : bridge_state->native_thread_nice;
+            if (!token && !bridge_state->session->Process().IsGuestThreadLive(static_cast<std::uint64_t>(tid)))
+                return std::nullopt;
+            const auto found = table.find(token ? *token : static_cast<std::uint64_t>(tid));
+            return found == table.end() ? 0 : found->second;
+        };
+        android_context->set_thread_nice = [bridge_state](const std::uint64_t caller, const std::int32_t tid,
+                                                          const std::int32_t nice) {
+            const std::scoped_lock lock(bridge_state->thread_contexts_mutex);
+            if (const auto token = bridge_state->PriorityTokenLocked(caller, tid)) {
+                bridge_state->thread_nice.insert_or_assign(*token, nice);
+                return true;
+            }
+            auto& process = bridge_state->session->Process();
+            if (!process.IsGuestThreadLive(static_cast<std::uint64_t>(tid))) return false;
+            std::erase_if(bridge_state->native_thread_nice,
+                          [&process](const auto& entry) { return !process.IsGuestThreadLive(entry.first); });
+            bridge_state->native_thread_nice.insert_or_assign(static_cast<std::uint64_t>(tid), nice);
+            return true;
+        };
         // The Android main thread has a native Looper before Activity/JNI startup.
         static_cast<void>(session.PrepareThreadLooper(kRootThreadId));
     }
@@ -1956,6 +2027,7 @@ DexVmGuestBridge::DexVmGuestBridge(AndroidGuestCallSession& session, std::vector
                     bridge_state->native_attachments.erase(attached);
                     bridge_state->process_thread_to_token.erase(thread);
                     bridge_state->token_to_process_thread.erase(token);
+                    bridge_state->thread_nice.erase(token);
                 }
             }
             bridge_state->vm->Monitors().ReleaseAll(token);
@@ -2228,6 +2300,9 @@ DexVmGuestBridge::DexVmGuestBridge(AndroidGuestCallSession& session, std::vector
             android_context->sensor_queues = nullptr;
             android_context->java_sensor_queues.clear();
             android_context->native_thread_for_context = {};
+            android_context->thread_id_for_context = {};
+            android_context->thread_nice = {};
+            android_context->set_thread_nice = {};
             session.Environment().SetThreadDetachGuard({});
             session.Environment().SetMonitorHooks({});
             session.Environment().SetReflectionHooks({});
@@ -2348,6 +2423,9 @@ DexVmGuestBridge::~DexVmGuestBridge() {
         impl_->android_context->sensor_queues = nullptr;
         impl_->android_context->java_sensor_queues.clear();
         impl_->android_context->native_thread_for_context = {};
+        impl_->android_context->thread_id_for_context = {};
+        impl_->android_context->thread_nice = {};
+        impl_->android_context->set_thread_nice = {};
     }
     if (impl_->session) {
         impl_->session->Process().SetStringBackend(nullptr);
@@ -2448,6 +2526,11 @@ void DexVmGuestBridge::DetachThread(const std::uint64_t guest_thread_id, const s
     {
         const std::scoped_lock lock(impl_->thread_contexts_mutex);
         impl_->java_thread_tokens.erase(execution_token);
+        impl_->thread_nice.erase(execution_token);
+        if (const auto identity = impl_->token_to_tid.find(execution_token); identity != impl_->token_to_tid.end()) {
+            impl_->tid_to_token.erase(identity->second);
+            impl_->token_to_tid.erase(identity);
+        }
         const auto found = impl_->token_to_process_thread.find(execution_token);
         if (found == impl_->token_to_process_thread.end()) return;
         process_thread = found->second;

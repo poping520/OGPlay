@@ -685,6 +685,236 @@ TEST_CASE("VFS sandbox does not rewrite a clean write-opened base file") {
     CHECK(vfs.Stat("/sdcard/save.dat").source == VfsSource::external);
 }
 
+TEST_CASE("VFS sandbox directory rename preserves nested nodes live handles and persisted spelling") {
+    const TemporaryRoot root("directory-rename");
+    {
+        auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
+        VirtualFileSystem vfs;
+        vfs.AttachSandbox(*store, kWritableRoots);
+        vfs.SetApplicationOwner("/data/data/com.example.game", 10042);
+        vfs.CreateDirectory("/sdcard/Temp");
+        vfs.CreateDirectory("/sdcard/Temp/Bundle");
+        vfs.CreateDirectory("/sdcard/Temp/Bundle/Empty");
+        // PutFile supplies an implicit directory, while this open file is not yet persisted.
+        vfs.PutFile("/sdcard/Temp/Bundle/Nested/Index", Bytes("index"), true);
+        const auto fd = vfs.Open("/sdcard/Temp/Bundle/Nested/__Data", {.read = true, .write = true, .create = true});
+        REQUIRE(vfs.Write(fd, Bytes("bundle")) == 6);
+        WriteThrough(vfs, "/sdcard/Temp/Bundle/Ready", "ready");
+        const auto file_info = vfs.Stat("/sdcard/Temp/Bundle/Nested/__Data");
+        const auto directory_info = vfs.Stat("/sdcard/Temp/Bundle");
+        const auto nested_info = vfs.Stat("/sdcard/Temp/Bundle/Nested");
+        const auto dir = vfs.OpenDirectory("/sdcard/Temp/Bundle/Nested");
+        vfs.SetWorkingDirectory("/sdcard/Temp/Bundle/Nested");
+        const auto target = "/data/data/com.example.game/Published";
+        // The regression: the old implementation returns EINVAL here.
+        REQUIRE(ErrnoOf([&] { vfs.Rename("/sdcard/Temp/Bundle", target); }) == 0);
+        CHECK(vfs.WorkingDirectory() == std::string(target) + "/Nested");
+        CHECK(vfs.Stat(target).inode == directory_info.inode);
+        CHECK(vfs.Stat(std::string(target) + "/Nested").inode == nested_info.inode);
+        CHECK(vfs.Stat("__Data").inode == file_info.inode);
+        CHECK(vfs.DescriptorInfo(fd).inode == file_info.inode);
+        CHECK(vfs.DescriptorInfo(fd).uid == 10042);
+        CHECK(vfs.DescriptorInfo(dir).inode == nested_info.inode);
+        CHECK(vfs.DescriptorInfo(dir).device == vfs.Stat(target).device);
+        CHECK(vfs.FileSpelling("__data") == std::string(target) + "/Nested/__Data");
+        CHECK(vfs.ListDirectory(target) ==
+              std::vector<VfsDirectoryEntry>{{"Empty", true}, {"Nested", true}, {"Ready", false}});
+        CHECK(vfs.ReadDirectory(dir, 10) == std::vector<VfsDirectoryEntry>{{"__Data", false}, {"Index", false}});
+        CHECK(ReadAll(vfs, "__Data") == "bundle");
+        CHECK(ReadAll(vfs, "Index") == "index");
+        CHECK(ReadAll(vfs, "../Ready") == "ready");
+        CHECK(ErrnoOf([&] { static_cast<void>(vfs.Stat("/sdcard/Temp/Bundle")); }) == 2);
+        CHECK(vfs.Seek(fd, 0, VfsSeekWhence::begin) == 0);
+        std::array<std::byte, 6> buffer{};
+        CHECK(vfs.Read(fd, buffer) == 6);
+        CHECK(std::vector<std::byte>(buffer.begin(), buffer.end()) == Bytes("bundle"));
+        CHECK(vfs.Write(fd, Bytes("!")) == 1);
+        vfs.Close(fd);
+        vfs.SetWorkingDirectory(dir);
+        CHECK(vfs.WorkingDirectory() == std::string(target) + "/Nested");
+        vfs.Close(dir);
+        CHECK(ReadAll(vfs, "__Data") == "bundle!");
+        CHECK_FALSE(std::filesystem::exists(root.path / kPackage / "sdcard/Temp/Bundle"));
+        CHECK(HostText(root.path / kPackage / "data/Published/Nested/__Data") == "bundle!");
+    }
+    auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
+    VirtualFileSystem reloaded;
+    reloaded.AttachSandbox(*store, kWritableRoots);
+    CHECK(ReadAll(reloaded, "/data/data/com.example.game/Published/Nested/__Data") == "bundle!");
+    CHECK(ReadAll(reloaded, "/data/data/com.example.game/Published/Nested/Index") == "index");
+    CHECK(reloaded.Stat("/data/data/com.example.game/Published/Empty").is_directory);
+    CHECK(ErrnoOf([&] { static_cast<void>(reloaded.Stat("/sdcard/Temp/Bundle")); }) == 2);
+    CHECK(std::ranges::none_of(store->Entries(),
+                               [](const auto& entry) { return entry.path.starts_with("/sdcard/Temp/Bundle"); }));
+}
+
+TEST_CASE("VFS sandbox directory rename validates conflicts and protects roots") {
+    const TemporaryRoot root("directory-rename-errors");
+    auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
+    VirtualFileSystem vfs;
+    vfs.AttachSandbox(*store, kWritableRoots);
+    vfs.CreateDirectory("/sdcard/Source");
+    WriteThrough(vfs, "/sdcard/Source/File", "body");
+    vfs.CreateDirectory("/sdcard/Source/Sub");
+    CHECK(ErrnoOf([&] { vfs.Rename("/sdcard/Source", "/SDCARD/source"); }) == 0);
+    CHECK(ErrnoOf([&] { vfs.Rename("/sdcard/Source", "/sdcard/Source/Sub/Moved"); }) == 22);
+    CHECK(ErrnoOf([&] { vfs.Rename("/sdcard/Source", "/sdcard/Missing/Moved"); }) == 2);
+    CHECK(ErrnoOf([&] { vfs.Rename("/sdcard/Source", "/sdcard/Source/File/Moved"); }) == 20);
+    WriteThrough(vfs, "/sdcard/TargetFile", "target");
+    CHECK(ErrnoOf([&] { vfs.Rename("/sdcard/Source", "/sdcard/TargetFile"); }) == 20);
+    vfs.CreateDirectory("/sdcard/Full");
+    vfs.CreateDirectory("/sdcard/Full/Child");
+    CHECK(ErrnoOf([&] { vfs.Rename("/sdcard/Source", "/sdcard/Full"); }) == 39);
+    vfs.PutFile("/sdcard/ImplicitFull/Nested/File", Bytes("full"), true);
+    CHECK(ErrnoOf([&] { vfs.Rename("/sdcard/Source", "/sdcard/ImplicitFull"); }) == 39);
+    for (const auto& protected_path :
+         {std::string("/"), std::string("/sdcard"), std::string("/data/data/com.example.game"),
+          std::string("/sdcard/Android/data/com.example.game"), std::string("/sdcard/Android/obb/com.example.game")}) {
+        CHECK(ErrnoOf([&] { vfs.Rename(protected_path, "/sdcard/Moved"); }) == 16);
+        CHECK(ErrnoOf([&] { vfs.Rename("/sdcard/Source", protected_path); }) == 16);
+    }
+    vfs.PutFile("/system/Source/File", Bytes("rom"), false);
+    CHECK(ErrnoOf([&] { vfs.Rename("/system/Source", "/sdcard/Moved"); }) == 30);
+    CHECK(ErrnoOf([&] { vfs.Rename("/sdcard/Source", "/system/Moved"); }) == 30);
+    vfs.PutFile("/outside/File", {}, false);
+    CHECK(ErrnoOf([&] { vfs.Rename("/sdcard/Source", "/outside/Moved"); }) == 13);
+    CHECK(ReadAll(vfs, "/sdcard/Source/File") == "body");
+
+    // Replacing an empty directory retires its identity and old cwd/FD, retaining the source inode.
+    vfs.CreateDirectory("/sdcard/Empty");
+    const auto old = vfs.OpenDirectory("/sdcard/Empty");
+    const auto old_inode = vfs.Stat("/sdcard/Empty").inode;
+    const auto source_inode = vfs.Stat("/sdcard/Source").inode;
+    vfs.SetWorkingDirectory("/sdcard/Empty");
+    CHECK(ErrnoOf([&] { vfs.Rename("/sdcard/Source", "/sdcard/EMPTY"); }) == 0);
+    CHECK(ErrnoOf([&] { static_cast<void>(vfs.WorkingDirectory()); }) == 2);
+    vfs.SetWorkingDirectory(old);
+    CHECK(ErrnoOf([&] { static_cast<void>(vfs.WorkingDirectory()); }) == 2);
+    CHECK(vfs.DescriptorInfo(old).inode == old_inode);
+    CHECK(vfs.Stat("/sdcard/Empty").inode == source_inode);
+    CHECK(vfs.Stat("/sdcard/Empty").inode != old_inode);
+    CHECK(ReadAll(vfs, "/sdcard/Empty/File") == "body");
+    CHECK(std::filesystem::exists(root.path / kPackage / "sdcard/EMPTY/File"));
+    vfs.Close(old);
+}
+
+TEST_CASE("VFS sandbox directory rename rejects protected descendants before writing") {
+    const TemporaryRoot root("directory-rename-protection");
+    auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
+    VirtualFileSystem vfs;
+    vfs.AttachSandbox(*store, kWritableRoots);
+    vfs.CreateDirectory("/sdcard/Source");
+    WriteThrough(vfs, "/sdcard/Source/A", "body");
+    SUBCASE("read-only descendant") {
+        vfs.PutFile("/sdcard/Source/Readonly", Bytes("base"), false);
+        CHECK(ErrnoOf([&] { vfs.Rename("/sdcard/Source", "/sdcard/Moved"); }) == 13);
+    }
+    SUBCASE("generated descendant") {
+        auto registration = vfs.RegisterGeneratedReadOnly("/sdcard/Source/Generated", 16, [] { return Bytes("proc"); });
+        CHECK(ErrnoOf([&] { vfs.Rename("/sdcard/Source", "/sdcard/Moved"); }) == 13);
+    }
+    SUBCASE("character device descendant") {
+        auto registration =
+            vfs.RegisterReadOnlyCharacterDevice("/sdcard/Source/Device", 7, [](std::span<std::byte>) { return 0; });
+        CHECK(ErrnoOf([&] { vfs.Rename("/sdcard/Source", "/sdcard/Moved"); }) == 13);
+    }
+    SUBCASE("mapped descendant") {
+        const auto fd = vfs.Open("/sdcard/Source/A", {.read = true});
+        const auto mapping = vfs.CaptureMappingSource(fd, [] {});
+        CHECK(ErrnoOf([&] { vfs.Rename("/sdcard/Source", "/sdcard/Moved"); }) == 16);
+        vfs.Close(fd);
+    }
+    CHECK(ReadAll(vfs, "/sdcard/Source/A") == "body");
+    CHECK(ErrnoOf([&] { static_cast<void>(vfs.Stat("/sdcard/Moved")); }) == 2);
+    CHECK(std::ranges::none_of(store->Entries(),
+                               [](const auto& entry) { return entry.path.starts_with("/sdcard/Moved"); }));
+}
+
+TEST_CASE("VFS sandbox directory rename rejects host mount intersections with EXDEV") {
+    const TemporaryRoot root("directory-rename-host");
+    auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
+    VirtualFileSystem vfs;
+    vfs.AttachSandbox(*store, kWritableRoots);
+    vfs.CreateDirectory("/sdcard/Source");
+    WriteThrough(vfs, "/sdcard/Source/File", "body");
+    const auto host = root.path / "host";
+    std::filesystem::create_directories(host / "Nested");
+    WriteHostFile(host / "Nested/File", "host");
+    vfs.MountHostDirectory("/sdcard/Mount", host);
+    CHECK(ErrnoOf([&] { vfs.Rename("/sdcard/Mount", "/sdcard/Moved"); }) == 16);
+    CHECK(ErrnoOf([&] { vfs.Rename("/sdcard/Source", "/sdcard/Mount"); }) == 16);
+    CHECK(ErrnoOf([&] { vfs.Rename("/sdcard/Mount/Nested", "/sdcard/Moved"); }) == 18);
+    CHECK(ErrnoOf([&] { vfs.Rename("/sdcard/Source", "/sdcard/Mount/Moved"); }) == 18);
+    vfs.MountHostDirectory("/sdcard/Source/Mount", host);
+    CHECK(ErrnoOf([&] { vfs.Rename("/sdcard/Source", "/sdcard/Moved"); }) == 18);
+    CHECK(ReadAll(vfs, "/sdcard/Source/File") == "body");
+    CHECK(HostText(host / "Nested/File") == "host");
+}
+
+TEST_CASE("VFS sandbox directory rename rolls back new copies when byte quota is exhausted") {
+    const TemporaryRoot root("directory-rename-quota");
+    auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage, {.byte_quota = 9});
+    VirtualFileSystem vfs;
+    vfs.AttachSandbox(*store, kWritableRoots);
+    vfs.CreateDirectory("/sdcard/Source");
+    vfs.CreateDirectory("/sdcard/Source/Nested");
+    WriteThrough(vfs, "/sdcard/Source/Nested/A", "aaa");
+    WriteThrough(vfs, "/sdcard/Source/Nested/B", "bbb");
+    bool replace_empty = false;
+    SUBCASE("new destination") {}
+    SUBCASE("existing empty destination") {
+        replace_empty = true;
+        vfs.CreateDirectory("/sdcard/Target");
+    }
+    const auto before = store->Entries();
+    const auto inode = vfs.Stat("/sdcard/Source").inode;
+    // The first copy fits (6 + 3), the second exceeds the quota (9 + 3).
+    CHECK(ErrnoOf([&] { vfs.Rename("/sdcard/Source", "/sdcard/TARGET"); }) == 28);
+    CHECK(vfs.Stat("/sdcard/Source").inode == inode);
+    CHECK(ReadAll(vfs, "/sdcard/Source/Nested/A") == "aaa");
+    CHECK(ReadAll(vfs, "/sdcard/Source/Nested/B") == "bbb");
+    CHECK(store->UsedBytes() == 6);
+    const auto after = store->Entries();
+    REQUIRE(after.size() == before.size());
+    for (std::size_t i = 0; i < before.size(); ++i) {
+        CHECK(after[i].path == before[i].path);
+        CHECK(after[i].size == before[i].size);
+        CHECK(after[i].is_directory == before[i].is_directory);
+    }
+    if (replace_empty) {
+        CHECK(vfs.ListDirectory("/sdcard/Target").empty());
+        CHECK(std::filesystem::exists(root.path / kPackage / "sdcard/Target"));
+    } else {
+        CHECK(ErrnoOf([&] { static_cast<void>(vfs.Stat("/sdcard/Target")); }) == 2);
+        CHECK_FALSE(std::filesystem::exists(root.path / kPackage / "sdcard/TARGET"));
+    }
+}
+
+TEST_CASE("VFS sandbox directory rename materializes clean reloaded files and implicit ancestors") {
+    const TemporaryRoot root("directory-rename-reloaded");
+    {
+        auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
+        store->WriteFileAtomic("/sdcard/Original/Nested/Stored", Bytes("stored"));
+    }
+    auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
+    VirtualFileSystem vfs;
+    vfs.AttachSandbox(*store, kWritableRoots);
+    // This directory is wholly implicit; the lexically earlier sibling must not stop its snapshot.
+    vfs.CreateDirectory("/sdcard/Implicit-Sibling");
+    vfs.PutFile("/sdcard/Implicit/Nested/InMemory", Bytes("memory"), true);
+    const auto inode = vfs.Stat("/sdcard/Implicit/Nested").inode;
+    vfs.PutFile("/sdcard/MovedImplicit/Nested/Retired", {}, true);
+    CHECK(vfs.Stat("/sdcard/MovedImplicit/Nested").inode != inode);
+    vfs.RemoveFile("/sdcard/MovedImplicit/Nested/Retired");
+    CHECK(ErrnoOf([&] { vfs.Rename("/sdcard/Implicit", "/sdcard/MovedImplicit"); }) == 0);
+    CHECK(vfs.Stat("/sdcard/MovedImplicit/Nested").inode == inode);
+    CHECK(ReadAll(vfs, "/sdcard/MovedImplicit/Nested/InMemory") == "memory");
+    CHECK(ErrnoOf([&] { vfs.Rename("/sdcard/Original", "/sdcard/MovedStored"); }) == 0);
+    CHECK(ReadAll(vfs, "/sdcard/MovedStored/Nested/Stored") == "stored");
+    CHECK_FALSE(std::filesystem::exists(root.path / kPackage / "sdcard/Original"));
+    CHECK(store->UsedBytes() == 12);
+}
+
 TEST_CASE("VFS sandbox persists rename and rmdir metadata immediately") {
     const TemporaryRoot root("metadata");
     {
@@ -702,6 +932,30 @@ TEST_CASE("VFS sandbox persists rename and rmdir metadata immediately") {
     CHECK(ReadAll(vfs, "/sdcard/new.sav") == "body");
     CHECK(ErrnoOf([&] { static_cast<void>(vfs.Stat("/sdcard/old.sav")); }) == 2);
     CHECK(ErrnoOf([&] { static_cast<void>(vfs.Stat("/sdcard/tmpdir")); }) == 2);
+}
+
+TEST_CASE("VFS sandbox persists a truncate by path without an open descriptor") {
+    const TemporaryRoot root("truncate-path");
+    {
+        auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
+        VirtualFileSystem vfs;
+        vfs.AttachSandbox(*store, kWritableRoots);
+        WriteThrough(vfs, "/sdcard/cache.bin", "0123456789");
+        vfs.Truncate(std::string_view{"/sdcard/cache.bin"}, 4);
+        vfs.FlushAll();
+    }
+    {
+        auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
+        VirtualFileSystem vfs;
+        vfs.AttachSandbox(*store, kWritableRoots);
+        CHECK(ReadAll(vfs, "/sdcard/cache.bin") == "0123");
+        vfs.Truncate(std::string_view{"/sdcard/cache.bin"}, 6);
+        vfs.FlushAll();
+    }
+    auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
+    VirtualFileSystem vfs;
+    vfs.AttachSandbox(*store, kWritableRoots);
+    CHECK(ReadAll(vfs, "/sdcard/cache.bin") == std::string("0123\0\0", 6));
 }
 
 TEST_CASE("VFS rename over an open target orphans the replaced node") {

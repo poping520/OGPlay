@@ -26,6 +26,9 @@
   `ReadAt`/`WriteAt` 不移动 offset；普通 Read/Write/Seek 在同一打开状态串行，同一节点
   的读写/截断由节点锁排序。失败未交付字节时不推进 offset。要求有界定位读的打开方式
   拒绝生成节点、字符设备及只能整份物化的 backing，允许已在内存中的普通文件。
+- 路径 `Truncate(path, size)` 与 fd 截断共用节点尾部：作用于该路径当前节点，已打开的 fd 立即看到新尺寸，
+  增长部分读为 0，脏数据在 fsync/close/FlushAll 落盘。不存在 ENOENT、目录 EISDIR、字符设备 EINVAL、
+  系统分区 EROFS、只读或生成节点 EACCES，映射保护期间 EBUSY，超配额 ENOSPC。
 - create+exclusive 在同一索引锁内检查存在并创建，已存在路径返回 EEXIST，早于截断/写入。
   新建文件要求别名解析后的父目录存在，含隐式目录。父目录不存在返回 ENOENT，
   父路径为文件返回 ENOTDIR。
@@ -75,7 +78,7 @@
   fsync/Close/rename 仍允许阻塞落盘，本模块不创建后台预读或线程池。
 - `ListDirectory` 合并显式/隐式目录，按 ASCII 折叠键排序去重，条目名保留发布、创建或改名时的拼写。
   沙盒重载从现有落盘名称或同一路径的底层节点恢复拼写。`OpenDirectory` 的 cursor 在打开时冻结。
-  目录树 rename、mmap、跨进程锁、WAL 与通用 POSIX 扩展不在本模块范围。
+  通用 mmap、跨进程锁、WAL 与通用 POSIX 扩展不在本模块范围。
 
 ## 文件系统统计
 
@@ -173,6 +176,23 @@ fsync 返回 EINVAL。O_NONBLOCK 仅放行字符设备，reader 自身负责就�
 文件名转义、越界拒绝、tmp 原子替换、16 GiB/65536 项配额继续保留。close/fsync/pause/shutdown 落文件内容；
 mkdir/unlink/rmdir/rename 立即落元数据。unlink/覆盖后的存活句柄不得复活旧路径。
 
+目录子树 rename 支持沙盒内部显式及隐式目录，保留文件节点和目录 inode、子项拼写及
+目录元数据；存活文件 FD 的属主、目录 FD 路径和 cwd 跟随换名。相同路径成功；移入自身
+子树 EINVAL，目标为文件 ENOTDIR、非空目录 ENOTEMPTY，空目录按 rmdir 语义替换并退役
+旧 cwd/目录 FD。缺父目录 ENOENT，中间文件 ENOTDIR；根、语义根（含源子树中的语义根）及
+宿主挂载根 EBUSY。只读、生成或字符设备子项 EACCES，系统分区 EROFS，超出可写命名空间
+EACCES，映射保护节点 EBUSY。与 `host_write_roots_` 相交的源/目标子树返回 EXDEV；
+沙盒内 `/data` 与 `/sdcard` 之间移动沿用文件 rename 行为，不因跨卷返回 EXDEV。
+
+移动先在索引锁内校验并拍摄子树快照；锁外逐文件取节点锁物化 backing，重新加锁复核，
+子树变化或节点忙时有限重试后 EBUSY，不持索引锁等待节点锁或读取 backing。
+通过现有 PersistDirectoryLocked、FlushFileLocked、PersistRemovalLocked 组合落盘：先自上而下
+创建新目录并复制全部文件，失败则清理新副本、恢复被替换的空目录，源命名空间保持完整；
+随后内存换名，最后自下而上删除旧副本。SandboxStore 不增加 rename 接口。
+复制使字节及条目额度临时增加，接近配额时可能 ENOSPC；不提供整树崩溃原子性，中途崩溃或
+最后删除失败可能留下新旧两份，但不丢数据。未挂沙盒时仅移动内存命名空间。
+
+
 安装层（frontend/library）分配 id 与目录；GUI 启动传递选中 id 与其存储目录；裸 CLI 默认使用
 `<用户数据>/library/<id>/storage`，零/一个实例时分配或复用，多实例要求 `--installation-id` 消歧。
 SandboxStore 与 guest platform facts 始终传递同一 id；版本字段不参与身份判定。
@@ -254,4 +274,4 @@ WorkingDirectory 报 ENOENT。cwd 以折叠路径解析，getcwd 返回 guest �
 普通数据路径同样逐目录解析 `..`，中间缺目录 ENOENT、文件作目录 ENOTDIR；
 别名先解析到 guest 规范目录再取父目录，权限校验与 backing 读取只接收规范路径。
 挂载条目仍拒绝 `..`，不对宿主文件系统执行 chdir 或路径探测；
-无 symlink/目录子树 rename。别名祖先参与目录存在性判断，挂载点与内容同样折叠大小写。
+无 symlink。别名祖先参与目录存在性判断，挂载点与内容同样折叠大小写。

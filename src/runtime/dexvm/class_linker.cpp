@@ -1110,23 +1110,26 @@ DexClassId DexClassLinker::ResolveDescriptorImpl(const std::string_view descript
         // Primitive class identity (Float.TYPE, Array.newInstance): a
         // synthesized class record that only backs a class object. It is
         // never an instance class and never participates in dispatch.
-        LinkedClass linked;
-        linked.descriptor = std::string(descriptor);
-        linked.access_flags = kAccPublic;
-        linked.is_intrinsic = true;
-        linked.defining_loader = kBootstrapLoader;
-        linked.super = FindClass("Ljava/lang/Object;");
-        const auto id = impl_->AddClass(std::move(linked));
-        if (impl_->link_complete && impl_->ClassAt(id).super.has_value()) {
-            auto& stored = impl_->ClassAt(id);
-            auto& object_class = impl_->ClassAt(*stored.super);
-            stored.vtable = object_class.vtable;
-            impl_->ExtrasAt(id).virtual_lookup = impl_->ExtrasAt(object_class.id).virtual_lookup;
-            impl_->ExtrasAt(id).linked = true;
-            ++impl_->linked_class_count;
+        auto id = FindClass(kBootstrapLoader, descriptor);
+        if (!id) {
+            LinkedClass linked;
+            linked.descriptor = std::string(descriptor);
+            linked.access_flags = kAccPublic;
+            linked.is_intrinsic = true;
+            linked.defining_loader = kBootstrapLoader;
+            linked.super = FindClass("Ljava/lang/Object;");
+            id = impl_->AddClass(std::move(linked));
+            if (impl_->link_complete && impl_->ClassAt(*id).super.has_value()) {
+                auto& stored = impl_->ClassAt(*id);
+                auto& object_class = impl_->ClassAt(*stored.super);
+                stored.vtable = object_class.vtable;
+                impl_->ExtrasAt(*id).virtual_lookup = impl_->ExtrasAt(object_class.id).virtual_lookup;
+                impl_->ExtrasAt(*id).linked = true;
+                ++impl_->linked_class_count;
+            }
         }
-        MarkInitiatedBy(id, kBootstrapLoader);
-        return id;
+        if (loader) MarkInitiatedBy(*id, *loader);
+        return *id;
     }
     if (impl_->gap_survey && IsPlatformDescriptor(descriptor)) {
         // Survey mode: stand the platform class up as a neutral intrinsic so

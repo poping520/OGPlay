@@ -1,0 +1,509 @@
+#include <doctest/doctest.h>
+
+#include <utility>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "ogplay/runtime/syscall/syscall.h"
+#include "syscall_file_fixture.h"
+
+using ogplay::memory::GuestAddress;
+using ogplay::test::MetadataSyscallFixture;
+
+TEST_CASE("ARM F_GETFL reports the shared VFS open description") {
+    MetadataSyscallFixture f;
+    std::uint32_t syscall = 55;
+    SUBCASE("fcntl") {}
+    SUBCASE("fcntl64") {
+        syscall = 221;
+    }
+    f.vfs.PutFile("/data/status", {}, true);
+    f.WriteString(0x20000, "/data/status");
+    for (const std::uint32_t access : {0U, 1U, 2U}) {
+        // CREAT/CLOEXEC are not status flags. ARM NOFOLLOW/LARGEFILE
+        // and APPEND are retained, independent of the file's writability.
+        const auto raw = access | 0xa8440U;
+        const auto opened = f.Call(5, {0x20000, raw, 0, 0, 0, 0});
+        REQUIRE(opened >= 3);
+        const auto fd = static_cast<std::uint32_t>(opened);
+        CHECK(f.Call(syscall, {fd, 3}) == static_cast<std::int32_t>(access | 0x28400U));
+        const auto dup = f.Call(41, {fd});
+        REQUIRE(dup >= 3);
+        CHECK(f.Call(6, {fd}) == 0);
+        CHECK(f.Call(syscall, {fd, 3}) == -9);
+        CHECK(f.Call(syscall, {static_cast<std::uint32_t>(dup), 3}) == static_cast<std::int32_t>(access | 0x28400U));
+        CHECK(f.Call(6, {static_cast<std::uint32_t>(dup)}) == 0);
+    }
+    const auto read_only = f.vfs.Open("/data/status", {.read = true});
+    const auto fd = static_cast<std::uint32_t>(read_only);
+    CHECK(f.Call(syscall, {fd, 3}) == 0);
+    CHECK(f.Call(syscall, {fd, 4, 0x400}) == -38);  // F_SETFL remains unimplemented.
+    REQUIRE(f.ledger.Unimplemented().size() == 1);
+    CHECK(f.ledger.Unimplemented()[0].id == (syscall == 55 ? "syscall.fcntl" : "syscall.fcntl64"));
+    CHECK(f.Call(syscall, {0xffffffffU, 3}) == -9);
+    CHECK(f.Call(syscall, {123456, 3}) == -9);
+    f.vfs.Close(read_only);
+    const auto pipe = f.vfs.CreatePipe();
+    CHECK(f.Call(syscall, {static_cast<std::uint32_t>(pipe.read_descriptor), 3}) == 0);
+    CHECK(f.Call(syscall, {static_cast<std::uint32_t>(pipe.write_descriptor), 3}) == 1);
+    f.vfs.CreateDirectory("/data/dir");
+    f.WriteString(0x20000, "/data/dir");
+    const auto directory = f.Call(5, {0x20000, 0x2c000});
+    REQUIRE(directory >= 3);
+    CHECK(f.Call(syscall, {static_cast<std::uint32_t>(directory), 3}) == 0x2c000);
+    auto device = f.vfs.RegisterReadOnlyCharacterDevice("/dev/status", 0, [](auto) -> std::size_t { return 0; });
+    f.WriteString(0x20000, "/dev/status");
+    const auto nonblocking = f.Call(5, {0x20000, 0x800});
+    REQUIRE(nonblocking >= 3);
+    CHECK(f.Call(syscall, {static_cast<std::uint32_t>(nonblocking), 3}) == 0x800);
+}
+
+TEST_CASE("ARM F_GETFL standard endpoints share write dup and close state") {
+    ogplay::core::CapabilityLedger ledger;
+    auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
+    ogplay::runtime::VirtualFileSystem vfs;
+    ogplay::memory::AddressSpace memory;
+    memory.Map({GuestAddress{0x10000}, memory.PageSize()},
+               ogplay::memory::PageProtection::read | ogplay::memory::PageProtection::write);
+    std::vector<ogplay::runtime::GuestIoRecord> records;
+    ogplay::runtime::BindAndroidFileSyscalls(dispatcher, vfs, memory,
+                                             [&](const auto& record) { records.push_back(record); });
+    const auto call = [&](std::uint32_t number, std::array<std::uint32_t, 7> args) {
+        ogplay::runtime::A32SyscallFrame frame;
+        frame.number = number;
+        frame.arguments = args;
+        frame.thread_id = 7;
+        return dispatcher.Dispatch(frame);
+    };
+    std::uint32_t query = 55;
+    SUBCASE("fcntl") {}
+    SUBCASE("fcntl64") {
+        query = 221;
+    }
+    memory.Write8(GuestAddress{0x10100}, 'x');
+    memory.Write32(GuestAddress{0x10200}, 0x10100);
+    memory.Write32(GuestAddress{0x10204}, 1);
+    CHECK(call(query, {0, 3}) == 0);
+    CHECK(call(3, {0, 0x10100, 1}) == 0);  // EOF, preserving caller bytes.
+    CHECK(memory.Read8(GuestAddress{0x10100}) == 'x');
+    CHECK(call(4, {0, 0x10100, 1}) == -9);
+    CHECK(call(146, {0, 0x10200, 1}) == -9);
+    CHECK(call(6, {0}) == 0);
+    CHECK(call(query, {0, 3}) == -9);
+    CHECK(call(3, {0, 0x10100, 1}) == -9);
+    for (const auto fd : {1U, 2U}) {
+        CHECK(call(query, {fd, 3}) == 1);
+        CHECK(call(3, {fd, 0x10100, 1}) == -9);
+        CHECK(call(4, {fd, 0x10100, 1}) == 1);
+        CHECK(call(146, {fd, 0x10200, 1}) == 1);
+        REQUIRE(records.size() >= 2);
+        CHECK(records.back().stream == (fd == 1 ? ogplay::runtime::GuestIoStream::stdout_stream
+                                                : ogplay::runtime::GuestIoStream::stderr_stream));
+        const auto duplicate = call(41, {fd});
+        REQUIRE(duplicate > 2);
+        const auto dup = static_cast<std::uint32_t>(duplicate);
+        CHECK(call(6, {fd}) == 0);
+        const auto count = records.size();
+        CHECK(call(query, {fd, 3}) == -9);
+        CHECK(call(4, {fd, 0x10100, 1}) == -9);
+        CHECK(call(146, {fd, 0x10200, 1}) == -9);
+        CHECK(records.size() == count);
+        CHECK(call(query, {dup, 3}) == 1);
+        CHECK(call(146, {dup, 0x10200, 1}) == 1);
+        CHECK(call(6, {dup}) == 0);
+        CHECK(call(query, {dup, 3}) == -9);
+        CHECK(call(6, {fd}) == -9);
+    }
+}
+
+TEST_CASE("ARM dup2 dup3 and FD_CLOEXEC redirect standard endpoints") {
+    ogplay::core::CapabilityLedger ledger;
+    auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
+    ogplay::runtime::VirtualFileSystem vfs;
+    ogplay::memory::AddressSpace memory;
+    memory.Map({GuestAddress{0x10000}, memory.PageSize()},
+               ogplay::memory::PageProtection::read | ogplay::memory::PageProtection::write);
+    std::vector<ogplay::runtime::GuestIoRecord> records;
+    ogplay::runtime::BindAndroidFileSyscalls(dispatcher, vfs, memory,
+                                             [&](const auto& record) { records.push_back(record); });
+    const auto call = [&](std::uint32_t number, std::array<std::uint32_t, 7> args) {
+        ogplay::runtime::A32SyscallFrame frame;
+        frame.number = number;
+        frame.arguments = args;
+        frame.thread_id = 7;
+        return dispatcher.Dispatch(frame);
+    };
+    CHECK(call(42, {0x10000}) == 0);
+    const auto read_end = memory.Read32(GuestAddress{0x10000});
+    const auto write_end = memory.Read32(GuestAddress{0x10004});
+    memory.Write8(GuestAddress{0x10100}, 'p');
+    // popen's child: stdout becomes the pipe's write end.
+    CHECK(call(63, {write_end, 1}) == 1);
+    CHECK(call(4, {1, 0x10100, 1}) == 1);
+    CHECK(records.empty());
+    CHECK(call(3, {read_end, 0x10180, 4}) == 1);
+    CHECK(memory.Read8(GuestAddress{0x10180}) == 'p');
+    CHECK(call(63, {99, 1}) == -9);
+    CHECK(call(358, {write_end, write_end, 0}) == -22);
+    CHECK(call(358, {write_end, 20, 0x80000}) == 20);
+    CHECK(call(55, {20, 1}) == 1);
+    CHECK(call(55, {20, 2, 0}) == 0);
+    CHECK(call(221, {20, 1}) == 0);
+    CHECK(call(55, {write_end, 2, 1}) == 0);
+    CHECK(vfs.CloseOnExec(static_cast<std::int32_t>(write_end)));
+    CHECK(call(55, {99, 1}) == -9);
+}
+
+TEST_CASE("Android mkdir, stat64 and unlink syscalls reach the VFS") {
+    MetadataSyscallFixture fixture;
+    // mkdir does not imply -p: the parent has to exist first.
+    fixture.WriteString(0x20000, "/sdcard/saves");
+    CHECK(fixture.Call(39, {0x20000, 0755, 0, 0, 0, 0}) == -2);
+    fixture.vfs.CreateDirectory("/sdcard");
+    CHECK(fixture.Call(39, {0x20000, 0755, 0, 0, 0, 0}) == 0);
+    CHECK(fixture.vfs.Stat("/sdcard/saves").is_directory);
+    // Creating it twice is -EEXIST, exactly as on the platform.
+    CHECK(fixture.Call(39, {0x20000, 0755, 0, 0, 0, 0}) == -17);
+
+    // struct stat64 layout is the Android ARM one; these offsets are the
+    // contract, not an implementation detail. ARM does not pack the struct,
+    // so the 64-bit members sit on eight-byte boundaries: the guest libc
+    // __swhatbuf reads st_mode at 16 and st_blksize at 56 out of a 104-byte
+    // frame. The packed x86 offsets would put our st_blksize in the high
+    // word of the guest's st_size.
+    CHECK(fixture.Call(195, {0x20000, 0x20200, 0, 0, 0, 0}) == 0);
+    CHECK((fixture.ReadField(0x20200, 16, 4) & 0170000U) == 0040000U);
+    CHECK(fixture.ReadField(0x20200, 20, 4) == 1);     // st_nlink
+    CHECK(fixture.ReadField(0x20200, 48, 8) == 0);     // st_size
+    CHECK(fixture.ReadField(0x20200, 56, 4) == 4096);  // st_blksize
+    CHECK(fixture.ReadField(0x20200, 96, 8) != 0);     // st_ino
+    // The padding before st_size stays clear, so a guest reading the 64-bit
+    // st_size cannot pick up a neighbouring field as its high word.
+    CHECK(fixture.ReadField(0x20200, 44, 4) == 0);
+
+    fixture.WriteString(0x20100, "/sdcard/saves/slot0.sav");
+    const auto descriptor = fixture.Call(5, {0x20100, 0x40 | 1, 0, 0, 0, 0});  // O_CREAT|O_WRONLY
+    REQUIRE(descriptor >= 3);
+    const std::array payload{std::byte{'a'}, std::byte{'b'}, std::byte{'c'}};
+    fixture.memory.Write(GuestAddress{0x20300}, payload);
+    CHECK(fixture.Call(4, {static_cast<std::uint32_t>(descriptor), 0x20300, 3, 0, 0, 0}) == 3);
+    CHECK(fixture.Call(118, {static_cast<std::uint32_t>(descriptor), 0, 0, 0, 0, 0}) == 0);  // fsync
+    CHECK(fixture.Call(6, {static_cast<std::uint32_t>(descriptor), 0, 0, 0, 0, 0}) == 0);
+
+    CHECK(fixture.Call(195, {0x20100, 0x20200, 0, 0, 0, 0}) == 0);
+    CHECK((fixture.ReadField(0x20200, 16, 4) & 0170000U) == 0100000U);
+    CHECK(fixture.ReadField(0x20200, 48, 8) == 3);
+
+    // Non-empty directory refuses, the file goes, then the directory goes.
+    CHECK(fixture.Call(40, {0x20000, 0, 0, 0, 0, 0}) == -39);
+    CHECK(fixture.Call(10, {0x20100, 0, 0, 0, 0, 0}) == 0);
+    CHECK(fixture.Call(40, {0x20000, 0, 0, 0, 0, 0}) == 0);
+    CHECK(fixture.Call(195, {0x20000, 0x20200, 0, 0, 0, 0}) == -2);
+}
+
+TEST_CASE("Android chmod and stat64 share guest ownership and file metadata") {
+    MetadataSyscallFixture fixture;
+    fixture.vfs.SetApplicationOwner("/data/data/app", 10042);
+    fixture.vfs.PutFile("/data/data/app/file", {}, true);
+    fixture.vfs.PutFile("/system/file", {}, false);
+    fixture.vfs.PutFile("/data/app/base.apk", {}, false);
+    fixture.WriteString(0x20000, "/data/data/app/file");
+    fixture.WriteString(0x20040, "/data/data/app/missing");
+    fixture.WriteString(0x20080, "/system/file");
+    fixture.WriteString(0x200c0, "/data/app/base.apk");
+    CHECK(fixture.Call(15, {0x20040, 0755}) == -2);
+    CHECK(fixture.Call(15, {0x20080, 0755}) == -30);
+    CHECK(fixture.Call(15, {0x200c0, 0755}) == -1);
+    CHECK(fixture.Call(94, {9999, 0755}) == -9);
+    const auto system_fd = fixture.Call(5, {0x20080});
+    REQUIRE(system_fd >= 3);
+    CHECK(fixture.Call(94, {static_cast<std::uint32_t>(system_fd), 0755}) == -30);
+    const auto fd = fixture.Call(5, {0x20000});
+    REQUIRE(fd >= 3);
+    CHECK(fixture.Call(15, {0x20000, 0755}) == 0);
+    CHECK(fixture.Call(197, {static_cast<std::uint32_t>(fd), 0x20200}) == 0);
+    CHECK(fixture.ReadField(0x20200, 16, 4) == 0100755U);
+    CHECK(fixture.ReadField(0x20200, 24, 4) == 10042);
+    CHECK(fixture.ReadField(0x20200, 28, 4) == 10042);
+    CHECK(fixture.Call(94, {static_cast<std::uint32_t>(fd), 0600}) == 0);
+    fixture.vfs.SetLastModified("/data/data/app/file", 1400000000123);
+    CHECK(fixture.Call(196, {0x20000, 0x20200}) == 0);
+    CHECK(fixture.ReadField(0x20200, 16, 4) == 0100600U);
+    CHECK(fixture.ReadField(0x20200, 80, 4) == 1400000000);
+    CHECK(fixture.ReadField(0x20200, 84, 4) == 123000000);
+}
+
+TEST_CASE("Android getdents64 emits aligned records and pages") {
+    MetadataSyscallFixture fixture;
+    fixture.vfs.CreateDirectory("/sdcard");
+    fixture.WriteString(0x20000, "/sdcard/dir");
+    REQUIRE(fixture.Call(39, {0x20000, 0755, 0, 0, 0, 0}) == 0);
+    for (const auto* name : {"/sdcard/dir/a.saV", "/sdcard/dir/B.sav"}) {
+        fixture.WriteString(0x20100, name);
+        const auto descriptor = fixture.Call(5, {0x20100, 0x40 | 1, 0, 0, 0, 0});
+        REQUIRE(descriptor >= 3);
+        REQUIRE(fixture.Call(6, {static_cast<std::uint32_t>(descriptor), 0, 0, 0, 0, 0}) == 0);
+    }
+
+    // The guest obtains its directory descriptor through open(O_DIRECTORY),
+    // not a test-only direct VFS call. The flag combination is exactly what
+    // ARM bionic opendir() issues: O_RDONLY | O_DIRECTORY | O_CLOEXEC with
+    // the ARM EABI value O_DIRECTORY = 040000 (arch/arm asm/fcntl.h).
+    fixture.WriteString(0x20000, "/sdcard/dir");
+    constexpr std::uint32_t kODirectory = 0x4000;
+    constexpr std::uint32_t kOCloexec = 0x80000;
+    const auto directory = fixture.Call(5, {0x20000, kODirectory | kOCloexec, 0, 0, 0, 0});
+    REQUIRE(directory >= 3);
+
+    // One 32-byte record fits. The second entry must remain pending for the
+    // next call instead of being consumed and turned into -EINVAL.
+    const auto written = fixture.Call(217, {static_cast<std::uint32_t>(directory), 0x20400, 32, 0, 0, 0});
+    REQUIRE(written == 32);
+
+    // linux_dirent64: u64 ino, s64 off, u16 reclen, u8 type, char name[].
+    const auto reclen = fixture.ReadField(0x20400, 16, 2);
+    CHECK(fixture.ReadField(0x20400, 0, 8) == fixture.vfs.Stat("/sdcard/dir/a.saV").inode);
+    CHECK(reclen % 8 == 0);
+    CHECK(fixture.ReadField(0x20400, 18, 1) == 8);  // DT_REG
+    std::vector<std::byte> name(6);                 // "a.saV" plus its NUL
+    fixture.memory.Read(GuestAddress{0x20400 + 19}, name);
+    CHECK(static_cast<char>(name[0]) == 'a');
+    CHECK(static_cast<char>(name[4]) == 'V');
+    CHECK(static_cast<char>(name[5]) == '\0');
+    CHECK(static_cast<std::uint64_t>(written) == reclen);
+
+    const auto second = fixture.Call(217, {static_cast<std::uint32_t>(directory), 0x20400, 32, 0, 0, 0});
+    CHECK(second == 32);
+    CHECK(fixture.ReadField(0x20400, 0, 8) == fixture.vfs.Stat("/sdcard/dir/B.sav").inode);
+    std::vector<std::byte> second_name(6);
+    fixture.memory.Read(GuestAddress{0x20400 + 19}, second_name);
+    CHECK(static_cast<char>(second_name[0]) == 'B');
+    CHECK(fixture.Call(217, {static_cast<std::uint32_t>(directory), 0x20400, 32, 0, 0, 0}) == 0);
+
+    // fstat64 sees a directory and fsync(dirfd) is a safe metadata barrier.
+    CHECK(fixture.Call(197, {static_cast<std::uint32_t>(directory), 0x20200, 0, 0, 0, 0}) == 0);
+    CHECK((fixture.ReadField(0x20200, 16, 4) & 0170000U) == 0040000U);
+    CHECK(fixture.Call(118, {static_cast<std::uint32_t>(directory), 0, 0, 0, 0, 0}) == 0);
+    CHECK(fixture.Call(6, {static_cast<std::uint32_t>(directory), 0, 0, 0, 0, 0}) == 0);
+}
+
+TEST_CASE("Android fstat64 preserves the live file descriptor offset") {
+    MetadataSyscallFixture fixture;
+    fixture.vfs.CreateDirectory("/sdcard");
+    fixture.WriteString(0x20000, "/sdcard/save.dat");
+    const auto descriptor = fixture.Call(5, {0x20000, 0x40 | 2, 0, 0, 0, 0});
+    REQUIRE(descriptor >= 3);
+    const std::array payload{std::byte{'a'}, std::byte{'b'}, std::byte{'c'}};
+    fixture.memory.Write(GuestAddress{0x20300}, payload);
+    REQUIRE(fixture.Call(4, {static_cast<std::uint32_t>(descriptor), 0x20300, 3, 0, 0, 0}) == 3);
+    REQUIRE(fixture.Call(19, {static_cast<std::uint32_t>(descriptor), 1, 0, 0, 0, 0}) == 1);
+
+    CHECK(fixture.Call(197, {static_cast<std::uint32_t>(descriptor), 0x20200, 0, 0, 0, 0}) == 0);
+    CHECK(fixture.ReadField(0x20200, 48, 8) == 3);
+    CHECK(fixture.Call(3, {static_cast<std::uint32_t>(descriptor), 0x20320, 1, 0, 0, 0}) == 1);
+    std::array<std::byte, 1> next{};
+    fixture.memory.Read(GuestAddress{0x20320}, next);
+    CHECK(next[0] == std::byte{'b'});
+    CHECK(fixture.Call(6, {static_cast<std::uint32_t>(descriptor), 0, 0, 0, 0, 0}) == 0);
+}
+
+TEST_CASE("Android access, rename and positional IO keep their contracts") {
+    MetadataSyscallFixture fixture;
+    fixture.vfs.CreateDirectory("/sdcard");
+    fixture.WriteString(0x20000, "/sdcard/old.sav");
+    const auto descriptor = fixture.Call(5, {0x20000, 0x40 | 1, 0, 0, 0, 0});
+    REQUIRE(descriptor >= 3);
+    const std::array payload{std::byte{'0'}, std::byte{'1'}, std::byte{'2'}, std::byte{'3'}};
+    fixture.memory.Write(GuestAddress{0x20300}, payload);
+    REQUIRE(fixture.Call(4, {static_cast<std::uint32_t>(descriptor), 0x20300, 4, 0, 0, 0}) == 4);
+
+    // pwrite64 must not disturb the descriptor offset.
+    const std::array patch{std::byte{'X'}};
+    fixture.memory.Write(GuestAddress{0x20310}, patch);
+    CHECK(fixture.Call(181, {static_cast<std::uint32_t>(descriptor), 0x20310, 1, 0, 1, 0}) == 1);
+    const std::array tail{std::byte{'4'}};
+    fixture.memory.Write(GuestAddress{0x20320}, tail);
+    CHECK(fixture.Call(4, {static_cast<std::uint32_t>(descriptor), 0x20320, 1, 0, 0, 0}) == 1);
+    CHECK(fixture.Call(6, {static_cast<std::uint32_t>(descriptor), 0, 0, 0, 0, 0}) == 0);
+
+    const auto reader = fixture.Call(5, {0x20000, 0, 0, 0, 0, 0});
+    REQUIRE(reader >= 3);
+    CHECK(fixture.Call(180, {static_cast<std::uint32_t>(reader), 0x20330, 5, 0, 0, 0}) == 5);
+    std::vector<std::byte> read_back(5);
+    fixture.memory.Read(GuestAddress{0x20330}, read_back);
+    CHECK(static_cast<char>(read_back[1]) == 'X');
+    CHECK(static_cast<char>(read_back[4]) == '4');
+    CHECK(fixture.Call(6, {static_cast<std::uint32_t>(reader), 0, 0, 0, 0, 0}) == 0);
+
+    // access: F_OK on a present file, ENOENT on an absent one.
+    CHECK(fixture.Call(33, {0x20000, 0, 0, 0, 0, 0}) == 0);
+    fixture.WriteString(0x20100, "/sdcard/new.sav");
+    CHECK(fixture.Call(33, {0x20100, 0, 0, 0, 0, 0}) == -2);
+
+    CHECK(fixture.Call(38, {0x20000, 0x20100, 0, 0, 0, 0}) == 0);
+    CHECK(fixture.Call(33, {0x20100, 0, 0, 0, 0, 0}) == 0);
+    CHECK(fixture.Call(33, {0x20000, 0, 0, 0, 0, 0}) == -2);
+    fixture.vfs.CreateDirectory("/sdcard/Temp");
+    fixture.WriteString(0x20000, "/sdcard/Temp");
+    fixture.WriteString(0x20100, "/sdcard/Shared");
+    CHECK(fixture.Call(38, {0x20000, 0x20100}) == 0);
+
+    // truncate(path, off_t): one signed 32-bit length word (API 19 bionic).
+    fixture.WriteString(0x20200, "/sdcard/new.sav");
+    CHECK(fixture.Call(92, {0x20200, 2, 0, 0, 0, 0}) == 0);
+    CHECK(fixture.vfs.Stat("/sdcard/new.sav").size == 2);
+    CHECK(fixture.Call(92, {0x20200, 0x1000, 0, 0, 0, 0}) == 0);
+    CHECK(fixture.vfs.Stat("/sdcard/new.sav").size == 0x1000);
+    CHECK(fixture.Call(92, {0x20200, 0xffffffffU, 0, 0, 0, 0}) == -22);
+    CHECK(fixture.vfs.Stat("/sdcard/new.sav").size == 0x1000);
+    fixture.WriteString(0x20200, "/sdcard/absent.sav");
+    CHECK(fixture.Call(92, {0x20200, 0, 0, 0, 0, 0}) == -2);
+}
+
+TEST_CASE("VFS-09 Android cwd syscalls share directory state and validate errors") {
+    MetadataSyscallFixture fixture;
+    CHECK(fixture.Call(183, {0x20200, 2}) == 2);
+    CHECK(fixture.memory.Read8(GuestAddress{0x20200}) == '/');
+    CHECK(fixture.memory.Read8(GuestAddress{0x20201}) == 0);
+    CHECK(fixture.Call(183, {0x20200, 1}) == -34);
+    CHECK(fixture.Call(183, {0x20200, 0}) == -34);
+    CHECK(fixture.Call(183, {0, 128}) == -14);
+    const std::array contents{std::byte{0x42}};
+    fixture.vfs.PutFile("/sdcard/Games/Example/data/file.bin", contents, false);
+    fixture.WriteString(0x20000, "/SDCARD/games/EXAMPLE");
+    CHECK(fixture.Call(12, {0x20000}) == 0);
+    fixture.WriteString(0x20000, "data/file.bin");
+    const auto fd = fixture.Call(5, {0x20000, 0});
+    REQUIRE(fd >= 3);
+    CHECK(fixture.Call(3, {static_cast<std::uint32_t>(fd), 0x20200, 1}) == 1);
+    CHECK(fixture.memory.Read8(GuestAddress{0x20200}) == 0x42);
+    CHECK(fixture.Call(133, {static_cast<std::uint32_t>(fd)}) == -20);
+    CHECK(fixture.Call(133, {999}) == -9);
+    CHECK(fixture.Call(12, {0}) == -14);
+    for (const auto& [path, error] : std::vector<std::pair<std::string, int>>{
+             {"", -2}, {"missing", -2}, {"missing/..", -2}, {"data/file.bin", -20}, {"data/file.bin/..", -20}}) {
+        fixture.WriteString(0x20000, path);
+        CHECK(fixture.Call(12, {0x20000}) == error);
+        CHECK(fixture.vfs.WorkingDirectory() == "/SDCARD/games/EXAMPLE");
+    }
+    fixture.WriteString(0x20000, "data/..");
+    CHECK(fixture.Call(12, {0x20000}) == 0);
+    const auto dir = fixture.vfs.OpenDirectory("data");
+    fixture.WriteString(0x20000, "/");
+    CHECK(fixture.Call(12, {0x20000}) == 0);
+    CHECK(fixture.Call(133, {static_cast<std::uint32_t>(dir)}) == 0);
+    // getcwd keeps the guest spelling; lookups stay case-insensitive.
+    const std::string cwd = "/SDCARD/games/EXAMPLE/data";
+    CHECK(fixture.Call(183, {0x20200, static_cast<std::uint32_t>(cwd.size())}) == -34);
+    CHECK(fixture.Call(183, {0x20200, static_cast<std::uint32_t>(cwd.size() + 1)}) == cwd.size() + 1);
+    for (std::size_t i = 0; i <= cwd.size(); ++i)
+        CHECK(fixture.memory.Read8(GuestAddress{0x20200}.Add(i)) == (i == cwd.size() ? 0 : cwd[i]));
+    fixture.WriteString(0x20000, "/../../");
+    CHECK(fixture.Call(12, {0x20000}) == 0);
+    CHECK(fixture.vfs.WorkingDirectory() == "/");
+    fixture.vfs.AddPathAlias("/storage/emulated/0", "/sdcard");
+    fixture.WriteString(0x20000, "/storage/emulated/0/GAMES/example");
+    CHECK(fixture.Call(12, {0x20000}) == 0);
+    // An alias renames the node, so its prefix takes the canonical spelling.
+    CHECK(fixture.vfs.WorkingDirectory() == "/sdcard/GAMES/example");
+    fixture.vfs.Close(dir);
+    CHECK(fixture.Call(133, {static_cast<std::uint32_t>(dir)}) == -9);
+}
+
+TEST_CASE("VFS-09 removed cwd does not rebind when the pathname is recreated") {
+    MetadataSyscallFixture fixture;
+    fixture.vfs.CreateDirectory("/empty");
+    const auto dir = fixture.vfs.OpenDirectory("/empty");
+    fixture.vfs.SetWorkingDirectory("/empty");
+    fixture.vfs.RemoveDirectory("/empty");
+    fixture.vfs.CreateDirectory("/empty");
+    CHECK(fixture.Call(183, {0x20200, 128}) == -2);
+    fixture.WriteString(0x20000, "relative");
+    CHECK(fixture.Call(5, {0x20000, 0}) == -2);
+    fixture.vfs.SetWorkingDirectory("/");
+    CHECK(fixture.Call(133, {static_cast<std::uint32_t>(dir)}) == 0);
+    CHECK(fixture.Call(183, {0x20200, 128}) == -2);
+}
+
+TEST_CASE("VFS-09 root directory reports Linux errors for file operations") {
+    MetadataSyscallFixture fixture;
+    fixture.WriteString(0x20000, "/");
+    CHECK(fixture.Call(5, {0x20000, 0}) == -21);
+    CHECK(fixture.Call(40, {0x20000}) == -16);
+    fixture.WriteString(0x20100, "/moved");
+    CHECK(fixture.Call(38, {0x20000, 0x20100}) == -16);
+    CHECK(fixture.vfs.Stat("/").is_directory);
+}
+
+TEST_CASE("VFS-09 Android AT_FDCWD uses the shared cwd") {
+    MetadataSyscallFixture fixture;
+    fixture.vfs.CreateDirectory("/parent");
+    fixture.vfs.SetWorkingDirectory("/parent");
+    fixture.WriteString(0x20000, "child");
+    CHECK(fixture.Call(323, {0xffffff9c, 0x20000, 0755}) == 0);
+    CHECK(fixture.vfs.Stat("/parent/child").is_directory);
+    CHECK(fixture.Call(327, {0xffffff9c, 0x20000, 0x20200}) == 0);
+    CHECK(fixture.Call(328, {0xffffff9c, 0x20000, 0x200}) == 0);
+    CHECK(fixture.Call(323, {7, 0x20000, 0755}) == -95);
+}
+
+TEST_CASE("VFS-11 file syscalls resolve parent segments without changing cwd") {
+    MetadataSyscallFixture fixture;
+    const std::array bytes{std::byte{0x42}};
+    fixture.vfs.PutFile("/scene/models/mesh.bin", bytes, false);
+    fixture.vfs.PutFile("/scene/textures/sprite.bin", bytes, false);
+    fixture.vfs.SetWorkingDirectory("/scene/models");
+    fixture.WriteString(0x20000, "../textures/sprite.bin");
+    for (const bool at : {false, true}) {
+        fixture.WriteString(0x20000, at ? "/scene/models/../textures/sprite.bin" : "../textures/sprite.bin");
+        const auto fd = at ? fixture.Call(322, {0xffffff9c, 0x20000, 0}) : fixture.Call(5, {0x20000, 0});
+        REQUIRE(fd >= 3);
+        CHECK(fixture.Call(3, {static_cast<std::uint32_t>(fd), 0x20300, 1}) == 1);
+        CHECK(fixture.memory.Read8(GuestAddress{0x20300}) == 0x42);
+        CHECK(fixture.Call(6, {static_cast<std::uint32_t>(fd)}) == 0);
+    }
+    CHECK(fixture.Call(195, {0x20000, 0x20200}) == 0);
+    CHECK(fixture.Call(33, {0x20000, 0}) == 0);
+    fixture.WriteString(0x20000, "missing/../mesh.bin");
+    CHECK(fixture.Call(5, {0x20000, 0}) == -2);
+    fixture.WriteString(0x20000, "/scene/models/mesh.bin/../mesh.bin");
+    CHECK(fixture.Call(322, {0xffffff9c, 0x20000, 0}) == -20);
+    CHECK(fixture.vfs.WorkingDirectory() == "/scene/models");
+}
+
+TEST_CASE("ARM stat64 identities distinguish Mono exclusive opens and agree across exits") {
+    MetadataSyscallFixture fixture;
+    fixture.vfs.CreateDirectory("/sdcard");
+    fixture.vfs.CreateDirectory("/sdcard/events");
+    std::array<std::pair<std::uint64_t, std::uint64_t>, 2> identities;
+    std::array<std::int32_t, 2> descriptors;
+    // Mono registers FileShare.None after each open/fstat; keep both empty files live.
+    for (std::size_t i = 0; i < descriptors.size(); ++i) {
+        const auto path = i == 0 ? "/sdcard/events/A" : "/sdcard/events/B";
+        fixture.WriteString(0x20000, path);
+        descriptors[i] = fixture.Call(5, {0x20000, 0x42});
+        REQUIRE(descriptors[i] >= 3);
+        const auto expected = fixture.vfs.Stat(path);
+        for (const auto syscall : {197U, 195U, 196U, 327U}) {
+            const auto result =
+                syscall == 197   ? fixture.Call(syscall, {static_cast<std::uint32_t>(descriptors[i]), 0x20200})
+                : syscall == 327 ? fixture.Call(syscall, {static_cast<std::uint32_t>(-100), 0x20000, 0x20200, 0})
+                                 : fixture.Call(syscall, {0x20000, 0x20200});
+            REQUIRE(result == 0);
+            CHECK(fixture.ReadField(0x20200, 0, 8) == expected.device);
+            CHECK(fixture.ReadField(0x20200, 12, 4) == expected.inode);
+            CHECK(fixture.ReadField(0x20200, 96, 8) == expected.inode);
+            CHECK(fixture.ReadField(0x20200, 44, 4) == 0);
+        }
+        identities[i] = {fixture.ReadField(0x20200, 0, 8), fixture.ReadField(0x20200, 96, 8)};
+        CHECK(identities[i].first != 0);
+        CHECK(identities[i].second != 0);
+    }
+    CHECK(identities[0] != identities[1]);
+    for (const auto fd : descriptors)
+        fixture.vfs.Close(fd);
+}

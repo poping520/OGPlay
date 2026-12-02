@@ -93,6 +93,12 @@ set(OGPLAY_TEST_SOURCES
     tests/memory/bus_tests.cpp
     tests/memory/snapshot_tests.cpp
     tests/runtime/syscall_tests.cpp
+    tests/runtime/syscall_memory_tests.cpp
+    tests/runtime/syscall_thread_tests.cpp
+    tests/runtime/syscall_file_io_tests.cpp
+    tests/runtime/syscall_file_metadata_tests.cpp
+    tests/runtime/syscall_file_fixture.cpp
+    tests/runtime/syscall_file_fixture.h
     tests/runtime/syscall_statfs_tests.cpp
     tests/runtime/stall_diagnostics_tests.cpp
     tests/runtime/syscall_bridge_tests.cpp
@@ -136,6 +142,7 @@ set(OGPLAY_TEST_SOURCES
     tests/runtime/guest_thread_runner_tests.cpp
     tests/runtime/api19_guest_process_tests.cpp
     tests/runtime/android_guest_call_session_tests.cpp
+    tests/runtime/android_thread_identity_tests.cpp
     tests/runtime/guest_cpu_environment_tests.cpp
     tests/runtime/guest_looper_tests.cpp
     tests/runtime/android_guest_framework_platform_tests.cpp

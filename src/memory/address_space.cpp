@@ -371,6 +371,14 @@ public:
         ValidateLocked(range, access, thread_id);
     }
 
+    void DiscardAnonymous(const GuestRange& range, const std::uint64_t thread_id) {
+        ValidatePageRange(range);
+        std::scoped_lock lock(mutex_);
+        RejectProtectedLocked(range, "madvise");
+        ValidateMappedLocked(range, thread_id);
+        std::memset(reservation_->Base() + range.Start().Value(), 0, static_cast<std::size_t>(range.Size()));
+    }
+
     void ValidateMapped(const GuestRange& range, const std::uint64_t thread_id) const {
         std::scoped_lock lock(mutex_);
         ValidateMappedLocked(range, thread_id);
@@ -890,6 +898,10 @@ void AddressSpace::Protect(const GuestRange& range, const PageProtection protect
 void AddressSpace::Unmap(const GuestRange& range) {
     impl_->Unmap(range);
     impl_->PublishMappingChange(range);
+}
+
+void AddressSpace::DiscardAnonymous(const GuestRange& range, const std::uint64_t thread_id) {
+    impl_->DiscardAnonymous(range, thread_id);
 }
 
 void AddressSpace::ValidateMapped(const GuestRange& range, const std::uint64_t thread_id) const {

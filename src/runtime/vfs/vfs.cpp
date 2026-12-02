@@ -1995,6 +1995,10 @@ std::uint64_t VirtualFileSystem::Seek(const std::int32_t descriptor, const std::
     return impl_->Seek(descriptor, offset, whence);
 }
 
+void VirtualFileSystem::Truncate(const std::string_view path, const std::uint64_t size) {
+    impl_->Truncate(path, size);
+}
+
 void VirtualFileSystem::Truncate(const std::int32_t descriptor, const std::uint64_t size) {
     impl_->Truncate(descriptor, size);
 }

@@ -65,6 +65,7 @@ constexpr std::array kAndroidArmBaseline{
     Declaration{85, "readlink", SyscallGroup::file},
     Declaration{86, "uselib", SyscallGroup::process},
     Declaration{91, "munmap", SyscallGroup::memory},
+    Declaration{92, "truncate", SyscallGroup::file},
     Declaration{93, "ftruncate", SyscallGroup::file},
     Declaration{63, "dup2", SyscallGroup::file},
     Declaration{64, "getppid", SyscallGroup::process},
@@ -829,19 +830,14 @@ void BindAndroidMemorySyscalls(A32SyscallDispatcher& dispatcher, memory::Address
             if (frame.arguments[2] == kMadvDontneed)
                 for (const auto& m : state->mappings)
                     if (m.begin < end && frame.arguments[0] < m.end) return -kLinuxEnosys;
-            const auto access =
-                frame.arguments[2] == kMadvDontneed ? memory::AccessType::write : memory::AccessType::read;
-            address_space.Validate(range, access, frame.thread_id);
-            if (frame.arguments[2] != kMadvDontneed) return 0;
-
-            const std::array<std::byte, 4096> zeroes{};
-            std::uint64_t offset{};
-            while (offset < size) {
-                const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(zeroes.size(), size - offset));
-                address_space.Write(range.Start().Add(offset), std::span{zeroes}.first(count), frame.thread_id);
-                offset += count;
+            if (frame.arguments[2] != kMadvDontneed) {
+                address_space.ValidateMapped(range, frame.thread_id);
+            } else {
+                address_space.DiscardAnonymous(range, frame.thread_id);
             }
             return 0;
+        } catch (const memory::ProtectedMappingError&) {
+            return -kEperm;
         } catch (const memory::MemoryFault&) {
             return -kEnomem;
         } catch (const std::exception&) {
@@ -1326,6 +1322,28 @@ void BindAndroidFileSyscalls(A32SyscallDispatcher& dispatcher, VirtualFileSystem
                 return -kEoverflow;
             }
             return static_cast<std::int32_t>(result);
+        } catch (const VfsError& error) {
+            return -error.ErrorNumber();
+        }
+    });
+    // ARM _llseek(fd, offset_high, offset_low, loff_t* result, whence), the
+    // syscall behind bionic lseek64. Like Linux sys_llseek, the position moves
+    // before the result is copied out, so a bad pointer still seeks.
+    dispatcher.Implement(140, [&vfs, &address_space](const A32SyscallFrame& frame) {
+        try {
+            if (frame.arguments[4] > 2) return -kEinval;
+            const auto offset = std::bit_cast<std::int64_t>((std::uint64_t{frame.arguments[1]} << 32U) |
+                                                            std::uint64_t{frame.arguments[2]});
+            const auto result = vfs.Seek(std::bit_cast<std::int32_t>(frame.arguments[0]), offset,
+                                         static_cast<VfsSeekWhence>(frame.arguments[4]));
+            if (result > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) return -kEinval;
+            std::array<std::byte, 8> bytes{};
+            for (std::size_t index = 0; index < bytes.size(); ++index)
+                bytes[index] = static_cast<std::byte>((result >> static_cast<unsigned>(index * 8U)) & 0xffU);
+            address_space.Write(memory::GuestAddress{frame.arguments[3]}, bytes, frame.thread_id);
+            return 0;
+        } catch (const memory::MemoryFault&) {
+            return -kEfault;
         } catch (const VfsError& error) {
             return -error.ErrorNumber();
         }

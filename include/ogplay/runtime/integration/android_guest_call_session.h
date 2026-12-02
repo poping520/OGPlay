@@ -418,6 +418,8 @@ public:
 
     [[nodiscard]] std::optional<core::GpuStats> TryStats() const;
     [[nodiscard]] bool IsNativeThreadWaiting(std::uint64_t thread) const;
+    // True while the TID names a registered guest thread that has not exited (root, DexVM, clone).
+    [[nodiscard]] bool IsGuestThreadLive(std::uint64_t thread) const;
     [[nodiscard]] std::optional<memory::MemoryStatistics> TryMemorySnapshot() const;
     [[nodiscard]] std::optional<std::vector<cpu::DynarmicCacheSnapshot>> TryCpuSnapshot() const;
     [[nodiscard]] core::GpuStats Stats() const override;

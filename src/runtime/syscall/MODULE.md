@@ -55,9 +55,9 @@ framework、execution 或 integration。
   mmap2 接受本模型无可观察差异的提示位 DENYWRITE/EXECUTABLE/LOCKED/NORESERVE/POPULATE/
   NONBLOCK/STACK（bionic pthread 栈带 NORESERVE）；GROWSDOWN、HUGETLB 与未知位 ENOSYS 记账。
   私有文件映射复制期间临时冻结节点，并发写入得到 EBUSY 并记账。
-  madvise 保留既有语义：advice 0–4、12–15 校验区间，DONTNEED 清零匿名可写页；与文件映射
+  madvise 的 advice 0–4、12–15 只要求范围已映射，与页保护无关；DONTNEED 清零匿名页并保持原有保护属性；与文件映射
   区间重叠的 DONTNEED 返回 ENOSYS 记账（Linux 从文件重填，快照无来源），其余 advice 如实成功。
-- memory 登记的 provider 保护范围：munmap/mprotect 和 MAP_FIXED 任意部分重叠均返回
+- memory 登记的 provider 保护范围：munmap/mprotect、madvise DONTNEED 和 MAP_FIXED 任意部分重叠均返回
   `-EPERM` 并由 owner ledger 记账，整次操作不改映射。mremap 检查原区与 FIXED 目标，
   命中保护范围同样 EPERM；普通 mremap 仍返回 ENOSYS 并记账，没有扩展通用搬移实现。
   errno 沿用本模块低地址/策略拒绝 EPERM、非法参数 EINVAL 的约定。
@@ -65,6 +65,9 @@ framework、execution 或 integration。
   不再因请求超过 16 MiB 返回 `-EINVAL`；单次请求截到 `0x7ffff000`。
   短传输即停止，后续块的内存/VFS 错误返回已完成字节，首块错误返回 errno。
   定位 IO 沿用 seek/restore（不承诺并发原子性），错误路径同样恢复原 offset。
+- `lseek`(19) 结果超出 32 位返回 EOVERFLOW；`_llseek`(140，bionic lseek64) 按高/低字拼有符号
+  64 位偏移，whence 超过 SEEK_END 或目标超出 loff_t 返回 EINVAL，其余 errno 来自 VFS Seek；
+  结果以小端 8 字节写回，同 Linux 先移动位置再写回，写回失败返回 EFAULT 且位置已改变。
 - API 19 `nanosleep` 受检读取 32-bit timespec；绑定 signal runtime 时，未屏蔽信号或线程退出
   可中断 host 等待，返回 EINTR，按需写回剩余 timespec；信号留给目标 CPU 安全边界投递，
   SA_RESTART 不重启睡眠。成功时不访问 remainder。只有实际等待后报告 advanced，
@@ -168,7 +171,7 @@ pwrite64 也在共享预算内一次暂存并提交，保持整条追加记录�
 
 `BindAndroidFileMetadataSyscalls`（`syscall_file_metadata.cpp`）把
 mkdir/rmdir/unlink/rename 及其 `*at` 变体、stat64 家族、`statfs64`/`fstatfs64`、`getdents64`、
-`access`、`ftruncate`、`fsync`/`fdatasync` 与 `pread64`/`pwrite64` 绑到与
+`access`、`truncate`/`ftruncate`、`fsync`/`fdatasync` 与 `pread64`/`pwrite64` 绑到与
 `BindAndroidFileSyscalls` 同一个 VFS。`struct stat64` 按 Android ARM 自然对齐
 布局（104 字节，非 x86 的打包布局）编组：`st_mode` 在 16、`st_size` 在 48、
 `st_blksize` 在 56、`st_blocks` 在 64、`st_ino` 在 96，44 处的填充必须保持 0。
@@ -186,7 +189,8 @@ ARM EABI 布局解码（`arch/arm` 的 `O_DIRECTORY=040000`、`O_NOFOLLOW=010000
 mode 和显式设置的 mtime。chmod/fchmod 共用 Java Posix 的 VFS 元数据更新。`chdir(12)`/`fchdir(133)` 共用 VFS cwd，
 `getcwd(183)` 写入含 NUL 路径并返回字节数；缓冲不足 ERANGE，非法 guest 地址 EFAULT，
 已删除 cwd ENOENT。`*at` 的 AT_FDCWD 相对路径使用同一 cwd；其他 dirfd 相对路径
-仍明确 `-ENOTSUP`。`flock`、`*xattr`、`inotify*` 等维持 `-ENOSYS` 记账。
+仍明确 `-ENOTSUP`。`truncate(92)` 的长度按 API 19 bionic 的 32 位有符号 off_t 解释，负值 EINVAL，
+路径错误来自 VFS 路径截断；API 19 无 truncate64。`flock`、`*xattr`、`inotify*` 等维持 `-ENOSYS` 记账。
 
 `statfs64(266)`/`fstatfs64(267)` 读取 VFS 卷统计。ARM EABI 接受 bionic 对齐后的 88 字节和内核
 打包布局的 84 字节两种 size，其他 size 返回 EINVAL。成功时预检并以小端写入前 84 字节，

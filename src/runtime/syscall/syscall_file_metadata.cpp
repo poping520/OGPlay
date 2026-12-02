@@ -264,6 +264,15 @@ void BindAndroidFileMetadataSyscalls(A32SyscallDispatcher& dispatcher, VirtualFi
         return 0;
     });
     dispatcher.Implement(93, truncate);
+    // truncate(path, off_t): API 19 bionic has no truncate64, so the length
+    // is one signed 32-bit word; Linux rejects a negative one with EINVAL.
+    dispatcher.Implement(92, guarded([&vfs, read_path](const A32SyscallFrame& frame) {
+                             const auto length = std::bit_cast<std::int32_t>(frame.arguments[1]);
+                             if (length < 0) return -kEinval;
+                             vfs.Truncate(std::string_view{read_path(frame.arguments[0])},
+                                          static_cast<std::uint64_t>(length));
+                             return 0;
+                         }));
     // ftruncate64 takes the length as a 64-bit pair in r2:r3 (r1 is padding
     // for the even-register alignment rule).
     dispatcher.Implement(194, guarded([&vfs](const A32SyscallFrame& frame) {

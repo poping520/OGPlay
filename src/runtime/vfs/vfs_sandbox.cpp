@@ -690,23 +690,270 @@ void VirtualFileSystem::Impl::RemoveDirectory(const std::string_view path) {
     });
 }
 
+void VirtualFileSystem::Impl::MoveFileNodeLocked(const std::string& source, const std::string& target,
+                                                 const std::shared_ptr<File>& file, std::string spelling) {
+    auto canonical_target = target;
+    files_.erase(source);
+    if (const auto replaced = files_.find(target); replaced != files_.end() && replaced->second != file) {
+        // The node being replaced may live on through open descriptors,
+        // but a later close/fsync on that orphan must not overwrite the
+        // renamed content under the same name.
+        SetNodeSizeDirtyLocked(*replaced->second, replaced->second->size, false);
+        replaced->second->overlay_path.clear();
+    }
+    files_.insert_or_assign(target, file);
+    file->canonical_path = std::move(canonical_target);
+    file->spelling = std::move(spelling);
+    ForEachOpenLocked([&](std::int32_t, const std::shared_ptr<OpenFile>& open) {
+        if (open->file == file) open->owner_id = OwnerLocked(target);
+    });
+    MarkOverlayLocked(target, *file);
+    SetNodeSizeDirtyLocked(*file, file->size, file->dirty || !file->overlay_path.empty());
+}
+
+void VirtualFileSystem::Impl::RenameDirectoryLocked(const std::string& source, const std::string& target,
+                                                    const std::string_view to, std::unique_lock<std::mutex>& lock) {
+    const auto under = [](const std::string_view path, const std::string_view root) {
+        return path == root || (path.starts_with(root) && path.size() > root.size() && path[root.size()] == '/');
+    };
+    const auto protected_root = [&](const std::string& path) {
+        return path == "/" ||
+               (sandbox_ != nullptr &&
+                std::ranges::find(sandbox_->SemanticRoots(), path) != sandbox_->SemanticRoots().end()) ||
+               std::ranges::any_of(host_write_roots_, [&](const auto& root) { return root.root == path; });
+    };
+    if (protected_root(source) || protected_root(target))
+        throw VfsError(kEbusy, "VFS root cannot be renamed or replaced");
+    if (source == target) return;
+    const auto spelling = NewPathSpellingLocked(target, to);
+    const auto new_path = [&](const std::string& path) { return target + path.substr(source.size()); };
+    const auto new_spelling = [&](const std::string& name) { return spelling + name.substr(source.size()); };
+
+    struct Snapshot final {
+        std::map<std::string, std::pair<std::shared_ptr<File>, std::uint64_t>, std::less<>> files;
+        std::map<std::string, std::string, std::less<>> directories;
+        bool operator==(const Snapshot&) const = default;
+    };
+
+    const auto snapshot = [&] {
+        if (IsSystemPartitionPath(source) || IsSystemPartitionPath(target))
+            throw VfsError(kErofs, "read-only VFS system partition");
+        if (sandbox_ != nullptr && (!IsWritableNamespaceLocked(source) || !IsWritableNamespaceLocked(target)))
+            throw VfsError(kEacces, "VFS path is outside the writable namespace");
+        if (std::ranges::any_of(host_write_roots_, [&](const auto& root) {
+                return under(source, root.root) || under(root.root, source) || under(target, root.root) ||
+                       under(root.root, target);
+            }))
+            throw VfsError(kExdev, "VFS directory move intersects a host data mount");
+        if (sandbox_ != nullptr &&
+            std::ranges::any_of(sandbox_->SemanticRoots(), [&](const auto& root) { return under(root, source); }))
+            throw VfsError(kEbusy, "VFS directory contains a semantic root");
+        // Check each parent, including paths without '..', before any persistence.
+        for (const auto& path : {source, target}) {
+            for (auto slash = path.find('/', 1); slash != std::string::npos; slash = path.find('/', slash + 1)) {
+                const auto parent = path.substr(0, slash);
+                if (files_.contains(parent)) throw VfsError(kEnotdir, "VFS path component is not a directory");
+                if (!IsDirectoryLocked(parent)) throw VfsError(kEnoent, "VFS parent directory does not exist");
+            }
+        }
+        if (under(target, source)) throw VfsError(kEinval, "VFS directory cannot move into itself");
+        if (files_.contains(source) || !IsDirectoryLocked(source))
+            throw VfsError(kEbusy, "VFS rename source changed concurrently");
+        if (files_.contains(target)) throw VfsError(kEnotdir, "VFS directory rename target is a file");
+        const auto target_prefix = target + "/";
+        const auto target_file = files_.lower_bound(target_prefix);
+        const auto target_directory = directories_.lower_bound(target_prefix);
+        if ((target_file != files_.end() && target_file->first.starts_with(target_prefix)) ||
+            (target_directory != directories_.end() && target_directory->first.starts_with(target_prefix)) ||
+            std::ranges::any_of(aliases_, [&](const auto& alias) { return alias.first.starts_with(target_prefix); }))
+            throw VfsError(kEnotempty, "VFS rename target directory is not empty");
+        RequireHostNameLocked(target, spelling);
+        Snapshot result;
+        const auto add_directories = [&](const std::string& path, const std::string& name) {
+            for (auto end = path.size(); end >= source.size();) {
+                result.directories.try_emplace(path.substr(0, end), name.substr(0, end));
+                if (end == source.size()) break;
+                end = path.rfind('/', end - 1);
+            }
+        };
+        for (auto it = directories_.lower_bound(source); it != directories_.end() && it->first.starts_with(source);
+             ++it)
+            if (under(it->first, source)) add_directories(it->first, it->second);
+        const auto prefix = source + "/";
+        for (auto it = files_.lower_bound(prefix); it != files_.end() && it->first.starts_with(prefix); ++it) {
+            const auto& file = it->second;
+            if (!file->writable || file->generated || file->character_device)
+                throw VfsError(kEacces, "VFS directory contains a read-only or provider node");
+            RejectMappedMutationLocked(*file);
+            result.files.emplace(it->first, std::pair{file, file->generation});
+            const auto slash = it->first.rfind('/');
+            add_directories(it->first.substr(0, slash), file->spelling.substr(0, slash));
+        }
+        result.directories.try_emplace(source, source);
+        return result;
+    };
+
+    for (unsigned attempt = 0; attempt < 8; ++attempt) {
+        auto tree = snapshot();
+        // Backing IO never holds the namespace lock; take only one node lock at a time.
+        const bool persist = sandbox_ != nullptr;
+        lock.unlock();
+        if (persist) {
+            for (const auto& [path, item] : tree.files) {
+                static_cast<void>(path);
+                std::scoped_lock node_lock(*item.first->mutex);
+                Materialize(*item.first);
+            }
+        }
+        lock.lock();
+        if (snapshot() != tree) continue;
+        // Try-lock rather than waiting under mutex_: an in-flight IO may need mutex_ to finish.
+        std::vector<std::unique_lock<std::mutex>> node_locks;
+        bool ready = true;
+        for (const auto& [path, item] : tree.files) {
+            static_cast<void>(path);
+            node_locks.emplace_back(*item.first->mutex, std::try_to_lock);
+            if (!node_locks.back().owns_lock() || (persist && item.first->read_all)) {
+                ready = false;
+                break;
+            }
+        }
+        if (!ready) continue;
+
+        // Save the stored namespace so failures remove every new copy, including implicit parents.
+        std::set<std::string> stored_before;
+        if (persist) {
+            for (const auto& entry : sandbox_->Entries())
+                stored_before.insert(NormalizePath(entry.path));
+        }
+        bool removed_target = false;
+        const auto target_directory = directories_.find(target);
+        const auto target_spelling = target_directory == directories_.end() ? target : target_directory->second;
+        try {
+            if (IsDirectoryLocked(target)) {
+                PersistRemovalLocked(target, target_spelling);
+                removed_target = true;
+            }
+            // Lexicographic prefix order is parent-before-child, even for implicit directories.
+            for (const auto& [path, name] : tree.directories)
+                PersistDirectoryLocked(new_path(path), new_spelling(name));
+            for (const auto& [path, item] : tree.files) {
+                if (!persist) continue;
+                auto& file = *item.first;
+                File copy;
+                copy.overlay_path = new_path(path);
+                copy.spelling = new_spelling(file.spelling);
+                copy.size = file.size;
+                copy.dirty = true;
+                // Borrow the already materialized buffer while all nodes and the namespace are locked.
+                copy.contents.swap(file.contents);
+                dirty_overlay_delta_ += DirtyContribution(copy);
+                try {
+                    FlushFileLocked(copy);
+                } catch (...) {
+                    dirty_overlay_delta_ -= DirtyContribution(copy);
+                    copy.contents.swap(file.contents);
+                    throw;
+                }
+                copy.contents.swap(file.contents);
+            }
+        } catch (...) {
+            if (persist) {
+                const auto entries = sandbox_->Entries();
+                for (auto it = entries.rbegin(); it != entries.rend(); ++it) {
+                    const auto path = NormalizePath(it->path);
+                    if (!stored_before.contains(path) || (removed_target && path == target)) {
+                        try {
+                            PersistRemovalLocked(path, it->path);
+                        } catch (...) { /* Preserve the original errno. */
+                        }
+                    }
+                }
+                if (removed_target && stored_before.contains(target)) {
+                    try {
+                        PersistDirectoryLocked(target, target_spelling);
+                    } catch (...) { /* Preserve the original errno. */
+                    }
+                }
+            }
+            throw;
+        }
+
+        // Retire the replaced empty directory just as RemoveDirectory does, including live cwd/FDs.
+        directories_.erase(target);
+        directory_metadata_.erase(target);
+        directory_inodes_.erase(target);
+        if (working_directory_ == target) {
+            working_directory_unlinked_ = true;
+            working_directory_.reset();
+        }
+        ForEachOpenLocked([&](std::int32_t, const std::shared_ptr<OpenFile>& open) {
+            if (open->directory && open->directory->path == target) open->directory->unlinked = true;
+        });
+        const auto move_directory_state = [&](auto& entries) {
+            std::vector<std::string> paths;
+            for (auto it = entries.lower_bound(source); it != entries.end() && it->first.starts_with(source); ++it)
+                if (under(it->first, source)) paths.push_back(it->first);
+            for (const auto& path : paths) {
+                auto node = entries.extract(path);
+                node.key() = new_path(path);
+                entries.erase(node.key());  // Retire any cached identity of an absent target descendant.
+                entries.insert(std::move(node));
+            }
+        };
+        move_directory_state(directory_metadata_);
+        move_directory_state(directory_inodes_);
+        for (const auto& [path, name] : tree.directories) {
+            directories_.erase(path);
+            directories_.emplace(new_path(path), new_spelling(name));
+        }
+        for (const auto& [path, item] : tree.files) {
+            auto& file = *item.first;
+            MoveFileNodeLocked(path, new_path(path), item.first, new_spelling(file.spelling));
+            if (persist) {
+                SetNodeSizeDirtyLocked(file, file.size, false);
+                file.persisted_size = file.size;
+            }
+        }
+        ForEachOpenLocked([&](std::int32_t, const std::shared_ptr<OpenFile>& open) {
+            if (open->directory && !open->directory->unlinked && under(open->directory->path, source)) {
+                auto& directory = *open->directory;
+                directory.path = new_path(directory.path);
+                directory.spelling = new_spelling(directory.spelling);
+                directory.info = DirectoryInfoLocked(directory.path);
+            }
+        });
+        if (working_directory_ && under(*working_directory_, source)) {
+            *working_directory_ = new_path(*working_directory_);
+            working_directory_spelling_ = new_spelling(working_directory_spelling_);
+        }
+        // New copies are durable and memory now names them. Failure here can leave old copies, never lost data.
+        for (const auto& [path, item] : tree.files) {
+            static_cast<void>(item);
+            PersistRemovalLocked(path, path);
+        }
+        for (auto it = tree.directories.rbegin(); it != tree.directories.rend(); ++it)
+            PersistRemovalLocked(it->first, it->second);
+        return;
+    }
+    throw VfsError(kEbusy, "VFS directory changed or remained busy during rename");
+}
+
 void VirtualFileSystem::Impl::Rename(const std::string_view from, const std::string_view to) {
     std::unique_lock lock(mutex_);
     const auto source = ResolveDataPathLocked(from);
     const auto target = ResolveDataPathLocked(to);
     if (source == "/") throw VfsError(kEbusy, "VFS root cannot be renamed");
     auto found = files_.find(source);
+    if (found == files_.end() && IsDirectoryLocked(source)) {
+        RenameDirectoryLocked(source, target, to, lock);
+        return;
+    }
     const auto target_file = files_.find(target);
     if ((found != files_.end() && (found->second->generated || found->second->character_device)) ||
         (target_file != files_.end() && (target_file->second->generated || target_file->second->character_device)))
         throw VfsError(kEacces, "VFS provider node cannot be renamed or replaced");
     if (found == files_.end()) {
-        if (source == target && IsDirectoryLocked(source)) return;
-        if (IsDirectoryLocked(source)) {
-            // Moving a subtree has no caller yet; guessing at it would be
-            // worse than saying so.
-            throw VfsError(kEinval, "VFS directory rename is not implemented");
-        }
         throw VfsError(kEnoent, "VFS rename source not found");
     }
     if (source == target) return;
@@ -756,24 +1003,8 @@ void VirtualFileSystem::Impl::Rename(const std::string_view from, const std::str
     RejectMappedMutationLocked(*file);
     if (const auto replaced = files_.find(target); replaced != files_.end())
         RejectMappedMutationLocked(*replaced->second);
-    auto canonical_target = target;
     const auto source_spelling = file->spelling;
-    files_.erase(found);
-    if (const auto replaced = files_.find(target); replaced != files_.end() && replaced->second != file) {
-        // The node being replaced may live on through open descriptors,
-        // but a later close/fsync on that orphan must not overwrite the
-        // renamed content under the same name.
-        SetNodeSizeDirtyLocked(*replaced->second, replaced->second->size, false);
-        replaced->second->overlay_path.clear();
-    }
-    files_.insert_or_assign(target, file);
-    file->canonical_path = std::move(canonical_target);
-    file->spelling = std::move(spelling);
-    ForEachOpenLocked([&](std::int32_t, const std::shared_ptr<OpenFile>& open) {
-        if (open->file == file) open->owner_id = OwnerLocked(target);
-    });
-    MarkOverlayLocked(target, *file);
-    SetNodeSizeDirtyLocked(*file, file->size, file->dirty || !file->overlay_path.empty());
+    MoveFileNodeLocked(source, target, file, std::move(spelling));
     FlushFileLocked(*file);
     PersistRemovalLocked(source, source_spelling);
 }
@@ -793,12 +1024,35 @@ void VirtualFileSystem::Impl::Truncate(const std::int32_t descriptor, const std:
     }
     if (open->pipe || open->endpoint) throw VfsError(kEinval, "VFS stream cannot be truncated");
     if (open->file->character_device) throw VfsError(kEinval, "VFS character device cannot be truncated");
+    TruncateFileNode(open->file, size);
+}
+
+void VirtualFileSystem::Impl::Truncate(const std::string_view path, const std::uint64_t size) {
+    std::shared_ptr<File> file;
+    {
+        std::scoped_lock lock(mutex_);
+        const auto normalized = ResolveDataPathLocked(path);
+        const auto found = files_.find(normalized);
+        if (found == files_.end()) {
+            if (IsDirectoryLocked(normalized)) throw VfsError(kEisdir, "VFS path is a directory");
+            throw VfsError(kEnoent, "VFS file not found");
+        }
+        if (found->second->character_device) throw VfsError(kEinval, "VFS character device cannot be truncated");
+        if (IsSystemPartitionPath(normalized)) throw VfsError(kErofs, "read-only VFS system partition");
+        if (!found->second->writable || found->second->generated) {
+            throw VfsError(kEacces, "VFS file is read-only");
+        }
+        file = found->second;
+    }
+    TruncateFileNode(file, size);
+}
+
+void VirtualFileSystem::Impl::TruncateFileNode(const std::shared_ptr<File>& file, const std::uint64_t size) {
     if (size > std::numeric_limits<std::size_t>::max()) {
         throw VfsError(kEfbig, "VFS truncate size is not representable");
     }
     // Growing has to see the backing bytes first, or the tail would be
     // zeroes over content that was never read.
-    auto file = open->file;
     std::scoped_lock file_lock(*file->mutex);
     {
         std::scoped_lock lock(mutex_);

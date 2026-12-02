@@ -26,7 +26,8 @@ JNI、framework 或 integration。
   50000 tick 检查一次；目标 CPU 只由其所属宿主线程修改。clone 发布 child 前继承 mask，
   join 后退役信号状态，pending 与备用栈不继承。
 - init array 正序、fini array 逆序，调用前完整验证。
-- child 从 parent CPU 状态派生，r0、SP、TLS、TID 和退出清理必须精确。
+- child 从 parent CPU 状态派生，r0、SP、TLS、TID 和退出清理必须精确。child TID 递增分配，
+  提交器对 DexVM 身份区间 [0x4000, 0x4f00) 与 OpenSL callback TID 返回 EAGAIN，分配器顺延。
 - 执行循环消费已声明的 Linux SVC；其他 trap 只有显式 HLE handler 返回已处理才继续，
   否则原样上报。clone child 必须继承同一 handler。
 - CPU `host_call_fault` 是 noexcept fast callback 的结构化退出；执行循环必须先交回显式

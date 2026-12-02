@@ -25,7 +25,8 @@
   DescribeMappings、统计或快照内容；RestoreSnapshot 保留窗口配置。ReservedWindows 与
   OverlapsReservedWindow 提供受同一锁保护的显式策略查询，memory 不定义业务地址。
   `ValidateMapped` 只检查映射存在性，映射账本与页权限独立，因此 `PROT_NONE` guard page
-  不会被误判为未映射；固定宽度标量访问在一次锁内完成验证与小端搬运；
+  不会被误判为未映射；`DiscardAnonymous` 在同一映射锁内拒绝 owner 保护范围并校验整段已映射，
+  不看 guest 页权限清零匿名页，保持权限、映射账本和 backing 不变；固定宽度标量访问在一次锁内完成验证与小端搬运；
   `CStringLength` 在一次锁内逐 guest 页验证并对连续宿主字节使用 `memchr`，越界页仍发布
   精确 fault。
 - `PreflightWrite` 返回绑定地址、大小、线程与映射世代的不可伪造票据；

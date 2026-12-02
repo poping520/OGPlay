@@ -828,6 +828,14 @@ struct DexVmAndroidContext final {
     std::function<void()> notify_native_loopers;
     // Resolve the VM execution token to the same process TID used by JNI.
     std::function<std::uint64_t(std::uint64_t)> native_thread_for_context;
+    // The same TID as an identity only (gettid/myTid): prepares no native context.
+    std::function<std::uint64_t(std::uint64_t)> thread_id_for_context;
+    // Guest nice value of a live thread as getpriority/setpriority(PRIO_PROCESS) report it.
+    // Arguments are the calling execution token and a process TID, 0 naming the caller;
+    // an unknown TID yields nullopt / false (ESRCH). Kept per execution context, so a
+    // Java-only thread needs no native slot and a retired thread's value goes with it.
+    std::function<std::optional<std::int32_t>(std::uint64_t, std::int32_t)> thread_nice;
+    std::function<bool(std::uint64_t, std::int32_t, std::int32_t)> set_thread_nice;
 
     struct LooperState final {
         std::uint64_t context_token{};

@@ -1,6 +1,7 @@
 #include "native_library_fixture.h"
 #include "ogplay/session/android_app_process.h"
 #include "ogplay/runtime/integration/dexvm_bridge.h"
+#include "ogplay/runtime/common/guest_address_layout.h"
 #include "ogplay/runtime/process/virtual_process.h"
 #include "jni_string_fixture.h"
 #include "ogplay/runtime/jni/host_copy_payload_provider.h"
@@ -940,7 +941,8 @@ TEST_CASE("Android guest process owns reusable DexVM native thread contexts") {
     CHECK(process->Invoke({mmap_entry, {0, 4096, 0, 0x22}, {}}).return_value == 0x69fff000U);
 
     CHECK_THROWS(process->PrepareDexVmThread(UINT64_C(0x40000004), 0U));
-    CHECK_THROWS(process->PrepareDexVmThread(UINT64_C(0x4004), 31U));
+    CHECK_THROWS(process->PrepareDexVmThread(UINT64_C(0x4004), ogplay::runtime::kDexVmThreadMaximum - 1U));
+    CHECK_THROWS(process->PrepareDexVmThread(UINT64_C(0x4004), ogplay::runtime::kDexVmThreadMaximum));
 
     constexpr std::uint64_t first = UINT64_C(0x4000);
     constexpr std::uint64_t second = UINT64_C(0x4001);
@@ -960,6 +962,18 @@ TEST_CASE("Android guest process owns reusable DexVM native thread contexts") {
     CHECK(process->AttachedJniThreadCount() == 2U);
     process->ReleaseDexVmThread(second);
     CHECK(process->AttachedJniThreadCount() == 1U);
+
+    // Worker stacks are mmap-area mappings, so the pool is no longer bound by a fixed
+    // 32 MiB stack window; every slot's context coexists and is reusable after release.
+    constexpr std::uint32_t kWorkers = 64U;
+    for (std::uint32_t slot = 0; slot < kWorkers; ++slot)
+        process->PrepareDexVmThread(first + slot, slot);
+    CHECK(process->AttachedJniThreadCount() == 1U + kWorkers);
+    for (std::uint32_t slot = 0; slot < kWorkers; ++slot)
+        process->ReleaseDexVmThread(first + slot);
+    CHECK(process->AttachedJniThreadCount() == 1U);
+    process->PrepareDexVmThread(first + kWorkers, ogplay::runtime::kDexVmThreadMaximum - 2U);
+    process->ReleaseDexVmThread(first + kWorkers);
     for (std::uint32_t slot = 0; slot < 31; ++slot)
         process->PrepareDexVmThread(0x4100U + slot, slot);
     CHECK(process->AttachedJniThreadCount() == 32U);

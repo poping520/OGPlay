@@ -465,6 +465,9 @@ public:
     [[nodiscard]] std::shared_ptr<const VfsResourceReservation> ReserveResourceMemory(std::uint64_t bytes);
 
     void Truncate(std::int32_t descriptor, std::uint64_t size);
+    // truncate(2): same node semantics as the descriptor form, resolved by
+    // path; the result stays dirty until the next fsync/close/FlushAll.
+    void Truncate(std::string_view path, std::uint64_t size);
     // fsync/fdatasync join here; without an attached sandbox both only
     // check the descriptor, which keeps the call honest rather than absent.
     void Flush(std::int32_t descriptor);

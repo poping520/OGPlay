@@ -1579,11 +1579,33 @@ Decl Declare_android_os_Process_Natives(const Context& context) {
     auto builder = dx::IntrinsicClassBuilder::Class("Landroid/os/Process;");
     builder.MergesBootClass();
     constexpr auto flags = dx::kAccPublic | dx::kAccStatic | dx::kAccFinal | dx::kAccNative;
-    const auto priority = [](dx::IntrinsicContext& call) {
-        const auto value = call.arguments.back().AsInt();
-        if (value < -20 || value > 19) throw dx::VmJavaThrow{"Ljava/lang/IllegalArgumentException;", "priority"};
+    // getpriority/setpriority(PRIO_PROCESS, tid): the nice value is guest state only and
+    // never reaches the host scheduler. The kernel clamps out-of-range values; an
+    // unknown TID is ESRCH, which android_util_Process reports as this IAE.
+    const auto require_threads = [context](dx::IntrinsicContext& call, const char* method) {
+        if (context->thread_nice && context->set_thread_nice) return;
+        if (auto* ledger = call.vm.Ledger()) ledger->RecordUnimplemented(method, 0);
+        throw dx::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;", "guest thread table unavailable"};
+    };
+    const auto no_thread = [] {
+        return dx::VmJavaThrow{"Ljava/lang/IllegalArgumentException;", "Given thread does not exist"};
+    };
+    const auto priority = [context, require_threads, no_thread](dx::IntrinsicContext& call) {
+        require_threads(call, "android.os.Process.setThreadPriority");
+        const auto tid = call.arguments.size() == 2 ? call.arguments[0].AsInt() : 0;
+        const auto nice = std::clamp(call.arguments.back().AsInt(), -20, 19);
+        if (!context->set_thread_nice(call.vm.CurrentContextToken(), tid, nice)) throw no_thread();
         return dx::VmValue::Void();
     };
+    builder.StaticMethod(
+        "getThreadPriority", "(I)I",
+        [context, require_threads, no_thread](dx::IntrinsicContext& call) {
+            require_threads(call, "android.os.Process.getThreadPriority");
+            const auto nice = context->thread_nice(call.vm.CurrentContextToken(), call.arguments[0].AsInt());
+            if (!nice) throw no_thread();
+            return dx::VmValue::Int(*nice);
+        },
+        flags);
     builder.StaticMethod(
         "setArgV0", "(Ljava/lang/String;)V",
         [context](dx::IntrinsicContext& call) {

@@ -77,7 +77,11 @@ ResourcesManager.applyConfigurationToResourcesLocked，宿主只发布显示事�
 | Debug.MemoryInfo | Debug 与 MemoryInfo 整类执行 ROM；native 写入快照，原版字段/构造/汇总/Parcel；仅当前进程，注入值优先 provider，全部校验后提交；缺事实/忙 UOE，非法数据 IAE，null NPE；无 PID 查询/trace/DDMS |
 
 SystemClock 只绑定 native 时间源，sleep 执行 ROM；Process 的 myPid/myUid/myTid 经
-Libcore.os 的 Posix native 读取本进程事实，优先级不映射宿主调度。sendSignal 仅允许本 PID
+Libcore.os 的 Posix native 读取本进程事实（myTid 只取身份 TID，不准备 native context），优先级不映射宿主调度。get/setThreadPriority 按
+getpriority/setpriority(PRIO_PROCESS) 语义读写 bridge 保存的 guest nice：有执行上下文的线程按上下文保存，
+无上下文的存活 clone 线程按 TID 保存；tid 0 为调用线程，默认 0，越界钳到 [-20,19]，非本进程存活 TID
+抛 IAE("Given thread does not exist")；线程退出即丢弃。
+Thread.setPriority 不联动 nice，系统调用 96/97 未绑定。sendSignal 仅允许本 PID
 的 SIGKILL，沿不可返回退出协议；其他信号/外部 PID 按方法记账拒绝。Trace 的 native
 只启用 view 调试标签并写结构化日志，不探测宿主 tracing。Environment 整类执行 ROM，
 路径从 guest environ 读取，卷查询经本地 IMountService 提供唯一外置 VFS 卷。

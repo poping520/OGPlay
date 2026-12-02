@@ -378,6 +378,33 @@ TEST_CASE("ClassLoader separates known classes from initiating loader state") {
     CHECK(vm.linker.Class(*clinit_user).clinit_state == ClinitState::uninitialized);
 }
 
+TEST_CASE("ClassLoader custom loaders reuse bootstrap primitives and arrays") {
+    LoaderVm vm;
+    constexpr VmClassLoaderId loader_a{100};
+    constexpr VmClassLoaderId loader_b{101};
+
+    for (const auto descriptor : {"B", "[B", "[[B", "I", "[I"}) {
+        INFO(descriptor);
+        const auto bootstrap = vm.linker.ResolveDescriptor(descriptor);
+        DexClassId resolved;
+        REQUIRE_NOTHROW(resolved = vm.linker.ResolveDescriptor(descriptor, loader_a));
+        CHECK(resolved == bootstrap);
+        CHECK(vm.linker.Class(resolved).defining_loader == kBootstrapLoader);
+        CHECK(vm.linker.IsInitiatedBy(resolved, loader_a));
+        CHECK(vm.linker.ResolveDescriptor(descriptor, loader_a) == resolved);
+
+        if (descriptor == std::string_view("I") || descriptor == std::string_view("[I")) {
+            DexClassId other;
+            REQUIRE_NOTHROW(other = vm.linker.ResolveDescriptor(descriptor, loader_b));
+            CHECK(other == resolved);
+            CHECK(other == bootstrap);
+            CHECK(vm.linker.Class(other).defining_loader == kBootstrapLoader);
+            CHECK(vm.linker.IsInitiatedBy(other, loader_b));
+            CHECK(vm.linker.ResolveDescriptor(descriptor, loader_b) == other);
+        }
+    }
+}
+
 TEST_CASE("ClassLoader findLoadedClass accepts slash-separated names like Dalvik") {
     LoaderVm vm;
     const auto system = vm.interpreter.ClassLoaders().ApplicationLoader();

@@ -48,10 +48,16 @@ inline constexpr std::uint32_t kJniInvokeThunkBegin = 0x71100000U;
 inline constexpr memory::GuestAddress kNativeActivityWindowHandleBegin{0x6e400000U};
 inline constexpr memory::GuestAddress kNativeActivityWindowHandleEnd{0x6e800000U};
 
-inline constexpr std::uint32_t kDexVmThreadMaximum = 32;
+// Fixed TLS/thread_info pages per DexVM native context slot; the last slot is the OpenSL
+// callback's. Worker stacks are mmap-area mappings, so only these pages scale with the pool.
+inline constexpr std::uint32_t kDexVmThreadMaximum = 256;
 inline constexpr std::uint32_t kDexVmTlsBase = 0x6a100000U;
-inline constexpr std::uint32_t kDexVmStackBase = 0x6c000000U;
 inline constexpr std::uint32_t kDexVmStackSize = 1024U * 1024U;
+// Guest TIDs of Java (DexVM) threads, below bionic's 16-bit mutex owner limit. clone(2)
+// skips this range and the OpenSL callback TID so the two allocators never collide.
+inline constexpr std::uint64_t kDexVmThreadIdBegin = 0x4000U;
+inline constexpr std::uint64_t kDexVmThreadIdEnd = 0x4f00U;
+inline constexpr std::uint64_t kOpenSlesCallbackThreadId = 0x4f50U;
 inline constexpr std::uint32_t kOpenSlesCallbackTls = 0x71a00000U;
 inline constexpr std::uint32_t kOpenSlesCallbackThreadInfo = 0x71a01000U;
 inline constexpr std::uint32_t kOpenSlesCallbackStack = 0x71b00000U;
@@ -95,7 +101,6 @@ inline constexpr std::array kFixedRegions{
     memory::GuestRange{kApi19GuestTlsAddress, 4U * 4096U},
     memory::GuestRange{memory::GuestAddress{kDexVmTlsBase}, kDexVmThreadMaximum * 2U * 4096U},
     memory::GuestRange{kApi19GuestStackAddress, kApi19GuestStackSize},
-    memory::GuestRange{memory::GuestAddress{kDexVmStackBase}, kDexVmThreadMaximum * kDexVmStackSize},
     kOpaqueHandles,
     memory::GuestRange{kNativeActivityPage, 4096U},
     memory::GuestRange{kApi19GuestReturnAddress, 4096U},

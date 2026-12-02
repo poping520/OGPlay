@@ -1436,9 +1436,8 @@ TEST_CASE("VFS rename moves a file and leaves nothing behind") {
     }) == 2);
     CHECK(vfs.Stat("/sdcard/new.sav").size == 4);
     vfs.Rename("/sdcard/new.sav", "/sdcard/new.sav");
-    // Subtree moves have no caller yet and are refused rather than guessed.
-    CHECK(ErrnoOf([&] { vfs.Rename("/sdcard/dir", "/sdcard/dir2"); }) == 22);
-    CHECK(ErrnoOf([&] { vfs.Rename("/sdcard/new.sav", "/sdcard/dir"); }) == 21);
+    CHECK(ErrnoOf([&] { vfs.Rename("/sdcard/dir", "/sdcard/dir2"); }) == 0);
+    CHECK(ErrnoOf([&] { vfs.Rename("/sdcard/new.sav", "/sdcard/dir2"); }) == 21);
     // Renaming onto an existing file replaces it, as on the platform.
     PutText(vfs, "/sdcard/victim.sav", "old-and-longer");
     vfs.Rename("/sdcard/new.sav", "/sdcard/victim.sav");
@@ -1463,6 +1462,27 @@ TEST_CASE("VFS truncate shrinks and grows through the descriptor") {
     const auto reader = vfs.Open("/sdcard/save.dat", {.read = true});
     CHECK(ErrnoOf([&] { vfs.Truncate(reader, 0); }) == 9);  // EBADF
     vfs.Close(reader);
+}
+
+TEST_CASE("VFS truncate by path resizes the node seen by open descriptors") {
+    VirtualFileSystem vfs;
+    PutText(vfs, "/sdcard/archive.bin", "0123456789");
+    const auto reader = vfs.Open("/sdcard/archive.bin", {.read = true});
+    vfs.Truncate(std::string_view{"/sdcard/archive.bin"}, 3);
+    CHECK(vfs.Stat("/sdcard/archive.bin").size == 3);
+    vfs.Truncate(std::string_view{"/SDCARD/archive.bin"}, 5);  // same folded path
+    CHECK(vfs.Stat("/sdcard/archive.bin").size == 5);
+    std::array<std::byte, 8> output{};
+    CHECK(vfs.Read(reader, output) == 5);
+    CHECK(output[2] == std::byte{'2'});
+    CHECK(output[3] == std::byte{0});  // grown tail reads as zeroes
+    vfs.Close(reader);
+
+    vfs.CreateDirectory("/sdcard/dir");
+    vfs.PutFile("/sdcard/locked.bin", std::span<const std::byte>{}, false);
+    CHECK(ErrnoOf([&] { vfs.Truncate(std::string_view{"/sdcard/missing.bin"}, 0); }) == 2);  // ENOENT
+    CHECK(ErrnoOf([&] { vfs.Truncate(std::string_view{"/sdcard/dir"}, 0); }) == 21);         // EISDIR
+    CHECK(ErrnoOf([&] { vfs.Truncate(std::string_view{"/sdcard/locked.bin"}, 0); }) == 13);  // EACCES
 }
 
 TEST_CASE("VFS concurrent read and truncate are ordered by node identity") {

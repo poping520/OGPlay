@@ -1,4 +1,5 @@
 #include "ogplay/runtime/syscall/syscall.h"
+#include "ogplay/runtime/common/guest_address_layout.h"
 
 #include <array>
 #include <bit>
@@ -174,6 +175,12 @@ std::int32_t GuestThreadCloneCommitter::Commit(
         }
     } catch (const GuestThreadLifecycleError&) {
         return -kEsrch;
+    }
+    // Java threads take TIDs from their own reserved range on demand; a clone child
+    // there could collide with one assigned later, so the allocator moves past it.
+    if ((child_thread_id >= kDexVmThreadIdBegin && child_thread_id < kDexVmThreadIdEnd) ||
+        child_thread_id == kOpenSlesCallbackThreadId) {
+        return -kEagain;
     }
     try {
         static_cast<void>(lifecycle_.State(child_thread_id));

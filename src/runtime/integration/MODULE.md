@@ -88,7 +88,7 @@ Android API 的详细行为以 [dexvm_android](dexvm_android/MODULE.md)为准；
   动态 ELF load-bias 选址同样排除窗口，起点与对齐不变。窗口内有界 arena 的 first-fit
   仍可使用；无窗口装配的 headless 等独立 runner 保留自有布局与行为。
   PrepareDexVmThread 映射失败先按既有流程回滚，再报告 guest TID、槽位、失败目标区间与
-  原因，槽位可重试；线程上限、栈大小、CPU fault 隔离与文件身份不变。
+  原因（动态栈报告所搜索的 mmap 区间），槽位可重试；栈大小、CPU fault 隔离与文件身份不变。
 
 - FindLibraryExport 按库身份查询完整的已加载命名空间；缺库或导出返回 optional，
   不隐式加载。
@@ -409,8 +409,12 @@ headless/NativeActivity，以及 [tests/dexvm](../../../tests/dexvm/) 的 Androi
 AndroidGuestProcess::NativeTerminationSignal 只读查询根线程的信号终止事实，不改变 NativeExitCode、退出准入或停止协议。
 
 DexVM bridge 的 Java worker 先登记 execution token，首次 native 操作才在 VM 锁外准备
-独立 CPU/TLS/JNI context；Java-only 线程不占 native 池。实际 native context 仍为线程独占，
-worker 最多 31 个，进程最后一槽保留给 OpenSL callback；满池明确失败，退出回收已分配的槽。
+独立 CPU/TLS/JNI context；Java-only 线程不占 native 池。guest TID 与 native context 分离：
+gettid/myTid 只从 [0x4000, 0x4f00) 分配身份 TID，不准备任何资源，之后准备 native context 沿用同一 TID；
+clone(2) 跳过该区间与 OpenSL callback TID。实际 native context 仍为线程独占，worker 最多 255 个
+（`kDexVmThreadMaximum` 减 1），进程最后一槽保留给 OpenSL callback；槽位只决定固定 TLS/thread_info 页，
+worker 栈像 bionic pthread 一样在 mmap 区自高向低动态映射 1 MiB（底部一页 PROT_NONE 保护页），
+进程 Dynarmic processor 上限 512。满池明确失败，退出回收已分配的槽、栈与身份 TID。
 准备与退役串行，避免监视器快照从其他宿主准备 context 时把资源登记到已结束的线程。
 DexVM bridge 通过 token→guest TID 显式准备 NDK Looper，Java 主线程在 Activity/JNI 启动前
 已关联，HandlerThread.prepare 复用该 registry。线程退出释放内部引用，进程 teardown

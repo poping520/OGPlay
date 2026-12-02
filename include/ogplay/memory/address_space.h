@@ -175,6 +175,9 @@ public:
     void RejectProtectedMutation(const GuestRange& range, std::string_view operation) const;
     void Protect(const GuestRange& range, PageProtection protection);
     void Unmap(const GuestRange& range);
+    // Zero mapped anonymous pages regardless of guest protection. Preserve backing
+    // and mapping metadata; reject protected owner ranges before changing bytes.
+    void DiscardAnonymous(const GuestRange& range, std::uint64_t thread_id = 0);
     void ValidateMapped(const GuestRange& range, std::uint64_t thread_id = 0) const;
     // Reads mapped pages whatever their guest protection, for file write-back.
     void ReadMapped(GuestAddress address, std::span<std::byte> destination) const;

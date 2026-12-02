@@ -44,7 +44,7 @@ dexvm::CoreIntrinsicServices AndroidCoreIntrinsicServices(const std::shared_ptr<
     services.process_uid = [context] { return static_cast<std::int32_t>(context->application_uid); };
     services.current_thread_id = [context](dexvm::Interpreter& vm) {
         const auto token = vm.CurrentContextToken();
-        const auto tid = context->native_thread_for_context ? context->native_thread_for_context(token) : token;
+        const auto tid = context->thread_id_for_context ? context->thread_id_for_context(token) : token;
         if (tid > static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max()))
             throw std::overflow_error("guest TID exceeds API19 integer range");
         return static_cast<std::int32_t>(tid);

@@ -29,7 +29,8 @@ import './library/console.css';
 // (global or per-game settings, cartridge viewer) while one is open. The state it shows is useLauncher's. The library
 // is the cartridge hero and rail, or in the icon view (the simple one) a desktop of app icons over the selected game's bar.
 export function App() {
-  const launcher = useLauncher();
+  const [splash, setSplash] = useState(true);
+  const launcher = useLauncher({ splash });
   const { library, items, loading, refresh, act, busy, query, setQuery, filter, setFilter, sort, setSort, view, setView, settings, applySettings, skin, cartMode, cart3d, viewer,
     dashboards, errors, report, importing, pendingFile, startImport, intake, dataHint, removing, clearing, setClearing, clearData } = launcher;
   const [dashboardListOpen, setDashboardListOpen] = useState(false);
@@ -41,7 +42,6 @@ export function App() {
   const update = useUpdate();
   const settingsLabel = update?.available ? t('library.settingsUpdate') : t('common.settings');
   const [viewing, setViewing] = useState(false);
-  const [splash, setSplash] = useState(true);
   const [heroShown, setHeroShown] = useState(false);
   const readyTiles = useRef(new Set<string>());
   const [, setReadyTileCount] = useState(0);

@@ -21,7 +21,10 @@ const VIEW_KEY = __OGPLAY_PHONE__ ? 'ogplay.phone.view' : 'ogplay.console.view';
 const DEFAULT_VIEW: LibraryView = 'icons';
 export interface DashboardInfo { installation_id: string; process_id: number; port: number | null; status: string; detail_id: string; key_editor_status: string; key_editor_detail_id: string }
 
-export function useLauncher() {
+// `splash`: the layout's launch splash is up. The icon view shows no 3D on its first screen, so while a library of games
+// opens there the 3D bundle waits for the splash to leave (building the scene takes long main-thread steps); the
+// cartridge view loads it at once and its splash waits for it.
+export function useLauncher({ splash = false }: { splash?: boolean } = {}) {
   const lang = useLanguage();
   const [hostLibrary, setLibrary] = useState<Library>({ items: [], library_root: '' });
   // Names follow the launcher language everywhere below: tiles, cartridges, dialogs, sorting.
@@ -57,7 +60,8 @@ export function useLauncher() {
   const skin = settings ? skinOf(settings.values.settings_style) : rememberedSkin;
   // Pending until settings load, so a CSS preference never starts loading the 3D bundle; unreadable settings use the default.
   const cartMode: CartMode = settings ? (settings.values.cartridge === 'css' ? 'css' : '3d') : settingsFailed ? '3d' : 'pending';
-  const cart3d = useCart3D(cartMode, report);
+  const hold3d = splash && view === 'icons' && (loading || hostLibrary.items.length > 0);
+  const cart3d = useCart3D(hold3d && cartMode === '3d' ? 'pending' : cartMode, report);
   // The cartridge viewer needs the 3D bundle; with the CSS cartridge its entries stay disabled and say why.
   const viewer = cart3d && cart3d !== 'waiting' ? cart3d : null;
   async function refresh() {

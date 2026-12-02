@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The launcher page's background (the webui background colour): the window shows it until the page's own splash is drawn. -->
+    <color name="launcher_background">#090C16</color>
+
+    <style name="Theme.OGPlay.Launcher" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">@color/launcher_background</item>
+    </style>
+</resources>

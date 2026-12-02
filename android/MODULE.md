@@ -13,7 +13,8 @@ Android 宿主工程（Gradle 根），只含 Java 外壳和打包配置。C++ �
   启动时清掉旧版本留在 cache 的副本。系统不允许选存储根、Download 根及 `Android/data|obb`，需选其下的目录。
   Android 的 webui 构建只有手机布局：一律锁竖屏（平板暂同），视口固定设备宽度、不可缩放；API 30+ 全面屏绘制，
   状态栏/导航栏高度经 `__ogplayInsets` 写成 CSS `--safe-top/--safe-bottom`，只有软键盘缩小视图，WebView 不再收到 insets。
-  debug 包开启 WebView 远程调试（chrome://inspect）。
+  debug 包开启 WebView 远程调试（chrome://inspect）。启动只显示页面自己的闪屏：窗口底色与页面一致，Android 12+ 的
+  系统启动画面不带图标；运行数据准备超过 0.8 秒（安装或升级后首次解压）才显示状态文字。
 - `game/GameActivity`：`:game` 进程，继承 `SDLActivity`，发布运行目录、用户数据目录和 locale 环境变量后进入
   `SDL_main`；参数为启动器启动计划的完整 argv。一个进程只运行一个游戏，结束即退出进程。游戏在独立任务（singleInstance）：
   启动器以 `RESUME_GAME` 把它带回前台（游戏已结束时该意图直接结束），以包内广播 `QUIT_GAME` 请它退出（`nativeSendQuit`，

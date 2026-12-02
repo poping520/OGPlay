@@ -1,6 +1,6 @@
 // cart3d.js entry: the real-time hero cartridge, the rail stills and the cartridge viewer. gui.js loads this bundle
 // only when the cartridge setting is "3d" and falls back to the CSS cartridge if it fails.
-import { loadKit, THREE } from './scene';
+import { loadKit, THREE, yieldFrame } from './scene';
 import { createInspector } from './inspect';
 import type { Cart3D, CartFace } from './api';
 
@@ -8,6 +8,7 @@ const ease = (t: number) => 1 - Math.pow(1 - t, 3);
 
 async function createCart3D(): Promise<Cart3D> {
   const kit = await loadKit();
+  await yieldFrame();
   const scene = new THREE.Scene();
   const pivot = new THREE.Group();          // animation transforms
   pivot.add(kit.model);
@@ -16,7 +17,7 @@ async function createCart3D(): Promise<Cart3D> {
   const still = matchMedia('(prefers-reduced-motion: reduce)');
 
   // ---------------------------------------------------------------- hero
-  const { renderer: hero, env: heroEnv } = kit.makeRenderer();
+  const { renderer: hero, env: heroEnv } = await kit.makeRenderer();
   const canvas = hero.domElement;
   canvas.className = 'cart3d';
   const camera = new THREE.PerspectiveCamera(26, 1, 0.1, 100);
@@ -79,9 +80,13 @@ async function createCart3D(): Promise<Cart3D> {
   };
 
   // ---------------------------------------------------------------- rail stills
-  const { renderer: thumbs, env: thumbEnv } = kit.makeRenderer({ preserveDrawingBuffer: true });
-  thumbs.setPixelRatio(1);
-  thumbs.setSize(270, 400, false);
+  // Their own GL context, made for the first still: the phone's icon view and game page never need one.
+  let stillRenderer: ReturnType<typeof kit.makeRenderer> | null = null;
+  const stillKit = () => stillRenderer ??= kit.makeRenderer({ preserveDrawingBuffer: true }).then(made => {
+    made.renderer.setPixelRatio(1);
+    made.renderer.setSize(270, 400, false);
+    return made;
+  });
   const thumbCam = new THREE.PerspectiveCamera(22, 270 / 400, 0.1, 100);
   thumbCam.position.set(0, 0.5, 11.2);
   thumbCam.lookAt(0, 0, 0);
@@ -108,6 +113,7 @@ async function createCart3D(): Promise<Cart3D> {
     if (!url) {
       // one at a time, so a long library never builds every look at once
       url = queue.then(async () => {
+        const { renderer: thumbs, env: thumbEnv } = await stillKit();
         const stillLook = await kit.lookFor(entry, pinned);
         kit.wear(stillLook);
         stillLook.LED.emissiveIntensity = 2.2;

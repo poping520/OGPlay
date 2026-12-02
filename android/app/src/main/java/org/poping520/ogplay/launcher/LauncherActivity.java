@@ -61,6 +61,9 @@ public final class LauncherActivity extends Activity implements LauncherBridge.H
     private static final int PICK_FILE = 1;
     private static final int PICK_DIRECTORY = 2;
     private static final long POLL_INTERVAL_MS = 500;
+    // A normal start shows only the page's splash; the status line appears when the runtime data takes longer (the
+    // first start after an install or update unpacks it).
+    private static final long STATUS_DELAY_MS = 800;
 
     // window.rpc for the page, resolved by deliver(); exits, the back key and the system bar insets enter the page
     // here too. The Android web UI build is the phone layout only (portrait, touch, edge to edge).
@@ -110,6 +113,7 @@ public final class LauncherActivity extends Activity implements LauncherBridge.H
             main.postDelayed(this, POLL_INTERVAL_MS);
         }
     };
+    private final Runnable showStatus = () -> this.status.setVisibility(View.VISIBLE);
     private WebView web;
     private TextView status;
     private LauncherBridge bridge;
@@ -159,6 +163,8 @@ public final class LauncherActivity extends Activity implements LauncherBridge.H
         status.setText(R.string.preparing_runtime);
         status.setTextColor(Color.rgb(0xc8, 0xcf, 0xe6));
         status.setPadding(48, 48, 48, 48);
+        status.setVisibility(View.GONE);
+        main.postDelayed(showStatus, STATUS_DELAY_MS);
 
         FrameLayout content = new FrameLayout(this);
         content.setBackgroundColor(Color.rgb(0x09, 0x0c, 0x16));
@@ -230,6 +236,7 @@ public final class LauncherActivity extends Activity implements LauncherBridge.H
     @Override
     protected void onDestroy() {
         main.removeCallbacks(poll);
+        main.removeCallbacks(showStatus);
         if (bridge != null) bridge.close();
         closePickedFile();
         io.shutdown();
@@ -264,7 +271,11 @@ public final class LauncherActivity extends Activity implements LauncherBridge.H
             runOnUiThread(() -> start(runtime));
         } catch (IOException error) {
             Log.e(TAG, "runtime data preparation failed", error);
-            runOnUiThread(() -> status.setText(getString(R.string.prepare_runtime_failed, error.getMessage())));
+            runOnUiThread(() -> {
+                main.removeCallbacks(showStatus);
+                status.setText(getString(R.string.prepare_runtime_failed, error.getMessage()));
+                status.setVisibility(View.VISIBLE);
+            });
         }
     }
 
@@ -454,6 +465,7 @@ public final class LauncherActivity extends Activity implements LauncherBridge.H
 
         @Override
         public void onPageFinished(WebView view, String url) {
+            main.removeCallbacks(showStatus);
             status.setVisibility(View.GONE);
             applyInsets();
         }

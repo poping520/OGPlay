@@ -35,14 +35,21 @@ const SWITCH_TIMEOUT_MS = 15000;
 const filters = allFilters.filter(([value]) => value !== 'launchable');
 
 export function PhoneApp() {
-  const launcher = useLauncher();
+  const [splash, setSplash] = useState(true);
+  const launcher = useLauncher({ splash });
   const { library, items, loading, refresh, act, busy, query, setQuery, filter, setFilter, sort, setSort, view, setView, applySettings, skin, cartMode, cart3d, viewer,
     errors, importing, pendingFile, startImport, dataHint, removing, clearing, setClearing, clearData } = launcher;
   const [stack, setStack] = useState<Page[]>([{ kind: 'home' }]);
   const [sheet, setSheet] = useState<SheetState>(null);
   const [info, setInfo] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
-  const [splash, setSplash] = useState(true);
+  // The cartridge view opens on 3D stills: with games there the splash also waits for the bundle and the first
+  // screen's stills (as on the console); the icon view waits only for the library and settings.
+  const readyTiles = useRef(new Set<string>());
+  const [, setReadyTileCount] = useState(0);
+  const tileReady = (id: string) => { if (!readyTiles.current.has(id)) { readyTiles.current.add(id); setReadyTileCount(readyTiles.current.size); } };
+  const startReady = !loading && cartMode !== 'pending' && (view !== 'carts' || library.items.length === 0 ||
+    cart3d !== 'waiting' && (cart3d === null || items.slice(0, 12).every(game => readyTiles.current.has(game.installation_id))));
   const update = useUpdate();
   useEffect(() => { if (!filters.some(([value]) => value === filter)) setFilter('all'); }, [filter]);
   // The filter row scrolls away with the games and slides back on the first scroll up (sticky, moved off screen).
@@ -128,7 +135,7 @@ export function PhoneApp() {
   }, []);
 
   const overlays = <>
-    {splash && <Splash ready={!loading && cartMode !== 'pending'} onDone={() => setSplash(false)} />}
+    {splash && <Splash ready={startReady} onDone={() => setSplash(false)} />}
     {importing && <ImportWizard file={pendingFile} onClose={launcher.closeImport} onImported={async id => {
       closeSearch(); await launcher.imported(); setStack([{ kind: 'home' }, { kind: 'game', id }]);
     }} />}
@@ -215,7 +222,7 @@ export function PhoneApp() {
             return <button key={entry.installation_id} class="ph-card" aria-label={t('{name}，{status}', { name: entry.display_name, status: status.label })}
               onClick={() => push({ kind: 'game', id: entry.installation_id })}
               onContextMenu={event => { event.preventDefault(); setSheet({ kind: 'actions', id: entry.installation_id }); }}>
-              {view === 'carts' ? <span class="ph-cart"><TileCart api={cart3d} item={entry} tone={tone} /></span> : <GameIcon game={entry} />}
+              {view === 'carts' ? <span class="ph-cart"><TileCart api={cart3d} item={entry} tone={tone} ready={() => tileReady(entry.installation_id)} /></span> : <GameIcon game={entry} />}
               <b class="ph-name">{entry.display_name}</b>
               {/* Ready games say so with the cartridge's own LED; anything else is written out. */}
               {tone !== 'ready' && <small class={`ph-status ${tone}`}><i class={`led ${tone}`} />{entry.running ? t('library.status.running') : status.label}</small>}

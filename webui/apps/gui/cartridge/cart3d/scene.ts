@@ -9,6 +9,14 @@ import aoPng from '../../assets/cartridge-ao.png';
 import logoPng from '../../assets/logo.png';
 
 export { THREE };
+
+// Lets the page draw a frame between the long setup steps (model decode, GL context, environment map), so a splash or
+// page transition keeps moving while the bundle builds its scene. A hidden page draws no frames; the timeout keeps
+// setup going there.
+export const yieldFrame = () => new Promise<void>(resolve => {
+  requestAnimationFrame(() => setTimeout(resolve, 0));
+  setTimeout(resolve, 100);
+});
 const LED_COLOR: Record<string, string> = { ready: '#3ddc84', running: '#4aa3ff', warning: '#ffb020', danger: '#ff5a52' };
 const FONT = '"PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif';
 const MONO = 'ui-monospace, "SF Mono", Menlo, Consolas, monospace';
@@ -52,9 +60,11 @@ const rng = (seed: string) => {
 export type Kit = Awaited<ReturnType<typeof loadKit>>;
 export async function loadKit() {
   // ---------------------------------------------------------------- model
+  await yieldFrame();                       // the bundle itself just took a long task to evaluate
   // Vite inlines the GLB as a data URL; it is decoded by hand because fetch is outside the CSP.
   const bytes = Uint8Array.from(atob(glb.slice(glb.indexOf(',') + 1)), ch => ch.charCodeAt(0));
   const gltf = await new GLTFLoader().setDRACOLoader(mainThreadDraco).parseAsync(bytes.buffer, '');
+  await yieldFrame();
   const model = gltf.scene;
   const parts: Record<string, Mesh[]> = {};
   model.traverse(object => { const mesh = object as Mesh; if (mesh.isMesh) (parts[mesh.material.name] ||= []).push(mesh); });
@@ -612,11 +622,12 @@ vec3 ogpPerturb(vec3 p, vec3 n, vec2 dh, float faceDir) {
     panel(16, 6, [0, 1.5, -11], 1.3, '#eef2ff');
     return env;
   }
-  function makeRenderer(options: THREE.WebGLRendererParameters = {}) {
+  async function makeRenderer(options: THREE.WebGLRendererParameters = {}) {
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, ...options });
     renderer.toneMapping = THREE.NeutralToneMapping;
     renderer.toneMappingExposure = 1.05;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
+    await yieldFrame();
     const pmrem = new THREE.PMREMGenerator(renderer);
     const env = pmrem.fromScene(studioEnv(), 0.02).texture;
     pmrem.dispose();

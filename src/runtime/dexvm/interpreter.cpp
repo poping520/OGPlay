@@ -690,17 +690,15 @@ VmCallOutcome Interpreter::Impl::Run(InterpreterExecutionState& execution, const
         } catch (const JavaLinkageError& error) {
             ThrowJava(error.Descriptor(), error.what());
         } catch (const std::bad_alloc&) {
-            model->SetEmergencyReserve(true);
+            EmergencyAllocationScope emergency(execution.emergency_budget, execution.token);
             ThrowJava("Ljava/lang/OutOfMemoryError;", "host allocation failed inside DexVM heap");
-            model->SetEmergencyReserve(false);
         } catch (const DexVmError& error) {
             if (error.Reason() == DexVmErrorReason::heap_budget_exhausted) {
                 // The OutOfMemoryError object itself must still allocate;
                 // a bounded emergency reserve keeps this honest instead of
                 // crashing while reporting the exhaustion.
-                model->SetEmergencyReserve(true);
+                EmergencyAllocationScope emergency(execution.emergency_budget, execution.token);
                 ThrowJava("Ljava/lang/OutOfMemoryError;", error.what());
-                model->SetEmergencyReserve(false);
             } else if (error.Reason() == DexVmErrorReason::object_model_failure && linker->GapSurveyEnabled()) {
                 // Survey mode is diagnostic-only: a neutral stub's null/zero
                 // flowed into a host accessor. Surface it as a guest
@@ -936,6 +934,10 @@ Interpreter::Interpreter(DexClassLinker& linker, JavaObjectModel& model, NativeM
     impl_->annotations = std::make_unique<AnnotationRuntime>(*this);
     RegisterIntrinsicStateTable(impl_->annotations->Hooks());
     model.SetInstanceAllocationObserver([this](VmObjectRef object) { RegisterFinalizable(object); });
+    model.SetEmergencyBudgetSource([state = impl_.get()]() -> EmergencyAllocationBudget* {
+        auto& budget = state->Execution().emergency_budget;
+        return budget.depth != 0 ? &budget : nullptr;
+    });
 }
 
 BigIntRuntime& Interpreter::BigInts() {
@@ -981,6 +983,7 @@ const ZipRuntime& Interpreter::ZIP() const {
 
 Interpreter::~Interpreter() {
     impl_->model->SetInstanceAllocationObserver({});
+    impl_->model->SetEmergencyBudgetSource({});
 }
 
 ClassLoaderFacade& Interpreter::ClassLoaders() noexcept {
@@ -1303,26 +1306,23 @@ VmObjectRef Interpreter::MakeThrowable(const std::string_view descriptor, const 
 }
 
 VmObjectRef Interpreter::MakeThrowable(const DexClassId java_class, const std::string_view message) {
-    auto& constructing = impl_->Execution().constructing_throwable;
+    auto& execution = impl_->Execution();
+    auto& constructing = execution.constructing_throwable;
     if (constructing)
         throw DexVmError(DexVmErrorReason::internal_invariant, "recursive failure while constructing VM exception: " +
                                                                    impl_->linker->ClassHeader(java_class).descriptor);
 
     struct ConstructionScope {
         bool& active;
-        JavaObjectModel& model;
-        bool previous_reserve;
+        EmergencyAllocationScope emergency;
 
-        ConstructionScope(bool& value, JavaObjectModel& heap)
-            : active(value), model(heap), previous_reserve(heap.SetEmergencyReserve(true)) {
+        explicit ConstructionScope(InterpreterExecutionState& execution)
+            : active(execution.constructing_throwable), emergency(execution.emergency_budget, execution.token) {
             active = true;
         }
 
-        ~ConstructionScope() {
-            active = false;
-            model.SetEmergencyReserve(previous_reserve);
-        }
-    } scope(constructing, *impl_->model);
+        ~ConstructionScope() { active = false; }
+    } scope(execution);
 
     // VM exception construction, like dvmThrowVirtualMachineError, may allocate
     // an abstract Throwable class; only guest new-instance rejects abstract types.

@@ -51,6 +51,12 @@ enum class VmObjectKind : std::uint8_t {
     external,
 };
 
+struct EmergencyAllocationBudget final {
+    std::uint32_t depth{};
+    std::uint64_t remaining{};
+    std::uint64_t context_token{};
+};
+
 struct JavaObjectModelConfig final {
     // AOSP API19 phone-xhdpi-1024-dalvik-heap.mk, matching our 1 GiB device facts.
     std::uint64_t initial_heap_target_bytes{8ULL * 1024ULL * 1024ULL};
@@ -201,10 +207,10 @@ public:
     [[nodiscard]] VmObjectRef ClassObject(DexClassId java_class);
     [[nodiscard]] DexClassId ClassOfClassObject(VmObjectRef ref) const;
 
-    // Emergency reserve: lets the interpreter materialize the
-    // OutOfMemoryError throwable itself after the budget is exhausted.
-    // Returns the previous mode so nested VM exception construction can restore it.
-    bool SetEmergencyReserve(bool enabled) noexcept;
+    // Queried under the execution lock. The owner returns its active context's
+    // budget only during emergency allocation, otherwise nullptr. Budgets must
+    // remain alive until synchronous allocation and rollback have completed.
+    void SetEmergencyBudgetSource(std::function<EmergencyAllocationBudget*()> source);
 
     [[nodiscard]] std::uint64_t AllocatedBytes() const noexcept;
     [[nodiscard]] std::uint64_t ObjectCount() const noexcept;

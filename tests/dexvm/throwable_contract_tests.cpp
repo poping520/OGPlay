@@ -40,6 +40,7 @@
 #include "ogplay/runtime/dexvm/vm_monitors.h"
 
 #include "interpreter_fixture.h"
+#include "../../src/runtime/dexvm/emergency_allocation.h"
 
 using namespace ogplay::test::interpreter;
 using namespace ogplay::runtime;
@@ -264,14 +265,181 @@ TEST_CASE("DVM-115 VM exception construction has bounded emergency heap and stac
                                            .max_free_bytes = 0});
         ExpectInt(f.CallStatic("LArith;", "divideCaught", "(II)I", {VmValue::Int(1), VmValue::Int(0)}), -99);
         const auto byte_array = f.linker.ResolveDescriptor("[B");
-        CHECK_FALSE(f.model.SetEmergencyReserve(true));  // Construction restored the normal heap limit.
-        CHECK(f.model.SetEmergencyReserve(true));        // Nesting must not replenish the reserve.
-        CHECK_THROWS_AS(static_cast<void>(f.model.NewPrimitiveArray(byte_array, JniPrimitiveKind::byte, 70000)),
-                        DexVmError);
-        f.model.SetEmergencyReserve(false);
-        CHECK_THROWS_AS(static_cast<void>(f.model.NewPrimitiveArray(byte_array, JniPrimitiveKind::byte, 1024)),
-                        DexVmError);
+        CHECK_THROWS_WITH_AS(static_cast<void>(f.model.NewPrimitiveArray(byte_array, JniPrimitiveKind::byte, 1024)),
+                             doctest::Contains("dexvm heap budget exhausted"), DexVmError);
+        // Also exercise the production depth scope directly through the explicit
+        // source: the interpreter owns the budget, never the object model.
+        EmergencyAllocationBudget budget;
+        f.model.SetEmergencyBudgetSource(
+            [&]() -> EmergencyAllocationBudget* { return budget.depth ? &budget : nullptr; });
+        {
+            EmergencyAllocationScope outer(budget, 42);
+            CHECK(budget.depth == 1);
+            CHECK(budget.remaining == 64U * 1024U);
+            static_cast<void>(f.model.NewPrimitiveArray(byte_array, JniPrimitiveKind::byte, 1024));
+            const auto remaining = budget.remaining;
+            {
+                EmergencyAllocationScope inner(budget, 42);
+                CHECK(budget.depth == 2);
+                CHECK(budget.remaining == remaining);
+                CHECK_THROWS_WITH_AS(
+                    static_cast<void>(f.model.NewPrimitiveArray(byte_array, JniPrimitiveKind::byte, 70000)),
+                    doctest::Contains(
+                        ("requested=70032 remaining=" + std::to_string(remaining) + " context=42").c_str()),
+                    DexVmError);
+            }
+            CHECK(budget.depth == 1);
+            CHECK(budget.remaining == remaining);
+        }
+        CHECK(budget.depth == 0);
+        {
+            EmergencyAllocationScope scope(budget, 42);
+            budget.remaining = 40;
+            const auto allocated = f.model.AllocatedBytes();
+            CHECK_THROWS_AS(static_cast<void>(f.model.NewString(u"x")), DexVmError);
+            CHECK(budget.remaining == 40);
+            CHECK(f.model.AllocatedBytes() == allocated);
+        }
+        CHECK_THROWS_WITH_AS(static_cast<void>(f.model.NewPrimitiveArray(byte_array, JniPrimitiveKind::byte, 1024)),
+                             doctest::Contains("dexvm heap budget exhausted"), DexVmError);
+        f.model.SetEmergencyBudgetSource({});
     });
+}
+
+TEST_CASE("DVM-115 emergency budgets survive cross-context execution lock handoff") {
+    HostCopyJavaPayloadProvider provider;
+    JniPrimitiveArrayStore arrays(provider);
+    JavaObjectModel model(arrays);
+    VmExecutionLock lock;
+    model.SetPrimitiveAllocationMutex(lock);
+    EmergencyAllocationBudget a, b;
+    auto* active = &a;
+    model.SetEmergencyBudgetSource([&]() -> EmergencyAllocationBudget* { return active->depth ? active : nullptr; });
+    std::exception_ptr worker_error;
+    std::uint64_t a_remaining{}, a_seen_by_b{}, b_charge{}, b_remaining{};
+    bool ordinary_succeeded{};
+    std::thread worker;
+    {
+        VmExecutionLockScope held(lock);
+        {
+            EmergencyAllocationScope emergency_a(a, 10);
+            static_cast<void>(model.NewPrimitiveArray(DexClassId(1), JniPrimitiveKind::byte, 200));
+            a_remaining = a.remaining;
+            worker = std::thread([&] {
+                VmExecutionLockScope held_b(lock);
+                active = &b;
+                try {
+                    const auto allocated = model.AllocatedBytes();
+                    static_cast<void>(model.NewPrimitiveArray(DexClassId(1), JniPrimitiveKind::byte, 70000));
+                    ordinary_succeeded = true;
+                    b_charge = model.AllocatedBytes() - allocated;
+                    a_seen_by_b = a.remaining;
+                    EmergencyAllocationScope emergency_b(b, 20);
+                    static_cast<void>(model.NewPrimitiveArray(DexClassId(1), JniPrimitiveKind::byte, 256));
+                    b_remaining = b.remaining;
+                    // A resumes and exits before B: the original shared boolean
+                    // would be restored in the wrong order here.
+                    lock.YieldToWaiter();
+                    active = &b;
+                } catch (...) {
+                    worker_error = std::current_exception();
+                }
+            });
+            while (!lock.HasWaiters())
+                std::this_thread::yield();
+            lock.YieldToWaiter();
+            active = &a;
+            CHECK(a.remaining == a_remaining);
+            CHECK(b.depth == 1);
+        }
+        CHECK(a.depth == 0);
+        // Let B finish its still-live scope after A has exited.
+        lock.YieldToWaiter();
+    }
+    worker.join();
+    CHECK_FALSE(worker_error);
+    CHECK(ordinary_succeeded);
+    CHECK(b_charge == 70032);
+    CHECK(a_seen_by_b == a_remaining);
+    CHECK(b_remaining == 64U * 1024U - 288);
+    CHECK(a.depth == 0);
+    CHECK(b.depth == 0);
+    model.SetEmergencyBudgetSource({});
+}
+
+TEST_CASE("DVM-115 OOME construction restores emergency budget when ThrowJava throws") {
+    WithEachBackend([](InterpreterConfig config) {
+        for (const bool host_failure : {false, true}) {
+            CAPTURE(host_failure);
+            Vm f(config, JavaObjectModelConfig{.initial_heap_target_bytes = 128,
+                                               .heap_growth_limit_bytes = 128,
+                                               .maximum_heap_bytes = 128,
+                                               .min_free_bytes = 0,
+                                               .max_free_bytes = 0});
+            const auto oome = f.linker.ResolveDescriptor("Ljava/lang/OutOfMemoryError;");
+            const auto byte_array = f.linker.ResolveDescriptor("[B");
+            bool constructing_oome{};
+            f.model.SetInstanceAllocationObserver([&](VmObjectRef ref) {
+                if (f.model.ObjectClass(ref) == oome) {
+                    constructing_oome = true;
+                    throw DexVmError(DexVmErrorReason::internal_invariant, "injected OOME construction failure");
+                }
+                if (host_failure) throw std::bad_alloc();
+            });
+            CHECK_THROWS_WITH_AS(static_cast<void>(host_failure
+                                                       ? f.CallStatic("LVirtualLoop;", "run", "(I)I", {VmValue::Int(1)})
+                                                       : f.CallStatic("LPayloadOom;", "caught", "()I")),
+                                 doctest::Contains("injected OOME construction failure"), DexVmError);
+            CHECK(constructing_oome);
+            // A leaked depth would let this allocation bypass the 128-byte limit.
+            CHECK_THROWS_WITH_AS(static_cast<void>(f.model.NewPrimitiveArray(byte_array, JniPrimitiveKind::byte, 1024)),
+                                 doctest::Contains("dexvm heap budget exhausted"), DexVmError);
+            f.model.SetInstanceAllocationObserver({});
+        }
+    });
+}
+
+TEST_CASE("DVM-115 payload rollback restores the budget that reserved the allocation") {
+    class FailingProvider final : public JavaPayloadProvider {
+    public:
+        std::function<void()> before_failure;
+        bool emergency_seen{};
+
+        JavaPayloadHandle Allocate(std::size_t) override { throw std::bad_alloc(); }
+
+        JavaPayloadHandle Allocate(std::size_t, bool emergency) override {
+            emergency_seen = emergency;
+            before_failure();
+            throw std::bad_alloc();
+        }
+
+        void Release(const JavaPayloadHandle&) override {}
+
+        JavaPayloadBorrow Pin(const JavaPayloadHandle&) override { throw std::bad_alloc(); }
+
+        void Unpin(const JavaPayloadBorrow&) override {}
+
+        JavaPayloadStatistics Statistics() const override { return {}; }
+
+    private:
+        const void* OwnerIdentity() const noexcept override { return this; }
+    } provider;
+
+    JniPrimitiveArrayStore arrays(provider);
+    JavaObjectModel model(arrays);
+    EmergencyAllocationBudget a, b;
+    auto* active = &a;
+    model.SetEmergencyBudgetSource([&]() -> EmergencyAllocationBudget* { return active->depth ? active : nullptr; });
+    EmergencyAllocationScope scope_a(a, 10);
+    EmergencyAllocationScope scope_b(b, 20);
+    b.remaining = 1234;
+    provider.before_failure = [&] { active = &b; };
+    CHECK_THROWS_AS(static_cast<void>(model.NewPrimitiveArray(DexClassId(1), JniPrimitiveKind::byte, 200)), DexVmError);
+    CHECK(provider.emergency_seen);
+    CHECK(a.remaining == 64U * 1024U);
+    CHECK(b.remaining == 1234);
+    CHECK(model.AllocatedBytes() == 0);
+    model.SetEmergencyBudgetSource({});
 }
 
 TEST_CASE("DVM-115 BootDex Throwable owns stack printing copies causes and suppression") {

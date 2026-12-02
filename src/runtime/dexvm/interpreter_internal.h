@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ogplay/runtime/dexvm/generated/icu_metadata.h"
+#include "emergency_allocation.h"
 
 // Internal interpreter state shared by the kernel translation units and
 // intrinsic class files. Not installed; include order is private.
@@ -76,6 +77,7 @@ struct InterpreterExecutionState final {
     // root guest stack (04 §1 outbound marshaling).
     std::uint32_t native_depth{};
     std::optional<VmClassLoaderId> jni_class_loader;
+    EmergencyAllocationBudget emergency_budget;
     bool constructing_throwable{};
     bool collecting_gc{};
     // Teardown handshake, read once per instruction by Tick().

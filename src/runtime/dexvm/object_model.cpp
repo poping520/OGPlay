@@ -201,16 +201,21 @@ public:
         return record;
     }
 
-    bool emergency_reserve{};
-    std::uint64_t emergency_remaining{};
+    std::function<EmergencyAllocationBudget*()> emergency_budget_source;
+
+    [[nodiscard]] EmergencyAllocationBudget* EmergencyBudget() const {
+        return emergency_budget_source ? emergency_budget_source() : nullptr;
+    }
     bool gc_requested{};
 
     void Reserve(const std::uint64_t bytes) {
-        if (emergency_reserve) {
-            if (bytes > emergency_remaining)
+        if (auto* budget = EmergencyBudget()) {
+            if (bytes > budget->remaining)
                 throw DexVmError(DexVmErrorReason::heap_budget_exhausted,
-                                 "dexvm exception emergency reserve exhausted");
-            emergency_remaining -= bytes;
+                                 "dexvm exception emergency reserve exhausted: requested=" + std::to_string(bytes) +
+                                     " remaining=" + std::to_string(budget->remaining) +
+                                     " context=" + std::to_string(budget->context_token));
+            budget->remaining -= bytes;
             allocated_bytes += bytes;
             return;
         }
@@ -265,12 +270,13 @@ JavaObjectModel::JavaObjectModel(JniPrimitiveArrayStore& arrays, JavaObjectModel
         },
         [state = impl_.get()](std::uint64_t bytes) -> std::function<void()> {
             const auto target = state->heap_target_bytes;
-            const auto emergency = state->emergency_remaining;
+            auto* budget = state->EmergencyBudget();
+            const auto remaining = budget ? budget->remaining : 0;
             // Prepare rollback before Reserve so its own allocation cannot leak a charge.
-            std::function<void()> undo = [state, bytes, target, emergency] {
+            std::function<void()> undo = [state, bytes, target, budget, remaining] {
                 state->allocated_bytes -= bytes;
                 state->heap_target_bytes = target;
-                state->emergency_remaining = emergency;
+                if (budget) budget->remaining = remaining;
             };
             try {
                 state->Reserve(bytes);
@@ -284,7 +290,7 @@ JavaObjectModel::JavaObjectModel(JniPrimitiveArrayStore& arrays, JavaObjectModel
             return undo;
         },
         [state = impl_.get()](std::uint64_t bytes) { state->allocated_bytes -= bytes; },
-        [state = impl_.get()] { return state->emergency_reserve; }};
+        [state = impl_.get()] { return state->EmergencyBudget() != nullptr; }};
     arrays.SetAllocationContext(std::move(allocation_context));
 }
 
@@ -660,7 +666,8 @@ VmObjectRef JavaObjectModel::NewString(std::u16string_view value) {
         throw std::length_error("Java String exceeds jsize range");
     const auto count = static_cast<JniSize>(value.size());
     const auto target = impl_->heap_target_bytes;
-    const auto emergency = impl_->emergency_remaining;
+    auto* budget = impl_->EmergencyBudget();
+    const auto remaining = budget ? budget->remaining : 0;
     const auto array = NewPrimitiveArray(layout.array_type, JniPrimitiveKind::character, count);
     WriteCharArray(array, {value.data(), value.size()});
     VmObjectRef ref;
@@ -675,7 +682,7 @@ VmObjectRef JavaObjectModel::NewString(std::u16string_view value) {
         --impl_->object_count;
         impl_->free_records.push_back(array.Value() - 1);
         impl_->heap_target_bytes = target;
-        impl_->emergency_remaining = emergency;
+        if (budget) budget->remaining = remaining;
         throw;
     }
     auto fields = InstanceSlots(ref);
@@ -1209,11 +1216,8 @@ DexClassId JavaObjectModel::ClassOfClassObject(const VmObjectRef ref) const {
     return DexClassId(static_cast<std::uint32_t>(record.host_state));
 }
 
-bool JavaObjectModel::SetEmergencyReserve(const bool enabled) noexcept {
-    const auto previous = impl_->emergency_reserve;
-    if (enabled && !previous) impl_->emergency_remaining = 64U * 1024U;
-    impl_->emergency_reserve = enabled;
-    return previous;
+void JavaObjectModel::SetEmergencyBudgetSource(std::function<EmergencyAllocationBudget*()> source) {
+    impl_->emergency_budget_source = std::move(source);
 }
 
 std::uint64_t JavaObjectModel::AllocatedBytes() const noexcept {

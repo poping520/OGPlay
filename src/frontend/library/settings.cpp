@@ -174,7 +174,7 @@ const std::vector<SettingDefinition>& SettingDefinitions() {
         {"max_fps",
          "display",
          "Frame rate cap",
-         std::string("120"),
+         std::string("60"),
          {"30", "60", "90", "120", "144", "unlimited"},
          0,
          0,

@@ -227,6 +227,25 @@
 .cfg .pick .glyph { width: 18px; height: 18px; color: var(--muted); }
 .cfg-phone .restore { height: 36px; }
 .cfg-phone .note { gap: 12px; padding: 14px 16px; }
+/* a note holding folders or paths: the title beside the icon, the list below at the card's full width */
+.cfg-phone .note:has(.folders, .paths) { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 0 12px; }
+.cfg-phone .note:has(.folders, .paths) > div { display: contents; }
+.cfg-phone .note:has(.folders, .paths) > div > :not(b) { grid-column: 1 / -1; }
+.cfg-phone .paths { grid-template-columns: minmax(0, 1fr); gap: 2px; margin-top: 12px; }
+.cfg-phone .paths dd + dt { margin-top: 8px; }
+/* folder rows stack: label, then the path on its own line with its note under it; places hang off the tree line */
+.cfg-phone .folders { gap: 10px; margin-top: 12px; }
+.cfg-phone .folders .fr { grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; min-height: 0; position: relative; }
+.cfg-phone .folders .fr-label { grid-column: 1; }
+.cfg-phone .folders .fr-path { grid-column: 1; flex-direction: column; align-items: flex-start; gap: 2px; }
+.cfg-phone .folders .fr-path small { font-weight: 600; }
+.cfg-phone .folders .fr-btn { grid-column: 2; grid-row: 1 / span 2; }
+.cfg-phone .folders .place { padding-left: 18px; }
+.cfg-phone .folders .place .fr-label { padding-left: 0; }
+.cfg-phone .folders .place .fr-label::before { display: none; }
+.cfg-phone .folders .place::before { content: ''; position: absolute; left: 4px; top: -10px; height: 19px; width: 8px;
+  border: solid rgba(255,255,255,.18); border-width: 0 0 1.5px 1.5px; border-bottom-left-radius: 4px; }
+.cfg-phone .folders .place:has(+ .place)::after { content: ''; position: absolute; left: 4px; top: 0; bottom: -10px; border-left: 1.5px solid rgba(255,255,255,.18); }
 .cfg-phone .launch-h .seg { margin-left: 0; }
 .cfg-phone .launch-f { flex-direction: column; align-items: stretch; }
 .cfg.cfg-phone .launch-f .pill { margin-left: 0; height: 48px; justify-content: center; }

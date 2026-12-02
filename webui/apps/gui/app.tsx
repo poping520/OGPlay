@@ -185,7 +185,7 @@ export function App() {
     <button role="menuitem" onClick={() => { closeMenus(); setInfoOpen(true); }}>{t('common.installInfo')}</button>
     <hr />
       <button role="menuitem" class="danger" disabled={busy || importing || game.running} title={game.running ? t('library.clear.running') : undefined} onClick={() => { closeMenus(); setClearing(game); }}>{t('common.clearGameData')}<small>{t('library.clearDataHint')}</small></button>
-    <button role="menuitem" class="danger" disabled={busy || importing || game.running} title={game.running ? t('library.delete.running') : undefined} onClick={() => requestRemoval(game)}>{t('common.deleteGame')}<small>{t('library.savesKeptOnDelete')}</small></button>
+    <button role="menuitem" class="danger" disabled={busy || importing || game.running} title={game.running ? t('library.delete.running') : undefined} onClick={() => requestRemoval(game)}>{t('common.deleteGame')}<small>{t('library.savesDeletedOnDelete')}</small></button>
   </>;
   const moreMenu = (game: LibraryItem) => <div class="more">
     <button class="pill" aria-haspopup="menu" aria-expanded={menuOpen} onClick={() => setMenuOpen(open => !open)}><Key>…</Key>{t('common.more')}</button>

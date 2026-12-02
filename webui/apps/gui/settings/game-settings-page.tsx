@@ -2,7 +2,7 @@ import { Fragment, type ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { rpc, type LibraryItem } from '../shared/rpc';
 import { pickPath } from '../import/import';
-import { displayValue, factRows, overlayFields, shownFields } from './settings';
+import { displayValue, overlayFields, shownFields } from './settings';
 import { gameGroups, gameSettingsError, inheritAllSettings, inheritSetting, isInstanceOnlySetting, type GameSettings } from './game-settings';
 import { statuses, versionLabel } from '../library/library';
 import { useIconColor } from '../cartridge/cartridge';
@@ -76,22 +76,18 @@ export function GameSettingsPage({ id, item, skin, cart3d, icons, onBack, clearD
     data: <Note icon="data" title={t('settings.game.savesFolders')}>
       {item ? <FolderRows label={t('settings.game.gameFolder')} path={item.game_directory} busy={busy}
         open={canOpen ? () => open('game') : undefined}
-        places={[{ label: t('settings.game.gameData'), name: `${relativePath(item.game_directory, item.data_directory)}/`, path: item.data_directory, note: t('settings.game.gameDataNote'), open: canOpen ? () => open('data') : undefined },
+        places={[{ label: t('settings.game.gameData'), name: `${relativePath(item.game_directory, item.data_directory)}/`, path: item.data_directory, open: canOpen ? () => open('data') : undefined },
           ...(copiedPack ? [{ label: t('common.dataPack'), name: relativePath(item.game_directory, item.external.value), path: item.external.value,
             open: canOpen ? () => open('external') : undefined }] : []),
           ...(linkedPack ? [{ label: t('common.dataPack'), name: item.external.value, path: item.external.value, outside: true,
             open: canOpen ? () => open('external') : undefined }] : []),
-          { label: t('settings.game.config'), name: relativePath(item.game_directory, saved.config_path), path: saved.config_path, note: t('settings.game.configNote') }]} />
+          { label: t('settings.game.config'), name: relativePath(item.game_directory, saved.config_path), path: saved.config_path }]} />
         : <Paths rows={[[t('settings.game.config'), saved.config_path]]} />}
       <div class="acts end">
         {saved.reserved_visible && <button class="mini" disabled>{t('settings.game.exportImportSaves')}<em>{t('settings.reservedTag')}</em></button>}
         <button class="mini" disabled={busy || !item || item.running} title={item?.running ? t('library.clear.running') : undefined}
           onClick={() => store.afterSave(clearData)}>{t('library.clear.menu')}</button></div></Note>,
-    network: <Note icon="network" title={t('settings.intentOnly')} warn><p>{t('settings.game.networkNote')}</p></Note>,
   } : {};
-  // The compatibility profile this game resolved, beside the folder setting that chooses where profiles come from.
-  const profile = saved && <Note icon="compatibility" title={saved.profile_id ? t('settings.game.exactProfile', { id: saved.profile_id }) : t('settings.game.compatFolders')}>
-    {Object.keys(saved.facts).length > 0 && <Paths rows={factRows(saved.facts)} />}</Note>;
   const reservedVisible = saved?.reserved_visible ?? true;
   // This game's values over the global ones: what decides which screen rows show and the size they give.
   const effective = { ...saved?.inherited, ...draft }, display = deviceDisplay();
@@ -125,7 +121,7 @@ export function GameSettingsPage({ id, item, skin, cart3d, icons, onBack, clearD
     restoreInherit={field => { if (saved && !busy) store.edit(current => inheritSetting(current, field.key)); }}
     browse={(field, apply) => void run(async () => { const path = await pickPath('directory'); if (path) { if (apply) apply(path); else store.edit(current => ({ ...current, [field.key]: path })); } })}
     fileLabel={t('settings.game.config')} filePath={saved?.config_path ?? ''} kicker={t('settings.game.crumb')} note={t('settings.savesInstantly')}
-    top={top[group]} end={group === 'data' ? profile : group === 'developer' ? launch : undefined} error={store.error} toast={toast}
+    top={top[group]} end={group === 'developer' ? launch : undefined} error={store.error} toast={toast}
     back={() => { if (!busy) store.afterSave(onBack); }}
     reload={() => void run(async () => { await store.load(); say(t('settings.reloaded')); })}
     reset={() => store.edit(inheritAllSettings)} />;

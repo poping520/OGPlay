@@ -478,7 +478,7 @@ TEST_CASE("display user settings resolve game over global over defaults") {
     CHECK(launch.options.surface_height == 720);
     CHECK(launch.options.density_dpi == 320);
     CHECK(launch.options.supersample_factor == 1);
-    CHECK(launch.options.max_fps == 120);
+    CHECK(launch.options.max_fps == 60);
     // The FPS counter is off by default; its corner follows the global setting unless the game sets its own.
     CHECK_FALSE(launch.options.fps_overlay.has_value());
     SetSetting(global, "fps_overlay", true);
@@ -515,9 +515,9 @@ TEST_CASE("display user settings resolve game over global over defaults") {
     SetSetting(global, "screen_height", std::uint32_t{540});
     SetSetting(global, "density_dpi", std::uint32_t{240});
     SetSetting(global, "supersample", std::uint32_t{2});
-    SetSetting(global, "max_fps", std::string("60"));
+    SetSetting(global, "max_fps", std::string("30"));
     launch = ResolveLaunch(LibraryStore(tree.path), entry, global);
-    CHECK(launch.options.max_fps == 60);
+    CHECK(launch.options.max_fps == 30);
     CHECK_FALSE(launch.options.surface_size_explicit);
     CHECK(launch.options.surface_width == 960);
     CHECK(launch.options.surface_height == 540);

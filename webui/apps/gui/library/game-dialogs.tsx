@@ -78,17 +78,17 @@ export function InstallInfoDialog({ item, busy, openDir, onClose }: {
     <FolderRows label={t('library.info.gameDirectory')} path={item.game_directory} busy={busy}
       open={openDir && (() => openDir('game'))}
       places={[{ label: t('settings.game.gameData'), name: `${relativePath(item.game_directory, item.data_directory)}/`, path: item.data_directory,
-        note: t('settings.game.gameDataNote'), open: openDir && (() => openDir('data')) }, ...(packPlace ? [packPlace] : [])]} />
+        open: openDir && (() => openDir('data')) }, ...(packPlace ? [packPlace] : [])]} />
     <div class="modal-actions"><button autoFocus onClick={onClose}>{t('common.close')}</button></div>
   </dialog>;
 }
 
-/** "更多 › 删除游戏": identity, what goes and what stays, and the opt-in to delete saves (off by default). */
+/** "更多 › 删除游戏": identity, what goes and what stays, and the option to delete saves (on by default). */
 export function RemoveGameDialog({ item, busy, onConfirm, onClose }: {
   item: LibraryItem; busy: boolean; onConfirm: (deleteSaves: boolean) => void; onClose: () => void;
 }) {
   const dialog = useModal();
-  const [saves, setSaves] = useState(false);
+  const [saves, setSaves] = useState(true);
   return <dialog ref={dialog} class="import-wizard remove-game" aria-label={t('common.deleteGame')} onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
     <header class="iw-head"><h2>{t('library.delete.confirmTitle', { name: item.display_name })}</h2></header>
     <GameCard item={item}><div class="mono">{item.installation_id}</div><ul class="iw-tags"><li>{versionLabel(item)}</li></ul></GameCard>

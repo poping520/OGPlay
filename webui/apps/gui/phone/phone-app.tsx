@@ -315,6 +315,6 @@ function GameSheet({ launcher, game, close, start, settings, view, info, stop }:
     <SheetItem label={t('common.installInfo')} onClick={then(() => info(game))} />
     <SheetItem label={t('common.clearGameData')} note={t('library.clearDataHint')} danger disabled={busy || importing || game.running}
       onClick={then(() => launcher.setClearing(game))} />
-    <SheetItem label={t('common.deleteGame')} note={t('library.savesKeptOnDelete')} danger disabled={busy || importing || game.running} onClick={then(() => launcher.requestRemoval(game))} />
+    <SheetItem label={t('common.deleteGame')} note={t('library.savesDeletedOnDelete')} danger disabled={busy || importing || game.running} onClick={then(() => launcher.requestRemoval(game))} />
   </Sheet>;
 }

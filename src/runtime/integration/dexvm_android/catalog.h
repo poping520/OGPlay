@@ -67,6 +67,7 @@ Decl Declare_local_PlayLicensingService_Class(const Context&);
 Decl Declare_local_PlayLicensingResponse_Class(const Context&);
 Decl Declare_local_PlayBillingService_Class(const Context&);
 Decl Declare_local_MarketBillingService_Class(const Context&);
+Decl Declare_local_AdvertisingIdService_Class(const Context&);
 
 struct GooglePlaySystemPackage final {
     std::string_view name;
@@ -79,14 +80,15 @@ struct GooglePlaySystemPackage final {
 };
 
 struct GooglePlayService final {
-    std::string_view name, action, binder_type, descriptor;
+    std::string_view package, name, action, binder_type, descriptor;
 };
 
 [[nodiscard]] std::span<const GooglePlaySystemPackage> GooglePlaySystemPackages(const Context&);
 [[nodiscard]] const GooglePlaySystemPackage* FindGooglePlaySystemPackage(const Context&, std::string_view);
 [[nodiscard]] const GooglePlayService* MatchGooglePlayService(dx::Interpreter&, dx::VmObjectRef);
 [[nodiscard]] dx::VmObjectRef ConstructGooglePlayBinder(dx::Interpreter&, const GooglePlayService&);
-[[nodiscard]] dx::VmObjectRef NewGooglePlayComponentName(dx::Interpreter&, std::string_view);
+[[nodiscard]] dx::VmObjectRef NewGooglePlayComponentName(dx::Interpreter&, const GooglePlayService&);
+inline constexpr auto kGooglePlayServicesPackage = "com.google.android.gms";
 inline constexpr auto kPlayStorePackage = "com.android.vending";
 inline constexpr auto kPlayStoreActivity = "com.google.android.finsky.activities.LaunchUrlHandlerActivity";
 [[nodiscard]] bool IsGooglePlayStoreIntent(dx::Interpreter&, dx::VmObjectRef, bool launch = false);

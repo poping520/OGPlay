@@ -690,7 +690,8 @@ void CheckGooglePlaySystemPackageFlags(dx::IntrinsicContext& call, const GoogleP
                          PackageIntConstant(call, kPackageManager, "GET_UNINSTALLED_PACKAGES") |
                          PackageIntConstant(call, kPackageManager, "GET_DISABLED_UNTIL_USED_COMPONENTS") |
                          PackageIntConstant(call, kPackageManager, "GET_INTENT_FILTERS") |
-                         PackageIntConstant(call, kPackageManager, "GET_META_DATA");
+                         PackageIntConstant(call, kPackageManager, "GET_META_DATA") |
+                         kGetSharedLibraryFiles;  // These metadata-only packages declare no shared libraries.
     if (effective & ~allowed)
         UnsupportedPackageQuery(call, "dexvm.disabled_system_packages",
                                 std::string(method) +
@@ -1191,8 +1192,8 @@ dx::VmObjectRef MakeGooglePlaySystemPackageInfo(dx::IntrinsicContext& call, cons
 }
 
 dx::VmObjectRef MakeGooglePlayComponentInfo(dx::IntrinsicContext& call, const Context& context, std::string_view name,
-                                            bool activity) {
-    const auto* package = FindGooglePlaySystemPackage(context, kPlayStorePackage);
+                                            bool activity, std::string_view package_name = kPlayStorePackage) {
+    const auto* package = FindGooglePlaySystemPackage(context, package_name);
     if (!package) return dx::VmObjectRef{};
     const auto application = MakeGooglePlaySystemApplicationInfo(call, *package);
     const auto app_root = call.vm.ProtectReferences(std::array{application});
@@ -1200,8 +1201,8 @@ dx::VmObjectRef MakeGooglePlayComponentInfo(dx::IntrinsicContext& call, const Co
         NewQueryObject(call, activity ? "Landroid/content/pm/ActivityInfo;" : "Landroid/content/pm/ServiceInfo;");
     const auto root = call.vm.ProtectReferences(std::array{info});
     SetRef(call, info, "applicationInfo", kApplicationInfo, application);
-    SetRef(call, info, "packageName", "Ljava/lang/String;", call.vm.NewStringUtf8(kPlayStorePackage));
-    SetRef(call, info, "processName", "Ljava/lang/String;", call.vm.NewStringUtf8(kPlayStorePackage));
+    SetRef(call, info, "packageName", "Ljava/lang/String;", call.vm.NewStringUtf8(package_name));
+    SetRef(call, info, "processName", "Ljava/lang/String;", call.vm.NewStringUtf8(package_name));
     SetRef(call, info, "name", "Ljava/lang/String;", call.vm.NewStringUtf8(name));
     SetBoolean(call, info, "enabled", true);
     SetBoolean(call, info, "exported", true);
@@ -1209,8 +1210,8 @@ dx::VmObjectRef MakeGooglePlayComponentInfo(dx::IntrinsicContext& call, const Co
 }
 
 dx::VmObjectRef MakeGooglePlayResolveInfo(dx::IntrinsicContext& call, const Context& context, std::string_view name,
-                                          bool activity) {
-    const auto info = MakeGooglePlayComponentInfo(call, context, name, activity);
+                                          bool activity, std::string_view package_name = kPlayStorePackage) {
+    const auto info = MakeGooglePlayComponentInfo(call, context, name, activity, package_name);
     if (!info.IsValid()) return dx::VmObjectRef{};
     const auto root = call.vm.ProtectReferences(std::array{info});
     const auto result = NewQueryObject(call, "Landroid/content/pm/ResolveInfo;");
@@ -1425,14 +1426,14 @@ dx::VmValue QueryReceiverInfo(dx::IntrinsicContext& call, const Context& context
 dx::VmValue QueryServiceInfo(dx::IntrinsicContext& call, const Context& context, const dx::VmObjectRef component,
                              const std::int32_t raw_flags) {
     const auto package = CallAndroidMethod(call.vm, component, "getPackageName", "()Ljava/lang/String;").ref;
-    if (call.vm.StringUtf8(package) == kPlayStorePackage) {
+    if (call.vm.StringUtf8(package) == kPlayStorePackage || call.vm.StringUtf8(package) == kGooglePlayServicesPackage) {
         const auto intent = NewPlatformObject(call.vm, "Landroid/content/Intent;", "()V", {});
         const auto root = call.vm.ProtectReferences(std::array{intent});
         static_cast<void>(CallAndroidMethod(call.vm, intent, "setComponent",
                                             "(Landroid/content/ComponentName;)Landroid/content/Intent;",
                                             {dx::VmValue::Ref(component)}));
         if (const auto* service = MatchGooglePlayService(call.vm, intent))
-            return dx::VmValue::Ref(MakeGooglePlayComponentInfo(call, context, service->name, false));
+            return dx::VmValue::Ref(MakeGooglePlayComponentInfo(call, context, service->name, false, service->package));
         return dx::VmValue::Ref(dx::VmObjectRef{});
     }
     if (!context->service_inventory_known)
@@ -1471,7 +1472,10 @@ using ComponentInfoQuery = dx::VmValue (*)(dx::IntrinsicContext&, const Context&
     if (!component.IsValid()) return std::nullopt;
     const auto component_root = call.vm.ProtectReferences(std::array{component});
     const auto package = CallAndroidMethod(call.vm, component, "getPackageName", "()Ljava/lang/String;").ref;
-    if (package.IsValid() && call.vm.StringUtf8(package) != context->package_name)
+    const auto package_name = package.IsValid() ? call.vm.StringUtf8(package) : "";
+    const bool play_service = query_info == QueryServiceInfo &&
+                              (package_name == kPlayStorePackage || package_name == kGooglePlayServicesPackage);
+    if (package.IsValid() && package_name != context->package_name && !play_service)
         UnsupportedPackageQuery(call, capability, "external package inventory is unavailable");
 
     // getXxxInfo masks both query-only bits, including the overloaded 0x40 bit.
@@ -1871,7 +1875,7 @@ Decl Declare_local_PackageService_Class(const Context& context) {
                 CallAndroidMethod(call.vm, intent, "getComponent", "()Landroid/content/ComponentName;").ref;
             // These service filters do not declare CATEGORY_DEFAULT.
             if (!component.IsValid() && (raw_flags & kMatchDefaultOnly)) return dx::VmObjectRef{};
-            return MakeGooglePlayResolveInfo(call, context, service->name, false);
+            return MakeGooglePlayResolveInfo(call, context, service->name, false, service->package);
         }
         if (const auto result =
                 QueryExplicitComponent(call, context, intent, raw_flags, QueryServiceInfo, "dexvm.service_resolution"))
@@ -3016,7 +3020,7 @@ void AddLocalActivityBindingMethods(dx::IntrinsicClassBuilder& builder, const Co
                 auto& binding = context->google_play_bindings[std::string(target->name)];
                 auto& connections = binding.connections;
                 if (std::ranges::find(connections, connection) != connections.end()) return dx::VmValue::Int(1);
-                const auto name = NewGooglePlayComponentName(vm, target->name);
+                const auto name = NewGooglePlayComponentName(vm, *target);
                 const auto name_root = vm.ProtectReferences(std::array{name});
                 auto& binder = binding.binder;
                 if (!binder.IsValid()) binder = ConstructGooglePlayBinder(vm, *target);

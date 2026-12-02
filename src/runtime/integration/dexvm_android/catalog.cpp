@@ -170,6 +170,7 @@ std::vector<dexvm::IntrinsicClassDecl> AndroidIntrinsicCatalog(const std::shared
         Declare_local_PlayLicensingResponse_Class(context),
         Declare_local_PlayBillingService_Class(context),
         Declare_local_MarketBillingService_Class(context),
+        Declare_local_AdvertisingIdService_Class(context),
         Declare_android_content_res_AssetManager_Natives(context),
         Declare_android_database_CursorWindow_Natives(context),
         Declare_android_database_sqlite_SQLiteConnection_Natives(context),

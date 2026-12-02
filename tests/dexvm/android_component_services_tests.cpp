@@ -1314,3 +1314,138 @@ TEST_CASE("Google Play billing services resolve bind and return unavailable thro
         }
     }
 }
+
+TEST_CASE("Google Play advertising ID resolves binds and answers ROM Parcel transactions") {
+    constexpr auto descriptor = "com.google.android.gms.ads.identifier.internal.IAdvertisingIdService";
+    constexpr auto service_name = "com.google.android.gms.ads.identifier.service.AdvertisingIdService";
+    constexpr auto package_name = "com.google.android.gms";
+    for (const auto backend : ogplay::test::InterpreterBackends()) {
+        VmObjectRef delivered;
+        std::string connected_package, connected_class;
+        auto declaration = IntrinsicClassBuilder::Class("Ltest/AdvertisingIdConnection;", "Ljava/lang/Object;",
+                                                        {"Landroid/content/ServiceConnection;"});
+        declaration.Constructor("()V", [](IntrinsicContext&) { return VmValue::Void(); });
+        declaration.VirtualMethod(
+            "onServiceConnected", "(Landroid/content/ComponentName;Landroid/os/IBinder;)V",
+            [&](IntrinsicContext& call) {
+                delivered = call.arguments[1].ref;
+                for (const auto& [method, target] :
+                     {std::pair{"getPackageName", &connected_package}, std::pair{"getClassName", &connected_class}})
+                    *target = call.vm.StringUtf8(ogplay::runtime::android_intrinsics::CallAndroidMethod(
+                                                     call.vm, call.arguments[0].ref, method, "()Ljava/lang/String;")
+                                                     .ref);
+                return VmValue::Void();
+            });
+        declaration.VirtualMethod("onServiceDisconnected", "(Landroid/content/ComponentName;)V",
+                                  [](IntrinsicContext&) { return VmValue::Void(); });
+        AndroidValueVm f(backend, {std::move(declaration).Build()});
+        f.context->service_inventory_known = true;
+        const auto base = f.New("Landroid/content/Context;");
+        const auto base_root = f.vm.ProtectReferences(std::array{base});
+        const auto manager = f.On(base, "getPackageManager", "()Landroid/content/pm/PackageManager;").ref;
+        const auto manager_root = f.vm.ProtectReferences(std::array{manager});
+        const auto connection = f.New("Ltest/AdvertisingIdConnection;");
+        const auto connection_root = f.vm.ProtectReferences(std::array{connection});
+        const auto intent =
+            f.New("Landroid/content/Intent;", "(Ljava/lang/String;)V",
+                  {VmValue::Ref(f.vm.NewStringUtf8("com.google.android.gms.ads.identifier.service.START"))});
+        const auto intent_root = f.vm.ProtectReferences(std::array{intent});
+        f.On(intent, "setPackage", "(Ljava/lang/String;)Landroid/content/Intent;",
+             {VmValue::Ref(f.vm.NewStringUtf8(package_name))});
+        const auto bind = [&] {
+            return f
+                .On(base, "bindService", "(Landroid/content/Intent;Landroid/content/ServiceConnection;I)Z",
+                    {VmValue::Ref(intent), VmValue::Ref(connection), VmValue::Int(1)})
+                .AsInt();
+        };
+        const auto query_size = [&] {
+            const auto list = f.On(manager, "queryIntentServices", "(Landroid/content/Intent;I)Ljava/util/List;",
+                                   {VmValue::Ref(intent), VmValue::Int(0)})
+                                  .ref;
+            return f.On(list, "size", "()I").AsInt();
+        };
+        const auto resolve = [&] {
+            return f
+                .On(manager, "resolveService", "(Landroid/content/Intent;I)Landroid/content/pm/ResolveInfo;",
+                    {VmValue::Ref(intent), VmValue::Int(0)})
+                .ref;
+        };
+        f.context->google_play = false;
+        CHECK(query_size() == 0);
+        CHECK_FALSE(resolve().IsValid());
+        CHECK(bind() == 0);
+        f.context->google_play = true;
+        CHECK(query_size() == 1);
+        const auto resolved = resolve();
+        REQUIRE(resolved.IsValid());
+        const auto resolved_root = f.vm.ProtectReferences(std::array{resolved});
+        const auto field = [&](VmObjectRef object, const char* name, const char* type) {
+            const auto id = f.linker.FindFieldRecursive(f.model.ObjectClass(object), name, type);
+            REQUIRE(id);
+            return f.model.InstanceSlots(object)[f.linker.Field(*id).slot].bits;
+        };
+        const auto info = VmObjectRef{field(resolved, "serviceInfo", "Landroid/content/pm/ServiceInfo;")};
+        CHECK(f.vm.StringUtf8(VmObjectRef{field(info, "packageName", "Ljava/lang/String;")}) == package_name);
+        CHECK(f.vm.StringUtf8(VmObjectRef{field(info, "name", "Ljava/lang/String;")}) == service_name);
+        REQUIRE(bind() == 1);
+        const auto error = DispatchFixtureMessages(f.vm, *f.context);
+        REQUIRE_MESSAGE(!error, error.value_or(""));
+        REQUIRE(delivered.IsValid());
+        CHECK(connected_package == package_name);
+        CHECK(connected_class == service_name);
+        CHECK_FALSE(f.On(delivered, "queryLocalInterface", "(Ljava/lang/String;)Landroid/os/IInterface;",
+                         {VmValue::Ref(f.vm.NewStringUtf8(descriptor))})
+                        .ref.IsValid());
+        for (const int transaction : {1, 2, 6, 42, 0x5f4e5446}) {
+            const auto data = f.Static("Landroid/os/Parcel;", "obtain", "()Landroid/os/Parcel;").ref;
+            const auto data_root = f.vm.ProtectReferences(std::array{data});
+            const auto reply = f.Static("Landroid/os/Parcel;", "obtain", "()Landroid/os/Parcel;").ref;
+            const auto reply_root = f.vm.ProtectReferences(std::array{reply});
+            f.On(data, "writeInterfaceToken", "(Ljava/lang/String;)V", {VmValue::Ref(f.vm.NewStringUtf8(descriptor))});
+            if (transaction == 2) f.On(data, "writeInt", "(I)V", {VmValue::Int(1)});
+            const auto result =
+                f.On(delivered, "transact", "(ILandroid/os/Parcel;Landroid/os/Parcel;I)Z",
+                     {VmValue::Int(transaction), VmValue::Ref(data), VmValue::Ref(reply), VmValue::Int(0)});
+            CHECK(result.AsInt() == (transaction == 42 ? 0 : 1));
+            if (transaction == 1 || transaction == 2 || transaction == 6) {
+                f.On(reply, "readException", "()V");
+                if (transaction == 1)
+                    CHECK(f.vm.StringUtf8(f.On(reply, "readString", "()Ljava/lang/String;").ref) ==
+                          "00000000-0000-0000-0000-000000000000");
+                else
+                    CHECK(f.On(reply, "readInt", "()I").AsInt() == (transaction == 2 ? 1 : 0));
+            } else if (transaction == 0x5f4e5446) {
+                // INTERFACE_TRANSACTION is handled by the unmodified ROM Binder.onTransact.
+                CHECK(f.vm.StringUtf8(f.On(reply, "readString", "()Ljava/lang/String;").ref) == descriptor);
+            }
+            CHECK(f.On(reply, "dataAvail", "()I").AsInt() == 0);
+            f.On(data, "recycle", "()V");
+            f.On(reply, "recycle", "()V");
+        }
+        f.On(base, "unbindService", "(Landroid/content/ServiceConnection;)V", {VmValue::Ref(connection)});
+        f.On(intent, "setClassName", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",
+             {VmValue::Ref(f.vm.NewStringUtf8(package_name)), VmValue::Ref(f.vm.NewStringUtf8(service_name))});
+        CHECK(query_size() == 1);
+        REQUIRE(bind() == 1);
+        f.On(base, "unbindService", "(Landroid/content/ServiceConnection;)V", {VmValue::Ref(connection)});
+        for (const auto action :
+             {"com.google.android.c2dm.intent.REGISTER", "com.google.android.gms.games.service.START"}) {
+            f.On(intent, "setComponent", "(Landroid/content/ComponentName;)Landroid/content/Intent;",
+                 {VmValue::Ref(VmObjectRef{})});
+            f.On(intent, "setAction", "(Ljava/lang/String;)Landroid/content/Intent;",
+                 {VmValue::Ref(f.vm.NewStringUtf8(action))});
+            CHECK(query_size() == 0);
+            CHECK_FALSE(resolve().IsValid());
+            CHECK(bind() == 0);
+        }
+        f.On(intent, "setClassName", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",
+             {VmValue::Ref(f.vm.NewStringUtf8(package_name)),
+              VmValue::Ref(f.vm.NewStringUtf8("com.google.android.gms.chimera.GmsService"))});
+        CHECK(query_size() == 0);
+        CHECK_FALSE(resolve().IsValid());
+        CHECK(bind() == 0);
+        CHECK_FALSE(f.On(manager, "resolveContentProvider", "(Ljava/lang/String;I)Landroid/content/pm/ProviderInfo;",
+                         {VmValue::Ref(f.vm.NewStringUtf8("com.google.android.gms.chimera")), VmValue::Int(0)})
+                        .ref.IsValid());
+    }
+}

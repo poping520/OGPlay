@@ -22,15 +22,26 @@ constexpr GooglePlaySystemPackage kSystemPackages[]{
      "/system/app/GoogleServicesFramework.apk", false},
     {kPlayStorePackage, 10002, 80290013, "4.9.13", "", 19, "/system/priv-app/Phonesky.apk", true,
      kGooglePlayStoreCertificate},
+    // Google Play services 4.4.52 (May 2014), APK variant 1174655-036 / 4452036:
+    // https://www.apkmirror.com/apk/google-inc/google-play-services/google-play-services-4-4-52-3-release/
+    {kGooglePlayServicesPackage, 10003, 4452036, "4.4.52 (1174655-036)", "", 19, "/system/priv-app/PrebuiltGmsCore.apk",
+     true, kGooglePlayStoreCertificate},
 };
 constexpr GooglePlayService kServices[]{
-    {"com.android.vending.licensing.LicensingService", "com.android.vending.licensing.ILicensingService",
-     kPlayLicensingService, "com.android.vending.licensing.ILicensingService"},
-    {"com.android.vending.billing.InAppBillingService", "com.android.vending.billing.InAppBillingService.BIND",
-     "Lorg/ogplay/framework/LocalPlayBillingService;", "com.android.vending.billing.IInAppBillingService"},
-    {"com.android.vending.billing.MarketBillingService", "com.android.vending.billing.MarketBillingService.BIND",
-     "Lorg/ogplay/framework/LocalMarketBillingService;", "com.android.vending.billing.IMarketBillingService"},
+    {kPlayStorePackage, "com.android.vending.licensing.LicensingService",
+     "com.android.vending.licensing.ILicensingService", kPlayLicensingService,
+     "com.android.vending.licensing.ILicensingService"},
+    {kPlayStorePackage, "com.android.vending.billing.InAppBillingService",
+     "com.android.vending.billing.InAppBillingService.BIND", "Lorg/ogplay/framework/LocalPlayBillingService;",
+     "com.android.vending.billing.IInAppBillingService"},
+    {kPlayStorePackage, "com.android.vending.billing.MarketBillingService",
+     "com.android.vending.billing.MarketBillingService.BIND", "Lorg/ogplay/framework/LocalMarketBillingService;",
+     "com.android.vending.billing.IMarketBillingService"},
+    {kGooglePlayServicesPackage, "com.google.android.gms.ads.identifier.service.AdvertisingIdService",
+     "com.google.android.gms.ads.identifier.service.START", "Lorg/ogplay/framework/LocalAdvertisingIdService;",
+     "com.google.android.gms.ads.identifier.internal.IAdvertisingIdService"},
 };
+constexpr auto kAdvertisingIdDescriptor = "com.google.android.gms.ads.identifier.internal.IAdvertisingIdService";
 constexpr auto kPlayLicensingAction = "com.android.vending.licensing.ILicensingService";
 constexpr auto kPlayLicensingListener = "com.android.vending.licensing.ILicenseResultListener";
 constexpr auto kBinderTransactSignature = "(ILandroid/os/Parcel;Landroid/os/Parcel;I)Z";
@@ -139,23 +150,22 @@ const GooglePlayService* MatchGooglePlayService(dx::Interpreter& vm, dx::VmObjec
     const auto root = vm.ProtectReferences(std::array{component});
     if (component.IsValid()) {
         const auto package = CallAndroidMethod(vm, component, "getPackageName", "()Ljava/lang/String;").ref;
-        if (vm.StringUtf8(package) != kPlayStorePackage) return nullptr;
         const auto name = vm.StringUtf8(CallAndroidMethod(vm, component, "getClassName", "()Ljava/lang/String;").ref);
         for (const auto& service : kServices)
-            if (service.name == name) return &service;
+            if (service.package == vm.StringUtf8(package) && service.name == name) return &service;
         return nullptr;
     }
     const auto action = CallAndroidMethod(vm, intent, "getAction", "()Ljava/lang/String;").ref;
     const auto action_name = action.IsValid() ? vm.StringUtf8(action) : "";
     const auto package = CallAndroidMethod(vm, intent, "getPackage", "()Ljava/lang/String;").ref;
-    if (package.IsValid() && vm.StringUtf8(package) != kPlayStorePackage) return nullptr;
     for (const auto& [name, signature] :
          {std::pair{"getData", "()Landroid/net/Uri;"}, std::pair{"getType", "()Ljava/lang/String;"},
           std::pair{"getCategories", "()Ljava/util/Set;"}, std::pair{"getSelector", "()Landroid/content/Intent;"}}) {
         if (CallAndroidMethod(vm, intent, name, signature).ref.IsValid()) return nullptr;
     }
     for (const auto& service : kServices)
-        if (service.action == action_name) return &service;
+        if (service.action == action_name && (!package.IsValid() || vm.StringUtf8(package) == service.package))
+            return &service;
     return nullptr;
 }
 
@@ -306,10 +316,10 @@ dx::VmObjectRef ConstructGooglePlayBinder(dx::Interpreter& vm, const GooglePlayS
     return binder;
 }
 
-dx::VmObjectRef NewGooglePlayComponentName(dx::Interpreter& vm, std::string_view name) {
-    const auto package = vm.NewStringUtf8(kPlayStorePackage);
+dx::VmObjectRef NewGooglePlayComponentName(dx::Interpreter& vm, const GooglePlayService& target) {
+    const auto package = vm.NewStringUtf8(target.package);
     const auto package_root = vm.ProtectReferences(std::array{package});
-    const auto service = vm.NewStringUtf8(name);
+    const auto service = vm.NewStringUtf8(target.name);
     const auto service_root = vm.ProtectReferences(std::array{service});
     return NewPlatformObject(vm, "Landroid/content/ComponentName;", "(Ljava/lang/String;Ljava/lang/String;)V",
                              {dx::VmValue::Ref(package), dx::VmValue::Ref(service)});
@@ -362,6 +372,32 @@ Decl Declare_local_PlayBillingService_Class(const Context&) {
 
 Decl Declare_local_MarketBillingService_Class(const Context&) {
     return DeclareBillingService(kServices[2], true);
+}
+
+Decl Declare_local_AdvertisingIdService_Class(const Context&) {
+    auto builder =
+        dx::IntrinsicClassBuilder::Class("Lorg/ogplay/framework/LocalAdvertisingIdService;", "Landroid/os/Binder;");
+    builder.VirtualMethod("onTransact", kBinderTransactSignature, [](dx::IntrinsicContext& call) {
+        const auto transaction = call.arguments[0].AsInt();
+        if (transaction != 1 && transaction != 2 && transaction != 6) return CallBinderOnTransact(call);
+        auto& vm = call.vm;
+        const auto data = dx::IntrinsicCall(call).NonNullRef(1, "data");
+        const auto reply = dx::IntrinsicCall(call).NonNullRef(2, "reply");
+        static_cast<void>(CallAndroidMethod(vm, data, "enforceInterface", "(Ljava/lang/String;)V",
+                                            {dx::VmValue::Ref(vm.NewStringUtf8(kAdvertisingIdDescriptor))}));
+        // The client supplies a boolean to transaction 2; it does not mutate device state.
+        if (transaction == 2) static_cast<void>(CallAndroidMethod(vm, data, "readInt", "()I"));
+        static_cast<void>(CallAndroidMethod(vm, reply, "writeNoException", "()V"));
+        if (transaction == 1)
+            static_cast<void>(
+                CallAndroidMethod(vm, reply, "writeString", "(Ljava/lang/String;)V",
+                                  {dx::VmValue::Ref(vm.NewStringUtf8("00000000-0000-0000-0000-000000000000"))}));
+        else
+            static_cast<void>(
+                CallAndroidMethod(vm, reply, "writeInt", "(I)V", {dx::VmValue::Int(transaction == 2 ? 1 : 0)}));
+        return dx::VmValue::Int(1);
+    });
+    return std::move(builder).Build();
 }
 
 }  // namespace ogplay::runtime::android_intrinsics

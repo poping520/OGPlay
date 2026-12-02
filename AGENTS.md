@@ -19,10 +19,12 @@ OGPlay 是安卓老游戏兼容层，不是 Android 模拟器。只实现游戏�
 framework 代码）会直接调用的能力，进程外的系统组件不实现。
 允许进程内的本地 Binder 对象和 AIDL 服务实现（ServiceManager 返回本进程的服务对象，
 不经 Parcel 传输）；禁止 Binder 驱动、跨进程通信、system_server 进程、Zygote、完整
-ART/Dalvik、Play 服务、现代支付/社交/反作弊能力。允许进程内虚拟进程：fork/vfork/execve/wait
-由 runtime/process 在游戏进程内模拟，exec 只运行注册的内置命令（宿主代码），不启动宿主进程。Google Play 只模拟“装有商店、未登录账号”的
-设备事实（vending/gsf 包、LVL 按设置回答且签名无效、IAB 计费不可用、商店链接静默成功），由 `google_play`
-开关控制；不实现 GMS、真实授权、购买或推送。网络由进程内 socket 栈提供（AF_UNIX、回环与 netd
+ART/Dalvik、现代支付/社交/反作弊能力。允许进程内虚拟进程：fork/vfork/execve/wait
+由 runtime/process 在游戏进程内模拟，exec 只运行注册的内置命令（宿主代码），不启动宿主进程。Google Play 只模拟“装有商店、
+预装未更新的旧版 Play 服务、未登录账号”的设备事实（vending/gsf/gms 包、LVL 按设置回答且签名无效、IAB 计费不可用、
+商店链接静默成功），由 `google_play` 开关控制。GMS 只是需要更新的旧版本（可用性检查得 SERVICE_VERSION_UPDATE_REQUIRED），
+仅提供广告 ID 服务（全零 ID、限制广告跟踪开启）；Play 游戏、推送、定位、Firebase 远程、Dynamite 模块等其他 GMS
+能力及真实授权、购买一律不实现，扩展 GMS 须先与用户确认。网络由进程内 socket 栈提供（AF_UNIX、回环与 netd
 `dnsproxyd` 端点在进程内实现），只有 `network_policy=allow` 时经宿主 socket 与宿主解析器真实联网，
 启动器设置默认 allow，CLI 默认离线；TLS 默认由宿主 OpenSSL 引擎与宿主信任根承担（`tls_mode=guest` 用原版 libssl）。范围有争议时先与用户确认；用户已明确
 同意的决定不再补写 ADR，结论直接写进本文件或相关 `MODULE.md`。

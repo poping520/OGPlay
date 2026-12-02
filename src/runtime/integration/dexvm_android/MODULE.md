@@ -205,7 +205,7 @@ Google Services Framework（`com.google.android.gsf`）只在 `google_play` 开�
 | --- | --- | --- |
 | com.android.vending | 已安装、启用的系统应用；UID 10002、versionCode 80290013、versionName 4.9.13、targetSdk 19、/system/priv-app/Phonesky.apk，无 sharedUserId | 不存在，单包查询 NameNotFound |
 | com.google.android.gsf | 已安装、用户停用 | 不存在，单包查询 NameNotFound |
-| com.google.android.gms | 不存在，GooglePlayServicesUtil 得到 SERVICE_MISSING；不实现 GMS Binder（Play 游戏、广告 ID、GCM via GMS、定位） | 同左 |
+| com.google.android.gms | 已安装、启用的旧版系统包；UID 10003、versionCode 4452036、versionName 4.4.52 (1174655-036)、/system/priv-app/PrebuiltGmsCore.apk；复用 vending 证书，客户端要求新版时得到 SERVICE_VERSION_UPDATE_REQUIRED | 不存在，单包查询 NameNotFound |
 | LVL / IAB v3 / IAB v2 | queryIntentServices/resolveService 发布 vending 已声明服务，绑定本地服务；LVL 按设置回答（签名无效），计费不可用 | 查询为空、绑定失败，LVL 客户端走 RETRY |
 | market: VIEW | 解析为 exported/enabled 的 LaunchUrlHandlerActivity（DEFAULT/BROWSABLE）；启动记录 kind=play_store、scheme/host 后静默成功，不切换 Activity；for-result 随即回送 RESULT_CANCELED | 解析为空，启动抛 ActivityNotFoundException |
 | Google 账户 / 安装来源 | 零账户 / 当前 APK 的 installer 为 null | 同左 |
@@ -214,7 +214,15 @@ Google Services Framework（`com.google.android.gsf`）只在 `google_play` 开�
 action 分别为 com.android.vending.licensing.ILicensingService、com.android.vending.billing.InAppBillingService.BIND、
 com.android.vending.billing.MarketBillingService.BIND。隐式服务 Intent 不含 data/type/category/selector；
 服务过滤器无 DEFAULT，MATCH_DEFAULT_ONLY 隐式查询为空。商店链接的 http(s) 及其他 data Intent 既有行为不变。
-无真实授权、购买或推送。
+GMS 仅声明 exported/enabled 的 `com.google.android.gms.ads.identifier.service.AdvertisingIdService`，
+action 为 `com.google.android.gms.ads.identifier.service.START`；与商店服务共用组件声明、查询、解析和绑定路径。
+本地 Binder 不提供 local interface，客户端通过 ROM Parcel 使用
+`com.google.android.gms.ads.identifier.internal.IAdvertisingIdService`：事务 1 返回全零 UUID，
+事务 2 消费 boolean 并返回 true（限制广告跟踪），事务 6 返回 false；回包均先 writeNoException，
+其他事务交 ROM Binder.onTransact。不读取宿主标识，不保存额外状态。
+GMS APK 路径仅为元数据，不提供代码或资源，`createPackageContext` 经 ROM 资源加载失败抛
+NameNotFoundException。其他 GMS action、组件与 provider（含 chimera）不存在，查询为空、绑定失败；
+Play 游戏、GMS 推送/定位、Firebase 远程及 Dynamite 模块均不可用。无账户、真实授权、购买或推送。
 
 本包启用的同进程 provider 由 ROM ActivityThread 按 initOrder 安装，AMS 按 authority 登记。
 本地 IContentService 按 authority 与路径匹配观察者，使用 ROM ContentObserver transport 分发。

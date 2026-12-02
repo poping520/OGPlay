@@ -1123,7 +1123,7 @@ TEST_CASE("PackageManager exposes user-disabled system package metadata through 
                      {VmValue::Ref(vending), VmValue::Int(0)})
                     .ref.IsValid());
         CHECK_FALSE(PackageRef(f, store, "signatures", "[Landroid/content/pm/Signature;").IsValid());
-        // Play services clients ask for GET_SIGNATURES | GET_UNINSTALLED_PACKAGES, then report the missing GMS.
+        // Play services clients compare the store and GMS signing certificates locally.
         const auto signed_store =
             f.On(manager, "getPackageInfo", package_info, {VmValue::Ref(vending), VmValue::Int(0x2040)}).ref;
         REQUIRE(signed_store.IsValid());
@@ -1134,13 +1134,36 @@ TEST_CASE("PackageManager exposes user-disabled system package metadata through 
         const auto store_der = f.On(f.model.GetObjectElement(store_signatures, 0), "toByteArray", "()[B").ref;
         CHECK(ogplay::core::Sha256(f.model.ReadByteRegion(store_der, 0, f.model.ArrayLength(store_der))) ==
               "f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83");
+        const auto gms = f.vm.NewStringUtf8("com.google.android.gms");
+        const auto gms_root = f.vm.ProtectReferences(std::array{gms});
         const auto play_services =
-            f.OnOutcome(manager, "getPackageInfo", package_info,
-                        {VmValue::Ref(f.vm.NewStringUtf8("com.google.android.gms")), VmValue::Int(0x40)});
-        CHECK(play_services.exception_class ==
-              f.linker.ResolveDescriptor("Landroid/content/pm/PackageManager$NameNotFoundException;"));
+            f.On(manager, "getPackageInfo", package_info, {VmValue::Ref(gms), VmValue::Int(0x40)}).ref;
+        const auto gms_info_root = f.vm.ProtectReferences(std::array{play_services});
+        REQUIRE(play_services.IsValid());
+        CHECK(PackageField(f, play_services, "versionCode", "I") == 4452036);
+        CHECK(PackageField(f, play_services, "versionCode", "I") < 12451000);
+        CHECK(f.vm.StringUtf8(PackageRef(f, play_services, "versionName", "Ljava/lang/String;")) ==
+              "4.4.52 (1174655-036)");
+        const auto gms_app = PackageRef(f, play_services, "applicationInfo", "Landroid/content/pm/ApplicationInfo;");
+        CHECK(PackageField(f, gms_app, "enabled", "Z") == 1);
+        CHECK((PackageField(f, gms_app, "flags", "I") & flag_system) != 0);
+        CHECK(PackageField(f, gms_app, "uid", "I") == 10003);
+        CHECK(f.vm.StringUtf8(PackageRef(f, gms_app, "sourceDir", "Ljava/lang/String;")) ==
+              "/system/priv-app/PrebuiltGmsCore.apk");
+        CHECK(f.On(manager, "getApplicationEnabledSetting", "(Ljava/lang/String;)I", {VmValue::Ref(gms)}).AsInt() == 0);
+        const auto gms_signatures = PackageRef(f, play_services, "signatures", "[Landroid/content/pm/Signature;");
+        REQUIRE(f.model.ArrayLength(gms_signatures) == 1);
+        CHECK(f.On(f.model.GetObjectElement(gms_signatures, 0), "equals", "(Ljava/lang/Object;)Z",
+                   {VmValue::Ref(f.model.GetObjectElement(store_signatures, 0))})
+                  .AsInt() == 1);
+        CHECK(f.On(manager, "getPackageUid", "(Ljava/lang/String;I)I", {VmValue::Ref(gms), VmValue::Int(0)}).AsInt() ==
+              10003);
+        const auto pm = ogplay::runtime::android_intrinsics::GetLocalServiceInterface(
+            f.vm, "package", "Landroid/content/pm/IPackageManager$Stub;", "Landroid/content/pm/IPackageManager;");
+        CHECK(f.On(pm, "isPackageAvailable", "(Ljava/lang/String;I)Z", {VmValue::Ref(gms), VmValue::Int(0)}).AsInt() ==
+              1);
         constexpr auto get_meta_data = 0x80;
-        for (const auto name : {package, vending}) {
+        for (const auto name : {package, vending, gms}) {
             const auto with_metadata =
                 f.On(manager, "getPackageInfo", package_info, {VmValue::Ref(name), VmValue::Int(get_meta_data)}).ref;
             REQUIRE(with_metadata.IsValid());
@@ -1158,7 +1181,7 @@ TEST_CASE("PackageManager exposes user-disabled system package metadata through 
 
             const auto with_signatures =
                 f.OnOutcome(manager, "getPackageInfo", package_info, {VmValue::Ref(name), VmValue::Int(0xC0)});
-            if (name == vending)
+            if (name != package)
                 CHECK_FALSE(with_signatures.exception.IsValid());
             else
                 CHECK(with_signatures.exception_class ==
@@ -1167,12 +1190,13 @@ TEST_CASE("PackageManager exposes user-disabled system package metadata through 
         f.context->package_inventory_known = true;
         f.context->package_resource_path = "/data/app/org.example.game-1.apk";
         f.context->application_meta_data.emplace("fixture.setting", std::string("sealed"));
-        const std::array<std::string_view, 3> package_names{f.context->package_name, gsf, "com.android.vending"};
+        const std::array<std::string_view, 4> package_names{f.context->package_name, gsf, "com.android.vending",
+                                                            "com.google.android.gms"};
         for (const auto* method : {"getInstalledApplications", "getInstalledPackages"}) {
             CAPTURE(method);
             const auto list = f.On(manager, method, "(I)Ljava/util/List;", {VmValue::Int(get_meta_data)}).ref;
             const auto list_root = f.vm.ProtectReferences(std::array{list});
-            REQUIRE(f.On(list, "size", "()I").AsInt() == 3);
+            REQUIRE(f.On(list, "size", "()I").AsInt() == 4);
             for (std::size_t i = 0; i < package_names.size(); ++i) {
                 const auto item =
                     f.On(list, "get", "(I)Ljava/lang/Object;", {VmValue::Int(static_cast<std::int32_t>(i))}).ref;
@@ -1196,7 +1220,7 @@ TEST_CASE("PackageManager exposes user-disabled system package metadata through 
             }
         }
         f.context->google_play = false;
-        for (const auto name : {package, vending}) {
+        for (const auto name : {package, vending, gms}) {
             for (const auto* method : {"getPackageInfo", "getApplicationInfo"}) {
                 const auto result = f.OnOutcome(manager, method,
                                                 std::string_view(method) == "getPackageInfo"
@@ -1639,5 +1663,27 @@ TEST_CASE("PMS entry points silently ignore bits outside their API19 masks") {
         CHECK(name_field(until_used) == "fixture.app.Entry");
         const auto app = PackageRef(f, until_used, "applicationInfo", "Landroid/content/pm/ApplicationInfo;");
         CHECK(PackageField(f, app, "enabled", "Z") == 1);
+    }
+}
+
+TEST_CASE("Google Play GMS metadata cannot create a remote package context") {
+    for (const auto backend : ogplay::test::InterpreterBackends()) {
+        AndroidValueVm f(backend);
+        const auto thread = f.New("Landroid/app/ActivityThread;");
+        const auto thread_root = f.vm.ProtectReferences(std::array{thread});
+        const auto context = f.On(thread, "getSystemContext", "()Landroid/app/ContextImpl;").ref;
+        const auto context_root = f.vm.ProtectReferences(std::array{context});
+        for (const bool enabled : {true, false}) {
+            f.context->google_play = enabled;
+            for (const int flags : {0, 3}) {
+                const auto outcome =
+                    f.OnOutcome(context, "createPackageContext", "(Ljava/lang/String;I)Landroid/content/Context;",
+                                {VmValue::Ref(f.vm.NewStringUtf8("com.google.android.gms")), VmValue::Int(flags)});
+                INFO(outcome.exception_message);
+                REQUIRE(outcome.exception.IsValid());
+                CHECK(f.linker.Class(outcome.exception_class).descriptor ==
+                      "Landroid/content/pm/PackageManager$NameNotFoundException;");
+            }
+        }
     }
 }

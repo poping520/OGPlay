@@ -74,7 +74,8 @@ startup_failed/fault/crashed/no_frame、interrupted 或带 exit_error 为失败�
 导入前 GuessDataMount 只看宿主路径：最内层 `Android/data|obb|media`、`sdcard`、`emulated/0`
 之下的部分映射到 /sdcard 下，目录名等于包名时映射 Android/data（含 .obb 为 Android/obb），其余为
 `/sdcard/<目录名>`（Gameloft 早期游戏为 `/sdcard/gameloft/games/<目录名>`）；顶层含 Android/ 或 gameloft/
-的 sdcard 副本保持 /sdcard。
+的 sdcard 副本保持 /sdcard。以 `/sdcard` 开头的路径是设备自身存储（Android 选中的 SAF 目录按卷内路径传入）：其根不算标记，
+只认其下的 `Android/…` 与 `gameloft/games`；SAF 目录读不到宿主文件系统，顶层内容改由文件列表判断。
 
 数据包导入模式（ADR-0144）：copy（默认）把所选目录复制进实例存储（见上），不写设置；link 把宿主
 绝对路径写入 settings.toml 的 external_dir。复制在库锁外进行：库根 `import-staging/data-N`

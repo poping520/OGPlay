@@ -5,7 +5,7 @@ import type { LibraryItem } from '../shared/rpc';
 import { t } from '../shared/i18n';
 import { has } from '../shared/features';
 import { useUpdate } from '../shared/update';
-import { externalText, filters as allFilters, lastRunText, profileText, statusDetail, statusOf, versionLabel, visibleItems } from '../library/library';
+import { externalText, filters as allFilters, lastRunText, profileText, statusDetail, statusOf, visibleItems } from '../library/library';
 import { useLauncher, type Launcher } from '../library/launcher';
 import { sorts } from '../library/sort-menu';
 import { SettingsPage } from '../settings/settings-page';
@@ -13,7 +13,9 @@ import { GameSettingsPage } from '../settings/game-settings-page';
 import { CartViewer } from '../cartridge/cart-viewer';
 import { ImportWizard } from '../import/import-wizard';
 import { DataHintDialog } from '../import/data-hint';
-import { ClearDataDialog, InstallInfoDialog, RemoveGameDialog } from '../library/game-dialogs';
+import { ClearDataDialog, InstallInfoDialog, RemoveGameDialog, dataPackPlace } from '../library/game-dialogs';
+import { CopyPath } from '../shared/copy';
+import { FolderRows } from '../shared/folders';
 import { Backdrop, Cartridge } from '../cartridge/cartridge';
 import { Hero3D, TileCart } from '../cartridge/cartridge3d';
 import { Modal } from '../library/modal';
@@ -240,7 +242,8 @@ interface GameActions {
 }
 
 // One game: its cartridge, the facts the console hero shows (written out here, not left to tooltips) and the actions
-// in a bar under the thumb. The 3D cartridge turns under a drag; a tap opens the viewer. Picked from the icon view,
+// in a bar under the thumb (settings and "⋯" beside the main button). Each fact appears once: version and data pack in the two tiles, the state only when it is
+// not plain ready (the play button says that), the folders as the library-tagged tree the settings pages use. The 3D cartridge turns under a drag; a tap opens the viewer. Picked from the icon view,
 // the page leads with the game's icon instead, as the library did; the cartridge stays one tap away in "⋯".
 function GamePage({ launcher, game, icons, back, more, start, settings, view }: GameActions & {
   launcher: Launcher; game: LibraryItem; icons: boolean; back: () => void; more: () => void;
@@ -248,12 +251,11 @@ function GamePage({ launcher, game, icons, back, more, start, settings, view }: 
   const { busy, importing, cart3d, items } = launcher;
   const status = statusOf(game), tone = game.running ? 'running' : status.tone;
   const detail = game.status === 'running' ? '' : statusDetail(game), profile = profileText(game), external = externalText(game), lastRun = game.running ? null : lastRunText(game);
+  const pack = dataPackPlace(game);
   const position = items.findIndex(entry => entry.installation_id === game.installation_id) + 1;
   return <div class="ph-page ph-game">
     <header class="ph-bar">
       <BackButton onClick={back} />
-      <span class="ph-spacer" />
-      <button class="ph-icon" aria-label={t('common.more')} onClick={more}><MoreIcon /></button>
     </header>
     <main class="ph-scroll">
       {icons ? <div class="ph-icon-hero">
@@ -268,26 +270,28 @@ function GamePage({ launcher, game, icons, back, more, start, settings, view }: 
       <section class="ph-info">
         <div class="kicker"><i />{position > 0 ? `No.${String(position).padStart(2, '0')} / ${String(items.length).padStart(2, '0')}` : 'OGPlay'}</div>
         <h1>{game.display_name}</h1>
-        <p class="mono">{game.package || t('library.packageUnavailable')}</p>
+        <p class="mono">{game.package ? <CopyPath text={game.package} /> : t('library.packageUnavailable')}</p>
         <dl class="ph-stats">
-          <div><dt>{t('common.version')}</dt><dd>{game.version_name || (game.version_code === null ? t('library.status.metadataUnavailable') : String(game.version_code))}</dd></div>
+          <div><dt>{t('common.version')}</dt><dd class="ph-version"><span>{game.version_name || (game.version_code === null ? t('library.status.metadataUnavailable') : String(game.version_code))}</span>
+            {game.version_name && game.version_code !== null && <small>{game.version_code}</small>}</dd></div>
           {profile && <div><dt>Profile</dt><dd>{profile.value}</dd></div>}
           <div><dt>{t('common.dataPack')}</dt><dd>{external.value}</dd></div>
         </dl>
-        <div class={`ph-state ${tone}`}><i class={`led ${tone}`} />
-          <div><b>{game.running ? t('library.status.running') : status.label}</b>{detail && <small>{detail}</small>}</div></div>
+        {(game.running || tone !== 'ready' || detail) && <div class={`ph-state ${tone}`}><i class={`led ${tone}`} />
+          <div><b>{game.running ? t('library.status.running') : status.label}</b>{detail && <small>{detail}</small>}</div></div>}
         {lastRun && <div class="ph-state danger"><i class="led danger" />
           <div><b>{lastRun.label}</b>{lastRun.error && <small>{lastRun.error}</small>}</div></div>}
         {game.status === 'damaged' && !game.running && <button class="pill ph-fix" disabled={busy} onClick={() => launcher.requestRemoval(game)}>{t('library.deleteAndReimport')}</button>}
-        <ul class="ph-facts">
-          {external.detail && game.external.status !== 'not_required' && <li><small>{t('common.dataPack')}</small><span>{external.detail}</span></li>}
-          {game.imported_at && <li><span>{t('library.importedOn', { date: game.imported_at.slice(0, 10) })}</span></li>}
-          <li><small>{t('common.version')}</small><span class="mono">{versionLabel(game)}</span></li>
-        </ul>
+        <div class="ph-facts">
+          <FolderRows label={t('library.info.gameDirectory')} path={game.game_directory} busy={busy} places={pack ? [pack] : []} />
+          {game.imported_at && <div class="folders"><div class="fr"><span class="fr-label">{t('library.info.importedAt')}</span>
+            <span class="fr-path">{game.imported_at.slice(0, 10)}</span></div></div>}
+        </div>
       </section>
     </main>
     <footer class="ph-actions">
       <button class="pill ph-square" aria-label={t('common.gameSettings')} disabled={busy || importing} onClick={() => settings(game)}><Glyph name="settings" /></button>
+      <button class="pill ph-square" aria-label={t('common.more')} onClick={more}><MoreIcon /></button>
       {game.running
         ? <button class="pill main" disabled={busy} onClick={() => start(game)}><i class="led running" />{t('library.running.back')}</button>
         : <button class="pill main" disabled={busy || !game.can_launch} onClick={() => start(game)}>{t('library.play')}</button>}

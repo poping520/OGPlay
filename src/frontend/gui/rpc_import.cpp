@@ -18,6 +18,15 @@ std::string Text(const std::filesystem::path& path) {
     return {reinterpret_cast<const char*>(value.data()), value.size()};
 }
 
+// A host-opened tree's files (an Android SAF directory) for the mount guess, which cannot read it from disk.
+std::optional<std::vector<std::string>> Listing(const app::ImportSource* source) {
+    if (!source) return std::nullopt;
+    std::vector<std::string> files;
+    for (const auto& file : source->Files())
+        files.push_back(file.path);
+    return files;
+}
+
 std::filesystem::path Path(std::string_view text) {
     return std::filesystem::path(std::u8string_view(reinterpret_cast<const char8_t*>(text.data()), text.size()));
 }
@@ -422,7 +431,8 @@ app::ConsoleResponse GuiRpcService::ImportRequest(std::string_view method, app::
         }
         const auto shown = host_.label ? host_.label(path) : std::string{};
         const auto guest = app::GuessDataMount(shown.empty() ? path : Path(shown),
-                                               params.Member("package") ? String(params, "package") : std::string{});
+                                               params.Member("package") ? String(params, "package") : std::string{},
+                                               Listing(tree.get()));
         if (guest)
             writer.AddString(result, "suggested_guest_dir", *guest);
         else
@@ -449,7 +459,8 @@ app::ConsoleResponse GuiRpcService::ImportRequest(std::string_view method, app::
             if (directory) {
                 // Directories go by the package's own directories inside them, placed by where the directory sits.
                 const auto shown = host_.label ? host_.label(path) : std::string{};
-                base = app::GuessDataMount(shown.empty() ? path : Path(shown), package).value_or("/sdcard");
+                base = app::GuessDataMount(shown.empty() ? path : Path(shown), package, Listing(source.get()))
+                           .value_or("/sdcard");
                 if (!source) source = OpenDataDirectory(path, store_.Root());
                 auto planned = PlanDataDirectory(source->Files(), base, package);
                 if (planned.plan.data.empty() && planned.plan.extras.empty())

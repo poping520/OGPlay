@@ -238,8 +238,9 @@ export function ImportWizard({ file, defaultExternal = '', onClose, onImported }
         </div>
         {dataPack && <>
           {(([tone, text]) => <p class={tone ? `iw-note ${tone}` : 'iw-note'}>{text}</p>)(packNote(dataPack))}
-          {dataPack.kind === 'directory' && <div class="iw-row"><span>{t('import.importAs')}</span>
-            <div class="seg" role="radiogroup" aria-label={t('import.dataImportMode')}>{MODES.filter(item => item.value === 'copy' || has('path_settings')).map(item =>
+          {/* Without path settings (the phone) copying is the only way, so there is nothing to choose. */}
+          {dataPack.kind === 'directory' && has('path_settings') && <div class="iw-row"><span>{t('import.importAs')}</span>
+            <div class="seg" role="radiogroup" aria-label={t('import.dataImportMode')}>{MODES.map(item =>
               <button role="radio" aria-checked={item.value === externalMode} class={item.value === externalMode ? 'on' : ''} disabled={busy}
                 onClick={() => { setExternalMode(item.value); if (item.value === 'link') setExtras([]); }}>{t(item.label)}</button>)}</div>
           </div>}

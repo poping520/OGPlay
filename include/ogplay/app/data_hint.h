@@ -53,9 +53,14 @@ struct DataMountHint final {
 // /sdcard; a directory named after the package maps to Android/data (Android/obb when it
 // holds .obb files); any other directory appears as /sdcard/<its name>. nullopt keeps the
 // default /sdcard (a copied sdcard root holding Android/, or a name the guest cannot use).
-// Never reads the APK.
-[[nodiscard]] OGPLAYCORE_API std::optional<std::string> GuessDataMount(
-    const std::filesystem::path& dir, std::string_view package = {});
+// A path starting at /sdcard is the device's own storage (an Android SAF pick, named by its volume
+// path): a directory there is wherever the user keeps it, not a backup's layout, so its bare root
+// is no marker and only Android/data|obb|media and gameloft/games below it count. `files` lists the
+// directory's regular files relative to it when the host cannot read it (an Android SAF tree);
+// otherwise the directory itself is read. Never reads the APK.
+[[nodiscard]] OGPLAYCORE_API std::optional<std::string>
+GuessDataMount(const std::filesystem::path& dir, std::string_view package = {},
+               const std::optional<std::vector<std::string>>& files = std::nullopt);
 
 class LibraryStore;
 

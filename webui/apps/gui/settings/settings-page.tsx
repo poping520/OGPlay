@@ -43,7 +43,8 @@ export function SettingsPage({ onBack, onSaved }: { onBack: () => void; onSaved:
   // The version is the update card's current version; the other facts stay folded.
   const { ogplay_version: _version, ...facts } = saved?.facts ?? {};
   const top: Record<string, ComponentChildren> = saved ? {
-    general: <Note icon="info" title={t('settings.global.keepRunning')}><p>{t('settings.global.keepRunningNote')}</p></Note>,
+    // Closing the launcher window is a desktop matter; the phone has no window to close and shows no such note.
+    ...(__OGPLAY_PHONE__ ? {} : { general: <Note icon="info" title={t('settings.global.keepRunning')}><p>{t('settings.global.keepRunningNote')}</p></Note> }),
     input: <Note icon="input" title={t('common.keySettings')}><p>{t('settings.keysHint')}</p></Note>,
     // The library folder once, its configuration file by name inside it, as on a game's page.
     data: <Note icon="data" title={t('common.library')}>

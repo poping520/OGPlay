@@ -149,6 +149,25 @@ TEST_CASE("ADR-0146 guesses the mount from where the picked directory sits") {
     CHECK_FALSE(GuessDataMount(root / "Phone", gameloft));
 }
 
+#if !defined(_WIN32)
+TEST_CASE("ADR-0146 a directory on the device's own storage is placed by its contents, not by where it is kept") {
+    // An Android SAF pick reaches the guess by its volume path and its file listing.
+    const std::vector<std::string> plain{"files/res/a.bin", "files/.nomedia"};
+    CHECK(GuessDataMount("/sdcard/1/com.example.game", "com.example.game", plain) ==
+          "/sdcard/Android/data/com.example.game");
+    CHECK(GuessDataMount("/sdcard/Android/data/com.example.game", "com.example.game", plain) ==
+          "/sdcard/Android/data/com.example.game");
+    CHECK(GuessDataMount("/sdcard/Download/Title", {}, plain) == "/sdcard/Title");
+    const std::vector<std::string> obb{"main.1.com.example.game.obb"};
+    CHECK(GuessDataMount("/sdcard/1/com.example.game", "com.example.game", obb) ==
+          "/sdcard/Android/obb/com.example.game");
+    const std::vector<std::string> copy{"Android/data/com.example.game/files/a.bin"};
+    CHECK_FALSE(GuessDataMount("/sdcard/Backup", "com.example.game", copy));
+    CHECK_FALSE(GuessDataMount("/sdcard", "com.example.game", copy));
+    CHECK_FALSE(GuessDataMount("/sdcard", "com.example.game", plain));
+}
+#endif
+
 TEST_CASE("ADR-0146 without a data pack only says the game may need one") {
     MissingDataReport report;
     report.missing = {"/sdcard/vendor/title/data/a.bin", "/sdcard/vendor/title/data/b/c.bin"};

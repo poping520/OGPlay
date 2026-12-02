@@ -107,6 +107,15 @@
 .ph-stats > div { flex: 1; min-width: 0; padding: 10px 12px; border-radius: 16px; background: var(--glass); }
 .ph-stats dt { color: var(--muted); font-size: 12px; font-weight: 700; }
 .ph-stats dd { margin: 2px 0 0; overflow: hidden; font-size: 16px; font-weight: 900; white-space: nowrap; text-overflow: ellipsis; }
+.ph-stats small { display: block; margin-top: 1px; overflow: hidden; color: var(--muted); font-size: 12px; font-weight: 700; white-space: nowrap; text-overflow: ellipsis; }
+/* version name and code on one line, so both tiles keep one line: a long name is cut, the code stays */
+.ph-stats .ph-version { display: flex; align-items: baseline; gap: 6px; }
+.ph-stats .ph-version span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ph-stats .ph-version small { flex: none; margin: 0; overflow: visible; font-family: var(--code); }
+/* the package name copies itself on a tap, like the folder paths */
+.ph-info .mono .copy-path { display: inline; margin: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; overflow-wrap: anywhere; cursor: copy; }
+.ph-info .mono .copy-path em { margin-left: 8px; color: var(--ready); font: 800 11.5px var(--font); font-style: normal; }
+.ph-info .mono .copy-path.failed em { color: var(--danger); }
 .ph-state { display: flex; align-items: flex-start; gap: 12px; margin-top: 10px; padding: 12px 14px; border-radius: 16px; background: var(--glass); }
 .ph-state .led { margin-top: 7px; }
 .ph-state > div { min-width: 0; }
@@ -114,9 +123,11 @@
 .ph-state small { margin-top: 2px; color: var(--soft); font-size: 12.5px; overflow-wrap: anywhere; user-select: text; }
 .ph-state.danger { border: 1px solid color-mix(in srgb, var(--danger) 30%, transparent); background: color-mix(in srgb, var(--danger) 10%, transparent); }
 .console.phone .ph-fix { width: 100%; height: 46px; margin-top: 10px; font-size: 15px; }
-.ph-facts { margin: 14px 0 0; padding: 0; list-style: none; color: var(--muted); font-size: 12.5px; font-weight: 600; }
-.ph-facts li { padding: 9px 2px; border-top: 1px solid var(--line); overflow-wrap: anywhere; user-select: text; }
-.ph-facts small { color: var(--dim); font-size: 11px; font-weight: 800; }
+/* folders and import date: the settings pages' library-tagged tree, label and value in two columns */
+.ph-facts { margin: 14px 0 0; padding-top: 4px; border-top: 1px solid var(--line); }
+.ph-facts .folders { gap: 0; margin-top: 4px; }
+.ph-facts .folders .fr { align-items: baseline; padding: 6px 0; }
+.ph-facts .fr-path { color: var(--ink); font: 12.5px/1.5 var(--code); }
 .ph-actions { flex: none; display: flex; gap: 10px; padding: 10px 16px calc(14px + var(--safe-bottom));
   background: linear-gradient(transparent, color-mix(in srgb, var(--bg) 88%, transparent) 35%); }
 .console.phone .ph-actions .pill.main { flex: 1; }

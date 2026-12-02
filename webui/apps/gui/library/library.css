@@ -235,7 +235,7 @@
 .import-wizard .iw-target-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .import-wizard .iw-installed { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; margin-top: 8px; color: var(--soft); }
 .import-wizard .iw-installed > small { font-size: 12px; font-weight: 500; }
-.import-wizard .iw-target .iw-installed-version { display: block; height: auto; min-height: 0; max-width: 100%; padding: 2px 8px; overflow-wrap: anywhere;
+.import-wizard .iw-target .pill.iw-installed-version { display: block; height: auto; min-height: 0; max-width: 100%; padding: 2px 8px; overflow-wrap: anywhere;
   font-size: 12px; font-weight: 600; line-height: 1.4; font-variant-numeric: tabular-nums; }
 .import-wizard .iw-target .iw-choices small { overflow-wrap: anywhere; }
 .import-wizard .iw-target .iw-choices b { color: var(--ink); font-size: 13.5px; overflow-wrap: anywhere; }

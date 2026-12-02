@@ -4,7 +4,7 @@ import { rpc, type LibraryItem, type LibraryStorage } from '../shared/rpc';
 import { externalText, profileText, statuses, storageText, versionLabel } from './library';
 import { t } from '../shared/i18n';
 import { CopyPath } from '../shared/copy';
-import { FolderRows, relativePath } from '../shared/folders';
+import { FolderRows, relativePath, type FolderPlace } from '../shared/folders';
 
 // Dialogs about one library entry, in the import wizard's console look: the same head, game card and pill buttons.
 
@@ -20,6 +20,13 @@ function GameCard({ item, children }: { item: LibraryItem; children?: ComponentC
   </div>;
 }
 // Imported time in the viewer's locale; the host's ISO value stays in the tooltip.
+/** A game's data pack as a folder row: inside the game folder (copied) by its relative name, or its own folder (linked). */
+export function dataPackPlace(item: LibraryItem, open?: () => void): FolderPlace | undefined {
+  const { status, owned, value: path } = item.external;
+  if (status === 'not_required' || status === 'unknown' || !path) return undefined;
+  return owned ? { label: t('common.dataPack'), name: relativePath(item.game_directory, path), path, open }
+    : { label: t('common.dataPack'), name: path, path, outside: true, open };
+}
 function importedAt(value: string | null) {
   const time = Date.parse(value ?? '');
   if (!value || !Number.isFinite(time)) return value || t('library.info.notRecorded');
@@ -37,11 +44,9 @@ export function InstallInfoDialog({ item, busy, openDir, onClose }: {
   const hasExternal = item.external.status !== 'not_required';
   // A ready pack's fact names how it is kept; its folder is a directory row below, not repeated here. A copied pack
   // sits in the game folder at its mount path, so only a linked folder states where it mounts.
-  const { owned, value: packPath } = item.external;
+  const owned = item.external.owned;
   const packReady = item.external.status === 'ready';
-  const packPlace = hasExternal && packPath && item.external.status !== 'unknown' ? (owned
-    ? { label: t('common.dataPack'), name: relativePath(item.game_directory, packPath), path: packPath, open: openDir && (() => openDir('external')) }
-    : { label: t('common.dataPack'), name: packPath, path: packPath, outside: true, open: openDir && (() => openDir('external')) }) : undefined;
+  const packPlace = dataPackPlace(item, openDir && (() => openDir('external')));
   // Measured when the dialog opens, since data packs can be large; the list itself stays cheap.
   const [storage, setStorage] = useState<LibraryStorage | 'failed'>();
   useEffect(() => {

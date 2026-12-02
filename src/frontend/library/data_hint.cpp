@@ -212,9 +212,12 @@ DataMountHint InferDataMount(const MissingDataReport& report, const std::optiona
     return hint;
 }
 
-std::optional<std::string> GuessDataMount(const std::filesystem::path& dir, const std::string_view package) {
+std::optional<std::string> GuessDataMount(const std::filesystem::path& dir, const std::string_view package,
+                                          const std::optional<std::vector<std::string>>& files) {
     const auto text = Utf8(std::filesystem::absolute(dir).lexically_normal());
     const auto parts = Components(text);
+    // The device's own storage: its root is where the directory happens to be kept, not a layout marker.
+    const bool device = text.starts_with('/') && !parts.empty() && Fold(parts.front()) == "sdcard";
     std::optional<std::string> guest;
     const auto below = [&](std::size_t index, std::string_view prefix) {
         std::string result(prefix);
@@ -223,15 +226,25 @@ std::optional<std::string> GuessDataMount(const std::filesystem::path& dir, cons
         return result;
     };
     // The innermost layout marker wins, so a phone backup nested in another one maps correctly.
-    for (std::size_t index = parts.size(); index-- > 0 && !guest;)
+    for (std::size_t index = parts.size(); index-- > (device ? 1 : 0) && !guest;)
         if (const auto marker = MatchStorageMarker(parts, index)) guest = below(index + marker->parts, marker->guest);
+    if (!guest && device && parts.size() == 1) guest = "/sdcard";  // the whole storage
     if (!guest && !parts.empty()) {
         bool obb{}, sdcard_copy{};
-        std::error_code error;
-        for (std::filesystem::directory_iterator it(dir, error), end; !error && it != end; it.increment(error)) {
-            obb = obb || (it->is_regular_file(error) && IsObbName(Utf8(it->path().filename())));
-            const auto name = Fold(Utf8(it->path().filename()));
-            sdcard_copy = sdcard_copy || (it->is_directory(error) && (name == "android" || name == "gameloft"));
+        const auto top = [&](std::string_view name, bool directory) {
+            obb = obb || (!directory && IsObbName(name));
+            const auto folded = Fold(name);
+            sdcard_copy = sdcard_copy || (directory && (folded == "android" || folded == "gameloft"));
+        };
+        if (files) {
+            for (const std::string_view file : *files) {
+                const auto slash = file.find('/');
+                top(file.substr(0, slash), slash != std::string_view::npos);
+            }
+        } else {
+            std::error_code error;
+            for (std::filesystem::directory_iterator it(dir, error), end; !error && it != end; it.increment(error))
+                top(Utf8(it->path().filename()), it->is_directory(error));
         }
         // A copied sdcard root keeps /sdcard; otherwise the picked directory itself appears below it, in
         // Gameloft's games directory for an early Gameloft game.

@@ -188,7 +188,7 @@ TEST_CASE("GUI LaunchPlan emits only the documented run-apk arguments") {
     std::filesystem::create_directories(external);
     const auto plan =
         ogplay::frontend::BuildLaunchPlan(cli, temporary.path, Entry(entry_dir, external), {.profiles_dir = profiles});
-    REQUIRE(plan.argv.size() == 37);
+    REQUIRE(plan.argv.size() == 39);
     CHECK(plan.argv[1] == "--run-game");
     CHECK(plan.argv[3] == "--profiles-dir");
     CHECK(plan.argv[5] == "--external-dir");
@@ -202,28 +202,30 @@ TEST_CASE("GUI LaunchPlan emits only the documented run-apk arguments") {
     CHECK(plan.argv[14] == "limit");
     CHECK(plan.argv[15] == "--max-fps");
     CHECK(plan.argv[16] == "120");
-    CHECK(plan.argv[17] == "--network");
-    CHECK(plan.argv[18] == "allow");
-    CHECK(plan.argv[19] == "--key-editor-port");
-    CHECK(plan.argv[20] == std::to_string(*plan.key_editor_port));
-    CHECK(plan.argv[21] == "--sandbox-dir");
-    CHECK(plan.argv[22] == std::filesystem::absolute(entry_dir / "storage").lexically_normal().generic_string());
-    CHECK(plan.argv[23] == "--library-root");
-    CHECK(plan.argv[24] == std::filesystem::absolute(temporary.path).generic_string());
-    CHECK(plan.argv[25] == "--installation-id");
-    CHECK(plan.argv[26] == "org.example.game");
-    CHECK(plan.argv[27] == "--input-config");
-    CHECK(plan.argv[29] == "--missing-data-report");
-    CHECK(plan.argv[30] ==
-          std::filesystem::absolute(entry_dir / "run" / "last-run-missing.json").lexically_normal().generic_string());
-    CHECK(plan.argv[31] == "--run-report");
+    CHECK(plan.argv[17] == "--play-license");
+    CHECK(plan.argv[18] == "licensed");
+    CHECK(plan.argv[19] == "--network");
+    CHECK(plan.argv[20] == "allow");
+    CHECK(plan.argv[21] == "--key-editor-port");
+    CHECK(plan.argv[22] == std::to_string(*plan.key_editor_port));
+    CHECK(plan.argv[23] == "--sandbox-dir");
+    CHECK(plan.argv[24] == std::filesystem::absolute(entry_dir / "storage").lexically_normal().generic_string());
+    CHECK(plan.argv[25] == "--library-root");
+    CHECK(plan.argv[26] == std::filesystem::absolute(temporary.path).generic_string());
+    CHECK(plan.argv[27] == "--installation-id");
+    CHECK(plan.argv[28] == "org.example.game");
+    CHECK(plan.argv[29] == "--input-config");
+    CHECK(plan.argv[31] == "--missing-data-report");
     CHECK(plan.argv[32] ==
+          std::filesystem::absolute(entry_dir / "run" / "last-run-missing.json").lexically_normal().generic_string());
+    CHECK(plan.argv[33] == "--run-report");
+    CHECK(plan.argv[34] ==
           std::filesystem::absolute(entry_dir / "run" / "last-run.json").lexically_normal().generic_string());
     // The window caption shows the library name, not the stored base.apk.
-    CHECK(plan.argv[33] == "--ui-language");
-    CHECK(plan.argv[34] == ogplay::app::UiLanguageTag(ogplay::app::SystemUiLanguage()));
-    CHECK(plan.argv[35] == "--window-title");
-    CHECK(plan.argv[36] == "Game");
+    CHECK(plan.argv[35] == "--ui-language");
+    CHECK(plan.argv[36] == ogplay::app::UiLanguageTag(ogplay::app::SystemUiLanguage()));
+    CHECK(plan.argv[37] == "--window-title");
+    CHECK(plan.argv[38] == "Game");
     CHECK(plan.package == "org.example.game");
     CHECK(plan.log_path == std::filesystem::absolute(entry_dir / "run" / "last-run.log"));
 }
@@ -360,8 +362,12 @@ TEST_CASE("GUI passes the Play license answer only when it differs from not lice
     Write(directory / "app/base.apk", "apk");
     auto entry = Entry(directory, {});
     entry.external_dir.reset();
+    // The launcher answers Licensed by default; the CLI default stays not-licensed, so the plan names it.
     const auto defaults = BuildLaunchPlan(cli, tree.path, entry, {}).argv;
-    CHECK(std::find(defaults.begin(), defaults.end(), "--play-license") == defaults.end());
+    const auto default_flag = std::find(defaults.begin(), defaults.end(), "--play-license");
+    REQUIRE(default_flag != defaults.end());
+    REQUIRE(std::next(default_flag) != defaults.end());
+    CHECK(*std::next(default_flag) == "licensed");
     LibraryConfig global;
     SetSetting(global, "google_play_license", std::string("error-contacting-server"));
     const auto inherited = BuildLaunchPlan(cli, tree.path, entry, global).argv;
@@ -369,12 +375,10 @@ TEST_CASE("GUI passes the Play license answer only when it differs from not lice
     REQUIRE(inherited_flag != inherited.end());
     REQUIRE(std::next(inherited_flag) != inherited.end());
     CHECK(*std::next(inherited_flag) == "error-contacting-server");
-    SaveGameSettings(directory, {{{"google_play_license", std::string("licensed")}}});
-    const auto licensed = BuildLaunchPlan(cli, tree.path, entry, global).argv;
-    const auto flag = std::find(licensed.begin(), licensed.end(), "--play-license");
-    REQUIRE(flag != licensed.end());
-    REQUIRE(std::next(flag) != licensed.end());
-    CHECK(*std::next(flag) == "licensed");
+    // A game choosing the CLI default passes no flag.
+    SaveGameSettings(directory, {{{"google_play_license", std::string("not-licensed")}}});
+    const auto unlicensed = BuildLaunchPlan(cli, tree.path, entry, global).argv;
+    CHECK(std::find(unlicensed.begin(), unlicensed.end(), "--play-license") == unlicensed.end());
     const std::array<std::string_view, 3> args{"game.apk", "--play-license", "error-contacting-server"};
     CHECK(ParseGameRunArgs(args).play_license == "error-contacting-server");
     const std::array<std::string_view, 1> plain{"game.apk"};

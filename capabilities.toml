@@ -1896,7 +1896,7 @@ note = "ROM Display 和 DisplayManagerGlobal 经本地 IDisplayManager 读取单
 [dexvm.math_bootdex]
 status = "partial"
 test = "tests/dexvm/intrinsics_p1_tests.cpp#DVM-118; tests/dexvm/bootdex_collections_io_tests.cpp#DVM-103; tests/dexvm/bootdex_library_tests.cpp#DVM-103; tests/dexvm/bootdex_concurrency_tests.cpp#DVM-103"
-note = "Math 普通方法/常量/Random 状态来自 BootDex；24 个 native 按 AOSP java_lang_Math.cpp 对接宿主 libm。双后端复验 round(float/double) 的半值/NaN/Infinity/饱和转换、最小整数 abs、min/max NaN 与 signed zero、ulp/nextUp、随机数区间及 native 基本数值。未宣称 StrictMath/fdlibm 跨平台逐位一致或 libm 全输入误差认证。"
+note = "Math 与 StrictMath 普通方法/常量/Random 状态来自 BootDex；各 24 个 native 共用宿主 libm，nextafter 为 private。StrictMath 与 Math 一样接宿主 libm，不保证与 AOSP fdlibm 逐位一致，未认证 libm 全输入误差。Math 既有回归覆盖 Java 舍入、整数边界、NaN/signed zero、ulp/nextUp 和随机数；StrictMath threaded 回归覆盖全部 native、典型数值及 NaN/Infinity。"
 
 [dexvm.jni_array_element_publication]
 status = "complete"

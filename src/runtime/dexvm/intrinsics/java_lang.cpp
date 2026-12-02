@@ -165,10 +165,14 @@ IntrinsicClassDecl Declare_java_lang_Runtime_Overrides(const CoreIntrinsicServic
     return std::move(builder).Build();
 }
 
-IntrinsicClassDecl Declare_java_lang_Math_Natives() {
-    auto builder = IntrinsicClassBuilder::Class("Ljava/lang/Math;");
+namespace {
+
+IntrinsicClassDecl DeclareLibmNatives(const char* descriptor) {
+    auto builder = IntrinsicClassBuilder::Class(descriptor);
     builder.MergesBootClass();
     // API 19 java_lang_Math.cpp delegates these native primitives to libm.
+    // AOSP StrictMath uses fdlibm; host libm here is not guaranteed to be
+    // bit-for-bit identical to fdlibm.
     // Rounding, min/max, bit operations and random state remain original DEX.
     const auto unary = [&](const char* name, double (*operation)(double)) {
         builder.StaticMethod(
@@ -209,6 +213,16 @@ IntrinsicClassDecl Declare_java_lang_Math_Natives() {
     unary("tanh", std::tanh);
     binary("nextafter", std::nextafter, kAccPrivate);
     return std::move(builder).Build();
+}
+
+}  // namespace
+
+IntrinsicClassDecl Declare_java_lang_Math_Natives() {
+    return DeclareLibmNatives("Ljava/lang/Math;");
+}
+
+IntrinsicClassDecl Declare_java_lang_StrictMath_Natives() {
+    return DeclareLibmNatives("Ljava/lang/StrictMath;");
 }
 
 }  // namespace ogplay::runtime::dexvm::intrinsics

@@ -575,6 +575,65 @@ TEST_CASE("DVM-118 Math uses API19 Java rounding and libm native primitives") {
     }
 }
 
+TEST_CASE("DVM-118 StrictMath binds all API19 native primitives to host libm") {
+    for (const auto backend : ogplay::test::InterpreterBackends()) {
+        Vm vm({.backend = backend});
+        const auto call = [&](const char* name, const char* signature, std::vector<VmValue> arguments) {
+            const auto outcome = vm.CallStatic(name, signature, std::move(arguments), "Ljava/lang/StrictMath;");
+            REQUIRE_MESSAGE(!outcome.exception.IsValid(), outcome.exception_message);
+            REQUIRE(outcome.value.kind == VmValue::Kind::wide);
+            return outcome.value.AsDouble();
+        };
+        const auto owner = vm.linker.ResolveDescriptor("Ljava/lang/StrictMath;");
+        REQUIRE(vm.linker.Class(owner).is_boot_dex);
+        int natives{};
+        for (const auto method : vm.linker.Class(owner).own_direct_methods) {
+            const auto& linked = vm.linker.Method(method);
+            if (linked.access_flags & kAccNative) {
+                ++natives;
+                CHECK(linked.kind == MethodKind::intrinsic);
+                CHECK(static_cast<bool>(linked.implementation));
+                const auto access = linked.name == "nextafter" ? kAccPrivate : kAccPublic;
+                CHECK(linked.access_flags == (access | kAccStatic | kAccNative));
+            } else
+                CHECK(linked.kind == MethodKind::interpreted);
+        }
+        CHECK(natives == 24);
+
+        struct Unary {
+            const char* name;
+            double input;
+            double expected;
+        };
+
+        for (const auto& test :
+             std::array{Unary{"acos", 1, 0}, Unary{"asin", 0, 0}, Unary{"atan", 0, 0}, Unary{"cbrt", -8, -2},
+                        Unary{"ceil", -0.2, 0}, Unary{"cos", 0, 1}, Unary{"cosh", 0, 1}, Unary{"exp", 0, 1},
+                        Unary{"expm1", 0, 0}, Unary{"floor", -0.2, -1}, Unary{"log", 1, 0}, Unary{"log10", 100, 2},
+                        Unary{"log1p", 0, 0}, Unary{"rint", 2.5, 2}, Unary{"sin", 0, 0}, Unary{"sinh", 0, 0},
+                        Unary{"sqrt", 4, 2}, Unary{"tan", 0, 0}, Unary{"tanh", 0, 0}}) {
+            CAPTURE(test.name);
+            CHECK(call(test.name, "(D)D", {VmValue::Double(test.input)}) == doctest::Approx(test.expected));
+        }
+        CHECK(call("pow", "(DD)D", {VmValue::Double(2), VmValue::Double(10)}) == 1024);
+        CHECK(call("atan2", "(DD)D", {VmValue::Double(0), VmValue::Double(-1)}) == doctest::Approx(3.141592653589793));
+        CHECK(call("hypot", "(DD)D", {VmValue::Double(3), VmValue::Double(4)}) == 5);
+        CHECK(call("IEEEremainder", "(DD)D", {VmValue::Double(7), VmValue::Double(2)}) == -1);
+        CHECK(call("nextafter", "(DD)D", {VmValue::Double(1), VmValue::Double(2)}) == std::nextafter(1.0, 2.0));
+        CHECK(call("floor", "(D)D", {VmValue::Double(1.2)}) == 1);
+        CHECK(call("ceil", "(D)D", {VmValue::Double(1.2)}) == 2);
+        CHECK(call("rint", "(D)D", {VmValue::Double(3.5)}) == 4);
+        CHECK(call("rint", "(D)D", {VmValue::Double(-2.5)}) == -2);
+        const auto nan = std::numeric_limits<double>::quiet_NaN();
+        const auto inf = std::numeric_limits<double>::infinity();
+        CHECK(std::isnan(call("sqrt", "(D)D", {VmValue::Double(nan)})));
+        CHECK(std::isnan(call("pow", "(DD)D", {VmValue::Double(nan), VmValue::Double(2)})));
+        CHECK(call("sqrt", "(D)D", {VmValue::Double(inf)}) == inf);
+        CHECK(call("pow", "(DD)D", {VmValue::Double(inf), VmValue::Double(2)}) == inf);
+        CHECK(call("floor", "(D)D", {VmValue::Double(-inf)}) == -inf);
+    }
+}
+
 TEST_CASE("dexvm P1 System.out println reaches the structured logger") {
     Vm vm;
     const auto outcome = vm.CallStatic("printHello", "()V");

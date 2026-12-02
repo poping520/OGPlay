@@ -50,7 +50,8 @@
 - System 与 SystemEnvironment 执行 API 19 原版类。宿主绑定 System 的八个原版 native。
   System.arraycopy 先校验数组与范围；引用拷贝保持重叠安全并逐元素检查赋值兼容性，
   首个不兼容元素前的前缀保留，随后抛 ArrayStoreException。
-- Math 普通方法/常量/random 归 BootDex，仅保留 24 个 libm native；不宣称 fdlibm 逐位一致。
+- Math 与 StrictMath 普通方法/常量/random 归 BootDex，各自的 native 共用宿主 libm 绑定；
+  AOSP StrictMath 使用 fdlibm，此处不保证与 fdlibm 逐位一致。
   Throwable/StackTraceElement/异常家族归 BootDex，仅保留两个栈 native；消息虚派、原异常
   身份、cause/suppressed 与输出格式归 Java。PrintStream 来自 BootDex，保存实际 OutputStream
   强边及编码/错误/刷新/关闭。System 由 ROM 创建标准流，应用启动用 ROM RuntimeInit 重定向日志。

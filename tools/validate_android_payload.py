@@ -461,7 +461,6 @@ def validate(root: Path) -> None:
                 "src/guest/icu/converter_jni.c",
                 "src/guest/zip/crc32_jni.c",
                 "src/guest/zip/zip_stream_jni.c",
-                "src/guest/math/big_integer_jni.c",
                 "src/guest/icu/icu51_capi.h",
                 "src/guest/crypto/crypto_jni.h",
             ]

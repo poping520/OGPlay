@@ -794,7 +794,7 @@ VmCallOutcome Interpreter::Impl::Run(InterpreterExecutionState& execution, const
 
 Interpreter::Interpreter(DexClassLinker& linker, JavaObjectModel& model, NativeMethodBridge* bridge,
                          core::CapabilityLedger& ledger, const InterpreterConfig config)
-    : impl_(std::make_unique<Impl>()) {
+    : impl_(std::make_unique<Impl>(ledger)) {
     impl_->linker = &linker;
     impl_->model = &model;
     impl_->bridge = bridge;

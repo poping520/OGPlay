@@ -1,37 +1,50 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
-#include <span>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
-#include <vector>
+
+struct bignum_st;
+struct bignum_ctx;
+
+namespace ogplay::core {
+class CapabilityLedger;
+}
 
 namespace ogplay::runtime::dexvm {
-// Checked logical NativeBN handles and integer value codecs; no crypto arithmetic.
+// Per-VM checked NativeBN tokens; all access is serialized by the VM execution lock.
 class BigIntRuntime final {
    public:
-    struct Number final {
-        std::vector<std::uint32_t> words;  // Little endian magnitude, normalized zero is empty.
-        bool negative{};
-        void Normalize();
-        void SetLong(std::uint64_t magnitude, bool sign);
-        void SetBytes(std::span<const std::byte> bytes, bool sign, bool twos_complement);
-        int SetDecimal(std::string_view text);
-        std::uint64_t LowLong() const;
-        int Compare(const Number& other) const;
-        int BitLength() const;
-        std::vector<std::byte> Bytes() const;
-        std::string String(unsigned radix) const;
-    };
-    std::uint64_t New();
-    Number& Require(std::uint64_t token);
-    void Free(std::uint64_t token);
-    void Sweep(std::uint64_t token) noexcept;
-    std::size_t Size() const noexcept { return values_.size(); }
+       explicit BigIntRuntime(core::CapabilityLedger* ledger = nullptr) : ledger_(ledger) {}
+
+       std::uint64_t New();
+       bignum_st& Require(std::uint64_t token);
+       const bignum_st& Require(std::uint64_t token) const;
+       bignum_ctx& Context();
+       void Free(std::uint64_t token);
+       void Sweep(std::uint64_t token) noexcept;
+
+       std::size_t Size() const noexcept { return values_.size(); }
+
+       // Diagnostics/test conveniences; no second integer representation.
+       std::string ToString(std::uint64_t token, unsigned radix) const;
+       int FromDecimal(std::uint64_t token, std::string_view text);
+       static void CheckResult(bool success);
 
    private:
-    std::uint64_t next_{1};
-    std::unordered_map<std::uint64_t, Number> values_;
+       struct NumberDeleter {
+           void operator()(bignum_st* value) const noexcept;
+       };
+
+       struct ContextDeleter {
+           void operator()(bignum_ctx* context) const noexcept;
+       };
+
+       core::CapabilityLedger* ledger_{};
+       std::uint64_t next_{1};
+       std::unordered_map<std::uint64_t, std::unique_ptr<bignum_st, NumberDeleter>> values_;
+       std::unique_ptr<bignum_ctx, ContextDeleter> context_;
 };
 }  // namespace ogplay::runtime::dexvm

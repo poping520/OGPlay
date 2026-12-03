@@ -172,8 +172,8 @@
     {
       "path": "lib/libogplay_jni.so",
       "source_project": "ogplay",
-      "size": 195260,
-      "sha256": "5bd53fb721109bbf308d22f3559fb525bffc03b22db8f5516df9bd5cef02cb16",
+      "size": 187960,
+      "sha256": "52435b0fde7598c33385135b29275c038010ef07e5c5f77edbaf3cde1fcaddf0",
       "soname": "libogplay_jni.so",
       "needed": [
         "libssl.so",
@@ -186,7 +186,7 @@
       ],
       "build": {
         "generator": "tools/bootdex/build_bootdex.py",
-        "generator_sha256": "e055498f35849d33b8a738241392b6a6a0bbd319e087ce06977b030cfa8df82b",
+        "generator_sha256": "b94098df9646ee89bd5d9912a32c75b333810f9fe4dd92466706e01f437eb4e3",
         "ndk_revision": "25.2.9519653",
         "target": "armv7a-linux-androideabi19",
         "language": "C11",
@@ -226,10 +226,6 @@
           {
             "path": "src/guest/zip/zip_stream_jni.c",
             "sha256": "8a91c2b7ba839fc6e3005b333f683dba3448e3210e0a51a4d017757af2bdef8e"
-          },
-          {
-            "path": "src/guest/math/big_integer_jni.c",
-            "sha256": "a9c0bdb37a62acdbd56cedb7717f2f5661b3da2e4e2d1659c5fe2c5121a9d0f9"
           },
           {
             "path": "src/guest/icu/icu51_capi.h",
@@ -349,24 +345,23 @@
   },
   "boot_classpath": {
     "path": "framework/bootdex.jar",
-    "size": 7666807,
-    "sha256": "fa1e71ca6b92b573eb6f9709c32eb8505b16c790e09ef058cf2066a07869c343",
+    "size": 7666547,
+    "sha256": "f5195a9657419afab6455bbe583a345ed99005cc620a7629549058eb04e1b2e2",
     "dex": [
       {
         "entry": "classes.dex",
-        "size": 141532,
-        "sha256": "4d760d9f5e23fb171c7bc20b4d3c1269f9600524bcd640dda52717489c0b706a",
+        "size": 141272,
+        "sha256": "d97ad85f725ca1fbe694c847aabf63ad331187833bedb84db26ab1ff1d8b3fef",
         "sources": {
           "roots": [
             "src/guest/crypto/java",
             "src/guest/framework/java",
             "src/guest/io/java",
-            "src/guest/math/java",
             "src/guest/webview/java",
             "src/guest/xml/java",
             "src/guest/zip/java"
           ],
-          "sha256": "0a745693b587c840260e2cf6601c3c9cffc14ccb98072efe168542022b3fa93d",
+          "sha256": "c892976a988d08e75476104701f487f65ce620c845acb24a19facf4d7033d586",
           "javac": "17.0.18",
           "android_jar_sha256": "4032a201eeb1d0430c7d9f1075151dd280427de5ca9e36f734f464ab605cb690",
           "d8_sha256": "d9e6acde0cb6f2453d6835b52c31d2066054394fb79e91115dd4978bde6afd16"

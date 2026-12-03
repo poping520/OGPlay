@@ -282,9 +282,11 @@ Android MessageQueue 的队列等待由此在 VM 线程回收时展开。
 - `UnsafeRuntime` 使用逻辑字段令牌；访问校验类型/对齐/边界，CAS 要求执行锁，引用写入保留
   GC tag/assignability。令牌不是地址或 GC root。
 - guest ICU 固定为 ICU4C 51 与 `/system/usr/icu/icudt51l.dat`；令牌在 guest SO，teardown 关闭。
-  `BigIntRuntime` 保持受检逻辑令牌、编码值和 owner/GC 生命周期；有界加/乘/word 乘/
-  移位/幂/商余数通过值快照调用 guest libcrypto 临时 BIGNUM，成功后原子提交。
-  不传令牌作地址，不新增持久 registry，不提供完整大数密码算术。
+  `BigIntRuntime` 独占宿主 OpenSSL BIGNUM，保持 per-VM 受检逻辑 token 与 owner/GC 生命周期，
+  并延迟创建一个 BN_CTX。NativeBN 全部 API19 native 在 VM 执行锁内执行，遵循
+  [intrinsics](intrinsics/MODULE.md) 的错误、ARM32 word、失败提交与预算契约；token 不是地址。
+  用户确认 NativeBN 不在 ADR-0066 密码操作范围；NativeCrypto 等仍走 guest。
+  Linux 无宿主 OpenSSL SDK 时 NativeBN 明确失败。
 - PM 值类闭包归 BootDex；PackageManager 方法查询不依赖无关签名。
 - 本地 Binder、IBinder/IInterface、Parcel、ResultReceiver/IResultReceiver 的普通 Java 协议归
   BootDex；integration 只覆盖 Binder 身份/线程策略 native 与 Parcel 字节/引用 native 边界。
@@ -324,7 +326,7 @@ Field 与 Class 共享运行时注解查询：runtime-visible 递归 encoded val
 Method/Constructor/参数注解与泛型查询由运行时元数据及原版 Java parser 提供；
 注解合成类尚未统一到 Proxy，私有 throws 字段仅保留形状。
 反射字段、方法、构造器元数据按成员类别独立按需构建；字段查询不得解析无关方法签名。
-未实现 defineClass/DexClassLoader、多 classpath namespace、完整 Charset/PKIX/TLS/BigInt
+未实现 defineClass/DexClassLoader、多 classpath namespace、完整 Charset/PKIX/TLS
 及完整 Java/Android 平台。
 
 定向测试位于 `tests/dexvm/`：interpreter/fast-code/linker、reflection、GC、thread/monitor、IO/

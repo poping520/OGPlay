@@ -1,6 +1,6 @@
 # 模块：guest crypto JNI 源码
 
-本目录与 ICU、ZIP、NativeBN 的适配源码统一编译为 API 19 ARM `libogplay_jni.so`。
+本目录与 ICU、ZIP 的适配源码统一编译为 API 19 ARM `libogplay_jni.so`。
 本目录拥有 crypto 注册、状态和 OpenSSL 调用，`crypto_jni.c` 提供唯一 JNI_OnLoad。
 使用 JNI 1.6 必要槽、API 19 bionic mutex ABI 和 OpenSSL EVP 接口。仅 RSA 使用
 OpenSSL 1.0.1 公开 `rsa_st` 前缀，字段偏移以固定 ARM ELF 为准；加载期按字段构造已知密钥并

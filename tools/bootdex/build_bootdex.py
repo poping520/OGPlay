@@ -36,7 +36,7 @@ MANIFEST = ROOT / "data/android/19/manifest.json"
 NOTICE = ROOT / "data/android/19/notices/boot-classpath.txt"
 ROM_NOTICES = {"telephony-common.jar": "notices/telephony-common.jar.txt"}
 GUEST_JAVA_ROOTS = tuple(ROOT / "src/guest" / name / "java"
-                         for name in ("crypto", "framework", "io", "math", "webview", "xml", "zip"))
+                         for name in ("crypto", "framework", "io", "webview", "xml", "zip"))
 
 # API 19 ROM jars in boot classpath order, after OGPlay's DEX.
 # Each entry pins the source project, original jar hash and original DEX hash.
@@ -514,8 +514,7 @@ def build_guest_jni() -> int:
                ROOT / "src/guest/icu/regex_jni.c",
                ROOT / "src/guest/icu/converter_jni.c",
                ROOT / "src/guest/zip/crc32_jni.c",
-               ROOT / "src/guest/zip/zip_stream_jni.c",
-               ROOT / "src/guest/math/big_integer_jni.c"]
+               ROOT / "src/guest/zip/zip_stream_jni.c"]
     source_inputs = [*sources, ROOT / "src/guest/icu/icu51_capi.h", ROOT / "src/guest/crypto/crypto_jni.h"]
     for source in source_inputs:
         if not source.is_file():

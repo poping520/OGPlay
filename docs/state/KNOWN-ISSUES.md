@@ -76,6 +76,7 @@
 
 ## 构建与依赖
 
+- **Linux NativeBN**（状态：planned；目标阶段：待定）：Linux 无宿主 OpenSSL SDK，NativeBN 不可用（BN_new 抛 UOE 并记账 `dexvm.native_bn.unavailable`），BigInteger/BigDecimal 相关路径在 Linux 上明确失败。
 - **Linux 窗口依赖**（状态：planned；目标阶段：待定）：Linux 无显示环境可使用 SDL Unix-console；可见窗口构建仍需要 X11 或 Wayland 开发依赖。
 - **hosted CI**（状态：active；目标阶段：持续）：hosted CI（`.github/workflows/ci.yml`）已在 GitHub Actions 运行；最近 3 次 main 推送（2026-10-11、10-12）均在约 1–2 分钟内失败，原因未诊断。本地与测试机结果不替代 hosted CI 状态。
 - **doctest 配置警告**（状态：upstream；目标阶段：持续）：doctest 2.4.11 在 CMake 4.x 配置期产生上游旧 policy deprecation warning，不影响 warnings-as-errors 编译与测试。

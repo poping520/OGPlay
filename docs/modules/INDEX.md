@@ -30,7 +30,6 @@ MODULE.md；能力状态见 [能力账本](../../capabilities.toml)。
 | [`src/guest/icu`](../../src/guest/icu/MODULE.md) | BootDex guest ICU JNI |
 | [`src/guest/io`](../../src/guest/io/MODULE.md) | BootDex IO 平台端点 |
 | [`src/guest/io/java/org/ogplay/io`](../../src/guest/io/java/org/ogplay/io/MODULE.md) | System 诊断输出流 |
-| [`src/guest/math`](../../src/guest/math/MODULE.md) | guest 有界整数算术 |
 | [`src/guest/zip`](../../src/guest/zip/MODULE.md) | guest ZIP native 边界 |
 | [`src/hal`](../../src/hal/MODULE.md) | hal |
 | [`src/hal/android`](../../src/hal/android/MODULE.md) | hal/android |

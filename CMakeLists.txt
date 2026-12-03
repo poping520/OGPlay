@@ -559,6 +559,12 @@ target_link_libraries(ogplay_runtime PUBLIC
     OGPlay::Video
 )
 target_link_libraries(ogplay_runtime PRIVATE OGPlay::Resources OGPlay::Gles OGPlay::Raster ogplay_sqlite)
+if(OGPLAY_HAS_HOST_TLS)
+    target_link_libraries(ogplay_runtime PRIVATE OpenSSL::Host)
+    target_compile_definitions(ogplay_runtime PRIVATE OGPLAY_HAS_HOST_BIGNUM=1)
+else()
+    target_compile_definitions(ogplay_runtime PRIVATE OGPLAY_HAS_HOST_BIGNUM=0)
+endif()
 target_include_directories(ogplay_runtime PRIVATE
     "${OGPLAY_GENERATED_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/src"

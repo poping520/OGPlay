@@ -15,8 +15,8 @@
   - `_Shell`：只声明合并类壳、不声明成员，BootDex 加载后全部成员来自 ROM。
   - 进程内服务类为 `Declare_local_<服务名>_Class`；多类共用的生成函数为
     `Declare<主题>Class`/`Declare<主题>Natives`。
-  物理文件固定为 catalog 加 lang/classloading/reflect/io/icu/regex/zip/nio/net/xml/
-  concurrent/crypto 12 个 family TU；family 向 catalog.h 暴露单类 Declare_* 或多类 Append*，catalog 不含行为。
+  物理文件固定为 catalog 加 lang/math/classloading/reflect/io/icu/regex/zip/nio/net/xml/
+  concurrent/crypto 13 个 family TU；family 向 catalog.h 暴露单类 Declare_* 或多类 Append*，catalog 不含行为。
 - 禁止迁移转发层、misc/common/all TU、字符串 handler id、静态自注册和 android.* 行为。
   flags 只用 access_flags.h 的 kAcc*；反射 modifier mask 使用对应命名常量。
 - java.*、javax.net/xml 与 org.xml.sax 归 core；平台事实只经 CoreIntrinsicServices 注入，
@@ -243,8 +243,28 @@ Posix.mmap/munmap/msync 经 CoreIntrinsicServices 接入进程的 syscall 映射
   证书 verify 执行原版方法。RSA 公钥由 KeyFactory 返回含数学参数的 Conscrypt 对象，EC 保留编码公钥。
   VerifySHA224withRSA 和五种 ECDSA Verify* 仍使用 guest 字段缓存公钥与最多 1 MiB 消息，
   其他已登记 RSA 签名使用 Conscrypt 的增量 EVP 上下文。
-  SHA-224 摘要由 OGPlayCrypto 复用原版 NativeCrypto 摘要 ABI。NativeBN 只提供值转换和 per-VM token。
-  十进制输入保留符号/有效前缀长度，最多 1 MiB、16777216 次 limb 转换；超限明确失败且保留旧值。
+  SHA-224 摘要由 OGPlayCrypto 复用原版 NativeCrypto 摘要 ABI。
+- NativeBN 的 API19 native 由宿主静态 OpenSSL 3.5 BIGNUM 实现；用户确认它属于 libjavacore
+  的 java.math，不在 ADR-0066 密码操作范围内。NativeCrypto、RSA、证书与 guest TLS 路径不变。
+  `BigIntRuntime` 以 per-VM 受检 token 独占 BIGNUM，GC 的 `native-bignums` 表和 teardown 释放；
+  每 VM 延迟创建一个 BN_CTX，全部调用在 VM 执行锁内串行运行，不释放锁。
+  零句柄按原版序号消息抛 NPE，陈旧 token 抛 ISE；每次调用清空并在退出时排空 OpenSSL ERR 队列。
+  除零和不可逆分别抛带 `BigInteger division by zero` / `BigInteger not invertible` 的 ArithmeticException，
+  malloc 错误抛 OOME，其余错误取 OpenSSL 文本抛 ArithmeticException。3.5 的零模数 mod_exp
+  失败不写 ERR，入口显式映射为同一除零异常。
+  word 参数与余数按 ARM32 uint32 对齐；数组按 32 位 limb 编解码，long 取绝对值低 64 位再施加符号，
+  零无负号，负数 bitLength 在绝对值为 2 的幂时减一。hex 输出遵循 OpenSSL 大写整字节格式。
+  div、nnmod、mod_exp、mod_inverse、gcd、generate_prime、exp 使用 BN_CTX 临时值，成功后 swap 提交，
+  别名安全且失败保留目标；add/sub/add_word/mul_word/shift/mul/copy 直接写目标，仅 OOM 失败可改变目标。
+  输入/结果绝对值最多 1 MiB。预算只用长度/BN_num_bits 做 O(1) 预检；超限计算前抛 UOE 并记
+  `dexvm.native_bn.budget`。乘/除/幂上限为 4,194,304 个 64 位 limb 乘积，旧 32 位估算除四向上取整；
+  十进制转换按完整输入长度（含前导零/后缀）的九位分组保守估算三角工作量。左移预检结果位数，零/右移超出位长及 0/±1 的幂走常数路径。
+  nnmod 用输入与模数 limb 乘积，gcd/inverse 用最大 limb 平方乘最大位数，mod_exp 用模数 limb 平方
+  乘 (2×指数位数+1)，这些上限为 2^28；判素用 2×位数×limb 平方×max(64,nchecks)，生成用
+  目标/约束位数上界×limb 立方×64（safe 时 128），上限为 2^33。准入覆盖 4096 位 RSA 模幂/判素和 2048 位生成。
+  素数接口回调为 NULL，RAND 来自宿主；3.5 提高判素轮数下限，与 API19 的 OpenSSL 1.0.1 有预期差异。
+  Linux 无 OpenSSL SDK 时仅可编译，BN_new 明确抛 UOE(`NativeBN requires host OpenSSL`)，
+  并记 `dexvm.native_bn.unavailable`，没有 guest 兜底路径。
 - 未登记能力明确失败：NativeCrypto 的 ENGINE/EC/X509/TLS 长尾、PSS、MD2withRSA、
   DSA/EC KeyFactory/KeyPairGenerator/签名生成、AndroidKeyStore、GCM、其他 Cipher transformation、
   HmacSHA1 之外的 Mac、SHA3、通用 CertPathValidator.PKIX 和撤销检查。BigDecimal 精确解析、

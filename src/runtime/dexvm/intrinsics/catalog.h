@@ -17,6 +17,7 @@ std::vector<std::byte> EncodeCharset(std::u16string_view text, const std::string
 void AppendJavaCrypto(std::vector<IntrinsicClassDecl>& catalog);
 // org.ogplay.security.HostTls: the host TLS engine and host trust behind OGPlayJSSE.
 IntrinsicClassDecl Declare_org_ogplay_security_HostTls_Natives();
+void AppendJavaMath(std::vector<IntrinsicClassDecl>& catalog);
 void AppendJavaLangWrapperNatives(std::vector<IntrinsicClassDecl>& catalog);
 void AppendJavaIoStreams(std::vector<IntrinsicClassDecl>& catalog);
 void AppendJavaIoFiles(std::vector<IntrinsicClassDecl>& catalog);

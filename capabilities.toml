@@ -1753,15 +1753,10 @@ status = "complete"
 test = "tests/dexvm/bootdex_concurrency_tests.cpp; tests/dexvm/bootdex_library_tests.cpp; tests/dexvm/bootdex_datetime_tests.cpp; tests/dexvm/bootdex_security_tests.cpp; tests/dexvm/bootdex_collections_io_tests.cpp; tests/dexvm/bootdex_shutdown_tests.cpp; tests/dexvm/file_vfs_tests.cpp; tests/dexvm/file_streams_tests.cpp; tests/dexvm/file_application_storage_tests.cpp; tests/dexvm/file_assets_resources_tests.cpp; tests/dexvm/file_media_descriptors_tests.cpp; tests/dexvm/file_serialization_tests.cpp; tests/dexvm/gc_tests.cpp; tools.android_payload_current"
 note = "ADR-0034：工具/事件/beans、同步器与 atomic、MessageFormat、内存/Buffer/Filter/Data/Reader/Writer、X500 名字/DER 与 key spec 在 BootDex 执行，状态归 guest 字段；现有 InputStreamReader/OutputStreamWriter adapter 支持六种标准字符集；应用 Charset 和 String 的扩展字符集由 ROM NativeConverter 接 guest ICU 51。完整 formatter、Charset provider API 与证书验证不在此范围。"
 
-[dexvm.native_bn_asn1]
+[dexvm.native_bn]
 status = "complete"
-test = "tests/dexvm/bootdex_concurrency_tests.cpp; tests/dexvm/bootdex_library_tests.cpp; tests/dexvm/bootdex_datetime_tests.cpp; tests/dexvm/bootdex_security_tests.cpp; tests/dexvm/bootdex_collections_io_tests.cpp; tests/dexvm/bootdex_shutdown_tests.cpp; tests/dexvm/gc_tests.cpp"
-note = "NativeBN 分配/释放/拷贝/比较、long/符号/bitLength、大小端数组、二补码、十/十六进制输出与 BN_dec2bn 十进制输入；输入最多 1 MiB、十进制转换最多 16777216 次 limb 操作，超限失败且旧值不变；BigInt 随 GC 与 VM teardown 释放。十六进制输入与其他大数算术明确失败（有限算术见 dexvm.native_bn_arithmetic）。"
-
-[dexvm.native_bn_arithmetic]
-status = "partial"
-test = "tests/runtime/guest_native_values_tests.cpp#DVM-215; tools.android_payload_current"
-note = "有界 BN_add/mul/mul_word/shift/div/exp，服务原版 BigDecimal 数值转换，经值快照桥接 guest libcrypto BIGNUM；输入/结果最多 1 MiB，运算量保守上限 16777216 次 limb 乘积，超限记账失败且旧值不变。其他 NativeBN、Logical/Primality 与完整大数/密码学不支持；Windows/Linux 未实跑。"
+test = "tests/dexvm/bootdex_math_tests.cpp; tools.android_payload_current"
+note = "API19 NativeBN 全部 native 由宿主 OpenSSL 3.5 BIGNUM 实现，覆盖十/十六进制、数组/long 编解码、算术、模运算与素数接口；per-VM token/BN_CTX 随 GC 与 teardown 释放。绝对值最多 1 MiB，工作量预检拒绝并记账；非 OOM 失败不改目标，直接写入操作的 OOM 例外见 MODULE。Linux 无宿主 SDK 时未实现；全部运算持有 VM 执行锁。"
 
 [dexvm.cipher_aes]
 status = "complete"

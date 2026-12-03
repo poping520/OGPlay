@@ -298,6 +298,7 @@ set(OGPLAY_TEST_SOURCES
     tests/dexvm/bootdex_library_tests.cpp
     tests/dexvm/bootdex_datetime_tests.cpp
     tests/dexvm/bootdex_security_tests.cpp
+    tests/dexvm/bootdex_math_tests.cpp
     tests/dexvm/bootdex_collections_io_tests.cpp
     tests/dexvm/bootdex_shutdown_tests.cpp
     tests/dexvm/bootdex_library_fixture.cpp

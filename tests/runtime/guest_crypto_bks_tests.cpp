@@ -775,6 +775,7 @@ TEST_CASE("DVM-105/169/175-180 crypto and BKS use BootDex and real guest libcryp
                     return vm.Call(linker.Class(type).vtable[*slot], args);
                 };
                 const auto expect_exception = [&](const VmCallOutcome& result, const char* descriptor) {
+                    INFO(std::string_view(descriptor));
                     INFO(result.exception_message);
                     REQUIRE(result.exception.IsValid());
                     CHECK(linker.Class(result.exception_class).descriptor == descriptor);
@@ -1211,8 +1212,11 @@ TEST_CASE("DVM-105/169/175-180 crypto and BKS use BootDex and real guest libcryp
                 const auto get_time_zone =
                     linker.FindDirectMethod(time_zone, "getTimeZone", "(Ljava/lang/String;)Ljava/util/TimeZone;");
                 REQUIRE(get_time_zone.has_value());
-                expect_exception(vm.Call(*get_time_zone, std::array{VmValue::Ref(vm.NewStringUtf8("PST"))}),
-                                 "Ljava/lang/UnsupportedOperationException;");
+                const auto pst = vm.Call(*get_time_zone, std::array{VmValue::Ref(vm.NewStringUtf8("PST"))});
+                REQUIRE_MESSAGE(!pst.exception.IsValid(), pst.exception_message);
+                // Pinned 2014a tzdata has PST8PDT, not PST. API19 falls back to GMT for unknown IDs.
+                CHECK(invoke(pst.value.ref, "getRawOffset", "()I", {}).AsInt() == 0);
+                CHECK(vm.StringUtf8(invoke(pst.value.ref, "getID", "()Ljava/lang/String;", {}).ref) == "GMT");
                 const auto hmac_key_bytes = bytes("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b");
                 const auto hmac_key = vm.NewIntrinsicInstance("Ljavax/crypto/spec/SecretKeySpec;");
                 const auto hmac_key_roots = vm.ProtectReferences(std::array{hmac_key_bytes, hmac_key});

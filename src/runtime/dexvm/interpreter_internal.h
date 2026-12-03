@@ -114,6 +114,8 @@ private:
 
 class Interpreter::Impl final {
 public:
+    explicit Impl(core::CapabilityLedger& capability_ledger)
+        : ledger(&capability_ledger), big_ints(&capability_ledger) {}
     DexClassLinker* linker{};
     JavaObjectModel* model{};
     NativeMethodBridge* bridge{};

@@ -33,6 +33,7 @@ std::vector<IntrinsicClassDecl> CoreIntrinsicCatalog(CoreIntrinsicServices servi
         Declare_dalvik_system_VMRuntime_Natives(services),
     };
 
+    AppendJavaMath(catalog);
     AppendJavaLangWrapperNatives(catalog);
     AppendJavaIoStreams(catalog);
     AppendJavaIoFiles(catalog);

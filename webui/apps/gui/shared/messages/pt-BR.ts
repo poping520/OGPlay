@@ -672,7 +672,7 @@ export const messages: Record<string, string> = {
   "setting.orientation.label": "Forçar orientação",
   "setting.mute_unfocused.label": "Silenciar sem foco",
   "setting.google_play.label": "Google Play Store",
-  "setting.google_play.hint": "Simula a Play Store sem conta conectada com uma versão antiga não atualizada dos serviços do Play, que fornece apenas um ID de publicidade com rastreamento limitado. A verificação da assinatura de licença falha; o login do Play Games e as compras no app ficam indisponíveis. Jogos que exigem serviços do Play mais recentes solicitarão uma atualização. Desativar pode impedir alguns jogos de iniciar.",
+  "setting.google_play.hint": "Simula a Play Store e os serviços do Play sem conta conectada, que fornecem apenas um ID de publicidade com rastreamento limitado. A verificação da assinatura de licença falha; o login do Play Games e as compras no app ficam indisponíveis. Desativar pode impedir alguns jogos de iniciar.",
   "setting.google_play_license.label": "Resposta à verificação de licença do Play",
   "setting.google_play_license.hint": "Altera apenas o código de status retornado. Mesmo com o padrão, Licenciado, jogos originais da Play Store falham na verificação da assinatura (assinada com a chave privada do Google); Não licenciado é indicado para jogos sem a verificação de licença. Não foi possível conectar ao servidor deixa a decisão para o jogo.",
   "setting.external_guest_dir.label": "Pasta de montagem guest do pacote de dados",

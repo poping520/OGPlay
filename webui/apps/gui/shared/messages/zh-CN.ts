@@ -673,7 +673,7 @@ export const messages: Record<string, string> = {
   "setting.orientation.label": "强制方向",
   "setting.mute_unfocused.label": "失焦静音",
   "setting.google_play.label": "Google Play 商店",
-  "setting.google_play.hint": "模拟未登录账号的 Play 商店，含未更新的旧版 Play 服务，仅提供广告 ID（限制广告跟踪）。授权验签失败，Play 游戏登录和内购不可用；依赖新版 Play 服务的游戏会提示更新。关闭可能导致部分游戏无法启动。",
+  "setting.google_play.hint": "模拟未登录账号的 Play 商店和 Play 服务，仅提供广告 ID（限制广告跟踪）。授权验签失败，Play 游戏登录和内购不可用。关闭可能导致部分游戏无法启动。",
   "setting.google_play_license.label": "Play 授权验证响应",
   "setting.google_play_license.hint": "只改变返回的状态码；默认返回“已授权”，但原版商店游戏仍会验签失败（Google 私钥签名）；“未授权”适合去除授权校验的游戏。“无法连接服务器”由游戏决定是否放行。",
   "setting.external_guest_dir.label": "数据包 guest 挂载目录",

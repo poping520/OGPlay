@@ -1429,7 +1429,7 @@ TEST_CASE("Google Play advertising ID resolves binds and answers ROM Parcel tran
         REQUIRE(bind() == 1);
         f.On(base, "unbindService", "(Landroid/content/ServiceConnection;)V", {VmValue::Ref(connection)});
         for (const auto action :
-             {"com.google.android.c2dm.intent.REGISTER", "com.google.android.gms.games.service.START"}) {
+             {"com.google.android.c2dm.intent.REGISTER", "com.google.android.gms.auth.api.signin.service.START"}) {
             f.On(intent, "setComponent", "(Landroid/content/ComponentName;)Landroid/content/Intent;",
                  {VmValue::Ref(VmObjectRef{})});
             f.On(intent, "setAction", "(Ljava/lang/String;)Landroid/content/Intent;",
@@ -1447,5 +1447,134 @@ TEST_CASE("Google Play advertising ID resolves binds and answers ROM Parcel tran
         CHECK_FALSE(f.On(manager, "resolveContentProvider", "(Ljava/lang/String;I)Landroid/content/pm/ProviderInfo;",
                          {VmValue::Ref(f.vm.NewStringUtf8("com.google.android.gms.chimera")), VmValue::Int(0)})
                         .ref.IsValid());
+    }
+}
+
+TEST_CASE("Google Play sign-in services refuse connections with a resolvable SIGN_IN_REQUIRED") {
+    constexpr auto broker = "com.google.android.gms.common.internal.IGmsServiceBroker";
+    constexpr auto callbacks_descriptor = "com.google.android.gms.common.internal.IGmsCallbacks";
+    constexpr auto package_name = "com.google.android.gms";
+
+    struct PostInit {
+        int code{-1}, status{-1};
+        bool service{true};
+        std::string target_package;
+        int activity{};
+    };
+
+    for (const auto backend : ogplay::test::InterpreterBackends()) {
+        VmObjectRef delivered;
+        std::string connected_class;
+        PostInit post;
+        auto connection_class = IntrinsicClassBuilder::Class("Ltest/GmsConnection;", "Ljava/lang/Object;",
+                                                             {"Landroid/content/ServiceConnection;"});
+        connection_class.Constructor("()V", [](IntrinsicContext&) { return VmValue::Void(); });
+        connection_class.VirtualMethod(
+            "onServiceConnected", "(Landroid/content/ComponentName;Landroid/os/IBinder;)V",
+            [&](IntrinsicContext& call) {
+                delivered = call.arguments[1].ref;
+                connected_class =
+                    call.vm.StringUtf8(ogplay::runtime::android_intrinsics::CallAndroidMethod(
+                                           call.vm, call.arguments[0].ref, "getClassName", "()Ljava/lang/String;")
+                                           .ref);
+                return VmValue::Void();
+            });
+        connection_class.VirtualMethod("onServiceDisconnected", "(Landroid/content/ComponentName;)V",
+                                       [](IntrinsicContext&) { return VmValue::Void(); });
+        auto callbacks_class = IntrinsicClassBuilder::Class("Ltest/GmsCallbacks;", "Landroid/os/Binder;");
+        callbacks_class.Constructor("()V", [](IntrinsicContext& call) {
+            const auto init = call.vm.Linker().FindDirectMethod(
+                call.vm.Linker().ResolveDescriptor("Landroid/os/Binder;"), "<init>", "()V");
+            REQUIRE(init);
+            CHECK_FALSE(call.vm.Call(*init, std::array{VmValue::Ref(call.receiver)}).exception.IsValid());
+            return VmValue::Void();
+        });
+        callbacks_class.VirtualMethod(
+            "onTransact", "(ILandroid/os/Parcel;Landroid/os/Parcel;I)Z", [&](IntrinsicContext& call) {
+                using ogplay::runtime::android_intrinsics::CallAndroidMethod;
+                auto& vm = call.vm;
+                const auto data = call.arguments[1].ref;
+                post.code = call.arguments[0].AsInt();
+                CallAndroidMethod(vm, data, "enforceInterface", "(Ljava/lang/String;)V",
+                                  {VmValue::Ref(vm.NewStringUtf8(callbacks_descriptor))});
+                post.status = CallAndroidMethod(vm, data, "readInt", "()I").AsInt();
+                post.service = CallAndroidMethod(vm, data, "readStrongBinder", "()Landroid/os/IBinder;").ref.IsValid();
+                REQUIRE(CallAndroidMethod(vm, data, "readInt", "()I").AsInt() == 1);
+                const auto bundle = CallAndroidMethod(vm, data, "readBundle", "()Landroid/os/Bundle;").ref;
+                const auto bundle_root = vm.ProtectReferences(std::array{bundle});
+                const auto pending =
+                    CallAndroidMethod(vm, bundle, "getParcelable", "(Ljava/lang/String;)Landroid/os/Parcelable;",
+                                      {VmValue::Ref(vm.NewStringUtf8("pendingIntent"))})
+                        .ref;
+                REQUIRE(pending.IsValid());
+                const auto pending_root = vm.ProtectReferences(std::array{pending});
+                post.target_package =
+                    vm.StringUtf8(CallAndroidMethod(vm, pending, "getTargetPackage", "()Ljava/lang/String;").ref);
+                post.activity = CallAndroidMethod(vm, pending, "isActivity", "()Z").AsInt();
+                // Sending the account picker drops it like the user backing out.
+                CallAndroidMethod(vm, pending, "send", "()V");
+                return VmValue::Int(1);
+            });
+        AndroidValueVm f(backend, {std::move(connection_class).Build(), std::move(callbacks_class).Build()});
+        f.context->service_inventory_known = true;
+        f.context->google_play = true;
+        const auto base = f.New("Landroid/content/Context;");
+        const auto base_root = f.vm.ProtectReferences(std::array{base});
+        const auto manager = f.On(base, "getPackageManager", "()Landroid/content/pm/PackageManager;").ref;
+        const auto manager_root = f.vm.ProtectReferences(std::array{manager});
+        const auto connection = f.New("Ltest/GmsConnection;");
+        const auto connection_root = f.vm.ProtectReferences(std::array{connection});
+        const auto callbacks = f.New("Ltest/GmsCallbacks;");
+        const auto callbacks_root = f.vm.ProtectReferences(std::array{callbacks});
+        for (const auto& [action, service_name] :
+             {std::pair{"com.google.android.gms.games.service.START",
+                        "com.google.android.gms.games.service.GamesAndroidService"},
+              std::pair{"com.google.android.gms.plus.service.START", "com.google.android.gms.plus.service.PlusService"},
+              std::pair{"com.google.android.gms.signin.service.START",
+                        "com.google.android.gms.signin.service.SignInService"}}) {
+            const auto intent =
+                f.New("Landroid/content/Intent;", "(Ljava/lang/String;)V", {VmValue::Ref(f.vm.NewStringUtf8(action))});
+            const auto intent_root = f.vm.ProtectReferences(std::array{intent});
+            f.On(intent, "setPackage", "(Ljava/lang/String;)Landroid/content/Intent;",
+                 {VmValue::Ref(f.vm.NewStringUtf8(package_name))});
+            const auto list = f.On(manager, "queryIntentServices", "(Landroid/content/Intent;I)Ljava/util/List;",
+                                   {VmValue::Ref(intent), VmValue::Int(0)})
+                                  .ref;
+            CHECK(f.On(list, "size", "()I").AsInt() == 1);
+            delivered = VmObjectRef{};
+            // GmsClientSupervisor binds with AUTO_CREATE | ADJUST_WITH_ACTIVITY | 0x1000.
+            REQUIRE(f.On(base, "bindService", "(Landroid/content/Intent;Landroid/content/ServiceConnection;I)Z",
+                         {VmValue::Ref(intent), VmValue::Ref(connection), VmValue::Int(4225)})
+                        .AsInt() == 1);
+            const auto error = DispatchFixtureMessages(f.vm, *f.context);
+            REQUIRE_MESSAGE(!error, error.value_or(""));
+            REQUIRE(delivered.IsValid());
+            const auto delivered_root = f.vm.ProtectReferences(std::array{delivered});
+            CHECK(connected_class == service_name);
+            // Per-API broker calls of 2014 clients and getService (46) all start with the callbacks binder.
+            for (const int transaction : {4, 46}) {
+                post = {};
+                const auto data = f.Static("Landroid/os/Parcel;", "obtain", "()Landroid/os/Parcel;").ref;
+                const auto data_root = f.vm.ProtectReferences(std::array{data});
+                const auto reply = f.Static("Landroid/os/Parcel;", "obtain", "()Landroid/os/Parcel;").ref;
+                const auto reply_root = f.vm.ProtectReferences(std::array{reply});
+                f.On(data, "writeInterfaceToken", "(Ljava/lang/String;)V", {VmValue::Ref(f.vm.NewStringUtf8(broker))});
+                f.On(data, "writeStrongBinder", "(Landroid/os/IBinder;)V", {VmValue::Ref(callbacks)});
+                f.On(data, "writeInt", "(I)V", {VmValue::Int(6111000)});
+                f.On(data, "writeString", "(Ljava/lang/String;)V", {VmValue::Ref(f.vm.NewStringUtf8("probe"))});
+                CHECK(f.On(delivered, "transact", "(ILandroid/os/Parcel;Landroid/os/Parcel;I)Z",
+                           {VmValue::Int(transaction), VmValue::Ref(data), VmValue::Ref(reply), VmValue::Int(0)})
+                          .AsInt() == 1);
+                f.On(reply, "readException", "()V");
+                CHECK(post.code == 1);
+                CHECK(post.status == 4);
+                CHECK_FALSE(post.service);
+                CHECK(post.target_package == package_name);
+                CHECK(post.activity == 1);
+                f.On(data, "recycle", "()V");
+                f.On(reply, "recycle", "()V");
+            }
+            f.On(base, "unbindService", "(Landroid/content/ServiceConnection;)V", {VmValue::Ref(connection)});
+        }
     }
 }

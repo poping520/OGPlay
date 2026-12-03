@@ -2315,6 +2315,9 @@ constexpr int kBindAutoCreate = 0x0001;
 constexpr int kBindDebugUnbind = 0x0002;
 // ContextImpl adds this flag to legacy non-activity bindings.
 constexpr int kBindWaivePriority = 0x0020;
+// GmsClientSupervisor binds with 4225: AUTO_CREATE, ADJUST_WITH_ACTIVITY and the API 29
+// BIND_INCLUDE_CAPABILITIES bit, which API19 ActiveServices ignores. Both only tune process priority.
+constexpr int kGmsBindPriorityFlags = 0x0080 | 0x1000;
 
 auto FindRomServiceByToken(DexVmAndroidContext& context, dx::VmObjectRef token) {
     if (!token.IsValid()) return context.rom_services.end();
@@ -3003,7 +3006,7 @@ void AddLocalActivityBindingMethods(dx::IntrinsicClassBuilder& builder, const Co
                 CallAndroidMethod(vm, intent, "getComponent", "()Landroid/content/ComponentName;").ref;
             if (const auto* target = MatchGooglePlayService(vm, intent); target && context->google_play) {
                 const auto flags = call.arguments[5].AsInt();
-                if ((flags & ~(kBindAutoCreate | kBindDebugUnbind | kBindWaivePriority)) != 0)
+                if ((flags & ~(kBindAutoCreate | kBindDebugUnbind | kBindWaivePriority | kGmsBindPriorityFlags)) != 0)
                     UnsupportedLocalService(vm, "unsupported local bind flags");
                 if (context->process_stopping || !context->application_enabled || !(flags & kBindAutoCreate))
                     return dx::VmValue::Int(0);

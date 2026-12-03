@@ -167,7 +167,7 @@ calling identity 固定为进程 UID/PID，StrictMode mask 按执行上下文隔
 | Notification | ROM Notification/NotificationManager 持有字段、构造、extras 与本地 Parcel 值；本地 INotificationManager 按当前包 tag/id 保存通知并支持取消。展示记 UI 降级，跨包访问检查 UID；无系统展示、声音、点击或持久库存 |
 | SMS | SmsManager 和 SmsMessage 来自原样的 telephony-common.jar。PDU 由 ROM 解析。本地 ISms 对获准查询返回无 SIM、无 IMS 状态，获准发送请求记账拒绝。无 Phone/RIL、SIM 存储或短信传输 |
 | NFC | ROM NfcAdapter 经 IPackageManager 查询 NFC feature，缺席时 NfcManager 捕获 UOE，默认适配器为 null；无监听或通信 |
-| PendingIntent/AlarmManager | 当前 APK 的单 Activity/service/broadcast 令牌，创建只保存 Intent 快照及匹配身份。ROM Intent 处理快照、filterEquals、replaceExtras 和发送时的 fillIn。已取消令牌返回 START_CANCELED，ONE_SHOT 先失效后发送。发送使用正常的进程内 Activity、Service 和广播入口；广播完成回调等待接收器完成。闹钟按令牌替换或取消，主 Looper 使用统一 Clock 区分 RTC 和 elapsedRealtime，按窗口起点触发，补算重复次数并附带 EXTRA_ALARM_COUNT。条目随进程清理，无持久化或进程外唤醒。selector、content MIME 推断、跨包解析和 Parcel 仍受现有边界约束。 |
+| PendingIntent/AlarmManager | 当前 APK 的单 Activity/service/broadcast 令牌（另有上文 GMS 登录 PendingIntent，仅它可经 startActivityIntentSender 启动），创建只保存 Intent 快照及匹配身份。ROM Intent 处理快照、filterEquals、replaceExtras 和发送时的 fillIn。已取消令牌返回 START_CANCELED，ONE_SHOT 先失效后发送。发送使用正常的进程内 Activity、Service 和广播入口；广播完成回调等待接收器完成。闹钟按令牌替换或取消，主 Looper 使用统一 Clock 区分 RTC 和 elapsedRealtime，按窗口起点触发，补算重复次数并附带 EXTRA_ALARM_COUNT。条目随进程清理，无持久化或进程外唤醒。selector、content MIME 推断、跨包解析和 Parcel 仍受现有边界约束。 |
 | Connectivity/Wifi | ROM ConnectivityManager 使用本地 IConnectivityManager。支持的类型取自 framework-res 的 networkAttributes，保留 Wi-Fi 和 GSM 移动系列。Wi-Fi 默认开启但断开，无 SIM 的移动网络断开、不可用、subtype UNKNOWN；活动网络为 null。NetworkInfo 查询需 ACCESS_NETWORK_STATE，返回原版对象并按 API19 对缺席类型返回 null。getConnectionInfo 需 ACCESS_WIFI_STATE，返回断开的 WifiInfo；初次注册可收到断开的粘性广播。Wifi 开关归会话。会话 socket 栈为联网模式且 Wi-Fi 开启时同一事实改为已连接 Wi-Fi：活动网络、类型 1 与粘性广播为 CONNECTED（extraInfo 为带引号的 SSID "OGPlay"，无 noConnectivity），isActiveNetworkMetered 为 false，活动 LinkProperties 接口为 wlan0，WifiInfo 带 SSID、BSSID、RSSI、链路速率、设备 IPv4 与 COMPLETED；关闭 Wi-Fi 即断开。 |
 | USB/备份 | ROM UsbManager 使用本地 IUsbManager，设备列表为空，配件缺席，打开设备或配件返回 null，权限查询 false。USB 管理权限不授予普通 APK，设备权限 PendingIntent 投递显式失败。ROM BackupManager 保留服务缺席语义，备份请求不排队，恢复请求返回 -1、无恢复会话。 |
 | AppOps | ROM AppOpsManager 经本地 IAppOpsService 查询包名归属和操作模式，默认模式与切换码由 ROM 提供。会话内记录操作、客户端令牌与监听器，使用统一 Clock；模式变更直接通知本地回调。普通 APK 的统计查询与全局重置经 AMS 拒绝。无持久化或跨进程服务。 |
@@ -201,13 +201,22 @@ provider 保留最新请求；已登记的回调和请求由会话强持有。�
 会话根保活。进程与任务查询沿 ROM Activity 栈及注入的内存事实。
 Google Services Framework（`com.google.android.gsf`）只在 `google_play` 开启时预装，用户已停用；UID 10001。
 
+Google Play 范围：只模拟“装有商店、预装已更新的 Play 服务、未登录 Google 账号”的设备事实，由 `google_play`
+开关控制。GMS 取 KitKat 可得的最终版本系列（23.30.x），客户端可用性检查得 SUCCESS，不触发更新、获取或启用
+Play 服务的提示；进程内只提供广告 ID 服务，以及按未登录状态拒绝连接的 Play 游戏、Plus 与 GoogleApiClient 登录
+服务（连接得可解析的 SIGN_IN_REQUIRED，登录界面打开即视为用户退出）。Google 登录（auth.api.signin）、推送、定位、
+Firebase 远程、Dynamite 模块等其他 GMS 能力以及真实授权、购买一律不实现，缺席服务按下文绑定失败、查询为空，
+客户端得 API_UNAVAILABLE 后自行降级。
+扩展 GMS 能力或改变上述设备事实须先与用户确认。
+
 | 设备事实/行为 | 开启 | 关闭 |
 | --- | --- | --- |
 | com.android.vending | 已安装、启用的系统应用；UID 10002、versionCode 80290013、versionName 4.9.13、targetSdk 19、/system/priv-app/Phonesky.apk，无 sharedUserId | 不存在，单包查询 NameNotFound |
 | com.google.android.gsf | 已安装、用户停用 | 不存在，单包查询 NameNotFound |
-| com.google.android.gms | 已安装、启用的旧版系统包；UID 10003、versionCode 4452036、versionName 4.4.52 (1174655-036)、/system/priv-app/PrebuiltGmsCore.apk；复用 vending 证书，客户端要求新版时得到 SERVICE_VERSION_UPDATE_REQUIRED | 不存在，单包查询 NameNotFound |
+| com.google.android.gms | 已安装、启用的系统包；UID 10003、versionCode 233013000、versionName 23.30.13 (000300-552628474)、/system/priv-app/PrebuiltGmsCore.apk；复用 vending 证书，客户端版本检查得 SUCCESS | 不存在，单包查询 NameNotFound |
 | LVL / IAB v3 / IAB v2 | queryIntentServices/resolveService 发布 vending 已声明服务，绑定本地服务；LVL 按设置回答（签名无效），计费不可用 | 查询为空、绑定失败，LVL 客户端走 RETRY |
 | market: VIEW | 解析为 exported/enabled 的 LaunchUrlHandlerActivity（DEFAULT/BROWSABLE）；启动记录 kind=play_store、scheme/host 后静默成功，不切换 Activity；for-result 随即回送 RESULT_CANCELED | 解析为空，启动抛 ActivityNotFoundException |
+| Play 游戏 / Plus / 登录 | 服务可查询、可绑定；连接回调 SIGN_IN_REQUIRED，附 GMS 账号选择 PendingIntent；启动它记录 kind=play_services_sign_in 后静默成功，for-result 随即回送 RESULT_CANCELED | 查询为空、绑定失败 |
 | Google 账户 / 安装来源 | 零账户 / 当前 APK 的 installer 为 null | 同左 |
 
 商店的三个 exported/enabled 服务组件为 LicensingService、InAppBillingService 和 MarketBillingService，
@@ -220,9 +229,18 @@ action 为 `com.google.android.gms.ads.identifier.service.START`；与商店服�
 `com.google.android.gms.ads.identifier.internal.IAdvertisingIdService`：事务 1 返回全零 UUID，
 事务 2 消费 boolean 并返回 true（限制广告跟踪），事务 6 返回 false；回包均先 writeNoException，
 其他事务交 ROM Binder.onTransact。不读取宿主标识，不保存额外状态。
+GMS 另声明 `com.google.android.gms.games.service.GamesAndroidService`、`com.google.android.gms.plus.service.PlusService`
+和 `com.google.android.gms.signin.service.SignInService`，action 分别为 games/plus/signin 的 `service.START`；
+绑定接受 GmsClientSupervisor 的 4225 flags（ADJUST_WITH_ACTIVITY 与 API 19 忽略的 0x1000 只影响优先级）。
+三者共用 `com.google.android.gms.common.internal.IGmsServiceBroker` 本地 Binder：任何调用事务（旧客户端的
+按 API 方法与 getService 46）只读取接口令牌和首个 IGmsCallbacks Binder，回包 writeNoException 后同步调用其
+onPostInitComplete（事务 1）：状态 4、无服务 Binder、Bundle 的 `pendingIntent` 为 GMS 所有的 Activity
+PendingIntent（组件 AccountPickerActivity，getTargetPackage 为 GMS，UID 10003）。该 PendingIntent 经
+startActivityIntentSender 或 send 启动均不创建 Activity：请求码 ≥0 时向调用 Activity 回送 RESULT_CANCELED，
+与商店链接一致；GameHelper 等客户端据此记为用户取消登录，不弹错误框。
 GMS APK 路径仅为元数据，不提供代码或资源，`createPackageContext` 经 ROM 资源加载失败抛
-NameNotFoundException。其他 GMS action、组件与 provider（含 chimera）不存在，查询为空、绑定失败；
-Play 游戏、GMS 推送/定位、Firebase 远程及 Dynamite 模块均不可用。无账户、真实授权、购买或推送。
+NameNotFoundException。其他 GMS action、组件与 provider（含 chimera、auth.api.signin）不存在，查询为空、
+绑定失败；GMS 推送/定位、Firebase 远程及 Dynamite 模块均不可用。无账户、真实授权、购买或推送。
 
 本包启用的同进程 provider 由 ROM ActivityThread 按 initOrder 安装，AMS 按 authority 登记。
 本地 IContentService 按 authority 与路径匹配观察者，使用 ROM ContentObserver transport 分发。
@@ -327,7 +345,7 @@ pacer 自身的等待也不作为普通 guest 阻塞。主线程进入 guest 等
 允许继续步进。登记的 Java 生产者也可在 native 方法中直接调用 `eglSwapBuffers`（游戏常跳过 Java swap）：
 同一宿主线程对登记 surface 的成功原生 swap 与 Java swap 等价，计为该帧完成并等待下一次放行；节流未生效时改用帧率上限。
 未登记的原生 EGL 边界线程沿自身 FramePacer；原生拥有的 JNI 附着线程调用 EGL 时保留原有单向 pacer，均不纳入 Java 线程的双向同步，避免其进程级循环反向依赖 Clock。只有活的 EGL window surface 登记生产者，pbuffer 不参与帧等待。
-等待生产者时不持 VM 锁。到达等待预算后，按生产者记录一次等待时长并放行 Clock，
+等待生产者时不持 VM 锁。到达等待预算（实时步进 250 ms，手动步进 30 秒）后，按生产者记录一次等待时长并放行 Clock，
 该生产者在下一次 swap 或可观测阻塞后重新参与双向同步。
 
 Handler、Looper、MessageQueue 和 Choreographer 由 ROM 执行。主 Looper 持续派发；宿主推进 Clock，

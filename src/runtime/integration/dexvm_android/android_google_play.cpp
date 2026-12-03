@@ -17,15 +17,20 @@ namespace {
 
 constexpr auto kPlayLicensingService = "Lorg/ogplay/framework/LocalPlayLicensingService;";
 constexpr auto kPlayLicensingResponse = "Lorg/ogplay/framework/LocalPlayLicensingResponse;";
+constexpr auto kGmsServiceBroker = "Lorg/ogplay/framework/LocalGmsServiceBroker;";
+constexpr auto kGmsServiceBrokerDescriptor = "com.google.android.gms.common.internal.IGmsServiceBroker";
+constexpr auto kGmsCallbacksDescriptor = "com.google.android.gms.common.internal.IGmsCallbacks";
 constexpr GooglePlaySystemPackage kSystemPackages[]{
     {"com.google.android.gsf", 10001, 19, "4.4.4", "com.google.uid.shared", 19,
      "/system/app/GoogleServicesFramework.apk", false},
     {kPlayStorePackage, 10002, 80290013, "4.9.13", "", 19, "/system/priv-app/Phonesky.apk", true,
      kGooglePlayStoreCertificate},
-    // Google Play services 4.4.52 (May 2014), APK variant 1174655-036 / 4452036:
-    // https://www.apkmirror.com/apk/google-inc/google-play-services/google-play-services-4-4-52-3-release/
-    {kGooglePlayServicesPackage, 10003, 4452036, "4.4.52 (1174655-036)", "", 19, "/system/priv-app/PrebuiltGmsCore.apk",
-     true, kGooglePlayStoreCertificate},
+    // Google Play services 23.30.13 (Aug 2023), the final 23.30 series KitKat receives, Android 4.4+ variant
+    // 000300-552628474 / 233013000:
+    // https://android-developers.googleblog.com/2023/07/google-play-services-discontinuing-updates-for-kitkat.html
+    // https://www.apkmirror.com/apk/google-inc/google-play-services/google-play-services-23-30-13-release/
+    {kGooglePlayServicesPackage, 10003, 233013000, "23.30.13 (000300-552628474)", "", 19,
+     "/system/priv-app/PrebuiltGmsCore.apk", true, kGooglePlayStoreCertificate},
 };
 constexpr GooglePlayService kServices[]{
     {kPlayStorePackage, "com.android.vending.licensing.LicensingService",
@@ -40,6 +45,15 @@ constexpr GooglePlayService kServices[]{
     {kGooglePlayServicesPackage, "com.google.android.gms.ads.identifier.service.AdvertisingIdService",
      "com.google.android.gms.ads.identifier.service.START", "Lorg/ogplay/framework/LocalAdvertisingIdService;",
      "com.google.android.gms.ads.identifier.internal.IAdvertisingIdService"},
+    // Sign-in backed APIs reach GMS through IGmsServiceBroker. No Google account is signed in, so each
+    // connection fails with a resolvable SIGN_IN_REQUIRED; GoogleApiClient connects the signin client
+    // before any API whose client requires sign-in.
+    {kGooglePlayServicesPackage, "com.google.android.gms.games.service.GamesAndroidService",
+     "com.google.android.gms.games.service.START", kGmsServiceBroker, kGmsServiceBrokerDescriptor},
+    {kGooglePlayServicesPackage, "com.google.android.gms.plus.service.PlusService",
+     "com.google.android.gms.plus.service.START", kGmsServiceBroker, kGmsServiceBrokerDescriptor},
+    {kGooglePlayServicesPackage, "com.google.android.gms.signin.service.SignInService",
+     "com.google.android.gms.signin.service.START", kGmsServiceBroker, kGmsServiceBrokerDescriptor},
 };
 constexpr auto kAdvertisingIdDescriptor = "com.google.android.gms.ads.identifier.internal.IAdvertisingIdService";
 constexpr auto kPlayLicensingAction = "com.android.vending.licensing.ILicensingService";
@@ -398,6 +412,66 @@ Decl Declare_local_AdvertisingIdService_Class(const Context&) {
         return dx::VmValue::Int(1);
     });
     return std::move(builder).Build();
+}
+
+Decl Declare_local_GmsServiceBroker_Class(const Context& context) {
+    auto builder = dx::IntrinsicClassBuilder::Class(kGmsServiceBroker, "Landroid/os/Binder;");
+    builder.VirtualMethod("onTransact", kBinderTransactSignature, [context](dx::IntrinsicContext& call) {
+        // Every broker method, from the per-API calls of 2014 clients to getService (46), starts with the
+        // IGmsCallbacks binder; the remaining request arguments are not needed to refuse the connection.
+        constexpr std::int32_t kLastCallTransaction = 0x00ffffff;
+        const auto transaction = call.arguments[0].AsInt();
+        if (transaction < 1 || transaction > kLastCallTransaction) return CallBinderOnTransact(call);
+        auto& vm = call.vm;
+        const auto data = dx::IntrinsicCall(call).NonNullRef(1, "data");
+        const auto reply = dx::IntrinsicCall(call).NonNullRef(2, "reply");
+        static_cast<void>(CallAndroidMethod(vm, data, "enforceInterface", "(Ljava/lang/String;)V",
+                                            {dx::VmValue::Ref(vm.NewStringUtf8(kGmsServiceBrokerDescriptor))}));
+        const auto callbacks = CallAndroidMethod(vm, data, "readStrongBinder", "()Landroid/os/IBinder;").ref;
+        if (!callbacks.IsValid()) throw dx::VmJavaThrow{"Ljava/lang/NullPointerException;", "callbacks == null"};
+        const auto callbacks_root = vm.ProtectReferences(std::array{callbacks});
+        static_cast<void>(CallAndroidMethod(vm, reply, "writeNoException", "()V"));
+
+        // IGmsCallbacks.onPostInitComplete(int statusCode, IBinder service, Bundle resolution).
+        constexpr std::int32_t kSignInRequired = 4;
+        const auto pending = NewGooglePlayServicesSignInIntent(vm, context);
+        const auto pending_root = vm.ProtectReferences(std::array{pending});
+        const auto bundle = NewPlatformObject(vm, "Landroid/os/Bundle;", "()V", {});
+        const auto bundle_root = vm.ProtectReferences(std::array{bundle});
+        static_cast<void>(
+            CallAndroidMethod(vm, bundle, "putParcelable", "(Ljava/lang/String;Landroid/os/Parcelable;)V",
+                              {dx::VmValue::Ref(vm.NewStringUtf8("pendingIntent")), dx::VmValue::Ref(pending)}));
+        const auto request = ObtainParcel(vm);
+        const auto request_root = vm.ProtectReferences(std::array{request});
+        const auto response = ObtainParcel(vm);
+        const auto response_root = vm.ProtectReferences(std::array{response});
+        static_cast<void>(CallAndroidMethod(vm, request, "writeInterfaceToken", "(Ljava/lang/String;)V",
+                                            {dx::VmValue::Ref(vm.NewStringUtf8(kGmsCallbacksDescriptor))}));
+        static_cast<void>(CallAndroidMethod(vm, request, "writeInt", "(I)V", {dx::VmValue::Int(kSignInRequired)}));
+        static_cast<void>(CallAndroidMethod(vm, request, "writeStrongBinder", "(Landroid/os/IBinder;)V",
+                                            {dx::VmValue::Ref(dx::VmObjectRef{})}));
+        static_cast<void>(CallAndroidMethod(vm, request, "writeInt", "(I)V", {dx::VmValue::Int(1)}));
+        static_cast<void>(CallAndroidMethod(vm, bundle, "writeToParcel", "(Landroid/os/Parcel;I)V",
+                                            {dx::VmValue::Ref(request), dx::VmValue::Int(0)}));
+        static_cast<void>(CallAndroidMethod(
+            vm, callbacks, "transact", kBinderTransactSignature,
+            {dx::VmValue::Int(1), dx::VmValue::Ref(request), dx::VmValue::Ref(response), dx::VmValue::Int(0)}));
+        static_cast<void>(CallAndroidMethod(vm, request, "recycle", "()V"));
+        static_cast<void>(CallAndroidMethod(vm, response, "recycle", "()V"));
+        if (auto* logger = vm.Log())
+            logger->Write(core::LogLevel::info, "runtime.android.google_play", "Play services sign-in required", {},
+                          {{"transaction", std::to_string(transaction)}, {"status", "SIGN_IN_REQUIRED"}},
+                          {.mode = core::RateLimitMode::first_and_count});
+        return dx::VmValue::Int(1);
+    });
+    return std::move(builder).Build();
+}
+
+void LogIgnoredGooglePlayServicesActivity(dx::Interpreter& vm, std::int32_t request_code) {
+    if (auto* logger = vm.Log())
+        logger->Write(core::LogLevel::info, "runtime.android.google_play", "ignored Play services sign-in", {},
+                      {{"kind", "play_services_sign_in"}, {"request_code", std::to_string(request_code)}},
+                      {.mode = core::RateLimitMode::first_and_count});
 }
 
 }  // namespace ogplay::runtime::android_intrinsics

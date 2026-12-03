@@ -1140,10 +1140,11 @@ TEST_CASE("PackageManager exposes user-disabled system package metadata through 
             f.On(manager, "getPackageInfo", package_info, {VmValue::Ref(gms), VmValue::Int(0x40)}).ref;
         const auto gms_info_root = f.vm.ProtectReferences(std::array{play_services});
         REQUIRE(play_services.IsValid());
-        CHECK(PackageField(f, play_services, "versionCode", "I") == 4452036);
-        CHECK(PackageField(f, play_services, "versionCode", "I") < 12451000);
+        CHECK(PackageField(f, play_services, "versionCode", "I") == 233013000);
+        // Client libraries compare versionCode / 1000 with GOOGLE_PLAY_SERVICES_VERSION_CODE (12451000 since 2018).
+        CHECK(PackageField(f, play_services, "versionCode", "I") / 1000 >= 12451000 / 1000);
         CHECK(f.vm.StringUtf8(PackageRef(f, play_services, "versionName", "Ljava/lang/String;")) ==
-              "4.4.52 (1174655-036)");
+              "23.30.13 (000300-552628474)");
         const auto gms_app = PackageRef(f, play_services, "applicationInfo", "Landroid/content/pm/ApplicationInfo;");
         CHECK(PackageField(f, gms_app, "enabled", "Z") == 1);
         CHECK((PackageField(f, gms_app, "flags", "I") & flag_system) != 0);

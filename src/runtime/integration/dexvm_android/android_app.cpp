@@ -937,9 +937,6 @@ Decl Declare_local_ActivityService_Class(const Context& context) {
             std::pair{
                 "startActivityWithConfig",
                 "(Landroid/app/IApplicationThread;Ljava/lang/String;Landroid/content/Intent;Ljava/lang/String;Landroid/os/IBinder;Ljava/lang/String;IILandroid/content/res/Configuration;Landroid/os/Bundle;I)I"},
-            std::pair{
-                "startActivityIntentSender",
-                "(Landroid/app/IApplicationThread;Landroid/content/IntentSender;Landroid/content/Intent;Ljava/lang/String;Landroid/os/IBinder;Ljava/lang/String;IIILandroid/os/Bundle;)I"},
         }) {
         RejectUnsupportedServiceMethod(builder, "android.app.IActivityManager", name, descriptor);
     }
@@ -956,7 +953,10 @@ Decl Declare_local_ActivityService_Class(const Context& context) {
                           });
     builder.VirtualMethod("getUidForIntentSender", "(Landroid/content/IIntentSender;)I",
                           [context, pending](dx::IntrinsicContext& call) {
-                              return dx::VmValue::Int(pending(call) ? static_cast<int>(context->application_uid) : -1);
+                              const auto* record = pending(call);
+                              if (!record) return dx::VmValue::Int(-1);
+                              const auto* play = FindGooglePlaySystemPackage(context, record->creator_package);
+                              return dx::VmValue::Int(play ? play->uid : static_cast<int>(context->application_uid));
                           });
     builder.VirtualMethod("isIntentSenderAnActivity", "(Landroid/content/IIntentSender;)Z",
                           [pending](dx::IntrinsicContext& call) {
@@ -1446,6 +1446,10 @@ int SendPendingIntent(dx::Interpreter& vm, const Context& context, dx::VmObjectR
             finish = false;
             break;
         case kIntentSenderActivity:
+            if (record.creator_package == kGooglePlayServicesPackage) {
+                LogIgnoredGooglePlayServicesActivity(vm, -1);
+                break;
+            }
             static_cast<void>(CallAndroidMethod(
                 vm, am, "startActivity",
                 "(Landroid/app/IApplicationThread;Ljava/lang/String;Landroid/content/Intent;Ljava/lang/String;"
@@ -1579,6 +1583,23 @@ int SendPendingIntent(dx::Interpreter& vm, const Context& context, dx::VmObjectR
     }
 }
 }  // namespace
+
+dx::VmObjectRef NewGooglePlayServicesSignInIntent(dx::Interpreter& vm, const Context& context) {
+    const auto intent = NewPlatformObject(vm, "Landroid/content/Intent;", "()V", {});
+    const auto intent_root = vm.ProtectReferences(std::array{intent});
+    const auto package = vm.NewStringUtf8(kGooglePlayServicesPackage);
+    const auto package_root = vm.ProtectReferences(std::array{package});
+    static_cast<void>(CallAndroidMethod(
+        vm, intent, "setClassName", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",
+        {dx::VmValue::Ref(package), dx::VmValue::Ref(vm.NewStringUtf8(kGooglePlayServicesSignInActivity))}));
+    const auto sender = NewPlatformObject(vm, "Lorg/ogplay/framework/LocalIntentSender;", "()V", {});
+    const auto sender_root = vm.ProtectReferences(std::array{sender});
+    context->pending_intents.emplace(
+        sender.Value(), DexVmAndroidContext::PendingIntentRecord{sender, intent, kGooglePlayServicesPackage,
+                                                                 kIntentSenderActivity, 0, 0, false, std::nullopt});
+    return NewPlatformObject(vm, "Landroid/app/PendingIntent;", "(Landroid/content/IIntentSender;)V",
+                             {dx::VmValue::Ref(sender)});
+}
 
 void AddLocalIntentSenderMethods(dx::IntrinsicClassBuilder& builder, const Context& context) {
     builder.VirtualMethod("getIntentSender",

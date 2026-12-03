@@ -218,6 +218,7 @@ void DexActivityLifecycle::SetRealtimeTimeSourceForTesting(std::function<std::ui
 
 void DexActivityLifecycle::SetEglProducerWaitBudgetForTesting(std::uint64_t budget_ns) noexcept {
     producer_budget_ns_ = budget_ns;
+    manual_producer_budget_ns_ = budget_ns;
 }
 
 void DexActivityLifecycle::SetShutdownBudgetForTesting(std::uint64_t budget_ns) noexcept {
@@ -231,7 +232,7 @@ bool DexActivityLifecycle::ProducersReady(bool wait) {
         // following host time while the step waits for it.
         static_cast<void>(FollowHostTime());
         const auto waited = hal::Clock::SteadyTimestampNs() - producer_wait_started_ns_;
-        if (waited < producer_budget_ns_) return false;
+        if (waited < (realtime_ ? producer_budget_ns_ : manual_producer_budget_ns_)) return false;
         runtime::ReleaseOverdueEglProducers(*bindings_.context, waited, bindings_.logger);
     }
     producer_wait_started_ns_ = 0;

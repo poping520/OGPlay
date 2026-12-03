@@ -672,7 +672,7 @@ export const messages: Record<string, string> = {
   "setting.orientation.label": "Force orientation",
   "setting.mute_unfocused.label": "Mute when unfocused",
   "setting.google_play.label": "Google Play Store",
-  "setting.google_play.hint": "Simulates a signed-out Play Store with an old, unupdated version of Play services that only provides an advertising ID with ad tracking limited. License signature verification fails; Play Games sign-in and in-app purchases are unavailable. Games requiring newer Play services will ask for an update. Turning this off may prevent some games from starting.",
+  "setting.google_play.hint": "Simulates a signed-out Play Store and Play services that only provide an advertising ID with ad tracking limited. License signature verification fails; Play Games sign-in and in-app purchases are unavailable. Turning this off may prevent some games from starting.",
   "setting.google_play_license.label": "Play license check response",
   "setting.google_play_license.hint": "Changes only the returned status code. The default, Licensed, still fails signature verification in original Play Store games (signed with Google's private key); Not licensed suits games with the license check removed. Cannot reach server lets the game decide.",
   "setting.external_guest_dir.label": "Data pack guest mount folder",

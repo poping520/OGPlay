@@ -672,7 +672,7 @@ export const messages: Record<string, string> = {
   "setting.orientation.label": "방향 고정",
   "setting.mute_unfocused.label": "포커스를 잃으면 음소거",
   "setting.google_play.label": "Google Play 스토어",
-  "setting.google_play.hint": "로그아웃된 Play 스토어와 업데이트되지 않은 구버전 Play 서비스를 재현합니다. 광고 ID만 제공하며 광고 추적은 제한됩니다. 라이선스 서명 검증은 실패하며 Play 게임 로그인과 인앱 구매는 사용할 수 없습니다. 최신 Play 서비스가 필요한 게임은 업데이트를 요청합니다. 끄면 일부 게임이 실행되지 않을 수 있습니다.",
+  "setting.google_play.hint": "로그아웃된 Play 스토어와 Play 서비스를 재현합니다. 광고 ID만 제공하며 광고 추적은 제한됩니다. 라이선스 서명 검증은 실패하며 Play 게임 로그인과 인앱 구매는 사용할 수 없습니다. 끄면 일부 게임이 실행되지 않을 수 있습니다.",
   "setting.google_play_license.label": "Play 라이선스 확인 응답",
   "setting.google_play_license.hint": "반환하는 상태 코드만 바꿉니다. 기본값 '라이선스 있음'이어도 원본 스토어 게임은 서명 검증에 실패합니다(Google 개인 키로 서명). '라이선스 없음'은 라이선스 확인을 제거한 게임에 맞습니다. '서버에 연결할 수 없음'은 허용 여부를 게임이 정합니다.",
   "setting.external_guest_dir.label": "데이터 팩 guest 마운트 폴더",

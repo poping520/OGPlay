@@ -346,3 +346,38 @@ TEST_CASE("Google Play market links resolve and launch without changing the Acti
     REQUIRE(x.trace->calls.size() == calls.size() + 1U);
     CHECK(x.trace->calls.back() == "scheduleSendResult");
 }
+
+TEST_CASE("Play services sign-in IntentSender returns a cancelled result without an Activity") {
+    constexpr auto intent_sender_signature =
+        "(Landroid/app/IApplicationThread;Landroid/content/IntentSender;Landroid/content/Intent;Ljava/lang/String;"
+        "Landroid/os/IBinder;Ljava/lang/String;IIILandroid/os/Bundle;)I";
+    Fixture x;
+    x.Start();
+    x.Resumed();
+    x.f.context->google_play = true;
+    const auto caller = x.Top();
+    const auto calls = x.trace->calls;
+    const auto start = [&](VmObjectRef pending, int request) {
+        const auto sender = x.f.On(pending, "getIntentSender", "()Landroid/content/IntentSender;").ref;
+        const auto sender_root = x.f.vm.ProtectReferences(std::array{sender});
+        return x.f.OnOutcome(x.am, "startActivityIntentSender", intent_sender_signature,
+                             {V::Ref(x.thread), V::Ref(sender), null, null, V::Ref(caller), null, V::Int(request),
+                              V::Int(0), V::Int(0), null});
+    };
+    const auto pending = ogplay::runtime::android_intrinsics::NewGooglePlayServicesSignInIntent(x.f.vm, x.f.context);
+    const auto pending_root = x.f.vm.ProtectReferences(std::array{pending});
+    CHECK(x.f.vm.StringUtf8(x.f.On(pending, "getTargetPackage", "()Ljava/lang/String;").ref) ==
+          "com.google.android.gms");
+    CHECK(x.f.On(pending, "isActivity", "()Z").AsInt() == 1);
+    const auto plain = start(pending, -1);
+    CHECK_FALSE(plain.exception.IsValid());
+    CHECK(plain.value.AsInt() == 0);
+    CHECK(x.Top() == caller);
+    CHECK(x.trace->calls == calls);
+    // GameHelper resolves SIGN_IN_REQUIRED for a result; the user backs out of the account picker.
+    const auto for_result = start(pending, 9001);
+    CHECK_FALSE(for_result.exception.IsValid());
+    CHECK(x.Top() == caller);
+    REQUIRE(x.trace->calls.size() == calls.size() + 1U);
+    CHECK(x.trace->calls.back() == "scheduleSendResult");
+}

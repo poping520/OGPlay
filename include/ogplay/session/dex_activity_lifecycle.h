@@ -81,7 +81,10 @@ private:
     std::function<std::uint64_t()> realtime_now_ns_;
     LifecycleRunState state_{LifecycleRunState::ready};
     std::uint64_t frame_{}, window_revision_{}, previous_step_ns_{}, producer_wait_started_ns_{};
-    std::uint64_t producer_budget_ns_{30'000'000'000};
+    // Android never holds the UI for its GL thread. Realtime steps release a producer that renders
+    // without swapping (paused render loops, long loading frames) after a quarter second, so the
+    // host keeps running; manual steps keep a long budget for deterministic captures.
+    std::uint64_t producer_budget_ns_{250'000'000}, manual_producer_budget_ns_{30'000'000'000};
     std::uint64_t shutdown_budget_ns_{10'000'000'000};  // API 19 ActivityStack.STOP_TIMEOUT
     bool surface_open_{}, suspended_{}, realtime_{true}, stop_completed_{};
     bool posted_frame_{}, blank_frame_{}, reported_borrow_{};

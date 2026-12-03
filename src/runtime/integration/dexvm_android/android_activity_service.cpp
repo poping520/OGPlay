@@ -410,6 +410,34 @@ void AddRomActivityMethods(dx::IntrinsicClassBuilder& b, const Context& context)
             }
             return V::Int(0);
         });
+    b.VirtualMethod(
+        "startActivityIntentSender",
+        "(Landroid/app/IApplicationThread;Landroid/content/IntentSender;Landroid/content/Intent;Ljava/lang/String;"
+        "Landroid/os/IBinder;Ljava/lang/String;IIILandroid/os/Bundle;)I",
+        [context](dx::IntrinsicContext& c) {
+            auto& s = Activities(context);
+            if (s.host_closing || context->process_stopping)
+                throw dx::VmJavaThrow{"Ljava/lang/IllegalStateException;", "process is stopping"};
+            const auto sender = dx::IntrinsicCall(c).NonNullRef(1, "intent");
+            const auto target = CallAndroidMethod(c.vm, sender, "getTarget", "()Landroid/content/IIntentSender;").ref;
+            const auto found = context->pending_intents.find(target.Value());
+            if (found == context->pending_intents.end())
+                throw dx::VmJavaThrow{"Ljava/lang/IllegalArgumentException;", "Bad PendingIntent object"};
+            if (found->second.canceled) return V::Int(-6);  // ActivityManager.START_CANCELED
+            // Only the GMS account picker is launched this way; the user backs out of it at once.
+            if (found->second.creator_package != kGooglePlayServicesPackage || c.arguments[5].ref.IsValid() ||
+                c.arguments[9].ref.IsValid()) {
+                if (auto* ledger = c.vm.Ledger()) ledger->RecordUnimplemented("dexvm.pending_intent", 0);
+                throw dx::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;",
+                                      "startIntentSender supports only the Play services sign-in"};
+            }
+            LogIgnoredGooglePlayServicesActivity(c.vm, c.arguments[6].AsInt());
+            Record cancel;
+            cancel.caller = c.arguments[4].ref;
+            cancel.request = c.arguments[6].AsInt();
+            Result(c.vm, s, cancel);
+            return V::Int(0);
+        });
     b.VirtualMethod("finishActivity", "(Landroid/os/IBinder;ILandroid/content/Intent;)Z",
                     [context](dx::IntrinsicContext& c) {
                         auto& s = Activities(context);

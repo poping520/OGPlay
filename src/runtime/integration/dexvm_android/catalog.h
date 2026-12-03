@@ -68,6 +68,7 @@ Decl Declare_local_PlayLicensingResponse_Class(const Context&);
 Decl Declare_local_PlayBillingService_Class(const Context&);
 Decl Declare_local_MarketBillingService_Class(const Context&);
 Decl Declare_local_AdvertisingIdService_Class(const Context&);
+Decl Declare_local_GmsServiceBroker_Class(const Context&);
 
 struct GooglePlaySystemPackage final {
     std::string_view name;
@@ -91,6 +92,10 @@ struct GooglePlayService final {
 inline constexpr auto kGooglePlayServicesPackage = "com.google.android.gms";
 inline constexpr auto kPlayStorePackage = "com.android.vending";
 inline constexpr auto kPlayStoreActivity = "com.google.android.finsky.activities.LaunchUrlHandlerActivity";
+inline constexpr auto kGooglePlayServicesSignInActivity = "com.google.android.gms.common.account.AccountPickerActivity";
+// PendingIntent owned by GMS that opens its account picker; launching it behaves like the user backing out.
+[[nodiscard]] dx::VmObjectRef NewGooglePlayServicesSignInIntent(dx::Interpreter&, const Context&);
+void LogIgnoredGooglePlayServicesActivity(dx::Interpreter&, std::int32_t request_code);
 [[nodiscard]] bool IsGooglePlayStoreIntent(dx::Interpreter&, dx::VmObjectRef, bool launch = false);
 void NotifyLocalContentChange(dx::Interpreter&, const Context&, dx::VmObjectRef uri, dx::VmObjectRef sender,
                               bool wants_self);

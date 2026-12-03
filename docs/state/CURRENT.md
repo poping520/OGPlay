@@ -22,7 +22,7 @@ Java EGL 生产者与会话 Clock 双向同步。My Boy! 的浏览器、GLES/输
 | 游戏 | 平台 | 到达点 | 阻塞 / 待办 | 任务 |
 | --- | --- | --- | --- | --- |
 | My Boy! 1.8.0 | macOS | 浏览器、240p 菜单/短音、hello、设置/文本/存档/横竖屏；basic 场景三轮通过 | ARM 自动核心 test 225、SRAM test 004 与同 APK API25 真机一致；并发下偶发半帧；长时音频未验 | P4-myboy |
-| Island Castaway 1.3 / 1.5（72） | macOS | 1.3 的 CG 带字幕，PLAY 进入第一关，菜单与第一关音效已验证非零 PCM。1.5 在同一新沙盒连续三次各约 60 秒，呈现 4,262 / 4,350 / 4,352 帧，SIGTERM 均退出 0 | 1.5 的 JNI 上下文错误与沙盒墓碑冲突均未重现，未触发下一阻断首错。旧损坏沙盒需手动恢复，交互待验。1.3 既有 OpenSL、SurfaceView 闪烁、磁盘空间弹窗及 `runFinalizersOnExit` 修复待外验 | BND-56、SBX-16 |
+| Island Castaway 1.3 / 1.5（72） | macOS | 1.3 的 CG 带字幕，PLAY 进入第一关，菜单与第一关音效已验证非零 PCM。1.5 在同一新沙盒连续三次各约 60 秒，呈现 4,262 / 4,350 / 4,352 帧，SIGTERM 均退出 0；Play 改为可用商店、购买一律取消后，getPurchases 得 0，“此帐户不能进行应用程序内购买”弹框消失 | 1.5 的 JNI 上下文错误与沙盒墓碑冲突均未重现，未触发下一阻断首错。1.5 启动后白屏与 Play 无关（`--no-google-play` 同样复现），疑为 KDNativeWebWindow/WebView。旧损坏沙盒需手动恢复，交互待验。1.3 既有 OpenSL、SurfaceView 闪烁、磁盘空间弹窗及 `runFinalizersOnExit` 修复待外验 | BND-56、SBX-16 |
 | Island Castaway 2 1.2 | macOS | 触摸即崩溃已修（NDK getter 读取 Java MotionEvent.mNativePtr）；原 APK 临时沙盒建档并进入第 1 章开场对白，对白可轻点继续，呈现 3,272 帧，SIGTERM 退出 0 | 本次未见新的阻断错误；游戏内操作、声音与长时待验 | — |
 | TML 1.0 | macOS | 标题；三点击 survey 零命中；基础场景退出 0 | 正式交互/稳定性待验 | LUI-18、DVM-257 |
 | Lili 1.06 | macOS | 两段开场影片、CONTINUE 存档菜单，纹理正常 | 音频、按钮退出未验收 | DVM-247..249、BND-54 |

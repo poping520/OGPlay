@@ -18,6 +18,8 @@ constexpr auto start_signature =
 
 struct Trace {
     std::vector<std::string> calls;
+    // RESPONSE_CODE extra of each delivered result's data; -1 when it carries no data.
+    std::vector<int> result_response_codes;
 };
 
 IntrinsicClassDecl ThreadProbe(const std::shared_ptr<Trace>& trace) {
@@ -36,6 +38,20 @@ IntrinsicClassDecl ThreadProbe(const std::shared_ptr<Trace>& trace) {
             std::pair{"scheduleSendResult", "(Landroid/os/IBinder;Ljava/util/List;)V"}})
         b.VirtualMethod(name, sig, [trace, name](IntrinsicContext& c) {
             if (std::string_view(name) == "scheduleLaunchActivity") CHECK(c.arguments[5].ref.IsValid());
+            if (std::string_view(name) == "scheduleSendResult") {
+                using ogplay::runtime::android_intrinsics::CallAndroidMethod;
+                const auto info =
+                    CallAndroidMethod(c.vm, c.arguments[1].ref, "get", "(I)Ljava/lang/Object;", {V::Int(0)}).ref;
+                const auto field = c.vm.Linker().FindFieldRecursive(c.vm.Model().ObjectClass(info), "mData",
+                                                                    "Landroid/content/Intent;");
+                REQUIRE(field);
+                const auto data = VmObjectRef{c.vm.Model().InstanceSlots(info)[c.vm.Linker().Field(*field).slot].bits};
+                trace->result_response_codes.push_back(
+                    data.IsValid() ? CallAndroidMethod(c.vm, data, "getIntExtra", "(Ljava/lang/String;I)I",
+                                                       {V::Ref(c.vm.NewStringUtf8("RESPONSE_CODE")), V::Int(-1)})
+                                         .AsInt()
+                                   : -1);
+            }
             trace->calls.emplace_back(name);
             return V::Void();
         });
@@ -347,7 +363,7 @@ TEST_CASE("Google Play market links resolve and launch without changing the Acti
     CHECK(x.trace->calls.back() == "scheduleSendResult");
 }
 
-TEST_CASE("Play services sign-in IntentSender returns a cancelled result without an Activity") {
+TEST_CASE("Play Store and Play services IntentSenders return a cancelled result without an Activity") {
     constexpr auto intent_sender_signature =
         "(Landroid/app/IApplicationThread;Landroid/content/IntentSender;Landroid/content/Intent;Ljava/lang/String;"
         "Landroid/os/IBinder;Ljava/lang/String;IIILandroid/os/Bundle;)I";
@@ -364,7 +380,10 @@ TEST_CASE("Play services sign-in IntentSender returns a cancelled result without
                              {V::Ref(x.thread), V::Ref(sender), null, null, V::Ref(caller), null, V::Int(request),
                               V::Int(0), V::Int(0), null});
     };
-    const auto pending = ogplay::runtime::android_intrinsics::NewGooglePlayServicesSignInIntent(x.f.vm, x.f.context);
+    namespace ai = ogplay::runtime::android_intrinsics;
+    const auto pending =
+        ai::NewGooglePlayActivityIntent(x.f.vm, x.f.context, ai::kGooglePlayServicesPackage,
+                                        ai::kGooglePlayServicesSignInActivity, ai::kPlayServicesSignIn);
     const auto pending_root = x.f.vm.ProtectReferences(std::array{pending});
     CHECK(x.f.vm.StringUtf8(x.f.On(pending, "getTargetPackage", "()Ljava/lang/String;").ref) ==
           "com.google.android.gms");
@@ -380,4 +399,16 @@ TEST_CASE("Play services sign-in IntentSender returns a cancelled result without
     CHECK(x.Top() == caller);
     REQUIRE(x.trace->calls.size() == calls.size() + 1U);
     CHECK(x.trace->calls.back() == "scheduleSendResult");
+    CHECK(x.trace->result_response_codes.back() == -1);
+    // IabHelper starts BUY_INTENT for a result; Play finishes it with RESULT_CANCELED and RESPONSE_CODE 1.
+    const auto purchase = ai::NewGooglePlayActivityIntent(x.f.vm, x.f.context, ai::kPlayStorePackage,
+                                                          ai::kPlayStoreBillingActivity, ai::kPlayBillingPurchase);
+    const auto purchase_root = x.f.vm.ProtectReferences(std::array{purchase});
+    CHECK(x.f.vm.StringUtf8(x.f.On(purchase, "getTargetPackage", "()Ljava/lang/String;").ref) == "com.android.vending");
+    const auto bought = start(purchase, 10001);
+    CHECK_FALSE(bought.exception.IsValid());
+    CHECK(x.Top() == caller);
+    REQUIRE(x.trace->calls.size() == calls.size() + 2U);
+    CHECK(x.trace->calls.back() == "scheduleSendResult");
+    CHECK(x.trace->result_response_codes.back() == 1);
 }

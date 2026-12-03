@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <memory>
 #include <optional>
@@ -1171,7 +1172,7 @@ TEST_CASE("ROM ActivityThread attaches to the local activity service and binds a
     unbind_service(observer);
 }
 
-TEST_CASE("Google Play billing services resolve bind and return unavailable through Parcel") {
+TEST_CASE("Google Play billing services resolve bind and answer a signed-in store through Parcel") {
     constexpr auto transact = "(ILandroid/os/Parcel;Landroid/os/Parcel;I)Z";
     for (const auto backend : ogplay::test::InterpreterBackends()) {
         VmObjectRef delivered;
@@ -1273,36 +1274,148 @@ TEST_CASE("Google Play billing services resolve bind and return unavailable thro
             CHECK(delivered == binder);
             static_cast<void>(f.vm.CollectGarbage("play-billing-bound"));
             CHECK(f.vm.MarkReachable().IsMarked(binder));
-            for (int transaction = 1; transaction <= (legacy ? 1 : 5); ++transaction) {
+            f.context->package_name = "org.example.game";
+            const auto string_arg = [&](const char* text) { return VmValue::Ref(f.vm.NewStringUtf8(text)); };
+            // Sends one transaction and returns the reply Bundle (or null for an int reply in *code).
+            const auto call_billing = [&](int transaction, const std::function<void(VmObjectRef)>& write,
+                                          int* code) -> VmObjectRef {
                 const auto data = f.Static("Landroid/os/Parcel;", "obtain", "()Landroid/os/Parcel;").ref;
                 const auto data_root = f.vm.ProtectReferences(std::array{data});
                 const auto reply = f.Static("Landroid/os/Parcel;", "obtain", "()Landroid/os/Parcel;").ref;
                 const auto reply_root = f.vm.ProtectReferences(std::array{reply});
-                f.On(data, "writeInterfaceToken", "(Ljava/lang/String;)V",
-                     {VmValue::Ref(f.vm.NewStringUtf8(descriptor))});
-                if (!legacy) {
-                    f.On(data, "writeInt", "(I)V", {VmValue::Int(3)});
-                    for (int i = 0; i < (transaction == 3 ? 4 : transaction == 4 ? 3 : 2); ++i)
-                        f.On(data, "writeString", "(Ljava/lang/String;)V",
-                             {VmValue::Ref(f.vm.NewStringUtf8("fixture"))});
-                }
-                if (legacy || transaction == 2) f.On(data, "writeInt", "(I)V", {VmValue::Int(0)});
+                f.On(data, "writeInterfaceToken", "(Ljava/lang/String;)V", {string_arg(descriptor)});
+                write(data);
+                f.On(data, "setDataPosition", "(I)V", {VmValue::Int(0)});
                 REQUIRE(f.On(binder, "transact", transact,
                              {VmValue::Int(transaction), VmValue::Ref(data), VmValue::Ref(reply), VmValue::Int(0)})
                             .AsInt() == 1);
+                f.On(reply, "setDataPosition", "(I)V", {VmValue::Int(0)});
                 f.On(reply, "readException", "()V");
-                if (legacy || (transaction >= 2 && transaction <= 4)) {
+                VmObjectRef bundle;
+                if (code != nullptr)
+                    *code = f.On(reply, "readInt", "()I").AsInt();
+                else {
                     REQUIRE(f.On(reply, "readInt", "()I").AsInt() == 1);
-                    const auto bundle = f.New("Landroid/os/Bundle;", "(Landroid/os/Parcel;)V", {VmValue::Ref(reply)});
-                    const auto root = f.vm.ProtectReferences(std::array{bundle});
-                    CHECK(f.On(bundle, "size", "()I").AsInt() == 1);
-                    CHECK(f.On(bundle, "getInt", "(Ljava/lang/String;)I",
-                               {VmValue::Ref(f.vm.NewStringUtf8("RESPONSE_CODE"))})
-                              .AsInt() == 3);
-                } else
-                    CHECK(f.On(reply, "readInt", "()I").AsInt() == 3);
+                    bundle = f.New("Landroid/os/Bundle;", "(Landroid/os/Parcel;)V", {VmValue::Ref(reply)});
+                }
                 f.On(data, "recycle", "()V");
                 f.On(reply, "recycle", "()V");
+                return bundle;
+            };
+            const auto response_code = [&](VmObjectRef bundle) {
+                return f.On(bundle, "getInt", "(Ljava/lang/String;)I", {string_arg("RESPONSE_CODE")}).AsInt();
+            };
+            // IAB v3 arguments: apiVersion, packageName, then per method strings (and the SKU Bundle).
+            const auto v3 = [&](int api, const char* package, std::vector<const char*> strings, bool sku_bundle) {
+                return [=, &f](VmObjectRef data) {
+                    f.On(data, "writeInt", "(I)V", {VmValue::Int(api)});
+                    f.On(data, "writeString", "(Ljava/lang/String;)V", {VmValue::Ref(f.vm.NewStringUtf8(package))});
+                    for (const auto* text : strings)
+                        f.On(data, "writeString", "(Ljava/lang/String;)V",
+                             {VmValue::Ref(text ? f.vm.NewStringUtf8(text) : VmObjectRef{})});
+                    if (sku_bundle) f.On(data, "writeInt", "(I)V", {VmValue::Int(0)});
+                };
+            };
+            const auto v2 = [&](const char* request, const char* package) {
+                return [=, &f](VmObjectRef data) {
+                    const auto bundle = f.New("Landroid/os/Bundle;");
+                    const auto root = f.vm.ProtectReferences(std::array{bundle});
+                    for (const auto& [key, value] :
+                         {std::pair{"BILLING_REQUEST", request}, std::pair{"PACKAGE_NAME", package},
+                          std::pair{"ITEM_ID", "fixture.sku"}})
+                        f.On(bundle, "putString", "(Ljava/lang/String;Ljava/lang/String;)V",
+                             {VmValue::Ref(f.vm.NewStringUtf8(key)), VmValue::Ref(f.vm.NewStringUtf8(value))});
+                    f.On(bundle, "putInt", "(Ljava/lang/String;I)V",
+                         {VmValue::Ref(f.vm.NewStringUtf8("API_VERSION")), VmValue::Int(2)});
+                    f.On(data, "writeInt", "(I)V", {VmValue::Int(1)});
+                    f.On(bundle, "writeToParcel", "(Landroid/os/Parcel;I)V", {VmValue::Ref(data), VmValue::Int(0)});
+                };
+            };
+            const auto list_size = [&](VmObjectRef bundle, const char* key) {
+                const auto list =
+                    f.On(bundle, "getStringArrayList", "(Ljava/lang/String;)Ljava/util/ArrayList;", {string_arg(key)})
+                        .ref;
+                return list.IsValid() ? f.On(list, "size", "()I").AsInt() : -1;
+            };
+            const auto check_play_activity = [&](VmObjectRef bundle, const char* key) {
+                const auto pending =
+                    f.On(bundle, "getParcelable", "(Ljava/lang/String;)Landroid/os/Parcelable;", {string_arg(key)}).ref;
+                REQUIRE(pending.IsValid());
+                const auto root = f.vm.ProtectReferences(std::array{pending});
+                CHECK(f.vm.StringUtf8(f.On(pending, "getTargetPackage", "()Ljava/lang/String;").ref) ==
+                      "com.android.vending");
+                CHECK(f.On(pending, "isActivity", "()Z").AsInt() == 1);
+            };
+
+            // Per-title fallback: every request is refused with BILLING_UNAVAILABLE.
+            f.context->play_billing_available = false;
+            if (legacy) {
+                const auto bundle = call_billing(1, v2("CHECK_BILLING_SUPPORTED", "org.example.game"), nullptr);
+                const auto root = f.vm.ProtectReferences(std::array{bundle});
+                CHECK(f.On(bundle, "size", "()I").AsInt() == 1);
+                CHECK(response_code(bundle) == 3);
+            } else {
+                int code = -1;
+                static_cast<void>(call_billing(1, v3(3, "org.example.game", {"inapp"}, false), &code));
+                CHECK(code == 3);
+                const auto bundle = call_billing(4, v3(3, "org.example.game", {"inapp", nullptr}, false), nullptr);
+                const auto root = f.vm.ProtectReferences(std::array{bundle});
+                CHECK(f.On(bundle, "size", "()I").AsInt() == 1);
+                CHECK(response_code(bundle) == 3);
+            }
+
+            // Default: a working store with nothing owned, an empty catalogue and a purchase screen.
+            f.context->play_billing_available = true;
+            if (legacy) {
+                const auto bundle1 = call_billing(1, v2("CHECK_BILLING_SUPPORTED", "org.example.game"), nullptr);
+                const auto bundle1_root = f.vm.ProtectReferences(std::array{bundle1});
+                CHECK(response_code(bundle1) == 0);
+                CHECK(f.On(bundle1, "containsKey", "(Ljava/lang/String;)Z", {string_arg("REQUEST_ID")}).AsInt() == 0);
+                const auto bundle2 = call_billing(1, v2("RESTORE_TRANSACTIONS", "org.example.game"), nullptr);
+                const auto bundle2_root = f.vm.ProtectReferences(std::array{bundle2});
+                CHECK(response_code(bundle2) == 0);
+                const auto restore_id =
+                    f.On(bundle2, "getLong", "(Ljava/lang/String;)J", {string_arg("REQUEST_ID")}).AsLong();
+                CHECK(restore_id > 0);
+                const auto bundle3 = call_billing(1, v2("REQUEST_PURCHASE", "org.example.game"), nullptr);
+                const auto bundle3_root = f.vm.ProtectReferences(std::array{bundle3});
+                CHECK(response_code(bundle3) == 0);
+                CHECK(f.On(bundle3, "getLong", "(Ljava/lang/String;)J", {string_arg("REQUEST_ID")}).AsLong() ==
+                      restore_id + 1);
+                check_play_activity(bundle3, "PURCHASE_INTENT");
+                const auto bundle4 = call_billing(1, v2("REQUEST_PURCHASE", "other.package"), nullptr);
+                const auto bundle4_root = f.vm.ProtectReferences(std::array{bundle4});
+                CHECK(response_code(bundle4) == 5);
+                const auto bundle5 = call_billing(1, v2("UNKNOWN_REQUEST", "org.example.game"), nullptr);
+                const auto bundle5_root = f.vm.ProtectReferences(std::array{bundle5});
+                CHECK(response_code(bundle5) == 5);
+            } else {
+                int code = -1;
+                static_cast<void>(call_billing(1, v3(3, "org.example.game", {"inapp"}, false), &code));
+                CHECK(code == 0);
+                static_cast<void>(call_billing(1, v3(3, "org.example.game", {"subs"}, false), &code));
+                CHECK(code == 0);
+                static_cast<void>(call_billing(1, v3(5, "org.example.game", {"inapp"}, false), &code));
+                CHECK(code == 3);
+                static_cast<void>(call_billing(1, v3(3, "other.package", {"inapp"}, false), &code));
+                CHECK(code == 5);
+                static_cast<void>(call_billing(5, v3(3, "org.example.game", {"token"}, false), &code));
+                CHECK(code == 8);
+                const auto bundle6 = call_billing(2, v3(3, "org.example.game", {"inapp"}, true), nullptr);
+                const auto bundle6_root = f.vm.ProtectReferences(std::array{bundle6});
+                CHECK(response_code(bundle6) == 0);
+                CHECK(list_size(bundle6, "DETAILS_LIST") == 0);
+                const auto bundle7 = call_billing(4, v3(3, "org.example.game", {"inapp", nullptr}, false), nullptr);
+                const auto bundle7_root = f.vm.ProtectReferences(std::array{bundle7});
+                CHECK(response_code(bundle7) == 0);
+                for (const auto* key :
+                     {"INAPP_PURCHASE_ITEM_LIST", "INAPP_PURCHASE_DATA_LIST", "INAPP_DATA_SIGNATURE_LIST"})
+                    CHECK(list_size(bundle7, key) == 0);
+                const auto bundle8 =
+                    call_billing(3, v3(3, "org.example.game", {"fixture.sku", "inapp", "payload"}, false), nullptr);
+                const auto bundle8_root = f.vm.ProtectReferences(std::array{bundle8});
+                CHECK(response_code(bundle8) == 0);
+                check_play_activity(bundle8, "BUY_INTENT");
             }
             unbind(connection);
             REQUIRE(f.context->google_play_bindings.size() == 1);

@@ -395,12 +395,18 @@ struct DexVmAndroidContext final {
 
     std::map<std::string, RomServiceRecord, std::less<>> rom_services;
 
-    // Installed Play Store, no signed-in account; GMS is always absent.
+    // Installed Play Store and up-to-date GMS for a signed-in user who backs out of every purchase
+    // and sign-in prompt.
     bool google_play{true};
     // LVL server response code the local LicensingService reports: 0 LICENSED,
     // 1 NOT_LICENSED (signed data with an invalid signature) or 0x101
     // ERROR_CONTACTING_SERVER (no signed data).
     std::int32_t play_license_response{1};
+    // In-app billing answers as a working store (no owned items, every purchase cancelled); false
+    // restores the BILLING_UNAVAILABLE answer for titles that need it.
+    bool play_billing_available{true};
+    // Last IAB v2 REQUEST_ID handed out by MarketBillingService.
+    std::int64_t play_market_request_id{};
 
     struct GooglePlayBinding final {
         dexvm::VmObjectRef binder;
@@ -418,6 +424,10 @@ struct DexVmAndroidContext final {
         std::int32_t kind{}, request_code{}, flags{};
         bool canceled{};
         std::optional<std::string> resolved_type;
+        // Play Store / GMS activity the user backs out of at once (kind tag for the log), and the
+        // IAB v2 request id its cancellation answers.
+        std::string play_activity;
+        std::int64_t play_request_id{};
     };
 
     std::unordered_map<std::uint32_t, PendingIntentRecord> pending_intents;

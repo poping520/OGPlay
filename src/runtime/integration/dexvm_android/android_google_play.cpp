@@ -1,5 +1,6 @@
 #include "catalog.h"
 #include "google_play_certificate.h"
+#include "rom_activity.h"
 #include "ogplay/core/encoding.h"
 
 #include <array>
@@ -45,9 +46,10 @@ constexpr GooglePlayService kServices[]{
     {kGooglePlayServicesPackage, "com.google.android.gms.ads.identifier.service.AdvertisingIdService",
      "com.google.android.gms.ads.identifier.service.START", "Lorg/ogplay/framework/LocalAdvertisingIdService;",
      "com.google.android.gms.ads.identifier.internal.IAdvertisingIdService"},
-    // Sign-in backed APIs reach GMS through IGmsServiceBroker. No Google account is signed in, so each
-    // connection fails with a resolvable SIGN_IN_REQUIRED; GoogleApiClient connects the signin client
-    // before any API whose client requires sign-in.
+    // Sign-in backed APIs reach GMS through IGmsServiceBroker. The user has not signed in to these
+    // APIs, so each connection fails with a resolvable SIGN_IN_REQUIRED whose account picker the user
+    // leaves; GoogleApiClient connects the signin client before any API whose client requires sign-in.
+    // Another sign-in backed service needs only an entry here.
     {kGooglePlayServicesPackage, "com.google.android.gms.games.service.GamesAndroidService",
      "com.google.android.gms.games.service.START", kGmsServiceBroker, kGmsServiceBrokerDescriptor},
     {kGooglePlayServicesPackage, "com.google.android.gms.plus.service.PlusService",
@@ -341,51 +343,263 @@ dx::VmObjectRef NewGooglePlayComponentName(dx::Interpreter& vm, const GooglePlay
 
 namespace {
 
-Decl DeclareBillingService(const GooglePlayService& service, bool legacy) {
-    auto builder = dx::IntrinsicClassBuilder::Class(std::string(service.binder_type), "Landroid/os/Binder;");
-    builder.VirtualMethod("onTransact", kBinderTransactSignature, [service, legacy](dx::IntrinsicContext& call) {
-        const auto transaction = call.arguments[0].AsInt();
-        if (transaction < 1 || transaction > (legacy ? 1 : 5)) return CallBinderOnTransact(call);
-        auto& vm = call.vm;
-        const auto data = dx::IntrinsicCall(call).NonNullRef(1, "data");
-        const auto reply = dx::IntrinsicCall(call).NonNullRef(2, "reply");
-        const auto token = vm.NewStringUtf8(service.descriptor);
-        static_cast<void>(
-            CallAndroidMethod(vm, data, "enforceInterface", "(Ljava/lang/String;)V", {dx::VmValue::Ref(token)}));
-        static_cast<void>(CallAndroidMethod(vm, reply, "writeNoException", "()V"));
-        const bool bundle_result = legacy || (transaction >= 2 && transaction <= 4);
-        static_cast<void>(CallAndroidMethod(vm, reply, "writeInt", "(I)V", {dx::VmValue::Int(bundle_result ? 1 : 3)}));
-        if (bundle_result) {
-            const auto bundle = NewPlatformObject(vm, "Landroid/os/Bundle;", "()V", {});
-            const auto root = vm.ProtectReferences(std::array{bundle});
-            const auto key = vm.NewStringUtf8("RESPONSE_CODE");
-            static_cast<void>(CallAndroidMethod(vm, bundle, "putInt", "(Ljava/lang/String;I)V",
-                                                {dx::VmValue::Ref(key), dx::VmValue::Int(3)}));
-            static_cast<void>(CallAndroidMethod(vm, bundle, "writeToParcel", "(Landroid/os/Parcel;I)V",
-                                                {dx::VmValue::Ref(reply), dx::VmValue::Int(0)}));
+// Response codes shared by IAB v2 (Dungeons Consts.ResponseCode) and v3 (IabHelper BILLING_RESPONSE_RESULT_*).
+constexpr std::int32_t kBillingOk = 0;
+constexpr std::int32_t kBillingUserCanceled = 1;
+constexpr std::int32_t kBillingUnavailable = 3;
+constexpr std::int32_t kBillingDeveloperError = 5;
+constexpr std::int32_t kBillingItemNotOwned = 8;
+// Play Store 4.9 serves IInAppBillingService version 3 only.
+constexpr std::int32_t kBillingV3ApiVersion = 3;
+constexpr std::array kBillingV3Methods{"isBillingSupported", "getSkuDetails", "getBuyIntent", "getPurchases",
+                                       "consumePurchase"};
+constexpr std::array kMarketBillingRequests{"CHECK_BILLING_SUPPORTED", "REQUEST_PURCHASE", "GET_PURCHASE_INFORMATION",
+                                            "CONFIRM_NOTIFICATIONS", "RESTORE_TRANSACTIONS"};
+constexpr auto kMarketBillingResponseAction = "com.android.vending.billing.RESPONSE_CODE";
+
+void Invoke(dx::Interpreter& vm, dx::VmObjectRef receiver, const char* name, const char* signature,
+            std::vector<dx::VmValue> arguments = {}) {
+    static_cast<void>(CallAndroidMethod(vm, receiver, name, signature, std::move(arguments)));
+}
+
+std::string StringOrEmpty(dx::Interpreter& vm, dx::VmObjectRef value) {
+    return value.IsValid() ? vm.StringUtf8(value) : std::string{};
+}
+
+void PutBundleInt(dx::Interpreter& vm, dx::VmObjectRef bundle, const char* key, std::int32_t value) {
+    Invoke(vm, bundle, "putInt", "(Ljava/lang/String;I)V",
+           {dx::VmValue::Ref(vm.NewStringUtf8(key)), dx::VmValue::Int(value)});
+}
+
+void PutBundleParcelable(dx::Interpreter& vm, dx::VmObjectRef bundle, const char* key, dx::VmObjectRef value) {
+    Invoke(vm, bundle, "putParcelable", "(Ljava/lang/String;Landroid/os/Parcelable;)V",
+           {dx::VmValue::Ref(vm.NewStringUtf8(key)), dx::VmValue::Ref(value)});
+}
+
+void PutEmptyStringList(dx::Interpreter& vm, dx::VmObjectRef bundle, const char* key) {
+    const auto list = NewPlatformObject(vm, "Ljava/util/ArrayList;", "()V", {});
+    const auto root = vm.ProtectReferences(std::array{list});
+    Invoke(vm, bundle, "putStringArrayList", "(Ljava/lang/String;Ljava/util/ArrayList;)V",
+           {dx::VmValue::Ref(vm.NewStringUtf8(key)), dx::VmValue::Ref(list)});
+}
+
+// AIDL writes a non-null Bundle result as 1 followed by the Bundle.
+void WriteBundleReply(dx::Interpreter& vm, dx::VmObjectRef reply, dx::VmObjectRef bundle) {
+    Invoke(vm, reply, "writeInt", "(I)V", {dx::VmValue::Int(1)});
+    Invoke(vm, bundle, "writeToParcel", "(Landroid/os/Parcel;I)V", {dx::VmValue::Ref(reply), dx::VmValue::Int(0)});
+}
+
+void LogBilling(dx::Interpreter& vm, std::string_view component, const std::string& method, std::int32_t code) {
+    RecordGooglePlay(vm, "billing." + method + "=" + std::to_string(code));
+    if (auto* logger = vm.Log())
+        logger->Write(
+            core::LogLevel::info, "runtime.android.google_play",
+            code == kBillingOk ? "Play billing answered" : "Play billing refused", {},
+            {{"component", std::string(component)}, {"method", method}, {"response_code", std::to_string(code)}},
+            {.mode = core::RateLimitMode::first_and_count});
+}
+
+// Play Store's asynchronous IAB v2 answer to a request id, delivered to the app's BillingReceiver.
+void SendMarketBillingResponse(dx::Interpreter& vm, const Context& context, std::int64_t request_id,
+                               std::int32_t code) {
+    const auto thread = context->rom_activities ? context->rom_activities->application_thread : dx::VmObjectRef{};
+    if (!thread.IsValid() || context->process_stopping) return;
+    const auto intent = NewPlatformObject(vm, "Landroid/content/Intent;", "(Ljava/lang/String;)V",
+                                          {dx::VmValue::Ref(vm.NewStringUtf8(kMarketBillingResponseAction))});
+    const auto intent_root = vm.ProtectReferences(std::array{intent});
+    Invoke(vm, intent, "setPackage", "(Ljava/lang/String;)Landroid/content/Intent;",
+           {dx::VmValue::Ref(vm.NewStringUtf8(context->package_name))});
+    Invoke(vm, intent, "putExtra", "(Ljava/lang/String;J)Landroid/content/Intent;",
+           {dx::VmValue::Ref(vm.NewStringUtf8("request_id")), dx::VmValue::Long(request_id)});
+    Invoke(vm, intent, "putExtra", "(Ljava/lang/String;I)Landroid/content/Intent;",
+           {dx::VmValue::Ref(vm.NewStringUtf8("response_code")), dx::VmValue::Int(code)});
+    const auto am = GetLocalServiceInterface(vm, "activity", "Landroid/app/ActivityManagerNative;",
+                                             "Landroid/app/IActivityManager;");
+    const auto am_root = vm.ProtectReferences(std::array{am});
+    const auto null = dx::VmValue::Ref(dx::VmObjectRef{});
+    Invoke(vm, am, "broadcastIntent",
+           "(Landroid/app/IApplicationThread;Landroid/content/Intent;Ljava/lang/String;"
+           "Landroid/content/IIntentReceiver;ILjava/lang/String;Landroid/os/Bundle;Ljava/lang/String;IZZI)I",
+           {dx::VmValue::Ref(thread), dx::VmValue::Ref(intent), null, null, dx::VmValue::Int(-1), null, null, null,
+            dx::VmValue::Int(-1), dx::VmValue::Int(0), dx::VmValue::Int(0), dx::VmValue::Int(0)});
+}
+
+// IInAppBillingService v3: a signed-in account with no owned items, an empty catalogue (these titles are
+// long delisted) and a buy screen the user always leaves. Purchases never succeed.
+dx::VmValue AnswerBillingV3(dx::IntrinsicContext& call, const Context& context, const GooglePlayService& service) {
+    auto& vm = call.vm;
+    const auto transaction = call.arguments[0].AsInt();
+    const auto data = dx::IntrinsicCall(call).NonNullRef(1, "data");
+    const auto reply = dx::IntrinsicCall(call).NonNullRef(2, "reply");
+    Invoke(vm, data, "enforceInterface", "(Ljava/lang/String;)V",
+           {dx::VmValue::Ref(vm.NewStringUtf8(service.descriptor))});
+    const auto api = CallAndroidMethod(vm, data, "readInt", "()I").AsInt();
+    const auto read_string = [&] {
+        return StringOrEmpty(vm, CallAndroidMethod(vm, data, "readString", "()Ljava/lang/String;").ref);
+    };
+    const auto package = read_string();
+    std::string type;
+    if (transaction == 3) static_cast<void>(read_string());  // sku precedes type
+    if (transaction != 5) type = read_string();
+    auto code = kBillingOk;
+    if (!context->play_billing_available)
+        code = kBillingUnavailable;
+    else if (package != context->package_name)
+        code = kBillingDeveloperError;
+    else if (api != kBillingV3ApiVersion)
+        code = kBillingUnavailable;
+    else if (transaction == 5)
+        code = kBillingItemNotOwned;
+    else if (type != "inapp" && type != "subs")
+        code = kBillingDeveloperError;
+    Invoke(vm, reply, "writeNoException", "()V");
+    if (transaction == 1 || transaction == 5) {
+        Invoke(vm, reply, "writeInt", "(I)V", {dx::VmValue::Int(code)});
+    } else {
+        const auto bundle = NewPlatformObject(vm, "Landroid/os/Bundle;", "()V", {});
+        const auto root = vm.ProtectReferences(std::array{bundle});
+        PutBundleInt(vm, bundle, "RESPONSE_CODE", code);
+        if (code == kBillingOk && transaction == 2) PutEmptyStringList(vm, bundle, "DETAILS_LIST");
+        if (code == kBillingOk && transaction == 4)
+            for (const auto* key :
+                 {"INAPP_PURCHASE_ITEM_LIST", "INAPP_PURCHASE_DATA_LIST", "INAPP_DATA_SIGNATURE_LIST"})
+                PutEmptyStringList(vm, bundle, key);
+        if (code == kBillingOk && transaction == 3) {
+            const auto buy = NewGooglePlayActivityIntent(vm, context, kPlayStorePackage, kPlayStoreBillingActivity,
+                                                         kPlayBillingPurchase);
+            const auto buy_root = vm.ProtectReferences(std::array{buy});
+            PutBundleParcelable(vm, bundle, "BUY_INTENT", buy);
         }
-        if (auto* logger = vm.Log())
-            logger->Write(
-                core::LogLevel::info, "runtime.android.google_play", "billing unavailable", {},
-                {{"component", std::string(service.name)},
-                 {"method", legacy ? "sendBillingRequest"
-                                   : std::array{"isBillingSupported", "getSkuDetails", "getBuyIntent", "getPurchases",
-                                                "consumePurchase"}[static_cast<std::size_t>(transaction - 1)]},
-                 {"response_code", "3"}},
-                {.mode = core::RateLimitMode::first_and_count});
-        return dx::VmValue::Int(1);
-    });
+        WriteBundleReply(vm, reply, bundle);
+    }
+    LogBilling(vm, service.name, kBillingV3Methods[static_cast<std::size_t>(transaction - 1)], code);
+    return dx::VmValue::Int(1);
+}
+
+// IMarketBillingService.sendBillingRequest (IAB v2): requests other than CHECK_BILLING_SUPPORTED get a
+// REQUEST_ID that Play answers with a RESPONSE_CODE broadcast; REQUEST_PURCHASE answers when the user
+// leaves the purchase screen. No purchase state ever changes.
+dx::VmValue AnswerMarketBilling(dx::IntrinsicContext& call, const Context& context, const GooglePlayService& service) {
+    auto& vm = call.vm;
+    const auto data = dx::IntrinsicCall(call).NonNullRef(1, "data");
+    const auto reply = dx::IntrinsicCall(call).NonNullRef(2, "reply");
+    Invoke(vm, data, "enforceInterface", "(Ljava/lang/String;)V",
+           {dx::VmValue::Ref(vm.NewStringUtf8(service.descriptor))});
+    const auto request = CallAndroidMethod(vm, data, "readInt", "()I").AsInt() != 0
+                             ? CallAndroidMethod(vm, data, "readBundle", "()Landroid/os/Bundle;").ref
+                             : dx::VmObjectRef{};
+    const auto request_root = vm.ProtectReferences(std::array{request});
+    const auto get_string = [&](const char* key) {
+        if (!request.IsValid()) return std::string{};
+        return StringOrEmpty(vm, CallAndroidMethod(vm, request, "getString", "(Ljava/lang/String;)Ljava/lang/String;",
+                                                   {dx::VmValue::Ref(vm.NewStringUtf8(key))})
+                                     .ref);
+    };
+    const auto kind = get_string("BILLING_REQUEST");
+    const auto package = get_string("PACKAGE_NAME");
+    const auto api = request.IsValid()
+                         ? CallAndroidMethod(vm, request, "getInt", "(Ljava/lang/String;I)I",
+                                             {dx::VmValue::Ref(vm.NewStringUtf8("API_VERSION")), dx::VmValue::Int(1)})
+                               .AsInt()
+                         : 0;
+    auto code = kBillingOk;
+    if (!context->play_billing_available)
+        code = kBillingUnavailable;
+    else if (package != context->package_name ||
+             std::ranges::find(kMarketBillingRequests, kind) == kMarketBillingRequests.end())
+        code = kBillingDeveloperError;
+    else if (api < 1 || api > 2)
+        code = kBillingUnavailable;
+    const auto bundle = NewPlatformObject(vm, "Landroid/os/Bundle;", "()V", {});
+    const auto root = vm.ProtectReferences(std::array{bundle});
+    PutBundleInt(vm, bundle, "RESPONSE_CODE", code);
+    std::int64_t request_id = 0;
+    if (code == kBillingOk && kind != "CHECK_BILLING_SUPPORTED") {
+        request_id = ++context->play_market_request_id;
+        Invoke(vm, bundle, "putLong", "(Ljava/lang/String;J)V",
+               {dx::VmValue::Ref(vm.NewStringUtf8("REQUEST_ID")), dx::VmValue::Long(request_id)});
+    }
+    if (request_id != 0 && kind == "REQUEST_PURCHASE") {
+        const auto purchase = NewGooglePlayActivityIntent(vm, context, kPlayStorePackage, kPlayStoreBillingActivity,
+                                                          kPlayMarketPurchase, request_id);
+        const auto purchase_root = vm.ProtectReferences(std::array{purchase});
+        PutBundleParcelable(vm, bundle, "PURCHASE_INTENT", purchase);
+    }
+    Invoke(vm, reply, "writeNoException", "()V");
+    WriteBundleReply(vm, reply, bundle);
+    // RESTORE_TRANSACTIONS finds nothing to restore; the notification requests have no notification ids.
+    if (request_id != 0 && kind != "REQUEST_PURCHASE") SendMarketBillingResponse(vm, context, request_id, kBillingOk);
+    LogBilling(vm, service.name, "sendBillingRequest." + (kind.empty() ? std::string("?") : kind), code);
+    return dx::VmValue::Int(1);
+}
+
+Decl DeclareBillingService(const Context& context, const GooglePlayService& service, bool legacy) {
+    auto builder = dx::IntrinsicClassBuilder::Class(std::string(service.binder_type), "Landroid/os/Binder;");
+    builder.VirtualMethod(
+        "onTransact", kBinderTransactSignature, [context, service, legacy](dx::IntrinsicContext& call) {
+            const auto transaction = call.arguments[0].AsInt();
+            if (transaction < 1 || transaction > (legacy ? 1 : 5)) return CallBinderOnTransact(call);
+            return legacy ? AnswerMarketBilling(call, context, service) : AnswerBillingV3(call, context, service);
+        });
     return std::move(builder).Build();
 }
 
 }  // namespace
 
-Decl Declare_local_PlayBillingService_Class(const Context&) {
-    return DeclareBillingService(kServices[1], false);
+Decl Declare_local_PlayBillingService_Class(const Context& context) {
+    return DeclareBillingService(context, kServices[1], false);
 }
 
-Decl Declare_local_MarketBillingService_Class(const Context&) {
-    return DeclareBillingService(kServices[2], true);
+Decl Declare_local_MarketBillingService_Class(const Context& context) {
+    return DeclareBillingService(context, kServices[2], true);
+}
+
+bool IsGooglePlayPackage(std::string_view package) noexcept {
+    return package == kPlayStorePackage || package == kGooglePlayServicesPackage;
+}
+
+void RecordGooglePlay(dx::Interpreter& vm, std::string_view id) {
+    if (auto* ledger = vm.Ledger())
+        ledger->RecordWarning(std::string(core::kGooglePlayWarningPrefix) + std::string(id), 0);
+}
+
+void RecordAbsentGooglePlayService(dx::Interpreter& vm, dx::VmObjectRef intent) {
+    const auto component = CallAndroidMethod(vm, intent, "getComponent", "()Landroid/content/ComponentName;").ref;
+    const auto root = vm.ProtectReferences(std::array{component});
+    const auto package = StringOrEmpty(
+        vm, component.IsValid() ? CallAndroidMethod(vm, component, "getPackageName", "()Ljava/lang/String;").ref
+                                : CallAndroidMethod(vm, intent, "getPackage", "()Ljava/lang/String;").ref);
+    auto name = component.IsValid()
+                    ? StringOrEmpty(vm, CallAndroidMethod(vm, component, "getClassName", "()Ljava/lang/String;").ref)
+                    : StringOrEmpty(vm, CallAndroidMethod(vm, intent, "getAction", "()Ljava/lang/String;").ref);
+    if (!IsGooglePlayPackage(package) && !name.starts_with("com.google.android.gms.") &&
+        !name.starts_with("com.android.vending."))
+        return;
+    RecordGooglePlay(vm, "absent_service." + name);
+    if (auto* logger = vm.Log())
+        logger->Write(core::LogLevel::info, "runtime.android.google_play", "Play service not provided", {},
+                      {{"service", name}}, {.mode = core::RateLimitMode::first_and_count});
+}
+
+dx::VmObjectRef CancelGooglePlayActivity(dx::Interpreter& vm, const Context& context,
+                                         const DexVmAndroidContext::PendingIntentRecord& record,
+                                         std::int32_t request_code) {
+    const auto kind = record.play_activity.empty() ? std::string("play_activity") : record.play_activity;
+    RecordGooglePlay(vm, "activity." + kind);
+    if (auto* logger = vm.Log())
+        logger->Write(
+            core::LogLevel::info, "runtime.android.google_play", "user left Play activity", {},
+            {{"kind", kind}, {"package", record.creator_package}, {"request_code", std::to_string(request_code)}},
+            {.mode = core::RateLimitMode::first_and_count});
+    if (kind == kPlayMarketPurchase)
+        SendMarketBillingResponse(vm, context, record.play_request_id, kBillingUserCanceled);
+    if (kind != kPlayBillingPurchase) return dx::VmObjectRef{};
+    // Play finishes its IAB v3 purchase screen with RESULT_CANCELED and RESPONSE_CODE 1 when the user backs out.
+    const auto data = NewPlatformObject(vm, "Landroid/content/Intent;", "()V", {});
+    const auto root = vm.ProtectReferences(std::array{data});
+    Invoke(vm, data, "putExtra", "(Ljava/lang/String;I)Landroid/content/Intent;",
+           {dx::VmValue::Ref(vm.NewStringUtf8("RESPONSE_CODE")), dx::VmValue::Int(kBillingUserCanceled)});
+    return data;
 }
 
 Decl Declare_local_AdvertisingIdService_Class(const Context&) {
@@ -434,7 +648,8 @@ Decl Declare_local_GmsServiceBroker_Class(const Context& context) {
 
         // IGmsCallbacks.onPostInitComplete(int statusCode, IBinder service, Bundle resolution).
         constexpr std::int32_t kSignInRequired = 4;
-        const auto pending = NewGooglePlayServicesSignInIntent(vm, context);
+        const auto pending = NewGooglePlayActivityIntent(vm, context, kGooglePlayServicesPackage,
+                                                         kGooglePlayServicesSignInActivity, kPlayServicesSignIn);
         const auto pending_root = vm.ProtectReferences(std::array{pending});
         const auto bundle = NewPlatformObject(vm, "Landroid/os/Bundle;", "()V", {});
         const auto bundle_root = vm.ProtectReferences(std::array{bundle});
@@ -458,6 +673,7 @@ Decl Declare_local_GmsServiceBroker_Class(const Context& context) {
             {dx::VmValue::Int(1), dx::VmValue::Ref(request), dx::VmValue::Ref(response), dx::VmValue::Int(0)}));
         static_cast<void>(CallAndroidMethod(vm, request, "recycle", "()V"));
         static_cast<void>(CallAndroidMethod(vm, response, "recycle", "()V"));
+        RecordGooglePlay(vm, "gms.sign_in_required");
         if (auto* logger = vm.Log())
             logger->Write(core::LogLevel::info, "runtime.android.google_play", "Play services sign-in required", {},
                           {{"transaction", std::to_string(transaction)}, {"status", "SIGN_IN_REQUIRED"}},
@@ -465,13 +681,6 @@ Decl Declare_local_GmsServiceBroker_Class(const Context& context) {
         return dx::VmValue::Int(1);
     });
     return std::move(builder).Build();
-}
-
-void LogIgnoredGooglePlayServicesActivity(dx::Interpreter& vm, std::int32_t request_code) {
-    if (auto* logger = vm.Log())
-        logger->Write(core::LogLevel::info, "runtime.android.google_play", "ignored Play services sign-in", {},
-                      {{"kind", "play_services_sign_in"}, {"request_code", std::to_string(request_code)}},
-                      {.mode = core::RateLimitMode::first_and_count});
 }
 
 }  // namespace ogplay::runtime::android_intrinsics

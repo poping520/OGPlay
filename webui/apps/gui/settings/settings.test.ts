@@ -126,12 +126,17 @@ describe('fps overlay rows', () => {
     expect(displayValue(fields[1], 'bottom-right')).toBe('右下');
   });
 });
-describe('play license row', () => {
-  it('shows the license answer only while Google Play is on', () => {
-    const fields = [field('google_play', true), field('google_play_license', 'not-licensed', ['not-licensed', 'licensed', 'error-contacting-server'])];
+describe('play license and billing rows', () => {
+  it('shows the license and billing answers only while Google Play is on', () => {
+    const fields = [
+      field('google_play', true),
+      field('google_play_license', 'not-licensed', ['not-licensed', 'licensed', 'error-contacting-server']),
+      field('google_play_billing', 'available', ['available', 'unavailable']),
+    ];
     expect(overlayFields(fields, { google_play: false }).map(item => item.key)).toEqual(['google_play']);
-    expect(overlayFields(fields, { google_play: true }).map(item => item.key)).toEqual(['google_play', 'google_play_license']);
+    expect(overlayFields(fields, { google_play: true }).map(item => item.key)).toEqual(['google_play', 'google_play_license', 'google_play_billing']);
     expect(displayValue(fields[1], 'error-contacting-server')).toBe('无法连接服务器 (0x101)');
+    expect(displayValue(fields[2], 'unavailable')).toBe('不可用');
   });
 });
 describe('device preset row', () => {

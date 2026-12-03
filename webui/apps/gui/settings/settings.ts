@@ -85,12 +85,13 @@ const labels: Record<string, string> = {
   '3d': 'setting.choice.3d', css: 'setting.choice.css', console: 'setting.choice.console', glass: 'setting.choice.glass', cradle: 'setting.choice.cradle', badge: 'setting.choice.badge',
   'top-left': 'setting.choice.topLeft', 'top-right': 'setting.choice.topRight', 'bottom-left': 'setting.choice.bottomLeft', 'bottom-right': 'setting.choice.bottomRight',
   licensed: 'setting.choice.licensed', 'not-licensed': 'setting.choice.notLicensed', 'error-contacting-server': 'setting.choice.errorContactingServer',
+  available: 'setting.choice.billingAvailable', unavailable: 'setting.choice.billingUnavailable',
 };
-// The FPS corner only matters while the counter is shown, the license answer only while Google Play is on.
+// The FPS corner only matters while the counter is shown, the license and billing answers only while Google Play is on.
 export function overlayFields(fields: SettingField[], values: Record<string, SettingValue>): SettingField[] {
   return fields.filter(field =>
     (field.key !== 'fps_overlay_position' || values.fps_overlay === true) &&
-    (field.key !== 'google_play_license' || values.google_play !== false));
+    ((field.key !== 'google_play_license' && field.key !== 'google_play_billing') || values.google_play !== false));
 }
 // Hidden rows never show; release builds (host reserved_visible false) also leave reserved rows out, and with
 // them the groups that only had such rows; groups without any field (e.g. 关于) stay.

@@ -424,17 +424,20 @@ void AddRomActivityMethods(dx::IntrinsicClassBuilder& b, const Context& context)
             if (found == context->pending_intents.end())
                 throw dx::VmJavaThrow{"Ljava/lang/IllegalArgumentException;", "Bad PendingIntent object"};
             if (found->second.canceled) return V::Int(-6);  // ActivityManager.START_CANCELED
-            // Only the GMS account picker is launched this way; the user backs out of it at once.
-            if (found->second.creator_package != kGooglePlayServicesPackage || c.arguments[5].ref.IsValid() ||
+            // Only Play Store / GMS screens (purchase, account picker) are launched this way; the user backs
+            // out of them at once.
+            if (!IsGooglePlayPackage(found->second.creator_package) || c.arguments[5].ref.IsValid() ||
                 c.arguments[9].ref.IsValid()) {
                 if (auto* ledger = c.vm.Ledger()) ledger->RecordUnimplemented("dexvm.pending_intent", 0);
                 throw dx::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;",
-                                      "startIntentSender supports only the Play services sign-in"};
+                                      "startIntentSender supports only Play Store and Play services screens"};
             }
-            LogIgnoredGooglePlayServicesActivity(c.vm, c.arguments[6].AsInt());
+            const auto record = found->second;
             Record cancel;
             cancel.caller = c.arguments[4].ref;
             cancel.request = c.arguments[6].AsInt();
+            cancel.result_data = CancelGooglePlayActivity(c.vm, context, record, cancel.request);
+            const auto data_root = c.vm.ProtectReferences(std::array{cancel.result_data});
             Result(c.vm, s, cancel);
             return V::Int(0);
         });

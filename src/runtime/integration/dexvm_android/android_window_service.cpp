@@ -6,6 +6,8 @@
 #include <algorithm>
 
 #include <bit>
+#include <string>
+#include <vector>
 
 namespace ogplay::runtime::android_intrinsics {
 namespace {
@@ -97,6 +99,62 @@ dx::Slot& WindowField(dx::Interpreter& vm, dx::VmObjectRef object, const char* n
     const auto field = vm.Linker().FindFieldRecursive(vm.Model().ObjectClass(object), name, type);
     if (!field) throw std::logic_error("ROM window field missing: " + std::string(name));
     return vm.Model().InstanceSlots(object)[vm.Linker().Field(*field).slot];
+}
+
+// Logs the visible text of a dialog, panel or other non-Activity window as the app adds it, so a
+// game's error or prompt dialog is readable from the run log. Reads only; failures are ignored.
+void LogWindowText(dx::Interpreter& vm, dx::VmObjectRef window, std::int32_t type) {
+    constexpr std::int32_t kTypeBaseApplication = 1;
+    constexpr std::size_t kMaxNodes = 256, kMaxBytes = 240;
+    if (type == kTypeBaseApplication || vm.Log() == nullptr) return;
+    try {
+        const auto ancestor =
+            dx::VmObjectRef{WindowField(vm, window, "mViewAncestor", "Ljava/lang/ref/WeakReference;").bits};
+        if (!ancestor.IsValid()) return;
+        const auto root_impl = CallAndroidMethod(vm, ancestor, "get", "()Ljava/lang/Object;").ref;
+        if (!root_impl.IsValid()) return;
+        const auto root_impl_root = vm.ProtectReferences(std::array{root_impl});
+        const auto view = dx::VmObjectRef{WindowField(vm, root_impl, "mView", "Landroid/view/View;").bits};
+        if (!view.IsValid()) return;
+        auto& linker = vm.Linker();
+        const auto text_view = linker.ResolveDescriptor("Landroid/widget/TextView;");
+        const auto view_group = linker.ResolveDescriptor("Landroid/view/ViewGroup;");
+        std::vector<dx::VmObjectRef> pending{view};
+        std::string text;
+        for (std::size_t visited = 0; !pending.empty() && visited < kMaxNodes && text.size() < kMaxBytes; ++visited) {
+            const auto node = pending.back();
+            pending.pop_back();
+            const auto roots = vm.ProtectReferences(pending);
+            const auto node_root = vm.ProtectReferences(std::array{node});
+            if (CallAndroidMethod(vm, node, "getVisibility", "()I").AsInt() != 0) continue;
+            const auto type_id = vm.Model().ObjectClass(node);
+            if (linker.IsAssignable(text_view, type_id)) {
+                const auto chars = CallAndroidMethod(vm, node, "getText", "()Ljava/lang/CharSequence;").ref;
+                if (!chars.IsValid()) continue;
+                const auto value = vm.StringUtf8(CallAndroidMethod(vm, chars, "toString", "()Ljava/lang/String;").ref);
+                if (value.empty()) continue;
+                if (!text.empty()) text += " | ";
+                text += value;
+            } else if (linker.IsAssignable(view_group, type_id)) {
+                // Reverse order keeps the depth-first walk in reading order.
+                for (auto i = CallAndroidMethod(vm, node, "getChildCount", "()I").AsInt(); i-- > 0;)
+                    pending.push_back(
+                        CallAndroidMethod(vm, node, "getChildAt", "(I)Landroid/view/View;", {V::Int(i)}).ref);
+            }
+        }
+        if (text.empty()) return;
+        if (text.size() > kMaxBytes) {
+            auto cut = kMaxBytes;
+            while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0U) == 0x80U)
+                --cut;
+            text.resize(cut);
+            text += "...";
+        }
+        vm.Log()->Write(core::LogLevel::info, "runtime.android.window", "window text", {},
+                        {{"type", std::to_string(type)}, {"text", text}});
+    } catch (const dx::VmJavaThrow&) {
+    } catch (const std::exception&) {
+    }
 }
 
 void WriteWindowRect(dx::Interpreter& vm, dx::VmObjectRef object, WindowRect rect) {
@@ -431,6 +489,7 @@ Decl Declare_local_WindowSession_Class(const Context& context) {
                                         CreateWindowInputChannel(c.vm, context, c.arguments[display ? 6 : 5].ref);
                                 WriteWindowRect(c.vm, c.arguments[display ? 5 : 4].ref, {});
                                 FocusChanged(c.vm, context, state, before);
+                                LogWindowText(c.vm, binder, attributes.type);
                                 return V::Int(2 | (state.system.InTouchMode() ? 1 : 0));
                             }));
         }

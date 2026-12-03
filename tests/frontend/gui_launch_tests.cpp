@@ -387,6 +387,36 @@ TEST_CASE("GUI passes the Play license answer only when it differs from not lice
     CHECK_THROWS_AS(static_cast<void>(ParseGameRunArgs(invalid)), std::invalid_argument);
 }
 
+TEST_CASE("GUI passes the Play billing answer only when it is unavailable") {
+    using namespace ogplay::frontend;
+    using namespace ogplay::app;
+    TemporaryDirectory tree;
+    const auto cli = tree.path / "ogplay", directory = tree.path / "library" / "org.example.game";
+    Write(cli, "exe");
+    Write(directory / "app/base.apk", "apk");
+    auto entry = Entry(directory, {});
+    entry.external_dir.reset();
+    const auto defaults = BuildLaunchPlan(cli, tree.path, entry, {}).argv;
+    CHECK(std::find(defaults.begin(), defaults.end(), "--play-billing") == defaults.end());
+    LibraryConfig global;
+    SetSetting(global, "google_play_billing", std::string("unavailable"));
+    const auto inherited = BuildLaunchPlan(cli, tree.path, entry, global).argv;
+    const auto flag = std::find(inherited.begin(), inherited.end(), "--play-billing");
+    REQUIRE(flag != inherited.end());
+    REQUIRE(std::next(flag) != inherited.end());
+    CHECK(*std::next(flag) == "unavailable");
+    const std::array<std::string_view, 3> args{"game.apk", "--play-billing", "unavailable"};
+    CHECK_FALSE(ParseGameRunArgs(args).play_billing_available);
+    const std::array<std::string_view, 1> plain{"game.apk"};
+    CHECK(ParseGameRunArgs(plain).play_billing_available);
+    // A game overriding the global choice back to available passes no flag.
+    SaveGameSettings(directory, {{{"google_play_billing", std::string("available")}}});
+    const auto available = BuildLaunchPlan(cli, tree.path, entry, global).argv;
+    CHECK(std::find(available.begin(), available.end(), "--play-billing") == available.end());
+    const std::array<std::string_view, 3> invalid{"game.apk", "--play-billing", "0"};
+    CHECK_THROWS_AS(static_cast<void>(ParseGameRunArgs(invalid)), std::invalid_argument);
+}
+
 TEST_CASE("GUI launch tracker rejects duplicates and returns exact exits") {
     ogplay::frontend::LaunchTracker tracker;
     tracker.Begin("org.example.b", "b.log");

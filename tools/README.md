@@ -236,3 +236,10 @@ RegisterNatives 指针三元组只证明候选表，owner 保持未知；heurist
 动态 native admission 不证明实现，guest-jni-unverified 单列；工具不分析系统调用参数、
 动态拼接的名称或游戏路径可达性，不生成声明/桩。部分 DEX/ABI/ELF 不支持明确标 incomplete，
 失败/不完整扫描返回非零；完整盘点有缺口也可返回 0，不是兼容性门禁。命令见 NEW-TITLE 步 1。
+
+### Google Play 客户端盘点
+
+`python3 tools/play_survey.py <apk 或目录>... [--json]` 扫描各 APK 的 `classes*.dex`，
+按 AIDL 描述符和包名列出内嵌的 Play 客户端（IAB v3/v2、LVL、GMS、Games、GCM、Ads），
+用于评估模拟 Play 环境的改动会影响哪些游戏。目录按 `*.apk` 递归查找（启动器游戏库条目为
+`<包名>/app/base.apk`）。只做字符串匹配，不证明运行时会调用。

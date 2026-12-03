@@ -217,7 +217,7 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
           mcp_manual_step, preflight, survey_gaps_output, sandbox_directory, installation_id, ephemeral_sandbox,
           input_config_path, library_root, missing_data_report, run_report, window_title, window_icon,
           window_icon_style, ui_language, app_language, surface_size_explicit, surface_adaptation, fps_overlay,
-          google_play, play_license, network, tls, device_preset] = std::move(options);
+          google_play, play_license, play_billing_available, network, tls, device_preset] = std::move(options);
     const auto language = ui_language ? *ui_language : app::SystemUiLanguage();
     const auto guest_language = app_language.value_or(language);
     const auto bundled_data = HostBundledDataPaths();
@@ -609,6 +609,7 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
             .play_license_response = play_license == "licensed"                  ? 0
                                      : play_license == "error-contacting-server" ? 0x101
                                                                                  : 1,
+            .play_billing_available = play_billing_available,
             .network_mode = runtime::net::ParseNetworkMode(network).value_or(runtime::net::NetworkMode::disabled),
             .host_tls = tls != "guest",
             .wall_epoch_millis = dex_context->wall_epoch_millis};
@@ -1264,10 +1265,16 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
                 {{"created_players", music.created_players}, {"peak_reserved_voices", music.peak_reserved_voices}},
                 kUnrestrictedLog);
         }
-        for (const auto& hit : dexvm_ledger.Warnings())
+        for (const auto& hit : dexvm_ledger.Warnings()) {
             if (hit.id.starts_with(core::kUiDegradedWarningPrefix))
                 logger.Write(core::LogLevel::warn, "frontend.run_apk.ui_degraded", hit.id, {},
                              {{"count", static_cast<std::int64_t>(hit.count)}}, kUnrestrictedLog);
+            // Every Play Store / GMS interaction of the run, for triaging Play-related prompts and stalls.
+            if (hit.id.starts_with(core::kGooglePlayWarningPrefix))
+                logger.Write(core::LogLevel::info, "frontend.run_apk.google_play",
+                             hit.id.substr(core::kGooglePlayWarningPrefix.size()), {},
+                             {{"count", static_cast<std::int64_t>(hit.count)}}, kUnrestrictedLog);
+        }
         if (audio_pump) {
             audio_pump->Stop();
             try {

@@ -102,6 +102,7 @@ ResolveAndroidActivity(dx::IntrinsicContext& call, const Context& context, const
         const auto data_root = call.vm.ProtectReferences(std::array{data});
         const auto host_ref = CallAndroidMethod(call.vm, data, "getHost", "()Ljava/lang/String;").ref;
         const auto host = host_ref.IsValid() ? call.vm.StringUtf8(host_ref) : "";
+        RecordGooglePlay(call.vm, "activity.play_store");
         if (auto* logger = call.vm.Log())
             logger->Write(core::LogLevel::info, "runtime.android.google_play", "ignored Play Store launch", {},
                           {{"kind", "play_store"}, {"scheme", "market"}, {"host", host}},
@@ -3035,6 +3036,7 @@ void AddLocalActivityBindingMethods(dx::IntrinsicClassBuilder& builder, const Co
                                   {.mode = core::RateLimitMode::first_and_count});
                 return dx::VmValue::Int(1);
             }
+            if (context->google_play) RecordAbsentGooglePlayService(vm, intent);
             if (!component.IsValid()) {
                 RequireAbsentService(call, context, intent, [&](const auto& service, const auto&) {
                     return context->application_enabled && service.enabled;

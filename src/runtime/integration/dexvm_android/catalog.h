@@ -93,9 +93,27 @@ inline constexpr auto kGooglePlayServicesPackage = "com.google.android.gms";
 inline constexpr auto kPlayStorePackage = "com.android.vending";
 inline constexpr auto kPlayStoreActivity = "com.google.android.finsky.activities.LaunchUrlHandlerActivity";
 inline constexpr auto kGooglePlayServicesSignInActivity = "com.google.android.gms.common.account.AccountPickerActivity";
-// PendingIntent owned by GMS that opens its account picker; launching it behaves like the user backing out.
-[[nodiscard]] dx::VmObjectRef NewGooglePlayServicesSignInIntent(dx::Interpreter&, const Context&);
-void LogIgnoredGooglePlayServicesActivity(dx::Interpreter&, std::int32_t request_code);
+inline constexpr auto kPlayStoreBillingActivity = "com.google.android.finsky.billing.iab.InAppBillingActivity";
+// Play activity kinds: what the user backs out of at once when the app launches it.
+inline constexpr auto kPlayServicesSignIn = "play_services_sign_in";
+inline constexpr auto kPlayBillingPurchase = "play_billing_purchase";
+inline constexpr auto kPlayMarketPurchase = "play_market_purchase";
+[[nodiscard]] bool IsGooglePlayPackage(std::string_view package) noexcept;
+// Activity PendingIntent created by the Play Store or GMS `package`. `request_id` is the IAB v2 request
+// its cancellation answers.
+[[nodiscard]] dx::VmObjectRef NewGooglePlayActivityIntent(dx::Interpreter&, const Context&, std::string_view package,
+                                                          std::string_view activity, std::string_view kind,
+                                                          std::int64_t request_id = 0);
+// The user backs out of a Play activity at once: logs and counts it, broadcasts RESULT_USER_CANCELED for an IAB
+// v2 purchase and returns the result data the activity finishes with (an IAB v3 purchase carries
+// RESPONSE_CODE 1; others have none).
+[[nodiscard]] dx::VmObjectRef CancelGooglePlayActivity(dx::Interpreter&, const Context&,
+                                                       const DexVmAndroidContext::PendingIntentRecord&,
+                                                       std::int32_t request_code);
+// Counts one Play interaction for the end-of-run summary (`google_play.<id>` ledger warning).
+void RecordGooglePlay(dx::Interpreter&, std::string_view id);
+// A bind or query for a Play Store / GMS service this device does not provide.
+void RecordAbsentGooglePlayService(dx::Interpreter&, dx::VmObjectRef intent);
 [[nodiscard]] bool IsGooglePlayStoreIntent(dx::Interpreter&, dx::VmObjectRef, bool launch = false);
 void NotifyLocalContentChange(dx::Interpreter&, const Context&, dx::VmObjectRef uri, dx::VmObjectRef sender,
                               bool wants_self);

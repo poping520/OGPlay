@@ -14,6 +14,7 @@
 VFS 装配、持久实例选择、MCP/诊断、Clock、输入与退出不变量沿用父模块契约。
 启动或运行故障的 `frontend.run_apk.fault` 保留多行异常诊断。会话结束时 `frontend.run_apk.unimplemented`
 逐条告警 DexVM 能力账本的未实现命中，字段含次数和可用的首个 LR。
+`frontend.run_apk.google_play` 以 info 逐条汇总账本中 `google_play.` 前缀的 Play 交互及次数。
 未实现能力明确失败；不拥有启动器窗口，不包含平台 API。
 参数由 frontend.run_apk_options 和运行选项定向测试验证；真实 APK 按 playbook 验证。
 

@@ -101,10 +101,13 @@ struct GameRunOptions final {
     SurfaceAdaptation surface_adaptation{SurfaceAdaptation::none};
     // Frames per second drawn over the presented picture in this corner; absent shows none.
     std::optional<OverlayCorner> fps_overlay;
-    // Installed Play Store with no account: LVL fails, billing is unavailable; off removes Google packages.
+    // Installed Play Store and GMS for a signed-in user who cancels every purchase and sign-in; off removes
+    // Google packages.
     bool google_play{true};
     // Launcher google_play_license: the LVL answer "not-licensed", "licensed" or "error-contacting-server".
     std::string play_license{"not-licensed"};
+    // --play-billing: in-app billing "available" (no owned items, purchases cancelled) or "unavailable".
+    bool play_billing_available{true};
     // Launcher network_policy: "disabled" (offline device), "loopback" or "allow" (host egress).
     std::string network{"disabled"};
     // Launcher tls_mode: "host" (host TLS and roots) or "guest" (API 19 libssl and bundled CAs).

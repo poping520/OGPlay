@@ -176,7 +176,7 @@ calling identity 固定为进程 UID/PID，StrictMode mask 按执行上下文隔
 | WifiLock/MulticastLock | ROM WifiManager 计数、held 和每 manager 50 锁上限；本地 IWifiManager 校验锁模式及 WAKE_LOCK/CHANGE_WIFI_MULTICAST_STATE 权限，不改变连接、网卡或组播。 |
 | Sensor/Telephony/Keyguard | ROM SystemSensorManager 与 NDK 共用会话注入的不可变设备目录和可替换数据源，独立订阅经同一 Looper fd 路径投递。桌面数据源发布静止朝北的运动传感器，手机端可替换数据源。LegacySensorManager 经 IWindowManager 查询固定 ROTATION_0；Keyguard 查询沿进程 provider，缺席表示桌面无锁屏。ITelephony 报告 PHONE_TYPE_GSM，SIM 为 ABSENT，运营商为空，无订阅时 subscriberId=null；身份经 IPhoneSubInfo 与 SystemProperties 读取。ITelephonyRegistry 按掩码推送当前状态，注销时释放回调。 |
 | AccountManager | 本地 IAccountManager 表示零账户、零 authenticator。查询保留 API19 权限检查并返回空数组，令牌失效为空操作。空 feature 查询通过 onResult 返回空数组，需 authenticator 的会话以 onError 报 bind failure。账户权限变更、跨用户与共享账户写入受限。 |
-| Google Play 环境 | `google_play` 默认开启，模拟装有商店且未登录 Google 账号的设备。`android_google_play.cpp` 集中拥有包事实、组件声明与本地 Binder 工厂；PMS 查询及 AMS 绑定共用声明。三个服务分别持有共享 Binder/连接，支持纯 action（包名为空或 vending）及显式组件绑定；BIND_AUTO_CREATE、支持 flags、重复连接合并、禁止跨组件复用、最后解绑释放及 session GC/关闭清理共用一条路由。LVL 经主 Looper 异步回传会话注入的响应码（`play_license_response`，默认 NOT_LICENSED 1，可选 LICENSED 0 或 ERROR_CONTACTING_SERVER 257）：0/1 按 SDK `ResponseData` 格式回传 `code|nonce|packageName|versionCode|userId|timestamp`（nonce 与包名取自请求，versionCode 取当前 APK，时间取统一 Clock，LICENSED 另带 VT/GT/GR extras），签名为 344 字符 Base64 的 256 字节伪随机值，必然验签失败，标准 SDK 一律 dontAllow(NOT_LICENSED)；257 两个字段为空串，客户端交由 RETRY 策略决定访问；IAB v3 仅事务 1–5（isBillingSupported/getSkuDetails/getBuyIntent/getPurchases/consumePurchase），v2 仅 sendBillingRequest，均同步回传计费不可用 3，Bundle 只有 RESPONSE_CODE，不发广播、不产生 PendingIntent。其他事务交 Binder.onTransact，v3 新增事务不实现。 |
+| Google Play 环境 | `google_play` 默认开启，模拟商店与 Play 服务工作正常、用户对每次购买和登录都选择取消的设备。`android_google_play.cpp` 集中拥有包事实、组件声明与本地 Binder 工厂；PMS 查询及 AMS 绑定共用声明。三个服务分别持有共享 Binder/连接，支持纯 action（包名为空或 vending）及显式组件绑定；BIND_AUTO_CREATE、支持 flags、重复连接合并、禁止跨组件复用、最后解绑释放及 session GC/关闭清理共用一条路由。LVL 经主 Looper 异步回传会话注入的响应码（`play_license_response`，默认 NOT_LICENSED 1，可选 LICENSED 0 或 ERROR_CONTACTING_SERVER 257）：0/1 按 SDK `ResponseData` 格式回传 `code|nonce|packageName|versionCode|userId|timestamp`（nonce 与包名取自请求，versionCode 取当前 APK，时间取统一 Clock，LICENSED 另带 VT/GT/GR extras），签名为 344 字符 Base64 的 256 字节伪随机值，必然验签失败，标准 SDK 一律 dontAllow(NOT_LICENSED)；257 两个字段为空串，客户端交由 RETRY 策略决定访问；IAB v3 仅事务 1–5：isBillingSupported 得 0；getPurchases 得 0 及空 ITEM_ID/PURCHASE_DATA/SIGNATURE 列表；getSkuDetails 得 0 及空 DETAILS_LIST；getBuyIntent 得 0 及商店所有的 BUY_INTENT；consumePurchase 得 ITEM_NOT_OWNED 8。包名不符或类型非 inapp/subs 得 DEVELOPER_ERROR 5，API 非 3 得 3。v2 仅 sendBillingRequest：CHECK_BILLING_SUPPORTED 得 0；其他已知请求同步得 0 与递增 REQUEST_ID，并向本应用广播 `com.android.vending.billing.RESPONSE_CODE`（REQUEST_PURCHASE 另附 PURCHASE_INTENT，其响应码在购买界面取消时广播 USER_CANCELED 1，其余请求立即广播 0）。会话 `play_billing_available=false`（CLI `--play-billing unavailable`）恢复为一律同步回传计费不可用 3、只含 RESPONSE_CODE、不发广播。从不授予购买、不伪造签名。其他事务交 Binder.onTransact，v3 新增事务不实现。 |
 | AudioSystem/AudioManager | AudioSystem 发布内置扬声器和未静音麦克风。主输出采样率和缓冲帧数取会话 PCM 输出配置。AudioSystem 的设备、路由、音量、静音和低内存策略 setter 返回错误并逐方法记账。setParameters 接受参数并按键限流告警，getParameters 返回空串。输出延迟根据 PCM 缓冲与目标排队帧数计算，输出参数缺席时返回 -1。IAudioService 用同一份别名流索引、按 token 计数的静音和铃声模式派生线性混音增益。音频模式和强制路由状态只在进程内维护。媒体键经本地 PendingIntent 投递给栈顶接收器，RCC 仅登记。oneway 方法不向调用方抛 Java 异常。显示端及不支持的系统专用操作记账，系统 UI 音效播放走 UI 降级。 |
 | Vibrator | ROM SystemVibrator 经本地 IVibratorService 查询硬件缺席；单次请求及取消更新进程事实，模式请求检查权限和 UID，不驱动宿主硬件。 |
 
@@ -201,10 +201,11 @@ provider 保留最新请求；已登记的回调和请求由会话强持有。�
 会话根保活。进程与任务查询沿 ROM Activity 栈及注入的内存事实。
 Google Services Framework（`com.google.android.gsf`）只在 `google_play` 开启时预装，用户已停用；UID 10001。
 
-Google Play 范围：只模拟“装有商店、预装已更新的 Play 服务、未登录 Google 账号”的设备事实，由 `google_play`
-开关控制。GMS 取 KitKat 可得的最终版本系列（23.30.x），客户端可用性检查得 SUCCESS，不触发更新、获取或启用
-Play 服务的提示；进程内只提供广告 ID 服务，以及按未登录状态拒绝连接的 Play 游戏、Plus 与 GoogleApiClient 登录
-服务（连接得可解析的 SIGN_IN_REQUIRED，登录界面打开即视为用户退出）。Google 登录（auth.api.signin）、推送、定位、
+Google Play 范围：只模拟“装有商店、预装已更新的 Play 服务，商店可用，用户取消每次购买与登录”的设备事实，由
+`google_play` 开关控制；AccountManager 仍为零账户。GMS 取 KitKat 可得的最终版本系列（23.30.x），客户端可用性
+检查得 SUCCESS，不触发更新、获取或启用 Play 服务的提示；进程内只提供广告 ID 服务，以及按用户尚未授权该 API
+拒绝连接的 Play 游戏、Plus 与 GoogleApiClient 登录服务（连接得可解析的 SIGN_IN_REQUIRED，登录界面打开即视为
+用户退出）；另一项依赖登录的服务只需在服务表登记。Google 登录（auth.api.signin）、推送、定位、
 Firebase 远程、Dynamite 模块等其他 GMS 能力以及真实授权、购买一律不实现，缺席服务按下文绑定失败、查询为空，
 客户端得 API_UNAVAILABLE 后自行降级。
 扩展 GMS 能力或改变上述设备事实须先与用户确认。
@@ -214,7 +215,7 @@ Firebase 远程、Dynamite 模块等其他 GMS 能力以及真实授权、购买
 | com.android.vending | 已安装、启用的系统应用；UID 10002、versionCode 80290013、versionName 4.9.13、targetSdk 19、/system/priv-app/Phonesky.apk，无 sharedUserId | 不存在，单包查询 NameNotFound |
 | com.google.android.gsf | 已安装、用户停用 | 不存在，单包查询 NameNotFound |
 | com.google.android.gms | 已安装、启用的系统包；UID 10003、versionCode 233013000、versionName 23.30.13 (000300-552628474)、/system/priv-app/PrebuiltGmsCore.apk；复用 vending 证书，客户端版本检查得 SUCCESS | 不存在，单包查询 NameNotFound |
-| LVL / IAB v3 / IAB v2 | queryIntentServices/resolveService 发布 vending 已声明服务，绑定本地服务；LVL 按设置回答（签名无效），计费不可用 | 查询为空、绑定失败，LVL 客户端走 RETRY |
+| LVL / IAB v3 / IAB v2 | queryIntentServices/resolveService 发布 vending 已声明服务，绑定本地服务；LVL 按设置回答（签名无效），计费可用但购买一律取消（可按会话恢复为计费不可用） | 查询为空、绑定失败，LVL 客户端走 RETRY |
 | market: VIEW | 解析为 exported/enabled 的 LaunchUrlHandlerActivity（DEFAULT/BROWSABLE）；启动记录 kind=play_store、scheme/host 后静默成功，不切换 Activity；for-result 随即回送 RESULT_CANCELED | 解析为空，启动抛 ActivityNotFoundException |
 | Play 游戏 / Plus / 登录 | 服务可查询、可绑定；连接回调 SIGN_IN_REQUIRED，附 GMS 账号选择 PendingIntent；启动它记录 kind=play_services_sign_in 后静默成功，for-result 随即回送 RESULT_CANCELED | 查询为空、绑定失败 |
 | Google 账户 / 安装来源 | 零账户 / 当前 APK 的 installer 为 null | 同左 |
@@ -238,6 +239,14 @@ onPostInitComplete（事务 1）：状态 4、无服务 Binder、Bundle 的 `pen
 PendingIntent（组件 AccountPickerActivity，getTargetPackage 为 GMS，UID 10003）。该 PendingIntent 经
 startActivityIntentSender 或 send 启动均不创建 Activity：请求码 ≥0 时向调用 Activity 回送 RESULT_CANCELED，
 与商店链接一致；GameHelper 等客户端据此记为用户取消登录，不弹错误框。
+所有 Play 界面共用这一取消路径：创建者为商店或 GMS 的 PendingIntent（登录 kind=play_services_sign_in、
+v3 BUY_INTENT kind=play_billing_purchase、v2 PURCHASE_INTENT kind=play_market_purchase）经
+startIntentSender 或 send 启动均不创建 Activity。v3 购买以 RESULT_CANCELED 加 RESPONSE_CODE=1 的 Intent
+回送，v2 购买广播 USER_CANCELED，登录回送无数据的 RESULT_CANCELED。
+Play 交互经能力账本以 `google_play.` 前缀记数（`billing.<方法>=<码>`、`activity.<kind>`、`gms.sign_in_required`、
+`absent_service.<action 或组件>`），运行结束由前端汇总；绑定未提供的 GMS/商店服务记 absent_service 并记日志。
+窗口服务在 addToDisplay 时把非应用窗口（对话框等）可见 TextView 文本截至 240 字节写入
+`runtime.android.window "window text"` 日志，用于定位游戏弹出的错误框。
 GMS APK 路径仅为元数据，不提供代码或资源，`createPackageContext` 经 ROM 资源加载失败抛
 NameNotFoundException。其他 GMS action、组件与 provider（含 chimera、auth.api.signin）不存在，查询为空、
 绑定失败；GMS 推送/定位、Firebase 远程及 Dynamite 模块均不可用。无账户、真实授权、购买或推送。

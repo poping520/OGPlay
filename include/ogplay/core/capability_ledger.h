@@ -15,6 +15,8 @@ enum class CapabilityStatus : std::uint8_t { unimplemented, stub, partial, compl
 
 // Warning ids for UI requests the runtime ignored so the game can keep running.
 inline constexpr std::string_view kUiDegradedWarningPrefix = "ui.degraded.";
+// Counter ids for the app's Play Store / GMS interactions, summarised at the end of a run.
+inline constexpr std::string_view kGooglePlayWarningPrefix = "google_play.";
 
 struct Capability {
     std::string id;

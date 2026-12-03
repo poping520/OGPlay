@@ -1446,8 +1446,8 @@ int SendPendingIntent(dx::Interpreter& vm, const Context& context, dx::VmObjectR
             finish = false;
             break;
         case kIntentSenderActivity:
-            if (record.creator_package == kGooglePlayServicesPackage) {
-                LogIgnoredGooglePlayServicesActivity(vm, -1);
+            if (IsGooglePlayPackage(record.creator_package)) {
+                static_cast<void>(CancelGooglePlayActivity(vm, context, record, -1));
                 break;
             }
             static_cast<void>(CallAndroidMethod(
@@ -1577,26 +1577,28 @@ int SendPendingIntent(dx::Interpreter& vm, const Context& context, dx::VmObjectR
             });
         if (published) continue;
         context->pending_intents.emplace(
-            object.Value(), DexVmAndroidContext::PendingIntentRecord{object, snapshot, package, kind, request_code,
-                                                                     flags & ~kControlFlags, false, resolved_type});
+            object.Value(),
+            DexVmAndroidContext::PendingIntentRecord{
+                object, snapshot, package, kind, request_code, flags & ~kControlFlags, false, resolved_type, {}, 0});
         return dx::VmValue::Ref(object);
     }
 }
 }  // namespace
 
-dx::VmObjectRef NewGooglePlayServicesSignInIntent(dx::Interpreter& vm, const Context& context) {
+dx::VmObjectRef NewGooglePlayActivityIntent(dx::Interpreter& vm, const Context& context, std::string_view package,
+                                            std::string_view activity, std::string_view kind, std::int64_t request_id) {
     const auto intent = NewPlatformObject(vm, "Landroid/content/Intent;", "()V", {});
     const auto intent_root = vm.ProtectReferences(std::array{intent});
-    const auto package = vm.NewStringUtf8(kGooglePlayServicesPackage);
-    const auto package_root = vm.ProtectReferences(std::array{package});
-    static_cast<void>(CallAndroidMethod(
-        vm, intent, "setClassName", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",
-        {dx::VmValue::Ref(package), dx::VmValue::Ref(vm.NewStringUtf8(kGooglePlayServicesSignInActivity))}));
+    const auto package_name = vm.NewStringUtf8(package);
+    const auto package_root = vm.ProtectReferences(std::array{package_name});
+    static_cast<void>(
+        CallAndroidMethod(vm, intent, "setClassName", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",
+                          {dx::VmValue::Ref(package_name), dx::VmValue::Ref(vm.NewStringUtf8(activity))}));
     const auto sender = NewPlatformObject(vm, "Lorg/ogplay/framework/LocalIntentSender;", "()V", {});
     const auto sender_root = vm.ProtectReferences(std::array{sender});
-    context->pending_intents.emplace(
-        sender.Value(), DexVmAndroidContext::PendingIntentRecord{sender, intent, kGooglePlayServicesPackage,
-                                                                 kIntentSenderActivity, 0, 0, false, std::nullopt});
+    context->pending_intents.emplace(sender.Value(), DexVmAndroidContext::PendingIntentRecord{
+                                                         sender, intent, std::string(package), kIntentSenderActivity, 0,
+                                                         0, false, std::nullopt, std::string(kind), request_id});
     return NewPlatformObject(vm, "Landroid/app/PendingIntent;", "(Landroid/content/IIntentSender;)V",
                              {dx::VmValue::Ref(sender)});
 }

@@ -2001,7 +2001,7 @@ note = "Runtime add/removeShutdownHook/exit/halt 与 finalization 执行 API19 R
 [runtime.egl_khr_object_boundary]
 status = "partial"
 test = "tests/runtime/boundary/integration/android_egl_sharing_tests.cpp#BND34 EGL fences images and texture pbuffers use real ANGLE objects; tests/gles/angle_frame_tests.cpp#SurfaceTexture"
-note = "KHR sync/image、OES image target 共用 guest identity/ANGLE。D3D11 已验 reusable sync/texture image/pbuffer； macOS 底层 Vulkan/SwiftShader 已验 RGBA image 外部采样像素与替换，Metal 无 external 且正确拒绝。MediaPlayer 纹理端未接入；native-buffer/native-fence FD/presentation-time 未发布。"
+note = "KHR sync/image、OES image target 共用 guest identity/ANGLE。D3D11 已验 reusable sync/texture image/pbuffer； macOS 底层 Vulkan/SwiftShader 已验 RGBA image 外部采样像素与替换，Metal 无 external 且正确拒绝（上游 ANGLE 至 2026-12 main 仍未实现，自研补丁暂缓）。native-buffer/native-fence FD/presentation-time 未发布。"
 
 [dexvm.surface_texture]
 status = "partial"

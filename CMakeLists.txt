@@ -138,6 +138,7 @@ ogplay_add_module(ogplay_hal Hal
     src/hal/sdl_audio_output.cpp
     src/hal/sdl_window_input.cpp
     src/hal/thread.cpp
+    src/hal/web_content.cpp
 )
 target_link_libraries(ogplay_hal PRIVATE OGPlay::Core)
 if(WIN32)
@@ -156,7 +157,9 @@ if(WIN32)
         src/hal/windows/window_icon.cpp)
 elseif(APPLE)
     target_sources(ogplay_hal PRIVATE src/hal/macos/rgb_surface_storage.cpp)
-    target_sources(ogplay_hal PRIVATE src/hal/macos/packed_rgb_surface_storage.mm)
+    target_sources(ogplay_hal PRIVATE src/hal/macos/packed_rgb_surface_storage.mm src/hal/macos/web_content.mm)
+    set_source_files_properties(src/hal/macos/web_content.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc;-Wno-deprecated-declarations")
+    target_link_libraries(ogplay_hal PRIVATE "-framework Cocoa" "-framework WebKit")
     target_link_libraries(ogplay_hal PRIVATE "-framework Metal" "-framework Foundation")
     target_link_libraries(ogplay_hal PRIVATE "-framework IOSurface" "-framework CoreFoundation")
     target_sources(ogplay_hal PRIVATE

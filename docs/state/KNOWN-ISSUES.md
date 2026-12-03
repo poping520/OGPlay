@@ -48,8 +48,13 @@
   复核入口：SurfaceTexture 公共队列与 Java/SwiftShader 外部纹理采样路径，范围见图形和 Android 契约。
 - **音频交叉验收**：raw-resource 完整加载链、手动 step 背压写入的端到端证据、媒体主时钟/影音同步及长时听测尚不完整。
   手动消费与提前帧扣回已实现；复核入口：AudioTrack/AudioOutputPump、MediaPlayer raw resource 和游戏长播。
-- **WebView 与语音**：仅有有界离线配置/回调和 ROM View 布局，页面、JavaScript、TextToSpeech 未实现。
-  复现入口：游戏内网页或语音功能；不能由 WebView 构造成功推断网页可用。
+- **WebView 与语音**：macOS HostWebEngine 已接入离屏 HTML/JS、localStorage、本地相对资源/XHR 与点击；
+  Island 1.5 的 xpromo 首页与 Play Now、Inotia3 中文协议已实际显示，前者点击可进入游戏 EGL/船只开场。
+  W1 仍 partial：透明后置承载完全遮挡时 rAF 仍会暂停；完整 API19 viewport/overview、嵌套触摸滚动、透明背景效果、
+  跨 View Storage 一致性和导航取消/重定向时序待验收。资源回调暂在 View Looper，完整 JavaBridge/Chrome/IMMS、
+  Cookie/IndexedDB/缓存持久化及 Windows/Android 后端待后续阶段；其余平台继续 NoWebEngine。TextToSpeech 未实现。
+  页面 JS 计时显式使用宿主引擎时钟，manual-step 下网页内容不可确定。
+  复核入口：[WebView 任务单](../tasks/WEBVIEW-HOST.md)、WebView 定向测试及 `.local/webview-host-engine/`；仅 reached-fault，非 title gate。
 
 ## 应用差异与验证边界
 

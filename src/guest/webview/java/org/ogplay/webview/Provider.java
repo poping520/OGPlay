@@ -57,7 +57,14 @@ final class Provider implements WebViewProvider, WebEngine.Events {
         handler = new Handler(looper == null ? Looper.getMainLooper() : looper);
         view.setWillNotDraw(false);
         settings = new Settings(view.getContext());
-        engine = new NoWebEngine(view.getContext(), handler, settings, this);
+        engine = HostWebEngine.create(view, handler, settings, this, privateBrowsing);
+        delegates.engine = engine;
+        settings.changed = new Runnable() {
+            @Override
+            public void run() {
+                engine.settingsChanged();
+            }
+        };
         this.privateBrowsing = privateBrowsing;
         if (initialInterfaces != null) interfaces.putAll(initialInterfaces);
     }
@@ -121,6 +128,17 @@ final class Provider implements WebViewProvider, WebEngine.Events {
         return engine.snapshot();
     }
 
+    @Override
+    public boolean overrideNavigation(String url) {
+        return client != null && client.shouldOverrideUrlLoading(view, url);
+    }
+
+    @Override
+    public android.webkit.WebResourceResponse interceptRequest(String url) {
+        if (client == null) return null;
+        client.onLoadResource(view, url);
+        return client.shouldInterceptRequest(view, url);
+    }
     @Override public void pageStarted(String url) {
         loadingUrl = url;
         progress = 0;

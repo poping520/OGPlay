@@ -31,9 +31,10 @@ struct RomWindowApp {
     std::unique_ptr<session::AndroidAppProcess> app;
     std::optional<AndroidBoundaryFrame> image;
 
-    explicit RomWindowApp(std::string_view activity, bool realtime = false) {
+    explicit RomWindowApp(std::string_view activity, bool realtime = false, bool host_webview = true) {
         const auto android = std::filesystem::path(OGPLAY_SOURCE_DIR) / "data/android/19";
         context = AssembleAndroidContext(ReadBootClasspath(android / "framework"));
+        context->host_webview_enabled = host_webview;
         context->framework_resource_apk = android / "framework/framework-res.apk";
         context->system_font_source = frontend::MountApi19SystemPayload(filesystem, android);
         if (video::FfmpegAvailable())
@@ -329,7 +330,7 @@ TEST_CASE("P3 ROM VideoView delivers a decoded frame to its ROM Surface") {
 }
 
 TEST_CASE("P3 WebView reports a network load error while attached to a ROM window") {
-    RomWindowApp fixture("WebActivity");
+    RomWindowApp fixture("WebActivity", false, false);
     fixture.Step(2);
     CHECK(fixture.Read("WebActivity", "networkErrors") == 1);
     CHECK(fixture.Windows() == 1);

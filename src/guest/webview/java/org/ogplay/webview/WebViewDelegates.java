@@ -22,6 +22,7 @@ import android.webkit.WebViewProvider;
 final class WebViewDelegates implements WebViewProvider.ViewDelegate, WebViewProvider.ScrollDelegate {
     private final WebView view;
     private final WebView.PrivateAccess access;
+    WebEngine engine;
     private int backgroundColor = Color.WHITE;
 
     WebViewDelegates(WebView view, WebView.PrivateAccess access) {
@@ -35,6 +36,7 @@ final class WebViewDelegates implements WebViewProvider.ViewDelegate, WebViewPro
         int y = view.getScrollY();
         canvas.clipRect(x, y, x + view.getWidth(), y + view.getHeight());
         canvas.drawColor(backgroundColor);
+        if (engine != null) engine.draw(canvas);
         canvas.restoreToCount(saved);
     }
     @Override public void setBackgroundColor(int color) {
@@ -79,13 +81,32 @@ final class WebViewDelegates implements WebViewProvider.ViewDelegate, WebViewPro
     @Override public void onMeasure(int widthSpec, int heightSpec) {}
     @Override public void onAttachedToWindow() {}
     @Override public void onDetachedFromWindow() {}
-    @Override public void onConfigurationChanged(Configuration configuration) {}
-    @Override public void onSizeChanged(int w, int h, int oldW, int oldH) {}
-    @Override public void onScrollChanged(int x, int y, int oldX, int oldY) {}
-    @Override public void onVisibilityChanged(View changedView, int visibility) {}
-    @Override public void onWindowVisibilityChanged(int visibility) {}
-    @Override public void onWindowFocusChanged(boolean focused) {}
-    @Override public void onFocusChanged(boolean focused, int direction, Rect previous) {}
+    @Override
+    public void onConfigurationChanged(Configuration configuration) {}
+
+    @Override
+    public void onSizeChanged(int w, int h, int oldW, int oldH) {
+        if (engine != null) engine.sizeChanged(w, h);
+    }
+    @Override
+    public void onScrollChanged(int x, int y, int oldX, int oldY) {}
+
+    @Override
+    public void onVisibilityChanged(View changedView, int visibility) {
+        if (engine != null) engine.visibilityChanged();
+    }
+
+    @Override
+    public void onWindowVisibilityChanged(int visibility) {
+        if (engine != null) engine.visibilityChanged();
+    }
+    @Override
+    public void onWindowFocusChanged(boolean focused) {}
+
+    @Override
+    public void onFocusChanged(boolean focused, int direction, Rect previous) {
+        if (engine != null) engine.focus(focused);
+    }
     @Override public void setOverScrollMode(int mode) {}
     @Override public void setScrollBarStyle(int style) {}
     @Override public void setLayerType(int type, Paint paint) {}
@@ -99,8 +120,13 @@ final class WebViewDelegates implements WebViewProvider.ViewDelegate, WebViewPro
     @Override public InputConnection onCreateInputConnection(EditorInfo attrs) { return null; }
     @Override public boolean onKeyMultiple(int key, int repeat, KeyEvent event) { return false; }
     @Override public boolean onKeyDown(int key, KeyEvent event) { return false; }
-    @Override public boolean onKeyUp(int key, KeyEvent event) { return false; }
-    @Override public boolean onTouchEvent(MotionEvent event) { return false; }
+    @Override public boolean onKeyUp(int key, KeyEvent event) { return false;
+    }
+
+    @Override
+    public boolean onTouchEvent(MotionEvent event) {
+        return engine != null && engine.touch(event);
+    }
     @Override public boolean onTrackballEvent(MotionEvent event) { return false; }
     @Override public boolean requestChildRectangleOnScreen(View child, Rect rect, boolean immediate) { return false; }
 }

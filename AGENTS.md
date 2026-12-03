@@ -23,7 +23,10 @@ ART/Dalvik、现代支付/社交/反作弊能力。允许进程内虚拟进程�
 由 runtime/process 在游戏进程内模拟，exec 只运行注册的内置命令（宿主代码），不启动宿主进程。Google Play 与 GMS 的模拟范围见
 `src/runtime/integration/dexvm_android/MODULE.md` 的“Google Play 环境”。网络由进程内 socket 栈提供（AF_UNIX、回环与 netd
 `dnsproxyd` 端点在进程内实现），只有 `network_policy=allow` 时经宿主 socket 与宿主解析器真实联网，
-启动器设置默认 allow，CLI 默认离线；TLS 默认由宿主 OpenSSL 引擎与宿主信任根承担（`tls_mode=guest` 用原版 libssl）。范围有争议时先与用户确认；用户已明确
+启动器设置默认 allow，CLI 默认离线；TLS 默认由宿主 OpenSSL 引擎与宿主信任根承担（`tls_mode=guest` 用原版 libssl）。
+guest WebView 以对齐 API 19 系统 WebView 为目标：页面由宿主系统 WebView 引擎（macOS WKWebView、
+Windows WebView2、Android 宿主 WebView）在游戏进程内离屏渲染并执行 JS，Linux 暂缓，无可用引擎时回退离线引擎，
+范围见 `src/guest/webview/MODULE.md`。范围有争议时先与用户确认；用户已明确
 同意的决定不再补写 ADR，结论直接写进本文件或相关 `MODULE.md`。
 
 ## 架构规则
@@ -42,7 +45,11 @@ ART/Dalvik、现代支付/社交/反作弊能力。允许进程内虚拟进程�
   方法都必须有声明（如实实现，或审定后显式拒绝并记账），不得留下未绑定的抽象方法。不接入宿主
   真实服务（定位、电源、电话等），确有需要时另行确认；网络只经 `runtime/net` 的宿主出口，连接性
   服务按同一模拟状态回答（联网即已连接 Wi-Fi），不读宿主网卡与网络状态。
-- 所有时间源必须通过统一 Clock；线程模型为一个 guest 线程对应一个宿主线程。
+- guest WebView 是宿主服务、网络与 Clock 规则的显式例外：页面加载、渲染与 JS 由宿主系统 WebView 引擎承担，
+  `network_policy=allow` 时引擎直接联网（TLS 由引擎负责），离线时拦截全部远程请求；本地内容只经 guest VFS
+  或 guest 回调提供，网页存储按沙盒持久化；页面内 JS 计时使用引擎自身时钟。ROM `WebView` 原样运行，
+  宿主引擎只经 `WebEngine` 接缝与 HAL 离屏网页接口接入。
+- 所有时间源必须通过统一 Clock（上条 WebView 页面计时除外）；线程模型为一个 guest 线程对应一个宿主线程。
 - 图形使用 ANGLE，窗口与输入使用 SDL3；禁止重新引入手写 GLES 到桌面 GL 转译。
 - 禁止在 `src/` 裸用 `printf`、`std::cout`、`std::cerr`；使用结构化日志。
 

@@ -17,6 +17,12 @@
 
 - `WebViewHost`：归 ogplay_desktop_webview，移出 ogplay_hal，仅桌面链接（Windows WebView2、macOS WKWebView）；仅宿主启动器使用的静态页面窗口、RPC 字符串回调、事件轮询与脚本投递；
   不暴露 native handle，不创建 guest。macOS/Windows 均在 UI 线程派发 RPC；冒烟可记录响应并保存 PNG。
+- 离屏网页内容接口（供 guest WebView）：与 `WebViewHost` 分开，归 ogplay_hal，core、CLI 与 `--run-game`
+  均可使用；macOS 用 WKWebView，Windows 用 WebView2，Android 用宿主 WebView，Linux 报告不可用。
+  不暴露 native handle，不含 Android/guest 语义；引擎调用只在宿主 UI 线程执行。具体 API 为 `WebContent`：`Load/LoadData/Script/Configure/Stop/Pointer/Focus` 提交异步命令，
+  `Poll` 取得值型事件，`NavigationDecision/Resource` 回应请求；`TakeFrame` 取最新拥有型帧（顶部起始、
+  非预乘 ARGB32），无帧返回空。`CreateWebContent` 不可用时返回空，`PumpWebContentEvents` 仅在宿主主线程泵事件。
+  接口无同步上层回调，宿主线程不等待 guest；析构取消待执行工作并在宿主 UI 线程释放实例。
 - `WebViewShellText` 由上层传入菜单/托盘初值，`SetShellText` 仅在主线程更新；HAL 无翻译表。
   macOS 重建主菜单并保留快捷键、selector 与 windowsMenu 注册；Windows 在弹出托盘菜单时用当前文字。
   RPC 异常回退的 next_step_id（Web UI 消息 ID）同样由 WebViewHostOptions 提供。

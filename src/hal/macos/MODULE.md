@@ -26,12 +26,26 @@
   BGRX/alpha 与绘制语义由 ANGLE 的 GL_RGB 导入处理。
 
 - `WebViewHost`（`webview_host.mm`）与 webview Cocoa 后端编入仅桌面链接的 ogplay_desktop_webview，
-  不属于 ogplay_hal。主窗口以限于 GUI 目录的读权限加载本地页面，精确地址导航委托取消其他导航，
+  不属于 ogplay_hal；guest WebView 的 WKWebView 离屏后端属于 ogplay_hal，与之分开。主窗口以限于 GUI 目录的读权限加载本地页面，精确地址导航委托取消其他导航，
   不打开新窗口；100ms 计时器在公共运行循环模式下轮询。主窗口关闭按钮只隐藏窗口，进程常驻，重新打开应用（Dock/Finder）
   再显示；窗口/应用委托以转发代理替换，其余消息交回 webview 原委托。主窗口失去时回收全部运行窗口并结束循环。
   Dashboard/按键设置窗口仅允许指定 loopback 地址、不绑定 rpc，令牌只经 sessionStorage 注入。
   文件/目录选择使用依附主窗口的 `NSOpenPanel`，异步完成 future；`OpenHostDirectory` 经 NSWorkspace。
   宿主建立应用/编辑/窗口菜单，退出菜单（⌘Q）回收运行窗口并正常结束运行循环；冒烟截图来自 WKWebView 快照。
+
+## guest 离屏网页
+
+`web_content.mm` 直接使用系统 WKWebView，编入 ogplay_hal，不依赖启动器或 webview 第三方窗口外壳。
+主队列创建/调用/销毁 WebKit；异步命令保持次序，JS 完成回调解除后续命令的等待。
+`ogfile/ogcontent` 的 WKURLSchemeTask 只发资源请求事件，上层提供 MIME/编码/字节；取消后丢弃回复。
+导航委托异步等待上层决定；网络策略通过内容规则和导航检查限制，内置 file 协议始终阻断。
+独立 nonPersistentDataStore 不使用宿主用户的浏览器 Cookie/网页数据。
+
+隐藏承载可截图但会暂停 rAF；当前使用 alpha=0.01、不接鼠标、层级低于普通窗口的承载窗。
+RGBA 不来自该窗口截图，而来自 WKWebView snapshot，再转换为 HAL 帧；不覆盖 SDL 的合成内容。
+仅可见且 dirty 时截图，快照在途合并失效；DOM、加载、滚动、应用 rAF、Canvas2D 和 CSS 动画触发失效。
+原型显示完全遮挡后 rAF 仍会停顿（3 秒仅 15 次，无遮挡约 173 次）；该承载策略未关闭完整动画节拍缺口，未覆盖的动画来源仍需验收，不承诺隐藏网页计时确定性。
+无 WindowServer 会话或 WKWebView 时返回不可用。
 
 ## 测试
 

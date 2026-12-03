@@ -372,8 +372,8 @@ release、GC 和实例退役均撤销租约；consumer abandon 后停止提交�
 音频通过既有 PCM mixer；字幕、网络源与完整系统媒体服务超出支持范围。
 Dialog/AlertDialog/Toast 的内容及回调由原版 ROM 管理。原版 ROM WebView 通过固定工厂接入
 [OGPlay guest Java provider](../../../guest/webview/MODULE.md)，由 ROM View 层级测量和布局。
-provider 经 `WebEngine` 发起操作，`NoWebEngine` 在 WebView 的 Looper 异步交付页面事件。
-网络请求回调 `ERROR_HOST_LOOKUP`，本地内容成功时记录一次 UI 降级并绘制背景。JS 请求只记账。
+provider 经 `WebEngine` 发起操作；macOS 的 `HostWebEngine` native 将值型命令/事件和 ARGB 帧接到 HAL WebContent，资源 owner 随 GC/销毁释放。
+平台不可用时 `NoWebEngine` 在 View Looper 异步交付 DNS 失败/本地降级，仅绘制背景并记账 JS。实际宿主支持边界见 provider 契约。
 现有 ROM Log native 接收 provider 的固定诊断事件，转入 `RecordUiDegraded` 或未实现账本。
 WebView 状态和进程内 WebKit 服务由 guest Java 持有。
 

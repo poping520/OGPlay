@@ -84,6 +84,7 @@ TEST_CASE("View focus and WebView configuration keep real per-instance state") {
         });
         AndroidValueVm fixture(backend, {std::move(listener_class).Build(), std::move(client_class).Build(),
                                          std::move(chrome_class).Build(), std::move(js_callback).Build()});
+        fixture.context->host_webview_enabled = false;
         PrepareAndroidMainLooper(fixture.vm, fixture.context);
         const auto activity = fixture.New("Landroid/app/Activity;");
         const auto parent =
@@ -305,6 +306,7 @@ TEST_CASE("DVM-185 WebView.destroy isolates settings and enforces thread rules")
         AndroidValueVm fixture(backend, {std::move(subclass).Build(), std::move(destroyer).Build()});
         fixture.context->threads = &fixture.threads;
         fixture.context->target_sdk_version = 19;
+        fixture.context->host_webview_enabled = false;
         PrepareAndroidMainLooper(fixture.vm, fixture.context);
 
         const auto web_type = fixture.linker.ResolveDescriptor("Landroid/webkit/WebView;");
@@ -410,6 +412,7 @@ TEST_CASE("DVM-185 WebView.destroy isolates settings and enforces thread rules")
 TEST_CASE("DVM-365 WebView complete constructor configuration and ROM super attachment") {
     for (const auto backend : ogplay::test::InterpreterBackends()) {
         ogplay::test::container_traversal::ContainerVm f(backend);
+        f.context->host_webview_enabled = false;
         PrepareAndroidMainLooper(f.vm, f.context);
         const auto owner = f.New("Landroid/app/Activity;");
         const auto view = f.New("Ltest/WebViewLeaf;", "(Landroid/content/Context;)V", {VmValue::Ref(owner)});

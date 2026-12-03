@@ -1531,7 +1531,7 @@ note = "本地 IMMS 追踪活跃 client 和 IInputContext，SDL 文本及 compos
 [dexvm.webview_configuration_callbacks]
 status = "partial"
 test = "tests/dexvm/android_webview_tests.cpp#View focus and WebView configuration; tests/dexvm/android_webview_tests.cpp#DVM-365"
-note = "API 19 ROM WebView 经 guest Java provider 保存每实例配置、客户端、历史、进度、缩放和 JS 接口登记。进程内 WebKit 服务提供 cookie、权限、配额及认证状态。无页面布局、渲染或 JS 执行。"
+note = "API 19 ROM WebView 经 guest Java provider 保存每实例配置、客户端、历史、进度、缩放和 JS 接口登记。进程内 WebKit 服务提供 cookie、权限、配额及认证状态。macOS 页面/JS 经宿主引擎接入，核心验收见 webview_host_core；其他平台仍无页面执行。"
 
 [dexvm.web_disabled_policy]
 status = "partial"
@@ -2242,3 +2242,23 @@ note = "ROM ProgressBar/Drawable 经 ViewRootImpl 软件绘制，动画沿 ROM �
 status = "partial"
 test = "tests/dexvm/progressbar_tests.cpp#DVM-365"
 note = "ROM tileify 及 Shape/BitmapShader/Clip、AnimationDrawable 状态与调度执行原版 Java，图形 native 使用 Skia；资源来自 framework-res 和应用 APK。未绑定图形入口及完整动画绘制仍待验证。"
+
+[dexvm.webview_host_core]
+status = "partial"
+test = "tests/dexvm/android_webview_host_tests.cpp; tests/dexvm/android_webview_tests.cpp"
+note = "macOS WKWebView 经独立 HAL 离屏/Canvas 合成；本地 HTML/JS/XHR、Storage、点击与基本历史已接入。完整 API19 viewport/触摸/取消时序、透明背景与跨 View 存储待验收，W1 未完成。见 docs/tasks/WEBVIEW-HOST.md。"
+
+[dexvm.webview_host_interaction]
+status = "unimplemented"
+test = "tests/dexvm/android_webview_tests.cpp"
+note = "W2：JavaBridge、Chrome 回调、IMMS 文本输入、查找与缩放待实现。"
+
+[dexvm.webview_host_data]
+status = "partial"
+test = "tests/dexvm/android_webview_tests.cpp"
+note = "W3：宿主导航/内容规则已接 network_policy；全请求策略、SSL/认证、下载、Cookie 双向同步、IndexedDB/缓存持久化及清理待验收。"
+
+[dexvm.webview_host_platforms]
+status = "unimplemented"
+test = "tests/dexvm/android_webview_tests.cpp"
+note = "W4：Windows WebView2 与 Android 宿主 WebView 待接入；Linux 暂缓，回退 NoWebEngine。"

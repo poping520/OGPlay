@@ -236,6 +236,7 @@ std::vector<dexvm::IntrinsicClassDecl> AndroidIntrinsicCatalog(const std::shared
         Declare_android_emoji_EmojiFactory_Natives(),
         Declare_android_text_format_Time_Natives(context),
         Declare_android_util_Log_Natives(context),
+        Declare_org_ogplay_webview_HostWebEngine_Natives(context),
         Declare_android_util_EventLog_Natives(context),
         Declare_android_util_AttributeSet_Shell(context),
         Declare_android_util_FloatMath_Natives(context),

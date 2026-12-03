@@ -5,6 +5,7 @@
 #include <span>
 
 namespace ogplay::runtime::android_intrinsics {
+Decl Declare_org_ogplay_webview_HostWebEngine_Natives(const Context&);
 Decl Declare_android_animation_PropertyValuesHolder_Natives(const Context&);
 Decl Declare_android_view_DisplayEventReceiver_Natives(const Context&);
 Decl Declare_android_view_HardwareRenderer_Natives();

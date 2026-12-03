@@ -12,6 +12,11 @@ final class Settings extends WebSettings {
     private static final String DESKTOP_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) "
             + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/30.0.0.0 Safari/537.36";
 
+    Runnable changed;
+
+    private void changed() {
+        if (changed != null) changed.run();
+    }
     private final boolean hasInternetPermission;
     private String userAgentString = DEFAULT_USER_AGENT;
     private int userAgent;
@@ -96,7 +101,11 @@ final class Settings extends WebSettings {
     @Override public synchronized void setAllowContentAccess(boolean value) { allowContentAccess = value; }
     @Override public synchronized boolean getAllowContentAccess() { return allowContentAccess; }
 
-    @Override public synchronized void setLoadWithOverviewMode(boolean value) { loadWithOverviewMode = value; }
+    @Override
+    public synchronized void setLoadWithOverviewMode(boolean value) {
+        loadWithOverviewMode = value;
+        changed();
+    }
     @Override public synchronized boolean getLoadWithOverviewMode() { return loadWithOverviewMode; }
 
     @Override public synchronized void setEnableSmoothTransition(boolean value) { enableSmoothTransition = value; }
@@ -123,7 +132,11 @@ final class Settings extends WebSettings {
     @Override public synchronized void setUseDoubleTree(boolean value) { useDoubleTree = value; }
     @Override public synchronized boolean getUseDoubleTree() { return useDoubleTree; }
 
-    @Override public synchronized void setUseWideViewPort(boolean value) { useWideViewPort = value; }
+    @Override
+    public synchronized void setUseWideViewPort(boolean value) {
+        useWideViewPort = value;
+        changed();
+    }
     @Override public synchronized boolean getUseWideViewPort() { return useWideViewPort; }
 
     @Override public synchronized void setSupportMultipleWindows(boolean value) { supportMultipleWindows = value; }
@@ -174,7 +187,11 @@ final class Settings extends WebSettings {
     }
     @Override public synchronized boolean getBlockNetworkLoads() { return blockNetworkLoads; }
 
-    @Override public synchronized void setJavaScriptEnabled(boolean value) { javaScriptEnabled = value; }
+    @Override
+    public synchronized void setJavaScriptEnabled(boolean value) {
+        javaScriptEnabled = value;
+        changed();
+    }
     @Override public synchronized boolean getJavaScriptEnabled() { return javaScriptEnabled; }
 
     @Override public synchronized void setAllowUniversalAccessFromFileURLs(boolean value) { allowUniversalAccessFromFileURLs = value; }
@@ -203,7 +220,11 @@ final class Settings extends WebSettings {
     @Override public synchronized void setDatabaseEnabled(boolean value) { databaseEnabled = value; }
     @Override public synchronized boolean getDatabaseEnabled() { return databaseEnabled; }
 
-    @Override public synchronized void setDomStorageEnabled(boolean value) { domStorageEnabled = value; }
+    @Override
+    public synchronized void setDomStorageEnabled(boolean value) {
+        domStorageEnabled = value;
+        changed();
+    }
     @Override public synchronized boolean getDomStorageEnabled() { return domStorageEnabled; }
 
     @Override public synchronized void setGeolocationEnabled(boolean value) { geolocationEnabled = value; }
@@ -231,6 +252,7 @@ final class Settings extends WebSettings {
         if (value == 0 || value == 1) {
             userAgent = value;
             userAgentString = value == 0 ? DEFAULT_USER_AGENT : DESKTOP_USER_AGENT;
+            changed();
         }
     }
 
@@ -238,6 +260,7 @@ final class Settings extends WebSettings {
 
     @Override public synchronized void setUserAgentString(String value) {
         userAgentString = value == null || value.isEmpty() ? DEFAULT_USER_AGENT : value;
+        changed();
         userAgent = userAgentString.equals(DEFAULT_USER_AGENT) ? 0
                 : userAgentString.equals(DESKTOP_USER_AGENT) ? 1 : -1;
     }

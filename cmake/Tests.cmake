@@ -276,6 +276,7 @@ set(OGPLAY_TEST_SOURCES
     tests/dexvm/android_text_drawable_tests.cpp
     tests/dexvm/android_preferences_tests.cpp
     tests/dexvm/android_webview_tests.cpp
+    tests/dexvm/android_webview_host_tests.cpp
     tests/dexvm/android_input_values_tests.cpp
     tests/dexvm/rom_window_system_tests.cpp
     tests/dexvm/rom_window_services_tests.cpp

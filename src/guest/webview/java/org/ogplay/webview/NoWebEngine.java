@@ -184,6 +184,26 @@ final class NoWebEngine implements WebEngine {
         destroyed = true;
     }
 
+    @Override
+    public void settingsChanged() {}
+
+    @Override
+    public void sizeChanged(int width, int height) {}
+
+    @Override
+    public void visibilityChanged() {}
+
+    @Override
+    public void draw(android.graphics.Canvas canvas) {}
+
+    @Override
+    public boolean touch(android.view.MotionEvent event) {
+        return false;
+    }
+
+    @Override
+    public void focus(boolean focused) {}
+
     private void enqueue(final Page page, final int historyIndex) {
         if (destroyed) return;
         stop();

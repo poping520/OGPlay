@@ -94,7 +94,8 @@ ogplaycore 只导出 include/ogplay/app 的 ogplay::app C++ 值/Pimpl 外观，�
 EXE/共享库必须同次构建、同工具链；MSVC 统一 /MD（Debug /MDd），不承诺跨版本 ABI。
 core 聚合内核、运行服务、日志/诊断与游戏库；库领域拥有导入、设置继承、ResolveLaunch 及锁。
 ogplay 拥有桌面模式分派、WebView/RPC、向导与子进程管理；ogplay-cli 拥有语法、stdio 和退出码。
-两入口只消费外观；WebView 仅桌面链接，core/CLI 不依赖它，SDL3 使用同一动态库。
+两入口只消费外观；启动器 WebView 仅桌面链接，core/CLI 不依赖它，SDL3 使用同一动态库。
+guest WebView 的宿主系统引擎是内核能力，经 HAL 离屏网页接口随 core 链接，不属启动器 WebView，见 guest/webview MODULE。
 RunGame 自行 bootstrap SDL；C 回调捕获异常，在 C++ 外观返回前再抛出。
 桌面通过 ResolveLaunch 与统一 FormatGameRunArgs 启动自身 --run-game 子进程；GUI 退出不杀游戏，
 产品运行不依赖 CLI 文件。库根与实例运行租约使用 OS 文件锁，移除和单实例判断以锁为准。

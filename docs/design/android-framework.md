@@ -237,7 +237,10 @@ session 在推进下一步前等待登记的 Java EGL 生产者完成 swap（Jav
 ## 当前支持边界
 
 硬件 Canvas、系统装饰、多显示和完整网页引擎不由软件窗口路径提供。
-WebView 目前保留有界离线回调并作为 ROM View 参与布局，不能由构造成功推断网页可用。
+WebView 的 ROM 类仍原样运行；macOS provider 经 HostWebEngine/native → HAL WebContent → WKWebView 离屏渲染，
+ARGB 帧通过 Bitmap/Canvas 进入软件窗口合成。宿主主线程只处理引擎，上层在 View Looper 取事件与 guest VFS 资源，
+本地内容不经过宿主真实文件系统。其他平台暂回退 NoWebEngine。API19 viewport、完整交互与数据持久化仍有阶段缺口，
+详见 [provider 契约](../../src/guest/webview/MODULE.md)和 [WebView 任务单](../tasks/WEBVIEW-HOST.md)。
 文字、SurfaceTexture、真实 context loss、多个透明 Activity 与跨平台未验收项见
 [窗口与媒体问题](../state/KNOWN-ISSUES.md#window-media)。
 

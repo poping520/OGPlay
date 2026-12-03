@@ -7,6 +7,8 @@ import java.util.Map;
 interface WebEngine {
     // The implementation delivers events on the owner Looper.
     interface Events {
+        boolean overrideNavigation(String url);
+        android.webkit.WebResourceResponse interceptRequest(String url);
         void pageStarted(String url);
         void progressChanged(int progress);
         void titleChanged(String title);
@@ -31,4 +33,10 @@ interface WebEngine {
     boolean saveState(Bundle bundle);
     boolean restoreState(Bundle bundle);
     void destroy();
+    void settingsChanged();
+    void sizeChanged(int width, int height);
+    void visibilityChanged();
+    void draw(android.graphics.Canvas canvas);
+    boolean touch(android.view.MotionEvent event);
+    void focus(boolean focused);
 }

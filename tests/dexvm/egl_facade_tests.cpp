@@ -10,6 +10,8 @@
 #include <cstdint>
 #include <bit>
 #include "ogplay/gles/angle_frame.h"
+#include "ogplay/audio/encoded_music.h"
+#include "ogplay/video/ffmpeg_video_player.h"
 #include <array>
 #include <fstream>
 #include <iterator>
@@ -763,14 +765,6 @@ TEST_CASE("SurfaceTexture original Java connects a Surface producer to real exte
         CHECK(fixture.CallOn(surface, "isValid", "()Z").AsInt() == 1);
         const auto stream = ResolveAndroidSurfaceStream(vm, *fixture.context, surface);
         REQUIRE(stream);
-        fixture.context->media_players.try_emplace(surface.Value());
-        try {
-            BindAndroidMediaSurface(vm, fixture.context, surface.Value(), surface);
-            FAIL("unconnected MediaPlayer stream producer accepted");
-        } catch (const VmJavaThrow& error) {
-            CHECK(error.descriptor == "Ljava/lang/UnsupportedOperationException;");
-        }
-        fixture.context->media_players.erase(surface.Value());
         const auto producer = stream->Connect();
         const auto callback = vm.NewIntrinsicInstance("Lfixture/FrameListener;");
         fixture.CallOn(texture, "setOnFrameAvailableListener",
@@ -890,6 +884,237 @@ TEST_CASE("SurfaceTexture original Java connects a Surface producer to real exte
         frame.DeleteProgram(program);
         fixture.context->surface_texture_graphics = {};
         fixture.context->threads = nullptr;
+    }
+#endif
+}
+
+TEST_CASE("SurfaceTexture MediaPlayer original Java submits decoded video after asynchronous preparation") {
+#if OGPLAY_ANGLE_HAS_SWIFTSHADER
+    using namespace ogplay::gles;
+    using namespace ogplay;
+    if (!video::FfmpegAvailable()) return;
+
+    // Force the audio-ready race with a music decoder that accepts this MP4.
+    // The video decoder and pixels still come from the real fixture/FFmpeg.
+    class ReadyAudio final : public audio::ExternalAudioStream {
+        std::uint32_t Rate() const noexcept override { return 8000; }
+
+        std::uint8_t Channels() const noexcept override { return 1; }
+
+        std::size_t Frames() const noexcept override { return 32000; }
+
+        std::size_t ReadPcm(std::span<std::int16_t> output, std::stop_token) override {
+            std::ranges::fill(output, 0);
+            return output.size();
+        }
+
+        void Rewind() override {}
+    };
+    enum class Mode { prepared, started, paused, preparing, release, reset, replace, gc, abandon };
+    Mode mode = Mode::prepared;
+    SUBCASE("prepared then detach") {}
+    SUBCASE("started music retains position and playback") {
+        mode = Mode::started;
+    }
+    SUBCASE("paused music retains position and pause") {
+        mode = Mode::paused;
+    }
+    SUBCASE("bind while preparing") {
+        mode = Mode::preparing;
+    }
+    SUBCASE("release disconnects") {
+        mode = Mode::release;
+    }
+    SUBCASE("reset disconnects") {
+        mode = Mode::reset;
+    }
+    SUBCASE("replacement disconnects") {
+        mode = Mode::replace;
+    }
+    SUBCASE("GC disconnects") {
+        mode = Mode::gc;
+    }
+    SUBCASE("abandoned consumer drops frames") {
+        mode = Mode::abandon;
+    }
+    for (const auto backend : test::InterpreterBackends()) {
+        audio::EncodedMusicMixer music([](auto, auto) { return std::make_unique<ReadyAudio>(); });
+        int callbacks{};
+        const auto listener =
+            std::move(IntrinsicClassBuilder::Class("Lfixture/VideoFrameListener;", "Ljava/lang/Object;",
+                                                   {"Landroid/graphics/SurfaceTexture$OnFrameAvailableListener;"})
+                          .VirtualMethod("onFrameAvailable", "(Landroid/graphics/SurfaceTexture;)V",
+                                         [&](IntrinsicContext&) {
+                                             ++callbacks;
+                                             return VmValue::Void();
+                                         }))
+                .Build();
+        EglVm fixture(backend, nullptr, {listener});
+        auto& java = fixture.fixture;
+        auto& vm = fixture.interpreter;
+        auto& context = *fixture.context;
+        context.encoded_music = &music;
+        context.video_source_player_factory = video::MakeFfmpegVideoSourcePlayerFactory();
+        const auto path = std::filesystem::path(OGPLAY_SOURCE_DIR) / "tests/fixtures/video/short-mp4v-aac.mp4";
+        java.runtime->owned_filesystem.MountHostDirectory("/video", path.parent_path());
+        auto reference = video::OpenFfmpegVideo(path);
+        const auto width = reference->Metadata().width, height = reference->Metadata().height;
+        const auto display = EglDisplayResources::Create({AngleRenderer::vulkan, AngleDevice::swiftshader});
+        const auto target = EglSurfaceResources::Create(display, width, height);
+        auto graphics = AngleFrame::CreateContext(display, 2);
+        graphics.BindSurfaces(target, target);
+        context.surface_texture_graphics = [&](const ExternalTextureCall& call) {
+            return graphics.UseExternalTexture(call);
+        };
+        const auto name = graphics.GenerateTextures(1).front();
+        const auto texture = java.New("Landroid/graphics/SurfaceTexture;", "(I)V", {VmValue::Int(name)});
+        const auto texture_root = vm.ProtectReferences(std::array{texture});
+        const auto surface =
+            java.New("Landroid/view/Surface;", "(Landroid/graphics/SurfaceTexture;)V", {VmValue::Ref(texture)});
+        const auto surface_root = vm.ProtectReferences(std::array{surface});
+        const auto stream = ResolveAndroidSurfaceStream(vm, context, surface);
+        REQUIRE(stream);
+        const auto callback = vm.NewIntrinsicInstance("Lfixture/VideoFrameListener;");
+        java.On(texture, "setOnFrameAvailableListener", "(Landroid/graphics/SurfaceTexture$OnFrameAvailableListener;)V",
+                {VmValue::Ref(callback)});
+        const auto player = java.New("Landroid/media/MediaPlayer;");
+        {
+            const auto player_root = vm.ProtectReferences(std::array{player});
+            java.On(player, "setDataSource", "(Ljava/lang/String;)V",
+                    {VmValue::Ref(vm.NewStringUtf8("/video/short-mp4v-aac.mp4"))});
+            java.On(player, "prepareAsync", "()V");
+            if (mode == Mode::preparing)
+                java.On(player, "setSurface", "(Landroid/view/Surface;)V", {VmValue::Ref(surface)});
+            for (unsigned i = 0; i < 200 && context.media_players.at(player.Value()).phase ==
+                                                DexVmAndroidContext::MediaPlayerState::Phase::preparing;
+                 ++i) {
+                REQUIRE_FALSE(PumpAndroidAudioTracks(vm, context));
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            REQUIRE(context.media_players.at(player.Value()).phase ==
+                    DexVmAndroidContext::MediaPlayerState::Phase::prepared);
+            if (mode != Mode::preparing) CHECK_FALSE(context.video_views.contains(player.Value()));
+            REQUIRE_FALSE(PumpAndroidAudioTracks(vm, context));
+            REQUIRE_FALSE(test::android_value::DispatchFixtureMessages(vm, context));
+            if (mode == Mode::started || mode == Mode::paused) {
+                java.On(player, "start", "()V");
+                std::array<std::int64_t, 1600> pcm{};
+                music.MixIntoAccumulator(pcm, 8000);
+                if (mode == Mode::paused) java.On(player, "pause", "()V");
+            } else {
+                java.On(player, "seekTo", "(I)V", {VmValue::Int(100)});
+            }
+            const auto position = java.On(player, "getCurrentPosition", "()I").AsInt();
+            const auto phase = context.media_players.at(player.Value()).phase;
+            java.On(player, "setSurface", "(Landroid/view/Surface;)V", {VmValue::Ref(surface)});
+            REQUIRE(context.video_views.contains(player.Value()));
+            CHECK(context.media_players.at(player.Value()).phase == phase);
+            CHECK(java.On(player, "getCurrentPosition", "()I").AsInt() == position);
+            CHECK(context.video_views.at(player.Value()).playing == (mode == Mode::started));
+            CHECK_THROWS_AS(stream->Connect(), std::logic_error);
+            // A competing MediaPlayer gets a warning, never a Java exception or a lease.
+            const auto competitor = java.New("Landroid/media/MediaPlayer;");
+            java.On(competitor, "setSurface", "(Landroid/view/Surface;)V", {VmValue::Ref(surface)});
+            CHECK_FALSE(context.media_players.at(competitor.Value()).display_stream);
+            java.On(competitor, "release", "()V");
+            if (mode != Mode::started) java.On(player, "start", "()V");
+            REQUIRE_FALSE(PumpVideoViews(vm, context));
+            const auto pending = stream->Pending();
+            REQUIRE(pending.frame);
+            reference->SeekTo(position);
+            const auto expected = reference->TakeFrame(position);
+            REQUIRE(expected);
+            CHECK(pending.frame->rgba == expected->rgba8);
+            CHECK(pending.frame->timestamp_ns == expected->position_ms * 1'000'000);
+            REQUIRE_FALSE(test::android_value::DispatchFixtureMessages(vm, context));
+            CHECK(callbacks == 1);
+            java.On(texture, "updateTexImage", "()V");
+            CHECK(java.On(texture, "getTimestamp", "()J").wide == expected->position_ms * 1'000'000);
+            const auto matrix = fixture.FloatArray(std::vector<float>(16));
+            java.On(texture, "getTransformMatrix", "([F)V", {VmValue::Ref(matrix)});
+            const std::array<float, 16> flip{1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1, 0, 0, 1, 0, 1};
+            for (int i = 0; i < 16; ++i)
+                CHECK(std::bit_cast<float>(static_cast<std::uint32_t>(fixture.model.GetPrimitiveElement(matrix, i))) ==
+                      flip[i]);
+            const auto vertex = graphics.CreateShader(0x8B31), fragment = graphics.CreateShader(0x8B30);
+            const std::string vs =
+                "attribute vec2 p;varying vec2 uv;void main(){gl_Position=vec4(p,0.,1.);uv=(p+1.)*.5;}";
+            const std::string fs =
+                "#extension GL_OES_EGL_image_external : require\nprecision mediump float;uniform samplerExternalOES t;varying vec2 uv;void main(){gl_FragColor=texture2D(t,uv);}";
+            graphics.ShaderSource(vertex, {&vs, 1});
+            graphics.ShaderSource(fragment, {&fs, 1});
+            graphics.CompileShader(vertex);
+            graphics.CompileShader(fragment);
+            const auto program = graphics.CreateProgram();
+            graphics.AttachShader(program, vertex);
+            graphics.AttachShader(program, fragment);
+            graphics.LinkProgram(program);
+            REQUIRE(graphics.GetProgramParameter(program, 0x8B82) == 1);
+            graphics.UseProgram(program);
+            graphics.Uniform1i(graphics.GetUniformLocation(program, "t"), 0);
+            const std::array<float, 6> triangle{-1, -1, 3, -1, -1, 3};
+            const auto buffer = graphics.GenerateBuffers(1);
+            graphics.BindBuffer(0x8892, buffer.front());
+            graphics.BufferData(0x8892, sizeof(triangle), std::as_bytes(std::span(triangle)), 0x88E4);
+            const auto attribute = graphics.GetAttribLocation(program, "p");
+            graphics.VertexAttributePointer(attribute, 2, 0x1406, false, 0, 0);
+            graphics.SetVertexAttributeEnabled(attribute, true);
+            graphics.Viewport(0, 0, width, height);
+            graphics.DrawArrays(4, 0, 3);
+            auto pixels = graphics.ReadRgba8();
+            auto expected_pixels = expected->rgba8;
+            for (unsigned row = 0; row < height; ++row)
+                std::copy_n(expected->rgba8.begin() + row * width * 4, width * 4,
+                            expected_pixels.begin() + (height - 1 - row) * width * 4);
+            CHECK(pixels == expected_pixels);  // raw sampling; matrix supplies decoder Y flip
+            graphics.DeleteBuffers(buffer);
+            graphics.DeleteShader(vertex);
+            graphics.DeleteShader(fragment);
+            graphics.DeleteProgram(program);
+            if (mode == Mode::release)
+                java.On(player, "release", "()V");
+            else if (mode == Mode::reset)
+                java.On(player, "reset", "()V");
+            else if (mode == Mode::replace) {
+                const auto other_texture = java.New("Landroid/graphics/SurfaceTexture;", "(I)V", {VmValue::Int(0)});
+                const auto other_root = vm.ProtectReferences(std::array{other_texture});
+                const auto other_surface = java.New("Landroid/view/Surface;", "(Landroid/graphics/SurfaceTexture;)V",
+                                                    {VmValue::Ref(other_texture)});
+                java.On(player, "setSurface", "(Landroid/view/Surface;)V", {VmValue::Ref(other_surface)});
+            } else if (mode == Mode::abandon) {
+                java.On(texture, "release", "()V");
+                for (int i = 0; i < 3; ++i) {
+                    context.uptime_nanos += 100'000'000;
+                    REQUIRE_FALSE(PumpVideoViews(vm, context));
+                }
+                CHECK_FALSE(stream->Live());
+                const auto warnings = java.logger.Snapshot(core::LogLevel::warn);
+                CHECK(std::ranges::count_if(warnings, [](const auto& log) {
+                          return log.category == "runtime.video.surface" &&
+                                 log.message == "video SurfaceStream abandoned";
+                      }) == 1);
+            } else if (mode != Mode::gc) {
+                java.On(player, "setSurface", "(Landroid/view/Surface;)V", {VmValue::Ref(VmObjectRef{})});
+            }
+        }
+        if (mode == Mode::gc) {
+            static_cast<void>(vm.CollectGarbage("MediaPlayer output producer"));
+            vm.RunFinalization();
+            static_cast<void>(vm.CollectGarbage("finalized MediaPlayer"));
+            CHECK_FALSE(context.media_players.contains(player.Value()));
+        }
+        context.uptime_nanos += 100'000'000;
+        REQUIRE_FALSE(PumpVideoViews(vm, context));
+        CHECK_FALSE(stream->Pending().frame);
+        if (stream->Live()) {
+            const auto lease = stream->Connect();
+            CHECK(lease.epoch != 0);
+            stream->Disconnect(lease);
+        }
+        CHECK(java.ledger.Unimplemented().empty());
+        ReleaseAndroidMediaResources(context);
+        context.encoded_music = nullptr;
+        context.surface_texture_graphics = {};
     }
 #endif
 }

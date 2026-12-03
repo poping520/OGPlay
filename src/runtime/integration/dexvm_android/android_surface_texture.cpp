@@ -133,6 +133,15 @@ void DispatchAndroidSurfaceStreamEvents(dx::Interpreter& vm, DexVmAndroidContext
         if (result.exception.IsValid())
             throw dx::VmJavaThrow{vm.Linker().Class(result.exception_class).descriptor, result.exception_message,
                                   result.exception};
+        for (auto& [_, state] : context.surface_textures) {
+            if (state.weak_self == event && !state.frame_event_logged) {
+                state.frame_event_logged = true;
+                if (auto* logger = vm.Log())
+                    logger->Write(core::LogLevel::info, "runtime.surface_texture.frame_available",
+                                  "onFrameAvailable posted through ROM SurfaceTexture");
+                break;
+            }
+        }
     }
 }
 

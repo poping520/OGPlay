@@ -797,10 +797,11 @@ Decl Declare_android_media_MediaPlayer_Natives(const Context& context) {
             if (state.phase != Phase::initialized && state.phase != Phase::stopped) {
                 throw dx::VmJavaThrow{"Ljava/lang/IllegalStateException;", "MediaPlayer prepare in invalid state"};
             }
-            ReleaseAndroidMediaVideo(*context, call.receiver.Value());
+            ReleaseAndroidMediaVideo(*context, call.receiver.Value(), false);
             if (state.source_data && !context->encoded_music->HasEncoded(state.music))
                 static_cast<void>(context->encoded_music->SetSource(state.music, state.source_data));
-            if (!context->encoded_music->Prepare(state.music)) {
+            const bool audio_ready = context->encoded_music->Prepare(state.music);
+            if (!audio_ready || !state.display_window.IsNull() || state.display_stream) {
                 try {
                     if (PrepareAndroidMediaVideo(*context, call.receiver.Value())) return dx::VmValue::Void();
                 } catch (const video::VideoCodecUnsupportedError& error) {
@@ -812,6 +813,11 @@ Decl Declare_android_media_MediaPlayer_Natives(const Context& context) {
                     state.phase = Phase::error;
                     if (auto* ledger = call.vm.Ledger()) ledger->RecordUnimplemented("dexvm.media.video_prepare", 0);
                     throw;
+                }
+                if (audio_ready) {
+                    state.phase = Phase::prepared;
+                    state.prepared_event_pending = true;
+                    return dx::VmValue::Void();
                 }
                 state.phase = Phase::error;
                 if (const auto failure = context->encoded_music->PrepareFailure(state.music)) {
@@ -835,7 +841,7 @@ Decl Declare_android_media_MediaPlayer_Natives(const Context& context) {
             if (state.phase != Phase::initialized && state.phase != Phase::stopped) {
                 throw dx::VmJavaThrow{"Ljava/lang/IllegalStateException;", "MediaPlayer prepareAsync in invalid state"};
             }
-            ReleaseAndroidMediaVideo(*context, call.receiver.Value());
+            ReleaseAndroidMediaVideo(*context, call.receiver.Value(), false);
             if (state.source_data && !context->encoded_music->HasEncoded(state.music))
                 static_cast<void>(context->encoded_music->SetSource(state.music, state.source_data));
             if (context->encoded_music == nullptr || !context->encoded_music->BeginPrepare(state.music)) {

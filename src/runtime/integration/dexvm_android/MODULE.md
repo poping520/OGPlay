@@ -337,7 +337,11 @@ Java 与 NDK ALooper 共用同一线程的 boundary Looper 与 wake。独立 VM 
 ## 媒体、Dialog 与 WebView
 
 ROM VideoView 经 MediaPlayer.setDisplay 把有效 Surface 绑定到解码器。MediaPlayer.setSurface 同样
-使用 ROM Surface 句柄，播放由统一 Clock 驱动；本地文件经 VFS 打开，发布的视频帧成为窗口图层。
+使用 ROM Surface 句柄，输出目标为窗口或 SurfaceStream 的独占生产者租约。换目标、解绑、reset、
+release、GC 和实例退役均撤销租约；consumer abandon 后停止提交。连接冲突按 API19 只记警告，
+失效 Surface 仍抛 IAE。已准备的音频槽晚绑定显示目标时复用视频准备与预算检查，保留位置及播放状态。
+播放由统一 Clock 驱动；本地文件经 VFS 打开，视频帧成为窗口图层或锁外移交队列的 RGBA/源 PTS，
+队列视频不翻转像素，提供解码器 Y 翻转矩阵；忙、替换及失效均不阻塞 guest。
 音频通过既有 PCM mixer；字幕、网络源与完整系统媒体服务超出支持范围。
 Dialog/AlertDialog/Toast 的内容及回调由原版 ROM 管理。原版 ROM WebView 通过固定工厂接入
 [OGPlay guest Java provider](../../../guest/webview/MODULE.md)，由 ROM View 层级测量和布局。
@@ -371,9 +375,9 @@ Surface Java 客户端普通锁/代际/释放归 guest，private native 携 owne
 producer 不入 VM；主泵只把实际 enqueue 通知投给原版 postEventFromNative/Handler，异步 pending
 替换不重发。update 在合法 current Context 上传/import/bind 后锁存图像/PTS/矩阵；空更新保留
 图像且仍校验/bind。detach/attach 复用同一 ANGLE Context 身份，releaseTexImage 归还消费权并使用
-固定 API19 debug bitmap；遗留 queued-count、媒体/NDK/EGL window producer、Camera 与 context-loss
+固定 API19 debug bitmap；遗留 queued-count、NDK/EGL window producer、Camera 与 context-loss
 恢复不在范围。默认 Metal 无 external，纹理更新记账失败；构造不触发后端切换。已排入 Java
-Handler 的消息沿原版语义，不宣称 abandon 能撤销已交付消息。普通 MediaPlayer 仍只连接 holder。
+Handler 的消息沿原版语义，不宣称 abandon 能撤销已交付消息。MediaPlayer 可连接同一队列，Metal 外部纹理仍不支持。
 
 Context 服务派发与 dump-surface 共用 platform_tables.h：未知名称返回 null，注册但
 未提供的服务记账并抛 UOE。DisplayManager 只查询既有 managed Display；不提供

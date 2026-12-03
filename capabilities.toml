@@ -1610,8 +1610,8 @@ note = "EGL 和视频经 ROM Surface 按 WMS 层级交付。应用主窗口和�
 
 [dexvm.media_player_local_video]
 status = "partial"
-test = "tests/runtime/rom_window_integration_tests.cpp#ROM VideoView; tests/video/ffmpeg_video_player_tests.cpp"
-note = "MediaPlayer.setDisplay 与 setSurface 使用 ROM Surface。解码器跟随媒体实例，Surface 退役后须重新绑定。"
+test = "tests/runtime/rom_window_integration_tests.cpp#ROM VideoView; tests/dexvm/egl_facade_tests.cpp#SurfaceTexture MediaPlayer; tests/video/ffmpeg_video_player_tests.cpp"
+note = "MediaPlayer.setDisplay/setSurface 支持 ROM 窗口与 SurfaceStream 生产者；晚绑定复用视频解码器预算并保留播放位置/状态，解绑、reset/release/GC 释放租约。Metal 外部纹理仍缺，SurfaceTexture 在该后端更新明确失败；跨平台未验收。"
 
 [dexvm.input_device_services]
 status = "partial"
@@ -2006,7 +2006,7 @@ note = "KHR sync/image、OES image target 共用 guest identity/ANGLE。D3D11 �
 [dexvm.surface_texture]
 status = "partial"
 test = "tests/gles/angle_frame_tests.cpp#SurfaceTexture; tests/dexvm/egl_facade_tests.cpp#SurfaceTexture; tests/runtime/surface_stream_tests.cpp; tests/runtime/jni_bridge_framework_tests.cpp#JNI framework services; tools/bootdex/build_bootdex.py check; tools.android_payload_current"
-note = "原版 SurfaceTexture Java、native 生命周期、Surface producer 与有界 RGBA 队列已接入，双解释器/SwiftShader 验证像素、事件、PTS/矩阵、GC/释放。Metal 无 external，更新明确失败。MediaPlayer/NDK/EGL window producer、Camera、Parcel、context-loss 恢复及启动后端选择未接入，跨平台未验收。"
+note = "原版 SurfaceTexture Java、native 生命周期、Surface producer 与有界 RGBA 队列已接入，双解释器/SwiftShader 验证像素、事件、PTS/矩阵、GC/释放。Metal 无 external，更新明确失败。MediaPlayer 生产者已接入，threaded/SwiftShader 验证晚绑定、解码像素、事件、PTS/Y 翻转及租约释放。NDK/EGL window producer、Camera、Parcel、context-loss 恢复及启动后端选择未接入，跨平台未验收。"
 
 [dexvm.native_activity]
 status = "partial"

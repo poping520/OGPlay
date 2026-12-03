@@ -655,6 +655,7 @@ struct DexVmAndroidContext final {
         gles::ExternalTextureContext binding;
         bool attached{true};
         bool released_image{};
+        bool frame_event_logged{};
         std::int64_t timestamp_ns{};
         std::array<float, 16> transform{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     };
@@ -764,6 +765,17 @@ struct DexVmAndroidContext final {
     std::unordered_map<std::uint32_t, dexvm::VmObjectRef> bitmap_lock_roots;
 
     // The last canvas keeps the holder on the software presentation path.
+    struct MediaSurfaceProducer final {
+        MediaSurfaceProducer() = default;
+        MediaSurfaceProducer(const MediaSurfaceProducer&) = delete;
+        MediaSurfaceProducer& operator=(const MediaSurfaceProducer&) = delete;
+        std::shared_ptr<SurfaceStream> stream;
+        SurfaceProducerLease lease;
+        bool invalid_logged{}, submitted_logged{};
+        ~MediaSurfaceProducer();
+        void Disconnect();
+    };
+
     struct MediaPlayerState final {
         enum class Phase { idle, initialized, preparing, prepared, started, paused, stopped, completed, error };
 
@@ -783,6 +795,7 @@ struct DexVmAndroidContext final {
         std::shared_ptr<const audio::EncodedAudioDataSource> source_data;
         dexvm::VmObjectRef display_surface{};
         memory::GuestAddress display_window;
+        std::shared_ptr<MediaSurfaceProducer> display_stream;
         std::int32_t video_generation{};
         std::int32_t audio_stream{3};
         bool looping{};
@@ -923,6 +936,7 @@ struct DexVmAndroidContext final {
         std::int32_t generation{};
         std::int32_t pending_event{};
         memory::GuestAddress display_window;
+        std::shared_ptr<MediaSurfaceProducer> display_stream;
         bool looping{};
         std::int32_t audio_stream{3};
         std::int64_t loop_index{};
@@ -987,8 +1001,9 @@ bool PaceNativeEglSwap(DexVmAndroidContext& context, dexvm::VmExecutionLock& exe
                        std::uint32_t window_surface);
 
 // Owner-thread helpers; video state is shared with the existing video/PCM pump.
-[[nodiscard]] bool PrepareAndroidMediaVideo(DexVmAndroidContext& context, std::uint32_t owner);
-void ReleaseAndroidMediaVideo(DexVmAndroidContext& context, std::uint32_t owner);
+[[nodiscard]] bool PrepareAndroidMediaVideo(DexVmAndroidContext& context, std::uint32_t owner,
+                                            bool late_binding = false);
+void ReleaseAndroidMediaVideo(DexVmAndroidContext& context, std::uint32_t owner, bool clear_surface = true);
 void BindAndroidMediaSurface(dexvm::Interpreter& vm, const std::shared_ptr<DexVmAndroidContext>& context,
                              std::uint32_t owner, dexvm::VmObjectRef surface);
 

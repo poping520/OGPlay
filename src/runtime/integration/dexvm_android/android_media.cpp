@@ -787,10 +787,32 @@ private:
 
 }  // namespace
 
-void ReleaseAndroidMediaVideo(DexVmAndroidContext& context, std::uint32_t owner) {
+DexVmAndroidContext::MediaSurfaceProducer::~MediaSurfaceProducer() {
+    Disconnect();
+}
+
+void DexVmAndroidContext::MediaSurfaceProducer::Disconnect() {
+    if (!lease.epoch) return;
+    try {
+        stream->Disconnect(lease);
+    } catch (const std::invalid_argument&) {
+        // Abandon already revoked the lease.
+    }
+    lease = {};
+}
+
+void ReleaseAndroidMediaVideo(DexVmAndroidContext& context, std::uint32_t owner, bool clear_surface) {
     std::unique_ptr<video::VideoPlayer> retired;
     {
         std::scoped_lock lock(context.video_views_mutex);
+        if (clear_surface) {
+            if (const auto media = context.media_players.find(owner); media != context.media_players.end()) {
+                if (media->second.display_stream) media->second.display_stream->Disconnect();
+                media->second.display_stream.reset();
+                media->second.display_window = memory::GuestAddress{};
+                media->second.display_surface = dexvm::VmObjectRef{};
+            }
+        }
         const auto found = context.video_views.find(owner);
         if (found == context.video_views.end()) return;
         if (context.rom_windows && !found->second.display_window.IsNull())
@@ -801,7 +823,7 @@ void ReleaseAndroidMediaVideo(DexVmAndroidContext& context, std::uint32_t owner)
     }
 }
 
-bool PrepareAndroidMediaVideo(DexVmAndroidContext& context, const std::uint32_t owner) {
+bool PrepareAndroidMediaVideo(DexVmAndroidContext& context, const std::uint32_t owner, bool late_binding) {
     auto& media = context.media_players.at(owner);
     if (!media.source_data || !context.video_source_player_factory) return false;
     std::scoped_lock lock(context.video_views_mutex);
@@ -825,7 +847,18 @@ bool PrepareAndroidMediaVideo(DexVmAndroidContext& context, const std::uint32_t 
     } catch (const video::VideoPlayerError&) {
         return false;
     }
+    const auto phase = media.phase;
+    if (late_binding) {
+        state.base_position_ms = std::clamp<std::int64_t>(context.encoded_music->PositionMs(media.music), 0,
+                                                          state.player->Metadata().duration_ms);
+        state.player->SeekTo(state.base_position_ms);
+        state.start_uptime_ms = context.UptimeMillis();
+        state.playing = phase == DexVmAndroidContext::MediaPlayerState::Phase::started;
+        state.completed = phase == DexVmAndroidContext::MediaPlayerState::Phase::completed;
+        state.frame_requested = true;
+    }
     state.display_window = media.display_window;
+    state.display_stream = media.display_stream;
     state.generation = ++media.video_generation;
     state.duration_ms = state.player->Metadata().duration_ms;
     state.guest_path = media.source.name;
@@ -833,12 +866,12 @@ bool PrepareAndroidMediaVideo(DexVmAndroidContext& context, const std::uint32_t 
     state.audio_stream = media.audio_stream;
     state.left_volume = media.left_volume;
     state.right_volume = media.right_volume;
-    state.pending_event = 1;
+    state.pending_event = late_binding ? 0 : 1;
     context.video_views.insert_or_assign(owner, std::move(state));
     // One active decoder owns the source; the inactive music slot is only the
     // stable native-context token and releases its encoded data/prepare task.
     context.encoded_music->Reset(media.music);
-    media.phase = DexVmAndroidContext::MediaPlayerState::Phase::prepared;
+    media.phase = late_binding ? phase : DexVmAndroidContext::MediaPlayerState::Phase::prepared;
     return true;
 }
 
@@ -846,37 +879,73 @@ void BindAndroidMediaSurface(dexvm::Interpreter& vm, const std::shared_ptr<DexVm
                              std::uint32_t owner, dexvm::VmObjectRef surface) {
     auto& media = context->media_players.at(owner);
     memory::GuestAddress target;
+    std::shared_ptr<SurfaceStream> stream;
     if (surface.IsValid()) {
-        const auto window = android_intrinsics::ResolveRomSurfaceWindow(vm, context, surface);
-        if (!window && ResolveAndroidSurfaceStream(vm, *context, surface))
-            throw dexvm::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;",
-                                     "MediaPlayer does not produce SurfaceStream buffers"};
-        if (!window)
-            throw dexvm::VmJavaThrow{"Ljava/lang/IllegalArgumentException;", "video Surface has no live window"};
-        target = window->identity;
+        if (const auto window = android_intrinsics::ResolveRomSurfaceWindow(vm, context, surface))
+            target = window->identity;
+        else
+            stream = ResolveAndroidSurfaceStream(vm, *context, surface);
+        if (target.IsNull() && !stream)
+            throw dexvm::VmJavaThrow{"Ljava/lang/IllegalArgumentException;", "video Surface has no live target"};
     }
-    std::scoped_lock lock(context->video_views_mutex);
-    if (media.display_surface == surface && media.display_window == target) return;
-    if (!target.IsNull()) {
-        for (const auto& [handle, state] : context->video_views)
-            if (handle != owner && state.display_window == target)
-                throw dexvm::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;",
-                                         "Surface already has a video producer"};
+    bool needs_video{};
+    {
+        std::scoped_lock lock(context->video_views_mutex);
+        if (media.display_surface == surface && media.display_window == target &&
+            (!stream ||
+             (media.display_stream && media.display_stream->lease.epoch && media.display_stream->stream == stream)))
+            return;
+        if (!target.IsNull()) {
+            for (const auto& [handle, state] : context->video_views)
+                if (handle != owner && state.display_window == target)
+                    throw dexvm::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;",
+                                             "Surface already has a video producer"};
+        }
+        if (media.display_stream) media.display_stream->Disconnect();
+        media.display_stream.reset();
+        if (stream) {
+            auto producer = std::make_shared<DexVmAndroidContext::MediaSurfaceProducer>();
+            producer->stream = stream;
+            try {
+                producer->lease = stream->Connect();
+                media.display_stream = std::move(producer);
+            } catch (const std::logic_error& error) {
+                // API19 JNI ignores the native setVideoSurfaceTexture status.
+                if (auto* logger = vm.Log()) logger->Write(core::LogLevel::warn, "runtime.video.surface", error.what());
+            }
+        }
+        media.display_surface = surface;
+        media.display_window = target;
+        const bool has_target = !target.IsNull() || media.display_stream;
+        if (const auto found = context->video_views.find(owner); found != context->video_views.end()) {
+            auto& state = found->second;
+            if (context->rom_windows && !state.display_window.IsNull())
+                context->rom_windows->system.ClearFrame(android_intrinsics::WindowId{state.display_window.Value()},
+                                                        state.latest_frame);
+            state.display_window = target;
+            state.display_stream = media.display_stream;
+            state.latest_frame.reset();
+            state.frame_requested = has_target;
+            if (state.frame_requested && !state.playing) {
+                state.player->SeekTo(state.base_position_ms);
+                state.pcm_phase = 0;
+                state.pcm_carry.clear();
+            }
+        } else {
+            using Phase = DexVmAndroidContext::MediaPlayerState::Phase;
+            needs_video = has_target && (media.phase == Phase::prepared || media.phase == Phase::started ||
+                                         media.phase == Phase::paused || media.phase == Phase::completed);
+        }
     }
-    media.display_surface = surface;
-    media.display_window = target;
-    if (const auto found = context->video_views.find(owner); found != context->video_views.end()) {
-        auto& state = found->second;
-        if (context->rom_windows && !state.display_window.IsNull())
-            context->rom_windows->system.ClearFrame(android_intrinsics::WindowId{state.display_window.Value()},
-                                                    state.latest_frame);
-        state.display_window = target;
-        state.latest_frame.reset();
-        state.frame_requested = !target.IsNull();
-        if (state.frame_requested && !state.playing) {
-            state.player->SeekTo(state.base_position_ms);
-            state.pcm_phase = 0;
-            state.pcm_carry.clear();
+    if (needs_video) {
+        try {
+            static_cast<void>(PrepareAndroidMediaVideo(*context, owner, true));
+        } catch (const video::VideoCodecUnsupportedError& error) {
+            if (auto* ledger = vm.Ledger()) ledger->RecordUnimplemented("android.video.codec." + error.codec(), 0);
+            if (auto* logger = vm.Log()) logger->Write(core::LogLevel::warn, "runtime.video.prepare", error.what());
+        } catch (const dexvm::VmJavaThrow& error) {
+            if (auto* ledger = vm.Ledger()) ledger->RecordUnimplemented("dexvm.media.video_prepare", 0);
+            if (auto* logger = vm.Log()) logger->Write(core::LogLevel::warn, "runtime.video.prepare", error.message);
         }
     }
 }
@@ -1193,7 +1262,8 @@ std::optional<std::string> PumpAndroidAudioTracks(dexvm::Interpreter& vm, DexVmA
             found->second.phase =
                 status == audio::EncodedMusicMixer::PrepareStatus::ready ? Phase::prepared : Phase::error;
             bool video_failure = false;
-            if (status == audio::EncodedMusicMixer::PrepareStatus::failed || !found->second.display_window.IsNull()) {
+            if (status == audio::EncodedMusicMixer::PrepareStatus::failed || !found->second.display_window.IsNull() ||
+                found->second.display_stream) {
                 try {
                     if (PrepareAndroidMediaVideo(context, handle)) continue;
                 } catch (const video::VideoCodecUnsupportedError& error) {
@@ -1287,6 +1357,8 @@ std::optional<std::string> PumpVideoViews(dexvm::Interpreter& vm, DexVmAndroidCo
             if (auto error = android_intrinsics::InvokeVideoEvent(vm, context, handle, generation, event)) return error;
         }
         std::shared_ptr<const video::VideoFrame> frame;
+        std::optional<SurfaceStreamFrame> stream_frame;
+        std::shared_ptr<DexVmAndroidContext::MediaSurfaceProducer> producer;
         memory::GuestAddress window;
         event = 0;
         {
@@ -1295,6 +1367,7 @@ std::optional<std::string> PumpVideoViews(dexvm::Interpreter& vm, DexVmAndroidCo
             if (found == context.video_views.end() || found->second.generation != generation) continue;
             auto& state = found->second;
             window = state.display_window;
+            producer = state.display_stream;
             if (!state.player || (!state.playing && !state.frame_requested)) continue;
             const auto now = context.UptimeMillis();
             const auto position = android_intrinsics::VideoPositionOf(state, now);
@@ -1312,8 +1385,17 @@ std::optional<std::string> PumpVideoViews(dexvm::Interpreter& vm, DexVmAndroidCo
                     }
                 }
                 if (auto decoded = state.player->TakeFrame(position)) {
-                    frame = std::make_shared<const video::VideoFrame>(std::move(*decoded));
-                    state.latest_frame = frame;
+                    if (producer) {
+                        stream_frame.emplace();
+                        stream_frame->width = decoded->width;
+                        stream_frame->height = decoded->height;
+                        stream_frame->timestamp_ns = decoded->position_ms * 1'000'000;
+                        stream_frame->transform = {1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1, 0, 0, 1, 0, 1};
+                        stream_frame->rgba = std::move(decoded->rgba8);
+                    } else if (!window.IsNull()) {
+                        frame = std::make_shared<const video::VideoFrame>(std::move(*decoded));
+                        state.latest_frame = frame;
+                    }
                     state.frame_requested = false;
                 }
                 if (state.playing && !state.looping && position >= state.duration_ms && !state.completed) {
@@ -1328,6 +1410,25 @@ std::optional<std::string> PumpVideoViews(dexvm::Interpreter& vm, DexVmAndroidCo
                 state.playing = false;
                 state.latest_frame.reset();
                 event = 100;
+            }
+        }
+        if (stream_frame && producer->lease.epoch) {
+            try {
+                if (!producer->stream->Live()) throw std::invalid_argument("video SurfaceStream abandoned");
+                const auto result = producer->stream->Submit(producer->lease, std::move(*stream_frame));
+                if (result != SurfaceStream::SubmitResult::busy && !producer->submitted_logged) {
+                    producer->submitted_logged = true;
+                    if (auto* logger = vm.Log())
+                        logger->Write(core::LogLevel::info, "runtime.video.surface",
+                                      "video frame submitted to SurfaceTexture");
+                }
+            } catch (const std::exception& error) {
+                if (!producer->invalid_logged) {
+                    producer->invalid_logged = true;
+                    if (auto* logger = vm.Log())
+                        logger->Write(core::LogLevel::warn, "runtime.video.surface", error.what());
+                }
+                if (!producer->stream->Live()) producer->Disconnect();
             }
         }
         if (frame && !window.IsNull() && context.rom_windows) {

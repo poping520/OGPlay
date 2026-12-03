@@ -227,8 +227,7 @@ std::optional<McpSessionCommand> McpSessionControl::TryEnqueue(
     }
     std::scoped_lock lock(mutex_);
     if (commands_.size() >= kMaximumPendingCommands) return std::nullopt;
-    if (type == McpSessionCommand::Type::step &&
-        snapshot_.frame > (std::numeric_limits<std::uint64_t>::max)() - frames) {
+    if (type == McpSessionCommand::Type::step && snapshot_.frame > std::numeric_limits<std::uint64_t>::max() - frames) {
         throw std::overflow_error("MCP step target frame overflow");
     }
     McpSessionCommand command{type, next_request_sequence_++, snapshot_.frame, frames};

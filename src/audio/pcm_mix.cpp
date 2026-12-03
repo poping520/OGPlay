@@ -12,10 +12,8 @@ void SaturateStereoPcm16(const std::span<const std::int64_t> accumulator,
         throw std::invalid_argument(
             "PCM mix saturate requires matching stereo buffers");
     }
-    constexpr auto kMin =
-        static_cast<std::int64_t>((std::numeric_limits<std::int16_t>::min)());
-    constexpr auto kMax =
-        static_cast<std::int64_t>((std::numeric_limits<std::int16_t>::max)());
+    constexpr auto kMin = static_cast<std::int64_t>(std::numeric_limits<std::int16_t>::min());
+    constexpr auto kMax = static_cast<std::int64_t>(std::numeric_limits<std::int16_t>::max());
     for (std::size_t index = 0; index < output.size(); ++index) {
         output[index] = static_cast<std::int16_t>(
             std::clamp(accumulator[index], kMin, kMax));

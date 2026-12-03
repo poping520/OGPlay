@@ -135,9 +135,7 @@ std::uint32_t QueryStringOffset(const std::uint32_t parameter) {
     const auto packed =
         static_cast<std::uint64_t>(size) * VertexAttribScalarBytes(type, 2U, size);
     const auto step = stride == 0 ? packed : static_cast<std::uint64_t>(stride);
-    if (maximum_index != 0U &&
-        step > ((std::numeric_limits<std::uint64_t>::max)() - packed) /
-                   maximum_index) {
+    if (maximum_index != 0U && step > (std::numeric_limits<std::uint64_t>::max() - packed) / maximum_index) {
         throw std::length_error("GLES2 client array byte range overflows");
     }
     return step * maximum_index + packed;
@@ -727,7 +725,7 @@ public:
             if (count == 0) return 0;
             const auto maximum = static_cast<std::uint64_t>(first) +
                                  static_cast<std::uint64_t>(count) - 1U;
-            if (maximum > (std::numeric_limits<std::uint32_t>::max)()) {
+            if (maximum > std::numeric_limits<std::uint32_t>::max()) {
                 throw std::length_error("GLES2 draw array index overflows");
             }
             StageClientAttributes(current, static_cast<std::uint32_t>(maximum),

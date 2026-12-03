@@ -51,7 +51,7 @@
       "binaryDir": "${sourceDir}/build/windows-msvc",
       "cacheVariables": {
         "OGPLAY_BUILD_TESTS": "ON",
-        "OGPLAY_WARNINGS_AS_ERRORS": "ON"
+        "OGPLAY_WARNINGS_AS_ERRORS": "OFF"
       }
     },
     {

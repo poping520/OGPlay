@@ -16,7 +16,7 @@ constexpr std::uint32_t kElementArrayBuffer = 0x8893;
 
 [[nodiscard]] std::uint64_t CheckedMultiply(const std::uint64_t left,
                                             const std::uint64_t right) {
-    if (left != 0 && right > (std::numeric_limits<std::uint64_t>::max)() / left) {
+    if (left != 0 && right > std::numeric_limits<std::uint64_t>::max() / left) {
         throw GlesTransferStateError("GLES transfer size multiplication overflow");
     }
     return left * right;
@@ -24,7 +24,7 @@ constexpr std::uint32_t kElementArrayBuffer = 0x8893;
 
 [[nodiscard]] std::uint64_t CheckedAdd(const std::uint64_t left,
                                        const std::uint64_t right) {
-    if (right > (std::numeric_limits<std::uint64_t>::max)() - left) {
+    if (right > std::numeric_limits<std::uint64_t>::max() - left) {
         throw GlesTransferStateError("GLES transfer size addition overflow");
     }
     return left + right;

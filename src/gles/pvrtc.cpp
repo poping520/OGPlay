@@ -20,16 +20,16 @@ namespace {
     const auto true_width = std::max(
         width, bits_per_pixel == 2U ? std::uint32_t{16U} : std::uint32_t{8U});
     const auto true_height = std::max(height, std::uint32_t{8U});
-    if (true_width > (std::numeric_limits<std::uint64_t>::max)() / true_height) {
+    if (true_width > std::numeric_limits<std::uint64_t>::max() / true_height) {
         throw std::length_error("PVRTC compressed size overflows uint64_t");
     }
     const auto pixels = static_cast<std::uint64_t>(true_width) * true_height;
-    if (pixels > (std::numeric_limits<std::uint64_t>::max)() / bits_per_pixel) {
+    if (pixels > std::numeric_limits<std::uint64_t>::max() / bits_per_pixel) {
         throw std::length_error("PVRTC compressed size overflows uint64_t");
     }
     const auto bits = pixels * bits_per_pixel;
     const auto bytes = bits / 8U;
-    if (bytes > (std::numeric_limits<std::size_t>::max)()) {
+    if (bytes > std::numeric_limits<std::size_t>::max()) {
         throw std::length_error("PVRTC compressed size overflows size_t");
     }
     return static_cast<std::size_t>(bytes);
@@ -37,15 +37,15 @@ namespace {
 
 [[nodiscard]] std::size_t CheckedOutputSize(const std::uint32_t width,
                                             const std::uint32_t height) {
-    if (width > (std::numeric_limits<std::uint64_t>::max)() / height) {
+    if (width > std::numeric_limits<std::uint64_t>::max() / height) {
         throw std::length_error("PVRTC output size overflows uint64_t");
     }
     const auto pixels = static_cast<std::uint64_t>(width) * height;
-    if (pixels > (std::numeric_limits<std::uint64_t>::max)() / 4U) {
+    if (pixels > std::numeric_limits<std::uint64_t>::max() / 4U) {
         throw std::length_error("PVRTC output size overflows uint64_t");
     }
     const auto bytes = pixels * 4U;
-    if (bytes > (std::numeric_limits<std::size_t>::max)()) {
+    if (bytes > std::numeric_limits<std::size_t>::max()) {
         throw std::length_error("PVRTC output size overflows size_t");
     }
     return static_cast<std::size_t>(bytes);

@@ -1,8 +1,5 @@
 #include "ogplay/hal/fs.h"
 
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
 #include <windows.h>
 
 #include <algorithm>
@@ -55,8 +52,8 @@ public:
     }
     std::size_t ReadAt(std::uint64_t offset, std::span<std::byte> output,
                        std::stop_token stop) const override {
-        if (offset > static_cast<std::uint64_t>((std::numeric_limits<std::int64_t>::max)()) ||
-            output.size() > static_cast<std::uint64_t>((std::numeric_limits<std::int64_t>::max)()) - offset)
+        if (offset > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) ||
+            output.size() > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) - offset)
             throw std::system_error(std::make_error_code(std::errc::value_too_large), "host read offset");
         if (output.empty()) return 0;
         OwnedHandle event(CreateEventW(nullptr, TRUE, FALSE, nullptr));

@@ -1437,8 +1437,8 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
             return 0U;
         }
         if (width == 0U || height == 0U ||
-            width > static_cast<std::uint32_t>((std::numeric_limits<std::int32_t>::max)()) / graphics.layout.factor ||
-            height > static_cast<std::uint32_t>((std::numeric_limits<std::int32_t>::max)()) / graphics.layout.factor) {
+            width > static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()) / graphics.layout.factor ||
+            height > static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()) / graphics.layout.factor) {
             SetError(tid, kEglBadParameter);
             return 0U;
         }

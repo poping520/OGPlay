@@ -37,8 +37,7 @@ constexpr std::uint32_t kTexture0 = 0x84C0U;
     const auto packed = static_cast<std::uint64_t>(size) * ScalarBytes(type);
     const auto step = stride == 0 ? packed : static_cast<std::uint64_t>(stride);
     const auto tail = static_cast<std::uint64_t>(count - 1);
-    if (tail != 0U && step >
-            ((std::numeric_limits<std::uint64_t>::max)() - packed) / tail) {
+    if (tail != 0U && step > (std::numeric_limits<std::uint64_t>::max() - packed) / tail) {
         throw std::length_error("GLES1 Bounds client range overflows");
     }
     return tail * step + packed;

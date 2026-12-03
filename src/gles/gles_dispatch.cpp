@@ -96,9 +96,7 @@ std::uint64_t GlesUnimplementedError::ThreadId() const noexcept {
 GlesDispatchTable::GlesDispatchTable(const GlesApi api)
     : api_(api), handlers_(GlesFunctionCount(api)),
       unimplemented_(GlesFunctionCount(api)) {
-    constexpr auto kThunkCapacity =
-        static_cast<std::size_t>((std::numeric_limits<GlesThunkId>::max)()) +
-        1U;
+    constexpr auto kThunkCapacity = static_cast<std::size_t>(std::numeric_limits<GlesThunkId>::max()) + 1U;
     if (GlesFunctionCount(api) > kThunkCapacity) {
         throw GlesDispatchError("generated GLES catalog exceeds thunk id range");
     }

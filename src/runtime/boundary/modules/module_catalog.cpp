@@ -70,12 +70,12 @@ void AddGlesModule(std::vector<BoundaryModuleDefinition>& modules,
         const auto count = gles::GlesFunctionCount(api);
         for (std::size_t index = 0; index < count; ++index) {
             const auto function = gles::DescribeGlesFunction(api, static_cast<gles::GlesThunkId>(index));
-            if (module_exports.size() > (std::numeric_limits<std::uint16_t>::max)()) {
+            if (module_exports.size() > std::numeric_limits<std::uint16_t>::max()) {
                 throw std::length_error("GLES boundary local id overflows");
             }
             auto local_id = static_cast<std::uint16_t>(module_exports.size());
             while (local_ids.contains(local_id)) {
-                if (local_id == (std::numeric_limits<std::uint16_t>::max)()) {
+                if (local_id == std::numeric_limits<std::uint16_t>::max()) {
                     throw std::length_error("GLES boundary local id overflows");
                 }
                 ++local_id;

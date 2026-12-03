@@ -366,8 +366,8 @@ core::JsonWriter::Value ClickResult(core::JsonWriter& writer, FrameSnapshotStore
     const auto y_value = arguments.Member("y");
     const auto x = x_value ? x_value->UnsignedInteger() : std::nullopt;
     const auto y = y_value ? y_value->UnsignedInteger() : std::nullopt;
-    if (!x.has_value() || !y.has_value() || *x > (std::numeric_limits<std::uint32_t>::max)() ||
-        *y > (std::numeric_limits<std::uint32_t>::max)()) {
+    if (!x.has_value() || !y.has_value() || *x > std::numeric_limits<std::uint32_t>::max() ||
+        *y > std::numeric_limits<std::uint32_t>::max()) {
         return ToolError(writer, "click x and y must be non-negative 32-bit integers");
     }
     const auto frame = frames.LatestMetadata();
@@ -427,7 +427,7 @@ core::JsonWriter::Value SwipeResult(core::JsonWriter& writer, FrameSnapshotStore
     const auto end_x = unsigned_member("endX");
     const auto end_y = unsigned_member("endY");
     const auto steps = unsigned_member("steps");
-    const auto maximum_coordinate = (std::numeric_limits<std::uint32_t>::max)();
+    const auto maximum_coordinate = std::numeric_limits<std::uint32_t>::max();
     if (!start_x.has_value() || !start_y.has_value() || !end_x.has_value() || !end_y.has_value() ||
         !steps.has_value() || *start_x > maximum_coordinate || *start_y > maximum_coordinate ||
         *end_x > maximum_coordinate || *end_y > maximum_coordinate || *steps == 0U ||

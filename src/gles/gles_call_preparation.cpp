@@ -16,7 +16,7 @@ namespace catalog = generated::gles2;
 
 [[nodiscard]] std::uint64_t CheckedMultiply(const std::uint64_t left,
                                             const std::uint64_t right) {
-    if (left != 0 && right > (std::numeric_limits<std::uint64_t>::max)() / left) {
+    if (left != 0 && right > std::numeric_limits<std::uint64_t>::max() / left) {
         throw GlesCallPreparationError("GLES pointer length multiplication overflow");
     }
     return left * right;

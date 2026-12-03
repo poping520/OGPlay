@@ -25,8 +25,7 @@ std::optional<std::uint64_t> McpInputQueue::TryEnqueueSwipe(
     }
     std::scoped_lock lock(mutex_);
     if (gestures_.size() >= kMaximumPendingGestures) return std::nullopt;
-    if (next_request_sequence_ ==
-        (std::numeric_limits<std::uint64_t>::max)()) {
+    if (next_request_sequence_ == std::numeric_limits<std::uint64_t>::max()) {
         throw std::overflow_error("MCP input request sequence overflow");
     }
     const auto sequence = next_request_sequence_++;

@@ -180,8 +180,7 @@ std::string AngleFrame::GetShaderInfoLog(const std::uint32_t shader) {
 
 std::vector<std::uint32_t> AngleFrame::GetAttachedShaders(
     const std::uint32_t program, const std::size_t maximum_count) {
-    if (maximum_count > static_cast<std::size_t>(
-                            (std::numeric_limits<std::int32_t>::max)())) {
+    if (maximum_count > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())) {
         throw std::length_error("ANGLE attached shader count overflows GLsizei");
     }
 #if OGPLAY_HAS_ANGLE
@@ -217,8 +216,7 @@ AngleShaderPrecision AngleFrame::GetShaderPrecisionFormat(
 
 std::string AngleFrame::GetShaderSource(const std::uint32_t shader,
                                         const std::size_t maximum_bytes) {
-    if (maximum_bytes > static_cast<std::size_t>(
-                            (std::numeric_limits<std::int32_t>::max)())) {
+    if (maximum_bytes > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())) {
         throw std::length_error("ANGLE shader source buffer overflows GLsizei");
     }
 #if OGPLAY_HAS_ANGLE
@@ -296,10 +294,8 @@ void AngleFrame::ReleaseShaderCompiler() {
 void AngleFrame::ShaderBinary(
     const std::span<const std::uint32_t> shaders, const std::uint32_t format,
     const std::span<const std::byte> binary) {
-    if (shaders.size() > static_cast<std::size_t>(
-                             (std::numeric_limits<std::int32_t>::max)()) ||
-        binary.size() > static_cast<std::size_t>(
-                            (std::numeric_limits<std::int32_t>::max)())) {
+    if (shaders.size() > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()) ||
+        binary.size() > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())) {
         throw std::length_error("ANGLE shader binary input overflows GLsizei");
     }
 #if OGPLAY_HAS_ANGLE

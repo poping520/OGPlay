@@ -378,7 +378,7 @@ AngleActiveVariable AngleFrame::GetTransformFeedbackVarying(const std::uint32_t 
     GLint maximum{};
     glGetProgramiv(program, GL_TRANSFORM_FEEDBACK_VARYING_MAX_LENGTH, &maximum);
     RequireNoError("glGetProgramiv");
-    std::vector<GLchar> name(static_cast<std::size_t>((std::max)(maximum, 1)));
+    std::vector<GLchar> name(static_cast<std::size_t>(std::max(maximum, 1)));
     GLsizei length{}, size{};
     GLenum type{};
     glGetTransformFeedbackVarying(program, index, maximum, &length, &size, &type, name.data());

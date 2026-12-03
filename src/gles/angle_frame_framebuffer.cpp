@@ -17,8 +17,7 @@ namespace ogplay::gles {
 namespace {
 
 void ValidateCount(const std::size_t count, const char* resource) {
-    if (count > static_cast<std::size_t>(
-                    (std::numeric_limits<std::int32_t>::max)())) {
+    if (count > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())) {
         throw std::length_error(std::string("ANGLE ") + resource +
                                 " count overflows GLsizei");
     }
@@ -56,8 +55,8 @@ bool AngleFrame::ConvertPresentationSource() {
     // path; RGBA8/RGB888 surfaces already read without a format conversion.
     if (color_format_ != EglColorFormat::rgb565 || private_default_ || multisample_framebuffer_ != 0U ||
         presentation_conversion_unavailable_ || width_ == 0U || height_ == 0U ||
-        width_ > static_cast<std::uint32_t>((std::numeric_limits<GLint>::max)()) ||
-        height_ > static_cast<std::uint32_t>((std::numeric_limits<GLint>::max)()))
+        width_ > static_cast<std::uint32_t>(std::numeric_limits<GLint>::max()) ||
+        height_ > static_cast<std::uint32_t>(std::numeric_limits<GLint>::max()))
         return false;
     const bool es3 = ClientVersion() >= 3;
     using Blit = void (*)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum);

@@ -7,7 +7,6 @@
 #include <iostream>
 #include <optional>
 #if defined(_WIN32)
-#define NOMINMAX
 #include <windows.h>
 #include <psapi.h>
 #else

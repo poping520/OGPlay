@@ -12,7 +12,7 @@
 
 namespace ogplay::runtime {
 
-inline constexpr std::size_t kNoGlesAlias = (std::numeric_limits<std::size_t>::max)();
+inline constexpr std::size_t kNoGlesAlias = std::numeric_limits<std::size_t>::max();
 
 // Only ABI-identical OES/IMG aliases of an existing core entry are forwarded.
 // Export availability does not advertise the corresponding extension.

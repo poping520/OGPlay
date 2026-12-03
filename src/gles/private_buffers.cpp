@@ -49,7 +49,7 @@ GLenum BindingQuery(const std::uint32_t target) {
 std::vector<std::uint32_t> GeneratePrivateBufferNames(const std::size_t count, const std::uint32_t target) {
 #if OGPLAY_HAS_ANGLE
     RequireCurrent();
-    if (count > static_cast<std::size_t>((std::numeric_limits<GLsizei>::max)()))
+    if (count > static_cast<std::size_t>(std::numeric_limits<GLsizei>::max()))
         throw std::length_error("private buffer count exceeds GLsizei");
     std::vector<std::uint32_t> result;
     result.reserve(count);
@@ -67,7 +67,7 @@ std::vector<std::uint32_t> GeneratePrivateBufferNames(const std::size_t count, c
                 name = pool.recycled.back();
                 pool.recycled.pop_back();
             } else {
-                if (pool.next > (std::numeric_limits<std::uint32_t>::max)())
+                if (pool.next > std::numeric_limits<std::uint32_t>::max())
                     throw std::runtime_error("private buffer names exhausted");
                 name = static_cast<std::uint32_t>(pool.next++);
             }

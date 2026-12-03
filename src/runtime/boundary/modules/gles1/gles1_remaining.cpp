@@ -40,9 +40,9 @@ constexpr std::uint32_t kGenerateMipmap = 0x8191U;
         throw std::invalid_argument("GLES1 fixed query value is not finite");
     }
     const auto scaled = static_cast<double>(value) * kFixedScale;
-    return static_cast<std::int32_t>(std::clamp(
-        std::round(scaled), static_cast<double>((std::numeric_limits<std::int32_t>::min)()),
-        static_cast<double>((std::numeric_limits<std::int32_t>::max)())));
+    return static_cast<std::int32_t>(std::clamp(std::round(scaled),
+                                                static_cast<double>(std::numeric_limits<std::int32_t>::min()),
+                                                static_cast<double>(std::numeric_limits<std::int32_t>::max())));
 }
 
 [[nodiscard]] std::vector<std::uint32_t> ReadWords(const memory::AddressSpace& address_space,
@@ -357,8 +357,8 @@ void BindAndroidBoundaryGles1Remaining(gles::GlesDispatchTable& dispatch,
                         else {
                             const auto value = input_kind == 'f' ? std::bit_cast<float>(words[i]) : Fixed(words[i]);
                             if (!std::isfinite(value) ||
-                                static_cast<double>(value) < (std::numeric_limits<std::int32_t>::min)() ||
-                                static_cast<double>(value) > (std::numeric_limits<std::int32_t>::max)())
+                                static_cast<double>(value) < std::numeric_limits<std::int32_t>::min() ||
+                                static_cast<double>(value) > std::numeric_limits<std::int32_t>::max())
                                 throw gles::GlesApiError(name, 0x0501U);
                             crop[i] = static_cast<std::int32_t>(value);
                         }

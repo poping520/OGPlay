@@ -521,7 +521,7 @@ void AndroidBoundaryGles1FixedState::Reset() {
                  {kMaterialEmission, {0.0F, 0.0F, 0.0F, 1.0F}},
                  {kGles1MaterialShininess, {0.0F}}};
     point_size_ = 1.0F;
-    point_parameters_ = {{0x8126U, 0.0F}, {0x8127U, (std::numeric_limits<float>::max)()}, {0x8128U, 1.0F}};
+    point_parameters_ = {{0x8126U, 0.0F}, {0x8127U, std::numeric_limits<float>::max()}, {0x8128U, 1.0F}};
     point_distance_attenuation_ = {1.0F, 0.0F, 0.0F};
 }
 

@@ -22,9 +22,8 @@ bool HasRgbSurfaceStorage() noexcept { return true; }
 
 std::unique_ptr<RgbSurfaceStorage> CreateRgbSurfaceStorage(
     const std::uint32_t width, const std::uint32_t height) {
-    if (width == 0U || height == 0U ||
-        width > static_cast<std::uint32_t>((std::numeric_limits<int>::max)()) ||
-        height > static_cast<std::uint32_t>((std::numeric_limits<int>::max)()))
+    if (width == 0U || height == 0U || width > static_cast<std::uint32_t>(std::numeric_limits<int>::max()) ||
+        height > static_cast<std::uint32_t>(std::numeric_limits<int>::max()))
         throw std::invalid_argument("RGB surface dimensions must fit a positive int");
     const auto properties = CFDictionaryCreateMutable(nullptr, 0,
         &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);

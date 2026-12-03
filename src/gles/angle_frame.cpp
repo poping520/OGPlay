@@ -362,7 +362,7 @@ std::uint32_t AngleFrame::CreateShader(const std::uint32_t type) {
 
 void AngleFrame::ShaderSource(const std::uint32_t shader,
                               const std::span<const std::string> sources) {
-    if (sources.size() > static_cast<std::size_t>((std::numeric_limits<std::int32_t>::max)())) {
+    if (sources.size() > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())) {
         throw std::length_error("ANGLE shader source count overflows GLsizei");
     }
 #if OGPLAY_HAS_ANGLE
@@ -371,7 +371,7 @@ void AngleFrame::ShaderSource(const std::uint32_t shader,
     pointers.reserve(sources.size());
     lengths.reserve(sources.size());
     for (const auto& source : sources) {
-        if (source.size() > static_cast<std::size_t>((std::numeric_limits<GLint>::max)())) {
+        if (source.size() > static_cast<std::size_t>(std::numeric_limits<GLint>::max())) {
             throw std::length_error("ANGLE shader source length overflows GLint");
         }
         pointers.push_back(source.data());
@@ -571,7 +571,7 @@ bool AngleFrame::IsProgram(const std::uint32_t program) {
 }
 
 std::vector<std::uint32_t> AngleFrame::GenerateBuffers(const std::size_t count) {
-    if (count > static_cast<std::size_t>((std::numeric_limits<std::int32_t>::max)())) {
+    if (count > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())) {
         throw std::length_error("ANGLE buffer count overflows GLsizei");
     }
 #if OGPLAY_HAS_ANGLE
@@ -593,7 +593,7 @@ void AngleFrame::DeletePrivateBuffers(const std::span<const std::uint32_t> buffe
 }
 
 void AngleFrame::DeleteBuffers(const std::span<const std::uint32_t> buffers) {
-    if (buffers.size() > static_cast<std::size_t>((std::numeric_limits<std::int32_t>::max)())) {
+    if (buffers.size() > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())) {
         throw std::length_error("ANGLE buffer count overflows GLsizei");
     }
 #if OGPLAY_HAS_ANGLE
@@ -782,7 +782,7 @@ bool AngleFrame::IsBuffer(const std::uint32_t buffer) {
 }
 
 std::vector<std::uint32_t> AngleFrame::GenerateTextures(const std::size_t count) {
-    if (count > static_cast<std::size_t>((std::numeric_limits<std::int32_t>::max)())) {
+    if (count > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())) {
         throw std::length_error("ANGLE texture count overflows GLsizei");
     }
 #if OGPLAY_HAS_ANGLE
@@ -796,7 +796,7 @@ std::vector<std::uint32_t> AngleFrame::GenerateTextures(const std::size_t count)
 }
 
 void AngleFrame::DeleteTextures(const std::span<const std::uint32_t> textures) {
-    if (textures.size() > static_cast<std::size_t>((std::numeric_limits<std::int32_t>::max)())) {
+    if (textures.size() > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())) {
         throw std::length_error("ANGLE texture count overflows GLsizei");
     }
 #if OGPLAY_HAS_ANGLE
@@ -1276,7 +1276,7 @@ void AngleFrame::ReadRgba8(std::vector<std::uint8_t>& result) {
     const auto readback_start = hal::Clock::SteadyTimestampNs();
     constexpr std::uint64_t kChannels = 4;
     const auto pixels = static_cast<std::uint64_t>(width_) * height_;
-    if (pixels > (std::numeric_limits<std::size_t>::max)() / kChannels) {
+    if (pixels > std::numeric_limits<std::size_t>::max() / kChannels) {
         throw std::overflow_error("ANGLE frame readback size overflows");
     }
     result.resize(static_cast<std::size_t>(pixels * kChannels));
@@ -1295,9 +1295,9 @@ void AngleFrame::ReadRgba8(std::vector<std::uint8_t>& result) {
     // A pack buffer uses its GPU buffer-copy path, then one synchronized map.
     // Keep this synchronous and private to the presentation readback.
     const bool use_pbo = lifecycle_.Info().backend.renderer == AngleRenderer::metal &&
-        result.size() <= static_cast<std::size_t>((std::numeric_limits<std::int32_t>::max)()) &&
-        (es3 || (has_pbo && HasExtension(extensions, "GL_EXT_map_buffer_range") &&
-                           HasExtension(extensions, "GL_OES_mapbuffer")));
+                         result.size() <= static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()) &&
+                         (es3 || (has_pbo && HasExtension(extensions, "GL_EXT_map_buffer_range") &&
+                                  HasExtension(extensions, "GL_OES_mapbuffer")));
     constexpr std::array<GLenum, 3> pack_names{0x0D02U, 0x0D03U, 0x0D04U};
     std::array<GLint, 3> pack_values{};
     GLint pack_buffer{};

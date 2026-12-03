@@ -52,7 +52,7 @@ BufferMappingService::Mapping* BufferMappingService::Find(gles::AngleFrame& fram
     return &found->second;
 }
 memory::GuestAddress BufferMappingService::Allocate(std::uint32_t length) const {
-    const auto size = (std::max)(length, 1U);
+    const auto size = std::max(length, 1U);
     if (size > kBufferMapArenaBytes) Error(0x0505U);
     std::vector<std::pair<std::uint32_t, std::uint32_t>> occupied;
     for (const auto& [_, map] : mappings_)

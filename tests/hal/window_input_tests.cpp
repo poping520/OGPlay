@@ -12,7 +12,6 @@
 
 #if OGPLAY_TEST_HAS_SDL3 && defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
 #include <windows.h>
 #endif
 

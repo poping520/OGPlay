@@ -89,9 +89,7 @@ enum class TextureFormatClass : std::int32_t {
     const auto stride = array.stride == 0
                             ? packed
                             : static_cast<std::uint64_t>(array.stride);
-    if (maximum_index != 0U &&
-        stride > ((std::numeric_limits<std::uint64_t>::max)() - packed) /
-                     maximum_index) {
+    if (maximum_index != 0U && stride > (std::numeric_limits<std::uint64_t>::max() - packed) / maximum_index) {
         throw std::length_error("GLES1 client array byte range overflows");
     }
     return stride * maximum_index + packed;
@@ -591,8 +589,16 @@ void AndroidBoundaryGles1DrawState::PrepareArrays(
         const auto* data = bytes.data() + vertex * stride + column * scalar;
         if (array.type == kFloat) { float value; std::memcpy(&value, data, 4); return value; }
         if (array.type == kFixed) { std::int32_t value; std::memcpy(&value, data, 4); return static_cast<float>(value) / 65536.0F; }
-        if (array.type == kByte) { std::int8_t value; std::memcpy(&value, data, 1); return normal ? (std::max)(-1.0F, value / 127.0F) : value; }
-        if (array.type == kShort) { std::int16_t value; std::memcpy(&value, data, 2); return normal ? (std::max)(-1.0F, value / 32767.0F) : value; }
+        if (array.type == kByte) {
+            std::int8_t value;
+            std::memcpy(&value, data, 1);
+            return normal ? std::max(-1.0F, value / 127.0F) : value;
+        }
+        if (array.type == kShort) {
+            std::int16_t value;
+            std::memcpy(&value, data, 2);
+            return normal ? std::max(-1.0F, value / 32767.0F) : value;
+        }
         return static_cast<float>(std::to_integer<std::uint8_t>(*data));
     };
     const auto index_bytes = palette ? read_array(matrix_indices) : std::vector<std::byte>{};
@@ -969,7 +975,7 @@ void AndroidBoundaryGles1DrawState::DrawArrays(
     if (count == 0) return;
     const auto maximum = static_cast<std::uint64_t>(first) +
                          static_cast<std::uint64_t>(count) - 1U;
-    if (maximum > (std::numeric_limits<std::uint32_t>::max)()) {
+    if (maximum > std::numeric_limits<std::uint32_t>::max()) {
         throw std::length_error("GLES1 draw array index overflows");
     }
     const auto texture_units = DrawTextureUnits(frame, core);

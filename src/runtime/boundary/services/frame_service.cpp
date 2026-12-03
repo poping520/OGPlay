@@ -212,7 +212,7 @@ void FrameService::RecordProgramLink() {
 void FrameService::RecordGpuCall(const std::size_t descriptor_index, const std::array<std::uint32_t, 4>& arguments,
                                  const bool gpu, const std::uint32_t error) {
     if (!gpu) return;
-    if (descriptor_index >= descriptors_.size() || descriptor_index > (std::numeric_limits<std::uint16_t>::max)()) {
+    if (descriptor_index >= descriptors_.size() || descriptor_index > std::numeric_limits<std::uint16_t>::max()) {
         throw std::logic_error("GPU trace descriptor is outside its catalog");
     }
     if (error != 0U) {

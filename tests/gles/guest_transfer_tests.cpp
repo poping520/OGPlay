@@ -145,11 +145,8 @@ TEST_CASE("guest transfer handles null zero and hostile sizes explicitly") {
             memory, kStart, 5, ogplay::gles::GuestTransferDirection::input,
             false, 0, 4),
         ogplay::gles::GuestTransferError);
-    CHECK_THROWS_AS(
-        ogplay::gles::GuestBuffer::Prepare(
-            memory,
-            ogplay::memory::GuestAddress{
-                (std::numeric_limits<std::uint32_t>::max)() - 1U},
-            4, ogplay::gles::GuestTransferDirection::input, false, 0, 4),
-        std::overflow_error);
+    CHECK_THROWS_AS(ogplay::gles::GuestBuffer::Prepare(
+                        memory, ogplay::memory::GuestAddress{std::numeric_limits<std::uint32_t>::max() - 1U}, 4,
+                        ogplay::gles::GuestTransferDirection::input, false, 0, 4),
+                    std::overflow_error);
 }

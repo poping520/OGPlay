@@ -1,5 +1,4 @@
 #define WEBVIEW_HEADER
-#define NOMINMAX
 #include <webview/webview.h>
 #include <windows.h>
 #include <shellapi.h>

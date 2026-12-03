@@ -404,7 +404,7 @@ std::vector<std::int32_t> AngleFrame::GetIntegers(const std::uint32_t parameter,
         if (count != formats.size()) throw std::logic_error("GLES compressed query output size differs");
         return formats;
     }
-    if (count > static_cast<std::size_t>((std::numeric_limits<std::int32_t>::max)())) {
+    if (count > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())) {
         throw std::length_error("ANGLE integer query count overflows GLsizei");
     }
 #if OGPLAY_HAS_ANGLE
@@ -436,7 +436,7 @@ std::vector<std::uint8_t> AngleFrame::GetBooleans(const std::uint32_t parameter,
             values.push_back(format == 0 ? 0U : 1U);
         return values;
     }
-    if (count > static_cast<std::size_t>((std::numeric_limits<std::int32_t>::max)())) {
+    if (count > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())) {
         throw std::length_error("ANGLE boolean query count overflows GLsizei");
     }
 #if OGPLAY_HAS_ANGLE
@@ -465,7 +465,7 @@ std::vector<float> AngleFrame::GetFloats(const std::uint32_t parameter, const st
             values.push_back(static_cast<float>(format));
         return values;
     }
-    if (count > static_cast<std::size_t>((std::numeric_limits<std::int32_t>::max)())) {
+    if (count > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())) {
         throw std::length_error("ANGLE float query count overflows GLsizei");
     }
 #if OGPLAY_HAS_ANGLE

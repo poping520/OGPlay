@@ -1604,7 +1604,7 @@ public:
             return state.open && state.library == library;
         });
         if (open != dynamic_link_handles_.end()) {
-            if (open->references == (std::numeric_limits<std::uint32_t>::max)()) {
+            if (open->references == std::numeric_limits<std::uint32_t>::max()) {
                 throw loader::LinkError("dlopen reference count overflow");
             }
             detail::SetApi19LinkerReferences(address_space_, *open->view, open->references + 1U);

@@ -918,7 +918,7 @@ private:
 
     void InitializeGuestGlDefaults() {
         constexpr auto kDither = UINT32_C(0x0BD0);
-        const auto maximum_dimension = static_cast<std::uint32_t>((std::numeric_limits<std::int32_t>::max)());
+        const auto maximum_dimension = static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max());
         if (layout_.logical_width > maximum_dimension || layout_.logical_height > maximum_dimension) {
             throw std::overflow_error("guest GL logical drawable dimensions exceed GLsizei");
         }

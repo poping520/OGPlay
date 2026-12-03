@@ -11,7 +11,6 @@
 #include "ogplay/runtime/debug/stall_diagnostics.h"
 
 #if defined(_WIN32)
-#define NOMINMAX
 #include <Windows.h>
 #include <Aclapi.h>
 #endif

@@ -945,8 +945,7 @@ EglLifecycle EglLifecycle::CreatePbuffer(EglApi& api,
                                          const int client_version,
                                          const EglHandle share_context) {
     static_cast<void>(AngleBackendName(backend));
-    constexpr auto kMaxDimension =
-        static_cast<std::uint32_t>((std::numeric_limits<int>::max)());
+    constexpr auto kMaxDimension = static_cast<std::uint32_t>(std::numeric_limits<int>::max());
     if (width == 0 || height == 0 || width > kMaxDimension ||
         height > kMaxDimension) {
         throw std::invalid_argument(

@@ -10,7 +10,6 @@
 #include <vector>
 
 #define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
 #include <windows.h>
 #include <d2d1.h>
 #include <d2d1helper.h>
@@ -231,8 +230,8 @@ private:
         title_height_ = metrics.height;
         Check(message_->GetMetrics(&metrics), "IDWriteTextLayout::GetMetrics");
         const auto text_height = title_height_ + kTitleGap + metrics.height;
-        text_top_ = kPadding + (std::max)(0.0F, (kIconSize - text_height) / 2.0F);
-        const auto buttons_top = kPadding + (std::max)(kIconSize, text_height) + kButtonsGap;
+        text_top_ = kPadding + std::max(0.0F, (kIconSize - text_height) / 2.0F);
+        const auto buttons_top = kPadding + std::max(kIconSize, text_height) + kButtonsGap;
         dialog_height_ = buttons_top + kButtonHeight + kBottomPadding;
 
         const std::array labels{Wide(text_.confirm_label), Wide(text_.cancel_label)};
@@ -244,7 +243,7 @@ private:
             Check(button.label->GetMetrics(&metrics), "IDWriteTextLayout::GetMetrics");
             button.label_width = metrics.width;
             button.label_height = metrics.height;
-            const auto width = (std::max)(kButtonMinWidth, metrics.width + kButtonPadding * 2.0F);
+            const auto width = std::max(kButtonMinWidth, metrics.width + kButtonPadding * 2.0F);
             button.bounds = D2D1::RectF(right - width, buttons_top, right, buttons_top + kButtonHeight);
             right -= width + kButtonSpacing;
         }
@@ -283,9 +282,9 @@ private:
         const auto& work = monitor.rcWork;
         // A small game window may be narrower than the dialog: stay on screen rather than on the window.
         const auto x =
-            (std::clamp)((area.left + area.right - width) / 2, work.left, (std::max)(work.left, work.right - width));
+            (std::clamp)((area.left + area.right - width) / 2, work.left, std::max(work.left, work.right - width));
         const auto y =
-            (std::clamp)((area.top + area.bottom - height) / 2, work.top, (std::max)(work.top, work.bottom - height));
+            (std::clamp)((area.top + area.bottom - height) / 2, work.top, std::max(work.top, work.bottom - height));
         dialog_ = CreateWindowExW(0, MAKEINTRESOURCEW(dialog_class), title_wide_.c_str(), WS_POPUP, x, y, width, height,
                                   owner_, nullptr, GetModuleHandleW(nullptr), this);
         if (dialog_ == nullptr) throw std::runtime_error("Cannot create close confirmation window");

@@ -71,6 +71,9 @@ endif()
 
 include(GNUInstallDirs)
 function(ogplay_set_project_warnings target)
+    if(WIN32)
+        target_compile_definitions(${target} PRIVATE NOMINMAX)
+    endif()
     if(MSVC)
         # Visual Studio parallelizes projects with /m, but each large OGPlay
         # target still compiles its translation units serially unless cl.exe
@@ -832,5 +835,6 @@ endif()
 add_executable(ogplay_resources_benchmark EXCLUDE_FROM_ALL tools/resources_benchmark.cpp)
 target_link_libraries(ogplay_resources_benchmark PRIVATE OGPlay::Resources OGPlay::Core OGPlay::Hal)
 if(WIN32)
+    target_compile_definitions(ogplay_resources_benchmark PRIVATE NOMINMAX)
     target_link_libraries(ogplay_resources_benchmark PRIVATE psapi)
 endif()

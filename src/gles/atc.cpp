@@ -53,10 +53,10 @@ std::size_t AtcImageBytes(const std::uint32_t width, const std::uint32_t height,
     const auto blocks_y = (static_cast<std::uint64_t>(height) + 3U) / 4U;
     const auto blocks = blocks_x * blocks_y;
     const auto stride = format == kAtcRgb ? 8U : 16U;
-    if (blocks > (std::numeric_limits<std::uint64_t>::max)() / stride)
+    if (blocks > std::numeric_limits<std::uint64_t>::max() / stride)
         throw std::length_error("ATC compressed size overflows uint64_t");
     const auto bytes = blocks * stride;
-    if (bytes > (std::numeric_limits<std::size_t>::max)())
+    if (bytes > std::numeric_limits<std::size_t>::max())
         throw std::length_error("ATC compressed size overflows size_t");
     return static_cast<std::size_t>(bytes);
 }

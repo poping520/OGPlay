@@ -8,7 +8,6 @@
 #include "ogplay/hal/webview_host.h"
 #include "../../src/frontend/gui/process_manager.h"
 #if defined(_WIN32)
-#define NOMINMAX
 #include <windows.h>
 #else
 #include "gui_window_test_support.h"

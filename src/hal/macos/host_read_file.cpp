@@ -41,8 +41,8 @@ public:
     }
     std::size_t ReadAt(std::uint64_t offset, std::span<std::byte> output,
                        std::stop_token stop) const override {
-        if (offset > static_cast<std::uint64_t>((std::numeric_limits<off_t>::max)()) ||
-            output.size() > static_cast<std::uint64_t>((std::numeric_limits<off_t>::max)()) - offset)
+        if (offset > static_cast<std::uint64_t>(std::numeric_limits<off_t>::max()) ||
+            output.size() > static_cast<std::uint64_t>(std::numeric_limits<off_t>::max()) - offset)
             throw std::system_error(EOVERFLOW, std::generic_category(), "host read offset");
         std::size_t total{};
         while (total < output.size()) {

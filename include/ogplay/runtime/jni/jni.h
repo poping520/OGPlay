@@ -181,7 +181,8 @@ public:
     [[nodiscard]] JniReference NewLocal(std::uint64_t thread_id, JniObjectIdentity object);
     [[nodiscard]] JniReference NewGlobal(JniObjectIdentity object);
     [[nodiscard]] JniReference NewWeakGlobal(JniObjectIdentity object);
-    void DeleteLocal(std::uint64_t thread_id, JniReference reference);
+    // Returns false when the reference is not a live local of this thread.
+    bool DeleteLocal(std::uint64_t thread_id, JniReference reference);
     void DeleteGlobal(JniReference reference);
     void DeleteWeakGlobal(JniReference reference);
 

@@ -45,6 +45,8 @@ Bionic、syscall、execution 或 integration。
   的声明类调用；仍校验线程、方法的 static 属性、参数及返回类型。实例调用的类型约束不变。
 - guest handle 保持固定宽度，不暴露宿主指针。引用 handle 低位编码类别，表项决定存活性；
   GetObjectRefType 不解引用 handle，严格模式下已删除 local 按 Dalvik ReportJniError 致命失败。
+  DeleteLocalRef 收到非本线程存活 local（global、weak、已删除或他线程 handle）时按 Dalvik
+  `deleteLocalReference` 警告并忽略，不抛错。
 - byte[] 可通过宿主借用取得与受保护 guest payload 共址的跨度。对象模型负责 GC 保活，
   消费者须在退役前释放借用，且按既有 guest 内存同步规则协调读写。
 - Chars/Critical 的 GC 强根由 primitive array pin 表提供；MUTF-8 副本为独立快照，不计入 VM GC 根。

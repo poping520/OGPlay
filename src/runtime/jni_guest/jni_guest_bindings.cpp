@@ -360,10 +360,6 @@ void BindJniGuestCoreSlots(JniGuestCallDispatcher& dispatcher, JniEnvironment& e
         environment.DeleteGlobalRef(frame.thread_id, JniReference{frame.registers[1]});
         return JniGuestCallResult{};
     });
-    dispatcher.BindEnvironment(EnvironmentSlot("DeleteLocalRef"), [&environment](const JniGuestCallFrame& frame) {
-        environment.DeleteLocalRef(frame.thread_id, JniReference{frame.registers[1]});
-        return JniGuestCallResult{};
-    });
     dispatcher.BindEnvironment(EnvironmentSlot("IsSameObject"), [&environment](const JniGuestCallFrame& frame) {
         return Word(environment.IsSameObject(frame.thread_id, JniReference{frame.registers[1]},
                                              JniReference{frame.registers[2]})
@@ -614,6 +610,21 @@ void BindJniGuestSlots(JniGuestCallDispatcher& dispatcher, JniGuestBindingContex
                                {"guest_lr", core::GuestAddress{w.guest_lr}},
                                {"guest_thread", w.thread}},
                               {.mode = core::RateLimitMode::none});
+        });
+    dispatcher.BindEnvironment(
+        EnvironmentSlot("DeleteLocalRef"),
+        [&dispatcher, &env = context.environment, logger = context.logger](const JniGuestCallFrame& f) {
+            // Dalvik Jni.cpp:418-436 warns and ignores a reference that is not a live local of this thread.
+            const JniReference reference{f.registers[1]};
+            if (env.DeleteLocalRef(f.thread_id, reference)) return JniGuestCallResult{};
+            dispatcher.RecordWarning("runtime.jni.DeleteLocalRef.not_local", f.link_register);
+            if (logger)
+                logger->Write(core::LogLevel::warn, "runtime.jni.reference", "DeleteLocalRef failed to find entry",
+                              {.guest_thread = f.thread_id},
+                              {{"reference", static_cast<std::uint64_t>(reference.Value())},
+                               {"guest_lr", core::GuestAddress{f.link_register}}},
+                              {.mode = core::RateLimitMode::first_and_count});
+            return JniGuestCallResult{};
         });
     dispatcher.SetEnvironmentCallHooks(
         [&env = context.environment](const JniGuestCallFrame& f) {

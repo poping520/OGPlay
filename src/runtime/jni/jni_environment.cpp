@@ -332,9 +332,9 @@ JniReference JniEnvironment::PublishGlobalObjectForHle(const std::uint64_t threa
     return references_.NewGlobal(object);
 }
 
-void JniEnvironment::DeleteLocalRef(const std::uint64_t thread_id, const JniReference reference) {
+bool JniEnvironment::DeleteLocalRef(const std::uint64_t thread_id, const JniReference reference) {
     RequireAllowed(thread_id, "DeleteLocalRef");
-    references_.DeleteLocal(thread_id, reference);
+    return references_.DeleteLocal(thread_id, reference);
 }
 
 JniReference JniEnvironment::NewGlobalRef(const std::uint64_t thread_id, const JniReference source) {

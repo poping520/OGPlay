@@ -425,16 +425,19 @@ public:
         return reference;
     }
 
-    void DeleteLocal(const std::uint64_t thread_id,
-                     const JniReference reference) {
-        if (reference.IsNull()) return;
+    bool DeleteLocal(const std::uint64_t thread_id, const JniReference reference) {
+        if (reference.IsNull()) return true;
         std::scoped_lock lock(mutex_);
         auto& thread = Thread(thread_id);
-        auto found = RequireEntry(reference);
-        if (found->second.kind != JniReferenceKind::local) WrongKind();
+        // Dalvik Jni.cpp:418-436 / IndirectRefTable.cpp:213-261: a reference
+        // that is not a live local of this thread is a warned no-op.
+        const auto found = entries_.find(reference.Value());
+        if (found == entries_.end() || found->second.kind != JniReferenceKind::local) {
+            return false;
+        }
         if (!legacy_local_compatibility_ &&
             found->second.owner_thread != thread_id) {
-            InvalidReference();
+            return false;
         }
         auto frame = std::find_if(
             thread.frames.begin(), thread.frames.end(),
@@ -442,10 +445,11 @@ public:
                 return std::find(candidate.handles.begin(), candidate.handles.end(),
                                  reference.Value()) != candidate.handles.end();
             });
-        if (frame == thread.frames.end()) InvalidReference();
+        if (frame == thread.frames.end()) return false;
         frame->handles.erase(std::find(frame->handles.begin(), frame->handles.end(),
                                        reference.Value()));
         RetireLocalLocked(reference.Value());
+        return true;
     }
 
     void DeleteGlobal(const JniReference reference) {
@@ -787,9 +791,8 @@ JniReference JniReferenceTable::NewWeakGlobal(const JniObjectIdentity object) {
     return impl_->NewWeakGlobal(object);
 }
 
-void JniReferenceTable::DeleteLocal(const std::uint64_t thread_id,
-                                    const JniReference reference) {
-    impl_->DeleteLocal(thread_id, reference);
+bool JniReferenceTable::DeleteLocal(const std::uint64_t thread_id, const JniReference reference) {
+    return impl_->DeleteLocal(thread_id, reference);
 }
 
 void JniReferenceTable::DeleteGlobal(const JniReference reference) {

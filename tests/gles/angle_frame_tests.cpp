@@ -93,6 +93,10 @@ void CheckExternalTextureBackend(const ogplay::gles::AngleBackend backend,
     frame.LinkProgram(program);
     INFO(frame.GetProgramInfoLog(program));
     REQUIRE(frame.GetProgramParameter(program, 0x8B82U) == 1);
+    const auto uniforms = frame.DiscoverUniformValueCounts(program);
+    REQUIRE(uniforms.size() == 1U);
+    CHECK(uniforms.front().location == frame.GetUniformLocation(program, "image"));
+    CHECK(uniforms.front().value_count == 1U);
     frame.UseProgram(program);
     frame.Uniform1i(frame.GetUniformLocation(program, "image"), 0);
     const std::array<float, 6> triangle{-1, -1, 3, -1, -1, 3};

@@ -1,5 +1,6 @@
 #include <cstddef>
 #include <cstdint>
+#include <ostream>
 #include <set>
 #include <string_view>
 #include <type_traits>

@@ -97,7 +97,8 @@ std::uint32_t UniformValueCount(const std::uint32_t type) {
     case 0x8DD2U: case 0x8DD3U: case 0x8DD4U: case 0x8DD7U:
     case GL_SAMPLER_2D:
     case GL_SAMPLER_CUBE:
-    case GL_SAMPLER_3D_OES: return 1U;
+    case GL_SAMPLER_3D_OES:
+    case GL_SAMPLER_EXTERNAL_OES: return 1U;
     case 0x8DC6U:
     case GL_FLOAT_VEC2:
     case GL_INT_VEC2:

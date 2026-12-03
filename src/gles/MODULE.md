@@ -138,7 +138,8 @@
   查询来自真实 ANGLE 对象并保留截断/NUL 语义。
 - program link 成功后必须枚举真实 active uniform，并按每个 array element location登记
   scalar/vector/matrix/sampler value count；API19 `GL_OES_texture_3D` 的
-  `GL_SAMPLER_3D_OES` 是单值 sampler，不得按未知 uniform type 拒绝成功链接；relink/delete
+  `GL_SAMPLER_3D_OES` 与外部纹理 `GL_SAMPLER_EXTERNAL_OES` 同为单值 sampler，
+  不得按未知 uniform type 拒绝成功链接；relink/delete
   清除旧 shape。attached shader、source、precision、
   uniform 与 vertex attribute query 使用对应 ANGLE API；`glShaderBinary` 不消费 native GL error，
   unsupported 必须由后续 `glGetError` 原样观察。

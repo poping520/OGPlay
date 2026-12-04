@@ -13,7 +13,7 @@ API 19 ROM 的 `WebViewFactory` 通过固定类名加载 OGPlay 的 Java provide
 目标是对齐 Android 4.4 系统 WebView（Chromium 30 内核）的 `android.webkit` 行为，作为通用能力，
 不按单个游戏裁剪。页面由宿主系统 WebView 引擎执行（`HostWebEngine`）：macOS WKWebView、
 Windows WebView2、Android 宿主 WebView。Linux 以及宿主无可用引擎时使用 `NoWebEngine`，并在日志中
-注明所选引擎。目前 macOS 与 Windows 已接入 `HostWebEngine`；Android 待接入，Linux 仍使用 `NoWebEngine`。
+注明所选引擎。目前 macOS、Windows 与 Android 已接入 `HostWebEngine`；Android 的 private/临时沙盒按下文边界回退，Linux 仍使用 `NoWebEngine`。
 
 ## 宿主引擎不变量
 
@@ -133,7 +133,7 @@ WebStorage.deleteAllData 可清引擎类型；完整 origin 枚举/用量/配额
 
 ## macOS 收口边界（W1–W3）
 
-macOS 实现已收口，以下为明确的支持边界，不再作为在办任务；Windows/Android 后端见 W4 任务单。
+macOS 实现已收口，以下为明确的支持边界，不再作为在办任务；Windows/Android 后端与差异见下文。
 
 - 承载：只保证游戏窗口同 Space（含全屏、缩放、Retina）下渲染与输入；窗口被完全遮挡或无 SDL 窗口时
   rAF 可能暂停，跨显示器与完整动画计时不保证。透明背景合成为不透明并降级记账。
@@ -170,3 +170,38 @@ beforeunload 与主框架 video 使用 Windows 页面 shim，对齐现有 API19 
 Cookie 接受开关与 WebArchive 暂不支持；WebStorage origin/配额等沿用上面的未实现边界。
 基本布局、density、点击/拖动、编辑与 Bridge、弹框/伪全屏、Cookie/本地资源和代理均有 Windows 定向检查，
 跨显示器与真实高 DPI 显示器、完整多指/IME/历史矩阵仍需专项验收。
+
+## Android 接入与差异（W4）
+
+宿主 android.webkit.WebView 只在 :game 进程的主 Looper 创建、操作和释放，沿原 HostWebEngine/HAL
+值型事件、独立 IO/JavaBridge 线程接缝；guest Java 与 ROM 不改。像素由私有 VirtualDisplay + Presentation +
+ImageReader 读回，最高 30 FPS，再经 guest Bitmap/Canvas 合成；没有物理显示器上的原生网页叠层。
+透明 alpha 与 density 换算已接线；原型同时比较软件 View.draw，后者无法保留 WebGL，故未采用。
+完全遮挡/后台时原型 GPU 画面仍能推进 rAF，正式后端在 Activity 后台停止读回并调用页面暂停 shim/宿主 onPause；
+不承诺引擎后台音视频、计时和所有动画都立即停止。
+
+HTTP(S)/ws/wss 经进程级 ProxyController（公开 AndroidX WebKit API）进入 runtime/webview：
+每生命周期随机 127/8 地址（避开 127.0.0.0/24）、端口、realm 与凭据；取消回环隐式旁路且无 DIRECT 回退。
+只有认证 host/realm 完全相等才应答代理凭据，同代际再次挑战取消，不写宿主 WebViewDatabase；
+其他认证交 guest。监听地址的所有端口在宿主资源拦截与共享代理出口前拒绝，不调用 guest 回调。
+内存代理叶证书按 DER 完全一致放行，其他证书错误交 guest；上游 SSL 仍由代理经宿主根/主机名校验，
+proceed/cancel 作用于代理持有的上游请求。WebView 本身不能提供 challenge 端口和代理/源站标识，
+随机地址保留与自指向禁入共同构成代理身份绑定，不使用 host+固定 realm 守卫。
+
+普通 View 共享本沙盒专用 MULTI_PROFILE，Cookie API 与页面读写同一 profile。
+宿主 WebView 数据不能放入沙盒，实际写在应用私有 app_webview_ogplay-game；启动器用独立进程/默认数据目录。
+沙盒中的 marker 与规范化绝对路径决定 profile，复制到不同路径不复制宿主存储；删除沙盒后的旧持久 profile
+不会即时删除。与 macOS 一样，不保证外部删除沙盒后宿主无残余。
+临时 profile 会短暂写入应用私有目录，没有内存存储模式；在 WebView 124 实测中，全部 View 销毁后
+ProfileStore.deleteProfile 仍因已加载 profile 抛 IllegalStateException，只能在下次冷启动且加载前清理。
+因此按准入条件，private View、无持久沙盒及临时沙盒明确回退 NoWebEngine 并记账，不创建新的临时磁盘数据。
+启动初始化清理自有 ogplay-tmp-* 残留；持久 localStorage/Cookie/IndexedDB 的隔离与保留、重启清理已用平台原型验证，
+同进程会话结束删除这一条件未通过，不能宣称临时宿主存储可用。
+
+本地导航映射到仅由宿主拦截处理的私有 https origin，再还原为 ogfile/ogcontent 交 guest 读取；
+file/content 访问开关关闭，asset 不从宿主 APK 取。实际事件/历史由宿主 WebView 发布，Bundle 使用带版本前缀的
+引擎 saveState/restoreState，不承诺完整表单现场与 API19 历史时序；同源判断使用宿主私有 origin，
+localStorage 的 origin 与 macOS 自定义协议存在差异。宿主现代 viewport、点击延迟与输入行为不能完全等同 Chromium 30。
+弹框、beforeunload、主框架视频伪全屏沿用页面 shim；物理键和编辑仍使用既有 guest PageScripts，
+完整多指/IME/视频播放/新窗口/配置变化矩阵待验。WebArchive 明确返回失败并记降级。
+指定 AVD 上已核验原 APK SHA-256：Island 离线 xpromo 名称/图标与 Play Now→船只开场，Inotia3 中文协议滚动/同意→代理新闻→标题均已达并正常退出。证据在 `.local/webview-host-android/`；这是 reached-fault，不代表完整游戏兼容验收。

@@ -163,6 +163,9 @@ Decl Declare_org_ogplay_webview_HostWebEngine_Natives(const Context& context) {
         execution.ReacquireAfterBlocking(depth);
         lock.lock();
         if (!engine) {
+#if defined(__ANDROID__)
+            if (!data) RecordUiDegraded(c.vm, "WebView.temporaryProfileUnavailable");
+#endif
             return dx::VmValue::Int(0);
         }
         const auto looper = RegisterCurrentRomLooper(c.vm, context);
@@ -327,8 +330,9 @@ Decl Declare_org_ogplay_webview_HostWebEngine_Natives(const Context& context) {
             if (!event) event = route->Poll();
         }
         if (!event) return dx::VmValue::Ref(dx::VmObjectRef{});
-        if (event->type == "degraded" && event->value.starts_with("WebView.proxyRequestOwner"))
-            RecordUiDegraded(c.vm, "WebView.proxyRequestOwner");
+        if (event->type == "degraded")
+            RecordUiDegraded(c.vm, event->value.starts_with("WebView.proxyRequestOwner") ? "WebView.proxyRequestOwner"
+                                                                                         : event->value);
         const auto out = c.vm.Model().NewObjectArray(c.vm.Linker().ResolveDescriptor("[Ljava/lang/String;"),
                                                      c.vm.Linker().ResolveDescriptor("Ljava/lang/String;"), 4);
         const std::array references{out};

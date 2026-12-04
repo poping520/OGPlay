@@ -72,7 +72,7 @@ android {
             externalNativeBuild {
                 cmake {
                     // An unoptimized DexVM is too slow to judge a game on a device.
-                    arguments += "-DCMAKE_BUILD_TYPE=RelWithDebInfo"
+                    arguments += listOf("-DCMAKE_BUILD_TYPE=RelWithDebInfo", "-DOGPLAY_ANDROID_WEBVIEW_SELFTEST=ON")
                 }
             }
         }
@@ -94,4 +94,9 @@ tasks.configureEach {
     Regex("merge(Debug|Release)Assets").matchEntire(name)?.let { match ->
         dependsOn("externalNativeBuild${match.groupValues[1]}")
     }
+}
+
+// Only the public WebView support library; do not pull in other AndroidX components.
+dependencies {
+    implementation("androidx.webkit:webkit:1.10.0") { isTransitive = false }
 }

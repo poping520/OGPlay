@@ -37,7 +37,7 @@ socket 对象与描述符号；AF_UNIX 与回环在进程内实现，其他目�
 - 回环与 AF_UNIX 永不经过宿主：TCP 监听/连接、UDP 投递与 socketpair 在进程内按端口/路径登记表配对，
   IPv4 与 IPv6 共用端口空间（IPv6 socket 经 IPv4 映射地址访问 IPv4 端点）；临时端口 32768–60999。
   进程内队列以 212992 字节为界，满时阻塞或 EAGAIN；不监听宿主端口，局域网不可达本进程。
-  唯一窄例外为 macOS 14+ guest WebView：runtime/webview 通过 HAL 在 127.0.0.1 随机端口
+  唯一窄例外为 macOS 14+、Windows 与 Android guest WebView：runtime/webview 通过 HAL 在 IPv4 回环地址随机端口（Android 每生命周期随机地址，其他平台为 127.0.0.1）
   接受系统引擎请求，随机凭据认证后才处理；不改变 guest 回环的进程内规则，不对局域网开放。
   代理上游仍只经本栈，离线模式额外拒绝代理的所有远程请求（包括 URL 中的回环地址）。
 - 外部流与数据报只在联网模式经 `HostNetwork` 的非阻塞宿主 socket；getsockname 报设备地址与宿主

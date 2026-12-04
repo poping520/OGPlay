@@ -63,6 +63,8 @@ struct WebContentProxy final {
     std::uint16_t port{};
     std::string username, password;
     std::vector<std::byte> certificate;
+    std::string host{"127.0.0.1"};
+    std::string realm{};
 };
 
 // Windows environment arguments are immutable; storage must receive the same

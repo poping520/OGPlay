@@ -1334,7 +1334,7 @@ void AngleFrame::ReadRgba8(std::vector<std::uint8_t>& result) {
             readback_buffer = GeneratePrivateBuffers(1, 0x88EBU).front();
             glBindBuffer(0x88EBU, readback_buffer);
             glBufferData(0x88EBU, static_cast<GLsizeiptr>(result.size()), nullptr,
-                         0x88E1U /* GL_STREAM_READ */);
+                         es3 ? 0x88E1U /* GL_STREAM_READ */ : GL_STREAM_DRAW);
             RequireNoError("presentation glBufferData");
         }
         glReadPixels(0, 0, static_cast<GLsizei>(width_),

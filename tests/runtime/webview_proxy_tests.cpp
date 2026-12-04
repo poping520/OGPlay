@@ -45,12 +45,16 @@ struct Client {
     std::unique_ptr<ogplay::hal::HostNetwork> host = ogplay::hal::CreateSystemHostNetwork();
     std::unique_ptr<ogplay::hal::HostSocket> socket;
 
-    explicit Client(std::uint16_t port) {
+    explicit Client(const ogplay::hal::WebContentProxy& config) : Client(config.port, config.host) {}
+
+    explicit Client(std::uint16_t port, std::string_view hostname = "127.0.0.1") {
         int error{};
         socket = host->Open(ogplay::hal::HostAddressFamily::inet, ogplay::hal::HostSocketType::stream, &error);
         REQUIRE(socket);
         ogplay::hal::HostSocketAddress address;
-        address.address = {127, 0, 0, 1};
+        const auto numeric = net::ParseNumericAddress(hostname);
+        REQUIRE(numeric);
+        address.address = numeric->address;
         address.port = port;
         const auto result = socket->Connect(address);
         REQUIRE((result == 0 || result == -115));
@@ -120,13 +124,13 @@ TEST_CASE("WebView proxy authenticates before egress and cancels callbacks on vi
     auto view = proxy.AddView();
     auto config = proxy.Configuration();
     {
-        Client client(config.port);
+        Client client(config);
         client.Send("CONNECT proxy.test:80 HTTP/1.1\r\n\r\n");
         CHECK(client.Read().find("407") != std::string::npos);
     }
     CHECK(server.Accepted() == 0);
     CHECK(host.Resolutions() == 0);
-    Client pending(config.port);
+    Client pending(config);
     pending.Tunnel(config, server.Port());
     pending.Send("GET /pending HTTP/1.1\r\nHost: proxy.test\r\n\r\n");
     std::optional<ogplay::hal::WebContentEvent> event;
@@ -140,6 +144,39 @@ TEST_CASE("WebView proxy authenticates before egress and cancels callbacks on vi
     CHECK(server.Accepted() == 0);
     CHECK(host.Resolutions() == 0);
     proxy.Stop();
+}
+
+TEST_CASE("WebView proxy rejects its authenticated listener destination before callbacks or egress") {
+    if (!ogplay::hal::HostTlsAvailable()) return;
+    ogplay::test::host_network::RedirectHostNetwork host({"proxy.test"});
+    ogplay::runtime::VirtualFileSystem vfs;
+    net::GuestNetworkStack stack(vfs, {.mode = net::NetworkMode::online, .host = &host});
+    web::Proxy proxy(stack);
+    web::Proxy other(stack);
+    const auto config = proxy.Configuration();
+    CHECK_FALSE(config.realm.empty());
+    CHECK(config.realm != other.Configuration().realm);
+    auto view = proxy.AddView();
+    const auto destination = config.host + ":" + std::to_string(config.port);
+    for (const auto& wire : {"CONNECT " + destination + " HTTP/1.1\r\n",
+                             "GET http://" + destination + "/ HTTP/1.1\r\nHost: " + destination + "\r\n",
+                             "GET http://" + destination + "/ws HTTP/1.1\r\nHost: " + destination +
+                                 "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"}) {
+        Client unauthenticated(config);
+        unauthenticated.Send(wire + "\r\n");
+        const auto challenge = unauthenticated.Read();
+        CHECK(challenge.find("407 Proxy Authentication Required") != std::string::npos);
+        CHECK(challenge.find("realm=\"" + config.realm + "\"") != std::string::npos);
+        Client authenticated(config);
+        authenticated.Send(wire + "Proxy-Authorization: Basic " + Base64(config.username + ":" + config.password) +
+                           "\r\n\r\n");
+        CHECK(authenticated.Read().find("403 Forbidden") != std::string::npos);
+        CHECK_FALSE(view->Poll());
+        CHECK(host.Resolutions() == 0);
+    }
+    int error{};
+    CHECK_FALSE(ogplay::hal::CreateHostLoopbackListener(&error, {0, 0, 0, 0}));
+    CHECK(error == -22);
 }
 
 TEST_CASE("WebView proxy streams chunked keepalive responses and upgrades WebSocket") {
@@ -165,7 +202,7 @@ TEST_CASE("WebView proxy streams chunked keepalive responses and upgrades WebSoc
     web::Proxy proxy(stack);
     auto view = proxy.AddView();
     const auto config = proxy.Configuration();
-    Client client(config.port);
+    Client client(config);
     client.Tunnel(config, server.Port());
     for (const auto path : {"/chunk", "/ws"}) {
         client.Send(std::string("GET ") + path + " HTTP/1.1\r\nHost: proxy.test\r\n\r\n");
@@ -204,7 +241,7 @@ TEST_CASE("WebView proxy offline refuses authenticated tunnels") {
     web::Proxy proxy(stack);
     auto view = proxy.AddView();
     auto config = proxy.Configuration();
-    Client client(config.port);
+    Client client(config);
     client.Send("CONNECT proxy.test:80 HTTP/1.1\r\nProxy-Authorization: Basic " +
                 Base64(config.username + ":" + config.password) + "\r\n\r\n");
     CHECK(client.Read().empty());
@@ -220,7 +257,7 @@ TEST_CASE("WebView proxy absolute-form authenticates and rejects ambiguous autho
     const auto config = proxy.Configuration();
     const auto auth = "Proxy-Authorization: Basic " + Base64(config.username + ":" + config.password) + "\r\n";
     {
-        Client client(config.port);
+        Client client(config);
         client.Send("GET http://a.test/path HTTP/1.1\r\nHost: a.test\r\n\r\n");
         CHECK(client.Read().find("407") != std::string::npos);
     }
@@ -228,12 +265,12 @@ TEST_CASE("WebView proxy absolute-form authenticates and rejects ambiguous autho
                               "http://a.test:bad/path", "http://a.test:/path", "http://b.test/path",
                               "http://a.test/path#fragment", "http://[bad]/path", "https://a.test/path"}) {
         CAPTURE(target);
-        Client client(config.port);
+        Client client(config);
         client.Send(std::string("GET ") + target + " HTTP/1.1\r\nHost: a.test\r\n" + auth + "\r\n");
         CHECK(client.Read().empty());
     }
     for (const auto fields : {"Host: a.test\r\nHost: b.test\r\n", "Host: a.test\r\nConnection: Host\r\n"}) {
-        Client client(config.port);
+        Client client(config);
         client.Send(std::string("GET http://a.test/path HTTP/1.1\r\n") + fields + auth + "\r\n");
         CHECK(client.Read().empty());
     }
@@ -245,7 +282,7 @@ TEST_CASE("WebView proxy absolute-form authenticates and rejects ambiguous autho
     web::Proxy denied(offline);
     auto denied_view = denied.AddView();
     const auto denied_config = denied.Configuration();
-    Client client(denied_config.port);
+    Client client(denied_config);
     client.Send("GET http://a.test/path HTTP/1.1\r\nHost: a.test\r\nProxy-Authorization: Basic " +
                 Base64(denied_config.username + ":" + denied_config.password) + "\r\n\r\n");
     CHECK(client.Read().empty());
@@ -278,7 +315,7 @@ TEST_CASE("WebView proxy absolute-form keepalive reroutes origins and strips pro
     const auto first = "http://a.test:" + port + "/first", second = "http://b.test:" + port + "/second?query=1";
     a->SetMainUrl(first);
     b->SetMainUrl(second);
-    Client client(config.port);
+    Client client(config);
     const auto send = [&](const std::string& url, const std::string& authority) {
         client.Send(
             "GET " + url + " HTTP/1.1\r\nHost: " + authority + "\r\n" + auth +
@@ -328,7 +365,7 @@ TEST_CASE("WebView proxy absolute-form keepalive reroutes origins and strips pro
             CHECK(request.find("X-Proxy-Only") == request.npos);
         }
     }
-    Client intercepted(config.port);
+    Client intercepted(config);
     intercepted.Send("GET " + second + " HTTP/1.1\r\nHost: b.test:" + port + "\r\n" + auth + "\r\n");
     callback(b, second, true);
     std::string reply;
@@ -356,7 +393,7 @@ TEST_CASE("WebView proxy absolute-form Upgrade retains WebSocket streaming") {
     const auto config = proxy.Configuration();
     const auto authority = "proxy.test:" + std::to_string(server.Port());
     view->SetMainUrl("http://" + authority + "/");
-    Client client(config.port);
+    Client client(config);
     client.Send("GET http://" + authority + "/ws HTTP/1.1\r\nHost: " + authority +
                 "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nProxy-Authorization: Basic " +
                 Base64(config.username + ":" + config.password) + "\r\n\r\n");
@@ -484,7 +521,7 @@ TEST_CASE("WebView proxy upstream takes no guest descriptor and idles without pe
     web::Proxy proxy(stack);
     auto view = proxy.AddView();
     const auto config = proxy.Configuration();
-    Client client(config.port);
+    Client client(config);
     client.Tunnel(config, server.Port());
     const auto next = [&] {
         std::optional<ogplay::hal::WebContentEvent> event;
@@ -528,7 +565,7 @@ TEST_CASE("WebView proxy upstream takes no guest descriptor and idles without pe
     CHECK(std::chrono::steady_clock::now() - begin < 500ms);
 
     auto second = proxy.AddView();
-    Client other(config.port);
+    Client other(config);
     other.Tunnel(config, server.Port());
     other.Send("GET /stop HTTP/1.1\r\nHost: proxy.test\r\n\r\n");
     REQUIRE(Until([&] { return second->Poll().has_value(); }));
@@ -563,11 +600,11 @@ TEST_CASE("WebView proxy keeps excess clients in the backlog and reclaims idle k
         }));
         return *event;
     };
-    Client first(config.port);
+    Client first(config);
     first.Tunnel(config, server.Port());
     const auto busy = request(first, "/first");
     // The only slot is busy: the second client is queued, not reset.
-    Client second(config.port);
+    Client second(config);
     second.Send("CONNECT proxy.test:" + std::to_string(server.Port()) + " HTTP/1.1\r\nProxy-Authorization: Basic " +
                 Base64(config.username + ":" + config.password) + "\r\n\r\n");
     std::this_thread::sleep_for(300ms);

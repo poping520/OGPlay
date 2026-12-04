@@ -554,6 +554,33 @@ TEST_CASE("ATC fallback samples real textures and preserves PBO and unpack state
     }
 }
 
+TEST_CASE("ANGLE ES2 async presentation allocates compatible pack buffer storage") {
+    if (!ogplay::gles::IsNativeAngleEglAvailable()) return;
+    auto frame =
+        ogplay::gles::AngleFrame::CreatePbuffer({kNativeRenderer, ogplay::gles::AngleDevice::hardware}, 5, 3, 2);
+    std::promise<std::vector<std::uint8_t>> captured;
+    auto ready = captured.get_future();
+    auto pipeline =
+        ogplay::gles::AsyncAngleReadback::Create(frame, [&](auto pixels) { captured.set_value(std::move(pixels)); });
+    if (kNativeRenderer == ogplay::gles::AngleRenderer::d3d11) {
+        CHECK_FALSE(pipeline);
+        return;
+    }
+    REQUIRE(pipeline);
+    frame.ClearColor(0, 1, 0, 1);
+    frame.Clear(0x4000U);
+    CHECK(pipeline->Enqueue(frame));
+    REQUIRE(ready.wait_for(std::chrono::seconds(3)) == std::future_status::ready);
+    const auto pixels = ready.get();
+    REQUIRE(pixels.size() == 5 * 3 * 4);
+    CHECK(pixels[0] == 0);
+    CHECK(pixels[1] == 255);
+    CHECK(pixels[2] == 0);
+    CHECK(pixels[3] == 255);
+    pipeline->Stop();
+    pipeline->RethrowFailure();
+}
+
 TEST_CASE("ANGLE async readback preserves pack state and current pixels while collector is blocked") {
     if (!ogplay::gles::IsNativeAngleEglAvailable()) return;
     for (const int version : {2, 3}) {

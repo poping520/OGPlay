@@ -181,7 +181,10 @@ private:
             for (auto& slot : slots_) {
                 slot.buffer = collector->GeneratePrivateBuffers(1, 0x88EBU).front();
                 glBindBuffer(0x88EBU, slot.buffer);
-                glBufferData(0x88EBU, static_cast<GLsizeiptr>(ByteSize()), nullptr, 0x88E1U);
+                // ES2 exposes pack buffers through NV_pixel_buffer_object, but
+                // BufferData still accepts only the ES2 DRAW usage hints.
+                glBufferData(0x88EBU, static_cast<GLsizeiptr>(ByteSize()), nullptr,
+                             version_ >= 3 ? 0x88E1U /* STREAM_READ */ : GL_STREAM_DRAW);
                 CheckGl("presentation buffer allocation");
             }
             glBindBuffer(0x88EBU, 0);

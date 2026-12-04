@@ -30,6 +30,7 @@ Android 宿主工程（Gradle 根），只含 Java 外壳和打包配置。C++ �
 - `externalNativeBuild` 构建 `ogplay_android`、`ogplay_launcher` 与 `ogplay_stage_data`；启动器页面来自
   `webui` 的 `npm run build:android`（输出 `data/webui/android/gui`，平台标记 Android），缺失或哈希不符时构建失败。运行库由 CMake 放到
   库输出目录，运行数据放到 `build/generated/ogplay-assets/data`，assets 合并排在原生构建之后。
+- guest 网页后端固定 `androidx.webkit:webkit:1.10.0`（Google Maven），关闭传递依赖，不引入其他 AndroidX 组件；许可证由统一 credits 清单发布。
 - 原生 STL 固定 `c++_shared`：`ogplaycore` 的 C++ 接口跨动态库。
 - 只改 C++ 时可用 CMake 预设 `android-arm64` 编译原生代码，不经 Gradle。
 
@@ -40,9 +41,18 @@ Android 宿主工程（Gradle 根），只含 Java 外壳和打包配置。C++ �
   与桌面关窗一样弹出关闭确认。
 - `GameActivity` 以随系统深浅色的 DeviceDefault 对话框显示 SDL 消息框（≤3 个按钮）：Esc 默认按钮放在
   取消位，返回键或点外部即选它。关闭确认另有“回到游戏库”（中性按钮）：`showLibrary` 以启动器的 launch intent 把其任务带到前台，游戏留在后台运行。
-- 不调用宿主 Android framework 服务来运行 guest；guest 仍只看到 API 19。
+- 仅宿主 WebView 是调用 Android framework 运行 guest 内容的例外，限于 HAL 离屏网页接口；其他 guest 能力仍不走宿主 framework，guest 仍只看到 API 19。
 
 ## 验证
 
 `./gradlew assembleDebug` 产出 APK，再用 `zipalign -c -P 16` 检查 16 KB 对齐。运行行为需要
-真机，见 [当前限制](../docs/state/KNOWN-ISSUES.md#title-validation)。
+AVD 或真机，见 [当前限制](../docs/state/KNOWN-ISSUES.md#title-validation)。
+
+Debug 构建启用 `OGPLAY_ANDROID_WEBVIEW_SELFTEST`，可把单个 `--webview-selftest=online` 或
+`--webview-selftest=offline` 参数传给非导出的 GameActivity；只运行宿主 fixture，不运行 guest APK、
+不修改游戏库。结果写 HostUserDataDirectory 下 `webview-selftest-<mode>.json`。Release 不编入该入口。
+
+可执行自检入口：`python3 tools/android/webview_selftest.py --serial <avd> --out .local/webview-host-android`。
+仅接收显式 AVD，要求 userdebug 的 adb root；发现已有 :game 进程则拒绝运行，不替换正在运行的游戏。
+平台无关代理/HostWaiter/NET 可单独构建 `ogplay_android_webview_tests`，把二进制及其动态依赖推至 AVD 的
+临时目录，以 `-tc='*WebView*,NET-07*,NET-08*'` 运行，不使用 instrumentation。

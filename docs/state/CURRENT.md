@@ -114,6 +114,6 @@ Java EGL 生产者与会话 Clock 双向同步。My Boy! 的浏览器、GLES/输
   - `UObject::execLetBool` 读 0x64 的间歇首错已定位为游戏自身的线程竞争（[应用差异](KNOWN-ISSUES.md#title-validation)），
     不是模拟层错误；派发线程与 API 19 一致，未加修复。当前制品无插桩菜单累计 800 秒未复现。
 - WebView 的 macOS W1–W3 已收口（边界见 [guest/webview](../../src/guest/webview/MODULE.md)），Island xpromo→开场、
-  Inotia3 联网新闻经代理显示；Windows WebView2/WGC 与代理、存储、输入定向已通过，原 APK 路径可达，明确差异与剩余验收见 [W4 任务](../tasks/WEBVIEW-HOST.md)；Android 待接入，其他平台回退；TextToSpeech 未实现。
+  Inotia3 联网新闻经代理显示；Windows WebView2/WGC 与代理、存储、输入定向已通过，原 APK 路径可达，明确差异与剩余边界见 [WebView 契约](../../src/guest/webview/MODULE.md)；Android 普通持久沙盒的宿主 WebView/随机回环认证代理已接入，AVD 定向通过、debug 包已安装，原 APK Island 离线 xpromo→Play Now 船只开场、Inotia3 中文协议滚动→同意→代理新闻→标题均已达并正常退出（证据 `.local/webview-host-android/`）；private/临时沙盒因已加载 profile 删除失败而回退，Linux 暂缓；TextToSpeech 未实现。
 - NDK Looper 支持 pipe 的 ident 和 callback 轮询；非 pipe fd、完整 mmap/lock 待验收。网络见 [runtime/net](../../src/runtime/net/MODULE.md)：
   默认离线，联网经宿主出口与宿主 TLS；Angry Birds、AC Pirates 的网络首错待复测。

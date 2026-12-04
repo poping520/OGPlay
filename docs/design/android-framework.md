@@ -237,16 +237,17 @@ session 在推进下一步前等待登记的 Java EGL 生产者完成 swap（Jav
 ## 当前支持边界
 
 硬件 Canvas、系统装饰、多显示和完整网页引擎不由软件窗口路径提供。
-WebView 的 ROM 类仍原样运行；macOS provider 经 HostWebEngine/native → HAL WebContent → WKWebView 离屏渲染，
+WebView 的 ROM 类仍原样运行；provider 经 HostWebEngine/native → HAL WebContent → 宿主系统引擎（WKWebView、WebView2 或 Android WebView）离屏渲染，
 ARGB 帧通过 Bitmap/Canvas 进入软件窗口合成。宿主主线程只处理引擎，上层在 View Looper 取事件与 guest VFS 资源，
 本地内容不经过宿主真实文件系统。事件经原 Looper scheduler 唤醒，资源读取与同步 JavaBridge 分别在独立 guest 线程；
-macOS 14+ 普通 View 共享沙盒身份绑定的原生 store，13.x/临时沙盒使用内存 store。其他平台暂回退 NoWebEngine。
-macOS 14+ 的 HTTP(S)/ws/wss 经 runtime/webview 的认证 CONNECT 代理，上游只经 runtime/net，
-宿主 OpenSSL BIO 服务端向 WebKit 提供内存叶证书，客户端对上游校验宿主根与主机名；失败交 guest
+macOS 14+ 普通 View 共享沙盒身份绑定的原生 store，13.x/临时沙盒使用内存 store；Windows 使用独立 profile/临时环境。
+Android 以私有 VirtualDisplay/Presentation/ImageReader 取帧，普通沙盒用 MULTI_PROFILE，private/临时沙盒因已加载 profile 不可删除而回退；Linux 暂回退 NoWebEngine。
+macOS 14+、Windows 与 Android 的 HTTP(S)/ws/wss 经 runtime/webview 的认证 CONNECT/absolute-form 代理，上游只经 runtime/net，
+宿主 OpenSSL BIO 服务端向引擎提供内存叶证书，客户端对上游校验宿主根与主机名；失败交 guest
 SSL Handler 决策。拦截回调在 guest IO 线程，View Looper 接资源通知，代理只排值型事件。
 共享 store 的请求按主 URL/Referer/Origin 确定性路由，歧义选最早存活 View 并记账；13.x 仍直连。
 完整 API19 viewport/透明快照、交互与数据删除生命周期仍有阶段缺口，
-详见 [provider 契约](../../src/guest/webview/MODULE.md)和 [WebView 任务单](../tasks/WEBVIEW-HOST.md)。
+详见 [provider 契约](../../src/guest/webview/MODULE.md)。
 文字、SurfaceTexture、真实 context loss、多个透明 Activity 与跨平台未验收项见
 [窗口与媒体问题](../state/KNOWN-ISSUES.md#window-media)。
 

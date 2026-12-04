@@ -32,8 +32,8 @@
   接收引擎已经创建的子窗口；帧可通过 `RecycleFrame` 归还缓冲。`WebContentStorage::Command` 在宿主
   UI 队列异步完成，多个 View 可共享一个 storage；工厂的可信沙盒目录用于持久化身份，空目录为内存存储。
   接口不直接调用 guest，宿主 UI 线程不等待 guest；析构在宿主 UI 线程取消请求并释放实例。
-  `WebContentProxySupported/WebContentProxy` 提供 macOS 14+ 与 Windows 公开引擎代理配置入口，
-  接受回环端口、凭据及精确批准的 DER 叶证书；不包含 HTTP 解析、请求归属或 Android 语义。
+  `WebContentProxySupported/WebContentProxy` 提供 macOS 14+、Windows 与 Android 公开引擎代理配置入口，
+  接受回环地址/端口、随机 realm、凭据及精确批准的 DER 叶证书；不包含 HTTP 解析、请求归属或 Android 语义。
   带 WebContentProxy 的存储工厂重载供环境初始化前装配代理；Windows 的环境参数不可变，
   CookieManager 初始化与 View 必须使用同一代理身份。旧重载用于无代理存储，macOS 仍在创建 View 时配置 store。
   Windows 泵在回调返回后派发 UI 任务，退出时可用至多 500 ms 等待临时环境退出与清理；不进入 guest VM。
@@ -53,7 +53,7 @@
 - `HostNetwork` / `HostSocket` / `CreateSystemHostNetwork`：guest socket 栈的联网出口——宿主非阻塞
   socket（TCP/UDP、IPv4/IPv6）与宿主解析器；所有状态返回 0/正数或负的 *Linux* errno（宿主 errno 与
   WSA 码在此换算），macOS 用 SO_NOSIGPIPE、Linux/Android 用 MSG_NOSIGNAL 防止 SIGPIPE。
-  `CreateHostLoopbackListener` 是仅供 WebView 代理的窄入口，绑定 127.0.0.1:0，只接受回环来源，
+  `CreateHostLoopbackListener` 是仅供 WebView 代理的窄入口，默认绑定 127.0.0.1:0；可显式指定 127/8 内的 IPv4 地址，拒绝非回环绑定；只接受回环来源，
   返回非阻塞 HostSocket；认证由 runtime 负责。普通出口不监听、
   不读取宿主网卡与代理设置；宿主侧系统代理/TUN 对其透明生效。
   可取消的名字解析在 macOS 使用公开 CFHost run-loop 查询，取消后撤销 client/调度，不遗留调用方线程。

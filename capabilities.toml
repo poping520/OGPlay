@@ -2260,5 +2260,5 @@ test = "tests/dexvm/android_webview_network_tests.cpp; tests/dexvm/android_webvi
 
 [dexvm.webview_host_platforms]
 status = "partial"
-test = "tests/dexvm/android_webview_host_tests.cpp; tests/dexvm/android_webview_interaction_tests.cpp; tests/dexvm/android_webview_network_tests.cpp; tests/runtime/webview_proxy_tests.cpp; tests/runtime/guest_network_tests.cpp#NET-07; tests/runtime/guest_network_tests.cpp#NET-08"
-note = "Windows 系统 WebView2/WGC 已接入 HAL/core，认证代理、SSL、离线 UDP、Cookie 与跨进程存储定向通过；Island xpromo→船只、Inotia3 协议滚动→联网 news→标题已达。边界：Bundle 只重载选中 URL，Cookie 接受开关/WebArchive 不支持，真实高 DPI/完整输入历史未验。Android 待接入，Linux 暂缓并回退 NoWebEngine。"
+test = "tests/dexvm/android_webview_host_tests.cpp; tests/dexvm/android_webview_interaction_tests.cpp; tests/dexvm/android_webview_network_tests.cpp; tests/runtime/webview_proxy_tests.cpp; tests/runtime/guest_network_tests.cpp#NET-07; tests/runtime/guest_network_tests.cpp#NET-08; tools/android/webview_selftest.py --serial emulator-5554 --out .local/webview-host-android"
+note = "Windows WebView2/WGC 已接入，Island/Inotia3 reached-fault 已达，真实高 DPI/完整输入历史未验。Android 普通持久沙盒已接入离屏 WebView、随机回环认证代理；像素/输入/Bridge/SSL/离线定向通过，原 APK Island 开场与 Inotia3 协议/代理新闻 reached-fault 已达、正常退出。private/临时沙盒因 WebView 已加载 profile 无法同进程删除而回退。Linux 暂缓。"

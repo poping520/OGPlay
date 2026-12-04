@@ -176,7 +176,7 @@ elseif(APPLE)
 elseif(UNIX)
     target_sources(ogplay_hal PRIVATE src/hal/rgb_surface_storage.cpp)
     if(ANDROID)
-        target_sources(ogplay_hal PRIVATE src/hal/android/host_paths.cpp)
+        target_sources(ogplay_hal PRIVATE src/hal/android/host_paths.cpp src/hal/android/web_content.cpp)
     else()
         target_sources(ogplay_hal PRIVATE src/hal/linux/host_paths.cpp)
     endif()
@@ -809,8 +809,12 @@ elseif(APPLE)
     set_target_properties(ogplay-cli PROPERTIES
         BUILD_RPATH "@loader_path" INSTALL_RPATH "@loader_path/../${CMAKE_INSTALL_LIBDIR}")
 else()
+    set(_ogplay_android_webview_exports "")
+    if(ANDROID)
+        set(_ogplay_android_webview_exports "Java_org_poping520_ogplay_game_HostWebContent_*;")
+    endif()
     file(WRITE "${OGPLAY_GENERATED_DIR}/ogplaycore.exports"
-        "{ global: extern \"C++\" { ogplay::app::*; }; _ZT?N6ogplay3app*; local: *; };\n")
+        "{ global: extern \"C++\" { ogplay::app::*; }; _ZT?N6ogplay3app*; ${_ogplay_android_webview_exports} local: *; };\n")
     target_link_options(ogplaycore PRIVATE
         "LINKER:--version-script,${OGPLAY_GENERATED_DIR}/ogplaycore.exports")
     set_target_properties(ogplaycore ogplay-cli PROPERTIES

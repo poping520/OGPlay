@@ -118,6 +118,9 @@ PROJECTS = [
      [("Compressonator", text("third_party/compressonator/LICENSE.txt"))]),
     ("powervr", "PowerVR SDK", "2b1bf2f1", "https://github.com/powervr-graphics/Native_SDK", "MIT",
      [("PowerVR SDK", text("third_party/powervr/LICENSE.md"))]),
+    ("androidx-webkit", "AndroidX WebKit", "1.10.0", "https://developer.android.com/jetpack/androidx/releases/webkit", None,
+     [("Apache License 2.0", text("third_party/androidx-webkit/Apache-2.0.txt")),
+      ("Chromium support library boundary", text("third_party/androidx-webkit/Chromium-BSD.txt"))]),
     ("webview", "webview", "", "https://github.com/webview/webview", "MIT",
      [("webview", text("third_party/webview/LICENSE"))]),
     ("preact", "Preact", npm_version("preact"), "https://preactjs.com", "MIT",
@@ -137,7 +140,7 @@ PROJECTS = [
 # webview hosts the desktop launcher and uPlot draws the desktop Dashboard; Android ships neither. SN Pro is the
 # launcher font on Windows and Android and, as a digits-only subset, the in-game FPS counter everywhere.
 DESKTOP = ["Windows", "Darwin", "Linux"]
-PLATFORMS = {"webview": DESKTOP, "uplot": DESKTOP}
+PLATFORMS = {"webview": DESKTOP, "uplot": DESKTOP, "androidx-webkit": ["Android"]}
 
 # Historical repository of a project whose current source is a fork or continuation.
 ORIGINAL_URLS = {"dynarmic": "https://github.com/merryhime/dynarmic"}

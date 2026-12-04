@@ -101,7 +101,8 @@ public:
 };
 
 // A narrow host ingress for an authenticated in-process WebView proxy only.
-// Always binds 127.0.0.1:0, accepts loopback peers, and uses nonblocking sockets.
+// Binds an IPv4 loopback address at port 0, accepts only loopback peers,
+// and uses nonblocking sockets. The default address remains 127.0.0.1.
 class HostLoopbackListener {
 public:
     virtual ~HostLoopbackListener() = default;
@@ -109,7 +110,8 @@ public:
     [[nodiscard]] virtual std::unique_ptr<HostSocket> Accept(int* error) = 0;
 };
 
-[[nodiscard]] std::unique_ptr<HostLoopbackListener> CreateHostLoopbackListener(int* error);
+[[nodiscard]] std::unique_ptr<HostLoopbackListener>
+CreateHostLoopbackListener(int* error, std::array<std::uint8_t, 4> address = {127, 0, 0, 1});
 
 // One readiness request: exactly one of socket/listener. A listener is
 // readable when a connection is waiting to be accepted.

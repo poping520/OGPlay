@@ -33,3 +33,19 @@ if(TARGET webui)
 endif()
 add_dependencies(ogplay_stage_android_webui ogplay_stage_data)
 add_dependencies(ogplay_launcher ogplay_stage_android_webui)
+
+# Explicit debug-only native fixture; no guest APK or instrumentation runner.
+option(OGPLAY_ANDROID_WEBVIEW_SELFTEST "Build the Android host WebView fixture" OFF)
+if(OGPLAY_ANDROID_WEBVIEW_SELFTEST)
+    target_sources(ogplaycore PRIVATE
+        tests/hal/android_webview_selftest.cpp
+        tests/runtime/host_network_fixture.cpp)
+    target_link_libraries(ogplaycore PRIVATE OpenSSL::Host)
+    target_compile_definitions(ogplay_android PRIVATE OGPLAY_ANDROID_WEBVIEW_SELFTEST=1)
+    add_executable(ogplay_android_webview_tests
+        tests/test_main.cpp tests/gles/angle_frame_tests.cpp tests/runtime/webview_proxy_tests.cpp
+        tests/runtime/guest_network_tests.cpp tests/runtime/host_network_fixture.cpp)
+    target_include_directories(ogplay_android_webview_tests PRIVATE third_party/doctest)
+    target_link_libraries(ogplay_android_webview_tests PRIVATE OGPlay::Runtime OGPlay::Hal)
+
+endif()

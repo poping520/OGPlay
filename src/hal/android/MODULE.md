@@ -9,7 +9,7 @@
 
 - 可依赖公开 HAL 接口、SDL3、Bionic 与 NDK 宿主 API；`<android/*>` 只能出现在本目录及
   `frontend/android`。
-- 不包含 guest、游戏语义，也不调用宿主 Android framework 服务来运行 guest。
+- 不包含 guest、游戏语义。仅宿主 WebView 是调用 Android framework 运行 guest 内容的例外，限于 HAL 离屏网页接口；其他 guest 能力仍不走宿主 framework。
 - `HostExecutableDirectory` 读取 Java 外壳发布的 `OGPLAY_ANDROID_RUNTIME_DIR`（其下有
   `data/`），未发布时明确失败；`/proc/self/exe` 在 Android 上指向 `app_process`，不可用。
 - `HostExecutablePath` 由运行目录派生，不代表真实可执行文件；Android 不派生子进程。
@@ -17,6 +17,31 @@
 - `HostPreferredLocale` 读取 `OGPLAY_ANDROID_LOCALE`（`language[-COUNTRY]`），未发布时返回空；
   启动器进程没有 SDLActivity，不能用 SDL 查询 locale。
 
+## 离屏网页接口
+
+Java 引擎只在 `android/app`，本模块通过 JNI 传递 UTF-8 命令、拥有型像素与值型事件；
+不暴露平台句柄。创建与普通操作排到 Android 主 Looper，创建 View 的等待由上层释放 VM execution lock；
+存储创建只异步排队，不在仍持 VM 锁的工厂中等待。宿主回调不进入 guest；空队列变非空只调用 SetEventWake。
+JavaBridge 用 addJavascriptInterface 的宿主后台线程等待值型回复，回复、资源、导航决策与销毁绕过普通命令队列。
+JNI 回调按代际注册表找实例，销毁完成所有未决等待、移除脚本与接口，再释放 WebView/Presentation/VirtualDisplay/ImageReader。
+
+截图承载是私有 VirtualDisplay + 不可聚焦的 Presentation + RGBA ImageReader，不创建物理显示器上的网页叠层，
+不抢 SDL 焦点。只在新图像到达且 View 可见/Activity 前台/未暂停时读回，上限 30 FPS；静止页面不轮询捕获。
+帧按 stride 复制并反预乘为顶部起始 ARGB32，guest Bitmap/Canvas 负责最终合成。viewport 的物理尺寸与 density 一起传给显示器。
+Activity pause/resume 与 guest pause 共同控制可见性/媒体和页面 shim；配置变化由既有 GameActivity 保持实例并接受后续 configure，QUIT_GAME 沿原退出路径回收。
+公开系统引擎自身仍可能有后台计时或 GPU 活动，不承诺网页 manual-step 确定性。
+
+ProxyController 是 :game 进程级配置，一个进程只运行一个游戏，随机回环地址、端口、凭据与 realm 在 VM 生命周期固定。
+加载前等待 setProxyOverride 完成；removeImplicitRules 取消隐式回环旁路，不加 DIRECT。
+认证只在 host/realm 精确匹配时应答，已应答过的代际再次挑战即 cancel；不写 WebViewDatabase。
+本监听地址的任何端口在 shouldInterceptRequest 直接拒绝，重定向与 ws 未经过该回调时由共享代理兜底。
+内存代理证书仅 DER 完全一致放行；其他 SSL 错误转 guest Handler，上游证书校验与决策仍归 runtime/webview。
+
+普通 profile 使用 MULTI_PROFILE，身份由可信沙盒绝对路径与沙盒内随机 marker 派生；数据实际在应用私有的
+app_webview_ogplay-game，独立于启动器默认数据目录。WebView 124 的 deleteProfile 不允许删除本进程已加载的 profile，
+即使所有 WebView 已销毁仍抛 IllegalStateException；因此 private/临时沙盒工厂明确不可用，交上层 NoWebEngine 并记账。
+启动初始化只清理 OGPlay 自有 ogplay-tmp-* 残留，不读取/删除持久 profile 或启动器 store。
+
 ## 测试
 
-构建与打包见 `android/MODULE.md`；运行行为需要真机。
+构建与打包见 `android/MODULE.md`；定向自检可在 AVD 运行，真实设备/完整交互矩阵仍需外验。

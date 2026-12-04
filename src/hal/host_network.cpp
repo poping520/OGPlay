@@ -720,7 +720,12 @@ private:
 
 }  // namespace
 
-std::unique_ptr<HostLoopbackListener> CreateHostLoopbackListener(int* error) {
+std::unique_ptr<HostLoopbackListener> CreateHostLoopbackListener(int* error,
+                                                                 std::array<std::uint8_t, 4> listen_address) {
+    if (listen_address[0] != 127) {
+        if (error) *error = -22;
+        return {};
+    }
 #if defined(_WIN32)
     static WinsockSession session;
     if (!session.Ready()) {
@@ -735,7 +740,7 @@ std::unique_ptr<HostLoopbackListener> CreateHostLoopbackListener(int* error) {
     }
     sockaddr_in address{};
     address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    std::memcpy(&address.sin_addr.s_addr, listen_address.data(), listen_address.size());
     AddressLength length = sizeof(address);
     if (!SetNonBlockingNative(socket) || ::bind(socket, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0 ||
         ::listen(socket, SOMAXCONN) != 0 ||

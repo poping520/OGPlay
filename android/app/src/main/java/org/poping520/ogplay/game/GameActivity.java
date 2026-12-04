@@ -140,7 +140,20 @@ public final class GameActivity extends SDLActivity {
     }
 
     @Override
+    protected void onPause() {
+        HostWebContent.lifecycle(true);
+        super.onPause();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        HostWebContent.lifecycle(false);
+    }
+
+    @Override
     protected void onDestroy() {
+        HostWebContent.closeAll();
         if (quitRegistered) unregisterReceiver(quitReceiver);
         super.onDestroy();
         // Native state is process-wide; the next game starts from a new process.

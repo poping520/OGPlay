@@ -1,5 +1,5 @@
 #include "ogplay/hal/web_content.h"
-#if !defined(__APPLE__) && !defined(_WIN32)
+#if !defined(__APPLE__) && !defined(_WIN32) && !defined(__ANDROID__)
 namespace ogplay::hal {
 std::unique_ptr<WebContent> CreateWebContent(bool, std::shared_ptr<WebContentStorage>, WebContentProxy) {
     return {};

@@ -56,8 +56,9 @@
   原 APK Inotia3 离线在 news 前的 PeppermintUtil.macAddress 重试，shutdown 超 ROM Clock deadline；未修非 WebView 路径。
   Windows WebView2/WGC 与认证代理已接入，HostWaiter/网络/交互定向通过；Bundle 仅重载选中 URL，
   Cookie 接受开关/WebArchive 不支持，真实高 DPI/完整输入历史未验。Island Windows 同一沙盒 xpromo→船只与退出已通过；
-  运行期 SQLite I/O/退出替换失败已由 HAL 原子替换修复，证据 `.local/island-windows-sandbox/`。Android 仍回退 NoWebEngine，TextToSpeech 未实现。
-  复核入口：[WebView 任务单](../tasks/WEBVIEW-HOST.md)、WebView 定向测试及 `.local/webview-host-close/`、`.local/webview-host-windows/`。
+  运行期 SQLite I/O/退出替换失败已由 HAL 原子替换修复，证据 `.local/island-windows-sandbox/`。Android 已接入普通持久沙盒宿主引擎；private/临时沙盒因已加载 profile 不能同进程删除而回退 NoWebEngine，
+  Island 原 APK 离线 xpromo→Play Now 开场和 Inotia3 协议滚动→联网新闻→标题均已达，正常退出；完整配置变化/IME/视频矩阵未验。TextToSpeech 未实现。
+  复核入口：[WebView 契约](../../src/guest/webview/MODULE.md)、WebView 定向测试及 `.local/webview-host-close/`、`.local/webview-host-windows/`、`.local/webview-host-android/`。
 
 ## 应用差异与验证边界
 

@@ -19,3 +19,8 @@ RPC 文本与路径以 UTF-8 字节数组跨 JNI。启动回调把启动计划�
 本目录及 `hal/android`。
 
 验证：`android/` 的 `assembleDebug` 与 APK 内容检查；运行行为需要真机。
+
+Debug-only WebView 自检通过公开 app 外观进入，入口与输出见 `android/MODULE.md`；fixture 位于
+`tests/hal/android_webview_selftest.cpp`，生产入口不直接包含 runtime 接口，Release 不编入此路径。
+
+诊断启动且有 run-report 时，将结构化日志写到同目录 `last-run.log`，供 AVD/设备拉取；普通启动参数不变。

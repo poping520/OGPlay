@@ -265,6 +265,32 @@ struct Proxy::Core {
             logger->Write(core::LogLevel::info, "runtime.webview.proxy", message, {}, std::move(fields));
     }
 
+    bool RejectDestination(std::string_view host, std::uint64_t port) {
+        // Android reserves the whole listener address: the framework auth
+        // callback discards the port and whether a challenge was proxy/origin.
+        // Other platforms keep their existing address, reserving its port only.
+        if (host.size() > 2 && host.front() == '[' && host.back() == ']') host = host.substr(1, host.size() - 2);
+        const auto address = net::ParseNumericAddress(host);
+        const auto listener_address = net::ParseNumericAddress(config.host);
+        bool same = host == config.host;
+        if (address && listener_address) {
+            same = address->family == listener_address->family && address->address == listener_address->address;
+            if (address->family == net::kAfInet6 && listener_address->family == net::kAfInet) {
+                const std::array<std::uint8_t, 12> mapped{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255};
+                same = std::equal(mapped.begin(), mapped.end(), address->address.begin()) &&
+                       std::equal(listener_address->address.begin(), listener_address->address.begin() + 4,
+                                  address->address.begin() + 12);
+            }
+        }
+#if !defined(__ANDROID__)
+        same = same && port == config.port;
+#else
+        (void)port;
+#endif
+        if (same) Log("self destination rejected");
+        return same;
+    }
+
     std::shared_ptr<ProxyView::State> Route(std::string_view url, std::string_view referer, std::string_view origin) {
         std::lock_guard lock(mutex);
         std::vector<std::shared_ptr<ProxyView::State>> live;
@@ -755,8 +781,8 @@ void Serve(Proxy::Core& core, Connection& connection, hal::HostSocket& socket) {
     Header connect(request.Until("\r\n\r\n"));
     const auto expected = "Basic " + Base64(Data(core.config.username + ":" + core.config.password));
     if (connect.Get("proxy-authorization") != expected) {
-        down.Write(
-            "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"OGPlay WebView\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        down.Write("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"" +
+                   core.config.realm + "\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         return;
     }
     const bool forward = !connect.first.starts_with("CONNECT ");
@@ -772,6 +798,10 @@ void Serve(Proxy::Core& core, Connection& connection, hal::HostSocket& socket) {
         host = authority.substr(0, colon);
         number = Length(std::string_view(authority).substr(colon + 1));
         if (!number || number > 65535 || host.empty()) throw Failure{};
+        if (core.RejectDestination(host, number)) {
+            down.Write("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            return;
+        }
         core.Log("authenticated tunnel", {{"host", host}, {"port", number}});
         if (core.network.Mode() != net::NetworkMode::online) throw Failure{};
         down.Write("HTTP/1.1 200 Connection Established\r\n\r\n");
@@ -799,14 +829,18 @@ void Serve(Proxy::Core& core, Connection& connection, hal::HostSocket& socket) {
             // Credentials, policy, authority and View ownership are per request,
             // including requests on an already authenticated keep-alive socket.
             if (header.Get("proxy-authorization") != expected) {
-                down.Write(
-                    "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"OGPlay WebView\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                down.Write("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"" +
+                           core.config.realm + "\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                 return;
             }
             const auto target = ForwardRequest(header);
-            if (core.network.Mode() != net::NetworkMode::online) throw Failure{};
             host = target.host;
             number = target.port;
+            if (core.RejectDestination(host, number)) {
+                down.Write("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                return;
+            }
+            if (core.network.Mode() != net::NetworkMode::online) throw Failure{};
             // Each forward request may name a different origin. Do not reuse
             // the preceding origin's stream, buffered response or TLS state.
             up.Close();
@@ -1016,12 +1050,25 @@ Proxy::Proxy(net::GuestNetworkStack& network, std::size_t max_connections)
     : core_(std::make_shared<Core>(network, std::max<std::size_t>(max_connections, 1))) {
     auto& core = *core_;
     int error{};
-    core.listener = hal::CreateHostLoopbackListener(&error);
+    std::array<std::uint8_t, 4> address{127, 0, 0, 1};
+#if defined(__ANDROID__)
+    hal::FillSecureRandom(std::as_writable_bytes(std::span(address).subspan(1)));
+    // Avoid 127.0.0.0/24, including Android's conventional localhost address.
+    address[1] = static_cast<std::uint8_t>(1 + address[1] % 254);
+    address[3] = static_cast<std::uint8_t>(1 + address[3] % 254);
+#endif
+    core.listener = hal::CreateHostLoopbackListener(&error, address);
     std::string tls_error;
     core.identity = hal::CreateHostTlsIdentity("ogplay-webview.invalid", &tls_error);
     if (!core.listener || core.identity.certificate.empty()) throw std::runtime_error("WebView proxy setup failed");
     core.accept_waiter = NewWaiter();
-    core.config = {core.listener->Port(), Random(), Random(), core.identity.certificate};
+    core.config.port = core.listener->Port();
+    core.config.username = Random();
+    core.config.password = Random();
+    core.config.certificate = core.identity.certificate;
+    core.config.host = std::to_string(address[0]) + "." + std::to_string(address[1]) + "." +
+                       std::to_string(address[2]) + "." + std::to_string(address[3]);
+    core.config.realm = Random();
     core.accept_thread = hal::StartHostThread([owner = core_] { Accept(owner); });
 }
 

@@ -392,6 +392,7 @@ LifecycleFrameState DexActivityLifecycle::Stop(DexProcessStopReason reason) {
     context.process_stopping = true;
     if (bindings_.diagnostics) bindings_.diagnostics->SetLifecyclePhase("teardown.thread_join", true);
     if (bindings_.finalize_guest) attempt(bindings_.finalize_guest);
+    attempt([] { hal::PumpWebContentEvents(); });
     if (bindings_.flush_persistent_state) attempt(bindings_.flush_persistent_state);
     if (surface_open_ && bindings_.close_surface) attempt(bindings_.close_surface);
     if (surface_open_) runtime::DetachEglSwapPacer(context, vm.ExecutionLock());

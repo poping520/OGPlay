@@ -211,6 +211,170 @@ TEST_CASE("WebView proxy offline refuses authenticated tunnels") {
     proxy.Stop();
 }
 
+TEST_CASE("WebView proxy absolute-form authenticates and rejects ambiguous authorities before egress") {
+    ogplay::test::host_network::RedirectHostNetwork host({"a.test", "b.test"});
+    ogplay::runtime::VirtualFileSystem vfs;
+    net::GuestNetworkStack stack(vfs, {.mode = net::NetworkMode::online, .host = &host});
+    web::Proxy proxy(stack);
+    auto view = proxy.AddView();
+    const auto config = proxy.Configuration();
+    const auto auth = "Proxy-Authorization: Basic " + Base64(config.username + ":" + config.password) + "\r\n";
+    {
+        Client client(config.port);
+        client.Send("GET http://a.test/path HTTP/1.1\r\nHost: a.test\r\n\r\n");
+        CHECK(client.Read().find("407") != std::string::npos);
+    }
+    for (const auto target : {"http://user@a.test/path", "http://a.test:0/path", "http://a.test:65536/path",
+                              "http://a.test:bad/path", "http://a.test:/path", "http://b.test/path",
+                              "http://a.test/path#fragment", "http://[bad]/path", "https://a.test/path"}) {
+        CAPTURE(target);
+        Client client(config.port);
+        client.Send(std::string("GET ") + target + " HTTP/1.1\r\nHost: a.test\r\n" + auth + "\r\n");
+        CHECK(client.Read().empty());
+    }
+    for (const auto fields : {"Host: a.test\r\nHost: b.test\r\n", "Host: a.test\r\nConnection: Host\r\n"}) {
+        Client client(config.port);
+        client.Send(std::string("GET http://a.test/path HTTP/1.1\r\n") + fields + auth + "\r\n");
+        CHECK(client.Read().empty());
+    }
+    CHECK_FALSE(view->Poll());
+    CHECK(host.Resolutions() == 0);
+    proxy.Stop();
+
+    net::GuestNetworkStack offline(vfs, {.host = &host});
+    web::Proxy denied(offline);
+    auto denied_view = denied.AddView();
+    const auto denied_config = denied.Configuration();
+    Client client(denied_config.port);
+    client.Send("GET http://a.test/path HTTP/1.1\r\nHost: a.test\r\nProxy-Authorization: Basic " +
+                Base64(denied_config.username + ":" + denied_config.password) + "\r\n\r\n");
+    CHECK(client.Read().empty());
+    CHECK_FALSE(denied_view->Poll());
+    CHECK(host.Resolutions() == 0);
+}
+
+TEST_CASE("WebView proxy absolute-form keepalive reroutes origins and strips proxy credentials") {
+    using Server = ogplay::test::host_network::HostTcpServer;
+    std::mutex mutex;
+    std::vector<std::string> requests;
+    Server server([&](std::intptr_t socket) {
+        auto request = Server::ReceiveSome(socket);
+        while (!request.empty() && request.find("\r\n\r\n") == request.npos)
+            request += Server::ReceiveSome(socket);
+        {
+            std::lock_guard lock(mutex);
+            requests.push_back(request);
+        }
+        Server::SendAll(socket, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+    });
+    ogplay::test::host_network::RedirectHostNetwork host({"a.test", "b.test"});
+    ogplay::runtime::VirtualFileSystem vfs;
+    net::GuestNetworkStack stack(vfs, {.mode = net::NetworkMode::online, .host = &host});
+    web::Proxy proxy(stack);
+    auto a = proxy.AddView(), b = proxy.AddView();
+    const auto config = proxy.Configuration();
+    const auto port = std::to_string(server.Port());
+    const auto auth = "Proxy-Authorization: Basic " + Base64(config.username + ":" + config.password) + "\r\n";
+    const auto first = "http://a.test:" + port + "/first", second = "http://b.test:" + port + "/second?query=1";
+    a->SetMainUrl(first);
+    b->SetMainUrl(second);
+    Client client(config.port);
+    const auto send = [&](const std::string& url, const std::string& authority) {
+        client.Send(
+            "GET " + url + " HTTP/1.1\r\nHost: " + authority + "\r\n" + auth +
+            "Proxy-Connection: keep-alive\r\nConnection: keep-alive, X-Proxy-Only\r\nX-Proxy-Only: secret\r\n\r\n");
+    };
+    const auto callback = [&](const std::shared_ptr<web::ProxyView>& view, const std::string& url, bool intercept) {
+        std::optional<ogplay::hal::WebContentEvent> event;
+        REQUIRE(Until([&] {
+            event = view->Poll();
+            return event.has_value();
+        }));
+        REQUIRE(event->type == "resource");
+        CHECK(event->value == url);
+        if (intercept) {
+            const auto bytes = Data("intercepted");
+            view->Resource(event->id, "text/plain", "UTF-8", std::vector<std::byte>(bytes.begin(), bytes.end()));
+        } else
+            view->Resource(event->id, "", "", {});
+    };
+    const auto response = [&] {
+        std::string reply;
+        REQUIRE(Until([&] {
+            reply += client.Read();
+            return reply.find("\r\n\r\nok") != reply.npos;
+        }));
+        return reply;
+    };
+    send(first, "a.test:" + port);
+    callback(a, first, false);
+    CHECK(response().find("200 OK") != std::string::npos);
+    CHECK_FALSE(b->Poll());
+    send(second, "b.test:" + port);
+    callback(b, second, false);
+    CHECK(response().find("200 OK") != std::string::npos);
+    CHECK_FALSE(a->Poll());
+    // The same socket's next request still needs credentials; no inherited auth.
+    client.Send("GET " + first + " HTTP/1.1\r\nHost: a.test:" + port + "\r\n\r\n");
+    CHECK(client.Read().find("407") != std::string::npos);
+    {
+        std::lock_guard lock(mutex);
+        REQUIRE(requests.size() == 2);
+        CHECK(requests[0].starts_with("GET /first HTTP/1.1\r\n"));
+        CHECK(requests[1].starts_with("GET /second?query=1 HTTP/1.1\r\n"));
+        for (const auto& request : requests) {
+            CHECK(request.find("Proxy-Authorization") == request.npos);
+            CHECK(request.find("Proxy-Connection") == request.npos);
+            CHECK(request.find("X-Proxy-Only") == request.npos);
+        }
+    }
+    Client intercepted(config.port);
+    intercepted.Send("GET " + second + " HTTP/1.1\r\nHost: b.test:" + port + "\r\n" + auth + "\r\n");
+    callback(b, second, true);
+    std::string reply;
+    while (reply.find("intercepted") == reply.npos)
+        reply += intercepted.Read();
+    CHECK(server.Accepted() == 2);
+    CHECK(host.Resolutions() == 2);
+}
+
+TEST_CASE("WebView proxy absolute-form Upgrade retains WebSocket streaming") {
+    using Server = ogplay::test::host_network::HostTcpServer;
+    std::string request;
+    Server server([&](std::intptr_t socket) {
+        request = Server::ReceiveSome(socket);
+        Server::SendAll(socket,
+                        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n");
+        const auto frame = Server::ReceiveSome(socket);
+        Server::SendAll(socket, frame);
+    });
+    ogplay::test::host_network::RedirectHostNetwork host({"proxy.test"});
+    ogplay::runtime::VirtualFileSystem vfs;
+    net::GuestNetworkStack stack(vfs, {.mode = net::NetworkMode::online, .host = &host});
+    web::Proxy proxy(stack);
+    auto view = proxy.AddView();
+    const auto config = proxy.Configuration();
+    const auto authority = "proxy.test:" + std::to_string(server.Port());
+    view->SetMainUrl("http://" + authority + "/");
+    Client client(config.port);
+    client.Send("GET http://" + authority + "/ws HTTP/1.1\r\nHost: " + authority +
+                "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nProxy-Authorization: Basic " +
+                Base64(config.username + ":" + config.password) + "\r\n\r\n");
+    std::optional<ogplay::hal::WebContentEvent> event;
+    REQUIRE(Until([&] {
+        event = view->Poll();
+        return event.has_value();
+    }));
+    CHECK(event->value == "ws://" + authority + "/ws");
+    view->Resource(event->id, "", "", {});
+    CHECK(client.Read().find("101 Switching Protocols") != std::string::npos);
+    client.Send("websocket-frame");
+    CHECK(client.Read() == "websocket-frame");
+    CHECK(request.starts_with("GET /ws HTTP/1.1\r\n"));
+    CHECK(request.find("Connection: Upgrade\r\n") != request.npos);
+    CHECK(request.find("Proxy-Authorization") == request.npos);
+}
+
 TEST_CASE("WebView HAL TLS server identity handshakes using only memory BIOs") {
     using namespace ogplay::hal;
     if (!HostTlsAvailable()) {

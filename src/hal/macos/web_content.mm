@@ -1387,6 +1387,10 @@ std::shared_ptr<WebContentStorage> CreateWebContentStorage(std::string directory
     return std::make_shared<MacWebContentStorage>(std::move(directory));
 }
 
+std::shared_ptr<WebContentStorage> CreateWebContentStorage(std::string directory, WebContentProxy) {
+    return CreateWebContentStorage(std::move(directory));
+}
+
 std::unique_ptr<WebContent> CreateWebContent(bool network_allowed, std::shared_ptr<WebContentStorage> storage,
                                              WebContentProxy proxy) {
     if (!NSClassFromString(@"WKWebView")) return {};

@@ -1531,7 +1531,7 @@ note = "本地 IMMS 追踪活跃 client 和 IInputContext，SDL 文本及 compos
 [dexvm.webview_configuration_callbacks]
 status = "partial"
 test = "tests/dexvm/android_webview_tests.cpp#View focus and WebView configuration; tests/dexvm/android_webview_tests.cpp#DVM-365"
-note = "API 19 ROM WebView 经 guest Java provider 保存每实例配置、客户端、历史、进度、缩放和 JS 接口登记。进程内 WebKit 服务提供 cookie、权限、配额及认证状态。macOS 页面/JS 经宿主引擎接入，核心验收见 webview_host_core；其他平台仍无页面执行。"
+note = "API 19 ROM WebView 经 guest Java provider 保存每实例配置、客户端、历史、进度、缩放和 JS 接口登记。进程内 WebKit 服务提供 cookie、权限、配额及认证状态。macOS/Windows 页面与 JS 经宿主引擎接入，核心及平台边界见 webview_host_core/webview_host_platforms；其他平台仍无页面执行。"
 
 [dexvm.web_disabled_policy]
 status = "partial"
@@ -2259,6 +2259,6 @@ note = "macOS 14+ 认证代理上游走 runtime/net 服务流（不占 guest 描
 test = "tests/dexvm/android_webview_network_tests.cpp; tests/dexvm/android_webview_interaction_tests.cpp; tests/dexvm/android_webview_tests.cpp; tests/runtime/webview_proxy_tests.cpp"
 
 [dexvm.webview_host_platforms]
-status = "unimplemented"
-test = "tests/dexvm/android_webview_tests.cpp"
-note = "W4：Windows WebView2 与 Android 宿主 WebView 待接入；Linux 暂缓，回退 NoWebEngine。"
+status = "partial"
+test = "tests/dexvm/android_webview_host_tests.cpp; tests/dexvm/android_webview_interaction_tests.cpp; tests/dexvm/android_webview_network_tests.cpp; tests/runtime/webview_proxy_tests.cpp; tests/runtime/guest_network_tests.cpp#NET-07; tests/runtime/guest_network_tests.cpp#NET-08"
+note = "Windows 系统 WebView2/WGC 已接入 HAL/core，认证代理、SSL、离线 UDP、Cookie 与跨进程存储定向通过；Island xpromo→船只、Inotia3 协议滚动→联网 news→标题已达。边界：Bundle 只重载选中 URL，Cookie 接受开关/WebArchive 不支持，真实高 DPI/完整输入历史未验；Island 退出写沙盒失败未定位。Android 待接入，Linux 暂缓并回退 NoWebEngine。"

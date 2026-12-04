@@ -13,7 +13,7 @@ API 19 ROM 的 `WebViewFactory` 通过固定类名加载 OGPlay 的 Java provide
 目标是对齐 Android 4.4 系统 WebView（Chromium 30 内核）的 `android.webkit` 行为，作为通用能力，
 不按单个游戏裁剪。页面由宿主系统 WebView 引擎执行（`HostWebEngine`）：macOS WKWebView、
 Windows WebView2、Android 宿主 WebView。Linux 以及宿主无可用引擎时使用 `NoWebEngine`，并在日志中
-注明所选引擎。目前 macOS 已接入 `HostWebEngine`；其余平台仍使用 `NoWebEngine`。
+注明所选引擎。目前 macOS 与 Windows 已接入 `HostWebEngine`；Android 待接入，Linux 仍使用 `NoWebEngine`。
 
 ## 宿主引擎不变量
 
@@ -151,3 +151,22 @@ macOS 实现已收口，以下为明确的支持边界，不再作为在办任�
 - 定位授权后仍报 POSITION_UNAVAILABLE；权限只在进程内记忆。
 - 数据：Cookie 第三方/file 语义、WebStorage origin/用量/配额、表单与认证凭据持久化不实现；
   外部删除沙盒后旧 store 在下次初始化才回收且不保证无残余，复制沙盒不复制引擎数据。
+
+## Windows 接入与差异（W4）
+
+WebView2 使用系统 Evergreen Runtime，CompositionController/WGC 取像素，属于 HAL/core，CLI 与
+游戏子进程均可使用。无 Runtime、交互式会话或创建失败时回退；具体系统/API 下限见 hal/windows。
+共享 store 的认证代理在初始化前固定，HTTP absolute-form 与 CONNECT 都沿既有 IO/View/Bridge 接缝，
+guest Java 与 ROM 不变。窗口最小化/隐藏或 guest View 不可见时不读回；静止页面不持续捕获。
+
+相对 macOS 的明确差异：WGC 保留透明 alpha；普通网页数据在沙盒内专用 WebView2 profile，复制沙盒
+可携带 profile 文件，但热复制一致性不保证；临时/InPrivate 不保存网页存储，崩溃后的临时文件不保证即时清理。
+WebView2 无公开 interactionState：Bundle 恢复只重载选中 URL，记录 historyRestoreCurrentEntry 降级，
+不恢复完整多项历史/表单现场。HTTP(S)/自定义 scheme 的页面异步导航在资源请求处区分方法；
+表单 POST 保留请求体，按 API19 不调用 shouldOverrideUrlLoading；GET 在资源 deferral 等待决策，
+拒绝在出口前完成，放行后取消并走 beforeunload/GET 重放。非资源 scheme 取消后放行重放，
+重定向/认证重试完整时序矩阵未验收。
+beforeunload 与主框架 video 使用 Windows 页面 shim，对齐现有 API19 回调。
+Cookie 接受开关与 WebArchive 暂不支持；WebStorage origin/配额等沿用上面的未实现边界。
+基本布局、density、点击/拖动、编辑与 Bridge、弹框/伪全屏、Cookie/本地资源和代理均有 Windows 定向检查，
+跨显示器与真实高 DPI 显示器、完整多指/IME/历史矩阵仍需专项验收。

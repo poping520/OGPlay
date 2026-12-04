@@ -21,7 +21,8 @@ Decl Declare_org_ogplay_webview_HostWebEngine_Natives(const Context& context) {
             proxy_views.erase(owner);
             views.erase(owner);
             callbacks.erase(owner);
-            if (proxy_views.empty()) proxy.reset();
+            // An environment's proxy arguments are immutable on Windows. The
+            // shared store and proxy therefore live together until VM teardown.
         }
 
         struct Callback {
@@ -55,9 +56,12 @@ Decl Declare_org_ogplay_webview_HostWebEngine_Natives(const Context& context) {
     };
     const auto storage = [owners, context]() {
         std::lock_guard lock(owners->mutex);
+        if (context->host_webview_enabled && hal::WebContentProxySupported() && context->network && !owners->proxy)
+            owners->proxy = std::make_shared<webview::Proxy>(*context->network);
         if (!owners->storage && context->host_webview_enabled)
             owners->storage =
-                hal::CreateWebContentStorage(context->vfs ? context->vfs->SandboxDirectory().string() : "");
+                hal::CreateWebContentStorage(context->vfs ? context->vfs->SandboxDirectory().string() : "",
+                                             owners->proxy ? owners->proxy->Configuration() : hal::WebContentProxy{});
         return owners->storage;
     };
     builder.StaticMethod(
@@ -93,8 +97,11 @@ Decl Declare_org_ogplay_webview_HostWebEngine_Natives(const Context& context) {
     };
     bind("nativeCreate", "(Ljava/lang/Runnable;Z)Z", [owners, context, storage](dx::IntrinsicContext& c) {
         if (!context->host_webview_enabled) return dx::VmValue::Int(0);
-        auto data = c.arguments[1].AsInt() ? hal::CreateWebContentStorage({}) : storage();
-        std::lock_guard lock(owners->mutex);
+        auto data = storage();
+        std::unique_lock lock(owners->mutex);
+        if (c.arguments[1].AsInt())
+            data = hal::CreateWebContentStorage({}, owners->proxy ? owners->proxy->Configuration()
+                                                                  : hal::WebContentProxy{});
         if (!owners->registered) {
             c.vm.RegisterIntrinsicStateTable({"android.web-content",
                                               [owners](dx::VmObjectRef owner, const dx::VmRootVisitor& visit) {
@@ -133,6 +140,7 @@ Decl Declare_org_ogplay_webview_HostWebEngine_Natives(const Context& context) {
                     current->proxy_views.clear();
                     current->proxy.reset();
                     current->views.clear();
+                    current->storage.reset();
                     current->callbacks.clear();
                 }
             };
@@ -140,11 +148,21 @@ Decl Declare_org_ogplay_webview_HostWebEngine_Natives(const Context& context) {
         }
         if (hal::WebContentProxySupported() && context->network && !owners->proxy)
             owners->proxy = std::make_shared<webview::Proxy>(*context->network);
-        auto engine =
-            hal::CreateWebContent(context->network && context->network->Mode() == net::NetworkMode::online, data,
-                                  owners->proxy ? owners->proxy->Configuration() : hal::WebContentProxy{});
+        const auto proxy = owners->proxy;
+        lock.unlock();
+        auto& execution = c.vm.ExecutionLock();
+        const auto depth = execution.ReleaseForBlocking();
+        std::unique_ptr<hal::WebContent> engine;
+        try {
+            engine = hal::CreateWebContent(context->network && context->network->Mode() == net::NetworkMode::online,
+                                           data, proxy ? proxy->Configuration() : hal::WebContentProxy{});
+        } catch (...) {
+            execution.ReacquireAfterBlocking(depth);
+            throw;
+        }
+        execution.ReacquireAfterBlocking(depth);
+        lock.lock();
         if (!engine) {
-            if (owners->proxy_views.empty()) owners->proxy.reset();
             return dx::VmValue::Int(0);
         }
         const auto looper = RegisterCurrentRomLooper(c.vm, context);

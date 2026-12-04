@@ -49,6 +49,75 @@
 - 诊断触发使用当前会话 `Local\\` named event；event 与输出文件使用仅当前用户的保护
   DACL，Windows handle 不泄漏到公共 HAL。
 
+## guest 离屏网页
+
+`web_content.cpp` 属于 ogplay_hal，core、CLI 与 `--run-game` 均静态链接 WebView2 Loader，
+不依赖启动器的 WebViewHost 或额外的 WebView2Loader.dll。使用系统 Evergreen Runtime，
+最低 Runtime 110.0.1661.34（SDK 固定 1.0.1661.34），WGC 路径要求 Windows 10 2004+
+（[关闭捕获光标所需 API](https://learn.microsoft.com/en-us/uwp/api/windows.graphics.capture.graphicscapturesession.iscursorcaptureenabled)）。
+Runtime、交互式桌面会话、环境、controller 或捕获初始化不可用时返回空，记录 NoWebEngine 选择。
+
+承载采用 CompositionController + Windows.UI.Composition ContainerVisual；visual 挂在从不显示的
+WS_EX_TOOLWINDOW/WS_EX_NOACTIVATE 承载窗，既不叠在 SDL 上，也不生成任务栏/Alt-Tab 项。
+GraphicsCaptureItem.CreateFromVisual + free-threaded frame pool 经 D3D11 staging 读回，
+由独立的 WebContentCapture 接口封装；未依赖未公开纹理接口。WGC BGRA 是预乘 alpha，转为顶部起始、
+非预乘 ARGB32 后交给 Canvas。透明背景可保留，区别于 macOS snapshot 的不透明降级。
+只在 guest View 可见、游戏窗口未隐藏/最小化且收到 dirty 请求时读回；变更/在途请求合并，静止时不持续截图。
+SDL 窗口状态事件只排队，STA 上更新可见性；没有 SDL 窗口的测试夹具仍可离屏捕获。
+
+原型在本机 Runtime 158.0.4370.45、96 DPI 下，1280×720 动画约 60 fps，前台 staging 读回约 1.9 ms，
+遮挡/最小化原型约 4.1–6.0 ms；游戏窗口全屏时约 60 fps、1.9–5.8 ms。
+1920×1080 全屏原型约 57–60 fps、3.2–8.3 ms。首个统计区间含预热帧，不用它声称超过 60 fps。
+这些是合成页上限，不承诺真实游戏/更高分辨率 60 fps；CPU 像素转换、guest Bitmap 与 Canvas 仍有复制。
+CapturePreview 对照在 640×360 约 11.5 fps，故未选为当前实现；捕获层可单独替换。
+原始数据与源码位于 `.local/webview-host-windows/`，跨显示器/真实高 DPI 显示器仍需专项验收。
+
+创建、命令与 COM 释放只在宿主主线程 STA 上运行，guest 线程只提交值型任务；
+SDL 主线程派发与 PumpWebContentEvents/AwaitIdle 承接任务及消息泵。即使已在 STA 也不在引擎回调内重入清理，
+取消后的 CookieManager/创建回调可迟到，但只完成宿主 promise，不引用 guest 对象。
+创建有 10 秒 Clock 截止；回复/资源/JavaBridge 独立于普通 Script 排序，不进入 guest VM。
+同步 JavaBridge 沿用 prompt + deferral，ROM IO、View 与 JavaBridge 线程语义不变。
+
+每个 guest 进程的 store 与认证代理一起存活到 VM teardown；环境参数不可变，不能在 CookieManager
+先创建环境之后更换代理。普通 profile 在可信沙盒根的 `.ogplay-webview2/`（不映射到 guest 路径），
+不使用用户浏览器或启动器的数据。private profile 使用 InPrivate；临时沙盒在 OS 临时目录建立专用环境，
+最后一个 store 退役后等待 BrowserProcessExited 再删除。正常退出泵清理，崩溃/强杀后残余目录不保证即时删除。
+CookieManager 使用同一 profile 的公开 Cookie API 双向同步；clearStorage 清 DOM storage。
+Cookie 接受开关、第三方/file Cookie 完整语义、WebStorage origin/用量/配额、认证/表单凭据持久化仍不承诺。
+
+`ogfile`/`ogcontent` 通过公开 custom scheme registration 与 WebResourceRequested deferral 请求上层字节，
+绝不交给宿主文件系统。file 的内部 origin 为 `ogfile://guest`，回调还原 `ogfile:///…`；
+content 保留 authority。本地相对资源、XHR、localStorage 和内联 baseURL 均走此机制；内置 file 请求阻断。
+HTTP(S)/ws/wss 统一经 runtime/webview 的认证代理，再走 runtime/net；离线主框架报 -2，子资源阻断。
+BasicAuthenticationRequested 处理 407；仅代理 URI获随机凭据，上游认证继续交 guest。
+ServerCertificateErrorDetected 只在 DER 与代理内存叶证书完全一致时 AlwaysAllow，不安装 CA 或修改证书存储；
+上游根/主机名校验及 SSL proceed/cancel 仍由 OpenSSL 与 runtime/webview 执行。
+
+浏览器参数（公开 AdditionalBrowserArguments；不设置 DIRECT fallback）：
+
+| 参数 | 用途与依据 |
+| --- | --- |
+| `--proxy-server=http://127.0.0.1:<port>` | 统一 HTTP(S)/ws/wss 出口；未配置代理时用拒绝连接的端点。依据 [Chromium proxy](https://chromium.googlesource.com/chromium/src/+/main/net/docs/proxy.md) |
+| `--proxy-bypass-list=<-loopback>` | 取消 localhost/回环隐式绕过；同一公开 proxy 文档 |
+| `--disable-quic` | 禁用 QUIC/UDP 出口；[Chromium network switches](https://source.chromium.org/chromium/chromium/src/+/main:net/base/net_switches.cc) |
+| `--dns-prefetch-disable` | 禁用 DNS 预取，实际解析由代理上游负责；同一 switches 源码 |
+| `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`、`--webrtc-ip-handling-policy=disable_non_proxied_udp` | 同时传递旧版与当前引擎开关以禁止 WebRTC 非代理 UDP；[旧 content switch](https://chromium.googlesource.com/chromium/src/+/e7826db76aa66d4727cb28afa9e3a722901ca5fc/content/public/common/content_switches.cc)、[Chrome switch](https://chromium.googlesource.com/chromium/src.git/+/ca99885e1b71766c251e04cad68de31921f4e07e/chrome/common/chrome_switches.cc)。本机 Runtime 158 的隔离 STUN 回归证明仅旧开关仍会出 UDP，两者并用时不出 UDP；Evergreen 更新后需复核 |
+| `--disable-background-networking` | 关闭浏览器后台服务联网；[Chromium content switches](https://source.chromium.org/chromium/chromium/src/+/main:content/public/common/content_switches.cc) |
+| `--no-first-run` | 禁用首次运行流程；[Chrome switches](https://source.chromium.org/chromium/chromium/src/+/main:chrome/common/chrome_switches.cc) |
+
+公开 DevTools 协议用于引擎历史查询/定位、缓存清理及隐藏承载窗的焦点模拟（Page/Network/Emulation），
+不使用未公开 WebView2 API。NavigationStarting 无公开异步 deferral，HTTP(S)/自定义 scheme 的页面导航
+先在 WebResourceRequested 识别方法：POST 按 API19 不调用 shouldOverrideUrlLoading，原样保留方法与请求体；
+GET 在资源 deferral 内等待 guest 决策，拒绝时不写上游，放行后取消原请求再走 beforeunload/GET 重放。
+资源 deferral 阻塞期间不能执行卸载探针；表单 POST 在提交前以同步 prompt shim 处理 beforeunload。
+非资源 scheme 经取消后放行重放。
+应用 Load 的 POST 同样保留请求体；重定向/认证重试的完整时序矩阵未验收。
+SessionState 使用带版本标识的 Windows 状态，RestoreSession 当前重新加载选中 URL并降级记账，
+不恢复完整多项历史或表单现场；不能读取 macOS interactionState。
+beforeunload 使用页面 shim 保证 API19 的无用户手势路径，避免现代 Chromium 原生弹框的 gesture 限制；
+native beforeunload 事件不重复运行已捕获的监听器。主框架 video 采用同形伪全屏 shim；元素/子框架全屏降级。
+暂停经既有页面 shim；原生媒体/全部 CSS/按键、跨框架行为仍需完整矩阵验证，WebArchive 明确返回失败并记账。
+
 ## 测试
 
 契约测试放在 `tests/hal/`；需要窗口的测试必须提供 headless 跳过条件。
@@ -58,4 +127,4 @@ macOS `~/Library/Application Support/OGPlay`、Linux `$XDG_DATA_HOME/ogplay` 或
 `~/.local/share/ogplay`）；宿主环境未声明时返回空，由调用方明确报错而不是猜测。
 
 FillSecureRandom 分块调用 BCryptGenRandom 的 SYSTEM_PREFERRED_RNG，链接
-bcrypt，失败抛出；Windows 实际构建尚未验证。
+bcrypt，失败抛出；Windows Release 代理/等待器定向构建与运行已验证。

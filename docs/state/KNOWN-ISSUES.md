@@ -54,8 +54,10 @@
   viewport/多指/IME/历史时序矩阵、WebStorage 配额与表单/认证持久化、删除沙盒残余等）。页面 JS 用引擎时钟，
   manual-step 不确定；页面音视频直接走宿主，不经 guest 混音器。Island 1.5 与 Inotia3 联网新闻仅 reached-fault。
   原 APK Inotia3 离线在 news 前的 PeppermintUtil.macAddress 重试，shutdown 超 ROM Clock deadline；未修非 WebView 路径。
-  Windows/Android 仍回退 NoWebEngine（W4，Windows `HostWaiter` 尚未本地编译），TextToSpeech 未实现。
-  复核入口：[WebView 任务单](../tasks/WEBVIEW-HOST.md)、WebView 定向测试及 `.local/webview-host-close/`。
+  Windows WebView2/WGC 与认证代理已接入，HostWaiter/网络/交互定向通过；Bundle 仅重载选中 URL，
+  Cookie 接受开关/WebArchive 不支持，真实高 DPI/完整输入历史未验。Island Windows xpromo→船只可达，
+  但退出报 cannot replace a sandbox file、运行报告未完成，尚未定位；Android 仍回退 NoWebEngine，TextToSpeech 未实现。
+  复核入口：[WebView 任务单](../tasks/WEBVIEW-HOST.md)、WebView 定向测试及 `.local/webview-host-close/`、`.local/webview-host-windows/`。
 
 ## 应用差异与验证边界
 

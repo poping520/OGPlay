@@ -10,6 +10,8 @@ Linux 暂缓；macOS WebView 宿主尚未接入，本阶段仅构建 Windows GUI
 需要 Node 24.x（`.nvmrc`）、npm、已初始化的 `third_party/webview` 子模块。
 Windows 首次在仓库根运行 `./webui/prepare-sdk.ps1`，显式下载并校验固定 WebView2 SDK；
 安装后的 WebView2 Runtime 由系统提供，不打包浏览器。CMake 配置期不访问网络。
+固定 SDK 为 1.0.1661.34：guest 离屏后端需要公开的自定义 scheme、InPrivate profile 与
+ServerCertificateErrorDetected（精确批准代理叶证书）；core/CLI 同样需要 SDK，静态链接 Loader。
 
 Android 启动器制品用 `npm run build:android`，只生成 `data/webui/android/gui/`（平台 Android），不覆盖桌面制品。
 
@@ -79,7 +81,7 @@ GUI 页面依赖原生宿主 RPC，不能直接双击 `index.html` 作为完整�
 | 依赖 | 版本 | 许可 |
 | --- | --- | --- |
 | webview | 0.12.0 | MIT，原文见 [LICENSE](../third_party/webview/LICENSE)，源码由子模块固定提交 |
-| Microsoft.Web.WebView2 SDK | 1.0.1150.38 | Microsoft WebView2 SDK 许可，原文随 NuGet 包保存在 `.local/gui-v2/webview2/LICENSE.txt` |
+| Microsoft.Web.WebView2 SDK | 1.0.1661.34 | Microsoft WebView2 SDK 许可，原文随 NuGet 包保存在 `.local/gui-v2/webview2/LICENSE.txt` |
 | Preact | 10.29.8 | MIT |
 | uPlot | 1.6.32 | MIT |
 | Vite | 8.3.0 | MIT |

@@ -1,6 +1,7 @@
 # 模块：runtime/webview
 
-为 guest WebView 提供进程内认证 HTTP CONNECT 代理；仅 macOS 14+ 装配，13.x 仍直连。
+为 guest WebView 提供进程内认证 HTTP 代理：支持 CONNECT 和 HTTP absolute-form 两种入口，
+macOS 14+ 与 Windows WebView2 装配，macOS 13.x 仍直连。
 依赖 HAL 的回环接受、可取消就绪等待（HostWaiter）、内存 TLS BIO，以及 runtime/net 的服务流出口；不依赖
 DexVM、JNI 或 Android。回调只进入值型队列，通知上层排队，不在宿主线程执行 guest。
 
@@ -16,6 +17,13 @@ guest 看不到、关不掉也继承不到。CONNECT 后探测 TLS，WebKit 侧
 Content-Length/chunked/EOF 响应流式转发，保持401/407、Cookie字段。
 HTTP/1.1 keep-alive 逐请求处理；101 后 ws/wss 双向透明转发。应用拦截 InputStream 也由 IO 线程按代理需求每次读取至多16 KiB，
 用 chunked 响应转发；取消/HEAD/EOF 后关闭流，不整块累积。上游没有 HTTP/2。
+
+absolute-form 每个请求独立验证代理凭据、network_policy、URI authority 与 Host，再重新选择 View；
+拒绝 userinfo、非法/空端口、Host 缺失/重复/冲突和非法 URI。只接受 http://，HTTPS 必须 CONNECT。
+写上游前转为 origin-form，剥除 Proxy-*、连接指定的逐跳字段及 keep-alive/TE；保留 Upgrade 所需字段。
+跨源 keep-alive 不共享上游连接，每个请求重新连接，不能继承前一个请求的认证或来源。
+未认证仍在解析目标和出口前返回 407；拦截/流式响应和 ws Upgrade 复用 CONNECT 的处理路径。
+CONNECT 的认证、TLS 探测、证书校验及请求路径保持原行为。
 
 归属按注册顺序：主框架完整 URL 精确匹配、Referer 完整匹配、Origin（缺席时 Referer origin）
 匹配，最后取最早存活 View；任一匹配多于一个也取最早并发 degraded 事件。

@@ -27,8 +27,11 @@
   接收引擎已经创建的子窗口；帧可通过 `RecycleFrame` 归还缓冲。`WebContentStorage::Command` 在宿主
   UI 队列异步完成，多个 View 可共享一个 storage；工厂的可信沙盒目录用于持久化身份，空目录为内存存储。
   接口不直接调用 guest，宿主 UI 线程不等待 guest；析构在宿主 UI 线程取消请求并释放实例。
-  `WebContentProxySupported/WebContentProxy` 提供 macOS 14+ 公开 data store 代理配置入口，
+  `WebContentProxySupported/WebContentProxy` 提供 macOS 14+ 与 Windows 公开引擎代理配置入口，
   接受回环端口、凭据及精确批准的 DER 叶证书；不包含 HTTP 解析、请求归属或 Android 语义。
+  带 WebContentProxy 的存储工厂重载供环境初始化前装配代理；Windows 的环境参数不可变，
+  CookieManager 初始化与 View 必须使用同一代理身份。旧重载用于无代理存储，macOS 仍在创建 View 时配置 store。
+  Windows 泵在回调返回后派发 UI 任务，退出时可用至多 500 ms 等待临时环境退出与清理；不进入 guest VM。
 - `WebViewShellText` 由上层传入菜单/托盘初值，`SetShellText` 仅在主线程更新；HAL 无翻译表。
   macOS 重建主菜单并保留快捷键、selector 与 windowsMenu 注册；Windows 在弹出托盘菜单时用当前文字。
   RPC 异常回退的 next_step_id（Web UI 消息 ID）同样由 WebViewHostOptions 提供。

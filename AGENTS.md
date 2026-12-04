@@ -46,8 +46,8 @@ Windows WebView2、Android 宿主 WebView）在游戏进程内离屏渲染并执
   真实服务（定位、电源、电话等），确有需要时另行确认；网络只经 `runtime/net` 的宿主出口，连接性
   服务按同一模拟状态回答（联网即已连接 Wi-Fi），不读宿主网卡与网络状态。
 - guest WebView 是宿主服务、网络与 Clock 规则的显式例外：页面加载、渲染与 JS 由宿主系统 WebView 引擎承担，
-  macOS 14+ 的 HTTP(S)/WebSocket 经进程内认证代理和 `runtime/net` 出口，上游 TLS 由宿主 OpenSSL 校验；
-  13.x 仍由引擎直连（TLS 由引擎负责）。离线时拦截全部远程请求；本地内容只经 guest VFS
+  macOS 14+ 与 Windows 的 HTTP(S)/WebSocket 经进程内认证代理和 `runtime/net` 出口，上游 TLS 由宿主 OpenSSL 校验；
+  macOS 13.x 仍由引擎直连（TLS 由引擎负责）。离线时拦截全部远程请求；本地内容只经 guest VFS
   或 guest 回调提供，网页存储按沙盒持久化；页面内 JS 计时使用引擎自身时钟。ROM `WebView` 原样运行，
   宿主引擎只经 `WebEngine` 接缝与 HAL 离屏网页接口接入。
 - guest WebView 代理是“不监听宿主端口”的窄例外：HAL 仅在 `127.0.0.1` 随机端口接受回环连接，

@@ -506,6 +506,7 @@ struct Reader {
 struct Header {
     std::string wire, first;
     std::map<std::string, std::string> fields;
+    std::map<std::string, unsigned> counts;
 
     explicit Header(std::string text) : wire(std::move(text)) {
         auto end = wire.find("\r\n");
@@ -517,6 +518,7 @@ struct Header {
             auto colon = wire.find(':', pos);
             if (colon >= end) throw Failure{};
             auto key = Lower(wire.substr(pos, colon - pos));
+            ++counts[key];
             auto start = wire.find_first_not_of(" \t", colon + 1);
             auto value = start < end ? wire.substr(start, end - start) : "";
             if (fields.contains(key) && (key == "content-length" || key == "transfer-encoding")) throw Failure{};
@@ -537,6 +539,79 @@ std::uint64_t Length(std::string_view text, int base = 10) {
     const auto r = std::from_chars(text.data(), text.data() + text.size(), n, base);
     if (r.ec != std::errc{} || r.ptr != text.data() + text.size()) throw Failure{};
     return n;
+}
+
+struct HttpAuthority {
+    std::string host;
+    std::uint16_t port{80};
+    bool operator==(const HttpAuthority&) const = default;
+};
+
+HttpAuthority ForwardAuthority(std::string_view text) {
+    if (text.empty() || text.find_first_of("@%/\\?# \t\r\n") != text.npos)
+        throw Failure{"invalid absolute-form authority"};
+    HttpAuthority result;
+    std::size_t split = text.find(':');
+    if (text.front() == '[') {
+        const auto end = text.find(']');
+        if (end == text.npos) throw Failure{};
+        const auto address = net::ParseNumericAddress(text.substr(1, end - 1));
+        if (!address || address->family != net::kAfInet6) throw Failure{};
+        result.host = net::FormatNumericAddress(*address);
+        split = end + 1;
+        if (split == text.size()) return result;
+        if (text[split] != ':') throw Failure{};
+    } else {
+        result.host = Lower(std::string(text.substr(0, split)));
+        if (result.host.empty() ||
+            result.host.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789.-") != result.host.npos)
+            throw Failure{"invalid absolute-form host"};
+        if (split == text.npos) return result;
+    }
+    const auto port = Length(text.substr(split + 1));
+    if (!port || port > 65535) throw Failure{"invalid absolute-form port"};
+    result.port = static_cast<std::uint16_t>(port);
+    return result;
+}
+
+// Only the forward-proxy entry uses this normalization. CONNECT's request and
+// TLS handling below stay unchanged. Preserve ordinary repeated header fields.
+HttpAuthority ForwardRequest(Header& header) {
+    const auto space = header.first.find(' '), last = header.first.rfind(' ');
+    if (space == header.first.npos || space == last || !header.first.ends_with(" HTTP/1.1")) throw Failure{};
+    auto target = std::string_view(header.first).substr(space + 1, last - space - 1);
+    if (!target.starts_with("http://") || target.find_first_of("# \t\r\n") != target.npos) throw Failure{};
+    const auto end = target.find_first_of("/?", 7);
+    const auto authority = ForwardAuthority(target.substr(7, end == target.npos ? end : end - 7));
+    if (header.counts["host"] != 1 || header.counts["proxy-authorization"] != 1 ||
+        ForwardAuthority(header.Get("host")) != authority)
+        throw Failure{"absolute-form Host conflict"};
+    std::string path = end == target.npos ? "/" : std::string(target.substr(end));
+    if (path.front() == '?') path.insert(0, "/");
+    header.first = header.first.substr(0, space + 1) + path + " HTTP/1.1";
+    std::string clean = header.first + "\r\n";
+    std::set<std::string> hop{"connection", "keep-alive", "te"};
+    auto connection = Lower(header.Get("connection"));
+    for (std::size_t start = 0; start < connection.size();) {
+        const auto end = connection.find(',', start);
+        auto token = connection.substr(start, end == connection.npos ? end : end - start);
+        const auto first = token.find_first_not_of(" \t"), last = token.find_last_not_of(" \t");
+        token = first == token.npos ? "" : token.substr(first, last - first + 1);
+        if (token == "host" || token == "content-length" || token == "transfer-encoding") throw Failure{};
+        if (token != "upgrade") hop.insert(token);
+        if (end == connection.npos) break;
+        start = end + 1;
+    }
+    for (auto pos = header.wire.find("\r\n") + 2; pos + 2 < header.wire.size();) {
+        const auto next = header.wire.find("\r\n", pos);
+        const auto colon = header.wire.find(':', pos);
+        const auto key = Lower(header.wire.substr(pos, colon - pos));
+        if (!key.starts_with("proxy-") && !hop.contains(key)) clean.append(header.wire, pos, next + 2 - pos);
+        pos = next + 2;
+    }
+    if (!header.Get("upgrade").empty()) clean += "Connection: Upgrade\r\n";
+    header.wire = clean + "\r\n";
+    return authority;
 }
 
 void Body(Reader& from, Stream& to, const Header& header, bool response) {
@@ -684,26 +759,33 @@ void Serve(Proxy::Core& core, Connection& connection, hal::HostSocket& socket) {
             "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"OGPlay WebView\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         return;
     }
-    if (!connect.first.starts_with("CONNECT ") || !connect.first.ends_with(" HTTP/1.1")) throw Failure{};
-    auto authority = connect.first.substr(8, connect.first.size() - 17);
-    const auto colon = authority.rfind(':');
-    if (colon == authority.npos) throw Failure{};
-    auto host = authority.substr(0, colon);
-    auto number = Length(std::string_view(authority).substr(colon + 1));
-    if (!number || number > 65535 || host.empty()) throw Failure{};
-    core.Log("authenticated tunnel", {{"host", host}, {"port", number}});
-    if (core.network.Mode() != net::NetworkMode::online) throw Failure{};
-    down.Write("HTTP/1.1 200 Connection Established\r\n\r\n");
-    while (request.buffer.empty())
-        request.Fill();
-    const bool secure = static_cast<unsigned char>(request.buffer[0]) == 22;
-    if (secure) {
-        std::string error;
-        down.tls = hal::CreateHostTlsServerSession(core.identity, &error);
-        if (!down.tls) throw Failure{};
-        down.tls->PushWire(Data(request.buffer));
-        request.buffer.clear();
-        down.Handshake();
+    const bool forward = !connect.first.starts_with("CONNECT ");
+    if (forward) request.buffer.insert(0, connect.wire);
+    if (!forward && !connect.first.ends_with(" HTTP/1.1")) throw Failure{};
+    std::string authority, host;
+    std::uint64_t number{};
+    bool secure{};
+    if (!forward) {
+        authority = connect.first.substr(8, connect.first.size() - 17);
+        const auto colon = authority.rfind(':');
+        if (colon == authority.npos) throw Failure{};
+        host = authority.substr(0, colon);
+        number = Length(std::string_view(authority).substr(colon + 1));
+        if (!number || number > 65535 || host.empty()) throw Failure{};
+        core.Log("authenticated tunnel", {{"host", host}, {"port", number}});
+        if (core.network.Mode() != net::NetworkMode::online) throw Failure{};
+        down.Write("HTTP/1.1 200 Connection Established\r\n\r\n");
+        while (request.buffer.empty())
+            request.Fill();
+        secure = static_cast<unsigned char>(request.buffer[0]) == 22;
+        if (secure) {
+            std::string error;
+            down.tls = hal::CreateHostTlsServerSession(core.identity, &error);
+            if (!down.tls) throw Failure{};
+            down.tls->PushWire(Data(request.buffer));
+            request.buffer.clear();
+            down.Handshake();
+        }
     }
     Stream up(core, connection, socket, true);
     Reader response{up, {}};
@@ -713,6 +795,23 @@ void Serve(Proxy::Core& core, Connection& connection, hal::HostSocket& socket) {
         if (!first && request.buffer.empty()) down.AwaitNextRequest();
         first = false;
         Header header(request.Until("\r\n\r\n"));
+        if (forward) {
+            // Credentials, policy, authority and View ownership are per request,
+            // including requests on an already authenticated keep-alive socket.
+            if (header.Get("proxy-authorization") != expected) {
+                down.Write(
+                    "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"OGPlay WebView\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                return;
+            }
+            const auto target = ForwardRequest(header);
+            if (core.network.Mode() != net::NetworkMode::online) throw Failure{};
+            host = target.host;
+            number = target.port;
+            // Each forward request may name a different origin. Do not reuse
+            // the preceding origin's stream, buffered response or TLS state.
+            up.Close();
+            response.buffer.clear();
+        }
         auto space = header.first.find(' '), last = header.first.rfind(' ');
         if (space == header.first.npos || space == last) throw Failure{};
         auto method = header.first.substr(0, space), path = header.first.substr(space + 1, last - space - 1);

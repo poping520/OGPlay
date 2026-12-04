@@ -10,10 +10,14 @@ macOS W1–W3 已收口：实现与明确的支持边界见 `src/guest/webview/M
 
 ## W4 平台
 
-- Windows WebView2、Android 宿主 WebView：实现 HAL 离屏网页接口（WebContent 事件、快照、输入、
-  导航/历史、JS 求值与桥接、页面 shim 的 beforeunload/视频伪全屏），沿用 `HostWebEngine`，不改 guest 侧语义。
-- 网络：经 runtime/webview 认证代理与 runtime/net 出口；`HostWaiter` 的 Windows 实现（WSAEventSelect）
-  尚无本地编译与运行证据，首个 Windows 构建需验证就绪/唤醒/超时定向测试。
+- Windows 已接入系统 WebView2：CompositionController + Windows.UI.Composition visual + WGC 离屏像素，
+  事件、输入、JS/同步 Bridge、弹框、beforeunload/视频伪全屏、沙盒存储与 Cookie 沿用 `HostWebEngine`。
+  Release 定向与两款原 APK reached-fault 已有本机证据；具体边界见 guest/webview 与 hal/windows MODULE。
+  剩余：Bundle 仅重载选中 URL、Cookie 接受开关与 WebArchive 不支持；真实高 DPI/跨显示器、完整历史/
+  IME/多指矩阵待验。Island 退出写沙盒失败且报告未完成，尚未定位，不能算干净退出。
+- 网络经 runtime/webview 认证 CONNECT/HTTP absolute-form 与 runtime/net 出口；Windows `HostWaiter`
+  （WSAEventSelect）及认证、HTTP、跨源 keep-alive、拦截、ws/wss、上游 SSL 和离线 UDP 定向已通过。
+- Android 宿主 WebView 尚待接入 HAL 离屏接口、输入/线程/存储与相同的认证代理出口；不修改 guest Java。
 - 数据：按沙盒隔离各引擎的持久 store，private/临时沙盒用非持久 store。
 - Linux 暂缓，继续回退 NoWebEngine。
 

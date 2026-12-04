@@ -65,6 +65,11 @@ struct WebContentProxy final {
     std::vector<std::byte> certificate;
 };
 
+// Windows environment arguments are immutable; storage must receive the same
+// proxy identity before its CookieManager can initialize an environment.
+[[nodiscard]] std::shared_ptr<WebContentStorage> CreateWebContentStorage(std::string sandbox_directory,
+                                                                         WebContentProxy proxy);
+
 [[nodiscard]] bool WebContentProxySupported();
 
 // Null when unavailable. No platform handles cross this API. Local schemes

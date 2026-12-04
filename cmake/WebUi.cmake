@@ -1,6 +1,6 @@
 option(OGPLAY_BUILD_WEBUI "Build static Web UI with pinned npm dependencies" OFF)
 set(OGPLAY_WEBVIEW2_SDK "${PROJECT_SOURCE_DIR}/.local/gui-v2/webview2" CACHE PATH
-    "Extracted Microsoft.Web.WebView2 1.0.1150.38 SDK (see webui/README.md)")
+    "Extracted Microsoft.Web.WebView2 1.0.1661.34 SDK (see webui/README.md)")
 
 if(OGPLAY_BUILD_WEBUI)
     find_program(OGPLAY_NPM NAMES npm.cmd npm REQUIRED)
@@ -12,7 +12,19 @@ if(OGPLAY_BUILD_WEBUI)
         VERBATIM)
 endif()
 
-# Runtime developers with GUI disabled do not need Node or a WebView SDK.
+# Guest WebView is a core capability and needs the SDK even with the GUI disabled.
+if(WIN32)
+    if(NOT EXISTS "${OGPLAY_WEBVIEW2_SDK}/build/native/include/WebView2.h")
+        message(FATAL_ERROR "WebView2 SDK missing; run webui/prepare-sdk.ps1")
+    endif()
+    target_sources(ogplay_hal PRIVATE src/hal/windows/web_content.cpp src/hal/windows/web_content_capture.cpp)
+    target_include_directories(ogplay_hal SYSTEM PRIVATE "${OGPLAY_WEBVIEW2_SDK}/build/native/include")
+    target_link_libraries(ogplay_hal PRIVATE
+        "${OGPLAY_WEBVIEW2_SDK}/build/native/x64/WebView2LoaderStatic.lib"
+        ole32 shlwapi version user32 d3d11 CoreMessaging windowsapp winhttp)
+endif()
+
+# Runtime developers with GUI disabled do not need Node or the launcher webview library.
 if(OGPLAY_BUILD_GUI)
     if(NOT EXISTS "${PROJECT_SOURCE_DIR}/third_party/webview/core/include/webview/webview.h")
         message(FATAL_ERROR "Initialize the third_party/webview submodule")

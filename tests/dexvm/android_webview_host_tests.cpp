@@ -229,6 +229,79 @@ TEST_CASE("WebView host records unsupported transparent snapshot backgrounds") {
     REQUIRE(finished);
     REQUIRE(frame.has_value());
     CHECK(frame->argb[0] == 0xffff0000U);
+#if defined(_WIN32)
+    CHECK_FALSE(degraded);
+    CHECK((frame->argb.back() >> 24U) == 0);  // WGC preserves the transparent composition visual.
+#else
     CHECK(degraded);
     CHECK((frame->argb.back() >> 24U) == 255);  // Public WK snapshot API flattens the page background.
+#endif
 }
+
+#if defined(_WIN32)
+TEST_CASE("WebView Windows WGC preserves alpha density visibility and idle capture") {
+    auto web = ogplay::hal::CreateWebContent(false);
+    if (!web) {
+        MESSAGE("WebView2 Runtime or interactive capture session unavailable");
+        return;
+    }
+    std::atomic<unsigned> wakes{};
+    web->SetEventWake([&] { ++wakes; });
+    web->Configure(1280, 720, 2, true, true, "OGPlay capture test", "");
+    web->Background(0);
+    const std::string html =
+        "<body style='margin:0;background:transparent'><div style='width:30px;height:30px;background:rgba(200,100,50,.5)'></div></body>";
+    const auto bytes = std::as_bytes(std::span{html});
+    web->LoadData("https://capture.fixture/", {bytes.begin(), bytes.end()}, "text/html", "UTF-8");
+    std::optional<ogplay::hal::WebContentFrame> frame;
+    std::string script;
+    const auto pump = [&](const auto& predicate) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        do {
+            ogplay::hal::PumpWebContentEvents();
+            while (auto event = web->Poll())
+                if (event->type == "script") script = event->value;
+            if (auto next = web->TakeFrame()) {
+                if (frame) web->RecycleFrame(std::move(*frame));
+                frame = std::move(next);
+            }
+            if (predicate()) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        } while (std::chrono::steady_clock::now() < deadline);
+        return false;
+    };
+    REQUIRE(pump([&] {
+        return frame && frame->width == 1280 && frame->height == 720 && (frame->argb[10 * 1280 + 10] >> 24U) == 128;
+    }));
+    const auto pixel = frame->argb[10 * 1280 + 10];
+    CHECK(((pixel >> 16U) & 255U) >= 198U);
+    CHECK(((pixel >> 16U) & 255U) <= 201U);
+    CHECK(((pixel >> 8U) & 255U) >= 98U);
+    CHECK(((pixel >> 8U) & 255U) <= 101U);
+    CHECK((pixel & 255U) >= 48U);
+    CHECK((pixel & 255U) <= 51U);
+    CHECK(frame->argb.back() == 0);
+    web->Script("[devicePixelRatio,innerWidth,innerHeight]", "density");
+    REQUIRE(pump([&] { return script == "[2,640,360]"; }));
+    auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
+    REQUIRE(pump([&] { return std::chrono::steady_clock::now() >= until; }));
+    const auto idle_wakes = wakes.load();
+    until = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
+    REQUIRE(pump([&] { return std::chrono::steady_clock::now() >= until; }));
+    CHECK(wakes == idle_wakes);
+    web->Configure(640, 360, 2, false, true, "OGPlay capture test", "");
+    web->Script("document.body.style.background='#123456'", "hidden");
+    REQUIRE(pump([&] { return script == "\"#123456\""; }));
+    if (frame) {
+        web->RecycleFrame(std::move(*frame));
+        frame.reset();
+    }
+    until = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+    REQUIRE(pump([&] { return std::chrono::steady_clock::now() >= until; }));
+    CHECK_FALSE(frame);
+    web->Configure(640, 360, 2, true, true, "OGPlay capture test", "");
+    REQUIRE(
+        pump([&] { return frame && frame->width == 640 && frame->height == 360 && frame->argb.back() == 0xff123456; }));
+    web->SetEventWake({});
+}
+#endif

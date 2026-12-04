@@ -44,6 +44,16 @@ TEST_CASE("WebView network offline policy blocks subresources, XHR, fetch and We
             socket, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     });
     const auto target = "http://127.0.0.1:" + std::to_string(server.Port());
+#if defined(_WIN32)
+    auto host = ogplay::hal::CreateSystemHostNetwork();
+    int udp_error{};
+    auto udp = host->Open(ogplay::hal::HostAddressFamily::inet, ogplay::hal::HostSocketType::datagram, &udp_error);
+    REQUIRE(udp);
+    ogplay::hal::HostSocketAddress stun;
+    stun.address = {127, 0, 0, 1};
+    REQUIRE(udp->Bind(stun) == 0);
+    REQUIRE(udp->LocalAddress(stun) == 0);
+#endif
     std::string html = "<body><img src='" + target + "/img'><iframe src='" + target +
                        "/frame'></iframe><script>"
                        "window.results={};let x=new XMLHttpRequest();x.open('GET','" +
@@ -60,6 +70,14 @@ TEST_CASE("WebView network offline policy blocks subresources, XHR, fetch and We
                        "/events');e.onerror=()=>{results.events=true;e.close()};"
                        "navigator.sendBeacon('" +
                        target + "/beacon','body');</script>";
+#if defined(_WIN32)
+    html +=
+        "<script>window.peer=new RTCPeerConnection({iceServers:[{urls:'stun:127.0.0.1:" + std::to_string(stun.port) +
+        "'}]});"
+        "peer.createDataChannel('offline');"
+        "peer.createOffer().then(o=>peer.setLocalDescription(o)).then(()=>{results.ice=true;results.iceStarted=performance.now()});</script>"
+        "<link rel='dns-prefetch' href='//offline-dns.fixture.invalid'>";
+#endif
     web->Configure(320, 180, 1, true, true, "OGPlay test", "");
     web->LoadData("https://offline.fixture/", Bytes(html), "text/html", "UTF-8");
     bool finished = false;
@@ -80,7 +98,128 @@ TEST_CASE("WebView network offline policy blocks subresources, XHR, fetch and We
     }));
     CHECK(server.Accepted() == 0);
     CHECK(errors == 0);  // API19 reports subresource failures only to the document.
+#if defined(_WIN32)
+    // The engine exposes WebRTC, but its non-proxied UDP must never reach even
+    // this isolated host loopback socket. No external STUN service is involved.
+    REQUIRE(Pump([&] {
+        web->Script("!!results.ice&&performance.now()-results.iceStarted>=1500", "ice");
+        while (auto event = web->Poll())
+            if (event->type == "script") result = event->value;
+        return result == "true";
+    }));
+    std::array<std::byte, 2048> datagram{};
+    const auto received = udp->Receive(datagram, false);
+    CAPTURE(received);
+    CHECK(received == -11);
+#endif
 }
+
+#if defined(_WIN32)
+TEST_CASE("WebView Windows form POST preserves body and navigation decisions precede egress") {
+    using Server = ogplay::test::host_network::HostTcpServer;
+    std::atomic<unsigned> requests{};
+    std::atomic<bool> body_matches{};
+    Server server([&](std::intptr_t socket) {
+        auto request = Server::ReceiveSome(socket);
+        while (request.find("\r\n\r\n") == request.npos) {
+            const auto next = Server::ReceiveSome(socket);
+            if (next.empty()) return;
+            request += next;
+        }
+        if (request.starts_with("POST /submit ")) {
+            const auto body = request.find("\r\n\r\n") + 4;
+            while (request.size() - body < 16) {
+                const auto next = Server::ReceiveSome(socket);
+                if (next.empty()) break;
+                request += next;
+            }
+            body_matches = request.substr(body) == "answer=forty+two";
+        }
+        ++requests;
+        Server::SendAll(
+            socket,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 21\r\nConnection: close\r\n\r\n<title>posted</title> ");
+    });
+    ogplay::test::host_network::RedirectHostNetwork host({"form.fixture"});
+    ogplay::runtime::VirtualFileSystem vfs;
+    ogplay::runtime::net::GuestNetworkStack stack(vfs,
+                                                  {.mode = ogplay::runtime::net::NetworkMode::online, .host = &host});
+    ogplay::runtime::webview::Proxy service(stack);
+    auto channel = service.AddView();
+    auto web = ogplay::hal::CreateWebContent(true, {}, service.Configuration());
+    REQUIRE(web);
+    const auto target = "http://form.fixture:" + std::to_string(server.Port());
+    web->Configure(320, 180, 1, true, true, "OGPlay test", "");
+    web->LoadData(
+        target + "/page",
+        Bytes("<title>form</title><form method=post action='/submit'><input name=answer value='forty two'></form>"),
+        "text/html", "UTF-8");
+    bool finished{};
+    unsigned decisions{};
+    unsigned errors{};
+    unsigned unloads{};
+    bool leave{};
+    bool allow{};
+    std::string result;
+    const auto poll = [&] {
+        while (auto event = channel->Poll())
+            if (event->type == "resource") channel->Resource(event->id, "", "", {});
+        while (auto event = web->Poll()) {
+            if (event->type == "finished") finished = true;
+            if (event->type == "error") ++errors;
+            if (event->type == "beforeunload") {
+                ++unloads;
+                web->Reply(event->id, leave ? std::optional<std::string>{"true"} : std::nullopt);
+            }
+            if (event->type == "script" && event->id == "location") result = event->value;
+            if (event->type == "navigation") {
+                ++decisions;
+                web->NavigationDecision(event->id, allow);
+            }
+        }
+    };
+    REQUIRE(Pump([&] {
+        poll();
+        return finished;
+    }));
+    finished = false;
+    web->Script("window.onbeforeunload=()=> 'leave form';document.forms[0].submit()", "cancel-submit");
+    REQUIRE(Pump([&] {
+        poll();
+        return unloads == 1;
+    }));
+    CHECK(requests.load() == 0);
+    leave = true;
+    web->Script("document.forms[0].submit()", "submit");
+    REQUIRE(Pump([&] {
+        poll();
+        return finished && requests.load() == 1;
+    }));
+    CHECK(body_matches.load());
+    CHECK(unloads == 2);
+    CHECK(decisions == 0);  // API19 does not override form POST navigations.
+    web->Script("location.href='/denied'", "deny");
+    REQUIRE(Pump([&] {
+        poll();
+        return decisions == 1;
+    }));
+    REQUIRE(Pump([&] {
+        poll();
+        web->Script("location.pathname", "location");
+        return result == "\"/submit\"";
+    }));
+    CHECK(requests.load() == 1);
+    CHECK(errors == 0);
+    allow = true;
+    finished = false;
+    web->Script("location.href='/allowed'", "allow");
+    REQUIRE(Pump([&] {
+        poll();
+        return finished && requests.load() == 2;
+    }));
+    CHECK(decisions == 2);
+}
+#endif
 
 TEST_CASE("WebView network HTTP authentication and download response callbacks") {
     using Server = ogplay::test::host_network::HostTcpServer;

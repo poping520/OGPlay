@@ -76,8 +76,21 @@ char 为 0；String[] 元素不做隐式字符串化。数组桥接最多 1,048,
 
 JS alert/confirm/prompt 经 ROM JsDialogHelper/JsResult，console 经 WebChromeClient 后回退日志；
 新窗口先由 WKWebView 创建实际窗口对象，再由 WebViewTransport 绑定到应用提供的 HostWebEngine，
-保留 opener 关系；其 scheme handler 按来源视图弱路由，未绑定/销毁时取消。beforeunload、全屏视频
-自定义 View 仍缺。favicon 能通过页面同源 Canvas 读取时回传，否则记账不可用。
+保留 opener 关系；其 scheme handler 按来源视图弱路由，未绑定/销毁时取消。favicon 能通过页面同源 Canvas
+读取时回传，否则记账不可用。
+
+beforeunload 按 Chromium 30：在 shouldOverrideUrlLoading 放行后、主框架跨文档导航前询问页面，returnValue
+非 null 即提示，不要求用户手势；经 `WebChromeClient.onJsBeforeUnload`，未接管时显示 ROM JsDialogHelper
+UNLOAD 默认对话框（离开/留下）。url 参数：应用发起的加载为目标 URL，页面发起的导航为当前页 URL。
+留下则取消导航、恢复已提交 URL；片段导航与子框架不询问。无 WebChromeClient 时与其他 JS 对话框一致显示
+默认对话框。应用的 load/reload/goBack 同样询问；destroy 不询问（WebKit 无公开
+beforeunload 接口，由页面 shim 实现，见 hal/macos）。
+
+全屏视频：主框架 `<video>` 的 webkitEnterFullscreen/webkitRequestFullscreen 由页面内伪全屏承接，
+provider 创建自定义 View（黑底、等比缩放绘制引擎帧、触摸反映射）交给 `onShowCustomView`；应用调用
+CustomViewCallback、页面退出全屏或导航到新页面都会退出并回调 `onHideCustomView`。无 WebChromeClient
+时立即退出全屏。非视频元素全屏、子框架视频全屏、系统原生全屏/画中画不支持，非视频请求记
+`RecordUiDegraded(WebView.elementFullscreen)`；自定义 View 显示时页面仍按可见渲染，音频仍走宿主。
 触摸事件、preventDefault、嵌套拖动、取消、pinch/fling、页面滚动回写、软键盘输入连接与物理键事件已接线；
 已验证默认 ROM alert 与应用接管 prompt、单指/嵌套滚动、输入提交/替换 composing/删除、基本 hit test、查找。
 contenteditable 的文本区间 composing 替换、selection/提交及页面缩放有定向回归；
@@ -118,4 +131,23 @@ SSL 错误目前归为 untrusted，
 WebStorage.deleteAllData 可清引擎类型；完整 origin 枚举/用量/配额、deleteOrigin、表单数据与认证凭据
 持久化仍未实现，不能把现有进程内账本视为引擎数据查询结果。
 
-W1/W2/W3 均保持 partial，逐项状态和证据见 `docs/tasks/WEBVIEW-HOST.md`；W4 未做。
+## macOS 收口边界（W1–W3）
+
+macOS 实现已收口，以下为明确的支持边界，不再作为在办任务；Windows/Android 后端见 W4 任务单。
+
+- 承载：只保证游戏窗口同 Space（含全屏、缩放、Retina）下渲染与输入；窗口被完全遮挡或无 SDL 窗口时
+  rAF 可能暂停，跨显示器与完整动画计时不保证。透明背景合成为不透明并降级记账。
+- 历史：back/forward/reload/Bundle 恢复使用引擎列表与 interactionState；clearHistory、same-document、
+  重定向/取消时序与表单现场按 WebKit 行为，不对齐 Chromium 30 细节。
+- viewport：支持 wide/overview、initialScale 与 meta width/initial-scale；其余 meta 项与 C30 完整算法不实现。
+- JavaBridge：页面代际与瞬态对象只在引擎 destroy 时回收；同参数数目重载按反射首项。
+- 触摸/滚动/输入：单指、pinch、嵌套滚动、fling、InputConnection 提交/composing/selection 已验；
+  三指及以上 MotionEvent、富文本跨块/反向选择、滚动条/computeScroll 组合与全部按键默认行为不保证。
+- 查询与生命周期：node href/image、Picture 视口像素、WebArchive、缓存清理、暂停接线可用但未逐项验收；
+  save/restorePicture 明确失败。页面音视频走宿主，不经 guest 混音器。
+- 网络：远程拦截、代理与上游 SSL 决策只在 macOS 14+；13.x 由引擎直连，无远程拦截，Cookie 接受开关不可用。
+  离线规则已验子资源/XHR/fetch/WebSocket 阻断；原 APK 的完整离线验收受非 WebView 阻塞影响（KNOWN-ISSUES）。
+- HTTP auth 支持 Basic 接管与上游 401/407 原样转发，Digest/重试矩阵不保证；SSL 错误一律报 untrusted。
+- 定位授权后仍报 POSITION_UNAVAILABLE；权限只在进程内记忆。
+- 数据：Cookie 第三方/file 语义、WebStorage origin/用量/配额、表单与认证凭据持久化不实现；
+  外部删除沙盒后旧 store 在下次初始化才回收且不保证无残余，复制沙盒不复制引擎数据。

@@ -242,6 +242,17 @@ final class NoWebEngine implements WebEngine {
     public void draw(android.graphics.Canvas canvas) {}
 
     @Override
+    public void drawFullscreen(android.graphics.Canvas canvas, int width, int height) {}
+
+    @Override
+    public boolean touchFullscreen(android.view.MotionEvent event, int width, int height) {
+        return false;
+    }
+
+    @Override
+    public void exitFullscreen() {}
+
+    @Override
     public boolean touch(android.view.MotionEvent event) {
         return false;
     }

@@ -957,6 +957,120 @@ void LinkStreamsLocked(SocketState& left, SocketState& right) {
     left.connected = right.connected = true;
 }
 
+// Queues an in-process stream connection on the loopback listener of `address`.
+int ConnectLoopbackLocked(GuestNetworkStack::Core& core, const std::shared_ptr<SocketState>& state,
+                          const GuestSocketAddress& address) {
+    const auto found = core.inet_ports.find({kSockStream, address.port});
+    const auto listener = found == core.inet_ports.end() ? nullptr : found->second.lock();
+    if (!listener || !listener->listening || listener->closed) return -kEconnrefused;
+    if (const auto bound = AutoBindLocked(core, state); bound < 0) return bound;
+    if (IsAny(state->local)) {
+        auto local = GuestSocketAddress::Inet4({127, 0, 0, 1}, state->local.port);
+        state->local = state->domain == kAfInet6 ? FromHost(ToHost(local), kAfInet6) : local;
+    }
+    auto accepted = NewState(listener->domain, kSockStream, kIpprotoTcp);
+    accepted->bound = true;
+    accepted->local =
+        listener->domain == kAfInet6 ? FromHost(ToHost(address), kAfInet6) : FromHost(ToHost(address), kAfInet);
+    LinkStreamsLocked(*state, *accepted);
+    accepted->has_peer = true;
+    accepted->peer = listener->domain == kAfInet6 ? FromHost(ToHost(state->local), kAfInet6)
+                                                  : FromHost(ToHost(state->local), kAfInet);
+    state->has_peer = true;
+    state->peer = address;
+    accepted->no_delay = listener->no_delay;
+    listener->pending.push_back(std::move(accepted));
+    core.NotifyLocked();
+    return 0;
+}
+
+// Stream of an in-process host service. Owns its socket state directly, so
+// it is absent from the VFS descriptor table and invisible to the guest.
+class HostServiceStream final : public ServiceStream {
+public:
+    HostServiceStream(std::shared_ptr<GuestNetworkStack::Core> core, std::shared_ptr<SocketState> state,
+                      std::shared_ptr<std::function<void()>> wake, GuestSocketAddress address)
+        : core_(std::move(core)), state_(std::move(state)), wake_(std::move(wake)), address_(std::move(address)) {}
+
+    ~HostServiceStream() override {
+        std::scoped_lock lock(core_->mutex);
+        CloseStateLocked(*core_, *state_);
+        core_->NotifyLocked();
+    }
+
+    HostServiceStream(const HostServiceStream&) = delete;
+    HostServiceStream& operator=(const HostServiceStream&) = delete;
+
+    void SetHost(std::shared_ptr<hal::HostSocket> host) { host_ = std::move(host); }
+
+    int FinishConnect() override {
+        std::unique_lock lock(core_->mutex);
+        if (core_->stopped.load() || state_->closed) return -kEbadf;
+        if (state_->connected) return 0;
+        if (!state_->connecting || !host_) return -kEnotconn;
+        lock.unlock();
+        const auto ready = host_->Wait(false, true, std::chrono::milliseconds(0));
+        if (!ready.writable && !ready.error && !ready.hangup) return -kEinprogress;
+        const auto result = host_->TakeError();
+        if (result != 0 && core_->config.logger != nullptr)
+            core_->config.logger->Write(core::LogLevel::warn, "runtime.net", "egress connect failed", {},
+                                        {{"address", FormatNumericAddress(address_)},
+                                         {"port", static_cast<std::uint64_t>(address_.port)},
+                                         {"errno", static_cast<std::int64_t>(-result)},
+                                         {"service", true}});
+        lock.lock();
+        state_->connecting = false;
+        if (core_->stopped.load() || state_->closed) return -kEbadf;
+        if (result != 0) return result;
+        state_->connected = true;
+        return 0;
+    }
+
+    std::int64_t Send(const std::span<const std::byte> bytes) override {
+        std::unique_lock lock(core_->mutex);
+        if (core_->stopped.load() || state_->closed) return -kEbadf;
+        if (!state_->connected) return state_->connecting ? -kEagain : -kEnotconn;
+        if (host_) {
+            lock.unlock();
+            return host_->Send(bytes);
+        }
+        if (!state_->tx || state_->tx->read_closed) return -kEpipe;
+        const auto room = kLocalQueueCapacity - std::min(kLocalQueueCapacity, state_->tx->data.size());
+        if (room == 0) return bytes.empty() ? 0 : -kEagain;
+        const auto chunk = bytes.first(std::min(room, bytes.size()));
+        state_->tx->data.insert(state_->tx->data.end(), chunk.begin(), chunk.end());
+        core_->NotifyLocked();
+        return static_cast<std::int64_t>(chunk.size());
+    }
+
+    std::int64_t Receive(const std::span<std::byte> bytes) override {
+        std::unique_lock lock(core_->mutex);
+        if (core_->stopped.load() || state_->closed) return -kEbadf;
+        if (!state_->connected) return state_->connecting ? -kEagain : -kEnotconn;
+        if (host_) {
+            lock.unlock();
+            return host_->Receive(bytes, false);
+        }
+        if (!state_->rx) return -kEnotconn;
+        auto& channel = *state_->rx;
+        if (channel.data.empty()) return channel.write_closed || bytes.empty() ? 0 : -kEagain;
+        const auto count = std::min(channel.data.size(), bytes.size());
+        std::copy_n(channel.data.begin(), count, bytes.begin());
+        channel.data.erase(channel.data.begin(), channel.data.begin() + static_cast<std::ptrdiff_t>(count));
+        core_->NotifyLocked();
+        return static_cast<std::int64_t>(count);
+    }
+
+    hal::HostSocket* ReadinessSocket() override { return host_.get(); }
+
+private:
+    std::shared_ptr<GuestNetworkStack::Core> core_;
+    std::shared_ptr<SocketState> state_;
+    std::shared_ptr<std::function<void()>> wake_;  // Registered weakly with the core.
+    std::shared_ptr<hal::HostSocket> host_;
+    GuestSocketAddress address_;
+};
+
 }  // namespace
 
 GuestNetworkStack::GuestNetworkStack(VirtualFileSystem& vfs, GuestNetworkConfig config)
@@ -982,6 +1096,53 @@ void GuestNetworkStack::Stop() {
     std::scoped_lock lock(core_->mutex);
     core_->stopped = true;
     core_->NotifyLocked();
+}
+
+std::unique_ptr<ServiceStream> GuestNetworkStack::OpenServiceStream(const GuestSocketAddress& address,
+                                                                    std::function<void()> wake, int* error) {
+    const auto fail = [error](int code) -> std::unique_ptr<ServiceStream> {
+        if (error != nullptr) *error = code;
+        return {};
+    };
+    if (address.family != kAfInet && address.family != kAfInet6) return fail(-kEafnosupport);
+    auto& core = *core_;
+    auto state = NewState(address.family, kSockStream, kIpprotoTcp);
+    auto callback = std::make_shared<std::function<void()>>(std::move(wake));
+    auto stream = std::make_unique<HostServiceStream>(core_, state, callback, address);
+    std::unique_lock lock(core.mutex);
+    if (core.stopped.load()) return fail(-kEbadf);
+    if (*callback) core.service_wakes.push_back(callback);
+    if (IsLoopback(address)) {
+        if (address.port == 0) return fail(-kEconnrefused);
+        if (const auto result = ConnectLoopbackLocked(core, state, address); result < 0) return fail(result);
+        if (error != nullptr) *error = 0;
+        return stream;
+    }
+    if (core.config.mode != NetworkMode::online || core.config.host == nullptr) return fail(-kEnetunreach);
+    const auto family = Ipv4Of(address) ? hal::HostAddressFamily::inet : hal::HostAddressFamily::inet6;
+    int open_error{};
+    std::shared_ptr<hal::HostSocket> host = core.config.host->Open(family, hal::HostSocketType::stream, &open_error);
+    if (!host) return fail(open_error != 0 ? open_error : -kEnetunreach);
+    static_cast<void>(host->SetOption(hal::HostSocketOption::no_delay, 1));
+    state->peer = address;
+    state->has_peer = true;
+    stream->SetHost(host);
+    lock.unlock();
+    const auto started = host->Connect(ToHost(address));
+    if (core.config.logger != nullptr)
+        core.config.logger->Write(core::LogLevel::info, "runtime.net", "egress connect", {},
+                                  {{"address", FormatNumericAddress(address)},
+                                   {"port", static_cast<std::uint64_t>(address.port)},
+                                   {"result", static_cast<std::int64_t>(started)},
+                                   {"service", true}});
+    lock.lock();
+    if (started != 0 && started != -kEinprogress) return fail(started);
+    if (started == 0)
+        state->connected = true;
+    else
+        state->connecting = true;
+    if (error != nullptr) *error = 0;
+    return stream;
 }
 
 int GuestNetworkStack::Socket(const int domain, const int raw_type, const int protocol) {
@@ -1137,30 +1298,7 @@ int GuestNetworkStack::Connect(const int descriptor, const GuestSocketAddress& a
     if (address.family != kAfInet && address.family != kAfInet6) return -kEafnosupport;
     if (state->domain == kAfInet && address.family != kAfInet) return -kEafnosupport;
     if (address.port == 0 && IsLoopback(address)) return -kEconnrefused;
-    if (IsLoopback(address)) {
-        const auto found = core.inet_ports.find({kSockStream, address.port});
-        const auto listener = found == core.inet_ports.end() ? nullptr : found->second.lock();
-        if (!listener || !listener->listening || listener->closed) return -kEconnrefused;
-        if (const auto bound = AutoBindLocked(core, state); bound < 0) return bound;
-        if (IsAny(state->local)) {
-            auto local = GuestSocketAddress::Inet4({127, 0, 0, 1}, state->local.port);
-            state->local = state->domain == kAfInet6 ? FromHost(ToHost(local), kAfInet6) : local;
-        }
-        auto accepted = NewState(listener->domain, kSockStream, kIpprotoTcp);
-        accepted->bound = true;
-        accepted->local =
-            listener->domain == kAfInet6 ? FromHost(ToHost(address), kAfInet6) : FromHost(ToHost(address), kAfInet);
-        LinkStreamsLocked(*state, *accepted);
-        accepted->has_peer = true;
-        accepted->peer = listener->domain == kAfInet6 ? FromHost(ToHost(state->local), kAfInet6)
-                                                      : FromHost(ToHost(state->local), kAfInet);
-        state->has_peer = true;
-        state->peer = address;
-        accepted->no_delay = listener->no_delay;
-        listener->pending.push_back(std::move(accepted));
-        core.NotifyLocked();
-        return 0;
-    }
+    if (IsLoopback(address)) return ConnectLoopbackLocked(core, state, address);
     if (core.config.mode != NetworkMode::online || core.config.host == nullptr) return -kEnetunreach;
     const auto family = Ipv4Of(address) ? hal::HostAddressFamily::inet : hal::HostAddressFamily::inet6;
     int open_error{};

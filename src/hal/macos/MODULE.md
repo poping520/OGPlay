@@ -61,6 +61,11 @@ SSL 挑战先由系统信任校验，失败经上层决定，接受记录限实�
 14+ 使用公开 proxyConfigurations/nw_proxy_config 的认证 CONNECT 配置，禁止 failover，
 共享 store 只在代理身份变化时更新配置。WebKit 的认证质询只按传入 DER 精确批准代理叶证书；
 HTTP/TLS 上游语义在 runtime/webview，HAL 不参与解析。13.x 仍直连；离线内容规则保留第二道阻断。
+页面世界文档脚本前置两段 shim（只用公开 WKUserScript/evaluateJavaScript）：WKUIDelegate 没有公开 beforeunload
+接口，shim 记录 `beforeunload` 监听器与 `onbeforeunload`；主框架跨文档导航决策时先求值，返回字符串则发
+beforeunload 事件并等待上层回复，再允许或取消（片段导航、无当前 URL、子框架跳过）。上报 URL：应用发起为目标 URL，
+页面发起为当前已提交 URL。视频全屏把 `webkitEnterFullscreen` 与视频元素的 `webkitRequestFullscreen` 改为页面内
+固定定位伪全屏并发 fullscreen 交互事件；非视频元素或子框架请求发 fullscreen-unsupported，不进入系统全屏。
 无 WindowServer 会话或 WKWebView 时 CreateWebContent 返回不可用。
 
 ## 测试

@@ -50,6 +50,29 @@ final class Provider implements WebViewProvider, WebEngine.Events {
     private WebView.HitTestResult hit = new WebView.HitTestResult();
     private int findCount, findIndex = -1;
     private String loadingUrl;
+    private FullscreenView customView;
+
+    /** The custom View handed to onShowCustomView: the page's fullscreen video, letterboxed. */
+    static final class FullscreenView extends View {
+        private final WebEngine engine;
+
+        FullscreenView(android.content.Context context, WebEngine engine) {
+            super(context);
+            this.engine = engine;
+            setWillNotDraw(false);
+            setBackgroundColor(0xff000000);
+        }
+
+        @Override
+        protected void onDraw(android.graphics.Canvas canvas) {
+            engine.drawFullscreen(canvas, getWidth(), getHeight());
+        }
+
+        @Override
+        public boolean onTouchEvent(android.view.MotionEvent event) {
+            return engine.touchFullscreen(event, getWidth(), getHeight());
+        }
+    }
 
     Provider(WebView view, WebView.PrivateAccess access, WebServices.Database database,
              WebServices.Geolocation geolocation) {
@@ -80,6 +103,7 @@ final class Provider implements WebViewProvider, WebEngine.Events {
     @Override public void destroy() {
         if (destroyed) return;
         destroyed = true;
+        customView = null;
         engine.destroy();
         clearMatches();
         interfaces.clear();
@@ -156,6 +180,27 @@ final class Provider implements WebViewProvider, WebEngine.Events {
 
     @Override
     public void dialog(int type, String message, final WebEngine.ScriptResult reply) {
+        String text = message, defaultValue = "";
+        if (type == 3) {
+            try {
+                org.json.JSONArray pair = new org.json.JSONArray(message);
+                text = pair.getString(0);
+                defaultValue = pair.getString(1);
+            } catch (org.json.JSONException error) {
+                reply.complete(null);
+                return;
+            }
+        }
+        showJsDialog(type, text, defaultValue, getUrl(), reply);
+    }
+
+    @Override
+    public void beforeUnload(String message, String url, WebEngine.ScriptResult reply) {
+        showJsDialog(4 /* JsDialogHelper.UNLOAD */, message, null, url, reply);
+    }
+
+    private void showJsDialog(int type, String text, String defaultValue, String url,
+                              final WebEngine.ScriptResult reply) {
         android.webkit.JsPromptResult result =
             new android.webkit.JsPromptResult(new android.webkit.JsResult.ResultReceiver() {
                 @Override
@@ -166,21 +211,10 @@ final class Provider implements WebViewProvider, WebEngine.Events {
                                                      : null);
                 }
             });
-        String text = message, defaultValue = "";
-        if (type == 3) {
-            try {
-                org.json.JSONArray pair = new org.json.JSONArray(message);
-                text = pair.getString(0);
-                defaultValue = pair.getString(1);
-            } catch (org.json.JSONException error) {
-                result.cancel();
-                return;
-            }
-        }
-        android.webkit.JsDialogHelper dialog =
-            new android.webkit.JsDialogHelper(result, type, defaultValue, text, getUrl());
+        android.webkit.JsDialogHelper dialog = new android.webkit.JsDialogHelper(result, type, defaultValue, text, url);
         if (chrome == null || !dialog.invokeCallback(chrome, view)) dialog.showDialog(view.getContext());
     }
+
     @Override public void pageStarted(String url) {
         loadingUrl = url;
         progress = 0;
@@ -369,12 +403,48 @@ final class Provider implements WebViewProvider, WebEngine.Events {
     }
 
     @Override
+    public void frameAvailable() {
+        if (customView != null) customView.invalidate();
+    }
+
+    // Chromium 30 hands media-player fullscreen to onShowCustomView; dismissing the
+    // view through the callback exits fullscreen, and every exit reports onHideCustomView.
+    private void showCustomView() {
+        if (customView != null || destroyed) return;
+        if (chrome == null) {
+            engine.exitFullscreen();
+            return;
+        }
+        final FullscreenView shown = new FullscreenView(view.getContext(), engine);
+        customView = shown;
+        chrome.onShowCustomView(shown, new WebChromeClient.CustomViewCallback() {
+            @Override
+            public void onCustomViewHidden() {
+                if (customView == shown && !destroyed) engine.exitFullscreen();
+            }
+        });
+    }
+
+    private void hideCustomView() {
+        if (customView == null) return;
+        customView = null;
+        if (chrome != null) chrome.onHideCustomView();
+    }
+
+    @Override
     public void interaction(String message) {
         try {
             org.json.JSONObject event = new org.json.JSONObject(message);
             String type = event.getString("type");
             float density = view.getContext().getResources().getDisplayMetrics().density;
-            if (type.equals("favicon")) {
+            if (type.equals("fullscreen")) {
+                if (event.optBoolean("value"))
+                    showCustomView();
+                else
+                    hideCustomView();
+            } else if (type.equals("fullscreen-unsupported")) {
+                Log.w("OGPlayWebView", "WebView.elementFullscreen");
+            } else if (type.equals("favicon")) {
                 String data = event.optString("value", "");
                 int split = data.indexOf(',');
                 if (split >= 0) {

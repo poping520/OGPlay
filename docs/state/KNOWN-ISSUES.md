@@ -48,24 +48,14 @@
   复核入口：SurfaceTexture 公共队列与 Java/SwiftShader 外部纹理采样路径，范围见图形和 Android 契约。
 - **音频交叉验收**：raw-resource 完整加载链、手动 step 背压写入的端到端证据、媒体主时钟/影音同步及长时听测尚不完整。
   手动消费与提前帧扣回已实现；复核入口：AudioTrack/AudioOutputPump、MediaPlayer raw resource 和游戏长播。
-- **WebView 与语音**：macOS 已有同 SDL 窗口的宿主渲染、事件唤醒、IO/JavaBridge guest 线程、
-  标量同步桥接、ROM JS 弹框、触摸/输入/查找/命中查询与基础 viewport；仍只部分对齐 API19。
-  Island 1.5 首页和 Play Now 进入船只开场；Inotia3 中文协议可滚动、点同意后到标题，均仅 reached-fault。
-  同窗口承载已用 Island 原 APK 验证全屏、窗口缩放与分类输入/星标动画；完全被其他窗口遮挡时 rAF 仍暂停；无窗口只保证快照，
-  JS 使用宿主引擎时钟、manual-step 不确定。公开 snapshot 仍合成不透明背景，透明色记 UI 降级。
-  完整多指/viewport/滚动/IME/暂停矩阵、JavaBridge 页面代际回收与完整 Chromium 30 转换、beforeunload、
-  全屏视频自定义 View 尚未验收或未做。页面音视频直接走宿主，不经 guest 混音器。
-  macOS 14+ 普通 View 共享沙盒标识 store，Cookie 双向及跨进程 localStorage/IndexedDB/持久 Cookie
-  探针通过；13.x、private browsing 和临时沙盒使用内存 store，13.x Cookie 接受开关也缺宿主支持。
-  数据位于宿主 Library/WebKit；复制沙盒不会复制该数据，外部删沙盒只在下一次初始化申请清理旧 store，
-  删除成功才移除注册，失败重试；未证明无文件残余。完整 WebStorage origin/配额/表单/认证持久化、第三方/file Cookie 仍缺。
-  macOS 14+ 已经生产认证代理接 runtime/net，上游宿主 OpenSSL 校验与远程 intercept/onLoadResource 接入；
-  HTTP(S)/ws/wss、流式拦截与 VM stop 已有隔离回归；13.x 仍直连且远程拦截缺。
-  离线子资源/XHR/fetch/WebSocket/EventSource/beacon/iframe 有本地服务阻断回归。
-  SSL proceed/cancel、HTTP auth、下载有隔离服务验证，全部证书错误位和 guest 查询矩阵未齐。
+- **WebView 与语音**：macOS W1–W3 已收口，宿主渲染、事件唤醒、IO/JavaBridge 线程、JS 弹框与 beforeunload、
+  视频全屏自定义 View、触摸/输入/查找、认证代理与沙盒数据均有定向回归；未对齐 API19 的部分已写成
+  `src/guest/webview/MODULE.md` 的明确边界（完全遮挡暂停 rAF、透明背景降级、13.x 无远程拦截、完整
+  viewport/多指/IME/历史时序矩阵、WebStorage 配额与表单/认证持久化、删除沙盒残余等）。页面 JS 用引擎时钟，
+  manual-step 不确定；页面音视频直接走宿主，不经 guest 混音器。Island 1.5 与 Inotia3 联网新闻仅 reached-fault。
   原 APK Inotia3 离线在 news 前的 PeppermintUtil.macAddress 重试，shutdown 超 ROM Clock deadline；未修非 WebView 路径。
-  Windows/Android 仍回退 NoWebEngine，TextToSpeech 未实现。
-  复核入口：[WebView 任务单](../tasks/WEBVIEW-HOST.md)、WebView 定向测试及 `.local/webview-host-proxy/`、`.local/webview-host-w2w3/`。
+  Windows/Android 仍回退 NoWebEngine（W4，Windows `HostWaiter` 尚未本地编译），TextToSpeech 未实现。
+  复核入口：[WebView 任务单](../tasks/WEBVIEW-HOST.md)、WebView 定向测试及 `.local/webview-host-close/`。
 
 ## 应用差异与验证边界
 

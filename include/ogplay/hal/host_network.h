@@ -69,6 +69,10 @@ public:
     // Waits at most `timeout` for any requested readiness, then reports the
     // current state. A zero timeout only samples.
     [[nodiscard]] virtual HostReadiness Wait(bool read, bool write, std::chrono::milliseconds timeout) = 0;
+
+    // The system socket whose readiness HostWaiter observes; decorators
+    // forward to the socket they wrap. Not a native handle.
+    [[nodiscard]] virtual HostSocket& ReadinessTarget() { return *this; }
 };
 
 struct HostResolveResult final {
@@ -106,6 +110,33 @@ public:
 };
 
 [[nodiscard]] std::unique_ptr<HostLoopbackListener> CreateHostLoopbackListener(int* error);
+
+// One readiness request: exactly one of socket/listener. A listener is
+// readable when a connection is waiting to be accepted.
+struct HostWaitItem final {
+    HostSocket* socket{};
+    HostLoopbackListener* listener{};
+    bool read{};
+    bool write{};
+    HostReadiness ready{};
+};
+
+// Cancellable readiness wait over several host sockets of this HAL. Wake may
+// be called from any thread (it only signals and never blocks) and makes the
+// current or next Wait return; wakes do not accumulate beyond one.
+class HostWaiter {
+public:
+    virtual ~HostWaiter() = default;
+    virtual void Wake() = 0;
+    // Blocks until an item is ready, Wake is called or the timeout elapses
+    // (nullopt waits forever), then fills every item's `ready`. Returns true
+    // when a wake was consumed. Sockets must come from this HAL (directly or
+    // through ReadinessTarget); others throw std::invalid_argument.
+    virtual bool Wait(std::span<HostWaitItem> items, std::optional<std::chrono::milliseconds> timeout) = 0;
+};
+
+// Null with *error set to a negative Linux errno on failure.
+[[nodiscard]] std::unique_ptr<HostWaiter> CreateHostWaiter(int* error);
 
 // The operating system's sockets and resolver.
 [[nodiscard]] std::unique_ptr<HostNetwork> CreateSystemHostNetwork();

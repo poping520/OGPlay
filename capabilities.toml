@@ -2245,17 +2245,17 @@ note = "ROM tileify 及 Shape/BitmapShader/Clip、AnimationDrawable 状态与调
 
 [dexvm.webview_host_core]
 status = "partial"
-note = "macOS 同 SDL 窗口承载、事件唤醒、owner 同步、帧缓冲复用与引擎历史已接入。Island 原 APK 本机 Retina 下窗口缩放、全屏进出与输入/Play Now 通过。完全遮挡仍暂停，透明 snapshot 降级；完整 meta/历史/跨显示器矩阵未齐。W1 partial。"
+note = "macOS 同 SDL 窗口承载、事件唤醒、owner 同步、帧缓冲复用与引擎历史已接入并收口；Island 原 APK xpromo→Play Now 开场通过。明确边界：完全遮挡暂停 rAF、透明 snapshot 降级、viewport 仅基础 meta、历史时序按 WebKit、跨显示器未验（见 guest/webview MODULE）。Windows/Android 见 webview_host_platforms。"
 test = "tests/dexvm/android_webview_host_tests.cpp; tests/dexvm/android_webview_tests.cpp; tests/runtime/vfs_sandbox_tests.cpp#VFS sandbox host service"
 
 [dexvm.webview_host_interaction]
 status = "partial"
-note = "同步 JavaBridge 的注解正负例、C30 标量/数组/对象转换，独立 guest Bridge/IO 线程、对话框/console/新窗与基本交互有回归；pinch 页面缩放及 contenteditable composing/selection 已验。beforeunload、全屏视频、完整多指/IME/滚动/暂停与 JS 对象回收矩阵仍缺。W2 partial。"
+note = "macOS：同步 JavaBridge 注解与 C30 转换、独立 Bridge/IO 线程、JS 对话框/beforeunload（ROM 默认与接管）、console、新窗、视频全屏自定义 View、pinch、contenteditable 输入有回归。明确边界：元素全屏降级、JS 对象仅 destroy 回收、三指以上/富文本跨块/滚动条组合不保证、查询与暂停未逐项验收。"
 test = "tests/dexvm/android_webview_interaction_tests.cpp; tests/dexvm/android_webview_tests.cpp"
 
 [dexvm.webview_host_data]
 status = "partial"
-note = "macOS 14+ 生产认证 CONNECT/MITM 代理经 runtime/net，HTTP(S) 拦截/流式响应、ws/wss、上游 SSL 决策与取消有隔离回归；13.x 仍直连且远程拦截缺。沙盒 store/Cookie 同源，注册表 HAL 路径与删除重试已验。完整配额/删除残余未闭合；Inotia3 离线阻于 news 前 SDK 重试。W3 partial。"
+note = "macOS 14+ 认证代理上游走 runtime/net 服务流（不占 guest 描述符），槽满留 backlog、空闲回收、无轮询等待；拦截/流式、ws/wss、SSL 决策有隔离回归，Inotia3 联网新闻经代理显示。边界：13.x 直连无远程拦截、Digest/SSL 错误位、配额/表单/认证持久化、删除残余；离线原 APK 受非 WebView 阻塞。"
 test = "tests/dexvm/android_webview_network_tests.cpp; tests/dexvm/android_webview_interaction_tests.cpp; tests/dexvm/android_webview_tests.cpp; tests/runtime/webview_proxy_tests.cpp"
 
 [dexvm.webview_host_platforms]

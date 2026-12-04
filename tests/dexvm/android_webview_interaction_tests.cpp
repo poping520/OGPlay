@@ -478,3 +478,236 @@ TEST_CASE("WebView JavaBridge annotated methods and Chromium 30 conversions") {
         f.On(view, "destroy", "()V");
     }
 }
+
+TEST_CASE("WebView beforeunload client and default dialogs and fullscreen video custom View") {
+    if (!ogplay::hal::CreateWebContent(false)) {
+        MESSAGE("System WebView or WindowServer unavailable; skipping beforeunload and fullscreen");
+        return;
+    }
+    std::string result, unload_message, unload_url, finished_url;
+    bool finished = false;
+    int unload_mode = 1, unloads = 0, shown = 0, hidden = 0;
+    VmObjectRef custom_view, custom_callback;
+    AndroidValueVm* fixture = nullptr;
+    auto callback =
+        IntrinsicClassBuilder::Class("Ltest/UnloadResult;", "Ljava/lang/Object;", {"Landroid/webkit/ValueCallback;"});
+    callback.VirtualMethod("onReceiveValue", "(Ljava/lang/Object;)V", [&](IntrinsicContext& c) {
+        result = c.vm.StringUtf8(c.arguments[0].ref);
+        return VmValue::Void();
+    });
+    auto client = IntrinsicClassBuilder::Class("Ltest/UnloadClient;", "Landroid/webkit/WebViewClient;");
+    client.VirtualMethod("onPageFinished", "(Landroid/webkit/WebView;Ljava/lang/String;)V", [&](IntrinsicContext& c) {
+        finished = true;
+        finished_url = c.vm.StringUtf8(c.arguments[1].ref);
+        return VmValue::Void();
+    });
+    auto chrome = IntrinsicClassBuilder::Class("Ltest/UnloadChrome;", "Landroid/webkit/WebChromeClient;");
+    chrome.VirtualMethod("onJsBeforeUnload",
+                         "(Landroid/webkit/WebView;Ljava/lang/String;Ljava/lang/String;Landroid/webkit/JsResult;)Z",
+                         [&](IntrinsicContext& c) {
+                             ++unloads;
+                             unload_url = c.vm.StringUtf8(c.arguments[1].ref);
+                             unload_message = c.vm.StringUtf8(c.arguments[2].ref);
+                             if (unload_mode == 0) return VmValue::Int(0);
+                             fixture->On(c.arguments[3].ref, unload_mode == 1 ? "cancel" : "confirm", "()V");
+                             return VmValue::Int(1);
+                         });
+    chrome.VirtualMethod("onShowCustomView",
+                         "(Landroid/view/View;Landroid/webkit/WebChromeClient$CustomViewCallback;)V",
+                         [&](IntrinsicContext& c) {
+                             ++shown;
+                             custom_view = c.arguments[0].ref;
+                             custom_callback = c.arguments[1].ref;
+                             return VmValue::Void();
+                         });
+    chrome.VirtualMethod("onHideCustomView", "()V", [&](IntrinsicContext&) {
+        ++hidden;
+        return VmValue::Void();
+    });
+    AndroidValueVm f(InterpreterBackend::threaded,
+                     {std::move(callback).Build(), std::move(client).Build(), std::move(chrome).Build()});
+    fixture = &f;
+    PrepareAndroidMainLooper(f.vm, f.context);
+    const auto activity = f.New("Landroid/app/Activity;");
+    const auto view = f.New("Landroid/webkit/WebView;", "(Landroid/content/Context;)V", {VmValue::Ref(activity)});
+    const auto receiver = f.vm.NewIntrinsicInstance("Ltest/UnloadResult;");
+    const auto listener = f.vm.NewIntrinsicInstance("Ltest/UnloadClient;");
+    const auto chrome_client = f.vm.NewIntrinsicInstance("Ltest/UnloadChrome;");
+    const auto roots = f.vm.ProtectReferences(std::array{activity, view, receiver, listener, chrome_client});
+    const auto str = [&](std::string_view value) { return VmValue::Ref(f.vm.NewStringUtf8(value)); };
+    f.On(view, "setWebViewClient", "(Landroid/webkit/WebViewClient;)V", {VmValue::Ref(listener)});
+    f.On(view, "setWebChromeClient", "(Landroid/webkit/WebChromeClient;)V", {VmValue::Ref(chrome_client)});
+    const auto settings = f.On(view, "getSettings", "()Landroid/webkit/WebSettings;").ref;
+    f.On(settings, "setJavaScriptEnabled", "(Z)V", {VmValue::Int(1)});
+    f.On(view, "layout", "(IIII)V", {VmValue::Int(0), VmValue::Int(0), VmValue::Int(320), VmValue::Int(180)});
+    const auto pump = [&](const auto& predicate) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        do {
+            ogplay::hal::PumpWebContentEvents();
+            f.context->uptime_nanos.fetch_add(20'000'000);
+            QueueAndroidDisplayFrame(f.vm.ExecutionLock(), *f.context);
+            const auto error = DispatchFixtureMessages(f.vm, *f.context);
+            REQUIRE_MESSAGE(!error, error.value_or(""));
+            if (predicate()) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        } while (std::chrono::steady_clock::now() < deadline);
+        return false;
+    };
+    const auto settle = [&] { pump([] { return false; }); };
+    const auto evaluate = [&](std::string_view script) {
+        result.clear();
+        f.On(view, "evaluateJavascript", "(Ljava/lang/String;Landroid/webkit/ValueCallback;)V",
+             {str(script), VmValue::Ref(receiver)});
+        REQUIRE(pump([&] { return !result.empty(); }));
+        return result;
+    };
+    const auto url = [&] { return f.vm.StringUtf8(f.On(view, "getUrl", "()Ljava/lang/String;").ref); };
+    const auto load = [&](std::string_view target) {
+        finished = false;
+        f.On(view, "loadUrl", "(Ljava/lang/String;)V", {str(target)});
+    };
+    const std::string first =
+        "<body style='margin:0;background:#f00'><video id=v style='width:40px;height:30px'></video><script>"
+        "window.calls=[];window.onbeforeunload=()=>{calls.push('attr');return 'leave-attr'};"
+        "addEventListener('beforeunload',()=>calls.push('listener'));"
+        "document.addEventListener('touchstart',e=>window.touch=[e.touches[0].clientX,e.touches[0].clientY])</script>";
+    const std::string second = "<body>second</body>";
+    const auto bytes = [](const std::string& text) {
+        const auto span = std::as_bytes(std::span{text});
+        return std::vector<std::byte>(span.begin(), span.end());
+    };
+    f.context->vfs->Mount(VfsSource::apk, "/unload",
+                          std::array{VfsMountEntry{"a.html", bytes(first)}, VfsMountEntry{"b.html", bytes(second)}});
+    const std::string a = "file:///unload/a.html", b = "file:///unload/b.html";
+    load(a);
+    REQUIRE(pump([&] { return finished; }));
+
+    // Client cancels: the application load is dropped and both handlers ran once.
+    load(b);
+    REQUIRE(pump([&] { return unloads == 1; }));
+    CHECK(unload_message == "leave-attr");
+    CHECK(unload_url == b);
+    CHECK(evaluate("[location.pathname,calls]") == "[\"/unload/a.html\",[\"listener\",\"attr\"]]");
+    CHECK(url() == a);
+    // Page navigation consults the client the same way; fragments do not unload.
+    evaluate("location.href='b.html';0");
+    REQUIRE(pump([&] { return unloads == 2; }));
+    CHECK(unload_url == a);
+    evaluate("location.hash='frag';0");
+    settle();
+    CHECK(unloads == 2);
+    CHECK(evaluate("[location.pathname,calls.length]") == "[\"/unload/a.html\",4]");
+
+    // Fullscreen video: page overlay and a custom View that draws and routes input.
+    const auto canvas_bitmap = [&](int width, int height) {
+        return f
+            .Static("Landroid/graphics/Bitmap;", "createBitmap",
+                    "(IILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;",
+                    {VmValue::Int(width), VmValue::Int(height),
+                     f.Static("Landroid/graphics/Bitmap$Config;", "valueOf",
+                              "(Ljava/lang/String;)Landroid/graphics/Bitmap$Config;", {str("ARGB_8888")})})
+            .ref;
+    };
+    const auto pixel = [&](VmObjectRef bitmap, int x, int y) {
+        return static_cast<std::uint32_t>(
+            f.On(bitmap, "getPixel", "(II)I", {VmValue::Int(x), VmValue::Int(y)}).AsInt());
+    };
+    const auto page = canvas_bitmap(320, 180);
+    const auto page_canvas = f.New("Landroid/graphics/Canvas;", "(Landroid/graphics/Bitmap;)V", {VmValue::Ref(page)});
+    const auto full = canvas_bitmap(640, 480);
+    const auto full_canvas = f.New("Landroid/graphics/Canvas;", "(Landroid/graphics/Bitmap;)V", {VmValue::Ref(full)});
+    const auto drawing = f.vm.ProtectReferences(std::array{page, page_canvas, full, full_canvas});
+    REQUIRE(pump([&] {
+        f.On(view, "draw", "(Landroid/graphics/Canvas;)V", {VmValue::Ref(page_canvas)});
+        return pixel(page, 300, 160) == 0xffff0000U;
+    }));
+    CHECK(evaluate("v.webkitEnterFullscreen();[v.webkitDisplayingFullscreen,getComputedStyle(v).position]") ==
+          "[true,\"fixed\"]");
+    REQUIRE(pump([&] { return shown == 1; }));
+    REQUIRE(custom_view.IsValid());
+    const auto custom = f.vm.ProtectReferences(std::array{custom_view, custom_callback});
+    CHECK(f.linker.Class(f.model.ObjectClass(custom_view)).descriptor ==
+          "Lorg/ogplay/webview/Provider$FullscreenView;");
+    // The app hides its WebView as usual; frames keep arriving for the custom View.
+    f.On(view, "setVisibility", "(I)V", {VmValue::Int(8)});
+    f.On(custom_view, "layout", "(IIII)V", {VmValue::Int(0), VmValue::Int(0), VmValue::Int(640), VmValue::Int(480)});
+    REQUIRE(pump([&] {
+        f.On(custom_view, "draw", "(Landroid/graphics/Canvas;)V", {VmValue::Ref(full_canvas)});
+        return pixel(full, 600, 400) == 0xff000000U && pixel(full, 600, 120) == 0xff000000U;
+    }));
+    f.On(view, "draw", "(Landroid/graphics/Canvas;)V", {VmValue::Ref(page_canvas)});
+    CHECK(pixel(page, 300, 160) == 0xff000000U);
+    for (const int action : {0, 1}) {
+        const auto event = f.Static("Landroid/view/MotionEvent;", "obtain", "(JJIFFI)Landroid/view/MotionEvent;",
+                                    {VmValue::Long(0), VmValue::Long(0), VmValue::Int(action), VmValue::Float(320),
+                                     VmValue::Float(240), VmValue::Int(0)})
+                               .ref;
+        f.On(custom_view, "onTouchEvent", "(Landroid/view/MotionEvent;)Z", {VmValue::Ref(event)});
+    }
+    // 640x480 letterboxes the 320x180 page at scale 2 from y=60.
+    REQUIRE(pump([&] { return evaluate("window.touch||null") == "[160,90]"; }));
+    // The app dismisses through the callback: the page leaves fullscreen and hide is reported.
+    f.On(custom_callback, "onCustomViewHidden", "()V");
+    REQUIRE(pump([&] { return hidden == 1; }));
+    CHECK(evaluate("[v.webkitDisplayingFullscreen,getComputedStyle(v).position]") == "[false,\"static\"]");
+    f.On(view, "setVisibility", "(I)V", {VmValue::Int(0)});
+    evaluate("v.webkitEnterFullscreen();0");
+    REQUIRE(pump([&] { return shown == 2; }));
+    evaluate("v.webkitExitFullscreen();0");
+    REQUIRE(pump([&] { return hidden == 2; }));
+    evaluate("document.body.webkitRequestFullscreen();0");
+    settle();
+    CHECK(shown == 2);
+    const auto degraded = std::string(ogplay::core::kUiDegradedWarningPrefix) + "WebView.elementFullscreen";
+    CHECK(std::ranges::any_of(f.ledger.Warnings(), [&](const auto& warning) { return warning.id == degraded; }));
+    // Entering fullscreen and then navigating away also reports the hide.
+    evaluate("v.webkitEnterFullscreen();0");
+    REQUIRE(pump([&] { return shown == 3; }));
+
+    // Default path: ROM JsDialogHelper shows the API19 unload dialog.
+    unload_mode = 0;
+    const auto windows =
+        f.Static("Landroid/view/WindowManagerGlobal;", "getInstance", "()Landroid/view/WindowManagerGlobal;").ref;
+    const auto views_field =
+        f.linker.FindFieldRecursive(f.model.ObjectClass(windows), "mViews", "Ljava/util/ArrayList;");
+    REQUIRE(views_field);
+    const auto views = VmObjectRef{f.model.InstanceSlots(windows)[f.linker.Field(*views_field).slot].bits};
+    const auto click = [&](int button) {
+        const auto before = f.On(views, "size", "()I").AsInt();
+        load(b);
+        REQUIRE(pump([&] { return f.On(views, "size", "()I").AsInt() > before; }));
+        const auto decor = f.On(views, "get", "(I)Ljava/lang/Object;", {VmValue::Int(before)}).ref;
+        const auto message = f.On(decor, "findViewById", "(I)Landroid/view/View;", {VmValue::Int(16908299)}).ref;
+        REQUIRE(message.IsValid());
+        const auto text = f.On(message, "getText", "()Ljava/lang/CharSequence;").ref;
+        CHECK(f.vm.StringUtf8(f.On(text, "toString", "()Ljava/lang/String;").ref) ==
+              "leave-attr\n\nAre you sure you want to navigate away from this page?");
+        const auto target = f.On(decor, "findViewById", "(I)Landroid/view/View;", {VmValue::Int(button)}).ref;
+        REQUIRE(target.IsValid());
+        CHECK(f.vm.StringUtf8(
+                  f.On(f.On(target, "getText", "()Ljava/lang/CharSequence;").ref, "toString", "()Ljava/lang/String;")
+                      .ref) == (button == 16908313 ? "Leave this Page" : "Stay on this Page"));
+        CHECK(f.On(target, "performClick", "()Z").AsInt() == 1);
+    };
+    click(16908314);
+    settle();
+    CHECK_FALSE(finished);
+    CHECK(evaluate("location.pathname") == "\"/unload/a.html\"");
+    CHECK(hidden == 2);
+    click(16908313);
+    REQUIRE(pump([&] { return finished; }));
+    CHECK(finished_url == b);
+    CHECK(hidden == 3);
+    CHECK(unloads == 4);
+
+    // A page without handlers navigates without a callback; client confirm proceeds.
+    unload_mode = 2;
+    load(a);
+    REQUIRE(pump([&] { return finished; }));
+    CHECK(unloads == 4);
+    load(b);
+    REQUIRE(pump([&] { return finished; }));
+    CHECK(unloads == 5);
+    CHECK(finished_url == b);
+    f.On(view, "destroy", "()V");
+}

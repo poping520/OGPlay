@@ -11,6 +11,7 @@
 #include <array>
 #include <atomic>
 #include <charconv>
+#include <chrono>
 #include <deque>
 #include <map>
 #include <mutex>
@@ -80,8 +81,15 @@ struct Failure {
     const char* reason{"connection cancelled or malformed"};
 };
 
-void Pause() {
-    hal::SleepPreciseNs(5'000'000);
+// An idle keep-alive connection is closed after this, or earlier when the
+// connection limit is reached and a new client is waiting in the backlog.
+constexpr auto kIdleKeepAlive = std::chrono::seconds(60);
+
+std::unique_ptr<hal::HostWaiter> NewWaiter() {
+    int error{};
+    auto waiter = hal::CreateHostWaiter(&error);
+    if (!waiter) throw std::runtime_error("WebView proxy waiter setup failed");
+    return waiter;
 }
 }  // namespace
 
@@ -124,6 +132,23 @@ struct ProxyView::State {
     std::set<std::string> ssl_allowed;
     bool ssl_cancelled{};
     std::function<void()> wake;
+    // Waiters of connections that served this view; replies and Cancel wake them.
+    std::vector<std::weak_ptr<hal::HostWaiter>> waiters;
+
+    void Attach(const std::shared_ptr<hal::HostWaiter>& waiter) {
+        std::lock_guard lock(mutex);
+        for (auto it = waiters.begin(); it != waiters.end();) {
+            const auto live = it->lock();
+            if (live == waiter) return;
+            it = live ? it + 1 : waiters.erase(it);
+        }
+        waiters.push_back(waiter);
+    }
+
+    void WakeLocked() {
+        for (const auto& weak : waiters)
+            if (const auto waiter = weak.lock()) waiter->Wake();
+    }
 
     void Event(hal::WebContentEvent event) {
         std::lock_guard lock(mutex);
@@ -144,6 +169,7 @@ void ProxyView::Cancel() {
     state->waiting.clear();
     state->events.clear();
     state->wake = {};
+    state->WakeLocked();
 }
 
 void ProxyView::ClearSslPreferences() {
@@ -176,8 +202,10 @@ void ProxyView::Resource(std::string id, std::string mime, std::string encoding,
                          bool streamed) {
     std::lock_guard lock(state->mutex);
     auto it = state->waiting.find(id);
-    if (it != state->waiting.end())
+    if (it != state->waiting.end()) {
         it->second = State::Response{std::move(mime), std::move(encoding), std::move(data), false, streamed, {}};
+        state->WakeLocked();
+    }
 }
 
 void ProxyView::Reply(std::string id, bool proceed) {
@@ -186,28 +214,51 @@ void ProxyView::Reply(std::string id, bool proceed) {
     if (it != state->waiting.end()) {
         if (!proceed) state->ssl_cancelled = true;
         it->second = State::Response{{}, {}, {}, proceed, false, {}};
+        state->WakeLocked();
     }
 }
 
 struct Proxy::Core {
     net::GuestNetworkStack& network;
+    std::size_t max_connections;
     std::unique_ptr<hal::HostLoopbackListener> listener;
     hal::HostTlsIdentity identity;
     hal::WebContentProxy config;
     std::atomic<bool> stopped{};
     std::atomic<std::uint64_t> sequence{};
+    std::atomic<std::uint64_t> wakeups{};
     std::mutex mutex;
     std::vector<std::weak_ptr<ProxyView::State>> views;
+    std::shared_ptr<hal::HostWaiter> accept_waiter;
     std::unique_ptr<hal::HostThread> accept_thread;
 
-    struct Worker {
-        std::shared_ptr<std::atomic<bool>> done;
+    // One accepted client connection served by its own thread.
+    struct Connection {
+        std::shared_ptr<hal::HostWaiter> waiter{NewWaiter()};
+        // Set by the worker while it waits for the next keep-alive request.
+        std::atomic<bool> idle{};
+        // Set by the accept thread: close at (or while in) the idle point.
+        std::atomic<bool> reclaim{};
+        std::atomic<bool> done{};
+        std::atomic<std::int64_t> idle_since{};
+        // Worker thread only: unread client bytes were seen by a peek, or the
+        // client hung up while such bytes were still unread.
+        bool client_pending{};
+        bool client_hangup{};
         std::unique_ptr<hal::HostThread> thread;
     };
 
-    std::vector<Worker> workers;  // Accept thread only, joined after accept stops.
+    std::mutex connections_mutex;
+    std::vector<std::shared_ptr<Connection>> connections;
 
-    explicit Core(net::GuestNetworkStack& net) : network(net) {}
+    Core(net::GuestNetworkStack& net, std::size_t limit) : network(net), max_connections(limit) {}
+
+    bool Wait(hal::HostWaiter& waiter, std::span<hal::HostWaitItem> items,
+              std::optional<std::chrono::milliseconds> timeout = std::nullopt) {
+        const auto woken = waiter.Wait(items, timeout);
+        ++wakeups;
+        return woken;
+    }
 
     void Log(std::string_view message, std::vector<core::LogField> fields = {}) {
         if (auto logger = network.Config().logger)
@@ -239,36 +290,38 @@ struct Proxy::Core {
 };
 
 namespace {
+using Connection = Proxy::Core::Connection;
+
 // Nonblocking transport. Each direction has one bounded TLS record buffer;
 // slow peers stop reads upstream instead of growing a response in memory.
+// Every wait is a readiness wait on the client and upstream sockets plus the
+// connection's waiter, which replies, View close and Stop wake.
 class Stream {
 public:
     Proxy::Core& core;
+    Connection& connection;
     hal::HostSocket& client;
-    int descriptor{-1};
+    std::unique_ptr<net::ServiceStream> service;
     std::shared_ptr<ProxyView::State> owner;
     std::unique_ptr<hal::HostTlsSession> tls;
     bool upstream{};
 
-    Stream(Proxy::Core& core, hal::HostSocket& socket, bool up = false) : core(core), client(socket), upstream(up) {}
+    Stream(Proxy::Core& core, Connection& connection, hal::HostSocket& socket, bool up = false)
+        : core(core), connection(connection), client(socket), upstream(up) {}
 
     ~Stream() { Close(); }
 
     void Close() {
         tls.reset();
-        if (descriptor >= 0) {
-            try {
-                core.network.FileSystem().Close(descriptor);
-            } catch (...) {
-            }
-            descriptor = -1;
-        }
+        service.reset();
     }
 
     bool Cancelled() {
-        if (core.stopped || (owner && owner->closed)) return true;
+        if (core.stopped || (owner && owner->closed) || connection.client_hangup) return true;
+        if (connection.client_pending) return false;
         std::array<std::byte, 1> peek{};
         const auto count = client.Receive(peek, true);
+        if (count > 0) connection.client_pending = true;
         return count == 0 || (count < 0 && count != -11 && count != -4);
     }
 
@@ -276,14 +329,33 @@ public:
         if (Cancelled()) throw Failure{};
     }
 
+    // Waits for this stream's direction, a client close or a wake. Pending
+    // client bytes are not watched (they stay readable) until they are read.
+    void Await(bool read, bool write) {
+        std::array<hal::HostWaitItem, 2> items{};
+        std::size_t count{};
+        if (upstream) {
+            if (auto* socket = service ? service->ReadinessSocket() : nullptr)
+                items[count++] = {socket, nullptr, read, write, {}};
+            if (!connection.client_pending) items[count++] = {&client, nullptr, true, false, {}};
+        } else {
+            items[count++] = {&client, nullptr, read || !connection.client_pending, write, {}};
+        }
+        core.Wait(*connection.waiter, std::span(items).first(count));
+        for (const auto& item : std::span(items).first(count))
+            if (item.socket == &client && (item.ready.hangup || item.ready.error) && connection.client_pending)
+                connection.client_hangup = true;
+    }
+
     std::int64_t RawRead(std::span<std::byte> data) {
-        return upstream ? core.network.Receive(descriptor, data, net::kMsgDontWait, nullptr)
-                        : client.Receive(data, false);
+        if (upstream) return service ? service->Receive(data) : -9;
+        const auto n = client.Receive(data, false);
+        if (n > 0) connection.client_pending = false;
+        return n;
     }
 
     std::int64_t RawWrite(std::span<const std::byte> data) {
-        return upstream ? core.network.Send(descriptor, data, net::kMsgDontWait | net::kMsgNoSignal, nullptr)
-                        : client.Send(data);
+        return upstream ? (service ? service->Send(data) : -9) : client.Send(data);
     }
 
     void WireWrite(std::span<const std::byte> data) {
@@ -293,7 +365,7 @@ public:
             if (n > 0)
                 data = data.subspan(static_cast<std::size_t>(n));
             else if (n == -11 || n == -4)
-                Pause();
+                Await(false, true);
             else
                 throw Failure{};
         }
@@ -315,7 +387,7 @@ public:
                 const auto n = RawRead(data);
                 if (n == -11 || n == -4) {
                     if (!wait) return -11;
-                    Pause();
+                    Await(true, false);
                     continue;
                 }
                 if (n < 0) throw Failure{};
@@ -331,7 +403,7 @@ public:
                 tls->PushWire(std::span(wire).first(static_cast<std::size_t>(r)));
             else if (r == -11 || r == -4) {
                 if (!wait) return -11;
-                Pause();
+                Await(true, false);
             } else if (!r)
                 return 0;
             else
@@ -366,10 +438,32 @@ public:
             if (r > 0)
                 tls->PushWire(std::span(bytes).first(static_cast<std::size_t>(r)));
             else if (r == -11 || r == -4)
-                Pause();
+                Await(true, false);
             else
                 throw Failure{};
         }
+    }
+
+    // Keep-alive idle point: no request bytes are buffered. Ends on the next
+    // request byte; throws on timeout, reclaim, close or Stop.
+    void AwaitNextRequest() {
+        connection.idle_since = std::chrono::steady_clock::now().time_since_epoch().count();
+        connection.idle = true;
+        core.accept_waiter->Wake();
+        const auto deadline = std::chrono::steady_clock::now() + kIdleKeepAlive;
+        for (;;) {
+            // A reclaimed connection stays marked idle until it is done, so the
+            // accept thread does not reclaim a second one for the same client.
+            if (connection.reclaim) throw Failure{"idle keep-alive connection reclaimed"};
+            Check();
+            if (connection.client_pending) break;
+            const auto left =
+                std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+            if (left.count() <= 0) throw Failure{"idle keep-alive connection timed out"};
+            std::array<hal::HostWaitItem, 1> items{{{&client, nullptr, true, false, {}}}};
+            core.Wait(*connection.waiter, items, left);
+        }
+        connection.idle = false;
     }
 };
 
@@ -513,7 +607,8 @@ ProxyView::State::Response Callback(Stream& stream, const std::string& type, con
                 return result;
             }
         }
-        Pause();
+        // The reply wakes the waiter attached at routing.
+        stream.Await(false, false);
     }
 }
 
@@ -521,17 +616,24 @@ void Connect(Stream& stream, const std::string& host, std::uint16_t port) {
     if (stream.core.network.Mode() != net::NetworkMode::online) throw Failure{};
     auto addresses = stream.core.network.Resolve(host, [&] { return stream.Cancelled(); });
     stream.Check();
+    const std::weak_ptr<hal::HostWaiter> waiter = stream.connection.waiter;
     for (auto address : addresses.addresses) {
         address.port = port;
-        stream.descriptor = stream.core.network.Socket(address.family, net::kSockStream | net::kSockNonBlock, 0);
-        if (stream.descriptor < 0) continue;
-        auto result = stream.core.network.Connect(stream.descriptor, address);
-        while (result == -115 || result == -114) {
+        int error{};
+        stream.service = stream.core.network.OpenServiceStream(
+            address,
+            [waiter] {
+                if (const auto live = waiter.lock()) live->Wake();
+            },
+            &error);
+        if (!stream.service) continue;
+        auto result = stream.service->FinishConnect();
+        while (result == -115) {
             stream.Check();
-            Pause();
-            result = stream.core.network.Connect(stream.descriptor, address);
+            stream.Await(false, true);
+            result = stream.service->FinishConnect();
         }
-        if (!result || result == -106) {
+        if (!result) {
             if (auto logger = stream.core.network.Config().logger)
                 logger->Write(core::LogLevel::info, "runtime.net", "WebView proxy egress connect", {},
                               {{"host", host},
@@ -562,12 +664,18 @@ void Upgrade(Reader& down, Reader& up) {
                 progress = true;
             }
         }
-        if (!progress) Pause();
+        if (progress) continue;
+        std::array<hal::HostWaitItem, 2> items{};
+        std::size_t count{};
+        items[count++] = {&down.stream.client, nullptr, true, false, {}};
+        if (auto* socket = up.stream.service ? up.stream.service->ReadinessSocket() : nullptr)
+            items[count++] = {socket, nullptr, true, false, {}};
+        down.stream.core.Wait(*down.stream.connection.waiter, std::span(items).first(count));
     }
 }
 
-void Serve(Proxy::Core& core, hal::HostSocket& socket) {
-    Stream down(core, socket);
+void Serve(Proxy::Core& core, Connection& connection, hal::HostSocket& socket) {
+    Stream down(core, connection, socket);
     Reader request{down, {}};
     Header connect(request.Until("\r\n\r\n"));
     const auto expected = "Basic " + Base64(Data(core.config.username + ":" + core.config.password));
@@ -597,11 +705,13 @@ void Serve(Proxy::Core& core, hal::HostSocket& socket) {
         request.buffer.clear();
         down.Handshake();
     }
-    Stream up(core, socket, true);
+    Stream up(core, connection, socket, true);
     Reader response{up, {}};
     std::vector<Bytes> chain;
-    bool trust_error{};
+    bool trust_error{}, first = true;
     while (!core.stopped) {
+        if (!first && request.buffer.empty()) down.AwaitNextRequest();
+        first = false;
         Header header(request.Until("\r\n\r\n"));
         auto space = header.first.find(' '), last = header.first.rfind(' ');
         if (space == header.first.npos || space == last) throw Failure{};
@@ -611,6 +721,7 @@ void Serve(Proxy::Core& core, hal::HostSocket& socket) {
         auto url = std::string(websocket ? (secure ? "wss://" : "ws://") : (secure ? "https://" : "http://")) +
                    header.Get("host") + path;
         down.owner = core.Route(url, header.Get("referer"), header.Get("origin"));
+        down.owner->Attach(connection.waiter);
         up.owner = down.owner;
         {
             std::lock_guard lock(down.owner->mutex);
@@ -662,7 +773,7 @@ void Serve(Proxy::Core& core, hal::HostSocket& socket) {
             if (method != "HEAD") down.Write(*replacement.data);
             return;
         }
-        if (up.descriptor < 0) {
+        if (!up.service) {
             core.Log("opening upstream", {{"host", host}, {"port", number}});
             Connect(up, host, static_cast<std::uint16_t>(number));
             if (secure) {
@@ -726,52 +837,101 @@ void Serve(Proxy::Core& core, hal::HostSocket& socket) {
 }
 }  // namespace
 
-Proxy::Proxy(net::GuestNetworkStack& network) : core_(std::make_shared<Core>(network)) {
+namespace {
+void Accept(const std::shared_ptr<Proxy::Core>& owner) {
+    auto& core = *owner;
+    const auto reap = [&] {
+        std::lock_guard lock(core.connections_mutex);
+        for (auto it = core.connections.begin(); it != core.connections.end();) {
+            if ((*it)->done) {
+                (*it)->thread->Join();
+                it = core.connections.erase(it);
+            } else
+                ++it;
+        }
+        return core.connections.size();
+    };
+    while (!core.stopped) {
+        if (reap() >= core.max_connections) {
+            // Backpressure: new clients stay in the listen backlog. When one is
+            // waiting, the longest idle keep-alive connection gives up its slot.
+            std::shared_ptr<Connection> candidate;
+            bool outstanding{};
+            {
+                std::lock_guard lock(core.connections_mutex);
+                for (const auto& connection : core.connections) {
+                    if (connection->done || !connection->idle) continue;
+                    if (connection->reclaim)
+                        outstanding = true;
+                    else if (!candidate || connection->idle_since < candidate->idle_since)
+                        candidate = connection;
+                }
+            }
+            if (outstanding || !candidate) {
+                core.Wait(*core.accept_waiter, {});
+                continue;
+            }
+            std::array<hal::HostWaitItem, 1> items{{{nullptr, core.listener.get(), true, false, {}}}};
+            core.Wait(*core.accept_waiter, items);
+            if (items[0].ready.readable && candidate->idle && !candidate->done) {
+                candidate->reclaim = true;
+                candidate->waiter->Wake();
+            }
+            continue;
+        }
+        std::array<hal::HostWaitItem, 1> items{{{nullptr, core.listener.get(), true, false, {}}}};
+        core.Wait(*core.accept_waiter, items);
+        if (core.stopped || !items[0].ready.readable) continue;
+        int error{};
+        auto socket = core.listener->Accept(&error);
+        if (!socket) {
+            if (error != -11 && error != -4 && error != -13) {
+                // Resource exhaustion keeps the backlog readable; back off once.
+                core.Log("accept failed", {{"errno", static_cast<std::int64_t>(-error)}});
+                core.Wait(*core.accept_waiter, {}, std::chrono::milliseconds(100));
+            }
+            continue;
+        }
+        auto connection = std::make_shared<Connection>();
+        auto client = std::shared_ptr<hal::HostSocket>(std::move(socket));
+        std::lock_guard lock(core.connections_mutex);
+        connection->thread = hal::StartHostThread([owner, connection, client] {
+            try {
+                Serve(*owner, *connection, *client);
+            } catch (const Failure& failure) {
+                if (!owner->stopped) owner->Log("connection ended", {{"reason", std::string(failure.reason)}});
+            } catch (const std::exception& error) {
+                if (!owner->stopped) owner->Log("connection failed", {{"reason", std::string(error.what())}});
+            } catch (...) {
+                if (!owner->stopped) owner->Log("connection ended before completion");
+            }
+            connection->done = true;
+            owner->accept_waiter->Wake();
+        });
+        core.connections.push_back(std::move(connection));
+    }
+}
+}  // namespace
+
+Proxy::Proxy(net::GuestNetworkStack& network, std::size_t max_connections)
+    : core_(std::make_shared<Core>(network, std::max<std::size_t>(max_connections, 1))) {
     auto& core = *core_;
     int error{};
     core.listener = hal::CreateHostLoopbackListener(&error);
     std::string tls_error;
     core.identity = hal::CreateHostTlsIdentity("ogplay-webview.invalid", &tls_error);
     if (!core.listener || core.identity.certificate.empty()) throw std::runtime_error("WebView proxy setup failed");
+    core.accept_waiter = NewWaiter();
     core.config = {core.listener->Port(), Random(), Random(), core.identity.certificate};
-    core.accept_thread = hal::StartHostThread([owner = core_] {
-        auto& core = *owner;
-        while (!core.stopped) {
-            for (auto it = core.workers.begin(); it != core.workers.end();) {
-                if (*it->done) {
-                    it->thread->Join();
-                    it = core.workers.erase(it);
-                } else
-                    ++it;
-            }
-            int error{};
-            auto socket = core.listener->Accept(&error);
-            if (!socket) {
-                Pause();
-                continue;
-            }
-            if (core.workers.size() >= 32) continue;
-            auto done = std::make_shared<std::atomic<bool>>(false);
-            auto connection = std::shared_ptr<hal::HostSocket>(std::move(socket));
-            core.workers.push_back(
-                {done, hal::StartHostThread([owner, connection, done] {
-                     try {
-                         Serve(*owner, *connection);
-                     } catch (const Failure& failure) {
-                         if (!owner->stopped) owner->Log("connection ended", {{"reason", std::string(failure.reason)}});
-                     } catch (const std::exception& error) {
-                         if (!owner->stopped) owner->Log("connection failed", {{"reason", std::string(error.what())}});
-                     } catch (...) {
-                         if (!owner->stopped) owner->Log("connection ended before completion");
-                     }
-                     *done = true;
-                 })});
-        }
-    });
+    core.accept_thread = hal::StartHostThread([owner = core_] { Accept(owner); });
 }
 
 Proxy::~Proxy() {
     Stop();
+}
+
+std::uint64_t Proxy::WakeupCount() const {
+    return core_->wakeups;
 }
 
 hal::WebContentProxy Proxy::Configuration() const {
@@ -789,13 +949,24 @@ std::shared_ptr<ProxyView> Proxy::AddView() {
 void Proxy::Stop() {
     auto& core = *core_;
     if (core.stopped.exchange(true)) return;
+    core.accept_waiter->Wake();
     core.accept_thread->Join();
-    for (auto& worker : core.workers)
-        worker.thread->Join();
-    core.workers.clear();
+    std::vector<std::shared_ptr<Connection>> connections;
+    {
+        std::lock_guard lock(core.connections_mutex);
+        connections.swap(core.connections);
+    }
+    for (const auto& connection : connections)
+        connection->waiter->Wake();
+    for (const auto& connection : connections)
+        connection->thread->Join();
     core.listener.reset();
     std::lock_guard lock(core.mutex);
     for (auto& weak : core.views)
-        if (auto view = weak.lock()) view->closed = true;
+        if (auto view = weak.lock()) {
+            view->closed = true;
+            std::lock_guard guard(view->mutex);
+            view->WakeLocked();
+        }
 }
 }  // namespace ogplay::runtime::webview

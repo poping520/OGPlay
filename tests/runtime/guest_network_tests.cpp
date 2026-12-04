@@ -4,6 +4,7 @@
 #include <doctest/doctest.h>
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -374,4 +375,89 @@ TEST_CASE("NET-06 ARM socket syscalls, select, epoll, fcntl and ioctl share one 
     CHECK(call(6, {static_cast<std::uint32_t>(udp), 0, 0, 0, 0, 0}) == 0);
     CHECK_FALSE(stack.IsSocket(udp));
     CHECK(ledger.Unimplemented().empty());
+}
+
+TEST_CASE("NET-07 service streams stay outside the guest descriptor table") {
+    // In-process loopback peer: data arrives through the wake, not a host socket.
+    NetFixture f;
+    const auto listener = f.stack.Socket(net::kAfInet, net::kSockStream, 0);
+    REQUIRE(f.stack.Bind(listener, Loopback(0)) == 0);
+    REQUIRE(f.stack.Listen(listener, 4) == 0);
+    net::GuestSocketAddress bound;
+    REQUIRE(f.stack.LocalName(listener, bound) == 0);
+    const auto probe = f.stack.Socket(net::kAfInet, net::kSockStream, 0);
+    REQUIRE(probe >= 0);
+    f.vfs.Close(probe);
+    std::atomic<int> wakes{};
+    int error{};
+    auto stream = f.stack.OpenServiceStream(Loopback(bound.port), [&] { ++wakes; }, &error);
+    REQUIRE(stream);
+    CHECK(error == 0);
+    CHECK(stream->ReadinessSocket() == nullptr);
+    CHECK(stream->FinishConnect() == 0);
+    // The service end took no descriptor: the next guest socket reuses the probe's number.
+    const auto server = f.stack.Accept(listener, nullptr, net::kSockNonBlock);
+    REQUIRE(server == probe);
+    std::array<std::byte, 16> buffer{};
+    CHECK(stream->Receive(buffer) == -kEagain);
+    const auto before = wakes.load();
+    CHECK(f.Send(server, "guest") == 5);
+    CHECK(wakes.load() > before);
+    REQUIRE(stream->Receive(buffer) == 5);
+    CHECK(std::string(reinterpret_cast<const char*>(buffer.data()), 5) == "guest");
+    const auto hello = std::string_view("svc");
+    CHECK(stream->Send(std::as_bytes(std::span{hello.data(), hello.size()})) == 3);
+    CHECK(f.Receive(server) == "svc");
+    f.vfs.Close(server);
+    CHECK(stream->Receive(buffer) == 0);
+
+    // Offline: remote destinations are refused like Connect.
+    CHECK_FALSE(f.stack.OpenServiceStream(net::GuestSocketAddress::Inet4({203, 0, 113, 10}, 80), {}, &error));
+    CHECK(error == -kEnetunreach);
+
+    // Stop wakes the service and fails it with EBADF.
+    auto again = f.stack.OpenServiceStream(Loopback(bound.port), [&] { ++wakes; }, &error);
+    REQUIRE(again);
+    const auto stopped = wakes.load();
+    f.stack.Stop();
+    CHECK(wakes.load() > stopped);
+    CHECK(again->Receive(buffer) == -9);
+}
+
+TEST_CASE("NET-08 online service streams use the host egress and expose readiness only") {
+    ogplay::test::host_network::HostTcpServer server([](const std::intptr_t socket) {
+        const auto request = ogplay::test::host_network::HostTcpServer::ReceiveSome(socket);
+        ogplay::test::host_network::HostTcpServer::SendAll(socket, "echo:" + request);
+    });
+    ogplay::test::host_network::RedirectHostNetwork host({"game.test"});
+    NetFixture f(net::NetworkMode::online, &host);
+    const auto probe = f.stack.Socket(net::kAfInet, net::kSockStream, 0);
+    f.vfs.Close(probe);
+    auto address = net::GuestSocketAddress::Inet4(ogplay::test::host_network::kRedirectAddress, server.Port());
+    int error{};
+    auto stream = f.stack.OpenServiceStream(address, {}, &error);
+    REQUIRE(stream);
+    REQUIRE(stream->ReadinessSocket() != nullptr);
+    auto waiter = ogplay::hal::CreateHostWaiter(&error);
+    REQUIRE(waiter);
+    int result = stream->FinishConnect();
+    while (result == -kEinprogress) {
+        std::array<ogplay::hal::HostWaitItem, 1> items{{{stream->ReadinessSocket(), nullptr, false, true, {}}}};
+        static_cast<void>(waiter->Wait(items, 2s));
+        result = stream->FinishConnect();
+    }
+    REQUIRE(result == 0);
+    const auto ping = std::string_view("ping");
+    CHECK(stream->Send(std::as_bytes(std::span{ping.data(), ping.size()})) == 4);
+    std::array<std::byte, 32> buffer{};
+    std::int64_t count = -kEagain;
+    for (int i = 0; i < 10 && count == -kEagain; ++i) {
+        std::array<ogplay::hal::HostWaitItem, 1> items{{{stream->ReadinessSocket(), nullptr, true, false, {}}}};
+        static_cast<void>(waiter->Wait(items, 1s));
+        count = stream->Receive(buffer);
+    }
+    REQUIRE(count == 9);
+    CHECK(std::string(reinterpret_cast<const char*>(buffer.data()), 9) == "echo:ping");
+    CHECK(f.stack.Socket(net::kAfInet, net::kSockStream, 0) == probe);
+    CHECK(server.Accepted() == 1);
 }

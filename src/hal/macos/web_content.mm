@@ -84,6 +84,7 @@ struct Shared {
 @property(nonatomic) BOOL dragging;
 - (void)drain;
 - (void)installScripts:(NSURL*)url entering:(BOOL)entering;
+- (void)beforeUnload:(WKNavigationAction*)action application:(BOOL)application then:(void (^)(BOOL))next;
 - (void)capture;
 - (void)attach;
 - (void)close;
@@ -95,6 +96,45 @@ static NSMapTable<WKWebView*, OGPlayWebContent*>* WebHosts() {
     static NSMapTable* hosts = [NSMapTable weakToWeakObjectsMapTable];
     return hosts;
 }
+
+// WKUIDelegate has no public beforeunload panel, and element fullscreen would
+// move the WKWebView into its own native window. Page-world shims keep both in
+// the document: beforeunload handlers are captured and run once by the
+// navigation decision (beforeUnload:then:), and video fullscreen is a page
+// overlay reported to the upper layer. Only video elements of the main frame
+// enter fullscreen, as in Chromium 30's media-player fullscreen.
+static NSString* const kPageShims =
+    @"(()=>{const W=window;if(W.__ogplayUnload)return;"
+     "const ET=EventTarget.prototype,add=ET.addEventListener,remove=ET.removeEventListener,list=[];"
+     "let own,attr=null,skip=false;for(let o=W;o&&!own;o=Object.getPrototypeOf(o))own=Object.getOwnPropertyDescriptor(o,'onbeforeunload');"
+     "const cap=o=>typeof o==='object'&&o!==null?!!o.capture:!!o,fail=x=>setTimeout(()=>{throw x});"
+     "ET.addEventListener=function(t,l,o){if(this!==W||t!=='beforeunload')return add.call(this,t,l,o);"
+     "if(l&&!list.some(e=>e.l===l&&e.c===cap(o)))list.push({l,c:cap(o),once:!!(o&&typeof o==='object'&&o.once)})};"
+     "ET.removeEventListener=function(t,l,o){if(this!==W||t!=='beforeunload')return remove.call(this,t,l,o);"
+     "const i=list.findIndex(e=>e.l===l&&e.c===cap(o));if(i>=0)list.splice(i,1)};"
+     "try{Object.defineProperty(W,'onbeforeunload',{configurable:true,enumerable:true,get:()=>attr,set:v=>{attr=typeof v==='function'?v:null}})}catch(x){}"
+     "const run=()=>{let value=null;const e=new Event('beforeunload',{cancelable:true});"
+     "Object.defineProperty(e,'returnValue',{get:()=>value===null?'':value,set:v=>{value=v==null?null:String(v)}});"
+     "for(const h of list.slice()){if(h.once)list.splice(list.indexOf(h),1);try{typeof h.l==='function'?h.l.call(W,e):h.l.handleEvent(e)}catch(x){fail(x)}}"
+     "let f=attr;if(!f&&own&&own.get)try{f=own.get.call(W)}catch(x){}"
+     "if(f)try{const r=f.call(W,e);if(r!=null)value=String(r)}catch(x){fail(x)}return value};"
+     "W.__ogplayUnload=probe=>{if(probe===false){skip=false;return null}skip=true;return run()};"
+     "add.call(W,'beforeunload',e=>{e.stopImmediatePropagation();if(skip)skip=false;else run()},true);"
+     "const V=HTMLVideoElement.prototype,E=Element.prototype,post=m=>{try{W.webkit.messageHandlers.interaction.postMessage(JSON.stringify(m))}catch(x){}};"
+     "let full=null,saved=null;"
+     "const leave=notify=>{const v=full;if(!v)return;full=null;if(saved===null)v.removeAttribute('style');else v.setAttribute('style',saved);"
+     "if(notify!==false)post({type:'fullscreen',value:false})};"
+     "const enter=v=>{if(W!==W.top){post({type:'fullscreen-unsupported',value:'subframe'});return}if(full===v)return;if(full)leave(false);"
+     "full=v;saved=v.getAttribute('style');for(const [k,x] of [['position','fixed'],['left','0'],['top','0'],['width','100vw'],['height','100vh'],"
+     "['max-width','none'],['max-height','none'],['margin','0'],['z-index','2147483647'],['background','#000'],['object-fit','contain'],['transform','none']])"
+     "v.style.setProperty(k,x,'important');post({type:'fullscreen',value:true})};"
+     "for(const n of ['webkitEnterFullscreen','webkitEnterFullScreen'])V[n]=function(){enter(this)};"
+     "for(const n of ['webkitExitFullscreen','webkitExitFullScreen'])V[n]=function(){if(full===this)leave()};"
+     "Object.defineProperty(V,'webkitDisplayingFullscreen',{configurable:true,get(){return full===this}});"
+     "Object.defineProperty(V,'webkitSupportsFullscreen',{configurable:true,get(){return W===W.top}});"
+     "for(const n of ['webkitRequestFullscreen','webkitRequestFullScreen'])E[n]=function(){if(this instanceof HTMLVideoElement)enter(this);"
+     "else post({type:'fullscreen-unsupported',value:'element'})};"
+     "W.__ogplayFullscreenExit=()=>leave()})();";
 
 @implementation OGPlayWebContent
 
@@ -277,6 +317,55 @@ static NSMapTable<WKWebView*, OGPlayWebContent*>* WebHosts() {
         self.state->Event("storage", {}, Utf8(message.body));
 }
 
+// Chromium 30 runs beforeunload for every main-frame navigation that replaces
+// the document (application loads, reload, history, links, forms), after the
+// shouldOverrideUrlLoading decision, and prompts whenever returnValue is set.
+// The reported URL is WebContents::GetURL(): the pending entry for application
+// loads, the committed page for navigations the page started.
+- (void)beforeUnload:(WKNavigationAction*)action application:(BOOL)application then:(void (^)(BOOL))next {
+    NSURL* from = self.web.URL;
+    NSURL* to = action.request.URL;
+    BOOL sameDocument = NO;
+    if (from && to.fragment && action.navigationType != WKNavigationTypeReload &&
+        ![action.request.HTTPMethod isEqualToString:@"POST"]) {
+        NSURLComponents* a = [NSURLComponents componentsWithURL:from resolvingAgainstBaseURL:NO];
+        NSURLComponents* b = [NSURLComponents componentsWithURL:to resolvingAgainstBaseURL:NO];
+        a.fragment = nil;
+        b.fragment = nil;
+        sameDocument = a.URL && [a.URL isEqual:b.URL];
+    }
+    if (self.closed || !from || !action.targetFrame.mainFrame || sameDocument) {
+        next(!self.closed);
+        return;
+    }
+    __weak OGPlayWebContent* weakSelf = self;
+    [self.web evaluateJavaScript:@"window.__ogplayUnload?window.__ogplayUnload():null"
+               completionHandler:^(id value, NSError*) {
+                   OGPlayWebContent* live = weakSelf;
+                   if (!live || live.closed) {
+                       next(NO);
+                       return;
+                   }
+                   if (![value isKindOfClass:NSString.class]) {
+                       next(YES);
+                       return;
+                   }
+                   NSString* key = [NSString stringWithFormat:@"%lu", (unsigned long)++live.sequence];
+                   NSString* target = to.absoluteString;
+                   NSString* reported = application ? target : from.absoluteString;
+                   live.replies[key] = ^(NSString* reply) {
+                       OGPlayWebContent* current = weakSelf;
+                       if (!reply && current && !current.closed) {
+                           [current.web evaluateJavaScript:@"window.__ogplayUnload&&window.__ogplayUnload(false)"
+                                         completionHandler:nil];
+                           current.state->Event("unload-cancelled", {}, Utf8(target));
+                       }
+                       next(reply != nil);
+                   };
+                   live.state->Event("beforeunload", Utf8(key), Utf8(value), Utf8(reported));
+               }];
+}
+
 - (void)webView:(WKWebView*)web
     decidePolicyForNavigationAction:(WKNavigationAction*)action
                     decisionHandler:(void (^)(WKNavigationActionPolicy))handler {
@@ -298,20 +387,41 @@ static NSMapTable<WKWebView*, OGPlayWebContent*>* WebHosts() {
     }
     BOOL application = self.appNavigation && [self.appNavigation isEqualToString:url];
     if (application) self.appNavigation = nil;
+    __weak OGPlayWebContent* weakSelf = self;
     if (application || [action.request.HTTPMethod isEqualToString:@"POST"] || [scheme isEqualToString:@"about"] ||
         [scheme isEqualToString:@"data"]) {
-        self.inlineNavigation = NO;
-        [self installScripts:action.request.URL entering:YES];
-        handler(WKNavigationActionPolicyAllow);
+        [self beforeUnload:action
+               application:application
+                      then:^(BOOL proceed) {
+                          OGPlayWebContent* live = weakSelf;
+                          if (!proceed || !live || live.closed) {
+                              handler(WKNavigationActionPolicyCancel);
+                              return;
+                          }
+                          live.inlineNavigation = NO;
+                          [live installScripts:action.request.URL entering:YES];
+                          handler(WKNavigationActionPolicyAllow);
+                      }];
         return;
     }
     NSString* key = [NSString stringWithFormat:@"%lu", (unsigned long)++self.sequence];
-    __weak OGPlayWebContent* weakSelf = self;
     self.decisions[key] = ^(WKNavigationActionPolicy policy) {
         OGPlayWebContent* live = weakSelf;
-        if (policy == WKNavigationActionPolicyAllow && live && !live.closed)
-            [live installScripts:action.request.URL entering:YES];
-        handler(live && !live.closed ? policy : WKNavigationActionPolicyCancel);
+        if (policy != WKNavigationActionPolicyAllow || !live || live.closed) {
+            handler(WKNavigationActionPolicyCancel);
+            return;
+        }
+        [live beforeUnload:action
+               application:NO
+                      then:^(BOOL proceed) {
+                          OGPlayWebContent* current = weakSelf;
+                          if (!proceed || !current || current.closed) {
+                              handler(WKNavigationActionPolicyCancel);
+                              return;
+                          }
+                          [current installScripts:action.request.URL entering:YES];
+                          handler(WKNavigationActionPolicyAllow);
+                      }];
     };
     self.state->Event("navigation", Utf8(key), Utf8(url), action.targetFrame.mainFrame ? "main" : "subframe");
 }
@@ -1023,8 +1133,8 @@ public:
 
             NSString* script = [NSString
                 stringWithFormat:
-                    @"Object.defineProperty(window,'devicePixelRatio',{get:()=>%g});%@;const dirty=()=>window.webkit.messageHandlers.dirty.postMessage(0);addEventListener('load',dirty,true);addEventListener('scroll',dirty);addEventListener('resize',dirty);new MutationObserver(dirty).observe(document,{subtree:true,childList:true,attributes:true,characterData:true});const raf=requestAnimationFrame.bind(window);window.requestAnimationFrame=f=>raf(t=>{f(t);dirty()});for(const name of ['fillRect','clearRect','strokeRect','drawImage','fill','stroke','fillText','strokeText','putImageData']){const f=CanvasRenderingContext2D.prototype[name];CanvasRenderingContext2D.prototype[name]=function(...a){const r=f.apply(this,a);dirty();return r}}let animating=false;const animations=()=>{dirty();if(document.getAnimations().some(a=>a.playState==='running'))raf(animations);else animating=false};for(const e of ['animationstart','transitionrun'])addEventListener(e,()=>{if(!animating){animating=true;raf(animations)}},true);",
-                    static_cast<double>(density), Text(document_script)];
+                    @"%@Object.defineProperty(window,'devicePixelRatio',{get:()=>%g});%@;const dirty=()=>window.webkit.messageHandlers.dirty.postMessage(0);addEventListener('load',dirty,true);addEventListener('scroll',dirty);addEventListener('resize',dirty);new MutationObserver(dirty).observe(document,{subtree:true,childList:true,attributes:true,characterData:true});const raf=requestAnimationFrame.bind(window);window.requestAnimationFrame=f=>raf(t=>{f(t);dirty()});for(const name of ['fillRect','clearRect','strokeRect','drawImage','fill','stroke','fillText','strokeText','putImageData']){const f=CanvasRenderingContext2D.prototype[name];CanvasRenderingContext2D.prototype[name]=function(...a){const r=f.apply(this,a);dirty();return r}}let animating=false;const animations=()=>{dirty();if(document.getAnimations().some(a=>a.playState==='running'))raf(animations);else animating=false};for(const e of ['animationstart','transitionrun'])addEventListener(e,()=>{if(!animating){animating=true;raf(animations)}},true);",
+                    kPageShims, static_cast<double>(density), Text(document_script)];
             h.documentScript = script;
             [h installScripts:h.web.URL entering:NO];
             h.dirty = YES;

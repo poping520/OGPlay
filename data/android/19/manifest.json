@@ -345,13 +345,13 @@
   },
   "boot_classpath": {
     "path": "framework/bootdex.jar",
-    "size": 8143674,
-    "sha256": "71903d8f84fa9dce7b025acd392fb7a2ca9d56547b1be117c7f4105ea5bd3777",
+    "size": 8146962,
+    "sha256": "ebcdf8e038abc9d2d38d635b96e6c93eeb1bfacf6d12dd73f5de4048f73645c3",
     "dex": [
       {
         "entry": "classes.dex",
-        "size": 210140,
-        "sha256": "1d90430bb196774582ceb57b1159a793c87cb538d4a5febc8b97e28955b83728",
+        "size": 213428,
+        "sha256": "9e808f5d69a96db793e9e46b365c19276586d761f0c713477ab84f8472e341ee",
         "sources": {
           "roots": [
             "src/guest/crypto/java",
@@ -361,7 +361,7 @@
             "src/guest/xml/java",
             "src/guest/zip/java"
           ],
-          "sha256": "087a9cdb1013aff402f99d111511822b96ca8e95c1ea977fd2adc3072219889e",
+          "sha256": "d19463c636a3e2111fc4e4111265f96dc18c9ab9e04200ecafbb11eef30372d3",
           "javac": "17.0.18",
           "android_jar_sha256": "4032a201eeb1d0430c7d9f1075151dd280427de5ca9e36f734f464ab605cb690",
           "d8_sha256": "d9e6acde0cb6f2453d6835b52c31d2066054394fb79e91115dd4978bde6afd16"
@@ -398,6 +398,8 @@
         "source": "bouncycastle.jar",
         "source_project": "platform/external/bouncycastle",
         "source_sha256": "a849c4c9c99886ff63007b43ca9f470d83e686bc3a53d472d9c3a3df872d3a14",
+        "notice": "notices/boot-classpath.txt",
+        "notice_sha256": "c1949eb855f2c00ed5dbf0d345cd1cc549cac15fd070687d7e40992682a6ce60"
       },
       {
         "entry": "classes6.dex",
@@ -430,6 +432,8 @@
         "source": "telephony-common.jar",
         "source_project": "platform/frameworks/opt/telephony",
         "source_sha256": "b1e4f98857dd07d9fa7bc1d6c2d6cdb49d41adc2973533db3982ef0d5348a908",
+        "notice": "notices/boot-classpath.txt",
+        "notice_sha256": "c1949eb855f2c00ed5dbf0d345cd1cc549cac15fd070687d7e40992682a6ce60"
       },
       {
         "entry": "classes10.dex",

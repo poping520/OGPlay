@@ -49,6 +49,11 @@
   返回非阻塞 HostSocket；认证由 runtime 负责。普通出口不监听、
   不读取宿主网卡与代理设置；宿主侧系统代理/TUN 对其透明生效。
   可取消的名字解析在 macOS 使用公开 CFHost run-loop 查询，取消后撤销 client/调度，不遗留调用方线程。
+- `HostWaiter` / `CreateHostWaiter`：本 HAL 宿主 socket 与回环监听者的可取消就绪等待，带唤醒通道；
+  `Wake` 任意线程可调、只发信号且至多累积一次，`Wait` 在就绪、唤醒或超时（可无限）时返回并填写各项就绪。
+  POSIX 用 poll 加非阻塞 self-pipe，Windows 用 WSAEventSelect 与手动重置事件。装饰 socket 经
+  `HostSocket::ReadinessTarget` 转交被包装的系统 socket，其他实现抛 invalid_argument；不暴露原生句柄。
+  监听者 backlog 为 SOMAXCONN。
 - `HostTlsSession` / `CreateHostTlsSession`：OpenSSL 3.5 LTS（`third_party/openssl-prebuilt` 静态 SDK）
   的客户端 TLS 引擎，内存 BIO 交换密文，不验证对端、不接触 socket；TLSv1.2 为最高启用版本时同时
   提供 TLS 1.3，SECLEVEL 1，SNI 仅用于域名，意外 EOF 按正常关闭。read/write 以 -2/-3 报 WANT。

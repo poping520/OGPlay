@@ -1,5 +1,6 @@
 #pragma once
 #include "ogplay/hal/web_content.h"
+#include <cstdint>
 #include <memory>
 #include <span>
 #include <string_view>
@@ -27,11 +28,15 @@ public:
 
 class Proxy {
 public:
-    explicit Proxy(net::GuestNetworkStack& network);
+    // At most `max_connections` clients are served at once; further ones wait
+    // in the listen backlog, and an idle keep-alive connection yields its slot.
+    explicit Proxy(net::GuestNetworkStack& network, std::size_t max_connections = 32);
     ~Proxy();
     hal::WebContentProxy Configuration() const;
     std::shared_ptr<ProxyView> AddView();
     void Stop();
+    // Readiness waits that returned so far (diagnostics: idle must not grow it).
+    [[nodiscard]] std::uint64_t WakeupCount() const;
     struct Core;
 
 private:

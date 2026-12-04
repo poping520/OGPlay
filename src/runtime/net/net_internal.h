@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -140,12 +141,22 @@ struct GuestNetworkStack::Core final {
     // Bound inet ports by (socket type, port); IPv4 and IPv6 share them.
     std::map<std::pair<int, std::uint16_t>, std::weak_ptr<SocketState>> inet_ports;
     std::uint16_t next_ephemeral{32768};
+    // Wake signals of open service streams (OpenServiceStream); each only signals.
+    std::vector<std::weak_ptr<std::function<void()>>> service_wakes;
 
     // After Stop the VFS may already be retiring the descriptors; only
     // stack waiters are woken then.
     void NotifyLocked() {
         changed.notify_all();
         if (!stopped.load()) vfs.NotifyReadiness();
+        for (auto it = service_wakes.begin(); it != service_wakes.end();) {
+            if (const auto wake = it->lock()) {
+                (*wake)();
+                ++it;
+            } else {
+                it = service_wakes.erase(it);
+            }
+        }
     }
 };
 

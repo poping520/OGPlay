@@ -86,6 +86,8 @@ public:
         return inner_->Wait(read, write, timeout);
     }
 
+    hal::HostSocket& ReadinessTarget() override { return inner_->ReadinessTarget(); }
+
 private:
     static hal::HostSocketAddress Redirect(hal::HostSocketAddress address) {
         if (address.family == hal::HostAddressFamily::inet &&

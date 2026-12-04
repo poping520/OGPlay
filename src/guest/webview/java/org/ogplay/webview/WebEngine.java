@@ -14,11 +14,15 @@ interface WebEngine {
         void hostEvent(String type, String value, String detail, ScriptResult reply);
         void interaction(String message);
         void dialog(int type, String message, ScriptResult result);
+        // A beforeunload handler set returnValue; result is non-null to leave the page.
+        void beforeUnload(String message, String url, ScriptResult result);
         void pageStarted(String url);
         void progressChanged(int progress);
         void titleChanged(String title);
         void receivedError(int code, String description, String url);
         void pageFinished(String url);
+        // A new engine frame exists; a fullscreen custom View redraws.
+        void frameAvailable();
     }
 
     interface WindowResult {
@@ -59,5 +63,9 @@ interface WebEngine {
     void visibilityChanged();
     void draw(android.graphics.Canvas canvas);
     boolean touch(android.view.MotionEvent event);
+    // Video fullscreen custom View: the page frame fitted into width x height.
+    void drawFullscreen(android.graphics.Canvas canvas, int width, int height);
+    boolean touchFullscreen(android.view.MotionEvent event, int width, int height);
+    void exitFullscreen();
     void focus(boolean focused);
 }

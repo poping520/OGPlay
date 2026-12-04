@@ -75,6 +75,8 @@ final class HostWebEngine implements WebEngine, Runnable {
     private Bitmap bitmap;
     private int[] pixels;
     private String current;
+    private String committed;
+    private boolean fullscreen;
     private String currentLoadUrl;
     private boolean stopped;
     private boolean loading;
@@ -169,7 +171,9 @@ final class HostWebEngine implements WebEngine, Runnable {
             "for(const level of ['log','debug','info','warn','error']){const original=console[level];console[level]=function(...args){window.webkit.messageHandlers.interaction.postMessage(JSON.stringify({type:'console',level,message:args.map(String).join(' '),source:location.href,line:0}));return original.apply(this,args)}};";
         nativeDataCommand("autoWindows", Boolean.toString(settings.getJavaScriptCanOpenWindowsAutomatically()));
         nativeDataCommand("multipleWindows", Boolean.toString(settings.supportMultipleWindows()));
-        nativeConfigure(width, height, density, view.getVisibility() == View.VISIBLE, settings.getJavaScriptEnabled(),
+        // A fullscreen custom View keeps showing engine frames while the app hides the WebView.
+        nativeConfigure(width, height, density, view.getVisibility() == View.VISIBLE || fullscreen,
+                        settings.getJavaScriptEnabled(),
                         settings.getUserAgentString(), script);
     }
 
@@ -198,6 +202,44 @@ final class HostWebEngine implements WebEngine, Runnable {
                                                         view.getScrollX() + view.getWidth(),
                                                         view.getScrollY() + view.getHeight()),
                               null);
+    }
+
+    // Letterbox transform from the WebView frame to a width x height custom View.
+    private android.graphics.Matrix fullscreenMatrix(int w, int h) {
+        android.graphics.Matrix matrix = new android.graphics.Matrix();
+        int vw = Math.max(1, view.getWidth()), vh = Math.max(1, view.getHeight());
+        float scale = Math.min((float)w / vw, (float)h / vh);
+        matrix.setScale(scale, scale);
+        matrix.postTranslate((w - vw * scale) / 2, (h - vh * scale) / 2);
+        return matrix;
+    }
+
+    @Override
+    public void drawFullscreen(Canvas canvas, int w, int h) {
+        canvas.drawColor(0xff000000);
+        if (bitmap == null || destroyed) return;
+        canvas.save();
+        canvas.concat(fullscreenMatrix(w, h));
+        canvas.drawBitmap(bitmap, null, new android.graphics.Rect(0, 0, view.getWidth(), view.getHeight()), null);
+        canvas.restore();
+    }
+
+    @Override
+    public boolean touchFullscreen(MotionEvent event, int w, int h) {
+        android.graphics.Matrix inverse = new android.graphics.Matrix();
+        if (!fullscreenMatrix(w, h).invert(inverse)) return false;
+        MotionEvent mapped = MotionEvent.obtain(event);
+        mapped.transform(inverse);
+        try {
+            return touch(mapped);
+        } finally {
+            mapped.recycle();
+        }
+    }
+
+    @Override
+    public void exitFullscreen() {
+        executeJavaScript("window.__ogplayFullscreenExit&&window.__ogplayFullscreenExit()", null);
     }
 
     @Override
@@ -521,6 +563,13 @@ final class HostWebEngine implements WebEngine, Runnable {
             });
             return;
         }
+        if (type.equals("unload-cancelled")) {
+            // beforeunload kept the page: drop the pending application navigation.
+            current = committed;
+            currentLoadUrl = null;
+            target = -1;
+            return;
+        }
         if (type.equals("degraded")) {
             Log.w(TAG, e[2]);
             return;
@@ -578,6 +627,10 @@ final class HostWebEngine implements WebEngine, Runnable {
                     contentHeight = value.optInt("height");
                 }
                 if (kind.equals("scale")) pageScale = (float)value.getDouble("value");
+                if (kind.equals("fullscreen") && fullscreen != value.optBoolean("value")) {
+                    fullscreen = value.optBoolean("value");
+                    configure();
+                }
                 if (kind.equals("editable")) {
                     editable = true;
                     editableType = value.optString("value", "text");
@@ -603,6 +656,18 @@ final class HostWebEngine implements WebEngine, Runnable {
                 public void run() {
                     String reply = bridge.invoke(request);
                     if (!destroyed) nativeReply(replyKey, reply);
+                }
+            });
+            return;
+        }
+        if (type.equals("beforeunload")) {
+            final String replyKey = key;
+            String page = guestUrl(e[3]);
+            if (displayUrls.containsKey(page)) page = displayUrls.get(page);
+            events.beforeUnload(e[2], page, new ScriptResult() {
+                @Override
+                public void complete(String value) {
+                    if (!destroyed) nativeReply(replyKey, value);
                 }
             });
             return;
@@ -634,6 +699,13 @@ final class HostWebEngine implements WebEngine, Runnable {
         if (type.equals("started")) {
             loading = true;
             current = url;
+            committed = url;
+            if (fullscreen) {
+                // The new document has no fullscreen element.
+                fullscreen = false;
+                configure();
+                events.interaction("{\"type\":\"fullscreen\",\"value\":false}");
+            }
             events.pageStarted(url);
             return;
         }
@@ -710,6 +782,7 @@ final class HostWebEngine implements WebEngine, Runnable {
             }
             bitmap.setPixels(pixels, 2, pixels[0], 0, 0, pixels[0], pixels[1]);
             view.invalidate();
+            events.frameAvailable();
             return;
         }
         if (type.equals("unavailable")) {

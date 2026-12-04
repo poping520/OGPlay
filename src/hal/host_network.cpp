@@ -5,6 +5,8 @@
 #include <cstring>
 #include <limits>
 #include <mutex>
+#include <stdexcept>
+#include <vector>
 #if defined(__APPLE__)
 #include <CFNetwork/CFNetwork.h>
 #endif
@@ -393,6 +395,8 @@ public:
 #endif
     }
 
+    [[nodiscard]] NativeSocket Native() const { return socket_; }
+
 private:
     int Name(HostSocketAddress& address, const bool peer) {
         sockaddr_storage storage{};
@@ -416,6 +420,8 @@ public:
     ~LoopbackListener() override { CloseNative(socket_); }
 
     std::uint16_t Port() const override { return port_; }
+
+    [[nodiscard]] NativeSocket Native() const { return socket_; }
 
     std::unique_ptr<HostSocket> Accept(int* error) override {
         sockaddr_storage peer{};
@@ -444,6 +450,146 @@ private:
     NativeSocket socket_;
     std::uint16_t port_;
 };
+
+NativeSocket NativeOf(const HostWaitItem& item) {
+    if (item.listener != nullptr && item.socket == nullptr)
+        if (const auto* listener = dynamic_cast<const LoopbackListener*>(item.listener)) return listener->Native();
+    if (item.socket != nullptr && item.listener == nullptr)
+        if (const auto* socket = dynamic_cast<const SystemSocket*>(&item.socket->ReadinessTarget()))
+            return socket->Native();
+    throw std::invalid_argument("HostWaiter item is not a socket of this HAL");
+}
+
+#if defined(_WIN32)
+// Waits on WSA events bound to each socket plus one manual-reset wake event.
+// WSAEventSelect records an already-satisfied condition when it is armed,
+// so the zero-time WSAPoll sample before arming does not race the wait.
+class WindowsWaiter final : public HostWaiter {
+public:
+    explicit WindowsWaiter(HANDLE wake) : wake_(wake) {}
+
+    ~WindowsWaiter() override { CloseHandle(wake_); }
+
+    WindowsWaiter(const WindowsWaiter&) = delete;
+    WindowsWaiter& operator=(const WindowsWaiter&) = delete;
+
+    void Wake() override { SetEvent(wake_); }
+
+    bool Wait(std::span<HostWaitItem> items, std::optional<std::chrono::milliseconds> timeout) override {
+        if (items.size() + 1 > MAXIMUM_WAIT_OBJECTS) throw std::invalid_argument("HostWaiter has too many items");
+        std::vector<NativeSocket> natives;
+        natives.reserve(items.size());
+        for (const auto& item : items)
+            natives.push_back(NativeOf(item));
+        const auto sample = [&] {
+            bool any{};
+            if (items.empty()) return any;
+            std::vector<WSAPOLLFD> entries(items.size());
+            for (std::size_t i = 0; i < items.size(); ++i) {
+                entries[i].fd = natives[i];
+                entries[i].events =
+                    static_cast<SHORT>((items[i].read ? POLLRDNORM : 0) | (items[i].write ? POLLWRNORM : 0));
+            }
+            const auto result = WSAPoll(entries.data(), static_cast<ULONG>(entries.size()), 0);
+            for (std::size_t i = 0; i < items.size(); ++i) {
+                const auto revents = result > 0 ? entries[i].revents : 0;
+                auto& ready = items[i].ready;
+                ready = {};
+                ready.readable = (revents & (POLLRDNORM | POLLRDBAND)) != 0;
+                ready.writable = (revents & POLLWRNORM) != 0;
+                ready.error = (revents & (POLLERR | POLLNVAL)) != 0;
+                ready.hangup = (revents & POLLHUP) != 0;
+                any = any || ready.readable || ready.writable || ready.error || ready.hangup;
+            }
+            return any;
+        };
+        bool woken = WaitForSingleObject(wake_, 0) == WAIT_OBJECT_0;
+        if (!woken && !sample()) {
+            std::vector<HANDLE> handles{wake_};
+            std::vector<WSAEVENT> events;
+            for (std::size_t i = 0; i < items.size(); ++i) {
+                auto event = WSACreateEvent();
+                if (event == WSA_INVALID_EVENT) break;
+                long mask = FD_CLOSE;
+                if (items[i].read) mask |= FD_READ | FD_ACCEPT;
+                if (items[i].write) mask |= FD_WRITE | FD_CONNECT;
+                WSAEventSelect(natives[i], event, mask);
+                events.push_back(event);
+                handles.push_back(event);
+            }
+            const DWORD milliseconds =
+                timeout ? static_cast<DWORD>(std::clamp<std::int64_t>(timeout->count(), 0, INFINITE - 1)) : INFINITE;
+            WaitForMultipleObjects(static_cast<DWORD>(handles.size()), handles.data(), FALSE, milliseconds);
+            for (std::size_t i = 0; i < events.size(); ++i) {
+                WSAEventSelect(natives[i], nullptr, 0);
+                WSACloseEvent(events[i]);
+            }
+            woken = WaitForSingleObject(wake_, 0) == WAIT_OBJECT_0;
+            sample();
+        }
+        if (woken) ResetEvent(wake_);
+        return woken;
+    }
+
+private:
+    HANDLE wake_;
+};
+#else
+// poll(2) over the sockets and the read end of a nonblocking self-pipe.
+class PipeWaiter final : public HostWaiter {
+public:
+    PipeWaiter(int read, int write) : read_(read), write_(write) {}
+
+    ~PipeWaiter() override {
+        ::close(read_);
+        ::close(write_);
+    }
+
+    PipeWaiter(const PipeWaiter&) = delete;
+    PipeWaiter& operator=(const PipeWaiter&) = delete;
+
+    void Wake() override {
+        const char byte = 1;
+        while (::write(write_, &byte, 1) < 0 && errno == EINTR) {
+        }
+    }
+
+    bool Wait(std::span<HostWaitItem> items, std::optional<std::chrono::milliseconds> timeout) override {
+        std::vector<pollfd> entries(items.size() + 1);
+        entries[0].fd = read_;
+        entries[0].events = POLLIN;
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            entries[i + 1].fd = NativeOf(items[i]);
+            entries[i + 1].events = static_cast<short>((items[i].read ? POLLIN : 0) | (items[i].write ? POLLOUT : 0));
+        }
+        const int milliseconds =
+            timeout ? static_cast<int>(std::clamp<std::int64_t>(timeout->count(), 0, std::numeric_limits<int>::max()))
+                    : -1;
+        // EINTR returns early; callers re-check their state and wait again.
+        const auto result = ::poll(entries.data(), static_cast<nfds_t>(entries.size()), milliseconds);
+        const bool woken = result > 0 && (entries[0].revents & POLLIN) != 0;
+        if (woken) {
+            std::array<char, 64> drain{};
+            while (::read(read_, drain.data(), drain.size()) > 0) {
+            }
+        }
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            const auto revents = result > 0 ? entries[i + 1].revents : 0;
+            auto& ready = items[i].ready;
+            ready = {};
+            ready.readable = (revents & POLLIN) != 0;
+            ready.writable = (revents & POLLOUT) != 0;
+            ready.error = (revents & (POLLERR | POLLNVAL)) != 0;
+            ready.hangup = (revents & POLLHUP) != 0;
+        }
+        return woken;
+    }
+
+private:
+    int read_;
+    int write_;
+};
+#endif
 
 class SystemNetwork final : public HostNetwork {
 public:
@@ -592,13 +738,42 @@ std::unique_ptr<HostLoopbackListener> CreateHostLoopbackListener(int* error) {
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     AddressLength length = sizeof(address);
     if (!SetNonBlockingNative(socket) || ::bind(socket, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0 ||
-        ::listen(socket, 32) != 0 || ::getsockname(socket, reinterpret_cast<sockaddr*>(&address), &length) != 0) {
+        ::listen(socket, SOMAXCONN) != 0 ||
+        ::getsockname(socket, reinterpret_cast<sockaddr*>(&address), &length) != 0) {
         if (error) *error = Failure();
         CloseNative(socket);
         return {};
     }
     if (error) *error = 0;
     return std::make_unique<LoopbackListener>(socket, ntohs(address.sin_port));
+}
+
+std::unique_ptr<HostWaiter> CreateHostWaiter(int* error) {
+#if defined(_WIN32)
+    auto wake = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (wake == nullptr) {
+        if (error) *error = -kLinuxEnomem;
+        return {};
+    }
+    if (error) *error = 0;
+    return std::make_unique<WindowsWaiter>(wake);
+#else
+    int ends[2]{};
+    if (::pipe(ends) != 0) {
+        if (error) *error = Failure();
+        return {};
+    }
+    for (const auto end : ends)
+        if (fcntl(end, F_SETFL, fcntl(end, F_GETFL, 0) | O_NONBLOCK) != 0 || fcntl(end, F_SETFD, FD_CLOEXEC) != 0) {
+            const auto failure = Failure();
+            ::close(ends[0]);
+            ::close(ends[1]);
+            if (error) *error = failure;
+            return {};
+        }
+    if (error) *error = 0;
+    return std::make_unique<PipeWaiter>(ends[0], ends[1]);
+#endif
 }
 
 std::unique_ptr<HostNetwork> CreateSystemHostNetwork() {

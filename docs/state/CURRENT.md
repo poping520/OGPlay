@@ -113,7 +113,7 @@ Java EGL 生产者与会话 Clock 双向同步。My Boy! 的浏览器、GLES/输
   - APK native 库映像改为共享不可变缓冲，inventory 各副本与 `/data/app-lib` VFS 文件共用一份：Wild Blood 菜单（120 FPS 限帧）进程 footprint 约 1170→950 MB，帧率不变。
   - `UObject::execLetBool` 读 0x64 的间歇首错已定位为游戏自身的线程竞争（[应用差异](KNOWN-ISSUES.md#title-validation)），
     不是模拟层错误；派发线程与 API 19 一致，未加修复。当前制品无插桩菜单累计 800 秒未复现。
-- WebView 的 macOS 宿主渲染/JS/本地资源/点击已接入，Island 与 Inotia3 原页面可见；W1 尚未完成，
-  完全遮挡动画节拍、完整 viewport/触摸/数据一致性等见 [WebView 任务](../tasks/WEBVIEW-HOST.md)。其他平台回退；TextToSpeech 未实现。
+- WebView 的 macOS W1–W3 已收口（边界见 [guest/webview](../../src/guest/webview/MODULE.md)），Island xpromo→开场、
+  Inotia3 联网新闻经代理显示；Windows/Android 为 [W4 任务](../tasks/WEBVIEW-HOST.md)，其他平台回退；TextToSpeech 未实现。
 - NDK Looper 支持 pipe 的 ident 和 callback 轮询；非 pipe fd、完整 mmap/lock 待验收。网络见 [runtime/net](../../src/runtime/net/MODULE.md)：
   默认离线，联网经宿主出口与宿主 TLS；Angry Birds、AC Pirates 的网络首错待复测。

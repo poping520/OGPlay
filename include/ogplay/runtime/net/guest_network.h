@@ -19,6 +19,7 @@
 
 namespace ogplay::hal {
 class HostNetwork;
+class HostSocket;
 }
 
 namespace ogplay::core {
@@ -106,6 +107,23 @@ struct GuestNetworkConfig final {
     core::Logger* logger{};
 };
 
+// Outbound stream of an in-process host service (the WebView proxy upstream).
+// It never enters the guest descriptor table, so the guest cannot see, close or
+// inherit it, and it uses no descriptor number. Every call is nonblocking and
+// returns >= 0 or a negative Linux errno; after Stop every call fails EBADF.
+class ServiceStream {
+public:
+    virtual ~ServiceStream() = default;
+    // 0 once connected, -EINPROGRESS while the host handshake is pending.
+    [[nodiscard]] virtual int FinishConnect() = 0;
+    [[nodiscard]] virtual std::int64_t Send(std::span<const std::byte> bytes) = 0;
+    // 0 at end of stream, -EAGAIN when nothing is buffered.
+    [[nodiscard]] virtual std::int64_t Receive(std::span<std::byte> bytes) = 0;
+    // The host socket, for readiness waits only; null when the peer is an
+    // in-process loopback listener (its changes arrive through the wake).
+    [[nodiscard]] virtual hal::HostSocket* ReadinessSocket() = 0;
+};
+
 class GuestNetworkStack final {
 public:
     GuestNetworkStack(VirtualFileSystem& vfs, GuestNetworkConfig config);
@@ -141,6 +159,13 @@ public:
     // Numeric names, the API19 hosts file entries, then (online only) the host resolver.
     [[nodiscard]] GuestResolveResult Resolve(std::string_view name, const std::function<bool()>& cancelled = {});
     [[nodiscard]] std::optional<std::string> ReverseLookup(const GuestSocketAddress& address);
+
+    // Service egress with the same policy and runtime.net logging as Connect:
+    // loopback reaches in-process listeners, other addresses need online mode.
+    // `wake` is called from any thread, possibly with stack locks held, when an
+    // in-process peer changes or the stack stops; it must only signal.
+    [[nodiscard]] std::unique_ptr<ServiceStream> OpenServiceStream(const GuestSocketAddress& address,
+                                                                   std::function<void()> wake, int* error);
 
     // Fails every blocked or later operation; used by session teardown.
     void Stop();

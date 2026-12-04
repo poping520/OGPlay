@@ -4,6 +4,7 @@
 #include "ogplay/core/json.h"
 #include "ogplay/core/logger.h"
 #include "web_content_capture.h"
+#include "host_events.h"
 
 #include <SDL3/SDL.h>
 #include <WebView2EnvironmentOptions.h>
@@ -42,6 +43,7 @@ bool IsUiThread() {
 std::mutex queue_mutex;
 std::deque<std::function<void()>> ui_queue;
 std::atomic<unsigned> retiring_environments{};
+std::atomic_uint active_web_contents{};
 
 void Trace(const std::string& message) {
     static const bool enabled = HostEnvironmentValue("OGPLAY_WEBVIEW_TRACE") == "1";
@@ -144,6 +146,7 @@ void Main(std::function<void()> fn) {
         std::lock_guard lock(queue_mutex);
         ui_queue.push_back(std::move(fn));
     }
+    WakeWebContentUi();
     // WebView2 forbids reentrant teardown in its callbacks. Always defer even
     // on the STA: a late CookieManager/controller completion may release its
     // last owner here after a VM has already cancelled the request.
@@ -525,7 +528,9 @@ class WindowsWebContent final : public WebContent {
     }
 
 public:
-    explicit WindowsWebContent(std::shared_ptr<Host> host) : host_(std::move(host)), state_(host_->state) {}
+    explicit WindowsWebContent(std::shared_ptr<Host> host) : host_(std::move(host)), state_(host_->state) {
+        active_web_contents.fetch_add(1, std::memory_order_relaxed);
+    }
 
     ~WindowsWebContent() override {
         {
@@ -537,6 +542,7 @@ public:
         }
         auto host = std::move(host_);
         Main([host] { host->Close(); });
+        active_web_contents.fetch_sub(1, std::memory_order_relaxed);
     }
 
     void Load(std::string url, std::string headers, std::optional<std::vector<std::byte>> post) override {
@@ -1736,6 +1742,14 @@ std::unique_ptr<WebContent> CreateWebContent(bool network, std::shared_ptr<WebCo
     }
     EngineLog("engine=WebView2 capture=Windows.Graphics.Capture");
     return std::make_unique<WindowsWebContent>(host);
+}
+
+bool CanServiceWebContentEvents() {
+    return IsUiThread() && active_web_contents.load(std::memory_order_relaxed) != 0;
+}
+
+void DrainWebContentUi() {
+    DrainUi();
 }
 
 void PumpWebContentEvents() {

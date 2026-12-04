@@ -116,5 +116,6 @@ Java EGL 生产者与会话 Clock 双向同步。My Boy! 的浏览器、GLES/输
 - WebView 的 macOS W1–W3 已收口（边界见 [guest/webview](../../src/guest/webview/MODULE.md)），Island xpromo→开场、
   Inotia3 联网新闻经代理显示；Windows WebView2/WGC 与代理、存储、输入定向已通过，原 APK 路径可达，明确差异与剩余边界见 [WebView 契约](../../src/guest/webview/MODULE.md)；Android 普通持久沙盒的宿主 WebView/随机回环认证代理已接入，AVD 定向通过、debug 包已安装，原 APK Island 离线 xpromo→Play Now 船只开场、Inotia3 中文协议滚动→同意→代理新闻→标题均已达并正常退出（证据 `.local/webview-host-android/`）；private/临时沙盒因已加载 profile 删除失败而回退，Linux 暂缓；TextToSpeech 未实现。
   macOS 主循环在 WebContent 存活时于空闲等待服务宿主 run loop；Island 1.3 Release 三轮 splash→web 从约 4.95 秒降到 3.88–3.92 秒，Play Now→开场与正常退出通过，证据 `.local/webview-runloop-idle/`。
+  Windows 同等空闲事件等待已接线（高精度 timer 与独立入队唤醒），尚未在 Windows 编译/实测；Android 回包经独立主 Looper，不需改动等待实现。
 - NDK Looper 支持 pipe 的 ident 和 callback 轮询；非 pipe fd、完整 mmap/lock 待验收。网络见 [runtime/net](../../src/runtime/net/MODULE.md)：
   默认离线，联网经宿主出口与宿主 TLS；Angry Birds、AC Pirates 的网络首错待复测。

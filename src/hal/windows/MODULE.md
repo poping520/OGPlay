@@ -81,6 +81,15 @@ SDL 主线程派发与 PumpWebContentEvents/AwaitIdle 承接任务及消息泵�
 创建有 10 秒 Clock 截止；回复/资源/JavaBridge 独立于普通 Script 排序，不进入 guest VM。
 同步 JavaBridge 沿用 prompt + deferral，ROM IO、View 与 JavaBridge 线程语义不变。
 
+`WaitHostEvents`（`host_events.cpp`）仅在同一 IsUiThread 判定且有存活 WebContent 时，于空闲等待中
+排空 UI 任务并经 PeekMessageW/TranslateMessage/DispatchMessageW 分发消息；不调用 SDL PollEvents 或 guest。
+每轮用统一 Clock 重算剩余时间，最多等待 4 ms，距期限不足 1.5 ms 后以 SleepPreciseNs 补足。
+线程内复用高精度 waitable timer，以负的 100 ns 相对到期值设置；MsgWaitForMultipleObjectsEx 同时等 timer、
+auto-reset 入队 event 和 QS_ALLINPUT（MWMO_INPUTAVAILABLE），不用毫秒超时控制切片精度。
+SDL_RunOnMainThread 仅在 SDL 自己等待且设置 wakeup_window 时 PostMessage，故 Main 入队另行 SetEvent；
+Main 在 UI 线程也始终延迟执行，等待只由回调外的主循环空闲点调用。无 WebContent、非 UI 线程、短等待或
+高精度 timer/唤醒 event 不可用时直接精确 sleep；计时设置/等待失败也退回 sleep。不影响原有 PumpWebContentEvents 的清理泵。
+
 每个 guest 进程的 store 与认证代理一起存活到 VM teardown；环境参数不可变，不能在 CookieManager
 先创建环境之后更换代理。普通 profile 在可信沙盒根的 `.ogplay-webview2/`（不映射到 guest 路径），
 不使用用户浏览器或启动器的数据。private profile 使用 InPrivate；临时沙盒在 OS 临时目录建立专用环境，

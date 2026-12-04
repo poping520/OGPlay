@@ -23,6 +23,7 @@ Java 引擎只在 `android/app`，本模块通过 JNI 传递 UTF-8 命令、拥�
 不暴露平台句柄。创建与普通操作排到 Android 主 Looper，创建 View 的等待由上层释放 VM execution lock；
 存储创建只异步排队，不在仍持 VM 锁的工厂中等待。宿主回调不进入 guest；空队列变非空只调用 SetEventWake。
 JavaBridge 用 addJavascriptInterface 的宿主后台线程等待值型回复，回复、资源、导航决策与销毁绕过普通命令队列。
+资源回包经 JNI Send→command→UI.post，在独立于 SDL 游戏线程的 Android 主 Looper 完成 shouldInterceptRequest 的 future；不经 SDL 帧节拍等待，因此 WaitHostEvents 保持 SleepPreciseNs。
 JNI 回调按代际注册表找实例，销毁完成所有未决等待、移除脚本与接口，再释放 WebView/Presentation/VirtualDisplay/ImageReader。
 
 截图承载是私有 VirtualDisplay + 不可聚焦的 Presentation + RGBA ImageReader，不创建物理显示器上的网页叠层，

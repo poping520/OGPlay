@@ -33,14 +33,17 @@ Activity pause/resume 与 guest pause 共同控制可见性/媒体和页面 shim
 
 ProxyController 是 :game 进程级配置，一个进程只运行一个游戏，随机回环地址、端口、凭据与 realm 在 VM 生命周期固定。
 加载前等待 setProxyOverride 完成；removeImplicitRules 取消隐式回环旁路，不加 DIRECT。
-认证只在 host/realm 精确匹配时应答，已应答过的代际再次挑战即 cancel；不写 WebViewDatabase。
+认证只在 host/realm 精确匹配且 useHttpAuthUsernamePassword 为真（本请求 first attempt）时应答；
+本请求凭据被拒后的挑战 cancel 并记结构化警告，不以代际限制其他请求/profile；不写 WebViewDatabase。
 本监听地址的任何端口在 shouldInterceptRequest 直接拒绝，重定向与 ws 未经过该回调时由共享代理兜底。
-内存代理证书仅 DER 完全一致放行；其他 SSL 错误转 guest Handler，上游证书校验与决策仍归 runtime/webview。
+内存代理证书通过公开 getX509Certificate/getEncoded 取 DER，仅完全一致放行；其他 SSL 错误转 guest Handler，上游证书校验与决策仍归 runtime/webview。
 
 普通 profile 使用 MULTI_PROFILE，身份由可信沙盒绝对路径与沙盒内随机 marker 派生；数据实际在应用私有的
 app_webview_ogplay-game，独立于启动器默认数据目录。WebView 124 的 deleteProfile 不允许删除本进程已加载的 profile，
 即使所有 WebView 已销毁仍抛 IllegalStateException；因此 private/临时沙盒工厂明确不可用，交上层 NoWebEngine 并记账。
-启动初始化只清理 OGPlay 自有 ogplay-tmp-* 残留，不读取/删除持久 profile 或启动器 store。
+首次加载 profile 前读取应用私有目录的原子登记表，按规范化沙盒路径/marker 清理失效的自有持久 profile 和
+ogplay-tmp-* 残留；保护当前 profile，未登记的持久 profile 只在使用时补登记。登记表损坏时保留持久 profile；
+删除失败记警告、继续启动且本次不加载失败项，不触及启动器 store。
 
 ## 测试
 

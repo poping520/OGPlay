@@ -3,7 +3,6 @@ package org.poping520.ogplay.game;
 import android.app.Activity;
 import android.graphics.Bitmap;
 import android.net.Uri;
-import android.net.http.SslCertificate;
 import android.net.http.SslError;
 import android.os.*;
 import android.util.Base64;
@@ -26,7 +25,6 @@ public final class HostWebContent {
     private static final Set<Store> STORES = new HashSet<>();
     private static boolean lifecyclePaused;
     private static String proxyIdentity;
-    private static boolean proxyAnswered;
     private static CompletableFuture<Void> proxyReady;
     private final Activity activity;
     private final Store store;
@@ -82,7 +80,7 @@ public final class HostWebContent {
         String host = config.optString("host");
         if (!host.startsWith("127.") || host.startsWith("127.0.0.") || config.optInt("port") == 0 || identity.isEmpty() || config.optString("realm").isEmpty())
             throw new IllegalArgumentException("Invalid WebView loopback proxy identity");
-        proxyIdentity = identity; proxyAnswered = false; proxyReady = new CompletableFuture<>();
+        proxyIdentity = identity; proxyReady = new CompletableFuture<>();
         ProxyConfig proxy = new ProxyConfig.Builder().addProxyRule(host + ":" + config.optInt("port")).removeImplicitRules().build();
         ProxyController.getInstance().setProxyOverride(proxy, UI::post, () -> proxyReady.complete(null));
     }
@@ -90,7 +88,7 @@ public final class HostWebContent {
     /** Storage creation only queues UI work: the caller may still own the guest execution lock. */
     public static Object createStore(Activity activity, long token, byte[] bytes) {
         Store store = new Store(token, json(bytes));
-        UI.post(() -> store.initialize());
+        UI.post(() -> store.initialize(activity));
         return store;
     }
     public static Object createContent(Activity activity, long token, Object storage, byte[] bytes) throws Exception {
@@ -108,10 +106,10 @@ public final class HostWebContent {
         WebContentProfiles.Entry entry;
         boolean failed, closed;
         Store(long token, JSONObject configuration) { this.token = token; this.configuration = configuration; }
-        void initialize() {
+        void initialize(Activity activity) {
             try {
                 if (configuration.optString("directory").isEmpty()) throw new UnsupportedOperationException("Loaded WebView profiles cannot be deleted in-process");
-                entry = WebContentProfiles.acquire(configuration.optString("directory"));
+                entry = WebContentProfiles.acquire(activity, configuration.optString("directory"));
                 configureProxy(configuration);
                 STORES.add(this);
             } catch (Exception error) { failed = true; log(error.toString()); }
@@ -311,8 +309,16 @@ public final class HostWebContent {
         @Override public void onReceivedHttpAuthRequest(WebView view, HttpAuthHandler handler, String host, String realm) {
             JSONObject proxy = store.configuration;
             if (host.equals(proxy.optString("host")) && realm.equals(proxy.optString("realm"))) {
-                if (proxyAnswered) handler.cancel();
-                else { proxyAnswered = true; handler.proceed(proxy.optString("username"), proxy.optString("password")); }
+                boolean first = handler.useHttpAuthUsernamePassword();
+                String audit = "{\"event\":\"webview.proxy.auth\",\"profile\":" + JSONObject.quote(store.entry.name)
+                    + ",\"first_attempt\":" + first + "}";
+                if (first) {
+                    Log.i("OGPlayWebView", audit);
+                    handler.proceed(proxy.optString("username"), proxy.optString("password"));
+                } else {
+                    Log.w("OGPlayWebView", audit);
+                    handler.cancel();
+                }
                 return;
             }
             String id = key();
@@ -328,7 +334,13 @@ public final class HostWebContent {
             } catch (JSONException error) { handler.cancel(); replies.remove(id); }
         }
         @Override public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
-            byte[] der = SslCertificate.saveState(error.getCertificate()).getByteArray("x509-certificate");
+            byte[] der = null;
+            try {
+                java.security.cert.X509Certificate certificate = error.getCertificate() == null ? null : error.getCertificate().getX509Certificate();
+                if (certificate != null) der = certificate.getEncoded();
+            } catch (java.security.cert.CertificateEncodingException failure) {
+                Log.w("OGPlayWebView", "{\"event\":\"webview.certificate.encoding_failed\"}");
+            }
             byte[] trusted = Base64.decode(store.configuration.optString("certificate"), Base64.DEFAULT);
             if (der != null && Arrays.equals(der, trusted)) handler.proceed();
             else {

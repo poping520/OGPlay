@@ -43,6 +43,10 @@ Android 宿主工程（Gradle 根），只含 Java 外壳和打包配置。C++ �
   取消位，返回键或点外部即选它。关闭确认另有“回到游戏库”（中性按钮）：`showLibrary` 以启动器的 launch intent 把其任务带到前台，游戏留在后台运行。
 - 仅宿主 WebView 是调用 Android framework 运行 guest 内容的例外，限于 HAL 离屏网页接口；其他 guest 能力仍不走宿主 framework，guest 仍只看到 API 19。
 
+明文 HTTP 因 guest 旧网页需要而对整个应用开放（usesCleartextTraffic=true）。公开 network security config
+只有应用/域名规则，不能按 :game 进程或 WebView 实例限定；guest 域名不固定，不能用白名单代替。启动器只加载
+私有 https 源、更新检查只用 HTTPS，不发起明文请求；网页外链由外部浏览器处理。
+
 ## 验证
 
 `./gradlew assembleDebug` 产出 APK，再用 `zipalign -c -P 16` 检查 16 KB 对齐。运行行为需要
@@ -50,9 +54,11 @@ AVD 或真机，见 [当前限制](../docs/state/KNOWN-ISSUES.md#title-validatio
 
 Debug 构建启用 `OGPLAY_ANDROID_WEBVIEW_SELFTEST`，可把单个 `--webview-selftest=online` 或
 `--webview-selftest=offline` 参数传给非导出的 GameActivity；只运行宿主 fixture，不运行 guest APK、
-不修改游戏库。结果写 HostUserDataDirectory 下 `webview-selftest-<mode>.json`。Release 不编入该入口。
+不修改游戏库。在线自检还验证两个持久 profile 的独立认证及错误凭据防循环。结果写 HostUserDataDirectory 下 `webview-selftest-<mode>.json`。Release 不编入该入口。
 
 可执行自检入口：`python3 tools/android/webview_selftest.py --serial <avd> --out .local/webview-host-android`。
 仅接收显式 AVD，要求 userdebug 的 adb root；发现已有 :game 进程则拒绝运行，不替换正在运行的游戏。
+默认 both 模式随后以独立 debug-only Activity 在 :game 冷进程验证登记表/持久数据保留与清理，仅使用自检专用目录，
+登记表损坏测试结束后恢复原登记表；Release 不包含此 Activity。
 平台无关代理/HostWaiter/NET 可单独构建 `ogplay_android_webview_tests`，把二进制及其动态依赖推至 AVD 的
 临时目录，以 `-tc='*WebView*,NET-07*,NET-08*'` 运行，不使用 instrumentation。

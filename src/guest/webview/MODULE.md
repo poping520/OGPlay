@@ -182,20 +182,23 @@ ImageReader 读回，最高 30 FPS，再经 guest Bitmap/Canvas 合成；没有�
 
 HTTP(S)/ws/wss 经进程级 ProxyController（公开 AndroidX WebKit API）进入 runtime/webview：
 每生命周期随机 127/8 地址（避开 127.0.0.0/24）、端口、realm 与凭据；取消回环隐式旁路且无 DIRECT 回退。
-只有认证 host/realm 完全相等才应答代理凭据，同代际再次挑战取消，不写宿主 WebViewDatabase；
+只有认证 host/realm 完全相等且本请求是 first attempt 才应答代理凭据；凭据被拒后的重试取消并记警告，
+不同请求/profile 可各自认证，不写宿主 WebViewDatabase；
 其他认证交 guest。监听地址的所有端口在宿主资源拦截与共享代理出口前拒绝，不调用 guest 回调。
-内存代理叶证书按 DER 完全一致放行，其他证书错误交 guest；上游 SSL 仍由代理经宿主根/主机名校验，
+内存代理叶证书通过公开 getX509Certificate/getEncoded 取 DER，完全一致才放行；取证书/编码失败转 guest，其他证书错误交 guest；上游 SSL 仍由代理经宿主根/主机名校验，
 proceed/cancel 作用于代理持有的上游请求。WebView 本身不能提供 challenge 端口和代理/源站标识，
 随机地址保留与自指向禁入共同构成代理身份绑定，不使用 host+固定 realm 守卫。
 
 普通 View 共享本沙盒专用 MULTI_PROFILE，Cookie API 与页面读写同一 profile。
 宿主 WebView 数据不能放入沙盒，实际写在应用私有 app_webview_ogplay-game；启动器用独立进程/默认数据目录。
-沙盒中的 marker 与规范化绝对路径决定 profile，复制到不同路径不复制宿主存储；删除沙盒后的旧持久 profile
-不会即时删除。与 macOS 一样，不保证外部删除沙盒后宿主无残余。
+沙盒中的 marker 与规范化绝对路径决定 profile，复制到不同路径不复制宿主存储。应用私有登记表记录 profile
+与规范化路径/marker；下次 :game 冷启动首次加载 profile 前，清理沙盒路径消失或 marker 不符的已登记旧 profile，
+当前 profile 永远受保护。未登记的旧 profile 在首次使用时补登记，从未再使用的保留；登记表损坏/缺失时保守少删。
+删除失败记结构化警告，继续启动、本次不加载该项，不保证所有宿主文件即时无残余。
 临时 profile 会短暂写入应用私有目录，没有内存存储模式；在 WebView 124 实测中，全部 View 销毁后
 ProfileStore.deleteProfile 仍因已加载 profile 抛 IllegalStateException，只能在下次冷启动且加载前清理。
 因此按准入条件，private View、无持久沙盒及临时沙盒明确回退 NoWebEngine 并记账，不创建新的临时磁盘数据。
-启动初始化清理自有 ogplay-tmp-* 残留；持久 localStorage/Cookie/IndexedDB 的隔离与保留、重启清理已用平台原型验证，
+启动初始化清理自有 ogplay-tmp-* 残留，失败不阻止其他 profile 使用；持久 localStorage/Cookie/IndexedDB 的隔离与保留、重启清理已用平台原型验证，
 同进程会话结束删除这一条件未通过，不能宣称临时宿主存储可用。
 
 本地导航映射到仅由宿主拦截处理的私有 https origin，再还原为 ogfile/ogcontent 交 guest 读取；

@@ -359,6 +359,25 @@ OGPLAYCORE_API int RunAndroidWebViewSelfTest(std::string_view mode) {
             channel->SetMainUrl(tls_url, true);
             web->Load(tls_url, "", {});
             report.Check("upstream_ssl_proceed", until([&] { return finished && title == "tls"; }) && ssl_events > 0);
+            // A second persistent profile has its own Chromium auth cache, in the same :game process.
+            web.reset();
+            storage.reset();
+            const auto second = directory.parent_path() / "webview-selftest-profile-second";
+            std::filesystem::create_directories(second);
+            storage = hal::CreateWebContentStorage(second.string(), config);
+            web = hal::CreateWebContent(true, storage, config);
+            report.Check("second_profile_engine", web != nullptr);
+            web->Configure(400, 240, 2, true, true, "OGPlay fixture", "");
+            finished = false;
+            title.clear();
+            channel->SetMainUrl(url + "/second", true);
+            web->Load(url + "/second", "", {});
+            report.Check("second_profile_http", until([&] { return finished && title == "fixture"; }));
+            finished = false;
+            title.clear();
+            channel->SetMainUrl(tls_url, true);
+            web->Load(tls_url, "", {});
+            report.Check("second_profile_https", until([&] { return finished && title == "tls"; }));
             ssl_proceed = false;
             channel->ClearSslPreferences();
             finished = false;
@@ -366,6 +385,26 @@ OGPLAYCORE_API int RunAndroidWebViewSelfTest(std::string_view mode) {
             channel->SetMainUrl(tls_url + "cancel", true);
             web->Load(tls_url + "cancel", "", {});
             report.Check("upstream_ssl_cancel", until([&] { return failed; }) && ssl_events > 1);
+            web.reset();
+            storage.reset();
+            // Fresh auth cache + wrong password: production proxy returns 407 again.
+            auto rejected = config;
+            rejected.password += "-wrong";
+            const auto third = directory.parent_path() / "webview-selftest-profile-rejected";
+            std::filesystem::create_directories(third);
+            storage = hal::CreateWebContentStorage(third.string(), rejected);
+            web = hal::CreateWebContent(true, storage, rejected);
+            report.Check("rejected_profile_engine", web != nullptr);
+            web->Configure(400, 240, 2, true, true, "OGPlay fixture", "");
+            failed = false;
+            finished = false;
+            title.clear();
+            channel->SetMainUrl(url + "/rejected", true);
+            web->Load(url + "/rejected", "", {});
+            const bool error_page = until([&] { return finished && title == "Webpage not available"; });
+            const auto error_text = evaluate("document.body.innerText");
+            report.Check("rejected_credentials_error", error_page && (error_text.find("ERR_") != std::string::npos ||
+                                                                      error_text.find("407") != std::string::npos));
         }
         report.Check("temporary_fallback", !hal::CreateWebContentStorage({}, config));
         web.reset();

@@ -118,4 +118,9 @@ private:
 // where the host timer allows it.
 void SleepPreciseNs(std::uint64_t duration_ns);
 
+// Waits for duration_ns of host steady time. On macOS's main thread with active WebContent,
+// services the host run loop while idle, then finishes with SleepPreciseNs. Does not poll input
+// or advance guest clocks. Other cases use SleepPreciseNs directly.
+void WaitHostEvents(std::uint64_t duration_ns);
+
 }  // namespace ogplay::hal

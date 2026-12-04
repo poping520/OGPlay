@@ -1,9 +1,17 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
+#include <thread>
+
+#if defined(__APPLE__)
+#include <dispatch/dispatch.h>
+#include "ogplay/hal/web_content.h"
+#endif
 
 #include "ogplay/hal/clock.h"
 
@@ -103,3 +111,60 @@ TEST_CASE("frame pacer without a cap never waits") {
     CHECK(pacer.TryClaim(1));
     ogplay::hal::SleepPreciseNs(0);
 }
+
+TEST_CASE("host event wait preserves the deadline and fixed-step clock") {
+    ogplay::hal::FixedStepClock clock(1, 1'000);
+    ogplay::hal::WaitHostEvents(0);
+#if defined(__APPLE__)
+    std::unique_ptr<ogplay::hal::WebContent> content;
+    SUBCASE("without WebContent") {}
+    SUBCASE("with WebContent") {
+        content = ogplay::hal::CreateWebContent(false);
+        if (!content) {
+            MESSAGE("System WebView unavailable; main run-loop wait requires a WindowServer session");
+            return;
+        }
+    }
+#endif
+    for (const auto duration_ns : {1'000'000ULL, 5'000'000ULL, 16'666'666ULL, 33'333'333ULL}) {
+        std::array<std::uint64_t, 9> samples{};
+        for (auto& elapsed_ns : samples) {
+            const auto started_ns = ogplay::hal::Clock::SteadyTimestampNs();
+            ogplay::hal::WaitHostEvents(duration_ns);
+            elapsed_ns = ogplay::hal::Clock::SteadyTimestampNs() - started_ns;
+            CHECK(elapsed_ns >= duration_ns);
+        }
+        // Host scheduling may delay any one wakeup; typical precision must stay below 1 ms.
+        std::sort(samples.begin(), samples.end());
+        CHECK(samples[samples.size() / 2] < duration_ns + 1'000'000);
+    }
+    std::thread worker([&] { ogplay::hal::WaitHostEvents(2'000'000); });
+    worker.join();
+    CHECK(clock.Ticks() == 0);
+}
+
+#if defined(__APPLE__)
+TEST_CASE("host event wait services the macOS main queue only on the main thread") {
+    auto content = ogplay::hal::CreateWebContent(false);
+    if (!content) {
+        MESSAGE("System WebView unavailable; main-queue test requires a WindowServer session");
+        return;
+    }
+    static bool handled = false;
+    dispatch_async_f(dispatch_get_main_queue(), &handled, [](void* context) { *static_cast<bool*>(context) = true; });
+    std::thread worker([] { ogplay::hal::WaitHostEvents(5'000'000); });
+    worker.join();
+    CHECK_FALSE(handled);
+    ogplay::hal::WaitHostEvents(10'000'000);
+    CHECK(handled);
+
+    content.reset();
+    handled = false;
+    dispatch_async_f(dispatch_get_main_queue(), &handled, [](void* context) { *static_cast<bool*>(context) = true; });
+    ogplay::hal::WaitHostEvents(10'000'000);
+    CHECK_FALSE(handled);
+    // Drain the queued probe before the next test without retaining a WebContent instance.
+    ogplay::hal::PumpWebContentEvents();
+    CHECK(handled);
+}
+#endif

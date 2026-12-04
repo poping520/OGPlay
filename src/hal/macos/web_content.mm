@@ -1,5 +1,6 @@
 #include "ogplay/hal/web_content.h"
 #include "ogplay/hal/host_environment.h"
+#include "host_events.h"
 
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
@@ -7,12 +8,15 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <atomic>
 #include <deque>
 #include <functional>
 #include <mutex>
 #include <unordered_map>
 
 namespace {
+std::atomic_uint active_web_contents{};
+
 NSString* Text(const std::string& s) {
     return [[NSString alloc] initWithBytes:s.data() length:s.size() encoding:NSUTF8StringEncoding];
 }
@@ -1016,6 +1020,7 @@ public:
                                       [host drain];
                                   }];
         });
+        active_web_contents.fetch_add(1, std::memory_order_relaxed);
     }
 
     ~MacWebContent() override {
@@ -1027,6 +1032,7 @@ public:
         }
         auto host = host_;
         Main([host] { [host close]; });
+        active_web_contents.fetch_sub(1, std::memory_order_relaxed);
     }
 
     void Run(std::function<void(OGPlayWebContent*)> fn) {
@@ -1405,6 +1411,10 @@ std::unique_ptr<WebContent> CreateWebContent(bool network_allowed, std::shared_p
 bool WebContentProxySupported() {
     if (@available(macOS 14.0, *)) return true;
     return false;
+}
+
+bool HasActiveWebContent() noexcept {
+    return active_web_contents.load(std::memory_order_relaxed) != 0;
 }
 
 void PumpWebContentEvents() {

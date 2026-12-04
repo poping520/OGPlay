@@ -1130,14 +1130,14 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
                         static_cast<void>(present_latest());
                         publish_session();
                     }
-                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    hal::WaitHostEvents(1'000'000);
                     continue;
                 }
                 if (frame_period_ns != 0U) {
                     // The frame-rate cap paces steps; after a stall resume without a burst.
                     const auto now = hal::Clock::SteadyTimestampNs();
                     if (step_deadline_ns > now)
-                        hal::SleepPreciseNs(step_deadline_ns - now);
+                        hal::WaitHostEvents(step_deadline_ns - now);
                     else if (step_deadline_ns + frame_period_ns < now)
                         step_deadline_ns = now;
                     step_deadline_ns += frame_period_ns;
@@ -1208,7 +1208,7 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
                 if (!mcp_manual_step) quit = true;
             }
             if (ShouldIdleSleepAfterFrameStep(frame_presented)) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                hal::WaitHostEvents(1'000'000);
             }
         }
         if (measure_frames && frame_sample_count) {

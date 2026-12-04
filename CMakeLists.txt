@@ -169,6 +169,7 @@ elseif(APPLE)
         src/hal/macos/file_clone.cpp
         src/hal/macos/diagnostic_trigger.cpp
         src/hal/macos/from_chars.cpp
+        src/hal/macos/host_events.mm
         src/hal/macos/host_environment.cpp
         src/hal/macos/host_read_file.cpp
         src/hal/macos/shared_library.cpp

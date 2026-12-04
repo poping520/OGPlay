@@ -21,6 +21,9 @@
   的 general/hex 契约。
 - 诊断触发使用 `SIGUSR1` 写 nonblocking self-pipe；signal handler 只执行 async-signal-safe
   `write`，输出文件权限替换为 owner read/write。
+- `WaitHostEvents`（`host_events.mm`）仅在有存活 WebContent 且宿主主线程空闲时运行默认模式 CFRunLoop，
+  单次最多等待 4 ms，每处理一个 source 或超时后重算剩余时间，余下约 1 ms 经 SleepPreciseNs 完成；无 WebContent 或非主线程直接 sleep。
+  不调用 SDL PollEvents 或 guest，AppKit/SDL 通知仍排队至下一次 PollEvents 交付。
 
 - RGB 客户端表面存储使用有界尺寸的 BGRA IOSurface，创建/释放只经公共 HAL；
   BGRX/alpha 与绘制语义由 ANGLE 的 GL_RGB 导入处理。

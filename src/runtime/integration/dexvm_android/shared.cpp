@@ -555,6 +555,11 @@ TakeDue(DexVmAndroidContext& context, const dx::VmObjectRef looper, const std::i
         return vm.Call(*dispatch, std::array{dx::VmValue::Ref(work.payload), dx::VmValue::Long(work.timestamp_nanos),
                                              dx::VmValue::Int(0), dx::VmValue::Int(work.what)});
     }
+    if (work.kind == Kind::web_content_event) {
+        if (context.scheduler_shutdown || context.process_stopping) return NormalOutcome();
+        if (context.dispatch_web_content_event) return context.dispatch_web_content_event(vm, work.generation);
+        return NormalOutcome();
+    }
     return NormalOutcome();
 }
 

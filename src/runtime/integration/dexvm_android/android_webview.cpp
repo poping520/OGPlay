@@ -5,12 +5,24 @@
 #include <array>
 #include <cstring>
 #include <map>
+#include <mutex>
+#include <future>
 
 namespace ogplay::runtime::android_intrinsics {
 Decl Declare_org_ogplay_webview_HostWebEngine_Natives(const Context& context) {
     struct Owners {
+        std::mutex mutex;
+        std::shared_ptr<hal::WebContentStorage> storage;
+
+        struct Callback {
+            dx::VmObjectRef runnable;
+            std::uint64_t generation;
+        };
+
+        std::map<std::uint32_t, Callback> callbacks;
+        std::uint64_t sequence{};
         bool registered{};
-        std::map<std::uint32_t, std::unique_ptr<hal::WebContent>> views;
+        std::map<std::uint32_t, std::shared_ptr<hal::WebContent>> views;
     };
 
     auto owners = std::make_shared<Owners>();
@@ -19,31 +31,123 @@ Decl Declare_org_ogplay_webview_HostWebEngine_Natives(const Context& context) {
     const auto text = [](dx::IntrinsicContext& c, std::size_t n) {
         return c.arguments[n].ref.IsValid() ? c.vm.StringUtf8(c.arguments[n].ref) : std::string{};
     };
-    const auto view = [owners](dx::IntrinsicContext& c) -> hal::WebContent& {
+    const auto view = [owners](dx::IntrinsicContext& c) -> std::shared_ptr<hal::WebContent> {
+        std::lock_guard lock(owners->mutex);
         const auto it = owners->views.find(c.receiver.Value());
         if (it == owners->views.end())
             throw dx::VmJavaThrow{"Ljava/lang/IllegalStateException;", "WebView engine destroyed"};
-        return *it->second;
+        return it->second;
     };
+    const auto live_view = [owners](dx::IntrinsicContext& c) -> std::shared_ptr<hal::WebContent> {
+        std::lock_guard lock(owners->mutex);
+        const auto it = owners->views.find(c.receiver.Value());
+        return it == owners->views.end() ? nullptr : it->second;
+    };
+    const auto storage = [owners, context]() {
+        std::lock_guard lock(owners->mutex);
+        if (!owners->storage && context->host_webview_enabled)
+            owners->storage =
+                hal::CreateWebContentStorage(context->vfs ? context->vfs->SandboxDirectory().string() : "");
+        return owners->storage;
+    };
+    builder.StaticMethod(
+        "nativeNetworkAvailable", "()Z",
+        [context](dx::IntrinsicContext&) {
+            return dx::VmValue::Int(context->network && context->network->Mode() == net::NetworkMode::online);
+        },
+        dx::kAccStatic | dx::kAccNative);
+    builder.StaticMethod(
+        "nativeStorage", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+        [storage, text](dx::IntrinsicContext& c) {
+            const auto store = storage();
+            if (!store) return dx::VmValue::Ref(dx::VmObjectRef{});
+            auto promise = std::make_shared<std::promise<std::string>>();
+            auto future = promise->get_future();
+            store->Command(text(c, 0), text(c, 1), text(c, 2),
+                           [promise](std::string result) { promise->set_value(std::move(result)); });
+            auto& execution = c.vm.ExecutionLock();
+            const auto depth = execution.ReleaseForBlocking();
+            while (future.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready) {
+                if (c.vm.Threads().ShuttingDown()) {
+                    execution.ReacquireAfterBlocking(depth);
+                    throw dx::DexVmError(dx::DexVmErrorReason::thread_stopped, "WebView storage query cancelled");
+                }
+                hal::PumpWebContentEvents();  // Only pumps in a standalone main-thread VM fixture.
+            }
+            execution.ReacquireAfterBlocking(depth);
+            return dx::VmValue::Ref(c.vm.NewStringUtf8(future.get()));
+        },
+        dx::kAccStatic | dx::kAccNative);
     const auto bind = [&builder](const char* name, const char* signature, auto fn) {
         builder.DirectMethod(name, signature, fn, dx::kAccPrivate | dx::kAccNative);
     };
-    bind("nativeCreate", "()Z", [owners, context](dx::IntrinsicContext& c) {
+    bind("nativeCreate", "(Ljava/lang/Runnable;Z)Z", [owners, context, storage](dx::IntrinsicContext& c) {
         if (!context->host_webview_enabled) return dx::VmValue::Int(0);
+        auto data = c.arguments[1].AsInt() ? hal::CreateWebContentStorage({}) : storage();
+        std::lock_guard lock(owners->mutex);
         if (!owners->registered) {
             c.vm.RegisterIntrinsicStateTable({"android.web-content",
-                                              {},
-                                              [owners](dx::VmObjectRef owner) { owners->views.erase(owner.Value()); },
+                                              [owners](dx::VmObjectRef owner, const dx::VmRootVisitor& visit) {
+                                                  std::lock_guard trace_lock(owners->mutex);
+                                                  const auto it = owners->callbacks.find(owner.Value());
+                                                  if (it != owners->callbacks.end()) visit(it->second.runnable);
+                                              },
+                                              [owners](dx::VmObjectRef owner) {
+                                                  std::lock_guard sweep_lock(owners->mutex);
+                                                  owners->views.erase(owner.Value());
+                                                  owners->callbacks.erase(owner.Value());
+                                              },
                                               {}});
+            context->dispatch_web_content_event = [weak = std::weak_ptr<Owners>(owners)](dx::Interpreter& vm,
+                                                                                         std::uint64_t generation) {
+                dx::VmObjectRef runnable;
+                if (auto current = weak.lock()) {
+                    std::lock_guard callback_lock(current->mutex);
+                    for (const auto& [_, callback] : current->callbacks)
+                        if (callback.generation == generation) {
+                            runnable = callback.runnable;
+                            break;
+                        }
+                }
+                if (!runnable.IsValid())
+                    return dx::VmCallOutcome{dx::VmValue::Void(), dx::VmObjectRef{}, dx::DexClassId{}, {}, {}};
+                const auto type = vm.Model().ObjectClass(runnable);
+                const auto index = vm.Linker().FindVtableIndex(type, "run", "()V");
+                if (!index) throw std::logic_error("WebContent Runnable is not linked");
+                return vm.Call(vm.Linker().Class(type).vtable[*index], std::array{dx::VmValue::Ref(runnable)});
+            };
             owners->registered = true;
         }
-        auto engine = hal::CreateWebContent(context->network && context->network->Mode() == net::NetworkMode::online);
+        auto engine =
+            hal::CreateWebContent(context->network && context->network->Mode() == net::NetworkMode::online, data);
         if (!engine) return dx::VmValue::Int(0);
+        const auto looper = RegisterCurrentRomLooper(c.vm, context);
+        const auto runnable = c.arguments[0].ref;  // WeakReference-backed Runnable, never owns the engine.
+        const auto generation = ++owners->sequence;
+        owners->callbacks[c.receiver.Value()] = {runnable, generation};
+        engine->SetEventWake([weak = std::weak_ptr<DexVmAndroidContext>(context), looper, generation] {
+            const auto current = weak.lock();
+            if (!current) return;
+            {
+                std::lock_guard scheduler_lock(current->scheduler_mutex);
+                if (current->scheduler_shutdown || current->process_stopping) return;
+                DexVmAndroidContext::ScheduledWork work;
+                work.deadline_millis = current->UptimeMillis();
+                work.sequence = current->next_scheduler_sequence++;
+                work.kind = DexVmAndroidContext::ScheduledWorkKind::web_content_event;
+                work.looper = looper;
+                work.generation = generation;
+                current->scheduled_work.push_back(work);
+            }
+            NotifyAndroidScheduler(*current);
+        });
         owners->views[c.receiver.Value()] = std::move(engine);
         return dx::VmValue::Int(1);
     });
     bind("nativeDestroy", "()V", [owners](dx::IntrinsicContext& c) {
+        std::lock_guard lock(owners->mutex);
         owners->views.erase(c.receiver.Value());
+        owners->callbacks.erase(c.receiver.Value());
         return dx::VmValue::Void();
     });
     bind("nativeLoad", "(Ljava/lang/String;Ljava/lang/String;[B)V", [view, text](dx::IntrinsicContext& c) {
@@ -52,52 +156,93 @@ Decl Declare_org_ogplay_webview_HostWebEngine_Natives(const Context& context) {
             auto bytes = c.vm.Model().PrimitiveArrayBytes(c.arguments[2].ref);
             post.emplace(bytes.begin(), bytes.end());
         }
-        view(c).Load(text(c, 0), text(c, 1), std::move(post));
+        view(c)->Load(text(c, 0), text(c, 1), std::move(post));
         return dx::VmValue::Void();
     });
     bind("nativeLoadData", "(Ljava/lang/String;[BLjava/lang/String;)V", [view, text](dx::IntrinsicContext& c) {
         auto data = c.vm.Model().PrimitiveArrayBytes(c.arguments[1].ref);
-        view(c).LoadData(text(c, 0), std::vector<std::byte>(data.begin(), data.end()), text(c, 2), "UTF-8");
+        view(c)->LoadData(text(c, 0), std::vector<std::byte>(data.begin(), data.end()), text(c, 2), "UTF-8");
         return dx::VmValue::Void();
     });
     bind("nativeConfigure", "(IIFZZLjava/lang/String;Ljava/lang/String;)V", [view, text](dx::IntrinsicContext& c) {
-        view(c).Configure(c.arguments[0].AsInt(), c.arguments[1].AsInt(), c.arguments[2].AsFloat(),
-                          c.arguments[3].AsInt() != 0, c.arguments[4].AsInt() != 0, text(c, 5), text(c, 6));
+        view(c)->Configure(c.arguments[0].AsInt(), c.arguments[1].AsInt(), c.arguments[2].AsFloat(),
+                           c.arguments[3].AsInt() != 0, c.arguments[4].AsInt() != 0, text(c, 5), text(c, 6));
         return dx::VmValue::Void();
     });
     bind("nativeScript", "(Ljava/lang/String;Ljava/lang/String;)V", [view, text](dx::IntrinsicContext& c) {
-        view(c).Script(text(c, 0), text(c, 1));
+        view(c)->Script(text(c, 0), text(c, 1));
+        return dx::VmValue::Void();
+    });
+    bind("nativeBackground", "(I)V", [view](dx::IntrinsicContext& c) {
+        view(c)->Background(static_cast<std::uint32_t>(c.arguments[0].AsInt()));
+        return dx::VmValue::Void();
+    });
+    bind("nativeAdoptWindow", "(Lorg/ogplay/webview/HostWebEngine;Ljava/lang/String;)V",
+         [owners, view, text](dx::IntrinsicContext& c) {
+             std::shared_ptr<hal::WebContent> opener;
+             {
+                 std::lock_guard lock(owners->mutex);
+                 const auto it = owners->views.find(c.arguments[0].ref.Value());
+                 if (it != owners->views.end()) opener = it->second;
+             }
+             if (opener) view(c)->AdoptWindow(*opener, text(c, 1));
+             return dx::VmValue::Void();
+         });
+    bind("nativePause", "(Z)V", [view](dx::IntrinsicContext& c) {
+        view(c)->Pause(c.arguments[0].AsInt() != 0);
+        return dx::VmValue::Void();
+    });
+    bind("nativeDataCommand", "(Ljava/lang/String;Ljava/lang/String;)V", [view, text](dx::IntrinsicContext& c) {
+        view(c)->DataCommand(text(c, 0), text(c, 1));
+        return dx::VmValue::Void();
+    });
+    bind("nativeSession", "()Ljava/lang/String;",
+         [view](dx::IntrinsicContext& c) { return dx::VmValue::Ref(c.vm.NewStringUtf8(view(c)->SessionState())); });
+    bind("nativeRestoreSession", "(Ljava/lang/String;)V", [view, text](dx::IntrinsicContext& c) {
+        view(c)->RestoreSession(text(c, 0));
+        return dx::VmValue::Void();
+    });
+    bind("nativeNavigate", "(I)V", [view](dx::IntrinsicContext& c) {
+        view(c)->Navigate(c.arguments[0].AsInt());
+        return dx::VmValue::Void();
+    });
+    bind("nativeReply", "(Ljava/lang/String;Ljava/lang/String;)V", [live_view, text](dx::IntrinsicContext& c) {
+        const auto engine = live_view(c);
+        if (!engine) return dx::VmValue::Void();
+        engine->Reply(text(c, 0), c.arguments[1].ref.IsValid() ? std::optional{text(c, 1)} : std::nullopt);
         return dx::VmValue::Void();
     });
     bind("nativeStop", "()V", [view](dx::IntrinsicContext& c) {
-        view(c).Stop();
+        view(c)->Stop();
         return dx::VmValue::Void();
     });
     bind("nativePointer", "(IFF)V", [view](dx::IntrinsicContext& c) {
-        view(c).Pointer(c.arguments[0].AsInt(), c.arguments[1].AsFloat(), c.arguments[2].AsFloat());
+        view(c)->Pointer(c.arguments[0].AsInt(), c.arguments[1].AsFloat(), c.arguments[2].AsFloat());
         return dx::VmValue::Void();
     });
     bind("nativeFocus", "(Z)V", [view](dx::IntrinsicContext& c) {
-        view(c).Focus(c.arguments[0].AsInt() != 0);
+        view(c)->Focus(c.arguments[0].AsInt() != 0);
         return dx::VmValue::Void();
     });
     bind("nativeDecision", "(Ljava/lang/String;Z)V", [view, text](dx::IntrinsicContext& c) {
-        view(c).NavigationDecision(text(c, 0), c.arguments[1].AsInt() != 0);
+        view(c)->NavigationDecision(text(c, 0), c.arguments[1].AsInt() != 0);
         return dx::VmValue::Void();
     });
     bind("nativeResource", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[B)V",
-         [view, text](dx::IntrinsicContext& c) {
+         [live_view, text](dx::IntrinsicContext& c) {
+             const auto engine = live_view(c);
+             if (!engine) return dx::VmValue::Void();
              std::optional<std::vector<std::byte>> bytes;
              if (c.arguments[3].ref.IsValid()) {
                  auto data = c.vm.Model().PrimitiveArrayBytes(c.arguments[3].ref);
                  bytes.emplace(data.begin(), data.end());
              }
-             view(c).Resource(text(c, 0), text(c, 1), text(c, 2), std::move(bytes));
+             engine->Resource(text(c, 0), text(c, 1), text(c, 2), std::move(bytes));
              return dx::VmValue::Void();
          });
     bind("nativePoll", "()[Ljava/lang/String;", [view](dx::IntrinsicContext& c) {
         hal::PumpWebContentEvents();
-        auto event = view(c).Poll();
+        auto event = view(c)->Poll();
         if (!event) return dx::VmValue::Ref(dx::VmObjectRef{});
         const auto out = c.vm.Model().NewObjectArray(c.vm.Linker().ResolveDescriptor("[Ljava/lang/String;"),
                                                      c.vm.Linker().ResolveDescriptor("Ljava/lang/String;"), 4);
@@ -108,15 +253,19 @@ Decl Declare_org_ogplay_webview_HostWebEngine_Natives(const Context& context) {
             c.vm.Model().SetObjectElement(out, i, c.vm.NewStringUtf8(*values[i]));
         return dx::VmValue::Ref(out);
     });
-    bind("nativePixels", "()[I", [view](dx::IntrinsicContext& c) {
-        auto frame = view(c).TakeFrame();
+    bind("nativePixels", "([I)[I", [view](dx::IntrinsicContext& c) {
+        auto frame = view(c)->TakeFrame();
         if (!frame) return dx::VmValue::Ref(dx::VmObjectRef{});
-        auto out = c.vm.Model().NewPrimitiveArray(c.vm.Linker().ResolveDescriptor("[I"), JniPrimitiveKind::integer,
-                                                  static_cast<JniSize>(frame->argb.size() + 2));
+        auto out = c.arguments[0].ref;
+        const auto size = static_cast<JniSize>(frame->argb.size() + 2);
+        if (!out.IsValid() || c.vm.Model().PrimitiveArrayBytes(out).size() != (frame->argb.size() + 2) * 4)
+            out =
+                c.vm.Model().NewPrimitiveArray(c.vm.Linker().ResolveDescriptor("[I"), JniPrimitiveKind::integer, size);
         auto bytes = c.vm.Model().PrimitiveArrayBytes(out);
         std::memcpy(bytes.data(), &frame->width, 4);
         std::memcpy(bytes.data() + 4, &frame->height, 4);
         std::memcpy(bytes.data() + 8, frame->argb.data(), frame->argb.size() * 4);
+        view(c)->RecycleFrame(std::move(*frame));
         return dx::VmValue::Ref(out);
     });
     return std::move(builder).Build();

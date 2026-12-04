@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -18,6 +19,16 @@ struct WebContentFrame final {
     std::vector<std::uint32_t> argb;
 };
 
+class WebContentStorage {
+public:
+    virtual ~WebContentStorage() = default;
+    // Commands complete on the host UI queue; callers must not wait there.
+    virtual void Command(std::string operation, std::string url, std::string value,
+                         std::function<void(std::string)> complete) = 0;
+};
+
+[[nodiscard]] std::shared_ptr<WebContentStorage> CreateWebContentStorage(std::string sandbox_directory);
+
 class WebContent {
 public:
     virtual ~WebContent() = default;
@@ -27,7 +38,17 @@ public:
     virtual void Script(std::string source, std::string id) = 0;
     virtual void Configure(int width, int height, float density, bool visible, bool javascript, std::string user_agent,
                            std::string document_script) = 0;
+    virtual void AdoptWindow(WebContent& opener, std::string id) = 0;
+    virtual void Pause(bool paused) = 0;
+    virtual void DataCommand(std::string command, std::string id) = 0;
+    virtual void Background(std::uint32_t argb) = 0;
     virtual void Stop() = 0;
+    virtual std::string SessionState() = 0;
+    virtual void RestoreSession(std::string state) = 0;
+    virtual void Navigate(int steps) = 0;
+    // Notification only: the callback must enqueue work, never enter a guest VM.
+    virtual void SetEventWake(std::function<void()> wake) = 0;
+    virtual void Reply(std::string id, std::optional<std::string> value) = 0;
     virtual void Pointer(int action, float x, float y) = 0;
     virtual void Focus(bool focused) = 0;
     virtual void NavigationDecision(std::string id, bool allow) = 0;
@@ -35,10 +56,12 @@ public:
                           std::optional<std::vector<std::byte>> data) = 0;
     virtual std::optional<WebContentEvent> Poll() = 0;
     virtual std::optional<WebContentFrame> TakeFrame() = 0;
+    virtual void RecycleFrame(WebContentFrame frame) = 0;
 };
 
 // Null when unavailable. No platform handles cross this API. Local schemes
 // ogfile/ogcontent are resolved exclusively by Resource(), never by the OS FS.
-[[nodiscard]] std::unique_ptr<WebContent> CreateWebContent(bool network_allowed);
+[[nodiscard]] std::unique_ptr<WebContent> CreateWebContent(bool network_allowed,
+                                                           std::shared_ptr<WebContentStorage> storage = {});
 void PumpWebContentEvents();
 }  // namespace ogplay::hal

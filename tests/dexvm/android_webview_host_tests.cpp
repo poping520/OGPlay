@@ -96,6 +96,7 @@ TEST_CASE("WebView host engine renders local HTML, scripts, storage, XHR and lin
             REQUIRE(pump([&] { return !result.empty(); }));
             return result;
         };
+        REQUIRE(pump([&] { return evaluate("xhrResult") == "\"local xhr\""; }));
         CHECK(evaluate("[relativeResult,xhrResult,localStorage.getItem('key')]") == "[37,\"local xhr\",\"stored\"]");
         CHECK(evaluate("'hello'") == "\"hello\"");
         CHECK(evaluate("undefined") == "null");
@@ -115,6 +116,23 @@ TEST_CASE("WebView host engine renders local HTML, scripts, storage, XHR and lin
                        f.On(bitmap, "getPixel", "(II)I", {VmValue::Int(300), VmValue::Int(170)}).AsInt()) ==
                    0xff2468acU;
         }));
+        const auto fieldRef = [&](VmObjectRef object, const char* name, const char* descriptor) {
+            const auto field = f.linker.FindFieldRecursive(f.model.ObjectClass(object), name, descriptor);
+            REQUIRE(field);
+            return VmObjectRef{f.model.InstanceSlots(object)[f.linker.Field(*field).slot].bits};
+        };
+        const auto provider = fieldRef(view, "mProvider", "Landroid/webkit/WebViewProvider;");
+        const auto engine = fieldRef(provider, "engine", "Lorg/ogplay/webview/WebEngine;");
+        const auto pixels = fieldRef(engine, "pixels", "[I");
+        REQUIRE(pixels.IsValid());
+        evaluate("document.body.style.background='#345678'");
+        REQUIRE(pump([&] {
+            f.On(view, "draw", "(Landroid/graphics/Canvas;)V", {VmValue::Ref(canvas)});
+            return static_cast<std::uint32_t>(
+                       f.On(bitmap, "getPixel", "(II)I", {VmValue::Int(300), VmValue::Int(170)}).AsInt()) ==
+                   0xff345678U;
+        }));
+        CHECK(fieldRef(engine, "pixels", "[I") == pixels);
         // A real pointer pair must hit WebKit's anchor and return through the guest client.
         for (int action : {0, 1}) {
             const auto event = f.Static("Landroid/view/MotionEvent;", "obtain", "(JJIFFI)Landroid/view/MotionEvent;",
@@ -132,9 +150,16 @@ TEST_CASE("WebView host engine renders local HTML, scripts, storage, XHR and lin
             f.On(view, "saveState", "(Landroid/os/Bundle;)Landroid/webkit/WebBackForwardList;", {VmValue::Ref(bundle)})
                 .ref.IsValid());
         const auto second = f.New("Landroid/webkit/WebView;", "(Landroid/content/Context;)V", {VmValue::Ref(activity)});
+        const auto secondRoots = f.vm.ProtectReferences(std::array{second});
+        f.On(second, "setWebViewClient", "(Landroid/webkit/WebViewClient;)V", {VmValue::Ref(listener)});
+        const auto secondSettings = f.On(second, "getSettings", "()Landroid/webkit/WebSettings;").ref;
+        f.On(secondSettings, "setJavaScriptEnabled", "(Z)V", {VmValue::Int(1)});
+        events.clear();
         CHECK(f.On(second, "restoreState", "(Landroid/os/Bundle;)Landroid/webkit/WebBackForwardList;",
                    {VmValue::Ref(bundle)})
                   .ref.IsValid());
+        REQUIRE(pump([&] { return std::ranges::find(events, "finish") != events.end(); }));
+        CHECK(f.vm.StringUtf8(f.On(second, "getTitle", "()Ljava/lang/String;").ref) == "Host fixture");
         f.On(second, "destroy", "()V");
         CHECK(evaluate("relativeResult") == "37");
         events.clear();
@@ -162,6 +187,48 @@ TEST_CASE("WebView host engine renders local HTML, scripts, storage, XHR and lin
         f.On(view, "loadUrl", "(Ljava/lang/String;)V", {str("https://offline.invalid/")});
         REQUIRE(pump([&] { return std::ranges::find(events, "finish") != events.end(); }));
         CHECK(events == std::vector<std::string>{"start", "error:-2", "finish"});
+        // GC can retire a peer's native owner before the engine finalizer runs.
+        // A finalizer must clear Java references, without recycling that peer again.
+        const auto pageBitmap = fieldRef(engine, "bitmap", "Landroid/graphics/Bitmap;");
+        REQUIRE(pageBitmap.IsValid());
+        const auto nativeBitmap = f.linker.FindFieldRecursive(f.model.ObjectClass(pageBitmap), "mNativeBitmap", "I");
+        REQUIRE(nativeBitmap);
+        const auto token = f.model.InstanceSlots(pageBitmap)[f.linker.Field(*nativeBitmap).slot].bits;
+        f.Static("Landroid/graphics/Bitmap;", "nativeDestructor", "(I)V",
+                 {VmValue::Int(static_cast<std::int32_t>(token))});
+        CHECK_FALSE(f.OnOutcome(engine, "finalize", "()V").exception.IsValid());
         f.On(view, "destroy", "()V");
     }
+}
+
+TEST_CASE("WebView host records unsupported transparent snapshot backgrounds") {
+    auto web = ogplay::hal::CreateWebContent(false);
+    if (!web) {
+        MESSAGE("System WebView or WindowServer unavailable");
+        return;
+    }
+    web->Configure(160, 90, 1, true, true, "OGPlay test", "");
+    web->Background(0);
+    const std::string html =
+        "<html style='background:transparent'><body style='margin:0;background:transparent'><div style='width:20px;height:20px;background:red'></div></body></html>";
+    const auto bytes = std::as_bytes(std::span{html});
+    web->LoadData("https://alpha.fixture/", {bytes.begin(), bytes.end()}, "text/html", "UTF-8");
+    bool finished = false, degraded = false;
+    std::optional<ogplay::hal::WebContentFrame> frame;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    do {
+        ogplay::hal::PumpWebContentEvents();
+        while (auto event = web->Poll()) {
+            if (event->type == "finished") finished = true;
+            if (event->type == "degraded") degraded = true;
+        }
+        if (auto next = web->TakeFrame()) frame = std::move(next);
+        if (finished && frame && frame->argb[0] == 0xffff0000U) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    } while (std::chrono::steady_clock::now() < deadline);
+    REQUIRE(finished);
+    REQUIRE(frame.has_value());
+    CHECK(frame->argb[0] == 0xffff0000U);
+    CHECK(degraded);
+    CHECK((frame->argb.back() >> 24U) == 255);  // Public WK snapshot API flattens the page background.
 }

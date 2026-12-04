@@ -36,7 +36,7 @@ public final class WebServices implements WebViewFactoryProvider {
 
     @Override public Statics getStatics() { return statics; }
     @Override public WebViewProvider createWebView(WebView view, WebView.PrivateAccess access) {
-        return new Provider(view, access, database);
+        return new Provider(view, access, database, geolocation);
     }
     @Override public CookieManager getCookieManager() { return cookies; }
     @Override public GeolocationPermissions getGeolocationPermissions() { return geolocation; }
@@ -52,20 +52,32 @@ public final class WebServices implements WebViewFactoryProvider {
         });
     }
 
-    private static final class Geolocation extends GeolocationPermissions {
-        private final Set<String> allowed = new HashSet<String>();
+    static final class Geolocation extends GeolocationPermissions {
+        private final Map<String, Boolean> permissions = new HashMap<String, Boolean>();
+
+        synchronized Boolean decision(String origin) { return permissions.get(origin); }
+
+        synchronized void remember(String origin, boolean allow) { permissions.put(origin, allow); }
 
         @Override public synchronized void getOrigins(ValueCallback<Set<String>> callback) {
-            deliver(callback, new HashSet<String>(allowed));
+            deliver(callback, new HashSet<String>(permissions.keySet()));
         }
         @Override public synchronized void getAllowed(String origin, ValueCallback<Boolean> callback) {
-            deliver(callback, allowed.contains(origin));
+            deliver(callback, Boolean.TRUE.equals(permissions.get(origin)));
         }
         @Override public synchronized void allow(String origin) {
-            if (origin != null) allowed.add(origin);
+            if (origin != null) permissions.put(origin, true);
         }
-        @Override public synchronized void clear(String origin) { allowed.remove(origin); }
-        @Override public synchronized void clearAll() { allowed.clear(); }
+
+        @Override
+        public synchronized void clear(String origin) {
+            permissions.remove(origin);
+        }
+
+        @Override
+        public synchronized void clearAll() {
+            permissions.clear();
+        }
     }
 
     private static final class Storage extends WebStorage {
@@ -92,8 +104,17 @@ public final class WebServices implements WebViewFactoryProvider {
         @Override public synchronized void setQuotaForOrigin(String origin, long quota) {
             if (origin != null && quota >= 0) quotas.put(origin, quota);
         }
-        @Override public synchronized void deleteOrigin(String origin) { quotas.remove(origin); }
-        @Override public synchronized void deleteAllData() { quotas.clear(); }
+
+        @Override
+        public synchronized void deleteOrigin(String origin) {
+            quotas.remove(origin);
+        }
+
+        @Override
+        public synchronized void deleteAllData() {
+            quotas.clear();
+            HostWebEngine.nativeStorage("clearStorage", "", "");
+        }
     }
 
     static final class Database extends WebViewDatabase {

@@ -26,8 +26,8 @@ Windows WebView2、Android 宿主 WebView。Linux 以及宿主无可用引擎时
   交给应用的 URL 还原为 guest 原写法。
 - 网络：跟随 `network_policy`。离线时拦截全部远程请求并报 `ERROR_HOST_LOOKUP`；`allow` 时由引擎直接联网，
   TLS 由引擎负责，不经 `runtime/net`。
-- 存储：localStorage、IndexedDB、Cookie 和缓存按沙盒持久化（对应 Android 的 `app_webview`），
-  guest `CookieManager` 与引擎 Cookie 存储一致。
+- 存储目标：localStorage、IndexedDB、Cookie 和缓存按沙盒隔离；当前 macOS 14+ 的持久数据在
+  WebKit 标识符 store 中，13.x 只用内存 store。具体生命周期及尚未闭合的删除边界见下文。
 - 线程：引擎调用在宿主 UI 线程执行，事件投递到 View 所属 Looper；JS 接口方法按 Android 语义在
   JavaBridge 线程调用。
 - 时间：页面内 JS 计时使用引擎自身时钟，不经统一 Clock；manual-step 下网页内容不保证可复现。
@@ -41,18 +41,66 @@ Windows WebView2、Android 宿主 WebView。Linux 以及宿主无可用引擎时
 
 ## 当前宿主接入范围
 
-`HostWebEngine` 每 View 拥有一个 HAL `WebContent`，native 只绑定该 guest 类声明的 native 方法。
-宿主事件与资源请求进入线程安全队列，弱引用轮询任务在 View Looper 交付；native 不重入 guest。
-销毁取消轮询并释放引擎，GC 的 owner sweep 同样释放宿主资源，原版 WebView/应用类不变。
-HAL ARGB 像素转入 Bitmap，在 ViewDelegate.onDraw 经软件 Canvas/Skia 合成。
+`HostWebEngine` 每 View 拥有一个 HAL `WebContent`，native 只绑定 provider 自己声明的 native 方法。
+宿主事件空队列变为非空时，经 `SetEventWake` 排入原 Looper scheduler；队列只携带不重用的代际令牌，
+不在宿主回调中读取 guest 对象或调用 Java。Looper 的 native poll 边界解析仍存活的 owner，再运行弱引用
+Runnable；空闲时不再安排 16 ms 消息。owner 表、回调登记和清扫共用锁，每次命令持有宿主实例租约。
+GC owner sweep 在发起收集的 guest 对应宿主线程、持 VM execution lock 时执行；原生对象退役排到宿主主队列。
+guest finalizer/显式 destroy 还会退出各实例的 IO 与 JavaBridge HandlerThread。显式 destroy 可 recycle
+仍存活的 Bitmap；finalizer 只清除引用，不能重入可能已被 GC owner sweep 退役的图形 peer。
 
-已接入本地协议、相对资源/XHR、页面事件、JSON JS 求值、点击、拖动滚动、焦点、基本历史与 Bundle、
-loadData（含远程 baseURL）、JS/UA 配置及默认密度尺寸。file/content 入口只从 guest Context/VFS 取内容，
-内置 file 协议被宿主规则阻断。localStorage 使用引擎原生 Storage；首次进入 origin 从 guest
-app_webview/localstorage.json 恢复，修改结果回到 guest 文件；private browsing 不读写该文件。
-引擎操作按序排队，JS 求值完成后才执行后续导航，避免页面切换丢失注入数据。
+HAL ARGB 帧经复用的 guest int[] 转入 Bitmap，在 ViewDelegate.onDraw 经 Canvas/Skia 合成；
+同尺寸不再每帧分配 int[]，宿主像素 vector 也回收复用。快照仍需宿主到 guest 及 Bitmap 像素复制，
+不是 GPU 零拷贝。WKWebView 在 SDL 游戏窗口内容视图下面承载，不另建透明窗口；无 SDL 窗口时离屏快照可用，
+rAF 可暂停，manual-step 下页面仍不确定。原型的全屏 Space 可以推进 rAF，但完全遮挡仍会降频/暂停。
+透明页面 snapshot 的背景仍被 WebKit 合成为不透明色，`setBackgroundColor` 的 alpha 记
+`RecordUiDegraded(WebView.transparentSnapshot)`，不宣称透明已支持。
 
-W1 仍为 partial：完整 API19 viewport/overview/缩放、嵌套元素触摸滚动、透明背景效果、跨 View Storage
-一致性、资源回调的 IO 线程语义和完整导航取消/重定向时序尚未验收。历史恢复重新加载文档，
-不恢复 JS 堆或表单现场。资源目前在 View Looper 读取；JavaBridge、完整 Chrome/IMMS、Cookie/IndexedDB/
-缓存持久化及其他平台按任务单继续，不据宿主现代引擎推断 Chromium 30 等价。
+本地协议、相对资源/XHR、页面事件和 JSON JS 求值已经接入；file/content 只从 guest Context/VFS 取内容，
+宿主 file 协议始终阻断。shouldInterceptRequest 与资源读取在独立 guest IO HandlerThread；
+onLoadResource 在 View Looper 交付。尚未部署 HTTP(S) 代理，远程请求仍不经过这两个回调。
+同步 JavaBridge 用 WKUIDelegate prompt 的异步完成回调承接，宿主 UI 线程不等待 guest；
+方法在另一个 guest JavaBridge HandlerThread 执行。注入登记只影响后续文档；targetSdk>=17 过滤
+JavascriptInterface，较低 target 暴露 public 方法。当前转换支持标量，完整 Chromium 30 转换矩阵、
+注解正例与对象/数组往返未验收。
+
+JS alert/confirm/prompt 经 ROM JsDialogHelper/JsResult，console 经 WebChromeClient 后回退日志；
+新窗口先由 WKWebView 创建实际窗口对象，再由 WebViewTransport 绑定到应用提供的 HostWebEngine，
+保留 opener 关系；其 scheme handler 按来源视图弱路由，未绑定/销毁时取消。beforeunload、全屏视频
+自定义 View 仍缺。favicon 能通过页面同源 Canvas 读取时回传，否则记账不可用。
+触摸事件、preventDefault、嵌套拖动、取消、pinch/fling、页面滚动回写、软键盘输入连接与物理键事件已接线；
+已验证默认 ROM alert 与应用接管 prompt、单指/嵌套滚动、输入提交/替换 composing/删除、基本 hit test、查找。完整多指、缩放边界、
+contenteditable composing、按键默认行为、滚动条与暂停恢复矩阵仍缺验收。
+
+导航使用引擎 back-forward list；内联远程 baseURL 使用 simulated request，避免 loadData 不建立历史项。
+copyBackForwardList 取引擎事件，Bundle 带公开 interactionState 的安全归档；恢复只允许当前引擎返回的
+opaque state 类型。Bundle 恢复至文档加载完成与标题已有验证；表单现场、clearHistory、same-document/重定向/取消时序仍未验收。
+viewport 支持基础 wide/overview、initialScale 和 meta width/initial-scale，尚非完整 API19 viewport 算法。
+Picture 提供当前视口像素；save/restorePicture 明确返回失败并记账。WebArchive、内存/磁盘缓存清理、
+媒体暂停和 timer/rAF/CSS animation 暂停已接线，尚未逐项验收；页面音频直接走宿主，不经 guest mixer。
+
+## macOS 数据边界
+
+普通 View 共用同一 VM/沙盒的 WKWebsiteDataStore，CookieManager 经该 store 的异步 Cookie API
+读写；guest 线程等待时释放 VM execution lock，不阻塞宿主主队列。macOS 14+ 使用公开标识符 store：
+沙盒根的 `.ogplay-webview-profile.plist` 绑定绝对路径与 UUID，宿主登记表只记录 OGPlay 自己创建的 store。
+实际数据在宿主 Library/WebKit，由引擎维护 localStorage、IndexedDB、Cookie 和缓存。
+跨进程 localStorage/IndexedDB/持久 Cookie、sessionStorage 不跨进程、private store 不落这些数据均有定向探针。
+旧 app_webview/localstorage.json 只作只读迁移，按实际 frame origin 提供种子，不再向页面注入全部 origin，
+不再逐 setItem 重写镜像文件。
+
+private browsing、未挂持久沙盒和 --ephemeral-sandbox 用非持久 store，不创建 profile；
+VFS 的可信宿主存储路径接口对临时沙盒返回空。13.x 也只用内存 store，不提高最低系统版本；
+Cookie 接受策略的宿主开关在 13.x 不可用。第三方/file Cookie 完整语义未验收。
+删除后重建沙盒得到空的新 store；旧 profile 会在下一次持久 store 初始化时申请回收，
+但未证明宿主文件无残余，也没有进程退出后的即时外部删除监听。复制沙盒到不同路径会新建 profile，
+不会自动复制宿主 Library/WebKit 中的数据。两项仍是 W3 缺口。
+
+SSL/HTTP auth/下载经公开 WKNavigationDelegate 与 guest Handler；默认取消 SSL/认证，
+proceed 只记住该实例 host/port/证书组合，可 clearSslPreferences。SSL 错误目前归为 untrusted，
+尚未对齐全部 API19 错误位与完整证书查询场景。定位脚本经 guest 权限回调并记忆 origin；
+即使授权也返回 POSITION_UNAVAILABLE，不访问宿主定位。
+WebStorage.deleteAllData 可清引擎类型；完整 origin 枚举/用量/配额、deleteOrigin、表单数据与认证凭据
+持久化仍未实现，不能把现有进程内账本视为引擎数据查询结果。
+
+W1/W2/W3 均保持 partial，逐项状态和证据见 `docs/tasks/WEBVIEW-HOST.md`；W4 未做。

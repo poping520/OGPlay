@@ -105,6 +105,19 @@ void WriteHostFile(const std::filesystem::path& path, const std::string_view tex
 
 }  // namespace
 
+TEST_CASE("VFS sandbox host service storage excludes ephemeral overlays") {
+    const TemporaryRoot root("host-services");
+    auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
+    VirtualFileSystem persistent;
+    CHECK(persistent.SandboxDirectory().empty());
+    persistent.AttachSandbox(*store, kWritableRoots);
+    CHECK(persistent.SandboxDirectory() == store->Directory());
+    VirtualFileSystem ephemeral;
+    ephemeral.AttachSandbox(*store, kWritableRoots, false);
+    CHECK(ephemeral.SandboxAttached());
+    CHECK(ephemeral.SandboxDirectory().empty());
+}
+
 TEST_CASE("VFS sandbox preinstalls semantic roots for obb mkdirs and preserves them on rmdir") {
     const TemporaryRoot root("semantic-roots");
     constexpr auto obb = "/sdcard/Android/obb/com.example.game";

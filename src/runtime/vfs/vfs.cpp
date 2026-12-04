@@ -2011,8 +2011,15 @@ void VirtualFileSystem::FlushAll() {
     impl_->FlushAll();
 }
 
-void VirtualFileSystem::AttachSandbox(SandboxStore& store, const std::span<const std::string> writable_roots) {
+void VirtualFileSystem::AttachSandbox(SandboxStore& store, const std::span<const std::string> writable_roots,
+                                      bool persistent_host_services) {
     impl_->AttachSandbox(store, writable_roots);
+    impl_->persistent_host_services_ = persistent_host_services;
+}
+
+std::filesystem::path VirtualFileSystem::SandboxDirectory() const {
+    std::scoped_lock lock(impl_->mutex_);
+    return impl_->sandbox_ && impl_->persistent_host_services_ ? impl_->sandbox_->Directory() : std::filesystem::path{};
 }
 
 bool VirtualFileSystem::SandboxAttached() const {

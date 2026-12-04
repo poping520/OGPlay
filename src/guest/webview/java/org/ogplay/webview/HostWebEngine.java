@@ -6,6 +6,8 @@ import android.graphics.Canvas;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.HandlerThread;
+import org.json.JSONArray;
 import android.util.Log;
 import android.view.MotionEvent;
 import android.view.View;
@@ -28,6 +30,10 @@ import java.lang.ref.WeakReference;
 
 /** All native events are drained by the View's Looper; native code never calls Java. */
 final class HostWebEngine implements WebEngine, Runnable {
+    private static final ArrayList<WeakReference<HostWebEngine>> engines =
+        new ArrayList<WeakReference<HostWebEngine>>();
+    private static boolean timersPaused;
+    private boolean paused;
     private static final String TAG = "OGPlayWebView";
     private final WebView view;
     private final Context context;
@@ -35,6 +41,11 @@ final class HostWebEngine implements WebEngine, Runnable {
     private final Settings settings;
     private final Events events;
     private final Runnable poll;
+    private HandlerThread ioThread, bridgeThread;
+    private Handler ioHandler, bridgeHandler;
+    private final JavaBridge bridge;
+    private Map<String, Object> interfaces = new HashMap<String, Object>();
+    private String bridgeScript = "";
 
     private static final class Poll implements Runnable {
         private final WeakReference<HostWebEngine> owner;
@@ -49,35 +60,52 @@ final class HostWebEngine implements WebEngine, Runnable {
     }
 
     private final Map<String, ScriptResult> scripts = new HashMap<String, ScriptResult>();
-    private final Map<String, String> inlineMime = new HashMap<String, String>();
+    private final Map<String, String> inlineMime = java.util.Collections.synchronizedMap(new HashMap<String, String>());
     private final Map<String, String> displayUrls = new HashMap<String, String>();
-    private final Map<String, byte[]> inline = new HashMap<String, byte[]>();
+    private final Map<String, byte[]> inline = java.util.Collections.synchronizedMap(new HashMap<String, byte[]>());
     private final ArrayList<String> loadUrls = new ArrayList<String>();
     private final ArrayList<WebHistory.Item> history = new ArrayList<WebHistory.Item>();
     private int index = -1;
     private int target = -1;
     private int sequence;
     private int width = 1, height = 1;
-    private boolean destroyed;
+    private volatile boolean destroyed;
     private Bitmap bitmap;
+    private int[] pixels;
     private String current;
     private String currentLoadUrl;
     private boolean stopped;
     private boolean loading;
+    private boolean hostHistory;
+    private final Map<String, String> historyAliases = new HashMap<String, String>();
     private String historyUrl;
     private String pendingTitle;
+    private int contentWidth, contentHeight, initialScale, backgroundColor = -1;
+    private boolean editable;
+    private String editableType = "text";
+    private boolean networkAvailable;
+    private float pageScale = 1;
     private JSONObject storage = new JSONObject();
     private File storageFile;
 
     static WebEngine create(WebView view, Handler handler, Settings settings, Events events, boolean privateBrowsing) {
         HostWebEngine engine = new HostWebEngine(view, handler, settings, events, privateBrowsing);
-        if (!engine.nativeCreate()) {
+        if (!engine.nativeCreate(engine.poll, privateBrowsing)) {
             Log.i(TAG, "engine=NoWebEngine");
             return new NoWebEngine(view.getContext(), handler, settings, events);
         }
         Log.i(TAG, "engine=HostWebEngine");
+        engine.networkAvailable = nativeNetworkAvailable();
+        engine.ioThread = new HandlerThread("WebView-IO");
+        engine.ioThread.start();
+        engine.ioHandler = new Handler(engine.ioThread.getLooper());
+        engine.bridgeThread = new HandlerThread("JavaBridge");
+        engine.bridgeThread.start();
+        engine.bridgeHandler = new Handler(engine.bridgeThread.getLooper());
+        synchronized (engines) {
+            engines.add(new WeakReference<HostWebEngine>(engine));
+        }
         engine.configure();
-        handler.post(engine.poll);
         return engine;
     }
 
@@ -88,6 +116,7 @@ final class HostWebEngine implements WebEngine, Runnable {
         this.settings = settings;
         this.events = events;
         this.poll = new Poll(this);
+        this.bridge = new JavaBridge(context.getApplicationInfo().targetSdkVersion);
         if (privateBrowsing) return;
         try {
             storageFile = new File(context.getDir("webview", Context.MODE_PRIVATE), "localstorage.json");
@@ -115,24 +144,29 @@ final class HostWebEngine implements WebEngine, Runnable {
         float density = context.getResources().getDisplayMetrics().density;
         android.util.DisplayMetrics display = context.getResources().getDisplayMetrics();
         String script =
-            "Object.defineProperties(screen,{width:{get:()=>" + (display.widthPixels / density) + "},height:{get:()=>" +
-            (display.heightPixels / density) + "}});"
-            + "(()=>{try{const all=" + storage.toString() + ";const origin=location.protocol+'//'+location.host;"
-            + "const store=window.localStorage;const proto=Storage.prototype;"
-            + "const set=proto.setItem,remove=proto.removeItem,clear=proto.clear;"
+            "Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>" + networkAvailable + "});"
+            + "Object.defineProperties(screen,{width:{get:()=>" + (display.widthPixels / density) +
+            "},height:{get:()=>" + (display.heightPixels / density) + "}});"
             +
-            "if(window.__ogplayFirstOrigin){const seed=all[origin]||{};for(const k of Object.keys(seed))set.call(store,k,seed[k])}"
-            +
-            "const emit=()=>{const data={};for(let i=0;i<store.length;i++){const k=store.key(i);data[k]=store.getItem(k)}"
-            + "window.webkit.messageHandlers.storage.postMessage(JSON.stringify({origin,data}))};"
-            + "proto.setItem=function(k,v){set.call(this,k,v);emit()};"
-            +
-            "proto.removeItem=function(k){remove.call(this,k);emit()};proto.clear=function(){clear.call(this);emit()};"
-            + "addEventListener('pagehide',emit);" +
+            "(()=>{try{const store=localStorage;if(!store.length){const seed=JSON.parse(prompt('__ogplay_storage_seed__','')||'{}');for(const k of Object.keys(seed))store.setItem(k,seed[k])}" +
             (settings.getDomStorageEnabled()
-                 ? "emit();"
+                 ? ""
                  : "Object.defineProperty(window,'localStorage',{get:()=>{throw new DOMException('DOM storage disabled','SecurityError')}});") +
             "}catch(e){}})();";
+        script +=
+            "(()=>{const open=window.open.bind(window);window.open=(url,...args)=>open(typeof url==='string'?url.replace(/^file:/,'ogfile:').replace(/^content:/,'ogcontent:'):url,...args)})();";
+        script += PageScripts.GEOLOCATION + PageScripts.LIFECYCLE + PageScripts.INPUT + PageScripts.FIND + bridgeScript;
+        script +=
+            "addEventListener('DOMContentLoaded',()=>{const d=document.documentElement;const meta=document.querySelector('meta[name=viewport]');const content=meta?meta.content:'';"
+            + "window.webkit.messageHandlers.interaction.postMessage(JSON.stringify({type:'layout',wide:" +
+            settings.getUseWideViewPort() + ",overview:" + settings.getLoadWithOverviewMode() +
+            ",initial:" + initialScale + ",meta:content,width:d.scrollWidth,height:d.scrollHeight}));});"
+            +
+            "addEventListener('DOMContentLoaded',()=>new ResizeObserver(()=>window.webkit.messageHandlers.interaction.postMessage(JSON.stringify({type:'size',width:document.documentElement.scrollWidth,height:document.documentElement.scrollHeight}))).observe(document.documentElement));";
+        script +=
+            "for(const level of ['log','debug','info','warn','error']){const original=console[level];console[level]=function(...args){window.webkit.messageHandlers.interaction.postMessage(JSON.stringify({type:'console',level,message:args.map(String).join(' '),source:location.href,line:0}));return original.apply(this,args)}};";
+        nativeDataCommand("autoWindows", Boolean.toString(settings.getJavaScriptCanOpenWindowsAutomatically()));
+        nativeDataCommand("multipleWindows", Boolean.toString(settings.supportMultipleWindows()));
         nativeConfigure(width, height, density, view.getVisibility() == View.VISIBLE, settings.getJavaScriptEnabled(),
                         settings.getUserAgentString(), script);
     }
@@ -167,7 +201,39 @@ final class HostWebEngine implements WebEngine, Runnable {
     @Override
     public boolean touch(MotionEvent event) {
         if (destroyed) return false;
-        nativePointer(event.getActionMasked(), event.getX(), event.getY());
+        final int action = event.getActionMasked();
+        if (action == 0)
+            executeJavaScript(
+                "(()=>{const h=window.__ogplayInput.hit(" +
+                    event.getX() / (context.getResources().getDisplayMetrics().density * pageScale) + "," +
+                    event.getY() / (context.getResources().getDisplayMetrics().density * pageScale) +
+                    ");window.webkit.messageHandlers.interaction.postMessage(JSON.stringify({type:'hit',kind:h.type,extra:h.extra}))})()",
+                null);
+        final float x = event.getX(), y = event.getY();
+        final float scale = context.getResources().getDisplayMetrics().density * pageScale;
+        JSONArray points = new JSONArray();
+        try {
+            for (int i = 0; i < event.getPointerCount(); ++i) {
+                JSONObject point = new JSONObject();
+                point.put("id", event.getPointerId(i));
+                point.put("x", event.getX(i) / scale);
+                point.put("y", event.getY(i) / scale);
+                points.put(point);
+            }
+        } catch (org.json.JSONException error) {
+            return false;
+        }
+        executeJavaScript("window.__ogplayInput.touch(" + action + "," + event.getPointerId(event.getActionIndex()) +
+                              "," + points + "," + (settings.supportZoom() && settings.getBuiltInZoomControls()) + ")",
+                          new ScriptResult() {
+                              @Override
+                              public void complete(String value) {
+                                  if (action == 1 && "true".equals(value)) {
+                                      nativePointer(0, x, y);
+                                      nativePointer(1, x, y);
+                                  }
+                              }
+                          });
         return true;
     }
 
@@ -183,6 +249,7 @@ final class HostWebEngine implements WebEngine, Runnable {
             executeJavaScript(url.substring(11), null);
             return;
         }
+        bridgeScript = bridge.prepare(interfaces);
         configure();
         stopped = false;
         target = -1;
@@ -216,6 +283,7 @@ final class HostWebEngine implements WebEngine, Runnable {
             displayUrls.put(url, base);
             load(url, null, null);
             historyUrl = entry == null ? "about:blank" : entry;
+            historyAliases.put(url, historyUrl);
         } catch (Exception e) {
             throw new IllegalArgumentException(e);
         }
@@ -231,6 +299,8 @@ final class HostWebEngine implements WebEngine, Runnable {
 
     @Override
     public void setNetworkAvailable(boolean available) {
+        networkAvailable = available;
+        configure();
         executeJavaScript("Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>" + available +
                               "});dispatchEvent(new Event('" + (available ? "online" : "offline") + "'))",
                           null);
@@ -245,9 +315,8 @@ final class HostWebEngine implements WebEngine, Runnable {
     @Override
     public void reload() {
         if (index >= 0) {
-            int old = index;
-            load(loadUrls.get(index), null, null);
-            target = old;
+            target = index;
+            nativeNavigate(0);
         }
     }
 
@@ -261,8 +330,9 @@ final class HostWebEngine implements WebEngine, Runnable {
     public void navigate(int steps) {
         if (!canNavigate(steps)) return;
         int n = index + steps;
-        load(loadUrls.get(n), null, null);
+        stopped = false;
         target = n;
+        nativeNavigate(steps);
     }
 
     @Override
@@ -292,6 +362,7 @@ final class HostWebEngine implements WebEngine, Runnable {
             urls[i] = history.get(i).getUrl();
             titles[i] = history.get(i).getTitle();
         }
+        bundle.putString("ogplay.host.session", nativeSession());
         bundle.putStringArray("ogplay.host.loadUrls", loadUrls.toArray(new String[loadUrls.size()]));
         String[] keys = inline.keySet().toArray(new String[inline.size()]);
         bundle.putStringArray("ogplay.host.inline", keys);
@@ -334,7 +405,9 @@ final class HostWebEngine implements WebEngine, Runnable {
             loadUrls.add(loads[i]);
         }
         index = n;
-        load(loads[n], null, null);
+        String session = bundle.getString("ogplay.host.session");
+        if (session == null || session.length() == 0) return false;
+        nativeRestoreSession(session);
         historyUrl = urls[n];
         target = n;
         return true;
@@ -342,9 +415,16 @@ final class HostWebEngine implements WebEngine, Runnable {
 
     @Override
     public void destroy() {
+        dispose(true);
+    }
+
+    private void dispose(boolean recycleBitmap) {
         if (destroyed) return;
         destroyed = true;
         handler.removeCallbacks(poll);
+        bridge.clear();
+        if (ioThread != null) ioThread.quit();
+        if (bridgeThread != null) bridgeThread.quit();
         scripts.clear();
         inline.clear();
         inlineMime.clear();
@@ -353,36 +433,149 @@ final class HostWebEngine implements WebEngine, Runnable {
         loadUrls.clear();
         index = -1;
         if (bitmap != null) {
-            bitmap.recycle();
+            // Unreachable graphics owners may already have been retired by GC.
+            // Only explicit destruction can call back into a live Bitmap native.
+            if (recycleBitmap) bitmap.recycle();
             bitmap = null;
         }
+        pixels = null;
         nativeDestroy();
+    }
+
+    @Override
+    protected void finalize() throws Throwable {
+        try {
+            dispose(false);
+        } finally {
+            super.finalize();
+        }
     }
 
     @Override
     public void run() {
         if (destroyed) return;
-        try {
+        {
             for (int i = 0; i < 64 && !destroyed; ++i) {
                 String[] event = nativePoll();
-                if (event == null) break;
+                if (event == null) return;
                 dispatch(event);
             }
-        } finally {
-            if (!destroyed) handler.postDelayed(poll, 16);
+            if (!destroyed) handler.post(poll);
         }
     }
 
     private void dispatch(String[] e) {
         String type = e[0], key = e[1], url = guestUrl(e[2]);
         if (type.equals("resource")) {
-            resource(key, url);
+            final String resourceKey = key, resourceUrl = url;
+            ioHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    if (!destroyed) resource(resourceKey, resourceUrl);
+                }
+            });
+            return;
+        }
+        if (type.equals("degraded")) {
+            Log.w(TAG, e[2]);
+            return;
+        }
+        if (type.equals("window")) {
+            final String windowKey = key;
+            events.newWindow("true".equals(e[3]), new WindowResult() {
+                @Override
+                public void complete(WebView child) {
+                    HostWebEngine destination = null;
+                    synchronized (engines) {
+                        for (WeakReference<HostWebEngine> ref : engines) {
+                            HostWebEngine candidate = ref.get();
+                            if (candidate != null && candidate.view == child && !candidate.destroyed) {
+                                destination = candidate;
+                                break;
+                            }
+                        }
+                    }
+                    if (destination == null)
+                        nativeReply(windowKey, null);
+                    else {
+                        destination.nativeAdoptWindow(HostWebEngine.this, windowKey);
+                        destination.configure();
+                    }
+                }
+            });
+            return;
+        }
+        if (type.equals("close-window")) {
+            events.closeWindow();
+            return;
+        }
+        if (type.equals("storage-seed")) {
+            JSONObject seed = storage.optJSONObject(e[2]);
+            nativeReply(key, seed == null ? "{}" : seed.toString());
+            return;
+        }
+        if (type.equals("auth") || type.equals("ssl") || type.equals("certificate") || type.equals("download")) {
+            final String replyKey = key;
+            events.hostEvent(type, e[2], e[3], new ScriptResult() {
+                @Override
+                public void complete(String value) {
+                    if (!destroyed) nativeReply(replyKey, value);
+                }
+            });
+            return;
+        }
+        if (type.equals("interaction")) {
+            try {
+                JSONObject value = new JSONObject(e[2]);
+                String kind = value.getString("type");
+                if (kind.equals("size") || kind.equals("layout")) {
+                    contentWidth = value.optInt("width");
+                    contentHeight = value.optInt("height");
+                }
+                if (kind.equals("scale")) pageScale = (float)value.getDouble("value");
+                if (kind.equals("editable")) {
+                    editable = true;
+                    editableType = value.optString("value", "text");
+                    view.requestFocus();
+                    android.view.inputmethod.InputMethodManager imm =
+                        (android.view.inputmethod.InputMethodManager)context.getSystemService(
+                            Context.INPUT_METHOD_SERVICE);
+                    if (imm != null) {
+                        imm.restartInput(view);
+                        imm.showSoftInput(view, 0);
+                    }
+                }
+                events.interaction(e[2]);
+            } catch (Exception error) {
+                Log.w(TAG, "WebView event failed: " + error);
+            }
+            return;
+        }
+        if (type.equals("bridge")) {
+            final String replyKey = key, request = e[2];
+            bridgeHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    String reply = bridge.invoke(request);
+                    if (!destroyed) nativeReply(replyKey, reply);
+                }
+            });
+            return;
+        }
+        if (type.equals("dialog")) {
+            final String replyKey = key;
+            events.dialog(Integer.parseInt(e[3]), e[2], new ScriptResult() {
+                @Override
+                public void complete(String value) {
+                    if (!destroyed) nativeReply(replyKey, value);
+                }
+            });
             return;
         }
         if (displayUrls.containsKey(url)) url = displayUrls.get(url);
         if (type.equals("navigation")) {
             boolean overridden = events.overrideNavigation(url);
-            if (!overridden) {
+            if (!overridden && target < 0) {
                 historyUrl = url;
                 currentLoadUrl = url;
                 target = -1;
@@ -414,9 +607,33 @@ final class HostWebEngine implements WebEngine, Runnable {
             events.receivedError(Integer.parseInt(key), e[3], url);
             return;
         }
+        if (type.equals("history")) {
+            try {
+                JSONArray list = new JSONArray(e[2]);
+                history.clear();
+                loadUrls.clear();
+                for (int i = 0; i < list.length(); ++i) {
+                    JSONArray item = list.getJSONArray(i);
+                    String load = guestUrl(item.getString(0));
+                    loadUrls.add(load);
+                    String display = historyAliases.containsKey(load) ? historyAliases.get(load)
+                                     : displayUrls.containsKey(load)  ? displayUrls.get(load)
+                                                                      : load;
+                    history.add(new WebHistory.Item(display, item.getString(1)));
+                }
+                index = history.isEmpty() ? -1 : Integer.parseInt(key);
+                hostHistory = true;
+            } catch (org.json.JSONException error) {
+                Log.w(TAG, "Invalid engine history: " + error);
+            }
+            return;
+        }
         if (type.equals("finished")) {
             loading = false;
-            if (target >= 0) {
+            if (hostHistory) {
+                target = -1;
+                hostHistory = false;
+            } else if (target >= 0) {
                 index = target;
                 target = -1;
             } else {
@@ -433,37 +650,21 @@ final class HostWebEngine implements WebEngine, Runnable {
             events.pageFinished(url);
             return;
         }
-        if (type.equals("script")) {
+        if (type.equals("script") || type.equals("archive")) {
             ScriptResult callback = scripts.remove(key);
             if (callback != null) callback.complete(e[2]);
             return;
         }
         if (type.equals("frame")) {
-            int[] pixels = nativePixels();
-            if (pixels == null) return;
+            int[] next = nativePixels(pixels);
+            if (next == null) return;
+            pixels = next;
             if (bitmap == null || bitmap.getWidth() != pixels[0] || bitmap.getHeight() != pixels[1]) {
                 if (bitmap != null) bitmap.recycle();
                 bitmap = Bitmap.createBitmap(pixels[0], pixels[1], Bitmap.Config.ARGB_8888);
             }
             bitmap.setPixels(pixels, 2, pixels[0], 0, 0, pixels[0], pixels[1]);
             view.invalidate();
-            return;
-        }
-        if (type.equals("storage")) {
-            try {
-                JSONObject change = new JSONObject(e[2]);
-                storage.put(change.getString("origin"), change.getJSONObject("data"));
-                if (storageFile != null) {
-                    FileOutputStream out = new FileOutputStream(storageFile);
-                    try {
-                        out.write(storage.toString().getBytes("UTF-8"));
-                    } finally {
-                        out.close();
-                    }
-                }
-            } catch (Exception error) {
-                Log.w(TAG, "localStorage write failed: " + error);
-            }
             return;
         }
         if (type.equals("unavailable")) {
@@ -530,7 +731,184 @@ final class HostWebEngine implements WebEngine, Runnable {
         }
     }
 
-    private native boolean nativeCreate();
+    @Override
+    public void pause(boolean value, boolean global) {
+        synchronized (engines) {
+            if (global)
+                timersPaused = value;
+            else
+                paused = value;
+            for (int i = engines.size() - 1; i >= 0; --i) {
+                HostWebEngine e = engines.get(i).get();
+                if (e == null || e.destroyed)
+                    engines.remove(i);
+                else if (global || e == this)
+                    e.nativePause(e.paused || timersPaused);
+            }
+        }
+    }
+
+    @Override
+    public void dataCommand(String command) {
+        if (!destroyed) nativeDataCommand(command, "");
+    }
+
+    @Override
+    public void archive(final String filename, final boolean autoname, final ScriptResult result) {
+        if (destroyed) return;
+        final String key = Integer.toString(++sequence);
+        scripts.put(key, new ScriptResult() {
+            @Override
+            public void complete(final String value) {
+                ioHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        String destination = filename;
+                        try {
+                            if (value == null || value.length() == 0) throw new java.io.IOException("Empty WebArchive");
+                            if (autoname) destination += "webview-" + key + ".webarchive";
+                            FileOutputStream output = new FileOutputStream(destination);
+                            try {
+                                output.write(android.util.Base64.decode(value, android.util.Base64.DEFAULT));
+                            } finally {
+                                output.close();
+                            }
+                        } catch (Exception error) {
+                            Log.w(TAG, "WebArchive save failed: " + error);
+                            destination = null;
+                        }
+                        final String path = destination;
+                        if (result != null)
+                            handler.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    if (!destroyed) result.complete(path);
+                                }
+                            });
+                    }
+                });
+            }
+        });
+        nativeDataCommand("archive", key);
+    }
+
+    @Override
+    public int contentWidth() {
+        return contentWidth;
+    }
+
+    @Override
+    public int contentHeight() {
+        return contentHeight;
+    }
+
+    @Override
+    public void background(int color) {
+        backgroundColor = color;
+        nativeBackground(color);
+    }
+
+    @Override
+    public void initialScale(int percent) {
+        initialScale = percent;
+        configure();
+    }
+
+    @Override
+    public void scrollTo(int x, int y) {
+        float scale = context.getResources().getDisplayMetrics().density * pageScale;
+        executeJavaScript("window.scrollTo(" + x / scale + "," + y / scale + ")", null);
+    }
+
+    @Override
+    public void fling(int vx, int vy) {
+        float scale = context.getResources().getDisplayMetrics().density * pageScale;
+        executeJavaScript("window.__ogplayInput.fling(" + vx / scale + "," + vy / scale + ")", null);
+    }
+
+    @Override
+    public boolean key(android.view.KeyEvent event) {
+        if (destroyed) return false;
+        int code = event.getKeyCode();
+        String key = code == 67    ? "Backspace"
+                     : code == 112 ? "Delete"
+                     : code == 66  ? "Enter"
+                     : code == 19  ? "ArrowUp"
+                     : code == 20  ? "ArrowDown"
+                     : code == 21  ? "ArrowLeft"
+                     : code == 22  ? "ArrowRight"
+                                   : "";
+        int unicode = event.getUnicodeChar();
+        if (key.length() == 0 && unicode == 0) return false;
+        String text = unicode == 0 ? "" : new String(Character.toChars(unicode));
+        if (key.length() == 0) key = text;
+        executeJavaScript("window.__ogplayInput.key(" + event.getAction() + "," + JSONObject.quote(key) + "," +
+                              JSONObject.quote(text) + ")",
+                          null);
+        return true;
+    }
+
+    @Override
+    public android.view.inputmethod.InputConnection inputConnection(android.view.inputmethod.EditorInfo attrs) {
+        if (!editable || destroyed) return null;
+        attrs.inputType = "number".equals(editableType) ? android.text.InputType.TYPE_CLASS_NUMBER
+                                                        : android.text.InputType.TYPE_CLASS_TEXT;
+        if ("password".equals(editableType))
+            attrs.inputType |= android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD;
+        else if ("email".equals(editableType))
+            attrs.inputType |= android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS;
+        else if ("url".equals(editableType))
+            attrs.inputType |= android.text.InputType.TYPE_TEXT_VARIATION_URI;
+        attrs.imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE;
+        return new android.view.inputmethod.BaseInputConnection(view, false) {
+            private boolean edit(String kind, CharSequence value, int before, int after) {
+                executeJavaScript("window.__ogplayInput.edit(" + JSONObject.quote(kind) + "," +
+                                      JSONObject.quote(value == null ? "" : value.toString()) + "," + before + "," +
+                                      after + ")",
+                                  null);
+                return true;
+            }
+            @Override
+            public boolean commitText(CharSequence text, int position) {
+                return edit("commit", text, 0, 0);
+            }
+            @Override
+            public boolean setComposingText(CharSequence text, int position) {
+                return edit("compose", text, 0, 0);
+            }
+            @Override
+            public boolean finishComposingText() {
+                return edit("finish", "", 0, 0);
+            }
+            @Override
+            public boolean deleteSurroundingText(int before, int after) {
+                return edit("delete", "", before, after);
+            }
+            @Override
+            public boolean sendKeyEvent(android.view.KeyEvent event) {
+                return key(event);
+            }
+        };
+    }
+
+    @Override
+    public void interfacesChanged(Map<String, Object> value) {
+        interfaces = new HashMap<String, Object>(value);
+        bridgeScript = bridge.prepare(interfaces);
+        configure();
+    }
+
+    private native void nativeAdoptWindow(HostWebEngine opener, String id);
+    private native void nativePause(boolean paused);
+    private native void nativeDataCommand(String command, String id);
+    private native String nativeSession();
+    private native void nativeRestoreSession(String state);
+    private native void nativeBackground(int color);
+    private native boolean nativeCreate(Runnable wake, boolean privateBrowsing);
+    static native boolean nativeNetworkAvailable();
+    static native String nativeStorage(String operation, String url, String value);
+    private native void nativeNavigate(int steps);
+    private native void nativeReply(String id, String value);
     private native void nativeDestroy();
     private native void nativeLoad(String url, String headers, byte[] post);
     private native void nativeLoadData(String base, byte[] data, String mime);
@@ -543,5 +921,5 @@ final class HostWebEngine implements WebEngine, Runnable {
     private native void nativeDecision(String id, boolean allow);
     private native void nativeResource(String id, String mime, String encoding, byte[] data);
     private native String[] nativePoll();
-    private native int[] nativePixels();
+    private native int[] nativePixels(int[] reuse);
 }

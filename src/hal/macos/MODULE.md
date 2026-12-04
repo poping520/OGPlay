@@ -39,13 +39,26 @@
 主队列创建/调用/销毁 WebKit；异步命令保持次序，JS 完成回调解除后续命令的等待。
 `ogfile/ogcontent` 的 WKURLSchemeTask 只发资源请求事件，上层提供 MIME/编码/字节；取消后丢弃回复。
 导航委托异步等待上层决定；网络策略通过内容规则和导航检查限制，内置 file 协议始终阻断。
-独立 nonPersistentDataStore 不使用宿主用户的浏览器 Cookie/网页数据。
+普通 View 共享调用方持有的 store；14+ 用公开标识符 store，沙盒 marker 与宿主登记表绑定路径/UUID；
+数据由 WebKit 放在 Library/WebKit。private/临时沙盒/13.x 使用 nonPersistentDataStore。
+旧登记路径失效时，在下次持久 store 初始化申请删除；外部删沙盒后即时无残余尚不保证。
+不使用 defaultDataStore 或用户浏览器资料，最低系统版本仍为 13.3，无私有 WebKit API。
 
-隐藏承载可截图但会暂停 rAF；当前使用 alpha=0.01、不接鼠标、层级低于普通窗口的承载窗。
-RGBA 不来自该窗口截图，而来自 WKWebView snapshot，再转换为 HAL 帧；不覆盖 SDL 的合成内容。
-仅可见且 dirty 时截图，快照在途合并失效；DOM、加载、滚动、应用 rAF、Canvas2D 和 CSS 动画触发失效。
-原型显示完全遮挡后 rAF 仍会停顿（3 秒仅 15 次，无遮挡约 173 次）；该承载策略未关闭完整动画节拍缺口，未覆盖的动画来源仍需验收，不承诺隐藏网页计时确定性。
-无 WindowServer 会话或 WKWebView 时返回不可用。
+WKWebView 挂在 SDL 窗口自己的容器中、SDL 内容视图下方；HAL 内取得窗口，不向上返回句柄。
+不再创建独立 alpha=0.01 窗口，随游戏进入同一全屏 Space，最小化时由 WebKit 暂停。
+公开 API 原型：无遮挡约 166 次/3 秒，完全遮挡只增加 15 次后暂停，全屏 Space 继续增加约 210 次/4 秒。
+无 SDL 窗口时不另开承载窗，快照可用但 rAF 可能暂停；manual-step 不承诺网页计时可复现。
+快照来源是 WKWebView snapshot，ARGB vector 可回收；dirty/在途合并保留。公开 snapshot 会合成背景，
+underPageBackgroundColor 不能提供页面透明 alpha，上层收到 degraded 事件。
+
+事件队列空转非空时通知上层排队，不直接进入 guest；UI 决策/资源/Bridge 回复绕过普通 Script 排序，
+避免同步 JS 等 guest 回复时反向等待。popup 保留 WebKit 返回的配置与窗口对象；scheme handler
+不能替换，按来源 WKWebView 的弱映射路由到被采用的子实例。原窗口关闭仍可释放待采用窗口。
+导航使用 back-forward list 与公开 interactionState；内联 URL 使用 loadSimulatedRequest。
+SSL 挑战先由系统信任校验，失败经上层决定，接受记录限实例 host/port/证书；下载取消导航并发事件。
+HTTP(S) 仍由引擎直连；14+ proxyConfigurations 的 HTTP/HTTPS 隔离原型可用，生产 runtime/net 代理
+尚未接入，13.x 没有代理配置。离线内容规则仍是当前全请求阻断入口。
+无 WindowServer 会话或 WKWebView 时 CreateWebContent 返回不可用。
 
 ## 测试
 

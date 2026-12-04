@@ -23,6 +23,16 @@ final class WebViewDelegates implements WebViewProvider.ViewDelegate, WebViewPro
     private final WebView view;
     private final WebView.PrivateAccess access;
     WebEngine engine;
+    private boolean syncingScroll;
+
+    void pageScrolled(int x, int y) {
+        syncingScroll = true;
+        try {
+            access.super_scrollTo(x, y);
+        } finally {
+            syncingScroll = false;
+        }
+    }
     private int backgroundColor = Color.WHITE;
 
     WebViewDelegates(WebView view, WebView.PrivateAccess access) {
@@ -41,6 +51,7 @@ final class WebViewDelegates implements WebViewProvider.ViewDelegate, WebViewPro
     }
     @Override public void setBackgroundColor(int color) {
         backgroundColor = color;
+        if (engine != null) engine.background(color);
         view.invalidate();
     }
 
@@ -53,7 +64,10 @@ final class WebViewDelegates implements WebViewProvider.ViewDelegate, WebViewPro
         return access.super_setFrame(left, top, right, bottom);
     }
 
-    @Override public boolean dispatchKeyEvent(KeyEvent event) { return access.super_dispatchKeyEvent(event); }
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        return engine != null && engine.key(event) || access.super_dispatchKeyEvent(event);
+    }
     @Override public boolean onHoverEvent(MotionEvent event) { return access.super_onHoverEvent(event); }
     @Override public boolean onGenericMotionEvent(MotionEvent event) { return access.super_onGenericMotionEvent(event); }
     @Override public boolean performLongClick() { return access.super_performLongClick(); }
@@ -70,9 +84,26 @@ final class WebViewDelegates implements WebViewProvider.ViewDelegate, WebViewPro
         access.super_scrollTo(x, y);
     }
 
-    @Override public int computeHorizontalScrollRange() { return view.getWidth(); }
-    @Override public int computeHorizontalScrollOffset() { return view.getScrollX(); }
-    @Override public int computeVerticalScrollRange() { return view.getHeight(); }
+    @Override
+    public int computeHorizontalScrollRange() {
+        return engine == null
+            ? view.getWidth()
+            : Math.max(view.getWidth(), Math.round(engine.contentWidth() *
+                                                   view.getContext().getResources().getDisplayMetrics().density));
+    }
+
+    @Override
+    public int computeHorizontalScrollOffset() {
+        return view.getScrollX();
+    }
+
+    @Override
+    public int computeVerticalScrollRange() {
+        return engine == null
+            ? view.getHeight()
+            : Math.max(view.getHeight(), Math.round(engine.contentHeight() *
+                                                    view.getContext().getResources().getDisplayMetrics().density));
+    }
     @Override public int computeVerticalScrollOffset() { return view.getScrollY(); }
     @Override public int computeVerticalScrollExtent() { return view.getHeight(); }
     @Override public void computeScroll() { access.super_computeScroll(); }
@@ -88,8 +119,11 @@ final class WebViewDelegates implements WebViewProvider.ViewDelegate, WebViewPro
     public void onSizeChanged(int w, int h, int oldW, int oldH) {
         if (engine != null) engine.sizeChanged(w, h);
     }
+
     @Override
-    public void onScrollChanged(int x, int y, int oldX, int oldY) {}
+    public void onScrollChanged(int x, int y, int oldX, int oldY) {
+        if (!syncingScroll && engine != null) engine.scrollTo(x, y);
+    }
 
     @Override
     public void onVisibilityChanged(View changedView, int visibility) {
@@ -113,11 +147,26 @@ final class WebViewDelegates implements WebViewProvider.ViewDelegate, WebViewPro
     @Override public void preDispatchDraw(Canvas canvas) {}
 
     // With no document there is no web input target or accessibility node tree.
-    @Override public boolean shouldDelayChildPressedState() { return false; }
-    @Override public AccessibilityNodeProvider getAccessibilityNodeProvider() { return null; }
-    @Override public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {}
-    @Override public void onInitializeAccessibilityEvent(AccessibilityEvent event) {}
-    @Override public InputConnection onCreateInputConnection(EditorInfo attrs) { return null; }
+    @Override
+    public boolean shouldDelayChildPressedState() {
+        return false;
+    }
+
+    @Override
+    public AccessibilityNodeProvider getAccessibilityNodeProvider() {
+        return null;
+    }
+
+    @Override
+    public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {}
+
+    @Override
+    public void onInitializeAccessibilityEvent(AccessibilityEvent event) {}
+
+    @Override
+    public InputConnection onCreateInputConnection(EditorInfo attrs) {
+        return engine == null ? null : engine.inputConnection(attrs);
+    }
     @Override public boolean onKeyMultiple(int key, int repeat, KeyEvent event) { return false; }
     @Override public boolean onKeyDown(int key, KeyEvent event) { return false; }
     @Override public boolean onKeyUp(int key, KeyEvent event) { return false;

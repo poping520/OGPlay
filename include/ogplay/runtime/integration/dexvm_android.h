@@ -830,6 +830,7 @@ struct DexVmAndroidContext final {
 
     enum class ScheduledWorkKind : std::uint8_t {
         display_vsync,
+        web_content_event,
     };
 
     struct ScheduledWork final {
@@ -846,6 +847,8 @@ struct DexVmAndroidContext final {
         std::int64_t timestamp_nanos{};
     };
 
+    // Host WebContent only queues opaque tokens. Guest callbacks run at a Looper poll boundary.
+    std::function<dexvm::VmCallOutcome(dexvm::Interpreter&, std::uint64_t)> dispatch_web_content_event;
     std::function<void(std::uint64_t)> prepare_native_looper;
     std::function<void(std::uint64_t, const std::function<bool()>&)> poll_native_looper;
     std::function<void(std::uint64_t)> wake_native_looper;

@@ -22,7 +22,11 @@
   不暴露 native handle，不含 Android/guest 语义；引擎调用只在宿主 UI 线程执行。具体 API 为 `WebContent`：`Load/LoadData/Script/Configure/Stop/Pointer/Focus` 提交异步命令，
   `Poll` 取得值型事件，`NavigationDecision/Resource` 回应请求；`TakeFrame` 取最新拥有型帧（顶部起始、
   非预乘 ARGB32），无帧返回空。`CreateWebContent` 不可用时返回空，`PumpWebContentEvents` 仅在宿主主线程泵事件。
-  接口无同步上层回调，宿主线程不等待 guest；析构取消待执行工作并在宿主 UI 线程释放实例。
+  `SetEventWake` 只通知队列非空，上层只能排队；`Reply` 回应异步 UI/认证请求，不能被普通 Script 的
+  排序等待挡住。`Navigate/SessionState/RestoreSession` 使用引擎历史与 opaque session，`AdoptWindow`
+  接收引擎已经创建的子窗口；帧可通过 `RecycleFrame` 归还缓冲。`WebContentStorage::Command` 在宿主
+  UI 队列异步完成，多个 View 可共享一个 storage；工厂的可信沙盒目录用于持久化身份，空目录为内存存储。
+  接口不直接调用 guest，宿主 UI 线程不等待 guest；析构在宿主 UI 线程取消请求并释放实例。
 - `WebViewShellText` 由上层传入菜单/托盘初值，`SetShellText` 仅在主线程更新；HAL 无翻译表。
   macOS 重建主菜单并保留快捷键、selector 与 windowsMenu 注册；Windows 在弹出托盘菜单时用当前文字。
   RPC 异常回退的 next_step_id（Web UI 消息 ID）同样由 WebViewHostOptions 提供。

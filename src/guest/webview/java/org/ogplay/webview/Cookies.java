@@ -27,15 +27,25 @@ final class Cookies extends CookieManager {
 
     private final List<Entry> entries = new ArrayList<Entry>();
     private boolean accept = true;
+
+    private boolean hostAvailable() { return HostWebEngine.nativeStorage("available", "", "") != null; }
     private boolean allowFiles;
     private boolean used;
 
-    @Override public synchronized void setAcceptCookie(boolean value) { accept = value; }
+    @Override
+    public synchronized void setAcceptCookie(boolean value) {
+        accept = value;
+        HostWebEngine.nativeStorage("accept", "", Boolean.toString(value));
+    }
     @Override public synchronized boolean acceptCookie() { return accept; }
 
     @Override public synchronized void setCookie(String url, String value) {
         used = true;
         if (url == null || value == null) return;
+        if (hostAvailable()) {
+            if (accept) HostWebEngine.nativeStorage("set", url, value);
+            return;
+        }
         Uri uri = parse(url);
         String host = host(uri);
         if (host == null) return;
@@ -77,6 +87,10 @@ final class Cookies extends CookieManager {
     @Override public synchronized String getCookie(String url, boolean privateBrowsing) {
         used = true;
         if (privateBrowsing || url == null) return null;
+        if (hostAvailable()) {
+            String result = HostWebEngine.nativeStorage("get", url, "");
+            return result == null || result.length() == 0 ? null : result;
+        }
         Uri uri = parse(url);
         String host = host(uri);
         if (host == null) return null;
@@ -106,16 +120,24 @@ final class Cookies extends CookieManager {
     @Override public synchronized boolean hasCookies(boolean privateBrowsing) {
         used = true;
         removeExpiredCookie();
-        return !privateBrowsing && !entries.isEmpty();
+        return !privateBrowsing &&
+            (hostAvailable() ? "true".equals(HostWebEngine.nativeStorage("has", "", "")) : !entries.isEmpty());
     }
 
     @Override public synchronized void removeSessionCookie() {
+        HostWebEngine.nativeStorage("removeSession", "", "");
         for (Iterator<Entry> it = entries.iterator(); it.hasNext();) {
             if (it.next().cookie.getMaxAge() == -1) it.remove();
         }
     }
-    @Override public synchronized void removeAllCookie() { entries.clear(); }
+
+    @Override
+    public synchronized void removeAllCookie() {
+        entries.clear();
+        HostWebEngine.nativeStorage("removeAll", "", "");
+    }
     @Override public synchronized void removeExpiredCookie() {
+        HostWebEngine.nativeStorage("removeExpired", "", "");
         for (Iterator<Entry> it = entries.iterator(); it.hasNext();) {
             if (it.next().cookie.hasExpired()) it.remove();
         }

@@ -1,4 +1,5 @@
 #include "ogplay/session/dex_activity_lifecycle.h"
+#include "ogplay/hal/web_content.h"
 
 #include "../runtime/integration/dexvm_android/rom_input.h"
 #include "../runtime/integration/dexvm_android/rom_window.h"
@@ -130,6 +131,9 @@ void DexActivityLifecycle::CheckGuest() {
 void DexActivityLifecycle::AwaitIdle(std::uint64_t budget_ns) {
     const auto deadline = hal::Clock::SteadyTimestampNs() + budget_ns;
     while (!runtime::AndroidMainQueueIdle(*bindings_.context)) {
+        // Synchronous guest CookieManager queries can need WebKit's main queue
+        // before Activity.onCreate returns. Keep that queue live during startup.
+        hal::PumpWebContentEvents();
         CheckGuest();
         if (hal::Clock::SteadyTimestampNs() >= deadline) Fail("ROM main MessageQueue did not become idle");
         hal::SleepPreciseNs(150'000);

@@ -373,6 +373,9 @@ release、GC 和实例退役均撤销租约；consumer abandon 后停止提交�
 Dialog/AlertDialog/Toast 的内容及回调由原版 ROM 管理。原版 ROM WebView 通过固定工厂接入
 [OGPlay guest Java provider](../../../guest/webview/MODULE.md)，由 ROM View 层级测量和布局。
 provider 经 `WebEngine` 发起操作；macOS 的 `HostWebEngine` native 将值型命令/事件和 ARGB 帧接到 HAL WebContent，资源 owner 随 GC/销毁释放。
+WebContent 只唤醒原 Looper scheduler 的 opaque 代际事件，poll 边界再调用弱 Runnable；native
+宿主回调不读 guest heap。owner 表及 GC sweep 同步，sweep 在收集线程的 VM execution lock 内执行。
+Cookie/storage 异步宿主查询的 guest 等待释放 VM 锁；13.x/临时沙盒持久化边界见 provider 契约。
 平台不可用时 `NoWebEngine` 在 View Looper 异步交付 DNS 失败/本地降级，仅绘制背景并记账 JS。实际宿主支持边界见 provider 契约。
 现有 ROM Log native 接收 provider 的固定诊断事件，转入 `RecordUiDegraded` 或未实现账本。
 WebView 状态和进程内 WebKit 服务由 guest Java 持有。

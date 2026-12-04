@@ -384,7 +384,7 @@ void AttachSandbox(const SandboxSession& sandbox, const std::string& package, ru
         logger.Write(core::LogLevel::info, "frontend.run_apk", "ephemeral sandbox: saves are discarded at exit", {}, {},
                      kUnrestrictedLog);
     }
-    filesystem.AttachSandbox(*sandbox.store, writable_roots);
+    filesystem.AttachSandbox(*sandbox.store, writable_roots, !sandbox.temporary_root);
     // Host sandbox diagnostics stay at the storage boundary; the session
     // establishes the platform alias for every frontend.
     const auto native_lib_directory = sandbox.store->Directory() / "data" / "lib";

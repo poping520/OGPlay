@@ -239,7 +239,9 @@ session 在推进下一步前等待登记的 Java EGL 生产者完成 swap（Jav
 硬件 Canvas、系统装饰、多显示和完整网页引擎不由软件窗口路径提供。
 WebView 的 ROM 类仍原样运行；macOS provider 经 HostWebEngine/native → HAL WebContent → WKWebView 离屏渲染，
 ARGB 帧通过 Bitmap/Canvas 进入软件窗口合成。宿主主线程只处理引擎，上层在 View Looper 取事件与 guest VFS 资源，
-本地内容不经过宿主真实文件系统。其他平台暂回退 NoWebEngine。API19 viewport、完整交互与数据持久化仍有阶段缺口，
+本地内容不经过宿主真实文件系统。事件经原 Looper scheduler 唤醒，资源读取与同步 JavaBridge 分别在独立 guest 线程；
+macOS 14+ 普通 View 共享沙盒身份绑定的原生 store，13.x/临时沙盒使用内存 store。其他平台暂回退 NoWebEngine。
+完整 API19 viewport/透明快照、交互与数据删除生命周期、runtime/net 代理仍有阶段缺口，
 详见 [provider 契约](../../src/guest/webview/MODULE.md)和 [WebView 任务单](../tasks/WEBVIEW-HOST.md)。
 文字、SurfaceTexture、真实 context loss、多个透明 Activity 与跨平台未验收项见
 [窗口与媒体问题](../state/KNOWN-ISSUES.md#window-media)。

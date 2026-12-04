@@ -18,6 +18,51 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 final class NoWebEngine implements WebEngine {
+    @Override
+    public void pause(boolean paused, boolean global) {}
+
+    @Override
+    public void dataCommand(String command) {}
+
+    @Override
+    public void archive(String filename, boolean autoname, ScriptResult result) {
+        if (result != null) result.complete(null);
+    }
+
+    @Override
+    public void background(int color) {}
+
+    @Override
+    public void initialScale(int percent) {}
+
+    @Override
+    public void scrollTo(int x, int y) {}
+
+    @Override
+    public void fling(int vx, int vy) {}
+
+    @Override
+    public int contentWidth() {
+        return 0;
+    }
+
+    @Override
+    public int contentHeight() {
+        return 0;
+    }
+
+    @Override
+    public android.view.inputmethod.InputConnection inputConnection(android.view.inputmethod.EditorInfo attrs) {
+        return null;
+    }
+
+    @Override
+    public boolean key(android.view.KeyEvent event) {
+        return false;
+    }
+
+    @Override
+    public void interfacesChanged(Map<String, Object> objects) {}
     private static final String TAG = "OGPlayWebView";
     private static final String ASSET_PREFIX = "/android_asset/";
     private static final String RESOURCE_PREFIX = "/android_res/";

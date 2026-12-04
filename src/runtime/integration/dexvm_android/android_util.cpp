@@ -42,10 +42,12 @@ Decl Declare_android_util_Log_Natives(const Context&) {
                 message == "A TextureView or a subclass can only be used with hardware acceleration enabled.")
                 RecordUiDegraded(call.vm, "TextureView.hardwareAcceleration");
             if (priority == 5 && tag == "OGPlayWebView") {
-                if (message == "WebView.pageRendering") {
+                if (message == "WebView.pageRendering" || message == "WebView.transparentSnapshot") {
                     RecordUiDegraded(call.vm, message);
                 } else if (message == "dexvm.webview_javascript" || message == "dexvm.webview_engine_unavailable" ||
-                           message == "dexvm.webview_print_document" || message == "dexvm.webview_save_archive") {
+                           message == "dexvm.webview_print_document" || message == "dexvm.webview_save_archive" ||
+                           message == "dexvm.webview_picture_serialization" ||
+                           message == "dexvm.webview_favicon_unavailable") {
                     if (auto* ledger = call.vm.Ledger()) ledger->RecordUnimplemented(message, 0);
                 }
             }

@@ -48,13 +48,22 @@
   复核入口：SurfaceTexture 公共队列与 Java/SwiftShader 外部纹理采样路径，范围见图形和 Android 契约。
 - **音频交叉验收**：raw-resource 完整加载链、手动 step 背压写入的端到端证据、媒体主时钟/影音同步及长时听测尚不完整。
   手动消费与提前帧扣回已实现；复核入口：AudioTrack/AudioOutputPump、MediaPlayer raw resource 和游戏长播。
-- **WebView 与语音**：macOS HostWebEngine 已接入离屏 HTML/JS、localStorage、本地相对资源/XHR 与点击；
-  Island 1.5 的 xpromo 首页与 Play Now、Inotia3 中文协议已实际显示，前者点击可进入游戏 EGL/船只开场。
-  W1 仍 partial：透明后置承载完全遮挡时 rAF 仍会暂停；完整 API19 viewport/overview、嵌套触摸滚动、透明背景效果、
-  跨 View Storage 一致性和导航取消/重定向时序待验收。资源回调暂在 View Looper，完整 JavaBridge/Chrome/IMMS、
-  Cookie/IndexedDB/缓存持久化及 Windows/Android 后端待后续阶段；其余平台继续 NoWebEngine。TextToSpeech 未实现。
-  页面 JS 计时显式使用宿主引擎时钟，manual-step 下网页内容不可确定。
-  复核入口：[WebView 任务单](../tasks/WEBVIEW-HOST.md)、WebView 定向测试及 `.local/webview-host-engine/`；仅 reached-fault，非 title gate。
+- **WebView 与语音**：macOS 已有同 SDL 窗口的宿主渲染、事件唤醒、IO/JavaBridge guest 线程、
+  标量同步桥接、ROM JS 弹框、触摸/输入/查找/命中查询与基础 viewport；仍只部分对齐 API19。
+  Island 1.5 首页和 Play Now 进入船只开场；Inotia3 中文协议可滚动、点同意后到标题，均仅 reached-fault。
+  同窗口承载在全屏 Space 原型可推进，但完全被其他窗口遮挡时 rAF 仍暂停；无窗口只保证快照，
+  JS 使用宿主引擎时钟、manual-step 不确定。公开 snapshot 仍合成不透明背景，透明色记 UI 降级。
+  完整多指/viewport/滚动/IME/暂停矩阵、JavaBridge 注解正例与完整 Chromium 30 转换、beforeunload、
+  全屏视频自定义 View 尚未验收或未做。页面音视频直接走宿主，不经 guest 混音器。
+  macOS 14+ 普通 View 共享沙盒标识 store，Cookie 双向及跨进程 localStorage/IndexedDB/持久 Cookie
+  探针通过；13.x、private browsing 和临时沙盒使用内存 store，13.x Cookie 接受开关也缺宿主支持。
+  数据位于宿主 Library/WebKit；复制沙盒不会复制该数据，外部删沙盒只在下一次初始化申请清理旧 store，
+  未证明无文件残余。完整 WebStorage origin/配额/表单/认证持久化、第三方/file Cookie 仍缺。
+  生产 HTTP(S) 仍由引擎直连，runtime/net 代理仅有隔离原型，远程 intercept/onLoadResource 未接入；
+  离线子资源/XHR/fetch/WebSocket/EventSource/beacon/iframe 有本地服务阻断回归。
+  SSL proceed/cancel、HTTP auth、下载有隔离服务验证，全部证书错误位和 guest 查询矩阵未齐。
+  Windows/Android 仍回退 NoWebEngine，TextToSpeech 未实现。
+  复核入口：[WebView 任务单](../tasks/WEBVIEW-HOST.md)、WebView 定向测试及 `.local/webview-host-w2w3/`。
 
 ## 应用差异与验证边界
 

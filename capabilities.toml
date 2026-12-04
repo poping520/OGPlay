@@ -2245,18 +2245,18 @@ note = "ROM tileify 及 Shape/BitmapShader/Clip、AnimationDrawable 状态与调
 
 [dexvm.webview_host_core]
 status = "partial"
-test = "tests/dexvm/android_webview_host_tests.cpp; tests/dexvm/android_webview_tests.cpp"
-note = "macOS WKWebView 经独立 HAL 离屏/Canvas 合成；本地 HTML/JS/XHR、Storage、点击与基本历史已接入。完整 API19 viewport/触摸/取消时序、透明背景与跨 View 存储待验收，W1 未完成。见 docs/tasks/WEBVIEW-HOST.md。"
+note = "macOS 同 SDL 窗口承载、事件唤醒、owner 同步、帧缓冲复用、引擎历史及基础 wide/overview/initialScale 已接入。完全遮挡仍暂停，透明 snapshot 记显示降级；完整 meta/历史恢复与原 APK 全屏动画未验收。W1 partial。"
+test = "tests/dexvm/android_webview_host_tests.cpp; tests/dexvm/android_webview_tests.cpp; tests/runtime/vfs_sandbox_tests.cpp#VFS sandbox host service"
 
 [dexvm.webview_host_interaction]
-status = "unimplemented"
-test = "tests/dexvm/android_webview_tests.cpp"
-note = "W2：JavaBridge、Chrome 回调、IMMS 文本输入、查找与缩放待实现。"
+status = "partial"
+note = "同步标量 JavaBridge、独立 Bridge/IO guest 线程、ROM JS 对话框/console、新窗、触摸/滚动/输入/查找/hit/Picture/存档/生命周期已接线。基本交互有回归；注解正例、beforeunload、全屏视频、完整多指/IME/滚动/暂停仍缺。W2 partial。"
+test = "tests/dexvm/android_webview_interaction_tests.cpp; tests/dexvm/android_webview_tests.cpp"
 
 [dexvm.webview_host_data]
 status = "partial"
-test = "tests/dexvm/android_webview_tests.cpp"
-note = "W3：宿主导航/内容规则已接 network_policy；全请求策略、SSL/认证、下载、Cookie 双向同步、IndexedDB/缓存持久化及清理待验收。"
+note = "14+ 沙盒标识原生 store 与 Cookie 同源，跨进程存储探针通过；13.x/临时沙盒用内存 store。离线规则、认证/SSL/下载/定位接入。仍由引擎直连，代理仅原型，HTTP(S) 拦截与 runtime/net 出口未做；完整配额/删除残余等未闭合。W3 partial。"
+test = "tests/dexvm/android_webview_network_tests.cpp; tests/dexvm/android_webview_interaction_tests.cpp; tests/dexvm/android_webview_tests.cpp"
 
 [dexvm.webview_host_platforms]
 status = "unimplemented"

@@ -80,6 +80,12 @@
   沙盒重载从现有落盘名称或同一路径的底层节点恢复拼写。`OpenDirectory` 的 cursor 在打开时冻结。
   通用 mmap、跨进程锁、WAL 与通用 POSIX 扩展不在本模块范围。
 
+## 可信宿主服务的沙盒身份
+
+`AttachSandbox` 可标记宿主服务数据是否允许持久化（缺省 true）。`SandboxDirectory` 只供可信上层
+建立宿主服务存储身份；未挂沙盒或临时 overlay 返回空，不向 guest 暴露宿主路径。普通 guest 文件
+仍经 VFS；此接口不允许网页绕开 guest VFS 读取本地内容。前端对 --ephemeral-sandbox 传 false。
+
 ## 文件系统统计
 
 `StatVfs(path)` 在索引锁内解析别名、cwd 与 `..`，校验路径存在性，再按规范路径的最长卷前缀

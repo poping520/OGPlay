@@ -9,6 +9,11 @@ interface WebEngine {
     interface Events {
         boolean overrideNavigation(String url);
         android.webkit.WebResourceResponse interceptRequest(String url);
+        void newWindow(boolean gesture, WindowResult result);
+        void closeWindow();
+        void hostEvent(String type, String value, String detail, ScriptResult reply);
+        void interaction(String message);
+        void dialog(int type, String message, ScriptResult result);
         void pageStarted(String url);
         void progressChanged(int progress);
         void titleChanged(String title);
@@ -16,10 +21,26 @@ interface WebEngine {
         void pageFinished(String url);
     }
 
+    interface WindowResult {
+        void complete(android.webkit.WebView child);
+    }
+
     interface ScriptResult {
         void complete(String value);
     }
 
+    void pause(boolean paused, boolean global);
+    void dataCommand(String command);
+    void archive(String filename, boolean autoname, ScriptResult result);
+    void background(int color);
+    void initialScale(int percent);
+    void scrollTo(int x, int y);
+    void fling(int vx, int vy);
+    int contentWidth();
+    int contentHeight();
+    android.view.inputmethod.InputConnection inputConnection(android.view.inputmethod.EditorInfo attrs);
+    boolean key(android.view.KeyEvent event);
+    void interfacesChanged(Map<String, Object> objects);
     void load(String url, Map<String, String> headers, byte[] postData);
     void loadData(String baseUrl, String data, String mimeType, String encoding, String historyUrl);
     void executeJavaScript(String script, ScriptResult result);

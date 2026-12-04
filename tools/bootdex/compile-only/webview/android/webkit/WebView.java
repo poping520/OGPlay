@@ -29,8 +29,18 @@ public abstract class WebView extends android.widget.AbsoluteLayout {
                 int left, int top, int right, int bottom);
     }
 
+    public class WebViewTransport {
+        public void setWebView(WebView web) {}
+
+        public WebView getWebView() { return null; }
+    }
+
     public static class HitTestResult {
         public HitTestResult() {}
+
+        public void setType(int type) {}
+
+        public void setExtra(String extra) {}
     }
 
     public interface PictureListener {

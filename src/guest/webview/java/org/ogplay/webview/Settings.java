@@ -66,6 +66,8 @@ final class Settings extends WebSettings {
     private boolean databaseEnabled;
     private boolean domStorageEnabled;
     private boolean geolocationEnabled = true;
+
+    synchronized boolean geolocationEnabled() { return geolocationEnabled; }
     private boolean javaScriptCanOpenWindowsAutomatically;
     private String defaultTextEncodingName = "Latin-1";
     private boolean needInitialFocus = true;
@@ -139,7 +141,11 @@ final class Settings extends WebSettings {
     }
     @Override public synchronized boolean getUseWideViewPort() { return useWideViewPort; }
 
-    @Override public synchronized void setSupportMultipleWindows(boolean value) { supportMultipleWindows = value; }
+    @Override
+    public synchronized void setSupportMultipleWindows(boolean value) {
+        supportMultipleWindows = value;
+        changed();
+    }
     @Override public synchronized boolean supportMultipleWindows() { return supportMultipleWindows; }
 
     @Override public synchronized void setLayoutAlgorithm(LayoutAlgorithm value) { layoutAlgorithm = value; }
@@ -229,7 +235,11 @@ final class Settings extends WebSettings {
 
     @Override public synchronized void setGeolocationEnabled(boolean value) { geolocationEnabled = value; }
 
-    @Override public synchronized void setJavaScriptCanOpenWindowsAutomatically(boolean value) { javaScriptCanOpenWindowsAutomatically = value; }
+    @Override
+    public synchronized void setJavaScriptCanOpenWindowsAutomatically(boolean value) {
+        javaScriptCanOpenWindowsAutomatically = value;
+        changed();
+    }
     @Override public synchronized boolean getJavaScriptCanOpenWindowsAutomatically() { return javaScriptCanOpenWindowsAutomatically; }
 
     @Override public synchronized void setDefaultTextEncodingName(String value) { defaultTextEncodingName = value; }

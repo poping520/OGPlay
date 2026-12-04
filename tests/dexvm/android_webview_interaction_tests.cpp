@@ -1,0 +1,385 @@
+#include "android_value_fixture.h"
+#include "interpreter_backends.h"
+#include "ogplay/hal/web_content.h"
+#include "ogplay/runtime/vfs/vfs.h"
+
+#include <doctest/doctest.h>
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <thread>
+
+using namespace ogplay::test::android_value;
+using namespace ogplay::runtime;
+using namespace ogplay::runtime::dexvm;
+
+TEST_CASE("WebView interaction bridge, dialogs, IO thread, touch, find and editor") {
+    if (!ogplay::hal::CreateWebContent(false)) {
+        MESSAGE("System WebView or WindowServer unavailable; skipping host interaction");
+        return;
+    }
+    for (const auto backend : ogplay::test::InterpreterBackends()) {
+        std::string result;
+        bool finished = false, popup_finished = false;
+        VmObjectRef popup;
+        AndroidValueVm* fixture = nullptr;
+        std::uint64_t bridge_thread{}, io_thread{}, resource_thread{};
+        int dialogs{}, matches = -1;
+        auto callback = IntrinsicClassBuilder::Class("Ltest/WebInteractionResult;", "Ljava/lang/Object;",
+                                                     {"Landroid/webkit/ValueCallback;"});
+        callback.VirtualMethod("onReceiveValue", "(Ljava/lang/Object;)V", [&](IntrinsicContext& c) {
+            result = c.vm.StringUtf8(c.arguments[0].ref);
+            return VmValue::Void();
+        });
+        auto bridge = IntrinsicClassBuilder::Class("Ltest/WebInteractionBridge;");
+        bridge.VirtualMethod("add", "(IJD)D", [&](IntrinsicContext& c) {
+            bridge_thread = c.vm.CurrentContextToken();
+            return VmValue::Double(c.arguments[0].AsInt() + static_cast<double>(c.arguments[1].AsLong()) +
+                                   c.arguments[2].AsDouble());
+        });
+        bridge.VirtualMethod("echo", "(Ljava/lang/String;)Ljava/lang/String;",
+                             [](IntrinsicContext& c) { return c.arguments[0]; });
+        bridge.VirtualMethod("fail", "()V", [](IntrinsicContext&) -> VmValue {
+            throw VmJavaThrow{"Ljava/lang/IllegalStateException;", "bridge fixture"};
+        });
+        auto client = IntrinsicClassBuilder::Class("Ltest/WebInteractionClient;", "Landroid/webkit/WebViewClient;");
+        client.VirtualMethod("onPageFinished", "(Landroid/webkit/WebView;Ljava/lang/String;)V",
+                             [&](IntrinsicContext& c) {
+                                 if (c.arguments[0].ref == popup)
+                                     popup_finished = true;
+                                 else
+                                     finished = true;
+                                 return VmValue::Void();
+                             });
+        client.VirtualMethod("shouldInterceptRequest",
+                             "(Landroid/webkit/WebView;Ljava/lang/String;)Landroid/webkit/WebResourceResponse;",
+                             [&](IntrinsicContext& c) {
+                                 io_thread = c.vm.CurrentContextToken();
+                                 return VmValue::Ref(VmObjectRef{});
+                             });
+        client.VirtualMethod("onLoadResource", "(Landroid/webkit/WebView;Ljava/lang/String;)V",
+                             [&](IntrinsicContext& c) {
+                                 resource_thread = c.vm.CurrentContextToken();
+                                 return VmValue::Void();
+                             });
+        auto chrome = IntrinsicClassBuilder::Class("Ltest/WebInteractionChrome;", "Landroid/webkit/WebChromeClient;");
+        chrome.VirtualMethod(
+            "onJsPrompt",
+            "(Landroid/webkit/WebView;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Landroid/webkit/JsPromptResult;)Z",
+            [&](IntrinsicContext& c) {
+                ++dialogs;
+                const auto type = c.vm.Model().ObjectClass(c.arguments[4].ref);
+                const auto method = c.vm.Linker().FindVtableIndex(type, "confirm", "(Ljava/lang/String;)V");
+                REQUIRE(method);
+                const auto outcome = c.vm.Call(
+                    c.vm.Linker().Class(type).vtable[*method],
+                    std::array{VmValue::Ref(c.arguments[4].ref), VmValue::Ref(c.vm.NewStringUtf8("guest reply"))});
+                REQUIRE_FALSE(outcome.exception.IsValid());
+                return VmValue::Int(1);
+            });
+        chrome.VirtualMethod("onGeolocationPermissionsShowPrompt",
+                             "(Ljava/lang/String;Landroid/webkit/GeolocationPermissions$Callback;)V",
+                             [&](IntrinsicContext& c) {
+                                 fixture->On(c.arguments[1].ref, "invoke", "(Ljava/lang/String;ZZ)V",
+                                             {c.arguments[0], VmValue::Int(1), VmValue::Int(1)});
+                                 return VmValue::Void();
+                             });
+        chrome.VirtualMethod(
+            "onCreateWindow", "(Landroid/webkit/WebView;ZZLandroid/os/Message;)Z", [&](IntrinsicContext& c) {
+                const auto message = c.arguments[3].ref;
+                const auto field =
+                    c.vm.Linker().FindFieldRecursive(c.vm.Model().ObjectClass(message), "obj", "Ljava/lang/Object;");
+                REQUIRE(field);
+                const auto transport =
+                    VmObjectRef{c.vm.Model().InstanceSlots(message)[c.vm.Linker().Field(*field).slot].bits};
+                fixture->On(transport, "setWebView", "(Landroid/webkit/WebView;)V", {VmValue::Ref(popup)});
+                fixture->On(message, "sendToTarget", "()V");
+                return VmValue::Int(1);
+            });
+        auto find = IntrinsicClassBuilder::Class("Ltest/WebInteractionFind;", "Ljava/lang/Object;",
+                                                 {"Landroid/webkit/WebView$FindListener;"});
+        find.VirtualMethod("onFindResultReceived", "(IIZ)V", [&](IntrinsicContext& c) {
+            if (c.arguments[2].AsInt()) matches = c.arguments[1].AsInt();
+            return VmValue::Void();
+        });
+        AndroidValueVm f(backend, {std::move(callback).Build(), std::move(bridge).Build(), std::move(client).Build(),
+                                   std::move(chrome).Build(), std::move(find).Build()});
+        fixture = &f;
+        f.context->target_sdk_version = 16;
+        PrepareAndroidMainLooper(f.vm, f.context);
+        const auto activity = f.New("Landroid/app/Activity;");
+        const auto view = f.New("Landroid/webkit/WebView;", "(Landroid/content/Context;)V", {VmValue::Ref(activity)});
+        popup = f.New("Landroid/webkit/WebView;", "(Landroid/content/Context;)V", {VmValue::Ref(activity)});
+        const auto settings = f.On(view, "getSettings", "()Landroid/webkit/WebSettings;").ref;
+        const auto receiver = f.vm.NewIntrinsicInstance("Ltest/WebInteractionResult;");
+        const auto object = f.vm.NewIntrinsicInstance("Ltest/WebInteractionBridge;");
+        const auto listener = f.vm.NewIntrinsicInstance("Ltest/WebInteractionClient;");
+        const auto chrome_client = f.vm.NewIntrinsicInstance("Ltest/WebInteractionChrome;");
+        const auto find_listener = f.vm.NewIntrinsicInstance("Ltest/WebInteractionFind;");
+        const auto roots = f.vm.ProtectReferences(
+            std::array{activity, view, receiver, object, listener, chrome_client, find_listener, popup});
+        const auto str = [&](std::string_view value) { return VmValue::Ref(f.vm.NewStringUtf8(value)); };
+        f.On(view, "setWebViewClient", "(Landroid/webkit/WebViewClient;)V", {VmValue::Ref(listener)});
+        f.On(view, "setWebChromeClient", "(Landroid/webkit/WebChromeClient;)V", {VmValue::Ref(chrome_client)});
+        f.On(settings, "setJavaScriptEnabled", "(Z)V", {VmValue::Int(1)});
+        f.On(settings, "setDomStorageEnabled", "(Z)V", {VmValue::Int(1)});
+        f.On(view, "layout", "(IIII)V", {VmValue::Int(0), VmValue::Int(0), VmValue::Int(320), VmValue::Int(180)});
+        const auto pump = [&](const auto& predicate) {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            do {
+                ogplay::hal::PumpWebContentEvents();
+                f.context->uptime_nanos.fetch_add(20'000'000);
+                QueueAndroidDisplayFrame(f.vm.ExecutionLock(), *f.context);
+                const auto error = DispatchFixtureMessages(f.vm, *f.context);
+                REQUIRE_MESSAGE(!error, error.value_or(""));
+                if (predicate()) return true;
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            } while (std::chrono::steady_clock::now() < deadline);
+            return false;
+        };
+        const auto evaluate = [&](std::string_view script) {
+            result.clear();
+            f.On(view, "evaluateJavascript", "(Ljava/lang/String;Landroid/webkit/ValueCallback;)V",
+                 {str(script), VmValue::Ref(receiver)});
+            REQUIRE(pump([&] { return !result.empty(); }));
+            return result;
+        };
+        const std::string html =
+            "<body style='margin:0'><div id=s style='height:60px;overflow:auto'><div style='height:600px'>needle needle</div></div><input id=e><script>var touches=[];for(const t of ['touchstart','touchmove','touchend','touchcancel','click'])s.addEventListener(t,e=>{touches.push(t);if(window.prevent)e.preventDefault()})</script>";
+        const auto bytes = std::as_bytes(std::span{html});
+        f.context->vfs->Mount(
+            VfsSource::apk, "/web-interaction",
+            std::array{VfsMountEntry{"index.html", std::vector<std::byte>(bytes.begin(), bytes.end())}});
+        f.On(view, "addJavascriptInterface", "(Ljava/lang/Object;Ljava/lang/String;)V",
+             {VmValue::Ref(object), str("bridge")});
+        f.On(view, "loadUrl", "(Ljava/lang/String;)V", {str("file:///web-interaction/index.html")});
+        REQUIRE(pump([&] { return finished; }));
+        CHECK(io_thread != 0);
+        CHECK(io_thread != 1);
+        CHECK(resource_thread == 1);
+        CHECK(evaluate("bridge.add(2.9,3,4.5)") == "9.5");
+        CHECK(bridge_thread != 0);
+        CHECK(bridge_thread != 1);
+        CHECK(bridge_thread != io_thread);
+        CHECK(evaluate("[bridge.echo('hello'),bridge.echo(null),bridge.echo(undefined)]") ==
+              "[\"hello\",null,\"undefined\"]");
+        CHECK(evaluate(
+                  "(()=>{try{bridge.fail();return false}catch(e){return e.message.includes('bridge fixture')}})()") ==
+              "true");
+        CHECK(evaluate("prompt('question','default')") == "\"guest reply\"");
+        CHECK(dialogs == 1);
+        f.On(view, "setWebChromeClient", "(Landroid/webkit/WebChromeClient;)V", {VmValue::Ref(VmObjectRef{})});
+        result.clear();
+        f.On(view, "evaluateJavascript", "(Ljava/lang/String;Landroid/webkit/ValueCallback;)V",
+             {str("alert('default ROM dialog');'dismissed'"), VmValue::Ref(receiver)});
+        const auto windows =
+            f.Static("Landroid/view/WindowManagerGlobal;", "getInstance", "()Landroid/view/WindowManagerGlobal;").ref;
+        const auto viewsField =
+            f.linker.FindFieldRecursive(f.model.ObjectClass(windows), "mViews", "Ljava/util/ArrayList;");
+        REQUIRE(viewsField);
+        const auto views = VmObjectRef{f.model.InstanceSlots(windows)[f.linker.Field(*viewsField).slot].bits};
+        REQUIRE(pump([&] { return f.On(views, "size", "()I").AsInt() > 0; }));
+        const auto decor =
+            f.On(views, "get", "(I)Ljava/lang/Object;", {VmValue::Int(f.On(views, "size", "()I").AsInt() - 1)}).ref;
+        const auto positive = f.On(decor, "findViewById", "(I)Landroid/view/View;", {VmValue::Int(16908313)}).ref;
+        REQUIRE(positive.IsValid());
+        CHECK(f.On(positive, "performClick", "()Z").AsInt() == 1);
+        REQUIRE(pump([&] { return !result.empty(); }));
+        CHECK(result == "\"dismissed\"");
+        f.On(view, "setWebChromeClient", "(Landroid/webkit/WebChromeClient;)V", {VmValue::Ref(chrome_client)});
+
+        f.On(view, "removeJavascriptInterface", "(Ljava/lang/String;)V", {str("bridge")});
+        CHECK(evaluate("typeof bridge.add") == "\"function\"");
+        const auto touch = [&](int action, float x, float y) {
+            const auto event = f.Static("Landroid/view/MotionEvent;", "obtain", "(JJIFFI)Landroid/view/MotionEvent;",
+                                        {VmValue::Long(0), VmValue::Long(0), VmValue::Int(action), VmValue::Float(x),
+                                         VmValue::Float(y), VmValue::Int(0)})
+                                   .ref;
+            f.On(view, "onTouchEvent", "(Landroid/view/MotionEvent;)Z", {VmValue::Ref(event)});
+        };
+        touch(0, 50, 50);
+        touch(2, 50, 20);
+        touch(1, 50, 20);
+        CHECK(evaluate("touches.slice(0,3)") == "[\"touchstart\",\"touchmove\",\"touchend\"]");
+        CHECK(evaluate("s.scrollTop>0") == "true");
+        CHECK(
+            evaluate(
+                "window.propertyTouch=0;document.ontouchstart=e=>{propertyTouch=e.touches.item(0).identifier+1};true") ==
+            "true");
+        touch(0, 50, 50);
+        touch(3, 50, 50);
+        CHECK(evaluate("propertyTouch") == "1");
+
+        evaluate("s.scrollTop=0;touches=[];window.prevent=true");
+        touch(0, 50, 50);
+        touch(2, 50, 20);
+        touch(1, 50, 20);
+        CHECK(evaluate("[s.scrollTop,touches.includes('click')]") == "[0,false]");
+        touch(0, 50, 50);
+        touch(3, 50, 50);
+        CHECK(evaluate("touches[touches.length-1]") == "\"touchcancel\"");
+        touch(0, 20, 70);
+        touch(3, 20, 70);
+        evaluate("0");
+        const auto hit = f.On(view, "getHitTestResult", "()Landroid/webkit/WebView$HitTestResult;").ref;
+        CHECK(f.On(hit, "getType", "()I").AsInt() == 9);
+        f.On(view, "setFindListener", "(Landroid/webkit/WebView$FindListener;)V", {VmValue::Ref(find_listener)});
+        f.On(view, "findAllAsync", "(Ljava/lang/String;)V", {str("needle")});
+        REQUIRE(pump([&] { return matches >= 0; }));
+        CHECK(matches == 2);
+        f.On(view, "clearMatches", "()V");
+        CHECK(evaluate("document.querySelectorAll('mark').length") == "0");
+        evaluate("e.focus()");
+        const auto editor = f.New("Landroid/view/inputmethod/EditorInfo;");
+        const auto connection =
+            f.On(view, "onCreateInputConnection",
+                 "(Landroid/view/inputmethod/EditorInfo;)Landroid/view/inputmethod/InputConnection;",
+                 {VmValue::Ref(editor)})
+                .ref;
+        REQUIRE(connection.IsValid());
+        f.On(connection, "commitText", "(Ljava/lang/CharSequence;I)Z", {str("hello"), VmValue::Int(1)});
+        CHECK(evaluate("e.value") == "\"hello\"");
+        f.On(connection, "deleteSurroundingText", "(II)Z", {VmValue::Int(2), VmValue::Int(0)});
+        CHECK(evaluate("e.value") == "\"hel\"");
+        f.On(connection, "setComposingText", "(Ljava/lang/CharSequence;I)Z", {str("a"), VmValue::Int(1)});
+        f.On(connection, "setComposingText", "(Ljava/lang/CharSequence;I)Z", {str("ab"), VmValue::Int(1)});
+        CHECK(evaluate("e.value") == "\"helab\"");
+        f.On(connection, "commitText", "(Ljava/lang/CharSequence;I)Z", {str("Z"), VmValue::Int(1)});
+        CHECK(evaluate("e.value") == "\"helZ\"");
+        evaluate("window.geo=0;navigator.geolocation.getCurrentPosition(()=>geo=99,e=>geo=e.code)");
+        REQUIRE(pump([&] { return evaluate("geo") == "2"; }));
+        finished = false;
+        f.On(view, "reload", "()V");
+        REQUIRE(pump([&] { return finished; }));
+        CHECK(evaluate("typeof bridge") == "\"undefined\"");
+        f.On(view, "getSettings", "()Landroid/webkit/WebSettings;");
+        f.On(settings, "setSupportMultipleWindows", "(Z)V", {VmValue::Int(1)});
+        f.On(settings, "setJavaScriptCanOpenWindowsAutomatically", "(Z)V", {VmValue::Int(1)});
+        f.On(popup, "setWebViewClient", "(Landroid/webkit/WebViewClient;)V", {VmValue::Ref(listener)});
+        const auto popup_settings = f.On(popup, "getSettings", "()Landroid/webkit/WebSettings;").ref;
+        f.On(popup_settings, "setJavaScriptEnabled", "(Z)V", {VmValue::Int(1)});
+        CHECK(evaluate("window.popup=window.open('file:///web-interaction/index.html');!!popup") == "true");
+        REQUIRE(pump([&] { return popup_finished; }));
+        f.On(popup, "destroy", "()V");
+        const auto cookies =
+            f.Static("Landroid/webkit/CookieManager;", "getInstance", "()Landroid/webkit/CookieManager;").ref;
+        f.On(cookies, "setCookie", "(Ljava/lang/String;Ljava/lang/String;)V",
+             {str("https://cookie.fixture/"), str("guest=one; Path=/")});
+        finished = false;
+        f.On(view, "loadDataWithBaseURL",
+             "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+             {str("https://cookie.fixture/"), str("<body>cookie</body>"), str("text/html"), str("UTF-8"),
+              str("https://cookie.fixture/")});
+        REQUIRE(pump([&] { return finished; }));
+        CHECK(evaluate("document.cookie.includes('guest=one')") == "true");
+        evaluate("document.cookie='script=two; Path=/'");
+        const auto cookie_value = f.vm.StringUtf8(
+            f.On(cookies, "getCookie", "(Ljava/lang/String;)Ljava/lang/String;", {str("https://cookie.fixture/")}).ref);
+        CHECK(cookie_value.find("script=two") != std::string::npos);
+        f.On(cookies, "removeAllCookie", "()V");
+        CHECK(evaluate("document.cookie") == "\"\"");
+        f.On(settings, "setUseWideViewPort", "(Z)V", {VmValue::Int(1)});
+        f.On(settings, "setLoadWithOverviewMode", "(Z)V", {VmValue::Int(1)});
+        finished = false;
+        f.On(view, "loadDataWithBaseURL",
+             "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+             {str("https://viewport.fixture/"), str("<body style='width:980px'>wide</body>"), str("text/html"),
+              str("UTF-8"), str("https://viewport.fixture/")});
+        REQUIRE(pump([&] { return finished; }));
+        CHECK(evaluate("Math.round(innerWidth)") == "980");
+        f.On(view, "setInitialScale", "(I)V", {VmValue::Int(200)});
+        finished = false;
+        f.On(view, "loadDataWithBaseURL",
+             "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+             {str("https://viewport.fixture/next"), str("<body>scaled</body>"), str("text/html"), str("UTF-8"),
+              str("https://viewport.fixture/next")});
+        REQUIRE(pump([&] { return finished; }));
+        CHECK(evaluate("innerWidth*devicePixelRatio") == "160");
+        const auto applicationInfo = f.On(activity, "getApplicationInfo", "()Landroid/content/pm/ApplicationInfo;").ref;
+        const auto sdk = f.linker.FindFieldRecursive(f.model.ObjectClass(applicationInfo), "targetSdkVersion", "I");
+        REQUIRE(sdk);
+        f.model.InstanceSlots(applicationInfo)[f.linker.Field(*sdk).slot] = {19, SlotTag::cat1};
+        const auto modern = f.New("Landroid/webkit/WebView;", "(Landroid/content/Context;)V", {VmValue::Ref(activity)});
+        const auto modernRoots = f.vm.ProtectReferences(std::array{modern});
+        f.On(modern, "setWebViewClient", "(Landroid/webkit/WebViewClient;)V", {VmValue::Ref(listener)});
+        const auto modernSettings = f.On(modern, "getSettings", "()Landroid/webkit/WebSettings;").ref;
+        f.On(modernSettings, "setJavaScriptEnabled", "(Z)V", {VmValue::Int(1)});
+        f.On(modern, "addJavascriptInterface", "(Ljava/lang/Object;Ljava/lang/String;)V",
+             {VmValue::Ref(object), str("bridge")});
+        finished = false;
+        f.On(modern, "loadData", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+             {str("<body>modern</body>"), str("text/html"), str("UTF-8")});
+        REQUIRE(pump([&] { return finished; }));
+        result.clear();
+        f.On(modern, "evaluateJavascript", "(Ljava/lang/String;Landroid/webkit/ValueCallback;)V",
+             {str("typeof bridge.add"), VmValue::Ref(receiver)});
+        REQUIRE(pump([&] { return !result.empty(); }));
+        CHECK(result == "\"undefined\"");
+        f.On(modern, "destroy", "()V");
+        // Once the page has settled, advancing guest uptime adds no periodic engine callback.
+        evaluate("0");
+        for (int i = 0; i < 5; ++i) {
+            ogplay::hal::PumpWebContentEvents();
+            REQUIRE_FALSE(DispatchFixtureMessages(f.vm, *f.context));
+        }
+        const auto referenceField = [&](VmObjectRef object, const char* name, const char* type) {
+            const auto field = f.linker.FindFieldRecursive(f.model.ObjectClass(object), name, type);
+            REQUIRE(field);
+            return VmObjectRef{f.model.InstanceSlots(object)[f.linker.Field(*field).slot].bits};
+        };
+        const auto main = f.Static("Landroid/os/Looper;", "getMainLooper", "()Landroid/os/Looper;").ref;
+        const auto queue = referenceField(main, "mQueue", "Landroid/os/MessageQueue;");
+        for (auto message = referenceField(queue, "mMessages", "Landroid/os/Message;"); message.IsValid();
+             message = referenceField(message, "next", "Landroid/os/Message;")) {
+            const auto runnable = referenceField(message, "callback", "Ljava/lang/Runnable;");
+            if (runnable.IsValid())
+                CHECK(f.linker.Class(f.model.ObjectClass(runnable)).descriptor !=
+                      "Lorg/ogplay/webview/HostWebEngine$Poll;");
+        }
+        const auto pending = f.context->next_scheduler_sequence;
+        f.context->uptime_nanos.fetch_add(1'000'000'000);
+        REQUIRE_FALSE(DispatchFixtureMessages(f.vm, *f.context));
+        CHECK(f.context->next_scheduler_sequence == pending);
+        f.On(view, "destroy", "()V");
+    }
+}
+
+TEST_CASE("WebView storage query cancels when VM shuts down without a host UI reply") {
+    auto available = ogplay::hal::CreateWebContent(false);
+    if (!available) {
+        MESSAGE("System WebView or WindowServer unavailable");
+        return;
+    }
+    available.reset();
+    std::atomic<bool> entered{};
+    auto worker =
+        IntrinsicClassBuilder::Class("Ltest/WebStorageWorker;", "Ljava/lang/Object;", {"Ljava/lang/Runnable;"});
+    worker.VirtualMethod("run", "()V", [&](IntrinsicContext& c) {
+        const auto owner = c.vm.Linker().ResolveDescriptor("Lorg/ogplay/webview/HostWebEngine;");
+        const auto method = c.vm.Linker().FindDirectMethod(
+            owner, "nativeStorage", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
+        REQUIRE(method);
+        const auto operation = c.vm.NewStringUtf8("get"), url = c.vm.NewStringUtf8("https://shutdown.fixture/");
+        const auto roots = c.vm.ProtectReferences(std::array{operation, url});
+        entered.store(true);
+        const auto outcome =
+            c.vm.Call(*method, std::array{VmValue::Ref(operation), VmValue::Ref(url), VmValue::Ref(VmObjectRef{})});
+        return outcome.value;
+    });
+    AndroidValueVm f(InterpreterBackend::threaded, {std::move(worker).Build()});
+    PrepareAndroidMainLooper(f.vm, f.context);
+    const auto runnable = f.vm.NewIntrinsicInstance("Ltest/WebStorageWorker;");
+    const auto thread = f.New("Ljava/lang/Thread;", "(Ljava/lang/Runnable;)V", {VmValue::Ref(runnable)});
+    const auto roots = f.vm.ProtectReferences(std::array{thread, runnable});
+    f.On(thread, "start", "()V");
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!entered.load() && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::yield();
+    REQUIRE(entered.load());
+    // Do not pump the UI queue: this reproduces teardown joining a CookieManager caller.
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    f.threads.Shutdown();
+    CHECK(f.threads.LiveCount() == 0);
+    CHECK_FALSE(f.threads.TakeFailure());
+}

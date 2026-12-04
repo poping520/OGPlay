@@ -445,6 +445,7 @@ public:
     VfsDescriptorTableId next_descriptor_table_{1U};
     // Sandbox overlay (ADR-0020). Absent until AttachSandbox.
     SandboxStore* sandbox_{};
+    bool persistent_host_services_{true};
     std::vector<std::string> writable_roots_;
     // Host directory mounts whose files the attached sandbox changes in place.
     std::vector<HostWriteRoot> host_write_roots_;

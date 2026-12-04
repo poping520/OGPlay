@@ -454,8 +454,11 @@ public:
     // Attaches the per-title overlay. Writes inside writable_roots then
     // persist at the flush points; everything else keeps its current
     // read-only base-layer behaviour.
-    void AttachSandbox(SandboxStore& store, std::span<const std::string> writable_roots);
+    void AttachSandbox(SandboxStore& store, std::span<const std::string> writable_roots,
+                       bool persistent_host_services = true);
     [[nodiscard]] bool SandboxAttached() const;
+    // Trusted host-service storage identity; never returned to guest code. Empty without an overlay.
+    [[nodiscard]] std::filesystem::path SandboxDirectory() const;
     [[nodiscard]] VfsIoStatistics IoStatistics() const;
     [[nodiscard]] std::optional<VfsSnapshot> TrySnapshot() const;
     [[nodiscard]] std::optional<std::uint64_t> TryDescriptorNode(std::int32_t descriptor) const;

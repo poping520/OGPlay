@@ -2,6 +2,7 @@
 
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
+#include <SDL3/SDL.h>
 
 #include <algorithm>
 #include <deque>
@@ -31,18 +32,29 @@ struct Shared {
     std::mutex mutex;
     std::deque<ogplay::hal::WebContentEvent> events;
     std::optional<ogplay::hal::WebContentFrame> frame;
+    ogplay::hal::WebContentFrame spare;
     bool closed{};
+    std::function<void()> wake;
+    std::string session;
 
     void Event(std::string type, std::string id = {}, std::string value = {}, std::string detail = {}) {
         std::lock_guard lock(mutex);
-        if (!closed) events.push_back({std::move(type), std::move(id), std::move(value), std::move(detail)});
+        if (closed) return;
+        const bool notify = events.empty();
+        events.push_back({std::move(type), std::move(id), std::move(value), std::move(detail)});
+        if (notify && wake) wake();
     }
 };
 }  // namespace
 
-@interface OGPlayWebContent : NSObject <WKNavigationDelegate, WKURLSchemeHandler, WKScriptMessageHandler>
+@interface OGPlayWebContent : NSObject <WKNavigationDelegate, WKUIDelegate, WKURLSchemeHandler, WKScriptMessageHandler>
 @property(nonatomic) WKWebView* web;
-@property(nonatomic) NSWindow* window;
+@property(nonatomic) OGPlayWebContent* forward;
+@property(nonatomic) NSMutableDictionary<NSString*, OGPlayWebContent*>* children;
+@property(nonatomic) BOOL multipleWindows;
+@property(nonatomic) WKContentRuleList* rules;
+@property(nonatomic, weak) NSWindow* window;
+@property(nonatomic) NSMutableDictionary<NSString*, void (^)(NSString*)>* replies;
 @property(nonatomic) NSMutableDictionary<NSString*, id<WKURLSchemeTask>>* resources;
 @property(nonatomic) NSMutableDictionary<NSString*, id>* decisions;
 @property(nonatomic) NSMutableArray<void (^)(void)>* pending;
@@ -57,6 +69,8 @@ struct Shared {
 @property(nonatomic) BOOL snapshotPending;
 @property(nonatomic) BOOL dirty;
 @property(nonatomic) BOOL network;
+@property(nonatomic) int authError;
+@property(nonatomic) NSMutableSet<NSString*>* sslAllowed;
 @property(nonatomic) NSUInteger sequence;
 @property(nonatomic) float density;
 @property(nonatomic) int pixelWidth;
@@ -68,9 +82,94 @@ struct Shared {
 - (void)drain;
 - (void)installScripts:(NSURL*)url entering:(BOOL)entering;
 - (void)capture;
+- (void)attach;
 - (void)close;
 @end
+
+// Scheme handlers in a popup configuration cannot be replaced. Route by the
+// originating view through weak identities, also after its opener is destroyed.
+static NSMapTable<WKWebView*, OGPlayWebContent*>* WebHosts() {
+    static NSMapTable* hosts = [NSMapTable weakToWeakObjectsMapTable];
+    return hosts;
+}
+
 @implementation OGPlayWebContent
+
+- (void)attach {
+    if (self.web.window) return;
+    int count = 0;
+    SDL_Window** windows = SDL_GetWindows(&count);
+    for (int i = 0; i < count; ++i) {
+        NSWindow* window = (__bridge NSWindow*)SDL_GetPointerProperty(SDL_GetWindowProperties(windows[i]),
+                                                                      SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr);
+        if (!window) continue;
+        NSView* content = window.contentView;
+        NSView* container;
+        if ([content.identifier isEqualToString:@"OGPlayWebContentContainer"])
+            container = content;
+        else {
+            container = [[NSView alloc] initWithFrame:content.bounds];
+            container.identifier = @"OGPlayWebContentContainer";
+            window.contentView = container;
+            content.frame = container.bounds;
+            content.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+            [container addSubview:content];
+        }
+        [container addSubview:self.web positioned:NSWindowBelow relativeTo:container.subviews.firstObject];
+        self.window = window;
+        break;
+    }
+    SDL_free(windows);
+}
+
+- (void)webView:(WKWebView*)web
+    runJavaScriptAlertPanelWithMessage:(NSString*)message
+                      initiatedByFrame:(WKFrameInfo*)frame
+                     completionHandler:(void (^)(void))completion {
+    NSString* key = [NSString stringWithFormat:@"%lu", (unsigned long)++self.sequence];
+    self.replies[key] = ^(NSString*) {
+        completion();
+    };
+    self.state->Event("dialog", Utf8(key), Utf8(message), "1");
+}
+
+- (void)webView:(WKWebView*)web
+    runJavaScriptConfirmPanelWithMessage:(NSString*)message
+                        initiatedByFrame:(WKFrameInfo*)frame
+                       completionHandler:(void (^)(BOOL))completion {
+    NSString* key = [NSString stringWithFormat:@"%lu", (unsigned long)++self.sequence];
+    self.replies[key] = ^(NSString* value) {
+        completion(value != nil);
+    };
+    self.state->Event("dialog", Utf8(key), Utf8(message), "2");
+}
+
+- (void)webView:(WKWebView*)web
+    runJavaScriptTextInputPanelWithPrompt:(NSString*)prompt
+                              defaultText:(NSString*)defaultText
+                         initiatedByFrame:(WKFrameInfo*)frame
+                        completionHandler:(void (^)(NSString*))completion {
+    NSString* key = [NSString stringWithFormat:@"%lu", (unsigned long)++self.sequence];
+    self.replies[key] = completion;
+    if ([prompt isEqualToString:@"__ogplay_storage_seed__"]) {
+        WKSecurityOrigin* origin = frame.securityOrigin;
+        NSString* port = origin.port && !([origin.protocol isEqualToString:@"https"] && origin.port == 443) &&
+                                 !([origin.protocol isEqualToString:@"http"] && origin.port == 80)
+                             ? [NSString stringWithFormat:@":%ld", (long)origin.port]
+                             : @"";
+        self.state->Event("storage-seed", Utf8(key),
+                          Utf8([NSString stringWithFormat:@"%@://%@%@", origin.protocol, origin.host, port]));
+    } else if ([prompt isEqualToString:@"__ogplay_java_bridge__"])
+        self.state->Event("bridge", Utf8(key), Utf8(defaultText));
+    else {
+        NSData* data =
+            [NSJSONSerialization dataWithJSONObject:@[ prompt ? prompt : @"", defaultText ? defaultText : @"" ]
+                                            options:0
+                                              error:nil];
+        self.state->Event("dialog", Utf8(key), Utf8([[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]),
+                          "3");
+    }
+}
 
 - (void)drain {
     while (!self.closed && self.ready && !self.busy && self.pending.count) {
@@ -103,12 +202,21 @@ struct Shared {
 }
 
 - (void)webView:(WKWebView*)web startURLSchemeTask:(id<WKURLSchemeTask>)task {
+    if (web != self.web) {
+        OGPlayWebContent* target = [WebHosts() objectForKey:web];
+        if (target && !target.closed) [target webView:web startURLSchemeTask:task];
+        return;
+    }
     NSString* key = [NSString stringWithFormat:@"%lu", (unsigned long)++self.sequence];
     self.resources[key] = task;
     self.state->Event("resource", Utf8(key), Utf8(task.request.URL.absoluteString));
 }
 
 - (void)webView:(WKWebView*)web stopURLSchemeTask:(id<WKURLSchemeTask>)task {
+    if (web != self.web) {
+        [[WebHosts() objectForKey:web] webView:web stopURLSchemeTask:task];
+        return;
+    }
     for (NSString* key in self.resources.allKeys)
         if (self.resources[key] == task) [self.resources removeObjectForKey:key];
 }
@@ -118,6 +226,50 @@ struct Shared {
     if ([message.name isEqualToString:@"dirty"]) {
         self.dirty = YES;
         [self capture];
+    } else if ([message.name isEqualToString:@"interaction"] && [message.body isKindOfClass:NSString.class]) {
+        NSDictionary* data =
+            [NSJSONSerialization JSONObjectWithData:[message.body dataUsingEncoding:NSUTF8StringEncoding]
+                                            options:0
+                                              error:nil];
+        NSString* type = data[@"type"];
+        double scale = self.web.pageZoom;
+        if ([type isEqualToString:@"layout"]) {
+            double viewport = self.pixelWidth / self.density;
+            if ([data[@"wide"] boolValue]) {
+                NSString* meta = data[@"meta"];
+                NSRegularExpression* width =
+                    [NSRegularExpression regularExpressionWithPattern:@"(?:^|[,; ])width\\s*=\\s*([0-9]+|device-width)"
+                                                              options:NSRegularExpressionCaseInsensitive
+                                                                error:nil];
+                NSTextCheckingResult* match = [width firstMatchInString:meta
+                                                                options:0
+                                                                  range:NSMakeRange(0, meta.length)];
+                NSString* value = match ? [meta substringWithRange:[match rangeAtIndex:1]] : nil;
+                viewport = [value isEqualToString:@"device-width"] ? self.pixelWidth / self.density
+                           : value                                 ? value.doubleValue
+                                                                   : 980;
+                if ([data[@"overview"] boolValue] || match)
+                    scale = (self.pixelWidth / self.density) / std::max(1.0, viewport);
+                NSRegularExpression* initial =
+                    [NSRegularExpression regularExpressionWithPattern:@"initial-scale\\s*=\\s*([0-9.]+)"
+                                                              options:0
+                                                                error:nil];
+                match = [initial firstMatchInString:meta options:0 range:NSMakeRange(0, meta.length)];
+                if (match) scale = [[meta substringWithRange:[match rangeAtIndex:1]] doubleValue];
+            }
+            if ([data[@"initial"] intValue] > 0) scale = [data[@"initial"] doubleValue] / 100;
+        } else if ([type isEqualToString:@"zoom"])
+            scale = [data[@"scale"] doubleValue];
+        else if ([type isEqualToString:@"pinch"])
+            scale *= [data[@"ratio"] doubleValue];
+        if (scale > 0 && scale != self.web.pageZoom) {
+            self.web.pageZoom = std::clamp(scale, .05, 5.0);
+            self.state->Event("interaction", {},
+                              "{\"type\":\"scale\",\"value\":" + std::to_string(self.web.pageZoom) + "}");
+            self.dirty = YES;
+            [self capture];
+        }
+        self.state->Event("interaction", {}, Utf8(message.body));
     } else if ([message.name isEqualToString:@"storage"] && [message.body isKindOfClass:NSString.class])
         self.state->Event("storage", {}, Utf8(message.body));
 }
@@ -161,25 +313,210 @@ struct Shared {
     self.state->Event("navigation", Utf8(key), Utf8(url));
 }
 
+- (void)webView:(WKWebView*)web
+    didReceiveAuthenticationChallenge:(NSURLAuthenticationChallenge*)challenge
+                    completionHandler:(void (^)(NSURLSessionAuthChallengeDisposition, NSURLCredential*))completion {
+    NSString* method = challenge.protectionSpace.authenticationMethod;
+    NSString* key = [NSString stringWithFormat:@"%lu", (unsigned long)++self.sequence];
+    if ([method isEqualToString:NSURLAuthenticationMethodServerTrust]) {
+        SecTrustRef trust = challenge.protectionSpace.serverTrust;
+        NSURLCredential* trusted = [NSURLCredential credentialForTrust:trust];
+        SecCertificateRef certificate = SecTrustGetCertificateAtIndex(trust, 0);
+        NSData* der = certificate ? CFBridgingRelease(SecCertificateCopyData(certificate)) : nil;
+        NSString* fingerprint = [der base64EncodedStringWithOptions:0];
+        NSString* preference = [NSString stringWithFormat:@"%@:%ld:%@", challenge.protectionSpace.host,
+                                                          (long)challenge.protectionSpace.port, fingerprint];
+        if (SecTrustEvaluateWithError(trust, nullptr) || [self.sslAllowed containsObject:preference]) {
+            self.state->Event("certificate", {}, Utf8(fingerprint));
+            completion(NSURLSessionAuthChallengeUseCredential, [NSURLCredential credentialForTrust:trust]);
+            return;
+        }
+        __weak OGPlayWebContent* weakSelf = self;
+        auto state = self.state;
+        NSMutableSet* allowed = self.sslAllowed;
+        self.replies[key] = ^(NSString* value) {
+            if (value) {
+                [allowed addObject:preference];
+                state->Event("certificate", {}, Utf8(fingerprint));
+            }
+            if (!value) weakSelf.authError = -11;
+            completion(value ? NSURLSessionAuthChallengeUseCredential
+                             : NSURLSessionAuthChallengeCancelAuthenticationChallenge,
+                       value ? trusted : nil);
+        };
+        self.state->Event("ssl", Utf8(key), Utf8(fingerprint),
+                          Utf8(web.URL.absoluteString
+                                   ? web.URL.absoluteString
+                                   : [NSString stringWithFormat:@"https://%@:%ld/", challenge.protectionSpace.host,
+                                                                (long)challenge.protectionSpace.port]));
+    } else if ([method isEqualToString:NSURLAuthenticationMethodHTTPBasic] ||
+               [method isEqualToString:NSURLAuthenticationMethodHTTPDigest]) {
+        self.replies[key] = ^(NSString* value) {
+            NSArray* pair = value
+                                ? [NSJSONSerialization JSONObjectWithData:[value dataUsingEncoding:NSUTF8StringEncoding]
+                                                                  options:0
+                                                                    error:nil]
+                                : nil;
+            NSURLCredential* credential = pair.count == 2
+                                              ? [NSURLCredential credentialWithUser:pair[0]
+                                                                           password:pair[1]
+                                                                        persistence:NSURLCredentialPersistenceNone]
+                                              : nil;
+            completion(credential ? NSURLSessionAuthChallengeUseCredential
+                                  : NSURLSessionAuthChallengeCancelAuthenticationChallenge,
+                       credential);
+        };
+        NSData* data = [NSJSONSerialization dataWithJSONObject:@{
+            @"host" : challenge.protectionSpace.host,
+            @"realm" : challenge.protectionSpace.realm ? challenge.protectionSpace.realm : @"",
+            @"retry" : @(challenge.previousFailureCount)
+        }
+                                                       options:0
+                                                         error:nil];
+        self.state->Event("auth", Utf8(key), Utf8([[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]));
+    } else
+        completion(NSURLSessionAuthChallengePerformDefaultHandling, nil);
+}
+
+- (void)webView:(WKWebView*)web
+    decidePolicyForNavigationResponse:(WKNavigationResponse*)response
+                      decisionHandler:(void (^)(WKNavigationResponsePolicy))handler {
+    NSHTTPURLResponse* http =
+        [response.response isKindOfClass:NSHTTPURLResponse.class] ? (NSHTTPURLResponse*)response.response : nil;
+    NSString* disposition = [http valueForHTTPHeaderField:@"Content-Disposition"];
+    if (!response.canShowMIMEType || [disposition.lowercaseString hasPrefix:@"attachment"]) {
+        NSData* data = [NSJSONSerialization dataWithJSONObject:@{
+            @"url" : response.response.URL.absoluteString ? response.response.URL.absoluteString : @"",
+            @"mime" : response.response.MIMEType ? response.response.MIMEType : @"",
+            @"disposition" : disposition ? disposition : @"",
+            @"length" : @(response.response.expectedContentLength)
+        }
+                                                       options:0
+                                                         error:nil];
+        self.state->Event("download", {}, Utf8([[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]));
+        handler(WKNavigationResponsePolicyCancel);
+        return;
+    }
+    handler(WKNavigationResponsePolicyAllow);
+}
+
+- (WKWebView*)webView:(WKWebView*)web
+    createWebViewWithConfiguration:(WKWebViewConfiguration*)configuration
+               forNavigationAction:(WKNavigationAction*)action
+                    windowFeatures:(WKWindowFeatures*)features {
+    if (!self.multipleWindows) {
+        self.appNavigation = action.request.URL.absoluteString;
+        [web loadRequest:action.request];
+        return nil;
+    }
+    OGPlayWebContent* child = [OGPlayWebContent new];
+    child.state = std::make_shared<Shared>();
+    child.network = self.network;
+    child.resources = [NSMutableDictionary new];
+    child.decisions = [NSMutableDictionary new];
+    child.replies = [NSMutableDictionary new];
+    child.children = [NSMutableDictionary new];
+    child.pending = [NSMutableArray new];
+    child.initializedOrigins = [NSMutableSet new];
+    child.sslAllowed = [NSMutableSet new];
+    child.density = self.density;
+    child.pixelWidth = self.pixelWidth;
+    child.pixelHeight = self.pixelHeight;
+    child.visible = YES;
+    child.ready = NO;
+    child.rules = self.rules;
+    WKUserContentController* controller = [WKUserContentController new];
+    for (WKUserScript* script in web.configuration.userContentController.userScripts)
+        [controller addUserScript:script];
+    for (NSString* name in @[ @"dirty", @"storage", @"interaction" ])
+        [controller addScriptMessageHandler:child name:name];
+    if (child.rules) [controller addContentRuleList:child.rules];
+    configuration.userContentController = controller;
+    child.web = [[WKWebView alloc] initWithFrame:web.frame configuration:configuration];
+    [WebHosts() setObject:child forKey:child.web];
+    child.web.navigationDelegate = child;
+    child.web.UIDelegate = child;
+    [child.web addObserver:child forKeyPath:@"title" options:0 context:nullptr];
+    [child.web addObserver:child forKeyPath:@"estimatedProgress" options:0 context:nullptr];
+    child.observing = YES;
+    NSString* key = [NSString stringWithFormat:@"%lu", (unsigned long)++self.sequence];
+    self.children[key] = child;
+    __weak OGPlayWebContent* weakSelf = self;
+    self.replies[key] = ^(NSString* value) {
+        if (!value) {
+            [child close];
+            [weakSelf.children removeObjectForKey:key];
+        }
+    };
+    self.state->Event("window", Utf8(key), Utf8(action.request.URL.absoluteString),
+                      action.navigationType == WKNavigationTypeLinkActivated ? "true" : "false");
+    return child.web;
+}
+
+- (void)webViewDidClose:(WKWebView*)web {
+    self.state->Event("close-window");
+}
+
 - (void)webView:(WKWebView*)web didStartProvisionalNavigation:(WKNavigation*)navigation {
+    self.authError = 0;
     self.state->Event("started", {}, Utf8(web.URL.absoluteString));
     self.state->Event("progress", "0");
 }
 
 - (void)webView:(WKWebView*)web didFinishNavigation:(WKNavigation*)navigation {
+    NSMutableArray* items = [NSMutableArray new];
+    WKBackForwardList* list = web.backForwardList;
+    NSMutableArray* entries = [list.backList mutableCopy];
+    if (list.currentItem) [entries addObject:list.currentItem];
+    [entries addObjectsFromArray:list.forwardList];
+    for (WKBackForwardListItem* item in entries)
+        [items addObject:@[ item.URL.absoluteString ? item.URL.absoluteString : @"", item.title ? item.title : @"" ]];
+    NSData* history = [NSJSONSerialization dataWithJSONObject:items options:0 error:nil];
+    self.state->Event("history", std::to_string(list.backList.count),
+                      Utf8([[NSString alloc] initWithData:history encoding:NSUTF8StringEncoding]));
     self.state->Event("title", {}, Utf8(web.title));
     self.state->Event("progress", "100");
+    if (web.interactionState) {
+        NSData* session = [NSKeyedArchiver archivedDataWithRootObject:web.interactionState
+                                                requiringSecureCoding:YES
+                                                                error:nil];
+        std::lock_guard lock(self.state->mutex);
+        self.state->session = Utf8([session base64EncodedStringWithOptions:0]);
+    }
     self.state->Event("finished", {}, Utf8(web.URL.absoluteString));
     self.dirty = YES;
     [self capture];
 }
 
 - (void)webView:(WKWebView*)web didFailProvisionalNavigation:(WKNavigation*)navigation withError:(NSError*)error {
-    if (error.code == NSURLErrorCancelled) return;
+    if (error.code == NSURLErrorCancelled && !self.authError) return;
     NSString* url = error.userInfo[NSURLErrorFailingURLStringErrorKey];
     if (!url) url = web.URL.absoluteString;
-    self.state->Event("error", error.code == NSURLErrorFileDoesNotExist ? "-14" : "-1", Utf8(url),
-                      Utf8(error.localizedDescription));
+    const char* code = "-1";
+    switch (error.code) {
+    case NSURLErrorFileDoesNotExist: code = "-14"; break;
+    case NSURLErrorCannotFindHost:
+    case NSURLErrorDNSLookupFailed: code = "-2"; break;
+    case NSURLErrorUserAuthenticationRequired:
+    case NSURLErrorUserCancelledAuthentication: code = "-4"; break;
+    case NSURLErrorCannotConnectToHost:
+    case NSURLErrorNetworkConnectionLost: code = "-6"; break;
+    case NSURLErrorTimedOut: code = "-8"; break;
+    case NSURLErrorHTTPTooManyRedirects: code = "-9"; break;
+    case NSURLErrorUnsupportedURL: code = "-10"; break;
+    case NSURLErrorSecureConnectionFailed:
+    case NSURLErrorServerCertificateUntrusted:
+    case NSURLErrorServerCertificateHasBadDate:
+    case NSURLErrorServerCertificateHasUnknownRoot:
+    case NSURLErrorServerCertificateNotYetValid: code = "-11"; break;
+    }
+    std::string authCode;
+    if (self.authError) {
+        authCode = std::to_string(self.authError);
+        code = authCode.c_str();
+        self.authError = 0;
+    }
+    self.state->Event("error", code, Utf8(url), Utf8(error.localizedDescription));
     self.state->Event("finished", {}, Utf8(url));
 }
 
@@ -194,7 +531,8 @@ struct Shared {
     self.dirty = NO;
     self.snapshotPending = YES;
     WKSnapshotConfiguration* config = [WKSnapshotConfiguration new];
-    config.snapshotWidth = @(self.pixelWidth);
+    const int pixelWidth = self.pixelWidth, pixelHeight = self.pixelHeight;
+    config.snapshotWidth = @(pixelWidth);
     // Match guest pixels independently of the monitor backing scale.
     [self.web
         takeSnapshotWithConfiguration:config
@@ -203,8 +541,12 @@ struct Shared {
                         if (self.closed) return;
                         if (image && !error) {
                             ogplay::hal::WebContentFrame frame;
-                            frame.width = self.pixelWidth;
-                            frame.height = self.pixelHeight;
+                            {
+                                std::lock_guard lock(self.state->mutex);
+                                frame = std::move(self.state->spare);
+                            }
+                            frame.width = pixelWidth;
+                            frame.height = pixelHeight;
                             frame.argb.resize(static_cast<size_t>(frame.width) * static_cast<size_t>(frame.height));
                             CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
                             CGContextRef context = CGBitmapContextCreate(
@@ -215,6 +557,7 @@ struct Shared {
                             CGColorSpaceRelease(space);
                             if (context) {
                                 CGImageRef cg = [image CGImageForProposedRect:nullptr context:nil hints:nil];
+                                CGContextClearRect(context, CGRectMake(0, 0, frame.width, frame.height));
                                 CGContextDrawImage(context, CGRectMake(0, 0, frame.width, frame.height), cg);
                                 CGContextRelease(context);
                                 for (auto& pixel : frame.argb) {
@@ -228,6 +571,7 @@ struct Shared {
                                 }
                                 {
                                     std::lock_guard lock(self.state->mutex);
+                                    if (self.state->frame) self.state->spare = std::move(*self.state->frame);
                                     self.state->frame = std::move(frame);
                                 }
                                 self.state->Event("frame");
@@ -238,8 +582,15 @@ struct Shared {
 }
 
 - (void)close {
+    if (self.forward) {
+        [self.forward close];
+        self.forward = nil;
+    }
     if (self.closed) return;
     self.closed = YES;
+    for (OGPlayWebContent* child in self.children.allValues)
+        [child close];
+    [self.children removeAllObjects];
     if (self.observing) {
         [self.web removeObserver:self forKeyPath:@"title"];
         [self.web removeObserver:self forKeyPath:@"estimatedProgress"];
@@ -247,6 +598,10 @@ struct Shared {
     }
     [self.web stopLoading];
     self.web.navigationDelegate = nil;
+    self.web.UIDelegate = nil;
+    for (void (^reply)(NSString*) in self.replies.allValues)
+        reply(nil);
+    [self.replies removeAllObjects];
     [self.web.configuration.userContentController removeAllScriptMessageHandlers];
     for (id value in self.decisions.allValues) {
         void (^block)(WKNavigationActionPolicy) = value;
@@ -255,8 +610,8 @@ struct Shared {
     [self.decisions removeAllObjects];
     [self.resources removeAllObjects];
     [self.pending removeAllObjects];
-    [self.window orderOut:nil];
-    self.window.contentView = nil;
+    [WebHosts() removeObjectForKey:self.web];
+    [self.web removeFromSuperview];
     self.web = nil;
     self.window = nil;
 }
@@ -265,43 +620,220 @@ struct Shared {
 
 namespace ogplay::hal {
 namespace {
+class MacWebContentStorage final : public WebContentStorage {
+public:
+    explicit MacWebContentStorage(std::string directory) {
+        state_ = [NSMutableDictionary new];
+        auto state = state_;
+        Main([state, directory = std::move(directory)] {
+            WKWebsiteDataStore* store;
+            if (@available(macOS 14.0, *)) {
+                if (!directory.empty()) {
+                    NSString* root = Text(directory).stringByStandardizingPath;
+                    if (!root.isAbsolutePath)
+                        root = [[NSFileManager.defaultManager.currentDirectoryPath stringByAppendingPathComponent:root]
+                            stringByStandardizingPath];
+                    NSString* marker = [root stringByAppendingPathComponent:@".ogplay-webview-profile.plist"];
+                    NSDictionary* profile = [NSDictionary dictionaryWithContentsOfFile:marker];
+                    NSUUID* identifier = [profile[@"root"] isEqualToString:root]
+                                             ? [[NSUUID alloc] initWithUUIDString:profile[@"id"]]
+                                             : nil;
+                    if (!identifier) {
+                        identifier = NSUUID.UUID;
+                        [@{@"root" : root, @"id" : identifier.UUIDString} writeToFile:marker atomically:YES];
+                    }
+                    NSString* registryPath = [NSHomeDirectory()
+                        stringByAppendingPathComponent:@"Library/Application Support/OGPlay/webview-profiles.plist"];
+                    [[NSFileManager defaultManager] createDirectoryAtPath:registryPath.stringByDeletingLastPathComponent
+                                              withIntermediateDirectories:YES
+                                                               attributes:nil
+                                                                    error:nil];
+                    NSMutableDictionary* registry =
+                        [[NSDictionary dictionaryWithContentsOfFile:registryPath] mutableCopy];
+                    if (!registry) registry = [NSMutableDictionary new];
+                    for (NSString* key in registry.allKeys) {
+                        NSString* registeredRoot = registry[key];
+                        NSDictionary* registered = [NSDictionary
+                            dictionaryWithContentsOfFile:
+                                [registeredRoot stringByAppendingPathComponent:@".ogplay-webview-profile.plist"]];
+                        if (![registered[@"id"] isEqualToString:key] ||
+                            ![registered[@"root"] isEqualToString:registeredRoot]) {
+                            NSUUID* obsolete = [[NSUUID alloc] initWithUUIDString:key];
+                            if (obsolete)
+                                [WKWebsiteDataStore removeDataStoreForIdentifier:obsolete
+                                                               completionHandler:^(NSError*){
+                                                               }];
+                            [registry removeObjectForKey:key];
+                        }
+                    }
+                    registry[identifier.UUIDString] = root;
+                    [registry writeToFile:registryPath atomically:YES];
+                    store = [WKWebsiteDataStore dataStoreForIdentifier:identifier];
+                } else
+                    store = [WKWebsiteDataStore nonPersistentDataStore];
+            } else
+                store = [WKWebsiteDataStore nonPersistentDataStore];
+            state[@"store"] = store;
+        });
+    }
+
+    ~MacWebContentStorage() override {
+        auto state = state_;
+        Main([state] { [state removeAllObjects]; });
+    }
+
+    WKWebsiteDataStore* Store() { return state_[@"store"]; }  // Main queue only.
+
+    void Command(std::string operation, std::string url, std::string value,
+                 std::function<void(std::string)> complete) override {
+        auto state = state_;
+        Main([state, operation = std::move(operation), url = std::move(url), value = std::move(value), complete] {
+            WKWebsiteDataStore* store = state[@"store"];
+            if (!store) {
+                complete("unavailable");
+                return;
+            }
+            WKHTTPCookieStore* cookies = store.httpCookieStore;
+            if (operation == "available") {
+                complete("true");
+                return;
+            }
+            if (operation == "set") {
+                NSURL* target = [NSURL URLWithString:Text(url)];
+                NSArray* values = target ? [NSHTTPCookie cookiesWithResponseHeaderFields:@{@"Set-Cookie" : Text(value)}
+                                                                                  forURL:target]
+                                         : @[];
+                if (!values.count) {
+                    complete("");
+                    return;
+                }
+                __block NSUInteger pending = values.count;
+                for (NSHTTPCookie* cookie in values)
+                    [cookies setCookie:cookie
+                        completionHandler:^{
+                            if (!--pending) complete("");
+                        }];
+            } else if (operation == "accept") {
+                if (@available(macOS 14.0, *))
+                    [cookies setCookiePolicy:value == "true" ? WKCookiePolicyAllow : WKCookiePolicyDisallow
+                           completionHandler:^{
+                               complete("");
+                           }];
+                else
+                    complete("unsupported");
+            } else if (operation == "origins") {
+                [store fetchDataRecordsOfTypes:[WKWebsiteDataStore allWebsiteDataTypes]
+                             completionHandler:^(NSArray<WKWebsiteDataRecord*>* records) {
+                                 NSMutableArray* names = [NSMutableArray new];
+                                 for (WKWebsiteDataRecord* record in records)
+                                     [names addObject:record.displayName];
+                                 NSData* json = [NSJSONSerialization dataWithJSONObject:names options:0 error:nil];
+                                 complete(Utf8([[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding]));
+                             }];
+            } else if (operation == "clearStorage") {
+                NSSet* types =
+                    [NSSet setWithObjects:WKWebsiteDataTypeLocalStorage, WKWebsiteDataTypeSessionStorage,
+                                          WKWebsiteDataTypeIndexedDBDatabases, WKWebsiteDataTypeWebSQLDatabases, nil];
+                [store removeDataOfTypes:types
+                           modifiedSince:NSDate.distantPast
+                       completionHandler:^{
+                           complete("");
+                       }];
+            } else {
+                [cookies getAllCookies:^(NSArray<NSHTTPCookie*>* all) {
+                    if (operation == "get" || operation == "has") {
+                        NSURL* target = [NSURL URLWithString:Text(url)];
+                        NSMutableArray<NSHTTPCookie*>* matches = [NSMutableArray new];
+                        for (NSHTTPCookie* cookie in all) {
+                            if (cookie.expiresDate && cookie.expiresDate.timeIntervalSinceNow <= 0) continue;
+                            NSString* host = target.host.lowercaseString;
+                            NSString* domain = cookie.domain.lowercaseString;
+                            BOOL domainCookie = [domain hasPrefix:@"."];
+                            if (domainCookie) domain = [domain substringFromIndex:1];
+                            BOOL match = [host isEqualToString:domain] ||
+                                         (domainCookie && [host hasSuffix:[@"." stringByAppendingString:domain]]);
+                            NSString* path = target.path.length ? target.path : @"/";
+                            BOOL pathMatch =
+                                [path isEqualToString:cookie.path] ||
+                                ([path hasPrefix:cookie.path] &&
+                                 ([cookie.path hasSuffix:@"/"] || (path.length > cookie.path.length &&
+                                                                   [path characterAtIndex:cookie.path.length] == '/')));
+                            if (operation == "has" ||
+                                (match && pathMatch && (!cookie.secure || [target.scheme isEqualToString:@"https"])))
+                                [matches addObject:cookie];
+                        }
+                        [matches sortUsingComparator:^NSComparisonResult(NSHTTPCookie* a, NSHTTPCookie* b) {
+                            return a.path.length > b.path.length   ? NSOrderedAscending
+                                   : a.path.length < b.path.length ? NSOrderedDescending
+                                                                   : NSOrderedSame;
+                        }];
+                        NSMutableArray* fields = [NSMutableArray new];
+                        for (NSHTTPCookie* cookie in matches)
+                            [fields addObject:[NSString stringWithFormat:@"%@=%@", cookie.name, cookie.value]];
+                        complete(operation == "has" ? (matches.count ? "true" : "false")
+                                                    : Utf8([fields componentsJoinedByString:@"; "]));
+                    } else {
+                        NSMutableArray* remove = [NSMutableArray new];
+                        for (NSHTTPCookie* cookie in all)
+                            if (operation == "removeAll" || (operation == "removeSession" && cookie.sessionOnly) ||
+                                (operation == "removeExpired" && cookie.expiresDate &&
+                                 cookie.expiresDate.timeIntervalSinceNow <= 0))
+                                [remove addObject:cookie];
+                        if (!remove.count) {
+                            complete("");
+                            return;
+                        }
+                        __block NSUInteger pending = remove.count;
+                        for (NSHTTPCookie* cookie in remove)
+                            [cookies deleteCookie:cookie
+                                completionHandler:^{
+                                    if (!--pending) complete("");
+                                }];
+                    }
+                }];
+            }
+        });
+    }
+
+private:
+    NSMutableDictionary* state_;
+};
+
 class MacWebContent final : public WebContent {
 public:
-    explicit MacWebContent(bool network) : state_(std::make_shared<Shared>()), host_([OGPlayWebContent new]) {
+    explicit MacWebContent(bool network, std::shared_ptr<MacWebContentStorage> storage)
+        : state_(std::make_shared<Shared>()), host_([OGPlayWebContent new]), storage_(std::move(storage)) {
         auto host = host_;
         auto state = state_;
-        Main([host, state, network] {
+        auto data = storage_;
+        Main([host, state, network, data] {
             [NSApplication sharedApplication];
             host.state = state;
             host.network = network;
             host.density = 1;
             host.resources = [NSMutableDictionary new];
             host.decisions = [NSMutableDictionary new];
+            host.replies = [NSMutableDictionary new];
+            host.children = [NSMutableDictionary new];
+            host.sslAllowed = [NSMutableSet new];
             host.pending = [NSMutableArray new];
             host.initializedOrigins = [NSMutableSet new];
             WKWebViewConfiguration* config = [WKWebViewConfiguration new];
-            config.websiteDataStore = [WKWebsiteDataStore nonPersistentDataStore];
+            config.websiteDataStore = data->Store();
             [config setURLSchemeHandler:host forURLScheme:@"ogfile"];
             [config setURLSchemeHandler:host forURLScheme:@"ogcontent"];
             [config.userContentController addScriptMessageHandler:host name:@"dirty"];
             [config.userContentController addScriptMessageHandler:host name:@"storage"];
+            [config.userContentController addScriptMessageHandler:host name:@"interaction"];
             host.web = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 1, 1) configuration:config];
+            [WebHosts() setObject:host forKey:host.web];
             host.web.navigationDelegate = host;
+            host.web.UIDelegate = host;
             [host.web addObserver:host forKeyPath:@"title" options:0 context:nullptr];
             [host.web addObserver:host forKeyPath:@"estimatedProgress" options:0 context:nullptr];
             host.observing = YES;
             host.web.underPageBackgroundColor = NSColor.clearColor;
-            host.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1, 1)
-                                                      styleMask:NSWindowStyleMaskBorderless
-                                                        backing:NSBackingStoreBuffered
-                                                          defer:NO];
-            host.window.releasedWhenClosed = NO;
-            host.window.contentView = host.web;
-            host.window.alphaValue = 0.01;
-            host.window.ignoresMouseEvents = YES;
-            host.window.level = NSNormalWindowLevel - 1;
-            // Visible transparent backing keeps WebKit animation scheduling alive.
-            [host.window orderBack:nil];
+            [host attach];
             NSMutableArray* rulesArray = [NSMutableArray new];
             NSArray* blocked = network ? @[ @"file" ] : @[ @"http", @"https", @"ws", @"wss", @"ftp", @"file" ];
             for (NSString* scheme in blocked)
@@ -321,6 +853,7 @@ public:
                                           [host close];
                                           return;
                                       }
+                                      host.rules = list;
                                       [host.web.configuration.userContentController addContentRuleList:list];
                                       host.ready = YES;
                                       [host drain];
@@ -342,13 +875,22 @@ public:
     void Run(std::function<void(OGPlayWebContent*)> fn) {
         auto host = host_;
         Main([host, fn] {
-            if (host.closed) return;
-            __weak OGPlayWebContent* weak = host;
-            [host.pending addObject:^{
+            OGPlayWebContent* target = host.forward ? host.forward : host;
+            if (target.closed) return;
+            __weak OGPlayWebContent* weak = target;
+            [target.pending addObject:^{
                 OGPlayWebContent* live = weak;
                 if (live && !live.closed) fn(live);
             }];
-            [host drain];
+            [target drain];
+        });
+    }
+
+    void Respond(std::function<void(OGPlayWebContent*)> fn) {
+        auto host = host_;
+        Main([host, fn] {
+            OGPlayWebContent* target = host.forward ? host.forward : host;
+            if (!target.closed) fn(target);
         });
     }
 
@@ -382,10 +924,14 @@ public:
              encoding = std::move(encoding)](OGPlayWebContent* h) {
             h.inlineNavigation = YES;
             h.appNavigation = Text(base_url);
-            [h.web loadData:[NSData dataWithBytes:data.data() length:data.size()]
-                             MIMEType:Text(mime)
-                characterEncodingName:Text(encoding)
-                              baseURL:[NSURL URLWithString:Text(base_url)]];
+            NSURL* target = [NSURL URLWithString:Text(base_url)];
+            NSURLResponse* response = [[NSURLResponse alloc] initWithURL:target
+                                                                MIMEType:Text(mime)
+                                                   expectedContentLength:static_cast<NSInteger>(data.size())
+                                                        textEncodingName:Text(encoding)];
+            [h.web loadSimulatedRequest:[NSURLRequest requestWithURL:target]
+                               response:response
+                           responseData:[NSData dataWithBytes:data.data() length:data.size()]];
         });
     }
 
@@ -417,12 +963,13 @@ public:
                    std::string document_script) override {
         if (width < 1 || height < 1 || width > 4096 || height > 4096 || density <= 0) return;
         Run([=](OGPlayWebContent* h) {
+            [h attach];
             h.pixelWidth = width;
             h.pixelHeight = height;
             h.density = density;
             h.visible = visible;
             NSRect bounds = NSMakeRect(0, 0, width / density, height / density);
-            [h.window setContentSize:bounds.size];
+
             h.web.frame = bounds;
             h.web.configuration.preferences.javaScriptEnabled = javascript;
             h.web.customUserAgent = Text(user_agent);
@@ -433,6 +980,138 @@ public:
                     static_cast<double>(density), Text(document_script)];
             h.documentScript = script;
             [h installScripts:h.web.URL entering:NO];
+            h.dirty = YES;
+            [h capture];
+        });
+    }
+
+    void SetEventWake(std::function<void()> wake) override {
+        std::lock_guard lock(state_->mutex);
+        state_->wake = std::move(wake);
+        if (!state_->events.empty() && state_->wake) state_->wake();
+    }
+
+    void Reply(std::string id, std::optional<std::string> value) override {
+        auto host = host_;
+        Main([host, id = std::move(id), value = std::move(value)] {
+            OGPlayWebContent* h = host.forward ? host.forward : host;
+            void (^reply)(NSString*) = h.replies[Text(id)];
+            if (reply) {
+                [h.replies removeObjectForKey:Text(id)];
+                reply(value ? Text(*value) : nil);
+            }
+        });
+    }
+
+    std::string SessionState() override {
+        std::lock_guard lock(state_->mutex);
+        return state_->session;
+    }
+
+    void RestoreSession(std::string state) override {
+        Run([state = std::move(state)](OGPlayWebContent* h) {
+            NSData* data = [[NSData alloc] initWithBase64EncodedString:Text(state) options:0];
+            Class sessionClass = [h.web.interactionState class];
+            id session = data && sessionClass
+                             ? [NSKeyedUnarchiver unarchivedObjectOfClass:sessionClass fromData:data error:nil]
+                             : nil;
+            if (session) {
+                h.web.interactionState = session;
+                WKBackForwardListItem* item = h.web.backForwardList.currentItem;
+                // setInteractionState starts restoration itself; issuing a second
+                // goTo(currentItem) cancels that provisional restoration.
+                if (item) h.appNavigation = item.URL.absoluteString;
+            } else
+                h.state->Event("error", "-1", {}, "Invalid WebView session state");
+        });
+    }
+
+    void Navigate(int steps) override {
+        Run([=](OGPlayWebContent* h) {
+            if (steps == 0) {
+                h.appNavigation = h.web.URL.absoluteString;
+                [h.web reload];
+                return;
+            }
+            WKBackForwardListItem* item = [h.web.backForwardList itemAtIndex:steps];
+            if (item) {
+                h.appNavigation = item.URL.absoluteString;
+                [h.web goToBackForwardListItem:item];
+            }
+        });
+    }
+
+    void AdoptWindow(WebContent& opener, std::string id) override {
+        auto source = static_cast<MacWebContent&>(opener).host_;
+        auto host = host_;
+        auto state = state_;
+        Main([source, host, state, id = std::move(id)] {
+            OGPlayWebContent* parent = source.forward ? source.forward : source;
+            OGPlayWebContent* child = parent.children[Text(id)];
+            if (!child) return;
+            [parent.children removeObjectForKey:Text(id)];
+            [parent.replies removeObjectForKey:Text(id)];
+            [host close];
+            host.forward = child;
+            auto previous = child.state;
+            {
+                std::scoped_lock lock(state->mutex, previous->mutex);
+                for (auto& event : previous->events)
+                    state->events.push_back(std::move(event));
+                previous->events.clear();
+                child.state = state;
+                if (!state->events.empty() && state->wake) state->wake();
+            }
+            child.ready = YES;
+            [child attach];
+            [child drain];
+        });
+    }
+
+    void Pause(bool paused) override {
+        Respond([=](OGPlayWebContent* h) {
+            [h.web setAllMediaPlaybackSuspended:paused completionHandler:nil];
+            [h.web evaluateJavaScript:paused ? @"window.__ogplayPause&&window.__ogplayPause(true)"
+                                             : @"window.__ogplayPause&&window.__ogplayPause(false)"
+                    completionHandler:nil];
+        });
+    }
+
+    void DataCommand(std::string command, std::string id) override {
+        Respond([command = std::move(command), id = std::move(id)](OGPlayWebContent* h) {
+            if (command == "multipleWindows")
+                h.multipleWindows = id == "true";
+            else if (command == "autoWindows")
+                h.web.configuration.preferences.javaScriptCanOpenWindowsAutomatically = id == "true";
+            else if (command == "archive") {
+                [h.web createWebArchiveDataWithCompletionHandler:^(NSData* data, NSError* error) {
+                    h.state->Event("archive", id, error ? "" : Utf8([data base64EncodedStringWithOptions:0]));
+                }];
+            } else if (command == "freeMemory") {
+                std::lock_guard lock(h.state->mutex);
+                h.state->frame.reset();
+                h.state->spare = {};
+            } else if (command == "clearSsl")
+                [h.sslAllowed removeAllObjects];
+            else if (command == "clearCache" || command == "clearMemoryCache") {
+                NSSet* types = command == "clearCache" ? [NSSet setWithObjects:WKWebsiteDataTypeDiskCache,
+                                                                               WKWebsiteDataTypeMemoryCache, nil]
+                                                       : [NSSet setWithObject:WKWebsiteDataTypeMemoryCache];
+                [h.web.configuration.websiteDataStore removeDataOfTypes:types
+                                                          modifiedSince:NSDate.distantPast
+                                                      completionHandler:^{
+                                                      }];
+            }
+        });
+    }
+
+    void Background(std::uint32_t argb) override {
+        if ((argb >> 24U) < 255U) state_->Event("degraded", {}, "WebView.transparentSnapshot");
+        Run([=](OGPlayWebContent* h) {
+            h.web.underPageBackgroundColor = [NSColor colorWithSRGBRed:((argb >> 16) & 255) / 255.0
+                                                                 green:((argb >> 8) & 255) / 255.0
+                                                                  blue:(argb & 255) / 255.0
+                                                                 alpha:(argb >> 24) / 255.0];
             h.dirty = YES;
             [h capture];
         });
@@ -486,7 +1165,7 @@ public:
     }
 
     void NavigationDecision(std::string id, bool allow) override {
-        Run([=](OGPlayWebContent* h) {
+        Respond([=](OGPlayWebContent* h) {
             void (^block)(WKNavigationActionPolicy) = h.decisions[Text(id)];
             if (block) {
                 [h.decisions removeObjectForKey:Text(id)];
@@ -497,8 +1176,8 @@ public:
 
     void Resource(std::string id, std::string mime, std::string encoding,
                   std::optional<std::vector<std::byte>> data) override {
-        Run([id = std::move(id), mime = std::move(mime), encoding = std::move(encoding),
-             data = std::move(data)](OGPlayWebContent* h) {
+        Respond([id = std::move(id), mime = std::move(mime), encoding = std::move(encoding),
+                 data = std::move(data)](OGPlayWebContent* h) {
             auto task = h.resources[Text(id)];
             if (!task) return;
             [h.resources removeObjectForKey:Text(id)];
@@ -533,18 +1212,29 @@ public:
         return frame;
     }
 
+    void RecycleFrame(WebContentFrame frame) override {
+        std::lock_guard lock(state_->mutex);
+        if (frame.argb.capacity() > state_->spare.argb.capacity()) state_->spare = std::move(frame);
+    }
+
 private:
     std::shared_ptr<Shared> state_;
     OGPlayWebContent* host_;
+    std::shared_ptr<MacWebContentStorage> storage_;
 };
 }  // namespace
 
-std::unique_ptr<WebContent> CreateWebContent(bool network_allowed) {
+std::shared_ptr<WebContentStorage> CreateWebContentStorage(std::string directory) {
+    return std::make_shared<MacWebContentStorage>(std::move(directory));
+}
+
+std::unique_ptr<WebContent> CreateWebContent(bool network_allowed, std::shared_ptr<WebContentStorage> storage) {
     if (!NSClassFromString(@"WKWebView")) return {};
     CFDictionaryRef session = CGSessionCopyCurrentDictionary();
     if (!session) return {};
     CFRelease(session);
-    return std::make_unique<MacWebContent>(network_allowed);
+    if (!storage) storage = CreateWebContentStorage({});
+    return std::make_unique<MacWebContent>(network_allowed, std::static_pointer_cast<MacWebContentStorage>(storage));
 }
 
 void PumpWebContentEvents() {

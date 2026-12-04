@@ -2245,18 +2245,18 @@ note = "ROM tileify 及 Shape/BitmapShader/Clip、AnimationDrawable 状态与调
 
 [dexvm.webview_host_core]
 status = "partial"
-note = "macOS 同 SDL 窗口承载、事件唤醒、owner 同步、帧缓冲复用、引擎历史及基础 wide/overview/initialScale 已接入。完全遮挡仍暂停，透明 snapshot 记显示降级；完整 meta/历史恢复与原 APK 全屏动画未验收。W1 partial。"
+note = "macOS 同 SDL 窗口承载、事件唤醒、owner 同步、帧缓冲复用与引擎历史已接入。Island 原 APK 本机 Retina 下窗口缩放、全屏进出与输入/Play Now 通过。完全遮挡仍暂停，透明 snapshot 降级；完整 meta/历史/跨显示器矩阵未齐。W1 partial。"
 test = "tests/dexvm/android_webview_host_tests.cpp; tests/dexvm/android_webview_tests.cpp; tests/runtime/vfs_sandbox_tests.cpp#VFS sandbox host service"
 
 [dexvm.webview_host_interaction]
 status = "partial"
-note = "同步标量 JavaBridge、独立 Bridge/IO guest 线程、ROM JS 对话框/console、新窗、触摸/滚动/输入/查找/hit/Picture/存档/生命周期已接线。基本交互有回归；注解正例、beforeunload、全屏视频、完整多指/IME/滚动/暂停仍缺。W2 partial。"
+note = "同步 JavaBridge 的注解正负例、C30 标量/数组/对象转换，独立 guest Bridge/IO 线程、对话框/console/新窗与基本交互有回归；pinch 页面缩放及 contenteditable composing/selection 已验。beforeunload、全屏视频、完整多指/IME/滚动/暂停与 JS 对象回收矩阵仍缺。W2 partial。"
 test = "tests/dexvm/android_webview_interaction_tests.cpp; tests/dexvm/android_webview_tests.cpp"
 
 [dexvm.webview_host_data]
 status = "partial"
-note = "14+ 沙盒标识原生 store 与 Cookie 同源，跨进程存储探针通过；13.x/临时沙盒用内存 store。离线规则、认证/SSL/下载/定位接入。仍由引擎直连，代理仅原型，HTTP(S) 拦截与 runtime/net 出口未做；完整配额/删除残余等未闭合。W3 partial。"
-test = "tests/dexvm/android_webview_network_tests.cpp; tests/dexvm/android_webview_interaction_tests.cpp; tests/dexvm/android_webview_tests.cpp"
+note = "macOS 14+ 生产认证 CONNECT/MITM 代理经 runtime/net，HTTP(S) 拦截/流式响应、ws/wss、上游 SSL 决策与取消有隔离回归；13.x 仍直连且远程拦截缺。沙盒 store/Cookie 同源，注册表 HAL 路径与删除重试已验。完整配额/删除残余未闭合；Inotia3 离线阻于 news 前 SDK 重试。W3 partial。"
+test = "tests/dexvm/android_webview_network_tests.cpp; tests/dexvm/android_webview_interaction_tests.cpp; tests/dexvm/android_webview_tests.cpp; tests/runtime/webview_proxy_tests.cpp"
 
 [dexvm.webview_host_platforms]
 status = "unimplemented"

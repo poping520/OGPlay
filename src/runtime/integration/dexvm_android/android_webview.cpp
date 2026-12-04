@@ -1,6 +1,7 @@
 #include "catalog.h"
 #include "ogplay/hal/web_content.h"
 #include "ogplay/runtime/net/guest_network.h"
+#include "ogplay/runtime/webview/proxy.h"
 
 #include <array>
 #include <cstring>
@@ -13,6 +14,15 @@ Decl Declare_org_ogplay_webview_HostWebEngine_Natives(const Context& context) {
     struct Owners {
         std::mutex mutex;
         std::shared_ptr<hal::WebContentStorage> storage;
+        std::shared_ptr<webview::Proxy> proxy;
+        std::map<std::uint32_t, std::shared_ptr<webview::ProxyView>> proxy_views;
+
+        void Erase(std::uint32_t owner) {
+            proxy_views.erase(owner);
+            views.erase(owner);
+            callbacks.erase(owner);
+            if (proxy_views.empty()) proxy.reset();
+        }
 
         struct Callback {
             dx::VmObjectRef runnable;
@@ -94,8 +104,7 @@ Decl Declare_org_ogplay_webview_HostWebEngine_Natives(const Context& context) {
                                               },
                                               [owners](dx::VmObjectRef owner) {
                                                   std::lock_guard sweep_lock(owners->mutex);
-                                                  owners->views.erase(owner.Value());
-                                                  owners->callbacks.erase(owner.Value());
+                                                  owners->Erase(owner.Value());
                                               },
                                               {}});
             context->dispatch_web_content_event = [weak = std::weak_ptr<Owners>(owners)](dx::Interpreter& vm,
@@ -116,16 +125,33 @@ Decl Declare_org_ogplay_webview_HostWebEngine_Natives(const Context& context) {
                 if (!index) throw std::logic_error("WebContent Runnable is not linked");
                 return vm.Call(vm.Linker().Class(type).vtable[*index], std::array{dx::VmValue::Ref(runnable)});
             };
+            context->stop_web_content = [weak = std::weak_ptr<Owners>(owners)] {
+                if (auto current = weak.lock()) {
+                    std::lock_guard lock(current->mutex);
+                    for (auto& [_, channel] : current->proxy_views)
+                        channel->Cancel();
+                    current->proxy_views.clear();
+                    current->proxy.reset();
+                    current->views.clear();
+                    current->callbacks.clear();
+                }
+            };
             owners->registered = true;
         }
+        if (hal::WebContentProxySupported() && context->network && !owners->proxy)
+            owners->proxy = std::make_shared<webview::Proxy>(*context->network);
         auto engine =
-            hal::CreateWebContent(context->network && context->network->Mode() == net::NetworkMode::online, data);
-        if (!engine) return dx::VmValue::Int(0);
+            hal::CreateWebContent(context->network && context->network->Mode() == net::NetworkMode::online, data,
+                                  owners->proxy ? owners->proxy->Configuration() : hal::WebContentProxy{});
+        if (!engine) {
+            if (owners->proxy_views.empty()) owners->proxy.reset();
+            return dx::VmValue::Int(0);
+        }
         const auto looper = RegisterCurrentRomLooper(c.vm, context);
         const auto runnable = c.arguments[0].ref;  // WeakReference-backed Runnable, never owns the engine.
         const auto generation = ++owners->sequence;
         owners->callbacks[c.receiver.Value()] = {runnable, generation};
-        engine->SetEventWake([weak = std::weak_ptr<DexVmAndroidContext>(context), looper, generation] {
+        auto wake = [weak = std::weak_ptr<DexVmAndroidContext>(context), looper, generation] {
             const auto current = weak.lock();
             if (!current) return;
             {
@@ -140,17 +166,28 @@ Decl Declare_org_ogplay_webview_HostWebEngine_Natives(const Context& context) {
                 current->scheduled_work.push_back(work);
             }
             NotifyAndroidScheduler(*current);
-        });
+        };
+        engine->SetEventWake(wake);
+        if (owners->proxy) {
+            auto channel = owners->proxy->AddView();
+            channel->SetWake(wake);
+            owners->proxy_views[c.receiver.Value()] = std::move(channel);
+        }
         owners->views[c.receiver.Value()] = std::move(engine);
         return dx::VmValue::Int(1);
     });
     bind("nativeDestroy", "()V", [owners](dx::IntrinsicContext& c) {
         std::lock_guard lock(owners->mutex);
-        owners->views.erase(c.receiver.Value());
-        owners->callbacks.erase(c.receiver.Value());
+        owners->Erase(c.receiver.Value());
         return dx::VmValue::Void();
     });
-    bind("nativeLoad", "(Ljava/lang/String;Ljava/lang/String;[B)V", [view, text](dx::IntrinsicContext& c) {
+    const auto channel = [owners](dx::IntrinsicContext& c) -> std::shared_ptr<webview::ProxyView> {
+        std::lock_guard lock(owners->mutex);
+        auto found = owners->proxy_views.find(c.receiver.Value());
+        return found == owners->proxy_views.end() ? nullptr : found->second;
+    };
+    bind("nativeLoad", "(Ljava/lang/String;Ljava/lang/String;[B)V", [view, text, channel](dx::IntrinsicContext& c) {
+        if (auto route = channel(c)) route->SetMainUrl(text(c, 0), true);
         std::optional<std::vector<std::byte>> post;
         if (c.arguments[2].ref.IsValid()) {
             auto bytes = c.vm.Model().PrimitiveArrayBytes(c.arguments[2].ref);
@@ -159,7 +196,8 @@ Decl Declare_org_ogplay_webview_HostWebEngine_Natives(const Context& context) {
         view(c)->Load(text(c, 0), text(c, 1), std::move(post));
         return dx::VmValue::Void();
     });
-    bind("nativeLoadData", "(Ljava/lang/String;[BLjava/lang/String;)V", [view, text](dx::IntrinsicContext& c) {
+    bind("nativeLoadData", "(Ljava/lang/String;[BLjava/lang/String;)V", [view, text, channel](dx::IntrinsicContext& c) {
+        if (auto route = channel(c)) route->SetMainUrl(text(c, 0), true);
         auto data = c.vm.Model().PrimitiveArrayBytes(c.arguments[1].ref);
         view(c)->LoadData(text(c, 0), std::vector<std::byte>(data.begin(), data.end()), text(c, 2), "UTF-8");
         return dx::VmValue::Void();
@@ -192,10 +230,14 @@ Decl Declare_org_ogplay_webview_HostWebEngine_Natives(const Context& context) {
         view(c)->Pause(c.arguments[0].AsInt() != 0);
         return dx::VmValue::Void();
     });
-    bind("nativeDataCommand", "(Ljava/lang/String;Ljava/lang/String;)V", [view, text](dx::IntrinsicContext& c) {
-        view(c)->DataCommand(text(c, 0), text(c, 1));
-        return dx::VmValue::Void();
-    });
+    bind("nativeDataCommand", "(Ljava/lang/String;Ljava/lang/String;)V",
+         [view, text, channel](dx::IntrinsicContext& c) {
+             if (text(c, 0) == "clearSsl") {
+                 if (auto route = channel(c)) route->ClearSslPreferences();
+             }
+             view(c)->DataCommand(text(c, 0), text(c, 1));
+             return dx::VmValue::Void();
+         });
     bind("nativeSession", "()Ljava/lang/String;",
          [view](dx::IntrinsicContext& c) { return dx::VmValue::Ref(c.vm.NewStringUtf8(view(c)->SessionState())); });
     bind("nativeRestoreSession", "(Ljava/lang/String;)V", [view, text](dx::IntrinsicContext& c) {
@@ -206,7 +248,16 @@ Decl Declare_org_ogplay_webview_HostWebEngine_Natives(const Context& context) {
         view(c)->Navigate(c.arguments[0].AsInt());
         return dx::VmValue::Void();
     });
-    bind("nativeReply", "(Ljava/lang/String;Ljava/lang/String;)V", [live_view, text](dx::IntrinsicContext& c) {
+    bind("nativeReply", "(Ljava/lang/String;Ljava/lang/String;)V", [live_view, text, channel](dx::IntrinsicContext& c) {
+        if (text(c, 0).starts_with("proxy:")) {
+            if (auto route = channel(c)) {
+                if (!c.arguments[1].ref.IsValid()) {
+                    if (auto engine = live_view(c)) engine->DataCommand("proxySslCancel", "");
+                }
+                route->Reply(text(c, 0), c.arguments[1].ref.IsValid());
+            }
+            return dx::VmValue::Void();
+        }
         const auto engine = live_view(c);
         if (!engine) return dx::VmValue::Void();
         engine->Reply(text(c, 0), c.arguments[1].ref.IsValid() ? std::optional{text(c, 1)} : std::nullopt);
@@ -228,8 +279,14 @@ Decl Declare_org_ogplay_webview_HostWebEngine_Natives(const Context& context) {
         view(c)->NavigationDecision(text(c, 0), c.arguments[1].AsInt() != 0);
         return dx::VmValue::Void();
     });
+    bind("nativeResourceStream", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+         [channel, text](dx::IntrinsicContext& c) {
+             if (auto route = channel(c))
+                 route->Resource(text(c, 0), text(c, 1), text(c, 2), std::vector<std::byte>{}, true);
+             return dx::VmValue::Void();
+         });
     bind("nativeResource", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[B)V",
-         [live_view, text](dx::IntrinsicContext& c) {
+         [live_view, text, channel](dx::IntrinsicContext& c) {
              const auto engine = live_view(c);
              if (!engine) return dx::VmValue::Void();
              std::optional<std::vector<std::byte>> bytes;
@@ -237,13 +294,23 @@ Decl Declare_org_ogplay_webview_HostWebEngine_Natives(const Context& context) {
                  auto data = c.vm.Model().PrimitiveArrayBytes(c.arguments[3].ref);
                  bytes.emplace(data.begin(), data.end());
              }
-             engine->Resource(text(c, 0), text(c, 1), text(c, 2), std::move(bytes));
+             if (text(c, 0).starts_with("proxy:")) {
+                 if (auto route = channel(c)) route->Resource(text(c, 0), text(c, 1), text(c, 2), std::move(bytes));
+             } else
+                 engine->Resource(text(c, 0), text(c, 1), text(c, 2), std::move(bytes));
              return dx::VmValue::Void();
          });
-    bind("nativePoll", "()[Ljava/lang/String;", [view](dx::IntrinsicContext& c) {
+    bind("nativePoll", "()[Ljava/lang/String;", [view, channel](dx::IntrinsicContext& c) {
         hal::PumpWebContentEvents();
         auto event = view(c)->Poll();
+        if (auto route = channel(c)) {
+            if (event && (event->type == "started" || (event->type == "navigation" && event->detail == "main")))
+                route->SetMainUrl(event->value);
+            if (!event) event = route->Poll();
+        }
         if (!event) return dx::VmValue::Ref(dx::VmObjectRef{});
+        if (event->type == "degraded" && event->value.starts_with("WebView.proxyRequestOwner"))
+            RecordUiDegraded(c.vm, "WebView.proxyRequestOwner");
         const auto out = c.vm.Model().NewObjectArray(c.vm.Linker().ResolveDescriptor("[Ljava/lang/String;"),
                                                      c.vm.Linker().ResolveDescriptor("Ljava/lang/String;"), 4);
         const std::array references{out};

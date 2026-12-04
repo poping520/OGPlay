@@ -24,8 +24,8 @@ Windows WebView2、Android 宿主 WebView。Linux 以及宿主无可用引擎时
 - 内容：`file:///android_asset/`、`file:///android_res/`、本地文件、`content://`、`data:`、
   `loadDataWithBaseURL` 和 `shouldInterceptRequest` 的数据只经 guest VFS 或 guest 回调提供，不暴露宿主文件系统；
   交给应用的 URL 还原为 guest 原写法。
-- 网络：跟随 `network_policy`。离线时拦截全部远程请求并报 `ERROR_HOST_LOOKUP`；`allow` 时由引擎直接联网，
-  TLS 由引擎负责，不经 `runtime/net`。
+- 网络：跟随 `network_policy`。离线时拦截全部远程请求并报 `ERROR_HOST_LOOKUP`；macOS 14+ 的 HTTP(S)/ws/wss 经共享进程内认证代理，
+  上游由 `runtime/net` 出口与宿主 OpenSSL 根/主机名校验；13.x 仍由引擎直连并处理 TLS。
 - 存储目标：localStorage、IndexedDB、Cookie 和缓存按沙盒隔离；当前 macOS 14+ 的持久数据在
   WebKit 标识符 store 中，13.x 只用内存 store。具体生命周期及尚未闭合的删除边界见下文。
 - 线程：引擎调用在宿主 UI 线程执行，事件投递到 View 所属 Looper；JS 接口方法按 Android 语义在
@@ -58,19 +58,30 @@ rAF 可暂停，manual-step 下页面仍不确定。原型的全屏 Space 可以
 
 本地协议、相对资源/XHR、页面事件和 JSON JS 求值已经接入；file/content 只从 guest Context/VFS 取内容，
 宿主 file 协议始终阻断。shouldInterceptRequest 与资源读取在独立 guest IO HandlerThread；
-onLoadResource 在 View Looper 交付。尚未部署 HTTP(S) 代理，远程请求仍不经过这两个回调。
+onLoadResource 在 View Looper 交付。macOS 14+ 的远程 HTTP(S) 主框架、子资源、XHR/fetch/iframe
+及 ws/wss upgrade 前的请求均经过这两个回调；null 继续上游，API19 响应只有 MIME、编码及数据。
+13.x 远程拦截仍缺。共享 data store 的公开代理配置不能逐 View 设置端口/凭据，故由 runtime/webview
+按主框架完整 URL、Referer 完整 URL、Origin（缺席时 Referer origin）匹配，最后取最早创建的存活
+View；多候选同样取最早并记显示降级。匹配规范化默认端口与 origin 大小写；主框架回调保留调用方
+原始 URL 写法，其他请求保留 HTTP 请求中的编码路径，不解码/改写 URL。复杂引擎规范化的原始拼写无法恢复。
 同步 JavaBridge 用 WKUIDelegate prompt 的异步完成回调承接，宿主 UI 线程不等待 guest；
 方法在另一个 guest JavaBridge HandlerThread 执行。注入登记只影响后续文档；targetSdk>=17 过滤
-JavascriptInterface，较低 target 暴露 public 方法。当前转换支持标量，完整 Chromium 30 转换矩阵、
-注解正例与对象/数组往返未验收。
+JavascriptInterface，较低 target 暴露继承的 public/Object 方法（含 getClass，采用 Chromium 30，
+不套用 Chromium 33/Android 4.4.3 后的屏蔽）。注解正负例、标量/窄化、primitive/String 一维数组及
+array-like 入参、普通 JS 对象转 null、Java 对象身份/返回对象方法均有回归。按 C30：对象/多维数组
+入参为 null；声明返回数组的方法不调用并返回 undefined；String null 返回 undefined；double 转
+char 为 0；String[] 元素不做隐式字符串化。数组桥接最多 1,048,576 元素，超限明确失败。
+页面代际/瞬态对象仍在引擎 destroy 时统一回收，未实现 JS GC 驱动释放；同参数数目的重载按反射首项，
+不保证与 C30 内部顺序一致。反射仍检查 Java 引用类型，不复刻旧 JNI 对不兼容引用的未定义行为。
 
 JS alert/confirm/prompt 经 ROM JsDialogHelper/JsResult，console 经 WebChromeClient 后回退日志；
 新窗口先由 WKWebView 创建实际窗口对象，再由 WebViewTransport 绑定到应用提供的 HostWebEngine，
 保留 opener 关系；其 scheme handler 按来源视图弱路由，未绑定/销毁时取消。beforeunload、全屏视频
 自定义 View 仍缺。favicon 能通过页面同源 Canvas 读取时回传，否则记账不可用。
 触摸事件、preventDefault、嵌套拖动、取消、pinch/fling、页面滚动回写、软键盘输入连接与物理键事件已接线；
-已验证默认 ROM alert 与应用接管 prompt、单指/嵌套滚动、输入提交/替换 composing/删除、基本 hit test、查找。完整多指、缩放边界、
-contenteditable composing、按键默认行为、滚动条与暂停恢复矩阵仍缺验收。
+已验证默认 ROM alert 与应用接管 prompt、单指/嵌套滚动、输入提交/替换 composing/删除、基本 hit test、查找。
+contenteditable 的文本区间 composing 替换、selection/提交及页面缩放有定向回归；
+富文本跨块/双向选择、完整多触点 MotionEvent、缩放边界、按键默认行为、滚动条与暂停恢复矩阵仍缺验收。
 
 导航使用引擎 back-forward list；内联远程 baseURL 使用 simulated request，避免 loadData 不建立历史项。
 copyBackForwardList 取引擎事件，Bundle 带公开 interactionState 的安全归档；恢复只允许当前引擎返回的
@@ -83,7 +94,7 @@ Picture 提供当前视口像素；save/restorePicture 明确返回失败并记�
 
 普通 View 共用同一 VM/沙盒的 WKWebsiteDataStore，CookieManager 经该 store 的异步 Cookie API
 读写；guest 线程等待时释放 VM execution lock，不阻塞宿主主队列。macOS 14+ 使用公开标识符 store：
-沙盒根的 `.ogplay-webview-profile.plist` 绑定绝对路径与 UUID，宿主登记表只记录 OGPlay 自己创建的 store。
+沙盒根的 `.ogplay-webview-profile.plist` 绑定绝对路径与 UUID，宿主登记表位于 HAL HostUserDataDirectory，只记录 OGPlay 自己创建的 store；该目录为空时不写登记表。
 实际数据在宿主 Library/WebKit，由引擎维护 localStorage、IndexedDB、Cookie 和缓存。
 跨进程 localStorage/IndexedDB/持久 Cookie、sessionStorage 不跨进程、private store 不落这些数据均有定向探针。
 旧 app_webview/localstorage.json 只作只读迁移，按实际 frame origin 提供种子，不再向页面注入全部 origin，
@@ -93,11 +104,15 @@ private browsing、未挂持久沙盒和 --ephemeral-sandbox 用非持久 store�
 VFS 的可信宿主存储路径接口对临时沙盒返回空。13.x 也只用内存 store，不提高最低系统版本；
 Cookie 接受策略的宿主开关在 13.x 不可用。第三方/file Cookie 完整语义未验收。
 删除后重建沙盒得到空的新 store；旧 profile 会在下一次持久 store 初始化时申请回收，
-但未证明宿主文件无残余，也没有进程退出后的即时外部删除监听。复制沙盒到不同路径会新建 profile，
+删除成功才从登记表移除，失败保留供下次重试；但未证明宿主文件无残余，也没有进程退出后的即时外部删除监听。复制沙盒到不同路径会新建 profile，
 不会自动复制宿主 Library/WebKit 中的数据。两项仍是 W3 缺口。
 
-SSL/HTTP auth/下载经公开 WKNavigationDelegate 与 guest Handler；默认取消 SSL/认证，
-proceed 只记住该实例 host/port/证书组合，可 clearSslPreferences。SSL 错误目前归为 untrusted，
+macOS 14+ 的上游 SSL 校验由代理经 guest Handler 决策，WebKit 仅按 DER 精确批准内存代理证书，
+不写钥匙串、不安装 CA；禁用信任校验的 AIA 远程抓取。HTTP auth/下载经公开
+WKNavigationDelegate 与 guest Handler，13.x 的 SSL 也经该路径；默认取消 SSL/认证；SSL cancel 同时拒绝本 View 当前导航中等待/重试的错误证书请求，
+直到下一次应用导航或 clearSslPreferences。
+proceed 只记住该实例 host/port/证书组合，可 clearSslPreferences。ROM SslCertificate 的 DName 由与 framework 同版本的 API19 ROM 原版 bouncycastle.jar 依赖提供，不使用宿主 DN 解析替代。
+SSL 错误目前归为 untrusted，
 尚未对齐全部 API19 错误位与完整证书查询场景。定位脚本经 guest 权限回调并记忆 origin；
 即使授权也返回 POSITION_UNAVAILABLE，不访问宿主定位。
 WebStorage.deleteAllData 可清引擎类型；完整 origin 枚举/用量/配额、deleteOrigin、表单数据与认证凭据

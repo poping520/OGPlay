@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -85,8 +86,26 @@ public:
                                                            int* error) = 0;
     // Blocking host resolver lookup; ports are zero.
     [[nodiscard]] virtual HostResolveResult Resolve(std::string_view name) = 0;
+
+    // macOS uses a cancellable run-loop resolver for proxy lifetime control.
+    [[nodiscard]] virtual HostResolveResult ResolveCancellable(std::string_view name,
+                                                               const std::function<bool()>& cancelled) {
+        return cancelled && cancelled() ? HostResolveResult{} : Resolve(name);
+    }
+
     [[nodiscard]] virtual std::optional<std::string> ReverseLookup(const HostSocketAddress& address) = 0;
 };
+
+// A narrow host ingress for an authenticated in-process WebView proxy only.
+// Always binds 127.0.0.1:0, accepts loopback peers, and uses nonblocking sockets.
+class HostLoopbackListener {
+public:
+    virtual ~HostLoopbackListener() = default;
+    [[nodiscard]] virtual std::uint16_t Port() const = 0;
+    [[nodiscard]] virtual std::unique_ptr<HostSocket> Accept(int* error) = 0;
+};
+
+[[nodiscard]] std::unique_ptr<HostLoopbackListener> CreateHostLoopbackListener(int* error);
 
 // The operating system's sockets and resolver.
 [[nodiscard]] std::unique_ptr<HostNetwork> CreateSystemHostNetwork();

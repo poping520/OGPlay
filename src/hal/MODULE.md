@@ -27,6 +27,8 @@
   接收引擎已经创建的子窗口；帧可通过 `RecycleFrame` 归还缓冲。`WebContentStorage::Command` 在宿主
   UI 队列异步完成，多个 View 可共享一个 storage；工厂的可信沙盒目录用于持久化身份，空目录为内存存储。
   接口不直接调用 guest，宿主 UI 线程不等待 guest；析构在宿主 UI 线程取消请求并释放实例。
+  `WebContentProxySupported/WebContentProxy` 提供 macOS 14+ 公开 data store 代理配置入口，
+  接受回环端口、凭据及精确批准的 DER 叶证书；不包含 HTTP 解析、请求归属或 Android 语义。
 - `WebViewShellText` 由上层传入菜单/托盘初值，`SetShellText` 仅在主线程更新；HAL 无翻译表。
   macOS 重建主菜单并保留快捷键、selector 与 windowsMenu 注册；Windows 在弹出托盘菜单时用当前文字。
   RPC 异常回退的 next_step_id（Web UI 消息 ID）同样由 WebViewHostOptions 提供。
@@ -42,14 +44,20 @@
   之后 guest 墙钟随会话 uptime 推进，不再读宿主时间。
 - `HostNetwork` / `HostSocket` / `CreateSystemHostNetwork`：guest socket 栈的联网出口——宿主非阻塞
   socket（TCP/UDP、IPv4/IPv6）与宿主解析器；所有状态返回 0/正数或负的 *Linux* errno（宿主 errno 与
-  WSA 码在此换算），macOS 用 SO_NOSIGPIPE、Linux/Android 用 MSG_NOSIGNAL 防止 SIGPIPE。不监听、
+  WSA 码在此换算），macOS 用 SO_NOSIGPIPE、Linux/Android 用 MSG_NOSIGNAL 防止 SIGPIPE。
+  `CreateHostLoopbackListener` 是仅供 WebView 代理的窄入口，绑定 127.0.0.1:0，只接受回环来源，
+  返回非阻塞 HostSocket；认证由 runtime 负责。普通出口不监听、
   不读取宿主网卡与代理设置；宿主侧系统代理/TUN 对其透明生效。
+  可取消的名字解析在 macOS 使用公开 CFHost run-loop 查询，取消后撤销 client/调度，不遗留调用方线程。
 - `HostTlsSession` / `CreateHostTlsSession`：OpenSSL 3.5 LTS（`third_party/openssl-prebuilt` 静态 SDK）
   的客户端 TLS 引擎，内存 BIO 交换密文，不验证对端、不接触 socket；TLSv1.2 为最高启用版本时同时
   提供 TLS 1.3，SECLEVEL 1，SNI 仅用于域名，意外 EOF 按正常关闭。read/write 以 -2/-3 报 WANT。
-  会话可编码恢复；客户端证书经 PKCS#8 与 DER 链安装。无 SDK 的平台（Linux）`HostTlsAvailable` 为 false。
+  会话可编码恢复；客户端证书经 PKCS#8 与 DER 链安装。
+  `CreateHostTlsIdentity/CreateHostTlsServerSession` 显式提供内存自签身份及服务端 BIO 会话，
+  不落盘、不接触钥匙串；服务端 ALPN 只选择 http/1.1。`HostTlsCertificateMatchesName` 校验 DNS/IP。
+  无 SDK 的平台（Linux）`HostTlsAvailable` 为 false。
 - `VerifyServerChainWithHostRoots`：以宿主信任根判定服务端链（不做主机名校验）：macOS SecTrust
-  （SSL 策略，可能按 AIA 取中间证书）、Windows CertGetCertificateChain + CERT_CHAIN_POLICY_SSL，
+  （SSL 策略，默认允许 AIA；代理显式禁用，使用可取消的异步信任结果）、Windows CertGetCertificateChain + CERT_CHAIN_POLICY_SSL，
   Android/Linux 用 OpenSSL 载入系统 CA 目录（Android 按文件逐个读取 old-hash 命名的 PEM）。
 - `TryCloneFile`：把普通文件克隆为尚不存在的目标；macOS clonefile、Linux FICLONE，Windows
   暂返回不支持。跨卷/文件系统不支持返回 false 且不留目标，其他错误抛 system_error。

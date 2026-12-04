@@ -269,6 +269,7 @@ class Method:
     tries: list[TryBlock] = field(default_factory=list)
     has_code: bool = True
     throws_types: list[str] = field(default_factory=list)
+    runtime_annotations: list[AnnotationDecl] = field(default_factory=list)
 
 
 @dataclass
@@ -515,7 +516,9 @@ class Parser:
                                           f"{tokens[0]} expects a type descriptor")
                     current_annotation = AnnotationDecl(
                         line_number, tokens[1], visibility)
-                    if attach_annotation_to_field and current_class.fields:
+                    if current_method is not None:
+                        current_method.runtime_annotations.append(current_annotation)
+                    elif attach_annotation_to_field and current_class.fields:
                         current_class.fields[-1].runtime_annotations.append(
                             current_annotation)
                     else:
@@ -900,6 +903,7 @@ class Assembler:
                         field_decl.static_value[0] == "string":
                     self.pools.strings.add(field_decl.static_value[1])
             for method in declaration.methods:
+                self._collect_annotations(method.runtime_annotations)
                 self.pools.add_method(MethodRef(
                     declaration.descriptor, method.name, method.descriptor),
                     method.line)
@@ -1494,7 +1498,7 @@ class Assembler:
         # compiler.
         class_annotation_items: dict[str, list[tuple[str, int]]] = {}
         field_annotation_items: dict[tuple[str, str, str], list[tuple[str, int]]] = {}
-        method_annotation_items: dict[tuple[str, str, str], int] = {}
+        method_annotation_items: dict[tuple[str, str, str], list[tuple[str, int]]] = {}
         annotation_item_count = 0
         first_annotation_item_off = 0
 
@@ -1574,14 +1578,20 @@ class Assembler:
                             self._encode_annotation_elements(annotation),
                             annotation.visibility)))
             for method in declaration.methods:
-                if not method.throws_types:
-                    continue
                 method_key = (declaration.descriptor, method.name,
                               method.descriptor)
-                method_annotation_items[method_key] = append_annotation(
-                    "Ldalvik/annotation/Throws;",
-                    [("value", self._encoded_type_array(
-                        method.throws_types))])
+                method_items = [
+                    (annotation.type_descriptor, append_annotation(
+                        annotation.type_descriptor,
+                        self._encode_annotation_elements(annotation),
+                        annotation.visibility))
+                    for annotation in method.runtime_annotations]
+                if method.throws_types:
+                    method_items.append(("Ldalvik/annotation/Throws;", append_annotation(
+                        "Ldalvik/annotation/Throws;",
+                        [("value", self._encoded_type_array(method.throws_types))])))
+                if method_items:
+                    method_annotation_items[method_key] = method_items
         if annotation_item_count:
             map_items.append((0x2004, annotation_item_count,
                               first_annotation_item_off))
@@ -1609,9 +1619,8 @@ class Assembler:
             class_annotation_sets[descriptor] = append_annotation_set(items)
         for field_key, items in field_annotation_items.items():
             field_annotation_sets[field_key] = append_annotation_set(items)
-        for method_key, item_offset in method_annotation_items.items():
-            method_annotation_sets[method_key] = append_annotation_set(
-                [("Ldalvik/annotation/Throws;", item_offset)])
+        for method_key, items in method_annotation_items.items():
+            method_annotation_sets[method_key] = append_annotation_set(items)
         if annotation_set_count:
             map_items.append((0x1003, annotation_set_count,
                               first_annotation_set_off))

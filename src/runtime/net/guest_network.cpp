@@ -398,7 +398,8 @@ bool IsLoopback(const GuestSocketAddress& address) {
 
 // ---- resolver --------------------------------------------------------------
 
-GuestResolveResult ResolveName(GuestNetworkStack::Core& core, const std::string_view name) {
+GuestResolveResult ResolveName(GuestNetworkStack::Core& core, const std::string_view name,
+                               const std::function<bool()>& cancelled) {
     GuestResolveResult result;
     if (auto numeric = ParseNumericAddress(name)) {
         result.found = true;
@@ -428,7 +429,9 @@ GuestResolveResult ResolveName(GuestNetworkStack::Core& core, const std::string_
     }
     if (core.config.mode != NetworkMode::online || core.config.host == nullptr || core.stopped.load() || name.empty())
         return result;
-    const auto host = core.config.host->Resolve(name);
+    const auto host =
+        cancelled ? core.config.host->ResolveCancellable(name, [&] { return core.stopped.load() || cancelled(); })
+                  : core.config.host->Resolve(name);
     if (core.config.logger != nullptr)
         core.config.logger->Write(core::LogLevel::info, "runtime.net", "host name lookup", {},
                                   {{"name", std::string(name)},
@@ -1534,8 +1537,8 @@ bool GuestNetworkStack::IsSocket(const int descriptor) const {
     return SocketOf(*core_, descriptor, error) != nullptr;
 }
 
-GuestResolveResult GuestNetworkStack::Resolve(const std::string_view name) {
-    return ResolveName(*core_, name);
+GuestResolveResult GuestNetworkStack::Resolve(const std::string_view name, const std::function<bool()>& cancelled) {
+    return ResolveName(*core_, name, cancelled);
 }
 
 std::optional<std::string> GuestNetworkStack::ReverseLookup(const GuestSocketAddress& address) {

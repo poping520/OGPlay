@@ -247,6 +247,24 @@ TEST_CASE("WebView interaction bridge, dialogs, IO thread, touch, find and edito
         CHECK(evaluate("e.value") == "\"helab\"");
         f.On(connection, "commitText", "(Ljava/lang/CharSequence;I)Z", {str("Z"), VmValue::Int(1)});
         CHECK(evaluate("e.value") == "\"helZ\"");
+        evaluate(
+            "window.ce=document.createElement('div');ce.contentEditable='true';ce.textContent='ABCD';document.body.append(ce);ce.focus();window.compositions=[];for(const t of ['compositionstart','compositionupdate','compositionend'])ce.addEventListener(t,e=>compositions.push(e.type))");
+        f.On(connection, "setSelection", "(II)Z", {VmValue::Int(1), VmValue::Int(3)});
+        f.On(connection, "setComposingText", "(Ljava/lang/CharSequence;I)Z", {str("a"), VmValue::Int(1)});
+        f.On(connection, "setComposingText", "(Ljava/lang/CharSequence;I)Z", {str("ab"), VmValue::Int(1)});
+        CHECK(evaluate("ce.textContent") == "\"AabD\"");
+        f.On(connection, "commitText", "(Ljava/lang/CharSequence;I)Z", {str("Z"), VmValue::Int(1)});
+        CHECK(evaluate("[ce.textContent,compositions]") ==
+              "[\"AZD\",[\"compositionstart\",\"compositionupdate\",\"compositionupdate\",\"compositionend\"]]");
+        f.On(connection, "setSelection", "(II)Z", {VmValue::Int(1), VmValue::Int(2)});
+        f.On(connection, "commitText", "(Ljava/lang/CharSequence;I)Z", {str("Q"), VmValue::Int(1)});
+        CHECK(evaluate("ce.textContent") == "\"AQD\"");
+        CHECK(
+            evaluate(
+                "window.prevent=false;window.scrollTo(0,0);window.__ogplayInput.touch(0,0,[{id:0,x:10,y:10}],true);window.__ogplayInput.touch(5,1,[{id:0,x:10,y:10},{id:1,x:30,y:10}],true);window.__ogplayInput.touch(2,0,[{id:0,x:10,y:10},{id:1,x:50,y:10}],true);true") ==
+            "true");
+        REQUIRE(pump([&] { return evaluate("devicePixelRatio*innerWidth") == "160"; }));
+        evaluate("window.__ogplayInput.touch(3,0,[{id:0,x:10,y:10},{id:1,x:50,y:10}],true)");
         evaluate("window.geo=0;navigator.geolocation.getCurrentPosition(()=>geo=99,e=>geo=e.code)");
         REQUIRE(pump([&] { return evaluate("geo") == "2"; }));
         finished = false;
@@ -382,4 +400,81 @@ TEST_CASE("WebView storage query cancels when VM shuts down without a host UI re
     f.threads.Shutdown();
     CHECK(f.threads.LiveCount() == 0);
     CHECK_FALSE(f.threads.TakeFailure());
+}
+
+TEST_CASE("WebView JavaBridge annotated methods and Chromium 30 conversions") {
+    if (!ogplay::hal::CreateWebContent(false)) return;
+    for (const int sdk : {16, 19}) {
+        bool finished = false;
+        std::string result;
+        auto callback = IntrinsicClassBuilder::Class("Ltest/BridgeConversionResult;", "Ljava/lang/Object;",
+                                                     {"Landroid/webkit/ValueCallback;"});
+        callback.VirtualMethod("onReceiveValue", "(Ljava/lang/Object;)V", [&](IntrinsicContext& c) {
+            result = c.vm.StringUtf8(c.arguments[0].ref);
+            return VmValue::Void();
+        });
+        auto client = IntrinsicClassBuilder::Class("Ltest/BridgeConversionClient;", "Landroid/webkit/WebViewClient;");
+        client.VirtualMethod("onPageFinished", "(Landroid/webkit/WebView;Ljava/lang/String;)V", [&](IntrinsicContext&) {
+            finished = true;
+            return VmValue::Void();
+        });
+        AndroidValueVm f(InterpreterBackend::threaded, {std::move(callback).Build(), std::move(client).Build()}, false,
+                         "webview_bridge.dex");
+        f.context->target_sdk_version = static_cast<std::uint32_t>(sdk);
+        PrepareAndroidMainLooper(f.vm, f.context);
+        auto activity = f.New("Landroid/app/Activity;");
+        auto view = f.New("Landroid/webkit/WebView;", "(Landroid/content/Context;)V", {VmValue::Ref(activity)});
+        auto object = f.New("Lwebtest/Bridge;");
+        auto receiver = f.vm.NewIntrinsicInstance("Ltest/BridgeConversionResult;");
+        auto listener = f.vm.NewIntrinsicInstance("Ltest/BridgeConversionClient;");
+        auto roots = f.vm.ProtectReferences(std::array{activity, view, object, receiver, listener});
+        const auto str = [&](const std::string& s) { return VmValue::Ref(f.vm.NewStringUtf8(s)); };
+        auto settings = f.On(view, "getSettings", "()Landroid/webkit/WebSettings;").ref;
+        f.On(settings, "setJavaScriptEnabled", "(Z)V", {VmValue::Int(1)});
+        f.On(view, "setWebViewClient", "(Landroid/webkit/WebViewClient;)V", {VmValue::Ref(listener)});
+        f.On(view, "addJavascriptInterface", "(Ljava/lang/Object;Ljava/lang/String;)V",
+             {VmValue::Ref(object), str("bridge")});
+        f.On(view, "loadData", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+             {str("<body>bridge</body>"), str("text/html"), str("UTF-8")});
+        const auto pump = [&](const auto& predicate) {
+            auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            do {
+                ogplay::hal::PumpWebContentEvents();
+                REQUIRE_FALSE(DispatchFixtureMessages(f.vm, *f.context));
+                if (predicate()) return true;
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            } while (std::chrono::steady_clock::now() < deadline);
+            return false;
+        };
+        REQUIRE(pump([&] { return finished; }));
+        const auto evaluate = [&](const std::string& source) {
+            result.clear();
+            f.On(view, "evaluateJavascript", "(Ljava/lang/String;Landroid/webkit/ValueCallback;)V",
+                 {str(source), VmValue::Ref(receiver)});
+            REQUIRE(pump([&] { return !result.empty(); }));
+            return result;
+        };
+        CHECK(evaluate("[bridge.annotated(),typeof bridge.hidden,typeof bridge.getClass]") ==
+              (sdk >= 17 ? "[42,\"undefined\",\"undefined\"]" : "[42,\"function\",\"function\"]"));
+        CHECK(evaluate("[bridge.echo(null)===undefined,bridge.echo(undefined),bridge.echo({}),bridge.echo(NaN)]") ==
+              "[true,\"undefined\",\"undefined\",\"nan\"]");
+        CHECK(
+            evaluate("[bridge.byteValue(258.9),bridge.byteValue(-129),bridge.charValue(65.9),bridge.charValue(65)]") ==
+            "[2,127,0,65]");
+        CHECK(
+            evaluate(
+                "[bridge.intArray([2,3]),bridge.intArray({0:2,1:3,length:2}),bridge.intArray({}),bridge.intArray(null)]") ==
+            "[4,4,-1,-1]");
+        CHECK(evaluate("[bridge.strings([5])===undefined,bridge.strings(['x'])]") == "[true,\"x\"]");
+        CHECK(
+            evaluate(
+                "[bridge.object({}),bridge.object(null),bridge.object(undefined),bridge.object(bridge.self())===bridge]") ==
+            "[null,null,null,true]");
+        CHECK(evaluate("bridge.arrayResult()===undefined") == "true");
+        const auto calls = f.linker.FindFieldRecursive(f.model.ObjectClass(object), "calls", "I");
+        REQUIRE(calls);
+        CHECK(f.model.InstanceSlots(object)[f.linker.Field(*calls).slot].bits == 0);
+        if (sdk < 17) CHECK(evaluate("bridge.getClass().getName()") == "\"webtest.Bridge\"");
+        f.On(view, "destroy", "()V");
+    }
 }

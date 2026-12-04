@@ -41,7 +41,9 @@
 导航委托异步等待上层决定；网络策略通过内容规则和导航检查限制，内置 file 协议始终阻断。
 普通 View 共享调用方持有的 store；14+ 用公开标识符 store，沙盒 marker 与宿主登记表绑定路径/UUID；
 数据由 WebKit 放在 Library/WebKit。private/临时沙盒/13.x 使用 nonPersistentDataStore。
-旧登记路径失效时，在下次持久 store 初始化申请删除；外部删沙盒后即时无残余尚不保证。
+登记表通过 HostUserDataDirectory 定位，目录为空不写；测试使用隔离目录。
+旧登记路径失效时，在下次持久 store 初始化申请删除；成功才移除登记，失败保留重试。
+外部删沙盒后即时无残余尚不保证。
 不使用 defaultDataStore 或用户浏览器资料，最低系统版本仍为 13.3，无私有 WebKit API。
 
 WKWebView 挂在 SDL 窗口自己的容器中、SDL 内容视图下方；HAL 内取得窗口，不向上返回句柄。
@@ -56,8 +58,9 @@ underPageBackgroundColor 不能提供页面透明 alpha，上层收到 degraded 
 不能替换，按来源 WKWebView 的弱映射路由到被采用的子实例。原窗口关闭仍可释放待采用窗口。
 导航使用 back-forward list 与公开 interactionState；内联 URL 使用 loadSimulatedRequest。
 SSL 挑战先由系统信任校验，失败经上层决定，接受记录限实例 host/port/证书；下载取消导航并发事件。
-HTTP(S) 仍由引擎直连；14+ proxyConfigurations 的 HTTP/HTTPS 隔离原型可用，生产 runtime/net 代理
-尚未接入，13.x 没有代理配置。离线内容规则仍是当前全请求阻断入口。
+14+ 使用公开 proxyConfigurations/nw_proxy_config 的认证 CONNECT 配置，禁止 failover，
+共享 store 只在代理身份变化时更新配置。WebKit 的认证质询只按传入 DER 精确批准代理叶证书；
+HTTP/TLS 上游语义在 runtime/webview，HAL 不参与解析。13.x 仍直连；离线内容规则保留第二道阻断。
 无 WindowServer 会话或 WKWebView 时 CreateWebContent 返回不可用。
 
 ## 测试

@@ -849,6 +849,7 @@ struct DexVmAndroidContext final {
 
     // Host WebContent only queues opaque tokens. Guest callbacks run at a Looper poll boundary.
     std::function<dexvm::VmCallOutcome(dexvm::Interpreter&, std::uint64_t)> dispatch_web_content_event;
+    std::function<void()> stop_web_content;
     std::function<void(std::uint64_t)> prepare_native_looper;
     std::function<void(std::uint64_t, const std::function<bool()>&)> poll_native_looper;
     std::function<void(std::uint64_t)> wake_native_looper;

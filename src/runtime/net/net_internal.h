@@ -149,7 +149,8 @@ struct GuestNetworkStack::Core final {
     }
 };
 
-[[nodiscard]] GuestResolveResult ResolveName(GuestNetworkStack::Core& core, std::string_view name);
+[[nodiscard]] GuestResolveResult ResolveName(GuestNetworkStack::Core& core, std::string_view name,
+                                             const std::function<bool()>& cancelled = {});
 
 // Server side of the netd DnsProxyListener protocol (API19 bionic clients:
 // getaddrinfo, gethostbyname, gethostbyaddr). One request per connection.

@@ -343,55 +343,54 @@ namespace {
 template <typename Load>
 dx::IntrinsicHandler PlatformSystemLoadHandlerImpl(const Context& context, const char* argument_name, Load load,
                                                    bool resolve_application_library = false) {
-    return dx::IntrinsicHandler(
-        [context, argument_name, load = std::move(load), resolve_application_library](dx::IntrinsicContext& call) {
-            const auto argument = SystemLoadArgument(call, argument_name);
-            if (argument == "soundpool" || argument == "media_jni") {
-                return dx::VmValue::Void();
-            }
-            if (context->native_libraries == nullptr || context->application_class_loader_token == 0U) {
-                throw dx::VmJavaThrow{"Ljava/lang/UnsatisfiedLinkError;", "APK native library loader is unavailable"};
-            }
-            std::optional<std::string> application_path;
-            if (resolve_application_library && context->sealed_apk_bytes && argument != "javacrypto") {
-                const auto loader = call.arguments[1].ref;
-                if (loader.IsValid() && loader == call.vm.ClassLoaders().ApplicationLoader()) {
-                    const auto result = CallAndroidMethod(call.vm, loader, "findLibrary",
-                                                          "(Ljava/lang/String;)Ljava/lang/String;", {call.arguments[0]})
-                                            .ref;
-                    if (!result.IsValid())
-                        throw dx::VmJavaThrow{"Ljava/lang/UnsatisfiedLinkError;",
-                                              "APK native logical library is unavailable: " + argument};
-                    application_path = call.vm.StringUtf8(result);
-                }
-            }
-            // Loading can wait on process call/load locks and invoke guest
-            // constructors/JNI_OnLoad. JNI reentry acquires the VM lock itself.
-            auto& execution_lock = call.vm.ExecutionLock();
-            const auto loader_id = call.vm.ClassLoaders().RoleOf(call.arguments[1].ref);
-            if (!loader_id) throw dx::VmJavaThrow{"Ljava/lang/IllegalArgumentException;", "unknown class loader"};
-            const dx::Interpreter::JniClassLoaderScope jni_loader(call.vm, *loader_id);
-            const auto thread_id = context->native_thread_for_context
-                                       ? context->native_thread_for_context(call.vm.CurrentContextToken())
-                                       : AndroidGuestProcess::kRootThreadId;
-            const auto depth = execution_lock.ReleaseForBlocking();
-            try {
-                if (application_path)
-                    static_cast<void>(context->native_libraries->LoadPath(*application_path,
-                                                                          context->application_class_loader_token,
-                                                                          NativeLibraryEntry::java, thread_id));
-                else
-                    load(*context->native_libraries, argument, context->application_class_loader_token, thread_id);
-            } catch (const NativeLibraryLoadError& error) {
-                execution_lock.ReacquireAfterBlocking(depth);
-                throw dx::VmJavaThrow{"Ljava/lang/UnsatisfiedLinkError;", error.what()};
-            } catch (...) {
-                execution_lock.ReacquireAfterBlocking(depth);
-                throw;
-            }
-            execution_lock.ReacquireAfterBlocking(depth);
+    return dx::IntrinsicHandler([context, argument_name, load = std::move(load),
+                                 resolve_application_library](dx::IntrinsicContext& call) {
+        const auto argument = SystemLoadArgument(call, argument_name);
+        if (argument == "soundpool" || argument == "media_jni") {
             return dx::VmValue::Void();
-        });
+        }
+        if (context->native_libraries == nullptr || context->application_class_loader_token == 0U) {
+            throw dx::VmJavaThrow{"Ljava/lang/UnsatisfiedLinkError;", "APK native library loader is unavailable"};
+        }
+        std::optional<std::string> application_path;
+        if (resolve_application_library && context->sealed_apk_bytes && argument != "javacrypto") {
+            const auto loader = call.arguments[1].ref;
+            if (loader.IsValid() && loader == call.vm.ClassLoaders().ApplicationLoader()) {
+                const auto result = CallAndroidMethod(call.vm, loader, "findLibrary",
+                                                      "(Ljava/lang/String;)Ljava/lang/String;", {call.arguments[0]})
+                                        .ref;
+                if (!result.IsValid())
+                    throw dx::VmJavaThrow{"Ljava/lang/UnsatisfiedLinkError;",
+                                          "APK native logical library is unavailable: " + argument};
+                application_path = call.vm.StringUtf8(result);
+            }
+        }
+        // Loading can wait on process call/load locks and invoke guest
+        // constructors/JNI_OnLoad. JNI reentry acquires the VM lock itself.
+        auto& execution_lock = call.vm.ExecutionLock();
+        const auto loader_id = call.vm.ClassLoaders().RoleOf(call.arguments[1].ref);
+        if (!loader_id) throw dx::VmJavaThrow{"Ljava/lang/IllegalArgumentException;", "unknown class loader"};
+        const dx::Interpreter::JniClassLoaderScope jni_loader(call.vm, *loader_id);
+        const auto thread_id = context->native_thread_for_context
+                                   ? context->native_thread_for_context(call.vm.CurrentContextToken())
+                                   : AndroidGuestProcess::kRootThreadId;
+        const auto depth = execution_lock.ReleaseForBlocking();
+        try {
+            if (application_path)
+                static_cast<void>(context->native_libraries->LoadPath(
+                    *application_path, context->application_class_loader_token, NativeLibraryEntry::java, thread_id));
+            else
+                load(*context->native_libraries, argument, context->application_class_loader_token, thread_id);
+        } catch (const NativeLibraryLoadError& error) {
+            execution_lock.ReacquireAfterBlocking(depth);
+            throw dx::VmJavaThrow{"Ljava/lang/UnsatisfiedLinkError;", error.what()};
+        } catch (...) {
+            execution_lock.ReacquireAfterBlocking(depth);
+            throw;
+        }
+        execution_lock.ReacquireAfterBlocking(depth);
+        return dx::VmValue::Void();
+    });
 }
 
 }  // namespace
@@ -781,6 +780,7 @@ void AdvanceAndroidFrameClock(DexVmAndroidContext& context, const std::int64_t f
 }
 
 void ShutdownAndroidScheduler(DexVmAndroidContext& context) {
+    if (context.stop_web_content) context.stop_web_content();
     {
         std::scoped_lock lock(context.scheduler_mutex);
         context.scheduler_shutdown = true;

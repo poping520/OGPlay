@@ -5,6 +5,9 @@
 #include <cstring>
 #include <limits>
 #include <mutex>
+#if defined(__APPLE__)
+#include <CFNetwork/CFNetwork.h>
+#endif
 
 #if defined(_WIN32)
 #include <winsock2.h>
@@ -406,6 +409,42 @@ private:
     NativeSocket socket_;
 };
 
+class LoopbackListener final : public HostLoopbackListener {
+public:
+    LoopbackListener(NativeSocket socket, std::uint16_t port) : socket_(socket), port_(port) {}
+
+    ~LoopbackListener() override { CloseNative(socket_); }
+
+    std::uint16_t Port() const override { return port_; }
+
+    std::unique_ptr<HostSocket> Accept(int* error) override {
+        sockaddr_storage peer{};
+        AddressLength length = sizeof(peer);
+        auto socket = ::accept(socket_, reinterpret_cast<sockaddr*>(&peer), &length);
+        if (socket == kInvalidSocket) {
+            if (error) *error = Failure();
+            return {};
+        }
+        const auto address = FromNative(reinterpret_cast<sockaddr*>(&peer));
+        if (!address || address->family != HostAddressFamily::inet || address->address[0] != 127 ||
+            !SetNonBlockingNative(socket)) {
+            CloseNative(socket);
+            if (error) *error = -kLinuxEacces;
+            return {};
+        }
+#if defined(SO_NOSIGPIPE)
+        const int enabled = 1;
+        ::setsockopt(socket, SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled));
+#endif
+        if (error) *error = 0;
+        return std::make_unique<SystemSocket>(socket);
+    }
+
+private:
+    NativeSocket socket_;
+    std::uint16_t port_;
+};
+
 class SystemNetwork final : public HostNetwork {
 public:
     std::unique_ptr<HostSocket> Open(const HostAddressFamily family, const HostSocketType type, int* error) override {
@@ -434,6 +473,60 @@ public:
 #endif
         if (error != nullptr) *error = 0;
         return std::make_unique<SystemSocket>(socket);
+    }
+
+    HostResolveResult ResolveCancellable(std::string_view name, const std::function<bool()>& cancelled) override {
+#if defined(__APPLE__)
+        HostResolveResult result;
+        if (cancelled()) return result;
+        auto* text = CFStringCreateWithBytes(nullptr, reinterpret_cast<const UInt8*>(name.data()),
+                                             static_cast<CFIndex>(name.size()), kCFStringEncodingUTF8, false);
+        auto host = text ? CFHostCreateWithName(nullptr, text) : nullptr;
+        if (text) CFRelease(text);
+        if (!host) return result;
+
+        struct Resolution {
+            bool done{};
+            CFStreamError error{};
+        } state;
+
+        CFHostClientContext context{0, &state, nullptr, nullptr, nullptr};
+        CFHostSetClient(
+            host,
+            [](CFHostRef, CFHostInfoType, const CFStreamError* error, void* info) {
+                auto& state = *static_cast<Resolution*>(info);
+                state.done = true;
+                state.error = *error;
+            },
+            &context);
+        auto loop = CFRunLoopGetCurrent();
+        CFHostScheduleWithRunLoop(host, loop, kCFRunLoopDefaultMode);
+        CFStreamError error{};
+        if (CFHostStartInfoResolution(host, kCFHostAddresses, &error)) {
+            while (!state.done && !cancelled())
+                CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true);
+            if (state.done && !cancelled() && !state.error.error) {
+                Boolean resolved{};
+                auto addresses = CFHostGetAddressing(host, &resolved);
+                if (resolved && addresses)
+                    for (CFIndex i = 0; i < CFArrayGetCount(addresses); ++i) {
+                        auto bytes = static_cast<CFDataRef>(CFArrayGetValueAtIndex(addresses, i));
+                        if (CFDataGetLength(bytes) < static_cast<CFIndex>(sizeof(sockaddr))) continue;
+                        if (auto address = FromNative(reinterpret_cast<const sockaddr*>(CFDataGetBytePtr(bytes))))
+                            result.addresses.push_back(*address);
+                    }
+                result.found = !result.addresses.empty();
+                result.canonical_name = std::string(name);
+            }
+        }
+        CFHostCancelInfoResolution(host, kCFHostAddresses);
+        CFHostUnscheduleFromRunLoop(host, loop, kCFRunLoopDefaultMode);
+        CFHostSetClient(host, nullptr, nullptr);
+        CFRelease(host);
+        return result;
+#else
+        return HostNetwork::ResolveCancellable(name, cancelled);
+#endif
     }
 
     HostResolveResult Resolve(const std::string_view name) override {
@@ -480,6 +573,33 @@ private:
 };
 
 }  // namespace
+
+std::unique_ptr<HostLoopbackListener> CreateHostLoopbackListener(int* error) {
+#if defined(_WIN32)
+    static WinsockSession session;
+    if (!session.Ready()) {
+        if (error) *error = -kLinuxEnetdown;
+        return {};
+    }
+#endif
+    auto socket = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (socket == kInvalidSocket) {
+        if (error) *error = Failure();
+        return {};
+    }
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    AddressLength length = sizeof(address);
+    if (!SetNonBlockingNative(socket) || ::bind(socket, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0 ||
+        ::listen(socket, 32) != 0 || ::getsockname(socket, reinterpret_cast<sockaddr*>(&address), &length) != 0) {
+        if (error) *error = Failure();
+        CloseNative(socket);
+        return {};
+    }
+    if (error) *error = 0;
+    return std::make_unique<LoopbackListener>(socket, ntohs(address.sin_port));
+}
 
 std::unique_ptr<HostNetwork> CreateSystemHostNetwork() {
     return std::make_unique<SystemNetwork>();

@@ -34,7 +34,8 @@ FRAMEWORK = ROOT / "data/android/19/framework"
 BOOT_JAR = FRAMEWORK / "bootdex.jar"
 MANIFEST = ROOT / "data/android/19/manifest.json"
 NOTICE = ROOT / "data/android/19/notices/boot-classpath.txt"
-ROM_NOTICES = {"telephony-common.jar": "notices/telephony-common.jar.txt"}
+ROM_NOTICES = {"telephony-common.jar": "notices/boot-classpath.txt",
+               "bouncycastle.jar": "notices/boot-classpath.txt"}
 GUEST_JAVA_ROOTS = tuple(ROOT / "src/guest" / name / "java"
                          for name in ("crypto", "framework", "io", "webview", "xml", "zip"))
 
@@ -51,6 +52,10 @@ ROM_JARS = {
     "okhttp.jar": ("platform/external/okhttp",
                    "96a017d2f9460de493dbb987f0806627cb85f74dce487550ba97afe0ffd697bf",
                    "8f28efcc4ff16ef62b3338e24193e245083f0e0e2d7f6de944a2f52a31e8ced2"),
+    # SslCertificate.DName directly needs its X509Name implementation.
+    "bouncycastle.jar": ("platform/external/bouncycastle",
+                         "a849c4c9c99886ff63007b43ca9f470d83e686bc3a53d472d9c3a3df872d3a14",
+                         "5585191f5446d40d1c9d3ad76e52ae0ed33f4b90dc791d7c15eeb16b362c898e"),
     "ext.jar": ("platform/external/apache-http",
                 "e95d35989f0e1b438b3b6fea2777a798a0398f457a32875cdadfe3e2573a4ca2",
                 "25315c2c3ec8ca7ec2aacebadadaeade8af55de4e2f584db35b9c8337f307c23"),

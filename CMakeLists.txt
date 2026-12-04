@@ -158,8 +158,9 @@ if(WIN32)
 elseif(APPLE)
     target_sources(ogplay_hal PRIVATE src/hal/macos/rgb_surface_storage.cpp)
     target_sources(ogplay_hal PRIVATE src/hal/macos/packed_rgb_surface_storage.mm src/hal/macos/web_content.mm)
+    set_source_files_properties(src/hal/host_tls.cpp PROPERTIES COMPILE_OPTIONS "-fblocks")
     set_source_files_properties(src/hal/macos/web_content.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc;-Wno-deprecated-declarations")
-    target_link_libraries(ogplay_hal PRIVATE "-framework Cocoa" "-framework WebKit")
+    target_link_libraries(ogplay_hal PRIVATE "-framework Cocoa" "-framework WebKit" "-framework Network" "-framework CFNetwork")
     target_link_libraries(ogplay_hal PRIVATE "-framework Metal" "-framework Foundation")
     target_link_libraries(ogplay_hal PRIVATE "-framework IOSurface" "-framework CoreFoundation")
     target_sources(ogplay_hal PRIVATE
@@ -550,6 +551,7 @@ ogplay_add_module(ogplay_runtime Runtime
     src/runtime/process/virtual_process_kernel.cpp
     src/runtime/net/dns_proxy.cpp
     src/runtime/net/guest_network.cpp
+    src/runtime/webview/proxy.cpp
     src/runtime/syscall/syscall_socket.cpp
     src/runtime/vfs/sandbox_store.cpp
     src/runtime/vfs/vfs.cpp

@@ -1,9 +1,11 @@
 #include "ogplay/hal/host_tls.h"
+#include "ogplay/hal/clock.h"
 
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
 #include <mutex>
+#include <future>
 #include <stdexcept>
 
 #if OGPLAY_HAS_HOST_TLS
@@ -14,6 +16,7 @@
 #include <openssl/x509v3.h>
 #if defined(__APPLE__)
 #include <Security/Security.h>
+#include <dispatch/dispatch.h>
 #elif defined(_WIN32)
 #include <windows.h>
 #include <wincrypt.h>
@@ -451,7 +454,113 @@ std::unique_ptr<HostTlsSession> CreateHostTlsSession(const std::string_view serv
     return std::make_unique<OpenSslSession>(ssl);
 }
 
-HostTrustResult VerifyServerChainWithHostRoots(const std::vector<std::vector<std::byte>>& chain) {
+HostTlsIdentity CreateHostTlsIdentity(std::string_view name, std::string* error) {
+    HostTlsIdentity result;
+    auto* key = EVP_PKEY_Q_keygen(nullptr, nullptr, "EC", "prime256v1");
+    auto* cert = X509_new();
+    if (key && cert && X509_set_version(cert, 2) == 1) {
+        ASN1_INTEGER_set(X509_get_serialNumber(cert), 1);
+        const auto now = static_cast<time_t>(Clock::HostUnixTimeMillis() / 1000);
+        ASN1_TIME_set(X509_getm_notBefore(cert), now - 3600);
+        ASN1_TIME_set(X509_getm_notAfter(cert), now + 86400);
+        X509_set_pubkey(cert, key);
+        const std::string host(name);
+        auto* subject = X509_get_subject_name(cert);
+        X509_NAME_add_entry_by_txt(subject, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char*>(host.c_str()),
+                                   -1, -1, 0);
+        X509_set_issuer_name(cert, subject);
+        X509V3_CTX ctx{};
+        X509V3_set_ctx(&ctx, cert, cert, nullptr, nullptr, 0);
+        auto* san =
+            X509V3_EXT_conf_nid(nullptr, &ctx, NID_subject_alt_name, const_cast<char*>(("DNS:" + host).c_str()));
+        if (san) {
+            X509_add_ext(cert, san, -1);
+            X509_EXTENSION_free(san);
+        }
+        if (X509_sign(cert, key, EVP_sha256()) > 0) {
+            result.certificate.resize(static_cast<std::size_t>(i2d_X509(cert, nullptr)));
+            auto* output = reinterpret_cast<unsigned char*>(result.certificate.data());
+            i2d_X509(cert, &output);
+            auto* pkcs8 = EVP_PKEY2PKCS8(key);
+            if (pkcs8) {
+                result.private_key.resize(static_cast<std::size_t>(i2d_PKCS8_PRIV_KEY_INFO(pkcs8, nullptr)));
+                output = reinterpret_cast<unsigned char*>(result.private_key.data());
+                i2d_PKCS8_PRIV_KEY_INFO(pkcs8, &output);
+                PKCS8_PRIV_KEY_INFO_free(pkcs8);
+            }
+        }
+    }
+    X509_free(cert);
+    EVP_PKEY_free(key);
+    if (result.private_key.empty()) {
+        if (error) *error = LastOpenSslError();
+        return {};
+    }
+    return result;
+}
+
+std::unique_ptr<HostTlsSession> CreateHostTlsServerSession(const HostTlsIdentity& identity, std::string* error) {
+    auto* ctx = SSL_CTX_new(TLS_server_method());
+    if (!ctx) {
+        if (error) *error = LastOpenSslError();
+        return {};
+    }
+    SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
+    SSL_CTX_set_alpn_select_cb(
+        ctx,
+        [](SSL*, const unsigned char** out, unsigned char* outlen, const unsigned char* in, unsigned int inlen, void*) {
+            static const unsigned char protocol[] = {8, 'h', 't', 't', 'p', '/', '1', '.', '1'};
+            unsigned char* selected = nullptr;
+            const auto status = SSL_select_next_proto(&selected, outlen, protocol, sizeof(protocol), in, inlen);
+            *out = selected;
+            return status == OPENSSL_NPN_NEGOTIATED ? SSL_TLSEXT_ERR_OK : SSL_TLSEXT_ERR_NOACK;
+        },
+        nullptr);
+    auto* ssl = SSL_new(ctx);
+    SSL_CTX_free(ctx);
+    if (!ssl) {
+        if (error) *error = LastOpenSslError();
+        return {};
+    }
+    auto* input = BIO_new(BIO_s_mem());
+    auto* output = BIO_new(BIO_s_mem());
+    if (!input || !output) {
+        BIO_free(input);
+        BIO_free(output);
+        SSL_free(ssl);
+        return {};
+    }
+    SSL_set_bio(ssl, input, output);
+    SSL_set_accept_state(ssl);
+    auto session = std::make_unique<OpenSslSession>(ssl);
+    try {
+        session->SetClientKey(identity.private_key, {identity.certificate});
+    } catch (const std::exception& e) {
+        if (error) *error = e.what();
+        return {};
+    }
+    return session;
+}
+
+bool HostTlsCertificateMatchesName(std::span<const std::byte> certificate, std::string_view name) {
+    const auto* cursor = reinterpret_cast<const unsigned char*>(certificate.data());
+    auto* cert = d2i_X509(nullptr, &cursor, static_cast<long>(certificate.size()));
+    if (!cert) return false;
+    const std::string host(name);
+    const auto ip = X509_check_ip_asc(cert, host.c_str(), 0);
+    const bool match =
+        ip >= 0 ? ip == 1
+                : X509_check_host(cert, host.c_str(), host.size(), X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS, nullptr) == 1;
+    X509_free(cert);
+    return match;
+}
+
+HostTrustResult VerifyServerChainWithHostRoots(const std::vector<std::vector<std::byte>>& chain,
+                                               bool allow_network_fetch, const std::function<bool()>& cancelled) {
+#if !defined(__APPLE__)
+    static_cast<void>(allow_network_fetch);
+    static_cast<void>(cancelled);
+#endif
     if (chain.empty()) return {false, "peer certificate chain is empty"};
 #if defined(__APPLE__)
     auto* certificates = CFArrayCreateMutable(nullptr, 0, &kCFTypeArrayCallBacks);
@@ -473,6 +582,41 @@ HostTrustResult VerifyServerChainWithHostRoots(const std::vector<std::vector<std
     CFRelease(certificates);
     CFRelease(policy);
     if (status != errSecSuccess || trust == nullptr) return {false, "host trust evaluation is unavailable"};
+    SecTrustSetNetworkFetchAllowed(trust, allow_network_fetch);
+    if (cancelled) {
+        auto promise = std::make_shared<std::promise<HostTrustResult>>();
+        auto result = promise->get_future();
+        CFRetain(trust);  // The asynchronous evaluation owns this lease after cancellation.
+        static dispatch_queue_t queue = dispatch_queue_create("ogplay.tls.trust", DISPATCH_QUEUE_SERIAL);
+        dispatch_async(queue, ^{
+          const auto queued =
+              SecTrustEvaluateAsyncWithError(trust, queue, ^(SecTrustRef evaluated, bool trusted, CFErrorRef failure) {
+                HostTrustResult answer{trusted, {}};
+                if (!trusted) {
+                    answer.reason = "certificate is not trusted by the host";
+                    if (failure) {
+                        auto description = CFErrorCopyDescription(failure);
+                        char buffer[512]{};
+                        if (description &&
+                            CFStringGetCString(description, buffer, sizeof(buffer), kCFStringEncodingUTF8))
+                            answer.reason = buffer;
+                        if (description) CFRelease(description);
+                    }
+                }
+                promise->set_value(std::move(answer));
+                CFRelease(evaluated);
+              });
+          if (queued != errSecSuccess) {
+              CFRelease(trust);
+              promise->set_value({false, "host trust evaluation unavailable"});
+          }
+        });
+        CFRelease(trust);
+        while (result.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready) {
+            if (cancelled()) return {false, "host trust evaluation cancelled"};
+        }
+        return result.get();
+    }
     CFErrorRef failure{};
     const bool trusted = SecTrustEvaluateWithError(trust, &failure);
     std::string reason;
@@ -558,6 +702,18 @@ HostTrustResult VerifyServerChainWithHostRoots(const std::vector<std::vector<std
 
 #else  // !OGPLAY_HAS_HOST_TLS
 
+HostTlsIdentity CreateHostTlsIdentity(std::string_view, std::string*) {
+    return {};
+}
+
+std::unique_ptr<HostTlsSession> CreateHostTlsServerSession(const HostTlsIdentity&, std::string*) {
+    return {};
+}
+
+bool HostTlsCertificateMatchesName(std::span<const std::byte>, std::string_view) {
+    return false;
+}
+
 bool HostTlsAvailable() {
     return false;
 }
@@ -575,7 +731,8 @@ std::unique_ptr<HostTlsSession> CreateHostTlsSession(std::string_view, std::stri
     return nullptr;
 }
 
-HostTrustResult VerifyServerChainWithHostRoots(const std::vector<std::vector<std::byte>>&) {
+HostTrustResult VerifyServerChainWithHostRoots(const std::vector<std::vector<std::byte>>&, bool,
+                                               const std::function<bool()>&) {
     return {false, "this build has no host trust evaluation"};
 }
 

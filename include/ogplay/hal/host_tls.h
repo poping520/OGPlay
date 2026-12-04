@@ -1,6 +1,6 @@
 #pragma once
 
-// Host TLS client engine (OpenSSL 3, memory BIOs) and host trust evaluation.
+// Host TLS engines (OpenSSL 3, memory BIOs) and host trust evaluation.
 // Ciphertext never touches a host socket here: the caller moves it between
 // PullWire/PushWire and its own transport. Peer verification is deferred to
 // the caller (the guest's TrustManager or VerifyServerChainWithHostRoots).
@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <functional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -60,6 +61,16 @@ public:
 // Null with *error filled when the engine is unavailable or setup fails.
 [[nodiscard]] std::unique_ptr<HostTlsSession> CreateHostTlsSession(std::string_view server_name, std::string* error);
 
+// Ephemeral DER identity; private key is PKCS#8 and never persisted by HAL.
+struct HostTlsIdentity final {
+    std::vector<std::byte> certificate, private_key;
+};
+
+[[nodiscard]] HostTlsIdentity CreateHostTlsIdentity(std::string_view name, std::string* error);
+// Server mode uses memory BIOs and offers only ALPN http/1.1.
+[[nodiscard]] std::unique_ptr<HostTlsSession> CreateHostTlsServerSession(const HostTlsIdentity&, std::string* error);
+[[nodiscard]] bool HostTlsCertificateMatchesName(std::span<const std::byte> certificate, std::string_view name);
+
 struct HostTrustResult final {
     bool trusted{};
     std::string reason;
@@ -68,6 +79,8 @@ struct HostTrustResult final {
 // Validates a server chain (leaf first, DER) for TLS server authentication
 // against the host operating system's trusted roots, at the current host
 // time. No host name check: HTTPS keeps that on the guest HostnameVerifier.
-[[nodiscard]] HostTrustResult VerifyServerChainWithHostRoots(const std::vector<std::vector<std::byte>>& chain);
+[[nodiscard]] HostTrustResult VerifyServerChainWithHostRoots(const std::vector<std::vector<std::byte>>& chain,
+                                                             bool allow_network_fetch = true,
+                                                             const std::function<bool()>& cancelled = {});
 
 }  // namespace ogplay::hal

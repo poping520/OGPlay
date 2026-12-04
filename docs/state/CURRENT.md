@@ -1,6 +1,6 @@
 # 当前状态
 
-更新：2026-12-03。
+更新：2026-12-04。
 
 本文件是项目当前状态的快照：只写“现在怎样”，不写过程。修改时覆盖对应行，不追加流水；
 跨会话在办事项写入任务单，完成后的过程、验证明细及证据留在提交说明中。能力见 [capabilities.toml](../../capabilities.toml)，
@@ -22,7 +22,7 @@ Java EGL 生产者与会话 Clock 双向同步。My Boy! 的浏览器、GLES/输
 | 游戏 | 平台 | 到达点 | 阻塞 / 待办 | 任务 |
 | --- | --- | --- | --- | --- |
 | My Boy! 1.8.0 | macOS | 浏览器、240p 菜单/短音、hello、设置/文本/存档/横竖屏；basic 场景三轮通过 | ARM 自动核心 test 225、SRAM test 004 与同 APK API25 真机一致；并发下偶发半帧；长时音频未验 | P4-myboy |
-| Island Castaway 1.3 / 1.5（72） | macOS | 1.3 的 CG 带字幕，PLAY 进入第一关，菜单与第一关音效已验证非零 PCM。1.5 在同一新沙盒连续三次各约 60 秒，呈现 4,262 / 4,350 / 4,352 帧，SIGTERM 均退出 0；Play 改为可用商店、购买一律取消后，getPurchases 得 0，“此帐户不能进行应用程序内购买”弹框消失 | 1.5 的 JNI 上下文错误与沙盒墓碑冲突均未重现，未触发下一阻断首错。1.5 的 xpromo 本地首页已由 macOS WKWebView 经 guest Canvas 显示，游戏名、图标和 Play Now 正常填充；MCP 点击后进入 guest-egl 与船只开场，原 ShowLandingPage 白屏阻塞消失。第二轮 Release 独立克隆沙盒复测仍从 Play Now 到船只开场，MCP shutdown 退出 0（1,524 帧）；仅 reached-fault，无新阻断首错。同窗口承载原型通过全屏 Space，但原 APK 全屏动画、完全遮挡与完整 viewport 仍未验收；证据 `.local/webview-host-w2w3/`。旧损坏沙盒需手动恢复，交互待验。1.3 既有 OpenSL、SurfaceView 闪烁、磁盘空间弹窗及 `runFinalizersOnExit` 修复待外验 | BND-56、SBX-16 |
+| Island Castaway 1.3 / 1.5（72） | macOS | 1.3 的 CG 带字幕，PLAY 进入第一关，菜单与第一关音效已验证非零 PCM。1.5 在同一新沙盒连续三次各约 60 秒，呈现 4,262 / 4,350 / 4,352 帧，SIGTERM 均退出 0；Play 改为可用商店、购买一律取消后，getPurchases 得 0，“此帐户不能进行应用程序内购买”弹框消失 | 1.5 的 JNI 上下文错误与沙盒墓碑冲突均未重现，未触发下一阻断首错。1.5 的 xpromo 本地首页已由 macOS WKWebView 经 guest Canvas 显示，游戏名、图标和 Play Now 正常填充；MCP 点击后进入 guest-egl 与船只开场，原 ShowLandingPage 白屏阻塞消失。第二轮 Release 独立克隆沙盒复测仍从 Play Now 到船只开场，MCP shutdown 退出 0（1,524 帧）；仅 reached-fault，无新阻断首错。第三轮原 APK 在本机 Retina 下窗口缩放/全屏进出、分类鼠标命中、全屏 xpromo 星标动画与 Play Now 到船只开场通过，shutdown 退出0（8,785帧）；完全遮挡、跨显示器与完整 viewport 仍未验；新证据 `.local/webview-host-proxy/`。旧损坏沙盒需手动恢复，交互待验。1.3 既有 OpenSL、SurfaceView 闪烁、磁盘空间弹窗及 `runFinalizersOnExit` 修复待外验 | BND-56、SBX-16 |
 | Island Castaway 2 1.2 | macOS | 触摸即崩溃已修（NDK getter 读取 Java MotionEvent.mNativePtr）；原 APK 临时沙盒建档并进入第 1 章开场对白，对白可轻点继续，呈现 3,272 帧，SIGTERM 退出 0 | 本次未见新的阻断错误；游戏内操作、声音与长时待验 | — |
 | TML 1.0 | macOS | 标题；三点击 survey 零命中；基础场景退出 0 | 正式交互/稳定性待验 | LUI-18、DVM-257 |
 | Lili 1.06 | macOS | 两段开场影片、CONTINUE 存档菜单，纹理正常 | 音频、按钮退出未验收 | DVM-247..249、BND-54 |
@@ -52,7 +52,7 @@ Java EGL 生产者与会话 Clock 双向同步。My Boy! 的浏览器、GLES/输
 | 割绳子 2.3.8（广告版） | macOS | ACRA 构造与 Application 生命周期回调注册通过，进入首个 Activity 的 onCreate，未呈现 | FragmentActivity 调用 `getLastNonConfigurationInstance()` 缺失 | DVM-376 |
 | 保卫萝卜 1.1.0 | macOS | Cocos2d 文字位图越过 `Paint.getFontMetricsInt()`，呈现 2 帧 | `nativeRender` 的 JNI `CallStaticObjectMethodV` 返回类型与描述符不符 | DVM-376 |
 | 鳄鱼小顽皮 1.13.1 | macOS | 闹钟登记已越过 `onResume` 的 UOE；库诊断运行 120 秒呈现 23,719 帧，SIGINT 退出 0 | 本次未见新的阻断错误；闹钟到期投递已通过 Probe，原 APK 到期路径和游戏内交互待复验 | DVM-211 |
-| Inotia3 1.4.5 | macOS | 原生反外挂 `system("ps > temp")` 经进程内虚拟进程通过；第二轮 Release 独立克隆沙盒显示中文协议，MCP 拖动可滚动，点“同意”进入开场，关闭 news overlay 后到 Touch to Start 标题；MCP shutdown 退出 0（2,029 帧） | 仅 reached-fault，未触发新阻断首错；既有 AES/SDK 网络日志未处理，标题后/声音待验；证据 `.local/webview-host-w2w3/` | — |
+| Inotia3 1.4.5 | macOS | 原生反外挂 `system("ps > temp")` 经进程内虚拟进程通过；第二轮 Release 独立克隆沙盒显示中文协议，MCP 拖动可滚动，点“同意”进入开场，关闭 news overlay 后到 Touch to Start 标题；MCP shutdown 退出 0（2,029 帧） | 仅 reached-fault，未触发新阻断首错；既有 AES/SDK 网络日志未处理，标题后/声音待验；第三轮 allow 的 news 实际经生产代理显示，runtime.net 记录 news/子资源出口，关闭 overlay 后回游戏，shutdown 退出0（2,918帧）；disabled 在 news 前的 PeppermintUtil.macAddress 重试，shutdown 超 ROM Clock deadline，未修非 WebView 路径。新证据 `.local/webview-host-proxy/` | — |
 | Rayman Fiesta Run 1.4.2 | macOS | 越过 MSDK `http.agent` 的 strlen(NULL)（斜杠类名 findLoadedClass、启动未设 `http.agent` 已修），进入资源包加载；约 100 秒呈现 5659 帧，SIGTERM 退出 0 | 画面与交互未验；缺失报告列出 obb 与 73 个 `casa_gamedata` 路径，是否为正常探测未判定 | — |
 | POPClassic | macOS | 快速开始并跳过过场，进入第一关，关卡 AAC 环境音已提交非零 PCM 至 SDL。约 190 秒呈现 9,202 帧，SIGTERM 退出 0 | FFmpeg 离线解码 APK 中全部 91 个 MP3 成功，覆盖此前两处 SoundPool 加载失败。游戏内声音、后续关卡和跨平台待验 | — |
 | Assassin's Creed Pirates 2.9.1 | macOS | 原 APK 库诊断运行呈现 2,535 帧；MediaPlayer 构造错误和 Kontagent handler NPE 均为零 | Kontagent DNS resolver 初始化仍失败；上次关窗卡在 NativeActivity.onDestroy，CLI 退出 1；宿主关闭已改为 stop 后结束进程，原 APK 关窗及关卡待验 | — |

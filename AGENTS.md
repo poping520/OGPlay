@@ -46,9 +46,12 @@ Windows WebView2、Android 宿主 WebView）在游戏进程内离屏渲染并执
   真实服务（定位、电源、电话等），确有需要时另行确认；网络只经 `runtime/net` 的宿主出口，连接性
   服务按同一模拟状态回答（联网即已连接 Wi-Fi），不读宿主网卡与网络状态。
 - guest WebView 是宿主服务、网络与 Clock 规则的显式例外：页面加载、渲染与 JS 由宿主系统 WebView 引擎承担，
-  `network_policy=allow` 时引擎直接联网（TLS 由引擎负责），离线时拦截全部远程请求；本地内容只经 guest VFS
+  macOS 14+ 的 HTTP(S)/WebSocket 经进程内认证代理和 `runtime/net` 出口，上游 TLS 由宿主 OpenSSL 校验；
+  13.x 仍由引擎直连（TLS 由引擎负责）。离线时拦截全部远程请求；本地内容只经 guest VFS
   或 guest 回调提供，网页存储按沙盒持久化；页面内 JS 计时使用引擎自身时钟。ROM `WebView` 原样运行，
   宿主引擎只经 `WebEngine` 接缝与 HAL 离屏网页接口接入。
+- guest WebView 代理是“不监听宿主端口”的窄例外：HAL 仅在 `127.0.0.1` 随机端口接受回环连接，
+  runtime 在认证后才服务 WebView 引擎；每次代理生命周期生成随机凭据，不对局域网开放，不改变 guest socket 的进程内回环规则。
 - 所有时间源必须通过统一 Clock（上条 WebView 页面计时除外）；线程模型为一个 guest 线程对应一个宿主线程。
 - 图形使用 ANGLE，窗口与输入使用 SDL3；禁止重新引入手写 GLES 到桌面 GL 转译。
 - 禁止在 `src/` 裸用 `printf`、`std::cout`、`std::cerr`；使用结构化日志。

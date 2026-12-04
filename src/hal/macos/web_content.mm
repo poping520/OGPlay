@@ -1,7 +1,9 @@
 #include "ogplay/hal/web_content.h"
+#include "ogplay/hal/host_environment.h"
 
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
+#import <Network/Network.h>
 #include <SDL3/SDL.h>
 
 #include <algorithm>
@@ -71,6 +73,7 @@ struct Shared {
 @property(nonatomic) BOOL network;
 @property(nonatomic) int authError;
 @property(nonatomic) NSMutableSet<NSString*>* sslAllowed;
+@property(nonatomic) NSData* proxyCertificate;
 @property(nonatomic) NSUInteger sequence;
 @property(nonatomic) float density;
 @property(nonatomic) int pixelWidth;
@@ -310,7 +313,7 @@ static NSMapTable<WKWebView*, OGPlayWebContent*>* WebHosts() {
             [live installScripts:action.request.URL entering:YES];
         handler(live && !live.closed ? policy : WKNavigationActionPolicyCancel);
     };
-    self.state->Event("navigation", Utf8(key), Utf8(url));
+    self.state->Event("navigation", Utf8(key), Utf8(url), action.targetFrame.mainFrame ? "main" : "subframe");
 }
 
 - (void)webView:(WKWebView*)web
@@ -323,6 +326,13 @@ static NSMapTable<WKWebView*, OGPlayWebContent*>* WebHosts() {
         NSURLCredential* trusted = [NSURLCredential credentialForTrust:trust];
         SecCertificateRef certificate = SecTrustGetCertificateAtIndex(trust, 0);
         NSData* der = certificate ? CFBridgingRelease(SecCertificateCopyData(certificate)) : nil;
+        if (self.proxyCertificate) {
+            const BOOL exact = [der isEqualToData:self.proxyCertificate];
+            completion(exact ? NSURLSessionAuthChallengeUseCredential
+                             : NSURLSessionAuthChallengeCancelAuthenticationChallenge,
+                       exact ? trusted : nil);
+            return;
+        }
         NSString* fingerprint = [der base64EncodedStringWithOptions:0];
         NSString* preference = [NSString stringWithFormat:@"%@:%ld:%@", challenge.protectionSpace.host,
                                                           (long)challenge.protectionSpace.port, fingerprint];
@@ -412,6 +422,7 @@ static NSMapTable<WKWebView*, OGPlayWebContent*>* WebHosts() {
     OGPlayWebContent* child = [OGPlayWebContent new];
     child.state = std::make_shared<Shared>();
     child.network = self.network;
+    child.proxyCertificate = self.proxyCertificate;
     child.resources = [NSMutableDictionary new];
     child.decisions = [NSMutableDictionary new];
     child.replies = [NSMutableDictionary new];
@@ -642,32 +653,43 @@ public:
                         identifier = NSUUID.UUID;
                         [@{@"root" : root, @"id" : identifier.UUIDString} writeToFile:marker atomically:YES];
                     }
-                    NSString* registryPath = [NSHomeDirectory()
-                        stringByAppendingPathComponent:@"Library/Application Support/OGPlay/webview-profiles.plist"];
-                    [[NSFileManager defaultManager] createDirectoryAtPath:registryPath.stringByDeletingLastPathComponent
-                                              withIntermediateDirectories:YES
-                                                               attributes:nil
-                                                                    error:nil];
-                    NSMutableDictionary* registry =
-                        [[NSDictionary dictionaryWithContentsOfFile:registryPath] mutableCopy];
-                    if (!registry) registry = [NSMutableDictionary new];
-                    for (NSString* key in registry.allKeys) {
-                        NSString* registeredRoot = registry[key];
-                        NSDictionary* registered = [NSDictionary
-                            dictionaryWithContentsOfFile:
-                                [registeredRoot stringByAppendingPathComponent:@".ogplay-webview-profile.plist"]];
-                        if (![registered[@"id"] isEqualToString:key] ||
-                            ![registered[@"root"] isEqualToString:registeredRoot]) {
-                            NSUUID* obsolete = [[NSUUID alloc] initWithUUIDString:key];
-                            if (obsolete)
-                                [WKWebsiteDataStore removeDataStoreForIdentifier:obsolete
-                                                               completionHandler:^(NSError*){
-                                                               }];
-                            [registry removeObjectForKey:key];
+                    const auto userData = HostUserDataDirectory();
+                    if (userData && !userData->empty()) {
+                        NSString* registryPath = Text((*userData / "webview-profiles.plist").string());
+                        [[NSFileManager defaultManager]
+                                  createDirectoryAtPath:registryPath.stringByDeletingLastPathComponent
+                            withIntermediateDirectories:YES
+                                             attributes:nil
+                                                  error:nil];
+                        NSMutableDictionary* registry =
+                            [[NSDictionary dictionaryWithContentsOfFile:registryPath] mutableCopy];
+                        if (!registry) registry = [NSMutableDictionary new];
+                        for (NSString* key in registry.allKeys) {
+                            NSString* registeredRoot = registry[key];
+                            NSDictionary* registered = [NSDictionary
+                                dictionaryWithContentsOfFile:
+                                    [registeredRoot stringByAppendingPathComponent:@".ogplay-webview-profile.plist"]];
+                            if (![registered[@"id"] isEqualToString:key] ||
+                                ![registered[@"root"] isEqualToString:registeredRoot]) {
+                                NSUUID* obsolete = [[NSUUID alloc] initWithUUIDString:key];
+                                if (obsolete) {
+                                    // Retain failed deletions for retry at the next initialization.
+                                    [WKWebsiteDataStore
+                                        removeDataStoreForIdentifier:obsolete
+                                                   completionHandler:^(NSError* error) {
+                                                       if (!error) {
+                                                           NSMutableDictionary* latest = [[NSDictionary
+                                                               dictionaryWithContentsOfFile:registryPath] mutableCopy];
+                                                           [latest removeObjectForKey:key];
+                                                           [latest writeToFile:registryPath atomically:YES];
+                                                       }
+                                                   }];
+                                }
+                            }
                         }
+                        registry[identifier.UUIDString] = root;
+                        [registry writeToFile:registryPath atomically:YES];
                     }
-                    registry[identifier.UUIDString] = root;
-                    [registry writeToFile:registryPath atomically:YES];
                     store = [WKWebsiteDataStore dataStoreForIdentifier:identifier];
                 } else
                     store = [WKWebsiteDataStore nonPersistentDataStore];
@@ -683,6 +705,15 @@ public:
     }
 
     WKWebsiteDataStore* Store() { return state_[@"store"]; }  // Main queue only.
+
+    bool ProxyMatches(std::uint16_t port, const std::string& user) {
+        return [state_[@"proxyPort"] unsignedIntValue] == port && [state_[@"proxyUser"] isEqualToString:Text(user)];
+    }
+
+    void SetProxyPort(std::uint16_t port, const std::string& user) {
+        state_[@"proxyPort"] = @(port);
+        state_[@"proxyUser"] = Text(user);
+    }
 
     void Command(std::string operation, std::string url, std::string value,
                  std::function<void(std::string)> complete) override {
@@ -801,12 +832,12 @@ private:
 
 class MacWebContent final : public WebContent {
 public:
-    explicit MacWebContent(bool network, std::shared_ptr<MacWebContentStorage> storage)
+    explicit MacWebContent(bool network, std::shared_ptr<MacWebContentStorage> storage, WebContentProxy proxy)
         : state_(std::make_shared<Shared>()), host_([OGPlayWebContent new]), storage_(std::move(storage)) {
         auto host = host_;
         auto state = state_;
         auto data = storage_;
-        Main([host, state, network, data] {
+        Main([host, state, network, data, proxy = std::move(proxy)] {
             [NSApplication sharedApplication];
             host.state = state;
             host.network = network;
@@ -820,6 +851,22 @@ public:
             host.initializedOrigins = [NSMutableSet new];
             WKWebViewConfiguration* config = [WKWebViewConfiguration new];
             config.websiteDataStore = data->Store();
+            if (@available(macOS 14.0, *)) {
+                if (proxy.port) {
+                    // The configuration is shared by every view using this store.
+                    if (!data->ProxyMatches(proxy.port, proxy.username)) {
+                        auto endpoint = nw_endpoint_create_host("127.0.0.1", std::to_string(proxy.port).c_str());
+                        auto connection = nw_proxy_config_create_http_connect(endpoint, nullptr);
+                        nw_proxy_config_set_username_and_password(connection, proxy.username.c_str(),
+                                                                  proxy.password.c_str());
+                        nw_proxy_config_set_failover_allowed(connection, false);
+                        config.websiteDataStore.proxyConfigurations = @[ connection ];
+                        data->SetProxyPort(proxy.port, proxy.username);
+                    }
+                    host.proxyCertificate = [NSData dataWithBytes:proxy.certificate.data()
+                                                           length:proxy.certificate.size()];
+                }
+            }
             [config setURLSchemeHandler:host forURLScheme:@"ogfile"];
             [config setURLSchemeHandler:host forURLScheme:@"ogcontent"];
             [config.userContentController addScriptMessageHandler:host name:@"dirty"];
@@ -1079,7 +1126,9 @@ public:
 
     void DataCommand(std::string command, std::string id) override {
         Respond([command = std::move(command), id = std::move(id)](OGPlayWebContent* h) {
-            if (command == "multipleWindows")
+            if (command == "proxySslCancel")
+                h.authError = -11;
+            else if (command == "multipleWindows")
                 h.multipleWindows = id == "true";
             else if (command == "autoWindows")
                 h.web.configuration.preferences.javaScriptCanOpenWindowsAutomatically = id == "true";
@@ -1228,13 +1277,20 @@ std::shared_ptr<WebContentStorage> CreateWebContentStorage(std::string directory
     return std::make_shared<MacWebContentStorage>(std::move(directory));
 }
 
-std::unique_ptr<WebContent> CreateWebContent(bool network_allowed, std::shared_ptr<WebContentStorage> storage) {
+std::unique_ptr<WebContent> CreateWebContent(bool network_allowed, std::shared_ptr<WebContentStorage> storage,
+                                             WebContentProxy proxy) {
     if (!NSClassFromString(@"WKWebView")) return {};
     CFDictionaryRef session = CGSessionCopyCurrentDictionary();
     if (!session) return {};
     CFRelease(session);
     if (!storage) storage = CreateWebContentStorage({});
-    return std::make_unique<MacWebContent>(network_allowed, std::static_pointer_cast<MacWebContentStorage>(storage));
+    return std::make_unique<MacWebContent>(network_allowed, std::static_pointer_cast<MacWebContentStorage>(storage),
+                                           std::move(proxy));
+}
+
+bool WebContentProxySupported() {
+    if (@available(macOS 14.0, *)) return true;
+    return false;
 }
 
 void PumpWebContentEvents() {

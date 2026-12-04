@@ -139,7 +139,7 @@ public:
     [[nodiscard]] bool IsSocket(int descriptor) const;
 
     // Numeric names, the API19 hosts file entries, then (online only) the host resolver.
-    [[nodiscard]] GuestResolveResult Resolve(std::string_view name);
+    [[nodiscard]] GuestResolveResult Resolve(std::string_view name, const std::function<bool()>& cancelled = {});
     [[nodiscard]] std::optional<std::string> ReverseLookup(const GuestSocketAddress& address);
 
     // Fails every blocked or later operation; used by session teardown.

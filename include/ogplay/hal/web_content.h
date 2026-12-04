@@ -59,9 +59,17 @@ public:
     virtual void RecycleFrame(WebContentFrame frame) = 0;
 };
 
+struct WebContentProxy final {
+    std::uint16_t port{};
+    std::string username, password;
+    std::vector<std::byte> certificate;
+};
+
+[[nodiscard]] bool WebContentProxySupported();
+
 // Null when unavailable. No platform handles cross this API. Local schemes
 // ogfile/ogcontent are resolved exclusively by Resource(), never by the OS FS.
-[[nodiscard]] std::unique_ptr<WebContent> CreateWebContent(bool network_allowed,
-                                                           std::shared_ptr<WebContentStorage> storage = {});
+[[nodiscard]] std::unique_ptr<WebContent>
+CreateWebContent(bool network_allowed, std::shared_ptr<WebContentStorage> storage = {}, WebContentProxy proxy = {});
 void PumpWebContentEvents();
 }  // namespace ogplay::hal

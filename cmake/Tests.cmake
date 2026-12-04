@@ -189,6 +189,7 @@ set(OGPLAY_TEST_SOURCES
     tests/runtime/tls_trust_tests.cpp
     tests/runtime/guest_network_tests.cpp
     tests/runtime/host_network_fixture.cpp
+    tests/runtime/webview_proxy_tests.cpp
     tests/runtime/preferences_xml_tests.cpp
     tests/runtime/sandbox_store_tests.cpp
     tests/runtime/vfs_descriptor_table_tests.cpp

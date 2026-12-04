@@ -186,7 +186,7 @@
       ],
       "build": {
         "generator": "tools/bootdex/build_bootdex.py",
-        "generator_sha256": "b94098df9646ee89bd5d9912a32c75b333810f9fe4dd92466706e01f437eb4e3",
+        "generator_sha256": "38de89a7eb04b748b2d2f31c93bf9940234dd47cd1b6e35cd1f2d1df04bb85a4",
         "ndk_revision": "25.2.9519653",
         "target": "armv7a-linux-androideabi19",
         "language": "C11",
@@ -345,13 +345,13 @@
   },
   "boot_classpath": {
     "path": "framework/bootdex.jar",
-    "size": 7726667,
-    "sha256": "a67283333abad0380cb32c2367b32af1eb75cdc8cd6337484b89089f17bc0200",
+    "size": 8143674,
+    "sha256": "71903d8f84fa9dce7b025acd392fb7a2ca9d56547b1be117c7f4105ea5bd3777",
     "dex": [
       {
         "entry": "classes.dex",
-        "size": 201392,
-        "sha256": "8be11f3df5a894a648353858f9a4bc867ad00ba73323ef5b029b49aa485344c3",
+        "size": 210140,
+        "sha256": "1d90430bb196774582ceb57b1159a793c87cb538d4a5febc8b97e28955b83728",
         "sources": {
           "roots": [
             "src/guest/crypto/java",
@@ -361,7 +361,7 @@
             "src/guest/xml/java",
             "src/guest/zip/java"
           ],
-          "sha256": "adcd0afe71b34d8f98b9b0615ece33d9ae26943cc04ff548b1365b4ce62a7e60",
+          "sha256": "087a9cdb1013aff402f99d111511822b96ca8e95c1ea977fd2adc3072219889e",
           "javac": "17.0.18",
           "android_jar_sha256": "4032a201eeb1d0430c7d9f1075151dd280427de5ca9e36f734f464ab605cb690",
           "d8_sha256": "d9e6acde0cb6f2453d6835b52c31d2066054394fb79e91115dd4978bde6afd16"
@@ -393,6 +393,14 @@
       },
       {
         "entry": "classes5.dex",
+        "size": 984776,
+        "sha256": "5585191f5446d40d1c9d3ad76e52ae0ed33f4b90dc791d7c15eeb16b362c898e",
+        "source": "bouncycastle.jar",
+        "source_project": "platform/external/bouncycastle",
+        "source_sha256": "a849c4c9c99886ff63007b43ca9f470d83e686bc3a53d472d9c3a3df872d3a14",
+      },
+      {
+        "entry": "classes6.dex",
         "size": 1340496,
         "sha256": "25315c2c3ec8ca7ec2aacebadadaeade8af55de4e2f584db35b9c8337f307c23",
         "source": "ext.jar",
@@ -400,7 +408,7 @@
         "source_sha256": "e95d35989f0e1b438b3b6fea2777a798a0398f457a32875cdadfe3e2573a4ca2"
       },
       {
-        "entry": "classes6.dex",
+        "entry": "classes7.dex",
         "size": 8738112,
         "sha256": "905d1ba05d4f64eb889fdc02b9bcaca382e991c642913810f8949c1c19d0f590",
         "source": "framework.jar",
@@ -408,7 +416,7 @@
         "source_sha256": "422e232e121425268f04044f5349072ce42d7b4403267d21569e8ce70d07bc4b"
       },
       {
-        "entry": "classes7.dex",
+        "entry": "classes8.dex",
         "size": 1457700,
         "sha256": "ef843c09e8a5bde9916e08f3b2b15a4789a35792dc2cc4ad2ce7737920ea9fcf",
         "source": "framework2.jar",
@@ -416,17 +424,15 @@
         "source_sha256": "5866d4e62e5fe44ffaf6ff441b6c361baeb1f8b91e30bb555481ef13ef837973"
       },
       {
-        "entry": "classes8.dex",
+        "entry": "classes9.dex",
         "size": 1165972,
         "sha256": "2887c593e7656dbe925d6d432a7703f37290a93f23b19ae9bbf4b05a75eb5f25",
         "source": "telephony-common.jar",
         "source_project": "platform/frameworks/opt/telephony",
         "source_sha256": "b1e4f98857dd07d9fa7bc1d6c2d6cdb49d41adc2973533db3982ef0d5348a908",
-        "notice": "notices/telephony-common.jar.txt",
-        "notice_sha256": "9fb5a1858c46110c3cef29c7ab5bd9fdc6cf2c7966c7d50a2995dcb6bd739f71"
       },
       {
-        "entry": "classes9.dex",
+        "entry": "classes10.dex",
         "size": 231876,
         "sha256": "2919a52dd8b950ed086dc70779f76cab9fec25fa4528d04f66d8ef02573deeed",
         "source": "android.policy.jar",
@@ -436,7 +442,7 @@
     ],
     "generator": "tools/bootdex/build_bootdex.py",
     "notice": "notices/boot-classpath.txt",
-    "notice_sha256": "f51ced0ae494a6e5ce7e06e3024e343ef14065e7dbffa048e09086fc4a08238e"
+    "notice_sha256": "c1949eb855f2c00ed5dbf0d345cd1cc549cac15fd070687d7e40992682a6ce60"
   },
   "system_fonts": [
     {

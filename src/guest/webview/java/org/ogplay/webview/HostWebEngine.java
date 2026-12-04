@@ -59,6 +59,8 @@ final class HostWebEngine implements WebEngine, Runnable {
         }
     }
 
+    private final Map<String, InputStream> proxyStreams = new HashMap<String, InputStream>();
+
     private final Map<String, ScriptResult> scripts = new HashMap<String, ScriptResult>();
     private final Map<String, String> inlineMime = java.util.Collections.synchronizedMap(new HashMap<String, String>());
     private final Map<String, String> displayUrls = new HashMap<String, String>();
@@ -423,7 +425,18 @@ final class HostWebEngine implements WebEngine, Runnable {
         destroyed = true;
         handler.removeCallbacks(poll);
         bridge.clear();
-        if (ioThread != null) ioThread.quit();
+        if (ioHandler != null)
+            ioHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    synchronized (proxyStreams) {
+                        for (InputStream stream : proxyStreams.values())
+                            closeResource(stream);
+                        proxyStreams.clear();
+                    }
+                    ioThread.quit();
+                }
+            });
         if (bridgeThread != null) bridgeThread.quit();
         scripts.clear();
         inline.clear();
@@ -466,6 +479,38 @@ final class HostWebEngine implements WebEngine, Runnable {
 
     private void dispatch(String[] e) {
         String type = e[0], key = e[1], url = guestUrl(e[2]);
+        if (type.equals("resource-read") || type.equals("resource-close")) {
+            final String readKey = key, streamKey = e[2];
+            final boolean close = type.equals("resource-close");
+            ioHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    InputStream stream;
+                    synchronized (proxyStreams) {
+                        stream = proxyStreams.get(streamKey);
+                    }
+                    if (close || destroyed) {
+                        synchronized (proxyStreams) {
+                            proxyStreams.remove(streamKey);
+                        }
+                        closeResource(stream);
+                    } else {
+                        byte[] bytes = null;
+                        try {
+                            if (stream != null) {
+                                byte[] buffer = new byte[16384];
+                                int count = stream.read(buffer);
+                                if (count >= 0) bytes = java.util.Arrays.copyOf(buffer, count);
+                            }
+                        } catch (java.io.IOException error) {
+                            Log.w(TAG, "intercept stream read failed: " + error);
+                        }
+                        if (!destroyed) nativeResource(readKey, "", "", bytes);
+                    }
+                }
+            });
+            return;
+        }
         if (type.equals("resource")) {
             final String resourceKey = key, resourceUrl = url;
             ioHandler.post(new Runnable() {
@@ -680,6 +725,17 @@ final class HostWebEngine implements WebEngine, Runnable {
             if (intercepted != null) {
                 mime = intercepted.getMimeType();
                 encoding = intercepted.getEncoding();
+                if (key.startsWith("proxy:")) {
+                    InputStream stream = intercepted.getData();
+                    synchronized (proxyStreams) {
+                        if (!destroyed && stream != null) proxyStreams.put(key, stream);
+                    }
+                    if (!destroyed)
+                        nativeResourceStream(key, mime, encoding);
+                    else
+                        closeResource(stream);
+                    return;
+                }
                 if (intercepted.getData() != null)
                     bytes = read(intercepted.getData());
                 else
@@ -713,6 +769,15 @@ final class HostWebEngine implements WebEngine, Runnable {
             Log.w(TAG, "resource failed: " + url + ": " + error);
         }
         if (!destroyed) nativeResource(key, mime, encoding, bytes);
+    }
+
+    private static void closeResource(InputStream stream) {
+        if (stream == null) return;
+        try {
+            stream.close();
+        } catch (java.io.IOException error) {
+            Log.w(TAG, "intercept stream close failed: " + error);
+        }
     }
 
     private static byte[] read(InputStream stream) throws java.io.IOException {
@@ -870,11 +935,15 @@ final class HostWebEngine implements WebEngine, Runnable {
             }
             @Override
             public boolean commitText(CharSequence text, int position) {
-                return edit("commit", text, 0, 0);
+                return edit("commit", text, position, 0);
             }
             @Override
             public boolean setComposingText(CharSequence text, int position) {
-                return edit("compose", text, 0, 0);
+                return edit("compose", text, position, 0);
+            }
+            @Override
+            public boolean setSelection(int start, int end) {
+                return start >= 0 && end >= 0 && edit("selection", "", start, end);
             }
             @Override
             public boolean finishComposingText() {
@@ -919,6 +988,7 @@ final class HostWebEngine implements WebEngine, Runnable {
     private native void nativePointer(int action, float x, float y);
     private native void nativeFocus(boolean focused);
     private native void nativeDecision(String id, boolean allow);
+    private native void nativeResourceStream(String key, String mime, String encoding);
     private native void nativeResource(String id, String mime, String encoding, byte[] data);
     private native String[] nativePoll();
     private native int[] nativePixels(int[] reuse);

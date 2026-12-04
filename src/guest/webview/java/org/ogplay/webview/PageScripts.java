@@ -2,64 +2,74 @@ package org.ogplay.webview;
 
 /** Compatibility scripts installed before application scripts in every document/frame. */
 final class PageScripts {
-    static final String INPUT =
-        "(()=>{const api=window.__ogplayInput={};let target=null,last=[],moved=false,blocked=false,vx=0,vy=0,lastTime=0,fling=0;"
-        +
-        "for(const p of [window,document,HTMLElement.prototype])for(const type of ['touchstart','touchmove','touchend','touchcancel'])if(!(('on'+type)in p)){const handlers=new WeakMap();Object.defineProperty(p,'on'+type,{configurable:true,get(){return handlers.get(this)||null},set(fn){const old=handlers.get(this);if(old)this.removeEventListener(type,old);if(typeof fn==='function'){handlers.set(this,fn);this.addEventListener(type,fn)}else handlers.delete(this)}})}"
-        + "if(!window.Touch)window.Touch=class Touch{constructor(v){Object.assign(this,v)}};"
-        +
-        "if(!window.TouchEvent)window.TouchEvent=class TouchEvent extends UIEvent{constructor(t,v){super(t,v);for(const k of ['touches','targetTouches','changedTouches']){const list=v[k]||[];list.item=i=>list[i]||null;list.identifiedTouch=id=>list.find(t=>t.identifier===id)||null;Object.defineProperty(this,k,{value:list})}}};"
-        +
-        "function scroll(node,dx,dy){for(let p=node;p;p=p.parentElement){const s=getComputedStyle(p);if(/auto|scroll/.test(s.overflow+s.overflowX+s.overflowY)){const x=p.scrollLeft,y=p.scrollTop;p.scrollLeft+=dx;p.scrollTop+=dy;dx-=p.scrollLeft-x;dy-=p.scrollTop-y;if(!dx&&!dy)return}}window.scrollBy(dx,dy)}"
-        +
-        "api.fling=(x,y)=>{cancelAnimationFrame(fling);let t=performance.now();function frame(now){const dt=Math.min(32,now-t);t=now;scroll(target,x*dt/1000,y*dt/1000);x*=Math.pow(.94,dt/16);y*=Math.pow(.94,dt/16);if(Math.abs(x)+Math.abs(y)>10)fling=requestAnimationFrame(frame)}fling=requestAnimationFrame(frame)};"
-        +
-        "api.touch=(action,changed,points,zoom)=>{cancelAnimationFrame(fling);const now=performance.now();if(action===0){target=document.elementFromPoint(points[0].x,points[0].y);moved=false;blocked=false;vx=vy=0}if(!target)return false;"
-        +
-        "const make=p=>new Touch({identifier:p.id,target,clientX:p.x,clientY:p.y,pageX:p.x+scrollX,pageY:p.y+scrollY,screenX:p.x,screenY:p.y,radiusX:1,radiusY:1,rotationAngle:0,force:1});"
-        +
-        "const all=points.map(make);if(all.length>1)moved=true;const ending=action===1||action===3||action===6,active=action===3?[]:ending?all.filter(p=>p.identifier!==changed):all;"
-        + "const type=action===0||action===5?'touchstart':action===2?'touchmove':action===3?'touchcancel':'touchend';"
-        + "const changedTouches=action===2||action===3?all:all.filter(p=>p.identifier===changed);"
-        +
-        "const event=new TouchEvent(type,{view:window,bubbles:true,cancelable:true,touches:active,targetTouches:active,changedTouches});"
-        + "const accepted=target.dispatchEvent(event);if(!accepted)blocked=true;"
-        +
-        "if(action===2&&last.length&&all.length){const dx=last[0].clientX-all[0].clientX,dy=last[0].clientY-all[0].clientY;"
-        +
-        "if(Math.abs(dx)+Math.abs(dy)>2)moved=true;if(accepted&&!blocked){if(zoom&&all.length===2&&last.length===2){const d=Math.hypot(all[0].clientX-all[1].clientX,all[0].clientY-all[1].clientY),old=Math.hypot(last[0].clientX-last[1].clientX,last[0].clientY-last[1].clientY);if(old)window.webkit.messageHandlers.interaction.postMessage(JSON.stringify({type:'pinch',ratio:d/old}))}else{scroll(target,dx,dy);vx=dx*1000/Math.max(1,now-lastTime);vy=dy*1000/Math.max(1,now-lastTime)}}}"
-        +
-        "last=active;lastTime=now;if(action===1){if(moved&&!blocked)api.fling(vx,vy);return !moved&&!blocked}return false};"
-        +
-        "api.hit=(x,y)=>{const n=document.elementFromPoint(x,y);if(!n)return {type:0};const a=n.closest('a[href]'),img=n.closest('img'),edit=n.closest('input,textarea,[contenteditable=true]');let type=0,extra=null;"
-        +
-        "if(edit)type=9;else if(a){const href=a.href;if(href.startsWith('tel:')){type=2;extra=href.slice(4)}else if(href.startsWith('mailto:')){type=4;extra=href.slice(7)}else{type=img?8:7;extra=img?img.src:href}}else if(img){type=5;extra=img.src}"
-        + "return {type,extra,url:a?a.href:null,title:a?a.textContent:null,src:img?img.src:null}};"
-        +
-        "let composition=null;api.edit=(kind,text,before,after)=>{const e=document.activeElement;if(!e)return;const input=e instanceof HTMLInputElement||e instanceof HTMLTextAreaElement;"
-        +
-        "if(kind==='delete'&&input){const a=Math.max(0,e.selectionStart-before),b=e.selectionEnd+after;e.setRangeText('',a,b,'end');e.dispatchEvent(new Event('input',{bubbles:true}));return}"
-        +
-        "if((kind==='compose'||kind==='commit')&&input){if(kind==='compose'&&!composition)e.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true,data:''}));const start=composition&&composition.e===e?composition.start:e.selectionStart,end=composition&&composition.e===e?composition.end:e.selectionEnd;e.setRangeText(text,start,end,'end');e.dispatchEvent(new Event('input',{bubbles:true}));if(kind==='compose'){composition={e,start,end:start+text.length};e.dispatchEvent(new CompositionEvent('compositionupdate',{bubbles:true,data:text}))}else{if(composition)e.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true,data:text}));composition=null}return}"
-        + "if(kind==='compose')e.dispatchEvent(new CompositionEvent('compositionupdate',{bubbles:true,data:text}));"
-        + "if(kind==='commit'||kind==='compose')document.execCommand('insertText',false,text);"
-        +
-        "if(kind==='finish'){composition=null;e.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true,data:''}));}};"
-        +
-        "api.key=(action,key,text)=>{const e=document.activeElement||document.body;if(!e)return false;const accepted=e.dispatchEvent(new KeyboardEvent(action===0?'keydown':'keyup',{key,bubbles:true,cancelable:true}));"
-        +
-        "if(!accepted||action!==0)return true;if(key==='Backspace')document.execCommand('delete');else if(key==='Delete')document.execCommand('forwardDelete');"
-        +
-        "else if(key==='Enter'){if(e.tagName==='INPUT'&&e.form)e.form.requestSubmit();else document.execCommand('insertText',false,'\\n')}"
-        + "else if(key==='ArrowDown')window.scrollBy(0,40);else if(key==='ArrowUp')window.scrollBy(0,-40);"
-        +
-        "else if((key==='ArrowLeft'||key==='ArrowRight')&&e.setSelectionRange){const n=e.selectionStart+(key==='ArrowLeft'?-1:1);e.setSelectionRange(Math.max(0,n),Math.max(0,n))}"
-        + "else if(text)document.execCommand('insertText',false,text);return true};"
-        +
-        "addEventListener('focusin',e=>{const n=e.target;if(n.matches('input,textarea,[contenteditable=true]'))window.webkit.messageHandlers.interaction.postMessage(JSON.stringify({type:'editable',value:n.type||'text'}))});"
-        +
-        "addEventListener('scroll',()=>window.webkit.messageHandlers.interaction.postMessage(JSON.stringify({type:'scroll',x:scrollX,y:scrollY})));"
-        + "})();";
+    static final String
+        INPUT =
+            "(()=>{const api=window.__ogplayInput={};let target=null,last=[],moved=false,blocked=false,vx=0,vy=0,lastTime=0,fling=0;"
+            +
+            "for(const p of [window,document,HTMLElement.prototype])for(const type of ['touchstart','touchmove','touchend','touchcancel'])if(!(('on'+type)in p)){const handlers=new WeakMap();Object.defineProperty(p,'on'+type,{configurable:true,get(){return handlers.get(this)||null},set(fn){const old=handlers.get(this);if(old)this.removeEventListener(type,old);if(typeof fn==='function'){handlers.set(this,fn);this.addEventListener(type,fn)}else handlers.delete(this)}})}"
+            + "if(!window.Touch)window.Touch=class Touch{constructor(v){Object.assign(this,v)}};"
+            +
+            "if(!window.TouchEvent)window.TouchEvent=class TouchEvent extends UIEvent{constructor(t,v){super(t,v);for(const k of ['touches','targetTouches','changedTouches']){const list=v[k]||[];list.item=i=>list[i]||null;list.identifiedTouch=id=>list.find(t=>t.identifier===id)||null;Object.defineProperty(this,k,{value:list})}}};"
+            +
+            "function scroll(node,dx,dy){for(let p=node;p;p=p.parentElement){const s=getComputedStyle(p);if(/auto|scroll/.test(s.overflow+s.overflowX+s.overflowY)){const x=p.scrollLeft,y=p.scrollTop;p.scrollLeft+=dx;p.scrollTop+=dy;dx-=p.scrollLeft-x;dy-=p.scrollTop-y;if(!dx&&!dy)return}}window.scrollBy(dx,dy)}"
+            +
+            "api.fling=(x,y)=>{cancelAnimationFrame(fling);let t=performance.now();function frame(now){const dt=Math.min(32,now-t);t=now;scroll(target,x*dt/1000,y*dt/1000);x*=Math.pow(.94,dt/16);y*=Math.pow(.94,dt/16);if(Math.abs(x)+Math.abs(y)>10)fling=requestAnimationFrame(frame)}fling=requestAnimationFrame(frame)};"
+            +
+            "api.touch=(action,changed,points,zoom)=>{cancelAnimationFrame(fling);const now=performance.now();if(action===0){target=document.elementFromPoint(points[0].x,points[0].y);moved=false;blocked=false;vx=vy=0}if(!target)return false;"
+            +
+            "const make=p=>new Touch({identifier:p.id,target,clientX:p.x,clientY:p.y,pageX:p.x+scrollX,pageY:p.y+scrollY,screenX:p.x,screenY:p.y,radiusX:1,radiusY:1,rotationAngle:0,force:1});"
+            +
+            "const all=points.map(make);if(all.length>1)moved=true;const ending=action===1||action===3||action===6,active=action===3?[]:ending?all.filter(p=>p.identifier!==changed):all;"
+            +
+            "const type=action===0||action===5?'touchstart':action===2?'touchmove':action===3?'touchcancel':'touchend';"
+            + "const changedTouches=action===2||action===3?all:all.filter(p=>p.identifier===changed);"
+            +
+            "const event=new TouchEvent(type,{view:window,bubbles:true,cancelable:true,touches:active,targetTouches:active,changedTouches});"
+            + "const accepted=target.dispatchEvent(event);if(!accepted)blocked=true;"
+            +
+            "if(action===2&&last.length&&all.length){const dx=last[0].clientX-all[0].clientX,dy=last[0].clientY-all[0].clientY;"
+            +
+            "if(Math.abs(dx)+Math.abs(dy)>2)moved=true;if(accepted&&!blocked){if(zoom&&all.length===2&&last.length===2){const d=Math.hypot(all[0].clientX-all[1].clientX,all[0].clientY-all[1].clientY),old=Math.hypot(last[0].clientX-last[1].clientX,last[0].clientY-last[1].clientY);if(old)window.webkit.messageHandlers.interaction.postMessage(JSON.stringify({type:'pinch',ratio:d/old}))}else{scroll(target,dx,dy);vx=dx*1000/Math.max(1,now-lastTime);vy=dy*1000/Math.max(1,now-lastTime)}}}"
+            +
+            "last=active;lastTime=now;if(action===1){if(moved&&!blocked)api.fling(vx,vy);return !moved&&!blocked}return false};"
+            +
+            "api.hit=(x,y)=>{const n=document.elementFromPoint(x,y);if(!n)return {type:0};const a=n.closest('a[href]'),img=n.closest('img'),edit=n.closest('input,textarea,[contenteditable=true]');let type=0,extra=null;"
+            +
+            "if(edit)type=9;else if(a){const href=a.href;if(href.startsWith('tel:')){type=2;extra=href.slice(4)}else if(href.startsWith('mailto:')){type=4;extra=href.slice(7)}else{type=img?8:7;extra=img?img.src:href}}else if(img){type=5;extra=img.src}"
+            + "return {type,extra,url:a?a.href:null,title:a?a.textContent:null,src:img?img.src:null}};"
+            +
+            "let composition=null;function caret(e,offset){const nodes=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);let n,last=null;offset=Math.max(0,offset);while(n=nodes.nextNode()){last=n;if(offset<=n.length)return [n,offset];offset-=n.length}return last?[last,last.length]:[e,0]};"
+            +
+            "function select(e,a,b){const s=getSelection(),x=caret(e,a),y=caret(e,b);s.setBaseAndExtent(x[0],x[1],y[0],y[1])};"
+            +
+            "api.edit=(kind,text,before,after)=>{const e=document.activeElement;if(!e)return;const input=e instanceof HTMLInputElement||e instanceof HTMLTextAreaElement;"
+            +
+            "if(kind==='selection'){if(input)e.setSelectionRange(before,after);else if(e.isContentEditable)select(e,before,after);return}"
+            +
+            "if(kind==='finish'){if(composition)e.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true,data:''}));composition=null;return}"
+            +
+            "if(kind==='delete'&&input){const a=Math.max(0,e.selectionStart-before),b=e.selectionEnd+after;e.setRangeText('',a,b,'end');e.dispatchEvent(new Event('input',{bubbles:true}));return}"
+            +
+            "if((kind==='compose'||kind==='commit')&&input){if(kind==='compose'&&!composition)e.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true,data:''}));const start=composition&&composition.e===e?composition.start:e.selectionStart,end=composition&&composition.e===e?composition.end:e.selectionEnd;e.setRangeText(text,start,end,'end');const cursor=Math.max(0,Math.min(e.value.length,before>0?start+text.length+before-1:start+before));e.setSelectionRange(cursor,cursor);e.dispatchEvent(new Event('input',{bubbles:true}));if(kind==='compose'){composition={e,start,end:start+text.length};e.dispatchEvent(new CompositionEvent('compositionupdate',{bubbles:true,data:text}))}else{if(composition)e.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true,data:text}));composition=null}return}"
+            +
+            "if(!e.isContentEditable)return;const selection=getSelection();if(!selection.rangeCount||!e.contains(selection.anchorNode))select(e,e.textContent.length,e.textContent.length);let range=selection.getRangeAt(0).cloneRange();"
+            + "if(kind==='delete'){const prefix=range.cloneRange();prefix.selectNodeContents(e);prefix.setEnd(range.startContainer,range.startOffset);const a=prefix.toString().length;prefix.setEnd(range.endContainer,range.endOffset);const b=prefix.toString().length;select(e,a-before,b+after);range=selection.getRangeAt(0);range.deleteContents();composition=null;e.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'deleteContentBackward'}));return}"
+            + "if(kind==='compose'||kind==='commit'){const active=composition&&composition.e===e&&composition.range;if(active)range=composition.range;if(kind==='compose'&&!active)e.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true,data:''}));range.deleteContents();const node=document.createTextNode(text);range.insertNode(node);range.setStart(node,0);range.setEnd(node,node.length);const saved=range.cloneRange();const prefix=range.cloneRange();prefix.selectNodeContents(e);prefix.setEnd(node,0);const start=prefix.toString().length;const cursor=before>0?start+text.length+before-1:start+before;select(e,cursor,cursor);e.dispatchEvent(new InputEvent('input',{bubbles:true,data:text,inputType:kind==='compose'?'insertCompositionText':'insertText',isComposing:kind==='compose'}));if(kind==='compose'){composition={e,range:saved};e.dispatchEvent(new CompositionEvent('compositionupdate',{bubbles:true,data:text}))}else{if(active)e.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true,data:text}));composition=null}}};"
+            +
+            "api.key=(action,key,text)=>{const e=document.activeElement||document.body;if(!e)return false;const accepted=e.dispatchEvent(new KeyboardEvent(action===0?'keydown':'keyup',{key,bubbles:true,cancelable:true}));"
+            +
+            "if(!accepted||action!==0)return true;if(key==='Backspace')document.execCommand('delete');else if(key==='Delete')document.execCommand('forwardDelete');"
+            +
+            "else if(key==='Enter'){if(e.tagName==='INPUT'&&e.form)e.form.requestSubmit();else document.execCommand('insertText',false,'\\n')}"
+            + "else if(key==='ArrowDown')window.scrollBy(0,40);else if(key==='ArrowUp')window.scrollBy(0,-40);"
+            +
+            "else if((key==='ArrowLeft'||key==='ArrowRight')&&e.setSelectionRange){const n=e.selectionStart+(key==='ArrowLeft'?-1:1);e.setSelectionRange(Math.max(0,n),Math.max(0,n))}"
+            + "else if(text)document.execCommand('insertText',false,text);return true};"
+            +
+            "addEventListener('focusin',e=>{const n=e.target;if(n.matches('input,textarea,[contenteditable=true]'))window.webkit.messageHandlers.interaction.postMessage(JSON.stringify({type:'editable',value:n.type||'text'}))});"
+            +
+            "addEventListener('scroll',()=>window.webkit.messageHandlers.interaction.postMessage(JSON.stringify({type:'scroll',x:scrollX,y:scrollY})));"
+            + "})();";
 
     static final String GEOLOCATION =
         "(()=>{const callbacks=new Map();let sequence=0;window.__ogplayGeoReply=(id,allow)=>{const callback=callbacks.get(id);callbacks.delete(id);if(callback)callback({code:allow?2:1,message:allow?'Position unavailable':'Permission denied',PERMISSION_DENIED:1,POSITION_UNAVAILABLE:2,TIMEOUT:3})};"

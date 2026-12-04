@@ -1,0 +1,82 @@
+.class public Lwebtest/Bridge;
+.super Ljava/lang/Object;
+.field public calls:I
+.method public constructor <init>()V
+.registers 1
+    invoke-direct {v0}, Ljava/lang/Object;-><init>()V
+    return-void
+.end method
+.method public annotated()I
+.runtime-annotation Landroid/webkit/JavascriptInterface;
+.end-annotation
+.registers 2
+    const/16 v0, 42
+    return v0
+.end method
+.method public hidden()I
+.registers 2
+    const/16 v0, 13
+    return v0
+.end method
+.method public echo(Ljava/lang/String;)Ljava/lang/String;
+.runtime-annotation Landroid/webkit/JavascriptInterface;
+.end-annotation
+.registers 2
+    return-object v1
+.end method
+.method public byteValue(B)I
+.runtime-annotation Landroid/webkit/JavascriptInterface;
+.end-annotation
+.registers 2
+    return v1
+.end method
+.method public charValue(C)I
+.runtime-annotation Landroid/webkit/JavascriptInterface;
+.end-annotation
+.registers 2
+    return v1
+.end method
+.method public intArray([I)I
+.runtime-annotation Landroid/webkit/JavascriptInterface;
+.end-annotation
+.registers 4
+    if-eqz v3, :nil
+    array-length v0, v3
+    const/4 v1, 0
+    aget v2, v3, v1
+    add-int v0, v0, v2
+    return v0
+:nil
+    const/4 v0, -1
+    return v0
+.end method
+.method public strings([Ljava/lang/String;)Ljava/lang/String;
+.runtime-annotation Landroid/webkit/JavascriptInterface;
+.end-annotation
+.registers 3
+    const/4 v0, 0
+    aget-object v0, v2, v0
+    return-object v0
+.end method
+.method public object(Ljava/lang/Object;)Ljava/lang/Object;
+.runtime-annotation Landroid/webkit/JavascriptInterface;
+.end-annotation
+.registers 2
+    return-object v1
+.end method
+.method public self()Ljava/lang/Object;
+.runtime-annotation Landroid/webkit/JavascriptInterface;
+.end-annotation
+.registers 1
+    return-object v0
+.end method
+.method public arrayResult()[I
+.runtime-annotation Landroid/webkit/JavascriptInterface;
+.end-annotation
+.registers 2
+    iget v0, v1, Lwebtest/Bridge;->calls:I
+    add-int/lit8 v0, v0, 1
+    iput v0, v1, Lwebtest/Bridge;->calls:I
+    const/4 v0, 0
+    return-object v0
+.end method

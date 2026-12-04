@@ -601,6 +601,34 @@ TEST_CASE("VFS sandbox in-place host mount wins over sandbox copies and clears w
     CHECK_FALSE(std::filesystem::exists(data / "save.dat.__ogplay_tmp__"));
 }
 
+TEST_CASE("VFS sandbox atomic replacement flushes reloaded files with live host readers") {
+    const TemporaryRoot root("atomic-live-readers");
+    auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
+    const auto data = root.path / "host-data";
+    std::filesystem::create_directories(data);
+    WriteHostFile(data / "save.dat", "host old");
+    store->WriteFileAtomic("/data/data/com.example.game/save.dat", Bytes("stored old"));
+    VirtualFileSystem vfs;
+    vfs.MountHostDirectory("/sdcard/game", data);
+    vfs.AttachSandbox(*store, kWritableRoots);
+    for (const auto path : {"/data/data/com.example.game/save.dat", "/sdcard/game/save.dat"}) {
+        CAPTURE(path);
+        const auto reader = vfs.Open(path, {.read = true});
+        const auto writer = vfs.Open(path, {.read = true, .write = true});
+        CHECK(vfs.WriteAt(writer, 0, Bytes("new")) == 3);
+        vfs.Flush(writer);
+        CHECK(ReadAll(vfs, path).starts_with("new"));
+        std::array<std::byte, 3> bytes{};
+        REQUIRE(vfs.ReadAt(reader, 0, bytes) == 3);
+        CHECK(Text({bytes.begin(), bytes.end()}) == "new");
+        vfs.Close(writer);
+        vfs.Close(reader);
+    }
+    vfs.FlushAll();
+    CHECK(Text(store->ReadFile("/data/data/com.example.game/save.dat")) == "newred old");
+    CHECK(HostText(data / "save.dat") == "newt old");
+}
+
 TEST_CASE("VFS sandbox overlay host mount leaves the host directory untouched") {
     const TemporaryRoot root("overlay-host");
     const auto data = root.path / "data";

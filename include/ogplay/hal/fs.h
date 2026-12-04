@@ -8,6 +8,7 @@
 #include <optional>
 #include <span>
 #include <stop_token>
+#include <system_error>
 #include <vector>
 
 namespace ogplay::hal {
@@ -46,6 +47,13 @@ public:
 // failures throw std::system_error. Destination must not exist yet.
 [[nodiscard]] bool TryCloneFile(const std::filesystem::path& source,
                                 const std::filesystem::path& destination);
+
+// Commits an already closed, same-directory temporary file by atomic name
+// replacement. Existing readers keep their original object. Windows retries
+// transient sharing conflicts a bounded number of times; permanent failure
+// returns the native error and never falls back to removing the destination.
+[[nodiscard]] std::error_code ReplaceHostFileAtomic(const std::filesystem::path& temporary,
+                                                    const std::filesystem::path& destination);
 
 enum class HostFileType : std::uint8_t { regular, directory, other };
 

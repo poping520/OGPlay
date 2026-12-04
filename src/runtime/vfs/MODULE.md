@@ -45,7 +45,7 @@
   `.__ogplay_tmp__` 后缀文件不发布。单个 OBB 宿主文件可按原文件名只读挂载。挂载只索引元数据，
   首次 guest Open 绑定打开对象身份。
 - 宿主目录挂载默认 `VfsHostWrites::in_place`：挂上沙盒后，挂载根下的文件内容在 flush 点经
-  同目录 tmp + rename 写回宿主文件，mkdir/unlink/rmdir/rename 立即作用于宿主目录；
+  同目录 tmp + HAL 原子替换写回宿主文件，mkdir/unlink/rmdir/rename 立即作用于宿主目录；
   不计沙盒配额，挂载根 rmdir 返回 EBUSY。宿主名取节点拼写，已有中间目录沿用宿主目录名；
   新建名须能在各宿主原样保存（拒绝控制字符、`<>:"|?*\`、结尾点/空格、保留设备名），否则 EINVAL。
   装载沙盒时跳过挂载根下的沙盒条目，宿主目录为准（库内复制的数据包在存储里，不经此挂载）。`overlay`（临时沙盒）不写宿主，改动进沙盒，
@@ -181,6 +181,9 @@ fsync 返回 EINVAL。O_NONBLOCK 仅放行字符设备，reader 自身负责就�
 删除只移除存储中的副本，不记录删除标记；Remove 对不存在的路径直接返回，对非空目录返回 ENOTEMPTY。
 文件名转义、越界拒绝、tmp 原子替换、16 GiB/65536 项配额继续保留。close/fsync/pause/shutdown 落文件内容；
 mkdir/unlink/rmdir/rename 立即落元数据。unlink/覆盖后的存活句柄不得复活旧路径。
+沙盒与 in-place 写回共用 HAL 同目录原子替换；Windows 允许共享删除的存活读取/映射保留旧对象，
+不共享删除的宿主句柄在有界重试后仍占用则明确报 EIO，不提交新配额账目；
+错误保留 guest/host 路径与原生错误码。POSIX 仍使用 rename，不改变 guest 文件身份与落盘点。
 
 目录子树 rename 支持沙盒内部显式及隐式目录，保留文件节点和目录 inode、子项拼写及
 目录元数据；存活文件 FD 的属主、目录 FD 路径和 cwd 跟随换名。相同路径成功；移入自身

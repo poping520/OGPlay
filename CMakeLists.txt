@@ -152,6 +152,7 @@ if(WIN32)
         src/hal/from_chars.cpp
         src/hal/windows/host_environment.cpp
         src/hal/windows/host_read_file.cpp
+        src/hal/windows/host_replace_file.cpp
         src/hal/windows/shared_library.cpp
         src/hal/windows/virtual_memory.cpp
         src/hal/windows/window_icon.cpp)

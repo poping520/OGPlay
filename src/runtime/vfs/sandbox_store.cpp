@@ -5,6 +5,7 @@
 // directions. Host names keep the spelling the directory or file already has.
 
 #include "ogplay/runtime/vfs/sandbox_store.h"
+#include "ogplay/hal/fs.h"
 
 #include <algorithm>
 #include <array>
@@ -653,10 +654,13 @@ void SandboxStore::WriteFileAtomic(const std::string_view guest_path, const std:
         }
         if (!output) throw VfsError(kEio, "cannot write a sandbox file");
     }
-    std::filesystem::rename(temporary, target, error);
+    error = hal::ReplaceHostFileAtomic(temporary, target);
     if (error) {
+        const auto detail = std::string("cannot replace a sandbox file: guest=") + std::string(guest_path) +
+                            " host=" + target.string() + " error=" + std::to_string(error.value()) +
+                            " category=" + error.category().name() + " message=" + error.message();
         std::filesystem::remove(temporary, error);
-        throw VfsError(kEio, "cannot replace a sandbox file");
+        throw VfsError(kEio, detail);
     }
     impl_->RegisterAncestors(located);
     impl_->used_bytes -= removed;

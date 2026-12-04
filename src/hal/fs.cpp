@@ -86,4 +86,13 @@ std::unique_ptr<HostFileSystem> CreateStandardHostFileSystem() {
     return std::make_unique<StandardHostFileSystem>();
 }
 
+#if !defined(_WIN32)
+std::error_code ReplaceHostFileAtomic(const std::filesystem::path& temporary,
+                                      const std::filesystem::path& destination) {
+    std::error_code error;
+    std::filesystem::rename(temporary, destination, error);
+    return error;
+}
+#endif
+
 }  // namespace ogplay::hal

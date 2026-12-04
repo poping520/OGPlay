@@ -14,6 +14,14 @@
 
 #include "ogplay/runtime/vfs/sandbox_store.h"
 #include "ogplay/runtime/vfs/vfs.h"
+#include "ogplay/hal/fs.h"
+
+#if defined(_WIN32)
+#include <windows.h>
+#undef CreateDirectory
+#include <thread>
+#include "ogplay/hal/clock.h"
+#endif
 
 namespace {
 
@@ -477,3 +485,58 @@ TEST_CASE("sandbox store rejects an unusable package key") {
     CHECK_THROWS_AS(static_cast<void>(SandboxStore::Open(root.path / "x", "with/slash", "with/slash")), VfsError);
     CHECK_THROWS_AS(static_cast<void>(SandboxStore::Open(root.path / "x", ".leading", ".leading")), VfsError);
 }
+
+#if defined(_WIN32)
+TEST_CASE("sandbox store Windows atomic replacement retains open readers and rejects nonsharing handles") {
+    const TemporaryRoot root("windows-replace");
+    auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
+    const std::string guest = "/data/data/com.example.game/save.dat";
+    store->WriteFileAtomic(guest, Bytes("original"));
+    const auto target = store->HostPath(guest);
+    auto reader = ogplay::hal::OpenHostReadFile(target);
+    auto mapping = reader->Map();
+    REQUIRE(mapping.bytes.size() == 8);
+    store->WriteFileAtomic(guest, Bytes("committed"));
+    CHECK(Text(store->ReadFile(guest)) == "committed");
+    CHECK(store->UsedBytes() == 9);
+    std::array<std::byte, 8> old{};
+    REQUIRE(reader->ReadAt(0, old) == old.size());
+    CHECK(Text({old.begin(), old.end()}) == "original");
+    CHECK(std::string(reinterpret_cast<const char*>(mapping.bytes.data()), mapping.bytes.size()) == "original");
+
+    const auto blocked = CreateFileW(target.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                     OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    REQUIRE(blocked != INVALID_HANDLE_VALUE);
+    try {
+        store->WriteFileAtomic(guest, Bytes("must not commit"));
+        FAIL_CHECK("a handle without FILE_SHARE_DELETE must prevent replacement");
+    } catch (const VfsError& error) {
+        CHECK(error.ErrorNumber() == 5);
+        CHECK(std::string(error.what()).find("error=32") != std::string::npos);
+    }
+    CHECK(Text(store->ReadFile(guest)) == "committed");
+    CHECK(store->UsedBytes() == 9);
+    CHECK_FALSE(std::filesystem::exists(target.string() + ".__ogplay_tmp__"));
+    REQUIRE(CloseHandle(blocked));
+    store->WriteFileAtomic(guest, Bytes("after release"));
+    CHECK(Text(store->ReadFile(guest)) == "after release");
+}
+
+TEST_CASE("sandbox store Windows atomic replacement retries temporary sharing contention") {
+    const TemporaryRoot root("windows-replace-retry");
+    auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
+    const std::string guest = "/sdcard/save.dat";
+    store->WriteFileAtomic(guest, Bytes("old"));
+    const auto target = store->HostPath(guest);
+    const auto blocked = CreateFileW(target.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                     OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    REQUIRE(blocked != INVALID_HANDLE_VALUE);
+    std::jthread release([blocked] {
+        ogplay::hal::SleepPreciseNs(35'000'000);
+        CloseHandle(blocked);
+    });
+    store->WriteFileAtomic(guest, Bytes("new"));
+    CHECK(Text(store->ReadFile(guest)) == "new");
+    CHECK(store->UsedBytes() == 3);
+}
+#endif

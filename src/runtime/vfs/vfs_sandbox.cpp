@@ -66,7 +66,8 @@ enum class Volume : std::uint32_t { rootfs = 1, data, sdcard, system, proc, dev,
 }
 
 // tmp + rename beside the target: a crash leaves the old or the new file.
-void WriteHostFileAtomic(const std::filesystem::path& target, const std::span<const std::byte> contents) {
+void WriteHostFileAtomic(const std::filesystem::path& target, const std::span<const std::byte> contents,
+                         std::string_view guest_path) {
     std::error_code error;
     std::filesystem::create_directories(target.parent_path(), error);
     if (error) throw VfsError(kEio, "cannot create a host directory");
@@ -82,10 +83,13 @@ void WriteHostFileAtomic(const std::filesystem::path& target, const std::span<co
             throw VfsError(kEio, "cannot write a host file");
         }
     }
-    std::filesystem::rename(temporary, target, error);
+    error = hal::ReplaceHostFileAtomic(temporary, target);
     if (error) {
+        const auto detail = "cannot replace a host file: guest=" + std::string(guest_path) +
+                            " host=" + target.string() + " error=" + std::to_string(error.value()) +
+                            " category=" + error.category().name() + " message=" + error.message();
         std::filesystem::remove(temporary, error);
-        throw VfsError(kEio, "cannot replace a host file");
+        throw VfsError(kEio, detail);
     }
 }
 
@@ -476,7 +480,7 @@ void VirtualFileSystem::Impl::FlushFileLocked(File& file) {
     if (file.in_place) {
         const auto* root = HostWriteRootLocked(file.overlay_path);
         if (root == nullptr) throw VfsError(kEio, "in-place host mount is not registered");
-        WriteHostFileAtomic(HostWritePathLocked(*root, file.overlay_path, file.spelling), file.contents);
+        WriteHostFileAtomic(HostWritePathLocked(*root, file.overlay_path, file.spelling), file.contents, file.spelling);
     } else {
         // The store keeps the guest's spelling for new host names.
         sandbox_->WriteFileAtomic(file.spelling.size() == file.overlay_path.size()

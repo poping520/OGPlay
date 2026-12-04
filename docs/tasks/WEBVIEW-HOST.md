@@ -14,7 +14,7 @@ macOS W1–W3 已收口：实现与明确的支持边界见 `src/guest/webview/M
   事件、输入、JS/同步 Bridge、弹框、beforeunload/视频伪全屏、沙盒存储与 Cookie 沿用 `HostWebEngine`。
   Release 定向与两款原 APK reached-fault 已有本机证据；具体边界见 guest/webview 与 hal/windows MODULE。
   剩余：Bundle 仅重载选中 URL、Cookie 接受开关与 WebArchive 不支持；真实高 DPI/跨显示器、完整历史/
-  IME/多指矩阵待验。Island 退出写沙盒失败且报告未完成，尚未定位，不能算干净退出。
+  IME/多指矩阵待验。Island Windows 的 SQLite/退出写回问题已由 HAL 原子替换修复，同一副本 reached-fault 退出 0。
 - 网络经 runtime/webview 认证 CONNECT/HTTP absolute-form 与 runtime/net 出口；Windows `HostWaiter`
   （WSAEventSelect）及认证、HTTP、跨源 keep-alive、拦截、ws/wss、上游 SSL 和离线 UDP 定向已通过。
 - Android 宿主 WebView 尚待接入 HAL 离屏接口、输入/线程/存储与相同的认证代理出口；不修改 guest Java。

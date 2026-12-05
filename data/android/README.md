@@ -1,9 +1,8 @@
 # Android guest 系统库数据目录
 
 发行版按 API 目录存放来自 AOSP 源码构建的系统库。当前已纳入 Android 4.4.4/API 19
-的 `aosp_arm-user` 五个 Bionic 库、AOSP OpenSSL 构建的 `libcrypto.so`/`libssl.so`，以及 ICU4C
-运行库 `libicuuc.so`/`libicui18n.so` 及其 ABI/STLport 依赖
-`libgabi++.so`/`libstlport.so`；
+的 `aosp_arm-user` 五个 Bionic 库、AOSP OpenSSL 构建的 `libcrypto.so`/`libssl.so`
+和 ZIP 桥 `libogplay_jni.so`。ICU 数据 `icu/icudt51l.dat` 与许可证 NOTICE 仍随包，供宿主 ICU 经 guest VFS 读取；
 `run-apk` 根据所选 Profile 自动读取 `19/lib/`，不接受
 外部系统库目录。
 
@@ -24,8 +23,7 @@ NOTICE 映射，以及启动类路径归档的哈希和各 DEX 的来源与哈�
 python tools/validate_android_payload.py --root data/android/19
 ```
 
-校验器要求精确的五个 pinned Bionic 库、`libcrypto.so`/`libssl.so`/`libogplay_jni.so`、两个 ICU4C
-运行库及其 ABI/STLport 依赖（共四个库）的闭集，复核体积、SHA-256、ELF32/little-endian/ARM/DYN 身份、
+校验器要求精确的五个 pinned Bionic 库与 `libcrypto.so`/`libssl.so`/`libogplay_jni.so` 的闭集，复核体积、SHA-256、ELF32/little-endian/ARM/DYN 身份、
 并逐库解析 SONAME/DT_NEEDED，复核目标 AOSP tag、构建目标、源码仓库 clean/tag 状态和 NOTICE；同时复核
 `bootdex.jar` 归档布局、DEX 顺序及 ROM 来源和 DEX 的固定哈希。
 
@@ -37,9 +35,7 @@ python tools/validate_android_payload.py --root data/android/19
 显式准备的 `data/android/19/lib/libcrypto.so`/`libssl.so`，不从 `.local` 或设备提取目录自动复制。
 
 JNI 桥构建：`python tools/bootdex/build_bootdex.py build-guest-jni`，然后执行 payload 校验。固定使用 NDK r25c ARMv7 API 19 工具链；输入位置和边界见
-`src/guest/crypto/MODULE.md` 与 `src/guest/icu/MODULE.md`。
-DVM-106 的 Certificate/Harmony Java 来自 pinned core.jar；RSA/ECDSA 验签
-复用该 JNI 桥和 manifest 的 `libraries` 条目，不另建证书库、配置或构建脚本。
+`src/guest/zip/MODULE.md`。ICU 与密码 native 已下沉宿主，JNI 桥只保留 ZIP。
 
 本地 oracle 使用 `tools/import_bionic_oracles.ps1 -SourceRoot <目录>` 导入到被 Git 忽略的
 `.local/bionic-oracle/`。工具只保存 API、相对路径、ELF 类型、体积和 SHA-256，不记录

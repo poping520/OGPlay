@@ -26,24 +26,18 @@ LIBRARIES = {
     "lib/libc.so",
     "lib/libcrypto.so",
     "lib/libdl.so",
-    "lib/libgabi++.so",
-    "lib/libicui18n.so",
-    "lib/libicuuc.so",
     "lib/libm.so",
     "lib/libogplay_jni.so",
     "lib/libstdc++.so",
     "lib/libssl.so",
-    "lib/libstlport.so",
     "lib/libz.so",
 }
 NOTICES = {
     "notices/libc.so.txt",
     "notices/libcrypto.so.txt",
     "notices/libdl.so.txt",
-    "notices/libgabi++.so.txt",
     "notices/libm.so.txt",
     "notices/libstdc++.so.txt",
-    "notices/libstlport.so.txt",
     "notices/libz.so.txt",
 }
 BOOT_JAR = "framework/bootdex.jar"
@@ -190,7 +184,6 @@ def _validate_source_manifest(root: Path, source: dict[str, Any]) -> set[str]:
         for project in manifest.findall("project")
     }
     expected = {
-        "platform/abi/cpp": "18f1b5e28734183ff8073fe86dc46bc4ebba8a59",
         "platform/bionic": "081db840befec895fb86e709ae95832ade2d065c",
         "platform/external/apache-http":
             "d8895c4ccee0979e658a76d9c92e842e3f83d0cd",
@@ -198,8 +191,6 @@ def _validate_source_manifest(root: Path, source: dict[str, Any]) -> set[str]:
             "18668f3b015a110275f5cc9a8722b2f65f3333bf",
         "platform/external/openssl":
             "dd1da36b0baa39942f0aef42c4712ef0ad628a83",
-        "platform/external/stlport":
-            "628e14d37c5b239839a466e81c74bf66255b770b",
         "platform/external/zlib":
             "a5c7131da47c991585a6c6ac0c063b6d7d56e3fc",
         "platform/libcore": "d49420b1b7edf8b3f27dabd3e1b7512a5502595e",
@@ -452,13 +443,9 @@ def validate(root: Path) -> None:
         if relative == "lib/libogplay_jni.so":
             build = entry.get("build")
             expected_sources = [
-                "src/guest/icu/jni_onload.c",
-                "src/guest/icu/icu_jni.c",
-                "src/guest/icu/regex_jni.c",
-                "src/guest/icu/converter_jni.c",
+                "src/guest/zip/jni_onload.c",
                 "src/guest/zip/crc32_jni.c",
                 "src/guest/zip/zip_stream_jni.c",
-                "src/guest/icu/icu51_capi.h",
             ]
             if not isinstance(build, dict) or build.get("ndk_revision") != "25.2.9519653" or \
                     build.get("target") != "armv7a-linux-androideabi19" or \
@@ -479,13 +466,7 @@ def validate(root: Path) -> None:
                 if source.get("sha256") != _digest(source_path):
                     raise PayloadError(f"{label}.build source SHA-256 does not match")
             inputs = build.get("inputs")
-            expected_inputs = {
-                path: libraries[path]["sha256"]
-                for path in ("lib/libicuuc.so",
-                             "lib/libicui18n.so", "lib/libz.so")
-            }
-            icu = _mapping(manifest.get("icu"), "icu")
-            expected_inputs[icu["path"]] = icu["sha256"]
+            expected_inputs = {"lib/libz.so": libraries["lib/libz.so"]["sha256"]}
             if not isinstance(inputs, list) or any(
                     not isinstance(item, dict) for item in inputs) or \
                     {item.get("path"): item.get("sha256")
@@ -502,12 +483,9 @@ def validate(root: Path) -> None:
             continue
         notice = _text(entry.get("notice"), f"{label}.notice")
         expected_notice = f"notices/{Path(relative).name}.txt"
-        if source_project in {"platform/external/icu4c", "platform/external/openssl"}:
-            # ICU and OpenSSL publish shared package-level license notices.
-            if source_project == "platform/external/icu4c":
-                expected_notice = "notices/icu4c-license.html"
-            else:
-                expected_notice = "notices/libcrypto.so.txt"
+        if source_project == "platform/external/openssl":
+            # OpenSSL publishes a shared package-level license notice.
+            expected_notice = "notices/libcrypto.so.txt"
         if notice != expected_notice:
             raise PayloadError(f"{label}.notice does not match")
         notice_path = root / notice
@@ -528,7 +506,7 @@ def main() -> int:
         validate(args.root)
     except (OSError, PayloadError) as error:
         parser.error(str(error))
-    print("Android runtime payload validated: API 19, boot dex, ICU 51.1, tzdata 2014a, 12 declared guest libraries")
+    print("Android runtime payload validated: API 19, boot dex, ICU 51.1, tzdata 2014a, 8 declared guest libraries")
     return 0
 
 

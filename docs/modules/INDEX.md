@@ -27,7 +27,6 @@ MODULE.md；能力状态见 [能力账本](../../capabilities.toml)。
 | [`src/guest/framework/java`](../../src/guest/framework/java/MODULE.md) | framework Java 源码 |
 | [`src/guest/framework/java/android/app`](../../src/guest/framework/java/android/app/MODULE.md) | 有界 android.app Java 客户端 |
 | [`src/guest/framework/java/android/view`](../../src/guest/framework/java/android/view/MODULE.md) | 有界 android.view Java 客户端 |
-| [`src/guest/icu`](../../src/guest/icu/MODULE.md) | BootDex guest ICU JNI |
 | [`src/guest/io`](../../src/guest/io/MODULE.md) | BootDex IO 平台端点 |
 | [`src/guest/io/java/org/ogplay/io`](../../src/guest/io/java/org/ogplay/io/MODULE.md) | System 诊断输出流 |
 | [`src/guest/zip`](../../src/guest/zip/MODULE.md) | guest ZIP native 边界 |
@@ -57,6 +56,7 @@ MODULE.md；能力状态见 [能力账本](../../capabilities.toml)。
 | [`src/runtime/debug`](../../src/runtime/debug/MODULE.md) | runtime/debug |
 | [`src/runtime/dexvm`](../../src/runtime/dexvm/MODULE.md) | runtime/dexvm |
 | [`src/runtime/dexvm/intrinsics`](../../src/runtime/dexvm/intrinsics/MODULE.md) | runtime/dexvm/intrinsics |
+| [`src/runtime/dexvm/intrinsics/icu`](../../src/runtime/dexvm/intrinsics/icu/MODULE.md) | 宿主 ICU native |
 | [`src/runtime/execution`](../../src/runtime/execution/MODULE.md) | runtime/execution |
 | [`src/runtime/framework`](../../src/runtime/framework/MODULE.md) | runtime/framework |
 | [`src/runtime/integration`](../../src/runtime/integration/MODULE.md) | runtime/integration |

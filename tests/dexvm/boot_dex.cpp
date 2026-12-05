@@ -358,14 +358,15 @@ runtime::dexvm::CoreIntrinsicServices CoreBootFixtureServices(runtime::dexvm::Co
         if (uid != 10000) return std::nullopt;
         return Services::Passwd{"u0_a0", uid, uid, "/data", "/system/bin/sh"};
     };
-    services.guest_icu_version = [](runtime::dexvm::Interpreter&, Services::IcuVersion kind) {
-        using enum Services::IcuVersion;
-        switch (kind) {
-        case library: return "51.1.0.1";
-        case unicode: return "6.2";
-        case cldr: return "23.0";
-        }
-        throw std::logic_error("unknown ICU fixture version");
+    services.icu_common_data = [] {
+        const auto path = std::filesystem::path(OGPLAY_SOURCE_DIR) / "data/android/19/icu/icudt51l.dat";
+        std::ifstream stream(path, std::ios::binary | std::ios::ate);
+        if (!stream) throw std::runtime_error("pinned ICU fixture data is missing");
+        std::vector<std::byte> bytes(static_cast<std::size_t>(stream.tellg()));
+        stream.seekg(0);
+        if (!stream.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size())))
+            throw std::runtime_error("pinned ICU fixture data read failed");
+        return bytes;
     };
     return services;
 }

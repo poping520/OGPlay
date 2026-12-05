@@ -1276,7 +1276,7 @@ note = "String.format、Formatter 及格式异常来自 pinned API19 core.jar；
 [dexvm.date_format_bootdex_audit]
 status = "complete"
 test = "tools/bootdex/build_bootdex.py check"
-note = "日期 Java 原样执行 pinned API19 core.jar，区域 native 使用 guest ICU51。来源、哈希、许可及启动类路径制品由现有 check 与 payload 校验；日期/数字格式长尾及具名时区边界以各能力项为准，不再做日期类闭包或成员来源准入审计。"
+note = "日期 Java 原样执行 pinned API19 core.jar，区域 native 使用宿主 ICU51。来源、哈希、许可及启动类路径制品由现有 check 与 payload 校验；日期/数字格式长尾及具名时区边界以各能力项为准，不再做日期类闭包或成员来源准入审计。"
 
 [dexvm.print_stream_bootdex]
 status = "partial"
@@ -1288,25 +1288,30 @@ status = "complete"
 test = "tests/dexvm/throwable_contract_tests.cpp#DVM-115; tests/runtime/guest_crypto_certificates_tests.cpp#DVM-108/109; tests/dexvm/thread_intrinsic_tests.cpp"
 note = "ADR-0043：Throwable、StackTraceElement 与 java.lang 异常家族在 BootDex，消息/cause/suppressed/栈及打印/序列化归原版 Java；仅两个 native 捕获方法 ID 与 dex PC，无调试位置显示 Unknown Source。保留帧与 64 KiB 应急堆保证隐式错误可构造。不含源行号与 native 宿主栈。"
 
+[dexvm.icu_break_iterator]
+status = "partial"
+test = "tests/runtime/icu_break_iterator_tests.cpp"
+note = "API19 NativeBreakIterator 全部 15 个 native 使用宿主 ICU 51.1；ROM common data 经 guest VFS 注入，进程内一次安装，默认 locale 为实测 en_US_POSIX。四类实例、en/zh/ja/ko 断点、UTF16 切片、导航/clone、GC/finalize 与 VM 析构回收在 macOS threaded 受检。Android Release 构建及 API35 CLI 启动通过，使用共享 libc++；Windows/Linux x64 构建待验。不含其他 ICU 族与上游全量测试。"
+
 [dexvm.locale_iso_catalogs]
 status = "complete"
-test = "tests/runtime/guest_icu_tests.cpp#DVM-342; tests/runtime/boundary/integration/android_boundary_hle_tests.cpp#DVM-342; tools/bootdex/build_bootdex.py audit"
-note = "Locale 算法、默认值/setDefault、显示名与区域枚举执行 API19 core.jar，native 使用 guest ICU51。设备语言地区严格校验，同源派生 user.*、AConfiguration、资源配置及只读 persist.sys.language/country、ro.product.locale.language/region。前端应用语言在启动前注入，默认跟随界面，可固定中英文；Java setDefault 不改设备事实。设置目前限 en/zh，Bionic 属性区未接入。"
+test = "tests/runtime/icu_native_tests.cpp#DVM-342; tests/runtime/boundary/integration/android_boundary_hle_tests.cpp#DVM-342; tools/bootdex/build_bootdex.py audit"
+note = "Locale 算法、默认值/setDefault、显示名与区域枚举执行 API19 core.jar，native 使用宿主 ICU51。设备语言地区严格校验，同源派生 user.*、AConfiguration、资源配置及只读 persist.sys.language/country、ro.product.locale.language/region。前端应用语言在启动前注入，默认跟随界面，可固定中英文；Java setDefault 不改设备事实。设置目前限 en/zh，Bionic 属性区未接入。"
 
 [dexvm.date_format_api19]
 status = "complete"
-test = "tests/runtime/guest_icu_tests.cpp; tests/runtime/guest_crypto_bks_tests.cpp#DVM-105; tools/bootdex/build_bootdex.py audit; tools.android_payload_current"
-note = "日期与数字普通协议执行 API19 BootDex，区域数据走 guest ICU51 回退；long/double/digit-list 格式、字段位置及 Long/Double 解析受检。092 双后端通过。BigDecimal 精确解析、具名时区历史与其余 ICU 查询未纳入。"
+test = "tests/runtime/icu_native_tests.cpp; tests/runtime/guest_crypto_bks_tests.cpp#DVM-105; tools/bootdex/build_bootdex.py audit; tools.android_payload_current"
+note = "日期与数字普通协议执行 API19 BootDex，区域数据走宿主 ICU51 回退；long/double/digit-list 格式、字段位置及 Long/Double 解析受检。092 双后端通过。BigDecimal 精确解析、具名时区历史与其余 ICU 查询未纳入。"
 
 [dexvm.sql_date_value_types]
 status = "complete"
-test = "tests/runtime/guest_icu_tests.cpp#DVM-183; tools/bootdex/build_bootdex.py check"
+test = "tests/runtime/icu_native_tests.cpp#DVM-183; tools/bootdex/build_bootdex.py check"
 note = "API19 SQL 日期值类型纳入 BootDex。 从固定 API 19 core.jar 精确选入 java.sql.Date/Time/Timestamp。继承 java.util.Date，构造、日期归一化与 Timestamp 纳秒语义执行原版 Java。不引入 JDBC、Driver、Connection 或其余 java.sql 包。"
 
 [dexvm.guest_jni_api19]
 status = "complete"
 test = "tests/runtime/guest_crypto_bks_tests.cpp#DVM-105; tests/runtime/guest_crypto_certificates_tests.cpp#DVM-106; tests/runtime/guest_crypto_certificates_tests.cpp#DVM-108; tests/runtime/bionic_profile_tests.cpp; tools.android_payload_current; tools/bootdex/build_bootdex.py check"
-note = "libogplay_jni.so 按 NDK r25c ARMv7 API19 可复现构建；ELF 与输入输出哈希受 validator 约束。ROM NativeConverter 使用现有 ICU 51 数据与别名表，支持 GBK、Big5、Shift_JIS 的编解码。ICU 禁用文件回退，teardown 释放转换器后再 cleanup。不引入 libjavacore。"
+note = "libogplay_jni.so 仅保留 ZIP checksum/stream 桥与 JNI_OnLoad，按 NDK r25c ARMv7 API19 可复现构建，只链接 guest libz/libc。ELF、源码及输入输出哈希由 payload validator 约束；ICU 与密码 native 均已下沉宿主，不含 guest ICU 自有桥，不引入 libjavacore。"
 
 [dexvm.zip_byte_streams]
 status = "partial"
@@ -1435,8 +1440,8 @@ note = "per-class 状态机、静态初始值、super 顺序与失败粘滞； �
 
 [dexvm.intrinsics_java_core]
 status = "partial"
-test = "tests/dexvm/intrinsic_contract_tests.cpp; tests/dexvm/core_catalog_tests.cpp; tests/dexvm/throwable_contract_tests.cpp; tests/dexvm/interpreter_tests.cpp; tests/dexvm/interpreter_backend_tests.cpp; tests/dexvm/interpreter_diagnostics_tests.cpp; tests/dexvm/intrinsics_p1_tests.cpp; tests/dexvm/thread_intrinsic_tests.cpp; tests/dexvm/file_vfs_tests.cpp; tests/dexvm/file_streams_tests.cpp; tests/dexvm/file_application_storage_tests.cpp; tests/dexvm/file_assets_resources_tests.cpp; tests/dexvm/file_media_descriptors_tests.cpp; tests/dexvm/file_serialization_tests.cpp; tests/dexvm/nio_runtime_tests.cpp; tests/session/profile_entry_scope_tests.cpp; tests/runtime/guest_crypto_bks_tests.cpp#DVM-105; tests/runtime/guest_icu_tests.cpp#core ROM Character"
-note = "Object 与 Thread 保留 intrinsic；String、Class、包装类、Enum 与 Character 普通方法归 BootDex。String 绑定四个 ROM native，Charsets 绑定五个；NIO Buffer 家族原样运行 ROM，只绑定 ByteOrder/Memory native；宿主按缓存字段槽共享 payload。threaded 在无 trace 时加速 String/NIO 成功调用。Unicode 映射经 guest ICU51。完整 ThreadGroup、可选 codec 与网络长尾未实现。"
+test = "tests/dexvm/intrinsic_contract_tests.cpp; tests/dexvm/core_catalog_tests.cpp; tests/dexvm/throwable_contract_tests.cpp; tests/dexvm/interpreter_tests.cpp; tests/dexvm/interpreter_backend_tests.cpp; tests/dexvm/interpreter_diagnostics_tests.cpp; tests/dexvm/intrinsics_p1_tests.cpp; tests/dexvm/thread_intrinsic_tests.cpp; tests/dexvm/file_vfs_tests.cpp; tests/dexvm/file_streams_tests.cpp; tests/dexvm/file_application_storage_tests.cpp; tests/dexvm/file_assets_resources_tests.cpp; tests/dexvm/file_media_descriptors_tests.cpp; tests/dexvm/file_serialization_tests.cpp; tests/dexvm/nio_runtime_tests.cpp; tests/session/profile_entry_scope_tests.cpp; tests/runtime/guest_crypto_bks_tests.cpp#DVM-105; tests/runtime/icu_native_tests.cpp#core ROM Character"
+note = "Object 与 Thread 保留 intrinsic；String、Class、包装类、Enum 与 Character 普通方法归 BootDex。String 绑定四个 ROM native，Charsets 绑定五个；NIO Buffer 家族原样运行 ROM，只绑定 ByteOrder/Memory native；宿主按缓存字段槽共享 payload。threaded 在无 trace 时加速 String/NIO 成功调用。Unicode 映射经宿主 ICU51。完整 ThreadGroup、可选 codec 与网络长尾未实现。"
 
 [dexvm.system_line_separator]
 status = "complete"
@@ -1446,7 +1451,7 @@ note = "API 19 System.<clinit> 经既有 getProperty(line.separator) 冻结 priv
 [dexvm.system_properties]
 status = "partial"
 test = "tests/dexvm/core_catalog_tests.cpp#dexvm System properties are deterministic and mutable; tests/dexvm/android_context_services_tests.cpp#DVM-264; tests/runtime/guest_native_values_tests.cpp#DVM-264; tests/dexvm/file_vfs_tests.cpp#File first-batch path and object semantics match on both backends; tests/runtime/application_startup_tests.cpp#DexVM bridge publishes the guest VFS working directory"
-note = "ROM initSystemProperties 持有唯一 Properties，可经 setProperties(null) 重建。Posix 读取 Bionic 环境与 passwd，ICU 版本查询随附 ICU51。VFS 提供 user.dir，应用绑定由 ROM 设置 cacheDir；不支持完整 VM 启动参数。"
+note = "ROM initSystemProperties 持有唯一 Properties，可经 setProperties(null) 重建。Posix 读取 Bionic 环境与 passwd，ICU 版本查询宿主 ICU51。VFS 提供 user.dir，应用绑定由 ROM 设置 cacheDir；不支持完整 VM 启动参数。"
 
 [dexvm.observable]
 status = "complete"
@@ -1670,8 +1675,8 @@ note = "将 Arrays/Collections、排序实现与包装视图迁入 pinned API 19
 
 [dexvm.java_regex]
 status = "complete"
-test = "tests/runtime/guest_icu_tests.cpp; tests/dexvm/bootdex_library_tests.cpp; tools/bootdex/build_bootdex.py audit"
-note = "Pattern/Matcher 普通协议及异常使用 API19 BootDex，native 经 guest ICU51 uregex；Unicode 属性、UTF16 offsets、groups、region/bounds、替换、空匹配、语法错误与 GC/退出 peer 关闭受检，094 双后端通过。String 正则共用此路径，不使用宿主 std::regex。"
+test = "tests/runtime/icu_native_tests.cpp; tests/dexvm/bootdex_library_tests.cpp; tools/bootdex/build_bootdex.py audit"
+note = "Pattern/Matcher 普通协议及异常使用 API19 BootDex，native 经宿主 ICU51 uregex；Unicode 属性、UTF16 offsets、groups、region/bounds、替换、空匹配、语法错误与 GC/退出 peer 关闭受检，094 双后端通过。String 正则共用此路径，不使用宿主 std::regex。"
 
 [dexvm.java_concurrent_core]
 status = "complete"
@@ -1751,7 +1756,7 @@ note = "Serializable/Externalizable、DataInput/Output、ObjectInput/Output 与�
 [dexvm.luni_value_io_bootdex]
 status = "complete"
 test = "tests/dexvm/bootdex_concurrency_tests.cpp; tests/dexvm/bootdex_library_tests.cpp; tests/dexvm/bootdex_datetime_tests.cpp; tests/dexvm/bootdex_security_tests.cpp; tests/dexvm/bootdex_collections_io_tests.cpp; tests/dexvm/bootdex_shutdown_tests.cpp; tests/dexvm/file_vfs_tests.cpp; tests/dexvm/file_streams_tests.cpp; tests/dexvm/file_application_storage_tests.cpp; tests/dexvm/file_assets_resources_tests.cpp; tests/dexvm/file_media_descriptors_tests.cpp; tests/dexvm/file_serialization_tests.cpp; tests/dexvm/gc_tests.cpp; tools.android_payload_current"
-note = "ADR-0034：工具/事件/beans、同步器与 atomic、MessageFormat、内存/Buffer/Filter/Data/Reader/Writer、X500 名字/DER 与 key spec 在 BootDex 执行，状态归 guest 字段；现有 InputStreamReader/OutputStreamWriter adapter 支持六种标准字符集；应用 Charset 和 String 的扩展字符集由 ROM NativeConverter 接 guest ICU 51。完整 formatter、Charset provider API 与证书验证不在此范围。"
+note = "ADR-0034：工具/事件/beans、同步器与 atomic、MessageFormat、内存/Buffer/Filter/Data/Reader/Writer、X500 名字/DER 与 key spec 在 BootDex 执行，状态归 guest 字段；现有 InputStreamReader/OutputStreamWriter adapter 支持六种标准字符集；应用 Charset 和 String 的扩展字符集由 ROM NativeConverter 接宿主 ICU 51。完整 formatter、Charset provider API 与证书验证不在此范围。"
 
 [dexvm.native_bn]
 status = "complete"
@@ -2055,7 +2060,7 @@ note = "本地 IAlarmManager 校验并按 PendingIntent 令牌登记、替换和
 
 [runtime.guest_timezone_data]
 status = "partial"
-test = "tools.android_payload_current; tests/runtime/guest_native_values_tests.cpp#DVM-219 pinned tzdata; tests/runtime/api19_guest_process_tests.cpp; tests/runtime/guest_icu_tests.cpp#DVM-376; tests/runtime/resources_assets_tests.cpp#API19 system payload exposes read-only guest data and shared fonts"
+test = "tools.android_payload_current; tests/runtime/guest_native_values_tests.cpp#DVM-219 pinned tzdata; tests/runtime/api19_guest_process_tests.cpp; tests/runtime/icu_native_tests.cpp#DVM-376; tests/runtime/resources_assets_tests.cpp#API19 system payload exposes read-only guest data and shared fonts"
 note = "API19 Bionic tzdata 2014a 原版归档经来源/哈希/TZif 校验进入 payload，run-game 和 run-dex 在 native 初始化前按需只读挂载至 /system/usr/share/zoneinfo/tzdata；初始 TZ=UTC，guest 可经 setenv/tzset 修改本进程时区；不读宿主 TZ。 让 Java TimeZone/ZoneInfo 从同一归档查询地区时区；完整时区枚举、外部更新、全部地区历史转换与 2038 边界未验收。"
 
 [dexvm.motion_sensors]
@@ -2130,8 +2135,8 @@ note = "ROM ActivityManager 经本地 IActivityManager 返回仅本进程的新�
 
 [dexvm.android_time]
 status = "partial"
-test = "tools/bootdex/build_bootdex.py check; tests/runtime/guest_icu_tests.cpp#DVM-376"
-note = "API19 原版字段及 Java 方法；guest Calendar/ZoneInfo 与统一 Clock 支持字段归一化、DST、RFC 2445/3339 及 API19 strftime。日期格式模板使用默认系统资源，本地化文本/数字走 guest ICU。未知转换符抛 UOE；限 API19 32 位 epoch 秒。"
+test = "tools/bootdex/build_bootdex.py check; tests/runtime/icu_native_tests.cpp#DVM-376"
+note = "API19 原版字段及 Java 方法；guest Calendar/ZoneInfo 与统一 Clock 支持字段归一化、DST、RFC 2445/3339 及 API19 strftime。日期格式模板使用默认系统资源，本地化文本/数字走宿主 ICU。未知转换符抛 UOE；限 API19 32 位 epoch 秒。"
 
 [dexvm.application_lifecycle_callbacks]
 status = "partial"

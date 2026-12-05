@@ -178,7 +178,8 @@ set(OGPLAY_TEST_SOURCES
     tests/runtime/jni_android_platform_tests.cpp
     tests/runtime/guest_native_values_tests.cpp
     tests/runtime/guest_zlib_tests.cpp
-    tests/runtime/guest_icu_tests.cpp
+    tests/runtime/icu_native_tests.cpp
+    tests/runtime/icu_break_iterator_tests.cpp
     tests/runtime/guest_crypto_bks_tests.cpp
     tests/runtime/guest_crypto_certificates_tests.cpp
     tests/runtime/guest_crypto_rsa_tests.cpp

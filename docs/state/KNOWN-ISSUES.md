@@ -91,6 +91,8 @@
 
 ## 构建与依赖
 
+- **宿主 ICU51 验证边界**：已准入族全部迁宿主；macOS threaded 定向受检，Android Release 仅构建与 API35 CLI 启动。当前无 Windows x64/MSVC、Linux x64 环境，这两项构建/启动仍未验证，不阻塞已授权的存量迁移收尾。ICU 上游全量测试、完整游戏交互与长时未验；NativePluralRules、NativeCollation、DateIntervalFormat、NativeIDN、AlphabeticIndex、Transliterator 未准入，BigDecimal 精确解析及具名时区显示名保持已有拒绝边界。复核入口与支持契约见 [宿主 ICU](../../src/runtime/dexvm/intrinsics/icu/MODULE.md)，证据 `.local/icu-host-b/`。
+
 - **宿主 OpenSSL 依赖**：受支持宿主必须提供对应的静态 SDK，缺失在配置期失败；Linux x64 SDK 已提供并通过 CLI 与定向 TLS 验证，其他宿主本次未回归。
 - **Linux 第一阶段**：Ubuntu 24.04 / Clang 18 / 系统 libstdc++ 的 CLI、核心测试已构建，Wayland 游戏呈现与 X11 建窗已实跑；依赖见 [BUILD-LINUX](../playbook/BUILD-LINUX.md)，无显示时使用 xvfb。系统 ICD 本机实际设备为 llvmpipe，物理 GPU 未验；GUI、guest WebView Linux 引擎、发布打包仍未接入。Zenonia 本轮 0 帧、主 MessageQueue 等待空闲超时，未确认 nb.gamevil.com 的握手完成；macOS NxGLThread 空引用属于已知游戏基线，均不在本次修复范围。
 - **hosted CI**（状态：active；目标阶段：持续）：hosted CI（`.github/workflows/ci.yml`）已在 GitHub Actions 运行；最近 3 次 main 推送（2026-10-11、10-12）均在约 1–2 分钟内失败，原因未诊断。本地与测试机结果不替代 hosted CI 状态。

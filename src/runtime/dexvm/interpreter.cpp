@@ -939,6 +939,10 @@ ConscryptRuntime& Interpreter::Conscrypt() {
     return impl_->conscrypt;
 }
 
+IcuRuntime& Interpreter::ICU() {
+    return impl_->icu;
+}
+
 BigIntRuntime& Interpreter::BigInts() {
     return impl_->big_ints;
 }

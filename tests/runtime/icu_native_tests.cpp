@@ -266,7 +266,7 @@ TEST_CASE("WU7-6 charset enumeration exposes only supported ICU codecs in an imm
             auto& vm = f.Vm();
             const auto map = f.Static("Ljava/nio/charset/Charset;", "availableCharsets", "()Ljava/util/SortedMap;").ref;
             const auto root = vm.ProtectReferences(std::array{map});
-            CHECK(f.On(map, "size", "()I").AsInt() == 6);
+            CHECK(f.On(map, "size", "()I").AsInt() == 77);
             for (const char* name : {"US-ASCII", "ISO-8859-1", "UTF-8", "UTF-16", "UTF-16BE", "UTF-16LE"}) {
                 const auto item =
                     f.On(map, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", {VmValue::Ref(f.Text(name))}).ref;
@@ -479,7 +479,7 @@ TEST_CASE("DVM-260 guest String backing preserves char array builder substring a
     }
 }
 
-TEST_CASE("DVM-331 orchestrated ROM FrameLayout construction uses guest ICU regex without a window") {
+TEST_CASE("DVM-331 orchestrated ROM FrameLayout construction uses host ICU regex without a window") {
     for (const auto backend : ogplay::test::InterpreterBackends()) {
         OrchestratedApp fixture("fixture.ResultCaller", true, false, {}, {}, true, backend);
         fixture.app->StartApplication();
@@ -495,7 +495,7 @@ TEST_CASE("DVM-331 orchestrated ROM FrameLayout construction uses guest ICU rege
             const auto constructor = vm.Linker().FindDirectMethod(type, "<init>", "(Landroid/content/Context;)V");
             REQUIRE(constructor);
             // The same ROM constructor reached from lifecycle onCreate initializes
-            // Rect, whose static regex and matcher must execute through guest ICU.
+            // Rect, whose static regex and matcher must execute through host ICU.
             const auto constructed = vm.Call(*constructor, std::array{VmValue::Ref(frame), VmValue::Ref(owner)});
             REQUIRE_MESSAGE(!constructed.exception.IsValid(), constructed.exception_message);
             const auto rect_type = vm.Linker().ResolveDescriptor("Landroid/graphics/Rect;");
@@ -826,7 +826,7 @@ TEST_CASE("DVM-376 Android Time uses fixed Clock and API19 guest date rules") {
     }
 }
 
-TEST_CASE("ROM TextUtils layout direction uses pinned guest ICU likely subtags and scripts") {
+TEST_CASE("ROM TextUtils layout direction uses pinned host ICU likely subtags and scripts") {
     for (const auto backend : ogplay::test::InterpreterBackends()) {
         IcuVm fixture(backend);
         fixture.RunOnMainThread([&] {
@@ -856,7 +856,7 @@ TEST_CASE("ROM TextUtils layout direction uses pinned guest ICU likely subtags a
     }
 }
 
-TEST_CASE("core ROM Character executes every native through guest ICU51") {
+TEST_CASE("core ROM Character executes every native through host ICU51") {
     for (const auto backend : ogplay::test::InterpreterBackends()) {
         OrchestratedApp fixture("fixture.ResultCaller", true, false, {}, {}, true, backend);
         fixture.app->StartApplication();
@@ -912,7 +912,7 @@ TEST_CASE("core ROM Character executes every native through guest ICU51") {
                      {"isIdentifierIgnorable", "(C)Z", 0, 1},
                      {"isJavaIdentifierStart", "(C)Z", 0x03b1, 1},
                      {"isJavaIdentifierPart", "(C)Z", 0x0665, 1}}) {
-                CAPTURE(name);
+                INFO(std::string(name));
                 CHECK(character(name, signature, {VmValue::Int(input)}).AsInt() == expected);
             }
             CHECK(character("digitImpl", "(II)I", {VmValue::Int(0x0665), VmValue::Int(10)}).AsInt() == 5);
@@ -935,4 +935,96 @@ TEST_CASE("core ROM Character executes every native through guest ICU51") {
                                    .ref);
         });
     }
+}
+
+TEST_CASE("ICU51 Normalizer NFC NFD and normalized predicates") {
+    IcuVm f(InterpreterBackend::threaded);
+    f.RunOnMainThread([&] {
+        for (const auto& [mode, input, expected] : std::array{std::tuple{4, "é", "é"}, std::tuple{2, "é", "é"}}) {
+            CHECK(f.String(f.Static("Llibcore/icu/NativeNormalizer;", "normalizeImpl",
+                                    "(Ljava/lang/String;I)Ljava/lang/String;",
+                                    {VmValue::Ref(f.Text(input)), VmValue::Int(mode)})) == expected);
+            CHECK(f.Static("Llibcore/icu/NativeNormalizer;", "isNormalizedImpl", "(Ljava/lang/String;I)Z",
+                           {VmValue::Ref(f.Text(expected)), VmValue::Int(mode)})
+                      .AsInt() == 1);
+            CHECK(f.Static("Llibcore/icu/NativeNormalizer;", "isNormalizedImpl", "(Ljava/lang/String;I)Z",
+                           {VmValue::Ref(f.Text(input)), VmValue::Int(mode)})
+                      .AsInt() == 0);
+        }
+    });
+}
+
+TEST_CASE("ICU51 converters fixed CJK bytes and malformed REPLACE REPORT") {
+    IcuVm f(InterpreterBackend::threaded);
+    f.RunOnMainThread([&] {
+        auto& vm = f.Vm();
+        const auto action_type = vm.Linker().ResolveDescriptor("Ljava/nio/charset/CodingErrorAction;");
+        f.Checked(vm.EnsureClassInitialized(action_type));
+        const auto field =
+            vm.Linker().FindFieldRecursive(action_type, "REPLACE", "Ljava/nio/charset/CodingErrorAction;");
+        REQUIRE(field);
+        const auto replace = VmObjectRef{vm.Linker().Class(action_type).static_storage[vm.Linker().Field(*field).slot]};
+        for (const auto& [name, bytes] : std::array{std::pair{"GBK", std::array{0xd6, 0xd0, 0xce, 0xc4}},
+                                                    std::pair{"Big5", std::array{0xa4, 0xa4, 0xa4, 0xe5}},
+                                                    std::pair{"Shift_JIS", std::array{0x92, 0x86, 0x95, 0xb6}}}) {
+            INFO(std::string(name));
+            const auto charset =
+                f.Static("Ljava/nio/charset/Charset;", "forName", "(Ljava/lang/String;)Ljava/nio/charset/Charset;",
+                         {VmValue::Ref(f.Text(name))})
+                    .ref;
+            const auto charset_root = vm.ProtectReferences(std::array{charset});
+            const auto text = f.Text("中文");
+            const auto text_root = vm.ProtectReferences(std::array{text});
+            const auto encoded = f.On(text, "getBytes", "(Ljava/nio/charset/Charset;)[B", {VmValue::Ref(charset)}).ref;
+            const auto encoded_root = vm.ProtectReferences(std::array{encoded});
+            REQUIRE(vm.Model().ArrayLength(encoded) == 4);
+            for (int i = 0; i < 4; ++i)
+                CHECK((vm.Model().GetPrimitiveElement(encoded, i) & 255U) ==
+                      static_cast<unsigned>(bytes[static_cast<std::size_t>(i)]));
+            const auto decoded = f.New("Ljava/lang/String;", "([BLjava/nio/charset/Charset;)V",
+                                       {VmValue::Ref(encoded), VmValue::Ref(charset)});
+            CHECK(vm.StringUtf8(decoded) == "中文");
+            const auto decoder = f.On(charset, "newDecoder", "()Ljava/nio/charset/CharsetDecoder;").ref;
+            const auto decoder_root = vm.ProtectReferences(std::array{decoder});
+            const auto bad =
+                vm.Model().NewPrimitiveArray(vm.Linker().ResolveDescriptor("[B"), runtime::JniPrimitiveKind::byte, 2);
+            const auto bad_root = vm.ProtectReferences(std::array{bad});
+            vm.Model().SetPrimitiveElement(bad, 0, 0x81);
+            vm.Model().SetPrimitiveElement(bad, 1, 0x20);
+            const auto input =
+                f.Static("Ljava/nio/ByteBuffer;", "wrap", "([B)Ljava/nio/ByteBuffer;", {VmValue::Ref(bad)}).ref;
+            const auto input_root = vm.ProtectReferences(std::array{input});
+            const auto report =
+                f.Invoke(decoder, "decode", "(Ljava/nio/ByteBuffer;)Ljava/nio/CharBuffer;", {VmValue::Ref(input)});
+            REQUIRE(report.exception.IsValid());
+            CHECK(vm.Linker().Class(report.exception_class).descriptor == "Ljava/nio/charset/MalformedInputException;");
+            f.On(decoder, "onMalformedInput", "(Ljava/nio/charset/CodingErrorAction;)Ljava/nio/charset/CharsetDecoder;",
+                 {VmValue::Ref(replace)});
+            f.On(input, "rewind", "()Ljava/nio/Buffer;");
+            const auto chars =
+                f.On(decoder, "decode", "(Ljava/nio/ByteBuffer;)Ljava/nio/CharBuffer;", {VmValue::Ref(input)}).ref;
+            const auto chars_root = vm.ProtectReferences(std::array{chars});
+            CHECK(f.String(f.On(chars, "toString", "()Ljava/lang/String;")) == "� ");
+            const auto encoder = f.On(charset, "newEncoder", "()Ljava/nio/charset/CharsetEncoder;").ref;
+            const auto encoder_root = vm.ProtectReferences(std::array{encoder});
+            const auto malformed = vm.Model().NewString(std::u16string{static_cast<char16_t>(0xd800), u'X'});
+            const auto malformed_root = vm.ProtectReferences(std::array{malformed});
+            const auto characters =
+                f.Static("Ljava/nio/CharBuffer;", "wrap", "(Ljava/lang/CharSequence;)Ljava/nio/CharBuffer;",
+                         {VmValue::Ref(malformed)})
+                    .ref;
+            const auto characters_root = vm.ProtectReferences(std::array{characters});
+            const auto error =
+                f.Invoke(encoder, "encode", "(Ljava/nio/CharBuffer;)Ljava/nio/ByteBuffer;", {VmValue::Ref(characters)});
+            REQUIRE(error.exception.IsValid());
+            CHECK(vm.Linker().Class(error.exception_class).descriptor == "Ljava/nio/charset/MalformedInputException;");
+            f.On(encoder, "onMalformedInput", "(Ljava/nio/charset/CodingErrorAction;)Ljava/nio/charset/CharsetEncoder;",
+                 {VmValue::Ref(replace)});
+            f.On(characters, "rewind", "()Ljava/nio/Buffer;");
+            const auto output =
+                f.On(encoder, "encode", "(Ljava/nio/CharBuffer;)Ljava/nio/ByteBuffer;", {VmValue::Ref(characters)}).ref;
+            const auto output_root = vm.ProtectReferences(std::array{output});
+            CHECK(f.On(output, "remaining", "()I").AsInt() > 0);
+        }
+    });
 }

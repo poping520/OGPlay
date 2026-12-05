@@ -283,7 +283,9 @@ Android MessageQueue 的队列等待由此在 VM 线程回收时展开。
   trace 时关闭，switch 不接入。状态只写回 ROM 字段，浮点保留原始位型。
 - `UnsafeRuntime` 使用逻辑字段令牌；访问校验类型/对齐/边界，CAS 要求执行锁，引用写入保留
   GC tag/assignability。令牌不是地址或 GC root。
-- guest ICU 固定为 ICU4C 51 与 `/system/usr/icu/icudt51l.dat`；令牌在 guest SO，teardown 关闭。
+- ICU 固定为 ICU4C 51 与 `/system/usr/icu/icudt51l.dat`；已准入族均下沉宿主，由 Interpreter 独占的
+  [IcuRuntime](intrinsics/icu/MODULE.md) 管理宿主类型化 token，ROM finalizer 与 VM 析构回收。
+  原样 ROM 的算法与字段不变，guest ICU 自有桥已退役，统一 guest JNI SO 只保留 ZIP。
   `BigIntRuntime` 独占宿主 OpenSSL BIGNUM，保持 per-VM 受检逻辑 token 与 owner/GC 生命周期，
   并延迟创建一个 BN_CTX。NativeBN 全部 API19 native 在 VM 执行锁内执行，遵循
   [intrinsics](intrinsics/MODULE.md) 的错误、ARM32 word、失败提交与预算契约；token 不是地址。

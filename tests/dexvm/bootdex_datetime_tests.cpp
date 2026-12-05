@@ -39,20 +39,18 @@ using namespace ogplay::test::bootdex_library;
 using namespace ogplay::runtime;
 using namespace ogplay::runtime::dexvm;
 
-TEST_CASE("DVM-87 injected clock works and Calendar requires the guest ICU bridge") {
+TEST_CASE("DVM-87 injected clock and Calendar use host ICU without a guest JNI bridge") {
     for (const auto backend : ogplay::test::InterpreterBackends()) {
         Dvm87Vm fixture(backend);
         const auto clock = fixture.Static("Ljava/lang/System;", "currentTimeMillis", "()J");
         Dvm87Vm::RequireOk(clock);
         CHECK(clock.value.AsLong() == 1704067200000LL);
-        try {
-            (void)fixture.Static("Ljava/util/Calendar;", "getInstance", "()Ljava/util/Calendar;");
-            FAIL("missing guest ICU bridge must fail explicitly");
-        } catch (const DexVmError& error) {
-            CHECK(error.Reason() == DexVmErrorReason::native_bridge_unavailable);
-            CHECK(std::string_view(error.what())
-                      .starts_with("native method requires the JNI bridge: Ljava/util/regex/Pattern;.compileImpl"));
-        }
+        const auto calendar = fixture.Static("Ljava/util/Calendar;", "getInstance", "()Ljava/util/Calendar;");
+        Dvm87Vm::RequireOk(calendar);
+        const auto root = fixture.vm.ProtectReferences(std::array{calendar.value.ref});
+        const auto time = fixture.Virtual(calendar.value.ref, "getTimeInMillis", "()J");
+        Dvm87Vm::RequireOk(time);
+        CHECK(time.value.AsLong() == 1704067200000LL);
     }
 }
 

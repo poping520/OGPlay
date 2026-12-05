@@ -480,12 +480,7 @@ NDK_REVISION = "25.2.9519653"
 
 def build_guest_jni() -> int:
     """Build the unified API 19 ARM guest JNI library with NDK r25c."""
-    inputs = {
-        "lib/libicuuc.so": ICUUC_SHA256,
-        "lib/libicui18n.so": ICUI18N_SHA256,
-        "lib/libz.so": ZLIB_SHA256,
-        "icu/icudt51l.dat": ICU_DATA_SHA256,
-    }
+    inputs = {"lib/libz.so": ZLIB_SHA256}
     for relative, expected in inputs.items():
         path = MANIFEST.parent / relative
         if not path.is_file() or file_sha256(path) != expected:
@@ -509,19 +504,15 @@ def build_guest_jni() -> int:
     for tool in (clang, linker, readelf):
         if not tool.is_file():
             raise BuildError(f"NDK tool is missing: {tool}")
-    sources = [ROOT / "src/guest/icu/jni_onload.c",
-               ROOT / "src/guest/icu/icu_jni.c",
-               ROOT / "src/guest/icu/regex_jni.c",
-               ROOT / "src/guest/icu/converter_jni.c",
+    sources = [ROOT / "src/guest/zip/jni_onload.c",
                ROOT / "src/guest/zip/crc32_jni.c",
                ROOT / "src/guest/zip/zip_stream_jni.c"]
-    source_inputs = [*sources, ROOT / "src/guest/icu/icu51_capi.h"]
+    source_inputs = sources
     for source in source_inputs:
         if not source.is_file():
             raise BuildError(f"guest JNI source is missing: {source}")
     flags = ["-march=armv7-a", "-mfloat-abi=softfp", "-fPIC", "-fno-stack-protector",
-             "-O2", "-std=c11", "-Wall", "-Wextra", "-Werror",
-             "-I" + str(ROOT / "src/guest/icu")]
+             "-O2", "-std=c11", "-Wall", "-Wextra", "-Werror"]
     def compile_at(work: Path):
         objects = []
         for source in sources:
@@ -531,10 +522,7 @@ def build_guest_jni() -> int:
         library = work / "libogplay_jni.so"
         run([str(linker), "-shared", "--hash-style=sysv", "-soname", library.name,
              "-z", "max-page-size=4096", "--no-undefined", *map(str, objects),
-             str(MANIFEST.parent / "lib/libicui18n.so"),
-             str(MANIFEST.parent / "lib/libicuuc.so"),
              str(MANIFEST.parent / "lib/libz.so"),
-             str(MANIFEST.parent / "lib/libm.so"),
              str(MANIFEST.parent / "lib/libc.so"), "-o", str(library)])
         dynamic = subprocess.run([str(readelf), "-h", "-d", str(library)], check=True,
                                  text=True, stdout=subprocess.PIPE).stdout
@@ -543,7 +531,7 @@ def build_guest_jni() -> int:
         if any(value not in dynamic for value in required):
             raise BuildError("guest JNI ELF ABI or SONAME check failed")
         needed = re.findall(r"Shared library: \[([^]]+)\]", dynamic)
-        if needed != ["libicui18n.so", "libicuuc.so", "libz.so", "libm.so", "libc.so"]:
+        if needed != ["libz.so", "libc.so"]:
             raise BuildError(f"unexpected guest JNI DT_NEEDED: {needed}")
         return library.read_bytes(), needed
     with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:

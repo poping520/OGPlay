@@ -1,7 +1,8 @@
 # 模块：guest ZIP native 边界
 
 API 19 CRC32、Adler32、Deflater/Inflater 的受审 native 通过 JNI 导出进入 guest `libz.so`。
-源码编入统一 `libogplay_jni.so`，不产生独立共享库，不新增 JNI_OnLoad。
+源码编入统一 `libogplay_jni.so`，不产生独立共享库；唯一 `JNI_OnLoad` 归本目录，只返回 JNI 版本，ZIP native 保持既有名称导出。
+该库只链接 guest libz/libc，不链接 ICU 或密码库；构建 manifest 固定本目录全部 C 源文件哈希。
 
 Checksum、CRC32 和 Adler32 的公开方法与累加器字段归原版 BootDex；本模块不保存
 实例状态。数组经受检 JNI region 分块读取，临时空间有界；空区间保持原校验值，

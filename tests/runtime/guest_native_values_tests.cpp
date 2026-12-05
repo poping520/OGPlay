@@ -231,11 +231,8 @@ void CheckPlatformPropertySources(bool load_icu) {
         core::Logger logger;
         std::vector<std::vector<std::byte>> contents;
         std::vector<runtime::BionicModuleSource> libraries;
-        const std::vector<const char*> names =
-            load_icu ? std::vector<const char*>{"libc.so",       "libm.so",      "libdl.so",      "libstdc++.so",
-                                                "libz.so",       "libcrypto.so", "libssl.so",     "libgabi++.so",
-                                                "libicui18n.so", "libicuuc.so",  "libstlport.so", "libogplay_jni.so"}
-                     : std::vector<const char*>{"libc.so", "libm.so", "libdl.so", "libstdc++.so"};
+        const std::vector<const char*> names{"libc.so",      "libm.so", "libdl.so",
+                                             "libstdc++.so", "libz.so", "libogplay_jni.so"};
         for (const auto* name : names) {
             contents.push_back(ReadPayloadBytes(std::string("lib/") + std::string(name)));
             libraries.push_back({name, contents.back()});
@@ -256,8 +253,8 @@ void CheckPlatformPropertySources(bool load_icu) {
                 static_cast<void>(session::AndroidAppProcess::Create(std::move(request)));
                 FAIL("System initialized without bundled ICU");
             } catch (const VmJavaThrow& error) {
-                CHECK(error.descriptor == "Ljava/lang/ExceptionInInitializerError;");
-                CHECK(error.message.find("guest ICU version export is unavailable") != std::string::npos);
+                CHECK(error.descriptor == "Ljava/lang/UnsatisfiedLinkError;");
+                CHECK(error.message.find("VFS file not found") != std::string::npos);
             }
             continue;
         }
@@ -268,9 +265,6 @@ void CheckPlatformPropertySources(bool load_icu) {
                 vm.Linker().FindDirectMethod(type, "property", "(Ljava/lang/String;)Ljava/lang/String;");
             REQUIRE(method.has_value());
             auto& process = context->session->Process();
-            CHECK(process.FindLibraryExport("libicuuc.so", "u_getVersion_51").has_value());
-            CHECK(process.FindLibraryExport("libicuuc.so", "u_getUnicodeVersion_51").has_value());
-            CHECK(process.FindLibraryExport("libicui18n.so", "ulocdata_getCLDRVersion_51").has_value());
             const auto raw_manifest = ReadPayloadBytes("manifest.json");
             const std::string manifest(reinterpret_cast<const char*>(raw_manifest.data()), raw_manifest.size());
             core::JsonParseError error;
@@ -299,7 +293,7 @@ void CheckPlatformPropertySources(bool load_icu) {
 
 }  // namespace
 
-TEST_CASE("DVM-264 native properties use Bionic passwd and loaded guest ICU") {
+TEST_CASE("DVM-264 native properties use Bionic passwd and host ICU data") {
     CheckPlatformPropertySources(true);
 }
 

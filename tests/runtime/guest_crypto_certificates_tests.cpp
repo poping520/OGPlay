@@ -63,8 +63,7 @@ TEST_CASE("DVM-171 failed unified crypto JNI initialization aborts process creat
     core::Logger logger;
     std::vector<std::vector<std::byte>> contents;
     std::vector<runtime::BionicModuleSource> libraries;
-    for (const auto name : {"libc.so", "libm.so", "libdl.so", "libstdc++.so", "libz.so", "libcrypto.so", "libssl.so",
-                            "libgabi++.so", "libicui18n.so", "libicuuc.so", "libstlport.so"}) {
+    for (const auto name : {"libc.so", "libm.so", "libdl.so", "libstdc++.so", "libz.so", "libcrypto.so", "libssl.so"}) {
         std::ifstream stream(std::string(OGPLAY_SOURCE_DIR) + "/data/android/19/lib/" + name, std::ios::binary);
         REQUIRE_MESSAGE(stream.good(), name);
         std::vector<char> data{std::istreambuf_iterator<char>(stream), {}};
@@ -129,9 +128,8 @@ TEST_CASE("DVM-106 Certificate parses DER PEM and verifies RSA EC through host O
         core::Logger logger;
         std::vector<std::vector<std::byte>> contents;
         std::vector<runtime::BionicModuleSource> libraries;
-        for (const auto name :
-             {"libc.so", "libm.so", "libdl.so", "libstdc++.so", "libz.so", "libcrypto.so", "libssl.so", "libgabi++.so",
-              "libicui18n.so", "libicuuc.so", "libstlport.so", "libogplay_jni.so"}) {
+        for (const auto name : {"libc.so", "libm.so", "libdl.so", "libstdc++.so", "libz.so", "libcrypto.so",
+                                "libssl.so", "libogplay_jni.so"}) {
             std::ifstream stream(std::string(OGPLAY_SOURCE_DIR) + "/data/android/19/lib/" + name, std::ios::binary);
             REQUIRE_MESSAGE(stream.good(), name);
             std::vector<char> data{std::istreambuf_iterator<char>(stream), {}};
@@ -554,9 +552,8 @@ TEST_CASE("DVM-108/109 UUID MessageDigest and serialization use BootDex with hos
         core::Logger logger;
         std::vector<std::vector<std::byte>> contents;
         std::vector<runtime::BionicModuleSource> libraries;
-        for (const auto name :
-             {"libc.so", "libm.so", "libdl.so", "libstdc++.so", "libz.so", "libcrypto.so", "libssl.so", "libgabi++.so",
-              "libicui18n.so", "libicuuc.so", "libstlport.so", "libogplay_jni.so"}) {
+        for (const auto name : {"libc.so", "libm.so", "libdl.so", "libstdc++.so", "libz.so", "libcrypto.so",
+                                "libssl.so", "libogplay_jni.so"}) {
             std::ifstream stream(std::string(OGPLAY_SOURCE_DIR) + "/data/android/19/lib/" + name, std::ios::binary);
             REQUIRE_MESSAGE(stream.good(), name);
             std::vector<char> data{std::istreambuf_iterator<char>(stream), {}};

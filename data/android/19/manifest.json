@@ -112,52 +112,6 @@
       "notice_sha256": "a3679db44f9415fedb394a494e89b71910f859cbd74aa2830fb6cf8cb9d7a37a"
     },
     {
-      "path": "lib/libgabi++.so",
-      "source_project": "platform/abi/cpp",
-      "size": 17512,
-      "sha256": "5b4e194fff8362cabef075bac8685eaa6ef6607a8e5c1af8e546226225994e8a",
-      "soname": "libgabi++.so",
-      "needed": [
-        "libc.so"
-      ],
-      "notice": "notices/libgabi++.so.txt",
-      "notice_sha256": "94b65cf0e057c4d2b3e5188197e7d4854abdba349def32e8ad7067d66ec6e418"
-    },
-    {
-      "path": "lib/libicui18n.so",
-      "source_project": "platform/external/icu4c",
-      "size": 1267112,
-      "sha256": "08596ab1ed097f953cc681e4cc61e69c1cea5f639e9014f5789265923ccd5149",
-      "soname": "libicui18n.so",
-      "needed": [
-        "libicuuc.so",
-        "libgabi++.so",
-        "libstlport.so",
-        "libc.so",
-        "libstdc++.so",
-        "libm.so"
-      ],
-      "notice": "notices/icu4c-license.html",
-      "notice_sha256": "b82a5901d92c842c78feb7ffc757706967a23fd5e7658d30ea92abb169207867"
-    },
-    {
-      "path": "lib/libicuuc.so",
-      "source_project": "platform/external/icu4c",
-      "size": 1008872,
-      "sha256": "1e47c2d57db1573ac4f6c09a8b1b815ed89a72d0686c032d0916644a44e9acfd",
-      "soname": "libicuuc.so",
-      "needed": [
-        "libdl.so",
-        "libgabi++.so",
-        "libstlport.so",
-        "libc.so",
-        "libstdc++.so",
-        "libm.so"
-      ],
-      "notice": "notices/icu4c-license.html",
-      "notice_sha256": "b82a5901d92c842c78feb7ffc757706967a23fd5e7658d30ea92abb169207867"
-    },
-    {
       "path": "lib/libm.so",
       "source_project": "platform/bionic",
       "size": 103624,
@@ -172,38 +126,23 @@
     {
       "path": "lib/libogplay_jni.so",
       "source_project": "ogplay",
-      "size": 90492,
-      "sha256": "176989c8ee14a3593b2b3a35fa70fe83496328715a2c0686732b68d278718236",
+      "size": 17744,
+      "sha256": "462b5c7d0c3454941f6972506d475cd84ff0e5bb22ba70cc6e211f9d8f8f211e",
       "soname": "libogplay_jni.so",
       "needed": [
-        "libicui18n.so",
-        "libicuuc.so",
         "libz.so",
-        "libm.so",
         "libc.so"
       ],
       "build": {
         "generator": "tools/bootdex/build_bootdex.py",
-        "generator_sha256": "1d6e587b890272d9acbf5e9188d885aaac324965479a8eed6ea7bc7b3aa0eb9e",
+        "generator_sha256": "704721ed3369bd82a19f1880f4efb44fbae8ceadd791d0169b3d439f6362a2f4",
         "ndk_revision": "25.2.9519653",
         "target": "armv7a-linux-androideabi19",
         "language": "C11",
         "sources": [
           {
-            "path": "src/guest/icu/jni_onload.c",
-            "sha256": "4b3aee1d94b733c58dcb53b0246d265054b9656642c270ec6c8e02f0da5fc10a"
-          },
-          {
-            "path": "src/guest/icu/icu_jni.c",
-            "sha256": "caa30241284d50c466607a6c45a3e9c8e6c4accf88b3b256a066ede4b91a4bca"
-          },
-          {
-            "path": "src/guest/icu/regex_jni.c",
-            "sha256": "78de73e0b427cdcdd9556c03e25e563d7f400df9084268b08b17f21bc345ee34"
-          },
-          {
-            "path": "src/guest/icu/converter_jni.c",
-            "sha256": "4603512d06e18fedf57a6db02d469aa5292b428d9ed7898e764ba055cccd99ef"
+            "path": "src/guest/zip/jni_onload.c",
+            "sha256": "852ef562ba432c52477b60d244f317ff2e06562f6b2e6a77ff0b525ed881b1e0"
           },
           {
             "path": "src/guest/zip/crc32_jni.c",
@@ -212,28 +151,12 @@
           {
             "path": "src/guest/zip/zip_stream_jni.c",
             "sha256": "8a91c2b7ba839fc6e3005b333f683dba3448e3210e0a51a4d017757af2bdef8e"
-          },
-          {
-            "path": "src/guest/icu/icu51_capi.h",
-            "sha256": "630b12e54500662682f3864760f2d724605299bdf1e6164b143761148f480b0a"
           }
         ],
         "inputs": [
           {
-            "path": "lib/libicuuc.so",
-            "sha256": "1e47c2d57db1573ac4f6c09a8b1b815ed89a72d0686c032d0916644a44e9acfd"
-          },
-          {
-            "path": "lib/libicui18n.so",
-            "sha256": "08596ab1ed097f953cc681e4cc61e69c1cea5f639e9014f5789265923ccd5149"
-          },
-          {
             "path": "lib/libz.so",
             "sha256": "c2f0143900e491639a0ceac70d1d24a008ab719ec8283465acb4449f2a83c48e"
-          },
-          {
-            "path": "icu/icudt51l.dat",
-            "sha256": "8275408cb7161606c9a1b55edf12df538a7110ad53103a00f8ac7ba5b092a96f"
           }
         ]
       }
@@ -249,20 +172,6 @@
       ],
       "notice": "notices/libstdc++.so.txt",
       "notice_sha256": "f97199b1d75ba28d11eb3a1815ea20b036d12853c44380d2679aeb849a7ab7c8"
-    },
-    {
-      "path": "lib/libstlport.so",
-      "source_project": "platform/external/stlport",
-      "size": 210248,
-      "sha256": "0191487aef89c7a19eb9dc62d3a46168607d36e86d890e7225add109613163e9",
-      "soname": "libstlport.so",
-      "needed": [
-        "libc.so",
-        "libstdc++.so",
-        "libm.so"
-      ],
-      "notice": "notices/libstlport.so.txt",
-      "notice_sha256": "9d9030ac389c642482b48881bf3d299604e678df888bdd657de0aa1a91964d12"
     },
     {
       "path": "lib/libz.so",

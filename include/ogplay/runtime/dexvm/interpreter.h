@@ -19,6 +19,7 @@
 namespace ogplay::runtime::dexvm {
 
 class ConscryptRuntime;
+class IcuRuntime;
 class BigIntRuntime;
 class IoRuntime;
 class NioBufferAccess;
@@ -560,6 +561,7 @@ public:
 
     [[nodiscard]] BigIntRuntime& BigInts();
     [[nodiscard]] ConscryptRuntime& Conscrypt();
+    [[nodiscard]] IcuRuntime& ICU();
     [[nodiscard]] NioBufferAccess& Buffers();
     [[nodiscard]] GuestMemoryRuntime& GuestMemory();
     void SetGuestMemoryAccess(GuestMemoryAccess access);

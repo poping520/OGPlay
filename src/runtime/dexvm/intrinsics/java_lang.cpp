@@ -1,3 +1,4 @@
+#include "icu/access.h"
 // DVM-80: API-family translation unit. Physical consolidation only.
 
 // ---- migrated from java_lang_interfaces.cpp ----
@@ -456,18 +457,19 @@ IntrinsicClassDecl Declare_java_lang_Double_Natives() {
                                                               "doubleToRawLongBits", "longBitsToDouble");
 }
 
-IntrinsicClassDecl Declare_java_lang_Character_Natives() {
+IntrinsicClassDecl Declare_java_lang_Character_Natives(const CoreIntrinsicServices& services) {
     auto b = IntrinsicClassBuilder::Class("Ljava/lang/Character;");
-    b.AdmitBootNativeMethods();
+    b.MergesBootClass();
+    icu::AddCharacter(b, services);
     return std::move(b).Build();
 }
 
 }  // namespace
 
-void AppendJavaLangWrapperNatives(std::vector<IntrinsicClassDecl>& catalog) {
+void AppendJavaLangWrapperNatives(std::vector<IntrinsicClassDecl>& catalog, const CoreIntrinsicServices& services) {
     catalog.push_back(Declare_java_lang_Float_Natives());
     catalog.push_back(Declare_java_lang_Double_Natives());
-    catalog.push_back(Declare_java_lang_Character_Natives());
+    catalog.push_back(Declare_java_lang_Character_Natives(services));
 }
 
 }  // namespace ogplay::runtime::dexvm::intrinsics

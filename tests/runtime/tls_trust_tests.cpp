@@ -231,9 +231,8 @@ struct TlsApp final {
     explicit TlsApp(ogplay::hal::HostNetwork* network = nullptr,
                     const InterpreterBackend backend = InterpreterBackend::threaded) {
         InstallCaPack(filesystem);
-        for (const auto name :
-             {"libc.so", "libm.so", "libdl.so", "libstdc++.so", "libz.so", "libcrypto.so", "libssl.so", "libgabi++.so",
-              "libicui18n.so", "libicuuc.so", "libstlport.so", "libogplay_jni.so"}) {
+        for (const auto name : {"libc.so", "libm.so", "libdl.so", "libstdc++.so", "libz.so", "libcrypto.so",
+                                "libssl.so", "libogplay_jni.so"}) {
             contents.push_back(ReadPayloadBytes(std::string("lib/") + name));
             libraries.push_back({name, contents.back()});
         }

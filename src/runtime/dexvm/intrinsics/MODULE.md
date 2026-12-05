@@ -38,7 +38,7 @@
   三个 builder 与 IntegralToString 普通方法归 BootDex，value/count/shared 是唯一可变事实源，
   无 builder map、clone/sweep 或普通方法 overlay。RealToString 仅保留受检 native digit generator；
   scratch 为有界局部值，digits/digitCount/firstK 用绑定字段。Character 及嵌套类的字段、常量、
-  UTF-16 与分类算法全部归 BootDex；原版 native 只经 guest ICU51，不保留普通方法 handler。
+  UTF-16 与分类算法全部归 BootDex；原版 native 只经 宿主 ICU51，不保留普通方法 handler。
   Number、Boolean、Byte、Short、Integer、Long 的状态、缓存与普通方法均归 BootDex。
   Float/Double 已归 BootDex，仅绑定原版位转换 native；StringToReal 两个解析 native
   在宿主用受检多精度值忠实移植 API19 AOSP 算法，普通方法执行 ROM 字节码。
@@ -46,7 +46,7 @@
   RealToString，复用原版 ThreadLocal 实例与 digit generator；不再用宿主定点格式化。
   String.valueOf(Object) 对非 null 对象虚派 toString，保留返回值与异常。
   regionMatches 两重载按 UTF-16 单元与 libcore 边界规则比较；忽略大小写用
-  Character.toLowerCase(toUpperCase(char))，Unicode 简单映射交 guest ICU51，非整串 case folding。
+  Character.toLowerCase(toUpperCase(char))，Unicode 简单映射交 宿主 ICU51，非整串 case folding。
 - System 与 SystemEnvironment 执行 API 19 原版类。宿主绑定 System 的八个原版 native。
   System.arraycopy 先校验数组与范围；引用拷贝保持重叠安全并逐元素检查赋值兼容性，
   首个不兼容元素前的前缀保留，随后抛 ArrayStoreException。
@@ -210,19 +210,23 @@ Posix.mmap/munmap/msync 经 CoreIntrinsicServices 接入进程的 syscall 映射
 
 ## Locale、ICU、正则与密码
 
+- [宿主 ICU](icu/MODULE.md) 固定使用必需的 ICU 51.1 SDK；common data 由 CoreIntrinsicServices
+  经 guest VFS 注入，进程内一次安装且禁止文件回退。NativeBreakIterator 的全部 native 使用
+  宿主 ICU，String backing 每次同步借用；Normalizer、Character、Locale/TimeZoneNames、regex、
+  decimal 与 converter 已迁宿主，类型化 token 由 Interpreter 独占，guest ICU 自有桥已退役。
 - Locale 的类型、字段、常量、构造/规范化、equals/hashCode/clone、默认值/setDefault、
   显示名、ISO3 和区域枚举均执行 pinned core.jar Java，不注册 Locale intrinsic。
   默认值由 System 初始化注入的 user.language/user.region 派生，setDefault 只改 Java 默认值。
-  LocaleData、显示名和 ISO3 使用 guest ICU51 的资源与回退；未知 ISO3 的异常由 ROM Java 决定。
+  LocaleData、显示名和 ISO3 使用 宿主 ICU51 的资源与回退；未知 ISO3 的异常由 ROM Java 决定。
   ISO 与可用区域枚举读取固定 ICU51 原表，缓存与防御性复制归 Java。
 - Date/Calendar/Format/NumberFormat/TimeZone 普通状态和算法归 BootDex；TimeZone default
   只消费注入值且保持 clone/reset。地区时区查询复用原版 ZoneInfo 和 guest 只读 tzdata；
-  固定偏移走原版 getCustomTimeZone。ICU 数字/日期能力走固定 guest ICU，不恢复 java_text TU；
-  formatter long/double/digit-list 仅存 per-VM token，guest JNI 管 clone/close/错误，GC/teardown 回收。
+  固定偏移走原版 getCustomTimeZone。ICU 数字/日期能力走固定宿主 ICU，不恢复 java_text TU；
+  formatter long/double/digit-list 仅存 per-VM token，宿主管 clone/close/错误，GC/teardown 回收。
   Pattern/Matcher/PatternSyntaxException、Splitter 与 Normalizer 普通协议归 API19 BootDex；
-  native 经 guest ICU51，String 正则委托同一路径。
-  Charset.availableCharsets 读取 guest ICU 名称表，仅公布既有六种真实 codec，返回不区分大小写
-  的不可变 SortedMap。UTF-16 家族经现有 NIO buffer 实现编解码循环，供 String 的通用 Charset 路径使用。
+  native 经 宿主 ICU51，String 正则委托同一路径。
+  Charset.availableCharsets 读取宿主 ICU 名称表，返回不区分大小写的不可变 SortedMap；
+  Charset/Encoder/Decoder 原样运行 ROM，NativeConverter 使用宿主 ICU，不再保留内置 Charset 替换类。
 - crypto family 只管 provider、JNI 和资源 owner。AES ECB/CBC 的 NoPadding/PKCS5Padding、
   CBC/ZeroBytePadding 及 CTR/NoPadding 已登记；ZeroBytePadding
   由 guest Java 适配到 CBC/NoPadding，Cipher 普通方法无 overlay。

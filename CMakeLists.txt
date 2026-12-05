@@ -336,7 +336,8 @@ ogplay_add_module(ogplay_gles Gles
 include(cmake/Codegen.cmake)
 file(GLOB OGPLAY_DEXVM_INTRINSIC_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/dexvm/intrinsics/*.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/dexvm/intrinsics/conscrypt/*.cpp")
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/dexvm/intrinsics/conscrypt/*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/dexvm/intrinsics/icu/*.cpp")
 file(GLOB OGPLAY_DEXVM_ANDROID_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/integration/dexvm_android/*.cpp")
 add_dependencies(ogplay_gles ogplay_gles_codegen)
@@ -563,7 +564,7 @@ target_link_libraries(ogplay_runtime PUBLIC
     OGPlay::Video
 )
 target_link_libraries(ogplay_runtime PRIVATE OGPlay::Resources OGPlay::Gles OGPlay::Raster ogplay_sqlite)
-target_link_libraries(ogplay_runtime PRIVATE OpenSSL::Host)
+target_link_libraries(ogplay_runtime PRIVATE OpenSSL::Host ICU51::Host)
 target_include_directories(ogplay_runtime PRIVATE
     "${OGPLAY_GENERATED_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/src"

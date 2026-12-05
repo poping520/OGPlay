@@ -432,3 +432,90 @@ set_target_properties(OpenSSL::Host PROPERTIES
     INTERFACE_LINK_LIBRARIES "${_openssl_libraries};${_openssl_system}"
     INTERFACE_LINK_OPTIONS "${_openssl_link_options}")
 message(STATUS "OpenSSL host TLS: ${_openssl_platform} (OpenSSL ${_openssl_version})")
+
+# API19 host ICU uses the ROM's ICU version and external common data (ADR-0175).
+set(OGPLAY_ICU_SDK_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/third_party/icu-prebuilt"
+    CACHE PATH "Root of the version- and platform-partitioned ICU static SDK")
+set(_icu_root "${OGPLAY_ICU_SDK_ROOT}/icu51")
+set(_icu_platform "${_ffmpeg_os}-${_ffmpeg_cpu}")
+set(_icu_sdk "${_icu_root}/${_icu_platform}/release")
+if(NOT EXISTS "${_icu_sdk}/manifest.json")
+    message(FATAL_ERROR
+        "Required ICU51 SDK missing for ${_icu_platform}: ${_icu_sdk}/manifest.json. "
+        "Run: git submodule update --init third_party/icu-prebuilt")
+endif()
+file(READ "${_icu_sdk}/manifest.json" _icu_manifest)
+string(JSON _icu_schema GET "${_icu_manifest}" schema_version)
+string(JSON _icu_target GET "${_icu_manifest}" target)
+string(JSON _icu_version GET "${_icu_manifest}" icu_version)
+string(JSON _icu_configuration GET "${_icu_manifest}" configuration)
+if(NOT _icu_schema EQUAL 1 OR NOT _icu_target STREQUAL _icu_platform OR
+   NOT _icu_version STREQUAL "51.1.0.1" OR NOT _icu_configuration STREQUAL "release")
+    message(FATAL_ERROR "ICU51 manifest does not match ${_icu_platform}/release (ICU 51.1.0.1)")
+endif()
+ogplay_verify_manifest_files("${_icu_manifest}" "${_icu_sdk}" "ICU51 SDK")
+
+string(JSON _icu_headers GET "${_icu_manifest}" shared_headers)
+if(_icu_headers MATCHES "^[A-Za-z]:" OR _icu_headers MATCHES "^/" OR
+   _icu_headers MATCHES "(^|/)\\.\\.(/|$)")
+    message(FATAL_ERROR "ICU51 manifest contains unsafe header path: ${_icu_headers}")
+endif()
+set(_icu_include_dir "${_icu_root}/${_icu_headers}")
+if(NOT EXISTS "${_icu_include_dir}/manifest.json")
+    message(FATAL_ERROR "ICU51 shared header manifest is missing")
+endif()
+string(JSON _icu_header_hash GET "${_icu_manifest}" shared_manifest_sha256 "${_icu_headers}")
+file(SHA256 "${_icu_include_dir}/manifest.json" _icu_actual_header_hash)
+if(NOT _icu_actual_header_hash STREQUAL _icu_header_hash)
+    message(FATAL_ERROR "ICU51 shared header manifest failed integrity check")
+endif()
+file(READ "${_icu_include_dir}/manifest.json" _icu_header_manifest)
+string(JSON _icu_header_kind GET "${_icu_header_manifest}" kind)
+string(JSON _icu_header_version GET "${_icu_header_manifest}" icu_version)
+string(JSON _icu_header_commit GET "${_icu_header_manifest}" source_commit)
+string(JSON _icu_commit GET "${_icu_manifest}" source commit)
+if(NOT _icu_header_kind STREQUAL "headers" OR
+   NOT _icu_header_version STREQUAL _icu_version OR
+   NOT _icu_header_commit STREQUAL _icu_commit)
+    message(FATAL_ERROR "ICU51 headers do not match the platform package")
+endif()
+ogplay_verify_manifest_files("${_icu_header_manifest}" "${_icu_include_dir}" "ICU51 headers")
+
+foreach(_icu_field IN ITEMS link_order consumer_defines consumer_link_options system_libraries)
+    set(_icu_${_icu_field})
+    string(JSON _icu_count LENGTH "${_icu_manifest}" "${_icu_field}")
+    if(_icu_count GREATER 0)
+        math(EXPR _icu_last "${_icu_count} - 1")
+        foreach(_icu_index RANGE ${_icu_last})
+            string(JSON _icu_value GET "${_icu_manifest}" "${_icu_field}" ${_icu_index})
+            list(APPEND _icu_${_icu_field} "${_icu_value}")
+        endforeach()
+    endif()
+endforeach()
+if(ANDROID)
+    # The SDK's standalone smoke executable uses a static STL; its README
+    # also permits a shared STL. OGPlay's C++ API crosses shared libraries,
+    # so keep the NDK toolchain's required c++_shared selection.
+    list(REMOVE_ITEM _icu_consumer_link_options "-static-libstdc++")
+endif()
+if(NOT _icu_link_order)
+    message(FATAL_ERROR "ICU51 manifest has no link order")
+endif()
+set(_icu_libraries)
+foreach(_icu_library IN LISTS _icu_link_order)
+    if(_icu_library MATCHES "^[A-Za-z]:" OR _icu_library MATCHES "^/" OR
+       _icu_library MATCHES "(^|/)\\.\\.(/|$)")
+        message(FATAL_ERROR "ICU51 manifest contains unsafe library path: ${_icu_library}")
+    endif()
+    if(NOT EXISTS "${_icu_sdk}/${_icu_library}")
+        message(FATAL_ERROR "ICU51 library is missing: ${_icu_library}")
+    endif()
+    list(APPEND _icu_libraries "${_icu_sdk}/${_icu_library}")
+endforeach()
+add_library(ICU51::Host INTERFACE IMPORTED GLOBAL)
+set_target_properties(ICU51::Host PROPERTIES
+    INTERFACE_INCLUDE_DIRECTORIES "${_icu_include_dir}"
+    INTERFACE_COMPILE_DEFINITIONS "${_icu_consumer_defines}"
+    INTERFACE_LINK_LIBRARIES "${_icu_libraries};${_icu_system_libraries}"
+    INTERFACE_LINK_OPTIONS "${_icu_consumer_link_options}")
+message(STATUS "ICU51 host native: ${_icu_platform} (ICU ${_icu_version})")

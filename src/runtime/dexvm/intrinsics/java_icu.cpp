@@ -1,5 +1,7 @@
 #include "catalog.h"
 #include "shared.h"
+#include "icu/shared.h"
+#include "icu/access.h"
 
 #include <array>
 #include <string>
@@ -25,50 +27,7 @@ VmObjectRef StringArray(Interpreter& vm, const std::vector<std::u16string>& valu
 IntrinsicClassDecl Declare_libcore_icu_ICU_Natives(const CoreIntrinsicServices& services) {
     auto b = IntrinsicClassBuilder::Class("Llibcore/icu/ICU;");
     b.MergesBootClass();
-    for (const auto& [name, descriptor, flags] : std::array{
-             std::tuple{"getBestDateTimePatternNative", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
-                        kAccPrivate | kAccStatic | kAccNative},
-             std::tuple{"getCurrencyCode", "(Ljava/lang/String;)Ljava/lang/String;",
-                        kAccPublic | kAccStatic | kAccNative},
-             std::tuple{"getCurrencyDisplayName", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
-                        kAccPublic | kAccStatic | kAccNative},
-             std::tuple{"getCurrencyFractionDigits", "(Ljava/lang/String;)I", kAccPublic | kAccStatic | kAccNative},
-             std::tuple{"getCurrencySymbol", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
-                        kAccPublic | kAccStatic | kAccNative},
-             std::tuple{"getISOCountriesNative", "()[Ljava/lang/String;", kAccPrivate | kAccStatic | kAccNative},
-             std::tuple{"getISOLanguagesNative", "()[Ljava/lang/String;", kAccPrivate | kAccStatic | kAccNative},
-             std::tuple{"initLocaleDataNative", "(Ljava/lang/String;Llibcore/icu/LocaleData;)Z",
-                        kAccStatic | kAccNative},
-             std::tuple{"toLowerCase", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
-                        kAccPublic | kAccStatic | kAccNative},
-             std::tuple{"toUpperCase", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
-                        kAccPublic | kAccStatic | kAccNative}})
-        b.GuestNativeStatic(name, descriptor, flags);
-    b.GuestNativeStatic("getDisplayLanguageNative", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
-                        kAccPublic | kAccStatic | kAccNative);
-    b.GuestNativeStatic("getDisplayCountryNative", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
-                        kAccPublic | kAccStatic | kAccNative);
-    b.GuestNativeStatic("getDisplayVariantNative", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
-                        kAccPublic | kAccStatic | kAccNative);
-    b.GuestNativeStatic("getISO3LanguageNative", "(Ljava/lang/String;)Ljava/lang/String;",
-                        kAccPublic | kAccStatic | kAccNative);
-    b.GuestNativeStatic("getISO3CountryNative", "(Ljava/lang/String;)Ljava/lang/String;",
-                        kAccPublic | kAccStatic | kAccNative);
-    b.GuestNativeStatic("getAvailableLocalesNative", "()[Ljava/lang/String;", kAccPrivate | kAccStatic | kAccNative);
-    b.GuestNativeStatic("addLikelySubtags", "(Ljava/lang/String;)Ljava/lang/String;",
-                        kAccPublic | kAccStatic | kAccNative);
-    b.GuestNativeStatic("getScript", "(Ljava/lang/String;)Ljava/lang/String;", kAccPublic | kAccStatic | kAccNative);
-    using enum CoreIntrinsicServices::IcuVersion;
-    for (const auto& [name, kind] : std::array{std::pair{"getCldrVersion", cldr}, std::pair{"getIcuVersion", library},
-                                               std::pair{"getUnicodeVersion", unicode}}) {
-        b.StaticMethod(
-            name, "()Ljava/lang/String;",
-            [read = services.guest_icu_version, kind](IntrinsicContext& c) {
-                if (!read) throw VmJavaThrow{"Ljava/lang/UnsupportedOperationException;", "guest ICU is unavailable"};
-                return VmValue::Ref(c.vm.NewStringUtf8(read(c.vm, kind)));
-            },
-            kAccPublic | kAccStatic | kAccNative);
-    }
+    icu::AddLocale(b, services);
     constexpr std::pair<const char*, const char*> failures[]{
         {"getAvailableBreakIteratorLocalesNative", "()[Ljava/lang/String;"},
         {"getAvailableCalendarLocalesNative", "()[Ljava/lang/String;"},
@@ -84,42 +43,24 @@ IntrinsicClassDecl Declare_libcore_icu_ICU_Natives(const CoreIntrinsicServices& 
     return std::move(b).Build();
 }
 
-IntrinsicClassDecl Declare_libcore_icu_NativeDecimalFormat_Natives() {
-    auto b = IntrinsicClassBuilder::Class("Llibcore/icu/NativeDecimalFormat;");
+IntrinsicClassDecl Declare_libcore_icu_NativeBreakIterator_Natives(const CoreIntrinsicServices& services) {
+    auto b = IntrinsicClassBuilder::Class("Llibcore/icu/NativeBreakIterator;");
     b.MergesBootClass();
-    constexpr std::pair<const char*, const char*> methods[]{
-        {"applyPatternImpl", "(JZLjava/lang/String;)V"},
-        {"cloneImpl", "(J)J"},
-        {"close", "(J)V"},
-        {"formatLong", "(JJLlibcore/icu/NativeDecimalFormat$FieldPositionIterator;)[C"},
-        {"getAttribute", "(JI)I"},
-        {"getTextAttribute", "(JI)Ljava/lang/String;"},
-        {"open", "(Ljava/lang/String;Ljava/lang/String;CCLjava/lang/String;CLjava/lang/"
-                 "String;Ljava/lang/String;CCLjava/lang/String;CCCC)J"},
-        {"parse", "(JLjava/lang/String;Ljava/text/ParsePosition;Z)Ljava/lang/Number;"},
-        {"setAttribute", "(JII)V"},
-        {"setDecimalFormatSymbols", "(JLjava/lang/String;CCLjava/lang/String;CLjava/lang/String;Ljava/lang/"
-                                    "String;CCLjava/lang/String;CCCC)V"},
-        {"setRoundingMode", "(JID)V"},
-        {"setSymbol", "(JILjava/lang/String;)V"},
-        {"setTextAttribute", "(JILjava/lang/String;)V"},
-        {"toPatternImpl", "(JZ)Ljava/lang/String;"}};
-    for (const auto& [name, descriptor] : methods)
-        b.GuestNativeStatic(name, descriptor, kAccPrivate | kAccStatic | kAccNative);
-    b.GuestNativeStatic("formatDigitList",
-                        "(JLjava/lang/String;Llibcore/icu/"
-                        "NativeDecimalFormat$FieldPositionIterator;)[C",
-                        kAccPrivate | kAccStatic | kAccNative);
-    b.GuestNativeStatic("formatDouble", "(JDLlibcore/icu/NativeDecimalFormat$FieldPositionIterator;)[C",
-                        kAccPrivate | kAccStatic | kAccNative);
+    icu::AddBreakIterator(b, services);
     return std::move(b).Build();
 }
 
-IntrinsicClassDecl Declare_libcore_icu_TimeZoneNames_Natives() {
+IntrinsicClassDecl Declare_libcore_icu_NativeDecimalFormat_Natives(const CoreIntrinsicServices& services) {
+    auto b = IntrinsicClassBuilder::Class("Llibcore/icu/NativeDecimalFormat;");
+    b.MergesBootClass();
+    icu::AddDecimal(b, services);
+    return std::move(b).Build();
+}
+
+IntrinsicClassDecl Declare_libcore_icu_TimeZoneNames_Natives(const CoreIntrinsicServices& services) {
     auto b = IntrinsicClassBuilder::Class("Llibcore/icu/TimeZoneNames;");
     b.MergesBootClass();
-    b.GuestNativeStatic("fillZoneStrings", "(Ljava/lang/String;[[Ljava/lang/String;)V",
-                        kAccPrivate | kAccStatic | kAccNative);
+    icu::AddTimeZoneNames(b, services);
     return std::move(b).Build();
 }
 
@@ -202,19 +143,19 @@ void AppendJavaIcu(std::vector<IntrinsicClassDecl>& catalog, const CoreIntrinsic
     {
         auto b = IntrinsicClassBuilder::Class("Llibcore/icu/NativeNormalizer;");
         b.MergesBootClass();
-        b.GuestNativeStatic("normalizeImpl", "(Ljava/lang/String;I)Ljava/lang/String;",
-                            kAccPrivate | kAccStatic | kAccNative);
-        b.GuestNativeStatic("isNormalizedImpl", "(Ljava/lang/String;I)Z", kAccPrivate | kAccStatic | kAccNative);
+        icu::AddNormalizer(b, services);
         catalog.push_back(std::move(b).Build());
     }
     {
         auto b = IntrinsicClassBuilder::Class("Llibcore/icu/NativeConverter;");
-        b.AdmitBootNativeMethods();
+        b.MergesBootClass();
+        icu::AddConverter(b, services);
         catalog.push_back(std::move(b).Build());
     }
     catalog.push_back(Declare_libcore_icu_ICU_Natives(services));
-    catalog.push_back(Declare_libcore_icu_NativeDecimalFormat_Natives());
-    catalog.push_back(Declare_libcore_icu_TimeZoneNames_Natives());
+    catalog.push_back(Declare_libcore_icu_NativeBreakIterator_Natives(services));
+    catalog.push_back(Declare_libcore_icu_NativeDecimalFormat_Natives(services));
+    catalog.push_back(Declare_libcore_icu_TimeZoneNames_Natives(services));
     catalog.push_back(Declare_java_util_TimeZone_Overrides(services));
 }
 

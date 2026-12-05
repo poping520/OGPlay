@@ -22,8 +22,7 @@ void ReportAndroidAudioDecodeFailure(dx::Interpreter& vm, std::string_view opera
 dx::VmObjectRef CreateApplicationResources(dx::IntrinsicContext& call, const Context& context);
 std::optional<dx::CoreIntrinsicServices::Passwd> ReadGuestPasswd(dx::Interpreter& vm, const Context& context,
                                                                  std::int32_t uid);
-std::string ReadGuestIcuVersion(dx::Interpreter& vm, const Context& context,
-                                dx::CoreIntrinsicServices::IcuVersion kind);
+
 void EnsureLocalConnectivityBroadcast(dx::IntrinsicContext& call, const Context& context);
 
 // Normal guest dispatch; preserve Java exception identity across the boundary.

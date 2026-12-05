@@ -712,16 +712,16 @@ public:
         const gaicb* pending[]{&state->request};
         while (::gai_error(&state->request) == EAI_INPROGRESS) {
             if (cancelled()) {
-                ::gai_cancel(&state->request);
+                // A request removed before it started is never notified, so
+                // its completion reference is released here instead.
+                if (::gai_cancel(&state->request) == EAI_CANCELED) delete completion;
                 return result;
             }
             const timespec interval{0, 10'000'000};
             ::gai_suspend(pending, 1, &interval);
         }
-        if (cancelled()) {
-            ::gai_cancel(&state->request);
-            return result;
-        }
+        // Finished: the completion notification releases its own reference.
+        if (cancelled()) return result;
         if (::gai_error(&state->request) != 0) return result;
         for (auto* entry = state->request.ar_result; entry; entry = entry->ai_next) {
             if (entry->ai_canonname && result.canonical_name.empty()) result.canonical_name = entry->ai_canonname;

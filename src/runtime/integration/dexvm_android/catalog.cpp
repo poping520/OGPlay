@@ -12,6 +12,7 @@
 #include "ogplay/runtime/integration/android_guest_call_session.h"
 #include "ogplay/runtime/dexvm/guest_memory.h"
 #include "ogplay/runtime/dexvm/nio_buffer_access.h"
+#include "runtime/dexvm/intrinsics/icu/runtime.h"
 #include "shared.h"
 
 namespace ogplay::runtime {
@@ -82,8 +83,29 @@ dexvm::CoreIntrinsicServices AndroidCoreIntrinsicServices(const std::shared_ptr<
     services.guest_passwd = [context](dexvm::Interpreter& vm, std::int32_t uid) {
         return android_intrinsics::ReadGuestPasswd(vm, context, uid);
     };
-    services.guest_icu_version = [context](dexvm::Interpreter& vm, dexvm::CoreIntrinsicServices::IcuVersion kind) {
-        return android_intrinsics::ReadGuestIcuVersion(vm, context, kind);
+    services.icu_common_data = [context] {
+        if (!context->vfs) throw dexvm::VmJavaThrow{"Ljava/lang/UnsatisfiedLinkError;", "guest ICU VFS is unavailable"};
+        auto& fs = *context->vfs;
+        try {
+            const auto fd = fs.Open("/system/usr/icu/icudt51l.dat", {.read = true});
+            struct Close final {
+                VirtualFileSystem& fs;
+                std::int32_t fd;
+                ~Close() { fs.Close(fd); }
+            } close{fs, fd};
+            if (fs.DescriptorInfo(fd).size != dexvm::kIcu51CommonDataSize)
+                throw dexvm::VmJavaThrow{"Ljava/lang/UnsatisfiedLinkError;", "unexpected pinned ICU data size"};
+            std::vector<std::byte> data(dexvm::kIcu51CommonDataSize);
+            std::size_t offset = 0;
+            while (offset < data.size()) {
+                const auto count = fs.Read(fd, std::span(data).subspan(offset));
+                if (!count) throw dexvm::VmJavaThrow{"Ljava/lang/UnsatisfiedLinkError;", "truncated pinned ICU data"};
+                offset += count;
+            }
+            return data;
+        } catch (const VfsError& error) {
+            throw dexvm::VmJavaThrow{"Ljava/lang/UnsatisfiedLinkError;", error.what()};
+        }
     };
     services.runtime_load = android_intrinsics::PlatformSystemLoadHandler(context);
     services.runtime_load_library = android_intrinsics::PlatformSystemLoadLibraryHandler(context);

@@ -109,48 +109,6 @@ std::optional<dx::CoreIntrinsicServices::Passwd> ReadGuestPasswd(dx::Interpreter
                                              static_cast<std::int32_t>(word(12)), string(16), string(20)};
 }
 
-std::string ReadGuestIcuVersion(dx::Interpreter& vm, const Context& context,
-                                dx::CoreIntrinsicServices::IcuVersion kind) {
-    using enum dx::CoreIntrinsicServices::IcuVersion;
-    if (!context->session)
-        throw dx::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;", "guest ICU is unavailable"};
-    auto& process = context->session->Process();
-    const bool status = kind == cldr;
-    const auto* soname = status ? "libicui18n.so" : "libicuuc.so";
-    const auto* symbol = status            ? "ulocdata_getCLDRVersion_51"
-                         : kind == library ? "u_getVersion_51"
-                                           : "u_getUnicodeVersion_51";
-    const auto function = process.FindLibraryExport(soname, symbol);
-    if (!function)
-        throw dx::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;", "guest ICU version export is unavailable"};
-    const auto memory = process.GuestMemoryAccess();
-    const auto storage = memory.allocate(8);
-
-    struct Release final {
-        const dx::GuestMemoryAccess& memory;
-        memory::GuestAddress address;
-
-        ~Release() { memory.release(address, 8); }
-    } release{memory, storage};
-
-    const std::array<std::byte, 8> zero{};
-    memory.write(storage, zero);
-    static_cast<void>(
-        InvokePropertySource(vm, context, *function, {storage.Value(), status ? storage.Add(4).Value() : 0}));
-    if (status && static_cast<std::int32_t>(ReadPropertyWord(memory, storage.Add(4))) > 0)
-        throw dx::VmJavaThrow{"Ljava/lang/IllegalStateException;", "guest ICU version query failed"};
-    std::array<std::byte, 4> bytes{};
-    memory.read(storage, bytes);
-    std::size_t end = bytes.size();
-    while (end > 2 && bytes[end - 1] == std::byte{})
-        --end;
-    std::string version;
-    for (std::size_t i = 0; i < end; ++i) {
-        if (i) version += '.';
-        version += std::to_string(std::to_integer<unsigned>(bytes[i]));
-    }
-    return version;
-}
 
 namespace {
 

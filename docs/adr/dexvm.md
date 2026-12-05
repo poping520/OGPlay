@@ -10,6 +10,7 @@
 - [ADR-0152 · Java primitive/String 的稳定 guest backing](#adr-0152)
 - [ADR-0167 · Locale 的 ROM Java 归属与单一设备语言地区](#adr-0167)
 - [ADR-0172 · Dalvik 堆默认值对齐 API19 1 GB 设备档位](#adr-0172)
+- [ADR-0175 · ICU native 下沉宿主与按 ROM 基座固定的宿主 ICU](#adr-0175)
 
 <a id="adr-0017"></a>
 
@@ -96,7 +97,7 @@ SNI、链验证、HTTPS 主机名验证与 network_policy 分别生效。会话�
 OGPlayKeyStore 的 BKS 条目、格式与 SPI 状态留在 Java 对象图，持久化只经调用方流/VFS。
 这是必须向 JCA 返回 guest SPI 对象的适配边界，不引入宿主条目影子表或 BouncyCastle 运行时。
 密码 native 的资源为 per-VM 类型化逻辑 token，接入 GC/teardown；guest 不持宿主指针或 FD。
-统一 libogplay_jni.so 只包含 ICU/ZIP 桥，JNI_OnLoad 归 ICU 侧；它不链接 libcrypto/libssl。
+统一 libogplay_jni.so 只包含 ZIP 桥，JNI_OnLoad 归 ZIP 侧；它不链接 ICU 或 libcrypto/libssl。
 可追溯的原版 ARM libcrypto/libssl 仍在 payload 中供游戏 native 库自行加载。
 
 AndroidKeyStore、通用 PKIX、撤销联网、SSLEngine 和 server TLS 不在支持范围；非 RSA
@@ -213,9 +214,9 @@ allocateDirect 创建真实 byte[] 并与所有 NIO view 共享地址/GC；JNI �
 
 java.util.Locale 的字段、常量、构造、默认值及 setDefault、显示名、ISO3、枚举和复制协议
 统一执行 AOSP android-4.4.4_r2.0.1 core.jar 原版 Java；删除宿主 Locale intrinsic 与 ISO3 注入。
-ICU 准入扩展至显示语言/国家/变体、ISO3 语言/国家及可用区域枚举，仍只使用固定 guest ICU51
-C ABI 与同一 icudt51l.dat；未知代码、空串和 MissingResourceException 决策保持 ROM 语义。
-未准入 native 仍逐签名明确失败，不引入宿主 ICU 或 ICU C++ ABI。
+ICU 准入扩展至显示语言/国家/变体、ISO3 语言/国家及可用区域枚举，使用固定 ICU 51.1 与同一
+icudt51l.dat（guest/宿主归属见 ADR-0175）；未知代码、空串和 MissingResourceException 决策保持
+ROM 语义。未准入 native 仍逐签名明确失败。
 
 DexVmAndroidContext 的 locale_language（默认 en）和 locale_region（默认 US）是唯一设备事实。
 对齐 AndroidRuntime.readLocale 的两个字符语言/地区输入：仅接受小写两字母语言及大写两字母地区，
@@ -259,3 +260,43 @@ VMRuntime.getRuntime().clearGrowthLimit()，将活动上限放开至 maximum。
 普通应用 maxMemory=96 MiB，largeHeap 为 256 MiB；getMemoryClass 始终 96，
 getLargeMemoryClass 为 256。Native guest 内存不纳入 Java 堆上限。
 跨游戏 OOM 需保留分配栈与所需大小并停止，不能静默回退旧档位；不改变 1 GiB 设备事实。
+
+<a id="adr-0175"></a>
+
+## ADR-0175 · ICU native 下沉宿主与按 ROM 基座固定的宿主 ICU
+
+- 状态：Accepted；按用户决定落实 AGENTS.md 的“guest 层做薄”。
+- 日期：2026-12-05
+
+### 背景
+
+ROM libcore 的 ICU native 原由 libogplay_jni.so 的 guest C 桥调用 guest ICU51，经 ARM 翻译执行；
+NativeBreakIterator 等族未准入，Zenonia 4 的字体初始化因此失败。断词规则、字典、排序与资源包
+的数据格式随 ICU 版本变化，ICU 只能可靠读取同版本数据；通用新版 ICU 需另带数据并偏离 ROM 行为。
+
+### 决定
+
+宿主 ICU 版本绑定 ROM 基座。API19 使用与 ROM 同源的 ICU 51.1（AOSP android-4.4.4_r2.0.1
+external/icu4c，U_ICU_VERSION 51.1.0.1，无源码补丁）；以后的基座使用其自带版本（如 Android 9 的
+60.2），各版本以 ICU 自带的符号后缀与 `icu_NN` 命名空间在同一二进制共存。不使用宿主系统 ICU
+（libicucore、icu.dll、Android 系统 ICU），不为上游修复升级版本。
+
+SDK 由固定预编译 submodule `third_party/icu-prebuilt`（OGPlay-icu-prebuilt）按“ICU 版本 × 平台”
+提供静态库与 manifest，四个受支持宿主必需，缺失或校验失败在配置期失败。消费方定义
+U_STATIC_IMPLEMENTATION 与 U_USING_ICU_NAMESPACE=0，保持版本改名；UChar 为 uint16_t。
+
+SDK 不带数据。宿主只读 ROM 自带的 `/system/usr/icu/icudt51l.dat`（经 guest VFS），校验后在任何
+ICU 调用前以 udata_setCommonData 安装并设 UDATA_NO_FILES；数据进程内只装一次，存活至进程结束。
+默认 locale 与时区由模拟设备状态推导后显式设置，不读宿主 LANG、TZ 或系统 locale。
+
+新准入的 ICU native 族一律由宿主 C++ 实现，行为以 API19 libcore native 源码为准，可直接使用
+ICU C++ API。资源为 per-VM 类型化逻辑 token，接入 GC/teardown，guest 不持宿主指针。
+libogplay_jni.so 的存量 ICU 族已逐族迁到宿主，以迁移前后的同组定向测试验证；guest ICU
+代码与注册已删除，同一族不双轨，libogplay_jni.so 仅含 ZIP 桥。未准入 native 仍按
+[ADR-0147](#adr-0147) 逐签名明确失败。
+
+### 后果
+
+宿主使用原 guest 桥同一 ICU 版本和同一份 ROM 数据；guest ICU 及其 STLport/gabi++ 依赖库已从 payload 移除，游戏加载会明确失败；ROM ICU 数据仍随包。ICU 51 上游安全修复不回移；
+输入来自同进程游戏，信任边界不变。新增基座须同时提供对应版本 SDK 与该基座的 native 族；
+按基座划分的 native 实现不跨版本复用，版本无关的只有数据安装、token 与异常映射等接入层。

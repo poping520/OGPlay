@@ -34,7 +34,7 @@ std::vector<IntrinsicClassDecl> CoreIntrinsicCatalog(CoreIntrinsicServices servi
     };
 
     AppendJavaMath(catalog);
-    AppendJavaLangWrapperNatives(catalog);
+    AppendJavaLangWrapperNatives(catalog, services);
     AppendJavaIoStreams(catalog);
     AppendJavaIoFiles(catalog);
     AppendJavaUtilZip(catalog);
@@ -42,11 +42,11 @@ std::vector<IntrinsicClassDecl> CoreIntrinsicCatalog(CoreIntrinsicServices servi
     catalog.push_back(Declare_java_lang_Throwable_Natives());
 
     AppendJavaNetPlatform(catalog, services);
-    AppendJavaNio(catalog, services.guest_icu_converters);
+    AppendJavaNio(catalog);
     AppendJavaIcu(catalog, services);
     AppendJavaCrypto(catalog);
-    catalog.push_back(Declare_java_util_regex_Pattern_Natives());
-    catalog.push_back(Declare_java_util_regex_Matcher_Natives());
+    catalog.push_back(Declare_java_util_regex_Pattern_Natives(services));
+    catalog.push_back(Declare_java_util_regex_Matcher_Natives(services));
     AppendJavaConcurrent(catalog, services);
     AppendJavaXml(catalog);
 

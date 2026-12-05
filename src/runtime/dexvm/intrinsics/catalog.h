@@ -16,13 +16,13 @@ std::vector<std::byte> EncodeCharset(std::u16string_view text, const std::string
 
 void AppendJavaCrypto(std::vector<IntrinsicClassDecl>& catalog);
 void AppendJavaMath(std::vector<IntrinsicClassDecl>& catalog);
-void AppendJavaLangWrapperNatives(std::vector<IntrinsicClassDecl>& catalog);
+void AppendJavaLangWrapperNatives(std::vector<IntrinsicClassDecl>& catalog, const CoreIntrinsicServices& services);
 void AppendJavaIoStreams(std::vector<IntrinsicClassDecl>& catalog);
 void AppendJavaIoFiles(std::vector<IntrinsicClassDecl>& catalog);
 void AppendJavaUtilZip(std::vector<IntrinsicClassDecl>& catalog);
 void AppendJavaIcu(std::vector<IntrinsicClassDecl>& catalog, const CoreIntrinsicServices& services);
 void AppendJavaConcurrent(std::vector<IntrinsicClassDecl>& catalog, const CoreIntrinsicServices& services);
-void AppendJavaNio(std::vector<IntrinsicClassDecl>& catalog, bool guest_icu_converters);
+void AppendJavaNio(std::vector<IntrinsicClassDecl>& catalog);
 void AppendJavaNetPlatform(std::vector<IntrinsicClassDecl>& catalog, const CoreIntrinsicServices& services);
 void AppendJavaXml(std::vector<IntrinsicClassDecl>& catalog);
 
@@ -50,7 +50,7 @@ void AppendJavaXml(std::vector<IntrinsicClassDecl>& catalog);
 [[nodiscard]] IntrinsicClassDecl Declare_java_lang_reflect_Constructor_Natives();
 [[nodiscard]] IntrinsicClassDecl Declare_java_lang_reflect_Field_Natives();
 [[nodiscard]] IntrinsicClassDecl Declare_java_lang_reflect_Array_Natives();
-[[nodiscard]] IntrinsicClassDecl Declare_java_util_regex_Pattern_Natives();
-[[nodiscard]] IntrinsicClassDecl Declare_java_util_regex_Matcher_Natives();
+[[nodiscard]] IntrinsicClassDecl Declare_java_util_regex_Pattern_Natives(const CoreIntrinsicServices& services);
+[[nodiscard]] IntrinsicClassDecl Declare_java_util_regex_Matcher_Natives(const CoreIntrinsicServices& services);
 
 }  // namespace ogplay::runtime::dexvm::intrinsics

@@ -22,6 +22,7 @@
 #include "ogplay/runtime/dexvm/class_loader_facade.h"
 #include "ogplay/runtime/dexvm/big_int_runtime.h"
 #include "intrinsics/conscrypt/runtime.h"
+#include "intrinsics/icu/runtime.h"
 #include "ogplay/runtime/dexvm/io_runtime.h"
 #include "ogplay/runtime/dexvm/guest_memory.h"
 #include "ogplay/runtime/dexvm/nio_buffer_access.h"
@@ -142,6 +143,7 @@ public:
     std::unordered_map<std::uint32_t, VmObjectRef> enum_constant_arrays;
     BigIntRuntime big_ints;
     ConscryptRuntime conscrypt;
+    IcuRuntime icu;
 
     struct GuestNativeResource final {
         VmMethodId cleanup;

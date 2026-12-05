@@ -27,10 +27,6 @@
     {
      "title": "libstdc++.so.txt",
      "path": "android/19/notices/libstdc++.so.txt"
-    },
-    {
-     "title": "libgabi++.so.txt",
-     "path": "android/19/notices/libgabi++.so.txt"
     }
    ]
   },
@@ -45,20 +41,6 @@
     {
      "title": "libcrypto.so.txt",
      "path": "android/19/notices/libcrypto.so.txt"
-    }
-   ]
-  },
-  {
-   "id": "stlport",
-   "name": "STLport",
-   "version": "",
-   "url": "https://sourceforge.net/projects/stlport",
-   "license": null,
-   "parent": "aosp",
-   "notices": [
-    {
-     "title": "libstlport.so.txt",
-     "path": "android/19/notices/libstlport.so.txt"
     }
    ]
   },

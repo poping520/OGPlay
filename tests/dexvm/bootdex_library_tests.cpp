@@ -82,13 +82,14 @@ TEST_CASE("DVM-87 Arrays primitive algorithms are deterministic") {
               .value.AsInt() == 2);
 }
 
-TEST_CASE("API19 regex requires the guest ICU bridge") {
+TEST_CASE("API19 regex runs host ICU without a guest JNI bridge") {
     for (const auto backend : ogplay::test::InterpreterBackends()) {
         Dvm87Vm fixture(backend);
-        CHECK_THROWS_AS(static_cast<void>(fixture.Static("Ljava/util/regex/Pattern;", "compile",
-                                                         "(Ljava/lang/String;)Ljava/util/regex/Pattern;",
-                                                         {VmValue::Ref(fixture.vm.NewStringUtf8("a+"))})),
-                        DexVmError);
+        const auto result =
+            fixture.Static("Ljava/util/regex/Pattern;", "compile", "(Ljava/lang/String;)Ljava/util/regex/Pattern;",
+                           {VmValue::Ref(fixture.vm.NewStringUtf8("a+"))});
+        Dvm87Vm::RequireOk(result);
+        CHECK(result.value.ref.IsValid());
     }
 }
 

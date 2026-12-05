@@ -882,7 +882,9 @@ TEST_CASE("Java Posix stat lstat and fstat share VFS file identities") {
                 const auto stat = vm.CallOn(posix, method, "(Ljava/lang/String;)Llibcore/io/StructStat;",
                                             {VmValue::Ref(vm.interpreter.NewStringUtf8(spelling))})
                                       .ref;
-                CHECK(identity(stat) == identities[i]);
+                const auto actual = identity(stat);
+                CHECK(actual.first == identities[i].first);
+                CHECK(actual.second == identities[i].second);
             }
             vm.CallOn(posix, "close", "(Ljava/io/FileDescriptor;)V", {VmValue::Ref(fd)});
         }

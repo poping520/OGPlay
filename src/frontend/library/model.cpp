@@ -783,7 +783,9 @@ std::vector<LibraryEntry> LibraryStore::LoadEntries() const {
         if (!std::filesystem::exists(iterator->path() / kInstanceFile) &&
             std::filesystem::is_directory(LibraryStoragePath(iterator->path())))
             continue;
-        LibraryEntry entry{.key = key, .directory = iterator->path()};
+        LibraryEntry entry;
+        entry.key = key;
+        entry.directory = iterator->path();
         try {
             auto metadata = DecodeMetadata(ReadText(iterator->path() / kInstanceFile));
             const auto expected_prefix = metadata.package + "-";

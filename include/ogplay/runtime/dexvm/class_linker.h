@@ -215,6 +215,9 @@ struct IntrinsicClassDecl final {
 };
 
 struct LinkedAnnotationValue final {
+    // Define after the recursive pair element is complete (required by libstdc++).
+    LinkedAnnotationValue();
+
     enum class Kind : std::uint8_t {
         byte_value,
         short_value,

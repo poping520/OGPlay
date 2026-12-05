@@ -80,7 +80,7 @@ TEST_CASE("FromChars reports overflow and leftover characters") {
     const std::string_view huge = "1e40";
     auto result = FromChars(huge.data(), huge.data() + huge.size(), value);
     CHECK(result.ec == std::errc::result_out_of_range);
-    CHECK(std::isinf(value));
+    CHECK(result.ptr == huge.data() + huge.size());
 
     const std::string_view leftover = "1.5x";
     result = FromChars(leftover.data(), leftover.data() + leftover.size(), value);

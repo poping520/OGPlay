@@ -100,7 +100,9 @@ public:
                                      }
                                  },
                                  [this](std::int32_t fd) { vfs_.Close(fd); }},
-                     .ledger = &ledger_}),
+                     .ledger = &ledger_,
+                     .gl_vendor = {},
+                     .gl_renderer = {}}),
           dispatcher_(CreateAndroidArmSyscallDispatcher(ledger_)), threads_([this] {
               auto result = std::make_unique<cpu::DynarmicCpu>(memory_bus_, execution_context_);
               result->SetHostCallHook(boundary_.FastHostCallHook());

@@ -1,5 +1,7 @@
 #include "ogplay/hal/host_tls.h"
 #include "ogplay/hal/clock.h"
+#include "ogplay/hal/host_environment.h"
+#include "ogplay/core/logger.h"
 
 #include <algorithm>
 #include <array>
@@ -442,12 +444,62 @@ void LoadCertificateDirectory(X509_STORE* store, const std::filesystem::path& di
 X509_STORE* SystemStore() {
     static X509_STORE* store = [] {
         auto* created = X509_STORE_new();
-        for (const auto* directory : {"/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts",
-                                      "/etc/ssl/certs", "/etc/pki/tls/certs"})
-            LoadCertificateDirectory(created, directory);
-        for (const auto* bundle :
+        if (!created) throw std::runtime_error("failed to create system certificate store");
+        std::string sources;
+        const auto record = [&](const std::string& source) {
+            if (!sources.empty()) sources += ";";
+            sources += source;
+        };
+        const auto directory = [&](const std::string& path) {
+            const auto before = sk_X509_OBJECT_num(X509_STORE_get0_objects(created));
+            LoadCertificateDirectory(created, path);
+            if (sk_X509_OBJECT_num(X509_STORE_get0_objects(created)) > before) record(path);
+        };
+        const auto bundle = [&](const std::string& path) {
+            const bool loaded = X509_STORE_load_file(created, path.c_str()) == 1;
+            if (loaded) record(path);
+            ERR_clear_error();
+            return loaded;
+        };
+#if defined(__ANDROID__)
+        for (const auto* path : {"/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts",
+                                 "/etc/ssl/certs", "/etc/pki/tls/certs"})
+            directory(path);
+        for (const auto* path :
              {"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem"})
-            X509_STORE_load_file(created, bundle);
+            bundle(path);
+#else
+        bool loaded_bundle{};
+        if (const auto file = HostEnvironmentValue("SSL_CERT_FILE"); file && !file->empty())
+            loaded_bundle = bundle(*file);
+        if (const auto directories = HostEnvironmentValue("SSL_CERT_DIR")) {
+            std::size_t start{};
+            while (start < directories->size()) {
+                const auto end = directories->find(':', start);
+                const auto path = directories->substr(start, end - start);
+                if (!path.empty()) directory(path);
+                if (end == std::string::npos) break;
+                start = end + 1;
+            }
+        }
+        if (!loaded_bundle)
+            for (const auto* path :
+                 {"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem",
+                  "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", "/etc/ssl/ca-bundle.pem"})
+                if (bundle(path)) {
+                    loaded_bundle = true;
+                    break;
+                }
+        if (!loaded_bundle) {
+            directory("/etc/ssl/certs");
+            directory("/etc/pki/tls/certs");
+        }
+#endif
+        static core::Logger logger;
+        logger.AddSink(std::make_shared<core::ConsoleSink>());
+        logger.Write(core::LogLevel::info, "hal.tls.roots", "loaded system trust roots", {},
+                     {{"count", static_cast<std::uint64_t>(sk_X509_OBJECT_num(X509_STORE_get0_objects(created)))},
+                      {"sources", sources}});
         ERR_clear_error();
         return created;
     }();

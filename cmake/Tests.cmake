@@ -77,6 +77,7 @@ set(OGPLAY_TEST_SOURCES
     tests/hal/from_chars_tests.cpp
     tests/hal/audio_output_tests.cpp
     tests/hal/host_environment_tests.cpp
+    tests/hal/host_network_tests.cpp
     tests/hal/service_contract_tests.cpp
     tests/hal/thread_tests.cpp
     tests/hal/window_input_tests.cpp

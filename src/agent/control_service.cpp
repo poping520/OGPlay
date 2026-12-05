@@ -166,8 +166,12 @@ std::string RpcError(const std::optional<core::JsonValue> id, const int code, co
 ControlService::ControlService(core::CapabilityLedger& ledger, core::Logger& logger, session::Session& session,
                                const core::GpuStateProvider* const gpu, std::shared_ptr<DashboardService> dashboard)
     : ledger_(ledger), logger_(logger), session_(session), gpu_(gpu), dashboard_(std::move(dashboard)) {
-    if (!dashboard_)
-        dashboard_ = std::make_shared<DashboardService>(DashboardSources{.logger = &logger, .ledger = &ledger});
+    if (!dashboard_) {
+        DashboardSources sources;
+        sources.logger = &logger;
+        sources.ledger = &ledger;
+        dashboard_ = std::make_shared<DashboardService>(std::move(sources));
+    }
 }
 
 ControlResponse ControlService::RequestDashboard(std::string_view method, core::JsonValue params) {

@@ -226,13 +226,15 @@ constexpr float kPlateInset = 100.0F / 1024.0F, kPlateRadius = 185.0F / 824.0F;
 }
 
 [[nodiscard]] Canvas Plated(const Canvas& art, const int n) {
-    const float inset = n * kPlateInset, body = n - 2.0F * inset;
+    const float inset = static_cast<float>(n) * kPlateInset, body = static_cast<float>(n) - 2.0F * inset;
     const int side = static_cast<int>(std::lround(body));
     Canvas layer(n, n);
     Over(layer, Resize(art, side, side), static_cast<int>(std::lround(inset)), static_cast<int>(std::lround(inset)));
-    ApplyMask(layer, RoundedRect(n, n, inset, inset, n - inset, n - inset, body * kPlateRadius));
+    ApplyMask(layer, RoundedRect(n, n, inset, inset, static_cast<float>(n) - inset, static_cast<float>(n) - inset,
+                                 body * kPlateRadius));
     Canvas canvas(n, n);
-    DropShadow(canvas, layer, n * 10.0F / 512.0F, static_cast<int>(std::lround(n * 8.0F / 512.0F)), 0.35F);
+    DropShadow(canvas, layer, static_cast<float>(n) * 10.0F / 512.0F,
+               static_cast<int>(std::lround(static_cast<float>(n) * 8.0F / 512.0F)), 0.35F);
     Over(canvas, layer, 0, 0);
     return canvas;
 }
@@ -242,26 +244,28 @@ constexpr float kPlateInset = 100.0F / 1024.0F, kPlateRadius = 185.0F / 824.0F;
 #if defined(_WIN32)
     const int size = static_cast<int>(std::lround(n * 0.42F));
 #else
-    const int size = static_cast<int>(std::lround(n * 0.40F));
+    const int size = static_cast<int>(std::lround(static_cast<float>(n) * 0.40F));
 #endif
     Canvas disc(size, size);
-    const auto round = RoundedRect(size, size, 0.0F, 0.0F, static_cast<float>(size), static_cast<float>(size), size / 2.0F);
+    const auto round = RoundedRect(size, size, 0.0F, 0.0F, static_cast<float>(size), static_cast<float>(size),
+                                   static_cast<float>(size) / 2.0F);
     for (std::size_t i = 0; i < round.size(); ++i)
         for (int c = 0; c < 4; ++c)
             disc.pixels[i * 4U + U(c)] = round[i];
-    const int mark = static_cast<int>(std::lround(size * 0.72F));
+    const int mark = static_cast<int>(std::lround(static_cast<float>(size) * 0.72F));
     Over(disc, Resize(cartridge, mark, mark), (size - mark) / 2, (size - mark) / 2 + size / 40);
-    const float inset = n * kPlateInset;
+    const float inset = static_cast<float>(n) * kPlateInset;
     Canvas layer(n, n);
 #if defined(_WIN32)
     // Keep the full badge inside the canvas as the game plate grows towards the edges.
     const int offset = static_cast<int>(std::lround(std::min(n - inset - size * 0.80F, n - size - n / 64.0F)));
     Over(layer, disc, offset, offset);
 #else
-    Over(layer, disc, static_cast<int>(std::lround(n - inset - size * 0.80F)),
-         static_cast<int>(std::lround(n - inset - size * 0.80F)));
+    Over(layer, disc, static_cast<int>(std::lround(static_cast<float>(n) - inset - static_cast<float>(size) * 0.80F)),
+         static_cast<int>(std::lround(static_cast<float>(n) - inset - static_cast<float>(size) * 0.80F)));
 #endif
-    DropShadow(canvas, layer, n * 8.0F / 512.0F, static_cast<int>(std::lround(n * 5.0F / 512.0F)), 0.45F);
+    DropShadow(canvas, layer, static_cast<float>(n) * 8.0F / 512.0F,
+               static_cast<int>(std::lround(static_cast<float>(n) * 5.0F / 512.0F)), 0.45F);
     Over(canvas, layer, 0, 0);
     return canvas;
 }
@@ -286,22 +290,25 @@ constexpr float kPlateInset = 100.0F / 1024.0F, kPlateRadius = 185.0F / 824.0F;
 #if defined(_WIN32)
     const int width = static_cast<int>(std::lround(n * 0.98F));
 #else
-    const int width = static_cast<int>(std::lround(n * 0.86F));
+    const int width = static_cast<int>(std::lround(static_cast<float>(n) * 0.86F));
 #endif
-    const int height = static_cast<int>(std::lround(static_cast<float>(cradle.height) * width / cradle.width));
+    const int height = static_cast<int>(
+        std::lround(static_cast<float>(cradle.height) * static_cast<float>(width) / static_cast<float>(cradle.width)));
     const Canvas base = Resize(cradle, width, height);
-    const int bx = (n - width) / 2, by = n - height - static_cast<int>(std::lround(n * 0.05F));
-    const int side = static_cast<int>(std::lround(width * 0.74F));
+    const int bx = (n - width) / 2, by = n - height - static_cast<int>(std::lround(static_cast<float>(n) * 0.05F));
+    const int side = static_cast<int>(std::lround(static_cast<float>(width) * 0.74F));
     Canvas card = Resize(art, side, side);
-    ApplyMask(card, RoundedRect(side, side, 0.0F, 0.0F, static_cast<float>(side), static_cast<float>(side), side * kPlateRadius));
+    ApplyMask(card, RoundedRect(side, side, 0.0F, 0.0F, static_cast<float>(side), static_cast<float>(side),
+                                static_cast<float>(side) * kPlateRadius));
     // Back rim behind the card, front face over its lower edge: the card reads as inserted into the base.
-    const int front_top = static_cast<int>(std::lround(height * 0.30F));
+    const int front_top = static_cast<int>(std::lround(static_cast<float>(height) * 0.30F));
     Canvas layer(n, n);
     Over(layer, Crop(base, 0, 0, width, front_top), bx, by);
-    Over(layer, card, (n - side) / 2, by + static_cast<int>(std::lround(height * 0.55F)) - side);
+    Over(layer, card, (n - side) / 2, by + static_cast<int>(std::lround(static_cast<float>(height) * 0.55F)) - side);
     Over(layer, Crop(base, 0, front_top, width, height), bx, by + front_top);
     Canvas canvas(n, n);
-    DropShadow(canvas, layer, n * 10.0F / 512.0F, static_cast<int>(std::lround(n * 8.0F / 512.0F)), 0.35F);
+    DropShadow(canvas, layer, static_cast<float>(n) * 10.0F / 512.0F,
+               static_cast<int>(std::lround(static_cast<float>(n) * 8.0F / 512.0F)), 0.35F);
     Over(canvas, layer, 0, 0);
     return canvas;
 }

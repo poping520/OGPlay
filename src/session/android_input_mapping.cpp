@@ -108,20 +108,21 @@ std::optional<runtime::AndroidBoundaryInput> MapAndroidInput(
             .unicode_char = UnicodeChar(event),
             .meta_state = AndroidMetaState(event.key_modifiers),
             .repeat_count = event.repeat ? 1 : 0,
-            .event_time_ms = static_cast<std::int64_t>(
-                event.timestamp_ns / 1'000'000U),
+            .event_time_ms = static_cast<std::int64_t>(event.timestamp_ns / 1'000'000U),
+            .pointers = {},
+            .history = {},
         };
     }
     if (event.type == hal::InputEventType::pointer_motion ||
         event.type == hal::InputEventType::pointer_button) {
         return runtime::AndroidBoundaryInput{
-            .type = event.type == hal::InputEventType::pointer_motion
-                        ? Type::pointer_motion
-                        : Type::pointer_button,
+            .type = event.type == hal::InputEventType::pointer_motion ? Type::pointer_motion : Type::pointer_button,
             .code = event.code,
             .x = event.x,
             .y = event.y,
             .pressed = event.pressed,
+            .pointers = {},
+            .history = {},
         };
     }
     return std::nullopt;
@@ -159,6 +160,8 @@ runtime::AndroidBoundaryInput MapAndroidKey(const input::AndroidKeyOutput& key) 
         .pressed = key.pressed,
         .device_id = static_cast<std::int32_t>(key.device_id),
         .meta_state = AndroidMetaState(key.modifiers),
+        .pointers = {},
+        .history = {},
     };
 }
 

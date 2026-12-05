@@ -46,7 +46,8 @@ void Validate(const WindowAttributes& a) {
 }  // namespace
 
 bool WindowRect::Contains(float x, float y) const {
-    return x >= left && y >= top && x < right && y < bottom;
+    return x >= static_cast<float>(left) && y >= static_cast<float>(top) && x < static_cast<float>(right) &&
+           y < static_cast<float>(bottom);
 }
 
 bool WindowRect::Covers(WindowRect b) const {
@@ -106,8 +107,8 @@ WindowRect WindowSystem::Layout(const WindowAttributes& a, int requested_width, 
     const auto w = dimension(a.width, requested_width, container.Width());
     const auto h = dimension(a.height, requested_height, container.Height());
     int x = container.left, y = container.top;
-    const auto dx = a.x + static_cast<int>(a.horizontal_margin * container.Width());
-    const auto dy = a.y + static_cast<int>(a.vertical_margin * container.Height());
+    const auto dx = a.x + static_cast<int>(a.horizontal_margin * static_cast<float>(container.Width()));
+    const auto dy = a.y + static_cast<int>(a.vertical_margin * static_cast<float>(container.Height()));
     switch (a.gravity & 7) {
     case 1: x += (container.Width() - w) / 2 + dx; break;
     case 5: x = container.right - w - dx; break;
@@ -451,10 +452,10 @@ WindowInputDelivery WindowSystem::Deliver(WindowId id, const AndroidBoundaryInpu
     auto event = input;
     const auto& frame = Require(id).frame;
     if (event.type != AndroidBoundaryInputType::key) {
-        event.x -= frame.left;
-        event.y -= frame.top;
-        event.x_offset -= frame.left;
-        event.y_offset -= frame.top;
+        event.x -= static_cast<float>(frame.left);
+        event.y -= static_cast<float>(frame.top);
+        event.x_offset -= static_cast<float>(frame.left);
+        event.y_offset -= static_cast<float>(frame.top);
     }
     return {id, std::move(event)};
 }
@@ -483,7 +484,8 @@ std::vector<WindowInputDelivery> WindowSystem::Dispatch(const AndroidBoundaryInp
             const auto& w = Require(id);
             if (!Visible(id) || !w.input_channel || (w.attrs.flags & kNotTouchable)) continue;
             bool inside = w.frame.Contains(event.x, event.y);
-            const auto local_x = event.x - w.frame.left, local_y = event.y - w.frame.top;
+            const auto local_x = event.x - static_cast<float>(w.frame.left),
+                       local_y = event.y - static_cast<float>(w.frame.top);
             if (inside && w.touchable == 3)
                 inside = std::ranges::any_of(w.touchable_region,
                                              [&](const auto& r) { return r.Contains(local_x, local_y); });

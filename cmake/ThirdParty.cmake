@@ -381,8 +381,7 @@ elseif(APPLE)
 endif()
 message(STATUS "ogplay_ffmpeg: ${_ffmpeg_platform} (FFmpeg ${_ffmpeg_manifest_ffmpeg_commit})")
 
-# OpenSSL 3.5 LTS static SDK is required for every supported host. Linux must
-# provide its packaged SDK when its build returns.
+# OpenSSL 3.5 LTS static SDK is required for every supported host.
 set(OGPLAY_OPENSSL_SDK_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/third_party/openssl-prebuilt"
     CACHE PATH "Root of the platform-partitioned OpenSSL static SDK")
 if(WIN32)

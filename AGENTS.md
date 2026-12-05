@@ -31,8 +31,10 @@ Windows WebView2、Android 宿主 WebView）在游戏进程内离屏渲染并执
 
 ## 架构规则
 
-- 当前版本只编译 macOS、Windows、Android 宿主；保留 Linux 平台实现与映射供后续版本使用。
-  不为未编译平台缺少的依赖引入可用性宏、降级桩或“不可用时失败”分支；第三方 SDK
+- 受编译宿主是 macOS、Windows、Android、Linux x64；Linux 基线为 Ubuntu 24.04、glibc ≥ 2.38、
+  Clang 加系统 libstdc++，本体与全部 prebuilt 同基线构建，不随包携带 libstdc++。
+  Linux 当前只提供 CLI 与核心运行时，GUI 与 guest WebView 引擎待后续阶段。
+  不为缺失依赖引入可用性宏、降级桩或“不可用时失败”分支；第三方 SDK
   对受支持宿主是必需依赖，缺失即在配置期失败。
 - ROM 类整类原样运行，宿主只实现 native 和服务接口；不替换 ROM 类，也不用 intrinsic
   覆盖 ROM 的非 native 方法。现存的替换和覆盖按阶段计划移除，新代码不得再引入。

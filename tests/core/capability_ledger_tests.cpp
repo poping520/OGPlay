@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include <stdexcept>
 
 #include "ogplay/core/capability_ledger.h"
 

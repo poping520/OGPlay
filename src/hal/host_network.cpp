@@ -25,6 +25,9 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
+#if defined(__GLIBC__)
+#include <signal.h>
+#endif
 
 namespace ogplay::hal {
 namespace {
@@ -669,6 +672,67 @@ public:
         CFHostUnscheduleFromRunLoop(host, loop, kCFRunLoopDefaultMode);
         CFHostSetClient(host, nullptr, nullptr);
         CFRelease(host);
+        return result;
+#elif defined(__GLIBC__)
+        HostResolveResult result;
+        if (cancelled()) return result;
+
+        struct Resolution {
+            std::string name;
+            addrinfo hints{};
+            gaicb request{};
+
+            ~Resolution() {
+                if (request.ar_result) ::freeaddrinfo(request.ar_result);
+            }
+        };
+
+        auto state = std::make_shared<Resolution>();
+        state->name = name;
+        state->hints.ai_family = AF_UNSPEC;
+        state->hints.ai_socktype = SOCK_STREAM;
+        state->hints.ai_flags = AI_CANONNAME;
+        state->request.ar_name = state->name.c_str();
+        state->request.ar_request = &state->hints;
+        // glibc cannot cancel an NSS query already in progress. Its completion
+        // notification owns the request until then, without keeping the caller
+        // or an OGPlay worker thread alive after cancellation.
+        auto* completion = new std::shared_ptr<Resolution>(state);
+        sigevent notification{};
+        notification.sigev_notify = SIGEV_THREAD;
+        notification.sigev_value.sival_ptr = completion;
+        notification.sigev_notify_function = [](sigval value) {
+            delete static_cast<std::shared_ptr<Resolution>*>(value.sival_ptr);
+        };
+        gaicb* requests[]{&state->request};
+        if (::getaddrinfo_a(GAI_NOWAIT, requests, 1, &notification) != 0) {
+            delete completion;
+            return result;
+        }
+        const gaicb* pending[]{&state->request};
+        while (::gai_error(&state->request) == EAI_INPROGRESS) {
+            if (cancelled()) {
+                ::gai_cancel(&state->request);
+                return result;
+            }
+            const timespec interval{0, 10'000'000};
+            ::gai_suspend(pending, 1, &interval);
+        }
+        if (cancelled()) {
+            ::gai_cancel(&state->request);
+            return result;
+        }
+        if (::gai_error(&state->request) != 0) return result;
+        for (auto* entry = state->request.ar_result; entry; entry = entry->ai_next) {
+            if (entry->ai_canonname && result.canonical_name.empty()) result.canonical_name = entry->ai_canonname;
+            if (!entry->ai_addr) continue;
+            if (auto address = FromNative(entry->ai_addr)) {
+                address->port = 0;
+                if (std::find(result.addresses.begin(), result.addresses.end(), *address) == result.addresses.end())
+                    result.addresses.push_back(*address);
+            }
+        }
+        result.found = !result.addresses.empty();
         return result;
 #else
         return HostNetwork::ResolveCancellable(name, cancelled);

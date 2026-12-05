@@ -624,7 +624,7 @@ public:
         const auto type = ClassForJniIdentity(identity);
         if (!type) return std::nullopt;
         const auto& linked = linker.Class(*type);
-        JniExternalClassInfo info{.name = linked.descriptor};
+        JniExternalClassInfo info{.name = linked.descriptor, .superclass = {}, .interfaces = {}};
         if (!linked.is_array) return info;
         if (linked.super) info.superclass = JniClassIdentity(*linked.super);
         for (const auto descriptor : {"Ljava/lang/Cloneable;", "Ljava/io/Serializable;"}) {

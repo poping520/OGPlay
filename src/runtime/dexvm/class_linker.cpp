@@ -9,6 +9,8 @@
 #include "ogplay/core/text.h"
 
 namespace ogplay::runtime::dexvm {
+LinkedAnnotationValue::LinkedAnnotationValue() = default;
+
 [[noreturn]] void Fail(const DexVmErrorReason reason, std::string message) {
     throw DexVmError(reason, std::move(message));
 }

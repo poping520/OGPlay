@@ -2927,7 +2927,8 @@ void AddLocalActivityBindingMethods(dx::IntrinsicClassBuilder& builder, const Co
                                .result_code = call.arguments[4].AsInt(),
                                .flags = flags,
                                .ordered = ordered,
-                               .action = action.IsValid() ? vm.StringUtf8(action) : std::string{}};
+                               .action = action.IsValid() ? vm.StringUtf8(action) : std::string{},
+                               .waiting_receiver = {}};
                 context->local_serial_broadcasts.push_back(std::move(item));
                 DispatchNextLocalBroadcast(call, context);
             }

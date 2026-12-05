@@ -12,6 +12,7 @@
 - **ROM 替换与覆盖**：catalog 仍有整类替换及非 native 方法覆盖，需分阶段移除，新代码不得增加。
   查询：`ogplay-cli dexvm dump-surface`，对照 ROM class_def、own method flags 和 catalog；方法见 [DexVM](../design/dexvm.md#存量-intrinsic-与支持边界)，不在文档维护清单。
 - **动态代理与注解**：Proxy 已用 ROM 校验/缓存，但注解仍走受限合成类，私有 throws 字段仅保留形状；统一实现类身份与语义尚未完成。
+  Linux threaded 定向检查中，`Field runtime marker annotations dispatch on both backends` 的最后一处宿主异常类型断言失败：预期 JavaLinkageError，应用 ClassLoader 路径实际抛 VmJavaThrow（NoClassDefFoundError: Lunavailable/JarFile;）；其余注解断言通过。尚未建立改动前基线，不据此修改断言或宣称整组反射通过；证据 `.local/linux-phase1-20261205/tests-annotation-regression.log`。
   复核入口：`tests/dexvm/reflection_tests.cpp` 的代理/注解主题及 `tools/conformance/dalvik_tests.py` 的 004、044 用例。
 - **线程与内存**：GC 全周期、直接写 ABA、直接访存卸载 quiescence 和 MCP shutdown 稳定性尚未完整验收；不宣称完整 ARM reservation 模型。
   复核入口：CPU/GC/线程主题与现有游戏关闭路径；Windows 的稳定 payload 路径尚未实跑。
@@ -90,7 +91,7 @@
 
 ## 构建与依赖
 
-- **宿主 OpenSSL 依赖**：受支持宿主必须提供对应的静态 SDK，缺失在配置期失败。本版本不编译 Linux；恢复构建时须随包提供 Linux SDK，平台实现与映射保留。
-- **Linux 窗口依赖**（状态：planned；目标阶段：待定）：Linux 无显示环境可使用 SDL Unix-console；可见窗口构建仍需要 X11 或 Wayland 开发依赖。
+- **宿主 OpenSSL 依赖**：受支持宿主必须提供对应的静态 SDK，缺失在配置期失败；Linux x64 SDK 已提供并通过 CLI 与定向 TLS 验证，其他宿主本次未回归。
+- **Linux 第一阶段**：Ubuntu 24.04 / Clang 18 / 系统 libstdc++ 的 CLI、核心测试已构建，Wayland 游戏呈现与 X11 建窗已实跑；依赖见 [BUILD-LINUX](../playbook/BUILD-LINUX.md)，无显示时使用 xvfb。系统 ICD 本机实际设备为 llvmpipe，物理 GPU 未验；GUI、guest WebView Linux 引擎、发布打包仍未接入。Zenonia 本轮 0 帧、主 MessageQueue 等待空闲超时，未确认 nb.gamevil.com 的握手完成；macOS NxGLThread 空引用属于已知游戏基线，均不在本次修复范围。
 - **hosted CI**（状态：active；目标阶段：持续）：hosted CI（`.github/workflows/ci.yml`）已在 GitHub Actions 运行；最近 3 次 main 推送（2026-10-11、10-12）均在约 1–2 分钟内失败，原因未诊断。本地与测试机结果不替代 hosted CI 状态。
 - **doctest 配置警告**（状态：upstream；目标阶段：持续）：doctest 2.4.11 在 CMake 4.x 配置期产生上游旧 policy deprecation warning，不影响 warnings-as-errors 编译与测试。

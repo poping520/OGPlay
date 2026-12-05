@@ -8,8 +8,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Linux host returns with its OpenSSL SDK in the next release
-        os: [windows-latest, macos-latest]
+        os: [windows-latest, macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
 
     steps:
@@ -23,9 +22,11 @@ jobs:
           git submodule update --init --recursive --
           third_party/doctest third_party/SDL third_party/dynarmic
           third_party/ext-boost third_party/boost-pool
+          third_party/yyjson third_party/sqlite-amalgamation
+          third_party/7zip third_party/openssl-prebuilt
+          third_party/ffmpeg-prebuilt third_party/skia-prebuilt
 
-      - name: Initialize ANGLE prebuilt SDK (Windows)
-        if: runner.os == 'Windows'
+      - name: Initialize ANGLE prebuilt SDK
         run: >-
           git submodule update --init --depth 1 --
           third_party/angle-prebuilt
@@ -43,6 +44,22 @@ jobs:
           node-version-file: webui/.nvmrc
           cache: npm
           cache-dependency-path: webui/package-lock.json
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 libstdc++-13-dev ninja-build pkg-config \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev \
+            libxss-dev libxtst-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev wayland-protocols libdecor-0-dev \
+            libpipewire-0.3-dev libasound2-dev libdbus-1-dev libudev-dev xvfb
+
+      - name: Select Linux compiler
+        if: runner.os == 'Linux'
+        run: |
+          echo 'CC=clang-18' >> "$GITHUB_ENV"
+          echo 'CXX=clang++-18' >> "$GITHUB_ENV"
 
       - name: Configure (Windows)
         if: runner.os == 'Windows'
@@ -69,5 +86,9 @@ jobs:
         run: ctest --test-dir build/ci -C RelWithDebInfo --output-on-failure
 
       - name: Test (Linux/macOS)
-        if: runner.os != 'Windows'
+        if: runner.os == 'macOS'
         run: ctest --preset ci
+
+      - name: Test (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a ctest --preset ci

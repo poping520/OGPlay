@@ -605,6 +605,7 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
             .installation_id = sandbox.installation_id,
             .android_id = sandbox.android_id,
             .version_name = manifest.version_name.value_or("unknown"),
+            .line_number = {},
             .google_play = google_play,
             .play_license_response = play_license == "licensed"                  ? 0
                                      : play_license == "error-contacting-server" ? 0x101
@@ -806,6 +807,8 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
                 .lifecycle = mcp_lifecycle,
                 .frame = state.frame,
                 .guest_ticks = state.clock_ticks,
+                .presented_frame = {},
+                .movie_request = {},
                 .process_exit = guest->ExitRequested(),
                 .guest_fault = guest_fault,
                 .successful_presents = presented,
@@ -1313,7 +1316,8 @@ int RunGame(GameRunOptions options, core::Logger& logger, bool status_to_stderr)
     };
     // GUI-23: an unfinished report first, so a process that dies mid-run still leaves one.
     const auto report_path = options.preflight ? std::nullopt : options.run_report;
-    app::LastRunReport report{.started_at = hal::Clock::UtcTimestamp()};
+    app::LastRunReport report;
+    report.started_at = hal::Clock::UtcTimestamp();
     if (report_path) WriteRunReport(logger, *report_path, report);
     const auto finish = [&](const std::optional<int> code, const std::exception_ptr& failure) {
         if (!report_path) return;

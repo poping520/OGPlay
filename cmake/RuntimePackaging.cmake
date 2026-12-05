@@ -29,6 +29,17 @@ function(ogplay_stage_angle_runtime target)
                 "${_angle_egl_library}" "${_angle_glesv2_library}" $<TARGET_FILE_DIR:${target}>
         )
     endif()
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        foreach(_library IN ITEMS libEGL.so libGLESv2.so libvulkan.so.1)
+            list(APPEND _ogplay_angle_stage_commands
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${_angle_sdk}/lib/${_library}" "$<TARGET_FILE_DIR:${target}>/${_library}")
+        endforeach()
+        set_property(TARGET ${target} APPEND PROPERTY BUILD_RPATH "$ORIGIN")
+        # ANGLE dlopens the Vulkan loader. DT_RPATH is inherited by that load;
+        # DT_RUNPATH only covers direct dependencies of its owning object.
+        target_link_options(${target} PRIVATE "LINKER:--disable-new-dtags")
+    endif()
     if(_ogplay_angle_stage_commands)
         add_custom_command(TARGET ${target} POST_BUILD
             ${_ogplay_angle_stage_commands}
@@ -52,6 +63,10 @@ endfunction()
 
 ogplay_stage_angle_runtime(ogplaycore)
 ogplay_stage_ffmpeg_runtime(ogplaycore)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    ogplay_stage_angle_runtime(ogplay-cli)
+    ogplay_stage_ffmpeg_runtime(ogplay-cli)
+endif()
 
 # Data directories are replaced wholesale so files removed from the source tree
 # do not linger in the staged or installed runtime.

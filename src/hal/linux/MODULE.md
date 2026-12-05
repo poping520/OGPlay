@@ -21,6 +21,11 @@ Android 复用本目录除 `host_paths.cpp` 外的全部实现，修改时须同
 - 诊断触发使用 `SIGUSR1` 写 nonblocking self-pipe；signal handler 只执行 async-signal-safe
   `write`，输出文件权限替换为 owner read/write。
 
+- `SetHostApplicationIdentity` 在 SDL 视频初始化前设置 SDL_HINT_APP_ID，提供 Wayland app_id 与 X11 WM_CLASS；Android 仍只校验，身份由 Java 外壳决定。
+- glibc 的 `ResolveCancellable` 使用 getaddrinfo_a(GAI_NOWAIT)，以 10 ms 间隔检查完成和取消；gai_cancel 无法中止已执行的 NSS 查询时，完成通知持有请求并最终释放，不阻塞取消方。Bionic 保持原同步路径。
+- Linux 系统信任优先读取 SSL_CERT_FILE 与 SSL_CERT_DIR（冒号分隔目录），再依次尝试 Debian、RHEL、通用 cert.pem、Fedora ca-trust、openSUSE 的证书包；成功加载总包后不再扫描两个系统 CA 目录。Android cacerts 与系统路径顺序不变。首次加载以 hal.tls.roots 记录根数量与来源。
+- 构建目录的共享库部署由 cmake/RuntimePackaging.cmake 负责，见 [Linux 构建](../../../docs/playbook/BUILD-LINUX.md)，不属于 HAL OS 接口。
+
 ## 测试
 
 契约测试放在 `tests/hal/`；需要显示服务的测试必须提供 headless 跳过条件。

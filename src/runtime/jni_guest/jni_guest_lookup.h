@@ -14,7 +14,8 @@ inline void ThrowJavaError(JniEnvironment& environment, JniClassRegistry& classe
     auto error_class = classes.ResolveClass(type);
     if (!error_class) {
         // Standalone JNI owns host exception metadata, without a VM backend.
-        error_class = classes.RegisterClass(JniClassDeclaration{.name = type});
+        error_class =
+            classes.RegisterClass(JniClassDeclaration{.name = type, .superclass = {}, .methods = {}, .fields = {}});
     }
     environment.ThrowNew(thread, *error_class, message);
 }

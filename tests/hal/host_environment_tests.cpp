@@ -6,6 +6,24 @@
 
 #include "ogplay/hal/host_environment.h"
 
+#if defined(__linux__) && !defined(__ANDROID__) && OGPLAY_TEST_HAS_SDL3
+#include <SDL3/SDL_hints.h>
+#endif
+
+TEST_CASE("host application identity validates before changing the process identity") {
+    using ogplay::hal::SetHostApplicationIdentity;
+    CHECK_THROWS_AS(SetHostApplicationIdentity(""), std::invalid_argument);
+    CHECK_THROWS_AS(SetHostApplicationIdentity("invalid identity"), std::invalid_argument);
+    CHECK_THROWS_AS(SetHostApplicationIdentity(std::string(129, 'x')), std::invalid_argument);
+    CHECK_NOTHROW(SetHostApplicationIdentity("OGPlay.Test-1"));
+#if defined(__linux__) && !defined(__ANDROID__) && OGPLAY_TEST_HAS_SDL3
+    const auto* identity = SDL_GetHint(SDL_HINT_APP_ID);
+    REQUIRE(identity);
+    CHECK(std::string(identity) == "OGPlay.Test-1");
+    SDL_ResetHint(SDL_HINT_APP_ID);
+#endif
+}
+
 TEST_CASE("host environment overrides restore nested process state") {
     constexpr auto name = "OGPLAY_TEST_SCOPED_HOST_ENVIRONMENT";
     const auto initial = ogplay::hal::HostEnvironmentValue(name);

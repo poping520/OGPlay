@@ -5,7 +5,7 @@ API 19 `com.android.org.conscrypt.NativeCrypto` 的整类与普通方法由 ROM 
 X509、SSL 各族。私有验签、软件 KeyStore 原语与 TrustManager native 共用这些宿主资源。
 不准入 NativeCrypto 到 guest JNI，不增加 ROM 类替换或非 native 方法覆盖。
 
-算法来自必需的 `OpenSSL::Host` 静态 SDK，缺失在配置期失败；Linux 端恢复构建时须随包提供 SDK。
+算法来自必需的 `OpenSSL::Host` 静态 SDK，缺失在配置期失败；Linux x64 SDK 已随 prebuilt 提供。
 游戏自己加载的原版 libcrypto/libssl 不属于此目录。
 
 ## 资源与执行

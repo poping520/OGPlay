@@ -651,10 +651,17 @@ TEST_CASE("NativeBN hex BigInteger key completes Conscrypt RSA no-padding encryp
         app.RunOnMainThread([&] {
             auto& vm = app.app->DexVm().Vm();
             auto& linker = vm.Linker();
-            std::vector<Interpreter::RootScope> roots;
+            struct ScopedRoots {
+                std::vector<Interpreter::RootScope> scopes;
+                ~ScopedRoots() {
+                    // RootScope restores a stack depth; release in reverse nesting order.
+                    while (!scopes.empty())
+                        scopes.pop_back();
+                }
+            } roots;
             const auto keep = [&](VmValue value) {
                 if (value.kind == VmValue::Kind::ref && value.ref.IsValid())
-                    roots.push_back(vm.ProtectReferences(std::array{value.ref}));
+                    roots.scopes.push_back(vm.ProtectReferences(std::array{value.ref}));
                 return value;
             };
             const auto checked = [&](const VmCallOutcome& result) {

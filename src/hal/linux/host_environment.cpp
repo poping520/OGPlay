@@ -14,6 +14,10 @@
 #include <sys/random.h>
 #include <cerrno>
 
+#if !defined(__ANDROID__) && OGPLAY_HAS_SDL3
+#include <SDL3/SDL_hints.h>
+#endif
+
 namespace ogplay::hal {
 namespace {
 
@@ -92,12 +96,15 @@ std::optional<std::string> HostEnvironmentValue(const std::string_view name) {
 }
 
 void SetHostApplicationIdentity(const std::string_view identity) {
-    // No taskbar grouping by process identity here; the value is still checked like on Windows.
     if (identity.empty() || identity.size() > 128 || !std::all_of(identity.begin(), identity.end(), [](const char c) {
             return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' ||
                    c == '-';
         }))
         throw std::invalid_argument("host application identity must be 1..128 characters of [A-Za-z0-9._-]");
+#if !defined(__ANDROID__) && OGPLAY_HAS_SDL3
+    if (!SDL_SetHint(SDL_HINT_APP_ID, std::string(identity).c_str()))
+        throw std::runtime_error("failed to set SDL application identity");
+#endif
 }
 
 }  // namespace ogplay::hal

@@ -1,6 +1,7 @@
 #include "ogplay/runtime/integration/guest_process_environment.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <stdexcept>
 #include <unordered_set>
 #include <utility>

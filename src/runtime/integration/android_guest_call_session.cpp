@@ -2181,6 +2181,7 @@ public:
                         return false;
                     }
                 },
+            .application_child_exited = {},
         });
         RegisterBuiltinCommands(*virtual_processes_);
         BindAndroidProcessSpawnSyscalls(dispatcher_, address_space_, *virtual_processes_);

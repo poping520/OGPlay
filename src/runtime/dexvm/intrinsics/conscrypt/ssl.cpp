@@ -283,6 +283,9 @@ VmValue Handshake(Call& c) {
     SSL_SESSION_set_time_ex(session->value,
                             static_cast<time_t>(ssl->engine->SessionReused() ? ssl->resume_time : Millis(c) / 1000));
     InvokeGuest(c.vm, callbacks, "handshakeCompleted", "()V");
+    if (auto* log = c.vm.Log())
+        log->Write(core::LogLevel::info, "runtime.conscrypt", "host TLS handshake completed", {},
+                   {{"server_name", ssl->hostname}, {"protocol", ssl->engine->Protocol()}});
     return VmValue::Int(static_cast<std::int32_t>(token));
 }
 }  // namespace

@@ -97,6 +97,9 @@ ApkImportAnalysis AnalyzeApkImport(const std::span<const std::byte> apk_bytes, c
         .display_name = std::move(visuals.display_name),
         .icon_png = std::move(visuals.icon_png),
         .visual_fallbacks = std::move(visuals.fallbacks),
+        .profile = {},
+        .abis = {},
+        .profile_notes = {},
         .localized_names = std::move(visuals.localized_names),
     };
     std::set<std::string> abis;
@@ -141,6 +144,7 @@ LibraryImport BuildLibraryImport(const ApkImportAnalysis& analysis, std::optiona
         .imported_at = std::move(imported_at),
         .profile_id =
             analysis.profile.has_value() ? std::optional<std::string>(analysis.profile->profile_id) : std::nullopt,
+        .data_dir = {},
         .localized_names = analysis.localized_names,
     };
     return {analysis.source_apk,     std::move(metadata), analysis.icon_png,

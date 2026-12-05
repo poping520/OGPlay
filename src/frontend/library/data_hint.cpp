@@ -270,7 +270,8 @@ LibraryDataHint SuggestDataMount(const LibraryStore& store, const std::string_vi
         throw LibraryError(LibraryErrorCode::not_found, "library entry is unavailable");
     const auto settings = LoadGameSettings(found->directory);
     const auto effective = EffectiveGameEntry(*found, settings);
-    LibraryDataHint result{.current_guest_dir = effective.external_guest_dir,
+    LibraryDataHint result{.hint = {},
+                           .current_guest_dir = effective.external_guest_dir,
                            .external_dir = picked ? picked : effective.external_dir,
                            .owned = !picked && effective.external_owned};
     if (!std::get<bool>(EffectiveGameSetting(settings, LoadLibraryConfig(store.Root()), *found, "data_mount_hint")))

@@ -56,7 +56,7 @@
   `CreateHostLoopbackListener` 是仅供 WebView 代理的窄入口，默认绑定 127.0.0.1:0；可显式指定 127/8 内的 IPv4 地址，拒绝非回环绑定；只接受回环来源，
   返回非阻塞 HostSocket；认证由 runtime 负责。普通出口不监听、
   不读取宿主网卡与代理设置；宿主侧系统代理/TUN 对其透明生效。
-  可取消的名字解析在 macOS 使用公开 CFHost run-loop 查询，取消后撤销 client/调度，不遗留调用方线程。
+  可取消的名字解析在 macOS 使用公开 CFHost run-loop 查询；glibc 使用 getaddrinfo_a，取消后由完成通知回收请求，不遗留调用方线程；Android 保持同步解析。
 - `HostWaiter` / `CreateHostWaiter`：本 HAL 宿主 socket 与回环监听者的可取消就绪等待，带唤醒通道；
   `Wake` 任意线程可调、只发信号且至多累积一次，`Wait` 在就绪、唤醒或超时（可无限）时返回并填写各项就绪。
   POSIX 用 poll 加非阻塞 self-pipe，Windows 用 WSAEventSelect 与手动重置事件。装饰 socket 经
@@ -70,11 +70,11 @@
   HAL 不在持引擎锁时调用 guest。失败原因在下一次引擎操作前可查询。
   `CreateHostTlsIdentity/CreateHostTlsServerSession` 显式提供内存自签身份及服务端 BIO 会话，
   不落盘、不接触钥匙串；服务端 ALPN 只选择 http/1.1。`HostTlsCertificateMatchesName` 校验 DNS/IP。
-  OpenSSL SDK 是所有受支持宿主的必需依赖，缺失在 CMake 配置期失败；Linux 恢复构建须随包提供 SDK。
+  OpenSSL SDK 是所有受支持宿主的必需依赖，缺失在 CMake 配置期失败。
   Shutdown 为单向关闭，生成本端 close_notify 后完成；所有操作（含失败）后仍可 PullWire 刷出 pending alert。
 - `VerifyServerChainWithHostRoots`：以宿主信任根判定服务端链（不做主机名校验）：macOS SecTrust
   （SSL 策略，默认允许 AIA；代理显式禁用，使用可取消的异步信任结果）、Windows CertGetCertificateChain + CERT_CHAIN_POLICY_SSL，
-  Android/Linux 用 OpenSSL 载入系统 CA 目录（Android 按文件逐个读取 old-hash 命名的 PEM）。
+  Android/Linux 用 OpenSSL 载入系统 CA；Linux 优先 SSL_CERT_FILE/SSL_CERT_DIR，再尝试发行版证书包，无包时扫描系统目录；Android 按原顺序逐个读取 cacerts 的 old-hash PEM。首次加载记录数量与来源。
 - `TryCloneFile`：把普通文件克隆为尚不存在的目标；macOS clonefile、Linux FICLONE，Windows
   暂返回不支持。跨卷/文件系统不支持返回 false 且不留目标，其他错误抛 system_error。
 - `OpenHostDirectory`：打开已由上层验证的宿主目录，失败明确传播。
@@ -111,7 +111,7 @@
   设置窗口图标。SDL 以首张为主图、其余为备选：macOS 即进程 Dock 图标（各尺寸为 NSImage 表示）；Windows 另由
   hal/windows `WindowIcons` 按窗口 DPI 的小/大图标度量各取最接近且不小于的尺寸设 ICON_SMALL/ICON_BIG。失败明确传播。
 - `hal::SetHostApplicationIdentity`：建窗前设置进程任务栏身份，1～128 个 `[A-Za-z0-9._-]`；Windows 为
-  AppUserModelID（游戏与启动器分开成组），其他平台只校验。
+  AppUserModelID（游戏与启动器分开成组），Linux 在 SDL 视频初始化前设置 SDL_HINT_APP_ID（Wayland app_id / X11 WM_CLASS），macOS/Android 只校验。
 - `hal::InputEventType::close_requested`：用户请求关闭窗口（Android 为系统返回键/手势，不再作为按键上报），是否停止由窗口拥有者决定；`quit` 是宿主要求进程结束，不可拒绝。
 - `hal::WindowInput::ConfirmClose`：在拥有线程阻塞显示依附窗口的确认框，文案由调用方提供；仅用户选择关闭时返回 true，无法显示时抛错。Android 另有 `library_label` 选项（此时以 `library_message` 代替消息，说明两种选择）：经 `GameActivity.showLibrary` 把启动器任务带到前台，游戏继续运行（返回 false，失败时留在游戏）。
 - `hal::WindowInput::PumpEvents`：处理宿主窗口消息但不移除规范化输入事件，供长任务

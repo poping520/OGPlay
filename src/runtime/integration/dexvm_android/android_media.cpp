@@ -966,7 +966,7 @@ void SyncAudioStreamGains(DexVmAndroidContext& context) {
         context.stream_gain[stream] =
             IsStreamMuted(audio, stream)
                 ? 0.0F
-                : static_cast<float>(StreamVolumeIndex(audio, stream)) / Audio::max_volume[stream];
+                : static_cast<float>(StreamVolumeIndex(audio, stream)) / static_cast<float>(Audio::max_volume[stream]);
         ApplyAudioStreamPolicy(context, static_cast<std::int32_t>(stream));
     }
 }

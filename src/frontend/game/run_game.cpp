@@ -217,7 +217,7 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
           mcp_manual_step, preflight, survey_gaps_output, sandbox_directory, installation_id, ephemeral_sandbox,
           input_config_path, library_root, missing_data_report, run_report, window_title, window_icon,
           window_icon_style, ui_language, app_language, surface_size_explicit, surface_adaptation, fps_overlay,
-          google_play, play_license, play_billing_available, network, tls, device_preset] = std::move(options);
+          google_play, play_license, play_billing_available, network, device_preset] = std::move(options);
     const auto language = ui_language ? *ui_language : app::SystemUiLanguage();
     const auto guest_language = app_language.value_or(language);
     const auto bundled_data = HostBundledDataPaths();
@@ -611,7 +611,6 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
                                                                                  : 1,
             .play_billing_available = play_billing_available,
             .network_mode = runtime::net::ParseNetworkMode(network).value_or(runtime::net::NetworkMode::disabled),
-            .host_tls = tls != "guest",
             .wall_epoch_millis = dex_context->wall_epoch_millis};
         app_request.dexvm = bridge_config;
         app_request.ledger = &dexvm_ledger;

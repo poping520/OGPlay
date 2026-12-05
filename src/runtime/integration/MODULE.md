@@ -56,7 +56,7 @@ API19 回环 lo，联网再加 wlan0（设备 IPv4、/24、无 IPv6），发布�
 
 `AndroidGuestCallSession` 持有进程的 `runtime/net` 栈（模式取平台配置 `network_mode`，联网时用
 系统 `HostNetwork` 或测试注入的 `host_network`），绑定 socket syscall，并经 `Network()` 交给 DexVM；
-`BeginTeardown` 停止该栈以唤醒阻塞的 socket 操作。平台配置的 `host_tls` 选择 OGPlayJSSE 引擎。
+`BeginTeardown` 停止该栈以唤醒阻塞的 socket 操作。ROM Conscrypt TLS 固定使用宿主引擎，无 TLS 引擎配置分支。
 
 第二阶段（ADR-0081）可按配置建立一个进程共享 ExecutionBudget，所有主/clone/Java
 native/音频回调及重入 CPU 使用同一 Dynarmic context。并发上限可独立启用为配置核数，

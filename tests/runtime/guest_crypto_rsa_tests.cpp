@@ -748,6 +748,19 @@ TEST_CASE("API19 RSA KeyPairGenerator supports RSAKeyGenParameterSpec and the 20
             auto encrypted = f.Final(cipher, message);
             f.CipherInit(cipher, 2, priv);
             CHECK(f.Read(f.Final(cipher, encrypted)) == Hex(kMessage));
+            // OpenSSL 3's generator rejects this API19-admitted range. Verify
+            // the compatibility path with an actual modular round trip.
+            auto tiny = f.Static(kNative, "RSA_generate_key_ex", "(I[B)J", {VmValue::Int(16), f.Bytes("03")});
+            CHECK(f.Static(kNative, "RSA_size", "(J)I", {tiny}).AsInt() == 2);
+            auto input = f.Bytes("0001"), output = f.Bytes("0000"), decoded = f.Bytes("0000");
+            CHECK(f.Static(kNative, "RSA_public_encrypt", "(I[B[BJI)I",
+                           {VmValue::Int(2), input, output, tiny, VmValue::Int(3)})
+                      .AsInt() == 2);
+            CHECK(f.Static(kNative, "RSA_private_decrypt", "(I[B[BJI)I",
+                           {VmValue::Int(2), output, decoded, tiny, VmValue::Int(3)})
+                      .AsInt() == 2);
+            CHECK(f.Read(decoded) == Hex("0001"));
+            f.Static(kNative, "EVP_PKEY_free", "(J)V", {tiny});
         });
     }
 }

@@ -194,8 +194,8 @@ TEST_CASE("DVM NativeCrypto identity and members come from API 19 BootDex") {
 
     const auto digest_final = fixture.linker.FindDirectMethod(type, "EVP_DigestFinal", "(J[BI)I");
     REQUIRE(digest_final.has_value());
-    CHECK(fixture.linker.Method(*digest_final).kind == MethodKind::native);
-    CHECK_FALSE(static_cast<bool>(fixture.linker.Method(*digest_final).implementation));
+    CHECK(fixture.linker.Method(*digest_final).kind == MethodKind::intrinsic);
+    CHECK(static_cast<bool>(fixture.linker.Method(*digest_final).implementation));
     CHECK(fixture.linker.FindDirectMethod(type, "verify_signature", "([B[B[BLjava/lang/String;)Z") == std::nullopt);
 
     const auto callbacks =
@@ -206,8 +206,8 @@ TEST_CASE("DVM NativeCrypto identity and members come from API 19 BootDex") {
 TEST_CASE("DVM-149 Apache HTTP BootDex supports the Restlet startup object path") {
     for (const auto backend : ogplay::test::InterpreterBackends()) {
         Dvm87Vm f(backend);
-        // The guest libssl engine: without a guest native loader its TLS setup fails below.
-        f.vm.Network().Configure(nullptr, false);
+        // TLS provider setup no longer needs a guest crypto ELF.
+        f.vm.Network().Configure(nullptr);
 
         const auto params = f.vm.NewIntrinsicInstance("Lorg/apache/http/params/BasicHttpParams;");
         f.Construct(params, "Lorg/apache/http/params/BasicHttpParams;", "()V");
@@ -286,26 +286,18 @@ TEST_CASE("DVM-149 Apache HTTP BootDex supports the Restlet startup object path"
         CHECK(f.linker.Class(result.exception_class).descriptor == "Ljava/lang/IllegalArgumentException;");
         result = f.Static("Ljavax/net/ssl/HttpsURLConnection;", "getDefaultHostnameVerifier",
                           "()Ljavax/net/ssl/HostnameVerifier;");
-        // API19 initializes both defaults in NoPreloadHolder. Without a
-        // guest native loader, even the hostname getter reaches TLS setup.
-        REQUIRE(result.exception.IsValid());
-        CHECK(f.linker.Class(result.exception_class).descriptor == "Ljava/lang/UnsatisfiedLinkError;");
-        CHECK(result.exception_message == "APK native library loader is unavailable");
+        f.RequireOk(result);
         result = f.Static("Ljavax/net/ssl/HttpsURLConnection;", "getDefaultSSLSocketFactory",
                           "()Ljavax/net/ssl/SSLSocketFactory;");
-        REQUIRE(result.exception.IsValid());
-        CHECK(f.linker.Class(result.exception_class).descriptor == "Ljava/lang/NoClassDefFoundError;");
-
+        f.RequireOk(result);
+        CHECK(f.linker.Class(f.model.ObjectClass(result.value.ref)).descriptor ==
+              "Lcom/android/org/conscrypt/OpenSSLSocketFactoryImpl;");
         result = f.Static("Ljavax/net/ssl/SSLContext;", "getInstance", "(Ljava/lang/String;)Ljavax/net/ssl/SSLContext;",
                           {VmValue::Ref(f.vm.NewStringUtf8("TLS"))});
         f.RequireOk(result);
-        const auto ssl_init =
-            f.Virtual(result.value.ref, "init",
-                      "([Ljavax/net/ssl/KeyManager;[Ljavax/net/ssl/TrustManager;"
-                      "Ljava/security/SecureRandom;)V",
-                      {VmValue::Ref(VmObjectRef{}), VmValue::Ref(VmObjectRef{}), VmValue::Ref(VmObjectRef{})});
-        REQUIRE(ssl_init.exception.IsValid());
-        CHECK(f.linker.Class(ssl_init.exception_class).descriptor == "Ljava/lang/NoClassDefFoundError;");
+        f.RequireOk(f.Virtual(result.value.ref, "init",
+                              "([Ljavax/net/ssl/KeyManager;[Ljavax/net/ssl/TrustManager;Ljava/security/SecureRandom;)V",
+                              {VmValue::Ref(VmObjectRef{}), VmValue::Ref(VmObjectRef{}), VmValue::Ref(VmObjectRef{})}));
     }
 }
 

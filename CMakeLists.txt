@@ -195,16 +195,11 @@ else()
     message(FATAL_ERROR "OGPlay has no virtual memory HAL for this host platform")
 endif()
 target_sources(ogplay_hal PRIVATE src/hal/host_tls.cpp)
-if(OGPLAY_HAS_HOST_TLS)
-    target_compile_definitions(ogplay_hal PRIVATE OGPLAY_HAS_HOST_TLS=1)
-    target_link_libraries(ogplay_hal PRIVATE OpenSSL::Host)
-    if(APPLE)
-        target_link_libraries(ogplay_hal PRIVATE "-framework Security")
-    elseif(WIN32)
-        target_link_libraries(ogplay_hal PRIVATE crypt32)
-    endif()
-else()
-    target_compile_definitions(ogplay_hal PRIVATE OGPLAY_HAS_HOST_TLS=0)
+target_link_libraries(ogplay_hal PRIVATE OpenSSL::Host)
+if(APPLE)
+    target_link_libraries(ogplay_hal PRIVATE "-framework Security")
+elseif(WIN32)
+    target_link_libraries(ogplay_hal PRIVATE crypt32)
 endif()
 if(OGPLAY_ENABLE_SDL3)
     target_compile_definitions(ogplay_hal PRIVATE OGPLAY_HAS_SDL3=1)
@@ -340,7 +335,8 @@ ogplay_add_module(ogplay_gles Gles
 )
 include(cmake/Codegen.cmake)
 file(GLOB OGPLAY_DEXVM_INTRINSIC_SOURCES CONFIGURE_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/dexvm/intrinsics/*.cpp")
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/dexvm/intrinsics/*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/dexvm/intrinsics/conscrypt/*.cpp")
 file(GLOB OGPLAY_DEXVM_ANDROID_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/integration/dexvm_android/*.cpp")
 add_dependencies(ogplay_gles ogplay_gles_codegen)
@@ -567,12 +563,7 @@ target_link_libraries(ogplay_runtime PUBLIC
     OGPlay::Video
 )
 target_link_libraries(ogplay_runtime PRIVATE OGPlay::Resources OGPlay::Gles OGPlay::Raster ogplay_sqlite)
-if(OGPLAY_HAS_HOST_TLS)
-    target_link_libraries(ogplay_runtime PRIVATE OpenSSL::Host)
-    target_compile_definitions(ogplay_runtime PRIVATE OGPLAY_HAS_HOST_BIGNUM=1)
-else()
-    target_compile_definitions(ogplay_runtime PRIVATE OGPLAY_HAS_HOST_BIGNUM=0)
-endif()
+target_link_libraries(ogplay_runtime PRIVATE OpenSSL::Host)
 target_include_directories(ogplay_runtime PRIVATE
     "${OGPLAY_GENERATED_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/src"

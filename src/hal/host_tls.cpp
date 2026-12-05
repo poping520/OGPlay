@@ -2,13 +2,13 @@
 #include "ogplay/hal/clock.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <filesystem>
 #include <mutex>
 #include <future>
 #include <stdexcept>
 
-#if OGPLAY_HAS_HOST_TLS
 #include <openssl/err.h>
 #include <openssl/pem.h>
 #include <openssl/ssl.h>
@@ -22,11 +22,9 @@
 #include <wincrypt.h>
 #include <wininet.h>
 #endif
-#endif
 
 namespace ogplay::hal {
 
-#if OGPLAY_HAS_HOST_TLS
 namespace {
 
 std::string LastOpenSslError() {
@@ -113,6 +111,12 @@ public:
             }
             // API 19 callers know no TLS 1.3; a modern peer still gets it.
             if (highest == TLS1_2_VERSION) highest = TLS1_3_VERSION;
+            SSL_clear_options(ssl_, SSL_OP_NO_TLSv1 | SSL_OP_NO_TLSv1_1 | SSL_OP_NO_TLSv1_2);
+            for (const auto& entry :
+                 std::array{std::pair{"TLSv1", SSL_OP_NO_TLSv1}, std::pair{"TLSv1.1", SSL_OP_NO_TLSv1_1},
+                            std::pair{"TLSv1.2", SSL_OP_NO_TLSv1_2}})
+                if (std::find(protocols.begin(), protocols.end(), entry.first) == protocols.end())
+                    SSL_set_options(ssl_, entry.second);
             SSL_set_min_proto_version(ssl_, lowest);
             SSL_set_max_proto_version(ssl_, highest);
         }
@@ -170,6 +174,54 @@ public:
         const auto ok = SSL_use_PrivateKey(ssl_, key);
         EVP_PKEY_free(key);
         if (ok != 1) throw std::invalid_argument("client private key does not match its certificate");
+    }
+
+    void EnableClientCertificateRequests() override {
+        std::scoped_lock lock(mutex_);
+        SSL_set_cert_cb(
+            ssl_,
+            [](SSL*, void* state) {
+                auto& self = *static_cast<OpenSslSession*>(state);
+                return self.client_certificate_complete_ ? 1 : -1;
+            },
+            this);
+    }
+
+    HostTlsClientCertificateRequest ClientCertificateRequest() const override {
+        std::scoped_lock lock(mutex_);
+        HostTlsClientCertificateRequest request;
+        const unsigned char* types{};
+        const auto count = SSL_get0_certificate_types(ssl_, &types);
+        for (std::size_t i = 0; i < static_cast<std::size_t>(count); ++i)
+            request.key_types.push_back(static_cast<std::byte>(types[i]));
+        const auto* names = SSL_get0_peer_CA_list(ssl_);
+        for (int i = 0; names && i < sk_X509_NAME_num(names); ++i) {
+            auto* name = sk_X509_NAME_value(names, i);
+            const int size = i2d_X509_NAME(name, nullptr);
+            std::vector<std::byte> der(static_cast<std::size_t>(size));
+            auto* cursor = reinterpret_cast<unsigned char*>(der.data());
+            i2d_X509_NAME(name, &cursor);
+            request.issuers.push_back(std::move(der));
+        }
+        return request;
+    }
+
+    void CompleteClientCertificateRequest() override {
+        std::scoped_lock lock(mutex_);
+        client_certificate_complete_ = true;
+    }
+
+    void SetTicketsEnabled(bool enabled) override {
+        std::scoped_lock lock(mutex_);
+        if (enabled)
+            SSL_clear_options(ssl_, SSL_OP_NO_TICKET);
+        else
+            SSL_set_options(ssl_, SSL_OP_NO_TICKET);
+    }
+
+    std::string FailureReason() const override {
+        std::scoped_lock lock(mutex_);
+        return failure_;
     }
 
     int Handshake() override {
@@ -295,7 +347,7 @@ public:
         auto* session = SSL_get1_session(ssl_);
         if (session == nullptr) return {};
         std::vector<std::byte> bytes;
-        if (SSL_SESSION_is_resumable(session) == 1) {
+        {
             const auto length = i2d_SSL_SESSION(session, nullptr);
             if (length > 0) {
                 bytes.resize(static_cast<std::size_t>(length));
@@ -313,6 +365,10 @@ public:
         const auto* bytes = reinterpret_cast<const unsigned char*>(encoded.data());
         auto* session = d2i_SSL_SESSION(nullptr, &bytes, static_cast<long>(encoded.size()));
         if (session == nullptr) return false;
+        // The serialized Conscrypt creation time belongs to the guest Clock.
+        // OpenSSL uses its own internal expiry check; ROM has already checked
+        // the guest session timeout before asking us to restore it.
+        SSL_SESSION_set_time_ex(session, static_cast<time_t>(Clock::HostUnixTimeMillis() / 1000));
         const auto ok = SSL_set_session(ssl_, session) == 1;
         SSL_SESSION_free(session);
         return ok;
@@ -335,17 +391,19 @@ private:
 
     int Status(const int result, const bool io) const {
         const auto error = SSL_get_error(ssl_, result);
+        if (error == SSL_ERROR_WANT_X509_LOOKUP) return kHostTlsWantCertificate;
         if (error == SSL_ERROR_WANT_READ) return io ? kHostTlsIoWantRead : kHostTlsWantRead;
         if (error == SSL_ERROR_WANT_WRITE) return io ? kHostTlsIoWantWrite : kHostTlsWantWrite;
         if (error == SSL_ERROR_ZERO_RETURN) return kHostTlsClosed;
-        // Pending ciphertext (an alert) must still reach the peer.
-        if (BIO_ctrl_pending(SSL_get_wbio(ssl_)) > 0 && !io) return kHostTlsWantWrite;
+        failure_ = LastOpenSslError();
         ERR_clear_error();
         return kHostTlsFailed;
     }
 
     mutable std::mutex mutex_;
     SSL* ssl_;
+    bool client_certificate_complete_{};
+    mutable std::string failure_;
 };
 
 #if !defined(__APPLE__) && !defined(_WIN32)
@@ -398,10 +456,6 @@ X509_STORE* SystemStore() {
 #endif
 
 }  // namespace
-
-bool HostTlsAvailable() {
-    return SharedContext() != nullptr;
-}
 
 std::vector<std::string> HostTlsSupportedCipherSuites() {
     const auto& known = Ciphers();
@@ -556,7 +610,8 @@ bool HostTlsCertificateMatchesName(std::span<const std::byte> certificate, std::
 }
 
 HostTrustResult VerifyServerChainWithHostRoots(const std::vector<std::vector<std::byte>>& chain,
-                                               bool allow_network_fetch, const std::function<bool()>& cancelled) {
+                                               bool allow_network_fetch, const std::function<bool()>& cancelled,
+                                               std::optional<std::int64_t> verification_millis) {
 #if !defined(__APPLE__)
     static_cast<void>(allow_network_fetch);
     static_cast<void>(cancelled);
@@ -582,6 +637,12 @@ HostTrustResult VerifyServerChainWithHostRoots(const std::vector<std::vector<std
     CFRelease(certificates);
     CFRelease(policy);
     if (status != errSecSuccess || trust == nullptr) return {false, "host trust evaluation is unavailable"};
+    if (verification_millis) {
+        auto* date = CFDateCreate(nullptr, static_cast<double>(*verification_millis) / 1000.0 -
+                                               kCFAbsoluteTimeIntervalSince1970);
+        SecTrustSetVerifyDate(trust, date);
+        CFRelease(date);
+    }
     SecTrustSetNetworkFetchAllowed(trust, allow_network_fetch);
     if (cancelled) {
         auto promise = std::make_shared<std::promise<HostTrustResult>>();
@@ -651,8 +712,16 @@ HostTrustResult VerifyServerChainWithHostRoots(const std::vector<std::vector<std
     parameters.RequestedUsage.Usage.cUsageIdentifier = 1;
     parameters.RequestedUsage.Usage.rgpszUsageIdentifier = usages;
     PCCERT_CHAIN_CONTEXT built{};
-    const bool have_chain =
-        CertGetCertificateChain(nullptr, leaf, nullptr, store, &parameters, 0, nullptr, &built) != FALSE;
+    FILETIME verify_time{};
+    if (verification_millis) {
+        const auto ticks =
+            (static_cast<std::uint64_t>(std::max<std::int64_t>(0, *verification_millis)) + UINT64_C(11644473600000)) *
+            10000;
+        verify_time.dwLowDateTime = static_cast<DWORD>(ticks);
+        verify_time.dwHighDateTime = static_cast<DWORD>(ticks >> 32);
+    }
+    const bool have_chain = CertGetCertificateChain(nullptr, leaf, verification_millis ? &verify_time : nullptr, store,
+                                                    &parameters, 0, nullptr, &built) != FALSE;
     HostTrustResult result{false, "certificate chain could not be built"};
     if (have_chain) {
         SSL_EXTRA_CERT_CHAIN_POLICY_PARA ssl{};
@@ -685,6 +754,8 @@ HostTrustResult VerifyServerChainWithHostRoots(const std::vector<std::vector<std
     HostTrustResult result{false, "host trust evaluation is unavailable"};
     if (context != nullptr && X509_STORE_CTX_init(context, SystemStore(), certificates[0], untrusted) == 1) {
         X509_STORE_CTX_set_purpose(context, X509_PURPOSE_SSL_SERVER);
+        X509_STORE_CTX_set_time(context, 0,
+                                static_cast<time_t>(verification_millis.value_or(Clock::HostUnixTimeMillis()) / 1000));
         if (X509_verify_cert(context) == 1) {
             result = {true, {}};
         } else {
@@ -699,43 +770,5 @@ HostTrustResult VerifyServerChainWithHostRoots(const std::vector<std::vector<std
     return result;
 #endif
 }
-
-#else  // !OGPLAY_HAS_HOST_TLS
-
-HostTlsIdentity CreateHostTlsIdentity(std::string_view, std::string*) {
-    return {};
-}
-
-std::unique_ptr<HostTlsSession> CreateHostTlsServerSession(const HostTlsIdentity&, std::string*) {
-    return {};
-}
-
-bool HostTlsCertificateMatchesName(std::span<const std::byte>, std::string_view) {
-    return false;
-}
-
-bool HostTlsAvailable() {
-    return false;
-}
-
-std::vector<std::string> HostTlsSupportedCipherSuites() {
-    return {};
-}
-
-std::vector<std::string> HostTlsDefaultCipherSuites() {
-    return {};
-}
-
-std::unique_ptr<HostTlsSession> CreateHostTlsSession(std::string_view, std::string* error) {
-    if (error != nullptr) *error = "this build has no host TLS engine";
-    return nullptr;
-}
-
-HostTrustResult VerifyServerChainWithHostRoots(const std::vector<std::vector<std::byte>>&, bool,
-                                               const std::function<bool()>&) {
-    return {false, "this build has no host trust evaluation"};
-}
-
-#endif
 
 }  // namespace ogplay::hal

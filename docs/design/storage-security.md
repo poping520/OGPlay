@@ -2,7 +2,7 @@
 
 存储子系统为 guest 提供统一文件身份、描述符与每安装实例的持久沙盒。
 Java IO、原生 syscall、SQLite 与媒体读取共用 VFS，
-密码和 TLS 通过 guest 后端使用同一文件及网络边界。
+密码和 TLS 通过宿主 native 接缝使用同一文件及网络边界。
 VFS 是虚拟文件系统，负责把 Android 路径语义与宿主来源隔开，
 而不是把 guest 路径直接交给宿主打开。
 
@@ -181,13 +181,13 @@ AF_UNIX、回环和 netd 的 dnsproxyd 端点在进程内实现，所以离线�
 
 原版 JCA、证书、KeyStore 和 JSSE API 分派到受审 Provider/SPI，
 即 Java 安全 API 用来选择具体实现的服务接口。
-密码 native 经私有 guest JNI 连接随附 libcrypto/libssl，
-宿主不再实现另一份 AES、证书 parser 或 TLS 状态机。
+密码 native 由宿主 Conscrypt handler 调用静态 OpenSSL 3.5，
+ROM Java 继续拥有 JCA 分派与普通协议。统一 guest JNI 桥只保留 ICU/ZIP。
 
-[密码边界决定](../adr/dexvm.md#adr-0066)把普通协议留在 Java，真实算法放入 guest 后端。
+[密码边界决定](../adr/dexvm.md#adr-0066)把普通协议留在 Java，真实算法下沉宿主 OpenSSL。
 BKS 条目、格式、KDF、MAC 与 key 保护由自有 Provider 管理，
 状态保存在 Java 对象图，不建 C++ 影子条目表。
-代价是项目承担 SPI、格式互操作和旧后端维护，不能借宿主 JDK 默认格式替代 API19 BKS。
+代价是项目承担 SPI、格式互操作和 native 行为适配维护，不能借宿主 JDK 默认格式替代 API19 BKS。
 
 调用方拥有输入输出流，持久化使用正常 Java IO/VFS；
 store 写流并不为任意输出提供原子替换。
@@ -196,20 +196,22 @@ BKS 也不代表 AndroidKeyStore 或硬件保护，敏感值不进入诊断日�
 
 ## TLS 为什么使用内存 BIO
 
-OGPlayJSSE 把原版 JSSE API 连到一个 TLS 引擎，引擎只通过内存 BIO（SSL 库读写加密字节的缓冲接口）
-交换密文，密文再经 SSLSocket 下层的普通 guest socket 收发。这样网络开关只在 socket 栈一处，
-引擎也永远拿不到宿主 fd。
+原版 ROM OpenSSLContextImpl/OpenSSLSocketImpl 调用宿主 NativeCrypto，HAL HostTlsSession
+只通过内存 BIO（SSL 库读写密文的缓冲接口）交换字节。handler 在 GuestNetworkStack 的 guest FD
+上收发，网络开关只在 socket 栈，HAL 引擎不拿宿主 fd。等待释放 VM 执行锁，关闭与 Stop
+唤醒阻塞调用。每个 SSL 的锁保护共享 record 和引擎，读写线程不在等待时互相阻塞。
 
-默认引擎在宿主：OpenSSL 3.5 提供 TLS 1.3 与现代套件，证书由宿主操作系统的信任根判定，
-根证书随系统更新，项目不再维护公开 CA 包；API19 老 CA 与 OpenSSL 1.0.1 不被现网接受是选它的原因。
-宿主握手不做信任判断，握手后把证书链交给调用方的 TrustManager——游戏自装的“信任全部”或
-自带 CA 的 TrustManager 因而照常生效，默认 TrustManager 才调用宿主信任根。guest libssl 引擎保留为
-`tls_mode=guest`，用于还原 4.4 行为与对照排查，不承诺公网安全。
+唯一引擎为宿主 OpenSSL 3.5。握手后把 leaf-first DER 链与 authMethod 交给原版 Java 回调，
+游戏自装 TrustManager 照常生效；默认 HostX509TrustManager 直接调宿主 native 判定系统根。
+显式 KeyStore 通过宿主 X509_verify_cert 验证路径，时间来自统一 Clock；不联网查询撤销。
+客户端证书请求暂停引擎，由 ROM KeyManager 选择证书后再安装 PKCS#8/DER 并继续。
+OGPlayJSSE 只提供 TrustManagerFactory/KeyManagerFactory 和只读 AndroidCAStore SPI，
+自有 SSLContext/Socket/Session 栈与 guest 引擎均已删除。
 
 TLS 链验证、SNI 与主机名校验分别承担不同责任：TrustManager 管链，HttpsURLConnection 与 Apache
 使用 HostnameVerifier，session cache 保留实际寿命，查询不续期。KeyStore 能保存证书不等于该证书被加入
 默认信任，AndroidCAStore 可读也不等于拥有完整 Android 密钥服务。游戏 .so 里静态链接的 TLS 不经过
-OGPlayJSSE，只从 socket 栈获得连接。SSLEngine、server TLS、AndroidKeyStore 与完整 PKIX 的边界见
+ROM Conscrypt，只从 socket 栈获得连接。SSLEngine、server TLS、AndroidKeyStore 与完整 PKIX 的边界见
 [已知问题](../state/KNOWN-ISSUES.md#执行与平台)。
 
 ## 契约、决定与操作

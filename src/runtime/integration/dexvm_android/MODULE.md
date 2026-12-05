@@ -383,11 +383,11 @@ WebView 状态和进程内 WebKit 服务由 guest Java 持有。
 ## JNI、诊断与验证边界
 
 load/loadLibrary 经 process loader 携 application ClassLoader，应用调用 loadLibrary 先走 ROM
-PathClassLoader.findLibrary 的 VFS 搜索，失败为 Java 异常。soundpool/media_jni
-仅平台库身份、不加载 ELF，固定 Conscrypt javacrypto 映射 ogplay_jni、其他名称不改写。JNI 对象按
+PathClassLoader.findLibrary 的 VFS 搜索，失败为 Java 异常。soundpool/media_jni/javacrypto
+仅平台库身份、不加载 ELF，其他名称不改写。JNI 对象按
 真实 runtime class 原子幂等注册，数组元素不猜声明类型。Mac/MacSpi/HmacSHA1 SPI 归 BootDex/
-Conscrypt，经 AOSP NativeCrypto ABI 调 guest ARM libcrypto、token 共用 GC/teardown；无 BKS/KeyStore/
-BouncyCastle/TLS 承诺。
+Conscrypt，经 AOSP NativeCrypto ABI 调宿主 OpenSSL，token 由 VM 拥有并接入 GC/teardown。
+支持边界见 [宿主 Conscrypt](../../dexvm/intrinsics/conscrypt/MODULE.md)。
 
 Dashboard 的音频、视频和窗口快照使用 try-lock，繁忙时返回空值。
 窗口快照提供窗口数和焦点标识；读取诊断不执行绘制或解码。

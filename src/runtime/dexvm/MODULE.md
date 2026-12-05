@@ -131,6 +131,8 @@ Android MessageQueue 的队列等待由此在 VM 线程回收时展开。
   全局/TLS 推断 owner。provider 应急池耗尽明确失败，不再次构造 OOME。
 - guest native 资源字段回收规则显式指定无效 token（默认 0，API19 ZIP streamHandle 为 -1）；
   未初始化的 0 不登记资源，GC/teardown 清字段时写回对应关闭标记并调用静态释放入口。
+  宿主单调 token 的显式释放只记 cleanup/token 标记，GC 扫描时跳过并清零残留字段；
+  guest JNI 通过登记的 owner 候选索引即时清零并保活，失败时恢复，不在 free 时全堆扫描。
   资源清理保存并 root VM 原异常/结果，通过 NativeMethodBridge 清理 scope 隔离 native
   pending，退出恢复原状态；失败及未尝试资源回队列，普通 JNI pending 行为另见 ADR-0153。
   外部宿主 GC 遇到绑定到其他宿主的默认 execution 时只扫堆，将 guest 清理留队，
@@ -251,7 +253,7 @@ Android MessageQueue 的队列等待由此在 VM 线程回收时展开。
   `ErrnoException`，使原版 `File.mkdirs()` 能在 ENOENT 时递归创建父目录。
   相对路径不读 host cwd，逻辑 FileDescriptor 不存 host fd。`ZipRuntime` 复用严格
   ZIP parser/inflate。
-- `NetworkRuntime` 只持有会话注入的 `runtime/net` 栈与 TLS 引擎选择，不保存 socket 状态。
+- `NetworkRuntime` 只持有会话注入的 `runtime/net` 栈，不保存 socket 状态。
   `libcore.io.Posix` 的 socket/socketpair/bind/connect/listen/accept/getsockname/getpeername/
   sendtoBytes/recvfromBytes/poll/shutdown/getsockopt*/setsockopt* 与 getaddrinfo/getnameinfo 直接
   使用该栈的 guest 描述符号（与 ARM syscall 同一 FD 表），ROM `PlainSocketImpl`、`IoBridge`、
@@ -285,8 +287,9 @@ Android MessageQueue 的队列等待由此在 VM 线程回收时展开。
   `BigIntRuntime` 独占宿主 OpenSSL BIGNUM，保持 per-VM 受检逻辑 token 与 owner/GC 生命周期，
   并延迟创建一个 BN_CTX。NativeBN 全部 API19 native 在 VM 执行锁内执行，遵循
   [intrinsics](intrinsics/MODULE.md) 的错误、ARM32 word、失败提交与预算契约；token 不是地址。
-  用户确认 NativeBN 不在 ADR-0066 密码操作范围；NativeCrypto 等仍走 guest。
-  Linux 无宿主 OpenSSL SDK 时 NativeBN 明确失败。
+  NativeCrypto 与私有密码 native 同样下沉宿主 OpenSSL，支持范围见
+  [Conscrypt](intrinsics/conscrypt/MODULE.md)；ConscryptRuntime 的 per-VM 类型化 token 接入字段资源 GC/teardown。
+  宿主 OpenSSL SDK 为必需依赖，缺失在配置期失败；Linux 恢复构建须提供对应 SDK。
 - PM 值类闭包归 BootDex；PackageManager 方法查询不依赖无关签名。
 - 本地 Binder、IBinder/IInterface、Parcel、ResultReceiver/IResultReceiver 的普通 Java 协议归
   BootDex；integration 只覆盖 Binder 身份/线程策略 native 与 Parcel 字节/引用 native 边界。
@@ -295,7 +298,7 @@ Android MessageQueue 的队列等待由此在 VM 线程回收时展开。
 - API19 Settings 与 NameValueCache 执行 ROM，包括 moved-key 路由、数值转换与异常；
   有界存储经进程内 Settings provider 与 IContentService，不使用非 native overlay 或 Binder IPC。
 - API 19 ext.jar 的 Apache HTTP 与 Commons Logging 原样在 BootDex；socket 经 ROM
-  `PlainSocketImpl` 进入同一 guest socket 栈，HTTPS 走 OGPlayJSSE；SSLEngine 与 server TLS 明确失败。
+  `PlainSocketImpl` 进入同一 guest socket 栈，HTTPS 走 ROM Conscrypt 与宿主 TLS；SSLEngine 与 server TLS 明确失败。
 - API 19 `Animation$AnimationListener` 作为独立嵌套接口进入 BootDex，只提供类型、访问标志
   与三个抽象回调签名，供应用类链接和接口分派；不纳入 `Animation` 本体或动画执行。签名中的
   `Animation` 仅作类型描述符，不因此承诺动画框架。
@@ -313,7 +316,7 @@ Android MessageQueue 的队列等待由此在 VM 线程回收时展开。
 - 依赖仅指向 core/loader/runtime-jni；平台 provider 经注入获得。guest 输入全部受检，未实现必须
   记账并失败。缓存不得跨可能扩容操作保存 class/member 引用或 host pointer。
 - 固定 BootDex 类可按类显式准入其原版 native 声明到 guest JNI；准入不定义类或复制成员，
-  未导出的符号仍明确失败。该机制用于 API 19 `NativeCrypto`、`NativeConverter`、校验和与压缩流 native，
+  未导出的符号仍明确失败。该机制用于 API 19 `NativeConverter`、校验和与压缩流 native，
   并由制品审计校验签名集合。
 - Gap survey 默认关闭；开启后类层次、常量、成员声明与正常模式一致，仅对被调用的未实现
   方法/构造器（intrinsic、BootDex 声明，含 JNI/反射入口）、被访问的非恒定未实现字段及 API19 未声明成员生成

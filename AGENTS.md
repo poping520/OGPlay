@@ -23,7 +23,7 @@ ART/Dalvik、现代支付/社交/反作弊能力。允许进程内虚拟进程�
 由 runtime/process 在游戏进程内模拟，exec 只运行注册的内置命令（宿主代码），不启动宿主进程。Google Play 与 GMS 的模拟范围见
 `src/runtime/integration/dexvm_android/MODULE.md` 的“Google Play 环境”。网络由进程内 socket 栈提供（AF_UNIX、回环与 netd
 `dnsproxyd` 端点在进程内实现），只有 `network_policy=allow` 时经宿主 socket 与宿主解析器真实联网，
-启动器设置默认 allow，CLI 默认离线；TLS 默认由宿主 OpenSSL 引擎与宿主信任根承担（`tls_mode=guest` 用原版 libssl）。
+启动器设置默认 allow，CLI 默认离线；TLS 由宿主 OpenSSL 引擎与宿主信任根承担。
 guest WebView 以对齐 API 19 系统 WebView 为目标：页面由宿主系统 WebView 引擎（macOS WKWebView、
 Windows WebView2、Android 宿主 WebView）在游戏进程内离屏渲染并执行 JS，Linux 暂缓，无可用引擎时回退离线引擎，
 范围见 `src/guest/webview/MODULE.md`。范围有争议时先与用户确认；用户已明确
@@ -31,8 +31,20 @@ Windows WebView2、Android 宿主 WebView）在游戏进程内离屏渲染并执
 
 ## 架构规则
 
+- 当前版本只编译 macOS、Windows、Android 宿主；保留 Linux 平台实现与映射供后续版本使用。
+  不为未编译平台缺少的依赖引入可用性宏、降级桩或“不可用时失败”分支；第三方 SDK
+  对受支持宿主是必需依赖，缺失即在配置期失败。
 - ROM 类整类原样运行，宿主只实现 native 和服务接口；不替换 ROM 类，也不用 intrinsic
   覆盖 ROM 的非 native 方法。现存的替换和覆盖按阶段计划移除，新代码不得再引入。
+- guest 层做薄，能力下沉宿主：guest 代码经 DexVM 解释或 ARM 动态翻译执行，越厚越慢。
+  OGPlay 自有实现默认写在宿主：ROM Java 与原版 native/服务之间的接缝（JNI native、进程内 AIDL
+  服务）由宿主 C++ 直接实现，算法交给宿主库（如 OpenSSL 3）；不新增 `src/guest` 的 Java/C 实现，
+  不为宿主 native 再包一层 guest Java。只有接缝本身必须是 guest 对象时（如 Provider/SPI 注册、
+  ROM 无 native 接缝的 Java 适配）才写 guest 代码，限于薄胶水，并在 MODULE 写明不能下沉的原因。
+  现存 guest 实现（`libogplay_jni.so` 的 crypto/ICU/zip 桥、OGPlayJSSE 等自有 Java 栈）按能力族
+  逐步迁到宿主：一次迁一族，行为以 API 19 原版 native 源码为准，复用迁移前的定向测试证明等价，
+  完成后删除被替代的 guest 代码，不长期双轨。ROM 类、真实 Bionic 及游戏会加载的 guest 系统库
+  不在此列，照常原样运行。
 - 依赖方向只能由上层指向下层；回调必须通过显式接口。
 - 每个生产代码目录必须有 `MODULE.md`；契约与代码冲突时以契约为准。
 - guest 指针必须使用强类型包装。

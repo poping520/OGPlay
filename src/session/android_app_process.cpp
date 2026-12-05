@@ -258,7 +258,6 @@ public:
         const auto google_play = request.platform.google_play;
         const auto play_license_response = request.platform.play_license_response;
         const auto play_billing_available = request.platform.play_billing_available;
-        const auto host_tls = request.platform.host_tls;
         request.boundary_options.compressed_texture_family = ResolveManifestCompressedTextureFamily(manifest);
         if (request.logger != nullptr) {
             std::string declarations;
@@ -340,7 +339,6 @@ public:
                     native_libraries->PublishSystemLibraries();
                     context->session = session.get();
                     context->network = session->Network();
-                    context->host_tls = host_tls;
                     context->pcm_playback = &session->PcmPlayback();
                     context->encoded_audio_playback = &session->SoundPoolMixer();
                     context->encoded_music = &session->EncodedMusic();

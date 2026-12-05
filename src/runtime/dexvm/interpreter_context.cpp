@@ -506,6 +506,7 @@ VmObjectRef Interpreter::SharedEnumConstants(const DexClassId java_class) {
 
 void Interpreter::VisitRoots(const VmRootVisitor& visitor) {
     if (!visitor) return;
+    impl_->conscrypt.VisitRoots(visitor);
     for (const auto& [_, roots] : impl_->external_roots)
         for (const auto root : roots)
             visitor(root);
@@ -715,20 +716,23 @@ VmValue Interpreter::Impl::InvokeNativeWithResources(const LinkedMethod& method,
         for (const auto& rule : guest_native_resource_fields) {
             if (rule.cleanup != method.id) continue;
             const auto& field = linker->Field(rule.field);
-            model->VisitLiveObjects([&](VmObjectRef object) {
+            const auto found = native_field_owners.find(method.id.Value());
+            if (found == native_field_owners.end()) continue;
+            for (const auto id : found->second) {
+                const auto object = VmObjectRef(id);
                 if (model->Kind(object) != VmObjectKind::vm_instance ||
                     !linker->IsAssignable(field.owner, model->ObjectClass(object)))
-                    return;
+                    continue;
                 auto slots = model->InstanceSlots(object);
                 const auto stored = std::bit_cast<std::int64_t>(std::uint64_t(slots[field.slot].bits) |
                                                                 (std::uint64_t(slots[field.slot + 1].bits) << 32U));
-                if (stored != token) return;
+                if (stored != token) continue;
                 closing.push_back({object, rule.field, rule.invalid_token});
                 roots.push_back(object);
                 const auto invalid = std::bit_cast<std::uint64_t>(rule.invalid_token);
                 slots[field.slot].bits = static_cast<std::uint32_t>(invalid);
                 slots[field.slot + 1].bits = static_cast<std::uint32_t>(invalid >> 32U);
-            });
+            }
         }
     // Claim the peer under the VM lock, before guest JNI releases that lock.
     // A concurrent GC/finalizer must not schedule the same close again.
@@ -756,26 +760,39 @@ void Interpreter::Impl::RetireClosedNativeResource(const VmMethodId cleanup, con
     if (arguments.size() != 1 || arguments[0].kind != VmValue::Kind::wide) return;
     const auto token = arguments[0].AsLong();
     if (token == 0) return;
-    for (const auto& rule : guest_native_resource_fields) {
-        if (rule.cleanup != cleanup) continue;
-        const auto& field = linker->Field(rule.field);
-        model->VisitLiveObjects([&](VmObjectRef object) {
-            if (model->Kind(object) != VmObjectKind::vm_instance ||
-                !linker->IsAssignable(field.owner, model->ObjectClass(object)))
-                return;
-            auto slots = model->InstanceSlots(object);
-            const auto stored = std::bit_cast<std::int64_t>(std::uint64_t(slots[field.slot].bits) |
-                                                            (std::uint64_t(slots[field.slot + 1].bits) << 32U));
-            if (stored != token) return;
-            const auto invalid = std::bit_cast<std::uint64_t>(rule.invalid_token);
-            slots[field.slot].bits = static_cast<std::uint32_t>(invalid);
-            slots[field.slot + 1].bits = static_cast<std::uint32_t>(invalid >> 32U);
-        });
-    }
+    if (linker->Method(cleanup).kind == MethodKind::intrinsic &&
+        std::any_of(guest_native_resource_fields.begin(), guest_native_resource_fields.end(),
+                    [&](const auto& rule) { return rule.cleanup == cleanup; }))
+        retired_native_tokens.emplace(cleanup.Value(), token);
     std::erase_if(guest_native_resources,
                   [&](const auto& item) { return item.second.cleanup == cleanup && item.second.token == token; });
     std::erase_if(pending_guest_cleanup,
                   [&](const auto& item) { return item.cleanup == cleanup && item.token == token; });
+}
+
+void Interpreter::Impl::TrackNativeResourceOwner(VmObjectRef object) {
+    if (model->Kind(object) != VmObjectKind::vm_instance) return;
+    const auto type = model->ObjectClass(object);
+    if (!type.IsValid()) return;
+    auto [cached, added] = native_owner_classes.try_emplace(type.Value());
+    if (added) {
+        for (const auto& rule : guest_native_resource_fields) {
+            if (linker->Method(rule.cleanup).kind == MethodKind::native &&
+                linker->IsAssignable(linker->Field(rule.field).owner, type))
+                cached->second.push_back(rule.cleanup.Value());
+        }
+        std::sort(cached->second.begin(), cached->second.end());
+        cached->second.erase(std::unique(cached->second.begin(), cached->second.end()), cached->second.end());
+    }
+    for (const auto cleanup : cached->second)
+        native_field_owners[cleanup].insert(object.Value());
+}
+
+void Interpreter::Impl::ForgetNativeResourceOwner(VmObjectRef object) {
+    const auto found = native_owner_classes.find(model->ObjectClass(object).Value());
+    if (found == native_owner_classes.end()) return;
+    for (const auto cleanup : found->second)
+        native_field_owners[cleanup].erase(object.Value());
 }
 
 void Interpreter::TrackGuestNativeResourceField(VmFieldId field_id, VmMethodId cleanup, std::int64_t invalid_token,
@@ -793,6 +810,11 @@ void Interpreter::TrackGuestNativeResourceField(VmFieldId field_id, VmMethodId c
         }
     }
     impl_->guest_native_resource_fields.push_back({field_id, cleanup, invalid_token, reset_on_clone});
+    if (method.kind == MethodKind::native) {
+        impl_->native_owner_classes.clear();
+        // Registration is cold; seed owners which predate this field rule.
+        impl_->model->VisitLiveObjects([&](VmObjectRef object) { impl_->TrackNativeResourceOwner(object); });
+    }
 }
 
 void Interpreter::Impl::QueueFieldNativeResources(const GcMarkResult* mark) {
@@ -808,6 +830,12 @@ void Interpreter::Impl::QueueFieldNativeResources(const GcMarkResult* mark) {
             const auto token = std::bit_cast<std::int64_t>(std::uint64_t(slots[field.slot].bits) |
                                                            (std::uint64_t(slots[field.slot + 1].bits) << 32U));
             if (token == 0 || token == rule.invalid_token) return;
+            if (retired_native_tokens.contains({rule.cleanup.Value(), token})) {
+                const auto invalid = std::bit_cast<std::uint64_t>(rule.invalid_token);
+                slots[field.slot].bits = static_cast<std::uint32_t>(invalid);
+                slots[field.slot + 1].bits = static_cast<std::uint32_t>(invalid >> 32U);
+                return;
+            }
             const bool live = mark && mark->IsMarked(owner);
             auto& retained = tokens[{rule.cleanup.Value(), token}];
             retained = retained || live;
@@ -818,6 +846,7 @@ void Interpreter::Impl::QueueFieldNativeResources(const GcMarkResult* mark) {
             }
         });
     }
+    retired_native_tokens.clear();
     for (const auto& [key, live] : tokens) {
         const auto cleanup = VmMethodId{key.first};
         const auto token = key.second;
@@ -839,7 +868,9 @@ std::size_t Interpreter::Impl::FieldNativeResourceCount() const {
             const auto slots = model->InstanceSlots(owner);
             const auto token = std::bit_cast<std::int64_t>(std::uint64_t(slots[field.slot].bits) |
                                                            (std::uint64_t(slots[field.slot + 1].bits) << 32U));
-            if (token != 0 && token != rule.invalid_token) tokens.emplace(rule.cleanup.Value(), token);
+            if (token != 0 && token != rule.invalid_token &&
+                !retired_native_tokens.contains({rule.cleanup.Value(), token}))
+                tokens.emplace(rule.cleanup.Value(), token);
         });
     }
     return tokens.size();
@@ -918,6 +949,7 @@ void Interpreter::ReleaseGuestNativeResources(const bool all) {
 
 void Interpreter::RegisterFinalizable(const VmObjectRef object) {
     VmExecutionLockScope lock_scope(impl_->execution_lock);
+    impl_->TrackNativeResourceOwner(object);
     const auto type = impl_->model->ObjectClass(object);
     const auto reference = impl_->linker->FindClass("Ljava/lang/ref/FinalizerReference;");
     if (!reference || !impl_->linker->Class(*reference).is_boot_dex) return;

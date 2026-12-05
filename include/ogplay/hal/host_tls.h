@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <functional>
 #include <span>
 #include <string>
@@ -16,17 +17,21 @@
 
 namespace ogplay::hal {
 
-// Handshake/shutdown statuses, matching OGPlayJSSE's NativeTls.
+// Nonblocking memory-BIO handshake/shutdown statuses.
 inline constexpr int kHostTlsOk = 1;
 inline constexpr int kHostTlsWantRead = 2;
 inline constexpr int kHostTlsWantWrite = 3;
+inline constexpr int kHostTlsWantCertificate = 4;
+
+struct HostTlsClientCertificateRequest final {
+    std::vector<std::byte> key_types;
+    std::vector<std::vector<std::byte>> issuers;
+};
 inline constexpr int kHostTlsClosed = 0;
 inline constexpr int kHostTlsFailed = -1;
 // Read/Write return a positive byte count or one of these.
 inline constexpr int kHostTlsIoWantRead = -2;
 inline constexpr int kHostTlsIoWantWrite = -3;
-
-[[nodiscard]] bool HostTlsAvailable();
 
 // Java (RFC) cipher suite names this engine can negotiate, TLS 1.3 first.
 [[nodiscard]] std::vector<std::string> HostTlsSupportedCipherSuites();
@@ -40,9 +45,18 @@ public:
     virtual void Configure(const std::vector<std::string>& protocols,
                            const std::vector<std::string>& cipher_suites) = 0;
     virtual void SetClientKey(std::span<const std::byte> pkcs8, const std::vector<std::vector<std::byte>>& chain) = 0;
+    // Suspend on a peer client-certificate request; the caller invokes Java
+    // outside OpenSSL and resumes after optionally installing a key.
+    virtual void EnableClientCertificateRequests() = 0;
+    [[nodiscard]] virtual HostTlsClientCertificateRequest ClientCertificateRequest() const = 0;
+    virtual void CompleteClientCertificateRequest() = 0;
+    virtual void SetTicketsEnabled(bool) = 0;
     [[nodiscard]] virtual int Handshake() = 0;
+    [[nodiscard]] virtual std::string FailureReason() const = 0;
     [[nodiscard]] virtual int Read(std::span<std::byte> destination) = 0;
     [[nodiscard]] virtual int Write(std::span<const std::byte> source) = 0;
+    // One-way close: success after producing our close_notify, without waiting
+    // for the peer. PullWire must be drained after every operation, even failure.
     [[nodiscard]] virtual int Shutdown() = 0;
     [[nodiscard]] virtual std::vector<std::byte> PullWire(std::size_t maximum) = 0;
     virtual void PushWire(std::span<const std::byte> bytes) = 0;
@@ -58,7 +72,7 @@ public:
     [[nodiscard]] virtual bool SessionReused() const = 0;
 };
 
-// Null with *error filled when the engine is unavailable or setup fails.
+// Null with *error filled when session setup fails.
 [[nodiscard]] std::unique_ptr<HostTlsSession> CreateHostTlsSession(std::string_view server_name, std::string* error);
 
 // Ephemeral DER identity; private key is PKCS#8 and never persisted by HAL.
@@ -79,8 +93,9 @@ struct HostTrustResult final {
 // Validates a server chain (leaf first, DER) for TLS server authentication
 // against the host operating system's trusted roots, at the current host
 // time. No host name check: HTTPS keeps that on the guest HostnameVerifier.
-[[nodiscard]] HostTrustResult VerifyServerChainWithHostRoots(const std::vector<std::vector<std::byte>>& chain,
-                                                             bool allow_network_fetch = true,
-                                                             const std::function<bool()>& cancelled = {});
+[[nodiscard]] HostTrustResult
+VerifyServerChainWithHostRoots(const std::vector<std::vector<std::byte>>& chain, bool allow_network_fetch = true,
+                               const std::function<bool()>& cancelled = {},
+                               std::optional<std::int64_t> verification_millis = std::nullopt);
 
 }  // namespace ogplay::hal

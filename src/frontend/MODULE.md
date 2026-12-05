@@ -75,8 +75,9 @@ ogplay 拥有桌面模式分派、GUI/RPC 和自身子进程管理，ogplay-cli 
   选择 LVL 授权验证的回答（CLI 默认 not-licensed；对应 `google_play_license`，启动器默认 licensed，与 CLI 默认不同才传递）。
   `--play-billing available|unavailable`（默认 available）选择应用内购买回答，unavailable 供个别游戏改回计费不可用（对应 `google_play_billing`，仅 unavailable 时传递）。
 - `--network disabled|loopback|allow`（启动器 `network_policy`，设置默认 allow；CLI 默认 disabled）选择 socket 栈模式：disabled 为
-  Wi-Fi 开启未连接的离线设备，allow 经宿主出口真实联网并报告已连接 Wi-Fi；`--tls host|guest`（`tls_mode`，
-  默认 host）选择 OGPlayJSSE 的宿主引擎或 guest libssl。会话启动时 guest 墙钟原点取宿主 UTC 时间。
+  Wi-Fi 开启未连接的离线设备，allow 经宿主出口真实联网并报告已连接 Wi-Fi。
+  TLS 固定使用 ROM Conscrypt 与宿主引擎；旧 settings 中 tls_mode 作为未知键忽略。
+  会话启动时 guest 墙钟原点取宿主 UTC 时间。
 
 - CLI/GUI 共用 session、Profile 与 bundled payload。API 固定 19，入口来自 Manifest MAIN/LAUNCHER，ABI 来自 APK inventory；系统
   库依赖闭包不得由 CLI 手写。API 19 缺任一启动类路径 jar 与缺 ELF 同样在装配前失败。

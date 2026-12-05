@@ -346,14 +346,14 @@ dx::IntrinsicHandler PlatformSystemLoadHandlerImpl(const Context& context, const
     return dx::IntrinsicHandler([context, argument_name, load = std::move(load),
                                  resolve_application_library](dx::IntrinsicContext& call) {
         const auto argument = SystemLoadArgument(call, argument_name);
-        if (argument == "soundpool" || argument == "media_jni") {
+        if (argument == "soundpool" || argument == "media_jni" || argument == "javacrypto") {
             return dx::VmValue::Void();
         }
         if (context->native_libraries == nullptr || context->application_class_loader_token == 0U) {
             throw dx::VmJavaThrow{"Ljava/lang/UnsatisfiedLinkError;", "APK native library loader is unavailable"};
         }
         std::optional<std::string> application_path;
-        if (resolve_application_library && context->sealed_apk_bytes && argument != "javacrypto") {
+        if (resolve_application_library && context->sealed_apk_bytes) {
             const auto loader = call.arguments[1].ref;
             if (loader.IsValid() && loader == call.vm.ClassLoaders().ApplicationLoader()) {
                 const auto result = CallAndroidMethod(call.vm, loader, "findLibrary",
@@ -409,7 +409,7 @@ dx::IntrinsicHandler PlatformSystemLoadLibraryHandler(const Context& context) {
         context, "libraryName",
         [](NativeLibraryLoader& libraries, const std::string_view name, const JavaClassLoaderToken class_loader,
            const std::uint64_t thread_id) {
-            const auto resolved = name == "javacrypto" ? std::string_view{"ogplay_jni"} : name;
+            const auto resolved = name;
             static_cast<void>(libraries.LoadLibrary(resolved, class_loader, thread_id));
         },
         true);

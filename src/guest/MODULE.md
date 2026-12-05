@@ -4,9 +4,8 @@
 不加入宿主 runtime 的编译目标，不依赖宿主 C++ API；通过 guest ABI 调用 bionic/JNI。
 构建编排留在 tools，发行产物留在 data/android/<api>/lib。
 
-- [crypto](crypto/MODULE.md)：API 19 ARM 的 Cipher、Digest 与 Signature JNI 桥及统一
-  `JNI_OnLoad`。
-- [icu](icu/MODULE.md)：API 19 ICU/NativeDecimalFormat 的纯 C ABI JNI 桥。
+- [crypto](crypto/MODULE.md)：API19 Provider/SPI 与软件 KeyStore 胶水，密码 native 在宿主。
+- [icu](icu/MODULE.md)：API 19 ICU/NativeDecimalFormat 的纯 C ABI JNI 桥及统一 `JNI_OnLoad`。
 - [zip](zip/MODULE.md)：API 19 CRC32 与字节流压缩/解压到 guest zlib 的 JNI 桥。
 
 - [framework](framework/MODULE.md)：有界 Android 客户端 Java，普通算法编入 BootDex，

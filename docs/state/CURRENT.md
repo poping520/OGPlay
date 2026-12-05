@@ -1,6 +1,6 @@
 # 当前状态
 
-更新：2026-12-04。
+更新：2026-12-05。
 
 本文件是项目当前状态的快照：只写“现在怎样”，不写过程。修改时覆盖对应行，不追加流水；
 跨会话在办事项写入任务单，完成后的过程、验证明细及证据留在提交说明中。能力见 [capabilities.toml](../../capabilities.toml)，
@@ -14,6 +14,8 @@ Java EGL 生产者与会话 Clock 双向同步。My Boy! 的浏览器、GLES/输
 已实测。退出、原生 EGL Clock、历史画面及跨平台验收缺口见 [P3-window](KNOWN-ISSUES.md)，
 应用核心差异、并发画面和长时音频边界见 [P4-myboy](KNOWN-ISSUES.md)；
 跨会话问题见 [KNOWN-ISSUES](KNOWN-ISSUES.md)。
+
+Conscrypt 审查修复完成：证书 BIO 输出、单向 shutdown 与不扫堆的宿主 token 退役已接入；宿主 OpenSSL SDK 成为必需依赖。
 
 ## 游戏进度
 
@@ -58,6 +60,8 @@ Java EGL 生产者与会话 Clock 双向同步。My Boy! 的浏览器、GLES/输
 | Assassin's Creed Pirates 2.9.1 | macOS | 原 APK 库诊断运行呈现 2,535 帧；MediaPlayer 构造错误和 Kontagent handler NPE 均为零 | Kontagent DNS resolver 初始化仍失败；上次关窗卡在 NativeActivity.onDestroy，CLI 退出 1；宿主关闭已改为 stop 后结束进程，原 APK 关窗及关卡待验 | — |
 | Anomaly HD 1.18 | macOS | 越过 GCM 的设备检查、清单检查和注册调用，读取主 OBB，进入 GameActivity 的原生初始化，呈现 8,883 帧 | 90 秒库诊断 SIGINT 退出 0，未见新的阻断错误；GCM 后首条错误日志为 Bionic 缺 tzdata，运行继续；菜单 AudioTrack 周期欠载爆音已修；画面与交互待验 | — |
 | Horn 1.3.2.7 | macOS | Play 授权弹框消失，启动阶段持续呈现；60 秒 2,921 帧，SIGINT 退出 0 | 后续画面/交互未验；该 APK 的首次授权检查已恒允许，弹框来自 ShowSplash 的诱饵公钥二次校验 | — |
+| Zenonia 4 1.2.3（com.gamevil.zenonia4.global） | macOS / Android AVD | Conscrypt native 已迁宿主；macOS Release 与 emulator-5554 均越过原 SSL_CTX_new UnsatisfiedLinkError | 下一首错为 NxGLThread 的 GetFloatArrayElements 空引用（libgameDSO.so+0x908d0），0 帧；已见 nb.gamevil.com 进入宿主 TLS；ThreatMetrix/Tapjoy 的实际 HTTPS 完成情况未及验证。仅 reached-fault；证据 `.local/conscrypt-host-20261205/` | — |
+| Temple Run Oz（com.disney.TempleRunOz.goo） | macOS | Conscrypt 宿主迁移后 Release 联网单次 91.8 秒呈现 9,817 帧，SIGINT 退出 0；api.disney.com 已进入宿主 TLS | 未见 SSL_CTX_new/SSL_CTX_free 缺失，未触发下一阻断首错；游戏交互与 title gate 未验。证据 `.local/conscrypt-host-20261205/` | — |
 | Godfire 1.1.3（220108） | macOS | NativeBN 全部 native 改由宿主 OpenSSL 3.5 BIGNUM 实现，十六进制 BigInteger → 原版 Conscrypt 512 位 RSA 加密定向通过；原 APK/原沙盒 Release 联网单次 60.8 秒呈现 3 帧，SIGINT 退出 0 | 本轮未见 `BN_hex2bn` 的 UnsatisfiedLinkError，未触发下一阻断首错（run report error=null）；SponsorPay `SPHttpConnection.readStream` 出现已捕获的 InputStream.read NPE，GMS 版本过旧与广告响应 JSON 错误仍在；此前 OBB 404 属 1.1.16（220106），不适用本版；画面/交互待验。仅 reached-fault；证据 `.local/nativebn-host-20261203/` | — |
 | Sonic Dash 5.7.0 | macOS | ARM `_llseek`、il2cpp 解压与沙盒目录子树 rename 已越过；补齐 ARM `truncate`(92) 后 game_scenes 缓存生成；`Process.get/setThreadPriority` 按线程保存 guest nice 后 Measurement Worker 不再循环重建；DexVM native 上下文扩到 255 个 worker（栈改 mmap 动态映射），myTid 只取身份 TID，启动期满池（31 槽）失败消失；异常应急预算隔离到执行上下文，threaded throwable 13 用例/625 断言通过，原库 Release 单次约 90 秒呈现 1,186 帧，SIGINT 退出 0；google_play 新增预装旧版 GMS 与仅广告 ID 的本地服务，threaded 定向 6 用例/1,107 断言通过，原 APK 已绑定广告 ID 服务、Dynamite 远程 Context 正常 NameNotFound 后回退本地模块；StrictMath native 与 Math 共用宿主 libm，threaded 定向 2 用例/546 断言通过，原参数独立存档 Release 单次约 92.8 秒呈现 3,170 帧，SIGINT 退出 0，截图确认主菜单与更新 Play 服务弹框；GMS 改为 23.30.13 后该弹框消失；Play 游戏/登录服务按未登录回 SIGN_IN_REQUIRED、账号选择即取消后，GameHelper 记为用户取消，不再弹“无法访问 Google Play 服务”，Release 约 60 秒停在主菜单 | 原 AppsFlyer `StrictMath.pow(DD)D` 未绑定错误消失，本次未触发下一阻断首错；UnityTLS 证书错误及已捕获的广告 SDK 异常仍在；未见 ANDROID_ID 日志或 String(String) NPE，游戏内交互、Firebase 初始化后 90 秒超时及长时待验。证据 `.local/sonicdash-strictmath-20261202/` | — |
 | Mass Effect Infiltrator 1.0.58（mod） | macOS | 原 APK 用既有数据越过路径型 `DT_NEEDED`、FreeType 和 EA Text 字体选择，Release 呈现 180 帧并按上限退出 0 | 180 帧后的进度与交互待验证 | — |

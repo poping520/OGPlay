@@ -17,13 +17,18 @@
   复核入口：CPU/GC/线程主题与现有游戏关闭路径；Windows 的稳定 payload 路径尚未实跑。
 - **位置服务**：位置更新订阅仍缺能力。
   复核入口：水果忍者的位置订阅路径，当前启动首错另见 CURRENT。
-- **网络与 TLS**：`network_policy=allow` 才经宿主出口（启动器默认 allow，CLI 默认离线）；默认 TLS 为宿主 OpenSSL 3.5 与宿主信任根，
-  Linux 无 OpenSSL SDK 时宿主引擎不可用。guest 引擎（`tls_mode=guest`，OpenSSL 1.0.1）暂不开放，启动器隐藏该项：
-  正式 payload 不发布默认 CA 包 `/system/etc/security/cacerts.ogplay`（仓库只有测试根），`TrustManagerFactory.init(null)`
-  因缺包失败，只有游戏自带 KeyStore 时可握手；开放需把 AOSP 4.4 `system/ca-certificates` 打包为 OGPLAYCA 随 payload 注入。
-  该引擎不承诺公网，且 2/3 字节读写与 WANT 状态码歧义未修。游戏 .so 静态链接的 TLS 只获得 socket，不经宿主信任；URL 仍为替换类
-  （jar: 资源、file: 未接 ROM）。SSLEngine、server TLS、AndroidKeyStore、完整 PKIX、组播成员、宿主监听、对外 IPv6 不支持。
-  复核入口：`tests/runtime/guest_network_tests.cpp`、`tests/runtime/tls_trust_tests.cpp`（含 TLS-04 宿主引擎）。
+- **网络与 TLS**：`network_policy=allow` 才经宿主出口（启动器默认 allow，CLI 默认离线）；
+  ROM Conscrypt native 固定使用宿主 OpenSSL 3.5 与宿主信任根，guest TLS 引擎和 tls_mode 已退役。
+  CRL、PKCS7、PEM、BIO 输入流及通用流操作未绑定；证书打印支持受检 BIO 输出 token。
+  默认协议升级得到的 TLS 1.2/1.3 会话不在 Java 默认 enabled 集合中，ROM 缓存检查不复用它们；
+  显式启用 TLSv1.2 可复用 TLS 1.2 会话，保留 ROM 策略。
+  X509 非 RSA 公钥走 ROM 的 KeyFactory/OID→编码公钥兜底；通用 PKIX、撤销查询、SSLEngine、
+  server TLS、channel ID、renegotiate、AndroidKeyStore 不支持。AndroidCAStore 仍是只读 OGPLAYCA
+  视图，正式 payload 不发布测试根；它不控制默认宿主信任。游戏 .so 自行加载或静态链接的 TLS
+  只获得 socket，不经宿主信任。URL 仍为替换类（jar: 资源、file: 未接 ROM）；组播成员、宿主监听、
+  对外 IPv6 不支持。Windows 本次未编译未实测。
+  复核入口：`tests/runtime/guest_network_tests.cpp`、`tests/runtime/tls_trust_tests.cpp`、
+  `tests/runtime/guest_crypto_certificates_tests.cpp`。
 - **文件与 Looper**：Java Posix 与 native 共用 PRIVATE R/RW、只读 fd 的 SHARED R 文件映射及区间校验。
   共享回写、文件执行映射、MS_INVALIDATE、跨进程文件锁、WAL/跨进程共享以及 NDK Looper 非 pipe fd 仍未实现。
   复核入口：VFS/syscall/guest_looper 主题；临时沙盒的 Dungeon Hunter `/sdcard` 路径仍待相同启动复核。
@@ -85,7 +90,7 @@
 
 ## 构建与依赖
 
-- **Linux NativeBN**（状态：planned；目标阶段：待定）：Linux 无宿主 OpenSSL SDK，NativeBN 不可用（BN_new 抛 UOE 并记账 `dexvm.native_bn.unavailable`），BigInteger/BigDecimal 相关路径在 Linux 上明确失败。
+- **宿主 OpenSSL 依赖**：受支持宿主必须提供对应的静态 SDK，缺失在配置期失败。本版本不编译 Linux；恢复构建时须随包提供 Linux SDK，平台实现与映射保留。
 - **Linux 窗口依赖**（状态：planned；目标阶段：待定）：Linux 无显示环境可使用 SDL Unix-console；可见窗口构建仍需要 X11 或 Wayland 开发依赖。
 - **hosted CI**（状态：active；目标阶段：持续）：hosted CI（`.github/workflows/ci.yml`）已在 GitHub Actions 运行；最近 3 次 main 推送（2026-10-11、10-12）均在约 1–2 分钟内失败，原因未诊断。本地与测试机结果不替代 hosted CI 状态。
 - **doctest 配置警告**（状态：upstream；目标阶段：持续）：doctest 2.4.11 在 CMake 4.x 配置期产生上游旧 policy deprecation warning，不影响 warnings-as-errors 编译与测试。

@@ -650,8 +650,6 @@ export const messages: Record<string, string> = {
   "setting.device_preset.label": "机型预设",
   "setting.network_policy.label": "网络策略",
   "setting.network_policy.hint": "关闭：设备离线（Wi-Fi 已开启但未连接）。允许联网：经本机真实联网，使用本机的 DNS 和证书。下次启动生效",
-  "setting.tls_mode.label": "TLS 引擎",
-  "setting.tls_mode.hint": "本机：使用本机的 TLS 1.3 和证书，当前服务器普遍接受。Android 原版：使用 Android 4.4 原版 TLS 库及其证书集。下次启动生效",
   "setting.log_level.label": "日志级别",
   "setting.jsonl.label": "JSONL 同源输出",
   "setting.stall_timeout.label": "停滞快照阈值",

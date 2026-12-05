@@ -452,17 +452,13 @@ def validate(root: Path) -> None:
         if relative == "lib/libogplay_jni.so":
             build = entry.get("build")
             expected_sources = [
-                "src/guest/crypto/crypto_jni.c",
-                "src/guest/crypto/rsa_jni.c",
-                "src/guest/crypto/trust_jni.c",
-                "src/guest/crypto/tls_jni.c",
+                "src/guest/icu/jni_onload.c",
                 "src/guest/icu/icu_jni.c",
                 "src/guest/icu/regex_jni.c",
                 "src/guest/icu/converter_jni.c",
                 "src/guest/zip/crc32_jni.c",
                 "src/guest/zip/zip_stream_jni.c",
                 "src/guest/icu/icu51_capi.h",
-                "src/guest/crypto/crypto_jni.h",
             ]
             if not isinstance(build, dict) or build.get("ndk_revision") != "25.2.9519653" or \
                     build.get("target") != "armv7a-linux-androideabi19" or \
@@ -485,7 +481,7 @@ def validate(root: Path) -> None:
             inputs = build.get("inputs")
             expected_inputs = {
                 path: libraries[path]["sha256"]
-                for path in ("lib/libssl.so", "lib/libcrypto.so", "lib/libicuuc.so",
+                for path in ("lib/libicuuc.so",
                              "lib/libicui18n.so", "lib/libz.so")
             }
             icu = _mapping(manifest.get("icu"), "icu")

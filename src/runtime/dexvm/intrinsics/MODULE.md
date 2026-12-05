@@ -185,9 +185,9 @@ Posix.mmap/munmap/msync 经 CoreIntrinsicServices 接入进程的 syscall 映射
   不移动共享文件位置。
 - socket 族 native（socket/bind/connect/listen/accept/sendto/recvfrom/poll/选项/名字）使用会话
   `runtime/net` 栈的 guest 描述符；离线时外部地址不可达。form URL codec 用固定 Boost.URL、UTF-8、
-  空格/+ 规则，非法百分号和未支持 charset 抛异常。`HostTls`（java_host_tls.cpp）是 OGPlayJSSE 的宿主
-  引擎：OpenSSL 3 会话以不复用的 long token 保存，宿主信任判定在释放 VM 锁后进行；guest 引擎仍为
-  NativeTls 的 guest JNI。SAX 保留构造/handler 身份，未支持 parse 明确失败。
+  空格/+ 规则，非法百分号和未支持 charset 抛异常。ROM Conscrypt 的 TLS native 由
+  [conscrypt](conscrypt/MODULE.md) 实现，固定宿主 OpenSSL，密文只经注入的 guest socket 栈。
+  SAX 保留构造/handler 身份，未支持 parse 明确失败。
 - URL 整类 intrinsic 临时补齐 ROM 的三参、四参、五参 component 构造器，短版本委托五参；
   保留 port、protocol、IPv6、fragment 与 query 规则，非 null 自定义 URLStreamHandler 记账并抛
   MalformedURLException。jar 条目名按 JarURLConnection 原样查找，不校验/解码条目中的百分号，
@@ -231,21 +231,22 @@ Posix.mmap/munmap/msync 经 CoreIntrinsicServices 接入进程的 syscall 映射
   裸 RSA 和 OAEP 由 OGPlayCrypto 的 guest CipherSpi 提供，精确匹配继续由 AndroidOpenSSL 处理。
   OGPlayCrypto 的 AES KeyGenerator 和 IV AlgorithmParameters、SecretKeyFactory、PBE 规格与
   PKCS12 SHA-1/AES-256 SPI 同样执行 guest Java。默认 SecureRandom 为 AndroidOpenSSL/SHA1PRNG，
-  与 RSA/TLS 共用 guest libcrypto 的进程级播种。系统熵经 guest `/dev/urandom` 读取，调用方 seed 追加熵。
+  与 RSA/TLS 共用宿主 CSPRNG；RAND_load_file 仍经 guest VFS 读取并返回实际字节数。
   Crypto Provider 仅发布 API19 Harmony SHA1PRNG，注册构造为平台配置边界；算法及播种/
   counter/输出缓存执行原版 BootDex，状态只在 guest 字段/数组。首次显式 seed 可复现字节流；
   未播种与 generateSeed 通过既有 VFS /dev/urandom 获取熵，失败保真。默认 Provider 顺序不变；
   不发布 Harmony DSA/完整 Provider，不将 Crypto 别名到 AndroidOpenSSL。
-- API 19 原版 `NativeCrypto` 是 BootDex 唯一定义；catalog 仅按类准入其原版 native 到
-  guest JNI，不重列成员。原版 `javacrypto` 加载名映射统一 JNI，字段 token 资源由 VM 装配；
-  OGPlay 私有证书验签使用独立 `NativeVerification`，不扩展原版 ABI。
+- API19 原版 NativeCrypto 是 BootDex 唯一定义；宿主只绑定 native，唯一 Declare 显式汇聚
+  conscrypt 子目录的能力族。EVP/MD/PKEY/X509/SSL 使用 per-VM 类型化 token 与 owner 字段的
+  GC/teardown 清理，已释放字段同步退役；javacrypto 仅平台库身份，不加载 ELF。
+  私有 NativeVerification/NativeKeyStoreCrypto/NativeTrust 同样为宿主 handler。
 - Certificate/ASN.1/X.509/PKCS7/CertPath、UUID、MessageDigest 普通协议归 BootDex。
   证书 verify 执行原版方法。RSA 公钥由 KeyFactory 返回含数学参数的 Conscrypt 对象，EC 保留编码公钥。
   VerifySHA224withRSA 和五种 ECDSA Verify* 仍使用 guest 字段缓存公钥与最多 1 MiB 消息，
-  其他已登记 RSA 签名使用 Conscrypt 的增量 EVP 上下文。
+  其他已登记 RSA 签名使用 Conscrypt 的宿主增量 EVP 上下文。
   SHA-224 摘要由 OGPlayCrypto 复用原版 NativeCrypto 摘要 ABI。
 - NativeBN 的 API19 native 由宿主静态 OpenSSL 3.5 BIGNUM 实现；用户确认它属于 libjavacore
-  的 java.math，不在 ADR-0066 密码操作范围内。NativeCrypto、RSA、证书与 guest TLS 路径不变。
+  的 java.math，不在 ADR-0066 密码操作范围内。NativeCrypto、RSA、证书与 TLS 的宿主接缝同样使用受检 token。
   `BigIntRuntime` 以 per-VM 受检 token 独占 BIGNUM，GC 的 `native-bignums` 表和 teardown 释放；
   每 VM 延迟创建一个 BN_CTX，全部调用在 VM 执行锁内串行运行，不释放锁。
   零句柄按原版序号消息抛 NPE，陈旧 token 抛 ISE；每次调用清空并在退出时排空 OpenSSL ERR 队列。
@@ -263,9 +264,8 @@ Posix.mmap/munmap/msync 经 CoreIntrinsicServices 接入进程的 syscall 映射
   乘 (2×指数位数+1)，这些上限为 2^28；判素用 2×位数×limb 平方×max(64,nchecks)，生成用
   目标/约束位数上界×limb 立方×64（safe 时 128），上限为 2^33。准入覆盖 4096 位 RSA 模幂/判素和 2048 位生成。
   素数接口回调为 NULL，RAND 来自宿主；3.5 提高判素轮数下限，与 API19 的 OpenSSL 1.0.1 有预期差异。
-  Linux 无 OpenSSL SDK 时仅可编译，BN_new 明确抛 UOE(`NativeBN requires host OpenSSL`)，
-  并记 `dexvm.native_bn.unavailable`，没有 guest 兜底路径。
-- 未登记能力明确失败：NativeCrypto 的 ENGINE/EC/X509/TLS 长尾、PSS、MD2withRSA、
+  宿主 OpenSSL SDK 是受支持宿主的必需依赖；缺失在配置期失败，Linux 恢复构建须提供对应 SDK。
+- 未登记能力明确失败：NativeCrypto 的 ENGINE/EC/CRL/PKCS7/PEM/BIO 长尾、PSS、MD2withRSA、
   DSA/EC KeyFactory/KeyPairGenerator/签名生成、AndroidKeyStore、GCM、其他 Cipher transformation、
   HmacSHA1 之外的 Mac、SHA3、通用 CertPathValidator.PKIX 和撤销检查。BigDecimal 精确解析、
   具名时区历史、privileged executor、完整 ThreadGroup/反射长尾仍不在范围。
@@ -275,9 +275,8 @@ Posix.mmap/munmap/msync 经 CoreIntrinsicServices 接入进程的 syscall 映射
   默认类型，BKS v0/v1/v2、标准/历史 key PBE、AES RAW、RSA/EC PKCS#8 与 API19 双向互操作
   已受检。CallbackHandler 实际取密码、同 store 双线程、磁盘跨 session 重载及应用沙盒隔离
   已受检；complete 仅指  约定的软件 KeyStore/BKS 与算法集合。提供
-  OGPlayJSSE：PKIX TrustManagerFactory、真实路径验证与只读 AndroidCAStore；`SSLContext`
-  归 BootDex；loopback 客户端 TLS/HTTPS 已闭合，公开互联网 CA 与 OpenSSL 1.0.1 维护仍阻塞，
-  TLS-03 未完成。
+  OGPlayJSSE：PKIX TrustManagerFactory、真实路径验证与只读 AndroidCAStore；`SSLContext`/Socket/Session
+  归原版 Conscrypt，密码及 TLS native 固定宿主 OpenSSL 3.5，默认信任为宿主根；无 guest 引擎。
 
 ## 验证入口
 

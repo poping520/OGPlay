@@ -66,9 +66,12 @@
   的客户端 TLS 引擎，内存 BIO 交换密文，不验证对端、不接触 socket；TLSv1.2 为最高启用版本时同时
   提供 TLS 1.3，SECLEVEL 1，SNI 仅用于域名，意外 EOF 按正常关闭。read/write 以 -2/-3 报 WANT。
   会话可编码恢复；客户端证书经 PKCS#8 与 DER 链安装。
+  可选择在客户端证书 lookup 处暂停，由上层取得 key types/issuer DER 并回调 Java 后恢复；
+  HAL 不在持引擎锁时调用 guest。失败原因在下一次引擎操作前可查询。
   `CreateHostTlsIdentity/CreateHostTlsServerSession` 显式提供内存自签身份及服务端 BIO 会话，
   不落盘、不接触钥匙串；服务端 ALPN 只选择 http/1.1。`HostTlsCertificateMatchesName` 校验 DNS/IP。
-  无 SDK 的平台（Linux）`HostTlsAvailable` 为 false。
+  OpenSSL SDK 是所有受支持宿主的必需依赖，缺失在 CMake 配置期失败；Linux 恢复构建须随包提供 SDK。
+  Shutdown 为单向关闭，生成本端 close_notify 后完成；所有操作（含失败）后仍可 PullWire 刷出 pending alert。
 - `VerifyServerChainWithHostRoots`：以宿主信任根判定服务端链（不做主机名校验）：macOS SecTrust
   （SSL 策略，默认允许 AIA；代理显式禁用，使用可取消的异步信任结果）、Windows CertGetCertificateChain + CERT_CHAIN_POLICY_SSL，
   Android/Linux 用 OpenSSL 载入系统 CA 目录（Android 按文件逐个读取 old-hash 命名的 PEM）。

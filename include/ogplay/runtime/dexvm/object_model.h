@@ -237,6 +237,8 @@ public:
     [[nodiscard]] static std::uint64_t EstimateObjectArrayBytes(JniSize length);
 
 private:
+    friend struct ConscryptResourceTestAccess;
+    mutable std::size_t live_object_visits_{};
     [[nodiscard]] VmObjectRef RequireJniString(JniObjectIdentity identity) const;
     class Impl;
     std::unique_ptr<Impl> impl_;

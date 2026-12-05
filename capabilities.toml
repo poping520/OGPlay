@@ -1756,22 +1756,22 @@ note = "ADR-0034：工具/事件/beans、同步器与 atomic、MessageFormat、�
 [dexvm.native_bn]
 status = "complete"
 test = "tests/dexvm/bootdex_math_tests.cpp; tools.android_payload_current"
-note = "API19 NativeBN 全部 native 由宿主 OpenSSL 3.5 BIGNUM 实现，覆盖十/十六进制、数组/long 编解码、算术、模运算与素数接口；per-VM token/BN_CTX 随 GC 与 teardown 释放。绝对值最多 1 MiB，工作量预检拒绝并记账；非 OOM 失败不改目标，直接写入操作的 OOM 例外见 MODULE。Linux 无宿主 SDK 时未实现；全部运算持有 VM 执行锁。"
+note = "API19 NativeBN 全部 native 由宿主 OpenSSL 3.5 BIGNUM 实现，覆盖十/十六进制、数组/long 编解码、算术、模运算与素数接口；per-VM token/BN_CTX 随 GC 与 teardown 释放。绝对值最多 1 MiB，工作量预检拒绝并记账；非 OOM 失败不改目标，直接写入操作的 OOM 例外见 MODULE。宿主 SDK 为必需依赖，缺失在配置期失败；全部运算持有 VM 执行锁。"
 
 [dexvm.cipher_aes]
 status = "complete"
 test = "tests/runtime/application_startup_tests.cpp; tests/runtime/native_library_loader_tests.cpp; tests/runtime/jni_bridge_framework_tests.cpp; tests/runtime/jni_bridge_objects_tests.cpp; tests/runtime/jni_bridge_threads_tests.cpp; tests/runtime/jni_android_platform_tests.cpp; tests/runtime/guest_native_values_tests.cpp; tests/runtime/guest_zlib_tests.cpp; tests/runtime/guest_crypto_bks_tests.cpp; tests/runtime/guest_crypto_certificates_tests.cpp; tests/runtime/application_exit_tests.cpp; tests/runtime/native_activity_process_tests.cpp; tests/runtime/native_dlopen_tests.cpp; tests/dexvm/intrinsic_contract_tests.cpp; tests/dexvm/core_catalog_tests.cpp; tests/dexvm/throwable_contract_tests.cpp; tests/dexvm/interpreter_tests.cpp; tests/dexvm/interpreter_backend_tests.cpp; tests/dexvm/interpreter_diagnostics_tests.cpp; tests/runtime/jni_environment_tests.cpp; tools.android_payload_current"
-note = "ADR-0035：AES-128/192/256 的 ECB/CBC NoPadding/PKCS5Padding、CBC/ZeroBytePadding、CTR/NoPadding，裸 AES 默认 ECB/PKCS5Padding；CTR 重用延续计数器，CBC 恢复 IV。原版 Conscrypt 经 guest JNI 调用 API19 libcrypto。OGPlayCrypto 提供 AES IV 的 DER OCTET STRING、RAW 与 IvParameterSpec 互转。AES wrap/unwrap 与完整 JCA 未验收。"
+note = "AES-128/192/256 ECB/CBC NoPadding/PKCS5Padding、CBC/ZeroBytePadding、CTR/NoPadding；原版 Conscrypt native 调宿主 OpenSSL 3.5，CBC 恢复 IV、CTR 延续计数器。OGPlayCrypto 提供 AES IV DER/RAW 与 IvParameterSpec 互转。AES wrap/unwrap 与完整 JCA 未验收。"
 
 [dexvm.rsa]
 status = "complete"
 test = "tests/runtime/guest_crypto_rsa_tests.cpp; tests/runtime/guest_crypto_certificates_tests.cpp; tests/runtime/guest_crypto_bks_tests.cpp; tests/runtime/tls_trust_tests.cpp; tests/dexvm/bootdex_security_tests.cpp"
-note = "原版 Conscrypt RSA KeyFactory/KeyPairGenerator、NoPadding/PKCS1 Cipher 与 MD5/SHA-1/256/384/512/NONE 签名；OGPlayCrypto 裸 RSA 与 OAEP（MD5、SHA-1/224/256/384/512、MGF1、label）；BKS RSA 私钥可签名与解密。PSS、MD2withRSA、ENGINE、AndroidKeyStore、DSA/EC 签名生成与 TLS 服务端未纳入。"
+note = "原版 Conscrypt RSA KeyFactory/KeyPairGenerator、NoPadding/PKCS1 Cipher 与 MD5/SHA-1/256/384/512/NONE 签名由宿主 OpenSSL 3.5 实现；per-VM 受检 token、GC/teardown 回收，PKCS1 保留显式 padding 失败。OGPlayCrypto 的 OAEP 与 BKS RSA 路径保留。PSS、MD2withRSA、ENGINE、AndroidKeyStore、DSA/EC 签名生成及服务端 TLS 不支持。"
 
 [dexvm.jca_random_keygen]
 status = "complete"
 test = "tests/dexvm/bootdex_security_tests.cpp#DVM-208; tests/runtime/guest_crypto_bks_tests.cpp#DVM-105; tools/bootdex/build_bootdex.py check"
-note = "默认 SecureRandom 为 AndroidOpenSSL/SHA1PRNG，经 guest /dev/urandom 播种 libcrypto RAND。受限 Crypto Provider 仅发布原版 Harmony SHA1PRNG，首次显式播种可复现，未播种与 generateSeed 读 VFS /dev/urandom。OGPlayCrypto 的 AES KeyGenerator 默认 192 位，按 API19 BC 处理 init。其他 PRNG/KeyGenerator、PRNG 序列化与完整 JCA Provider 未验收。"
+note = "默认 AndroidOpenSSL/SHA1PRNG 调宿主 CSPRNG；RAND_load_file 仍经 guest VFS 读取。Crypto Provider 的 Harmony SHA1PRNG 保留原版可复现显式播种与 VFS 熵路径。OGPlayCrypto AES KeyGenerator 默认 192 位，按 API19 BC 处理 init；其他 PRNG/KeyGenerator 与序列化未验收。"
 
 [dexvm.android_log]
 status = "complete"
@@ -1791,7 +1791,7 @@ note = "Context.checkPermission 以固定 self PID 与应用 UID 查询 Manifest
 [dexvm.certificate_x509]
 status = "complete"
 test = "tests/runtime/application_startup_tests.cpp; tests/runtime/native_library_loader_tests.cpp; tests/runtime/jni_bridge_framework_tests.cpp; tests/runtime/jni_bridge_objects_tests.cpp; tests/runtime/jni_bridge_threads_tests.cpp; tests/runtime/jni_android_platform_tests.cpp; tests/runtime/guest_native_values_tests.cpp; tests/runtime/guest_zlib_tests.cpp; tests/runtime/guest_crypto_bks_tests.cpp; tests/runtime/guest_crypto_certificates_tests.cpp; tests/runtime/application_exit_tests.cpp; tests/runtime/native_activity_process_tests.cpp; tests/runtime/native_dlopen_tests.cpp; tests/dexvm/bootdex_concurrency_tests.cpp; tests/dexvm/bootdex_library_tests.cpp; tests/dexvm/bootdex_datetime_tests.cpp; tests/dexvm/bootdex_security_tests.cpp; tests/dexvm/bootdex_collections_io_tests.cpp; tests/dexvm/bootdex_shutdown_tests.cpp; tests/runtime/jni_object_array_tests.cpp; tools.android_payload_current"
-note = "ADR-0036：BootDex Harmony X.509 支持 DER/PEM、证书集合和 PkiPath/PKCS7；RSA 公钥由 Conscrypt KeyFactory 解析，EC 保留编码公钥；验签经 guest libcrypto，RSA MD5/SHA-1/256/384/512 走增量 EVP，SHA224withRSA 与 ECDSA 的单消息上限为 1 MiB。通用 PKIX、公网 CA、撤销与 TLS 不在范围（TrustManager 范围见 dexvm.trust_manager_factory）。"
+note = "Harmony DER/PEM、集合、PkiPath/PKCS7 解析保留；新增原版 OpenSSLX509Certificate 的宿主 DER native，名称、SAN、时间、序列号、编码与 RSA 公钥等价回归通过。RSA/EC 验签经宿主 OpenSSL，SHA224withRSA/ECDSA 单消息上限 1 MiB。EC 公钥走 ROM 编码兜底；证书打印使用宿主 BIO 输出 token；Conscrypt CRL/PKCS7/PEM/BIO 输入、撤销和通用 PKIX 不支持。"
 
 [dexvm.framework_value_bootdex]
 status = "complete"
@@ -1811,12 +1811,12 @@ note = "ADR-0039：原版 UUID 在 BootDex，无 overlay；randomUUID 使用 OS 
 [dexvm.message_digest]
 status = "complete"
 test = "tests/runtime/application_startup_tests.cpp; tests/runtime/native_library_loader_tests.cpp; tests/runtime/jni_bridge_framework_tests.cpp; tests/runtime/jni_bridge_objects_tests.cpp; tests/runtime/jni_bridge_threads_tests.cpp; tests/runtime/jni_android_platform_tests.cpp; tests/runtime/guest_native_values_tests.cpp; tests/runtime/guest_zlib_tests.cpp; tests/runtime/guest_crypto_bks_tests.cpp; tests/runtime/guest_crypto_certificates_tests.cpp; tests/runtime/application_exit_tests.cpp; tests/runtime/native_activity_process_tests.cpp; tests/runtime/native_dlopen_tests.cpp; tests/dexvm/gc_tests.cpp; tests/dexvm/bootdex_concurrency_tests.cpp; tests/dexvm/bootdex_library_tests.cpp; tests/dexvm/bootdex_datetime_tests.cpp; tests/dexvm/bootdex_security_tests.cpp; tests/dexvm/bootdex_collections_io_tests.cpp; tests/dexvm/bootdex_shutdown_tests.cpp; tools.android_payload_current"
-note = "ADR-0039：原版 MessageDigest、Digest 流与 Conscrypt MD5/SHA-1/SHA-256/SHA-384/SHA-512 在 BootDex，7 个 JNI 入口调用 guest libcrypto EVP，update 按 64 KiB 分块，无总长上限；支持增量、reset、clone 与 ByteBuffer。OGPlayCrypto 的 SHA-224 复用同一 ABI，支持 RSA OAEP；SHA-3 与完整 JCA 未纳入。"
+note = "原版 MessageDigest 与 Conscrypt MD5/SHA-1/224/256/384/512 普通方法在 BootDex，native 调宿主 OpenSSL；增量、reset、clone、ByteBuffer 保留，update 按 64 KiB 分块而不限制累计长度。上下文由 per-VM token 与 GC/teardown 管理。SHA3 与完整 JCA 不支持。"
 
 [dexvm.hmac_sha1]
 status = "complete"
 test = "tests/runtime/application_startup_tests.cpp; tests/runtime/native_library_loader_tests.cpp; tests/runtime/jni_bridge_framework_tests.cpp; tests/runtime/jni_bridge_objects_tests.cpp; tests/runtime/jni_bridge_threads_tests.cpp; tests/runtime/jni_android_platform_tests.cpp; tests/runtime/guest_native_values_tests.cpp; tests/runtime/guest_zlib_tests.cpp; tests/runtime/guest_crypto_bks_tests.cpp; tests/runtime/guest_crypto_certificates_tests.cpp; tests/runtime/application_exit_tests.cpp; tests/runtime/native_activity_process_tests.cpp; tests/runtime/native_dlopen_tests.cpp; tools/bootdex/build_bootdex.py check"
-note = "原版 Mac/MacSpi 与 OpenSSLMac HmacSHA1 在 BootDex；conscrypt.jar 原版 NativeCrypto 为唯一类定义，48 个 native 后端经 guest libcrypto，其余 168 个 native 明确失败。其他 Mac 算法、BouncyCastle 与 TLS 不在此项。"
+note = "原版 Mac/MacSpi/OpenSSLMac HmacSHA1 在 BootDex；NativeCrypto 的已支持密码 native 全部迁宿主 OpenSSL 3.5，类型化 token 由 VM 独占。未绑定长尾明确失败。其他 Mac 算法和 BouncyCastle 不支持；TLS 见 dexvm.conscrypt_tls。"
 
 [dexvm.secret_key_factory]
 status = "complete"
@@ -1836,37 +1836,37 @@ note = "Java 实现 PKCS#12 SHA-1 KDF、HMAC-SHA1、BKS v2 写出与 v0/v1/v2 �
 [dexvm.bks_key_protection]
 status = "complete"
 test = "tests/runtime/guest_crypto_bks_tests.cpp#DVM-105/169/175-180"
-note = "标准 SHA/3-key TripleDES 写出/恢复及 Broken faulty-parity、Old PKCS12 mixer 历史回退调用 guest libcrypto；支持 AES RAW secret 与 RSA/EC PKCS#8 private key、证书链和两种 setKeyEntry 重载。RSA 私钥经 Conscrypt KeyFactory 与 CRT 路径恢复，EC 保留独立 EVP token，均由 GC/teardown 释放。DSA、X.509 public-key entry 和其他算法明确失败；TLS client auth 见 RSA mTLS。"
+note = "标准/历史 3DES PBE 原语改为宿主 OpenSSL；支持 AES RAW 与 RSA/EC PKCS#8、证书链和两种 setKeyEntry。RSA 私钥经原版 Conscrypt，EC 保留独立宿主 EVP token；GC/teardown 回收。DSA、X.509 public-key entry 和其他算法明确失败。"
 
 [dexvm.trust_manager_factory]
 status = "complete"
 test = "tests/runtime/tls_trust_tests.cpp#TLS-01"
-note = "TLS-01：OGPlayJSSE 发布 PKIX 与 X509 别名 TrustManagerFactory；init(显式 BKS) 与 init(null) 默认 CA、getAcceptedIssuers 快照、空库不信任任意远端、AndroidCAStore 只读写失败均受检。complete 仅指 TrustManager 服务，不包含通用 CertPathValidator.PKIX 或公开互联网 CA。"
+note = "OGPlayJSSE 仅发布 PKIX/X509 TrustManagerFactory、PKIX KeyManagerFactory 和只读 AndroidCAStore SPI。init(null) 默认使用宿主根，显式 BKS 使用宿主 X509_verify_cert；getAcceptedIssuers 是只读快照。通用 CertPathValidator.PKIX 不在范围。"
 
 [dexvm.x509_trust_validation]
 status = "complete"
 test = "tests/runtime/tls_trust_tests.cpp#TLS-01"
-note = "guest libcrypto X509_verify_cert 做真实路径验证；packed [B] JNI、校验时间取统一 Clock、正反矩阵（过期/未生效/非 CA/pathLen/EKU/NameConstraints/关键扩展/交叉签名/受信任叶/同主题不同 key/authType）双解释器通过。Harmony DER 在 encodedCopy 钉死独立副本。不联网 AIA/OCSP/CRL。"
+note = "宿主 OpenSSL X509_verify_cert 做显式 KeyStore 路径验证，时间取统一 Clock；保留过期/未生效、非 CA、pathLen、EKU、NameConstraints、关键扩展、交叉签名、受信任叶、同主题异 key 与 authType 检查。Harmony DER 独立复制。不联网查询 AIA/OCSP/CRL。"
 
 [dexvm.android_ca_store]
 status = "complete"
 test = "tests/runtime/tls_trust_tests.cpp#TLS-01"
-note = "只读 AndroidCAStore 从 /system/etc/security/cacerts.ogplay 加载版本化 OGPLAYCA 包；缺包/损坏时 TrustManagerFactory.init(null) 失败，不读宿主证书。写/删抛 UnsupportedOperationException。当前包是测试根，不是公开信任列表。"
+note = "AndroidCAStore 只读 OGPLAYCA 包，缺包/损坏时 store.load 失败；写/删抛 UOE。CaBundle 和测试根仅服务该视图与测试，正式 payload 不发布测试根。默认 TrustManager 使用宿主根，不依赖此包。"
 
-[dexvm.tls_client]
+[dexvm.conscrypt_tls]
 status = "complete"
-test = "tests/runtime/tls_trust_tests.cpp#TLS-02; tests/runtime/tls_trust_tests.cpp#TLS-04"
-note = "OGPlayJSSE SSLContext/SSLSocket/session 经内存缓冲完成客户端握手：默认宿主 OpenSSL 3 引擎（TLS 1.3/1.2，握手后把证书链交 TrustManager，默认信任为宿主根），可选 guest libssl（TLS 1.2，握手内回调）；支持 SNI、会话恢复、客户端证书与超时。SSLEngine 与 server TLS 明确失败。"
+test = "tests/runtime/tls_trust_tests.cpp#TLS-02; tests/runtime/tls_trust_tests.cpp#TLS-04; tests/runtime/tls_trust_tests.cpp#Conscrypt"
+note = "ROM OpenSSLContextImpl/OpenSSLSocketImpl 是唯一 Java TLS 路径，native 使用宿主内存 BIO；支持 guest FD 读写、SNI、会话 DER 缓存、客户端证书、超时和关闭唤醒。恰为 ROM 默认 SSLv3+TLSv1 时升级上界至 1.3，Java 可见协议不变并每进程记一次警告；其他组合严格执行，最高 TLS1.2 同时提供 1.3。宿主 SDK 为必需依赖；server TLS、SSLEngine、channel ID 和 renegotiate 不支持。"
 
 [dexvm.tls_client_auth]
 status = "complete"
 test = "tests/runtime/tls_trust_tests.cpp#TLS-02 mutual TLS"
-note = "BKS KeyManager 安装 RSA 或 EC 客户端证书后 loopback mTLS 协商 TLSv1.2，双解释器受检。complete 仅指该客户端证书路径。"
+note = "ROM KeyManagerFactory.PKIX 从 BKS 选 RSA/EC 客户端证书；HAL X509 lookup 暂停后回调 Java，安装宿主 PKCS#8/DER 再继续。回环 TLS1.2 mTLS 定向通过，解释器仅验证 threaded。"
 
 [dexvm.https_transport]
 status = "complete"
-test = "tests/runtime/tls_trust_tests.cpp#TLS-02; tests/runtime/tls_trust_tests.cpp#TLS-04"
-note = "HttpsURLConnection（okhttp）与 Apache HTTPS 共用 OGPlayJSSE 与 guest socket 栈；离线报 UnknownHostException；loopback HTTPS GET 200/tls-ok、分层 autoClose=false 通过；联网模式下宿主引擎以宿主根与 TLS 1.3 访问公网（ASHM 安装器对 Gameloft HTTPS 服务实测握手与请求）。guest 引擎仍受 API19 CA 与 TLS 1.2 限制。"
+test = "tests/runtime/tls_trust_tests.cpp#TLS-02; tests/runtime/tls_trust_tests.cpp#TLS-04; tests/runtime/tls_trust_tests.cpp#Conscrypt"
+note = "HttpsURLConnection/okhttp、Apache 与 AndroidHttpClient 共用 ROM Conscrypt 与宿主 TLS，网络仅经 guest socket 栈；默认根为宿主根，显式 TrustManager 生效。离线报 UnknownHostException。guest TLS 引擎已退役；当前游戏证据见 CURRENT。"
 
 [dexvm.object_stream_bootdex]
 status = "complete"

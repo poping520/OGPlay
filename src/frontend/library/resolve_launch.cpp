@@ -75,7 +75,6 @@ ResolvedLaunch ResolveLaunch(const LibraryStore& store, const LibraryEntry& sour
         std::get<std::string>(EffectiveGameSetting(settings, global, entry, "google_play_billing")) == "available";
     o.device_preset = std::get<std::string>(EffectiveGameSetting(settings, global, entry, "device_preset"));
     o.network = std::get<std::string>(EffectiveGameSetting(settings, global, entry, "network_policy"));
-    o.tls = std::get<std::string>(EffectiveGameSetting(settings, global, entry, "tls_mode"));
     const auto interpreter = std::get<std::string>(Setting(config, "interpreter"));
     if (interpreter != "default")
         o.dexvm_interpreter =

@@ -18,6 +18,9 @@ def handle(conn: ssl.SSLSocket) -> None:
             if not chunk:
                 return
             data += chunk
+            if data.startswith(b"ECHO ") and data.endswith(b"\n"):
+                conn.sendall(data[5:])
+                return
             if len(data) > 65536:
                 return
         body = b"tls-ok"
@@ -32,6 +35,12 @@ def handle(conn: ssl.SSLSocket) -> None:
     except OSError:
         return
     finally:
+        if data == b"ECHO conscrypt-host-no-close-notify\n":
+            # Leave the TCP connection open without acknowledging close_notify.
+            # This makes a two-way client shutdown hit its old one-second timeout.
+            threading.Event().wait(2)
+            conn.close()
+            return
         try:
             # Complete close_notify before releasing the server SSL object.
             # A raw socket shutdown discards its resumable session on LibreSSL.
@@ -46,6 +55,7 @@ def main() -> int:
     parser.add_argument("--cert", required=True)
     parser.add_argument("--key", required=True)
     parser.add_argument("--client-ca")
+    parser.add_argument("--allow-no-sni", action="store_true")
     args = parser.parse_args()
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
@@ -57,7 +67,7 @@ def main() -> int:
     context.load_cert_chain(args.cert, args.key)
     def require_sni(sock, server_name, ctx):
         del sock, ctx
-        if not server_name:
+        if not server_name and not args.allow_no_sni:
             return ssl.ALERT_DESCRIPTION_HANDSHAKE_FAILURE
         return None
     context.set_servername_callback(require_sni)

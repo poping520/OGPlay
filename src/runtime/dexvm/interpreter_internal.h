@@ -13,12 +13,15 @@
 #include <optional>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
+#include <set>
 #include <vector>
 
 #include "ogplay/runtime/dexvm/access_flags.h"
 #include "ogplay/runtime/dexvm/interpreter.h"
 #include "ogplay/runtime/dexvm/class_loader_facade.h"
 #include "ogplay/runtime/dexvm/big_int_runtime.h"
+#include "intrinsics/conscrypt/runtime.h"
 #include "ogplay/runtime/dexvm/io_runtime.h"
 #include "ogplay/runtime/dexvm/guest_memory.h"
 #include "ogplay/runtime/dexvm/nio_buffer_access.h"
@@ -114,8 +117,7 @@ private:
 
 class Interpreter::Impl final {
 public:
-    explicit Impl(core::CapabilityLedger& capability_ledger)
-        : ledger(&capability_ledger), big_ints(&capability_ledger) {}
+    explicit Impl(core::CapabilityLedger& capability_ledger) : ledger(&capability_ledger) {}
     DexClassLinker* linker{};
     JavaObjectModel* model{};
     NativeMethodBridge* bridge{};
@@ -139,6 +141,7 @@ public:
     std::unordered_map<std::uint32_t, ThrowableState> throwables;
     std::unordered_map<std::uint32_t, VmObjectRef> enum_constant_arrays;
     BigIntRuntime big_ints;
+    ConscryptRuntime conscrypt;
 
     struct GuestNativeResource final {
         VmMethodId cleanup;
@@ -156,6 +159,15 @@ public:
     };
 
     std::vector<GuestNativeResourceField> guest_native_resource_fields;
+    // Host tokens never repeat. Retired fields are cleared during the next GC,
+    // rather than searching the heap after every free.
+    std::set<std::pair<std::uint32_t, std::int64_t>> retired_native_tokens;
+    // Guest JNI peers may reuse addresses: keep their immediate field reset and
+    // rollback, but search only registered owner candidates, never the heap.
+    std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> native_owner_classes;
+    std::unordered_map<std::uint32_t, std::unordered_set<std::uint32_t>> native_field_owners;
+    void TrackNativeResourceOwner(VmObjectRef object);
+    void ForgetNativeResourceOwner(VmObjectRef object);
     void QueueFieldNativeResources(const GcMarkResult* mark);
     std::size_t FieldNativeResourceCount() const;
 

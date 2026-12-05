@@ -649,8 +649,6 @@ export const messages: Record<string, string> = {
   "setting.device_preset.label": "Профиль устройства",
   "setting.network_policy.label": "Сетевая политика",
   "setting.network_policy.hint": "Отключено: устройство не в сети (Wi-Fi включён, но не подключён). Разрешить сеть: реальные подключения через этот компьютер с его DNS и сертификатами. Применяется при следующем запуске",
-  "setting.tls_mode.label": "Движок TLS",
-  "setting.tls_mode.hint": "Этот компьютер: TLS 1.3 и сертификаты этого компьютера, которые принимают современные серверы. Android 4.4: исходная библиотека TLS и её набор сертификатов. Применяется при следующем запуске",
   "setting.log_level.label": "Уровень журнала",
   "setting.jsonl.label": "Зеркальный вывод JSONL",
   "setting.stall_timeout.label": "Порог снимка при зависании",

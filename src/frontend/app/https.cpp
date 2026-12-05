@@ -217,7 +217,6 @@ HttpsResponse HttpsGet(const HttpsRequest& request) {
     if (request.host.empty() || HasLineBreak(request.host) || !request.target.starts_with('/') ||
         HasLineBreak(request.target))
         throw std::invalid_argument("invalid HTTPS request target");
-    if (!hal::HostTlsAvailable()) throw std::runtime_error("host TLS engine is unavailable");
     const Deadline deadline(request);
     const auto network = hal::CreateSystemHostNetwork();
     const auto resolved = network->Resolve(request.host);
@@ -270,6 +269,7 @@ HttpsResponse HttpsGet(const HttpsRequest& request) {
     for (;;) {
         deadline.Check();
         const auto read = tls->Read(buffer);
+        Flush(*socket, *tls, deadline);
         if (read > 0) {
             raw.append(reinterpret_cast<const char*>(buffer.data()), static_cast<std::size_t>(read));
             if (raw.size() > request.maximum_body + kMaximumHeaderBytes)
@@ -278,10 +278,8 @@ HttpsResponse HttpsGet(const HttpsRequest& request) {
             continue;
         }
         if (read == hal::kHostTlsIoWantRead) {
-            Flush(*socket, *tls, deadline);
             if (Fill(*socket, *tls, deadline)) continue;
         } else if (read == hal::kHostTlsIoWantWrite) {
-            Flush(*socket, *tls, deadline);
             continue;
         } else if (read != hal::kHostTlsClosed) {
             throw std::runtime_error("TLS read failed");

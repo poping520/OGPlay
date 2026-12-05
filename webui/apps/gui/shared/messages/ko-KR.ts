@@ -649,8 +649,6 @@ export const messages: Record<string, string> = {
   "setting.device_preset.label": "기종 프리셋",
   "setting.network_policy.label": "네트워크 정책",
   "setting.network_policy.hint": "사용 안 함: 기기가 오프라인 상태(Wi-Fi 켜짐, 연결 안 됨). 네트워크 허용: 이 컴퓨터를 통해 실제로 연결하며 이 컴퓨터의 DNS와 인증서를 사용합니다. 다음 실행부터 적용",
-  "setting.tls_mode.label": "TLS 엔진",
-  "setting.tls_mode.hint": "이 컴퓨터: 이 컴퓨터의 TLS 1.3과 인증서를 사용하며 현재 서버에서 널리 허용됩니다. Android 4.4: 원래의 TLS 라이브러리와 인증서 집합을 사용합니다. 다음 실행부터 적용",
   "setting.log_level.label": "로그 수준",
   "setting.jsonl.label": "JSONL 미러 출력",
   "setting.stall_timeout.label": "정지 스냅숏 임계값",

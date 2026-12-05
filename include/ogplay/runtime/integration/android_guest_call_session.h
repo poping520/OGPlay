@@ -90,7 +90,6 @@ struct AndroidGuestPlatformConfig final {
     // disabled/loopback keep the device offline; online uses the host egress (runtime/net).
     net::NetworkMode network_mode{net::NetworkMode::disabled};
     // OGPlayJSSE engine: host TLS with host roots, or guest libssl with the bundled CA set.
-    bool host_tls{true};
     // Guest wall-clock origin: CLOCK_REALTIME = origin + session uptime.
     std::int64_t wall_epoch_millis{kAndroidWallEpochMillis};
     // Test seam: the online egress instead of the operating system's (not owned).

@@ -4,7 +4,7 @@
 
 - [ADR-0017 · 有界 DEX 解释执行与平台边界](#adr-0017)
 - [ADR-0029 · Java 状态与宿主资源的唯一所有权](#adr-0029)
-- [ADR-0066 · 密码、KeyStore 与 TLS 的 guest 依赖边界](#adr-0066)
+- [ADR-0066 · 密码、KeyStore 与 TLS 的宿主 native 边界](#adr-0066)
 - [ADR-0068 · SQLite Java 栈与唯一 VFS 上的宿主引擎](#adr-0068)
 - [ADR-0147 · 未实现平台成员明确失败](#adr-0147)
 - [ADR-0152 · Java primitive/String 的稳定 guest backing](#adr-0152)
@@ -69,37 +69,46 @@ GC、Java 显式 close、finalizer 与 teardown 共用关闭事实，不能重�
 
 <a id="adr-0066"></a>
 
-## ADR-0066 · 密码、KeyStore 与 TLS 的 guest 依赖边界
+## ADR-0066 · 密码、KeyStore 与 TLS 的宿主 native 边界
 
-- 状态：Accepted；TLS 部分已按用户决定修订：OGPlayJSSE 默认使用宿主 OpenSSL 3 引擎与宿主信任根，
-  guest libssl 保留为 `tls_mode=guest`，网络经 `runtime/net` 栈（见 [JSSE 契约](../../src/guest/crypto/java/MODULE.md)、
-  [runtime/net](../../src/runtime/net/MODULE.md)）。下文中关于宿主不实现 TLS 与 NetworkPolicy/raw transport 的
-  表述仅适用于 guest 引擎。
-- 日期：2026-09-16
+- 状态：Accepted；按用户决定落实 AGENTS.md 的“guest 层做薄”。
+- 日期：2026-09-16；当前边界修订于 2026-12-05。
 
 ### 背景
 
-公开安全 API 需要真实算法与隔离资源，同时不能引入完整 Android 服务或双份宿主 TLS。
+公开安全 API 需要真实算法、API19 Java 语义和可回收资源，同时避免经解释器和 ARM 翻译
+运行自有密码算法及重复维护 TLS Java 栈。
 
 ### 决定
 
-公开 JCA/证书/KeyStore/SSL API 与普通协议执行受审 API19 Java；native 密码操作经唯一
-libogplay_jni.so 调用 guest libcrypto/libssl，不在宿主重复实现 AES、证书 parser 或 TLS。
-生产 guest 源码归 src/guest，构建编排归 tools；统一桥使用固定 ARMv7 API19 工具链与来源清单。
-crypto/ssl 来自可追溯 AOSP OpenSSL 构建，不恢复设备提取库或独立 cipher SO。
-原版 NativeCrypto 的完整类身份由固定 BootDex 提供，只准入受审 native；javacrypto 解析到统一桥，
-未导出入口明确失败，不因名字或类声明存在宣称完整 Conscrypt。
-自有 OGPlayKeyStore 管理 BKS 条目/格式/保护，状态仅在 Java，持久化只用调用方流/VFS；
-不引入 BouncyCastle 生产依赖，不冒充 BC、系统 AndroidKeyStore 或硬件保护。
-自有 OGPlayJSSE 经私有 JNI 与内存 BIO 完成客户端 TLS，网络只经唯一 NetworkPolicy/raw transport，
-默认离线。trust manager 必须真实执行，信任、主机名与 I/O 授权分别验证。
-资源使用逻辑 token 与 owner/GC/退出回收；不把 host pointer、host FD 或机器身份带入 guest。
-旧 OpenSSL 只支持本地兼容开发证据，公开在线交付须完成版本维护和补丁审计；
-公开互联网 CA 包、完整 PKIX、AndroidKeyStore、SSLEngine 与 server TLS 不在当前完成范围。
+JCA、证书、KeyStore 与 JSSE 的普通方法执行原版 ROM Java，宿主实现 NativeCrypto 的
+已支持 native、TLS 与 X509 native，以及 OGPlay 私有验签、KeyStore 和路径验证 native。
+算法复用现有 OpenSSL::Host 静态 SDK，不引入第三方依赖。SDK 为必需依赖，缺失在配置期失败；Linux 恢复构建须提供对应 SDK。
+未绑定的 CRL、PKCS7、PEM、BIO 输入流及其他长尾保持 UnsatisfiedLinkError。
+
+ROM OpenSSLContextImpl/OpenSSLSocketImpl 是唯一 TLS Java 路径。宿主 HAL 通过内存 BIO
+交换密文，收发只经 runtime/net 的 guest FD；阻塞释放 VM 执行锁。握手后的证书链交给
+Java TrustManager，默认信任根由宿主提供，显式 KeyStore 仍执行真实路径验证。
+SNI、链验证、HTTPS 主机名验证与 network_policy 分别生效。会话缓存由 ROM 管理。
+自有 OGPlayJSSE 仅保留 PKIX TrustManagerFactory、PKIX KeyManagerFactory、只读 AndroidCAStore
+及必要 SPI 胶水。guest TLS 引擎与 tls_mode/--tls 已退役。
+
+OGPlayKeyStore 的 BKS 条目、格式与 SPI 状态留在 Java 对象图，持久化只经调用方流/VFS。
+这是必须向 JCA 返回 guest SPI 对象的适配边界，不引入宿主条目影子表或 BouncyCastle 运行时。
+密码 native 的资源为 per-VM 类型化逻辑 token，接入 GC/teardown；guest 不持宿主指针或 FD。
+统一 libogplay_jni.so 只包含 ICU/ZIP 桥，JNI_OnLoad 归 ICU 侧；它不链接 libcrypto/libssl。
+可追溯的原版 ARM libcrypto/libssl 仍在 payload 中供游戏 native 库自行加载。
+
+AndroidKeyStore、通用 PKIX、撤销联网、SSLEngine 和 server TLS 不在支持范围；非 RSA
+X509 公钥按 ROM KeyFactory/OID 路径保留编码兜底。详细契约见
+[宿主 Conscrypt](../../src/runtime/dexvm/intrinsics/conscrypt/MODULE.md) 和
+[guest SPI](../../src/guest/crypto/java/MODULE.md)。
 
 ### 后果
 
-项目承担 SPI、格式互操作与后端维护；本地 BKS/TLS 已有实现，不能再描述为未开始或在线已验收。
+项目维护 API19 native 行为与 OpenSSL 3 差异，以及必要 SPI 格式互操作；不再维护自有
+SSLSocket/SSLContext/Session Java 栈或 guest crypto native 双轨。真实游戏结果仍按到达点
+记录，不把回环或 reached-fault 证据写成 title gate。
 
 <a id="adr-0068"></a>
 

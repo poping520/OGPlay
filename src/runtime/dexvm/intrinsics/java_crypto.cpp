@@ -1,6 +1,7 @@
 // API 19 JCA configuration and explicit guest OpenSSL/OS entropy boundaries.
 #include "catalog.h"
 #include "shared.h"
+#include "conscrypt/shared.h"
 
 namespace ogplay::runtime::dexvm::intrinsics {
 namespace {
@@ -9,7 +10,6 @@ constexpr auto kNative = "Lcom/android/org/conscrypt/NativeCrypto;";
 constexpr auto kVerificationNative = "Lorg/ogplay/security/NativeVerification;";
 constexpr auto kKeyStoreNative = "Lorg/ogplay/security/NativeKeyStoreCrypto;";
 constexpr auto kTrustNative = "Lorg/ogplay/security/NativeTrust;";
-constexpr auto kTlsNative = "Lorg/ogplay/security/NativeTls;";
 constexpr auto kProvider = "Lcom/android/org/conscrypt/OpenSSLProvider;";
 
 struct SignatureAlgorithm {
@@ -103,7 +103,10 @@ IntrinsicClassDecl Declare_com_android_org_conscrypt_OpenSSLProvider_Overrides()
         const auto roots = vm.ProtectReferences(std::array{name});
         Direct(vm, "Ljava/security/Provider;", "<init>", "(Ljava/lang/String;DLjava/lang/String;)V",
                {VmValue::Ref(c.receiver), VmValue::Ref(name), VmValue::Double(1.0),
-                VmValue::Ref(vm.NewStringUtf8("OGPlay API 19 guest OpenSSL AES/RSA/digests; OS entropy"))});
+                VmValue::Ref(vm.NewStringUtf8("OGPlay API 19 host OpenSSL crypto and TLS"))});
+        for (const auto* protocol : {"SSL", "SSLv3", "TLS", "TLSv1", "TLSv1.1", "TLSv1.2"})
+            Put(vm, c.receiver, std::string("SSLContext.") + protocol, "com.android.org.conscrypt.OpenSSLContextImpl");
+        Put(vm, c.receiver, "SSLContext.Default", "com.android.org.conscrypt.DefaultSSLContextImpl");
         for (const auto mode : {"ECB", "CBC", "CTR"}) {
             for (const auto padding : {"NoPadding", "PKCS5Padding"}) {
                 if (std::string_view(mode) == "CTR" && std::string_view(padding) != "NoPadding") continue;
@@ -229,18 +232,28 @@ IntrinsicClassDecl Declare_com_android_org_conscrypt_OpenSSLCipherContext_Overri
 
 IntrinsicClassDecl Declare_org_ogplay_security_NativeVerification_Class() {
     auto b = IntrinsicClassBuilder::Class(kVerificationNative);
-    b.GuestNativeStatic("verify", "([B[B[BLjava/lang/String;)Z");
+    b.StaticMethod("verify", "([B[B[BLjava/lang/String;)Z", conscrypt::Verify, kAccStatic | kAccNative);
     return std::move(b).Build();
 }
 
 IntrinsicClassDecl Declare_org_ogplay_security_NativeKeyStoreCrypto_Natives() {
     auto b = IntrinsicClassBuilder::Class(kKeyStoreNative);
     b.MergesBootClass();
-    b.GuestNativeStatic("desEdeCbc", "(Z[B[B[B)[B");
-    b.GuestNativeStatic("decodePrivateKey", "([B)J");
-    b.GuestNativeStatic("encodePrivateKey", "(J)[B");
-    b.GuestNativeStatic("privateKeyType", "(J)I");
-    b.GuestNativeStatic("freePrivateKey", "(J)V");
+    b.StaticMethod(
+        "desEdeCbc", "(Z[B[B[B)[B", [](IntrinsicContext& c) { return conscrypt::KeyStore(c, "desEdeCbc"); },
+        kAccStatic | kAccNative);
+    b.StaticMethod(
+        "decodePrivateKey", "([B)J", [](IntrinsicContext& c) { return conscrypt::KeyStore(c, "decodePrivateKey"); },
+        kAccStatic | kAccNative);
+    b.StaticMethod(
+        "encodePrivateKey", "(J)[B", [](IntrinsicContext& c) { return conscrypt::KeyStore(c, "encodePrivateKey"); },
+        kAccStatic | kAccNative);
+    b.StaticMethod(
+        "privateKeyType", "(J)I", [](IntrinsicContext& c) { return conscrypt::KeyStore(c, "privateKeyType"); },
+        kAccStatic | kAccNative);
+    b.StaticMethod(
+        "freePrivateKey", "(J)V", [](IntrinsicContext& c) { return conscrypt::KeyStore(c, "freePrivateKey"); },
+        kAccStatic | kAccNative);
     return std::move(b).Build();
 }
 
@@ -292,9 +305,7 @@ bool SetInstanceRefField(Interpreter& vm, VmObjectRef object, const char* name, 
             encoding = InvokeGuest(vm, inner, "getEncoded", "()[B").ref;
         }
     }
-    if (!encoding.IsValid()) {
-        throw VmJavaThrow{"Ljava/security/cert/CertificateException;", "certificate encoding is missing"};
-    }
+    if (!encoding.IsValid()) encoding = InvokeGuest(vm, cert, "getEncoded", "()[B").ref;
     const auto copy = CopyByteArray(vm, encoding);
     const auto keep = vm.ProtectReferences(std::array{cert, encoding, copy});
     if (!copy.IsValid()) {
@@ -310,45 +321,35 @@ bool SetInstanceRefField(Interpreter& vm, VmObjectRef object, const char* name, 
 IntrinsicClassDecl Declare_org_ogplay_security_NativeTrust_Overrides() {
     auto b = IntrinsicClassBuilder::Class(kTrustNative);
     b.MergesBootClass();
-    b.GuestNativeStatic("subjectHashOld", "([B)I");
-    b.GuestNativeStatic("verifyPath", "([B[B[BLjava/lang/String;)Z");
+    b.StaticMethod(
+        "subjectHashOld", "([B)I", [](IntrinsicContext& c) { return conscrypt::Trust(c, "subjectHashOld"); },
+        kAccStatic | kAccNative);
+    b.StaticMethod(
+        "verifyPath", "([B[B[BLjava/lang/String;)Z",
+        [](IntrinsicContext& c) { return conscrypt::Trust(c, "verifyPath"); }, kAccStatic | kAccNative);
     b.StaticMethod("encodedCopy", "(Ljava/security/cert/X509Certificate;)[B", [](IntrinsicContext& c) {
         return VmValue::Ref(CopyHarmonyCertEncoding(c.vm, IntrinsicCall(c).NonNullRef(0, "certificate")));
     });
     return std::move(b).Build();
 }
 
-IntrinsicClassDecl Declare_org_ogplay_security_NativeTls_Overrides() {
-    auto b = IntrinsicClassBuilder::Class(kTlsNative);
+IntrinsicClassDecl Declare_com_android_org_conscrypt_NativeCrypto_Natives() {
+    auto b = IntrinsicClassBuilder::Class(kNative);
     b.MergesBootClass();
-    b.GuestNativeStatic("seed", "([B)V");
-    b.GuestNativeStatic("createContext", "([Ljava/lang/String;[Ljava/lang/String;)J");
-    b.GuestNativeStatic("createSsl", "(JLjava/lang/String;)J");
-    b.GuestNativeStatic("configure", "(J[Ljava/lang/String;[Ljava/lang/String;)V");
-    b.GuestNativeStatic("setClientKey", "(J[B[B)V");
-    b.GuestNativeStatic("handshake", "(JLjava/lang/Object;Z)I");
-    b.GuestNativeStatic("peerCertificates", "(J)[B");
-    b.GuestNativeStatic("protocol", "(J)Ljava/lang/String;");
-    b.GuestNativeStatic("cipherSuite", "(J)Ljava/lang/String;");
-    b.GuestNativeStatic("sessionId", "(J)[B");
-    b.GuestNativeStatic("sessionState", "(J)[B");
-    b.GuestNativeStatic("setSession", "(J[B)Z");
-    b.GuestNativeStatic("sessionReused", "(J)Z");
-    b.GuestNativeStatic("read", "(J[BII)I");
-    b.GuestNativeStatic("write", "(J[BII)I");
-    b.GuestNativeStatic("pullWire", "(J)[B");
-    b.GuestNativeStatic("pushWire", "(J[BII)V");
-    b.GuestNativeStatic("shutdown", "(J)I");
-    b.GuestNativeStatic("freeSsl", "(J)V");
-    b.GuestNativeStatic("freeContext", "(J)V");
-    b.GuestNativeStatic("supportedCipherSuites", "()[Ljava/lang/String;");
-    b.GuestNativeStatic("defaultCipherSuites", "()[Ljava/lang/String;");
+    conscrypt::AddRand(b);
+    conscrypt::AddEvp(b);
+    conscrypt::AddRsa(b);
+    conscrypt::AddX509(b);
+    conscrypt::AddSsl(b);
     return std::move(b).Build();
 }
 
-IntrinsicClassDecl Declare_com_android_org_conscrypt_NativeCrypto_Natives() {
-    auto b = IntrinsicClassBuilder::Class(kNative);
-    b.AdmitBootNativeMethods();
+IntrinsicClassDecl Declare_org_ogplay_security_HostX509TrustManager_Natives() {
+    auto b = IntrinsicClassBuilder::Class("Lorg/ogplay/security/HostX509TrustManager;");
+    b.MergesBootClass();
+    b.StaticMethod(
+        "verifyServer", "([B)V", [](IntrinsicContext& c) { return conscrypt::Trust(c, "verifyServer"); },
+        kAccStatic | kAccNative);
     return std::move(b).Build();
 }
 
@@ -423,8 +424,7 @@ void AppendJavaCrypto(std::vector<IntrinsicClassDecl>& catalog) {
     catalog.push_back(Declare_org_ogplay_security_NativeVerification_Class());
     catalog.push_back(Declare_org_ogplay_security_NativeKeyStoreCrypto_Natives());
     catalog.push_back(Declare_org_ogplay_security_NativeTrust_Overrides());
-    catalog.push_back(Declare_org_ogplay_security_NativeTls_Overrides());
-    catalog.push_back(Declare_org_ogplay_security_HostTls_Natives());
+    catalog.push_back(Declare_org_ogplay_security_HostX509TrustManager_Natives());
     catalog.push_back(Declare_com_android_org_conscrypt_OpenSSLCipherContext_Overrides());
     for (const auto& entry : kVerificationSignatures)
         catalog.push_back(DeclareVerificationSpiClass(entry.algorithm));

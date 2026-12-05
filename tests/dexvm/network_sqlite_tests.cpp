@@ -244,7 +244,7 @@ struct NetworkSqliteVm final {
     void UseNetwork(const net::NetworkMode mode, ogplay::hal::HostNetwork* host = nullptr) {
         network = std::make_unique<net::GuestNetworkStack>(vfs, net::GuestNetworkConfig{.mode = mode, .host = host});
         context->network = network.get();
-        vm.Network().Configure(network.get(), vm.Network().HostTls());
+        vm.Network().Configure(network.get());
     }
 
     VmObjectRef New(const char* descriptor, const char* constructor = "()V", std::vector<VmValue> arguments = {}) {

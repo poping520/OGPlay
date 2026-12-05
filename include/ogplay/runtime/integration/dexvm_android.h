@@ -543,7 +543,6 @@ struct DexVmAndroidContext final {
     // The process socket stack (runtime/net); its mode also selects the
     // emulated connectivity state: online reports a connected Wi-Fi network.
     net::GuestNetworkStack* network{};
-    bool host_tls{true};
     std::optional<AndroidOfflineConnectivity> offline_connectivity{AndroidOfflineConnectivity{}};
     std::shared_ptr<GuestNetworkEnvironment> network_environment;
 

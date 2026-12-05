@@ -688,7 +688,7 @@ std::int64_t GuestSocket::SendStream(const std::span<const std::byte> bytes, con
     auto& core = *core_;
     std::unique_lock lock(core.mutex);
     auto& state = *state_;
-    if (state.closed) return -kEbadf;
+    if (state.closed || core.stopped.load()) return -kEbadf;
     if (state.proxy) {
         if (state.proxy->Complete()) return -kEpipe;
         if (!state.proxy->Append(bytes)) return static_cast<std::int64_t>(bytes.size());
@@ -742,7 +742,7 @@ std::int64_t GuestSocket::ReceiveStream(const std::span<std::byte> bytes, const 
     auto& core = *core_;
     std::unique_lock lock(core.mutex);
     auto& state = *state_;
-    if (state.closed) return -kEbadf;
+    if (state.closed || core.stopped.load()) return -kEbadf;
     if (state.listening) return -kEnotconn;
     if (!state.connected && !state.proxy) return state.connecting ? -kEagain : -kEnotconn;
     const bool peek = (flags & kMsgPeek) != 0;

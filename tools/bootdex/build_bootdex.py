@@ -481,8 +481,6 @@ NDK_REVISION = "25.2.9519653"
 def build_guest_jni() -> int:
     """Build the unified API 19 ARM guest JNI library with NDK r25c."""
     inputs = {
-        "lib/libcrypto.so": CRYPTO_SHA256,
-        "lib/libssl.so": SSL_SHA256,
         "lib/libicuuc.so": ICUUC_SHA256,
         "lib/libicui18n.so": ICUI18N_SHA256,
         "lib/libz.so": ZLIB_SHA256,
@@ -511,16 +509,13 @@ def build_guest_jni() -> int:
     for tool in (clang, linker, readelf):
         if not tool.is_file():
             raise BuildError(f"NDK tool is missing: {tool}")
-    sources = [ROOT / "src/guest/crypto/crypto_jni.c",
-               ROOT / "src/guest/crypto/rsa_jni.c",
-               ROOT / "src/guest/crypto/trust_jni.c",
-               ROOT / "src/guest/crypto/tls_jni.c",
+    sources = [ROOT / "src/guest/icu/jni_onload.c",
                ROOT / "src/guest/icu/icu_jni.c",
                ROOT / "src/guest/icu/regex_jni.c",
                ROOT / "src/guest/icu/converter_jni.c",
                ROOT / "src/guest/zip/crc32_jni.c",
                ROOT / "src/guest/zip/zip_stream_jni.c"]
-    source_inputs = [*sources, ROOT / "src/guest/icu/icu51_capi.h", ROOT / "src/guest/crypto/crypto_jni.h"]
+    source_inputs = [*sources, ROOT / "src/guest/icu/icu51_capi.h"]
     for source in source_inputs:
         if not source.is_file():
             raise BuildError(f"guest JNI source is missing: {source}")
@@ -536,8 +531,6 @@ def build_guest_jni() -> int:
         library = work / "libogplay_jni.so"
         run([str(linker), "-shared", "--hash-style=sysv", "-soname", library.name,
              "-z", "max-page-size=4096", "--no-undefined", *map(str, objects),
-             str(MANIFEST.parent / "lib/libssl.so"),
-             str(MANIFEST.parent / "lib/libcrypto.so"),
              str(MANIFEST.parent / "lib/libicui18n.so"),
              str(MANIFEST.parent / "lib/libicuuc.so"),
              str(MANIFEST.parent / "lib/libz.so"),
@@ -550,7 +543,7 @@ def build_guest_jni() -> int:
         if any(value not in dynamic for value in required):
             raise BuildError("guest JNI ELF ABI or SONAME check failed")
         needed = re.findall(r"Shared library: \[([^]]+)\]", dynamic)
-        if needed != ["libssl.so", "libcrypto.so", "libicui18n.so", "libicuuc.so", "libz.so", "libm.so", "libc.so"]:
+        if needed != ["libicui18n.so", "libicuuc.so", "libz.so", "libm.so", "libc.so"]:
             raise BuildError(f"unexpected guest JNI DT_NEEDED: {needed}")
         return library.read_bytes(), needed
     with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:

@@ -111,10 +111,6 @@ TEST_CASE("WebView proxy deterministic per-view request ownership") {
 }
 
 TEST_CASE("WebView proxy authenticates before egress and cancels callbacks on view close") {
-    if (!ogplay::hal::HostTlsAvailable()) {
-        MESSAGE("Host TLS engine unavailable");
-        return;
-    }
     using Server = ogplay::test::host_network::HostTcpServer;
     Server server([](std::intptr_t s) { Server::ReceiveSome(s); });
     ogplay::test::host_network::RedirectHostNetwork host({"proxy.test"});
@@ -147,7 +143,6 @@ TEST_CASE("WebView proxy authenticates before egress and cancels callbacks on vi
 }
 
 TEST_CASE("WebView proxy rejects its authenticated listener destination before callbacks or egress") {
-    if (!ogplay::hal::HostTlsAvailable()) return;
     ogplay::test::host_network::RedirectHostNetwork host({"proxy.test"});
     ogplay::runtime::VirtualFileSystem vfs;
     net::GuestNetworkStack stack(vfs, {.mode = net::NetworkMode::online, .host = &host});
@@ -180,10 +175,6 @@ TEST_CASE("WebView proxy rejects its authenticated listener destination before c
 }
 
 TEST_CASE("WebView proxy streams chunked keepalive responses and upgrades WebSocket") {
-    if (!ogplay::hal::HostTlsAvailable()) {
-        MESSAGE("Host TLS engine unavailable");
-        return;
-    }
     using Server = ogplay::test::host_network::HostTcpServer;
     Server server([](std::intptr_t socket) {
         auto first = Server::ReceiveSome(socket);
@@ -232,10 +223,6 @@ TEST_CASE("WebView proxy streams chunked keepalive responses and upgrades WebSoc
 }
 
 TEST_CASE("WebView proxy offline refuses authenticated tunnels") {
-    if (!ogplay::hal::HostTlsAvailable()) {
-        MESSAGE("Host TLS engine unavailable");
-        return;
-    }
     ogplay::runtime::VirtualFileSystem vfs;
     net::GuestNetworkStack stack(vfs, {});
     web::Proxy proxy(stack);
@@ -414,10 +401,6 @@ TEST_CASE("WebView proxy absolute-form Upgrade retains WebSocket streaming") {
 
 TEST_CASE("WebView HAL TLS server identity handshakes using only memory BIOs") {
     using namespace ogplay::hal;
-    if (!HostTlsAvailable()) {
-        MESSAGE("Host TLS engine unavailable");
-        return;
-    }
     std::string error;
     auto identity = CreateHostTlsIdentity("fixture.test", &error);
     REQUIRE_FALSE(identity.private_key.empty());
@@ -445,6 +428,15 @@ TEST_CASE("WebView HAL TLS server identity handshakes using only memory BIOs") {
     server->PushWire(client->PullWire(65536));
     std::array<std::byte, 16> data{};
     CHECK(server->Read(data) == 7);
+    auto rejected = CreateHostTlsServerSession(identity, &error);
+    REQUIRE(rejected);
+    const std::array<std::byte, 6> unexpected_application_data{std::byte{0x17}, std::byte{0x03}, std::byte{0x03},
+                                                               std::byte{0},    std::byte{1},    std::byte{0}};
+    rejected->PushWire(unexpected_application_data);
+    CHECK(rejected->Handshake() == kHostTlsFailed);
+    auto alert = rejected->PullWire(65536);
+    REQUIRE_FALSE(alert.empty());
+    CHECK(alert.front() == std::byte{0x15});
 }
 
 TEST_CASE("WebView HAL cancellable resolver uses host localhost and honors cancellation") {
@@ -499,10 +491,6 @@ TEST_CASE("WebView HAL host waiter wakes on readiness, cross-thread wake and tim
 }
 
 TEST_CASE("WebView proxy upstream takes no guest descriptor and idles without periodic wakeups") {
-    if (!ogplay::hal::HostTlsAvailable()) {
-        MESSAGE("Host TLS engine unavailable");
-        return;
-    }
     using Server = ogplay::test::host_network::HostTcpServer;
     std::atomic<bool> release{};
     Server server([&](std::intptr_t socket) {
@@ -576,10 +564,6 @@ TEST_CASE("WebView proxy upstream takes no guest descriptor and idles without pe
 }
 
 TEST_CASE("WebView proxy keeps excess clients in the backlog and reclaims idle keep-alive slots") {
-    if (!ogplay::hal::HostTlsAvailable()) {
-        MESSAGE("Host TLS engine unavailable");
-        return;
-    }
     using Server = ogplay::test::host_network::HostTcpServer;
     Server server([](std::intptr_t socket) {
         while (!Server::ReceiveSome(socket).empty())

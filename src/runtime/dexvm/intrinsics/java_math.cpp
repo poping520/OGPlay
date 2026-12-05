@@ -13,10 +13,8 @@
 #include <utility>
 #include <vector>
 
-#if OGPLAY_HAS_HOST_BIGNUM
 #include <openssl/bn.h>
 #include <openssl/err.h>
-#endif
 
 namespace ogplay::runtime::dexvm::intrinsics {
 using namespace detail;
@@ -61,7 +59,6 @@ enum class BnOp {
     twos2bn,
 };
 
-#if OGPLAY_HAS_HOST_BIGNUM
 constexpr std::uint64_t kMaxBytes = 1048576;
 constexpr std::uint64_t kMaxBits = kMaxBytes * 8;
 constexpr std::uint64_t kLegacyWork64 = 4194304;
@@ -481,12 +478,6 @@ VmValue ExecuteBn(IntrinsicContext& c, BnOp op) {
     }
     return VmValue::Void();
 }
-#else
-VmValue ExecuteBn(IntrinsicContext& c, BnOp) {
-    static_cast<void>(c.vm.BigInts().New());
-    return VmValue::Void();
-}
-#endif
 
 IntrinsicClassDecl Declare_java_math_NativeBN_Natives() {
     auto b = IntrinsicClassBuilder::Class("Ljava/math/NativeBN;");

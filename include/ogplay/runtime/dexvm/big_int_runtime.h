@@ -9,16 +9,10 @@
 struct bignum_st;
 struct bignum_ctx;
 
-namespace ogplay::core {
-class CapabilityLedger;
-}
-
 namespace ogplay::runtime::dexvm {
 // Per-VM checked NativeBN tokens; all access is serialized by the VM execution lock.
 class BigIntRuntime final {
    public:
-       explicit BigIntRuntime(core::CapabilityLedger* ledger = nullptr) : ledger_(ledger) {}
-
        std::uint64_t New();
        bignum_st& Require(std::uint64_t token);
        const bignum_st& Require(std::uint64_t token) const;
@@ -42,7 +36,6 @@ class BigIntRuntime final {
            void operator()(bignum_ctx* context) const noexcept;
        };
 
-       core::CapabilityLedger* ledger_{};
        std::uint64_t next_{1};
        std::unordered_map<std::uint64_t, std::unique_ptr<bignum_st, NumberDeleter>> values_;
        std::unique_ptr<bignum_ctx, ContextDeleter> context_;

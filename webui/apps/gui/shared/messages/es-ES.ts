@@ -649,8 +649,6 @@ export const messages: Record<string, string> = {
   "setting.device_preset.label": "Perfil de dispositivo",
   "setting.network_policy.label": "Política de red",
   "setting.network_policy.hint": "Desactivado: el dispositivo está sin conexión (Wi-Fi activado pero sin conectar). Permitir red: conexiones reales a través de este equipo, con su DNS y sus certificados. Se aplica en el próximo inicio",
-  "setting.tls_mode.label": "Motor TLS",
-  "setting.tls_mode.hint": "Este equipo: TLS 1.3 y certificados de este equipo, aceptados por los servidores actuales. Android 4.4: la biblioteca TLS original y su conjunto de certificados. Se aplica en el próximo inicio",
   "setting.log_level.label": "Nivel de registro",
   "setting.jsonl.label": "Salida JSONL duplicada",
   "setting.stall_timeout.label": "Umbral de instantánea por bloqueo",

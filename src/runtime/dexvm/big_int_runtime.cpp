@@ -3,39 +3,22 @@
 #include <limits>
 #include <utility>
 
-#include "ogplay/core/capability_ledger.h"
 #include "ogplay/runtime/dexvm/interpreter.h"
 
-#if OGPLAY_HAS_HOST_BIGNUM
 #include <openssl/bn.h>
 #include <openssl/err.h>
-#endif
 
 namespace ogplay::runtime::dexvm {
-namespace {
-[[maybe_unused, noreturn]] void Unavailable() {
-    throw VmJavaThrow{"Ljava/lang/UnsupportedOperationException;", "NativeBN requires host OpenSSL"};
-}
-}  // namespace
 
 void BigIntRuntime::NumberDeleter::operator()(bignum_st* value) const noexcept {
-#if OGPLAY_HAS_HOST_BIGNUM
     BN_free(value);
-#else
-    static_cast<void>(value);
-#endif
 }
 
 void BigIntRuntime::ContextDeleter::operator()(bignum_ctx* context) const noexcept {
-#if OGPLAY_HAS_HOST_BIGNUM
     BN_CTX_free(context);
-#else
-    static_cast<void>(context);
-#endif
 }
 
 void BigIntRuntime::CheckResult(bool success) {
-#if OGPLAY_HAS_HOST_BIGNUM
     if (success) return;
     const auto error = ERR_get_error();
     while (ERR_get_error()) {
@@ -47,13 +30,8 @@ void BigIntRuntime::CheckResult(bool success) {
     if (reason == BN_R_NO_INVERSE) throw VmJavaThrow{"Ljava/lang/ArithmeticException;", "BigInteger not invertible"};
     if (reason == ERR_R_MALLOC_FAILURE) throw VmJavaThrow{"Ljava/lang/OutOfMemoryError;", message};
     throw VmJavaThrow{"Ljava/lang/ArithmeticException;", error ? message : "BIGNUM operation failed"};
-#else
-    static_cast<void>(success);
-    Unavailable();
-#endif
 }
 std::uint64_t BigIntRuntime::New() {
-#if OGPLAY_HAS_HOST_BIGNUM
     ERR_clear_error();
     if (next_ == std::numeric_limits<std::uint64_t>::max())
         throw VmJavaThrow{"Ljava/lang/OutOfMemoryError;", "NativeBN token space exhausted"};
@@ -62,10 +40,6 @@ std::uint64_t BigIntRuntime::New() {
     const auto token = next_++;
     values_.emplace(token, std::move(value));
     return token;
-#else
-    if (ledger_) ledger_->RecordUnimplemented("dexvm.native_bn.unavailable", 0);
-    Unavailable();
-#endif
 }
 
 bignum_st& BigIntRuntime::Require(std::uint64_t token) {
@@ -80,15 +54,11 @@ const bignum_st& BigIntRuntime::Require(std::uint64_t token) const {
 }
 
 bignum_ctx& BigIntRuntime::Context() {
-#if OGPLAY_HAS_HOST_BIGNUM
     if (!context_) {
         context_.reset(BN_CTX_new());
         CheckResult(context_ != nullptr);
     }
     return *context_;
-#else
-    Unavailable();
-#endif
 }
 void BigIntRuntime::Free(std::uint64_t token) {
     static_cast<void>(Require(token));
@@ -97,7 +67,6 @@ void BigIntRuntime::Free(std::uint64_t token) {
 void BigIntRuntime::Sweep(std::uint64_t token) noexcept { values_.erase(token); }
 
 std::string BigIntRuntime::ToString(std::uint64_t token, unsigned radix) const {
-#if OGPLAY_HAS_HOST_BIGNUM
     ERR_clear_error();
     const auto& value = Require(token);
     if (radix != 10 && radix != 16)
@@ -106,15 +75,9 @@ std::string BigIntRuntime::ToString(std::uint64_t token, unsigned radix) const {
     CheckResult(text != nullptr);
     const std::unique_ptr<char, decltype([](char* p) { OPENSSL_free(p); })> owned(text);
     return text;
-#else
-    static_cast<void>(token);
-    static_cast<void>(radix);
-    Unavailable();
-#endif
 }
 
 int BigIntRuntime::FromDecimal(std::uint64_t token, std::string_view text) {
-#if OGPLAY_HAS_HOST_BIGNUM
     ERR_clear_error();
     // This convenience is for small diagnostic/test values. Guest parsing has its own ledger precheck.
     if (text.size() > 1048576)
@@ -129,10 +92,5 @@ int BigIntRuntime::FromDecimal(std::uint64_t token, std::string_view text) {
     }
     BN_swap(&value, parsed);
     return count;
-#else
-    static_cast<void>(token);
-    static_cast<void>(text);
-    Unavailable();
-#endif
 }
 }  // namespace ogplay::runtime::dexvm

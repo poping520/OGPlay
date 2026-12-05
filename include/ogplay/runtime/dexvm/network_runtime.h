@@ -26,16 +26,9 @@ struct NetworkPolicy final {
 // syscalls. Without an injected stack every socket operation fails.
 class NetworkRuntime final {
 public:
-    // host_tls selects the OGPlayJSSE engine: the host TLS engine with host
-    // roots, or guest libssl with the bundled CA set.
-    void Configure(net::GuestNetworkStack* stack, const bool host_tls = true) noexcept {
-        stack_ = stack;
-        host_tls_ = host_tls;
-    }
+    void Configure(net::GuestNetworkStack* stack) noexcept { stack_ = stack; }
 
     [[nodiscard]] net::GuestNetworkStack* Stack() const noexcept { return stack_; }
-
-    [[nodiscard]] bool HostTls() const noexcept { return host_tls_; }
 
     [[nodiscard]] const NetworkPolicy& Policy() const noexcept { return policy_; }
 
@@ -44,7 +37,6 @@ public:
 private:
     NetworkPolicy policy_;
     net::GuestNetworkStack* stack_{};
-    bool host_tls_{true};
 };
 
 }  // namespace ogplay::runtime::dexvm

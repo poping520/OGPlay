@@ -426,6 +426,7 @@ VmObjectRef JavaObjectModel::FindIdentity(const JniObjectIdentity identity) cons
 }
 
 void JavaObjectModel::VisitLiveObjects(const RootVisitor& visitor) const {
+    ++live_object_visits_;
     for (std::size_t i = 0; i < impl_->records.size(); ++i) {
         if (impl_->records[i].occupied) visitor(VmObjectRef(static_cast<std::uint32_t>(i + 1)));
     }

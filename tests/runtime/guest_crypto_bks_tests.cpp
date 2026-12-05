@@ -57,7 +57,7 @@
 
 using namespace ogplay::test::native_library;
 
-TEST_CASE("DVM-105/169/175-180 crypto and BKS use BootDex and real guest libcrypto") {
+TEST_CASE("DVM-105/169/175-180 crypto and BKS use BootDex and host libcrypto") {
     using namespace ogplay;
     using namespace runtime::dexvm;
     for (const auto backend : ogplay::test::InterpreterBackends()) {
@@ -1008,7 +1008,7 @@ TEST_CASE("DVM-105/169/175-180 crypto and BKS use BootDex and real guest libcryp
                 const auto alias_roots = vm.ProtectReferences(std::array{alias});
                 invoke(alias, "init", "(ILjava/security/Key;)V", {VmValue::Int(1), VmValue::Ref(key)});
                 CHECK(read(invoke(alias, "doFinal", "([B)[B", {VmValue::Ref(bytes(""))}).ref).size() == 16);
-                // Tokens stay private to guest libcrypto and stale/foreign tokens fail explicitly.
+                // Tokens stay private to the VM and stale/foreign tokens fail explicitly.
                 const auto native = *linker.FindClass("Lcom/android/org/conscrypt/NativeCrypto;");
                 const auto initialized_once = vm.EnsureClassInitialized(native);
                 REQUIRE_MESSAGE(!initialized_once.exception.IsValid(), initialized_once.exception_message);
@@ -1023,8 +1023,8 @@ TEST_CASE("DVM-105/169/175-180 crypto and BKS use BootDex and real guest libcryp
                 const auto allocate = *linker.FindDirectMethod(native, "EVP_CIPHER_CTX_new", "()J");
                 const auto cleanup = *linker.FindDirectMethod(native, "EVP_CIPHER_CTX_cleanup", "(J)V");
                 const auto size = *linker.FindDirectMethod(native, "EVP_CIPHER_CTX_block_size", "(J)I");
-                CHECK(linker.Method(allocate).kind == MethodKind::native);
-                CHECK_FALSE(static_cast<bool>(linker.Method(allocate).implementation));
+                CHECK(linker.Method(allocate).kind == MethodKind::intrinsic);
+                CHECK(static_cast<bool>(linker.Method(allocate).implementation));
                 const auto token = vm.Call(allocate, {}).value.AsLong();
                 CHECK(vm.Call(size, std::array{VmValue::Long(token)}).exception.IsValid());
                 static_cast<void>(vm.Call(cleanup, std::array{VmValue::Long(token)}));

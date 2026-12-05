@@ -119,7 +119,7 @@ TEST_CASE("DVM-171 failed unified crypto JNI initialization aborts process creat
     }
 }
 
-TEST_CASE("DVM-106 Certificate parses DER PEM and verifies RSA EC through guest OpenSSL") {
+TEST_CASE("DVM-106 Certificate parses DER PEM and verifies RSA EC through host OpenSSL") {
     using namespace ogplay;
     using namespace runtime::dexvm;
     for (const auto backend : ogplay::test::InterpreterBackends()) {
@@ -239,6 +239,92 @@ TEST_CASE("DVM-106 Certificate parses DER PEM and verifies RSA EC through guest 
                 const auto der = file((std::string(stem) + ".der").c_str());
                 const auto cert = parse(der);
                 const auto cert_root = vm.ProtectReferences(std::array{cert});
+                const auto native_cert =
+                    direct("Lcom/android/org/conscrypt/OpenSSLX509Certificate;", "fromX509Der",
+                           "([B)Lcom/android/org/conscrypt/OpenSSLX509Certificate;", {VmValue::Ref(array(der))})
+                        .ref;
+                const auto native_root = vm.ProtectReferences(std::array{native_cert});
+                REQUIRE(native_cert.IsValid());
+                const auto printed = vm.StringUtf8(invoke(native_cert, "toString", "()Ljava/lang/String;", {}).ref);
+                CHECK_FALSE(printed.empty());
+                auto sink = vm.NewIntrinsicInstance("Ljava/io/ByteArrayOutputStream;");
+                direct("Ljava/io/ByteArrayOutputStream;", "<init>", "()V", {VmValue::Ref(sink)});
+                auto bio = direct("Lcom/android/org/conscrypt/NativeCrypto;", "create_BIO_OutputStream",
+                                  "(Ljava/io/OutputStream;)J", {VmValue::Ref(sink)});
+                // Only the BIO token holds this stream across collection.
+                static_cast<void>(vm.CollectGarbage("BIO output stream strong root"));
+                REQUIRE(vm.Model().IsValidRef(sink));
+                const auto native_type = linker.ResolveDescriptor("Lcom/android/org/conscrypt/OpenSSLX509Certificate;");
+                const auto context_field = *linker.FindFieldRecursive(native_type, "mContext", "J");
+                const auto context_slot = linker.Field(context_field).slot;
+                auto slots = vm.Model().InstanceSlots(native_cert);
+                auto token = VmValue::Long(static_cast<std::int64_t>(
+                    std::uint64_t(slots[context_slot].bits) | (std::uint64_t(slots[context_slot + 1].bits) << 32U)));
+                direct("Lcom/android/org/conscrypt/NativeCrypto;", "X509_print_ex", "(JJJJ)V",
+                       {bio, token, VmValue::Long(0), VmValue::Long(0)});
+                CHECK(vm.StringUtf8(invoke(sink, "toString", "()Ljava/lang/String;", {}).ref) == printed);
+                direct("Lcom/android/org/conscrypt/NativeCrypto;", "BIO_free", "(J)V", {bio});
+
+                auto native_subject =
+                    invoke(native_cert, "getSubjectX500Principal", "()Ljavax/security/auth/x500/X500Principal;", {})
+                        .ref;
+                const auto subject_keep = vm.ProtectReferences(std::array{native_subject});
+                // OpenSSL and X500Principal format separators differently; match the CN value.
+                const auto subject_name =
+                    vm.StringUtf8(invoke(native_subject, "getName", "()Ljava/lang/String;", {}).ref);
+                const auto cn = subject_name.find("CN=");
+                REQUIRE(cn != std::string::npos);
+                const auto cn_end = subject_name.find(',', cn);
+                CHECK(printed.find(subject_name.substr(
+                          cn + 3, cn_end == std::string::npos ? cn_end : cn_end - cn - 3)) != std::string::npos);
+
+                CHECK(read(invoke(native_cert, "getEncoded", "()[B", {}).ref) == der);
+                CHECK(invoke(native_cert, "getVersion", "()I", {}).AsInt() ==
+                      invoke(cert, "getVersion", "()I", {}).AsInt());
+                for (const auto* name : {"getIssuerX500Principal", "getSubjectX500Principal"}) {
+                    auto a = invoke(native_cert, name, "()Ljavax/security/auth/x500/X500Principal;", {}).ref;
+                    const auto a_root = vm.ProtectReferences(std::array{a});
+                    auto b = invoke(cert, name, "()Ljavax/security/auth/x500/X500Principal;", {}).ref;
+                    CHECK(invoke(a, "equals", "(Ljava/lang/Object;)Z", {VmValue::Ref(b)}).AsInt() == 1);
+                }
+                for (const auto* name : {"getNotBefore", "getNotAfter"}) {
+                    auto a = invoke(native_cert, name, "()Ljava/util/Date;", {}).ref;
+                    const auto a_root = vm.ProtectReferences(std::array{a});
+                    auto b = invoke(cert, name, "()Ljava/util/Date;", {}).ref;
+                    CHECK(invoke(a, "getTime", "()J", {}).AsLong() == invoke(b, "getTime", "()J", {}).AsLong());
+                }
+                auto native_serial = invoke(native_cert, "getSerialNumber", "()Ljava/math/BigInteger;", {}).ref;
+                const auto serial_keep = vm.ProtectReferences(std::array{native_serial});
+                auto harmony_serial = invoke(cert, "getSerialNumber", "()Ljava/math/BigInteger;", {}).ref;
+                CHECK(
+                    invoke(native_serial, "equals", "(Ljava/lang/Object;)Z", {VmValue::Ref(harmony_serial)}).AsInt() ==
+                    1);
+                auto native_key = invoke(native_cert, "getPublicKey", "()Ljava/security/PublicKey;", {}).ref;
+                const auto key_keep = vm.ProtectReferences(std::array{native_key});
+                auto harmony_key = invoke(cert, "getPublicKey", "()Ljava/security/PublicKey;", {}).ref;
+                CHECK(read(invoke(native_key, "getEncoded", "()[B", {}).ref) ==
+                      read(invoke(harmony_key, "getEncoded", "()[B", {}).ref));
+                CHECK(linker.Class(vm.Model().ObjectClass(native_key)).descriptor ==
+                      (std::string_view(stem) == "rsa" ? "Lcom/android/org/conscrypt/OpenSSLRSAPublicKey;"
+                                                       : "Lcom/android/org/conscrypt/X509PublicKey;"));
+                auto native_san = invoke(native_cert, "getSubjectAlternativeNames", "()Ljava/util/Collection;", {}).ref;
+                const auto san_keep = vm.ProtectReferences(std::array{native_san});
+                auto harmony_san = invoke(cert, "getSubjectAlternativeNames", "()Ljava/util/Collection;", {}).ref;
+                CHECK(native_san.IsValid() == harmony_san.IsValid());
+                if (native_san.IsValid()) {
+                    auto a = invoke(native_san, "iterator", "()Ljava/util/Iterator;", {}).ref;
+                    const auto a_root = vm.ProtectReferences(std::array{a});
+                    auto b = invoke(harmony_san, "iterator", "()Ljava/util/Iterator;", {}).ref;
+                    const auto b_root = vm.ProtectReferences(std::array{b});
+                    while (invoke(a, "hasNext", "()Z", {}).AsInt()) {
+                        REQUIRE(invoke(b, "hasNext", "()Z", {}).AsInt());
+                        auto av = invoke(a, "next", "()Ljava/lang/Object;", {}).ref;
+                        const auto av_root = vm.ProtectReferences(std::array{av});
+                        auto bv = invoke(b, "next", "()Ljava/lang/Object;", {}).ref;
+                        CHECK(invoke(av, "equals", "(Ljava/lang/Object;)Z", {VmValue::Ref(bv)}).AsInt() == 1);
+                    }
+                    CHECK_FALSE(invoke(b, "hasNext", "()Z", {}).AsInt());
+                }
                 const auto pem = parse(file((std::string(stem) + ".pem").c_str()));
                 const auto pem_root = vm.ProtectReferences(std::array{pem});
                 CHECK(invoke(cert, "equals", "(Ljava/lang/Object;)Z", {VmValue::Ref(pem)}).AsInt() == 1);
@@ -458,7 +544,7 @@ TEST_CASE("DVM-106 Certificate parses DER PEM and verifies RSA EC through guest 
     }
 }
 
-TEST_CASE("DVM-108/109 UUID MessageDigest and serialization use BootDex with real guest crypto") {
+TEST_CASE("DVM-108/109 UUID MessageDigest and serialization use BootDex with host crypto") {
     using namespace ogplay;
     using namespace runtime::dexvm;
     for (const auto backend : ogplay::test::InterpreterBackends()) {

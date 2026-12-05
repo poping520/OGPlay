@@ -15,6 +15,8 @@ import javax.net.ssl.X509TrustManager;
 final class HostX509TrustManager implements X509TrustManager {
     private X509Certificate[] acceptedIssuers;
 
+    private static native void verifyServer(byte[] packedChain) throws CertificateException;
+
     public void checkClientTrusted(X509Certificate[] chain, String authType) throws CertificateException {
         check(chain, authType);
         throw new CertificateException("client certificates have no host trust policy");
@@ -25,7 +27,7 @@ final class HostX509TrustManager implements X509TrustManager {
         for (int i = 0; i < chain.length; i++) {
             chain[i].checkValidity(new Date(System.currentTimeMillis()));
         }
-        HostTls.verifyServer(pack(chain));
+        verifyServer(pack(chain));
     }
 
     /** The bundled AndroidCAStore view; the host keeps its own roots. */

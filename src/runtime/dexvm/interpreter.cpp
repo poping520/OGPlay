@@ -612,6 +612,10 @@ VmValue Interpreter::Impl::InvokeIntrinsic(const LinkedMethod& method, const VmO
     IntrinsicContext context{*owner, receiver, arguments};
     [[maybe_unused]] const auto roots = owner->ProtectIntrinsicCall(receiver, arguments);
     auto result = handler(context);
+    // Native seams implemented on the host share the same owner-field
+    // retirement as guest JNI. In particular, ROM finalizers may free a peer
+    // without clearing their final long field themselves.
+    RetireClosedNativeResource(method.id, arguments);
     if (result.kind != vm_kind(method.shape.return_kind)) {
         throw DexVmError(DexVmErrorReason::internal_invariant, "intrinsic return kind mismatch: " + name + descriptor);
     }
@@ -847,6 +851,7 @@ Interpreter::Interpreter(DexClassLinker& linker, JavaObjectModel& model, NativeM
     RegisterIntrinsicStateTable({"guest-native-resources",
                                  {},
                                  [state = impl_.get()](VmObjectRef owner) {
+                                     state->ForgetNativeResourceOwner(owner);
                                      const auto found = state->guest_native_resources.find(owner.Value());
                                      if (found == state->guest_native_resources.end()) return;
                                      state->pending_guest_cleanup.push_back(found->second);
@@ -895,20 +900,10 @@ Interpreter::Interpreter(DexClassLinker& linker, JavaObjectModel& model, NativeM
             throw DexVmError(DexVmErrorReason::unresolved_reference, "BKS private-key resource metadata");
         TrackGuestNativeResourceField(*field, *cleanup);
     }
-    const auto track_tls_field = [&](const char* owner, const char* field_name, const char* cleanup_name) {
-        const auto type = linker.FindClass(owner);
-        const auto native = linker.FindClass("Lorg/ogplay/security/NativeTls;");
-        if (!type || !native) return;
-        linker.EnsureClassLinked(*type);
-        linker.EnsureClassLinked(*native);
-        const auto field = linker.FindFieldRecursive(*type, field_name, "J");
-        const auto cleanup = linker.FindDirectMethod(*native, cleanup_name, "(J)V");
-        if (!field || !cleanup)
-            throw DexVmError(DexVmErrorReason::unresolved_reference, std::string{"TLS resource metadata: "} + owner);
-        TrackGuestNativeResourceField(*field, *cleanup);
-    };
-    track_tls_field("Lorg/ogplay/security/OgPlaySslSocket;", "ssl", "freeSsl");
-    track_tls_field("Lorg/ogplay/security/OgPlaySslContextSpi;", "nativeContext", "freeContext");
+    track_native_field("Lcom/android/org/conscrypt/AbstractSessionContext;", "sslCtxNativePointer", "SSL_CTX_free");
+    track_native_field("Lcom/android/org/conscrypt/OpenSSLSocketImpl;", "sslNativePointer", "SSL_free");
+    track_native_field("Lcom/android/org/conscrypt/OpenSSLSessionImpl;", "sslSessionNativePointer", "SSL_SESSION_free");
+    track_native_field("Lcom/android/org/conscrypt/OpenSSLX509Certificate;", "mContext", "X509_free");
     if (const auto native = linker.FindClass("Lorg/ogplay/zip/NativeZip;");
         native && linker.Class(*native).is_boot_dex) {
         linker.EnsureClassLinked(*native);
@@ -938,6 +933,10 @@ Interpreter::Interpreter(DexClassLinker& linker, JavaObjectModel& model, NativeM
         auto& budget = state->Execution().emergency_budget;
         return budget.depth != 0 ? &budget : nullptr;
     });
+}
+
+ConscryptRuntime& Interpreter::Conscrypt() {
+    return impl_->conscrypt;
 }
 
 BigIntRuntime& Interpreter::BigInts() {

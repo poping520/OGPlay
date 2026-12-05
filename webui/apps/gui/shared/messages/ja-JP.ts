@@ -649,8 +649,6 @@ export const messages: Record<string, string> = {
   "setting.device_preset.label": "機種プリセット",
   "setting.network_policy.label": "ネットワークポリシー",
   "setting.network_policy.hint": "無効：端末はオフライン（Wi-Fi はオンだが未接続）。ネットワークを許可：このコンピューター経由で実際に接続し、その DNS と証明書を使います。次回起動時に適用",
-  "setting.tls_mode.label": "TLS エンジン",
-  "setting.tls_mode.hint": "このコンピューター：このコンピューターの TLS 1.3 と証明書を使い、現在のサーバーで広く受け入れられます。Android 4.4：オリジナルの TLS ライブラリと証明書セットを使います。次回起動時に適用",
   "setting.log_level.label": "ログレベル",
   "setting.jsonl.label": "JSONL ミラー出力",
   "setting.stall_timeout.label": "停止スナップショットのしきい値",

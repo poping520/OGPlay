@@ -163,10 +163,6 @@ GameRunOptions ParseGameRunArgs(std::span<const std::string_view> args) {
             if (value != "disabled" && value != "loopback" && value != "allow")
                 throw std::invalid_argument("--network requires disabled, loopback or allow");
             options.network = std::string(value);
-        } else if (option == "--tls" && index + 1 < args.size()) {
-            const auto value = args[++index];
-            if (value != "host" && value != "guest") throw std::invalid_argument("--tls requires host or guest");
-            options.tls = std::string(value);
         } else if (option == "--cpu-limit-parallelism") {
             options.cpu_config.execution.limit_parallelism = true;
         } else if (option == "--cpu-max-mticks-per-second" && index + 1 < args.size()) {
@@ -468,10 +464,6 @@ std::vector<std::string> FormatGameRunArgs(const GameRunOptions& o) {
     if (o.network != "disabled") {
         args.emplace_back("--network");
         args.emplace_back(o.network);
-    }
-    if (o.tls != "host") {
-        args.emplace_back("--tls");
-        args.emplace_back(o.tls);
     }
     if (o.mcp_port) add("--mcp-port", std::to_string(*o.mcp_port));
     if (o.key_editor_port) add("--key-editor-port", std::to_string(*o.key_editor_port));

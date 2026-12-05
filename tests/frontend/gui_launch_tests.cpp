@@ -90,13 +90,11 @@ TEST_CASE("GUI global launch settings forward only supported CLI controls") {
     CHECK(baseline.size() + 2 == defaults.size());
     SetSetting(config, "volume", std::uint32_t{25});
     CHECK(WithoutEditorPort(BuildLaunchPlan(cli, tree.path, entry, config).argv) == baseline);
-    // The network policy and TLS engine reach the runtime as --network and --tls.
+    // The network policy reaches the runtime as --network.
     SetSetting(config, "network_policy", std::string("allow"));
-    SetSetting(config, "tls_mode", std::string("guest"));
     const auto networked = WithoutEditorPort(BuildLaunchPlan(cli, tree.path, entry, config).argv);
-    REQUIRE(networked.size() == baseline.size() + 4);
-    for (const auto& [flag, value] :
-         std::vector<std::pair<std::string, std::string>>{{"--network", "allow"}, {"--tls", "guest"}}) {
+    REQUIRE(networked.size() == baseline.size() + 2);
+    for (const auto& [flag, value] : std::vector<std::pair<std::string, std::string>>{{"--network", "allow"}}) {
         const auto it = std::find(networked.begin(), networked.end(), flag);
         REQUIRE(it != networked.end());
         REQUIRE(std::next(it) != networked.end());
@@ -201,7 +199,7 @@ TEST_CASE("GUI LaunchPlan emits only the documented run-apk arguments") {
     CHECK(plan.argv[13] == "--surface-adapt");
     CHECK(plan.argv[14] == "limit");
     CHECK(plan.argv[15] == "--max-fps");
-    CHECK(plan.argv[16] == "120");
+    CHECK(plan.argv[16] == "60");
     CHECK(plan.argv[17] == "--play-license");
     CHECK(plan.argv[18] == "licensed");
     CHECK(plan.argv[19] == "--network");

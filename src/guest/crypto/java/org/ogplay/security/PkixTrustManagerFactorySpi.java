@@ -20,22 +20,11 @@ public final class PkixTrustManagerFactorySpi extends TrustManagerFactorySpi {
     private boolean hostDefault;
 
     public void engineInit(KeyStore ks) throws KeyStoreException {
-        hostDefault = ks == null && Tls.HOST;
+        hostDefault = ks == null;
         if (ks != null) {
             keyStore = ks;
         } else if (hostDefault) {
             keyStore = null;
-        } else {
-            keyStore = KeyStore.getInstance("AndroidCAStore");
-            try {
-                keyStore.load(null, null);
-            } catch (IOException e) {
-                throw new KeyStoreException(e);
-            } catch (CertificateException e) {
-                throw new KeyStoreException(e);
-            } catch (NoSuchAlgorithmException e) {
-                throw new KeyStoreException(e);
-            }
         }
         initialized = true;
     }

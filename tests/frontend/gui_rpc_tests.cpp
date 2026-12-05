@@ -160,7 +160,7 @@ TEST_CASE("GUI settings RPC applies validated patches and rejects stale writes")
         if (field->Member("hidden")->Bool() == std::optional<bool>{true})
             hidden.emplace_back(*field->Member("key")->String());
     }
-    CHECK(hidden == std::vector<std::string>{"cartridge", "supersample", "tls_mode", "dashboard_auto_open"});
+    CHECK(hidden == std::vector<std::string>{"cartridge", "supersample", "dashboard_auto_open"});
     const auto revision = std::string(*result->Member("revision")->String());
     const auto update = [&](std::string_view token, std::string_view key, auto value) {
         app::JsonWriter writer;
@@ -278,7 +278,7 @@ TEST_CASE("GUI instance settings RPC isolates instances and uses the same previe
     for (std::size_t index = 0; index < fields->Size(); ++index)
         if (fields->Element(index)->Member("hidden")->Bool() == std::optional<bool>{true})
             hidden.emplace_back(*fields->Element(index)->Member("key")->String());
-    CHECK(hidden == std::vector<std::string>{"supersample", "tls_mode"});  // still saved and launched, as below
+    CHECK(hidden == std::vector<std::string>{"supersample"});  // still saved and launched, as below
     const auto revision = std::string(*initial.Root().Member("result")->Member("revision")->String());
     for (const auto values : {R"({"supersample":5})", R"({"unknown":true})", R"({"supersample":"2"})",
                               R"({"mcp_manual_step":true})", R"({"mute":null})", R"({"external_dir":"relative"})",

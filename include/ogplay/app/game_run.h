@@ -110,8 +110,6 @@ struct GameRunOptions final {
     bool play_billing_available{true};
     // Launcher network_policy: "disabled" (offline device), "loopback" or "allow" (host egress).
     std::string network{"disabled"};
-    // Launcher tls_mode: "host" (host TLS and roots) or "guest" (API 19 libssl and bundled CAs).
-    std::string tls{"host"};
     // Launcher device_preset: data/devices/<id>.toml supplying the Build/ro.* identity.
     std::string device_preset{"gt-i9300"};
     bool operator==(const GameRunOptions&) const = default;

@@ -111,9 +111,6 @@ using ModuleNames = std::map<std::string, std::size_t, std::less<>>;
 [[nodiscard]] bool MatchesVersion(
     const Elf32LinkModule& module, const std::size_t symbol_index,
     const std::optional<std::string_view> version) {
-    // Android API 19/22 providers predate symbol version definitions, while
-    // newer NDKs can still attach LIBC requirements to binaries targeting
-    // those releases. The platform linker resolves such imports by name.
     if (!module.versions.has_value()) return true;
     const auto& candidate = module.versions->symbols[symbol_index];
     if (version.has_value()) {
@@ -132,26 +129,31 @@ using ModuleNames = std::map<std::string, std::size_t, std::less<>>;
     const std::optional<std::string_view> version = std::nullopt,
     const std::optional<std::string_view> dependency = std::nullopt) {
     if (name.empty()) return std::nullopt;
-    for (const auto module_index : lookup_scope) {
-        if (module_index >= link_namespace.modules.size()) {
-            throw LinkError("ELF lookup scope contains an invalid module index");
-        }
-        const auto& module = link_namespace.modules[module_index];
-        if (dependency.has_value() && CanonicalName(module) != *dependency) {
-            continue;
-        }
-        for (std::size_t symbol_index = 1;
-             symbol_index < module.symbols.symbols.size(); ++symbol_index) {
-            const auto& symbol = module.symbols.symbols[symbol_index];
-            if (symbol.name == name && symbol.IsExported() &&
-                MatchesVersion(module, symbol_index, version)) {
-                return Elf32SymbolLocation{
-                    module_index, symbol_index,
-                    RuntimeSymbolAddress(module, symbol)};
+    const auto lookup = [&](const bool legacy_fallback) -> std::optional<Elf32SymbolLocation> {
+        for (const auto module_index : lookup_scope) {
+            if (module_index >= link_namespace.modules.size()) {
+                throw LinkError("ELF lookup scope contains an invalid module index");
+            }
+            const auto& module = link_namespace.modules[module_index];
+            if (legacy_fallback) {
+                if (module.versions.has_value()) continue;
+            } else if (dependency.has_value() && CanonicalName(module) != *dependency) {
+                continue;
+            }
+            for (std::size_t symbol_index = 1; symbol_index < module.symbols.symbols.size(); ++symbol_index) {
+                const auto& symbol = module.symbols.symbols[symbol_index];
+                if (symbol.name == name && symbol.IsExported() && MatchesVersion(module, symbol_index, version)) {
+                    return Elf32SymbolLocation{module_index, symbol_index, RuntimeSymbolAddress(module, symbol)};
+                }
             }
         }
-    }
-    return std::nullopt;
+        return std::nullopt;
+    };
+    if (const auto resolved = lookup(false); resolved.has_value()) return resolved;
+    // API 19/22 providers have no symbol versions, but newer NDK imports may
+    // carry LIBC requirements. Prefer the specified library, then fall back
+    // to name lookup across legacy providers in the original scope order.
+    return dependency.has_value() ? lookup(true) : std::nullopt;
 }
 
 [[nodiscard]] Elf32ResolvedSymbols ResolveInScope(const Elf32LinkNamespace& link_namespace,

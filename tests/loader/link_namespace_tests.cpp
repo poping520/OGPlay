@@ -190,6 +190,36 @@ TEST_CASE("ELF link namespace matches required and default symbol versions") {
         CHECK(*legacy.values[1] ==
               ogplay::memory::GuestAddress{0x20100});
     }
+
+    SUBCASE("legacy provider ignores the VERNEED library name") {
+        auto game = Module("game.so", 0x10000, {"libm.so", "libc.so"}, {Symbol("foo", 0, 1, 0, 0)});
+        game.versions = ogplay::loader::Elf32SymbolVersionTable{{
+            Version(0, ogplay::loader::Elf32SymbolVersionKind::local),
+            Version(2, ogplay::loader::Elf32SymbolVersionKind::requirement, "LIBC", "libc.so"),
+        }};
+        auto libm = Module("libm.so", 0x30000, {}, {Symbol("foo", 0x40, 1, 0, 1)});
+        auto libc = Module("libc.so", 0x40000, {}, {});
+        const std::vector legacy_modules{game, libm, libc};
+        const auto legacy_namespace = ogplay::loader::BuildElf32LinkNamespace("game.so", legacy_modules);
+        const auto legacy = ogplay::loader::ResolveElf32Symbols(legacy_namespace, 0);
+        CHECK(*legacy.values[1] == ogplay::memory::GuestAddress{0x30040});
+
+        libm.versions = ogplay::loader::Elf32SymbolVersionTable{{
+            Version(0, ogplay::loader::Elf32SymbolVersionKind::local),
+            Version(2, ogplay::loader::Elf32SymbolVersionKind::definition, "LIBC"),
+        }};
+        const std::vector versioned_modules{game, libm, libc};
+        const auto versioned_namespace = ogplay::loader::BuildElf32LinkNamespace("game.so", versioned_modules);
+        CHECK_THROWS_WITH_AS(static_cast<void>(ogplay::loader::ResolveElf32Symbols(versioned_namespace, 0)),
+                             "strong ELF symbol is unresolved: foo", ogplay::loader::LinkError);
+
+        libm.versions.reset();
+        libc.symbols.symbols.push_back(Symbol("foo", 0x40, 1, 0, 1));
+        const std::vector preferred_modules{game, libm, libc};
+        const auto preferred_namespace = ogplay::loader::BuildElf32LinkNamespace("game.so", preferred_modules);
+        const auto preferred = ogplay::loader::ResolveElf32Symbols(preferred_namespace, 0);
+        CHECK(*preferred.values[1] == ogplay::memory::GuestAddress{0x40040});
+    }
 }
 
 TEST_CASE("ELF namespace extension rejects collisions and unreachable inputs") {

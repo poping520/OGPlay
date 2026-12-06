@@ -902,7 +902,14 @@ struct DexVmAndroidContext final {
     };
 
     std::deque<HostActivityRequest> host_activity_requests;
-    std::deque<std::pair<std::string, bool>> host_text_events;
+
+    // Host keyboard input for the bound editor, in arrival order.
+    struct HostTextEvent {
+        enum class Kind { commit, composing, enter } kind;
+        std::string text;
+    };
+
+    std::deque<HostTextEvent> host_text_events;
     bool media_tick_pending{};
     std::atomic<bool> host_ime_visible{};
     std::atomic<bool> activities_stopped_for_shutdown{};
@@ -1105,6 +1112,8 @@ void PrepareAndroidMainLooper(dexvm::Interpreter& vm, const std::shared_ptr<DexV
 // Advances the only Android monotonic Clock and wakes scheduler waiters.
 void QueueAndroidActivityRequest(DexVmAndroidContext& context, DexVmAndroidContext::HostActivityRequest request);
 void QueueAndroidTextEvent(DexVmAndroidContext& context, std::string text, bool composing);
+// The host Return while host text input is on: the soft keyboard's Enter for the bound editor.
+void QueueAndroidTextEnter(DexVmAndroidContext& context);
 void QueueAndroidMediaTick(DexVmAndroidContext& context);
 [[nodiscard]] bool AndroidMainQueueIdle(DexVmAndroidContext& context);
 [[nodiscard]] bool TryBeginAndroidProcessStop(DexVmAndroidContext& context);

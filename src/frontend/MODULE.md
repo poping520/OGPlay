@@ -126,6 +126,10 @@ ogplay 拥有桌面模式分派、GUI/RPC 和自身子进程管理，ogplay-cli 
   都没有时游戏内首次 F2 在空闲端口懒启动。帧快照存储在每个窗口会话中存在，供 `control.frame`。
 - 宿主快捷键（`HostShortcutFilter`）：F1、F2、Cmd/Win 及 Ctrl/Cmd 按住时按下的键由宿主截留，
   同一按键的重复与抬起跟随按下的归属（先松修饰键也不漏给 guest）；Ctrl 单独按下仍是普通键。
+- 宿主文本输入按键（`HostTextKeyFilter`）：guest 开启宿主文本输入时宿主键盘充当软键盘。同一批事件中
+  紧跟宿主文本的按键（SDL 在文本前送出产生它的原始按键，输入法组字吃掉的键不送）只以文本交付；
+  无组字、不带 Ctrl/Alt/Meta 的回车与小键盘 Enter 每次按下为一次软键盘 Enter；两者的重复与抬起
+  都留在宿主，文本输入结束后也一样。其他键照常交给按键映射。
   F1 切换提示叠加层：`DrawControlHints` 在呈现副本上绘制 `ControlMapper::Hints` 的区域与键名，
   有准星时第二行由 `PointerHintLine` 给出锁定键（如 `~ LOCK MOUSE`、`~ FREE MOUSE`，无锁定键时 `NO MOUSE LOCK KEY`）
   （内置 5×7 ASCII 字形），guest 帧、MCP 截图与 `control.frame` 不含叠加层；切换在下一帧生效。

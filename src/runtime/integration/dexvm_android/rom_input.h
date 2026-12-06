@@ -2,6 +2,8 @@
 
 #include "rom_window.h"
 
+#include <optional>
+
 namespace ogplay::runtime {
 namespace android_intrinsics {
 class VelocityTracker;
@@ -92,6 +94,8 @@ struct RomInputState {
     dexvm::VmObjectRef active_client{}, active_context{}, focused_window{};
     dexvm::VmObjectRef window_focus{};
     dexvm::VmObjectRef ime_method{}, ime_channel{};
+    // EditorInfo.imeOptions of the bound editor; absent when the client bound without one.
+    std::optional<int> editor_ime_options;
     bool ime_visible{};
     int ime_sequence{};
     std::function<void(bool)> text_input;
@@ -108,6 +112,7 @@ void QueueRomWindowInput(dx::Interpreter& vm, const Context& context, std::span<
 void PumpRomInputEvents(dx::Interpreter& vm, const Context& context);
 void CommitRomInputText(dx::Interpreter& vm, const Context& context, dx::VmObjectRef text, bool composing);
 void CommitRomInputText(dx::Interpreter& vm, const Context& context, const std::u16string& text, bool composing);
+void PerformRomInputEnter(dx::Interpreter& vm, const Context& context);
 void SetRomInputWindowFocus(dx::Interpreter& vm, const Context& context, dx::VmObjectRef window);
 void VisitRomInputRoots(const DexVmAndroidContext& context, const dx::VmRootVisitor& visit);
 void AddRomMotionNatives(dx::IntrinsicClassBuilder& builder, const Context& context);

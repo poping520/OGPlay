@@ -75,12 +75,14 @@ void ImeResult(dx::Interpreter& vm, Ref result, int code) {
         static_cast<void>(CallAndroidMethod(vm, result, "send", "(ILandroid/os/Bundle;)V", {V::Int(code), null}));
 }
 
-Ref BindInput(dx::Interpreter& vm, RomInputState& s, Ref client, Ref context) {
+Ref BindInput(dx::Interpreter& vm, RomInputState& s, Ref client, Ref context, Ref editor) {
     if (!s.ime_clients.contains(client.Value()))
         throw dx::VmJavaThrow{"Ljava/lang/IllegalArgumentException;", "unregistered IME client"};
     if (s.active_client != client) ImeVisible(s, false);
     s.active_client = client;
     s.active_context = context;
+    s.editor_ime_options.reset();
+    if (editor.IsValid()) s.editor_ime_options = static_cast<int>(WindowField(vm, editor, "imeOptions", "I").bits);
     static_cast<void>(CallAndroidMethod(vm, client, "setActive", "(Z)V", {V::Int(1)}));
     if (!s.ime_method.IsValid())
         s.ime_method = NewPlatformObject(vm, "Lorg/ogplay/framework/LocalInputMethodSession;", "()V", {});
@@ -266,6 +268,32 @@ void CommitRomInputText(dx::Interpreter& vm, const Context& context, dx::VmObjec
     const auto roots = vm.ProtectReferences(std::array{target, string});
     static_cast<void>(CallAndroidMethod(vm, target, composing ? "setComposingText" : "commitText",
                                         "(Ljava/lang/CharSequence;I)V", {V::Ref(string), V::Int(1)}));
+}
+
+// The host keyboard stands in for the soft keyboard, so its Return follows API19
+// InputMethodService.sendKeyChar('\n'): the editor's default action, else a soft Enter key pair.
+void PerformRomInputEnter(dx::Interpreter& vm, const Context& context) {
+    constexpr int kMaskAction = 0xff, kActionNone = 1, kFlagNoEnterAction = 0x40000000;
+    constexpr int kKeyEnter = 66, kVirtualKeyboard = -1, kSoftKeyboardFlags = 0x2 | 0x4;
+    auto& s = RomInput(context);
+    if (!s.ime_visible || !s.active_context.IsValid()) return;
+    const auto target = s.active_context;
+    const auto root = vm.ProtectReferences(std::array{target});
+    if (const auto options = s.editor_ime_options;
+        options && (*options & kFlagNoEnterAction) == 0 && (*options & kMaskAction) != kActionNone) {
+        static_cast<void>(
+            CallAndroidMethod(vm, target, "performEditorAction", "(I)V", {V::Int(*options & kMaskAction)}));
+        return;
+    }
+    const auto down_time = context->UptimeMillis();
+    for (const int action : {0, 1}) {
+        const auto event = NewPlatformObject(
+            vm, "Landroid/view/KeyEvent;", "(JJIIIIIII)V",
+            {V::Long(down_time), V::Long(action == 0 ? down_time : context->UptimeMillis()), V::Int(action),
+             V::Int(kKeyEnter), V::Int(0), V::Int(0), V::Int(kVirtualKeyboard), V::Int(0), V::Int(kSoftKeyboardFlags)});
+        const auto event_root = vm.ProtectReferences(std::array{event});
+        static_cast<void>(CallAndroidMethod(vm, target, "sendKeyEvent", "(Landroid/view/KeyEvent;)V", {V::Ref(event)}));
+    }
 }
 
 void SetRomInputWindowFocus(dx::Interpreter& vm, const Context& context, Ref window) {
@@ -533,7 +561,8 @@ Decl Declare_local_InputMethodService_Class(const Context& context) {
         "startInput",
         "(Lcom/android/internal/view/IInputMethodClient;Lcom/android/internal/view/IInputContext;Landroid/view/inputmethod/EditorInfo;I)Lcom/android/internal/view/InputBindResult;",
         [context](dx::IntrinsicContext& c) {
-            return V::Ref(BindInput(c.vm, RomInput(context), c.arguments[0].ref, c.arguments[1].ref));
+            return V::Ref(
+                BindInput(c.vm, RomInput(context), c.arguments[0].ref, c.arguments[1].ref, c.arguments[2].ref));
         });
     b.VirtualMethod(
         "windowGainedFocus",
@@ -541,7 +570,7 @@ Decl Declare_local_InputMethodService_Class(const Context& context) {
         [context](dx::IntrinsicContext& c) {
             auto& s = RomInput(context);
             s.focused_window = c.arguments[1].ref;
-            return V::Ref(BindInput(c.vm, s, c.arguments[0].ref, c.arguments[6].ref));
+            return V::Ref(BindInput(c.vm, s, c.arguments[0].ref, c.arguments[6].ref, c.arguments[5].ref));
         });
     b.VirtualMethod("finishInput", "(Lcom/android/internal/view/IInputMethodClient;)V",
                     [context](dx::IntrinsicContext& c) {

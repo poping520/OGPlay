@@ -164,7 +164,8 @@
   与根模块优先的广度查找作用域，按 ELF local/weak/hidden/protected 规则预解析地址。
 - `ExtendElf32LinkNamespace`：事务式追加 `dlopen` 模块，保留既有索引与主作用域，
   为动态根构造独立依赖/查找作用域；有版本定义的 provider 按依赖库与版本名精确匹配，
-  API 19/22 无版本定义 provider 按 Android 旧 linker 语义回退到名称匹配。
+  API 19/22 无版本定义 provider 按 Android 旧 linker 语义回退到名称匹配：指定依赖库优先，
+  未命中时在作用域内按名称查找，不受 VERNEED 依赖库名限制。
 - `Elf32DynamicLinker`：管理稳定 `dlopen` handle、重复打开引用、handle 内 `dlsym` 和
   共享依赖引用，返回需执行的依赖优先初始化与根优先反初始化模块顺序；`Address` 与
   同一活跃命名空间实现 `dladdr` 的模块、load base 和最近 dynsym 反查。

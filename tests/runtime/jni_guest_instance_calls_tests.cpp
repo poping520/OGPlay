@@ -137,7 +137,9 @@ TEST_CASE("guest JNI object-call void follows API 19 Dalvik behavior") {
                                                             {"stopOutput", "()V", "audio.stop", true},
                                                             {"isReady", "()Z", "audio.ready", true},
                                                             {"volume", "()I", "audio.volume", false},
-                                                            {"position", "()J", "audio.position", true}},
+                                                            {"position", "()J", "audio.position", true},
+                                                            {"staticVolume", "()I", "audio.volume", true},
+                                                            {"truncated", "()I", "audio.truncated", false}},
                                                            {}});
     const auto exception_class = fixture.classes.RegisterClass({"fixture/Failure", {}, {}, {}});
 
@@ -159,6 +161,8 @@ TEST_CASE("guest JNI object-call void follows API 19 Dalvik behavior") {
         return JniValue{static_cast<JniBoolean>(ready)};
     });
     fixture.invocations.RegisterHandler("audio.volume", [](const JniInvocation&) { return JniValue{JniInt{-1}}; });
+    fixture.invocations.RegisterHandler("audio.truncated",
+                                        [](const JniInvocation&) { return JniValue{JniInt{0x100}}; });
     JniLong position = 0x1234567800000000LL;
     fixture.invocations.RegisterHandler("audio.position", [&](const JniInvocation&) { return JniValue{position}; });
 
@@ -179,6 +183,8 @@ TEST_CASE("guest JNI object-call void follows API 19 Dalvik behavior") {
     const auto is_ready = method("isReady", "()Z", true);
     const auto volume = method("volume", "()I", false);
     const auto get_position = method("position", "()J", true);
+    const auto static_volume = method("staticVolume", "()I", true);
+    const auto truncated = method("truncated", "()I", false);
 
     CHECK(fixture.Call("CallObjectMethod", object, start) == 0U);
     CHECK(fixture.Call("CallObjectMethodV", object, start) == 0U);
@@ -186,15 +192,36 @@ TEST_CASE("guest JNI object-call void follows API 19 Dalvik behavior") {
     CHECK(fixture.Call("CallStaticObjectMethodA", cls, stop) == 0U);
     CHECK(fixture.Call("CallNonvirtualObjectMethod", object, cls, start) == 0U);
     CHECK(void_calls == 5);
-    CHECK_THROWS_WITH_AS(static_cast<void>(fixture.Call("CallStaticIntMethodV", cls, is_ready)),
-                         "CallStaticIntMethodV return type does not match method descriptor: isReady()Z",
-                         JniGuestBindingError);
-    CHECK(ready_calls == 0);
+    CHECK(fixture.Call("CallStaticIntMethodV", cls, is_ready) == 1U);
+    CHECK(ready_calls == 1);
+    const auto warnings = fixture.ledger.Warnings();
+    REQUIRE(warnings.size() == 1U);
+    CHECK(warnings[0].id == "runtime.jni.slot.CallStaticIntMethodV.return_mismatch");
+    CHECK(warnings[0].count == 1U);
+    CHECK(warnings[0].last_lr == 0x12345679U);
+    CHECK(fixture.Call("CallStaticBooleanMethodV", cls, stop) == 0U);
+    CHECK(void_calls == 6);
+    static_cast<void>(fixture.Call("CallStaticVoidMethod", cls, is_ready));
+    CHECK(ready_calls == 2);
+    CHECK(fixture.Call("CallBooleanMethod", object, truncated) == 0U);
+    CHECK(fixture.Call("CallStaticByteMethod", cls, static_volume) == 0xffffffffU);
+    CHECK(fixture.CallPair("CallStaticLongMethod", cls, static_volume) ==
+          std::array<std::uint32_t, 2>{0xffffffffU, 0U});
+    fixture.Write64(0U);
+    CHECK(fixture.Call("CallNonvirtualBooleanMethodV", object, cls, truncated) == 0U);
+    position = 0x12345678876580ffLL;
+    CHECK(fixture.Call("CallStaticCharMethod", cls, get_position) == 0x80ffU);
+    CHECK(fixture.Call("CallStaticShortMethod", cls, get_position) == 0xffff80ffU);
+    CHECK(fixture.Call("CallStaticIntMethod", cls, get_position) == 0x876580ffU);
+    CHECK(fixture.Call("CallStaticFloatMethod", cls, get_position) == 0x876580ffU);
+    CHECK(fixture.CallPair("CallStaticDoubleMethod", cls, get_position) ==
+          std::array<std::uint32_t, 2>{0x876580ffU, 0x12345678U});
+    position = 0x1234567800000000LL;
 
     CHECK_THROWS_WITH_AS(static_cast<void>(fixture.Call("CallStaticObjectMethodV", cls, is_ready)),
                          "CallStaticObjectMethodV return type does not match method descriptor: isReady()Z",
                          JniGuestBindingError);
-    CHECK(ready_calls == 1);
+    CHECK(ready_calls == 3);
     const auto failures = fixture.ledger.Unimplemented();
     REQUIRE(failures.size() == 1U);
     CHECK(failures[0].id == "runtime.jni.slot.CallStaticObjectMethodV.primitive_return");
@@ -206,6 +233,10 @@ TEST_CASE("guest JNI object-call void follows API 19 Dalvik behavior") {
 
     ready = true;
     raise = true;
+    CHECK(fixture.CallPair("CallStaticLongMethod", cls, is_ready) == std::array<std::uint32_t, 2>{0U, 0U});
+    REQUIRE(fixture.environment.ExceptionCheck(thread));
+    CHECK(fixture.environment.PendingExceptionMetadata(thread)->exception_class == exception_class);
+    fixture.environment.ExceptionClear(thread);
     CHECK(fixture.Call("CallStaticObjectMethodV", cls, is_ready) == 0U);
     const auto pending = fixture.environment.PendingExceptionMetadata(thread);
     REQUIRE(pending.has_value());

@@ -69,6 +69,40 @@ TEST_CASE("INP-4 Ctrl and Cmd chords stay on the host whatever the release order
     CHECK_FALSE(filter.Filter(Key(kF1, false)).consumed);
 }
 
+TEST_CASE("host text input keeps text keys and Return on the soft keyboard path") {
+    using frontend::HostTextKey;
+    constexpr std::int32_t kA = 4, kReturn = 40, kBackspace = 42;
+    const auto text = [](const hal::InputEventType type, const char* value) {
+        hal::InputEvent event{.type = type};
+        event.text = value;
+        return event;
+    };
+    frontend::HostTextKeyFilter filter;
+    // SDL sends the raw key right before the text it produced; the guest sees only the text.
+    CHECK(filter.Filter(Key(kA, true), true, true) == HostTextKey::consumed);
+    CHECK(filter.Filter(Key(kA, true, 0, true), true, true) == HostTextKey::consumed);
+    CHECK(filter.Filter(Key(kA, false), true, false) == HostTextKey::consumed);
+    CHECK(filter.Filter(Key(kBackspace, true), true, false) == HostTextKey::pass);
+    CHECK(filter.Filter(Key(kBackspace, false), true, false) == HostTextKey::pass);
+    // Return is the soft keyboard's Enter once per press; its repeats and release stay on the host.
+    CHECK(filter.Filter(Key(kReturn, true), true, false) == HostTextKey::enter);
+    CHECK(filter.Filter(Key(kReturn, true, 0, true), true, false) == HostTextKey::consumed);
+    CHECK(filter.Filter(Key(kReturn, false), false, false) == HostTextKey::consumed);
+    CHECK(filter.Filter(Key(kReturn, true, kCmd), true, false) == HostTextKey::pass);
+    CHECK(filter.Filter(Key(kReturn, false, kCmd), true, false) == HostTextKey::pass);
+    // An IME composition owns Return until it ends.
+    CHECK(filter.Filter(text(hal::InputEventType::text_editing, "ni"), true, false) == HostTextKey::pass);
+    CHECK(filter.Filter(Key(kReturn, true), true, false) == HostTextKey::pass);
+    CHECK(filter.Filter(Key(kReturn, false), true, false) == HostTextKey::pass);
+    CHECK(filter.Filter(text(hal::InputEventType::text_editing, ""), true, false) == HostTextKey::pass);
+    CHECK(filter.Filter(Key(kReturn, true), true, false) == HostTextKey::enter);
+    CHECK(filter.Filter(Key(kReturn, false), true, false) == HostTextKey::consumed);
+    // Without host text input every key reaches the guest.
+    CHECK(filter.Filter(Key(kA, true), false, true) == HostTextKey::pass);
+    CHECK(filter.Filter(Key(kA, false), false, false) == HostTextKey::pass);
+    CHECK(filter.Filter(Key(kReturn, true), false, false) == HostTextKey::pass);
+}
+
 TEST_CASE("INP-4 hint overlay draws zones and labels only on the given copy") {
     constexpr std::uint32_t width = 320, height = 200;
     const std::vector<std::uint8_t> guest(static_cast<std::size_t>(width) * height * 4U, 10);

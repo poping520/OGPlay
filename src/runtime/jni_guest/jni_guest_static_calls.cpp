@@ -339,7 +339,8 @@ ReadValueArrayArguments(memory::AddressSpace& address_space, const JniGuestCallF
 }
 
 void ValidateCallResultType(const JniTypeKind requested, const JniResolvedMethod& method, const std::string& name) {
-    if (requested != JniTypeKind::object && requested != method.layout.result.kind) {
+    if (requested != JniTypeKind::object && requested != JniTypeKind::void_value &&
+        (method.layout.result.kind == JniTypeKind::object || method.layout.result.kind == JniTypeKind::array)) {
         ThrowResultMismatch(name, method);
     }
 }
@@ -349,6 +350,31 @@ void ValidateCallResultType(const JniTypeKind requested, const JniResolvedMethod
                                                   const JniGuestCallDispatcher& dispatcher,
                                                   const JniGuestCallFrame& frame, const std::string& name) {
     const auto actual = method.layout.result.kind;
+    if (requested != JniTypeKind::object && requested != actual) {
+        dispatcher.RecordWarning(JniCapabilityId(JniSlot{frame.thunk.slot}) + ".return_mismatch", frame.link_register);
+        // Dalvik reads the requested member of JValue without checking the return signature.
+        // Define unwritten void results and the upper word of narrow results as zero.
+        std::uint64_t bits{};
+        if (actual != JniTypeKind::void_value && !environment.ExceptionCheck(frame.thread_id)) {
+            const auto encoded = EncodeResult(result, actual);
+            bits = static_cast<std::uint64_t>(encoded.words[0]) | (static_cast<std::uint64_t>(encoded.words[1]) << 32U);
+        }
+        JniValue converted;
+        switch (requested) {
+        case JniTypeKind::boolean: converted = static_cast<JniBoolean>(bits); break;
+        case JniTypeKind::byte: converted = std::bit_cast<JniByte>(static_cast<std::uint8_t>(bits)); break;
+        case JniTypeKind::character: converted = static_cast<JniChar>(bits); break;
+        case JniTypeKind::short_integer: converted = std::bit_cast<JniShort>(static_cast<std::uint16_t>(bits)); break;
+        case JniTypeKind::integer: converted = std::bit_cast<JniInt>(static_cast<std::uint32_t>(bits)); break;
+        case JniTypeKind::long_integer: converted = std::bit_cast<JniLong>(bits); break;
+        case JniTypeKind::float_value: converted = std::bit_cast<JniFloat>(static_cast<std::uint32_t>(bits)); break;
+        case JniTypeKind::double_value: converted = std::bit_cast<JniDouble>(bits); break;
+        case JniTypeKind::void_value: break;
+        case JniTypeKind::object:
+        case JniTypeKind::array: ThrowResultMismatch(name, method);
+        }
+        return EncodeResult(converted, requested);
+    }
     if (requested != JniTypeKind::object || actual == JniTypeKind::object || actual == JniTypeKind::array) {
         return EncodeResult(result, actual);
     }

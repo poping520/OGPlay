@@ -841,6 +841,7 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
                               : "OGPlay: APK guest execution started; close the window to stop.\n");
         // F1 hints are drawn on a host copy; the guest frame and MCP/editor snapshots stay clean.
         HostShortcutFilter host_keys;
+        HostTextKeyFilter host_text_keys;
         bool hints_visible{};
         SavedArea fps_area;
         std::vector<std::uint8_t> hint_frame;
@@ -938,6 +939,7 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
         // leave the user with a window that will not close.
         const auto confirm_close = [&] {
             host_keys.Reset();
+            host_text_keys.Reset();
             control_mapper.Reset();
             mcp_pointer.Cancel(mcp_inputs.get());
             driver.cancel_input();
@@ -996,7 +998,9 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
                     logger.Write(core::LogLevel::warn, "frontend.run_apk", "SDL orientation request failed");
             }
             bool close_answered = false;
-            for (const auto& event : window->PollEvents()) {
+            const auto events = window->PollEvents();
+            for (std::size_t index = 0; index < events.size(); ++index) {
+                const auto& event = events[index];
                 using Type = hal::InputEventType;
                 if (event.type == Type::quit) {
                     quit = true;
@@ -1012,6 +1016,7 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
                     }
                 } else if (event.type == Type::input_reset || event.type == Type::app_background) {
                     host_keys.Reset();
+                    host_text_keys.Reset();
                     control_mapper.Reset();
                     mcp_pointer.Cancel(mcp_inputs.get());
                     if (!failure) driver.cancel_input();
@@ -1035,8 +1040,15 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
                         publish_session();
                     }
                 } else if (event.type == Type::text_input || event.type == Type::text_editing) {
-                    if (host_text_input && core::IsValidUtf8(event.text))
+                    if (host_text_input && core::IsValidUtf8(event.text)) {
+                        static_cast<void>(host_text_keys.Filter(event, host_text_input, false));
                         runtime::QueueAndroidTextEvent(*dex_context, event.text, event.type == Type::text_editing);
+                    }
+                } else if (const auto text_key = host_text_keys.Filter(event, host_text_input,
+                                                                       index + 1 < events.size() &&
+                                                                           events[index + 1].type == Type::text_input);
+                           text_key != HostTextKey::pass) {
+                    if (text_key == HostTextKey::enter) runtime::QueueAndroidTextEnter(*dex_context);
                 } else if (const auto decision = host_keys.Filter(event); decision.consumed) {
                     if (decision.shortcut == HostShortcut::toggle_hints) {
                         hints_visible = !hints_visible;

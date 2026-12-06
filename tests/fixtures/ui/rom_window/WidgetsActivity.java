@@ -12,6 +12,7 @@ import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.View;
 import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
@@ -19,11 +20,13 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.PopupWindow;
 import android.widget.Spinner;
+import android.widget.TextView;
 import android.widget.Toast;
 
 public final class WidgetsActivity extends Activity {
     public static int textLength, lastCharacter, imeAccepted, dialogClicks, alertClicks, cancelled, popupClicks, result;
     public static int lifecycle, dialogX, dialogY, alertX, alertY, dialogKeys, activityKeys;
+    public static int editorActions, enterFlags;
     private int toastCount;
     private Dialog dialog;
 
@@ -34,6 +37,19 @@ public final class WidgetsActivity extends Activity {
         content.setBackgroundColor(Color.rgb(35, 53, 75));
         final EditText editor = new EditText(this);
         editor.setSingleLine(true);
+        editor.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        // Digit 9 marks the hardware-style Enter path (IME_NULL with a KeyEvent). After the first
+        // DONE action, the editor drops its Enter action and restarts input.
+        editor.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+            @Override public boolean onEditorAction(TextView view, int action, android.view.KeyEvent event) {
+                editorActions = editorActions * 10 + (event == null ? action : 9);
+                if (event == null) {
+                    view.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_ENTER_ACTION);
+                    ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).restartInput(view);
+                }
+                return true;
+            }
+        });
         editor.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
             public void onTextChanged(CharSequence text, int start, int before, int count) {
@@ -148,6 +164,7 @@ public final class WidgetsActivity extends Activity {
 
     @Override public boolean dispatchKeyEvent(android.view.KeyEvent event) {
         activityKeys = activityKeys * 10 + event.getAction() + 1;
+        if (event.getKeyCode() == android.view.KeyEvent.KEYCODE_ENTER) enterFlags = event.getFlags();
         return super.dispatchKeyEvent(event);
     }
 

@@ -780,7 +780,7 @@ void AddRomActivityMethods(dx::IntrinsicClassBuilder& b, const Context& context)
 
 void PumpAndroidHostRequests(dx::Interpreter& vm, const Context& context) {
     std::deque<DexVmAndroidContext::HostActivityRequest> activities;
-    std::deque<std::pair<std::string, bool>> text;
+    std::deque<DexVmAndroidContext::HostTextEvent> text;
     bool media{};
     {
         std::scoped_lock lock(context->scheduler_mutex);
@@ -810,8 +810,13 @@ void PumpAndroidHostRequests(dx::Interpreter& vm, const Context& context) {
             return r.stopped && !r.stopping && !r.resumed && !r.pausing && !r.launching;
         }));
     }
-    for (const auto& [value, composing] : text)
-        CommitRomInputText(vm, context, vm.NewStringUtf8(value), composing);
+    for (const auto& event : text) {
+        using TextKind = DexVmAndroidContext::HostTextEvent::Kind;
+        if (event.kind == TextKind::enter)
+            PerformRomInputEnter(vm, context);
+        else
+            CommitRomInputText(vm, context, vm.NewStringUtf8(event.text), event.kind == TextKind::composing);
+    }
     if (media) {
         DispatchAndroidSurfaceStreamEvents(vm, *context);
         if (const auto error = PumpAndroidAudioTracks(vm, *context)) throw std::runtime_error(*error);
@@ -838,14 +843,25 @@ void QueueAndroidActivityRequest(DexVmAndroidContext& context, DexVmAndroidConte
     NotifyAndroidScheduler(context);
 }
 
-void QueueAndroidTextEvent(DexVmAndroidContext& context, std::string text, bool composing) {
+namespace {
+void QueueHostTextEvent(DexVmAndroidContext& context, DexVmAndroidContext::HostTextEvent event) {
     {
         std::scoped_lock lock(context.scheduler_mutex);
         if (context.host_text_events.size() >= 128U) throw std::length_error("host text input queue exhausted");
-        context.host_text_events.emplace_back(std::move(text), composing);
+        context.host_text_events.push_back(std::move(event));
         WakeMainQueueLocked(context);
     }
     NotifyAndroidScheduler(context);
+}
+}  // namespace
+
+void QueueAndroidTextEvent(DexVmAndroidContext& context, std::string text, bool composing) {
+    using Kind = DexVmAndroidContext::HostTextEvent::Kind;
+    QueueHostTextEvent(context, {composing ? Kind::composing : Kind::commit, std::move(text)});
+}
+
+void QueueAndroidTextEnter(DexVmAndroidContext& context) {
+    QueueHostTextEvent(context, {DexVmAndroidContext::HostTextEvent::Kind::enter, {}});
 }
 
 void QueueAndroidMediaTick(DexVmAndroidContext& context) {

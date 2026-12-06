@@ -323,7 +323,9 @@ IInputManager.hasKeys 按会话的逻辑设备回答：触屏拥有 HOME、BACK�
 WMS 分发触摸 DOWN 并锁定手势目标，按窗口 flags 交付 OUTSIDE，按键交给焦点窗口。InputEventReceiver
 消费排队的事件和批次，MotionEvent 与 NDK AInputQueue 共用输入样本；mNativePtr 指向的不可变快照供
 NDK getter 跨线程读取，修改时发布新快照。IMMS 使用活跃 IInputContext
-提交 SDL 文本与 composing，通知前端开启和关闭文本输入。Toast 经本地 INotificationManager 排队，
+提交 SDL 文本与 composing，通知前端开启和关闭文本输入。宿主文本输入开启时，宿主回车作为软键盘
+Enter 与文本同序交付：按 API19 `InputMethodService.sendKeyChar('\n')`，绑定时 EditorInfo 有动作且无
+IME_FLAG_NO_ENTER_ACTION 则 performEditorAction，否则经 sendKeyEvent 发软键盘 KEYCODE_ENTER 按下/抬起。Toast 经本地 INotificationManager 排队，
 调用 ROM ITransientNotification.show/hide，LENGTH_SHORT 为 2000 ms，LENGTH_LONG 为 3500 ms。
 
 硬件加速不可用。依赖硬件的显示功能经 `RecordUiDegraded` 记录。

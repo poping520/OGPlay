@@ -176,6 +176,24 @@ TEST_CASE("P3 ROM EditText accepts SDL input context commits and Android backspa
     CHECK(fixture.Read("WidgetsActivity", "textLength") == 0);
 }
 
+TEST_CASE("P3 ROM EditText receives the host Return as the soft keyboard Enter") {
+    RomWindowApp fixture("WidgetsActivity");
+    fixture.Step(2);
+    fixture.Click(40, 24);
+    REQUIRE(fixture.context->host_ime_visible.load());
+    // API19 InputMethodService.sendKeyChar('\n'): the editor's DONE action reaches its listener.
+    QueueAndroidTextEnter(*fixture.context);
+    fixture.Step();
+    CHECK(fixture.Read("WidgetsActivity", "editorActions") == 6);
+    CHECK(fixture.Read("WidgetsActivity", "activityKeys") == 0);
+    // IME_FLAG_NO_ENTER_ACTION: a soft-keyboard KEYCODE_ENTER down/up pair instead.
+    QueueAndroidTextEnter(*fixture.context);
+    fixture.Step();
+    CHECK(fixture.Read("WidgetsActivity", "activityKeys") == 12);
+    CHECK(fixture.Read("WidgetsActivity", "enterFlags") == 0x6);
+    CHECK(fixture.Read("WidgetsActivity", "editorActions") == 699);
+}
+
 TEST_CASE("P3 ROM Dialog and AlertDialog own the foreground until dismissed") {
     RomWindowApp fixture("WidgetsActivity");
     fixture.Step(2);

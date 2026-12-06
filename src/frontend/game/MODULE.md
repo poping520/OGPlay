@@ -29,6 +29,7 @@ run-game 与 run-dex 从同一 API19 payload 根目录装配 guest `/system`。�
 
 输入仅内置默认 + 用户文件；用户文件位置沿用 --input-config、库条目/input.toml 或
 sandbox 旁的 <installation_id>.input.toml。缺文件为空布局，旧 template 字段拒绝。
+宿主文本输入开启时，`HostTextKeyFilter` 截留的文本按键不进入按键映射，软键盘 Enter 交 runtime。
 
 `--missing-data-report <file>`（ADR-0146）：MissingDataRecorder 启动时删除旧报告，收集 `/sdcard`
 子树缺失（去重、512 条上限并标记 truncated）与外部挂载内查找成功的路径（found，去重、2048 条上限），

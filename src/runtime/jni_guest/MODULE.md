@@ -71,8 +71,8 @@ nonvirtual、monitor、JavaVM)与 root `JNI_OnLoad` 库生命周期。语义本�
   分别解码 A32 variadic、对齐 `va_list` 与 8 字节步长 `jvalue[]`,再进入统一 invocation
   engine;小整数符号/零扩展、float/double/long 双字返回及 void 均遵循 A32 guest ABI,
   按 API19 Dalvik `CALL_STATIC` 忽略且不解析 jclass 参数，由 method ID 决定声明类；
-  除下述 Object 调用兼容规则外，调用名与 descriptor 返回类型不符、错误 return kind、method、handler、array
-  reference/type/region 或输出缓冲明确失败,成功查询只发布统一 Guest JNI ABI 地址。
+  基本类型调用族对应 object/array 返回时，在执行前明确失败；错误 return kind、method、handler、array
+  reference/type/region 或输出缓冲仍明确失败，成功查询只发布统一 Guest JNI ABI 地址。
   static call 与 static field 的 primitive/reference 返回编码共用同一 value codec；void
   是否允许由调用方策略显式决定，原 family 错误文案保持稳定。
 - guest `RegisterNatives` 将完整 ARM32 12-byte method 数组、字符串、descriptor、class 与
@@ -113,7 +113,14 @@ nonvirtual、monitor、JavaVM)与 root `JNI_OnLoad` 库生命周期。语义本�
   返回 NULL，保留异常。基本类型取 JValue 低 32 位：Z/C 零扩展，B/S/I 符号扩展，
   F 取位模式，J/D 取低字。低字为零时两种模式均返回 NULL；非零时沿用 JNIEnv 的旧版
   local reference 兼容开关（targetSdk 1..13），开启时直接返回低字且不登记引用，
-  关闭时记账并明确失败，错误包含方法名及 descriptor。其他返回族错配继续在调用前失败。
+  关闭时记账并明确失败，错误包含方法名及 descriptor。
+  实例、static 和 nonvirtual 的基本类型与 void 调用族（普通、V、A）返回类型错配时照常执行方法，
+  不按 targetSdk 分支；void 调用丢弃结果，包括引用结果。按 JValue 位模式转换：真实 Z/C 零扩展、
+  B/S/I 符号扩展至低 32 位，F 保留低 32 位位模式，这些类型的高 32 位取零；J/D 保留完整 64 位。
+  void 的原始 Dalvik 返回值未定义，此处确定取零。按调用族读取低 8 位（Z/B）、低 16 位（C/S）、
+  低 32 位（I/F）或完整 64 位（J/D），B/S 再符号扩展，V 丢弃；有 pending 异常时按请求宽度返回零
+  （V 为空）并保留异常。每次转换记对应 JNI 槽的 `.return_mismatch` warning，不记未实现；
+  调用族与实际类型相同时保留既有编码行为。
 - modified UTF-8 访问族解析同一 `JniStringBackend`，从 UTF-16 backing 取得独立快照并追加 NUL，
   不登记 VM lease、不固定 String，副本在原 String 被 GC 回收后仍有效。短串（含 NUL ≤2048 字节）
   按 16/32/64/…/2048 字节分级，64 KiB slab 用 bitmap 管理槽位，地址至少 8 字节对齐；

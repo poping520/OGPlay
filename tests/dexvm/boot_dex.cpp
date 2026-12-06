@@ -10,11 +10,49 @@
 #include <cstring>
 
 #include "../runtime/resources_test_support.h"
+#include "ogplay/core/json.h"
 #include "ogplay/core/text.h"
 #include "ogplay/runtime/vfs/vfs.h"
 #include <fstream>
+#include <iterator>
+#include <utility>
 
 namespace ogplay::test {
+std::vector<std::uint8_t> ReadBootDexFromSource(std::string_view source) {
+    static const auto sources = [] {
+        std::ifstream stream(std::filesystem::path(OGPLAY_SOURCE_DIR) / "data/android/19/manifest.json",
+                             std::ios::binary);
+        if (!stream) throw std::runtime_error("boot DEX manifest is missing");
+        const std::string text{std::istreambuf_iterator<char>(stream), {}};
+        core::JsonParseError error;
+        const auto document = core::JsonDocument::ParseStrict(text, error);
+        if (!document) throw std::runtime_error("invalid boot DEX manifest: " + error.message);
+        const auto boot = document->Root().Member("boot_classpath").value_or(core::JsonValue{});
+        const auto dexes = boot.Member("dex").value_or(core::JsonValue{});
+        if (!dexes.IsArray() || dexes.Size() == 0) throw std::runtime_error("boot DEX manifest has no DEX entries");
+        std::vector<std::pair<std::string, std::string>> result;
+        for (std::size_t i = 0; i < dexes.Size(); ++i) {
+            const auto dex = *dexes.Element(i);
+            const auto entry = dex.Member("entry").value_or(core::JsonValue{}).String().value_or("");
+            const auto name = dex.Member("source")
+                                  .value_or(core::JsonValue{})
+                                  .String()
+                                  .value_or(entry == "classes.dex" ? "ogplay.jar" : "");
+            if (entry.empty() || name.empty())
+                throw std::runtime_error("boot DEX manifest entry has no source or name");
+            result.emplace_back(name, entry);
+        }
+        return result;
+    }();
+    const auto found = std::ranges::find(sources, source, &std::pair<std::string, std::string>::first);
+    if (found == sources.end()) throw std::invalid_argument("unknown boot DEX source: " + std::string(source));
+    const auto& jar = BootClasspathJars().front();
+    const auto dex = loader::ReadApkEntry(jar.bytes, jar.archive, found->second);
+    std::vector<std::uint8_t> result(dex.size());
+    std::memcpy(result.data(), dex.data(), dex.size());
+    return result;
+}
+
 std::vector<std::byte> ReadTestSystemFont(std::string_view name) {
     std::ifstream stream(std::filesystem::path(OGPLAY_SOURCE_DIR) / "data/android/19/fonts" / name,
                          std::ios::binary | std::ios::ate);

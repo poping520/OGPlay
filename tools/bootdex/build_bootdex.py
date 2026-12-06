@@ -34,7 +34,8 @@ FRAMEWORK = ROOT / "data/android/19/framework"
 BOOT_JAR = FRAMEWORK / "bootdex.jar"
 MANIFEST = ROOT / "data/android/19/manifest.json"
 NOTICE = ROOT / "data/android/19/notices/boot-classpath.txt"
-ROM_NOTICES = {"telephony-common.jar": "notices/boot-classpath.txt",
+ROM_NOTICES = {"core-junit.jar": "notices/boot-classpath.txt",
+               "telephony-common.jar": "notices/boot-classpath.txt",
                "bouncycastle.jar": "notices/boot-classpath.txt"}
 GUEST_JAVA_ROOTS = tuple(ROOT / "src/guest" / name / "java"
                          for name in ("crypto", "framework", "io", "webview", "xml", "zip"))
@@ -52,6 +53,10 @@ ROM_JARS = {
     "okhttp.jar": ("platform/external/okhttp",
                    "96a017d2f9460de493dbb987f0806627cb85f74dce487550ba97afe0ffd697bf",
                    "8f28efcc4ff16ef62b3338e24193e245083f0e0e2d7f6de944a2f52a31e8ced2"),
+    # API 19 boot JUnit types are used at runtime by bundled game SDKs.
+    "core-junit.jar": ("platform/external/junit",
+                       "345fc12252f1a8e0310b10e1e67072670be9c3fce8a81a5820800843aa46ab69",
+                       "456bc8e1531dcbae233df1be76c9b8520dbaacc5bffa9483b43160d7682c0af2"),
     # SslCertificate.DName directly needs its X509Name implementation.
     "bouncycastle.jar": ("platform/external/bouncycastle",
                          "a849c4c9c99886ff63007b43ca9f470d83e686bc3a53d472d9c3a3df872d3a14",

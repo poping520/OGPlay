@@ -29,21 +29,8 @@ inline std::vector<std::vector<std::uint8_t>> ReadBootDex() {
     return runtime::BootClasspathDexFiles(BootClasspathJars());
 }
 
-// The source JAR names in bootdex.jar DEX order.
-inline std::vector<std::uint8_t> ReadBootDexFromSource(std::string_view source) {
-    constexpr std::array<std::string_view, 9> sources{
-        "ogplay.jar",    "core.jar",       "conscrypt.jar",        "okhttp.jar",        "ext.jar",
-        "framework.jar", "framework2.jar", "telephony-common.jar", "android.policy.jar"};
-    const auto found = std::ranges::find(sources, source);
-    if (found == sources.end()) throw std::invalid_argument("unknown boot DEX source: " + std::string(source));
-    const auto entry = found == sources.begin() ? std::string("classes.dex")
-                                                : "classes" + std::to_string(found - sources.begin() + 1) + ".dex";
-    const auto& jar = BootClasspathJars().front();
-    const auto dex = loader::ReadApkEntry(jar.bytes, jar.archive, entry);
-    std::vector<std::uint8_t> result(dex.size());
-    std::memcpy(result.data(), dex.data(), dex.size());
-    return result;
-}
+// Read the source JAR DEX using the payload manifest.
+std::vector<std::uint8_t> ReadBootDexFromSource(std::string_view source);
 
 std::vector<std::byte> ReadTestSystemFont(std::string_view name);
 

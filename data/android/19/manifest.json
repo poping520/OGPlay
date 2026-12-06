@@ -228,8 +228,8 @@
   },
   "boot_classpath": {
     "path": "framework/bootdex.jar",
-    "size": 8122402,
-    "sha256": "ddd43d09a163c172e3e2b0bc9d65611d938d1b7fcd5747facbcfcc93eeb694a6",
+    "size": 8133752,
+    "sha256": "612ef40110d48795877dd3c29e18971c339e6076cef2b4b43dca2fcfaa628f9d",
     "dex": [
       {
         "entry": "classes.dex",
@@ -276,16 +276,26 @@
       },
       {
         "entry": "classes5.dex",
+        "size": 24436,
+        "sha256": "456bc8e1531dcbae233df1be76c9b8520dbaacc5bffa9483b43160d7682c0af2",
+        "source": "core-junit.jar",
+        "source_project": "platform/external/junit",
+        "source_sha256": "345fc12252f1a8e0310b10e1e67072670be9c3fce8a81a5820800843aa46ab69",
+        "notice": "notices/boot-classpath.txt",
+        "notice_sha256": "cf5a7270656f815aace8bd24876850e23503a844fe736dcc3a0ee1c5f48e7dac"
+      },
+      {
+        "entry": "classes6.dex",
         "size": 984776,
         "sha256": "5585191f5446d40d1c9d3ad76e52ae0ed33f4b90dc791d7c15eeb16b362c898e",
         "source": "bouncycastle.jar",
         "source_project": "platform/external/bouncycastle",
         "source_sha256": "a849c4c9c99886ff63007b43ca9f470d83e686bc3a53d472d9c3a3df872d3a14",
         "notice": "notices/boot-classpath.txt",
-        "notice_sha256": "c1949eb855f2c00ed5dbf0d345cd1cc549cac15fd070687d7e40992682a6ce60"
+        "notice_sha256": "cf5a7270656f815aace8bd24876850e23503a844fe736dcc3a0ee1c5f48e7dac"
       },
       {
-        "entry": "classes6.dex",
+        "entry": "classes7.dex",
         "size": 1340496,
         "sha256": "25315c2c3ec8ca7ec2aacebadadaeade8af55de4e2f584db35b9c8337f307c23",
         "source": "ext.jar",
@@ -293,7 +303,7 @@
         "source_sha256": "e95d35989f0e1b438b3b6fea2777a798a0398f457a32875cdadfe3e2573a4ca2"
       },
       {
-        "entry": "classes7.dex",
+        "entry": "classes8.dex",
         "size": 8738112,
         "sha256": "905d1ba05d4f64eb889fdc02b9bcaca382e991c642913810f8949c1c19d0f590",
         "source": "framework.jar",
@@ -301,7 +311,7 @@
         "source_sha256": "422e232e121425268f04044f5349072ce42d7b4403267d21569e8ce70d07bc4b"
       },
       {
-        "entry": "classes8.dex",
+        "entry": "classes9.dex",
         "size": 1457700,
         "sha256": "ef843c09e8a5bde9916e08f3b2b15a4789a35792dc2cc4ad2ce7737920ea9fcf",
         "source": "framework2.jar",
@@ -309,17 +319,17 @@
         "source_sha256": "5866d4e62e5fe44ffaf6ff441b6c361baeb1f8b91e30bb555481ef13ef837973"
       },
       {
-        "entry": "classes9.dex",
+        "entry": "classes10.dex",
         "size": 1165972,
         "sha256": "2887c593e7656dbe925d6d432a7703f37290a93f23b19ae9bbf4b05a75eb5f25",
         "source": "telephony-common.jar",
         "source_project": "platform/frameworks/opt/telephony",
         "source_sha256": "b1e4f98857dd07d9fa7bc1d6c2d6cdb49d41adc2973533db3982ef0d5348a908",
         "notice": "notices/boot-classpath.txt",
-        "notice_sha256": "c1949eb855f2c00ed5dbf0d345cd1cc549cac15fd070687d7e40992682a6ce60"
+        "notice_sha256": "cf5a7270656f815aace8bd24876850e23503a844fe736dcc3a0ee1c5f48e7dac"
       },
       {
-        "entry": "classes10.dex",
+        "entry": "classes11.dex",
         "size": 231876,
         "sha256": "2919a52dd8b950ed086dc70779f76cab9fec25fa4528d04f66d8ef02573deeed",
         "source": "android.policy.jar",
@@ -329,7 +339,7 @@
     ],
     "generator": "tools/bootdex/build_bootdex.py",
     "notice": "notices/boot-classpath.txt",
-    "notice_sha256": "c1949eb855f2c00ed5dbf0d345cd1cc549cac15fd070687d7e40992682a6ce60"
+    "notice_sha256": "cf5a7270656f815aace8bd24876850e23503a844fe736dcc3a0ee1c5f48e7dac"
   },
   "system_fonts": [
     {

@@ -41,7 +41,8 @@ namespace {
 struct GuestBindingsFixture final {
     explicit GuestBindingsFixture(const bool direct_buffers = false,
                                   const ogplay::runtime::JniGuestStringLimits limits = {},
-                                  ogplay::runtime::JniGuestStringObserver observer = {})
+                                  ogplay::runtime::JniGuestStringObserver observer = {},
+                                  ogplay::runtime::JniGuestHeapHooks* guest_heap = nullptr)
         : bus(memory), cpu(bus), abi(memory), dispatcher(ledger), invocations(classes), fields(classes),
           objects(classes), java_vm(environment) {
         memory.Map({output, memory.PageSize()},
@@ -85,6 +86,7 @@ struct GuestBindingsFixture final {
                                                         memory,
                                                         &natives,
                                                         direct_buffers ? &direct_hooks : nullptr};
+        context.guest_heap = guest_heap;
         context.string_limits = limits;
         context.string_observer = std::move(observer);
         ogplay::runtime::BindJniGuestSlots(dispatcher, context);
@@ -718,6 +720,71 @@ TEST_CASE("guest JNI short string copies share slabs reuse slots and validate re
         static_cast<void>(large_fixture.CallEnvironment("ReleaseStringUTFChars", thread, 0U, address));
         large_fixture.strings.Delete(id);
     }
+}
+
+TEST_CASE("guest JNI string foreign releases use guest heap hooks and preserve arena validation") {
+    using namespace ogplay::runtime;
+    using ogplay::memory::GuestAddress;
+    constexpr std::uint64_t thread = 403U;
+    JniGuestHeapHooks hooks;
+    GuestBindingsFixture fixture(false, {}, {}, &hooks);
+    REQUIRE(fixture.java_vm.AttachCurrentThread(thread, kJniVersion1_6).status == JniStatus::ok);
+    const auto identity = fixture.strings.Create(std::vector<JniChar>{'A'});
+    const auto reference = fixture.environment.PublishLocalObject(thread, identity).Value();
+    std::vector<GuestAddress> released;
+    hooks.free = [&](std::uint64_t called_thread, GuestAddress pointer) {
+        CHECK(called_thread == thread);
+        released.push_back(pointer);
+        // Exercise the arena from nested JNI execution: free must run outside its mutex.
+        const auto nested = fixture.CallEnvironment("GetStringUTFChars", thread, reference);
+        REQUIRE(nested != 0U);
+        static_cast<void>(fixture.CallEnvironment("ReleaseStringUTFChars", thread, 0U, nested));
+    };
+    fixture.Seal();
+    CHECK_NOTHROW(static_cast<void>(fixture.CallEnvironment("ReleaseStringUTFChars", thread, 0U, 0U)));
+    CHECK(released.empty());
+    for (const auto foreign : {fixture.output, GuestAddress{0xdeadbeefU}}) {
+        CHECK_NOTHROW(static_cast<void>(fixture.CallEnvironment("ReleaseStringUTFChars", thread, 0U, foreign.Value())));
+        REQUIRE_FALSE(released.empty());
+        CHECK(released.back() == foreign);
+    }
+    REQUIRE(released.size() == 2U);
+    const auto warnings = fixture.ledger.Warnings();
+    REQUIRE(warnings.size() == 1U);
+    CHECK(warnings[0].id == "runtime.jni.string.release_foreign_pointer");
+    CHECK(warnings[0].count == 2U);
+    CHECK(warnings[0].first_lr == 0x12345679U);
+
+    const auto pointer = fixture.CallEnvironment("GetStringUTFChars", thread, reference);
+    REQUIRE(pointer != 0U);
+    for (const auto invalid : {pointer + 1U, pointer + 16U}) {
+        CHECK_THROWS_WITH_AS(static_cast<void>(fixture.CallEnvironment("ReleaseStringUTFChars", thread, 0U, invalid)),
+                             "ReleaseStringUTFChars pointer does not match an active lease", JniGuestBindingError);
+    }
+    static_cast<void>(fixture.CallEnvironment("ReleaseStringUTFChars", thread, 0U, pointer));
+    CHECK_THROWS_WITH_AS(static_cast<void>(fixture.CallEnvironment("ReleaseStringUTFChars", thread, 0U, pointer)),
+                         "ReleaseStringUTFChars pointer does not match an active lease", JniGuestBindingError);
+
+    const auto large_id = fixture.strings.Create(std::vector<JniChar>(6000U, 'L'));
+    const auto large_ref = fixture.environment.PublishLocalObject(thread, large_id).Value();
+    const auto large = fixture.CallEnvironment("GetStringUTFChars", thread, large_ref);
+    REQUIRE(large != 0U);
+    // Interior addresses on all mapped pages, including page padding, belong to the arena.
+    for (const auto offset : {1U, 4096U, 8191U}) {
+        CHECK_THROWS_WITH_AS(
+            static_cast<void>(fixture.CallEnvironment("ReleaseStringUTFChars", thread, 0U, large + offset)),
+            "ReleaseStringUTFChars pointer does not match an active lease", JniGuestBindingError);
+    }
+    static_cast<void>(fixture.CallEnvironment("ReleaseStringUTFChars", thread, 0U, large));
+    CHECK(released.size() == 2U);
+
+    GuestBindingsFixture without_hook;
+    REQUIRE(without_hook.java_vm.AttachCurrentThread(thread, kJniVersion1_6).status == JniStatus::ok);
+    without_hook.Seal();
+    CHECK_THROWS_WITH_AS(
+        static_cast<void>(without_hook.CallEnvironment("ReleaseStringUTFChars", thread, 0U, 0xdeadbeefU)),
+        "ReleaseStringUTFChars pointer does not match an active lease", JniGuestBindingError);
+    CHECK(without_hook.ledger.Warnings().empty());
 }
 
 TEST_CASE("guest JNI modified UTF string family owns checked guest leases") {

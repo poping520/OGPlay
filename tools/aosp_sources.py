@@ -8,6 +8,7 @@ Each sync also writes <root>/api<N>/README.md (layout, revisions, notes and the 
 lookup table from the config) so readers of the tree need no other document.
 
     python3 tools/aosp_sources.py sync [--api 19] [--project frameworks/base]
+    python3 tools/aosp_sources.py sync --api 19 --project external/junit
     python3 tools/aosp_sources.py rom [--api 19] [--from DIR]
     python3 tools/aosp_sources.py status [--api 19]
     python3 tools/aosp_sources.py readme [--api 19]

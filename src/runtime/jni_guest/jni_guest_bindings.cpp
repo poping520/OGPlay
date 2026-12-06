@@ -662,7 +662,7 @@ void BindJniGuestSlots(JniGuestCallDispatcher& dispatcher, JniGuestBindingContex
     BindJniGuestArraySlots(dispatcher, context.environment, context.classes, context.strings, context.arrays,
                            context.objects, context.address_space, context.logger);
     BindJniGuestStringSlots(dispatcher, context.environment, context.classes, context.strings, context.address_space,
-                            context.string_limits, context.logger);
+                            context.string_limits, context.logger, context.guest_heap);
     if (context.natives != nullptr) {
         BindJniGuestNativeRegistrationSlots(dispatcher, context.environment, context.classes, *context.natives,
                                             context.address_space);

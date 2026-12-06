@@ -1,4 +1,5 @@
 #include "resources_test_support.h"
+#include "ogplay/core/byte_order.h"
 #include <doctest/doctest.h>
 #include <algorithm>
 #include <thread>
@@ -56,6 +57,67 @@ TEST_CASE("resources core XML exposes namespace IDs typed attributes special ind
     CHECK(independent.styleAttribute() == independent.attribute(*independent.indexOfStyle()).value.data);
     CHECK(independent.nextXmlBlockEvent() == 3);
     CHECK(independent.nextXmlBlockEvent() == 1);
+}
+
+TEST_CASE("resources core XML typed values ignore size and res0 while retaining string index checks") {
+    auto data = layout();
+    const auto read16 = [&](std::size_t off) {
+        return ogplay::core::ReadLittleEndian<std::uint16_t>(std::span{data}, off);
+    };
+    const auto read32 = [&](std::size_t off) {
+        return ogplay::core::ReadLittleEndian<std::uint32_t>(std::span{data}, off);
+    };
+    auto start = static_cast<std::size_t>(read16(2));
+    while (start < data.size() && read16(start) != 0x102)
+        start += read32(start + 4);
+    REQUIRE(start < data.size());
+    const auto header = read16(start + 2);
+    REQUIRE(read16(start + header + 12) != 0);
+    const auto attribute_value = start + header + read16(start + header + 8) + 12;
+    const auto text = start + read32(start + 4);
+    // Add a CDATA node inside the fixture's element, using valid string pool index 0.
+    std::vector<std::byte> cdata(28);
+    patch(cdata, 0, 0x00100104);
+    patch(cdata, 4, 28);
+    patch(cdata, 8, 1);
+    patch(cdata, 12, res::NoIndex);
+    patch(cdata, 16, 0);
+    patch(cdata, 20, 0x03000008);
+    patch(cdata, 24, 0);
+    data.insert(data.begin() + static_cast<std::ptrdiff_t>(text), cdata.begin(), cdata.end());
+    patch(data, 4, static_cast<std::uint32_t>(data.size()));
+    const auto text_value = text + 20;
+    res::ResXMLTree original(OwnedSource(data));
+    res::ResXMLParser before(original);
+    REQUIRE(before.nextXmlBlockEvent() == 2);
+    const auto expected_attribute = before.attribute(0).value;
+    REQUIRE(before.nextXmlBlockEvent() == 4);
+    const auto expected_text = before.textValue();
+    CHECK(expected_text.type == 3);
+    CHECK(expected_text.data == 0);
+
+    // Keep type/data intact, but set size=0 and nonzero res0 for both value kinds.
+    patch(data, attribute_value, (read32(attribute_value) & 0xff000000U) | 0x00a50000U);
+    patch(data, text_value, 0x035a0000U);
+    res::ResXMLTree compatible(OwnedSource(data));
+    res::ResXMLParser after(compatible);
+    REQUIRE(after.nextXmlBlockEvent() == 2);
+    CHECK(after.attribute(0).value.type == expected_attribute.type);
+    CHECK(after.attribute(0).value.data == expected_attribute.data);
+    REQUIRE(after.nextXmlBlockEvent() == 4);
+    CHECK(after.textValue().type == expected_text.type);
+    CHECK(after.textValue().data == expected_text.data);
+    CHECK(after.strings().stringAt(after.text()) == original.strings().stringAt(0));
+    CHECK(after.nextXmlBlockEvent() == 3);
+    CHECK(after.nextXmlBlockEvent() == 1);
+
+    const auto string_count = read32(read16(2) + 8);
+    for (const auto offset : {attribute_value, text_value}) {
+        auto invalid = data;
+        patch(invalid, offset, 0x03ff0000U);
+        patch(invalid, offset + 4, string_count);
+        CHECK_THROWS_AS(static_cast<void>(res::ResXMLTree{OwnedSource(invalid)}), res::ResourceError);
+    }
 }
 
 TEST_CASE("resources core real ROM layout applyStyle produces six slots and requested indices") {

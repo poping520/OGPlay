@@ -923,8 +923,17 @@ public:
         if (diagnostics_) {
             diagnostics_->SetFutexProvider([this] { return futex_table_.TrySnapshot(); });
         }
-        JniGuestBindingContext jni_bindings{environment_, classes_, invocations_,   fields_,   strings_,        arrays_,
-                                            java_vm_,     objects_, address_space_, &natives_, &direct_buffers_};
+        guest_heap_.free = [this](const std::uint64_t thread_id, const memory::GuestAddress pointer) {
+            const auto free = FindLibraryExport("libc.so", "free");
+            if (!free) throw AndroidGuestProcessError("guest libc.so free export is absent");
+            A32GuestCallFrame frame{*free, {}, {}};
+            frame.thread_id = thread_id;
+            frame.registers[0] = pointer.Value();
+            static_cast<void>(Invoke(frame));
+        };
+        JniGuestBindingContext jni_bindings{environment_,   classes_,  invocations_,     fields_,
+                                            strings_,       arrays_,   java_vm_,         objects_,
+                                            address_space_, &natives_, &direct_buffers_, &guest_heap_};
         jni_bindings.string_observer = [this](const JniGuestCallFrame& frame, const std::size_t bytes,
                                               const std::size_t units) {
             if (!logger_ || bytes < 1024U) return;
@@ -2987,6 +2996,7 @@ private:
     std::uint32_t temporary_cursor_{kTemporaryArenaBegin};
     dexvm::GuestMemoryRuntime guest_memory_;
     JniDirectBufferHooks direct_buffers_;
+    JniGuestHeapHooks guest_heap_;
     JniJavaVm java_vm_;
     hal::RealtimeClock clock_;
     cpu::FutexTable futex_table_;

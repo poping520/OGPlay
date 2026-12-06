@@ -7,6 +7,14 @@
 namespace ogplay::runtime::resources {
 using namespace detail;
 
+namespace {
+Value xmlValue(Bytes b, std::size_t off) {
+    // API19 copies XML Res_value fields without validating size/res0.
+    auto v = range(b, off, 8);
+    return {u8(v, 3), u32(v, 4)};
+}
+}  // namespace
+
 struct ResXMLTree::Impl {
     Source source;
     ResStringPool strings;
@@ -69,7 +77,7 @@ ResXMLTree::ResXMLTree(Source source) {
                         si(a, true);
                         si(a + 4);
                         si(a + 8, true);
-                        auto v = value(c, a + 12);
+                        auto v = xmlValue(c, a + 12);
                         if (v.type == 3) stringIndex(p->strings, v.data);
                     }
                     for (auto o : {14U, 16U, 18U})
@@ -77,7 +85,7 @@ ResXMLTree::ResXMLTree(Source source) {
                 }
             } else {
                 si(h);
-                auto v = value(c, h + 4);
+                auto v = xmlValue(c, h + 4);
                 if (v.type == 3) stringIndex(p->strings, v.data);
             }
             p->nodes.push_back(pos);
@@ -170,7 +178,7 @@ std::uint32_t ResXMLParser::text() const {
 Value ResXMLParser::textValue() const {
     require(event_ == Text, "XML parser is not on text");
     auto n = node();
-    return value(n, u16(n, 2) + 4);
+    return xmlValue(n, u16(n, 2) + 4);
 }
 
 std::size_t ResXMLParser::attributeCount() const {
@@ -185,7 +193,7 @@ XmlAttribute ResXMLParser::attribute(std::size_t i) const {
     auto h = u16(n, 2);
     auto a = h + u16(n, h + 8) + i * u16(n, h + 10);
     auto name = u32(n, a + 4);
-    return {u32(n, a), name, u32(n, a + 8), name < tree_->ids.size() ? tree_->ids[name] : 0, value(n, a + 12)};
+    return {u32(n, a), name, u32(n, a + 8), name < tree_->ids.size() ? tree_->ids[name] : 0, xmlValue(n, a + 12)};
 }
 
 std::optional<std::size_t> ResXMLParser::indexOfAttribute(std::optional<std::string_view> ns,

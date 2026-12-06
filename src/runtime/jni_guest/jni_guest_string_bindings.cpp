@@ -97,7 +97,13 @@ public:
             const auto pointer = Map(bytes);
             try {
                 large_.emplace(pointer.Value(), bytes);
+                // Null entries index every page of a large mapping, including its padding.
+                for (std::size_t offset = 0; offset < bytes; offset += space_->PageSize())
+                    slab_pages_.emplace(pointer.Add(offset).Value() / space_->PageSize(), nullptr);
             } catch (...) {
+                for (std::size_t offset = 0; offset < bytes; offset += space_->PageSize())
+                    slab_pages_.erase(pointer.Add(offset).Value() / space_->PageSize());
+                large_.erase(pointer.Value());
                 DiscardMapping(pointer, bytes);
                 throw;
             }
@@ -125,9 +131,13 @@ public:
         return slab->base.Add(slot * slot_bytes);
     }
 
+    [[nodiscard]] bool Owns(const memory::GuestAddress pointer) const {
+        return slab_pages_.contains(pointer.Value() / space_->PageSize());
+    }
+
     void Release(const memory::GuestAddress pointer, const bool cache_empty = true) {
         const auto page = pointer.Value() / space_->PageSize();
-        if (const auto found = slab_pages_.find(page); found != slab_pages_.end()) {
+        if (const auto found = slab_pages_.find(page); found != slab_pages_.end() && found->second != nullptr) {
             auto& slab = *found->second;
             const auto offset = pointer.Value() - slab.base.Value();
             const auto slot = offset / slab.slot_bytes;
@@ -147,6 +157,8 @@ public:
             const auto large_found = large_.find(pointer.Value());
             if (large_found == large_.end()) InvalidPointer();
             space_->Unmap({pointer, large_found->second});
+            for (std::size_t offset = 0; offset < large_found->second; offset += space_->PageSize())
+                slab_pages_.erase(pointer.Add(offset).Value() / space_->PageSize());
             budget_->Release(large_found->second);
             large_.erase(large_found);
         }
@@ -278,9 +290,10 @@ public:
     ModifiedUtf8Leases(JniEnvironment& environment, JniClassRegistry& classes, JniStringBackend& strings,
                        memory::AddressSpace& address_space, const JniGuestStringLimits limits,
                        std::shared_ptr<GuestStringLeaseArena::Budget> budget, JniGuestCallDispatcher& dispatcher,
-                       core::Logger* logger)
+                       core::Logger* logger, JniGuestHeapHooks* guest_heap)
         : environment_(&environment), classes_(&classes), strings_(&strings), address_space_(&address_space),
-          limits_(limits), arena_(address_space, std::move(budget)), dispatcher_(&dispatcher), logger_(logger) {}
+          limits_(limits), arena_(address_space, std::move(budget)), dispatcher_(&dispatcher), logger_(logger),
+          guest_heap_(guest_heap) {}
 
     [[nodiscard]] std::uint32_t Acquire(const JniGuestCallFrame& frame) {
         const auto string = ResolveString(*environment_, frame, "GetStringUTFChars");
@@ -315,8 +328,23 @@ public:
     void Release(const JniGuestCallFrame& frame) {
         const auto pointer = memory::GuestAddress{frame.registers[2]};
         if (pointer.IsNull()) return;
-        std::scoped_lock lock(mutex_);
-        arena_.Release(pointer);
+        {
+            std::scoped_lock lock(mutex_);
+            if (arena_.Owns(pointer) || guest_heap_ == nullptr) {
+                arena_.Release(pointer);
+                return;
+            }
+        }
+        // Guest free may execute nested JNI calls; never hold the arena lock here.
+        constexpr std::string_view warning = "runtime.jni.string.release_foreign_pointer";
+        dispatcher_->RecordWarning(warning, frame.link_register);
+        if (logger_)
+            logger_->Write(core::LogLevel::warn, warning, "releasing non-arena string pointer through guest free",
+                           {.guest_thread = frame.thread_id},
+                           {{"pointer", core::GuestAddress{pointer.Value()}},
+                            {"guest_lr", core::GuestAddress{frame.link_register}}},
+                           {.mode = core::RateLimitMode::first_and_count});
+        guest_heap_->free(frame.thread_id, pointer);
     }
 
 private:
@@ -351,6 +379,7 @@ private:
     GuestStringLeaseArena arena_;
     JniGuestCallDispatcher* dispatcher_{};
     core::Logger* logger_{};
+    JniGuestHeapHooks* guest_heap_{};
     unsigned warned_{};
 };
 
@@ -411,11 +440,11 @@ private:
 
 void BindJniGuestStringSlots(JniGuestCallDispatcher& dispatcher, JniEnvironment& environment, JniClassRegistry& classes,
                              JniStringBackend& strings, memory::AddressSpace& address_space,
-                             const JniGuestStringLimits limits, core::Logger* logger) {
+                             const JniGuestStringLimits limits, core::Logger* logger, JniGuestHeapHooks* guest_heap) {
     ValidateJniGuestStringLimits(limits);
     const auto budget = std::make_shared<GuestStringLeaseArena::Budget>(limits.maximum_copy_bytes);
     const auto leases = std::make_shared<ModifiedUtf8Leases>(environment, classes, strings, address_space, limits,
-                                                             budget, dispatcher, logger);
+                                                             budget, dispatcher, logger, guest_heap);
     dispatcher.BindEnvironment(Slot("GetStringUTFLength"), [&environment, &strings](const JniGuestCallFrame& frame) {
         if (frame.registers[1] == 0U) return Int(0);
         return Int(strings.ModifiedUtf8Length(ResolveString(environment, frame, "GetStringUTFLength")));

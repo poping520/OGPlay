@@ -12,6 +12,7 @@ nonvirtual、monitor、JavaVM)与 root `JNI_OnLoad` 库生命周期。语义本�
 
 位于 `runtime/jni` 与 `runtime/execution` 之上,可依赖 loader、memory、cpu、core。
 不得依赖 `runtime/boundary`、`runtime/integration`、`runtime/framework` 与 gles 模块。
+Guest heap free hook 由 integration 经 `JniGuestHeapHooks` 注入。
 
 ## 不变量
 
@@ -127,7 +128,8 @@ nonvirtual、monitor、JavaVM)与 root `JNI_OnLoad` 库生命周期。语义本�
   大串单独整页映射。默认 16 MiB 预算只计 MUTF-8 实际映射字节（整块 slab 与大串页对齐大小）。
   每级最多缓存一块空 slab，其余空 slab 及已释放大串解除映射并归还预算；析构清理全部映射。
   ReleaseStringUTFChars 忽略 jstr，仅按指针 O(1) 查询所属 slab/大块；null 指针无操作，
-  未知、未对齐、未占用槽及重复释放明确失败。UTF-16 pin 与 MUTF-8 副本互不计数。
+  arena 外指针按 API19 Dalvik 交给注入的 guest `free`，记 warning；无 hook 时明确失败。
+  arena 内未对齐、未占用槽及重复释放仍明确失败。UTF-16 pin 与 MUTF-8 副本互不计数。
   API19 null string：UTF length=0、chars=null 且不改 isCopy；非空 string 的 isCopy 在分配前写 TRUE。
   预算不足或分配 bad_alloc 回滚并挂起 OutOfMemoryError（native heap string alloc failed），返回 NULL；
   首次达到 50%/90% 预算各记结构化 warning 与 ledger（映射字节/预算、活跃副本数、guest LR）。

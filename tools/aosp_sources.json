@@ -50,6 +50,9 @@
         },
         {
           "path": "bionic"
+        },
+        {
+          "path": "external/junit"
         }
       ],
       "rom": {
@@ -130,6 +133,10 @@
         [
           "Class 等 Dalvik 专属类",
           "libcore/libdvm/src/main/java/"
+        ],
+        [
+          "JUnit 断言与基础类型（core-junit）",
+          "external/junit/src/junit/framework/"
         ],
         [
           "bionic libc",

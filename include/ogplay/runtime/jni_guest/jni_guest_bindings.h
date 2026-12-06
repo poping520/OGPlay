@@ -20,6 +20,10 @@ struct JniDirectBufferHooks final {
     std::function<std::int64_t(std::uint64_t, JniObjectIdentity)> capacity;
 };
 
+struct JniGuestHeapHooks final {
+    std::function<void(std::uint64_t, memory::GuestAddress)> free;
+};
+
 class JniEnvironment;
 class JniClassRegistry;
 class JniFieldStore;
@@ -52,6 +56,7 @@ struct JniGuestBindingContext final {
     memory::AddressSpace& address_space;
     JniNativeRegistry* natives{};
     JniDirectBufferHooks* direct_buffers{};
+    JniGuestHeapHooks* guest_heap{};
     JniGuestStringLimits string_limits{};
     JniGuestStringObserver string_observer{};
     core::Logger* logger{};

@@ -76,6 +76,9 @@ struct ResTable_config {
     std::uint16_t screenWidth{}, screenHeight{}, sdkVersion{}, minorVersion{};
     std::uint8_t screenLayout{}, uiMode{};
     std::uint16_t smallestScreenWidthDp{}, screenWidthDp{}, screenHeightDp{};
+    // API 21+ BCP 47 qualifiers (values-b+zh+Hant): decoded for APK inspection only; API 19 matching ignores
+    // them, as an API 19 device would.
+    char localeScript[4]{}, localeVariant[8]{};
 
     enum {
         MASK_LAYOUTDIR = 0xc0,

@@ -28,9 +28,19 @@ SettingDefinition 的 label/pending 为英文（CLI、日志），界面文案�
 Profile 摘要只含 id，不提供显示名或 required external。显示名称来自
 APK；数据目录由实例设置/导入选项提供，目录有效性独立于 Profile。
 名称和图标通过 Loader 的唯一资源表核心读取；图标仍按像素面积及密度选择可解码 PNG。
-APK label 为资源时，默认配置值为 `display_name`，各语言资源（`zh-TW` 形式）存入 instance.toml
-`display_name.<locale>`。`LocalizedDisplayName` 按启动器语言依次取完全匹配、仅语言、同语言其他地区、
+APK label 为资源时，默认配置值为 `display_name`，每个带语言的资源变体都存入 instance.toml
+`localized_names.<tag>`，包括与默认值相同者（删去会改变回退结果）；存的是 APK 事实，选名规则只在代码中。
+tag 是 BCP 47 子集 `语言[-文字][-地区]`（2–3 位小写语言、首字母大写的 4 位文字、2 位大写字母或 3 位数字地区，
+`IsLibraryLocaleTag`）：`values-zh-rTW`→`zh-TW`，`b+zh+Hant+HK`→`zh-Hant-HK`，压缩的三字母语言与数字地区展开
+（`fil`、`es-419`），旧代码 in/iw/ji 记为 id/he/yi，其余语言代码原样；带 localeVariant 的变体无法表示，跳过。
+`LocalizedDisplayName` 按启动器语言依次取完全匹配、仅语言、同语言其他地区、
 默认值；运行窗口标题和 GUI（webui `gameName` 同规则）都按此显示。
+
+数据文件格式（自 0.5.0 固定）：本模块的 config/settings/instance.toml 都是合法 TOML 1.0 的单行 `键 = 值` 子集，
+`ParseFlatToml` 拒绝既是值又是点号前缀的键（storage/identity.toml 归 VFS，规则见其 MODULE）。
+新增可选键不升 schema：读取跳过未知键；
+instance.toml 原地重写（移动数据包）时原样保留未知键（`unknown_values`），导入与替换按新 APK 重写。
+只有旧版本无法正确读写的改动才升 schema，发布后升 schema 必须附带迁移。
 解释器设置用 `default` 选择通用默认值，`switch/threaded` 为用户显式覆盖。
 应用语言复用 locale 设置：全局默认 ui（跟随本次启动的界面语言），也可选择界面语言的任一标签；
 实例值 > 全局值 > 默认，经 ResolveLaunch/FormatGameRunArgs 传递 --app-language。恢复全局删除实例覆盖；

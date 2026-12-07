@@ -534,6 +534,12 @@ ResTable_config ResTable_config::decode(Bytes b) {
         c.screenWidthDp = u16(b, 32);
         c.screenHeightDp = u16(b, 34);
     }
+    if (size >= 48) {
+        for (std::size_t i = 0; i < 4; ++i)
+            c.localeScript[i] = static_cast<char>(u8(b, 36 + i));
+        for (std::size_t i = 0; i < 8; ++i)
+            c.localeVariant[i] = static_cast<char>(u8(b, 40 + i));
+    }
     return c;
 }
 

@@ -309,6 +309,8 @@ struct ResourceConfig final {
     std::string value;
     std::uint16_t sdk_version{};
     std::uint8_t orientation{};
+    std::string script;   // API 21 localeScript, "Hant"
+    std::string variant;  // API 21 localeVariant, "1996"
 };
 
 // Resource table with one entry per configuration for 0x7f010000 and an optional icon alias at 0x7f020000.
@@ -325,15 +327,15 @@ std::vector<std::byte> ConfigResources(const std::string& type_name, const std::
                                  const std::byte value_type, const std::uint32_t data) {
         std::vector<std::byte> type;
         Push16(type, 0x0201);
-        Push16(type, 56);
+        Push16(type, 68);
         Push32(type, 0);
         type.push_back(type_id);
         type.push_back(std::byte{0});
         Push16(type, 0);
         Push32(type, 1);
         Push32(type, 0);
-        Push32(type, 36);
-        for (int byte = 0; byte < 32; ++byte)
+        Push32(type, 48);  // API 21 size, with localeScript at 36 and localeVariant at 40
+        for (int byte = 0; byte < 44; ++byte)
             type.push_back(std::byte{0});
         for (std::size_t byte = 0; byte < config.locale.size(); ++byte)
             type[28 + byte] = static_cast<std::byte>(config.locale[byte]);
@@ -342,6 +344,10 @@ std::vector<std::byte> ConfigResources(const std::string& type_name, const std::
         type[35] = static_cast<std::byte>(config.density >> 8U);
         type[44] = static_cast<std::byte>(config.sdk_version & 0xffU);
         type[45] = static_cast<std::byte>(config.sdk_version >> 8U);
+        for (std::size_t byte = 0; byte < config.script.size(); ++byte)
+            type[56 + byte] = static_cast<std::byte>(config.script[byte]);
+        for (std::size_t byte = 0; byte < config.variant.size(); ++byte)
+            type[60 + byte] = static_cast<std::byte>(config.variant[byte]);
         Push32(type, 0);
         Patch32(type, 16, static_cast<std::uint32_t>(type.size()));
         Push16(type, 8);
@@ -593,6 +599,31 @@ TEST_CASE("launcher keeps every translated resource label and stores it in the l
     CHECK(ogplay::app::LocalizedDisplayName(stored, "en-US") == "Sweet Shop");
     CHECK(ogplay::app::LocalizedDisplayName(stored, "zh-CN") == "糖果舖");
     CHECK(ogplay::app::LocalizedDisplayName(stored, "ja-JP") == "糖果铺");
+}
+
+TEST_CASE("launcher stores resource locales as BCP 47 tags and skips ones a tag cannot carry") {
+    // Packed three-letter language "fil" and numeric region "419" (ResourceTypes.cpp packLanguageOrRegion).
+    const std::string fil = "\xAD\x05", latin_america = "es\xA4\x24";
+    const auto apk = StoredZip({{"AndroidManifest.xml", Manifest(true, false, 0x7f020000U, 0x7f010000U)},
+                                {"resources.arsc", ConfigResources("string", "app_name",
+                                                                   {{0, "", "Sweet Shop"},
+                                                                    {0, "zhTW", "糖果舖"},
+                                                                    {0, "zh", "糖果铺", 0, 0, "Hans"},
+                                                                    {0, "zhHK", "糖果舖子", 0, 0, "Hant"},
+                                                                    {0, fil, "Tindahan"},
+                                                                    {0, latin_america, "Tienda"},
+                                                                    {0, "in", "Toko"},
+                                                                    {0, "iw", "חנות"},
+                                                                    {0, "de", "Laden", 0, 0, "", "1996"}})}});
+    const auto visuals = ogplay::app::ExtractApkApplicationVisuals(apk);
+    CHECK(visuals.display_name == "Sweet Shop");
+    CHECK(visuals.localized_names == std::map<std::string, std::string>{{"es-419", "Tienda"},
+                                                                        {"fil", "Tindahan"},
+                                                                        {"he", "חנות"},
+                                                                        {"id", "Toko"},
+                                                                        {"zh-Hans", "糖果铺"},
+                                                                        {"zh-Hant-HK", "糖果舖子"},
+                                                                        {"zh-TW", "糖果舖"}});
 }
 
 TEST_CASE("launcher visual extraction rejects damaged APK identity") {

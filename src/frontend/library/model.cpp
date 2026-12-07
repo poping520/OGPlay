@@ -24,6 +24,8 @@ namespace ogplay::app {
 namespace {
 
 constexpr std::uint32_t kSchema = 1;
+// instance.toml keeps label translations as a table: localized_names.<BCP 47 tag> = "...".
+constexpr std::string_view kLocalizedPrefix = "localized_names.";
 
 [[nodiscard]] bool SafeEntryKey(const std::string_view key) {
     if (key.empty() || key == "." || key == ".." || key.find('/') != std::string_view::npos ||
@@ -118,6 +120,11 @@ using FlatToml = std::map<std::string, std::string, std::less<>>;
         if (end == std::string_view::npos) break;
         begin = end + 1;
     }
+    // Stay standard TOML: a dotted key makes each prefix a table, so no prefix may also hold a value.
+    for (const auto& [key, value] : values)
+        for (auto dot = key.find('.'); dot != std::string::npos; dot = key.find('.', dot + 1))
+            if (values.contains(std::string_view(key).substr(0, dot)))
+                throw std::runtime_error("TOML key is both a value and a table");
     return values;
 }
 
@@ -277,16 +284,26 @@ std::filesystem::path LibraryStorageDirectory(const std::filesystem::path& entry
 }
 
 bool IsLibraryLocaleTag(const std::string_view tag) {
-    const auto dash = tag.find('-');
-    const auto language = tag.substr(0, dash);
-    if (language.size() < 2 || language.size() > 3 ||
-        !std::all_of(language.begin(), language.end(), [](char c) { return c >= 'a' && c <= 'z'; }))
+    const auto all = [](std::string_view text, auto predicate) {
+        return std::all_of(text.begin(), text.end(), predicate);
+    };
+    const auto lower = [](char c) { return c >= 'a' && c <= 'z'; };
+    const auto upper = [](char c) { return c >= 'A' && c <= 'Z'; };
+    const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+    auto rest = tag;
+    const auto next = [&rest] {
+        const auto dash = rest.find('-');
+        const auto part = rest.substr(0, dash);
+        rest = dash == std::string_view::npos ? std::string_view{} : rest.substr(dash + 1);
+        return part;
+    };
+    const auto ends_with_dash = !tag.empty() && tag.back() == '-';
+    if (const auto language = next(); language.size() < 2 || language.size() > 3 || !all(language, lower)) return false;
+    auto part = next();
+    if (part.size() == 4 && upper(part[0]) && all(part.substr(1), lower)) part = next();
+    if (!part.empty() && !((part.size() == 2 && all(part, upper)) || (part.size() == 3 && all(part, digit))))
         return false;
-    if (dash == std::string_view::npos) return true;
-    const auto region = tag.substr(dash + 1);
-    return region.size() >= 2 && region.size() <= 3 && std::all_of(region.begin(), region.end(), [](char c) {
-               return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
-           });
+    return rest.empty() && !ends_with_dash;
 }
 
 std::string LocalizedDisplayName(const LibraryMetadata& metadata, const std::string_view language) {
@@ -320,6 +337,14 @@ void ValidateMetadata(const LibraryMetadata& metadata) {
         throw LibraryError(LibraryErrorCode::invalid_argument, "library profile id is invalid");
     }
     if (metadata.data_dir.has_value()) ValidateExternalGuestDirectory(*metadata.data_dir);
+    for (const auto& [key, value] : metadata.unknown_values) {
+        const auto bare = !key.empty() && std::ranges::all_of(key, [](char c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' ||
+                   c == '.';
+        });
+        if (!bare || value.empty() || value.find_first_of("\r\n") != std::string::npos || !base::IsValidUtf8(value))
+            throw LibraryError(LibraryErrorCode::invalid_argument, "library metadata kept key is invalid");
+    }
 }
 
 [[nodiscard]] std::string EncodeMetadata(const LibraryMetadata& metadata) {
@@ -330,12 +355,20 @@ void ValidateMetadata(const LibraryMetadata& metadata) {
                        "\nversion_name = " + EscapeToml(metadata.version_name) +
                        "\nimported_at = " + EscapeToml(metadata.imported_at) + "\n";
     for (const auto& [locale, name] : metadata.localized_names)
-        text.append("display_name.").append(locale).append(" = ").append(EscapeToml(name)).push_back('\n');
+        text.append(kLocalizedPrefix).append(locale).append(" = ").append(EscapeToml(name)).push_back('\n');
     if (metadata.profile_id.has_value()) {
         text.append("profile_id = ").append(EscapeToml(*metadata.profile_id)).push_back('\n');
     }
     if (metadata.data_dir.has_value())
         text.append("data_dir = ").append(EscapeToml(*metadata.data_dir)).push_back('\n');
+    for (const auto& [key, value] : metadata.unknown_values)
+        text.append(key).append(" = ").append(value).push_back('\n');
+    // Kept keys come from a file that already parsed; parsing the result still rejects a clash with a known key.
+    try {
+        static_cast<void>(ParseFlatToml(text));
+    } catch (const std::exception& error) {
+        throw LibraryError(LibraryErrorCode::invalid_argument, std::string("library metadata: ") + error.what());
+    }
     return text;
 }
 
@@ -347,7 +380,6 @@ void ValidateMetadata(const LibraryMetadata& metadata) {
     LibraryMetadata metadata;
     metadata.package = ParseTomlString(Require(values, "package"));
     metadata.display_name = ParseTomlString(Require(values, "display_name"));
-    constexpr std::string_view kLocalizedPrefix = "display_name.";
     for (auto item = values.lower_bound(kLocalizedPrefix);
          item != values.end() && item->first.starts_with(kLocalizedPrefix); ++item)
         metadata.localized_names.emplace(item->first.substr(kLocalizedPrefix.size()), ParseTomlString(item->second));
@@ -359,6 +391,12 @@ void ValidateMetadata(const LibraryMetadata& metadata) {
     }
     if (const auto item = values.find("data_dir"); item != values.end())
         metadata.data_dir = ParseTomlString(item->second);
+    // Keys a later OGPlay may add are skipped, and kept as written so an in-place rewrite does not drop them.
+    constexpr std::array<std::string_view, 8> kKnown{"schema",       "package",     "display_name", "version_code",
+                                                     "version_name", "imported_at", "profile_id",   "data_dir"};
+    for (const auto& [key, value] : values)
+        if (!key.starts_with(kLocalizedPrefix) && std::ranges::find(kKnown, key) == kKnown.end())
+            metadata.unknown_values.emplace(key, value);
     ValidateMetadata(metadata);
     return metadata;
 }

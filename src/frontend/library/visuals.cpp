@@ -100,6 +100,32 @@ void AppendPngBytes(void* context, void* data, const int size) noexcept {
     return static_cast<std::uint64_t>(be32(16)) * be32(20);
 }
 
+// A resource configuration's locale as the BCP 47 tag instance.toml stores ("zh-TW", "zh-Hant-TW", "es-419",
+// "fil"): empty for no locale, "?" for one the tag cannot carry (a variant such as b+de+1996).
+[[nodiscard]] std::string LibraryLocale(const loader::resources::ResTable_config& config) {
+    // Three-letter languages and numeric regions are packed into two bytes with the top bit set
+    // (ResourceTypes.cpp unpackLanguageOrRegion).
+    const auto unpack = [](const char packed[2], const unsigned base) {
+        const unsigned first = static_cast<unsigned char>(packed[0]), second = static_cast<unsigned char>(packed[1]);
+        if (first == 0) return std::string();
+        if ((first & 0x80U) == 0) return std::string{packed[0], packed[1]};
+        return std::string{static_cast<char>(base + (second & 0x1fU)),
+                           static_cast<char>(base + (((second & 0xe0U) >> 5U) | ((first & 0x03U) << 3U))),
+                           static_cast<char>(base + ((first & 0x7cU) >> 2U))};
+    };
+    auto language = unpack(config.language, unsigned{'a'});
+    if (language.empty()) return {};
+    if (config.localeVariant[0] != 0) return "?";
+    // Android keeps the pre-ISO codes for Indonesian, Hebrew and Yiddish in resources.
+    if (language == "in") language = "id";
+    if (language == "iw") language = "he";
+    if (language == "ji") language = "yi";
+    std::string tag = language;
+    if (config.localeScript[0] != 0) tag.append("-").append(config.localeScript, 4);
+    if (const auto region = unpack(config.country, unsigned{'0'}); !region.empty()) tag.append("-").append(region);
+    return tag;
+}
+
 struct LibraryResource {
     std::uint32_t resource_id{};
     std::optional<std::string> string_value;
@@ -155,8 +181,7 @@ struct LibraryResources {
         if (icon.has_value()) result.icon_id = ResolveIconId(table, *icon);
         table.forEachVariant([&](const loader::resources::ResourceVariant& variant) {
             if (variant.id != label && variant.id != result.icon_id) return;
-            auto locale = variant.config.localeName();
-            std::replace(locale.begin(), locale.end(), '_', '-');
+            auto locale = LibraryLocale(variant.config);
             std::optional<std::string> text;
             if (!variant.complex && variant.value.type == 3) text = table.strings(1).stringAt(variant.value.data);
             result.entries.push_back(

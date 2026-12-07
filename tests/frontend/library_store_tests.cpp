@@ -613,6 +613,66 @@ TEST_CASE("library exposes corrupt entries instead of silently skipping them") {
     CHECK(entries[1].damage_reason->find("missing") != std::string::npos);
 }
 
+TEST_CASE("instance.toml is standard TOML with BCP 47 name tags and keeps keys a later version adds") {
+    using namespace ogplay::app;
+    for (const auto* tag : {"en", "fil", "zh-TW", "zh-Hant", "zh-Hant-HK", "es-419"}) {
+        CAPTURE(tag);
+        CHECK(IsLibraryLocaleTag(tag));
+    }
+    for (const auto* tag :
+         {"", "e", "EN", "zh_TW", "zh-", "zh-tw", "zh-hant", "zh-Hant-", "es-41", "zh-TW-x", "de-1996"}) {
+        CAPTURE(tag);
+        CHECK_FALSE(IsLibraryLocaleTag(tag));
+    }
+
+    TemporaryDirectory tree;
+    const auto source = tree.path / "source.apk";
+    Write(source, "apk");
+    LibraryStore store(tree.path / "root");
+    auto metadata = Metadata();
+    metadata.localized_names = {{"en", "Example"}, {"zh-Hant-HK", "示例遊戲"}, {"es-419", "Juego"}};
+    const auto id = store.Import({.source_apk = source, .metadata = metadata}, true);
+    const auto entry = store.EntriesRoot() / id;
+    const auto text = Read(entry / "instance.toml");
+    CHECK(text.find("\ndisplay_name = \"示例游戏\"\n") != std::string::npos);
+    CHECK(text.find("\nlocalized_names.zh-Hant-HK = \"示例遊戲\"\n") != std::string::npos);
+    CHECK(text.find("display_name.") == std::string::npos);
+    auto entries = store.LoadEntries();
+    REQUIRE(entries.size() == 1);
+    REQUIRE(entries[0].metadata.has_value());
+    CHECK(entries[0].metadata->localized_names == metadata.localized_names);
+
+    // A key a later OGPlay writes survives this version rewriting the file in place (moving a copied pack).
+    Write(entry / "storage/sdcard/Old/old.obb", "old pack");
+    Append(entry / "instance.toml", "data_dir = \"/sdcard/Old\"\nfuture.fact = [1, 2]\n");
+    static_cast<void>(PatchGameSettings(store, id, {{{"external_guest_dir", std::string("/sdcard/New")}}}, {}));
+    const auto rewritten = Read(entry / "instance.toml");
+    CHECK(rewritten.find("\ndata_dir = \"/sdcard/New\"\n") != std::string::npos);
+    CHECK(rewritten.find("\nfuture.fact = [1, 2]\n") != std::string::npos);
+    entries = store.LoadEntries();
+    REQUIRE(entries[0].metadata.has_value());
+    CHECK(entries[0].metadata->unknown_values == std::map<std::string, std::string>{{"future.fact", "[1, 2]"}});
+
+    // Not TOML (a key that is both a value and a table) and tags outside the grammar make the entry damaged.
+    const std::string head = "schema = 1\npackage = \"org.example.old\"\ndisplay_name = \"Old\"\nversion_code = 1\n"
+                             "version_name = \"1\"\nimported_at = \"now\"\n";
+    Write(store.EntriesRoot() / "org.example.old" / "instance.toml", head + "display_name.zh = \"旧\"\n");
+    Write(store.EntriesRoot() / "org.example.old" / "app/base.apk", "apk");
+    Write(store.EntriesRoot() / "org.example.tag" / "instance.toml",
+          "schema = 1\npackage = \"org.example.tag\"\ndisplay_name = \"Tag\"\nversion_code = 1\n"
+          "version_name = \"1\"\nimported_at = \"now\"\nlocalized_names.zh_TW = \"標籤\"\n");
+    Write(store.EntriesRoot() / "org.example.tag" / "app/base.apk", "apk");
+    entries = store.LoadEntries();
+    const auto damage = [&entries](const std::string& key) {
+        const auto found = std::ranges::find(entries, key, &LibraryEntry::key);
+        REQUIRE(found != entries.end());
+        REQUIRE(found->Damaged());
+        return *found->damage_reason;
+    };
+    CHECK(damage("org.example.old").find("both a value and a table") != std::string::npos);
+    CHECK(damage("org.example.tag").find("localized name") != std::string::npos);
+}
+
 TEST_CASE("library removal never touches a linked folder and keeps storage unless asked") {
     TemporaryDirectory tree;
     const auto source = tree.path / "source.apk";

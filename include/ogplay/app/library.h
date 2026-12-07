@@ -68,13 +68,17 @@ struct LibraryMetadata final {
     std::optional<std::string> profile_id;
     // Where a copied or moved data pack was placed in the instance's /sdcard storage.
     std::optional<std::string> data_dir;
-    // Label translations from the APK, by resource locale ("en", "zh-TW"); display_name is the default.
+    // Every translated label in the APK by BCP 47 tag ("en", "zh-TW", "zh-Hant-HK", "es-419"), including ones equal
+    // to display_name, the default; stored as instance.toml localized_names.<tag>.
     std::map<std::string, std::string> localized_names;
+    // instance.toml keys this version does not know, with their TOML values as written, kept on in-place rewrites.
+    std::map<std::string, std::string> unknown_values;
 
     bool operator==(const LibraryMetadata&) const = default;
 };
 
-// "en", "zh-TW": a lower-case language with an optional upper-case region, as APK resources name them.
+// The BCP 47 subset instance.toml stores: a 2-3 letter lower-case language, an optional title-case script and an
+// optional region of two upper-case letters or three digits ("en", "fil", "zh-TW", "zh-Hant-HK", "es-419").
 [[nodiscard]] OGPLAYCORE_API bool IsLibraryLocaleTag(std::string_view tag);
 // The name for a launcher language such as "en-US": exact locale, then the bare language, then
 // another region of it, then the APK's default label.

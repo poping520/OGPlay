@@ -236,8 +236,8 @@ private:
 
         const std::array labels{Wide(text_.confirm_label), Wide(text_.cancel_label)};
         auto right = kDialogWidth - kPadding;
-        // Right to left, so the cancel button sits at the edge whatever the labels' widths are.
-        for (int index = kCancelButton; index >= kCloseButton; --index) {
+        // Right to left, so the close button sits at the edge whatever the labels' widths are.
+        for (int index = kCloseButton; index <= kCancelButton; ++index) {
             auto& button = buttons_[static_cast<std::size_t>(index)];
             button.label = CreateLayout(labels[static_cast<std::size_t>(index)], button_format.Get(), kUnbounded);
             Check(button.label->GetMetrics(&metrics), "IDWriteTextLayout::GetMetrics");

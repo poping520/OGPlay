@@ -25,6 +25,9 @@ Android 宿主工程（Gradle 根），只含 Java 外壳和打包配置。C++ �
 ## 构建约定
 
 - `minSdk` 29、`targetSdk`/`compileSdk` 36，只打 `arm64-v8a`；NDK 固定 r30。
+- 版本统一取自根 `version.properties`：`versionName` 是显示版本号，`versionCode` 是每次发布递增的
+  整数（1–2100000000）；CMake 与 Gradle 各自读取该文件，不互相解析构建脚本。
+- Release APK 命名为 `OGPlay-v<versionName>-android-arm64.apk`，输出到 `app/build/outputs/apk/release/`。
 - SDL Java 源码直接引用 `third_party/SDL/android-project`，不复制；SDL Java 与原生库版本
   因此始终一致。
 - `externalNativeBuild` 构建 `ogplay_android`、`ogplay_launcher` 与 `ogplay_stage_data`；启动器页面来自

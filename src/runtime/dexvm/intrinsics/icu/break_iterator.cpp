@@ -3,6 +3,7 @@
 
 #include <array>
 #include <memory>
+#include <type_traits>
 #include <utility>
 #include <unicode/brkiter.h>
 #include <unicode/locid.h>
@@ -32,7 +33,10 @@ VmValue WithText(IntrinsicContext& context, bool reset, Action action) {
     std::unique_ptr<UText, decltype(&utext_close)> text(nullptr, utext_close);
     if (input.IsValid()) {
         const auto chars = call.Vm().Model().StringChars(input);
-        static_assert(std::is_same_v<UChar, std::uint16_t> && sizeof(UChar) == sizeof(char16_t));
+        // ICU51 uses wchar_t on Windows; require compatible UTF-16 storage, not type identity.
+        static_assert(sizeof(UChar) == sizeof(char16_t));
+        static_assert(alignof(char16_t) >= alignof(UChar));
+        static_assert(std::is_unsigned_v<UChar>);
         text.reset(utext_openUChars(nullptr, reinterpret_cast<const UChar*>(chars.data()),
                                     static_cast<std::int64_t>(chars.size()), &status));
         CheckIcu("utext_openUChars", status);

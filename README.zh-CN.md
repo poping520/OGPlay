@@ -4,13 +4,11 @@
 
 # OGPlay
 
-**像 Wine 一样，让经典 Android 游戏在电脑上运行**
-
-不依赖 Android 系统镜像，让经典 Android 游戏在现代设备上重新运行
+**让经典 Android 游戏在现代设备上重新运行**
 
 [![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-1f6feb)](LICENSE)
-![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-6e7781)
-![Status](https://img.shields.io/badge/status-early%20alpha-f0883e)
+![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Android-6e7781)
+![Status](https://img.shields.io/badge/status-alpha-f0883e)
 
 [![下载最新版本](https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC-2ea44f?style=for-the-badge)](https://github.com/poping520/OGPlay/releases/latest)
 
@@ -22,11 +20,10 @@
 
 ---
 
-OGPlay 是一个 Android 老游戏兼容层，让经典安卓游戏在电脑上重新运行。原理类似 Wine，无需安装完整的 Android 系统。
+OGPlay 是一个 Android 老游戏兼容层，让经典安卓游戏在现代设备上重新运行。原理类似 Wine，无需安装完整的 Android 系统。
 
 > [!NOTE]
-> 项目处于**早期 Alpha 阶段**。无法保证支持所有游戏。
-> OGPlay 不附带商业游戏，只内置一款自制演示游戏。
+> 项目处于**Alpha 阶段**。无法保证支持所有游戏。
 
 ## 效果截图
 
@@ -38,9 +35,6 @@ OGPlay 是一个 Android 老游戏兼容层，让经典安卓游戏在电脑上�
 
 ![OGPlay 在 macOS 上运行 Android 游戏的效果截图](assets/pic/gameplay-showcase.webp)
 
-**按键设置界面**：
-
-![OGPlay 按键设置界面](assets/pic/key-settings.webp)
 
 ## 开始使用
 
@@ -50,24 +44,24 @@ OGPlay 是一个 Android 老游戏兼容层，让经典安卓游戏在电脑上�
 
 导入数据包时请留意挂载位置：`Android/data`、`Android/obb` 等常见目录可自动调整，特殊路径仍需手动设置。
 
-### 内置小游戏
+## 兼容情况
+
+目前已测试兼容 **70 多款游戏**，具体游戏及测试结果见[兼容列表](https://poping520.github.io/ogplay-site/compat/)。
+
+其他游戏也可能兼容，但尚未测试。同一游戏的不同版本也可能表现不同。
+
+OGPlay 主要面向 2010–2016 年的安卓老游戏，当前适配范围如下：
+
+- **目标系统：** Android 4.4.4（API 19）
+- **处理器架构：** `armeabi`、`armeabi-v7a`
+
+## 内置小游戏
 
 为了开箱就能体验效果，OGPlay 自带一款可爱风格三消小游戏「OGPlay 糖果铺」，也可以在设置中移除内置游戏。
 
 源码及素材：[samples/sweetshop](samples/sweetshop)。
 
 编译好的 APK：[ogplay-sweetshop.apk](samples/sweetshop/out/ogplay-sweetshop.apk)。
-
-## 兼容情况
-
-OGPlay 当前主要适配 2010 - 2016 期间 Android 老游戏。
-
-- **目标版本：** Android 4.4.4（API 19）
-- **CPU 架构：** `armeabi` `armeabi-v7a`
-
-目前已有十几款游戏可以运行，测试还不全面，其他游戏也可能兼容，欢迎尝试。同一游戏的不同版本也可能表现不同。
-
-具体兼容情况：[兼容列表](https://poping520.github.io/ogplay-site/compat/)
 
 ## 工作原理
 
@@ -104,18 +98,22 @@ flowchart TD
 
 ## 致谢
 
-OGPlay 建立在众多优秀的开源项目之上，感谢以下开源项目及其开发者：
+感谢以下主要开源项目及其开发者，为 OGPlay 的开发提供了支持：
 
 | 用途 | 开源项目 |
 | --- | --- |
-| Android 运行与 ARM 翻译 | [Android Open Source Project](https://source.android.com)、[Dynarmic](https://git.eden-emu.dev/eden-emu/dynarmic) |
-| 图形与窗口 | [ANGLE](https://chromium.googlesource.com/angle/angle)、[SDL](https://github.com/libsdl-org/SDL) |
+| 安卓运行与 ARM 翻译 | [Android Open Source Project](https://source.android.com)、[Dynarmic](https://web.archive.org/web/20240304204000/https://github.com/merryhime/dynarmic) |
+| 图形与窗口 | [ANGLE](https://chromium.googlesource.com/angle/angle)、[Skia](https://skia.googlesource.com/skia)、[SDL](https://github.com/libsdl-org/SDL) |
 | 音视频 | [FFmpeg](https://ffmpeg.org)、[stb](https://github.com/nothings/stb) |
 | 纹理解码 | [Compressonator](https://github.com/GPUOpen-Tools/compressonator)、[PowerVR SDK](https://github.com/powervr-graphics/Native_SDK) |
+| 网络与加密 | [OpenSSL](https://www.openssl.org) |
+| 文字与多语言处理 | [ICU](https://icu.unicode.org) |
+| 游戏压缩包导入 | [7-Zip](https://github.com/ip7z/7zip) |
 | 数据处理 | [SQLite](https://sqlite.org)、[yyjson](https://github.com/ibireme/yyjson)、[Boost](https://www.boost.org) |
-| 启动器界面 | [webview](https://github.com/webview/webview)、[Preact](https://preactjs.com)、[three.js](https://threejs.org)、[uPlot](https://github.com/leeoniya/uPlot)、[SN Pro](https://github.com/supernotes/sn-pro) |
+| 网页显示 | [webview](https://github.com/webview/webview)、[AndroidX WebKit](https://developer.android.com/jetpack/androidx/releases/webkit) |
+| 启动器界面与字体 | [Preact](https://preactjs.com)、[three.js](https://threejs.org)、[uPlot](https://github.com/leeoniya/uPlot)、[SN Pro](https://github.com/supernotes/sn-pro) |
 
-这里只列直接依赖。包括间接依赖在内的完整清单、版本和许可证见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)，随包发布组件的许可证全文可在启动器的“关于”页查看。
+更多第三方组件及许可证说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)，随包发布组件的许可证全文可在启动器的“关于”页查看。
 
 ## 免责声明
 

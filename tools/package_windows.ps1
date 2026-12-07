@@ -10,10 +10,10 @@ Set-StrictMode -Version Latest
 $root = Split-Path $PSScriptRoot -Parent
 if (!$OutputDirectory) { $OutputDirectory = Join-Path $root 'out/releases' }
 $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
-$versionMatch = [regex]::Match((Get-Content (Join-Path $root 'CMakeLists.txt') -Raw -Encoding UTF8),
-    'project\(OGPlay VERSION ([0-9.]+)')
-if (!$versionMatch.Success) { throw 'Cannot read project version' }
-$name = 'OGPlay-v' + $versionMatch.Groups[1].Value + '-windows-x64'
+$projectVersion = (Get-Content (Join-Path $root 'version.properties') -Raw -Encoding UTF8 |
+    ConvertFrom-StringData).versionName
+if (!$projectVersion) { throw 'Cannot read project version' }
+$name = 'OGPlay-v' + $projectVersion + '-windows-x64'
 $stage = Join-Path $OutputDirectory $name
 $archive = "$stage.zip"
 if ((Test-Path $stage) -or (Test-Path $archive)) { throw "Output already exists: $stage" }
@@ -126,7 +126,7 @@ Visual C++ runtime redistribution: https://learn.microsoft.com/cpp/windows/redis
         [ordered]@{ path = $_.FullName.Substring($stage.Length + 1).Replace('\', '/');
             bytes = $_.Length; sha256 = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
     })
-    [ordered]@{ schema = 1; version = $versionMatch.Groups[1].Value; platform = 'windows-x64';
+    [ordered]@{ schema = 1; version = $projectVersion; platform = 'windows-x64';
         crt = $redist.Name; files = $files } | ConvertTo-Json -Depth 5 |
         Set-Content (Join-Path $stage 'package-manifest.json') -Encoding UTF8
     # PowerShell 5 Compress-Archive emits backslashes in ZIP entry names. Use

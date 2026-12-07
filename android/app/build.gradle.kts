@@ -6,9 +6,13 @@ plugins {
 
 val repositoryRoot = rootDir.parentFile
 val rootCMakeLists = repositoryRoot.resolve("CMakeLists.txt")
-val projectVersion = Regex("""project\(OGPlay VERSION ([0-9.]+)""")
-    .find(rootCMakeLists.readText())?.groupValues?.get(1)
-    ?: throw GradleException("Cannot read the OGPlay version from $rootCMakeLists")
+val versionPropertiesFile = repositoryRoot.resolve("version.properties")
+val versionProperties = Properties().apply {
+    versionPropertiesFile.reader(Charsets.UTF_8).use(::load)
+}
+val projectVersion = versionProperties.getProperty("versionName")
+val projectVersionCode = versionProperties.getProperty("versionCode").toInt()
+
 val stagedAssets = layout.buildDirectory.dir("generated/ogplay-assets").get().asFile
 val releaseSigningPropertiesFile = rootProject.projectDir.resolve("keystore/release-signing.properties")
 val releaseSigningProperties = Properties().apply {
@@ -26,7 +30,7 @@ android {
         applicationId = "org.poping520.ogplay"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
+        versionCode = projectVersionCode
         versionName = projectVersion
         ndk {
             abiFilters += "arm64-v8a"
@@ -86,6 +90,14 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+androidComponents {
+    onVariants(selector().withBuildType("release")) { variant ->
+        variant.outputs.forEach { output ->
+            output.outputFileName.set(output.versionName.map { "OGPlay-v$it-android-arm64.apk" })
+        }
     }
 }
 

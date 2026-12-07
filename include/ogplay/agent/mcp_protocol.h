@@ -92,10 +92,10 @@ private:
 
 class McpProtocolAdapter final {
 public:
-    explicit McpProtocolAdapter(FrameSnapshotStore& frames, std::string server_version = "0.1.0");
-    McpProtocolAdapter(FrameSnapshotStore& frames, McpInputQueue& inputs, std::string server_version = "0.1.0");
+    explicit McpProtocolAdapter(FrameSnapshotStore& frames, std::string server_version = "0.5.0");
+    McpProtocolAdapter(FrameSnapshotStore& frames, McpInputQueue& inputs, std::string server_version = "0.5.0");
     McpProtocolAdapter(FrameSnapshotStore& frames, McpInputQueue& inputs, McpSessionControl& session_control,
-                       std::string server_version = "0.1.0");
+                       std::string server_version = "0.5.0");
 
     // Notifications return nullopt. Requests always return one JSON-RPC response.
     [[nodiscard]] std::optional<std::string> Handle(std::string_view request) const;

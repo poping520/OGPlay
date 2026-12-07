@@ -16,8 +16,8 @@ using namespace test::native_library;
 
 struct BreakVm final {
     runtime::VirtualFileSystem filesystem;
-    core::CapabilityLedger ledger;
-    core::Logger logger;
+    base::CapabilityLedger ledger;
+    base::Logger logger;
     std::shared_ptr<runtime::DexVmAndroidContext> context{std::make_shared<runtime::DexVmAndroidContext>()};
     std::unique_ptr<test::container_traversal::AndroidTestRuntime> guest;
 

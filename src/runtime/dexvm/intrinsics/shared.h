@@ -14,7 +14,7 @@
 #include <vector>
 
 #include "../interpreter_internal.h"
-#include "ogplay/core/text.h"
+#include "ogplay/base/text.h"
 #include "ogplay/runtime/dexvm/class_name_codec.h"
 #include "ogplay/runtime/dexvm/intrinsic_builder.h"
 
@@ -241,7 +241,7 @@ inline void SetBoxedBits(IntrinsicContext& context, const VmObjectRef receiver, 
 }
 
 [[nodiscard]] inline std::vector<std::byte> Utf8Encode(std::u16string_view value) {
-    const auto encoded = *core::Utf16ToUtf8(std::span{value}, core::InvalidUtf16Policy::replace, '?');
+    const auto encoded = *base::Utf16ToUtf8(std::span{value}, base::InvalidUtf16Policy::replace, '?');
     std::vector<std::byte> out(encoded.size());
     std::transform(encoded.begin(), encoded.end(), out.begin(),
                    [](const char byte) { return static_cast<std::byte>(byte); });

@@ -18,8 +18,8 @@
 #include <utility>
 #include <vector>
 
-#include "ogplay/core/capability_ledger.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/capability_ledger.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/runtime/dexvm/class_linker.h"
 #include "ogplay/runtime/dexvm/access_flags.h"
 #include "ogplay/runtime/dexvm/interpreter.h"
@@ -45,7 +45,7 @@ struct AndroidVm final {
     JavaObjectModel& model{fixture.model};
     DexClassLinker& linker{fixture.linker};
     std::shared_ptr<DexVmAndroidContext> context{fixture.context};
-    ogplay::core::CapabilityLedger& ledger{fixture.ledger};
+    ogplay::base::CapabilityLedger& ledger{fixture.ledger};
     Interpreter& interpreter{fixture.vm};
     VmThreadRuntime& threads{fixture.threads};
 
@@ -794,7 +794,7 @@ TEST_CASE("AudioManager reports the deterministic external music fact") {
     ogplay::test::RegisterBootDex(linker);
     linker.RegisterDex(ReadInterpreterFixture());
     linker.Link();
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     Interpreter interpreter(linker, model, nullptr, ledger);
     const auto instance = interpreter.NewIntrinsicInstance("Landroid/media/AudioManager;");
     const auto audio_class = model.ObjectClass(instance);
@@ -821,7 +821,7 @@ TEST_CASE("URLEncoder applies UTF-8 form encoding") {
     ogplay::test::RegisterBootDex(linker);
     linker.RegisterDex(ReadInterpreterFixture());
     linker.Link();
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     Interpreter interpreter(linker, model, nullptr, ledger);
     const auto encoder = linker.FindClass("Ljava/net/URLEncoder;");
     REQUIRE(encoder.has_value());

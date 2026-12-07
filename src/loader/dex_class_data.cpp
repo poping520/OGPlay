@@ -4,7 +4,7 @@
 #include <string>
 #include <utility>
 
-#include "ogplay/core/byte_order.h"
+#include "ogplay/base/byte_order.h"
 
 #include "dex_uleb128.h"
 
@@ -32,11 +32,11 @@ public:
     }
     [[nodiscard]] std::uint16_t U16(const std::size_t offset) const {
         Require(offset, 2);
-        return core::ReadLittleEndian<std::uint16_t>(bytes_, offset);
+        return base::ReadLittleEndian<std::uint16_t>(bytes_, offset);
     }
     [[nodiscard]] std::uint32_t U32(const std::size_t offset) const {
         Require(offset, 4);
-        return core::ReadLittleEndian<std::uint32_t>(bytes_, offset);
+        return base::ReadLittleEndian<std::uint32_t>(bytes_, offset);
     }
     [[nodiscard]] std::uint32_t Uleb128(std::size_t& offset) const {
         return detail::ReadUleb128(bytes_, offset,
@@ -46,7 +46,7 @@ public:
                                     "DEX class_data ULEB128 is unterminated"});
     }
     void Require(const std::size_t offset, const std::size_t size) const {
-        if (!core::RangeFits(bytes_, offset, size)) {
+        if (!base::RangeFits(bytes_, offset, size)) {
             Fail(DexErrorReason::truncated, offset,
                  "DEX class_data or code_item is truncated");
         }

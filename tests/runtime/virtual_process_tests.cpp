@@ -12,7 +12,7 @@
 #include <utility>
 #include <vector>
 
-#include "ogplay/core/capability_ledger.h"
+#include "ogplay/base/capability_ledger.h"
 #include "ogplay/runtime/dexvm/guest_memory.h"
 #include "ogplay/runtime/integration/android_guest_call_session.h"
 #include "ogplay/runtime/process/virtual_process.h"
@@ -26,7 +26,7 @@ using ogplay::runtime::VirtualProcessError;
 using ogplay::runtime::VirtualProcessKernel;
 
 struct KernelFixture final {
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     ogplay::runtime::VirtualFileSystem vfs;
     VirtualProcessKernel kernel{
         {.vfs = &vfs, .ledger = &ledger, .application_name = "com.example.game", .application_memory = [] {
@@ -334,7 +334,7 @@ TEST_CASE("virtual process real API19 libc fork keeps the parent stack across th
 }
 
 TEST_CASE("virtual process vfork child mode resumes the parent on exit and kill reaches children") {
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
     ogplay::runtime::VirtualFileSystem vfs;
     ogplay::memory::AddressSpace memory;

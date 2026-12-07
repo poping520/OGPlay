@@ -240,8 +240,7 @@ JniUnimplementedCall::JniUnimplementedCall(
       slot_(slot),
       link_register_(link_register) {}
 
-JniFunctionTable::JniFunctionTable(core::CapabilityLedger& ledger) noexcept
-    : ledger_(&ledger) {}
+JniFunctionTable::JniFunctionTable(base::CapabilityLedger& ledger) noexcept : ledger_(&ledger) {}
 
 void JniFunctionTable::Bind(const JniSlot slot,
                             const memory::GuestAddress target) {

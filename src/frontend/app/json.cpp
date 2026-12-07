@@ -3,22 +3,22 @@
 
 namespace ogplay::app {
 struct JsonValue::Impl {
-    core::JsonValue value;
+    base::JsonValue value;
 };
 
 struct JsonDocument::Impl {
-    core::JsonDocument document;
+    base::JsonDocument document;
 };
 
 struct JsonWriter::Value::Impl {
-    core::JsonWriter::Value value;
+    base::JsonWriter::Value value;
 };
 
 struct JsonWriter::Impl {
-    core::JsonWriter writer;
+    base::JsonWriter writer;
 };
 
-JsonValue JsonAccess::Wrap(core::JsonValue value) {
+JsonValue JsonAccess::Wrap(base::JsonValue value) {
     return JsonValue(std::make_shared<JsonValue::Impl>(JsonValue::Impl{value}));
 }
 
@@ -104,8 +104,8 @@ JsonDocument& JsonDocument::operator=(JsonDocument&&) noexcept = default;
 
 std::optional<JsonDocument> JsonDocument::ParseStrict(std::string_view text, JsonParseError& error, std::size_t bytes,
                                                       std::size_t depth) {
-    core::JsonParseError e;
-    auto document = core::JsonDocument::ParseStrict(text, e, bytes, depth);
+    base::JsonParseError e;
+    auto document = base::JsonDocument::ParseStrict(text, e, bytes, depth);
     if (!document) {
         error = {static_cast<JsonParseErrorKind>(e.kind), e.position, std::move(e.message)};
         return {};
@@ -163,21 +163,21 @@ JsonWriter::Value JsonWriter::String(std::string_view value) {
 
 JsonWriter::Value JsonWriter::Copy(JsonValue value) {
     return Value(std::make_shared<Value::Impl>(
-        Value::Impl{impl_->writer.Copy(value.impl_ ? value.impl_->value : core::JsonValue{})}));
+        Value::Impl{impl_->writer.Copy(value.impl_ ? value.impl_->value : base::JsonValue{})}));
 }
 
 void JsonWriter::Add(Value object, std::string_view name, Value value) {
-    impl_->writer.Add(object.impl_ ? object.impl_->value : core::JsonWriter::Value{}, name,
-                      value.impl_ ? value.impl_->value : core::JsonWriter::Value{});
+    impl_->writer.Add(object.impl_ ? object.impl_->value : base::JsonWriter::Value{}, name,
+                      value.impl_ ? value.impl_->value : base::JsonWriter::Value{});
 }
 
 void JsonWriter::Append(Value array, Value value) {
-    impl_->writer.Append(array.impl_ ? array.impl_->value : core::JsonWriter::Value{},
-                         value.impl_ ? value.impl_->value : core::JsonWriter::Value{});
+    impl_->writer.Append(array.impl_ ? array.impl_->value : base::JsonWriter::Value{},
+                         value.impl_ ? value.impl_->value : base::JsonWriter::Value{});
 }
 
 std::string JsonWriter::Serialize(Value root, const bool pretty) {
-    return impl_->writer.Serialize(root.impl_ ? root.impl_->value : core::JsonWriter::Value{}, pretty);
+    return impl_->writer.Serialize(root.impl_ ? root.impl_->value : base::JsonWriter::Value{}, pretty);
 }
 
 void JsonWriter::AddNull(Value object, std::string_view name) {

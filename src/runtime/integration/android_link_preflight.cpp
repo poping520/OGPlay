@@ -1,7 +1,7 @@
 #include "ogplay/runtime/integration/android_link_preflight.h"
 
 #include <cstddef>
-#include "ogplay/core/json.h"
+#include "ogplay/base/json.h"
 #include <exception>
 #include <span>
 #include <string>
@@ -17,7 +17,7 @@
 namespace ogplay::runtime {
 
 std::string DumpAndroidBoundarySurfaceJson() {
-    core::JsonWriter out;
+    base::JsonWriter out;
     const auto root = out.Array();
     for (const auto& symbol : detail::BuildAndroidBoundarySymbols(AndroidApi::api19)) {
         const auto item = out.Object();

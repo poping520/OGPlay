@@ -113,7 +113,7 @@ public:
     ogplay::memory::CheckedMemoryBus bus;
     ogplay::cpu::InterpreterCpu cpu;
     ogplay::runtime::GuestJniAbi abi;
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     ogplay::runtime::JniGuestCallDispatcher dispatcher;
     ogplay::runtime::JniEnvironment environment;
     ogplay::runtime::JniClassRegistry classes;

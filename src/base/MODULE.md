@@ -1,4 +1,4 @@
-# 模块：core
+# 模块：base
 
 ## 职责
 
@@ -6,13 +6,13 @@
 
 ## 公共 API
 
-- `ogplay::core::Logger`：结构化记录、环形缓冲、限流、sink、符号化与诊断包。
+- `ogplay::base::Logger`：结构化记录、环形缓冲、限流、sink、符号化与诊断包。
 - `Sha256`：对只读 bytes 计算确定的十六进制 SHA-256，供 Loader 与受审运行资源校验共用。
 - `ConsoleSink` / `FileSink`：文本或 JSONL 输出；Agent 通过 Logger 快照读取同源记录。
-- `GuestSymbolProvider`：由 Loader 提供的地址符号化抽象，core 不依赖 ELF 实现。
+- `GuestSymbolProvider`：由 Loader 提供的地址符号化抽象，base 不依赖 ELF 实现。
 - `GpuStateProvider`：图形实现注入统计、渲染目标、能力与有界 trace 的强类型只读快照；
-  core 不依赖 GLES 或 Agent。
-- `ogplay::core::CapabilityLedger`：登记能力并记录运行时命中。
+  base 不依赖 GLES 或 Agent。
+- `ogplay::base::CapabilityLedger`：登记能力并记录运行时命中。
   `RecordWarning/Warnings` 独立累计 warn 级命中及首末 LR，不冒充未实现调用或成功实现。
 - `Logger::TrySnapshot` / `CapabilityLedger::TryUnimplemented`：try-lock 读取同源记录，busy
   返回 nullopt，成功空集合仍有值；不调用 sink/符号化。日志限 128 条、32 fields/条、
@@ -43,7 +43,7 @@
 - 环形缓冲常开；Trace/Debug/Info 默认首次记录并累计重复次数。
 - 未实现能力的调用计数不会被清零或伪装为 complete。
 - CI 将当前能力状态与基线逐项比较；现行条目状态不得无证据后退；退役能力按顶层规则删除条目。
-- core 不知道游戏、guest ABI、前端或平台实现。
+- base 不知道游戏、guest ABI、前端或平台实现。
 - GPU provider 的 trace 必须由调用方给出上限；结构中不得夹带预序列化 JSON。
 - JSON 输入默认不超过 1 MiB/64 层，必须是合法 UTF-8 且无重复对象键；输出对象也拒绝
   重复键。所有失败均显式返回或抛出，不做宽松修复。
@@ -55,4 +55,4 @@
 
 ## 测试
 
-`tests/core/`；`ctest -L unit`。
+`tests/base/`；`ctest -L unit`。

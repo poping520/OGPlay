@@ -20,7 +20,7 @@
 #include <thread>
 #include <vector>
 
-#include "ogplay/core/capability_ledger.h"
+#include "ogplay/base/capability_ledger.h"
 #include "ogplay/loader/elf.h"
 #include "ogplay/runtime/dexvm/class_linker.h"
 #include "ogplay/runtime/dexvm/intrinsic_builder.h"
@@ -49,7 +49,7 @@ struct EglVm final {
     ogplay::test::android_value::AndroidValueVm fixture;
     JavaObjectModel& model{fixture.model};
     DexClassLinker& linker{fixture.linker};
-    ogplay::core::CapabilityLedger& ledger{fixture.ledger};
+    ogplay::base::CapabilityLedger& ledger{fixture.ledger};
     std::shared_ptr<DexVmAndroidContext> context{fixture.context};
     Interpreter& interpreter{fixture.vm};
 
@@ -1088,7 +1088,7 @@ TEST_CASE("SurfaceTexture MediaPlayer original Java submits decoded video after 
                     REQUIRE_FALSE(PumpVideoViews(vm, context));
                 }
                 CHECK_FALSE(stream->Live());
-                const auto warnings = java.logger.Snapshot(core::LogLevel::warn);
+                const auto warnings = java.logger.Snapshot(base::LogLevel::warn);
                 CHECK(std::ranges::count_if(warnings, [](const auto& log) {
                           return log.category == "runtime.video.surface" &&
                                  log.message == "video SurfaceStream abandoned";

@@ -8,7 +8,7 @@
 #include <string_view>
 #include <vector>
 
-namespace ogplay::core {
+namespace ogplay::base {
 
 enum class Base64Alphabet { standard, url_safe };
 
@@ -39,4 +39,4 @@ enum class HexCase { lower, upper };
 [[nodiscard]] std::optional<std::vector<std::byte>> DecodeHex(
     std::string_view input);
 
-}  // namespace ogplay::core
+}  // namespace ogplay::base

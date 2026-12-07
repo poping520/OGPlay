@@ -9,7 +9,7 @@
 #include <string_view>
 #include <vector>
 
-#include "ogplay/core/gpu_state.h"
+#include "ogplay/base/gpu_state.h"
 #include "ogplay/gles/angle_frame.h"
 #include "ogplay/gles/angle_readback.h"
 #include "ogplay/gles/supersample.h"
@@ -41,11 +41,11 @@ public:
     void RecordGpuCall(std::size_t descriptor_index, const std::array<std::uint32_t, 4>& arguments, bool gpu,
                        std::uint32_t error = 0U);
 
-    [[nodiscard]] std::optional<core::GpuStats> TryStats() const;
-    [[nodiscard]] core::GpuStats Stats() const;
-    [[nodiscard]] std::vector<core::GpuRenderTarget> RenderTargets() const;
-    [[nodiscard]] std::vector<core::GpuTraceEntry> Trace(std::string_view filter, std::size_t limit) const;
-    [[nodiscard]] std::optional<std::vector<core::GpuTraceEntry>> TryTrace(std::size_t limit) const;
+    [[nodiscard]] std::optional<base::GpuStats> TryStats() const;
+    [[nodiscard]] base::GpuStats Stats() const;
+    [[nodiscard]] std::vector<base::GpuRenderTarget> RenderTargets() const;
+    [[nodiscard]] std::vector<base::GpuTraceEntry> Trace(std::string_view filter, std::size_t limit) const;
+    [[nodiscard]] std::optional<std::vector<base::GpuTraceEntry>> TryTrace(std::size_t limit) const;
 
 private:
     void PublishReadback(std::vector<std::uint8_t> pixels, std::uint64_t epoch);
@@ -65,7 +65,7 @@ private:
     std::optional<AndroidBoundaryFrame> latest_frame_;
     std::optional<std::uint8_t> blank_alpha_;
     std::vector<std::uint8_t> recycled_rgba8_;
-    core::GpuStats gpu_stats_{0, 0, 0, 0, 0, {{0, 0, "color0"}}};
+    base::GpuStats gpu_stats_{0, 0, 0, 0, 0, {{0, 0, "color0"}}};
     std::array<RawGpuTraceEntry, 2048> gpu_trace_{};
     std::size_t gpu_trace_write_{};
     std::size_t gpu_trace_count_{};

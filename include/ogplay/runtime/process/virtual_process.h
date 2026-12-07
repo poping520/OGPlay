@@ -20,7 +20,7 @@
 #include "ogplay/runtime/common/api19_identity.h"
 #include "ogplay/runtime/vfs/vfs.h"
 
-namespace ogplay::core {
+namespace ogplay::base {
 class CapabilityLedger;
 }
 
@@ -126,7 +126,7 @@ using VirtualCommand = std::function<int(VirtualCommandContext&)>;
 
 struct VirtualProcessKernelConfig final {
     VirtualFileSystem* vfs{};
-    core::CapabilityLedger* ledger{};
+    base::CapabilityLedger* ledger{};
     std::int32_t application_pid{kGuestProcessId};
     std::int32_t application_parent_pid{kGuestParentProcessId};
     std::uint32_t application_uid{10000};

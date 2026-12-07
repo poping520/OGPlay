@@ -6,8 +6,7 @@
 namespace ogplay::agent {
 namespace {
 
-core::JsonWriter::Value ToolError(core::JsonWriter& writer,
-                                  const std::string_view message) {
+base::JsonWriter::Value ToolError(base::JsonWriter& writer, const std::string_view message) {
     const auto result = writer.Object();
     const auto content = writer.Array();
     const auto text = writer.Object();
@@ -20,9 +19,8 @@ core::JsonWriter::Value ToolError(core::JsonWriter& writer,
 }
 
 template <typename AddFields>
-core::JsonWriter::Value ToolResult(core::JsonWriter& writer,
-                                  AddFields&& add_fields) {
-    core::JsonWriter text_writer;
+base::JsonWriter::Value ToolResult(base::JsonWriter& writer, AddFields&& add_fields) {
+    base::JsonWriter text_writer;
     const auto text_value = text_writer.Object();
     add_fields(text_writer, text_value);
     const auto result = writer.Object();
@@ -39,8 +37,7 @@ core::JsonWriter::Value ToolResult(core::JsonWriter& writer,
     return result;
 }
 
-void AddSnapshot(core::JsonWriter& writer, const core::JsonWriter::Value object,
-                 const McpSessionSnapshot& snapshot) {
+void AddSnapshot(base::JsonWriter& writer, const base::JsonWriter::Value object, const McpSessionSnapshot& snapshot) {
     writer.AddString(object, "lifecycle", McpLifecycleStateName(snapshot.lifecycle));
     writer.AddUnsignedInteger(object, "frame", snapshot.frame);
     writer.AddUnsignedInteger(object, "guestTicks", snapshot.guest_ticks);
@@ -66,8 +63,7 @@ void AddSnapshot(core::JsonWriter& writer, const core::JsonWriter::Value object,
     writer.AddBool(object, "shutdownRequested", snapshot.shutdown_requested);
 }
 
-core::JsonWriter::Value InputSchema(core::JsonWriter& writer,
-                                    const std::string_view name) {
+base::JsonWriter::Value InputSchema(base::JsonWriter& writer, const std::string_view name) {
     const auto schema = writer.Object();
     writer.AddString(schema, "type", "object");
     const auto properties = writer.Object();
@@ -96,8 +92,7 @@ core::JsonWriter::Value InputSchema(core::JsonWriter& writer,
     return schema;
 }
 
-core::JsonWriter::Value OutputSchema(core::JsonWriter& writer,
-                                     const std::string_view name) {
+base::JsonWriter::Value OutputSchema(base::JsonWriter& writer, const std::string_view name) {
     const auto schema = writer.Object();
     writer.AddString(schema, "type", "object");
     const auto properties = writer.Object();
@@ -177,9 +172,8 @@ core::JsonWriter::Value OutputSchema(core::JsonWriter& writer,
     return schema;
 }
 
-void AppendTool(core::JsonWriter& writer, const core::JsonWriter::Value tools,
-                const std::string_view name, const std::string_view title,
-                const std::string_view description, const bool read_only) {
+void AppendTool(base::JsonWriter& writer, const base::JsonWriter::Value tools, const std::string_view name,
+                const std::string_view title, const std::string_view description, const bool read_only) {
     const auto tool = writer.Object();
     writer.AddString(tool, "name", name);
     writer.AddString(tool, "title", title);
@@ -195,7 +189,7 @@ void AppendTool(core::JsonWriter& writer, const core::JsonWriter::Value tools,
     writer.Append(tools, tool);
 }
 
-bool EmptyArguments(const std::optional<core::JsonValue> arguments) {
+bool EmptyArguments(const std::optional<base::JsonValue> arguments) {
     return !arguments || (arguments->IsObject() && arguments->Size() == 0U);
 }
 
@@ -275,8 +269,7 @@ std::string_view McpLifecycleStateName(const McpLifecycleState state) {
     throw std::invalid_argument("unknown MCP lifecycle state");
 }
 
-void AppendMcpSessionTools(core::JsonWriter& writer,
-                           const core::JsonWriter::Value tools) {
+void AppendMcpSessionTools(base::JsonWriter& writer, const base::JsonWriter::Value tools) {
     AppendTool(writer, tools, "session_state", "Read OGPlay session state",
                "Returns one atomic lifecycle, frame, guest clock, movie, fault and exit snapshot.",
                true);
@@ -296,9 +289,9 @@ bool IsMcpSessionTool(const std::string_view name) {
            name == "shutdown" || name == "diag.snapshot";
 }
 
-core::JsonWriter::Value CallMcpSessionTool(
-    core::JsonWriter& writer, McpSessionControl* control,
-    const std::string_view name, const std::optional<core::JsonValue> arguments) {
+base::JsonWriter::Value CallMcpSessionTool(base::JsonWriter& writer, McpSessionControl* control,
+                                           const std::string_view name,
+                                           const std::optional<base::JsonValue> arguments) {
     if (control == nullptr) {
         return ToolError(writer, "Session control is unavailable for this MCP session.");
     }

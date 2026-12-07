@@ -12,7 +12,7 @@
 
 #include <doctest/doctest.h>
 
-#include "ogplay/core/capability_ledger.h"
+#include "ogplay/base/capability_ledger.h"
 #include "ogplay/runtime/dexvm/class_linker.h"
 #include "ogplay/runtime/dexvm/interpreter.h"
 #include "ogplay/runtime/dexvm/guest_memory.h"
@@ -28,12 +28,12 @@ using ogplay::runtime::JniObjectIdentity;
 namespace {
 struct NioVm final {
     memory::AddressSpace memory;
-    ogplay::core::CapabilityLedger payload_ledger;
+    ogplay::base::CapabilityLedger payload_ledger;
     ogplay::runtime::GuestJavaPayloadProvider arrays_payload{memory, payload_ledger};
     ogplay::runtime::JniPrimitiveArrayStore arrays{arrays_payload};
     dx::JavaObjectModel model{arrays};
     dx::DexClassLinker linker;
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     dx::Interpreter vm;
 
     explicit NioVm(dx::InterpreterBackend backend = dx::InterpreterBackend::threaded, bool disable_fast = false)

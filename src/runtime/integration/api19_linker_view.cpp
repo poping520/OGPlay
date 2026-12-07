@@ -3,7 +3,7 @@
 #include <bit>
 #include <vector>
 
-#include "ogplay/core/byte_order.h"
+#include "ogplay/base/byte_order.h"
 #include "ogplay/loader/link_namespace.h"
 
 namespace ogplay::runtime::detail {
@@ -54,14 +54,13 @@ Api19LinkerView CreateApi19LinkerView(
         }
         bytes.push_back(std::byte{});
         const auto offset = symtab_offset + index * 16U;
-        core::WriteLittleEndian(std::span{bytes}, offset, name_offset);
+        base::WriteLittleEndian(std::span{bytes}, offset, name_offset);
         // Project resolved addresses (also SHN_ABS/intercepts) into this view's
         // load bias. ARM32 address addition wraps modulo 2^32 by definition.
-        core::WriteLittleEndian(std::span{bytes}, offset + 4U,
-                                symbol.address.Value() - load_bias.Value());
-        core::WriteLittleEndian(std::span{bytes}, offset + 8U, symbol.size);
+        base::WriteLittleEndian(std::span{bytes}, offset + 4U, symbol.address.Value() - load_bias.Value());
+        base::WriteLittleEndian(std::span{bytes}, offset + 8U, symbol.size);
         bytes[offset + 12U] = static_cast<std::byte>((symbol.binding << 4U) | symbol.type);
-        core::WriteLittleEndian(std::span{bytes}, offset + 14U, std::uint16_t{1});
+        base::WriteLittleEndian(std::span{bytes}, offset + 14U, std::uint16_t{1});
         const auto bucket = ElfHash(symbol.name) % buckets;
         chains[index] = heads[bucket];
         heads[bucket] = index;
@@ -76,7 +75,7 @@ Api19LinkerView CreateApi19LinkerView(
             bytes[index] = static_cast<std::byte>(static_cast<unsigned char>(library[index]));
         }
         const auto put = [&](const std::size_t offset, const std::uint32_t value) {
-            core::WriteLittleEndian(std::span{bytes}, offset, value);
+            base::WriteLittleEndian(std::span{bytes}, offset, value);
         };
         put(0x8c, base.Value());
         put(0x90, image_size);

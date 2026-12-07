@@ -5,7 +5,7 @@
 #include <optional>
 #include <vector>
 
-#include "ogplay/core/capability_ledger.h"
+#include "ogplay/base/capability_ledger.h"
 #include "ogplay/memory/address_space.h"
 #include "ogplay/runtime/jni/java_payload.h"
 
@@ -28,7 +28,7 @@ struct JavaPayloadSizeClassStatistics final {
 // release/teardown with access and stops CPUs before reclaiming guest mappings.
 class GuestJavaPayloadProvider final : public JavaPayloadProvider {
 public:
-    GuestJavaPayloadProvider(memory::AddressSpace& space, core::CapabilityLedger& ledger,
+    GuestJavaPayloadProvider(memory::AddressSpace& space, base::CapabilityLedger& ledger,
                              JavaPayloadLimits limits = {});
     ~GuestJavaPayloadProvider() override;
     void ConfigureHeap(std::uint64_t maximum, std::uint64_t growth) override;

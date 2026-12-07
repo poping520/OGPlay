@@ -6,7 +6,7 @@
 #include <string>
 #include <string_view>
 
-namespace ogplay::core {
+namespace ogplay::base {
 
 enum class Utf8Error {
     none,
@@ -51,4 +51,4 @@ enum class InvalidUtf16Policy {
 // lowercase letters/digits/'_'.
 [[nodiscard]] bool IsValidLowercaseIdentifier(std::string_view value);
 
-}  // namespace ogplay::core
+}  // namespace ogplay::base

@@ -43,7 +43,7 @@
   序号差替代；Dashboard 对应字段为 `successful_presents`。
 - MCP `diag.snapshot` 调用注入的有界快照 handler 并返回 JSON 路径；未启用或超时明确失败，
   它不是主循环停滞时唯一触发路径。
-- 协议编解码只通过 core `JsonDocument`/`JsonWriter`；MCP initialize 与工具 schema 按
+- 协议编解码只通过 base `JsonDocument`/`JsonWriter`；MCP initialize 与工具 schema 按
   JSON-RPC 对象作用域验证，不扫描嵌套文本。
 - `gpu.stats/render_targets/capabilities/trace`：从可选 `GpuStateProvider` 序列化强类型
   快照；capability limit 保留 provider 的有符号 64 位值，未连接 provider 明确失败，
@@ -74,7 +74,7 @@
   status/captured_at_steady_ns/generation；未连接、忙碌、异常为 unavailable + null，部分来源
   与截断为 partial。无来源 generation 沿用诊断约定 0，不冒充 frame。overview 保留 session
   顶栏数据，其余只给状态；thread 用 guest_tid/context_token 关联，pacer/lifecycle 为共享状态。
-  perf 为 `core::PerfSnapshot` 的进程级单调累计（CPU 退出原因、快速宿主调用、native 调用与耗时、
+  perf 为 `base::PerfSnapshot` 的进程级单调累计（CPU 退出原因、快速宿主调用、native 调用与耗时、
   呈现读回/上传次数与耗时），速率由两次快照之差除以 captured_at_steady_ns 之差得出。
 - Dashboard 事件环默认 4096（上限 4096），每次最多 1000；sequence 是服务观察顺序，
   source_sequence 保留来源序号。支持 syscall/native/dexvm/lifecycle；gc/gles_error/audio_underrun/capability_miss/vfs_flush
@@ -85,7 +85,7 @@
 - Dashboard 响应最大 1 MiB；常规集合最多 128、事件最多 256、Java 栈最多 32 层；
   日志尾部最多 128 条/每条 32 fields/文本 512 bytes。超预算显式 -32003，竞争请求立即
   -32002，禁止等待 VM 执行锁；不承诺跨 section 原子快照。
-- `sym.resolve` 使用 core 的 provider；`hle.unimplemented/null_calls` 直接读取运行时账本。
+- `sym.resolve` 使用 base 的 provider；`hle.unimplemented/null_calls` 直接读取运行时账本。
 - `gpu.*` 不接受 provider 生成的 JSON；过滤与限额经结构化参数传入同一快照接口。
 - 协议错误使用 JSON-RPC 标准错误码；内核状态错误放在 server error 范围。
 - JSON 语法错误与无效 request 分别映射 -32700/-32600；重复键、超限和错误类型明确失败。

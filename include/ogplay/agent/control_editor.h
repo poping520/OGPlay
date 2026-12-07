@@ -11,7 +11,7 @@
 #include <string_view>
 
 #include "ogplay/agent/control_service.h"
-#include "ogplay/core/json.h"
+#include "ogplay/base/json.h"
 
 namespace ogplay::agent {
 
@@ -21,9 +21,9 @@ namespace ogplay::agent {
 class ControlEditorChannel final {
 public:
     static constexpr std::size_t kMaximumPendingRequests = 16U;
-    using Handler = std::function<ControlResponse(std::string_view method, core::JsonValue params)>;
+    using Handler = std::function<ControlResponse(std::string_view method, base::JsonValue params)>;
 
-    [[nodiscard]] ControlResponse Call(std::string_view method, core::JsonValue params,
+    [[nodiscard]] ControlResponse Call(std::string_view method, base::JsonValue params,
                                        std::chrono::milliseconds timeout = std::chrono::seconds(2));
     // Main loop: answers every pending request in order; handler exceptions become errors.
     void ServePending(const Handler& handler);

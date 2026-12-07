@@ -9,7 +9,7 @@ integration 经 `CoreIntrinsicServices` 接入，两者共用同一个 `VirtualP
 
 ## 依赖
 
-依赖 `runtime/vfs`、`runtime/common` 与 `core`；不得依赖 syscall、dexvm、jni、framework 或 integration。
+依赖 `runtime/vfs`、`runtime/common` 与 `base`；不得依赖 syscall、dexvm、jni、framework 或 integration。
 
 ## 接口
 

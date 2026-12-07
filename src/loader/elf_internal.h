@@ -7,7 +7,7 @@
 #include <string>
 #include <string_view>
 
-#include "ogplay/core/arithmetic.h"
+#include "ogplay/base/arithmetic.h"
 #include "ogplay/loader/elf.h"
 
 namespace ogplay::loader::elf_detail {
@@ -52,7 +52,7 @@ struct VirtualFileOffsetErrors final {
             throw ElfError(std::string(errors.unrepresentable));
         }
         const auto host_offset = static_cast<std::size_t>(offset);
-        if (!core::RangeFits(file_size, host_offset, size)) {
+        if (!base::RangeFits(file_size, host_offset, size)) {
             throw ElfError(std::string(errors.outside_image));
         }
         result = host_offset;

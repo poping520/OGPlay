@@ -10,7 +10,7 @@
 #include <utility>
 #include <vector>
 
-#include "ogplay/core/capability_ledger.h"
+#include "ogplay/base/capability_ledger.h"
 #include "ogplay/loader/module_loader.h"
 #include "ogplay/runtime/syscall/syscall.h"
 
@@ -38,7 +38,7 @@ struct HeadlessBionicRunReport final {
     std::uint64_t ticks_consumed{};
     std::size_t guest_child_count{};
     std::vector<std::byte> output;
-    std::vector<core::UnimplementedHit> unimplemented;
+    std::vector<base::UnimplementedHit> unimplemented;
     std::vector<HeadlessSyscallCall> root_syscalls;
     std::vector<GuestVmaAnnotation> vma_annotations;
 };

@@ -20,8 +20,8 @@
 #include <thread>
 #include <vector>
 
-#include "ogplay/core/capability_ledger.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/capability_ledger.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/loader/apk.h"
 #include "ogplay/runtime/database/database_runtime.h"
 #include "ogplay/runtime/dexvm/class_linker.h"
@@ -150,8 +150,8 @@ struct SqliteSandboxRoot final {
 };
 
 struct NetworkSqliteVm final {
-    ogplay::core::CapabilityLedger ledger;
-    ogplay::core::Logger logger;
+    ogplay::base::CapabilityLedger ledger;
+    ogplay::base::Logger logger;
     SqliteSandboxRoot sandbox_root;
     std::unique_ptr<SandboxStore> sandbox;
     VirtualFileSystem vfs;
@@ -1671,7 +1671,7 @@ TEST_CASE("DVM-186 corrupt database logs deletes and rebuilds") {
                                              {VmValue::Ref(path_string), VmValue::Ref(VmObjectRef{})});
     REQUIRE_FALSE(first.exception.IsValid());
 
-    const auto records = fixture.logger.Snapshot(ogplay::core::LogLevel::info, "runtime.dexvm.guest");
+    const auto records = fixture.logger.Snapshot(ogplay::base::LogLevel::info, "runtime.dexvm.guest");
     const auto event = std::ranges::find_if(
         records, [](const auto& record) { return record.message.starts_with("EventLog tag=75004 payload=string("); });
     REQUIRE(event != records.end());

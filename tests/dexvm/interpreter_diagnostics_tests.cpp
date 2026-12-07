@@ -27,8 +27,8 @@
 #include <utility>
 #include <vector>
 
-#include "ogplay/core/capability_ledger.h"
-#include "ogplay/core/text.h"
+#include "ogplay/base/capability_ledger.h"
+#include "ogplay/base/text.h"
 #include "ogplay/hal/clock.h"
 #include "ogplay/runtime/dexvm/access_flags.h"
 #include "ogplay/runtime/dexvm/class_linker.h"

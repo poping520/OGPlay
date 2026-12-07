@@ -31,7 +31,7 @@ TEST_CASE("JNI string objects preserve UTF-16 and modified UTF-8 regions") {
 TEST_CASE("DVM-260 String direct pins and UTF8 copies have independent lifetimes") {
     using namespace ogplay::runtime;
     ogplay::memory::AddressSpace memory;
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     GuestJavaPayloadProvider provider{memory, ledger};
     TestJniStrings strings{provider};
     std::vector<JniChar> text{'A', 0, 0xd83d, 0xde00};

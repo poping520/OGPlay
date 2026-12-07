@@ -28,7 +28,7 @@ JavaPayloadLimits TinyLimits() {
 
 TEST_CASE("Java payload allocation packs aligned independent zero and small blocks") {
     memory::AddressSpace space;
-    core::CapabilityLedger ledger;
+    base::CapabilityLedger ledger;
     GuestJavaPayloadProvider provider(space, ledger);
     auto empty = provider.Allocate(0);
     auto a = provider.Allocate(1);
@@ -69,7 +69,7 @@ TEST_CASE("Java payload allocation packs aligned independent zero and small bloc
 
 TEST_CASE("Java payload typed views enforce block and view boundaries and bit patterns") {
     memory::AddressSpace space;
-    core::CapabilityLedger ledger;
+    base::CapabilityLedger ledger;
     GuestJavaPayloadProvider provider(space, ledger), other(space, ledger);
     auto block = provider.Allocate(16);
     auto neighbor = provider.Allocate(16);
@@ -94,7 +94,7 @@ TEST_CASE("Java payload typed views enforce block and view boundaries and bit pa
 
 TEST_CASE("Java payload allocation threshold and release preserve neighboring guest pages") {
     memory::AddressSpace space;
-    core::CapabilityLedger ledger;
+    base::CapabilityLedger ledger;
     space.Map({memory::GuestAddress{0x10000}, space.PageSize()}, rw);
     space.Write32(memory::GuestAddress{0x10000}, 0xdeadbeef);
     GuestJavaPayloadProvider provider(space, ledger);
@@ -115,7 +115,7 @@ TEST_CASE("Java payload allocation threshold and release preserve neighboring gu
 
 TEST_CASE("Java payload committed budget failures roll back allocations and mappings") {
     memory::AddressSpace space;
-    core::CapabilityLedger ledger;
+    base::CapabilityLedger ledger;
     auto limits = TinyLimits();
     limits.committed_limit_bytes = 16384;
     GuestJavaPayloadProvider provider(space, ledger, limits);
@@ -140,7 +140,7 @@ TEST_CASE("Java payload committed budget failures roll back allocations and mapp
 
 TEST_CASE("Java payload pin identities count unique bytes and prevent premature release") {
     memory::AddressSpace space;
-    core::CapabilityLedger ledger;
+    base::CapabilityLedger ledger;
     GuestJavaPayloadProvider provider(space, ledger);
     auto block = provider.Allocate(32);
     auto first = provider.Pin(block), second = provider.Pin(block);
@@ -158,7 +158,7 @@ TEST_CASE("Java payload pin identities count unique bytes and prevent premature 
 
 TEST_CASE("Java payload provider forbids restore even before its first allocation") {
     memory::AddressSpace space;
-    core::CapabilityLedger ledger;
+    base::CapabilityLedger ledger;
     auto snapshot = space.CaptureSnapshot();
     {
         GuestJavaPayloadProvider provider(space, ledger);
@@ -176,7 +176,7 @@ TEST_CASE("Java payload provider forbids restore even before its first allocatio
 
 TEST_CASE("Java payload protected mappings reject guest mutation including partial overlaps") {
     memory::AddressSpace space;
-    core::CapabilityLedger ledger;
+    base::CapabilityLedger ledger;
     auto dispatcher = CreateAndroidArmSyscallDispatcher(ledger);
     BindAndroidMemorySyscalls(dispatcher, space);
     const memory::GuestAddress previous{0x10000};
@@ -214,7 +214,7 @@ TEST_CASE("Java payload protected mappings reject guest mutation including parti
 
 TEST_CASE("Java payload direct tables and dynarmic share the typed accessor backing") {
     memory::AddressSpace space;
-    core::CapabilityLedger ledger;
+    base::CapabilityLedger ledger;
     const memory::GuestAddress code{0x10000};
     space.Map({code, 4096}, rw);
     // ldr r1,[r0]; add r1,r1,#1; str r1,[r0]; svc #1
@@ -281,7 +281,7 @@ PAYLOAD_NOINLINE std::uint64_t AccessorKernel(const JavaPayloadAccessor<std::uin
 TEST_CASE("Java payload Release microbenchmark vector versus typed accessor") {
     if (!std::getenv("OGPLAY_RUN_PAYLOAD_BENCHMARK")) return;
     memory::AddressSpace space;
-    core::CapabilityLedger ledger;
+    base::CapabilityLedger ledger;
     GuestJavaPayloadProvider provider(space, ledger);
     auto block = provider.Allocate(kBenchmarkCount * sizeof(std::uint32_t));
     auto accessor = provider.Access<std::uint32_t>(block);
@@ -321,7 +321,7 @@ TEST_CASE("Java payload Release microbenchmark vector versus typed accessor") {
 
 TEST_CASE("Java payload typed accessor retains provider mapping until its last view retires") {
     memory::AddressSpace space;
-    core::CapabilityLedger ledger;
+    base::CapabilityLedger ledger;
     const auto snapshot = space.CaptureSnapshot();
     std::optional<JavaPayloadAccessor<std::uint32_t>> view;
     {
@@ -342,7 +342,7 @@ TEST_CASE("Java payload typed accessor retains provider mapping until its last v
 
 TEST_CASE("Java payload owner identity survives wrapper address reuse") {
     memory::AddressSpace space;
-    core::CapabilityLedger ledger;
+    base::CapabilityLedger ledger;
     std::optional<GuestJavaPayloadProvider> provider;
     provider.emplace(space, ledger);
     auto old = provider->Allocate(8);
@@ -360,7 +360,7 @@ TEST_CASE("Java payload owner identity survives wrapper address reuse") {
 
 TEST_CASE("DVM-260 guest array authority preserves eight bit patterns and overlap") {
     memory::AddressSpace space;
-    core::CapabilityLedger ledger;
+    base::CapabilityLedger ledger;
     GuestJavaPayloadProvider provider(space, ledger);
     JniPrimitiveArrayStore arrays{provider};
     dexvm::JavaObjectModel model{arrays};
@@ -394,7 +394,7 @@ TEST_CASE("DVM-260 guest array authority preserves eight bit patterns and overla
 
 TEST_CASE("DVM-260 native create and import charge once and failed provider rolls back") {
     memory::AddressSpace space;
-    core::CapabilityLedger ledger;
+    base::CapabilityLedger ledger;
     auto limits = TinyLimits();
     limits.committed_limit_bytes = 16384;
     GuestJavaPayloadProvider provider(space, ledger, limits);
@@ -436,7 +436,7 @@ TEST_CASE("DVM-260 explicit host-copy provider rejects guest addresses") {
 
 TEST_CASE("DVM-260 segregated slots bound class rounding and empty slab cache") {
     memory::AddressSpace space;
-    core::CapabilityLedger ledger;
+    base::CapabilityLedger ledger;
     JavaPayloadLimits limits;
     limits.empty_slab_cache_limit = 2;
     GuestJavaPayloadProvider provider(space, ledger, limits);
@@ -477,7 +477,7 @@ TEST_CASE("DVM-260 segregated slots bound class rounding and empty slab cache") 
 
 TEST_CASE("DVM-260 segregated allocator scales independently of existing slab count") {
     memory::AddressSpace space;
-    core::CapabilityLedger ledger;
+    base::CapabilityLedger ledger;
     GuestJavaPayloadProvider provider(space, ledger);
     const auto cycle = [&]() {
         const auto started = hal::Clock::SteadyTimestampNs();
@@ -510,7 +510,7 @@ TEST_CASE("DVM-260 segregated allocator scales independently of existing slab co
 
 TEST_CASE("DVM-260 cached slab reclassification respects committed quota and rollback") {
     memory::AddressSpace space;
-    core::CapabilityLedger ledger;
+    base::CapabilityLedger ledger;
     JavaPayloadLimits limits;
     limits.committed_limit_bytes = 16384;
     GuestJavaPayloadProvider provider(space, ledger, limits);
@@ -545,7 +545,7 @@ TEST_CASE("DVM-260 backing limit derives from VM maximum and covers fragmented s
 
 TEST_CASE("DVM-260 emergency backing is isolated bounded and replenished when objects retire") {
     memory::AddressSpace space;
-    core::CapabilityLedger ledger;
+    base::CapabilityLedger ledger;
     JavaPayloadLimits limits;
     limits.committed_limit_bytes = 0;
     limits.emergency_reserve_bytes = 16384;
@@ -569,7 +569,7 @@ TEST_CASE("DVM-260 emergency backing is isolated bounded and replenished when ob
 
 TEST_CASE("DVM-260 String create import and bound instance charge exactly once") {
     memory::AddressSpace space;
-    core::CapabilityLedger ledger;
+    base::CapabilityLedger ledger;
     GuestJavaPayloadProvider provider(space, ledger);
     JniPrimitiveArrayStore arrays{provider};
     dexvm::JavaObjectModel model{arrays};
@@ -597,7 +597,7 @@ TEST_CASE("DVM-260 String create import and bound instance charge exactly once")
 
 TEST_CASE("DVM-260 String provider failure rolls back VM charge and target") {
     memory::AddressSpace space;
-    core::CapabilityLedger ledger;
+    base::CapabilityLedger ledger;
     auto limits = TinyLimits();
     limits.committed_limit_bytes = 16384;
     GuestJavaPayloadProvider provider(space, ledger, limits);

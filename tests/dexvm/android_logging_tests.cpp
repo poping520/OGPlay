@@ -18,8 +18,8 @@
 #include <tuple>
 #include <vector>
 
-#include "ogplay/core/capability_ledger.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/capability_ledger.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/runtime/dexvm/access_flags.h"
 #include "ogplay/runtime/dexvm/class_linker.h"
 #include "ogplay/runtime/dexvm/class_loader_facade.h"
@@ -56,10 +56,10 @@ TEST_CASE("ROM System logging maps priorities and renders Throwable for empty me
                         .exception.IsValid());
         auto records = fixture.logger.Snapshot(std::nullopt, "guest.java.lang.System");
         REQUIRE(records.size() == 1);
-        CHECK(records.front().level == ogplay::core::LogLevel::warn);
+        CHECK(records.front().level == ogplay::base::LogLevel::warn);
         CHECK(records.front().message.find("java.lang.RuntimeException: system-log-detail") != std::string::npos);
         for (const auto [method, level] :
-             {std::pair{"logI", ogplay::core::LogLevel::info}, std::pair{"logE", ogplay::core::LogLevel::error}}) {
+             {std::pair{"logI", ogplay::base::LogLevel::info}, std::pair{"logE", ogplay::base::LogLevel::error}}) {
             CHECK_FALSE(
                 fixture.StaticOutcome("Ljava/lang/System;", method, "(Ljava/lang/String;)V", {VmValue::Ref(detail)})
                     .exception.IsValid());
@@ -113,7 +113,7 @@ TEST_CASE("EventLog write overloads preserve API 19 payload semantics") {
                           {VmValue::Int(75004), VmValue::Ref(values)})
                   .AsInt() == 48);
 
-        const auto records = fixture.logger.Snapshot(ogplay::core::LogLevel::info, "runtime.dexvm.guest");
+        const auto records = fixture.logger.Snapshot(ogplay::base::LogLevel::info, "runtime.dexvm.guest");
         REQUIRE(records.size() == 4);
         CHECK(records[0].message == "EventLog tag=75004 payload=int(7)");
         CHECK(records[1].message == "EventLog tag=75004 payload=long(8)");

@@ -43,7 +43,7 @@ TEST_CASE("run-apk attaches a persistent sandbox with a UTF-8 host path") {
     const auto root = temporary.path / u8"存档 目录";
     auto sandbox = ogplay::frontend::OpenSandbox({.directory = root}, "org.example.game");
     ogplay::runtime::VirtualFileSystem filesystem;
-    ogplay::core::Logger logger;
+    ogplay::base::Logger logger;
     const auto shadowed = sandbox.store->Directory() / "data" / "lib";
     std::filesystem::create_directory(shadowed);
     const auto retained = shadowed / "keep.bin";
@@ -52,7 +52,7 @@ TEST_CASE("run-apk attaches a persistent sandbox with a UTF-8 host path") {
         output << "keep";
     }
     CHECK_NOTHROW(ogplay::frontend::AttachSandbox(sandbox, "org.example.game", filesystem, logger));
-    const auto warnings = logger.Snapshot(ogplay::core::LogLevel::warn, "runtime.native.lib_alias_shadowed");
+    const auto warnings = logger.Snapshot(ogplay::base::LogLevel::warn, "runtime.native.lib_alias_shadowed");
     REQUIRE(warnings.size() == 1U);
     REQUIRE(warnings[0].fields.size() == 1U);
     CHECK(warnings[0].fields[0].key == "host_path");
@@ -182,7 +182,7 @@ TEST_CASE("ADR-0146 records /sdcard reads that stay missing and writes them at e
     std::ofstream(report, std::ios::binary) << "stale";
     ogplay::runtime::VirtualFileSystem vfs;
     ogplay::frontend::MountExternalDirectory(tree.path / "pack", vfs, "/sdcard/game");
-    ogplay::core::Logger logger;
+    ogplay::base::Logger logger;
     {
         ogplay::frontend::MissingDataRecorder recorder(vfs, logger, report, tree.path / "pack", "/sdcard/game");
         CHECK_FALSE(std::filesystem::exists(report));
@@ -246,7 +246,7 @@ TEST_CASE("ADR-0146 a recorder that is never written reports a failed startup") 
     const auto report = tree.path / "missing.json";
     ogplay::runtime::VirtualFileSystem vfs;
     ogplay::frontend::MountExternalDirectory(std::nullopt, vfs);
-    ogplay::core::Logger logger;
+    ogplay::base::Logger logger;
     {
         ogplay::frontend::MissingDataRecorder recorder(vfs, logger, report, std::nullopt, "/sdcard");
         CHECK_THROWS_AS(static_cast<void>(vfs.Stat("/sdcard/data.bin")), ogplay::runtime::VfsError);

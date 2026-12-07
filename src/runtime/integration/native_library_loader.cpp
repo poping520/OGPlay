@@ -20,7 +20,7 @@
 #include <vector>
 
 #include "ogplay/loader/elf.h"
-#include "ogplay/core/byte_order.h"
+#include "ogplay/base/byte_order.h"
 
 namespace ogplay::runtime {
 namespace {
@@ -141,10 +141,10 @@ constexpr std::string_view kSyntheticLibraryRoot = "/data/app-lib/";
     const auto file_size = kStrings + string_size;
     std::vector<std::byte> bytes(file_size);
     const auto put16 = [&](const std::size_t offset, const std::uint16_t value) {
-        core::WriteLittleEndian(std::span{bytes}, offset, value);
+        base::WriteLittleEndian(std::span{bytes}, offset, value);
     };
     const auto put32 = [&](const std::size_t offset, const std::uint32_t value) {
-        core::WriteLittleEndian(std::span{bytes}, offset, value);
+        base::WriteLittleEndian(std::span{bytes}, offset, value);
     };
     bytes[0] = std::byte{0x7f};
     bytes[1] = std::byte{'E'};
@@ -614,7 +614,7 @@ public:
     }
 
     Impl(AndroidGuestProcess& process, const loader::ApkSelectedNativeLibraries& libraries, const BionicProfile& bionic,
-         const std::span<const BionicModuleSource> system_libraries, core::Logger* logger)
+         const std::span<const BionicModuleSource> system_libraries, base::Logger* logger)
         : process_(&process),
           sources_(std::make_shared<NativeLibrarySources>(process, libraries, bionic, system_libraries)),
           logger_(logger) {
@@ -782,19 +782,19 @@ private:
             entry.loading_thread = {};
             condition_.notify_all();
             if (logger_ != nullptr) {
-                std::vector<core::LogField> fields{
+                std::vector<base::LogField> fields{
                     {"sequence", handle},
                     {"soname", library.module_name},
                     {"initialized_modules", static_cast<std::uint64_t>(application.initialized_modules.size())},
                     {"jni_on_load_calls", static_cast<std::uint64_t>(jni_version.has_value() ? 1U : 0U)}};
                 if (application.mapped_range) {
-                    fields.push_back({"load_bias", core::GuestAddress{application.load_bias.Value()}});
-                    fields.push_back({"mapped_start", core::GuestAddress{application.mapped_range->Start().Value()}});
+                    fields.push_back({"load_bias", base::GuestAddress{application.load_bias.Value()}});
+                    fields.push_back({"mapped_start", base::GuestAddress{application.mapped_range->Start().Value()}});
                     fields.push_back(
-                        {"mapped_end_exclusive", core::GuestAddress{application.mapped_range->EndExclusive()}});
+                        {"mapped_end_exclusive", base::GuestAddress{application.mapped_range->EndExclusive()}});
                 }
-                logger_->Write(core::LogLevel::info, "runtime.native_library", "explicit native load completed", {},
-                               std::move(fields), {.mode = core::RateLimitMode::none});
+                logger_->Write(base::LogLevel::info, "runtime.native_library", "explicit native load completed", {},
+                               std::move(fields), {.mode = base::RateLimitMode::none});
             }
             return {handle,
                     canonical_path,
@@ -835,7 +835,7 @@ private:
 
     AndroidGuestProcess* process_{};
     std::shared_ptr<NativeLibrarySources> sources_;
-    core::Logger* logger_{};
+    base::Logger* logger_{};
     mutable std::mutex mutex_;
     std::condition_variable condition_;
     std::map<std::string, RegistryEntry, std::less<>> records_;
@@ -850,7 +850,7 @@ NativeLibraryLoader::NativeLibraryLoader(AndroidGuestProcess& process,
                                          const loader::ApkSelectedNativeLibraries& libraries,
                                          const BionicProfile& bionic,
                                          const std::span<const BionicModuleSource> system_libraries,
-                                         core::Logger* logger)
+                                         base::Logger* logger)
     : impl_(std::make_unique<Impl>(process, libraries, bionic, system_libraries, logger)) {}
 
 NativeLibraryLoader::~NativeLibraryLoader() = default;

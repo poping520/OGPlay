@@ -26,9 +26,9 @@
 #include <doctest/doctest.h>
 #include "ogplay/runtime/dexvm/reflection.h"
 
-#include "ogplay/core/capability_ledger.h"
-#include "ogplay/core/encoding.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/capability_ledger.h"
+#include "ogplay/base/encoding.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/loader/elf.h"
 #include "ogplay/runtime/common/api19_identity.h"
 #include "ogplay/runtime/dexvm/access_flags.h"
@@ -117,7 +117,7 @@ TEST_CASE("DVM-150 Runtime exit propagates through guest JNI OnLoad reentry") {
     context->session = session.get();
     context->native_libraries = &libraries;
     ogplay::test::BindBootDexArchive(*context);
-    core::CapabilityLedger ledger;
+    base::CapabilityLedger ledger;
     auto catalog = runtime::AndroidIntrinsicCatalog(context);
     auto bridge = std::make_unique<runtime::DexVmGuestBridge>(
         *session, ReadDexFixture("aps5.dex"), catalog, context, ledger, nullptr,

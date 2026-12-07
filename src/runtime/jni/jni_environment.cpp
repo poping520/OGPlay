@@ -446,12 +446,12 @@ void JniEnvironment::ExceptionDescribe(const std::uint64_t thread_id) {
         const auto found = throwables_.find(pending->value);
         if (found != throwables_.end()) metadata = found->second;
     }
-    exception_logger_.Write(core::LogLevel::error, "runtime.jni.exception", "pending JNI exception",
+    exception_logger_.Write(base::LogLevel::error, "runtime.jni.exception", "pending JNI exception",
                             {.guest_thread = thread_id},
                             {{"throwable", metadata.throwable.value},
                              {"exception_class", metadata.exception_class.value},
                              {"message", metadata.modified_utf8_message}},
-                            {.mode = core::RateLimitMode::none});
+                            {.mode = base::RateLimitMode::none});
     ExceptionDescriber describe;
     {
         const std::scoped_lock lock(throwable_mutex_);
@@ -482,7 +482,7 @@ void JniEnvironment::ExceptionClear(const std::uint64_t thread_id) {
     exceptions_.Clear(thread_id);
 }
 
-std::vector<core::LogRecord> JniEnvironment::ExceptionDiagnostics() const {
+std::vector<base::LogRecord> JniEnvironment::ExceptionDiagnostics() const {
     return exception_logger_.Snapshot(std::nullopt, "runtime.jni.exception");
 }
 
@@ -655,13 +655,13 @@ void JniEnvironment::ReportPendingCall(std::uint64_t thread, JniSlot slot, std::
         if (!pending_warned_.emplace(slot.Value(), thread, name).second) return;
     }
     const JniPendingCallWarning warning{slot, thread, name, lr};
-    pending_logger_.Write(core::LogLevel::warn, "runtime.jni.pending", "JNI call with pending exception allowed",
+    pending_logger_.Write(base::LogLevel::warn, "runtime.jni.pending", "JNI call with pending exception allowed",
                           {.guest_thread = thread},
                           {{"slot", std::string(JniSlotName(slot))},
                            {"exception_class", name},
-                           {"guest_lr", core::GuestAddress{lr}},
+                           {"guest_lr", base::GuestAddress{lr}},
                            {"guest_thread", thread}},
-                          {.mode = core::RateLimitMode::none});
+                          {.mode = base::RateLimitMode::none});
     if (observer) observer(warning);
 }
 
@@ -679,8 +679,8 @@ void JniEnvironment::LeaveGuestCall(std::uint64_t thread) {
     if (--it->second == 0) guest_call_depth_.erase(it);
 }
 
-std::vector<core::LogRecord> JniEnvironment::PendingCallDiagnostics() const {
-    return pending_logger_.Snapshot(core::LogLevel::warn, "runtime.jni.pending");
+std::vector<base::LogRecord> JniEnvironment::PendingCallDiagnostics() const {
+    return pending_logger_.Snapshot(base::LogLevel::warn, "runtime.jni.pending");
 }
 
 void JniEnvironment::RequireAllowed(std::uint64_t thread, const char* name) const {

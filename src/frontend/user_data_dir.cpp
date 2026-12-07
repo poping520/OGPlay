@@ -10,7 +10,7 @@
 #include <system_error>
 #include <utility>
 
-#include "ogplay/core/encoding.h"
+#include "ogplay/base/encoding.h"
 #include "ogplay/hal/host_environment.h"
 
 namespace ogplay::frontend {
@@ -60,7 +60,7 @@ void EnsureWritableUserDataRoot(const std::filesystem::path& root) {
     // GUI, CLI and concurrent launches may all probe the same root.
     std::array<std::byte, 16> token{};
     hal::FillSecureRandom(token);
-    const auto probe = root / (".ogplay-write-test-" + core::EncodeHex(token));
+    const auto probe = root / (".ogplay-write-test-" + base::EncodeHex(token));
     errno = 0;
     std::ofstream output(probe, std::ios::binary);
     if (!output) throw PortableRootError(root, "create a write probe", ProbeIoError());

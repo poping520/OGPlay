@@ -6,7 +6,7 @@
 #include <cstring>
 #include <stdexcept>
 
-#include "ogplay/core/byte_order.h"
+#include "ogplay/base/byte_order.h"
 #define STB_VORBIS_HEADER_ONLY
 #include "../../third_party/stb/stb_vorbis.c"
 
@@ -38,11 +38,11 @@ private:
 
 [[nodiscard]] std::uint16_t Read16(const std::span<const std::byte> bytes,
                                    const std::size_t offset) {
-    return core::ReadLittleEndian<std::uint16_t>(bytes, offset);
+    return base::ReadLittleEndian<std::uint16_t>(bytes, offset);
 }
 [[nodiscard]] std::uint32_t Read32(const std::span<const std::byte> bytes,
                                    const std::size_t offset) {
-    return core::ReadLittleEndian<std::uint32_t>(bytes, offset);
+    return base::ReadLittleEndian<std::uint32_t>(bytes, offset);
 }
 [[nodiscard]] bool Tag(const std::span<const std::byte> bytes,
                        const std::size_t offset, const char (&tag)[5]) {

@@ -156,7 +156,7 @@ template <typename T>
 class PrimitiveArrayLeases final {
 public:
     PrimitiveArrayLeases(JniEnvironment& environment, JniPrimitiveArrayStore& arrays,
-                         memory::AddressSpace& address_space, JniGuestCallDispatcher& dispatcher, core::Logger* logger)
+                         memory::AddressSpace& address_space, JniGuestCallDispatcher& dispatcher, base::Logger* logger)
         : environment_(&environment), arrays_(&arrays), address_space_(&address_space), dispatcher_(&dispatcher),
           logger_(logger) {}
 
@@ -216,12 +216,12 @@ private:
                                        std::to_string(array.value),
                                    frame.link_register);
         if (logger_)
-            logger_->Write(core::LogLevel::warn, "runtime.jni.array", reason, {.guest_thread = frame.thread_id},
+            logger_->Write(base::LogLevel::warn, "runtime.jni.array", reason, {.guest_thread = frame.thread_id},
                            {{"array", array.value},
                             {"slot", std::string(slot)},
-                            {"guest_lr", core::GuestAddress{frame.link_register}},
+                            {"guest_lr", base::GuestAddress{frame.link_register}},
                             {"pin_count", static_cast<std::uint64_t>(count)}},
-                           {.mode = core::RateLimitMode::none});
+                           {.mode = base::RateLimitMode::none});
     }
 
     void ReleaseResolved(const JniGuestCallFrame& frame, JniObjectIdentity array, JniPrimitiveKind kind,
@@ -238,7 +238,7 @@ private:
     JniPrimitiveArrayStore* arrays_{};
     memory::AddressSpace* address_space_{};
     JniGuestCallDispatcher* dispatcher_{};
-    core::Logger* logger_{};
+    base::Logger* logger_{};
 };
 
 [[nodiscard]] std::optional<JniObjectValue> ResolveObjectValue(JniEnvironment& environment, JniClassRegistry& classes,
@@ -262,12 +262,12 @@ private:
 
 void BindJniGuestArraySlots(JniGuestCallDispatcher& dispatcher, JniEnvironment& environment, JniClassRegistry& classes,
                             JniStringBackend& strings, JniPrimitiveArrayStore& arrays, JniGuestObjectRegistry& objects,
-                            memory::AddressSpace& address_space, core::Logger* logger) {
+                            memory::AddressSpace& address_space, base::Logger* logger) {
     const auto leases = std::make_shared<PrimitiveArrayLeases>(environment, arrays, address_space, dispatcher, logger);
     arrays.SetPinTeardownObserver([logger](std::uint64_t count, std::uint64_t bytes) {
         if (logger)
-            logger->Write(core::LogLevel::warn, "runtime.jni.array", "retiring outstanding pins", {},
-                          {{"arrays", count}, {"bytes", bytes}}, {.mode = core::RateLimitMode::none});
+            logger->Write(base::LogLevel::warn, "runtime.jni.array", "retiring outstanding pins", {},
+                          {{"arrays", count}, {"bytes", bytes}}, {.mode = base::RateLimitMode::none});
     });
     auto& object_arrays = objects.ObjectArrays();
 

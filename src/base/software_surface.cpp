@@ -1,10 +1,10 @@
-#include "ogplay/core/software_surface.h"
+#include "ogplay/base/software_surface.h"
 
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
 
-namespace ogplay::core {
+namespace ogplay::base {
 
 SoftwareSurface::SoftwareSurface(const std::size_t width, const std::size_t height)
     : width_(width), height_(height) {
@@ -50,4 +50,4 @@ void SoftwareSurface::Store(const std::size_t pixel, const Rgba8 color) {
     pixels_[offset + 3U] = color.alpha;
 }
 
-}  // namespace ogplay::core
+}  // namespace ogplay::base

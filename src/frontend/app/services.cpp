@@ -1,6 +1,6 @@
 #include "ogplay/app/agent.h"
 #include "json_private.h"
-#include "ogplay/core/encoding.h"
+#include "ogplay/base/encoding.h"
 #include "ogplay/app/diagnostics.h"
 #include "ogplay/app/host.h"
 #include "ogplay/agent/json_rpc.h"
@@ -21,7 +21,7 @@ struct JsonRpcDispatcher::Impl {
     agent::JsonRpcAdapter rpc;
 
     explicit Impl(RequestHandler handler)
-        : rpc([handler = std::move(handler)](std::string_view method, core::JsonValue params) {
+        : rpc([handler = std::move(handler)](std::string_view method, base::JsonValue params) {
               auto result = handler(method, JsonAccess::Wrap(params));
               return agent::ControlResponse{result.ok, std::move(result.json)};
           }) {}
@@ -38,7 +38,7 @@ std::string JsonRpcDispatcher::Handle(std::string_view request) {
 std::string NewControlToken() {
     std::array<std::byte, 16> entropy{};
     hal::FillSecureRandom(entropy);
-    return core::EncodeHex(entropy);
+    return base::EncodeHex(entropy);
 }
 
 std::string RequestDiagnosticSnapshot(std::uint64_t pid, const std::filesystem::path& directory) {

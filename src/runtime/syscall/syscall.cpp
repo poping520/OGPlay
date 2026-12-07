@@ -178,7 +178,7 @@ constexpr std::array kAndroidArmBaseline{
 
 }  // namespace
 
-A32SyscallDispatcher::A32SyscallDispatcher(core::CapabilityLedger& ledger) : ledger_(ledger) {}
+A32SyscallDispatcher::A32SyscallDispatcher(base::CapabilityLedger& ledger) : ledger_(ledger) {}
 
 void A32SyscallDispatcher::Declare(const std::uint32_t number, std::string name, const SyscallGroup group) {
     if (name.empty()) throw SyscallError("syscall name is empty");
@@ -302,7 +302,7 @@ SyscallCoverage A32SyscallDispatcher::Coverage() const {
     return result;
 }
 
-A32SyscallDispatcher CreateAndroidArmSyscallDispatcher(core::CapabilityLedger& ledger,
+A32SyscallDispatcher CreateAndroidArmSyscallDispatcher(base::CapabilityLedger& ledger,
                                                        const AndroidProcessIdentity identity) {
     A32SyscallDispatcher result{ledger};
     result.identity = identity;

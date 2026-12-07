@@ -100,11 +100,11 @@ void PublishDexApplication(dx::Interpreter& vm, runtime::DexVmAndroidContext& co
         Fail("bound Application does not have a ContextImpl");
     const auto loader = CallOn(vm, base, "getClassLoader", "()Ljava/lang/ClassLoader;").ref;
     if (loader != vm.ClassLoaders().ApplicationLoader() && vm.Log()) {
-        vm.Log()->Write(core::LogLevel::warn, "session.application", "guest replaced the application ClassLoader", {},
+        vm.Log()->Write(base::LogLevel::warn, "session.application", "guest replaced the application ClassLoader", {},
                         {{"application", application_descriptor},
                          {"loader_class",
                           loader.IsValid() ? vm.Linker().Class(vm.Model().ObjectClass(loader)).descriptor : "null"}},
-                        {.mode = core::RateLimitMode::none});
+                        {.mode = base::RateLimitMode::none});
     }
     context.application = app;
     context.application_base_context = base;
@@ -317,7 +317,7 @@ LifecycleFrameState DexActivityLifecycle::StepFrame() {
                     context.session->PublishSharedFrame(frame->pixels);
                     if (!reported_borrow_ && frame->borrowed_egl && bindings_.logger) {
                         reported_borrow_ = true;
-                        bindings_.logger->Write(core::LogLevel::info, "runtime.window.compose",
+                        bindings_.logger->Write(base::LogLevel::info, "runtime.window.compose",
                                                 "borrowed full-screen EGL window pixels");
                     }
                     posted_frame_ = true;

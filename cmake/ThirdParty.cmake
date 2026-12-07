@@ -219,7 +219,7 @@ if(OGPLAY_ENABLE_ANGLE)
     elseif(APPLE)
         # The prebuilt dylibs carry ./libEGL.dylib install names, which resolve against
         # the process working directory. Link relocatable copies named @rpath/... so the
-        # CLI and the .app load them beside ogplaycore from any directory.
+        # CLI and the .app load them beside ogplay_core from any directory.
         set(OGPLAY_ANGLE_RUNTIME_DIR "${CMAKE_BINARY_DIR}/angle-runtime")
         file(MAKE_DIRECTORY "${OGPLAY_ANGLE_RUNTIME_DIR}")
         foreach(_angle_dylib IN ITEMS libEGL.dylib libGLESv2.dylib)

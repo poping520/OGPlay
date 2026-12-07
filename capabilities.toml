@@ -68,19 +68,19 @@ status = "partial"
 test = "tests/dexvm/theme_resources_tests.cpp#API19 app and system resources; tests/dexvm/theme_resources_tests.cpp#DVM-292; tests/runtime/application_startup_tests.cpp; tests/runtime/native_library_loader_tests.cpp; tests/runtime/jni_bridge_framework_tests.cpp; tests/runtime/jni_bridge_objects_tests.cpp; tests/runtime/jni_bridge_threads_tests.cpp; tests/runtime/jni_android_platform_tests.cpp; tests/runtime/guest_native_values_tests.cpp; tests/runtime/guest_zlib_tests.cpp; tests/runtime/guest_crypto_bks_tests.cpp; tests/runtime/guest_crypto_certificates_tests.cpp; tests/runtime/application_exit_tests.cpp; tests/runtime/native_activity_process_tests.cpp; tests/runtime/native_dlopen_tests.cpp"
 note = "ROM Resources 选择并加载 framework 与应用 Drawable，位图/NinePatch 经资源核心和 Skia 解码；ROM View/Drawable 在 ViewRootImpl 软件遍历中绘制，宿主只提供图形 native 与 Surface 合成。未绑定图形入口与硬件绘制仍有缺口。"
 
-[core.structured_logger]
+[base.structured_logger]
 status = "complete"
-test = "tests/core/logger_tests.cpp"
+test = "tests/base/logger_tests.cpp"
 note = "环形缓冲、sink、限流、符号 provider、帧标记与诊断包；M6  将 JSONL 与诊断 JSON 统一迁移到严格 yyjson writer"
 
-[core.json]
+[base.json]
 status = "complete"
-test = "tests/core/json_tests.cpp"
+test = "tests/base/json_tests.cpp"
 note = "M6  固定 yyjson 0.12.0，提供不暴露第三方类型的 RAII 严格解析与 writer；默认 1 MiB/64 层并拒绝重复键"
 
-[core.capability_ledger]
+[base.capability_ledger]
 status = "complete"
-test = "tests/core/capability_ledger_tests.cpp"
+test = "tests/base/capability_ledger_tests.cpp"
 note = "运行时未实现命中聚合"
 
 [automation.scenario_schema]
@@ -111,7 +111,7 @@ note = "exact-APK MCP 场景含三重预算与 frame/state/log 证据；支持 O
 [agent.control_service]
 status = "complete"
 test = "tests/agent/control_service_tests.cpp"
-note = "传输无关分派、JSON-RPC 参数与标准错误模型；M6  统一以 core yyjson 严格解析和构造所有响应"
+note = "传输无关分派、JSON-RPC 参数与标准错误模型；M6  统一以 base yyjson 严格解析和构造所有响应"
 
 [agent.dashboard]
 status = "partial"
@@ -211,7 +211,7 @@ note = "启动器、宿主状态/错误、原生菜单/托盘/选择器、游戏
 [frontend.gui_shell]
 status = "complete"
 test = "frontend.app_entrypoints; frontend.gui_dashboard_window; frontend.gui_smoke; frontend.gui_library_smoke; frontend.gui_webui_manifest; tests/frontend/gui_rpc_tests.cpp; webui/apps/gui/shared/rpc.test.ts; webui/apps/gui/library/library.test.ts; webui/apps/gui/import/import.test.ts; webui/apps/gui/settings/settings.test.ts; webui/apps/gui/settings/game-settings.test.ts"
-note = "ogplay 桌面主入口与 ogplay-cli 共用 ogplaycore；Windows 使用 WebView2 + Preact 外壳，closed schema JSON-RPC、导航限制与 CSP；启动器按登录会话单例，重复打开恢复已有窗口，游戏子进程独立。支持库视图、单体 APK 导入（分包拒绝）、全局与每实例设置、运行实例 Dashboard 窗口及移除（保留存档）。macOS 使用 WKWebView 与 ad-hoc 签名的 OGPlay.app。部分设置仅保存不生效，沙盒管理未接入；Linux 暂缓。"
+note = "ogplay 桌面主入口与 ogplay-cli 共用 ogplay_core；Windows 使用 WebView2 + Preact 外壳，closed schema JSON-RPC、导航限制与 CSP；启动器按登录会话单例，重复打开恢复已有窗口，游戏子进程独立。支持库视图、单体 APK 导入（分包拒绝）、全局与每实例设置、运行实例 Dashboard 窗口及移除（保留存档）。macOS 使用 WKWebView 与 ad-hoc 签名的 OGPlay.app。部分设置仅保存不生效，沙盒管理未接入；Linux 暂缓。"
 
 [frontend.device_presets]
 status = "partial"
@@ -420,7 +420,7 @@ note = "M1 固定 A32/T32 核心与扩展寄存器、线程号、运行结果和
 
 [runtime.guest_fault_diagnostics]
 status = "complete"
-test = "tests/core/logger_tests.cpp; tests/runtime/guest_thread_runner_tests.cpp; tests/runtime/application_startup_tests.cpp; tests/runtime/native_library_loader_tests.cpp; tests/runtime/jni_bridge_framework_tests.cpp; tests/runtime/jni_bridge_objects_tests.cpp; tests/runtime/jni_bridge_threads_tests.cpp; tests/runtime/jni_android_platform_tests.cpp; tests/runtime/guest_native_values_tests.cpp; tests/runtime/guest_zlib_tests.cpp; tests/runtime/guest_crypto_bks_tests.cpp; tests/runtime/guest_crypto_certificates_tests.cpp; tests/runtime/application_exit_tests.cpp; tests/runtime/native_activity_process_tests.cpp; tests/runtime/native_dlopen_tests.cpp; tests/dexvm/vm_thread_tests.cpp"
+test = "tests/base/logger_tests.cpp; tests/runtime/guest_thread_runner_tests.cpp; tests/runtime/application_startup_tests.cpp; tests/runtime/native_library_loader_tests.cpp; tests/runtime/jni_bridge_framework_tests.cpp; tests/runtime/jni_bridge_objects_tests.cpp; tests/runtime/jni_bridge_threads_tests.cpp; tests/runtime/jni_android_platform_tests.cpp; tests/runtime/guest_native_values_tests.cpp; tests/runtime/guest_zlib_tests.cpp; tests/runtime/guest_crypto_bks_tests.cpp; tests/runtime/guest_crypto_certificates_tests.cpp; tests/runtime/application_exit_tests.cpp; tests/runtime/native_activity_process_tests.cpp; tests/runtime/native_dlopen_tests.cpp; tests/dexvm/vm_thread_tests.cpp"
 note = "统一 A32 异常停止报告，含十六进制 PC/fault/核心寄存器、具名 stop/fault、guest thread 与有界指令窗口；文本按 Java/JNI/stop/fault/register/code 分层，JSONL 保留原值。RegisterNatives 失败附 class/method/descriptor，未捕获 Java 异常附类名、消息与 guest 栈。"
 
 [cpu.interpreter]

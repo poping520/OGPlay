@@ -17,7 +17,7 @@ TEST_CASE("Dashboard source DexVM busy snapshot never waits for execution lock")
     linker.RegisterIntrinsics(runtime::dexvm::CoreIntrinsicCatalog());
     test::RegisterBootDex(linker);
     linker.Link();
-    core::CapabilityLedger ledger;
+    base::CapabilityLedger ledger;
     runtime::dexvm::Interpreter vm(linker, objects, nullptr, ledger);
     const auto empty = vm.TrySnapshot();
     REQUIRE(empty);

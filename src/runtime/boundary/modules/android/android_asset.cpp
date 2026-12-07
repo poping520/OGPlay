@@ -3,8 +3,8 @@
 #include <algorithm>
 #include <bit>
 #include <stdexcept>
-#include "ogplay/core/logger.h"
-#include "ogplay/core/capability_ledger.h"
+#include "ogplay/base/logger.h"
+#include "ogplay/base/capability_ledger.h"
 
 namespace ogplay::runtime {
 AndroidModule::GuestBuffer::GuestBuffer(memory::AddressSpace& space, std::uint64_t size)
@@ -199,10 +199,10 @@ BoundaryResult AndroidModule::AAsset_getBuffer(const A32CallFrame& call) {
         if (length > kAndroidAssetBufferLimit) {
             if (ledger_) ledger_->RecordUnimplemented("runtime.asset_manager", 0);
             if (logger_)
-                logger_->Write(core::LogLevel::error, "runtime.android.asset",
+                logger_->Write(base::LogLevel::error, "runtime.android.asset",
                                "AAsset_getBuffer exceeds materialization limit", {.guest_thread = call.ThreadId()},
                                {{"length", length}, {"limit", kAndroidAssetBufferLimit}},
-                               {.mode = core::RateLimitMode::none});
+                               {.mode = base::RateLimitMode::none});
             throw std::length_error("AAsset_getBuffer exceeds materialization limit");
         }
         std::vector<std::byte> bytes(static_cast<std::size_t>(length));

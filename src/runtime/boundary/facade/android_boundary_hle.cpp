@@ -560,21 +560,21 @@ public:
 
     [[nodiscard]] const BionicHleSymbolProvider& Symbols() const noexcept { return provider_; }
 
-    std::optional<core::GpuStats> TryStats() const { return frame_service_.TryStats(); }
+    std::optional<base::GpuStats> TryStats() const { return frame_service_.TryStats(); }
 
-    [[nodiscard]] core::GpuStats Stats() const { return frame_service_.Stats(); }
+    [[nodiscard]] base::GpuStats Stats() const { return frame_service_.Stats(); }
 
-    [[nodiscard]] std::vector<core::GpuRenderTarget> RenderTargets() const { return frame_service_.RenderTargets(); }
+    [[nodiscard]] std::vector<base::GpuRenderTarget> RenderTargets() const { return frame_service_.RenderTargets(); }
 
-    [[nodiscard]] core::GpuCapabilities Capabilities() const {
+    [[nodiscard]] base::GpuCapabilities Capabilities() const {
         return {{}, {}, std::string(gles::AngleBackendName(backend_))};
     }
 
-    [[nodiscard]] std::vector<core::GpuTraceEntry> Trace(const std::string_view filter, const std::size_t limit) const {
+    [[nodiscard]] std::vector<base::GpuTraceEntry> Trace(const std::string_view filter, const std::size_t limit) const {
         return frame_service_.Trace(filter, limit);
     }
 
-    [[nodiscard]] std::optional<std::vector<core::GpuTraceEntry>> TryTrace(const std::size_t limit) const {
+    [[nodiscard]] std::optional<std::vector<base::GpuTraceEntry>> TryTrace(const std::size_t limit) const {
         return frame_service_.TryTrace(limit);
     }
 
@@ -1275,31 +1275,31 @@ audio::OpenSlesPcmMixer& AndroidBoundaryHle::PcmPlayback() noexcept {
     return impl_->PcmPlayback();
 }
 
-core::GpuStats AndroidBoundaryHle::Stats() const {
+base::GpuStats AndroidBoundaryHle::Stats() const {
     return impl_->Stats();
 }
 
-std::vector<core::GpuRenderTarget> AndroidBoundaryHle::RenderTargets() const {
+std::vector<base::GpuRenderTarget> AndroidBoundaryHle::RenderTargets() const {
     return impl_->RenderTargets();
 }
 
-core::GpuCapabilities AndroidBoundaryHle::Capabilities() const {
+base::GpuCapabilities AndroidBoundaryHle::Capabilities() const {
     return impl_->Capabilities();
 }
 
-std::vector<core::GpuTraceEntry> AndroidBoundaryHle::Trace(const std::string_view filter,
+std::vector<base::GpuTraceEntry> AndroidBoundaryHle::Trace(const std::string_view filter,
                                                            const std::size_t limit) const {
     return impl_->Trace(filter, limit);
 }
 
-std::optional<std::vector<core::GpuTraceEntry>> AndroidBoundaryHle::TryTrace(const std::size_t limit) const {
+std::optional<std::vector<base::GpuTraceEntry>> AndroidBoundaryHle::TryTrace(const std::size_t limit) const {
     return impl_->TryTrace(limit);
 }
 
 }  // namespace ogplay::runtime
 
 namespace ogplay::runtime {
-std::optional<core::GpuStats> AndroidBoundaryHle::TryStats() const {
+std::optional<base::GpuStats> AndroidBoundaryHle::TryStats() const {
     return impl_->TryStats();
 }
 }  // namespace ogplay::runtime

@@ -23,8 +23,8 @@
 
 #include "ogplay/cpu/interpreter.h"
 #include "ogplay/cpu/dynarmic.h"
-#include "ogplay/core/logger.h"
-#include "ogplay/core/json.h"
+#include "ogplay/base/logger.h"
+#include "ogplay/base/json.h"
 #include "ogplay/gles/egl_lifecycle.h"
 #include "ogplay/gles/gles_dispatch.h"
 #include "ogplay/gles/gles_transfer_state.h"
@@ -81,9 +81,9 @@ TEST_CASE("Android liblog text and A32 variadic calls enter structured guest log
               {3U, tag.Value(), format.Value(), 42U}) > 0U);
     auto records = fixture.logger.Snapshot(std::nullopt, "guest.liblog");
     REQUIRE(records.size() == 2U);
-    CHECK(records[0].level == ogplay::core::LogLevel::info);
+    CHECK(records[0].level == ogplay::base::LogLevel::info);
     CHECK(records[0].message == "[guest] PVZ: loaded");
-    CHECK(records[1].level == ogplay::core::LogLevel::debug);
+    CHECK(records[1].level == ogplay::base::LogLevel::debug);
     CHECK(records[1].message == "[guest] PVZ: score=42 name=");
 
     const auto arguments = fixture.output.Add(256U);
@@ -161,8 +161,8 @@ TEST_CASE("Android liblog preserves byte counts and renders non UTF-8 tag and me
         const auto records = fixture.logger.Snapshot(std::nullopt, "guest.liblog");
         REQUIRE(records.size() == 1U);
         CHECK(records.front().message == sample.rendered);
-        ogplay::core::JsonParseError error;
-        CHECK(ogplay::core::JsonDocument::ParseStrict(fixture.logger.RenderJson(records.front()), error));
+        ogplay::base::JsonParseError error;
+        CHECK(ogplay::base::JsonDocument::ParseStrict(fixture.logger.RenderJson(records.front()), error));
     }
 }
 

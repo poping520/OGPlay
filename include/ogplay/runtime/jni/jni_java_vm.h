@@ -103,7 +103,7 @@ private:
 
 class JniInvokeFunctionTable final {
 public:
-    explicit JniInvokeFunctionTable(core::CapabilityLedger& ledger) noexcept;
+    explicit JniInvokeFunctionTable(base::CapabilityLedger& ledger) noexcept;
     void Bind(JniInvokeSlot slot, memory::GuestAddress target);
     void Seal();
     [[nodiscard]] bool IsSealed() const noexcept { return sealed_; }
@@ -112,7 +112,7 @@ public:
         JniInvokeSlot slot, std::uint64_t link_register) const;
 
 private:
-    core::CapabilityLedger* ledger_{};
+    base::CapabilityLedger* ledger_{};
     std::array<std::optional<memory::GuestAddress>,
                kJniInvokeInterfaceSlotCount> targets_{};
     bool sealed_{};

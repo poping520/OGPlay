@@ -11,7 +11,7 @@
 #include <utility>
 #include <vector>
 
-#include "ogplay/core/capability_ledger.h"
+#include "ogplay/base/capability_ledger.h"
 #include "ogplay/runtime/dexvm/class_linker.h"
 #include "ogplay/runtime/dexvm/interpreter.h"
 #include "ogplay/runtime/dexvm/intrinsic_builder.h"
@@ -41,7 +41,7 @@ struct ObservableVm final {
     JniPrimitiveArrayStore arrays{arrays_payload};
     JavaObjectModel model{arrays};
     DexClassLinker linker;
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     std::shared_ptr<ObserverControl> control = std::make_shared<ObserverControl>();
     Interpreter vm;
 

@@ -21,7 +21,7 @@
 #include <utility>
 #include <vector>
 
-#include "ogplay/core/capability_ledger.h"
+#include "ogplay/base/capability_ledger.h"
 #include "ogplay/loader/apk.h"
 #include "ogplay/runtime/dexvm/class_linker.h"
 #include "ogplay/runtime/dexvm/io_runtime.h"
@@ -47,7 +47,7 @@ struct Dvm87Vm final {
     JniPrimitiveArrayStore arrays{arrays_payload};
     JavaObjectModel model{arrays};
     DexClassLinker linker;
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     std::shared_ptr<DexVmAndroidContext> context{std::make_shared<DexVmAndroidContext>()};
     Interpreter vm;
     VmThreadRuntime threads;

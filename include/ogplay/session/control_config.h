@@ -6,7 +6,7 @@
 #include <string_view>
 #include <vector>
 
-#include "ogplay/core/json.h"
+#include "ogplay/base/json.h"
 #include "ogplay/input/control_mapper.h"
 
 namespace ogplay::session {
@@ -34,9 +34,8 @@ struct ControlLayer final {
 void SaveControlLayer(const std::filesystem::path& path, const ControlLayer& layer);
 
 // JSON mirrors the TOML shape: {zone: [...], binding: [...]}.
-[[nodiscard]] ControlLayer DecodeControlLayerJson(core::JsonValue value);
-[[nodiscard]] core::JsonWriter::Value WriteControlLayerJson(core::JsonWriter& writer,
-                                                            const ControlLayer& layer);
+[[nodiscard]] ControlLayer DecodeControlLayerJson(base::JsonValue value);
+[[nodiscard]] base::JsonWriter::Value WriteControlLayerJson(base::JsonWriter& writer, const ControlLayer& layer);
 // Built-in defaults plus the user layer. Later bindings replace conflicts; an unbind
 // removes a built-in binding. Every referenced zone must be placed by the user.
 [[nodiscard]] input::ControlConfig BuildControlConfig(const ControlLayer& user);

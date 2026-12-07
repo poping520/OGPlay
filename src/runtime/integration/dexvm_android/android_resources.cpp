@@ -723,7 +723,7 @@ Decl Declare_android_content_res_AssetManager_Natives(const Context& context) {
             return OutputValue(c, theme.table(), res::loadThemeAttributeValue(theme, U(c, 1), U(c, 3) != 0), 2, false);
         });
     themeNative("dumpTheme", "(IILjava/lang/String;Ljava/lang/String;)V", [](Call& c, auto&, auto&) {
-        GuestLog(c, core::LogLevel::debug,
+        GuestLog(c, base::LogLevel::debug,
                  OptionalString(c, 2).value_or("") + " " + OptionalString(c, 3).value_or("") + " theme " +
                      std::to_string(U(c, 0)));
         return V::Void();

@@ -1,8 +1,8 @@
 #include "ogplay/hal/web_content.h"
 #include "ogplay/hal/clock.h"
 #include "ogplay/hal/host_environment.h"
-#include "ogplay/core/json.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/json.h"
+#include "ogplay/base/logger.h"
 #include "web_content_capture.h"
 #include "host_events.h"
 
@@ -27,9 +27,9 @@
 
 namespace ogplay::hal {
 namespace {
-using core::JsonDocument;
-using core::JsonValue;
-using core::JsonWriter;
+using base::JsonDocument;
+using base::JsonValue;
+using base::JsonWriter;
 using Microsoft::WRL::Callback;
 using Microsoft::WRL::ComPtr;
 const DWORD kUiThread = GetCurrentThreadId();
@@ -48,21 +48,21 @@ std::atomic_uint active_web_contents{};
 void Trace(const std::string& message) {
     static const bool enabled = HostEnvironmentValue("OGPLAY_WEBVIEW_TRACE") == "1";
     if (!enabled) return;
-    static core::Logger logger;
+    static base::Logger logger;
     static const bool sink = [] {
-        logger.AddSink(std::make_shared<core::ConsoleSink>());
+        logger.AddSink(std::make_shared<base::ConsoleSink>());
         return true;
     }();
-    logger.Write(core::LogLevel::info, "hal.webview", message, {}, {}, {.mode = core::RateLimitMode::none});
+    logger.Write(base::LogLevel::info, "hal.webview", message, {}, {}, {.mode = base::RateLimitMode::none});
 }
 
 void EngineLog(const std::string& message) {
-    static core::Logger logger;
+    static base::Logger logger;
     static const bool sink = [] {
-        logger.AddSink(std::make_shared<core::ConsoleSink>());
+        logger.AddSink(std::make_shared<base::ConsoleSink>());
         return true;
     }();
-    logger.Write(core::LogLevel::info, "hal.webview", message, {}, {}, {.mode = core::RateLimitMode::none});
+    logger.Write(base::LogLevel::info, "hal.webview", message, {}, {}, {.mode = base::RateLimitMode::none});
 }
 
 std::wstring Wide(const std::string& text) {
@@ -93,7 +93,7 @@ JsonValue Member(JsonValue value, const char* name) {
 }
 
 std::optional<JsonDocument> Parse(const std::string& text) {
-    core::JsonParseError error;
+    base::JsonParseError error;
     return JsonDocument::ParseStrict(text, error, 16U * 1024U * 1024U);
 }
 

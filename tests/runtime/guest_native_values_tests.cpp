@@ -1,4 +1,4 @@
-#include "ogplay/core/json.h"
+#include "ogplay/base/json.h"
 #include "runtime/boundary/core/boundary_symbols.h"
 #include "ogplay/runtime/dexvm/big_int_runtime.h"
 #include <set>
@@ -27,9 +27,9 @@
 #include <doctest/doctest.h>
 #include "ogplay/runtime/dexvm/reflection.h"
 
-#include "ogplay/core/capability_ledger.h"
-#include "ogplay/core/encoding.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/capability_ledger.h"
+#include "ogplay/base/encoding.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/loader/elf.h"
 #include "ogplay/runtime/dexvm/access_flags.h"
 #include "ogplay/runtime/dexvm/class_loader_facade.h"
@@ -59,8 +59,8 @@ using namespace ogplay::test::native_library;
 TEST_CASE("DVM-219 pinned tzdata serves real Bionic UTC and Shanghai queries") {
     using namespace ogplay;
     runtime::VirtualFileSystem filesystem;
-    core::CapabilityLedger ledger;
-    core::Logger logger;
+    base::CapabilityLedger ledger;
+    base::Logger logger;
     std::vector<std::vector<std::byte>> contents;
     std::vector<runtime::BionicModuleSource> libraries;
     for (const auto name : runtime::SelectBionicProfile(19).guest_libraries) {
@@ -115,7 +115,7 @@ TEST_CASE("DVM-219 pinned tzdata serves real Bionic UTC and Shanghai queries") {
     CHECK(invoke("localtime_r", {storage.Value(), storage.Add(4).Value(), 0, 0}) == storage.Add(4).Value());
     CHECK(word(12) == 8U);
     CHECK(word(40) == 28800U);  // tm_gmtoff
-    CHECK(logger.Snapshot(core::LogLevel::error, "guest.stderr").empty());
+    CHECK(logger.Snapshot(base::LogLevel::error, "guest.stderr").empty());
     memory.release(storage, 96);
     static_cast<void>(app->Stop());
 }
@@ -126,8 +126,8 @@ TEST_CASE("DVM-126 String.format delegates Locale formatting to API19 Formatter"
     for (const auto backend : ogplay::test::InterpreterBackends()) {
         CAPTURE(backend == InterpreterBackend::threaded ? "threaded" : "switch");
         runtime::VirtualFileSystem filesystem;
-        core::CapabilityLedger ledger;
-        core::Logger logger;
+        base::CapabilityLedger ledger;
+        base::Logger logger;
         auto context = std::make_shared<runtime::DexVmAndroidContext>();
         test::BindBootDexArchive(*context);
         context->surface_width = 64;
@@ -227,8 +227,8 @@ void CheckPlatformPropertySources(bool load_icu) {
     using namespace runtime::dexvm;
     for (const auto backend : ogplay::test::InterpreterBackends()) {
         runtime::VirtualFileSystem filesystem;
-        core::CapabilityLedger ledger;
-        core::Logger logger;
+        base::CapabilityLedger ledger;
+        base::Logger logger;
         std::vector<std::vector<std::byte>> contents;
         std::vector<runtime::BionicModuleSource> libraries;
         const std::vector<const char*> names{"libc.so",      "libm.so", "libdl.so",
@@ -267,8 +267,8 @@ void CheckPlatformPropertySources(bool load_icu) {
             auto& process = context->session->Process();
             const auto raw_manifest = ReadPayloadBytes("manifest.json");
             const std::string manifest(reinterpret_cast<const char*>(raw_manifest.data()), raw_manifest.size());
-            core::JsonParseError error;
-            const auto document = core::JsonDocument::ParseStrict(manifest, error);
+            base::JsonParseError error;
+            const auto document = base::JsonDocument::ParseStrict(manifest, error);
             REQUIRE(document.has_value());
             const auto icu = document->Root().Member("icu");
             REQUIRE(icu.has_value());

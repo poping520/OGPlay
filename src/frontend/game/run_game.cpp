@@ -19,15 +19,15 @@
 #include <thread>
 #include <vector>
 
-#include "ogplay/core/perf_counters.h"
+#include "ogplay/base/perf_counters.h"
 #include "ogplay/agent/control_editor.h"
 #include "ogplay/agent/mcp_protocol.h"
 #include "ogplay/agent/mcp_session_control.h"
 #include "ogplay/agent/dashboard.h"
 #include "ogplay/audio/encoded_music.h"
-#include "ogplay/core/encoding.h"
-#include "ogplay/core/logger.h"
-#include "ogplay/core/text.h"
+#include "ogplay/base/encoding.h"
+#include "ogplay/base/logger.h"
+#include "ogplay/base/text.h"
 #include "ogplay/frontend/control_requests.h"
 #include "ogplay/frontend/mcp_http_server.h"
 #include "ogplay/frontend/control_overlay.h"
@@ -72,7 +72,7 @@ std::string PathUtf8(const std::filesystem::path& path) {
 
 constexpr hal::AudioStreamConfig kDesktopAudioOutputSpec{48000U, 2U, hal::AudioSampleFormat::signed_16_le};
 
-constexpr core::RateLimitPolicy kUnrestrictedLog{.mode = core::RateLimitMode::none};
+constexpr base::RateLimitPolicy kUnrestrictedLog{.mode = base::RateLimitMode::none};
 
 std::vector<std::byte> ReadBytes(const std::filesystem::path& path) {
     std::ifstream input(path, std::ios::binary | std::ios::ate);
@@ -124,7 +124,7 @@ gles::AngleBackend NativeBackend() {
 }
 
 std::string Utf16ToUtf8(const std::span<const runtime::JniChar> text) {
-    return *core::Utf16ToUtf8(text, core::InvalidUtf16Policy::replace, 0xfffdU);
+    return *base::Utf16ToUtf8(text, base::InvalidUtf16Policy::replace, 0xfffdU);
 }
 
 template <typename Guest>
@@ -170,13 +170,13 @@ struct SessionOutcome final {
     }
 }
 
-void WriteRunReport(core::Logger& logger, const std::filesystem::path& file, const app::LastRunReport& report) {
+void WriteRunReport(base::Logger& logger, const std::filesystem::path& file, const app::LastRunReport& report) {
     try {
         app::WriteLastRunReport(file, report);
     } catch (const std::exception& error) {
         // A diagnostic report never changes how the game session ends.
         try {
-            logger.Write(core::LogLevel::warn, "frontend.run_report", error.what(), {}, {{"path", PathUtf8(file)}},
+            logger.Write(base::LogLevel::warn, "frontend.run_report", error.what(), {}, {{"path", PathUtf8(file)}},
                          kUnrestrictedLog);
         } catch (...) {
         }
@@ -185,8 +185,8 @@ void WriteRunReport(core::Logger& logger, const std::filesystem::path& file, con
 
 }  // namespace
 
-static int RunGameSession(GameRunOptions options, core::Logger& logger, bool status_to_stderr,
-                          RunApkExitState& exit_state, SessionOutcome& outcome, core::CapabilityLedger& dexvm_ledger) {
+static int RunGameSession(GameRunOptions options, base::Logger& logger, bool status_to_stderr,
+                          RunApkExitState& exit_state, SessionOutcome& outcome, base::CapabilityLedger& dexvm_ledger) {
     const auto Write = [stream = status_to_stderr ? stderr : stdout](std::string_view text) {
         static_cast<void>(std::fwrite(text.data(), sizeof(char), text.size(), stream));
         static_cast<void>(std::fflush(stream));
@@ -211,10 +211,10 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
     const auto language = ui_language ? *ui_language : app::SystemUiLanguage();
     const auto guest_language = app_language.value_or(language);
     const auto bundled_data = HostBundledDataPaths();
-    logger.Write(core::LogLevel::info, "frontend.game", "runtime payload selected", {},
+    logger.Write(base::LogLevel::info, "frontend.game", "runtime payload selected", {},
                  {{"data_root", PathUtf8(bundled_data.root)}});
     const auto device = session::LoadDevicePreset(bundled_data.root / "devices", device_preset);
-    logger.Write(core::LogLevel::info, "frontend.game", "device preset selected", {},
+    logger.Write(base::LogLevel::info, "frontend.game", "device preset selected", {},
                  {{"device_preset", device.id},
                   {"model", device.build.model},
                   {"cpu_hardware", device.cpu.cpuinfo_hardware},
@@ -283,7 +283,7 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
     }
     const auto process_abi = native_inventory.Empty() ? std::optional<loader::AndroidArmAbi>{}
                                                       : std::optional{loader::ResolveApkProcessAbi(native_inventory)};
-    logger.Write(core::LogLevel::info, "frontend.run_apk", "APK startup facts selected", {},
+    logger.Write(base::LogLevel::info, "frontend.run_apk", "APK startup facts selected", {},
                  {{"package", manifest.package},
                   {"profile", selected_profile != nullptr ? profile.identity.package : "none"},
                   {"api_level", static_cast<std::uint64_t>(api_level)},
@@ -302,9 +302,9 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
             Write("OGPlay: preflight import: library=" + gap.library +
                   " referenced=" + (gap.relocation_referenced ? "true" : "false") +
                   " binding=" + (gap.weak ? "weak" : "strong") + " symbol=" + gap.symbol + "\n");
-            logger.Write(!gap.relocation_referenced ? core::LogLevel::info
-                         : gap.weak                 ? core::LogLevel::warn
-                                                    : core::LogLevel::error,
+            logger.Write(!gap.relocation_referenced ? base::LogLevel::info
+                         : gap.weak                 ? base::LogLevel::warn
+                                                    : base::LogLevel::error,
                          "frontend.preflight", "unresolved native import", {},
                          {{"library", gap.library},
                           {"symbol", gap.symbol},
@@ -316,7 +316,7 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
               " weak_missing=" + std::to_string(audit.weak_missing) +
               " unused_strong_missing=" + std::to_string(audit.unused_strong_missing) +
               " unused_weak_missing=" + std::to_string(audit.unused_weak_missing) + "\n");
-        logger.Write(audit.strong_missing ? core::LogLevel::error : core::LogLevel::info, "frontend.preflight",
+        logger.Write(audit.strong_missing ? base::LogLevel::error : base::LogLevel::info, "frontend.preflight",
                      "native import audit completed", {},
                      {{"strong_missing", static_cast<std::uint64_t>(audit.strong_missing)},
                       {"weak_missing", static_cast<std::uint64_t>(audit.weak_missing)}},
@@ -353,7 +353,7 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
         try {
             hal::SetHostApplicationIdentity(identity);
         } catch (const std::exception& error) {
-            logger.Write(core::LogLevel::warn, "frontend.run_apk.icon", "taskbar identity unavailable", {},
+            logger.Write(base::LogLevel::warn, "frontend.run_apk.icon", "taskbar identity unavailable", {},
                          {{"reason", std::string(error.what())}}, kUnrestrictedLog);
         }
     }
@@ -366,7 +366,7 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
                                              ReadBytes(bundled_data.root / "branding" / "ogplay-cartridge.png"),
                                              window_icon_style, kIconSizes);
         } catch (const std::exception& error) {
-            logger.Write(core::LogLevel::warn, "frontend.run_apk.icon", "running icon unavailable; keeping the default",
+            logger.Write(base::LogLevel::warn, "frontend.run_apk.icon", "running icon unavailable; keeping the default",
                          {}, {{"reason", std::string(error.what())}}, kUnrestrictedLog);
         }
     }
@@ -378,7 +378,7 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
         if (const auto display = window->DisplaySize()) {
             const auto fitted = app::AdaptSurfaceToDisplay({surface_width, surface_height},
                                                            {display->width, display->height}, surface_adaptation);
-            logger.Write(core::LogLevel::info, "frontend.run_apk", "surface adapted to the display", {},
+            logger.Write(base::LogLevel::info, "frontend.run_apk", "surface adapted to the display", {},
                          {{"surface_width", static_cast<std::uint64_t>(fitted.width)},
                           {"surface_height", static_cast<std::uint64_t>(fitted.height)},
                           {"display_width", static_cast<std::uint64_t>(display->width)},
@@ -387,7 +387,7 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
             surface_width = fitted.width;
             surface_height = fitted.height;
         } else {
-            logger.Write(core::LogLevel::warn, "frontend.run_apk", "display size unknown; keeping the surface size", {},
+            logger.Write(base::LogLevel::warn, "frontend.run_apk", "display size unknown; keeping the surface size", {},
                          {}, kUnrestrictedLog);
         }
     }
@@ -398,7 +398,7 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
                   .hidden = mcp_manual_step || window_icon.has_value(),
                   .resizable = true});
     logger.Write(
-        core::LogLevel::info, "frontend.run_apk", "SDL window opened", {},
+        base::LogLevel::info, "frontend.run_apk", "SDL window opened", {},
         {{"hidden", mcp_manual_step},
          {"supersample", static_cast<std::uint64_t>(supersample_factor)},
          {"max_fps", static_cast<std::uint64_t>(max_fps)},
@@ -414,10 +414,10 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
             for (const auto& icon : icons)
                 sizes.push_back({icon.pixels, icon.width, icon.height});
             window->SetIcon(sizes);
-            logger.Write(core::LogLevel::info, "frontend.run_apk.icon", "running icon set", {},
+            logger.Write(base::LogLevel::info, "frontend.run_apk.icon", "running icon set", {},
                          {{"style", std::string(app::RunningIconStyleName(window_icon_style))}}, kUnrestrictedLog);
         } catch (const std::exception& error) {
-            logger.Write(core::LogLevel::warn, "frontend.run_apk.icon", "running icon unavailable; keeping the default",
+            logger.Write(base::LogLevel::warn, "frontend.run_apk.icon", "running icon unavailable; keeping the default",
                          {}, {{"reason", std::string(error.what())}}, kUnrestrictedLog);
         }
     }
@@ -493,7 +493,7 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
                     return realtime ? video::MakeBufferedVideoPlayer(std::move(player)) : std::move(player);
                 };
             } else {
-                logger.Write(core::LogLevel::warn, "frontend.run_apk",
+                logger.Write(base::LogLevel::warn, "frontend.run_apk",
                              "video decoding is unavailable: " + video::FfmpegUnavailableReason(), {}, {},
                              kUnrestrictedLog);
             }
@@ -514,7 +514,7 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
         constexpr std::uint64_t kGuestCallEventPumpHz = 250U;
         HostEventPumpGate pump_gate{frame_rate_clock.TicksPerSecond() / kGuestCallEventPumpHz};
         const auto runtime_progress = [&logger](const std::string_view stage) {
-            logger.Write(core::LogLevel::info, "runtime.guest_session", stage, {}, {}, kUnrestrictedLog);
+            logger.Write(base::LogLevel::info, "runtime.guest_session", stage, {}, {}, kUnrestrictedLog);
         };
         const auto pump_host_events = [&] {
             // DexVM Java threads reuse the native guest-call observer. SDL
@@ -559,7 +559,7 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
         }
         const std::string backend_source = dexvm_interpreter.has_value() ? "command_line" : "default";
         logger.Write(
-            core::LogLevel::info, "frontend.run_apk", "DexVM interpreter selected", {},
+            base::LogLevel::info, "frontend.run_apk", "DexVM interpreter selected", {},
             {{"backend", bridge_config.interpreter.backend == runtime::dexvm::InterpreterBackend::threaded ? "threaded"
                                                                                                            : "switch"},
              {"source", backend_source}},
@@ -612,7 +612,7 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
                       "unresolved platform classes answer neutrally and are "
                       "recorded. This is a "
                       "diagnostic work queue, not a compatibility result.\n");
-                logger.Write(core::LogLevel::warn, "frontend.run_apk", "gap survey enabled; run is diagnostic only", {},
+                logger.Write(base::LogLevel::warn, "frontend.run_apk", "gap survey enabled; run is diagnostic only", {},
                              {}, kUnrestrictedLog);
             }
         };
@@ -658,7 +658,7 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
         if (generated_token) {
             std::array<std::byte, 16> entropy{};
             hal::FillSecureRandom(entropy);
-            control_token = core::EncodeHex(entropy, core::HexCase::lower);
+            control_token = base::EncodeHex(entropy, base::HexCase::lower);
         } else {
             control_token = *inherited_token;
         }
@@ -763,7 +763,7 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
             Write("OGPlay: gap survey wrote " + std::to_string(hits.size()) + " entries to " +
                   survey_gaps_output->string() + "\n");
         };
-        logger.Write(core::LogLevel::info, "frontend.run_apk", "starting Activity lifecycle", {}, {}, kUnrestrictedLog);
+        logger.Write(base::LogLevel::info, "frontend.run_apk", "starting Activity lifecycle", {}, {}, kUnrestrictedLog);
         try {
             static_cast<void>(driver.start());
         } catch (...) {
@@ -812,17 +812,17 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
         bool host_background = false;
         bool host_suspended_session = false;
         publish_session();
-        const auto perf_start = core::PerfSnapshot();
+        const auto perf_start = base::PerfSnapshot();
         const auto perf_start_ns = hal::Clock::SteadyTimestampNs();
         const auto log_perf = [&] {
-            const auto end = core::PerfSnapshot();
-            std::vector<core::LogField> fields{
+            const auto end = base::PerfSnapshot();
+            std::vector<base::LogField> fields{
                 {"seconds", static_cast<double>(hal::Clock::SteadyTimestampNs() - perf_start_ns) / 1e9},
                 {"presented", presented}};
             for (std::size_t index = 0; index < end.size(); ++index)
-                fields.push_back({std::string(core::ToString(static_cast<core::PerfCounter>(index))),
+                fields.push_back({std::string(base::ToString(static_cast<base::PerfCounter>(index))),
                                   end[index] - perf_start[index]});
-            logger.Write(core::LogLevel::info, "frontend.run_apk.perf", "APK session performance totals", {},
+            logger.Write(base::LogLevel::info, "frontend.run_apk.perf", "APK session performance totals", {},
                          std::move(fields), kUnrestrictedLog);
         };
         Write(mcp_manual_step ? "OGPlay: APK guest execution started in MCP manual-step mode.\n"
@@ -843,7 +843,7 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
             if (wanted == pointer_relative) return;
             pointer_relative = wanted;
             if (!window->SetRelativePointer(wanted)) {
-                logger.Write(core::LogLevel::warn, "frontend.run_apk.relative_pointer",
+                logger.Write(base::LogLevel::warn, "frontend.run_apk.relative_pointer",
                              "host refused the relative pointer mode", {}, {{"enabled", wanted}}, kUnrestrictedLog);
             }
         };
@@ -861,16 +861,16 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
                 const auto now = hal::Clock::SteadyTimestampNs();
                 if (launcher_seen_ns != 0 && now - launcher_seen_ns < kLauncherPollWindowNs) {
                     ++edit_requests;
-                    logger.Write(core::LogLevel::info, "frontend.run_apk.key_editor",
+                    logger.Write(base::LogLevel::info, "frontend.run_apk.key_editor",
                                  "key editor requested from the launcher", {}, {{"requests", edit_requests}},
                                  kUnrestrictedLog);
                     return;
                 }
                 hal::OpenUrlInBrowser(*editor_url + "#token=" + control_token);
-                logger.Write(core::LogLevel::info, "frontend.run_apk.key_editor", "key editor opened in the browser",
+                logger.Write(base::LogLevel::info, "frontend.run_apk.key_editor", "key editor opened in the browser",
                              {}, {}, kUnrestrictedLog);
             } catch (const std::exception& error) {
-                logger.Write(core::LogLevel::error, "frontend.run_apk.key_editor", "cannot open the key editor", {},
+                logger.Write(base::LogLevel::error, "frontend.run_apk.key_editor", "cannot open the key editor", {},
                              {{"reason", std::string(error.what())}}, kUnrestrictedLog);
                 Write(std::string("OGPlay: cannot open the key editor: ") + error.what() + "\n");
             }
@@ -944,7 +944,7 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
                     .language = app::UiLanguageTag(language),
                 });
             } catch (const std::exception& error) {
-                logger.Write(core::LogLevel::warn, "frontend.run_apk.close_confirmation",
+                logger.Write(base::LogLevel::warn, "frontend.run_apk.close_confirmation",
                              "close confirmation unavailable; closing the game", {},
                              {{"reason", std::string(error.what())}}, kUnrestrictedLog);
             }
@@ -963,7 +963,7 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
             if (wants_text != host_text_input) {
                 host_text_input = wants_text;
                 if (!window->SetTextInput(wants_text))
-                    logger.Write(core::LogLevel::warn, "frontend.run_apk", "SDL text input request failed");
+                    logger.Write(base::LogLevel::warn, "frontend.run_apk", "SDL text input request failed");
             }
             if (const auto orientation = dex_context->requested_activity_orientation.load();
                 orientation != requested_orientation) {
@@ -983,7 +983,7 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
                     }
                 }();
                 if (!window->SetOrientation(target))
-                    logger.Write(core::LogLevel::warn, "frontend.run_apk", "SDL orientation request failed");
+                    logger.Write(base::LogLevel::warn, "frontend.run_apk", "SDL orientation request failed");
             }
             bool close_answered = false;
             const auto events = window->PollEvents();
@@ -1028,7 +1028,7 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
                         publish_session();
                     }
                 } else if (event.type == Type::text_input || event.type == Type::text_editing) {
-                    if (host_text_input && core::IsValidUtf8(event.text)) {
+                    if (host_text_input && base::IsValidUtf8(event.text)) {
                         static_cast<void>(host_text_keys.Filter(event, host_text_input, false));
                         runtime::QueueAndroidTextEvent(*dex_context, event.text, event.type == Type::text_editing);
                     }
@@ -1040,7 +1040,7 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
                 } else if (const auto decision = host_keys.Filter(event); decision.consumed) {
                     if (decision.shortcut == HostShortcut::toggle_hints) {
                         hints_visible = !hints_visible;
-                        logger.Write(core::LogLevel::info, "frontend.run_apk.key_hints", "key hints toggled", {},
+                        logger.Write(base::LogLevel::info, "frontend.run_apk.key_hints", "key hints toggled", {},
                                      {{"visible", hints_visible}}, kUnrestrictedLog);
                     } else if (decision.shortcut == HostShortcut::open_key_editor) {
                         open_key_editor();
@@ -1051,7 +1051,7 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
                     control_mapper.Accept(event, window->State());
                 }
             }
-            control_channel->ServePending([&](const std::string_view method, const core::JsonValue params) {
+            control_channel->ServePending([&](const std::string_view method, const base::JsonValue params) {
                 return HandleControlRequest(method, params,
                                             {
                                                 .mapper = control_mapper,
@@ -1088,7 +1088,7 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
             // control.resume (crash, killed browser) must not leave the game frozen.
             if (control_frozen && hal::Clock::SteadyTimestampNs() - editor_seen_ns > kEditorIdleResumeNs) {
                 control_frozen = false;
-                logger.Write(core::LogLevel::warn, "frontend.run_apk.key_editor",
+                logger.Write(base::LogLevel::warn, "frontend.run_apk.key_editor",
                              "key editor stopped responding; resuming the game", {}, {}, kUnrestrictedLog);
             }
             sync_pointer();
@@ -1198,7 +1198,7 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
                     failure = std::current_exception();
                     outcome.fault = error.what();
                     try {
-                        logger.Write(core::LogLevel::error, "frontend.run_apk.fault", error.what(),
+                        logger.Write(base::LogLevel::error, "frontend.run_apk.fault", error.what(),
                                      {.frame = driver.state().frame}, {}, kUnrestrictedLog);
                     } catch (...) { /* logging must not replace the original fault */
                     }
@@ -1218,7 +1218,7 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
             std::sort(frame_samples.begin(), frame_samples.begin() + static_cast<std::ptrdiff_t>(count));
             std::sort(step_samples.begin(), step_samples.begin() + static_cast<std::ptrdiff_t>(count));
             std::sort(present_samples.begin(), present_samples.begin() + static_cast<std::ptrdiff_t>(count));
-            logger.Write(core::LogLevel::info, "frontend.frame_timing", "presented active frame timing", {},
+            logger.Write(base::LogLevel::info, "frontend.frame_timing", "presented active frame timing", {},
                          {{"samples", static_cast<std::uint64_t>(count)},
                           {"median_ns", frame_samples[count / 2]},
                           {"step_median_ns", step_samples[count / 2]},
@@ -1241,18 +1241,18 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
             if (mcp_manual_step) audio_pump->StartRealtime();
         }
         write_survey();
-        logger.Write(core::LogLevel::info, "frontend.run_apk", "stopping Activity lifecycle",
+        logger.Write(base::LogLevel::info, "frontend.run_apk", "stopping Activity lifecycle",
                      {.frame = driver.state().frame}, {}, kUnrestrictedLog);
         // Guest pause/stop/destroy callbacks may take seconds; the window would sit frozen meanwhile.
         if (!failure && !window->Hide())
-            logger.Write(core::LogLevel::warn, "frontend.run_apk", "window stays visible during shutdown", {}, {},
+            logger.Write(base::LogLevel::warn, "frontend.run_apk", "window stays visible during shutdown", {}, {},
                          kUnrestrictedLog);
         try {
             static_cast<void>(driver.stop(failure ? session::DexProcessStopReason::runtime_failure
                                                   : session::DexProcessStopReason::host_shutdown));
             if (!failure) mcp_lifecycle = agent::McpLifecycleState::stopped;
         } catch (const std::exception& error) {
-            logger.Write(core::LogLevel::error, "frontend.run_apk.teardown", error.what(), {}, {}, kUnrestrictedLog);
+            logger.Write(base::LogLevel::error, "frontend.run_apk.teardown", error.what(), {}, {}, kUnrestrictedLog);
             if (!failure) {
                 outcome.exit_error = error.what();
                 failure = std::current_exception();
@@ -1263,18 +1263,18 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
         if (diagnostics_enabled) {
             const auto music = guest->EncodedMusic().Stats();
             logger.Write(
-                core::LogLevel::info, "frontend.run_apk.media", "MediaPlayer voice usage", {},
+                base::LogLevel::info, "frontend.run_apk.media", "MediaPlayer voice usage", {},
                 {{"created_players", music.created_players}, {"peak_reserved_voices", music.peak_reserved_voices}},
                 kUnrestrictedLog);
         }
         for (const auto& hit : dexvm_ledger.Warnings()) {
-            if (hit.id.starts_with(core::kUiDegradedWarningPrefix))
-                logger.Write(core::LogLevel::warn, "frontend.run_apk.ui_degraded", hit.id, {},
+            if (hit.id.starts_with(base::kUiDegradedWarningPrefix))
+                logger.Write(base::LogLevel::warn, "frontend.run_apk.ui_degraded", hit.id, {},
                              {{"count", static_cast<std::int64_t>(hit.count)}}, kUnrestrictedLog);
             // Every Play Store / GMS interaction of the run, for triaging Play-related prompts and stalls.
-            if (hit.id.starts_with(core::kGooglePlayWarningPrefix))
-                logger.Write(core::LogLevel::info, "frontend.run_apk.google_play",
-                             hit.id.substr(core::kGooglePlayWarningPrefix.size()), {},
+            if (hit.id.starts_with(base::kGooglePlayWarningPrefix))
+                logger.Write(base::LogLevel::info, "frontend.run_apk.google_play",
+                             hit.id.substr(base::kGooglePlayWarningPrefix.size()), {},
                              {{"count", static_cast<std::int64_t>(hit.count)}}, kUnrestrictedLog);
         }
         if (audio_pump) {
@@ -1293,22 +1293,22 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
         if (failure) std::rethrow_exception(failure);
     }
     window->Close();
-    logger.Write(core::LogLevel::info, "frontend.run_apk", "APK session stopped", {}, {{"presented", presented}},
+    logger.Write(base::LogLevel::info, "frontend.run_apk", "APK session stopped", {}, {{"presented", presented}},
                  kUnrestrictedLog);
     Write("OGPlay: stopped after " + std::to_string(presented) + " presented frames.\n");
     return ReportRunApkExit(logger, exit_state);
 }
 
-int RunGame(GameRunOptions options, core::Logger& logger, bool status_to_stderr) {
+int RunGame(GameRunOptions options, base::Logger& logger, bool status_to_stderr) {
     RunApkExitState exit_state;
     SessionOutcome outcome;
-    core::CapabilityLedger dexvm_ledger;
+    base::CapabilityLedger dexvm_ledger;
     const auto log_unimplemented = [&] {
         try {
             for (const auto& hit : dexvm_ledger.Unimplemented()) {
-                std::vector<core::LogField> fields{{"count", hit.count}};
-                if (hit.first_lr != 0) fields.push_back({"first_lr", core::GuestAddress{hit.first_lr}});
-                logger.Write(core::LogLevel::warn, "frontend.run_apk.unimplemented", hit.id, {}, std::move(fields),
+                std::vector<base::LogField> fields{{"count", hit.count}};
+                if (hit.first_lr != 0) fields.push_back({"first_lr", base::GuestAddress{hit.first_lr}});
+                logger.Write(base::LogLevel::warn, "frontend.run_apk.unimplemented", hit.id, {}, std::move(fields),
                              kUnrestrictedLog);
             }
         } catch (...) { /* logging must not replace the session outcome */
@@ -1353,7 +1353,7 @@ int RunGame(GameRunOptions options, core::Logger& logger, bool status_to_stderr)
         if (!exit_state.termination_signal && !exit_state.native_exit_code) {
             if (!outcome.fault && !outcome.exit_error) {
                 try {
-                    logger.Write(core::LogLevel::error, "frontend.run_apk.fault", DescribeFailure(failure), {}, {},
+                    logger.Write(base::LogLevel::error, "frontend.run_apk.fault", DescribeFailure(failure), {}, {},
                                  kUnrestrictedLog);
                 } catch (...) { /* logging must not replace the original fault */
                 }

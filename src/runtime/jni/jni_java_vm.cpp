@@ -252,9 +252,7 @@ JniInvokeUnimplementedCall::JniInvokeUnimplementedCall(
       slot_(slot),
       link_register_(link_register) {}
 
-JniInvokeFunctionTable::JniInvokeFunctionTable(
-    core::CapabilityLedger& ledger) noexcept
-    : ledger_(&ledger) {}
+JniInvokeFunctionTable::JniInvokeFunctionTable(base::CapabilityLedger& ledger) noexcept : ledger_(&ledger) {}
 
 void JniInvokeFunctionTable::Bind(const JniInvokeSlot slot,
                                   const memory::GuestAddress target) {

@@ -1,7 +1,7 @@
 #pragma once
 #include "ogplay/runtime/boundary/device_locale.h"
 
-#include "ogplay/core/capability_ledger.h"
+#include "ogplay/base/capability_ledger.h"
 #include "ogplay/runtime/common/guest_call_limits.h"
 
 #include "ogplay/runtime/common/guest_cpu_config.h"
@@ -264,7 +264,7 @@ struct AndroidGuestApplicationLoad final {
     std::optional<memory::GuestRange> mapped_range;
 };
 
-class AndroidGuestProcess final : public core::GpuStateProvider {
+class AndroidGuestProcess final : public base::GpuStateProvider {
 public:
     static constexpr std::uint64_t kRootThreadId = 1U;
 
@@ -276,7 +276,7 @@ public:
     [[nodiscard]] A32GuestCallResult Invoke(const A32GuestCallFrame& frame);
     // Observe the first native worker failure without entering guest code.
     void RethrowAsyncFailure();
-    [[nodiscard]] std::vector<core::CapabilityWarningHit> CapabilityWarnings() const;
+    [[nodiscard]] std::vector<base::CapabilityWarningHit> CapabilityWarnings() const;
     [[nodiscard]] std::optional<A32GuestCallResult> TryInvokeRegisteredNative(JniObjectIdentity java_class,
                                                                               std::string_view name,
                                                                               std::string_view descriptor,
@@ -417,17 +417,17 @@ public:
     [[nodiscard]] std::optional<AndroidGuestMovieRequest> LatestMovieRequest() const;
     [[nodiscard]] std::shared_ptr<debug::DiagnosticState> Diagnostics() const;
 
-    [[nodiscard]] std::optional<core::GpuStats> TryStats() const;
+    [[nodiscard]] std::optional<base::GpuStats> TryStats() const;
     [[nodiscard]] bool IsNativeThreadWaiting(std::uint64_t thread) const;
     // True while the TID names a registered guest thread that has not exited (root, DexVM, clone).
     [[nodiscard]] bool IsGuestThreadLive(std::uint64_t thread) const;
     [[nodiscard]] std::optional<memory::MemoryStatistics> TryMemorySnapshot() const;
     [[nodiscard]] std::optional<std::vector<cpu::DynarmicCacheSnapshot>> TryCpuSnapshot() const;
-    [[nodiscard]] core::GpuStats Stats() const override;
-    [[nodiscard]] std::vector<core::GpuRenderTarget> RenderTargets() const override;
-    [[nodiscard]] core::GpuCapabilities Capabilities() const override;
-    [[nodiscard]] std::vector<core::GpuTraceEntry> Trace(std::string_view filter, std::size_t limit) const override;
-    [[nodiscard]] std::optional<std::vector<core::GpuTraceEntry>> TryGlesTrace(std::size_t limit) const;
+    [[nodiscard]] base::GpuStats Stats() const override;
+    [[nodiscard]] std::vector<base::GpuRenderTarget> RenderTargets() const override;
+    [[nodiscard]] base::GpuCapabilities Capabilities() const override;
+    [[nodiscard]] std::vector<base::GpuTraceEntry> Trace(std::string_view filter, std::size_t limit) const override;
+    [[nodiscard]] std::optional<std::vector<base::GpuTraceEntry>> TryGlesTrace(std::size_t limit) const;
 
 private:
     class Impl;
@@ -444,7 +444,7 @@ public:
     using std::runtime_error::runtime_error;
 };
 
-class AndroidGuestCallSession final : public core::GpuStateProvider {
+class AndroidGuestCallSession final : public base::GpuStateProvider {
 public:
     [[nodiscard]] static std::unique_ptr<AndroidGuestCallSession> Start(const AndroidGuestCallSessionRequest& request);
     // Compatibility facade for Java/DexVM services that still consume the
@@ -535,10 +535,10 @@ public:
     [[nodiscard]] std::optional<AndroidGuestMovieRequest> LatestMovieRequest() const;
     [[nodiscard]] std::shared_ptr<debug::DiagnosticState> Diagnostics() const;
 
-    [[nodiscard]] core::GpuStats Stats() const override;
-    [[nodiscard]] std::vector<core::GpuRenderTarget> RenderTargets() const override;
-    [[nodiscard]] core::GpuCapabilities Capabilities() const override;
-    [[nodiscard]] std::vector<core::GpuTraceEntry> Trace(std::string_view filter, std::size_t limit) const override;
+    [[nodiscard]] base::GpuStats Stats() const override;
+    [[nodiscard]] std::vector<base::GpuRenderTarget> RenderTargets() const override;
+    [[nodiscard]] base::GpuCapabilities Capabilities() const override;
+    [[nodiscard]] std::vector<base::GpuTraceEntry> Trace(std::string_view filter, std::size_t limit) const override;
 
 private:
     explicit AndroidGuestCallSession(std::unique_ptr<AndroidGuestProcess> process) noexcept;

@@ -315,7 +315,7 @@ HeadlessBionicRunReport RunHeadlessBionicEntry(
     InitializeEmptyPropertyArea(address_space, memory_bus,
                                 loaded.link_namespace);
 
-    core::CapabilityLedger ledger;
+    base::CapabilityLedger ledger;
     auto dispatcher = CreateAndroidArmSyscallDispatcher(ledger);
     if (request.syscall_observer) {
         dispatcher.SetObserver(

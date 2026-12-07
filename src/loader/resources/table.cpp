@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // ResTable semantics from android-4.4.4_r2.0.1 libs/androidfw/ResourceTypes.cpp.
 #include "binary.h"
-#include "ogplay/core/text.h"
+#include "ogplay/base/text.h"
 #include <algorithm>
 #include <charconv>
 #include <set>
@@ -105,7 +105,7 @@ ResTableData::ResTableData(Source source) {
             if (!c) break;
             name.push_back(static_cast<char16_t>(c));
         }
-        auto utf = core::Utf16ToUtf8(name, core::InvalidUtf16Policy::reject);
+        auto utf = base::Utf16ToUtf8(name, base::InvalidUtf16Policy::reject);
         require(utf.has_value() && !utf->empty(), "invalid package name");
         if (u16(pkg, 2) >= 288) require(u32(pkg, 284) == 0, "type ID offsets are outside API19");
         auto typeOffset = u32(pkg, 268), keyOffset = u32(pkg, 276);

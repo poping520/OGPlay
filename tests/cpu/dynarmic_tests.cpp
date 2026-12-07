@@ -1284,7 +1284,7 @@ TEST_CASE("Dynarmic cached executable mapping follows successful memory syscalls
     executor.SetState(initial);
     REQUIRE(executor.Run(8).reason == cpu::RunStopReason::supervisor_call);
     REQUIRE(executor.GetState().Register(cpu::CoreRegister::r0) == 1);
-    core::CapabilityLedger ledger;
+    base::CapabilityLedger ledger;
     auto dispatcher = runtime::CreateAndroidArmSyscallDispatcher(ledger);
     runtime::BindAndroidMemorySyscalls(dispatcher, space);
     auto syscall = [&](std::uint32_t number, std::array<std::uint32_t, 6> args) {

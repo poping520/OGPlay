@@ -5,8 +5,8 @@
 #include <bit>
 #include <stdexcept>
 
-#include "ogplay/core/capability_ledger.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/capability_ledger.h"
+#include "ogplay/base/logger.h"
 
 namespace ogplay::runtime {
 namespace {
@@ -32,8 +32,8 @@ void AndroidModule::SetSensorDirectory(std::shared_ptr<const AndroidSensorDirect
 
 [[noreturn]] void AndroidModule::SensorFailure(std::string_view message, std::uint64_t thread) {
     if (logger_)
-        logger_->Write(core::LogLevel::error, "runtime.android.sensor", message, {.guest_thread = thread}, {},
-                       {.mode = core::RateLimitMode::none});
+        logger_->Write(base::LogLevel::error, "runtime.android.sensor", message, {.guest_thread = thread}, {},
+                       {.mode = base::RateLimitMode::none});
     throw std::invalid_argument(std::string(message));
 }
 
@@ -82,8 +82,8 @@ std::uint32_t AndroidModule::OpenSensorQueueLocked(std::uint64_t thread, bool nd
         if (!ndk) SensorFailure(message, thread);
         if (ledger_) ledger_->RecordUnimplemented("runtime.android_boundary_hle", 0);
         if (logger_)
-            logger_->Write(core::LogLevel::warn, "runtime.android.sensor", message, {.guest_thread = thread}, {},
-                           {.mode = core::RateLimitMode::first_and_count});
+            logger_->Write(base::LogLevel::warn, "runtime.android.sensor", message, {.guest_thread = thread}, {},
+                           {.mode = base::RateLimitMode::first_and_count});
         return 0;
     };
     if (sensor_queues_.size() >= kMaxLiveSensorQueues) return exhausted("sensor queue live budget exhausted");
@@ -108,7 +108,7 @@ std::uint32_t AndroidModule::OpenSensorQueueLocked(std::uint64_t thread, bool nd
             // API 19 retains the queue even when addFd rejects the registration.
             if (ledger_) ledger_->RecordUnimplemented("runtime.android_boundary_hle", 0);
             if (logger_)
-                logger_->Write(core::LogLevel::warn, "runtime.android.sensor",
+                logger_->Write(base::LogLevel::warn, "runtime.android.sensor",
                                "sensor queue Looper registration rejected", {.guest_thread = thread});
         }
         sensor_queues_.emplace(handle.Value(), std::move(queue));

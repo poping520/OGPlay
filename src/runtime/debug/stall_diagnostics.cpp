@@ -15,8 +15,8 @@
 #include <thread>
 #include <utility>
 
-#include "ogplay/core/json.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/json.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/hal/diagnostic_trigger.h"
 
 namespace ogplay::runtime::debug {
@@ -769,8 +769,7 @@ std::string RenderGuestStallSnapshotText(
     return out.str();
 }
 
-core::JsonWriter::Value AppendGuestStallSnapshotJson(
-    core::JsonWriter& writer, const GuestStallSnapshot& snapshot) {
+base::JsonWriter::Value AppendGuestStallSnapshotJson(base::JsonWriter& writer, const GuestStallSnapshot& snapshot) {
     const auto root = writer.Object();
     writer.AddUnsignedInteger(root, "schema_version",
                               GuestStallSnapshot::kSchemaVersion);
@@ -973,7 +972,7 @@ core::JsonWriter::Value AppendGuestStallSnapshotJson(
 }
 
 std::string RenderGuestStallSnapshotJson(const GuestStallSnapshot& snapshot) {
-    core::JsonWriter writer;
+    base::JsonWriter writer;
     return writer.Serialize(AppendGuestStallSnapshotJson(writer, snapshot));
 }
 
@@ -999,7 +998,7 @@ public:
         std::filesystem::create_directories(config.output_directory);
         os_trigger = hal::CreateDiagnosticTrigger(pid, nonce);
         external_name = os_trigger->Name();
-        core::JsonWriter writer;
+        base::JsonWriter writer;
         const auto root = writer.Object();
         writer.AddUnsignedInteger(root, "schema_version", 1U);
         writer.AddUnsignedInteger(root, "pid", pid);
@@ -1008,10 +1007,8 @@ public:
         worker = std::thread([this] { WorkerLoop(); });
         trigger = std::thread([this] { TriggerLoop(); });
         if (config.logger) {
-            config.logger->Write(
-                core::LogLevel::info, "runtime.diagnostics",
-                "stall diagnostics ready", {},
-                {{"pid", pid}, {"trigger", external_name}});
+            config.logger->Write(base::LogLevel::info, "runtime.diagnostics", "stall diagnostics ready", {},
+                                 {{"pid", pid}, {"trigger", external_name}});
         }
     }
 
@@ -1069,10 +1066,8 @@ public:
                 Publish(state->Collect(reason));
             } catch (const std::exception& error) {
                 if (config.logger) {
-                    config.logger->Write(
-                        core::LogLevel::error, "runtime.diagnostics",
-                        "stall snapshot failed", {},
-                        {{"reason", std::string(error.what())}});
+                    config.logger->Write(base::LogLevel::error, "runtime.diagnostics", "stall snapshot failed", {},
+                                         {{"reason", std::string(error.what())}});
                 }
             }
         }
@@ -1092,7 +1087,7 @@ public:
             text += suffix;
         }
         if (json.size() > config.maximum_file_bytes) {
-            core::JsonWriter writer;
+            base::JsonWriter writer;
             const auto root = writer.Object();
             writer.AddUnsignedInteger(root, "schema_version",
                                       GuestStallSnapshot::kSchemaVersion);
@@ -1111,11 +1106,8 @@ public:
             completed_changed.notify_all();
         }
         if (config.logger) {
-            config.logger->Write(
-                core::LogLevel::warn, "runtime.diagnostics",
-                "stall snapshot written", {},
-                {{"sequence", snapshot.sequence},
-                 {"trigger", snapshot.trigger}});
+            config.logger->Write(base::LogLevel::warn, "runtime.diagnostics", "stall snapshot written", {},
+                                 {{"sequence", snapshot.sequence}, {"trigger", snapshot.trigger}});
         }
     }
 
@@ -1236,8 +1228,8 @@ std::string TriggerExternalDiagnostic(
     }
     const std::string contents((std::istreambuf_iterator<char>(input)),
                                std::istreambuf_iterator<char>());
-    core::JsonParseError error;
-    const auto document = core::JsonDocument::ParseStrict(contents, error);
+    base::JsonParseError error;
+    const auto document = base::JsonDocument::ParseStrict(contents, error);
     if (!document) {
         throw std::runtime_error("diagnostic control file is invalid: " +
                                  error.message);

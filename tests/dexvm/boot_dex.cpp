@@ -10,8 +10,8 @@
 #include <cstring>
 
 #include "../runtime/resources_test_support.h"
-#include "ogplay/core/json.h"
-#include "ogplay/core/text.h"
+#include "ogplay/base/json.h"
+#include "ogplay/base/text.h"
 #include "ogplay/runtime/vfs/vfs.h"
 #include <fstream>
 #include <iterator>
@@ -24,18 +24,18 @@ std::vector<std::uint8_t> ReadBootDexFromSource(std::string_view source) {
                              std::ios::binary);
         if (!stream) throw std::runtime_error("boot DEX manifest is missing");
         const std::string text{std::istreambuf_iterator<char>(stream), {}};
-        core::JsonParseError error;
-        const auto document = core::JsonDocument::ParseStrict(text, error);
+        base::JsonParseError error;
+        const auto document = base::JsonDocument::ParseStrict(text, error);
         if (!document) throw std::runtime_error("invalid boot DEX manifest: " + error.message);
-        const auto boot = document->Root().Member("boot_classpath").value_or(core::JsonValue{});
-        const auto dexes = boot.Member("dex").value_or(core::JsonValue{});
+        const auto boot = document->Root().Member("boot_classpath").value_or(base::JsonValue{});
+        const auto dexes = boot.Member("dex").value_or(base::JsonValue{});
         if (!dexes.IsArray() || dexes.Size() == 0) throw std::runtime_error("boot DEX manifest has no DEX entries");
         std::vector<std::pair<std::string, std::string>> result;
         for (std::size_t i = 0; i < dexes.Size(); ++i) {
             const auto dex = *dexes.Element(i);
-            const auto entry = dex.Member("entry").value_or(core::JsonValue{}).String().value_or("");
+            const auto entry = dex.Member("entry").value_or(base::JsonValue{}).String().value_or("");
             const auto name = dex.Member("source")
-                                  .value_or(core::JsonValue{})
+                                  .value_or(base::JsonValue{})
                                   .String()
                                   .value_or(entry == "classes.dex" ? "ogplay.jar" : "");
             if (entry.empty() || name.empty())

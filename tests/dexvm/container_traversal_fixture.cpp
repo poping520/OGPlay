@@ -90,7 +90,7 @@ VmObjectRef ContainerVm::New(const char* owner, const char* descriptor, std::vec
 
 namespace ogplay::test::container_traversal {
 AndroidTestRuntime::AndroidTestRuntime(const std::shared_ptr<DexVmAndroidContext>& context,
-                                       ogplay::core::CapabilityLedger& ledger, ogplay::core::Logger& logger,
+                                       ogplay::base::CapabilityLedger& ledger, ogplay::base::Logger& logger,
                                        std::vector<IntrinsicClassDecl> catalog, std::vector<std::uint8_t> dex,
                                        InterpreterConfig config, VirtualFileSystem* filesystem,
                                        std::vector<ogplay::loader::ApkNativeLibrary> apk_libraries,

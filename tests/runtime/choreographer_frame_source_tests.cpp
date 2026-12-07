@@ -18,7 +18,7 @@ using namespace runtime::dexvm;
 struct Frames final {
     test::native_library::OrchestratedApp f;
     Interpreter& vm;
-    std::vector<core::UnimplementedHit> startup_gaps;
+    std::vector<base::UnimplementedHit> startup_gaps;
 
     explicit Frames(InterpreterBackend backend, float refresh_rate = 60)
         : f("fixture.HandshakeActivity", true, false, {}, {}, true, backend), vm(f.app->DexVm().Vm()) {
@@ -31,7 +31,7 @@ struct Frames final {
             CHECK_MESSAGE((hit.id == "dexvm.service_manager.dropbox" || hit.id == "libcore.io.Posix.chmod"), hit.id);
     }
 
-    std::vector<core::UnimplementedHit> NewGaps() {
+    std::vector<base::UnimplementedHit> NewGaps() {
         auto gaps = f.ledger.Unimplemented();
         std::erase_if(gaps, [&](const auto& hit) {
             return std::ranges::any_of(

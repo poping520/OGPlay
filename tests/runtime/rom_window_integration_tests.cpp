@@ -24,8 +24,8 @@ using test::native_library::ReadPayloadBytes;
 const auto fixture_root = std::filesystem::path(OGPLAY_SOURCE_DIR) / "tests/fixtures/ui";
 
 struct RomWindowApp {
-    core::CapabilityLedger ledger;
-    core::Logger logger;
+    base::CapabilityLedger ledger;
+    base::Logger logger;
     VirtualFileSystem filesystem;
     std::shared_ptr<DexVmAndroidContext> context;
     std::unique_ptr<session::AndroidAppProcess> app;
@@ -341,7 +341,7 @@ TEST_CASE("P3 ROM VideoView delivers a decoded frame to its ROM Surface") {
         MESSAGE("video windows=" << fixture.Windows() << " players=" << (info ? info->size() : 0)
                                  << " prepared=" << fixture.Read("VideoActivity", "prepared")
                                  << " error=" << fixture.Read("VideoActivity", "error"));
-        for (const auto& record : fixture.logger.Snapshot(core::LogLevel::warn))
+        for (const auto& record : fixture.logger.Snapshot(base::LogLevel::warn))
             MESSAGE(record.category << " " << record.message);
     }
     CHECK(video_frame);
@@ -356,7 +356,7 @@ TEST_CASE("P3 WebView reports a network load error while attached to a ROM windo
     CHECK(fixture.Pixel(100, 100) == std::array{48, 64, 80, 255});
     const auto warnings = fixture.ledger.Warnings();
     CHECK(std::ranges::any_of(warnings, [](const auto& warning) {
-        return warning.id == std::string(core::kUiDegradedWarningPrefix) + "TextureView.hardwareAcceleration";
+        return warning.id == std::string(base::kUiDegradedWarningPrefix) + "TextureView.hardwareAcceleration";
     }));
 }
 
@@ -496,7 +496,7 @@ TEST_CASE("P3 slow EGL producer releases the Clock until it swaps again") {
         fixture.Step(2);
         CHECK(fixture.context->UptimeMillis() == ticks + (realtime ? 80 : 48));
         CHECK(fixture.Read("GlActivity", "draws") == draws);
-        const auto warnings = fixture.logger.Snapshot(core::LogLevel::warn, "runtime.egl.pacing");
+        const auto warnings = fixture.logger.Snapshot(base::LogLevel::warn, "runtime.egl.pacing");
         CHECK(warnings.size() == 1);
         hold_draw(false);
         settle();

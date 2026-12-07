@@ -33,7 +33,7 @@ struct DexActivityLifecycleBindings final {
     std::function<void()> check_main_thread;
     std::function<void()> flush_persistent_state;
     std::shared_ptr<runtime::debug::DiagnosticState> diagnostics;
-    core::Logger* logger{};
+    base::Logger* logger{};
 };
 
 class DexActivityLifecycleError final : public std::runtime_error {

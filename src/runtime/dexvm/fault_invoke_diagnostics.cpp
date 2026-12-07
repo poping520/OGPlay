@@ -9,8 +9,8 @@
 #include <string_view>
 #include <vector>
 
-#include "ogplay/core/encoding.h"
-#include "ogplay/core/text.h"
+#include "ogplay/base/encoding.h"
+#include "ogplay/base/text.h"
 
 namespace ogplay::runtime::dexvm {
 namespace {
@@ -33,9 +33,7 @@ public:
     std::string result{"0x00000000"};
     for (std::size_t index = 0; index < 8U; ++index) {
         const auto shift = static_cast<unsigned>((7U - index) * 4U);
-        result[index + 2U] =
-            core::HexDigit(static_cast<std::uint8_t>(value >> shift),
-                           core::HexCase::lower);
+        result[index + 2U] = base::HexDigit(static_cast<std::uint8_t>(value >> shift), base::HexCase::lower);
     }
     return result;
 }
@@ -53,12 +51,8 @@ public:
             default:
                 if (static_cast<unsigned char>(byte) < 0x20U) {
                     escaped += "\\u00";
-                    escaped.push_back(core::HexDigit(
-                        static_cast<std::uint8_t>(byte) >> 4U,
-                        core::HexCase::lower));
-                    escaped.push_back(core::HexDigit(
-                        static_cast<std::uint8_t>(byte),
-                        core::HexCase::lower));
+                    escaped.push_back(base::HexDigit(static_cast<std::uint8_t>(byte) >> 4U, base::HexCase::lower));
+                    escaped.push_back(base::HexDigit(static_cast<std::uint8_t>(byte), base::HexCase::lower));
                 } else {
                     escaped.push_back(byte);
                 }
@@ -69,8 +63,7 @@ public:
 }
 
 [[nodiscard]] std::string DexStringUtf8(const loader::DexString& value) {
-    const auto encoded = core::Utf16ToUtf8(
-        std::span{value.value}, core::InvalidUtf16Policy::replace, '?');
+    const auto encoded = base::Utf16ToUtf8(std::span{value.value}, base::InvalidUtf16Policy::replace, '?');
     return encoded.value_or("<invalid-utf16>");
 }
 
@@ -113,8 +106,7 @@ template <typename Value>
     if (length < 0) return "<unavailable: invalid string length>";
     const auto shown = std::min(length, limit);
     const auto prefix = model.StringRegion(ref, 0, shown);
-    const auto encoded = core::Utf16ToUtf8(
-        std::span{prefix}, core::InvalidUtf16Policy::replace, '?');
+    const auto encoded = base::Utf16ToUtf8(std::span{prefix}, base::InvalidUtf16Policy::replace, '?');
     std::string result =
         "\"" + EscapeText(encoded.value_or("<invalid-utf16>")) + "\"";
     if (shown != length) {

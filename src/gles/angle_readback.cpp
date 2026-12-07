@@ -1,5 +1,5 @@
 #include "ogplay/gles/angle_readback.h"
-#include "ogplay/core/perf_counters.h"
+#include "ogplay/base/perf_counters.h"
 #include "ogplay/hal/clock.h"
 
 #include <algorithm>
@@ -144,7 +144,7 @@ public:
                 if (!stopping_) pending_.push_back(index);
             }
             changed_.notify_all();
-            core::PerfAdd(core::PerfCounter::present_readback_ns, hal::Clock::SteadyTimestampNs() - submit_start);
+            base::PerfAdd(base::PerfCounter::present_readback_ns, hal::Clock::SteadyTimestampNs() - submit_start);
             return true;
         } catch (...) {
             std::scoped_lock lock(mutex_);
@@ -237,7 +237,7 @@ private:
                 }
                 if (!destroy_sync_(reinterpret_cast<EGLDisplay>(display_), slot.fence)) throw std::runtime_error("presentation fence destruction failed");
                 slot.fence = EGL_NO_SYNC_KHR;
-                core::PerfAdd(core::PerfCounter::present_readbacks);
+                base::PerfAdd(base::PerfCounter::present_readbacks);
                 publish_(std::move(pixels));
                 {
                     std::scoped_lock lock(mutex_);

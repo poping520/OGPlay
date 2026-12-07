@@ -20,7 +20,7 @@
 #include "runtime/boundary/modules/gles1/gles1_draw.h"
 #include "runtime/boundary/services/graphics_boundary_context.h"
 
-namespace ogplay::core {
+namespace ogplay::base {
 class CapabilityLedger;
 }
 
@@ -39,7 +39,7 @@ struct EglBoundaryContext final {
     detail::AndroidBoundaryGles1DrawState& gles1_draw;
     detail::AndroidBoundaryGles1LegacyState& gles1_legacy;
     void* native_window_owner{};
-    core::CapabilityLedger* ledger{};
+    base::CapabilityLedger* ledger{};
     std::optional<AndroidSurfaceWindow> (*native_window_geometry)(void*, memory::GuestAddress){};
     void (*surface_buffer_queued)(void*, memory::GuestAddress, const AndroidSurfaceWindow&){};
     bool (*publish_surface_pixels)(void*, memory::GuestAddress, const AndroidSurfaceWindow&,

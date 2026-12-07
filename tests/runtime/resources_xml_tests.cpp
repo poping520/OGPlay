@@ -1,5 +1,5 @@
 #include "resources_test_support.h"
-#include "ogplay/core/byte_order.h"
+#include "ogplay/base/byte_order.h"
 #include <doctest/doctest.h>
 #include <algorithm>
 #include <thread>
@@ -62,10 +62,10 @@ TEST_CASE("resources core XML exposes namespace IDs typed attributes special ind
 TEST_CASE("resources core XML typed values ignore size and res0 while retaining string index checks") {
     auto data = layout();
     const auto read16 = [&](std::size_t off) {
-        return ogplay::core::ReadLittleEndian<std::uint16_t>(std::span{data}, off);
+        return ogplay::base::ReadLittleEndian<std::uint16_t>(std::span{data}, off);
     };
     const auto read32 = [&](std::size_t off) {
-        return ogplay::core::ReadLittleEndian<std::uint32_t>(std::span{data}, off);
+        return ogplay::base::ReadLittleEndian<std::uint32_t>(std::span{data}, off);
     };
     auto start = static_cast<std::size_t>(read16(2));
     while (start < data.size() && read16(start) != 0x102)

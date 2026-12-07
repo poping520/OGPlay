@@ -8,7 +8,7 @@
 #include <utility>
 #include <variant>
 
-#include "ogplay/core/text.h"
+#include "ogplay/base/text.h"
 #include "ogplay/session/title_profile.h"
 #include "title_profile_toml.h"
 
@@ -140,7 +140,7 @@ constexpr std::array kAndroidKeyNames{
     std::string_view rest = std::string_view{text}.substr(5);
     while (true) {
         const auto comma = rest.find(',');
-        const auto name = core::TrimAsciiWhitespace(rest.substr(0, comma));
+        const auto name = base::TrimAsciiWhitespace(rest.substr(0, comma));
         sources.push_back(input::ParseInputSource("key:" + std::string(name)));
         if (comma == std::string_view::npos) break;
         rest = rest.substr(comma + 1);
@@ -153,7 +153,7 @@ constexpr std::array kAndroidKeyNames{
     ExactKeys(table, field, unknown, {"name", "anchor", "x", "y", "w", "h", "r"});
     input::ZoneSpec zone;
     zone.name = String(table, "name", field);
-    if (!core::IsValidLowercaseIdentifier(zone.name))
+    if (!base::IsValidLowercaseIdentifier(zone.name))
         throw ControlConfigError(Field(field, "name") + " must be a lowercase identifier");
     zone.anchor = input::ParseAnchor(String(table, "anchor", field));
     zone.x = OptionalNumber(table, "x", field).value_or(0);
@@ -281,7 +281,7 @@ constexpr std::array kAndroidKeyNames{
 }
 
 [[nodiscard]] Table ParseControlFile(const std::string_view text) {
-    if (!core::IsValidUtf8(text)) throw ControlConfigError("input configuration is not valid UTF-8");
+    if (!base::IsValidUtf8(text)) throw ControlConfigError("input configuration is not valid UTF-8");
     if (std::count(text.begin(), text.end(), '\n') >= static_cast<std::ptrdiff_t>(kMaxControlFileLines))
         throw ControlConfigError("input configuration exceeds 200 lines");
     try {
@@ -498,7 +498,7 @@ void AppendTomlTable(std::string& text, const std::string_view header, const Fie
     }
 }
 
-[[nodiscard]] core::JsonWriter::Value FieldsJson(core::JsonWriter& writer, const Fields& fields) {
+[[nodiscard]] base::JsonWriter::Value FieldsJson(base::JsonWriter& writer, const Fields& fields) {
     const auto object = writer.Object();
     for (const auto& [key, value] : fields) {
         if (const auto* string = std::get_if<std::string>(&value)) writer.AddString(object, key, *string);
@@ -510,7 +510,7 @@ void AppendTomlTable(std::string& text, const std::string_view header, const Fie
     return object;
 }
 
-[[nodiscard]] detail::TomlValue JsonToToml(const core::JsonValue value, const std::size_t depth) {
+[[nodiscard]] detail::TomlValue JsonToToml(const base::JsonValue value, const std::size_t depth) {
     if (depth > 8) throw input::ControlConfigError("input configuration JSON is nested too deeply");
     if (value.IsObject()) {
         detail::TomlValue::Table table;
@@ -564,14 +564,14 @@ void SaveControlLayer(const std::filesystem::path& path, const ControlLayer& lay
     }
 }
 
-ControlLayer DecodeControlLayerJson(const core::JsonValue value) {
+ControlLayer DecodeControlLayerJson(const base::JsonValue value) {
     if (!value.IsObject()) throw input::ControlConfigError("input configuration JSON must be an object");
     const auto table = JsonToToml(value, 0);
     return detail::DecodeControlLayer(std::get<detail::TomlValue::Table>(table.value), "layer",
                                       detail::UnknownKeys::reject);
 }
 
-core::JsonWriter::Value WriteControlLayerJson(core::JsonWriter& writer, const ControlLayer& layer) {
+base::JsonWriter::Value WriteControlLayerJson(base::JsonWriter& writer, const ControlLayer& layer) {
     const auto object = writer.Object();
     const auto zones = writer.Array();
     for (const auto& zone : layer.zones) writer.Append(zones, FieldsJson(writer, ZoneFields(zone)));

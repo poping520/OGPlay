@@ -4,7 +4,7 @@
 #include <optional>
 #include <thread>
 
-namespace ogplay::core {
+namespace ogplay::base {
 class Logger;
 }
 
@@ -22,7 +22,7 @@ struct RunApkExitState final {
     std::optional<std::uint32_t> termination_signal;
 };
 
-[[nodiscard]] int ReportRunApkExit(core::Logger& logger, const RunApkExitState& state);
+[[nodiscard]] int ReportRunApkExit(base::Logger& logger, const RunApkExitState& state);
 
 inline constexpr std::uint64_t kLongGuestCallLogTicks = UINT64_C(1000000000);
 
@@ -62,14 +62,14 @@ private:
 
 class RunApkGuestCallProgress final {
 public:
-    explicit RunApkGuestCallProgress(core::Logger& logger) noexcept;
+    explicit RunApkGuestCallProgress(base::Logger& logger) noexcept;
 
     void Begin(std::uint64_t frame, std::uint32_t target) noexcept;
     void Observe(std::uint64_t consumed_ticks);
     void Complete(std::uint64_t consumed_ticks);
 
 private:
-    core::Logger* logger_{};
+    base::Logger* logger_{};
     std::uint64_t frame_{};
     std::uint32_t target_{};
     std::uint64_t last_observed_ticks_{};
@@ -77,10 +77,7 @@ private:
     bool reported_{};
 };
 
-void LogProfileFrameProgress(core::Logger& logger, std::uint64_t frame,
-                             std::uint64_t clock_ticks,
-                             std::uint64_t presented,
-                             std::uint64_t draws,
-                             std::uint64_t clears);
+void LogProfileFrameProgress(base::Logger& logger, std::uint64_t frame, std::uint64_t clock_ticks,
+                             std::uint64_t presented, std::uint64_t draws, std::uint64_t clears);
 
 }  // namespace ogplay::frontend

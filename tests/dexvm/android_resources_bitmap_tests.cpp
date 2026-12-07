@@ -21,8 +21,8 @@
 #include <tuple>
 #include <vector>
 
-#include "ogplay/core/capability_ledger.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/capability_ledger.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/runtime/dexvm/access_flags.h"
 #include "ogplay/runtime/dexvm/class_linker.h"
 #include "ogplay/runtime/dexvm/class_loader_facade.h"

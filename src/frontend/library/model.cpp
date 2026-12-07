@@ -16,7 +16,7 @@
 #include <system_error>
 #include <utility>
 
-#include "ogplay/core/text.h"
+#include "ogplay/base/text.h"
 #include "ogplay/runtime/vfs/sandbox_store.h"
 #include "ogplay/runtime/vfs/vfs.h"
 
@@ -86,7 +86,7 @@ constexpr std::uint32_t kSchema = 1;
         default: throw std::runtime_error("unsupported TOML escape");
         }
     }
-    if (!core::IsValidUtf8(result)) {
+    if (!base::IsValidUtf8(result)) {
         throw std::runtime_error("TOML string is not valid UTF-8");
     }
     return result;
@@ -95,22 +95,22 @@ constexpr std::uint32_t kSchema = 1;
 using FlatToml = std::map<std::string, std::string, std::less<>>;
 
 [[nodiscard]] FlatToml ParseFlatToml(const std::string_view text) {
-    if (!core::IsValidUtf8(text)) {
+    if (!base::IsValidUtf8(text)) {
         throw std::runtime_error("TOML document is not valid UTF-8");
     }
     FlatToml values;
     std::size_t begin = 0;
     while (begin <= text.size()) {
         const auto end = text.find('\n', begin);
-        auto line = std::string(core::TrimAsciiWhitespace(
+        auto line = std::string(base::TrimAsciiWhitespace(
             text.substr(begin, end == std::string_view::npos ? text.size() - begin : end - begin)));
         if (!line.empty()) {
             const auto equals = line.find('=');
             if (equals == std::string::npos) {
                 throw std::runtime_error("TOML line must contain one assignment");
             }
-            auto key = std::string(core::TrimAsciiWhitespace(std::string_view(line).substr(0, equals)));
-            auto value = std::string(core::TrimAsciiWhitespace(std::string_view(line).substr(equals + 1)));
+            auto key = std::string(base::TrimAsciiWhitespace(std::string_view(line).substr(0, equals)));
+            auto value = std::string(base::TrimAsciiWhitespace(std::string_view(line).substr(equals + 1)));
             if (key.empty() || value.empty() || !values.emplace(key, value).second) {
                 throw std::runtime_error("TOML contains an empty or duplicate key");
             }
@@ -304,19 +304,19 @@ std::string LocalizedDisplayName(const LibraryMetadata& metadata, const std::str
 namespace {
 
 void ValidateMetadata(const LibraryMetadata& metadata) {
-    if (!core::IsValidPackageName(metadata.package)) {
+    if (!base::IsValidPackageName(metadata.package)) {
         throw LibraryError(LibraryErrorCode::invalid_argument, "library package name is invalid");
     }
-    if (metadata.display_name.empty() || !core::IsValidUtf8(metadata.display_name) ||
-        !core::IsValidUtf8(metadata.version_name) || metadata.imported_at.empty() ||
-        !core::IsValidUtf8(metadata.imported_at)) {
+    if (metadata.display_name.empty() || !base::IsValidUtf8(metadata.display_name) ||
+        !base::IsValidUtf8(metadata.version_name) || metadata.imported_at.empty() ||
+        !base::IsValidUtf8(metadata.imported_at)) {
         throw LibraryError(LibraryErrorCode::invalid_argument, "library metadata is incomplete or invalid");
     }
     for (const auto& [locale, name] : metadata.localized_names) {
-        if (!IsLibraryLocaleTag(locale) || name.empty() || !core::IsValidUtf8(name))
+        if (!IsLibraryLocaleTag(locale) || name.empty() || !base::IsValidUtf8(name))
             throw LibraryError(LibraryErrorCode::invalid_argument, "library localized name is invalid");
     }
-    if (metadata.profile_id.has_value() && (metadata.profile_id->empty() || !core::IsValidUtf8(*metadata.profile_id))) {
+    if (metadata.profile_id.has_value() && (metadata.profile_id->empty() || !base::IsValidUtf8(*metadata.profile_id))) {
         throw LibraryError(LibraryErrorCode::invalid_argument, "library profile id is invalid");
     }
     if (metadata.data_dir.has_value()) ValidateExternalGuestDirectory(*metadata.data_dir);
@@ -691,7 +691,7 @@ std::filesystem::path LibraryStore::EntriesRoot() const {
 }
 
 std::string LibraryStore::NextInstallationId(const std::string_view package) const {
-    if (!core::IsValidPackageName(package) || package.find('-') != std::string_view::npos) {
+    if (!base::IsValidPackageName(package) || package.find('-') != std::string_view::npos) {
         throw LibraryError(LibraryErrorCode::invalid_argument, "package cannot be used as an installation id");
     }
     std::set<std::uint32_t> occupied;

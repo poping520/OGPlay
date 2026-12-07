@@ -1,5 +1,5 @@
 #include "resources_test_support.h"
-#include "ogplay/core/byte_order.h"
+#include "ogplay/base/byte_order.h"
 #include <fstream>
 #include <iterator>
 #include <cstring>
@@ -116,7 +116,7 @@ std::vector<std::byte> Zip(std::span<const std::pair<std::string, std::vector<st
 }  // namespace ogplay::test::resources
 
 #include "../frontend/apk_fixture.h"
-#include "ogplay/core/text.h"
+#include "ogplay/base/text.h"
 
 namespace ogplay::test::resources {
 namespace {
@@ -173,7 +173,7 @@ Buffer StringPool(std::span<const std::u16string> strings, bool utf8, bool sorte
     for (const auto& s : strings) {
         u32(b, static_cast<std::uint32_t>(data.size()));
         if (utf8) {
-            auto str = *ogplay::core::Utf16ToUtf8(s, ogplay::core::InvalidUtf16Policy::reject);
+            auto str = *ogplay::base::Utf16ToUtf8(s, ogplay::base::InvalidUtf16Policy::reject);
             const auto len = [&](std::size_t n) {
                 if (n >= 128) data.push_back(static_cast<std::byte>((n >> 8) | 0x80));
                 data.push_back(static_cast<std::byte>(n));

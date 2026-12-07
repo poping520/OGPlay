@@ -225,20 +225,20 @@ void FrameService::RecordGpuCall(const std::size_t descriptor_index, const std::
     gpu_trace_count_ = std::min(gpu_trace_count_ + 1U, gpu_trace_.size());
 }
 
-core::GpuStats FrameService::Stats() const {
+base::GpuStats FrameService::Stats() const {
     std::scoped_lock lock(mutex_);
     return gpu_stats_;
 }
 
-std::vector<core::GpuRenderTarget> FrameService::RenderTargets() const {
+std::vector<base::GpuRenderTarget> FrameService::RenderTargets() const {
     std::scoped_lock lock(mutex_);
     if (!gpu_render_target_ready_) return {};
     return {{0, layout_.render_width, layout_.render_height, "RGBA8", {"color0"}, false}};
 }
 
-std::vector<core::GpuTraceEntry> FrameService::Trace(const std::string_view filter, const std::size_t limit) const {
+std::vector<base::GpuTraceEntry> FrameService::Trace(const std::string_view filter, const std::size_t limit) const {
     std::scoped_lock lock(trace_mutex_);
-    std::vector<core::GpuTraceEntry> result;
+    std::vector<base::GpuTraceEntry> result;
     const auto available = std::min(gpu_trace_count_, gpu_trace_.size());
     result.reserve(std::min(limit, available));
     for (std::size_t offset = 0; offset < available && result.size() < limit; ++offset) {
@@ -248,7 +248,7 @@ std::vector<core::GpuTraceEntry> FrameService::Trace(const std::string_view filt
         if (!filter.empty() && name.find(filter) == std::string_view::npos) {
             continue;
         }
-        core::GpuTraceEntry entry;
+        base::GpuTraceEntry entry;
         if (raw.error != 0U) entry.error = raw.error;
         entry.call = name;
         for (std::size_t argument = 0; argument < raw.registers.size(); ++argument) {
@@ -260,16 +260,16 @@ std::vector<core::GpuTraceEntry> FrameService::Trace(const std::string_view filt
     return result;
 }
 
-std::optional<std::vector<core::GpuTraceEntry>> FrameService::TryTrace(const std::size_t limit) const {
+std::optional<std::vector<base::GpuTraceEntry>> FrameService::TryTrace(const std::size_t limit) const {
     std::unique_lock lock(trace_mutex_, std::try_to_lock);
     if (!lock.owns_lock()) return std::nullopt;
-    std::vector<core::GpuTraceEntry> result;
+    std::vector<base::GpuTraceEntry> result;
     const auto available = std::min(gpu_trace_count_, gpu_trace_.size());
     result.reserve(std::min(limit, available));
     for (std::size_t offset = 0; offset < available && result.size() < limit; ++offset) {
         const auto index = (gpu_trace_write_ + gpu_trace_.size() - 1U - offset) % gpu_trace_.size();
         const auto& raw = gpu_trace_[index];
-        core::GpuTraceEntry entry;
+        base::GpuTraceEntry entry;
         if (raw.error != 0U) entry.error = raw.error;
         entry.call = descriptors_[raw.descriptor_index].name;
         for (std::size_t argument = 0; argument < raw.registers.size(); ++argument) {
@@ -284,10 +284,10 @@ std::optional<std::vector<core::GpuTraceEntry>> FrameService::TryTrace(const std
 }  // namespace ogplay::runtime
 
 namespace ogplay::runtime {
-std::optional<core::GpuStats> FrameService::TryStats() const {
+std::optional<base::GpuStats> FrameService::TryStats() const {
     std::unique_lock lock(mutex_, std::try_to_lock);
     if (!lock.owns_lock()) return std::nullopt;
-    return core::GpuStats{gpu_stats_.draws,         gpu_stats_.clears,    gpu_stats_.shader_compiles,
+    return base::GpuStats{gpu_stats_.draws,         gpu_stats_.clears,    gpu_stats_.shader_compiles,
                           gpu_stats_.program_links, gpu_stats_.gl_errors, {}};
 }
 }  // namespace ogplay::runtime

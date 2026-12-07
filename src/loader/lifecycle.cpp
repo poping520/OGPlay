@@ -9,7 +9,7 @@
 #include <string_view>
 #include <vector>
 
-#include "ogplay/core/byte_order.h"
+#include "ogplay/base/byte_order.h"
 
 #include "elf_internal.h"
 
@@ -22,15 +22,13 @@ void Require(const bool condition, const std::string_view message) {
 
 void RequireRange(const std::size_t offset, const std::uint64_t size,
                   const std::size_t total, const std::string_view message) {
-    Require(size <= total &&
-                core::RangeFits(total, offset, static_cast<std::size_t>(size)),
-            message);
+    Require(size <= total && base::RangeFits(total, offset, static_cast<std::size_t>(size)), message);
 }
 
 [[nodiscard]] std::uint32_t Read32(const std::span<const std::byte> bytes,
                                    const std::size_t offset) {
     RequireRange(offset, 4, bytes.size(), "truncated lifecycle field");
-    return core::ReadLittleEndian<std::uint32_t>(bytes, offset);
+    return base::ReadLittleEndian<std::uint32_t>(bytes, offset);
 }
 
 [[nodiscard]] std::optional<std::uint32_t> LastDynamicValue(const Elf32Image& image, const std::int32_t tag) {

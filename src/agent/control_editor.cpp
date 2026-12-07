@@ -5,7 +5,7 @@
 namespace ogplay::agent {
 
 ControlResponse ControlError(const int code, const std::string_view message) {
-    core::JsonWriter writer;
+    base::JsonWriter writer;
     const auto root = writer.Object();
     const auto error = writer.Object();
     writer.AddInteger(error, "code", code);
@@ -18,12 +18,12 @@ ControlResponse ControlResult(std::string result_json) {
     return {true, "{\"result\":" + std::move(result_json) + "}"};
 }
 
-ControlResponse ControlEditorChannel::Call(const std::string_view method, const core::JsonValue params,
+ControlResponse ControlEditorChannel::Call(const std::string_view method, const base::JsonValue params,
                                            const std::chrono::milliseconds timeout) {
     auto request = std::make_shared<Pending>();
     request->method = std::string(method);
     if (params.IsValid()) {
-        core::JsonWriter writer;
+        base::JsonWriter writer;
         request->params = writer.Serialize(writer.Copy(params));
     }
     std::unique_lock lock(mutex_);
@@ -49,11 +49,11 @@ void ControlEditorChannel::ServePending(const Handler& handler) {
     for (auto& request : batch) {
         ControlResponse response;
         try {
-            core::JsonDocument document;
-            core::JsonValue params;
+            base::JsonDocument document;
+            base::JsonValue params;
             if (!request->params.empty()) {
-                core::JsonParseError error;
-                auto parsed = core::JsonDocument::ParseStrict(request->params, error);
+                base::JsonParseError error;
+                auto parsed = base::JsonDocument::ParseStrict(request->params, error);
                 if (!parsed) throw std::invalid_argument("params are not valid JSON");
                 document = std::move(*parsed);
                 params = document.Root();

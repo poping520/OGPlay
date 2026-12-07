@@ -4,7 +4,7 @@
 #include <limits>
 #include <string_view>
 
-#include "ogplay/core/arithmetic.h"
+#include "ogplay/base/arithmetic.h"
 
 namespace ogplay::gles {
 namespace {
@@ -266,9 +266,9 @@ PixelTransferLayout GlesTransferState::PixelLayout2D(const bool pack,
     if (width == 0 || height == 0) return {};
     const auto pixel = PixelSize(format, type);
     const auto row_length = pack ? pack_row_length_ : unpack_row_length_;
-    const auto stride = core::AlignUp(CheckedMultiply(row_length == 0U ?
-        static_cast<std::uint32_t>(width) : row_length, pixel),
-        pack ? pack_alignment_ : unpack_alignment_);
+    const auto stride =
+        base::AlignUp(CheckedMultiply(row_length == 0U ? static_cast<std::uint32_t>(width) : row_length, pixel),
+                      pack ? pack_alignment_ : unpack_alignment_);
     if (!stride) throw GlesTransferStateError("pixel row stride overflow");
     const auto offset = CheckedAdd(CheckedMultiply(pack ? pack_skip_rows_ : unpack_skip_rows_, *stride),
         CheckedMultiply(pack ? pack_skip_pixels_ : unpack_skip_pixels_, pixel));
@@ -337,7 +337,7 @@ std::uint64_t GlesTransferState::UnpackBytes3D(
     const auto stored_height = unpack_image_height_ == 0U
         ? static_cast<std::uint32_t>(height) : unpack_image_height_;
     const auto row_bytes = CheckedMultiply(stored_width, pixel);
-    const auto row_stride = core::AlignUp(row_bytes, unpack_alignment_);
+    const auto row_stride = base::AlignUp(row_bytes, unpack_alignment_);
     if (!row_stride.has_value()) throw GlesTransferStateError("GLES pixel row alignment overflow");
     const auto image_stride = CheckedMultiply(stored_height, *row_stride);
     const auto start = CheckedAdd(

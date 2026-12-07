@@ -24,7 +24,7 @@
 #include "ogplay/audio/java_sound_pool_mixer.h"
 #include "ogplay/audio/open_sles_pcm_mixer.h"
 #include "ogplay/audio/pcm_mix.h"
-#include "ogplay/core/capability_ledger.h"
+#include "ogplay/base/capability_ledger.h"
 #include "ogplay/runtime/dexvm/class_linker.h"
 #include "ogplay/runtime/dexvm/vm_monitors.h"
 #include "ogplay/runtime/dexvm/vm_threads.h"
@@ -149,7 +149,7 @@ struct AudioTrackVm final {
     JniPrimitiveArrayStore arrays{arrays_payload};
     JavaObjectModel model{arrays};
     DexClassLinker linker;
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     ogplay::audio::OpenSlesPcmMixer mixer;
     std::shared_ptr<DexVmAndroidContext> context{std::make_shared<DexVmAndroidContext>()};
     PositionListenerRecorder recorder;

@@ -1024,7 +1024,7 @@ IntrinsicClassDecl Declare_java_lang_System_Natives(const CoreIntrinsicServices&
     builder.StaticMethod(
         "log", "(CLjava/lang/String;Ljava/lang/Throwable;)V",
         [](IntrinsicContext& c) {
-            using enum core::LogLevel;
+            using enum base::LogLevel;
             auto* logger = c.vm.Log();
             if (!logger) return VmValue::Void();
             const auto type = c.arguments[0].AsInt();

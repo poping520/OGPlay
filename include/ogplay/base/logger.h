@@ -14,7 +14,7 @@
 #include <variant>
 #include <vector>
 
-namespace ogplay::core {
+namespace ogplay::base {
 
 class CapabilityLedger;
 
@@ -181,4 +181,4 @@ private:
 
 [[nodiscard]] std::string_view ToString(LogLevel level) noexcept;
 
-}  // namespace ogplay::core
+}  // namespace ogplay::base

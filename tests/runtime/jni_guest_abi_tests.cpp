@@ -89,7 +89,7 @@ TEST_CASE("guest JNI ABI publishes complete 32-bit interface objects") {
             CHECK((target & 1U) == 1U);
         }
 
-        ogplay::core::CapabilityLedger ledger;
+        ogplay::base::CapabilityLedger ledger;
         ogplay::runtime::JniFunctionTable environment_table(ledger);
         ogplay::runtime::JniInvokeFunctionTable invoke_table(ledger);
         const ogplay::runtime::JniCommonSlotDirectory directory;
@@ -174,7 +174,7 @@ TEST_CASE("guest JNI dispatcher decodes an exact environment trap") {
     ogplay::memory::CheckedMemoryBus bus(memory);
     ogplay::cpu::InterpreterCpu cpu(bus);
     const ogplay::runtime::GuestJniAbi abi(memory);
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     ogplay::runtime::JniGuestCallDispatcher dispatcher(ledger);
     const auto get_version =
         *ogplay::runtime::FindJniSlot("GetVersion");
@@ -283,7 +283,7 @@ TEST_CASE("guest JNI dispatcher handles SVC3 inside Dynarmic run") {
     memory.Protect({return_trap, memory.PageSize()},
                    ogplay::memory::PageProtection::read |
                        ogplay::memory::PageProtection::execute);
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     ogplay::runtime::JniGuestCallDispatcher dispatcher(ledger);
     const auto get_version = *ogplay::runtime::FindJniSlot("GetVersion");
     dispatcher.BindEnvironment(
@@ -344,7 +344,7 @@ TEST_CASE("guest JNI dispatcher writes double-word returns and preserves void") 
     ogplay::memory::CheckedMemoryBus bus(memory);
     ogplay::cpu::InterpreterCpu cpu(bus);
     const ogplay::runtime::GuestJniAbi abi(memory);
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     ogplay::runtime::JniGuestCallDispatcher dispatcher(ledger);
     const auto long_call =
         *ogplay::runtime::FindJniSlot("CallLongMethod");
@@ -401,7 +401,7 @@ TEST_CASE("guest JNI dispatcher fails closed on receiver and missing slots") {
     ogplay::memory::CheckedMemoryBus bus(memory);
     ogplay::cpu::InterpreterCpu cpu(bus);
     const ogplay::runtime::GuestJniAbi abi(memory);
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     ogplay::runtime::JniGuestCallDispatcher dispatcher(ledger);
     const auto get_version =
         *ogplay::runtime::FindJniSlot("GetVersion");
@@ -492,7 +492,7 @@ TEST_CASE("guest JNI fast and slow failures preserve diagnostic identity") {
     ogplay::memory::AddressSpace memory;
     ogplay::memory::CheckedMemoryBus bus(memory);
     const ogplay::runtime::GuestJniAbi abi(memory);
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     ogplay::runtime::JniGuestCallDispatcher dispatcher(ledger);
     const auto get_version = *ogplay::runtime::FindJniSlot("GetVersion");
     dispatcher.Seal();

@@ -26,7 +26,7 @@
 
 #include "ogplay/cpu/interpreter.h"
 #include "ogplay/cpu/dynarmic.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/gles/egl_lifecycle.h"
 #include "ogplay/gles/gles_dispatch.h"
 #include "ogplay/gles/gles_transfer_state.h"
@@ -903,7 +903,7 @@ TEST_CASE("API19 NDK storage manager reports device state and records OBB stubs"
         CHECK(std::ranges::any_of(f.ledger.Unimplemented(),
                                   [&](const auto& hit) { return hit.id == std::string("boundary.android.") + name; }));
     }
-    CHECK(f.logger.Snapshot(core::LogLevel::warn, "runtime.android.obb").size() == 2);
+    CHECK(f.logger.Snapshot(base::LogLevel::warn, "runtime.android.obb").size() == 2);
     call("AStorageManager_delete", {manager});
     call("AStorageManager_delete", {0});
     CHECK_THROWS(call("AStorageManager_isObbMounted", args));
@@ -1009,7 +1009,7 @@ TEST_CASE("API19 NDK NativeActivity worker commands reach the ROM main queue in 
         });
         auto stale = std::async(std::launch::async, [&] { post("ANativeActivity_finish"); });
         CHECK_THROWS(stale.get());
-        CHECK_FALSE(f.logger.Snapshot(core::LogLevel::warn, "runtime.native_activity.command").empty());
+        CHECK_FALSE(f.logger.Snapshot(base::LogLevel::warn, "runtime.native_activity.command").empty());
         process.ReleaseDexVmThread(worker_tid);
         // The test already called the ROM unload native entry directly.
         static_cast<void>(f.app->Stop(session::DexProcessStopReason::runtime_failure));

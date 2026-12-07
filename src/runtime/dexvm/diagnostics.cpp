@@ -5,7 +5,7 @@
 #include <unordered_map>
 
 #include "interpreter_internal.h"
-#include "ogplay/core/json.h"
+#include "ogplay/base/json.h"
 #include "ogplay/runtime/dexvm/vm_threads.h"
 
 namespace ogplay::runtime::dexvm {
@@ -212,7 +212,7 @@ Interpreter::TryStackSnapshot() const {
 
 std::string RenderDexVmTraceJson(
     const std::vector<DexVmTraceEntry>& entries) {
-    core::JsonWriter writer;
+    base::JsonWriter writer;
     const auto root = writer.Object();
     writer.AddInteger(root, "schema", 1);
     const auto values = writer.Array();
@@ -236,7 +236,7 @@ std::string RenderDexVmTraceJson(
 
 std::string RenderDexVmStacksJson(
     const std::vector<DexVmThreadStack>& stacks) {
-    core::JsonWriter writer;
+    base::JsonWriter writer;
     const auto root = writer.Object();
     writer.AddInteger(root, "schema", 1);
     const auto threads = writer.Array();

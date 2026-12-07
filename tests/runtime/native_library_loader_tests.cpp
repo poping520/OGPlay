@@ -27,10 +27,10 @@
 #include <doctest/doctest.h>
 #include "ogplay/runtime/dexvm/reflection.h"
 
-#include "ogplay/core/capability_ledger.h"
-#include "ogplay/core/byte_order.h"
-#include "ogplay/core/encoding.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/capability_ledger.h"
+#include "ogplay/base/byte_order.h"
+#include "ogplay/base/encoding.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/loader/elf.h"
 #include "ogplay/runtime/dexvm/access_flags.h"
 #include "ogplay/runtime/dexvm/class_loader_facade.h"
@@ -321,7 +321,7 @@ TEST_CASE("DexVM System load APIs support nested JNI OnLoad Java reentry") {
     test::BindBootDexArchive(*context);
     context->session = session.get();
     context->native_libraries = &libraries;
-    core::CapabilityLedger ledger;
+    base::CapabilityLedger ledger;
     auto catalog = runtime::AndroidIntrinsicCatalog(context);
     auto bridge = std::make_unique<runtime::DexVmGuestBridge>(
         *session, ReadDexFixture("aps5.dex"), catalog, context, ledger, nullptr,
@@ -453,7 +453,7 @@ TEST_CASE("System loadLibrary runs ELF and JNI initializers on the calling Java 
     test::BindBootDexArchive(*context);
     context->session = session.get();
     context->native_libraries = &libraries;
-    core::CapabilityLedger ledger;
+    base::CapabilityLedger ledger;
     DexVmGuestBridge bridge(*session, ReadDexFixture("aps5.dex"), AndroidIntrinsicCatalog(context), context, ledger,
                             nullptr,
                             DexVmBridgeConfig{.interpreter = {.backend = InterpreterBackend::threaded},
@@ -474,8 +474,8 @@ TEST_CASE("System loadLibrary runs ELF and JNI initializers on the calling Java 
     CHECK(records.front().jni_on_load_calls == 1U);
     memory.read(thread_ids, observations);
     const std::span<const std::byte> observed_bytes{observations};
-    const auto constructor_thread = core::ReadLittleEndian<std::uint32_t>(observed_bytes, 0U);
-    const auto on_load_thread = core::ReadLittleEndian<std::uint32_t>(observed_bytes, 4U);
+    const auto constructor_thread = base::ReadLittleEndian<std::uint32_t>(observed_bytes, 0U);
+    const auto on_load_thread = base::ReadLittleEndian<std::uint32_t>(observed_bytes, 4U);
     CHECK_NE(constructor_thread, 0U);
     CHECK_NE(constructor_thread, AndroidGuestProcess::kRootThreadId);
     CHECK(on_load_thread == constructor_thread);
@@ -532,7 +532,7 @@ TEST_CASE("System loadLibrary releases VM lock for concurrent native JNI class i
     test::BindBootDexArchive(*context);
     context->session = session.get();
     context->native_libraries = &libraries;
-    core::CapabilityLedger ledger;
+    base::CapabilityLedger ledger;
     auto bridge = std::make_unique<DexVmGuestBridge>(
         *session, ReadDexFixture("aps5.dex"), AndroidIntrinsicCatalog(context), context, ledger, nullptr,
         DexVmBridgeConfig{.configure_core_services = test::BindCoreBootFixtureFacts}, test::ReadBootDex());
@@ -634,7 +634,7 @@ TEST_CASE("DexVM preserves failure from a resolved RegisterNatives target") {
     auto context = std::make_shared<runtime::DexVmAndroidContext>();
     context->session = session.get();
     context->native_libraries = &libraries;
-    core::CapabilityLedger ledger;
+    base::CapabilityLedger ledger;
     auto catalog = runtime::AndroidIntrinsicCatalog(context);
     auto bridge = std::make_unique<runtime::DexVmGuestBridge>(
         *session, ReadDexFixture("aps5.dex"), catalog, context, ledger, nullptr,
@@ -811,8 +811,8 @@ TEST_CASE("ROM application ClassLoader finds published system libraries through 
 
     runtime::VirtualFileSystem filesystem;
     MountTestSystemPayload(filesystem);
-    core::CapabilityLedger ledger;
-    core::Logger logger;
+    base::CapabilityLedger ledger;
+    base::Logger logger;
     std::vector<std::vector<std::byte>> images;
     std::vector<runtime::BionicModuleSource> system;
     for (const auto name : runtime::SelectBionicProfile(19).guest_libraries) {

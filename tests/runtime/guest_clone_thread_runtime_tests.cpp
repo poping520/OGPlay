@@ -34,7 +34,7 @@ TEST_CASE("ARM clone starts a real host thread at the child return path") {
                    ogplay::memory::PageProtection::read |
                        ogplay::memory::PageProtection::execute);
 
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher =
         ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
     ogplay::runtime::GuestThreadLifecycle lifecycle;
@@ -114,7 +114,7 @@ TEST_CASE("guest clone observes an external exit request between slices") {
                    ogplay::memory::PageProtection::read |
                        ogplay::memory::PageProtection::execute);
 
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
     ogplay::runtime::GuestThreadLifecycle lifecycle;
     lifecycle.Register(1);
@@ -167,7 +167,7 @@ TEST_CASE("DVM-218 nested JNI cancellation ends only its clone without async fai
                    ogplay::memory::PageProtection::read |
                        ogplay::memory::PageProtection::execute);
 
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
     ogplay::runtime::GuestThreadLifecycle lifecycle;
     lifecycle.Register(1);
@@ -220,7 +220,7 @@ TEST_CASE("guest clone failure interrupts parent wait and preserves original exc
     memory.Map({word, memory.PageSize()}, memory::PageProtection::read | memory::PageProtection::write);
     bus.Write32(code, 0xef000002U);
     memory.Protect({code, memory.PageSize()}, memory::PageProtection::read | memory::PageProtection::execute);
-    core::CapabilityLedger ledger;
+    base::CapabilityLedger ledger;
     auto dispatcher = CreateAndroidArmSyscallDispatcher(ledger);
     GuestThreadLifecycle lifecycle;
     lifecycle.Register(1);
@@ -287,7 +287,7 @@ TEST_CASE("guest clone startup and final state failures reach the process failur
     using namespace runtime;
     memory::AddressSpace memory;
     memory::CheckedMemoryBus bus(memory);
-    core::CapabilityLedger ledger;
+    base::CapabilityLedger ledger;
     auto dispatcher = CreateAndroidArmSyscallDispatcher(ledger);
     GuestThreadLifecycle lifecycle;
     lifecycle.Register(1);
@@ -341,7 +341,7 @@ TEST_CASE("guest clone CPU faults publish a process failure with guest diagnosti
     SUBCASE("unsupported instruction") { bad_instruction = true; }
     bus.Write32(code, bad_instruction ? 0xe7f000f0U : 0xe5900000U); // UDF or ldr r0,[r0]
     memory.Protect({code, memory.PageSize()}, memory::PageProtection::read | memory::PageProtection::execute);
-    core::CapabilityLedger ledger;
+    base::CapabilityLedger ledger;
     auto dispatcher = CreateAndroidArmSyscallDispatcher(ledger);
     GuestThreadLifecycle lifecycle;
     lifecycle.Register(1);

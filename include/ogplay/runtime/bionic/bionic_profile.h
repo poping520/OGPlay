@@ -9,7 +9,7 @@
 #include <string_view>
 #include <vector>
 
-#include "ogplay/core/logger.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/loader/link_namespace.h"
 #include "ogplay/memory/address_space.h"
 #include "ogplay/runtime/boundary/android_api.h"

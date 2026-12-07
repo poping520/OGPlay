@@ -658,7 +658,7 @@ TEST_CASE("WebView beforeunload client and default dialogs and fullscreen video 
     evaluate("document.body.webkitRequestFullscreen();0");
     settle();
     CHECK(shown == 2);
-    const auto degraded = std::string(ogplay::core::kUiDegradedWarningPrefix) + "WebView.elementFullscreen";
+    const auto degraded = std::string(ogplay::base::kUiDegradedWarningPrefix) + "WebView.elementFullscreen";
     CHECK(std::ranges::any_of(f.ledger.Warnings(), [&](const auto& warning) { return warning.id == degraded; }));
     // Entering fullscreen and then navigating away also reports the hide.
     evaluate("v.webkitEnterFullscreen();0");

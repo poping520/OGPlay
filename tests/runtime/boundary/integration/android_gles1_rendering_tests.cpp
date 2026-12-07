@@ -23,7 +23,7 @@
 
 #include "ogplay/cpu/interpreter.h"
 #include "ogplay/cpu/dynarmic.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/gles/egl_lifecycle.h"
 #include "ogplay/gles/gles_dispatch.h"
 #include "ogplay/gles/gles_transfer_state.h"
@@ -93,7 +93,7 @@ TEST_CASE("GLES1 fixed draws ignore enabled textures without level zero") {
     check_draw("glDrawTexiOES", {0U, 0U, 0U, 4U});
     const auto warnings = fixture.logger.Snapshot(std::nullopt, "runtime.gles1.incomplete_texture");
     REQUIRE(warnings.size() == 1U);
-    CHECK(warnings.front().level == ogplay::core::LogLevel::warn);
+    CHECK(warnings.front().level == ogplay::base::LogLevel::warn);
     fixture.boundary.CloseManagedSurface();
 }
 

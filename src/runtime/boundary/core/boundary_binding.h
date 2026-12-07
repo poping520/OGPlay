@@ -9,10 +9,10 @@
 #include "runtime/boundary/core/a32_call_frame.h"
 #include "runtime/boundary/core/boundary_fault.h"
 
-namespace ogplay::core {
+namespace ogplay::base {
 class Logger;
 class CapabilityLedger;
-}  // namespace ogplay::core
+}  // namespace ogplay::base
 
 namespace ogplay::runtime {
 
@@ -22,8 +22,8 @@ struct BoundaryCallServices final {
     void* gpu_owner{};
     void (*record_gpu_call)(void*, std::size_t, const std::array<std::uint32_t, 4>&, bool, std::uint32_t){};
 
-    core::Logger* logger{};
-    core::CapabilityLedger* ledger{};
+    base::Logger* logger{};
+    base::CapabilityLedger* ledger{};
 
     void RecordFastFault(const cpu::A32HostCallContext& context) const noexcept { faults.RecordCurrent(context); }
 

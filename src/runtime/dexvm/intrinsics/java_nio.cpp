@@ -10,7 +10,7 @@
 #include <string_view>
 #include <tuple>
 
-#include "ogplay/core/text.h"
+#include "ogplay/base/text.h"
 #include "ogplay/runtime/dexvm/intrinsic_builder.h"
 #include "ogplay/runtime/dexvm/interpreter.h"
 #include "ogplay/runtime/dexvm/io_runtime.h"

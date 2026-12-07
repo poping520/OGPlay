@@ -1,6 +1,6 @@
 # 模块契约索引
 
-依赖方向从上到下：`frontend/agent/session → runtime/gles/audio/video/input/loader → cpu/memory → hal → core`。
+依赖方向从上到下：`frontend/agent/session → runtime/gles/audio/video/input/loader → cpu/memory → hal → base`。
 下层不得引用上层；跨层通知使用显式接口。各模块的职责、接口、子模块依赖与支持边界见其
 MODULE.md；能力状态见 [能力账本](../../capabilities.toml)。
 
@@ -10,7 +10,7 @@ MODULE.md；能力状态见 [能力账本](../../capabilities.toml)。
 | --- | --- |
 | [`src/agent`](../../src/agent/MODULE.md) | agent |
 | [`src/audio`](../../src/audio/MODULE.md) | audio |
-| [`src/core`](../../src/core/MODULE.md) | core |
+| [`src/base`](../../src/base/MODULE.md) | base |
 | [`src/cpu`](../../src/cpu/MODULE.md) | cpu |
 | [`src/frontend`](../../src/frontend/MODULE.md) | frontend |
 | [`android`](../../android/MODULE.md) | Android 宿主工程 |

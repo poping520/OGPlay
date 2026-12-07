@@ -14,7 +14,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include "ogplay/core/capability_ledger.h"
+#include "ogplay/base/capability_ledger.h"
 #include "ogplay/runtime/dexvm/intrinsic_builder.h"
 #include "ogplay/runtime/dexvm/interpreter.h"
 #include "ogplay/runtime/dexvm/owned_state_table.h"
@@ -49,19 +49,19 @@ TEST_CASE("DVM-214 native ZIP admission placeholders do not require BootDex meta
     }
     linker.RegisterIntrinsics(catalog);
     linker.Link();
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     Interpreter vm(linker, model, nullptr, ledger);
     CHECK(vm.GuestNativeResourceCount() == 0);
 }
 
 struct GcVm final {
     ogplay::memory::AddressSpace memory;
-    ogplay::core::CapabilityLedger payload_ledger;
+    ogplay::base::CapabilityLedger payload_ledger;
     GuestJavaPayloadProvider arrays_payload{memory, payload_ledger};
     JniPrimitiveArrayStore arrays{arrays_payload};
     JavaObjectModel model{arrays};
     DexClassLinker linker;
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     std::shared_ptr<std::uint32_t> destructor_calls = std::make_shared<std::uint32_t>(0);
     Interpreter vm;
 
@@ -760,7 +760,7 @@ TEST_CASE("DVM-260 primitive aget aput Release microbenchmark") {
     using namespace ogplay::runtime;
     using namespace ogplay::runtime::dexvm;
     ogplay::memory::AddressSpace memory;
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     GuestJavaPayloadProvider arrays_payload{memory, ledger};
     JniPrimitiveArrayStore arrays{arrays_payload};
     JavaObjectModel model{arrays};

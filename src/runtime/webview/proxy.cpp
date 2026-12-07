@@ -6,7 +6,7 @@
 #include "ogplay/hal/host_environment.h"
 #include "ogplay/hal/clock.h"
 #include "ogplay/hal/thread.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/logger.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -260,9 +260,9 @@ struct Proxy::Core {
         return woken;
     }
 
-    void Log(std::string_view message, std::vector<core::LogField> fields = {}) {
+    void Log(std::string_view message, std::vector<base::LogField> fields = {}) {
         if (auto logger = network.Config().logger)
-            logger->Write(core::LogLevel::info, "runtime.webview.proxy", message, {}, std::move(fields));
+            logger->Write(base::LogLevel::info, "runtime.webview.proxy", message, {}, std::move(fields));
     }
 
     bool RejectDestination(std::string_view host, std::uint64_t port) {
@@ -736,12 +736,12 @@ void Connect(Stream& stream, const std::string& host, std::uint16_t port) {
         }
         if (!result) {
             if (auto logger = stream.core.network.Config().logger)
-                logger->Write(core::LogLevel::info, "runtime.net", "WebView proxy egress connect", {},
+                logger->Write(base::LogLevel::info, "runtime.net", "WebView proxy egress connect", {},
                               {{"host", host},
                                {"address", net::FormatNumericAddress(address)},
                                {"port", static_cast<std::uint64_t>(port)},
                                {"result", std::int64_t{0}}},
-                              {.mode = core::RateLimitMode::none});
+                              {.mode = base::RateLimitMode::none});
             return;
         }
         stream.Close();

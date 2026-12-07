@@ -1,7 +1,7 @@
 #include "ogplay/runtime/dexvm/platform_tables.h"
 #include "ogplay/app/diagnostics.h"
 #include "ogplay/app/host.h"
-#include "ogplay/core/json.h"
+#include "ogplay/base/json.h"
 #include "ogplay/loader/apk.h"
 #include "ogplay/runtime/dexvm/class_linker.h"
 #include "ogplay/runtime/integration/dexvm_android.h"
@@ -20,12 +20,12 @@ std::string DumpDexSurface(const std::filesystem::path& framework_directory) {
     linker.RegisterIntrinsics(runtime::AndroidIntrinsicCatalog(context));
     for (auto& dex : runtime::BootClasspathDexFiles(context->boot_classpath))
         linker.RegisterBootDex(std::move(dex));
-    core::JsonParseError error;
-    const auto surface = core::JsonDocument::ParseStrict(linker.DumpSurfaceJson(), error, 64U * 1024U * 1024U);
+    base::JsonParseError error;
+    const auto surface = base::JsonDocument::ParseStrict(linker.DumpSurfaceJson(), error, 64U * 1024U * 1024U);
     if (!surface) throw std::runtime_error("invalid runtime surface JSON: " + error.message);
-    const auto native = core::JsonDocument::ParseStrict(runtime::DumpAndroidBoundarySurfaceJson(), error);
+    const auto native = base::JsonDocument::ParseStrict(runtime::DumpAndroidBoundarySurfaceJson(), error);
     if (!native) throw std::runtime_error("invalid native surface JSON: " + error.message);
-    core::JsonWriter writer;
+    base::JsonWriter writer;
     const auto root = writer.Object();
     writer.AddInteger(root, "schema", 1);
     writer.AddInteger(root, "api", 19);

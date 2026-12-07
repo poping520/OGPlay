@@ -13,8 +13,8 @@
 #include <string_view>
 #include <vector>
 
-#include "ogplay/core/capability_ledger.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/capability_ledger.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/loader/elf.h"
 #include "ogplay/runtime/integration/android_guest_call_session.h"
 #include "ogplay/runtime/integration/dexvm_android.h"
@@ -76,10 +76,10 @@ struct ApplicationProcess final {
     std::unique_ptr<ogplay::loader::ApkSelectedNativeLibraries> selected;
     std::unique_ptr<ogplay::runtime::NativeLibraryLoader> libraries;
     std::shared_ptr<ogplay::runtime::DexVmAndroidContext> context;
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     std::unique_ptr<ogplay::runtime::DexVmGuestBridge> bridge;
     std::size_t globals_before_bridge{};
-    ogplay::core::Logger logger;
+    ogplay::base::Logger logger;
 
     explicit ApplicationProcess(ogplay::runtime::dexvm::InterpreterBackend backend =
                                     ogplay::runtime::dexvm::InterpreterBackend::threaded,
@@ -94,8 +94,8 @@ struct ApplicationProcess final {
 
 // Native-backed value fixture for ROM Context/Manager JNI tests.
 struct RomValueProcess final {
-    ogplay::core::CapabilityLedger ledger;
-    ogplay::core::Logger logger;
+    ogplay::base::CapabilityLedger ledger;
+    ogplay::base::Logger logger;
     std::shared_ptr<ogplay::runtime::DexVmAndroidContext> context{
         std::make_shared<ogplay::runtime::DexVmAndroidContext>()};
     ogplay::runtime::VirtualFileSystem filesystem;
@@ -130,8 +130,8 @@ struct OrchestratedApp final {
     ogplay::runtime::VirtualFileSystem filesystem;
     std::shared_ptr<ogplay::runtime::DexVmAndroidContext> context{
         std::make_shared<ogplay::runtime::DexVmAndroidContext>()};
-    ogplay::core::CapabilityLedger ledger;
-    ogplay::core::Logger logger;
+    ogplay::base::CapabilityLedger ledger;
+    ogplay::base::Logger logger;
     MainThreadActions main_actions;
     std::unique_ptr<ogplay::session::AndroidAppProcess> app;
 

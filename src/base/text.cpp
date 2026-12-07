@@ -1,10 +1,10 @@
-#include "ogplay/core/text.h"
+#include "ogplay/base/text.h"
 
 #include <algorithm>
 #include <cctype>
 #include <type_traits>
 
-namespace ogplay::core {
+namespace ogplay::base {
 namespace {
 
 [[nodiscard]] constexpr bool IsAsciiWhitespace(const char value) noexcept {
@@ -175,4 +175,4 @@ bool IsValidLowercaseIdentifier(const std::string_view value) {
     });
 }
 
-}  // namespace ogplay::core
+}  // namespace ogplay::base

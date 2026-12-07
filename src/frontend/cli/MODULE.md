@@ -1,6 +1,6 @@
 # 子模块：frontend/cli
 
-ogplay-cli 拥有子命令语法、usage、帮助、error [ogplay] 错误块、退出码与 JSON 输出。命令实现编入 ogplay_cli_app，系统入口只链接此库与 ogplaycore。
+ogplay-cli 拥有子命令语法、usage、帮助、error [ogplay] 错误块、退出码与 JSON 输出。命令实现编入 ogplay_cli_app，系统入口只链接此库与 ogplay_core。
 只通过 ogplay::app 公开值类型/Pimpl 外观调用运行、诊断及游戏库服务，不包含或链接内核静态库。
 顶层命令为 run-apk、library、dexvm、diag；不提供 agent 控制入口，运行中游戏的自动化控制走 `run-apk --mcp`。
 `--help` 输出全部帮助；`<command> --help`（`--` 之前）只输出该命令的帮助并退出 0。

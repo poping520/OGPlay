@@ -6,7 +6,7 @@
 #include <functional>
 
 #include "ogplay/agent/control_service.h"
-#include "ogplay/core/json.h"
+#include "ogplay/base/json.h"
 
 namespace ogplay::agent {
 
@@ -17,7 +17,7 @@ public:
     static constexpr std::size_t kMaximumResponseBytes = 64U * 1024U * 1024U;
 
     explicit JsonRpcAdapter(ControlService& service);
-    using RequestHandler = std::function<ControlResponse(std::string_view, core::JsonValue)>;
+    using RequestHandler = std::function<ControlResponse(std::string_view, base::JsonValue)>;
     // The callback is synchronous; JsonValue views expire when Handle returns.
     explicit JsonRpcAdapter(RequestHandler handler);
 

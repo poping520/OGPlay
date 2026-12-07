@@ -15,7 +15,7 @@
 #include <thread>
 #include <vector>
 
-#include "ogplay/core/capability_ledger.h"
+#include "ogplay/base/capability_ledger.h"
 #include "ogplay/loader/apk.h"
 #include "ogplay/runtime/dexvm/interpreter.h"
 #include "ogplay/runtime/dexvm/reflection.h"
@@ -39,7 +39,7 @@ struct UnsafeVm {
     JniPrimitiveArrayStore arrays{arrays_payload};
     JavaObjectModel model{arrays};
     DexClassLinker linker;
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     std::atomic<std::int64_t> millis{};
     std::atomic<std::int64_t> fake_real{};
     Interpreter vm;

@@ -137,7 +137,7 @@ void DispatchAndroidSurfaceStreamEvents(dx::Interpreter& vm, DexVmAndroidContext
             if (state.weak_self == event && !state.frame_event_logged) {
                 state.frame_event_logged = true;
                 if (auto* logger = vm.Log())
-                    logger->Write(core::LogLevel::info, "runtime.surface_texture.frame_available",
+                    logger->Write(base::LogLevel::info, "runtime.surface_texture.frame_available",
                                   "onFrameAvailable posted through ROM SurfaceTexture");
                 break;
             }

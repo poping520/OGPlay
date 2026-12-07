@@ -1,6 +1,6 @@
 // Host-only resource-core benchmark and streaming inspection. No VM startup.
 #include "ogplay/runtime/resources/resources.h"
-#include "ogplay/core/json.h"
+#include "ogplay/base/json.h"
 #include "ogplay/hal/clock.h"
 #include <algorithm>
 #include <fstream>
@@ -105,7 +105,7 @@ void dump(const res::ResTable& table, const char* path) {
     std::ofstream out(path);
     if (!out) throw std::runtime_error("cannot create inspection output");
     table.forEachVariant([&](const res::ResourceVariant& v) {
-        ogplay::core::JsonWriter json;
+        ogplay::base::JsonWriter json;
         auto root = json.Object();
         json.AddUnsignedInteger(root, "id", v.id);
         json.AddString(root, "name", table.getResourceName(v.id)->fullName());

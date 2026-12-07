@@ -22,9 +22,9 @@
 #include <tuple>
 #include <vector>
 
-#include "ogplay/core/capability_ledger.h"
-#include "ogplay/core/logger.h"
-#include "ogplay/core/sha256.h"
+#include "ogplay/base/capability_ledger.h"
+#include "ogplay/base/logger.h"
+#include "ogplay/base/sha256.h"
 #include "ogplay/runtime/dexvm/access_flags.h"
 #include "ogplay/runtime/dexvm/class_linker.h"
 #include "ogplay/runtime/dexvm/class_loader_facade.h"
@@ -1132,7 +1132,7 @@ TEST_CASE("PackageManager exposes user-disabled system package metadata through 
         REQUIRE(store_signatures.IsValid());
         REQUIRE(f.model.ArrayLength(store_signatures) == 1);
         const auto store_der = f.On(f.model.GetObjectElement(store_signatures, 0), "toByteArray", "()[B").ref;
-        CHECK(ogplay::core::Sha256(f.model.ReadByteRegion(store_der, 0, f.model.ArrayLength(store_der))) ==
+        CHECK(ogplay::base::Sha256(f.model.ReadByteRegion(store_der, 0, f.model.ArrayLength(store_der))) ==
               "f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83");
         const auto gms = f.vm.NewStringUtf8("com.google.android.gms");
         const auto gms_root = f.vm.ProtectReferences(std::array{gms});
@@ -1455,7 +1455,7 @@ TEST_CASE("PackageManager GET_SIGNATURES caches DER and failures, and returns fr
         CHECK(f.model.GetObjectElement(a, 0) != f.model.GetObjectElement(b, 0));
         for (const auto array : {a, b}) {
             const auto bytes = f.On(f.model.GetObjectElement(array, 0), "toByteArray", "()[B").ref;
-            CHECK(ogplay::core::Sha256(f.model.ReadByteRegion(bytes, 0, f.model.ArrayLength(bytes))) == digest);
+            CHECK(ogplay::base::Sha256(f.model.ReadByteRegion(bytes, 0, f.model.ArrayLength(bytes))) == digest);
         }
         CHECK(f.ledger.Unimplemented().empty());
     }

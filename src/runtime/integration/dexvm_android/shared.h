@@ -69,7 +69,7 @@ enum class PackageInfoKind : std::uint8_t { installed, archive };
 void PutAndroidMetaData(dx::IntrinsicContext& call, const Context& context, dx::VmObjectRef bundle,
                         const std::string& name, const loader::AndroidManifestMetaDataValue& value);
 [[nodiscard]] dx::IntrinsicHandler NeutralHandler(char shorty);
-void GuestLog(dx::IntrinsicContext& call, core::LogLevel level, const std::string& line);
+void GuestLog(dx::IntrinsicContext& call, base::LogLevel level, const std::string& line);
 // A display-only UI request was ignored instead of failing the game: warns once
 // per id and counts the rest in the ledger. Not for anything guest logic reads back.
 void RecordUiDegraded(dx::Interpreter& vm, std::string_view what);

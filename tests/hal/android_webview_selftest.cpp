@@ -4,9 +4,9 @@
 #include "ogplay/hal/host_environment.h"
 #include "ogplay/hal/host_network.h"
 #include "ogplay/hal/host_tls.h"
-#include "ogplay/core/encoding.h"
-#include "ogplay/core/json.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/encoding.h"
+#include "ogplay/base/json.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/runtime/net/guest_network.h"
 #include "ogplay/runtime/vfs/vfs.h"
 #include "ogplay/runtime/webview/proxy.h"
@@ -39,13 +39,13 @@ void Require(bool ok, std::string_view message) {
 }
 
 struct Report {
-    core::JsonWriter writer;
-    core::JsonWriter::Value root{writer.Object()}, checks{writer.Object()}, events{writer.Array()};
+    base::JsonWriter writer;
+    base::JsonWriter::Value root{writer.Object()}, checks{writer.Object()}, events{writer.Array()};
     std::filesystem::path path;
-    core::Logger logger;
+    base::Logger logger;
 
     explicit Report(std::string_view mode) {
-        logger.AddSink(std::make_shared<core::ConsoleSink>());
+        logger.AddSink(std::make_shared<base::ConsoleSink>());
         path = hal::HostUserDataDirectory().value() / ("webview-selftest-" + std::string(mode) + ".json");
         writer.Add(root, "checks", checks);
         writer.Add(root, "events", events);
@@ -53,7 +53,7 @@ struct Report {
 
     void Check(std::string_view name, bool ok) {
         writer.AddBool(checks, name, ok);
-        logger.Write(ok ? core::LogLevel::info : core::LogLevel::error, "hal.webview.selftest", name, {},
+        logger.Write(ok ? base::LogLevel::info : base::LogLevel::error, "hal.webview.selftest", name, {},
                      {{"passed", ok}});
         Save();
         Require(ok, name);
@@ -174,7 +174,7 @@ OGPLAYCORE_API int RunAndroidWebViewSelfTest(std::string_view mode) {
                     std::array<unsigned char, EVP_MAX_MD_SIZE> digest{};
                     unsigned length{};
                     EVP_Digest(key.data(), key.size(), digest.data(), &length, EVP_sha1(), nullptr);
-                    const auto accept = core::EncodeBase64(std::as_bytes(std::span(digest).first(length)));
+                    const auto accept = base::EncodeBase64(std::as_bytes(std::span(digest).first(length)));
                     Server::SendAll(
                         socket,
                         "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " +
@@ -195,7 +195,7 @@ OGPLAYCORE_API int RunAndroidWebViewSelfTest(std::string_view mode) {
         const auto config = proxy.Configuration();
         report.Check("random_loopback", config.host.starts_with("127.") && !config.host.starts_with("127.0.0."));
         const auto auth =
-            "Proxy-Authorization: Basic " + core::EncodeBase64(Data(config.username + ":" + config.password)) + "\r\n";
+            "Proxy-Authorization: Basic " + base::EncodeBase64(Data(config.username + ":" + config.password)) + "\r\n";
         auto channel = proxy.AddView();
         for (const auto port : {config.port, static_cast<std::uint16_t>(config.port == 65535 ? 80 : config.port + 1)}) {
             const auto target = config.host + ":" + std::to_string(port);
@@ -419,7 +419,7 @@ OGPLAYCORE_API int RunAndroidWebViewSelfTest(std::string_view mode) {
         report.writer.AddString(report.root, "error", error.what());
         report.writer.AddBool(report.root, "finished", false);
         report.Save();
-        report.logger.Write(core::LogLevel::error, "hal.webview.selftest", error.what());
+        report.logger.Write(base::LogLevel::error, "hal.webview.selftest", error.what());
         return 1;
     }
 }

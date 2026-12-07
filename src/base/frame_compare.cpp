@@ -1,11 +1,11 @@
-#include "ogplay/core/frame_compare.h"
+#include "ogplay/base/frame_compare.h"
 
 #include <array>
 #include <bit>
 #include <cmath>
 #include <stdexcept>
 
-namespace ogplay::core {
+namespace ogplay::base {
 namespace {
 
 void Validate(const ImageView image) {
@@ -84,4 +84,4 @@ FrameDifference CompareFrames(const ImageView actual,
     };
 }
 
-}  // namespace ogplay::core
+}  // namespace ogplay::base

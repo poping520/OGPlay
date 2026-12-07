@@ -1,12 +1,12 @@
 #include "ogplay/app/library.h"
 #include "ogplay/app/host.h"
-#include "ogplay/core/text.h"
+#include "ogplay/base/text.h"
 #include <algorithm>
 #include <stdexcept>
 
 namespace ogplay::app {
 void ValidateExternalGuestDirectory(const std::string_view path) {
-    if (!core::IsValidUtf8(path) || path.size() > 4095 || (path != "/sdcard" && !path.starts_with("/sdcard/")))
+    if (!base::IsValidUtf8(path) || path.size() > 4095 || (path != "/sdcard" && !path.starts_with("/sdcard/")))
         throw std::invalid_argument("external_guest_dir must be /sdcard or a directory below it");
     std::size_t start = 1;
     while (start < path.size()) {
@@ -756,7 +756,7 @@ void ValidateSettingValue(const SettingDefinition& field, const SettingValue& va
     }
     if (const auto text = std::get_if<std::string>(&value)) {
         if (field.key == "external_guest_dir") ValidateExternalGuestDirectory(*text);
-        if (text->size() > 32768 || !core::IsValidUtf8(*text) ||
+        if (text->size() > 32768 || !base::IsValidUtf8(*text) ||
             std::any_of(text->begin(), text->end(), [](unsigned char c) { return c < 0x20; }))
             throw std::invalid_argument(field.key + ": invalid text");
         if (!field.choices.empty() &&

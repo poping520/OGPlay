@@ -9,7 +9,7 @@
 #include <utility>
 #include <vector>
 
-namespace ogplay::core {
+namespace ogplay::base {
 
 enum class CapabilityStatus : std::uint8_t { unimplemented, stub, partial, complete };
 
@@ -75,4 +75,4 @@ private:
 
 [[nodiscard]] std::string_view ToString(CapabilityStatus status) noexcept;
 
-}  // namespace ogplay::core
+}  // namespace ogplay::base

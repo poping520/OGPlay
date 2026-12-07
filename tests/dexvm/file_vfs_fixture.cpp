@@ -28,8 +28,8 @@
 #include <utility>
 #include <vector>
 
-#include "ogplay/core/capability_ledger.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/capability_ledger.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/loader/apk.h"
 #include "ogplay/audio/encoded_music.h"
 #include "ogplay/audio/java_sound_pool_mixer.h"

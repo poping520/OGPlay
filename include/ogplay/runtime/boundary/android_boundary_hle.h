@@ -16,7 +16,7 @@
 
 #include "ogplay/audio/open_sles_pcm_mixer.h"
 #include "ogplay/cpu/cpu.h"
-#include "ogplay/core/gpu_state.h"
+#include "ogplay/base/gpu_state.h"
 #include "ogplay/gles/angle_backend.h"
 #include "ogplay/gles/compressed_texture_capabilities.h"
 #include "ogplay/gles/gles_dispatch.h"
@@ -27,10 +27,10 @@
 #include "ogplay/runtime/boundary/sensor_directory.h"
 #include "ogplay/runtime/common/supervisor_call_progress.h"
 
-namespace ogplay::core {
+namespace ogplay::base {
 class Logger;
 class CapabilityLedger;
-}  // namespace ogplay::core
+}  // namespace ogplay::base
 
 namespace ogplay::video {
 struct VideoFrame;
@@ -177,13 +177,13 @@ struct AndroidObbHooks final {
 
 struct AndroidBoundaryOptions final {
     bool allow_gles1_single_stage_texcoord_fallback{true};
-    core::Logger* logger{};
+    base::Logger* logger{};
     void* guest_file_owner{};
     bool (*read_guest_file)(void*, std::string_view, std::vector<std::byte>&){};
     BionicDynamicLinkHooks dynamic_link{};
     OpenSlesCallbackSink open_sles_callbacks{};
     AndroidLooperHooks loopers{};
-    core::CapabilityLedger* ledger{};
+    base::CapabilityLedger* ledger{};
     bool async_present_readback{};
     gles::CompressedTextureFamily compressed_texture_family{gles::CompressedTextureFamily::all};
     // Host frame-rate cap: guest-code eglSwapBuffers on a window surface returns no sooner than
@@ -200,7 +200,7 @@ struct FrameReadbackFilter final {
     bool (*covered)(void*){};
 };
 
-class AndroidBoundaryHle final : public core::GpuStateProvider {
+class AndroidBoundaryHle final : public base::GpuStateProvider {
 public:
     AndroidBoundaryHle(memory::AddressSpace& address_space, gles::AngleBackend backend, std::uint32_t width,
                        std::uint32_t height, std::uint32_t supersample_factor = 1, AndroidBoundaryOptions options = {});
@@ -284,12 +284,12 @@ public:
     MixOpenSlesIntoAccumulator(std::span<std::int64_t> accumulator, std::uint32_t output_rate);
     [[nodiscard]] bool OpenSlesCallbackCurrent(std::uint32_t object_key, std::uint32_t generation) const;
     [[nodiscard]] audio::OpenSlesPcmMixer& PcmPlayback() noexcept;
-    [[nodiscard]] std::optional<core::GpuStats> TryStats() const;
-    [[nodiscard]] core::GpuStats Stats() const override;
-    [[nodiscard]] std::vector<core::GpuRenderTarget> RenderTargets() const override;
-    [[nodiscard]] core::GpuCapabilities Capabilities() const override;
-    [[nodiscard]] std::vector<core::GpuTraceEntry> Trace(std::string_view filter, std::size_t limit) const override;
-    [[nodiscard]] std::optional<std::vector<core::GpuTraceEntry>> TryTrace(std::size_t limit) const;
+    [[nodiscard]] std::optional<base::GpuStats> TryStats() const;
+    [[nodiscard]] base::GpuStats Stats() const override;
+    [[nodiscard]] std::vector<base::GpuRenderTarget> RenderTargets() const override;
+    [[nodiscard]] base::GpuCapabilities Capabilities() const override;
+    [[nodiscard]] std::vector<base::GpuTraceEntry> Trace(std::string_view filter, std::size_t limit) const override;
+    [[nodiscard]] std::optional<std::vector<base::GpuTraceEntry>> TryTrace(std::size_t limit) const;
 
 private:
     class Impl;

@@ -16,8 +16,8 @@
 #include <unordered_set>
 #include <vector>
 
-#include "ogplay/core/byte_order.h"
-#include "ogplay/core/text.h"
+#include "ogplay/base/byte_order.h"
+#include "ogplay/base/text.h"
 #include "ogplay/loader/resources.h"
 
 namespace ogplay::loader {
@@ -43,19 +43,19 @@ constexpr std::string_view kLauncherCategory = "android.intent.category.LAUNCHER
 
 void RequireRange(const std::span<const std::byte> bytes, const std::size_t offset, const std::size_t size,
                   const std::string_view what) {
-    if (!core::RangeFits(bytes, offset, size)) {
+    if (!base::RangeFits(bytes, offset, size)) {
         throw std::runtime_error(std::string(what) + " is outside binary AndroidManifest");
     }
 }
 
 std::uint16_t Read16(const std::span<const std::byte> bytes, const std::size_t offset) {
     RequireRange(bytes, offset, 2, "binary XML field");
-    return core::ReadLittleEndian<std::uint16_t>(bytes, offset);
+    return base::ReadLittleEndian<std::uint16_t>(bytes, offset);
 }
 
 std::uint32_t Read32(const std::span<const std::byte> bytes, const std::size_t offset) {
     RequireRange(bytes, offset, 4, "binary XML field");
-    return core::ReadLittleEndian<std::uint32_t>(bytes, offset);
+    return base::ReadLittleEndian<std::uint32_t>(bytes, offset);
 }
 
 struct Chunk final {
@@ -104,7 +104,7 @@ void AppendManifestUnit(std::string& output, const std::uint16_t unit) {
         output.push_back(static_cast<char>(0x80U | ((unit >> 6U) & 0x3fU)));
         output.push_back(static_cast<char>(0x80U | (unit & 0x3fU)));
     } else {
-        static_cast<void>(core::AppendUtf8(output, unit));
+        static_cast<void>(base::AppendUtf8(output, unit));
     }
 }
 

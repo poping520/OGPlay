@@ -15,7 +15,7 @@
 
 #include <doctest/doctest.h>
 
-#include "ogplay/core/capability_ledger.h"
+#include "ogplay/base/capability_ledger.h"
 #include "ogplay/loader/dex.h"
 #include "ogplay/runtime/dexvm/intrinsic_builder.h"
 #include "ogplay/runtime/dexvm/reflection.h"
@@ -36,8 +36,8 @@ std::vector<std::uint8_t> ReadFixture(const std::string& name) {
 }
 
 struct LoaderVm final {
-    ogplay::core::CapabilityLedger ledger;
-    ogplay::core::Logger logger;
+    ogplay::base::CapabilityLedger ledger;
+    ogplay::base::Logger logger;
     VirtualFileSystem filesystem;
     std::shared_ptr<DexVmAndroidContext> context{std::make_shared<DexVmAndroidContext>()};
     std::unique_ptr<ogplay::test::container_traversal::AndroidTestRuntime> runtime;
@@ -735,7 +735,7 @@ TEST_CASE("ClassLoader parent-first registration preserves bootstrap identity an
         ogplay::runtime::HostCopyJavaPayloadProvider arrays_payload;
         JniPrimitiveArrayStore arrays{arrays_payload};
         JavaObjectModel model(arrays);
-        ogplay::core::CapabilityLedger ledger;
+        ogplay::base::CapabilityLedger ledger;
         Interpreter vm(linker, model, nullptr, ledger, {.backend = backend});
         auto& loaders = vm.ClassLoaders();
         CHECK_FALSE(linker.IsInitiatedBy(*original, kApplicationLoader));

@@ -1,9 +1,9 @@
-#include "ogplay/core/capability_ledger.h"
+#include "ogplay/base/capability_ledger.h"
 
 #include <stdexcept>
 #include <utility>
 
-namespace ogplay::core {
+namespace ogplay::base {
 CapabilityLedger::CapabilityLedger(CapabilityLedger&& other) noexcept {
     std::scoped_lock lock(other.mutex_);
     capabilities_ = std::move(other.capabilities_);
@@ -143,4 +143,4 @@ std::string_view ToString(const CapabilityStatus status) noexcept {
     return "unknown";
 }
 
-}  // namespace ogplay::core
+}  // namespace ogplay::base

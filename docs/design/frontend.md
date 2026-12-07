@@ -18,7 +18,7 @@ ogplay-cli ─────→ 命令与 stdio ─────┼→ ogplay::app 
 Android SDL_main ──────────────────┘
 ```
 
-ogplaycore 只导出同构建的 ogplay::app，公开类型使用 std/app 值或 Pimpl。
+ogplay_core 只导出同构建的 ogplay::app，公开类型使用 std/app 值或 Pimpl。
 Pimpl 把实现细节留在库内，避免 EXE 直接依赖 runtime 头文件。
 GUI 拥有 WebView、RPC、向导和子进程管理，CLI 拥有语法、stdio 与退出码，
 RunGame 自行完成 SDL bootstrap、日志和运行租约，再进入 game。

@@ -33,7 +33,7 @@ namespace ogplay::runtime {
 
 void BindJniGuestArraySlots(JniGuestCallDispatcher& dispatcher, JniEnvironment& environment, JniClassRegistry& classes,
                             JniStringBackend& strings, JniPrimitiveArrayStore& arrays, JniGuestObjectRegistry& objects,
-                            memory::AddressSpace& address_space, core::Logger* logger);
+                            memory::AddressSpace& address_space, base::Logger* logger);
 
 namespace {
 
@@ -603,13 +603,13 @@ void BindJniGuestSlots(JniGuestCallDispatcher& dispatcher, JniGuestBindingContex
                                          std::to_string(w.thread) + "." + w.exception_class,
                                      w.guest_lr);
             if (logger)
-                logger->Write(core::LogLevel::warn, "runtime.jni.pending", "JNI call with pending exception allowed",
+                logger->Write(base::LogLevel::warn, "runtime.jni.pending", "JNI call with pending exception allowed",
                               {.guest_thread = w.thread},
                               {{"slot", std::string(JniSlotName(w.slot))},
                                {"exception_class", w.exception_class},
-                               {"guest_lr", core::GuestAddress{w.guest_lr}},
+                               {"guest_lr", base::GuestAddress{w.guest_lr}},
                                {"guest_thread", w.thread}},
-                              {.mode = core::RateLimitMode::none});
+                              {.mode = base::RateLimitMode::none});
         });
     dispatcher.BindEnvironment(
         EnvironmentSlot("DeleteLocalRef"),
@@ -619,11 +619,11 @@ void BindJniGuestSlots(JniGuestCallDispatcher& dispatcher, JniGuestBindingContex
             if (env.DeleteLocalRef(f.thread_id, reference)) return JniGuestCallResult{};
             dispatcher.RecordWarning("runtime.jni.DeleteLocalRef.not_local", f.link_register);
             if (logger)
-                logger->Write(core::LogLevel::warn, "runtime.jni.reference", "DeleteLocalRef failed to find entry",
+                logger->Write(base::LogLevel::warn, "runtime.jni.reference", "DeleteLocalRef failed to find entry",
                               {.guest_thread = f.thread_id},
                               {{"reference", static_cast<std::uint64_t>(reference.Value())},
-                               {"guest_lr", core::GuestAddress{f.link_register}}},
-                              {.mode = core::RateLimitMode::first_and_count});
+                               {"guest_lr", base::GuestAddress{f.link_register}}},
+                              {.mode = base::RateLimitMode::first_and_count});
             return JniGuestCallResult{};
         });
     dispatcher.SetEnvironmentCallHooks(

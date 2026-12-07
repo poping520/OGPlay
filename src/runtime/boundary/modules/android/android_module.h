@@ -23,7 +23,7 @@ namespace ogplay::runtime {
 class AndroidModule final : public AndroidSensorQueues {
 public:
     AndroidModule(BoundaryCallServices& calls, AndroidBoundaryServices& services, AndroidLooperHooks hooks = {},
-                  core::Logger* logger = nullptr, core::CapabilityLedger* ledger = nullptr, AndroidObbHooks obb = {});
+                  base::Logger* logger = nullptr, base::CapabilityLedger* ledger = nullptr, AndroidObbHooks obb = {});
     ~AndroidModule();
     void SetSurfaceHooks(AndroidSurfaceHooks hooks);
     bool PaceWindowSwap(std::uint32_t surface);
@@ -245,8 +245,8 @@ private:
     std::vector<std::array<memory::GuestAddress, 2>> sensor_strings_;
     std::shared_ptr<AndroidSensorSource> sensor_source_;
     std::shared_ptr<const AndroidSensorDirectory> sensor_directory_ = std::make_shared<const AndroidSensorDirectory>();
-    core::Logger* logger_{};
-    core::CapabilityLedger* ledger_{};
+    base::Logger* logger_{};
+    base::CapabilityLedger* ledger_{};
     void CheckSensorProcessLocked(std::uint64_t thread);
     void RequireSensorManager(const A32CallFrame& call);
     memory::GuestAddress SensorTokenLocked(std::size_t index) const;

@@ -1051,7 +1051,7 @@ GcSweepResult Interpreter::CollectGarbage(const std::string_view trigger, const 
     const auto pause_ticks = mark.live_objects + mark.garbage_objects;
     impl_->stats.gc_pause_ticks += pause_ticks;
     if (impl_->logger != nullptr) {
-        impl_->logger->Write(core::LogLevel::info, "runtime.dexvm.gc",
+        impl_->logger->Write(base::LogLevel::info, "runtime.dexvm.gc",
                              "trigger=" + std::string(trigger) + " live_bytes=" + std::to_string(mark.live_bytes) +
                                  " freed_bytes=" + std::to_string(swept.freed_bytes) +
                                  " target_bytes=" + std::to_string(impl_->model->HeapTargetBytes()) +
@@ -1123,17 +1123,17 @@ void Interpreter::DetachNativeThread(const std::uint64_t guest_thread_id,
     }
 }
 
-core::CapabilityLedger* Interpreter::Ledger() const noexcept {
+base::CapabilityLedger* Interpreter::Ledger() const noexcept {
     return impl_->ledger;
 }
 
 void Interpreter::RecordUiDegraded(const std::string_view what) {
     auto* ledger = impl_->ledger;
     const bool first =
-        ledger == nullptr || ledger->RecordWarning(std::string(core::kUiDegradedWarningPrefix) + std::string(what), 0);
+        ledger == nullptr || ledger->RecordWarning(std::string(base::kUiDegradedWarningPrefix) + std::string(what), 0);
     if (!first) return;
     if (auto* logger = Log())
-        logger->Write(core::LogLevel::warn, "runtime.dexvm.ui_degraded",
+        logger->Write(base::LogLevel::warn, "runtime.dexvm.ui_degraded",
                       "ignored unsupported UI request: " + std::string(what));
 }
 

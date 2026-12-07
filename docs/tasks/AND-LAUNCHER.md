@@ -11,7 +11,7 @@
 
 - Android 不是桌面启动器移植：宿主以一份 `GuiPlatform` 声明平台功能，Android 关闭上述能力；
   被裁的 RPC 方法按未知方法拒绝，被裁设置不出现在 fields/values 且保存时拒绝，前端按 `host.features` 渲染。
-- MCP/Dashboard 运行时代码仍编入 ogplaycore，Android 没有入口；体积确有需要再加 CMake 开关。
+- MCP/Dashboard 运行时代码仍编入 ogplay_core，Android 没有入口；体积确有需要再加 CMake 开关。
 - `angle_backend` 在 Android 裁掉（Android ANGLE 预编译 `angle_enable_swiftshader=false`）；`cpu_*` 设备事实保留。
 - 画面尺寸：分辨率预设 + 画面比例（Android 默认跟随屏幕），预设不超过设备分辨率（见 frontend/library 契约）。
 - 布局（2026-11-14 修订）：现有横屏 UI 沿用电脑/手柄操作习惯，不适合手机。手机单独做一套竖屏触屏 UI（风格一致，

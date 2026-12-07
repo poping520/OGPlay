@@ -1,6 +1,6 @@
 #include "ogplay/agent/dashboard.h"
-#include "ogplay/core/perf_counters.h"
-#include "ogplay/core/text.h"
+#include "ogplay/base/perf_counters.h"
+#include "ogplay/base/text.h"
 #include "ogplay/hal/clock.h"
 #include "ogplay/hal/diagnostic_trigger.h"
 #include <algorithm>
@@ -12,7 +12,7 @@
 
 namespace ogplay::agent {
 namespace {
-using Writer = core::JsonWriter;
+using Writer = base::JsonWriter;
 using Value = Writer::Value;
 using Snapshot = runtime::debug::GuestStallSnapshot;
 using Status = runtime::debug::DiagnosticSectionStatus;
@@ -23,9 +23,9 @@ constexpr std::array<std::string_view, 9> kinds{
     "gc", "gles_error", "syscall", "native", "dexvm", "capability_miss", "audio_underrun", "lifecycle", "vfs_flush"};
 
 std::string Text(std::string_view text) {
-    if (!core::IsValidUtf8(text)) return "<invalid_utf8>";
+    if (!base::IsValidUtf8(text)) return "<invalid_utf8>";
     auto size = std::min<std::size_t>(text.size(), 512);
-    while (size && !core::IsValidUtf8(text.substr(0, size)))
+    while (size && !base::IsValidUtf8(text.substr(0, size)))
         --size;
     return std::string(text.substr(0, size));
 }
@@ -39,7 +39,7 @@ ControlResponse Error(int code, std::string_view message) {
     return {false, writer.Serialize(root)};
 }
 
-void Fields(core::JsonValue params, std::initializer_list<std::string_view> keys) {
+void Fields(base::JsonValue params, std::initializer_list<std::string_view> keys) {
     if (params.IsValid() && !params.IsObject()) throw std::invalid_argument("params must be an object");
     std::size_t count{};
     for (auto key : keys)
@@ -47,7 +47,7 @@ void Fields(core::JsonValue params, std::initializer_list<std::string_view> keys
     if (count != params.Size()) throw std::invalid_argument("unknown Dashboard parameter");
 }
 
-std::uint64_t Number(core::JsonValue params, std::string_view key, std::uint64_t fallback, bool required = false) {
+std::uint64_t Number(base::JsonValue params, std::string_view key, std::uint64_t fallback, bool required = false) {
     const auto value = params.Member(key);
     if (!value) {
         if (required) throw std::invalid_argument(std::string(key) + " required");
@@ -58,7 +58,7 @@ std::uint64_t Number(core::JsonValue params, std::string_view key, std::uint64_t
 }
 
 template <std::size_t N>
-std::set<std::string> Names(core::JsonValue params, std::string_view key,
+std::set<std::string> Names(base::JsonValue params, std::string_view key,
                             const std::array<std::string_view, N>& allowed) {
     std::set<std::string> result;
     auto value = params.Member(key);
@@ -278,7 +278,7 @@ void DashboardService::CollectCounters() {
         }
     });
     collect("vfs_flush", sources_.filesystem, [&](const auto& s) { Observe("vfs_flush", "", s.flushes); });
-    std::function<std::optional<std::vector<core::UnimplementedHit>>()> hits;
+    std::function<std::optional<std::vector<base::UnimplementedHit>>()> hits;
     if (sources_.ledger) hits = [&] { return sources_.ledger->TryUnimplemented(128); };
     collect("capability_miss", hits, [&](const auto& rows) {
         for (const auto& row : rows)
@@ -286,7 +286,7 @@ void DashboardService::CollectCounters() {
     });
 }
 
-ControlResponse DashboardService::Request(std::string_view method, core::JsonValue params) {
+ControlResponse DashboardService::Request(std::string_view method, base::JsonValue params) {
     try {
         const bool events = method == "dash.events", thread = method == "dash.thread",
                    overview = method == "dash.overview";
@@ -464,10 +464,10 @@ ControlResponse DashboardService::Request(std::string_view method, core::JsonVal
                             }
                     } else if (name == "perf") {
                         // Process-wide monotonic totals; rates come from deltas of captured_at_steady_ns.
-                        const auto values = core::PerfSnapshot();
+                        const auto values = base::PerfSnapshot();
                         const auto value = writer.Object();
                         for (std::size_t index = 0; index < values.size(); ++index)
-                            writer.AddUnsignedInteger(value, core::ToString(static_cast<core::PerfCounter>(index)),
+                            writer.AddUnsignedInteger(value, base::ToString(static_cast<base::PerfCounter>(index)),
                                                       values[index]);
                         section(name, "complete", 0, "", value);
                         continue;
@@ -745,7 +745,7 @@ ControlResponse DashboardService::Request(std::string_view method, core::JsonVal
                                     writer.AddUnsignedInteger(item, "guest_ticks", log.guest_ticks);
                                     writer.AddUnsignedInteger(item, "host_tid", log.host_thread);
                                     writer.AddUnsignedInteger(item, "guest_tid", log.guest_thread);
-                                    writer.AddString(item, "level", core::ToString(log.level));
+                                    writer.AddString(item, "level", base::ToString(log.level));
                                     writer.AddString(item, "category", Text(log.category));
                                     writer.AddString(item, "message", Text(log.message));
                                     const auto fields = writer.Array();
@@ -757,7 +757,7 @@ ControlResponse DashboardService::Request(std::string_view method, core::JsonVal
                                                 using T = std::decay_t<decltype(v)>;
                                                 if constexpr (std::is_same_v<T, std::string>)
                                                     writer.AddString(field, "value", Text(v));
-                                                else if constexpr (std::is_same_v<T, core::GuestAddress>)
+                                                else if constexpr (std::is_same_v<T, base::GuestAddress>)
                                                     writer.AddUnsignedInteger(field, "value", v.value);
                                                 else if constexpr (std::is_same_v<T, bool>)
                                                     writer.AddBool(field, "value", v);

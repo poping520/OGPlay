@@ -10,7 +10,7 @@
 #include <sstream>
 #include <vector>
 
-#include "ogplay/core/byte_order.h"
+#include "ogplay/base/byte_order.h"
 #include "ogplay/memory/address_space.h"
 #include "ogplay/runtime/jni_guest/jni_guest_bindings.h"
 
@@ -37,7 +37,7 @@ inline void ValidateJniGuestStringLimits(const JniGuestStringLimits limits) {
     const std::uint64_t thread_id) {
     std::array<std::byte, 2> bytes{};
     address_space.Read(address, bytes, thread_id);
-    return core::ReadLittleEndian<std::uint16_t>(std::span{bytes}, 0U);
+    return base::ReadLittleEndian<std::uint16_t>(std::span{bytes}, 0U);
 }
 
 [[nodiscard]] inline std::uint32_t ReadGuest32(
@@ -45,7 +45,7 @@ inline void ValidateJniGuestStringLimits(const JniGuestStringLimits limits) {
     const std::uint64_t thread_id) {
     std::array<std::byte, 4> bytes{};
     address_space.Read(address, bytes, thread_id);
-    return core::ReadLittleEndian<std::uint32_t>(std::span{bytes}, 0U);
+    return base::ReadLittleEndian<std::uint32_t>(std::span{bytes}, 0U);
 }
 
 [[nodiscard]] inline std::uint64_t ReadGuest64(
@@ -53,7 +53,7 @@ inline void ValidateJniGuestStringLimits(const JniGuestStringLimits limits) {
     const std::uint64_t thread_id) {
     std::array<std::byte, 8> bytes{};
     address_space.Read(address, bytes, thread_id);
-    return core::ReadLittleEndian<std::uint64_t>(std::span{bytes}, 0U);
+    return base::ReadLittleEndian<std::uint64_t>(std::span{bytes}, 0U);
 }
 
 [[nodiscard]] inline std::string ReadGuestCString(

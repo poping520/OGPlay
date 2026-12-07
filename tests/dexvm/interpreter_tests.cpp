@@ -28,8 +28,8 @@
 #include <utility>
 #include <vector>
 
-#include "ogplay/core/capability_ledger.h"
-#include "ogplay/core/text.h"
+#include "ogplay/base/capability_ledger.h"
+#include "ogplay/base/text.h"
 #include "ogplay/hal/clock.h"
 #include "ogplay/runtime/dexvm/access_flags.h"
 #include "ogplay/runtime/dexvm/class_linker.h"
@@ -261,7 +261,7 @@ TEST_CASE("dexvm vtable follows Dalvik 4.4 inaccessible override and final rules
             return std::vector<IntrinsicClassDecl>{std::move(base).Build(),
                 std::move(same).Build(), std::move(cross).Build()};
         };
-        ogplay::core::Logger logger;
+        ogplay::base::Logger logger;
         const auto verify = [&](Vm& vm) {
             vm.interpreter.SetLogger(&logger);
             const auto parent = vm.linker.ResolveDescriptor("Loverride/p/Base;");
@@ -291,10 +291,10 @@ TEST_CASE("dexvm vtable follows Dalvik 4.4 inaccessible override and final rules
         };
         Vm vm(config, {}, catalog());
         verify(vm);
-        auto warnings = logger.Snapshot(ogplay::core::LogLevel::warn, "runtime.dexvm.override");
+        auto warnings = logger.Snapshot(ogplay::base::LogLevel::warn, "runtime.dexvm.override");
         REQUIRE(warnings.size() == 2);
         for (const auto& warning : warnings) {
-            CHECK(warning.level == ogplay::core::LogLevel::warn);
+            CHECK(warning.level == ogplay::base::LogLevel::warn);
             CHECK(warning.message.find("Loverride/p/Base;") != std::string::npos);
             CHECK(warning.message.find("packageMethod()I") != std::string::npos);
             CHECK(warning.fields.size() == 4);
@@ -303,7 +303,7 @@ TEST_CASE("dexvm vtable follows Dalvik 4.4 inaccessible override and final rules
         CHECK(warnings[1].message.find("Loverride/p/AppChild;") != std::string::npos);
         Vm repeated(config, {}, catalog());
         verify(repeated);
-        CHECK(logger.Snapshot(ogplay::core::LogLevel::warn, "runtime.dexvm.override").size() == 2);
+        CHECK(logger.Snapshot(ogplay::base::LogLevel::warn, "runtime.dexvm.override").size() == 2);
         for (const auto& warning : warnings) {
             CHECK(logger.SuppressedCount(warning.category, warning.message) == 1);
         }
@@ -654,7 +654,7 @@ TEST_CASE("DVM-234 idle production root cannot be borrowed for foreign GC cleanu
 TEST_CASE("DVM-260 provider exhaustion still constructs catchable OOME from protected reserve") {
     WithEachBackend([](InterpreterConfig config) {
         ogplay::memory::AddressSpace memory;
-        ogplay::core::CapabilityLedger ledger;
+        ogplay::base::CapabilityLedger ledger;
         JavaPayloadLimits limits;
         limits.committed_limit_bytes = 16384;
         GuestJavaPayloadProvider provider(memory, ledger, limits);

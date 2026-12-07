@@ -315,7 +315,7 @@ Android MessageQueue 的队列等待由此在 VM 线程回收时展开。
   `annotation_runtime.cpp` 物化受限注解实例与成员取值。
 - intrinsic：`intrinsics/catalog.cpp` 显式聚合固定 family TU；每类唯一声明函数与实现同址（命名规则见 intrinsics MODULE）。
   禁止静态自注册、misc 巨石、空 handler、平台事实反向依赖。
-- 依赖仅指向 core/loader/runtime-jni；平台 provider 经注入获得。guest 输入全部受检，未实现必须
+- 依赖仅指向 base/loader/runtime-jni；平台 provider 经注入获得。guest 输入全部受检，未实现必须
   记账并失败。缓存不得跨可能扩容操作保存 class/member 引用或 host pointer。
 - 固定 BootDex 类可按类显式准入其原版 native 声明到 guest JNI；准入不定义类或复制成员，
   未导出的符号仍明确失败。该机制用于 API 19 `NativeConverter`、校验和与压缩流 native，

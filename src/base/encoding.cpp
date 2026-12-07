@@ -1,9 +1,9 @@
-#include "ogplay/core/encoding.h"
+#include "ogplay/base/encoding.h"
 
 #include <algorithm>
 #include <array>
 
-namespace ogplay::core {
+namespace ogplay::base {
 namespace {
 
 [[nodiscard]] constexpr std::string_view Alphabet(
@@ -124,4 +124,4 @@ std::optional<std::vector<std::byte>> DecodeHex(const std::string_view input) {
     return output;
 }
 
-}  // namespace ogplay::core
+}  // namespace ogplay::base

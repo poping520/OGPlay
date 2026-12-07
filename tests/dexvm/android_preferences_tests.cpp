@@ -18,8 +18,8 @@
 #include <tuple>
 #include <vector>
 
-#include "ogplay/core/capability_ledger.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/capability_ledger.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/runtime/dexvm/access_flags.h"
 #include "ogplay/runtime/dexvm/class_linker.h"
 #include "ogplay/runtime/dexvm/class_loader_facade.h"
@@ -83,7 +83,7 @@ TEST_CASE("DVM-124 PreferenceManager default preferences share the Context store
             {VmValue::Ref(f.vm.NewStringUtf8("dobyear")), VmValue::Int(2010)}));
         const auto committed = f.On(editor, "commit", "()Z").AsInt();
         std::string persistence_log;
-        for (const auto& record : f.logger.Snapshot(ogplay::core::LogLevel::debug))
+        for (const auto& record : f.logger.Snapshot(ogplay::base::LogLevel::debug))
             persistence_log += f.logger.RenderText(record) + "\n";
         CHECK_MESSAGE(committed == 1, persistence_log);
         CHECK(f.On(prefs, "getInt", "(Ljava/lang/String;I)I",

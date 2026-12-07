@@ -33,7 +33,7 @@ android {
         }
         externalNativeBuild {
             cmake {
-                // ogplaycore's C++ API crosses shared libraries, so the STL must be shared too.
+                // ogplay_core's C++ API crosses shared libraries, so the STL must be shared too.
                 arguments += listOf(
                     "-DANDROID_STL=c++_shared",
                     "-DOGPLAY_BUILD_TESTS=OFF",

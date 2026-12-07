@@ -1,7 +1,7 @@
 # Android NDK boundary
 
 拥有 libandroid.so 的导出、进程内 opaque 对象及输入状态。只依赖 boundary services、
-memory、core/hal；VFS 和线程存活事实通过 AndroidLooperHooks 注入，不反向依赖 integration。
+memory、base/hal；VFS 和线程存活事实通过 AndroidLooperHooks 注入，不反向依赖 integration。
 
 ## APK Asset
 

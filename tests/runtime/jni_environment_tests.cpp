@@ -305,7 +305,7 @@ TEST_CASE("ADR-0153 pending diagnostics deduplicate slot thread and class and re
     REQUIRE(warnings.size() == 2);
     CHECK(warnings[0].guest_thread == 71);
     CHECK(std::get<std::string>(warnings[0].fields[0].value) == "NewStringUTF");
-    CHECK(std::get<ogplay::core::GuestAddress>(warnings[0].fields[2].value).value == 0x12345678);
+    CHECK(std::get<ogplay::base::GuestAddress>(warnings[0].fields[2].value).value == 0x12345678);
     env.ExceptionClear(71);
     const auto other = env.PublishLocalObject(71, {JniObjectDomain::host, 20});
     env.Throw(71, other);

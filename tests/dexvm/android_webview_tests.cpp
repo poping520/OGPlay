@@ -18,8 +18,8 @@
 #include <tuple>
 #include <vector>
 
-#include "ogplay/core/capability_ledger.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/capability_ledger.h"
+#include "ogplay/base/logger.h"
 #include "interpreter_backends.h"
 #include "ogplay/runtime/dexvm/access_flags.h"
 #include "ogplay/runtime/dexvm/class_linker.h"
@@ -197,7 +197,7 @@ TEST_CASE("View focus and WebView configuration keep real per-instance state") {
         CHECK(web_events == std::vector<std::string>{"started", "progress:100", "finished"});
         CHECK(string_result("getTitle") == "Local");
         const auto warnings = fixture.ledger.Warnings();
-        const auto warning_id = std::string(ogplay::core::kUiDegradedWarningPrefix) + "WebView.pageRendering";
+        const auto warning_id = std::string(ogplay::base::kUiDegradedWarningPrefix) + "WebView.pageRendering";
         CHECK(std::ranges::any_of(warnings,
                                   [&](const auto& warning) { return warning.id == warning_id && warning.count == 1; }));
 

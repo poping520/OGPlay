@@ -39,10 +39,10 @@ flowchart TD
     R --> C[CPU / memory]
     M --> H[HAL]
     C --> H
-    H --> K[core]
+    H --> K[base]
 ```
 
-图中上层组合下层能力。core 提供日志、账本和基本数据工具，HAL 隔离宿主平台接口；
+图中上层组合下层能力。base 提供日志、账本和基本数据工具，HAL 隔离宿主平台接口；
 memory 管理 guest 地址空间，CPU 执行指令，Loader 解析 APK、DEX、ELF 与资源格式。
 runtime 将这些机制连接成一个 Android 进程，session 决定其启动、推进和停止，
 frontend 则拥有宿主窗口、事件循环和用户交互。

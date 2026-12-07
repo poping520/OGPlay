@@ -1,7 +1,7 @@
 #include "catalog.h"
 #include "google_play_certificate.h"
 #include "rom_activity.h"
-#include "ogplay/core/encoding.h"
+#include "ogplay/base/encoding.h"
 
 #include <array>
 #include <algorithm>
@@ -100,7 +100,7 @@ std::string PseudoRandomBase64(std::uint64_t seed, std::size_t size) {
         for (std::size_t j = 0; j < 8 && i + j < size; ++j)
             bytes[i + j] = std::byte(word >> (8U * j));
     }
-    return core::EncodeBase64(bytes);
+    return base::EncodeBase64(bytes);
 }
 
 struct PlayLicensingAnswer final {
@@ -296,13 +296,13 @@ Decl Declare_local_PlayLicensingResponse_Class(const Context& context) {
                                                       dx::VmValue::Ref(dx::VmObjectRef{}), dx::VmValue::Int(1)});
             if (auto* logger = vm.Log()) {
                 logger->Write(
-                    delivered.AsInt() ? core::LogLevel::info : core::LogLevel::warn, "runtime.android.play_licensing",
+                    delivered.AsInt() ? base::LogLevel::info : base::LogLevel::warn, "runtime.android.play_licensing",
                     delivered.AsInt() ? "delivered LVL response" : "LVL listener declined response", {},
-                    {{"response_code", std::to_string(code)}}, {.mode = core::RateLimitMode::first_and_count});
+                    {{"response_code", std::to_string(code)}}, {.mode = base::RateLimitMode::first_and_count});
             }
         } catch (const dx::VmJavaThrow& error) {
             if (auto* logger = vm.Log())
-                logger->Write(core::LogLevel::warn, "runtime.android.play_licensing", error.message);
+                logger->Write(base::LogLevel::warn, "runtime.android.play_licensing", error.message);
         } catch (...) {
             recycle();
             throw;
@@ -393,10 +393,10 @@ void LogBilling(dx::Interpreter& vm, std::string_view component, const std::stri
     RecordGooglePlay(vm, "billing." + method + "=" + std::to_string(code));
     if (auto* logger = vm.Log())
         logger->Write(
-            core::LogLevel::info, "runtime.android.google_play",
+            base::LogLevel::info, "runtime.android.google_play",
             code == kBillingOk ? "Play billing answered" : "Play billing refused", {},
             {{"component", std::string(component)}, {"method", method}, {"response_code", std::to_string(code)}},
-            {.mode = core::RateLimitMode::first_and_count});
+            {.mode = base::RateLimitMode::first_and_count});
 }
 
 // Play Store's asynchronous IAB v2 answer to a request id, delivered to the app's BillingReceiver.
@@ -560,7 +560,7 @@ bool IsGooglePlayPackage(std::string_view package) noexcept {
 
 void RecordGooglePlay(dx::Interpreter& vm, std::string_view id) {
     if (auto* ledger = vm.Ledger())
-        ledger->RecordWarning(std::string(core::kGooglePlayWarningPrefix) + std::string(id), 0);
+        ledger->RecordWarning(std::string(base::kGooglePlayWarningPrefix) + std::string(id), 0);
 }
 
 void RecordAbsentGooglePlayService(dx::Interpreter& vm, dx::VmObjectRef intent) {
@@ -577,8 +577,8 @@ void RecordAbsentGooglePlayService(dx::Interpreter& vm, dx::VmObjectRef intent) 
         return;
     RecordGooglePlay(vm, "absent_service." + name);
     if (auto* logger = vm.Log())
-        logger->Write(core::LogLevel::info, "runtime.android.google_play", "Play service not provided", {},
-                      {{"service", name}}, {.mode = core::RateLimitMode::first_and_count});
+        logger->Write(base::LogLevel::info, "runtime.android.google_play", "Play service not provided", {},
+                      {{"service", name}}, {.mode = base::RateLimitMode::first_and_count});
 }
 
 dx::VmObjectRef CancelGooglePlayActivity(dx::Interpreter& vm, const Context& context,
@@ -588,9 +588,9 @@ dx::VmObjectRef CancelGooglePlayActivity(dx::Interpreter& vm, const Context& con
     RecordGooglePlay(vm, "activity." + kind);
     if (auto* logger = vm.Log())
         logger->Write(
-            core::LogLevel::info, "runtime.android.google_play", "user left Play activity", {},
+            base::LogLevel::info, "runtime.android.google_play", "user left Play activity", {},
             {{"kind", kind}, {"package", record.creator_package}, {"request_code", std::to_string(request_code)}},
-            {.mode = core::RateLimitMode::first_and_count});
+            {.mode = base::RateLimitMode::first_and_count});
     if (kind == kPlayMarketPurchase)
         SendMarketBillingResponse(vm, context, record.play_request_id, kBillingUserCanceled);
     if (kind != kPlayBillingPurchase) return dx::VmObjectRef{};
@@ -675,9 +675,9 @@ Decl Declare_local_GmsServiceBroker_Class(const Context& context) {
         static_cast<void>(CallAndroidMethod(vm, response, "recycle", "()V"));
         RecordGooglePlay(vm, "gms.sign_in_required");
         if (auto* logger = vm.Log())
-            logger->Write(core::LogLevel::info, "runtime.android.google_play", "Play services sign-in required", {},
+            logger->Write(base::LogLevel::info, "runtime.android.google_play", "Play services sign-in required", {},
                           {{"transaction", std::to_string(transaction)}, {"status", "SIGN_IN_REQUIRED"}},
-                          {.mode = core::RateLimitMode::first_and_count});
+                          {.mode = base::RateLimitMode::first_and_count});
         return dx::VmValue::Int(1);
     });
     return std::move(builder).Build();

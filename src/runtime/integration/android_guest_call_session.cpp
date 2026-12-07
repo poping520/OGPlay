@@ -7,7 +7,7 @@
 #include <array>
 #include <bit>
 #include <map>
-#include "ogplay/core/byte_order.h"
+#include "ogplay/base/byte_order.h"
 #include <condition_variable>
 #include <charconv>
 #include <cstddef>
@@ -229,7 +229,7 @@ struct ActiveGuestCall final {
 
 thread_local std::unordered_map<const void*, ActiveGuestCall> active_guest_calls;
 
-void WarnUnmappedArmExidx(core::Logger* logger, const std::string_view soname,
+void WarnUnmappedArmExidx(base::Logger* logger, const std::string_view soname,
                           const loader::Elf32LoadedModule& module) {
     if (logger == nullptr || !module.lifecycle.arm_exidx) return;
     const auto& exidx = *module.lifecycle.arm_exidx;
@@ -240,11 +240,11 @@ void WarnUnmappedArmExidx(core::Logger* logger, const std::string_view soname,
         const auto segment_start = static_cast<std::uint64_t>(segment.virtual_address.Value());
         if (start >= segment_start && end <= segment_start + segment.memory_size) return;
     }
-    logger->Write(core::LogLevel::warn, "runtime.native_library", "ARM EXIDX range is outside PT_LOAD memory", {},
+    logger->Write(base::LogLevel::warn, "runtime.native_library", "ARM EXIDX range is outside PT_LOAD memory", {},
                   {{"soname", std::string(soname)},
-                   {"exidx_address", core::GuestAddress{exidx.address.Value()}},
+                   {"exidx_address", base::GuestAddress{exidx.address.Value()}},
                    {"entry_count", static_cast<std::uint64_t>(exidx.entry_count)}},
-                  {.mode = core::RateLimitMode::none});
+                  {.mode = base::RateLimitMode::none});
 }
 
 [[nodiscard]] std::vector<GuestLifecycleModule>
@@ -937,12 +937,12 @@ public:
         jni_bindings.string_observer = [this](const JniGuestCallFrame& frame, const std::size_t bytes,
                                               const std::size_t units) {
             if (!logger_ || bytes < 1024U) return;
-            logger_->Write(core::LogLevel::info, "guest.jni_string", "long modified UTF-8 input accepted",
+            logger_->Write(base::LogLevel::info, "guest.jni_string", "long modified UTF-8 input accepted",
                            {.guest_thread = frame.thread_id},
-                           {{"pointer", core::GuestAddress{frame.registers[1]}},
+                           {{"pointer", base::GuestAddress{frame.registers[1]}},
                             {"encoded_bytes", static_cast<std::uint64_t>(bytes)},
                             {"utf16_units", static_cast<std::uint64_t>(units)},
-                            {"lr", core::GuestAddress{frame.link_register}}});
+                            {"lr", base::GuestAddress{frame.link_register}}});
         };
         jni_bindings.logger = logger_;
         BindJniGuestSlots(jni_dispatcher_, jni_bindings);
@@ -1069,7 +1069,7 @@ public:
         // CPU fault or prevent publication of its immutable diagnostic record.
         if (logger_) {
             try {
-                logger_->Write(core::LogLevel::error, "runtime.native_fault", "first guest native CPU fault",
+                logger_->Write(base::LogLevel::error, "runtime.native_fault", "first guest native CPU fault",
                                {.guest_thread = guest_thread},
                                {{"fault", std::string(native_fault_record_.data(), native_fault_record_size_)}});
             } catch (...) {
@@ -1675,10 +1675,10 @@ public:
         dynamic_link_handles_.push_back(std::move(state));
         const auto handle = dynamic_link_handles_.back().handle;
         if (logger_ && diagnostics_) {
-            logger_->Write(core::LogLevel::info, "guest.dlopen", "linker metadata view opened",
+            logger_->Write(base::LogLevel::info, "guest.dlopen", "linker metadata view opened",
                            {.guest_thread = thread_id},
-                           {{"library", library}, {"handle", core::GuestAddress{handle.Value()}}},
-                           {.mode = core::RateLimitMode::none});
+                           {{"library", library}, {"handle", base::GuestAddress{handle.Value()}}},
+                           {.mode = base::RateLimitMode::none});
         }
         return handle.Value();
     }
@@ -1789,14 +1789,14 @@ public:
                 std::ranges::min(module.load_ranges, {}, [](const auto& range) { return range.Start(); }).Start();
             const auto destination = address_space_.PreflightWrite({output, 16}, tid);
             std::array<std::byte, 16> data{};
-            core::WriteLittleEndian(std::span{data}, 0, InternLinkerName(module_paths_.at(module.name)).Value());
-            core::WriteLittleEndian(std::span{data}, 4, base.Value());
+            base::WriteLittleEndian(std::span{data}, 0, InternLinkerName(module_paths_.at(module.name)).Value());
+            base::WriteLittleEndian(std::span{data}, 4, base.Value());
             for (const auto& symbol : module.symbols.symbols) {
                 if (symbol.section_index == 0 || symbol.name.empty()) continue;
                 const auto start = static_cast<std::uint64_t>(module.load_bias.Value()) + symbol.value.Value();
                 if (address.Value() < start || address.Value() - start >= symbol.size) continue;
-                core::WriteLittleEndian(std::span{data}, 8, InternLinkerName(symbol.name).Value());
-                core::WriteLittleEndian(std::span{data}, 12, static_cast<std::uint32_t>(start));
+                base::WriteLittleEndian(std::span{data}, 8, InternLinkerName(symbol.name).Value());
+                base::WriteLittleEndian(std::span{data}, 12, static_cast<std::uint32_t>(start));
                 break;
             }
             address_space_.WritePrevalidated(destination, data);
@@ -2038,7 +2038,7 @@ public:
         if (logger_) {
             const auto allocations = arrays_.AllocationStatistics();
             const auto backing = array_payload_.Statistics();
-            logger_->Write(core::LogLevel::info, "runtime.java_payload", "primitive allocation summary", {},
+            logger_->Write(base::LogLevel::info, "runtime.java_payload", "primitive allocation summary", {},
                            {{"live_bytes", allocations.live_bytes},
                             {"pin_count", allocations.pin_count},
                             {"pinned_arrays", allocations.pinned_arrays},
@@ -2054,22 +2054,22 @@ public:
                             {"emergency_peak_bytes", backing.emergency_peak_bytes}});
             for (const auto& size_class : array_payload_.SizeClassStatistics())
                 if (size_class.allocation_count)
-                    logger_->Write(core::LogLevel::info, "runtime.java_payload", "primitive size class utilization", {},
+                    logger_->Write(base::LogLevel::info, "runtime.java_payload", "primitive size class utilization", {},
                                    {{"slot_bytes", size_class.slot_bytes},
                                     {"slabs", size_class.slabs},
                                     {"total_slots", size_class.total_slots},
                                     {"live_slots", size_class.live_slots},
                                     {"allocations", size_class.allocation_count}},
-                                   {.mode = core::RateLimitMode::none});
+                                   {.mode = base::RateLimitMode::none});
             for (std::size_t kind = 0; kind < allocations.allocations.size(); ++kind)
                 for (std::size_t bucket = 0; bucket < allocations.allocations[kind].size(); ++bucket)
                     if (const auto count = allocations.allocations[kind][bucket])
-                        logger_->Write(core::LogLevel::info, "runtime.java_payload", "primitive allocation histogram",
+                        logger_->Write(base::LogLevel::info, "runtime.java_payload", "primitive allocation histogram",
                                        {},
                                        {{"kind", static_cast<std::uint64_t>(kind)},
                                         {"length_bucket", static_cast<std::uint64_t>(bucket)},
                                         {"count", count}},
-                                       {.mode = core::RateLimitMode::none});
+                                       {.mode = base::RateLimitMode::none});
         }
         if (detached != JniStatus::ok && !failure) {
             failure =
@@ -2080,16 +2080,16 @@ public:
 
     void LogGuestIo(const GuestIoRecord& record) {
         if (logger_ == nullptr) return;
-        auto level = record.stream == GuestIoStream::stderr_stream ? core::LogLevel::error : core::LogLevel::info;
+        auto level = record.stream == GuestIoStream::stderr_stream ? base::LogLevel::error : base::LogLevel::info;
         std::size_t begin{};
         std::string tag;
         if (record.stream == GuestIoStream::android_log && !record.payload.empty()) {
             const auto priority = std::to_integer<std::uint8_t>(record.payload.front());
-            level = priority >= 7U   ? core::LogLevel::fatal
-                    : priority >= 6U ? core::LogLevel::error
-                    : priority >= 5U ? core::LogLevel::warn
-                    : priority >= 4U ? core::LogLevel::info
-                                     : core::LogLevel::debug;
+            level = priority >= 7U   ? base::LogLevel::fatal
+                    : priority >= 6U ? base::LogLevel::error
+                    : priority >= 5U ? base::LogLevel::warn
+                    : priority >= 4U ? base::LogLevel::info
+                                     : base::LogLevel::debug;
             begin = 1U;
             while (begin < record.payload.size() && record.payload[begin] != std::byte{}) {
                 tag.push_back(static_cast<char>(std::to_integer<unsigned char>(record.payload[begin++])));
@@ -2218,7 +2218,7 @@ public:
                 } else {
                     return;
                 }
-                logger_->Write(core::LogLevel::info, "guest.device_io", "native device syscall result",
+                logger_->Write(base::LogLevel::info, "guest.device_io", "native device syscall result",
                                {.guest_thread = frame.thread_id},
                                {{"path", path},
                                 {"syscall", static_cast<std::uint64_t>(frame.number)},
@@ -2228,7 +2228,7 @@ public:
                                                                                            : 0)},
                                 {"requested", static_cast<std::uint64_t>(frame.number == 3 ? frame.arguments[2] : 0)},
                                 {"result", static_cast<std::int64_t>(result)}},
-                               {.mode = core::RateLimitMode::none});
+                               {.mode = base::RateLimitMode::none});
             } catch (const std::exception&) {
                 // The syscall outcome remains authoritative.
             }
@@ -2254,17 +2254,17 @@ public:
                                             fd ? filesystem_->TryDescriptorNode(*fd) : std::nullopt);
                 if (logger_ && frame.number == 192 && frame.arguments[3] == 0x32) {
                     const auto pending = environment_.IsThreadAttached(frame.thread_id)
-                                             ? core::FieldValue{environment_.ExceptionCheck(frame.thread_id)}
-                                             : core::FieldValue{std::string{"unattached"}};
-                    logger_->Write(core::LogLevel::info, "guest.mmap_fixed", "anonymous fixed mapping result",
+                                             ? base::FieldValue{environment_.ExceptionCheck(frame.thread_id)}
+                                             : base::FieldValue{std::string{"unattached"}};
+                    logger_->Write(base::LogLevel::info, "guest.mmap_fixed", "anonymous fixed mapping result",
                                    {.guest_thread = frame.thread_id},
-                                   {{"address", core::GuestAddress{frame.arguments[0]}},
+                                   {{"address", base::GuestAddress{frame.arguments[0]}},
                                     {"length", static_cast<std::uint64_t>(frame.arguments[1])},
                                     {"protection", static_cast<std::uint64_t>(frame.arguments[2])},
                                     {"flags", static_cast<std::uint64_t>(frame.arguments[3])},
                                     {"result", static_cast<std::int64_t>(outcome.return_value)},
                                     {"pending_exception", pending}},
-                                   {.mode = core::RateLimitMode::none});
+                                   {.mode = base::RateLimitMode::none});
                 }
             });
         }
@@ -2319,7 +2319,7 @@ public:
         } catch (const std::exception& error) {
             ledger_.RecordUnimplemented("asset.archive_directory_mapping", 0);
             if (logger_)
-                logger_->Write(core::LogLevel::warn, "runtime.asset", "APK central directory mapping skipped", {},
+                logger_->Write(base::LogLevel::warn, "runtime.asset", "APK central directory mapping skipped", {},
                                {{"path", std::string(path)}, {"reason", std::string(error.what())}});
         }
         if (fd >= 0) filesystem_->Close(fd);
@@ -2845,7 +2845,7 @@ public:
 
     std::shared_ptr<debug::DiagnosticState> Diagnostics() const { return diagnostics_; }
 
-    std::optional<core::GpuStats> TryStats() const { return boundary_.TryStats(); }
+    std::optional<base::GpuStats> TryStats() const { return boundary_.TryStats(); }
 
     bool IsNativeThreadWaiting(std::uint64_t thread) const {
         const auto snapshot = futex_table_.TrySnapshot();
@@ -2869,19 +2869,19 @@ public:
         return execution_context_->TrySnapshot();
     }
 
-    core::GpuStats Stats() const { return boundary_.Stats(); }
+    base::GpuStats Stats() const { return boundary_.Stats(); }
 
-    std::vector<core::GpuRenderTarget> RenderTargets() const { return boundary_.RenderTargets(); }
+    std::vector<base::GpuRenderTarget> RenderTargets() const { return boundary_.RenderTargets(); }
 
-    std::vector<core::CapabilityWarningHit> CapabilityWarnings() const { return ledger_.Warnings(); }
+    std::vector<base::CapabilityWarningHit> CapabilityWarnings() const { return ledger_.Warnings(); }
 
-    core::GpuCapabilities Capabilities() const { return boundary_.Capabilities(); }
+    base::GpuCapabilities Capabilities() const { return boundary_.Capabilities(); }
 
-    std::vector<core::GpuTraceEntry> Trace(const std::string_view filter, const std::size_t limit) const {
+    std::vector<base::GpuTraceEntry> Trace(const std::string_view filter, const std::size_t limit) const {
         return boundary_.Trace(filter, limit);
     }
 
-    std::optional<std::vector<core::GpuTraceEntry>> TryGlesTrace(const std::size_t limit) const {
+    std::optional<std::vector<base::GpuTraceEntry>> TryGlesTrace(const std::size_t limit) const {
         return boundary_.TryTrace(limit);
     }
 
@@ -2961,7 +2961,7 @@ private:
     memory::CheckedMemoryBus memory_bus_{address_space_};
     AndroidBoundaryHle boundary_;
     GuestJniAbi guest_jni_;
-    core::CapabilityLedger ledger_;
+    base::CapabilityLedger ledger_;
     // Outlives the dispatcher handlers that reference it; ~Impl() stops its
     // command threads once guest threads have stopped.
     std::unique_ptr<VirtualProcessKernel> virtual_processes_;
@@ -3016,7 +3016,7 @@ private:
     std::unique_ptr<hal::HostNetwork> host_network_;
     std::unique_ptr<net::GuestNetworkStack> network_;
     std::int64_t wall_epoch_millis_{kAndroidWallEpochMillis};
-    core::Logger* logger_{};
+    base::Logger* logger_{};
     std::shared_ptr<const GuestProcessEnvironment> initial_environment_;
     std::unique_ptr<FrameworkDirectAssetHle> direct_assets_;
     std::unique_ptr<GuestCloneThreadRuntime> clone_runtime_;
@@ -3555,28 +3555,28 @@ std::shared_ptr<debug::DiagnosticState> AndroidGuestProcess::Diagnostics() const
     return impl_->Diagnostics();
 }
 
-core::GpuStats AndroidGuestProcess::Stats() const {
+base::GpuStats AndroidGuestProcess::Stats() const {
     return impl_->Stats();
 }
 
-std::vector<core::GpuRenderTarget> AndroidGuestProcess::RenderTargets() const {
+std::vector<base::GpuRenderTarget> AndroidGuestProcess::RenderTargets() const {
     return impl_->RenderTargets();
 }
 
-std::vector<core::CapabilityWarningHit> AndroidGuestProcess::CapabilityWarnings() const {
+std::vector<base::CapabilityWarningHit> AndroidGuestProcess::CapabilityWarnings() const {
     return impl_->CapabilityWarnings();
 }
 
-core::GpuCapabilities AndroidGuestProcess::Capabilities() const {
+base::GpuCapabilities AndroidGuestProcess::Capabilities() const {
     return impl_->Capabilities();
 }
 
-std::vector<core::GpuTraceEntry> AndroidGuestProcess::Trace(const std::string_view filter,
+std::vector<base::GpuTraceEntry> AndroidGuestProcess::Trace(const std::string_view filter,
                                                             const std::size_t limit) const {
     return impl_->Trace(filter, limit);
 }
 
-std::optional<std::vector<core::GpuTraceEntry>> AndroidGuestProcess::TryGlesTrace(const std::size_t limit) const {
+std::optional<std::vector<base::GpuTraceEntry>> AndroidGuestProcess::TryGlesTrace(const std::size_t limit) const {
     return impl_->TryGlesTrace(limit);
 }
 
@@ -3909,26 +3909,26 @@ std::shared_ptr<debug::DiagnosticState> AndroidGuestCallSession::Diagnostics() c
     return process_->Diagnostics();
 }
 
-core::GpuStats AndroidGuestCallSession::Stats() const {
+base::GpuStats AndroidGuestCallSession::Stats() const {
     return process_->Stats();
 }
 
-std::vector<core::GpuRenderTarget> AndroidGuestCallSession::RenderTargets() const {
+std::vector<base::GpuRenderTarget> AndroidGuestCallSession::RenderTargets() const {
     return process_->RenderTargets();
 }
 
-core::GpuCapabilities AndroidGuestCallSession::Capabilities() const {
+base::GpuCapabilities AndroidGuestCallSession::Capabilities() const {
     return process_->Capabilities();
 }
 
-std::vector<core::GpuTraceEntry> AndroidGuestCallSession::Trace(std::string_view filter, std::size_t limit) const {
+std::vector<base::GpuTraceEntry> AndroidGuestCallSession::Trace(std::string_view filter, std::size_t limit) const {
     return process_->Trace(filter, limit);
 }
 
 }  // namespace ogplay::runtime
 
 namespace ogplay::runtime {
-std::optional<core::GpuStats> AndroidGuestProcess::TryStats() const {
+std::optional<base::GpuStats> AndroidGuestProcess::TryStats() const {
     return impl_->TryStats();
 }
 

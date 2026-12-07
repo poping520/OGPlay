@@ -5,8 +5,8 @@
 #include "ogplay/runtime/common/guest_address_layout.h"
 #include "ogplay/runtime/debug/stall_diagnostics.h"
 
-#include "ogplay/core/perf_counters.h"
-#include "ogplay/core/text.h"
+#include "ogplay/base/perf_counters.h"
+#include "ogplay/base/text.h"
 #include "ogplay/hal/clock.h"
 #include "ogplay/runtime/jni/jni_utf.h"
 #include "ogplay/runtime/dexvm/reflection.h"
@@ -388,8 +388,8 @@ void RegisterAndroidOwnerAttachedStateTable(dx::Interpreter& vm, const std::shar
 class DexVmGuestBridge::Impl final {
 public:
     AndroidGuestCallSession* session{};
-    core::CapabilityLedger* ledger{};
-    core::Logger* logger{};
+    base::CapabilityLedger* ledger{};
+    base::Logger* logger{};
     DexVmBridgeConfig config;
     std::shared_ptr<DexVmAndroidContext> android_context;
     bool owns_process_memory_reader{};
@@ -1351,7 +1351,7 @@ public:
                     rendered +=
                         " | at " + entry.class_descriptor + "." + entry.method_name + " pc " + std::to_string(entry.pc);
                 }
-                logger->Write(core::LogLevel::warn, "runtime.dexvm", rendered);
+                logger->Write(base::LogLevel::warn, "runtime.dexvm", rendered);
             }
             const auto throwable = PublishLocal(outcome.exception, invocation.thread_id);
             session->Environment().Throw(invocation.thread_id, throwable);
@@ -1559,8 +1559,8 @@ public:
             std::uint64_t start;
 
             ~NativeTiming() {
-                core::PerfAdd(core::PerfCounter::native_calls);
-                core::PerfAdd(core::PerfCounter::native_call_ns, hal::Clock::SteadyTimestampNs() - start);
+                base::PerfAdd(base::PerfCounter::native_calls);
+                base::PerfAdd(base::PerfCounter::native_call_ns, hal::Clock::SteadyTimestampNs() - start);
             }
         };
         try {
@@ -1633,7 +1633,7 @@ public:
                                                                pending->modified_utf8_message.end());
                 throw dx::VmJavaThrow{
                     linker.Class(type).descriptor,
-                    core::Utf16ToUtf8(DecodeJniModifiedUtf8(encoded), core::InvalidUtf16Policy::replace).value()};
+                    base::Utf16ToUtf8(DecodeJniModifiedUtf8(encoded), base::InvalidUtf16Policy::replace).value()};
             }
             const auto existing = model->FromIdentity(pending->throwable);
             throw dx::VmJavaThrow{linker.Class(model->ObjectClass(existing)).descriptor, {}, existing};
@@ -1669,7 +1669,7 @@ public:
 DexVmGuestBridge::DexVmGuestBridge(AndroidGuestCallSession& session, std::vector<std::uint8_t> dex_bytes,
                                    const std::span<const dexvm::IntrinsicClassDecl> platform_catalog,
                                    const std::shared_ptr<DexVmAndroidContext>& android_context,
-                                   core::CapabilityLedger& ledger, core::Logger* logger, const DexVmBridgeConfig config,
+                                   base::CapabilityLedger& ledger, base::Logger* logger, const DexVmBridgeConfig config,
                                    std::vector<std::vector<std::uint8_t>> boot_dex_files)
     : impl_(std::make_unique<Impl>()) {
     impl_->session = &session;
@@ -1685,7 +1685,7 @@ DexVmGuestBridge::DexVmGuestBridge(AndroidGuestCallSession& session, std::vector
         legacy_jni_references,
         [logger, target_sdk](const std::uint64_t thread, const JniReference reference, const JniObjectIdentity object) {
             if (logger == nullptr) return;
-            logger->Write(core::LogLevel::warn, "runtime.jni.legacy_reference",
+            logger->Write(base::LogLevel::warn, "runtime.jni.legacy_reference",
                           "APK is using Android's targetSdk <= 13 legacy JNI direct-"
                           "reference compatibility; retaining a local reference past "
                           "its native call violates modern JNI rules",
@@ -1693,7 +1693,7 @@ DexVmGuestBridge::DexVmGuestBridge(AndroidGuestCallSession& session, std::vector
                           {{"target_sdk", static_cast<std::uint64_t>(target_sdk)},
                            {"reference", static_cast<std::uint64_t>(reference.Value())},
                            {"object", object.value}},
-                          {.mode = core::RateLimitMode::none});
+                          {.mode = base::RateLimitMode::none});
         });
 
     if (android_context) android_context->memory_snapshot = session.MemorySnapshot();
@@ -2151,7 +2151,7 @@ DexVmGuestBridge::DexVmGuestBridge(AndroidGuestCallSession& session, std::vector
             const auto snapshot = MakeVirtualPrivateProcessMemorySnapshot(
                 bridge_state->model->AllocatedBytes(), pages * (UINT64_C(1) << memory::kGuestPageBits));
             if (!logged && bridge_state->logger) {
-                bridge_state->logger->Write(core::LogLevel::info, "runtime.process_memory",
+                bridge_state->logger->Write(base::LogLevel::info, "runtime.process_memory",
                                             "using virtual-private-committed process memory model", {},
                                             {{"dalvik_pss_kib", static_cast<std::uint64_t>(snapshot.heaps[0][0])},
                                              {"other_pss_kib", static_cast<std::uint64_t>(snapshot.heaps[2][0])}});
@@ -2183,7 +2183,7 @@ DexVmGuestBridge::DexVmGuestBridge(AndroidGuestCallSession& session, std::vector
         auto& vm = *bridge_state->vm;
         const dx::VmExecutionLockScope guard(vm.ExecutionLock());
         const std::vector<std::uint8_t> encoded(message.begin(), message.end());
-        const auto utf8 = core::Utf16ToUtf8(DecodeJniModifiedUtf8(encoded), core::InvalidUtf16Policy::replace).value();
+        const auto utf8 = base::Utf16ToUtf8(DecodeJniModifiedUtf8(encoded), base::InvalidUtf16Policy::replace).value();
         JniReference result;
         vm.RunInExecutionContext(bridge_state->ContextForJniThread(thread), [&] {
             const auto object = vm.MakeThrowable(bridge_state->DexClassIdentity(type), utf8);
@@ -2325,7 +2325,7 @@ DexVmGuestBridge::DexVmGuestBridge(AndroidGuestCallSession& session, std::vector
 std::unique_ptr<dx::NativeCleanupScope> DexVmGuestBridge::EnterResourceCleanup() {
     class Scope final : public dx::NativeCleanupScope {
     public:
-        Scope(JniEnvironment& environment, const std::uint64_t thread, core::Logger* logger)
+        Scope(JniEnvironment& environment, const std::uint64_t thread, base::Logger* logger)
             : environment_(environment), thread_(thread), logger_(logger),
               original_(environment.ExceptionOccurred(thread)) {
             environment_.ExceptionClear(thread_);
@@ -2341,14 +2341,14 @@ std::unique_ptr<dx::NativeCleanupScope> DexVmGuestBridge::EnterResourceCleanup()
                     environment_.DeleteLocalRef(thread_, original_);
                 }
             } catch (const std::exception& error) {
-                if (logger_) logger_->Write(core::LogLevel::error, "runtime.dexvm.native_cleanup", error.what());
+                if (logger_) logger_->Write(base::LogLevel::error, "runtime.dexvm.native_cleanup", error.what());
             }
         }
 
     private:
         JniEnvironment& environment_;
         std::uint64_t thread_;
-        core::Logger* logger_;
+        base::Logger* logger_;
         JniReference original_;
     };
 
@@ -2387,7 +2387,7 @@ DexVmGuestBridge::~DexVmGuestBridge() {
             try {
                 bitmap.pixels->AbortLocks();
             } catch (const std::exception& error) {
-                if (impl_->logger) impl_->logger->Write(core::LogLevel::error, "runtime.bitmap_ndk", error.what());
+                if (impl_->logger) impl_->logger->Write(base::LogLevel::error, "runtime.bitmap_ndk", error.what());
             }
         }
         impl_->android_context->bitmap_lock_roots.clear();
@@ -2404,11 +2404,11 @@ DexVmGuestBridge::~DexVmGuestBridge() {
             impl_->vm->ReleaseGuestNativeResources(true);
         } catch (const dx::VmJavaThrow& error) {
             if (impl_->logger)
-                impl_->logger->Write(core::LogLevel::error, "runtime.dexvm.native_cleanup",
+                impl_->logger->Write(base::LogLevel::error, "runtime.dexvm.native_cleanup",
                                      error.descriptor + ": " + error.message);
         } catch (const std::exception& error) {
             if (impl_->logger)
-                impl_->logger->Write(core::LogLevel::error, "runtime.dexvm.native_cleanup", error.what());
+                impl_->logger->Write(base::LogLevel::error, "runtime.dexvm.native_cleanup", error.what());
         }
     }
     if (impl_->android_context) {

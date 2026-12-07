@@ -16,7 +16,7 @@
 
 #include "ogplay/gles/angle_frame.h"
 #include "ogplay/gles/angle_readback.h"
-#include "ogplay/core/capability_ledger.h"
+#include "ogplay/base/capability_ledger.h"
 #include "ogplay/gles/guest_transfer.h"
 #include "ogplay/memory/address_space.h"
 

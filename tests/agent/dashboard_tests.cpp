@@ -1,4 +1,4 @@
-#include "ogplay/core/perf_counters.h"
+#include "ogplay/base/perf_counters.h"
 #include <doctest/doctest.h>
 #include <atomic>
 #include <chrono>
@@ -10,26 +10,32 @@
 namespace {
 using namespace ogplay;
 using namespace ogplay::runtime;
-core::JsonDocument Parse(std::string_view text) {
-    core::JsonParseError error;
-    auto document = core::JsonDocument::ParseStrict(text, error);
+
+base::JsonDocument Parse(std::string_view text) {
+    base::JsonParseError error;
+    auto document = base::JsonDocument::ParseStrict(text, error);
     REQUIRE_MESSAGE(document.has_value(), error.message);
     return std::move(*document);
 }
-core::JsonValue At(core::JsonValue value, std::string_view key) {
+
+base::JsonValue At(base::JsonValue value, std::string_view key) {
     const auto member = value.Member(key);
     REQUIRE_MESSAGE(member.has_value(), key);
     return *member;
 }
-core::JsonDocument Call(agent::DashboardService& service, std::string_view method,
-                        std::string_view params = "{}") {
+
+base::JsonDocument Call(agent::DashboardService& service, std::string_view method, std::string_view params = "{}") {
     const auto arguments = Parse(params);
     const auto response = service.Request(method, arguments.Root());
     REQUIRE_MESSAGE(response.ok, response.json);
     return Parse(response.json);
 }
-core::JsonValue Result(const core::JsonDocument& document) { return At(document.Root(), "result"); }
-std::uint64_t Uint(core::JsonValue value, std::string_view key) {
+
+base::JsonValue Result(const base::JsonDocument& document) {
+    return At(document.Root(), "result");
+}
+
+std::uint64_t Uint(base::JsonValue value, std::string_view key) {
     const auto number = At(value, key).UnsignedInteger(); REQUIRE(number); return *number;
 }
 }
@@ -37,9 +43,13 @@ std::uint64_t Uint(core::JsonValue value, std::string_view key) {
 TEST_CASE("Dashboard closed RPC schemas reject invalid requests before providers") {
     unsigned calls{};
     agent::DashboardSources sources;
-    sources.gpu = [&]() -> std::optional<core::GpuStats> { ++calls; return core::GpuStats{}; };
+    sources.gpu = [&]() -> std::optional<base::GpuStats> {
+        ++calls;
+        return base::GpuStats{};
+    };
     auto dashboard = std::make_shared<agent::DashboardService>(sources);
-    core::CapabilityLedger ledger; core::Logger logger;
+    base::CapabilityLedger ledger;
+    base::Logger logger;
     hal::FixedStepClock clock{1000, 60000}; session::Session session{clock};
     agent::ControlService service{ledger, logger, session, nullptr, dashboard};
     agent::JsonRpcAdapter rpc{service};
@@ -81,11 +91,13 @@ TEST_CASE("Dashboard unavailable partial and structured sources preserve read-on
     state.presented_frame = 100U; state.successful_presents = 93U;
     control.Publish(state);
     REQUIRE(control.TryEnqueue(agent::McpSessionCommand::Type::step, 2));
-    core::Logger logger; core::CapabilityLedger ledger;
+    base::Logger logger;
+    base::CapabilityLedger ledger;
     ledger.RecordUnimplemented("test.missing", 0x1234);
-    logger.Write(core::LogLevel::info, "dash", "record", {91, 300, 4, 7}, {{"capability", std::string("test.missing")}});
+    logger.Write(base::LogLevel::info, "dash", "record", {91, 300, 4, 7},
+                 {{"capability", std::string("test.missing")}});
     agent::DashboardSources sources; sources.session = &control; sources.logger = &logger; sources.ledger = &ledger;
-    sources.gpu = []() -> std::optional<core::GpuStats> { return std::nullopt; };
+    sources.gpu = []() -> std::optional<base::GpuStats> { return std::nullopt; };
     sources.vfs = []() -> std::optional<VfsIoStatistics> { throw std::runtime_error("private provider error"); };
     agent::DashboardService service{sources};
     const auto document = Call(service, "dash.snapshot"); const auto result = Result(document);
@@ -114,7 +126,12 @@ TEST_CASE("Dashboard unavailable partial and structured sources preserve read-on
 
 TEST_CASE("Dashboard copies existing GPU VFS audio counters and honors section selection") {
     agent::DashboardSources sources; unsigned gpu_calls{};
-    sources.gpu = [&]() -> std::optional<core::GpuStats> { ++gpu_calls; core::GpuStats s; s.draws = 42; return s; };
+    sources.gpu = [&]() -> std::optional<base::GpuStats> {
+        ++gpu_calls;
+        base::GpuStats s;
+        s.draws = 42;
+        return s;
+    };
     sources.vfs = []() -> std::optional<VfsIoStatistics> { VfsIoStatistics s; s.backing_read_bytes = 123; return s; };
     sources.audio = []() -> std::optional<std::vector<AndroidAudioTrackDiagnosticSnapshot>> {
         AndroidAudioTrackDiagnosticSnapshot s; s.player = 9; s.underrun_count = 3; return std::vector{s};
@@ -205,7 +222,11 @@ TEST_CASE("Dashboard contended request returns without waiting for a provider") 
     std::promise<void> entered, release;
     auto released = release.get_future().share();
     agent::DashboardSources sources;
-    sources.gpu = [&]() -> std::optional<core::GpuStats> { entered.set_value(); released.wait(); return core::GpuStats{}; };
+    sources.gpu = [&]() -> std::optional<base::GpuStats> {
+        entered.set_value();
+        released.wait();
+        return base::GpuStats{};
+    };
     agent::DashboardService service{sources};
     auto first = std::async(std::launch::async, [&] { return service.Request("dash.snapshot"); });
     entered.get_future().wait();
@@ -219,14 +240,15 @@ TEST_CASE("Dashboard contended request returns without waiting for a provider") 
 }
 
 TEST_CASE("Dashboard bounded log copy retains typed fields and UTF8 without rendering") {
-    core::Logger logger{256};
+    base::Logger logger{256};
     for (unsigned i = 0; i < 140; ++i)
-        logger.Write(core::LogLevel::info, "bounded", std::to_string(i), {}, {}, {core::RateLimitMode::none});
+        logger.Write(base::LogLevel::info, "bounded", std::to_string(i), {}, {}, {base::RateLimitMode::none});
     const auto tail = logger.TrySnapshot(1000); REQUIRE(tail); REQUIRE(tail->size() == 128);
     CHECK(tail->front().message == "12"); CHECK(tail->back().message == "139");
-    std::vector<core::LogField> fields;
+    std::vector<base::LogField> fields;
     for (unsigned i = 0; i < 40; ++i) fields.push_back({"number_" + std::to_string(i), std::uint64_t{9007199254740993ULL}});
-    logger.Write(core::LogLevel::info, "bounded", std::string(511, 'a') + "中文", {}, fields, {core::RateLimitMode::none});
+    logger.Write(base::LogLevel::info, "bounded", std::string(511, 'a') + "中文", {}, fields,
+                 {base::RateLimitMode::none});
     const auto bounded = logger.TrySnapshot(1); REQUIRE(bounded); REQUIRE(bounded->size() == 1);
     CHECK(bounded->front().message.size() == 511); CHECK(bounded->front().fields.size() == 32);
     CHECK(std::get<std::uint64_t>(bounded->front().fields[0].value) == 9007199254740993ULL);
@@ -257,7 +279,9 @@ TEST_CASE("Dashboard counter events retain deltas and never invent frame or occu
     agent::DashboardSources sources; std::uint64_t collections=3;
     sources.dexvm = [&]() -> std::optional<runtime::dexvm::InterpreterSnapshot> { runtime::dexvm::InterpreterSnapshot s; s.stats.gc_collections=collections; s.heap_used=123; return s; };
     sources.audio = []() -> std::optional<std::vector<AndroidAudioTrackDiagnosticSnapshot>> { return std::vector<AndroidAudioTrackDiagnosticSnapshot>{{.player=9,.underrun_count=2}}; };
-    core::CapabilityLedger ledger; ledger.RecordUnimplemented("test.missing",123); sources.ledger=&ledger;
+    base::CapabilityLedger ledger;
+    ledger.RecordUnimplemented("test.missing", 123);
+    sources.ledger = &ledger;
     agent::DashboardService service(sources);
     auto first=Call(service,"dash.events",R"({"since_sequence":0})"); const auto values=At(Result(first),"events"); REQUIRE(values.Size()==3);
     const auto gc=*values.Element(0); CHECK(At(gc,"kind").String()=="gc"); CHECK(Uint(gc,"delta")==3);
@@ -279,7 +303,7 @@ TEST_CASE("Dashboard perf section publishes monotonic process counters") {
         return Uint(At(perf, "data"), "native_call_ns");
     };
     const auto before = read();
-    core::PerfAdd(core::PerfCounter::native_call_ns, 7U);
+    base::PerfAdd(base::PerfCounter::native_call_ns, 7U);
     CHECK(read() == before + 7U);
 }
 
@@ -298,7 +322,11 @@ TEST_CASE("Dashboard unpublished CPU samples are unavailable rather than zero") 
 
 TEST_CASE("Dashboard does not report zero for uninstrumented GL errors") {
     agent::DashboardSources sources; sources.gpu_errors_available = false;
-    sources.gpu = []() -> std::optional<core::GpuStats> { core::GpuStats stats; stats.gl_errors = 9; return stats; };
+    sources.gpu = []() -> std::optional<base::GpuStats> {
+        base::GpuStats stats;
+        stats.gl_errors = 9;
+        return stats;
+    };
     agent::DashboardService service(sources);
     const auto snapshot = Call(service, "dash.snapshot", R"({"sections":["gpu"]})");
     CHECK(At(At(At(Result(snapshot), "gpu"), "data"), "gl_errors").IsNull());

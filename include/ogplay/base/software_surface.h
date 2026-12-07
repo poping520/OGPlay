@@ -4,9 +4,9 @@
 #include <cstdint>
 #include <vector>
 
-#include "ogplay/core/frame_compare.h"
+#include "ogplay/base/frame_compare.h"
 
-namespace ogplay::core {
+namespace ogplay::base {
 
 struct Rgba8 {
     std::uint8_t red{};
@@ -38,4 +38,4 @@ private:
     std::vector<std::uint8_t> pixels_;
 };
 
-}  // namespace ogplay::core
+}  // namespace ogplay::base

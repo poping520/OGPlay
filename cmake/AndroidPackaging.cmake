@@ -1,8 +1,8 @@
 # Included from the project root on Android. SDLActivity loads ogplay_android and enters
 # SDL_main; Gradle packages every shared library beside it in the library output directory.
-target_link_libraries(ogplaycore PRIVATE ICU51::Host)
+target_link_libraries(ogplay_core PRIVATE ICU51::Host)
 add_library(ogplay_android SHARED src/frontend/android/main.cpp)
-target_link_libraries(ogplay_android PRIVATE ogplaycore log)
+target_link_libraries(ogplay_android PRIVATE ogplay_core log)
 target_link_options(ogplay_android PRIVATE "LINKER:--no-undefined")
 ogplay_set_project_warnings(ogplay_android)
 foreach(_ogplay_slim_option IN LISTS _ogplay_slim_link_options)
@@ -11,7 +11,7 @@ endforeach()
 
 # The launcher process (LauncherActivity) loads ogplay_launcher for the Web UI's rpc bridge.
 add_library(ogplay_launcher SHARED src/frontend/android/launcher.cpp)
-target_link_libraries(ogplay_launcher PRIVATE ogplay_launcher_rpc ogplaycore log)
+target_link_libraries(ogplay_launcher PRIVATE ogplay_launcher_rpc ogplay_core log)
 target_include_directories(ogplay_launcher PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_options(ogplay_launcher PRIVATE "LINKER:--no-undefined")
 ogplay_set_project_warnings(ogplay_launcher)
@@ -38,10 +38,10 @@ add_dependencies(ogplay_launcher ogplay_stage_android_webui)
 # Explicit debug-only native fixture; no guest APK or instrumentation runner.
 option(OGPLAY_ANDROID_WEBVIEW_SELFTEST "Build the Android host WebView fixture" OFF)
 if(OGPLAY_ANDROID_WEBVIEW_SELFTEST)
-    target_sources(ogplaycore PRIVATE
+    target_sources(ogplay_core PRIVATE
         tests/hal/android_webview_selftest.cpp
         tests/runtime/host_network_fixture.cpp)
-    target_link_libraries(ogplaycore PRIVATE OpenSSL::Host)
+    target_link_libraries(ogplay_core PRIVATE OpenSSL::Host)
     target_compile_definitions(ogplay_android PRIVATE OGPLAY_ANDROID_WEBVIEW_SELFTEST=1)
     add_executable(ogplay_android_webview_tests
         tests/test_main.cpp tests/gles/angle_frame_tests.cpp tests/runtime/webview_proxy_tests.cpp

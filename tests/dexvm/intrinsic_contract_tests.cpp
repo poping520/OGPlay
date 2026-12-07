@@ -27,8 +27,8 @@
 #include <utility>
 #include <vector>
 
-#include "ogplay/core/capability_ledger.h"
-#include "ogplay/core/text.h"
+#include "ogplay/base/capability_ledger.h"
+#include "ogplay/base/text.h"
 #include "ogplay/hal/clock.h"
 #include "ogplay/runtime/dexvm/access_flags.h"
 #include "ogplay/runtime/dexvm/class_linker.h"
@@ -309,7 +309,7 @@ TEST_CASE("DVM-94 method resolution cache is isolated by invoke kind") {
     const auto find_method_index = [&](const std::string_view wanted) {
         for (std::uint32_t index = 0; index < image.methods.size(); ++index) {
             const auto& text = image.strings[image.methods[index].name_string_index].value;
-            const auto name = ogplay::core::Utf16ToUtf8(text, ogplay::core::InvalidUtf16Policy::reject);
+            const auto name = ogplay::base::Utf16ToUtf8(text, ogplay::base::InvalidUtf16Policy::reject);
             if (!name.has_value()) {
                 FAIL("method name is not valid UTF-16");
                 return std::uint32_t{};

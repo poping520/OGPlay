@@ -63,7 +63,7 @@ TEST_CASE("ARM F_GETFL reports the shared VFS open description") {
 }
 
 TEST_CASE("ARM F_GETFL standard endpoints share write dup and close state") {
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
     ogplay::runtime::VirtualFileSystem vfs;
     ogplay::memory::AddressSpace memory;
@@ -121,7 +121,7 @@ TEST_CASE("ARM F_GETFL standard endpoints share write dup and close state") {
 }
 
 TEST_CASE("ARM dup2 dup3 and FD_CLOEXEC redirect standard endpoints") {
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
     ogplay::runtime::VirtualFileSystem vfs;
     ogplay::memory::AddressSpace memory;

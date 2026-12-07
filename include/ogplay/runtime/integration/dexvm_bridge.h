@@ -44,8 +44,8 @@ class DexVmGuestBridge final : public dexvm::NativeMethodBridge {
 public:
     DexVmGuestBridge(AndroidGuestCallSession& session, std::vector<std::uint8_t> dex_bytes,
                      std::span<const dexvm::IntrinsicClassDecl> platform_catalog,
-                     const std::shared_ptr<DexVmAndroidContext>& android_context, core::CapabilityLedger& ledger,
-                     core::Logger* logger, DexVmBridgeConfig config = {},
+                     const std::shared_ptr<DexVmAndroidContext>& android_context, base::CapabilityLedger& ledger,
+                     base::Logger* logger, DexVmBridgeConfig config = {},
                      std::vector<std::vector<std::uint8_t>> boot_dex_files = {});
     ~DexVmGuestBridge() override;
     DexVmGuestBridge(const DexVmGuestBridge&) = delete;

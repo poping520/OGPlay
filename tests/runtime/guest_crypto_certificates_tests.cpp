@@ -25,9 +25,9 @@
 #include <doctest/doctest.h>
 #include "ogplay/runtime/dexvm/reflection.h"
 
-#include "ogplay/core/capability_ledger.h"
-#include "ogplay/core/encoding.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/capability_ledger.h"
+#include "ogplay/base/encoding.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/hal/clock.h"
 #include "ogplay/loader/elf.h"
 #include "ogplay/runtime/dexvm/access_flags.h"
@@ -59,8 +59,8 @@ using namespace ogplay::test::native_library;
 TEST_CASE("DVM-171 failed unified crypto JNI initialization aborts process creation") {
     using namespace ogplay;
     runtime::VirtualFileSystem filesystem;
-    core::CapabilityLedger ledger;
-    core::Logger logger;
+    base::CapabilityLedger ledger;
+    base::Logger logger;
     std::vector<std::vector<std::byte>> contents;
     std::vector<runtime::BionicModuleSource> libraries;
     for (const auto name : {"libc.so", "libm.so", "libdl.so", "libstdc++.so", "libz.so", "libcrypto.so", "libssl.so"}) {
@@ -124,8 +124,8 @@ TEST_CASE("DVM-106 Certificate parses DER PEM and verifies RSA EC through host O
     for (const auto backend : ogplay::test::InterpreterBackends()) {
         CAPTURE(backend == InterpreterBackend::threaded ? "threaded" : "switch");
         runtime::VirtualFileSystem filesystem;
-        core::CapabilityLedger ledger;
-        core::Logger logger;
+        base::CapabilityLedger ledger;
+        base::Logger logger;
         std::vector<std::vector<std::byte>> contents;
         std::vector<runtime::BionicModuleSource> libraries;
         for (const auto name : {"libc.so", "libm.so", "libdl.so", "libstdc++.so", "libz.so", "libcrypto.so",
@@ -548,8 +548,8 @@ TEST_CASE("DVM-108/109 UUID MessageDigest and serialization use BootDex with hos
     for (const auto backend : ogplay::test::InterpreterBackends()) {
         CAPTURE(backend == InterpreterBackend::threaded ? "threaded" : "switch");
         runtime::VirtualFileSystem filesystem;
-        core::CapabilityLedger ledger;
-        core::Logger logger;
+        base::CapabilityLedger ledger;
+        base::Logger logger;
         std::vector<std::vector<std::byte>> contents;
         std::vector<runtime::BionicModuleSource> libraries;
         for (const auto name : {"libc.so", "libm.so", "libdl.so", "libstdc++.so", "libz.so", "libcrypto.so",

@@ -20,7 +20,9 @@ namespace ogplay::memory {
 class AddressSpace;
 }
 
-namespace ogplay::core { class Logger; }
+namespace ogplay::base {
+class Logger;
+}
 
 namespace ogplay::runtime {
 
@@ -32,8 +34,8 @@ inline constexpr std::array<std::string_view, 4> kGuestGlesExtensions{
 
 [[nodiscard]] std::vector<std::string_view> GuestGlesExtensions(gles::AngleFrame& frame);
 [[nodiscard]] std::vector<std::string_view> GuestGlesExtensions(std::string_view native_extensions);
-void LogCompressedTextureCapabilities(gles::AngleFrame& frame, core::Logger* logger);
-[[nodiscard]] gles::EglContextTrace EglContextLogging(core::Logger* logger, std::string_view purpose) noexcept;
+void LogCompressedTextureCapabilities(gles::AngleFrame& frame, base::Logger* logger);
+[[nodiscard]] gles::EglContextTrace EglContextLogging(base::Logger* logger, std::string_view purpose) noexcept;
 
 // GL_VENDOR / GL_RENDERER the guest reads (device preset); empty keeps ANGLE's value.
 struct GuestGlIdentity final {

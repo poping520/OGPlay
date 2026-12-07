@@ -1,9 +1,9 @@
 #include "dexvm/boot_dex.h"
-#include "ogplay/core/byte_order.h"
+#include "ogplay/base/byte_order.h"
 #include <thread>
 #include <atomic>
 #include "resources_test_support.h"
-#include "ogplay/core/text.h"
+#include "ogplay/base/text.h"
 #include "ogplay/loader/dex_class_data.h"
 #include "ogplay/loader/dex_code.h"
 #include <doctest/doctest.h>
@@ -15,7 +15,7 @@ TEST_CASE("resources core table accepts aapt2 type-spec res1 and rejects sparse 
     const std::array entries{Entry{.id = 0x7f040000, .name = "marker", .value = {0x10, 42}, .bag = {}, .config = {}}};
     auto bytes = ResourceTable(entries);
     const auto find_chunk = [&](std::uint16_t kind) {
-        using namespace ogplay::core;
+        using namespace ogplay::base;
         const auto package = 12U + ReadLittleEndian<std::uint32_t>(std::span{bytes}, 16);
         auto offset = package + 284U;
         while (offset < bytes.size() && ReadLittleEndian<std::uint16_t>(std::span{bytes}, offset) != kind)
@@ -47,8 +47,8 @@ TEST_CASE("resources core table round trips every public android R constant in t
             if ((f.access_flags & 0x19) != 0x19) continue;
             auto& field = dex.fields[f.field_index];
             if (dex.types[field.type_index].descriptor != "I") continue;
-            auto name = *ogplay::core::Utf16ToUtf8(dex.strings[field.name_string_index].value,
-                                                   ogplay::core::InvalidUtf16Policy::reject);
+            auto name = *ogplay::base::Utf16ToUtf8(dex.strings[field.name_string_index].value,
+                                                   ogplay::base::InvalidUtf16Policy::reject);
             REQUIRE(i < values.size());
             if (type == "style") std::replace(name.begin(), name.end(), '_', '.');
             auto id = static_cast<std::uint32_t>(values[i].integral);
@@ -266,10 +266,10 @@ TEST_CASE("resources core validates entries once per type chunk on first access"
                           Entry{.id = 0x7f020000, .name = "second", .value = {16, 9}}};
     auto bytes = ResourceTable(rows);
     const auto read16 = [&](std::size_t at) {
-        return ogplay::core::ReadLittleEndian<std::uint16_t>(std::span<const std::byte>(bytes), at);
+        return ogplay::base::ReadLittleEndian<std::uint16_t>(std::span<const std::byte>(bytes), at);
     };
     const auto read32 = [&](std::size_t at) {
-        return ogplay::core::ReadLittleEndian<std::uint32_t>(std::span<const std::byte>(bytes), at);
+        return ogplay::base::ReadLittleEndian<std::uint32_t>(std::span<const std::byte>(bytes), at);
     };
     const auto package = 12U + read32(16);
     auto chunk = package + read16(package + 2);

@@ -61,8 +61,8 @@ function(ogplay_stage_ffmpeg_runtime target)
     endif()
 endfunction()
 
-ogplay_stage_angle_runtime(ogplaycore)
-ogplay_stage_ffmpeg_runtime(ogplaycore)
+ogplay_stage_angle_runtime(ogplay_core)
+ogplay_stage_ffmpeg_runtime(ogplay_core)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ogplay_stage_angle_runtime(ogplay-cli)
     ogplay_stage_ffmpeg_runtime(ogplay-cli)
@@ -75,11 +75,11 @@ set(OGPLAY_DATA_DIRECTORIES profiles devices android branding)
 # seeds them into the library while the show_demo_games setting is on.
 set(OGPLAY_DEMO_APKS "${CMAKE_CURRENT_SOURCE_DIR}/samples/sweetshop/out/ogplay-sweetshop.apk")
 # Android stages data for Gradle's assets instead of beside the packaged libraries.
-set(OGPLAY_RUNTIME_DATA_DIR "" CACHE PATH "Staged runtime data directory; empty places it beside ogplaycore")
+set(OGPLAY_RUNTIME_DATA_DIR "" CACHE PATH "Staged runtime data directory; empty places it beside ogplay_core")
 if(OGPLAY_RUNTIME_DATA_DIR)
     set(_ogplay_data_root "${OGPLAY_RUNTIME_DATA_DIR}")
 else()
-    set(_ogplay_data_root "$<TARGET_FILE_DIR:ogplaycore>/data")
+    set(_ogplay_data_root "$<TARGET_FILE_DIR:ogplay_core>/data")
 endif()
 set(_ogplay_stage_data_commands)
 foreach(_data_directory IN LISTS OGPLAY_DATA_DIRECTORIES)
@@ -124,7 +124,7 @@ if(OGPLAY_BUILD_GUI OR
         list(APPEND _ogplay_webui_commands
             COMMAND ${CMAKE_COMMAND} -E copy_directory
                 "${CMAKE_CURRENT_SOURCE_DIR}/data/webui/${_part}"
-                "$<TARGET_FILE_DIR:ogplaycore>/data/webui/${_part}")
+                "$<TARGET_FILE_DIR:ogplay_core>/data/webui/${_part}")
         install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/data/webui/${_part}"
             DESTINATION ${CMAKE_INSTALL_BINDIR}/data/webui COMPONENT Runtime)
     endforeach()
@@ -142,10 +142,10 @@ if(OGPLAY_BUILD_GUI OR
 endif()
 if(TARGET ogplay AND APPLE)
     # Complete and ad-hoc sign OGPlay.app on every build so the bundle never lags
-    # ogplaycore or the staged payload; it is self-contained and runs from any directory.
+    # ogplay_core or the staged payload; it is self-contained and runs from any directory.
     set(_ogplay_app "$<TARGET_BUNDLE_DIR:ogplay>")
     set(_ogplay_frameworks
-        "$<TARGET_FILE:ogplaycore>" "$<TARGET_SONAME_FILE:SDL3::SDL3>" "$<TARGET_FILE:ogplay_7z>"
+        "$<TARGET_FILE:ogplay_core>" "$<TARGET_SONAME_FILE:SDL3::SDL3>" "$<TARGET_FILE:ogplay_7z>"
         "${OGPLAY_ANGLE_RUNTIME_DIR}/libEGL.dylib" "${OGPLAY_ANGLE_RUNTIME_DIR}/libGLESv2.dylib"
         "${OGPLAY_FFMPEG_RUNTIME}")
     add_custom_target(ogplay_bundle ALL
@@ -153,19 +153,19 @@ if(TARGET ogplay AND APPLE)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_ogplay_frameworks} "${_ogplay_app}/Contents/Frameworks"
         COMMAND ${CMAKE_COMMAND} -E remove_directory "${_ogplay_app}/Contents/Resources/data"
         COMMAND ${CMAKE_COMMAND} -E copy_directory
-            "$<TARGET_FILE_DIR:ogplaycore>/data" "${_ogplay_app}/Contents/Resources/data"
+            "$<TARGET_FILE_DIR:ogplay_core>/data" "${_ogplay_app}/Contents/Resources/data"
         COMMAND ${CMAKE_COMMAND} "-DDATA_ROOT=${_ogplay_app}/Contents/Resources/data"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PruneRuntimeData.cmake"
         COMMAND codesign --force --sign - --timestamp=none "${_ogplay_app}"
         COMMAND codesign --verify --strict --deep "${_ogplay_app}"
         COMMENT "Assembling and ad-hoc signing OGPlay.app"
         VERBATIM)
-    add_dependencies(ogplay_bundle ogplay ogplaycore ogplay_stage_data ogplay_stage_webui)
+    add_dependencies(ogplay_bundle ogplay ogplay_core ogplay_stage_data ogplay_stage_webui)
     install(TARGETS ogplay BUNDLE DESTINATION . COMPONENT Runtime)
 elseif(TARGET ogplay)
     install(TARGETS ogplay RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT Runtime)
 endif()
-install(TARGETS ogplaycore ogplay-cli ogplay_7z
+install(TARGETS ogplay_core ogplay-cli ogplay_7z
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT Runtime
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT Runtime
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT Development)

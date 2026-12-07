@@ -2,8 +2,8 @@
 
 #include "ogplay/agent/coordinate_overlay.h"
 #include "ogplay/agent/mcp_session_control.h"
-#include "ogplay/core/json.h"
-#include "ogplay/core/encoding.h"
+#include "ogplay/base/json.h"
+#include "ogplay/base/encoding.h"
 
 #include <limits>
 #include <optional>
@@ -41,16 +41,16 @@ void ValidateFrame(const FrameSnapshot& frame) {
     }
 }
 
-void AddRpcId(core::JsonWriter& writer, const core::JsonWriter::Value envelope,
-              const std::optional<core::JsonValue> id) {
+void AddRpcId(base::JsonWriter& writer, const base::JsonWriter::Value envelope,
+              const std::optional<base::JsonValue> id) {
     if (id.has_value())
         writer.Add(envelope, "id", writer.Copy(*id));
     else
         writer.AddNull(envelope, "id");
 }
 
-std::string RpcError(const std::optional<core::JsonValue> id, const int code, const std::string_view message) {
-    core::JsonWriter writer;
+std::string RpcError(const std::optional<base::JsonValue> id, const int code, const std::string_view message) {
+    base::JsonWriter writer;
     const auto envelope = writer.Object();
     writer.AddString(envelope, "jsonrpc", "2.0");
     AddRpcId(writer, envelope, id);
@@ -62,8 +62,8 @@ std::string RpcError(const std::optional<core::JsonValue> id, const int code, co
 }
 
 template <typename BuildResult>
-std::string RpcResult(const core::JsonValue id, BuildResult&& build_result) {
-    core::JsonWriter writer;
+std::string RpcResult(const base::JsonValue id, BuildResult&& build_result) {
+    base::JsonWriter writer;
     const auto envelope = writer.Object();
     writer.AddString(envelope, "jsonrpc", "2.0");
     writer.Add(envelope, "id", writer.Copy(id));
@@ -109,7 +109,7 @@ EncodedFrame EncodeFrame(const FrameSnapshot& frame, const CaptureFormat format)
     return {std::move(output.bytes), "jpeg", "image/jpeg"};
 }
 
-core::JsonWriter::Value ToolsList(core::JsonWriter& writer) {
+base::JsonWriter::Value ToolsList(base::JsonWriter& writer) {
     const auto result = writer.Object();
     const auto tools = writer.Array();
     const auto capture = writer.Object();
@@ -295,7 +295,7 @@ std::string_view OverlayName(const CaptureOverlay overlay) {
 }
 
 std::string FrameMetadataText(const FrameSnapshot& frame, const std::string_view format, const CaptureOverlay overlay) {
-    core::JsonWriter writer;
+    base::JsonWriter writer;
     const auto metadata = writer.Object();
     writer.AddUnsignedInteger(metadata, "sequence", frame.sequence);
     writer.AddUnsignedInteger(metadata, "width", frame.width);
@@ -305,7 +305,7 @@ std::string FrameMetadataText(const FrameSnapshot& frame, const std::string_view
     return writer.Serialize(metadata);
 }
 
-core::JsonWriter::Value ToolError(core::JsonWriter& writer, const std::string_view message) {
+base::JsonWriter::Value ToolError(base::JsonWriter& writer, const std::string_view message) {
     const auto result = writer.Object();
     const auto content = writer.Array();
     const auto text = writer.Object();
@@ -317,7 +317,7 @@ core::JsonWriter::Value ToolError(core::JsonWriter& writer, const std::string_vi
     return result;
 }
 
-core::JsonWriter::Value CaptureResult(core::JsonWriter& writer, FrameSnapshotStore& frames, const CaptureFormat format,
+base::JsonWriter::Value CaptureResult(base::JsonWriter& writer, FrameSnapshotStore& frames, const CaptureFormat format,
                                       const CaptureOverlay overlay) {
     auto frame = frames.Latest();
     if (!frame) return ToolError(writer, "No presented guest frame is available.");
@@ -335,7 +335,7 @@ core::JsonWriter::Value CaptureResult(core::JsonWriter& writer, FrameSnapshotSto
     const auto content = writer.Array();
     const auto image = writer.Object();
     writer.AddString(image, "type", "image");
-    writer.AddString(image, "data", core::EncodeBase64(std::as_bytes(std::span{encoded.bytes})));
+    writer.AddString(image, "data", base::EncodeBase64(std::as_bytes(std::span{encoded.bytes})));
     writer.AddString(image, "mimeType", encoded.mime_type);
     writer.Append(content, image);
     const auto text = writer.Object();
@@ -354,8 +354,8 @@ core::JsonWriter::Value CaptureResult(core::JsonWriter& writer, FrameSnapshotSto
     return result;
 }
 
-core::JsonWriter::Value ClickResult(core::JsonWriter& writer, FrameSnapshotStore& frames, McpInputQueue* inputs,
-                                    const core::JsonValue arguments) {
+base::JsonWriter::Value ClickResult(base::JsonWriter& writer, FrameSnapshotStore& frames, McpInputQueue* inputs,
+                                    const base::JsonValue arguments) {
     if (inputs == nullptr) {
         return ToolError(writer, "Click input is unavailable for this MCP session.");
     }
@@ -383,13 +383,13 @@ core::JsonWriter::Value ClickResult(core::JsonWriter& writer, FrameSnapshotStore
         return ToolError(writer, "click queue is full");
     }
 
-    const auto add_metadata = [&](const core::JsonWriter::Value object) {
+    const auto add_metadata = [&](const base::JsonWriter::Value object) {
         writer.AddUnsignedInteger(object, "requestSequence", *request_sequence);
         writer.AddUnsignedInteger(object, "frameSequence", frame->sequence);
         writer.AddUnsignedInteger(object, "x", *x);
         writer.AddUnsignedInteger(object, "y", *y);
     };
-    core::JsonWriter text_writer;
+    base::JsonWriter text_writer;
     const auto text_metadata = text_writer.Object();
     text_writer.AddUnsignedInteger(text_metadata, "requestSequence", *request_sequence);
     text_writer.AddUnsignedInteger(text_metadata, "frameSequence", frame->sequence);
@@ -410,8 +410,8 @@ core::JsonWriter::Value ClickResult(core::JsonWriter& writer, FrameSnapshotStore
     return result;
 }
 
-core::JsonWriter::Value SwipeResult(core::JsonWriter& writer, FrameSnapshotStore& frames, McpInputQueue* inputs,
-                                    const core::JsonValue arguments) {
+base::JsonWriter::Value SwipeResult(base::JsonWriter& writer, FrameSnapshotStore& frames, McpInputQueue* inputs,
+                                    const base::JsonValue arguments) {
     if (inputs == nullptr) {
         return ToolError(writer, "Swipe input is unavailable for this MCP session.");
     }
@@ -451,7 +451,7 @@ core::JsonWriter::Value SwipeResult(core::JsonWriter& writer, FrameSnapshotStore
         return ToolError(writer, "swipe queue is full");
     }
 
-    const auto add_metadata = [&](core::JsonWriter& output, const core::JsonWriter::Value object) {
+    const auto add_metadata = [&](base::JsonWriter& output, const base::JsonWriter::Value object) {
         output.AddUnsignedInteger(object, "requestSequence", *request_sequence);
         output.AddUnsignedInteger(object, "frameSequence", frame->sequence);
         output.AddUnsignedInteger(object, "startX", *start_x);
@@ -460,7 +460,7 @@ core::JsonWriter::Value SwipeResult(core::JsonWriter& writer, FrameSnapshotStore
         output.AddUnsignedInteger(object, "endY", *end_y);
         output.AddUnsignedInteger(object, "steps", *steps);
     };
-    core::JsonWriter text_writer;
+    base::JsonWriter text_writer;
     const auto text_metadata = text_writer.Object();
     add_metadata(text_writer, text_metadata);
 
@@ -523,10 +523,10 @@ McpProtocolAdapter::McpProtocolAdapter(FrameSnapshotStore& frames, McpInputQueue
 }
 
 std::optional<std::string> McpProtocolAdapter::Handle(const std::string_view request) const {
-    core::JsonParseError parse_error;
-    auto document = core::JsonDocument::ParseStrict(request, parse_error);
+    base::JsonParseError parse_error;
+    auto document = base::JsonDocument::ParseStrict(request, parse_error);
     if (!document.has_value()) {
-        const int code = parse_error.kind == core::JsonParseErrorKind::syntax ? -32700 : -32600;
+        const int code = parse_error.kind == base::JsonParseErrorKind::syntax ? -32700 : -32600;
         return RpcError(std::nullopt, code, parse_error.message);
     }
 
@@ -580,7 +580,7 @@ std::optional<std::string> McpProtocolAdapter::Handle(const std::string_view req
                 *requested == "2025-11-25" || *requested == "2025-06-18" || *requested == "2025-03-26"
                     ? *requested
                     : kProtocolVersion;
-            return RpcResult(*id, [&](core::JsonWriter& writer) {
+            return RpcResult(*id, [&](base::JsonWriter& writer) {
                 const auto result = writer.Object();
                 writer.AddString(result, "protocolVersion", negotiated);
                 const auto server_capabilities = writer.Object();
@@ -601,7 +601,7 @@ std::optional<std::string> McpProtocolAdapter::Handle(const std::string_view req
             });
         }
         if (*method == "ping") {
-            return RpcResult(*id, [](core::JsonWriter& writer) { return writer.Object(); });
+            return RpcResult(*id, [](base::JsonWriter& writer) { return writer.Object(); });
         }
         if (*method == "tools/list") {
             if (params.has_value()) {
@@ -613,7 +613,7 @@ std::optional<std::string> McpProtocolAdapter::Handle(const std::string_view req
                     return RpcError(id, -32602, "tools/list cursor is not recognized");
                 }
             }
-            return RpcResult(*id, [](core::JsonWriter& writer) { return ToolsList(writer); });
+            return RpcResult(*id, [](base::JsonWriter& writer) { return ToolsList(writer); });
         }
         if (*method == "tools/call") {
             if (!params.has_value()) {
@@ -637,7 +637,7 @@ std::optional<std::string> McpProtocolAdapter::Handle(const std::string_view req
                     const auto known_arguments = static_cast<std::size_t>(format_value.has_value()) +
                                                  static_cast<std::size_t>(overlay_value.has_value());
                     if (arguments->Size() != known_arguments) {
-                        return RpcResult(*id, [](core::JsonWriter& writer) {
+                        return RpcResult(*id, [](base::JsonWriter& writer) {
                             return ToolError(writer,
                                              "frame_capture accepts only optional format and overlay arguments");
                         });
@@ -646,7 +646,7 @@ std::optional<std::string> McpProtocolAdapter::Handle(const std::string_view req
                         const auto requested_format = format_value->String();
                         if (!requested_format.has_value() ||
                             (*requested_format != "jpeg" && *requested_format != "png")) {
-                            return RpcResult(*id, [](core::JsonWriter& writer) {
+                            return RpcResult(*id, [](base::JsonWriter& writer) {
                                 return ToolError(writer, "frame_capture format must be exactly 'jpeg' or 'png'");
                             });
                         }
@@ -655,7 +655,7 @@ std::optional<std::string> McpProtocolAdapter::Handle(const std::string_view req
                     if (overlay_value.has_value()) {
                         const auto requested_overlay = overlay_value->String();
                         if (!requested_overlay.has_value() || *requested_overlay != "coordinates") {
-                            return RpcResult(*id, [](core::JsonWriter& writer) {
+                            return RpcResult(*id, [](base::JsonWriter& writer) {
                                 return ToolError(writer, "frame_capture overlay must be exactly 'coordinates'");
                             });
                         }
@@ -663,28 +663,28 @@ std::optional<std::string> McpProtocolAdapter::Handle(const std::string_view req
                     }
                 }
                 return RpcResult(
-                    *id, [&](core::JsonWriter& writer) { return CaptureResult(writer, frames_, format, overlay); });
+                    *id, [&](base::JsonWriter& writer) { return CaptureResult(writer, frames_, format, overlay); });
             }
             if (*name == "click") {
                 if (!arguments.has_value()) {
-                    return RpcResult(*id, [](core::JsonWriter& writer) {
+                    return RpcResult(*id, [](base::JsonWriter& writer) {
                         return ToolError(writer, "click requires x and y arguments");
                     });
                 }
                 return RpcResult(
-                    *id, [&](core::JsonWriter& writer) { return ClickResult(writer, frames_, inputs_, *arguments); });
+                    *id, [&](base::JsonWriter& writer) { return ClickResult(writer, frames_, inputs_, *arguments); });
             }
             if (*name == "swipe") {
                 if (!arguments.has_value()) {
-                    return RpcResult(*id, [](core::JsonWriter& writer) {
+                    return RpcResult(*id, [](base::JsonWriter& writer) {
                         return ToolError(writer, "swipe requires startX, startY, endX, endY and steps arguments");
                     });
                 }
                 return RpcResult(
-                    *id, [&](core::JsonWriter& writer) { return SwipeResult(writer, frames_, inputs_, *arguments); });
+                    *id, [&](base::JsonWriter& writer) { return SwipeResult(writer, frames_, inputs_, *arguments); });
             }
             if (IsMcpSessionTool(*name)) {
-                return RpcResult(*id, [&](core::JsonWriter& writer) {
+                return RpcResult(*id, [&](base::JsonWriter& writer) {
                     return CallMcpSessionTool(writer, session_control_, *name, arguments);
                 });
             }

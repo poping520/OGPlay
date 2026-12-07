@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-#include "ogplay/core/capability_ledger.h"
+#include "ogplay/base/capability_ledger.h"
 #include "ogplay/runtime/dexvm/class_linker.h"
 #include "ogplay/runtime/dexvm/gap_survey.h"
 #include "ogplay/runtime/dexvm/interpreter.h"
@@ -27,7 +27,7 @@ struct Linked final {
     JniPrimitiveArrayStore arrays{arrays_payload};
     JavaObjectModel model;
     DexClassLinker linker;
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     Interpreter interpreter;
 
     Linked()

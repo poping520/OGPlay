@@ -59,7 +59,7 @@ struct JniGuestBindingContext final {
     JniGuestHeapHooks* guest_heap{};
     JniGuestStringLimits string_limits{};
     JniGuestStringObserver string_observer{};
-    core::Logger* logger{};
+    base::Logger* logger{};
 };
 
 class JniGuestBindingError final : public std::runtime_error {

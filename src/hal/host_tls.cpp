@@ -1,7 +1,7 @@
 #include "ogplay/hal/host_tls.h"
 #include "ogplay/hal/clock.h"
 #include "ogplay/hal/host_environment.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/logger.h"
 
 #include <algorithm>
 #include <array>
@@ -495,9 +495,9 @@ X509_STORE* SystemStore() {
             directory("/etc/pki/tls/certs");
         }
 #endif
-        static core::Logger logger;
-        logger.AddSink(std::make_shared<core::ConsoleSink>());
-        logger.Write(core::LogLevel::info, "hal.tls.roots", "loaded system trust roots", {},
+        static base::Logger logger;
+        logger.AddSink(std::make_shared<base::ConsoleSink>());
+        logger.Write(base::LogLevel::info, "hal.tls.roots", "loaded system trust roots", {},
                      {{"count", static_cast<std::uint64_t>(sk_X509_OBJECT_num(X509_STORE_get0_objects(created)))},
                       {"sources", sources}});
         ERR_clear_error();

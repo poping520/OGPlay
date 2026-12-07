@@ -8,7 +8,7 @@
 #include <vector>
 
 #include "ogplay/agent/control_service.h"
-#include "ogplay/core/json.h"
+#include "ogplay/base/json.h"
 #include "ogplay/input/control_mapper.h"
 #include "ogplay/session/control_config.h"
 
@@ -44,7 +44,7 @@ struct ControlRequestContext final {
 
 // control.get / freeze / resume {close?} / frame / apply / status. Configuration errors are JSON-RPC
 // error -32010 with the loader's message; the running layout is unchanged on any failure.
-[[nodiscard]] agent::ControlResponse HandleControlRequest(std::string_view method, core::JsonValue params,
+[[nodiscard]] agent::ControlResponse HandleControlRequest(std::string_view method, base::JsonValue params,
                                                           const ControlRequestContext& context);
 
 }  // namespace ogplay::frontend

@@ -12,7 +12,7 @@
 #include <string>
 #include <string_view>
 
-#include "ogplay/core/capability_ledger.h"
+#include "ogplay/base/capability_ledger.h"
 #include "ogplay/memory/address.h"
 
 namespace ogplay::runtime {
@@ -95,7 +95,7 @@ private:
 
 class JniFunctionTable final {
 public:
-    explicit JniFunctionTable(core::CapabilityLedger& ledger) noexcept;
+    explicit JniFunctionTable(base::CapabilityLedger& ledger) noexcept;
 
     void Bind(JniSlot slot, memory::GuestAddress target);
     void Seal();
@@ -106,7 +106,7 @@ public:
     [[nodiscard]] memory::GuestAddress Resolve(JniSlot slot, std::uint64_t link_register) const;
 
 private:
-    core::CapabilityLedger* ledger_{};
+    base::CapabilityLedger* ledger_{};
     std::array<std::optional<memory::GuestAddress>, kJniNativeInterfaceSlotCount> targets_{};
     bool sealed_{};
 };

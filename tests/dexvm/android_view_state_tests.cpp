@@ -23,8 +23,8 @@
 #include <type_traits>
 #include <vector>
 
-#include "ogplay/core/capability_ledger.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/capability_ledger.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/runtime/dexvm/access_flags.h"
 #include "ogplay/runtime/dexvm/class_linker.h"
 #include "ogplay/runtime/dexvm/class_loader_facade.h"
@@ -306,7 +306,7 @@ TEST_CASE("DVM-372 display-only setters warn and keep running while getters stay
         const auto warned = [&](std::string_view item) {
             const auto warnings = f.ledger.Warnings();
             return std::ranges::any_of(warnings, [&](const auto& hit) {
-                return hit.id == std::string(ogplay::core::kUiDegradedWarningPrefix) + std::string(item);
+                return hit.id == std::string(ogplay::base::kUiDegradedWarningPrefix) + std::string(item);
             });
         };
         // ROM View keeps transform state.

@@ -9,7 +9,7 @@
 #include <string_view>
 #include <vector>
 
-namespace ogplay::core {
+namespace ogplay::base {
 
 struct GpuDrawTargetStats final {
     std::uint32_t fbo{};
@@ -57,4 +57,4 @@ public:
         std::string_view filter, std::size_t limit) const = 0;
 };
 
-}  // namespace ogplay::core
+}  // namespace ogplay::base

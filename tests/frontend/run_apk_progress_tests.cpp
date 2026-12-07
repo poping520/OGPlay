@@ -4,12 +4,12 @@
 #include <optional>
 #include <thread>
 
-#include "ogplay/core/logger.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/frontend/run_apk_progress.h"
 
 TEST_CASE("run-apk exit status preserves guest codes and rejects zero-present startup") {
     using namespace ogplay::frontend;
-    ogplay::core::Logger logger;
+    ogplay::base::Logger logger;
     RunApkExitState state{.guest_exit = true, .frame = 12, .presented = 1};
     CHECK(ReportRunApkExit(logger, state) == 0); // Activity.finish.
     for (const auto code : {0, 29, 37}) {
@@ -28,7 +28,7 @@ TEST_CASE("run-apk exit status preserves guest codes and rejects zero-present st
     CHECK(logger.Snapshot().empty());
     state.presented = 0;
     CHECK(ReportRunApkExit(logger, state) == kRunApkStartupFailureExitCode);
-    const auto failed = logger.Snapshot(ogplay::core::LogLevel::error, "frontend.run_apk");
+    const auto failed = logger.Snapshot(ogplay::base::LogLevel::error, "frontend.run_apk");
     REQUIRE(failed.size() == 1);
     CHECK(failed.front().frame == 12);
     CHECK(failed.front().message == "guest exited before the first presented frame");
@@ -90,7 +90,7 @@ TEST_CASE("host event pump gate with a zero interval always pumps") {
 }
 
 TEST_CASE("run-apk progress logging is bounded and structured") {
-    ogplay::core::Logger logger;
+    ogplay::base::Logger logger;
     ogplay::frontend::RunApkGuestCallProgress call_progress{logger};
 
     call_progress.Begin(7U, 0x12345678U);
@@ -115,7 +115,7 @@ TEST_CASE("run-apk progress logging is bounded and structured") {
     const auto frames = logger.Snapshot(std::nullopt, "frontend.run_apk");
     REQUIRE(frames.size() == 2U);
     CHECK(frames.front().frame == 1U);
-    CHECK(frames.front().level == ogplay::core::LogLevel::debug);
+    CHECK(frames.front().level == ogplay::base::LogLevel::debug);
     CHECK(frames.back().frame == 600U);
-    CHECK(frames.back().level == ogplay::core::LogLevel::debug);
+    CHECK(frames.back().level == ogplay::base::LogLevel::debug);
 }

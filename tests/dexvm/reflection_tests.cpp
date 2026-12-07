@@ -1,5 +1,5 @@
 #include "ogplay/runtime/jni/host_copy_payload_provider.h"
-#include "ogplay/core/text.h"
+#include "ogplay/base/text.h"
 #include "ogplay/loader/dex_class_data.h"
 #include "ogplay/runtime/dexvm/access_flags.h"
 #include "boot_dex.h"
@@ -18,7 +18,7 @@
 
 #include <doctest/doctest.h>
 
-#include "ogplay/core/capability_ledger.h"
+#include "ogplay/base/capability_ledger.h"
 #include "ogplay/runtime/dexvm/interpreter.h"
 #include "ogplay/runtime/dexvm/reflection.h"
 #include "ogplay/runtime/dexvm/reflection_codec.h"
@@ -37,8 +37,8 @@ std::vector<std::uint8_t> ReadFixture(const std::string& name) {
 }
 
 struct ReflectionVm final {
-    ogplay::core::CapabilityLedger ledger;
-    ogplay::core::Logger logger;
+    ogplay::base::CapabilityLedger ledger;
+    ogplay::base::Logger logger;
     std::shared_ptr<DexVmAndroidContext> context{std::make_shared<DexVmAndroidContext>()};
     std::unique_ptr<ogplay::test::container_traversal::AndroidTestRuntime> runtime;
     JavaObjectModel& model;
@@ -242,7 +242,7 @@ TEST_CASE("System and NIO reflection match API19 core.jar declarations") {
     const auto image = ogplay::loader::ParseDex(dex);
     const auto class_data = ogplay::loader::ReadDexClassData(dex, image);
     const auto name = [&](std::uint32_t index) {
-        return ogplay::core::Utf16ToUtf8(image.strings[index].value, ogplay::core::InvalidUtf16Policy::replace).value();
+        return ogplay::base::Utf16ToUtf8(image.strings[index].value, ogplay::base::InvalidUtf16Policy::replace).value();
     };
     for (const auto backend : ogplay::test::InterpreterBackends()) {
         ReflectionVm vm("interp.dex", backend);

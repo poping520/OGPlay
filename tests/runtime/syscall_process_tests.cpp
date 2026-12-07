@@ -8,7 +8,7 @@
 #include "ogplay/runtime/syscall/syscall.h"
 
 TEST_CASE("ARM PR_SET_VMA validates and publishes anonymous map names") {
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher =
         ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
     ogplay::memory::AddressSpace memory;

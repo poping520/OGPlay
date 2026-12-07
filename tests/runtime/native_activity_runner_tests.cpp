@@ -121,7 +121,7 @@ TEST_CASE("minimal APK NativeActivity renders and responds to guest input") {
     REQUIRE(changed.has_value());
     CHECK(changed->rgba8 != initial->rgba8);
 
-    const ogplay::core::GpuStateProvider& gpu = *session;
+    const ogplay::base::GpuStateProvider& gpu = *session;
     const auto stats = gpu.Stats();
     CHECK(stats.draws == 0);
     CHECK(stats.clears >= 2);

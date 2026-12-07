@@ -236,13 +236,13 @@ public:
 
     bool Running() const noexcept { return running_; }
 
-    [[nodiscard]] core::GpuStats Stats() const { return boundary_.Stats(); }
+    [[nodiscard]] base::GpuStats Stats() const { return boundary_.Stats(); }
 
-    [[nodiscard]] std::vector<core::GpuRenderTarget> RenderTargets() const { return boundary_.RenderTargets(); }
+    [[nodiscard]] std::vector<base::GpuRenderTarget> RenderTargets() const { return boundary_.RenderTargets(); }
 
-    [[nodiscard]] core::GpuCapabilities Capabilities() const { return boundary_.Capabilities(); }
+    [[nodiscard]] base::GpuCapabilities Capabilities() const { return boundary_.Capabilities(); }
 
-    [[nodiscard]] std::vector<core::GpuTraceEntry> Trace(const std::string_view filter, const std::size_t limit) const {
+    [[nodiscard]] std::vector<base::GpuTraceEntry> Trace(const std::string_view filter, const std::size_t limit) const {
         return boundary_.Trace(filter, limit);
     }
 
@@ -385,7 +385,7 @@ private:
     memory::CheckedMemoryBus memory_bus_{address_space_};
     // Pipe/ledger hooks remain alive through boundary destruction, including
     // partial construction and a failed guest initialization.
-    core::CapabilityLedger ledger_;
+    base::CapabilityLedger ledger_;
     VirtualFileSystem vfs_;
     GuestThreadLifecycle lifecycle_;
     AndroidBoundaryHle boundary_;
@@ -444,19 +444,19 @@ bool NativeActivitySession::Running() const noexcept {
     return impl_->Running();
 }
 
-core::GpuStats NativeActivitySession::Stats() const {
+base::GpuStats NativeActivitySession::Stats() const {
     return impl_->Stats();
 }
 
-std::vector<core::GpuRenderTarget> NativeActivitySession::RenderTargets() const {
+std::vector<base::GpuRenderTarget> NativeActivitySession::RenderTargets() const {
     return impl_->RenderTargets();
 }
 
-core::GpuCapabilities NativeActivitySession::Capabilities() const {
+base::GpuCapabilities NativeActivitySession::Capabilities() const {
     return impl_->Capabilities();
 }
 
-std::vector<core::GpuTraceEntry> NativeActivitySession::Trace(const std::string_view filter,
+std::vector<base::GpuTraceEntry> NativeActivitySession::Trace(const std::string_view filter,
                                                               const std::size_t limit) const {
     return impl_->Trace(filter, limit);
 }

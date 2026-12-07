@@ -22,7 +22,7 @@
 #include "ogplay/runtime/dexvm/dexvm_types.h"
 #include "ogplay/runtime/dexvm/fast_code.h"
 
-namespace ogplay::core {
+namespace ogplay::base {
 class Logger;
 }
 
@@ -434,7 +434,7 @@ public:
     void SetLoaderResolver(VmExecutionLock* lock,
                            std::function<DexClassId(VmClassLoaderId, std::string_view)> resolver);
     // Replay early link warnings when the session logger becomes available.
-    void SetLogger(core::Logger* logger);
+    void SetLogger(base::Logger* logger);
     // Diagnostic snapshot; links without initialization and preserves per-class failures.
     [[nodiscard]] std::string DumpSurfaceJson();
 

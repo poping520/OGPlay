@@ -141,7 +141,7 @@ void ReportAndroidAudioDecodeFailure(dx::Interpreter& vm, std::string_view opera
                                     0);
     }
     if (auto* logger = vm.Log()) {
-        logger->Write(core::LogLevel::warn, "runtime.android.audio.decode", failure.message, {},
+        logger->Write(base::LogLevel::warn, "runtime.android.audio.decode", failure.message, {},
                       {{"operation", std::string(operation)}});
     }
 }
@@ -209,9 +209,9 @@ Decl Declare_android_media_AudioSystem_Natives(const Context& context) {
                     const std::string_view parameter(pair.begin(), pair.end());
                     const auto key = parameter.substr(0, parameter.find('='));
                     if (!key.empty())
-                        logger->Write(core::LogLevel::warn, "runtime.android.audio",
+                        logger->Write(base::LogLevel::warn, "runtime.android.audio",
                                       "Ignoring audio parameter " + std::string(key), {}, {},
-                                      {.mode = core::RateLimitMode::first_and_count});
+                                      {.mode = base::RateLimitMode::first_and_count});
                 }
             }
             return V::Int(0);
@@ -298,8 +298,8 @@ void RecordUnsupportedAudioMethod(dx::IntrinsicContext& call, std::string_view s
 
 void LogAudioRejection(dx::IntrinsicContext& call, std::string_view method, std::string_view reason) {
     if (auto* logger = call.vm.Log())
-        logger->Write(core::LogLevel::warn, "runtime.android.audio", std::string(reason), {},
-                      {{"method", std::string(method)}}, {.mode = core::RateLimitMode::first_and_count});
+        logger->Write(base::LogLevel::warn, "runtime.android.audio", std::string(reason), {},
+                      {{"method", std::string(method)}}, {.mode = base::RateLimitMode::first_and_count});
 }
 
 bool CanModifyAudioSettings(dx::IntrinsicContext& call, const Context& context, std::string_view method) {
@@ -911,7 +911,7 @@ void BindAndroidMediaSurface(dexvm::Interpreter& vm, const std::shared_ptr<DexVm
                 media.display_stream = std::move(producer);
             } catch (const std::logic_error& error) {
                 // API19 JNI ignores the native setVideoSurfaceTexture status.
-                if (auto* logger = vm.Log()) logger->Write(core::LogLevel::warn, "runtime.video.surface", error.what());
+                if (auto* logger = vm.Log()) logger->Write(base::LogLevel::warn, "runtime.video.surface", error.what());
             }
         }
         media.display_surface = surface;
@@ -942,10 +942,10 @@ void BindAndroidMediaSurface(dexvm::Interpreter& vm, const std::shared_ptr<DexVm
             static_cast<void>(PrepareAndroidMediaVideo(*context, owner, true));
         } catch (const video::VideoCodecUnsupportedError& error) {
             if (auto* ledger = vm.Ledger()) ledger->RecordUnimplemented("android.video.codec." + error.codec(), 0);
-            if (auto* logger = vm.Log()) logger->Write(core::LogLevel::warn, "runtime.video.prepare", error.what());
+            if (auto* logger = vm.Log()) logger->Write(base::LogLevel::warn, "runtime.video.prepare", error.what());
         } catch (const dexvm::VmJavaThrow& error) {
             if (auto* ledger = vm.Ledger()) ledger->RecordUnimplemented("dexvm.media.video_prepare", 0);
-            if (auto* logger = vm.Log()) logger->Write(core::LogLevel::warn, "runtime.video.prepare", error.message);
+            if (auto* logger = vm.Log()) logger->Write(base::LogLevel::warn, "runtime.video.prepare", error.message);
         }
     }
 }
@@ -1271,12 +1271,12 @@ std::optional<std::string> PumpAndroidAudioTracks(dexvm::Interpreter& vm, DexVmA
                     if (auto* ledger = vm.Ledger())
                         ledger->RecordUnimplemented("android.video.codec." + error.codec(), 0);
                     if (auto* logger = vm.Log())
-                        logger->Write(core::LogLevel::warn, "runtime.video.prepare", error.what());
+                        logger->Write(base::LogLevel::warn, "runtime.video.prepare", error.what());
                 } catch (const dexvm::VmJavaThrow& error) {
                     video_failure = true;
                     if (auto* ledger = vm.Ledger()) ledger->RecordUnimplemented("dexvm.media.video_prepare", 0);
                     if (auto* logger = vm.Log())
-                        logger->Write(core::LogLevel::warn, "runtime.video.prepare", error.message);
+                        logger->Write(base::LogLevel::warn, "runtime.video.prepare", error.message);
                 }
             }
             if (found->second.phase == Phase::error) {
@@ -1405,7 +1405,7 @@ std::optional<std::string> PumpVideoViews(dexvm::Interpreter& vm, DexVmAndroidCo
                     event = 2;
                 }
             } catch (const video::VideoPlayerError& error) {
-                if (auto* logger = vm.Log()) logger->Write(core::LogLevel::warn, "runtime.video.decode", error.what());
+                if (auto* logger = vm.Log()) logger->Write(base::LogLevel::warn, "runtime.video.decode", error.what());
                 state.frame_requested = false;
                 state.playing = false;
                 state.latest_frame.reset();
@@ -1419,14 +1419,14 @@ std::optional<std::string> PumpVideoViews(dexvm::Interpreter& vm, DexVmAndroidCo
                 if (result != SurfaceStream::SubmitResult::busy && !producer->submitted_logged) {
                     producer->submitted_logged = true;
                     if (auto* logger = vm.Log())
-                        logger->Write(core::LogLevel::info, "runtime.video.surface",
+                        logger->Write(base::LogLevel::info, "runtime.video.surface",
                                       "video frame submitted to SurfaceTexture");
                 }
             } catch (const std::exception& error) {
                 if (!producer->invalid_logged) {
                     producer->invalid_logged = true;
                     if (auto* logger = vm.Log())
-                        logger->Write(core::LogLevel::warn, "runtime.video.surface", error.what());
+                        logger->Write(base::LogLevel::warn, "runtime.video.surface", error.what());
                 }
                 if (!producer->stream->Live()) producer->Disconnect();
             }

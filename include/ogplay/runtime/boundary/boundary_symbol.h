@@ -10,7 +10,7 @@
 #include <string_view>
 #include <vector>
 
-#include "ogplay/core/logger.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/memory/address.h"
 
 namespace ogplay::runtime {
@@ -25,7 +25,7 @@ struct BionicHleSymbol final {
     std::uint32_t size{4U};
 };
 
-class BionicHleSymbolProvider final : public core::GuestSymbolProvider {
+class BionicHleSymbolProvider final : public base::GuestSymbolProvider {
 public:
     explicit BionicHleSymbolProvider(std::span<const BionicHleSymbol> symbols);
 
@@ -35,8 +35,7 @@ public:
         std::string_view symbol) const;
     [[nodiscard]] std::vector<BionicHleSymbol> Exports(
         std::string_view library) const;
-    [[nodiscard]] std::optional<core::SymbolizedAddress> Resolve(
-        std::uint64_t address) const override;
+    [[nodiscard]] std::optional<base::SymbolizedAddress> Resolve(std::uint64_t address) const override;
 
 private:
     std::vector<BionicHleSymbol> symbols_;

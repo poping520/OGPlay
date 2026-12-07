@@ -90,7 +90,7 @@ CMake 默认不调用 npm、不联网，显式 webui 目标才运行安装与构
 
 ### 决定
 
-ogplaycore 只导出 include/ogplay/app 的 ogplay::app C++ 值/Pimpl 外观，内部类不导出。
+ogplay_core 只导出 include/ogplay/app 的 ogplay::app C++ 值/Pimpl 外观，内部类不导出。
 EXE/共享库必须同次构建、同工具链；MSVC 统一 /MD（Debug /MDd），不承诺跨版本 ABI。
 core 聚合内核、运行服务、日志/诊断与游戏库；库领域拥有导入、设置继承、ResolveLaunch 及锁。
 ogplay 拥有桌面模式分派、WebView/RPC、向导与子进程管理；ogplay-cli 拥有语法、stdio 和退出码。

@@ -19,7 +19,7 @@ inline std::string DescribeRuntimeFailure(std::exception_ptr failure) {
     }
 }
 
-// Kernel RTTI is private to ogplaycore. Convert before crossing the app DSO.
+// Kernel RTTI is private to ogplay_core. Convert before crossing the app DSO.
 [[noreturn]] inline void RethrowRuntimeFailure(std::exception_ptr failure) {
     try {
         std::rethrow_exception(failure);

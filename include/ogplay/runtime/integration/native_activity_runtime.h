@@ -6,7 +6,7 @@
 #include "ogplay/runtime/dexvm/intrinsic_builder.h"
 #include "ogplay/runtime/jni/jni.h"
 
-namespace ogplay::core {
+namespace ogplay::base {
 class Logger;
 }
 
@@ -23,7 +23,7 @@ public:
     using Thread = std::function<std::uint64_t(std::uint64_t)>;
     using Assets = std::function<memory::GuestAddress(dexvm::VmObjectRef)>;
     NativeActivityRuntime(AndroidGuestCallSession&, std::weak_ptr<DexVmAndroidContext>, Publish, Resolve, Thread,
-                          Assets, core::Logger* logger = nullptr);
+                          Assets, base::Logger* logger = nullptr);
     ~NativeActivityRuntime();
     bool PumpCommands(dexvm::Interpreter& vm, std::uint32_t queue_token);
     dexvm::VmValue Call(dexvm::IntrinsicContext&, std::string_view method);

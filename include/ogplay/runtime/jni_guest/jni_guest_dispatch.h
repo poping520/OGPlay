@@ -9,7 +9,7 @@
 #include <stdexcept>
 #include <vector>
 
-#include "ogplay/core/capability_ledger.h"
+#include "ogplay/base/capability_ledger.h"
 #include "ogplay/cpu/cpu.h"
 #include "ogplay/runtime/jni_guest/jni_guest_abi.h"
 #include "ogplay/runtime/jni/jni.h"
@@ -46,8 +46,7 @@ public:
 
 class JniGuestCallDispatcher final {
 public:
-    explicit JniGuestCallDispatcher(
-        core::CapabilityLedger& ledger) noexcept;
+    explicit JniGuestCallDispatcher(base::CapabilityLedger& ledger) noexcept;
 
     void BindEnvironment(JniSlot slot, JniGuestCallHandler handler);
     void BindJavaVm(JniInvokeSlot slot, JniGuestCallHandler handler);
@@ -79,7 +78,7 @@ private:
         std::uint64_t thread_id, memory::GuestAddress pc) const noexcept;
     void Dispatch(const JniGuestThunk& thunk, std::uint64_t thread_id,
                   std::span<std::uint32_t, 16> registers) const;
-    core::CapabilityLedger* ledger_{};
+    base::CapabilityLedger* ledger_{};
     std::array<std::optional<JniGuestCallHandler>,
                kJniNativeInterfaceSlotCount>
         environment_{};

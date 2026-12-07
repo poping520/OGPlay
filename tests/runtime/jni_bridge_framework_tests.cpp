@@ -25,9 +25,9 @@
 #include <doctest/doctest.h>
 #include "ogplay/runtime/dexvm/reflection.h"
 
-#include "ogplay/core/capability_ledger.h"
-#include "ogplay/core/encoding.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/capability_ledger.h"
+#include "ogplay/base/encoding.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/loader/elf.h"
 #include "ogplay/runtime/dexvm/access_flags.h"
 #include "ogplay/runtime/dexvm/class_loader_facade.h"
@@ -472,7 +472,7 @@ TEST_CASE("BootDex speech callbacks link and JNI diagnostics retain nested cause
         CHECK(lookup("fixture.MissingCallbackImplementation").IsNull());
         const auto pending = env.PendingExceptionMetadata(1);
         REQUIRE(pending.has_value());
-        auto records = f.logger.Snapshot(core::LogLevel::warn, "runtime.dexvm");
+        auto records = f.logger.Snapshot(base::LogLevel::warn, "runtime.dexvm");
         REQUIRE_FALSE(records.empty());
         CHECK(records.back().message.find("ClassNotFoundException") != std::string::npos);
         CHECK(records.back().message.find("caused by Ljava/lang/NoClassDefFoundError;") != std::string::npos);
@@ -500,7 +500,7 @@ TEST_CASE("BootDex speech callbacks link and JNI diagnostics retain nested cause
         const auto raise = *classes.GetMethodId(probe, "raise", "(Ljava/lang/Throwable;)V", true);
         const std::array<JniValue, 1> args{f.bridge->PublishLocal(first)};
         static_cast<void>(f.session->Invocations().InvokeStatic(1, probe, raise, args, JniArgumentSource::value_array));
-        records = f.logger.Snapshot(core::LogLevel::warn, "runtime.dexvm");
+        records = f.logger.Snapshot(base::LogLevel::warn, "runtime.dexvm");
         CHECK(records.back().message.find("cause cycle") != std::string::npos);
         CHECK(records.back().message.size() < 4096);
         CHECK(env.PendingExceptionMetadata(1)->throwable == vm.Model().ToIdentity(first));
@@ -562,7 +562,7 @@ TEST_CASE("DVM-358 JNI diagnostics expand reflection targets and initializer exc
             const auto wrapper_class = initializer ? "Ljava/lang/ExceptionInInitializerError;"
                                                    : "Ljava/lang/reflect/InvocationTargetException;";
             CHECK(linker.Class(vm.Model().ObjectClass(wrapper)).descriptor == wrapper_class);
-            auto records = f.logger.Snapshot(core::LogLevel::warn, "runtime.dexvm");
+            auto records = f.logger.Snapshot(base::LogLevel::warn, "runtime.dexvm");
             REQUIRE_FALSE(records.empty());
             CHECK(records.back().message.find(std::string(wrapper_class) +
                                               " | caused by Ljava/lang/IllegalArgumentException;: diagnostic target") !=
@@ -574,7 +574,7 @@ TEST_CASE("DVM-358 JNI diagnostics expand reflection targets and initializer exc
             const std::array<JniValue, 1> args{f.bridge->PublishLocal(outer)};
             static_cast<void>(
                 f.session->Invocations().InvokeStatic(1, probe, raise, args, JniArgumentSource::value_array));
-            records = f.logger.Snapshot(core::LogLevel::warn, "runtime.dexvm");
+            records = f.logger.Snapshot(base::LogLevel::warn, "runtime.dexvm");
             CHECK(records.back().message.find(std::string("caused by ") + wrapper_class +
                                               " | caused by Ljava/lang/IllegalArgumentException;: diagnostic target") !=
                   std::string::npos);

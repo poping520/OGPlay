@@ -31,7 +31,7 @@ public:
     using std::runtime_error::runtime_error;
 };
 
-class NativeActivitySession final : public core::GpuStateProvider {
+class NativeActivitySession final : public base::GpuStateProvider {
 public:
     [[nodiscard]] static std::unique_ptr<NativeActivitySession> Start(
         const NativeActivityRunRequest& request);
@@ -44,11 +44,10 @@ public:
     void RecycleFrame(AndroidBoundaryFrame&& frame);
     void Stop();
     [[nodiscard]] bool Running() const noexcept;
-    [[nodiscard]] core::GpuStats Stats() const override;
-    [[nodiscard]] std::vector<core::GpuRenderTarget> RenderTargets() const override;
-    [[nodiscard]] core::GpuCapabilities Capabilities() const override;
-    [[nodiscard]] std::vector<core::GpuTraceEntry> Trace(
-        std::string_view filter, std::size_t limit) const override;
+    [[nodiscard]] base::GpuStats Stats() const override;
+    [[nodiscard]] std::vector<base::GpuRenderTarget> RenderTargets() const override;
+    [[nodiscard]] base::GpuCapabilities Capabilities() const override;
+    [[nodiscard]] std::vector<base::GpuTraceEntry> Trace(std::string_view filter, std::size_t limit) const override;
 
 private:
     class Impl;

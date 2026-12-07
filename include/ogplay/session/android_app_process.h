@@ -62,8 +62,8 @@ struct AndroidAppProcessRequest final {
     runtime::A32GuestCallSliceObserver guest_call_slice_observer;
     runtime::AndroidGuestPlatformConfig platform;
     runtime::DexVmBridgeConfig dexvm;
-    core::CapabilityLedger* ledger{};
-    core::Logger* logger{};
+    base::CapabilityLedger* ledger{};
+    base::Logger* logger{};
     std::function<void(runtime::dexvm::Interpreter&)> configure_dex_vm;
     AndroidAppProcessHost host;
     runtime::GuestProcFacts proc_facts{};

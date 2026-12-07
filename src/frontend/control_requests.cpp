@@ -5,12 +5,12 @@
 
 #include "ogplay/agent/control_editor.h"
 #include "ogplay/agent/mcp_protocol.h"
-#include "ogplay/core/encoding.h"
+#include "ogplay/base/encoding.h"
 
 namespace ogplay::frontend {
 namespace {
 
-void RequireParams(const core::JsonValue params, const std::initializer_list<std::string_view> allowed) {
+void RequireParams(const base::JsonValue params, const std::initializer_list<std::string_view> allowed) {
     if (!params.IsValid()) return;
     if (!params.IsObject()) throw std::invalid_argument("params must be an object");
     for (const auto key : params.Keys()) {
@@ -28,7 +28,7 @@ void RequireParams(const core::JsonValue params, const std::initializer_list<std
 }
 
 [[nodiscard]] agent::ControlResponse Get(const ControlRequestContext& context) {
-    core::JsonWriter writer;
+    base::JsonWriter writer;
     const auto root = writer.Object();
     const auto surface = writer.Object();
     writer.AddUnsignedInteger(surface, "width", context.surface_width);
@@ -67,17 +67,17 @@ void RequireParams(const core::JsonValue params, const std::initializer_list<std
     const auto latest = context.frames != nullptr ? context.frames->Latest() : std::nullopt;
     if (!latest) return agent::ControlError(-32011, "no presented frame yet");
     const auto jpeg = agent::EncodeFrameJpeg(*latest);
-    core::JsonWriter writer;
+    base::JsonWriter writer;
     const auto root = writer.Object();
     writer.AddUnsignedInteger(root, "width", latest->width);
     writer.AddUnsignedInteger(root, "height", latest->height);
     writer.AddUnsignedInteger(root, "sequence", latest->sequence);
     writer.AddString(root, "mime_type", "image/jpeg");
-    writer.AddString(root, "data", core::EncodeBase64(std::as_bytes(std::span{jpeg})));
+    writer.AddString(root, "data", base::EncodeBase64(std::as_bytes(std::span{jpeg})));
     return agent::ControlResult(writer.Serialize(root));
 }
 
-[[nodiscard]] agent::ControlResponse Apply(const core::JsonValue params, const ControlRequestContext& context) {
+[[nodiscard]] agent::ControlResponse Apply(const base::JsonValue params, const ControlRequestContext& context) {
     RequireParams(params, {"layer", "save"});
     const auto layer_json = params.IsValid() ? params.Member("layer") : std::nullopt;
     if (!layer_json) throw std::invalid_argument("layer is required");
@@ -92,7 +92,7 @@ void RequireParams(const core::JsonValue params, const std::initializer_list<std
     context.user = layer;
     const bool saved = save && context.config_path.has_value();
     if (saved) session::SaveControlLayer(*context.config_path, layer);
-    core::JsonWriter writer;
+    base::JsonWriter writer;
     const auto root = writer.Object();
     writer.AddBool(root, "applied", true);
     writer.AddBool(root, "saved", saved);
@@ -105,7 +105,7 @@ void RequireParams(const core::JsonValue params, const std::initializer_list<std
 
 }  // namespace
 
-agent::ControlResponse HandleControlRequest(const std::string_view method, const core::JsonValue params,
+agent::ControlResponse HandleControlRequest(const std::string_view method, const base::JsonValue params,
                                             const ControlRequestContext& context) {
     try {
         if (method != "control.status" && context.seen) context.seen(false);
@@ -146,7 +146,7 @@ agent::ControlResponse HandleControlRequest(const std::string_view method, const
                 launcher = *name == "launcher";
             }
             if (context.seen) context.seen(launcher);
-            core::JsonWriter writer;
+            base::JsonWriter writer;
             const auto root = writer.Object();
             writer.AddBool(root, "frozen", context.frozen);
             writer.AddUnsignedInteger(root, "edit_requests", context.edit_requests);

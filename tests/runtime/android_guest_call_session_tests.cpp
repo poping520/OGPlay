@@ -24,8 +24,8 @@
 #include <doctest/doctest.h>
 
 #include "ogplay/audio/java_sound_pool.h"
-#include "ogplay/core/byte_order.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/byte_order.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/runtime/dexvm/guest_memory.h"
 #include "ogplay/runtime/integration/android_guest_call_session.h"
 #include "ogplay/runtime/framework/framework_lifecycle.h"
@@ -826,7 +826,7 @@ TEST_CASE("BND-40 guest soinfo lookup calls ELF and boundary exports and retires
     const auto read32 = [&](const std::uint32_t address) {
         std::array<std::byte, 4> bytes{};
         access.read(ogplay::memory::GuestAddress{address}, bytes);
-        return ogplay::core::ReadLittleEndian<std::uint32_t>(std::span{bytes}, 0);
+        return ogplay::base::ReadLittleEndian<std::uint32_t>(std::span{bytes}, 0);
     };
     const auto file = libdl("dlopen", {LibdlFixtureAddress(kRealName), 2, 0, 0});
     std::string open_error;
@@ -1307,7 +1307,7 @@ TEST_CASE("DVM-232/DVM-236 healthy DSO fini honors termination policy and runs a
     const auto read_marker = [&] {
         std::array<std::byte, 4> bytes{};
         process->GuestMemoryAccess().read(memory::GuestAddress{0x10010300U}, bytes);
-        return core::ReadLittleEndian<std::uint32_t>(std::span{bytes}, 0);
+        return base::ReadLittleEndian<std::uint32_t>(std::span{bytes}, 0);
     };
     CHECK(read_marker() == 0);
     CHECK_NOTHROW(process->Stop(policy));
@@ -1319,20 +1319,20 @@ TEST_CASE("DVM-232/DVM-236 healthy DSO fini honors termination policy and runs a
 
 TEST_CASE("DVM-232 fatal native CPU faults quarantine guest calls and skip fini") {
     using namespace ogplay;
-    core::Logger logger;
-    core::Logger* selected_logger = &logger;
+    base::Logger logger;
+    base::Logger* selected_logger = &logger;
     SUBCASE("structured logger") {}
     SUBCASE("null logger") {
         selected_logger = nullptr;
     }
     SUBCASE("throwing logger sink") {
-        class ThrowingSink final : public core::LogSink {
-            void Consume(const core::LogRecord&, std::string_view, std::string_view) override {
+        class ThrowingSink final : public base::LogSink {
+            void Consume(const base::LogRecord&, std::string_view, std::string_view) override {
                 throw std::runtime_error("log sink failed");
             }
         };
 
-        logger.AddSink(std::make_shared<ThrowingSink>(), core::LogLevel::error, "runtime.native_fault");
+        logger.AddSink(std::make_shared<ThrowingSink>(), base::LogLevel::error, "runtime.native_fault");
     }
     auto libc = LibdlDefaultLibcElf();
     Put32(libc, 0x130, loader::kElfDynamicFini);
@@ -1378,10 +1378,10 @@ TEST_CASE("DVM-232 fatal native CPU faults quarantine guest calls and skip fini"
     });
     reader.join();
     CHECK(second_rejected == rejected);
-    const auto logs = logger.Snapshot(core::LogLevel::error, "runtime.native_fault");
+    const auto logs = logger.Snapshot(base::LogLevel::error, "runtime.native_fault");
     if (selected_logger) {
         REQUIRE(logs.size() == 1);
-        CHECK(logs.front().level == core::LogLevel::error);
+        CHECK(logs.front().level == base::LogLevel::error);
         CHECK(logs.front().guest_thread == 1);
         REQUIRE(logs.front().fields.size() == 1);
         const auto& record = std::get<std::string>(logs.front().fields.front().value);
@@ -1411,7 +1411,7 @@ TEST_CASE("DVM-232 fatal native CPU faults quarantine guest calls and skip fini"
 TEST_CASE("native fault record retains Java identity across nested faults and rejected calls") {
     using namespace ogplay;
     using namespace runtime;
-    core::Logger logger;
+    base::Logger logger;
     auto libc = LibdlDefaultLibcElf();
     Put32(libc, 0x1000, 0xe3a07014U);  // outer getpid reaches the observer
     Put32(libc, 0x1004, 0xef000000U);
@@ -1484,7 +1484,7 @@ TEST_CASE("native fault record retains Java identity across nested faults and re
     CHECK(rejected.find("address=0x00000000") != std::string::npos);
     CHECK(rejected.find("secondary") == std::string::npos);
     CHECK(rejected.find("outerNative") == std::string::npos);
-    const auto logs = logger.Snapshot(core::LogLevel::error, "runtime.native_fault");
+    const auto logs = logger.Snapshot(base::LogLevel::error, "runtime.native_fault");
     REQUIRE(logs.size() == 1);
     CHECK(logs.front().guest_thread == 16388);
     CHECK_NOTHROW(process->Stop());
@@ -1498,7 +1498,7 @@ TEST_CASE("native fault diagnostic text is bounded and explicitly truncated") {
     Put32(libc, 0x1004, 0xef000000U);
     const loader::Elf32ModuleInput module{"libc.so", libc, memory::GuestAddress{0x10000000U}};
     VirtualFileSystem filesystem;
-    core::Logger logger;
+    base::Logger logger;
     AndroidGuestProcessRequest request{19, std::span{&module, 1}, {}, 64, 36, 100000, 1, &filesystem, {}};
     request.boundary_options.logger = &logger;
     request.guest_call_slice_observer = [](std::uint64_t) {
@@ -1506,7 +1506,7 @@ TEST_CASE("native fault diagnostic text is bounded and explicitly truncated") {
     };
     auto process = AndroidGuestProcess::Start(request);
     CHECK_THROWS_AS(static_cast<void>(process->Invoke({memory::GuestAddress{0x10011000U}})), AndroidGuestProcessError);
-    const auto logs = logger.Snapshot(core::LogLevel::error, "runtime.native_fault");
+    const auto logs = logger.Snapshot(base::LogLevel::error, "runtime.native_fault");
     REQUIRE(logs.size() == 1);
     const auto& record = std::get<std::string>(logs.front().fields.front().value);
     CHECK(record.size() == 8192);

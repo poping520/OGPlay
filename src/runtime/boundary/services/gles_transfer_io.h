@@ -15,7 +15,7 @@
 #include <string_view>
 #include <vector>
 
-#include "ogplay/core/byte_order.h"
+#include "ogplay/base/byte_order.h"
 #include "ogplay/gles/guest_transfer.h"
 #include "ogplay/memory/address_space.h"
 
@@ -30,8 +30,7 @@ inline constexpr std::uint32_t kIndexTypeUnsignedShort = 0x1403U;
     const std::span<const std::byte> bytes) {
     std::vector<std::uint32_t> words(bytes.size() / sizeof(std::uint32_t));
     for (std::size_t index = 0; index < words.size(); ++index) {
-        words[index] = core::ReadLittleEndian<std::uint32_t>(
-            bytes, index * sizeof(std::uint32_t));
+        words[index] = base::ReadLittleEndian<std::uint32_t>(bytes, index * sizeof(std::uint32_t));
     }
     return words;
 }
@@ -50,9 +49,7 @@ inline constexpr std::uint32_t kIndexTypeUnsignedShort = 0x1403U;
 inline void StoreWordsLE(const std::span<std::byte> bytes,
                          const std::span<const std::uint32_t> words) noexcept {
     for (std::size_t index = 0; index < words.size(); ++index) {
-        core::WriteLittleEndian<std::uint32_t>(bytes,
-                                               index * sizeof(std::uint32_t),
-                                               words[index]);
+        base::WriteLittleEndian<std::uint32_t>(bytes, index * sizeof(std::uint32_t), words[index]);
     }
 }
 

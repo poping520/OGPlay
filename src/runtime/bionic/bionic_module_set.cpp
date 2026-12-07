@@ -12,7 +12,7 @@
 #include <utility>
 
 #include "ogplay/loader/elf.h"
-#include "ogplay/core/arithmetic.h"
+#include "ogplay/base/arithmetic.h"
 
 namespace ogplay::runtime {
 namespace {
@@ -61,7 +61,7 @@ void AssignLoadBiases(std::vector<BionicOwnedModule>& modules) {
         for (const auto& region : plan.regions) {
             end = std::max(end, region.range.EndExclusive());
         }
-        const auto aligned = core::AlignUp(end + kLoadAlignment, kLoadAlignment);
+        const auto aligned = base::AlignUp(end + kLoadAlignment, kLoadAlignment);
         if (!aligned.has_value()) {
             throw BionicProfileError("Bionic module address allocation overflowed");
         }

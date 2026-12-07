@@ -28,9 +28,9 @@
 #include <doctest/doctest.h>
 #include "ogplay/runtime/dexvm/reflection.h"
 
-#include "ogplay/core/capability_ledger.h"
-#include "ogplay/core/encoding.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/capability_ledger.h"
+#include "ogplay/base/encoding.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/loader/elf.h"
 #include "ogplay/runtime/dexvm/access_flags.h"
 #include "ogplay/runtime/dexvm/class_loader_facade.h"
@@ -63,8 +63,8 @@ TEST_CASE("DVM-201 CRC32 uses BootDex state and real guest zlib on both backends
     for (const auto backend : ogplay::test::InterpreterBackends()) {
         CAPTURE(backend == InterpreterBackend::threaded ? "threaded" : "switch");
         runtime::VirtualFileSystem filesystem;
-        core::CapabilityLedger ledger;
-        core::Logger logger;
+        base::CapabilityLedger ledger;
+        base::Logger logger;
         auto context = std::make_shared<runtime::DexVmAndroidContext>();
         test::BindBootDexArchive(*context);
         context->surface_width = 64;
@@ -217,8 +217,8 @@ TEST_CASE("DVM-214 API19 gzip streams use guest zlib and release native state") 
     for (const auto backend : ogplay::test::InterpreterBackends()) {
         CAPTURE(backend == InterpreterBackend::threaded ? "threaded" : "switch");
         runtime::VirtualFileSystem filesystem;
-        core::CapabilityLedger ledger;
-        core::Logger logger;
+        base::CapabilityLedger ledger;
+        base::Logger logger;
         auto context = std::make_shared<runtime::DexVmAndroidContext>();
         test::BindBootDexArchive(*context);
         context->surface_width = 64;
@@ -510,8 +510,8 @@ TEST_CASE("ZipInputStream reads guest source bytes and dispatches entry operatio
     for (const auto backend : ogplay::test::InterpreterBackends()) {
         CAPTURE(backend == InterpreterBackend::threaded ? "threaded" : "switch");
         runtime::VirtualFileSystem filesystem;
-        core::CapabilityLedger ledger;
-        core::Logger logger;
+        base::CapabilityLedger ledger;
+        base::Logger logger;
         auto context = std::make_shared<runtime::DexVmAndroidContext>();
         test::BindBootDexArchive(*context);
         context->surface_width = 64;
@@ -621,8 +621,8 @@ TEST_CASE("DVM-350 ZipFile reads stored and deflated entries from guest VFS") {
     for (const auto backend : ogplay::test::InterpreterBackends()) {
         CAPTURE(backend == InterpreterBackend::threaded ? "threaded" : "switch");
         runtime::VirtualFileSystem filesystem;
-        core::CapabilityLedger ledger;
-        core::Logger logger;
+        base::CapabilityLedger ledger;
+        base::Logger logger;
         auto context = std::make_shared<runtime::DexVmAndroidContext>();
         test::BindBootDexArchive(*context);
         context->surface_width = 64;

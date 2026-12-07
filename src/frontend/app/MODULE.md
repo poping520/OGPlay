@@ -1,6 +1,6 @@
 # 子模块：frontend/app
 
-ogplaycore 的 C++ 外观装配边界，公开头为 include/ogplay/app；只导出 ogplay::app，内核类型不导出。
+ogplay_core 的 C++ 外观装配边界，公开头为 include/ogplay/app；只导出 ogplay::app，内核类型不导出。
 公开类型只含 std/app 值或 Pimpl；EXE/DLL 同次构建、同工具链、MSVC /MD（Debug /MDd），无跨版本 ABI 承诺。
 删除旧 C main。标准异常可跨同构建 C++ 边界，SDL 的 C 回调捕获异常，回到外观后重新抛出。
 

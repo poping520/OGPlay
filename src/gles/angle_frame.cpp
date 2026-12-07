@@ -1,6 +1,6 @@
 #include "ogplay/gles/angle_frame.h"
 #include "ogplay/gles/private_buffers.h"
-#include "ogplay/core/perf_counters.h"
+#include "ogplay/base/perf_counters.h"
 #include "ogplay/hal/clock.h"
 
 #include "ogplay/gles/etc1.h"
@@ -1389,8 +1389,8 @@ void AngleFrame::ReadRgba8(std::vector<std::uint8_t>& result) {
         }
     }
     ++readback_count_;
-    core::PerfAdd(core::PerfCounter::present_readbacks);
-    core::PerfAdd(core::PerfCounter::present_readback_ns, hal::Clock::SteadyTimestampNs() - readback_start);
+    base::PerfAdd(base::PerfCounter::present_readbacks);
+    base::PerfAdd(base::PerfCounter::present_readback_ns, hal::Clock::SteadyTimestampNs() - readback_start);
 #else
     static_cast<void>(readback_start);
     throw EglLifecycleError(EglOperation::unavailable, 0);

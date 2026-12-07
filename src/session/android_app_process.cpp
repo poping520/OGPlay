@@ -15,7 +15,7 @@
 #include <unordered_map>
 #include <utility>
 
-#include "ogplay/core/logger.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/runtime/bionic/bionic_profile.h"
 #include "ogplay/runtime/debug/stall_diagnostics.h"
 #include "ogplay/runtime/dexvm/vm_monitors.h"
@@ -257,11 +257,11 @@ public:
                 declarations += extension;
             }
             const auto family = request.boundary_options.compressed_texture_family;
-            request.logger->Write(core::LogLevel::info, "session.app_process", "compressed texture policy", {},
+            request.logger->Write(base::LogLevel::info, "session.app_process", "compressed texture policy", {},
                                   {{"family", std::string(gles::CompressedTextureFamilyName(family))},
                                    {"source", family != gles::CompressedTextureFamily::all ? "manifest" : "default"},
                                    {"declared_extensions", declarations}},
-                                  {core::RateLimitMode::none});
+                                  {base::RateLimitMode::none});
         }
         request.boundary_options.logger = request.logger;
         if (!request.sound_resource_loader && context != nullptr) {

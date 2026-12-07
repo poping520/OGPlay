@@ -5,7 +5,7 @@
 #include <limits>
 #include <optional>
 
-namespace ogplay::core {
+namespace ogplay::base {
 
 [[nodiscard]] constexpr std::optional<std::uint64_t> AlignUp(
     const std::uint64_t value, const std::uint64_t alignment) noexcept {
@@ -17,4 +17,4 @@ namespace ogplay::core {
     return (value + mask) & ~mask;
 }
 
-}  // namespace ogplay::core
+}  // namespace ogplay::base

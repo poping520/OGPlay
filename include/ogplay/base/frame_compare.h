@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <span>
 
-namespace ogplay::core {
+namespace ogplay::base {
 
 struct ImageView {
     std::span<const std::uint8_t> rgba;
@@ -22,5 +22,4 @@ struct FrameDifference {
                                             ImageView expected,
                                             std::uint8_t channel_tolerance = 0);
 
-}  // namespace ogplay::core
-
+}  // namespace ogplay::base

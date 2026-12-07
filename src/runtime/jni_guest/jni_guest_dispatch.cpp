@@ -49,9 +49,7 @@ namespace {
 
 }  // namespace
 
-JniGuestCallDispatcher::JniGuestCallDispatcher(
-    core::CapabilityLedger& ledger) noexcept
-    : ledger_(&ledger) {}
+JniGuestCallDispatcher::JniGuestCallDispatcher(base::CapabilityLedger& ledger) noexcept : ledger_(&ledger) {}
 
 void JniGuestCallDispatcher::RecordWarning(const std::string_view id, const std::uint64_t lr) const {
     ledger_->RecordWarning(id, lr);

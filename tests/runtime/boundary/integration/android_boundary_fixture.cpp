@@ -25,7 +25,7 @@
 
 #include "ogplay/cpu/interpreter.h"
 #include "ogplay/cpu/dynarmic.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/gles/egl_lifecycle.h"
 #include "ogplay/gles/gles_dispatch.h"
 #include "ogplay/gles/gles_transfer_state.h"

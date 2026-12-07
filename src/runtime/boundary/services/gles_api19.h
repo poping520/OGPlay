@@ -4,8 +4,8 @@
 #include <string>
 #include <string_view>
 
-#include "ogplay/core/capability_ledger.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/capability_ledger.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/gles/angle_frame.h"
 #include "ogplay/gles/private_buffers.h"
 #include "runtime/boundary/core/boundary_binding.h"
@@ -29,7 +29,7 @@ inline void GuardGuestBufferBinding(BoundaryCallServices& services, const A32Cal
                                     const std::string_view symbol, const std::uint32_t name) {
     if (!gles::IsPrivateBufferName(name)) return;
     if (services.logger)
-        services.logger->Write(core::LogLevel::warn, "runtime.gles.reserved_buffer",
+        services.logger->Write(base::LogLevel::warn, "runtime.gles.reserved_buffer",
                                "guest attempted to bind a reserved private buffer", {.guest_thread = call.ThreadId()},
                                {{"symbol", std::string(symbol)}, {"buffer", static_cast<std::uint64_t>(name)}});
     throw gles::GlesApiError(symbol, 0x0502U);
@@ -39,11 +39,11 @@ inline std::uint32_t UnimplementedGl(BoundaryCallServices& services, const A32Ca
                                      const std::string_view library, const std::string_view symbol) {
     if (services.ledger) services.ledger->RecordUnimplemented("runtime.gles_unimplemented", call.LinkRegister());
     if (services.logger)
-        services.logger->Write(core::LogLevel::error, "guest.gles", "called unimplemented OpenGL ES API",
+        services.logger->Write(base::LogLevel::error, "guest.gles", "called unimplemented OpenGL ES API",
                                {.guest_thread = call.ThreadId()},
                                {{"library", std::string(library)},
                                 {"symbol", std::string(symbol)},
-                                {"lr", core::GuestAddress{call.LinkRegister()}}});
+                                {"lr", base::GuestAddress{call.LinkRegister()}}});
     // Android 4.4 Loader.cpp/gl_unimplemented: no guest memory access or GL
     // state mutation. Return a deterministic zero for non-void A32 entries.
     return 0U;

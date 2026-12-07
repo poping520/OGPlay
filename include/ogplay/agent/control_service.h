@@ -3,13 +3,13 @@
 #include <cstdint>
 #include <optional>
 #include <memory>
-#include "ogplay/core/json.h"
+#include "ogplay/base/json.h"
 #include <string>
 #include <string_view>
 
-#include "ogplay/core/capability_ledger.h"
-#include "ogplay/core/gpu_state.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/capability_ledger.h"
+#include "ogplay/base/gpu_state.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/session/session.h"
 
 namespace ogplay::agent {
@@ -31,21 +31,18 @@ struct ControlResponse {
 
 class ControlService final {
 public:
-    ControlService(core::CapabilityLedger& ledger,
-                   core::Logger& logger,
-                   session::Session& session,
-                   const core::GpuStateProvider* gpu = nullptr,
-                   std::shared_ptr<DashboardService> dashboard = {});
+    ControlService(base::CapabilityLedger& ledger, base::Logger& logger, session::Session& session,
+                   const base::GpuStateProvider* gpu = nullptr, std::shared_ptr<DashboardService> dashboard = {});
 
     [[nodiscard]] ControlResponse Request(std::string_view method,
                                           const ControlParams& params = {});
-    [[nodiscard]] ControlResponse RequestDashboard(std::string_view method, core::JsonValue params);
+    [[nodiscard]] ControlResponse RequestDashboard(std::string_view method, base::JsonValue params);
 
 private:
-    core::CapabilityLedger& ledger_;
-    core::Logger& logger_;
+    base::CapabilityLedger& ledger_;
+    base::Logger& logger_;
     session::Session& session_;
-    const core::GpuStateProvider* gpu_{};
+    const base::GpuStateProvider* gpu_{};
     std::shared_ptr<DashboardService> dashboard_;
 };
 

@@ -23,7 +23,7 @@
 
 #include "ogplay/cpu/interpreter.h"
 #include "ogplay/cpu/dynarmic.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/gles/egl_lifecycle.h"
 #include "ogplay/gles/gles_dispatch.h"
 #include "ogplay/gles/gles_transfer_state.h"
@@ -992,7 +992,7 @@ TEST_CASE("DVM271 headless GL unimplemented exports account log and leave guest 
         std::find_if(hits.begin(), hits.end(), [](const auto& h) { return h.id == "runtime.gles_unimplemented"; });
     REQUIRE(hit != hits.end());
     CHECK(hit->count == 2U);
-    const auto records = f.logger.Snapshot(ogplay::core::LogLevel::error, "guest.gles");
+    const auto records = f.logger.Snapshot(ogplay::base::LogLevel::error, "guest.gles");
     REQUIRE(records.size() == 2U);
     CHECK(records[0].message == "called unimplemented OpenGL ES API");
     CHECK(records[1].message == records[0].message);
@@ -1101,5 +1101,5 @@ TEST_CASE("DVM271 headless ES3 aliases use unimplemented driver semantics withou
     REQUIRE(hits.size() == 1U);
     CHECK(hits[0].id == "runtime.gles_unimplemented");
     CHECK(hits[0].count == 2U);
-    CHECK(f.logger.Snapshot(ogplay::core::LogLevel::error, "guest.gles").size() == 2U);
+    CHECK(f.logger.Snapshot(ogplay::base::LogLevel::error, "guest.gles").size() == 2U);
 }

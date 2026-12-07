@@ -2,7 +2,7 @@
 
 诊断体系让开发者、Dashboard 和自动化工具读取同一份运行事实，
 并在主循环停滞时仍能取得有界证据。
-core 提供结构化日志和命中账本，runtime 发布线程与资源快照，
+base 提供结构化日志和命中账本，runtime 发布线程与资源快照，
 agent 提供查询及排队控制，场景 runner 复用 MCP 工具组织操作与断言。
 
 以“画面停止更新”为例，仅看最后一条日志无法判断是 guest 在等 futex、
@@ -214,7 +214,7 @@ watch 模式方便增量编写，正式重放仍采用固定场景。
 
 ## 契约、决定与操作
 
-- [core](../../src/core/MODULE.md)、[agent](../../src/agent/MODULE.md)
+- [base](../../src/base/MODULE.md)、[agent](../../src/agent/MODULE.md)
 - [debug](../../src/runtime/debug/MODULE.md)、[session](../../src/session/MODULE.md)
 - [诊断决定](../adr/diagnostics.md)、[开发规则](../../AGENTS.md)
 - [MCP](../playbook/MCP-TESTING.md)、[场景 runner](../playbook/SCENARIO-RUNNER.md)

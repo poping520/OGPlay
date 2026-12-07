@@ -12,10 +12,12 @@
 #include <vector>
 
 #include "ogplay/cpu/futex.h"
-#include "ogplay/core/json.h"
+#include "ogplay/base/json.h"
 #include "ogplay/runtime/common/supervisor_call_progress.h"
 
-namespace ogplay::core { class Logger; }
+namespace ogplay::base {
+class Logger;
+}
 
 namespace ogplay::runtime::debug {
 
@@ -196,7 +198,7 @@ struct DiagCoordinatorConfig final {
     std::size_t maximum_snapshots{8U};
     std::size_t maximum_file_bytes{1024U * 1024U};
     std::size_t maximum_directory_bytes{8U * 1024U * 1024U};
-    core::Logger* logger{};
+    base::Logger* logger{};
 };
 
 struct DiagnosticSnapshotFiles final {
@@ -229,8 +231,8 @@ private:
     const GuestStallSnapshot& snapshot);
 [[nodiscard]] std::string RenderGuestStallSnapshotJson(
     const GuestStallSnapshot& snapshot);
-[[nodiscard]] core::JsonWriter::Value AppendGuestStallSnapshotJson(
-    core::JsonWriter& writer, const GuestStallSnapshot& snapshot);
+[[nodiscard]] base::JsonWriter::Value AppendGuestStallSnapshotJson(base::JsonWriter& writer,
+                                                                   const GuestStallSnapshot& snapshot);
 
 // Reads diag-control-<pid>.json from directory and activates the process-local
 // OS trigger. Returns the event/signal description used for the request.

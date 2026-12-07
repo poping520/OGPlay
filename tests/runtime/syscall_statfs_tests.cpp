@@ -20,7 +20,7 @@ struct StatFsSyscallFixture final {
     static constexpr GuestAddress kPath{0x20000};
     static constexpr GuestAddress kOutput{0x20200};
 
-    core::CapabilityLedger ledger;
+    base::CapabilityLedger ledger;
     A32SyscallDispatcher dispatcher{CreateAndroidArmSyscallDispatcher(ledger)};
     VirtualFileSystem vfs;
     memory::AddressSpace memory;

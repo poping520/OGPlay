@@ -193,7 +193,7 @@
 
 ## 不变量
 
-- APK/AXML/ARSC/DEX/ELF 的 little-endian 标量解码复用 `core::ReadLittleEndian`，
+- APK/AXML/ARSC/DEX/ELF 的 little-endian 标量解码复用 `base::ReadLittleEndian`，
   但每种格式仍在读取前执行自己的范围检查并保留 typed error 与错误上下文。
 - 输入不可信；所有偏移、长度和整数运算必须校验。
 - APK entry 名称保留非 ASCII 字节，拒绝 NUL；提取路径仍拒绝绝对路径及 `.`/`..`

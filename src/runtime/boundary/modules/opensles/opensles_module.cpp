@@ -18,7 +18,7 @@
 #include <vector>
 
 #include "ogplay/audio/pcm_mix.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/memory/address_space.h"
 #include "runtime/boundary/core/a32_call_frame.h"
 #include "runtime/boundary/core/boundary_binding.h"
@@ -862,7 +862,7 @@ private:
                                      *name == "SL_IID_PLAY");
             if (!available) {
                 if (calls_.logger)
-                    calls_.logger->Write(core::LogLevel::warn, "runtime.opensles", "requested interface unavailable",
+                    calls_.logger->Write(base::LogLevel::warn, "runtime.opensles", "requested interface unavailable",
                                          {}, {{"iid", name.value_or("unknown")}, {"required", required_value != 0U}});
                 if (required_value != 0U) return std::nullopt;
                 continue;
@@ -989,11 +989,11 @@ bool OpenSlesModule::CallbackCurrent(const std::uint32_t object_key, const std::
     std::uint32_t OpenSlesModule::method(const A32CallFrame& call) {                                                   \
         const auto result = impl_->method(call);                                                                       \
         if (result != 0U && calls_.logger)                                                                             \
-            calls_.logger->Write(core::LogLevel::warn, "runtime.opensles", std::string(name) + " failed",              \
+            calls_.logger->Write(base::LogLevel::warn, "runtime.opensles", std::string(name) + " failed",              \
                                  {.guest_thread = call.ThreadId()},                                                    \
                                  {{"method", std::string(name)},                                                       \
                                   {"result", std::uint64_t{result}},                                                   \
-                                  {"guest_lr", core::GuestAddress{call.LinkRegister()}}});                             \
+                                  {"guest_lr", base::GuestAddress{call.LinkRegister()}}});                             \
         return result;                                                                                                 \
     }
 OGPLAY_OPENSLES_BOUNDARY_EXPORTS(OGPLAY_DEFINE_OPENSLES)

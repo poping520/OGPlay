@@ -1,9 +1,10 @@
-#include "ogplay/core/sha256.h"
+#include "ogplay/base/sha256.h"
 #include <array>
 #include <algorithm>
 #include <bit>
 #include <cstdint>
-namespace ogplay::core {
+
+namespace ogplay::base {
 namespace {
 constexpr std::array<std::uint32_t, 64> kSha256RoundConstants{
     0x428a2f98U, 0x71374491U, 0xb5c0fbcfU, 0xe9b5dba5U,
@@ -125,4 +126,4 @@ std::string Sha256(const std::span<const std::byte> bytes) {
     return result;
 }
 
-}
+}  // namespace ogplay::base

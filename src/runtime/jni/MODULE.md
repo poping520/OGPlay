@@ -11,7 +11,7 @@ JNI 反射转换由 JniEnvironment 的显式 hooks 接入 VM owner。四个 From
 
 ## 依赖
 
-只依赖 `core` 与标准库；对象身份可以表示宿主对象或未来 VM 对象，但不得依赖 framework、
+只依赖 `base` 与标准库；对象身份可以表示宿主对象或未来 VM 对象，但不得依赖 framework、
 Bionic、syscall、execution 或 integration。
 
 ## 不变量

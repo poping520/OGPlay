@@ -13,7 +13,7 @@ TEST_CASE("INP-5 control editor channel answers in order on the serving thread")
     std::thread::id served_on;
     std::thread main_loop([&] {
         while (!stop) {
-            channel.ServePending([&](std::string_view method, ogplay::core::JsonValue params) {
+            channel.ServePending([&](std::string_view method, ogplay::base::JsonValue params) {
                 served_on = std::this_thread::get_id();
                 if (method == "control.fail") throw std::invalid_argument("bad params");
                 const auto value = params.IsValid() ? params.Member("n") : std::nullopt;
@@ -22,8 +22,8 @@ TEST_CASE("INP-5 control editor channel answers in order on the serving thread")
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     });
-    ogplay::core::JsonParseError error;
-    const auto params = ogplay::core::JsonDocument::ParseStrict(R"({"n":7})", error);
+    ogplay::base::JsonParseError error;
+    const auto params = ogplay::base::JsonDocument::ParseStrict(R"({"n":7})", error);
     REQUIRE(params.has_value());
     const auto answer = channel.Call("control.get", params->Root());
     const auto failed = channel.Call("control.fail", {});
@@ -43,7 +43,7 @@ TEST_CASE("INP-5 unanswered requests time out and are withdrawn; closing rejects
     CHECK_FALSE(busy.ok);
     CHECK(busy.json.find("busy") != std::string::npos);
     bool served = false;
-    channel.ServePending([&](std::string_view, ogplay::core::JsonValue) {
+    channel.ServePending([&](std::string_view, ogplay::base::JsonValue) {
         served = true;
         return ogplay::agent::ControlResult("null");
     });

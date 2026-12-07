@@ -46,8 +46,8 @@ struct ConscryptResourceTestAccess {
 #include <unistd.h>
 #endif
 
-#include "ogplay/core/capability_ledger.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/capability_ledger.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/gles/angle_backend.h"
 #include "ogplay/loader/apk.h"
 #include "ogplay/runtime/dexvm/class_linker.h"
@@ -219,8 +219,8 @@ private:
 struct TlsApp final {
     VirtualFileSystem filesystem;
     std::shared_ptr<DexVmAndroidContext> context{std::make_shared<DexVmAndroidContext>()};
-    ogplay::core::CapabilityLedger ledger;
-    ogplay::core::Logger logger;
+    ogplay::base::CapabilityLedger ledger;
+    ogplay::base::Logger logger;
     std::vector<std::vector<std::byte>> contents;
     std::vector<BionicModuleSource> libraries;
     ogplay::test::native_library::MainThreadActions main;

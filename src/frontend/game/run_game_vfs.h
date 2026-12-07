@@ -13,7 +13,7 @@
 #include <string_view>
 #include <vector>
 
-#include "ogplay/core/logger.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/frontend/run_apk_progress.h"
 #include "ogplay/loader/apk.h"
 #include "ogplay/runtime/vfs/sandbox_store.h"
@@ -74,10 +74,8 @@ enum class RunEnd { startup_failed, fault, crashed, no_frame, closed, exited };
 // still leave a report; declare it after (destroy it before) the filesystem.
 class MissingDataRecorder final {
 public:
-    MissingDataRecorder(runtime::VirtualFileSystem& filesystem, core::Logger& logger,
-                        std::filesystem::path report,
-                        std::optional<std::filesystem::path> external_directory,
-                        std::string external_guest_directory);
+    MissingDataRecorder(runtime::VirtualFileSystem& filesystem, base::Logger& logger, std::filesystem::path report,
+                        std::optional<std::filesystem::path> external_directory, std::string external_guest_directory);
     ~MissingDataRecorder();
     MissingDataRecorder(const MissingDataRecorder&) = delete;
     MissingDataRecorder& operator=(const MissingDataRecorder&) = delete;
@@ -87,7 +85,7 @@ public:
 private:
     struct State;
     runtime::VirtualFileSystem& filesystem_;
-    core::Logger& logger_;
+    base::Logger& logger_;
     std::shared_ptr<State> state_;
     std::filesystem::path report_;
     std::optional<std::filesystem::path> external_directory_;
@@ -112,9 +110,7 @@ void MountExternalDirectory(
 
 // Attaches the overlay after every read-only layer is mounted and reports
 // the sandbox facts.
-void AttachSandbox(const SandboxSession& sandbox,
-                   const std::string& package,
-                   runtime::VirtualFileSystem& filesystem,
-                   core::Logger& logger);
+void AttachSandbox(const SandboxSession& sandbox, const std::string& package, runtime::VirtualFileSystem& filesystem,
+                   base::Logger& logger);
 
 }  // namespace ogplay::frontend

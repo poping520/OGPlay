@@ -11,7 +11,7 @@ namespace ogplay::test {
 
 // Shared only by the file IO and file metadata syscall test families.
 struct MetadataSyscallFixture final {
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     ogplay::runtime::A32SyscallDispatcher dispatcher;
     ogplay::runtime::VirtualFileSystem vfs;
     ogplay::memory::AddressSpace memory;

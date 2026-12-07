@@ -28,8 +28,8 @@
 #include <utility>
 #include <vector>
 
-#include "ogplay/core/capability_ledger.h"
-#include "ogplay/core/text.h"
+#include "ogplay/base/capability_ledger.h"
+#include "ogplay/base/text.h"
 #include "ogplay/hal/clock.h"
 #include "ogplay/runtime/dexvm/access_flags.h"
 #include "ogplay/runtime/dexvm/class_linker.h"
@@ -677,7 +677,7 @@ TEST_CASE("WU7-3 Throwable uses DEX source and the last debug position at the sa
         ogplay::runtime::HostCopyJavaPayloadProvider arrays_payload;
         JniPrimitiveArrayStore arrays{arrays_payload};
         JavaObjectModel model(arrays);
-        ogplay::core::CapabilityLedger ledger;
+        ogplay::base::CapabilityLedger ledger;
         Interpreter vm(linker, model, nullptr, ledger, config);
         const auto type = linker.ResolveDescriptor("LThrowableMessageProbe;");
         const auto method = linker.FindDirectMethod(type, "create", "(Ljava/lang/String;)Ljava/lang/Throwable;");
@@ -701,8 +701,8 @@ TEST_CASE("WU7-3 Throwable uses DEX source and the last debug position at the sa
             const auto element = model.GetObjectElement(trace, i);
             const std::array args{VmValue::Ref(element)};
             CHECK(vm.Call(linker.Class(element_type).vtable[*line], args).value.AsInt() == (i == 2 ? 95 : 100));
-            const auto expected_file = i == 2 ? *ogplay::core::Utf16ToUtf8(image.strings.front().value,
-                                                                           ogplay::core::InvalidUtf16Policy::replace)
+            const auto expected_file = i == 2 ? *ogplay::base::Utf16ToUtf8(image.strings.front().value,
+                                                                           ogplay::base::InvalidUtf16Policy::replace)
                                               : "hello";
             CHECK(vm.StringUtf8(vm.Call(linker.Class(element_type).vtable[*file_name], args).value.ref) ==
                   expected_file);

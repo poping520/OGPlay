@@ -12,7 +12,7 @@
 #include "ogplay/runtime/syscall/syscall.h"
 
 TEST_CASE("Android ARM syscall baseline exposes identity and coverage") {
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(
         ledger, {.process_id = 42, .user_id = 10001, .group_id = 10002});
     ogplay::runtime::A32SyscallFrame frame;
@@ -34,7 +34,7 @@ TEST_CASE("Android ARM syscall baseline exposes identity and coverage") {
 }
 
 TEST_CASE("syscall progress table locks I/O and conservative defaults") {
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
     dispatcher.Implement(3U, [](const ogplay::runtime::A32SyscallFrame&) { return 1; });
     dispatcher.Implement(4U, [](const ogplay::runtime::A32SyscallFrame&) { return 1; });
@@ -50,7 +50,7 @@ TEST_CASE("syscall progress table locks I/O and conservative defaults") {
 }
 
 TEST_CASE("extended Android ARM syscall directory remains explicitly observable") {
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
     ogplay::runtime::A32SyscallFrame frame;
     frame.number = 220;
@@ -66,7 +66,7 @@ TEST_CASE("extended Android ARM syscall directory remains explicitly observable"
 }
 
 TEST_CASE("declared and unknown syscalls return ENOSYS and are observable") {
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
     ogplay::runtime::A32SyscallFrame frame;
     frame.number = 3;
@@ -84,7 +84,7 @@ TEST_CASE("declared and unknown syscalls return ENOSYS and are observable") {
 }
 
 TEST_CASE("syscall declarations reject duplicate numbers and empty handlers") {
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     ogplay::runtime::A32SyscallDispatcher dispatcher{ledger};
     dispatcher.Declare(1, "first", ogplay::runtime::SyscallGroup::process);
     CHECK_THROWS_AS(dispatcher.Declare(1, "second", ogplay::runtime::SyscallGroup::process),
@@ -94,7 +94,7 @@ TEST_CASE("syscall declarations reject duplicate numbers and empty handlers") {
 }
 
 TEST_CASE("syscall observer sees implemented and unimplemented results") {
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
     std::vector<std::pair<std::uint32_t, std::int32_t>> observed;
     dispatcher.SetObserver([&observed](const ogplay::runtime::A32SyscallFrame& frame, const std::int32_t result) {
@@ -110,7 +110,7 @@ TEST_CASE("syscall observer sees implemented and unimplemented results") {
 }
 
 TEST_CASE("syscall diagnostic observer receives classified progress") {
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
     dispatcher.Implement(3U, [](const ogplay::runtime::A32SyscallFrame&) { return 4; });
     std::optional<ogplay::runtime::A32SyscallOutcome> observed;
@@ -124,7 +124,7 @@ TEST_CASE("syscall diagnostic observer receives classified progress") {
 }
 
 TEST_CASE("Android time syscalls use the unified clock and checked guest memory") {
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
     ogplay::hal::FixedStepClock clock{100, 1000};
     clock.AdvanceFrames(12);
@@ -185,7 +185,7 @@ TEST_CASE("Android time syscalls use the unified clock and checked guest memory"
 }
 
 TEST_CASE("Android time syscalls read injected uptime and report slept time to the clock owner") {
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
     ogplay::hal::FixedStepClock clock{100, 1000};
     ogplay::memory::AddressSpace memory;

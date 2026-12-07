@@ -26,9 +26,9 @@
 #include <doctest/doctest.h>
 #include "ogplay/runtime/dexvm/reflection.h"
 
-#include "ogplay/core/capability_ledger.h"
-#include "ogplay/core/encoding.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/capability_ledger.h"
+#include "ogplay/base/encoding.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/hal/clock.h"
 #include "ogplay/loader/elf.h"
 #include "ogplay/runtime/dexvm/access_flags.h"
@@ -80,8 +80,8 @@ TEST_CASE("DVM-105/169/175-180 crypto and BKS use BootDex and host libcrypto") {
         const std::array<std::string, 1> sandbox_roots{"/data/data/fixture"};
         runtime::VirtualFileSystem filesystem;
         filesystem.AttachSandbox(*sandbox, sandbox_roots);
-        core::CapabilityLedger ledger;
-        core::Logger logger;
+        base::CapabilityLedger ledger;
+        base::Logger logger;
         std::vector<std::vector<std::byte>> contents;
         std::vector<runtime::BionicModuleSource> libraries;
         for (const auto name : {"libc.so", "libm.so", "libdl.so", "libstdc++.so", "libz.so", "libcrypto.so",
@@ -343,7 +343,7 @@ TEST_CASE("DVM-105/169/175-180 crypto and BKS use BootDex and host libcrypto") {
                 REQUIRE(std::filesystem::is_regular_file(oracle_path));
                 std::ifstream oracle_stream(oracle_path);
                 const std::string oracle_base64{std::istreambuf_iterator<char>(oracle_stream), {}};
-                const auto decoded_oracle = ogplay::core::DecodeBase64(oracle_base64);
+                const auto decoded_oracle = ogplay::base::DecodeBase64(oracle_base64);
                 REQUIRE(decoded_oracle.has_value());
                 const auto& oracle_bytes = *decoded_oracle;
                 const auto oracle_array =
@@ -532,7 +532,7 @@ TEST_CASE("DVM-105/169/175-180 crypto and BKS use BootDex and host libcrypto") {
                 std::ifstream v0_stream(v0_path);
                 REQUIRE(v0_stream.good());
                 const std::string v0_base64{std::istreambuf_iterator<char>(v0_stream), {}};
-                const auto decoded_v0 = ogplay::core::DecodeBase64(v0_base64);
+                const auto decoded_v0 = ogplay::base::DecodeBase64(v0_base64);
                 REQUIRE(decoded_v0.has_value());
                 const auto v0_array =
                     vm.Model().NewPrimitiveArray(linker.ResolveDescriptor("[B"), runtime::JniPrimitiveKind::byte,
@@ -555,7 +555,7 @@ TEST_CASE("DVM-105/169/175-180 crypto and BKS use BootDex and host libcrypto") {
                 std::ifstream unicode_stream(unicode_path);
                 REQUIRE(unicode_stream.good());
                 const std::string unicode_base64{std::istreambuf_iterator<char>(unicode_stream), {}};
-                const auto decoded_unicode = ogplay::core::DecodeBase64(unicode_base64);
+                const auto decoded_unicode = ogplay::base::DecodeBase64(unicode_base64);
                 REQUIRE(decoded_unicode.has_value());
                 const auto unicode_array =
                     vm.Model().NewPrimitiveArray(linker.ResolveDescriptor("[B"), runtime::JniPrimitiveKind::byte,
@@ -644,7 +644,7 @@ TEST_CASE("DVM-105/169/175-180 crypto and BKS use BootDex and host libcrypto") {
                     std::ifstream stream(std::filesystem::path(OGPLAY_SOURCE_DIR) / relative_path);
                     REQUIRE(stream.good());
                     const std::string base64{std::istreambuf_iterator<char>(stream), {}};
-                    const auto decoded = ogplay::core::DecodeBase64(base64);
+                    const auto decoded = ogplay::base::DecodeBase64(base64);
                     REQUIRE(decoded.has_value());
                     const auto encoded =
                         vm.Model().NewPrimitiveArray(linker.ResolveDescriptor("[B"), runtime::JniPrimitiveKind::byte,
@@ -1240,7 +1240,7 @@ TEST_CASE("DVM-105/169/175-180 crypto and BKS use BootDex and host libcrypto") {
                 invoke(mac, "update", "([BII)V", {VmValue::Ref(hi_there), VmValue::Int(0), VmValue::Int(3)});
                 const auto hmac = invoke(mac, "doFinal", "([B)[B", {VmValue::Ref(bytes("5468657265"))}).ref;
                 const auto hmac_roots = vm.ProtectReferences(std::array{hmac});
-                const auto hmac_hex = core::EncodeHex(read(hmac), core::HexCase::lower);
+                const auto hmac_hex = base::EncodeHex(read(hmac), base::HexCase::lower);
                 INFO(hmac_hex);
                 CHECK(read(hmac) == read(bytes("b617318655057264e28bc0b6fb378c8ef146be00")));
                 CHECK(read(invoke(mac, "doFinal", "([B)[B", {VmValue::Ref(hi_there)}).ref) == read(hmac));

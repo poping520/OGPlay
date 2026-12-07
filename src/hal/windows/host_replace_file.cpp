@@ -1,6 +1,6 @@
 #include "ogplay/hal/fs.h"
 #include "ogplay/hal/clock.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/logger.h"
 
 #include <windows.h>
 
@@ -38,18 +38,18 @@ std::error_code ReplaceHostFileAtomic(const std::filesystem::path& temporary,
         SleepPreciseNs(10'000'000ULL << attempt);  // At most 150 ms total backoff.
     }
     if (retries || error) {
-        static core::Logger logger;
+        static base::Logger logger;
         static const bool sink = [] {
-            logger.AddSink(std::make_shared<core::ConsoleSink>());
+            logger.AddSink(std::make_shared<base::ConsoleSink>());
             return true;
         }();
         const auto path = destination.u8string();
-        logger.Write(error ? core::LogLevel::error : core::LogLevel::warn, "hal.fs.replace",
+        logger.Write(error ? base::LogLevel::error : base::LogLevel::warn, "hal.fs.replace",
                      error ? "atomic replacement failed" : "atomic replacement recovered after contention", {},
                      {{"host", std::string(path.begin(), path.end())},
                       {"win32_error", static_cast<std::uint64_t>(error)},
                       {"retries", static_cast<std::uint64_t>(retries)}},
-                     {.mode = core::RateLimitMode::none});
+                     {.mode = base::RateLimitMode::none});
     }
     return {static_cast<int>(error), std::system_category()};
 }

@@ -10,7 +10,7 @@
 #include <type_traits>
 #include <utility>
 
-#include "ogplay/core/text.h"
+#include "ogplay/base/text.h"
 #include "title_profile_toml.h"
 
 namespace ogplay::session {
@@ -93,7 +93,7 @@ void RequireUnique(const std::vector<Value>& values, const std::string_view fiel
     ExactKeys(table, "identity", {"package", "version_code", "so_sha256"}, {"package"});
     ProfileIdentity result;
     result.package = AsString(Require(table, "package", "identity.package"), "identity.package");
-    if (!core::IsValidPackageName(result.package)) {
+    if (!base::IsValidPackageName(result.package)) {
         throw TitleProfileError("identity.package is invalid");
     }
     if (result.package != expected_package) {
@@ -157,11 +157,11 @@ void RequireUnique(const std::vector<Value>& values, const std::string_view fiel
 }  // namespace
 
 TitleProfile LoadTitleProfileText(const std::string_view text, const std::string_view expected_package) {
-    if (!core::IsValidUtf8(text)) {
+    if (!base::IsValidUtf8(text)) {
         throw TitleProfileError("Title Profile is not valid UTF-8");
     }
     if (LineCount(text) > 200) throw TitleProfileError("Title Profile exceeds 200 lines");
-    if (!core::IsValidPackageName(expected_package)) {
+    if (!base::IsValidPackageName(expected_package)) {
         throw TitleProfileError("expected package is invalid");
     }
     const auto root = detail::ParseDataToml(text);
@@ -214,7 +214,7 @@ TitleProfileCatalog::TitleProfileCatalog(std::vector<TitleProfile> profiles) : p
 void TitleProfileCatalog::Validate() const {
     for (const auto& profile : profiles_) {
         const auto& identity = profile.identity;
-        if (profile.schema != 4U || !core::IsValidPackageName(identity.package) ||
+        if (profile.schema != 4U || !base::IsValidPackageName(identity.package) ||
             std::any_of(identity.version_codes.begin(), identity.version_codes.end(),
                         [](const std::uint32_t version) { return version == 0; }) ||
             std::any_of(identity.so_sha256.begin(), identity.so_sha256.end(),

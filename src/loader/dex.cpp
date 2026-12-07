@@ -1,7 +1,7 @@
 #include "ogplay/loader/dex.h"
 
 #include "dex_uleb128.h"
-#include "ogplay/core/text.h"
+#include "ogplay/base/text.h"
 #include <algorithm>
 #include <bit>
 #include <iterator>
@@ -369,7 +369,7 @@ void ValidateMap(const DexImage& image) {
             unit >= 0xfff0U)
             Fail(DexErrorReason::invalid_descriptor, string.data_offset, "DEX descriptor has invalid Unicode");
     }
-    const auto text = core::Utf16ToUtf8(units, core::InvalidUtf16Policy::reject);
+    const auto text = base::Utf16ToUtf8(units, base::InvalidUtf16Policy::reject);
     if (!text) Fail(DexErrorReason::invalid_descriptor, string.data_offset, "DEX descriptor has invalid Unicode");
     return *text;
 }

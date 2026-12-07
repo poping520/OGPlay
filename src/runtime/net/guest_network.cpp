@@ -7,7 +7,7 @@
 #include <limits>
 
 #include "net_internal.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/logger.h"
 
 namespace ogplay::runtime::net {
 namespace {
@@ -433,7 +433,7 @@ GuestResolveResult ResolveName(GuestNetworkStack::Core& core, const std::string_
         cancelled ? core.config.host->ResolveCancellable(name, [&] { return core.stopped.load() || cancelled(); })
                   : core.config.host->Resolve(name);
     if (core.config.logger != nullptr)
-        core.config.logger->Write(core::LogLevel::info, "runtime.net", "host name lookup", {},
+        core.config.logger->Write(base::LogLevel::info, "runtime.net", "host name lookup", {},
                                   {{"name", std::string(name)},
                                    {"found", host.found},
                                    {"addresses", static_cast<std::uint64_t>(host.addresses.size())}});
@@ -1013,7 +1013,7 @@ public:
         if (!ready.writable && !ready.error && !ready.hangup) return -kEinprogress;
         const auto result = host_->TakeError();
         if (result != 0 && core_->config.logger != nullptr)
-            core_->config.logger->Write(core::LogLevel::warn, "runtime.net", "egress connect failed", {},
+            core_->config.logger->Write(base::LogLevel::warn, "runtime.net", "egress connect failed", {},
                                         {{"address", FormatNumericAddress(address_)},
                                          {"port", static_cast<std::uint64_t>(address_.port)},
                                          {"errno", static_cast<std::int64_t>(-result)},
@@ -1130,7 +1130,7 @@ std::unique_ptr<ServiceStream> GuestNetworkStack::OpenServiceStream(const GuestS
     lock.unlock();
     const auto started = host->Connect(ToHost(address));
     if (core.config.logger != nullptr)
-        core.config.logger->Write(core::LogLevel::info, "runtime.net", "egress connect", {},
+        core.config.logger->Write(base::LogLevel::info, "runtime.net", "egress connect", {},
                                   {{"address", FormatNumericAddress(address)},
                                    {"port", static_cast<std::uint64_t>(address.port)},
                                    {"result", static_cast<std::int64_t>(started)},
@@ -1312,7 +1312,7 @@ int GuestNetworkStack::Connect(const int descriptor, const GuestSocketAddress& a
     lock.unlock();
     const auto started = host->Connect(ToHost(address));
     if (core.config.logger != nullptr)
-        core.config.logger->Write(core::LogLevel::info, "runtime.net", "egress connect", {},
+        core.config.logger->Write(base::LogLevel::info, "runtime.net", "egress connect", {},
                                   {{"address", FormatNumericAddress(address)},
                                    {"port", static_cast<std::uint64_t>(address.port)},
                                    {"result", static_cast<std::int64_t>(started)}});
@@ -1344,7 +1344,7 @@ int GuestNetworkStack::Connect(const int descriptor, const GuestSocketAddress& a
     lock.unlock();
     const auto result = host->TakeError();
     if (result != 0 && core.config.logger != nullptr)
-        core.config.logger->Write(core::LogLevel::warn, "runtime.net", "egress connect failed", {},
+        core.config.logger->Write(base::LogLevel::warn, "runtime.net", "egress connect failed", {},
                                   {{"address", FormatNumericAddress(address)},
                                    {"port", static_cast<std::uint64_t>(address.port)},
                                    {"errno", static_cast<std::int64_t>(-result)}});

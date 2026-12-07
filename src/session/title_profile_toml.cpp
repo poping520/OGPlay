@@ -12,7 +12,7 @@
 #include <stdexcept>
 #include <utility>
 
-#include "ogplay/core/text.h"
+#include "ogplay/base/text.h"
 #include "ogplay/session/title_profile.h"
 
 namespace ogplay::session::detail {
@@ -144,7 +144,7 @@ namespace {
 }
 
 void AppendTomlUtf8(std::string& output, const std::uint32_t codepoint) {
-    if (!core::AppendUtf8(output, codepoint)) {
+    if (!base::AppendUtf8(output, codepoint)) {
         throw TitleProfileError("invalid Unicode escape in TOML string");
     }
 }
@@ -395,14 +395,14 @@ TomlValue::Table ParseDataToml(const std::string_view text) {
         if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
         auto code_storage =
             InsideMultilineString(pending) ? std::string(line) : RemoveComment(line);
-        auto code = core::TrimAsciiWhitespace(code_storage);
+        auto code = base::TrimAsciiWhitespace(code_storage);
         if (!pending.empty()) {
             pending.push_back('\n');
             pending.append(code);
             if (ValueComplete(pending)) {
                 code_storage = std::move(pending);
                 pending.clear();
-                code = core::TrimAsciiWhitespace(code_storage);
+                code = base::TrimAsciiWhitespace(code_storage);
             } else {
                 if (end == std::string_view::npos) break;
                 position = end + 1;
@@ -414,8 +414,8 @@ TomlValue::Table ParseDataToml(const std::string_view text) {
             const bool table = !array_table && code.starts_with('[') &&
                                code.ends_with(']');
             if (array_table || table) {
-                const auto inner = core::TrimAsciiWhitespace(code.substr(array_table ? 2 : 1,
-                                                    code.size() - (array_table ? 4 : 2)));
+                const auto inner =
+                    base::TrimAsciiWhitespace(code.substr(array_table ? 2 : 1, code.size() - (array_table ? 4 : 2)));
                 const auto path = SplitPath(inner);
                 auto* parent = Traverse(root, path, path.size() - 1);
                 const auto joined = std::string(inner);
@@ -449,7 +449,7 @@ TomlValue::Table ParseDataToml(const std::string_view text) {
                     pending.assign(code);
                 } else {
                     const auto equals = code.find('=');
-                    const auto key = core::TrimAsciiWhitespace(code.substr(0, equals));
+                    const auto key = base::TrimAsciiWhitespace(code.substr(0, equals));
                     if (!IsKey(key)) throw TitleProfileError("invalid TOML assignment key");
                     auto value = ValueParser(code.substr(equals + 1)).Parse();
                     if (!current->emplace(std::string(key), std::move(value)).second) {

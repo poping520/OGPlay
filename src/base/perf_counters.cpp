@@ -1,6 +1,6 @@
-#include "ogplay/core/perf_counters.h"
+#include "ogplay/base/perf_counters.h"
 
-namespace ogplay::core {
+namespace ogplay::base {
 
 std::string_view ToString(const PerfCounter counter) noexcept {
     switch (counter) {
@@ -28,4 +28,4 @@ PerfCounterValues PerfSnapshot() noexcept {
     return values;
 }
 
-}  // namespace ogplay::core
+}  // namespace ogplay::base

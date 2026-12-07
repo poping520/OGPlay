@@ -19,7 +19,7 @@
 #include <thread>
 #include <vector>
 
-#include "ogplay/core/capability_ledger.h"
+#include "ogplay/base/capability_ledger.h"
 #include "ogplay/hal/clock.h"
 #include "ogplay/runtime/dexvm/class_linker.h"
 #include "ogplay/runtime/dexvm/interpreter.h"
@@ -79,7 +79,7 @@ struct MonitorVm final {
     JniPrimitiveArrayStore arrays{arrays_payload};
     JavaObjectModel model;
     DexClassLinker linker;
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     Interpreter interpreter;
     VmThreadRuntime threads;
     // Stands in for the lifecycle driver's published uptime: the tests move

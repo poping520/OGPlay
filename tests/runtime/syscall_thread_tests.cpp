@@ -18,7 +18,7 @@
 #include "ogplay/runtime/syscall/syscall.h"
 
 TEST_CASE("Android futex syscall waits wakes and reports Linux errors") {
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
     ogplay::memory::AddressSpace memory;
     const ogplay::memory::GuestRange page{ogplay::memory::GuestAddress{0x10000}, memory.PageSize()};
@@ -111,7 +111,7 @@ TEST_CASE("Android futex syscall waits wakes and reports Linux errors") {
 }
 
 TEST_CASE("Android futex reports only elapsed timeouts to the clock owner") {
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
     ogplay::memory::AddressSpace memory;
     const ogplay::memory::GuestRange page{ogplay::memory::GuestAddress{0x10000}, memory.PageSize()};
@@ -164,7 +164,7 @@ TEST_CASE("Android futex reports only elapsed timeouts to the clock owner") {
 }
 
 TEST_CASE("ARM set_tls updates only the current guest thread pointer") {
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
     ogplay::cpu::A32State state;
     state.SetThreadId(42);
@@ -210,7 +210,7 @@ TEST_CASE("ARM set_tls updates only the current guest thread pointer") {
 }
 
 TEST_CASE("thread lifecycle syscalls request exit and retain clear child tid") {
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
     ogplay::runtime::GuestThreadLifecycle lifecycle;
     lifecycle.Register(41);
@@ -240,7 +240,7 @@ TEST_CASE("thread lifecycle syscalls request exit and retain clear child tid") {
 }
 
 TEST_CASE("ARM clone decodes pthread arguments at an explicit spawn boundary") {
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
     std::optional<ogplay::runtime::GuestThreadCloneRequest> captured;
     ogplay::runtime::BindAndroidCloneSyscall(dispatcher,
@@ -278,7 +278,7 @@ TEST_CASE("ARM clone decodes pthread arguments at an explicit spawn boundary") {
 }
 
 TEST_CASE("ARM clone rejects unsupported shapes before spawning") {
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
     std::size_t calls{};
     ogplay::runtime::BindAndroidCloneSyscall(dispatcher, [&calls](const ogplay::runtime::GuestThreadCloneRequest&) {

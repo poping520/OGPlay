@@ -5,8 +5,8 @@
 #include <stdexcept>
 #include <string>
 
-#include "ogplay/core/frame_compare.h"
-#include "ogplay/core/software_surface.h"
+#include "ogplay/base/frame_compare.h"
+#include "ogplay/base/software_surface.h"
 #include "ogplay/gles/angle_frame.h"
 #include "ogplay/hal/host_environment.h"
 #include "m4_exit_environment.h"
@@ -42,11 +42,11 @@ void CheckAngleGoldenFrame(const ogplay::gles::AngleBackend backend) {
     frame.SetScissorEnabled(false);
     const auto actual_pixels = frame.ReadRgba8();
 
-    ogplay::core::SoftwareSurface expected(width, height);
+    ogplay::base::SoftwareSurface expected(width, height);
     expected.Clear({.alpha = 255});
     expected.FillRect(1, 5, 3, 2, {.red = 255, .alpha = 255});
-    const ogplay::core::ImageView actual{actual_pixels, width, height};
-    const auto difference = ogplay::core::CompareFrames(actual, expected.View());
+    const ogplay::base::ImageView actual{actual_pixels, width, height};
+    const auto difference = ogplay::base::CompareFrames(actual, expected.View());
     CHECK(difference.pixel_difference_ratio == 0.0);
     CHECK(difference.perceptual_hash_distance == 0);
     CHECK(frame.Info().clear_count == 2);
@@ -64,44 +64,43 @@ TEST_CASE("software frame comparison is deterministic without a GPU") {
     auto changed = baseline;
     changed[0] = 255;
 
-    const ogplay::core::ImageView expected{baseline, 8, 8};
-    const ogplay::core::ImageView actual{changed, 8, 8};
-    const auto difference = ogplay::core::CompareFrames(actual, expected);
+    const ogplay::base::ImageView expected{baseline, 8, 8};
+    const ogplay::base::ImageView actual{changed, 8, 8};
+    const auto difference = ogplay::base::CompareFrames(actual, expected);
 
     CHECK(difference.pixel_difference_ratio == doctest::Approx(1.0 / 64.0));
     CHECK(difference.perceptual_hash_distance == 2);
-    CHECK(ogplay::core::AverageHash(expected) == ogplay::core::AverageHash(expected));
+    CHECK(ogplay::base::AverageHash(expected) == ogplay::base::AverageHash(expected));
 }
 
 TEST_CASE("frame comparison rejects invalid dimensions") {
     const std::array<std::uint8_t, 4> pixel{0, 0, 0, 255};
-    CHECK_THROWS_AS(
-        static_cast<void>(ogplay::core::CompareFrames({pixel, 1, 1}, {pixel, 2, 1})),
-        std::invalid_argument);
+    CHECK_THROWS_AS(static_cast<void>(ogplay::base::CompareFrames({pixel, 1, 1}, {pixel, 2, 1})),
+                    std::invalid_argument);
 }
 
 TEST_CASE("average hash supports images smaller than eight pixels") {
     const std::array<std::uint8_t, 4> pixel{12, 34, 56, 255};
-    const ogplay::core::ImageView image{pixel, 1, 1};
-    CHECK(ogplay::core::AverageHash(image) == ~std::uint64_t{0});
-    CHECK(ogplay::core::CompareFrames(image, image).pixel_difference_ratio == 0.0);
+    const ogplay::base::ImageView image{pixel, 1, 1};
+    CHECK(ogplay::base::AverageHash(image) == ~std::uint64_t{0});
+    CHECK(ogplay::base::CompareFrames(image, image).pixel_difference_ratio == 0.0);
 }
 
 TEST_CASE("software surface produces a repeatable headless golden frame") {
-    ogplay::core::SoftwareSurface actual(8, 8);
+    ogplay::base::SoftwareSurface actual(8, 8);
     actual.Clear({.red = 8, .green = 16, .blue = 24});
     actual.FillRect(2, 2, 4, 4, {.red = 220, .green = 120, .blue = 20});
 
-    ogplay::core::SoftwareSurface expected(8, 8);
+    ogplay::base::SoftwareSurface expected(8, 8);
     expected.Clear({.red = 8, .green = 16, .blue = 24});
     expected.FillRect(2, 2, 4, 4, {.red = 220, .green = 120, .blue = 20});
 
-    const auto exact = ogplay::core::CompareFrames(actual.View(), expected.View());
+    const auto exact = ogplay::base::CompareFrames(actual.View(), expected.View());
     CHECK(exact.pixel_difference_ratio == 0.0);
     CHECK(exact.perceptual_hash_distance == 0);
 
     actual.FillRect(7, 7, 8, 8, {.red = 255});
-    const auto changed = ogplay::core::CompareFrames(actual.View(), expected.View());
+    const auto changed = ogplay::base::CompareFrames(actual.View(), expected.View());
     CHECK(changed.pixel_difference_ratio == doctest::Approx(1.0 / 64.0));
 }
 

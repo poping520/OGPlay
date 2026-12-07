@@ -20,9 +20,9 @@
 #include <tuple>
 #include <vector>
 
-#include "ogplay/core/capability_ledger.h"
-#include "ogplay/core/encoding.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/capability_ledger.h"
+#include "ogplay/base/encoding.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/runtime/dexvm/access_flags.h"
 #include "ogplay/runtime/dexvm/class_linker.h"
 #include "ogplay/runtime/dexvm/class_loader_facade.h"
@@ -410,7 +410,7 @@ TEST_CASE("Play licensing bind answers the configured LVL response in SDK format
         };
         const auto check_signature = [&] {
             CHECK(signature.size() == 344);  // Base64 of a 2048-bit RSA signature.
-            const auto bytes = ogplay::core::DecodeBase64(signature);
+            const auto bytes = ogplay::base::DecodeBase64(signature);
             REQUIRE(bytes.has_value());
             CHECK(bytes->size() == 256);
         };
@@ -423,7 +423,7 @@ TEST_CASE("Play licensing bind answers the configured LVL response in SDK format
         CHECK(parts[1] == "-7");
         CHECK(parts[2] == "org.example.game");
         CHECK(parts[3] == "42");
-        CHECK(ogplay::core::DecodeBase64(parts[4]).value_or(std::vector<std::byte>{}).size() == 25);
+        CHECK(ogplay::base::DecodeBase64(parts[4]).value_or(std::vector<std::byte>{}).size() == 25);
         CHECK(std::stoll(parts[5]) <= f.context->WallTimeMillis());
         CHECK(signed_data.find(':') == std::string::npos);
         check_signature();

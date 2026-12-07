@@ -27,11 +27,11 @@ struct Harness final {
     std::string_view ui_language{"en-US"};
 
     agent::ControlResponse Call(const std::string& method, const std::string& params = {}) {
-        std::optional<core::JsonDocument> document;
-        core::JsonValue value;
+        std::optional<base::JsonDocument> document;
+        base::JsonValue value;
         if (!params.empty()) {
-            core::JsonParseError error;
-            document = core::JsonDocument::ParseStrict(params, error);
+            base::JsonParseError error;
+            document = base::JsonDocument::ParseStrict(params, error);
             REQUIRE(document.has_value());
             value = document->Root();
         }
@@ -166,8 +166,8 @@ TEST_CASE("control_requests control.get reports the game's fixed UI language") {
         harness.ui_language = language;
         const auto response = harness.Call("control.get");
         REQUIRE(response.ok);
-        core::JsonParseError error;
-        const auto document = core::JsonDocument::ParseStrict(response.json, error);
+        base::JsonParseError error;
+        const auto document = base::JsonDocument::ParseStrict(response.json, error);
         REQUIRE(document);
         CHECK(document->Root().Member("result")->Member("language")->String() == language);
     }

@@ -53,10 +53,10 @@ Decl Declare_android_util_Log_Natives(const Context&) {
                 }
             }
             GuestLog(call,
-                     priority >= 6   ? core::LogLevel::error
-                     : priority == 5 ? core::LogLevel::warn
-                     : priority == 4 ? core::LogLevel::info
-                                     : core::LogLevel::debug,
+                     priority >= 6   ? base::LogLevel::error
+                     : priority == 5 ? base::LogLevel::warn
+                     : priority == 4 ? base::LogLevel::info
+                                     : base::LogLevel::debug,
                      tag + ": " + message);
             return dx::VmValue::Int(static_cast<std::int32_t>(tag.size() + message.size() + 3U));
         },
@@ -87,7 +87,7 @@ constexpr std::size_t kEventPayloadMaximum = 4076 - sizeof(std::int32_t);
 }
 
 void LogEvent(dx::IntrinsicContext& call, const std::int32_t tag, const std::string& payload) {
-    GuestLog(call, core::LogLevel::info, "EventLog tag=" + std::to_string(tag) + " payload=" + payload);
+    GuestLog(call, base::LogLevel::info, "EventLog tag=" + std::to_string(tag) + " payload=" + payload);
 }
 
 [[nodiscard]] std::size_t EventStringSize(std::string_view value) {

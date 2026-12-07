@@ -74,7 +74,7 @@ if(OGPLAY_BUILD_GUI)
         target_link_libraries(ogplay_desktop_webview PRIVATE "-framework UniformTypeIdentifiers")
     endif()
     target_compile_definitions(ogplay_webview PUBLIC WEBVIEW_STATIC)
-    target_link_libraries(ogplay_desktop_webview PUBLIC ogplaycore PRIVATE ogplay_webview)
+    target_link_libraries(ogplay_desktop_webview PUBLIC ogplay_core PRIVATE ogplay_webview)
     target_include_directories(ogplay_desktop_webview PRIVATE "${PROJECT_SOURCE_DIR}/src")
     ogplay_set_project_warnings(ogplay_desktop_webview)
     add_custom_target(ogplay_check_webui

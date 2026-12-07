@@ -1,7 +1,7 @@
 #include "runtime/boundary/core/boundary_symbols.h"
 #include "ogplay/runtime/dexvm/big_int_runtime.h"
 #include <set>
-#include "ogplay/core/byte_order.h"
+#include "ogplay/base/byte_order.h"
 #include "ogplay/runtime/integration/native_activity_runtime.h"
 #include "ogplay/runtime/dexvm/guest_memory.h"
 #include "runtime/integration/dexvm_android/shared.h"
@@ -26,9 +26,9 @@
 #include <doctest/doctest.h>
 #include "ogplay/runtime/dexvm/reflection.h"
 
-#include "ogplay/core/capability_ledger.h"
-#include "ogplay/core/encoding.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/capability_ledger.h"
+#include "ogplay/base/encoding.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/loader/elf.h"
 #include "ogplay/runtime/dexvm/access_flags.h"
 #include "ogplay/runtime/dexvm/class_loader_facade.h"
@@ -78,7 +78,7 @@ TEST_CASE("VFS-05 APK startup maps the real central directory read only shared")
     CHECK(found->path == "/data/app/fixture-1.apk");
     const auto& apk = *fixture.context->sealed_apk_bytes;
     const auto eocd = apk.size() - 22;
-    const auto central = ogplay::core::ReadLittleEndian<std::uint32_t>(std::span{apk}, eocd + 16);
+    const auto central = ogplay::base::ReadLittleEndian<std::uint32_t>(std::span{apk}, eocd + 16);
     CHECK(found->offset == (central & ~4095U));
     CHECK(found->range.Size() == ((apk.size() - found->offset + 4095) & ~std::uint64_t{4095}));
     std::vector<std::byte> actual(apk.size() - found->offset);
@@ -126,7 +126,7 @@ TEST_CASE("VFS-05 APK directory mapping stays bounded and skips malformed archiv
     fixture.filesystem.PutFile("/data/app/bad-1.apk", std::vector<std::byte>(22), false);
     process.MapApplicationArchiveDirectory("/data/app/bad-1.apk");
     CHECK(process.MemoryMappings().describe().size() == files.size());
-    CHECK(fixture.logger.Snapshot(core::LogLevel::warn, "runtime.asset").size() == 1);
+    CHECK(fixture.logger.Snapshot(base::LogLevel::warn, "runtime.asset").size() == 1);
 }
 
 TEST_CASE("ROM Application startup preserves order identity and native loads") {
@@ -244,8 +244,8 @@ TEST_CASE("AndroidAppProcess starts a manifest launcher without preloading app E
 TEST_CASE("Android app process registers the last Activity theme and preserves alias snapshots") {
     using namespace ogplay;
     runtime::VirtualFileSystem filesystem;
-    core::CapabilityLedger ledger;
-    core::Logger logger;
+    base::CapabilityLedger ledger;
+    base::Logger logger;
     const auto libc = LibcElf();
     const runtime::BionicModuleSource system{"libc.so", libc};
     session::AndroidAppProcessRequest request;
@@ -441,7 +441,7 @@ TEST_CASE("BND54 APK texture declarations choose a vendor family without a Profi
     const auto extensions = fixture.context->session->ManagedGlString(0x1F03);
     CHECK(extensions.find("GL_AMD_compressed_ATC_texture") != extensions.npos);
     CHECK(extensions.find("GL_IMG_texture_compression_pvrtc") == extensions.npos);
-    const auto records = fixture.logger.Snapshot(core::LogLevel::info, "session.app_process");
+    const auto records = fixture.logger.Snapshot(base::LogLevel::info, "session.app_process");
     REQUIRE(records.size() == 1U);
     CHECK(fixture.logger.RenderText(records.front()).find("source=manifest") != std::string::npos);
     fixture.context->session->CloseManagedSurface();
@@ -465,8 +465,8 @@ TEST_CASE("DVM-264 ROM application binding publishes tmpdir before Application c
         filesystem.CreateDirectory("/data");
         filesystem.CreateDirectory("/data/game");
         filesystem.SetWorkingDirectory("/data/game");
-        core::CapabilityLedger ledger;
-        core::Logger logger;
+        base::CapabilityLedger ledger;
+        base::Logger logger;
         std::vector<std::vector<std::byte>> library_bytes;
         std::vector<runtime::BionicModuleSource> system;
         for (const auto name : runtime::SelectBionicProfile(19).guest_libraries) {

@@ -14,7 +14,7 @@ RPC 文本与路径以 UTF-8 字节数组跨 JNI。启动回调把启动计划�
 并交出 fd（`openTreeFile`）读取写入。导入线程是原生线程，首次回调 Java 时附着 VM、线程结束时分离。
 `GuiPlatform::Android()` 不允许引用方式，数据包总是复制入库。
 
-只调用 `ogplaycore` 公开外观，不直接依赖 runtime。一个 `:game` 进程只运行一个游戏，
+只调用 `ogplay_core` 公开外观，不直接依赖 runtime。一个 `:game` 进程只运行一个游戏，
 退出即结束进程，不做进程内重启。失败经 logcat 上报。`<android/*>` 与 `<jni.h>` 只能出现在
 本目录及 `hal/android`。
 

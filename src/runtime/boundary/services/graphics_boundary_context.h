@@ -51,7 +51,7 @@ struct GraphicsBoundaryContext final {
     void (*retire_share_group)(void*, std::uint32_t){};
     BufferMappingService* buffer_mappings{};
     gles::CompressedTextureFamily compressed_texture_family{gles::CompressedTextureFamily::all};
-    core::Logger* logger{};
+    base::Logger* logger{};
     void (*submit_unswapped_work)(void*, const A32CallFrame&) noexcept {};
 
     class GlesExecutionScope final {

@@ -7,7 +7,7 @@
 #include <string_view>
 #include <vector>
 
-namespace ogplay::core {
+namespace ogplay::base {
 
 enum class JsonParseErrorKind {
     syntax,
@@ -123,4 +123,4 @@ private:
     void* document_ = nullptr;
 };
 
-}  // namespace ogplay::core
+}  // namespace ogplay::base

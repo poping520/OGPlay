@@ -1,6 +1,6 @@
 # 子模块：runtime/resources
 
-API19 资源核心。`OGPlay::Resources` 依赖 `Loader` 的 ZIP/Deflate、[唯一 ARSC 表实现](../../loader/resources/MODULE.md)与 `Core`。公共接口在 `include/ogplay/runtime/resources/resources.h`。调用方提供字节跨度、保活对象、路径身份及可选的新鲜度检查。核心不打开宿主路径，不持有 VM、JNI、VFS 或 integration 对象。
+API19 资源核心。`OGPlay::Resources` 依赖 `Loader` 的 ZIP/Deflate、[唯一 ARSC 表实现](../../loader/resources/MODULE.md)与 `Base`。公共接口在 `include/ogplay/runtime/resources/resources.h`。调用方提供字节跨度、保活对象、路径身份及可选的新鲜度检查。核心不打开宿主路径，不持有 VM、JNI、VFS 或 integration 对象。
 
 - `sharedFramework` 在进程内初始化一次，失败可重试。`AssetPath` 保持 APK 只读映射及 ZIP 目录存活，framework 的 STORED `resources.arsc` 直接借用原字节。下层 `ResTableData` 索引 package/type/config chunk，条目偏移和值留在原表；entry 在 type chunk 首次访问时同步校验。应用表由各会话单独创建，压缩 ARSC 物化上限 32 MiB。
 - `ResStringPool` 校验字符串和样式偏移。UTF-8/UTF-16 字符串按需解码，内部缓存加锁。样式 span 使用 UTF-16 下标。`ResXMLTree` 校验 chunk 和引用并拥有数据源，独立 parser 通过只读树遍历事件。XML 属性和文本的 typedValue 按 API19 只校验 8 字节范围，不检查 size/res0；ARSC 值仍严格校验。`XmlAttributes` 为样式算法提供统一查询入口。XML 字符串池随树保活。

@@ -43,7 +43,7 @@ void Write32(ogplay::memory::AddressSpace& memory,
 }  // namespace
 
 TEST_CASE("ARM signal masks are checked and isolated per guest thread") {
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher =
         ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
     ogplay::memory::AddressSpace memory;
@@ -88,7 +88,7 @@ TEST_CASE("ARM signal masks are checked and isolated per guest thread") {
 }
 
 TEST_CASE("ARM sigaltstack stores enabled and disabled thread state") {
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher =
         ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
     ogplay::memory::AddressSpace memory;
@@ -126,7 +126,7 @@ TEST_CASE("ARM sigaltstack stores enabled and disabled thread state") {
 }
 
 TEST_CASE("ARM tgkill SIGABRT records signal termination and exits process") {
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher =
         ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
     ogplay::memory::AddressSpace memory;
@@ -171,7 +171,7 @@ template <typename Cpu> struct SignalFixture {
     memory::AddressSpace memory;
     memory::CheckedMemoryBus bus{memory};
     Cpu cpu{bus};
-    core::CapabilityLedger ledger;
+    base::CapabilityLedger ledger;
     runtime::GuestThreadLifecycle lifecycle;
     cpu::FutexTable futex;
     hal::FixedStepClock clock{1, 1000};

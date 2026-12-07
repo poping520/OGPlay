@@ -2,7 +2,7 @@
 
 #include "ogplay/agent/json_rpc.h"
 #include "ogplay/agent/dashboard.h"
-#include "ogplay/core/json.h"
+#include "ogplay/base/json.h"
 
 #include <optional>
 #include <stdexcept>
@@ -13,18 +13,18 @@
 namespace ogplay::agent {
 namespace {
 
-using JsonValue = core::JsonWriter::Value;
+using JsonValue = base::JsonWriter::Value;
 
 template <typename BuildResult>
 ControlResponse Success(BuildResult&& build_result) {
-    core::JsonWriter writer;
+    base::JsonWriter writer;
     const auto root = writer.Object();
     writer.Add(root, "result", build_result(writer));
     return {true, writer.Serialize(root)};
 }
 
 ControlResponse Error(const int code, const std::string_view reason, const std::string_view message) {
-    core::JsonWriter writer;
+    base::JsonWriter writer;
     const auto root = writer.Object();
     const auto error = writer.Object();
     writer.AddInteger(error, "code", code);
@@ -36,7 +36,7 @@ ControlResponse Error(const int code, const std::string_view reason, const std::
     return {false, writer.Serialize(root)};
 }
 
-JsonValue StateValue(core::JsonWriter& writer, const session::SessionState& state) {
+JsonValue StateValue(base::JsonWriter& writer, const session::SessionState& state) {
     const auto value = writer.Object();
     writer.AddString(value, "phase", session::ToString(state.phase));
     writer.AddString(value, "session_id", state.session_id);
@@ -47,7 +47,7 @@ JsonValue StateValue(core::JsonWriter& writer, const session::SessionState& stat
     return value;
 }
 
-JsonValue GpuStatsValue(core::JsonWriter& writer, const core::GpuStats& stats) {
+JsonValue GpuStatsValue(base::JsonWriter& writer, const base::GpuStats& stats) {
     const auto value = writer.Object();
     writer.AddUnsignedInteger(value, "draws", stats.draws);
     writer.AddUnsignedInteger(value, "clears", stats.clears);
@@ -66,7 +66,7 @@ JsonValue GpuStatsValue(core::JsonWriter& writer, const core::GpuStats& stats) {
     return value;
 }
 
-JsonValue GpuRenderTargetsValue(core::JsonWriter& writer, const std::vector<core::GpuRenderTarget>& targets) {
+JsonValue GpuRenderTargetsValue(base::JsonWriter& writer, const std::vector<base::GpuRenderTarget>& targets) {
     const auto result = writer.Array();
     for (const auto& target : targets) {
         const auto item = writer.Object();
@@ -87,7 +87,7 @@ JsonValue GpuRenderTargetsValue(core::JsonWriter& writer, const std::vector<core
     return result;
 }
 
-JsonValue GpuCapabilitiesValue(core::JsonWriter& writer, const core::GpuCapabilities& capabilities) {
+JsonValue GpuCapabilitiesValue(base::JsonWriter& writer, const base::GpuCapabilities& capabilities) {
     const auto result = writer.Object();
     const auto extensions = writer.Array();
     for (const auto& extension : capabilities.reported_extensions) {
@@ -103,7 +103,7 @@ JsonValue GpuCapabilitiesValue(core::JsonWriter& writer, const core::GpuCapabili
     return result;
 }
 
-JsonValue GpuTraceValue(core::JsonWriter& writer, const std::vector<core::GpuTraceEntry>& entries) {
+JsonValue GpuTraceValue(base::JsonWriter& writer, const std::vector<base::GpuTraceEntry>& entries) {
     const auto result = writer.Array();
     for (const auto& entry : entries) {
         const auto item = writer.Object();
@@ -122,7 +122,7 @@ JsonValue GpuTraceValue(core::JsonWriter& writer, const std::vector<core::GpuTra
     return result;
 }
 
-std::optional<std::uint64_t> UnsignedParam(const core::JsonValue params, const std::string_view name) {
+std::optional<std::uint64_t> UnsignedParam(const base::JsonValue params, const std::string_view name) {
     const auto member = params.Member(name);
     if (!member.has_value()) return std::nullopt;
     const auto value = member->UnsignedInteger();
@@ -132,7 +132,7 @@ std::optional<std::uint64_t> UnsignedParam(const core::JsonValue params, const s
     return value;
 }
 
-std::optional<std::string> StringParam(const core::JsonValue params, const std::string_view name) {
+std::optional<std::string> StringParam(const base::JsonValue params, const std::string_view name) {
     const auto member = params.Member(name);
     if (!member.has_value()) return std::nullopt;
     const auto value = member->String();
@@ -142,15 +142,15 @@ std::optional<std::string> StringParam(const core::JsonValue params, const std::
     return std::string(*value);
 }
 
-void AddRpcId(core::JsonWriter& writer, const JsonValue envelope, const std::optional<core::JsonValue> id) {
+void AddRpcId(base::JsonWriter& writer, const JsonValue envelope, const std::optional<base::JsonValue> id) {
     if (id.has_value())
         writer.Add(envelope, "id", writer.Copy(*id));
     else
         writer.AddNull(envelope, "id");
 }
 
-std::string RpcError(const std::optional<core::JsonValue> id, const int code, const std::string_view message) {
-    core::JsonWriter writer;
+std::string RpcError(const std::optional<base::JsonValue> id, const int code, const std::string_view message) {
+    base::JsonWriter writer;
     const auto root = writer.Object();
     writer.AddString(root, "jsonrpc", "2.0");
     AddRpcId(writer, root, id);
@@ -163,8 +163,8 @@ std::string RpcError(const std::optional<core::JsonValue> id, const int code, co
 
 }  // namespace
 
-ControlService::ControlService(core::CapabilityLedger& ledger, core::Logger& logger, session::Session& session,
-                               const core::GpuStateProvider* const gpu, std::shared_ptr<DashboardService> dashboard)
+ControlService::ControlService(base::CapabilityLedger& ledger, base::Logger& logger, session::Session& session,
+                               const base::GpuStateProvider* const gpu, std::shared_ptr<DashboardService> dashboard)
     : ledger_(ledger), logger_(logger), session_(session), gpu_(gpu), dashboard_(std::move(dashboard)) {
     if (!dashboard_) {
         DashboardSources sources;
@@ -174,7 +174,7 @@ ControlService::ControlService(core::CapabilityLedger& ledger, core::Logger& log
     }
 }
 
-ControlResponse ControlService::RequestDashboard(std::string_view method, core::JsonValue params) {
+ControlResponse ControlService::RequestDashboard(std::string_view method, base::JsonValue params) {
     return dashboard_->Request(method, params);
 }
 
@@ -187,7 +187,7 @@ ControlResponse ControlService::Request(const std::string_view method, const Con
             return dashboard_->Request(method);
         }
         if (method == "system.ping") {
-            return Success([](core::JsonWriter& writer) {
+            return Success([](base::JsonWriter& writer) {
                 const auto result = writer.Object();
                 writer.AddString(result, "service", "ogplay-agent");
                 writer.AddString(result, "status", "ok");
@@ -195,20 +195,20 @@ ControlResponse ControlService::Request(const std::string_view method, const Con
             });
         }
         if (method == "session.open") {
-            return Success([&](core::JsonWriter& writer) { return StateValue(writer, session_.OpenEmpty()); });
+            return Success([&](base::JsonWriter& writer) { return StateValue(writer, session_.OpenEmpty()); });
         }
         if (method == "session.close") {
-            return Success([&](core::JsonWriter& writer) { return StateValue(writer, session_.Close()); });
+            return Success([&](base::JsonWriter& writer) { return StateValue(writer, session_.Close()); });
         }
         if (method == "session.state") {
-            return Success([&](core::JsonWriter& writer) { return StateValue(writer, session_.State()); });
+            return Success([&](base::JsonWriter& writer) { return StateValue(writer, session_.State()); });
         }
         if (method == "run.step") {
-            return Success([&](core::JsonWriter& writer) { return StateValue(writer, session_.Step(params.frames)); });
+            return Success([&](base::JsonWriter& writer) { return StateValue(writer, session_.Step(params.frames)); });
         }
         if (method == "run.until") {
             const auto until = session_.UntilFrame(params.target_frame, params.max_frames);
-            return Success([&](core::JsonWriter& writer) {
+            return Success([&](base::JsonWriter& writer) {
                 const auto result = writer.Object();
                 writer.AddBool(result, "reached", until.reached);
                 writer.Add(result, "state", StateValue(writer, until.state));
@@ -216,10 +216,10 @@ ControlResponse ControlService::Request(const std::string_view method, const Con
             });
         }
         if (method == "run.pause") {
-            return Success([&](core::JsonWriter& writer) { return StateValue(writer, session_.Pause()); });
+            return Success([&](base::JsonWriter& writer) { return StateValue(writer, session_.Pause()); });
         }
         if (method == "run.resume") {
-            return Success([&](core::JsonWriter& writer) { return StateValue(writer, session_.Resume()); });
+            return Success([&](base::JsonWriter& writer) { return StateValue(writer, session_.Resume()); });
         }
         if (method == "sym.resolve") {
             if (!params.address) {
@@ -229,7 +229,7 @@ ControlResponse ControlService::Request(const std::string_view method, const Con
             if (!symbol) {
                 return Error(-32002, "symbol_not_found", "guest address is not mapped to a symbol");
             }
-            return Success([&](core::JsonWriter& writer) {
+            return Success([&](base::JsonWriter& writer) {
                 const auto result = writer.Object();
                 writer.AddUnsignedInteger(result, "address", *params.address);
                 writer.AddString(result, "module", symbol->module);
@@ -243,21 +243,21 @@ ControlResponse ControlService::Request(const std::string_view method, const Con
             if (gpu_ == nullptr) {
                 return Error(-32004, "gpu_unavailable", "GPU state provider is not attached");
             }
-            return Success([&](core::JsonWriter& writer) { return GpuStatsValue(writer, gpu_->Stats()); });
+            return Success([&](base::JsonWriter& writer) { return GpuStatsValue(writer, gpu_->Stats()); });
         }
         if (method == "gpu.render_targets") {
             if (gpu_ == nullptr) {
                 return Error(-32004, "gpu_unavailable", "GPU state provider is not attached");
             }
             return Success(
-                [&](core::JsonWriter& writer) { return GpuRenderTargetsValue(writer, gpu_->RenderTargets()); });
+                [&](base::JsonWriter& writer) { return GpuRenderTargetsValue(writer, gpu_->RenderTargets()); });
         }
         if (method == "gpu.capabilities") {
             if (gpu_ == nullptr) {
                 return Error(-32004, "gpu_unavailable", "GPU state provider is not attached");
             }
             return Success(
-                [&](core::JsonWriter& writer) { return GpuCapabilitiesValue(writer, gpu_->Capabilities()); });
+                [&](base::JsonWriter& writer) { return GpuCapabilitiesValue(writer, gpu_->Capabilities()); });
         }
         if (method == "gpu.trace") {
             if (gpu_ == nullptr) {
@@ -270,15 +270,15 @@ ControlResponse ControlService::Request(const std::string_view method, const Con
             if (entries.size() > params.limit) {
                 throw std::logic_error("GPU state provider exceeded the trace limit");
             }
-            return Success([&](core::JsonWriter& writer) { return GpuTraceValue(writer, entries); });
+            return Success([&](base::JsonWriter& writer) { return GpuTraceValue(writer, entries); });
         }
         if (method == "hle.capabilities") {
-            return Success([&](core::JsonWriter& writer) {
+            return Success([&](base::JsonWriter& writer) {
                 const auto result = writer.Array();
                 for (const auto& capability : ledger_.All()) {
                     const auto item = writer.Object();
                     writer.AddString(item, "id", capability.id);
-                    writer.AddString(item, "status", core::ToString(capability.status));
+                    writer.AddString(item, "status", base::ToString(capability.status));
                     writer.AddString(item, "test", capability.test);
                     writer.Append(result, item);
                 }
@@ -286,7 +286,7 @@ ControlResponse ControlService::Request(const std::string_view method, const Con
             });
         }
         if (method == "hle.unimplemented") {
-            return Success([&](core::JsonWriter& writer) {
+            return Success([&](base::JsonWriter& writer) {
                 const auto result = writer.Array();
                 for (const auto& hit : ledger_.Unimplemented()) {
                     const auto item = writer.Object();
@@ -300,7 +300,7 @@ ControlResponse ControlService::Request(const std::string_view method, const Con
             });
         }
         if (method == "hle.null_calls") {
-            return Success([&](core::JsonWriter& writer) {
+            return Success([&](base::JsonWriter& writer) {
                 const auto result = writer.Array();
                 for (const auto& hit : ledger_.NullCalls()) {
                     const auto item = writer.Object();
@@ -313,11 +313,11 @@ ControlResponse ControlService::Request(const std::string_view method, const Con
             });
         }
         if (method == "log.tail") {
-            return Success([&](core::JsonWriter& writer) {
+            return Success([&](base::JsonWriter& writer) {
                 const auto result = writer.Array();
                 for (const auto& record : logger_.Snapshot(std::nullopt, {}, 100)) {
-                    core::JsonParseError error;
-                    auto document = core::JsonDocument::ParseStrict(logger_.RenderJson(record), error);
+                    base::JsonParseError error;
+                    auto document = base::JsonDocument::ParseStrict(logger_.RenderJson(record), error);
                     if (!document.has_value()) {
                         throw std::logic_error("logger produced invalid JSON: " + error.message);
                     }
@@ -341,10 +341,10 @@ JsonRpcAdapter::JsonRpcAdapter(RequestHandler handler) : handler_(std::move(hand
 }
 
 std::string JsonRpcAdapter::Handle(const std::string_view request) {
-    core::JsonParseError parse_error;
-    auto document = core::JsonDocument::ParseStrict(request, parse_error);
+    base::JsonParseError parse_error;
+    auto document = base::JsonDocument::ParseStrict(request, parse_error);
     if (!document.has_value()) {
-        const int code = parse_error.kind == core::JsonParseErrorKind::syntax ? -32700 : -32600;
+        const int code = parse_error.kind == base::JsonParseErrorKind::syntax ? -32700 : -32600;
         return RpcError(std::nullopt, code, parse_error.message);
     }
     const auto root = document->Root();
@@ -368,7 +368,7 @@ std::string JsonRpcAdapter::Handle(const std::string_view request) {
     if (params_value.has_value() && !params_value->IsObject()) {
         return RpcError(id, -32602, "params must be an object");
     }
-    const core::JsonValue params = params_value.value_or(core::JsonValue{});
+    const base::JsonValue params = params_value.value_or(base::JsonValue{});
     if ((handler_ || method->starts_with("dash.")) &&
         root.Size() != 2U + (id.has_value() ? 1U : 0U) + (params_value.has_value() ? 1U : 0U)) {
         return RpcError(id, -32600, "unknown JSON-RPC request field");
@@ -395,8 +395,8 @@ std::string JsonRpcAdapter::Handle(const std::string_view request) {
         const auto response = handler_                       ? handler_(*method, params)
                               : method->starts_with("dash.") ? service_->RequestDashboard(*method, params)
                                                              : service_->Request(*method, control);
-        core::JsonParseError response_error;
-        auto response_document = core::JsonDocument::ParseStrict(response.json, response_error, kMaximumResponseBytes);
+        base::JsonParseError response_error;
+        auto response_document = base::JsonDocument::ParseStrict(response.json, response_error, kMaximumResponseBytes);
         if (!response_document.has_value() || !response_document->Root().IsObject()) {
             return RpcError(id, -32603, "control service produced invalid JSON");
         }
@@ -406,7 +406,7 @@ std::string JsonRpcAdapter::Handle(const std::string_view request) {
             return RpcError(id, -32603, "control service response has no payload");
         }
 
-        core::JsonWriter writer;
+        base::JsonWriter writer;
         const auto envelope = writer.Object();
         writer.AddString(envelope, "jsonrpc", "2.0");
         AddRpcId(writer, envelope, id);

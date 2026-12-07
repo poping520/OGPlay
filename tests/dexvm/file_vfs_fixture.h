@@ -27,8 +27,8 @@
 #include <utility>
 #include <vector>
 
-#include "ogplay/core/capability_ledger.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/capability_ledger.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/loader/apk.h"
 #include "ogplay/audio/encoded_music.h"
 #include "ogplay/audio/java_sound_pool_mixer.h"
@@ -73,8 +73,8 @@ struct FileVm final {
     JniPrimitiveArrayStore arrays{arrays_payload};
     JavaObjectModel standalone_model;
     DexClassLinker standalone_linker;
-    ogplay::core::CapabilityLedger ledger;
-    ogplay::core::Logger logger;
+    ogplay::base::CapabilityLedger ledger;
+    ogplay::base::Logger logger;
     std::shared_ptr<DexVmAndroidContext> context;
     VirtualFileSystem vfs;
     DexVmIoVfsAdapter io_file_system;

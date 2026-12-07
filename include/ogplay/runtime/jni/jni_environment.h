@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-#include "ogplay/core/logger.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/runtime/jni/jni.h"
 #include "ogplay/runtime/jni/jni_exception.h"
 
@@ -161,7 +161,7 @@ public:
     void SetExceptionDescriber(ExceptionDescriber describer);
     void ExceptionDescribe(std::uint64_t thread_id);
     void ExceptionClear(std::uint64_t thread_id);
-    [[nodiscard]] std::vector<core::LogRecord> ExceptionDiagnostics() const;
+    [[nodiscard]] std::vector<base::LogRecord> ExceptionDiagnostics() const;
     void MonitorEnter(std::uint64_t thread_id, JniReference object);
     void MonitorExit(std::uint64_t thread_id, JniReference object);
     [[nodiscard]] std::size_t InterruptMonitorWaiters();
@@ -188,7 +188,7 @@ public:
     void SetPendingCallDiagnostics(PendingClassResolver resolver, PendingWarningObserver observer = {});
     void EnterGuestCall(std::uint64_t thread, JniSlot slot, std::uint32_t lr);
     void LeaveGuestCall(std::uint64_t thread);
-    [[nodiscard]] std::vector<core::LogRecord> PendingCallDiagnostics() const;
+    [[nodiscard]] std::vector<base::LogRecord> PendingCallDiagnostics() const;
     void RequireAllowed(std::uint64_t thread_id, const char* slot_name) const;
 
 private:
@@ -209,8 +209,8 @@ private:
     std::vector<JniObjectIdentity> describing_roots_;
     mutable std::mutex throwable_mutex_;
     std::map<std::uint64_t, JniThrowableMetadata> throwables_;
-    core::Logger exception_logger_;
-    mutable core::Logger pending_logger_;
+    base::Logger exception_logger_;
+    mutable base::Logger pending_logger_;
     mutable std::mutex pending_diagnostics_mutex_;
     PendingClassResolver pending_class_resolver_;
     PendingWarningObserver pending_warning_observer_;

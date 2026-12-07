@@ -17,9 +17,9 @@ namespace ogplay::agent {
 struct DashboardSources final {
     runtime::debug::DiagnosticState* diagnostics{};
     const McpSessionControl* session{};
-    const core::Logger* logger{};
-    const core::CapabilityLedger* ledger{};
-    std::function<std::optional<core::GpuStats>()> gpu;
+    const base::Logger* logger{};
+    const base::CapabilityLedger* ledger{};
+    std::function<std::optional<base::GpuStats>()> gpu;
     std::function<std::optional<runtime::VfsIoStatistics>()> vfs;
     std::function<std::optional<std::vector<runtime::AndroidAudioTrackDiagnosticSnapshot>>()> audio;
     std::function<std::optional<runtime::dexvm::InterpreterSnapshot>()> dexvm;
@@ -37,7 +37,8 @@ struct DashboardSources final {
 class DashboardService final {
 public:
     explicit DashboardService(DashboardSources sources = {}, std::size_t capacity = 4096);
-    [[nodiscard]] ControlResponse Request(std::string_view method, core::JsonValue params = {});
+    [[nodiscard]] ControlResponse Request(std::string_view method, base::JsonValue params = {});
+
 private:
     struct Event {
         std::uint64_t sequence{}, source_sequence{};

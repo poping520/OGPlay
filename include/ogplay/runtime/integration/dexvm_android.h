@@ -4,8 +4,8 @@
 #include "ogplay/runtime/common/guest_memory_facts.h"
 #include "ogplay/runtime/boundary/sensor_directory.h"
 
-#include "ogplay/core/atomic_shared_ptr.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/atomic_shared_ptr.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/hal/clock.h"
 #include "ogplay/runtime/syscall/syscall.h"
 
@@ -1008,7 +1008,7 @@ void AttachAndroidClockObserver(DexVmAndroidContext& context, dexvm::VmExecution
 void AttachEglSwapPacer(DexVmAndroidContext& context, dexvm::VmExecutionLock& execution_lock);
 void DetachEglSwapPacer(DexVmAndroidContext& context, dexvm::VmExecutionLock& execution_lock);
 bool EglProducersSettled(DexVmAndroidContext& context, bool wait = true);
-void ReleaseOverdueEglProducers(DexVmAndroidContext& context, std::uint64_t waited_ns, core::Logger* logger);
+void ReleaseOverdueEglProducers(DexVmAndroidContext& context, std::uint64_t waited_ns, base::Logger* logger);
 void AdvanceEglSwapPacer(DexVmAndroidContext& context);
 void ShutdownEglSwapPacer(DexVmAndroidContext& context);
 

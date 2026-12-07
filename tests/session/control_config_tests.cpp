@@ -42,8 +42,8 @@ action = "none"
         "schema = 1\n[[binding]]\nsource = \"key:j\"\naction = \"button\"\nzone = \"missing\"\n");
     CHECK_THROWS_WITH_AS(static_cast<void>(session::BuildControlConfig(unplaced)),
                         doctest::Contains("unplaced zone"), input::ControlConfigError);
-    core::JsonParseError error;
-    const auto legacy = core::JsonDocument::ParseStrict(R"({"template":"stick_action"})", error);
+    base::JsonParseError error;
+    const auto legacy = base::JsonDocument::ParseStrict(R"({"template":"stick_action"})", error);
     REQUIRE(legacy.has_value());
     CHECK_THROWS_AS(static_cast<void>(session::DecodeControlLayerJson(legacy->Root())), input::ControlConfigError);
 }
@@ -108,13 +108,14 @@ repeat_frames = 4
     CHECK(reparsed.bindings[0].binding.stick_settle_frames == 3);
     CHECK(reparsed.bindings[3].unbind);
 
-    core::JsonWriter writer;
+    base::JsonWriter writer;
     const auto json = writer.Serialize(session::WriteControlLayerJson(writer, layer));
-    core::JsonParseError error;
-    const auto document = core::JsonDocument::ParseStrict(json, error);
+    base::JsonParseError error;
+    const auto document = base::JsonDocument::ParseStrict(json, error);
     REQUIRE(document.has_value());
     CHECK(session::FormatControlLayer(session::DecodeControlLayerJson(document->Root())) == text);
-    const auto bad = core::JsonDocument::ParseStrict(R"({"zone":[{"name":"a","anchor":"center","r":5,"extra":1}]})", error);
+    const auto bad =
+        base::JsonDocument::ParseStrict(R"({"zone":[{"name":"a","anchor":"center","r":5,"extra":1}]})", error);
     REQUIRE(bad.has_value());
     CHECK_THROWS_AS(static_cast<void>(session::DecodeControlLayerJson(bad->Root())), input::ControlConfigError);
 }
@@ -190,10 +191,10 @@ mode = "*"
     const auto text = session::FormatControlLayer(layer);
     CHECK(text.find("invert_y = true") != std::string::npos);
     CHECK(session::FormatControlLayer(session::LoadControlOverrideText(text)) == text);
-    core::JsonWriter writer;
+    base::JsonWriter writer;
     const auto json = writer.Serialize(session::WriteControlLayerJson(writer, layer));
-    core::JsonParseError error;
-    const auto document = core::JsonDocument::ParseStrict(json, error);
+    base::JsonParseError error;
+    const auto document = base::JsonDocument::ParseStrict(json, error);
     REQUIRE(document.has_value());
     CHECK(session::FormatControlLayer(session::DecodeControlLayerJson(document->Root())) == text);
     const auto config = session::BuildControlConfig(layer);

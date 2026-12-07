@@ -4,7 +4,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
-#include "ogplay/core/logger.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/hal/host_tls.h"
 #include "ogplay/hal/clock.h"
 #include "ogplay/runtime/dexvm/network_runtime.h"
@@ -116,7 +116,7 @@ void Start(Call& c, Ssl& ssl) {
         if (c.vm.Conscrypt().RecordDefaultProtocolUpgrade()) {
             if (c.vm.Ledger()) c.vm.Ledger()->RecordWarning("conscrypt.default_protocol_upgrade", 0);
             if (auto* log = c.vm.Log())
-                log->Write(core::LogLevel::warn, "runtime.conscrypt",
+                log->Write(base::LogLevel::warn, "runtime.conscrypt",
                            "ROM default SSLv3/TLSv1 set upgraded to host TLSv1..TLSv1.3");
         }
     }
@@ -248,7 +248,7 @@ VmValue Handshake(Call& c) {
         }
     }
     if (auto* log = c.vm.Log())
-        log->Write(core::LogLevel::info, "runtime.conscrypt", "ROM Conscrypt handshake using host OpenSSL", {},
+        log->Write(base::LogLevel::info, "runtime.conscrypt", "ROM Conscrypt handshake using host OpenSSL", {},
                    {{"server_name", ssl->hostname}});
     while (Transfer(c, ssl, Operation::handshake, {}, c.arguments[3].AsInt()) == hal::kHostTlsWantCertificate) {
         auto request = ssl->engine->ClientCertificateRequest();
@@ -284,7 +284,7 @@ VmValue Handshake(Call& c) {
                             static_cast<time_t>(ssl->engine->SessionReused() ? ssl->resume_time : Millis(c) / 1000));
     InvokeGuest(c.vm, callbacks, "handshakeCompleted", "()V");
     if (auto* log = c.vm.Log())
-        log->Write(core::LogLevel::info, "runtime.conscrypt", "host TLS handshake completed", {},
+        log->Write(base::LogLevel::info, "runtime.conscrypt", "host TLS handshake completed", {},
                    {{"server_name", ssl->hostname}, {"protocol", ssl->engine->Protocol()}});
     return VmValue::Int(static_cast<std::int32_t>(token));
 }

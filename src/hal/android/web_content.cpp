@@ -1,9 +1,9 @@
 #include "ogplay/hal/web_content.h"
 #include "ogplay/hal/clock.h"
-#include "ogplay/core/encoding.h"
-#include "ogplay/core/json.h"
-#include "ogplay/core/logger.h"
-#include "ogplay/core/text.h"
+#include "ogplay/base/encoding.h"
+#include "ogplay/base/json.h"
+#include "ogplay/base/logger.h"
+#include "ogplay/base/text.h"
 #include <SDL3/SDL.h>
 #include <jni.h>
 #include <algorithm>
@@ -17,8 +17,8 @@
 namespace ogplay::hal {
 namespace {
 struct Request {
-    core::JsonWriter writer;
-    core::JsonWriter::Value root{writer.Object()};
+    base::JsonWriter writer;
+    base::JsonWriter::Value root{writer.Object()};
 
     explicit Request(std::string_view operation) { String("op", operation); }
 
@@ -32,13 +32,13 @@ struct Request {
 };
 
 void Log(std::string message) {
-    static core::Logger logger;
+    static base::Logger logger;
     static const bool configured = [] {
-        logger.AddSink(std::make_shared<core::ConsoleSink>());
+        logger.AddSink(std::make_shared<base::ConsoleSink>());
         return true;
     }();
     (void)configured;
-    logger.Write(core::LogLevel::warn, "hal.webview.android", message);
+    logger.Write(base::LogLevel::warn, "hal.webview.android", message);
 }
 
 std::string Text(JNIEnv* env, jstring value) {
@@ -47,8 +47,8 @@ std::string Text(JNIEnv* env, jstring value) {
     const auto* chars = env->GetStringChars(value, nullptr);
     if (!chars) return {};
     auto text =
-        core::Utf16ToUtf8(std::span(reinterpret_cast<const std::uint16_t*>(chars), static_cast<std::size_t>(length)),
-                          core::InvalidUtf16Policy::replace);
+        base::Utf16ToUtf8(std::span(reinterpret_cast<const std::uint16_t*>(chars), static_cast<std::size_t>(length)),
+                          base::InvalidUtf16Policy::replace);
     env->ReleaseStringChars(value, chars);
     return text.value_or("");
 }
@@ -153,7 +153,7 @@ void ProxyFields(Request& request, const WebContentProxy& proxy) {
     request.String("username", proxy.username);
     request.String("password", proxy.password);
     request.String("realm", proxy.realm);
-    request.String("certificate", core::EncodeBase64(proxy.certificate));
+    request.String("certificate", base::EncodeBase64(proxy.certificate));
 }
 
 class Peer {

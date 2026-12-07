@@ -21,10 +21,10 @@
 #include <utility>
 #include <vector>
 
-#include "ogplay/core/logger.h"
-#include "ogplay/core/byte_order.h"
-#include "ogplay/core/encoding.h"
-#include "ogplay/core/text.h"
+#include "ogplay/base/logger.h"
+#include "ogplay/base/byte_order.h"
+#include "ogplay/base/encoding.h"
+#include "ogplay/base/text.h"
 #include "ogplay/memory/address_space.h"
 #include "runtime/boundary/core/a32_call_frame.h"
 
@@ -51,13 +51,13 @@ std::uint32_t Signed(const std::int32_t value) noexcept {
     return std::bit_cast<std::uint32_t>(value);
 }
 
-core::LogLevel ProjectLevel(const std::int32_t priority) noexcept {
-    if (priority >= kLogFatal) return core::LogLevel::fatal;
-    if (priority >= kLogError) return core::LogLevel::error;
-    if (priority >= kLogWarn) return core::LogLevel::warn;
-    if (priority >= kLogInfo) return core::LogLevel::info;
-    if (priority >= kLogDebug) return core::LogLevel::debug;
-    return core::LogLevel::trace;
+base::LogLevel ProjectLevel(const std::int32_t priority) noexcept {
+    if (priority >= kLogFatal) return base::LogLevel::fatal;
+    if (priority >= kLogError) return base::LogLevel::error;
+    if (priority >= kLogWarn) return base::LogLevel::warn;
+    if (priority >= kLogInfo) return base::LogLevel::info;
+    if (priority >= kLogDebug) return base::LogLevel::debug;
+    return base::LogLevel::trace;
 }
 
 char PriorityLetter(const std::int32_t priority) noexcept {
@@ -118,8 +118,8 @@ std::string HexPayload(const std::span<const std::byte> bytes) {
     for (std::size_t index = 0; index < count; ++index) {
         if (index != 0U) result.push_back(' ');
         const auto value = std::to_integer<std::uint8_t>(bytes[index]);
-        result.push_back(core::HexDigit(value >> 4U, core::HexCase::lower));
-        result.push_back(core::HexDigit(value, core::HexCase::lower));
+        result.push_back(base::HexDigit(value >> 4U, base::HexCase::lower));
+        result.push_back(base::HexDigit(value, base::HexCase::lower));
     }
     if (bytes.size() > count) result += " ...";
     return result;
@@ -127,10 +127,10 @@ std::string HexPayload(const std::span<const std::byte> bytes) {
 
 std::uint32_t ReadLittle32(const std::span<const std::byte> bytes,
                            const std::size_t offset) {
-    if (!core::RangeFits(bytes, offset, 4U)) {
+    if (!base::RangeFits(bytes, offset, 4U)) {
         throw std::invalid_argument("truncated guest binary log item");
     }
-    return core::ReadLittleEndian<std::uint32_t>(bytes, offset);
+    return base::ReadLittleEndian<std::uint32_t>(bytes, offset);
 }
 
 std::string ParseBinaryEvent(const std::span<const std::byte> bytes,
@@ -406,7 +406,7 @@ std::string FormatGuestVariadic(memory::AddressSpace& memory, const A32CallFrame
     std::vector<std::uint32_t> arguments(required);
     std::ranges::copy(registers, arguments.begin());
     for (std::size_t word = 0; word < stack_words; ++word) {
-        arguments[registers.size() + word] = core::ReadLittleEndian<std::uint32_t>(stack, word * word_bytes);
+        arguments[registers.size() + word] = base::ReadLittleEndian<std::uint32_t>(stack, word * word_bytes);
     }
     WordReader words(memory, call, arguments, first);
     return FormatGuest(memory, call, format, words);
@@ -475,8 +475,8 @@ public:
         if (context_.logger != nullptr) {
             // Android log strings are bytes. Encode non-UTF-8 data before JSON output.
             const auto log_text = [](const std::string& value) {
-                if (core::IsValidUtf8(value)) return value;
-                return "<hex:" + core::EncodeHex(std::as_bytes(std::span{value.data(), value.size()})) + ">";
+                if (base::IsValidUtf8(value)) return value;
+                return "<hex:" + base::EncodeHex(std::as_bytes(std::span{value.data(), value.size()})) + ">";
             };
             tag = log_text(tag);
             message = log_text(message);

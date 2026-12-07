@@ -17,7 +17,7 @@
 #include <vector>
 
 #include "host_network_fixture.h"
-#include "ogplay/core/capability_ledger.h"
+#include "ogplay/base/capability_ledger.h"
 #include "ogplay/memory/address_space.h"
 #include "ogplay/runtime/net/guest_network.h"
 #include "ogplay/runtime/syscall/syscall.h"
@@ -303,7 +303,7 @@ TEST_CASE("NET-05 online sockets use the host egress with the device address") {
 }
 
 TEST_CASE("NET-06 ARM socket syscalls, select, epoll, fcntl and ioctl share one descriptor table") {
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher = runtime::CreateAndroidArmSyscallDispatcher(ledger);
     runtime::VirtualFileSystem vfs;
     ogplay::memory::AddressSpace memory;

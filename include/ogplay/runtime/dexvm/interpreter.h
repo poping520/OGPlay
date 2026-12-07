@@ -10,8 +10,8 @@
 #include <thread>
 #include <vector>
 
-#include "ogplay/core/capability_ledger.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/capability_ledger.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/runtime/dexvm/class_linker.h"
 #include "ogplay/runtime/dexvm/diagnostics.h"
 #include "ogplay/runtime/dexvm/object_model.h"
@@ -368,7 +368,7 @@ public:
     };
 
     Interpreter(DexClassLinker& linker, JavaObjectModel& model, NativeMethodBridge* bridge,
-                core::CapabilityLedger& ledger, InterpreterConfig config = {});
+                base::CapabilityLedger& ledger, InterpreterConfig config = {});
     ~Interpreter();
     Interpreter(const Interpreter&) = delete;
     Interpreter& operator=(const Interpreter&) = delete;
@@ -443,7 +443,7 @@ public:
     [[nodiscard]] std::vector<DexClassId> CallingStackClasses(std::size_t skip, std::size_t limit) const;
     void AttachNativeThread(std::uint64_t guest_thread_id, std::uint64_t execution_token);
     void DetachNativeThread(std::uint64_t guest_thread_id, std::uint64_t execution_token) noexcept;
-    [[nodiscard]] core::CapabilityLedger* Ledger() const noexcept;
+    [[nodiscard]] base::CapabilityLedger* Ledger() const noexcept;
     // Ignored display request: warn once per item; the game keeps running.
     void RecordUiDegraded(std::string_view what);
     // Shared field boundary for interpreter, reflection and JNI owner hooks.
@@ -547,8 +547,8 @@ public:
 
     // Optional structured logger for guest-visible output (System.out,
     // android.util.Log) and uncaught-exception diagnostics.
-    void SetLogger(core::Logger* logger);
-    [[nodiscard]] core::Logger* Log() const noexcept;
+    void SetLogger(base::Logger* logger);
+    [[nodiscard]] base::Logger* Log() const noexcept;
     // Optional raw console for System.out/err (dexvm run-dex). When set,
     // committed text goes here byte-for-byte instead of the structured log.
     using ConsoleSink = std::function<void(std::string_view)>;

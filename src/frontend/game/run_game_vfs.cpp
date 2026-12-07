@@ -14,8 +14,8 @@
 #include <string_view>
 #include <vector>
 
-#include "ogplay/core/encoding.h"
-#include "ogplay/core/json.h"
+#include "ogplay/base/encoding.h"
+#include "ogplay/base/json.h"
 #include "ogplay/frontend/user_data_dir.h"
 #include "ogplay/hal/host_environment.h"
 #include "ogplay/hal/fs.h"
@@ -29,7 +29,7 @@ std::string PathUtf8(const std::filesystem::path& path) {
     return {reinterpret_cast<const char*>(text.data()), text.size()};
 }
 
-constexpr core::RateLimitPolicy kUnrestrictedLog{.mode = core::RateLimitMode::none};
+constexpr base::RateLimitPolicy kUnrestrictedLog{.mode = base::RateLimitMode::none};
 
 [[nodiscard]] std::array<std::byte, 8> AndroidIdEntropy() {
     std::array<std::byte, 8> entropy{};
@@ -67,12 +67,12 @@ MountApi19SystemPayload(runtime::VirtualFileSystem& filesystem, const std::files
     constexpr std::string_view manifest_name = "manifest.json";
     const auto manifest_path = PathUtf8(payload_root / manifest_name);
     const auto manifest = open(manifest_name);
-    if (manifest->Info().size > core::JsonDocument::kDefaultMaximumBytes)
+    if (manifest->Info().size > base::JsonDocument::kDefaultMaximumBytes)
         throw std::runtime_error("API 19 system payload manifest is too large: " + manifest_path);
     const auto mapping = manifest->Map();
     const std::string_view json(reinterpret_cast<const char*>(mapping.bytes.data()), mapping.bytes.size());
-    core::JsonParseError error;
-    const auto document = core::JsonDocument::ParseStrict(json, error);
+    base::JsonParseError error;
+    const auto document = base::JsonDocument::ParseStrict(json, error);
     if (!document)
         throw std::runtime_error("invalid API 19 system payload manifest " + manifest_path + ": " + error.message);
 
@@ -91,11 +91,11 @@ MountApi19SystemPayload(runtime::VirtualFileSystem& filesystem, const std::files
     };
     constexpr std::string_view font_prefix = "/system/fonts/";
     std::map<std::string, std::shared_ptr<const hal::HostReadFile>, std::less<>> fonts;
-    const auto add_fonts = [&](const core::JsonValue entries) {
+    const auto add_fonts = [&](const base::JsonValue entries) {
         if (!entries.IsArray() || entries.Size() == 0)
             throw std::runtime_error("missing font list in " + manifest_path);
         for (std::size_t i = 0; i < entries.Size(); ++i) {
-            const auto path = entries.Element(i)->Member("path").value_or(core::JsonValue{}).String().value_or("");
+            const auto path = entries.Element(i)->Member("path").value_or(base::JsonValue{}).String().value_or("");
             const auto name = path.starts_with("fonts/") ? path.substr(6) : std::string_view{};
             if (!name.ends_with(".ttf") || name.find_first_of("/\\:") != std::string_view::npos ||
                 name.find('\0') != std::string_view::npos) {
@@ -106,8 +106,8 @@ MountApi19SystemPayload(runtime::VirtualFileSystem& filesystem, const std::files
         }
     };
     const auto root = document->Root();
-    add_fonts(root.Member("system_fonts").value_or(core::JsonValue{}));
-    add_fonts(root.Member("ui_fallback_font").value_or(core::JsonValue{}).Member("fonts").value_or(core::JsonValue{}));
+    add_fonts(root.Member("system_fonts").value_or(base::JsonValue{}));
+    add_fonts(root.Member("ui_fallback_font").value_or(base::JsonValue{}).Member("fonts").value_or(base::JsonValue{}));
 
     for (auto& file : files)
         file.backing = open(file.relative);
@@ -195,7 +195,7 @@ struct MissingDataRecorder::State final {
     }
 };
 
-MissingDataRecorder::MissingDataRecorder(runtime::VirtualFileSystem& filesystem, core::Logger& logger,
+MissingDataRecorder::MissingDataRecorder(runtime::VirtualFileSystem& filesystem, base::Logger& logger,
                                          std::filesystem::path report,
                                          std::optional<std::filesystem::path> external_directory,
                                          std::string external_guest_directory)
@@ -239,7 +239,7 @@ void MissingDataRecorder::Write(const RunEnd end) noexcept {
                 return false;
             }
         });
-        core::JsonWriter writer;
+        base::JsonWriter writer;
         const auto root = writer.Object();
         writer.AddUnsignedInteger(root, "schema", 2);
         writer.AddString(root, "end", std::string(RunEndName(end)));
@@ -267,7 +267,7 @@ void MissingDataRecorder::Write(const RunEnd end) noexcept {
             if (!output) throw std::runtime_error("cannot write missing data report");
         }
         std::filesystem::rename(temporary, report_);
-        logger_.Write(core::LogLevel::info, "frontend.missing_data", "missing data report written", {},
+        logger_.Write(base::LogLevel::info, "frontend.missing_data", "missing data report written", {},
                       {{"path", PathUtf8(report_)},
                        {"end", std::string(RunEndName(end))},
                        {"missing", static_cast<std::uint64_t>(missing.size())},
@@ -276,7 +276,7 @@ void MissingDataRecorder::Write(const RunEnd end) noexcept {
     } catch (const std::exception& error) {
         // A diagnostic report never changes how the game session ends.
         try {
-            logger_.Write(core::LogLevel::warn, "frontend.missing_data", error.what(), {},
+            logger_.Write(base::LogLevel::warn, "frontend.missing_data", error.what(), {},
                           {{"path", PathUtf8(report_)}}, kUnrestrictedLog);
         } catch (...) {
         }
@@ -378,10 +378,10 @@ SandboxSession OpenSandbox(const SandboxOptions& options, const std::string& pac
 }
 
 void AttachSandbox(const SandboxSession& sandbox, const std::string& package, runtime::VirtualFileSystem& filesystem,
-                   core::Logger& logger) {
+                   base::Logger& logger) {
     const auto writable_roots = std::vector<std::string>{"/data/data/" + package, "/sdcard"};
     if (sandbox.temporary_root) {
-        logger.Write(core::LogLevel::info, "frontend.run_apk", "ephemeral sandbox: saves are discarded at exit", {}, {},
+        logger.Write(base::LogLevel::info, "frontend.run_apk", "ephemeral sandbox: saves are discarded at exit", {}, {},
                      kUnrestrictedLog);
     }
     filesystem.AttachSandbox(*sandbox.store, writable_roots, !sandbox.temporary_root);
@@ -390,24 +390,24 @@ void AttachSandbox(const SandboxSession& sandbox, const std::string& package, ru
     const auto native_lib_directory = sandbox.store->Directory() / "data" / "lib";
     std::error_code native_lib_error;
     if (std::filesystem::is_directory(native_lib_directory, native_lib_error)) {
-        logger.Write(core::LogLevel::warn, "runtime.native.lib_alias_shadowed",
+        logger.Write(base::LogLevel::warn, "runtime.native.lib_alias_shadowed",
                      "sandbox native library directory is hidden by the API 19 library alias", {},
                      {{"host_path", PathUtf8(native_lib_directory)}}, kUnrestrictedLog);
     }
 
     for (const auto& root : sandbox.store->RecreatedSemanticRoots()) {
-        logger.Write(core::LogLevel::warn, "frontend.run_apk", "recreated missing save sandbox semantic root", {},
+        logger.Write(base::LogLevel::warn, "frontend.run_apk", "recreated missing save sandbox semantic root", {},
                      {{"installation_id", sandbox.store->InstallationId()},
                       {"root", PathUtf8(sandbox.store->Directory() / root)}},
                      kUnrestrictedLog);
     }
     if (sandbox.store->TemporaryFilesRemoved() != 0) {
-        logger.Write(core::LogLevel::warn, "frontend.run_apk",
+        logger.Write(base::LogLevel::warn, "frontend.run_apk",
                      "cleared save sandbox temporaries left by an earlier "
                      "crash",
                      {}, {{"count", sandbox.store->TemporaryFilesRemoved()}}, kUnrestrictedLog);
     }
-    logger.Write(core::LogLevel::info, "frontend.run_apk", "save sandbox attached", {},
+    logger.Write(base::LogLevel::info, "frontend.run_apk", "save sandbox attached", {},
                  {{"root", PathUtf8(sandbox.root)},
                   {"package", sandbox.store->Package()},
                   {"used_bytes", sandbox.store->UsedBytes()},

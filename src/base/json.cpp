@@ -1,4 +1,4 @@
-#include "ogplay/core/json.h"
+#include "ogplay/base/json.h"
 
 #include <yyjson.h>
 
@@ -8,7 +8,7 @@
 #include <unordered_set>
 #include <utility>
 
-namespace ogplay::core {
+namespace ogplay::base {
 namespace {
 
 bool ValidateTree(yyjson_val* value, const std::size_t depth, const std::size_t maximum_depth, JsonParseError& error) {
@@ -339,4 +339,4 @@ std::string JsonWriter::Serialize(const Value root, const bool pretty) {
     return result;
 }
 
-}  // namespace ogplay::core
+}  // namespace ogplay::base

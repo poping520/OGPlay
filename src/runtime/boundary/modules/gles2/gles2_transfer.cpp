@@ -8,7 +8,7 @@
 #include <stdexcept>
 #include <vector>
 
-#include "ogplay/core/byte_order.h"
+#include "ogplay/base/byte_order.h"
 #include "ogplay/gles/gles_call_preparation.h"
 #include "ogplay/gles/guest_transfer.h"
 #include "runtime/boundary/services/gles_transfer_io.h"
@@ -40,7 +40,7 @@ namespace {
     if (bytes.size() != sizeof(std::uint32_t)) {
         throw std::logic_error("GLES2 scalar input has the wrong size");
     }
-    return core::ReadLittleEndian<std::uint32_t>(bytes, 0U);
+    return base::ReadLittleEndian<std::uint32_t>(bytes, 0U);
 }
 
 void WriteWords(gles::GuestBuffer& output, const std::span<const std::uint32_t> words) {

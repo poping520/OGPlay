@@ -16,7 +16,7 @@
 #include <string_view>
 #include <vector>
 
-#include "ogplay/core/capability_ledger.h"
+#include "ogplay/base/capability_ledger.h"
 #include "ogplay/cpu/cpu.h"
 #include "ogplay/cpu/futex.h"
 #include "ogplay/hal/clock.h"
@@ -155,7 +155,7 @@ public:
     using Observer = std::function<void(const A32SyscallFrame&, std::int32_t)>;
     using DiagnosticObserver = std::function<void(const A32SyscallFrame&, const A32SyscallOutcome&)>;
 
-    explicit A32SyscallDispatcher(core::CapabilityLedger& ledger);
+    explicit A32SyscallDispatcher(base::CapabilityLedger& ledger);
     void Declare(std::uint32_t number, std::string name, SyscallGroup group);
     void Register(std::uint32_t number, std::string name, SyscallGroup group, Handler handler);
     void Implement(std::uint32_t number, Handler handler);
@@ -190,14 +190,14 @@ private:
         Handler handler;
     };
 
-    core::CapabilityLedger& ledger_;
+    base::CapabilityLedger& ledger_;
     std::map<std::uint32_t, Entry> entries_;
     Observer observer_;
     DiagnosticObserver diagnostic_observer_;
     std::shared_ptr<std::mutex> observer_mutex_{std::make_shared<std::mutex>()};
 };
 
-[[nodiscard]] A32SyscallDispatcher CreateAndroidArmSyscallDispatcher(core::CapabilityLedger& ledger,
+[[nodiscard]] A32SyscallDispatcher CreateAndroidArmSyscallDispatcher(base::CapabilityLedger& ledger,
                                                                      AndroidProcessIdentity identity = {});
 // Deterministic wall-clock origin (2014-05-13) for tests and diagnostics; a
 // production session places its origin at the host's UTC time instead.

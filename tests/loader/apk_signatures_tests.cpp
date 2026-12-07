@@ -3,7 +3,7 @@
 #include <array>
 
 #include "../runtime/resources_test_support.h"
-#include "ogplay/core/sha256.h"
+#include "ogplay/base/sha256.h"
 #include "ogplay/loader/apk_signatures.h"
 
 TEST_CASE("APK signature loader extracts the complete DER of a v1 signer") {
@@ -14,7 +14,7 @@ TEST_CASE("APK signature loader extracts the complete DER of a v1 signer") {
     const auto certificates = ReadApkSignatureCertificates(apk.bytes, archive);
     REQUIRE(certificates.size() == 1);
     // openssl pkcs7 -inform DER -print_certs | openssl x509 -outform DER | shasum -a 256
-    CHECK(ogplay::core::Sha256(certificates.front()) ==
+    CHECK(ogplay::base::Sha256(certificates.front()) ==
           "cd334e85f922986744ce0d596094f36bfc091d44f3cd636a1733ec00d40537fb");
 
     auto block = ReadApkEntry(apk.bytes, archive, "META-INF/ANDROIDD.RSA");

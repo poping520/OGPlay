@@ -256,7 +256,7 @@ TEST_CASE("INP-5 key editor RPC requires the bearer token and reaches the main l
     std::atomic<bool> stop{false};
     std::thread main_loop([&] {
         while (!stop) {
-            channel->ServePending([](std::string_view method, ogplay::core::JsonValue) {
+            channel->ServePending([](std::string_view method, ogplay::base::JsonValue) {
                 return method == "control.get" ? ogplay::agent::ControlResult(R"({"frozen":false})")
                                                : ogplay::agent::ControlError(-32601, "unknown");
             });
@@ -339,7 +339,7 @@ TEST_CASE("INP-7 launcher probe reads F2 requests with the launch token") {
     std::string seen_client;
     std::thread main_loop([&] {
         while (!stop) {
-            channel->ServePending([&](std::string_view method, ogplay::core::JsonValue params) {
+            channel->ServePending([&](std::string_view method, ogplay::base::JsonValue params) {
                 if (method != "control.status") return ogplay::agent::ControlError(-32601, "unknown");
                 seen_client = std::string(params.Member("client")->String().value_or(""));
                 return ogplay::agent::ControlResult(R"({"frozen":false,"edit_requests":2,"close_requests":1})");

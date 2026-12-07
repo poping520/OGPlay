@@ -8,7 +8,7 @@
 
 #include "ogplay/cpu/cpu.h"
 
-namespace ogplay::core {
+namespace ogplay::base {
 class Logger;
 }
 
@@ -22,7 +22,7 @@ class A32CallFrame;
 
 struct LogBoundaryContext final {
     memory::AddressSpace& address_space;
-    core::Logger* logger{};
+    base::Logger* logger{};
     void* owner{};
     void (*record_fast_fault)(void*,
                               const cpu::A32HostCallContext&) noexcept{};

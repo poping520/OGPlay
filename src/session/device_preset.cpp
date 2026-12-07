@@ -7,7 +7,7 @@
 #include <limits>
 #include <utility>
 
-#include "ogplay/core/text.h"
+#include "ogplay/base/text.h"
 #include "title_profile_toml.h"
 
 namespace ogplay::session {
@@ -121,7 +121,7 @@ void ValidateFingerprint(const runtime::SimulatedDeviceState::BuildIdentity& bui
 
 DevicePreset LoadDevicePresetText(const std::string_view text, const std::string_view expected_id) {
     if (text.size() > kMaximumBytes) Fail("file", "exceeds 16 KiB");
-    if (!core::IsValidUtf8(text)) Fail("file", "is not valid UTF-8");
+    if (!base::IsValidUtf8(text)) Fail("file", "is not valid UTF-8");
     Table root;
     try {
         root = detail::ParseDataToml(text);

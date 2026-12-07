@@ -7,7 +7,7 @@
 #include <iterator>
 #include <stdexcept>
 
-#include "ogplay/core/text.h"
+#include "ogplay/base/text.h"
 
 namespace ogplay::app {
 namespace {
@@ -21,7 +21,7 @@ constexpr std::string_view kFailedEnds[] = {"startup_failed", "fault", "crashed"
 // replace other non-ASCII bytes, and cut at a character boundary.
 std::string BoundedText(std::string_view text) {
     std::string result;
-    if (core::IsValidUtf8(text)) {
+    if (base::IsValidUtf8(text)) {
         result.assign(text);
     } else {
         result.reserve(text.size());

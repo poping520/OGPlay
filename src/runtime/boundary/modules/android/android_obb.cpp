@@ -5,8 +5,8 @@
 #include <stdexcept>
 #include <string_view>
 
-#include "ogplay/core/capability_ledger.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/capability_ledger.h"
+#include "ogplay/base/logger.h"
 
 namespace ogplay::runtime {
 namespace {
@@ -132,8 +132,8 @@ void AndroidModule::RequireStorageManager(const A32CallFrame& call) {
 void AndroidModule::RecordStorageStub(std::string_view name, std::uint64_t thread) {
     if (ledger_) ledger_->RecordUnimplemented("boundary.android." + std::string(name), 0);
     if (logger_)
-        logger_->Write(core::LogLevel::warn, "runtime.android.obb", std::string(name) + " has no vold mount backend",
-                       {.guest_thread = thread}, {}, {.mode = core::RateLimitMode::first_and_count});
+        logger_->Write(base::LogLevel::warn, "runtime.android.obb", std::string(name) + " has no vold mount backend",
+                       {.guest_thread = thread}, {}, {.mode = base::RateLimitMode::first_and_count});
 }
 
 BoundaryResult AndroidModule::AStorageManager_mountObb(const A32CallFrame& call) {

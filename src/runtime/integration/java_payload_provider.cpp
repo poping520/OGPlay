@@ -46,7 +46,7 @@ public:
         std::uint64_t emergency_bytes{};
     };
 
-    Impl(memory::AddressSpace& space, core::CapabilityLedger& ledger, JavaPayloadLimits limits)
+    Impl(memory::AddressSpace& space, base::CapabilityLedger& ledger, JavaPayloadLimits limits)
         : space(space), ledger(ledger), limits(limits) {
         if (limits.slab_bytes < space.BackingPageSize() || limits.slab_bytes % space.BackingPageSize() ||
             (limits.slab_bytes & (limits.slab_bytes - 1)) != 0)
@@ -156,7 +156,7 @@ public:
     }
 
     memory::AddressSpace& space;
-    core::CapabilityLedger& ledger;
+    base::CapabilityLedger& ledger;
     JavaPayloadLimits limits;
     memory::ProtectedMappingOwner owner;
     std::list<Arena> arenas;
@@ -180,7 +180,7 @@ public:
     mutable std::mutex mutex;
 };
 
-GuestJavaPayloadProvider::GuestJavaPayloadProvider(memory::AddressSpace& space, core::CapabilityLedger& ledger,
+GuestJavaPayloadProvider::GuestJavaPayloadProvider(memory::AddressSpace& space, base::CapabilityLedger& ledger,
                                                    JavaPayloadLimits limits)
     : impl_(std::make_shared<Impl>(space, ledger, limits)) {}
 GuestJavaPayloadProvider::~GuestJavaPayloadProvider() = default;

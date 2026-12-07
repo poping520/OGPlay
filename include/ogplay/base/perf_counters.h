@@ -6,7 +6,7 @@
 #include <cstdint>
 #include <string_view>
 
-namespace ogplay::core {
+namespace ogplay::base {
 
 // Process-wide monotonic performance counters. Writers add with relaxed atomics,
 // one cache line per counter; readers take a loose snapshot and derive rates
@@ -46,4 +46,4 @@ inline void PerfAdd(const PerfCounter counter, const std::uint64_t value = 1U) n
 
 [[nodiscard]] PerfCounterValues PerfSnapshot() noexcept;
 
-}  // namespace ogplay::core
+}  // namespace ogplay::base

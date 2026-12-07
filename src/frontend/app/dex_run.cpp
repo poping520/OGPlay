@@ -1,9 +1,9 @@
 #include "ogplay/app/dex_run.h"
 #include "../game/run_game_vfs.h"
 #include "ogplay/app/host.h"
-#include "ogplay/core/capability_ledger.h"
-#include "ogplay/core/json.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/capability_ledger.h"
+#include "ogplay/base/json.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/hal/clock.h"
 #include "ogplay/loader/apk.h"
 #include "ogplay/loader/elf.h"
@@ -123,9 +123,9 @@ void WaitForNonDaemonThreads(dx::Interpreter& vm, dx::VmThreadRuntime& threads) 
     }
 }
 
-void WriteLedger(const std::filesystem::path& path, const core::CapabilityLedger& ledger,
-                 const std::vector<core::CapabilityWarningHit>& guest_warnings) {
-    core::JsonWriter writer;
+void WriteLedger(const std::filesystem::path& path, const base::CapabilityLedger& ledger,
+                 const std::vector<base::CapabilityWarningHit>& guest_warnings) {
+    base::JsonWriter writer;
     const auto root = writer.Object();
     writer.AddInteger(root, "schema", 1);
     const auto hits = writer.Array();
@@ -217,7 +217,7 @@ int RunDex(const DexRunOptions& options, const DexConsole& console) {
         session::LoadDevicePreset(BundledDataPaths().root / "devices", session::kDefaultDevicePresetId).build;
     auto boot_dex = runtime::BootClasspathDexFiles(context->boot_classpath);
 
-    core::CapabilityLedger ledger;
+    base::CapabilityLedger ledger;
     auto catalog = runtime::AndroidIntrinsicCatalog(context);
     // The real dalvikvm entry is NativeStart.main, which calls the selected
     // application's main. Retain that actual call boundary in captured stacks.
@@ -236,8 +236,8 @@ int RunDex(const DexRunOptions& options, const DexConsole& console) {
         dx::kAccPublic | dx::kAccStatic | dx::kAccNative);
     catalog.push_back(std::move(entry).Build());
 
-    core::Logger logger;
-    logger.AddSink(std::make_shared<core::ConsoleSink>(stderr), core::LogLevel::warn);
+    base::Logger logger;
+    logger.AddSink(std::make_shared<base::ConsoleSink>(stderr), base::LogLevel::warn);
     vfs.PutFile(context->standalone_dex_path, std::as_bytes(std::span(app_dex)), false);
     for (const auto& file : options.vfs_files) {
         const auto bytes = ReadFile(file.host_path);

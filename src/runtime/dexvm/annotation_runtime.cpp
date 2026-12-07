@@ -10,7 +10,7 @@
 #include <utility>
 #include <vector>
 
-#include "ogplay/core/text.h"
+#include "ogplay/base/text.h"
 #include "ogplay/runtime/dexvm/access_flags.h"
 #include "ogplay/runtime/dexvm/class_name_codec.h"
 #include "ogplay/runtime/dexvm/reflection_codec.h"
@@ -772,8 +772,8 @@ std::string AnnotationRuntime::ValueText(const VmValue& value, const std::string
     case 'S':
     case 'I': return std::to_string(value.AsInt());
     case 'C':
-        return core::Utf16ToUtf8(std::u16string(1, static_cast<char16_t>(value.AsInt())),
-                                 core::InvalidUtf16Policy::replace)
+        return base::Utf16ToUtf8(std::u16string(1, static_cast<char16_t>(value.AsInt())),
+                                 base::InvalidUtf16Policy::replace)
             .value();
     case 'J': return std::to_string(value.AsLong());
     case 'F':

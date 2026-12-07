@@ -176,15 +176,14 @@ std::vector<BionicHleSymbol> BionicHleSymbolProvider::Exports(
     return result;
 }
 
-std::optional<core::SymbolizedAddress> BionicHleSymbolProvider::Resolve(
-    const std::uint64_t address) const {
+std::optional<base::SymbolizedAddress> BionicHleSymbolProvider::Resolve(const std::uint64_t address) const {
     const auto found = std::find_if(
         symbols_.begin(), symbols_.end(), [&](const BionicHleSymbol& candidate) {
             return candidate.address.Value() == address ||
                    (candidate.address.Value() & ~std::uint32_t{1}) == address;
         });
     if (found == symbols_.end()) return std::nullopt;
-    return core::SymbolizedAddress{found->library, found->symbol, 0, "hle"};
+    return base::SymbolizedAddress{found->library, found->symbol, 0, "hle"};
 }
 
 const BionicProfile& SelectBionicProfile(const std::uint32_t api) {

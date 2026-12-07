@@ -15,7 +15,7 @@
 #include "ogplay/runtime/syscall/syscall.h"
 
 TEST_CASE("Android memory syscalls map protect unmap and grow brk safely") {
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
     ogplay::memory::AddressSpace memory;
     ogplay::runtime::BindAndroidMemorySyscalls(dispatcher, memory);
@@ -57,7 +57,7 @@ TEST_CASE("Android memory syscalls map protect unmap and grow brk safely") {
 }
 
 TEST_CASE("Android mmap avoids occupied regions and reuses released space") {
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
     ogplay::memory::AddressSpace memory;
     ogplay::runtime::BindAndroidMemorySyscalls(dispatcher, memory);
@@ -86,7 +86,7 @@ TEST_CASE("Android mmap avoids occupied regions and reuses released space") {
 
 TEST_CASE("Android anonymous private mmap2 ignores page offset after overflow checking") {
     using namespace ogplay::memory;
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
     AddressSpace memory;
     ogplay::runtime::BindAndroidMemorySyscalls(dispatcher, memory);
@@ -111,7 +111,7 @@ TEST_CASE("Android anonymous private mmap2 ignores page offset after overflow ch
 
 TEST_CASE("SBX-15 mmap fixed anonymously replaces reserved BSS pages") {
     using namespace ogplay::memory;
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
     AddressSpace memory;
     ogplay::runtime::BindAndroidMemorySyscalls(dispatcher, memory);
@@ -146,7 +146,7 @@ TEST_CASE("SBX-15 mmap fixed anonymously replaces reserved BSS pages") {
 
 TEST_CASE("SBX-15 mmap fixed errors preserve mappings and the last page is valid") {
     using namespace ogplay::memory;
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
     AddressSpace memory;
     ogplay::runtime::BindAndroidMemorySyscalls(dispatcher, memory);
@@ -197,7 +197,7 @@ TEST_CASE("SBX-15 mmap fixed errors preserve mappings and the last page is valid
 
 TEST_CASE("SBX-16 file mmap snapshots offsets EOF and package windows") {
     for (const auto flags : {1U, 2U}) {
-        ogplay::core::CapabilityLedger ledger;
+        ogplay::base::CapabilityLedger ledger;
         auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
         ogplay::memory::AddressSpace memory;
         ogplay::runtime::VirtualFileSystem vfs;
@@ -229,7 +229,7 @@ TEST_CASE("SBX-16 file mmap snapshots offsets EOF and package windows") {
 }
 
 TEST_CASE("SBX-16 anonymous hint flags map and madvise never zeroes file snapshots") {
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
     ogplay::memory::AddressSpace memory;
     ogplay::runtime::VirtualFileSystem vfs;
@@ -272,7 +272,7 @@ TEST_CASE("SBX-16 anonymous hint flags map and madvise never zeroes file snapsho
 }
 
 TEST_CASE("SBX-16 private writable fixed mapping preserves file and reuses holes") {
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
     ogplay::memory::AddressSpace memory;
     ogplay::runtime::VirtualFileSystem vfs;
@@ -308,7 +308,7 @@ TEST_CASE("SBX-16 private writable fixed mapping preserves file and reuses holes
 }
 
 TEST_CASE("SBX-16 shared snapshots block node mutations until the last interval retires") {
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     ogplay::runtime::VirtualFileSystem vfs;
     const std::vector<std::byte> contents(12288, std::byte{0x42});
     vfs.PutFile("/file", contents, true);
@@ -370,7 +370,7 @@ TEST_CASE("SBX-16 shared snapshots block node mutations until the last interval 
 }
 
 TEST_CASE("SBX-16 file mapping errors are explicit accounted and preserve addresses") {
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
     ogplay::memory::AddressSpace memory;
     ogplay::runtime::VirtualFileSystem vfs;
@@ -443,7 +443,7 @@ TEST_CASE("SBX-16 file mapping errors are explicit accounted and preserve addres
 }
 
 TEST_CASE("writable shared file mapping writes back and stays coherent with its file") {
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
     ogplay::memory::AddressSpace memory;
     ogplay::runtime::VirtualFileSystem vfs;
@@ -536,7 +536,7 @@ TEST_CASE("writable shared file mapping writes back and stays coherent with its 
 }
 
 TEST_CASE("Android madvise validates hints and discards anonymous pages regardless of protection") {
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
     ogplay::memory::AddressSpace memory;
     const ogplay::memory::GuestAddress page{0x12000U};
@@ -614,7 +614,7 @@ TEST_CASE("Android madvise validates hints and discards anonymous pages regardle
 
 TEST_CASE("VFS-05 file mapping descriptions preserve identity offsets and splits") {
     for (const auto flags : {1U, 2U}) {
-        ogplay::core::CapabilityLedger ledger;
+        ogplay::base::CapabilityLedger ledger;
         auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
         ogplay::memory::AddressSpace memory;
         ogplay::runtime::VirtualFileSystem vfs;
@@ -654,7 +654,7 @@ TEST_CASE("VFS-05 file mapping descriptions preserve identity offsets and splits
 
 TEST_CASE("Android mmap placement skips host windows and fixed rejection preserves every page") {
     using namespace ogplay;
-    core::CapabilityLedger ledger;
+    base::CapabilityLedger ledger;
     auto dispatcher = runtime::CreateAndroidArmSyscallDispatcher(ledger);
     memory::AddressSpace space;
     for (const auto& window : runtime::guest_layout::kReservedWindows)

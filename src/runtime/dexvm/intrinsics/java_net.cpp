@@ -26,7 +26,7 @@
 #include <boost/url/grammar/lut_chars.hpp>
 #include <boost/url/pct_string_view.hpp>
 
-#include "ogplay/core/text.h"
+#include "ogplay/base/text.h"
 #include "ogplay/runtime/dexvm/io_runtime.h"
 #include "ogplay/runtime/dexvm/network_runtime.h"
 #include "ogplay/runtime/net/guest_network.h"
@@ -354,7 +354,7 @@ IntrinsicClassDecl Declare_java_net_URL_Class() {
         const auto input = call.Ref(0);
         if (!input.IsValid()) MalformedUrl({}, "URL spec is null");
         const auto input_text = call.Vm().StringUtf8(input);
-        const std::string trimmed(core::TrimAsciiWhitespace(input_text));
+        const std::string trimmed(base::TrimAsciiWhitespace(input_text));
         ParsedUri parsed;
         auto prefix = trimmed.substr(0, std::min<std::size_t>(trimmed.size(), 4));
         std::transform(prefix.begin(), prefix.end(), prefix.begin(),
@@ -552,7 +552,7 @@ IntrinsicClassDecl Declare_java_net_URL_Class() {
             if (auto* ledger = context.vm.Ledger()) ledger->RecordUnimplemented("dexvm.url.custom_handler", 0);
             MalformedUrl({}, "custom URLStreamHandler is unsupported");
         }
-        std::string spec(core::TrimAsciiWhitespace(context.vm.StringUtf8(spec_ref)));
+        std::string spec(base::TrimAsciiWhitespace(context.vm.StringUtf8(spec_ref)));
         const auto colon = spec.find(':');
         const auto delimiter = spec.find_first_of("/?#");
         const bool absolute =
@@ -770,7 +770,7 @@ void RequireUtf8Charset(IntrinsicCall& call, const std::size_t argument) {
 
 [[nodiscard]] VmObjectRef FormEncode(IntrinsicCall& call, const VmObjectRef input) {
     const auto units = call.Vm().Model().StringChars(input);
-    const auto utf8 = core::Utf16ToUtf8(std::span{units}, core::InvalidUtf16Policy::replace, '?');
+    const auto utf8 = base::Utf16ToUtf8(std::span{units}, base::InvalidUtf16Policy::replace, '?');
     if (!utf8.has_value()) {
         throw VmJavaThrow{"Ljava/lang/IllegalArgumentException;", "invalid UTF-16 input"};
     }
@@ -785,7 +785,7 @@ void RequireUtf8Charset(IntrinsicCall& call, const std::size_t argument) {
         std::find(units.begin(), units.end(), u'+') == units.end()) {
         return input;
     }
-    const auto encoded = core::Utf16ToUtf8(std::span{units}, core::InvalidUtf16Policy::replace, '?');
+    const auto encoded = base::Utf16ToUtf8(std::span{units}, base::InvalidUtf16Policy::replace, '?');
     if (!encoded.has_value()) {
         throw VmJavaThrow{"Ljava/lang/IllegalArgumentException;", "invalid UTF-16 input"};
     }
@@ -2017,7 +2017,7 @@ void AppendAddressNatives(std::vector<IntrinsicClassDecl>& catalog, const CoreIn
                     } else if (write) {
                         write(call.vm, error, bytes);
                     } else if (auto* log = call.vm.Log()) {
-                        log->Write(error ? core::LogLevel::error : core::LogLevel::info,
+                        log->Write(error ? base::LogLevel::error : base::LogLevel::info,
                                    error ? "guest.stderr" : "guest.stdout",
                                    std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
                     }
@@ -2324,7 +2324,7 @@ using namespace detail;
 [[nodiscard]] std::string JavaUtf8(Interpreter& vm, const VmObjectRef value) {
     if (!value.IsValid()) throw VmJavaThrow{"Ljava/lang/NullPointerException;", "null string"};
     const auto units = vm.Model().StringChars(value);
-    auto utf8 = core::Utf16ToUtf8(std::span{units}, core::InvalidUtf16Policy::replace, '?');
+    auto utf8 = base::Utf16ToUtf8(std::span{units}, base::InvalidUtf16Policy::replace, '?');
     return utf8.has_value() ? std::move(*utf8) : std::string();
 }
 
@@ -2373,7 +2373,7 @@ IntrinsicClassDecl Declare_java_lang_ProcessManager_Natives(const CoreIntrinsicS
                 if (auto* ledger = vm.Ledger()) ledger->RecordUnimplemented("dexvm.process.exec", 0);
                 if (auto* log = vm.Log()) {
                     constexpr std::size_t kMaxCommandBytes = 128;
-                    log->Write(core::LogLevel::warn, "dexvm.process.exec", "Child process executable is unavailable",
+                    log->Write(base::LogLevel::warn, "dexvm.process.exec", "Child process executable is unavailable",
                                {}, {{"command", command->front().substr(0, kMaxCommandBytes)}});
                 }
                 throw VmJavaThrow{"Ljava/io/IOException;", ExecErrorText(-result)};

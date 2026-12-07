@@ -68,7 +68,7 @@ TEST_CASE("APS-11 sensor empty catalog and inert callback queue follow API19") {
     REQUIRE(queue != 0);
     REQUIRE(s.pipes.size() == 1);
     CHECK(s.fs.PipePollEvents(s.pipes[0][0]) == std::optional<std::uint32_t>{0});
-    const auto warnings = s.f.logger.Snapshot(core::LogLevel::warn, "runtime.android.sensor");
+    const auto warnings = s.f.logger.Snapshot(base::LogLevel::warn, "runtime.android.sensor");
     REQUIRE_FALSE(warnings.empty());
     CHECK(warnings.back().message.find("registration rejected") != std::string::npos);
     const auto hits = s.f.ledger.Unimplemented();
@@ -206,7 +206,7 @@ TEST_CASE("APS-11 sensor queue live budget returns NULL without pipe or Looper r
     CHECK(s.queue(manager, looper, false) == 0);
     REQUIRE(s.pipes.size() == 1024);
     CHECK(s.closed.empty());
-    const auto warnings = s.f.logger.Snapshot(core::LogLevel::warn, "runtime.android.sensor");
+    const auto warnings = s.f.logger.Snapshot(base::LogLevel::warn, "runtime.android.sensor");
     REQUIRE(warnings.size() == 1);
     CHECK(warnings[0].message == "sensor queue live budget exhausted");
     CHECK(s.f.logger.SuppressedCount("runtime.android.sensor", warnings[0].message) == 1);
@@ -235,7 +235,7 @@ TEST_CASE("APS-11 sensor pipe descriptor exhaustion returns NULL and leaves no L
     CHECK(s.queue(manager, looper, false) == 0);
     CHECK(s.pipes.empty());
     CHECK(s.closed.empty());
-    const auto warnings = s.f.logger.Snapshot(core::LogLevel::warn, "runtime.android.sensor");
+    const auto warnings = s.f.logger.Snapshot(base::LogLevel::warn, "runtime.android.sensor");
     REQUIRE(warnings.size() == 1);
     CHECK(warnings[0].message == "sensor queue VFS descriptors exhausted");
     const auto hits = s.f.ledger.Unimplemented();

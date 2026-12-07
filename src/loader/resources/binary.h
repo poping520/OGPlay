@@ -1,6 +1,6 @@
 #pragma once
 #include "ogplay/loader/resources.h"
-#include "ogplay/core/byte_order.h"
+#include "ogplay/base/byte_order.h"
 
 namespace ogplay::loader::resources::detail {
 inline void require(bool valid, std::string_view message) {
@@ -13,11 +13,11 @@ inline Bytes range(Bytes b, std::size_t off, std::size_t len) {
 }
 
 inline std::uint16_t u16(Bytes b, std::size_t off) {
-    return core::ReadLittleEndian<std::uint16_t>(range(b, off, 2), 0);
+    return base::ReadLittleEndian<std::uint16_t>(range(b, off, 2), 0);
 }
 
 inline std::uint32_t u32(Bytes b, std::size_t off) {
-    return core::ReadLittleEndian<std::uint32_t>(range(b, off, 4), 0);
+    return base::ReadLittleEndian<std::uint32_t>(range(b, off, 4), 0);
 }
 
 inline std::uint8_t u8(Bytes b, std::size_t off) {

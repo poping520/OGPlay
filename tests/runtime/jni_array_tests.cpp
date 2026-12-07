@@ -61,7 +61,7 @@ TEST_CASE("JNI primitive array regions are typed and bounds checked") {
 TEST_CASE("DVM-260 direct array pins preserve writes and cross-thread ownership") {
     using namespace ogplay::runtime;
     ogplay::memory::AddressSpace memory;
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     GuestJavaPayloadProvider provider{memory, ledger};
     JniPrimitiveArrayStore arrays{provider};
     const auto array = arrays.New(JniPrimitiveKind::byte, 2);
@@ -90,7 +90,7 @@ TEST_CASE("DVM-260 direct array pins preserve writes and cross-thread ownership"
 TEST_CASE("DVM-260 zero length pins threshold and teardown remain bounded") {
     using namespace ogplay::runtime;
     ogplay::memory::AddressSpace memory;
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     GuestJavaPayloadProvider provider{memory, ledger};
     std::uint64_t objects{}, bytes{};
     {

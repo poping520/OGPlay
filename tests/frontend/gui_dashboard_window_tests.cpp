@@ -51,7 +51,10 @@ TEST_CASE("GUI Dashboard windows load without launcher bridge and reopen" * doct
     fixture.Write("dashboard.js", R"(if(location.protocol==='http:' && typeof window.rpc==='undefined')fetch('/dash/rpc',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'dash.snapshot',params:{sections:['gpu']}})});)");
     std::atomic<unsigned> loads{};
     agent::DashboardSources sources;
-    sources.gpu = [&]() -> std::optional<core::GpuStats> { ++loads; return std::nullopt; };
+    sources.gpu = [&]() -> std::optional<base::GpuStats> {
+        ++loads;
+        return std::nullopt;
+    };
     agent::FrameSnapshotStore frames; agent::McpInputQueue inputs;
     auto server = frontend::McpHttpServer::Start(0, frames, inputs,
         {std::make_shared<agent::DashboardService>(sources), fixture.root});

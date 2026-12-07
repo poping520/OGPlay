@@ -5,7 +5,7 @@
 #include <span>
 #include <type_traits>
 
-namespace ogplay::core {
+namespace ogplay::base {
 
 [[nodiscard]] constexpr bool RangeFits(const std::size_t total,
                                        const std::size_t offset,
@@ -53,4 +53,4 @@ constexpr void WriteLittleEndian(const std::span<Byte, Extent> bytes,
     }
 }
 
-}  // namespace ogplay::core
+}  // namespace ogplay::base

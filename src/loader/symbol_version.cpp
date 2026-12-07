@@ -10,7 +10,7 @@
 #include <string_view>
 #include <utility>
 
-#include "ogplay/core/byte_order.h"
+#include "ogplay/base/byte_order.h"
 
 namespace ogplay::loader {
 namespace {
@@ -29,14 +29,14 @@ void Require(const bool condition, const std::string_view message) {
                                    const std::size_t offset) {
     Require(offset <= bytes.size() && bytes.size() - offset >= 2,
             "truncated ELF version half");
-    return core::ReadLittleEndian<std::uint16_t>(bytes, offset);
+    return base::ReadLittleEndian<std::uint16_t>(bytes, offset);
 }
 
 [[nodiscard]] std::uint32_t Read32(const std::span<const std::byte> bytes,
                                    const std::size_t offset) {
     Require(offset <= bytes.size() && bytes.size() - offset >= 4,
             "truncated ELF version word");
-    return core::ReadLittleEndian<std::uint32_t>(bytes, offset);
+    return base::ReadLittleEndian<std::uint32_t>(bytes, offset);
 }
 
 [[nodiscard]] std::optional<std::uint32_t> UniqueValue(

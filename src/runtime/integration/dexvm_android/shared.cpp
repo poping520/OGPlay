@@ -208,7 +208,7 @@ void PutAndroidMetaData(dx::IntrinsicContext& call, const Context& context, cons
         } else if (type >= 0x10 && type <= 0x1f) {
             put_integer(static_cast<std::int32_t>(data));
         } else if (auto* logger = call.vm.Log()) {
-            logger->Write(core::LogLevel::warn, "runtime.manifest", "ignored unsupported meta-data value type", {},
+            logger->Write(base::LogLevel::warn, "runtime.manifest", "ignored unsupported meta-data value type", {},
                           {{"name", name}, {"type", static_cast<std::uint64_t>(type)}});
         }
     } else {
@@ -442,7 +442,7 @@ dx::IntrinsicHandler NeutralHandler(const char shorty) {
     };
 }
 
-void GuestLog(dx::IntrinsicContext& call, const core::LogLevel level, const std::string& line) {
+void GuestLog(dx::IntrinsicContext& call, const base::LogLevel level, const std::string& line) {
     auto* logger = call.vm.Log();
     if (logger == nullptr) return;
     logger->Write(level, "runtime.dexvm.guest", line);
@@ -646,13 +646,13 @@ DisabledWebTarget ParseDisabledWebTarget(const std::string_view url) {
 void LogDisabledWeb(dx::Interpreter& vm, const std::string_view action, const DisabledWebTarget& target) {
     auto* logger = vm.Log();
     if (logger == nullptr) return;
-    std::vector<core::LogField> fields{{"action", std::string(action)}};
+    std::vector<base::LogField> fields{{"action", std::string(action)}};
     if (!target.url.empty()) fields.push_back({"url", target.url});
     if (!target.host.empty()) fields.push_back({"host", target.host});
     if (!target.path.empty()) fields.push_back({"path", target.path});
-    logger->Write(core::LogLevel::warn, "runtime.web.disabled",
+    logger->Write(base::LogLevel::warn, "runtime.web.disabled",
                   "web feature disabled by policy: " + std::string(action), {}, std::move(fields),
-                  {.mode = core::RateLimitMode::first_and_count});
+                  {.mode = base::RateLimitMode::first_and_count});
 }
 
 DexVmAndroidContext::VideoViewState* VideoStateOf(const Context& context, const std::uint64_t handle) {

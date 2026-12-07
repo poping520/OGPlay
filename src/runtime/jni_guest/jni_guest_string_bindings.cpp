@@ -290,7 +290,7 @@ public:
     ModifiedUtf8Leases(JniEnvironment& environment, JniClassRegistry& classes, JniStringBackend& strings,
                        memory::AddressSpace& address_space, const JniGuestStringLimits limits,
                        std::shared_ptr<GuestStringLeaseArena::Budget> budget, JniGuestCallDispatcher& dispatcher,
-                       core::Logger* logger, JniGuestHeapHooks* guest_heap)
+                       base::Logger* logger, JniGuestHeapHooks* guest_heap)
         : environment_(&environment), classes_(&classes), strings_(&strings), address_space_(&address_space),
           limits_(limits), arena_(address_space, std::move(budget)), dispatcher_(&dispatcher), logger_(logger),
           guest_heap_(guest_heap) {}
@@ -339,11 +339,11 @@ public:
         constexpr std::string_view warning = "runtime.jni.string.release_foreign_pointer";
         dispatcher_->RecordWarning(warning, frame.link_register);
         if (logger_)
-            logger_->Write(core::LogLevel::warn, warning, "releasing non-arena string pointer through guest free",
+            logger_->Write(base::LogLevel::warn, warning, "releasing non-arena string pointer through guest free",
                            {.guest_thread = frame.thread_id},
-                           {{"pointer", core::GuestAddress{pointer.Value()}},
-                            {"guest_lr", core::GuestAddress{frame.link_register}}},
-                           {.mode = core::RateLimitMode::first_and_count});
+                           {{"pointer", base::GuestAddress{pointer.Value()}},
+                            {"guest_lr", base::GuestAddress{frame.link_register}}},
+                           {.mode = base::RateLimitMode::first_and_count});
         guest_heap_->free(frame.thread_id, pointer);
     }
 
@@ -359,14 +359,14 @@ private:
             dispatcher_->RecordWarning("runtime.jni.string.copy_budget." + std::to_string(percent),
                                        frame.link_register);
             if (logger_)
-                logger_->Write(core::LogLevel::warn, "runtime.jni.string.copy_budget",
+                logger_->Write(base::LogLevel::warn, "runtime.jni.string.copy_budget",
                                "JNI string copy budget threshold", {.guest_thread = frame.thread_id},
                                {{"threshold_percent", static_cast<std::uint64_t>(percent)},
                                 {"used_bytes", static_cast<std::uint64_t>(used)},
                                 {"budget_bytes", static_cast<std::uint64_t>(limits_.maximum_copy_bytes)},
                                 {"active_copies", static_cast<std::uint64_t>(arena_.ActiveCopies())},
-                                {"guest_lr", core::GuestAddress{frame.link_register}}},
-                               {.mode = core::RateLimitMode::none});
+                                {"guest_lr", base::GuestAddress{frame.link_register}}},
+                               {.mode = base::RateLimitMode::none});
         }
     }
 
@@ -378,7 +378,7 @@ private:
     JniGuestStringLimits limits_;
     GuestStringLeaseArena arena_;
     JniGuestCallDispatcher* dispatcher_{};
-    core::Logger* logger_{};
+    base::Logger* logger_{};
     JniGuestHeapHooks* guest_heap_{};
     unsigned warned_{};
 };
@@ -386,7 +386,7 @@ private:
 class Utf16Leases final {
 public:
     Utf16Leases(JniEnvironment& environment, JniStringBackend& strings, memory::AddressSpace& space,
-                JniGuestCallDispatcher& dispatcher, core::Logger* logger,
+                JniGuestCallDispatcher& dispatcher, base::Logger* logger,
                 JniStringAccessKind kind = JniStringAccessKind::chars)
         : environment_(&environment), strings_(&strings), space_(&space), dispatcher_(&dispatcher), logger_(logger),
           kind_(kind) {}
@@ -420,19 +420,19 @@ private:
                                        std::to_string(string.value),
                                    frame.link_register);
         if (logger_)
-            logger_->Write(core::LogLevel::warn, "runtime.jni.string", reason, {.guest_thread = frame.thread_id},
+            logger_->Write(base::LogLevel::warn, "runtime.jni.string", reason, {.guest_thread = frame.thread_id},
                            {{"string", string.value},
                             {"slot", std::string(slot)},
-                            {"guest_lr", core::GuestAddress{frame.link_register}},
+                            {"guest_lr", base::GuestAddress{frame.link_register}},
                             {"pin_count", static_cast<std::uint64_t>(count)}},
-                           {.mode = core::RateLimitMode::none});
+                           {.mode = base::RateLimitMode::none});
     }
 
     JniEnvironment* environment_;
     JniStringBackend* strings_;
     memory::AddressSpace* space_;
     JniGuestCallDispatcher* dispatcher_;
-    core::Logger* logger_;
+    base::Logger* logger_;
     JniStringAccessKind kind_;
 };
 
@@ -440,7 +440,7 @@ private:
 
 void BindJniGuestStringSlots(JniGuestCallDispatcher& dispatcher, JniEnvironment& environment, JniClassRegistry& classes,
                              JniStringBackend& strings, memory::AddressSpace& address_space,
-                             const JniGuestStringLimits limits, core::Logger* logger, JniGuestHeapHooks* guest_heap) {
+                             const JniGuestStringLimits limits, base::Logger* logger, JniGuestHeapHooks* guest_heap) {
     ValidateJniGuestStringLimits(limits);
     const auto budget = std::make_shared<GuestStringLeaseArena::Budget>(limits.maximum_copy_bytes);
     const auto leases = std::make_shared<ModifiedUtf8Leases>(environment, classes, strings, address_space, limits,

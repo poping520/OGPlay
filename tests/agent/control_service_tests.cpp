@@ -7,40 +7,40 @@
 namespace {
 
 struct Fixture {
-    ogplay::core::CapabilityLedger ledger;
-    ogplay::core::Logger logger;
+    ogplay::base::CapabilityLedger ledger;
+    ogplay::base::Logger logger;
     ogplay::hal::FixedStepClock clock{1'000, 60'000};
     ogplay::session::Session session{clock};
     ogplay::agent::ControlService service{ledger, logger, session};
     ogplay::agent::JsonRpcAdapter rpc{service};
 };
 
-class TestSymbols final : public ogplay::core::GuestSymbolProvider {
+class TestSymbols final : public ogplay::base::GuestSymbolProvider {
 public:
-    std::optional<ogplay::core::SymbolizedAddress> Resolve(const std::uint64_t address) const override {
+    std::optional<ogplay::base::SymbolizedAddress> Resolve(const std::uint64_t address) const override {
         if (address != 4096) return std::nullopt;
-        return ogplay::core::SymbolizedAddress{"libsample.so", "sample_entry", 16, "sample.cpp:4"};
+        return ogplay::base::SymbolizedAddress{"libsample.so", "sample_entry", 16, "sample.cpp:4"};
     }
 };
 
-class TestGpu final : public ogplay::core::GpuStateProvider {
+class TestGpu final : public ogplay::base::GpuStateProvider {
 public:
-    ogplay::core::GpuStats Stats() const override { return {12, 3, 2, 1, 4, {{7, 8, "GL_COLOR_ATTACHMENT0"}}}; }
+    ogplay::base::GpuStats Stats() const override { return {12, 3, 2, 1, 4, {{7, 8, "GL_COLOR_ATTACHMENT0"}}}; }
 
-    std::vector<ogplay::core::GpuRenderTarget> RenderTargets() const override {
+    std::vector<ogplay::base::GpuRenderTarget> RenderTargets() const override {
         return {{7, 640, 360, "RGBA8", {"color0", "depth"}, true}};
     }
 
-    ogplay::core::GpuCapabilities Capabilities() const override {
+    ogplay::base::GpuCapabilities Capabilities() const override {
         return {{"GL_EXT_debug_marker", "GL_OES_rgb8_rgba8"}, {{"GL_MAX_TEXTURE_SIZE", 4096}}, "angle-d3d11-hardware"};
     }
 
-    std::vector<ogplay::core::GpuTraceEntry> Trace(const std::string_view filter,
+    std::vector<ogplay::base::GpuTraceEntry> Trace(const std::string_view filter,
                                                    const std::size_t limit) const override {
         last_filter = filter;
         last_limit = limit;
         if (exceed_limit) {
-            return std::vector<ogplay::core::GpuTraceEntry>(limit + 1);
+            return std::vector<ogplay::base::GpuTraceEntry>(limit + 1);
         }
         return {{"glClear", {{"mask", "GL_COLOR_BUFFER_BIT"}}, std::nullopt},
                 {"glDrawArrays", {{"count", "3"}, {"mode", "GL_TRIANGLES"}}, 0x0502U}};
@@ -139,8 +139,8 @@ TEST_CASE("JSON-RPC uses standard parse, request and method errors") {
 
 TEST_CASE("JSON-RPC relays handler responses larger than the request parse limit") {
     // Library listings embed base64 icons; a full library exceeds the 1 MiB request bound.
-    const std::string payload(ogplay::core::JsonDocument::kDefaultMaximumBytes + 1U, 'a');
-    ogplay::agent::JsonRpcAdapter rpc{[&](std::string_view, ogplay::core::JsonValue) {
+    const std::string payload(ogplay::base::JsonDocument::kDefaultMaximumBytes + 1U, 'a');
+    ogplay::agent::JsonRpcAdapter rpc{[&](std::string_view, ogplay::base::JsonValue) {
         return ogplay::agent::ControlResponse{true, R"({"result":")" + payload + R"("})"};
     }};
     const auto response = rpc.Handle(R"({"jsonrpc":"2.0","id":1,"method":"library.list"})");

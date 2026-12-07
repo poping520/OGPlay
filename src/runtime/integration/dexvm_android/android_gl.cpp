@@ -1106,7 +1106,7 @@ bool EglProducersSettled(DexVmAndroidContext& context, bool wait) {
     return wait ? egl.pace_changed.wait_for(lock, std::chrono::milliseconds(1), settled) : settled();
 }
 
-void ReleaseOverdueEglProducers(DexVmAndroidContext& context, std::uint64_t waited_ns, core::Logger* logger) {
+void ReleaseOverdueEglProducers(DexVmAndroidContext& context, std::uint64_t waited_ns, base::Logger* logger) {
     auto& egl = context.egl;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> overdue;
     {
@@ -1123,10 +1123,10 @@ void ReleaseOverdueEglProducers(DexVmAndroidContext& context, std::uint64_t wait
     }
     if (logger)
         for (const auto& [thread, token] : overdue)
-            logger->Write(core::LogLevel::warn, "runtime.egl.pacing", "EGL producer wait budget exceeded",
+            logger->Write(base::LogLevel::warn, "runtime.egl.pacing", "EGL producer wait budget exceeded",
                           {.guest_thread = thread},
                           {{"producer_thread", thread}, {"context_token", token}, {"waited_ns", waited_ns}},
-                          {.mode = core::RateLimitMode::none});
+                          {.mode = base::RateLimitMode::none});
 }
 
 void AdvanceEglSwapPacer(DexVmAndroidContext& context) {

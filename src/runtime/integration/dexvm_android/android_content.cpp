@@ -52,10 +52,10 @@ void RecordSecondaryProcessService(dx::Interpreter& vm, const std::string_view a
                                    const loader::AndroidManifestServiceComponent& service) {
     if (auto* ledger = vm.Ledger()) ledger->RecordUnimplemented("dexvm.service_resolution", 0);
     if (auto* logger = vm.Log()) {
-        logger->Write(core::LogLevel::warn, "runtime.service.secondary_process",
+        logger->Write(base::LogLevel::warn, "runtime.service.secondary_process",
                       "service cannot be hosted in the application process", {},
                       {{"api", std::string(api)}, {"component", service.name}, {"process", service.process_name}},
-                      {.mode = core::RateLimitMode::first_and_count});
+                      {.mode = base::RateLimitMode::first_and_count});
     }
 }
 
@@ -104,9 +104,9 @@ ResolveAndroidActivity(dx::IntrinsicContext& call, const Context& context, const
         const auto host = host_ref.IsValid() ? call.vm.StringUtf8(host_ref) : "";
         RecordGooglePlay(call.vm, "activity.play_store");
         if (auto* logger = call.vm.Log())
-            logger->Write(core::LogLevel::info, "runtime.android.google_play", "ignored Play Store launch", {},
+            logger->Write(base::LogLevel::info, "runtime.android.google_play", "ignored Play Store launch", {},
                           {{"kind", "play_store"}, {"scheme", "market"}, {"host", host}},
-                          {.mode = core::RateLimitMode::first_and_count});
+                          {.mode = base::RateLimitMode::first_and_count});
         return std::nullopt;
     }
     const auto component = CallAndroidMethod(call.vm, intent, "getComponent", "()Landroid/content/ComponentName;").ref;
@@ -2392,7 +2392,7 @@ void NotifyRomServiceConnection(dx::Interpreter& vm, dx::VmObjectRef connection,
                                             "(Landroid/content/ComponentName;Landroid/os/IBinder;)V",
                                             {dx::VmValue::Ref(component), dx::VmValue::Ref(binder)}));
     } catch (const dx::VmJavaThrow& error) {
-        if (auto* logger = vm.Log()) logger->Write(core::LogLevel::warn, "runtime.android.service", error.message);
+        if (auto* logger = vm.Log()) logger->Write(base::LogLevel::warn, "runtime.android.service", error.message);
     }
 }
 
@@ -2708,7 +2708,7 @@ void DispatchNextLocalBroadcast(dx::IntrinsicContext& call, const Context& conte
                 continue;
         } catch (const dx::VmJavaThrow& error) {
             if (auto* logger = vm.Log())
-                logger->Write(core::LogLevel::warn, "runtime.android.broadcast", error.message);
+                logger->Write(base::LogLevel::warn, "runtime.android.broadcast", error.message);
         }
         if (!queue.empty() && queue.front().waiting == token) ClearBroadcastWait(*context);
     }
@@ -2748,7 +2748,7 @@ void PumpSerialBroadcastTimeout(dx::Interpreter& vm, const Context& context) {
     if (queue.empty() || !queue.front().waiting.IsValid()) return;
     const auto& item = queue.front();
     if (auto* logger = vm.Log())
-        logger->Write(core::LogLevel::warn, "runtime.android.broadcast", "Receiver delivery timed out", {},
+        logger->Write(base::LogLevel::warn, "runtime.android.broadcast", "Receiver delivery timed out", {},
                       {{"receiver", item.waiting_receiver}, {"action", item.action}});
     ClearBroadcastWait(*context);
     dx::IntrinsicContext call{vm, dx::VmObjectRef{}, {}};
@@ -3032,9 +3032,9 @@ void AddLocalActivityBindingMethods(dx::IntrinsicClassBuilder& builder, const Co
                 connections.push_back(connection);
                 NotifyRomServiceConnection(vm, connection, name, binder);
                 if (auto* logger = vm.Log())
-                    logger->Write(core::LogLevel::info, "runtime.android.google_play", "bound local Play service", {},
+                    logger->Write(base::LogLevel::info, "runtime.android.google_play", "bound local Play service", {},
                                   {{"component", std::string(target->name)}},
-                                  {.mode = core::RateLimitMode::first_and_count});
+                                  {.mode = base::RateLimitMode::first_and_count});
                 return dx::VmValue::Int(1);
             }
             if (context->google_play) RecordAbsentGooglePlayService(vm, intent);

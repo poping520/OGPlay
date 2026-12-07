@@ -30,7 +30,7 @@ constexpr std::uint16_t kPollRdNorm = 0x40;
 constexpr std::uint16_t kPollWrNorm = 0x100;
 
 struct PollFixture {
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     runtime::A32SyscallDispatcher dispatcher{runtime::CreateAndroidArmSyscallDispatcher(ledger)};
     runtime::VirtualFileSystem vfs;
     ogplay::memory::AddressSpace memory;

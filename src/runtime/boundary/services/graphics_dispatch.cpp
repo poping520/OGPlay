@@ -16,7 +16,7 @@
 #include <vector>
 
 #include "ogplay/cpu/cpu.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/gles/angle_frame.h"
 #include "ogplay/hal/diagnostic_trigger.h"
 #include "ogplay/gles/atc.h"
@@ -200,14 +200,14 @@ std::vector<std::string_view> GuestGlesExtensions(const std::string_view native_
     return values;
 }
 
-gles::EglContextTrace EglContextLogging(core::Logger* logger, std::string_view purpose) noexcept {
+gles::EglContextTrace EglContextLogging(base::Logger* logger, std::string_view purpose) noexcept {
     if (!logger) return {};
     return {
         logger,
         [](void* owner, std::string_view action, std::string_view purpose, gles::EglHandle display,
            gles::EglHandle context, gles::EglHandle related) noexcept {
             try {
-                static_cast<core::Logger*>(owner)->Write(core::LogLevel::info, "runtime.egl.context",
+                static_cast<base::Logger*>(owner)->Write(base::LogLevel::info, "runtime.egl.context",
                                                          "EGL context lifecycle", {},
                                                          {{"action", std::string(action)},
                                                           {"purpose", std::string(purpose)},
@@ -215,7 +215,7 @@ gles::EglContextTrace EglContextLogging(core::Logger* logger, std::string_view p
                                                           {"display", static_cast<std::uint64_t>(display)},
                                                           {"context", static_cast<std::uint64_t>(context)},
                                                           {"related_context", static_cast<std::uint64_t>(related)}},
-                                                         {.mode = core::RateLimitMode::none});
+                                                         {.mode = base::RateLimitMode::none});
             } catch (...) {  // Diagnostics must not alter the result of an EGL operation.
             }
         },
@@ -223,7 +223,7 @@ gles::EglContextTrace EglContextLogging(core::Logger* logger, std::string_view p
     };
 }
 
-void LogCompressedTextureCapabilities(gles::AngleFrame& frame, core::Logger* logger) {
+void LogCompressedTextureCapabilities(gles::AngleFrame& frame, base::Logger* logger) {
     if (logger == nullptr) return;
     const auto& capabilities = frame.TextureCapabilities();
     const auto list = [](const auto& formats) {
@@ -239,12 +239,15 @@ void LogCompressedTextureCapabilities(gles::AngleFrame& frame, core::Logger* log
         if (std::find(capabilities.formats.begin(), capabilities.formats.end(), format) == capabilities.formats.end())
             masked.push_back(format);
     }
-    logger->Write(core::LogLevel::info, "runtime.gles.capabilities", "compressed texture snapshot", {},
-        {{"context", static_cast<std::uint64_t>(frame.NativeContext())},
-         {"family", std::string(gles::CompressedTextureFamilyName(capabilities.family))},
-         {"native_formats", list(capabilities.native_formats)}, {"software_formats", list(capabilities.software_formats)},
-         {"available_formats", list(capabilities.available_formats)}, {"published_formats", list(capabilities.formats)},
-         {"masked_formats", list(masked)}}, {core::RateLimitMode::none});
+    logger->Write(base::LogLevel::info, "runtime.gles.capabilities", "compressed texture snapshot", {},
+                  {{"context", static_cast<std::uint64_t>(frame.NativeContext())},
+                   {"family", std::string(gles::CompressedTextureFamilyName(capabilities.family))},
+                   {"native_formats", list(capabilities.native_formats)},
+                   {"software_formats", list(capabilities.software_formats)},
+                   {"available_formats", list(capabilities.available_formats)},
+                   {"published_formats", list(capabilities.formats)},
+                   {"masked_formats", list(masked)}},
+                  {base::RateLimitMode::none});
 }
 
 class AndroidBoundaryGles::Impl final {

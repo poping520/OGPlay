@@ -1874,7 +1874,7 @@ Decl Declare_android_os_Trace_Natives(const Context& context) {
             std::string line = std::string("android.view.trace.") + operation;
             if (call.arguments.size() > 1) line += " " + call.vm.StringUtf8(call.arguments[1].ref);
             if (call.arguments.size() > 2) line += " value=" + std::to_string(call.arguments[2].AsInt());
-            GuestLog(call, core::LogLevel::debug, line);
+            GuestLog(call, base::LogLevel::debug, line);
             return dx::VmValue::Void();
         };
     };

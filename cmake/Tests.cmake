@@ -7,7 +7,7 @@ endif()
 add_test(NAME frontend.app_entrypoints
     COMMAND ${CMAKE_COMMAND}
         -DOGPLAY_CLI=$<TARGET_FILE:ogplay-cli>
-        -DOGPLAY_CORE=$<TARGET_FILE:ogplaycore>
+        -DOGPLAY_CORE=$<TARGET_FILE:ogplay_core>
         -DOGPLAY_GUI=${_ogplay_gui_test_path}
         -DROOT=${CMAKE_CURRENT_SOURCE_DIR}
         -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckAppEntrypoints.cmake)
@@ -48,10 +48,10 @@ set(OGPLAY_TEST_SOURCES
     tests/runtime/resources_xml_tests.cpp
     tests/runtime/resources_assets_tests.cpp
     tests/runtime/resources_test_support.cpp
-    tests/core/capability_ledger_tests.cpp
-    tests/core/encoding_tests.cpp
-    tests/core/json_tests.cpp
-    tests/core/logger_tests.cpp
+    tests/base/capability_ledger_tests.cpp
+    tests/base/encoding_tests.cpp
+    tests/base/json_tests.cpp
+    tests/base/logger_tests.cpp
     tests/agent/control_service_tests.cpp
     tests/agent/dashboard_sources_tests.cpp
     tests/agent/dashboard_tests.cpp
@@ -345,7 +345,7 @@ if(OGPLAY_ENABLE_SDL3)
 endif()
 ogplay_add_test_executable(ogplay_file_lock_tests tests/hal/file_lock_tests.cpp
     tests/frontend/library_lock_contention_tests.cpp)
-target_link_libraries(ogplay_file_lock_tests PRIVATE OGPlay::Hal ogplaycore ogplay_desktop_app)
+target_link_libraries(ogplay_file_lock_tests PRIVATE OGPlay::Hal ogplay_core ogplay_desktop_app)
 ogplay_add_test_executable(ogplay_app_tests
     tests/frontend/surface_export_tests.cpp
     tests/frontend/run_dex_tests.cpp
@@ -356,7 +356,7 @@ ogplay_add_test_executable(ogplay_app_tests
     tests/frontend/gui_rpc_tests.cpp tests/frontend/gui_update_check_tests.cpp tests/frontend/gui_view_model_tests.cpp
     tests/frontend/library_visuals_tests.cpp tests/frontend/data_hint_tests.cpp
     tests/frontend/archive_import_tests.cpp tests/frontend/zip_fixture.cpp)
-target_link_libraries(ogplay_app_tests PRIVATE ogplaycore ogplay_cli_app ogplay_desktop_app)
+target_link_libraries(ogplay_app_tests PRIVATE ogplay_core ogplay_cli_app ogplay_desktop_app)
 target_compile_definitions(ogplay_app_tests PRIVATE OGPLAY_TEST_HAS_GUI=$<BOOL:${OGPLAY_BUILD_GUI}>
     OGPLAY_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
     OGPLAY_DEXVM_FIXTURE_DIR="${OGPLAY_DEXVM_FIXTURE_DIR}")

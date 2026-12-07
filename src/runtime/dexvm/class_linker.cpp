@@ -1,12 +1,12 @@
 #include "class_linker_internal.h"
 #include "ogplay/runtime/dexvm/interpreter.h"
-#include "ogplay/core/json.h"
+#include "ogplay/base/json.h"
 #include "ogplay/loader/apk.h"
 #include <set>
 #include <limits>
 #include <cmath>
 #include <bit>
-#include "ogplay/core/text.h"
+#include "ogplay/base/text.h"
 
 namespace ogplay::runtime::dexvm {
 LinkedAnnotationValue::LinkedAnnotationValue() = default;
@@ -204,7 +204,7 @@ LinkedAnnotationValue ConvertAnnotationValue(const loader::DexImage& image, cons
     return name + ":" + descriptor;
 }
 
-void DexClassLinker::SetLogger(core::Logger* logger) {
+void DexClassLinker::SetLogger(base::Logger* logger) {
     impl_->logger = logger;
     if (logger == nullptr) return;
     for (auto& warning : impl_->pending_override_warnings) {
@@ -829,7 +829,7 @@ void DexClassLinker::Link() {
 }
 
 std::string DexClassLinker::DumpSurfaceJson() {
-    core::JsonWriter out;
+    base::JsonWriter out;
     const auto root = out.Object();
     out.AddInteger(root, "schema", 1);
     std::string startup_error;
@@ -839,7 +839,7 @@ std::string DexClassLinker::DumpSurfaceJson() {
         startup_error = error.what();
     }
     out.AddString(root, "startup_link_error", startup_error);
-    const auto real_constant = [&](core::JsonWriter::Value item, const double value) {
+    const auto real_constant = [&](base::JsonWriter::Value item, const double value) {
         if (std::isfinite(value))
             out.AddReal(item, "constant", value);
         else {
@@ -941,7 +941,7 @@ std::string DexClassLinker::DumpSurfaceJson() {
                     if (value.kind == loader::DexEncodedValueKind::string_index) {
                         const auto& text = Image(*cls.dex_unit).strings[value.index].value;
                         out.AddString(item, "constant",
-                                      core::Utf16ToUtf8(text, core::InvalidUtf16Policy::replace).value());
+                                      base::Utf16ToUtf8(text, base::InvalidUtf16Policy::replace).value());
                         has_constant = true;
                     } else if (value.kind == loader::DexEncodedValueKind::float_value ||
                                value.kind == loader::DexEncodedValueKind::double_value) {

@@ -32,7 +32,7 @@ option(OGPLAY_BUILD_GUI "Build the desktop WebView host (Windows WebView2, macOS
 if(OGPLAY_BUILD_GUI AND (NOT (WIN32 OR APPLE) OR NOT OGPLAY_ENABLE_SDL3))
     message(FATAL_ERROR "OGPLAY_BUILD_GUI requires the Windows or macOS SDL3 host; other GUI hosts are not implemented")
 endif()
-# All internal and bundled static libraries must also be usable in ogplaycore.
+# All internal and bundled static libraries must also be usable in ogplay_core.
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 # Windows uses the release DLL CRT with iterator debugging off in every configuration: MSVC
 # refuses to link objects with a different CRT or _ITERATOR_DEBUG_LEVEL, and prebuilt static
@@ -115,19 +115,19 @@ function(ogplay_add_module target alias)
     ogplay_set_project_warnings(${target})
 endfunction()
 
-ogplay_add_module(ogplay_core Core
-    src/core/sha256.cpp
+ogplay_add_module(ogplay_base Base
+    src/base/sha256.cpp
     third_party/yyjson/src/yyjson.c
-    src/core/capability_ledger.cpp
-    src/core/encoding.cpp
-    src/core/frame_compare.cpp
-    src/core/json.cpp
-    src/core/logger.cpp
-    src/core/perf_counters.cpp
-    src/core/software_surface.cpp
-    src/core/text.cpp
+    src/base/capability_ledger.cpp
+    src/base/encoding.cpp
+    src/base/frame_compare.cpp
+    src/base/json.cpp
+    src/base/logger.cpp
+    src/base/perf_counters.cpp
+    src/base/software_surface.cpp
+    src/base/text.cpp
 )
-target_include_directories(ogplay_core SYSTEM PRIVATE
+target_include_directories(ogplay_base SYSTEM PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/yyjson/src)
 ogplay_suppress_source_warnings(third_party/yyjson/src/yyjson.c)
 
@@ -140,7 +140,7 @@ ogplay_add_module(ogplay_hal Hal
     src/hal/thread.cpp
     src/hal/web_content.cpp
 )
-target_link_libraries(ogplay_hal PRIVATE OGPlay::Core)
+target_link_libraries(ogplay_hal PRIVATE OGPlay::Base)
 if(WIN32)
     target_sources(ogplay_hal PRIVATE src/hal/rgb_surface_storage.cpp)
     target_link_libraries(ogplay_hal PRIVATE bcrypt d2d1 dwmapi dwrite shell32 ws2_32)
@@ -239,7 +239,7 @@ ogplay_add_module(ogplay_input Input
     src/input/touch_mapper.cpp
     src/input/control_mapper.cpp
 )
-target_link_libraries(ogplay_input PUBLIC OGPlay::Hal OGPlay::Core)
+target_link_libraries(ogplay_input PUBLIC OGPlay::Hal OGPlay::Base)
 
 ogplay_add_module(ogplay_memory Memory
     src/memory/address_space.cpp
@@ -254,7 +254,7 @@ ogplay_add_module(ogplay_cpu Cpu
     src/cpu/state.cpp
     src/cpu/thread_group.cpp
 )
-target_link_libraries(ogplay_cpu PUBLIC OGPlay::Memory PRIVATE OGPlay::Hal OGPlay::Core)
+target_link_libraries(ogplay_cpu PUBLIC OGPlay::Memory PRIVATE OGPlay::Hal OGPlay::Base)
 if(OGPLAY_ENABLE_DYNARMIC)
     target_sources(ogplay_cpu PRIVATE src/cpu/dynarmic.cpp)
     target_compile_definitions(ogplay_cpu PUBLIC OGPLAY_HAS_DYNARMIC=1)
@@ -285,7 +285,7 @@ ogplay_add_module(ogplay_loader Loader
     src/loader/symbol_version.cpp
     src/loader/tls.cpp
 )
-target_link_libraries(ogplay_loader PUBLIC OGPlay::Memory PRIVATE OGPlay::Core)
+target_link_libraries(ogplay_loader PUBLIC OGPlay::Memory PRIVATE OGPlay::Base)
 
 add_library(ogplay_pvrtc_vendor OBJECT
     third_party/powervr/PVRTDecompress.cpp
@@ -346,7 +346,7 @@ target_include_directories(ogplay_gles PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/powervr"
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/compressonator"
 )
-target_link_libraries(ogplay_gles PRIVATE OGPlay::Core OGPlay::Hal OGPlay::Memory)
+target_link_libraries(ogplay_gles PRIVATE OGPlay::Base OGPlay::Hal OGPlay::Memory)
 if(OGPLAY_ENABLE_ANGLE)
     target_compile_definitions(ogplay_gles PRIVATE
         OGPLAY_HAS_ANGLE=1
@@ -379,7 +379,7 @@ ogplay_add_module(ogplay_resources Resources
     src/runtime/resources/theme.cpp
     src/runtime/resources/assets.cpp
 )
-target_link_libraries(ogplay_resources PRIVATE OGPlay::Loader OGPlay::Core)
+target_link_libraries(ogplay_resources PRIVATE OGPlay::Loader OGPlay::Base)
 
 ogplay_add_module(ogplay_raster Raster
     src/runtime/raster/bitmap.cpp
@@ -560,7 +560,7 @@ ogplay_add_module(ogplay_runtime Runtime
     ${OGPLAY_BOOST_URL_CODEC_SOURCES}
 )
 target_link_libraries(ogplay_runtime PUBLIC
-    OGPlay::Audio OGPlay::Core OGPlay::Cpu OGPlay::Hal OGPlay::Loader OGPlay::Memory
+    OGPlay::Audio OGPlay::Base OGPlay::Cpu OGPlay::Hal OGPlay::Loader OGPlay::Memory
     OGPlay::Video
 )
 target_link_libraries(ogplay_runtime PRIVATE OGPlay::Resources OGPlay::Gles OGPlay::Raster ogplay_sqlite)
@@ -590,7 +590,7 @@ ogplay_add_module(ogplay_session Session
     src/session/control_config.cpp
 )
 target_link_libraries(ogplay_session PUBLIC
-    OGPlay::Audio OGPlay::Core OGPlay::Hal OGPlay::Input OGPlay::Memory
+    OGPlay::Audio OGPlay::Base OGPlay::Hal OGPlay::Input OGPlay::Memory
     OGPlay::Runtime
 )
 
@@ -604,7 +604,7 @@ ogplay_add_module(ogplay_agent Agent
     src/agent/mcp_session_control.cpp
     src/agent/stb_image_write.cpp
 )
-target_link_libraries(ogplay_agent PUBLIC OGPlay::Core OGPlay::Session)
+target_link_libraries(ogplay_agent PUBLIC OGPlay::Base OGPlay::Session)
 target_include_directories(ogplay_agent SYSTEM PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb)
 ogplay_suppress_source_warnings(src/agent/stb_image_write.cpp)
@@ -629,7 +629,7 @@ add_custom_command(
 target_link_libraries(ogplay_library PRIVATE OGPlay::Runtime OGPlay::Session OGPlay::Agent OGPlay::Raster ogplay_7z)
 target_include_directories(ogplay_library PRIVATE "${OGPLAY_GENERATED_DIR}")
 target_include_directories(ogplay_library SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb")
-target_compile_definitions(ogplay_library PRIVATE ogplaycore_EXPORTS)
+target_compile_definitions(ogplay_library PRIVATE ogplay_core_EXPORTS)
 set_target_properties(ogplay_library PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
 ogplay_set_project_warnings(ogplay_library)
 
@@ -657,17 +657,17 @@ if(WIN32)
 endif()
 
 # Application facade aggregates runtime and shared library domain only.
-add_library(ogplaycore SHARED
+add_library(ogplay_core SHARED
     src/frontend/app/json.cpp src/frontend/app/logging.cpp src/frontend/app/encoding.cpp
     src/frontend/app/dex_surface.cpp src/frontend/app/dex_run.cpp src/frontend/app/ui_text.cpp src/frontend/app/game_run.cpp src/frontend/app/services.cpp src/frontend/app/https.cpp src/frontend/game/run_options.cpp
     src/frontend/game/run_game.cpp src/frontend/game/run_report.cpp)
-target_link_libraries(ogplaycore PRIVATE
+target_link_libraries(ogplay_core PRIVATE
     OGPlay::Frontend "$<LINK_LIBRARY:WHOLE_ARCHIVE,ogplay_library>" OGPlay::Hal OGPlay::Loader OGPlay::Runtime)
-target_compile_definitions(ogplaycore PRIVATE
+target_compile_definitions(ogplay_core PRIVATE
     OGPLAY_VERSION="${PROJECT_VERSION}"
     OGPLAY_HAS_SDL3=$<BOOL:${OGPLAY_ENABLE_SDL3}>)
 if(OGPLAY_ENABLE_SDL3)
-    target_link_libraries(ogplaycore PRIVATE SDL3::SDL3)
+    target_link_libraries(ogplay_core PRIVATE SDL3::SDL3)
 endif()
 if(WIN32)
     set(OGPLAY_NATIVE_ANGLE_RENDERER d3d11)
@@ -678,30 +678,32 @@ elseif(UNIX)
 else()
     message(FATAL_ERROR "OGPlay has no ANGLE renderer default for this host platform")
 endif()
-target_compile_definitions(ogplaycore PRIVATE
+target_compile_definitions(ogplay_core PRIVATE
     OGPLAY_NATIVE_ANGLE_RENDERER="${OGPLAY_NATIVE_ANGLE_RENDERER}")
 include(GenerateExportHeader)
-generate_export_header(ogplaycore BASE_NAME OGPLAYCORE
+generate_export_header(ogplay_core BASE_NAME OGPLAYCORE
     EXPORT_FILE_NAME "${OGPLAY_GENERATED_DIR}/ogplay/app/export.h"
     EXPORT_MACRO_NAME OGPLAYCORE_API)
 if(MSVC)
     # Same-build /MD facade deliberately carries STL/Pimpl and std exceptions.
-    target_compile_options(ogplaycore PUBLIC /wd4251 /wd4275)
+    target_compile_options(ogplay_core PUBLIC /wd4251 /wd4275)
     target_compile_options(ogplay_library PRIVATE /wd4251 /wd4275)
 endif()
 
-target_include_directories(ogplaycore PUBLIC
+target_include_directories(ogplay_core PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<BUILD_INTERFACE:${OGPLAY_GENERATED_DIR}>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
-set_target_properties(ogplaycore PROPERTIES
+set_target_properties(ogplay_core PROPERTIES
+    OUTPUT_NAME ogplay
+    PDB_NAME ogplay_core
     CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
-ogplay_set_project_warnings(ogplaycore)
+ogplay_set_project_warnings(ogplay_core)
 
 if(OGPLAY_ENABLE_SDL3)
-    add_custom_command(TARGET ogplaycore POST_BUILD
+    add_custom_command(TARGET ogplay_core POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            $<TARGET_FILE:SDL3::SDL3> $<TARGET_FILE_DIR:ogplaycore>)
+            $<TARGET_FILE:SDL3::SDL3> $<TARGET_FILE_DIR:ogplay_core>)
     install(TARGETS SDL3-shared RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT Runtime
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT Runtime)
 endif()
@@ -714,7 +716,7 @@ add_library(ogplay_launcher_rpc STATIC EXCLUDE_FROM_ALL
     src/frontend/gui/rpc_settings.cpp src/frontend/gui/rpc_data_hint.cpp src/frontend/gui/view_model.cpp
     src/frontend/gui/credits.cpp src/frontend/gui/platform.cpp src/frontend/gui/launcher_services.cpp
     src/frontend/gui/update_check.cpp)
-target_link_libraries(ogplay_launcher_rpc PUBLIC ogplaycore)
+target_link_libraries(ogplay_launcher_rpc PUBLIC ogplay_core)
 target_include_directories(ogplay_launcher_rpc PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_include_directories(ogplay_launcher_rpc SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ext-boost")
 target_compile_definitions(ogplay_launcher_rpc PRIVATE OGPLAY_VERSION="${PROJECT_VERSION}")
@@ -746,7 +748,7 @@ if(OGPLAY_BUILD_GUI OR OGPLAY_BUILD_TESTS)
 endif()
 
 add_library(ogplay_cli_app STATIC src/frontend/cli/commands.cpp src/frontend/cli/library_commands.cpp)
-target_link_libraries(ogplay_cli_app PUBLIC ogplaycore)
+target_link_libraries(ogplay_cli_app PUBLIC ogplay_core)
 target_compile_definitions(ogplay_cli_app PRIVATE OGPLAY_VERSION="${PROJECT_VERSION}")
 ogplay_set_project_warnings(ogplay_cli_app)
 
@@ -755,7 +757,7 @@ if(WIN32)
 else()
     add_executable(ogplay-cli src/frontend/cli/main.cpp)
 endif()
-target_link_libraries(ogplay-cli PRIVATE ogplay_cli_app ogplaycore)
+target_link_libraries(ogplay-cli PRIVATE ogplay_cli_app ogplay_core)
 target_compile_definitions(ogplay-cli PRIVATE OGPLAY_NATIVE_ENTRY_ADAPTER=$<BOOL:${WIN32}>)
 ogplay_set_project_warnings(ogplay-cli)
 
@@ -778,7 +780,7 @@ if(OGPLAY_BUILD_GUI)
             BUILD_WITH_INSTALL_RPATH ON
             INSTALL_RPATH "@executable_path/../Frameworks")
     endif()
-    target_link_libraries(ogplay PRIVATE ogplay_desktop_app ogplaycore)
+    target_link_libraries(ogplay PRIVATE ogplay_desktop_app ogplay_core)
     target_include_directories(ogplay PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_compile_definitions(ogplay PRIVATE OGPLAY_VERSION="${PROJECT_VERSION}"
         OGPLAY_NATIVE_ENTRY_ADAPTER=$<BOOL:${WIN32}>)
@@ -791,14 +793,14 @@ if(WIN32)
         target_link_libraries(ogplay PRIVATE shell32)
     endif()
 elseif(APPLE)
-    set_target_properties(ogplaycore PROPERTIES INSTALL_NAME_DIR "@rpath")
-    target_link_options(ogplaycore PRIVATE
+    set_target_properties(ogplay_core PROPERTIES INSTALL_NAME_DIR "@rpath")
+    target_link_options(ogplay_core PRIVATE
         "LINKER:-exported_symbol,__ZN6ogplay3app*"
         "LINKER:-exported_symbol,__ZNK6ogplay3app*"
         "LINKER:-exported_symbol,__ZT?N6ogplay3app*")
-    # ogplaycore and its runtime dependencies always sit in one directory (build tree,
+    # ogplay_core and its runtime dependencies always sit in one directory (build tree,
     # lib/ install or Contents/Frameworks), so it carries no absolute build paths.
-    set_target_properties(ogplaycore PROPERTIES
+    set_target_properties(ogplay_core PROPERTIES
         BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "@loader_path")
     set_target_properties(ogplay-cli PROPERTIES
         BUILD_RPATH "@loader_path" INSTALL_RPATH "@loader_path/../${CMAKE_INSTALL_LIBDIR}")
@@ -807,11 +809,11 @@ else()
     if(ANDROID)
         set(_ogplay_android_webview_exports "Java_org_poping520_ogplay_game_HostWebContent_*;")
     endif()
-    file(WRITE "${OGPLAY_GENERATED_DIR}/ogplaycore.exports"
+    file(WRITE "${OGPLAY_GENERATED_DIR}/ogplay_core.exports"
         "{ global: extern \"C++\" { ogplay::app::*; }; _ZT?N6ogplay3app*; ${_ogplay_android_webview_exports} local: *; };\n")
-    target_link_options(ogplaycore PRIVATE
-        "LINKER:--version-script,${OGPLAY_GENERATED_DIR}/ogplaycore.exports")
-    set_target_properties(ogplaycore ogplay-cli PROPERTIES
+    target_link_options(ogplay_core PRIVATE
+        "LINKER:--version-script,${OGPLAY_GENERATED_DIR}/ogplay_core.exports")
+    set_target_properties(ogplay_core ogplay-cli PROPERTIES
         BUILD_RPATH "$ORIGIN" INSTALL_RPATH "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}")
 endif()
 
@@ -823,7 +825,7 @@ elseif(APPLE)
 else()
     set(_ogplay_slim_link_options LINKER:--gc-sections LINKER:-s)
 endif()
-foreach(_ogplay_slim_target IN ITEMS ogplaycore ogplay-cli ogplay SDL3-shared ogplay_7z)
+foreach(_ogplay_slim_target IN ITEMS ogplay_core ogplay-cli ogplay SDL3-shared ogplay_7z)
     if(TARGET ${_ogplay_slim_target})
         foreach(_ogplay_slim_option IN LISTS _ogplay_slim_link_options)
             target_link_options(${_ogplay_slim_target} PRIVATE
@@ -843,7 +845,7 @@ endif()
 
 # Explicit host benchmark, excluded from normal production/test builds.
 add_executable(ogplay_resources_benchmark EXCLUDE_FROM_ALL tools/resources_benchmark.cpp)
-target_link_libraries(ogplay_resources_benchmark PRIVATE OGPlay::Resources OGPlay::Core OGPlay::Hal)
+target_link_libraries(ogplay_resources_benchmark PRIVATE OGPlay::Resources OGPlay::Base OGPlay::Hal)
 if(WIN32)
     target_compile_definitions(ogplay_resources_benchmark PRIVATE NOMINMAX)
     target_link_libraries(ogplay_resources_benchmark PRIVATE psapi)

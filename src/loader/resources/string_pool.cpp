@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // ResStringPool semantics: android-4.4.4_r2.0.1 libs/androidfw/ResourceTypes.cpp.
 #include "binary.h"
-#include "ogplay/core/text.h"
+#include "ogplay/base/text.h"
 #include <algorithm>
 #include <mutex>
 
@@ -159,7 +159,7 @@ std::u16string ResStringPool::string16At(std::size_t index) const {
 
 std::string ResStringPool::stringAt(std::size_t index) const {
     auto s = string16At(index);
-    auto result = core::Utf16ToUtf8(s, core::InvalidUtf16Policy::reject);
+    auto result = base::Utf16ToUtf8(s, base::InvalidUtf16Policy::reject);
     require(result.has_value(), "invalid UTF-16 pool string");
     return *result;
 }
@@ -190,7 +190,7 @@ std::optional<std::size_t> ResStringPool::indexOfString(std::string_view value) 
             if (stringAt(i - 1) == value) return i - 1;
         return {};
     }
-    const auto validation = core::ValidateUtf8(value);
+    const auto validation = base::ValidateUtf8(value);
     require(validation.IsValid(), "invalid UTF-8 lookup string");
     const auto target = decodeUtf8(value, validation.utf16_code_units);
     std::size_t lo = 0, hi = size();

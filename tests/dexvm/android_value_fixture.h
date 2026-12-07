@@ -7,8 +7,8 @@
 #include <string>
 #include <vector>
 
-#include "ogplay/core/capability_ledger.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/capability_ledger.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/runtime/dexvm/class_linker.h"
 #include "ogplay/runtime/dexvm/interpreter.h"
 #include "ogplay/runtime/dexvm/vm_threads.h"
@@ -24,8 +24,8 @@ using namespace ogplay::runtime::dexvm;
 std::optional<std::string> DispatchFixtureMessages(Interpreter& vm, DexVmAndroidContext& context);
 
 struct AndroidValueVm final {
-    ogplay::core::CapabilityLedger ledger;
-    ogplay::core::Logger logger;
+    ogplay::base::CapabilityLedger ledger;
+    ogplay::base::Logger logger;
     std::shared_ptr<DexVmAndroidContext> context{std::make_shared<DexVmAndroidContext>()};
     std::unique_ptr<ogplay::test::container_traversal::AndroidTestRuntime> runtime;
     JavaObjectModel& model;

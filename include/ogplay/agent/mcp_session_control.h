@@ -1,6 +1,6 @@
 #pragma once
 
-#include "ogplay/core/json.h"
+#include "ogplay/base/json.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -75,11 +75,10 @@ private:
 
 [[nodiscard]] std::string_view McpLifecycleStateName(McpLifecycleState state);
 
-void AppendMcpSessionTools(core::JsonWriter& writer,
-                           core::JsonWriter::Value tools);
-[[nodiscard]] core::JsonWriter::Value CallMcpSessionTool(
-    core::JsonWriter& writer, McpSessionControl* control,
-    std::string_view name, std::optional<core::JsonValue> arguments);
+void AppendMcpSessionTools(base::JsonWriter& writer, base::JsonWriter::Value tools);
+[[nodiscard]] base::JsonWriter::Value CallMcpSessionTool(base::JsonWriter& writer, McpSessionControl* control,
+                                                         std::string_view name,
+                                                         std::optional<base::JsonValue> arguments);
 [[nodiscard]] bool IsMcpSessionTool(std::string_view name);
 
 }  // namespace ogplay::agent

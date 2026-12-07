@@ -1,4 +1,4 @@
-#include "ogplay/core/logger.h"
+#include "ogplay/base/logger.h"
 
 #include <algorithm>
 #include <cmath>
@@ -7,11 +7,11 @@
 #include <stdexcept>
 #include <utility>
 
-#include "ogplay/core/capability_ledger.h"
-#include "ogplay/core/json.h"
-#include "ogplay/core/text.h"
+#include "ogplay/base/capability_ledger.h"
+#include "ogplay/base/json.h"
+#include "ogplay/base/text.h"
 
-namespace ogplay::core {
+namespace ogplay::base {
 namespace {
 
 std::string Hex(const std::uint64_t value) {
@@ -409,4 +409,4 @@ std::string_view ToString(const LogLevel level) noexcept {
     return "unknown";
 }
 
-}  // namespace ogplay::core
+}  // namespace ogplay::base

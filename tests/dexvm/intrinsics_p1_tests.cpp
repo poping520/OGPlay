@@ -24,8 +24,8 @@
 #include <utility>
 #include <vector>
 
-#include "ogplay/core/capability_ledger.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/capability_ledger.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/loader/apk.h"
 #include "ogplay/runtime/dexvm/class_linker.h"
 #include "ogplay/runtime/dexvm/access_flags.h"
@@ -54,8 +54,8 @@ struct Vm final {
     JniPrimitiveArrayStore arrays{arrays_payload};
     JavaObjectModel model;
     DexClassLinker linker;
-    ogplay::core::CapabilityLedger ledger;
-    ogplay::core::Logger logger;
+    ogplay::base::CapabilityLedger ledger;
+    ogplay::base::Logger logger;
     Interpreter interpreter;
     VmThreadRuntime threads;
 
@@ -179,7 +179,7 @@ TEST_CASE("dexvm ROM Runtime.exec throws a catchable IOException and parks its r
         expect_exec_failure();
         CHECK(std::ranges::any_of(vm.ledger.Unimplemented(),
                                   [](const auto& hit) { return hit.id == "dexvm.process.exec"; }));
-        const auto warnings = vm.logger.Snapshot(ogplay::core::LogLevel::warn, "dexvm.process.exec");
+        const auto warnings = vm.logger.Snapshot(ogplay::base::LogLevel::warn, "dexvm.process.exec");
         REQUIRE(warnings.size() == 1);
         REQUIRE(warnings.front().fields.size() == 1);
         CHECK(warnings.front().fields.front().key == "command");

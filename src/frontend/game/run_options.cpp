@@ -1,5 +1,5 @@
 #include "ogplay/app/game_run.h"
-#include "ogplay/core/text.h"
+#include "ogplay/base/text.h"
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -407,7 +407,7 @@ void ValidateGameRunOptions(const GameRunOptions& o) {
     if (o.installation_id && o.installation_id->empty()) throw std::invalid_argument("installation id is empty");
     if (o.library_root && !o.installation_id) throw std::invalid_argument("--library-root requires --installation-id");
     if (o.window_title &&
-        (o.window_title->empty() || o.window_title->size() > 256 || !core::IsValidUtf8(*o.window_title) ||
+        (o.window_title->empty() || o.window_title->size() > 256 || !base::IsValidUtf8(*o.window_title) ||
          std::any_of(o.window_title->begin(), o.window_title->end(),
                      [](unsigned char c) { return c < 0x20 || c == 0x7f; })))
         throw std::invalid_argument("--window-title requires 1..256 bytes of printable UTF-8");

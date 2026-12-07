@@ -2,7 +2,7 @@
 
 ## 职责
 
-ogplaycore 聚合游戏运行宿主、共享游戏库与公共服务，只导出 `ogplay::app` C++ 外观；
+ogplay_core 聚合游戏运行宿主、共享游戏库与公共服务，只导出 `ogplay::app` C++ 外观；
 ogplay 拥有桌面模式分派、GUI/RPC 和自身子进程管理，ogplay-cli 拥有命令呈现与 stdio。
 只编排内核 API，把 Profile、窗口、输入、截图和会话控制交给 session/agent，不实现游戏兼容行为。
 
@@ -23,7 +23,8 @@ ogplay 拥有桌面模式分派、GUI/RPC 和自身子进程管理，ogplay-cli 
 - `ogplay`：桌面主入口，默认 GUI；ready 条目只启动当前 EXE 的 `--run-game` 子进程，
   回收状态与退出码。`ogplay-cli run-apk` 与游戏模式共用选项解析和运行服务。
 - `ogplay_android`：Android 入口，SDLActivity 进入 `SDL_main` 后直接调用 `app::RunGame`，见 `frontend/android`。
-- `ogplaycore`：同次构建/同工具链的 C++ 外观，MSVC 统一 /MD，不承诺跨版本 ABI。
+- `ogplay_core`：同次构建/同工具链的 C++ 外观，MSVC 统一 /MD，不承诺跨版本 ABI。
+  动态库产物为 Windows 的 `ogplay.dll`、Android/Linux 的 `libogplay.so`、macOS 的 `libogplay.dylib`。
   运行归 game、游戏库归 library、外观装配归 app；GUI/CLI 的交互与呈现各归自己的 EXE。
   EXE 不静态链接内核；SDL 为共享动态库，启动器 WebView 仅桌面链接（guest WebView 的系统引擎归 HAL，随内核链接），不在加载 DLL 时初始化应用资源。
 - `HostBundledDataPaths`：优先读取可执行文件同目录（macOS bundle Resources）的

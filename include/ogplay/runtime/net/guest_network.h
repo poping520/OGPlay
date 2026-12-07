@@ -22,7 +22,7 @@ class HostNetwork;
 class HostSocket;
 }
 
-namespace ogplay::core {
+namespace ogplay::base {
 class Logger;
 }
 
@@ -104,7 +104,7 @@ struct GuestNetworkConfig final {
     std::uint32_t uid{};
     std::uint32_t gid{};
     // Optional: records name lookups and egress connects (runtime.net).
-    core::Logger* logger{};
+    base::Logger* logger{};
 };
 
 // Outbound stream of an in-process host service (the WebView proxy upstream).

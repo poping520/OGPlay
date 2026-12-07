@@ -10,7 +10,7 @@ nonvirtual、monitor、JavaVM)与 root `JNI_OnLoad` 库生命周期。语义本�
 
 ## 依赖
 
-位于 `runtime/jni` 与 `runtime/execution` 之上,可依赖 loader、memory、cpu、core。
+位于 `runtime/jni` 与 `runtime/execution` 之上,可依赖 loader、memory、cpu、base。
 不得依赖 `runtime/boundary`、`runtime/integration`、`runtime/framework` 与 gles 模块。
 Guest heap free hook 由 integration 经 `JniGuestHeapHooks` 注入。
 

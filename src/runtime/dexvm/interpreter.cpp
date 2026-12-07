@@ -13,7 +13,7 @@
 #include "ogplay/runtime/dexvm/nio_buffer_access.h"
 
 #include "ogplay/runtime/dexvm/access_flags.h"
-#include "ogplay/core/encoding.h"
+#include "ogplay/base/encoding.h"
 #include "ogplay/runtime/dexvm/vm_monitors.h"
 #include "ogplay/runtime/dexvm/vm_threads.h"
 
@@ -59,7 +59,7 @@ void Interpreter::Impl::RecordSurveyHit(const LinkedMethod* const method, const 
     const auto member = method != nullptr ? method->name + method->descriptor : field->name + ":" + field->descriptor;
     linker->RecordGapSurveyHit(declaring.descriptor, member, context);
     if (logger != nullptr) {
-        logger->Write(core::LogLevel::warn, "runtime.dexvm.survey",
+        logger->Write(base::LogLevel::warn, "runtime.dexvm.survey",
                       "SURVEY neutral stub: " + declaring.descriptor + (method != nullptr ? "." : "->") + member);
     }
 }
@@ -123,8 +123,8 @@ struct FatalThreadInfo final {
 
 [[nodiscard]] std::string HexByte(const std::uint8_t value) {
     std::string result{"0x00"};
-    result[2] = core::HexDigit(value >> 4U, core::HexCase::lower);
-    result[3] = core::HexDigit(value, core::HexCase::lower);
+    result[2] = base::HexDigit(value >> 4U, base::HexCase::lower);
+    result[3] = base::HexDigit(value, base::HexCase::lower);
     return result;
 }
 
@@ -710,7 +710,7 @@ VmCallOutcome Interpreter::Impl::Run(InterpreterExecutionState& execution, const
                 // gaps instead of aborting the process. Never a
                 // compatibility result (the run is loudly flagged).
                 if (logger != nullptr) {
-                    logger->Write(core::LogLevel::warn, "runtime.dexvm.survey",
+                    logger->Write(base::LogLevel::warn, "runtime.dexvm.survey",
                                   std::string("SURVEY neutral-stub fault: ") + error.what());
                 }
                 ThrowJava("Ljava/lang/NullPointerException;", error.what());
@@ -797,7 +797,7 @@ VmCallOutcome Interpreter::Impl::Run(InterpreterExecutionState& execution, const
 // ---- public API ------------------------------------------------------------
 
 Interpreter::Interpreter(DexClassLinker& linker, JavaObjectModel& model, NativeMethodBridge* bridge,
-                         core::CapabilityLedger& ledger, const InterpreterConfig config)
+                         base::CapabilityLedger& ledger, const InterpreterConfig config)
     : impl_(std::make_unique<Impl>(ledger)) {
     impl_->linker = &linker;
     impl_->model = &model;
@@ -1624,12 +1624,12 @@ VmObjectRef Interpreter::MaterializeThrowableStack(const VmObjectRef snapshot) {
     return array;
 }
 
-void Interpreter::SetLogger(core::Logger* logger) {
+void Interpreter::SetLogger(base::Logger* logger) {
     impl_->logger = logger;
     impl_->linker->SetLogger(logger);
 }
 
-core::Logger* Interpreter::Log() const noexcept {
+base::Logger* Interpreter::Log() const noexcept {
     return impl_->logger;
 }
 

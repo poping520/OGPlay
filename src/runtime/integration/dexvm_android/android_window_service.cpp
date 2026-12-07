@@ -150,7 +150,7 @@ void LogWindowText(dx::Interpreter& vm, dx::VmObjectRef window, std::int32_t typ
             text.resize(cut);
             text += "...";
         }
-        vm.Log()->Write(core::LogLevel::info, "runtime.android.window", "window text", {},
+        vm.Log()->Write(base::LogLevel::info, "runtime.android.window", "window text", {},
                         {{"type", std::to_string(type)}, {"text", text}});
     } catch (const dx::VmJavaThrow&) {
     } catch (const std::exception&) {

@@ -8,7 +8,7 @@ socket 对象与描述符号；AF_UNIX 与回环在进程内实现，其他目�
 
 ## 依赖
 
-`runtime/vfs`（描述符对象、FD 表、就绪计数）与 `hal`（`HostNetwork` 出口、`core::Logger`）。
+`runtime/vfs`（描述符对象、FD 表、就绪计数）与 `hal`（`HostNetwork` 出口、`base::Logger`）。
 不依赖 syscall、dexvm、JNI 或 integration；上层只经 `GuestNetworkStack` 调用。
 
 ## 公共 API

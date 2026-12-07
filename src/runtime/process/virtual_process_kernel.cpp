@@ -8,7 +8,7 @@
 #include <thread>
 #include <utility>
 
-#include "ogplay/core/capability_ledger.h"
+#include "ogplay/base/capability_ledger.h"
 
 namespace ogplay::runtime {
 namespace {

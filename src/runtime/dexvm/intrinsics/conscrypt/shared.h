@@ -7,7 +7,7 @@
 #include "../catalog.h"
 #include "../shared.h"
 #include "runtime.h"
-#include "ogplay/core/capability_ledger.h"
+#include "ogplay/base/capability_ledger.h"
 #include <array>
 #include <span>
 #include <vector>

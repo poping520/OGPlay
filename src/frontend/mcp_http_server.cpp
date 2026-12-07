@@ -203,10 +203,11 @@ struct DashboardHttp final {
     std::shared_ptr<agent::DashboardService> service;
     agent::JsonRpcAdapter rpc;
     StaticAssets assets;
+
     explicit DashboardHttp(DashboardHttpConfig config)
-        : service(std::move(config.service)), rpc([this](std::string_view method, core::JsonValue params) {
-            return service->Request(method, params);
-        }), assets(LoadStaticAssets(config.assets, "/dash/", "dashboard.js", "dashboard.css")) {}
+        : service(std::move(config.service)),
+          rpc([this](std::string_view method, base::JsonValue params) { return service->Request(method, params); }),
+          assets(LoadStaticAssets(config.assets, "/dash/", "dashboard.js", "dashboard.css")) {}
 };
 std::shared_ptr<DashboardHttp> CreateDashboard(DashboardHttpConfig config) {
     if (!config.service) return {};
@@ -218,9 +219,10 @@ struct ControlHttp final {
     std::string token;
     agent::JsonRpcAdapter rpc;
     StaticAssets assets;
+
     explicit ControlHttp(ControlHttpConfig config)
         : channel(std::move(config.channel)), token(std::move(config.token)),
-          rpc([this](std::string_view method, core::JsonValue params) {
+          rpc([this](std::string_view method, base::JsonValue params) {
               if (!method.starts_with("control.")) return agent::ControlError(-32601, "unknown key editor method");
               return channel->Call(method, params);
           }) {

@@ -91,12 +91,9 @@ public:
     NativeLibraryLoader(
         AndroidGuestProcess& process,
         const loader::ApkSelectedNativeLibraries& libraries);
-    NativeLibraryLoader(
-        AndroidGuestProcess& process,
-        const loader::ApkSelectedNativeLibraries& libraries,
-        const BionicProfile& bionic,
-        std::span<const BionicModuleSource> system_libraries,
-        core::Logger* logger = nullptr);
+    NativeLibraryLoader(AndroidGuestProcess& process, const loader::ApkSelectedNativeLibraries& libraries,
+                        const BionicProfile& bionic, std::span<const BionicModuleSource> system_libraries,
+                        base::Logger* logger = nullptr);
     ~NativeLibraryLoader();
     NativeLibraryLoader(const NativeLibraryLoader&) = delete;
     NativeLibraryLoader& operator=(const NativeLibraryLoader&) = delete;

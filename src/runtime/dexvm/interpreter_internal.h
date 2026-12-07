@@ -118,11 +118,11 @@ private:
 
 class Interpreter::Impl final {
 public:
-    explicit Impl(core::CapabilityLedger& capability_ledger) : ledger(&capability_ledger) {}
+    explicit Impl(base::CapabilityLedger& capability_ledger) : ledger(&capability_ledger) {}
     DexClassLinker* linker{};
     JavaObjectModel* model{};
     NativeMethodBridge* bridge{};
-    core::CapabilityLedger* ledger{};
+    base::CapabilityLedger* ledger{};
     InterpreterConfig config;
     InterpreterStats stats;
     std::atomic<std::int64_t> exit_code{INT64_C(0x100000000)};
@@ -181,7 +181,7 @@ public:
     std::unique_ptr<UnsafeRuntime> unsafe;
     std::unique_ptr<AnnotationRuntime> annotations;
     std::vector<IntrinsicStateTableHooks> intrinsic_state_tables;
-    core::Logger* logger{};
+    base::Logger* logger{};
     Interpreter::ConsoleSink console;
     Interpreter::ConsoleSink error_console;
     Interpreter* owner{};

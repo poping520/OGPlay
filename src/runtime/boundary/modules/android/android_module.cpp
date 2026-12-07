@@ -3,12 +3,12 @@
 
 #include <stdexcept>
 
-#include "ogplay/core/logger.h"
+#include "ogplay/base/logger.h"
 
 namespace ogplay::runtime {
 
 AndroidModule::AndroidModule(BoundaryCallServices& calls, AndroidBoundaryServices& services, AndroidLooperHooks hooks,
-                             core::Logger* logger, core::CapabilityLedger* ledger, AndroidObbHooks obb)
+                             base::Logger* logger, base::CapabilityLedger* ledger, AndroidObbHooks obb)
     : looper_hooks_(std::move(hooks)), calls_(calls), services_(services), obb_hooks_(obb), logger_(logger),
       ledger_(ledger) {}
 
@@ -72,9 +72,9 @@ BoundaryResult AndroidModule::PostNativeActivityCommand(const A32CallFrame& call
     const auto activity = call.Pointer<void>(0);
     const auto warn_dropped = [&] {
         if (logger_)
-            logger_->Write(core::LogLevel::warn, "runtime.native_activity.command",
+            logger_->Write(base::LogLevel::warn, "runtime.native_activity.command",
                            "NativeActivity command discarded: Activity or queue unavailable",
-                           {.guest_thread = call.ThreadId()}, {}, {.mode = core::RateLimitMode::first_and_count});
+                           {.guest_thread = call.ThreadId()}, {}, {.mode = base::RateLimitMode::first_and_count});
     };
     std::function<bool(NativeActivityCommand)> post;
     {

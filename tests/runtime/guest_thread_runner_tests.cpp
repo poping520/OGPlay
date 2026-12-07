@@ -37,7 +37,7 @@ struct RunnerFixture final {
     ogplay::memory::CheckedMemoryBus bus;
     ogplay::cpu::InterpreterCpu cpu;
     ogplay::cpu::FutexTable futex;
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     ogplay::runtime::A32SyscallDispatcher dispatcher{
         ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger)};
     ogplay::runtime::GuestThreadLifecycle lifecycle;
@@ -297,7 +297,7 @@ TEST_CASE("A32 guest call slices long execution and publishes progress") {
     cpu.SetState(state);
     ogplay::runtime::GuestThreadLifecycle lifecycle;
     lifecycle.Register(91U);
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
     std::vector<std::uint64_t> observations;
 

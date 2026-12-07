@@ -31,7 +31,7 @@ Android 宿主工程（Gradle 根），只含 Java 外壳和打包配置。C++ �
   `webui` 的 `npm run build:android`（输出 `data/webui/android/gui`，平台标记 Android），缺失或哈希不符时构建失败。运行库由 CMake 放到
   库输出目录，运行数据放到 `build/generated/ogplay-assets/data`，assets 合并排在原生构建之后。
 - guest 网页后端固定 `androidx.webkit:webkit:1.10.0`（Google Maven），关闭传递依赖，不引入其他 AndroidX 组件；许可证由统一 credits 清单发布。
-- 原生 STL 固定 `c++_shared`：`ogplaycore` 的 C++ 接口跨动态库。
+- 原生 STL 固定 `c++_shared`：`ogplay_core` 的 C++ 接口跨动态库。
 - 只改 C++ 时可用 CMake 预设 `android-arm64` 编译原生代码，不经 Gradle。
 
 ## 宿主行为

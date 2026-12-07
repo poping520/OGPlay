@@ -9,7 +9,7 @@
 #include <map>
 #include <utility>
 #include <exception>
-#include "ogplay/core/logger.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/runtime/dexvm/interpreter.h"
 #include "ogplay/runtime/dexvm/guest_memory.h"
 #include "ogplay/runtime/integration/android_guest_call_session.h"
@@ -49,13 +49,13 @@ public:
     Resolve resolve;
     Thread thread;
     Assets asset_manager;
-    core::Logger* logger;
+    base::Logger* logger;
     dx::GuestMemoryAccess memory;
     std::map<std::uint32_t, Instance> instances;
     std::uint32_t next_handle{1};
 
     Impl(AndroidGuestCallSession& s, std::weak_ptr<DexVmAndroidContext> c, Publish p, Resolve r, Thread t, Assets a,
-         core::Logger* l)
+         base::Logger* l)
         : session(s), context(std::move(c)), publish(std::move(p)), resolve(std::move(r)), thread(std::move(t)),
           asset_manager(std::move(a)), logger(l), memory(s.Process().GuestMemoryAccess()) {}
 
@@ -490,17 +490,17 @@ public:
 };
 
 NativeActivityRuntime::NativeActivityRuntime(AndroidGuestCallSession& s, std::weak_ptr<DexVmAndroidContext> c,
-                                             Publish p, Resolve r, Thread t, Assets a, core::Logger* logger)
+                                             Publish p, Resolve r, Thread t, Assets a, base::Logger* logger)
     : impl_(std::make_unique<Impl>(s, std::move(c), std::move(p), std::move(r), std::move(t), std::move(a), logger)) {}
 
 NativeActivityRuntime::~NativeActivityRuntime() {
     try {
         Release();
     } catch (const std::exception& error) {
-        if (impl_->logger) impl_->logger->Write(core::LogLevel::error, "runtime.native_activity.cleanup", error.what());
+        if (impl_->logger) impl_->logger->Write(base::LogLevel::error, "runtime.native_activity.cleanup", error.what());
     } catch (...) {
         if (impl_->logger)
-            impl_->logger->Write(core::LogLevel::error, "runtime.native_activity.cleanup", "unknown cleanup failure");
+            impl_->logger->Write(base::LogLevel::error, "runtime.native_activity.cleanup", "unknown cleanup failure");
     }
 }
 

@@ -1,4 +1,4 @@
-#include "ogplay/core/sha256.h"
+#include "ogplay/base/sha256.h"
 #include "ogplay/loader/apk_native.h"
 
 #include <algorithm>
@@ -15,7 +15,7 @@
 namespace ogplay::loader {
 namespace {
 
-using core::Sha256;
+using base::Sha256;
 
 bool DecodeLibraryPath(const std::string_view entry, AndroidArmAbi& abi,
                        std::string& basename) {

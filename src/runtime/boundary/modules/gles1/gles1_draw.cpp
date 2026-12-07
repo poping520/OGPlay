@@ -14,7 +14,7 @@
 #include <vector>
 #include "gles1_fixed.h"
 #include "gles1_support.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/gles/guest_transfer.h"
 #include "ogplay/memory/address_space.h"
 #include "runtime/boundary/services/gles_transfer_io.h"
@@ -277,7 +277,7 @@ void AndroidBoundaryGles1DrawState::Reset() noexcept {
 }
 
 AndroidBoundaryGles1DrawState::AndroidBoundaryGles1DrawState(const bool allow_single_stage_texcoord_fallback,
-                                                             core::Logger* logger)
+                                                             base::Logger* logger)
     : allow_single_stage_texcoord_fallback_(allow_single_stage_texcoord_fallback), logger_(logger) {
     Reset();
 }
@@ -292,13 +292,13 @@ std::vector<std::uint32_t> AndroidBoundaryGles1DrawState::DrawTextureUnits(const
         if (core.TextureBaseFormat(unit, target)) return false;
         const auto texture = core.Shared().BoundTexture(unit, target);
         if (logger_ && warned_incomplete_textures_.emplace(texture, target).second) {
-            logger_->Write(ogplay::core::LogLevel::warn, "runtime.gles1.incomplete_texture",
+            logger_->Write(ogplay::base::LogLevel::warn, "runtime.gles1.incomplete_texture",
                            "Ignoring texture unit with no level-zero image", {},
                            {{"context", static_cast<std::uint64_t>(frame.NativeContext())},
                             {"unit", static_cast<std::uint64_t>(unit - kTexture0)},
                             {"texture", static_cast<std::uint64_t>(texture)},
                             {"target", static_cast<std::uint64_t>(target)}},
-                           {.mode = ogplay::core::RateLimitMode::none});
+                           {.mode = ogplay::base::RateLimitMode::none});
         }
         return true;
     });

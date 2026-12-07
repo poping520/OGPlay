@@ -1467,7 +1467,7 @@ int SendPendingIntent(dx::Interpreter& vm, const Context& context, dx::VmObjectR
     } catch (const dx::VmJavaThrow& error) {
         // PendingIntentRecord logs a failed start/delivery and returns success for a live token.
         if (auto* logger = vm.Log())
-            logger->Write(core::LogLevel::warn, "runtime.android.pending_intent", error.message);
+            logger->Write(base::LogLevel::warn, "runtime.android.pending_intent", error.message);
     }
     if (finish) {
         const auto copy = CopyPendingIntent(vm, intent);

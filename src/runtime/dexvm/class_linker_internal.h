@@ -15,7 +15,7 @@
 #include <utility>
 #include <vector>
 
-#include "ogplay/core/logger.h"
+#include "ogplay/base/logger.h"
 #include "ogplay/runtime/dexvm/access_flags.h"
 #include "ogplay/runtime/dexvm/class_linker.h"
 #include "ogplay/runtime/dexvm/class_name_codec.h"
@@ -89,7 +89,7 @@ public:
         std::string parent, child, name, descriptor;
     };
 
-    core::Logger* logger{};
+    base::Logger* logger{};
     std::vector<OverrideWarning> pending_override_warnings;
 
     void WarnInaccessibleOverride(OverrideWarning warning) {
@@ -97,7 +97,7 @@ public:
             pending_override_warnings.push_back(std::move(warning));
             return;
         }
-        logger->Write(core::LogLevel::warn, "runtime.dexvm.override",
+        logger->Write(base::LogLevel::warn, "runtime.dexvm.override",
                       warning.child + "->" + warning.name + warning.descriptor + " overrides inaccessible method in " +
                           warning.parent,
                       {},
@@ -105,7 +105,7 @@ public:
                        {"child_class", warning.child},
                        {"method", warning.name},
                        {"descriptor", warning.descriptor}},
-                      {.mode = core::RateLimitMode::first_and_count});
+                      {.mode = base::RateLimitMode::first_and_count});
     }
 
     // Lazy arrays, primitive classes and survey members may be appended while

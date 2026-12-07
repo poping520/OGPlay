@@ -37,7 +37,7 @@ TEST_CASE("ARM cacheflush publishes patched ARM and Thumb code to all process CP
         CHECK(execute(first) == 1);
         CHECK(execute(second) == 1);
         { cpu::DynarmicCpu retired(bus, context); CHECK(execute(retired) == 1); }
-        core::CapabilityLedger ledger;
+        base::CapabilityLedger ledger;
         auto dispatcher = runtime::CreateAndroidArmSyscallDispatcher(ledger);
         runtime::BindAndroidArmPrivateSyscalls(dispatcher, memory,
             [](std::uint64_t, memory::GuestAddress) { return true; });
@@ -94,7 +94,7 @@ TEST_CASE("A32 SVC zero dispatches Linux register ABI and writes r0") {
     state.SetThreadId(77);
     state.SetThreadPointer(ogplay::memory::GuestAddress{0x72000000U});
     cpu.SetState(state);
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(
         ledger, {.process_id = 4242});
 

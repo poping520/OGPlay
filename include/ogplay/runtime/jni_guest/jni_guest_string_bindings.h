@@ -14,7 +14,7 @@ class JniStringBackend;
 
 void BindJniGuestStringSlots(JniGuestCallDispatcher& dispatcher, JniEnvironment& environment, JniClassRegistry& classes,
                              JniStringBackend& strings, memory::AddressSpace& address_space,
-                             JniGuestStringLimits limits = {}, core::Logger* logger = nullptr,
+                             JniGuestStringLimits limits = {}, base::Logger* logger = nullptr,
                              JniGuestHeapHooks* guest_heap = nullptr);
 
 }  // namespace ogplay::runtime

@@ -1,6 +1,6 @@
 #include "resources_test_support.h"
 #include "frontend/game/run_game_vfs.h"
-#include "ogplay/core/json.h"
+#include "ogplay/base/json.h"
 #include <doctest/doctest.h>
 #include <algorithm>
 #include <set>
@@ -131,8 +131,8 @@ TEST_CASE("resources core API19 system payload exposes read-only guest data and 
     using namespace ogplay;
     const auto root = std::filesystem::path(OGPLAY_SOURCE_DIR) / "data/android/19";
     const auto manifest = ReadSource(root / "manifest.json");
-    core::JsonParseError error;
-    const auto document = core::JsonDocument::ParseStrict(
+    base::JsonParseError error;
+    const auto document = base::JsonDocument::ParseStrict(
         {reinterpret_cast<const char*>(manifest.bytes.data()), manifest.bytes.size()}, error);
     REQUIRE(document);
 

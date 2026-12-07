@@ -10,7 +10,7 @@
 #include <utility>
 #include <vector>
 
-#include "ogplay/core/text.h"
+#include "ogplay/base/text.h"
 
 namespace ogplay::runtime {
 namespace {
@@ -46,7 +46,7 @@ namespace {
         }
         units.push_back(unit);
     }
-    auto converted = core::Utf16ToUtf8(std::span{units}, core::InvalidUtf16Policy::reject);
+    auto converted = base::Utf16ToUtf8(std::span{units}, base::InvalidUtf16Policy::reject);
     if (!converted.has_value()) {
         Fail(FrameworkAssetErrorReason::invalid_asset_path, "asset path contains an invalid UTF-16 surrogate");
     }

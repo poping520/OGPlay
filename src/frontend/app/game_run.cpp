@@ -2,7 +2,7 @@
 #include "ogplay/app/diagnostics.h"
 #include "runtime_failure.h"
 #include "ogplay/app/library.h"
-#include "ogplay/core/logger.h"
+#include "ogplay/base/logger.h"
 #include "../game/run_game.h"
 #include <memory>
 #include <exception>
@@ -19,11 +19,17 @@ int RunGame(GameRunOptions options, const LogConfig& config) {
     ValidateGameRunOptions(options);
     std::optional<RunningLease> running;
     if (options.library_root && options.installation_id) running.emplace(*options.library_root, *options.installation_id);
-    core::Logger logger;
-    if (config.stderr_enabled) logger.AddSink(std::make_shared<core::ConsoleSink>(stderr), static_cast<core::LogLevel>(config.console_level));
-    if (config.file) logger.AddSink(std::make_shared<core::FileSink>(*config.file));
+    base::Logger logger;
+    if (config.stderr_enabled)
+        logger.AddSink(std::make_shared<base::ConsoleSink>(stderr), static_cast<base::LogLevel>(config.console_level));
+    if (config.file) logger.AddSink(std::make_shared<base::FileSink>(*config.file));
 #if OGPLAY_HAS_SDL3
-    struct Invocation { GameRunOptions options; core::Logger& logger; bool status_to_stderr; std::exception_ptr error; };
+    struct Invocation {
+        GameRunOptions options;
+        base::Logger& logger;
+        bool status_to_stderr;
+        std::exception_ptr error;
+    };
     Invocation invocation{std::move(options), logger, config.status_to_stderr, {}};
     // SDL's C callback must never carry a C++ exception.
     static thread_local Invocation* active{};

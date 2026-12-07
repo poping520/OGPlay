@@ -18,7 +18,7 @@ using ogplay::memory::GuestAddress;
 using ogplay::test::MetadataSyscallFixture;
 
 TEST_CASE("Android file syscalls transfer checked guest bytes through VFS") {
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
     ogplay::runtime::VirtualFileSystem vfs;
     const std::array initial{std::byte{'a'}, std::byte{'b'}, std::byte{'c'}};
@@ -120,7 +120,7 @@ TEST_CASE("Android file syscalls transfer checked guest bytes through VFS") {
 }
 
 TEST_CASE("guest stderr and dev log writev are captured with endpoint facts") {
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
     ogplay::runtime::VirtualFileSystem vfs;
     ogplay::memory::AddressSpace memory;
@@ -183,7 +183,7 @@ TEST_CASE("guest stderr and dev log writev are captured with endpoint facts") {
 }
 
 TEST_CASE("Android pipe syscall publishes a working descriptor pair") {
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
     ogplay::runtime::VirtualFileSystem vfs;
     ogplay::memory::AddressSpace memory;

@@ -64,7 +64,7 @@ TEST_CASE("JavaVM daemon and version failures do not create partial state") {
 }
 
 TEST_CASE("common JNI slot directory binds only behavior-backed thunks") {
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     ogplay::runtime::JniFunctionTable environment_table(ledger);
     ogplay::runtime::JniInvokeFunctionTable invoke_table(ledger);
     const ogplay::runtime::JniCommonSlotDirectory directory;
@@ -102,7 +102,7 @@ TEST_CASE("common JNI slot directory binds only behavior-backed thunks") {
 }
 
 TEST_CASE("unbound JNI and JavaVM slots remain observable traps") {
-    ogplay::core::CapabilityLedger ledger;
+    ogplay::base::CapabilityLedger ledger;
     ogplay::runtime::JniFunctionTable environment_table(ledger);
     ogplay::runtime::JniInvokeFunctionTable invoke_table(ledger);
     const ogplay::runtime::JniCommonSlotDirectory directory;

@@ -5,7 +5,7 @@
 #include <utility>
 #include <version>
 
-namespace ogplay::core {
+namespace ogplay::base {
 
 // Atomic shared_ptr publication. MSVC deprecates the std::atomic_load/store
 // shared_ptr overloads in C++20, while libc++ lacks std::atomic<std::shared_ptr>.
@@ -31,4 +31,4 @@ private:
 #endif
 };
 
-}  // namespace ogplay::core
+}  // namespace ogplay::base

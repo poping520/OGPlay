@@ -145,7 +145,7 @@ ogplay 拥有桌面模式分派、GUI/RPC 和自身子进程管理，ogplay-cli 
   `edit_requests` 与 `close_requests` 两个累计数。
 - 冻结看门狗：冻结期间若 8 秒内没有编辑器请求（启动器轮询不算），自动恢复并记 warn 日志。
 - pointer 按最新 guest frame 与等比内容区映射；黑边不开始手势，既有 release 必须闭合。
-  窗口 FPS 使用独立 `RealtimeClock`，不改变 guest Clock。
+  FPS 计数使用独立 `RealtimeClock`，不改变 guest Clock；窗口标题不显示 FPS。
 - 音频只消费已解析的 resid/APK/VFS 字节区间；解码归 audio，补充有界，退出停止设备。
 - process exit、fault、shutdown 均走正常 teardown；native finalizer 先于 ANGLE surface 关闭。
   observer 只在 SDL 宿主线程泵事件，guest Java worker 不触碰窗口或共享进度。

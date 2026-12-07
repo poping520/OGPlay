@@ -351,8 +351,13 @@ GLSurfaceView 使用 ROM GLThread、EGLContext 和 EGLImpl。Surface 与 Surface
 SurfaceTexture 继续使用 SurfaceStream。底层保留独立的 EGL 错误和 context-loss 语义。
 会话每次放行显示帧后，在再次推进 Clock 前等已登记的 Java EGL 窗口生产者完成 swap，
 或进入执行锁观察到的真实阻塞、解绑、退役或退出。线程运行时等待状态补齐解除阻塞通知到重新取得 VM 锁之间的窗口，不能将排队取得锁误认为仍在渲染。JNI 渲染与 swap 的图形读回虽释放 VM 锁，仍算生产中；JNI 内的 futex waiter 为明确阻塞。Java 线程退出即退役其生产者；
-pacer 自身的等待也不作为普通 guest 阻塞。主线程进入 guest 等待时解除 swap 节流，避免
-生命周期等待 GLThread 的反向依赖；队列正常空闲不解除节流。WHEN_DIRTY 的 monitor.wait
+pacer 自身的等待也不作为普通 guest 阻塞。同一生产者的 paced swap 正常返回要求新一代
+显示放行且 uptime 比进入 swap 时至少前进 1 ms，毫秒时钟也能观察到推进。换代时不足：手动步进报告已就绪并等待下一代；
+实时会话保持未就绪，由会话继续跟随宿主时间，uptime 追上后即放行，不再多等一代。原生拥有线程只记录 swap 计时，不加入 Java 生产者登记。
+主线程进入 guest 等待时，swap 释放 VM 锁并作有界宿主定时等待，复用 monitor 的停滞 Clock 预算：
+uptime 不超过停滞起点加真实已过时间，放行截止为进入 swap 后 1 ms 与上次放行后一个显示周期的较大值。
+手动与实时会话均使用独立的宿主实时 stall Clock；驱动恢复后回到换代条件。未装配实时停滞源的独立 VM
+保持阻塞驱动的直接放行；无驱动、驱动自身及 shutdown 直接返回。队列正常空闲不解除节流。WHEN_DIRTY 的 monitor.wait
 允许继续步进。登记的 Java 生产者也可在 native 方法中直接调用 `eglSwapBuffers`（游戏常跳过 Java swap）：
 同一宿主线程对登记 surface 的成功原生 swap 与 Java swap 等价，计为该帧完成并等待下一次放行；节流未生效时改用帧率上限。
 未登记的原生 EGL 边界线程沿自身 FramePacer；原生拥有的 JNI 附着线程调用 EGL 时保留原有单向 pacer，均不纳入 Java 线程的双向同步，避免其进程级循环反向依赖 Clock。只有活的 EGL window surface 登记生产者，pbuffer 不参与帧等待。

@@ -2,7 +2,6 @@
 #include "run_game_vfs.h"
 #include <algorithm>
 #include <array>
-#include <charconv>
 #include <chrono>
 #include <cctype>
 #include <cstddef>
@@ -108,15 +107,6 @@ std::vector<OwnedSystemLibrary> ReadSystemLibraries(const std::filesystem::path&
         }
     }
     return result;
-}
-
-std::string FrameRateTitle(const std::string_view base, const double fps) {
-    std::array<char, 32> text{};
-    const auto result = std::to_chars(text.data(), text.data() + text.size(), fps, std::chars_format::fixed, 1);
-    if (result.ec != std::errc{}) {
-        throw std::runtime_error("cannot format window frame rate");
-    }
-    return std::string{base} + " · FPS " + std::string{text.data(), result.ptr};
 }
 
 gles::AngleBackend NativeBackend() {
@@ -402,7 +392,7 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
         }
     }
     const auto base_title = "OGPlay · " + window_title.value_or(PathUtf8(apk_path.filename()));
-    window->Open({.title = base_title + " · FPS --",
+    window->Open({.title = base_title,
                   .width = surface_width,
                   .height = surface_height,
                   .hidden = mcp_manual_step || window_icon.has_value(),
@@ -439,7 +429,6 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
     std::uint32_t guest_height = surface_height;
     hal::RealtimeClock frame_rate_clock;
     hal::FrameRateSampler frame_rate{frame_rate_clock.TicksPerSecond(), frame_rate_clock.TicksPerSecond() / 2U};
-    // The counter over the picture shows the same measurement as the title.
     std::string fps_text = FrameRateText(std::nullopt);
     const auto fps_corner = [&]() -> std::optional<ScreenCorner> {
         if (!fps_overlay) return std::nullopt;
@@ -453,7 +442,6 @@ static int RunGameSession(GameRunOptions options, core::Logger& logger, bool sta
     }();
     const auto update_frame_rate = [&] {
         if (const auto fps = frame_rate.Observe(presented, frame_rate_clock.Ticks()); fps.has_value()) {
-            window->SetTitle(FrameRateTitle(base_title, *fps));
             fps_text = FrameRateText(*fps);
         }
     };

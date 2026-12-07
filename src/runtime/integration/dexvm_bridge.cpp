@@ -2515,6 +2515,7 @@ void DexVmGuestBridge::DetachThread(const std::uint64_t guest_thread_id, const s
         {
             std::scoped_lock lock(egl.pace_mutex);
             egl.producers.erase(std::this_thread::get_id());
+            egl.swap_timing.erase(std::this_thread::get_id());
         }
         egl.pace_changed.notify_all();
     }

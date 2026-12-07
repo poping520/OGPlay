@@ -196,6 +196,12 @@ void VmMonitorTable::SetRealtimeSource(VmMonotonicMillis source) {
     impl_->realtime = std::move(source);
 }
 
+bool VmMonitorTable::HasTimedParkClockSource() const {
+    const std::lock_guard advance_guard(impl_->clock_advance_mutex);
+    const std::lock_guard guard(impl_->mutex);
+    return impl_->now && impl_->advance && impl_->realtime;
+}
+
 void VmMonitorTable::ObserveClockDriverBlocking(const bool blocked) {
     const std::lock_guard guard(impl_->clock_advance_mutex);
     if (blocked && !impl_->ClockDriverStalled()) impl_->BeginClockDriverStall();

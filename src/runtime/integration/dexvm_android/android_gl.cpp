@@ -1165,11 +1165,12 @@ bool PaceEglSwap(DexVmAndroidContext& context, dexvm::VmExecutionLock& execution
     auto& egl = context.egl;
     const auto thread = std::this_thread::get_id();
     std::uint64_t observed;
+    std::int64_t entered;
+    std::optional<std::int64_t> previous;
     {
         std::scoped_lock lock(egl.pace_mutex);
         if (const auto it = egl.producers.find(thread); it != egl.producers.end()) it->second.wait_timed_out = false;
-        if (!egl.pace_driver.has_value() || *egl.pace_driver == thread || egl.pace_driver_blocked ||
-            egl.pace_shutdown) {
+        if (!egl.pace_driver.has_value() || *egl.pace_driver == thread || egl.pace_shutdown) {
             return false;
         }
         observed = egl.pace_generation;
@@ -1181,19 +1182,78 @@ bool PaceEglSwap(DexVmAndroidContext& context, dexvm::VmExecutionLock& execution
             producer.waiting = true;
             producer.blocked = false;
         }
+        auto& timing = egl.swap_timing[thread];
+        entered = timing.entered_uptime_nanos = context.uptime_nanos.load();
+        previous = timing.released_uptime_nanos;
     }
     egl.pace_changed.notify_all();
     const auto depth = execution_lock.ReleaseForBlocking(false);
+    bool paced = true;
     try {
         std::unique_lock lock(egl.pace_mutex);
-        egl.pace_changed.wait(
-            lock, [&] { return egl.pace_generation != observed || egl.pace_driver_blocked || egl.pace_shutdown; });
+        // Never retain a map reference across a park: thread retirement may
+        // erase it while the execution lock is released.
+        constexpr std::int64_t kMillis = 1'000'000;
+        const auto target = entered + kMillis;
+        bool granted = false;
+        const auto deadline =
+            std::max(target, previous ? *previous + static_cast<std::int64_t>(context.frame_period_ns) : entered);
+        while (!egl.pace_shutdown && egl.pace_driver.has_value()) {
+            if (egl.pace_driver_blocked) {
+                // Clock advancement can notify schedulers and take monitor locks.
+                // The blocking observer takes those locks before pace_mutex.
+                lock.unlock();
+                const bool timed_clock =
+                    context.clock_monitors && context.stall_clock && context.clock_monitors->HasTimedParkClockSource();
+                if (timed_clock)
+                    static_cast<void>(context.clock_monitors->TryAdvanceClockForTimedPark(
+                        context_token, (deadline + kMillis - 1) / kMillis));
+                lock.lock();
+                if (!egl.pace_driver_blocked) continue;
+                // Standalone VMs without a realtime stall source retain the
+                // handshake escape. Production manual and realtime sessions have it.
+                if (!timed_clock) {
+                    paced = false;
+                    break;
+                }
+                const auto now = context.uptime_nanos.load();
+                if (now >= deadline) break;
+                // Bounded host waits; the unified Clock alone decides release.
+                egl.pace_changed.wait_for(lock, std::chrono::nanoseconds(std::min(deadline - now, kMillis)));
+            } else {
+                if (egl.pace_generation != observed) {
+                    observed = egl.pace_generation;
+                    granted = true;
+                    if (!egl.pace_follows_host.load(std::memory_order_relaxed) &&
+                        context.uptime_nanos.load() < target) {
+                        // Stepped Clock: a late frame missed this VSYNC. Report it
+                        // settled again and wait for the next generation.
+                        granted = false;
+                        if (const auto it = egl.producers.find(thread); it != egl.producers.end())
+                            it->second.waiting = true;
+                        egl.pace_changed.notify_all();
+                    }
+                }
+                if (granted) {
+                    if (context.uptime_nanos.load() >= target) break;
+                    // Host-following Clock: stay unsettled so the driver keeps
+                    // following host time; release as soon as uptime catches up.
+                    // The bounded wait covers a Clock notification racing this check.
+                    egl.pace_changed.wait_for(lock, std::chrono::milliseconds(1));
+                } else {
+                    egl.pace_changed.wait(lock);
+                }
+            }
+        }
+        if (const auto it = egl.producers.find(thread); it != egl.producers.end()) it->second.waiting = false;
+        if (const auto it = egl.swap_timing.find(thread); it != egl.swap_timing.end())
+            it->second.released_uptime_nanos = context.uptime_nanos.load();
     } catch (...) {
         execution_lock.ReacquireAfterBlocking(depth, false);
         throw;
     }
     execution_lock.ReacquireAfterBlocking(depth, false);
-    return true;
+    return paced;
 }
 
 bool PaceNativeEglSwap(DexVmAndroidContext& context, dexvm::VmExecutionLock& execution_lock,
@@ -1886,6 +1946,7 @@ dx::IntrinsicHandler RomEglForward(const Context& context, std::string name, std
             const auto thread = window && token != 1U && !native_owned ? EglThreadId(call, context) : 0U;
             {
                 std::scoped_lock lock(context->egl.pace_mutex);
+                context->egl.swap_timing.erase(std::this_thread::get_id());
                 if (thread) {
                     auto& producer = context->egl.producers[std::this_thread::get_id()];
                     producer = {false, false, thread, token, args[1]};

@@ -146,6 +146,7 @@ LifecycleFrameState DexActivityLifecycle::Start() {
     try {
         if (bindings_.open_surface) bindings_.open_surface();
         surface_open_ = true;
+        bindings_.context->egl.pace_follows_host = realtime_;
         runtime::AttachEglSwapPacer(*bindings_.context, bindings_.bridge->Vm().ExecutionLock());
         runtime::QueueAndroidActivityRequest(
             *bindings_.context,
@@ -191,6 +192,7 @@ LifecycleFrameState DexActivityLifecycle::Resume() {
 
 void DexActivityLifecycle::SetRealtimeVideoClock(bool enabled) noexcept {
     realtime_ = enabled;
+    if (bindings_.context) bindings_.context->egl.pace_follows_host = enabled;
 }
 
 void DexActivityLifecycle::QueueInput(const runtime::AndroidBoundaryInput& input) {

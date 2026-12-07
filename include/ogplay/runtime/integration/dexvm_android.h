@@ -685,13 +685,16 @@ struct DexVmAndroidContext final {
         std::unordered_map<std::uint32_t, std::uint32_t> egl14_surfaces;
         std::unordered_map<std::uint32_t, std::uint32_t> egl14_configs;
         // Conditional display pacing for guest-owned GLSurfaceView threads.
-        // Normally one swap is released per lifecycle frame. If the frame
-        // driver itself enters a guest blocking primitive, swaps pass until
-        // it wakes so monitor handshakes cannot depend on their own signal.
+        // Normal swaps require a new lifecycle generation and >= 1 ms of uptime.
+        // While the driver blocks, timed parks use its realtime stall budget.
         std::mutex pace_mutex;
         std::condition_variable pace_changed;
         std::optional<std::thread::id> pace_driver;
         std::uint64_t pace_generation{};
+        // Set while the lifecycle follows host time between steps. A swap whose
+        // generation arrived before 1 ms of uptime then stays unsettled until the
+        // Clock catches up; otherwise it waits for the next generation.
+        std::atomic<bool> pace_follows_host{false};
 
         struct Producer {
             bool waiting{}, blocked{};
@@ -700,8 +703,16 @@ struct DexVmAndroidContext final {
             bool wait_timed_out{};
         };
 
+        // Per-thread swap timing for every paced thread, including native-owned
+        // ones that never join the Java producer handshake in `producers`.
+        struct SwapTiming {
+            std::int64_t entered_uptime_nanos{};
+            std::optional<std::int64_t> released_uptime_nanos;
+        };
+
         std::unordered_set<std::uint32_t> window_surfaces;
         std::map<std::thread::id, Producer> producers;
+        std::map<std::thread::id, SwapTiming> swap_timing;
         bool pace_driver_blocked{};
         bool pace_shutdown{};
         std::atomic<bool> surface_retired{false};

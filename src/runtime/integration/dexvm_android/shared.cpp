@@ -723,6 +723,7 @@ void AdvanceAndroidClock(DexVmAndroidContext& context, const std::int64_t delta_
         std::scoped_lock lock(context.scheduler_mutex);
         context.uptime_nanos.fetch_add(delta_nanos);
     }
+    context.egl.pace_changed.notify_all();
     NotifyAndroidScheduler(context);
     if (auto* const threads = context.threads) threads->NotifyClockAdvanced();
 }

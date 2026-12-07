@@ -72,6 +72,7 @@ public:
     // Publishes deterministic-clock park coordination (see VmClockAdvance).
     void SetClockAdvance(VmClockAdvance advance);
     void SetRealtimeSource(VmMonotonicMillis source);
+    [[nodiscard]] bool HasTimedParkClockSource() const;
     void ObserveClockDriverBlocking(bool blocked);
     [[nodiscard]] bool TryAdvanceClockForTimedPark(std::uint64_t context, std::int64_t deadline_millis) const;
 

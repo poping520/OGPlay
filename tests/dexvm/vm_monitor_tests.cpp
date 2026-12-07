@@ -9,6 +9,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <fstream>
@@ -277,6 +278,7 @@ TEST_CASE("conditional swap pacing waits for frame when driver is runnable") {
     CHECK_FALSE(completed.load());
 
     if (did_enter) {
+        AdvanceAndroidClock(context, 16'000'000);
         AdvanceEglSwapPacer(context);
     } else {
         ShutdownEglSwapPacer(context);
@@ -321,6 +323,7 @@ TEST_CASE("native swap of a Java window producer completes its display frame") {
     CHECK(WaitFor([&] { return EglProducersSettled(context, false); }));
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
     CHECK_FALSE(swapped.load());
+    AdvanceAndroidClock(context, 16'000'000);
     AdvanceEglSwapPacer(context);
     CHECK(WaitFor([&] { return swapped.load(); }));
     CHECK(paced.load());
@@ -336,6 +339,233 @@ TEST_CASE("native swap of a Java window producer completes its display frame") {
     if (!exited) ShutdownEglSwapPacer(context);
     worker.join();
     DetachEglSwapPacer(context, lock);
+}
+
+TEST_CASE("EGL swap pacing skips a generation without millisecond progress after a blocked producer") {
+    constexpr std::uint64_t native_thread = 7;
+    MonitorVm vm;
+    DexVmAndroidContext context;
+    context.uptime_nanos = 0;
+    context.frame_period_ns = 16'666'667;
+    auto& execution = vm.interpreter.ExecutionLock();
+    AttachEglSwapPacer(context, execution);
+    std::atomic<int> completed{};
+    std::atomic<bool> resume{}, finish{};
+    std::array<std::int64_t, 3> released{};
+    std::thread worker([&] {
+        for (int index = 0; index < 3; ++index) {
+            VmExecutionLockScope guard(execution);
+            CHECK(PaceEglSwap(context, execution, native_thread));
+            released[static_cast<std::size_t>(index)] = context.uptime_nanos.load();
+            if (index == 0) {
+                {
+                    std::scoped_lock lock(context.egl.pace_mutex);
+                    context.egl.producers.at(std::this_thread::get_id()).blocked = true;
+                }
+                completed = 1;
+                const auto depth = execution.ReleaseForBlocking(false);
+                while (!resume)
+                    std::this_thread::yield();
+                execution.ReacquireAfterBlocking(depth, false);
+            } else {
+                completed = index + 1;
+            }
+        }
+        while (!finish)
+            std::this_thread::yield();
+    });
+    const auto waiting = [&] {
+        std::scoped_lock lock(context.egl.pace_mutex);
+        return context.egl.producers.contains(worker.get_id()) && context.egl.producers.at(worker.get_id()).waiting;
+    };
+    CHECK(WaitFor(waiting));
+    AdvanceAndroidClock(context, 16'000'000);
+    AdvanceEglSwapPacer(context);
+    CHECK(WaitFor([&] { return completed == 1; }));
+    CHECK(EglProducersSettled(context, false));
+    // The driver steps while the producer is blocked before its next time read.
+    AdvanceAndroidClock(context, 16'000'000);
+    AdvanceEglSwapPacer(context);
+    resume = true;
+    CHECK(WaitFor(waiting));
+    AdvanceEglSwapPacer(context);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK(completed == 1);
+    CHECK(waiting());
+    // A Clock notification alone cannot release a missed generation.
+    AdvanceAndroidClock(context, 1'000'000);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK(completed == 1);
+    AdvanceEglSwapPacer(context);
+    CHECK(WaitFor([&] { return completed == 2; }));
+    CHECK(WaitFor(waiting));
+    // A normal 16 ms manual step releases immediately, despite a 16.67 ms period.
+    AdvanceAndroidClock(context, 16'000'000);
+    AdvanceEglSwapPacer(context);
+    CHECK(WaitFor([&] { return completed == 3; }));
+    ShutdownEglSwapPacer(context);
+    finish = true;
+    worker.join();
+    CHECK(released[0] == 16'000'000);
+    CHECK(released[1] == 33'000'000);
+    CHECK(released[2] == 49'000'000);
+    CHECK(released[1] - released[0] >= 1'000'000);
+    CHECK(released[2] - released[1] >= 1'000'000);
+    DetachEglSwapPacer(context, execution);
+}
+
+TEST_CASE("EGL swap pacing uses the realtime stall budget and resumes generation pacing") {
+    for (const bool blocked_on_entry : {true, false}) {
+        MonitorVm vm;
+        DexVmAndroidContext context;
+        context.uptime_nanos = 0;
+        context.frame_period_ns = 16'666'667;
+        std::atomic<std::int64_t> realtime{};
+        context.stall_clock = std::make_shared<ogplay::hal::RealtimeClock>(
+            1000, [&] { return ogplay::hal::RealtimeClock::TimePoint{} + std::chrono::milliseconds(realtime.load()); });
+        auto& execution = vm.interpreter.ExecutionLock();
+        auto& monitors = vm.interpreter.Monitors();
+        monitors.SetNanoTimeSource([&] { return context.uptime_nanos.load(); });
+        monitors.SetRealtimeSource([&] { return static_cast<std::int64_t>(context.stall_clock->Ticks()); });
+        monitors.SetClockAdvance([&](std::int64_t delta) { AdvanceAndroidClock(context, delta * 1'000'000); });
+        context.clock_monitors = &monitors;
+        AttachEglSwapPacer(context, execution);
+        const auto block_driver = [&](bool blocked) {
+            monitors.ObserveClockDriverBlocking(blocked);
+            {
+                std::scoped_lock lock(context.egl.pace_mutex);
+                context.egl.pace_driver_blocked = blocked;
+            }
+            context.egl.pace_changed.notify_all();
+        };
+        if (blocked_on_entry) block_driver(true);
+        std::atomic<int> completed{};
+        std::atomic<bool> finish{};
+        std::array<std::int64_t, 3> released{};
+        std::thread worker([&] {
+            for (int index = 0; index < 3; ++index) {
+                VmExecutionLockScope guard(execution);
+                CHECK(PaceEglSwap(context, execution));
+                released[static_cast<std::size_t>(index)] = context.uptime_nanos.load();
+                completed = index + 1;
+            }
+            while (!finish)
+                std::this_thread::yield();
+        });
+        const auto entered_at = [&](std::int64_t uptime) {
+            std::scoped_lock lock(context.egl.pace_mutex);
+            const auto it = context.egl.swap_timing.find(worker.get_id());
+            return it != context.egl.swap_timing.end() && it->second.entered_uptime_nanos == uptime;
+        };
+        CHECK(WaitFor([&] { return entered_at(0); }));
+        if (!blocked_on_entry) block_driver(true);
+        // Even with generations advancing, frozen realtime grants no uptime.
+        AdvanceEglSwapPacer(context);
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        CHECK(completed == 0);
+        CHECK(context.uptime_nanos == 0);
+        CHECK_FALSE(execution.HeldByCurrentThread());
+        {
+            const VmExecutionLockScope guard(execution);
+        }
+        realtime = 1;
+        context.egl.pace_changed.notify_all();
+        CHECK(WaitFor([&] { return completed == 1; }));
+        CHECK(WaitFor([&] { return entered_at(1'000'000); }));
+        realtime = 17;
+        context.egl.pace_changed.notify_all();
+        CHECK(WaitFor([&] { return context.uptime_nanos == 17'000'000; }));
+        CHECK(completed == 1);  // R1 + 16.67 ms has not elapsed.
+        realtime = 18;
+        context.egl.pace_changed.notify_all();
+        CHECK(WaitFor([&] { return completed == 2; }));
+        CHECK(WaitFor([&] { return entered_at(18'000'000); }));
+        block_driver(false);
+        // Restoring the driver restores the normal rule, with no period penalty.
+        AdvanceAndroidClock(context, 1'000'000);
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        CHECK(completed == 2);
+        AdvanceEglSwapPacer(context);
+        CHECK(WaitFor([&] { return completed == 3; }));
+        ShutdownEglSwapPacer(context);
+        finish = true;
+        worker.join();
+        CHECK(released == std::array<std::int64_t, 3>{1'000'000, 18'000'000, 19'000'000});
+        DetachEglSwapPacer(context, execution);
+    }
+}
+
+TEST_CASE("native-owned EGL swaps keep millisecond pacing outside the producer handshake") {
+    MonitorVm vm;
+    DexVmAndroidContext context;
+    context.uptime_nanos = 0;
+    auto& execution = vm.interpreter.ExecutionLock();
+    AttachEglSwapPacer(context, execution);
+    std::atomic<bool> released{};
+    std::thread worker([&] {
+        VmExecutionLockScope guard(execution);
+        CHECK(PaceEglSwap(context, execution));
+        released = true;
+    });
+    CHECK(WaitFor([&] {
+        std::scoped_lock lock(context.egl.pace_mutex);
+        return context.egl.swap_timing.contains(worker.get_id());
+    }));
+    {
+        std::scoped_lock lock(context.egl.pace_mutex);
+        CHECK(context.egl.producers.empty());
+    }
+    CHECK(EglProducersSettled(context, false));
+    AdvanceEglSwapPacer(context);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK_FALSE(released.load());
+    AdvanceAndroidClock(context, 16'000'000);
+    AdvanceEglSwapPacer(context);
+    CHECK(WaitFor([&] { return released.load(); }));
+    worker.join();
+    {
+        std::scoped_lock lock(context.egl.pace_mutex);
+        CHECK(context.egl.producers.empty());
+    }
+    DetachEglSwapPacer(context, execution);
+}
+
+TEST_CASE("host-following EGL swap pacing releases a granted generation once uptime catches up") {
+    MonitorVm vm;
+    DexVmAndroidContext context;
+    context.uptime_nanos = 0;
+    context.egl.pace_follows_host = true;
+    auto& execution = vm.interpreter.ExecutionLock();
+    AttachEglSwapPacer(context, execution);
+    constexpr std::uint32_t kSurface = 3;
+    std::atomic<bool> released{};
+    std::atomic<std::int64_t> released_at{-1};
+    std::thread worker([&] {
+        VmExecutionLockScope guard(execution);
+        CHECK(PaceEglSwap(context, execution, 7, kSurface, 9));
+        released_at = context.uptime_nanos.load();
+        released = true;
+    });
+    CHECK(WaitFor([&] {
+        std::scoped_lock lock(context.egl.pace_mutex);
+        const auto it = context.egl.producers.find(worker.get_id());
+        return it != context.egl.producers.end() && it->second.waiting;
+    }));
+    // The generation arrives before the producer's uptime has moved 1 ms.
+    AdvanceEglSwapPacer(context);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK_FALSE(released.load());
+    // It stays unsettled so the realtime driver keeps following host time.
+    CHECK_FALSE(EglProducersSettled(context, false));
+    AdvanceAndroidClock(context, 500'000);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK_FALSE(released.load());
+    // No further generation is needed once uptime catches up.
+    AdvanceAndroidClock(context, 500'000);
+    CHECK(WaitFor([&] { return released.load(); }));
+    worker.join();
+    CHECK(released_at.load() == 1'000'000);
+    DetachEglSwapPacer(context, execution);
 }
 
 TEST_CASE("dexvm wait restores the full recursion depth before returning") {

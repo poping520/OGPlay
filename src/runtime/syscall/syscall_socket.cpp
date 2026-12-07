@@ -17,7 +17,6 @@ namespace {
 
 constexpr std::int32_t kEfault = 14;
 constexpr std::int32_t kEinval = 22;
-constexpr std::int32_t kEnotty = 25;
 constexpr std::int32_t kEmsgsize = 90;
 constexpr std::int32_t kEopnotsupp = 95;
 // Bounds the host scratch of one transfer; sockets may return short counts.
@@ -350,43 +349,6 @@ void BindAndroidSocketSyscalls(A32SyscallDispatcher& dispatcher, net::GuestNetwo
             return Done(-kEfault);
         // Without MSG_TRUNC in the caller's flags, recvmsg returns the copied size.
         return Moved((flags & net::kMsgTrunc) != 0 ? received : static_cast<std::int64_t>(available));
-    });
-
-    // ioctl: FIONREAD and FIONBIO for every descriptor; TCGETS reports "not a tty".
-    dispatcher.Implement(54, [&network, memory_of, descriptor](const A32SyscallFrame& frame) -> A32SyscallOutcome {
-        constexpr std::uint32_t kTcgets = 0x5401;
-        constexpr std::uint32_t kFionread = 0x541b;
-        constexpr std::uint32_t kFionbio = 0x5421;
-        const auto fd = descriptor(frame, 0);
-        const auto memory = memory_of(frame);
-        const auto request = frame.arguments[1];
-        try {
-            auto& filesystem = network.FileSystem();
-            if (request == kFionread) {
-                const auto available = filesystem.PipeBuffered(fd);
-                if (!available) {
-                    const auto info = filesystem.DescriptorInfo(fd);
-                    if (info.is_directory) return Done(-kEinval);
-                    // Regular files: bytes between the offset and EOF are not tracked here.
-                    return Done(-kEnotty);
-                }
-                const auto value = static_cast<std::uint32_t>(std::min<std::size_t>(*available, 0x7fffffffU));
-                return Done(memory.StoreWord(frame.arguments[2], value) ? 0 : -kEfault);
-            }
-            if (request == kFionbio) {
-                const auto value = memory.Word(frame.arguments[2]);
-                if (!value) return Done(-kEfault);
-                filesystem.SetNonBlocking(fd, *value != 0);
-                return Done(0);
-            }
-            if (request == kTcgets) {
-                static_cast<void>(filesystem.DescriptorStatus(fd));
-                return Done(-kEnotty);
-            }
-        } catch (const VfsError& error) {
-            return Done(-error.ErrorNumber());
-        }
-        return Done(-kLinuxEnosys);
     });
 }
 

@@ -36,6 +36,15 @@ constexpr BionicProfile kApi23{AndroidApi::api23, "6.0", "android/23",
     return module.name;
 }
 
+// The API 19 linker never reads DT_SONAME: a guest ELF keeps its file name as
+// identity, so a SONAME naming a virtual SO must not take that SO's place.
+void DropApi19BoundarySoname(loader::Elf32LinkModule& module, const AndroidApi api) {
+    if (api == AndroidApi::api19 && module.dynamic.soname.has_value() && *module.dynamic.soname != module.name &&
+        IsAndroidBoundaryLibrary(api, *module.dynamic.soname)) {
+        module.dynamic.soname.reset();
+    }
+}
+
 void ReuseLoadedDependencyNames(loader::Elf32LinkModule& module, std::span<const loader::Elf32LinkModule> loaded,
                                 const std::set<std::string, std::less<>>& present_names) {
     for (auto& needed : module.dynamic.needed) {
@@ -328,6 +337,7 @@ loader::Elf32LinkNamespace BuildBionicLinkNamespace(
                                                  guest_modules.end());
     std::set<std::string, std::less<>> present_names;
     for (auto& module : modules) {
+        DropApi19BoundarySoname(module, profile.api);
         const auto library = CanonicalName(module);
         if (IsAndroidBoundaryLibrary(profile.api, library)) {
             throw BionicProfileError(
@@ -369,6 +379,7 @@ loader::Elf32LinkNamespaceExtension ExtendBionicLinkNamespace(
     };
     for (const auto& module : link_namespace.modules) index_present(module);
     for (auto& module : modules) {
+        DropApi19BoundarySoname(module, profile.api);
         const auto library = CanonicalName(module);
         if (IsAndroidBoundaryLibrary(profile.api, library)) {
             throw BionicProfileError(

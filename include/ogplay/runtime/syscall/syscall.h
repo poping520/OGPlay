@@ -242,13 +242,13 @@ struct GuestPollWaitHooks final {
     std::function<void(std::uint64_t, std::chrono::nanoseconds)> account_timeout;
 };
 
-// ARM socket syscalls (281-297, accept4) and ioctl FIONREAD/FIONBIO over the
-// guest socket stack, whose sockets are descriptors of the same VFS.
+// ARM socket syscalls (281-297, accept4) over the guest socket stack, whose
+// sockets are descriptors of the same VFS. File binding supplies descriptor ioctl.
 void BindAndroidSocketSyscalls(A32SyscallDispatcher& dispatcher, net::GuestNetworkStack& network,
                                memory::AddressSpace& address_space);
 
-// Also binds poll(168)/ppoll(336), _newselect(142) and epoll over the same VFS
-// and stdio/log endpoints.
+// Also binds inotify, descriptor ioctl, poll(168)/ppoll(336), _newselect(142)
+// and epoll over the same VFS and stdio/log endpoints.
 void BindAndroidFileSyscalls(A32SyscallDispatcher& dispatcher, VirtualFileSystem& vfs,
                              memory::AddressSpace& address_space, GuestIoSink io_sink = {},
                              GuestPollWaitHooks poll_wait = {});

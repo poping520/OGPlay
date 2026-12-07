@@ -3,12 +3,15 @@
 #include <utility>
 
 #include <array>
+#include <bit>
+#include <limits>
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
 
 #include "ogplay/runtime/syscall/syscall.h"
+#include "ogplay/runtime/net/guest_network.h"
 #include "syscall_file_fixture.h"
 
 using ogplay::memory::GuestAddress;
@@ -432,7 +435,7 @@ TEST_CASE("VFS-09 removed cwd does not rebind when the pathname is recreated") {
 TEST_CASE("VFS-09 root directory reports Linux errors for file operations") {
     MetadataSyscallFixture fixture;
     fixture.WriteString(0x20000, "/");
-    CHECK(fixture.Call(5, {0x20000, 0}) == -21);
+    CHECK(fixture.Call(5, {0x20000, 1}) == -21);
     CHECK(fixture.Call(40, {0x20000}) == -16);
     fixture.WriteString(0x20100, "/moved");
     CHECK(fixture.Call(38, {0x20000, 0x20100}) == -16);
@@ -506,4 +509,167 @@ TEST_CASE("ARM stat64 identities distinguish Mono exclusive opens and agree acro
     CHECK(identities[0] != identities[1]);
     for (const auto fd : descriptors)
         fixture.vfs.Close(fd);
+}
+
+namespace {
+// ARM EABI layouts are intentionally encoded as bytes, independently of host structs.
+std::vector<std::byte> LockBytes(bool wide, std::uint16_t type, std::uint16_t whence, std::int64_t start,
+                                 std::int64_t length) {
+    std::vector<std::byte> bytes(wide ? 32 : 16, std::byte{0xa5});
+    const auto put = [&](std::size_t offset, std::uint64_t value, std::size_t width) {
+        for (std::size_t i = 0; i < width; ++i)
+            bytes[offset + i] = std::byte((value >> (8 * i)) & 255U);
+    };
+    put(0, type, 2);
+    put(2, whence, 2);
+    put(wide ? 8 : 4, static_cast<std::uint64_t>(start), wide ? 8 : 4);
+    put(wide ? 16 : 8, static_cast<std::uint64_t>(length), wide ? 8 : 4);
+    put(wide ? 24 : 12, 0x12345678, 4);
+    return bytes;
+}
+
+std::int32_t LockCall(MetadataSyscallFixture& f, std::uint32_t syscall, std::uint32_t fd, std::uint32_t command,
+                      std::uint16_t type = 1, std::uint16_t whence = 0, std::int64_t start = 0,
+                      std::int64_t length = 0) {
+    const auto bytes = LockBytes(command >= 12, type, whence, start, length);
+    f.memory.Write(GuestAddress{0x20100}, bytes);
+    return f.Call(syscall, {fd, command, 0x20100});
+}
+}  // namespace
+
+TEST_CASE("ARM fcntl record locks support both ABIs and preserve GETLK fields") {
+    MetadataSyscallFixture f;
+    f.vfs.PutFile("/data/locks", std::vector<std::byte>(64), true);
+    const auto fd = static_cast<std::uint32_t>(f.vfs.Open("/data/locks", {.read = true, .write = true}));
+    for (const auto syscall : {55U, 221U}) {
+        for (const auto command : {5U, 6U, 7U, 12U, 13U, 14U}) {
+            if (syscall == 55 && command >= 12) continue;
+            const bool wide = command >= 12;
+            const bool query = command == 5 || command == 12;
+            auto original = LockBytes(wide, 1, 0, wide ? 0x123456789LL : 123, wide ? 0x123456789LL : 45);
+            f.memory.Write(GuestAddress{0x20100}, original);
+            CHECK(f.Call(syscall, {fd, command, 0x20100}) == 0);
+            std::vector<std::byte> actual(original.size());
+            f.memory.Read(GuestAddress{0x20100}, actual);
+            if (query) {
+                original[0] = std::byte{2};
+                original[1] = std::byte{0};
+            }
+            CHECK(actual == original);
+            CHECK(f.ReadField(0x20100, 2, 2) == 0);
+            CHECK(f.ReadField(0x20100, wide ? 8 : 4, wide ? 8 : 4) == (wide ? 0x123456789ULL : 123ULL));
+            CHECK(f.ReadField(0x20100, wide ? 16 : 8, wide ? 8 : 4) == (wide ? 0x123456789ULL : 45ULL));
+            CHECK(f.ReadField(0x20100, wide ? 24 : 12, 4) == 0x12345678);
+        }
+        // Locks are process owned: independent descriptions and dup never conflict.
+        const auto second = static_cast<std::uint32_t>(f.vfs.Open("/data/locks", {.read = true, .write = true}));
+        CHECK(LockCall(f, syscall, second, 6) == 0);
+        const auto duplicate = static_cast<std::uint32_t>(f.vfs.Duplicate(static_cast<std::int32_t>(fd)));
+        CHECK(LockCall(f, syscall, duplicate, 7) == 0);
+        CHECK(LockCall(f, syscall, fd, 5, 0) == 0);
+    }
+    CHECK(f.ledger.Unimplemented().empty());
+}
+
+TEST_CASE("ARM fcntl record locks validate fd pointers types and access in kernel order") {
+    MetadataSyscallFixture f;
+    f.vfs.PutFile("/data/locks", {}, true);
+    const auto read = static_cast<std::uint32_t>(f.vfs.Open("/data/locks", {.read = true}));
+    const auto write = static_cast<std::uint32_t>(f.vfs.Open("/data/locks", {.write = true}));
+    for (const auto syscall : {55U, 221U}) {
+        for (const auto command : {5U, 6U, 7U, 12U, 13U, 14U}) {
+            CHECK(f.Call(syscall, {999, command, 0}) == -9);
+            if (syscall == 55 && command >= 12) {
+                CHECK(f.Call(syscall, {read, command, 0}) == -22);
+                continue;
+            }
+            CHECK(f.Call(syscall, {read, command, 0}) == -14);
+            CHECK(f.Call(syscall, {read, command, 0xdeadbeef}) == -14);
+            CHECK(f.Call(syscall, {read, command, 0x20ff8}) == -14);
+            CHECK(LockCall(f, syscall, read, command, 3) == -22);
+            CHECK(LockCall(f, syscall, read, command, 0, 3) == -22);
+            CHECK(LockCall(f, syscall, read, command, 0, 0, -1) == -22);
+            CHECK(LockCall(f, syscall, read, command, 0, 0, 0, -1) == -22);
+            if (command == 5 || command == 12) {
+                CHECK(LockCall(f, syscall, read, command, 2) == -22);
+                // GETLK never requires the access mode requested by l_type.
+                CHECK(LockCall(f, syscall, read, command, 1) == 0);
+                CHECK(LockCall(f, syscall, write, command, 0) == 0);
+            } else {
+                CHECK(LockCall(f, syscall, read, command, 1) == -9);
+                CHECK(LockCall(f, syscall, write, command, 0) == -9);
+                CHECK(LockCall(f, syscall, read, command, 0) == 0);
+                CHECK(LockCall(f, syscall, write, command, 1) == 0);
+                CHECK(LockCall(f, syscall, read, command, 2) == 0);
+                CHECK(LockCall(f, syscall, write, command, 2) == 0);
+            }
+        }
+    }
+    // SETLK only reads its argument; GETLK must copy the full structure back.
+    f.memory.Map({GuestAddress{0x30000}, 4096},
+                 ogplay::memory::PageProtection::read | ogplay::memory::PageProtection::write);
+    for (const auto command : {5U, 12U}) {
+        const auto bytes = LockBytes(command == 12, 0, 0, 0, 0);
+        f.memory.Protect({GuestAddress{0x30000}, 4096},
+                         ogplay::memory::PageProtection::read | ogplay::memory::PageProtection::write);
+        f.memory.Write(GuestAddress{0x30000}, bytes);
+        f.memory.Protect({GuestAddress{0x30000}, 4096}, ogplay::memory::PageProtection::read);
+        CHECK(f.Call(221, {read, command, 0x30000}) == -14);
+        CHECK(f.Call(221, {read, command + 1, 0x30000}) == 0);
+    }
+    CHECK(f.ledger.Unimplemented().empty());
+}
+
+TEST_CASE("ARM fcntl record locks check relative negative and overflowing ranges") {
+    MetadataSyscallFixture f;
+    f.vfs.PutFile("/data/locks", std::vector<std::byte>(64), true);
+    const auto fd = static_cast<std::uint32_t>(f.vfs.Open("/data/locks", {.read = true, .write = true}));
+    REQUIRE(f.vfs.Seek(static_cast<std::int32_t>(fd), 10, ogplay::runtime::VfsSeekWhence::begin) == 10);
+    for (const auto syscall : {55U, 221U}) {
+        for (const auto command : {5U, 6U, 7U, 12U, 13U, 14U}) {
+            if (syscall == 55 && command >= 12) continue;
+            CHECK(LockCall(f, syscall, fd, command, 1, 1, -10, 1) == 0);
+            CHECK(LockCall(f, syscall, fd, command, 1, 1, -11, 1) == -22);
+            CHECK(LockCall(f, syscall, fd, command, 1, 2, -64, 1) == 0);
+            CHECK(LockCall(f, syscall, fd, command, 1, 2, -65, 1) == -22);
+            CHECK(LockCall(f, syscall, fd, command, 1, 1, 5, -15) == 0);
+            CHECK(LockCall(f, syscall, fd, command, 1, 1, 5, -16) == -22);
+            const auto maximum = command >= 12 ? INT64_MAX : std::int64_t{INT32_MAX};
+            CHECK(LockCall(f, syscall, fd, command, 1, 0, maximum, 0) == 0);
+            CHECK(LockCall(f, syscall, fd, command, 1, 0, maximum, 1) == 0);
+            CHECK(LockCall(f, syscall, fd, command, 1, 0, maximum, 2) == -75);
+            CHECK(LockCall(f, syscall, fd, command, 1, 1, maximum, 0) == -75);
+            CHECK(LockCall(f, syscall, fd, command, 1, 2, maximum, 0) == -75);
+            CHECK(f.vfs.Seek(static_cast<std::int32_t>(fd), 0, ogplay::runtime::VfsSeekWhence::current) == 10);
+        }
+    }
+    REQUIRE(f.vfs.Seek(static_cast<std::int32_t>(fd), std::int64_t{INT32_MAX} + 10,
+                       ogplay::runtime::VfsSeekWhence::begin) == std::uint64_t{INT32_MAX} + 10);
+    CHECK(LockCall(f, 55, fd, 6, 1, 1, -10, 1) == 0);
+    CHECK(LockCall(f, 55, fd, 6, 1, 1, 0, 1) == -75);
+    CHECK(LockCall(f, 221, fd, 13, 1, 0, 0, INT64_MIN) == -22);
+    CHECK(f.ledger.Unimplemented().empty());
+}
+
+TEST_CASE("ARM fcntl record locks apply to nonseekable descriptors and endpoints") {
+    MetadataSyscallFixture f;
+    const auto pipe = f.vfs.CreatePipe();
+    ogplay::runtime::net::GuestNetworkStack network(f.vfs, {});
+    const auto socket = network.Socket(ogplay::runtime::net::kAfUnix, ogplay::runtime::net::kSockStream, 0);
+    REQUIRE(socket >= 0);
+    const auto inotify = f.vfs.OpenInotify(true, false);
+    const auto epoll = f.Call(357, {0});
+    REQUIRE(epoll >= 0);
+    for (const auto fd : {pipe.read_descriptor, pipe.write_descriptor, socket, inotify, epoll, 0, 1, 2}) {
+        const auto status = f.vfs.DescriptorStatus(fd);
+        for (const auto command : {6U, 7U, 13U, 14U}) {
+            CHECK(LockCall(f, 221, static_cast<std::uint32_t>(fd), command, 0) == (status.read ? 0 : -9));
+            CHECK(LockCall(f, 221, static_cast<std::uint32_t>(fd), command, 1) == (status.write ? 0 : -9));
+            CHECK(LockCall(f, 221, static_cast<std::uint32_t>(fd), command, 2, 1) == 0);
+            CHECK(LockCall(f, 221, static_cast<std::uint32_t>(fd), command, 2, 2) == 0);
+        }
+        CHECK(LockCall(f, 221, static_cast<std::uint32_t>(fd), 5, 1, 1) == 0);
+        CHECK(LockCall(f, 221, static_cast<std::uint32_t>(fd), 12, 1, 2) == 0);
+    }
+    CHECK(f.ledger.Unimplemented().empty());
 }

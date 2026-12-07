@@ -318,8 +318,11 @@ public:
                     continue;
                 }
                 const auto dynamic = loader::ReadElf32DynamicInfo(library.image, image);
+                // The API 19 linker ignores DT_SONAME, so a virtual SO name never
+                // selects an APK file (an Apportable libverde.so names itself libGLESv2.so).
                 if (!dynamic.soname.has_value() || *dynamic.soname == library.soname ||
-                    libraries_->FindSoname(*dynamic.soname) != nullptr) {
+                    libraries_->FindSoname(*dynamic.soname) != nullptr ||
+                    (boundary_api_ == AndroidApi::api19 && IsBoundary(*dynamic.soname))) {
                     continue;
                 }
                 const auto [found, inserted] = apk_soname_aliases_.emplace(*dynamic.soname, &library);

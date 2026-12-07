@@ -446,7 +446,7 @@ note = "M1 一个 guest 线程对应一个真实宿主线程和独立 CPU，上�
 [cpu.futex]
 status = "complete"
 test = "tests/cpu/futex_tests.cpp"
-note = "guest 地址键控的比较等待与精确 WAKE N 核心，超时由 M2 syscall 接统一 Clock；增加失败清理 sticky interruption，当前及未来 wait 以 -EINTR 返回"
+note = "guest 地址键控的比较等待；每 waiter 独立节点，FIFO WAKE N/WakeAll 只唤醒已排队者，后到 waiter 不抢唤醒。sticky 中断优先，其次已计数唤醒、谓词中断、超时；超时由 M2 syscall 接统一 Clock，sticky interruption 使当前及未来 wait 以 -EINTR 返回"
 
 [fixtures.minimal_ndk]
 status = "complete"
@@ -485,8 +485,8 @@ note = "进程内虚拟进程：vfork/fork（共享内存，fork 保存父线程
 
 [runtime.syscall]
 status = "complete"
-test = "tests/runtime/syscall_tests.cpp; tests/runtime/syscall_memory_tests.cpp; tests/runtime/syscall_thread_tests.cpp; tests/runtime/syscall_file_io_tests.cpp; tests/runtime/syscall_file_metadata_tests.cpp; tests/runtime/arm_kernel_helpers_tests.cpp"
-note = "Android ARM 分组 syscall 目录；未实现项 ENOSYS 并记账。fcntl 支持 F_GETFL/F_GETFD/F_SETFD，dup2/dup3/pipe2 与 O_CLOEXEC 生效，其他 fcntl 未实现。0/1/2 与日志端点是 VFS FD 表中的流端点，stdin EOF，不接宿主输入；端点 fstat/ioctl 未实现。vfork/fork/execve/wait4/kill 见 runtime.virtual_process。getpid/getppid 与 Java 共用进程身份，uname 返回同源 API19 ARM 标识。"
+test = "tests/runtime/syscall_tests.cpp; tests/runtime/syscall_memory_tests.cpp; tests/runtime/syscall_thread_tests.cpp; tests/runtime/syscall_file_io_tests.cpp; tests/runtime/syscall_file_metadata_tests.cpp; tests/runtime/arm_kernel_helpers_tests.cpp; tests/runtime/syscall_process_tests.cpp"
+note = "Android ARM 分组 syscall；未实现项 ENOSYS 记账。fcntl 支持 GET/SETFD、GETFL、NONBLOCK SETFL 及 POSIX 32/64 位记录锁（单 guest 进程校验后成功）；dup2/dup3/pipe2/cloexec 生效。stdio/日志为 VFS 流端点。虚拟进程见 runtime.virtual_process；pid/uid 与 Java 同源，uname/ugetrlimit 与 API19 设备事实、/proc/self/limits 同源。"
 
 [runtime.bionic]
 status = "complete"
@@ -530,8 +530,8 @@ note = "poll/ppoll、_newselect 与 epoll 共用掩码与等待，覆盖 VFS pip
 
 [runtime.syscall_file_metadata]
 status = "partial"
-test = "tests/runtime/syscall_file_metadata_tests.cpp"
-note = "stat64 家族、getdents64 与 Java Posix 共用 VFS 会话内稳定身份：非零卷设备号、32 位 inode；普通文件随 rename，unlink 旧 fd 保留，生成快照共享 provider inode。uid/gid、mode、mtime 同源；chmod/fchmod 仅改 guest 元数据。chdir/fchdir/getcwd 共用 cwd；AT_FDCWD 相对路径可用，其他 dirfd 相对查找 ENOTSUP，flock/xattr/inotify ENOSYS。"
+test = "tests/runtime/syscall_file_metadata_tests.cpp; tests/runtime/vfs_inotify_tests.cpp; tests/runtime/syscall_inotify_tests.cpp; tests/runtime/android_guest_call_session_tests.cpp#inotify"
+note = "stat64/getdents64/Java Posix 共用 VFS 卷设备号、稳定 inode 与 guest uid/gid/mode/mtime。chdir/fchdir/getcwd 同源；AT_FDCWD 可用，其他 dirfd 相对查找 ENOTSUP。进程内 inotify 支持节点 watch、队列、rename cookie、延迟释放、poll/epoll 与上限 procfs；不监控宿主。fcntl 记录锁已实现（单 guest 进程）；flock(2)/xattr、readlink /proc/self/fd 与 FileObserver native 未实现。"
 
 [runtime.vfs_directory_ops]
 status = "complete"

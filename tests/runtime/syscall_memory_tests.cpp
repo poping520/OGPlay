@@ -102,8 +102,8 @@ TEST_CASE("Android anonymous private mmap2 ignores page offset after overflow ch
     CHECK(std::ranges::all_of(contents, [](auto byte) { return byte == std::byte{}; }));
     memory.Write32(GuestAddress{mapped}, 0x12345678);
     CHECK(memory.Read32(GuestAddress{mapped}) == 0x12345678);
-    frame.arguments[3] = 0x21;
-    CHECK(dispatcher.Dispatch(frame) == -38);
+    frame.arguments[3] = 0x21;  // Shared anonymous mappings ignore it too.
+    CHECK(std::bit_cast<std::uint32_t>(dispatcher.Dispatch(frame)) == mapped - 0xf000U);
     frame.arguments[3] = 0x22;
     frame.arguments[5] = UINT32_MAX - 14U;
     CHECK(dispatcher.Dispatch(frame) == -75);
@@ -170,8 +170,7 @@ TEST_CASE("SBX-15 mmap fixed errors preserve mappings and the last page is valid
     CHECK(dispatcher.Dispatch(frame) == -9);
     CHECK(ledger.Unimplemented().empty());
     frame.arguments = valid;
-    frame.arguments[5] = 1;
-    frame.arguments[3] = 0x31;  // Shared anonymous mappings remain unsupported.
+    frame.arguments[3] = 0x132;  // MAP_GROWSDOWN remains unsupported.
     CHECK(dispatcher.Dispatch(frame) == -38);
     REQUIRE(ledger.Unimplemented().size() == 1);
     CHECK(ledger.Unimplemented()[0].id == "syscall.mmap2");
@@ -610,6 +609,75 @@ TEST_CASE("Android madvise validates hints and discards anonymous pages regardle
     CHECK(denied_operation == "madvise");
     memory.Read(protected_page, discarded);
     CHECK(discarded == marker);
+}
+
+TEST_CASE("Android shared anonymous mmap behaves as API 19 shmem within the process") {
+    using namespace ogplay::memory;
+    ogplay::base::CapabilityLedger ledger;
+    auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
+    AddressSpace memory;
+    ogplay::runtime::BindAndroidMemorySyscalls(dispatcher, memory);
+    const auto& api = dispatcher.memory_mappings;
+    // Apportable libobjc trampolines: mmap(0, n, RWX, MAP_SHARED|MAP_ANONYMOUS, -1, off); Linux ignores off.
+    ogplay::runtime::A32SyscallFrame frame{};
+    frame.number = 192;
+    frame.arguments = {0, 3 * 4096, 7, 0x21, UINT32_MAX, 5};
+    const auto mapped = std::bit_cast<std::uint32_t>(dispatcher.Dispatch(frame));
+    REQUIRE(mapped == 0xb6ffd000U);
+    const GuestAddress address{mapped};
+    memory.Write32(address, 0xe12fff1eU);
+    memory.Write32(address.Add(8192), 0x11223344U);
+    std::array<std::byte, 4> code{};
+    CHECK_NOTHROW(memory.Fetch(address, code));
+    auto files = api.describe();
+    REQUIRE(files.size() == 1);
+    CHECK(files[0].range == GuestRange{address, 3 * 4096});
+    CHECK(files[0].path == "/dev/zero (deleted)");
+    CHECK(files[0].offset == 0);
+    CHECK(files[0].device == 4);
+    CHECK(files[0].inode != 0);
+    CHECK(files[0].shared);
+
+    // MADV_DONTNEED zeroes the private neighbour but shmem refaults its bytes.
+    frame.arguments = {0, 4096, 3, 0x22, UINT32_MAX, 0};
+    const auto private_page = std::bit_cast<std::uint32_t>(dispatcher.Dispatch(frame));
+    REQUIRE(private_page == 0xb6ffc000U);
+    memory.Write32(GuestAddress{private_page}, 0x55U);
+    frame.number = 220;
+    frame.arguments = {private_page, 4 * 4096, 4, 0, 0, 0};
+    CHECK(dispatcher.Dispatch(frame) == 0);
+    CHECK(memory.Read32(GuestAddress{private_page}) == 0);
+    CHECK(memory.Read32(address) == 0xe12fff1eU);
+    CHECK(memory.Read32(address.Add(8192)) == 0x11223344U);
+
+    // Unlike file mappings, shmem may drop and regain execute.
+    frame.number = 125;
+    frame.arguments = {mapped, 4096, 3, 0, 0, 0};
+    CHECK(dispatcher.Dispatch(frame) == 0);
+    CHECK_THROWS_AS(memory.Fetch(address, code), MemoryFault);
+    frame.arguments[2] = 7;
+    CHECK(dispatcher.Dispatch(frame) == 0);
+    CHECK_NOTHROW(memory.Fetch(address, code));
+    frame.number = 144;
+    frame.arguments = {mapped, 3 * 4096, 4, 0, 0, 0};
+    CHECK(dispatcher.Dispatch(frame) == 0);
+
+    // A partial munmap splits the object view and advances its offset.
+    REQUIRE(api.unmap(address.Add(4096), 4096) == 0);
+    files = api.describe();
+    REQUIRE(files.size() == 2);
+    CHECK(files[1].range == GuestRange{address.Add(8192), 4096});
+    CHECK(files[1].offset == 8192);
+    CHECK(files[1].inode == files[0].inode);
+    // Each mmap creates its own object.
+    frame.number = 192;
+    frame.arguments = {0, 4096, 3, 0x21, UINT32_MAX, 0};
+    REQUIRE(std::bit_cast<std::uint32_t>(dispatcher.Dispatch(frame)) == mapped + 4096U);  // The hole.
+    files = api.describe();
+    REQUIRE(files.size() == 3);
+    CHECK(files[0].inode != files[1].inode);
+    CHECK(files[0].path == "/dev/zero (deleted)");
+    CHECK(ledger.Unimplemented().empty());
 }
 
 TEST_CASE("VFS-05 file mapping descriptions preserve identity offsets and splits") {

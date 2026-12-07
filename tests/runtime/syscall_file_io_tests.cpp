@@ -119,6 +119,50 @@ TEST_CASE("Android file syscalls transfer checked guest bytes through VFS") {
     CHECK(dispatcher.Dispatch(frame) == -14);
 }
 
+TEST_CASE("ARM nonblocking open and openat retain F_GETFL and write regular files") {
+    MetadataSyscallFixture f;
+    f.vfs.CreateDirectory("/data");
+    f.vfs.CreateDirectory("/data/nonblock");
+    f.WriteString(0x20100, "payload");
+    const std::array payload{std::byte{'p'}, std::byte{'a'}, std::byte{'y'}, std::byte{'l'},
+                             std::byte{'o'}, std::byte{'a'}, std::byte{'d'}};
+    for (const std::uint32_t syscall : {5U, 322U}) {
+        const auto path = "/data/nonblock/file-" + std::to_string(syscall);
+        f.WriteString(0x20000, path);
+        const auto open = [&](const std::uint32_t flags) {
+            return syscall == 5 ? f.Call(5, {0x20000, flags, 0666}) : f.Call(322, {0xffffff9c, 0x20000, flags, 0666});
+        };
+        const auto opened = open(0x1 | 0x40 | 0x800 | 0x200);
+        REQUIRE(opened >= 3);
+        const auto fd = static_cast<std::uint32_t>(opened);
+        CHECK(f.Call(4, {fd, 0x20100, static_cast<std::uint32_t>(payload.size())}) ==
+              static_cast<std::int32_t>(payload.size()));
+        for (const std::uint32_t fcntl : {55U, 221U})
+            CHECK(f.Call(fcntl, {fd, 3}) == (0x1 | 0x800));
+        CHECK(f.Call(6, {fd}) == 0);
+        const auto reader = open(0x800);
+        REQUIRE(reader >= 3);
+        const auto read_fd = static_cast<std::uint32_t>(reader);
+        CHECK(f.Call(3, {read_fd, 0x20200, 64}) == static_cast<std::int32_t>(payload.size()));
+        std::array<std::byte, payload.size()> actual{};
+        f.memory.Read(GuestAddress{0x20200}, actual);
+        CHECK(actual == payload);
+        CHECK(f.Call(55, {read_fd, 3}) == 0x800);
+        CHECK(f.Call(6, {read_fd}) == 0);
+
+        f.WriteString(0x20000, "/data/nonblock");
+        for (const std::uint32_t flags : {0x800U, 0x4800U}) {
+            const auto directory = open(flags);
+            REQUIRE(directory >= 3);
+            const auto dir_fd = static_cast<std::uint32_t>(directory);
+            CHECK((f.Call(55, {dir_fd, 3}) & 0x800) != 0);
+            CHECK(f.Call(217, {dir_fd, 0x20200, 512}) > 0);
+            CHECK(f.Call(6, {dir_fd}) == 0);
+        }
+    }
+    CHECK(f.ledger.Unimplemented().empty());
+}
+
 TEST_CASE("guest stderr and dev log writev are captured with endpoint facts") {
     ogplay::base::CapabilityLedger ledger;
     auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);

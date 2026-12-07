@@ -32,7 +32,11 @@ framework、execution 或 integration。
   guest MAP_FIXED 与任意保留窗口相交时，整次返回 ENOMEM 并以
   `memory.map_fixed_reserved_window` 记账，不提交或修改任何页；优先于文件快照读取。未注入窗口的独立 runner 保持原行为。
   brk 的宿主显式 Map 仍可在其保留窗口中扩展；munmap/mprotect/madvise 的语义不变。
-- 匿名私有映射与 `/dev/zero` 私有映射都忽略 offset，支持任意有效保护位；共享匿名映射返回 ENOSYS。
+- 匿名私有映射与 `/dev/zero` 私有映射都忽略 offset，支持任意有效保护位。
+  `MAP_SHARED|MAP_ANONYMOUS` 按 Linux 3.4 shmem 实现：同一地址空间内每个视图（线程、进程内 fork）看到的页
+  本就相同，页面用匿名内存，另记一条 `/dev/zero (deleted)`（设备 00:04、每次映射一个合成 inode、offset 从 0
+  按拆分推进）区间供 `/proc/self/maps` 显示；mprotect 可增减执行，DONTNEED 保留其内容只清零私有匿名页，
+  msync 成功。经 fd 的 `/dev/zero` 共享映射仍 ENOSYS 记账（缺可写 fd 检查）。
   mmap2 在区分匿名/文件映射前检查 pgoff 加对齐后页数的 32 位溢出，回绕返回 EOVERFLOW。
 - 文件 mmap2 的 pgoff 单位为 4096 字节；支持 PRIVATE 的 R/RW、只读 fd 的 SHARED R 与读写 fd 的 SHARED RW。
   读取 VFS 节点快照后一次发布内存，尾页补零；失败不消耗地址或破坏固定目标。
@@ -87,6 +91,14 @@ framework、execution 或 integration。
   64 位入口使用自然对齐目标和 guest 栈，保存非 clobbered 寄存器；访存错误保留 CPU fault。
 - `pipe`/`pipe2` 必须先验证完整两元素输出数组，再原子创建 VFS descriptor pair；发布失败回收
   两端，不泄漏半完成状态。
+- `inotify_init`(316)、`inotify_add_watch`(317)、`inotify_rm_watch`(318)、`inotify_init1`(360)
+  随 BindAndroidFileSyscalls 装配（syscall_inotify.cpp），会话/headless/NativeActivity 共用。
+  init1 仅接受 ARM IN_NONBLOCK(04000)/IN_CLOEXEC(02000000)，其他位 EINVAL；路径经共享
+  guest_path_reader 读取，坏指针 EFAULT，其余错误直接转换 VFS errno（EBADF/EINVAL/
+  ENOENT/EACCES/ENOTDIR/EMFILE/ENOSPC）。事件 ABI 与队列语义归 VFS。
+  描述符对象的 read 单次进入对象，不因恰好填满 syscall 暂存缓冲再次阻塞；允许短读。
+  ioctl FIONREAD/FIONBIO/TCGETS 经公共描述符 binder 随文件绑定，独立 file runner
+  同样可查询 inotify 队列；fstat64 使用对象可选完整 mode，inotify 为 0600、无 S_IFMT。
 - `poll`(168)/`ppoll`(336) 随文件绑定装配（`syscall_poll.cpp`），共用同一 VFS 与诊断端点表。
   先整表受检读入（nfds 上限 1024，超出 EINVAL，坏表 EFAULT），每轮先取 VFS 管道就绪代数再
   评估，未就绪时在该代数上等待，pipe 写入/关闭即时唤醒，不丢通知。pipe 按 PipePollEvents
@@ -103,10 +115,10 @@ framework、execution 或 integration。
   关闭的 fd 不再上报；EPOLLONESHOT 上报后停用，EPOLLET 按电平触发上报（排空到 EAGAIN 的调用方
   不可区分）；epoll_pwait 非空 sigmask 返回 ENOSYS 记账。
 - `BindAndroidSocketSyscalls`（`syscall_socket.cpp`）把 ARM socket(281)–recvmsg(297)、accept4(366)
-  与 ioctl(54) 绑定到 `runtime/net` 栈；socket 与 VFS 文件同表，read/write/close/poll/dup 通用。
+  绑定到 `runtime/net` 栈；socket 与 VFS 文件同表，read/write/close/poll/dup 通用。
   sockaddr/msghdr/iovec 全部受检读写，单次传输上限 256 KiB（可返回短计数），地址按 Linux
   move_addr_to_user 截断后回写完整长度；sendmsg 的 SCM_RIGHTS 等辅助数据 EOPNOTSUPP。
-  ioctl 支持 FIONREAD/FIONBIO，TCGETS 返回 ENOTTY，其余 ENOSYS 记账。network 组与 file/poll 组
+  文件绑定提供的 ioctl 支持 FIONREAD/FIONBIO，TCGETS 返回 ENOTTY，其余 ENOSYS 记账。network 组与 file/poll 组
   一样在分派时绑定 FD 表与信号中断谓词。
 - 线程状态只能按 running → exit-requested → exited → reap 前进。exit-requested 必须持久保存
   来源（host/exit/exit_group）、requester、退出码和 syscall PC/LR；进程组退出的每个受影响
@@ -161,7 +173,23 @@ O_NONBLOCK、O_DIRECTORY、O_NOFOLLOW、O_LARGEFILE，不含创建标志与 FD_C
 表项的 FD_CLOEXEC。open/openat 的 O_CLOEXEC、dup3 的 O_CLOEXEC 与 pipe2 的 O_CLOEXEC/O_NONBLOCK 同样生效；
 dup2(63)/dup3(358) 替换目标表项，dup3 拒绝相同编号与其他标志（EINVAL）。
 F_SETFL 只改变共享打开状态的 O_NONBLOCK（忽略访问模式与创建标志）；改变 O_APPEND/O_ASYNC/
-O_DIRECT/O_NOATIME 返回 ENOSYS 并记账。未知/已关闭 fd 返回 EBADF；其他 fcntl 命令继续 ENOSYS 并记账。
+O_DIRECT/O_NOATIME 返回 ENOSYS 并记账。未知/已关闭 fd 返回 EBADF。
+fcntl/fcntl64 均支持 F_GETLK/F_SETLK/F_SETLKW（5/6/7，16 字节 flock：s16 type@0、
+s16 whence@2、s32 start@4、s32 len@8、s32 pid@12）；仅 fcntl64 支持 12/13/14 的
+F_GETLK64/F_SETLK64/F_SETLKW64（32 字节 ARM EABI flock64：s16 type@0、s16 whence@2、
+s64 start@8、s64 len@16、s32 pid@24，含填充）；fcntl 收到这些 64 位命令返回 EINVAL。
+先验证 fd，再受检读取结构；GETLK 仅接受 RDLCK/WRLCK，成功将 type 改为 UNLCK，
+其余字段及填充保持不变并整结构回写（不可写 EFAULT）。SETLK/SETLKW 接受 RDLCK/WRLCK/
+UNLCK，读/写锁分别要求 fd 可读/可写，否则 EBADF；解锁不检查访问方式。
+SEEK_SET/CUR/END 分别相对 0/共享打开状态偏移/文件大小，不推进 offset；负 len 表达
+[start+len,start)，负起点或非法 type/whence 返回 EINVAL，越过相应 32/64 位有符号 offset
+范围返回 EOVERFLOW；零长度延伸至 EOF。非寻址 inode 的 f_pos 为 0，pipe/socket/epoll/
+inotify/流端点走同一校验路径，不以 ESPIPE 拒绝记录锁。
+POSIX 记录锁归属进程、同进程互不冲突；当前只有一个运行游戏代码的 guest 进程，虚拟进程
+exec 只运行内置宿主命令，不参与 guest 记录锁竞争。因此校验后 SETLK/SETLKW 立即成功，
+GETLK 返回无冲突，不建锁表或等待器；若将来支持多个运行游戏代码的 guest 进程，必须改为
+按真实进程身份的锁表。flock(2) 归属打开状态、同进程可冲突，仍未实现；OFD 锁不属于
+Linux 3.4。其他 fcntl 命令继续 ENOSYS 并记账。
 open/openat 显式解码 ARM O_APPEND=0x400，传入 VFS 打开状态，不由 syscall seek 模拟。
 writev 完整预检向量/输入，在共享资源预算内合并后只提交一次 Write；向量上限 64，
 每段至多 1 MiB，坏输入/超预算在写入前失败。大于 64 KiB scratch 的 append write/

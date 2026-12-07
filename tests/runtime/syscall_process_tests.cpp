@@ -2,6 +2,8 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -58,4 +60,41 @@ TEST_CASE("ARM PR_SET_VMA validates and publishes anonymous map names") {
     CHECK_THROWS_AS(
         ogplay::runtime::BindAndroidProcessSyscalls(dispatcher, memory, {}),
         ogplay::runtime::SyscallError);
+}
+
+TEST_CASE("ARM ugetrlimit answers the simulated API 19 limits") {
+    ogplay::base::CapabilityLedger ledger;
+    auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
+    ogplay::memory::AddressSpace memory;
+    const ogplay::memory::GuestAddress output{0x20000U};
+    memory.Map({output, memory.PageSize()},
+               ogplay::memory::PageProtection::read | ogplay::memory::PageProtection::write);
+    ogplay::runtime::BindAndroidProcessSyscalls(dispatcher, memory, [](const ogplay::runtime::GuestVmaAnnotation&) {});
+    const auto read_limit = [&memory, output] {
+        std::array<std::byte, 8> bytes{};
+        memory.Read(output, bytes);
+        std::array<std::uint32_t, 2> limit{};
+        std::memcpy(limit.data(), bytes.data(), bytes.size());
+        return limit;
+    };
+
+    ogplay::runtime::A32SyscallFrame frame;
+    frame.number = 191;
+    frame.thread_id = 1;
+    frame.arguments[1] = output.Value();
+    frame.arguments[0] = 7;  // RLIMIT_NOFILE
+    CHECK(dispatcher.Dispatch(frame) == 0);
+    CHECK(read_limit() == std::array<std::uint32_t, 2>{1024, 4096});
+    frame.arguments[0] = 3;  // RLIMIT_STACK
+    CHECK(dispatcher.Dispatch(frame) == 0);
+    CHECK(read_limit() == std::array<std::uint32_t, 2>{8U << 20U, 0xffffffffU});
+
+    frame.arguments[0] = 16;
+    CHECK(dispatcher.Dispatch(frame) == -22);
+    frame.arguments[0] = 7;
+    frame.arguments[1] = 0;
+    CHECK(dispatcher.Dispatch(frame) == -14);
+    frame.arguments[1] = 0x30000U;
+    CHECK(dispatcher.Dispatch(frame) == -14);
+    CHECK(ledger.Unimplemented().empty());
 }

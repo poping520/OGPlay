@@ -151,6 +151,7 @@ void VirtualFileSystem::Impl::UpdateDirectoryMetadataLocked(std::string_view pat
 }
 
 void VirtualFileSystem::Impl::SetLastModified(std::string_view path, std::int64_t millis) {
+    const auto notify = InotifyNotify();
     std::scoped_lock lock(mutex_);
     const auto normalized = ResolveDataPathLocked(path);
     const auto info = StatLocked(normalized);
@@ -158,18 +159,30 @@ void VirtualFileSystem::Impl::SetLastModified(std::string_view path, std::int64_
     auto& metadata = PathMetadataLocked(normalized, info);
     metadata.modified_millis = millis;
     if (info.is_directory) UpdateDirectoryMetadataLocked(normalized, metadata);
+    if (info.is_directory) {
+        InotifyEventLocked(info.inode, 0x4 | 0x40000000);
+        InotifyPathLocked(normalized, 0x4, true);
+    } else
+        InotifyFileLocked(*files_.at(normalized), 0x4);
 }
 
 void VirtualFileSystem::Impl::Chmod(std::string_view path, std::uint32_t mode) {
+    const auto notify = InotifyNotify();
     std::scoped_lock lock(mutex_);
     const auto normalized = ResolveDataPathLocked(path);
     const auto info = StatLocked(normalized);
     auto& metadata = PathMetadataLocked(normalized, info);
     metadata.permissions = mode & 07777U;
     if (info.is_directory) UpdateDirectoryMetadataLocked(normalized, metadata);
+    if (info.is_directory) {
+        InotifyEventLocked(info.inode, 0x4 | 0x40000000);
+        InotifyPathLocked(normalized, 0x4, true);
+    } else
+        InotifyFileLocked(*files_.at(normalized), 0x4);
 }
 
 void VirtualFileSystem::Impl::Fchmod(std::int32_t fd, std::uint32_t mode) {
+    const auto notify = InotifyNotify();
     std::scoped_lock lock(mutex_);
     const auto open = FindDescriptor(fd);
     if (open->directory ? open->directory->system_partition : open->system_partition)
@@ -186,6 +199,11 @@ void VirtualFileSystem::Impl::Fchmod(std::int32_t fd, std::uint32_t mode) {
     } else {
         throw VfsError(1, "VFS descriptor metadata is not writable by the application");
     }
+    if (open->directory) {
+        InotifyEventLocked(open->directory->info.inode, 0x4 | 0x40000000);
+        if (!open->directory->unlinked) InotifyPathLocked(open->directory->path, 0x4, true, open->directory->spelling);
+    } else if (!open->object && !open->pipe)
+        InotifyFileLocked(*open->file, 0x4);
 }
 
 VfsFileInfo VirtualFileSystem::Impl::Stat(const std::string_view path) const {
@@ -538,7 +556,8 @@ void VirtualFileSystem::Impl::PersistRemovalLocked(const std::string& path, cons
 }
 
 std::int32_t VirtualFileSystem::Impl::OpenDirectory(const std::string_view path, const bool large_file,
-                                                    const bool no_follow) {
+                                                    const bool no_follow, const bool non_blocking) {
+    const auto notify = InotifyNotify();
     auto entries = ListDirectory(path);
     std::scoped_lock lock(mutex_);
     const auto normalized = ResolveDataPathLocked(path);
@@ -560,14 +579,17 @@ std::int32_t VirtualFileSystem::Impl::OpenDirectory(const std::string_view path,
                         : (working_directory_spelling_ == "/" ? std::string("/") : working_directory_spelling_ + "/") +
                               std::string(path));
     auto opened = std::make_shared<OpenFile>(nullptr, 0, true, false, std::move(directory));
+    opened->non_blocking = non_blocking;
     opened->large_file = large_file;
     opened->no_follow = no_follow;
+    InotifyOpenLocked(*opened);
     CurrentTableLocked().entries.emplace(descriptor, std::move(opened));
     return descriptor;
 }
 
 std::vector<VfsDirectoryEntry> VirtualFileSystem::Impl::ReadDirectory(const std::int32_t descriptor,
                                                                       const std::size_t maximum) {
+    const auto notify = InotifyNotify();
     std::shared_ptr<OpenFile> open;
     {
         std::scoped_lock lock(mutex_);
@@ -581,6 +603,11 @@ std::vector<VfsDirectoryEntry> VirtualFileSystem::Impl::ReadDirectory(const std:
     std::vector<VfsDirectoryEntry> page;
     while (state.cursor < state.entries.size() && page.size() < maximum) {
         page.push_back(state.entries[state.cursor++]);
+    }
+    {
+        std::scoped_lock lock(mutex_);
+        InotifyEventLocked(state.info.inode, 0x1 | 0x40000000);
+        if (!state.unlinked) InotifyPathLocked(state.path, 0x1, true, state.spelling);
     }
     return page;
 }
@@ -598,10 +625,12 @@ VfsFileInfo VirtualFileSystem::Impl::DescriptorInfo(const std::int32_t descripto
     auto info = FileInfoLocked(*open->file, open->owner_id);
     if (open->pipe) info.device = static_cast<std::uint32_t>(Volume::pipefs);
     info.is_socket = static_cast<bool>(open->object);
+    if (open->object) info.descriptor_mode = open->object->StatMode();
     return info;
 }
 
 void VirtualFileSystem::Impl::CreateDirectory(const std::string_view path) {
+    const auto notify = InotifyNotify();
     std::scoped_lock lock(mutex_);
     const auto normalized = ResolveDataPathLocked(path);
     if (files_.contains(normalized)) {
@@ -623,9 +652,11 @@ void VirtualFileSystem::Impl::CreateDirectory(const std::string_view path) {
     RequireHostNameLocked(normalized, spelling);
     PersistDirectoryLocked(normalized, spelling);
     directories_.emplace(normalized, std::move(spelling));
+    InotifyPathLocked(normalized, 0x100, true, directories_.at(normalized));
 }
 
 void VirtualFileSystem::Impl::RemoveFile(const std::string_view path) {
+    const auto notify = InotifyNotify();
     std::scoped_lock lock(mutex_);
     const auto normalized = ResolveDataPathLocked(path);
     const auto found = files_.find(normalized);
@@ -644,10 +675,12 @@ void VirtualFileSystem::Impl::RemoveFile(const std::string_view path) {
     // that orphan must not publish the deleted pathname again.
     SetNodeSizeDirtyLocked(*found->second, found->second->size, false);
     found->second->overlay_path.clear();
+    InotifyUnlinkLocked(*found->second);
     files_.erase(found);
 }
 
 void VirtualFileSystem::Impl::RemoveDirectory(const std::string_view path) {
+    const auto notify = InotifyNotify();
     std::scoped_lock lock(mutex_);
     const auto normalized = ResolveDataPathLocked(path);
     if (normalized == "/") throw VfsError(kEbusy, "VFS root cannot be removed");
@@ -682,6 +715,7 @@ void VirtualFileSystem::Impl::RemoveDirectory(const std::string_view path) {
         throw VfsError(kEnoent, "VFS directory not found");
     }
     PersistRemovalLocked(normalized, directories_.at(normalized));
+    InotifyUnlinkDirectoryLocked(normalized);
     directories_.erase(normalized);
     directory_metadata_.erase(normalized);
     directory_inodes_.erase(normalized);
@@ -704,6 +738,7 @@ void VirtualFileSystem::Impl::MoveFileNodeLocked(const std::string& source, cons
         // renamed content under the same name.
         SetNodeSizeDirtyLocked(*replaced->second, replaced->second->size, false);
         replaced->second->overlay_path.clear();
+        InotifyUnlinkLocked(*replaced->second);
     }
     files_.insert_or_assign(target, file);
     file->canonical_path = std::move(canonical_target);
@@ -883,6 +918,9 @@ void VirtualFileSystem::Impl::RenameDirectoryLocked(const std::string& source, c
             throw;
         }
 
+        const auto moved_inode = DirectoryInodeLocked(source);
+        const auto moved_spelling = directories_.contains(source) ? directories_.at(source) : source;
+        if (IsDirectoryLocked(target)) InotifyUnlinkDirectoryLocked(target);
         // Retire the replaced empty directory just as RemoveDirectory does, including live cwd/FDs.
         directories_.erase(target);
         directory_metadata_.erase(target);
@@ -931,6 +969,7 @@ void VirtualFileSystem::Impl::RenameDirectoryLocked(const std::string& source, c
             *working_directory_ = new_path(*working_directory_);
             working_directory_spelling_ = new_spelling(working_directory_spelling_);
         }
+        InotifyMoveLocked(source, target, moved_inode, true, moved_spelling, new_spelling(moved_spelling));
         // New copies are durable and memory now names them. Failure here can leave old copies, never lost data.
         for (const auto& [path, item] : tree.files) {
             static_cast<void>(item);
@@ -944,6 +983,7 @@ void VirtualFileSystem::Impl::RenameDirectoryLocked(const std::string& source, c
 }
 
 void VirtualFileSystem::Impl::Rename(const std::string_view from, const std::string_view to) {
+    const auto notify = InotifyNotify();
     std::unique_lock lock(mutex_);
     const auto source = ResolveDataPathLocked(from);
     const auto target = ResolveDataPathLocked(to);
@@ -1009,6 +1049,7 @@ void VirtualFileSystem::Impl::Rename(const std::string_view from, const std::str
         RejectMappedMutationLocked(*replaced->second);
     const auto source_spelling = file->spelling;
     MoveFileNodeLocked(source, target, file, std::move(spelling));
+    InotifyMoveLocked(source, target, file->inode, false, source_spelling, file->spelling);
     FlushFileLocked(*file);
     PersistRemovalLocked(source, source_spelling);
 }
@@ -1052,6 +1093,7 @@ void VirtualFileSystem::Impl::Truncate(const std::string_view path, const std::u
 }
 
 void VirtualFileSystem::Impl::TruncateFileNode(const std::shared_ptr<File>& file, const std::uint64_t size) {
+    const auto notify = InotifyNotify();
     if (size > std::numeric_limits<std::size_t>::max()) {
         throw VfsError(kEfbig, "VFS truncate size is not representable");
     }
@@ -1069,6 +1111,7 @@ void VirtualFileSystem::Impl::TruncateFileNode(const std::shared_ptr<File>& file
     file->contents.resize(static_cast<std::size_t>(size));
     ++file->generation;
     SetNodeSizeDirtyLocked(*file, size, file->dirty || !file->overlay_path.empty());
+    InotifyFileLocked(*file, 0x2);
 }
 
 void VirtualFileSystem::Impl::Flush(const std::int32_t descriptor) {

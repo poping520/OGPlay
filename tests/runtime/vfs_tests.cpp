@@ -244,6 +244,109 @@ TEST_CASE("VFS creates writes truncates and rejects unsafe paths") {
     CHECK_THROWS_AS(vfs.Close(99), ogplay::runtime::VfsError);
 }
 
+TEST_CASE("VFS nonblocking regular opens create truncate append and read normally") {
+    using namespace ogplay::runtime;
+    VirtualFileSystem vfs;
+    vfs.CreateDirectory("/data");
+    const std::array first{std::byte{'a'}, std::byte{'b'}, std::byte{'c'}};
+    const std::array next{std::byte{'x'}, std::byte{'y'}};
+    const VfsOpenOptions truncate{.write = true, .create = true, .truncate = true, .non_blocking = true};
+    const auto created = vfs.Open("/data/nonblock", truncate);
+    CHECK(vfs.DescriptorStatus(created).non_blocking);
+    CHECK(vfs.Write(created, first) == first.size());
+    vfs.Close(created);
+    CHECK(vfs.Stat("/data/nonblock").size == first.size());
+    const auto truncated = vfs.Open("/data/nonblock", truncate);
+    CHECK(vfs.Stat("/data/nonblock").size == 0);
+    CHECK(vfs.Write(truncated, next) == next.size());
+    vfs.Close(truncated);
+    const auto appended =
+        vfs.Open("/data/nonblock", {.write = true, .create = true, .non_blocking = true, .append = true});
+    CHECK(vfs.DescriptorStatus(appended).append);
+    CHECK(vfs.Write(appended, first) == first.size());
+    vfs.Close(appended);
+    const auto append_created =
+        vfs.Open("/data/append-new", {.write = true, .create = true, .non_blocking = true, .append = true});
+    CHECK(vfs.Write(append_created, first) == first.size());
+    vfs.Close(append_created);
+    CHECK(vfs.Stat("/data/append-new").size == first.size());
+
+    const auto reader = vfs.Open("/data/nonblock", {.read = true, .non_blocking = true});
+    const auto duplicate = vfs.Duplicate(reader);
+    const auto child = vfs.ForkDescriptorTable(kVfsApplicationDescriptorTable);
+    CHECK(vfs.DescriptorStatus(reader).non_blocking);
+    CHECK(vfs.DescriptorStatus(duplicate).non_blocking);
+    {
+        VfsThreadBinding binding(vfs, child);
+        CHECK(vfs.DescriptorStatus(reader).non_blocking);
+        vfs.SetNonBlocking(duplicate, false);
+    }
+    CHECK_FALSE(vfs.DescriptorStatus(reader).non_blocking);
+    vfs.SetNonBlocking(reader, true);
+    const std::array expected{std::byte{'x'}, std::byte{'y'}, std::byte{'a'}, std::byte{'b'}, std::byte{'c'}};
+    std::array<std::byte, expected.size()> bytes{};
+    CHECK(vfs.Read(duplicate, bytes) == bytes.size());
+    CHECK(bytes == expected);
+    CHECK(vfs.Read(reader, bytes) == 0);
+    vfs.ReleaseDescriptorTable(child);
+    vfs.Close(reader);
+    vfs.Close(duplicate);
+}
+
+TEST_CASE("VFS nonblocking directories preserve status and enumerate without O_DIRECTORY") {
+    using namespace ogplay::runtime;
+    VirtualFileSystem vfs;
+    vfs.PutFile("/data/dir/item", {}, true);
+    for (const auto path : {"/", "/data/dir"}) {
+        for (const bool directory_flag : {false, true}) {
+            for (const bool nonblocking : {false, true}) {
+                const auto fd =
+                    vfs.Open(path, {.read = true, .directory = directory_flag, .non_blocking = nonblocking});
+                const auto status = vfs.DescriptorStatus(fd);
+                CHECK(status.read);
+                CHECK_FALSE(status.write);
+                CHECK(status.directory);
+                CHECK(status.non_blocking == nonblocking);
+                const auto duplicate = vfs.Duplicate(fd);
+                CHECK(vfs.DescriptorStatus(duplicate).non_blocking == nonblocking);
+                CHECK(vfs.ReadDirectory(fd, 10) == vfs.ListDirectory(path));
+                CHECK(vfs.ReadDirectory(duplicate, 10).empty());
+                vfs.Close(fd);
+                vfs.Close(duplicate);
+            }
+        }
+    }
+}
+
+TEST_CASE("VFS nonblocking opens preserve creation access and directory errors") {
+    using namespace ogplay::runtime;
+    VirtualFileSystem vfs;
+    vfs.PutFile("/data/file", {}, true);
+    vfs.PutFile("/data/readonly", {}, false);
+    vfs.PutFile("/system/file", {}, false);
+    vfs.CreateDirectory("/data/dir");
+    for (const bool nonblocking : {false, true}) {
+        const auto fails = [&](const char* path, VfsOpenOptions options, const int error) {
+            options.non_blocking = nonblocking;
+            ExpectHostErrno([&] { static_cast<void>(vfs.Open(path, options)); }, error);
+        };
+        fails("/data/file", {.write = true, .create = true, .truncate = true, .exclusive = true}, 17);
+        fails("/system/file", {.write = true}, 30);
+        fails("/system/new", {.write = true, .create = true}, 30);
+        fails("/data/readonly", {.write = true}, 13);
+        fails("/data/missing", {.read = true}, 2);
+        fails("/data/absent/new", {.write = true, .create = true}, 2);
+        fails("/data/file/new", {.write = true, .create = true}, 20);
+        fails("/data/dir", {.write = true, .create = true}, 21);
+        fails("/", {.write = true}, 21);
+        fails("/data/file", {.read = true, .directory = true}, 20);
+        fails("/data/dir", {.read = true, .write = true, .directory = true}, 22);
+        fails("/data/dir", {.read = true, .create = true, .directory = true}, 22);
+        fails("/data/dir", {.read = true, .truncate = true, .directory = true}, 22);
+        fails("/data/dir", {.read = true, .directory = true, .append = true}, 22);
+    }
+}
+
 TEST_CASE("VFS file creation requires a directory at the resolved parent path") {
     using namespace ogplay::runtime;
     VirtualFileSystem vfs;

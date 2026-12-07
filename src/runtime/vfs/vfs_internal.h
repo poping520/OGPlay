@@ -92,6 +92,9 @@ struct File final {
     std::uint64_t node_id{};
     // Generated snapshots have independent node IDs but share their provider's inode.
     std::uint32_t inode{};
+    std::size_t open_descriptions{};
+    bool unlinked{};
+    bool notify_disabled{};
     // Guarded by the metadata lock. Retained after unlink for open descriptors.
     std::string canonical_path;
     std::string spelling;
@@ -212,6 +215,11 @@ struct OpenFile final {
         : file(std::move(initial_file)), offset(initial_offset), readable(initial_readable), writable(initial_writable),
           directory(std::move(initial_directory)), pipe(initial_pipe) {}
 
+    ~OpenFile() {
+        if (on_close) on_close(*this);
+    }
+
+    std::function<void(OpenFile&)> on_close;
     mutable std::mutex mutex;
     std::shared_ptr<File> file;
     std::uint64_t offset{};
@@ -252,14 +260,46 @@ struct ResourceBudget final {
     std::uint64_t snapshot_high_water{};
 };
 
+// Leaf hub: only contains watch/queue state and never calls back into the VFS.
+class VfsInotifyHub;
+std::shared_ptr<VfsInotifyHub> MakeInotifyHub();
+
+struct InotifyNotification final {
+    std::shared_ptr<VfsInotifyHub> hub;
+    std::shared_ptr<PipeReadiness> readiness;
+    ~InotifyNotification();
+};
+
 class VirtualFileSystem::Impl final {
 public:
     explicit Impl(const VfsConfig config) {
         if (config.resource_memory_budget_bytes == 0U) throw VfsError(kEinval, "VFS resource budget must be positive");
+        inotify_ = MakeInotifyHub();
         resource_budget_->limit = config.resource_memory_budget_bytes;
         host_pool_ = std::make_shared<HostFilePool>(config.host_file_handle_budget);
     }
 
+    ~Impl() { lifetime_.reset(); }
+
+    std::int32_t OpenInotify(bool non_blocking, bool close_on_exec);
+    std::int32_t AddInotifyWatch(std::int32_t fd, std::string_view path, std::uint32_t mask);
+    void RemoveInotifyWatch(std::int32_t fd, std::int32_t wd);
+
+    InotifyNotification InotifyNotify() const { return {inotify_, pipe_readiness_}; }
+
+    void InotifyEventLocked(std::uint64_t inode, std::uint32_t mask, std::string_view name = {},
+                            std::uint32_t cookie = 0, bool unlinked = false);
+    void InotifyPathLocked(const std::string& path, std::uint32_t mask, bool directory = false,
+                           std::string_view spelling = {}, std::uint32_t cookie = 0);
+    void InotifyFileLocked(const File& file, std::uint32_t mask);
+    void InotifyAccess(const File& file);
+    void InotifyOpenLocked(OpenFile& open);
+    void InotifyClose(OpenFile& open);
+    void InotifyDeleteLocked(std::uint64_t inode, bool directory);
+    void InotifyUnlinkLocked(File& file);
+    void InotifyUnlinkDirectoryLocked(const std::string& path);
+    void InotifyMoveLocked(const std::string& source, const std::string& target, std::uint64_t inode, bool directory,
+                           std::string_view old_spelling, std::string_view new_spelling);
     // ---- mounts and files (vfs.cpp) -------------------------------------
     void RegisterGeneratedReadOnly(std::string_view path, std::shared_ptr<VfsGeneratedFileState> state);
     void RegisterCharacterDevice(std::string_view path, std::shared_ptr<VfsCharacterDeviceState> state);
@@ -280,7 +320,8 @@ public:
     // resolution. Missing files throw ENOENT; directories throw EISDIR.
     [[nodiscard]] std::string FileSpelling(std::string_view path) const;
     [[nodiscard]] std::int32_t Open(std::string_view path, VfsOpenOptions options);
-    [[nodiscard]] std::int32_t OpenDirectory(std::string_view path, bool large_file = false, bool no_follow = false);
+    [[nodiscard]] std::int32_t OpenDirectory(std::string_view path, bool large_file = false, bool no_follow = false,
+                                             bool non_blocking = false);
     [[nodiscard]] std::vector<VfsDirectoryEntry> ReadDirectory(std::int32_t descriptor, std::size_t maximum);
     [[nodiscard]] VfsFileInfo DescriptorInfo(std::int32_t descriptor) const;
     [[nodiscard]] VfsOpenStatus DescriptorStatus(std::int32_t descriptor) const;
@@ -289,7 +330,8 @@ public:
     [[nodiscard]] std::uint64_t PipeReadinessGeneration() const;
     void WaitPipeReadiness(std::uint64_t observed, std::chrono::nanoseconds timeout) const;
     void NotifyPipeReadiness() const;
-    [[nodiscard]] std::int32_t OpenObject(std::shared_ptr<VfsDescriptorObject> object, VfsOpenStatus status);
+    [[nodiscard]] std::int32_t OpenObject(std::shared_ptr<VfsDescriptorObject> object, VfsOpenStatus status,
+                                          bool close_on_exec = false);
     [[nodiscard]] std::shared_ptr<VfsDescriptorObject> DescriptorObject(std::int32_t descriptor) const;
     void SetNonBlocking(std::int32_t descriptor, bool non_blocking);
     [[nodiscard]] VfsIoContext IoContext(std::int32_t descriptor) const;
@@ -424,6 +466,8 @@ public:
         }
     }
 
+    std::shared_ptr<VfsInotifyHub> inotify_;
+    std::map<std::uint64_t, std::size_t> directory_open_counts_;
     mutable std::mutex mutex_;
     // Leaf lock inside: holders never take another VFS lock.
     std::shared_ptr<PipeReadiness> pipe_readiness_{std::make_shared<PipeReadiness>()};
@@ -459,6 +503,7 @@ public:
     std::atomic_uint64_t flushes_{};
     std::atomic_uint64_t backing_read_bytes_{};
     std::atomic_uint64_t full_materialized_bytes_{};
+    std::shared_ptr<int> lifetime_{std::make_shared<int>(0)};
 };
 
 }  // namespace ogplay::runtime

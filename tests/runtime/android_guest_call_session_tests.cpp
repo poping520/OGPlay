@@ -404,6 +404,41 @@ TEST_CASE("VFS-05 cmdline follows ROM setArgV0 and freezes each open") {
     CHECK(ReadVfsText(filesystem, "/proc/self/cmdline") == std::string(4095, 'n') + '\0');
 }
 
+TEST_CASE("VFS-05 proc self limits matches the API 19 rlimits") {
+    ogplay::test::native_library::OrchestratedApp fixture{"fixture.LauncherActivity", true, false};
+    const auto text = ReadVfsText(fixture.filesystem, "/proc/self/limits");
+    CHECK(text.starts_with("Limit                     Soft Limit           Hard Limit           Units     \n"
+                           "Max cpu time              unlimited            unlimited            seconds   \n"));
+    CHECK(text.find("\nMax open files            1024                 4096                 files     \n") !=
+          std::string::npos);
+    CHECK(text.find("\nMax nice priority         40                   40                   \n") != std::string::npos);
+    CHECK(std::ranges::count(text, '\n') == 17);
+    CHECK(ReadVfsText(fixture.filesystem, "/proc/" + std::to_string(ogplay::runtime::kGuestProcessId) + "/limits") ==
+          text);
+}
+
+TEST_CASE("inotify session proc limits are read only and retire with process") {
+    auto libc = MinimalLibcElf();
+    const ogplay::loader::Elf32ModuleInput module{"libc.so", libc, ogplay::memory::GuestAddress{0x10000000U}};
+    ogplay::runtime::VirtualFileSystem filesystem;
+    auto process =
+        ogplay::runtime::AndroidGuestProcess::Start({19, std::span{&module, 1}, {}, 64, 36, 1000, 1, &filesystem, {}});
+    for (const auto& [name, value] : std::array<std::pair<const char*, const char*>, 3>{
+             {{"max_user_instances", "128\n"}, {"max_user_watches", "8192\n"}, {"max_queued_events", "16384\n"}}}) {
+        const auto path = "/proc/sys/fs/inotify/" + std::string(name);
+        CHECK(ReadVfsText(filesystem, path) == value);
+        CHECK_FALSE(filesystem.Stat(path).writable);
+        CHECK_THROWS_AS(static_cast<void>(filesystem.Open(path, {.write = true})), ogplay::runtime::VfsError);
+    }
+    const auto fd = filesystem.Open("/proc/sys/fs/inotify/max_user_instances", {.read = true});
+    process.reset();
+    CHECK_THROWS_AS(static_cast<void>(filesystem.Stat("/proc/sys/fs/inotify/max_user_instances")),
+                    ogplay::runtime::VfsError);
+    std::array<std::byte, 4> bytes;
+    CHECK(filesystem.Read(fd, bytes) == 4);
+    filesystem.Close(fd);
+}
+
 TEST_CASE("VFS-05 guest file mmap publishes path offset and disappears after munmap") {
     auto libc = MinimalLibcElf();
     const ogplay::loader::Elf32ModuleInput module{"libc.so", libc, ogplay::memory::GuestAddress{0x10000000U}};

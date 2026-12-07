@@ -1185,7 +1185,7 @@ TEST_CASE("ProxySelector is the API 19 direct selector") {
     }
 }
 
-TEST_CASE("DVM-88 URL form codecs match API 19 UTF-8 behavior") {
+TEST_CASE("DVM-88 ROM URL form codecs use API 19 charset behavior") {
     for (const auto backend : ogplay::test::InterpreterBackends()) {
         CAPTURE(backend == InterpreterBackend::threaded ? "threaded" : "switch");
         NetworkSqliteVm fixture(backend);
@@ -1231,11 +1231,59 @@ TEST_CASE("DVM-88 URL form codecs match API 19 UTF-8 behavior") {
         REQUIRE(invalid.exception.IsValid());
         CHECK(fixture.linker.Class(invalid.exception_class).descriptor == "Ljava/lang/IllegalArgumentException;");
 
-        const auto unsupported = fixture.StaticOutcome(
-            "Ljava/net/URLEncoder;", "encode", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
-            {VmValue::Ref(input), VmValue::Ref(fixture.vm.NewStringUtf8("UTF-16"))});
-        REQUIRE(unsupported.exception.IsValid());
-        CHECK(fixture.linker.Class(unsupported.exception_class).descriptor == "Ljava/io/UnsupportedEncodingException;");
+        for (const auto owner : {"Ljava/net/URLEncoder;", "Ljava/net/URLDecoder;"}) {
+            const auto cls = fixture.linker.ResolveDescriptor(owner);
+            const auto method = fixture.linker.FindDirectMethod(
+                cls, owner == std::string_view("Ljava/net/URLEncoder;") ? "encode" : "decode",
+                "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
+            REQUIRE(method.has_value());
+            CHECK(fixture.linker.Method(*method).kind != MethodKind::intrinsic);
+        }
+        const auto encode = [&](const std::string& text, const std::string& charset) {
+            return fixture
+                .Static("Ljava/net/URLEncoder;", "encode", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+                        {VmValue::Ref(fixture.vm.NewStringUtf8(text)), VmValue::Ref(fixture.vm.NewStringUtf8(charset))})
+                .ref;
+        };
+        const auto decode = [&](VmObjectRef text, VmObjectRef charset) {
+            return fixture
+                .Static("Ljava/net/URLDecoder;", "decode", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+                        {VmValue::Ref(text), VmValue::Ref(charset)})
+                .ref;
+        };
+        const auto latin1 = fixture.vm.NewStringUtf8("ISO-8859-1");
+        const auto latin_encoded = encode("é +", "ISO-8859-1");
+        CHECK(fixture.vm.StringUtf8(latin_encoded) == "%E9+%2B");
+        CHECK(fixture.vm.StringUtf8(decode(latin_encoded, latin1)) == "é +");
+        // UriCodec encodes each escaped run separately. API19 NativeConverter opens ICU51
+        // MIME UTF-16, whose default encoder writes a native-endian BOM on these LE hosts.
+        const auto utf16_encoded = encode("é +", "UTF-16");
+        CHECK(fixture.vm.StringUtf8(utf16_encoded) == "%FF%FE%E9%00+%FF%FE%2B%00");
+        CHECK(fixture.vm.StringUtf8(decode(utf16_encoded, fixture.vm.NewStringUtf8("UTF-16"))) == "é +");
+        const auto unicode_default = fixture
+                                         .Static("Ljava/net/URLEncoder;", "encode",
+                                                 "(Ljava/lang/String;)Ljava/lang/String;", {VmValue::Ref(input)})
+                                         .ref;
+        CHECK(fixture.vm.StringUtf8(unicode_default) == "a+b%2Bc%2F%C3%A9%F0%9F%98%80");
+        const auto charset =
+            fixture.Static("Ljava/nio/charset/Charset;", "defaultCharset", "()Ljava/nio/charset/Charset;").ref;
+        const auto charset_name = fixture.On(charset, "name", "()Ljava/lang/String;").ref;
+        const auto default_unicode =
+            fixture
+                .Static("Ljava/net/URLDecoder;", "decode", "(Ljava/lang/String;)Ljava/lang/String;",
+                        {VmValue::Ref(unicode_default)})
+                .ref;
+        CHECK(fixture.model.StringValue(default_unicode) ==
+              fixture.model.StringValue(decode(unicode_default, charset_name)));
+        for (const auto owner : {"Ljava/net/URLEncoder;", "Ljava/net/URLDecoder;"}) {
+            const auto unsupported = fixture.StaticOutcome(
+                owner, owner == std::string_view("Ljava/net/URLEncoder;") ? "encode" : "decode",
+                "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+                {VmValue::Ref(input), VmValue::Ref(fixture.vm.NewStringUtf8("x-OGPlay-unknown"))});
+            REQUIRE(unsupported.exception.IsValid());
+            CHECK(fixture.linker.Class(unsupported.exception_class).descriptor ==
+                  "Ljava/nio/charset/UnsupportedCharsetException;");
+        }
     }
 }
 

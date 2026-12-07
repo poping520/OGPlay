@@ -33,7 +33,8 @@ integration。线程和 syscall 只通过上层装配接入。
 - `BuildBionicModuleSet` 只从 ELF `DT_NEEDED` 递归选择 profile 声明的真实 guest 库；HLE
   边界不作为 ELF 输入，未知、缺失、重复来源及依赖库 SONAME 矛盾明确失败。
   APK 精确匹配选中的根条目保留其 archive basename，允许 `DT_SONAME` 作为同一模块
-  的额外 linker 别名；别名与其他模块冲突仍由命名空间明确失败。
+  的额外 linker 别名；别名与其他模块冲突仍由命名空间明确失败。API 19 linker 不读
+  `DT_SONAME`，guest ELF 的 SONAME 若与 Virtual SO 同名则丢弃，模块以文件名为身份。
 - `ExtendBionicLinkNamespace` 对缺失的 Virtual SO 根及 DT_NEEDED 依赖使用同一目录合成模块，
   已存在的名称/SONAME 复用原模块；Virtual SO 不接受同名 guest ELF 输入。
 - module set 拥有全部字节，并以 64 KiB 间隔自动分配页对齐 load bias；任何映射不得进入

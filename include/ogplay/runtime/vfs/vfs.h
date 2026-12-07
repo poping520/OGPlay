@@ -197,8 +197,10 @@ struct VfsFileInfo final {
     std::uint32_t device{}, inode{};
     // Upper-layer descriptor object (socket): S_IFSOCK, mode 0777 like Linux sockfs.
     bool is_socket{};
+    std::optional<std::uint32_t> descriptor_mode{};
 
     [[nodiscard]] std::uint32_t Mode() const noexcept {
+        if (descriptor_mode) return *descriptor_mode;
         if (is_socket) return 0140000U | 0777U;
         const auto type = is_directory ? 0040000U : is_character_device ? 0020000U : 0100000U;
         const auto defaults = is_directory ? (writable ? 0755U : 0555U) : (writable ? 0644U : 0444U);
@@ -271,6 +273,8 @@ public:
     // Bytes readable without blocking (FIONREAD); nullopt when unknown.
     [[nodiscard]] virtual std::optional<std::size_t> Available() const { return std::nullopt; }
 
+    // Complete st_mode override; absent preserves the existing socket metadata.
+    [[nodiscard]] virtual std::optional<std::uint32_t> StatMode() const { return std::nullopt; }
     virtual void OnLastClose() noexcept {}
 };
 
@@ -430,6 +434,9 @@ public:
     // Bumps the readiness counter for descriptor objects whose state changed.
     void NotifyReadiness() const;
     // Installs an upper-layer object as a new descriptor in the calling thread's table.
+    [[nodiscard]] std::int32_t OpenInotify(bool non_blocking, bool close_on_exec);
+    [[nodiscard]] std::int32_t AddInotifyWatch(std::int32_t fd, std::string_view path, std::uint32_t mask);
+    void RemoveInotifyWatch(std::int32_t fd, std::int32_t wd);
     [[nodiscard]] std::int32_t OpenObject(std::shared_ptr<VfsDescriptorObject> object, VfsOpenStatus status);
     // EBADF when the descriptor is not open; null when it is not an object.
     [[nodiscard]] std::shared_ptr<VfsDescriptorObject> DescriptorObject(std::int32_t descriptor) const;

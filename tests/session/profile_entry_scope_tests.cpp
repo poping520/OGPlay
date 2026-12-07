@@ -806,39 +806,6 @@ TEST_CASE("AudioManager reports the deterministic external music fact") {
     CHECK(outcome.value.AsInt() == 0);
 }
 
-TEST_CASE("URLEncoder applies UTF-8 form encoding") {
-    ogplay::runtime::HostCopyJavaPayloadProvider strings_payload;
-    TestJniStrings strings{strings_payload};
-    ogplay::runtime::HostCopyJavaPayloadProvider arrays_payload;
-    JniPrimitiveArrayStore arrays{arrays_payload};
-    JavaObjectModel model(arrays);
-    DexClassLinker linker;
-    auto context = std::make_shared<ogplay::runtime::DexVmAndroidContext>();
-    auto catalog = CoreIntrinsicCatalog();
-    const auto android_catalog = ogplay::runtime::AndroidIntrinsicCatalog(context);
-    catalog.insert(catalog.end(), android_catalog.begin(), android_catalog.end());
-    linker.RegisterIntrinsics(catalog);
-    ogplay::test::RegisterBootDex(linker);
-    linker.RegisterDex(ReadInterpreterFixture());
-    linker.Link();
-    ogplay::base::CapabilityLedger ledger;
-    Interpreter interpreter(linker, model, nullptr, ledger);
-    const auto encoder = linker.FindClass("Ljava/net/URLEncoder;");
-    REQUIRE(encoder.has_value());
-    const auto encode =
-        linker.FindDirectMethod(*encoder, "encode", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
-    REQUIRE(encode.has_value());
-    auto outcome =
-        interpreter.Call(*encode, std::vector<VmValue>{VmValue::Ref(interpreter.NewStringUtf8("a b+c/\xC3\xA9")),
-                                                       VmValue::Ref(interpreter.NewStringUtf8("UTF-8"))});
-    REQUIRE_FALSE(outcome.exception.IsValid());
-    CHECK(interpreter.StringUtf8(outcome.value.ref) == "a+b%2Bc%2F%C3%A9");
-
-    outcome = interpreter.Call(*encode, std::vector<VmValue>{VmValue::Ref(interpreter.NewStringUtf8("value")),
-                                                             VmValue::Ref(interpreter.NewStringUtf8("UTF-16"))});
-    CHECK(outcome.exception.IsValid());
-}
-
 TEST_CASE("Bundle preserves typed values and clear state") {
     AndroidVm vm;
     const auto bundle = vm.interpreter.NewIntrinsicInstance("Landroid/os/Bundle;");

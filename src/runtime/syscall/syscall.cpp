@@ -4,6 +4,7 @@
 #include "guest_path_reader.h"
 #include "file_transfer.h"
 #include "poll_syscalls.h"
+#include "inotify_syscalls.h"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -157,6 +158,9 @@ constexpr std::array kAndroidArmBaseline{
     Declaration{283, "connect", SyscallGroup::network},
     Declaration{289, "send", SyscallGroup::network},
     Declaration{291, "recv", SyscallGroup::network},
+    Declaration{316, "inotify_init", SyscallGroup::file},
+    Declaration{317, "inotify_add_watch", SyscallGroup::file},
+    Declaration{318, "inotify_rm_watch", SyscallGroup::file},
     Declaration{322, "openat", SyscallGroup::file},
     Declaration{323, "mkdirat", SyscallGroup::file},
     Declaration{327, "fstatat64", SyscallGroup::file},
@@ -171,6 +175,7 @@ constexpr std::array kAndroidArmBaseline{
     Declaration{357, "epoll_create1", SyscallGroup::poll},
     Declaration{358, "dup3", SyscallGroup::file},
     Declaration{359, "pipe2", SyscallGroup::poll},
+    Declaration{360, "inotify_init1", SyscallGroup::file},
     Declaration{384, "getrandom", SyscallGroup::process},
     Declaration{0x0f0002, "cacheflush", SyscallGroup::arm_private},
     Declaration{0x0f0005, "set_tls", SyscallGroup::arm_private},
@@ -491,10 +496,14 @@ void BindAndroidMemorySyscalls(A32SyscallDispatcher& dispatcher, memory::Address
             std::uint64_t begin, end;
             std::shared_ptr<const SharedSource> shared;  // null for private mappings
             GuestFileMapping file;
+
+            // MAP_SHARED|MAP_ANONYMOUS: a shmem object only this process maps.
+            [[nodiscard]] bool Shmem() const { return !shared && file.shared; }
         };
 
         std::mutex mapping_mutex;
         std::vector<Mapping> mappings;
+        std::uint64_t next_shmem_inode{1};
 
         // Prepare splits before mutating memory so allocation failure is atomic.
         std::vector<Mapping> Without(std::uint64_t begin, std::uint64_t end) const {
@@ -621,6 +630,7 @@ void BindAndroidMemorySyscalls(A32SyscallDispatcher& dispatcher, memory::Address
             std::shared_ptr<const VfsResourceReservation> reservation;
             std::vector<std::byte> snapshot;
             bool anonymous = (flags & kMapAnonymous) != 0;
+            const bool shmem = anonymous && kind == 1U;
             if (!anonymous) {
                 auto* vfs = *binding;
                 if (!vfs) return -9;
@@ -629,7 +639,15 @@ void BindAndroidMemorySyscalls(A32SyscallDispatcher& dispatcher, memory::Address
                     anonymous = true;
                 }
             }
-            if (anonymous) {
+            if (shmem) {
+                // Every view of this shmem object lives in one address space (threads and
+                // in-process fork share it), so its pages are plain anonymous memory; the
+                // record gives /proc/self/maps the Linux 3.4 name and keeps madvise from zeroing it.
+                file.path = "/dev/zero (deleted)";
+                file.device = 4;  // 00:04, the kernel's internal shmem mount
+                file.inode = state->next_shmem_inode++;
+                file.shared = true;
+            } else if (anonymous) {
                 if (kind != kMapPrivate) return -kLinuxEnosys;
             } else {
                 auto* vfs = *binding;
@@ -691,7 +709,7 @@ void BindAndroidMemorySyscalls(A32SyscallDispatcher& dispatcher, memory::Address
                 }
             }
             if (shared) shared->address = address;
-            if (!anonymous) next.push_back({address, std::uint64_t{address} + size, shared, std::move(file)});
+            if (!anonymous || shmem) next.push_back({address, std::uint64_t{address} + size, shared, std::move(file)});
             std::ranges::sort(next, {}, &State::Mapping::begin);
             state->mappings.swap(next);
             if (shared && shared->writer)
@@ -783,7 +801,7 @@ void BindAndroidMemorySyscalls(A32SyscallDispatcher& dispatcher, memory::Address
                 if (frame.arguments[0] % page_size != 0) return -kEinval;
                 const auto end = std::uint64_t{frame.arguments[0]} + aligned_size(frame.arguments[1]);
                 for (const auto& m : state->mappings)
-                    if (m.begin < end && frame.arguments[0] < m.end &&
+                    if (m.begin < end && frame.arguments[0] < m.end && !m.Shmem() &&
                         ((frame.arguments[2] & 4U) != 0 ||
                          (m.shared && !m.shared->writer && (frame.arguments[2] & 2U) != 0)))
                         return -kLinuxEnosys;
@@ -829,12 +847,28 @@ void BindAndroidMemorySyscalls(A32SyscallDispatcher& dispatcher, memory::Address
             const auto end = std::uint64_t{frame.arguments[0]} + size;
             if (frame.arguments[2] == kMadvDontneed)
                 for (const auto& m : state->mappings)
-                    if (m.begin < end && frame.arguments[0] < m.end) return -kLinuxEnosys;
+                    if (m.begin < end && frame.arguments[0] < m.end && !m.Shmem()) return -kLinuxEnosys;
             if (frame.arguments[2] != kMadvDontneed) {
                 address_space.ValidateMapped(range, frame.thread_id);
-            } else {
-                address_space.DiscardAnonymous(range, frame.thread_id);
+                return 0;
             }
+            // Shmem pages refault from their object with the old bytes; only
+            // private anonymous pages read back as zero.
+            address_space.RejectProtectedMutation(range, "madvise");
+            address_space.ValidateMapped(range, frame.thread_id);
+            std::uint64_t cursor = frame.arguments[0];
+            const auto discard = [&](const std::uint64_t until) {
+                if (until > cursor)
+                    address_space.DiscardAnonymous({memory::GuestAddress{static_cast<std::uint32_t>(cursor)},
+                                                    static_cast<std::uint32_t>(until - cursor)},
+                                                   frame.thread_id);
+            };
+            for (const auto& m : state->mappings) {
+                if (m.end <= cursor || m.begin >= end) continue;
+                discard(m.begin);
+                cursor = m.end;
+            }
+            discard(end);
             return 0;
         } catch (const memory::ProtectedMappingError&) {
             return -kEperm;
@@ -1126,7 +1160,76 @@ void BindAndroidFileSyscalls(A32SyscallDispatcher& dispatcher, VirtualFileSystem
         return duplicate_to(std::bit_cast<std::int32_t>(frame.arguments[0]),
                             std::bit_cast<std::int32_t>(frame.arguments[1]), frame.arguments[2] != 0);
     });
-    const auto get_status = [&vfs, status_flags](const A32SyscallFrame& frame) {
+    // Linux 3.4 fs/locks.c: POSIX locks belong to the process, so this single
+    // guest process cannot conflict with itself. Validate the ABI/range/access
+    // without retaining locks or introducing a wait path.
+    const auto record_lock = [&vfs, &address_space](const A32SyscallFrame& frame) -> std::int32_t {
+        const auto fd = std::bit_cast<std::int32_t>(frame.arguments[0]);
+        const auto command = frame.arguments[1];
+        const auto status = vfs.DescriptorStatus(fd);  // EBADF precedes command/pointer checks.
+        const bool wide = command >= 12;
+        if (wide && frame.number != 221) return -22;
+        const bool query = command == 5 || command == 12;
+        const auto address = memory::GuestAddress{frame.arguments[2]};
+        std::array<std::byte, 32> storage{};
+        auto bytes = std::span(storage).first(wide ? 32 : 16);
+        address_space.Read(address, bytes, frame.thread_id);
+        const auto word = [&bytes](std::size_t offset, std::size_t width) {
+            std::uint64_t value{};
+            for (std::size_t i = 0; i < width; ++i)
+                value |= std::to_integer<std::uint64_t>(bytes[offset + i]) << (8U * i);
+            return value;
+        };
+        const auto type = static_cast<std::uint16_t>(word(0, 2));
+        const auto whence = static_cast<std::uint16_t>(word(2, 2));
+        const auto start = wide ? std::bit_cast<std::int64_t>(word(8, 8))
+                                : std::int64_t{std::bit_cast<std::int32_t>(static_cast<std::uint32_t>(word(4, 4)))};
+        const auto length = wide ? std::bit_cast<std::int64_t>(word(16, 8))
+                                 : std::int64_t{std::bit_cast<std::int32_t>(static_cast<std::uint32_t>(word(8, 4)))};
+        if (query && type != 0 && type != 1) return -22;
+        std::uint64_t base{};
+        if (whence == 1) {
+            try {
+                base = vfs.Seek(fd, 0, VfsSeekWhence::current);
+            } catch (const VfsError& error) {
+                // Nonseekable inodes still have f_pos=0 for POSIX record locks.
+                if (error.ErrorNumber() != 29) throw;
+            }
+        } else if (whence == 2) {
+            if (!vfs.StreamEndpoint(fd)) base = vfs.DescriptorInfo(fd).size;
+        } else if (whence != 0) {
+            return -22;
+        }
+        const auto maximum =
+            wide ? std::numeric_limits<std::int64_t>::max() : std::int64_t{std::numeric_limits<std::int32_t>::max()};
+        std::uint64_t position{};
+        if (start < 0) {
+            const auto magnitude = static_cast<std::uint64_t>(-(start + 1)) + 1U;
+            if (magnitude > base) return -22;
+            position = base - magnitude;
+        } else {
+            if (base > static_cast<std::uint64_t>(maximum - start)) return -75;
+            position = base + static_cast<std::uint64_t>(start);
+        }
+        if (position > static_cast<std::uint64_t>(maximum)) return -75;
+        const auto absolute = static_cast<std::int64_t>(position);
+        if (length < 0) {
+            if (length < -absolute) return -22;
+        } else if (length > 0 && length - 1 > maximum - absolute) {
+            return -75;
+        }
+        if (type > 2) return -22;
+        if (!query) {
+            if ((type == 0 && !status.read) || (type == 1 && !status.write)) return -9;
+            return 0;
+        }
+        // Copy the entire original structure back, including ARM EABI padding.
+        storage[0] = std::byte{2};
+        storage[1] = std::byte{0};
+        address_space.Write(address, bytes, frame.thread_id);
+        return 0;
+    };
+    const auto get_status = [&vfs, status_flags, record_lock](const A32SyscallFrame& frame) {
         constexpr std::uint32_t kGetDescriptorFlags = 1;
         constexpr std::uint32_t kSetDescriptorFlags = 2;
         constexpr std::uint32_t kGetStatusFlags = 3;
@@ -1135,6 +1238,13 @@ void BindAndroidFileSyscalls(A32SyscallDispatcher& dispatcher, VirtualFileSystem
         const auto descriptor = std::bit_cast<std::int32_t>(frame.arguments[0]);
         try {
             switch (frame.arguments[1]) {
+            case 5:   // F_GETLK
+            case 6:   // F_SETLK
+            case 7:   // F_SETLKW
+            case 12:  // F_GETLK64 (fcntl64 only)
+            case 13:  // F_SETLK64
+            case 14:  // F_SETLKW64
+                return record_lock(frame);
             case kGetDescriptorFlags: return vfs.CloseOnExec(descriptor) ? kDescriptorCloseOnExec : 0;
             case kSetDescriptorFlags:
                 vfs.SetCloseOnExec(descriptor, (frame.arguments[2] & kDescriptorCloseOnExec) != 0);
@@ -1156,6 +1266,8 @@ void BindAndroidFileSyscalls(A32SyscallDispatcher& dispatcher, VirtualFileSystem
             }
             default: return -kLinuxEnosys;
             }
+        } catch (const memory::MemoryFault&) {
+            return -14;
         } catch (const VfsError& error) {
             return -error.ErrorNumber();
         }
@@ -1348,6 +1460,8 @@ void BindAndroidFileSyscalls(A32SyscallDispatcher& dispatcher, VirtualFileSystem
             return -error.ErrorNumber();
         }
     });
+    BindAndroidInotifySyscalls(dispatcher, vfs, address_space);
+    BindAndroidDescriptorIoctlSyscalls(dispatcher, vfs, address_space);
     BindAndroidPollSyscalls(
         dispatcher, vfs, address_space,
         [diagnostic](const std::int32_t descriptor) -> std::optional<GuestPollEndpointAccess> {

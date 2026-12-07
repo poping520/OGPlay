@@ -27,6 +27,11 @@ guest device/inode 与共享属性；调用方不得据此访问实现账本。
   值快照：默认总量 1 GiB、空闲 512 MiB，缓存缺省 total/4。64 位字节查询与 proc
   格式共享同一值对象；验证、进程所有权和发布只在 integration 装配，不采样宿主内存。
 
+- `guest_inotify_limits.h` 集中定义进程内 inotify 实例/watch/队列上限，供 VFS 准入与 integration procfs 同源消费。
+
+- GuestResourceLimits 是模拟 API19 手机的 16 项 rlimit 常量（内核 3.4 默认、init.rc nice 40、
+  NOFILE 1024/4096），带 `/proc/<pid>/limits` 名称与单位；`ugetrlimit` 与 procfs 共用，不采样宿主。
+
 - GuestProcessMemorySnapshot 独立表达 API19 进程 KiB 七列、三类及明细，保留注入/虚拟
   提交来源；不是系统 availMem 或宿主 RSS。校验和计账模型在 integration 实现。
 

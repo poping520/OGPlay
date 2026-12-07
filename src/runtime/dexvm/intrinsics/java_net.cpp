@@ -22,8 +22,6 @@
 #include <span>
 #include <string_view>
 
-#include <boost/url/encode.hpp>
-#include <boost/url/grammar/lut_chars.hpp>
 #include <boost/url/pct_string_view.hpp>
 
 #include "ogplay/base/text.h"
@@ -166,10 +164,6 @@ void WaitForPipe(IntrinsicContext& call, const VmObjectRef descriptor, const boo
                   VmValue::Long(info.modified_millis / 1000), VmValue::Long(0), VmValue::Long(4096),
                   VmValue::Long(static_cast<std::int64_t>((info.size + 511U) / 512U))});
     return result;
-}
-
-IntrinsicHandler NoopVoid() {
-    return [](IntrinsicContext&) { return VmValue::Void(); };
 }
 
 struct ParsedUri final {
@@ -703,123 +697,6 @@ IntrinsicClassDecl Declare_org_ogplay_io_ClasspathURLConnection_Class(const Core
         connect(context);
         return VmValue::Ref(IntrinsicCall(context).GetRef(input));
     });
-    return std::move(builder).Build();
-}
-
-constexpr boost::urls::grammar::lut_chars kFormUrlEncodedSafe{
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-*_"};
-
-void RequireUtf8Charset(IntrinsicCall& call, const std::size_t argument) {
-    auto charset = call.Vm().StringUtf8(call.NonNullRef(argument, "charsetName"));
-    for (auto& byte : charset) {
-        byte = static_cast<char>(std::toupper(static_cast<unsigned char>(byte)));
-    }
-    if (charset != "UTF-8" && charset != "UTF8") {
-        throw VmJavaThrow{"Ljava/io/UnsupportedEncodingException;", charset};
-    }
-}
-
-[[nodiscard]] std::u16string Utf8ToUtf16Replacing(const std::string_view input) {
-    std::u16string result;
-    result.reserve(input.size());
-    for (std::size_t index = 0; index < input.size();) {
-        const auto first = static_cast<std::uint8_t>(input[index]);
-        std::uint32_t code_point{};
-        std::size_t count{};
-        if (first <= 0x7fU) {
-            code_point = first;
-            count = 1U;
-        } else if (first >= 0xc2U && first <= 0xdfU) {
-            code_point = first & 0x1fU;
-            count = 2U;
-        } else if (first >= 0xe0U && first <= 0xefU) {
-            code_point = first & 0x0fU;
-            count = 3U;
-        } else if (first >= 0xf0U && first <= 0xf4U) {
-            code_point = first & 0x07U;
-            count = 4U;
-        }
-        bool valid = count != 0U && count <= input.size() - index;
-        for (std::size_t offset = 1U; valid && offset < count; ++offset) {
-            const auto byte = static_cast<std::uint8_t>(input[index + offset]);
-            if ((byte & 0xc0U) != 0x80U) {
-                valid = false;
-            } else {
-                code_point = (code_point << 6U) | (byte & 0x3fU);
-            }
-        }
-        const auto minimum = count == 2U ? 0x80U : count == 3U ? 0x800U : count == 4U ? 0x10000U : 0U;
-        valid = valid && code_point >= minimum && code_point <= 0x10ffffU &&
-                !(code_point >= 0xd800U && code_point <= 0xdfffU);
-        if (!valid) {
-            result.push_back(u'\ufffd');
-            ++index;
-            continue;
-        }
-        if (code_point <= 0xffffU) {
-            result.push_back(static_cast<char16_t>(code_point));
-        } else {
-            code_point -= 0x10000U;
-            result.push_back(static_cast<char16_t>(0xd800U + (code_point >> 10U)));
-            result.push_back(static_cast<char16_t>(0xdc00U + (code_point & 0x3ffU)));
-        }
-        index += count;
-    }
-    return result;
-}
-
-[[nodiscard]] VmObjectRef FormEncode(IntrinsicCall& call, const VmObjectRef input) {
-    const auto units = call.Vm().Model().StringChars(input);
-    const auto utf8 = base::Utf16ToUtf8(std::span{units}, base::InvalidUtf16Policy::replace, '?');
-    if (!utf8.has_value()) {
-        throw VmJavaThrow{"Ljava/lang/IllegalArgumentException;", "invalid UTF-16 input"};
-    }
-    boost::urls::encoding_opts options;
-    options.space_as_plus = true;
-    return call.Vm().NewStringUtf8(boost::urls::encode(*utf8, kFormUrlEncodedSafe, options));
-}
-
-[[nodiscard]] VmObjectRef FormDecode(IntrinsicCall& call, const VmObjectRef input) {
-    const auto units = call.Vm().Model().StringChars(input);
-    if (std::find(units.begin(), units.end(), u'%') == units.end() &&
-        std::find(units.begin(), units.end(), u'+') == units.end()) {
-        return input;
-    }
-    const auto encoded = base::Utf16ToUtf8(std::span{units}, base::InvalidUtf16Policy::replace, '?');
-    if (!encoded.has_value()) {
-        throw VmJavaThrow{"Ljava/lang/IllegalArgumentException;", "invalid UTF-16 input"};
-    }
-    const auto parsed = boost::urls::make_pct_string_view(*encoded);
-    if (!parsed.has_value()) {
-        throw VmJavaThrow{"Ljava/lang/IllegalArgumentException;", "invalid percent escape"};
-    }
-    boost::urls::encoding_opts options;
-    options.space_as_plus = true;
-    return call.Vm().Model().NewString(Utf8ToUtf16Replacing(parsed->decode(options)));
-}
-
-IntrinsicHandler FormCodec(const bool encode, const bool named_charset) {
-    return [encode, named_charset](IntrinsicContext& context) {
-        IntrinsicCall call(context);
-        const auto input = call.NonNullRef(0, "input");
-        if (named_charset) RequireUtf8Charset(call, 1U);
-        return VmValue::Ref(encode ? FormEncode(call, input) : FormDecode(call, input));
-    };
-}
-
-IntrinsicClassDecl Declare_java_net_URLEncoder_Class() {
-    auto builder = IntrinsicClassBuilder::Class("Ljava/net/URLEncoder;", "Ljava/lang/Object;");
-    builder.Constructor("()V", NoopVoid(), kAccPrivate);
-    builder.StaticMethod("encode", "(Ljava/lang/String;)Ljava/lang/String;", FormCodec(true, false));
-    builder.StaticMethod("encode", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", FormCodec(true, true));
-    return std::move(builder).Build();
-}
-
-IntrinsicClassDecl Declare_java_net_URLDecoder_Class() {
-    auto builder = IntrinsicClassBuilder::Class("Ljava/net/URLDecoder;", "Ljava/lang/Object;");
-    builder.Constructor("()V", NoopVoid());
-    builder.StaticMethod("decode", "(Ljava/lang/String;)Ljava/lang/String;", FormCodec(false, false));
-    builder.StaticMethod("decode", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", FormCodec(false, true));
     return std::move(builder).Build();
 }
 
@@ -2394,8 +2271,6 @@ void AppendJavaNetPlatform(std::vector<IntrinsicClassDecl>& catalog, const CoreI
     catalog.push_back(std::move(connection.declaration));
     catalog.push_back(
         Declare_org_ogplay_io_ClasspathURLConnection_Class(services, connection.url, connection.connected));
-    catalog.push_back(Declare_java_net_URLEncoder_Class());
-    catalog.push_back(Declare_java_net_URLDecoder_Class());
     AppendAddressNatives(catalog, services);
     // IoBridge.closeSocket wakes threads blocked on the descriptor. Closing a
     // guest socket already fails its blocked operations, so nothing else is owed.

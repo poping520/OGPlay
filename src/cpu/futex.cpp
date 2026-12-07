@@ -4,6 +4,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <chrono>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -19,13 +20,37 @@ void ValidateAddress(const memory::GuestAddress address) {
     }
 }
 
+struct Waiter final {
+    FutexWaiterSnapshot detail;
+    std::condition_variable wake;
+    bool woken{};
+};
+
 struct WaitQueue final {
     std::mutex mutex;
-    std::condition_variable wake;
-    std::size_t waiters{};
-    std::size_t wake_tokens{};
+    std::list<Waiter*> pending;
+    // Keep selected stack nodes visible to diagnostics until Wait returns.
+    std::list<Waiter*> woken;
     std::uint64_t wake_count{};
-    std::vector<FutexWaiterSnapshot> waiter_details;
+
+    std::size_t WakeQueued(const std::size_t maximum_count) {
+        const auto count = std::min(maximum_count, pending.size());
+        for (std::size_t index = 0; index < count; ++index) {
+            auto* waiter = pending.front();
+            woken.splice(woken.end(), pending, pending.begin());
+            waiter->woken = true;
+            waiter->wake.notify_one();
+        }
+        wake_count += count;
+        return count;
+    }
+
+    void NotifyWaiters() {
+        for (auto* waiter : pending)
+            waiter->wake.notify_one();
+        for (auto* waiter : woken)
+            waiter->wake.notify_one();
+    }
 };
 
 [[nodiscard]] std::uint64_t SteadyNowNs() noexcept {
@@ -52,34 +77,38 @@ public:
         }
         const auto is_interrupted = [&] { return interrupted_.load() || (interrupted && interrupted()); };
         if (is_interrupted()) return FutexWaitResult::interrupted;
-        ++queue->waiters;
-        queue->waiter_details.push_back(
-            {thread_id, expected, timeout.has_value(), SteadyNowNs()});
+        Waiter waiter;
+        waiter.detail = {thread_id, expected, timeout.has_value(), SteadyNowNs()};
+        const auto position = queue->pending.insert(queue->pending.end(), &waiter);
         const auto remove_waiter = [&] {
-            const auto found = std::ranges::find(
-                queue->waiter_details, thread_id,
-                &FutexWaiterSnapshot::thread_id);
-            if (found != queue->waiter_details.end()) {
-                queue->waiter_details.erase(found);
+            auto& nodes = waiter.woken ? queue->woken : queue->pending;
+            nodes.erase(position);
+        };
+        const auto ready = [&] { return is_interrupted() || waiter.woken; };
+        FutexWaitResult result;
+        try {
+            if (timeout.has_value()) {
+                static_cast<void>(waiter.wake.wait_for(lock, *timeout, ready));
+            } else {
+                waiter.wake.wait(lock, ready);
             }
-            --queue->waiters;
-        };
-        const auto ready = [&] {
-            return is_interrupted() || queue->wake_tokens != 0;
-        };
-        if (timeout.has_value() &&
-            !queue->wake.wait_for(lock, *timeout, ready)) {
+            // Failure cleanup wins first. A counted wake then wins over predicate
+            // interruption and timeout, so a successful WAKE cannot be lost.
+            if (interrupted_.load()) {
+                result = FutexWaitResult::interrupted_after_wait;
+            } else if (waiter.woken) {
+                result = FutexWaitResult::awoken;
+            } else if (interrupted && interrupted()) {
+                result = FutexWaitResult::interrupted_after_wait;
+            } else {
+                result = FutexWaitResult::timed_out;
+            }
+        } catch (...) {
             remove_waiter();
-            return FutexWaitResult::timed_out;
+            throw;
         }
-        if (!timeout.has_value()) queue->wake.wait(lock, ready);
-        if (interrupted_.load() || (is_interrupted() && queue->wake_tokens == 0)) {
-            remove_waiter();
-            return FutexWaitResult::interrupted_after_wait;
-        }
-        --queue->wake_tokens;
         remove_waiter();
-        return FutexWaitResult::awoken;
+        return result;
     }
 
     std::size_t Wake(const memory::GuestAddress address,
@@ -89,14 +118,7 @@ public:
         if (!queue || maximum_count == 0) return 0;
         std::scoped_lock lock(queue->mutex);
         if (interrupted_.load()) return 0;
-        const auto available = queue->waiters - queue->wake_tokens;
-        const auto count = std::min(maximum_count, available);
-        queue->wake_tokens += count;
-        queue->wake_count += count;
-        for (std::size_t index = 0; index < count; ++index) {
-            queue->wake.notify_one();
-        }
-        return count;
+        return queue->WakeQueued(maximum_count);
     }
 
     std::size_t WakeAll() {
@@ -111,11 +133,7 @@ public:
         for (const auto& queue : queues) {
             std::scoped_lock lock(queue->mutex);
             if (interrupted_.load()) continue;
-            const auto count = queue->waiters - queue->wake_tokens;
-            queue->wake_tokens += count;
-            queue->wake_count += count;
-            total += count;
-            queue->wake.notify_all();
+            total += queue->WakeQueued(queue->pending.size());
         }
         return total;
     }
@@ -128,7 +146,7 @@ public:
         }
         for (const auto& queue : queues) {
             std::scoped_lock lock(queue->mutex);
-            queue->wake.notify_all();
+            queue->NotifyWaiters();
         }
     }
 
@@ -143,8 +161,8 @@ public:
         std::size_t total{};
         for (const auto& queue : queues) {
             std::scoped_lock lock(queue->mutex);
-            total += queue->waiters;
-            queue->wake.notify_all();
+            total += queue->pending.size() + queue->woken.size();
+            queue->NotifyWaiters();
         }
         return total;
     }
@@ -154,7 +172,7 @@ public:
         const auto queue = Find(address);
         if (!queue) return 0;
         std::scoped_lock lock(queue->mutex);
-        return queue->waiters;
+        return queue->pending.size();
     }
 
     FutexTableSnapshot TrySnapshot() const {
@@ -178,11 +196,14 @@ public:
                 result.complete = false;
                 continue;
             }
-            if (queue->waiter_details.empty() && queue->wake_count == 0U &&
-                queue->wake_tokens == 0U) continue;
-            result.addresses.push_back(
-                {memory::GuestAddress{address}, queue->wake_tokens,
-                 queue->wake_count, queue->waiter_details});
+            if (queue->pending.empty() && queue->wake_count == 0U && queue->woken.empty()) continue;
+            FutexAddressSnapshot snapshot{memory::GuestAddress{address}, queue->woken.size(), queue->wake_count, {}};
+            snapshot.waiters.reserve(queue->pending.size() + queue->woken.size());
+            for (const auto* waiter : queue->pending)
+                snapshot.waiters.push_back(waiter->detail);
+            for (const auto* waiter : queue->woken)
+                snapshot.waiters.push_back(waiter->detail);
+            result.addresses.push_back(std::move(snapshot));
         }
         return result;
     }

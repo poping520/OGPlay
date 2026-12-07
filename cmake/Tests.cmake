@@ -197,6 +197,8 @@ set(OGPLAY_TEST_SOURCES
     tests/runtime/vfs_descriptor_table_tests.cpp
     tests/runtime/virtual_process_tests.cpp
     tests/runtime/vfs_sandbox_tests.cpp
+    tests/runtime/vfs_inotify_tests.cpp
+    tests/runtime/syscall_inotify_tests.cpp
     tests/runtime/vfs_tests.cpp
     tests/frontend/run_apk_vfs_tests.cpp
     tests/loader/apk_tests.cpp

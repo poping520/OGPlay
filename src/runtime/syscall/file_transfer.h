@@ -28,6 +28,14 @@ inline std::int32_t TransferFile(VirtualFileSystem& vfs,
     std::uint32_t completed{};
     try {
         const auto fd = std::bit_cast<std::int32_t>(frame.arguments[0]);
+        if (!write && !offset && vfs.DescriptorObject(fd)) {
+            const auto address = memory::GuestAddress{frame.arguments[1]};
+            auto bytes = std::span(scratch).first(std::min<std::size_t>(count, scratch.size()));
+            if (!bytes.empty()) memory.Validate({address, bytes.size()}, memory::AccessType::write, frame.thread_id);
+            const auto actual = vfs.Read(fd, bytes);
+            if (actual != 0) memory.Write(address, bytes.first(actual), frame.thread_id);
+            return static_cast<std::int32_t>(actual);
+        }
         // Append records must not be split across independent node-locked
         // writes. Large append requests stage once within the shared budget;
         // ordinary positioned/sequential IO keeps its bounded chunk path.

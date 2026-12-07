@@ -140,11 +140,16 @@ Android API 的详细行为以 [dexvm_android](dexvm_android/MODULE.md)为准；
   最多一页（4096 字节，超长名截断）；初始包名由
   DexVM 桥发布，ROM native `Process.setArgV0` 更新同一应用名，ps 共用此来源，无独立名称副本。
   缺 session 时 setArgV0 记账并抛 UnsupportedOperationException。`/proc/<guest PID>` 别名共用这些文件。
+- `/proc/self/limits` 按 Linux 3.4 `proc_pid_limits` 格式输出 `guest_resource_limits.h` 的 API19 rlimit 表，
+  与 `ugetrlimit` 同源；表为常量，不跟随宿主或 setrlimit。
+- `/proc/sys/fs/inotify/max_user_instances|max_user_watches|max_queued_events` 为只读生成文件，
+  按 `guest_inotify_limits.h` 输出十进制值及换行，与 VFS 实际准入及队列上限同源；不采样宿主，
+  owner 析构时撤销 provider，已打开快照继续可读。
 - `/proc/self/maps` 为按打开冻结的 guest 地址空间快照，最多 8192 个区间/1 MiB。
   输出实际权限（含 PROT_NONE）；ELF 区间使用与 dladdr 共用的 guest 路径，匿名区间路径为空，
   二者 offset/device/inode 为 0。文件 mmap 经 `GuestMemoryMappings::describe` 提供规范 guest 路径、
   真实字节 offset、guest device/inode 和 s/p 属性；页权限变化处分行并推进 offset。
-  maps/cmdline provider 在 owner 析构前同步撤销，已打开快照由 VFS 继续持有。procfs 的 stat/status 暂缺。
+  maps/cmdline/limits provider 在 owner 析构前同步撤销，已打开快照由 VFS 继续持有。procfs 的 stat/status 暂缺。
 - `MapApplicationArchiveDirectory(path)` 在 APK 挂载后经 VFS 有界扫描 ZIP EOCD，按 API19 ZipFileRO
   从中央目录所在 4096 字节页到 EOF 做真实 PROT_READ/MAP_SHARED 非固定映射，完成后关闭 fd。
   只保留目录尾部映射，不改变 AssetManager 读取路径；缺 EOCD、非法目录或映射失败记账并跳过，
@@ -185,7 +190,8 @@ Android API 的详细行为以 [dexvm_android](dexvm_android/MODULE.md)为准；
   维护唯一 Loading/Loaded/Failed registry：同 loader 幂等、同线程递归返回现有 handle、跨 loader 拒绝、Failed 重试稳定失败。
   record/result 的 canonical_path、soname、模块名与 dladdr/proc maps 的路径保留来源拼写：
   APK 使用 inventory，系统库使用目录规范名，VFS 文件使用节点 spelling；不存在时诊断保留请求拼写。
-  app resolver 只用 selected-ABI inventory，basename 为身份，DT_SONAME 为受检别名；
+  app resolver 只用 selected-ABI inventory，basename 为身份，DT_SONAME 为受检别名
+  （API 19 下与 Virtual SO 同名的 SONAME 不登记别名）；
   DT_NEEDED 可用二者，别名歧义、ET_DYN、依赖/重定位、constructor/JNI version 均受检。
   API 19 动态装载时，带路径的 DT_NEEDED 在精确查询未命中后可按文件名复用进程命名空间中已装载的库。
   静态导入审计没有进程装载历史，仍按精确依赖名解析。

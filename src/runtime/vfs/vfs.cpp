@@ -201,6 +201,7 @@ void VirtualFileSystem::Impl::RegisterGeneratedReadOnly(const std::string_view p
 
 void VirtualFileSystem::Impl::PutFile(const std::string_view path, const std::span<const std::byte> contents,
                                       const bool writable) {
+    const auto notify = InotifyNotify();
     const auto normalized = NormalizePath(path);
     std::scoped_lock lock(mutex_);
     if (files_.contains(normalized)) {
@@ -218,10 +219,12 @@ void VirtualFileSystem::Impl::PutFile(const std::string_view path, const std::sp
     file->canonical_path = normalized;
     file->spelling = PreserveSpelling(normalized, path);
     files_.emplace(normalized, std::move(file));
+    InotifyPathLocked(normalized, 0x100, false, path);
 }
 
 void VirtualFileSystem::Impl::PutReadOnlyFile(const std::string_view path, const std::uint64_t size,
                                               VfsReadAtLoader read_at) {
+    const auto notify = InotifyNotify();
     if (!read_at || size > std::numeric_limits<std::size_t>::max()) {
         throw VfsError(kEinval, "VFS read-only backing is invalid");
     }
@@ -242,6 +245,7 @@ void VirtualFileSystem::Impl::PutReadOnlyFile(const std::string_view path, const
     file->canonical_path = normalized;
     file->spelling = PreserveSpelling(normalized, path);
     files_.emplace(normalized, std::move(file));
+    InotifyPathLocked(normalized, 0x100, false, path);
 }
 
 VfsCharacterDeviceRegistration::~VfsCharacterDeviceRegistration() {
@@ -636,17 +640,22 @@ std::string VirtualFileSystem::Impl::FileSpelling(const std::string_view path) c
 }
 
 std::int32_t VirtualFileSystem::Impl::Open(const std::string_view path, const VfsOpenOptions options) {
+    const auto notify = InotifyNotify();
     if (!options.read && !options.write) {
         throw VfsError(kEinval, "VFS open has no access mode");
     }
     if (options.directory) {
-        if (options.write || options.create || options.truncate || options.non_blocking || options.append) {
+        if (options.write || options.create || options.truncate || options.append) {
             throw VfsError(kEinval, "VFS directory open has file-only options");
         }
-        return OpenDirectory(path, options.large_file, options.no_follow);
+        return OpenDirectory(path, options.large_file, options.no_follow, options.non_blocking);
     }
     std::unique_lock lock(mutex_);
     const auto normalized = ResolveDataPathLocked(path);
+    if (!options.write && !options.create && !options.truncate && !options.append && IsDirectoryLocked(normalized)) {
+        lock.unlock();
+        return OpenDirectory(path, options.large_file, options.no_follow, options.non_blocking);
+    }
     if (normalized == "/") throw VfsError(kEisdir, "VFS root is not a file");
     auto found = files_.find(normalized);
     if (options.create && options.exclusive && (found != files_.end() || IsDirectoryLocked(normalized))) {
@@ -656,7 +665,6 @@ std::int32_t VirtualFileSystem::Impl::Open(const std::string_view path, const Vf
     if (system_partition && (options.write || (options.create && found == files_.end())))
         throw VfsError(kErofs, "read-only VFS system partition");
     if (found == files_.end()) {
-        if (options.non_blocking) throw VfsError(kEinval, "VFS nonblocking IO requires a character device");
         if (!options.create) throw VfsError(kEnoent, "VFS file not found");
         if (IsDirectoryLocked(normalized)) {
             throw VfsError(kEisdir, "VFS path is a directory");
@@ -676,11 +684,10 @@ std::int32_t VirtualFileSystem::Impl::Open(const std::string_view path, const Vf
         found->second->node_id = found->second->inode = node_id;
         found->second->canonical_path = normalized;
         found->second->spelling = std::move(spelling);
+        InotifyPathLocked(normalized, 0x100, false, found->second->spelling);
         MarkOverlayLocked(normalized, *found->second);
         SetNodeSizeDirtyLocked(*found->second, 0, !found->second->overlay_path.empty());
     }
-    if (options.non_blocking && !found->second->character_device)
-        throw VfsError(kEinval, "VFS nonblocking IO requires a character device");
     if (found->second->character_device) {
         if (!found->second->character_device->active) throw VfsError(kEnoent, "VFS character device retired");
         if (!found->second->character_device->options.discard_writes &&
@@ -726,6 +733,7 @@ std::int32_t VirtualFileSystem::Impl::Open(const std::string_view path, const Vf
         lock.lock();
         snapshot->node_id = AllocateNodeIdLocked();
         snapshot->inode = selected_file->inode;
+        snapshot->notify_disabled = true;
         snapshot->canonical_path = normalized;
         selected_file = std::move(snapshot);
     }
@@ -744,6 +752,7 @@ std::int32_t VirtualFileSystem::Impl::Open(const std::string_view path, const Vf
         file->host_backing.reset();
         ++file->generation;
         SetNodeSizeDirtyLocked(*file, 0, file->dirty || !file->overlay_path.empty());
+        InotifyFileLocked(*file, 0x2);
     }
     // Native open/identity checks may block, so never hold the path/FD
     // metadata lock across them. The selected node remains owned.
@@ -763,6 +772,7 @@ std::int32_t VirtualFileSystem::Impl::Open(const std::string_view path, const Vf
     opened->large_file = options.large_file;
     opened->no_follow = options.no_follow;
     opened->host_pin = std::move(host_pin);
+    InotifyOpenLocked(*opened);
     CurrentTableLocked().entries.emplace(descriptor, std::move(opened));
     return descriptor;
 }
@@ -837,6 +847,7 @@ VfsPipeDescriptors VirtualFileSystem::Impl::CreatePipe(const bool non_blocking) 
 }
 
 std::size_t VirtualFileSystem::Impl::Read(const std::int32_t descriptor, const std::span<std::byte> destination) {
+    const auto notify = InotifyNotify();
     std::shared_ptr<OpenFile> open;
     std::vector<std::shared_ptr<const std::function<void()>>> mapped;
     {
@@ -896,11 +907,13 @@ std::size_t VirtualFileSystem::Impl::Read(const std::int32_t descriptor, const s
         }
     }
     open->offset += count;
+    if (count != 0) InotifyAccess(*file);
     return count;
 }
 
 std::size_t VirtualFileSystem::Impl::ReadAt(const std::int32_t descriptor, const std::uint64_t offset,
                                             const std::span<std::byte> destination) {
+    const auto notify = InotifyNotify();
     std::shared_ptr<OpenFile> open;
     std::vector<std::shared_ptr<const std::function<void()>>> mapped;
     {
@@ -927,6 +940,7 @@ std::size_t VirtualFileSystem::Impl::ReadAt(const std::int32_t descriptor, const
             if (got != count) {
                 throw VfsError(kEio, "VFS backing was truncated");
             }
+            InotifyAccess(*file);
             return got;
         } catch (const VfsError&) {
             throw;
@@ -937,10 +951,12 @@ std::size_t VirtualFileSystem::Impl::ReadAt(const std::int32_t descriptor, const
     Materialize(*file);
     using Difference = std::vector<std::byte>::difference_type;
     std::copy_n(file->contents.begin() + static_cast<Difference>(offset), count, destination.begin());
+    InotifyAccess(*file);
     return count;
 }
 
 std::size_t VirtualFileSystem::Impl::Write(const std::int32_t descriptor, const std::span<const std::byte> source) {
+    const auto notify = InotifyNotify();
     std::shared_ptr<OpenFile> open;
     {
         std::scoped_lock lock(mutex_);
@@ -1003,12 +1019,14 @@ std::size_t VirtualFileSystem::Impl::Write(const std::int32_t descriptor, const 
         ++file->generation;
         open->offset = end;
         SetNodeSizeDirtyLocked(*file, file->contents.size(), file->dirty || !file->overlay_path.empty());
+        InotifyFileLocked(*file, 0x2);
     }
     return source.size();
 }
 
 std::size_t VirtualFileSystem::Impl::WriteAt(const std::int32_t descriptor, const std::uint64_t requested_offset,
                                              const std::span<const std::byte> source) {
+    const auto notify = InotifyNotify();
     std::shared_ptr<OpenFile> open;
     {
         std::scoped_lock lock(mutex_);
@@ -1056,6 +1074,7 @@ std::size_t VirtualFileSystem::Impl::WriteAt(const std::int32_t descriptor, cons
         std::copy(source.begin(), source.end(), file->contents.begin() + static_cast<Difference>(offset));
         ++file->generation;
         SetNodeSizeDirtyLocked(*file, file->contents.size(), file->dirty || !file->overlay_path.empty());
+        InotifyFileLocked(*file, 0x2);
     }
     return source.size();
 }
@@ -1592,7 +1611,7 @@ std::function<bool()> VirtualFileSystem::Impl::ThreadInterrupt() const {
 }
 
 std::int32_t VirtualFileSystem::Impl::OpenObject(std::shared_ptr<VfsDescriptorObject> object,
-                                                 const VfsOpenStatus status) {
+                                                 const VfsOpenStatus status, const bool close_on_exec) {
     if (!object) throw VfsError(kEinval, "VFS descriptor object is empty");
     std::scoped_lock lock(mutex_);
     auto node = std::make_shared<File>(File{{}, 0, {}, {}, true, VfsSource::runtime, false, {}});
@@ -1603,6 +1622,7 @@ std::int32_t VirtualFileSystem::Impl::OpenObject(std::shared_ptr<VfsDescriptorOb
     open->object_pin = std::make_unique<ObjectPin>(std::move(object));
     const auto descriptor = AllocateDescriptor();
     CurrentTableLocked().entries.emplace(descriptor, std::move(open));
+    if (close_on_exec) CurrentTableLocked().close_on_exec.insert(descriptor);
     return descriptor;
 }
 

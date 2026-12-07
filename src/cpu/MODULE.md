@@ -54,19 +54,23 @@
   覆盖 CPU 构造、初始 SetState、执行与最终 GetState，保存原异常后在 record 锁外调用；
   回调次生异常不得替换首错，析构 join 不持有线程注册锁。
 - `FutexTable`：以 32 位对齐 guest 地址为键，提供比较等待、精确 WAKE N、普通全局唤醒和
-  失败清理所需的 sticky `InterruptAll`；中断会唤醒当前 waiter，并让之后的匹配等待立即
+  失败清理所需的 sticky `InterruptAll`。每个栈上 waiter 节点有独立条件变量，按 FIFO 入队；
+  WAKE N/WakeAll 只选中调用时已排队的节点，后到 waiter 不会抢走唤醒。返回判定依次为
+  sticky 中断、已选中唤醒、谓词中断、超时；已计数的唤醒优先于超时与谓词中断。
+  `WaiterCount` 只统计尚未选中的排队节点。sticky 中断会唤醒当前 waiter，并让之后的匹配等待立即
   返回 interrupted。M2 syscall 层负责把 interrupted 映射为 `-EINTR`，并把统一 Clock
-  超时语义装配到该无超时核心。
-- `FutexTable::Wait` 可接收显式中断谓词；`NotifyWaiters` 只唤醒谓词检查，不发放 WAKE
-  token、不设置全局 sticky interrupt，用于上层定向信号。谓词不得反向等待 futex 锁。
+  超时语义装配到该等待核心。
+- `FutexTable::Wait` 可接收显式中断谓词；`NotifyWaiters` 只通知谓词检查，不标记节点已唤醒、
+  不增加 wake_count，也不设置全局 sticky interrupt，用于上层定向信号。谓词不得反向等待 futex 锁。
 - `FutexTable::TrySnapshot`：以短 `try_lock` 复制 waiter、expected、等待开始时间、wake
-  token/count；锁忙时返回 `complete=false`，不阻塞诊断线程，也不推断 owner 或死锁环。
+  count 与已唤醒未返回数（保留 `wake_tokens` 字段名）；明细包含两类节点。锁忙时返回
+  `complete=false`，不阻塞诊断线程，也不推断 owner 或死锁环。
 - 解释器保留为确定性参考/单步后端，后续按诊断需求扩展指令覆盖。
 
 ## 不变量
 
 - 每个 guest 线程拥有独立执行上下文。
-- 普通全局 futex 唤醒只释放调用时已经等待的线程，不改变 guest 值，也不让后续等待伪成功；
+- 精确 WAKE N 与普通全局 futex 唤醒只释放调用时已经等待的线程，不改变 guest 值，也不让后续等待伪成功；
   失败中断一旦发布不得复位，当前及未来匹配等待必须明确返回 interrupted。
 - 内存失败产生 Fault，不得返回零；CPU 只调用无上层语义的显式 HostCallHook。
 - 数据访问故障在该指令处停止，块内后续指令不执行，停止 PC 为该指令。只有起点位于可写可执行页

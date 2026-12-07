@@ -499,13 +499,26 @@ TEST_CASE("ELF32 load plan rejects unsafe bias entry and permissions") {
                             image, ogplay::memory::GuestAddress{0x20000}, 0x1000)),
                         ogplay::loader::ElfError);
     }
-    SUBCASE("entry is outside executable load") {
+    SUBCASE("executable entry is outside executable load") {
         auto bytes = ValidElf();
+        Put16(bytes, 16, 2);
         Put32(bytes, 24, 0x20000);
         const auto image = ogplay::loader::ParseElf32Arm(bytes);
-        CHECK_THROWS_AS(static_cast<void>(ogplay::loader::BuildElf32LoadPlan(
-                            image, ogplay::memory::GuestAddress{0x20000}, 0x1000)),
-                        ogplay::loader::ElfError);
+        CHECK_THROWS_WITH_AS(
+            static_cast<void>(ogplay::loader::BuildElf32LoadPlan(image, ogplay::memory::GuestAddress{0}, 0x1000)),
+            "ELF entry is not inside an executable PT_LOAD", ogplay::loader::ElfError);
+    }
+}
+
+TEST_CASE("ELF32 load plan ignores a shared object entry outside its code") {
+    // The bionic linker never reads e_entry of ET_DYN (Apportable libraries carry a stale one).
+    for (const std::uint32_t entry : {0x20000U, 0xfffffff0U}) {
+        auto bytes = ValidElf();
+        Put32(bytes, 24, entry);
+        const auto image = ogplay::loader::ParseElf32Arm(bytes);
+        const auto plan = ogplay::loader::BuildElf32LoadPlan(image, ogplay::memory::GuestAddress{0x20000}, 0x1000);
+        CHECK_FALSE(plan.entry.has_value());
+        CHECK_FALSE(plan.regions.empty());
     }
 }
 

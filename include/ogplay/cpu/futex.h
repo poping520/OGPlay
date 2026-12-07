@@ -29,6 +29,7 @@ struct FutexWaiterSnapshot final {
 
 struct FutexAddressSnapshot final {
     memory::GuestAddress address;
+    // Selected (woken) waiter nodes whose Wait call has not yet returned.
     std::size_t wake_tokens{};
     std::uint64_t wake_count{};
     std::vector<FutexWaiterSnapshot> waiters;
@@ -59,6 +60,7 @@ public:
     [[nodiscard]] std::size_t WakeAll();
     void NotifyWaiters();
     [[nodiscard]] std::size_t InterruptAll();
+    // Queued, unselected waiters only; WAKE removes selected nodes immediately.
     [[nodiscard]] std::size_t WaiterCount(memory::GuestAddress address) const;
     // Never waits for a lock held by a stalled guest. Busy queues are omitted
     // and complete=false records the partial result.

@@ -1,4 +1,6 @@
 #include "ogplay/runtime/common/guest_address_layout.h"
+#include "ogplay/runtime/common/guest_resource_limits.h"
+#include "ogplay/runtime/common/guest_inotify_limits.h"
 #include "ogplay/runtime/integration/java_payload_provider.h"
 #include "ogplay/runtime/integration/android_guest_call_session.h"
 #include "ogplay/hal/host_network.h"
@@ -69,6 +71,39 @@ constexpr std::uint32_t kOpenSlesCallbackAllocationSlot = kDexVmThreadMaximum - 
 // (including the OpenSL callback), clone(2) threads and nested guest calls.
 // Inline exclusives scan only up to the processors' high-water mark.
 constexpr std::size_t kGuestProcessorMaximum = 512U;
+
+// Linux 3.4 proc_pid_limits: "%-25s %-20s %-20s %-10s\n" header, then one
+// line per rlimit with "unlimited" for RLIM_INFINITY.
+[[nodiscard]] std::vector<std::byte> ProcLimitsText() {
+    std::string text;
+    const auto pad = [&text](const std::string_view value, const std::size_t width) {
+        text += value;
+        if (value.size() < width) text.append(width - value.size(), ' ');
+    };
+    const auto value_text = [](const std::uint32_t value) {
+        return value == kGuestRlimInfinity ? std::string("unlimited") : std::to_string(value);
+    };
+    pad("Limit", 25);
+    text += ' ';
+    pad("Soft Limit", 20);
+    text += ' ';
+    pad("Hard Limit", 20);
+    text += ' ';
+    pad("Units", 10);
+    text += '\n';
+    for (const auto& limit : kGuestResourceLimits) {
+        pad(limit.name, 25);
+        text += ' ';
+        pad(value_text(limit.soft), 20);
+        text += ' ';
+        pad(value_text(limit.hard), 20);
+        text += ' ';
+        if (!limit.unit.empty()) pad(limit.unit, 10);
+        text += '\n';
+    }
+    const auto bytes = std::as_bytes(std::span{text.data(), text.size()});
+    return {bytes.begin(), bytes.end()};
+}
 
 [[nodiscard]] memory::AddressSpace MakeProcessAddressSpace() {
     memory::AddressSpace space;
@@ -804,6 +839,16 @@ public:
             const auto bytes = std::as_bytes(std::span{name.data(), name.size()});
             return std::vector<std::byte>{bytes.begin(), bytes.end()};
         });
+        proc_limits_ = filesystem_->RegisterGeneratedReadOnly("/proc/self/limits", kApi19MmapPageSize,
+                                                              [] { return ProcLimitsText(); });
+        for (const auto& limit : kGuestInotifyLimits) {
+            proc_inotify_.push_back(filesystem_->RegisterGeneratedReadOnly(
+                "/proc/sys/fs/inotify/" + std::string(limit.name), 32, [value = limit.value] {
+                    const auto text = std::to_string(value) + "\n";
+                    const auto bytes = std::as_bytes(std::span{text.data(), text.size()});
+                    return std::vector<std::byte>(bytes.begin(), bytes.end());
+                }));
+        }
         const auto proc_pid = "/proc/" + std::to_string(kGuestProcessId);
         if (filesystem_->CanonicalPath(proc_pid) != "/proc/self") filesystem_->AddPathAlias(proc_pid, "/proc/self");
         BindAndroidGuestJavaAudioHandlers(invocations_, sound_pool_,
@@ -987,6 +1032,8 @@ public:
     }
 
     ~Impl() {
+        proc_inotify_.clear();
+        proc_limits_.reset();
         proc_cmdline_.reset();
         proc_maps_.reset();
         if (diagnostics_) diagnostics_->SetFutexProvider({});
@@ -2955,6 +3002,8 @@ private:
     // including constructor failure. Callback captures only the address space.
     std::unique_ptr<VfsGeneratedFileRegistration> proc_maps_;
     std::unique_ptr<VfsGeneratedFileRegistration> proc_cmdline_;
+    std::unique_ptr<VfsGeneratedFileRegistration> proc_limits_;
+    std::vector<std::unique_ptr<VfsGeneratedFileRegistration>> proc_inotify_;
     std::unique_ptr<VfsCharacterDeviceRegistration> urandom_, random_, zero_, null_;
     GuestCpuEnvironment cpu_environment_;
     GuestMemorySnapshot memory_snapshot_;

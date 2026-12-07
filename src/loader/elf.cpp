@@ -301,6 +301,12 @@ struct FileBackedLocation final {
 [[nodiscard]] std::optional<memory::GuestAddress> ResolveEntry(
     const Elf32Image& image, const memory::GuestAddress load_bias) {
     if (image.entry.Value() == 0) return std::nullopt;
+    // The bionic linker never reads e_entry of a shared object; Apportable
+    // libraries ship a stale value outside their code.
+    const bool shared = image.type == Elf32ImageType::shared_object;
+    if (shared && static_cast<std::uint64_t>(image.entry.Value()) + load_bias.Value() >= (UINT64_C(1) << 32U)) {
+        return std::nullopt;
+    }
     const auto entry = BiasedAddress(image.entry, load_bias, 1,
                                      "ELF entry wraps the address space");
     for (const auto& segment : image.program_headers) {
@@ -315,6 +321,7 @@ struct FileBackedLocation final {
             return memory::GuestAddress{static_cast<std::uint32_t>(entry)};
         }
     }
+    if (shared) return std::nullopt;
     throw ElfError("ELF entry is not inside an executable PT_LOAD");
 }
 

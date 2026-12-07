@@ -184,8 +184,8 @@ Posix.mmap/munmap/msync 经 CoreIntrinsicServices 接入进程的 syscall 映射
   Posix bytes 接口接受 byte[] 或 direct ByteBuffer；定位 IO 使用 VFS ReadAt/WriteAt，
   不移动共享文件位置。
 - socket 族 native（socket/bind/connect/listen/accept/sendto/recvfrom/poll/选项/名字）使用会话
-  `runtime/net` 栈的 guest 描述符；离线时外部地址不可达。form URL codec 用固定 Boost.URL、UTF-8、
-  空格/+ 规则，非法百分号和未支持 charset 抛异常。ROM Conscrypt 的 TLS native 由
+  `runtime/net` 栈的 guest 描述符；离线时外部地址不可达。URLEncoder/URLDecoder 与 UriCodec
+  原样运行 API19 ROM，字符集查找、百分号处理及异常由原版 Java 决定。ROM Conscrypt 的 TLS native 由
   [conscrypt](conscrypt/MODULE.md) 实现，固定宿主 OpenSSL，密文只经注入的 guest socket 栈。
   SAX 保留构造/handler 身份，未支持 parse 明确失败。
 - URL 整类 intrinsic 临时补齐 ROM 的三参、四参、五参 component 构造器，短版本委托五参；

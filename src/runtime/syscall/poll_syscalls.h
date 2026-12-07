@@ -18,6 +18,9 @@ struct GuestPollEndpointAccess final {
 
 using GuestPollEndpointQuery = std::function<std::optional<GuestPollEndpointAccess>(std::int32_t)>;
 
+void BindAndroidDescriptorIoctlSyscalls(A32SyscallDispatcher& dispatcher, VirtualFileSystem& vfs,
+                                        memory::AddressSpace& address_space);
+
 // poll(168) and ppoll(336) over VFS pipes, other VFS descriptors and diagnostic endpoints.
 void BindAndroidPollSyscalls(A32SyscallDispatcher& dispatcher, VirtualFileSystem& vfs,
                              memory::AddressSpace& address_space, GuestPollEndpointQuery endpoints,

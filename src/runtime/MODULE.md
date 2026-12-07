@@ -32,7 +32,7 @@
   显式 HLE 边界。
 - `BindAndroidTimeSyscalls`：将 `clock_gettime/gettimeofday` 绑定到统一 Clock 和受检 guest
   内存；错误 clock ID、溢出和坏指针分别返回 Linux errno。
-- `BindAndroidMemorySyscalls`：实现匿名私有 `mmap2`、`munmap`、`mprotect`、`brk` 与
+- `BindAndroidMemorySyscalls`：实现匿名私有与共享匿名（shmem）`mmap2`、`munmap`、`mprotect`、`brk` 与
   `madvise` 基础 advice；支持 `PROT_NONE` guard page，`MADV_DONTNEED` 确实清零可写
   匿名页，页对齐、地址范围和 W^X 失败均转换为明确 Linux errno。
 - `BindAndroidThreadSyscalls`：把 `futex WAIT/WAKE` 装配到 M1 真线程 FutexTable，支持
@@ -40,7 +40,8 @@
 - `BindAndroidSignalSyscalls`：建立唯一进程信号状态，提供旧/RT action、mask、pending、
   suspend、return 与 tgkill；实际 handler 由目标线程执行，支持边界见
   [syscall 契约](syscall/MODULE.md) 与 [ADR-0079](../../docs/adr/runtime.md#adr-0079)。
-- `BindAndroidProcessSyscalls`：实现 API 23 allocator 使用的 `PR_SET_VMA_ANON_NAME`；
+- `BindAndroidProcessSyscalls`：实现 `uname`、按 `guest_resource_limits.h` 应答的 `ugetrlimit`，
+  以及 API 23 allocator 使用的 `PR_SET_VMA_ANON_NAME`；
   `PROT_NONE` 范围也按映射存在性校验，名称通过显式 sink 进入运行报告而非丢弃。
 - `BindAndroidArmPrivateSyscalls`：将 `__ARM_NR_set_tls` 绑定显式的当前 guest 线程
   pointer setter；未知线程与 setter 失败返回明确 errno。

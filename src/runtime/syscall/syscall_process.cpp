@@ -1,5 +1,7 @@
 #include "ogplay/runtime/syscall/syscall.h"
 
+#include "ogplay/runtime/common/guest_resource_limits.h"
+
 #include <array>
 #include <cstddef>
 #include <cstring>
@@ -51,6 +53,22 @@ void BindAndroidProcessSyscalls(A32SyscallDispatcher& dispatcher, memory::Addres
         if (frame.arguments[0] == 0) return -kEfault;
         try {
             address_space.Write(memory::GuestAddress{frame.arguments[0]}, bytes, frame.thread_id);
+            return 0;
+        } catch (const memory::MemoryFault&) {
+            return -kEfault;
+        } catch (const std::overflow_error&) {
+            return -kEfault;
+        }
+    });
+    dispatcher.Implement(191, [&address_space](const A32SyscallFrame& frame) {
+        if (frame.arguments[0] >= kGuestResourceLimits.size()) return -kEinval;
+        if (frame.arguments[1] == 0) return -kEfault;
+        const auto& limit = kGuestResourceLimits[frame.arguments[0]];
+        const std::array<std::uint32_t, 2> value{limit.soft, limit.hard};
+        std::array<std::byte, 8> bytes{};
+        std::memcpy(bytes.data(), value.data(), bytes.size());
+        try {
+            address_space.Write(memory::GuestAddress{frame.arguments[1]}, bytes, frame.thread_id);
             return 0;
         } catch (const memory::MemoryFault&) {
             return -kEfault;

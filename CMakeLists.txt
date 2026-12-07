@@ -555,6 +555,7 @@ ogplay_add_module(ogplay_runtime Runtime
     src/runtime/syscall/syscall_arm.cpp
     src/runtime/syscall/syscall_bridge.cpp
     src/runtime/syscall/syscall_file_metadata.cpp
+    src/runtime/syscall/syscall_inotify.cpp
     src/runtime/syscall/syscall_poll.cpp
     src/runtime/syscall/syscall_process.cpp
     src/runtime/syscall/syscall_signal.cpp
@@ -568,6 +569,7 @@ ogplay_add_module(ogplay_runtime Runtime
     src/runtime/webview/proxy.cpp
     src/runtime/syscall/syscall_socket.cpp
     src/runtime/vfs/sandbox_store.cpp
+    src/runtime/vfs/vfs_inotify.cpp
     src/runtime/vfs/vfs.cpp
     src/runtime/vfs/host_file_backing.cpp
     src/runtime/vfs/vfs_sandbox.cpp

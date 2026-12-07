@@ -267,6 +267,37 @@ private:
 
 }  // namespace
 
+void BindAndroidDescriptorIoctlSyscalls(A32SyscallDispatcher& dispatcher, VirtualFileSystem& vfs,
+                                        memory::AddressSpace& address_space) {
+    dispatcher.Implement(54, [&vfs, &address_space](const A32SyscallFrame& frame) -> std::int32_t {
+        const auto fd = std::bit_cast<std::int32_t>(frame.arguments[0]);
+        try {
+            if (frame.arguments[1] == 0x541b) {
+                const auto available = vfs.PipeBuffered(fd);
+                if (!available) return vfs.DescriptorInfo(fd).is_directory ? -22 : -25;
+                address_space.Write32(memory::GuestAddress{frame.arguments[2]},
+                                      static_cast<std::uint32_t>(std::min<std::size_t>(*available, 0x7fffffffU)),
+                                      frame.thread_id);
+                return 0;
+            }
+            if (frame.arguments[1] == 0x5421) {
+                const auto value = address_space.Read32(memory::GuestAddress{frame.arguments[2]}, frame.thread_id);
+                vfs.SetNonBlocking(fd, value != 0);
+                return 0;
+            }
+            if (frame.arguments[1] == 0x5401) {
+                static_cast<void>(vfs.DescriptorStatus(fd));
+                return -25;
+            }
+        } catch (const memory::MemoryFault&) {
+            return -14;
+        } catch (const VfsError& error) {
+            return -error.ErrorNumber();
+        }
+        return -38;
+    });
+}
+
 void BindAndroidPollSyscalls(A32SyscallDispatcher& dispatcher, VirtualFileSystem& vfs,
                              memory::AddressSpace& address_space, GuestPollEndpointQuery endpoints,
                              GuestPollWaitHooks hooks) {

@@ -760,6 +760,26 @@ TEST_CASE("native library APK ELF cannot replace a virtual SO") {
     CHECK(fixture.process->ApplicationModuleCount() == 0U);
 }
 
+TEST_CASE("native library API19 ignores an APK SONAME that names a virtual SO") {
+    using namespace ogplay;
+    FixtureProcess fixture;
+    loader::ApkNativeLibraryInventory inventory{
+        {Library("libverde.so", AppElf({"libGLESv2.so", "libGLESv2.so", std::nullopt}))}};
+    const auto selected = loader::SelectApkNativeLibraries(inventory, loader::AndroidArmAbi::armeabi_v7a);
+    runtime::NativeLibraryLoader libraries(*fixture.process, selected, runtime::SelectBionicProfile(19), {});
+
+    const auto verde = libraries.LoadLibrary("verde", 7U);
+    CHECK(verde.initialized_modules == std::vector<std::string>{"libverde.so"});
+    const auto gles = libraries.LoadLibrary("GLESv2", 7U);
+    CHECK(gles.initialized_modules.empty());
+    CHECK(gles.module_index != verde.module_index);
+    CHECK(fixture.process->ApplicationModuleCount() == 1U);
+    const auto symbols = runtime::detail::BuildAndroidBoundarySymbols();
+    const runtime::BionicHleSymbolProvider provider(symbols);
+    CHECK(fixture.process->FindModuleExport(gles.module_index, "glClear") ==
+          *provider.Lookup("libGLESv2.so", "glClear"));
+}
+
 TEST_CASE("native library VFS filenames without SONAME preserve spelling for DT_NEEDED") {
     using namespace ogplay;
     FixtureProcess fixture;

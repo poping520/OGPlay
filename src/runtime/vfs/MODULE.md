@@ -148,9 +148,49 @@ stat/fstat 发布字符设备类型、size=0 和 rdev；目录条目保留 DT_CH
 `/dev/zero` 的 MAP_SHARED 返回 ENOSYS，本次不实现 shmem；`/dev/null` mmap 返回 ENODEV。
 只读设备 write/create/truncate 拒绝；所有设备 ftruncate/unlink/rename/替换拒绝。
 seek 默认 ESPIPE，`/dev/zero` 与 `/dev/null` 按 Linux 返回 0；pread 返回 ESPIPE，lease 返回 ENOTSUP，
-fsync 返回 EINVAL。O_NONBLOCK 仅放行字符设备，reader 自身负责就绪策略；本层不创建
-熵池或等待队列，也不扩展 PipePollEvents 的非 pipe 轮询范围。回调不得递归读/撤销自身。
+fsync 返回 EINVAL。普通文件与目录接受 O_NONBLOCK 并记入打开状态，IO 不受影响（同 Linux）；
+只读目录打开不要求 O_DIRECTORY。字符设备由 reader 自身负责就绪策略；本层不创建熵池或等待队列，
+也不扩展 PipePollEvents 的非 pipe 轮询范围。回调不得递归读/撤销自身。
 随机设备的 HAL 装配与具体策略见 [ADR-0129](https://github.com/poping520/OGPlay/blob/6beee68524f76d4a90e4957c9433171f30784425/docs/adr/runtime.md#adr-0129)。
+
+## 进程内 inotify
+
+`OpenInotify(non_blocking, close_on_exec)` 创建描述符对象，`AddInotifyWatch(fd, path, mask)` 返回
+实例内从 1 递增的 wd，`RemoveInotifyWatch(fd, wd)` 撤销并排队 IN_IGNORED。watch 以会话内
+node/inode 身份关联，文件、目录及其子树 rename 不改变 watch；同实例同节点替换 mask，
+IN_MASK_ADD 合并。路径不存在 ENOENT，缺读权限 EACCES，无事件位 EINVAL，IN_ONLYDIR
+用于非目录 ENOTDIR；无效 fd EBADF，非 inotify fd 或无效 wd EINVAL。VFS 尚无符号链接/
+硬链接节点：IN_DONT_FOLLOW 对现有节点无差异，路径别名仍按普通命名空间规则解析；未来
+引入链接节点时须在相同创建/链接数事件入口接入，不在这里另造路径监控。
+
+普通文件 open/read/pread/write/pwrite/truncate 与目录 open/getdents 分别产生 OPEN/ACCESS/
+MODIFY；最后一个共享打开状态退役时按访问方式产生 CLOSE_WRITE/CLOSE_NOWRITE。
+chmod/fchmod/时间设置产生 ATTRIB；创建（含宿主 PutFile/PutReadOnlyFile）给父目录 CREATE。
+unlink/rmdir 给目标 ATTRIB、父目录 DELETE；无链接且最后打开状态退役后才给目标 DELETE_SELF，
+再给 IGNORED 并撤销 watch。覆盖 rename 对旧目标走删除入口；旧/新父目录 MOVED_FROM/TO
+使用同一个非零递增 cookie，源节点 MOVE_SELF。父目录事件携带保留拼写的子名，目录子项带
+ISDIR；对象自身 name 长度为 0。目录 OPEN/ACCESS/CLOSE/元数据事件也带 ISDIR，
+MOVE_SELF/DELETE_SELF/链接数 ATTRIB 按 Linux 3.4 不带 ISDIR。
+
+每条记录为小端 `{s32 wd; u32 mask; u32 cookie; u32 len; char name[len]}`，名字含 NUL 并补零
+到 16 字节倍数；read 只交付完整记录，首条放不下 EINVAL，非阻塞空队列 EAGAIN，阻塞 read
+复用现有 readiness 等待及 VfsIoContext 中断谓词（EINTR）。write 返回 EINVAL。
+相邻完全相同记录合并；每实例队列限 16384 条，超出只追加一次 wd=-1 的 Q_OVERFLOW，
+消费该记录后可再次报告溢出。ONESHOT 首个匹配事件后撤销并排队 IGNORED；EXCL_UNLINK
+抑制已 unlink 子项的后续文件 IO 事件。FIONREAD 返回队列字节数，队列非空为可读，
+poll/select/epoll、dup/fork/cloexec/O_NONBLOCK 均复用描述符对象路径。
+
+`guest_inotify_limits.h` 是 VFS 及 guest procfs 的共享常量表：每 VFS（游戏进程）最多 128 个
+实例（EMFILE）、合计 8192 个 watch（ENOSPC）、每实例 16384 条队列记录。实例最后打开状态
+关闭时撤销全部 watch；外部保留对象引用不会保留 watch 或占用实例额度。
+`VfsDescriptorObject::StatMode` 可覆盖完整 st_mode；inotify 报匿名 inode 的 0600（无 S_IFMT），
+默认仍沿用 socket/epoll 的 S_IFSOCK|0777。
+
+命名空间变更在 VFS 元数据锁内向事件中枢排队，锁序为已有 open/node → VFS → 中枢叶子锁；
+中枢不回调 VFS，read/poll 只取叶子锁。readiness 通知延迟到释放 VFS 锁之后。
+无 watch 时变更事件入口只检查原子标志，不获取中枢锁。不产生共享 mmap 写回、生成文件、
+/proc 文件及字符设备 IO 事件；不监控 OGPlay 进程外对沙盒的修改，不调用宿主目录监控。
+ROM FileObserver native 与 `/proc/self/fd`/readlink 尚未接入。
 
 ## 安装实例存储
 

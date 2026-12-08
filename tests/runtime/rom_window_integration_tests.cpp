@@ -1,5 +1,6 @@
 #include "native_library_fixture.h"
 #include "frontend/game/run_game_vfs.h"
+#include "runtime/integration/dexvm_android/rom_window.h"
 
 #include <algorithm>
 #include <array>
@@ -288,9 +289,20 @@ TEST_CASE("P3 ROM Activity exit takes focus from the dialog before pause and des
         const auto paused = fixture.Read(activity, "paused");
         CHECK(lost > dialog_gained);
         CHECK(lost < paused);
-        CHECK(paused < fixture.Read(activity, "destroyed"));
+        if (finish) {
+            CHECK(paused < fixture.Read(activity, "destroyed"));
+            CHECK(fixture.Windows() == 0);
+        } else {
+            // Host close stops the process without Activity.onDestroy; window records remain hidden.
+            CHECK(fixture.Read(activity, "destroyed") == 0);
+            CHECK(fixture.Windows() == 2);
+            CHECK(fixture.context->activities_stopped_for_shutdown);
+        }
+        const auto windows = TrySnapshotAndroidUi(fixture.app->DexVm().Vm(), *fixture.context);
+        REQUIRE(windows);
+        CHECK_FALSE(windows->focus.has_value());
+        CHECK(fixture.context->rom_windows->system.Layers().empty());
         CHECK(fixture.Read(activity, "lateFocus") == 0);
-        CHECK(fixture.Windows() == 0);
     }
 }
 

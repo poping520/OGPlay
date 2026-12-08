@@ -58,6 +58,12 @@ TEST_CASE("DVM-195 original NativeActivity runs in the existing Java native proc
     using namespace ogplay;
     namespace dx = runtime::dexvm;
     for (const auto backend : ogplay::test::InterpreterBackends()) {
+        bool finish{};
+        SUBCASE("host close stops without onDestroy") {}
+        SUBCASE("guest finish unloads NativeActivity") {
+            finish = true;
+        }
+        CAPTURE(finish);
         OrchestratedApp fixture("android.app.NativeActivity", true, true, {}, {}, true, backend);
         fixture.app->ActivityLifecycle().SetRealtimeVideoClock(false);
         fixture.app->StartApplication();
@@ -178,8 +184,15 @@ TEST_CASE("DVM-195 original NativeActivity runs in the existing Java native proc
         static_cast<void>(call("onWindowFocusChanged", "(Z)V", {dx::VmValue::Int(1)}));
         CHECK(read(trace.Add(4)) == 6);
         CHECK(read(trace.Add(8)) == 1);
+        if (finish) {
+            static_cast<void>(call("finish", "()V"));
+            for (int i = 0; i < 16 && !runtime::SessionExitRequested(*fixture.context); ++i)
+                static_cast<void>(fixture.app->ActivityLifecycle().StepFrame());
+            REQUIRE(runtime::SessionExitRequested(*fixture.context));
+        }
         static_cast<void>(fixture.app->Stop());
-        CHECK(read(trace.Add(4)) == 5);  // healthy Stop runs the foreground onDestroy (ADR-0115 rev. 2026-10-21)
+        // Guest finish unloads NativeActivity (5); host close ends with window destruction (10).
+        CHECK(read(trace.Add(4)) == (finish ? 5 : 10));
         CHECK(fixture.context->native_activity->InputQueuePointer(activity).IsNull());
         CHECK_FALSE(memory.validate(native, 4));
         CHECK_THROWS(static_cast<void>(bridge.FromReference(actual_activity)));

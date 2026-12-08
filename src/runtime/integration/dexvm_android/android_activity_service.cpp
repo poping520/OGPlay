@@ -902,6 +902,14 @@ bool AndroidMainQueueIdle(DexVmAndroidContext& context) {
     return MainQueueIdleLocked(context);
 }
 
+bool AndroidActivitiesStopped(dexvm::Interpreter& vm, const DexVmAndroidContext& context) {
+    const dexvm::VmExecutionLockScope execution(vm.ExecutionLock());
+    return context.rom_activities && context.rom_activities->suspended &&
+           std::ranges::all_of(context.rom_activities->stack, [](const RomActivityState::Record& r) {
+               return r.stopped && !r.stopping && !r.resumed && !r.pausing && !r.launching;
+           });
+}
+
 bool TryBeginAndroidProcessStop(DexVmAndroidContext& context) {
     std::scoped_lock lock(context.scheduler_mutex);
     if (!context.activities_stopped_for_shutdown.load() || !MainQueueIdleLocked(context) || context.AlarmDue() ||

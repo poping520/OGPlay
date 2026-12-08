@@ -1130,6 +1130,7 @@ void QueueAndroidTextEvent(DexVmAndroidContext& context, std::string text, bool 
 void QueueAndroidTextEnter(DexVmAndroidContext& context);
 void QueueAndroidMediaTick(DexVmAndroidContext& context);
 [[nodiscard]] bool AndroidMainQueueIdle(DexVmAndroidContext& context);
+[[nodiscard]] bool AndroidActivitiesStopped(dexvm::Interpreter& vm, const DexVmAndroidContext& context);
 [[nodiscard]] bool TryBeginAndroidProcessStop(DexVmAndroidContext& context);
 void NotifyAndroidScheduler(DexVmAndroidContext& context);
 void AdvanceAndroidClock(DexVmAndroidContext& context, std::int64_t delta_nanos);

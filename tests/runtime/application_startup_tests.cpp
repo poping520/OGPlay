@@ -244,6 +244,9 @@ TEST_CASE("AndroidAppProcess starts a manifest launcher without preloading app E
 TEST_CASE("Android app process registers the last Activity theme and preserves alias snapshots") {
     using namespace ogplay;
     runtime::VirtualFileSystem filesystem;
+    const auto framework = test::resources::ReadSource(std::filesystem::path(OGPLAY_SOURCE_DIR) /
+                                                       "data/android/19/framework/framework-res.apk");
+    filesystem.PutFile("/system/framework/framework-res.apk", framework.bytes, false);
     base::CapabilityLedger ledger;
     base::Logger logger;
     const auto libc = LibcElf();

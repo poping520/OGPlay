@@ -166,12 +166,22 @@ LifecycleFrameState DexActivityLifecycle::Start() {
 LifecycleFrameState DexActivityLifecycle::Suspend() {
     if (state_ != LifecycleRunState::running || suspended_) Fail("Activity lifecycle cannot suspend");
     CancelInput();
+    const auto deadline = hal::Clock::SteadyTimestampNs() + kCallbackBudgetNs;
     runtime::QueueAndroidActivityRequest(*bindings_.context, {ActivityRequest::Kind::suspend, {}, {}});
-    AwaitIdle(kCallbackBudgetNs);
-    // The visibility change can leave a traversal behind a sync barrier.
-    runtime::QueueAndroidDisplayFrame(bindings_.bridge->Vm().ExecutionLock(), *bindings_.context);
-    runtime::AdvanceEglSwapPacer(*bindings_.context);
-    AwaitIdle(kCallbackBudgetNs);
+    const auto await_idle = [&] {
+        const auto now = hal::Clock::SteadyTimestampNs();
+        if (now >= deadline) Fail("ROM Activity suspend exceeded its Clock deadline");
+        AwaitIdle(deadline - now);
+    };
+    do {
+        await_idle();
+        // A polling queue can still have stop messages behind a traversal barrier.
+        // Advance the unified clock and deliver vsync until ROM acknowledges every stop.
+        runtime::AdvanceAndroidFrameClock(*bindings_.context, kNanosPerFrame);
+        runtime::QueueAndroidDisplayFrame(bindings_.bridge->Vm().ExecutionLock(), *bindings_.context);
+        runtime::AdvanceEglSwapPacer(*bindings_.context);
+        await_idle();
+    } while (!runtime::AndroidActivitiesStopped(bindings_.bridge->Vm(), *bindings_.context));
     suspended_ = true;
     if (bindings_.flush_persistent_state) bindings_.flush_persistent_state();
     return State();

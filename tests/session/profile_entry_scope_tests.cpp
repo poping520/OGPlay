@@ -911,8 +911,9 @@ TEST_CASE("IntentFilter retains API19 data authority metadata") {
     };
     const auto wildcard = vm.interpreter.NewStringUtf8("*.example.com");
     const auto plain = vm.interpreter.NewStringUtf8("example.org");
-    const auto port = vm.interpreter.NewStringUtf8("+443");
-    REQUIRE_FALSE(add(first, wildcard, port).exception.IsValid());
+    const auto port = vm.interpreter.NewStringUtf8("443");
+    const auto first_outcome = add(first, wildcard, port);
+    REQUIRE_MESSAGE(!first_outcome.exception.IsValid(), first_outcome.exception_message);
     REQUIRE_FALSE(add(first, wildcard, port).exception.IsValid());
     REQUIRE_FALSE(add(second, plain, VmObjectRef{}).exception.IsValid());
 
@@ -939,10 +940,13 @@ TEST_CASE("IntentFilter retains API19 data authority metadata") {
     auto outcome = add(first, VmObjectRef{}, VmObjectRef{});
     REQUIRE(outcome.exception.IsValid());
     CHECK(vm.linker.Class(outcome.exception_class).descriptor == "Ljava/lang/NullPointerException;");
-    for (const char* invalid : {"443x", "2147483648", "-2147483649"}) {
+    // API19 AuthorityEntry uses ROM Integer.parseInt, which rejects a leading plus.
+    for (const char* invalid : {"+443", "443x", "2147483648", "-2147483649"}) {
+        CAPTURE(invalid);
         outcome = add(first, plain, vm.interpreter.NewStringUtf8(invalid));
         REQUIRE(outcome.exception.IsValid());
         CHECK(vm.linker.Class(outcome.exception_class).descriptor == "Ljava/lang/NumberFormatException;");
+        CHECK(outcome.exception_message == "Invalid int: \"" + std::string(invalid) + "\"");
     }
 }
 

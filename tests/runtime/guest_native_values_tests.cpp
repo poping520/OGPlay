@@ -231,8 +231,7 @@ void CheckPlatformPropertySources(bool load_icu) {
         base::Logger logger;
         std::vector<std::vector<std::byte>> contents;
         std::vector<runtime::BionicModuleSource> libraries;
-        const std::vector<const char*> names{"libc.so",      "libm.so", "libdl.so",
-                                             "libstdc++.so", "libz.so", "libogplay_jni.so"};
+        const std::vector<const char*> names{"libc.so", "libm.so", "libdl.so", "libstdc++.so"};
         for (const auto* name : names) {
             contents.push_back(ReadPayloadBytes(std::string("lib/") + std::string(name)));
             libraries.push_back({name, contents.back()});

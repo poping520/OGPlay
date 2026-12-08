@@ -8,4 +8,7 @@ Loader.cpp/gl_unimplemented 记账、结构化 error 日志、返回确定性零
 GLES2 与 GLES3 delta 共用 libGLESv2.so，GLES1 使用独立目录；EGL image target 的 guest
 identity 转换复用 EGL 对象表。依赖方向和公共契约见父级 boundary MODULE。
 
+[zlib](zlib/MODULE.md) 只在 API19 发布原版公开压缩/校验与 gz ABI，算法归固定宿主 zlib；
+文件与自定义分配器经显式 hooks，不发布内部或 unwind 导出。
+
 验证：catalog generator gates 和 boundary integration。

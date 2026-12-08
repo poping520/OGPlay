@@ -84,8 +84,7 @@ TEST_CASE("DVM-105/169/175-180 crypto and BKS use BootDex and host libcrypto") {
         base::Logger logger;
         std::vector<std::vector<std::byte>> contents;
         std::vector<runtime::BionicModuleSource> libraries;
-        for (const auto name : {"libc.so", "libm.so", "libdl.so", "libstdc++.so", "libz.so", "libcrypto.so",
-                                "libssl.so", "libogplay_jni.so"}) {
+        for (const auto name : {"libc.so", "libm.so", "libdl.so", "libstdc++.so", "libcrypto.so", "libssl.so"}) {
             std::ifstream stream(std::string(OGPLAY_SOURCE_DIR) + "/data/android/19/lib/" + name, std::ios::binary);
             REQUIRE_MESSAGE(stream.good(), name);
             std::vector<char> data{std::istreambuf_iterator<char>(stream), {}};

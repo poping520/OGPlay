@@ -57,6 +57,7 @@
 #include "runtime/boundary/modules/gles3/gles3_module.h"
 #include "runtime/boundary/modules/log/log_exports.h"
 #include "runtime/boundary/modules/log/log_module.h"
+#include "runtime/boundary/modules/zlib/zlib_module.h"
 #include "runtime/boundary/modules/module_catalog.h"
 #include "runtime/boundary/modules/opensles/opensles_module.h"
 #include "runtime/boundary/modules/opensles/opensles_abi.h"
@@ -148,7 +149,8 @@ public:
           log_context_{address_space_,          options.logger,           this,
                        &ServiceRecordFastFault, options.guest_file_owner, options.read_guest_file},
           log_module_(log_context_), open_sles_module_(call_services_, open_sles_mixer_, options.open_sles_callbacks),
-          libc_override_module_(call_services_), libdl_override_module_(call_services_, options.dynamic_link) {
+          zlib_module_(call_services_, options.zlib), libc_override_module_(call_services_),
+          libdl_override_module_(call_services_, options.dynamic_link) {
         graphics_context_.compressed_texture_family = options.compressed_texture_family;
         graphics_context_.logger = options.logger;
         gl_identity_ = {options.gl_vendor, options.gl_renderer};
@@ -663,7 +665,8 @@ private:
         return static_cast<Impl*>(owner)->ReadShaderSources(arguments, thread_id);
     }
 
-    template <typename Module, auto Method, std::size_t ParameterCount, bool Gpu, bool LooperPoll = false>
+    template <typename Module, auto Method, std::size_t ParameterCount, bool Gpu, bool LooperPoll = false,
+              auto FastGate = nullptr>
     void BindExport(const BoundaryModuleDescriptor& module_descriptor, const std::string_view name, Module& module) {
         const auto found = std::find_if(module_descriptor.exports.begin(), module_descriptor.exports.end(),
                                         [&](const auto& export_) { return export_.name == name; });
@@ -674,8 +677,8 @@ private:
         if (slot >= fast_router_.Entries().size() || fast_router_.Entry(slot).invoke != nullptr) {
             throw std::logic_error("boundary hot slot is invalid or already bound");
         }
-        fast_router_.Entry(slot) = {&InvokeBoundaryFast<Module, Method, ParameterCount, Gpu, LooperPoll>, &module,
-                                    &InvokeBoundarySlow<Module, Method>, Gpu};
+        fast_router_.Entry(slot) = {&InvokeBoundaryFast<Module, Method, ParameterCount, Gpu, LooperPoll, FastGate>,
+                                    &module, &InvokeBoundarySlow<Module, Method>, Gpu};
     }
 
     struct ProcForwarder final {
@@ -881,6 +884,12 @@ private:
     BindExport<LogModule, &LogModule::method, count, false>(log, name, log_module_);
         OGPLAY_LOG_BOUNDARY_EXPORTS(OGPLAY_BIND_LOG)
 #undef OGPLAY_BIND_LOG
+        const auto& zlib = require("libz.so");
+#define OGPLAY_BIND_ZLIB(name, id, count, op)                                                                          \
+    BindExport<ZlibModule, &ZlibModule::Invoke<zlib_boundary::Operation::op>, count, false, false,                     \
+               &ZlibModule::CanRunFast<zlib_boundary::Operation::op>>(zlib, name, zlib_module_);
+        OGPLAY_ZLIB_EXPORTS(OGPLAY_BIND_ZLIB)
+#undef OGPLAY_BIND_ZLIB
         const auto& open_sles = require("libOpenSLES.so");
 #define OGPLAY_BIND_OPENSLES(name, id, count, kind, method)                                                            \
     BindExport<OpenSlesModule, &OpenSlesModule::method, count, false>(open_sles, name, open_sles_module_);
@@ -1116,6 +1125,7 @@ private:
     LogModule log_module_;
     audio::OpenSlesPcmMixer open_sles_mixer_;
     OpenSlesModule open_sles_module_;
+    ZlibModule zlib_module_;
     LibcOverrideModule libc_override_module_;
     LibdlOverrideModule libdl_override_module_;
 };

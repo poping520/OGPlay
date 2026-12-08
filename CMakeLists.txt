@@ -351,7 +351,8 @@ include(cmake/Codegen.cmake)
 file(GLOB OGPLAY_DEXVM_INTRINSIC_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/dexvm/intrinsics/*.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/dexvm/intrinsics/conscrypt/*.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/dexvm/intrinsics/icu/*.cpp")
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/dexvm/intrinsics/icu/*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/dexvm/intrinsics/zip/*.cpp")
 file(GLOB OGPLAY_DEXVM_ANDROID_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/integration/dexvm_android/*.cpp")
 add_dependencies(ogplay_gles ogplay_gles_codegen)
@@ -387,6 +388,29 @@ target_compile_definitions(ogplay_sqlite PRIVATE
     SQLITE_THREADSAFE=1 SQLITE_OMIT_LOAD_EXTENSION=1
     SQLITE_DEFAULT_MEMSTATUS=0)
 set_target_properties(ogplay_sqlite PROPERTIES C_EXTENSIONS ON)
+
+add_library(ogplay_zlib STATIC
+    third_party/zlib/adler32.c
+    third_party/zlib/compress.c
+    third_party/zlib/crc32.c
+    third_party/zlib/deflate.c
+    third_party/zlib/infback.c
+    third_party/zlib/inffast.c
+    third_party/zlib/inflate.c
+    third_party/zlib/inftrees.c
+    third_party/zlib/trees.c
+    third_party/zlib/uncompr.c
+    third_party/zlib/zutil.c
+    third_party/zlib/gzlib.c
+    third_party/zlib/gzread.c
+    third_party/zlib/gzwrite.c
+    third_party/zlib/gzclose.c
+    third_party/zlib/ogplay_gz_io.c
+)
+target_include_directories(ogplay_zlib SYSTEM PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/third_party/zlib")
+set_target_properties(ogplay_zlib PROPERTIES C_EXTENSIONS ON)
+get_target_property(OGPLAY_ZLIB_SOURCES ogplay_zlib SOURCES)
+ogplay_suppress_source_warnings(${OGPLAY_ZLIB_SOURCES})
 
 ogplay_add_module(ogplay_resources Resources
     src/runtime/resources/xml.cpp
@@ -460,6 +484,10 @@ ogplay_add_module(ogplay_runtime Runtime
     src/runtime/boundary/services/graphics_dispatch.cpp
     src/runtime/boundary/services/buffer_mapping.cpp
     src/runtime/boundary/services/guest_gl_context.cpp
+    src/runtime/boundary/modules/zlib/zlib_module.cpp
+    src/runtime/boundary/modules/zlib/zlib_resources.cpp
+    src/runtime/boundary/modules/zlib/zlib_headers.cpp
+    src/runtime/boundary/modules/zlib/zlib_a32.cpp
     src/runtime/boundary/modules/bitmap/bitmap_module.cpp
     src/runtime/boundary/modules/android/android_module.cpp
     src/runtime/boundary/modules/android/android_input.cpp
@@ -579,7 +607,7 @@ target_link_libraries(ogplay_runtime PUBLIC
     OGPlay::Audio OGPlay::Base OGPlay::Cpu OGPlay::Hal OGPlay::Loader OGPlay::Memory
     OGPlay::Video
 )
-target_link_libraries(ogplay_runtime PRIVATE OGPlay::Resources OGPlay::Gles OGPlay::Raster ogplay_sqlite)
+target_link_libraries(ogplay_runtime PRIVATE OGPlay::Resources OGPlay::Gles OGPlay::Raster ogplay_sqlite ogplay_zlib)
 target_link_libraries(ogplay_runtime PRIVATE OpenSSL::Host ICU51::Host)
 target_include_directories(ogplay_runtime PRIVATE
     "${OGPLAY_GENERATED_DIR}"

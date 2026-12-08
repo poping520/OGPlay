@@ -77,7 +77,6 @@ PROJECTS = [
      [f"{NOTICES}/{name}.txt" for name in
       ("boot-classpath", "libc.so", "libm.so", "libdl.so", "libstdc++.so")]),
     ("openssl", "OpenSSL", "", "https://www.openssl.org", "OpenSSL", [f"{NOTICES}/libcrypto.so.txt"]),
-    ("zlib", "zlib", "", "https://zlib.net", "Zlib", [f"{NOTICES}/libz.so.txt"]),
     ("icu", "ICU", "", "https://icu.unicode.org", "ICU",
      [f"{NOTICES}/icu4c-license.html", f"{NOTICES}/icu4c-unicode-license.txt"]),
     ("fonts", "Roboto · Droid Sans · Droid Serif", "", "https://source.android.com", "Apache-2.0",
@@ -105,6 +104,8 @@ PROJECTS = [
     ("ffmpeg", "FFmpeg", "8.1.3", "https://ffmpeg.org", "LGPL-2.1-or-later",
      [("FFmpeg", text("third_party/ffmpeg-prebuilt/licenses/FFmpeg-LICENSE.md")),
       ("GNU LGPL 2.1", text("third_party/ffmpeg-prebuilt/licenses/FFmpeg-COPYING.LGPLv2.1"))]),
+    ("zlib-host", "zlib (host)", "1.2.8", "https://android.googlesource.com/platform/external/zlib", "Zlib",
+     [("zlib", text("third_party/zlib/NOTICE"))]),
     ("sqlite", "SQLite", "3.53.4", "https://sqlite.org", "Public Domain", [("SQLite", sqlite_blessing())]),
     ("yyjson", "yyjson", "0.12.0", "https://github.com/ibireme/yyjson", "MIT",
      [("yyjson", text("third_party/yyjson/LICENSE"))]),
@@ -150,7 +151,7 @@ PARENTS = {
     "fmt": "dynarmic", "mcl": "dynarmic", "unordered_dense": "dynarmic", "oaknut": "dynarmic", "xbyak": "dynarmic",
     "zydis": "dynarmic", "zycore": "zydis",
     "draco": "three",
-    "openssl": "aosp", "stlport": "aosp", "zlib": "aosp", "icu": "aosp", "fonts": "aosp", "tzdata": "aosp",
+    "openssl": "aosp", "stlport": "aosp", "icu": "aosp", "fonts": "aosp", "tzdata": "aosp",
 }
 
 

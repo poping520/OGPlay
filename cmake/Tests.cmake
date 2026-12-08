@@ -148,6 +148,7 @@ set(OGPLAY_TEST_SOURCES
     tests/runtime/guest_looper_tests.cpp
     tests/runtime/android_guest_framework_platform_tests.cpp
     tests/runtime/android_guest_java_media_tests.cpp
+    tests/runtime/boundary/integration/android_boundary_zlib_tests.cpp
     tests/runtime/boundary/integration/android_boundary_hle_tests.cpp
     tests/runtime/boundary/integration/android_boundary_liblog_tests.cpp
     tests/runtime/boundary/integration/android_egl_lifecycle_tests.cpp
@@ -177,7 +178,7 @@ set(OGPLAY_TEST_SOURCES
     tests/runtime/choreographer_frame_source_tests.cpp
     tests/runtime/jni_android_platform_tests.cpp
     tests/runtime/guest_native_values_tests.cpp
-    tests/runtime/guest_zlib_tests.cpp
+    tests/runtime/java_zip_native_tests.cpp
     tests/runtime/icu_native_tests.cpp
     tests/runtime/icu_break_iterator_tests.cpp
     tests/runtime/guest_crypto_bks_tests.cpp

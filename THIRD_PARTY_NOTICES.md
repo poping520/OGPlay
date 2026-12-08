@@ -23,6 +23,7 @@
 | Boost.Pool | 1.90（`740c8076f9d02f0216e8f3dbb15d2fd80f67d7f4`） | https://github.com/boostorg/pool | Boost Software License 1.0 | 补充 Dynarmic 使用的 pool allocator 头文件 |
 | FFmpeg（`ogplay_ffmpeg` 预编译共享库） | n8.1.3（`1041abdc962f4cc4f394aa8de9dc5236c0c3b9e7`） | https://github.com/poping520/OGPlay-ffmpeg-prebuilt（上游 https://git.ffmpeg.org/ffmpeg.git） | LGPL-2.1-or-later | 游戏 CG 视频与 MP3、MP4/M4A 音频解码 |
 | 7-Zip（`lib7z.dylib` / `lib7z.so` / `7z.dll` 动态库） | 26.06（`d3296e39e1f1f92c7b41c0c3848e65640428d42d`） | https://github.com/ip7z/7zip | LGPL-2.1-or-later，RAR 解码部分附 unRAR 限制，部分文件 BSD-3-Clause | ZIP、RAR、7z 游戏压缩包解码。含 OGPlay 补丁（[src/archive7z/patches/](src/archive7z/patches/)），仅增加文件名原始字节出口。 |
+| 宿主 zlib | 1.2.8（`a5c7131da47c991585a6c6ac0c063b6d7d56e3fc`） | https://android.googlesource.com/platform/external/zlib | zlib（`third_party/zlib/NOTICE`） | API19 Java ZIP native 与 libz Virtual SO；符号前缀、VFS 回调与安全回移见 `third_party/zlib/README.md` |
 | SQLite amalgamation | 3.53.4（`ed6f533374f8340dee587f714115e75d6d8d6aa6`） | https://github.com/poping520/sqlite-amalgamation | Public Domain | guest SQLite 数据库运行时 |
 | yyjson | 0.12.0（`8b4a38dc994a110abaec8a400615567bd996105f`） | https://github.com/ibireme/yyjson | MIT | JSON 解析与生成 |
 | stb | stb_image_write 1.16、stb_truetype 1.26、stb_vorbis 1.22 | https://github.com/nothings/stb | MIT 或 Public Domain（Unlicense） | 图片编码、字体栅格化、Ogg Vorbis 解码 |
@@ -35,7 +36,7 @@
 | Draco decoder | 随 three.js 0.169.0 | https://github.com/google/draco | Apache-2.0 | cart3d.js 模型解码 |
 | uPlot | 1.6.32 | https://github.com/leeoniya/uPlot | MIT | Dashboard 图表 |
 | SN Pro（仅 Windows） | `e025ac4755352167a4b160bfb77c72068b04b55c` | https://github.com/supernotes/sn-pro | OFL-1.1 | 启动器内嵌的圆体后备字体；许可证见 `webui/apps/gui/assets/fonts/OFL.txt` |
-| AOSP API 19 guest 运行时 | Android 4.4.4 r2.0.1 | https://android.googlesource.com（固定清单见 `data/android/19/source-manifest.xml`） | 见随包逐库 NOTICE（Apache-2.0、BSD、OpenSSL、zlib、ICU 等） | boot DEX、Bionic libc/libm/libdl/libstdc++、libcrypto、libz、ICU 数据、字体与 tzdata |
+| AOSP API 19 guest 运行时 | Android 4.4.4 r2.0.1 | https://android.googlesource.com（固定清单见 `data/android/19/source-manifest.xml`） | 见随包逐库 NOTICE（Apache-2.0、BSD、OpenSSL、zlib、ICU 等） | boot DEX、Bionic libc/libm/libdl/libstdc++、libcrypto、ICU 数据、字体与 tzdata |
 
 仅构建与测试使用、不进入发行物：
 

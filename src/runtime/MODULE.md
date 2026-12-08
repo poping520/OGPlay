@@ -58,7 +58,7 @@
 - `SelectBionicProfile` / `RouteBionicSymbol`：只接受 API 19/22/23，固定真实 guest Bionic
   库、宿主 HLE 边界库及少而明确且确有 handler 的 mem 拦截表；pthread 保持真实 Bionic
   ABI，并在 clone/futex/TLS syscall 边界映射到宿主真线程。profile 的数据目录固定为
-  `android/<api>`，因为发行 payload 同时容纳 Bionic 与 libz 等必要 guest 系统依赖。
+  `android/<api>`，因为发行 payload 容纳 Bionic 等必要 guest 系统依赖；API19 libz 由宿主 Virtual SO 提供。
 - `ExecuteBionicMemoryIntercept`：受检执行 memcpy/memmove/memset/memcmp/strlen；完整范围
   预检、重叠方向、strlen 按 Bionic 不设长度上限（仅未映射页报访存故障）、A32 返回值和
   吞吐基准均有契约。固定大小的调用期栈暂存避免在高频 libc 边界反复分配宿主堆内存。
@@ -111,6 +111,7 @@
   elements/critical 副本及 copy-back、commit、abort 释放模式。
 - `JniObjectArrayStore`：保存对象身份及其声明类，按 Java 父类关系约束初值和逐元素写入，
   null、越界、未知数组和不兼容赋值均有独立语义。
+- API19 Java ZIP native 由宿主 zlib 1.2.8 实现，不再装载自有 guest JNI 桥；游戏 native 的 JNI 装配不变。
 - `JniNativeRegistry`：按类身份、方法名和严格描述符事务注册 guest native 地址，
   支持重载精确查询、幂等重注册、冲突拒绝与按类 UnregisterNatives。
 - `JniClassRegistry`：事务装载声明式类、方法和字段，提供稳定强类型 ID、父类查找、

@@ -175,6 +175,19 @@ struct AndroidObbHooks final {
     std::size_t (*read_tail)(void*, std::string_view, std::span<std::byte>){};
 };
 
+// Process services for the API19 zlib boundary. Failures carry guest errno;
+// callbacks are synchronous on the calling guest thread, never a host process.
+struct ZlibBoundaryHooks final {
+    std::function<std::int32_t(std::string_view, std::uint32_t, std::uint32_t)> open;
+    std::function<std::size_t(std::int32_t, std::span<std::byte>)> read;
+    std::function<std::size_t(std::int32_t, std::span<const std::byte>)> write;
+    std::function<std::int64_t(std::int32_t, std::int64_t, int)> seek;
+    std::function<void(std::int32_t)> close;
+    std::function<std::string(std::uint64_t, std::int32_t)> io_error;
+    std::function<std::uint32_t(std::uint64_t, memory::GuestAddress, std::span<const std::uint32_t>)> invoke;
+    std::function<std::uint32_t(std::uint64_t, std::string_view, std::span<const std::uint32_t>)> invoke_libc;
+};
+
 struct AndroidBoundaryOptions final {
     bool allow_gles1_single_stage_texcoord_fallback{true};
     base::Logger* logger{};
@@ -190,6 +203,7 @@ struct AndroidBoundaryOptions final {
     // one period after that surface's previous release. 0 leaves swaps unpaced.
     std::uint64_t frame_period_ns{};
     AndroidObbHooks obb{};
+    ZlibBoundaryHooks zlib{};
     // GL_VENDOR / GL_RENDERER from the device preset; empty keeps ANGLE's strings.
     std::string gl_vendor;
     std::string gl_renderer;

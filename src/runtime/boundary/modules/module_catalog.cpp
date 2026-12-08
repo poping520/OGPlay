@@ -15,6 +15,8 @@
 #include "runtime/boundary/modules/egl/egl_exports.h"
 #include "runtime/boundary/modules/gles1/gles1_bounds_exports.h"
 #include "runtime/boundary/modules/log/log_exports.h"
+#include "runtime/boundary/modules/zlib/zlib_exports.h"
+#include "runtime/boundary/modules/zlib/zlib_module.h"
 #include "runtime/boundary/modules/opensles/opensles_abi.h"
 #include "runtime/boundary/modules/opensles/opensles_exports.h"
 
@@ -114,10 +116,22 @@ void AddOpenSlesModule(std::vector<BoundaryModuleDefinition>& modules,
     modules.push_back({"libOpenSLES.so", {}, exports});
 }
 
+void AddZlibModule(std::vector<BoundaryModuleDefinition>& modules,
+                   std::vector<std::vector<BoundaryExportDefinition>>& storage) {
+    constexpr AndroidApiRange api{AndroidApi::api19, AndroidApi::api19};
+    auto& exports = storage.emplace_back();
+#define OGPLAY_ADD_ZLIB(name, id, count, op)                                                                           \
+    exports.push_back({name, id, count, api, BoundaryExportKind::public_function, memory::GuestAddress{}, 4U});
+    OGPLAY_ZLIB_EXPORTS(OGPLAY_ADD_ZLIB)
+#undef OGPLAY_ADD_ZLIB
+    exports.insert(exports.end(), ZlibDataExports().begin(), ZlibDataExports().end());
+    modules.push_back({"libz.so", api, exports});
+}
+
 BoundaryCatalog BuildCatalog(const AndroidApi api) {
     std::vector<std::vector<BoundaryExportDefinition>> storage;
     std::vector<BoundaryModuleDefinition> modules;
-    storage.reserve(7);
+    storage.reserve(8);
     AddNamedModule(modules, storage, "libandroid.so", kAndroidExports);
     AddNamedModule(modules, storage, "libEGL.so", kEglExports);
     constexpr std::array gles1_apis{gles::GlesApi::gles1, gles::GlesApi::gles1_extensions};
@@ -127,6 +141,7 @@ BoundaryCatalog BuildCatalog(const AndroidApi api) {
     AddNamedModule(modules, storage, "liblog.so", kLogExports);
     AddOpenSlesModule(modules, storage);
     AddNamedModule(modules, storage, "libjnigraphics.so", kBitmapExports);
+    AddZlibModule(modules, storage);
     return BoundaryCatalog(api, modules);
 }
 

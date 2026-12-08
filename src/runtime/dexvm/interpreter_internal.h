@@ -23,6 +23,7 @@
 #include "ogplay/runtime/dexvm/big_int_runtime.h"
 #include "intrinsics/conscrypt/runtime.h"
 #include "intrinsics/icu/runtime.h"
+#include "intrinsics/zip/runtime.h"
 #include "ogplay/runtime/dexvm/io_runtime.h"
 #include "ogplay/runtime/dexvm/guest_memory.h"
 #include "ogplay/runtime/dexvm/nio_buffer_access.h"
@@ -144,6 +145,7 @@ public:
     BigIntRuntime big_ints;
     ConscryptRuntime conscrypt;
     IcuRuntime icu;
+    ZipNativeRuntime zip_natives;
 
     struct GuestNativeResource final {
         VmMethodId cleanup;
@@ -158,6 +160,7 @@ public:
         VmMethodId cleanup;
         std::int64_t invalid_token;
         bool reset_on_clone;
+        std::function<void(std::int64_t)> host_cleanup;
     };
 
     std::vector<GuestNativeResourceField> guest_native_resource_fields;

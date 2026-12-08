@@ -169,11 +169,11 @@ Posix.mmap/munmap/msync 经 CoreIntrinsicServices 接入进程的 syscall 映射
   其余两个线程栈 native 明确失败。宿主资源不因迁入对象流自动可序列化。
 - ZIP32 的 ZipFile/ZipEntry/ZipInputStream 及流算法、条目状态和关闭协议归 API19 BootDex。
   ZipFile 只访问 guest VFS 普通文件；Inflater 文件输入复用 Posix 的 IoRuntime 描述符与共享
-  offset，循环读取到请求长度或 EOF，通过 VM 调用 setInputImpl 将实际字节交给 guest zlib。
-  负长度明确失败，快照受 Java byte[] 长度与 VM 堆预算约束，IO 失败带 errno 抛 IOException。
-  不支持 ZIP64、OPEN_DELETE、宿主路径或 JarFile 签名校验。
-  Checksum、CRC32、Adler32 的公开行为与累加器归原版 BootDex；两种校验算法的私有实例 native
-  按原声明准入统一 guest JNI，计算使用 guest libz，不新增宿主校验算法或状态。
+  offset，循环读取到请求长度或 EOF，实际字节直接交给宿主 zlib。
+  负长度明确失败，IO 失败带 errno 抛 IOException。
+  CRC32、Adler32、Deflater/Inflater 全部 native 由 [宿主 ZIP](zip/MODULE.md) 绑定，
+  算法固定为带前缀的 AOSP zlib 1.2.8；流为 per-VM 类型化 token，按字段登记接入 GC/teardown，
+  保持 -1 关闭标记，不再依赖 guest 自有 JNI 库。不支持 ZIP64、OPEN_DELETE、宿主路径或 JarFile 签名校验。
 - NIO 缓冲区家族与 MemoryBlock/NIOAccess/NioUtils 原样运行 ROM；ByteOrder 只绑定
   isLittleEndian，Memory 只绑定原版 native，按 ARM 小端及 swap 参数访问稳定 payload。
   批量传输单次预检后整块复制/交换，memmove 保留重叠语义；没有 HeapByteBuffer 合成类。

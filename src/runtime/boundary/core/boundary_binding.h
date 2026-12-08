@@ -67,7 +67,8 @@ BoundaryResult InvokeBoundarySlow(void* userdata, const A32CallFrame& call) {
     return (static_cast<Module*>(userdata)->*Method)(call);
 }
 
-template <typename Module, auto Method, std::size_t ParameterCount, bool Gpu, bool LooperPoll = false>
+template <typename Module, auto Method, std::size_t ParameterCount, bool Gpu, bool LooperPoll = false,
+          auto FastGate = nullptr>
 cpu::HostCallResult InvokeBoundaryFast(void* userdata, cpu::A32HostCallContext& context) noexcept {
     if (userdata == nullptr) return cpu::HostCallResult::unhandled;
     auto& module = *static_cast<Module*>(userdata);
@@ -78,6 +79,11 @@ cpu::HostCallResult InvokeBoundaryFast(void* userdata, cpu::A32HostCallContext& 
     auto& services = module.CallServices();
     try {
         const A32CallFrame call(services.address_space, context, ParameterCount);
+        // A per-call gate sends calls that may run guest code to the slow boundary
+        // before the handler has any side effect.
+        if constexpr (FastGate != nullptr) {
+            if (!(module.*FastGate)(call)) return cpu::HostCallResult::unhandled;
+        }
         const auto arguments = call.RegisterArguments();
         const BoundaryResult result = (module.*Method)(call);
         if constexpr (Gpu) {

@@ -56,68 +56,6 @@
 
 using namespace ogplay::test::native_library;
 
-TEST_CASE("DVM-171 failed unified crypto JNI initialization aborts process creation") {
-    using namespace ogplay;
-    runtime::VirtualFileSystem filesystem;
-    base::CapabilityLedger ledger;
-    base::Logger logger;
-    std::vector<std::vector<std::byte>> contents;
-    std::vector<runtime::BionicModuleSource> libraries;
-    for (const auto name : {"libc.so", "libm.so", "libdl.so", "libstdc++.so", "libz.so", "libcrypto.so", "libssl.so"}) {
-        std::ifstream stream(std::string(OGPLAY_SOURCE_DIR) + "/data/android/19/lib/" + name, std::ios::binary);
-        REQUIRE_MESSAGE(stream.good(), name);
-        std::vector<char> data{std::istreambuf_iterator<char>(stream), {}};
-        contents.emplace_back(data.size());
-        std::transform(data.begin(), data.end(), contents.back().begin(),
-                       [](char c) { return static_cast<std::byte>(c); });
-        libraries.push_back({name, contents.back()});
-    }
-    // Keep the early ICU exports intact so startup reaches the malformed JNI version.
-    auto adapter = ReadPayloadBytes("lib/libogplay_jni.so");
-    const auto image = loader::ParseElf32Arm(adapter);
-    const auto table = loader::ReadElf32SymbolTable(adapter, image);
-    const auto on_load = std::ranges::find(table.symbols, "JNI_OnLoad", &loader::Elf32Symbol::name);
-    REQUIRE(on_load != table.symbols.end());
-    const auto address = on_load->value.Value();
-    REQUIRE((address & 1U) == 0);  // The pinned guest JNI is built in ARM mode.
-    // movw r0, #9; movt r0, #9; bx lr
-    constexpr std::array<unsigned char, 12> invalid_version{9, 0, 0, 0xe3, 9, 0, 0x40, 0xe3, 0x1e, 0xff, 0x2f, 0xe1};
-    const auto segment = std::ranges::find_if(image.program_headers, [&](const auto& header) {
-        return header.type == loader::kElfProgramLoad && address >= header.virtual_address.Value() &&
-               address + invalid_version.size() <= header.virtual_address.Value() + header.file_size;
-    });
-    REQUIRE(segment != image.program_headers.end());
-    const auto file_offset = segment->file_offset + address - segment->virtual_address.Value();
-    std::ranges::transform(invalid_version, adapter.data() + file_offset,
-                           [](auto value) { return static_cast<std::byte>(value); });
-    contents.push_back(std::move(adapter));
-    libraries.push_back({"libogplay_jni.so", contents.back()});
-
-    auto context = std::make_shared<runtime::DexVmAndroidContext>();
-    context->apk_bytes = {std::byte{0x50}, std::byte{0x4b}, std::byte{3}, std::byte{4}};
-    session::AndroidAppProcessRequest request;
-    request.manifest = AppManifest("fixture.MainActivity");
-    request.system_libraries = libraries;
-    request.dex_bytes = ReadDexFixture("cipher.dex");
-    MountTestSystemPayload(filesystem);
-    request.boot_dex_files = test::ReadBootDex();
-    request.context = context;
-    request.surface_width = 64;
-    request.surface_height = 36;
-    request.maximum_ticks_per_call = UINT64_C(100000000);
-    request.filesystem = &filesystem;
-    request.ledger = &ledger;
-    request.logger = &logger;
-
-    try {
-        static_cast<void>(session::AndroidAppProcess::Create(std::move(request)));
-        FAIL("invalid unified JNI initialization unexpectedly succeeded");
-    } catch (const session::AndroidAppProcessError& error) {
-        CHECK(std::string(error.what()).find("API 19 guest JNI initialization failed") != std::string::npos);
-        CHECK(std::string(error.what()).find("unsupported JNI version") != std::string::npos);
-    }
-}
-
 TEST_CASE("DVM-106 Certificate parses DER PEM and verifies RSA EC through host OpenSSL") {
     using namespace ogplay;
     using namespace runtime::dexvm;
@@ -128,8 +66,7 @@ TEST_CASE("DVM-106 Certificate parses DER PEM and verifies RSA EC through host O
         base::Logger logger;
         std::vector<std::vector<std::byte>> contents;
         std::vector<runtime::BionicModuleSource> libraries;
-        for (const auto name : {"libc.so", "libm.so", "libdl.so", "libstdc++.so", "libz.so", "libcrypto.so",
-                                "libssl.so", "libogplay_jni.so"}) {
+        for (const auto name : {"libc.so", "libm.so", "libdl.so", "libstdc++.so", "libcrypto.so", "libssl.so"}) {
             std::ifstream stream(std::string(OGPLAY_SOURCE_DIR) + "/data/android/19/lib/" + name, std::ios::binary);
             REQUIRE_MESSAGE(stream.good(), name);
             std::vector<char> data{std::istreambuf_iterator<char>(stream), {}};
@@ -552,8 +489,7 @@ TEST_CASE("DVM-108/109 UUID MessageDigest and serialization use BootDex with hos
         base::Logger logger;
         std::vector<std::vector<std::byte>> contents;
         std::vector<runtime::BionicModuleSource> libraries;
-        for (const auto name : {"libc.so", "libm.so", "libdl.so", "libstdc++.so", "libz.so", "libcrypto.so",
-                                "libssl.so", "libogplay_jni.so"}) {
+        for (const auto name : {"libc.so", "libm.so", "libdl.so", "libstdc++.so", "libcrypto.so", "libssl.so"}) {
             std::ifstream stream(std::string(OGPLAY_SOURCE_DIR) + "/data/android/19/lib/" + name, std::ios::binary);
             REQUIRE_MESSAGE(stream.good(), name);
             std::vector<char> data{std::istreambuf_iterator<char>(stream), {}};

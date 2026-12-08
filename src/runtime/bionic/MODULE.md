@@ -44,7 +44,8 @@ integration。线程和 syscall 只通过上层装配接入。
 
 对应 `tests/runtime/bionic_*_tests.cpp`。
 
-API 19 guest 库包含五个 Bionic 库、libcrypto、libssl 和只保留 ZIP 的 libogplay_jni.so；API 22/23 保持五库。
+API 19 guest 库包含四个 Bionic 库、libcrypto 和 libssl，libz 使用仅 API19 的宿主 Virtual SO；
+API 22/23 数据目录尚不存在，历史五库清单保持不变。
 guest ICU 及其 STLport/gabi++ 依赖库已从 payload 移除，游戏加载会明确失败；ROM ICU 数据仍随包供宿主 ICU 读取。
 libcrypto 固定为 AOSP android-4.4.4_r2.0.1 的 platform/external/openssl 源码构建；精确来源、SONAME、
 DT_NEEDED 与哈希直接记录并由 payload validator 复核。

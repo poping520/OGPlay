@@ -29,7 +29,6 @@ MODULE.md；能力状态见 [能力账本](../../capabilities.toml)。
 | [`src/guest/framework/java/android/view`](../../src/guest/framework/java/android/view/MODULE.md) | 有界 android.view Java 客户端 |
 | [`src/guest/io`](../../src/guest/io/MODULE.md) | BootDex IO 平台端点 |
 | [`src/guest/io/java/org/ogplay/io`](../../src/guest/io/java/org/ogplay/io/MODULE.md) | System 诊断输出流 |
-| [`src/guest/zip`](../../src/guest/zip/MODULE.md) | guest ZIP native 边界 |
 | [`src/hal`](../../src/hal/MODULE.md) | hal |
 | [`src/hal/android`](../../src/hal/android/MODULE.md) | hal/android |
 | [`src/hal/linux`](../../src/hal/linux/MODULE.md) | hal/linux |
@@ -50,12 +49,14 @@ MODULE.md；能力状态见 [能力账本](../../capabilities.toml)。
 | [`src/runtime/boundary/modules/gles2`](../../src/runtime/boundary/modules/gles2/MODULE.md) | GLES2 共用入口 |
 | [`src/runtime/boundary/modules/gles3`](../../src/runtime/boundary/modules/gles3/MODULE.md) | runtime/boundary/modules/gles3 |
 | [`src/runtime/boundary/modules/opensles`](../../src/runtime/boundary/modules/opensles/MODULE.md) | runtime/boundary/modules/opensles |
+| [`src/runtime/boundary/modules/zlib`](../../src/runtime/boundary/modules/zlib/MODULE.md) | API19 宿主 libz Virtual SO |
 | [`src/runtime/boundary/services`](../../src/runtime/boundary/services/MODULE.md) | boundary services |
 | [`src/runtime/common`](../../src/runtime/common/MODULE.md) | runtime/common |
 | [`src/runtime/database`](../../src/runtime/database/MODULE.md) | runtime/database |
 | [`src/runtime/debug`](../../src/runtime/debug/MODULE.md) | runtime/debug |
 | [`src/runtime/dexvm`](../../src/runtime/dexvm/MODULE.md) | runtime/dexvm |
 | [`src/runtime/dexvm/intrinsics`](../../src/runtime/dexvm/intrinsics/MODULE.md) | runtime/dexvm/intrinsics |
+| [`src/runtime/dexvm/intrinsics/zip`](../../src/runtime/dexvm/intrinsics/zip/MODULE.md) | 宿主 Java ZIP native |
 | [`src/runtime/dexvm/intrinsics/icu`](../../src/runtime/dexvm/intrinsics/icu/MODULE.md) | 宿主 ICU native |
 | [`src/runtime/execution`](../../src/runtime/execution/MODULE.md) | runtime/execution |
 | [`src/runtime/framework`](../../src/runtime/framework/MODULE.md) | runtime/framework |

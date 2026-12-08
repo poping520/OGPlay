@@ -84,6 +84,11 @@ facade 只负责组合模块；稳态调用直接进入导出对应的函数和�
 libdl 的 namespace 与 handle 同样由进程管理，handler 只处理 ABI 和错误表达。
 这一区分保留了符号归属与库生命周期，避免把部分拦截误写成整库虚拟化。
 
+API19 libz 也由独立 concrete module 实现：ARM32 结构由模块编组，算法进入固定版本的宿主 zlib，
+文件 IO 和自定义分配器通过注入 hooks 连接进程 VFS 与同步 guest 回调。流状态使用不可读保留区
+中的 token，数据导出与错误串放在只读 guest 区，gzFile 公共头位于模块自有 arena；
+具体边界见 [libz 契约](../../src/runtime/boundary/modules/zlib/MODULE.md)。
+
 ## Fast Host Call 的一次往返
 
 ```text
@@ -104,6 +109,7 @@ fast 与 slow 复用同一个业务 handler，所以传输选择不应改变状�
 启用 slice observer 时使用慢路径，以保留外层可观察边界；
 启用需要归还并发名额的 CPU 预算时也交回 runner。
 这牺牲部分短调用性能，换取观察和执行准入协议的确定性。
+需要同步重入 guest 的 libz 绑定同样走慢路径，先发布 CPU 状态再执行回调。
 
 JNI 同样可以利用 CPU fast hook，入口身份却来自函数表槽号。
 某个 CallObjectMethod 还需要查询方法、核对 receiver、准备参数与传播异常，

@@ -20,6 +20,7 @@ namespace ogplay::runtime::dexvm {
 
 class ConscryptRuntime;
 class IcuRuntime;
+class ZipNativeRuntime;
 class BigIntRuntime;
 class IoRuntime;
 class NioBufferAccess;
@@ -505,8 +506,10 @@ public:
     // Cleanup is queued during sweep and executed through JNI after GC finishes.
     void TrackGuestNativeResource(VmObjectRef owner, VmMethodId cleanup, std::int64_t token);
     // A peer duplicated by the Java clone method starts unowned in a shallow clone.
+    // Instance native cleanup uses a host callback after its owner has been swept.
     void TrackGuestNativeResourceField(VmFieldId field, VmMethodId cleanup, std::int64_t invalid_token = 0,
-                                       bool reset_on_clone = false);
+                                       bool reset_on_clone = false,
+                                       std::function<void(std::int64_t)> host_cleanup = {});
     void ReleaseGuestNativeResources(bool all = false);
     [[nodiscard]] std::size_t GuestNativeResourceCount() const;
 
@@ -562,6 +565,7 @@ public:
     [[nodiscard]] BigIntRuntime& BigInts();
     [[nodiscard]] ConscryptRuntime& Conscrypt();
     [[nodiscard]] IcuRuntime& ICU();
+    [[nodiscard]] ZipNativeRuntime& ZipNatives();
     [[nodiscard]] NioBufferAccess& Buffers();
     [[nodiscard]] GuestMemoryRuntime& GuestMemory();
     void SetGuestMemoryAccess(GuestMemoryAccess access);

@@ -134,14 +134,11 @@ AndroidTestRuntime::AndroidTestRuntime(const std::shared_ptr<DexVmAndroidContext
     context->session = session.get();
     context->native_libraries = libraries.get();
     context->vfs = &fs;
-    static_cast<void>(libraries->LoadPath("/system/lib/libogplay_jni.so", context->application_class_loader_token,
-                                          NativeLibraryEntry::native_activity));
     auto boot_dex = ogplay::test::ReadBootDex();
     bridge = std::make_unique<DexVmGuestBridge>(*session, std::move(dex), catalog, context, ledger, &logger,
                                                 DexVmBridgeConfig{.interpreter = config}, std::move(boot_dex),
                                                 std::move(secondary_dex_bytes));
     context->threads = &bridge->Threads();
-    static_cast<void>(libraries->LoadLibrary("ogplay_jni", context->application_class_loader_token));
 }
 
 AndroidTestRuntime::~AndroidTestRuntime() = default;

@@ -823,10 +823,10 @@ TEST_CASE("ROM application ClassLoader finds published system libraries through 
     using namespace ogplay;
     using namespace runtime::dexvm;
     using runtime::android_intrinsics::CallAndroidMethod;
-    bool apk_z = false;
+    bool apk_m = false;
     SUBCASE("system library search") {}
     SUBCASE("APK native directory has priority") {
-        apk_z = true;
+        apk_m = true;
     }
 
     runtime::VirtualFileSystem filesystem;
@@ -844,10 +844,10 @@ TEST_CASE("ROM application ClassLoader finds published system libraries through 
     request.dex_bytes = ReadDexFixture("application.dex");
     request.boot_dex_files = test::ReadBootDex();
     request.system_libraries = system;
-    if (apk_z) {
-        const auto z = std::ranges::find(system, "libz.so", &runtime::BionicModuleSource::name);
+    if (apk_m) {
+        const auto z = std::ranges::find(system, "libm.so", &runtime::BionicModuleSource::name);
         REQUIRE(z != system.end());
-        request.native_libraries.push_back(Library("libz.so", {z->image.begin(), z->image.end()}));
+        request.native_libraries.push_back(Library("libm.so", {z->image.begin(), z->image.end()}));
     }
     request.context = std::make_shared<runtime::DexVmAndroidContext>();
     test::BindBootDexArchive(*request.context);
@@ -889,10 +889,9 @@ TEST_CASE("ROM application ClassLoader finds published system libraries through 
                 .ref;
         };
         CHECK(vm.StringUtf8(find("OpenSLES")) == "/system/lib/libOpenSLES.so");
-        CHECK(vm.StringUtf8(find("z")) == (apk_z ? "/data/app-lib/libz.so" : "/system/lib/libz.so"));
+        CHECK(vm.StringUtf8(find("m")) == (apk_m ? "/data/app-lib/libm.so" : "/system/lib/libm.so"));
         CHECK_FALSE(find("Absent").IsValid());
         CHECK_FALSE(find("media").IsValid());
-        CHECK_FALSE(find("ogplay_jni").IsValid());
         try {
             static_cast<void>(filesystem.Stat("/vendor/lib"));
             FAIL("publishing system libraries must not create vendor/lib");
@@ -934,14 +933,14 @@ TEST_CASE("ROM application ClassLoader finds published system libraries through 
         CHECK(repeated.handle == found->handle);
         CHECK_FALSE(native([&] { return process.LoadApplicationModules("libOpenSLES.so", {}); }).mapped_range);
         CHECK(process.ApplicationModuleCount() == count);
-        if (!apk_z) {
+        if (!apk_m) {
             const auto preloaded = native([&] {
-                return libraries.LoadPath("/system/lib/libz.so", found->class_loader,
+                return libraries.LoadPath("/system/lib/libm.so", found->class_loader,
                                           runtime::NativeLibraryEntry::native_activity);
             });
             const auto modules = process.ApplicationModuleCount();
-            call_system("loadLibrary", "z");
-            const auto z = native([&] { return libraries.LoadLibrary("z", found->class_loader); });
+            call_system("loadLibrary", "m");
+            const auto z = native([&] { return libraries.LoadLibrary("m", found->class_loader); });
             CHECK(z.already_loaded);
             CHECK(z.module_index == preloaded.module_index);
             CHECK(z.initialized_modules.empty());
@@ -955,7 +954,7 @@ TEST_CASE("native library publication exposes read-only ELF identities without m
     using namespace ogplay;
     FixtureProcess fixture;
     const auto system_image = AppElf({"libSys.so", "", std::nullopt});
-    const runtime::BionicModuleSource system[]{{"libSys.so", system_image}, {"libogplay_jni.so", system_image}};
+    const runtime::BionicModuleSource system[]{{"libSys.so", system_image}};
     loader::ApkNativeLibraryInventory inventory{std::vector<loader::ApkNativeLibrary>{}};
     const auto selected = loader::SelectApkNativeLibraries(inventory, loader::AndroidArmAbi::armeabi_v7a);
     const auto read = [&](const std::string& path) {
@@ -1000,7 +999,6 @@ TEST_CASE("native library publication exposes read-only ELF identities without m
         CHECK(fixture.process->ApplicationModuleCount() == count);
         CHECK_FALSE(fixture.process->LoadApplicationModules("libOpenSLES.so", {}).mapped_range);
         CHECK(loaded.jni_version == std::nullopt);
-        CHECK_THROWS_AS(static_cast<void>(fixture.filesystem.Stat("/system/lib/libogplay_jni.so")), runtime::VfsError);
     }
     // The VFS node still owns the bytes after both the Java registry and its
     // process-owned native callback have been destroyed.

@@ -91,6 +91,8 @@
 
 ## 构建与依赖
 
+- **宿主 libz 验证边界**：API19 Virtual SO 与 Java ZIP 已迁宿主；macOS threaded 定向验证与 My Boy! basic 通过（en-US、隔离的原始 ROM 夹具），Android Release 仅构建 ogplay_runtime，未做设备运行；Windows/MSVC、Linux 本轮未构建或运行。payload 校验仍被 source-manifest 漏记 external/junit 阻塞，ICU 负向夹具仍因缺 framework-res.apk 失败，未放宽检查。MT2 是最低 API21 的文件管理器，在 API19 启动缺 android_set_abort_message、0 帧，属于基座范围外，不作为 libz 验收门禁。复核入口见 [libz 契约](../../src/runtime/boundary/modules/zlib/MODULE.md)，证据 `.local/libz-stage2/`。
+
 - **宿主 ICU51 验证边界**：已准入族全部迁宿主；macOS threaded 定向受检，Android Release 仅构建与 API35 CLI 启动。当前无 Windows x64/MSVC、Linux x64 环境，这两项构建/启动仍未验证，不阻塞已授权的存量迁移收尾。ICU 上游全量测试、完整游戏交互与长时未验；NativePluralRules、NativeCollation、DateIntervalFormat、NativeIDN、AlphabeticIndex、Transliterator 未准入，BigDecimal 精确解析及具名时区显示名保持已有拒绝边界。复核入口与支持契约见 [宿主 ICU](../../src/runtime/dexvm/intrinsics/icu/MODULE.md)，证据 `.local/icu-host-b/`。
 
 - **宿主 OpenSSL 依赖**：受支持宿主必须提供对应的静态 SDK，缺失在配置期失败；Linux x64 SDK 已提供并通过 CLI 与定向 TLS 验证，其他宿主本次未回归。

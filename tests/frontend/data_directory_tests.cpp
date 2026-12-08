@@ -34,7 +34,7 @@ public:
 void WritePayload(const std::filesystem::path& root) {
     const auto libraries = root / "android" / "19" / "lib";
     std::filesystem::create_directories(libraries);
-    for (const auto* name : {"libc.so", "libdl.so", "libm.so", "libstdc++.so", "libz.so"}) {
+    for (const auto* name : {"libc.so", "libdl.so", "libm.so", "libstdc++.so"}) {
         std::ofstream(libraries / name, std::ios::binary) << "elf";
     }
     const auto framework = root / "android" / "19" / "framework";
@@ -93,7 +93,7 @@ TEST_CASE("build stages a complete runtime data payload") {
     CHECK_FALSE(std::filesystem::exists(android / "source-manifest.xml"));
     CHECK_FALSE(std::filesystem::exists(paths.profiles_directory / "README.md"));
     CHECK(std::filesystem::is_regular_file(android / "framework" / "bootdex.jar"));
-    for (const auto* name : {"libc.so", "libdl.so", "libm.so", "libstdc++.so", "libz.so"}) {
+    for (const auto* name : {"libc.so", "libdl.so", "libm.so", "libstdc++.so"}) {
         CHECK(std::filesystem::is_regular_file(android / "lib" / name));
     }
 }

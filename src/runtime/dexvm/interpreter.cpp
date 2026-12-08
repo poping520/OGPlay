@@ -904,19 +904,21 @@ Interpreter::Interpreter(DexClassLinker& linker, JavaObjectModel& model, NativeM
     track_native_field("Lcom/android/org/conscrypt/OpenSSLSocketImpl;", "sslNativePointer", "SSL_free");
     track_native_field("Lcom/android/org/conscrypt/OpenSSLSessionImpl;", "sslSessionNativePointer", "SSL_SESSION_free");
     track_native_field("Lcom/android/org/conscrypt/OpenSSLX509Certificate;", "mContext", "X509_free");
-    if (const auto native = linker.FindClass("Lorg/ogplay/zip/NativeZip;");
-        native && linker.Class(*native).is_boot_dex) {
-        linker.EnsureClassLinked(*native);
-        const auto cleanup = linker.FindDirectMethod(*native, "release", "(J)V");
-        if (!cleanup) throw DexVmError(DexVmErrorReason::unresolved_reference, "ZIP resource cleanup metadata");
-        for (const auto owner : {"Ljava/util/zip/Deflater;", "Ljava/util/zip/Inflater;"}) {
-            const auto type = linker.FindClass(owner);
-            if (!type || !linker.Class(*type).is_boot_dex) continue;
-            linker.EnsureClassLinked(*type);
-            const auto field = linker.FindFieldRecursive(*type, "streamHandle", "J");
-            if (!field) throw DexVmError(DexVmErrorReason::unresolved_reference, "ZIP resource field metadata");
-            TrackGuestNativeResourceField(*field, *cleanup, -1);
-        }
+    for (const auto owner : {"Ljava/util/zip/Deflater;", "Ljava/util/zip/Inflater;"}) {
+        const auto type = linker.FindClass(owner);
+        if (!type || !linker.Class(*type).is_boot_dex) continue;
+        linker.EnsureClassLinked(*type);
+        const auto field = linker.FindFieldRecursive(*type, "streamHandle", "J");
+        const auto cleanup = linker.FindDirectMethod(*type, "endImpl", "(J)V");
+        if (!field || !cleanup) throw DexVmError(DexVmErrorReason::unresolved_reference, "ZIP resource metadata");
+        if (linker.Method(*cleanup).kind != MethodKind::intrinsic) continue;
+        const bool inflater = std::string_view(owner) == "Ljava/util/zip/Inflater;";
+        TrackGuestNativeResourceField(*field, *cleanup, -1, false, [state = impl_.get(), inflater](std::int64_t token) {
+            if (inflater)
+                state->zip_natives.Free<ZipNativeRuntime::Inflater>(token, false);
+            else
+                state->zip_natives.Free<ZipNativeRuntime::Deflater>(token, false);
+        });
     }
     const auto string_class = linker.FindClass("Ljava/lang/String;");
     const auto class_class = linker.FindClass("Ljava/lang/Class;");
@@ -941,6 +943,10 @@ ConscryptRuntime& Interpreter::Conscrypt() {
 
 IcuRuntime& Interpreter::ICU() {
     return impl_->icu;
+}
+
+ZipNativeRuntime& Interpreter::ZipNatives() {
+    return impl_->zip_natives;
 }
 
 BigIntRuntime& Interpreter::BigInts() {

@@ -57,7 +57,7 @@
 
 using namespace ogplay::test::native_library;
 
-TEST_CASE("DVM-201 CRC32 uses BootDex state and real guest zlib on both backends") {
+TEST_CASE("DVM-201 CRC32 uses BootDex state and host zlib") {
     using namespace ogplay;
     using namespace runtime::dexvm;
     for (const auto backend : ogplay::test::InterpreterBackends()) {
@@ -74,6 +74,10 @@ TEST_CASE("DVM-201 CRC32 uses BootDex state and real guest zlib on both backends
             InterpreterConfig{.backend = backend}, &filesystem);
         auto& vm = guest.bridge->Vm();
         auto& linker = vm.Linker();
+        const auto zip_type = linker.ResolveDescriptor("Ljava/util/zip/Inflater;");
+        const auto zip_native = linker.FindDirectMethod(zip_type, "createStream", "(Z)J");
+        REQUIRE(zip_native.has_value());
+        CHECK(linker.Method(*zip_native).kind == MethodKind::intrinsic);
         const auto direct = [&](const char* owner, const char* name, const char* descriptor,
                                 std::vector<VmValue> arguments) {
             const auto method = linker.FindDirectMethod(linker.ResolveDescriptor(owner), name, descriptor);
@@ -122,8 +126,11 @@ TEST_CASE("DVM-201 CRC32 uses BootDex state and real guest zlib on both backends
         CHECK(linker.IsAssignable(linker.ResolveDescriptor("Ljava/util/zip/Checksum;"), type));
         for (const auto method : linker.Class(type).own_virtual_methods)
             CHECK(linker.Method(method).kind == MethodKind::interpreted);
-        for (const auto method : linker.Class(type).own_direct_methods)
-            CHECK(linker.Method(method).kind != MethodKind::intrinsic);
+        for (const auto method : linker.Class(type).own_direct_methods) {
+            const auto& linked = linker.Method(method);
+            const bool checksum_native = linked.name == "updateImpl" || linked.name == "updateByteImpl";
+            CHECK(linked.kind == (checksum_native ? MethodKind::intrinsic : MethodKind::interpreted));
+        }
 
         const auto crc = construct(owner);
         const auto crc_root = vm.ProtectReferences(std::array{crc});
@@ -179,7 +186,7 @@ TEST_CASE("DVM-201 CRC32 uses BootDex state and real guest zlib on both backends
             invoke(crc, "update", "(I)V", {VmValue::Int(value)});
             CHECK(invoke(crc, "getValue", "()J").AsLong() == INT64_C(0xff000000));
         }
-        // Independent host-zlib vector crosses three 4096-byte JNI chunks plus a tail.
+        // Independent host-zlib vector crosses three 4096-byte checksum chunks plus a tail.
         std::vector<std::byte> large(12289);
         for (std::size_t i = 0; i < large.size(); ++i)
             large[i] = static_cast<std::byte>(i & 255U);
@@ -211,7 +218,7 @@ TEST_CASE("DVM-201 CRC32 uses BootDex state and real guest zlib on both backends
     }
 }
 
-TEST_CASE("DVM-214 API19 gzip streams use guest zlib and release native state") {
+TEST_CASE("DVM-214 API19 gzip streams use host zlib and release native state") {
     using namespace ogplay;
     using namespace runtime::dexvm;
     for (const auto backend : ogplay::test::InterpreterBackends()) {
@@ -228,6 +235,10 @@ TEST_CASE("DVM-214 API19 gzip streams use guest zlib and release native state") 
             InterpreterConfig{.backend = backend}, &filesystem);
         auto& vm = guest.bridge->Vm();
         auto& linker = vm.Linker();
+        const auto zip_type = linker.ResolveDescriptor("Ljava/util/zip/Inflater;");
+        const auto zip_native = linker.FindDirectMethod(zip_type, "createStream", "(Z)J");
+        REQUIRE(zip_native.has_value());
+        CHECK(linker.Method(*zip_native).kind == MethodKind::intrinsic);
         const auto direct = [&](const char* owner, const char* name, const char* descriptor,
                                 std::vector<VmValue> arguments) {
             const auto method = linker.FindDirectMethod(linker.ResolveDescriptor(owner), name, descriptor);
@@ -503,7 +514,7 @@ TEST_CASE("DVM-214 API19 gzip streams use guest zlib and release native state") 
 }
 
 // The ZIP constructor now initializes the real Inflater superclass. Keep this
-// behavioral regression in the guest zlib family, with the actual JNI bridge.
+// behavioral regression with the host ZIP native implementation.
 TEST_CASE("ZipInputStream reads guest source bytes and dispatches entry operations") {
     using namespace ogplay;
     using namespace runtime::dexvm;
@@ -521,6 +532,10 @@ TEST_CASE("ZipInputStream reads guest source bytes and dispatches entry operatio
             InterpreterConfig{.backend = backend}, &filesystem);
         auto& vm = guest.bridge->Vm();
         auto& linker = vm.Linker();
+        const auto zip_type = linker.ResolveDescriptor("Ljava/util/zip/Inflater;");
+        const auto zip_native = linker.FindDirectMethod(zip_type, "createStream", "(Z)J");
+        REQUIRE(zip_native.has_value());
+        CHECK(linker.Method(*zip_native).kind == MethodKind::intrinsic);
         const auto direct = [&](const char* owner, const char* name, const char* descriptor,
                                 std::vector<VmValue> arguments) {
             const auto method = linker.FindDirectMethod(linker.ResolveDescriptor(owner), name, descriptor);
@@ -632,6 +647,10 @@ TEST_CASE("DVM-350 ZipFile reads stored and deflated entries from guest VFS") {
             InterpreterConfig{.backend = backend}, &filesystem);
         auto& vm = guest.bridge->Vm();
         auto& linker = vm.Linker();
+        const auto zip_type = linker.ResolveDescriptor("Ljava/util/zip/Inflater;");
+        const auto zip_native = linker.FindDirectMethod(zip_type, "createStream", "(Z)J");
+        REQUIRE(zip_native.has_value());
+        CHECK(linker.Method(*zip_native).kind == MethodKind::intrinsic);
         const auto direct = [&](const char* owner, const char* name, const char* descriptor,
                                 std::vector<VmValue> arguments) {
             const auto method = linker.FindDirectMethod(linker.ResolveDescriptor(owner), name, descriptor);
@@ -767,7 +786,7 @@ TEST_CASE("DVM-350 ZipFile reads stored and deflated entries from guest VFS") {
         const auto file_input_method = linker.FindDirectMethod(linker.ResolveDescriptor("Ljava/util/zip/Inflater;"),
                                                                "setFileInputImpl", "(Ljava/io/FileDescriptor;JIJ)I");
         REQUIRE(file_input_method.has_value());
-        CHECK(linker.Method(*file_input_method).kind == MethodKind::native);
+        CHECK(linker.Method(*file_input_method).kind == MethodKind::intrinsic);
         const auto out = construct("Ljava/io/FileOutputStream;", "(Ljava/lang/String;)V",
                                    {VmValue::Ref(vm.NewStringUtf8("/sdcard/roundtrip.zip"))});
         const auto out_root = vm.ProtectReferences(std::array{out});

@@ -262,8 +262,6 @@ public:
                  "ANDROID_ID");
         }
         state = AndroidAppProcessState::package_ready;
-        const auto guest_jni = std::find_if(request.system_libraries.begin(), request.system_libraries.end(),
-                                            [](const auto& source) { return source.name == "libogplay_jni.so"; });
         const auto launcher = loader::ResolveLauncherComponent(manifest);
         launcher_descriptor = Descriptor(launcher.activity_class);
         launcher_component_name = launcher.component_name;
@@ -451,23 +449,10 @@ public:
                     context->api_level = static_cast<std::int32_t>(request.api_level);
                     context->vfs = request.filesystem;
 
-                    if (guest_jni != request.system_libraries.end())
-                        static_cast<void>(native_libraries->LoadPath("/system/lib/libogplay_jni.so",
-                                                                     context->application_class_loader_token,
-                                                                     runtime::NativeLibraryEntry::native_activity));
-
                     auto catalog = runtime::AndroidIntrinsicCatalog(context);
                     bridge = std::make_unique<runtime::DexVmGuestBridge>(
                         *session, std::move(request.dex_bytes), catalog, context, *request.ledger, request.logger,
                         request.dexvm, std::move(request.boot_dex_files), std::move(request.secondary_dex_bytes));
-                    if (guest_jni != request.system_libraries.end()) {
-                        try {
-                            static_cast<void>(
-                                native_libraries->LoadLibrary("ogplay_jni", context->application_class_loader_token));
-                        } catch (const runtime::NativeLibraryLoadError& error) {
-                            Fail("API 19 guest JNI initialization failed: " + std::string(error.what()));
-                        }
-                    }
                     auto& vm = bridge->Vm();
                     auto& linker = bridge->Linker();
                     const auto runtime_init = linker.ResolveDescriptor("Lcom/android/internal/os/RuntimeInit;");

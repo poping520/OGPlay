@@ -17,7 +17,9 @@ Java EGL 生产者与会话 Clock 双向同步。My Boy! 的浏览器、GLES/输
 
 Conscrypt 审查修复完成：证书 BIO 输出、单向 shutdown 与不扫堆的宿主 token 退役已接入；宿主 OpenSSL SDK 成为必需依赖。
 
-宿主 ICU51 迁移已完成：NativeBreakIterator 与原 guest 桥的 Normalizer、Character、Locale/TimeZoneNames、Pattern/Matcher、DecimalFormat、Converter 均下沉宿主，guest ICU 自有代码与注册已删除；libogplay_jni.so 只保留 ZIP。macOS threaded 定向验证与 ZIP 回归通过，Release 已构建，Android Release 构建与 API35 CLI 启动已验证。Windows x64/MSVC、Linux x64 因无可用环境仍未构建；语义以 macOS 为准，完整边界与剩余缺口见 [宿主 ICU](../../src/runtime/dexvm/intrinsics/icu/MODULE.md) 和 KNOWN-ISSUES，证据 `.local/icu-host-b/`。
+宿主 ICU51 迁移已完成：NativeBreakIterator 与原 guest 桥的 Normalizer、Character、Locale/TimeZoneNames、Pattern/Matcher、DecimalFormat、Converter 均下沉宿主，guest ICU 自有代码与注册已删除。macOS threaded 定向验证与 ZIP 回归通过，Release 已构建，Android Release 构建与 API35 CLI 启动已验证。Windows x64/MSVC、Linux x64 因无可用环境仍未构建；语义以 macOS 为准，完整边界与剩余缺口见 [宿主 ICU](../../src/runtime/dexvm/intrinsics/icu/MODULE.md) 和 KNOWN-ISSUES，证据 `.local/icu-host-b/`。
+
+Java ZIP native 与 API19 libz Virtual SO 已迁到宿主 zlib 1.2.8，libogplay_jni.so 与 guest libz.so 已删除；macOS threaded ZIP 四用例、libz ABI 三用例及 Release My Boy! basic 63 个 checkpoint（实际命中 gz 读写）通过，Android Release runtime 已构建，证据 `.local/libz-stage2/`。
 
 Linux 第一阶段已构建 release CLI 与 dev 单元测试，HAL、WebView proxy、ANGLE/EGL/SwiftShader、Conscrypt 定向验证通过；本机系统 Vulkan 设备为 llvmpipe，物理 GPU、其他宿主回归与 hosted CI 尚未验证。Ubuntu 24.04 / Clang 18 / 系统 libstdc++，运行库旁置与 glibc ≤ 2.38 已检查；构建入口见 [BUILD-LINUX](../playbook/BUILD-LINUX.md)，证据 `.local/linux-phase1-20261205/`。额外反射断言失败见 KNOWN-ISSUES；未跑全量测试。
 

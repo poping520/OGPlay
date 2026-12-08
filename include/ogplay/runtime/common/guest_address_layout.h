@@ -22,9 +22,13 @@ inline constexpr memory::GuestRange kBoundaryOpenSlesObjects{memory::GuestAddres
 inline constexpr memory::GuestRange kBoundaryEglStrings{memory::GuestAddress{0x71C00000U}, 0x10000U};
 inline constexpr memory::GuestRange kBoundaryGles3Strings{memory::GuestAddress{0x71E00000U}, 0x10000U};
 inline constexpr memory::GuestRange kBoundaryBufferMaps{memory::GuestAddress{0x72000000U}, 0x2000000U};
+inline constexpr memory::GuestRange kBoundaryZlibData{memory::GuestAddress{0x71f00000U}, 0x10000U};
+inline constexpr memory::GuestRange kBoundaryZlibTokens{memory::GuestAddress{0x78000000U}, 0x1000000U};
+inline constexpr memory::GuestRange kBoundaryZlibFiles{memory::GuestAddress{0x7a000000U}, 0x1000000U};
 inline constexpr std::array kBoundaryFixedRegions{kBoundaryGles1Strings, kBoundaryGles2Strings,    kBoundaryEventTags,
                                                   kBoundaryOpenSlesAbi,  kBoundaryOpenSlesObjects, kBoundaryEglStrings,
-                                                  kBoundaryGles3Strings, kBoundaryBufferMaps};
+                                                  kBoundaryGles3Strings, kBoundaryBufferMaps,      kBoundaryZlibData,
+                                                  kBoundaryZlibTokens,   kBoundaryZlibFiles};
 inline constexpr memory::GuestAddress kApi19GuestTlsAddress{0x6a000000U};
 inline constexpr memory::GuestAddress kApi19GuestThreadInfoAddress{0x6a001000U};
 inline constexpr memory::GuestAddress kApi19GuestPreinitAddress{0x6a002000U};
@@ -120,6 +124,9 @@ inline constexpr std::array kFixedRegions{
     memory::GuestRange{kLibdlErrorBegin, kLibdlErrorBytes},
     kBoundaryGles3Strings,
     kBoundaryBufferMaps,
+    kBoundaryZlibData,
+    kBoundaryZlibTokens,
+    kBoundaryZlibFiles,
     memory::GuestRange{memory::GuestAddress{kTemporaryArenaBegin}, kTemporaryArenaEnd - kTemporaryArenaBegin},
     kLinkerViews,
     kCpuEnvironment,

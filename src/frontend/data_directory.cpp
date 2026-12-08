@@ -25,7 +25,7 @@ void AppendCandidate(std::vector<std::filesystem::path>& candidates, std::filesy
 
 [[nodiscard]] bool CompletePayload(const std::filesystem::path& root) {
     std::error_code error;
-    for (const auto* name : {"libc.so", "libdl.so", "libm.so", "libstdc++.so", "libz.so"}) {
+    for (const auto* name : {"libc.so", "libdl.so", "libm.so", "libstdc++.so"}) {
         error.clear();
         if (!std::filesystem::is_regular_file(root / "android" / "19" / "lib" / name, error) || error) {
             return false;

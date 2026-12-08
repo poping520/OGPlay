@@ -6,6 +6,7 @@
 #include "ogplay/hal/host_network.h"
 
 #include <algorithm>
+#include <system_error>
 #include <array>
 #include <bit>
 #include <map>
@@ -1552,6 +1553,73 @@ public:
             +[](void* userdata, memory::GuestAddress address, memory::GuestAddress output, std::uint64_t thread_id) {
                 return static_cast<Impl*>(userdata)->DynamicAddress(address, output, thread_id);
             }};
+        const auto zlib_io = [](auto operation) -> decltype(operation()) {
+            try {
+                return operation();
+            } catch (const VfsError& error) {
+                throw std::system_error(error.ErrorNumber(), std::generic_category(), error.what());
+            }
+        };
+        options.zlib.io_error = [owner](std::uint64_t tid, std::int32_t number) {
+            const auto invoke = [owner, tid](std::string_view name, std::array<std::uint32_t, 4> args) {
+                const auto target = owner->FindLibraryExport("libc.so", name);
+                if (!target) throw AndroidGuestProcessError("zlib libc error export absent");
+                A32GuestCallFrame frame{*target, args, {}};
+                frame.thread_id = tid;
+                return memory::GuestAddress(owner->Invoke(frame).return_value);
+            };
+            const auto address = invoke("__errno", {});
+            owner->address_space_.Write32(address, static_cast<std::uint32_t>(number));
+            const auto text = invoke("strerror", {static_cast<std::uint32_t>(number), 0, 0, 0});
+            const auto size = owner->address_space_.CStringLength(text, 4096);
+            std::string message(size, '\0');
+            owner->address_space_.Read(text, std::as_writable_bytes(std::span(message)));
+            return message;
+        };
+        options.zlib.open = [owner, zlib_io](std::string_view path, std::uint32_t flags, std::uint32_t mode) {
+            return zlib_io([&] {
+                const auto fd = owner->filesystem_->Open(path, {.read = (flags & 3U) != 1U,
+                                                                .write = (flags & 3U) != 0,
+                                                                .create = (flags & 0100U) != 0,
+                                                                .truncate = (flags & 01000U) != 0,
+                                                                .append = (flags & 02000U) != 0,
+                                                                .exclusive = (flags & 0200U) != 0});
+                static_cast<void>(mode);  // gz opens use the guest open default 0666, subject to its VFS policy.
+                owner->filesystem_->SetCloseOnExec(fd, (flags & 02000000U) != 0);
+                return fd;
+            });
+        };
+        options.zlib.read = [owner, zlib_io](std::int32_t fd, std::span<std::byte> out) {
+            return zlib_io([&] { return owner->filesystem_->Read(fd, out); });
+        };
+        options.zlib.write = [owner, zlib_io](std::int32_t fd, std::span<const std::byte> in) {
+            return zlib_io([&] { return owner->filesystem_->Write(fd, in); });
+        };
+        options.zlib.seek = [owner, zlib_io](std::int32_t fd, std::int64_t offset, int whence) {
+            return zlib_io([&] {
+                if (whence < 0 || whence > 2) throw VfsError(22, "Invalid argument");
+                return static_cast<std::int64_t>(
+                    owner->filesystem_->Seek(fd, offset, static_cast<VfsSeekWhence>(whence)));
+            });
+        };
+        options.zlib.close = [owner, zlib_io](std::int32_t fd) { zlib_io([&] { owner->filesystem_->Close(fd); }); };
+        options.zlib.invoke = [owner](std::uint64_t tid, memory::GuestAddress callback,
+                                      std::span<const std::uint32_t> args) {
+            A32GuestCallFrame frame{callback, {}, {}};
+            std::copy_n(args.begin(), std::min<std::size_t>(args.size(), 4), frame.registers.begin());
+            if (args.size() > 4) frame.stack_words = args.subspan(4);
+            frame.thread_id = tid;
+            return owner->Invoke(frame).return_value;
+        };
+        options.zlib.invoke_libc = [owner](std::uint64_t tid, std::string_view symbol,
+                                           std::span<const std::uint32_t> args) {
+            const auto function = owner->FindLibraryExport("libc.so", symbol);
+            if (!function) throw AndroidGuestProcessError("zlib guest allocator export absent");
+            A32GuestCallFrame frame{*function, {}, {}};
+            std::copy_n(args.begin(), std::min<std::size_t>(args.size(), 4), frame.registers.begin());
+            frame.thread_id = tid;
+            return owner->Invoke(frame).return_value;
+        };
         options.ledger = &owner->ledger_;
         options.loopers.create_pipe = [owner]() -> std::optional<std::array<std::int32_t, 2>> {
             try {

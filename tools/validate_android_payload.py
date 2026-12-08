@@ -27,10 +27,8 @@ LIBRARIES = {
     "lib/libcrypto.so",
     "lib/libdl.so",
     "lib/libm.so",
-    "lib/libogplay_jni.so",
     "lib/libstdc++.so",
     "lib/libssl.so",
-    "lib/libz.so",
 }
 NOTICES = {
     "notices/libc.so.txt",
@@ -38,7 +36,6 @@ NOTICES = {
     "notices/libdl.so.txt",
     "notices/libm.so.txt",
     "notices/libstdc++.so.txt",
-    "notices/libz.so.txt",
 }
 BOOT_JAR = "framework/bootdex.jar"
 FRAMEWORK_RES = "framework/framework-res.apk"
@@ -440,38 +437,6 @@ def validate(root: Path) -> None:
             raise PayloadError(f"{label}.needed must be a string array")
         if needed != actual_needed:
             raise PayloadError(f"{label}.needed does not match DT_NEEDED")
-        if relative == "lib/libogplay_jni.so":
-            build = entry.get("build")
-            expected_sources = [
-                "src/guest/zip/jni_onload.c",
-                "src/guest/zip/crc32_jni.c",
-                "src/guest/zip/zip_stream_jni.c",
-            ]
-            if not isinstance(build, dict) or build.get("ndk_revision") != "25.2.9519653" or \
-                    build.get("target") != "armv7a-linux-androideabi19" or \
-                    build.get("language") != "C11" or \
-                    build.get("generator") != "tools/bootdex/build_bootdex.py":
-                raise PayloadError(f"{label}.build is not the pinned NDK r25c recipe")
-            repository = root.parents[2]
-            generator = repository / build["generator"]
-            if build.get("generator_sha256") != _digest(generator):
-                raise PayloadError(f"{label}.build generator SHA-256 does not match")
-            sources = build.get("sources")
-            if not isinstance(sources, list) or \
-                    [item.get("path") for item in sources
-                     if isinstance(item, dict)] != expected_sources:
-                raise PayloadError(f"{label}.build sources do not match")
-            for source in sources:
-                source_path = repository / source["path"]
-                if source.get("sha256") != _digest(source_path):
-                    raise PayloadError(f"{label}.build source SHA-256 does not match")
-            inputs = build.get("inputs")
-            expected_inputs = {"lib/libz.so": libraries["lib/libz.so"]["sha256"]}
-            if not isinstance(inputs, list) or any(
-                    not isinstance(item, dict) for item in inputs) or \
-                    {item.get("path"): item.get("sha256")
-                     for item in inputs} != expected_inputs:
-                raise PayloadError(f"{label}.build input SHA-256 does not match manifest")
         source_project = _text(entry.get("source_project"),
                                f"{label}.source_project")
         if source_project.startswith("platform/"):
@@ -506,7 +471,7 @@ def main() -> int:
         validate(args.root)
     except (OSError, PayloadError) as error:
         parser.error(str(error))
-    print("Android runtime payload validated: API 19, boot dex, ICU 51.1, tzdata 2014a, 8 declared guest libraries")
+    print("Android runtime payload validated: API 19, boot dex, ICU 51.1, tzdata 2014a, 6 declared guest libraries")
     return 0
 
 

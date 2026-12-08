@@ -308,11 +308,8 @@ int RunDex(const DexRunOptions& options, const DexConsole& console) {
     config.interpreter.enable_assertions = options.enable_assertions;
     config.interpreter.backend =
         options.backend == "switch" ? dx::InterpreterBackend::switch_dispatch : dx::InterpreterBackend::threaded;
-    static_cast<void>(native_libraries.LoadPath("/system/lib/libogplay_jni.so", context->application_class_loader_token,
-                                                runtime::NativeLibraryEntry::native_activity));
     runtime::DexVmGuestBridge bridge(*session, std::move(app_dex), catalog, context, ledger, &logger, config,
                                      std::move(boot_dex));
-    static_cast<void>(native_libraries.LoadLibrary("ogplay_jni", context->application_class_loader_token));
     auto& vm = bridge.Vm();
     auto& linker = bridge.Linker();
     auto& model = bridge.Model();

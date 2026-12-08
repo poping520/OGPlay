@@ -234,8 +234,7 @@ Android API 的详细行为以 [dexvm_android](dexvm_android/MODULE.md)为准；
   运行中、constructors 和类登记完成后调用一次，成功或无 OnLoad 才发布 ready。
 - `NativeLibraryLoader::PublishSystemLibraries` 由 AndroidAppProcess 与 dex_run 在构造 DexVmGuestBridge
   之前显式调用，保证 ROM 首次创建 ClassLoader 时 `/system/lib` 已可查。仅发布注入的随包系统 ELF
-  与当前 API 的全部 BoundaryCatalog 虚拟 SO，规范文件名、只读；内部 `libogplay_jni.so` 不发布，
-  内部加载路径不变。已有路径或重复身份明确失败，不覆盖。ELF 的 PutReadOnlyFile reader 与加载器
+  与当前 API 的全部 BoundaryCatalog 虚拟 SO，规范文件名、只读。已有路径或重复身份明确失败，不覆盖。ELF 的 PutReadOnlyFile reader 与加载器
   共享同一份不可变字节，VFS 节点持有 owner，不受 registry/process 退役影响，不再次复制库内容。
   虚拟 SO 文件为确定性的 ELF32 ARM ET_DYN，带 SONAME、合法 PT_LOAD/PT_DYNAMIC 与仅含空项的
   dynsym/hash；只表示存在与身份，读取文件看不到真实导出表是已知边界。任何系统路径加载（含别名、

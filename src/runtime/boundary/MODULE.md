@@ -3,7 +3,7 @@
 ## 职责与依赖
 
 将 guest EGL/GLES、NDK Looper/input、log、OpenSL ES 与 libc/libdl 边界绑定到明确的
-handler，负责 ABI 搬运和边界状态，不拥有会话生命周期。依赖 gles、loader、memory、cpu、
+handler；API19 libz 由宿主 zlib Virtual SO 实现，负责 ABI 搬运和边界状态，不拥有会话生命周期。依赖 gles、loader、memory、cpu、
 base 及显式注入的服务；不得依赖 JNI、jni_guest、framework、integration 或整个 session Impl。
 
 | 目录 | 唯一职责 |

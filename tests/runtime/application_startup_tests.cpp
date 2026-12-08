@@ -337,7 +337,7 @@ TEST_CASE("AndroidAppProcess supports a pure Java APK without a Profile or ABI")
     CHECK(fixture.filesystem.CanonicalPath("/data/data/fixture/lib/libmissing.so") == "/data/app-lib/libmissing.so");
     REQUIRE(fixture.app->NativeLibraries() != nullptr);
     const auto records = fixture.app->NativeLibraries()->Records();
-    CHECK(std::ranges::all_of(records, [](const auto& record) { return record.soname == "libogplay_jni.so"; }));
+    CHECK(records.empty());
     fixture.app->StartApplication();
     const auto started = fixture.app->StartLauncherActivity();
     CHECK(started.state == session::LifecycleRunState::running);
@@ -355,7 +355,6 @@ TEST_CASE("AndroidAppProcess keeps Activity native loads Java-driven") {
         static_cast<void>(fixture.app->StartLauncherActivity());
         REQUIRE(fixture.app->NativeLibraries() != nullptr);
         auto records = fixture.app->NativeLibraries()->Records();
-        std::erase_if(records, [](const auto& record) { return record.soname == "libogplay_jni.so"; });
         REQUIRE(records.size() == 1U);
         CHECK(records[0].soname == "liba.so");
         CHECK(records[0].jni_on_load_calls == 1U);
@@ -369,7 +368,6 @@ TEST_CASE("AndroidAppProcess keeps Activity native loads Java-driven") {
         static_cast<void>(fixture.app->StartLauncherActivity());
         REQUIRE(fixture.app->NativeLibraries() != nullptr);
         auto records = fixture.app->NativeLibraries()->Records();
-        std::erase_if(records, [](const auto& record) { return record.soname == "libogplay_jni.so"; });
         REQUIRE(records.size() == 1U);
         CHECK(records[0].soname == "liba.so");
         CHECK(fixture.app->NativeProcess().HasLoadedModule("liba.so"));

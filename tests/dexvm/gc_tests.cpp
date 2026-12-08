@@ -42,7 +42,7 @@ TEST_CASE("DVM-214 native ZIP admission placeholders do not require BootDex meta
     DexClassLinker linker;
     std::vector<IntrinsicClassDecl> catalog;
     catalog.push_back(std::move(IntrinsicClassBuilder::RootClass("Ljava/lang/Object;")).Build());
-    for (const auto owner : {"Lorg/ogplay/zip/NativeZip;", "Ljava/util/zip/Deflater;", "Ljava/util/zip/Inflater;"}) {
+    for (const auto owner : {"Ljava/util/zip/Deflater;", "Ljava/util/zip/Inflater;"}) {
         auto builder = IntrinsicClassBuilder::Class(owner);
         builder.AdmitBootNativeMethods();
         catalog.push_back(std::move(builder).Build());

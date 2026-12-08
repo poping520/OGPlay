@@ -133,8 +133,9 @@ Android MessageQueue 的队列等待由此在 VM 线程回收时展开。
   budget source 查询应急预算，primitive store 将该事实传给 provider，允许使用预提交 backing 应急池；不靠
   全局/TLS 推断 owner。provider 应急池耗尽明确失败，不再次构造 OOME。
 - guest native 资源字段回收规则显式指定无效 token（默认 0，API19 ZIP streamHandle 为 -1）；
-  未初始化的 0 不登记资源，GC/teardown 清字段时写回对应关闭标记并调用静态释放入口。
-  宿主单调 token 的显式释放只记 cleanup/token 标记，GC 扫描时跳过并清零残留字段；
+  未初始化的 0 不登记资源，GC/teardown 清字段时写回对应关闭标记并调用静态释放入口；
+  实例 native 的宿主实现可登记直接清理回调，以原版方法为资源身份，回收后不再借用 owner。
+  宿主单调 token 的显式释放只记 cleanup/token 标记，GC 扫描时跳过并写回对应关闭标记；
   guest JNI 通过登记的 owner 候选索引即时清零并保活，失败时恢复，不在 free 时全堆扫描。
   资源清理保存并 root VM 原异常/结果，通过 NativeMethodBridge 清理 scope 隔离 native
   pending，退出恢复原状态；失败及未尝试资源回队列，普通 JNI pending 行为另见 ADR-0153。
@@ -288,7 +289,7 @@ Android MessageQueue 的队列等待由此在 VM 线程回收时展开。
   GC tag/assignability。令牌不是地址或 GC root。
 - ICU 固定为 ICU4C 51 与 `/system/usr/icu/icudt51l.dat`；已准入族均下沉宿主，由 Interpreter 独占的
   [IcuRuntime](intrinsics/icu/MODULE.md) 管理宿主类型化 token，ROM finalizer 与 VM 析构回收。
-  原样 ROM 的算法与字段不变，guest ICU 自有桥已退役，统一 guest JNI SO 只保留 ZIP。
+  原样 ROM 的算法与字段不变，guest ICU 自有桥已退役；Java ZIP native 也已下沉 [宿主 zlib](intrinsics/zip/MODULE.md)，guest 自有 JNI SO 已删除。
   `BigIntRuntime` 独占宿主 OpenSSL BIGNUM，保持 per-VM 受检逻辑 token 与 owner/GC 生命周期，
   并延迟创建一个 BN_CTX。NativeBN 全部 API19 native 在 VM 执行锁内执行，遵循
   [intrinsics](intrinsics/MODULE.md) 的错误、ARM32 word、失败提交与预算契约；token 不是地址。

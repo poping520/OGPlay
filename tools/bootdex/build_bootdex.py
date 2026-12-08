@@ -4,8 +4,7 @@
 bootdex.jar contains OGPlay's compiled guest Java followed by the original DEX
 files and resources from the pinned .aosp/api19/rom jars. build/check also
 produce framework-res.apk from the pinned ROM original (wallpapers and META-INF
-removed, everything else kept). The same script builds the guest JNI library
-(build-guest-jni).
+removed, everything else kept).
 """
 
 from __future__ import annotations
@@ -38,7 +37,7 @@ ROM_NOTICES = {"core-junit.jar": "notices/boot-classpath.txt",
                "telephony-common.jar": "notices/boot-classpath.txt",
                "bouncycastle.jar": "notices/boot-classpath.txt"}
 GUEST_JAVA_ROOTS = tuple(ROOT / "src/guest" / name / "java"
-                         for name in ("crypto", "framework", "io", "webview", "xml", "zip"))
+                         for name in ("crypto", "framework", "io", "webview", "xml"))
 
 # API 19 ROM jars in boot classpath order, after OGPlay's DEX.
 # Each entry pins the source project, original jar hash and original DEX hash.
@@ -480,110 +479,11 @@ SSL_SHA256 = "8b1a7d20e405ff73edcaad592cf846f8e28b78bb446874208d65990b16d79734"
 ICUUC_SHA256 = "1e47c2d57db1573ac4f6c09a8b1b815ed89a72d0686c032d0916644a44e9acfd"
 ICUI18N_SHA256 = "08596ab1ed097f953cc681e4cc61e69c1cea5f639e9014f5789265923ccd5149"
 ICU_DATA_SHA256 = "8275408cb7161606c9a1b55edf12df538a7110ad53103a00f8ac7ba5b092a96f"
-ZLIB_SHA256 = "c2f0143900e491639a0ceac70d1d24a008ab719ec8283465acb4449f2a83c48e"
-NDK_REVISION = "25.2.9519653"
-
-def build_guest_jni() -> int:
-    """Build the unified API 19 ARM guest JNI library with NDK r25c."""
-    inputs = {"lib/libz.so": ZLIB_SHA256}
-    for relative, expected in inputs.items():
-        path = MANIFEST.parent / relative
-        if not path.is_file() or file_sha256(path) != expected:
-            raise BuildError(f"missing or unexpected data/android/19/{relative}")
-    default_ndk = Path(r"D:\01_software\android-sdk\ndk\r25c")
-    ndk = Path(os.environ.get("OGPLAY_ANDROID_NDK", default_ndk))
-    properties = ndk / "source.properties"
-    if not properties.is_file() or f"Pkg.Revision = {NDK_REVISION}" not in properties.read_text(encoding="utf-8"):
-        raise BuildError("build-guest-jni requires Android NDK r25c (25.2.9519653); "
-                         "set OGPLAY_ANDROID_NDK if it is not at the documented path")
-    hosts = [path for path in (ndk / "toolchains/llvm/prebuilt").glob("*")
-             if path.is_dir()]
-    if len(hosts) != 1:
-        raise BuildError("NDK r25c must contain exactly one host LLVM prebuilt")
-    tool_bin = hosts[0] / "bin"
-    suffix = ".exe" if os.name == "nt" else ""
-    driver_suffix = ".cmd" if os.name == "nt" else ""
-    clang = tool_bin / f"armv7a-linux-androideabi19-clang{driver_suffix}"
-    linker = tool_bin / f"ld.lld{suffix}"
-    readelf = tool_bin / f"llvm-readelf{suffix}"
-    for tool in (clang, linker, readelf):
-        if not tool.is_file():
-            raise BuildError(f"NDK tool is missing: {tool}")
-    sources = [ROOT / "src/guest/zip/jni_onload.c",
-               ROOT / "src/guest/zip/crc32_jni.c",
-               ROOT / "src/guest/zip/zip_stream_jni.c"]
-    source_inputs = sources
-    for source in source_inputs:
-        if not source.is_file():
-            raise BuildError(f"guest JNI source is missing: {source}")
-    flags = ["-march=armv7-a", "-mfloat-abi=softfp", "-fPIC", "-fno-stack-protector",
-             "-O2", "-std=c11", "-Wall", "-Wextra", "-Werror"]
-    def compile_at(work: Path):
-        objects = []
-        for source in sources:
-            obj = work / (source.stem + ".o")
-            run([str(clang), *flags, "-c", str(source), "-o", str(obj)])
-            objects.append(obj)
-        library = work / "libogplay_jni.so"
-        run([str(linker), "-shared", "--hash-style=sysv", "-soname", library.name,
-             "-z", "max-page-size=4096", "--no-undefined", *map(str, objects),
-             str(MANIFEST.parent / "lib/libz.so"),
-             str(MANIFEST.parent / "lib/libc.so"), "-o", str(library)])
-        dynamic = subprocess.run([str(readelf), "-h", "-d", str(library)], check=True,
-                                 text=True, stdout=subprocess.PIPE).stdout
-        required = ("Class:                             ELF32", "Machine:                           ARM",
-                    "Type:                              DYN", "Library soname: [libogplay_jni.so]")
-        if any(value not in dynamic for value in required):
-            raise BuildError("guest JNI ELF ABI or SONAME check failed")
-        needed = re.findall(r"Shared library: \[([^]]+)\]", dynamic)
-        if needed != ["libz.so", "libc.so"]:
-            raise BuildError(f"unexpected guest JNI DT_NEEDED: {needed}")
-        return library.read_bytes(), needed
-    with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
-        library, needed = compile_at(Path(a))
-        second, second_needed = compile_at(Path(b))
-        if library != second or needed != second_needed:
-            raise BuildError("two guest JNI builds differ")
-    (MANIFEST.parent / "lib/libogplay_jni.so").write_bytes(library)
-    document = json.loads(MANIFEST.read_text(encoding="utf-8"))
-    entries = {entry.get("path"): entry for entry in document.get("libraries", [])}
-    adapter = entries.get("lib/libogplay_jni.so")
-    if not isinstance(adapter, dict):
-        raise BuildError("manifest is missing lib/libogplay_jni.so")
-    adapter["size"] = len(library)
-    adapter["sha256"] = sha256(library)
-    adapter["needed"] = needed
-    adapter["build"] = {
-        "generator": "tools/bootdex/build_bootdex.py",
-        "generator_sha256": file_sha256(Path(__file__)),
-        "ndk_revision": NDK_REVISION,
-        "target": "armv7a-linux-androideabi19",
-        "language": "C11",
-        "sources": [
-            {"path": source.relative_to(ROOT).as_posix(),
-             "sha256": file_sha256(source)}
-            for source in source_inputs
-        ],
-        "inputs": [
-            {"path": relative, "sha256": expected}
-            for relative, expected in inputs.items()
-        ],
-    }
-    MANIFEST.write_bytes(
-        (json.dumps(document, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
-    print(f"Built deterministic API 19 ARM guest JNI {sha256(library)} using NDK r25c")
-    return 0
-
-
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("build", "check", "build-guest-jni"))
+    parser.add_argument("mode", choices=("build", "check"))
     arguments = parser.parse_args()
     try:
-        if arguments.mode == "build-guest-jni":
-            return build_guest_jni()
         return build_or_check(arguments.mode)
     except (BuildError, OSError, ValueError, json.JSONDecodeError) as error:
         parser.error(str(error))

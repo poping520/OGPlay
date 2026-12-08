@@ -796,11 +796,12 @@ void Interpreter::Impl::ForgetNativeResourceOwner(VmObjectRef object) {
 }
 
 void Interpreter::TrackGuestNativeResourceField(VmFieldId field_id, VmMethodId cleanup, std::int64_t invalid_token,
-                                                bool reset_on_clone) {
+                                                bool reset_on_clone, std::function<void(std::int64_t)> host_cleanup) {
     VmExecutionLockScope lock_scope(impl_->execution_lock);
     const auto& field = Linker().Field(field_id);
     const auto& method = Linker().Method(cleanup);
-    if (field.is_static || field.descriptor != "J" || !method.is_static || method.descriptor != "(J)V")
+    if (field.is_static || field.descriptor != "J" || (!method.is_static && !host_cleanup) ||
+        (host_cleanup && method.kind != MethodKind::intrinsic) || method.descriptor != "(J)V")
         throw DexVmError(DexVmErrorReason::invalid_operand, "invalid native resource field");
     for (const auto& rule : impl_->guest_native_resource_fields) {
         if (rule.field == field_id) {
@@ -809,7 +810,8 @@ void Interpreter::TrackGuestNativeResourceField(VmFieldId field_id, VmMethodId c
             return;
         }
     }
-    impl_->guest_native_resource_fields.push_back({field_id, cleanup, invalid_token, reset_on_clone});
+    impl_->guest_native_resource_fields.push_back(
+        {field_id, cleanup, invalid_token, reset_on_clone, std::move(host_cleanup)});
     if (method.kind == MethodKind::native) {
         impl_->native_owner_classes.clear();
         // Registration is cold; seed owners which predate this field rule.
@@ -934,6 +936,13 @@ void Interpreter::ReleaseGuestNativeResources(const bool all) {
     for (std::size_t index = 0; index < pending.size(); ++index) {
         const auto& resource = pending[index];
         try {
+            const auto rule =
+                std::find_if(impl_->guest_native_resource_fields.begin(), impl_->guest_native_resource_fields.end(),
+                             [&](const auto& item) { return item.cleanup == resource.cleanup; });
+            if (rule != impl_->guest_native_resource_fields.end() && rule->host_cleanup) {
+                rule->host_cleanup(resource.token);
+                continue;
+            }
             const auto outcome = Call(resource.cleanup, std::array{VmValue::Long(resource.token)});
             if (outcome.exception.IsValid())
                 throw VmJavaThrow{Linker().Class(outcome.exception_class).descriptor, outcome.exception_message,

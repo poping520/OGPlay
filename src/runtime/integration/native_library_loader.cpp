@@ -272,8 +272,7 @@ public:
     void PublishSystemLibraries(VirtualFileSystem& filesystem) const {
         std::vector<OwnedSystemLibrary> files;
         for (const auto& source : system_libraries_) {
-            // This bridge is an internal dependency, not an Android device file.
-            if (source.name != "libogplay_jni.so") files.push_back(source);
+            files.push_back(source);
         }
         if (boundary_api_) {
             for (const auto& module : AndroidBoundaryCatalog(*boundary_api_).Modules()) {

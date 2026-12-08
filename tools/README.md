@@ -205,14 +205,6 @@ ANGLE 源码构建、打包、许可证归档和发布自测全部由独立的
 CMake 会按宿主选择平台/CPU，并逐文件验证清单。普通 Debug 构建仍使用默认
 `OGPLAY_ANGLE_SDK_CONFIGURATION=release`。
 
-### API 19 guest JNI
-
-`python tools/bootdex/build_bootdex.py build-guest-jni` 使用 NDK r25c ARMv7 API 19 clang
-把 `src/guest/zip` 的 JNI_OnLoad、checksum 与 stream 桥编译为唯一 `libogplay_jni.so`。
-构建器校验 libz 输入哈希，执行两次独立构建，并检查 ELF32 ARM/DYN、SONAME 与精确
-DT_NEEDED（仅 libz/libc）；源码哈希写入 manifest。工具链或输入不匹配即失败。
-ICU native 使用必需的宿主 ICU51 静态 SDK，common data 由 guest VFS 提供；guest JNI 不链接 ICU。
-
 ## 机型预设数据校验
 
 `python tools/validate_devices.py --devices data/devices` 校验 GUI-7 schema 1（Python 3.11+ 标准库）。

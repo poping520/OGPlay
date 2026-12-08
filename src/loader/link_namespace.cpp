@@ -70,9 +70,9 @@ using ModuleNames = std::map<std::string, std::size_t, std::less<>>;
     return found->second;
 }
 
-[[nodiscard]] Elf32LinkScope BuildScope(
-    const std::span<const Elf32LinkModule> modules, const ModuleNames& names,
-    const std::string_view root_name) {
+[[nodiscard]] Elf32LinkScope BuildScope(const std::span<const Elf32LinkModule> modules, const ModuleNames& names,
+                                        const std::string_view root_name,
+                                        std::vector<std::size_t>* discovery_order = nullptr) {
     if (root_name.empty()) throw LinkError("ELF root module name is empty");
     const auto root = FindModule(names, root_name);
     Elf32LinkScope scope;
@@ -84,6 +84,7 @@ using ModuleNames = std::map<std::string, std::size_t, std::less<>>;
         if (visits[index] == Visit::complete) return;
         if (visits[index] == Visit::active) return;
         visits[index] = Visit::active;
+        if (discovery_order != nullptr) discovery_order->push_back(index);
         for (const auto& needed : modules[index].dynamic.needed) {
             visit(FindModule(names, needed));
         }
@@ -246,6 +247,7 @@ Elf32LinkNamespace BuildElf32LinkNamespace(
     }
     result.load_order = scope.load_order;
     result.lookup_scope = scope.lookup_scope;
+    result.global_order = scope.lookup_scope;
     return result;
 }
 
@@ -261,7 +263,8 @@ Elf32LinkNamespaceExtension ExtendElf32LinkNamespace(
     result.link_namespace.modules.insert(result.link_namespace.modules.end(),
                                          new_modules.begin(), new_modules.end());
     const auto names = IndexModuleNames(result.link_namespace.modules);
-    result.scope = BuildScope(result.link_namespace.modules, names, root_name);
+    std::vector<std::size_t> discovery_order;
+    result.scope = BuildScope(result.link_namespace.modules, names, root_name, &discovery_order);
     for (std::size_t index = old_size;
          index < result.link_namespace.modules.size(); ++index) {
         if (std::find(result.scope.lookup_scope.begin(),
@@ -270,10 +273,21 @@ Elf32LinkNamespaceExtension ExtendElf32LinkNamespace(
             throw LinkError("dynamic ELF extension contains an unreachable module");
         }
     }
+    for (const auto index : discovery_order) {
+        if (index >= old_size) result.link_namespace.global_order.push_back(index);
+    }
     for (const auto index : result.scope.load_order) {
         if (index >= old_size) result.newly_loaded.push_back(index);
     }
     return result;
+}
+
+Elf32SymbolLocation LookupElf32GlobalSymbol(const Elf32LinkNamespace& link_namespace, const std::string_view name) {
+    const auto result = TryLookup(link_namespace, link_namespace.global_order, name);
+    if (!result.has_value()) {
+        throw LinkError("ELF symbol is unresolved: " + std::string(name));
+    }
+    return *result;
 }
 
 Elf32SymbolLocation LookupElf32Symbol(

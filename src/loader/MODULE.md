@@ -163,7 +163,9 @@
 - `BuildElf32LinkNamespace` / `ResolveElf32Symbols`：构造递归依赖闭包、依赖优先装载顺序
   与根模块优先的广度查找作用域，按 ELF local/weak/hidden/protected 规则预解析地址。
 - `ExtendElf32LinkNamespace`：事务式追加 `dlopen` 模块，保留既有索引与主作用域，
-  为动态根构造独立依赖/查找作用域；有版本定义的 provider 按依赖库与版本名精确匹配，
+  为动态根构造独立依赖/查找作用域。`global_order` 与主作用域相互独立，初始取主查找作用域，
+  扩展时只追加新模块，按动态根优先的先序 DFS 排列且不重复，用于 `LookupElf32GlobalSymbol`
+  查询全部已装载模块；原有查找与重定位作用域不变。有版本定义的 provider 按依赖库与版本名精确匹配，
   API 19/22 无版本定义 provider 按 Android 旧 linker 语义回退到名称匹配：指定依赖库优先，
   未命中时在作用域内按名称查找，不受 VERNEED 依赖库名限制。
 - `Elf32DynamicLinker`：管理稳定 `dlopen` handle、重复打开引用、handle 内 `dlsym` 和

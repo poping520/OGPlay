@@ -205,6 +205,51 @@ TEST_CASE("APS-10 native dlopen preserves paths sources and recoverable link err
     CHECK_FALSE(fixture.process->HasLoadedModule("libbad.so"));
 }
 
+TEST_CASE("native RTLD_DEFAULT finds application exports loaded through dlopen or Java") {
+    using namespace ogplay;
+    FixtureProcess fixture;
+    loader::ApkNativeLibraryInventory inventory{{
+        Library("libglobal.so", AppElf({"libglobal.so", "", runtime::kJniVersion1_6})),
+    }};
+    const auto selected = loader::SelectApkNativeLibraries(inventory, loader::AndroidArmAbi::armeabi_v7a);
+    runtime::NativeLibraryLoader java(*fixture.process, selected);
+    const auto access = fixture.process->GuestMemoryAccess();
+    constexpr char symbol[] = "JNI_OnLoad";
+    const auto name = access.allocate(sizeof(symbol));
+    access.write(name, std::as_bytes(std::span{symbol}));
+    const auto global_symbol = [&] {
+        return NativeDlCall(*fixture.process, "dlsym", {0xffffffffU, name.Value(), 0U, 0U});
+    };
+
+    std::uint32_t java_symbol{};
+    SUBCASE("dlopen first") {
+        CHECK(java.Records().empty());
+    }
+    SUBCASE("Java NativeLibraryLoader first") {
+        const auto loaded = java.LoadLibrary("global", 7U);
+        java_symbol = fixture.process->FindModuleExport(loaded.module_index, symbol).Value();
+        CHECK(global_symbol() == java_symbol);
+    }
+    const auto handle = NativeOpen(*fixture.process, "libglobal.so");
+    REQUIRE(handle != 0U);
+    const auto address = global_symbol();
+    CHECK(address != 0U);
+    CHECK(address == NativeDlCall(*fixture.process, "dlsym", {handle, name.Value(), 0U, 0U}));
+    if (java_symbol != 0U) CHECK(address == java_symbol);
+    CHECK(NativeDlCall(*fixture.process, "dlerror", {}) == 0U);
+    access.release(name, sizeof(symbol));
+
+    constexpr char missing_symbol[] = "missing_global_export";
+    const auto missing = access.allocate(sizeof(missing_symbol));
+    access.write(missing, std::as_bytes(std::span{missing_symbol}));
+    CHECK(NativeDlCall(*fixture.process, "dlsym", {0xffffffffU, missing.Value(), 0U, 0U}) == 0U);
+    const auto error = NativeDlCall(*fixture.process, "dlerror", {});
+    REQUIRE(error != 0U);
+    CHECK(ReadNativeWord(*fixture.process, memory::GuestAddress{error}) != 0U);
+    CHECK(NativeDlCall(*fixture.process, "dlerror", {}) == 0U);
+    access.release(missing, sizeof(missing_symbol));
+}
+
 TEST_CASE("APS-10 native constructor guest exit propagates past dlerror") {
     using namespace ogplay;
     FixtureProcess fixture;

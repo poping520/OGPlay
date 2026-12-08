@@ -35,6 +35,11 @@ Elf32DynamicLinker::Elf32DynamicLinker(
             throw LinkError("base ELF load order contains an invalid module index");
         }
     }
+    for (const auto index : link_namespace_.global_order) {
+        if (index >= base_module_count_) {
+            throw LinkError("base ELF global order contains an invalid module index");
+        }
+    }
     for (const auto index : link_namespace_.lookup_scope) {
         if (index >= base_module_count_) {
             throw LinkError("base ELF lookup scope contains an invalid module index");

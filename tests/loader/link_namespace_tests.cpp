@@ -62,7 +62,9 @@ TEST_CASE("ELF link namespace builds dependency and breadth first lookup orders"
           std::vector<std::size_t>{3, 1, 2, 0});
     CHECK(link_namespace.lookup_scope ==
           std::vector<std::size_t>{0, 1, 2, 3});
+    CHECK(link_namespace.global_order == link_namespace.lookup_scope);
     const auto foo = ogplay::loader::LookupElf32Symbol(link_namespace, "foo");
+    CHECK(ogplay::loader::LookupElf32GlobalSymbol(link_namespace, "foo").address == foo.address);
     CHECK(foo.module_index == 1);
     CHECK(foo.address == ogplay::memory::GuestAddress{0x20100});
 
@@ -114,24 +116,37 @@ TEST_CASE("ELF link namespace extends transactionally with a per-root scope") {
     const auto base =
         ogplay::loader::BuildElf32LinkNamespace("app.so", base_modules);
     const std::vector new_modules{
-        Module("plugin.so", 0x30000, {"liba.so", "libnew.so"},
-               {Symbol("base", 0, 1, 0, 0),
-                Symbol("added", 0, 1, 0, 0)}),
-        Module("libnew.so", 0x40000, {},
-               {Symbol("added", 0x200, 1, 0, 1)}),
+        Module("plugin.so", 0x30000, {"liba.so", "libnew.so", "libother.so"},
+               {Symbol("base", 0, 1, 0, 0), Symbol("added", 0, 1, 0, 0)}),
+        Module("libnew.so", 0x40000, {"libleaf.so"}, {Symbol("added", 0x200, 1, 0, 1)}),
+        Module("libother.so", 0x50000, {"libleaf.so"}, {Symbol("priority", 0x100, 1, 0, 1)}),
+        Module("libleaf.so", 0x60000, {}, {Symbol("priority", 0x100, 1, 0, 1)}),
     };
     const auto extension = ogplay::loader::ExtendElf32LinkNamespace(
         base, "plugin.so", new_modules);
 
     CHECK(base.modules.size() == 2);
-    CHECK(extension.link_namespace.modules.size() == 4);
+    CHECK(extension.link_namespace.modules.size() == 6);
+    CHECK(base.global_order == std::vector<std::size_t>{0, 1});
+    CHECK(extension.link_namespace.global_order == std::vector<std::size_t>{0, 1, 2, 3, 5, 4});
+    CHECK(extension.link_namespace.load_order == base.load_order);
     CHECK(extension.link_namespace.lookup_scope ==
           std::vector<std::size_t>{0, 1});
-    CHECK(extension.scope.lookup_scope ==
-          std::vector<std::size_t>{2, 1, 3});
-    CHECK(extension.scope.load_order ==
-          std::vector<std::size_t>{1, 3, 2});
-    CHECK(extension.newly_loaded == std::vector<std::size_t>{3, 2});
+    CHECK(extension.scope.lookup_scope == std::vector<std::size_t>{2, 1, 3, 4, 5});
+    CHECK(extension.scope.load_order == std::vector<std::size_t>{1, 5, 3, 4, 2});
+    CHECK(extension.newly_loaded == std::vector<std::size_t>{5, 3, 4, 2});
+    CHECK(ogplay::loader::LookupElf32GlobalSymbol(extension.link_namespace, "added").address ==
+          ogplay::memory::GuestAddress{0x40200});
+    // The leaf is discovered before the root's second new dependency.
+    CHECK(ogplay::loader::LookupElf32GlobalSymbol(extension.link_namespace, "priority").module_index == 5);
+    CHECK(ogplay::loader::LookupElf32Symbol(extension.link_namespace, extension.scope, "priority").module_index == 4);
+    CHECK_THROWS_AS(static_cast<void>(ogplay::loader::LookupElf32Symbol(extension.link_namespace, "added")),
+                    ogplay::loader::LinkError);
+    CHECK_THROWS_AS(static_cast<void>(ogplay::loader::LookupElf32GlobalSymbol(extension.link_namespace, "missing")),
+                    ogplay::loader::LinkError);
+    const auto reopened = ogplay::loader::ExtendElf32LinkNamespace(extension.link_namespace, "plugin.so", {});
+    CHECK(reopened.link_namespace.global_order == extension.link_namespace.global_order);
+    CHECK(reopened.link_namespace.lookup_scope == base.lookup_scope);
 
     const auto resolved = ogplay::loader::ResolveElf32Symbols(
         extension.link_namespace, extension.scope, 2);

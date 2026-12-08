@@ -175,7 +175,7 @@ Android API 的详细行为以 [dexvm_android](dexvm_android/MODULE.md)为准；
   普通库名查显式 APK/系统来源及 guest `/data/app-lib/`、`/vendor/lib/`、`/system/lib/`；不读宿主
   环境或实现动态 LD_LIBRARY_PATH。nullptr 为 RTLD_DEFAULT，
   libhgl.so 映射 sealed libGLESv2.so；dlsym 先查 handle scope，boundary 可回退 LookupAny，
-  DEFAULT 先 sealed catalog 再 global namespace。dlclose 只减引用，不卸载；未知库/符号/
+  DEFAULT 先 sealed catalog，再按进程装载顺序查询全部已装载模块。dlclose 只减引用，不卸载；未知库/符号/
   handle/flags 进入逐线程 dlerror，不返回假地址或访问宿主文件。
 - 普通 libdl handle 为 API19 ARM32 `soinfo` guest 视图地址，支持范围见
   [ADR-0076](https://github.com/poping520/OGPlay/blob/6beee68524f76d4a90e4957c9433171f30784425/docs/adr/runtime.md#adr-0076)。表从现有 namespace 的未版本化导出和

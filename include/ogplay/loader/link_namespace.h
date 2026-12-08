@@ -26,6 +26,7 @@ struct Elf32LinkNamespace final {
     std::vector<Elf32LinkModule> modules;
     std::vector<std::size_t> load_order;
     std::vector<std::size_t> lookup_scope;
+    std::vector<std::size_t> global_order;
 };
 
 [[nodiscard]] std::string DescribeElf32ModuleAddress(const Elf32LinkNamespace& link_namespace,
@@ -59,6 +60,8 @@ public:
 [[nodiscard]] Elf32LinkNamespaceExtension ExtendElf32LinkNamespace(
     const Elf32LinkNamespace& link_namespace, std::string_view root_name,
     std::span<const Elf32LinkModule> new_modules);
+[[nodiscard]] Elf32SymbolLocation LookupElf32GlobalSymbol(const Elf32LinkNamespace& link_namespace,
+                                                          std::string_view name);
 [[nodiscard]] Elf32SymbolLocation LookupElf32Symbol(
     const Elf32LinkNamespace& link_namespace, std::string_view name);
 [[nodiscard]] Elf32SymbolLocation LookupElf32Symbol(

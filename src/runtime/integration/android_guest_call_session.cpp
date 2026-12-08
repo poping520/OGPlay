@@ -1741,7 +1741,7 @@ public:
             // ELF namespace fallback runs.
             const auto hle = boundary_.Symbols().LookupAny(name);
             if (hle.has_value()) return hle->Value();
-            return loader::LookupElf32Symbol(loaded_.link_namespace, name).address.Value();
+            return loader::LookupElf32GlobalSymbol(loaded_.link_namespace, name).address.Value();
         }
         const auto state = std::ranges::find_if(dynamic_link_handles_, [handle](const DynamicLinkHandle& item) {
             return item.open && item.handle.Value() == handle;

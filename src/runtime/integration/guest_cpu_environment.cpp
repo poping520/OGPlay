@@ -120,9 +120,7 @@ void GuestCpuEnvironment::BindSysconf(loader::Elf32LinkNamespace& symbols, memor
         if (module.dynamic.soname.value_or(module.name) != "libc.so") continue;
         for (auto& symbol : module.symbols.symbols) {
             if (symbol.name != "sysconf" || !symbol.IsExported()) continue;
-            constexpr std::uint16_t absolute = 0xfff1;
-            const auto original =
-                symbol.section_index == absolute ? symbol.value : module.load_bias.Add(symbol.value.Value());
+            const auto original = loader::Elf32SymbolRuntimeAddress(module, symbol);
             const auto code = memory.MapAnywhere(guest_layout::kCpuEnvironment, memory.PageSize(),
                                                  memory::PageProtection::read | memory::PageProtection::write);
             // API 19 Bionic selectors 96/97. Preserve LR/stack/arguments on the
@@ -138,7 +136,7 @@ void GuestCpuEnvironment::BindSysconf(loader::Elf32LinkNamespace& symbols, memor
                 memory.Write32(code.Add(i * 4), words[i]);
             memory.Protect({code, memory.PageSize()}, memory::PageProtection::read | memory::PageProtection::execute);
             symbol.value = code;
-            symbol.section_index = absolute;
+            symbol.host_address = true;
             symbol.size = static_cast<std::uint32_t>(words.size() * 4);
             return;
         }

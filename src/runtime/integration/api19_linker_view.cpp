@@ -20,6 +20,41 @@ std::uint32_t ElfHash(const std::string_view name) {
     return hash;
 }
 
+void ValidateLibraryName(const std::string_view library) {
+    if (library.empty() || library.size() >= 128 || library.find('\0') != std::string_view::npos)
+        throw loader::LinkError("API19 linker view has invalid name");
+}
+
+void PublishView(memory::AddressSpace& memory, const Api19LinkerView& view, const std::string_view library,
+                 const memory::GuestAddress base, const memory::GuestAddress load_bias, const std::uint32_t image_size,
+                 const Api19LinkerImageTables& tables, std::span<std::byte> bytes) {
+    try {
+        for (std::size_t index = 0; index < library.size(); ++index)
+            bytes[index] = static_cast<std::byte>(static_cast<unsigned char>(library[index]));
+        const auto put = [&](const std::size_t offset, const std::uint32_t value) {
+            base::WriteLittleEndian(bytes, offset, value);
+        };
+        put(0x8c, base.Value());
+        put(0x90, image_size);
+        put(0xa8, 1);  // FLAG_LINKED; lifecycle still belongs to the process.
+        put(0xac, tables.strtab.Value());
+        put(0xb0, tables.symtab.Value());
+        put(0xb4, tables.nbucket);
+        put(0xb8, tables.nchain);
+        put(0xbc, tables.bucket.Value());
+        put(0xc0, tables.chain.Value());
+        put(kApi19SoinfoReferences, 1);
+        put(0x104, load_bias.Value());      // link_map.l_addr
+        put(0x108, view.Handle().Value());  // link_map.l_name
+        put(0x11c, load_bias.Value());
+        memory.Write(view.Handle(), bytes);
+        memory.Protect(view.backing, memory::PageProtection::read);
+    } catch (...) {
+        memory.Unmap(view.backing);
+        throw;
+    }
+}
+
 }  // namespace
 
 Api19LinkerView CreateApi19LinkerView(
@@ -29,10 +64,8 @@ Api19LinkerView CreateApi19LinkerView(
     const std::span<const Api19LinkerSymbol> symbols) {
     constexpr std::size_t kMaximumSymbols = 65536;
     constexpr std::size_t kMaximumBytes = 4 * 1024 * 1024;
-    if (library.empty() || library.size() >= 128 || library.find('\0') != std::string_view::npos ||
-        symbols.size() > kMaximumSymbols) {
-        throw loader::LinkError("API19 linker view has invalid name or too many symbols");
-    }
+    ValidateLibraryName(library);
+    if (symbols.size() > kMaximumSymbols) throw loader::LinkError("API19 linker view has too many symbols");
     const auto count = static_cast<std::uint32_t>(symbols.size()) + 1U;
     const auto buckets = std::bit_ceil(count);
     const auto symtab_offset = kApi19SoinfoSize;
@@ -55,7 +88,7 @@ Api19LinkerView CreateApi19LinkerView(
         bytes.push_back(std::byte{});
         const auto offset = symtab_offset + index * 16U;
         base::WriteLittleEndian(std::span{bytes}, offset, name_offset);
-        // Project resolved addresses (also SHN_ABS/intercepts) into this view's
+        // Project resolved addresses (including host intercepts) into this view's
         // load bias. ARM32 address addition wraps modulo 2^32 by definition.
         base::WriteLittleEndian(std::span{bytes}, offset + 4U, symbol.address.Value() - load_bias.Value());
         base::WriteLittleEndian(std::span{bytes}, offset + 8U, symbol.size);
@@ -65,39 +98,31 @@ Api19LinkerView CreateApi19LinkerView(
         chains[index] = heads[bucket];
         heads[bucket] = index;
     }
+    for (std::uint32_t index = 0; index < buckets; ++index)
+        base::WriteLittleEndian(std::span{bytes}, bucket_offset + index * 4U, heads[index]);
+    for (std::uint32_t index = 0; index < count; ++index)
+        base::WriteLittleEndian(std::span{bytes}, chain_offset + index * 4U, chains[index]);
     const auto page = memory.PageSize();
     const auto size = (bytes.size() + page - 1U) & ~(page - 1U);
     const auto address = memory.MapAnywhere(arena, size,
         memory::PageProtection::read | memory::PageProtection::write);
     const Api19LinkerView view{{address, size}};
-    try {
-        for (std::size_t index = 0; index < library.size(); ++index) {
-            bytes[index] = static_cast<std::byte>(static_cast<unsigned char>(library[index]));
-        }
-        const auto put = [&](const std::size_t offset, const std::uint32_t value) {
-            base::WriteLittleEndian(std::span{bytes}, offset, value);
-        };
-        put(0x8c, base.Value());
-        put(0x90, image_size);
-        put(0xa8, 1);  // FLAG_LINKED; lifecycle still belongs to the process.
-        put(0xac, address.Add(strtab_offset).Value());
-        put(0xb0, address.Add(symtab_offset).Value());
-        put(0xb4, buckets);
-        put(0xb8, count);
-        put(0xbc, address.Add(bucket_offset).Value());
-        put(0xc0, address.Add(chain_offset).Value());
-        put(kApi19SoinfoReferences, 1);
-        put(0x104, load_bias.Value());  // link_map.l_addr
-        put(0x108, address.Value());   // link_map.l_name
-        put(0x11c, load_bias.Value());
-        for (std::uint32_t index = 0; index < buckets; ++index) put(bucket_offset + index * 4U, heads[index]);
-        for (std::uint32_t index = 0; index < count; ++index) put(chain_offset + index * 4U, chains[index]);
-        memory.Write(address, bytes);
-        memory.Protect(view.backing, memory::PageProtection::read);
-    } catch (...) {
-        memory.Unmap(view.backing);
-        throw;
-    }
+    const Api19LinkerImageTables tables{address.Add(strtab_offset), address.Add(symtab_offset), buckets, count,
+                                        address.Add(bucket_offset), address.Add(chain_offset)};
+    PublishView(memory, view, library, base, load_bias, image_size, tables, bytes);
+    return view;
+}
+
+Api19LinkerView CreateApi19LinkerImageView(memory::AddressSpace& memory, const memory::GuestRange& arena,
+                                           const std::string_view library, const memory::GuestAddress base,
+                                           const memory::GuestAddress load_bias, const std::uint32_t image_size,
+                                           const Api19LinkerImageTables& tables) {
+    ValidateLibraryName(library);
+    std::vector<std::byte> bytes(kApi19SoinfoSize, std::byte{});
+    const auto address =
+        memory.MapAnywhere(arena, memory.PageSize(), memory::PageProtection::read | memory::PageProtection::write);
+    const Api19LinkerView view{{address, memory.PageSize()}};
+    PublishView(memory, view, library, base, load_bias, image_size, tables, bytes);
     return view;
 }
 

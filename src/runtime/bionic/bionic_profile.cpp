@@ -97,9 +97,8 @@ void BindInterceptedExports(loader::Elf32LinkModule& module,
             throw BionicProfileError("declared Bionic intercept has no HLE symbol: " +
                                      std::string(library) + ":" + symbol.name);
         }
-        constexpr std::uint16_t kSectionAbsolute = 0xfff1;
         symbol.value = *address;
-        symbol.section_index = kSectionAbsolute;
+        symbol.host_address = true;
     }
 }
 
@@ -115,9 +114,8 @@ void BindInterceptedExports(loader::Elf32LinkModule& module,
         constexpr std::uint16_t kSectionAbsolute = 0xfff1;
         module.symbols.symbols.push_back(
             {symbol.symbol, symbol.address, symbol.size, 1,
-             static_cast<std::uint8_t>(
-                 symbol.kind == BoundarySymbolKind::function ? 2U : 1U),
-             0, kSectionAbsolute});
+             static_cast<std::uint8_t>(symbol.kind == BoundarySymbolKind::function ? 2U : 1U), 0, kSectionAbsolute,
+             true});
     }
     return module;
 }

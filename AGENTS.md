@@ -44,7 +44,7 @@ Windows WebView2、Android 宿主 WebView）在游戏进程内离屏渲染并执
   API19 为 51.1，数据只读 ROM 自带文件，不用宿主系统 ICU）；不新增 `src/guest` 的 Java/C 实现，
   不为宿主 native 再包一层 guest Java。只有接缝本身必须是 guest 对象时（如 Provider/SPI 注册、
   ROM 无 native 接缝的 Java 适配）才写 guest 代码，限于薄胶水，并在 MODULE 写明不能下沉的原因。
-  现存 guest 实现（`libogplay_jni.so` 的 crypto/ICU/zip 桥、OGPlayJSSE 等自有 Java 栈）按能力族
+  现存 guest 实现（OGPlayJSSE 等自有 Java 栈；guest native 桥 `libogplay_jni.so` 已迁完并删除）按能力族
   逐步迁到宿主：一次迁一族，行为以 API 19 原版 native 源码为准，复用迁移前的定向测试证明等价，
   完成后删除被替代的 guest 代码，不长期双轨。ROM 类、真实 Bionic 及游戏会加载的 guest 系统库
   不在此列，照常原样运行。

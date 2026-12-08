@@ -155,7 +155,9 @@
 - `BuildElf32LoadPlan` / `LoadElf32Arm`：按宿主页合并 `PT_LOAD`，以临时 RW 装载文件、
   顺序清零 BSS，最后切换为合并后的 W^X 权限；失败时回滚本次新增映射。
 - `ReadElf32SymbolTable`：通过边界校验后的 SysV/GNU hash 推导 dynsym 数量，解析名称、
-  binding、type、visibility 和 section index；`IsExported` 只接受已定义且外部可见的全局/弱符号。
+  binding、type、visibility 和 section index；另保留经 file-backed 范围校验的 DT_SYMTAB 与
+  DT_HASH 原始 guest 虚拟地址（尚未加 load bias），供上层引用已映射原表。
+  `IsExported` 只接受已定义且外部可见的全局/弱符号。
 - `ReadElf32Relocations`：同时解析普通与 PLT ELF32 ARM REL 表，保留目标、符号索引、
   原始类型与表类别；DT_RELA、非 REL 的 DT_PLTREL 和不安全的实际读取/目标明确失败。
 - `ApplyElf32ArmRelocations`：原子应用 `NONE/ABS32/REL32/GLOB_DAT/JUMP_SLOT/RELATIVE`，
@@ -168,6 +170,10 @@
   查询全部已装载模块；原有查找与重定位作用域不变。有版本定义的 provider 按依赖库与版本名精确匹配，
   API 19/22 无版本定义 provider 按 Android 旧 linker 语义回退到名称匹配：指定依赖库优先，
   未命中时在作用域内按名称查找，不受 VERNEED 依赖库名限制。
+- `Elf32SymbolRuntimeAddress` 是符号查找、重定位与 dladdr 的唯一地址规则：按 API19 linker
+  （dlfcn.cpp dlsym、linker.cpp soinfo_relocate）对任意已定义符号取 `load_bias + st_value`，原生
+  SHN_ABS 不例外；宿主绑定的 HLE 导出、intercept 或补丁置 `Elf32Symbol::host_address`，其值原样使用，
+  不得借 SHN_ABS 表示宿主绝对地址。
 - `Elf32DynamicLinker`：管理稳定 `dlopen` handle、重复打开引用、handle 内 `dlsym` 和
   共享依赖引用，返回需执行的依赖优先初始化与根优先反初始化模块顺序；`Address` 与
   同一活跃命名空间实现 `dladdr` 的模块、load base 和最近 dynsym 反查。

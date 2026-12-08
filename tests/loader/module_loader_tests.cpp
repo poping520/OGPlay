@@ -146,8 +146,7 @@ TEST_CASE("ELF module loader accepts appended absolute HLE boundary modules") {
             boundary.symbols.symbols.push_back(
                 {"", ogplay::memory::GuestAddress{0}, 0, 0, 0, 0, 0});
             boundary.symbols.symbols.push_back(
-                {"host_call", ogplay::memory::GuestAddress{0x70001001U},
-                 2, 1, 2, 0, 0xfff1});
+                {"host_call", ogplay::memory::GuestAddress{0x70001001U}, 2, 1, 2, 0, 0xfff1, true});
             return ogplay::loader::Elf32LinkNamespace{
                 {std::move(root), std::move(boundary)}, {1, 0}, {0, 1}};
         });

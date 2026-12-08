@@ -1743,6 +1743,7 @@ public:
         const auto exports = boundary_.Symbols().Exports(library);
         state.boundary = !real_elf && !exports.empty();
         std::vector<detail::Api19LinkerSymbol> symbols;
+        std::optional<detail::Api19LinkerImageTables> image_tables;
         memory::GuestAddress base, bias;
         std::uint32_t image_size{};
         if (!state.boundary) {
@@ -1756,21 +1757,47 @@ public:
                 end = std::max(end, range.EndExclusive());
             image_size = static_cast<std::uint32_t>(end - base.Value());
             const loader::Elf32LinkScope own{state.scope->root_module, {}, {state.scope->root_module}};
-            std::set<std::string> names;
-            for (std::size_t index = 1; index < root.symbols.symbols.size(); ++index) {
-                const auto& symbol = root.symbols.symbols[index];
-                if (root.versions) {
-                    const auto& version = root.versions->symbols[index];
-                    if (version.kind != loader::Elf32SymbolVersionKind::global &&
-                        (version.kind != loader::Elf32SymbolVersionKind::definition || version.hidden))
-                        continue;
+            const auto is_unversioned_export = [&](const std::size_t index) {
+                if (!root.symbols.symbols[index].IsExported()) return false;
+                if (!root.versions) return true;
+                const auto& version = root.versions->symbols[index];
+                return version.kind == loader::Elf32SymbolVersionKind::global ||
+                       (version.kind == loader::Elf32SymbolVersionKind::definition && !version.hidden);
+            };
+            const auto symtab = bias.Add(root.symbols.symbol_table.Value());
+            bool use_image = root.symbols.sysv_hash.has_value();
+            if (use_image) {
+                for (std::size_t index = 1; index < root.symbols.symbols.size(); ++index) {
+                    if (!is_unversioned_export(index)) continue;
+                    const auto target =
+                        loader::LookupElf32Symbol(loaded_.link_namespace, own, root.symbols.symbols[index].name);
+                    // Intercepts rebind namespace metadata to host addresses.
+                    // Compare against the original mapped dynsym, not that host metadata.
+                    const auto entry = symtab.Add(static_cast<std::uint32_t>(index * 16U));
+                    const auto value = address_space_.Read32(entry.Add(4U));
+                    if (target.address.Value() != bias.Value() + value) {
+                        use_image = false;
+                        break;
+                    }
                 }
-                if (!symbol.IsExported() || !names.insert(symbol.name).second) continue;
-                // Project the same unversioned address as the authoritative
-                // namespace, including Bionic host-intercept replacements.
-                const auto target = loader::LookupElf32Symbol(loaded_.link_namespace, own, symbol.name);
-                const auto& selected = root.symbols.symbols[target.symbol_index];
-                symbols.push_back({symbol.name, target.address, selected.size, selected.binding, selected.type});
+            }
+            if (use_image) {
+                const auto& hash = *root.symbols.sysv_hash;
+                const auto bucket = bias.Add(hash.address.Value()).Add(8U);
+                image_tables = detail::Api19LinkerImageTables{
+                    bias.Add(root.dynamic.string_table.Value()), symtab, hash.bucket_count, hash.chain_count, bucket,
+                    bucket.Add(hash.bucket_count * 4U)};
+            } else {
+                std::set<std::string> names;
+                for (std::size_t index = 1; index < root.symbols.symbols.size(); ++index) {
+                    const auto& symbol = root.symbols.symbols[index];
+                    if (!is_unversioned_export(index) || !names.insert(symbol.name).second) continue;
+                    // Project the authoritative namespace address, including
+                    // Bionic host-intercept replacements.
+                    const auto target = loader::LookupElf32Symbol(loaded_.link_namespace, own, symbol.name);
+                    const auto& selected = root.symbols.symbols[target.symbol_index];
+                    symbols.push_back({symbol.name, target.address, selected.size, selected.binding, selected.type});
+                }
             }
         } else {
             for (const auto& symbol : exports) {
@@ -1782,9 +1809,11 @@ public:
         constexpr std::uint64_t kViewArenaEnd = guest_layout::kLinkerViews.EndExclusive();
         if (next_dynamic_link_view_.Value() >= kViewArenaEnd)
             throw loader::LinkError("API19 linker view arena exhausted");
-        state.view = detail::CreateApi19LinkerView(
-            address_space_, {next_dynamic_link_view_, kViewArenaEnd - next_dynamic_link_view_.Value()}, library, base,
-            bias, image_size, symbols);
+        const memory::GuestRange arena{next_dynamic_link_view_, kViewArenaEnd - next_dynamic_link_view_.Value()};
+        state.view = image_tables ? detail::CreateApi19LinkerImageView(address_space_, arena, library, base, bias,
+                                                                       image_size, *image_tables)
+                                  : detail::CreateApi19LinkerView(address_space_, arena, library, base, bias,
+                                                                  image_size, symbols);
         state.handle = state.view->Handle();
         next_dynamic_link_view_ = memory::GuestAddress{static_cast<std::uint32_t>(state.view->backing.EndExclusive())};
         dynamic_link_handles_.push_back(std::move(state));
@@ -1908,7 +1937,7 @@ public:
             base::WriteLittleEndian(std::span{data}, 4, base.Value());
             for (const auto& symbol : module.symbols.symbols) {
                 if (symbol.section_index == 0 || symbol.name.empty()) continue;
-                const auto start = static_cast<std::uint64_t>(module.load_bias.Value()) + symbol.value.Value();
+                const std::uint64_t start = loader::Elf32SymbolRuntimeAddress(module, symbol).Value();
                 if (address.Value() < start || address.Value() - start >= symbol.size) continue;
                 base::WriteLittleEndian(std::span{data}, 8, InternLinkerName(symbol.name).Value());
                 base::WriteLittleEndian(std::span{data}, 12, static_cast<std::uint32_t>(start));
@@ -3227,7 +3256,7 @@ public:
                     if (symbol.name != *candidate || !symbol.IsExported()) {
                         continue;
                     }
-                    const memory::GuestAddress target(module.load_bias.Value() + symbol.value.Value());
+                    const auto target = loader::Elf32SymbolRuntimeAddress(module, symbol);
                     native_export_cache_.emplace(std::move(names.long_name), target);
                     return target;
                 }

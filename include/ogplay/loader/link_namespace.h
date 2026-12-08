@@ -55,6 +55,10 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+// API19 linker address of a defined symbol: st_value + load_bias for every
+// section (SHN_ABS included); host-bound addresses are returned unchanged.
+[[nodiscard]] memory::GuestAddress Elf32SymbolRuntimeAddress(const Elf32LinkModule& module, const Elf32Symbol& symbol);
+
 [[nodiscard]] Elf32LinkNamespace BuildElf32LinkNamespace(
     std::string_view root_name, std::span<const Elf32LinkModule> modules);
 [[nodiscard]] Elf32LinkNamespaceExtension ExtendElf32LinkNamespace(

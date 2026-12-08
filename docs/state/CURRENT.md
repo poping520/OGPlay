@@ -29,6 +29,7 @@ Linux 第一阶段已构建 release CLI 与 dev 单元测试，HAL、WebView pro
 
 | 游戏 | 平台 | 到达点 | 阻塞 / 待办 | 任务 |
 | --- | --- | --- | --- | --- |
+| RiddleWatch 1.02（com.clearbluecommunications.riddlewatch） | macOS | soinfo 普通 ELF 引用映像原表，SHN_ABS 在查找/重定位/dladdr 与 API19 一致加 load_bias。Release 独立空沙盒约 93.7 秒、10,677 帧，进入时钟主界面，MCP shutdown 退出 0，原 Il2CPP 加载弹框与符号表 LinkError 消失 | 下一异常为 ReflectionHelper 反射 `setStatusBarColor(I)V` 的 NoSuchMethodError（Unity 已捕获）；未触发新终止首错，仅 reached-fault。交互、声音、长时及跨平台未验；证据 `.local/riddlewatch-soinfo-fix/`、`.local/riddlewatch-shn-abs/` | — |
 | Slide and Fly 6.54（com.lsgvgames.slideandfly） | macOS | 封存 APK 连续 classesN.dex 按应用组预登记；threaded 定向回归通过。Release 临时沙盒单次加载 3 个 DEX，原 FirebaseInitProvider ClassNotFoundException 消失，120 帧、end=closed、退出 0 | 本轮未触发下一阻断首错（error/exit_error 均为空）；有已捕获的 GMS 可选模块加载失败，画面/交互与长时未验，仅 reached-fault；证据 `.local/slideandfly-multidex/` | — |
 | Looney Tunes Dash! 1.93.03 | macOS | 本地 PMS/AMS 共用组件启用状态及 ROM 保护级别授权；原 Application 初始化首错消失。原库 Release 单次 90 秒到 SplashScreenActivity.onCreate 并加载 libToonRunner.so，379 帧，SIGINT 退出 0（证据 `.local/looney-fix/`） | 本次未触达下一致命首错；账本命中 Process.readProcFile 未实现 1 次，交互与长时未验 | — |
 | My Boy! 1.8.0 | macOS | 浏览器、240p 菜单/短音、hello、设置/文本/存档/横竖屏；basic 场景三轮通过 | ARM 自动核心 test 225、SRAM test 004 与同 APK API25 真机一致；并发下偶发半帧；长时音频未验 | P4-myboy |

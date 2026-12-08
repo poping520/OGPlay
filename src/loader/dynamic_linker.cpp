@@ -151,17 +151,7 @@ Elf32DynamicAddressInfo Elf32DynamicLinker::Address(
     std::optional<std::pair<std::string, memory::GuestAddress>> nearest;
     for (const auto& symbol : module.symbols.symbols) {
         if (symbol.name.empty() || symbol.section_index == 0) continue;
-        constexpr std::uint16_t kSectionAbsolute = 0xfff1;
-        const auto value = symbol.section_index == kSectionAbsolute
-                               ? symbol.value.Value()
-                               : static_cast<std::uint64_t>(
-                                     module.load_bias.Value()) +
-                                     symbol.value.Value();
-        if (value > std::numeric_limits<std::uint32_t>::max()) {
-            throw LinkError("dladdr symbol wraps the guest address space");
-        }
-        const memory::GuestAddress runtime{
-            static_cast<std::uint32_t>(value)};
+        const auto runtime = Elf32SymbolRuntimeAddress(module, symbol);
         if (!std::any_of(module.load_ranges.begin(),
                          module.load_ranges.end(),
                          [runtime](const memory::GuestRange& range) {

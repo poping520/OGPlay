@@ -822,20 +822,43 @@ TEST_CASE("BND-40 guest soinfo lookup calls ELF and boundary exports and retires
     put_string(kLibcName, "libc.so");
     put_string(kStrlenName, "strlen");
     put_string(kNoLibrary, "libmissing.so");
+    constexpr std::uint32_t kAbsoluteName = 0x9b0;
+    put_string(kAbsoluteName, "_end");
     const std::uint32_t lookup_words[]{
 #include "../fixtures/api19_soinfo_lookup.inc"
     };
     for (std::size_t i = 0; i < std::size(lookup_words); ++i)
         Put32(libc, 0x1100U + 4U * i, lookup_words[i]);
     auto real = LibdlDefaultLibcElf();
-    const char real_strings[] = "\0libt.so\0fixture_add\0";
+    const char real_strings[] = "\0libt.so\0fixture_add\0_end";
     std::fill(real.begin() + 0x160, real.begin() + 0x182, std::byte{});
     for (std::size_t i = 0; i < sizeof(real_strings); ++i)
         real[0x160 + i] = static_cast<std::byte>(real_strings[i]);
     Put32(real, 0x1c4, 0x11010U);
     real[0x1cc] = std::byte{0x12};
+    Put32(real, 0x194, 3U);
+    Put32(real, 0x1a0, 2U);   // Original SysV chain includes the absolute export.
+    Put32(real, 0x1d0, 21U);  // _end
+    Put32(real, 0x1d4, 0x11040U);
+    real[0x1dc] = std::byte{0x10};
+    Put16(real, 0x1de, 0xfff1U);       // Original SHN_ABS, within the image.
     Put32(real, 0x1010, 0xe0800001U);  // add r0, r0, r1
     Put32(real, 0x1014, 0xe12fff1eU);  // bx lr
+    bool gnu_only{};
+    SUBCASE("ordinary SysV ELF references its image tables") {}
+    SUBCASE("GNU-only ELF retains synthesized SysV tables") {
+        gnu_only = true;
+        Put32(real, 0x118, ogplay::loader::kElfDynamicGnuHash);
+        Put32(real, 0x11c, 0x10240U);
+        Put32(real, 0x240, 1U);  // nbuckets
+        Put32(real, 0x244, 1U);  // symoffset
+        Put32(real, 0x248, 1U);  // bloom_size
+        Put32(real, 0x24c, 5U);  // bloom_shift
+        Put32(real, 0x250, UINT32_MAX);
+        Put32(real, 0x254, 1U);  // bucket
+        Put32(real, 0x258, 0U);
+        Put32(real, 0x25c, 1U);  // terminating chain
+    }
     const std::array modules{
         ogplay::loader::Elf32ModuleInput{"libc.so", libc, ogplay::memory::GuestAddress{0x10000000}},
         ogplay::loader::Elf32ModuleInput{"libt.so", real, ogplay::memory::GuestAddress{0x20000000}}};
@@ -878,6 +901,23 @@ TEST_CASE("BND-40 guest soinfo lookup calls ELF and boundary exports and retires
     REQUIRE(file >= 0x79000000U);
     CHECK(read32(file + 0x8c) == 0x20010000U);
     CHECK(read32(file + 0x11c) == 0x20000000U);
+    if (!gnu_only) {
+        CHECK(read32(file + 0xac) == 0x20010160U);
+        CHECK(read32(file + 0xb0) == 0x200101b0U);
+        CHECK(read32(file + 0xb4) == 1U);  // Original DT_HASH, not bit_ceil(nchain).
+        CHECK(read32(file + 0xb8) == 3U);
+        CHECK(read32(file + 0xbc) == 0x20010198U);
+        CHECK(read32(file + 0xc0) == 0x2001019cU);
+        CHECK_THROWS_AS(static_cast<void>(read32(file + 4096U)), ogplay::memory::MemoryFault);
+    } else {
+        for (const auto offset : {0xacU, 0xb0U, 0xbcU, 0xc0U}) {
+            CHECK(read32(file + offset) >= file + ogplay::runtime::detail::kApi19SoinfoSize);
+            CHECK(read32(file + offset) < file + 4096U);
+        }
+        CHECK(read32(file + 0xb4) == 4U);
+    }
+    CHECK_THROWS_AS(access.write(ogplay::memory::GuestAddress{file}, std::array{std::byte{}}),
+                    ogplay::memory::MemoryFault);
     CHECK(read32(file + 0x100) == 1U);
     CHECK(libdl("dlopen", {LibdlFixtureAddress(kRealName), 2, 0, 0}) == file);
     CHECK(read32(file + 0x100) == 2U);
@@ -885,6 +925,10 @@ TEST_CASE("BND-40 guest soinfo lookup calls ELF and boundary exports and retires
     CHECK(function == 0x20011010U);
     CHECK(function == libdl("dlsym", {file, LibdlFixtureAddress(kFunctionName), 0, 0}));
     CHECK(invoke(ogplay::memory::GuestAddress{function}, {20, 22, 0, 0}) == 42U);
+    // API19 adds the load bias to SHN_ABS like any other defined symbol, in
+    // dlsym, the original table and the synthesized GNU-only table alike.
+    CHECK(lookup(file, LibdlFixtureAddress(kAbsoluteName)) == 0x20011040U);
+    CHECK(libdl("dlsym", {file, LibdlFixtureAddress(kAbsoluteName), 0, 0}) == 0x20011040U);
     CHECK(lookup(file, LibdlFixtureAddress(kLibdlMissingOffset)) == 0U);
     CHECK(libdl("dlsym", {file, LibdlFixtureAddress(kLibdlMissingOffset), 0, 0}) == 0U);
     CHECK(libdl("dlclose", {file, 0, 0, 0}) == 0U);
@@ -924,6 +968,11 @@ TEST_CASE("BND-40 guest soinfo lookup calls ELF and boundary exports and retires
     CHECK_THROWS_AS(static_cast<void>(read32(log)), ogplay::memory::MemoryFault);
 
     const auto libc_handle = libdl("dlopen", {LibdlFixtureAddress(kLibcName), 2, 0, 0});
+    REQUIRE(libc_handle != 0U);
+    for (const auto offset : {0xacU, 0xb0U, 0xbcU, 0xc0U}) {
+        CHECK(read32(libc_handle + offset) >= libc_handle + ogplay::runtime::detail::kApi19SoinfoSize);
+        CHECK(read32(libc_handle + offset) < libc_handle + 4096U);
+    }
     const auto intercepted = lookup(libc_handle, LibdlFixtureAddress(kStrlenName));
     CHECK(intercepted == hle("libc.so", "strlen").Value());
     CHECK(intercepted == libdl("dlsym", {libc_handle, LibdlFixtureAddress(kStrlenName), 0, 0}));
@@ -931,6 +980,83 @@ TEST_CASE("BND-40 guest soinfo lookup calls ELF and boundary exports and retires
     CHECK(lookup(libc_handle, LibdlFixtureAddress(kLibdlPropertyAreaOffset)) == 0x10010200U);
     CHECK(libdl("dlclose", {libc_handle, 0, 0, 0}) == 0U);
     access.release(scratch, 256);
+    process->Stop();
+}
+
+TEST_CASE("BND-40 real ELF with more than 65536 exports needs only a soinfo page") {
+    constexpr std::uint32_t kExports = 65537U;
+    constexpr std::uint32_t kCount = kExports + 1U;
+    constexpr std::uint32_t kStrings = 0x300U;
+    auto large = MinimalLibcElf();
+    large.resize(kStrings, std::byte{});
+    const auto append_string = [&](const std::string_view text) {
+        const auto offset = static_cast<std::uint32_t>(large.size()) - kStrings;
+        for (const char character : text)
+            large.push_back(static_cast<std::byte>(character));
+        large.push_back(std::byte{});
+        return offset;
+    };
+    append_string("");
+    const auto library_name = append_string("liblarge.so");
+    std::vector<std::uint32_t> names;
+    for (std::uint32_t index = 0; index < kExports; ++index)
+        names.push_back(append_string("fixture_export_with_a_long_name_to_exceed_the_synthetic_byte_budget_" +
+                                      std::to_string(index)));
+    const auto string_size = static_cast<std::uint32_t>(large.size()) - kStrings;
+    const auto symtab = (static_cast<std::uint32_t>(large.size()) + 3U) & ~3U;
+    const auto hash = symtab + kCount * 16U;
+    large.resize(hash + (3U + kCount) * 4U, std::byte{});
+    Put32(large, 68, static_cast<std::uint32_t>(large.size()));
+    Put32(large, 72, static_cast<std::uint32_t>(large.size()));
+    Put32(large, 0x104, 0x10000U + kStrings);
+    Put32(large, 0x10c, string_size);
+    Put32(large, 0x114, library_name);
+    Put32(large, 0x11c, 0x10000U + hash);
+    Put32(large, 0x124, 0x10000U + symtab);
+    Put32(large, hash, 1U);
+    Put32(large, hash + 4U, kCount);
+    Put32(large, hash + 8U, 1U);
+    for (std::uint32_t index = 1; index < kCount; ++index) {
+        Put32(large, symtab + index * 16U, names[index - 1U]);
+        Put32(large, symtab + index * 16U + 4U, 0x10000U);
+        large[symtab + index * 16U + 12U] = std::byte{0x11};
+        Put16(large, symtab + index * 16U + 14U, 1U);
+        Put32(large, hash + 12U + index * 4U, index + 1U < kCount ? index + 1U : 0U);
+    }
+    auto libc = LibdlDefaultLibcElf();
+    Put32(libc, 100U, 64U);
+    Put32(libc, 104U, 64U);
+    Put32(libc, 0x130, ogplay::loader::kElfDynamicNeeded);
+    Put32(libc, 0x134, 34U);
+    Put32(libc, 0x10c, 46U);
+    const char dependency[] = "liblarge.so";
+    for (std::size_t index = 0; index < sizeof(dependency); ++index)
+        libc[0x182U + index] = static_cast<std::byte>(dependency[index]);
+    const std::array modules{
+        ogplay::loader::Elf32ModuleInput{"libc.so", libc, ogplay::memory::GuestAddress{0x10000000}},
+        ogplay::loader::Elf32ModuleInput{"liblarge.so", large, ogplay::memory::GuestAddress{0x20000000}}};
+    ogplay::runtime::VirtualFileSystem filesystem;
+    auto process = ogplay::runtime::AndroidGuestProcess::Start({19, modules, {}, 64, 36, 1000, 1, &filesystem, {}});
+    const auto symbols = ogplay::runtime::detail::BuildAndroidBoundarySymbols(ogplay::runtime::AndroidApi::api19);
+    const auto dlopen = std::ranges::find_if(
+        symbols, [](const auto& symbol) { return symbol.library == "libdl.so" && symbol.symbol == "dlopen"; });
+    REQUIRE(dlopen != symbols.end());
+    const auto handle =
+        process->Invoke({dlopen->address, {0x20010000U + kStrings + library_name, 2, 0, 0}, {}}).return_value;
+    REQUIRE(handle != 0U);
+    const auto access = process->GuestMemoryAccess();
+    const auto read32 = [&](const std::uint32_t address) {
+        std::array<std::byte, 4> bytes{};
+        access.read(ogplay::memory::GuestAddress{address}, bytes);
+        return ogplay::base::ReadLittleEndian<std::uint32_t>(std::span{bytes}, 0);
+    };
+    CHECK(read32(handle + 0xac) == 0x20010000U + kStrings);
+    CHECK(read32(handle + 0xb0) == 0x20010000U + symtab);
+    CHECK(read32(handle + 0xb4) == 1U);
+    CHECK(read32(handle + 0xb8) == kCount);
+    CHECK(read32(handle + 0xbc) == 0x20010000U + hash + 8U);
+    CHECK(read32(handle + 0xc0) == 0x20010000U + hash + 12U);
+    CHECK_THROWS_AS(static_cast<void>(read32(handle + 4096U)), ogplay::memory::MemoryFault);
     process->Stop();
 }
 

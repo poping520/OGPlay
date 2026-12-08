@@ -194,7 +194,7 @@ struct FileBackedLocation final {
             "DT_HASH size overflows");
     static_cast<void>(VirtualFileOffset(
         image, address, static_cast<std::uint32_t>(words * 4U), bytes.size()));
-    return {bucket_count, chain_count};
+    return {bucket_count, chain_count, address};
 }
 
 [[nodiscard]] Elf32GnuHashInfo ReadGnuHash(
@@ -432,6 +432,7 @@ Elf32SymbolTable ReadElf32SymbolTable(
     Require(symbol_table.has_value(), "dynamic symbol table is missing");
 
     Elf32SymbolTable result;
+    result.symbol_table = memory::GuestAddress{*symbol_table};
     const auto sysv_hash = LastDynamicValue(image, kElfDynamicHash);
     if (sysv_hash.has_value()) {
         result.sysv_hash = ReadSysvHash(

@@ -73,6 +73,7 @@ struct Elf32DynamicInfo final {
 struct Elf32SysvHashInfo final {
     std::uint32_t bucket_count{};
     std::uint32_t chain_count{};
+    memory::GuestAddress address;  // DT_HASH virtual address, before load bias.
 };
 
 struct Elf32GnuHashInfo final {
@@ -91,6 +92,10 @@ struct Elf32Symbol final {
     std::uint8_t type{};
     std::uint8_t visibility{};
     std::uint16_t section_index{};
+    // value is a guest address bound by the host (HLE export, intercept or
+    // patch) and is used as-is. ELF st_value, SHN_ABS included, is relative to
+    // the module load bias as in the API19 linker.
+    bool host_address{};
 
     [[nodiscard]] bool IsExported() const noexcept;
 };
@@ -99,6 +104,7 @@ struct Elf32SymbolTable final {
     std::optional<Elf32SysvHashInfo> sysv_hash;
     std::optional<Elf32GnuHashInfo> gnu_hash;
     std::vector<Elf32Symbol> symbols;
+    memory::GuestAddress symbol_table;  // DT_SYMTAB virtual address, before load bias.
 };
 
 enum class Elf32RelocationTableKind : std::uint8_t {

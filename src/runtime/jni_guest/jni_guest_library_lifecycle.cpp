@@ -2,7 +2,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -18,20 +17,6 @@ namespace {
     return module.name == root ||
            (module.dynamic.soname.has_value() &&
             *module.dynamic.soname == root);
-}
-
-[[nodiscard]] memory::GuestAddress RuntimeAddress(
-    const loader::Elf32LinkModule& module,
-    const loader::Elf32Symbol& symbol) {
-    constexpr std::uint16_t kSectionAbsolute = 0xfff1U;
-    if (symbol.section_index == kSectionAbsolute) return symbol.value;
-    const auto value = static_cast<std::uint64_t>(module.load_bias.Value()) +
-                       symbol.value.Value();
-    if (value > std::numeric_limits<std::uint32_t>::max()) {
-        throw std::runtime_error(
-            "JNI_OnLoad address wraps the guest address space");
-    }
-    return memory::GuestAddress{static_cast<std::uint32_t>(value)};
 }
 
 }  // namespace
@@ -73,7 +58,7 @@ std::optional<JniGuestLibraryOnLoad> BuildJniGuestLibraryOnLoad(
             throw std::runtime_error(
                 "root module exports duplicate JNI_OnLoad symbols");
         }
-        target = RuntimeAddress(module, symbol);
+        target = loader::Elf32SymbolRuntimeAddress(module, symbol);
     }
     if (!target.has_value()) return std::nullopt;
     return JniGuestLibraryOnLoad{

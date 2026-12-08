@@ -269,3 +269,25 @@ TEST_CASE("ELF namespace extension rejects collisions and unreachable inputs") {
                         ogplay::loader::LinkError);
     }
 }
+
+TEST_CASE("ELF link namespace biases SHN_ABS like API19 and keeps host-bound addresses") {
+    constexpr std::uint16_t kSectionAbsolute = 0xfff1;
+    auto host = Symbol("host_call", 0x70001001, 1, 0, kSectionAbsolute);
+    host.host_address = true;
+    std::vector modules{
+        Module("app.so", 0x10000, {"liba.so"},
+               {Symbol("_end", 0, 1, 0, 0), Symbol("host_call", 0, 1, 0, 0),
+                Symbol("__bss_start", 0x80, 0, 0, kSectionAbsolute)}),
+        Module("liba.so", 0x20000, {}, {Symbol("_end", 0x1040, 1, 0, kSectionAbsolute), host}),
+    };
+    const auto link_namespace = ogplay::loader::BuildElf32LinkNamespace("app.so", modules);
+    // linker.cpp soinfo_relocate and dlfcn.cpp dlsym: st_value + load_bias.
+    CHECK(ogplay::loader::LookupElf32Symbol(link_namespace, "_end").address == ogplay::memory::GuestAddress{0x21040});
+    CHECK(ogplay::loader::LookupElf32Symbol(link_namespace, "host_call").address ==
+          ogplay::memory::GuestAddress{0x70001001});
+    const auto resolved = ogplay::loader::ResolveElf32Symbols(link_namespace, 0);
+    REQUIRE(resolved.values.size() == 4);
+    CHECK(*resolved.values[1] == ogplay::memory::GuestAddress{0x21040});
+    CHECK(*resolved.values[2] == ogplay::memory::GuestAddress{0x70001001});
+    CHECK(*resolved.values[3] == ogplay::memory::GuestAddress{0x10080});  // Local SHN_ABS.
+}

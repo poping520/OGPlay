@@ -24,18 +24,6 @@ using ModuleNames = std::map<std::string, std::size_t, std::less<>>;
     return module.name;
 }
 
-[[nodiscard]] memory::GuestAddress RuntimeSymbolAddress(
-    const Elf32LinkModule& module, const Elf32Symbol& symbol) {
-    constexpr std::uint16_t kSectionAbsolute = 0xfff1;
-    if (symbol.section_index == kSectionAbsolute) return symbol.value;
-    const auto value = static_cast<std::uint64_t>(symbol.value.Value()) +
-                       module.load_bias.Value();
-    if (value > std::numeric_limits<std::uint32_t>::max()) {
-        throw LinkError("symbol address wraps the guest address space");
-    }
-    return memory::GuestAddress{static_cast<std::uint32_t>(value)};
-}
-
 [[nodiscard]] ModuleNames IndexModuleNames(
     const std::span<const Elf32LinkModule> modules) {
     ModuleNames names;
@@ -144,7 +132,7 @@ using ModuleNames = std::map<std::string, std::size_t, std::less<>>;
             for (std::size_t symbol_index = 1; symbol_index < module.symbols.symbols.size(); ++symbol_index) {
                 const auto& symbol = module.symbols.symbols[symbol_index];
                 if (symbol.name == name && symbol.IsExported() && MatchesVersion(module, symbol_index, version)) {
-                    return Elf32SymbolLocation{module_index, symbol_index, RuntimeSymbolAddress(module, symbol)};
+                    return Elf32SymbolLocation{module_index, symbol_index, Elf32SymbolRuntimeAddress(module, symbol)};
                 }
             }
         }
@@ -186,7 +174,7 @@ using ModuleNames = std::map<std::string, std::size_t, std::less<>>;
                                     symbol.visibility == 2 ||
                                     symbol.visibility == 3);
         if (locally_bound) {
-            result.values[index] = RuntimeSymbolAddress(module, symbol);
+            result.values[index] = Elf32SymbolRuntimeAddress(module, symbol);
             continue;
         }
 
@@ -211,7 +199,7 @@ using ModuleNames = std::map<std::string, std::size_t, std::less<>>;
         if (resolved.has_value()) {
             result.values[index] = resolved->address;
         } else if (symbol.section_index != 0) {
-            result.values[index] = RuntimeSymbolAddress(module, symbol);
+            result.values[index] = Elf32SymbolRuntimeAddress(module, symbol);
         } else if (symbol.binding == 2) {
             result.values[index] = memory::GuestAddress{};
         } else {
@@ -222,6 +210,15 @@ using ModuleNames = std::map<std::string, std::size_t, std::less<>>;
 }
 
 }  // namespace
+
+memory::GuestAddress Elf32SymbolRuntimeAddress(const Elf32LinkModule& module, const Elf32Symbol& symbol) {
+    if (symbol.host_address) return symbol.value;
+    const auto value = static_cast<std::uint64_t>(symbol.value.Value()) + module.load_bias.Value();
+    if (value > std::numeric_limits<std::uint32_t>::max()) {
+        throw LinkError("symbol address wraps the guest address space");
+    }
+    return memory::GuestAddress{static_cast<std::uint32_t>(value)};
+}
 
 std::string DescribeElf32ModuleAddress(const Elf32LinkNamespace& link_namespace, memory::GuestAddress address) {
     for (const auto& module : link_namespace.modules) {

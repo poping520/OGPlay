@@ -1,3 +1,5 @@
+#include "runtime/integration/dexvm_android/catalog.h"
+#include "ogplay/session/android_app_process.h"
 #include "../loader/apk_manifest_fixture.h"
 #include "../runtime/resources_test_support.h"
 #include "runtime/integration/dexvm_android/shared.h"
@@ -1687,4 +1689,356 @@ TEST_CASE("Google Play GMS metadata cannot create a remote package context") {
             }
         }
     }
+}
+
+TEST_CASE("PMS and AMS permission decisions share framework-res install-time grants") {
+    AndroidValueVm f;
+    auto& context = *f.context;
+    context.package_name = "fixture.app";
+    context.package_resource_path = "/data/app/fixture.app-1.apk";
+    context.package_inventory_known = true;
+    const auto framework = ogplay::test::resources::ReadSource(context.framework_resource_apk);
+    context.vfs->PutFile("/system/framework/framework-res.apk", framework.bytes, false);
+    const auto platform =
+        ogplay::loader::ReadAndroidManifest(framework.bytes, ogplay::loader::ParseApkArchive(framework.bytes));
+    ogplay::loader::AndroidManifestFacts manifest;
+    manifest.package = context.package_name;
+    for (const auto& permission : platform.defined_permissions)
+        manifest.requested_permissions.push_back(permission.name);
+    manifest.requested_permissions.push_back("fixture.app.SIGNATURE");
+    manifest.requested_permissions.push_back("third.party.UNKNOWN");
+    manifest.defined_permissions.push_back({"fixture.app.SIGNATURE", "fixture.app", 2});
+    context.requested_permissions = manifest.requested_permissions;
+    context.granted_permissions = ogplay::session::ResolveAndroidAppPermissions(manifest, *context.vfs);
+    for (const auto& permission : platform.defined_permissions) {
+        const auto level = permission.protection_level;
+        CHECK(context.granted_permissions.contains(permission.name) == ((level & 0x20U) == 0 && (level & 0xfU) <= 1U));
+    }
+    CHECK(context.granted_permissions.contains("android.permission.INTERNET"));
+    CHECK(context.granted_permissions.contains("android.permission.CAMERA"));
+    CHECK_FALSE(context.granted_permissions.contains("android.permission.CHANGE_COMPONENT_ENABLED_STATE"));
+    CHECK_FALSE(context.granted_permissions.contains("android.permission.READ_LOGS"));
+    CHECK(context.granted_permissions.contains("fixture.app.SIGNATURE"));
+    CHECK(context.granted_permissions.contains("third.party.UNKNOWN"));
+
+    const auto base = f.New("Landroid/content/Context;");
+    const auto base_root = f.vm.ProtectReferences(std::array{base});
+    const auto pm = f.On(base, "getPackageManager", "()Landroid/content/pm/PackageManager;").ref;
+    const auto pm_root = f.vm.ProtectReferences(std::array{pm});
+    const auto package = VmValue::Ref(f.vm.NewStringUtf8(context.package_name));
+    const auto package_root = f.vm.ProtectReferences(std::array{package.ref});
+    const auto info = f.On(pm, "getPackageInfo", "(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;",
+                           {package, VmValue::Int(0x1000)})
+                          .ref;
+    const auto info_root = f.vm.ProtectReferences(std::array{info});
+    const auto flags = PackageRef(f, info, "requestedPermissionsFlags", "[I");
+    const auto am = f.Static("Landroid/os/ServiceManager;", "getService", "(Ljava/lang/String;)Landroid/os/IBinder;",
+                             {VmValue::Ref(f.vm.NewStringUtf8("activity"))})
+                        .ref;
+    const auto am_root = f.vm.ProtectReferences(std::array{am});
+    for (JniSize i = 0; i < static_cast<JniSize>(context.requested_permissions.size()); ++i) {
+        const auto& name = context.requested_permissions[static_cast<std::size_t>(i)];
+        const auto permission = VmValue::Ref(f.vm.NewStringUtf8(name));
+        const auto permission_root = f.vm.ProtectReferences(std::array{permission.ref});
+        const auto expected = context.granted_permissions.contains(name) ? 0 : -1;
+        CHECK(f.On(pm, "checkPermission", "(Ljava/lang/String;Ljava/lang/String;)I", {permission, package}).AsInt() ==
+              expected);
+        CHECK(f.On(am, "checkPermission", "(Ljava/lang/String;II)I",
+                   {permission, VmValue::Int(kGuestProcessId), VmValue::Int(static_cast<int>(context.application_uid))})
+                  .AsInt() == expected);
+        CHECK(((f.model.GetPrimitiveElement(flags, i) & 2U) != 0) == (expected == 0));
+    }
+    // A requested platform permission must never pass the service permission guard.
+    CHECK_THROWS_AS(ogplay::runtime::android_intrinsics::RequireServicePermission(f.context, "READ_LOGS"), VmJavaThrow);
+    VirtualFileSystem missing;
+    CHECK_THROWS_AS(static_cast<void>(ogplay::session::ResolveAndroidAppPermissions(manifest, missing)),
+                    ogplay::session::AndroidAppProcessError);
+    const std::array invalid{std::byte{0}};
+    missing.PutFile("/system/framework/framework-res.apk", invalid, false);
+    CHECK_THROWS_AS(static_cast<void>(ogplay::session::ResolveAndroidAppPermissions(manifest, missing)),
+                    ogplay::session::AndroidAppProcessError);
+}
+
+TEST_CASE("PMS enabled settings validate names and expose one effective component state") {
+    AndroidValueVm f;
+    auto& c = *f.context;
+    c.package_name = "fixture.app";
+    c.package_resource_path = "/data/app/fixture.app-1.apk";
+    c.package_inventory_known = c.receiver_inventory_known = c.service_inventory_known = c.activity_inventory_known =
+        true;
+    c.target_sdk_version = 19;
+    c.receiver_components = {{.name = "fixture.app.Receiver", .enabled = false}};
+    c.service_components = {{.name = "fixture.app.Service", .enabled = true}};
+    const auto pm = f.Static("Landroid/os/ServiceManager;", "getService", "(Ljava/lang/String;)Landroid/os/IBinder;",
+                             {VmValue::Ref(f.vm.NewStringUtf8("package"))})
+                        .ref;
+    const auto pm_root = f.vm.ProtectReferences(std::array{pm});
+    const auto component = [&](const char* package, const char* name) {
+        return f.New("Landroid/content/ComponentName;", "(Ljava/lang/String;Ljava/lang/String;)V",
+                     {VmValue::Ref(f.vm.NewStringUtf8(package)), VmValue::Ref(f.vm.NewStringUtf8(name))});
+    };
+    const auto receiver = component("fixture.app", "fixture.app.Receiver");
+    const auto service = component("fixture.app", "fixture.app.Service");
+    const auto missing = component("fixture.app", "fixture.app.Missing");
+    const auto foreign = component("com.android.vending", "unknown.StoreComponent");
+    const auto unknown = component("unknown.app", "unknown.Component");
+    const auto roots = f.vm.ProtectReferences(std::array{receiver, service, missing, foreign, unknown});
+    const auto set = [&](VmObjectRef target, int state, int flags = 1, int user = 0) {
+        return f.OnOutcome(pm, "setComponentEnabledSetting", "(Landroid/content/ComponentName;III)V",
+                           {VmValue::Ref(target), VmValue::Int(state), VmValue::Int(flags), VmValue::Int(user)});
+    };
+    const auto get = [&](VmObjectRef target, int user = 0) {
+        return f
+            .On(pm, "getComponentEnabledSetting", "(Landroid/content/ComponentName;I)I",
+                {VmValue::Ref(target), VmValue::Int(user)})
+            .AsInt();
+    };
+    const auto expect = [&](const VmCallOutcome& result, const char* type) {
+        REQUIRE_MESSAGE(result.exception.IsValid(), result.exception_message);
+        CHECK(f.linker.Class(result.exception_class).descriptor == type);
+    };
+    constexpr auto iae = "Ljava/lang/IllegalArgumentException;";
+    constexpr auto security = "Ljava/lang/SecurityException;";
+    CHECK(get(receiver) == 0);
+    CHECK(get(foreign) == 0);
+    CHECK(get(VmObjectRef{}, 2) == 2);
+    CHECK_FALSE(set(VmObjectRef{}, 99, 0, 2).exception.IsValid());
+    expect(set(receiver, 5), iae);
+    expect(set(foreign, 5), iae);  // State validation precedes package ownership.
+    expect(set(unknown, 1), iae);
+    expect(f.OnOutcome(pm, "getComponentEnabledSetting", "(Landroid/content/ComponentName;I)I",
+                       {VmValue::Ref(unknown), VmValue::Int(0)}),
+           iae);
+    expect(set(foreign, 1), security);
+    expect(set(missing, 1), iae);
+    c.target_sdk_version = 15;
+    CHECK_FALSE(set(missing, 1).exception.IsValid());
+    CHECK(get(missing) == 1);
+    c.target_sdk_version = 19;
+    CHECK_FALSE(set(receiver, 3).exception.IsValid());
+    CHECK_FALSE(set(receiver, 4).exception.IsValid());
+    CHECK(get(receiver) == 0);
+    CHECK_FALSE(set(receiver, 1).exception.IsValid());
+    CHECK(get(receiver) == 1);
+    CHECK(ogplay::runtime::android_intrinsics::IsPackageComponentEnabled(f.context, "fixture.app.Receiver", false));
+    CHECK_FALSE(set(service, 2).exception.IsValid());
+    CHECK(get(service) == 2);
+    CHECK_FALSE(ogplay::runtime::android_intrinsics::IsPackageComponentEnabled(f.context, "fixture.app.Service", true));
+    CHECK_FALSE(set(service, 0).exception.IsValid());
+    CHECK(get(service) == 0);
+    CHECK(ogplay::runtime::android_intrinsics::IsPackageComponentEnabled(f.context, "fixture.app.Service", true));
+    CHECK_FALSE(set(receiver, 1, 0).exception.IsValid());  // Same setting never kills the process.
+    CHECK_FALSE(c.exit_requested);
+
+    const auto app_setting = [&](int state, int flags = 1) {
+        return f.OnOutcome(pm, "setApplicationEnabledSetting", "(Ljava/lang/String;IIILjava/lang/String;)V",
+                           {VmValue::Ref(f.vm.NewStringUtf8(c.package_name)), VmValue::Int(state), VmValue::Int(flags),
+                            VmValue::Int(0), VmValue::Ref(VmObjectRef{})});
+    };
+    expect(app_setting(-1), iae);
+    CHECK_FALSE(app_setting(2).exception.IsValid());
+    CHECK_FALSE(
+        ogplay::runtime::android_intrinsics::IsPackageComponentEnabled(f.context, "fixture.app.Receiver", false));
+    CHECK(ogplay::runtime::android_intrinsics::IsPackageComponentEnabled(f.context, "fixture.app.Receiver", false,
+                                                                         0x200));
+    CHECK_FALSE(app_setting(4).exception.IsValid());
+    CHECK(ogplay::runtime::android_intrinsics::IsPackageComponentEnabled(f.context, "fixture.app.Receiver", false,
+                                                                         0x8000));
+    CHECK_FALSE(app_setting(0).exception.IsValid());
+    c.application_enabled = false;
+    CHECK_FALSE(
+        ogplay::runtime::android_intrinsics::IsPackageComponentEnabled(f.context, "fixture.app.Receiver", false));
+    CHECK_FALSE(app_setting(1).exception.IsValid());
+    CHECK(ogplay::runtime::android_intrinsics::IsPackageComponentEnabled(f.context, "fixture.app.Receiver", false));
+    CHECK_FALSE(app_setting(1, 0).exception.IsValid());
+    CHECK_FALSE(c.exit_requested);
+
+    // PackageParser component arrays and ComponentInfo.enabled retain Manifest values.
+    const auto info =
+        f.On(pm, "getReceiverInfo", "(Landroid/content/ComponentName;II)Landroid/content/pm/ActivityInfo;",
+             {VmValue::Ref(receiver), VmValue::Int(0), VmValue::Int(0)})
+            .ref;
+    REQUIRE(info.IsValid());
+    CHECK(PackageField(f, info, "enabled", "Z") == 0);
+    const auto package_info = f.On(pm, "getPackageInfo", "(Ljava/lang/String;II)Landroid/content/pm/PackageInfo;",
+                                   {VmValue::Ref(f.vm.NewStringUtf8(c.package_name)), VmValue::Int(2), VmValue::Int(0)})
+                                  .ref;
+    const auto package_root = f.vm.ProtectReferences(std::array{package_info});
+    CHECK(f.model.ArrayLength(PackageRef(f, package_info, "receivers", "[Landroid/content/pm/ActivityInfo;")) == 0);
+}
+
+TEST_CASE("PMS changed enabled settings without DONT_KILL_APP stop the current process") {
+    for (bool application : {false, true}) {
+        AndroidValueVm f;
+        f.context->package_name = "fixture.app";
+        f.context->receiver_components = {{.name = "fixture.app.Receiver", .enabled = false}};
+        const auto pm =
+            f.Static("Landroid/os/ServiceManager;", "getService", "(Ljava/lang/String;)Landroid/os/IBinder;",
+                     {VmValue::Ref(f.vm.NewStringUtf8("package"))})
+                .ref;
+        const auto root = f.vm.ProtectReferences(std::array{pm});
+        try {
+            if (application) {
+                static_cast<void>(f.OnOutcome(pm, "setApplicationEnabledSetting",
+                                              "(Ljava/lang/String;IIILjava/lang/String;)V",
+                                              {VmValue::Ref(f.vm.NewStringUtf8("fixture.app")), VmValue::Int(2),
+                                               VmValue::Int(0), VmValue::Int(0), VmValue::Ref(VmObjectRef{})}));
+            } else {
+                const auto component =
+                    f.New("Landroid/content/ComponentName;", "(Ljava/lang/String;Ljava/lang/String;)V",
+                          {VmValue::Ref(f.vm.NewStringUtf8("fixture.app")),
+                           VmValue::Ref(f.vm.NewStringUtf8("fixture.app.Receiver"))});
+                static_cast<void>(
+                    f.OnOutcome(pm, "setComponentEnabledSetting", "(Landroid/content/ComponentName;III)V",
+                                {VmValue::Ref(component), VmValue::Int(1), VmValue::Int(0), VmValue::Int(0)}));
+            }
+            FAIL("changed setting must stop the VM");
+        } catch (const DexVmError& error) {
+            CHECK(error.Reason() == DexVmErrorReason::thread_stopped);
+        }
+        CHECK(f.context->exit_requested);
+        CHECK(f.vm.ExitCode() == 0);
+    }
+}
+
+TEST_CASE("PMS preferred activities installer provenance and size checks preserve API19 failures") {
+    AndroidValueVm f;
+    f.context->package_name = "fixture.app";
+    f.context->target_sdk_version = 19;
+    const auto pm = f.Static("Landroid/os/ServiceManager;", "getService", "(Ljava/lang/String;)Landroid/os/IBinder;",
+                             {VmValue::Ref(f.vm.NewStringUtf8("package"))})
+                        .ref;
+    const auto filter = f.New("Landroid/content/IntentFilter;");
+    const auto roots = f.vm.ProtectReferences(std::array{pm, filter});
+    const auto null = VmValue::Ref(VmObjectRef{});
+    const auto zero = VmValue::Int(0);
+    const auto text = [&](const char* value) { return VmValue::Ref(f.vm.NewStringUtf8(value)); };
+    const auto expect = [&](const VmCallOutcome& result, const char* type) {
+        REQUIRE_MESSAGE(result.exception.IsValid(), result.exception_message);
+        CHECK(f.linker.Class(result.exception_class).descriptor == type);
+    };
+    const auto add = [&] {
+        return f.OnOutcome(
+            pm, "addPreferredActivity",
+            "(Landroid/content/IntentFilter;I[Landroid/content/ComponentName;Landroid/content/ComponentName;I)V",
+            {VmValue::Ref(filter), zero, null, null, zero});
+    };
+    const auto replace = [&] {
+        return f.OnOutcome(
+            pm, "replacePreferredActivity",
+            "(Landroid/content/IntentFilter;I[Landroid/content/ComponentName;Landroid/content/ComponentName;)V",
+            {VmValue::Ref(filter), zero, null, null});
+    };
+    CHECK_FALSE(add().exception.IsValid());
+    expect(replace(), "Ljava/lang/IllegalArgumentException;");
+    f.On(filter, "addAction", "(Ljava/lang/String;)V", {text("fixture.ACTION")});
+    expect(add(), "Ljava/lang/SecurityException;");
+    expect(replace(), "Ljava/lang/SecurityException;");
+    CHECK_FALSE(f.OnOutcome(pm, "clearPackagePreferredActivities", "(Ljava/lang/String;)V", {text("fixture.app")})
+                    .exception.IsValid());
+    expect(f.OnOutcome(pm, "clearPackagePreferredActivities", "(Ljava/lang/String;)V", {text("other.app")}),
+           "Ljava/lang/SecurityException;");
+    f.context->target_sdk_version = 7;
+    CHECK_FALSE(add().exception.IsValid());
+    CHECK_FALSE(replace().exception.IsValid());
+    CHECK_FALSE(f.OnOutcome(pm, "clearPackagePreferredActivities", "(Ljava/lang/String;)V", {text("other.app")})
+                    .exception.IsValid());
+    f.context->target_sdk_version = 19;
+    f.On(filter, "addDataAuthority", "(Ljava/lang/String;Ljava/lang/String;)V", {text("fixture.host"), null});
+    expect(replace(), "Ljava/lang/IllegalArgumentException;");
+    f.context->granted_permissions.insert("android.permission.SET_PREFERRED_APPLICATIONS");
+    expect(add(), "Ljava/lang/UnsupportedOperationException;");
+    const auto install = [&](VmValue target, VmValue installer) {
+        return f.OnOutcome(pm, "setInstallerPackageName", "(Ljava/lang/String;Ljava/lang/String;)V",
+                           {target, installer});
+    };
+    expect(install(text("missing.app"), null), "Ljava/lang/IllegalArgumentException;");
+    expect(install(text("fixture.app"), text("missing.installer")), "Ljava/lang/IllegalArgumentException;");
+    expect(install(text("fixture.app"), text("com.android.vending")), "Ljava/lang/SecurityException;");
+    CHECK_FALSE(install(text("fixture.app"), text("fixture.app")).exception.IsValid());
+    CHECK(
+        f.vm.StringUtf8(
+            f.On(pm, "getInstallerPackageName", "(Ljava/lang/String;)Ljava/lang/String;", {text("fixture.app")}).ref) ==
+        "fixture.app");
+    CHECK_FALSE(install(text("fixture.app"), null).exception.IsValid());
+    CHECK_FALSE(f.On(pm, "getInstallerPackageName", "(Ljava/lang/String;)Ljava/lang/String;", {text("fixture.app")})
+                    .ref.IsValid());
+    f.context->device_state.installer_package_name["fixture.app"] = "com.android.vending";
+    expect(install(text("fixture.app"), null), "Ljava/lang/SecurityException;");
+    expect(f.OnOutcome(pm, "clearApplicationUserData",
+                       "(Ljava/lang/String;Landroid/content/pm/IPackageDataObserver;I)V",
+                       {text("fixture.app"), null, zero}),
+           "Ljava/lang/SecurityException;");
+    const auto size = [&] {
+        return f.OnOutcome(pm, "getPackageSizeInfo", "(Ljava/lang/String;ILandroid/content/pm/IPackageStatsObserver;)V",
+                           {text("fixture.app"), zero, null});
+    };
+    expect(size(), "Ljava/lang/SecurityException;");
+    f.context->granted_permissions.insert("android.permission.GET_PACKAGE_SIZE");
+    expect(size(), "Ljava/lang/UnsupportedOperationException;");
+}
+
+TEST_CASE("PMS queryIntentActivityOptions orders specifics and removes duplicate actions and caller") {
+    AndroidValueVm f;
+    auto& c = *f.context;
+    c.package_name = "fixture.app";
+    c.package_resource_path = "/data/app/fixture.app-1.apk";
+    c.package_inventory_known = c.activity_inventory_known = true;
+    using namespace ogplay::loader;
+    for (const auto* name : {"fixture.app.First", "fixture.app.Second", "fixture.app.Third"}) {
+        AndroidManifestActivityComponent activity;
+        activity.name = name;
+        activity.intent_filters = {{{"fixture.BASE", std::string(name).ends_with("Third") ? "fixture.B" : "fixture.A"},
+                                    {"android.intent.category.DEFAULT"},
+                                    false}};
+        c.activity_components.push_back(std::move(activity));
+    }
+    const auto pm = f.Static("Landroid/os/ServiceManager;", "getService", "(Ljava/lang/String;)Landroid/os/IBinder;",
+                             {VmValue::Ref(f.vm.NewStringUtf8("package"))})
+                        .ref;
+    const auto intent =
+        f.New("Landroid/content/Intent;", "(Ljava/lang/String;)V", {VmValue::Ref(f.vm.NewStringUtf8("fixture.BASE"))});
+    const auto specific =
+        f.New("Landroid/content/Intent;", "(Ljava/lang/String;)V", {VmValue::Ref(f.vm.NewStringUtf8("fixture.A"))});
+    const auto make_component = [&](const char* name) {
+        return f.New("Landroid/content/ComponentName;", "(Ljava/lang/String;Ljava/lang/String;)V",
+                     {VmValue::Ref(f.vm.NewStringUtf8("fixture.app")), VmValue::Ref(f.vm.NewStringUtf8(name))});
+    };
+    const auto second = make_component("fixture.app.Second"), caller = make_component("fixture.app.Third");
+    const auto roots = f.vm.ProtectReferences(std::array{pm, intent, specific, second, caller});
+    f.On(specific, "setComponent", "(Landroid/content/ComponentName;)Landroid/content/Intent;", {VmValue::Ref(second)});
+    const auto specifics = f.model.NewObjectArray(f.linker.ResolveDescriptor("[Landroid/content/Intent;"),
+                                                  f.linker.ResolveDescriptor("Landroid/content/Intent;"), 1);
+    const auto specifics_root = f.vm.ProtectReferences(std::array{specifics});
+    f.model.SetObjectElement(specifics, 0, specific);
+    const auto query = [&](VmObjectRef from, VmObjectRef items, int flags = 0, int user = 0) {
+        return f
+            .On(pm, "queryIntentActivityOptions",
+                "(Landroid/content/ComponentName;[Landroid/content/Intent;[Ljava/lang/String;Landroid/content/Intent;Ljava/lang/String;II)Ljava/util/List;",
+                {VmValue::Ref(from), VmValue::Ref(items), VmValue::Ref(VmObjectRef{}), VmValue::Ref(intent),
+                 VmValue::Ref(VmObjectRef{}), VmValue::Int(flags), VmValue::Int(user)})
+            .ref;
+    };
+    const auto generic = query(VmObjectRef{}, VmObjectRef{}, 0x40);
+    const auto generic_root = f.vm.ProtectReferences(std::array{generic});
+    CHECK(f.On(generic, "size", "()I").AsInt() == 2);
+    const auto result = query(caller, specifics);
+    const auto result_root = f.vm.ProtectReferences(std::array{result});
+    CHECK(f.On(result, "size", "()I").AsInt() == 1);
+    const auto ri = f.On(result, "get", "(I)Ljava/lang/Object;", {VmValue::Int(0)}).ref;
+    CHECK(PackageField(f, ri, "specificIndex", "I") == 0);
+    const auto ai = PackageRef(f, ri, "activityInfo", "Landroid/content/pm/ActivityInfo;");
+    // API19 reuses the first generic result matching the specific action, even for an explicit specific.
+    CHECK(f.vm.StringUtf8(PackageRef(f, ai, "name", "Ljava/lang/String;")) == "fixture.app.First");
+    CHECK_FALSE(PackageRef(f, ri, "filter", "Landroid/content/IntentFilter;").IsValid());
+    CHECK(f.On(query(VmObjectRef{}, specifics, 0, 1), "size", "()I").AsInt() == 0);
+    // Implicit specifics resolve through the same local resolver.
+    f.On(specific, "setComponent", "(Landroid/content/ComponentName;)Landroid/content/Intent;",
+         {VmValue::Ref(VmObjectRef{})});
+    const auto implicit = query(caller, specifics, 0x40);
+    const auto implicit_root = f.vm.ProtectReferences(std::array{implicit});
+    CHECK(f.On(implicit, "size", "()I").AsInt() == 1);
+    static_cast<void>(f.vm.CollectGarbage("activity-options"));
+    const auto implicit_ri = f.On(implicit, "get", "(I)Ljava/lang/Object;", {VmValue::Int(0)}).ref;
+    CHECK(PackageRef(f, implicit_ri, "filter", "Landroid/content/IntentFilter;").IsValid());
 }

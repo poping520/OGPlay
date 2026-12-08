@@ -969,8 +969,20 @@ TEST_CASE("ROM ActivityThread attaches to the local activity service and binds a
     f.context->package_inventory_known = true;
     f.context->service_inventory_known = true;
     f.context->service_components = {{"test.RomService", true}};
-    f.context->provider_components = {
-        {.name = "test.RomProvider", .authority = "test.application.data;test.alias", .grant_uri_permissions = true}};
+    f.context->provider_components = {{.name = "test.RomProvider",
+                                       .authority = "test.application.data;test.alias",
+                                       .enabled = false,
+                                       .grant_uri_permissions = true}};
+    const auto local_pm =
+        f.Static("Landroid/os/ServiceManager;", "getService", "(Ljava/lang/String;)Landroid/os/IBinder;",
+                 {VmValue::Ref(f.vm.NewStringUtf8("package"))})
+            .ref;
+    const auto local_pm_root = f.vm.ProtectReferences(std::array{local_pm});
+    const auto provider_component = f.New(
+        "Landroid/content/ComponentName;", "(Ljava/lang/String;Ljava/lang/String;)V",
+        {VmValue::Ref(f.vm.NewStringUtf8("test.application")), VmValue::Ref(f.vm.NewStringUtf8("test.RomProvider"))});
+    f.On(local_pm, "setComponentEnabledSetting", "(Landroid/content/ComponentName;III)V",
+         {VmValue::Ref(provider_component), VmValue::Int(1), VmValue::Int(1), VmValue::Int(0)});
     const auto thread = f.New("Landroid/app/ActivityThread;");
     const auto root = f.vm.ProtectReferences(std::array{thread});
     const auto attach = f.linker.FindDirectMethod(f.model.ObjectClass(thread), "attach", "(Z)V");
@@ -1056,14 +1068,31 @@ TEST_CASE("ROM ActivityThread attaches to the local activity service and binds a
         f.On(application, "registerReceiver", register_signature, {VmValue::Ref(VmObjectRef{}), VmValue::Ref(filter)})
             .ref.IsValid());
     f.context->receiver_inventory_known = true;
-    f.context->receiver_components = {{.name = "test.RomReceiver", .enabled = true}};
+    f.context->receiver_components = {{.name = "test.RomReceiver", .enabled = false}};
     const auto manifest_receiver = f.New(
         "Landroid/content/ComponentName;", "(Ljava/lang/String;Ljava/lang/String;)V",
         {VmValue::Ref(f.vm.NewStringUtf8("test.application")), VmValue::Ref(f.vm.NewStringUtf8("test.RomReceiver"))});
+    const auto receiver_component_root = f.vm.ProtectReferences(std::array{manifest_receiver});
+    CHECK_FALSE(f.On(local_pm, "getReceiverInfo",
+                     "(Landroid/content/ComponentName;II)Landroid/content/pm/ActivityInfo;",
+                     {VmValue::Ref(manifest_receiver), VmValue::Int(0), VmValue::Int(0)})
+                    .ref.IsValid());
+    f.On(pm, "setComponentEnabledSetting", "(Landroid/content/ComponentName;II)V",
+         {VmValue::Ref(manifest_receiver), VmValue::Int(1), VmValue::Int(1)});
+    CHECK(
+        f.On(pm, "getComponentEnabledSetting", "(Landroid/content/ComponentName;)I", {VmValue::Ref(manifest_receiver)})
+            .AsInt() == 1);
+    CHECK(f.On(pm, "getReceiverInfo", "(Landroid/content/ComponentName;I)Landroid/content/pm/ActivityInfo;",
+               {VmValue::Ref(manifest_receiver), VmValue::Int(0)})
+              .ref.IsValid());
     const auto explicit_broadcast = f.New("Landroid/content/Intent;");
     const auto broadcast_root = f.vm.ProtectReferences(std::array{manifest_receiver, explicit_broadcast});
     f.On(explicit_broadcast, "setComponent", "(Landroid/content/ComponentName;)Landroid/content/Intent;",
          {VmValue::Ref(manifest_receiver)});
+    const auto receivers = f.On(pm, "queryBroadcastReceivers", "(Landroid/content/Intent;I)Ljava/util/List;",
+                                {VmValue::Ref(explicit_broadcast), VmValue::Int(0)})
+                               .ref;
+    CHECK(f.On(receivers, "size", "()I").AsInt() == 1);
     constexpr auto pending_intent = "Landroid/app/PendingIntent;";
     constexpr auto create_pending = "(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;";
     const auto broadcast =
@@ -1115,6 +1144,23 @@ TEST_CASE("ROM ActivityThread attaches to the local activity service and binds a
     const auto observer = f.vm.NewIntrinsicInstance("Ltest/RomConnection;");
     const auto observer_root = f.vm.ProtectReferences(std::array{observer});
 
+    f.On(pm, "setComponentEnabledSetting", "(Landroid/content/ComponentName;II)V",
+         {VmValue::Ref(component), VmValue::Int(2), VmValue::Int(1)});
+    CHECK_FALSE(f.On(pm, "resolveService", "(Landroid/content/Intent;I)Landroid/content/pm/ResolveInfo;",
+                     {VmValue::Ref(request), VmValue::Int(0)})
+                    .ref.IsValid());
+    CHECK_FALSE(f.On(application, "startService", "(Landroid/content/Intent;)Landroid/content/ComponentName;",
+                     {VmValue::Ref(request)})
+                    .ref.IsValid());
+    CHECK_FALSE(f.On(application, "bindService", "(Landroid/content/Intent;Landroid/content/ServiceConnection;I)Z",
+                     {VmValue::Ref(request), VmValue::Ref(observer), VmValue::Int(1)})
+                    .AsInt());
+    unbind_service(observer);
+    f.On(pm, "setComponentEnabledSetting", "(Landroid/content/ComponentName;II)V",
+         {VmValue::Ref(component), VmValue::Int(0), VmValue::Int(1)});
+    CHECK(f.On(pm, "resolveService", "(Landroid/content/Intent;I)Landroid/content/pm/ResolveInfo;",
+               {VmValue::Ref(request), VmValue::Int(0)})
+              .ref.IsValid());
     bind_service(observer, bind_debug_unbind);
     dispatch_service_messages();
     REQUIRE(f.context->rom_services.size() == 1);
@@ -1690,4 +1736,43 @@ TEST_CASE("Google Play sign-in services refuse connections with a resolvable SIG
             f.On(base, "unbindService", "(Landroid/content/ServiceConnection;)V", {VmValue::Ref(connection)});
         }
     }
+}
+
+TEST_CASE("AMS records application crash details and leaves process exit to RuntimeInit") {
+    AndroidValueVm f;
+    const auto am = f.Static("Landroid/os/ServiceManager;", "getService", "(Ljava/lang/String;)Landroid/os/IBinder;",
+                             {VmValue::Ref(f.vm.NewStringUtf8("activity"))})
+                        .ref;
+    const auto crash = f.New("Landroid/app/ApplicationErrorReport$CrashInfo;");
+    const auto roots = f.vm.ProtectReferences(std::array{am, crash});
+    for (const auto& [name, text] :
+         std::array{std::pair{"exceptionClassName", "java.lang.IllegalStateException"},
+                    std::pair{"exceptionMessage", "fixture crash"}, std::pair{"throwFileName", "Fixture.java"},
+                    std::pair{"throwClassName", "fixture.Crasher"}, std::pair{"throwMethodName", "run"}}) {
+        const auto field = f.linker.FindFieldRecursive(f.model.ObjectClass(crash), name, "Ljava/lang/String;");
+        REQUIRE(field);
+        f.model.InstanceSlots(crash)[f.linker.Field(*field).slot] = {f.vm.NewStringUtf8(text).Value(), SlotTag::ref};
+    }
+    f.On(am, "handleApplicationCrash", "(Landroid/os/IBinder;Landroid/app/ApplicationErrorReport$CrashInfo;)V",
+         {VmValue::Ref(VmObjectRef{}), VmValue::Ref(crash)});
+    CHECK_FALSE(f.context->exit_requested);
+    const auto records = f.logger.Snapshot(ogplay::base::LogLevel::error, "runtime.android.application_crash");
+    REQUIRE(records.size() == 1);
+    const auto field = [&](const char* key, const char* value) {
+        return std::ranges::any_of(records.front().fields, [&](const auto& entry) {
+            return entry.key == key && std::get<std::string>(entry.value) == value;
+        });
+    };
+    CHECK(field("exception_class", "java.lang.IllegalStateException"));
+    CHECK(field("message", "fixture crash"));
+    CHECK(field("file", "Fixture.java"));
+    CHECK(field("class", "fixture.Crasher"));
+    CHECK(field("method", "run"));
+    const auto warnings = f.ledger.Warnings();
+    CHECK(std::ranges::any_of(warnings, [](const auto& hit) {
+        return hit.id == "android.app.IActivityManager.handleApplicationCrash" && hit.count == 1;
+    }));
+    const auto unimplemented = f.ledger.Unimplemented();
+    CHECK(std::ranges::none_of(
+        unimplemented, [](const auto& hit) { return hit.id.find("handleApplicationCrash") != std::string::npos; }));
 }

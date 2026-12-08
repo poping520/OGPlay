@@ -161,7 +161,7 @@ TEST_CASE("DVM-86 Parcel Bundle and bounded services share session state") {
     CHECK(fixture.linker.Class(denied.exception_class).descriptor == "Ljava/lang/SecurityException;");
     CHECK(fixture.On(denied_lock, "isHeld", "()Z").AsInt() == 0);
 
-    fixture.context->requested_permissions.emplace_back("android.permission.WAKE_LOCK");
+    fixture.context->granted_permissions.insert("android.permission.WAKE_LOCK");
     const auto lock = new_wake_lock();
     const auto lock_root = fixture.vm.ProtectReferences(std::array{lock});
     fixture.On(lock, "acquire", "()V");

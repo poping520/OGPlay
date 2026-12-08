@@ -21,13 +21,9 @@ constexpr auto kPropertiesClass = "Lcom/android/internal/location/ProviderProper
 
 enum class Resolution { none, coarse, fine };
 
-bool Requested(const Context& context, std::string_view permission) {
-    return std::ranges::find(context->requested_permissions, permission) != context->requested_permissions.end();
-}
-
 Resolution CallerResolution(const Context& context) {
-    if (Requested(context, "android.permission.ACCESS_FINE_LOCATION")) return Resolution::fine;
-    if (Requested(context, "android.permission.ACCESS_COARSE_LOCATION")) return Resolution::coarse;
+    if (HoldsPermission(context, "android.permission.ACCESS_FINE_LOCATION")) return Resolution::fine;
+    if (HoldsPermission(context, "android.permission.ACCESS_COARSE_LOCATION")) return Resolution::coarse;
     return Resolution::none;
 }
 
@@ -180,10 +176,10 @@ VmValue RequestUpdates(dx::IntrinsicContext& call, const Context& context) {
     CheckResolution(context, name);
     const auto work = CallAndroidMethod(vm, request, "getWorkSource", "()Landroid/os/WorkSource;").ref;
     if (work.IsValid() && CallAndroidMethod(vm, work, "size", "()I").AsInt() > 0 &&
-        !Requested(context, "android.permission.UPDATE_DEVICE_STATS"))
+        !HoldsPermission(context, "android.permission.UPDATE_DEVICE_STATS"))
         throw dx::VmJavaThrow{"Ljava/lang/SecurityException;", "Requires UPDATE_DEVICE_STATS permission"};
     if (CallAndroidMethod(vm, request, "getHideFromAppOps", "()Z").AsInt() &&
-        !Requested(context, "android.permission.UPDATE_APP_OPS_STATS"))
+        !HoldsPermission(context, "android.permission.UPDATE_APP_OPS_STATS"))
         throw dx::VmJavaThrow{"Ljava/lang/SecurityException;", "Requires UPDATE_APP_OPS_STATS permission"};
     const auto sanitized = SanitizeRequest(vm, request, CallerResolution(context));
     const auto sanitized_root = vm.ProtectReferences(std::array{sanitized});
@@ -440,7 +436,7 @@ Decl Declare_local_LocationService_Class(const Context& context) {
         [context](dx::IntrinsicContext& call) {
             const auto provider = call.vm.StringUtf8(dx::IntrinsicCall(call).NonNullRef(0, "provider"));
             CheckResolution(context, provider);
-            if (!Requested(context, "android.permission.ACCESS_LOCATION_EXTRA_COMMANDS"))
+            if (!HoldsPermission(context, "android.permission.ACCESS_LOCATION_EXTRA_COMMANDS"))
                 throw dx::VmJavaThrow{"Ljava/lang/SecurityException;",
                                       "Requires ACCESS_LOCATION_EXTRA_COMMANDS permission"};
             const auto command = call.arguments[1].ref;

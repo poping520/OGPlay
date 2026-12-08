@@ -528,7 +528,7 @@ Decl Declare_local_DisplayService_Class(const Context& context) {
         });
     builder.VirtualMethod("disconnectWifiDisplay", "()V", [](dx::IntrinsicContext&) { return dx::VmValue::Void(); });
     const auto require_permission = [context] {
-        if (!context->granted_permissions.contains("android.permission.CONFIGURE_WIFI_DISPLAY"))
+        if (!HoldsPermission(context, "android.permission.CONFIGURE_WIFI_DISPLAY"))
             throw dx::VmJavaThrow{"Ljava/lang/SecurityException;", "Requires CONFIGURE_WIFI_DISPLAY"};
     };
     for (const auto* method : {"startWifiDisplayScan", "stopWifiDisplayScan"})

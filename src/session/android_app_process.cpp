@@ -1,3 +1,4 @@
+#include "ogplay/runtime/integration/dexvm_io_vfs.h"
 #include "ogplay/session/android_app_process.h"
 
 #include <algorithm>
@@ -205,6 +206,33 @@ private:
 
 }  // namespace
 
+std::unordered_set<std::string> ResolveAndroidAppPermissions(const loader::AndroidManifestFacts& manifest,
+                                                             runtime::VirtualFileSystem& filesystem) {
+    constexpr auto path = "/system/framework/framework-res.apk";
+    try {
+        const auto bytes = runtime::DexVmIoVfsAdapter(filesystem).ReadFile(path);
+        if (!bytes) throw std::runtime_error("cannot read framework-res.apk");
+        const auto platform = loader::ReadAndroidManifest(*bytes, loader::ParseApkArchive(*bytes));
+        if (platform.package != "android" || platform.defined_permissions.empty())
+            throw std::runtime_error("framework-res.apk has no platform permission definitions");
+        std::unordered_set<std::string> granted;
+        for (const auto& name : manifest.requested_permissions) {
+            const auto definition = std::ranges::find(platform.defined_permissions, name,
+                                                      &loader::AndroidManifestPermissionDefinition::name);
+            if (definition != platform.defined_permissions.end()) {
+                const auto level = definition->protection_level;
+                if ((level & 0x20U) != 0 || (level & 0xfU) > 1U) continue;
+            }
+            // APK-owned definitions share the caller's certificate. Unknown definitions deliberately
+            // remain compatible with a phone on which their defining application is installed.
+            granted.insert(name);
+        }
+        return granted;
+    } catch (const std::exception& error) {
+        throw AndroidAppProcessError(std::string("Platform permission configuration: ") + path + ": " + error.what());
+    }
+}
+
 gles::CompressedTextureFamily ResolveManifestCompressedTextureFamily(const loader::AndroidManifestFacts& manifest) {
     using Family = gles::CompressedTextureFamily;
     auto selected = Family::all;
@@ -398,16 +426,7 @@ public:
                     context->activity_inventory_known = true;
                     context->service_inventory_known = true;
                     context->receiver_inventory_known = true;
-                    for (const auto& permission : manifest.requested_permissions) {
-                        // The local AppOps service enforces these platform-only permissions through AMS.
-                        if (permission == "android.permission.GET_APP_OPS_STATS" ||
-                            permission == "android.permission.UPDATE_APP_OPS_STATS")
-                            continue;
-                        if (permission == "android.permission.MANAGE_USERS" ||
-                            permission == "android.permission.READ_LOGS")
-                            continue;
-                        context->granted_permissions.insert(permission);
-                    }
+                    context->granted_permissions = ResolveAndroidAppPermissions(manifest, *request.filesystem);
                     context->system_features.insert("android.hardware.touchscreen");
                     context->system_features.insert(request.surface_width >= request.surface_height
                                                         ? "android.hardware.screen.landscape"

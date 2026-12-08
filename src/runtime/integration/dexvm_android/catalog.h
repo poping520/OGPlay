@@ -5,6 +5,46 @@
 #include <span>
 
 namespace ogplay::runtime::android_intrinsics {
+
+[[nodiscard]] bool IsPackageApplicationEnabled(const Context&, std::int32_t flags = 0);
+[[nodiscard]] bool IsPackageComponentEnabled(const Context&, std::string_view name, bool manifest_enabled,
+                                             std::int32_t flags = 0);
+[[noreturn]] void StopLocalApplication(dx::Interpreter&, const Context&);
+
+// PMS projections shared with the in-process AMS.
+[[nodiscard]] const dx::LinkedField& PackageInfoField(dx::IntrinsicContext& call, const dx::VmObjectRef object,
+                                                      const std::string_view name, const std::string_view descriptor);
+void SetPackageInfoInt(dx::IntrinsicContext& call, const dx::VmObjectRef object, const std::string_view name,
+                       const std::int32_t value);
+void SetPackageInfoBoolean(dx::IntrinsicContext& call, const dx::VmObjectRef object, const std::string_view name,
+                           const bool value);
+void SetPackageInfoRef(dx::IntrinsicContext& call, const dx::VmObjectRef object, const std::string_view name,
+                       const std::string_view descriptor, const dx::VmObjectRef value);
+[[nodiscard]] dx::VmObjectRef PackageInfoString(dx::IntrinsicContext& call, const std::string& value);
+[[nodiscard]] std::string PackageRequiredString(dx::IntrinsicContext& call, const std::size_t argument,
+                                                const std::string_view name);
+[[nodiscard]] dx::VmObjectRef MakeReceiverInfo(dx::IntrinsicContext& call, const Context& context,
+                                               const loader::AndroidManifestReceiverComponent& receiver,
+                                               const bool include_meta_data, const dx::VmObjectRef application_info);
+[[nodiscard]] dx::VmObjectRef NewPackageQueryObject(dx::IntrinsicContext& call, const char* descriptor);
+[[nodiscard]] dx::VmObjectRef MakeServiceInfo(dx::IntrinsicContext& call, const Context& context,
+                                              const loader::AndroidManifestServiceComponent& service,
+                                              const bool include_meta_data, const dx::VmObjectRef application_info);
+dx::VmObjectRef MaterializeIntentFilter(dx::Interpreter& vm, const loader::AndroidManifestIntentFilter& filter);
+dx::VmObjectRef MakeProviderInfo(dx::IntrinsicContext& call, const Context& context,
+                                 const loader::AndroidManifestProviderComponent& provider,
+                                 dx::VmObjectRef application_info, std::int32_t flags);
+[[noreturn]] void UnsupportedLocalService(dx::Interpreter& vm, const char* reason);
+void RequireAbsentService(dx::IntrinsicContext& call, const Context& context, dx::VmObjectRef intent,
+                          const std::function<bool(const loader::AndroidManifestServiceComponent&,
+                                                   const loader::AndroidManifestIntentFilter&)>& matches);
+[[noreturn]] void UnsupportedPending(dx::IntrinsicContext& call, const char* message);
+void RemoveAlarm(DexVmAndroidContext& context, dx::VmObjectRef token);
+int SendPendingIntent(dx::Interpreter& vm, const Context& context, dx::VmObjectRef token, int code,
+                      dx::VmObjectRef fill, dx::VmObjectRef resolved_type, dx::VmObjectRef finished,
+                      dx::VmObjectRef permission);
+[[nodiscard]] dx::VmValue GetPendingIntent(dx::IntrinsicContext& call, const Context& context);
+
 Decl Declare_org_ogplay_webview_HostWebEngine_Natives(const Context&);
 Decl Declare_android_animation_PropertyValuesHolder_Natives(const Context&);
 Decl Declare_android_view_DisplayEventReceiver_Natives(const Context&);

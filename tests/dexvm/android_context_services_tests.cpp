@@ -176,7 +176,7 @@ TEST_CASE("Telephony subscriber identity is unavailable without a cellular subsc
         const auto denied = f.OnOutcome(phone, "getSubscriberId", "()Ljava/lang/String;");
         REQUIRE(denied.exception.IsValid());
         CHECK(f.linker.Class(denied.exception_class).descriptor == "Ljava/lang/SecurityException;");
-        f.context->requested_permissions.emplace_back("android.permission.READ_PHONE_STATE");
+        f.context->granted_permissions.insert("android.permission.READ_PHONE_STATE");
         CHECK_FALSE(f.On(phone, "getSubscriberId", "()Ljava/lang/String;").ref.IsValid());
         const auto listener = f.vm.NewIntrinsicInstance("Ltest/DevicePhoneListener;");
         const auto listener_root = f.vm.ProtectReferences(std::array{listener});
@@ -270,7 +270,7 @@ TEST_CASE("Settings BootDex routes moved keys through the bounded store") {
                                   {VmValue::Ref(resolver), VmValue::Ref(android_id), VmValue::Ref(text)});
         REQUIRE(denied.exception.IsValid());
         CHECK(fixture.linker.Class(denied.exception_class).descriptor == "Ljava/lang/SecurityException;");
-        fixture.context->requested_permissions.emplace_back("android.permission.WRITE_SETTINGS");
+        fixture.context->granted_permissions.insert("android.permission.WRITE_SETTINGS");
 
         CHECK(fixture
                   .Static("Landroid/provider/Settings$System;", "putString",
@@ -983,14 +983,14 @@ TEST_CASE("DVM-156 ROM LocationManager queries and registers on a device with lo
         fail(subscribe("network", 0), kSecurity);
         fail(f.OnOutcome(manager, "isProviderEnabled", kProviderBool, {str("gps")}), kSecurity);
 
-        f.context->requested_permissions = {"android.permission.ACCESS_COARSE_LOCATION"};
+        f.context->granted_permissions = {"android.permission.ACCESS_COARSE_LOCATION"};
         CHECK(providers(false) == std::vector<std::string>{"network"});
         CHECK(providers(true).empty());
         CHECK_FALSE(best(true).IsValid());
         CHECK(f.vm.StringUtf8(best(false)) == "network");
         fail(subscribe("gps", 0), kSecurity);
 
-        f.context->requested_permissions = {"android.permission.ACCESS_FINE_LOCATION"};
+        f.context->granted_permissions = {"android.permission.ACCESS_FINE_LOCATION"};
         CHECK(providers(true) == std::vector<std::string>{"passive"});
         CHECK(f.vm.StringUtf8(best(true)) == "passive");
         CHECK(f.vm.StringUtf8(best(false)) == "gps");
@@ -1056,7 +1056,7 @@ TEST_CASE("DVM-156 ROM LocationManager queries and registers on a device with lo
         constexpr auto kExtraCommand = "(Ljava/lang/String;Ljava/lang/String;Landroid/os/Bundle;)Z";
         fail(f.OnOutcome(service, "sendExtraCommand", kExtraCommand, {str("gps"), str("force_time_injection"), null}),
              kSecurity);
-        f.context->requested_permissions.emplace_back("android.permission.ACCESS_LOCATION_EXTRA_COMMANDS");
+        f.context->granted_permissions.insert("android.permission.ACCESS_LOCATION_EXTRA_COMMANDS");
         CHECK(
             f.On(service, "sendExtraCommand", kExtraCommand, {str("gps"), str("force_time_injection"), null}).AsInt() ==
             1);
@@ -1147,7 +1147,7 @@ TEST_CASE("Local device services enforce permissions and retain session changes"
     const auto token_root = f.vm.ProtectReferences(std::array{token});
     constexpr auto acquire = "(Landroid/os/IBinder;ILjava/lang/String;Ljava/lang/String;Landroid/os/WorkSource;)V";
     denied(f.OnOutcome(power, "acquireWakeLock", acquire, {VmValue::Ref(token), one, string("fixture"), null, null}));
-    f.context->requested_permissions.emplace_back("android.permission.WAKE_LOCK");
+    f.context->granted_permissions.insert("android.permission.WAKE_LOCK");
     f.On(power, "acquireWakeLock", acquire, {VmValue::Ref(token), one, string("fixture"), null, null});
     CHECK(f.context->device_state.power.wake_locks.contains(token));
     f.On(power, "releaseWakeLock", "(Landroid/os/IBinder;I)V", {VmValue::Ref(token), zero});
@@ -1165,9 +1165,9 @@ TEST_CASE("Local device services enforce permissions and retain session changes"
 
     const auto content = service("content");
     denied(f.OnOutcome(content, "setMasterSyncAutomatically", "(Z)V", {one}));
-    f.context->requested_permissions.emplace_back("android.permission.READ_SYNC_SETTINGS");
+    f.context->granted_permissions.insert("android.permission.READ_SYNC_SETTINGS");
     CHECK_FALSE(f.On(content, "getMasterSyncAutomatically", "()Z").AsInt());
-    f.context->requested_permissions.emplace_back("android.permission.WRITE_SYNC_SETTINGS");
+    f.context->granted_permissions.insert("android.permission.WRITE_SYNC_SETTINGS");
     f.On(content, "setMasterSyncAutomatically", "(Z)V", {one});
     CHECK(f.On(content, "getMasterSyncAutomatically", "()Z").AsInt());
 
@@ -1558,11 +1558,11 @@ TEST_CASE("DVM-241 offline connectivity distinguishes unsupported types and pres
         const auto wifi_root = f.vm.ProtectReferences(std::array{wifi});
         fail(f.OnOutcome(wifi, "getConnectionInfo", "()Landroid/net/wifi/WifiInfo;"), "Ljava/lang/SecurityException;");
         fail(f.OnOutcome(wifi, "getWifiState", "()I"), "Ljava/lang/SecurityException;");
-        f.context->requested_permissions.emplace_back("android.permission.ACCESS_WIFI_STATE");
+        f.context->granted_permissions.insert("android.permission.ACCESS_WIFI_STATE");
         CHECK(f.On(wifi, "isWifiEnabled", "()Z").AsInt());
         CHECK(f.On(wifi, "getWifiState", "()I").AsInt() == 3);
         fail(f.OnOutcome(wifi, "setWifiEnabled", "(Z)Z", {VmValue::Int(0)}), "Ljava/lang/SecurityException;");
-        f.context->requested_permissions.emplace_back("android.permission.CHANGE_WIFI_STATE");
+        f.context->granted_permissions.insert("android.permission.CHANGE_WIFI_STATE");
         CHECK(f.On(wifi, "setWifiEnabled", "(Z)Z", {VmValue::Int(0)}).AsInt());
         CHECK_FALSE(f.On(wifi, "isWifiEnabled", "()Z").AsInt());
         CHECK(f.On(wifi, "setWifiEnabled", "(Z)Z", {VmValue::Int(1)}).AsInt());
@@ -1978,7 +1978,7 @@ TEST_CASE("DVM-332 ContentObserver process tree dispatch and Settings changes") 
             CAPTURE(hit.id);
         for (const auto& hit : f.ledger.Unimplemented())
             CHECK_MESSAGE(false, hit.id);
-        f.context->requested_permissions.emplace_back("android.permission.WRITE_SETTINGS");
+        f.context->granted_permissions.insert("android.permission.WRITE_SETTINGS");
         const auto put = [&](const char* table, const char* value) {
             events.clear();
             const auto result = f.StaticOutcome(
@@ -2045,7 +2045,7 @@ TEST_CASE("ROM SmsManager uses local ISms and rejects SMS delivery") {
         const auto denied = send();
         REQUIRE(denied.exception.IsValid());
         CHECK(f.linker.Class(denied.exception_class).descriptor == "Ljava/lang/SecurityException;");
-        f.context->requested_permissions.emplace_back("android.permission.SEND_SMS");
+        f.context->granted_permissions.insert("android.permission.SEND_SMS");
         const auto failure = send();
         REQUIRE(failure.exception.IsValid());
         CHECK(f.linker.Class(failure.exception_class).descriptor == "Ljava/lang/UnsupportedOperationException;");
@@ -2053,7 +2053,7 @@ TEST_CASE("ROM SmsManager uses local ISms and rejects SMS delivery") {
                                      {VmValue::Ref(f.vm.NewStringUtf8("fixture"))});
         REQUIRE(icc.exception.IsValid());
         CHECK(f.linker.Class(icc.exception_class).descriptor == "Ljava/lang/SecurityException;");
-        f.context->requested_permissions.emplace_back("android.permission.RECEIVE_SMS");
+        f.context->granted_permissions.insert("android.permission.RECEIVE_SMS");
         const auto messages = f.On(binder, "getAllMessagesFromIccEf", "(Ljava/lang/String;)Ljava/util/List;",
                                    {VmValue::Ref(f.vm.NewStringUtf8("fixture"))})
                                   .ref;
@@ -2110,7 +2110,7 @@ TEST_CASE("Local AccountManager enforces caller permissions and completes missin
     const auto denied = f.OnOutcome(service, "getAccounts", accounts, {VmValue::Ref(account_type)});
     REQUIRE(denied.exception.IsValid());
     CHECK(f.linker.Class(denied.exception_class).descriptor == "Ljava/lang/SecurityException;");
-    f.context->requested_permissions.emplace_back("android.permission.GET_ACCOUNTS");
+    f.context->granted_permissions.insert("android.permission.GET_ACCOUNTS");
     const auto list = f.On(service, "getAccounts", accounts, {VmValue::Ref(account_type)}).ref;
     CHECK(f.model.ArrayLength(list) == 0);
 

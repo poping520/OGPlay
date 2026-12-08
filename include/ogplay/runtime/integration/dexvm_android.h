@@ -249,6 +249,9 @@ struct SimulatedDeviceState final {
 
     std::map<std::pair<std::optional<std::string>, int>, dexvm::VmObjectRef> notifications;
     int application_enabled_setting{};
+    std::set<std::string> enabled_components, disabled_components;
+    // Installer provenance by known target package, scoped to this session.
+    std::map<std::string, std::string> installer_package_name;
     bool user_is_monkey{};
     bool car_mode{};
     int night_mode{1};  // MODE_NIGHT_NO

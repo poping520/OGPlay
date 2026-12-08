@@ -28,8 +28,8 @@ void EnsureLocalConnectivityBroadcast(dx::IntrinsicContext& call, const Context&
 // Normal guest dispatch; preserve Java exception identity across the boundary.
 void RejectUnsupportedServiceMethod(dx::IntrinsicClassBuilder& builder, std::string_view owner, const char* name,
                                     const char* descriptor);
-// The caller is always the current APK. Platform-only permissions are denied
-// by the declaration even if the APK requested them.
+// All permission decisions consume the session grant set, independently of requests.
+[[nodiscard]] bool HoldsPermission(const Context& context, std::string_view name);
 void RequireServicePermission(const Context& context, const char* permission);
 void DenyServiceMethod(dx::IntrinsicClassBuilder& builder, const char* name, const char* descriptor,
                        const char* permission);

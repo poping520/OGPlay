@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include <unordered_set>
 
 #include "ogplay/loader/apk_manifest.h"
 #include "ogplay/loader/apk_native.h"
@@ -75,6 +76,10 @@ class AndroidAppProcessError final : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
 };
+
+// Resolve API19 install-time grants from the mounted framework-res permission definitions.
+[[nodiscard]] std::unordered_set<std::string> ResolveAndroidAppPermissions(const loader::AndroidManifestFacts& manifest,
+                                                                           runtime::VirtualFileSystem& filesystem);
 
 // A sole known vendor family in APK declarations narrows automatic exposure.
 // Absent, ambiguous or unknown facts keep all.

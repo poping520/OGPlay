@@ -19,9 +19,10 @@ guest 主线程在独立宿主线程持续执行 ROM Looper.loop。session 提�
   主队列首次空闲后发布 ROM Application，再允许启动 launcher。SDL 操作归宿主前端。
 
    把同一 sealed Manifest 的 package/version/target SDK/application
-  label/icon/meta-data/requested permissions 注入 DexVM Android context；兼容授权集合来自 requested permissions，
-  其中 GET_APP_OPS_STATS 和 UPDATE_APP_OPS_STATS 保留为平台权限。
-  MANAGE_USERS 和 READ_LOGS 同样保留为平台权限。
+  label/icon/meta-data/requested permissions 注入 DexVM Android context；授权集合由 `ResolveAndroidAppPermissions` 从已挂载的
+  `/system/framework/framework-res.apk` 读取权限定义后计算；配置缺失或解析失败明确终止启动。
+  平台 normal/dangerous 授予，signature/system/development 拒绝；本 APK 自定义权限与未知来源
+  权限保持授予，后者是兼容性偏离，完整规则见 dexvm_android 契约。
   安装事实装配后显式封存当前 APK 清单；Google Play 固定系统包按注入的 `google_play`
   开关另行投影（见 dexvm_android 契约）。独立未装配 context
   不视为空安装清单，也不读取宿主或 Launcher 的应用列表。

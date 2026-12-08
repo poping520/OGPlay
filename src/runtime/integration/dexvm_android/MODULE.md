@@ -9,7 +9,8 @@ ANGLE、媒体、线程及平台事实接入 DexVM。禁止 title/厂商分支�
 `catalog.cpp` 唯一注册；每类一个声明函数，命名规则同 [intrinsics](../../dexvm/intrinsics/MODULE.md)，shape/handler 在所属
 content/os/view/graphics/gl/media/database/device family TU 同址。`shared.*` 仅跨类 helper；
 禁止静态自注册、转发命名空间、字符串 handler id、单类 TU/misc 聚合。非 Android family
-归 core，平台事实由 `DexVmAndroidContext` / `AndroidCoreIntrinsicServices` 显式注入。
+归 core；本地 PMS 集中在 `android_package_service.cpp`，AMS 的声明、组件调度及生命周期集中在
+`android_activity_service.cpp`。平台事实由 `DexVmAndroidContext` / `AndroidCoreIntrinsicServices` 显式注入。
 
 ## 共用不变量
 
@@ -63,6 +64,8 @@ singleTop 按 API 19 topRunningActivity 判断栈顶，跳过正在结束的 Act
 token、Intent 与结果由 AMS 持有至对应确认。宿主关闭复用 suspend，等整栈 stop 确认与主队列空闲后结束进程；
 guest finish 保留实例销毁与最后一个实例销毁后的退出信号。关闭截止时间按宿主稳定 Clock 计。
 跨包解析、跨进程 Binder 及系统任务管理超出支持范围。
+AMS handleApplicationCrash 记录异常类、消息与抛出位置，并经 ledger warning 记账后返回；
+不在服务内杀进程，后续退出由 ROM RuntimeInit 负责。
 
 运行期固定方向请求在主队列安全点更新单显示的宽高与全局 Configuration。AMS 经
 IApplicationThread.scheduleConfigurationChanged 交付进程配置。AMS 保存全局及每个 Activity 上次交付的独立快照，恢复可见前核对自身快照，不能把 Resources 的可变 Configuration 当旧值；可见且未结束的 Activity 按
@@ -101,17 +104,28 @@ key 仍必须存在，NUL/孤立 surrogate 保留 Java code units；resource 保
 | 查询 | 支持与失败边界 |
 | --- | --- |
 | getInstalledPackages/getInstalledApplications | 封存当前 APK 加上当前存在的 Google Play 系统包（含停用包），通过 ROM ParceledListSlice 返回独立列表，分别复用包/应用投影；系统包不支持的有效 flags 仍记账失败。缺安装清单的应用列表查询记账失败 |
-| getInstallerPackageName(String) | 当前直接加载 APK 无安装器记录则 null；未知包（含空串/system/null）IAE，不推测商店 |
+| getInstallerPackageName/setInstallerPackageName | 当前 APK 与表内系统包的安装来源按目标包会话内保存，未设置为 null；未知 target/非空未知 installer 抛 IAE。新旧 installer 与调用 APK 证书不同时抛 SecurityException；只允许本 APK 证书来源或清除，不推测商店 |
 | getResourcesForApplication(String) | 当前包共用应用 Resources/AssetManager；未知包（含空串/system）NameNotFoundException，null NPE；无跨包/其他重载 |
 | getPackageArchiveInfo | ROM PackageManager/PackageParser 从 guest VFS 中的 APK 解析 Manifest。缺路径或损坏归档沿 ROM 返回 null |
 | getApplicationInfo | 当前包的独立 ApplicationInfo，含按请求返回的元数据及当前应用启用设置；表内系统包返回最小 ApplicationInfo |
 | getPackageInfo/getPackagesHoldingPermissions | 当前包按请求投影 activities、receivers、services、providers、instrumentation、权限、配置及签名。组件数组保留声明顺序和 alias；仅按组件声明过滤禁用项。没有声明时数组为 null；已有声明但全部被过滤时为零长度。Instrumentation 仅发布元数据。getPackageInfo 对表内系统包返回最小 PackageInfo |
-| getActivityInfo/getReceiverInfo/getServiceInfo/getProviderInfo/resolveContentProvider/queryContentProviders | 当前包组件或 authority。组件查询看应用与组件启用状态；同名 Activity/receiver/service 取最后声明。Provider 可按请求发布 URI 授权模式。前三个 getter 查不到组件时，本地 PMS 返回 null，由 ROM ApplicationPackageManager 抛 NameNotFoundException |
+| getActivityInfo/getReceiverInfo/getServiceInfo/getProviderInfo/resolveContentProvider/queryContentProviders | 当前包组件或 authority。组件查询与 AMS 共用应用及组件的有效启用状态；同名 Activity/receiver/service 取最后声明。Provider 可按请求发布 URI 授权模式。前三个 getter 查不到组件时，本地 PMS 返回 null，由 ROM ApplicationPackageManager 抛 NameNotFoundException |
 | getPermissionInfo/queryPermissionsByGroup | 当前 Manifest 注册的权限定义，GET_META_DATA 发布定义元数据。仅请求或授予的权限仍无定义。getPermissionInfo 查不到定义时，本地 PMS 返回 null，由 ROM ApplicationPackageManager 抛 NameNotFoundException |
-| queryIntentActivities/resolveIntent/queryIntentContentProviders | 当前 APK 显式组件及隐式过滤器。ROM IntentFilter 匹配 action/category、MIME、scheme、authority 与路径模式，按优先级、DEFAULT 与匹配分排序；resolveIntent 取首项 |
+| queryIntentActivities/resolveIntent/queryIntentActivityOptions/queryIntentContentProviders | 当前 APK 显式组件及隐式过滤器。ROM IntentFilter 匹配 action/category、MIME、scheme、authority 与路径模式，按优先级、DEFAULT 与匹配分排序；resolveIntent 取首项。queryIntentActivityOptions 按 API19 将 specifics 前置，去除组件/action 重复和 caller，按 flags 保留 filter；非 user 0 返回空列表 |
 | queryBroadcastReceivers | 支持显式组件；隐式查询要求非空 action、同一 filter category 子集、无 selector/data/type，按启用状态过滤并稳定排序。候选 data 条件无法解析时记账失败 |
 | queryIntentServices/resolveService | 支持显式组件。隐式支持 action-only 下可确定无候选的查询；应用/组件启用状态及 MATCH_DEFAULT_ONLY 参与筛选。潜在匹配或未知条件记账失败 |
+| get/setComponentEnabledSetting、setApplicationEnabledSetting | 当前 APK 的会话内启用设置；组件校验覆盖 activity/alias、receiver、service、provider、instrumentation。组件 DEFAULT 清除覆盖，ENABLED/DISABLED 写入相应集合，3/4 警告后忽略；应用接受 0..4。未知包/非法 state 抛 IAE，他包须 CHANGE_COMPONENT_ENABLED_STATE，普通 APK 修改 Google Play 系统包总被权限拒绝。类名缺席时 targetSdk≥16 抛 IAE，旧 APK 警告后接受；同值 no-op，变更且未带 DONT_KILL_APP 则经 AMS 强制退出本包。组件 get/set 与应用 set 对非 user 0 分别返回 2/静默忽略/静默忽略 |
+| addPreferredActivity/replacePreferredActivity/clearPackagePreferredActivities | 首选表恒为空；add 无 action 时忽略，replace 先校验仅一个 action、无 authority/path/type、至多一个 scheme。无 SET_PREFERRED_APPLICATIONS 时 targetSdk<8 忽略，否则 SecurityException；有权限的 add/replace 仍记账拒绝存储。本包 clear 为 no-op，他包按相同权限规则 |
+| clearApplicationUserData/getPackageSizeInfo | PMS 清数据以 CLEAR_APP_USER_DATA 拒绝；包大小先查 GET_PACKAGE_SIZE，无权限 SecurityException，有权限仍记账拒绝，暂不统计 VFS 或异步回调 |
+| 暂缓的 PMS/AMS 操作 | setLastChosenActivity、setPackageStoppedState、AMS clearApplicationUserData、startActivities、grantUriPermission、revokeUriPermission、openContentUri、appNotRespondingViaProvider、startActivityAndWait、startActivityWithConfig 保持原有记账拒绝边界 |
 | bindService/unbindService | 缺席查询沿原规则；主线程、component-only、当前 APK 启用的同进程服务。仅 BIND_AUTO_CREATE 触发创建，其他连接可挂起，服务创建后先调度 onBind、再调度 onStartCommand。started 或存在 AUTO_CREATE 连接时保持存活；停止时先通知剩余连接断开并移除，再调度 onUnbind 和 onDestroy；会话关闭只调度 onUnbind/onDestroy，不发断开回调。BIND_DEBUG_UNBIND 和旧版 ContextImpl 使用的 BIND_WAIVE_PRIORITY 不影响存活；其他 flag 记账拒绝。独立进程/isolated 返回 false，仍登记连接且可解绑，无回调（[ADR-0170](../../../../docs/adr/runtime.md#adr-0170)） |
+
+启用状态由 `device_state` 唯一保存，仅当前会话有效、不持久化，也不发送 PACKAGE_CHANGED 广播。
+组件按 API19 Settings.isEnabledLPr 判定：GET_DISABLED_COMPONENTS 放行；GET_DISABLED_UNTIL_USED_COMPONENTS
+在应用状态 4 时放行；其后应用禁用优先，再看显式启用/禁用集合，最后回落 Manifest enabled。
+应用启用设置沿 API19 ApplicationInfo 投影。PMS 组件 getter、Intent/provider 查询与 AMS 的 Activity
+解析、Manifest 广播投递、Service 启动/绑定、attach 的 Provider 安装共用此判定；PackageInfo 组件数组
+仍只按 Manifest 声明过滤，ComponentInfo.enabled 仍发布 Manifest 值。
 
 本地 PMS 按 API19 各入口实际消费的 flag 掩码处理，忽略其余位。GET_UNINSTALLED_PACKAGES 对已安装的包不影响查询结果。
 GET_DISABLED_UNTIL_USED_COMPONENTS 按应用启用设置生效。GET_GIDS 按固定 API19 AOSP platform.xml、AID 定义和会话已授予权限生成。
@@ -127,7 +141,7 @@ GET_DISABLED_UNTIL_USED_COMPONENTS、GET_INTENT_FILTERS、GET_META_DATA 范围�
 系统包表未声明应用级 meta-data，ApplicationInfo.metaData 为 null。
 其他有效位按 `dexvm.disabled_system_packages` 记账并抛出 UnsupportedOperationException。
 getApplicationEnabledSetting 对 vending 返回 DEFAULT、对 gsf 返回 DISABLED_USER；getPackageUid 返回预留的应用 UID，isPackageAvailable 返回 true。
-这些查询限 user 0，跨用户查询及 setApplicationEnabledSetting 抛出 SecurityException。
+这些系统包查询限 user 0，跨用户查询抛出 SecurityException；启用设置写入边界见上表。
 getPackagesForUid、getNameForUid 和 checkSignatures 的事实范围仍为当前 APK。
 系统包的 APK 与数据路径仅作元数据发布。vending 的 GET_SIGNATURES 返回 Google 商店的真实公开证书，
 Play 服务客户端据此继续查询缺席的 GMS；gsf 未登记证书，GET_SIGNATURES 明确失败。不伪造证书。
@@ -144,7 +158,12 @@ PackageManager 保留清单事实（[ADR-0170](../../../../docs/adr/runtime.md#a
 进程退役只清理宿主侧服务记录，不调度解绑、Service.onDestroy 或 onServiceDisconnected；
 定向反射不解析无关签名。
 
-权限定义/requestedPermissions/granted 独立；checkPermission 仅 self PID/UID，外部/未授予 denied，
+权限定义/requestedPermissions/granted 独立；会话从 guest VFS 的 `/system/framework/framework-res.apk`
+读取平台权限定义，读取或解析失败即启动失败。平台 normal/dangerous 授予，signature、signatureOrSystem
+（含 system 标志）及 development 不授予；当前 APK 自定义权限按同证书授予。其他应用定义或来源未知
+的权限有意保持授予，视为普通手机已安装其定义应用，偏离原版未知权限拒绝规则。
+所有服务权限判断只经 `HoldsPermission` 查询 granted 集合，申请本身不构成授权。
+checkPermission 仅 self PID/UID，外部/未授予 denied，
 null permission IAE。checkCallingPermission 无 Binder 时总 denied，CallingOrSelf 查 self，enforce
 拒绝抛 SecurityException；无 UID 数据库/Binder caller/运行时授权系统，wrapper 委托 base。
 code/resource 共用 `/data/app/<package>-1.apk`，files/cache 经 VFS；getFileStreamPath/openFileInput/
@@ -188,7 +207,7 @@ calling identity 固定为进程 UID/PID，StrictMode mask 按执行上下文隔
 
 定位设备具有 gps、network 和 passive。Secure 的 provider 允许列表为空，定位模式由 gps/network
 的设置推导为 OFF，mock 关闭。LMS 的始终启用规则使 passive 可用，Secure 的允许列表查询仍返回
-false。权限和定位精度从当前 APK 的清单权限推导。服务按 Binder 或 PendingIntent 身份登记，每个
+false。权限和定位精度从当前 APK 的已授予权限推导。服务按 Binder 或 PendingIntent 身份登记，每个
 provider 保留最新请求；已登记的回调和请求由会话强持有。禁用通知沿 ROM listener transport 派发，
 需要通过 PendingIntent 投递的禁用通知显式失败并记账。网络 provider 按 4.4 时期 NLP 建模，依赖网络和基站，无卫星、费用、海拔、速度或方位，功耗低且精度粗略。设备无历史位置、无 geocoder，
 不会产生位置、GPS 状态或围栏事件。
@@ -218,7 +237,7 @@ Firebase 远程、Dynamite 模块等其他 GMS 能力以及真实授权、购买
 | LVL / IAB v3 / IAB v2 | queryIntentServices/resolveService 发布 vending 已声明服务，绑定本地服务；LVL 按设置回答（签名无效），计费可用但购买一律取消（可按会话恢复为计费不可用） | 查询为空、绑定失败，LVL 客户端走 RETRY |
 | market: VIEW | 解析为 exported/enabled 的 LaunchUrlHandlerActivity（DEFAULT/BROWSABLE）；启动记录 kind=play_store、scheme/host 后静默成功，不切换 Activity；for-result 随即回送 RESULT_CANCELED | 解析为空，启动抛 ActivityNotFoundException |
 | Play 游戏 / Plus / 登录 | 服务可查询、可绑定；连接回调 SIGN_IN_REQUIRED，附 GMS 账号选择 PendingIntent；启动它记录 kind=play_services_sign_in 后静默成功，for-result 随即回送 RESULT_CANCELED | 查询为空、绑定失败 |
-| Google 账户 / 安装来源 | 零账户 / 当前 APK 的 installer 为 null | 同左 |
+| Google 账户 / 安装来源 | 零账户 / 当前 APK 的 installer 默认 null，可按上表修改 | 同左 |
 
 商店的三个 exported/enabled 服务组件为 LicensingService、InAppBillingService 和 MarketBillingService，
 action 分别为 com.android.vending.licensing.ILicensingService、com.android.vending.billing.InAppBillingService.BIND、

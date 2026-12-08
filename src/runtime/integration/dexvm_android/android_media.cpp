@@ -303,7 +303,7 @@ void LogAudioRejection(dx::IntrinsicContext& call, std::string_view method, std:
 }
 
 bool CanModifyAudioSettings(dx::IntrinsicContext& call, const Context& context, std::string_view method) {
-    if (context->granted_permissions.contains("android.permission.MODIFY_AUDIO_SETTINGS")) return true;
+    if (HoldsPermission(context, "android.permission.MODIFY_AUDIO_SETTINGS")) return true;
     LogAudioRejection(call, method, "Missing MODIFY_AUDIO_SETTINGS");
     return false;
 }

@@ -1550,8 +1550,8 @@ note = "ROM 按构造时目标 SDK 检查 Looper。provider 销毁释放客户�
 
 [dexvm.package_info_activities]
 status = "partial"
-test = "tests/dexvm/android_package_metadata_tests.cpp#DVM-180; tests/dexvm/android_component_services_tests.cpp#DVM-195; tests/loader/apk_manifest_tests.cpp#DVM-180; tests/loader/apk_manifest_tests.cpp#DVM-195; tests/dexvm/android_package_metadata_tests.cpp#PMS entry points"
-note = "当前 APK PackageInfo 按 API19 flags 发布 activity/alias、receiver、service、provider、instrumentation、权限、配置与 GID，签名见 dexvm.package_signatures；Provider 支持 URI 授权模式。ActivityInfo.flags 仅发布 Manifest 的 FLAG_HARDWARE_ACCELERATED，receiver 不发布该位，其他 ActivityInfo 位未解析。无关位忽略，无法解析的共享库记账拒绝。无外部包或组件启动。"
+test = "tests/dexvm/android_package_metadata_tests.cpp#PMS enabled settings; tests/dexvm/android_package_metadata_tests.cpp#PMS queryIntentActivityOptions; tests/dexvm/android_component_services_tests.cpp#ROM ActivityThread attaches; tests/dexvm/android_package_metadata_tests.cpp#DVM-180; tests/dexvm/android_component_services_tests.cpp#DVM-195; tests/loader/apk_manifest_tests.cpp#DVM-180; tests/loader/apk_manifest_tests.cpp#DVM-195; tests/dexvm/android_package_metadata_tests.cpp#PMS entry points"
+note = "当前 APK PackageInfo 按 API19 flags 投影组件、权限、配置与 GID；PMS/AMS 共用会话级应用/组件启用覆盖，未带 DONT_KILL_APP 时变更强制退出，不持久化或发 PACKAGE_CHANGED。组件数组与 ComponentInfo.enabled 保持 Manifest 事实。queryIntentActivityOptions 支持 specifics/action 去重及 caller 过滤。ActivityInfo 仅解析 hardwareAccelerated 位；无法解析的共享库明确拒绝。无外部组件启动。"
 
 [dexvm.package_signatures]
 status = "partial"
@@ -1790,8 +1790,8 @@ note = "OGPlay session 只创建顶层 application Activity，Activity.isChild �
 
 [dexvm.context_permission_check]
 status = "complete"
-test = "tests/session/profile_entry_scope_tests.cpp#Context permission checks use the explicit guest process grant set"
-note = "Context.checkPermission 以固定 self PID 与应用 UID 查询 Manifest 注入的已授予权限；无跨进程 Binder 时 checkCallingPermission 始终 denied，checkCallingOrSelfPermission 使用 self，enforce 家族拒绝时抛 SecurityException；null 抛 IAE。不实现 UID/包数据库、运行时权限 UI、Binder caller 与 URI 权限。"
+test = "tests/dexvm/android_package_metadata_tests.cpp#PMS and AMS permission decisions; tests/session/profile_entry_scope_tests.cpp#Context permission checks use the explicit guest process grant set"
+note = "Context/PMS/AMS 与服务只查会话授予集合；从 framework-res 读取 normal/dangerous 授予，signature/system/development 拒绝，自定义及未知来源保持授予（兼容性偏离）。checkPermission 限 self PID/UID，Calling 始终 denied，CallingOrSelf 查 self，enforce 拒绝抛 SecurityException，null IAE。无外部 UID 数据库、运行时权限 UI 或 Binder caller。"
 
 [dexvm.certificate_x509]
 status = "complete"

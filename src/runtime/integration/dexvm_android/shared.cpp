@@ -22,10 +22,13 @@
 
 namespace ogplay::runtime::android_intrinsics {
 
+bool HoldsPermission(const Context& context, std::string_view name) {
+    return context->granted_permissions.contains(std::string(name));
+}
+
 void RequireServicePermission(const Context& context, const char* permission) {
     const auto name = std::string("android.permission.") + permission;
-    if (!context->granted_permissions.contains(name) &&
-        std::ranges::find(context->requested_permissions, name) == context->requested_permissions.end())
+    if (!HoldsPermission(context, name))
         throw dx::VmJavaThrow{"Ljava/lang/SecurityException;", "Permission required: " + name};
 }
 

@@ -421,12 +421,16 @@ public:
     // Call once per boot classpath DEX, in classpath order. The first
     // definition of a descriptor wins; later boot copies are ignored.
     DexUnitId RegisterBootDex(std::vector<std::uint8_t> dex_bytes);
-    DexUnitId RegisterDex(std::vector<std::uint8_t> dex_bytes);
+    // Register the ordered application group once, before Link(). The main unit is its cookie.
+    DexUnitId RegisterDex(std::vector<std::uint8_t> dex_bytes,
+                          std::vector<std::vector<std::uint8_t>> secondary_dex_bytes = {});
     void Link();
     // Runtime mutations and resolution are serialized by the VM execution lock.
     [[nodiscard]] DexUnitId OpenDex(std::vector<std::uint8_t> bytes,
                                     const std::function<void(std::span<const std::uint8_t>)>& write_output);
     [[nodiscard]] std::optional<DexUnitId> ApplicationUnit() const;
+    [[nodiscard]] std::span<const DexUnitId> ApplicationUnits() const;
+    [[nodiscard]] bool IsApplicationDex(DexUnitId unit) const;
     [[nodiscard]] bool IsUserDex(DexUnitId unit) const;
     void CloseDex(DexUnitId unit);
     [[nodiscard]] std::optional<DexClassId> DefineDexClass(DexUnitId unit, VmClassLoaderId loader,

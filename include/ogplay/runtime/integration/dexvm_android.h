@@ -147,6 +147,10 @@ AssembleAndroidContext(std::vector<BootClasspathJar> boot_classpath);
 // classes.dex, classes2.dex, ... of every boot jar, in classpath order.
 [[nodiscard]] std::vector<std::vector<std::uint8_t>> BootClasspathDexFiles(std::span<const BootClasspathJar> jars);
 
+// Sealed APK only: classes2.dex onward, stopping at the first missing entry.
+[[nodiscard]] std::vector<std::vector<std::uint8_t>> ApplicationSecondaryDexFiles(std::span<const std::byte> bytes,
+                                                                                  const loader::ApkArchive& archive);
+
 // First boot jar, in classpath order, that contains the entry.
 struct SimulatedDeviceState final {
     // ro.product.* / ro.build.* identity from the selected device preset. Empty

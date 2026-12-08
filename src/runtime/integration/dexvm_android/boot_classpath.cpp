@@ -53,4 +53,21 @@ std::vector<std::vector<std::uint8_t>> BootClasspathDexFiles(const std::span<con
     return files;
 }
 
+std::vector<std::vector<std::uint8_t>> ApplicationSecondaryDexFiles(const std::span<const std::byte> bytes,
+                                                                    const loader::ApkArchive& archive) {
+    std::vector<std::vector<std::uint8_t>> files;
+    for (std::size_t index = 2;; ++index) {
+        const auto name = "classes" + std::to_string(index) + ".dex";
+        if (!HasEntry(archive, name)) break;
+        try {
+            const auto dex = loader::ReadApkEntry(bytes, archive, name);
+            auto& data = files.emplace_back(dex.size());
+            if (!dex.empty()) std::memcpy(data.data(), dex.data(), dex.size());
+        } catch (const std::runtime_error& error) {
+            throw std::runtime_error(name + ": " + error.what());
+        }
+    }
+    return files;
+}
+
 }  // namespace ogplay::runtime

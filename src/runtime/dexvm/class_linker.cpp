@@ -330,8 +330,23 @@ DexUnitId DexClassLinker::RegisterBootDex(std::vector<std::uint8_t> dex_bytes) {
     return RegisterDexUnit(std::move(dex_bytes), true);
 }
 
-DexUnitId DexClassLinker::RegisterDex(std::vector<std::uint8_t> dex_bytes) {
-    return RegisterDexUnit(std::move(dex_bytes), false);
+DexUnitId DexClassLinker::RegisterDex(std::vector<std::uint8_t> dex_bytes,
+                                      std::vector<std::vector<std::uint8_t>> secondary_dex_bytes) {
+    if (impl_->application_unit) {
+        Fail(DexVmErrorReason::internal_invariant, "application DEX group already registered");
+    }
+    const auto primary = RegisterDexUnit(std::move(dex_bytes), false);
+    for (std::size_t i = 0; i < secondary_dex_bytes.size(); ++i) {
+        const auto name = "classes" + std::to_string(i + 2U) + ".dex";
+        try {
+            static_cast<void>(RegisterDexUnit(std::move(secondary_dex_bytes[i]), false));
+        } catch (const loader::DexError& error) {
+            throw loader::DexError(error.Reason(), error.Offset(), name + ": " + error.what());
+        } catch (const DexVmError& error) {
+            throw DexVmError(error.Reason(), name + ": " + error.what());
+        }
+    }
+    return primary;
 }
 
 namespace {
@@ -372,11 +387,11 @@ DexUnitId DexClassLinker::RegisterDexUnit(std::vector<std::uint8_t> dex_bytes, c
     if (impl_->link_complete) {
         Fail(DexVmErrorReason::internal_invariant, "dex registered after linking");
     }
-    if (!boot && impl_->application_unit.has_value()) {
-        Fail(DexVmErrorReason::invalid_image, "only a single application dex is supported");
-    }
     const auto unit_id = impl_->AddUnit(std::move(dex_bytes), boot, false);
-    if (!boot) impl_->application_unit = unit_id;
+    if (!boot) {
+        if (!impl_->application_unit) impl_->application_unit = unit_id;
+        impl_->application_units.push_back(unit_id);
+    }
     auto& unit = impl_->UnitAt(unit_id);
     const auto& image_ref = unit.image;
     std::vector<std::optional<std::uint16_t>> boot_prototype_words(boot ? image_ref.prototypes.size() : 0U);
@@ -385,10 +400,9 @@ DexUnitId DexClassLinker::RegisterDexUnit(std::vector<std::uint8_t> dex_bytes, c
         const auto& definition = image_ref.classes[class_index];
         const auto descriptor = image_ref.types[definition.class_type_index].descriptor;
         const auto existing = FindClass(descriptor);
-        if (!boot && existing.has_value() && impl_->ClassAt(*existing).defining_loader == kBootstrapLoader) {
-            // API19 parent-first delegation: the registered bootstrap identity
-            // wins, irrespective of package name or bytecode equality. Never
-            // merge the app copy's hierarchy, members, annotations or clinit.
+        if (!boot && existing.has_value()) {
+            // Parent-first, then application DEX order: the first identity
+            // wins. Never merge a later copy's hierarchy, members, annotations or clinit.
             // Constant-pool references resolve lazily to that same identity.
             // ParseDex has already rejected duplicates within this DEX unit.
             continue;
@@ -457,11 +471,11 @@ DexUnitId DexClassLinker::Impl::AddUnit(std::vector<std::uint8_t> bytes, const b
     auto class_data = loader::ReadDexClassData(bytes, image);
     std::unordered_map<std::string, std::uint32_t> class_defs;
     if (!boot) {
-        std::vector<std::optional<std::uint16_t>> prototype_words(dynamic ? image.prototypes.size() : 0U);
+        std::vector<std::optional<std::uint16_t>> prototype_words(image.prototypes.size());
         for (std::uint32_t index = 0; index < image.classes.size(); ++index) {
             const auto& descriptor = image.types[image.classes[index].class_type_index].descriptor;
             class_defs.emplace(descriptor, index);
-            if (dynamic) ValidateDeferredDexMethods(bytes, image, class_data[index], descriptor, prototype_words);
+            ValidateDeferredDexMethods(bytes, image, class_data[index], descriptor, prototype_words);
         }
     }
     auto cache = ResolutionCache(image);
@@ -494,30 +508,46 @@ std::optional<DexUnitId> DexClassLinker::ApplicationUnit() const {
     return impl_->application_unit;
 }
 
+std::span<const DexUnitId> DexClassLinker::ApplicationUnits() const {
+    return impl_->application_units;
+}
+
+bool DexClassLinker::IsApplicationDex(const DexUnitId unit) const {
+    return std::ranges::find(impl_->application_units, unit) != impl_->application_units.end();
+}
+
 bool DexClassLinker::IsUserDex(DexUnitId unit) const {
     if (!unit.IsValid() || unit.value > impl_->dex_units.size()) return false;
     const auto& dex = impl_->UnitAt(unit);
-    return !dex.boot && !dex.closed;
+    return !dex.boot && !dex.closed && (!IsApplicationDex(unit) || unit == impl_->application_unit);
 }
 
 void DexClassLinker::CloseDex(DexUnitId unit) {
     auto& dex = impl_->UnitAt(unit);
-    if (unit != impl_->application_unit && !dex.used) dex.closed = true;
+    if (!IsApplicationDex(unit) && !dex.used) dex.closed = true;
 }
 
 std::optional<DexClassId> DexClassLinker::DefineDexClass(const DexUnitId unit_id, const VmClassLoaderId loader,
                                                          const std::string_view descriptor) {
-    auto& unit = impl_->UnitAt(unit_id);
     auto existing = FindInitiatedClass(loader, descriptor);
     if (!existing) existing = FindClass(loader, descriptor);
     if (existing) {
         if (loader == kApplicationLoader && unit_id == impl_->application_unit &&
-            impl_->ClassAt(*existing).dex_unit != unit_id)
+            (!impl_->ClassAt(*existing).dex_unit || !IsApplicationDex(*impl_->ClassAt(*existing).dex_unit)))
             return std::nullopt;
         EnsureClassLinked(*existing);
         return existing;
     }
     if (loader == kApplicationLoader && unit_id == impl_->application_unit) return std::nullopt;
+    auto defining_unit = unit_id;
+    if (unit_id == impl_->application_unit) {
+        const auto found = std::ranges::find_if(impl_->application_units, [&](const DexUnitId candidate) {
+            return impl_->UnitAt(candidate).class_defs.contains(std::string(descriptor));
+        });
+        if (found == impl_->application_units.end()) return std::nullopt;
+        defining_unit = *found;
+    }
+    auto& unit = impl_->UnitAt(defining_unit);
     const auto found = unit.class_defs.find(std::string(descriptor));
     if (found == unit.class_defs.end()) return std::nullopt;
     const auto& definition = unit.image.classes[found->second];
@@ -527,7 +557,7 @@ std::optional<DexClassId> DexClassLinker::DefineDexClass(const DexUnitId unit_id
     linked.access_flags = definition.access_flags;
     linked.is_interface = (definition.access_flags & kAccInterface) != 0U;
     linked.dex_class_def_index = found->second;
-    linked.dex_unit = unit_id;
+    linked.dex_unit = defining_unit;
     Impl::ClassExtras extra;
     extra.dex_members_pending = true;
     if (definition.superclass_type_index)
@@ -1092,7 +1122,8 @@ DexClassId DexClassLinker::ResolveDescriptorImpl(const std::string_view descript
         existing = FindClass(kBootstrapLoader, descriptor);
         if (!existing) {
             const auto app = FindClass(kApplicationLoader, descriptor);
-            if (app && impl_->ClassAt(*app).dex_unit == impl_->application_unit) existing = app;
+            if (app && impl_->ClassAt(*app).dex_unit && IsApplicationDex(*impl_->ClassAt(*app).dex_unit))
+                existing = app;
         }
     }
     if (existing) {

@@ -1336,7 +1336,7 @@ note = "交付受检 ClassNameCodec 与 linker metadata v2； 保持 declared me
 [dexvm.class_loader_facade]
 status = "complete"
 test = "tests/dexvm/class_loader_tests.cpp; tests/runtime/jni_bridge_framework_tests.cpp#ClassLoader; tests/runtime/native_library_loader_tests.cpp; tests/dexvm/intrinsic_contract_tests.cpp; tests/dexvm/core_catalog_tests.cpp; tests/dexvm/throwable_contract_tests.cpp; tests/dexvm/interpreter_tests.cpp; tests/dexvm/interpreter_backend_tests.cpp; tests/dexvm/interpreter_diagnostics_tests.cpp; tests/dexvm/android_context_services_tests.cpp#Context class loader; tools/conformance/dalvik_tests.py --backend threaded --only 068-classloader --only 086-null-super --only 087-gc-after-link"
-note = "ROM 加载器通过 VFS 打开外部 DEX/归档，MultiDex 按 dexElements 追加定义。类按 defining loader 分域，常量池按 unit 和引用类 loader 缓存。主 DEX 和 boot 保留应用直连路径。JNI FindClass 使用 native 调用方 loader。支持原始 DEX 缓存输出，未覆盖 dexopt、字节数组 defineClass、类卸载和新的 native 库搜索路径。"
+note = "封存 APK 默认按 ART 语义预登记连续 classesN.dex 组，缺号停止、非法条目启动失败、重名先到先得；主 int cookie 覆盖整组，boot 与应用组保留直连路径。ROM Java 与 Dalvik 1.6.0 身份不变。外部归档仍只读 classes.dex，MultiDex 追加定义复用同一 loader 已有类。类按 defining loader 分域，常量池按 unit/loader 缓存，JNI FindClass 用 native 调用方 loader。未覆盖 dexopt、字节数组 defineClass、卸载及新的 native 库搜索路径。"
 
 [dexvm.classloader.resource_url]
 status = "partial"

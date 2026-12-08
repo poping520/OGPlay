@@ -575,6 +575,10 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
         app_request.system_libraries = system_sources;
         app_request.boot_dex_files = runtime::BootClasspathDexFiles(dex_context->boot_classpath);
         app_request.dex_bytes = std::move(dex_bytes);
+        app_request.secondary_dex_bytes = runtime::ApplicationSecondaryDexFiles(dex_context->apk_bytes, archive);
+        logger.Write(base::LogLevel::info, "frontend.run_apk", "Application DEX group loaded", {},
+                     {{"dex_count", static_cast<std::uint64_t>(1U + app_request.secondary_dex_bytes.size())}},
+                     kUnrestrictedLog);
         app_request.context = dex_context;
         app_request.api_level = api_level;
         app_request.surface_width = surface_width;

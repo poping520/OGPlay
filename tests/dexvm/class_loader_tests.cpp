@@ -9,6 +9,7 @@
 #include <fstream>
 #include <iterator>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -47,7 +48,8 @@ struct LoaderVm final {
 
     explicit LoaderVm(const InterpreterBackend backend = InterpreterBackend::threaded,
                       CoreIntrinsicServices services = {}, const char* main_dex = "interp.dex",
-                      std::vector<ogplay::loader::ApkNativeLibrary> libraries = {})
+                      std::vector<ogplay::loader::ApkNativeLibrary> libraries = {},
+                      std::vector<std::pair<std::string, std::vector<std::uint8_t>>> extra_dex_entries = {})
         : runtime([&] {
               ogplay::test::BindBootDexArchive(*context);
               context->package_name = "test";
@@ -56,6 +58,10 @@ struct LoaderVm final {
               const auto bytes = std::as_bytes(std::span{dex});
               std::vector<std::pair<std::string, std::vector<std::byte>>> entries{
                   {"classes.dex", std::vector(bytes.begin(), bytes.end())}};
+              for (const auto& [name, data] : extra_dex_entries) {
+                  const auto raw = std::as_bytes(std::span(data));
+                  entries.emplace_back(name, std::vector(raw.begin(), raw.end()));
+              }
               if (services.read_classpath_resource) {
                   for (const auto* name : {"app.txt", "root %.txt"}) {
                       const auto data = services.read_classpath_resource({context->package_resource_path, name});
@@ -78,7 +84,9 @@ struct LoaderVm final {
               filesystem.PutFile(context->package_resource_path, *context->sealed_apk_bytes, false);
               return std::make_unique<ogplay::test::container_traversal::AndroidTestRuntime>(
                   context, ledger, logger, AndroidIntrinsicCatalog(context), std::move(dex),
-                  InterpreterConfig{.backend = backend}, &filesystem, std::move(libraries));
+                  InterpreterConfig{.backend = backend}, &filesystem, std::move(libraries),
+                  ogplay::gles::AngleBackend{}, ogplay::gles::CompressedTextureFamily::all,
+                  ApplicationSecondaryDexFiles(*context->sealed_apk_bytes, context->archive));
           }()),
           model(runtime->bridge->Model()), linker(runtime->bridge->Linker()), interpreter(runtime->bridge->Vm()) {}
 
@@ -592,6 +600,148 @@ TEST_CASE("ClassLoader sees secondary classes after app dexElements is extended"
     const auto type = vm.model.ClassOfClassObject(Ref(for_name()));
     CHECK(vm.linker.ClassHeader(type).defining_loader == kApplicationLoader);
     CHECK(vm.interpreter.ClassLoaders().FindLoadedClass(kApplicationLoader, "fixture.Aps5") == type);
+}
+
+TEST_CASE("ClassLoader sealed APK loads secondary classes without MultiDex installation") {
+    LoaderVm vm(InterpreterBackend::threaded, {}, "interp.dex", {},
+                {{"classes2.dex", ReadFixture("aps5.dex")}, {"classes3.dex", ReadFixture("core.dex")}});
+    REQUIRE(vm.linker.ApplicationUnits().size() == 3);
+    const auto app = vm.interpreter.ClassLoaders().ApplicationLoader();
+    const auto type = Ref(vm.Virtual(app, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;",
+                                     {VmValue::Ref(vm.String("fixture.Aps5"))}));
+    CHECK(Ref(vm.Static("LForNameCaller;", "find", "(Ljava/lang/String;)Ljava/lang/Class;",
+                        {VmValue::Ref(vm.String("fixture.Aps5"))})) == type);
+    CHECK(Ref(vm.Virtual(type, "getClassLoader", "()Ljava/lang/ClassLoader;")) == app);
+    const auto secondary = vm.model.ClassOfClassObject(type);
+    CHECK(vm.linker.ClassHeader(secondary).dex_unit == vm.linker.ApplicationUnits()[1]);
+    const auto field = vm.linker.FindFieldRecursive(secondary, "exitCode", "I");
+    REQUIRE(field);
+    REQUIRE_FALSE(vm.interpreter.EnsureClassInitialized(secondary).exception.IsValid());
+    vm.linker.MutableClass(secondary).static_storage[vm.linker.Field(*field).slot] = 37;
+    const auto result = vm.Static("LForNameCaller;", "readSecondary", "()I");
+    REQUIRE_FALSE(result.exception.IsValid());
+    CHECK(result.value.AsInt() == 37);
+    const auto third = Ref(
+        vm.Virtual(app, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", {VmValue::Ref(vm.String("Fixture"))}));
+    CHECK(vm.linker.ClassHeader(vm.model.ClassOfClassObject(third)).dex_unit == vm.linker.ApplicationUnits()[2]);
+    CHECK(vm.interpreter.GetSystemProperty("java.vm.version") == "1.6.0");
+
+    const auto cookie = VmValue::Int(static_cast<std::int32_t>(vm.linker.ApplicationUnit()->value));
+    CHECK_FALSE(vm.Static("Ldalvik/system/DexFile;", "closeDexFile", "(I)V", {cookie}).exception.IsValid());
+    CHECK(vm.linker.IsUserDex(*vm.linker.ApplicationUnit()));
+    for (const auto unit : vm.linker.ApplicationUnits().subspan(1)) {
+        CHECK_FALSE(vm.linker.IsUserDex(unit));
+        vm.linker.CloseDex(unit);
+        ExpectException(vm,
+                        vm.Static("Ldalvik/system/DexFile;", "getClassNameList", "(I)[Ljava/lang/String;",
+                                  {VmValue::Int(static_cast<std::int32_t>(unit.value))}),
+                        "Ljava/lang/RuntimeException;");
+    }
+    CHECK(vm.linker.ResolveDescriptor("Lfixture/Aps5;", kApplicationLoader) == secondary);
+    CHECK_THROWS_AS(vm.linker.RegisterDex(ReadFixture("aps5.dex")), DexVmError);
+}
+
+TEST_CASE("ClassLoader sealed APK keeps the first definition and enumerates the whole DEX group once") {
+    LoaderVm vm(InterpreterBackend::threaded, {}, "parent_first_boot.dex", {},
+                {{"classes2.dex", ReadFixture("parent_first_app.dex")},
+                 {"classes3.dex", ReadFixture("parent_first_boot.dex")}});
+    const auto primary = vm.linker.ResolveDescriptor("Lshared/ParentOwned;");
+    CHECK(vm.linker.Class(primary).dex_unit == vm.linker.ApplicationUnit());
+    CHECK(vm.linker.Class(primary).super == vm.linker.ResolveDescriptor("Ljava/lang/Object;"));
+    CHECK(vm.linker.Class(primary).own_static_fields.size() == 1);
+    CHECK_FALSE(vm.linker.FindDirectMethod(primary, "appOnly", "()I"));
+    CHECK_FALSE(vm.linker.FindFieldRecursive(primary, "appOnly", "I"));
+    const auto result = vm.Static("Lshared/Caller;", "readParent", "()I");
+    REQUIRE_FALSE(result.exception.IsValid());
+    CHECK(result.value.AsInt() == 42);
+    // A platform definition appearing in the secondary unit still delegates to boot.
+    CHECK(vm.linker.ClassHeader(vm.linker.ResolveDescriptor("Ljava/io/Serializable;")).defining_loader ==
+          kBootstrapLoader);
+    const auto app = vm.interpreter.ClassLoaders().ApplicationLoader();
+    CHECK(Ref(vm.Static("Ldalvik/system/DexFile;", "defineClassNative",
+                        "(Ljava/lang/String;Ljava/lang/ClassLoader;I)Ljava/lang/Class;",
+                        {VmValue::Ref(vm.String("shared.Caller")), VmValue::Ref(app),
+                         VmValue::Int(static_cast<std::int32_t>(vm.linker.ApplicationUnit()->value))})) ==
+          vm.model.ClassObject(vm.linker.ResolveDescriptor("Lshared/Caller;")));
+    const auto names = Ref(vm.Static("Ldalvik/system/DexFile;", "getClassNameList", "(I)[Ljava/lang/String;",
+                                     {VmValue::Int(static_cast<std::int32_t>(vm.linker.ApplicationUnit()->value))}));
+    std::vector<std::string> expected;
+    std::set<std::string> seen;
+    for (const auto* fixture : {"parent_first_boot.dex", "parent_first_app.dex"}) {
+        const auto image = ogplay::loader::ParseDex(ReadFixture(fixture));
+        for (const auto& definition : image.classes) {
+            auto name = image.types[definition.class_type_index].descriptor;
+            name = name.substr(1, name.size() - 2);
+            std::replace(name.begin(), name.end(), '/', '.');
+            if (seen.insert(name).second) expected.push_back(name);
+        }
+    }
+    REQUIRE(vm.model.ArrayLength(names) == static_cast<JniSize>(expected.size()));
+    for (JniSize i = 0; i < vm.model.ArrayLength(names); ++i)
+        CHECK(vm.interpreter.StringUtf8(vm.model.GetObjectElement(names, i)) == expected[static_cast<std::size_t>(i)]);
+}
+
+TEST_CASE("ClassLoader sealed APK stops secondary enumeration at the first missing number") {
+    LoaderVm vm(InterpreterBackend::threaded, {}, "interp.dex", {}, {{"classes3.dex", ReadFixture("aps5.dex")}});
+    CHECK(vm.linker.ApplicationUnits().size() == 1);
+    CHECK_FALSE(vm.linker.FindClass("Lfixture/Aps5;"));
+    ExpectClassNotFound(vm,
+                        vm.Virtual(vm.interpreter.ClassLoaders().ApplicationLoader(), "loadClass",
+                                   "(Ljava/lang/String;)Ljava/lang/Class;", {VmValue::Ref(vm.String("fixture.Aps5"))}));
+}
+
+TEST_CASE("ClassLoader sealed APK coexists with redundant MultiDex dexElements") {
+    const auto dex = ReadFixture("aps5.dex");
+    LoaderVm vm(InterpreterBackend::threaded, {}, "interp.dex", {}, {{"classes2.dex", dex}});
+    const auto app = vm.interpreter.ClassLoaders().ApplicationLoader();
+    const auto load = [&] {
+        return Ref(vm.Virtual(app, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;",
+                              {VmValue::Ref(vm.String("fixture.Aps5"))}));
+    };
+    const auto original = load();
+    const auto raw = std::as_bytes(std::span(dex));
+    const std::array entries{std::pair{std::string("classes.dex"), std::vector(raw.begin(), raw.end())}};
+    vm.filesystem.SetApplicationOwner("/data/local", vm.context->application_uid);
+    vm.filesystem.PutFile("/data/local/secondary.zip", ogplay::test::resources::Zip(entries), false);
+    const auto loader = vm.interpreter.NewIntrinsicInstance("Ldalvik/system/DexClassLoader;");
+    REQUIRE_FALSE(
+        vm.Direct(loader, "<init>", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/ClassLoader;)V",
+                  {VmValue::Ref(vm.String("/data/local/secondary.zip")), VmValue::Ref(vm.String("/data/local")),
+                   VmValue::Ref(VmObjectRef{}), VmValue::Ref(vm.interpreter.ClassLoaders().BootstrapLoader())})
+            .exception.IsValid());
+    const auto ref_slot = [&](VmObjectRef object, const char* name, const char* descriptor) -> Slot& {
+        const auto field = vm.linker.FindFieldRecursive(vm.model.ObjectClass(object), name, descriptor);
+        REQUIRE(field);
+        return vm.model.InstanceSlots(object)[vm.linker.Field(*field).slot];
+    };
+    const auto path_list = [&](VmObjectRef object) {
+        return VmObjectRef(ref_slot(object, "pathList", "Ldalvik/system/DexPathList;").bits);
+    };
+    constexpr auto elements_type = "[Ldalvik/system/DexPathList$Element;";
+    auto& field = ref_slot(path_list(app), "dexElements", elements_type);
+    const auto primary = VmObjectRef(field.bits);
+    const auto secondary = VmObjectRef(ref_slot(path_list(loader), "dexElements", elements_type).bits);
+    const auto primary_count = vm.model.ArrayLength(primary);
+    REQUIRE(vm.model.ArrayLength(secondary) == 1);
+    const auto array = vm.model.ObjectClass(primary);
+    const auto combined =
+        vm.model.NewObjectArray(array, *vm.linker.ClassHeader(array).array_element_class, primary_count + 1);
+    for (JniSize i = 0; i < primary_count; ++i)
+        vm.model.SetObjectElement(combined, i, vm.model.GetObjectElement(primary, i));
+    vm.model.SetObjectElement(combined, primary_count, vm.model.GetObjectElement(secondary, 0));
+    field = {combined.Value(), SlotTag::ref};
+    CHECK(load() == original);
+    // Force the external cookie path too: loadClass alone can stop at findLoadedClass.
+    const auto external_cookie =
+        vm.Static("Ldalvik/system/DexFile;", "openDexFileNative", "(Ljava/lang/String;Ljava/lang/String;I)I",
+                  {VmValue::Ref(vm.String("/data/local/secondary.zip")), VmValue::Ref(VmObjectRef{}), VmValue::Int(0)});
+    REQUIRE_FALSE(external_cookie.exception.IsValid());
+    CHECK(Ref(vm.Static("Ldalvik/system/DexFile;", "defineClassNative",
+                        "(Ljava/lang/String;Ljava/lang/ClassLoader;I)Ljava/lang/Class;",
+                        {VmValue::Ref(vm.String("fixture.Aps5")), VmValue::Ref(app), external_cookie.value})) ==
+          original);
+    CHECK(Ref(vm.Static("LForNameCaller;", "find", "(Ljava/lang/String;)Ljava/lang/Class;",
+                        {VmValue::Ref(vm.String("fixture.Aps5"))})) == original);
 }
 
 TEST_CASE("ClassLoader resolves JNI FindClass in the native method's external namespace") {

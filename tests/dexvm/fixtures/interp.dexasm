@@ -83,6 +83,13 @@
     return-object v0
 .end method
 
+# Only invoked with aps5.dex packaged as classes2.dex.
+.method static public readSecondary()I
+.registers 1
+    sget v0, Lfixture/Aps5;->exitCode:I
+    return v0
+.end method
+
 .class public LForNameInitFailure;
 .super Ljava/lang/Object;
 

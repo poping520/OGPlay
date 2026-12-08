@@ -24,12 +24,14 @@ core / Android catalog → 启动类路径 DEX → 应用 DEX
 ```
 
 catalog 是平台类型和绑定的目录，intrinsic 是宿主实现的方法处理器。
-装配先登记目录，再按 `bootdex.jar` 的 DEX 条目顺序登记 OGPlay 和原样 API19 ROM DEX，最后登记应用 DEX。
+装配先登记目录，再按 `bootdex.jar` 的 DEX 条目顺序登记 OGPlay 和原样 API19 ROM DEX，最后一次性登记有序应用 DEX 组。
 ReadBootClasspath 读取单个归档，BootClasspathDexFiles 按顺序提取 DEX。Boot 定义
-遵循启动路径顺序。主 DEX 预登记时保留 parent-first 结果，应用同名副本不会向 boot 类混入成员、
-层级或注解。之后 DexFile 可以从 VFS 打开裸 DEX 或归档中的 classes.dex，解析和校验后发布
-独立 unit cookie。ROM DexPathList 和自定义 ClassLoader 按需用 cookie 定义类。APK 中的
-secondary DEX 在 ROM MultiDex 安装 dexElements 后进入应用命名空间。
+遵循启动路径顺序。应用 DEX 组预登记时保留 parent-first 结果，同名描述符以最早的应用 DEX 为准，
+后续副本不会向已有类混入成员、层级或注解。之后 DexFile 可以从 VFS 打开裸 DEX 或归档中的 classes.dex，解析和校验后发布
+独立 unit cookie。ROM DexPathList 和自定义 ClassLoader 按需用 cookie 定义类。封存 APK 在 API 19 下默认按 ART 语义预登记 classes.dex 与连续编号的 classesN.dex，
+遇首个缺号即停止；启动时解析校验，非法次级条目带名称明确失败。主 unit 的整数 cookie 覆盖整组，
+去重枚举并按组顺序定义，次级 unit 不单独开放 cookie。ROM Java、dexElements 与 Dalvik 1.6.0
+身份保持不变。MultiDex 追加仅影响外部 unit 可见性，重复定义复用同一 loader 的已有类。
 
 每个类定义由 defining loader ID 与描述符定位。bootstrap 和 application ID 固定，其余 ROM
 ClassLoader 对象按需分配 ID，VM 保活对象、unit 和类。数组从组件 Class 获取 defining loader
@@ -37,7 +39,7 @@ ClassLoader 对象按需分配 ID，VM 保活对象、unit 和类。数组从组
 数组、字段和方法可以同时存在。
 
 常量池索引在所属 DEX 内有意义，解析缓存再按引用类的 defining loader 划分。链接器从引用
-类的 loader 查已 initiate 的类，应用 loader 还可直接命中 boot 和主 DEX。未命中时进入 ROM
+类的 loader 查已 initiate 的类，应用 loader 还可直接命中 boot 和应用 DEX 组。未命中时进入 ROM
 loadClass，委托由 Java 执行，VM 记录成功结果。未找到的名字可在 dexElements 更新后重试。
 链接器在执行锁内维护类表，Java 加载暂时释放执行锁时，其他线程等待同一定义的结果。
 首次链接失败保留原异常，此后该定义解析抛 NoClassDefFoundError；经 defineClassNative

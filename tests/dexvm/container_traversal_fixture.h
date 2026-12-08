@@ -53,7 +53,8 @@ struct AndroidTestRuntime final {
         ogplay::base::Logger& logger, std::vector<IntrinsicClassDecl> catalog, std::vector<std::uint8_t> dex,
         InterpreterConfig config = {}, VirtualFileSystem* filesystem = nullptr,
         std::vector<ogplay::loader::ApkNativeLibrary> apk_libraries = {}, ogplay::gles::AngleBackend graphics = {},
-        ogplay::gles::CompressedTextureFamily texture_family = ogplay::gles::CompressedTextureFamily::all);
+        ogplay::gles::CompressedTextureFamily texture_family = ogplay::gles::CompressedTextureFamily::all,
+        std::vector<std::vector<std::uint8_t>> secondary_dex_bytes = {});
     ~AndroidTestRuntime();
 };
 }  // namespace ogplay::test::container_traversal

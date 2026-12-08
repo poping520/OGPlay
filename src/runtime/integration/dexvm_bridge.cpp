@@ -1670,7 +1670,8 @@ DexVmGuestBridge::DexVmGuestBridge(AndroidGuestCallSession& session, std::vector
                                    const std::span<const dexvm::IntrinsicClassDecl> platform_catalog,
                                    const std::shared_ptr<DexVmAndroidContext>& android_context,
                                    base::CapabilityLedger& ledger, base::Logger* logger, const DexVmBridgeConfig config,
-                                   std::vector<std::vector<std::uint8_t>> boot_dex_files)
+                                   std::vector<std::vector<std::uint8_t>> boot_dex_files,
+                                   std::vector<std::vector<std::uint8_t>> secondary_dex_bytes)
     : impl_(std::make_unique<Impl>()) {
     impl_->session = &session;
     impl_->ledger = &ledger;
@@ -1714,7 +1715,7 @@ DexVmGuestBridge::DexVmGuestBridge(AndroidGuestCallSession& session, std::vector
     }
     for (auto& boot_dex : boot_dex_files)
         impl_->linker.RegisterBootDex(std::move(boot_dex));
-    impl_->linker.RegisterDex(std::move(dex_bytes));
+    impl_->linker.RegisterDex(std::move(dex_bytes), std::move(secondary_dex_bytes));
     impl_->linker.Link();
 
     auto* const bridge_state = impl_.get();

@@ -52,13 +52,16 @@ switch/threaded 解释、异常、线程/monitor、反射及 `java.*` core intri
   定义主 DEX。APK 进程的 system loader 通过封存 APK 路径查资源，主 DEX 定义由应用
   loader 提供。其余 ClassLoader 对象各获独立 ID，并由 GC 根保活至 VM 退出。
   基本类型的 Class loader 为 null，数组的 defining loader 来自其组件类。
-- 主 DEX 在启动时预登记。DexFile 打开外部 VFS DEX 或归档时登记独立 unit，定义延后到
-  ROM DexPathList 或自定义 loader 调用 defineClassNative。ROM MultiDex 追加 dexElements 后，
-  应用 loader 才能访问这些类。defineClassNative 定义的类链接失败时按 dvmDefineClass 从该
+- 应用 DEX 组在 Link 前一次性按顺序预登记，主 unit 保持为整数 cookie；同名类先到先得，
+  后续副本不混入层级、成员或注解，所有应用 unit 同样遵循 parent-first。DexFile 打开外部
+  VFS DEX 或归档时登记独立 unit，定义延后到 ROM DexPathList 或自定义 loader 调用
+  defineClassNative；ROM MultiDex 追加 dexElements 只影响这些外部 unit 的可见性。主 cookie
+  的定义与去重类名枚举覆盖整组，次级 unit 不作为独立 cookie，也不能被单独关闭。
+  同一 loader 经另一个 unit 再次请求已存在的类时复用已有身份。动态定义的类链接失败时按 dvmDefineClass 从该
   loader 类表撤下，重试重新定义并报原错误。unit 与类保活至 VM 退出，支持关闭未用 cookie，不卸载类，
   不接受 ClassLoader.defineClass(byte[]/ByteBuffer)，不做 dexopt。
 - 常量池缓存按（DEX unit、引用类的 defining loader）隔离。非 bootstrap 解析先查已 initiate
-  的名字，再调用真实 loader 的 ROM loadClass 并记录成功结果。应用 loader 对 boot 或主 DEX
+  的名字，再调用真实 loader 的 ROM loadClass 并记录成功结果。应用 loader 对 boot 或应用 DEX 组
   命中保留直连路径。findLoadedClass 只读当前 loader 的已加载记录，按 Dalvik 接受斜杠名字。
   懒链接和目录修改由 VM 执行锁串行化，等待其他线程链接时释放执行锁。
   父类、接口、反射签名和注解按相应声明或引用类的 loader 解析，跨 loader 的覆盖签名在类

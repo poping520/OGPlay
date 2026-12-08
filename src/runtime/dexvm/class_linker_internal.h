@@ -140,6 +140,7 @@ public:
 
     std::deque<DexUnit> dex_units;
     std::optional<DexUnitId> application_unit;
+    std::vector<DexUnitId> application_units;
 
     bool link_complete{};
     bool dynamic_dex_opened{};

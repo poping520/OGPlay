@@ -286,6 +286,50 @@ TEST_CASE("Android app process registers the last Activity theme and preserves a
     static_cast<void>(app->Stop());
 }
 
+TEST_CASE("AndroidAppProcess validates the secondary application DEX group before startup") {
+    using namespace ogplay;
+    runtime::VirtualFileSystem filesystem;
+    MountTestSystemPayload(filesystem);
+    base::CapabilityLedger ledger;
+    base::Logger logger;
+    const auto libc = LibcElf();
+    const runtime::BionicModuleSource system{"libc.so", libc};
+    session::AndroidAppProcessRequest request;
+    request.manifest = AppManifest("fixture.LauncherActivity");
+    request.system_libraries = std::span{&system, 1};
+    request.dex_bytes = ReadDexFixture("application.dex");
+    request.secondary_dex_bytes = {ReadDexFixture("aps5.dex")};
+    request.boot_dex_files = test::ReadBootDex();
+    request.context = std::make_shared<runtime::DexVmAndroidContext>();
+    test::BindBootDexArchive(*request.context);
+    request.platform.android_id = "0123456789abcdef";
+    request.filesystem = &filesystem;
+    request.ledger = &ledger;
+    request.logger = &logger;
+    request.dexvm.configure_core_services = test::BindCoreBootFixtureFacts;
+    SUBCASE("all units are available before Application construction") {
+        auto app = session::AndroidAppProcess::Create(std::move(request));
+        auto& linker = app->DexVm().Linker();
+        REQUIRE(linker.ApplicationUnits().size() == 2);
+        const auto secondary = linker.FindClass("Lfixture/Aps5;");
+        REQUIRE(secondary);
+        CHECK(linker.ClassHeader(*secondary).dex_unit == linker.ApplicationUnits()[1]);
+        CHECK(linker.ClassHeader(*secondary).defining_loader == runtime::dexvm::kApplicationLoader);
+        CHECK_FALSE(app->Context()->application.IsValid());
+        static_cast<void>(app->Stop());
+    }
+    SUBCASE("malformed classes2.dex is an explicit startup failure") {
+        request.secondary_dex_bytes = {{0}};
+        CHECK_THROWS_WITH(static_cast<void>(session::AndroidAppProcess::Create(std::move(request))),
+                          doctest::Contains("classes2.dex"));
+    }
+    SUBCASE("malformed classes3.dex is not silently skipped") {
+        request.secondary_dex_bytes.push_back({0});
+        CHECK_THROWS_WITH(static_cast<void>(session::AndroidAppProcess::Create(std::move(request))),
+                          doctest::Contains("classes3.dex"));
+    }
+}
+
 TEST_CASE("AndroidAppProcess supports a pure Java APK without a Profile or ABI") {
     using namespace ogplay;
     OrchestratedApp fixture("fixture.LauncherActivity", true, false);

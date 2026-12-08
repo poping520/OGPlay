@@ -55,8 +55,16 @@ Context、ContextWrapper、PackageManager 整类执行 ROM；ContextImpl 和 App
 分别持有应用环境与本地 IPackageManager，构造、attach 校验和虚派委托由原版 Java 管理。
 封存 APK 经 ROM ActivityThread.H 处理 bindApplication，LoadedApk/Instrumentation 创建 Application
 及 ContextImpl。Application 和各 Activity 使用独立的 ROM ContextImpl，应用 loader 由 ROM
-ApplicationLoaders 缓存，与 VM 应用类的 loader 同一对象。封存 APK 的 DexFile cookie 对应
-主 DEX，外部 DEX 和 MultiDex 提取归档经 VFS 打开并交给链接器按 loader 定义。
+ApplicationLoaders 缓存，与 VM 应用类的 loader 同一对象。
+封存 APK 默认将 classes.dex、classes2.dex…作为一组应用主 DEX 按 ART 语义加载：这是用户已同意的
+API 19 有意偏离，全局开启且无游戏分支或开关。次级条目从 classes2.dex 连续递增，首个缺号即停止；
+启动时全部解析并校验，非法条目明确失败并带条目名。同名描述符以编号最小的 DEX 为准，
+后续副本不贡献成员、层级或注解，应用 DEX 组同样遵循 parent-first。ROM 加载器与 dexElements
+保持原样；DexFile 的 int cookie 仍为主 unit ID，定义与去重枚举覆盖整组，关闭不卸载组内 unit，
+次级 unit ID 不能作为独立 cookie。java.vm.version 仍为 Dalvik 1.6.0，MultiDex.install 可照常
+提取并追加 dexElements，同一 loader 的已有类复用同一个 Class。
+外部 DEX 和 MultiDex 提取归档经 VFS 打开并交给链接器按 loader 定义；外部归档仍只读 classes.dex，
+独立 run-dex 的单 DEX 边界保持不变。
 Activity、PhoneWindow、WindowManagerGlobal 和 ViewRootImpl 执行 ROM。AMS 通过 IApplicationThread
 调度启动、暂停、停止、结果、恢复及销毁。当前 APK 的封存 Manifest 提供组件身份、主题和 alias。
 同包 Activity 由封存清单解析；task 与实例复用遵循四种 launchMode，支持本地 for-result。

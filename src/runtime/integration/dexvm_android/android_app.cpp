@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cstring>
 #include <limits>
+#include <unordered_set>
 #include <utility>
 
 #include "ogplay/loader/dex.h"
@@ -499,16 +500,24 @@ Decl Declare_dalvik_system_DexFile_Natives(const Context& context) {
         [](dx::IntrinsicContext& call) {
             const auto unit = DexFileCookie(call, 0);
             if (!unit.IsValid()) return dx::VmValue::Ref(dx::VmObjectRef{});
-            const auto& image = call.vm.Linker().Image(unit);
+            auto& linker = call.vm.Linker();
+            const auto units = unit == linker.ApplicationUnit() ? linker.ApplicationUnits() : std::span(&unit, 1);
+            std::vector<std::string> names;
+            std::unordered_set<std::string> seen;
+            for (const auto member : units) {
+                const auto& image = linker.Image(member);
+                for (const auto& definition : image.classes) {
+                    const auto& descriptor = image.types[definition.class_type_index].descriptor;
+                    if (seen.insert(descriptor).second) names.push_back(dx::ClassNameCodec::ClassGetName(descriptor));
+                }
+            }
             const auto array_type = call.vm.Linker().ResolveDescriptor("[Ljava/lang/String;");
             const auto string_type = call.vm.Linker().ResolveDescriptor("Ljava/lang/String;");
             const auto array =
-                call.vm.Model().NewObjectArray(array_type, string_type, static_cast<JniSize>(image.classes.size()));
+                call.vm.Model().NewObjectArray(array_type, string_type, static_cast<JniSize>(names.size()));
             const auto roots = call.vm.ProtectReferences(std::array{array});
-            for (std::size_t i = 0; i < image.classes.size(); ++i) {
-                const auto& descriptor = image.types[image.classes[i].class_type_index].descriptor;
-                call.vm.Model().SetObjectElement(array, static_cast<JniSize>(i),
-                                                 call.vm.NewStringUtf8(dx::ClassNameCodec::ClassGetName(descriptor)));
+            for (std::size_t i = 0; i < names.size(); ++i) {
+                call.vm.Model().SetObjectElement(array, static_cast<JniSize>(i), call.vm.NewStringUtf8(names[i]));
             }
             return dx::VmValue::Ref(array);
         },

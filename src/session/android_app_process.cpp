@@ -459,7 +459,7 @@ public:
                     auto catalog = runtime::AndroidIntrinsicCatalog(context);
                     bridge = std::make_unique<runtime::DexVmGuestBridge>(
                         *session, std::move(request.dex_bytes), catalog, context, *request.ledger, request.logger,
-                        request.dexvm, std::move(request.boot_dex_files));
+                        request.dexvm, std::move(request.boot_dex_files), std::move(request.secondary_dex_bytes));
                     if (guest_jni != request.system_libraries.end()) {
                         try {
                             static_cast<void>(

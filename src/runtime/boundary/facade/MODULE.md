@@ -5,7 +5,9 @@
 发布；guest Context 状态切换、share group 退役由 EGL registry 驱动。
 
 两个 GLES 库的 glGetString 与缓存 proc 共用 EGL registry 的线程版本事实，路由到现有
-GLES1 或 GLES2 查询实现；无 current 返回零。未启用 guest EGL 的托管入口保留原 API。
+GLES1 或 GLES2 查询实现；无 current 返回零。GLES1/2 glGetError 无 current 同样返回零，不消费锁存错误或隐式绑定。
+托管 frame 仅 owner 可见；普通操作在无主时沿 RequireFrame 隐式绑定，有其他 owner 或实际 current 失配则明确失败。
+未启用 guest EGL 的托管入口保留原 API。
 
 managed surface 关闭仅退役自身资源；清空活动 shadow 不能清空其他 Context 的映射。
 遵守父级 boundary MODULE 的依赖方向、日志和 guest 指针约束。验证：boundary integration

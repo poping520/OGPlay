@@ -59,7 +59,7 @@
 
 namespace ogplay::test::native_library {
 
-[[nodiscard]] std::vector<std::byte> NativeActivityElf() {
+[[nodiscard]] std::vector<std::byte> NativeActivityElf(const bool overwrite_callbacks) {
     auto bytes = AppElf({"liba.so", "libc.so", 0U, false});
     constexpr char strings[] = "\0liba.so\0libc.so\0ANativeActivity_onCreate\0free\0";
     for (std::size_t i = 0; i < sizeof(strings); ++i)
@@ -92,6 +92,17 @@ namespace ogplay::test::native_library {
                                     0xe12fff1eU, 0xe3a01000U, 0xe5801000U, 0xe12fff1eU};
     for (std::size_t i = 0; i < state_code.size(); ++i)
         Put32(bytes, 0x1100 + i * 4, state_code[i]);
+    if (overwrite_callbacks) {
+        // Replace onCreate's final pop with a branch to a guest-side epilogue:
+        // mov r1, #15; str r1, [r4]; pop {r4, pc}. Registered slots remain intact.
+        Put32(bytes, 0x1054, 0xea000031U);
+        bytes.resize(0x112c);
+        Put32(bytes, 100, 0x12c);
+        Put32(bytes, 104, 0x12c);
+        Put32(bytes, 0x1120, 0xe3a0100fU);
+        Put32(bytes, 0x1124, 0xe5841000U);
+        Put32(bytes, 0x1128, 0xe8bd8010U);
+    }
     return bytes;
 }
 
@@ -466,14 +477,17 @@ RomValueProcess::RomValueProcess(ogplay::runtime::dexvm::InterpreterBackend back
 
 RomValueProcess::~RomValueProcess() = default;
 
-OrchestratedApp::OrchestratedApp(
-    const std::string& activity, const bool has_launcher, const bool with_native, const std::string& launcher_alias,
-    const std::vector<ogplay::loader::AndroidManifestServiceComponent>& services, const bool application_enabled,
-    const ogplay::runtime::dexvm::InterpreterBackend interpreter_backend, const std::string& application_class,
-    std::function<void()> pump_host_events, Viewport viewport, std::vector<std::string> gl_textures, bool large_heap,
-    ogplay::runtime::dexvm::DexVmDiagnosticsConfig diagnostics, std::uint64_t maximum_ticks_per_call) {
+OrchestratedApp::OrchestratedApp(const std::string& activity, const bool has_launcher, const bool with_native,
+                                 const std::string& launcher_alias,
+                                 const std::vector<ogplay::loader::AndroidManifestServiceComponent>& services,
+                                 const bool application_enabled,
+                                 const ogplay::runtime::dexvm::InterpreterBackend interpreter_backend,
+                                 const std::string& application_class, std::function<void()> pump_host_events,
+                                 Viewport viewport, std::vector<std::string> gl_textures, bool large_heap,
+                                 ogplay::runtime::dexvm::DexVmDiagnosticsConfig diagnostics,
+                                 std::uint64_t maximum_ticks_per_call, const bool overwrite_native_activity_callbacks) {
     if (activity == "android.app.NativeActivity" || activity == "fixture.NativeTakeoverActivity")
-        native_a = NativeActivityElf();
+        native_a = NativeActivityElf(overwrite_native_activity_callbacks);
     const std::array entries{std::pair{std::string("fixture"), std::vector<std::byte>{}}};
     context->apk_bytes = ogplay::test::resources::Zip(entries);
     // Match production process assembly: the pinned guest JNI library supplies

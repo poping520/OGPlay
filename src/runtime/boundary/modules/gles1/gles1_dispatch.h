@@ -141,13 +141,14 @@ private:
 
 using AndroidBoundaryFrameResolver =
     BoundaryCallback<gles::AngleFrame&(std::string_view operation)>;
+using AndroidBoundaryCurrentFrameResolver = BoundaryCallback<gles::AngleFrame*(std::string_view operation)>;
 
 [[nodiscard]] std::int32_t ScaleAndroidBoundaryViewportComponent(
     std::int32_t value, std::uint32_t factor);
 
-void BindAndroidBoundaryGles1Core(
-    gles::GlesDispatchTable& dispatch, AndroidBoundaryGles1State& state,
-    memory::AddressSpace& address_space, std::uint32_t supersample_factor,
-    AndroidBoundaryFrameResolver require_frame);
+void BindAndroidBoundaryGles1Core(gles::GlesDispatchTable& dispatch, AndroidBoundaryGles1State& state,
+                                  memory::AddressSpace& address_space, std::uint32_t supersample_factor,
+                                  AndroidBoundaryFrameResolver require_frame,
+                                  AndroidBoundaryCurrentFrameResolver current_frame);
 
 }  // namespace ogplay::runtime::detail

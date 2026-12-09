@@ -12,7 +12,7 @@
 非故障停止在调用 guest 关闭回调前先隐藏窗口，避免回调期间停在冻结画面；隐藏失败只记 warn。
 
 VFS 装配、持久实例选择、MCP/诊断、Clock、输入与退出不变量沿用父模块契约。
-启动或运行故障的 `frontend.run_apk.fault` 保留多行异常诊断。会话结束时 `frontend.run_apk.unimplemented`
+启动或运行故障的 `frontend.run_apk.fault` 保留多行异常诊断；MemoryFault 另保留 address/access/reason/thread_id 与 access_origin 结构化字段，thread_id=0 在文本中标为宿主侧访问，增强文本同用于运行报告，不改变异常类型或 what()。会话结束时 `frontend.run_apk.unimplemented`
 逐条告警 DexVM 与 runtime 进程两份能力账本的未实现命中，字段含 `ledger`（`dexvm` / `process`）、次数和可用的首个 LR；进程快照在 owner 销毁前捕获，覆盖正常与故障收尾。
 `frontend.run_apk.google_play` 以 info 逐条汇总账本中 `google_play.` 前缀的 Play 交互及次数。
 未实现能力明确失败；不拥有启动器窗口，不包含平台 API。

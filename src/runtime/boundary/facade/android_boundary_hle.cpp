@@ -158,7 +158,8 @@ public:
         graphics_context_.submit_unswapped_work = &ServiceSubmitUnswappedWork;
         detail::BindAndroidBoundaryGles1Core(
             gles1_dispatch_, gles1_state_, address_space_, layout_.factor,
-            [this](const std::string_view operation) -> gles::AngleFrame& { return RequireFrame(operation); });
+            [this](const std::string_view operation) -> gles::AngleFrame& { return RequireFrame(operation); },
+            [this](const std::string_view operation) { return ServiceCurrentFrame(this, operation); });
         detail::BindAndroidBoundaryGles1Textures(
             gles1_dispatch_, gles1_state_, address_space_,
             [this](const std::string_view operation) -> gles::AngleFrame& { return RequireFrame(operation); },
@@ -594,22 +595,38 @@ private:
         return static_cast<Impl*>(owner)->RequireFrame(operation);
     }
 
+    static bool HasNoContextQuerySemantics(const std::string_view operation) noexcept {
+        return operation == "glGetString" || operation == "glGetError";
+    }
+
     static gles::AngleFrame* ServiceCurrentFrame(void* owner, const std::string_view operation) {
         auto& self = *static_cast<Impl*>(owner);
         const auto caller = std::this_thread::get_id();
         if (auto* frame = self.egl_module_.CurrentFrameForHostThread(caller, operation); frame != nullptr) {
-            if (operation == "glGetString" && !frame->IsCurrentOnCallingThread()) {
-                throw std::runtime_error("glGetString: EGL current binding mismatch");
+            if (HasNoContextQuerySemantics(operation) && !frame->IsCurrentOnCallingThread()) {
+                throw std::runtime_error(std::string(operation) + ": EGL current binding mismatch");
             }
             return frame;
         }
-        if (operation == "glGetString") {
-            if (!self.angle_frame_ || self.gl_owner_ != caller) return nullptr;
+        if (self.angle_frame_ && self.gl_owner_ == caller) {
             if (!self.angle_frame_->IsCurrentOnCallingThread()) {
-                throw std::runtime_error("glGetString: managed GL current binding mismatch");
+                throw std::runtime_error(std::string(operation) + ": managed GL current binding mismatch");
             }
+            return &*self.angle_frame_;
         }
-        return self.angle_frame_.has_value() ? &*self.angle_frame_ : nullptr;
+        if (HasNoContextQuerySemantics(operation)) {
+            // API19 gl_no_context logs once per thread, across both GLES libraries.
+            static thread_local bool logged_no_context = false;
+            if (!logged_no_context && self.graphics_context_.logger) {
+                logged_no_context = true;
+                self.graphics_context_.logger->Write(
+                    base::LogLevel::warn, "runtime.gles.no_context",
+                    "OpenGL ES call has no current context (logged once per host thread)", {},
+                    {{"operation", std::string(operation)}});
+            }
+            return nullptr;
+        }
+        return &self.RequireFrame(operation);
     }
 
     static void ServiceActivateContext(void* owner) {

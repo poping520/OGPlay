@@ -158,13 +158,16 @@ struct SessionOutcome final {
     std::optional<std::string> exit_error;
 };
 
-[[nodiscard]] std::string DescribeFailure(const std::exception_ptr& failure) {
+[[nodiscard]] std::string DescribeFailure(const std::exception_ptr& failure,
+                                          std::vector<base::LogField>* fields = nullptr) {
     try {
         std::rethrow_exception(failure);
     } catch (const runtime::dexvm::VmJavaThrow& error) {
         return error.descriptor + ": " + error.message;
     } catch (const std::exception& error) {
-        return error.what();
+        auto description = DescribeRunFault(error);
+        if (fields) *fields = std::move(description.fields);
+        return description.message;
     } catch (...) {
         return "unknown failure";
     }
@@ -1212,17 +1215,18 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                                         stats.clears);
                 publish_session();
             } catch (const std::exception& error) {
+                const auto description = DescribeRunFault(error);
                 if (!failure) {
                     capture_exit();
                     failure = std::current_exception();
-                    outcome.fault = error.what();
+                    outcome.fault = description.message;
                     try {
-                        logger.Write(base::LogLevel::error, "frontend.run_apk.fault", error.what(),
-                                     {.frame = driver.state().frame}, {}, kUnrestrictedLog);
+                        logger.Write(base::LogLevel::error, "frontend.run_apk.fault", description.message,
+                                     {.frame = driver.state().frame}, description.fields, kUnrestrictedLog);
                     } catch (...) { /* logging must not replace the original fault */
                     }
                 }
-                guest_fault = error.what();
+                guest_fault = description.message;
                 mcp_lifecycle = agent::McpLifecycleState::failed;
                 permitted_steps = 0U;
                 publish_session();
@@ -1377,7 +1381,9 @@ int RunGame(GameRunOptions options, base::Logger& logger, bool status_to_stderr)
         if (!exit_state.termination_signal && !exit_state.native_exit_code) {
             if (!outcome.fault && !outcome.exit_error) {
                 try {
-                    logger.Write(base::LogLevel::error, "frontend.run_apk.fault", DescribeFailure(failure), {}, {},
+                    std::vector<base::LogField> fields;
+                    const auto message = DescribeFailure(failure, &fields);
+                    logger.Write(base::LogLevel::error, "frontend.run_apk.fault", message, {}, std::move(fields),
                                  kUnrestrictedLog);
                 } catch (...) { /* logging must not replace the original fault */
                 }

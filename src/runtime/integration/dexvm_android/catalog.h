@@ -35,9 +35,19 @@ dx::VmObjectRef MakeProviderInfo(dx::IntrinsicContext& call, const Context& cont
                                  const loader::AndroidManifestProviderComponent& provider,
                                  dx::VmObjectRef application_info, std::int32_t flags);
 [[noreturn]] void UnsupportedLocalService(dx::Interpreter& vm, const char* reason);
-void RequireAbsentService(dx::IntrinsicContext& call, const Context& context, dx::VmObjectRef intent,
-                          const std::function<bool(const loader::AndroidManifestServiceComponent&,
-                                                   const loader::AndroidManifestIntentFilter&)>& matches);
+
+// Host-owned matches reference immutable Manifest facts; matching invokes ROM IntentFilter.match.
+struct IntentComponentMatch final {
+    std::size_t component_index;
+    const loader::AndroidManifestIntentFilter* filter;
+    int score;
+    bool is_default;
+};
+
+[[nodiscard]] std::vector<IntentComponentMatch> MatchInstalledServices(dx::IntrinsicContext&, const Context&,
+                                                                       dx::VmObjectRef intent,
+                                                                       dx::VmObjectRef resolved_type,
+                                                                       std::int32_t flags, std::string_view method);
 [[noreturn]] void UnsupportedPending(dx::IntrinsicContext& call, const char* message);
 void RemoveAlarm(DexVmAndroidContext& context, dx::VmObjectRef token);
 int SendPendingIntent(dx::Interpreter& vm, const Context& context, dx::VmObjectRef token, int code,

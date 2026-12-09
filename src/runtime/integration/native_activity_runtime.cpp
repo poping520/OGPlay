@@ -19,6 +19,10 @@
 namespace ogplay::runtime {
 namespace dx = dexvm;
 
+namespace {
+constexpr std::uint32_t kNativeActivityCallbacksOffset = 40U;
+}
+
 class NativeActivityRuntime::Impl {
 public:
     struct CommandQueue {
@@ -125,9 +129,9 @@ public:
 
     A32GuestCallResult Callback(dx::IntrinsicContext& call, Instance& item, std::size_t index,
                                 std::initializer_list<std::uint32_t> extra = {}) {
-        // The guest owns callbacks and may replace slots after onCreate.
-        const auto callbacks = memory::GuestAddress{Read(item.address)};
-        if (callbacks.IsNull()) return {};
+        // API19 dispatches NativeCode::callbacks, not ANativeActivity::callbacks.
+        // The guest may replace embedded slots after onCreate or overwrite the ABI pointer.
+        const auto callbacks = item.address.Add(kNativeActivityCallbacksOffset);
         const auto target = memory::GuestAddress{Read(callbacks.Add(index * 4))};
         if (target.IsNull()) return {};
         std::vector<std::uint32_t> args{item.address.Value()};
@@ -318,7 +322,7 @@ public:
             // API19 ARMv7 ANativeActivity: callbacks, vm, env, clazz,
             // internalDataPath, externalDataPath, sdkVersion, instance,
             // assetManager, obbPath. Callback table is 16 function pointers.
-            Write(item.address, item.address.Add(40).Value());
+            Write(item.address, item.address.Add(kNativeActivityCallbacksOffset).Value());
             Write(item.address.Add(4), session.GuestJavaVm().Value());
             Write(item.address.Add(8), session.GuestEnvironment().Value());
             Write(item.address.Add(12), item.activity.Value());

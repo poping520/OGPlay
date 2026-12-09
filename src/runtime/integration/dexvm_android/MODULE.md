@@ -121,12 +121,12 @@ key 仍必须存在，NUL/孤立 surrogate 保留 Java code units；resource 保
 | getPermissionInfo/queryPermissionsByGroup | 当前 Manifest 注册的权限定义，GET_META_DATA 发布定义元数据。仅请求或授予的权限仍无定义。getPermissionInfo 查不到定义时，本地 PMS 返回 null，由 ROM ApplicationPackageManager 抛 NameNotFoundException |
 | queryIntentActivities/resolveIntent/queryIntentActivityOptions/queryIntentContentProviders | 当前 APK 显式组件及隐式过滤器。ROM IntentFilter 匹配 action/category、MIME、scheme、authority 与路径模式，按优先级、DEFAULT 与匹配分排序；resolveIntent 取首项。queryIntentActivityOptions 按 API19 将 specifics 前置，去除组件/action 重复和 caller，按 flags 保留 filter；非 user 0 返回空列表 |
 | queryBroadcastReceivers | 支持显式组件；隐式查询要求非空 action、同一 filter category 子集、无 selector/data/type，按启用状态过滤并稳定排序。候选 data 条件无法解析时记账失败 |
-| queryIntentServices/resolveService | 支持显式组件。隐式支持 action-only 下可确定无候选的查询；应用/组件启用状态及 MATCH_DEFAULT_ONLY 参与筛选。潜在匹配或未知条件记账失败 |
+| queryIntentServices/resolveService | 支持显式组件（含 selector）及经 ROM IntentFilter 的本包隐式匹配；排序与 Activity 相同，resolveService 取首项。应用/组件启用状态及 MATCH_DEFAULT_ONLY 参与筛选；独立进程服务保留清单事实 |
 | get/setComponentEnabledSetting、setApplicationEnabledSetting | 当前 APK 的会话内启用设置；组件校验覆盖 activity/alias、receiver、service、provider、instrumentation。组件 DEFAULT 清除覆盖，ENABLED/DISABLED 写入相应集合，3/4 警告后忽略；应用接受 0..4。未知包/非法 state 抛 IAE，他包须 CHANGE_COMPONENT_ENABLED_STATE，普通 APK 修改 Google Play 系统包总被权限拒绝。类名缺席时 targetSdk≥16 抛 IAE，旧 APK 警告后接受；同值 no-op，变更且未带 DONT_KILL_APP 则经 AMS 强制退出本包。组件 get/set 与应用 set 对非 user 0 分别返回 2/静默忽略/静默忽略 |
 | addPreferredActivity/replacePreferredActivity/clearPackagePreferredActivities | 首选表恒为空；add 无 action 时忽略，replace 先校验仅一个 action、无 authority/path/type、至多一个 scheme。无 SET_PREFERRED_APPLICATIONS 时 targetSdk<8 忽略，否则 SecurityException；有权限的 add/replace 仍记账拒绝存储。本包 clear 为 no-op，他包按相同权限规则 |
 | clearApplicationUserData/getPackageSizeInfo | PMS 清数据以 CLEAR_APP_USER_DATA 拒绝；包大小先查 GET_PACKAGE_SIZE，无权限 SecurityException，有权限仍记账拒绝，暂不统计 VFS 或异步回调 |
 | 暂缓的 PMS/AMS 操作 | setLastChosenActivity、setPackageStoppedState、AMS clearApplicationUserData、startActivities、grantUriPermission、revokeUriPermission、openContentUri、appNotRespondingViaProvider、startActivityAndWait、startActivityWithConfig 保持原有记账拒绝边界 |
-| bindService/unbindService | 缺席查询沿原规则；主线程、component-only、当前 APK 启用的同进程服务。仅 BIND_AUTO_CREATE 触发创建，其他连接可挂起，服务创建后先调度 onBind、再调度 onStartCommand。started 或存在 AUTO_CREATE 连接时保持存活；停止时先通知剩余连接断开并移除，再调度 onUnbind 和 onDestroy；会话关闭只调度 onUnbind/onDestroy，不发断开回调。BIND_DEBUG_UNBIND 和旧版 ContextImpl 使用的 BIND_WAIVE_PRIORITY 不影响存活；其他 flag 记账拒绝。独立进程/isolated 返回 false，仍登记连接且可解绑，无回调（[ADR-0170](../../../../docs/adr/runtime.md#adr-0170)） |
+| bindService/unbindService | 显式和隐式统一解析；主线程、当前 APK 启用的同进程服务。仅 BIND_AUTO_CREATE 触发创建，其他连接可挂起，服务创建后先调度 onBind、再调度 onStartCommand。started 或存在 AUTO_CREATE 连接时保持存活；停止时先通知剩余连接断开并移除，再调度 onUnbind 和 onDestroy；会话关闭只调度 onUnbind/onDestroy，不发断开回调。BIND_DEBUG_UNBIND 和旧版 ContextImpl 使用的 BIND_WAIVE_PRIORITY 不影响存活；其他 flag 记账拒绝。独立进程/isolated 返回 false，仍登记连接且可解绑，无回调（[ADR-0170](../../../../docs/adr/runtime.md#adr-0170)） |
 
 启用状态由 `device_state` 唯一保存，仅当前会话有效、不持久化，也不发送 PACKAGE_CHANGED 广播。
 组件按 API19 Settings.isEnabledLPr 判定：GET_DISABLED_COMPONENTS 放行；GET_DISABLED_UNTIL_USED_COMPONENTS
@@ -160,7 +160,7 @@ MATCH_DEFAULT_ONLY 和 GET_RESOLVED_FILTER 在显式路径无效果。命中时 
 广播同名声明各自保留过滤器与配置，跨声明按组件去重，首个匹配提供结果。
 permission/exported 不限制声明查询；服务启动与绑定按各自的进程边界处理。
 独立进程/isolated 服务 start 返回 null、bind 返回 false，每次记账并限流 warn，
-PackageManager 保留清单事实（[ADR-0170](../../../../docs/adr/runtime.md#adr-0170)）。显式绑定在主 Looper 异步 construct/attach/onCreate/onBind 后交付原本地 Binder；
+PackageManager 保留清单事实（[ADR-0170](../../../../docs/adr/runtime.md#adr-0170)）。显式或隐式绑定在主 Looper 异步 construct/attach/onCreate/onBind 后交付原本地 Binder；
 同组件共享，创建、绑定、解绑和停止经 ROM ActivityThread.H 排队；回调及释放按 ROM 调度。
 连接早于 bind 结果登记、失败可解绑一次；Context 强边/session roots 保活连接/Intent/服务。
 进程退役只清理宿主侧服务记录，不调度解绑、Service.onDestroy 或 onServiceDisconnected；

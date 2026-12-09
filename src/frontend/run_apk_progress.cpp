@@ -1,6 +1,10 @@
 #include "ogplay/frontend/run_apk_progress.h"
 
 #include "ogplay/base/logger.h"
+#include "ogplay/memory/address_space.h"
+
+#include <iomanip>
+#include <sstream>
 
 namespace ogplay::frontend {
 namespace {
@@ -8,6 +12,23 @@ namespace {
 constexpr base::RateLimitPolicy kUnrestrictedLog{.mode = base::RateLimitMode::none};
 
 }  // namespace
+
+RunFaultDescription DescribeRunFault(const std::exception& error) {
+    const auto* fault = dynamic_cast<const memory::MemoryFault*>(&error);
+    if (fault == nullptr) return {error.what(), {}};
+    std::ostringstream address;
+    address << "0x" << std::hex << std::setw(8) << std::setfill('0') << fault->Address().Value();
+    const auto origin = fault->ThreadId() == 0 ? "host" : "guest";
+    auto message =
+        std::string(fault->what()) + ": " + std::string(memory::ToString(fault->Access())) + " " + address.str();
+    message += fault->ThreadId() == 0 ? " (host access)" : " (guest thread " + std::to_string(fault->ThreadId()) + ")";
+    return {std::move(message),
+            {{"address", address.str()},
+             {"access", std::string(memory::ToString(fault->Access()))},
+             {"reason", std::string(memory::ToString(fault->Reason()))},
+             {"thread_id", fault->ThreadId()},
+             {"access_origin", std::string(origin)}}};
+}
 
 int ReportRunApkExit(base::Logger& logger, const RunApkExitState& state) {
     if (state.host_requested || !state.guest_exit) return 0;

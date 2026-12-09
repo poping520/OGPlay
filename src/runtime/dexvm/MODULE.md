@@ -316,6 +316,7 @@ Android MessageQueue 的队列等待由此在 VM 线程回收时展开。
   只在 `Link()` 之后按已加载 annotation interface 追加实现类。
 - interpreter：`interpreter.cpp` 主循环，`interp_threaded_*.inc` threaded，
   `interpreter_context.cpp` context/锁，`diagnostics.cpp` 诊断，`vm_threads.cpp` 线程。
+  穿出 intrinsic handler 的 MemoryFault 由 `runtime.dexvm.intrinsic_fault` 记录故障字段、方法、context token 与最多 64 帧 Java 栈；只记录不包装，同一异常在最内层边界记录一次，内部已捕获的访问故障不记录。
   `annotation_runtime.cpp` 物化受限注解实例与成员取值。
 - intrinsic：`intrinsics/catalog.cpp` 显式聚合固定 family TU；每类唯一声明函数与实现同址（命名规则见 intrinsics MODULE）。
   禁止静态自注册、misc 巨石、空 handler、平台事实反向依赖。

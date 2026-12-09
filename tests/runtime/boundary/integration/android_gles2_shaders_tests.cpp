@@ -25,6 +25,7 @@
 #include "ogplay/cpu/dynarmic.h"
 #include "ogplay/base/logger.h"
 #include "ogplay/gles/egl_lifecycle.h"
+#include "ogplay/gles/angle_frame.h"
 #include "ogplay/gles/gles_dispatch.h"
 #include "ogplay/gles/gles_transfer_state.h"
 #include "ogplay/memory/bus.h"
@@ -42,6 +43,96 @@
 #include "android_boundary_fixture.h"
 
 using namespace ogplay::test::android_boundary;
+
+TEST_CASE("GLES2 no-context error queries preserve managed ownership and latched errors") {
+    if (!ogplay::gles::IsNativeAngleEglAvailable()) return;
+    BoundaryFixture fixture;
+    fixture.boundary.OpenManagedSurface();
+    static_cast<void>(fixture.Call("libGLESv2.so", "glEnable", {0xDEADU}));
+    SUBCASE("unowned managed frame") {
+        fixture.boundary.ReleaseManagedSurfaceFromCallingThread();
+    }
+    SUBCASE("managed frame owned by another thread") {}
+    std::exception_ptr failure;
+    std::thread worker([&] {
+        try {
+            for (unsigned repeat = 0; repeat < 2; ++repeat) {
+                CHECK(fixture.Call("libGLESv2.so", "glGetError") == 0U);
+                CHECK(FastBoundaryCall(fixture, "libGLESv2.so", "glGetError", {}, 2U) == 0U);
+                CHECK(fixture.boundary.InvokeManagedGles(ogplay::gles::GlesApi::gles2, "glGetError", {}, 2U) == 0U);
+                CHECK(fixture.Call("libGLESv2.so", "glGetString", {0x1F02U}) == 0U);
+                CHECK(fixture.Call("libGLESv1_CM.so", "glGetError") == 0U);
+            }
+        } catch (...) {
+            failure = std::current_exception();
+        }
+    });
+    worker.join();
+    REQUIRE(failure == nullptr);
+    // The fresh host thread logs once across APIs and entry paths.
+    CHECK(fixture.logger.Snapshot(ogplay::base::LogLevel::warn, "runtime.gles.no_context").size() == 1);
+    // If a query had implicitly acquired the frame, this handoff would fail.
+    fixture.boundary.BindManagedSurfaceOnCallingThread();
+    CHECK(fixture.Call("libGLESv2.so", "glGetError") == 0x0500U);
+    CHECK(fixture.Call("libGLESv2.so", "glGetError") == 0U);
+    fixture.boundary.CloseManagedSurface();
+}
+
+TEST_CASE("GLES2 CurrentFrame dispatch enforces managed currency and preserves shadow state") {
+    if (!ogplay::gles::IsNativeAngleEglAvailable()) return;
+    BoundaryFixture fixture;
+    fixture.boundary.OpenManagedSurface();
+    static_cast<void>(fixture.Call("libGLESv2.so", "glViewport", {1U, 2U, 3U, 4U}));
+    fixture.bus.Write32(fixture.output, 0x12345678U, 1U);
+    std::exception_ptr failure;
+    std::thread worker([&] {
+        try {
+            CHECK_THROWS_WITH_AS(fixture.Call("libGLESv2.so", "glGetIntegerv", {0x0BA2U, fixture.output.Value()}),
+                                 "glGetIntegerv violates GL context thread affinity", std::runtime_error);
+        } catch (...) {
+            failure = std::current_exception();
+        }
+    });
+    worker.join();
+    REQUIRE(failure == nullptr);
+    CHECK(fixture.bus.Read32(fixture.output, 1U) == 0x12345678U);
+    static_cast<void>(fixture.Call("libGLESv2.so", "glGetIntegerv", {0x0BA2U, fixture.output.Value()}));
+    for (std::uint32_t i = 0; i < 4; ++i) {
+        CHECK(fixture.bus.Read32(fixture.output.Add(i * 4U), 1U) == i + 1U);
+    }
+    // A different actual context on the recorded owner thread is also a hard failure.
+    auto other =
+        ogplay::gles::AngleFrame::CreatePbuffer({kNativeRenderer, ogplay::gles::AngleDevice::hardware}, 4U, 3U);
+    CHECK_THROWS_WITH_AS(fixture.Call("libGLESv2.so", "glGetIntegerv", {0x0BA2U, fixture.output.Value()}),
+                         "glGetIntegerv: managed GL current binding mismatch", std::runtime_error);
+    other.ReleaseCurrent();
+    CHECK_THROWS_WITH_AS(other.GetError(), "glGetError: ANGLE frame is not current on calling thread",
+                         std::runtime_error);
+    fixture.boundary.ReleaseManagedSurfaceFromCallingThread();
+    fixture.boundary.CloseManagedSurface();
+}
+
+TEST_CASE("GLES2 ordinary CurrentFrame dispatch still implicitly acquires an unowned managed frame") {
+    if (!ogplay::gles::IsNativeAngleEglAvailable()) return;
+    BoundaryFixture fixture;
+    fixture.boundary.OpenManagedSurface();
+    fixture.boundary.ReleaseManagedSurfaceFromCallingThread();
+    std::exception_ptr failure;
+    std::thread worker([&] {
+        try {
+            static_cast<void>(fixture.Call("libGLESv2.so", "glGetIntegerv", {0x0BA2U, fixture.output.Value()}));
+            CHECK(fixture.Call("libGLESv2.so", "glGetString", {0x1F02U}) != 0U);
+            fixture.boundary.ReleaseManagedSurfaceFromCallingThread();
+            CHECK(fixture.Call("libGLESv2.so", "glGetString", {0x1F02U}) == 0U);
+        } catch (...) {
+            failure = std::current_exception();
+        }
+    });
+    worker.join();
+    REQUIRE(failure == nullptr);
+    fixture.boundary.BindManagedSurfaceOnCallingThread();
+    fixture.boundary.CloseManagedSurface();
+}
 
 TEST_CASE("Android boundary publishes the complete generated GLES2 namespace") {
     BoundaryFixture fixture;

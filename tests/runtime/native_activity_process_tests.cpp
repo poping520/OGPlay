@@ -200,6 +200,67 @@ TEST_CASE("DVM-195 original NativeActivity runs in the existing Java native proc
     }
 }
 
+TEST_CASE("NativeActivity dispatches embedded callback slots despite a guest-overwritten callbacks pointer") {
+    using namespace ogplay;
+    namespace dx = runtime::dexvm;
+    for (const auto backend : ogplay::test::InterpreterBackends()) {
+        OrchestratedApp fixture("android.app.NativeActivity", true, true, {}, {}, true, backend,
+                                "android.app.Application", {}, {64, 36}, {}, false, {}, UINT64_C(100000000), true);
+        fixture.app->ActivityLifecycle().SetRealtimeVideoClock(false);
+        fixture.app->StartApplication();
+        // The guest onCreate registers its callbacks, then stores 15 into activity->callbacks.
+        REQUIRE(fixture.app->StartLauncherActivity().state == session::LifecycleRunState::running);
+        fixture.RunOnMainThread([&] {
+            auto& vm = fixture.app->DexVm().Vm();
+            const auto memory = fixture.app->NativeProcess().GuestMemoryAccess();
+            const auto activity = fixture.context->foreground_activity;
+            const auto input = fixture.context->native_activity->InputQueuePointer(activity);
+            REQUIRE_FALSE(input.IsNull());
+            const auto native = memory::GuestAddress{input.Value() - 148U};
+            const auto callbacks = native.Add(40U);
+            const auto read = [&](memory::GuestAddress address) {
+                std::array<std::byte, 4> bytes{};
+                memory.read(address, bytes);
+                std::uint32_t value{};
+                for (std::size_t i = 0; i < bytes.size(); ++i)
+                    value |= std::to_integer<std::uint32_t>(bytes[i]) << (8 * i);
+                return value;
+            };
+            const auto write = [&](memory::GuestAddress address, std::uint32_t value) {
+                std::array<std::byte, 4> bytes{};
+                for (std::size_t i = 0; i < bytes.size(); ++i)
+                    bytes[i] = static_cast<std::byte>(value >> (8 * i));
+                memory.write(address, bytes);
+            };
+            CHECK(read(native) == 15U);
+            const auto trace = memory::GuestAddress{read(native.Add(28U))};
+            const auto invoke = [&](const char* method) {
+                static_cast<void>(runtime::android_intrinsics::CallAndroidMethod(vm, activity, method, "()V"));
+            };
+            const auto before = read(trace);
+            invoke("onStart");
+            CHECK(read(trace) == before + 1);
+            CHECK(read(trace.Add(4U)) == 0U);
+            invoke("onResume");
+            CHECK(read(trace) == before + 2);
+            CHECK(read(trace.Add(4U)) == 1U);
+            // A live replacement of the embedded onResume slot uses the new target.
+            const auto resume = read(callbacks.Add(4U));
+            write(callbacks.Add(4U), read(callbacks));
+            invoke("onResume");
+            CHECK(read(trace) == before + 3);
+            CHECK(read(trace.Add(4U)) == 0U);
+            // A null slot is a no-op even while the ABI pointer is non-null garbage.
+            write(callbacks.Add(4U), 0U);
+            invoke("onResume");
+            CHECK(read(trace) == before + 3);
+            CHECK(read(native) == 15U);
+            write(callbacks.Add(4U), resume);
+        });
+        CHECK(fixture.app->Stop().state == session::LifecycleRunState::stopped);
+    }
+}
+
 TEST_CASE("NativeActivity failed lifecycle releases backing before JNI detach") {
     using namespace ogplay;
     namespace dx = runtime::dexvm;

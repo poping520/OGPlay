@@ -996,24 +996,52 @@ dx::VmValue RunningAppProcesses(dx::IntrinsicContext& call, const Context& conte
 }  // namespace
 
 namespace {
-struct ExplicitServiceTarget {
+struct ServiceTarget {
     const loader::AndroidManifestServiceComponent* declaration = nullptr;
     bool hostable = true;
 };
 
-ExplicitServiceTarget ResolveExplicitService(dx::Interpreter& vm, const Context& context, dx::VmObjectRef intent) {
+ServiceTarget ResolveServiceTarget(dx::IntrinsicContext& call, const Context& context, dx::VmObjectRef intent,
+                                   dx::VmObjectRef resolved_type, std::string_view method) {
     if (!context->service_inventory_known || !intent.IsValid()) return {};
-    const auto component = CallAndroidMethod(vm, intent, "getComponent", "()Landroid/content/ComponentName;").ref;
-    if (!component.IsValid()) return {};
-    const auto package = vm.StringUtf8(CallAndroidMethod(vm, component, "getPackageName", "()Ljava/lang/String;").ref);
-    if (package != context->package_name) return {};
-    const auto name = vm.StringUtf8(CallAndroidMethod(vm, component, "getClassName", "()Ljava/lang/String;").ref);
-    const auto found = std::find_if(context->service_components.rbegin(), context->service_components.rend(),
-                                    [&](const auto& service) { return service.name == name; });
-    if (found == context->service_components.rend()) return {};
+    auto& vm = call.vm;
+    auto selected = intent;
+    auto component = CallAndroidMethod(vm, selected, "getComponent", "()Landroid/content/ComponentName;").ref;
+    if (!component.IsValid()) {
+        const auto selector = CallAndroidMethod(vm, selected, "getSelector", "()Landroid/content/Intent;").ref;
+        if (selector.IsValid()) {
+            selected = selector;
+            component = CallAndroidMethod(vm, selected, "getComponent", "()Landroid/content/ComponentName;").ref;
+        }
+    }
+    const loader::AndroidManifestServiceComponent* declaration = nullptr;
+    if (component.IsValid()) {
+        const auto package =
+            vm.StringUtf8(CallAndroidMethod(vm, component, "getPackageName", "()Ljava/lang/String;").ref);
+        if (package != context->package_name) return {};
+        const auto name = vm.StringUtf8(CallAndroidMethod(vm, component, "getClassName", "()Ljava/lang/String;").ref);
+        const auto found = std::find_if(context->service_components.rbegin(), context->service_components.rend(),
+                                        [&](const auto& service) { return service.name == name; });
+        if (found == context->service_components.rend()) return {};
+        declaration = &*found;
+    } else {
+        // ActiveServices.retrieveServiceLocked uses STOCK_PM_FLAGS = GET_SHARED_LIBRARY_FILES.
+        const auto matches = MatchInstalledServices(call, context, intent, resolved_type, 0x0400, method);
+        if (matches.empty()) return {};
+        declaration = &context->service_components[matches.front().component_index];
+    }
     const auto& process =
         context->application_process_name.empty() ? context->package_name : context->application_process_name;
-    return {&*found, (found->flags & 0x0002U) == 0 && (found->process_name.empty() || found->process_name == process)};
+    return {declaration, (declaration->flags & 0x0002U) == 0 &&
+                             (declaration->process_name.empty() || declaration->process_name == process)};
+}
+
+dx::VmObjectRef ServiceComponentName(dx::Interpreter& vm, const Context& context,
+                                     const loader::AndroidManifestServiceComponent& declaration) {
+    const auto package = vm.NewStringUtf8(context->package_name);
+    const auto root = vm.ProtectReferences(std::array{package});
+    return NewPlatformObject(vm, "Landroid/content/ComponentName;", "(Ljava/lang/String;Ljava/lang/String;)V",
+                             {dx::VmValue::Ref(package), dx::VmValue::Ref(vm.NewStringUtf8(declaration.name))});
 }
 
 void RecordSecondaryProcessService(dx::Interpreter& vm, const std::string_view api,
@@ -1840,7 +1868,7 @@ dx::VmObjectRef ServiceIntentCopy(dx::Interpreter& vm, dx::VmObjectRef intent) {
 }
 
 RomService& EnsureRomService(dx::IntrinsicContext& call, const Context& context, dx::VmObjectRef thread,
-                             dx::VmObjectRef intent, const loader::AndroidManifestServiceComponent& declaration) {
+                             const loader::AndroidManifestServiceComponent& declaration) {
     if (const auto found = context->rom_services.find(declaration.name);
         found != context->rom_services.end() && found->second.token.IsValid())
         return found->second;
@@ -1856,7 +1884,7 @@ RomService& EnsureRomService(dx::IntrinsicContext& call, const Context& context,
     const auto field = vm.Linker().FindFieldRecursive(type, "DEFAULT_COMPATIBILITY_INFO", compat_type);
     if (!field) throw std::logic_error("CompatibilityInfo default is unavailable");
     const auto compat = dx::VmObjectRef{vm.Linker().Class(type).static_storage[vm.Linker().Field(*field).slot]};
-    const auto component = CallAndroidMethod(vm, intent, "getComponent", "()Landroid/content/ComponentName;").ref;
+    const auto component = ServiceComponentName(vm, context, declaration);
     const auto component_root = vm.ProtectReferences(std::array{component});
     const auto [entry, inserted] = context->rom_services.try_emplace(declaration.name);
     try {
@@ -1943,9 +1971,8 @@ void RetireRomService(dx::Interpreter& vm, DexVmAndroidContext& context,
     }
 }
 
-void RequireRomServiceRequest(dx::IntrinsicContext& call, dx::VmObjectRef type, std::int32_t user) {
-    if (user != 0 || type.IsValid())
-        UnsupportedLocalService(call.vm, "service request requires current user and no resolved type");
+void RequireRomServiceRequest(dx::IntrinsicContext& call, std::int32_t user) {
+    if (user != 0) UnsupportedLocalService(call.vm, "service request requires current user");
 }
 }  // namespace
 
@@ -2460,9 +2487,9 @@ void AddLocalActivityBindingMethods(dx::IntrinsicClassBuilder& builder, const Co
         "startService",
         "(Landroid/app/IApplicationThread;Landroid/content/Intent;Ljava/lang/String;I)Landroid/content/ComponentName;",
         [context](dx::IntrinsicContext& call) {
-            RequireRomServiceRequest(call, call.arguments[2].ref, call.arguments[3].AsInt());
+            RequireRomServiceRequest(call, call.arguments[3].AsInt());
             const auto intent = dx::IntrinsicCall(call).NonNullRef(1, "service");
-            const auto target = ResolveExplicitService(call.vm, context, intent);
+            const auto target = ResolveServiceTarget(call, context, intent, call.arguments[2].ref, "startService");
             if (context->process_stopping || !IsPackageApplicationEnabled(context) || !target.declaration ||
                 !IsPackageComponentEnabled(context, target.declaration->name, target.declaration->enabled))
                 return dx::VmValue::Ref(dx::VmObjectRef{});
@@ -2473,7 +2500,7 @@ void AddLocalActivityBindingMethods(dx::IntrinsicClassBuilder& builder, const Co
             const auto thread = dx::IntrinsicCall(call).NonNullRef(0, "application thread");
             const auto copy = ServiceIntentCopy(call.vm, intent);
             const auto roots = call.vm.ProtectReferences(std::array{copy});
-            auto& service = EnsureRomService(call, context, thread, copy, *target.declaration);
+            auto& service = EnsureRomService(call, context, thread, *target.declaration);
             if (service.start_id == std::numeric_limits<std::int32_t>::max())
                 UnsupportedLocalService(call.vm, "service start ID exhausted");
             if (!service.connections.empty()) BindRomService(call.vm, service, service.bind_intent);
@@ -2489,9 +2516,9 @@ void AddLocalActivityBindingMethods(dx::IntrinsicClassBuilder& builder, const Co
     builder.VirtualMethod(
         "stopService", "(Landroid/app/IApplicationThread;Landroid/content/Intent;Ljava/lang/String;I)I",
         [context](dx::IntrinsicContext& call) {
-            RequireRomServiceRequest(call, call.arguments[2].ref, call.arguments[3].AsInt());
-            const auto target =
-                ResolveExplicitService(call.vm, context, dx::IntrinsicCall(call).NonNullRef(1, "service"));
+            RequireRomServiceRequest(call, call.arguments[3].AsInt());
+            const auto target = ResolveServiceTarget(call, context, dx::IntrinsicCall(call).NonNullRef(1, "service"),
+                                                     call.arguments[2].ref, "stopService");
             if (!target.declaration) return dx::VmValue::Int(0);
             const auto found = context->rom_services.find(target.declaration->name);
             if (found == context->rom_services.end() || !found->second.started) return dx::VmValue::Int(0);
@@ -2515,11 +2542,9 @@ void AddLocalActivityBindingMethods(dx::IntrinsicClassBuilder& builder, const Co
         "(Landroid/app/IApplicationThread;Landroid/os/IBinder;Landroid/content/Intent;Ljava/lang/String;"
         "Landroid/app/IServiceConnection;II)I",
         [context](dx::IntrinsicContext& call) {
-            RequireRomServiceRequest(call, call.arguments[3].ref, call.arguments[6].AsInt());
+            RequireRomServiceRequest(call, call.arguments[6].AsInt());
             auto& vm = call.vm;
             const auto intent = dx::IntrinsicCall(call).NonNullRef(2, "service");
-            const auto component =
-                CallAndroidMethod(vm, intent, "getComponent", "()Landroid/content/ComponentName;").ref;
             if (const auto* target = MatchGooglePlayService(vm, intent); target && context->google_play) {
                 const auto flags = call.arguments[5].AsInt();
                 if ((flags & ~(kBindAutoCreate | kBindDebugUnbind | kBindWaivePriority | kGmsBindPriorityFlags)) != 0)
@@ -2552,13 +2577,7 @@ void AddLocalActivityBindingMethods(dx::IntrinsicClassBuilder& builder, const Co
                 return dx::VmValue::Int(1);
             }
             if (context->google_play) RecordAbsentGooglePlayService(vm, intent);
-            if (!component.IsValid()) {
-                RequireAbsentService(call, context, intent, [&](const auto& service, const auto&) {
-                    return IsPackageComponentEnabled(context, service.name, service.enabled);
-                });
-                return dx::VmValue::Int(0);
-            }
-            const auto target = ResolveExplicitService(vm, context, intent);
+            const auto target = ResolveServiceTarget(call, context, intent, call.arguments[3].ref, "bindService");
             if (context->process_stopping || !IsPackageApplicationEnabled(context) || !target.declaration ||
                 !IsPackageComponentEnabled(context, target.declaration->name, target.declaration->enabled))
                 return dx::VmValue::Int(0);
@@ -2589,12 +2608,12 @@ void AddLocalActivityBindingMethods(dx::IntrinsicClassBuilder& builder, const Co
             }
             const auto copy = ServiceIntentCopy(vm, intent);
             const auto root = vm.ProtectReferences(std::array{copy});
-            auto& service = auto_create ? EnsureRomService(call, context, thread, copy, *target.declaration)
+            auto& service = auto_create ? EnsureRomService(call, context, thread, *target.declaration)
                                         : context->rom_services[target.declaration->name];
             if (service.token.IsValid()) {
                 BindRomService(vm, service, service.connections.empty() ? copy : service.bind_intent);
             } else if (service.connections.empty()) {
-                service.component = component;
+                service.component = ServiceComponentName(vm, context, *target.declaration);
                 service.bind_intent = copy;
             }
             if (existing) {

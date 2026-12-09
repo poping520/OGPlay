@@ -15,36 +15,6 @@ namespace ogplay::runtime::android_intrinsics {
     throw dx::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;", reason};
 }
 
-void RequireAbsentService(dx::IntrinsicContext& call, const Context& context, dx::VmObjectRef intent,
-                          const std::function<bool(const loader::AndroidManifestServiceComponent&,
-                                                   const loader::AndroidManifestIntentFilter&)>& matches) {
-    const auto unsupported = [&call](const std::string& reason) -> void {
-        if (auto* ledger = call.vm.Ledger()) ledger->RecordUnimplemented("dexvm.service_resolution", 0);
-        throw dx::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;", reason};
-    };
-    if (!context->service_inventory_known) unsupported("service inventory is unavailable");
-    // Only action-only queries are closed here. Read through the existing
-    // Intent API; do not maintain a second copy of Intent state.
-    for (const auto& [name, signature] :
-         {std::pair{"getComponent", "()Landroid/content/ComponentName;"}, std::pair{"getData", "()Landroid/net/Uri;"},
-          std::pair{"getType", "()Ljava/lang/String;"}, std::pair{"getCategories", "()Ljava/util/Set;"}}) {
-        if (CallAndroidMethod(call.vm, intent, name, signature).ref.IsValid()) {
-            unsupported("only an action-only Intent is supported");
-        }
-    }
-    const auto action = CallAndroidMethod(call.vm, intent, "getAction", "()Ljava/lang/String;").ref;
-    if (!action.IsValid()) unsupported("an action is required");
-    const auto action_name = call.vm.StringUtf8(action);
-    for (const auto& service : context->service_components) {
-        for (const auto& filter : service.intent_filters) {
-            if (!matches(service, filter) || std::ranges::find(filter.actions, action_name) == filter.actions.end())
-                continue;
-            // Positive implicit service resolution remains outside this path.
-            unsupported(filter.has_data ? "candidate requires data-filter resolution"
-                                        : "positive service resolution is not implemented");
-        }
-    }
-}
 }  // namespace ogplay::runtime::android_intrinsics
 
 namespace {
@@ -1059,52 +1029,29 @@ dx::VmObjectRef MaterializeIntentFilter(dx::Interpreter& vm, const loader::Andro
 
 namespace {
 
-template <typename Components, typename MakeInfo>
-dx::VmValue QueryInstalledIntentComponents(dx::IntrinsicContext& call, const Context& context,
-                                           const Components& components, const bool inventory_known,
-                                           const ComponentInfoQuery query_info, const char* info_field,
-                                           const char* info_type, const std::int32_t read_flags,
-                                           std::string_view method, std::string_view capability, MakeInfo make_info) {
-    if (call.arguments[3].AsInt() != 0)
-        throw dx::VmJavaThrow{"Ljava/lang/SecurityException;", "activity query outside the current user"};
-    auto& vm = call.vm;
-    auto intent = dx::IntrinsicCall(call).NonNullRef(0, "intent");
-    const auto raw_flags = call.arguments[2].AsInt();
-    if (const auto result = QueryExplicitComponent(call, context, intent, raw_flags, query_info, capability))
-        return MakeComponentQueryList(call, *result);
-
-    if (!inventory_known)
-        UnsupportedPackageQuery(call, capability, std::string(method) + ": component inventory is unavailable");
+template <typename Components>
+std::vector<IntentComponentMatch> MatchInstalledIntentComponents(dx::Interpreter& vm, const Context& context,
+                                                                 const Components& components, dx::VmObjectRef intent,
+                                                                 dx::VmObjectRef resolved_type, std::int32_t flags) {
     if (const auto selector = CallAndroidMethod(vm, intent, "getSelector", "()Landroid/content/Intent;").ref;
         selector.IsValid())
         intent = selector;
-
-    const auto list = NewPackageQueryObject(call, "Ljava/util/ArrayList;");
-    const auto list_root = vm.ProtectReferences(std::array{list});
     const auto package = CallAndroidMethod(vm, intent, "getPackage", "()Ljava/lang/String;").ref;
-    if (package.IsValid() && vm.StringUtf8(package) != context->package_name) return dx::VmValue::Ref(list);
-    const auto flags = PackageQueryFlags(call, context, raw_flags, read_flags, method, capability);
-
+    if (package.IsValid() && vm.StringUtf8(package) != context->package_name) return {};
     const auto action = CallAndroidMethod(vm, intent, "getAction", "()Ljava/lang/String;");
     const auto scheme = CallAndroidMethod(vm, intent, "getScheme", "()Ljava/lang/String;");
     const auto data = CallAndroidMethod(vm, intent, "getData", "()Landroid/net/Uri;");
     const auto categories = CallAndroidMethod(vm, intent, "getCategories", "()Ljava/util/Set;");
-    if (!action.ref.IsValid() && !scheme.ref.IsValid() && !call.arguments[1].ref.IsValid())
-        return dx::VmValue::Ref(list);
+    if (!action.ref.IsValid() && !scheme.ref.IsValid() && !resolved_type.IsValid()) return {};
     const auto log_tag = vm.NewStringUtf8("PackageManager");
     const auto tag_root = vm.ProtectReferences(std::array{log_tag});
 
-    struct Match {
-        const typename Components::value_type* component;
-        const loader::AndroidManifestIntentFilter* filter;
-        int score;
-        bool is_default;
-    };
-
-    std::vector<Match> matches;
-    for (const auto& component : components) {
+    std::vector<IntentComponentMatch> matches;
+    for (std::size_t index = 0; index < components.size(); ++index) {
+        const auto& component = components[index];
         if (!IsPackageComponentEnabled(context, component.name, component.enabled, flags)) continue;
-        if (std::ranges::any_of(matches, [&](const auto& match) { return match.component->name == component.name; }))
+        if (std::ranges::any_of(
+                matches, [&](const auto& match) { return components[match.component_index].name == component.name; }))
             continue;
         for (const auto& filter : component.intent_filters) {
             const bool is_default = FilterContains(filter.categories, "android.intent.category.DEFAULT");
@@ -1116,10 +1063,10 @@ dx::VmValue QueryInstalledIntentComponents(dx::IntrinsicContext& call, const Con
                 CallAndroidMethod(
                     vm, object, "match",
                     "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Landroid/net/Uri;Ljava/util/Set;Ljava/lang/String;)I",
-                    {action, call.arguments[1], scheme, data, categories, dx::VmValue::Ref(log_tag)})
+                    {action, dx::VmValue::Ref(resolved_type), scheme, data, categories, dx::VmValue::Ref(log_tag)})
                     .AsInt();
             if (score < 0) continue;
-            matches.push_back({&component, &filter, score, is_default});
+            matches.push_back({index, &filter, score, is_default});
             break;
         }
     }
@@ -1127,13 +1074,24 @@ dx::VmValue QueryInstalledIntentComponents(dx::IntrinsicContext& call, const Con
         return std::tie(a.filter->priority, a.is_default, a.score) >
                std::tie(b.filter->priority, b.is_default, b.score);
     });
+    return matches;
+}
+
+template <typename Components, typename MakeInfo>
+dx::VmValue MaterializeIntentMatches(dx::IntrinsicContext& call, const Context& context, const Components& components,
+                                     const std::vector<IntentComponentMatch>& matches, std::int32_t flags,
+                                     const char* info_field, const char* info_type, MakeInfo make_info) {
+    auto& vm = call.vm;
+    const auto list = NewPackageQueryObject(call, "Ljava/util/ArrayList;");
+    const auto list_root = vm.ProtectReferences(std::array{list});
     if (matches.empty()) return dx::VmValue::Ref(list);
     const auto app = MakePackageApplicationInfo(call, context, flags);
     const auto app_root = vm.ProtectReferences(std::array{app});
     for (const auto& match : matches) {
         const auto result = NewPackageQueryObject(call, "Landroid/content/pm/ResolveInfo;");
         const auto root = vm.ProtectReferences(std::array{result});
-        SetPackageInfoRef(call, result, info_field, info_type, make_info(*match.component, app, flags));
+        SetPackageInfoRef(call, result, info_field, info_type,
+                          make_info(components[match.component_index], app, flags));
         SetPackageInfoInt(call, result, "priority", match.filter->priority);
         SetPackageInfoInt(call, result, "match", match.score);
         SetPackageInfoBoolean(call, result, "isDefault", match.is_default);
@@ -1151,6 +1109,27 @@ dx::VmValue QueryInstalledIntentComponents(dx::IntrinsicContext& call, const Con
         static_cast<void>(CallAndroidMethod(vm, list, "add", "(Ljava/lang/Object;)Z", {dx::VmValue::Ref(result)}));
     }
     return dx::VmValue::Ref(list);
+}
+
+template <typename Components, typename MakeInfo>
+dx::VmValue QueryInstalledIntentComponents(dx::IntrinsicContext& call, const Context& context,
+                                           const Components& components, const bool inventory_known,
+                                           const ComponentInfoQuery query_info, const char* info_field,
+                                           const char* info_type, const std::int32_t read_flags,
+                                           std::string_view method, std::string_view capability, MakeInfo make_info) {
+    if (call.arguments[3].AsInt() != 0)
+        throw dx::VmJavaThrow{"Ljava/lang/SecurityException;", "component query outside the current user"};
+    auto intent = dx::IntrinsicCall(call).NonNullRef(0, "intent");
+    const auto raw_flags = call.arguments[2].AsInt();
+    if (const auto result = QueryExplicitComponent(call, context, intent, raw_flags, query_info, capability))
+        return MakeComponentQueryList(call, *result);
+
+    if (!inventory_known)
+        UnsupportedPackageQuery(call, capability, std::string(method) + ": component inventory is unavailable");
+    const auto flags = PackageQueryFlags(call, context, raw_flags, read_flags, method, capability);
+    const auto matches =
+        MatchInstalledIntentComponents(call.vm, context, components, intent, call.arguments[1].ref, flags);
+    return MaterializeIntentMatches(call, context, components, matches, flags, info_field, info_type, make_info);
 }
 
 dx::VmValue QueryInstalledActivities(dx::IntrinsicContext& call, const Context& context, std::string_view method) {
@@ -1457,6 +1436,14 @@ dx::VmValue QueryIntentActivityOptions(dx::IntrinsicContext& call) {
 }
 }  // namespace
 
+std::vector<IntentComponentMatch> MatchInstalledServices(dx::IntrinsicContext& call, const Context& context,
+                                                         dx::VmObjectRef intent, dx::VmObjectRef resolved_type,
+                                                         std::int32_t raw_flags, std::string_view method) {
+    if (!context->service_inventory_known) UnsupportedLocalService(call.vm, "service inventory is unavailable");
+    const auto flags = PackageQueryFlags(call, context, raw_flags, kIntentFlags, method, "dexvm.service_resolution");
+    return MatchInstalledIntentComponents(call.vm, context, context->service_components, intent, resolved_type, flags);
+}
+
 Decl Declare_local_PackageService_Class(const Context& context) {
     auto builder = dx::IntrinsicClassBuilder::Class("Lorg/ogplay/framework/LocalPackageService;",
                                                     "Landroid/content/pm/IPackageManager$Stub;");
@@ -1606,39 +1593,38 @@ Decl Declare_local_PackageService_Class(const Context& context) {
             }
             return dx::VmValue::Ref(dx::VmObjectRef{});
         });
-    const auto query_service = [context](dx::IntrinsicContext& call, std::string_view method) -> dx::VmObjectRef {
+    const auto query_service = [context](dx::IntrinsicContext& call, std::string_view method) -> dx::VmValue {
         const auto intent = dx::IntrinsicCall(call).NonNullRef(0, "intent");
         const auto raw_flags = call.arguments[2].AsInt();
-        if (call.arguments[3].AsInt() != 0 || call.arguments[1].ref.IsValid())
-            UnsupportedLocalService(call.vm, "local service query requires current user and no resolved type");
+        if (call.arguments[3].AsInt() != 0)
+            UnsupportedLocalService(call.vm, "local service query requires current user");
         if (const auto* service = MatchGooglePlayService(call.vm, intent); service && context->google_play) {
             const auto component =
                 CallAndroidMethod(call.vm, intent, "getComponent", "()Landroid/content/ComponentName;").ref;
             // These service filters do not declare CATEGORY_DEFAULT.
-            if (!component.IsValid() && (raw_flags & kMatchDefaultOnly)) return dx::VmObjectRef{};
-            return MakeGooglePlayResolveInfo(call, context, service->name, false, service->package);
+            if (!component.IsValid() && (raw_flags & kMatchDefaultOnly))
+                return MakeComponentQueryList(call, dx::VmObjectRef{});
+            return MakeComponentQueryList(
+                call, MakeGooglePlayResolveInfo(call, context, service->name, false, service->package));
         }
-        if (const auto result =
-                QueryExplicitComponent(call, context, intent, raw_flags, QueryServiceInfo, "dexvm.service_resolution"))
-            return *result;
-        const auto flags =
-            PackageQueryFlags(call, context, raw_flags, kIntentFlags, method, "dexvm.service_resolution");
-        RequireAbsentService(call, context, intent, [&](const auto& service, const auto& filter) {
-            return IsPackageComponentEnabled(context, service.name, service.enabled, flags) &&
-                   (!(flags & kMatchDefaultOnly) ||
-                    FilterContains(filter.categories, "android.intent.category.DEFAULT"));
-        });
-        return dx::VmObjectRef{};
+        return QueryInstalledIntentComponents(
+            call, context, context->service_components, context->service_inventory_known, QueryServiceInfo,
+            "serviceInfo", "Landroid/content/pm/ServiceInfo;", kIntentFlags, method, "dexvm.service_resolution",
+            [&](const auto& service, dx::VmObjectRef app, std::int32_t flags) {
+                return MakeServiceInfo(call, context, service, (flags & kGetMetaData) != 0, app);
+            });
     };
-    builder.VirtualMethod("queryIntentServices", "(Landroid/content/Intent;Ljava/lang/String;II)Ljava/util/List;",
-                          [query_service](dx::IntrinsicContext& call) {
-                              return MakeComponentQueryList(call, query_service(call, "queryIntentServices"));
-                          });
-    builder.VirtualMethod("resolveService",
-                          "(Landroid/content/Intent;Ljava/lang/String;II)Landroid/content/pm/ResolveInfo;",
-                          [query_service](dx::IntrinsicContext& call) {
-                              return dx::VmValue::Ref(query_service(call, "resolveService"));
-                          });
+    builder.VirtualMethod(
+        "queryIntentServices", "(Landroid/content/Intent;Ljava/lang/String;II)Ljava/util/List;",
+        [query_service](dx::IntrinsicContext& call) { return query_service(call, "queryIntentServices"); });
+    builder.VirtualMethod(
+        "resolveService", "(Landroid/content/Intent;Ljava/lang/String;II)Landroid/content/pm/ResolveInfo;",
+        [query_service](dx::IntrinsicContext& call) {
+            const auto list = query_service(call, "resolveService").ref;
+            const auto root = call.vm.ProtectReferences(std::array{list});
+            if (!CallAndroidMethod(call.vm, list, "size", "()I").AsInt()) return dx::VmValue::Ref(dx::VmObjectRef{});
+            return CallAndroidMethod(call.vm, list, "get", "(I)Ljava/lang/Object;", {dx::VmValue::Int(0)});
+        });
     for (
         const auto& [name, descriptor] : std::array{
             std::pair{"installPackage",

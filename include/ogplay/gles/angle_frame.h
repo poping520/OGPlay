@@ -315,7 +315,7 @@ public:
     [[nodiscard]] std::vector<float> GetFloats(std::uint32_t parameter,
                                                std::size_t count);
     [[nodiscard]] std::string GetString(std::uint32_t parameter);
-    [[nodiscard]] std::uint32_t GetError() noexcept;
+    [[nodiscard]] std::uint32_t GetError();
     void DrawArrays(std::uint32_t mode, std::int32_t first,
                     std::int32_t count);
     void DrawElements(std::uint32_t mode, std::int32_t count,

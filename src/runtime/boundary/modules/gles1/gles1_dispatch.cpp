@@ -554,11 +554,11 @@ std::int32_t ScaleAndroidBoundaryViewportComponent(
     return static_cast<std::int32_t>(scaled);
 }
 
-void BindAndroidBoundaryGles1Core(
-    gles::GlesDispatchTable& dispatch, AndroidBoundaryGles1State& state,
-    memory::AddressSpace& address_space, const std::uint32_t supersample_factor,
-    AndroidBoundaryFrameResolver require_frame) {
-    if (supersample_factor == 0 || !require_frame) {
+void BindAndroidBoundaryGles1Core(gles::GlesDispatchTable& dispatch, AndroidBoundaryGles1State& state,
+                                  memory::AddressSpace& address_space, const std::uint32_t supersample_factor,
+                                  AndroidBoundaryFrameResolver require_frame,
+                                  AndroidBoundaryCurrentFrameResolver current_frame) {
+    if (supersample_factor == 0 || !require_frame || !current_frame) {
         throw std::invalid_argument("GLES1 boundary binding is incomplete");
     }
     BindAndroidBoundaryGles1FixedState(
@@ -758,17 +758,16 @@ void BindAndroidBoundaryGles1Core(
             require_frame("glFrontFace").FrontFace(arguments[0]);
             return 0U;
         });
-    dispatch.Bind(
-        "glGetError",
-        [&state, require_frame](const std::span<const std::uint32_t>,
-                        const std::uint64_t) {
-            // Guest-invalid enums latch into the shared per-context error
-            // slot; drain it before the backend flag just like a driver
-            // reports its own accumulated errors.
-            const auto latched = state.TakeGuestError();
-            if (latched != 0U) return latched;
-            return require_frame("glGetError").GetError();
-        });
+    dispatch.Bind("glGetError", [&state, current_frame](const std::span<const std::uint32_t>, const std::uint64_t) {
+        auto* frame = current_frame("glGetError");
+        if (frame == nullptr) return 0U;
+        // Guest-invalid enums latch into the shared per-context error
+        // slot; drain it before the backend flag just like a driver
+        // reports its own accumulated errors.
+        const auto latched = state.TakeGuestError();
+        if (latched != 0U) return latched;
+        return frame->GetError();
+    });
     dispatch.Bind(
         "glHint",
         [&state, require_frame](

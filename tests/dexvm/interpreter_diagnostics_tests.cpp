@@ -29,6 +29,7 @@
 
 #include "ogplay/base/capability_ledger.h"
 #include "ogplay/base/text.h"
+#include "ogplay/memory/address_space.h"
 #include "ogplay/hal/clock.h"
 #include "ogplay/runtime/dexvm/access_flags.h"
 #include "ogplay/runtime/dexvm/class_linker.h"
@@ -76,6 +77,100 @@ IntrinsicClassDecl DiagnosticSystemPropertiesOverlay() {
 }
 
 } // namespace
+
+TEST_CASE("dexvm intrinsic MemoryFault diagnostics preserve exceptions and record only the innermost escape") {
+    WithEachBackend([](InterpreterConfig config) {
+        ogplay::memory::AddressSpace memory;
+        const auto read_unmapped = [&]() -> VmValue {
+            std::array<std::byte, 4> bytes{};
+            memory.Read(ogplay::memory::GuestAddress{0x13}, bytes, 0);
+            return VmValue::Int(0);
+        };
+        enum class Mode { direct, caught, nested } mode = Mode::direct;
+        auto builder = IntrinsicClassBuilder::Class("Ldiagnostics/Host;");
+        builder.StaticMethod(
+            "inner", "()I", [&](IntrinsicContext&) { return read_unmapped(); }, kAccPublic | kAccNative);
+        builder.StaticMethod(
+            "capture", "()I",
+            [&](IntrinsicContext& call) -> VmValue {
+                if (mode == Mode::caught) {
+                    try {
+                        return read_unmapped();
+                    } catch (const ogplay::memory::MemoryFault&) {
+                        return VmValue::Int(7);
+                    }
+                }
+                if (mode == Mode::nested) {
+                    const auto type = call.vm.Linker().ResolveDescriptor("Ldiagnostics/Host;");
+                    const auto method = call.vm.Linker().FindDirectMethod(type, "inner", "()I");
+                    REQUIRE(method);
+                    return call.vm.Call(*method, {}).value;
+                }
+                return read_unmapped();
+            },
+            kAccPublic | kAccNative);
+        ogplay::base::Logger logger;
+        Vm vm(config, JavaObjectModelConfig{}, {std::move(builder).Build()});
+        vm.interpreter.SetLogger(&logger);
+        const auto field = [](const ogplay::base::LogRecord& record,
+                              std::string_view key) -> const ogplay::base::FieldValue& {
+            const auto found = std::find_if(record.fields.begin(), record.fields.end(),
+                                            [&](const auto& value) { return value.key == key; });
+            REQUIRE(found != record.fields.end());
+            return found->value;
+        };
+        const auto fault = [&](bool deep = false) {
+            try {
+                if (deep)
+                    static_cast<void>(vm.CallStatic("LDiagnosticsProbe;", "captureDeep", "(I)I", {VmValue::Int(70)}));
+                else
+                    static_cast<void>(vm.CallStatic("LDiagnosticsProbe;", "captureOuter", "()I"));
+                FAIL("intrinsic must preserve the MemoryFault");
+            } catch (const ogplay::memory::MemoryFault& error) {
+                CHECK(error.Address() == ogplay::memory::GuestAddress{0x13});
+                CHECK(error.Access() == ogplay::memory::AccessType::read);
+                CHECK(error.Reason() == ogplay::memory::FaultReason::unmapped);
+                CHECK(error.ThreadId() == 0);
+                CHECK(std::string(error.what()) == "guest memory is unmapped");
+            }
+        };
+        fault();
+        auto logs = logger.Snapshot(ogplay::base::LogLevel::error, "runtime.dexvm.intrinsic_fault");
+        REQUIRE(logs.size() == 1);
+        CHECK(std::get<std::string>(field(logs[0], "class")) == "Ldiagnostics/Host;");
+        CHECK(std::get<std::string>(field(logs[0], "method")) == "capture");
+        CHECK(std::get<std::string>(field(logs[0], "descriptor")) == "()I");
+        CHECK(std::get<std::string>(field(logs[0], "address")) == "0x00000013");
+        CHECK(std::get<std::string>(field(logs[0], "access")) == "read");
+        CHECK(std::get<std::string>(field(logs[0], "reason")) == "unmapped");
+        CHECK(std::get<std::uint64_t>(field(logs[0], "thread_id")) == 0);
+        CHECK(std::get<std::string>(field(logs[0], "access_origin")) == "host");
+        CHECK(std::get<std::uint64_t>(field(logs[0], "context_token")) == vm.interpreter.CurrentContextToken());
+        const auto stack = std::get<std::string>(field(logs[0], "java_stack"));
+        CHECK(stack.find("#0 at Ldiagnostics/Host;->capture()I (intrinsic)") != std::string::npos);
+        CHECK(stack.find("#1 at LDiagnosticsProbe;->capture()I") != std::string::npos);
+        CHECK(stack.find("#2 at LDiagnosticsProbe;->captureOuter()I") != std::string::npos);
+        mode = Mode::caught;
+        ExpectInt(vm.CallStatic("LDiagnosticsProbe;", "captureOuter", "()I"), 7);
+        CHECK(logger.Snapshot(ogplay::base::LogLevel::error, "runtime.dexvm.intrinsic_fault").size() == 1);
+        mode = Mode::nested;
+        fault();
+        logs = logger.Snapshot(ogplay::base::LogLevel::error, "runtime.dexvm.intrinsic_fault");
+        REQUIRE(logs.size() == 2);
+        CHECK(std::get<std::string>(field(logs[1], "method")) == "inner");
+        CHECK(std::get<std::string>(field(logs[1], "java_stack"))
+                  .find("#0 at Ldiagnostics/Host;->inner()I (intrinsic)") != std::string::npos);
+        // The previous unwind and normal return must not suppress a later independent fault.
+        mode = Mode::direct;
+        fault(true);
+        logs = logger.Snapshot(ogplay::base::LogLevel::error, "runtime.dexvm.intrinsic_fault");
+        REQUIRE(logs.size() == 3);
+        const auto bounded = std::get<std::string>(field(logs[2], "java_stack"));
+        CHECK(bounded.find("#63 at ") != std::string::npos);
+        CHECK(bounded.find("#64 at ") == std::string::npos);
+        CHECK(bounded.find("outer frames omitted") != std::string::npos);
+    });
+}
 
 TEST_CASE("dexvm diagnostics stay disabled unless explicitly configured") {
     WithEachBackend([](InterpreterConfig config) {

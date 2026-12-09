@@ -43,6 +43,35 @@
 
 using namespace ogplay::test::android_boundary;
 
+TEST_CASE("GLES1 no-context glGetError leaves managed ownership and the guest latch untouched") {
+    if (!ogplay::gles::IsNativeAngleEglAvailable()) return;
+    BoundaryFixture fixture;
+    fixture.boundary.OpenManagedSurface();
+    static_cast<void>(fixture.Call("libGLESv1_CM.so", "glEnable", {0xDEADU}));
+    SUBCASE("unowned managed frame") {
+        fixture.boundary.ReleaseManagedSurfaceFromCallingThread();
+    }
+    SUBCASE("managed frame owned by another thread") {}
+    std::exception_ptr failure;
+    std::thread worker([&] {
+        try {
+            CHECK(fixture.Call("libGLESv1_CM.so", "glGetError") == 0U);
+            CHECK(FastBoundaryCall(fixture, "libGLESv1_CM.so", "glGetError", {}, 2U) == 0U);
+            CHECK(fixture.boundary.InvokeManagedGles(ogplay::gles::GlesApi::gles1, "glGetError", {}, 2U) == 0U);
+            CHECK(fixture.Call("libGLESv1_CM.so", "glGetString", {0x1F02U}) == 0U);
+        } catch (...) {
+            failure = std::current_exception();
+        }
+    });
+    worker.join();
+    REQUIRE(failure == nullptr);
+    CHECK(fixture.logger.Snapshot(ogplay::base::LogLevel::warn, "runtime.gles.no_context").size() == 1);
+    fixture.boundary.BindManagedSurfaceOnCallingThread();
+    CHECK(fixture.Call("libGLESv1_CM.so", "glGetError") == 0x0500U);
+    CHECK(fixture.Call("libGLESv1_CM.so", "glGetError") == 0U);
+    fixture.boundary.CloseManagedSurface();
+}
+
 TEST_CASE("Android GLES1 publishes and directly binds KitKat Bounds wrappers") {
     BoundaryFixture fixture;
     static constexpr std::array<std::string_view, 7> bounds{
@@ -214,8 +243,6 @@ TEST_CASE("Android boundary publishes GLES1 core without silent handlers") {
         std::pair<std::string_view, std::array<std::uint32_t, 4>>{
             "glFrontFace", {0x0901U}},
         std::pair<std::string_view, std::array<std::uint32_t, 4>>{
-            "glGetError", {}},
-        std::pair<std::string_view, std::array<std::uint32_t, 4>>{
             "glHint", {0x8192U, 0x1100U}},
         std::pair<std::string_view, std::array<std::uint32_t, 4>>{
             "glLineWidth", {std::bit_cast<std::uint32_t>(1.0F)}},
@@ -248,6 +275,7 @@ TEST_CASE("Android boundary publishes GLES1 core without silent handlers") {
             fixture.Call("libGLESv1_CM.so", symbol, arguments),
             expected.c_str(), std::runtime_error);
     }
+    CHECK(fixture.Call("libGLESv1_CM.so", "glGetError") == 0U);
     const std::array matrix_calls{
         std::pair<std::string_view, std::array<std::uint32_t, 4>>{
             "glMatrixMode", {ogplay::runtime::detail::kGles1Modelview}},

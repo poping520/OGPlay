@@ -93,9 +93,10 @@ void CheckExplicitResolveInfo(AndroidValueVm& f, const VmObjectRef result, const
 
 }  // namespace
 
-TEST_CASE("DVM-112 resolveService distinguishes absent candidates from unsupported queries") {
+TEST_CASE("DVM-112 resolveService matches and sorts current-package service filters") {
     for (const auto backend : ogplay::test::InterpreterBackends()) {
         AndroidValueVm f(backend);
+        f.context->package_name = "example";
         const auto base = f.New("Landroid/content/Context;");
         const auto manager = f.On(base, "getPackageManager", "()Landroid/content/pm/PackageManager;").ref;
         const auto intent = f.New("Landroid/content/Intent;", "(Ljava/lang/String;)V",
@@ -118,70 +119,113 @@ TEST_CASE("DVM-112 resolveService distinguishes absent candidates from unsupport
             return f.OnOutcome(manager, "queryIntentServices", "(Landroid/content/Intent;I)Ljava/util/List;",
                                {VmValue::Ref(value), VmValue::Int(flags)});
         };
+        const auto ref_field = [&](VmObjectRef object, const char* name, const char* type) {
+            const auto field = f.linker.FindFieldRecursive(f.model.ObjectClass(object), name, type);
+            REQUIRE(field);
+            return VmObjectRef{
+                static_cast<std::uint32_t>(f.model.InstanceSlots(object)[f.linker.Field(*field).slot].bits)};
+        };
+        const auto int_field = [&](VmObjectRef object, const char* name) {
+            const auto field = f.linker.FindFieldRecursive(f.model.ObjectClass(object), name, "I");
+            REQUIRE(field);
+            return static_cast<int>(f.model.InstanceSlots(object)[f.linker.Field(*field).slot].bits);
+        };
+        const auto service_name = [&](VmObjectRef result) {
+            return f.vm.StringUtf8(ref_field(ref_field(result, "serviceInfo", "Landroid/content/pm/ServiceInfo;"),
+                                             "name", "Ljava/lang/String;"));
+        };
         fail(query_all(VmObjectRef{}), "Ljava/lang/NullPointerException;");
         fail(query(VmObjectRef{}), "Ljava/lang/NullPointerException;");
         fail(query(intent));  // Missing inventory is not an empty installed-service list.
         f.context->service_inventory_known = true;
         absent();
-        const auto services = query_all(intent, 0x40);
-        REQUIRE_FALSE(services.exception.IsValid());
-        CHECK(f.On(services.value.ref, "size", "()I").AsInt() == 0);
-        CHECK(QueryListSize(f, query_all(intent, 1)) == 0);
-        const auto filtered = query(intent, 0x40);
-        REQUIRE_FALSE(filtered.exception.IsValid());
-        CHECK_FALSE(filtered.value.ref.IsValid());
+        CHECK(QueryListSize(f, query_all(intent, 0x40)) == 0);
         f.context->service_components = {
             {"example.Plain", true, {}},
             {"example.Other", true, {{{"example.OTHER"}, {}, false}}},
             {"example.Disabled", false, {{{"example.SERVICE"}, {}, false}}},
         };
         absent();
-        CHECK(f.ledger.Unimplemented().size() == 1);
-        CHECK(f.ledger.Unimplemented()[0].id == "dexvm.service_resolution");
-        CHECK(f.ledger.Unimplemented()[0].count == 1);
         f.context->service_components.push_back(
             {"example.Candidate", true, {{{"example.SERVICE"}, {"example.EXTRA"}, false}}});
-        fail(query_all(intent));
-        fail(query(intent));        // An Intent without categories can match a filter with categories.
-        fail(query(intent, 0x40));  // Projection flags do not pretend a positive match is absent.
-        f.context->service_components.back().intent_filters[0].has_data = true;
-        fail(query(intent));  // Data constraints cannot be silently discarded.
+        // An Intent without categories matches a filter which declares categories.
+        const auto candidate = OnlyQueryResult(f, query_all(intent));
+        CHECK(service_name(candidate) == "example.Candidate");
+        CHECK_FALSE(ref_field(candidate, "filter", "Landroid/content/IntentFilter;").IsValid());
+        CHECK(QueryListSize(f, query_all(intent, kMatchDefaultOnly)) == 0);
+        auto& filter = f.context->service_components.back().intent_filters.front();
+        filter.has_data = true;
+        filter.data = {{.scheme = "content", .host = "example", .path_prefix = "/items/"}};
+        absent();  // No data cannot match a filter requiring content data.
+        filter.data.clear();
+        filter.has_data = false;
+        filter.priority = 7;
+        filter.icon = 123;
+        filter.label = std::string("Service label");
+        const auto with_filter = OnlyQueryResult(f, query_all(intent, 0x40));
+        const auto filter_root = f.vm.ProtectReferences(std::array{with_filter});
+        CHECK(int_field(with_filter, "priority") == 7);
+        CHECK(int_field(with_filter, "match") >= 0);
+        CHECK(int_field(with_filter, "icon") == 123);
+        CHECK(f.vm.StringUtf8(ref_field(with_filter, "nonLocalizedLabel", "Ljava/lang/CharSequence;")) ==
+              "Service label");
+        const auto resolved_filter = ref_field(with_filter, "filter", "Landroid/content/IntentFilter;");
+        REQUIRE(resolved_filter.IsValid());
+        CHECK(f.On(resolved_filter, "hasAction", "(Ljava/lang/String;)Z",
+                   {VmValue::Ref(f.vm.NewStringUtf8("example.SERVICE"))})
+                  .AsInt() == 1);
         f.context->application_enabled = false;
         absent();
         f.context->application_enabled = true;
-        f.context->service_components.clear();
-        for (const int flags : {1, 128, -1}) {
-            const auto result = query(intent, flags);
-            REQUIRE_FALSE(result.exception.IsValid());
-            CHECK_FALSE(result.value.ref.IsValid());
-        }
         const auto empty = f.New("Landroid/content/Intent;");
-        fail(query(empty));
+        CHECK(QueryListSize(f, query_all(empty)) == 0);
+        f.On(intent, "addCategory", "(Ljava/lang/String;)Landroid/content/Intent;",
+             {VmValue::Ref(f.vm.NewStringUtf8("example.EXTRA"))});
+        CHECK(QueryListSize(f, query_all(intent)) == 1);
+        f.On(intent, "addCategory", "(Ljava/lang/String;)Landroid/content/Intent;",
+             {VmValue::Ref(f.vm.NewStringUtf8("example.MISSING"))});
+        absent();
+        f.On(intent, "removeCategory", "(Ljava/lang/String;)V", {VmValue::Ref(f.vm.NewStringUtf8("example.MISSING"))});
+        f.On(intent, "removeCategory", "(Ljava/lang/String;)V", {VmValue::Ref(f.vm.NewStringUtf8("example.EXTRA"))});
+        // MIME/data are passed to the ROM matcher, including the resolved type.
+        filter.has_data = true;
+        filter.data = {{.mime_type = "image/*", .scheme = "content", .host = "example", .path_prefix = "/items/"}};
+        const auto uri = f.Static("Landroid/net/Uri;", "parse", "(Ljava/lang/String;)Landroid/net/Uri;",
+                                  {VmValue::Ref(f.vm.NewStringUtf8("content://example/items/1"))})
+                             .ref;
+        const auto uri_root = f.vm.ProtectReferences(std::array{uri});
+        f.On(intent, "setDataAndType", "(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/Intent;",
+             {VmValue::Ref(uri), VmValue::Ref(f.vm.NewStringUtf8("image/png"))});
+        CHECK(QueryListSize(f, query_all(intent)) == 1);
         f.On(intent, "setType", "(Ljava/lang/String;)Landroid/content/Intent;",
              {VmValue::Ref(f.vm.NewStringUtf8("text/plain"))});
-        fail(query(intent));
-        f.On(intent, "setType", "(Ljava/lang/String;)Landroid/content/Intent;", {VmValue::Ref(VmObjectRef{})});
-        f.On(intent, "addCategory", "(Ljava/lang/String;)Landroid/content/Intent;",
-             {VmValue::Ref(f.vm.NewStringUtf8("example.CATEGORY"))});
-        fail(query(intent));
-        f.On(intent, "removeCategory", "(Ljava/lang/String;)V", {VmValue::Ref(f.vm.NewStringUtf8("example.CATEGORY"))});
-        const auto uri = f.Static("Landroid/net/Uri;", "parse", "(Ljava/lang/String;)Landroid/net/Uri;",
-                                  {VmValue::Ref(f.vm.NewStringUtf8("content://example/value"))})
-                             .ref;
-        f.On(intent, "setData", "(Landroid/net/Uri;)Landroid/content/Intent;", {VmValue::Ref(uri)});
-        fail(query(intent));
-        f.On(intent, "setData", "(Landroid/net/Uri;)Landroid/content/Intent;", {VmValue::Ref(VmObjectRef{})});
-        f.On(intent, "setClassName", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",
-             {VmValue::Ref(f.vm.NewStringUtf8("example")), VmValue::Ref(f.vm.NewStringUtf8("example.Local"))});
-        fail(query(intent));
-        f.On(intent, "setComponent", "(Landroid/content/ComponentName;)Landroid/content/Intent;",
-             {VmValue::Ref(VmObjectRef{})});
-        static_cast<void>(f.vm.CollectGarbage());
         absent();
-        CHECK(std::ranges::any_of(f.ledger.Unimplemented(), [](const auto& hit) {
-            return hit.id == "dexvm.service_resolution" && hit.count == 10;
-        }));
-
+        f.On(intent, "setDataAndType", "(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/Intent;",
+             {VmValue::Ref(VmObjectRef{}), VmValue::Ref(VmObjectRef{})});
+        filter.has_data = false;
+        filter.data.clear();
+        // Duplicate filters/components keep the first matching filter; priority chooses the winner.
+        f.context->service_components.back().intent_filters.push_back({.actions = {"example.SERVICE"}, .priority = 99});
+        f.context->service_components.push_back({.name = "example.Remote",
+                                                 .intent_filters = {{.actions = {"example.SERVICE"},
+                                                                     .categories = {"android.intent.category.DEFAULT"},
+                                                                     .priority = 9}},
+                                                 .process_name = "example:clservice"});
+        f.context->service_components.push_back(
+            {.name = "example.Candidate", .intent_filters = {{.actions = {"example.SERVICE"}, .priority = 100}}});
+        CHECK(QueryListSize(f, query_all(intent)) == 2);
+        const auto implicit_resolved = query(intent);
+        REQUIRE_FALSE(implicit_resolved.exception.IsValid());
+        const auto implicit_resolved_root = f.vm.ProtectReferences(std::array{implicit_resolved.value.ref});
+        CHECK(service_name(implicit_resolved.value.ref) == "example.Remote");
+        const auto remote_info =
+            ref_field(implicit_resolved.value.ref, "serviceInfo", "Landroid/content/pm/ServiceInfo;");
+        CHECK(f.vm.StringUtf8(ref_field(remote_info, "processName", "Ljava/lang/String;")) == "example:clservice");
+        CHECK(service_name(OnlyQueryResult(f, query_all(intent, kMatchDefaultOnly))) == "example.Remote");
+        // Only missing inventory has been rejected; successful positive matches do not add ledger hits.
+        REQUIRE(f.ledger.Unimplemented().size() == 1);
+        CHECK(f.ledger.Unimplemented()[0].id == "dexvm.service_resolution");
+        CHECK(f.ledger.Unimplemented()[0].count == 1);
         f.context->package_name = "example";
         f.context->service_components = {{"example.Local", true, {}}, {"example.Disabled", false, {}}};
         SetIntentComponent(f, intent, "example", "example.Local");
@@ -1216,6 +1260,111 @@ TEST_CASE("ROM ActivityThread attaches to the local activity service and binds a
     CHECK(disconnected == 2);
     CHECK(f.context->rom_services.empty());
     unbind_service(observer);
+}
+
+TEST_CASE("ROM ActivityThread resolves implicit local services") {
+    int started = 0, bound = 0, connected = 0;
+    auto service = IntrinsicClassBuilder::Class("Ltest/ImplicitService;", "Landroid/app/Service;");
+    service.Constructor("()V", [](IntrinsicContext&) { return VmValue::Void(); });
+    const auto check_original_intent = [](IntrinsicContext& call) {
+        const auto intent = call.arguments[0].ref;
+        CHECK_FALSE(
+            android_intrinsics::CallAndroidMethod(call.vm, intent, "getComponent", "()Landroid/content/ComponentName;")
+                .ref.IsValid());
+        CHECK(call.vm.StringUtf8(
+                  android_intrinsics::CallAndroidMethod(call.vm, intent, "getAction", "()Ljava/lang/String;").ref) ==
+              "test.SERVICE");
+    };
+    service.OverrideMethod("onStartCommand", "(Landroid/content/Intent;II)I", [&](IntrinsicContext& call) {
+        check_original_intent(call);
+        ++started;
+        return VmValue::Int(2);
+    });
+    service.OverrideMethod("onBind", "(Landroid/content/Intent;)Landroid/os/IBinder;", [&](IntrinsicContext& call) {
+        check_original_intent(call);
+        ++bound;
+        return VmValue::Ref(android_intrinsics::NewPlatformObject(call.vm, "Landroid/os/Binder;", "()V", {}));
+    });
+    auto connection_class = IntrinsicClassBuilder::Class("Ltest/ImplicitConnection;", "Ljava/lang/Object;",
+                                                         {"Landroid/content/ServiceConnection;"});
+    connection_class.VirtualMethod(
+        "onServiceConnected", "(Landroid/content/ComponentName;Landroid/os/IBinder;)V", [&](IntrinsicContext& call) {
+            const auto name = android_intrinsics::CallAndroidMethod(call.vm, call.arguments[0].ref, "flattenToString",
+                                                                    "()Ljava/lang/String;")
+                                  .ref;
+            CHECK(call.vm.StringUtf8(name) == "test.application/test.ImplicitService");
+            CHECK(call.arguments[1].ref.IsValid());
+            ++connected;
+            return VmValue::Void();
+        });
+    connection_class.VirtualMethod("onServiceDisconnected", "(Landroid/content/ComponentName;)V",
+                                   [](IntrinsicContext&) { return VmValue::Void(); });
+    AndroidValueVm f(InterpreterBackend::threaded, {std::move(service).Build(), std::move(connection_class).Build()});
+    f.context->package_name = "test.application";
+    f.context->application_class_name = "android.app.Application";
+    f.context->package_resource_path = "/data/app/test.application-1.apk";
+    f.context->package_inventory_known = true;
+    f.context->service_inventory_known = true;
+    f.context->service_components = {
+        {.name = "test.ImplicitService", .intent_filters = {{.actions = {"test.SERVICE"}}}}};
+    const auto thread = f.New("Landroid/app/ActivityThread;");
+    const auto thread_root = f.vm.ProtectReferences(std::array{thread});
+    const auto attach = f.linker.FindDirectMethod(f.model.ObjectClass(thread), "attach", "(Z)V");
+    REQUIRE(attach);
+    const auto outcome = f.vm.Call(*attach, std::array{VmValue::Ref(thread), VmValue::Int(0)});
+    REQUIRE_MESSAGE(!outcome.exception.IsValid(), outcome.exception_message,
+                    f.vm.DescribeThrowableCauses(outcome.exception));
+    const auto dispatch = [&] {
+        const auto error = DispatchFixtureMessages(f.vm, *f.context);
+        REQUIRE_MESSAGE(!error.has_value(), error.value_or(""));
+    };
+    dispatch();
+    const auto application =
+        f.Static("Landroid/app/ActivityThread;", "currentApplication", "()Landroid/app/Application;").ref;
+    const auto intent =
+        f.New("Landroid/content/Intent;", "(Ljava/lang/String;)V", {VmValue::Ref(f.vm.NewStringUtf8("test.SERVICE"))});
+    const auto roots = f.vm.ProtectReferences(std::array{application, intent});
+    SUBCASE("implicit start dispatches onStartCommand and stop resolves the same component") {
+        const auto component = f.On(application, "startService",
+                                    "(Landroid/content/Intent;)Landroid/content/ComponentName;", {VmValue::Ref(intent)})
+                                   .ref;
+        REQUIRE(component.IsValid());
+        CHECK(f.vm.StringUtf8(f.On(component, "flattenToString", "()Ljava/lang/String;").ref) ==
+              "test.application/test.ImplicitService");
+        dispatch();
+        CHECK(started == 1);
+        CHECK(f.On(application, "stopService", "(Landroid/content/Intent;)Z", {VmValue::Ref(intent)}).AsInt() == 1);
+        dispatch();
+        CHECK(f.context->rom_services.empty());
+    }
+    SUBCASE("implicit start refuses a secondary process and records the rejection") {
+        f.context->service_components.front().process_name = "test.application:clservice";
+        CHECK_FALSE(f.On(application, "startService", "(Landroid/content/Intent;)Landroid/content/ComponentName;",
+                         {VmValue::Ref(intent)})
+                        .ref.IsValid());
+        dispatch();
+        CHECK(started == 0);
+        CHECK(f.context->rom_services.empty());
+        CHECK(std::ranges::any_of(f.ledger.Unimplemented(), [](const auto& hit) {
+            return hit.id == "dexvm.service_resolution" && hit.count == 1;
+        }));
+    }
+    SUBCASE("implicit bind preserves the component for pending and auto-create connections") {
+        const auto connection = f.vm.NewIntrinsicInstance("Ltest/ImplicitConnection;");
+        const auto connection_root = f.vm.ProtectReferences(std::array{connection});
+        for (const int flags : {0, 1}) {
+            CHECK(f.On(application, "bindService", "(Landroid/content/Intent;Landroid/content/ServiceConnection;I)Z",
+                       {VmValue::Ref(intent), VmValue::Ref(connection), VmValue::Int(flags)})
+                      .AsInt() == 1);
+            dispatch();
+        }
+        CHECK(bound == 1);
+        CHECK(connected == 1);
+        f.On(application, "unbindService", "(Landroid/content/ServiceConnection;)V", {VmValue::Ref(connection)});
+        dispatch();
+        CHECK(f.context->rom_services.empty());
+    }
+    CHECK_FALSE(f.On(intent, "getComponent", "()Landroid/content/ComponentName;").ref.IsValid());
 }
 
 TEST_CASE("Google Play billing services resolve bind and answer a signed-in store through Parcel") {

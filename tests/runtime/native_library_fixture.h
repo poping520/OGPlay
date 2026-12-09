@@ -43,7 +43,7 @@ void Put16(std::vector<std::byte>& bytes, const std::size_t offset, const std::u
 void Put32(std::vector<std::byte>& bytes, const std::size_t offset, const std::uint32_t value);
 
 [[nodiscard]] std::vector<std::byte> LibcElf();
-[[nodiscard]] std::vector<std::byte> NativeActivityElf();
+[[nodiscard]] std::vector<std::byte> NativeActivityElf(bool overwrite_callbacks = false);
 
 [[nodiscard]] std::uint32_t EnvironmentThunk(const std::string_view name);
 
@@ -145,7 +145,8 @@ struct OrchestratedApp final {
                              std::function<void()> pump_host_events = {}, Viewport viewport = {64, 36},
                              std::vector<std::string> gl_textures = {}, bool large_heap = false,
                              ogplay::runtime::dexvm::DexVmDiagnosticsConfig diagnostics = {},
-                             std::uint64_t maximum_ticks_per_call = UINT64_C(100000000));
+                             std::uint64_t maximum_ticks_per_call = UINT64_C(100000000),
+                             bool overwrite_native_activity_callbacks = false);
 
     void RunOnMainThread(const std::function<void()>& action);
     ogplay::runtime::dexvm::VmCallOutcome CallGuest(ogplay::runtime::dexvm::VmMethodId method,

@@ -53,8 +53,10 @@ TryTrace 只短锁复制有界记录，busy 不等待 graphics 线程。跨线�
   slow/fast/managed/proc 入口同时传递调用所属的错误给 FrameService 的计数与 trace；
   诊断不消费锁存，不将前次或其他调用的错误归属给本次成功调用。
   负 count/first/stride/imageSize 等为 INVALID_VALUE，不误归 INVALID_ENUM；内存、生命周期、
-  内部逻辑错误继续硬失败，不能全局吞 invalid_argument。无当前 AngleFrame 明确失败，
-  `glGetString` 依 API19 无 Context 语义返回 guest null；不借用其他线程帧或隐式绑定。
+  内部逻辑错误继续硬失败，不能全局吞 invalid_argument。无当前 AngleFrame 明确失败；
+  `glGetString` 依 API19 无 Context 语义返回 guest null，GLES1/2 `glGetError` 返回 GL_NO_ERROR，
+  不取锁存的错误；这两个查询不隐式绑定，每宿主线程仅记录一次无 Context 警告。
+  托管 frame 只对 owner 线程可见，非 owner 的普通操作明确失败；无主时普通操作沿 RequireFrame 隐式绑定。
   已登记 current 与实际 ANGLE Context 不一致仍明确失败，GLES1/2 与 managed/fast/slow 共用此规则。
 - 同一 Context 的 GLES1/2 共用 buffer/texture、pack/unpack、active unit、framebuffer/
   renderbuffer、viewport/scissor、clear 与共有 capability；library origin 只决定 API 语义。

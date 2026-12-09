@@ -670,6 +670,7 @@ public:
             return WriteQueryString(args[0], GuestGlString(RequireFrame(frame, symbol), args[0], gl_identity_), tid);
         }
         if (function_id == Id(Gles2Function::get_error)) {
+            if (frame == nullptr) return 0U;
             if (const auto error = context_.Shared().TakeGuestError();
                 error != 0U) {
                 return error;

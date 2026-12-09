@@ -1,6 +1,11 @@
 #pragma once
 
 #include <cstdint>
+#include <exception>
+#include <string>
+#include <vector>
+
+#include "ogplay/base/logger.h"
 #include <optional>
 #include <thread>
 
@@ -9,6 +14,14 @@ class Logger;
 }
 
 namespace ogplay::frontend {
+
+struct RunFaultDescription final {
+    std::string message;
+    std::vector<base::LogField> fields;
+};
+
+// Preserve ordinary messages; expose MemoryFault facts without changing the exception.
+[[nodiscard]] RunFaultDescription DescribeRunFault(const std::exception& error);
 
 inline constexpr int kRunApkStartupFailureExitCode = 1;
 

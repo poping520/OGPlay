@@ -1,6 +1,6 @@
 # 当前状态
 
-更新：2026-12-08。
+更新：2026-12-09。
 
 本文件是项目当前状态的快照：只写“现在怎样”，不写过程。修改时覆盖对应行，不追加流水；
 跨会话在办事项写入任务单，完成后的过程、验证明细及证据留在提交说明中。能力见 [capabilities.toml](../../capabilities.toml)，
@@ -29,6 +29,7 @@ Linux 第一阶段已构建 release CLI 与 dev 单元测试，HAL、WebView pro
 
 | 游戏 | 平台 | 到达点 | 阻塞 / 待办 | 任务 |
 | --- | --- | --- | --- | --- |
+| Oceanhorn 1.0（com.FDGEntertainment.Oceanhorn.gp） | macOS | 启动链依次修复：本包 Service 隐式解析与 AMS start/stop/bind 接入 ROM IntentFilter 共用匹配器；无 Context 的 GLES1/2 glGetError 按 API19 返回 GL_NO_ERROR，托管 frame 不再跨线程借用；宿主侧 MemoryFault 报告地址、访问类型及 intrinsic Java 栈；NativeActivity 生命周期按 API19 从内嵌回调表分派，guest 改写 callbacks 指针不影响分派，替换表项仍生效、null 项为 no-op。改动行格式化、dev 测试与 Release CLI 构建通过；threaded NativeActivity 测试族 8 用例/104 断言通过（6 个进程用例，2 个 standalone runner 仅环境检查）。原 APK 独立克隆沙盒单次约 60.69 秒呈现 2,492 帧，MCP shutdown 后 end=closed、退出 0，原 onResumeNative 读 0x13 的 MemoryFault 与两条收尾错误均未再现 | 本次未触发新终止首错（error/exit_error 均为 null）；进程账本仍有 syscall.mremap 15 次，仅记录。画面交互、声音、长时与跨平台未验，仅 reached-fault；证据 `.local/oceanhorn-native-callbacks-fix/` | — |
 | Xenowerk 1.6.1（com.pixelbite.mutant） | macOS | API19–23 系统库文件别名 libGLESv3.so→libGLESv2.so 屏蔽 APK 空桩，原 `libgame.so+0x686cf6` 启动 fault 消失（证据 `.local/mutant-analysis-20261208-glesv3-alias/`）。clock_getres(264) 与 clock_gettime(263) 共用 API19 时钟分类，MONOTONIC 分辨率如实报 1 ns；run-apk 与 Dashboard 显示两份未实现账本。时钟/进程账本/Dashboard 定向验证通过。Release 原 APK 独立克隆沙盒主菜单 35.285 秒呈现 2,116 帧、59.969 FPS（原基线 0.057，诊断 APK 59.935）；SIGINT 正常退出 0、总呈现 2,411 帧，process 账本仅 syscall.mremap 1 次，无 syscall.clock_getres | 下一异常仍为内购 beginRequestOffers→queryProductDetailsAsync 的 IllegalArgumentException: unknown Unsafe field offset，游戏已捕获；本次无新终止首错，仅主菜单 reached-fault/性能证据，游戏内交互、长时及跨平台未验。证据 `.local/mutant-analysis-20261209-clock-getres/` | — |
 | RiddleWatch 1.02（com.clearbluecommunications.riddlewatch） | macOS | soinfo 普通 ELF 引用映像原表，SHN_ABS 在查找/重定位/dladdr 与 API19 一致加 load_bias。Release 独立空沙盒约 93.7 秒、10,677 帧，进入时钟主界面，MCP shutdown 退出 0，原 Il2CPP 加载弹框与符号表 LinkError 消失 | 下一异常为 ReflectionHelper 反射 `setStatusBarColor(I)V` 的 NoSuchMethodError（Unity 已捕获）；未触发新终止首错，仅 reached-fault。交互、声音、长时及跨平台未验；证据 `.local/riddlewatch-soinfo-fix/`、`.local/riddlewatch-shn-abs/` | — |
 | Slide and Fly 6.54（com.lsgvgames.slideandfly） | macOS | 封存 APK 连续 classesN.dex 按应用组预登记；threaded 定向回归通过。Release 临时沙盒单次加载 3 个 DEX，原 FirebaseInitProvider ClassNotFoundException 消失，120 帧、end=closed、退出 0 | 本轮未触发下一阻断首错（error/exit_error 均为空）；有已捕获的 GMS 可选模块加载失败，画面/交互与长时未验，仅 reached-fault；证据 `.local/slideandfly-multidex/` | — |

@@ -1,11 +1,39 @@
 #include <doctest/doctest.h>
 
 #include <cstdint>
+#include <algorithm>
+#include "ogplay/memory/address_space.h"
 #include <optional>
 #include <thread>
 
 #include "ogplay/base/logger.h"
 #include "ogplay/frontend/run_apk_progress.h"
+
+TEST_CASE("run-apk fault descriptions preserve MemoryFault facts and ordinary messages") {
+    using namespace ogplay::frontend;
+    using namespace ogplay::memory;
+    const MemoryFault host_fault(GuestAddress{0x13}, AccessType::read, FaultReason::unmapped, 0);
+    const auto host = DescribeRunFault(host_fault);
+    CHECK(host.message == "guest memory is unmapped: read 0x00000013 (host access)");
+    CHECK(std::string(host_fault.what()) == "guest memory is unmapped");
+    const auto field = [&](std::string_view key) -> const ogplay::base::FieldValue& {
+        const auto found =
+            std::find_if(host.fields.begin(), host.fields.end(), [&](const auto& value) { return value.key == key; });
+        REQUIRE(found != host.fields.end());
+        return found->value;
+    };
+    CHECK(std::get<std::string>(field("address")) == "0x00000013");
+    CHECK(std::get<std::string>(field("access")) == "read");
+    CHECK(std::get<std::string>(field("reason")) == "unmapped");
+    CHECK(std::get<std::uint64_t>(field("thread_id")) == 0);
+    CHECK(std::get<std::string>(field("access_origin")) == "host");
+    const MemoryFault guest_fault(GuestAddress{0xabcdef12}, AccessType::write, FaultReason::permission_denied, 42);
+    CHECK(DescribeRunFault(guest_fault).message ==
+          "guest memory permission denied: write 0xabcdef12 (guest thread 42)");
+    const std::runtime_error ordinary("unchanged failure");
+    CHECK(DescribeRunFault(ordinary).message == ordinary.what());
+    CHECK(DescribeRunFault(ordinary).fields.empty());
+}
 
 TEST_CASE("run-apk exit status preserves guest codes and rejects zero-present startup") {
     using namespace ogplay::frontend;

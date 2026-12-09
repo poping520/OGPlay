@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <chrono>
 #include <deque>
+#include <exception>
+#include <iomanip>
+#include <sstream>
 #include <limits>
 #include <new>
 #include <optional>
@@ -11,6 +14,7 @@
 
 #include "interpreter_internal.h"
 #include "ogplay/runtime/dexvm/nio_buffer_access.h"
+#include "ogplay/memory/address_space.h"
 
 #include "ogplay/runtime/dexvm/access_flags.h"
 #include "ogplay/base/encoding.h"
@@ -84,6 +88,23 @@ void Interpreter::RequireImplementedField(const VmFieldId field, const GapSurvey
 // ---- Impl helpers ----------------------------------------------------------
 
 namespace {
+// Retain exception identities only while a host thread is inside nested intrinsic handlers.
+// This suppresses outer rethrows while allowing a later independent failure to be reported.
+struct IntrinsicFaultLogState final {
+    std::size_t depth{};
+    std::vector<std::exception_ptr> logged;
+};
+
+thread_local IntrinsicFaultLogState t_intrinsic_fault_log;
+
+struct IntrinsicFaultLogScope final {
+    IntrinsicFaultLogScope() noexcept { ++t_intrinsic_fault_log.depth; }
+
+    ~IntrinsicFaultLogScope() {
+        if (--t_intrinsic_fault_log.depth == 0) t_intrinsic_fault_log.logged.clear();
+    }
+};
+
 constexpr std::size_t kMaximumFatalStackFrames = 64U;
 constexpr std::string_view kGuestStackHeader = "\nDexVM guest stack (innermost first):";
 
@@ -176,6 +197,24 @@ void AppendFaultInstruction(std::string& rendered, const Frame& frame) {
     if (frames.size() > shown) {
         rendered += "\n  ... " + std::to_string(frames.size() - shown) + " outer frames omitted";
     }
+    return rendered;
+}
+
+[[nodiscard]] std::string RenderIntrinsicFaultStack(const DexClassLinker& linker,
+                                                    const InterpreterExecutionState& execution,
+                                                    const VmMethodId intrinsic_id, const std::string& intrinsic) {
+    std::string rendered = std::string(kGuestStackHeader) + "\n  #0 at " + intrinsic + " (intrinsic)";
+    std::size_t shown = 1;
+    auto frame = execution.frames.rbegin();
+    // Native methods invoked via Interpreter::Call already have an explicit native frame.
+    if (frame != execution.frames.rend() && frame->method->id == intrinsic_id) ++frame;
+    const auto remaining = static_cast<std::size_t>(std::distance(frame, execution.frames.rend()));
+    for (; frame != execution.frames.rend() && shown < kMaximumFatalStackFrames; ++frame, ++shown) {
+        const auto& method = *frame->method;
+        rendered += "\n  #" + std::to_string(shown) + " at " + linker.Class(method.owner).descriptor + "->" +
+                    method.name + method.descriptor + " (dex_pc=" + std::to_string(frame->pc) + ")";
+    }
+    if (remaining + 1 > shown) rendered += "\n  ... " + std::to_string(remaining + 1 - shown) + " outer frames omitted";
     return rendered;
 }
 
@@ -611,7 +650,39 @@ VmValue Interpreter::Impl::InvokeIntrinsic(const LinkedMethod& method, const VmO
     ++stats.intrinsic_calls;
     IntrinsicContext context{*owner, receiver, arguments};
     [[maybe_unused]] const auto roots = owner->ProtectIntrinsicCall(receiver, arguments);
-    auto result = handler(context);
+    VmValue result;
+    const IntrinsicFaultLogScope fault_log_scope;
+    try {
+        result = handler(context);
+    } catch (const memory::MemoryFault& fault) {
+        // Diagnostic failures must not change the original MemoryFault or its EFAULT semantics.
+        try {
+            const auto exception = std::current_exception();
+            auto& logged = t_intrinsic_fault_log.logged;
+            if (logger != nullptr && std::find(logged.begin(), logged.end(), exception) == logged.end()) {
+                logged.push_back(exception);
+                std::ostringstream address;
+                address << "0x" << std::hex << std::setw(8) << std::setfill('0') << fault.Address().Value();
+                const auto declaring = linker->Class(owner_id).descriptor;
+                logger->Write(base::LogLevel::error, "runtime.dexvm.intrinsic_fault",
+                              "MemoryFault escaped intrinsic " + declaring + "." + name + descriptor, {},
+                              {{"class", declaring},
+                               {"method", name},
+                               {"descriptor", descriptor},
+                               {"address", address.str()},
+                               {"access", std::string(memory::ToString(fault.Access()))},
+                               {"reason", std::string(memory::ToString(fault.Reason()))},
+                               {"thread_id", fault.ThreadId()},
+                               {"access_origin", std::string(fault.ThreadId() == 0 ? "host" : "guest")},
+                               {"context_token", Execution().token},
+                               {"java_stack", RenderIntrinsicFaultStack(*linker, Execution(), method.id,
+                                                                        declaring + "->" + name + descriptor)}},
+                              {.mode = base::RateLimitMode::none});
+            }
+        } catch (...) { /* preserve the original fault even if diagnostics fail */
+        }
+        throw;
+    }
     // Native seams implemented on the host share the same owner-field
     // retirement as guest JNI. In particular, ROM finalizers may free a peer
     // without clearing their final long field themselves.

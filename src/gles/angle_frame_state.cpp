@@ -519,7 +519,10 @@ std::string AngleFrame::GetString(const std::uint32_t parameter) {
 #endif
 }
 
-std::uint32_t AngleFrame::GetError() noexcept {
+std::uint32_t AngleFrame::GetError() {
+    if (!IsCurrentOnCallingThread()) {
+        throw std::runtime_error("glGetError: ANGLE frame is not current on calling thread");
+    }
 #if OGPLAY_HAS_ANGLE
     return glGetError();
 #else

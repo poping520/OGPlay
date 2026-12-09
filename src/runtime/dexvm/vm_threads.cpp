@@ -1,3 +1,4 @@
+#include "ogplay/base/cpu_time.h"
 // Guest Java threads on real host threads (04 §3). Thread state transitions
 // follow AOSP vm/Thread.cpp: start publishes a running thread, interrupt
 // raises a flag and wakes a parked thread, teardown interrupts before it
@@ -164,14 +165,14 @@ public:
                     continue;
                 }
                 if (timeout_millis.has_value() || vm->HasExecutionDeadline(self)) {
-                    changed.wait_for(guard, std::chrono::milliseconds(2));
+                    base::OffCpuWait([&] { return changed.wait_for(guard, std::chrono::milliseconds(2)); });
                     if (timeout_millis.has_value()) {
                         guard.unlock();
                         static_cast<void>(monitors.TryAdvanceClockForTimedPark(self, deadline));
                         guard.lock();
                     }
                 } else {
-                    changed.wait(guard);
+                    base::OffCpuWait([&] { return changed.wait(guard); });
                 }
             }
         }
@@ -508,7 +509,7 @@ void VmThreadRuntime::Sleep(const std::int64_t timeout_millis) {
                 guard.lock();
                 continue;
             }
-            impl_->changed.wait_for(guard, std::chrono::milliseconds(2));
+            base::OffCpuWait([&] { return impl_->changed.wait_for(guard, std::chrono::milliseconds(2)); });
             {
                 guard.unlock();
                 static_cast<void>(monitors.TryAdvanceClockForTimedPark(self, deadline));
@@ -614,13 +615,15 @@ void VmThreadRuntime::Yield() {
         }
         const auto depth = lock.ReleaseForBlocking();
         std::unique_lock guard(impl_->mutex);
-        impl_->changed.wait(guard, [this, generation] {
-            return impl_->shutting_down || impl_->progress_generation != generation ||
-                   std::ranges::none_of(impl_->records, [](const auto& entry) {
-                       return entry.second->status == VmThreadStatus::created ||
-                              (entry.second->status == VmThreadStatus::running &&
-                               entry.second->wait_state == VmThreadWaitState::none);
-                   });
+        base::OffCpuWait([&] {
+            return impl_->changed.wait(guard, [this, generation] {
+                return impl_->shutting_down || impl_->progress_generation != generation ||
+                       std::ranges::none_of(impl_->records, [](const auto& entry) {
+                           return entry.second->status == VmThreadStatus::created ||
+                                  (entry.second->status == VmThreadStatus::running &&
+                                   entry.second->wait_state == VmThreadWaitState::none);
+                       });
+            });
         });
         guard.unlock();
         lock.ReacquireAfterBlocking(depth);
@@ -649,8 +652,10 @@ bool VmThreadRuntime::WaitForHostProgress(const std::chrono::milliseconds timeou
     };
     if (!runnable()) return true;
     const auto generation = impl_->progress_generation;
-    return impl_->changed.wait_for(guard, timeout, [this, generation, &runnable] {
-        return impl_->shutting_down || impl_->progress_generation != generation || !runnable();
+    return base::OffCpuWait([&] {
+        return impl_->changed.wait_for(guard, timeout, [this, generation, &runnable] {
+            return impl_->shutting_down || impl_->progress_generation != generation || !runnable();
+        });
     });
 }
 

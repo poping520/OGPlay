@@ -924,7 +924,22 @@ Decl Declare_android_os_SystemClock_Natives(const Context& context) {
     builder.StaticMethod(
         "elapsedRealtimeNanos", "()J",
         [context](dx::IntrinsicContext&) { return dx::VmValue::Long(context->uptime_nanos.load()); }, native_flags);
-    builder.StaticMethod("currentThreadTimeMillis", "()J", millis, native_flags);
+    const auto thread_time = [](dx::IntrinsicContext&) {
+        const auto account = base::CurrentCpuTimeAccount();
+        return account ? account->Sample().run_ns : 0U;
+    };
+    builder.StaticMethod(
+        "currentThreadTimeMillis", "()J",
+        [thread_time](dx::IntrinsicContext& call) {
+            return dx::VmValue::Long(static_cast<std::int64_t>(thread_time(call) / 1'000'000));
+        },
+        native_flags);
+    builder.StaticMethod(
+        "currentThreadTimeMicro", "()J",
+        [thread_time](dx::IntrinsicContext& call) {
+            return dx::VmValue::Long(static_cast<std::int64_t>(thread_time(call) / 1000));
+        },
+        native_flags);
     builder.StaticMethod(
         "setCurrentTimeMillis", "(J)Z", [](dx::IntrinsicContext&) { return dx::VmValue::Int(0); }, native_flags);
     return std::move(builder).Build();
@@ -1813,7 +1828,7 @@ Decl Declare_android_os_MessageQueue_Natives(const Context& context) {
                 });
             } else {
                 std::unique_lock lock(context->scheduler_mutex);
-                context->scheduler_changed.wait(lock, ready);
+                base::OffCpuWait([&] { return context->scheduler_changed.wait(lock, ready); });
             }
             bool stopped{};
             {
@@ -1823,7 +1838,9 @@ Decl Declare_android_os_MessageQueue_Natives(const Context& context) {
                 // A host stop claimed this idle main queue. Keep it parked until
                 // the teardown path closes the scheduler.
                 if (queue->context_token == 1U && context->process_stopping)
-                    context->scheduler_changed.wait(lock, [&] { return context->scheduler_shutdown; });
+                    base::OffCpuWait([&] {
+                        return context->scheduler_changed.wait(lock, [&] { return context->scheduler_shutdown; });
+                    });
                 stopped = context->scheduler_shutdown;
             }
             execution.ReacquireAfterBlocking(depth, observe_blocking);

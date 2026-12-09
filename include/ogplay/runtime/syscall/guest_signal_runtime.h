@@ -4,13 +4,19 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <utility>
 #include "ogplay/cpu/cpu.h"
 
 namespace ogplay::runtime {
 class A32SyscallDispatcher;
 class GuestThreadLifecycle;
+class GuestRealTimer;
 struct A32SyscallFrame;
 struct A32SyscallOutcome;
+
+struct GuestItimerValue final {
+    std::uint64_t interval_ns{}, value_ns{};
+};
 
 // Process-owned ARM signal state. Only the owning host thread may Deliver.
 // Sending a signal never reads or writes another thread's CPU.
@@ -19,6 +25,13 @@ public:
     GuestSignalRuntime(memory::AddressSpace&, GuestThreadLifecycle*, std::uint32_t process_id, std::uint32_t user_id);
     ~GuestSignalRuntime();
     void Bind(A32SyscallDispatcher&);
+    // Process-directed standard signal; privileged is SEND_SIG_PRIV (timer).
+    [[nodiscard]] std::int32_t SendProcess(const A32SyscallFrame&, std::uint32_t signal, bool privileged = false);
+    [[nodiscard]] GuestItimerValue SetRealTimer(GuestItimerValue, const A32SyscallFrame&);
+    [[nodiscard]] GuestItimerValue GetRealTimer() const;
+    void NotifyClockChanged();
+    void ShutdownTimers() noexcept;
+    [[nodiscard]] bool TimerWorkerRunning() const;
     void Deliver(cpu::Cpu&);
     [[nodiscard]] bool DeliverSynchronousSigill(cpu::Cpu&, memory::GuestAddress fault_address);
     // Requires a precise data fault; pc is the faulting instruction.
@@ -51,5 +64,23 @@ public:
 private:
     class Impl;
     std::shared_ptr<Impl> impl_;
+    std::shared_ptr<GuestRealTimer> timer_;
+};
+
+// Declare after Clock/lifecycle dependencies so constructor-failure unwinding
+// joins the helper before those dependencies retire. Shutdown is idempotent.
+class GuestSignalTimerScope final {
+public:
+    explicit GuestSignalTimerScope(std::shared_ptr<GuestSignalRuntime> runtime) : runtime_(std::move(runtime)) {}
+
+    ~GuestSignalTimerScope() {
+        if (runtime_) runtime_->ShutdownTimers();
+    }
+
+    GuestSignalTimerScope(const GuestSignalTimerScope&) = delete;
+    GuestSignalTimerScope& operator=(const GuestSignalTimerScope&) = delete;
+
+private:
+    std::shared_ptr<GuestSignalRuntime> runtime_;
 };
 } // namespace ogplay::runtime

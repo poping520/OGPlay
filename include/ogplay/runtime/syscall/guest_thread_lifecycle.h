@@ -1,10 +1,13 @@
 #pragma once
 
+#include "ogplay/base/cpu_time.h"
+
 #include <cstdint>
 #include <array>
 #include <functional>
 #include <string_view>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
@@ -27,6 +30,8 @@ enum class GuestThreadExitOrigin : std::uint8_t {
     signal_termination,
 };
 
+enum class GuestSignalSource : std::uint8_t { none, thread, kill, itimer };
+
 struct GuestThreadExitRequest final {
     GuestThreadExitOrigin origin{GuestThreadExitOrigin::host_request};
     std::uint64_t requesting_thread_id{};
@@ -35,6 +40,7 @@ struct GuestThreadExitRequest final {
     std::uint32_t link_register{};
     std::uint32_t signal_number{};
     std::uint64_t target_thread_id{};
+    GuestSignalSource signal_source{GuestSignalSource::none};
 
     bool operator==(const GuestThreadExitRequest&) const = default;
 };
@@ -58,6 +64,7 @@ struct GuestThreadRuntimeState final {
     GuestThreadStatus status{GuestThreadStatus::running};
     GuestThreadExitRequest exit_request{};
     GuestThreadAttributes attributes{};
+    std::shared_ptr<base::CpuTimeAccount> cpu_time{};
 
     bool operator==(const GuestThreadRuntimeState&) const = default;
 };
@@ -80,6 +87,15 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+// Shared with COARSE/PROF/VIRT clock resolution; the simulated API19 kernel is HZ=250.
+inline constexpr std::uint64_t kAndroidKernelHz = 250;
+inline constexpr std::uint64_t kAndroidTickNanos = 1'000'000'000 / kAndroidKernelHz;
+inline constexpr std::uint64_t kAndroidUserHz = 100;
+
+struct GuestCpuTicks final {
+    std::uint64_t user{}, system{};
+};
+
 class GuestThreadLifecycle final {
 public:
     GuestThreadLifecycle();
@@ -88,6 +104,11 @@ public:
     GuestThreadLifecycle& operator=(GuestThreadLifecycle&&) noexcept;
     GuestThreadLifecycle(const GuestThreadLifecycle&) = delete;
     GuestThreadLifecycle& operator=(const GuestThreadLifecycle&) = delete;
+
+    void SetCpuTimeClock(std::function<std::uint64_t()> now);
+    [[nodiscard]] std::shared_ptr<base::CpuTimeAccount> CpuTimeAccount(std::uint64_t thread_id) const;
+    [[nodiscard]] base::CpuTimeSnapshot CpuTime(std::optional<std::uint64_t> thread_id = {}) const;
+    [[nodiscard]] GuestCpuTicks CpuTicks(std::optional<std::uint64_t> thread_id = {}) const;
 
     void Register(std::uint64_t thread_id,
                   memory::GuestAddress thread_pointer =

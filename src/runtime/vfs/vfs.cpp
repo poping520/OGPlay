@@ -1,3 +1,4 @@
+#include "ogplay/base/cpu_time.h"
 #include "vfs_internal.h"
 
 #include <algorithm>
@@ -14,6 +15,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -814,8 +816,10 @@ std::uint64_t VirtualFileSystem::Impl::PipeReadinessGeneration() const {
 void VirtualFileSystem::Impl::WaitPipeReadiness(const std::uint64_t observed,
                                                 const std::chrono::nanoseconds timeout) const {
     std::unique_lock lock(pipe_readiness_->mutex);
-    pipe_readiness_->changed.wait_for(lock, timeout,
-                                      [this, observed] { return pipe_readiness_->generation != observed; });
+    base::OffCpuWait([&] {
+        return pipe_readiness_->changed.wait_for(lock, timeout,
+                                                 [this, observed] { return pipe_readiness_->generation != observed; });
+    });
 }
 
 void VirtualFileSystem::Impl::NotifyPipeReadiness() const {
@@ -1949,6 +1953,76 @@ VfsOpenStatus VirtualFileSystem::Impl::DescriptorStatus(const std::int32_t descr
     const auto open = FindDescriptor(descriptor);
     return {open->readable,   open->writable, open->append, open->non_blocking, static_cast<bool>(open->directory),
             open->large_file, open->no_follow};
+}
+
+VfsFlockResult VirtualFileSystem::Impl::Flock(const std::int32_t descriptor, const VfsFlockOperation operation,
+                                              const bool non_blocking, const VfsFlockWait& wait) {
+    std::shared_ptr<OpenFile> open;
+    {
+        std::scoped_lock lock(mutex_);
+        open = FindDescriptor(descriptor);
+        if (operation != VfsFlockOperation::unlock && !open->readable && !open->writable)
+            throw VfsError(kEbadf, "VFS flock requires readable or writable description");
+        if (!open->flock_owner) {
+            std::pair<std::uint64_t, std::uint64_t> node;
+            if (open->endpoint) {
+                auto& inode = endpoint_inodes_[open->endpoint];
+                if (inode == 0) inode = AllocateNodeIdLocked();
+                node = {0, inode};
+            } else if (open->directory) {
+                node = {open->directory->info.device, open->directory->info.inode};
+            } else {
+                const auto info = FileInfoLocked(*open->file, open->owner_id);
+                // DescriptorInfo uses pipefs (makedev(0,7)) for these objects.
+                node = {open->pipe ? 7U : info.device, info.inode};
+            }
+            open->flock_owner = std::make_unique<FlockOwner>();
+            open->flock_owner->table = flocks_;
+            open->flock_owner->node = node;
+        }
+    }
+    const auto& owner = *open->flock_owner;
+    auto& table = *owner.table;
+    const auto interrupted = wait.interrupted ? wait.interrupted : ThreadInterrupt();
+    bool waited = false;
+    std::unique_lock lock(table.mutex);
+    for (;;) {
+        if (const auto found = table.locks.find(&owner); found != table.locks.end()) {
+            if (found->second.operation == operation) return {0, waited};
+            table.locks.erase(found);
+            table.changed.notify_all();
+            if (operation != VfsFlockOperation::unlock) {
+                // Linux flock_lock_file drops the table lock and reschedules
+                // between releasing the old lock and competing for the new one.
+                lock.unlock();
+                std::this_thread::yield();
+                lock.lock();
+            }
+        }
+        if (operation == VfsFlockOperation::unlock) return {0, waited};
+        const bool conflict = std::any_of(table.locks.begin(), table.locks.end(), [&](const auto& entry) {
+            return entry.first != &owner && entry.second.node == owner.node &&
+                   (operation == VfsFlockOperation::exclusive ||
+                    entry.second.operation == VfsFlockOperation::exclusive);
+        });
+        if (!conflict) {
+            table.locks.insert_or_assign(&owner, FlockTable::Lock{owner.node, operation});
+            return {0, waited};
+        }
+        if (non_blocking) return {kEagain, waited};
+        if (interrupted && interrupted()) return {kEintr, waited};
+        auto slice = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::milliseconds(10));
+        if (wait.wait_slice) slice = std::min(slice, wait.wait_slice());
+        if (slice.count() <= 0) return {kEtimedout, waited};  // Owner deadline, as for futex WAIT.
+        base::OffCpuWait([&] { return table.changed.wait_for(lock, slice); });
+        waited = true;
+        if (interrupted && interrupted()) return {kEintr, waited};
+    }
+}
+
+VfsFlockResult VirtualFileSystem::Flock(const std::int32_t descriptor, const VfsFlockOperation operation,
+                                        const bool non_blocking, const VfsFlockWait& wait) {
+    return impl_->Flock(descriptor, operation, non_blocking, wait);
 }
 
 VfsOpenStatus VirtualFileSystem::DescriptorStatus(const std::int32_t descriptor) const {

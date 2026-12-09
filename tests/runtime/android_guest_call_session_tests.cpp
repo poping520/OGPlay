@@ -331,7 +331,7 @@ TEST_CASE("nested guest CPU pool reuses JITs by thread and depth") {
 TEST_CASE("Android guest process starts and stops without an application ELF") {
     auto libc = LibdlDefaultLibcElf();
     // A minimal ARM syscall thunk exercises the process-owned dispatcher/ledger.
-    Put32(libc, 0x1000, 0xe3a07068U);  // mov r7, #104 (setitimer, declared but unbound)
+    Put32(libc, 0x1000, 0xe3a070b2U);  // mov r7, #178 (rt_sigqueueinfo, declared but unbound)
     Put32(libc, 0x1004, 0xef000000U);  // svc #0
     Put32(libc, 0x1008, 0xe12fff1eU);  // bx lr
 
@@ -343,7 +343,7 @@ TEST_CASE("Android guest process starts and stops without an application ELF") {
     CHECK(process->Invoke({ogplay::memory::GuestAddress{0x10011000U}}).return_value == static_cast<std::uint32_t>(-38));
     const auto hits = process->Unimplemented();
     REQUIRE(hits.size() == 1);
-    CHECK(hits[0].id == "syscall.setitimer");
+    CHECK(hits[0].id == "syscall.rt_sigqueueinfo");
     CHECK(hits[0].count == 1);
     const auto try_hits = process->TryUnimplemented();
     REQUIRE(try_hits.has_value());

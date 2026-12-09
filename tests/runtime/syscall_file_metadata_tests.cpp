@@ -1,6 +1,8 @@
 #include <doctest/doctest.h>
 
 #include <utility>
+#include <chrono>
+#include <future>
 
 #include <array>
 #include <bit>
@@ -888,4 +890,152 @@ TEST_CASE("ARM chown shares VFS group metadata across path fd aliases and direct
     CHECK(f.vfs.DescriptorInfo(dir).gid == uid + 1);
     CHECK(f.Call(207, {static_cast<std::uint32_t>(dir), UINT32_MAX, uid}) == 0);
     CHECK(f.vfs.Stat("/data/app/dir").gid == uid);
+}
+
+TEST_CASE("ARM flock validates commands access and mandatory-lock accounting in kernel order") {
+    MetadataSyscallFixture f;
+    f.vfs.PutFile("/data/locks", {}, true);
+    const auto fd = static_cast<std::uint32_t>(f.vfs.Open("/data/locks", {.read = true}));
+    for (const auto command : {0U, 3U, 4U, 7U, 9U, 16U, 64U, 0x80000000U}) {
+        CHECK(f.Call(143, {fd, command}) == -22);
+        CHECK(f.Call(143, {999, command}) == -9);
+    }
+    CHECK(f.Call(143, {fd, 2}) == 0);  // EX does not require write access.
+    CHECK(f.Call(143, {fd, 6}) == 0);
+    CHECK(f.Call(143, {fd, 12}) == 0);
+    CHECK(f.Call(143, {fd, 8}) == 0);
+    CHECK(f.Call(143, {999, 32}) == -9);
+    CHECK(f.ledger.Unimplemented().empty());
+    for (const auto command : {32U, 36U, 48U, 96U, 0xffffffffU})
+        CHECK(f.Call(143, {fd, command}) == -38);
+    REQUIRE(f.ledger.Unimplemented().size() == 1);
+    CHECK(f.ledger.Unimplemented()[0].id == "syscall.flock.mand");
+    auto endpoint = std::make_shared<ogplay::runtime::VfsStreamEndpoint>();
+    const auto neither = static_cast<std::uint32_t>(f.vfs.OpenStreamEndpoint(endpoint, {}));
+    CHECK(f.Call(143, {neither, 1}) == -9);
+    CHECK(f.Call(143, {neither, 3}) == -9);  // Access check precedes EINVAL.
+    CHECK(f.Call(143, {neither, 8}) == 0);
+    CHECK(f.Call(143, {neither, 32}) == -38);  // MAND bypasses the access check.
+    CHECK(f.Call(6, {fd}) == 0);
+    CHECK(f.Call(143, {fd, 8}) == -9);
+}
+
+TEST_CASE("ARM flock shares the VFS table and reports immediate calls as idle") {
+    using namespace ogplay::runtime;
+    MetadataSyscallFixture f;
+    f.vfs.PutFile("/data/locks", {}, true);
+    const auto a = f.vfs.Open("/data/locks", {.read = true});
+    const auto b = f.vfs.Open("/data/locks", {.read = true});
+    REQUIRE(f.vfs.Flock(a, VfsFlockOperation::shared, true).error == 0);
+    A32SyscallFrame frame;
+    frame.number = 143;
+    frame.thread_id = 1;
+    frame.arguments = {static_cast<std::uint32_t>(b), 5};
+    auto result = f.dispatcher.DispatchOutcome(frame);
+    CHECK(result.return_value == 0);
+    CHECK(result.progress == SupervisorCallProgress::handled_idle);
+    frame.arguments[1] = 6;
+    result = f.dispatcher.DispatchOutcome(frame);
+    CHECK(result.return_value == -11);
+    CHECK(result.progress == SupervisorCallProgress::handled_idle);
+    CHECK(f.Call(143, {static_cast<std::uint32_t>(a), 8}) == 0);
+    CHECK(f.vfs.Flock(b, VfsFlockOperation::exclusive, true).error == 0);
+    const auto copy = static_cast<std::uint32_t>(f.vfs.Duplicate(b));
+    CHECK(f.Call(143, {copy, 6}) == 0);
+    CHECK(f.Call(143, {copy, 8}) == 0);
+    CHECK(f.Call(143, {static_cast<std::uint32_t>(a), 6}) == 0);
+    CHECK(f.ledger.Unimplemented().empty());
+}
+
+TEST_CASE("ARM flock blocking acquisition reports advanced only after residing in the wait") {
+    using namespace ogplay::runtime;
+    MetadataSyscallFixture f;
+    f.vfs.PutFile("/data/locks", {}, true);
+    const auto a = f.vfs.Open("/data/locks", {.read = true});
+    const auto b = f.vfs.Open("/data/locks", {.read = true});
+    REQUIRE(f.vfs.Flock(a, VfsFlockOperation::exclusive, true).error == 0);
+    A32SyscallFrame frame;
+    frame.number = 143;
+    frame.thread_id = 1;
+    frame.arguments = {static_cast<std::uint32_t>(b), 2};
+    auto blocked = std::async(std::launch::async, [&] { return f.dispatcher.DispatchOutcome(frame); });
+    CHECK(blocked.wait_for(std::chrono::milliseconds(30)) == std::future_status::timeout);
+    f.vfs.Close(a);
+    REQUIRE(blocked.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    const auto result = blocked.get();
+    CHECK(result.return_value == 0);
+    CHECK(result.progress == SupervisorCallProgress::handled_advanced);
+}
+
+TEST_CASE("ARM flock wait observes masked pending signals and lifecycle exit without restart") {
+    using namespace ogplay::runtime;
+    MetadataSyscallFixture f;
+    GuestThreadLifecycle lifecycle;
+    lifecycle.Register(1);
+    // Bind after file handlers to verify they observe the shared signal binding.
+    BindAndroidSignalSyscalls(f.dispatcher, f.memory, &lifecycle);
+    bool signal = true;
+    SUBCASE("unmasked pending signal with SA_RESTART") {}
+    SUBCASE("thread exit request") {
+        signal = false;
+    }
+    if (signal) {
+        f.memory.Write32(GuestAddress{0x20200}, 0x1234);      // Guest handler, never delivered in this test.
+        f.memory.Write32(GuestAddress{0x20204}, 0x10000000);  // SA_RESTART does not restart flock.
+        REQUIRE(f.Call(174, {10, 0x20200, 0, 8}) == 0);
+        f.dispatcher.signal_binding->runtime->SetMask(1, 1U << 9);
+        REQUIRE(f.Call(268, {1000, 1, 10}) == 0);
+    }
+    f.vfs.PutFile("/data/locks", {}, true);
+    const auto a = f.vfs.Open("/data/locks", {.read = true});
+    const auto b = f.vfs.Open("/data/locks", {.read = true});
+    REQUIRE(f.vfs.Flock(a, VfsFlockOperation::exclusive, true).error == 0);
+    A32SyscallFrame frame;
+    frame.number = 143;
+    frame.thread_id = 1;
+    frame.arguments = {static_cast<std::uint32_t>(b), 2};
+    auto blocked = std::async(std::launch::async, [&] { return f.dispatcher.DispatchOutcome(frame); });
+    CHECK(blocked.wait_for(std::chrono::milliseconds(30)) == std::future_status::timeout);
+    if (signal)
+        f.dispatcher.signal_binding->runtime->SetMask(1, 0);
+    else
+        lifecycle.RequestExit(1, 0);
+    REQUIRE(blocked.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    const auto result = blocked.get();
+    CHECK(result.return_value == -4);
+    CHECK(result.progress == SupervisorCallProgress::handled_advanced);
+    const auto immediate = f.dispatcher.DispatchOutcome(frame);
+    CHECK(immediate.return_value == -4);
+    CHECK(immediate.progress == SupervisorCallProgress::handled_idle);
+    CHECK(f.vfs.Flock(a, VfsFlockOperation::unlock, true).error == 0);
+    CHECK(f.dispatcher.DispatchOutcome(frame).return_value == 0);  // No conflict wins over pending interruption.
+}
+
+TEST_CASE("ARM flock owner deadline ends contention without acquiring or accounting a lock") {
+    using namespace ogplay::runtime;
+    MetadataSyscallFixture f;
+    auto dispatcher = CreateAndroidArmSyscallDispatcher(f.ledger);
+    auto limit = std::chrono::milliseconds(20);
+    std::size_t accounted{};
+    BindAndroidFileSyscalls(dispatcher, f.vfs, f.memory, {},
+                            {.wait_limit = [&](std::uint64_t) { return std::optional{limit}; },
+                             .account_timeout = [&](auto, auto) { ++accounted; }});
+    f.vfs.PutFile("/data/locks", {}, true);
+    const auto a = f.vfs.Open("/data/locks", {.read = true});
+    const auto b = f.vfs.Open("/data/locks", {.read = true});
+    REQUIRE(f.vfs.Flock(a, VfsFlockOperation::exclusive, true).error == 0);
+    A32SyscallFrame frame;
+    frame.number = 143;
+    frame.thread_id = 1;
+    frame.arguments = {static_cast<std::uint32_t>(b), 2};
+    auto result = dispatcher.DispatchOutcome(frame);
+    CHECK(result.return_value == -110);
+    CHECK(result.progress == SupervisorCallProgress::handled_advanced);
+    limit = std::chrono::milliseconds(0);
+    result = dispatcher.DispatchOutcome(frame);
+    CHECK(result.return_value == -110);
+    CHECK(result.progress == SupervisorCallProgress::handled_idle);
+    CHECK(accounted == 0);
+    CHECK(f.vfs.Flock(a, VfsFlockOperation::unlock, true).error == 0);
+    CHECK(f.vfs.Flock(a, VfsFlockOperation::exclusive, true).error == 0);
 }

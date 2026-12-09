@@ -30,6 +30,20 @@ struct VfsGeneratedFileState;
 struct VfsCharacterDeviceState;
 using VfsCharacterReader = std::function<std::size_t(std::span<std::byte>)>;
 
+enum class VfsFlockOperation { shared, exclusive, unlock };
+
+struct VfsFlockResult final {
+    std::int32_t error{};
+    bool waited{};
+};
+
+// Optional owner policy: returns the next wait slice (at most 10 ms).
+// Zero ends the wait with ETIMEDOUT, without acquiring a lock.
+struct VfsFlockWait final {
+    std::function<bool()> interrupted;
+    std::function<std::chrono::nanoseconds()> wait_slice;
+};
+
 struct VfsCharacterDeviceOptions final {
     bool discard_writes{};
     bool zero_page_mapping{};
@@ -434,6 +448,8 @@ public:
     [[nodiscard]] std::vector<VfsDirectoryEntry> ReadDirectory(std::int32_t descriptor, std::size_t maximum);
     [[nodiscard]] VfsFileInfo DescriptorInfo(std::int32_t descriptor) const;
     [[nodiscard]] VfsOpenStatus DescriptorStatus(std::int32_t descriptor) const;
+    [[nodiscard]] VfsFlockResult Flock(std::int32_t descriptor, VfsFlockOperation operation, bool non_blocking,
+                                       const VfsFlockWait& wait = {});
     // Append status is immutable for the lifetime of an open description.
     [[nodiscard]] bool IsAppend(std::int32_t descriptor) const;
     [[nodiscard]] VfsPipeDescriptors CreatePipe(bool non_blocking = false);

@@ -186,6 +186,7 @@ public:
     }
 
     ~Impl() {
+        if (dispatcher_.signal_binding->runtime) dispatcher_.signal_binding->runtime->ShutdownTimers();
         if (running_) {
             try {
                 Stop();
@@ -212,6 +213,7 @@ public:
 
     void Stop() {
         if (!running_) return;
+        if (dispatcher_.signal_binding->runtime) dispatcher_.signal_binding->runtime->ShutdownTimers();
         InvokeCallback(window_focus, {kActivityAddress.Value(), 0});
         InvokeCallback(input_destroyed, {kActivityAddress.Value(), kFakeInputQueue});
         InvokeCallback(window_destroyed, {kActivityAddress.Value(), kFakeNativeWindow});
@@ -301,6 +303,7 @@ private:
         BindAndroidMemorySyscalls(dispatcher_, address_space_);
         BindAndroidThreadSyscalls(dispatcher_, futex_table_, memory_bus_);
         BindAndroidSignalSyscalls(dispatcher_, address_space_, &lifecycle_, GuestCpuEnvironment::ClassifyUserUndefined);
+        signal_timer_scope_.emplace(dispatcher_.signal_binding->runtime);
         BindAndroidProcessSyscalls(dispatcher_, address_space_, [this](const GuestVmaAnnotation& annotation) {
             std::scoped_lock lock(vma_mutex_);
             vma_annotations_.push_back(annotation);
@@ -414,6 +417,7 @@ private:
     std::function<void(std::string_view)> progress_;
     std::int32_t pipe_write_descriptor_{-1};
     bool running_{};
+    std::optional<GuestSignalTimerScope> signal_timer_scope_;
 };
 
 std::unique_ptr<NativeActivitySession> NativeActivitySession::Start(const NativeActivityRunRequest& request) {

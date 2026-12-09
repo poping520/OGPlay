@@ -25,9 +25,11 @@ framework、execution 或 integration。
 - `clock_gettime`(263) 与 `clock_getres`(264) 共用时钟分类：0 REALTIME / 8 REALTIME_ALARM
   读墙钟，1 MONOTONIC / 4 MONOTONIC_RAW / 7 BOOTTIME / 9 BOOTTIME_ALARM 读统一 uptime，
   分辨率均为 1 ns。5 REALTIME_COARSE / 6 MONOTONIC_COARSE 分别读墙钟 / uptime，向下取整到
-  `TICK_NSEC` 整数倍，分辨率也为 `TICK_NSEC`；时间 binding 旁唯一模拟内核常量 HZ=250，推出 4 ms tick。
-  2 PROCESS_CPUTIME_ID / 3 THREAD_CPUTIME_ID 与负数编码 CPU 时钟只支持 getres：SCHED 1 ns，
-  PROF/VIRT 4 ms；gettime 返回 ENOSYS，dispatcher 记账 `syscall.clock_gettime.cpu_clock`。
+  `TICK_NSEC` 整数倍，分辨率也为 `TICK_NSEC`；`guest_thread_lifecycle.h` 的唯一模拟内核常量 HZ=250 推出 4 ms tick。
+  2 PROCESS_CPUTIME_ID / 3 THREAD_CPUTIME_ID 读取共享线程状态的进程/当前线程 run_ns。
+  负数编码继续由 classify_clock 校验 pid/type/线程位，按线程位选进程或线程；SCHED 返回原始
+  纳秒，PROF 返回 user+system 的 tick 粒度值，VIRT 返回 user 的 tick 粒度值。getres 不变：
+  SCHED 1 ns，PROF/VIRT 4 ms；不再记 syscall.clock_gettime.cpu_clock。
   负数 id 解码 pid 只接受 0、进程 identity.pid 或调用线程 tid；不查询宿主进程。
   fd 类型（低两位 3）、id≥10 与其他非法 id 返回 EINVAL。getres 的 NULL 输出对合法 id 成功，
   非 NULL 输出先校验完整 8 字节写权限，坏指针 EFAULT；非法 id 即使输出为 NULL 仍 EINVAL。
@@ -151,12 +153,25 @@ framework、execution 或 integration。
   来源（host/exit/exit_group）、requester、退出码和 syscall PC/LR；进程组退出的每个受影响
   线程共享同一请求事实，供即时错误与后续诊断读取。宿主失败通知可由已 exited 但未 reap
   的线程发起，终止其余存活线程；syscall 来源仍要求活跃调用者，已退出状态不回退。
-- 进程 signal runtime 共享 dispositions，按线程保存 mask/pending/备用栈/活动帧；旧与 RT
-  action/suspend/return ABI 独立编组；tkill 只接受当前进程活跃 TID，tgkill 额外校验当前 PID。
-  两者共用投递及等待唤醒，保留原 syscall/PC/LR 归因。发送成功后在状态锁外通知 SetSendObserver，
+- 进程 signal runtime 共享 dispositions 与 shared_pending，按线程保存 mask/private pending/
+  备用栈/活动帧；旧与 RT action/suspend/return ABI 独立编组。tkill 只接受当前进程活跃 TID，
+  tgkill 额外校验当前 PID，仍只进入线程私有 pending；kill 本进程进入 shared_pending。
+  两类标准信号在各自集合内合并，保留首次来源。共享信号首选未屏蔽且 running 的主线程，
+  否则按 curr_target 在线程身份顺序轮转；全屏蔽时滞留共享集合，解除屏蔽/目标退出后重选。
+  仅选中线程将共享 pending 纳入 Ready/Deliverable（不以宿主调度决定归属）。安全边界先取
+  本线程私有 pending，再取 shared pending；sigpending/rt_sigpending 返回两者并集与 blocked
+  的交集。mask 更新、线程退役及发送后通知等待谓词，sigsuspend/futex/poll/sleep 同源中断。
+  保留原 syscall/PC/LR 归因，kill 不再递归改写成 tgkill。发送成功后在状态锁外通知 SetSendObserver，
   供上层唤醒停在宿主等待里的目标线程；Deliverable 只对运行中且未屏蔽的 pending 为真。标准信号合并，
   由目标线程安全边界投递，禁止发送方改写目标 CPU。细节与未支持边界见
-  [ADR-0079](../../../docs/adr/runtime.md#adr-0079)。SIGABRT 默认终止继续保留退出来源。
+  [ADR-0079](../../../docs/adr/runtime.md#adr-0079)。SIGABRT 与 SIGALRM 默认终止整个线程组，
+  exit_request 的 signal_source 区分 thread/kill/itimer，原 origin 仍为 signal_termination。
+  kill 的 RT siginfo 为 SI_USER、guest pid/uid；定时器 SEND_SIG_PRIV 为 SI_KERNEL、pid/uid=0。
+  已支持标准信号沿原默认忽略（17/23/28）或终止行为，不模拟 core dump；实时队列、作业控制
+  （18..22）仍 ENOSYS，不实现 rt_sigqueueinfo 或自动 SIGCHLD 投递。
+- Java handler 投递沿既有 bridge 边界：已准备 native 上下文的线程可在执行/等待安全边界运行
+  handler；只有生命周期 TID、尚无 native 上下文的 Java-only 线程可持有共享 pending，但 handler
+  延后到 native 上下文可用。本次不扩展其惰性上下文准备协议；默认组终止不依赖 native 上下文。
 - 同步 SIGILL 仅投递给未屏蔽的用户 handler，与异步信号共用帧和 flags 语义。RT siginfo
   为 ILL_ILLOPC 并携带故障地址，保存故障 PC/CPSR，不消费异步 pending 或触发默认终止。
 - 同步 SIGSEGV 只用于 `precise_state` 的数据访问故障，投递条件与 SIGILL 相同：RT siginfo 为
@@ -183,7 +198,7 @@ framework、execution 或 integration。
   相对路径按 VFS cwd 解析；未注册命令等失败返回 -errno 且子进程继续执行；成功后关闭 cloexec、启动
   内置命令并以 `restored_state` 恢复父状态，r0 为子 pid。子进程模式下 exit/exit_group 结束子进程并
   同样恢复父进程，不终止父线程。非子进程调用 execve 返回 ENOSYS。wait4(114) 阻塞等待子进程（WNOHANG、
-  EINTR、ECHILD），回写状态并清零 rusage；kill(37) 发给本进程时转为对调用线程的 tgkill，发给虚拟子
+  EINTR、ECHILD），回写状态并清零 rusage；kill(37) 发给本进程时进入 signal runtime 的共享 pending；发给虚拟子
   进程走协作终止，init 为 EPERM，pid ≤ -1 为 EPERM/ESRCH。SIGCHLD 不投递；clone 的 CLONE_VFORK 未接入。
 
 ## 调度、线程属性与 prctl
@@ -245,6 +260,67 @@ MemTotal/MemFree/Buffers；shared/swap/high 为 0。按 do_sysinfo 的全量缩�
 可用 u32 表达时 mem_unit=1，否则保留内核页单位（4096），内存字段除以该单位。
 loads=0、procs=本进程 running 线程数，是模拟值；不查询宿主负载或进程数。
 缺内存、uptime 或 lifecycle 事实返回 ENOSYS，记 syscall.sysinfo.device_facts；坏指针 EFAULT。
+
+## 进程 ITIMER_REAL
+
+setitimer/getitimer(104/105) 随统一时间 binding 装配，REAL(which=0) 由 GuestSignalRuntime
+拥有的 GuestRealTimer 持有 expiry（会话 Clock uptime 纳秒）与 interval；与 Java AlarmManager
+无关。虚拟子进程的宿主内置命令不复制或驱动它，fork 子模式不另建真实定时器。
+which=1/2 均 ENOSYS，outcome.unimplemented_id 分别为 syscall.setitimer.virtual/.prof 或
+syscall.getitimer.virtual/.prof；其他 which EINVAL。CPU 时间已具备逐线程 utime/stime 与进程
+汇总，VIRTUAL/PROF 可基于该记账实现，本任务仍未支持。
+
+ARM itimerval 为 16 字节（interval.sec/usec、value.sec/usec，各 s32）；set 先完整读取新值，
+两个 timeval 均要求 sec≥0、0≤usec<1000000，否则 EINVAL。NULL value 等价全零；value 为零
+解除并清 interval。非零 value 相对当前 uptime 布防；ovalue 返回修改前的剩余值/interval，
+按 Linux 在定时器改变后复制，坏 ovalue EFAULT 不回滚新定时器。get 的 NULL value 先 EFAULT，
+其余坏指针也 EFAULT。正剩余纳秒截成微秒；已到期而共享 SIGALRM 尚未出队时按 Linux
+`itimer_get_remtime`（hrtimer 已 INACTIVE）报告 0，周期定时器在出队时才重新布防。
+
+首次非零布防才创建一个进程级宿主辅助线程；它没有 guest TID/CPU/JNI，不运行 guest 代码，
+不绑定 CPU 记账，不发布 watchdog progress。条件变量按至多 10ms 片复查统一 Clock，Clock
+暂停/步进/倍率决定到期，宿主等待时长只决定复查节奏。set 修改时 notify；NotifyClockChanged
+允许 Clock owner/定向夹具立即唤醒。到期只经公开 SendProcess 接口发 SIGALRM，不修改目标 CPU。
+Linux 3.4 it_real_fn 返回 HRTIMER_NORESTART，周期重载在 shared SIGALRM 出队后按 hrtimer_forward
+从旧 expiry 跳到 now 之后的首个间隔；错过多周期只保留一个标准信号，不累计回补。信号若被
+忽略不排队；解除不撤回已 pending 的 SIGALRM。SIG_IGN 与默认动作沿信号契约。
+
+timer 与信号状态锁分离：到期先标记 callback 在途，在 timer 锁外送信号；set 等在途 callback
+结束后再替换，shared SIGALRM 出队在信号锁外 forward，避免互相反向取锁。异常保存在 timer
+中，由后续查询/设置显式展开。ShutdownTimers 先停止、唤醒并 join，幂等且禁止重新布防；
+进程 BeginTeardown/Stop 与 rootless/native/headless 析构都接入，GuestSignalTimerScope 在依赖
+退役前处理构造失败展开。Clock/lifecycle/futex 及观察者须存活到 shutdown 返回。当前没有完整
+运行进程/定时器快照恢复协议，不序列化 helper；内存快照不改变此进程状态，不另造宿主时间基准。
+Bionic alarm() 原样经 setitimer 工作，旧剩余秒数按 alarm.c 对非零微秒向上取整。
+
+## guest CPU 时间与资源用量
+
+`GuestThreadLifecycle` 与 sched/nice/comm/affinity 同源持有每线程 CpuTimeAccount，创建初值为 0，
+不继承父 CPU 时间。native runner 与 Java execution 经已有 token→TID 映射绑定该账户；线程
+尚未执行时不累计，CompleteExit 冻结并并入进程已退出总量，Reap 不丢失该总量。进程读数为
+活跃线程与已退役线程之和。时间来自 BindAndroidTimeSyscalls 注入的同一 Clock uptime，
+不读取宿主 CPU 时间，不新增 HAL 时间源；缺登记的独立宿主调用不记账。
+
+syscall dispatch 用 SystemCpuScope 标记 handler，阻塞点用 base off-CPU 原语；其余执行时长
+归 user。原始 run_ns/user_ns/system_ns 为纳秒，CpuTime/CpuTicks 可供后续 CPU timer 直接复用。
+HZ=250 与 COARSE/CPU PROF/VIRT 分辨率共用一份常量。CpuTicks 按 Linux 3.4 task_times /
+thread_group_times 将 run_ns 截成 tick，再按原始 user/system 比例拆分，分别保留前次最大值，
+保证单调。阻塞覆盖与未覆盖点见 base MODULE；不模拟 runnable 线程多于核数时的分时，
+未覆盖的宿主等待会使 CPU 时间偏高。ITIMER_VIRTUAL/PROF 尚未实现。
+
+times(43) 的可空 tms 指针写 16 字节 ARM32：进程 scaled utime/stime 由 HZ=250 换算到
+USER_HZ=100，cutime/cstime 为 0（虚拟子进程只运行宿主内置命令，不计 guest CPU）。返回值
+按 Linux jiffies_64_to_clock_t：jiffies_64 初值是零扩展 u32(-300*HZ)，再加会话 uptime 的
+kernel ticks，乘 TICK_NSEC/10ms 后截成 32 位；不抵消 INITIAL_JIFFIES。允许成功值落在
+-4095..-1，outcome.force_success 避免把其中 -ENOSYS 误记账，返回寄存器仍照实保留原始值；
+API19 ARM Bionic times.S 依旧按该寄存器的 errno 范围判断，不另改 guest 包装器。
+
+getrusage(77) who 只接受 SELF(0)/CHILDREN(-1)/THREAD(1)，其他 EINVAL。先完整预检 72 字节
+ARM rusage（坏指针 EFAULT），utime/stime 为 scaled ticks 转 timeval（秒/微秒）；CHILDREN
+全零。ru_maxrss（KiB）近似为查询时观察到的 guest ARM 映射页数峰值，与现有虚拟提交内存
+快照的 ARM 部分同源，不含托管 Java 堆或宿主 RSS；采用原子最大值，后续 unmap 或忙快照
+不降低已知峰值，不保证捕获两次查询间的短暂峰值。无事实初值 0。其余 rusage 字段
+（包括 nvcsw/nivcsw、fault、块 IO 等）固定 0，不伪造真实内核统计。
 
 ## 锁定内存
 
@@ -330,8 +406,18 @@ inotify/流端点走同一校验路径，不以 ESPIPE 拒绝记录锁。
 POSIX 记录锁归属进程、同进程互不冲突；当前只有一个运行游戏代码的 guest 进程，虚拟进程
 exec 只运行内置宿主命令，不参与 guest 记录锁竞争。因此校验后 SETLK/SETLKW 立即成功，
 GETLK 返回无冲突，不建锁表或等待器；若将来支持多个运行游戏代码的 guest 进程，必须改为
-按真实进程身份的锁表。flock(2) 归属打开状态、同进程可冲突，仍未实现；OFD 锁不属于
-Linux 3.4。其他 fcntl 命令继续 ENOSYS 并记账。
+按真实进程身份的锁表。OFD 锁不属于 Linux 3.4。其他 fcntl 命令继续 ENOSYS 并记账。
+
+flock(143) 复用 VFS 打开状态锁表，先验证 fd（EBADF），取出并去掉 LOCK_NB(4)。
+非 UN、无 LOCK_MAND 且 fd 既不可读也不可写时 EBADF；只读 fd 可以加 EX。普通命令仅接受
+SH(1)/EX(2)/UN(8)，其余 EINVAL。含 LOCK_MAND(32) 时 ENOSYS，经 outcome.unimplemented_id
+记 `syscall.flock.mand`（该模式跳过访问方式检查，未知附加位也按 Linux translate 的 MAND 分支处理）。
+NB 冲突 EAGAIN/EWOULDBLOCK，无 NB 在 VFS 条件变量上等待。绑定的 signal runtime 出现未屏蔽
+pending 或线程退出时 EINTR，按至多 10 ms 的片复查，不按 SA_RESTART 重启。owner 的 wait_limit
+按统一 Clock 截短等待，耗尽按 futex 返回 ETIMEDOUT，不伪造获锁成功；没有 guest 请求超时，
+不调用 account_timeout。只有实际驻留等待才报告 advanced；立即成功、NB 冲突、等待前中断、
+零 owner 预算及参数错误均为 idle。锁转换及最终关闭释放规则见 VFS 契约。
+Java Posix.flock 尚无宿主 native 绑定；ROM FileChannel.lock 仍走 fcntl 记录锁。
 open/openat 显式解码 ARM O_APPEND=0x400，传入 VFS 打开状态，不由 syscall seek 模拟。
 writev 完整预检向量/输入，在共享资源预算内合并后只提交一次 Write；向量上限 64，
 每段至多 1 MiB，坏输入/超预算在写入前失败。大于 64 KiB scratch 的 append write/
@@ -360,7 +446,8 @@ mode 和显式设置的 mtime。chmod/fchmod 共用 Java Posix 的 VFS 元数据
 `getcwd(183)` 写入含 NUL 路径并返回字节数；缓冲不足 ERANGE，非法 guest 地址 EFAULT，
 已删除 cwd ENOENT。`*at` 的 AT_FDCWD 相对路径使用同一 cwd；其他 dirfd 相对路径
 仍明确 `-ENOTSUP`。`truncate(92)` 的长度按 API 19 bionic 的 32 位有符号 off_t 解释，负值 EINVAL，
-路径错误来自 VFS 路径截断；API 19 无 truncate64。`flock`、`*xattr`、`inotify*` 等维持 `-ENOSYS` 记账。
+路径错误来自 VFS 路径截断；API 19 无 truncate64。`flock` 已接入 VFS 锁表；`inotify*` 见前述事件绑定；
+`*xattr` 维持 `-ENOSYS` 记账。
 
 `statfs64(266)`/`fstatfs64(267)` 读取 VFS 卷统计。ARM EABI 接受 bionic 对齐后的 88 字节和内核
 打包布局的 84 字节两种 size，其他 size 返回 EINVAL。成功时预检并以小端写入前 84 字节，

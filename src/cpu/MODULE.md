@@ -60,6 +60,7 @@
   `WaiterCount` 只统计尚未选中的排队节点。sticky 中断会唤醒当前 waiter，并让之后的匹配等待立即
   返回 interrupted。M2 syscall 层负责把 interrupted 映射为 `-EINTR`，并把统一 Clock
   超时语义装配到该等待核心。
+- `FutexTable::Wait` 的条件变量驻留用 base off-CPU 原语标记，未绑定 guest 账户时为空操作。
 - `FutexTable::Wait` 可接收显式中断谓词；`NotifyWaiters` 只通知谓词检查，不标记节点已唤醒、
   不增加 wake_count，也不设置全局 sticky interrupt，用于上层定向信号。谓词不得反向等待 futex 锁。
 - `FutexTable::TrySnapshot`：以短 `try_lock` 复制 waiter、expected、等待开始时间、wake

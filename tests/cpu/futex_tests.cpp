@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include "ogplay/base/cpu_time.h"
 
 #include <array>
 #include <atomic>
@@ -501,4 +502,33 @@ TEST_CASE("futex bionic condition broadcasts sustain contended readers and write
     CHECK(f.bus.Read32(writer) == 0);
     CHECK(f.bus.Read32(pending_readers) == 0);
     CHECK(f.bus.Read32(pending_writers) == 0);
+}
+
+TEST_CASE("futex WAIT excludes blocked unified Clock time from guest CPU accounting") {
+    using namespace ogplay;
+    const memory::GuestAddress address{0x20000};
+    memory::AddressSpace memory;
+    memory.Map({address, memory.PageSize()}, memory::PageProtection::read | memory::PageProtection::write);
+    memory::CheckedMemoryBus bus(memory);
+    bus.Write32(address, 7);
+    cpu::FutexTable futex;
+    std::atomic_uint64_t now{};
+    auto account = std::make_shared<base::CpuTimeAccount>();
+    account->SetClock([&] { return now.load(); });
+    cpu::FutexWaitResult result{};
+    std::thread worker([&] {
+        base::CpuTimeBinding running(account);
+        now += 5'000'000;
+        result = futex.Wait(bus, address, 7, 1);
+        now += 7'000'000;
+    });
+    for (std::size_t attempt = 0; attempt < 100'000 && futex.WaiterCount(address) != 1; ++attempt)
+        std::this_thread::yield();
+    const bool waiting = futex.WaiterCount(address) == 1;
+    if (waiting) now += 100'000'000;
+    CHECK(futex.Wake(address, 1) == 1);
+    worker.join();
+    REQUIRE(waiting);
+    CHECK(result == cpu::FutexWaitResult::awoken);
+    CHECK(account->Sample().run_ns == 12'000'000);
 }

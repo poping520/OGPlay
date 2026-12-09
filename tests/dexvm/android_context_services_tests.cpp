@@ -2155,3 +2155,33 @@ TEST_CASE("Local AudioSystem binds the ROM natives and reports injected PCM prop
     REQUIRE(hits.size() == 1);
     CHECK(hits.front().id == "dexvm.audio_system.muteMicrophone");
 }
+
+TEST_CASE("Java SystemClock and VMDebug CPU time share CLOCK_THREAD_CPUTIME without uptime") {
+    AndroidValueVm f;
+    auto& threads = f.context->session->Process().ThreadState();
+    const auto before = threads.CpuTime(1).run_ns;
+    const auto root = f.vm.ExecutionContext(1);
+    f.vm.RunInExecutionContext(root, [&] {
+        AdvanceAndroidClock(*f.context, 12'345'678);
+        const auto nanos = f.Static("Ldalvik/system/VMDebug;", "threadCpuTimeNanos", "()J").AsLong();
+        CHECK(nanos == static_cast<std::int64_t>(before + 12'345'678));
+        CHECK(f.Static("Landroid/os/SystemClock;", "currentThreadTimeMillis", "()J").AsLong() == nanos / 1'000'000);
+        CHECK(f.Static("Landroid/os/SystemClock;", "currentThreadTimeMicro", "()J").AsLong() == nanos / 1000);
+        CHECK(f.Static("Landroid/os/SystemClock;", "currentThreadTimeMillis", "()J").AsLong() !=
+              f.context->UptimeMillis());
+        const auto clock_gettime = f.context->session->Process().FindLibraryExport("libc.so", "clock_gettime");
+        REQUIRE(clock_gettime);
+        const auto memory = f.context->session->Process().GuestMemoryAccess();
+        const auto output = memory.allocate(8);
+        CHECK(f.context->session->Process().Invoke({*clock_gettime, {3, output.Value()}, {}}).return_value == 0U);
+        std::array<std::byte, 8> bytes{};
+        memory.read(output, bytes);
+        std::uint64_t sec{}, remainder{};
+        for (unsigned i = 0; i < 4; ++i) {
+            sec |= std::to_integer<std::uint64_t>(bytes[i]) << (i * 8);
+            remainder |= std::to_integer<std::uint64_t>(bytes[4 + i]) << (i * 8);
+        }
+        CHECK(sec * 1'000'000'000 + remainder == static_cast<std::uint64_t>(nanos));
+        memory.release(output, 8);
+    });
+}

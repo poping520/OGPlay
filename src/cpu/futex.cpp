@@ -1,3 +1,4 @@
+#include "ogplay/base/cpu_time.h"
 #include "ogplay/cpu/futex.h"
 
 #include <algorithm>
@@ -88,9 +89,9 @@ public:
         FutexWaitResult result;
         try {
             if (timeout.has_value()) {
-                static_cast<void>(waiter.wake.wait_for(lock, *timeout, ready));
+                static_cast<void>(base::OffCpuWait([&] { return waiter.wake.wait_for(lock, *timeout, ready); }));
             } else {
-                waiter.wake.wait(lock, ready);
+                base::OffCpuWait([&] { return waiter.wake.wait(lock, ready); });
             }
             // Failure cleanup wins first. A counted wake then wins over predicate
             // interruption and timeout, so a successful WAKE cannot be lost.

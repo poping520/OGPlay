@@ -11,6 +11,7 @@
 #include <cstdint>
 
 #include "ogplay/runtime/syscall/syscall.h"
+#include "ogplay/runtime/process/virtual_process.h"
 #include "runtime/integration/guest_cpu_environment.h"
 
 namespace {
@@ -868,4 +869,169 @@ TEST_CASE("ARM nanosleep is cancelled promptly by lifecycle exit") {
     CHECK(result.return_value == -4);
     CHECK(result.progress == runtime::SupervisorCallProgress::handled_advanced);
     CHECK(f.memory.Read32(GuestAddress{0x20088}) < 2);
+}
+
+namespace {
+struct GroupSignalFixture final : SignalFixture<cpu::InterpreterCpu> {
+    runtime::VirtualFileSystem vfs;
+    runtime::VirtualProcessKernel kernel{{.vfs = &vfs, .ledger = &ledger}};
+
+    GroupSignalFixture() {
+        runtime::BindAndroidThreadLifecycleSyscalls(dispatcher, lifecycle);
+        runtime::BindAndroidProcessSpawnSyscalls(dispatcher, memory, kernel);
+        Code(0x10100, {0xe12fff1eU});
+    }
+
+    ~GroupSignalFixture() { dispatcher.signal_binding->runtime->ShutdownTimers(); }
+
+    auto& Signals() { return *dispatcher.signal_binding->runtime; }
+
+    std::int32_t Kill(std::uint32_t signal, std::uint64_t sender = 2) {
+        runtime::A32SyscallFrame frame;
+        frame.number = 37;
+        frame.thread_id = sender;
+        frame.arguments = {1000, signal};
+        frame.program_counter = 0x10200;
+        frame.link_register = 0x10300;
+        return dispatcher.Dispatch(frame);
+    }
+
+    void DeliverTo(std::uint64_t id) {
+        cpu::A32State state;
+        state.SetThreadId(id);
+        state.SetRegister(CoreRegister::pc, 0x10000);
+        state.SetRegister(CoreRegister::sp, 0x24000);
+        cpu.SetState(state);
+        Signals().Deliver(cpu);
+    }
+
+    void ReturnHandler() {
+        runtime::A32SyscallFrame frame;
+        frame.number = 119;
+        frame.thread_id = cpu.GetState().ThreadId();
+        frame.cpu_state = cpu.GetState();
+        const auto returned = dispatcher.DispatchOutcome(frame);
+        REQUIRE(returned.restored_state);
+        cpu.SetState(*returned.restored_state);
+    }
+};
+}  // namespace
+
+TEST_CASE("ARM kill self prefers the main thread and keeps kill provenance") {
+    GroupSignalFixture f;
+    f.Action(10, 0x10100);
+    CHECK(f.Kill(0) == 0);
+    CHECK(f.Kill(10) == 0);
+    CHECK(f.Signals().Pending(1));
+    CHECK_FALSE(f.Signals().Pending(2));
+    f.DeliverTo(1);
+    CHECK(f.cpu.GetState().Register(CoreRegister::pc) == 0x10100);
+    CHECK(f.cpu.GetState().Register(CoreRegister::r0) == 10);
+    f.ReturnHandler();
+    CHECK_FALSE(f.Signals().AnyPending());
+    CHECK(f.Kill(6) == 0);
+    for (const auto tid : {1U, 2U}) {
+        const auto state = f.lifecycle.State(tid);
+        CHECK(state.status == runtime::GuestThreadStatus::exit_requested);
+        CHECK(state.exit_request.target_thread_id == 1);
+        CHECK(state.exit_request.syscall_number == 37);
+        CHECK(state.exit_request.program_counter == 0x10200);
+        CHECK(state.exit_request.link_register == 0x10300);
+        CHECK(state.exit_request.requesting_thread_id == 2);
+        CHECK(state.exit_request.signal_source == runtime::GuestSignalSource::kill);
+    }
+}
+
+TEST_CASE("ARM shared pending rotates eligible workers and survives all-thread masks") {
+    GroupSignalFixture f;
+    f.lifecycle.Register(3);
+    f.Action(10, 0x10100);
+    const auto mask = UINT64_C(1) << 9;
+    f.Signals().SetMask(1, mask);
+    for (const auto target : {2U, 3U, 2U}) {
+        CHECK(f.Kill(10) == 0);
+        CHECK(f.Signals().Deliverable(target));
+        CHECK_FALSE(f.Signals().Deliverable(target == 2 ? 3 : 2));
+        f.DeliverTo(target);
+        CHECK(f.cpu.GetState().Register(CoreRegister::pc) == 0x10100);
+        f.ReturnHandler();
+    }
+    f.Signals().SetMask(2, mask);
+    f.Signals().SetMask(3, mask);
+    CHECK(f.Kill(10) == 0);
+    CHECK(f.Kill(10) == 0);  // A single shared standard-signal bit.
+    CHECK(f.Signals().AnyPending());
+    for (const auto tid : {1U, 2U, 3U}) {
+        CHECK_FALSE(f.Signals().Pending(tid));
+        CHECK(f.Call(176, {0x20100, 8}, tid) == 0);
+        CHECK(f.memory.Read64(GuestAddress{0x20100}) == mask);
+        CHECK(f.Call(73, {0x20100}, tid) == 0);
+        CHECK(f.memory.Read32(GuestAddress{0x20100}) == mask);
+    }
+    f.Signals().SetMask(3, 0);
+    CHECK(f.Signals().Pending(3));
+    f.DeliverTo(3);
+    f.ReturnHandler();
+    CHECK_FALSE(f.Signals().AnyPending());
+}
+
+TEST_CASE("ARM signal dequeue takes private pending before shared pending") {
+    GroupSignalFixture f;
+    f.Action(10, 0x10100);
+    f.Action(12, 0x10100);
+    CHECK(f.Kill(10) == 0);
+    CHECK(f.Call(268, {1000, 1, 12}, 2) == 0);
+    f.DeliverTo(1);
+    CHECK(f.cpu.GetState().Register(CoreRegister::r0) == 12);
+    f.ReturnHandler();
+    CHECK(f.Signals().Pending(1));
+    f.DeliverTo(1);
+    CHECK(f.cpu.GetState().Register(CoreRegister::r0) == 10);
+    f.ReturnHandler();
+    CHECK_FALSE(f.Signals().AnyPending());
+}
+
+TEST_CASE("ARM process signal wakes a selected futex waiter without a WAKE token") {
+    GroupSignalFixture f;
+    f.Action(10, 0x10100);
+    f.Signals().SetMask(1, UINT64_C(1) << 9);
+    f.memory.Write32(GuestAddress{0x20100}, 7);
+    auto waiting = std::async(std::launch::async, [&] { return f.Call(240, {0x20100, 0, 7}, 2); });
+    const auto parked = Await([&] { return f.futex.WaiterCount(GuestAddress{0x20100}) == 1; });
+    CHECK(f.Kill(10, 1) == 0);
+    if (!parked) static_cast<void>(f.futex.InterruptAll());
+    REQUIRE(waiting.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    CHECK(parked);
+    CHECK(waiting.get() == -4);
+    CHECK(f.futex.WaiterCount(GuestAddress{0x20100}) == 0);
+    CHECK(f.Signals().Deliverable(2));
+    f.DeliverTo(2);
+    f.ReturnHandler();
+    CHECK_FALSE(f.Signals().AnyPending());
+}
+
+TEST_CASE("ARM kill siginfo uses SI_USER while tgkill stays SI_TKILL") {
+    GroupSignalFixture f;
+    // RT action: handler, flags, restorer, u64 mask.
+    f.memory.Write32(GuestAddress{0x20200}, 0x10100);
+    f.memory.Write32(GuestAddress{0x20204}, 4);
+    REQUIRE(f.Call(174, {10, 0x20200, 0, 8}) == 0);
+    CHECK(f.Kill(10) == 0);
+    f.DeliverTo(1);
+    auto info = GuestAddress{f.cpu.GetState().Register(CoreRegister::r1)};
+    CHECK(f.memory.Read32(info.Add(8)) == 0);  // SI_USER
+    CHECK(f.memory.Read32(info.Add(12)) == 1000);
+    CHECK(f.memory.Read32(info.Add(16)) == 10000);
+    runtime::A32SyscallFrame returned;
+    returned.number = 173;
+    returned.thread_id = 1;
+    returned.cpu_state = f.cpu.GetState();
+    auto outcome = f.dispatcher.DispatchOutcome(returned);
+    REQUIRE(outcome.restored_state);
+    f.cpu.SetState(*outcome.restored_state);
+    CHECK(f.Call(268, {1000, 1, 10}, 2) == 0);
+    f.DeliverTo(1);
+    info = GuestAddress{f.cpu.GetState().Register(CoreRegister::r1)};
+    CHECK(f.memory.Read32(info.Add(8)) == static_cast<std::uint32_t>(-6));
+    CHECK(f.ledger.Unimplemented().empty());
 }

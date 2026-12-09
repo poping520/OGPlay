@@ -190,6 +190,10 @@ Android MessageQueue 的队列等待由此在 VM 线程回收时展开。
 - tick 预算只约束 `ExecutionTickBudget::per_entry` context 的顶层入口（主 Looper 每次 pollOnce
   续期，JNI 附加线程按调用计）；Java worker 的 `run()` 与 Android 一样不设指令预算，
   忙等或长循环只由 teardown stop 与 Clock 截止时间终止。
+- execution scope 经显式 CpuTimeProvider 取得进程共享线程账户；仍沿已有 token/TID 映射，
+  不另建线程身份表。外层进入/离开绑定运行区间，VM 锁排队、monitor/Object.wait、sleep/join、
+  park、clinit 与 timed-park 补时使用 base off-CPU 作用域；执行 native 算法的解锁不一概停止计时。
+  独立 VM 未注入账户时不记账。原语覆盖及未覆盖的宿主等待见 base MODULE。
 - monitor owner 是 context token；wait 完全释放并恢复 recursion，notify/interrupt/shutdown/
   Clock 唤醒。Java 时间查询可读取纳秒值，等待仍使用从同一读数派生的毫秒。非 owner 操作抛 IllegalMonitorStateException。deadline 只用注入 Clock；无 Clock
   明确失败，禁止读取宿主墙钟。

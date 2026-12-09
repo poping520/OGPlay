@@ -30,6 +30,10 @@ public:
         return found->second;
     }
 
+    std::function<std::uint64_t()> now;
+    base::CpuTimeSnapshot retired;
+    mutable std::map<std::uint64_t, GuestCpuTicks> previous_thread_ticks;
+    mutable GuestCpuTicks previous_process_ticks;
     GuestThreadAttributes initial_attributes;
     mutable std::mutex mutex;
     std::map<std::uint64_t, GuestThreadRuntimeState> states;
@@ -44,6 +48,73 @@ GuestThreadLifecycle::GuestThreadLifecycle(GuestThreadLifecycle&&) noexcept =
 GuestThreadLifecycle& GuestThreadLifecycle::operator=(
     GuestThreadLifecycle&&) noexcept = default;
 
+void GuestThreadLifecycle::SetCpuTimeClock(std::function<std::uint64_t()> now) {
+    std::scoped_lock lock(impl_->mutex);
+    impl_->now = std::move(now);
+    for (auto& [id, state] : impl_->states) {
+        static_cast<void>(id);
+        state.cpu_time->SetClock(impl_->now);
+    }
+}
+
+std::shared_ptr<base::CpuTimeAccount> GuestThreadLifecycle::CpuTimeAccount(std::uint64_t id) const {
+    std::scoped_lock lock(impl_->mutex);
+    const auto found = impl_->states.find(id);
+    return found == impl_->states.end() ? nullptr : found->second.cpu_time;
+}
+
+base::CpuTimeSnapshot GuestThreadLifecycle::CpuTime(std::optional<std::uint64_t> id) const {
+    std::scoped_lock lock(impl_->mutex);
+    if (id) return impl_->Require(*id).cpu_time->Sample();
+    auto total = impl_->retired;
+    for (auto& [tid, state] : impl_->states) {
+        static_cast<void>(tid);
+        if (state.status != GuestThreadStatus::exited) total += state.cpu_time->Sample();
+    }
+    return total;
+}
+
+GuestCpuTicks GuestThreadLifecycle::CpuTicks(std::optional<std::uint64_t> id) const {
+    // task_times/thread_group_times: scale sum_exec_runtime by the sampled
+    // user/system ratio, then retain previous maxima independently.
+    std::scoped_lock lock(impl_->mutex);
+    auto total = id ? impl_->Require(*id).cpu_time->Sample() : impl_->retired;
+    if (!id) {
+        for (auto& [tid, state] : impl_->states) {
+            static_cast<void>(tid);
+            if (state.status != GuestThreadStatus::exited) total += state.cpu_time->Sample();
+        }
+    }
+    const auto runtime = total.run_ns / kAndroidTickNanos;
+    auto user = runtime;
+    const auto sum = total.user_ns + total.system_ns;
+    if (sum != 0) {
+        // Binary long division: exact floor(runtime*user_ns/sum), including
+        // long sessions, without a non-portable 128-bit host integer.
+        std::uint64_t remainder{};
+        user = 0;
+        for (int bit = 63; bit >= 0; --bit) {
+            user *= 2;
+            if (remainder >= sum - remainder) {
+                remainder -= sum - remainder;
+                ++user;
+            } else
+                remainder *= 2;
+            if (((runtime >> bit) & 1U) != 0) {
+                if (remainder >= sum - total.user_ns) {
+                    remainder -= sum - total.user_ns;
+                    ++user;
+                } else
+                    remainder += total.user_ns;
+            }
+        }
+    }
+    auto& previous = id ? impl_->previous_thread_ticks[*id] : impl_->previous_process_ticks;
+    previous.user = std::max(previous.user, user);
+    previous.system = std::max(previous.system, runtime > previous.user ? runtime - previous.user : 0);
+    return previous;
+}
+
 void GuestThreadLifecycle::Register(
     const std::uint64_t thread_id,
     const memory::GuestAddress thread_pointer) {
@@ -53,7 +124,11 @@ void GuestThreadLifecycle::Register(
     std::scoped_lock lock(impl_->mutex);
     const auto [position, inserted] = impl_->states.emplace(
         thread_id, GuestThreadRuntimeState{thread_id, thread_pointer});
-    if (inserted) position->second.attributes = impl_->initial_attributes;
+    if (inserted) {
+        position->second.attributes = impl_->initial_attributes;
+        position->second.cpu_time = std::make_shared<base::CpuTimeAccount>();
+        position->second.cpu_time->SetClock(impl_->now);
+    }
     if (!inserted) {
         throw GuestThreadLifecycleError("guest thread is already registered");
     }
@@ -90,6 +165,8 @@ void GuestThreadLifecycle::RegisterChild(
         }
         attributes.parent_death_signal = 0;
         position->second.attributes = attributes;
+        position->second.cpu_time = std::make_shared<base::CpuTimeAccount>();
+        position->second.cpu_time->SetClock(impl_->now);
     }
     if (!inserted) {
         throw GuestThreadLifecycleError(
@@ -200,6 +277,8 @@ GuestThreadRuntimeState GuestThreadLifecycle::CompleteExit(
         throw GuestThreadLifecycleError(
             "guest thread exit was not requested");
     }
+    state.cpu_time->Finish();
+    impl_->retired += state.cpu_time->Sample();
     state.status = GuestThreadStatus::exited;
     state.attributes = {};
     return state;
@@ -232,6 +311,7 @@ GuestThreadRuntimeState GuestThreadLifecycle::Reap(
         throw GuestThreadLifecycleError("guest thread is not exited");
     }
     impl_->states.erase(thread_id);
+    impl_->previous_thread_ticks.erase(thread_id);
     return state;
 }
 

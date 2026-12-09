@@ -1,3 +1,4 @@
+#include "ogplay/base/cpu_time.h"
 #include "poll_syscalls.h"
 
 #include <algorithm>
@@ -109,8 +110,10 @@ WaitResult WaitReady(VirtualFileSystem& vfs, const GuestPollWaitHooks& hooks, Gu
         const auto now = hal::Clock::SteadyTimestampNs();
         const bool expired = deadline && now >= *deadline;
         if (ready != 0 || (timeout && timeout->count() == 0) || expired) {
-            if (expired && ready == 0 && timeout->count() > 0 && hooks.account_timeout)
+            if (expired && ready == 0 && timeout->count() > 0 && hooks.account_timeout) {
+                base::OffCpuScope off_cpu;
                 hooks.account_timeout(thread_id, *timeout);
+            }
             return {ready, waited, remaining(now)};
         }
         if (signals.runtime && signals.runtime->Pending(thread_id)) return {-kEintr, waited, remaining(now)};
@@ -205,6 +208,7 @@ public:
             const bool expired = deadline && now >= *deadline;
             if (ready != 0 || (timeout && timeout->count() == 0) || expired) {
                 if (expired && ready == 0 && timeout->count() > 0 && hooks_.account_timeout) {
+                    base::OffCpuScope off_cpu;
                     hooks_.account_timeout(frame_.thread_id, *timeout);
                 }
                 if (!Publish(table, entries)) return {{-kEfault, progress()}, remaining(now)};

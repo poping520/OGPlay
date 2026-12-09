@@ -12,6 +12,7 @@ std::vector<IntrinsicClassDecl> CoreIntrinsicCatalog(CoreIntrinsicServices servi
         Declare_java_lang_VMClassLoader_Natives(services),
         Declare_java_lang_reflect_Proxy_Natives(),
         Declare_dalvik_system_VMStack_Natives(),
+        Declare_dalvik_system_VMDebug_Natives(),
         Declare_dalvik_system_BaseDexClassLoader_Shell(),
         Declare_dalvik_system_PathClassLoader_Shell(),
         Declare_java_lang_Thread_Class(),

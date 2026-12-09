@@ -187,3 +187,85 @@ TEST_CASE("host failure after child exit can still stop the live process group")
     CHECK(lifecycle.State(2).status == GuestThreadStatus::exited);
     CHECK(lifecycle.State(2).exit_code == 0);
 }
+
+TEST_CASE("guest CPU time accounts nested execution syscall and off-CPU scopes") {
+    using namespace ogplay;
+    runtime::GuestThreadLifecycle threads;
+    std::uint64_t now{};
+    threads.SetCpuTimeClock([&] { return now; });
+    threads.Register(1);
+    threads.RegisterChild(1, 2, memory::GuestAddress{}, memory::GuestAddress{});
+    CHECK(threads.CpuTime(2).run_ns == 0);
+    {
+        base::CpuTimeBinding running(threads.CpuTimeAccount(1));
+        now += 12'000'000;
+        {
+            base::CpuTimeBinding nested(threads.CpuTimeAccount(1));
+            base::SystemCpuScope syscall;
+            now += 8'000'000;
+            {
+                base::OffCpuScope off;
+                now += 20'000'000;
+                {
+                    base::OffCpuScope nested_off;
+                    now += 4'000'000;
+                }
+            }
+        }
+        now += 3'000'000;
+        const auto time = threads.CpuTime(1);
+        CHECK(time.run_ns == 23'000'000);
+        CHECK(time.user_ns == 15'000'000);
+        CHECK(time.system_ns == 8'000'000);
+        CHECK(threads.CpuTime().run_ns == time.run_ns);
+    }
+    now += 100'000'000;  // A host thread outside guest execution is not on CPU.
+    CHECK(threads.CpuTime(1).run_ns == 23'000'000);
+    {
+        base::CpuTimeBinding child(threads.CpuTimeAccount(2));
+        now += 9'000'000;
+        threads.RequestExit(2, 0);
+        static_cast<void>(threads.CompleteExit(2));
+        now += 10'000'000;  // Finished accounts cannot acquire more time while unwinding.
+    }
+    CHECK(threads.CpuTime().run_ns == 32'000'000);
+    static_cast<void>(threads.Reap(2));
+    CHECK(threads.CpuTime().run_ns == 32'000'000);
+    CHECK_FALSE(threads.CpuTimeAccount(2));
+    const auto ticks = threads.CpuTicks(1);
+    CHECK(ticks.user == 3);
+    CHECK(ticks.system == 2);
+}
+
+TEST_CASE("guest CPU tick scaling stays monotonic across ratios and long sessions") {
+    using namespace ogplay;
+    runtime::GuestThreadLifecycle threads;
+    std::uint64_t now{};
+    threads.SetCpuTimeClock([&] { return now; });
+    threads.Register(1);
+    base::CpuTimeBinding running(threads.CpuTimeAccount(1));
+    now = 12'000'000;
+    CHECK(threads.CpuTicks(1).user == 3);
+    {
+        base::SystemCpuScope system;
+        now += 8'000'000;
+        CHECK(threads.CpuTicks(1).system == 2);
+    }
+    auto previous = threads.CpuTicks(1);
+    for (int i = 0; i < 8; ++i) {
+        base::SystemCpuScope system;
+        now += 1'000'000;
+        const auto ticks = threads.CpuTicks(1);
+        CHECK(ticks.user >= previous.user);
+        CHECK(ticks.system >= previous.system);
+        previous = ticks;
+    }
+    // This forces the scale product past 64 bits; the result remains exact.
+    now += 4'000'000'000'000'000;
+    const auto ticks = threads.CpuTicks(1);
+    CHECK(ticks.user == 1'000'000'003);
+    CHECK(ticks.system == 4);
+    const auto before = threads.CpuTime(1).run_ns;
+    --now;  // Clock rollback cannot subtract already accumulated time.
+    CHECK(threads.CpuTime(1).run_ns == before);
+}

@@ -201,13 +201,9 @@ TEST_CASE("Android time syscalls use the unified clock and checked guest memory"
     frame.number = 263;
     for (const auto id : {2U, 3U, cpu_id(0, 0), cpu_id(0, 1), cpu_id(0, 2), cpu_id(42, 2, true)}) {
         frame.arguments[0] = id;
-        CHECK(dispatcher.Dispatch(frame) == -38);
+        CHECK(dispatcher.Dispatch(frame) == 0);
     }
-    const auto hits = ledger.Unimplemented();
-    REQUIRE(hits.size() == 1);
-    CHECK(hits[0].id == "syscall.clock_gettime.cpu_clock");
-    CHECK(hits[0].count == 6);
-    CHECK(hits[0].first_lr == frame.link_register);
+    CHECK(ledger.Unimplemented().empty());
 
     frame.number = 78;
     frame.arguments[0] = 0x10010;
@@ -318,4 +314,103 @@ TEST_CASE("Android time syscalls read injected uptime and report slept time to t
     REQUIRE(dispatcher.Dispatch(frame) == 0);
     CHECK(read32(0x10000) == 60);
     CHECK(read32(0x10004) == 2'001'234);
+}
+
+TEST_CASE("Android CPU clocks share per-thread user system and retired process time") {
+    using namespace ogplay;
+    using namespace runtime;
+    base::CapabilityLedger ledger;
+    auto dispatcher = CreateAndroidArmSyscallDispatcher(ledger);
+    memory::AddressSpace memory;
+    memory.Map({memory::GuestAddress{0x10000}, memory.PageSize()},
+               memory::PageProtection::read | memory::PageProtection::write);
+    hal::FixedStepClock clock(1, 1);
+    std::uint64_t now{};
+    GuestThreadLifecycle threads;
+    threads.Register(1);
+    threads.Register(2);
+    BindAndroidTimeSyscalls(dispatcher, clock, memory, {}, [&] { return now; });
+    BindAndroidThreadLifecycleSyscalls(dispatcher, threads);
+    dispatcher.Register(5000, "cpu_accounting_test", SyscallGroup::process, [&](const A32SyscallFrame&) {
+        now += 8'000'000;
+        {
+            base::OffCpuScope waiting;
+            now += 20'000'000;
+        }
+        now += 4'000'000;
+        return 0;
+    });
+    base::CpuTimeBinding running(threads.CpuTimeAccount(1));
+    now += 12'000'000;
+    A32SyscallFrame frame;
+    frame.thread_id = 1;
+    frame.number = 5000;
+    REQUIRE(dispatcher.Dispatch(frame) == 0);
+    CHECK(threads.CpuTime(1).user_ns == 12'000'000);
+    CHECK(threads.CpuTime(1).system_ns == 12'000'000);
+    {
+        base::CpuTimeBinding child(threads.CpuTimeAccount(2));
+        now += 6'000'000;
+        threads.RequestExit(2, 0);
+        static_cast<void>(threads.CompleteExit(2));
+        static_cast<void>(threads.Reap(2));
+    }
+    const auto sample = [&](std::uint32_t id) {
+        frame.number = 263;
+        frame.arguments = {id, 0x10000};
+        CHECK(dispatcher.Dispatch(frame) == 0);
+        return static_cast<std::uint64_t>(memory.Read32(memory::GuestAddress{0x10000})) * 1'000'000'000 +
+               memory.Read32(memory::GuestAddress{0x10004});
+    };
+    CHECK(sample(3) == 24'000'000);
+    CHECK(sample(2) == 30'000'000);
+    const auto cpu_id = [](std::uint32_t pid, std::uint32_t type, bool thread) {
+        return (~pid << 3U) | (thread ? 4U : 0U) | type;
+    };
+    CHECK(sample(cpu_id(1, 2, true)) == 24'000'000);
+    CHECK(sample(cpu_id(0, 0, true)) == 24'000'000);
+    CHECK(sample(cpu_id(0, 1, true)) == 12'000'000);
+    CHECK(sample(cpu_id(1000, 2, false)) == 30'000'000);
+    CHECK(sample(cpu_id(0, 0, false)) == 28'000'000);
+    CHECK(sample(cpu_id(0, 1, false)) == 16'000'000);
+    CHECK(ledger.Unimplemented().empty());
+}
+
+TEST_CASE("Android nanosleep Clock catch-up remains off CPU with and without signals") {
+    using namespace ogplay;
+    using namespace runtime;
+    bool signals = false;
+    SUBCASE("standalone sleep") {}
+    SUBCASE("signal runtime sleep") {
+        signals = true;
+    }
+    base::CapabilityLedger ledger;
+    auto dispatcher = CreateAndroidArmSyscallDispatcher(ledger);
+    memory::AddressSpace memory;
+    const memory::GuestAddress request{0x10000};
+    memory.Map({request, memory.PageSize()}, memory::PageProtection::read | memory::PageProtection::write);
+    memory.Write32(request, 0);
+    memory.Write32(request.Add(4), 1'000'000);
+    hal::FixedStepClock clock(1, 1);
+    std::uint64_t now{};
+    GuestThreadLifecycle threads;
+    threads.Register(1);
+    BindAndroidTimeSyscalls(
+        dispatcher, clock, memory, {}, [&] { return now; },
+        [&](auto, std::chrono::nanoseconds slept) { now += static_cast<std::uint64_t>(slept.count()); });
+    BindAndroidThreadLifecycleSyscalls(dispatcher, threads);
+    if (signals) BindAndroidSignalSyscalls(dispatcher, memory, &threads);
+    base::CpuTimeBinding running(threads.CpuTimeAccount(1));
+    now += 12'000'000;
+    A32SyscallFrame frame;
+    frame.number = 162;
+    frame.thread_id = 1;
+    frame.arguments = {request.Value()};
+    const auto result = dispatcher.DispatchOutcome(frame);
+    CHECK(result.return_value == 0);
+    CHECK(result.progress == SupervisorCallProgress::handled_advanced);
+    CHECK(now == 13'000'000);
+    now += 7'000'000;
+    CHECK(threads.CpuTime(1).run_ns == 19'000'000);
+    CHECK(threads.CpuTime(1).system_ns == 0);
 }

@@ -318,6 +318,29 @@ SandboxStore 与 guest platform facts 始终传递同一 id；版本字段不参
 - `VfsStreamEndpoint` 是上层拥有的字节流（stdin/stdout/stderr、Android log），与文件共用表、dup、
   close 及继承；读返回 EOF，写交给端点回调，不可定位/租约/截断，`DescriptorInfo` 保持 EBADF。
 
+## guest flock
+
+`Flock(fd, operation, non_blocking, wait)` 只操作 guest 锁表，不调用宿主文件锁。锁表归 VFS，
+以 guest device/inode 为冲突对象，以共享 `OpenFile` 的打开状态为 owner；独立 open 的 owner
+不同，dup/dup2/dup3、fork 继承共享 owner。同一 owner 重复同类型立即成功，不同 owner 的
+SH/SH 可共存，有一方为 EX 就冲突。它与进程归属的 fcntl 记录锁互不影响。
+SH/EX 转换先移除旧锁并 notify，放开表锁后重新竞争，因此失败或中断也不恢复旧锁；
+UN 无锁也成功。冲突的非阻塞请求返回 EAGAIN。
+
+锁表由独立的叶子锁保护，条件变量与表共用此锁；转换、UN、最后打开状态强引用释放都在
+同锁内移除锁并唤醒等待者。表不持有 owner 强引用，不延长锁寿命；最后一个 dup、子进程
+FD 表释放、cloexec 或表项替换均经打开状态退役自动释放。与 Linux fget/fput 一致，正在执行的
+Flock 持有打开状态，关闭最后 FD 不取消该在途调用，其强引用退役才做最终释放。
+不持索引锁或打开状态操作锁等待。`VfsFlockWait` 注入中断谓词（缺省沿线程绑定）和可选
+owner 剩余等待片；每片至多 10 ms，信号/退出中断 EINTR，owner 预算归零 ETIMEDOUT。
+返回 `VfsFlockResult{error, waited}`，只有实际调用条件变量等待后 waited 为真；VFS 不依赖
+syscall/signal，也不负责 watchdog 分类或超时记账。
+
+普通节点、生成文件快照、目录、pipe、socket、epoll、inotify 都使用已有 guest 节点身份。
+无 stat 元数据的流端点采用最接近匿名 inode 的规则：为每个端点对象分配会话内稳定的合成
+inode，同一对象的独立打开参与冲突，dup/fork 仍共享 owner；此内部身份不改变其 fstat EBADF
+契约。LOCK_MAND 的 Windows 共享模式不在此锁表支持范围，syscall 在进入前拒绝。
+
 ## 管道
 
 管道是 64 KiB 有界缓冲，读写端按打开状态计数（dup 与跨表共享不增加端数）。读：有数据即返回并丢弃

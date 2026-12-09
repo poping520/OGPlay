@@ -1,3 +1,4 @@
+#include "ogplay/base/cpu_time.h"
 #include "ogplay/audio/open_sles_pcm_mixer.h"
 
 #include <algorithm>
@@ -172,7 +173,7 @@ OpenSlesEnqueueResult OpenSlesPcmMixer::EnqueueBlocking(const PlayerId player, c
     };
     if (!ready()) {
         ++blocking_writers_;
-        queue_changed_.wait(lock, ready);
+        base::OffCpuWait([&] { return queue_changed_.wait(lock, ready); });
         --blocking_writers_;
     }
     if (interrupted_) return OpenSlesEnqueueResult::interrupted;

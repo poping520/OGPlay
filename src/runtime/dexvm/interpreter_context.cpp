@@ -1,3 +1,4 @@
+#include "ogplay/base/cpu_time.h"
 #include <bit>
 #include "ogplay/hal/clock.h"
 #include <map>
@@ -93,7 +94,10 @@ void VmExecutionLock::Acquire() {
     }
     const auto ticket = impl_->next_ticket++;
     impl_->waiters.push_back(ticket);
-    impl_->released.wait(lock, [this, ticket] { return impl_->depth == 0 && impl_->waiters.front() == ticket; });
+    base::OffCpuWait([&] {
+        return impl_->released.wait(lock,
+                                    [this, ticket] { return impl_->depth == 0 && impl_->waiters.front() == ticket; });
+    });
     impl_->waiters.pop_front();
     impl_->owner = self;
     impl_->depth = 1;
@@ -184,7 +188,10 @@ void VmExecutionLock::YieldToWaiter() {
     impl_->depth = 0;
     impl_->owner = {};
     impl_->released.notify_all();
-    impl_->released.wait(lock, [this, ticket] { return impl_->depth == 0 && impl_->waiters.front() == ticket; });
+    base::OffCpuWait([&] {
+        return impl_->released.wait(lock,
+                                    [this, ticket] { return impl_->depth == 0 && impl_->waiters.front() == ticket; });
+    });
     impl_->waiters.pop_front();
     impl_->owner = std::this_thread::get_id();
     impl_->depth = held;
@@ -203,6 +210,8 @@ InterpreterExecutionScope::InterpreterExecutionScope(void* interpreter, Interpre
         throw DexVmError(DexVmErrorReason::internal_invariant,
                          "cannot switch DexVM execution context inside an active call");
     }
+    auto& impl = *static_cast<Interpreter::Impl*>(interpreter_);
+    if (previous_ == nullptr && impl.cpu_time_provider) cpu_time_.emplace(impl.cpu_time_provider(execution.token));
     const auto host = std::this_thread::get_id();
     if (execution.bound_host != std::thread::id{} && execution.bound_host != host) {
         throw DexVmError(DexVmErrorReason::internal_invariant,
@@ -429,6 +438,11 @@ VmExecutionLock& Interpreter::ExecutionLock() noexcept {
 void Interpreter::SetGcIntegration(InterpreterGcIntegration integration) {
     VmExecutionLockScope lock_scope(impl_->execution_lock);
     impl_->gc_integration = std::move(integration);
+}
+
+void Interpreter::SetCpuTimeProvider(std::function<std::shared_ptr<base::CpuTimeAccount>(std::uint64_t)> provider) {
+    VmExecutionLockScope lock_scope(impl_->execution_lock);
+    impl_->cpu_time_provider = std::move(provider);
 }
 
 void Interpreter::SetThreadRuntime(VmThreadRuntime* threads) noexcept {

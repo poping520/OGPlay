@@ -297,7 +297,7 @@ void BindAndroidProcessSpawnSyscalls(A32SyscallDispatcher& dispatcher, memory::A
                                                              : SupervisorCallProgress::handled_idle};
     });
 
-    dispatcher.Implement(37, [state, &dispatcher, &kernel](const A32SyscallFrame& frame) -> A32SyscallOutcome {
+    dispatcher.Implement(37, [state, signals, &kernel](const A32SyscallFrame& frame) -> A32SyscallOutcome {
         const auto pid = std::bit_cast<std::int32_t>(frame.arguments[0]);
         const auto signal = std::bit_cast<std::int32_t>(frame.arguments[1]);
         if (signal < 0 || signal > 64) return -kEinval;
@@ -306,13 +306,9 @@ void BindAndroidProcessSpawnSyscalls(A32SyscallDispatcher& dispatcher, memory::A
         if (pid < -1) return -kEsrch;
         if (pid == -1) return -kEperm;
         if ((pid == 0 || pid == application) && self == application) {
-            // kill(getpid()) goes to a thread that may take it: the caller.
             if (signal == 0) return 0;
-            A32SyscallFrame targeted = frame;
-            targeted.number = 268;
-            targeted.arguments = {static_cast<std::uint32_t>(application), static_cast<std::uint32_t>(frame.thread_id),
-                                  static_cast<std::uint32_t>(signal)};
-            return dispatcher.DispatchOutcome(targeted);
+            if (!signals->runtime) return -kLinuxEnosys;
+            return signals->runtime->SendProcess(frame, static_cast<std::uint32_t>(signal));
         }
         try {
             kernel.Kill(pid == 0 ? self : pid, signal);

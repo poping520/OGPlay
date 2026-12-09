@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ogplay/base/cpu_time.h"
+
 #include <bit>
 #include <cstdint>
 #include <functional>
@@ -497,6 +499,8 @@ public:
     // callers may inspect this deterministically while it is held.
     void SetGcIntegration(InterpreterGcIntegration integration);
     void SetThreadRuntime(VmThreadRuntime* threads) noexcept;
+    // Same process-owned account used by native execution and syscalls.
+    void SetCpuTimeProvider(std::function<std::shared_ptr<base::CpuTimeAccount>(std::uint64_t)> provider);
     // Checked bridge used by java.lang.Thread intrinsics. The runtime is
     // session-owned; callers never reach into Interpreter::Impl.
     [[nodiscard]] VmThreadRuntime& Threads();
@@ -610,6 +614,7 @@ private:
     class Impl;
     std::unique_ptr<Impl> impl_;
     friend class InterpreterAccess;
+    friend class InterpreterExecutionScope;
 };
 
 }  // namespace ogplay::runtime::dexvm

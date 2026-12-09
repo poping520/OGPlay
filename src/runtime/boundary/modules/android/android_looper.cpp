@@ -1,3 +1,4 @@
+#include "ogplay/base/cpu_time.h"
 #include "ogplay/runtime/common/guest_address_layout.h"
 #include "runtime/boundary/modules/android/android_module.h"
 
@@ -220,7 +221,7 @@ std::uint32_t AndroidModule::PollAll(const std::array<std::uint32_t, 4>& args, s
         if (timeout >= 0 && elapsed_ms >= static_cast<std::uint32_t>(timeout)) return negative_result(-3);
         // Polling also observes direct VFS operations and thread exit, which do
         // not necessarily enter a syscall observer. Clock owns all time readings.
-        if (!callback_invoked) ready_.wait_for(lock, std::chrono::milliseconds(2));
+        if (!callback_invoked) base::OffCpuWait([&] { return ready_.wait_for(lock, std::chrono::milliseconds(2)); });
     }
 }
 

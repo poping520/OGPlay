@@ -1,3 +1,4 @@
+#include "ogplay/base/cpu_time.h"
 #include "ogplay/runtime/process/virtual_process.h"
 
 #include <algorithm>
@@ -230,7 +231,7 @@ public:
             if (!matched) throw VirtualProcessError(kEchild, "no child processes");
             if (no_hang) return {};
             if (interrupted && interrupted()) throw VirtualProcessError(kEintr, "wait interrupted");
-            changed.wait_for(lock, std::chrono::milliseconds(10));
+            base::OffCpuWait([&] { return changed.wait_for(lock, std::chrono::milliseconds(10)); });
         }
     }
 

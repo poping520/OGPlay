@@ -231,3 +231,185 @@ TEST_CASE("VFS timestamp permissions distinguish ownership writable mode and rea
     CHECK(error([&] { vfs.SetTimes("/system/file", 5, false, 0); }) == 30);
     CHECK(error([&] { vfs.SetTimes("/absent", 6, false, 0); }) == 2);
 }
+
+TEST_CASE("VFS flock conflicts belong to open descriptions and conversions release the old lock") {
+    using enum ogplay::runtime::VfsFlockOperation;
+    VirtualFileSystem vfs;
+    vfs.PutFile("/data/locks", {}, true);
+    const auto a = vfs.Open("/data/locks", {.read = true});
+    const auto b = vfs.Open("/data/locks", {.read = true});
+    CHECK(vfs.Flock(a, shared, true).error == 0);
+    CHECK(vfs.Flock(a, shared, true).error == 0);
+    CHECK(vfs.Flock(b, shared, true).error == 0);
+    CHECK(vfs.Flock(a, exclusive, true).error == 11);  // Drops a's SH before failing.
+    CHECK(vfs.Flock(b, exclusive, true).error == 0);
+    CHECK(vfs.Flock(a, shared, true).error == 11);
+    CHECK(vfs.Flock(a, exclusive, true).error == 11);
+    CHECK(vfs.Flock(b, exclusive, true).error == 0);
+    CHECK(vfs.Flock(b, shared, true).error == 0);
+    CHECK(vfs.Flock(a, shared, true).error == 0);
+    CHECK(vfs.Flock(a, unlock, true).error == 0);
+    CHECK(vfs.Flock(a, unlock, true).error == 0);
+    CHECK_FALSE(vfs.Flock(b, unlock, false).waited);
+}
+
+TEST_CASE("VFS flock dup shares ownership and releases only at the last close") {
+    using enum ogplay::runtime::VfsFlockOperation;
+    VirtualFileSystem vfs;
+    vfs.PutFile("/data/locks", {}, true);
+    const auto a = vfs.Open("/data/locks", {.read = true});
+    const auto b = vfs.Open("/data/locks", {.read = true});
+    const auto copy = vfs.Duplicate(a);
+    CHECK(vfs.Flock(a, exclusive, true).error == 0);
+    CHECK(vfs.Flock(copy, exclusive, true).error == 0);
+    CHECK(vfs.Flock(copy, unlock, true).error == 0);
+    CHECK(vfs.Flock(b, exclusive, true).error == 0);
+    CHECK(vfs.Flock(a, exclusive, true).error == 11);
+    CHECK(vfs.Flock(b, unlock, true).error == 0);
+    CHECK(vfs.Flock(copy, exclusive, true).error == 0);
+    vfs.Close(a);
+    CHECK(vfs.Flock(b, exclusive, true).error == 11);
+    vfs.Close(copy);
+    CHECK(vfs.Flock(b, exclusive, true).error == 0);
+    vfs.Close(b);
+    CHECK(ErrorOf([&] { static_cast<void>(vfs.Flock(b, unlock, true)); }) == 9);
+}
+
+TEST_CASE("VFS flock fork exit cloexec and descriptor replacement share final-close release") {
+    using enum ogplay::runtime::VfsFlockOperation;
+    VirtualFileSystem vfs;
+    vfs.PutFile("/data/locks", {}, true);
+    const auto a = vfs.Open("/data/locks", {.read = true});
+    const auto b = vfs.Open("/data/locks", {.read = true});
+    CHECK(vfs.Flock(a, exclusive, true).error == 0);
+    const auto child = vfs.ForkDescriptorTable(ogplay::runtime::kVfsApplicationDescriptorTable);
+    {
+        VfsThreadBinding binding(vfs, child);
+        CHECK(vfs.Flock(a, exclusive, true).error == 0);
+        CHECK(vfs.Flock(a, unlock, true).error == 0);
+    }
+    CHECK(vfs.Flock(b, exclusive, true).error == 0);
+    CHECK(vfs.Flock(b, unlock, true).error == 0);
+    CHECK(vfs.Flock(a, exclusive, true).error == 0);
+    vfs.Close(a);
+    CHECK(vfs.Flock(b, exclusive, true).error == 11);
+    vfs.ReleaseDescriptorTable(child);  // Virtual child exit closes its inherited last reference.
+    CHECK(vfs.Flock(b, exclusive, true).error == 0);
+    const auto c = vfs.Open("/data/locks", {.read = true});
+    vfs.SetCloseOnExec(b, true);
+    vfs.CloseOnExecDescriptors();
+    CHECK(vfs.Flock(c, exclusive, true).error == 0);
+    const auto d = vfs.Open("/data/locks", {.read = true});
+    vfs.DuplicateTo(d, c);  // Replaced c was the last reference to the locked description.
+    CHECK(vfs.Flock(d, exclusive, true).error == 0);
+    CHECK(vfs.Flock(c, unlock, true).error == 0);
+}
+
+TEST_CASE("VFS flock waits on release and final close without losing notifications") {
+    using enum ogplay::runtime::VfsFlockOperation;
+    VirtualFileSystem vfs;
+    vfs.PutFile("/data/locks", {}, true);
+    const auto a = vfs.Open("/data/locks", {.read = true});
+    const auto b = vfs.Open("/data/locks", {.read = true});
+    for (const bool close : {false, true}) {
+        REQUIRE(vfs.Flock(a, exclusive, true).error == 0);
+        std::promise<void> waiting;
+        std::atomic_bool announced{};
+        auto blocked = std::async(std::launch::async, [&] {
+            return vfs.Flock(b, exclusive, false, {.interrupted = [&] {
+                                 if (!announced.exchange(true)) waiting.set_value();
+                                 return false;
+                             }});
+        });
+        waiting.get_future().wait();
+        CHECK(blocked.wait_for(std::chrono::milliseconds(30)) == std::future_status::timeout);
+        if (close)
+            vfs.Close(a);
+        else
+            CHECK(vfs.Flock(a, unlock, true).error == 0);
+        REQUIRE(blocked.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+        const auto result = blocked.get();
+        CHECK(result.error == 0);
+        CHECK(result.waited);
+        CHECK(vfs.Flock(b, unlock, true).error == 0);
+    }
+}
+
+TEST_CASE("VFS flock interruption is injected and preserves idle versus waited results") {
+    using enum ogplay::runtime::VfsFlockOperation;
+    VirtualFileSystem vfs;
+    vfs.PutFile("/data/locks", {}, true);
+    const auto a = vfs.Open("/data/locks", {.read = true});
+    const auto b = vfs.Open("/data/locks", {.read = true});
+    REQUIRE(vfs.Flock(a, exclusive, true).error == 0);
+    std::atomic_bool interrupt{};
+    auto blocked = std::async(std::launch::async, [&] {
+        VfsThreadBinding binding(vfs, ogplay::runtime::kVfsApplicationDescriptorTable,
+                                 [&] { return interrupt.load(); });
+        return vfs.Flock(b, exclusive, false);
+    });
+    CHECK(blocked.wait_for(std::chrono::milliseconds(30)) == std::future_status::timeout);
+    interrupt = true;
+    REQUIRE(blocked.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    const auto result = blocked.get();
+    CHECK(result.error == 4);
+    CHECK(result.waited);
+    const auto idle = vfs.Flock(b, exclusive, false, {.interrupted = [] { return true; }});
+    CHECK(idle.error == 4);
+    CHECK_FALSE(idle.waited);
+    CHECK(vfs.Flock(a, unlock, true).error == 0);
+    CHECK(vfs.Flock(b, exclusive, true).error == 0);  // Interrupted request left no lock behind.
+}
+
+TEST_CASE("VFS flock keys use node identities across aliases unlink and generated snapshots") {
+    using enum ogplay::runtime::VfsFlockOperation;
+    VirtualFileSystem vfs;
+    vfs.PutFile("/data/locks", {}, true);
+    vfs.AddPathAlias("/sdcard/alias", "/data/locks");
+    const auto a = vfs.Open("/data/locks", {.read = true});
+    const auto b = vfs.Open("/sdcard/alias", {.read = true});
+    CHECK(vfs.Flock(a, exclusive, true).error == 0);
+    CHECK(vfs.Flock(b, exclusive, true).error == 11);
+    vfs.Rename("/data/locks", "/data/renamed");
+    const auto renamed = vfs.Open("/data/renamed", {.read = true});
+    CHECK(vfs.Flock(renamed, exclusive, true).error == 11);
+    vfs.RemoveFile("/data/renamed");
+    vfs.PutFile("/data/renamed", {}, true);
+    const auto fresh = vfs.Open("/data/renamed", {.read = true});
+    CHECK(vfs.Flock(fresh, exclusive, true).error == 0);
+    CHECK(vfs.Flock(b, exclusive, true).error == 11);
+    vfs.Close(a);
+    CHECK(vfs.Flock(b, exclusive, true).error == 0);
+    auto provider = vfs.RegisterGeneratedReadOnly("/proc/locks", 1, [] { return std::vector<std::byte>{}; });
+    const auto x = vfs.Open("/proc/locks", {.read = true});
+    const auto y = vfs.Open("/proc/locks", {.read = true});
+    CHECK(vfs.Flock(x, exclusive, true).error == 0);
+    CHECK(vfs.Flock(y, shared, true).error == 11);
+}
+
+TEST_CASE("VFS flock supports directory pipe object and stream descriptions") {
+    using enum ogplay::runtime::VfsFlockOperation;
+    VirtualFileSystem vfs;
+    vfs.PutFile("/data/seed", {}, true);
+    vfs.CreateDirectory("/data/dir");
+    const auto a = vfs.OpenDirectory("/data/dir");
+    const auto b = vfs.OpenDirectory("/data/dir");
+    CHECK(vfs.Flock(a, exclusive, true).error == 0);
+    CHECK(vfs.Flock(b, shared, true).error == 11);
+    const auto pipe = vfs.CreatePipe();
+    CHECK(vfs.Flock(pipe.read_descriptor, exclusive, true).error == 0);
+    CHECK(vfs.Flock(pipe.write_descriptor, shared, true).error == 11);
+    const auto other_pipe = vfs.CreatePipe();
+    CHECK(vfs.Flock(other_pipe.read_descriptor, exclusive, true).error == 0);
+    const auto object = vfs.OpenInotify(false, false);
+    CHECK(vfs.Flock(object, exclusive, true).error == 0);
+    CHECK(vfs.Flock(vfs.Duplicate(object), exclusive, true).error == 0);
+    auto endpoint = std::make_shared<ogplay::runtime::VfsStreamEndpoint>();
+    endpoint->readable = true;
+    const auto x = vfs.OpenStreamEndpoint(endpoint, {.read = true});
+    const auto y = vfs.OpenStreamEndpoint(endpoint, {.read = true});
+    CHECK(vfs.Flock(x, exclusive, true).error == 0);
+    CHECK(vfs.Flock(y, exclusive, true).error == 11);
+    vfs.Close(x);
+    CHECK(vfs.Flock(y, exclusive, true).error == 0);
+}

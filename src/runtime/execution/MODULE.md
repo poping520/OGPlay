@@ -12,6 +12,9 @@ JNI、framework 或 integration。
 
 ## 不变量
 
+- native 调用与线程 runner 在运行区间绑定 lifecycle 中的同一 CPU 时间账户；嵌套 JNI/Java
+  重入不另计一份时间。等待点沿 base off-CPU 原语，退出由 lifecycle 冻结并汇总。
+
 - `GuestCloneThreadRuntime` 可接收窄诊断状态，在 child 宿主线程执行 guest runner 的整个
   驻留期登记 host_tid/guest_tid/PC，每个 budget slice 更新 PC/last progress，并以 RAII
   保留退出 tombstone；关闭时不登记。

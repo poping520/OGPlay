@@ -1173,3 +1173,36 @@ TEST_CASE("DVM-353 concurrent timed parks converge on elapsed real time and stop
         CHECK(f.clock_millis == 10000);
     }
 }
+
+TEST_CASE("Java Thread sleep excludes timed-park Clock advancement from CPU time") {
+    MonitorVm vm;
+    vm.UseTestClock();
+    vm.threads.SetRootThreadObject(vm.NewThreadObject());
+    auto account = std::make_shared<ogplay::base::CpuTimeAccount>();
+    account->SetClock([&] { return static_cast<std::uint64_t>(vm.clock_millis.load()) * 1'000'000; });
+    vm.interpreter.SetCpuTimeProvider([account](auto) { return account; });
+    // The unified Clock's existing timed-park source advances while parked.
+    vm.interpreter.Monitors().SetClockAdvance([&](std::int64_t delta) { vm.clock_millis += delta; });
+    vm.interpreter.Monitors().SetRealtimeSource([&] { return vm.fake_real.load(); });
+    std::uint64_t result{};
+    std::thread worker([&] {
+        vm.interpreter.RunInExecutionContext(vm.interpreter.ExecutionContext(1), [&] {
+            vm.clock_millis += 5;
+            vm.threads.Sleep(100);
+            vm.clock_millis += 7;
+            result = account->Sample().run_ns;
+        });
+    });
+    const bool sleeping = WaitFor([&] {
+        return std::ranges::any_of(vm.threads.Snapshot(),
+                                   [](const auto& state) { return state.wait_state == VmThreadWaitState::sleeping; });
+    });
+    CHECK(sleeping);
+    if (!sleeping) vm.threads.RequestShutdown();
+    // Sleep's host wait is bounded; timed-park catch-up is performed on the
+    // guest thread, with the same Clock source used for the CPU account.
+    vm.interpreter.Monitors().ObserveClockDriverBlocking(true);
+    vm.fake_real = 100;
+    worker.join();
+    CHECK(result == 12'000'000);
+}

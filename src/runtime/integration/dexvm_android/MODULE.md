@@ -87,7 +87,12 @@ ResourcesManager.applyConfigurationToResourcesLocked，宿主只发布显示事�
 | ActivityManager.MemoryInfo | ROM 值类，本地 AMS 写入注入快照；availMem=(free+cached)*1024，服务按 API19 阈值计算 lowMemory；缺内存事实 UOE，wrapper 共用 base |
 | Debug.MemoryInfo | Debug 与 MemoryInfo 整类执行 ROM；native 写入快照，原版字段/构造/汇总/Parcel；仅当前进程，注入值优先 provider，全部校验后提交；缺事实/忙 UOE，非法数据 IAE，null NPE；无 PID 查询/trace/DDMS |
 
-SystemClock 只绑定 native 时间源，sleep 执行 ROM；Process 的 myPid/myUid/myTid 经
+SystemClock 只绑定 native 时间源，sleep 执行 ROM；currentThreadTimeMillis/Micro 与 core
+VMDebug.threadCpuTimeNanos 读取当前 guest 线程共享 CPU 账户的 run_ns，分别截成毫秒/微秒/纳秒，
+与 CLOCK_THREAD_CPUTIME_ID 同源，阻塞不累计，不再用 uptime 代替 CPU 时间。ROM
+android.net.http.ConnectionThread 的耗时统计因此排除请求等待；Looper/MessageQueue 未发现
+对原错误行为的依赖。MessageQueue、Java EGL 同步及 AudioTrack 阻塞写使用 base off-CPU 原语。
+Process 的 myPid/myUid/myTid 经
 Libcore.os 的 Posix native 读取本进程事实（myTid 只取身份 TID，不准备 native context），优先级不映射宿主调度。get/setThreadPriority 按
 getpriority/setpriority(PRIO_PROCESS) 语义读写进程 GuestThreadLifecycle 的唯一 guest nice，与 ARM
 96/97 和 clone 调度继承同源；Java 身份分配时登记生命周期，不需要 native CPU/TLS/JNI 上下文。

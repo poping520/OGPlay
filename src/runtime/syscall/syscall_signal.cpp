@@ -1,3 +1,5 @@
+#include "ogplay/base/cpu_time.h"
+#include "itimer.h"
 #include "ogplay/runtime/common/guest_address_layout.h"
 #include "ogplay/runtime/syscall/syscall.h"
 
@@ -67,12 +69,22 @@ struct SignalFrame final {
     bool realtime{};
     cpu::A32State saved;
 };
+
+struct ProcessSignalInfo final {
+    A32SyscallFrame sender;
+    bool privileged{};
+};
 struct SignalData {
     std::mutex mutex;
     std::unordered_map<std::uint64_t, std::uint64_t> masks;
     std::unordered_map<std::uint64_t, AlternateStack> alternate_stacks;
     std::array<SignalAction, 65> actions{};
     std::unordered_map<std::uint64_t, std::uint64_t> pending;
+    std::uint64_t shared_pending{};
+    std::array<ProcessSignalInfo, 32> shared_senders{};
+    std::array<std::uint64_t, 32> shared_targets{};
+    std::uint64_t curr_target{};
+    std::weak_ptr<GuestSignalBinding> binding;
     std::unordered_map<std::uint64_t, std::array<A32SyscallFrame, 32>> senders;
     std::unordered_map<std::uint64_t, std::vector<SignalFrame>> frames;
     std::unordered_map<std::uint64_t, std::uint64_t> suspend_masks;
@@ -161,12 +173,76 @@ public:
     A32SyscallOutcome Suspend(const A32SyscallFrame&);
     A32SyscallOutcome Return(const A32SyscallFrame&);
     void DeliverHandler(cpu::Cpu&, const cpu::A32State&, std::uint32_t signal, const SignalAction&,
-                        std::uint64_t old_mask, std::optional<SynchronousFault> fault_address);
-    bool Ready(std::uint64_t id) { return (pending[id] & ~masks[id]) != 0; }
+                        std::uint64_t old_mask, std::optional<SynchronousFault> fault_address,
+                        const ProcessSignalInfo* process = nullptr);
+
+    bool Wants(const std::uint64_t id, const std::uint32_t signal) {
+        if (!lifecycle || (masks[id] & (UINT64_C(1) << (signal - 1))) != 0) return false;
+        try {
+            return lifecycle->State(id).status == GuestThreadStatus::running;
+        } catch (const GuestThreadLifecycleError&) {
+            return false;
+        }
+    }
+
+    std::uint64_t SelectTarget(const std::uint32_t signal) {
+        if (!lifecycle) return 0;
+        const auto states = lifecycle->States();
+        // Production's main execution TID is 1; standalone fixtures may use
+        // another first registered TID for their leader.
+        const auto leader =
+            std::ranges::find_if(states, [](const auto& state) { return state.thread_id == kGuestMainThreadId; });
+        const auto main = leader != states.end() ? leader->thread_id : (states.empty() ? 0 : states.front().thread_id);
+        if (main != 0 && Wants(main, signal)) return main;
+        const auto start =
+            std::ranges::find_if(states, [&](const auto& state) { return state.thread_id > curr_target; });
+        const auto offset = static_cast<std::size_t>(start - states.begin());
+        for (std::size_t i = 0; i < states.size(); ++i) {
+            const auto id = states[(offset + i) % states.size()].thread_id;
+            if (Wants(id, signal)) {
+                curr_target = id;
+                return id;
+            }
+        }
+        return 0;
+    }
+
+    std::uint64_t SharedReady(const std::uint64_t id) {
+        auto bits = shared_pending & ~masks[id];
+        std::uint64_t ready{};
+        while (bits != 0) {
+            const auto index = static_cast<std::uint32_t>(std::countr_zero(bits));
+            const auto bit = UINT64_C(1) << index;
+            auto& target = shared_targets[index + 1];
+            if (target == 0 || !Wants(target, index + 1)) target = SelectTarget(index + 1);
+            if (target == id) ready |= bit;
+            bits &= ~bit;
+        }
+        return ready;
+    }
+
+    bool Ready(std::uint64_t id) { return ((pending[id] & ~masks[id]) | SharedReady(id)) != 0; }
+
+    std::int32_t SendProcess(const A32SyscallFrame&, std::uint32_t signal, bool privileged);
+
+    void ExitForSignal(std::uint64_t target, std::uint32_t signal, const A32SyscallFrame& sender,
+                       GuestSignalSource source) {
+        lifecycle->RequestExitGroup(target, 128 + static_cast<std::int32_t>(signal),
+                                    {.origin = GuestThreadExitOrigin::signal_termination,
+                                     .requesting_thread_id = sender.thread_id,
+                                     .syscall_number = sender.number,
+                                     .program_counter = sender.program_counter,
+                                     .link_register = sender.link_register,
+                                     .signal_number = signal,
+                                     .target_thread_id = target,
+                                     .signal_source = source});
+        changed.notify_all();
+    }
 
     // The state lock is held.
     void RefreshAnyPending() {
-        any_pending.store(std::ranges::any_of(pending, [](const auto& item) { return item.second != 0; }),
+        any_pending.store(shared_pending != 0 ||
+                              std::ranges::any_of(pending, [](const auto& item) { return item.second != 0; }),
                           std::memory_order_release);
     }
 
@@ -175,17 +251,60 @@ public:
         RefreshAnyPending();
     }
 
+    void NotifyMaskChange() {
+        bool shared{};
+        {
+            std::scoped_lock lock(mutex);
+            shared = shared_pending != 0;
+        }
+        if (shared)
+            NotifySent();
+        else
+            changed.notify_all();
+    }
+
     void NotifySent() {
+        changed.notify_all();
+        if (const auto live = binding.lock(); live && live->waiters) live->waiters->NotifyWaiters();
         std::scoped_lock lock(observer_mutex);
         if (send_observer) send_observer();
     }
 };
 
-GuestSignalRuntime::GuestSignalRuntime(memory::AddressSpace& memory,
-                                       GuestThreadLifecycle* lifecycle,
+GuestSignalRuntime::GuestSignalRuntime(memory::AddressSpace& memory, GuestThreadLifecycle* lifecycle,
                                        std::uint32_t process_id, std::uint32_t user_id)
     : impl_(std::make_shared<Impl>(memory, lifecycle, process_id, user_id)) {}
-GuestSignalRuntime::~GuestSignalRuntime() = default;
+
+GuestSignalRuntime::~GuestSignalRuntime() {
+    ShutdownTimers();
+}
+
+std::int32_t GuestSignalRuntime::SendProcess(const A32SyscallFrame& frame, const std::uint32_t signal,
+                                             const bool privileged) {
+    const auto result = impl_->SendProcess(frame, signal, privileged);
+    if (result == 0) impl_->NotifySent();
+    return result;
+}
+
+GuestItimerValue GuestSignalRuntime::SetRealTimer(const GuestItimerValue value, const A32SyscallFrame& frame) {
+    return timer_->Set(value, frame);
+}
+
+GuestItimerValue GuestSignalRuntime::GetRealTimer() const {
+    return timer_->Get();
+}
+
+void GuestSignalRuntime::NotifyClockChanged() {
+    if (timer_) timer_->NotifyClockChanged();
+}
+
+void GuestSignalRuntime::ShutdownTimers() noexcept {
+    if (timer_) timer_->Stop();
+}
+
+bool GuestSignalRuntime::TimerWorkerRunning() const {
+    return timer_ && timer_->WorkerRunning();
+}
 
 void BindAndroidSignalSyscalls(A32SyscallDispatcher& dispatcher, memory::AddressSpace& address_space,
                                GuestThreadLifecycle* lifecycle, UserUndefinedClassifier classifier) {
@@ -198,6 +317,18 @@ void BindAndroidSignalSyscalls(A32SyscallDispatcher& dispatcher, memory::Address
 void GuestSignalRuntime::Bind(A32SyscallDispatcher& dispatcher) {
     auto& address_space = impl_->memory;
     const auto state = impl_;
+    state->binding = dispatcher.signal_binding;
+    timer_ = std::make_shared<GuestRealTimer>(
+        [clock = dispatcher.uptime_nanos_binding] {
+            if (!*clock) throw SyscallError("ITIMER_REAL needs the unified Clock");
+            return (*clock)();
+        },
+        [this](const A32SyscallFrame& caller) {
+            const auto result = SendProcess(caller, 14, true);
+            std::scoped_lock lock(impl_->mutex);
+            // An ignored or already consumed SIGALRM has no pending expiry.
+            return result == 0 && (impl_->shared_pending & (UINT64_C(1) << 13)) == 0 ? 1 : result;
+        });
     const auto bind_mask = [&dispatcher, &address_space, state](
                                const std::uint32_t number,
                                const std::size_t set_size,
@@ -230,7 +361,7 @@ void GuestSignalRuntime::Bind(A32SyscallDispatcher& dispatcher) {
                                                : ReadMask(address_space, set,
                                                           set_size,
                                                           frame.thread_id);
-                    std::scoped_lock lock(state->mutex);
+                    std::unique_lock lock(state->mutex);
                     const auto previous = state->masks[frame.thread_id];
                     if (old.Value() != 0) {
                         WriteMask(address_space, old, previous, set_size,
@@ -240,6 +371,8 @@ void GuestSignalRuntime::Bind(A32SyscallDispatcher& dispatcher) {
                         state->masks[frame.thread_id] = UpdatedMask(
                             previous, requested, frame.arguments[0]);
                     }
+                    lock.unlock();
+                    if (set.Value() != 0) state->NotifyMaskChange();
                     return 0;
                 } catch (const memory::MemoryFault&) {
                     return -kEfault;
@@ -346,19 +479,17 @@ void GuestSignalRuntime::Bind(A32SyscallDispatcher& dispatcher) {
                 const memory::GuestAddress output{frame.arguments[0]};
                 state->memory.Validate({output, size}, memory::AccessType::write, frame.thread_id);
                 WriteMask(state->memory, output,
-                          state->pending[frame.thread_id] & state->masks[frame.thread_id], size, frame.thread_id);
+                          (state->pending[frame.thread_id] | state->shared_pending) & state->masks[frame.thread_id],
+                          size, frame.thread_id);
                 return 0;
             } catch (const memory::MemoryFault&) { return -kEfault; }
         });
     }
     for (const auto number : {238U, 268U}) {
-        dispatcher.Implement(number, [state, binding = dispatcher.signal_binding](const A32SyscallFrame& frame) {
+        dispatcher.Implement(number, [state](const A32SyscallFrame& frame) {
             auto result = state->Send(frame);
             // Notify after releasing signal state; futex predicates take its lock.
-            if (result.return_value == 0) {
-                if (binding->waiters) binding->waiters->NotifyWaiters();
-                state->NotifySent();
-            }
+            if (result.return_value == 0) state->NotifySent();
             return result;
         });
     }
@@ -397,6 +528,7 @@ A32SyscallOutcome GuestSignalRuntime::Impl::Action(const A32SyscallFrame& frame)
             if (requested.handler.Value() == 1) {
                 const auto bit = UINT64_C(1) << (signal - 1);
                 for (auto& item : pending) item.second &= ~bit;
+                shared_pending &= ~bit;
                 RefreshAnyPending();
             }
         }
@@ -425,10 +557,14 @@ A32SyscallOutcome GuestSignalRuntime::Impl::Send(const A32SyscallFrame& frame) {
             if (signal == 17 || signal == 23 || signal == 28) return 0;
             if (signal == 9 || !(masks[target] & (UINT64_C(1) << (signal - 1)))) {
                 lifecycle->RequestExitGroup(frame.thread_id, 128 + static_cast<std::int32_t>(signal),
-                    {.origin = GuestThreadExitOrigin::signal_termination,
-                     .requesting_thread_id = frame.thread_id, .syscall_number = frame.number,
-                     .program_counter = frame.program_counter, .link_register = frame.link_register,
-                     .signal_number = signal, .target_thread_id = target});
+                                            {.origin = GuestThreadExitOrigin::signal_termination,
+                                             .requesting_thread_id = frame.thread_id,
+                                             .syscall_number = frame.number,
+                                             .program_counter = frame.program_counter,
+                                             .link_register = frame.link_register,
+                                             .signal_number = signal,
+                                             .target_thread_id = target,
+                                             .signal_source = GuestSignalSource::thread});
                 changed.notify_all();
                 return 0;
             }
@@ -440,6 +576,37 @@ A32SyscallOutcome GuestSignalRuntime::Impl::Send(const A32SyscallFrame& frame) {
         changed.notify_all();
         return 0;
     } catch (const GuestThreadLifecycleError&) { return -kEsrch; }
+}
+
+std::int32_t GuestSignalRuntime::Impl::SendProcess(const A32SyscallFrame& frame, const std::uint32_t signal,
+                                                   const bool privileged) {
+    if (signal > 64) return -kEinval;
+    if (!lifecycle) return -kEsrch;
+    std::scoped_lock lock(mutex);
+    const auto states = lifecycle->States();
+    if (std::ranges::none_of(states, [](const auto& state) { return state.status == GuestThreadStatus::running; }))
+        return -kEsrch;
+    if (signal == 0) return 0;
+    if (signal >= 32 || signal == 19 || signal == 18 || (signal >= 20 && signal <= 22)) return -kLinuxEnosys;
+    const auto action = actions[signal];
+    if (action.handler.Value() == 1 || (action.handler.IsNull() && (signal == 17 || signal == 23 || signal == 28)))
+        return 0;
+    const auto bit = UINT64_C(1) << (signal - 1);
+    if ((shared_pending & bit) == 0) {
+        shared_senders[signal] = {frame, privileged};
+        shared_senders[signal].sender.cpu_state.reset();
+        shared_targets[signal] = SelectTarget(signal);
+        shared_pending |= bit;
+    }
+    auto& target = shared_targets[signal];
+    if (target == 0 || !Wants(target, signal)) target = SelectTarget(signal);
+    if (action.handler.IsNull() && target != 0) {
+        const auto& info = shared_senders[signal];
+        ExitForSignal(target, signal, info.sender,
+                      info.privileged ? GuestSignalSource::itimer : GuestSignalSource::kill);
+    }
+    RefreshAnyPending();
+    return 0;
 }
 
 bool GuestSignalRuntime::Pending(const std::uint64_t id) const {
@@ -497,8 +664,11 @@ GuestSignalRuntime::SleepResult GuestSignalRuntime::Sleep(
         // Signal send and wait share this mutex, so notification cannot be lost.
         // Lifecycle cancellation has no signal notification: poll it boundedly.
         waited = true;
-        impl_->changed.wait_for(lock, std::min(remaining,
-            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::milliseconds(10))));
+        base::OffCpuWait([&] {
+            return impl_->changed.wait_for(
+                lock, std::min(remaining,
+                               std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::milliseconds(10))));
+        });
     }
 }
 
@@ -519,14 +689,16 @@ void GuestSignalRuntime::SetMask(const std::uint64_t id, const std::uint64_t mas
         // SIGKILL and SIGSTOP can never be blocked.
         impl_->masks[id] = mask & ~((UINT64_C(1) << 8) | (UINT64_C(1) << 18));
     }
-    impl_->changed.notify_all();
+    impl_->NotifyMaskChange();
 }
 void GuestSignalRuntime::Retire(const std::uint64_t id) {
-    std::scoped_lock lock(impl_->mutex);
+    std::unique_lock lock(impl_->mutex);
     impl_->masks.erase(id); impl_->alternate_stacks.erase(id);
     impl_->pending.erase(id); impl_->senders.erase(id); impl_->frames.erase(id);
     impl_->suspend_masks.erase(id); impl_->restart.erase(id);
     impl_->RefreshAnyPending();
+    lock.unlock();
+    impl_->NotifyMaskChange();
 }
 void GuestSignalRuntime::InterruptedWait(const A32SyscallFrame& frame) {
     std::scoped_lock lock(impl_->mutex);
@@ -550,7 +722,7 @@ A32SyscallOutcome GuestSignalRuntime::Impl::Suspend(const A32SyscallFrame& frame
                 return -4;
             }
             // Bounded cancellation polling; no guest timeout or new time source.
-            changed.wait_for(lock, std::chrono::milliseconds(10));
+            base::OffCpuWait([&] { return changed.wait_for(lock, std::chrono::milliseconds(10)); });
         }
         suspend_masks[frame.thread_id] = old;
         return {-4, SupervisorCallProgress::handled_advanced};
@@ -562,6 +734,15 @@ void GuestSignalRuntime::Deliver(cpu::Cpu& cpu) {
     auto saved = cpu.GetState();
     const auto id = saved.ThreadId();
     auto& s = *impl_;
+
+    struct AlarmDequeue final {
+        std::shared_ptr<GuestRealTimer> timer;
+        bool consumed{};
+
+        ~AlarmDequeue() {
+            if (consumed && timer) timer->AlarmDequeued();
+        }
+    } alarm{timer_};
     std::scoped_lock lock(s.mutex);
     if (!s.Ready(id)) {
         s.restart.erase(id);
@@ -572,24 +753,42 @@ void GuestSignalRuntime::Deliver(cpu::Cpu& cpu) {
         return;
     }
     if (s.lifecycle && s.lifecycle->State(id).status != GuestThreadStatus::running) return;
-    const auto bits = s.pending[id] & ~s.masks[id];
+    const auto private_bits = s.pending[id] & ~s.masks[id];
+    const bool shared = private_bits == 0;
+    const auto bits = shared ? s.SharedReady(id) : private_bits;
     const auto signal = static_cast<std::uint32_t>(std::countr_zero(bits)) + 1U;
     const auto bit = UINT64_C(1) << (signal - 1);
     const auto action = s.actions[signal];
-    const auto sender = s.senders[id][signal];
+    const auto process_info = shared ? std::optional{s.shared_senders[signal]} : std::nullopt;
+    const auto sender = shared ? process_info->sender : s.senders[id][signal];
+    const auto clear = [&] {
+        if (shared) {
+            s.shared_pending &= ~bit;
+            s.shared_targets[signal] = 0;
+            s.RefreshAnyPending();
+            alarm.consumed = signal == 14;
+        } else
+            s.ClearPending(id, bit);
+    };
     if (action.handler.Value() == 1) {
-        s.ClearPending(id, bit);
+        clear();
         return;
     }
     if (action.handler.IsNull()) {
-        s.ClearPending(id, bit);
+        clear();
         if (signal == 17 || signal == 23 || signal == 28) return;
         if (!s.lifecycle) throw SyscallError("signal default termination requires lifecycle");
-        s.lifecycle->RequestExitGroup(id, 128 + static_cast<std::int32_t>(signal),
+        s.lifecycle->RequestExitGroup(
+            id, 128 + static_cast<std::int32_t>(signal),
             {.origin = GuestThreadExitOrigin::signal_termination,
-             .requesting_thread_id = sender.thread_id, .syscall_number = sender.number,
-             .program_counter = sender.program_counter, .link_register = sender.link_register,
-             .signal_number = signal, .target_thread_id = id});
+             .requesting_thread_id = sender.thread_id,
+             .syscall_number = sender.number,
+             .program_counter = sender.program_counter,
+             .link_register = sender.link_register,
+             .signal_number = signal,
+             .target_thread_id = id,
+             .signal_source = shared ? (process_info->privileged ? GuestSignalSource::itimer : GuestSignalSource::kill)
+                                     : GuestSignalSource::thread});
         return;
     }
     if (const auto found = s.restart.find(id); found != s.restart.end()) {
@@ -600,9 +799,9 @@ void GuestSignalRuntime::Deliver(cpu::Cpu& cpu) {
         s.restart.erase(found);
     }
     const auto old_mask = s.suspend_masks.contains(id) ? s.suspend_masks.at(id) : s.masks[id];
-    s.DeliverHandler(cpu, saved, signal, action, old_mask, std::nullopt);
+    s.DeliverHandler(cpu, saved, signal, action, old_mask, std::nullopt, process_info ? &*process_info : nullptr);
     s.suspend_masks.erase(id);
-    s.ClearPending(id, bit);
+    clear();
 }
 
 bool GuestSignalRuntime::DeliverSynchronousSigill(cpu::Cpu& cpu, const memory::GuestAddress fault_address) {
@@ -641,7 +840,8 @@ bool GuestSignalRuntime::DeliverSynchronousSigsegv(cpu::Cpu& cpu, const memory::
 
 void GuestSignalRuntime::Impl::DeliverHandler(cpu::Cpu& cpu, const cpu::A32State& saved, const std::uint32_t signal,
                                               const SignalAction& action, const std::uint64_t old_mask,
-                                              const std::optional<SynchronousFault> fault) {
+                                              const std::optional<SynchronousFault> fault,
+                                              const ProcessSignalInfo* process) {
     const auto id = saved.ThreadId();
     const auto bit = UINT64_C(1) << (signal - 1);
     if (frames[id].size() >= 32) throw SyscallError("guest signal nesting limit exceeded");
@@ -670,9 +870,9 @@ void GuestSignalRuntime::Impl::DeliverHandler(cpu::Cpu& cpu, const cpu::A32State
             word(8, fault->code);
             word(12, fault->address);
         } else {
-            word(8, static_cast<std::uint32_t>(-6));  // SI_TKILL
-            word(12, process_id);
-            word(16, user_id);
+            word(8, process ? (process->privileged ? 128U : 0U) : static_cast<std::uint32_t>(-6));
+            word(12, process && process->privileged ? 0U : process_id);
+            word(16, process && process->privileged ? 0U : user_id);
         }
     }
     word(prefix + 8, alt.pointer); word(prefix + 12, on_alt ? 1U : alt.flags); word(prefix + 16, alt.size);

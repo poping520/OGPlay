@@ -1034,6 +1034,7 @@ public:
     }
 
     ~Impl() {
+        if (dispatcher_.signal_binding->runtime) dispatcher_.signal_binding->runtime->ShutdownTimers();
         proc_inotify_.clear();
         proc_limits_.reset();
         proc_cmdline_.reset();
@@ -2297,6 +2298,7 @@ public:
         };
         BindAndroidThreadSyscalls(dispatcher_, futex_table_, memory_bus_, cleanup_wait_limit, account_wait);
         BindAndroidSignalSyscalls(dispatcher_, address_space_, &lifecycle_, GuestCpuEnvironment::ClassifyUserUndefined);
+        signal_timer_scope_.emplace(dispatcher_.signal_binding->runtime);
         BindAndroidProcessSyscalls(dispatcher_, address_space_, [this](const GuestVmaAnnotation& annotation) {
             std::scoped_lock lock(vma_mutex_);
             vma_annotations_.push_back(annotation);
@@ -2772,6 +2774,7 @@ public:
     void BeginTeardown() noexcept {
         cleanup_requested_.store(true, std::memory_order_release);
         if (teardown_requested_.exchange(true, std::memory_order_acq_rel)) return;
+        if (dispatcher_.signal_binding->runtime) dispatcher_.signal_binding->runtime->ShutdownTimers();
         if (execution_budget_) execution_budget_->BeginDrain();
         boundary_.ShutdownLoopers();
         boundary_.RetireGuestGraphics();
@@ -3249,6 +3252,8 @@ private:
     std::function<AndroidGuestApplicationLoad(std::string_view, std::uint64_t)> native_library_load_;
     std::set<std::size_t> constructors_started_;
     std::map<std::size_t, std::exception_ptr> constructor_failures_;
+    // Retires first, including partial construction: callbacks borrow Clock/lifecycle.
+    std::optional<GuestSignalTimerScope> signal_timer_scope_;
 
 public:
     [[nodiscard]] std::optional<memory::GuestAddress> FindNativeExport(const std::string_view class_name,

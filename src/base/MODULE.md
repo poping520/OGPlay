@@ -34,6 +34,30 @@
 - `encoding.h`：标准/URL-safe Base64（padding/wrap/newline 可配置）与大小写可选 hex；
   Android flags 仍由 runtime adapter 解释。
 
+## guest CPU 时间原语
+
+`CpuTimeAccount` 只接收上层注入的纳秒 Clock 读数，base 不依赖 HAL 或 runtime，也不读取宿主
+CPU 时间。进程共享线程状态持有账户；`CpuTimeBinding` 在真实 guest 执行入口绑定当前宿主线程，
+未绑定时所有作用域为空操作。嵌套 Java/native/syscall 入口不重复计时，不同账户临时嵌套时暂停
+原账户。`SystemCpuScope` 将非阻塞时长归 system，其他运行时长归 user；`OffCpuScope` 与
+`OffCpuWait` 在阻塞期间停止两类累计。作用域支持嵌套及异常展开，Finish 冻结已退出账户，
+读数回退不减少已累计值。原始快照保持 run_ns=user_ns+system_ns，纳秒累计接口供上层 tick
+投影及后续 CPU timer 复用。Clock 回调不得重入账户或上层线程状态锁。
+
+原语位于 base，是因为 cpu/futex、audio、boundary、VFS、网络与 DexVM 都能单向依赖它；
+线程身份、Clock 和进程汇总仍归上层显式注入。新增 guest 可达的阻塞点必须以该作用域标记
+实际等待，不得把完整 native 调用一概算作 off-CPU（其中仍可执行算法与回调）。
+
+已覆盖：futex WAIT；nanosleep（含 signal runtime）；poll/ppoll/select/epoll 与 pipe/inotify
+共用的 VFS readiness 等待；flock；socket 收发/accept/connect；wait4；sigsuspend；Java monitor
+进入争用/Object.wait、Thread.sleep/join、LockSupport 经 ROM Thread/monitor 的 park；clinit
+争用、VM 执行锁排队；MessageQueue/NDK Looper；Java EGL 帧同步与 native swap pacer；
+AudioTrack mixer 阻塞 enqueue。timed-park 的 Clock 补时也在 off-CPU 作用域内。
+
+未覆盖：宿主文件/backing/归档读取、同步落盘、DNS/TLS、图形驱动/GPU 同步调用内部的停顿、
+执行速率预算的等待、其他宿主服务或普通互斥锁争用；这些时间仍计入运行时长，可能使 CPU
+时间偏高。此模型不模拟 runnable 线程超过核数时的分时，也不承诺宿主真实 CPU 利用率。
+
 ## 不变量
 
 - text 日志中的单行 field 保持 `key=value`；多行 string field 渲染为 `key=` 后的缩进块，

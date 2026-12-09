@@ -486,7 +486,7 @@ note = "进程内虚拟进程：vfork/fork（共享内存，fork 保存父线程
 [runtime.syscall]
 status = "complete"
 test = "tests/runtime/syscall_tests.cpp; tests/runtime/syscall_memory_tests.cpp; tests/runtime/syscall_thread_tests.cpp; tests/runtime/syscall_file_io_tests.cpp; tests/runtime/syscall_file_metadata_tests.cpp; tests/runtime/arm_kernel_helpers_tests.cpp; tests/runtime/syscall_process_tests.cpp; tests/runtime/android_thread_identity_tests.cpp"
-note = "ARM syscall 未实现 ENOSYS 分支记账；身份/时钟/rlimit/CPU/内存同源。sched/nice/prctl、getres、guest affinity、sysinfo、sendfile 与 chown32 族已接入，clone 继承线程属性。affinity 不改宿主；sysinfo loads=0、procs=活跃线程数。非普通 sendfile 输入 EINVAL，显式非定位 offset ESPIPE；getgroups32/补充组、sched_rr_get_interval、Java comm 与 task proc 文件未实现。"
+note = "ARM syscall ENOSYS 记账；身份/时钟/rlimit/调度/affinity/sysinfo 同源。CPU 时钟、times/getrusage 与 Java 时间共用 Clock 推算的 utime/stime，排除标记阻塞，含退出线程；HZ=250/USER_HZ=100。不模拟分时；cutime/cstime、上下文切换计数为 0，maxrss 为观察到的 ARM 页峰值（不含 Java 堆）。等待缺口见 base MODULE；getgroups32、sched_rr_get_interval、Java comm/task proc、CPU itimer 未实现。"
 
 [runtime.bionic]
 status = "complete"
@@ -531,7 +531,7 @@ note = "poll/ppoll、_newselect 与 epoll 共用掩码与等待，覆盖 VFS pip
 [runtime.syscall_file_metadata]
 status = "partial"
 test = "tests/runtime/syscall_file_metadata_tests.cpp; tests/runtime/vfs_inotify_tests.cpp; tests/runtime/syscall_inotify_tests.cpp; tests/runtime/android_guest_call_session_tests.cpp#inotify; tests/runtime/vfs_descriptor_table_tests.cpp; tests/dexvm/file_vfs_tests.cpp#ROM Posix umask"
-note = "stat64/getdents64/Java Posix 共用 VFS 身份/mode/mtime/cwd；umask 初值 0077，显式创建 mode 统一应用，Java native 同源。readlink 支持 proc self/exe/cwd/fd；普通别名 EINVAL 记 syscall.readlink.alias。utimes/utimensat 写毫秒 mtime，NOW 同会话墙钟，fd 支持 unlink。atime、fd 重开、S_IFLNK、Java readlink、flock/xattr/FileObserver 未实现；dirfd 相对路径 ENOTSUP。"
+note = "stat64/getdents64/Java Posix 共用 VFS 身份/mode/mtime/cwd；umask=0077。readlink 支持 proc self/exe/cwd/fd，普通别名 EINVAL 记账。utimes/utimensat 写毫秒 mtime，NOW 同会话墙钟。flock 支持打开状态 SH/EX/UN、冲突等待、中断及最终关闭释放。缺 LOCK_MAND、Java Posix.flock、atime、fd 重开、S_IFLNK、Java readlink、xattr/FileObserver；dirfd 相对路径 ENOTSUP。"
 
 [runtime.vfs_directory_ops]
 status = "complete"
@@ -2031,7 +2031,7 @@ note = "按打开冻结的 cmdline 与 ps/setArgV0 共用应用名；maps 报告
 [runtime.guest_signals]
 status = "partial"
 test = "tests/runtime/syscall_signal_tests.cpp; tests/runtime/guest_thread_runner_tests.cpp; tests/runtime/guest_clone_thread_runtime_tests.cpp; tests/cpu/futex_tests.cpp; tests/runtime/guest_cpu_environment_tests.cpp#BND-57; tests/dexvm/vm_monitor_tests.cpp; tests/runtime/android_guest_call_session_tests.cpp"
-note = "ADR-0079：ARM legacy/RT 帧支持 ARM/Thumb/VFP、备用栈、嵌套及 ucontext 修改。tkill/tgkill 投递标准信号及默认忽略/终止。Cortex-A9 PL0 不可访问的 CP15、不存在的协处理器和非法编码同步 SIGILL，仅投未屏蔽的用户 handler。SA_RESTART 仅重启无超时 futex，nanosleep 可中断并返回剩余时间。可写可执行页代码的数据访存故障同步 SIGSEGV；执行或等待 Java 的线程也可投递；网络/管道等待中投递、其他访存/取指故障、CP14、TPIDRURW、实时队列及作业控制未实现。"
+note = "ARM legacy/RT 帧支持备用栈、嵌套、ucontext。tkill/tgkill 私有 pending；kill 本进程共享 pending，主线程优先、否则轮转，私有先出队。ITIMER_REAL 用统一 Clock 和进程辅助线程发 SI_KERNEL SIGALRM，默认组退出保留来源；VIRTUAL/PROF 子键 ENOSYS。SA_RESTART 仅无超时 futex。同步 SIGILL/可写可执行页 SIGSEGV 与 Java 投递沿原边界；实时队列、作业控制、rt_sigqueueinfo、自动 SIGCHLD、外部进程信号未实现。"
 
 [runtime.guest_cpu_facts]
 status = "partial"

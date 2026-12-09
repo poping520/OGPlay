@@ -1,3 +1,4 @@
+#include "ogplay/base/cpu_time.h"
 #include "ogplay/runtime/net/guest_network.h"
 
 #include <algorithm>
@@ -545,10 +546,10 @@ int WaitSlice(GuestNetworkStack::Core& core, std::unique_lock<std::mutex>& lock,
     if (deadline.Expired()) return -kEagain;
     if (const auto host = state.host) {
         lock.unlock();
-        static_cast<void>(host->Wait(read, !read, deadline.Slice()));
+        static_cast<void>(base::OffCpuWait([&] { return host->Wait(read, !read, deadline.Slice()); }));
         lock.lock();
     } else {
-        core.changed.wait_for(lock, deadline.Slice());
+        base::OffCpuWait([&] { return core.changed.wait_for(lock, deadline.Slice()); });
     }
     if (core.stopped.load() || state.closed) return -kEbadf;
     return 0;
@@ -1333,7 +1334,7 @@ int GuestNetworkStack::Connect(const int descriptor, const GuestSocketAddress& a
     const Deadline deadline(state->send_timeout_us);
     for (;;) {
         lock.unlock();
-        const auto ready = host->Wait(false, true, deadline.Slice());
+        const auto ready = base::OffCpuWait([&] { return host->Wait(false, true, deadline.Slice()); });
         lock.lock();
         if (state->closed || core.stopped.load()) return -kEbadf;
         if (ready.writable || ready.error || ready.hangup) break;

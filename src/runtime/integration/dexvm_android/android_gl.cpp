@@ -1,3 +1,4 @@
+#include "ogplay/base/cpu_time.h"
 #include "rom_window.h"
 #include "ogplay/runtime/dexvm/vm_monitors.h"
 #include "ogplay/runtime/raster/bitmap.h"
@@ -1103,7 +1104,9 @@ bool EglProducersSettled(DexVmAndroidContext& context, bool wait) {
     };
     // Native futex residency has no VM-lock transition. Poll only to recheck that
     // exact wait state and the caller's Clock deadline; no elapsed-time heuristic.
-    return wait ? egl.pace_changed.wait_for(lock, std::chrono::milliseconds(1), settled) : settled();
+    return wait ? base::OffCpuWait(
+                      [&] { return egl.pace_changed.wait_for(lock, std::chrono::milliseconds(1), settled); })
+                : settled();
 }
 
 void ReleaseOverdueEglProducers(DexVmAndroidContext& context, std::uint64_t waited_ns, base::Logger* logger) {
@@ -1219,7 +1222,9 @@ bool PaceEglSwap(DexVmAndroidContext& context, dexvm::VmExecutionLock& execution
                 const auto now = context.uptime_nanos.load();
                 if (now >= deadline) break;
                 // Bounded host waits; the unified Clock alone decides release.
-                egl.pace_changed.wait_for(lock, std::chrono::nanoseconds(std::min(deadline - now, kMillis)));
+                base::OffCpuWait([&] {
+                    return egl.pace_changed.wait_for(lock, std::chrono::nanoseconds(std::min(deadline - now, kMillis)));
+                });
             } else {
                 if (egl.pace_generation != observed) {
                     observed = egl.pace_generation;
@@ -1239,9 +1244,9 @@ bool PaceEglSwap(DexVmAndroidContext& context, dexvm::VmExecutionLock& execution
                     // Host-following Clock: stay unsettled so the driver keeps
                     // following host time; release as soon as uptime catches up.
                     // The bounded wait covers a Clock notification racing this check.
-                    egl.pace_changed.wait_for(lock, std::chrono::milliseconds(1));
+                    base::OffCpuWait([&] { return egl.pace_changed.wait_for(lock, std::chrono::milliseconds(1)); });
                 } else {
-                    egl.pace_changed.wait(lock);
+                    base::OffCpuWait([&] { return egl.pace_changed.wait(lock); });
                 }
             }
         }

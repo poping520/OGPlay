@@ -519,3 +519,7 @@ Class.getDex 的 buffer 工厂复用 process GuestMemoryAccess 的 direct arena�
 
 Java Posix 的显式 open/mkdir mode 与 umask 通过 DexVmIoVfsAdapter 交给同一 VFS；
 Process 优先级经进程 ThreadState 访问 syscall 生命周期唯一状态，bridge 不保存 nice 副本。
+
+进程 ITIMER_REAL 的宿主辅助线程由 signal runtime 拥有，BeginTeardown/Stop 先停止并 join；
+rootless、NativeActivity 与 headless 以 GuestSignalTimerScope 在 Clock/lifecycle/futex 之前退役，
+包含构造失败展开。该线程没有 guest 身份，不执行 Java/native guest，不属于 guest worker。

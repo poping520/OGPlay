@@ -63,6 +63,82 @@ void BindAndroidProcessSyscalls(A32SyscallDispatcher& dispatcher, memory::Addres
             return -kEfault;
         }
     });
+    const auto cpu_threads = dispatcher.thread_state_binding;
+    const auto uptime = dispatcher.uptime_nanos_binding;
+    dispatcher.Implement(43, [&address_space, cpu_threads, uptime](const A32SyscallFrame& frame) -> A32SyscallOutcome {
+        try {
+            if (frame.arguments[0] != 0) {
+                const auto ticks = *cpu_threads ? (*cpu_threads)->CpuTicks() : GuestCpuTicks{};
+                const std::array<std::uint32_t, 4> values{
+                    static_cast<std::uint32_t>(ticks.user * kAndroidTickNanos / 10'000'000),
+                    static_cast<std::uint32_t>(ticks.system * kAndroidTickNanos / 10'000'000), 0, 0};
+                std::array<std::byte, 16> bytes{};
+                for (std::size_t i = 0; i < values.size(); ++i)
+                    for (unsigned j = 0; j < 4; ++j)
+                        bytes[i * 4 + j] = static_cast<std::byte>(values[i] >> (j * 8));
+                address_space.Write(memory::GuestAddress{frame.arguments[0]}, bytes, frame.thread_id);
+            }
+            const auto nanos = *uptime ? (*uptime)() : 0U;
+            // Linux 3.4 ARM initializes the *64-bit* jiffies value with the
+            // zero-extended u32(-300*HZ); it does not subtract INITIAL_JIFFIES here.
+            const auto initial = static_cast<std::uint32_t>(0U - 300U * kAndroidKernelHz);
+            const auto jiffies = initial + nanos / 1'000'000'000 * kAndroidKernelHz +
+                                 nanos % 1'000'000'000 * kAndroidKernelHz / 1'000'000'000;
+            A32SyscallOutcome outcome{
+                std::bit_cast<std::int32_t>(static_cast<std::uint32_t>(jiffies * kAndroidTickNanos / 10'000'000))};
+            outcome.force_success = true;
+            return outcome;
+        } catch (const memory::MemoryFault&) {
+            return -kEfault;
+        } catch (const std::overflow_error&) {
+            return -kEfault;
+        }
+    });
+    const auto maxrss = std::make_shared<std::atomic_uint64_t>(0);
+    dispatcher.Implement(77, [&address_space, cpu_threads, maxrss](const A32SyscallFrame& frame) {
+        const auto who = std::bit_cast<std::int32_t>(frame.arguments[0]);
+        if (who != 0 && who != -1 && who != 1) return -kEinval;
+        try {
+            const memory::GuestAddress output{frame.arguments[1]};
+            address_space.Validate({output, 72}, memory::AccessType::write, frame.thread_id);
+            GuestCpuTicks ticks;
+            if (who != -1 && *cpu_threads)
+                ticks = (*cpu_threads)->CpuTicks(who == 1 ? std::optional{frame.thread_id} : std::nullopt);
+            std::array<std::uint32_t, 18> values{};
+            const auto user = ticks.user * kAndroidTickNanos;
+            const auto system = ticks.system * kAndroidTickNanos;
+            values[0] = static_cast<std::uint32_t>(user / 1'000'000'000);
+            values[1] = static_cast<std::uint32_t>(user % 1'000'000'000 / 1000);
+            values[2] = static_cast<std::uint32_t>(system / 1'000'000'000);
+            values[3] = static_cast<std::uint32_t>(system % 1'000'000'000 / 1000);
+            if (who != -1) {
+                // Same virtual-private committed ARM pages used by the process
+                // memory provider. High water is observed at rusage queries.
+                if (const auto snapshot = address_space.TrySnapshot()) {
+                    std::uint64_t pages{};
+                    for (const auto count : snapshot->pages_by_protection)
+                        pages += count;
+                    const auto kib = pages * address_space.PageSize() / 1024;
+                    auto old = maxrss->load();
+                    while (old < kib && !maxrss->compare_exchange_weak(old, kib)) {
+                    }
+                }
+                values[4] = static_cast<std::uint32_t>(std::min(maxrss->load(), std::uint64_t{INT32_MAX}));
+            }
+            std::array<std::byte, 72> bytes{};
+            for (std::size_t i = 0; i < values.size(); ++i)
+                for (unsigned j = 0; j < 4; ++j)
+                    bytes[i * 4 + j] = static_cast<std::byte>(values[i] >> (j * 8));
+            address_space.Write(output, bytes, frame.thread_id);
+            return 0;
+        } catch (const memory::MemoryFault&) {
+            return -kEfault;
+        } catch (const std::overflow_error&) {
+            return -kEfault;
+        } catch (const GuestThreadLifecycleError&) {
+            return -3;
+        }
+    });
     dispatcher.Implement(191, [&address_space](const A32SyscallFrame& frame) {
         if (frame.arguments[0] >= kGuestResourceLimits.size()) return -kEinval;
         if (frame.arguments[1] == 0) return -kEfault;

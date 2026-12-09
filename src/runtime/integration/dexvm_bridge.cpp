@@ -733,6 +733,15 @@ public:
         return ThreadIdForTokenLocked(token);
     }
 
+    // Host-driven contexts without a guest identity have no CPU-time account.
+    [[nodiscard]] std::optional<std::uint64_t> TryThreadIdForToken(const std::uint64_t token) {
+        const std::scoped_lock lock(thread_contexts_mutex);
+        if (!token_to_process_thread.contains(token) && !token_to_tid.contains(token) &&
+            !java_thread_tokens.contains(token))
+            return std::nullopt;
+        return ThreadIdForTokenLocked(token);
+    }
+
     [[nodiscard]] std::uint64_t ProcessThreadForToken(const std::uint64_t token) {
         {
             const std::scoped_lock lock(thread_contexts_mutex);
@@ -1742,6 +1751,10 @@ DexVmGuestBridge::DexVmGuestBridge(AndroidGuestCallSession& session, std::vector
     impl_->vm = std::make_unique<dx::Interpreter>(impl_->linker, *impl_->model, this, ledger, config.interpreter);
     impl_->model->SetPrimitiveAllocationMutex(impl_->vm->ExecutionLock());
     impl_->vm->BindDefaultExecutionHost();
+    impl_->vm->SetCpuTimeProvider([bridge_state](std::uint64_t token) -> std::shared_ptr<base::CpuTimeAccount> {
+        const auto tid = bridge_state->TryThreadIdForToken(token);
+        return tid ? bridge_state->session->Process().ThreadState().CpuTimeAccount(*tid) : nullptr;
+    });
     impl_->vm->SetGuestMemoryAccess(session.Process().GuestMemoryAccess());
     if (android_context) {
         // getprop runs on a command thread; property values live in VM-owned

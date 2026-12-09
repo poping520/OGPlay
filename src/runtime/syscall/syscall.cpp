@@ -51,6 +51,7 @@ constexpr std::array kAndroidArmBaseline{
     Declaration{39, "mkdir", SyscallGroup::file},
     Declaration{40, "rmdir", SyscallGroup::file},
     Declaration{41, "dup", SyscallGroup::file},
+    Declaration{43, "times", SyscallGroup::process},
     Declaration{42, "pipe", SyscallGroup::poll},
     Declaration{45, "brk", SyscallGroup::memory},
     Declaration{54, "ioctl", SyscallGroup::file},
@@ -250,6 +251,9 @@ void A32SyscallDispatcher::SetDiagnosticObserver(DiagnosticObserver observer) {
 }
 
 A32SyscallOutcome A32SyscallDispatcher::DispatchOutcome(const A32SyscallFrame& frame) {
+    const auto* lifecycle = *thread_state_binding;
+    base::CpuTimeBinding cpu_time(lifecycle ? lifecycle->CpuTimeAccount(frame.thread_id) : nullptr);
+    base::SystemCpuScope system_time;
     // Auditable progress table. Everything absent from this list is idle.
     // read/pread advance only when new bytes were delivered; write/pwrite
     // advance only when bytes were accepted. Futex wait residency is marked
@@ -288,7 +292,7 @@ A32SyscallOutcome A32SyscallDispatcher::DispatchOutcome(const A32SyscallFrame& f
             });
         }
         outcome = found->second.handler(frame);
-        if (outcome.return_value == -kLinuxEnosys || !outcome.unimplemented_id.empty()) {
+        if (!outcome.force_success && (outcome.return_value == -kLinuxEnosys || !outcome.unimplemented_id.empty())) {
             ledger_.RecordUnimplemented(outcome.unimplemented_id.empty() ? "syscall." + found->second.name
                                                                          : std::string(outcome.unimplemented_id),
                                         frame.link_register);
@@ -403,9 +407,73 @@ void BindAndroidTimeSyscalls(A32SyscallDispatcher& dispatcher, hal::Clock& clock
         const auto [seconds, nanos] = current(true);
         return static_cast<std::int64_t>(seconds * 1000 + nanos / 1'000'000);
     };
+    const auto timer_error = [](const A32SyscallFrame& frame) -> A32SyscallOutcome {
+        if (frame.arguments[0] > 2) return -kEinval;
+        A32SyscallOutcome outcome{-kLinuxEnosys};
+        if (frame.number == 104)
+            outcome.unimplemented_id = frame.arguments[0] == 1 ? "syscall.setitimer.virtual" : "syscall.setitimer.prof";
+        else
+            outcome.unimplemented_id = frame.arguments[0] == 1 ? "syscall.getitimer.virtual" : "syscall.getitimer.prof";
+        return outcome;
+    };
+    const auto write_itimer = [&address_space, write32](const memory::GuestAddress output, GuestItimerValue value,
+                                                        const std::uint64_t thread) {
+        address_space.Validate({output, 16}, memory::AccessType::write, thread);
+        write32(output, static_cast<std::uint32_t>(value.interval_ns / 1'000'000'000));
+        write32(output.Add(4), static_cast<std::uint32_t>(value.interval_ns % 1'000'000'000 / 1000));
+        write32(output.Add(8), static_cast<std::uint32_t>(value.value_ns / 1'000'000'000));
+        write32(output.Add(12), static_cast<std::uint32_t>(value.value_ns % 1'000'000'000 / 1000));
+    };
+    dispatcher.Implement(104,
+                         [&address_space, signals = dispatcher.signal_binding, timer_error,
+                          write_itimer](const A32SyscallFrame& frame) -> A32SyscallOutcome {
+                             try {
+                                 GuestItimerValue value;
+                                 if (frame.arguments[1] != 0) {
+                                     const memory::GuestAddress input{frame.arguments[1]};
+                                     address_space.Validate({input, 16}, memory::AccessType::read, frame.thread_id);
+                                     std::array<std::int32_t, 4> words{};
+                                     for (std::size_t i = 0; i < words.size(); ++i)
+                                         words[i] = std::bit_cast<std::int32_t>(
+                                             address_space.Read32(input.Add(i * 4), frame.thread_id));
+                                     if (words[0] < 0 || words[2] < 0 || words[1] < 0 || words[1] >= 1'000'000 ||
+                                         words[3] < 0 || words[3] >= 1'000'000)
+                                         return -kEinval;
+                                     value.interval_ns = static_cast<std::uint64_t>(words[0]) * 1'000'000'000 +
+                                                         static_cast<std::uint64_t>(words[1]) * 1000;
+                                     value.value_ns = static_cast<std::uint64_t>(words[2]) * 1'000'000'000 +
+                                                      static_cast<std::uint64_t>(words[3]) * 1000;
+                                 }
+                                 if (frame.arguments[0] != 0) return timer_error(frame);
+                                 if (!signals->runtime) return -kLinuxEnosys;
+                                 const auto old = signals->runtime->SetRealTimer(value, frame);
+                                 if (frame.arguments[2] != 0)
+                                     write_itimer(memory::GuestAddress{frame.arguments[2]}, old, frame.thread_id);
+                                 return 0;
+                             } catch (const memory::MemoryFault&) {
+                                 return -kEfault;
+                             } catch (const std::overflow_error&) {
+                                 return -kEfault;
+                             }
+                         });
+    dispatcher.Implement(105,
+                         [signals = dispatcher.signal_binding, timer_error,
+                          write_itimer](const A32SyscallFrame& frame) -> A32SyscallOutcome {
+                             if (frame.arguments[1] == 0) return -kEfault;  // Linux getitimer checks NULL before which.
+                             if (frame.arguments[0] != 0) return timer_error(frame);
+                             if (!signals->runtime) return -kLinuxEnosys;
+                             try {
+                                 write_itimer(memory::GuestAddress{frame.arguments[1]},
+                                              signals->runtime->GetRealTimer(), frame.thread_id);
+                                 return 0;
+                             } catch (const memory::MemoryFault&) {
+                                 return -kEfault;
+                             } catch (const std::overflow_error&) {
+                                 return -kEfault;
+                             }
+                         });
     // Simulated device kernel tick rate, shared by COARSE readings and CPU PROF/VIRT resolution.
-    constexpr std::uint64_t kAndroidKernelHz = 250;
-    constexpr std::uint64_t kTickNanos = 1'000'000'000 / kAndroidKernelHz;
+    constexpr auto kTickNanos = kAndroidTickNanos;
 
     struct ClockKind {
         bool valid{};
@@ -438,35 +506,59 @@ void BindAndroidTimeSyscalls(A32SyscallDispatcher& dispatcher, hal::Clock& clock
         default: return {};
         }
     };
-    dispatcher.Implement(
-        263, [&address_space, write32, current, classify_clock](const A32SyscallFrame& frame) -> A32SyscallOutcome {
-            const auto kind = classify_clock(frame);
-            if (!kind.valid) return -kEinval;
-            if (kind.cpu) {
-                A32SyscallOutcome outcome{-kLinuxEnosys};
-                outcome.unimplemented_id = "syscall.clock_gettime.cpu_clock";
-                return outcome;
-            }
-            auto [seconds, nanoseconds] = current(kind.wall);
-            if (seconds > static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max())) {
-                return -kEoverflow;
-            }
-            if (kind.coarse) {
-                const auto elapsed = seconds * 1'000'000'000 + nanoseconds;
-                const auto rounded = elapsed - elapsed % kTickNanos;
-                seconds = rounded / 1'000'000'000;
-                nanoseconds = rounded % 1'000'000'000;
-            }
-            try {
-                const memory::GuestAddress output{frame.arguments[1]};
-                address_space.Validate({output, 8}, memory::AccessType::write, frame.thread_id);
-                write32(output, static_cast<std::uint32_t>(seconds));
-                write32(output.Add(4), static_cast<std::uint32_t>(nanoseconds));
-                return 0;
-            } catch (const memory::MemoryFault&) {
-                return -kEfault;
-            }
-        });
+    dispatcher.Implement(263,
+                         [&address_space, write32, current, classify_clock, threads = dispatcher.thread_state_binding,
+                          pid = dispatcher.identity.process_id](const A32SyscallFrame& frame) -> A32SyscallOutcome {
+                             const auto kind = classify_clock(frame);
+                             if (!kind.valid) return -kEinval;
+                             auto [seconds, nanoseconds] = current(kind.wall);
+                             if (kind.cpu) {
+                                 const auto encoded = frame.arguments[0];
+                                 const bool negative = std::bit_cast<std::int32_t>(encoded) < 0;
+                                 const bool per_thread = negative ? (encoded & 4U) != 0 : encoded == 3;
+                                 auto target = negative ? static_cast<std::uint64_t>((~encoded) >> 3U) : 0U;
+                                 if (target == 0)
+                                     target = frame.thread_id;
+                                 else if (target == pid)
+                                     target = kGuestMainThreadId;
+                                 const std::optional<std::uint64_t> thread =
+                                     per_thread ? std::optional{target} : std::nullopt;
+                                 std::uint64_t elapsed{};
+                                 if (*threads) {
+                                     try {
+                                         if (!negative || (encoded & 3U) == 2U)
+                                             elapsed = (*threads)->CpuTime(thread).run_ns;
+                                         else {
+                                             const auto ticks = (*threads)->CpuTicks(thread);
+                                             elapsed =
+                                                 (ticks.user + ((encoded & 3U) == 0 ? ticks.system : 0)) * kTickNanos;
+                                         }
+                                     } catch (const GuestThreadLifecycleError&) {
+                                         return -kEinval;
+                                     }
+                                 }
+                                 seconds = elapsed / 1'000'000'000;
+                                 nanoseconds = elapsed % 1'000'000'000;
+                             }
+                             if (seconds > static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max())) {
+                                 return -kEoverflow;
+                             }
+                             if (kind.coarse) {
+                                 const auto elapsed = seconds * 1'000'000'000 + nanoseconds;
+                                 const auto rounded = elapsed - elapsed % kTickNanos;
+                                 seconds = rounded / 1'000'000'000;
+                                 nanoseconds = rounded % 1'000'000'000;
+                             }
+                             try {
+                                 const memory::GuestAddress output{frame.arguments[1]};
+                                 address_space.Validate({output, 8}, memory::AccessType::write, frame.thread_id);
+                                 write32(output, static_cast<std::uint32_t>(seconds));
+                                 write32(output.Add(4), static_cast<std::uint32_t>(nanoseconds));
+                                 return 0;
+                             } catch (const memory::MemoryFault&) {
+                                 return -kEfault;
+                             }
+                         });
     dispatcher.Implement(264, [&address_space, write32, classify_clock](const A32SyscallFrame& frame) {
         const auto kind = classify_clock(frame);
         if (!kind.valid) return -kEinval;
@@ -521,8 +613,10 @@ void BindAndroidTimeSyscalls(A32SyscallDispatcher& dispatcher, hal::Clock& clock
                 if (signals->runtime) {
                     const auto result = signals->runtime->Sleep(frame.thread_id, duration);
                     if (result.waited) progress = SupervisorCallProgress::handled_advanced;
-                    if (account_sleep)
+                    if (account_sleep) {
+                        base::OffCpuScope off_cpu;
                         account_sleep(frame.thread_id, result.interrupted ? duration - result.remaining : duration);
+                    }
                     if (result.interrupted) {
                         if (frame.arguments[1] != 0) {
                             const auto left = result.remaining.count();
@@ -539,6 +633,7 @@ void BindAndroidTimeSyscalls(A32SyscallDispatcher& dispatcher, hal::Clock& clock
                     }
                     return {0, progress};
                 }
+                base::OffCpuScope off_cpu;
                 std::this_thread::sleep_for(duration);
                 if (account_sleep) account_sleep(frame.thread_id, duration);
                 return {0, SupervisorCallProgress::handled_advanced};
@@ -1274,8 +1369,10 @@ void BindAndroidThreadSyscalls(A32SyscallDispatcher& dispatcher, cpu::FutexTable
                     } else if (result == cpu::FutexWaitResult::timed_out) {
                         value = -kEtimedout;
                         // Only an elapsed timeout is reported; woken waits depend on host scheduling.
-                        if (account_timeout && timeout && timeout->count() > 0)
+                        if (account_timeout && timeout && timeout->count() > 0) {
+                            base::OffCpuScope off_cpu;
                             account_timeout(frame.thread_id, *timeout);
+                        }
                     } else if (result == cpu::FutexWaitResult::interrupted ||
                                result == cpu::FutexWaitResult::interrupted_after_wait) {
                         value = -kEintr;
@@ -1811,6 +1908,51 @@ void BindAndroidFileSyscalls(A32SyscallDispatcher& dispatcher, VirtualFileSystem
             return -error.ErrorNumber();
         }
     });
+    dispatcher.Implement(143,
+                         [&vfs, signals = dispatcher.signal_binding,
+                          wait_limit = poll_wait.wait_limit](const A32SyscallFrame& frame) -> A32SyscallOutcome {
+                             try {
+                                 const auto fd = std::bit_cast<std::int32_t>(frame.arguments[0]);
+                                 const auto status = vfs.DescriptorStatus(fd);  // fget precedes command validation.
+                                 const auto command = frame.arguments[1] & ~4U;
+                                 const bool non_blocking = (frame.arguments[1] & 4U) != 0;
+                                 if (command != 8 && (command & 32U) == 0 && !status.read && !status.write) return -9;
+                                 if ((command & 32U) != 0) {
+                                     A32SyscallOutcome outcome{-kLinuxEnosys};
+                                     outcome.unimplemented_id = "syscall.flock.mand";
+                                     return outcome;
+                                 }
+                                 VfsFlockOperation operation;
+                                 switch (command) {
+                                 case 1: operation = VfsFlockOperation::shared; break;
+                                 case 2: operation = VfsFlockOperation::exclusive; break;
+                                 case 8: operation = VfsFlockOperation::unlock; break;
+                                 default: return -kEinval;
+                                 }
+                                 std::optional<std::uint64_t> deadline;
+                                 if (!non_blocking && wait_limit) {
+                                     if (const auto limit = wait_limit(frame.thread_id))
+                                         deadline = hal::Clock::SteadyTimestampNs() +
+                                                    static_cast<std::uint64_t>(
+                                                        std::max(limit->count(), decltype(limit->count()){0}));
+                                 }
+                                 VfsFlockWait wait;
+                                 wait.interrupted = [signals, thread = frame.thread_id] {
+                                     return signals->runtime && thread != 0 && signals->runtime->Pending(thread);
+                                 };
+                                 if (deadline) {
+                                     wait.wait_slice = [deadline] {
+                                         const auto now = hal::Clock::SteadyTimestampNs();
+                                         return std::chrono::nanoseconds(*deadline > now ? *deadline - now : 0U);
+                                     };
+                                 }
+                                 const auto result = vfs.Flock(fd, operation, non_blocking, wait);
+                                 return {-result.error, result.waited ? SupervisorCallProgress::handled_advanced
+                                                                      : SupervisorCallProgress::handled_idle};
+                             } catch (const VfsError& error) {
+                                 return -error.ErrorNumber();
+                             }
+                         });
     BindAndroidInotifySyscalls(dispatcher, vfs, address_space);
     BindAndroidDescriptorIoctlSyscalls(dispatcher, vfs, address_space);
     BindAndroidPollSyscalls(

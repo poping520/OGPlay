@@ -1,3 +1,4 @@
+#include "ogplay/base/cpu_time.h"
 #include "runtime/boundary/modules/egl/egl_module.h"
 #include "ogplay/video/video_player.h"
 
@@ -1748,7 +1749,7 @@ void EglModule::PaceWindowSwap(const A32CallFrame& call) {
         if (pacer.PeriodNs() == 0) pacer = hal::FramePacer{context_.frame_period_ns};
         wait = pacer.Reserve(hal::Clock::SteadyTimestampNs());
     }
-    hal::SleepPreciseNs(wait);
+    base::OffCpuWait([&] { hal::SleepPreciseNs(wait); });
 }
 
 #define OGPLAY_DEFINE_EGL(name, id, count, method)                                                                     \

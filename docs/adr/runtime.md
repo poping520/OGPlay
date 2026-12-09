@@ -191,7 +191,8 @@ RT siginfo 使用 ILL_ILLOPC 和故障 PC，ucontext 保存故障 PC 及原 CPSR
 
 ### 后果
 
-不安装宿主 OS handler；不实现实时信号队列、作业控制或外部进程/定时器信号。
+不安装宿主 OS handler；不实现实时信号队列、作业控制或外部进程信号。进程内 kill 与 ITIMER_REAL
+经共享 pending 投递，定时器及剩余边界见 runtime/syscall/MODULE.md；VIRTUAL/PROF 仍未实现。
 TPIDRURW、CP14、VFP/NEON 等后端缺口继续明确失败，避免伪装成硬件不支持。
 坏帧、坏栈明确失败。
 

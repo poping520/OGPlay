@@ -115,6 +115,7 @@ private:
     void* interpreter_{};
     InterpreterExecutionState* previous_{};
     InterpreterExecutionState* execution_{};
+    std::optional<base::CpuTimeBinding> cpu_time_;
 };
 
 class Interpreter::Impl final {
@@ -123,6 +124,7 @@ public:
     DexClassLinker* linker{};
     JavaObjectModel* model{};
     NativeMethodBridge* bridge{};
+    std::function<std::shared_ptr<base::CpuTimeAccount>(std::uint64_t)> cpu_time_provider;
     base::CapabilityLedger* ledger{};
     InterpreterConfig config;
     InterpreterStats stats;

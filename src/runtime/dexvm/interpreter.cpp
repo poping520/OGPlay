@@ -1,3 +1,4 @@
+#include "ogplay/base/cpu_time.h"
 #include "ogplay/runtime/dexvm/interpreter.h"
 
 #include <algorithm>
@@ -354,9 +355,10 @@ void Interpreter::Impl::EnsureInitialized(InterpreterExecutionState& execution, 
                 };
                 if (owner->HasExecutionDeadline()) {
                     while (!ready())
-                        clinit_changed.wait_for(wait_lock, std::chrono::milliseconds(2));
+                        base::OffCpuWait(
+                            [&] { return clinit_changed.wait_for(wait_lock, std::chrono::milliseconds(2)); });
                 } else
-                    clinit_changed.wait(wait_lock, ready);
+                    base::OffCpuWait([&] { return clinit_changed.wait(wait_lock, ready); });
                 wait_lock.unlock();
                 lock.ReacquireAfterBlocking(depth);
                 owner->CheckExecutionDeadline();

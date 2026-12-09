@@ -30,6 +30,7 @@ void AppendJavaXml(std::vector<IntrinsicClassDecl>& catalog);
 [[nodiscard]] IntrinsicClassDecl Declare_java_lang_VMClassLoader_Natives(const CoreIntrinsicServices& services);
 [[nodiscard]] IntrinsicClassDecl Declare_java_lang_reflect_Proxy_Natives();
 [[nodiscard]] IntrinsicClassDecl Declare_dalvik_system_VMStack_Natives();
+[[nodiscard]] IntrinsicClassDecl Declare_dalvik_system_VMDebug_Natives();
 [[nodiscard]] IntrinsicClassDecl Declare_dalvik_system_VMRuntime_Natives(const CoreIntrinsicServices& services);
 [[nodiscard]] IntrinsicClassDecl Declare_dalvik_system_BaseDexClassLoader_Shell();
 [[nodiscard]] IntrinsicClassDecl Declare_dalvik_system_PathClassLoader_Shell();

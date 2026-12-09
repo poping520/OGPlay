@@ -45,6 +45,7 @@ inline constexpr std::int32_t kEmfile = 24;
 inline constexpr std::int32_t kEnospc = 28;
 inline constexpr std::int32_t kErofs = 30;
 inline constexpr std::int32_t kEnotempty = 39;
+inline constexpr std::int32_t kEtimedout = 110;
 inline constexpr std::int32_t kEcanceled = 125;
 
 [[nodiscard]] constexpr bool IsSystemPartitionPath(std::string_view path) {
@@ -209,6 +210,29 @@ private:
     std::shared_ptr<VfsDescriptorObject> object_;
 };
 
+// Leaf lock: acquisition, conversion and final-open-description release use
+// this same mutex. No entries own their open description.
+struct FlockTable final {
+    struct Lock final {
+        std::pair<std::uint64_t, std::uint64_t> node;
+        VfsFlockOperation operation;
+    };
+
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::map<const void*, Lock> locks;
+};
+
+struct FlockOwner final {
+    std::shared_ptr<FlockTable> table;
+    std::pair<std::uint64_t, std::uint64_t> node;
+
+    ~FlockOwner() {
+        std::scoped_lock lock(table->mutex);
+        if (table->locks.erase(this) != 0) table->changed.notify_all();
+    }
+};
+
 struct OpenFile final {
     OpenFile(std::shared_ptr<File> initial_file, std::uint64_t initial_offset, bool initial_readable,
              bool initial_writable, std::shared_ptr<OpenDirectoryState> initial_directory, bool initial_pipe = false)
@@ -219,6 +243,7 @@ struct OpenFile final {
         if (on_close) on_close(*this);
     }
 
+    std::unique_ptr<FlockOwner> flock_owner;  // Retires with the final strong open-state reference.
     std::function<void(OpenFile&)> on_close;
     mutable std::mutex mutex;
     std::shared_ptr<File> file;
@@ -325,6 +350,8 @@ public:
     [[nodiscard]] std::vector<VfsDirectoryEntry> ReadDirectory(std::int32_t descriptor, std::size_t maximum);
     [[nodiscard]] VfsFileInfo DescriptorInfo(std::int32_t descriptor) const;
     [[nodiscard]] VfsOpenStatus DescriptorStatus(std::int32_t descriptor) const;
+    [[nodiscard]] VfsFlockResult Flock(std::int32_t descriptor, VfsFlockOperation operation, bool non_blocking,
+                                       const VfsFlockWait& wait);
     [[nodiscard]] VfsPipeDescriptors CreatePipe(bool non_blocking);
     [[nodiscard]] std::optional<std::uint32_t> PipePollEvents(std::int32_t descriptor) const;
     [[nodiscard]] std::uint64_t PipeReadinessGeneration() const;
@@ -478,6 +505,12 @@ public:
 
     std::shared_ptr<VfsInotifyHub> inotify_;
     std::map<std::uint64_t, std::size_t> directory_open_counts_;
+    std::shared_ptr<FlockTable> flocks_{std::make_shared<FlockTable>()};
+    // Endpoints lack stat metadata. Give each endpoint object a synthetic inode;
+    // separate opens of that endpoint conflict, dup/fork still share an owner.
+    std::map<std::weak_ptr<const VfsStreamEndpoint>, std::uint32_t,
+             std::owner_less<std::weak_ptr<const VfsStreamEndpoint>>>
+        endpoint_inodes_;
     mutable std::mutex mutex_;
     // Leaf lock inside: holders never take another VFS lock.
     std::shared_ptr<PipeReadiness> pipe_readiness_{std::make_shared<PipeReadiness>()};

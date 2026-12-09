@@ -1,3 +1,4 @@
+#include "ogplay/base/cpu_time.h"
 // Object monitors with owner, recursion and wait set (04 §4). The wait
 // sequence follows AOSP vm/Sync.cpp waitMonitor step for step: check
 // ownership, join the wait set, save and clear the recursion count, release
@@ -124,9 +125,9 @@ public:
                     };
                     if (vm->HasExecutionDeadline(owner)) {
                         while (!ready())
-                            changed.wait_for(parked, kDeadlinePoll);
+                            base::OffCpuWait([&] { return changed.wait_for(parked, kDeadlinePoll); });
                     } else
-                        changed.wait(parked, ready);
+                        base::OffCpuWait([&] { return changed.wait(parked, ready); });
                 }
                 lock.ReacquireAfterBlocking(depth);
                 SetMonitorWaitState(owner, VmThreadWaitState::none);
@@ -227,6 +228,7 @@ VmClockDriverWaitScope::~VmClockDriverWaitScope() {
 }
 
 bool VmMonitorTable::TryAdvanceClockForTimedPark(const std::uint64_t, const std::int64_t deadline_millis) const {
+    base::OffCpuScope off_cpu;
     const std::lock_guard advance_guard(impl_->clock_advance_mutex);
     VmClockAdvance advance;
     VmMonotonicMillis now;
@@ -401,7 +403,7 @@ VmWaitOutcome VmMonitorTable::Wait(const VmObjectRef object, const std::uint64_t
             if (timed || impl_->vm->HasExecutionDeadline(owner)) {
                 // Deadline decisions stay with the unified Clock; this only
                 // schedules the next re-check.
-                impl_->changed.wait_for(parked, kDeadlinePoll);
+                base::OffCpuWait([&] { return impl_->changed.wait_for(parked, kDeadlinePoll); });
                 // Recheck the real-time allowance on every poll.
                 if (timed) {
                     parked.unlock();
@@ -409,7 +411,7 @@ VmWaitOutcome VmMonitorTable::Wait(const VmObjectRef object, const std::uint64_t
                     parked.lock();
                 }
             } else {
-                impl_->changed.wait(parked);
+                base::OffCpuWait([&] { return impl_->changed.wait(parked); });
             }
         }
     }

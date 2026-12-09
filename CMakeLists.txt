@@ -132,6 +132,7 @@ endfunction()
 ogplay_add_module(ogplay_base Base
     src/base/sha256.cpp
     third_party/yyjson/src/yyjson.c
+    src/base/cpu_time.cpp
     src/base/capability_ledger.cpp
     src/base/encoding.cpp
     src/base/frame_compare.cpp
@@ -586,6 +587,7 @@ ogplay_add_module(ogplay_runtime Runtime
     src/runtime/syscall/syscall_inotify.cpp
     src/runtime/syscall/syscall_poll.cpp
     src/runtime/syscall/syscall_process.cpp
+    src/runtime/syscall/itimer.cpp
     src/runtime/syscall/syscall_signal.cpp
     src/runtime/syscall/syscall_process_spawn.cpp
     src/runtime/syscall/syscall_thread_lifecycle.cpp

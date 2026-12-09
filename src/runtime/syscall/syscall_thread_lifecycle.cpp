@@ -28,6 +28,7 @@ void BindAndroidThreadLifecycleSyscalls(
     A32SyscallDispatcher& dispatcher,
     GuestThreadLifecycle& thread_lifecycle) {
     *dispatcher.thread_state_binding = &thread_lifecycle;
+    thread_lifecycle.SetCpuTimeClock([clock = dispatcher.uptime_nanos_binding] { return *clock ? (*clock)() : 0U; });
     constexpr std::int32_t kEsrch = 3;
     constexpr std::int32_t kEoverflow = 75;
     dispatcher.Implement(

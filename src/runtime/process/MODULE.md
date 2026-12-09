@@ -35,6 +35,11 @@ integration 经 `CoreIntrinsicServices` 接入，两者共用同一个 `VirtualP
 
 ## 不变量
 
+- 应用进程的 kill(pid=本进程或既有 pid=0 路径) 由 syscall 接缝交给 signal runtime 的 shared
+  pending，优先主线程、否则选未屏蔽的存活线程；不转成调用线程 tgkill。内置命令子进程、init
+  与 pid≤-1 继续沿本模块既有 Kill 边界。ITIMER_REAL 归游戏进程的 signal runtime，内置命令
+  不继承/触发 guest 定时器，也不获得 guest 信号 handler。
+
 - 进程表固定含 init(1, uid 0, `/init`) 与应用进程（配置的 pid/ppid/uid，名称由 integration 设为包名）；
   虚拟 pid 取 2000..32767 中未用且未被 `reserved_id` 占用的号。命令退出时先释放 FD 表（管道读端随即见到
   EOF），再置 zombie 并唤醒等待者；父进程先退出的子进程转给 init 并立即回收。

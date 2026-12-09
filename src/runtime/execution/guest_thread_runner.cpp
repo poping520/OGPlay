@@ -66,7 +66,14 @@ namespace {
     if (request.signal_number != 0U) {
         out << "  signal:    number=" << request.signal_number;
         if (request.signal_number == 6U) out << "(SIGABRT)";
-        out << " target_guest=" << request.target_thread_id << "\n";
+        out << " target_guest=" << request.target_thread_id;
+        switch (request.signal_source) {
+        case GuestSignalSource::kill: out << " source=kill"; break;
+        case GuestSignalSource::itimer: out << " source=itimer"; break;
+        case GuestSignalSource::thread: out << " source=thread"; break;
+        case GuestSignalSource::none: break;
+        }
+        out << "\n";
     }
     if (request.syscall_number != 0U) {
         out << "  request:   syscall=" << request.syscall_number;
@@ -179,6 +186,7 @@ A32GuestCallResult InvokeA32GuestCall(cpu::Cpu& cpu, A32SyscallDispatcher& dispa
         throw A32GuestCallError(
             "A32 guest call requires a non-zero thread id");
     }
+    base::CpuTimeBinding cpu_time(lifecycle.CpuTimeAccount(state.ThreadId()));
     const auto lifecycle_state = lifecycle.State(state.ThreadId());
     if (lifecycle_state.status != GuestThreadStatus::running) {
         throw A32GuestCallError(
@@ -288,6 +296,7 @@ GuestThreadRunOutcome RunAndroidArmGuestThread(cpu::Cpu& cpu, A32SyscallDispatch
         throw GuestThreadLifecycleError(
             "guest thread runner requires a non-zero thread id");
     }
+    base::CpuTimeBinding cpu_time(lifecycle.CpuTimeAccount(initial.ThreadId()));
     const auto runtime_state = lifecycle.State(initial.ThreadId());
     if (runtime_state.status != GuestThreadStatus::running) {
         throw GuestThreadLifecycleError(

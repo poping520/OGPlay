@@ -132,6 +132,8 @@ public:
 struct A32SyscallOutcome final {
     std::optional<cpu::A32State> restored_state;
     std::int32_t return_value{};
+    // times(2): a successful ARM clock_t may have errno-shaped bits.
+    bool force_success{};
     // Optional ledger id, also used for observable partial semantics with another errno.
     // Must reference static storage; an empty id lets ENOSYS use the syscall name.
     std::string_view unimplemented_id;

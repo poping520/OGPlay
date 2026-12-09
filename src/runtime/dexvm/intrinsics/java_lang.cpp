@@ -10,6 +10,19 @@
 namespace ogplay::runtime::dexvm::intrinsics {
 using namespace detail;
 
+IntrinsicClassDecl Declare_dalvik_system_VMDebug_Natives() {
+    auto builder = IntrinsicClassBuilder::Class("Ldalvik/system/VMDebug;");
+    builder.MergesBootClass();
+    builder.StaticMethod(
+        "threadCpuTimeNanos", "()J",
+        [](IntrinsicContext&) {
+            const auto account = base::CurrentCpuTimeAccount();
+            return VmValue::Long(static_cast<std::int64_t>(account ? account->Sample().run_ns : 0U));
+        },
+        kAccPublic | kAccStatic | kAccNative);
+    return std::move(builder).Build();
+}
+
 IntrinsicClassDecl Declare_dalvik_system_VMRuntime_Natives(const CoreIntrinsicServices& services) {
     auto b = IntrinsicClassBuilder::Class("Ldalvik/system/VMRuntime;");
     b.MergesBootClass();

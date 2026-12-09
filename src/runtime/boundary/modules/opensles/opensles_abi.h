@@ -19,6 +19,7 @@ inline constexpr auto kOpenSlesBufferQueueVtable = kBoundaryOpenSlesAbi.Start().
 inline constexpr auto kOpenSlesVolumeVtable = kBoundaryOpenSlesAbi.Start().Add(9216U);
 inline constexpr auto kOpenSlesOutputMixVtable = kBoundaryOpenSlesAbi.Start().Add(9472U);
 inline constexpr auto kOpenSlesAndroidConfigurationVtable = kBoundaryOpenSlesAbi.Start().Add(9728U);
+inline constexpr auto kOpenSlesSeekVtable = kBoundaryOpenSlesAbi.Start().Add(9984U);
 inline constexpr auto kOpenSlesObjectArenaBegin = kBoundaryOpenSlesObjects.Start();
 inline constexpr std::size_t kOpenSlesStaticAbiBytes = kBoundaryOpenSlesAbi.Size();
 inline constexpr std::size_t kOpenSlesObjectArenaBytes = kBoundaryOpenSlesObjects.Size();

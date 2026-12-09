@@ -7,6 +7,7 @@
 
 #include "ogplay/audio/open_sles_pcm_mixer.h"
 #include "ogplay/runtime/boundary/opensles_callback.h"
+#include "ogplay/runtime/boundary/opensles_media.h"
 #include "runtime/boundary/modules/opensles/opensles_exports.h"
 
 namespace ogplay::runtime {
@@ -16,9 +17,8 @@ struct BoundaryCallServices;
 
 class OpenSlesModule final {
 public:
-    OpenSlesModule(BoundaryCallServices& calls,
-                   audio::OpenSlesPcmMixer& mixer,
-                   OpenSlesCallbackSink callbacks);
+    OpenSlesModule(BoundaryCallServices& calls, audio::OpenSlesPcmMixer& mixer, OpenSlesCallbackSink callbacks,
+                   OpenSlesMediaHooks media);
     ~OpenSlesModule();
     OpenSlesModule(const OpenSlesModule&) = delete;
     OpenSlesModule& operator=(const OpenSlesModule&) = delete;

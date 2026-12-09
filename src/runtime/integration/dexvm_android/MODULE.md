@@ -407,6 +407,12 @@ Java 与 NDK ALooper 共用同一线程的 boundary Looper 与 wake。独立 VM 
 
 ## 媒体、Dialog 与 WebView
 
+`CaptureDescriptorAudioSource` 是 MediaPlayer 与 OpenSL FD 共用的无 VM 锁 VFS 窗口捕获接口：
+只接普通可读文件，拒绝越界 offset，length 按剩余长度截断且不超过 64 MiB，返回拥有型
+`EncodedAudioDataSource`（底层 `CaptureReadLease`）。MediaPlayer 的
+`CaptureDescriptorAudioWindow` 仍在 context 中登记 lease 与源元数据；OpenSL 直接持有 source，
+不访问 context 的 lease 表。
+
 ROM VideoView 经 MediaPlayer.setDisplay 把有效 Surface 绑定到解码器。MediaPlayer.setSurface 同样
 使用 ROM Surface 句柄，输出目标为窗口或 SurfaceStream 的独占生产者租约。换目标、解绑、reset、
 release、GC 和实例退役均撤销租约；consumer abandon 后停止提交。连接冲突按 API19 只记警告，

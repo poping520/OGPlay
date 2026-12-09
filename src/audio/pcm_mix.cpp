@@ -1,10 +1,17 @@
 #include "ogplay/audio/pcm_mix.h"
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <stdexcept>
 
 namespace ogplay::audio {
+
+StereoGain OpenSlesVolumeGain(const std::int16_t millibel, const bool mute, const std::int16_t position) {
+    const auto gain = mute ? 0.0 : std::pow(10.0, static_cast<double>(millibel) / 2000.0);
+    const auto pan = static_cast<double>(position) / 1000.0;
+    return {gain * (pan > 0.0 ? 1.0 - pan : 1.0), gain * (pan < 0.0 ? 1.0 + pan : 1.0)};
+}
 
 void SaturateStereoPcm16(const std::span<const std::int64_t> accumulator,
                          const std::span<std::int16_t> output) {

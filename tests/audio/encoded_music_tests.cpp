@@ -8,6 +8,7 @@
 #include <vector>
 #include <chrono>
 #include <thread>
+#include <utility>
 
 #include "ogplay/audio/encoded_music.h"
 #include "ogplay/audio/pcm_mix.h"
@@ -273,4 +274,41 @@ TEST_CASE("long encoded music prepares without allocating the complete PCM song"
     mixer.MixIntoAccumulator(pcm, decoded.sample_rate);
     CHECK(mixer.IsPlaying(player));
     CHECK(mixer.CachedDecodedBytes() <= bytes + 16384U);
+}
+
+TEST_CASE("encoded music retains codec information for block decode failure") {
+    class FailingStream final : public ogplay::audio::ExternalAudioStream {
+    public:
+        std::uint32_t Rate() const noexcept override { return 16000; }
+
+        std::uint8_t Channels() const noexcept override { return 1; }
+
+        std::size_t Frames() const noexcept override { return 16000; }
+
+        std::size_t ReadPcm(std::span<std::int16_t> output, std::stop_token) override {
+            if (std::exchange(first, false)) {
+                std::fill(output.begin(), output.end(), 1);
+                return output.size();
+            }
+            return 0;
+        }
+
+        void Rewind() override {}
+
+        bool first{true};
+    };
+
+    ogplay::audio::EncodedMusicMixer mixer([](auto, auto) { return std::make_unique<FailingStream>(); });
+    const auto player = mixer.Create();
+    REQUIRE(mixer.SetEncoded(player, ReadSound("short-cbr-mp3.mp3")));
+    REQUIRE(mixer.Prepare(player));
+    REQUIRE(mixer.Start(player) == ogplay::audio::EncodedMusicMixer::StartStatus::started);
+    std::vector<std::int64_t> pcm(2U * (ogplay::audio::kAudioPcmBlockSamples + 1U));
+    mixer.MixIntoAccumulator(pcm, 16000);
+    ogplay::audio::AudioDecodeFailure failure;
+    REQUIRE(mixer.TakeDecodeFailure(player, &failure));
+    CHECK(failure.codec == "mp3");
+    CHECK_FALSE(failure.message.empty());
+    CHECK_FALSE(mixer.TakeDecodeFailure(player));
+    CHECK_FALSE(mixer.IsPlaying(player));
 }

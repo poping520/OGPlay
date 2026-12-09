@@ -158,7 +158,8 @@ BoundaryFixture::BoundaryFixture(const std::uint32_t supersample_factor,
                                  ogplay::runtime::AndroidLooperHooks loopers, const bool async_readback,
                                  const ogplay::gles::CompressedTextureFamily texture_family,
                                  const std::uint64_t frame_period_ns, std::string gl_vendor, std::string gl_renderer,
-                                 ogplay::runtime::ZlibBoundaryHooks zlib)
+                                 ogplay::runtime::ZlibBoundaryHooks zlib,
+                                 ogplay::runtime::OpenSlesMediaHooks open_sles_media)
     : bus(memory), cpu(bus),
       boundary(memory, {kNativeRenderer, ogplay::gles::AngleDevice::hardware}, 4, 3, supersample_factor,
                {.allow_gles1_single_stage_texcoord_fallback = allow_single_stage_texcoord_fallback,
@@ -187,6 +188,7 @@ BoundaryFixture::BoundaryFixture(const std::uint32_t supersample_factor,
                 .compressed_texture_family = texture_family,
                 .frame_period_ns = frame_period_ns,
                 .zlib = std::move(zlib),
+                .open_sles_media = std::move(open_sles_media),
                 .gl_vendor = std::move(gl_vendor),
                 .gl_renderer = std::move(gl_renderer)}) {
     memory.Map({stack, memory.PageSize()},

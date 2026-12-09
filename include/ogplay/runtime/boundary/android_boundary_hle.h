@@ -22,6 +22,7 @@
 #include "ogplay/gles/gles_dispatch.h"
 #include "ogplay/runtime/bionic/bionic_profile.h"
 #include "ogplay/runtime/boundary/opensles_callback.h"
+#include "ogplay/runtime/boundary/opensles_media.h"
 #include "ogplay/runtime/boundary/bitmap_boundary.h"
 #include "ogplay/runtime/boundary/asset_boundary.h"
 #include "ogplay/runtime/boundary/sensor_directory.h"
@@ -204,6 +205,7 @@ struct AndroidBoundaryOptions final {
     std::uint64_t frame_period_ns{};
     AndroidObbHooks obb{};
     ZlibBoundaryHooks zlib{};
+    OpenSlesMediaHooks open_sles_media{};
     // GL_VENDOR / GL_RENDERER from the device preset; empty keeps ANGLE's strings.
     std::string gl_vendor;
     std::string gl_renderer;

@@ -45,6 +45,9 @@
     X("$Play.GetMarkerPosition", 69, 2, private_callable, PlayGetMarker)                                               \
     X("$Play.SetPositionUpdatePeriod", 70, 2, private_callable, PlaySetUpdatePeriod)                                   \
     X("$Play.GetPositionUpdatePeriod", 71, 2, private_callable, PlayGetUpdatePeriod)                                   \
+    X("$Seek.SetPosition", 110, 3, private_callable, SeekSetPosition)                                                  \
+    X("$Seek.SetLoop", 111, 4, private_callable, SeekSetLoop)                                                          \
+    X("$Seek.GetLoop", 112, 4, private_callable, SeekGetLoop)                                                          \
     X("$BufferQueue.Enqueue", 80, 3, private_callable, BufferQueueEnqueue)                                             \
     X("$BufferQueue.Clear", 81, 1, private_callable, BufferQueueClear)                                                 \
     X("$BufferQueue.GetState", 82, 2, private_callable, BufferQueueGetState)                                           \

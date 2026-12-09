@@ -1117,6 +1117,11 @@ LoadEncodedAudioWindow(DexVmAndroidContext& context, const audio::EncodedAudioSo
 [[nodiscard]] std::shared_ptr<const audio::EncodedAudioDataSource>
 LoadEncodedAudioSource(DexVmAndroidContext& context, const audio::EncodedAudioSource& source);
 [[nodiscard]] std::uint64_t CaptureEncodedAudioWindow(DexVmAndroidContext& context, audio::EncodedAudioSource& source);
+// Shared owning descriptor capture, callable without the VM lock. Metadata is
+// optional; no context lease registry is touched here.
+[[nodiscard]] std::shared_ptr<const audio::EncodedAudioDataSource>
+CaptureDescriptorAudioSource(VirtualFileSystem* vfs, std::int32_t descriptor, std::uint64_t offset,
+                             std::uint64_t length, std::string& error, audio::EncodedAudioSource* metadata = nullptr);
 // API19 MediaPlayerService FD source over a guest VFS descriptor: dup-like
 // lease of [offset, offset+length), length clipped to the file size. Returns
 // the failure reason instead of a lease when the descriptor cannot be read.

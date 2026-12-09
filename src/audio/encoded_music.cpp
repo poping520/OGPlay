@@ -314,11 +314,13 @@ bool EncodedMusicMixer::Completed(const std::uint32_t player) {
     return true;
 }
 
-bool EncodedMusicMixer::TakeDecodeFailure(std::uint32_t player) {
+bool EncodedMusicMixer::TakeDecodeFailure(std::uint32_t player, AudioDecodeFailure* failure) {
     std::scoped_lock lock(mutex_);
     const auto found = players_.find(player);
     if (found == players_.end() || !found->second.decode_failed) return false;
     found->second.decode_failed = false;
+    if (failure) *failure = found->second.decode_failure.value_or(AudioDecodeFailure{"music block decode failed", {}});
+    found->second.decode_failure.reset();
     return true;
 }
 
@@ -389,9 +391,15 @@ void EncodedMusicMixer::MixIntoAccumulator(
             std::array<std::int16_t, 2> samples;
             try {
                 samples = player.decoder->Sample(first);
-            } catch (const std::exception&) {
+            } catch (const AudioDecodeError& error) {
                 player.playing = false;
                 player.decode_failed = true;
+                player.decode_failure = error.Failure();
+                break;
+            } catch (const std::exception& error) {
+                player.playing = false;
+                player.decode_failed = true;
+                player.decode_failure = AudioDecodeFailure{error.what(), {}};
                 break;
             }
             const auto source_l = samples[0] * gain;

@@ -218,6 +218,8 @@ void MapOpenSlesStaticAbi(memory::AddressSpace& address_space, const BoundaryMod
     static constexpr std::array configuration_methods{"$AndroidConfiguration.SetConfiguration",
                                                       "$AndroidConfiguration.GetConfiguration"};
     WriteVtable(address_space, module, kOpenSlesAndroidConfigurationVtable, configuration_methods);
+    static constexpr std::array seek_methods{"$Seek.SetPosition", "$Seek.SetLoop", "$Seek.GetLoop"};
+    WriteVtable(address_space, module, kOpenSlesSeekVtable, seek_methods);
     address_space.Protect({kOpenSlesAbiBegin, kOpenSlesStaticAbiBytes}, memory::PageProtection::read);
 }
 

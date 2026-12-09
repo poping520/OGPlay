@@ -18,6 +18,8 @@
 #include <vector>
 
 #include "ogplay/audio/pcm_mix.h"
+#include "ogplay/audio/encoded_music.h"
+#include "ogplay/base/capability_ledger.h"
 #include "ogplay/base/logger.h"
 #include "ogplay/memory/address_space.h"
 #include "runtime/boundary/core/a32_call_frame.h"
@@ -45,12 +47,17 @@ constexpr std::uint32_t kObjectIdAudioPlayer = 0x1004U;
 constexpr std::uint32_t kObjectIdOutputMix = 0x1009U;
 constexpr std::uint32_t kLocatorOutputMix = 4U;
 constexpr std::uint32_t kLocatorBufferQueue = 6U;
+constexpr std::uint32_t kLocatorAndroidFd = 0x800007bcU;
+constexpr std::uint32_t kDataFormatMime = 1U;
 constexpr std::uint32_t kLocatorAndroidSimpleBufferQueue = 0x800007bdU;
 constexpr std::uint32_t kDataFormatPcm = 2U;
 constexpr std::uint32_t kByteOrderLittleEndian = 2U;
 constexpr std::size_t kObjectStride = 0x40U;
 constexpr std::size_t kMaximumObjects = 4096U;
 constexpr std::uint32_t kSupportedPlayMask = 0x7U;
+
+enum class PlayerBackend : std::uint8_t { pcm_queue, encoded_fd };
+enum class MediaPhase : std::uint8_t { uninitialized, preparing, ready, failed };
 
 enum class ObjectKind : std::uint8_t { engine, output_mix, audio_player };
 
@@ -76,8 +83,14 @@ enum class ObjectKind : std::uint8_t { engine, output_mix, audio_player };
 
 class OpenSlesModule::Impl final {
 public:
-    Impl(BoundaryCallServices& calls, audio::OpenSlesPcmMixer& mixer, const OpenSlesCallbackSink callbacks)
-        : calls_(calls), mixer_(mixer), callbacks_(callbacks) {}
+    Impl(BoundaryCallServices& calls, audio::OpenSlesPcmMixer& mixer, const OpenSlesCallbackSink callbacks,
+         OpenSlesMediaHooks media)
+        : calls_(calls), mixer_(mixer), callbacks_(callbacks), media_(std::move(media)) {}
+
+    ~Impl() {
+        for (const auto& [_, object] : objects_)
+            if (object.music) media_.music->Destroy(*object.music);
+    }
 
     void MapGuestObjectArena() {
         calls_.address_space.Map({kOpenSlesObjectArenaBegin, kOpenSlesObjectArenaBytes},
@@ -91,6 +104,10 @@ public:
         {
             std::scoped_lock lock(mutex_);
             for (auto& [_, object] : objects_) {
+                if (object.backend == PlayerBackend::encoded_fd) {
+                    PumpMedia(object, pending);
+                    continue;
+                }
                 if (!object.player.has_value()) continue;
                 const auto player = *object.player;
                 const auto consumed_count = static_cast<std::size_t>(std::count_if(
@@ -257,6 +274,7 @@ public:
         for (const auto child_key : doomed) {
             const auto child = objects_.find(child_key);
             if (child == objects_.end()) continue;
+            if (child->second.music) media_.music->Destroy(*child->second.music);
             if (child->second.player.has_value()) {
                 mixer_.DestroyPlayer(*child->second.player);
             }
@@ -323,6 +341,7 @@ public:
             return kParameterInvalid;
         }
         const auto locator_type = Read32(source_locator, call.ThreadId());
+        if (locator_type == kLocatorAndroidFd) return CreateFdPlayer(call, source_locator, source_format, sink_locator);
         if (locator_type != kLocatorBufferQueue && locator_type != kLocatorAndroidSimpleBufferQueue) {
             return kContentUnsupported;
         }
@@ -353,7 +372,10 @@ public:
         }
         const auto mix_handle = Read32(sink_locator + 4U, call.ThreadId());
         const auto interfaces = RequestedInterfaces(call.Argument(4), call.Argument(5), call.Argument(6),
-                                                    {"SL_IID_OBJECT", "SL_IID_PLAY"}, call.ThreadId());
+                                                    {"SL_IID_OBJECT", "SL_IID_PLAY"}, call.ThreadId(),
+                                                    {"SL_IID_VOLUME", "SL_IID_SEEK", "SL_IID_ANDROIDCONFIGURATION",
+                                                     "SL_IID_BUFFERQUEUE", "SL_IID_ANDROIDSIMPLEBUFFERQUEUE"},
+                                                    {"SL_IID_SEEK"});
         if (!interfaces.has_value()) return kFeatureUnsupported;
         auto exposed = *interfaces;
         // AOSP MPH_to_AudioPlayer aliases ANDROIDSIMPLEBUFFERQUEUE to the
@@ -405,7 +427,10 @@ public:
         if (object.state != kObjectUnrealized) return kPreconditionsViolated;
         const auto stream = Read32(value.Address().Value(), call.ThreadId());
         if (stream > 5U) return kParameterInvalid;
-        mixer_.SetAudioStream(*object.player, static_cast<std::int32_t>(stream));
+        if (object.music)
+            media_.music->SetAudioStream(*object.music, static_cast<std::int32_t>(stream));
+        else
+            mixer_.SetAudioStream(*object.player, static_cast<std::int32_t>(stream));
         object.audio_stream = stream;
         return kSuccess;
     }
@@ -492,7 +517,22 @@ public:
         std::scoped_lock lock(mutex_);
         auto& object = RequirePlayer(call.Argument(0));
         if (object.state != kObjectRealized) return kPreconditionsViolated;
-        mixer_.SetPlayState(*object.player, *state);
+        if (object.backend == PlayerBackend::encoded_fd) {
+            object.play_state = call.Argument(1);
+            if (object.play_state == kPlayStopped) {
+                media_.music->Stop(*object.music);
+                object.pending_seek = 0U;
+                object.last_position = 0U;
+                object.marker_fired = false;
+            } else {
+                if (object.phase == MediaPhase::uninitialized) BeginMediaPrepare(object, call);
+                if (object.play_state == kPlayPaused)
+                    media_.music->Pause(*object.music);
+                else if (object.phase == MediaPhase::ready)
+                    StartMedia(object);
+            }
+        } else
+            mixer_.SetPlayState(*object.player, *state);
         return kSuccess;
     }
 
@@ -500,15 +540,19 @@ public:
         if (call.Argument(1) == 0U) return kParameterInvalid;
         std::scoped_lock lock(mutex_);
         const auto& object = RequirePlayer(call.Argument(0));
-        Write32(call.Argument(1), EncodePlayState(mixer_.PlayState(*object.player)), call.ThreadId());
+        Write32(call.Argument(1), object.music ? object.play_state : EncodePlayState(mixer_.PlayState(*object.player)),
+                call.ThreadId());
         return kSuccess;
     }
 
     std::uint32_t PlayGetDuration(const A32CallFrame& call) {
         if (call.Argument(1) == 0U) return kParameterInvalid;
         std::scoped_lock lock(mutex_);
-        static_cast<void>(RequirePlayer(call.Argument(0)));
-        Write32(call.Argument(1), kTimeUnknown, call.ThreadId());
+        const auto& object = RequirePlayer(call.Argument(0));
+        const auto duration = object.music && object.phase == MediaPhase::ready
+                                  ? static_cast<std::uint32_t>(media_.music->DurationMs(*object.music))
+                                  : kTimeUnknown;
+        Write32(call.Argument(1), duration, call.ThreadId());
         return kSuccess;
     }
 
@@ -516,7 +560,7 @@ public:
         if (call.Argument(1) == 0U) return kParameterInvalid;
         std::scoped_lock lock(mutex_);
         const auto& object = RequirePlayer(call.Argument(0));
-        Write32(call.Argument(1), mixer_.PositionMillis(*object.player), call.ThreadId());
+        Write32(call.Argument(1), Position(object), call.ThreadId());
         return kSuccess;
     }
 
@@ -627,7 +671,10 @@ public:
         std::scoped_lock lock(mutex_);
         auto& object = RequirePlayer(call.Argument(0));
         object.volume = level;
-        mixer_.SetVolume(*object.player, level);
+        if (object.music)
+            UpdateMediaVolume(object);
+        else
+            mixer_.SetVolume(*object.player, level);
         return kSuccess;
     }
 
@@ -644,7 +691,10 @@ public:
         std::scoped_lock lock(mutex_);
         auto& object = RequirePlayer(call.Argument(0));
         object.mute = call.Argument(1) != 0U;
-        mixer_.SetMute(*object.player, object.mute);
+        if (object.music)
+            UpdateMediaVolume(object);
+        else
+            mixer_.SetMute(*object.player, object.mute);
         return kSuccess;
     }
 
@@ -655,7 +705,9 @@ public:
     std::uint32_t VolumeEnableStereo(const A32CallFrame& call) {
         if (call.Argument(1) > 1U) return kParameterInvalid;
         std::scoped_lock lock(mutex_);
-        RequirePlayer(call.Argument(0)).stereo_enabled = call.Argument(1) != 0U;
+        auto& object = RequirePlayer(call.Argument(0));
+        object.stereo_enabled = call.Argument(1) != 0U;
+        if (object.music) UpdateMediaVolume(object);
         return kSuccess;
     }
 
@@ -670,12 +722,47 @@ public:
         auto& object = RequirePlayer(call.Argument(0));
         if (!object.stereo_enabled) return kPreconditionsViolated;
         object.stereo_position = position;
-        mixer_.SetStereoPosition(*object.player, position);
+        if (object.music)
+            UpdateMediaVolume(object);
+        else
+            mixer_.SetStereoPosition(*object.player, position);
         return kSuccess;
     }
 
     std::uint32_t VolumeGetStereo(const A32CallFrame& call) {
         return WritePlayer16(call, [](const Object& object) { return object.stereo_position; });
+    }
+
+    std::uint32_t SeekSetPosition(const A32CallFrame& call) {
+        if (call.Argument(2) != 1U && call.Argument(2) != 2U) return kParameterInvalid;
+        std::scoped_lock lock(mutex_);
+        auto& object = RequirePlayer(call.Argument(0));
+        if (!object.music) return kFeatureUnsupported;
+        // ISeek reserves UNKNOWN for "no pending seek".
+        object.pending_seek = std::min(call.Argument(1), kTimeUnknown - 1U);
+        ApplyMediaSeek(object);
+        return kSuccess;
+    }
+
+    std::uint32_t SeekSetLoop(const A32CallFrame& call) {
+        if (call.Argument(2) >= call.Argument(3)) return kParameterInvalid;
+        if (call.Argument(2) != 0U && call.Argument(3) != kTimeUnknown) return kFeatureUnsupported;
+        std::scoped_lock lock(mutex_);
+        auto& object = RequirePlayer(call.Argument(0));
+        if (!object.music) return kFeatureUnsupported;
+        object.looping = call.Argument(1) != 0U;
+        media_.music->SetLooping(*object.music, object.looping);
+        return kSuccess;
+    }
+
+    std::uint32_t SeekGetLoop(const A32CallFrame& call) {
+        if (call.Argument(1) == 0U || call.Argument(2) == 0U || call.Argument(3) == 0U) return kParameterInvalid;
+        std::scoped_lock lock(mutex_);
+        const auto& object = RequirePlayer(call.Argument(0));
+        Write32(call.Argument(1), object.looping ? 1U : 0U, call.ThreadId());
+        Write32(call.Argument(2), 0U, call.ThreadId());
+        Write32(call.Argument(3), kTimeUnknown, call.ThreadId());
+        return kSuccess;
     }
 
     std::uint32_t Unsupported(const A32CallFrame& call) {
@@ -708,6 +795,18 @@ private:
         memory::GuestAddress base{};
         std::uint32_t state{kObjectUnrealized};
         std::set<std::string> interfaces;
+        PlayerBackend backend{PlayerBackend::pcm_queue};
+        std::optional<std::uint32_t> music;
+        MediaPhase phase{MediaPhase::uninitialized};
+        std::int32_t fd{};
+        std::uint64_t fd_offset{}, fd_length{};
+        std::string mime;
+        std::uint32_t container{};
+        std::uint32_t play_state{kPlayStopped};
+        std::optional<std::uint32_t> pending_seek;
+        bool looping{};
+        std::uint64_t prepare_thread{};
+        std::uint32_t prepare_lr{};
         std::optional<audio::OpenSlesPcmMixer::PlayerId> player;
         std::uint32_t sample_rate{};
         std::uint32_t queue_capacity{};
@@ -734,6 +833,191 @@ private:
         std::uint32_t parent{};
         std::uint32_t audio_stream{3U};
     };
+
+    std::uint32_t CreateFdPlayer(const A32CallFrame& call, const std::uint32_t locator, const std::uint32_t format,
+                                 const std::uint32_t sink) {
+        if (Read32(format, call.ThreadId()) != kDataFormatMime || Read32(sink, call.ThreadId()) != kLocatorOutputMix)
+            return kContentUnsupported;
+        const auto fd = std::bit_cast<std::int32_t>(Read32(locator + 4U, call.ThreadId()));
+        if (fd < 0) return kParameterInvalid;
+        const auto offset = Read64(memory::GuestAddress{locator}.Add(8U), call.ThreadId());
+        const auto length = Read64(memory::GuestAddress{locator}.Add(16U), call.ThreadId());
+        const auto mime_pointer = memory::GuestAddress{Read32(format + 4U, call.ThreadId())};
+        const auto mime = mime_pointer.Value() == 0U ? std::string{} : ReadString(mime_pointer, call.ThreadId());
+        const auto container = Read32(format + 8U, call.ThreadId());
+        const auto interfaces =
+            RequestedInterfaces(call.Argument(4), call.Argument(5), call.Argument(6), {"SL_IID_OBJECT", "SL_IID_PLAY"},
+                                call.ThreadId(), {"SL_IID_SEEK", "SL_IID_VOLUME", "SL_IID_ANDROIDCONFIGURATION"});
+        if (!interfaces) return kFeatureUnsupported;
+        if (!media_.music || !media_.capture_fd) {
+            if (calls_.logger)
+                calls_.logger->Write(base::LogLevel::warn, "runtime.opensles", "encoded FD media service unavailable",
+                                     {.guest_thread = call.ThreadId()},
+                                     {{"method", std::string("$Engine.CreateAudioPlayer")},
+                                      {"result", std::uint64_t{kContentUnsupported}}});
+            return kContentUnsupported;
+        }
+        std::scoped_lock lock(mutex_);
+        const auto& engine = RequireKind(call.Argument(0), ObjectKind::engine);
+        const auto& mix = RequireKind(Read32(sink + 4U, call.ThreadId()), ObjectKind::output_mix);
+        if (engine.state != kObjectRealized || mix.state != kObjectRealized) return kPreconditionsViolated;
+        const auto music = media_.music->Create();
+        try {
+            auto& object = Allocate(ObjectKind::audio_player, *interfaces, call.ThreadId());
+            object.backend = PlayerBackend::encoded_fd;
+            object.music = music;
+            object.fd = fd;
+            object.fd_offset = offset;
+            object.fd_length = length;
+            object.mime = mime;
+            object.container = container;
+            object.parent = mix.base.Value();
+            Write32(call.Argument(1), object.base.Value(), call.ThreadId());
+            MediaLog(object, "created");
+        } catch (...) {
+            media_.music->Destroy(music);
+            throw;
+        }
+        return kSuccess;
+    }
+
+    std::uint64_t Read64(const memory::GuestAddress address, const std::uint64_t thread) const {
+        return Read32(address.Value(), thread) | (std::uint64_t{Read32(address.Add(4U).Value(), thread)} << 32U);
+    }
+
+    std::string ReadString(const memory::GuestAddress address, const std::uint64_t thread) const {
+        std::string result;
+        for (std::size_t i = 0; i < 65536U; ++i) {
+            std::array<std::byte, 1> byte{};
+            calls_.address_space.Read(address.Add(i), byte, thread);
+            if (byte[0] == std::byte{}) return result;
+            result.push_back(static_cast<char>(byte[0]));
+        }
+        throw std::length_error("OpenSL MIME string exceeds boundary limit");
+    }
+
+    void MediaLog(const Object& object, const std::string& status) const {
+        if (calls_.logger)
+            calls_.logger->Write(base::LogLevel::info, "runtime.opensles.media", status,
+                                 {.guest_thread = object.prepare_thread},
+                                 {{"object", base::GuestAddress{object.base.Value()}},
+                                  {"fd", std::int64_t{object.fd}},
+                                  {"offset", object.fd_offset},
+                                  {"length", object.fd_length}});
+    }
+
+    void MediaFailure(Object& object, const std::string& reason,
+                      std::optional<audio::AudioDecodeFailure> failure = std::nullopt) {
+        object.phase = MediaPhase::failed;
+        media_.music->Pause(*object.music);
+        if (!failure) failure = media_.music->PrepareFailure(*object.music);
+        if (calls_.ledger)
+            calls_.ledger->RecordUnimplemented(failure && !failure->codec.empty()
+                                                   ? "android.media.audio_codec." + failure->codec
+                                                   : "android.media.audio_container.unknown",
+                                               object.prepare_lr);
+        if (calls_.logger)
+            calls_.logger->Write(base::LogLevel::warn, "runtime.opensles", reason,
+                                 {.guest_thread = object.prepare_thread},
+                                 {{"method", std::string("$Play.SetPlayState")},
+                                  {"result", std::uint64_t{kContentUnsupported}},
+                                  {"guest_lr", base::GuestAddress{object.prepare_lr}},
+                                  {"object", base::GuestAddress{object.base.Value()}}});
+    }
+
+    void BeginMediaPrepare(Object& object, const A32CallFrame& call) {
+        object.prepare_thread = call.ThreadId();
+        object.prepare_lr = call.LinkRegister();
+        if (object.fd_length > std::uint64_t{std::numeric_limits<std::int64_t>::max()} &&
+            object.fd_length != std::numeric_limits<std::uint64_t>::max()) {
+            MediaFailure(object, "encoded FD length is negative");
+            return;
+        }
+        std::string error;
+        // GenericPlayer saves the fd at Realize; LocAVPlayer::onPrepare first
+        // hands it to MediaPlayerService, where Binder would dup it (API19).
+        auto source = media_.capture_fd(object.fd, object.fd_offset, object.fd_length, error);
+        if (!source) {
+            MediaFailure(object, error);
+            return;
+        }
+        if (!media_.music->SetSource(*object.music, std::move(source))) {
+            MediaFailure(object, "encoded FD source budget exceeded");
+            return;
+        }
+        UpdateMediaVolume(object);
+        media_.music->SetLooping(*object.music, object.looping);
+        if (!media_.music->BeginPrepare(*object.music)) {
+            MediaFailure(object, "encoded FD prepare could not start");
+            return;
+        }
+        object.phase = MediaPhase::preparing;
+        MediaLog(object, "preparing");
+    }
+
+    void ApplyMediaSeek(Object& object) {
+        if (object.phase != MediaPhase::ready || !object.pending_seek) return;
+        const auto position = std::min<std::uint32_t>(
+            *object.pending_seek, static_cast<std::uint32_t>(std::max(0, media_.music->DurationMs(*object.music))));
+        media_.music->SeekMs(*object.music, static_cast<std::int32_t>(position));
+        object.pending_seek.reset();
+        object.last_position = Position(object);
+        object.marker_fired = false;
+    }
+
+    void StartMedia(Object& object) {
+        ApplyMediaSeek(object);
+        if (media_.music->Start(*object.music) != audio::EncodedMusicMixer::StartStatus::started)
+            MediaFailure(object, "encoded FD playback voice unavailable");
+        else
+            MediaLog(object, "playing");
+    }
+
+    void UpdateMediaVolume(const Object& object) {
+        const auto gain =
+            audio::OpenSlesVolumeGain(object.volume, object.mute, object.stereo_enabled ? object.stereo_position : 0);
+        media_.music->SetVolume(*object.music, static_cast<float>(gain.left), static_cast<float>(gain.right));
+    }
+
+    std::uint32_t Position(const Object& object) const {
+        return object.music ? static_cast<std::uint32_t>(media_.music->PositionMs(*object.music))
+                            : mixer_.PositionMillis(*object.player);
+    }
+
+    void PumpMedia(Object& object, std::vector<OpenSlesGuestCallback>& pending) {
+        if (object.phase == MediaPhase::preparing) {
+            const auto status = media_.music->PollPrepare(*object.music);
+            if (status == audio::EncodedMusicMixer::PrepareStatus::failed) {
+                const auto failure = media_.music->PrepareFailure(*object.music);
+                MediaFailure(object, failure ? failure->message : "encoded FD prepare failed");
+            } else if (status == audio::EncodedMusicMixer::PrepareStatus::ready) {
+                object.phase = MediaPhase::ready;
+                MediaLog(object, "prepared");
+                ApplyMediaSeek(object);
+                if (object.play_state == kPlayPlaying) StartMedia(object);
+            }
+        }
+        if (object.phase != MediaPhase::ready) return;
+        audio::AudioDecodeFailure failure;
+        if (media_.music->TakeDecodeFailure(*object.music, &failure)) {
+            MediaFailure(object, failure.message, failure);
+            return;
+        }
+        const auto position = Position(object);
+        if ((object.play_mask & 0x2U) != 0U && object.marker && !object.marker_fired &&
+            object.last_position < *object.marker && position >= *object.marker) {
+            object.marker_fired = true;
+            AddPlayCallback(pending, object, 0x2U);
+        }
+        if ((object.play_mask & 0x4U) != 0U && object.update_period != 0U &&
+            position / object.update_period > object.last_position / object.update_period)
+            AddPlayCallback(pending, object, 0x4U);
+        if (media_.music->Completed(*object.music)) {
+            object.play_state = kPlayPaused;
+            if ((object.play_mask & 0x1U) != 0U) AddPlayCallback(pending, object, 0x1U);
+        }
+        object.last_position = position;
+    }
 
     void AdvanceGeneration(Object& object) {
         if (next_generation_ == std::numeric_limits<std::uint32_t>::max()) {
@@ -787,6 +1071,9 @@ private:
         if (object.interfaces.contains("SL_IID_ANDROIDCONFIGURATION")) {
             Write32(base.Add(16U).Value(), kOpenSlesAndroidConfigurationVtable.Value(), thread_id);
         }
+        if (object.interfaces.contains("SL_IID_SEEK")) {
+            Write32(base.Add(20U).Value(), kOpenSlesSeekVtable.Value(), thread_id);
+        }
         auto [found, inserted] = objects_.emplace(base.Value(), std::move(object));
         if (!inserted) throw std::logic_error("duplicate OpenSL object address");
         return found->second;
@@ -809,7 +1096,7 @@ private:
 
     Object& RequirePlayer(const std::uint32_t handle) {
         auto& object = RequireKind(handle, ObjectKind::audio_player);
-        if (!object.player.has_value()) throw std::runtime_error("OpenSL player has no mixer state");
+        if (!object.player.has_value() && !object.music) throw std::runtime_error("OpenSL player has no mixer state");
         return object;
     }
 
@@ -823,6 +1110,7 @@ private:
         if (iid == "SL_IID_OBJECT") return object.base;
         if (iid == "SL_IID_ENGINE" || iid == "SL_IID_OUTPUTMIX" || iid == "SL_IID_PLAY") return object.base.Add(4U);
         if (iid == "SL_IID_BUFFERQUEUE" || iid == "SL_IID_ANDROIDSIMPLEBUFFERQUEUE") return object.base.Add(8U);
+        if (iid == "SL_IID_SEEK") return object.base.Add(20U);
         if (iid == "SL_IID_VOLUME") return object.base.Add(12U);
         if (iid == "SL_IID_ANDROIDCONFIGURATION") return object.base.Add(16U);
         throw std::logic_error("OpenSL interface has no guest handle slot");
@@ -842,10 +1130,11 @@ private:
         return found->value_address;
     }
 
-    std::optional<std::set<std::string>> RequestedInterfaces(const std::uint32_t count, const std::uint32_t ids,
-                                                             const std::uint32_t required,
-                                                             const std::set<std::string>& supported,
-                                                             const std::uint64_t thread_id) const {
+    std::optional<std::set<std::string>>
+    RequestedInterfaces(const std::uint32_t count, const std::uint32_t ids, const std::uint32_t required,
+                        const std::set<std::string>& supported, const std::uint64_t thread_id,
+                        const std::set<std::string>& explicit_interfaces = {},
+                        const std::set<std::string>& incompatible_required = {}) const {
         if (count > 64U || (count != 0U && (ids == 0U || required == 0U))) {
             return std::nullopt;
         }
@@ -855,11 +1144,9 @@ private:
             const auto required_value = Read32(required + index * 4U, thread_id);
             if (required_value > 1U) return std::nullopt;
             const auto name = IidName(memory::GuestAddress{iid_pointer});
-            const auto available =
-                name.has_value() && (supported.contains(*name) || *name == "SL_IID_VOLUME" ||
-                                     *name == "SL_IID_BUFFERQUEUE" || *name == "SL_IID_ANDROIDSIMPLEBUFFERQUEUE" ||
-                                     (*name == "SL_IID_ANDROIDCONFIGURATION" && supported.contains("SL_IID_PLAY")) ||
-                                     *name == "SL_IID_PLAY");
+            const auto available = name.has_value() &&
+                                   (supported.contains(*name) || explicit_interfaces.contains(*name)) &&
+                                   !(required_value != 0U && incompatible_required.contains(*name));
             if (!available) {
                 if (calls_.logger)
                     calls_.logger->Write(base::LogLevel::warn, "runtime.opensles", "requested interface unavailable",
@@ -879,7 +1166,8 @@ private:
         case kObjectIdAudioPlayer:
             return {"SL_IID_OBJECT",      "SL_IID_PLAY",
                     "SL_IID_BUFFERQUEUE", "SL_IID_ANDROIDSIMPLEBUFFERQUEUE",
-                    "SL_IID_VOLUME",      "SL_IID_ANDROIDCONFIGURATION"};
+                    "SL_IID_VOLUME",      "SL_IID_ANDROIDCONFIGURATION",
+                    "SL_IID_SEEK"};
         default: return {};
         }
     }
@@ -950,6 +1238,7 @@ private:
     BoundaryCallServices& calls_;
     audio::OpenSlesPcmMixer& mixer_;
     OpenSlesCallbackSink callbacks_;
+    OpenSlesMediaHooks media_;
     mutable std::mutex mutex_;
     std::map<std::uint32_t, Object> objects_;
     std::deque<std::size_t> free_offsets_;
@@ -958,8 +1247,8 @@ private:
 };
 
 OpenSlesModule::OpenSlesModule(BoundaryCallServices& calls, audio::OpenSlesPcmMixer& mixer,
-                               const OpenSlesCallbackSink callbacks)
-    : calls_(calls), impl_(std::make_unique<Impl>(calls, mixer, callbacks)) {}
+                               const OpenSlesCallbackSink callbacks, OpenSlesMediaHooks media)
+    : calls_(calls), impl_(std::make_unique<Impl>(calls, mixer, callbacks, std::move(media))) {}
 
 OpenSlesModule::~OpenSlesModule() = default;
 

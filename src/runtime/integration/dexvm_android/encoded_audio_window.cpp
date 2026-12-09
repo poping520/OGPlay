@@ -157,35 +157,55 @@ std::uint64_t CaptureEncodedAudioWindow(DexVmAndroidContext& context,
     return lease;
 }
 
-std::optional<std::string> CaptureDescriptorAudioWindow(
-    DexVmAndroidContext& context, const std::int32_t descriptor,
-    const std::uint64_t offset, const std::uint64_t length,
-    audio::EncodedAudioSource& source) {
-    if (context.vfs == nullptr) return "guest file system is unavailable";
-    try {
-        const auto info = context.vfs->DescriptorInfo(descriptor);
-        if (info.is_directory || info.is_character_device)
-            return "descriptor is not a regular file";
-        // MediaPlayerService::setDataSource(fd): offset error, then clip.
-        if (offset >= info.size) return "offset is beyond the end of the file";
-        const auto window = std::min(length, info.size - offset);
-        if (window > audio::kMaximumEncodedAudioBytes)
-            return "descriptor window exceeds the encoded media budget";
-        auto lease = context.vfs->CaptureReadLease(descriptor, offset, window);
-        source = {};
-        source.kind = audio::EncodedAudioSource::Kind::vfs_path;
-        source.name = "/proc/self/fd/" + std::to_string(descriptor);
-        source.offset = offset;
-        source.length = window;
-        source.revision = info.generation;
-        const auto handle = context.next_encoded_audio_lease++;
-        context.encoded_audio_leases[handle] =
-            std::make_shared<LeaseAudioSource>(std::move(lease));
-        source.lease = handle;
-        return std::nullopt;
-    } catch (const runtime::VfsError& error) {
-        return error.what();
+std::shared_ptr<const audio::EncodedAudioDataSource>
+CaptureDescriptorAudioSource(VirtualFileSystem* vfs, const std::int32_t descriptor, const std::uint64_t offset,
+                             const std::uint64_t length, std::string& error, audio::EncodedAudioSource* metadata) {
+    if (vfs == nullptr) {
+        error = "guest file system is unavailable";
+        return nullptr;
     }
+    try {
+        const auto info = vfs->DescriptorInfo(descriptor);
+        if (info.is_directory || info.is_character_device) {
+            error = "descriptor is not a regular file";
+            return nullptr;
+        }
+        // MediaPlayerService::setDataSource(fd): offset error, then clip.
+        if (offset >= info.size) {
+            error = "offset is beyond the end of the file";
+            return nullptr;
+        }
+        const auto window = std::min(length, info.size - offset);
+        if (window > audio::kMaximumEncodedAudioBytes) {
+            error = "descriptor window exceeds the encoded media budget";
+            return nullptr;
+        }
+        auto lease = vfs->CaptureReadLease(descriptor, offset, window);
+        if (metadata) {
+            *metadata = {};
+            metadata->kind = audio::EncodedAudioSource::Kind::vfs_path;
+            metadata->name = "/proc/self/fd/" + std::to_string(descriptor);
+            metadata->offset = offset;
+            metadata->length = window;
+            metadata->revision = info.generation;
+        }
+        return std::make_shared<LeaseAudioSource>(std::move(lease));
+    } catch (const runtime::VfsError& failure) {
+        error = failure.what();
+        return nullptr;
+    }
+}
+
+std::optional<std::string> CaptureDescriptorAudioWindow(DexVmAndroidContext& context, const std::int32_t descriptor,
+                                                        const std::uint64_t offset, const std::uint64_t length,
+                                                        audio::EncodedAudioSource& source) {
+    std::string error;
+    auto data = CaptureDescriptorAudioSource(context.vfs, descriptor, offset, length, error, &source);
+    if (!data) return error;
+    const auto handle = context.next_encoded_audio_lease++;
+    context.encoded_audio_leases[handle] = std::move(data);
+    source.lease = handle;
+    return std::nullopt;
 }
 
 }  // namespace ogplay::runtime

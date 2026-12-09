@@ -3,6 +3,7 @@
 #include "ogplay/runtime/common/guest_inotify_limits.h"
 #include "ogplay/runtime/integration/java_payload_provider.h"
 #include "ogplay/runtime/integration/android_guest_call_session.h"
+#include "ogplay/runtime/integration/dexvm_android.h"
 #include "ogplay/hal/host_network.h"
 
 #include <algorithm>
@@ -781,12 +782,13 @@ public:
 
     explicit Impl(const AndroidGuestProcessStartup& request)
         : address_space_(MakeProcessAddressSpace()), cpu_environment_(request.proc_facts.cpu),
+          encoded_music_(video::MakeFfmpegAudioDecoder()),
           boundary_(address_space_, request.backend, request.width, request.height, request.supersample_factor,
                     BindProcessCallbacks(request.boundary_options, this)),
           guest_jni_(address_space_), dispatcher_(CreateAndroidArmSyscallDispatcher(ledger_)), jni_dispatcher_(ledger_),
           invocations_(classes_), fields_(classes_), objects_(classes_),
-          sound_pool_mixer_(request.sound_resource_loader, video::MakeFfmpegAudioDecoder()),
-          encoded_music_(video::MakeFfmpegAudioDecoder()), java_vm_(environment_), threads_([this] {
+          sound_pool_mixer_(request.sound_resource_loader, video::MakeFfmpegAudioDecoder()), java_vm_(environment_),
+          threads_([this] {
               auto result = std::make_unique<cpu::DynarmicCpu>(memory_bus_, execution_context_);
               ConfigureFastHostCalls(*result);
               return result;
@@ -1658,6 +1660,11 @@ public:
             A32GuestCallFrame frame{callback, {static_cast<std::uint32_t>(fd), events, data.Value(), 0}, {}};
             frame.thread_id = tid;
             return std::bit_cast<std::int32_t>(owner->Invoke(frame).return_value);
+        };
+        options.open_sles_media.music = &owner->encoded_music_;
+        options.open_sles_media.capture_fd = [owner](std::int32_t fd, std::uint64_t offset, std::uint64_t length,
+                                                     std::string& error) {
+            return CaptureDescriptorAudioSource(owner->filesystem_, fd, offset, length, error);
         };
         options.open_sles_callbacks = {owner, +[](void* userdata, const OpenSlesGuestCallback& callback) {
                                            static_cast<Impl*>(userdata)->EnqueueOpenSlesCallback(callback);
@@ -3122,6 +3129,8 @@ private:
     GuestCpuEnvironment cpu_environment_;
     GuestMemorySnapshot memory_snapshot_;
     memory::CheckedMemoryBus memory_bus_{address_space_};
+    // Shared media service must outlive OpenSL players and their prepare tasks.
+    audio::EncodedMusicMixer encoded_music_;
     AndroidBoundaryHle boundary_;
     GuestJniAbi guest_jni_;
     base::CapabilityLedger ledger_;
@@ -3141,7 +3150,6 @@ private:
     JniGuestObjectRegistry objects_;
     audio::JavaSoundPoolState sound_pool_;
     audio::JavaSoundPoolMixer sound_pool_mixer_;
-    audio::EncodedMusicMixer encoded_music_;
     std::mutex auxiliary_audio_mutex_;
     std::function<void(std::span<std::int64_t>, std::uint32_t)> auxiliary_audio_mix_;
     FrameworkScreenPolicyState screen_policy_;

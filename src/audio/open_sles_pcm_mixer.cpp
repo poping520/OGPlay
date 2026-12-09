@@ -15,10 +15,6 @@ namespace {
 constexpr std::size_t kMaximumQueuedBytes = 64U * 1024U * 1024U;
 constexpr std::size_t kMaximumPlayers = 256U;
 
-[[nodiscard]] double MillibelGain(const std::int16_t millibel) {
-    return std::pow(10.0, static_cast<double>(millibel) / 2000.0);
-}
-
 }  // namespace
 
 std::size_t OpenSlesPcmMixer::BytesPerFrame(const OpenSlesPcmFormat format) {
@@ -482,13 +478,10 @@ std::vector<OpenSlesConsumedBuffer> OpenSlesPcmMixer::MixIntoAccumulator(
         const auto step = static_cast<double>(player.format.sample_rate) /
                           static_cast<double>(output_rate) *
                           static_cast<double>(player.playback_rate);
-        const auto gain = player.mute ? 0.0 : MillibelGain(player.millibel) *
-            stream_gains_[static_cast<std::size_t>(player.audio_stream)];
-        const auto pan = static_cast<double>(player.stereo_position) / 1000.0;
-        const auto left_gain = gain * player.left_volume *
-                               (pan > 0.0 ? 1.0 - pan : 1.0);
-        const auto right_gain = gain * player.right_volume *
-                                (pan < 0.0 ? 1.0 + pan : 1.0);
+        const auto gain = OpenSlesVolumeGain(player.millibel, player.mute, player.stereo_position);
+        const auto stream_gain = stream_gains_[static_cast<std::size_t>(player.audio_stream)];
+        const auto left_gain = gain.left * player.left_volume * stream_gain;
+        const auto right_gain = gain.right * player.right_volume * stream_gain;
         std::size_t mixed_frames{};
         for (; mixed_frames < output_frames; ++mixed_frames) {
             if (!MixPlayerFrame(player, id, mixed_frames, left_gain, right_gain,

@@ -52,7 +52,7 @@ public:
     [[nodiscard]] bool AnyPlaying() const;
     [[nodiscard]] bool IsLooping(std::uint32_t player) const;
     [[nodiscard]] bool Completed(std::uint32_t player);
-    [[nodiscard]] bool TakeDecodeFailure(std::uint32_t player);
+    [[nodiscard]] bool TakeDecodeFailure(std::uint32_t player, AudioDecodeFailure* failure = nullptr);
     [[nodiscard]] std::int32_t DurationMs(std::uint32_t player) const;
     [[nodiscard]] std::int32_t PositionMs(std::uint32_t player) const;
     [[nodiscard]] std::size_t CachedDecodedBytes() const;
@@ -91,6 +91,7 @@ private:
         bool has_voice{};
         bool completed{};
         bool decode_failed{};
+        std::optional<AudioDecodeFailure> decode_failure;
         std::int32_t audio_stream{3};
         std::uint64_t generation{};
         std::shared_ptr<PrepareTask> prepare_task;

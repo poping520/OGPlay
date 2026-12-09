@@ -16,6 +16,13 @@
 #include <thread>
 #include "ogplay/hal/clock.h"
 #include <future>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <condition_variable>
+#include "ogplay/audio/encoded_music.h"
+#include "ogplay/runtime/integration/dexvm_android.h"
+#include "ogplay/video/ffmpeg_video_player.h"
 #include "ogplay/runtime/vfs/vfs.h"
 #include <unordered_map>
 #include <utility>
@@ -522,4 +529,448 @@ TEST_CASE("OpenSL ES recycles destroyed object slots and drops stale callbacks")
     CHECK_FALSE(fixture.boundary.OpenSlesCallbackCurrent(callbacks[0].object_key, generation));
     CHECK(call(destroy, {reused_engine}) == 0U);
     CHECK_THROWS_AS(static_cast<void>(call(destroy, {player_object})), std::runtime_error);
+}
+
+namespace {
+
+// This fixture exercises the actual guest vtables, shared VFS capture and
+// session ordering (encoded music mixed once, before the OpenSL event pump).
+struct FdPlayerFixture final {
+    ogplay::runtime::VirtualFileSystem vfs;
+    ogplay::audio::EncodedMusicMixer music{ogplay::video::MakeFfmpegAudioDecoder()};
+    std::vector<ogplay::runtime::OpenSlesGuestCallback> callbacks;
+    std::size_t captures{};
+    bool media_enabled{true};
+    std::int32_t fd{};
+    std::size_t encoded_size{};
+    std::function<std::shared_ptr<const ogplay::audio::EncodedAudioDataSource>(std::int32_t, std::uint64_t,
+                                                                               std::uint64_t, std::string&)>
+        capture_override;
+    BoundaryFixture f{1U,
+                      &callbacks,
+                      {},
+                      true,
+                      {},
+                      false,
+                      ogplay::gles::CompressedTextureFamily::all,
+                      0,
+                      {},
+                      {},
+                      {},
+                      {[this](auto descriptor, auto offset, auto length, auto& error) {
+                           ++captures;
+                           if (capture_override) return capture_override(descriptor, offset, length, error);
+                           return ogplay::runtime::CaptureDescriptorAudioSource(&vfs, descriptor, offset, length,
+                                                                                error);
+                       },
+                       media_enabled ? &music : nullptr}};
+    const ogplay::memory::GuestAddress source{f.output.Add(0x100U)};
+    const ogplay::memory::GuestAddress locator{f.output.Add(0x120U)};
+    const ogplay::memory::GuestAddress format{f.output.Add(0x140U)};
+    const ogplay::memory::GuestAddress sink{f.output.Add(0x180U)};
+    const ogplay::memory::GuestAddress sink_locator{f.output.Add(0x1a0U)};
+    const ogplay::memory::GuestAddress ids{f.output.Add(0x1c0U)};
+    const ogplay::memory::GuestAddress required{f.output.Add(0x1e0U)};
+    std::uint32_t engine{}, mix{}, player{}, play{}, seek{}, volume{};
+
+    std::uint32_t Read(ogplay::memory::GuestAddress address) { return f.bus.Read32(address, 1U); }
+
+    void Write(ogplay::memory::GuestAddress address, std::uint32_t value) { f.bus.Write32(address, value, 1U); }
+
+    void Write64(ogplay::memory::GuestAddress address, std::uint64_t value) {
+        Write(address, static_cast<std::uint32_t>(value));
+        Write(address.Add(4U), static_cast<std::uint32_t>(value >> 32U));
+    }
+
+    std::uint32_t Iid(std::string_view name) {
+        for (const auto& iid : ogplay::runtime::OpenSlesIids())
+            if (iid.name == name) return iid.value_address.Value();
+        FAIL("unknown IID");
+        return 0;
+    }
+
+    std::uint32_t Call(std::uint32_t handle, std::uint32_t slot, std::initializer_list<std::uint32_t> args = {}) {
+        std::vector<std::uint32_t> words{handle};
+        words.insert(words.end(), args);
+        const auto table = Read(ogplay::memory::GuestAddress{handle});
+        return BoundaryCallAddress(f, Read(ogplay::memory::GuestAddress{table}.Add(slot * 4U)), words);
+    }
+
+    std::uint32_t Interface(std::uint32_t object, std::string_view name) {
+        REQUIRE(Call(object, 3, {Iid(name), f.output.Value()}) == 0U);
+        return Read(f.output);
+    }
+
+    void Requests(std::initializer_list<std::pair<std::string_view, bool>> interfaces) {
+        std::size_t i{};
+        for (const auto& [name, needed] : interfaces) {
+            Write(ids.Add(i * 4U), Iid(name));
+            Write(required.Add(i * 4U), needed ? 1U : 0U);
+            ++i;
+        }
+    }
+
+    std::uint32_t Create(std::uint32_t count = 3) {
+        const auto result =
+            Call(engine, 2, {f.output.Value(), source.Value(), sink.Value(), count, ids.Value(), required.Value()});
+        player = Read(f.output);
+        return result;
+    }
+
+    void Realize() {
+        REQUIRE(Call(player, 0, {0}) == 0U);
+        play = Interface(player, "SL_IID_PLAY");
+        seek = Interface(player, "SL_IID_SEEK");
+        volume = Interface(player, "SL_IID_VOLUME");
+    }
+
+    std::uint32_t Value(std::uint32_t handle, std::uint32_t slot) {
+        REQUIRE(Call(handle, slot, {f.output.Value()}) == 0U);
+        return Read(f.output);
+    }
+
+    std::vector<std::int64_t> Pump(std::size_t frames = 480) {
+        std::vector<std::int64_t> pcm(frames * 2U);
+        music.MixIntoAccumulator(pcm, 48000);
+        static_cast<void>(f.boundary.MixOpenSlesIntoAccumulator(pcm, 48000));
+        return pcm;
+    }
+
+    void WaitPrepared() {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (Value(play, 2) == 0xffffffffU && std::chrono::steady_clock::now() < deadline) {
+            Pump(0);
+            std::this_thread::yield();
+        }
+        REQUIRE(Value(play, 2) != 0xffffffffU);
+    }
+
+    explicit FdPlayerFixture(bool enabled = true) : media_enabled(enabled) {
+        std::ifstream input(std::filesystem::path{OGPLAY_SOURCE_DIR} / "tests/fixtures/audio/short-cbr-mp3.mp3",
+                            std::ios::binary);
+        REQUIRE(input.good());
+        const std::vector<char> bytes{std::istreambuf_iterator<char>{input}, {}};
+        encoded_size = bytes.size();
+        std::vector<std::byte> pak(37U, std::byte{0xa5});
+        for (auto byte : bytes)
+            pak.push_back(static_cast<std::byte>(byte));
+        pak.insert(pak.end(), 29U, std::byte{0x5a});
+        vfs.PutFile("/music.pak", pak, false);
+        fd = vfs.Open("/music.pak", {.read = true});
+        const auto create = f.boundary.Symbols().Lookup("libOpenSLES.so", "slCreateEngine");
+        REQUIRE(create);
+        const std::array args{f.output.Value(), 0U, 0U, 0U, 0U, 0U};
+        REQUIRE(BoundaryCallAddress(f, create->Value(), args) == 0U);
+        const auto object = Read(f.output);
+        REQUIRE(Call(object, 0, {0}) == 0U);
+        engine = Interface(object, "SL_IID_ENGINE");
+        REQUIRE(Call(engine, 7, {f.output.Value(), 0, 0, 0}) == 0U);
+        mix = Read(f.output);
+        REQUIRE(Call(mix, 0, {0}) == 0U);
+        Write(source, locator.Value());
+        Write(source.Add(4), format.Value());
+        Write(locator, 0x800007bcU);
+        Write(locator.Add(4), static_cast<std::uint32_t>(fd));
+        Write64(locator.Add(8), 37);
+        Write64(locator.Add(16), encoded_size);
+        Write(format, 1);
+        Write(format.Add(4), 0);
+        Write(format.Add(8), 0);
+        Write(sink, sink_locator.Value());
+        Write(sink.Add(4), 0);
+        Write(sink_locator, 4);
+        Write(sink_locator.Add(4), mix);
+        Requests({{"SL_IID_SEEK", true}, {"SL_IID_VOLUME", true}, {"SL_IID_ANDROIDCONFIGURATION", true}});
+    }
+};
+
+class CancelledAudioSource final : public ogplay::audio::EncodedAudioDataSource {
+public:
+    std::promise<void> entered;
+
+    std::uint64_t Size() const noexcept override { return 1024; }
+
+    std::size_t ReadAt(std::uint64_t, std::span<std::byte>, std::stop_token stop) const override {
+        std::call_once(once, [this] { const_cast<CancelledAudioSource*>(this)->entered.set_value(); });
+        std::unique_lock lock(mutex);
+        condition.wait(lock, stop, [] { return false; });
+        return 0;
+    }
+
+private:
+    // call_once uses a flag shared only by this source's decoder reads.
+    mutable std::once_flag once;
+    mutable std::mutex mutex;
+    mutable std::condition_variable_any condition;
+};
+
+}  // namespace
+
+TEST_CASE("OpenSL ES FD player prepares the pak window and controls encoded music") {
+    FdPlayerFixture t;
+    REQUIRE(t.Create() == 0U);
+    CHECK(t.captures == 0U);
+    const auto config = t.Interface(t.player, "SL_IID_ANDROIDCONFIGURATION");
+    WriteGuestString(t.f, t.f.output.Add(0x300), "androidPlaybackStreamType");
+    t.Write(t.f.output, 5);
+    REQUIRE(t.Call(config, 0, {t.f.output.Add(0x300).Value(), t.f.output.Value(), 4}) == 0U);
+    t.music.SetStreamGain(3, 0.0F);
+    t.Realize();
+    CHECK(t.captures == 0U);
+    CHECK(t.Value(t.play, 2) == 0xffffffffU);
+    CHECK(t.Value(t.play, 3) == 0U);
+    REQUIRE(t.Call(t.play, 0, {3}) == 0U);
+    CHECK(t.captures == 1U);
+    t.vfs.Close(t.fd);                      // first prepare has already captured the owning lease
+    REQUIRE(t.Call(t.play, 0, {2}) == 0U);  // pause while preparing cancels pending play
+    t.WaitPrepared();
+    CHECK(t.Value(t.play, 1) == 2U);
+    const auto paused = t.Pump();
+    CHECK(std::all_of(paused.begin(), paused.end(), [](auto sample) { return sample == 0; }));
+    REQUIRE(t.Call(t.play, 0, {3}) == 0U);
+    CHECK(t.Value(t.play, 2) == 300U);
+    const auto pcm = t.Pump();
+    CHECK(std::any_of(pcm.begin(), pcm.end(), [](auto sample) { return sample != 0; }));
+    CHECK(t.Value(t.play, 3) == 10U);
+    REQUIRE(t.Call(t.play, 0, {2}) == 0U);
+    t.Pump();
+    CHECK(t.Value(t.play, 3) == 10U);
+    CHECK(t.Call(t.seek, 0, {100, 2}) == 0U);
+    CHECK(t.Value(t.play, 3) == 100U);
+    CHECK(t.Call(t.seek, 0, {0xffffffffU, 1}) == 0U);
+    CHECK(t.Value(t.play, 3) == 300U);
+    CHECK(t.Call(t.seek, 0, {0, 0}) == 2U);
+    CHECK(t.Call(t.play, 0, {1}) == 0U);
+    CHECK(t.Value(t.play, 3) == 0U);
+    CHECK(t.Value(t.play, 1) == 1U);
+    CHECK(t.Call(t.seek, 1, {1, 20, 20}) == 2U);
+    CHECK(t.Call(t.seek, 1, {1, 1, 100}) == 12U);
+    CHECK(t.Call(t.seek, 1, {7, 0, 100}) == 0U);  // API19 &&, normalize boolean
+    CHECK(t.Call(t.seek, 1, {1, 1, 0xffffffffU}) == 0U);
+    REQUIRE(t.Call(t.seek, 2, {t.f.output.Value(), t.f.output.Add(4).Value(), t.f.output.Add(8).Value()}) == 0U);
+    CHECK(t.Read(t.f.output) == 1U);
+    CHECK(t.Read(t.f.output.Add(4)) == 0U);
+    CHECK(t.Read(t.f.output.Add(8)) == 0xffffffffU);
+    CHECK(t.Call(t.seek, 1, {0, 0, 0xffffffffU}) == 0U);
+    REQUIRE(t.Call(t.play, 0, {3}) == 0U);
+    REQUIRE(t.Call(t.volume, 3, {1}) == 0U);
+    const auto muted = t.Pump();
+    CHECK(std::all_of(muted.begin(), muted.end(), [](auto sample) { return sample == 0; }));
+    CHECK(t.Value(t.play, 3) == 10U);
+    CHECK(t.Call(t.volume, 3, {0}) == 0U);
+    CHECK(t.Call(t.volume, 0, {static_cast<std::uint32_t>(-600)}) == 0U);
+    CHECK(t.Call(t.volume, 5, {1}) == 0U);
+    CHECK(t.Call(t.volume, 7, {1000}) == 0U);
+    const auto panned = t.Pump();
+    for (std::size_t i = 0; i < panned.size(); i += 2)
+        CHECK(panned[i] == 0);
+    CHECK(std::any_of(panned.begin(), panned.end(), [](auto sample) { return sample != 0; }));
+    CHECK(t.Call(t.player, 6) == 0U);
+    CHECK(t.music.CachedDecodedBytes() == 0U);
+}
+
+TEST_CASE("OpenSL ES FD player posts end marker and periodic callbacks outside locks") {
+    FdPlayerFixture t;
+    REQUIRE(t.Create() == 0U);
+    t.Realize();
+    REQUIRE(t.Call(t.play, 4, {0x60000001U, 77}) == 0U);
+    REQUIRE(t.Call(t.play, 5, {7}) == 0U);
+    REQUIRE(t.Call(t.play, 7, {5}) == 0U);
+    REQUIRE(t.Call(t.play, 10, {10}) == 0U);
+    REQUIRE(t.Call(t.play, 0, {2}) == 0U);
+    t.WaitPrepared();
+    CHECK(t.Value(t.play, 1) == 2U);
+    REQUIRE(t.Call(t.play, 0, {3}) == 0U);
+    t.Pump(48000 * 2);
+    CHECK(t.Value(t.play, 1) == 2U);
+    CHECK(t.Value(t.play, 3) == 300U);
+    const auto count = [&](auto event) {
+        return std::count_if(t.callbacks.begin(), t.callbacks.end(),
+                             [&](const auto& callback) { return callback.arguments[2] == event; });
+    };
+    CHECK(count(1U) == 1);
+    CHECK(count(2U) == 1);
+    CHECK(count(4U) == 1);
+    for (const auto& callback : t.callbacks) {
+        CHECK(callback.arguments[0] == t.play);
+        CHECK(callback.arguments[1] == 77U);
+        CHECK(t.f.boundary.OpenSlesCallbackCurrent(callback.object_key, callback.generation));
+    }
+    t.Pump();
+    CHECK(count(1U) == 1);
+    REQUIRE(t.Call(t.play, 0, {3}) == 0U);
+    CHECK(t.Value(t.play, 3) == 0U);  // restart after end
+    REQUIRE(t.Call(t.seek, 1, {1, 0, 0xffffffffU}) == 0U);
+    t.callbacks.clear();
+    t.Pump(48000 * 3);
+    CHECK(count(1U) == 0);
+    CHECK(t.Value(t.play, 1) == 3U);
+}
+
+TEST_CASE("OpenSL ES FD source interfaces reject required queues and unsupported transports") {
+    FdPlayerFixture t;
+    for (auto name : {"SL_IID_BUFFERQUEUE", "SL_IID_ANDROIDSIMPLEBUFFERQUEUE", "SL_IID_PLAYBACKRATE"}) {
+        t.Requests({{name, true}});
+        CHECK(t.Create(1) == 12U);
+        CHECK(t.player == 0U);
+        t.Requests({{name, false}});
+        REQUIRE(t.Create(1) == 0U);
+        REQUIRE(t.Call(t.player, 0, {0}) == 0U);
+        CHECK(t.Call(t.player, 3, {t.Iid(name), t.f.output.Value()}) == 12U);
+        CHECK(t.Read(t.f.output) == 0U);
+        CHECK(t.Call(t.player, 6) == 0U);
+    }
+    t.Write(t.locator, 1);
+    CHECK(t.Create(0) == 9U);  // URI
+    t.Write(t.locator, 0x800007bcU);
+    t.Write(t.sink_locator, 6);
+    CHECK(t.Create(0) == 9U);
+    t.Write(t.sink_locator, 4);
+    t.Write(t.locator, 0x800007beU);
+    CHECK(t.Create(0) == 9U);
+    t.Write(t.locator, 0x800007bcU);
+    t.Write(t.format, 2);
+    CHECK(t.Create(0) == 9U);
+    t.Write(t.format, 1);
+    t.Write(t.locator.Add(4), 0xffffffffU);
+    CHECK(t.Create(0) == 2U);
+    // PCM can optionally expose SEEK, but cannot require it (data.c).
+    t.Write(t.locator, 6);
+    t.Write(t.locator.Add(4), 1);
+    t.Write(t.format, 2);
+    t.Write(t.format.Add(4), 2);
+    t.Write(t.format.Add(8), 48000000);
+    t.Write(t.format.Add(12), 16);
+    t.Write(t.format.Add(16), 16);
+    t.Write(t.format.Add(20), 3);
+    t.Write(t.format.Add(24), 2);
+    t.Requests({{"SL_IID_SEEK", true}});
+    CHECK(t.Create(1) == 12U);
+    t.Requests({{"SL_IID_SEEK", false}});
+    REQUIRE(t.Create(1) == 0U);
+    REQUIRE(t.Call(t.player, 0, {0}) == 0U);
+    const auto seek = t.Interface(t.player, "SL_IID_SEEK");
+    CHECK(t.Call(seek, 0, {0, 1}) == 12U);
+    CHECK(t.Call(seek, 1, {1, 0, 0xffffffffU}) == 12U);
+}
+
+TEST_CASE("OpenSL ES FD prepare captures at first pause and fails silently with accounting") {
+    FdPlayerFixture t;
+    REQUIRE(t.Create() == 0U);
+    t.Realize();
+    t.vfs.Close(t.fd);
+    CHECK(t.Call(t.play, 0, {2}) == 0U);
+    CHECK(t.captures == 1U);
+    t.Pump();
+    CHECK(t.Value(t.play, 2) == 0xffffffffU);
+    CHECK(t.Value(t.play, 3) == 0U);
+    CHECK(t.Call(t.play, 0, {3}) == 0U);
+    CHECK(t.captures == 1U);
+    CHECK_FALSE(t.f.ledger.Unimplemented().empty());
+}
+
+TEST_CASE("OpenSL ES FD destroy cancels an in-flight prepare worker") {
+    FdPlayerFixture t;
+    auto source = std::make_shared<CancelledAudioSource>();
+    auto entered = source->entered.get_future();
+    std::weak_ptr weak = source;
+    t.capture_override = [&](auto, auto, auto, auto&) { return source; };
+    REQUIRE(t.Create() == 0U);
+    t.Realize();
+    REQUIRE(t.Call(t.play, 0, {3}) == 0U);
+    REQUIRE(entered.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    source.reset();
+    CHECK(t.Call(t.player, 6) == 0U);
+    CHECK(weak.expired());
+    CHECK(t.music.CachedDecodedBytes() == 0U);
+}
+
+TEST_CASE("OpenSL ES FD source clips file-size windows and accounts for rejected MP3") {
+    FdPlayerFixture t;
+    std::string error;
+    auto remainder = ogplay::runtime::CaptureDescriptorAudioSource(&t.vfs, t.fd, 37, UINT64_MAX, error);
+    REQUIRE(remainder);
+    CHECK(remainder->Size() == t.encoded_size + 29U);
+    CHECK_FALSE(ogplay::runtime::CaptureDescriptorAudioSource(&t.vfs, t.fd, UINT64_MAX, 1, error));
+    CHECK(error == "offset is beyond the end of the file");
+    std::ifstream input(std::filesystem::path{OGPLAY_SOURCE_DIR} / "tests/fixtures/audio/short-mp3.mp3",
+                        std::ios::binary);
+    REQUIRE(input.good());
+    const std::vector<char> chars{std::istreambuf_iterator<char>{input}, {}};
+    std::vector<std::byte> bytes;
+    for (auto byte : chars)
+        bytes.push_back(static_cast<std::byte>(byte));
+    t.vfs.PutFile("/unsupported.mp3", bytes, false);
+    const auto fd = t.vfs.Open("/unsupported.mp3", {.read = true});
+    t.Write(t.locator.Add(4), static_cast<std::uint32_t>(fd));
+    t.Write64(t.locator.Add(8), 0);
+    t.Write64(t.locator.Add(16), UINT64_MAX);
+    REQUIRE(t.Create() == 0U);
+    t.Realize();
+    REQUIRE(t.Call(t.play, 0, {3}) == 0U);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (t.f.ledger.Unimplemented().empty() && std::chrono::steady_clock::now() < deadline) {
+        t.Pump(0);
+        std::this_thread::yield();
+    }
+    const auto hits = t.f.ledger.Unimplemented();
+    REQUIRE(hits.size() == 1U);
+    CHECK(hits[0].id == "android.media.audio_codec.mp3");
+    const auto pcm = t.Pump();
+    CHECK(std::all_of(pcm.begin(), pcm.end(), [](auto sample) { return sample == 0; }));
+    CHECK(t.Value(t.play, 2) == 0xffffffffU);
+}
+
+TEST_CASE("OpenSL ES FD creation fails explicitly without injected media service") {
+    FdPlayerFixture t(false);
+    CHECK(t.Create() == 9U);
+    CHECK(t.player == 0U);
+    CHECK(t.captures == 0U);
+}
+
+TEST_CASE("OpenSL ES FD prepare preserves prior loop volume and pending seek") {
+    FdPlayerFixture t;
+    REQUIRE(t.Create() == 0U);
+    t.Realize();
+    REQUIRE(t.Call(t.seek, 1, {1, 0, 0xffffffffU}) == 0U);
+    REQUIRE(t.Call(t.volume, 3, {1}) == 0U);
+    REQUIRE(t.Call(t.seek, 0, {100, 1}) == 0U);
+    REQUIRE(t.Call(t.play, 4, {0x60000001U, 77}) == 0U);
+    REQUIRE(t.Call(t.play, 5, {1}) == 0U);
+    REQUIRE(t.Call(t.play, 0, {3}) == 0U);
+    t.WaitPrepared();
+    CHECK(t.Value(t.play, 3) == 100U);
+    const auto muted = t.Pump(48000);
+    CHECK(std::all_of(muted.begin(), muted.end(), [](auto sample) { return sample == 0; }));
+    CHECK(t.Value(t.play, 1) == 3U);
+    CHECK(t.callbacks.empty());
+    CHECK(t.Call(t.volume, 3, {0}) == 0U);
+    const auto pcm = t.Pump();
+    CHECK(std::any_of(pcm.begin(), pcm.end(), [](auto sample) { return sample != 0; }));
+}
+
+TEST_CASE("OpenSL ES FD shares the existing encoded music voice budget") {
+    FdPlayerFixture t;
+    std::string error;
+    auto source = ogplay::runtime::CaptureDescriptorAudioSource(&t.vfs, t.fd, 37, t.encoded_size, error);
+    REQUIRE(source);
+    for (std::size_t i = 0; i < ogplay::audio::EncodedMusicMixer::kMaximumVoices; ++i) {
+        const auto player = t.music.Create();
+        REQUIRE(t.music.SetSource(player, source));
+        REQUIRE(t.music.Prepare(player));
+        REQUIRE(t.music.Start(player) == ogplay::audio::EncodedMusicMixer::StartStatus::started);
+        t.music.Pause(player);
+    }
+    REQUIRE(t.Create() == 0U);
+    t.Realize();
+    REQUIRE(t.Call(t.play, 0, {3}) == 0U);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (t.f.ledger.Unimplemented().empty() && std::chrono::steady_clock::now() < deadline) {
+        t.Pump(0);
+        std::this_thread::yield();
+    }
+    CHECK_FALSE(t.f.ledger.Unimplemented().empty());
+    const auto pcm = t.Pump();
+    CHECK(std::all_of(pcm.begin(), pcm.end(), [](auto sample) { return sample == 0; }));
+    CHECK(t.music.Stats().peak_reserved_voices == 32U);
 }

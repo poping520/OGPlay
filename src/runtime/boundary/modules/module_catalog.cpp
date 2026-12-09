@@ -129,6 +129,8 @@ void AddZlibModule(std::vector<BoundaryModuleDefinition>& modules,
 }
 
 BoundaryCatalog BuildCatalog(const AndroidApi api) {
+    static constexpr std::array aliases{
+        BoundaryLibraryAliasDefinition{"libGLESv3.so", "libGLESv2.so", {AndroidApi::api19, AndroidApi::api23}}};
     std::vector<std::vector<BoundaryExportDefinition>> storage;
     std::vector<BoundaryModuleDefinition> modules;
     storage.reserve(8);
@@ -142,7 +144,7 @@ BoundaryCatalog BuildCatalog(const AndroidApi api) {
     AddOpenSlesModule(modules, storage);
     AddNamedModule(modules, storage, "libjnigraphics.so", kBitmapExports);
     AddZlibModule(modules, storage);
-    return BoundaryCatalog(api, modules);
+    return BoundaryCatalog(api, modules, aliases);
 }
 
 }  // namespace

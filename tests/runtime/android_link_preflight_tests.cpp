@@ -143,6 +143,23 @@ TEST_CASE("APS-11 preflight lists all strong imports and separately reports unre
     CHECK_FALSE(report.gaps[0].weak); CHECK(report.gaps[1].symbol == "missing_b"); CHECK(report.gaps[2].weak);
 }
 
+TEST_CASE("Android link preflight resolves GLESv3 file aliases instead of APK stubs") {
+    using namespace ogplay;
+    const auto root = ImportModule("sample.so", {"libGLESv3.so"}, {{"glGetString", 1}, {"glGetStringi", 1}});
+    // These imports must not be audited: the system file alias shields this APK copy.
+    const auto stub = ImportModule("libGLESv3.so", {}, {{"stub_only_missing", 1}});
+    loader::ApkNativeLibraryInventory inventory({AuditLibrary("sample.so", root), AuditLibrary("libGLESv3.so", stub)});
+    const auto selected = loader::SelectApkNativeLibraries(inventory, loader::AndroidArmAbi::armeabi_v7a);
+    const auto audit = runtime::AuditAndroidNativeImports(selected, runtime::SelectBionicProfile(19), {});
+    CHECK(audit.gaps.empty());
+    CHECK(audit.strong_missing == 0U);
+    const loader::Elf32ModuleInput module{"sample.so", root, memory::GuestAddress{0x10000000U}};
+    const auto report = runtime::PreflightAndroidGuestLink({19, "sample.so", std::span{&module, 1U}});
+    CHECK(report.guest_modules == 1U);
+    CHECK(report.boundary_modules == 1U);
+    CHECK(report.relocations == 2U);
+}
+
 TEST_CASE("APS-11 preflight uses NEEDED scopes SONAME aliases system sources and boundary catalog") {
     using namespace ogplay;
     const auto root = ImportModule("sample.so", {"alias.so", "libandroid.so", "libm.so"},

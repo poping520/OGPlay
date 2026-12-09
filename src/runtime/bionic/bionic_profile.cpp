@@ -122,8 +122,8 @@ void BindInterceptedExports(loader::Elf32LinkModule& module,
 
 }  // namespace
 
-BionicHleSymbolProvider::BionicHleSymbolProvider(
-    const std::span<const BionicHleSymbol> symbols) {
+BionicHleSymbolProvider::BionicHleSymbolProvider(const std::span<const BionicHleSymbol> symbols, const AndroidApi api)
+    : api_(api) {
     std::set<std::pair<std::string, std::string>> names;
     std::set<std::uint32_t> addresses;
     for (const auto& symbol : symbols) {
@@ -151,8 +151,9 @@ BionicHleSymbolProvider::BionicHleSymbolProvider(
     }
 }
 
-std::optional<memory::GuestAddress> BionicHleSymbolProvider::Lookup(
-    const std::string_view library, const std::string_view symbol) const {
+std::optional<memory::GuestAddress> BionicHleSymbolProvider::Lookup(std::string_view library,
+                                                                    const std::string_view symbol) const {
+    if (const auto* module = AndroidBoundaryCatalog(api_).FindModule(library)) library = module->soname;
     const auto found = std::find_if(
         symbols_.begin(), symbols_.end(), [&](const BionicHleSymbol& candidate) {
             return candidate.library == library && candidate.symbol == symbol;
@@ -174,8 +175,8 @@ std::optional<memory::GuestAddress> BionicHleSymbolProvider::LookupAny(
     return found->address;
 }
 
-std::vector<BionicHleSymbol> BionicHleSymbolProvider::Exports(
-    const std::string_view library) const {
+std::vector<BionicHleSymbol> BionicHleSymbolProvider::Exports(std::string_view library) const {
+    if (const auto* module = AndroidBoundaryCatalog(api_).FindModule(library)) library = module->soname;
     std::vector<BionicHleSymbol> result;
     for (const auto& symbol : symbols_) {
         if (symbol.library == library) result.push_back(symbol);

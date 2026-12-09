@@ -118,20 +118,75 @@ TEST_CASE("Boundary catalog filters inactive modules and exports across APIs") {
                                  {AndroidApi::api23, AndroidApi::api23},
                                  exports},
     };
-    const BoundaryCatalog api19(AndroidApi::api19, modules);
+    static constexpr std::array aliases{
+        BoundaryLibraryAliasDefinition{"libalias.so", "libactive.so", {AndroidApi::api22, AndroidApi::api23}}};
+    const BoundaryCatalog api19(AndroidApi::api19, modules, aliases);
     REQUIRE(api19.Modules().size() == 1U);
     CHECK(api19.Modules()[0].exports.size() == 1U);
     CHECK(api19.Modules()[0].exports[0].local_id == 7U);
     CHECK(api19.SlotCount() == 1U);
+    CHECK(api19.Aliases().empty());
+    CHECK(api19.FindModule("libalias.so") == nullptr);
 
-    const BoundaryCatalog api22(AndroidApi::api22, modules);
+    const BoundaryCatalog api22(AndroidApi::api22, modules, aliases);
     REQUIRE(api22.Modules().size() == 1U);
     CHECK(api22.Modules()[0].exports.size() == 2U);
     CHECK(api22.Modules()[0].exports[1].local_id == 11U);
+    CHECK(api22.FindModule("libalias.so") == api22.FindModule("libactive.so"));
+    CHECK(api22.Aliases().size() == 1U);
+    CHECK(api22.SlotCount() == 2U);
 
-    const BoundaryCatalog api23(AndroidApi::api23, modules);
+    const BoundaryCatalog api23(AndroidApi::api23, modules, aliases);
     CHECK(api23.Modules().size() == 2U);
     CHECK(api23.SlotCount() == 4U);
+}
+
+TEST_CASE("Boundary catalog rejects duplicate conflicting and missing-target library aliases") {
+    using namespace ogplay::runtime;
+    static constexpr std::array<BoundaryExportDefinition, 0> exports{};
+    static constexpr std::array modules{BoundaryModuleDefinition{"libtarget.so", {}, exports}};
+    for (const auto& aliases : {std::vector<BoundaryLibraryAliasDefinition>{{"libalias.so", "libmissing.so", {}}},
+                                std::vector<BoundaryLibraryAliasDefinition>{{"libtarget.so", "libtarget.so", {}}},
+                                std::vector<BoundaryLibraryAliasDefinition>{{"libalias.so", "libtarget.so", {}},
+                                                                            {"libalias.so", "libtarget.so", {}}},
+                                std::vector<BoundaryLibraryAliasDefinition>{{"libalias.so", "libtarget.so", {}},
+                                                                            {"libchain.so", "libalias.so", {}}}}) {
+        CHECK_THROWS_AS(BoundaryCatalog(AndroidApi::api19, modules, aliases), std::logic_error);
+    }
+}
+
+TEST_CASE("Boundary GLESv3 library alias shares GLESv2 exports and slots across APIs") {
+    using namespace ogplay::runtime;
+    for (const auto api : {AndroidApi::api19, AndroidApi::api22, AndroidApi::api23}) {
+        CAPTURE(api);
+        const auto& catalog = AndroidBoundaryCatalog(api);
+        REQUIRE(catalog.Aliases().size() == 1U);
+        CHECK(catalog.FindModule("libGLESv3.so") == catalog.FindModule("libGLESv2.so"));
+        CHECK(IsAndroidBoundaryLibrary(api, "libGLESv3.so"));
+        std::uint32_t slots{};
+        for (const auto& module : catalog.Modules()) {
+            CHECK(module.soname != "libGLESv3.so");
+            for (const auto& symbol : module.exports)
+                if (symbol.kind != BoundaryExportKind::public_data) ++slots;
+        }
+        CHECK(catalog.Modules().size() == (api == AndroidApi::api19 ? 8U : 7U));
+        CHECK(catalog.SlotCount() == slots);
+        const auto symbols = detail::BuildAndroidBoundarySymbols(api);
+        const BionicHleSymbolProvider provider(symbols, api);
+        const auto exports = provider.Exports("libGLESv3.so");
+        const auto target = provider.Exports("libGLESv2.so");
+        REQUIRE(exports.size() == target.size());
+        for (std::size_t i = 0; i < exports.size(); ++i) {
+            CHECK(exports[i].address == target[i].address);
+            CHECK(exports[i].symbol == target[i].symbol);
+        }
+        for (const auto* name : {"glGetString", "glGetStringi"}) {
+            const auto address = provider.Lookup("libGLESv3.so", name);
+            REQUIRE(address);
+            CHECK(address == provider.Lookup("libGLESv2.so", name));
+            CHECK(provider.Resolve(address->Value())->module == "libGLESv2.so");
+        }
+    }
 }
 
 TEST_CASE("export-less Virtual SO remains active without publishing handlers") {

@@ -13,6 +13,7 @@
 #include "ogplay/memory/address_space.h"
 #include "ogplay/runtime/bionic/bionic_profile.h"
 #include "runtime/boundary/core/boundary_symbols.h"
+#include "runtime/boundary/modules/module_catalog.h"
 
 namespace ogplay::runtime {
 
@@ -33,9 +34,11 @@ AndroidImportAudit AuditAndroidNativeImports(
     const std::span<const BionicModuleSource> system_libraries) {
     AndroidImportAudit report;
     const auto symbols = detail::BuildAndroidBoundarySymbols(profile.api);
-    const BionicHleSymbolProvider provider(symbols);
+    const BionicHleSymbolProvider provider(symbols, profile.api);
     std::set<std::tuple<std::string, std::string, bool, bool>> missing;
     for (const auto& library : libraries.Libraries()) {
+        // APK copies of system boundary files are never selected as ELF providers.
+        if (IsAndroidBoundaryLibrary(profile.api, library.soname)) continue;
         const auto closure = CollectApkNativeLibraryClosure(
             libraries, profile, system_libraries, library.soname);
         std::vector<loader::Elf32LinkModule> modules;
@@ -105,7 +108,7 @@ AndroidLinkPreflightReport PreflightAndroidGuestLink(
         const auto& profile = SelectBionicProfile(request.api);
         memory::AddressSpace address_space;
         const auto symbols = detail::BuildAndroidBoundarySymbols(profile.api);
-        const BionicHleSymbolProvider provider(symbols);
+        const BionicHleSymbolProvider provider(symbols, profile.api);
         const auto loaded = loader::LoadElf32ModuleNamespace(
             request.root_module, request.modules, address_space,
             [&profile, &provider](

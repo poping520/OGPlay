@@ -417,11 +417,13 @@ TEST_CASE("native VFS dladdr and proc maps retain file spelling without SONAME")
 TEST_CASE("native dlopen matches an unloaded virtual SO by basename regardless of directory or APK files") {
     using namespace ogplay;
     FixtureProcess fixture;
-    loader::ApkNativeLibraryInventory inventory{{Library("libGLESv2.so", AppElf({"libGLESv2.so", "", std::nullopt}))}};
+    loader::ApkNativeLibraryInventory inventory{{Library("libGLESv2.so", AppElf({"libGLESv2.so", "", std::nullopt})),
+                                                 Library("libGLESv3.so", AppElf({"libGLESv3.so", "", std::nullopt}))}};
     const auto selected = loader::SelectApkNativeLibraries(inventory, loader::AndroidArmAbi::armeabi_v7a);
     runtime::NativeLibraryLoader java(*fixture.process, selected, runtime::SelectBionicProfile(19), {});
-    for (const std::string name : {"libEGL.so", "/vendor/lib/liblog.so", "/system/lib/egl/libOpenSLES.so",
-                                   "lib/libandroid.so", "/system/vendor/lib/libjnigraphics.so", "libGLESv2.so"}) {
+    for (const std::string name :
+         {"libEGL.so", "/vendor/lib/liblog.so", "/system/lib/egl/libOpenSLES.so", "lib/libandroid.so",
+          "/system/vendor/lib/libjnigraphics.so", "libGLESv2.so", "/data/app-lib/libGLESv3.so"}) {
         CAPTURE(name);
         const auto basename = name.substr(name.rfind('/') + 1U);
         CHECK_FALSE(fixture.process->HasLoadedModule(basename));
@@ -430,6 +432,20 @@ TEST_CASE("native dlopen matches an unloaded virtual SO by basename regardless o
         CHECK(fixture.process->HasLoadedModule(basename));
         CHECK(NativeOpen(*fixture.process, "/system/lib/" + basename) == handle);
     }
+    const auto alias = NativeOpen(*fixture.process, "libGLESv3.so");
+    const auto target = NativeOpen(*fixture.process, "libGLESv2.so");
+    CHECK(alias != target);
+    std::array<std::byte, 128> view_name{};
+    const auto access = fixture.process->GuestMemoryAccess();
+    access.read(memory::GuestAddress{alias}, view_name);
+    CHECK(std::string(reinterpret_cast<const char*>(view_name.data())) == "libGLESv3.so");
+    constexpr char symbol[] = "glGetString";
+    const auto name = access.allocate(sizeof(symbol));
+    access.write(name, std::as_bytes(std::span{symbol}));
+    const auto address = NativeDlCall(*fixture.process, "dlsym", {alias, name.Value(), 0U, 0U});
+    CHECK(address != 0U);
+    CHECK(address == NativeDlCall(*fixture.process, "dlsym", {target, name.Value(), 0U, 0U}));
+    access.release(name, sizeof(symbol));
     CHECK(NativeOpen(*fixture.process, "/vendor/lib/libabsent.so") == 0U);
     CHECK(fixture.process->ApplicationModuleCount() == 0U);
     CHECK(java.Records().empty());

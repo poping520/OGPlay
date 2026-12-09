@@ -58,6 +58,18 @@ struct BoundaryModuleDefinition final {
     std::span<const BoundaryExportDefinition> exports;
 };
 
+struct BoundaryLibraryAliasDefinition final {
+    std::string_view alias;
+    std::string_view target;
+    AndroidApiRange api{};
+};
+
+struct BoundaryLibraryAliasDescriptor final {
+    std::string alias;
+    std::string target;
+    AndroidApiRange api{};
+};
+
 struct BoundaryModuleInstance final {
     const BoundaryModuleDescriptor* descriptor{};
     void* instance{};
@@ -65,11 +77,12 @@ struct BoundaryModuleInstance final {
 
 class BoundaryCatalog final {
 public:
-    BoundaryCatalog(AndroidApi api,
-                    std::span<const BoundaryModuleDefinition> definitions);
+    BoundaryCatalog(AndroidApi api, std::span<const BoundaryModuleDefinition> definitions,
+                    std::span<const BoundaryLibraryAliasDefinition> aliases = {});
 
     [[nodiscard]] AndroidApi Api() const noexcept;
     [[nodiscard]] std::span<const BoundaryModuleDescriptor> Modules() const noexcept;
+    [[nodiscard]] std::span<const BoundaryLibraryAliasDescriptor> Aliases() const noexcept;
     [[nodiscard]] const BoundaryModuleDescriptor* FindModule(
         std::string_view soname) const noexcept;
     [[nodiscard]] std::uint32_t SlotCount() const noexcept;
@@ -77,6 +90,7 @@ public:
 private:
     AndroidApi api_{};
     std::vector<BoundaryModuleDescriptor> modules_;
+    std::vector<BoundaryLibraryAliasDescriptor> aliases_;
     std::uint32_t slot_count_{};
 };
 

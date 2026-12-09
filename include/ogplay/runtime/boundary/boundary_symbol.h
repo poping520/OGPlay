@@ -12,6 +12,7 @@
 
 #include "ogplay/base/logger.h"
 #include "ogplay/memory/address.h"
+#include "ogplay/runtime/boundary/android_api.h"
 
 namespace ogplay::runtime {
 
@@ -27,7 +28,7 @@ struct BionicHleSymbol final {
 
 class BionicHleSymbolProvider final : public base::GuestSymbolProvider {
 public:
-    explicit BionicHleSymbolProvider(std::span<const BionicHleSymbol> symbols);
+    explicit BionicHleSymbolProvider(std::span<const BionicHleSymbol> symbols, AndroidApi api = AndroidApi::api19);
 
     [[nodiscard]] std::optional<memory::GuestAddress> Lookup(
         std::string_view library, std::string_view symbol) const;
@@ -38,6 +39,7 @@ public:
     [[nodiscard]] std::optional<base::SymbolizedAddress> Resolve(std::uint64_t address) const override;
 
 private:
+    AndroidApi api_;
     std::vector<BionicHleSymbol> symbols_;
 };
 

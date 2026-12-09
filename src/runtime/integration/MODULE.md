@@ -168,7 +168,7 @@ Android API 的详细行为以 [dexvm_android](dexvm_android/MODULE.md)为准；
 - `dl_unwind_find_exidx` 按 PC 查询 process-owned namespace 的实际 load range，返回所属模块
   经 load bias 重定位的 `PT_ARM_EXIDX` 地址与 8-byte 表项数；初始和动态模块共用 linker 锁。
 - libdl handle 表归 process。dlopen 复用已装载 basename/SONAME 身份；Virtual SO 视为已装载，
-  只按 basename 匹配，不看请求目录，也不受 APK 同名文件影响。其他库首次装载保留来源拼写的 guest 路径，
+  只按 basename 匹配（含 API 文件别名），不看请求目录，也不受 APK 同名文件影响。其他库首次装载保留来源拼写的 guest 路径，
   `/data/app-lib/` 使用所选 ABI APK，`/system/lib/` 使用系统来源（bundled ELF 或 Virtual SO），其他路径只走 guest VFS。
   `/data/data/<包名>/lib` 是 `/data/app-lib` 的 VFS 别名（无 APK 原生库时也建立）；
   显式绝对路径先校验并解析 VFS 别名，再判定来源，别名与 APK 库共用模块身份及一次 JNI 初始化。
@@ -227,7 +227,7 @@ Android API 的详细行为以 [dexvm_android](dexvm_android/MODULE.md)为准；
   NativeActivity 的 LoadPath entry mode 不执行 JNI_OnLoad；随后 Java load 复用同一 registry
   和映射，并执行一次 OnLoad。不得启动 standalone NativeActivitySession 代替这个桥。
 - Java 显式路径、逻辑库名与 native dlopen 共用系统库查询，按 ASCII 大小写不敏感匹配 bundled ELF
-  与当前 API 的 BoundaryCatalog，并返回来源的规范文件名。普通库名依次查 APK、系统来源、guest VFS；
+  与当前 API 的 BoundaryCatalog（含 API 文件别名），并返回来源的规范文件名。普通库名依次查 APK、系统来源、guest VFS；
   解析别名后的直接 `/system/lib/` 路径先查系统来源再查 VFS，不以路径发布为虚拟库加载前提。
   显式 Virtual SO 不解析 ELF/依赖闭包，以空 sources 扩展进程 namespace；Java、DT_NEEDED 与 dlopen
   共用同一模块，既有 ClassLoader 规则不变，无 JNI_OnLoad 即成功，不增加 ApplicationModuleCount。
@@ -241,7 +241,7 @@ Android API 的详细行为以 [dexvm_android](dexvm_android/MODULE.md)为准；
   运行中、constructors 和类登记完成后调用一次，成功或无 OnLoad 才发布 ready。
 - `NativeLibraryLoader::PublishSystemLibraries` 由 AndroidAppProcess 与 dex_run 在构造 DexVmGuestBridge
   之前显式调用，保证 ROM 首次创建 ClassLoader 时 `/system/lib` 已可查。仅发布注入的随包系统 ELF
-  与当前 API 的全部 BoundaryCatalog 虚拟 SO，规范文件名、只读。已有路径或重复身份明确失败，不覆盖。ELF 的 PutReadOnlyFile reader 与加载器
+  与当前 API 的全部 BoundaryCatalog 虚拟 SO（含 API 文件别名），规范文件名、只读。已有路径或重复身份明确失败，不覆盖。ELF 的 PutReadOnlyFile reader 与加载器
   共享同一份不可变字节，VFS 节点持有 owner，不受 registry/process 退役影响，不再次复制库内容。
   虚拟 SO 文件为确定性的 ELF32 ARM ET_DYN，带 SONAME、合法 PT_LOAD/PT_DYNAMIC 与仅含空项的
   dynsym/hash；只表示存在与身份，读取文件看不到真实导出表是已知边界。任何系统路径加载（含别名、

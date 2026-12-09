@@ -12,7 +12,8 @@
   namespace 打开、查符号、关闭 handle、按地址查询模块及符号，以及按 PC 查询 ARM exidx，不反向依赖 integration。
   dlopen 只将 loader 的 LinkError/ElfError 转换为空句柄及 dlerror；构造器退出、取消与 CPU
   故障继续传播，不被通用 std::exception 捕获降级为可恢复链接失败。
-- `BionicHleSymbolProvider` 的 `Lookup` 保持 (library, symbol) 精确 scope；`LookupAny`
+- `BionicHleSymbolProvider` 的 `Lookup/Exports` 先按注入的 API 经 BoundaryCatalog 解析系统库文件别名，
+  再保持 (library, symbol) 精确 scope；别名虚拟模块保留请求文件名，共用目标导出地址，Resolve 仍报目标名。`LookupAny`
   只服务 `RTLD_DEFAULT` 全进程语义，按 catalog 顺序返回首个命中，不做版本或弱符号裁决。
 
 选择 API 19/22/23 Bionic profile，规划并装载真实 guest 系统库闭包，自检 libc/libdl，建立

@@ -78,6 +78,7 @@ TEST_CASE("native library path lookup is side effect free and returns loadable A
     const auto system_path = libraries.FindLibraryPath("bundled");
     REQUIRE(apk_path == "/data/app-lib/liba.so");
     REQUIRE(system_path == "/system/lib/libbundled.so");
+    CHECK(libraries.FindLibraryPath("GLESv3") == "/system/lib/libGLESv3.so");
     CHECK_FALSE(libraries.FindLibraryPath("missing"));
     for (const auto name : {"", "../a", "a/b", "a\\b", "/system/lib/liba.so"}) {
         CHECK_FALSE(libraries.FindLibraryPath(name));
@@ -760,19 +761,59 @@ TEST_CASE("native library APK ELF cannot replace a virtual SO") {
     CHECK(fixture.process->ApplicationModuleCount() == 0U);
 }
 
+TEST_CASE("native library GLESv3 file alias shields dependencies from APK stubs and supports system loads") {
+    using namespace ogplay;
+    FixtureProcess fixture;
+    bool apk_stub{};
+    SUBCASE("system alias without an APK copy") {}
+    SUBCASE("APK copy remains rejected for explicit Java loads") {
+        apk_stub = true;
+    }
+    std::vector inventory_libraries{Library("libuse.so", AppElf({"libuse.so", "libGLESv3.so", std::nullopt}))};
+    if (apk_stub) inventory_libraries.push_back(Library("libGLESv3.so", AppElf({"libGLESv3.so", "", std::nullopt})));
+    loader::ApkNativeLibraryInventory inventory{std::move(inventory_libraries)};
+    const auto selected = loader::SelectApkNativeLibraries(inventory, loader::AndroidArmAbi::armeabi_v7a);
+    runtime::NativeLibraryLoader libraries(*fixture.process, selected, runtime::SelectBionicProfile(19), {});
+    const auto loaded = libraries.LoadLibrary("use", 7U);
+    CHECK(loaded.initialized_modules == std::vector<std::string>{"libuse.so"});
+    CHECK(fixture.process->ApplicationModuleCount() == 1U);
+    const auto alias = libraries.LoadPath("/system/lib/libGLESv3.so", 7U);
+    CHECK(alias.canonical_path == "/system/lib/libGLESv3.so");
+    CHECK(alias.initialized_modules.empty());
+    CHECK_FALSE(fixture.process->LoadApplicationModules("libGLESv3.so", {}).mapped_range);
+    if (apk_stub) {
+        CHECK_THROWS_WITH_AS(static_cast<void>(libraries.LoadLibrary("GLESv3", 7U)),
+                             "HLE boundary library must not be supplied as a guest ELF: libGLESv3.so",
+                             runtime::NativeLibraryLoadError);
+        CHECK_THROWS_AS(static_cast<void>(libraries.LoadPath("/data/app-lib/libGLESv3.so", 7U)),
+                        runtime::NativeLibraryLoadError);
+    } else {
+        CHECK(libraries.LoadLibrary("GLESv3", 7U).handle == alias.handle);
+    }
+    const auto target = libraries.LoadLibrary("GLESv2", 7U);
+    CHECK(alias.module_index != target.module_index);
+    CHECK(fixture.process->FindModuleExport(alias.module_index, "glGetString") ==
+          fixture.process->FindModuleExport(target.module_index, "glGetString"));
+    CHECK(fixture.process->ApplicationModuleCount() == 1U);
+}
+
 TEST_CASE("native library API19 ignores an APK SONAME that names a virtual SO") {
     using namespace ogplay;
     FixtureProcess fixture;
-    loader::ApkNativeLibraryInventory inventory{
-        {Library("libverde.so", AppElf({"libGLESv2.so", "libGLESv2.so", std::nullopt}))}};
+    std::string soname = "libGLESv2.so";
+    SUBCASE("canonical virtual library") {}
+    SUBCASE("system file alias") {
+        soname = "libGLESv3.so";
+    }
+    loader::ApkNativeLibraryInventory inventory{{Library("libwrapper.so", AppElf({soname, soname, std::nullopt}))}};
     const auto selected = loader::SelectApkNativeLibraries(inventory, loader::AndroidArmAbi::armeabi_v7a);
     runtime::NativeLibraryLoader libraries(*fixture.process, selected, runtime::SelectBionicProfile(19), {});
 
-    const auto verde = libraries.LoadLibrary("verde", 7U);
-    CHECK(verde.initialized_modules == std::vector<std::string>{"libverde.so"});
-    const auto gles = libraries.LoadLibrary("GLESv2", 7U);
+    const auto wrapper = libraries.LoadLibrary("wrapper", 7U);
+    CHECK(wrapper.initialized_modules == std::vector<std::string>{"libwrapper.so"});
+    const auto gles = libraries.LoadLibrary(soname == "libGLESv2.so" ? "GLESv2" : "GLESv3", 7U);
     CHECK(gles.initialized_modules.empty());
-    CHECK(gles.module_index != verde.module_index);
+    CHECK(gles.module_index != wrapper.module_index);
     CHECK(fixture.process->ApplicationModuleCount() == 1U);
     const auto symbols = runtime::detail::BuildAndroidBoundarySymbols();
     const runtime::BionicHleSymbolProvider provider(symbols);
@@ -817,6 +858,11 @@ TEST_CASE("native library system lookup precedes VFS and keeps the system filena
     CHECK(loaded.canonical_path == "/system/lib/libBuNdLeD.so");
     CHECK(libraries.LoadLibrary("bundled", 7U).handle == loaded.handle);
     CHECK(libraries.LoadPath("/system/lib/libopensles.so", 7U).canonical_path == "/system/lib/libOpenSLES.so");
+    const auto alias = libraries.LoadLibrary("GLESv3", 7U);
+    CHECK(alias.canonical_path == "/system/lib/libGLESv3.so");
+    CHECK(libraries.LoadPath("/SYSTEM/LIB/LIBGLESV3.SO", 7U).handle == alias.handle);
+    CHECK(alias.initialized_modules.empty());
+    CHECK(fixture.process->ApplicationModuleCount() == 1U);
 }
 
 TEST_CASE("ROM application ClassLoader finds published system libraries through the production environment") {
@@ -889,6 +935,7 @@ TEST_CASE("ROM application ClassLoader finds published system libraries through 
                 .ref;
         };
         CHECK(vm.StringUtf8(find("OpenSLES")) == "/system/lib/libOpenSLES.so");
+        CHECK(vm.StringUtf8(find("GLESv3")) == "/system/lib/libGLESv3.so");
         CHECK(vm.StringUtf8(find("m")) == (apk_m ? "/data/app-lib/libm.so" : "/system/lib/libm.so"));
         CHECK_FALSE(find("Absent").IsValid());
         CHECK_FALSE(find("media").IsValid());
@@ -970,15 +1017,21 @@ TEST_CASE("native library publication exposes read-only ELF identities without m
         runtime::NativeLibraryLoader libraries(*fixture.process, selected, runtime::SelectBionicProfile(19), system);
         libraries.PublishSystemLibraries();
         CHECK(read("/system/lib/libSys.so") == system_image);
-        for (const auto& module : runtime::AndroidBoundaryCatalog(runtime::AndroidApi::api19).Modules()) {
-            const auto path = "/system/lib/" + module.soname;
+        const auto& catalog = runtime::AndroidBoundaryCatalog(runtime::AndroidApi::api19);
+        std::vector<std::string> filenames;
+        for (const auto& module : catalog.Modules())
+            filenames.push_back(module.soname);
+        for (const auto& alias : catalog.Aliases())
+            filenames.push_back(alias.alias);
+        for (const auto& filename : filenames) {
+            const auto path = "/system/lib/" + filename;
             const auto info = fixture.filesystem.Stat(path);
             CHECK_FALSE(info.writable);
             CHECK(fixture.filesystem.FileSpelling(path) == path);
             const auto bytes = read(path);
             const auto elf = loader::ParseElf32Arm(bytes);
             CHECK(elf.type == loader::Elf32ImageType::shared_object);
-            CHECK(loader::ReadElf32DynamicInfo(bytes, elf).soname == module.soname);
+            CHECK(loader::ReadElf32DynamicInfo(bytes, elf).soname == filename);
             const auto symbols = loader::ReadElf32SymbolTable(bytes, elf);
             REQUIRE(symbols.symbols.size() == 1U);
             CHECK_FALSE(symbols.symbols[0].IsExported());

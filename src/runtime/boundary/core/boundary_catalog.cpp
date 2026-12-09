@@ -17,9 +17,8 @@ bool AndroidApiRange::Contains(const AndroidApi api) const noexcept {
            static_cast<std::uint8_t>(api) <= static_cast<std::uint8_t>(maximum);
 }
 
-BoundaryCatalog::BoundaryCatalog(
-    const AndroidApi api,
-    const std::span<const BoundaryModuleDefinition> definitions)
+BoundaryCatalog::BoundaryCatalog(const AndroidApi api, const std::span<const BoundaryModuleDefinition> definitions,
+                                 const std::span<const BoundaryLibraryAliasDefinition> aliases)
     : api_(api) {
     std::set<std::string, std::less<>> sonames;
     for (const auto& definition : definitions) {
@@ -69,6 +68,14 @@ BoundaryCatalog::BoundaryCatalog(
             modules_.push_back(std::move(module));
         }
     }
+    for (const auto& alias : aliases) {
+        if (!alias.api.Contains(api_)) continue;
+        if (alias.alias.empty() || !sonames.insert(std::string(alias.alias)).second ||
+            std::ranges::find(modules_, alias.target, &BoundaryModuleDescriptor::soname) == modules_.end()) {
+            throw std::logic_error("invalid boundary library alias");
+        }
+        aliases_.push_back({std::string(alias.alias), std::string(alias.target), alias.api});
+    }
 }
 
 AndroidApi BoundaryCatalog::Api() const noexcept { return api_; }
@@ -77,8 +84,13 @@ std::span<const BoundaryModuleDescriptor> BoundaryCatalog::Modules() const noexc
     return modules_;
 }
 
-const BoundaryModuleDescriptor* BoundaryCatalog::FindModule(
-    const std::string_view soname) const noexcept {
+std::span<const BoundaryLibraryAliasDescriptor> BoundaryCatalog::Aliases() const noexcept {
+    return aliases_;
+}
+
+const BoundaryModuleDescriptor* BoundaryCatalog::FindModule(std::string_view soname) const noexcept {
+    const auto alias = std::ranges::find(aliases_, soname, &BoundaryLibraryAliasDescriptor::alias);
+    if (alias != aliases_.end()) soname = alias->target;
     const auto found = std::find_if(modules_.begin(), modules_.end(),
                                     [&](const auto& module) {
                                         return module.soname == soname;

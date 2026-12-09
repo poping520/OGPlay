@@ -265,6 +265,12 @@ public:
                                            LibraryKind::virtual_so};
                 }
             }
+            for (const auto& alias : AndroidBoundaryCatalog(*boundary_api_).Aliases()) {
+                if (GuestLibraryKey(alias.alias) == key) {
+                    return ExplicitLibrary{"/system/lib/" + alias.alias, alias.alias, {}, alias.alias, false, {},
+                                           LibraryKind::virtual_so};
+                }
+            }
         }
         return std::nullopt;
     }
@@ -278,6 +284,10 @@ public:
             for (const auto& module : AndroidBoundaryCatalog(*boundary_api_).Modules()) {
                 files.push_back({module.soname, std::make_shared<const std::vector<std::byte>>(
                                                     VirtualLibraryIdentityImage(module.soname))});
+            }
+            for (const auto& alias : AndroidBoundaryCatalog(*boundary_api_).Aliases()) {
+                files.push_back({alias.alias, std::make_shared<const std::vector<std::byte>>(
+                                                  VirtualLibraryIdentityImage(alias.alias))});
             }
         }
         std::set<std::string> paths;
@@ -318,7 +328,7 @@ public:
                 }
                 const auto dynamic = loader::ReadElf32DynamicInfo(library.image, image);
                 // The API 19 linker ignores DT_SONAME, so a virtual SO name never
-                // selects an APK file (an Apportable libverde.so names itself libGLESv2.so).
+                // selects an APK file through its DT_SONAME.
                 if (!dynamic.soname.has_value() || *dynamic.soname == library.soname ||
                     libraries_->FindSoname(*dynamic.soname) != nullptr ||
                     (boundary_api_ == AndroidApi::api19 && IsBoundary(*dynamic.soname))) {

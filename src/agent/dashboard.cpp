@@ -278,11 +278,27 @@ void DashboardService::CollectCounters() {
         }
     });
     collect("vfs_flush", sources_.filesystem, [&](const auto& s) { Observe("vfs_flush", "", s.flushes); });
-    std::function<std::optional<std::vector<base::UnimplementedHit>>()> hits;
-    if (sources_.ledger) hits = [&] { return sources_.ledger->TryUnimplemented(128); };
+    using SourcedHit = std::pair<std::string, base::UnimplementedHit>;
+    std::function<std::optional<std::vector<SourcedHit>>()> hits;
+    if (sources_.ledger || sources_.process_unimplemented)
+        hits = [&]() -> std::optional<std::vector<SourcedHit>> {
+            std::vector<SourcedHit> result;
+            const auto append = [&](std::string source, auto rows) {
+                if (!rows) return false;
+                for (const auto& row : *rows) {
+                    if (result.size() == 256) break;
+                    result.emplace_back(source, row);
+                }
+                return true;
+            };
+            if (sources_.ledger && !append("dexvm", sources_.ledger->TryUnimplemented(128))) return std::nullopt;
+            if (sources_.process_unimplemented && !append("process", sources_.process_unimplemented()))
+                return std::nullopt;
+            return result;
+        };
     collect("capability_miss", hits, [&](const auto& rows) {
-        for (const auto& row : rows)
-            Observe("capability_miss", Text(row.id), row.count, row.id);
+        for (const auto& [source, row] : rows)
+            Observe("capability_miss", source + ":" + Text(row.id), row.count, row.id);
     });
 }
 
@@ -716,24 +732,43 @@ ControlResponse DashboardService::Request(std::string_view method, base::JsonVal
                                 continue;
                             }
                     } else if (name == "capabilities") {
-                        connected = sources_.ledger != nullptr;
-                        if (connected)
-                            if (auto hits = sources_.ledger->TryUnimplemented(129)) {
-                                const bool truncated = Cap(*hits);
-                                const auto value = writer.Array();
+                        connected = sources_.ledger != nullptr || static_cast<bool>(sources_.process_unimplemented);
+                        if (connected) {
+                            const auto value = writer.Array();
+                            bool available = false, busy = false, truncated = false;
+                            std::size_t count{};
+                            const auto append = [&](std::string_view source, auto hits) {
+                                if (!hits) {
+                                    busy = true;
+                                    return;
+                                }
+                                available = true;
                                 for (const auto& hit : *hits) {
+                                    if (count == 128) {
+                                        truncated = true;
+                                        break;
+                                    }
+                                    ++count;
                                     const auto item = writer.Object();
+                                    writer.AddString(item, "ledger", source);
                                     writer.AddString(item, "id", Text(hit.id));
                                     writer.AddUnsignedInteger(item, "count", hit.count);
                                     writer.AddUnsignedInteger(item, "first_lr", hit.first_lr);
                                     writer.AddUnsignedInteger(item, "last_lr", hit.last_lr);
                                     writer.Append(value, item);
                                 }
+                            };
+                            if (sources_.ledger) append("dexvm", sources_.ledger->TryUnimplemented(129));
+                            if (sources_.process_unimplemented) append("process", sources_.process_unimplemented());
+                            if (available) {
                                 section(name, "partial", 0,
-                                        truncated ? "limit; unimplemented hits only" : "unimplemented hits only",
+                                        busy        ? "busy source; unimplemented hits only"
+                                        : truncated ? "limit; unimplemented hits only"
+                                                    : "unimplemented hits only",
                                         value);
                                 continue;
                             }
+                        }
                     } else if (name == "log") {
                         connected = sources_.logger != nullptr;
                         if (connected)

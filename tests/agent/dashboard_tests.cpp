@@ -97,6 +97,9 @@ TEST_CASE("Dashboard unavailable partial and structured sources preserve read-on
     logger.Write(base::LogLevel::info, "dash", "record", {91, 300, 4, 7},
                  {{"capability", std::string("test.missing")}});
     agent::DashboardSources sources; sources.session = &control; sources.logger = &logger; sources.ledger = &ledger;
+    base::CapabilityLedger process_ledger;
+    process_ledger.RecordUnimplemented("test.missing", 0x5678);
+    sources.process_unimplemented = [&] { return process_ledger.TryUnimplemented(129); };
     sources.gpu = []() -> std::optional<base::GpuStats> { return std::nullopt; };
     sources.vfs = []() -> std::optional<VfsIoStatistics> { throw std::runtime_error("private provider error"); };
     agent::DashboardService service{sources};
@@ -116,6 +119,18 @@ TEST_CASE("Dashboard unavailable partial and structured sources preserve read-on
     const auto logs = At(At(result, "log"), "data"); REQUIRE(logs.Size() == 1);
     CHECK(At(*At(*logs.Element(0), "fields").Element(0), "value").String() == "test.missing");
     CHECK(At(*At(At(result, "capabilities"), "data").Element(0), "id").String() == "test.missing");
+    const auto capabilities = At(At(result, "capabilities"), "data");
+    REQUIRE(capabilities.Size() == 2);
+    CHECK(At(*capabilities.Element(0), "ledger").String() == "dexvm");
+    CHECK(At(*capabilities.Element(1), "ledger").String() == "process");
+    CHECK(Uint(*capabilities.Element(1), "first_lr") == 0x5678);
+    const auto misses = Call(service, "dash.events", R"({"since_sequence":0,"kinds":["capability_miss"]})");
+    CHECK(At(Result(misses), "events").Size() == 2);
+    sources.process_unimplemented = []() -> std::optional<std::vector<base::UnimplementedHit>> { return std::nullopt; };
+    agent::DashboardService busy_process{sources};
+    const auto partial = Call(busy_process, "dash.snapshot", R"({"sections":["capabilities"]})");
+    CHECK(At(At(Result(partial), "capabilities"), "status").String() == "partial");
+    CHECK(At(At(Result(partial), "capabilities"), "data").Size() == 1);
     const auto overview = Call(service, "dash.overview");
     CHECK(Uint(Result(overview), "stream_id") == Uint(result, "stream_id"));
     CHECK(Uint(result, "stream_id") > 0);

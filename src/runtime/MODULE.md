@@ -30,7 +30,7 @@
 - `DispatchAndroidArmSupervisorCall`：只将 `SVC #0` 按 r7 + r0-r6 ARM EABI 转为
   syscall frame，并保留调用时完整 A32 状态，写回有符号返回值到 r0；其他 SVC 留给
   显式 HLE 边界。
-- `BindAndroidTimeSyscalls`：将 `clock_gettime/gettimeofday` 绑定到统一 Clock 和受检 guest
+- `BindAndroidTimeSyscalls`：将 `clock_gettime/clock_getres/gettimeofday/nanosleep` 绑定到统一 Clock 和受检 guest
   内存；错误 clock ID、溢出和坏指针分别返回 Linux errno。
 - `BindAndroidMemorySyscalls`：实现匿名私有与共享匿名（shmem）`mmap2`、`munmap`、`mprotect`、`brk` 与
   `madvise` 基础 advice；支持 `PROT_NONE` guard page，`MADV_DONTNEED` 确实清零可写

@@ -329,11 +329,27 @@ TEST_CASE("nested guest CPU pool reuses JITs by thread and depth") {
 }
 
 TEST_CASE("Android guest process starts and stops without an application ELF") {
-    auto libc = MinimalLibcElf();
+    auto libc = LibdlDefaultLibcElf();
+    // A minimal ARM syscall thunk exercises the process-owned dispatcher/ledger.
+    Put32(libc, 0x1000, 0xe3a07068U);  // mov r7, #104 (setitimer, declared but unbound)
+    Put32(libc, 0x1004, 0xef000000U);  // svc #0
+    Put32(libc, 0x1008, 0xe12fff1eU);  // bx lr
+
     const ogplay::loader::Elf32ModuleInput module{"libc.so", libc, ogplay::memory::GuestAddress{0x10000000U}};
     ogplay::runtime::VirtualFileSystem filesystem;
     auto process =
         ogplay::runtime::AndroidGuestProcess::Start({19, std::span{&module, 1}, {}, 64, 36, 1000, 1, &filesystem, {}});
+
+    CHECK(process->Invoke({ogplay::memory::GuestAddress{0x10011000U}}).return_value == static_cast<std::uint32_t>(-38));
+    const auto hits = process->Unimplemented();
+    REQUIRE(hits.size() == 1);
+    CHECK(hits[0].id == "syscall.setitimer");
+    CHECK(hits[0].count == 1);
+    const auto try_hits = process->TryUnimplemented();
+    REQUIRE(try_hits.has_value());
+    REQUIRE(try_hits->size() == 1);
+    CHECK(try_hits->front().id == hits.front().id);
+    CHECK(process->TryUnimplemented(0)->empty());
 
     CHECK(process->Running());
     CHECK(process->ApplicationModuleCount() == 0);

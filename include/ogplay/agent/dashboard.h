@@ -19,6 +19,7 @@ struct DashboardSources final {
     const McpSessionControl* session{};
     const base::Logger* logger{};
     const base::CapabilityLedger* ledger{};
+    std::function<std::optional<std::vector<base::UnimplementedHit>>()> process_unimplemented;
     std::function<std::optional<base::GpuStats>()> gpu;
     std::function<std::optional<runtime::VfsIoStatistics>()> vfs;
     std::function<std::optional<std::vector<runtime::AndroidAudioTrackDiagnosticSnapshot>>()> audio;

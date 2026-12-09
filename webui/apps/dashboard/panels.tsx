@@ -33,7 +33,7 @@ export function Panels({store, snapshot}: {store: DashboardStore; snapshot: Snap
     {panel('audio',<Table rows={facts(sectionData(snapshot,'audio')).filter(r => !store.selection.player || String(r.player) === store.selection.player)} columns={['player','written_frames','consumed_frames','queued_bytes','underrun_count']} onValue={choose}/>)}
     {panel('video',<><p class="muted">FFmpeg：{text((snapshot?.metadata as Fact)?.ffmpeg_available)} · {text((snapshot?.metadata as Fact)?.ffmpeg_reason)}</p><Table rows={facts(sectionData(snapshot,'video'))} columns={['receiver','playing','completed','duration_ms','base_position_ms','decoder_attached']}/></>)}
     {panel('libraries',<Table rows={facts(libraries?.records)} columns={['soname','handle','state','failure']}/>)}
-    {panel('capabilities',<Table rows={caps.filter(r => !store.selection.capability || String(r.id) === store.selection.capability)} columns={['id','count','first_lr','last_lr']} onValue={choose}/>)}
+    {panel('capabilities',<Table rows={caps.filter(r => !store.selection.capability || String(r.id) === store.selection.capability)} columns={['ledger','id','count','first_lr','last_lr']} onValue={choose}/>)}
     {panel('log',<Table rows={facts(sectionData(snapshot,'log')).filter(r => matchesFact(r,{...store.selection,kind:undefined})).reverse()} columns={['level','category','message','guest_tid','host_tid','frame']} onValue={choose}/>)}
     <section class="panel detail-panel wide" id="panel-diagnostics"><div class="panel-title"><h2>Monitor · Futex · Pacer</h2></div><div class="body">
       <p class={Array.isArray(diagnostic?.confirmed_cycles) && diagnostic.confirmed_cycles.length ? 'notice error' : 'muted'}>已确认等待环：{text(diagnostic?.confirmed_cycles ?? null)}</p>

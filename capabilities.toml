@@ -486,7 +486,7 @@ note = "进程内虚拟进程：vfork/fork（共享内存，fork 保存父线程
 [runtime.syscall]
 status = "complete"
 test = "tests/runtime/syscall_tests.cpp; tests/runtime/syscall_memory_tests.cpp; tests/runtime/syscall_thread_tests.cpp; tests/runtime/syscall_file_io_tests.cpp; tests/runtime/syscall_file_metadata_tests.cpp; tests/runtime/arm_kernel_helpers_tests.cpp; tests/runtime/syscall_process_tests.cpp"
-note = "Android ARM 分组 syscall；未实现项 ENOSYS 记账。fcntl 支持 GET/SETFD、GETFL、NONBLOCK SETFL 及 POSIX 32/64 位记录锁（单 guest 进程校验后成功）；dup2/dup3/pipe2/cloexec 生效。stdio/日志为 VFS 流端点。虚拟进程见 runtime.virtual_process；pid/uid 与 Java 同源，uname/ugetrlimit 与 API19 设备事实、/proc/self/limits 同源。"
+note = "ARM syscall；未实现 ENOSYS 记账。时钟 0/1/4/7/8/9 分辨率 1 ns，5/6 按 HZ=250 取整并报 4 ms；CPU 仅 getres，gettime ENOSYS 记账，负 id 校验 pid/tid。fcntl 支持 FD/FL/NONBLOCK 与 POSIX 32/64 位记录锁；dup2/dup3/pipe2/cloexec 生效。stdio/日志为 VFS 流端点；虚拟进程见 runtime.virtual_process。pid/uid 与 Java 同源，uname/ugetrlimit 与设备事实、/proc/self/limits 同源。"
 
 [runtime.bionic]
 status = "complete"

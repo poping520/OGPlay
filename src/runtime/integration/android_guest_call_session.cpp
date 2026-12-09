@@ -3019,6 +3019,12 @@ public:
 
     std::vector<base::CapabilityWarningHit> CapabilityWarnings() const { return ledger_.Warnings(); }
 
+    std::vector<base::UnimplementedHit> Unimplemented() const { return ledger_.Unimplemented(); }
+
+    std::optional<std::vector<base::UnimplementedHit>> TryUnimplemented(std::size_t limit) const {
+        return ledger_.TryUnimplemented(limit);
+    }
+
     base::GpuCapabilities Capabilities() const { return boundary_.Capabilities(); }
 
     std::vector<base::GpuTraceEntry> Trace(const std::string_view filter, const std::size_t limit) const {
@@ -3707,6 +3713,14 @@ base::GpuStats AndroidGuestProcess::Stats() const {
 
 std::vector<base::GpuRenderTarget> AndroidGuestProcess::RenderTargets() const {
     return impl_->RenderTargets();
+}
+
+std::vector<base::UnimplementedHit> AndroidGuestProcess::Unimplemented() const {
+    return impl_->Unimplemented();
+}
+
+std::optional<std::vector<base::UnimplementedHit>> AndroidGuestProcess::TryUnimplemented(std::size_t limit) const {
+    return impl_->TryUnimplemented(limit);
 }
 
 std::vector<base::CapabilityWarningHit> AndroidGuestProcess::CapabilityWarnings() const {

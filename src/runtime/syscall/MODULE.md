@@ -22,6 +22,15 @@ framework、execution 或 integration。
   CLOCK_MONOTONIC、CLOCK_BOOTTIME 与 System.nanoTime 同源，CLOCK_REALTIME、
   gettimeofday 与 System.currentTimeMillis 共用会话的墙钟原点（生产会话为启动时的宿主 UTC，
   测试默认 `kAndroidWallEpochMillis`）加 uptime。独立 native 入口读取注入的 Clock。
+- `clock_gettime`(263) 与 `clock_getres`(264) 共用时钟分类：0 REALTIME / 8 REALTIME_ALARM
+  读墙钟，1 MONOTONIC / 4 MONOTONIC_RAW / 7 BOOTTIME / 9 BOOTTIME_ALARM 读统一 uptime，
+  分辨率均为 1 ns。5 REALTIME_COARSE / 6 MONOTONIC_COARSE 分别读墙钟 / uptime，向下取整到
+  `TICK_NSEC` 整数倍，分辨率也为 `TICK_NSEC`；时间 binding 旁唯一模拟内核常量 HZ=250，推出 4 ms tick。
+  2 PROCESS_CPUTIME_ID / 3 THREAD_CPUTIME_ID 与负数编码 CPU 时钟只支持 getres：SCHED 1 ns，
+  PROF/VIRT 4 ms；gettime 返回 ENOSYS，dispatcher 记账 `syscall.clock_gettime.cpu_clock`。
+  负数 id 解码 pid 只接受 0、进程 identity.pid 或调用线程 tid；不查询宿主进程。
+  fd 类型（低两位 3）、id≥10 与其他非法 id 返回 EINVAL。getres 的 NULL 输出对合法 id 成功，
+  非 NULL 输出先校验完整 8 字节写权限，坏指针 EFAULT；非法 id 即使输出为 NULL 仍 EINVAL。
 - 非固定 `mmap2` 按 Linux ARM 自顶向下布局，在 `[0x60000000,0xb7000000)` 内从高端调用 memory 的原子
   first-fit 映射，新映射通常紧贴已有映射下沿；该区耗尽后回退为 `[0x60000000,4 GiB)` 自底向上。
   依据真实账本避开已占区（包括 TLS/栈/PROT_NONE）及 owner 注入的保留窗口；无单调游标或独立空闲表，

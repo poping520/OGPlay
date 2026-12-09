@@ -411,7 +411,7 @@ family 声明函数同址绑定，shared 只放跨 family helper，support 承�
 headless/NativeActivity，以及 [tests/dexvm](../../../tests/dexvm/) 的 Android/线程/布局/scheduler。
 只构建受影响目标；文档修改只做 UTF-8/链接/diff 检查，人工探索不能代替 Scenario gate。
 
-只读诊断通过 AndroidGuestProcess 转发 memory/CPU/GPU try-snapshot；NativeLibraryLoader registry 使用 try-lock，最多 128 项、每段文本最多 512 UTF-8 bytes，保留 Loading/Loaded/Failed 事实。Syscall FD/node_id 来自已知 ARM 文件 syscall 参数/返回值与 VFS 元数据；无法解析的节点保持未知。
+只读诊断通过 AndroidGuestProcess 转发 memory/CPU/GPU try-snapshot；`Unimplemented()` 返回进程未实现命中快照，`TryUnimplemented(limit)` 以有界 try-lock 查询、忙时返回空 optional；NativeLibraryLoader registry 使用 try-lock，最多 128 项、每段文本最多 512 UTF-8 bytes，保留 Loading/Loaded/Failed 事实。Syscall FD/node_id 来自已知 ARM 文件 syscall 参数/返回值与 VFS 元数据；无法解析的节点保持未知。
 
 ## Java/NDK Looper 关联
 

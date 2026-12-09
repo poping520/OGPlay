@@ -152,6 +152,63 @@ TEST_CASE("Android time syscalls use the unified clock and checked guest memory"
     CHECK(read32(0x10000) == 1);
     CHECK(read32(0x10004) == 200000000);
 
+    const auto cpu_id = [](std::uint32_t pid, std::uint32_t type, bool thread = false) {
+        return (~pid << 3U) | (thread ? 4U : 0U) | type;
+    };
+    frame.thread_id = 42;
+    frame.link_register = 0x1234;
+    frame.number = 264;
+    for (const auto id : {0U, 1U, 2U, 3U, 4U, 7U, 8U, 9U, cpu_id(0, 2), cpu_id(dispatcher.identity.process_id, 2),
+                          cpu_id(42, 2, true)}) {
+        CAPTURE(id);
+        frame.arguments[0] = id;
+        frame.arguments[1] = 0x10000;
+        CHECK(dispatcher.Dispatch(frame) == 0);
+        CHECK(read32(0x10000) == 0);
+        CHECK(read32(0x10004) == 1);
+        frame.arguments[1] = 0;
+        CHECK(dispatcher.Dispatch(frame) == 0);
+    }
+    for (const auto id : {5U, 6U, cpu_id(0, 0), cpu_id(0, 1), cpu_id(42, 0, true)}) {
+        CAPTURE(id);
+        frame.arguments[0] = id;
+        frame.arguments[1] = 0x10000;
+        CHECK(dispatcher.Dispatch(frame) == 0);
+        CHECK(read32(0x10000) == 0);
+        CHECK(read32(0x10004) == 4'000'000);
+        frame.arguments[1] = 0;
+        CHECK(dispatcher.Dispatch(frame) == 0);
+    }
+    for (const auto number : {263U, 264U}) {
+        frame.number = number;
+        for (const auto id : {10U, 99U, cpu_id(0, 3), cpu_id(99999, 2), cpu_id(99999, 0, true)}) {
+            CAPTURE(number);
+            CAPTURE(id);
+            frame.arguments[0] = id;
+            for (const auto output : {0U, 0x10000U}) {
+                frame.arguments[1] = output;
+                CHECK(dispatcher.Dispatch(frame) == -22);
+            }
+        }
+        frame.arguments[0] = 1;
+        frame.arguments[1] = 0x20000;
+        CHECK(dispatcher.Dispatch(frame) == -14);
+        memory.Protect(page, ogplay::memory::PageProtection::read);
+        frame.arguments[1] = 0x10000;
+        CHECK(dispatcher.Dispatch(frame) == -14);
+        memory.Protect(page, ogplay::memory::PageProtection::read | ogplay::memory::PageProtection::write);
+    }
+    frame.number = 263;
+    for (const auto id : {2U, 3U, cpu_id(0, 0), cpu_id(0, 1), cpu_id(0, 2), cpu_id(42, 2, true)}) {
+        frame.arguments[0] = id;
+        CHECK(dispatcher.Dispatch(frame) == -38);
+    }
+    const auto hits = ledger.Unimplemented();
+    REQUIRE(hits.size() == 1);
+    CHECK(hits[0].id == "syscall.clock_gettime.cpu_clock");
+    CHECK(hits[0].count == 6);
+    CHECK(hits[0].first_lr == frame.link_register);
+
     frame.number = 78;
     frame.arguments[0] = 0x10010;
     frame.arguments[1] = 0x10020;
@@ -225,6 +282,25 @@ TEST_CASE("Android time syscalls read injected uptime and report slept time to t
     frame.arguments[0] = 0;
     REQUIRE(dispatcher.Dispatch(frame) == 0);
     CHECK(read32(0x10000) == ogplay::runtime::kAndroidWallEpochMillis / 1000 + 60);
+
+    const auto read_clock = [&](std::uint32_t id) {
+        frame.arguments[0] = id;
+        REQUIRE(dispatcher.Dispatch(frame) == 0);
+        return static_cast<std::uint64_t>(read32(0x10000)) * 1'000'000'000 + read32(0x10004);
+    };
+    const auto wall = read_clock(0);
+    const auto monotonic = read_clock(1);
+    CHECK(read_clock(4) == monotonic);
+    CHECK(read_clock(7) == monotonic);
+    CHECK(read_clock(8) == wall);
+    CHECK(read_clock(9) == monotonic);
+    for (const auto id : {5U, 6U}) {
+        const auto coarse = read_clock(id);
+        const auto precise = id == 5U ? wall : monotonic;
+        CHECK(coarse % 4'000'000 == 0);
+        CHECK(coarse <= precise);
+        CHECK(precise - coarse < 4'000'000);
+    }
 
     // A native sleep loop on the clock driver must observe time passing inside one step.
     frame.number = 162;

@@ -186,7 +186,8 @@ void WriteRunReport(base::Logger& logger, const std::filesystem::path& file, con
 }  // namespace
 
 static int RunGameSession(GameRunOptions options, base::Logger& logger, bool status_to_stderr,
-                          RunApkExitState& exit_state, SessionOutcome& outcome, base::CapabilityLedger& dexvm_ledger) {
+                          RunApkExitState& exit_state, SessionOutcome& outcome, base::CapabilityLedger& dexvm_ledger,
+                          std::vector<base::UnimplementedHit>& process_unimplemented) {
     const auto Write = [stream = status_to_stderr ? stderr : stdout](std::string_view text) {
         static_cast<void>(std::fwrite(text.data(), sizeof(char), text.size(), stream));
         static_cast<void>(std::fflush(stream));
@@ -630,6 +631,19 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
         };
         app_request.host.before_process_stop = [&] { call_progress.Begin(active_frame, 0U); };
         auto app_process = session::AndroidAppProcess::Create(std::move(app_request));
+
+        // Capture on both normal and exceptional exits, before the process owner is destroyed.
+        struct ProcessLedgerSnapshot final {
+            runtime::AndroidGuestProcess& process;
+            std::vector<base::UnimplementedHit>& hits;
+
+            ~ProcessLedgerSnapshot() {
+                try {
+                    hits = process.Unimplemented();
+                } catch (...) { /* preserve the session outcome */
+                }
+            }
+        } process_ledger_snapshot{app_process->NativeProcess(), process_unimplemented};
         std::shared_ptr<runtime::debug::DiagCoordinator> diagnostic_coordinator;
         if (diagnostics_enabled && diagnostic_state) {
             diagnostic_coordinator = runtime::debug::DiagCoordinator::Start(
@@ -700,6 +714,7 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
             sources.session = mcp_session.get();
             sources.logger = &logger;
             sources.ledger = &dexvm_ledger;
+            sources.process_unimplemented = [&] { return app_process->NativeProcess().TryUnimplemented(129); };
             sources.dexvm = [&] { return app_process->DexVm().Vm().TrySnapshot(); };
             sources.jni = [&] { return app_process->NativeProcess().Environment().TrySnapshot(); };
             sources.memory = [&] { return app_process->NativeProcess().TryMemorySnapshot(); };
@@ -1307,14 +1322,19 @@ int RunGame(GameRunOptions options, base::Logger& logger, bool status_to_stderr)
     RunApkExitState exit_state;
     SessionOutcome outcome;
     base::CapabilityLedger dexvm_ledger;
+    std::vector<base::UnimplementedHit> process_unimplemented;
     const auto log_unimplemented = [&] {
         try {
-            for (const auto& hit : dexvm_ledger.Unimplemented()) {
-                std::vector<base::LogField> fields{{"count", hit.count}};
-                if (hit.first_lr != 0) fields.push_back({"first_lr", base::GuestAddress{hit.first_lr}});
-                logger.Write(base::LogLevel::warn, "frontend.run_apk.unimplemented", hit.id, {}, std::move(fields),
-                             kUnrestrictedLog);
-            }
+            const auto log_hits = [&](std::string_view source, const std::vector<base::UnimplementedHit>& hits) {
+                for (const auto& hit : hits) {
+                    std::vector<base::LogField> fields{{"count", hit.count}, {"ledger", std::string(source)}};
+                    if (hit.first_lr != 0) fields.push_back({"first_lr", base::GuestAddress{hit.first_lr}});
+                    logger.Write(base::LogLevel::warn, "frontend.run_apk.unimplemented", hit.id, {}, std::move(fields),
+                                 kUnrestrictedLog);
+                }
+            };
+            log_hits("dexvm", dexvm_ledger.Unimplemented());
+            log_hits("process", process_unimplemented);
         } catch (...) { /* logging must not replace the session outcome */
         }
     };
@@ -1344,8 +1364,8 @@ int RunGame(GameRunOptions options, base::Logger& logger, bool status_to_stderr)
         WriteRunReport(logger, *report_path, report);
     };
     try {
-        const auto code =
-            RunGameSession(std::move(options), logger, status_to_stderr, exit_state, outcome, dexvm_ledger);
+        const auto code = RunGameSession(std::move(options), logger, status_to_stderr, exit_state, outcome,
+                                         dexvm_ledger, process_unimplemented);
         log_unimplemented();
         finish(code, nullptr);
         return code;

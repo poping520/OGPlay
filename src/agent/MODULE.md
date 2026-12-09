@@ -14,6 +14,8 @@
   `DashboardSources` 注入结构化来源，必须比服务存活更久；回调必须 atomic/有界 try-lock，
   不允许执行 guest、写盘或调用会等待锁的普通 GPU/AudioTrack 快照。
   默认 ControlService 只连接 logger/ledger；frontend 负责运行进程装配与 HTTP 路由。
+  Dashboard 能力面板合并 DexVM ledger 与进程 `process_unimplemented` try-snapshot，逐项用
+  `ledger=dexvm|process` 标明来源；同名缺口的计数观测按来源区分，`hle.unimplemented` 沿用原账本。
 - `JsonRpcAdapter::Handle`：逐行 JSON-RPC 2.0 编解码，可由 stdio/TCP/UDS 共用。
   支持同步 `RequestHandler` 注入供独立 GUI 复用协议封装；JSON view 只在调用期间有效，
   注入模式拒绝额外 envelope 字段，不依赖前端或创建运行时 session。

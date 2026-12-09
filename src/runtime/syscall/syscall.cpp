@@ -275,7 +275,9 @@ A32SyscallOutcome A32SyscallDispatcher::DispatchOutcome(const A32SyscallFrame& f
         }
         outcome = found->second.handler(frame);
         if (outcome.return_value == -kLinuxEnosys) {
-            ledger_.RecordUnimplemented("syscall." + found->second.name, frame.link_register);
+            ledger_.RecordUnimplemented(outcome.unimplemented_id.empty() ? "syscall." + found->second.name
+                                                                         : std::string(outcome.unimplemented_id),
+                                        frame.link_register);
         }
     }
     if (outcome.progress != SupervisorCallProgress::handled_advanced) {
@@ -379,19 +381,79 @@ void BindAndroidTimeSyscalls(A32SyscallDispatcher& dispatcher, hal::Clock& clock
         const auto nanoseconds = remainder * UINT64_C(1000000000) / frequency;
         return std::pair{seconds, nanoseconds};
     };
-    dispatcher.Implement(263, [&address_space, write32, current](const A32SyscallFrame& frame) {
-        if (frame.arguments[0] != 0 && frame.arguments[0] != 1 && frame.arguments[0] != 7) {
-            return -kEinval;
+    // Simulated device kernel tick rate, shared by COARSE readings and CPU PROF/VIRT resolution.
+    constexpr std::uint64_t kAndroidKernelHz = 250;
+    constexpr std::uint64_t kTickNanos = 1'000'000'000 / kAndroidKernelHz;
+
+    struct ClockKind {
+        bool valid{};
+        bool wall{};
+        bool coarse{};
+        bool cpu{};
+        std::uint64_t resolution{1};
+    };
+
+    const auto classify_clock = [pid = dispatcher.identity.process_id](const A32SyscallFrame& frame) -> ClockKind {
+        const auto id = static_cast<std::int32_t>(frame.arguments[0]);
+        if (id < 0) {
+            const auto encoded = frame.arguments[0];
+            const auto type = encoded & 3U;
+            const auto target = (~encoded) >> 3U;
+            if (type == 3U || (target != 0 && target != pid && target != frame.thread_id)) return {};
+            return {true, false, false, true, type == 2U ? 1U : kTickNanos};
         }
-        const auto [seconds, nanoseconds] = current(frame.number == 78 || frame.arguments[0] == 0);
-        if (seconds > static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max())) {
-            return -kEoverflow;
+        switch (id) {
+        case 0:
+        case 8: return {true, true};
+        case 1:
+        case 4:
+        case 7:
+        case 9: return {true};
+        case 5: return {true, true, true, false, kTickNanos};
+        case 6: return {true, false, true, false, kTickNanos};
+        case 2:
+        case 3: return {true, false, false, true};
+        default: return {};
         }
+    };
+    dispatcher.Implement(
+        263, [&address_space, write32, current, classify_clock](const A32SyscallFrame& frame) -> A32SyscallOutcome {
+            const auto kind = classify_clock(frame);
+            if (!kind.valid) return -kEinval;
+            if (kind.cpu) {
+                A32SyscallOutcome outcome{-kLinuxEnosys};
+                outcome.unimplemented_id = "syscall.clock_gettime.cpu_clock";
+                return outcome;
+            }
+            auto [seconds, nanoseconds] = current(kind.wall);
+            if (seconds > static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max())) {
+                return -kEoverflow;
+            }
+            if (kind.coarse) {
+                const auto elapsed = seconds * 1'000'000'000 + nanoseconds;
+                const auto rounded = elapsed - elapsed % kTickNanos;
+                seconds = rounded / 1'000'000'000;
+                nanoseconds = rounded % 1'000'000'000;
+            }
+            try {
+                const memory::GuestAddress output{frame.arguments[1]};
+                address_space.Validate({output, 8}, memory::AccessType::write, frame.thread_id);
+                write32(output, static_cast<std::uint32_t>(seconds));
+                write32(output.Add(4), static_cast<std::uint32_t>(nanoseconds));
+                return 0;
+            } catch (const memory::MemoryFault&) {
+                return -kEfault;
+            }
+        });
+    dispatcher.Implement(264, [&address_space, write32, classify_clock](const A32SyscallFrame& frame) {
+        const auto kind = classify_clock(frame);
+        if (!kind.valid) return -kEinval;
+        if (frame.arguments[1] == 0) return 0;
         try {
             const memory::GuestAddress output{frame.arguments[1]};
             address_space.Validate({output, 8}, memory::AccessType::write, frame.thread_id);
-            write32(output, static_cast<std::uint32_t>(seconds));
-            write32(output.Add(4), static_cast<std::uint32_t>(nanoseconds));
+            write32(output, 0);
+            write32(output.Add(4), static_cast<std::uint32_t>(kind.resolution));
             return 0;
         } catch (const memory::MemoryFault&) {
             return -kEfault;

@@ -277,6 +277,8 @@ public:
     // Observe the first native worker failure without entering guest code.
     void RethrowAsyncFailure();
     [[nodiscard]] std::vector<base::CapabilityWarningHit> CapabilityWarnings() const;
+    [[nodiscard]] std::vector<base::UnimplementedHit> Unimplemented() const;
+    [[nodiscard]] std::optional<std::vector<base::UnimplementedHit>> TryUnimplemented(std::size_t limit = 128) const;
     [[nodiscard]] std::optional<A32GuestCallResult> TryInvokeRegisteredNative(JniObjectIdentity java_class,
                                                                               std::string_view name,
                                                                               std::string_view descriptor,

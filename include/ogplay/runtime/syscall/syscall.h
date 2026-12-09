@@ -131,6 +131,8 @@ public:
 struct A32SyscallOutcome final {
     std::optional<cpu::A32State> restored_state;
     std::int32_t return_value{};
+    // Optional ledger id for ENOSYS accounting through the dispatcher; must reference static storage.
+    std::string_view unimplemented_id;
     SupervisorCallProgress progress{SupervisorCallProgress::handled_idle};
 
     A32SyscallOutcome() = default;

@@ -485,8 +485,8 @@ note = "进程内虚拟进程：vfork/fork（共享内存，fork 保存父线程
 
 [runtime.syscall]
 status = "complete"
-test = "tests/runtime/syscall_tests.cpp; tests/runtime/syscall_memory_tests.cpp; tests/runtime/syscall_thread_tests.cpp; tests/runtime/syscall_file_io_tests.cpp; tests/runtime/syscall_file_metadata_tests.cpp; tests/runtime/arm_kernel_helpers_tests.cpp; tests/runtime/syscall_process_tests.cpp"
-note = "ARM syscall；未实现 ENOSYS 记账。时钟 0/1/4/7/8/9 分辨率 1 ns，5/6 按 HZ=250 取整并报 4 ms；CPU 仅 getres，gettime ENOSYS 记账，负 id 校验 pid/tid。fcntl 支持 FD/FL/NONBLOCK 与 POSIX 32/64 位记录锁；dup2/dup3/pipe2/cloexec 生效。stdio/日志为 VFS 流端点；虚拟进程见 runtime.virtual_process。pid/uid 与 Java 同源，uname/ugetrlimit 与设备事实、/proc/self/limits 同源。"
+test = "tests/runtime/syscall_tests.cpp; tests/runtime/syscall_memory_tests.cpp; tests/runtime/syscall_thread_tests.cpp; tests/runtime/syscall_file_io_tests.cpp; tests/runtime/syscall_file_metadata_tests.cpp; tests/runtime/arm_kernel_helpers_tests.cpp; tests/runtime/syscall_process_tests.cpp; tests/runtime/android_thread_identity_tests.cpp"
+note = "ARM syscall 未实现 ENOSYS 分支记账；身份/时钟/rlimit/CPU/内存同源。sched/nice/prctl、getres、guest affinity、sysinfo、sendfile 与 chown32 族已接入，clone 继承线程属性。affinity 不改宿主；sysinfo loads=0、procs=活跃线程数。非普通 sendfile 输入 EINVAL，显式非定位 offset ESPIPE；getgroups32/补充组、sched_rr_get_interval、Java comm 与 task proc 文件未实现。"
 
 [runtime.bionic]
 status = "complete"
@@ -511,7 +511,7 @@ note = "ROM SharedPreferencesImpl/EditorImpl 使用同一沙盒 VFS 存储 XML�
 [runtime.syscall_anonymous_mapping]
 status = "partial"
 test = "tests/memory/address_space_tests.cpp; tests/runtime/syscall_memory_tests.cpp; tests/dexvm/file_vfs_tests.cpp#ROM FileChannel maps"
-note = "非固定 mmap2 自顶向下原子选址，支持 MAP_FIXED 与空洞复用；宽域分配及动态模块避开会话固定布局窗口，MAP_FIXED 入窗 ENOMEM 并记账。窗口不提交 backing，窗口内有界 arena 与宿主显式 Map 可用；brk 串行化。Java/native 共用文件映射账本，支持 PRIVATE R/RW、只读 fd 的 SHARED R 与写回文件的 SHARED RW；共享节点变更 EBUSY。文件执行、重叠可写共享、整页超 EOF、MS_INVALIDATE、文件区间 DONTNEED、SIGBUS/mremap 未支持。"
+note = "mmap2 高端原子选址/回退、MAP_FIXED 与保留窗口拒绝；Java/native 共用文件账本及共享回写。mremap 支持匿名私有缩小/增长/MAYMOVE/FIXED，文件/shmem 仅缩小或等长。mlock 族维护 guest 锁页与 RLIMIT_MEMLOCK，覆盖/卸载/搬移同步，锁页增长超限 EAGAIN。MCL_FUTURE、mmap MAP_LOCKED、文件执行/重叠可写共享/整页超 EOF、MS_INVALIDATE、文件 DONTNEED、SIGBUS、零旧长度复制未支持。"
 
 [runtime.syscall_large_file_io]
 status = "complete"
@@ -530,8 +530,8 @@ note = "poll/ppoll、_newselect 与 epoll 共用掩码与等待，覆盖 VFS pip
 
 [runtime.syscall_file_metadata]
 status = "partial"
-test = "tests/runtime/syscall_file_metadata_tests.cpp; tests/runtime/vfs_inotify_tests.cpp; tests/runtime/syscall_inotify_tests.cpp; tests/runtime/android_guest_call_session_tests.cpp#inotify"
-note = "stat64/getdents64/Java Posix 共用 VFS 卷设备号、稳定 inode 与 guest uid/gid/mode/mtime。chdir/fchdir/getcwd 同源；AT_FDCWD 可用，其他 dirfd 相对查找 ENOTSUP。进程内 inotify 支持节点 watch、队列、rename cookie、延迟释放、poll/epoll 与上限 procfs；不监控宿主。fcntl 记录锁已实现（单 guest 进程）；flock(2)/xattr、readlink /proc/self/fd 与 FileObserver native 未实现。"
+test = "tests/runtime/syscall_file_metadata_tests.cpp; tests/runtime/vfs_inotify_tests.cpp; tests/runtime/syscall_inotify_tests.cpp; tests/runtime/android_guest_call_session_tests.cpp#inotify; tests/runtime/vfs_descriptor_table_tests.cpp; tests/dexvm/file_vfs_tests.cpp#ROM Posix umask"
+note = "stat64/getdents64/Java Posix 共用 VFS 身份/mode/mtime/cwd；umask 初值 0077，显式创建 mode 统一应用，Java native 同源。readlink 支持 proc self/exe/cwd/fd；普通别名 EINVAL 记 syscall.readlink.alias。utimes/utimensat 写毫秒 mtime，NOW 同会话墙钟，fd 支持 unlink。atime、fd 重开、S_IFLNK、Java readlink、flock/xattr/FileObserver 未实现；dirfd 相对路径 ENOTSUP。"
 
 [runtime.vfs_directory_ops]
 status = "complete"

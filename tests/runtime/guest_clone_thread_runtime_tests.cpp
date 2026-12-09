@@ -44,10 +44,23 @@ TEST_CASE("ARM clone starts a real host thread at the child return path") {
         [&bus] { return std::make_unique<ogplay::cpu::InterpreterCpu>(bus); }};
     ogplay::runtime::BindAndroidThreadLifecycleSyscalls(dispatcher, lifecycle);
     std::atomic_uint32_t hle_calls{};
+    std::uint64_t first_child = 100;
+    std::uint64_t expected_child = 100;
+    SUBCASE("ordinary child identity") {}
+    SUBCASE("process PID remains reserved for the main thread") {
+        first_child = dispatcher.identity.process_id;
+        expected_child = first_child + 1;
+    }
     ogplay::runtime::GuestCloneThreadRuntime clone_runtime{
-        threads, dispatcher, lifecycle, memory, bus, futex, 100, 16,
-        [&hle_calls](ogplay::cpu::Cpu&,
-                     const ogplay::cpu::RunResult& stopped) {
+        threads,
+        dispatcher,
+        lifecycle,
+        memory,
+        bus,
+        futex,
+        first_child,
+        16,
+        [&hle_calls](ogplay::cpu::Cpu&, const ogplay::cpu::RunResult& stopped) {
             if (stopped.immediate != 2) {
                 return ogplay::runtime::SupervisorCallProgress::not_handled;
             }
@@ -79,19 +92,19 @@ TEST_CASE("ARM clone starts a real host thread at the child return path") {
         parent, dispatcher, lifecycle, bus, futex, 16);
     CHECK(parent_run.reason ==
           ogplay::runtime::GuestThreadRunStop::unhandled_supervisor_call);
-    CHECK(parent.GetState().Register(ogplay::cpu::CoreRegister::r0) == 100);
+    CHECK(parent.GetState().Register(ogplay::cpu::CoreRegister::r0) == expected_child);
 
-    CHECK(clone_runtime.OwnsThread(100));
+    CHECK(clone_runtime.OwnsThread(expected_child));
     CHECK_FALSE(clone_runtime.OwnsThread(41));
     lifecycle.Register(200); // A Java-only thread shares the process lifecycle.
     CHECK_FALSE(clone_runtime.OwnsThread(200));
-    const auto child = clone_runtime.Join(100);
-    CHECK(clone_runtime.OwnsThread(100));
+    const auto child = clone_runtime.Join(expected_child);
+    CHECK(clone_runtime.OwnsThread(expected_child));
     CHECK(child.run.reason ==
           ogplay::runtime::GuestThreadRunStop::guest_exit);
     REQUIRE(child.run.exit.has_value());
     CHECK(child.run.exit->state.exit_code == 7);
-    CHECK(child.thread.cpu_state.ThreadId() == 100);
+    CHECK(child.thread.cpu_state.ThreadId() == expected_child);
     CHECK(child.thread.cpu_state.ThreadPointer() ==
           ogplay::memory::GuestAddress{0x70000000U});
     CHECK(bus.Read32(tid) == 0);

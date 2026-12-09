@@ -209,7 +209,7 @@ TEST_CASE("Java payload protected mappings reject guest mutation including parti
     CHECK(space.Read32(previous) == 91);
     CHECK_FALSE(ledger.Unimplemented().empty());
     target.arguments[3] = 0;
-    CHECK(dispatcher.Dispatch(target) == -kLinuxEnosys);  // general remap still unsupported
+    CHECK(dispatcher.Dispatch(target) == static_cast<std::int32_t>(previous.Value()));  // Equal-length remap.
 }
 
 TEST_CASE("Java payload direct tables and dynarmic share the typed accessor backing") {

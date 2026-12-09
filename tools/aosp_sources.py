@@ -6,9 +6,11 @@ sparse git checkouts at the API's tag) and <root>/api<N>/rom/ for the hash-pinne
 binaries the payload tools consume. <root> is .aosp unless OGPLAY_AOSP_DIR is set.
 Each sync also writes <root>/api<N>/README.md (layout, revisions, notes and the source
 lookup table from the config) so readers of the tree need no other document.
+Kernel references live directly in <root>/linux-<version>/ at a pinned commit.
 
     python3 tools/aosp_sources.py sync [--api 19] [--project frameworks/base]
     python3 tools/aosp_sources.py sync --api 19 --project external/junit
+    python3 tools/aosp_sources.py sync --kernel 3.4
     python3 tools/aosp_sources.py rom [--api 19] [--from DIR]
     python3 tools/aosp_sources.py status [--api 19]
     python3 tools/aosp_sources.py readme [--api 19]
@@ -44,6 +46,10 @@ def rom_dir(api: str | int = DEFAULT_API) -> Path:
     return api_dir(api) / "rom"
 
 
+def kernel_dir(version: str) -> Path:
+    return aosp_root() / f"linux-{version}"
+
+
 def load_config() -> dict:
     return json.loads(CONFIG.read_text(encoding="utf-8"))
 
@@ -61,7 +67,8 @@ def tag_commit(checkout: Path, tag: str) -> str | None:
         return None
 
 
-def sync_project(remote: str, tag: str, base: Path, project: dict) -> None:
+def sync_project(remote: str, tag: str, base: Path, project: dict,
+                 commit: str | None = None) -> None:
     path = project["path"]
     checkout = base / path
     url = remote + project.get("name", "platform/" + path)
@@ -71,7 +78,7 @@ def sync_project(remote: str, tag: str, base: Path, project: dict) -> None:
         print(f"[clone] {path} @ {tag}", flush=True)
         checkout.parent.mkdir(parents=True, exist_ok=True)
         git("clone", "-q", "--depth", "1", "--filter=blob:none", "--sparse", "--branch", tag, url, str(checkout))
-    else:
+    elif commit is None:
         target = tag_commit(checkout, tag)
         if target is None:
             print(f"[fetch] {path} @ {tag}", flush=True)
@@ -79,6 +86,18 @@ def sync_project(remote: str, tag: str, base: Path, project: dict) -> None:
             target = tag_commit(checkout, tag)
         if git("rev-parse", "HEAD", cwd=checkout, capture=True) != target:
             git("checkout", "-q", "--detach", target, cwd=checkout)
+    if commit is not None:
+        # The branch is only a discovery hint; always detach at the manifest pin.
+        branch_head = git("ls-remote", url, f"refs/heads/{tag}", capture=True).split()
+        if not branch_head:
+            raise SystemExit(f"remote branch missing: {url} {tag}")
+        print(f"[branch] {tag} {branch_head[0]}" +
+              (f" differs from pinned {commit}" if branch_head[0] != commit else " matches pin"), flush=True)
+        try:
+            git("cat-file", "-e", f"{commit}^{{commit}}", cwd=checkout)
+        except subprocess.CalledProcessError:
+            git("fetch", "-q", "--depth", "1", "--filter=blob:none", "origin", commit, cwd=checkout)
+        git("checkout", "-q", "--detach", commit, cwd=checkout)
     sparse = project.get("sparse")
     if sparse:
         git("sparse-checkout", "set", "--cone", *sparse, cwd=checkout)
@@ -111,6 +130,29 @@ def write_readme(api: str, entry: dict) -> Path:
     if rom:
         lines += ["", "## ROM", "", f"来源：{rom['source']}。", "",
                   "、".join(f"`rom/{name}`" for name in rom["files"]) + "，SHA-256 见清单。"]
+    base.mkdir(parents=True, exist_ok=True)
+    readme = base / "README.md"
+    readme.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"[ok] {readme}")
+    return readme
+
+
+def write_kernel_readme(version: str, entry: dict) -> Path:
+    base = kernel_dir(version)
+    scope = "、".join(f"`{path}`" for path in entry["sparse"])
+    lines = [f"# Linux {version} 内核参考源码", "",
+             "由 `tools/aosp_sources.py` 按 `tools/aosp_sources.json` 生成，请勿手改；"
+             "修改清单后重新 `sync` 或 `readme`。", "",
+             f"- 仓库：{entry['remote']}{entry['path']}",
+             f"- 分支：`{entry['branch']}`（无 tag）",
+             f"- 钉死 commit：`{entry['commit']}`（同步始终按此提交检出）",
+             f"- 选源理由：{entry['reason']}",
+             "- 目录与内核仓库路径一致，只读参考，行为以本目录为准。",
+             f"- 稀疏范围（cone）：{scope}。",
+             "- cone 模式同时包含各祖先目录下的直接文件（包括 `fs/*.c`、`net/socket.c`）。",
+             "", "## 源码速查", "", "| 主题 | 位置 |", "| --- | --- |"]
+    for topic, paths in entry["index"]:
+        lines.append(f"| {topic} | " + "、".join(f"`{path}`" for path in paths) + " |")
     base.mkdir(parents=True, exist_ok=True)
     readme = base / "README.md"
     readme.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -165,21 +207,28 @@ def selected_apis(config: dict, api: str | None) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
-    sync = sub.add_parser("sync", help="clone or update source projects at the API tag")
-    sync.add_argument("--api")
+    sync = sub.add_parser("sync", help="clone or update source projects at the API tag or kernel commit")
     sync.add_argument("--project", action="append", help="limit to these project paths")
     rom = sub.add_parser("rom", help="verify ROM binaries, optionally importing them from a directory")
     rom.add_argument("--api")
     rom.add_argument("--from", dest="source", type=Path)
     status = sub.add_parser("status", help="show checkout revisions and ROM state")
-    status.add_argument("--api")
-    readme = sub.add_parser("readme", help="regenerate api<N>/README.md without syncing")
-    readme.add_argument("--api")
+    readme = sub.add_parser("readme", help="regenerate reference README.md files without syncing")
+    for command in (sync, status, readme):
+        selection = command.add_mutually_exclusive_group()
+        selection.add_argument("--api")
+        selection.add_argument("--kernel")
     args = parser.parse_args(argv)
 
     config = load_config()
+    kernel = getattr(args, "kernel", None)
+    kernels = config.get("kernels", {})
+    if kernel is not None and kernel not in kernels:
+        parser.error(f"unknown kernel {kernel}; known: {', '.join(kernels)}")
+    if args.command == "sync" and kernel is not None and args.project:
+        parser.error("--project only selects API projects; use --api with --project")
     ok = True
-    for api in selected_apis(config, args.api):
+    for api in ([] if kernel is not None else selected_apis(config, args.api)):
         entry = config["apis"][api]
         if args.command == "sync":
             wanted = set(args.project or [])
@@ -207,6 +256,26 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"  [missing] {project['path']}")
                     ok = False
             ok &= check_rom(api, entry["rom"]["files"], None)
+    if args.command != "rom" and args.api is None:
+        for version in ([kernel] if kernel is not None else kernels):
+            entry = kernels[version]
+            base = kernel_dir(version)
+            if args.command == "sync":
+                project = {"path": ".", "name": entry["path"], "sparse": entry["sparse"]}
+                sync_project(entry["remote"], entry["branch"], base, project, entry["commit"])
+                write_kernel_readme(version, entry)
+            elif args.command == "readme":
+                write_kernel_readme(version, entry)
+            else:
+                print(f"linux-{version}: {entry['commit']} -> {base}")
+                if (base / ".git").exists():
+                    head = git("rev-parse", "HEAD", cwd=base, capture=True)
+                    state = "ok" if head == entry["commit"] else "off-commit"
+                    print(f"  [{state}] {entry['path']} {head}")
+                    ok &= state == "ok"
+                else:
+                    print(f"  [missing] {entry['path']}")
+                    ok = False
     return 0 if ok else 1
 
 

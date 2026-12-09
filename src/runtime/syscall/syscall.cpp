@@ -3,6 +3,7 @@
 
 #include "guest_path_reader.h"
 #include "file_transfer.h"
+#include "ogplay/runtime/common/guest_resource_limits.h"
 #include "poll_syscalls.h"
 #include "inotify_syscalls.h"
 #include <algorithm>
@@ -54,6 +55,7 @@ constexpr std::array kAndroidArmBaseline{
     Declaration{45, "brk", SyscallGroup::memory},
     Declaration{54, "ioctl", SyscallGroup::file},
     Declaration{55, "fcntl", SyscallGroup::file},
+    Declaration{60, "umask", SyscallGroup::file},
     Declaration{67, "sigaction", SyscallGroup::signal},
     Declaration{72, "sigsuspend", SyscallGroup::signal},
     Declaration{73, "sigpending", SyscallGroup::signal},
@@ -61,7 +63,7 @@ constexpr std::array kAndroidArmBaseline{
     Declaration{173, "rt_sigreturn", SyscallGroup::signal},
     Declaration{78, "gettimeofday", SyscallGroup::time},
     Declaration{77, "getrusage", SyscallGroup::process},
-    Declaration{82, "select", SyscallGroup::poll},
+    Declaration{142, "_newselect", SyscallGroup::poll},
     Declaration{83, "symlink", SyscallGroup::file},
     Declaration{85, "readlink", SyscallGroup::file},
     Declaration{86, "uselib", SyscallGroup::process},
@@ -71,7 +73,7 @@ constexpr std::array kAndroidArmBaseline{
     Declaration{63, "dup2", SyscallGroup::file},
     Declaration{64, "getppid", SyscallGroup::process},
     Declaration{94, "fchmod", SyscallGroup::file},
-    Declaration{95, "fchown", SyscallGroup::file},
+    Declaration{207, "fchown32", SyscallGroup::file},
     Declaration{96, "getpriority", SyscallGroup::process},
     Declaration{97, "setpriority", SyscallGroup::process},
     Declaration{99, "statfs", SyscallGroup::file},
@@ -100,6 +102,14 @@ constexpr std::array kAndroidArmBaseline{
     Declaration{151, "munlock", SyscallGroup::memory},
     Declaration{152, "mlockall", SyscallGroup::memory},
     Declaration{153, "munlockall", SyscallGroup::memory},
+    Declaration{154, "sched_setparam", SyscallGroup::thread},
+    Declaration{155, "sched_getparam", SyscallGroup::thread},
+    Declaration{156, "sched_setscheduler", SyscallGroup::thread},
+    Declaration{157, "sched_getscheduler", SyscallGroup::thread},
+    Declaration{159, "sched_get_priority_max", SyscallGroup::thread},
+    Declaration{160, "sched_get_priority_min", SyscallGroup::thread},
+    Declaration{269, "utimes", SyscallGroup::file},
+    Declaration{348, "utimensat", SyscallGroup::file},
     Declaration{158, "sched_yield", SyscallGroup::thread},
     Declaration{162, "nanosleep", SyscallGroup::time},
     Declaration{163, "mremap", SyscallGroup::memory},
@@ -113,7 +123,9 @@ constexpr std::array kAndroidArmBaseline{
     Declaration{179, "rt_sigsuspend", SyscallGroup::signal},
     Declaration{180, "pread64", SyscallGroup::file},
     Declaration{181, "pwrite64", SyscallGroup::file},
-    Declaration{182, "chown", SyscallGroup::file},
+    Declaration{212, "chown32", SyscallGroup::file},
+    Declaration{198, "lchown32", SyscallGroup::file},
+    Declaration{325, "fchownat", SyscallGroup::file},
     Declaration{183, "getcwd", SyscallGroup::file},
     Declaration{184, "capget", SyscallGroup::process},
     Declaration{185, "capset", SyscallGroup::process},
@@ -248,6 +260,8 @@ A32SyscallOutcome A32SyscallDispatcher::DispatchOutcome(const A32SyscallFrame& f
         case 180:  // pread64
         case 4:    // write
         case 181:  // pwrite64
+        case 187:  // sendfile
+        case 239:  // sendfile64
             return value > 0 ? SupervisorCallProgress::handled_advanced : SupervisorCallProgress::handled_idle;
         default: return SupervisorCallProgress::handled_idle;
         }
@@ -274,7 +288,7 @@ A32SyscallOutcome A32SyscallDispatcher::DispatchOutcome(const A32SyscallFrame& f
             });
         }
         outcome = found->second.handler(frame);
-        if (outcome.return_value == -kLinuxEnosys) {
+        if (outcome.return_value == -kLinuxEnosys || !outcome.unimplemented_id.empty()) {
             ledger_.RecordUnimplemented(outcome.unimplemented_id.empty() ? "syscall." + found->second.name
                                                                          : std::string(outcome.unimplemented_id),
                                         frame.link_register);
@@ -380,6 +394,14 @@ void BindAndroidTimeSyscalls(A32SyscallDispatcher& dispatcher, hal::Clock& clock
         const auto remainder = ticks % frequency;
         const auto nanoseconds = remainder * UINT64_C(1000000000) / frequency;
         return std::pair{seconds, nanoseconds};
+    };
+    *dispatcher.uptime_nanos_binding = [current] {
+        const auto [seconds, nanos] = current(false);
+        return seconds * 1'000'000'000 + nanos;
+    };
+    *dispatcher.wall_millis_binding = [current] {
+        const auto [seconds, nanos] = current(true);
+        return static_cast<std::int64_t>(seconds * 1000 + nanos / 1'000'000);
     };
     // Simulated device kernel tick rate, shared by COARSE readings and CPU PROF/VIRT resolution.
     constexpr std::uint64_t kAndroidKernelHz = 250;
@@ -566,12 +588,35 @@ void BindAndroidMemorySyscalls(A32SyscallDispatcher& dispatcher, memory::Address
         std::mutex mapping_mutex;
         std::vector<Mapping> mappings;
         std::uint64_t next_shmem_inode{1};
+        // At most RLIMIT_MEMLOCK/PAGE_SIZE entries. Reserve before any memory mutation.
+        std::vector<std::uint64_t> locked_pages;
+
+        State() { locked_pages.reserve(kGuestResourceLimits[8].soft / 4096U); }
+
+        [[nodiscard]] std::size_t LockedVm() const { return locked_pages.size(); }
+
+        [[nodiscard]] bool Locked(std::uint64_t page) const {
+            return std::ranges::find(locked_pages, page) != locked_pages.end();
+        }
+
+        void Unlock(std::uint64_t begin, std::uint64_t end) {
+            std::erase_if(locked_pages, [&](auto page) { return begin <= page && page < end; });
+        }
+
+        void Lock(std::uint64_t begin, std::uint64_t end, std::uint64_t page_size) {
+            for (auto page = begin; page < end; page += page_size)
+                if (!Locked(page)) locked_pages.push_back(page);
+        }
 
         // Prepare splits before mutating memory so allocation failure is atomic.
         std::vector<Mapping> Without(std::uint64_t begin, std::uint64_t end) const {
+            return Without(mappings, begin, end);
+        }
+
+        static std::vector<Mapping> Without(const std::vector<Mapping>& input, std::uint64_t begin, std::uint64_t end) {
             std::vector<Mapping> result;
-            result.reserve(mappings.size() + 1U);
-            for (const auto& m : mappings) {
+            result.reserve(input.size() + 1U);
+            for (const auto& m : input) {
                 if (m.end <= begin || m.begin >= end)
                     result.push_back(m);
                 else {
@@ -649,6 +694,31 @@ void BindAndroidMemorySyscalls(A32SyscallDispatcher& dispatcher, memory::Address
         return result;
     };
 
+    // Keep mmap2 and mremap on the same ARM placement policy. Each operation
+    // selects and commits under the AddressSpace ledger lock.
+    const auto place_mmap = [](const auto& allocate) {
+        try {
+            return allocate(guest_layout::kMmapArea, memory::MapPlacement::highest);
+        } catch (const std::bad_alloc&) {
+            return allocate(guest_layout::kMmapFallback, memory::MapPlacement::lowest);
+        }
+    };
+    // Caller owns mapping_mutex. Like Linux munmap, holes are harmless.
+    const auto unmap_locked = [&address_space, state](const memory::GuestRange& range) {
+        address_space.RejectProtectedMutation(range, "munmap");
+        auto next = state->Without(range.Start().Value(), range.EndExclusive());
+        const auto mapped = address_space.DescribeMappings();
+        state->WriteBack(address_space, range.Start().Value(), range.EndExclusive());
+        for (const auto& m : mapped) {
+            const auto begin = std::max<std::uint64_t>(m.range.Start().Value(), range.Start().Value());
+            const auto end = std::min(m.range.EndExclusive(), range.EndExclusive());
+            if (begin < end)
+                address_space.Unmap({memory::GuestAddress{static_cast<std::uint32_t>(begin)}, end - begin});
+        }
+        state->mappings.swap(next);
+        state->Unlock(range.Start().Value(), range.EndExclusive());
+    };
+
     auto& mappings = dispatcher.memory_mappings;
     mappings.describe = [state] {
         std::scoped_lock lock(state->mapping_mutex);
@@ -664,8 +734,8 @@ void BindAndroidMemorySyscalls(A32SyscallDispatcher& dispatcher, memory::Address
     };
     mappings.map = [&address_space, state, binding = dispatcher.filesystem_binding,
                     rejected = dispatcher.MappingMutationRecorder(),
-                    window_rejected = dispatcher.ReservedWindowRecorder(), page_size, aligned_size,
-                    protection](const GuestMmapRequest& request) -> std::int64_t {
+                    window_rejected = dispatcher.ReservedWindowRecorder(), page_size, aligned_size, protection,
+                    place_mmap](const GuestMmapRequest& request) -> std::int64_t {
         std::scoped_lock lock(state->mapping_mutex);
         try {
             const auto size = aligned_size(request.size);
@@ -757,18 +827,11 @@ void BindAndroidMemorySyscalls(A32SyscallDispatcher& dispatcher, memory::Address
             next.reserve(next.size() + 1U);
             if (fixed) {
                 address_space.ReplaceAnonymous({memory::GuestAddress{address}, size}, permissions, snapshot);
+                state->Unlock(address, std::uint64_t{address} + size);
             } else {
-                // Linux ARM places mappings downward from mmap_base, so a new mapping normally
-                // ends against an existing one; exhausting that area falls back to a bottom-up search.
-                try {
-                    address = address_space
-                                  .MapAnywhere(guest_layout::kMmapArea, size, permissions, snapshot,
-                                               memory::MapPlacement::highest)
-                                  .Value();
-                } catch (const std::bad_alloc&) {
-                    address =
-                        address_space.MapAnywhere(guest_layout::kMmapFallback, size, permissions, snapshot).Value();
-                }
+                address = place_mmap([&](const memory::GuestRange& bounds, memory::MapPlacement placement) {
+                    return address_space.MapAnywhere(bounds, size, permissions, snapshot, placement).Value();
+                });
             }
             if (shared) shared->address = address;
             if (!anonymous || shmem) next.push_back({address, std::uint64_t{address} + size, shared, std::move(file)});
@@ -794,16 +857,12 @@ void BindAndroidMemorySyscalls(A32SyscallDispatcher& dispatcher, memory::Address
             return -kEnomem;
         }
     };
-    mappings.unmap = [&address_space, state, page_size, aligned_size](memory::GuestAddress address,
-                                                                      std::uint32_t count) {
+    mappings.unmap = [state, page_size, aligned_size, unmap_locked](memory::GuestAddress address, std::uint32_t count) {
         std::scoped_lock lock(state->mapping_mutex);
         try {
             if (!address.IsAligned(page_size)) return -kEinval;
             const memory::GuestRange range{address, aligned_size(count)};
-            state->WriteBack(address_space, range.Start().Value(), range.EndExclusive());
-            auto next = state->Without(address.Value(), range.EndExclusive());
-            address_space.Unmap(range);
-            state->mappings.swap(next);
+            unmap_locked(range);
             return 0;
         } catch (const VfsError& error) {
             return -error.ErrorNumber();
@@ -876,22 +935,212 @@ void BindAndroidMemorySyscalls(A32SyscallDispatcher& dispatcher, memory::Address
                 return -kEinval;
             }
         });
-    // General mremap remains unimplemented. Inspect both old and FIXED target
-    // before returning ENOSYS so protected mappings cannot bypass owner policy.
-    dispatcher.Implement(163, [&address_space, aligned_size](const A32SyscallFrame& frame) {
-        try {
-            address_space.RejectProtectedMutation(
-                {memory::GuestAddress{frame.arguments[0]}, aligned_size(frame.arguments[1])}, "mremap");
-            if ((frame.arguments[3] & 2U) != 0)
-                address_space.RejectProtectedMutation(
-                    {memory::GuestAddress{frame.arguments[4]}, aligned_size(frame.arguments[2])}, "mremap");
-            return -kLinuxEnosys;
-        } catch (const memory::ProtectedMappingError&) {
-            return -kEperm;
-        } catch (const std::exception&) {
-            return -kEinval;
+    for (const auto number : {150U, 151U}) {
+        dispatcher.Implement(number, [&address_space, state, page_size](const A32SyscallFrame& frame) {
+            std::scoped_lock lock(state->mapping_mutex);
+            const auto start = std::uint64_t{frame.arguments[0]} & ~(page_size - 1U);
+            // ARM unsigned long arithmetic wraps before PAGE_ALIGN, as in mm/mlock.c.
+            const auto length =
+                static_cast<std::uint32_t>((std::uint64_t{static_cast<std::uint32_t>(
+                                                frame.arguments[1] + (frame.arguments[0] & (page_size - 1U)))} +
+                                            page_size - 1U) &
+                                           ~(page_size - 1U));
+            const bool on = frame.number == 150;
+            if (on && length / page_size + state->LockedVm() > kGuestResourceLimits[8].soft / page_size) return -12;
+            const auto end = start + length;
+            if (end >= memory::kGuestAddressSpaceSize && length != 0) return -22;
+            for (auto page = start; page < end; page += page_size) {
+                try {
+                    address_space.ValidateMapped({memory::GuestAddress{static_cast<std::uint32_t>(page)}, page_size},
+                                                 frame.thread_id);
+                } catch (const memory::MemoryFault&) {
+                    return -12;  // Earlier VMA changes survive a hole, as in do_mlock.
+                }
+                if (on)
+                    state->Lock(page, page + page_size, page_size);
+                else
+                    state->Unlock(page, page + page_size);
+            }
+            return 0;
+        });
+    }
+    dispatcher.Implement(152, [&address_space, state, page_size](const A32SyscallFrame& frame) -> A32SyscallOutcome {
+        const auto flags = frame.arguments[0];
+        if (!flags || (flags & ~3U)) return -22;
+        std::scoped_lock lock(state->mapping_mutex);
+        const auto mapped = address_space.DescribeMappings();
+        std::uint64_t total_vm{};
+        for (const auto& m : mapped)
+            total_vm += m.range.Size() / page_size;
+        if ((flags & 1U) && total_vm > kGuestResourceLimits[8].soft / page_size) return -12;
+        if (flags & 2U) {
+            A32SyscallOutcome outcome{-kLinuxEnosys};
+            outcome.unimplemented_id = "syscall.mlockall.future";
+            return outcome;
         }
+        for (const auto& m : mapped)
+            state->Lock(m.range.Start().Value(), m.range.EndExclusive(), page_size);
+        return 0;
     });
+    dispatcher.Implement(153, [state](const A32SyscallFrame&) {
+        std::scoped_lock lock(state->mapping_mutex);
+        state->locked_pages.clear();
+        return 0;
+    });
+    dispatcher.Implement(
+        163,
+        [&address_space, state, page_size, place_mmap, unmap_locked,
+         window_rejected = dispatcher.ReservedWindowRecorder()](const A32SyscallFrame& frame) -> A32SyscallOutcome {
+            std::scoped_lock lock(state->mapping_mutex);
+            const auto& a = frame.arguments;
+            const memory::GuestAddress address{a[0]};
+            const bool fixed = (a[3] & 2U) != 0;
+            // Linux 3.4 PAGE_ALIGN operates on ARM unsigned long (32 bits).
+            const auto align = [page_size](std::uint32_t length) {
+                return static_cast<std::uint32_t>((std::uint64_t{length} + page_size - 1U) & ~(page_size - 1U));
+            };
+            const auto old_size = align(a[1]);
+            const auto new_size = align(a[2]);
+            const auto unsupported = [](std::string_view id) {
+                A32SyscallOutcome outcome{-kLinuxEnosys};
+                outcome.unimplemented_id = id;
+                return outcome;
+            };
+            try {
+                if ((a[3] & ~3U) != 0 || !address.IsAligned(page_size) || new_size == 0 || (fixed && (a[3] & 1U) == 0))
+                    return -kEinval;
+                // Preserve provider policy even for the shrink/equal fast path.
+                if (old_size != 0)
+                    address_space.RejectProtectedMutation(
+                        {address, std::min<std::uint64_t>(old_size, memory::kGuestAddressSpaceSize - a[0])}, "mremap");
+                std::optional<memory::GuestRange> target;
+                if (fixed) {
+                    if (a[4] % page_size != 0 || std::uint64_t{a[4]} + new_size > memory::kGuestAddressSpaceSize)
+                        return -kEinval;
+                    target.emplace(memory::GuestAddress{a[4]}, new_size);
+                    address_space.RejectProtectedMutation(*target, "mremap");
+                    if ((std::uint64_t{a[4]} <= a[0] && target->EndExclusive() > a[0]) ||
+                        (a[0] <= a[4] && std::uint64_t{a[0]} + old_size > a[4]))
+                        return -kEinval;
+                    if (target->Overlaps(memory::LowAddressGuard())) return -kEperm;
+                    if (address_space.OverlapsReservedWindow(*target)) {
+                        window_rejected();
+                        return -kEnomem;
+                    }
+                }
+                if (old_size == 0) return unsupported("syscall.mremap.duplicate");
+                if (!fixed && old_size >= new_size) {
+                    if (old_size != new_size) unmap_locked({address.Add(new_size), old_size - new_size});
+                    return std::bit_cast<std::int32_t>(a[0]);
+                }
+
+                // Approximate a VMA by equal page protection and mapping identity.
+                const auto mapped = address_space.DescribeMappings();
+                auto vma = std::ranges::find_if(mapped, [&](const auto& m) { return m.range.Contains(address); });
+                if (vma == mapped.end()) return -14;
+                auto vma_end = vma->range.EndExclusive();
+                const bool locked = state->Locked(a[0]);
+                // mlock splits VMAs at every change of VM_LOCKED.
+                if (locked) {
+                    auto end = std::uint64_t{a[0]} + page_size;
+                    while (end < vma_end && state->Locked(end))
+                        end += page_size;
+                    vma_end = std::min(vma_end, end);
+                } else {
+                    for (const auto page : state->locked_pages)
+                        if (page > a[0]) vma_end = std::min(vma_end, page);
+                }
+                const State::Mapping* source_record = nullptr;
+                for (const auto& m : state->mappings) {
+                    if (m.begin <= a[0] && a[0] < m.end) {
+                        source_record = &m;
+                        vma_end = std::min(vma_end, m.end);
+                        break;
+                    }
+                    if (m.begin > a[0]) vma_end = std::min(vma_end, m.begin);
+                }
+                const auto copied_size = fixed ? std::min(old_size, new_size) : old_size;
+                if (copied_size > vma_end - a[0]) return -14;
+                if (source_record && new_size > old_size) {
+                    const auto pgoff = (source_record->file.offset + a[0] - source_record->begin) / page_size;
+                    if (pgoff + new_size / page_size > UINT32_MAX) return -kEinval;
+                }
+                if (locked && new_size > old_size) {
+                    auto locked_vm = state->LockedVm();
+                    // Linux mremap_to drops target VMAs before vma_to_resize. Account
+                    // for that release while preserving our atomic validation policy.
+                    if (target)
+                        for (const auto page : state->locked_pages)
+                            if (target->Start().Value() <= page && page < target->EndExclusive()) --locked_vm;
+                    if (locked_vm + (new_size - old_size) / page_size > kGuestResourceLimits[8].soft / page_size)
+                        return -11;
+                }
+                if (source_record)
+                    return unsupported(source_record->Shmem() ? "syscall.mremap.shmem" : "syscall.mremap.file");
+                if (!fixed && std::uint64_t{a[0]} + old_size == vma_end &&
+                    std::uint64_t{a[0]} + new_size <= memory::kGuestAddressSpaceSize) {
+                    const memory::GuestRange growth{address.Add(old_size), new_size - old_size};
+                    if (!address_space.OverlapsReservedWindow(growth)) {
+                        try {
+                            address_space.Map(growth, vma->protection);
+                            if (locked) state->Lock(growth.Start().Value(), growth.EndExclusive(), page_size);
+                            return std::bit_cast<std::int32_t>(a[0]);
+                        } catch (const std::logic_error&) {
+                            // Occupied growth pages: try MAYMOVE below.
+                        }
+                    }
+                }
+                if (!fixed && (a[3] & 1U) == 0) return -kEnomem;
+                const memory::GuestRange source{address, copied_size};
+                memory::GuestAddress relocated;
+                if (fixed) {
+                    // Prepare target/tail metadata and write-back before the atomic
+                    // relocation. Linux destroys the target before source validation;
+                    // OGPlay intentionally keeps it intact on validation failure.
+                    auto next = state->Without(target->Start().Value(), target->EndExclusive());
+                    const auto tail_begin = std::uint64_t{a[0]} + copied_size;
+                    const auto old_end = std::uint64_t{a[0]} + old_size;
+                    if (old_end > memory::kGuestAddressSpaceSize) return -kEinval;
+                    std::vector<memory::GuestRange> tail;
+                    if (tail_begin < old_end) {
+                        next = State::Without(next, tail_begin, old_end);
+                        for (const auto& m : mapped) {
+                            const auto begin = std::max<std::uint64_t>(tail_begin, m.range.Start().Value());
+                            const auto end = std::min(old_end, m.range.EndExclusive());
+                            if (begin < end)
+                                tail.emplace_back(memory::GuestAddress{static_cast<std::uint32_t>(begin)}, end - begin);
+                        }
+                        state->WriteBack(address_space, tail_begin, old_end);
+                    }
+                    state->WriteBack(address_space, target->Start().Value(), target->EndExclusive());
+                    relocated = address_space.RelocateAnonymous(source, *target, new_size, vma->protection);
+                    for (const auto& range : tail)
+                        address_space.Unmap(range);
+                    state->mappings.swap(next);
+                    state->Unlock(target->Start().Value(), target->EndExclusive());
+                    state->Unlock(tail_begin, old_end);
+                } else {
+                    relocated = place_mmap([&](const memory::GuestRange& bounds, memory::MapPlacement placement) {
+                        return address_space.RelocateAnonymous(source, bounds, new_size, vma->protection, placement);
+                    });
+                }
+                state->Unlock(a[0], std::uint64_t{a[0]} + copied_size);
+                if (locked) state->Lock(relocated.Value(), std::uint64_t{relocated.Value()} + new_size, page_size);
+                return std::bit_cast<std::int32_t>(relocated.Value());
+            } catch (const memory::ProtectedMappingError&) {
+                return -kEperm;
+            } catch (const memory::MemoryFault&) {
+                return -14;
+            } catch (const VfsError& error) {
+                return -error.ErrorNumber();
+            } catch (const std::invalid_argument&) {
+                return -kEinval;
+            } catch (const std::overflow_error&) {
+                return -kEinval;
+            } catch (const std::exception&) {
+                return -kEnomem;
+            }
+        });
     dispatcher.Implement(220, [&address_space, state, page_size, aligned_size](const A32SyscallFrame& frame) {
         constexpr std::uint32_t kMadvDontneed = 4;
         const auto supported_advice = [](const std::uint32_t advice) {
@@ -907,6 +1156,9 @@ void BindAndroidMemorySyscalls(A32SyscallDispatcher& dispatcher, memory::Address
             // Linux refills discarded file pages from the file, never zero;
             // snapshot mappings keep no source to refill from.
             const auto end = std::uint64_t{frame.arguments[0]} + size;
+            if (frame.arguments[2] == kMadvDontneed)
+                for (const auto page : state->locked_pages)
+                    if (frame.arguments[0] <= page && page < end) return -kEinval;
             if (frame.arguments[2] == kMadvDontneed)
                 for (const auto& m : state->mappings)
                     if (m.begin < end && frame.arguments[0] < m.end && !m.Shmem()) return -kLinuxEnosys;
@@ -941,7 +1193,7 @@ void BindAndroidMemorySyscalls(A32SyscallDispatcher& dispatcher, memory::Address
         }
     });
     dispatcher.Implement(45, [&address_space, state, page_size](const A32SyscallFrame& frame) {
-        std::scoped_lock lock(state->break_mutex);
+        std::scoped_lock lock(state->break_mutex, state->mapping_mutex);
         const auto requested = frame.arguments[0];
         if (requested == 0) {
             return std::bit_cast<std::int32_t>(state->current_break);
@@ -958,6 +1210,7 @@ void BindAndroidMemorySyscalls(A32SyscallDispatcher& dispatcher, memory::Address
                                   memory::PageProtection::read | memory::PageProtection::write);
             } else if (new_page < old_page) {
                 address_space.Unmap({memory::GuestAddress{static_cast<std::uint32_t>(new_page)}, old_page - new_page});
+                state->Unlock(new_page, old_page);
             }
             state->current_break = requested;
         } catch (const std::exception&) {
@@ -1058,6 +1311,39 @@ void BindAndroidFileSyscalls(A32SyscallDispatcher& dispatcher, VirtualFileSystem
     constexpr std::int32_t kEinval = 22;
     constexpr std::int32_t kEoverflow = 75;
     constexpr std::int32_t kEnotsup = 95;
+    for (const auto number : {187U, 239U}) {
+        dispatcher.Implement(number, [&vfs, &address_space](const A32SyscallFrame& frame) -> A32SyscallOutcome {
+            try {
+                const auto out_fd = std::bit_cast<std::int32_t>(frame.arguments[0]);
+                const auto in_fd = std::bit_cast<std::int32_t>(frame.arguments[1]);
+                const memory::GuestAddress offset{frame.arguments[2]};
+                const bool explicit_offset = offset.Value() != 0;
+                const bool wide = frame.number == 239;
+                std::int64_t pos{};
+                if (explicit_offset) {
+                    if (wide)
+                        pos = std::bit_cast<std::int64_t>(address_space.Read64(offset, frame.thread_id));
+                    else
+                        pos = std::bit_cast<std::int32_t>(address_space.Read32(offset, frame.thread_id));
+                }
+                const auto result =
+                    syscall_detail::SendFile(vfs, out_fd, in_fd, pos, explicit_offset, frame.arguments[3],
+                                             explicit_offset && !wide ? INT32_MAX : INT64_MAX);
+                // Both wrappers write back even when do_sendfile returned an error.
+                if (explicit_offset) {
+                    if (wide)
+                        address_space.Write64(offset, std::bit_cast<std::uint64_t>(pos), frame.thread_id);
+                    else
+                        address_space.Write32(offset, static_cast<std::uint32_t>(pos), frame.thread_id);
+                }
+                return result;
+            } catch (const memory::MemoryFault&) {
+                return -14;
+            } catch (const std::overflow_error&) {
+                return -14;
+            }
+        });
+    }
     const auto read_path = [&address_space](const std::uint32_t raw_address) {
         return syscall_detail::ReadGuestPath(address_space, raw_address);
     };
@@ -1141,11 +1427,12 @@ void BindAndroidFileSyscalls(A32SyscallDispatcher& dispatcher, VirtualFileSystem
         }
         return DiagnosticEndpoint{endpoint->name, stream, status.read, status.write};
     };
-    const auto open = [&vfs, read_path, options, io_sink, make_endpoint](const std::uint32_t path,
-                                                                         const std::uint32_t flags) {
+    const auto open = [&vfs, read_path, options, io_sink,
+                       make_endpoint](const std::uint32_t path, const std::uint32_t flags, const std::uint32_t mode) {
         try {
             const auto guest_path = read_path(path);
-            const auto open_options = options(flags);
+            auto open_options = options(flags);
+            open_options.creation_mode = mode;
             if (io_sink && guest_path.starts_with("/dev/log/") && open_options.write) {
                 return vfs.OpenStreamEndpoint(
                     make_endpoint(guest_path, GuestIoStream::android_log, open_options.read, true),
@@ -1168,8 +1455,9 @@ void BindAndroidFileSyscalls(A32SyscallDispatcher& dispatcher, VirtualFileSystem
             return -error.ErrorNumber();
         }
     };
-    dispatcher.Implement(5,
-                         [open](const A32SyscallFrame& frame) { return open(frame.arguments[0], frame.arguments[1]); });
+    dispatcher.Implement(5, [open](const A32SyscallFrame& frame) {
+        return open(frame.arguments[0], frame.arguments[1], frame.arguments[2]);
+    });
     dispatcher.Implement(322, [open, read_path](const A32SyscallFrame& frame) {
         try {
             const auto path = read_path(frame.arguments[1]);
@@ -1178,6 +1466,7 @@ void BindAndroidFileSyscalls(A32SyscallDispatcher& dispatcher, VirtualFileSystem
                 return -kEnotsup;
             }
             if (!absolute) return -kEnotsup;
+
         } catch (const memory::MemoryFault&) {
             return -kEfault;
         } catch (const std::overflow_error&) {
@@ -1185,7 +1474,7 @@ void BindAndroidFileSyscalls(A32SyscallDispatcher& dispatcher, VirtualFileSystem
         } catch (const VfsError& error) {
             return -error.ErrorNumber();
         }
-        return open(frame.arguments[1], frame.arguments[2]);
+        return open(frame.arguments[1], frame.arguments[2], frame.arguments[3]);
     });
     dispatcher.Implement(3, [&vfs, &address_space, diagnostic](const A32SyscallFrame& frame) {
         if (const auto found = diagnostic(std::bit_cast<std::int32_t>(frame.arguments[0]))) {

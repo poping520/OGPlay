@@ -135,6 +135,14 @@ JNI 一致性：`python3 tools/conformance/jni_tests.py --coverage --check-basel
 build/release/ogplay_tests -tc="*survey*,*DVM-103*,*DVM-254*,*BootDex*,*boot dex*,*PointerCoords*"
 ```
 
+BootDex 配方扩充：核对依赖/native/overlay 冲突，`build_bootdex.py build`/`check`，按需复用已有链接或
+加载检查。出现新 native、未满足依赖或行为适配才升级为代码开发；不为类数变化重写测试。已有硬编码
+检查确需更新时只做必要维护，不在小任务中重构测试框架。
+
+解释器后端：`ogplay_tests` 中按后端参数化的用例经 `ogplay::test::InterpreterBackends()`
+（`tests/interpreter_backends.h`）默认只跑 threaded，Probe/JNI/Dalvik 一致性 runner 默认也只跑 threaded。
+switch 或双后端（`OGPLAY_TEST_BACKENDS=all`、`--backend switch`、`--interpreter switch`）仅在用户明确要求时运行。
+
 ## dexasm 夹具与 AOSP 源码对照
 
 `tools/dexasm.py` 接受受限文本 IR，输出确定性的 DEX 035；不承诺 smali 兼容。

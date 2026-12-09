@@ -161,6 +161,9 @@ Android API 的详细行为以 [dexvm_android](dexvm_android/MODULE.md)为准；
   共用像素，活跃锁期间拒绝 Canvas 访问该 Bitmap。解码与密度缩放由
   [raster](../raster/MODULE.md) 执行，资源选择、流关闭与密度发布由 ROM 执行。
   低位格式/预乘 alpha 的量化及调用者无同步并发写不等于完整 Skia 验收。
+- owner 把 GuestCpuEnvironment 核数与 GuestMemorySnapshot 注入 syscall 的事实 binding；
+  affinity 与 /proc、/sys 核数同源，sysinfo 与 /proc/meminfo 内存同源；独立 runner 缺注入时
+  对应 syscall 明确 ENOSYS。uptime 沿已有时间 binding。
 - /proc/meminfo 是进程创建时的只读 GuestMemorySnapshot，来自受检 GuestProcFacts：默认
   总量 1 GiB、free=total/2、Cached 缺省 total/4，cached/buffers 可显式注入，Swap 为 0。
   free+cached+buffers 不超过 total；与已有 meminfo 内容冲突时拒绝启动。Java/JNI
@@ -513,3 +516,6 @@ BootDex 装配校验启动类路径的 ZIP/DEX 来源，API19 资源由封存归
 Class.getDex 的 buffer 工厂复用 process GuestMemoryAccess 的 direct arena：拷贝一次完整 DEX，
 经 JNI 同用的 ROM DirectByteBuffer(long,int) 构造器建立 ByteBuffer 后设只读视图，再经 AddressSpace.Protect 保护页；地址不移动，
 映像随 process/VM teardown 退役，缓存与 GC 根归 ReflectionRuntime。不另设 DEX 内存分配器。
+
+Java Posix 的显式 open/mkdir mode 与 umask 通过 DexVmIoVfsAdapter 交给同一 VFS；
+Process 优先级经进程 ThreadState 访问 syscall 生命周期唯一状态，bridge 不保存 nice 副本。

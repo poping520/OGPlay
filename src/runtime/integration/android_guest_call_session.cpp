@@ -884,6 +884,7 @@ public:
 
         process_memory_ = InitializeApi19GuestProcess(address_space_, memory_bus_, loaded_.link_namespace,
                                                       {kRootThreadId, "ogplay-profile", initial_environment_.get()});
+        lifecycle_.SetInitialComm(kGuestApplicationName);
         lifecycle_.Register(kRootThreadId, process_memory_.thread_pointer);
         direct_memory_access_ = {
             [this](const std::uint32_t size) {
@@ -1049,6 +1050,8 @@ public:
     }
 
     VirtualProcessKernel& VirtualProcesses() noexcept { return *virtual_processes_; }
+
+    GuestThreadLifecycle& ThreadState() noexcept { return lifecycle_; }
 
     void PublishSystemProperties(const std::span<const std::pair<std::string, std::string>> properties) {
         if (process_memory_.property_area.Value() == 0U) return;  // no native process image
@@ -1370,7 +1373,10 @@ public:
             memory_bus_.Write32(thread_info_address.Add(20), static_cast<std::uint32_t>(page_size), thread_id);
             memory_bus_.Write32(thread_info_address.Add(32), tid32, thread_id);
             memory_bus_.Write32(thread_info_address.Add(60), tls_address.Value(), thread_id);
-            lifecycle_.Register(thread_id, context->tls->thread_pointer);
+            if (IsGuestThreadLive(thread_id))
+                lifecycle_.SetThreadPointer(thread_id, context->tls->thread_pointer);
+            else
+                lifecycle_.Register(thread_id, context->tls->thread_pointer);
             lifecycle_registered = true;
             if (attach_jni) {
                 const auto attached = java_vm_.AttachCurrentThread(thread_id, kJniVersion1_6);
@@ -2276,6 +2282,8 @@ public:
                 if (native_sleep_observer_) native_sleep_observer_(slept);
             },
             wall_epoch_millis_);
+        *dispatcher_.cpu_count_binding = cpu_environment_.Config().cores;
+        *dispatcher_.memory_facts_binding = memory_snapshot_;
         BindAndroidMemorySyscalls(dispatcher_, address_space_);
         const auto cleanup_wait_limit = [this](std::uint64_t thread) -> std::optional<std::chrono::nanoseconds> {
             if (thread != kRootThreadId || std::this_thread::get_id() != owner_thread_ || cleanup_depth_ == 0U)
@@ -2310,7 +2318,7 @@ public:
             .application_pid = static_cast<std::int32_t>(dispatcher_.identity.process_id),
             .application_parent_pid = kGuestParentProcessId,
             .application_uid = dispatcher_.identity.user_id,
-            .application_name = "app_process",
+            .application_name = std::string(kGuestApplicationName),
             .application_memory =
                 [this] {
                     VirtualProcessMemory memory;
@@ -3475,6 +3483,10 @@ VirtualFileSystem* AndroidGuestProcess::Filesystem() noexcept {
 
 net::GuestNetworkStack* AndroidGuestProcess::Network() noexcept {
     return impl_->Network();
+}
+
+GuestThreadLifecycle& AndroidGuestProcess::ThreadState() noexcept {
+    return impl_->ThreadState();
 }
 
 VirtualProcessKernel& AndroidGuestProcess::VirtualProcesses() noexcept {

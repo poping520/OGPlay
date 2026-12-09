@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ogplay/runtime/common/api19_identity.h"
+#include "ogplay/runtime/common/guest_memory_facts.h"
 #include "ogplay/runtime/common/guest_memory_mappings.h"
 
 #include <array>
@@ -131,7 +132,8 @@ public:
 struct A32SyscallOutcome final {
     std::optional<cpu::A32State> restored_state;
     std::int32_t return_value{};
-    // Optional ledger id for ENOSYS accounting through the dispatcher; must reference static storage.
+    // Optional ledger id, also used for observable partial semantics with another errno.
+    // Must reference static storage; an empty id lets ENOSYS use the syscall name.
     std::string_view unimplemented_id;
     SupervisorCallProgress progress{SupervisorCallProgress::handled_idle};
 
@@ -174,12 +176,21 @@ public:
     // Shared indirection keeps bound handlers valid if the dispatcher is moved.
     std::shared_ptr<GuestSignalBinding> signal_binding{std::make_shared<GuestSignalBinding>()};
     AndroidProcessIdentity identity;
+    std::shared_ptr<GuestThreadLifecycle*> thread_state_binding{std::make_shared<GuestThreadLifecycle*>(nullptr)};
+    std::shared_ptr<std::function<std::int64_t()>> wall_millis_binding{
+        std::make_shared<std::function<std::int64_t()>>()};
     std::shared_ptr<VirtualFileSystem*> filesystem_binding{std::make_shared<VirtualFileSystem*>(nullptr)};
     // Descriptor table of the (virtual) process a guest thread currently
     // runs as. Every dispatch binds it for the handler, together with an
     // interruption predicate for blocking pipe IO. Unset: the application.
     using DescriptorTableResolver = std::function<VfsDescriptorTableId(std::uint64_t thread_id)>;
     std::shared_ptr<DescriptorTableResolver> descriptor_table_binding{std::make_shared<DescriptorTableResolver>()};
+    // Immutable device facts supplied by the process owner; absent in standalone runners.
+    std::shared_ptr<std::optional<std::uint32_t>> cpu_count_binding{std::make_shared<std::optional<std::uint32_t>>()};
+    std::shared_ptr<std::optional<GuestMemorySnapshot>> memory_facts_binding{
+        std::make_shared<std::optional<GuestMemorySnapshot>>()};
+    std::shared_ptr<std::function<std::uint64_t()>> uptime_nanos_binding{
+        std::make_shared<std::function<std::uint64_t()>>()};
     GuestMemoryMappings memory_mappings;
     [[nodiscard]] std::function<void()> MappingMutationRecorder() const;
     // A guest MAP_FIXED request that intersects an owner's reserved window.

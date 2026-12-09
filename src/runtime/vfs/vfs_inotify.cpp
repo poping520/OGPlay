@@ -116,6 +116,8 @@ public:
 
     std::optional<std::uint32_t> StatMode() const override { return 0600; }
 
+    std::string_view ProcLinkName() const override { return "inotify"; }
+
     void OnLastClose() noexcept override {
         std::scoped_lock lock(hub_->mutex);
         if (closed_) return;

@@ -1,6 +1,9 @@
 #pragma once
 
 #include <cstdint>
+#include <array>
+#include <functional>
+#include <string_view>
 #include <memory>
 #include <stdexcept>
 #include <vector>
@@ -36,6 +39,17 @@ struct GuestThreadExitRequest final {
     bool operator==(const GuestThreadExitRequest&) const = default;
 };
 
+struct GuestThreadAttributes final {
+    std::int32_t policy{};
+    std::int32_t rt_priority{};
+    bool reset_on_fork{};
+    std::int32_t nice{};
+    std::uint32_t cpus_allowed{UINT32_MAX};  // Projected onto the injected device active mask.
+    std::array<char, 16> comm{};
+    std::uint32_t parent_death_signal{};
+    bool operator==(const GuestThreadAttributes&) const = default;
+};
+
 struct GuestThreadRuntimeState final {
     std::uint64_t thread_id{};
     memory::GuestAddress thread_pointer{0};
@@ -43,6 +57,7 @@ struct GuestThreadRuntimeState final {
     std::int32_t exit_code{};
     GuestThreadStatus status{GuestThreadStatus::running};
     GuestThreadExitRequest exit_request{};
+    GuestThreadAttributes attributes{};
 
     bool operator==(const GuestThreadRuntimeState&) const = default;
 };
@@ -81,6 +96,10 @@ public:
                        std::uint64_t child_thread_id,
                        memory::GuestAddress thread_pointer,
                        memory::GuestAddress clear_child_tid);
+    // Updates are serialized with lifecycle transitions and reject non-running TIDs.
+    void UpdateAttributes(std::uint64_t thread_id, const std::function<void(GuestThreadAttributes&)>& update);
+    void SetInitialComm(std::string_view application_name);
+    void SetProcessComm(std::uint64_t thread_id, std::string_view application_name);
     void SetThreadPointer(std::uint64_t thread_id,
                           memory::GuestAddress thread_pointer);
     void SetClearChildTid(std::uint64_t thread_id,

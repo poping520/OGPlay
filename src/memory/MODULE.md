@@ -19,6 +19,13 @@
   低端取最低空闲段，`MapPlacement::highest` 从高端取最高空闲段；两者均
   跳过低地址 guard 和全部已映射页（包括 PROT_NONE），无连续空间抛 bad_alloc。
   复用 Map 的清零、宿主 backing、direct-page-table 与映射世代发布；失败不占 guest 页。
+  `RelocateAnonymous(source,destination,new_size,growth_protection,placement)` 在同一账本锁内校验
+  源区全部已映射及源/目标不与 protected owner 重叠，准备宿主 backing 后忽略 guest 权限拷贝
+  min(old,new) 字节并补零，逐页保留源权限、增长页使用指定权限，原子发布目标并卸载源区。
+  destination 与源区必须不相交；无 placement 时精确替换目标页及空洞，有 placement 时在 bounds
+  内复用 MapAnywhere 的保留窗口与高/低端空闲选址。校验或 backing 失败不改变两区字节、权限、
+  直接页表及世代；成功更新两张直接页表和世代，在锁外通知源、目标两个范围。只拷贝 guest 字节，
+  不重映射宿主页；提交后的宿主 backing 回收失败仅保留空闲 backing，不把成功搬移报告为失败。
   `ReserveWindow` 登记页对齐、互不重叠的保留窗口，仅为选址策略：bounds 未完全包含于某个
   窗口时，MapAnywhere/MapProtectedAnywhere 跳过该窗口全部页；bounds 完全在窗口内时
   照常分配。显式 Map 的重叠检查不变。登记不提交 backing、不发布映射世代，不进入
@@ -38,7 +45,7 @@
 - `MemoryFault`：携带 guest 地址、访问类型、失败原因和 guest 线程 ID。
 - `MemoryBus`：CPU 只依赖的 8/16/32/64 位小端数据访存及 16/32 位取指接口。
 - `AddressSpace/MemoryBus::ObserveMappingChanges`：显式范围通知；Map、Protect、Unmap、
-  匿名替换、first-fit 映射成功后发布，快照恢复发布完整地址空间。失败校验和普通写入不发布。
+  匿名替换、搬移、first-fit 映射成功后发布，快照恢复发布完整地址空间。失败校验和普通写入不发布。
   回调在账本锁外、变更返回前执行；订阅退役与正在执行的回调串行化，回调不得重入映射变更或订阅管理。
   mutable bus 必须转发，固定映射 bus 可不订阅；内存层不依赖 CPU 或 syscall。
 - `AddressSpace/MemoryBus::CompareExchange8/16/32/64`：自然对齐、小端的强原子比较交换；

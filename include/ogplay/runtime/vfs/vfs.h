@@ -111,6 +111,7 @@ struct VfsOpenOptions final {
     bool exclusive{};
     // Host callers that must not materialize a whole backing use this with read-only open.
     bool require_positioned_read{};
+    std::optional<std::uint32_t> creation_mode{};
 };
 
 // Immutable open-description flags, excluding creation and descriptor flags.
@@ -181,6 +182,7 @@ enum class VfsSeekWhence : std::uint8_t { begin, current, end };
 struct VfsFileMetadata final {
     std::optional<std::uint32_t> permissions;
     std::int64_t modified_millis{};
+    std::optional<std::uint32_t> group_id;
 };
 
 struct VfsFileInfo final {
@@ -275,6 +277,8 @@ public:
 
     // Complete st_mode override; absent preserves the existing socket metadata.
     [[nodiscard]] virtual std::optional<std::uint32_t> StatMode() const { return std::nullopt; }
+
+    virtual std::string_view ProcLinkName() const { return {}; }
     virtual void OnLastClose() noexcept {}
 };
 
@@ -394,6 +398,18 @@ public:
     [[nodiscard]] std::string FileSpelling(std::string_view path) const;
     void SetApplicationOwner(std::string_view data_root, std::uint32_t uid);
     void SetLastModified(std::string_view path, std::int64_t millis);
+    // Timestamp syscalls: explicit times require ownership; null mtime preserves it after permission checks.
+    void SetTimes(std::string_view path, std::optional<std::int64_t> millis, bool explicit_times, std::uint32_t uid);
+    void SetTimes(std::int32_t fd, std::optional<std::int64_t> millis, bool explicit_times, std::uint32_t uid);
+    std::uint32_t SetUmask(std::uint32_t mask);
+    // null target means an existing ordinary node; aliases remain transparent.
+    std::optional<std::string> ReadLink(std::string_view path, std::uint32_t pid, std::string_view executable,
+                                        bool& alias) const;
+    // Ordinary application credentials, without CAP_CHOWN or supplementary groups.
+    void Chown(std::string_view path, std::uint32_t uid, std::uint32_t gid, std::uint32_t caller_uid,
+               std::uint32_t caller_gid);
+    void Fchown(std::int32_t fd, std::uint32_t uid, std::uint32_t gid, std::uint32_t caller_uid,
+                std::uint32_t caller_gid);
     void Chmod(std::string_view path, std::uint32_t mode);
     void Fchmod(std::int32_t fd, std::uint32_t mode);
     [[nodiscard]] VfsFileInfo Stat(std::string_view path) const;
@@ -406,7 +422,7 @@ public:
 
     // Directory and metadata operations (ADR-0020). Pure in-memory
     // semantics; a sandbox attached later persists them at flush points.
-    void CreateDirectory(std::string_view path);  // parent must exist
+    void CreateDirectory(std::string_view path, std::optional<std::uint32_t> mode = {});  // parent must exist
     void RemoveFile(std::string_view path);       // unlink
     void RemoveDirectory(std::string_view path);  // rmdir, -ENOTEMPTY
     void Rename(std::string_view from, std::string_view to);

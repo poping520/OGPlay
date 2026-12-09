@@ -1307,6 +1307,24 @@ TEST_CASE("Dynarmic cached executable mapping follows successful memory syscalls
         CHECK(stopped.reason == cpu::RunStopReason::memory_fault);
         if (stopped.fault) CHECK(stopped.fault->access == memory::AccessType::execute);
     }
+    SUBCASE("mremap replaces compiled destination and invalidates retired source") {
+        const memory::GuestAddress source{0x20000};
+        space.Map({source, 4096}, rw);
+        bus.Write32(source, 0xe3a00003U);
+        bus.Write32(source.Add(4), 0xef000001U);
+        space.Protect({source, 4096}, rx);
+        auto source_state = initial;
+        source_state.SetRegister(cpu::CoreRegister::pc, source.Value());
+        executor.SetState(source_state);
+        REQUIRE(executor.Run(8).reason == cpu::RunStopReason::supervisor_call);
+        CHECK(executor.GetState().Register(cpu::CoreRegister::r0) == 3);
+        REQUIRE(syscall(163, {source.Value(), 4096, 4096, 3, code.Value(), 0}) == code.Value());
+        executor.SetState(initial);
+        REQUIRE(executor.Run(8).reason == cpu::RunStopReason::supervisor_call);
+        CHECK(executor.GetState().Register(cpu::CoreRegister::r0) == 3);
+        executor.SetState(source_state);
+        CHECK(executor.Run(8).reason == cpu::RunStopReason::memory_fault);
+    }
     SUBCASE("munmap mmap address reuse must execute the new mapping") {
         REQUIRE(syscall(91, {code.Value(), 4096, 0, 0, 0, 0}) == 0);
         REQUIRE(syscall(192, {code.Value(), 4096, 3, 0x32, 0xffffffffU, 0}) == code.Value());

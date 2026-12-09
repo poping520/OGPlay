@@ -1710,7 +1710,8 @@ void AppendAddressNatives(std::vector<IntrinsicClassDecl>& catalog, const CoreIn
             const bool truncate = (flags & 512) != 0;
             const bool append = (flags & 1024) != 0;
             try {
-                auto file = call.vm.IO().OpenFile(path, readable, writable, append, truncate, create, exclusive);
+                auto file = call.vm.IO().OpenFile(path, readable, writable, append, truncate, create, exclusive,
+                                                  static_cast<std::uint32_t>(call.arguments[2].AsInt()));
                 const auto descriptor = call.vm.NewIntrinsicInstance("Ljava/io/FileDescriptor;");
                 call.vm.IO().SetDescriptor(descriptor,
                                            {IoRuntime::DescriptorKind::vfs_path, path, 0, false, {}, {}, file});
@@ -2016,6 +2017,18 @@ void AppendAddressNatives(std::vector<IntrinsicClassDecl>& catalog, const CoreIn
             kAccPublic | kAccNative);
     }
     posix.VirtualMethod(
+        "umask", "(I)I",
+        [](IntrinsicContext& call) {
+            if (!call.vm.IO().HasFileSystem()) ThrowErrno(call.vm, "umask", 38);
+            try {
+                return VmValue::Int(static_cast<std::int32_t>(
+                    call.vm.IO().FileSystem()->SetUmask(static_cast<std::uint32_t>(call.arguments[0].AsInt()))));
+            } catch (const IoRuntimeError& error) {
+                ThrowErrno(call.vm, "umask", error.ErrorNumber(), error.what());
+            }
+        },
+        kAccPublic | kAccNative);
+    posix.VirtualMethod(
         "chmod", "(Ljava/lang/String;I)V",
         [](IntrinsicContext& call) {
             const auto path = IntrinsicCall(call).NonNullRef(0, "path");
@@ -2055,7 +2068,9 @@ void AppendAddressNatives(std::vector<IntrinsicClassDecl>& catalog, const CoreIn
         "mkdir", "(Ljava/lang/String;I)V",
         [](IntrinsicContext& call) {
             try {
-                call.vm.IO().MakeDirectory(call.vm.StringUtf8(call.arguments[0].ref));
+                if (!call.vm.IO().HasFileSystem()) ThrowErrno(call.vm, "mkdir", 38);
+                call.vm.IO().FileSystem()->MakeDirectoryMode(call.vm.StringUtf8(call.arguments[0].ref),
+                                                             static_cast<std::uint32_t>(call.arguments[1].AsInt()));
             } catch (const IoRuntimeError& error) {
                 ThrowErrno(call.vm, "mkdir", error.ErrorNumber(), error.what());
             }

@@ -287,3 +287,6 @@ Posix.mmap/munmap/msync 经 CoreIntrinsicServices 接入进程的 syscall 映射
 设计背景见 [DexVM](../../../../docs/design/dexvm.md)；定向测试见
 [tests/dexvm](../../../../tests/dexvm/)。
 行为改动覆盖 switch/threaded；只构建受影响目标，不因文档调整运行构建或测试。
+
+Posix.umask native 与带显式 mode 的 open/mkdir 经 IO filesystem 接口进入同一 VFS，
+不调用宿主 umask；FileUtils 的后续显式 chmod 仍覆盖创建权限。

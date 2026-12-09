@@ -153,5 +153,182 @@
         ]
       ]
     }
+  },
+  "kernels": {
+    "3.4": {
+      "remote": "https://android.googlesource.com/",
+      "path": "kernel/msm",
+      "branch": "android-msm-hammerhead-3.4-kitkat-mr2",
+      "commit": "d59db4e8622b347e047d61567766fb76cbde392b",
+      "reason": "API 19 ROM 取自 Nexus 5（hammerhead）4.4.4 r2.0.1（KitKat MR2），此内核与其设备、版本同源，含 Android 补丁，与 OGPlay 的统一模拟设备一致。",
+      "sparse": [
+        "mm",
+        "kernel",
+        "fs/proc",
+        "fs/notify",
+        "ipc",
+        "security",
+        "include/linux",
+        "include/asm-generic",
+        "arch/arm/include",
+        "arch/arm/kernel",
+        "arch/arm/mm",
+        "drivers/staging/android",
+        "net/unix"
+      ],
+      "index": [
+        [
+          "syscall 号与入口表",
+          [
+            "arch/arm/include/asm/unistd.h",
+            "arch/arm/kernel/calls.S"
+          ]
+        ],
+        [
+          "mmap 选址/布局（ARM）",
+          [
+            "arch/arm/mm/mmap.c",
+            "mm/mmap.c"
+          ]
+        ],
+        [
+          "mremap",
+          [
+            "mm/mremap.c"
+          ]
+        ],
+        [
+          "mprotect / madvise / mlock / msync",
+          [
+            "mm/mprotect.c",
+            "mm/madvise.c",
+            "mm/mlock.c",
+            "mm/msync.c"
+          ]
+        ],
+        [
+          "匿名共享内存 shmem",
+          [
+            "mm/shmem.c"
+          ]
+        ],
+        [
+          "调度策略 sched_*",
+          [
+            "kernel/sched/core.c"
+          ]
+        ],
+        [
+          "nice、prctl、umask、getrusage、uid/gid 族",
+          [
+            "kernel/sys.c"
+          ]
+        ],
+        [
+          "capability 判定",
+          [
+            "kernel/capability.c",
+            "security/commoncap.c"
+          ]
+        ],
+        [
+          "sysinfo",
+          [
+            "kernel/timer.c"
+          ]
+        ],
+        [
+          "futex",
+          [
+            "kernel/futex.c"
+          ]
+        ],
+        [
+          "信号",
+          [
+            "kernel/signal.c",
+            "arch/arm/kernel/signal.c"
+          ]
+        ],
+        [
+          "itimer / POSIX 定时器 / CPU 时钟",
+          [
+            "kernel/itimer.c",
+            "kernel/posix-timers.c",
+            "kernel/posix-cpu-timers.c"
+          ]
+        ],
+        [
+          "路径解析与 dirfd",
+          [
+            "fs/namei.c",
+            "fs/open.c"
+          ]
+        ],
+        [
+          "stat / readlink",
+          [
+            "fs/stat.c"
+          ]
+        ],
+        [
+          "utimes / utimensat",
+          [
+            "fs/utimes.c"
+          ]
+        ],
+        [
+          "read/write/sendfile",
+          [
+            "fs/read_write.c"
+          ]
+        ],
+        [
+          "fcntl / 记录锁 / flock",
+          [
+            "fs/fcntl.c",
+            "fs/locks.c"
+          ]
+        ],
+        [
+          "poll / select / epoll",
+          [
+            "fs/select.c",
+            "fs/eventpoll.c"
+          ]
+        ],
+        [
+          "inotify",
+          [
+            "fs/notify/inotify/"
+          ]
+        ],
+        [
+          "procfs",
+          [
+            "fs/proc/"
+          ]
+        ],
+        [
+          "socket 入口 / AF_UNIX",
+          [
+            "net/socket.c",
+            "net/unix/"
+          ]
+        ],
+        [
+          "ashmem / logger / binder",
+          [
+            "drivers/staging/android/"
+          ]
+        ],
+        [
+          "资源限制默认值",
+          [
+            "include/asm-generic/resource.h"
+          ]
+        ]
+      ]
+    }
   }
 }

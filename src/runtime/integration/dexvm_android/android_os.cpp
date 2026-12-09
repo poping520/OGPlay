@@ -1615,6 +1615,9 @@ Decl Declare_android_os_Process_Natives(const Context& context) {
                 throw dx::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;", "guest process session unavailable"};
             }
             context->session->Process().VirtualProcesses().SetApplicationName(name);
+            if (context->thread_id_for_context)
+                context->session->Process().ThreadState().SetProcessComm(
+                    context->thread_id_for_context(call.vm.CurrentContextToken()), name);
             return dx::VmValue::Void();
         },
         flags);

@@ -7,6 +7,8 @@
 // offsets are locked by machine test rather than trusted to a comment.
 
 #include <array>
+#include <algorithm>
+#include "ogplay/runtime/common/api19_identity.h"
 #include <bit>
 #include <cstdint>
 #include <cstring>
@@ -72,8 +74,11 @@ void PutLittleEndian(const std::span<std::byte> out, const std::size_t offset, c
     PutLittleEndian(bytes, 24, info.uid, 4);
     PutLittleEndian(bytes, 28, info.gid, 4);
     PutLittleEndian(bytes, 32, info.device_number, 8);  // ARM st_rdev
-    PutLittleEndian(bytes, 80, static_cast<std::uint64_t>(info.metadata.modified_millis / 1000), 4);
-    PutLittleEndian(bytes, 84, static_cast<std::uint64_t>(info.metadata.modified_millis % 1000) * 1000000U, 4);
+    const auto millis = info.metadata.modified_millis;
+    const auto seconds = millis / 1000 - (millis % 1000 < 0 ? 1 : 0);
+    const auto subsecond = millis - seconds * 1000;
+    PutLittleEndian(bytes, 80, static_cast<std::uint64_t>(seconds), 4);
+    PutLittleEndian(bytes, 84, static_cast<std::uint64_t>(subsecond) * 1000000U, 4);
     PutLittleEndian(bytes, kStat64LinkCountOffset, 1, 4);
     PutLittleEndian(bytes, kStat64SizeOffset, info.size, 8);
     PutLittleEndian(bytes, kStat64BlockSizeOffset, 4096, 4);
@@ -111,7 +116,7 @@ void BindAndroidFileMetadataSyscalls(A32SyscallDispatcher& dispatcher, VirtualFi
     // Every binding funnels its failures through one mapping, so guests see
     // the same errno whichever call they used.
     const auto guarded = [](auto action) {
-        return [action](const A32SyscallFrame& frame) {
+        return [action](const A32SyscallFrame& frame) -> A32SyscallOutcome {
             try {
                 return action(frame);
             } catch (const memory::MemoryFault&) {
@@ -132,6 +137,75 @@ void BindAndroidFileMetadataSyscalls(A32SyscallDispatcher& dispatcher, VirtualFi
             throw VfsError(kEnotsup, "directory-relative *at() paths are not implemented");
         return path;
     };
+
+    dispatcher.Implement(60, [&vfs](const A32SyscallFrame& frame) {
+        return static_cast<std::int32_t>(vfs.SetUmask(frame.arguments[0]));
+    });
+    const auto readlink = guarded([&vfs, &address_space, read_path, absolute_at,
+                                   identity = dispatcher.identity](const A32SyscallFrame& frame) -> A32SyscallOutcome {
+        const bool at = frame.number == 332;
+        const auto buffer = frame.arguments[at ? 2 : 1];
+        const auto size = std::bit_cast<std::int32_t>(frame.arguments[at ? 3 : 2]);
+        if (size <= 0) return -kEinval;
+        const auto path = at ? absolute_at(frame.arguments[0], frame.arguments[1]) : read_path(frame.arguments[0]);
+        bool alias = false;
+        const auto target =
+            vfs.ReadLink(path, identity.process_id, "/system/bin/" + std::string(kGuestApplicationName), alias);
+        if (!target) {
+            A32SyscallOutcome result{-kEinval};
+            if (alias) result.unimplemented_id = "syscall.readlink.alias";
+            return result;
+        }
+        const auto count = std::min(target->size(), static_cast<std::size_t>(size));
+        address_space.Write(memory::GuestAddress{buffer}, std::as_bytes(std::span{target->data(), count}),
+                            frame.thread_id);
+        return static_cast<std::int32_t>(count);
+    });
+    dispatcher.Implement(85, readlink);
+    dispatcher.Implement(332, readlink);
+
+    const auto times = guarded([&vfs, &address_space, read_path, absolute_at, clock = dispatcher.wall_millis_binding,
+                                identity = dispatcher.identity](const A32SyscallFrame& frame) {
+        constexpr std::int32_t now = (1 << 30) - 1, omit = (1 << 30) - 2;
+        const bool at = frame.number == 348;
+        const auto pointer = frame.arguments[at ? 2 : 1];
+        std::array<std::int32_t, 4> values{};
+        if (pointer) {
+            address_space.Read(memory::GuestAddress{pointer}, std::as_writable_bytes(std::span{values}),
+                               frame.thread_id);
+            if (at && values[1] == omit && values[3] == omit) return 0;
+            for (const auto index : {1U, 3U}) {
+                const auto fraction = values[index];
+                if (at ? (fraction != now && fraction != omit && (fraction < 0 || fraction >= 1'000'000'000))
+                       : (fraction < 0 || fraction >= 1'000'000))
+                    return -kEinval;
+            }
+        }
+        const auto flags = at ? frame.arguments[3] : 0;
+        if (flags & ~0x100U) return -kEinval;
+        const auto path_pointer = frame.arguments[at ? 1 : 0];
+        const bool fd_path = at && path_pointer == 0 && frame.arguments[0] != kAtFdCwd;
+        if (fd_path && flags) return -kEinval;
+        // Resolve the target before asking for the current wall clock.
+        const auto path =
+            fd_path ? std::string{} : (at ? absolute_at(frame.arguments[0], path_pointer) : read_path(path_pointer));
+        const bool explicit_times = pointer && !(at && values[1] == now && values[3] == now);
+        std::optional<std::int64_t> mtime;
+        if (pointer && (!at || values[3] != now)) {
+            if (!at || values[3] != omit)
+                mtime = static_cast<std::int64_t>(values[2]) * 1000 + values[3] / (at ? 1'000'000 : 1000);
+        } else {
+            if (!*clock) return -38;
+            mtime = (*clock)();
+        }
+        if (fd_path)
+            vfs.SetTimes(std::bit_cast<std::int32_t>(frame.arguments[0]), mtime, explicit_times, identity.user_id);
+        else
+            vfs.SetTimes(path, mtime, explicit_times, identity.user_id);
+        return 0;
+    });
+    dispatcher.Implement(269, times);
+    dispatcher.Implement(348, times);
 
     dispatcher.Implement(12, guarded([&vfs, read_path](const A32SyscallFrame& frame) {
                              vfs.SetWorkingDirectory(read_path(frame.arguments[0]));
@@ -164,11 +238,12 @@ void BindAndroidFileMetadataSyscalls(A32SyscallDispatcher& dispatcher, VirtualFi
     // mkdir(path, mode) / mkdirat(dirfd, path, mode); mode has no meaning
     // without permission semantics.
     dispatcher.Implement(39, guarded([&vfs, read_path](const A32SyscallFrame& frame) {
-                             vfs.CreateDirectory(read_path(frame.arguments[0]));
+                             vfs.CreateDirectory(read_path(frame.arguments[0]), frame.arguments[1]);
                              return 0;
                          }));
     dispatcher.Implement(323, guarded([&vfs, absolute_at](const A32SyscallFrame& frame) {
-                             vfs.CreateDirectory(absolute_at(frame.arguments[0], frame.arguments[1]));
+                             vfs.CreateDirectory(absolute_at(frame.arguments[0], frame.arguments[1]),
+                                                 frame.arguments[2]);
                              return 0;
                          }));
     dispatcher.Implement(40, guarded([&vfs, read_path](const A32SyscallFrame& frame) {
@@ -195,6 +270,27 @@ void BindAndroidFileMetadataSyscalls(A32SyscallDispatcher& dispatcher, VirtualFi
     dispatcher.Implement(329, guarded([&vfs, absolute_at](const A32SyscallFrame& frame) {
                              vfs.Rename(absolute_at(frame.arguments[0], frame.arguments[1]),
                                         absolute_at(frame.arguments[2], frame.arguments[3]));
+                             return 0;
+                         }));
+
+    for (const auto number : {198U, 212U}) {
+        dispatcher.Implement(number,
+                             guarded([&vfs, read_path, identity = dispatcher.identity](const A32SyscallFrame& frame) {
+                                 vfs.Chown(read_path(frame.arguments[0]), frame.arguments[1], frame.arguments[2],
+                                           identity.user_id, identity.group_id);
+                                 return 0;
+                             }));
+    }
+    dispatcher.Implement(207, guarded([&vfs, identity = dispatcher.identity](const A32SyscallFrame& frame) {
+                             vfs.Fchown(std::bit_cast<std::int32_t>(frame.arguments[0]), frame.arguments[1],
+                                        frame.arguments[2], identity.user_id, identity.group_id);
+                             return 0;
+                         }));
+    dispatcher.Implement(325,
+                         guarded([&vfs, absolute_at, identity = dispatcher.identity](const A32SyscallFrame& frame) {
+                             if (frame.arguments[4] & ~0x100U) return -kEinval;
+                             vfs.Chown(absolute_at(frame.arguments[0], frame.arguments[1]), frame.arguments[2],
+                                       frame.arguments[3], identity.user_id, identity.group_id);
                              return 0;
                          }));
 

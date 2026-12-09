@@ -83,9 +83,23 @@ python3 tools/aosp_sources.py rom [--api 19] --from <含 jar 与 framework-res.a
 python3 tools/aosp_sources.py status
 ```
 
+内核条目在并列的 `kernels` 中维护：Linux 3.4 使用 `kernel/msm` 的
+`android-msm-hammerhead-3.4-kitkat-mr2` 分支，钉死提交
+`d59db4e8622b347e047d61567766fb76cbde392b`，与 API 19 ROM 同为 Nexus 5 KitKat MR2。
+源码直接放在 `.aosp/linux-3.4/`，保持内核仓库目录结构，供只读语义对照；同样受
+`OGPLAY_AOSP_DIR` 覆盖，采用浅克隆、blob 按需拉取和 cone 稀疏检出。
+`sync`、`status`、`readme` 不带限定参数时覆盖全部 API 与内核；`--api` 只处理 API，
+`--kernel` 只处理内核，两者互斥。内核按 commit 校验，同步时报告分支头是否偏离钉死提交。
+
+```text
+python3 tools/aosp_sources.py sync --kernel 3.4
+python3 tools/aosp_sources.py status --kernel 3.4
+python3 tools/aosp_sources.py readme --kernel 3.4
+```
+
 需要新项目或目录时修改 `aosp_sources.json` 再 `sync`；新增 API 时增加一个 `apis` 条目。
 `sync`（或单独的 `readme`）按清单里的 notes/index 生成 `.aosp/api<N>/README.md`，记录各项目提交、
-检出范围和源码速查表；速查条目在清单中维护。
+检出范围和源码速查表；内核对应生成 `.aosp/linux-<version>/README.md`，速查条目在清单中维护。
 其他工具通过 `aosp_sources.api_dir()`/`rom_dir()` 取路径，不写死目录。
 
 ## dalvik/tests 一致性探针

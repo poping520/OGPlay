@@ -176,6 +176,53 @@ public:
         return address;
     }
 
+    GuestAddress RelocateAnonymous(const GuestRange& source, const GuestRange& destination,
+                                   const std::uint64_t new_size, const PageProtection growth_protection,
+                                   const std::optional<MapPlacement> placement) {
+        ValidatePageRange(source);
+        ValidatePageRange(destination);
+        ValidateProtection(growth_protection);
+        if (new_size == 0 || new_size % page_size_ != 0 || (!placement && new_size != destination.Size()))
+            throw std::invalid_argument("invalid relocation size");
+        std::scoped_lock lock(mutex_);
+        RejectProtectedLocked(source, "mremap");
+        const auto [source_first, source_last] = PageIndexes(source);
+        RequireMapped(source, source_first, source_last, AccessType::read, 0);
+        if (new_size > destination.Size()) throw std::bad_alloc();
+        const auto address = !placement                            ? destination.Start()
+                             : *placement == MapPlacement::highest ? FindHighestFreeLocked(destination, new_size)
+                                                                   : FindFreeLocked(destination, new_size);
+        const GuestRange target{address, new_size};
+        if (target.Overlaps(source) || target.Overlaps(LowAddressGuard()))
+            throw std::invalid_argument("invalid relocation destination");
+        RejectProtectedLocked(target, "mremap");
+        const auto [first, last] = PageIndexes(target);
+        // No fallible operation follows backing preparation. Source and target
+        // may share a host page, so touch only their exact guest byte ranges.
+        EnsureHostBacking(target);
+        const auto copied = std::min(source.Size(), new_size);
+        std::memcpy(reservation_->Base() + address.Value(), reservation_->Base() + source.Start().Value(),
+                    static_cast<std::size_t>(copied));
+        std::memset(reservation_->Base() + address.Value() + copied, 0, static_cast<std::size_t>(new_size - copied));
+        const auto copied_pages = static_cast<PageIterator>(copied / page_size_);
+        std::copy_n(pages_.begin() + source_first, copied_pages, pages_.begin() + first);
+        std::fill(pages_.begin() + first + copied_pages, pages_.begin() + last, growth_protection);
+        std::fill(mapped_.begin() + first, mapped_.begin() + last, true);
+        std::memset(reservation_->Base() + source.Start().Value(), 0, static_cast<std::size_t>(source.Size()));
+        std::fill(pages_.begin() + source_first, pages_.begin() + source_last, PageProtection::none);
+        std::fill(mapped_.begin() + source_first, mapped_.begin() + source_last, false);
+        UpdateDirectPages(first, last);
+        UpdateDirectPages(source_first, source_last);
+        ++mapping_generation_;
+        // Host backing reclamation is optional after the guest transaction has
+        // committed. A host decommit failure must not report a failed relocation.
+        try {
+            ReleaseUnusedHostBacking(source);
+        } catch (const std::exception&) {
+        }
+        return address;
+    }
+
     GuestAddress FindHighestFreeLocked(const GuestRange& bounds, const std::uint64_t size) const {
         const auto [first, last] = PageIndexes(bounds);
         const auto needed = size / page_size_;
@@ -844,6 +891,15 @@ GuestAddress AddressSpace::MapAnywhere(const GuestRange& bounds, const std::uint
     const auto start = impl_->MapAnywhere(bounds, size, protection, initial, placement);
     impl_->PublishMappingChange({start, size});
     return start;
+}
+
+GuestAddress AddressSpace::RelocateAnonymous(const GuestRange& source, const GuestRange& destination,
+                                             const std::uint64_t new_size, const PageProtection growth_protection,
+                                             const std::optional<MapPlacement> placement) {
+    const auto address = impl_->RelocateAnonymous(source, destination, new_size, growth_protection, placement);
+    impl_->PublishMappingChange(source);
+    impl_->PublishMappingChange({address, new_size});
+    return address;
 }
 
 ProtectedMappingOwner AddressSpace::RegisterProtectedOwner(std::function<void(std::string_view)> diagnostic) {

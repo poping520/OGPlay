@@ -124,7 +124,7 @@ void BindVirtualProcessServices(dexvm::CoreIntrinsicServices& services, AndroidG
 
 namespace {
 
-constexpr std::uint64_t kRootThreadId = 1;
+constexpr std::uint64_t kRootThreadId = kGuestMainThreadId;
 // API 19 Bionic stores pthread mutex owners in the high 16 bits of the mutex
 // word and compares that value with pthread_internal_t::tid. Java threads take
 // their TIDs from this reserved range, which clone(2) never hands out.
@@ -418,11 +418,6 @@ public:
     std::unordered_map<std::uint64_t, std::uint64_t> tid_to_token{{kRootThreadId, 1}};
     std::unordered_set<std::uint64_t> java_thread_tokens;
     std::unordered_map<std::uint64_t, dx::InterpreterExecutionContext> native_attachments;
-    // Guest nice per execution token; absent means the default ANDROID_PRIORITY_NORMAL (0).
-    std::unordered_map<std::uint64_t, std::int32_t> thread_nice;
-    // Guest nice of native (clone) threads without an execution context, by TID. Clone TIDs are
-    // never reused, so entries of exited threads are only pruned, never inherited.
-    std::unordered_map<std::uint64_t, std::int32_t> native_thread_nice;
 
     DexVmGuestBridge* owner{};
     std::unordered_map<std::uint64_t, memory::GuestAddress> asset_managers;
@@ -726,6 +721,7 @@ public:
             if (tid_to_token.contains(tid) || process_thread_to_token.contains(tid)) continue;
             token_to_tid.emplace(token, tid);
             tid_to_token.emplace(tid, token);
+            session->Process().ThreadState().Register(tid);
             return tid;
         }
         throw DexVmBridgeError("DexVM guest thread identity range is exhausted");
@@ -801,18 +797,6 @@ public:
             execution_lock.ReacquireAfterBlocking(depth);
             throw;
         }
-    }
-
-    // TID 0 names the caller; any other TID must belong to a live process thread.
-    [[nodiscard]] std::optional<std::uint64_t> PriorityTokenLocked(const std::uint64_t caller,
-                                                                   const std::int32_t tid) const {
-        if (tid == 0) return caller;
-        if (tid < 0) return std::nullopt;
-        const auto thread = static_cast<std::uint64_t>(tid);
-        if (const auto found = process_thread_to_token.find(thread); found != process_thread_to_token.end())
-            return found->second;
-        if (const auto found = tid_to_token.find(thread); found != tid_to_token.end()) return found->second;
-        return std::nullopt;
     }
 
     [[nodiscard]] dx::InterpreterExecutionContext ContextForJniThread(const std::uint64_t thread) {
@@ -1849,27 +1833,31 @@ DexVmGuestBridge::DexVmGuestBridge(AndroidGuestCallSession& session, std::vector
         };
         android_context->thread_nice = [bridge_state](const std::uint64_t caller,
                                                       const std::int32_t tid) -> std::optional<std::int32_t> {
-            const std::scoped_lock lock(bridge_state->thread_contexts_mutex);
-            const auto token = bridge_state->PriorityTokenLocked(caller, tid);
-            const auto& table = token ? bridge_state->thread_nice : bridge_state->native_thread_nice;
-            if (!token && !bridge_state->session->Process().IsGuestThreadLive(static_cast<std::uint64_t>(tid)))
+            if (tid < 0) return std::nullopt;
+            const auto target = tid == 0
+                                    ? bridge_state->ThreadIdForToken(caller)
+                                    : (tid == kGuestProcessId ? kGuestMainThreadId : static_cast<std::uint64_t>(tid));
+            try {
+                const auto state = bridge_state->session->Process().ThreadState().State(target);
+                if (state.status != GuestThreadStatus::running) return std::nullopt;
+                return state.attributes.nice;
+            } catch (const GuestThreadLifecycleError&) {
                 return std::nullopt;
-            const auto found = table.find(token ? *token : static_cast<std::uint64_t>(tid));
-            return found == table.end() ? 0 : found->second;
+            }
         };
         android_context->set_thread_nice = [bridge_state](const std::uint64_t caller, const std::int32_t tid,
                                                           const std::int32_t nice) {
-            const std::scoped_lock lock(bridge_state->thread_contexts_mutex);
-            if (const auto token = bridge_state->PriorityTokenLocked(caller, tid)) {
-                bridge_state->thread_nice.insert_or_assign(*token, nice);
+            if (tid < 0) return false;
+            const auto target = tid == 0
+                                    ? bridge_state->ThreadIdForToken(caller)
+                                    : (tid == kGuestProcessId ? kGuestMainThreadId : static_cast<std::uint64_t>(tid));
+            try {
+                bridge_state->session->Process().ThreadState().UpdateAttributes(target,
+                                                                                [nice](auto& a) { a.nice = nice; });
                 return true;
+            } catch (const GuestThreadLifecycleError&) {
+                return false;
             }
-            auto& process = bridge_state->session->Process();
-            if (!process.IsGuestThreadLive(static_cast<std::uint64_t>(tid))) return false;
-            std::erase_if(bridge_state->native_thread_nice,
-                          [&process](const auto& entry) { return !process.IsGuestThreadLive(entry.first); });
-            bridge_state->native_thread_nice.insert_or_assign(static_cast<std::uint64_t>(tid), nice);
-            return true;
         };
         // The Android main thread has a native Looper before Activity/JNI startup.
         static_cast<void>(session.PrepareThreadLooper(kRootThreadId));
@@ -2027,7 +2015,6 @@ DexVmGuestBridge::DexVmGuestBridge(AndroidGuestCallSession& session, std::vector
                     bridge_state->native_attachments.erase(attached);
                     bridge_state->process_thread_to_token.erase(thread);
                     bridge_state->token_to_process_thread.erase(token);
-                    bridge_state->thread_nice.erase(token);
                 }
             }
             bridge_state->vm->Monitors().ReleaseAll(token);
@@ -2527,9 +2514,18 @@ void DexVmGuestBridge::DetachThread(const std::uint64_t guest_thread_id, const s
     {
         const std::scoped_lock lock(impl_->thread_contexts_mutex);
         impl_->java_thread_tokens.erase(execution_token);
-        impl_->thread_nice.erase(execution_token);
         if (const auto identity = impl_->token_to_tid.find(execution_token); identity != impl_->token_to_tid.end()) {
-            impl_->tid_to_token.erase(identity->second);
+            const auto tid = identity->second;
+            if (!impl_->token_to_process_thread.contains(execution_token)) {
+                auto& threads = impl_->session->Process().ThreadState();
+                try {
+                    threads.RequestExit(tid, 0);
+                    static_cast<void>(threads.CompleteExit(tid));
+                    static_cast<void>(threads.Reap(tid));
+                } catch (const GuestThreadLifecycleError&) {
+                }
+            }
+            impl_->tid_to_token.erase(tid);
             impl_->token_to_tid.erase(identity);
         }
         const auto found = impl_->token_to_process_thread.find(execution_token);

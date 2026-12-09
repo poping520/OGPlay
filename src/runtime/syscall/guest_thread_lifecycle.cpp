@@ -1,10 +1,13 @@
 #include "ogplay/runtime/syscall/guest_thread_lifecycle.h"
 
 #include <map>
+#include <algorithm>
+#include <cstring>
 #include <mutex>
 #include <utility>
 
 #include "ogplay/memory/address_space.h"
+#include "ogplay/runtime/common/api19_identity.h"
 
 namespace ogplay::runtime {
 
@@ -27,12 +30,14 @@ public:
         return found->second;
     }
 
+    GuestThreadAttributes initial_attributes;
     mutable std::mutex mutex;
     std::map<std::uint64_t, GuestThreadRuntimeState> states;
 };
 
-GuestThreadLifecycle::GuestThreadLifecycle()
-    : impl_(std::make_unique<Impl>()) {}
+GuestThreadLifecycle::GuestThreadLifecycle() : impl_(std::make_unique<Impl>()) {
+    SetInitialComm(kGuestApplicationName);
+}
 GuestThreadLifecycle::~GuestThreadLifecycle() = default;
 GuestThreadLifecycle::GuestThreadLifecycle(GuestThreadLifecycle&&) noexcept =
     default;
@@ -48,7 +53,7 @@ void GuestThreadLifecycle::Register(
     std::scoped_lock lock(impl_->mutex);
     const auto [position, inserted] = impl_->states.emplace(
         thread_id, GuestThreadRuntimeState{thread_id, thread_pointer});
-    static_cast<void>(position);
+    if (inserted) position->second.attributes = impl_->initial_attributes;
     if (!inserted) {
         throw GuestThreadLifecycleError("guest thread is already registered");
     }
@@ -72,11 +77,48 @@ void GuestThreadLifecycle::RegisterChild(
         child_thread_id,
         GuestThreadRuntimeState{child_thread_id, thread_pointer,
                                 clear_child_tid});
-    static_cast<void>(position);
+    if (inserted) {
+        auto attributes = parent.attributes;
+        if (attributes.reset_on_fork) {
+            if (attributes.policy == 1 || attributes.policy == 2) {
+                attributes.policy = 0;
+                attributes.rt_priority = 0;
+                attributes.nice = 0;
+            } else if (attributes.nice < 0)
+                attributes.nice = 0;
+            attributes.reset_on_fork = false;
+        }
+        attributes.parent_death_signal = 0;
+        position->second.attributes = attributes;
+    }
     if (!inserted) {
         throw GuestThreadLifecycleError(
             "guest child thread is already registered");
     }
+}
+
+void GuestThreadLifecycle::UpdateAttributes(const std::uint64_t thread_id,
+                                            const std::function<void(GuestThreadAttributes&)>& update) {
+    std::scoped_lock lock(impl_->mutex);
+    auto& state = impl_->Require(thread_id);
+    if (state.status != GuestThreadStatus::running) throw GuestThreadLifecycleError("guest thread is not running");
+    update(state.attributes);
+}
+
+void GuestThreadLifecycle::SetInitialComm(const std::string_view application_name) {
+    std::scoped_lock lock(impl_->mutex);
+    auto name = application_name;
+    if (name.size() >= 16) name.remove_prefix(name.size() - 15);
+    impl_->initial_attributes.comm = {};
+    std::copy(name.begin(), name.end(), impl_->initial_attributes.comm.begin());
+}
+
+void GuestThreadLifecycle::SetProcessComm(const std::uint64_t thread_id, std::string_view name) {
+    if (name.size() >= 16) name.remove_prefix(name.size() - 15);
+    UpdateAttributes(thread_id, [name](auto& attributes) {
+        attributes.comm = {};
+        std::copy(name.begin(), name.end(), attributes.comm.begin());
+    });
 }
 
 void GuestThreadLifecycle::SetThreadPointer(
@@ -159,6 +201,7 @@ GuestThreadRuntimeState GuestThreadLifecycle::CompleteExit(
             "guest thread exit was not requested");
     }
     state.status = GuestThreadStatus::exited;
+    state.attributes = {};
     return state;
 }
 

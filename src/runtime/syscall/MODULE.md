@@ -15,7 +15,7 @@ framework、execution 或 integration。
 - `A32SyscallDispatcher::SetDiagnosticObserver` 在 `DispatchOutcome` 分类完成后发布 frame、
   result 与 progress；它与既有业务 observer 分离，未注入时不改变 syscall 行为。
 - 未实现和未知 syscall 统一返回 `-ENOSYS` 并可观测。
-- syscall 除 Linux 返回值外必须发布 watchdog 进展类别；正字节 read/pread/write/pwrite 与
+- syscall 除 Linux 返回值外必须发布 watchdog 进展类别；正字节 read/pread/write/pwrite/sendfile 与
   真实驻留的 futex wait 为 advanced，查询、EOF/零字节、wake/yield、内存管理及默认均为
   idle。类别清单集中在 dispatcher，未知 family 禁止自动续期。
 - guest 地址必须经受检内存访问。带 DexVM 的 Android 会话注入同一个纳秒 uptime；
@@ -72,8 +72,26 @@ framework、execution 或 integration。
   区间重叠的 DONTNEED 返回 ENOSYS 记账（Linux 从文件重填，快照无来源），其余 advice 如实成功。
 - memory 登记的 provider 保护范围：munmap/mprotect、madvise DONTNEED 和 MAP_FIXED 任意部分重叠均返回
   `-EPERM` 并由 owner ledger 记账，整次操作不改映射。mremap 检查原区与 FIXED 目标，
-  命中保护范围同样 EPERM；普通 mremap 仍返回 ENOSYS 并记账，没有扩展通用搬移实现。
+  命中保护范围同样 EPERM；检查覆盖整段原区，即使缩小或等长也不绕过 provider 策略。
   errno 沿用本模块低地址/策略拒绝 EPERM、非法参数 EINVAL 的约定。
+- ARM mremap(163) 以 Linux 3.4 do_mremap 为语义依据，整次持映射锁。长度按 ARM 32 位
+  PAGE_ALIGN 向上对齐至 4 KiB；未知 flags、原地址未对齐、新长度为零、FIXED 缺 MAYMOVE、
+  FIXED 目标未对齐/越界/与原区相交返回 EINVAL。返回地址按 bit_cast<int32_t> 编码，只有
+  -4095..-1 为 errno。匿名私有与 /dev/zero 私有支持缩小、原地增长、MAYMOVE 和 FIXED 搬移。
+  非 FIXED 缩小/等长不校验 VMA，复用 munmap 尾部卸载（空洞无操作），等长直接返回原址。
+  VMA 近似为连续已映射、同保护、同锁定状态且同种类的最大区间：匿名私有、同一文件映射记录或同一 shmem
+  记录。扩大/搬移的源地址未映射或旧长度越过该 VMA 返回 EFAULT；FIXED 缩小时仅校验保留前缀。
+  文件 pgoff 加扩大后页数回绕返回 EINVAL。只有原区延伸至 VMA 尾部且增长区空闲、不越界、
+  不碰保留窗口时原地 Map，补零并继承 VMA 保护；否则无 MAYMOVE 返回 ENOMEM，带 MAYMOVE
+  复用 mmap2 的高端选址及低端 fallback，通过 memory 原子搬移；只移动 VMA 中指定的源片段。
+  FIXED 目标低地址 guard 返回 EPERM，保留窗口返回 ENOMEM 并记 memory.map_fixed_reserved_window。
+  文件与 shmem 的非 FIXED 缩小/等长沿用 munmap，包含记录拆分、SHARED RW 写回与读保护释放；
+  扩大或搬移 ENOSYS，分别记 syscall.mremap.file / syscall.mremap.shmem；old_len 为零的复制
+  语义 ENOSYS，记 syscall.mremap.duplicate。PR_SET_VMA 注解仍只追加，搬移不清理或迁移注解。
+  VM_LOCKED 随源页搬移并扩展至增长页；扩大后 locked_vm 超过 RLIMIT_MEMLOCK 返回 EAGAIN，
+  不记未实现。缩小/目标覆盖同步退役锁页；RLIMIT_AS 无限，不实施 may_expand_vm 限额。
+  Linux mremap_to 先卸目标与缩小尾部再校验源，失败可丢映射；OGPlay 先完成校验和准备，
+  再提交替换，校验或 backing 失败保留目标与原区，此差异仅在出错路径可观察。
 - `read/write/pread64/pwrite64` 共用 `file_transfer.h`，以 64 KiB 临时缓冲分块，
   不再因请求超过 16 MiB 返回 `-EINVAL`；单次请求截到 `0x7ffff000`。
   短传输即停止，后续块的内存/VFS 错误返回已完成字节，首块错误返回 errno。
@@ -167,6 +185,121 @@ framework、execution 或 integration。
   同样恢复父进程，不终止父线程。非子进程调用 execve 返回 ENOSYS。wait4(114) 阻塞等待子进程（WNOHANG、
   EINTR、ECHILD），回写状态并清零 rusage；kill(37) 发给本进程时转为对调用线程的 tgkill，发给虚拟子
   进程走协作终止，init 为 EPERM，pid ≤ -1 为 EPERM/ESRCH。SIGCHLD 不投递；clone 的 CLONE_VFORK 未接入。
+
+## 调度、线程属性与 prctl
+
+`GuestThreadLifecycle` 是 guest 调度与 nice 的唯一状态源：每个 running TID 保存 policy、RT priority、
+reset_on_fork、nice、cpus_allowed、16 字节 comm 与 PDEATHSIG；初始 NORMAL/0/false、nice=0。owner 经
+`thread_state_binding` 显式注入，绑定顺序不影响 handler；无 DexVM 的 headless 与 NativeActivity
+沿同一生命周期入口装配。Java 只分配身份时也登记生命周期，不分配 CPU/TLS/JNI；准备 native
+上下文时沿用该状态。活跃判定与 tkill 同为 lifecycle 的 running 状态；pid/tid 0 为调用线程，
+本进程 PID 对应内部主线程身份，其余只接受活跃 TID，不查询宿主。
+
+ARM sched_setparam/getparam/setscheduler/getscheduler(154–157)、get_priority_max/min(159/160)
+按 Linux 3.4 kernel/sched/core.c 校验：NORMAL/BATCH/IDLE 的 priority=0，FIFO/RR 为 1..99；
+非法策略/priority、负 pid、NULL param 为 EINVAL，坏非 NULL 指针 EFAULT，未知/退役线程 ESRCH。
+普通应用无 CAP_SYS_NICE，权限取 kGuestResourceLimits：RTPRIO=0 禁止进入 RT，离开 IDLE 受
+can_nice 检查，不能清除已有 reset_on_fork；getparam 只写一个 int。clone 继承调度/nice/comm，
+reset_on_fork 按 sched_fork 使 RT 回落 NORMAL/0、负 nice 归 0，并清除子线程 reset 位；PDEATHSIG
+在 clone 清零。CompleteExit 清除属性，Reap 删除状态。不驱动宿主调度器或线程名。
+
+getpriority/setpriority(96/97) 与 Java Process 优先级共用该 nice。PRIO_PROCESS 按 TID，
+PGRP/USER 的 who=0 或本进程 pgid（identity.process_id）/uid 匹配全部 running 线程，其他 ESRCH；
+nice 钳到 [-20,19]，降低 nice 按 RLIMIT_NICE=40 判断；get 返回匹配集中最大的内核原始值
+20-nice，Bionic 自行换算。Thread.setPriority 不联动 nice；sched_rr_get_interval(161) 未实现。
+
+prctl(172) 保留 PR_SET_VMA；SET/GET_NAME 最多读 15 字节/写完整 16 字节，尾部 NUL。
+主线程 comm 初始取应用进程名，ROM Process.setArgV0 同步；长度 ≥16 取末 15 字节，来源为
+API19 frameworks/base/core/jni/android_util_Process.cpp 的 setArgV0→libcutils set_process_name
+规则（system/core 不在本地参考树）。Java Thread 的 Dalvik setThreadName 尚未同步 comm；
+`/proc/self/task/*/comm` 不实现，Bionic 为其他线程改名时 ENOENT。
+DUMPABLE 为进程共享状态，初始 0，仅可设 0/1：依据 API19 Zygote 非 debugger 分支和
+kernel/cred.c→fs/exec.c 的 suid_dumpable=0。PDEATHSIG 为每线程 0..64，父进程 zygote 永不退出，
+不触发信号。TIMING 仅 STATISTICAL。Linux 3.4 ARM 的 UNALIGN/FPEMU/FPEXC/ENDIAN/TSC 宏
+及未知选项 EINVAL，不记账；认识但未实现的 KEEPCAPS、SECCOMP、CAPBSET、SECUREBITS、
+TIMERSLACK、PERF_EVENTS、MCE_KILL、SET_MM、CHILD_SUBREAPER 返回 ENOSYS，记
+`syscall.prctl.<十进制选项号>`；保留 switch 直接执行的 MCE 参数 EINVAL 检查。
+
+## 身份、CPU 亲和性与 sysinfo
+
+getresuid32(209)/getresgid32(211) 按 Linux 3.4 kernel/sys.c 依次写三个 32 位值，
+real/effective/saved 均来自 AndroidProcessIdentity 的 uid/gid；后一次写入 EFAULT 保留先前写入。
+
+sched_setaffinity/getaffinity(241/242) 的核数由 owner 从 GuestCpuEnvironment 注入，
+与 /proc/cpuinfo、/sys/devices/system/cpu 同源；模拟设备 possible/present/online/active 均为
+[0, cores)，nr_cpu_ids=cores（1..32）。按此设备推出 NR_CPUS≤32、ARM BITS_TO_LONGS×4，
+cpumask_size=4 字节。初始 cpus_allowed 表示全部设备 CPU，随 clone 继承并随线程退役清理。
+set 读取 min(len,4) 字节，短掩码补零，与设备 cpuset/active 相交；无交集 EINVAL。
+get 要求 len×8≥nr_cpu_ids 且 len 为 4 的倍数，只写 cpus_allowed & active 的 4 字节并返回 4；
+剩余字节由 Bionic 包装清零。线程定位沿已有 sched 规则，未知或非 running TID 为 ESRCH，
+坏指针 EFAULT。此状态只影响 guest 查询，不调用宿主 affinity，不改变并行度限制。
+未注入 CPU 事实返回 ENOSYS，分别记 syscall.sched_setaffinity.device_facts /
+syscall.sched_getaffinity.device_facts。
+
+sysinfo(116) 编组 ARM32 linux/sysinfo.h 的 64 字节：uptime@0、loads@4、totalram@16、
+freeram@20、sharedram@24、bufferram@28、totalswap@32、freeswap@36、u16 procs@40、
+u16 pad@42、totalhigh@44、freehigh@48、mem_unit@52、末尾 8 字节补零。
+uptime 来自时间 binding 的统一 uptime（与 CLOCK_BOOTTIME 同源），纳秒余数向上进 1 秒。
+owner 注入与 /proc/meminfo 相同的 GuestMemorySnapshot，total/free/buffers 分别报告
+MemTotal/MemFree/Buffers；shared/swap/high 为 0。按 do_sysinfo 的全量缩放：总 RAM 字节
+可用 u32 表达时 mem_unit=1，否则保留内核页单位（4096），内存字段除以该单位。
+loads=0、procs=本进程 running 线程数，是模拟值；不查询宿主负载或进程数。
+缺内存、uptime 或 lifecycle 事实返回 ENOSYS，记 syscall.sysinfo.device_facts；坏指针 EFAULT。
+
+## 锁定内存
+
+mlock/munlock/mlockall/munlockall(150..153) 按 Linux 3.4 mm/mlock.c 维护 guest 锁页集合，
+locked_vm 直接取集合页数。与映射账本共用 mapping_mutex；munmap、MAP_FIXED 覆盖、brk 收缩、
+mremap 缩小/搬移/增长在同锁内更新。只改变 guest 状态，不调用宿主 mlock。
+start 向下页对齐、len 连同页内偏移用 ARM32 PAGE_ALIGN 对齐；回绕遵循 32 位无符号运算。
+RLIMIT_MEMLOCK 来自 kGuestResourceLimits（64 KiB），非零满足 can_do_mlock。
+mlock 先按整段页数加 locked_vm 检查，不扣已锁重复页；超限 ENOMEM。逐页应用时遇空洞 ENOMEM，
+已完成前缀保留；munlock 解除锁定。DONTNEED 遇到锁页 EINVAL，不丢锁页状态。
+mlockall 的零/未知 flags 为 EINVAL；CURRENT 的 total_vm 超限 ENOMEM，否则锁定现有页。
+需要 FUTURE 语义而通过前置检查时返回 ENOSYS，记 syscall.mlockall.future，不留下状态；
+尚未支持后续 mmap 自动 VM_LOCKED 及其超限 EAGAIN。munlockall 清空锁页。
+既有 mmap MAP_LOCKED 提示仍不建立锁页；此任务不扩展该映射分支。
+
+## sendfile 与所有权
+
+sendfile(187)/sendfile64(239) 经 file_transfer.h 共用 64 KiB 分块缓冲与 MAX_RW_COUNT 上限。
+in 必须可读、out 必须可写（EBADF）；普通文件按定位读取，非定位输入的显式 offset 为 ESPIPE，
+非普通输入（pipe/socket/字符设备/目录等）按 splice_direct_to_actor 返回 EINVAL；不新增输入
+splice 后端。有数据传输时 O_APPEND 输出 EINVAL。显式 offset 分别是有符号 32/64 位，受检读入并在结束时
+写回（包括传输错误），不改变 in 的 f_pos；NULL offset 只按 out 实际接受字节推进 in 的 f_pos。
+非 LFS 显式 offset 上限为 INT32_MAX，其他为 loff_t 上限；越界按 rw_verify_area / do_sendfile
+返回 EINVAL/EOVERFLOW 或截短至上限。非阻塞管道/socket 写满，零进度 EAGAIN；已有进度则
+返回字节数；socket 经同一 VFS 描述符转交 runtime/net，不丢弃短写未接受的数据。
+顺序位置更新沿既有 VFS seek 约定，不承诺与其他线程共享同一 fd 的并发传输原子性。
+
+chown32/fchown32/lchown32/fchownat 使用 Bionic 的 212/207/198/325，旧 182/95 不在目录中，
+命中按未知号 syscall.arm.N 记账。旧 select 82 同样不声明，Bionic 的 _newselect 142 进入既有实现。
+chown 族复用 VFS Chown/Fchown 原子元数据入口；只读卷先 EROFS，-1 保留相应 uid/gid。
+普通应用无 CAP_CHOWN：改 uid 要求调用者为属主且目标为当前 uid；改 gid 要求调用者为属主，
+目标为当前 gid 或 egid。本进程组集合仅 egid，getgroups32 与补充组仍未实现。
+非目录成功后按 notify_change 清除 S_ISUID，以及带 S_IXGRP 的 S_ISGID；目录保持权限位。
+路径别名跟随，VFS 无 symlink，lchown 与 chown 解析一致；fchown 保留 unlink 后 fd 节点。
+fchownat 沿已有 *at 目录约定，只接受 AT_SYMLINK_NOFOLLOW，其余 flags EINVAL；
+路径/FD/指针错误分别 ENOENT/EBADF/EFAULT。ROM Posix 的 chown/fchown/lchown native 仍未接入。
+
+## 创建权限、魔法链接与文件时间
+
+umask(60) 与 ROM Posix.umask 共用 VFS 状态；open/openat、mkdir/mkdirat 把显式 mode 交给
+VFS 应用 mask，chmod/fchmod 不应用。初值与进程内 fork 继承规则见 VFS 契约。
+readlink/readlinkat(85/332) 经 VFS 解析 proc 魔法链接：self、exe、cwd、fd/N，普通存在路径
+EINVAL、不存在 ENOENT；路径别名保持透明，普通别名 EINVAL 并记 `syscall.readlink.alias`。
+此子键经 outcome.unimplemented_id 记账，允许伴随 EINVAL，不能把 Linux 错误改成 ENOSYS。
+bufsiz≤0 为 EINVAL；只写截断后的目标字节、不写 NUL，坏路径/输出指针 EFAULT。
+绝对路径与 AT_FDCWD 支持，其他 dirfd 的相对路径 ENOTSUP。未支持 fd 链接重新打开、
+stat/lstat 的 S_IFLNK 或 Java File.readlink/realpath intrinsic；eventfd 本身仍未实现。
+
+utimes/utimensat(269/348) 按 Linux 3.4 fs/utimes.c 顺序处理，32 位 timeval/timespec 完整受检，
+usec/nsec 越界 EINVAL；两个 UTIME_OMIT 在路径/flags 检查前直接成功。
+utimensat 仅 AT_SYMLINK_NOFOLLOW；NULL filename 且 dirfd≠AT_FDCWD 为 fd 路径，
+此时 NOFOLLOW 为 EINVAL，已 unlink 的打开节点仍可更新。NULL times/UTIME_NOW 使用
+BindAndroidTimeSyscalls 注入的同一会话墙钟，UTIME_OMIT 保留 mtime；只读卷 EROFS，
+显式时间要求属主，“现在”要求属主或可写。VFS 只保存毫秒 mtime，atime 校验后丢弃，
+不扩展 inotify，继续发送现有 IN_ATTRIB；不设置宿主文件时间。
 
 ## 测试
 

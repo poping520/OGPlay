@@ -89,10 +89,10 @@ ResourcesManager.applyConfigurationToResourcesLocked，宿主只发布显示事�
 
 SystemClock 只绑定 native 时间源，sleep 执行 ROM；Process 的 myPid/myUid/myTid 经
 Libcore.os 的 Posix native 读取本进程事实（myTid 只取身份 TID，不准备 native context），优先级不映射宿主调度。get/setThreadPriority 按
-getpriority/setpriority(PRIO_PROCESS) 语义读写 bridge 保存的 guest nice：有执行上下文的线程按上下文保存，
-无上下文的存活 clone 线程按 TID 保存；tid 0 为调用线程，默认 0，越界钳到 [-20,19]，非本进程存活 TID
-抛 IAE("Given thread does not exist")；线程退出即丢弃。
-Thread.setPriority 不联动 nice，系统调用 96/97 未绑定。sendSignal 仅允许本 PID
+getpriority/setpriority(PRIO_PROCESS) 语义读写进程 GuestThreadLifecycle 的唯一 guest nice，与 ARM
+96/97 和 clone 调度继承同源；Java 身份分配时登记生命周期，不需要 native CPU/TLS/JNI 上下文。
+tid 0 为调用线程、PID 对应主线程，默认 0，越界钳到 [-20,19]，非 running TID
+抛 IAE("Given thread does not exist")；线程退出即丢弃。Thread.setPriority 不联动 nice。sendSignal 仅允许本 PID
 的 SIGKILL，沿不可返回退出协议；其他信号/外部 PID 按方法记账拒绝。Trace 的 native
 只启用 view 调试标签并写结构化日志，不探测宿主 tracing。Environment 整类执行 ROM，
 路径从 guest environ 读取，卷查询经本地 IMountService 提供唯一外置 VFS 卷。
@@ -212,6 +212,11 @@ calling identity 固定为进程 UID/PID，StrictMode mask 按执行上下文隔
 `DexVmAndroidContext::device_state` 保存会话级模拟设备事实，读写由 VM 执行锁串行。本地服务、
 `LocalSettingsProvider` 和系统属性从同一状态投影已纳入模型的字段，不另存副本，
 也不访问宿主的真实设备服务。API19 的定位设置通过 Secure 读取。
+
+状态取“普通手机、用户关闭了相关功能”这类老游戏测试过的现实状态，服务行为按 API 19 系统服务源码
+在该状态下推出。本地服务实现的每个 AIDL 方法都必须有声明：如实实现，或审定后显式拒绝并记账，
+不得留下未绑定的抽象方法。不接入宿主真实服务（定位、电源、电话等），确有需要时先与用户确认；
+连接性服务按同一状态回答（见上表 Connectivity/Wifi），不读宿主网卡与网络状态。
 
 定位设备具有 gps、network 和 passive。Secure 的 provider 允许列表为空，定位模式由 gps/network
 的设置推导为 OFF，mock 关闭。LMS 的始终启用规则使 passive 可用，Secure 的允许列表查询仍返回

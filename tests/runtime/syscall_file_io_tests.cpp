@@ -13,6 +13,7 @@
 
 #include "ogplay/runtime/syscall/syscall.h"
 #include "syscall_file_fixture.h"
+#include "ogplay/runtime/net/guest_network.h"
 
 using ogplay::memory::GuestAddress;
 using ogplay::test::MetadataSyscallFixture;
@@ -579,4 +580,119 @@ TEST_CASE("VFS-06 ARM device transfers preserve completed bytes on later failure
     CHECK(fixture.memory.Read8(GuestAddress{0x3ffff}) == 0xa5);
     CHECK(fixture.memory.Read8(GuestAddress{0x40000}) == 0);
     CHECK(fixture.Call(6, {static_cast<std::uint32_t>(fd), 0, 0, 0, 0, 0}) == 0);
+}
+
+TEST_CASE("ARM sendfile and sendfile64 preserve positional ABI and input file position") {
+    MetadataSyscallFixture f;
+    const std::array data{std::byte{'a'}, std::byte{'b'}, std::byte{'c'}, std::byte{'d'}};
+    f.vfs.PutFile("/data/input", data, true);
+    f.vfs.PutFile("/data/output", {}, true);
+    const auto in = static_cast<std::uint32_t>(f.vfs.Open("/data/input", {.read = true}));
+    const auto out = static_cast<std::uint32_t>(f.vfs.Open("/data/output", {.read = true, .write = true}));
+    CHECK(f.Call(187, {out, in, 0, 2}) == 2);
+    CHECK(f.vfs.Seek(static_cast<int>(in), 0, ogplay::runtime::VfsSeekWhence::current) == 2);
+    CHECK(f.Call(239, {out, in, 0, 100}) == 2);
+    CHECK(f.vfs.Seek(static_cast<int>(in), 0, ogplay::runtime::VfsSeekWhence::current) == 4);
+    std::array<std::byte, 4> received{};
+    CHECK(f.vfs.ReadAt(static_cast<int>(out), 0, received) == 4);
+    CHECK(received == data);
+    f.memory.Write64(GuestAddress{0x20000}, UINT64_C(0xdeadbeef00000001));
+    CHECK(f.Call(187, {out, in, 0x20000, 2}) == 2);
+    CHECK(f.memory.Read64(GuestAddress{0x20000}) == UINT64_C(0xdeadbeef00000003));
+    CHECK(f.vfs.Seek(static_cast<int>(in), 0, ogplay::runtime::VfsSeekWhence::current) == 4);
+    f.memory.Write64(GuestAddress{0x20000}, 0);
+    CHECK(f.Call(239, {out, in, 0x20000, 2}) == 2);
+    CHECK(f.memory.Read64(GuestAddress{0x20000}) == 2);
+    CHECK(f.vfs.Seek(static_cast<int>(in), 0, ogplay::runtime::VfsSeekWhence::current) == 4);
+    CHECK(f.Call(187, {out, in, 0x30000, 1}) == -14);
+    f.memory.Write32(GuestAddress{0x20000}, UINT32_MAX);
+    CHECK(f.Call(187, {out, in, 0x20000, 1}) == -22);
+    CHECK(f.ledger.Unimplemented().empty());
+}
+
+TEST_CASE("ARM sendfile validates access append nonseekable inputs and offset ceilings") {
+    MetadataSyscallFixture f;
+    const std::array initial{std::byte{0x31}};
+    f.vfs.PutFile("/data/file", initial, true);
+    const auto read = static_cast<std::uint32_t>(f.vfs.Open("/data/file", {.read = true}));
+    const auto write = static_cast<std::uint32_t>(f.vfs.Open("/data/file", {.read = false, .write = true}));
+    const auto append =
+        static_cast<std::uint32_t>(f.vfs.Open("/data/file", {.read = false, .write = true, .append = true}));
+    CHECK(f.Call(187, {write, write, 0, 1}) == -9);
+    CHECK(f.Call(187, {read, read, 0, 1}) == -9);
+    CHECK(f.Call(187, {write, 9999, 0, 1}) == -9);
+    CHECK(f.Call(187, {9999, read, 0, 1}) == -9);
+    CHECK(f.Call(187, {append, read, 0, 1}) == -22);
+    CHECK(f.Call(187, {append, read, 0, 0}) == 0);
+    const auto pipe = f.vfs.CreatePipe(true);
+    CHECK(f.Call(187, {write, static_cast<std::uint32_t>(pipe.read_descriptor), 0, 1}) == -22);
+    f.memory.Write32(GuestAddress{0x20000}, 0);
+    CHECK(f.Call(187, {write, static_cast<std::uint32_t>(pipe.read_descriptor), 0x20000, 1}) == -29);
+    const std::uint64_t size = UINT64_C(0x100000010);
+    f.vfs.PutReadOnlyFile("/data/large", size, [size](std::uint64_t offset, std::span<std::byte> bytes) {
+        const auto count =
+            static_cast<std::size_t>(std::min<std::uint64_t>(size - std::min(size, offset), bytes.size()));
+        std::fill_n(bytes.begin(), count, std::byte{0x5a});
+        return count;
+    });
+    const auto large =
+        static_cast<std::uint32_t>(f.vfs.Open("/data/large", {.read = true, .require_positioned_read = true}));
+    f.memory.Write32(GuestAddress{0x20000}, INT32_MAX);
+    CHECK(f.Call(187, {write, large, 0x20000, 1}) == -75);
+    f.memory.Write32(GuestAddress{0x20000}, INT32_MAX - 1);
+    CHECK(f.Call(187, {write, large, 0x20000, 4}) == 1);
+    CHECK(f.memory.Read32(GuestAddress{0x20000}) == INT32_MAX);
+    f.memory.Write64(GuestAddress{0x20000}, UINT64_C(0x100000002));
+    CHECK(f.Call(239, {write, large, 0x20000, 4}) == 4);
+    CHECK(f.memory.Read64(GuestAddress{0x20000}) == UINT64_C(0x100000006));
+    f.memory.Write64(GuestAddress{0x20000}, INT64_MAX);
+    CHECK(f.Call(239, {write, large, 0x20000, 1}) == -22);  // rw_verify_area signed overflow.
+    // offset writeback faults after transferring, just like the Linux wrappers.
+    f.memory.Write64(GuestAddress{0x20000}, 0);
+    f.memory.Protect({GuestAddress{0x20000}, 4096}, ogplay::memory::PageProtection::read);
+    CHECK(f.Call(239, {write, large, 0x20000, 1}) == -14);
+    CHECK(f.vfs.DescriptorInfo(static_cast<int>(write)).size == 6);
+}
+
+TEST_CASE("ARM sendfile uses bounded pipe transfers and keeps only accepted bytes consumed") {
+    MetadataSyscallFixture f;
+    const std::vector<std::byte> data(128U * 1024U, std::byte{0x5a});
+    f.vfs.PutFile("/data/input", data, true);
+    const auto in = static_cast<std::uint32_t>(f.vfs.Open("/data/input", {.read = true}));
+    const auto pipe = f.vfs.CreatePipe(true);
+    const auto out = static_cast<std::uint32_t>(pipe.write_descriptor);
+    CHECK(f.Call(187, {out, in, 0, static_cast<std::uint32_t>(data.size())}) == 65536);
+    CHECK(f.vfs.Seek(static_cast<int>(in), 0, ogplay::runtime::VfsSeekWhence::current) == 65536);
+    CHECK(f.Call(187, {out, in, 0, 1}) == -11);
+    std::vector<std::byte> received(65536);
+    REQUIRE(f.vfs.Read(pipe.read_descriptor, received) == received.size());
+    CHECK(received == std::vector<std::byte>(65536, std::byte{0x5a}));
+    CHECK(f.Call(187, {out, in, 0, UINT32_MAX}) == 65536);  // count capped, then short read at EOF.
+    CHECK(f.vfs.Seek(static_cast<int>(in), 0, ogplay::runtime::VfsSeekWhence::current) == data.size());
+}
+
+TEST_CASE("ARM sendfile writes through runtime net and handles nonblocking socket backpressure") {
+    MetadataSyscallFixture f;
+    namespace net = ogplay::runtime::net;
+    net::GuestNetworkStack network{f.vfs, {}};
+    std::array<int, 2> pair{};
+    REQUIRE(network.SocketPair(net::kAfUnix, net::kSockStream, 0, pair) == 0);
+    f.vfs.SetNonBlocking(pair[0], true);
+    const std::vector<std::byte> data(1024U * 1024U, std::byte{0x69});
+    f.vfs.PutFile("/data/input", data, true);
+    const auto in = static_cast<std::uint32_t>(f.vfs.Open("/data/input", {.read = true}));
+    const auto out = static_cast<std::uint32_t>(pair[0]);
+    const auto sent = f.Call(239, {out, in, 0, static_cast<std::uint32_t>(data.size())});
+    REQUIRE(sent > 0);
+    CHECK(static_cast<std::size_t>(sent) < data.size());
+    CHECK(f.vfs.Seek(static_cast<int>(in), 0, ogplay::runtime::VfsSeekWhence::current) ==
+          static_cast<std::uint64_t>(sent));
+    CHECK(f.Call(239, {out, in, 0, 1}) == -11);
+    std::vector<std::byte> received(static_cast<std::size_t>(sent));
+    REQUIRE(f.vfs.Read(pair[1], received) == received.size());
+    CHECK(received == std::vector<std::byte>(received.size(), std::byte{0x69}));
+    CHECK(f.Call(239, {out, in, 0, 1}) == 1);
+    f.memory.Write64(GuestAddress{0x20000}, 0);
+    CHECK(f.Call(239, {out, static_cast<std::uint32_t>(pair[1]), 0x20000, 1}) == -29);
+    CHECK(f.Call(239, {out, static_cast<std::uint32_t>(pair[1]), 0, 1}) == -22);
 }

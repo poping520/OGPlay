@@ -683,6 +683,7 @@ std::int32_t VirtualFileSystem::Impl::Open(const std::string_view path, const Vf
                 .first;
         found->second->node_id = found->second->inode = node_id;
         found->second->canonical_path = normalized;
+        if (options.creation_mode) found->second->metadata.permissions = (*options.creation_mode & 07777U) & ~umask_;
         found->second->spelling = std::move(spelling);
         InotifyPathLocked(normalized, 0x100, false, found->second->spelling);
         MarkOverlayLocked(normalized, *found->second);
@@ -1794,6 +1795,35 @@ void VirtualFileSystem::SetLastModified(std::string_view path, std::int64_t mill
     impl_->SetLastModified(path, millis);
 }
 
+std::uint32_t VirtualFileSystem::SetUmask(std::uint32_t mask) {
+    return impl_->SetUmask(mask);
+}
+
+std::optional<std::string> VirtualFileSystem::ReadLink(std::string_view path, std::uint32_t pid,
+                                                       std::string_view executable, bool& alias) const {
+    return impl_->ReadLink(path, pid, executable, alias);
+}
+
+void VirtualFileSystem::SetTimes(std::string_view path, std::optional<std::int64_t> millis, bool explicit_times,
+                                 std::uint32_t uid) {
+    impl_->SetTimes(path, millis, explicit_times, uid);
+}
+
+void VirtualFileSystem::SetTimes(std::int32_t fd, std::optional<std::int64_t> millis, bool explicit_times,
+                                 std::uint32_t uid) {
+    impl_->SetTimes(fd, millis, explicit_times, uid);
+}
+
+void VirtualFileSystem::Chown(std::string_view path, std::uint32_t uid, std::uint32_t gid, std::uint32_t caller_uid,
+                              std::uint32_t caller_gid) {
+    impl_->Chown(path, uid, gid, caller_uid, caller_gid);
+}
+
+void VirtualFileSystem::Fchown(std::int32_t fd, std::uint32_t uid, std::uint32_t gid, std::uint32_t caller_uid,
+                               std::uint32_t caller_gid) {
+    impl_->Fchown(fd, uid, gid, caller_uid, caller_gid);
+}
+
 void VirtualFileSystem::Chmod(std::string_view path, std::uint32_t mode) {
     impl_->Chmod(path, mode);
 }
@@ -1884,8 +1914,8 @@ std::vector<VfsDirectoryEntry> VirtualFileSystem::ListDirectory(const std::strin
     return ObserveLookup(*impl_, path, [&] { return impl_->ListDirectory(path); }, false);
 }
 
-void VirtualFileSystem::CreateDirectory(const std::string_view path) {
-    impl_->CreateDirectory(path);
+void VirtualFileSystem::CreateDirectory(const std::string_view path, const std::optional<std::uint32_t> mode) {
+    impl_->CreateDirectory(path, mode);
 }
 
 void VirtualFileSystem::RemoveFile(const std::string_view path) {

@@ -178,3 +178,56 @@ TEST_CASE("VFS blocked pipe IO observes the thread binding interruption") {
     interrupt = true;
     CHECK(reader.get() == 4);
 }
+
+TEST_CASE("VFS umask follows shared cwd state while fd times retain unlinked nodes") {
+    using namespace ogplay::runtime;
+    VirtualFileSystem vfs;
+    vfs.SetApplicationOwner("/data", 10000);
+    vfs.PutFile("/data/parent", {}, true);
+    CHECK(vfs.SetUmask(0022) == 0077);
+    const auto table = vfs.ForkDescriptorTable(kVfsApplicationDescriptorTable);
+    {
+        VfsThreadBinding binding(vfs, table);
+        CHECK(vfs.SetUmask(0077) == 0022);  // virtual fork follows the existing shared cwd model
+    }
+    const auto fd = vfs.Open("/data/file", {.read = true, .write = true, .create = true, .creation_mode = 0666});
+    CHECK((vfs.DescriptorInfo(fd).Mode() & 0777) == 0600);
+    vfs.SetTimes(fd, 123456, true, 10000);
+    CHECK(vfs.Stat("/data/file").metadata.modified_millis == 123456);
+    vfs.RemoveFile("/data/file");
+    vfs.SetTimes(fd, 234567, true, 10000);
+    CHECK(vfs.DescriptorInfo(fd).metadata.modified_millis == 234567);
+    bool alias = false;
+    CHECK(vfs.ReadLink("/proc/self/fd/" + std::to_string(fd), 1000, "/system/bin/app_process", alias) ==
+          "/data/file (deleted)");
+    vfs.Close(fd);
+    CHECK_THROWS_AS(vfs.SetTimes(fd, 0, false, 10000), VfsError);
+    vfs.ReleaseDescriptorTable(table);
+}
+
+TEST_CASE("VFS timestamp permissions distinguish ownership writable mode and read-only volumes") {
+    using namespace ogplay::runtime;
+    VirtualFileSystem vfs;
+    vfs.SetApplicationOwner("/data/app", 10000);
+    vfs.PutFile("/data/app/file", {}, true);
+    vfs.PutFile("/system/file", {}, false);
+    const auto error = [&](auto action) {
+        try {
+            action();
+            return 0;
+        } catch (const VfsError& e) {
+            return e.ErrorNumber();
+        }
+    };
+    vfs.Chmod("/data/app/file", 0000);
+    CHECK(error([&] { vfs.SetTimes("/data/app/file", 1, false, 10000); }) == 0);  // owner needs no writable bit
+    CHECK(error([&] { vfs.SetTimes("/data/app/file", 2, false, 20000); }) == 13);
+    vfs.Chmod("/data/app/file", 0600);
+    CHECK(error([&] { vfs.SetTimes("/data/app/file", 2, false, 20000); }) == 13);
+    vfs.Chmod("/data/app/file", 0666);
+    CHECK(error([&] { vfs.SetTimes("/data/app/file", 3, false, 20000); }) == 0);
+    CHECK(error([&] { vfs.SetTimes("/data/app/file", 4, true, 20000); }) == 1);
+    CHECK(vfs.Stat("/data/app/file").metadata.modified_millis == 3);
+    CHECK(error([&] { vfs.SetTimes("/system/file", 5, false, 0); }) == 30);
+    CHECK(error([&] { vfs.SetTimes("/absent", 6, false, 0); }) == 2);
+}

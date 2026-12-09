@@ -349,6 +349,16 @@ public:
     // ---- directories, metadata and the sandbox (vfs_sandbox.cpp) --------
     void SetApplicationOwner(std::string_view data_root, std::uint32_t uid);
     void SetLastModified(std::string_view path, std::int64_t millis);
+    void SetTimes(std::string_view path, std::optional<std::int64_t> millis, bool explicit_times, std::uint32_t uid);
+    void SetTimes(std::int32_t fd, std::optional<std::int64_t> millis, bool explicit_times, std::uint32_t uid);
+    void CheckTimesLocked(const VfsFileInfo& info, bool system, bool explicit_times, std::uint32_t uid) const;
+    std::uint32_t SetUmask(std::uint32_t mask);
+    std::optional<std::string> ReadLink(std::string_view path, std::uint32_t pid, std::string_view executable,
+                                        bool& alias) const;
+    void Chown(std::string_view path, std::uint32_t uid, std::uint32_t gid, std::uint32_t caller_uid,
+               std::uint32_t caller_gid);
+    void Fchown(std::int32_t fd, std::uint32_t uid, std::uint32_t gid, std::uint32_t caller_uid,
+                std::uint32_t caller_gid);
     void Chmod(std::string_view path, std::uint32_t mode);
     void Fchmod(std::int32_t fd, std::uint32_t mode);
     [[nodiscard]] VfsFileInfo Stat(std::string_view path) const;
@@ -362,7 +372,7 @@ public:
     [[nodiscard]] std::string NewPathSpellingLocked(std::string_view canonical, std::string_view path) const;
     [[nodiscard]] VfsFileInfo StatLocked(const std::string& normalized) const;
     [[nodiscard]] std::vector<VfsDirectoryEntry> ListDirectory(std::string_view path) const;
-    void CreateDirectory(std::string_view path);
+    void CreateDirectory(std::string_view path, std::optional<std::uint32_t> mode);
     void RemoveFile(std::string_view path);
     void RemoveDirectory(std::string_view path);
     void Rename(std::string_view from, std::string_view to);
@@ -477,6 +487,7 @@ public:
     // Lets successful lookups skip the observer lock while none is attached.
     std::atomic<bool> lookup_observed_{};
     void NotifyLookup(std::string_view path, bool found) const noexcept;
+    std::uint32_t umask_{0077};
     std::optional<std::string> working_directory_{"/"};
     std::string working_directory_spelling_{"/"};
     bool working_directory_unlinked_{};

@@ -89,6 +89,33 @@ std::optional<std::string> DexVmIoVfsAdapter::WorkingDirectory() const {
     return file_system_.WorkingDirectory();
 }
 
+std::uint32_t DexVmIoVfsAdapter::SetUmask(std::uint32_t mask) {
+    return file_system_.SetUmask(mask);
+}
+
+void DexVmIoVfsAdapter::MakeDirectoryMode(std::string_view path, std::uint32_t mode) {
+    try {
+        file_system_.CreateDirectory(path, mode);
+    } catch (const VfsError& error) {
+        throw dexvm::IoRuntimeError(error.what(), error.ErrorNumber());
+    }
+}
+
+std::int32_t DexVmIoVfsAdapter::OpenHandleMode(std::string_view path, bool read, bool write, bool create, bool truncate,
+                                               bool exclusive, bool append, std::uint32_t mode) {
+    try {
+        return file_system_.Open(path, {.read = read,
+                                        .write = write,
+                                        .create = create,
+                                        .truncate = truncate,
+                                        .append = append,
+                                        .exclusive = exclusive,
+                                        .creation_mode = mode});
+    } catch (const VfsError& error) {
+        throw dexvm::IoRuntimeError(error.what(), error.ErrorNumber());
+    }
+}
+
 void DexVmIoVfsAdapter::MakeDirectory(const std::string_view path) {
     try {
         file_system_.CreateDirectory(path);

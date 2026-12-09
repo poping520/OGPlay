@@ -523,3 +523,109 @@ TEST_CASE("concurrent first fit skips every unmapped page of a reserved window")
     for (const auto address : addresses)
         CHECK(address.Value() >= 0x20000);
 }
+
+TEST_CASE("anonymous relocation copies protected bytes publishes tables and notifies both ranges") {
+    using namespace ogplay::memory;
+    AddressSpace space;
+    const auto rw = PageProtection::read | PageProtection::write;
+    const auto rx = PageProtection::read | PageProtection::execute;
+    const GuestAddress source{0x11000}, target{0x21000};
+    space.Map({source, 3 * 4096}, rw);
+    space.Write32(source, 0x12345678);
+    space.Write32(source.Add(4096), 0x87654321);
+    space.Write32(source.Add(8192), 0xabcdef01);
+    space.Protect({source, 4096}, PageProtection::none);
+    space.Protect({source.Add(4096), 4096}, rx);
+    space.Map({target.Subtract(4096), 6 * 4096}, rw);
+    space.Write32(target.Subtract(4096), 77);
+    space.Write32(target.Add(4 * 4096), 88);
+    const auto generation = space.TrySnapshot()->generation;
+    std::vector<GuestRange> changed;
+    auto observer = space.ObserveMappingChanges([&](GuestRange range) {
+        CHECK(space.TrySnapshot()->generation == generation + 1);  // Ledger lock is released.
+        changed.push_back(range);
+    });
+    CHECK(space.RelocateAnonymous({source, 3 * 4096}, {target, 4 * 4096}, 4 * 4096, PageProtection::read) == target);
+    REQUIRE(changed.size() == 2);
+    CHECK(changed[0] == GuestRange{source, 3 * 4096});
+    CHECK(changed[1] == GuestRange{target, 4 * 4096});
+    CHECK_THROWS_AS(space.ValidateMapped({source, 4096}), MemoryFault);
+    CHECK_THROWS_AS(space.Read32(target), MemoryFault);
+    std::array<std::byte, 4> bytes{};
+    space.ReadMapped(target, bytes);
+    CHECK(bytes == std::array{std::byte{0x78}, std::byte{0x56}, std::byte{0x34}, std::byte{0x12}});
+    CHECK(space.Read32(target.Add(4096)) == 0x87654321);
+    CHECK(space.Read32(target.Add(8192)) == 0xabcdef01);
+    CHECK_NOTHROW(space.Fetch(target.Add(4096), bytes));
+    CHECK_THROWS_AS(space.Write32(target.Add(4096), 0), MemoryFault);
+    CHECK_THROWS_AS(space.Write32(target.Add(3 * 4096), 0), MemoryFault);
+    std::array<std::byte, 4096> zeros{};
+    space.Read(target.Add(3 * 4096), zeros);
+    CHECK(zeros == std::array<std::byte, 4096>{});
+    for (unsigned i = 0; i < 3; ++i) {
+        CHECK((*space.DirectPageTable())[(source.Value() >> 12) + i] == nullptr);
+        CHECK((*space.DirectReadPageTable())[(source.Value() >> 12) + i] == nullptr);
+    }
+    const auto index = target.Value() >> 12;
+    CHECK((*space.DirectPageTable())[index] == nullptr);
+    CHECK((*space.DirectPageTable())[index + 1] == nullptr);
+    CHECK((*space.DirectPageTable())[index + 2] != nullptr);
+    CHECK((*space.DirectPageTable())[index + 3] == nullptr);
+    CHECK((*space.DirectReadPageTable())[index] == nullptr);
+    for (unsigned i = 1; i < 4; ++i)
+        CHECK((*space.DirectReadPageTable())[index + i] != nullptr);
+    CHECK(space.Read32(target.Subtract(4096)) == 77);
+    CHECK(space.Read32(target.Add(4 * 4096)) == 88);
+}
+
+TEST_CASE("anonymous relocation selects free space or truncates without touching host page neighbors") {
+    using namespace ogplay::memory;
+    for (const auto placement : {MapPlacement::lowest, MapPlacement::highest}) {
+        AddressSpace space;
+        const auto rw = PageProtection::read | PageProtection::write;
+        const GuestAddress source{0x10000};
+        space.Map({source, 3 * 4096}, rw);
+        space.Write32(source, 42);
+        space.Write32(source.Add(8192), 99);
+        space.ReserveWindow({GuestAddress{0x20000}, 8192});
+        const auto target =
+            space.RelocateAnonymous({source, 8192}, {GuestAddress{0x20000}, 5 * 4096}, 4096, rw, placement);
+        CHECK(target.Value() == (placement == MapPlacement::lowest ? 0x22000U : 0x24000U));
+        CHECK(space.Read32(target) == 42);
+        CHECK(space.Read32(source.Add(8192)) == 99);
+        CHECK_THROWS_AS(space.ValidateMapped({source, 8192}), MemoryFault);
+    }
+}
+
+TEST_CASE("anonymous relocation rejects invalid source protected owners and unavailable destinations atomically") {
+    using namespace ogplay::memory;
+    AddressSpace space;
+    const auto rw = PageProtection::read | PageProtection::write;
+    const GuestAddress source{0x10000}, target{0x20000};
+    space.Map({source, 4096}, rw);
+    space.Map({target, 4096}, rw);
+    space.Write32(source, 11);
+    space.Write32(target, 22);
+    std::vector<std::string> diagnostics;
+    auto owner = space.RegisterProtectedOwner([&](std::string_view operation) { diagnostics.emplace_back(operation); });
+    const auto protected_page = space.MapProtectedAnywhere(owner, {GuestAddress{0x30000}, 0x10000}, 4096);
+    space.Write32(protected_page, 33);
+    const auto before = space.TrySnapshot();
+    std::size_t notifications{};
+    auto observer = space.ObserveMappingChanges([&](GuestRange) { ++notifications; });
+    CHECK_THROWS_AS(space.RelocateAnonymous({source, 8192}, {target, 4096}, 4096, rw), MemoryFault);
+    CHECK_THROWS_AS(space.RelocateAnonymous({source, 4096}, {target, 4096}, 4096, rw, MapPlacement::lowest),
+                    std::bad_alloc);
+    CHECK_THROWS_AS(space.RelocateAnonymous({source, 4096}, {source, 8192}, 8192, rw), std::invalid_argument);
+    CHECK_THROWS_AS(space.RelocateAnonymous({protected_page, 4096}, {target, 4096}, 4096, rw), ProtectedMappingError);
+    CHECK_THROWS_AS(space.RelocateAnonymous({source, 4096}, {protected_page, 4096}, 4096, rw), ProtectedMappingError);
+    CHECK(space.TrySnapshot()->generation == before->generation);
+    CHECK(space.TrySnapshot()->pages_by_protection == before->pages_by_protection);
+    CHECK(space.Read32(source) == 11);
+    CHECK(space.Read32(target) == 22);
+    CHECK(space.Read32(protected_page) == 33);
+    CHECK((*space.DirectPageTable())[source.Value() >> 12] != nullptr);
+    CHECK((*space.DirectReadPageTable())[target.Value() >> 12] != nullptr);
+    CHECK(notifications == 0);
+    CHECK(diagnostics == std::vector<std::string>{"mremap", "mremap"});
+}

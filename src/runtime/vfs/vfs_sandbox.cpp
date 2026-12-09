@@ -130,7 +130,7 @@ VfsFileInfo VirtualFileSystem::Impl::FileInfoLocked(const File& file, std::uint3
             static_cast<bool>(file.character_device),
             file.character_device ? file.character_device->device_number : 0,
             owner,
-            owner,
+            file.metadata.group_id.value_or(owner),
             file.metadata,
             static_cast<std::uint32_t>(PathVolume(file.canonical_path)),
             file.inode};
@@ -145,9 +145,110 @@ VfsFileMetadata& VirtualFileSystem::Impl::PathMetadataLocked(const std::string& 
 
 void VirtualFileSystem::Impl::UpdateDirectoryMetadataLocked(std::string_view path, const VfsFileMetadata& metadata) {
     ForEachOpenLocked([&](std::int32_t, const std::shared_ptr<OpenFile>& open) {
-        if (open->directory && !open->directory->unlinked && open->directory->path == path)
+        if (open->directory && !open->directory->unlinked && open->directory->path == path) {
             open->directory->info.metadata = metadata;
+            open->directory->info.gid = metadata.group_id.value_or(open->directory->info.uid);
+        }
     });
+}
+
+std::uint32_t VirtualFileSystem::Impl::SetUmask(const std::uint32_t mask) {
+    std::scoped_lock lock(mutex_);
+    return std::exchange(umask_, mask & 0777U);
+}
+
+std::optional<std::string> VirtualFileSystem::Impl::ReadLink(std::string_view path, std::uint32_t pid,
+                                                             std::string_view executable, bool& alias) const {
+    std::scoped_lock lock(mutex_);
+    auto normalized = ResolveDataPathLocked(path);
+    const auto proc_pid = "/proc/" + std::to_string(pid);
+    if (normalized == proc_pid || normalized.starts_with(proc_pid + "/"))
+        normalized.replace(0, proc_pid.size(), "/proc/self");
+    alias = normalized != ResolvePath(path, working_directory_, {});
+    if (normalized == "/proc/self") return std::to_string(pid);
+    if (normalized == "/proc/self/exe") return std::string(executable);
+    if (normalized == "/proc/self/cwd")
+        return working_directory_spelling_ + (working_directory_unlinked_ ? " (deleted)" : "");
+    constexpr std::string_view prefix = "/proc/self/fd/";
+    if (normalized.starts_with(prefix)) {
+        const auto number = std::string_view(normalized).substr(prefix.size());
+        std::uint32_t fd{};
+        if (number.empty() || (number.size() > 1 && number[0] == '0')) throw VfsError(kEnoent, "invalid proc fd");
+        for (const auto ch : number) {
+            if (ch < '0' || ch > '9' || fd > (INT32_MAX - static_cast<unsigned>(ch - '0')) / 10U)
+                throw VfsError(kEnoent, "invalid proc fd");
+            fd = fd * 10U + static_cast<unsigned>(ch - '0');
+        }
+        const auto& entries = CurrentTableLocked().entries;
+        const auto found = entries.find(static_cast<std::int32_t>(fd));
+        if (found == entries.end()) throw VfsError(kEnoent, "proc fd is not open");
+        const auto& open = *found->second;
+        if (open.endpoint) return open.endpoint->name.starts_with("/dev/") ? open.endpoint->name : "/dev/null";
+        // Directory descriptors carry no file node.
+        if (open.directory) return open.directory->spelling + (open.directory->unlinked ? " (deleted)" : "");
+        const auto inode = std::to_string(open.file->inode);
+        if (open.object) {
+            const auto name = open.object->ProcLinkName();
+            return name.empty() ? "socket:[" + inode + "]" : "anon_inode:" + std::string(name);
+        }
+        if (open.pipe_state) return "pipe:[" + inode + "]";
+        return (open.file->spelling.empty() ? open.file->canonical_path : open.file->spelling) +
+               (open.file->unlinked ? " (deleted)" : "");
+    }
+    static_cast<void>(StatLocked(normalized));
+    return std::nullopt;
+}
+
+void VirtualFileSystem::Impl::CheckTimesLocked(const VfsFileInfo& info, const bool system, const bool explicit_times,
+                                               const std::uint32_t uid) const {
+    if (system || info.device == static_cast<std::uint32_t>(Volume::rootfs))
+        throw VfsError(kErofs, "read-only VFS volume");
+    if (explicit_times && info.uid != uid) throw VfsError(1, "timestamps require node ownership");
+    if (!explicit_times && info.uid != uid && (!info.writable || (info.Mode() & 0002U) == 0))
+        throw VfsError(kEacces, "timestamps require write permission or ownership");
+}
+
+void VirtualFileSystem::Impl::SetTimes(const std::string_view path, const std::optional<std::int64_t> millis,
+                                       const bool explicit_times, const std::uint32_t uid) {
+    const auto notify = InotifyNotify();
+    std::scoped_lock lock(mutex_);
+    const auto normalized = ResolveDataPathLocked(path);
+    const auto info = StatLocked(normalized);
+    CheckTimesLocked(info, IsSystemPartitionPath(normalized), explicit_times, uid);
+    if (info.is_directory) {
+        auto& metadata = directory_metadata_[normalized];
+        if (millis) metadata.modified_millis = *millis;
+        UpdateDirectoryMetadataLocked(normalized, metadata);
+        InotifyEventLocked(info.inode, 0x4 | 0x40000000);
+        InotifyPathLocked(normalized, 0x4, true);
+    } else {
+        auto& file = *files_.at(normalized);
+        if (millis) file.metadata.modified_millis = *millis;
+        InotifyFileLocked(file, 0x4);
+    }
+}
+
+void VirtualFileSystem::Impl::SetTimes(const std::int32_t fd, const std::optional<std::int64_t> millis,
+                                       const bool explicit_times, const std::uint32_t uid) {
+    const auto notify = InotifyNotify();
+    std::scoped_lock lock(mutex_);
+    const auto open = FindDescriptor(fd);
+    if (open->endpoint || open->pipe) throw VfsError(1, "stream timestamps are unsupported");
+    const auto info = open->directory ? open->directory->info : FileInfoLocked(*open->file, open->owner_id);
+    CheckTimesLocked(info, open->directory ? open->directory->system_partition : open->system_partition, explicit_times,
+                     uid);
+    if (open->directory) {
+        if (millis) open->directory->info.metadata.modified_millis = *millis;
+        if (!open->directory->unlinked) {
+            directory_metadata_[open->directory->path] = open->directory->info.metadata;
+            UpdateDirectoryMetadataLocked(open->directory->path, open->directory->info.metadata);
+            InotifyPathLocked(open->directory->path, 0x4, true);
+        }
+        InotifyEventLocked(info.inode, 0x4 | 0x40000000);
+    } else {
+        if (millis) open->file->metadata.modified_millis = *millis;
+        InotifyFileLocked(*open->file, 0x4);
+    }
 }
 
 void VirtualFileSystem::Impl::SetLastModified(std::string_view path, std::int64_t millis) {
@@ -164,6 +265,73 @@ void VirtualFileSystem::Impl::SetLastModified(std::string_view path, std::int64_
         InotifyPathLocked(normalized, 0x4, true);
     } else
         InotifyFileLocked(*files_.at(normalized), 0x4);
+}
+
+namespace {
+void ApplyChown(const VfsFileInfo& info, VfsFileMetadata& metadata, const bool read_only, std::uint32_t uid,
+                std::uint32_t gid, std::uint32_t caller_uid, std::uint32_t caller_gid) {
+    if (read_only) throw VfsError(kErofs, "read-only VFS volume");
+    if (uid != UINT32_MAX && (caller_uid != info.uid || uid != info.uid)) throw VfsError(1, "chown requires CAP_CHOWN");
+    if (gid != UINT32_MAX && (caller_uid != info.uid || (gid != caller_gid && gid != info.gid)))
+        throw VfsError(1, "chgrp requires ownership and group membership");
+    if (gid != UINT32_MAX) metadata.group_id = gid;
+    if (!info.is_directory) {
+        // notify_change kills SGID only when group-executable (otherwise mandatory locking).
+        auto mode = info.Mode() & 07777U;
+        mode &= ~04000U;
+        if (mode & 0010U) mode &= ~02000U;
+        metadata.permissions = mode;
+    }
+}
+}  // namespace
+
+void VirtualFileSystem::Impl::Chown(std::string_view path, std::uint32_t uid, std::uint32_t gid,
+                                    std::uint32_t caller_uid, std::uint32_t caller_gid) {
+    const auto notify = InotifyNotify();
+    std::scoped_lock lock(mutex_);
+    const auto normalized = ResolveDataPathLocked(path);
+    const auto info = StatLocked(normalized);
+    // Check read-only before materializing metadata (and before ownership checks).
+    const bool read_only = PathVolume(normalized) == Volume::rootfs || IsSystemPartitionPath(normalized);
+    if (read_only) throw VfsError(kErofs, "read-only VFS volume");
+    if (info.is_directory) {
+        auto& metadata = directory_metadata_[normalized];
+        ApplyChown(info, metadata, false, uid, gid, caller_uid, caller_gid);
+        UpdateDirectoryMetadataLocked(normalized, metadata);
+        InotifyEventLocked(info.inode, 0x4 | 0x40000000);
+        InotifyPathLocked(normalized, 0x4, true);
+    } else {
+        auto& file = *files_.at(normalized);
+        ApplyChown(info, file.metadata, false, uid, gid, caller_uid, caller_gid);
+        InotifyFileLocked(file, 0x4);
+    }
+}
+
+void VirtualFileSystem::Impl::Fchown(std::int32_t fd, std::uint32_t uid, std::uint32_t gid, std::uint32_t caller_uid,
+                                     std::uint32_t caller_gid) {
+    const auto notify = InotifyNotify();
+    std::scoped_lock lock(mutex_);
+    const auto open = FindDescriptor(fd);
+    if (open->endpoint) throw VfsError(1, "stream ownership is unsupported");
+    const auto info = open->directory ? open->directory->info : FileInfoLocked(*open->file, open->owner_id);
+    const auto& path = open->directory ? open->directory->path : open->file->canonical_path;
+    const bool read_only = !open->pipe && !open->object &&
+                           (PathVolume(path) == Volume::rootfs ||
+                            (open->directory ? open->directory->system_partition : open->system_partition));
+    if (open->directory) {
+        auto& metadata = open->directory->info.metadata;
+        ApplyChown(info, metadata, read_only, uid, gid, caller_uid, caller_gid);
+        open->directory->info.gid = metadata.group_id.value_or(info.uid);
+        if (!open->directory->unlinked) {
+            directory_metadata_[path] = metadata;
+            UpdateDirectoryMetadataLocked(path, metadata);
+            InotifyPathLocked(path, 0x4, true);
+        }
+        InotifyEventLocked(info.inode, 0x4 | 0x40000000);
+    } else {
+        ApplyChown(info, open->file->metadata, read_only, uid, gid, caller_uid, caller_gid);
+        if (!open->pipe && !open->object) InotifyFileLocked(*open->file, 0x4);
+    }
 }
 
 void VirtualFileSystem::Impl::Chmod(std::string_view path, std::uint32_t mode) {
@@ -402,7 +570,7 @@ VfsFileInfo VirtualFileSystem::Impl::DirectoryInfoLocked(const std::string& path
             false,
             0,
             owner,
-            owner,
+            metadata != directory_metadata_.end() ? metadata->second.group_id.value_or(owner) : owner,
             metadata != directory_metadata_.end() ? metadata->second : VfsFileMetadata{},
             static_cast<std::uint32_t>(PathVolume(path)),
             DirectoryInodeLocked(path)};
@@ -629,7 +797,7 @@ VfsFileInfo VirtualFileSystem::Impl::DescriptorInfo(const std::int32_t descripto
     return info;
 }
 
-void VirtualFileSystem::Impl::CreateDirectory(const std::string_view path) {
+void VirtualFileSystem::Impl::CreateDirectory(const std::string_view path, std::optional<std::uint32_t> mode) {
     const auto notify = InotifyNotify();
     std::scoped_lock lock(mutex_);
     const auto normalized = ResolveDataPathLocked(path);
@@ -652,6 +820,7 @@ void VirtualFileSystem::Impl::CreateDirectory(const std::string_view path) {
     RequireHostNameLocked(normalized, spelling);
     PersistDirectoryLocked(normalized, spelling);
     directories_.emplace(normalized, std::move(spelling));
+    if (mode) directory_metadata_[normalized].permissions = (*mode & 07777U) & ~umask_;
     InotifyPathLocked(normalized, 0x100, true, directories_.at(normalized));
 }
 

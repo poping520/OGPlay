@@ -3,6 +3,7 @@
 
 #include "ogplay/base/capability_ledger.h"
 #include "ogplay/runtime/common/guest_call_limits.h"
+#include "ogplay/runtime/common/api19_identity.h"
 
 #include "ogplay/runtime/common/guest_cpu_config.h"
 #include "ogplay/runtime/common/guest_memory_facts.h"
@@ -266,7 +267,7 @@ struct AndroidGuestApplicationLoad final {
 
 class AndroidGuestProcess final : public base::GpuStateProvider {
 public:
-    static constexpr std::uint64_t kRootThreadId = 1U;
+    static constexpr std::uint64_t kRootThreadId = kGuestMainThreadId;
 
     [[nodiscard]] static std::unique_ptr<AndroidGuestProcess> Start(const AndroidGuestProcessRequest& request);
     ~AndroidGuestProcess();
@@ -336,6 +337,7 @@ public:
     // In-process virtual processes of this guest process (fork/exec/wait,
     // built-in commands); shared by native syscalls and Java ProcessManager.
     [[nodiscard]] VirtualProcessKernel& VirtualProcesses() noexcept;
+    [[nodiscard]] GuestThreadLifecycle& ThreadState() noexcept;
     // Publishes the system property set to the native prop_area read by bionic.
     void PublishSystemProperties(std::span<const std::pair<std::string, std::string>> properties);
     [[nodiscard]] const GuestCpuConfig& CpuConfig() const noexcept;

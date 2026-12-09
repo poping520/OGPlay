@@ -30,7 +30,7 @@
 namespace ogplay::runtime {
 namespace {
 
-inline constexpr std::uint64_t kRootThreadId = 1;
+inline constexpr std::uint64_t kRootThreadId = kGuestMainThreadId;
 inline constexpr memory::GuestAddress kTlsAddress{0x70000000U};
 inline constexpr memory::GuestAddress kThreadInfoAddress{0x70001000U};
 inline constexpr memory::GuestAddress kPreinitAddress{0x70002000U};

@@ -18,6 +18,10 @@ public:
     [[nodiscard]] std::optional<std::vector<std::string>> List(std::string_view path) const override;
     [[nodiscard]] std::optional<std::string> WorkingDirectory() const override;
     void MakeDirectory(std::string_view path) override;
+    void MakeDirectoryMode(std::string_view path, std::uint32_t mode) override;
+    std::uint32_t SetUmask(std::uint32_t mask) override;
+    std::int32_t OpenHandleMode(std::string_view path, bool read, bool write, bool create, bool truncate,
+                                bool exclusive, bool append, std::uint32_t mode) override;
     [[nodiscard]] bool MakeDirectories(std::string_view path) override;
     [[nodiscard]] bool CreateFile(std::string_view path) override;
     void Delete(std::string_view path) override;

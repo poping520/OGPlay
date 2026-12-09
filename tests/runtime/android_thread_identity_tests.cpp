@@ -62,6 +62,25 @@ TEST_CASE("Process thread priority reads back what the same thread set") {
         CHECK(calls.Get(tid).value.AsInt() == 10);
         CHECK(calls.Get(0).value.AsInt() == 10);  // TID 0 is the caller
 
+        // Real Bionic wrappers exercise the process-owned ARM syscall dispatcher.
+        auto& process = fixture.app->NativeProcess();
+        const auto getpriority = process.FindLibraryExport("libc.so", "getpriority");
+        const auto setpriority = process.FindLibraryExport("libc.so", "setpriority");
+        REQUIRE(getpriority.has_value());
+        REQUIRE(setpriority.has_value());
+        ogplay::runtime::A32GuestCallFrame get{*getpriority};
+        get.thread_id = static_cast<std::uint64_t>(tid);
+        get.registers[0] = 0;
+        get.registers[1] = static_cast<std::uint32_t>(tid);
+        CHECK(static_cast<std::int32_t>(process.Invoke(get).return_value) == 10);
+        ogplay::runtime::A32GuestCallFrame set{*setpriority};
+        set.thread_id = static_cast<std::uint64_t>(tid);
+        set.registers[0] = 0;
+        set.registers[1] = static_cast<std::uint32_t>(tid);
+        set.registers[2] = 6;
+        CHECK(process.Invoke(set).return_value == 0);
+        CHECK(calls.Get(tid).value.AsInt() == 6);
+
         // setpriority clamps out-of-range nice values instead of failing.
         REQUIRE(calls.Thrown(calls.SetCurrent(-50)).empty());
         CHECK(calls.Get(tid).value.AsInt() == -20);

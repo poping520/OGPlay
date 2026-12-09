@@ -29,7 +29,7 @@
 namespace ogplay::runtime {
 namespace {
 
-constexpr std::uint64_t kRootThreadId = 1;
+constexpr std::uint64_t kRootThreadId = kGuestMainThreadId;
 constexpr memory::GuestAddress kActivityAddress{guest_layout::kNativeActivityPage.Value()};
 constexpr memory::GuestAddress kCallbacksAddress{guest_layout::kNativeActivityPage.Add(0x100U).Value()};
 constexpr memory::GuestAddress kInternalPathAddress{guest_layout::kNativeActivityPage.Add(0x200U).Value()};

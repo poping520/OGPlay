@@ -164,6 +164,14 @@ public:
     [[nodiscard]] GuestAddress MapAnywhere(const GuestRange& bounds, std::uint64_t size, PageProtection protection,
                                            std::span<const std::byte> initial = {},
                                            MapPlacement placement = MapPlacement::lowest);
+    // Atomically copy mapped source pages to a disjoint destination and unmap
+    // source. With placement, choose a free range inside destination bounds;
+    // otherwise replace destination (whose size must equal new_size).
+    // Preserve source page protections; zero growth with growth_protection.
+    // Validation/backing failure leaves bytes, permissions and generation intact.
+    [[nodiscard]] GuestAddress RelocateAnonymous(const GuestRange& source, const GuestRange& destination,
+                                                 std::uint64_t new_size, PageProtection growth_protection,
+                                                 std::optional<MapPlacement> placement = std::nullopt);
     // Diagnostics run under the mapping lock and must not reenter AddressSpace.
     [[nodiscard]] ProtectedMappingOwner RegisterProtectedOwner(std::function<void(std::string_view)> diagnostic);
     [[nodiscard]] GuestAddress MapProtectedAnywhere(const ProtectedMappingOwner& owner, const GuestRange& bounds,

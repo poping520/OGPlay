@@ -4,6 +4,8 @@
 
 namespace ogplay::runtime {
 
+inline constexpr std::uint64_t kGuestMainThreadId = 1;
+inline constexpr char kGuestApplicationName[] = "app_process";
 inline constexpr std::int32_t kGuestProcessId = 1000;
 inline constexpr std::int32_t kGuestParentProcessId = 1;
 

@@ -673,3 +673,219 @@ TEST_CASE("ARM fcntl record locks apply to nonseekable descriptors and endpoints
     }
     CHECK(f.ledger.Unimplemented().empty());
 }
+
+TEST_CASE("ARM umask applies only to explicit creation modes") {
+    MetadataSyscallFixture f;
+    CHECK(f.Call(60, {0777}) == 0077);
+    CHECK(f.Call(60, {010077}) == 0777);
+    f.vfs.PutFile("/data/parent", {}, true);
+    f.WriteString(0x20000, "/data/new");
+    const auto fd = f.Call(5, {0x20000, 0102, 0666});
+    REQUIRE(fd >= 3);
+    CHECK((f.vfs.DescriptorInfo(fd).Mode() & 0777) == 0600);
+    CHECK(f.Call(94, {static_cast<std::uint32_t>(fd), 0666}) == 0);
+    CHECK((f.vfs.DescriptorInfo(fd).Mode() & 0777) == 0666);
+    f.WriteString(0x20000, "/data/dir");
+    CHECK(f.Call(39, {0x20000, 0777}) == 0);
+    CHECK((f.vfs.Stat("/data/dir").Mode() & 0777) == 0700);
+    f.WriteString(0x20000, "/data/at-dir");
+    CHECK(f.Call(323, {0xffffff9c, 0x20000, 0777}) == 0);
+    CHECK((f.vfs.Stat("/data/at-dir").Mode() & 0777) == 0700);
+    f.WriteString(0x20000, "/data/at-file");
+    CHECK(f.Call(322, {0xffffff9c, 0x20000, 0102, 0666}) >= 3);
+    CHECK((f.vfs.Stat("/data/at-file").Mode() & 0777) == 0600);
+    f.WriteString(0x20000, "/data/dir");
+    CHECK(f.Call(15, {0x20000, 0755}) == 0);
+    CHECK((f.vfs.Stat("/data/dir").Mode() & 0777) == 0755);
+    CHECK(f.vfs.Stat("/data/parent").metadata.permissions == std::nullopt);  // synthesized node unchanged
+}
+
+TEST_CASE("ARM readlink exposes proc magic links while keeping aliases transparent") {
+    MetadataSyscallFixture f;
+    f.vfs.CreateDirectory("/data");
+    const auto link = [&](const std::string& path, const std::string& expected) {
+        f.WriteString(0x20000, path);
+        f.memory.Write8(GuestAddress{0x20200 + static_cast<std::uint32_t>(expected.size())}, 0x7f);
+        CHECK(f.Call(85, {0x20000, 0x20200, 256}) == static_cast<std::int32_t>(expected.size()));
+        std::vector<std::byte> bytes(expected.size());
+        f.memory.Read(GuestAddress{0x20200}, bytes);
+        CHECK(std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size()) == expected);
+        CHECK(f.memory.Read8(GuestAddress{0x20200 + static_cast<std::uint32_t>(expected.size())}) == 0x7f);
+    };
+    link("/proc/self", std::to_string(f.dispatcher.identity.process_id));
+    link("/proc/self/exe", "/system/bin/app_process");
+    link("/proc/" + std::to_string(f.dispatcher.identity.process_id) + "/exe", "/system/bin/app_process");
+    link("/proc/self/cwd", "/");
+    f.vfs.PutFile("/data/file", {}, true);
+    f.vfs.SetWorkingDirectory("/data");
+    link("/proc/self/cwd", "/data");
+    const auto fd = f.vfs.Open("/data/file", {.read = true});
+    link("/proc/self/fd/" + std::to_string(fd), "/data/file");
+    f.vfs.RemoveFile("/data/file");
+    link("/proc/self/fd/" + std::to_string(fd), "/data/file (deleted)");
+    const auto pipe = f.vfs.CreatePipe();
+    link("/proc/self/fd/" + std::to_string(pipe.read_descriptor),
+         "pipe:[" + std::to_string(f.vfs.DescriptorInfo(pipe.read_descriptor).inode) + "]");
+    ogplay::runtime::net::GuestNetworkStack net(f.vfs, {});
+    const auto socket = net.Socket(1, 1, 0);
+    REQUIRE(socket >= 3);
+    link("/proc/self/fd/" + std::to_string(socket),
+         "socket:[" + std::to_string(f.vfs.DescriptorInfo(socket).inode) + "]");
+    const auto inotify = f.Call(316, {});
+    REQUIRE(inotify >= 3);
+    link("/proc/self/fd/" + std::to_string(inotify), "anon_inode:inotify");
+    const auto epoll = f.Call(250, {1});
+    REQUIRE(epoll >= 3);
+    link("/proc/self/fd/" + std::to_string(epoll), "anon_inode:[eventpoll]");
+    // Directory descriptors have no file node.
+    const auto directory = f.vfs.OpenDirectory("/data");
+    link("/proc/self/fd/" + std::to_string(directory), "/data");
+    f.vfs.CreateDirectory("/data/empty");
+    f.vfs.SetWorkingDirectory("/data/empty");
+    f.vfs.RemoveDirectory("/data/empty");
+    link("/proc/self/cwd", "/data/empty (deleted)");
+    f.vfs.SetWorkingDirectory("/");
+    f.vfs.AddPathAlias("/alias", "/data");
+    f.WriteString(0x20000, "/alias");
+    CHECK(f.Call(85, {0x20000, 0x20200, 256}) == -22);
+    REQUIRE(f.ledger.Unimplemented().size() == 1);
+    CHECK(f.ledger.Unimplemented()[0].id == "syscall.readlink.alias");
+    f.WriteString(0x20000, "/data");
+    CHECK(f.Call(85, {0x20000, 0x20200, 256}) == -22);
+    f.WriteString(0x20000, "/proc/self/fd/9999");
+    CHECK(f.Call(85, {0x20000, 0x20200, 256}) == -2);
+    f.WriteString(0x20000, "/absent");
+    CHECK(f.Call(85, {0x20000, 0x20200, 256}) == -2);
+    f.WriteString(0x20000, "/proc/self/exe");
+    CHECK(f.Call(85, {0x20000, 0x20200, 0}) == -22);
+    CHECK(f.Call(85, {0x30000, 0x20200, 3}) == -14);
+    CHECK(f.Call(85, {0x20000, 0x30000, 3}) == -14);
+    f.memory.Write32(GuestAddress{0x20200}, 0x7f7f7f7f);
+    CHECK(f.Call(85, {0x20000, 0x20200, 3}) == 3);
+    CHECK(f.memory.Read32(GuestAddress{0x20200}) == 0x7f79732f);  // /sy, no NUL
+    CHECK(f.Call(332, {9, 0x20000, 0x20200, 3}) == 3);            // absolute ignores dirfd
+    f.WriteString(0x20000, "relative");
+    CHECK(f.Call(332, {9, 0x20000, 0x20200, 3}) == -95);
+}
+
+TEST_CASE("ARM utimes and utimensat update VFS mtime through paths and unlinked fds") {
+    MetadataSyscallFixture f;
+    f.vfs.SetApplicationOwner("/data", f.dispatcher.identity.user_id);
+    f.vfs.PutFile("/data/file", {}, true);
+    f.vfs.PutFile("/system/read-only", {}, false);
+    f.WriteString(0x20000, "/data/file");
+    // Inject the same wall-clock binding used by the time syscall family.
+    ogplay::hal::FixedStepClock clock{1, 1000};
+    ogplay::runtime::BindAndroidTimeSyscalls(f.dispatcher, clock, f.memory, {}, [] { return 1'234'000'000ULL; });
+    const auto times = [&](std::int32_t asec, std::int32_t afrac, std::int32_t msec, std::int32_t mfrac) {
+        const std::array<std::int32_t, 4> v{asec, afrac, msec, mfrac};
+        f.memory.Write(GuestAddress{0x20100}, std::as_bytes(std::span{v}));
+    };
+    times(1, 12, 123, 456789);
+    CHECK(f.Call(269, {0x20000, 0x20100}) == 0);
+    CHECK(f.vfs.Stat("/data/file").metadata.modified_millis == 123456);
+    CHECK(f.Call(195, {0x20000, 0x20200}) == 0);
+    CHECK(f.ReadField(0x20200, 80, 4) == 123);
+    CHECK(f.ReadField(0x20200, 84, 4) == 456000000);
+    times(-1, 0, -1, 999000000);
+    CHECK(f.Call(348, {0xffffff9c, 0x20000, 0x20100, 0}) == 0);
+    CHECK(f.Call(195, {0x20000, 0x20200}) == 0);
+    CHECK(f.ReadField(0x20200, 80, 4) == 0xffffffffU);
+    CHECK(f.ReadField(0x20200, 84, 4) == 999000000);
+
+    CHECK(f.Call(269, {0x20000, 0}) == 0);
+    CHECK(f.vfs.Stat("/data/file").metadata.modified_millis == ogplay::runtime::kAndroidWallEpochMillis + 1234);
+    times(0, 1000000, 0, 0);
+    CHECK(f.Call(269, {0x20000, 0x20100}) == -22);
+    times(0, 0, 0, -1);
+    CHECK(f.Call(269, {0x20000, 0x20100}) == -22);
+    times(0, 1000000000, 0, 0);
+    CHECK(f.Call(348, {0xffffff9c, 0x20000, 0x20100, 0}) == -22);
+    constexpr auto omit = (1 << 30) - 2, now = (1 << 30) - 1;
+    times(0, omit, 0, omit);
+    CHECK(f.Call(348, {9999, 0x30000, 0x20100, 0xffffffff}) == 0);
+    times(1, 0, 0, omit);
+    CHECK(f.Call(348, {0xffffff9c, 0x20000, 0x20100, 0}) == 0);
+    CHECK(f.vfs.Stat("/data/file").metadata.modified_millis == ogplay::runtime::kAndroidWallEpochMillis + 1234);
+    times(0, now, 0, now);
+    CHECK(f.Call(348, {0xffffff9c, 0x20000, 0x20100, 0x100}) == 0);
+    CHECK(f.Call(348, {0xffffff9c, 0x20000, 0x20100, 2}) == -22);
+    CHECK(f.Call(348, {0xffffff9c, 0, 0, 0}) == -14);
+    CHECK(f.Call(348, {9999, 0, 0, 0x100}) == -22);
+    CHECK(f.Call(348, {9999, 0, 0, 0}) == -9);
+    CHECK(f.Call(269, {0x30000, 0}) == -14);
+    CHECK(f.Call(269, {0x20000, 0x30000}) == -14);
+    const auto fd = f.vfs.Open("/data/file", {.read = true});
+    f.vfs.RemoveFile("/data/file");
+    times(0, omit, 234, 567890123);
+    CHECK(f.Call(348, {static_cast<std::uint32_t>(fd), 0, 0x20100, 0}) == 0);
+    CHECK(f.vfs.DescriptorInfo(fd).metadata.modified_millis == 234567);
+    CHECK(f.Call(197, {static_cast<std::uint32_t>(fd), 0x20200}) == 0);
+    CHECK(f.ReadField(0x20200, 80, 4) == 234);
+    f.WriteString(0x20000, "/system/read-only");
+    CHECK(f.Call(269, {0x20000, 0}) == -30);
+    CHECK(f.Call(348, {0xffffff9c, 0x20000, 0x20100, 0}) == -30);
+    f.WriteString(0x20000, "/absent");
+    CHECK(f.Call(269, {0x20000, 0}) == -2);
+}
+
+TEST_CASE("ARM chown32 family uses Bionic numbers and ordinary application credentials") {
+    MetadataSyscallFixture f;
+    const auto uid = f.dispatcher.identity.user_id;
+    const auto gid = f.dispatcher.identity.group_id;
+    f.vfs.SetApplicationOwner("/data/app", uid);
+    f.vfs.PutFile("/data/app/file", {}, true);
+    f.WriteString(0x20000, "/data/app/file");
+    f.vfs.AddPathAlias("/data/alias", "/data/app");
+    f.WriteString(0x20100, "/data/alias/file");
+    CHECK(f.Call(198, {0x20100, uid, gid}) == 0);
+    CHECK(f.Call(212, {0x20000, UINT32_MAX, UINT32_MAX}) == 0);
+    CHECK(f.Call(198, {0x20000, uid, gid}) == 0);
+    CHECK(f.Call(212, {0x20000, uid + 1, UINT32_MAX}) == -1);
+    CHECK(f.Call(212, {0x20000, UINT32_MAX, gid + 1}) == -1);
+    f.vfs.Chmod("/data/app/file", 06755);
+    CHECK(f.Call(212, {0x20000, UINT32_MAX, UINT32_MAX}) == 0);
+    CHECK((f.vfs.Stat("/data/app/file").Mode() & 06000U) == 0);
+    f.vfs.Chmod("/data/app/file", 02600);
+    CHECK(f.Call(212, {0x20000, uid, gid}) == 0);
+    CHECK((f.vfs.Stat("/data/app/file").Mode() & 02000U) != 0);  // Non-executable SGID is preserved by 3.4.
+    CHECK(f.Call(325, {static_cast<std::uint32_t>(-100), 0x20000, uid, gid, 0x100}) == 0);
+    CHECK(f.Call(325, {static_cast<std::uint32_t>(-100), 0x20000, uid, gid, 0x200}) == -22);
+    const auto fd = f.vfs.Open("/data/app/file", {.read = true});
+    f.vfs.RemoveFile("/data/app/file");
+    CHECK(f.Call(207, {static_cast<std::uint32_t>(fd), uid, gid}) == 0);
+    CHECK(f.Call(212, {0x20000, uid, gid}) == -2);
+    CHECK(f.Call(207, {999, uid, gid}) == -9);
+    CHECK(f.Call(212, {0x30000, uid, gid}) == -14);
+    f.vfs.PutFile("/system/owned", {}, false);
+    f.WriteString(0x20000, "/system/owned");
+    CHECK(f.Call(212, {0x20000, uid + 1, gid + 1}) == -30);
+    const auto ro = f.vfs.Open("/system/owned", {.read = true});
+    CHECK(f.Call(207, {static_cast<std::uint32_t>(ro), UINT32_MAX, UINT32_MAX}) == -30);
+    CHECK(f.ledger.Unimplemented().empty());  // All four new numbers reached implemented handlers.
+    CHECK(f.Call(182, {}) == -38);
+    CHECK(f.Call(95, {}) == -38);
+    REQUIRE(f.ledger.Unimplemented().size() == 2);
+    CHECK(f.ledger.Unimplemented()[0].id == "syscall.arm.182");
+    CHECK(f.ledger.Unimplemented()[1].id == "syscall.arm.95");
+}
+
+TEST_CASE("ARM chown shares VFS group metadata across path fd aliases and directory descriptors") {
+    MetadataSyscallFixture f;
+    const auto uid = f.dispatcher.identity.user_id;
+    f.vfs.SetApplicationOwner("/data/app", uid);
+    f.vfs.PutFile("/data/app/file", {}, true);
+    f.vfs.CreateDirectory("/data/app/dir");
+    const auto dir = f.vfs.OpenDirectory("/data/app/dir");
+    // Seed a previous group using ordinary credentials whose egid differs from fsuid.
+    f.vfs.Chown("/data/app/file", UINT32_MAX, uid + 1, uid, uid + 1);
+    CHECK(f.vfs.Stat("/data/app/file").gid == uid + 1);
+    f.WriteString(0x20000, "/data/app/file");
+    CHECK(f.Call(212, {0x20000, UINT32_MAX, uid + 1}) == 0);  // Current gid is always allowed for owner.
+    CHECK(f.Call(198, {0x20000, UINT32_MAX, uid}) == 0);
+    CHECK(f.vfs.Stat("/data/app/file").gid == uid);
+    f.vfs.Chown("/data/app/dir", UINT32_MAX, uid + 1, uid, uid + 1);
+    CHECK(f.vfs.DescriptorInfo(dir).gid == uid + 1);
+    CHECK(f.Call(207, {static_cast<std::uint32_t>(dir), UINT32_MAX, uid}) == 0);
+    CHECK(f.vfs.Stat("/data/app/dir").gid == uid);
+}

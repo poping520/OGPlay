@@ -43,6 +43,8 @@ std::int32_t GuestCloneThreadRuntime::Spawn(
                                   std::numeric_limits<std::int32_t>::max())) {
             return -kEagain;
         }
+        // The process PID names the main thread, whose internal execution identity is separate.
+        if (child_thread_id == dispatcher_.identity.process_id) continue;
         const auto committed = committer_.Commit(request, child_thread_id);
         if (committed == -kEagain) continue;
         if (committed < 0) return committed;

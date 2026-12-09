@@ -763,3 +763,442 @@ TEST_CASE("Android mmap placement skips host windows and fixed rejection preserv
     space.Write32(memory::GuestAddress{0x50000000}, 42);
     CHECK(space.Read32(memory::GuestAddress{0x50000000}) == 42);
 }
+
+TEST_CASE("Android mremap shrink equal and in-place growth follow Linux 3.4") {
+    using namespace ogplay::memory;
+    ogplay::base::CapabilityLedger ledger;
+    auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
+    AddressSpace memory;
+    ogplay::runtime::BindAndroidMemorySyscalls(dispatcher, memory);
+    const auto rw = PageProtection::read | PageProtection::write;
+    const GuestAddress base{0x61000000};
+    memory.Map({base, 3 * 4096}, rw);
+    memory.Write32(base, 42);
+    memory.Protect({base, 3 * 4096}, PageProtection::read);
+    ogplay::runtime::A32SyscallFrame frame{};
+    frame.number = 163;
+    frame.arguments = {base.Value(), 3 * 4096, 4097, 0, 0, 0};
+    CHECK(dispatcher.Dispatch(frame) == 0x61000000);
+    CHECK_THROWS_AS(memory.ValidateMapped({base.Add(8192), 4096}), MemoryFault);
+    frame.arguments = {base.Value(), 8192, 8192, 0, 0, 0};
+    CHECK(dispatcher.Dispatch(frame) == 0x61000000);
+    frame.arguments[2] = 4 * 4096;
+    REQUIRE(dispatcher.Dispatch(frame) == 0x61000000);
+    CHECK(memory.Read32(base) == 42);
+    std::array<std::byte, 8192> bytes{};
+    memory.Read(base.Add(8192), bytes);
+    CHECK(bytes == std::array<std::byte, 8192>{});
+    CHECK_THROWS_AS(memory.Write32(base.Add(8192), 7), MemoryFault);
+    CHECK(ledger.Unimplemented().empty());
+    // Shrinking/equal paths do not validate the old VMA; holes are munmap no-ops.
+    frame.arguments = {0x62000000, 8192, 4096, 0, 0, 0};
+    CHECK(dispatcher.Dispatch(frame) == 0x62000000);
+    frame.arguments[1] = 4096;
+    CHECK(dispatcher.Dispatch(frame) == 0x62000000);
+    memory.Map({GuestAddress{0x62001000}, 4096}, rw);
+    frame.arguments[1] = 3 * 4096;
+    CHECK(dispatcher.Dispatch(frame) == 0x62000000);
+    CHECK_THROWS_AS(memory.ValidateMapped({GuestAddress{0x62001000}, 4096}), MemoryFault);
+}
+
+TEST_CASE("Android mremap moves anonymous VMA portions and respects blocked growth") {
+    using namespace ogplay::memory;
+    for (const auto maymove : {false, true}) {
+        ogplay::base::CapabilityLedger ledger;
+        auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
+        AddressSpace memory;
+        ogplay::runtime::BindAndroidMemorySyscalls(dispatcher, memory);
+        const auto rw = PageProtection::read | PageProtection::write;
+        const GuestAddress base{0x61000000};
+        memory.Map({base, 3 * 4096}, rw);
+        memory.Write32(base, 11);
+        memory.Write32(base.Add(4096), 22);
+        memory.Write32(base.Add(8192), 33);
+        const auto generation = memory.TrySnapshot()->generation;
+        ogplay::runtime::A32SyscallFrame frame{};
+        frame.number = 163;
+        // Middle of a VMA: only this one page moves, neighbors remain.
+        frame.arguments = {base.Add(4096).Value(), 4096, 8192, maymove ? 1U : 0U, 0, 0};
+        const auto result = dispatcher.Dispatch(frame);
+        if (!maymove) {
+            CHECK(result == -12);
+            CHECK(memory.Read32(base.Add(4096)) == 22);
+            CHECK(memory.TrySnapshot()->generation == generation);
+        } else {
+            const GuestAddress moved{std::bit_cast<std::uint32_t>(result)};
+            CHECK(ogplay::runtime::guest_layout::kMmapArea.Contains(GuestRange{moved, 8192}));
+            CHECK(memory.Read32(moved) == 22);
+            CHECK(memory.Read32(moved.Add(4096)) == 0);
+            CHECK_THROWS_AS(memory.ValidateMapped({base.Add(4096), 4096}), MemoryFault);
+        }
+        CHECK(memory.Read32(base) == 11);
+        CHECK(memory.Read32(base.Add(8192)) == 33);
+        CHECK(ledger.Unimplemented().empty());
+    }
+}
+
+TEST_CASE("Android mremap fixed validates before replacing and handles shrinking tails") {
+    using namespace ogplay::memory;
+    ogplay::base::CapabilityLedger ledger;
+    auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
+    AddressSpace memory;
+    ogplay::runtime::BindAndroidMemorySyscalls(dispatcher, memory);
+    const auto rw = PageProtection::read | PageProtection::write;
+    const GuestAddress source{0x61000000}, target{0x62000000};
+    memory.Map({source, 8192}, rw);
+    memory.Write32(source, 42);
+    memory.Protect({source, 4096}, PageProtection::none);
+    memory.Map({target, 8192}, rw);
+    memory.Write32(target, 77);
+    ogplay::runtime::A32SyscallFrame frame{};
+    frame.number = 163;
+    const decltype(frame.arguments) valid{source.Value(), 8192, 4096, 3, target.Value(), 0};
+    for (const auto args : {decltype(frame.arguments){source.Value(), 8192, 8192, 3, source.Add(4096).Value(), 0},
+                            decltype(frame.arguments){source.Value(), 4096, 8192, 3, source.Subtract(4096).Value(), 0},
+                            decltype(frame.arguments){source.Value(), 8192, 4096, 3, target.Add(1).Value(), 0},
+                            decltype(frame.arguments){source.Value(), 8192, 4096, 2, target.Value(), 0},
+                            decltype(frame.arguments){source.Value(), 8192, 8192, 3, 0xfffff000, 0},
+                            decltype(frame.arguments){source.Add(0x10000).Value(), 8192, 4096, 3, target.Value(), 0}}) {
+        const auto generation = memory.TrySnapshot()->generation;
+        frame.arguments = args;
+        CHECK(dispatcher.Dispatch(frame) == (args[0] == source.Add(0x10000).Value() ? -14 : -22));
+        CHECK(memory.Read32(target) == 77);
+        CHECK(memory.TrySnapshot()->generation == generation);
+    }
+    frame.arguments = valid;
+    REQUIRE(dispatcher.Dispatch(frame) == 0x62000000);
+    CHECK_THROWS_AS(memory.Read32(target), MemoryFault);
+    std::array<std::byte, 4> bytes{};
+    memory.ReadMapped(target, bytes);
+    CHECK(bytes[0] == std::byte{42});
+    CHECK(memory.Read32(target.Add(4096)) == 0);  // Outside target preserved.
+    CHECK_THROWS_AS(memory.ValidateMapped({source, 8192}), MemoryFault);
+    // FIXED shrink validates only the retained prefix, then unmaps tail holes/other VMAs.
+    memory.Map({source, 4096}, rw);
+    memory.Map({source.Add(8192), 4096}, PageProtection::read);
+    frame.arguments = {source.Value(), 3 * 4096, 4096, 3, 0xfffff000, 0};
+    CHECK(dispatcher.Dispatch(frame) == std::bit_cast<std::int32_t>(0xfffff000U));
+    CHECK_THROWS_AS(memory.ValidateMapped({source.Add(8192), 4096}), MemoryFault);
+}
+
+TEST_CASE("Android mremap rejects parameters and VMA boundary violations") {
+    using namespace ogplay::memory;
+    ogplay::base::CapabilityLedger ledger;
+    auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
+    AddressSpace memory;
+    ogplay::runtime::BindAndroidMemorySyscalls(dispatcher, memory);
+    const auto rw = PageProtection::read | PageProtection::write;
+    const GuestAddress source{0x61000000};
+    memory.Map({source, 8192}, rw);
+    memory.Protect({source.Add(4096), 4096}, PageProtection::read);
+    ogplay::runtime::A32SyscallFrame frame{};
+    frame.number = 163;
+    for (const auto args : {decltype(frame.arguments){source.Value(), 4096, 8192, 4, 0, 0},
+                            decltype(frame.arguments){source.Add(1).Value(), 4096, 8192, 1, 0, 0},
+                            decltype(frame.arguments){source.Value(), 4096, 0, 1, 0, 0},
+                            decltype(frame.arguments){source.Value(), 4096, UINT32_MAX, 1, 0, 0}}) {
+        frame.arguments = args;
+        CHECK(dispatcher.Dispatch(frame) == -22);
+    }
+    frame.arguments = {0x62000000, 4096, 8192, 1, 0, 0};
+    CHECK(dispatcher.Dispatch(frame) == -14);
+    frame.arguments = {source.Value(), 8192, 3 * 4096, 1, 0, 0};
+    CHECK(dispatcher.Dispatch(frame) == -14);
+    frame.arguments = {source.Value(), 0, 8192, 1, 0, 0};
+    CHECK(dispatcher.Dispatch(frame) == -38);
+    REQUIRE(ledger.Unimplemented().size() == 1);
+    CHECK(ledger.Unimplemented()[0].id == "syscall.mremap.duplicate");
+}
+
+TEST_CASE("Android mremap respects provider and reserved window policies") {
+    using namespace ogplay::memory;
+    ogplay::base::CapabilityLedger ledger;
+    auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
+    AddressSpace memory;
+    ogplay::runtime::BindAndroidMemorySyscalls(dispatcher, memory);
+    const auto rw = PageProtection::read | PageProtection::write;
+    const GuestAddress source{0x61000000};
+    memory.Map({source, 4096}, rw);
+    memory.Write32(source, 42);
+    memory.ReserveWindow({source.Add(4096), 8192});
+    auto owner = memory.RegisterProtectedOwner([](std::string_view) {});
+    const auto protected_page = memory.MapProtectedAnywhere(owner, {GuestAddress{0x63000000}, 0x10000}, 4096);
+    ogplay::runtime::A32SyscallFrame frame{};
+    frame.number = 163;
+    for (const auto args : {decltype(frame.arguments){protected_page.Value(), 4096, 8192, 1, 0, 0},
+                            decltype(frame.arguments){protected_page.Value(), 4096, 4096, 0, 0, 0},
+                            decltype(frame.arguments){source.Value(), 4096, 8192, 3, protected_page.Value(), 0},
+                            decltype(frame.arguments){source.Value(), 4096, 8192, 3, 0xf000, 0}}) {
+        frame.arguments = args;
+        CHECK(dispatcher.Dispatch(frame) == -1);
+    }
+    frame.arguments = {source.Value(), 4096, 8192, 3, source.Add(4096).Value(), 0};
+    CHECK(dispatcher.Dispatch(frame) == -12);
+    REQUIRE(ledger.Unimplemented().size() == 1);
+    CHECK(ledger.Unimplemented()[0].id == "memory.map_fixed_reserved_window");
+    frame.arguments = {source.Value(), 4096, 8192, 0, 0, 0};
+    CHECK(dispatcher.Dispatch(frame) == -12);
+    frame.arguments[3] = 1;
+    const auto moved = std::bit_cast<std::uint32_t>(dispatcher.Dispatch(frame));
+    REQUIRE(moved >= 0x60000000U);
+    REQUIRE(moved < 0xb7000000U);
+    CHECK(memory.Read32(GuestAddress{moved}) == 42);
+    CHECK_THROWS_AS(memory.ValidateMapped({source.Add(4096), 4096}), MemoryFault);
+}
+
+TEST_CASE("Android mremap file and shmem boundaries shrink and unsupported move accounting") {
+    using namespace ogplay::memory;
+    for (const auto kind : {0U, 1U, 2U, 3U}) {  // private file, shared R, shared RW, shmem
+        ogplay::base::CapabilityLedger ledger;
+        auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
+        AddressSpace memory;
+        ogplay::runtime::VirtualFileSystem vfs;
+        vfs.PutFile("/mapped", std::vector<std::byte>(3 * 4096, std::byte{0x5a}), true);
+        const auto fd = vfs.Open("/mapped", {.read = true, .write = kind == 2});
+        ogplay::runtime::BindAndroidMemorySyscalls(dispatcher, memory);
+        ogplay::runtime::BindAndroidFileSyscalls(dispatcher, vfs, memory);
+        ogplay::runtime::A32SyscallFrame frame{};
+        frame.number = 192;
+        frame.arguments = {0x61000000,
+                           3 * 4096,
+                           kind == 2 ? 3U : 1U,
+                           kind == 3   ? 0x31U
+                           : kind == 0 ? 0x12U
+                                       : 0x11U,
+                           static_cast<std::uint32_t>(fd),
+                           0};
+        REQUIRE(dispatcher.Dispatch(frame) == 0x61000000);
+        const auto before = memory.TrySnapshot()->generation;
+        frame.number = 163;
+        frame.arguments = {0x61000000, 3 * 4096, 4 * 4096, 1, 0, 0};
+        CHECK(dispatcher.Dispatch(frame) == -38);
+        frame.arguments = {0x61000000, 3 * 4096, 4096, 3, 0x62000000, 0};
+        CHECK(dispatcher.Dispatch(frame) == -38);
+        REQUIRE(ledger.Unimplemented().size() == 1);
+        CHECK(ledger.Unimplemented()[0].id == (kind == 3 ? "syscall.mremap.shmem" : "syscall.mremap.file"));
+        CHECK(memory.TrySnapshot()->generation == before);
+        // A single protection run cannot cross distinct file/anonymous records.
+        const auto rw = PageProtection::read | PageProtection::write;
+        memory.Map({GuestAddress{0x60fff000}, 4096}, kind == 2 ? rw : PageProtection::read);
+        frame.arguments = {0x60fff000, 8192, 3 * 4096, 1, 0, 0};
+        CHECK(dispatcher.Dispatch(frame) == -14);
+        if (kind == 2) memory.Write8(GuestAddress{0x61002000}, 0x77);
+        frame.arguments = {0x61000000, 3 * 4096, 4096, 0, 0, 0};
+        CHECK(dispatcher.Dispatch(frame) == 0x61000000);
+        CHECK_THROWS_AS(memory.ValidateMapped({GuestAddress{0x61001000}, 4096}), MemoryFault);
+        REQUIRE(dispatcher.memory_mappings.describe().size() == 1);
+        CHECK(dispatcher.memory_mappings.describe()[0].range.Size() == 4096);
+        if (kind == 2) {
+            std::array<std::byte, 1> byte{};
+            REQUIRE(vfs.ReadAt(fd, 8192, byte) == 1);
+            CHECK(byte[0] == std::byte{0x77});
+        }
+        frame.arguments[1] = 4096;
+        CHECK(dispatcher.Dispatch(frame) == 0x61000000);
+    }
+}
+
+TEST_CASE("Android mremap fixed anonymous growth writes back replaced shared files and splits records") {
+    using namespace ogplay::memory;
+    ogplay::base::CapabilityLedger ledger;
+    auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
+    AddressSpace memory;
+    ogplay::runtime::VirtualFileSystem vfs;
+    vfs.PutFile("/mapped", std::vector<std::byte>(4 * 4096), true);
+    const auto fd = vfs.Open("/mapped", {.read = true, .write = true});
+    ogplay::runtime::BindAndroidMemorySyscalls(dispatcher, memory);
+    ogplay::runtime::BindAndroidFileSyscalls(dispatcher, vfs, memory);
+    const GuestAddress source{0x61000000}, target{0x62001000};
+    memory.Map({source, 4096}, PageProtection::read | PageProtection::write);
+    memory.Write32(source, 123);
+    ogplay::runtime::A32SyscallFrame frame{};
+    frame.number = 192;
+    frame.arguments = {target.Subtract(4096).Value(), 4 * 4096, 3, 0x11, static_cast<std::uint32_t>(fd), 0};
+    REQUIRE(dispatcher.Dispatch(frame) == 0x62000000);
+    memory.Write8(target, 0x77);
+    frame.number = 163;
+    frame.arguments = {source.Value(), 4096, 8192, 3, target.Value(), 0};
+    REQUIRE(dispatcher.Dispatch(frame) == 0x62001000);
+    CHECK(memory.Read32(target) == 123);
+    CHECK(memory.Read32(target.Add(4096)) == 0);
+    std::array<std::byte, 1> byte{};
+    REQUIRE(vfs.ReadAt(fd, 4096, byte) == 1);
+    CHECK(byte[0] == std::byte{0x77});
+    const auto records = dispatcher.memory_mappings.describe();
+    REQUIRE(records.size() == 2);
+    CHECK(records[0].range == GuestRange{target.Subtract(4096), 4096});
+    CHECK(records[1].range == GuestRange{target.Add(8192), 4096});
+    CHECK(records[1].offset == 3 * 4096);
+    CHECK_THROWS_AS(memory.ValidateMapped({source, 4096}), MemoryFault);
+}
+
+TEST_CASE("Android mremap dev zero private growth and mmap fallback use ordinary placement") {
+    using namespace ogplay::memory;
+    ogplay::base::CapabilityLedger ledger;
+    auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
+    AddressSpace memory;
+    ogplay::runtime::VirtualFileSystem vfs;
+    auto zero =
+        vfs.RegisterCharacterDevice("/dev/zero", 0x105,
+                                    [](std::span<std::byte> bytes) {
+                                        std::ranges::fill(bytes, std::byte{});
+                                        return bytes.size();
+                                    },
+                                    {.discard_writes = true, .zero_page_mapping = true, .seek_returns_zero = true});
+    const auto fd = vfs.Open("/dev/zero", {.read = true});
+    ogplay::runtime::BindAndroidMemorySyscalls(dispatcher, memory);
+    ogplay::runtime::BindAndroidFileSyscalls(dispatcher, vfs, memory);
+    // A search wholly inside one window may allocate within it. Two windows
+    // exclude the complete primary area from this broad search instead.
+    memory.ReserveWindow({GuestAddress{0x60000000}, 0x20000000});
+    memory.ReserveWindow({GuestAddress{0x80000000}, 0x37000000});
+    ogplay::runtime::A32SyscallFrame frame{};
+    frame.number = 192;
+    frame.arguments = {0x61000000, 4096, 3, 0x12, static_cast<std::uint32_t>(fd), 0};
+    REQUIRE(dispatcher.Dispatch(frame) == -12);  // Fixed mappings cannot enter the window.
+    // Allocate source outside the mmap region and block growth.
+    frame.arguments[0] = 0x40000000;
+    REQUIRE(dispatcher.Dispatch(frame) == 0x40000000);
+    memory.Write32(GuestAddress{0x40000000}, 321);
+    frame.number = 163;
+    frame.arguments = {0x40000000, 4096, 8192, 0, 0, 0};
+    REQUIRE(dispatcher.Dispatch(frame) == 0x40000000);
+    memory.Map({GuestAddress{0x40002000}, 4096}, PageProtection::none);
+    frame.arguments = {0x40000000, 8192, 3 * 4096, 1, 0, 0};
+    const auto moved = std::bit_cast<std::uint32_t>(dispatcher.Dispatch(frame));
+    CHECK(moved == 0xb7000000U);
+    CHECK(memory.Read32(GuestAddress{moved}) == 321);
+    CHECK(memory.Read32(GuestAddress{moved}.Add(8192)) == 0);
+}
+
+namespace {
+struct LockedMemorySyscalls final {
+    ogplay::base::CapabilityLedger ledger;
+    ogplay::runtime::A32SyscallDispatcher dispatcher{ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger)};
+    ogplay::memory::AddressSpace memory;
+
+    LockedMemorySyscalls() { ogplay::runtime::BindAndroidMemorySyscalls(dispatcher, memory); }
+
+    std::int32_t Call(std::uint32_t number, std::array<std::uint32_t, 7> args = {}) {
+        ogplay::runtime::A32SyscallFrame frame;
+        frame.number = number;
+        frame.arguments = args;
+        frame.thread_id = 1;
+        return dispatcher.Dispatch(frame);
+    }
+
+    void Map(std::uint32_t address, std::uint32_t pages) {
+        memory.Map({ogplay::memory::GuestAddress{address}, pages * 4096U},
+                   ogplay::memory::PageProtection::read | ogplay::memory::PageProtection::write);
+    }
+};
+}  // namespace
+
+TEST_CASE("ARM mlock enforces page accounting alignment holes and munlockall") {
+    LockedMemorySyscalls f;
+    f.Map(0x61000000, 32);
+    CHECK(f.Call(150, {0x61000001, 4095}) == 0);
+    CHECK(f.Call(150, {0x61001000, 15 * 4096}) == 0);
+    CHECK(f.Call(150, {0x61000000, 4096}) == -12);  // Pre-check does not discount already locked pages.
+    CHECK(f.Call(150, {0x61010000, 4096}) == -12);
+    CHECK(f.Call(151, {0x61000001, 4095}) == 0);
+    CHECK(f.Call(150, {0x61010000, 4096}) == 0);
+    CHECK(f.Call(153) == 0);
+    CHECK(f.Call(150, {0x62000000, 4096}) == -12);
+    CHECK(f.Call(151, {0x62000000, 4096}) == -12);
+    CHECK(f.Call(150, {0x61000000, 17 * 4096}) == -12);
+    CHECK(f.Call(150, {0x61000000, 16 * 4096}) == 0);
+    CHECK(f.Call(91, {0x61000000, 4096}) == 0);
+    CHECK(f.Call(150, {0x61010000, 4096}) == 0);       // munmap released one page of the limit.
+    CHECK(f.Call(220, {0x61010000, 4096, 4}) == -22);  // VM_LOCKED cannot be discarded.
+    CHECK(f.Call(153) == 0);
+    CHECK(f.Call(220, {0x61010000, 4096, 4}) == 0);
+    CHECK(f.Call(150, {0x62000000, 0}) == 0);
+    CHECK(f.Call(151, {0xfffff000, 8192}) == -22);
+    CHECK(f.ledger.Unimplemented().empty());
+}
+
+TEST_CASE("ARM mlockall distinguishes current limit failures from unsupported future mappings") {
+    LockedMemorySyscalls f;
+    f.Map(0x61000000, 32);
+    CHECK(f.Call(152, {}) == -22);
+    CHECK(f.Call(152, {4}) == -22);
+    CHECK(f.Call(152, {1}) == -12);
+    CHECK(f.Call(152, {3}) == -12);
+    CHECK(f.ledger.Unimplemented().empty());
+    CHECK(f.Call(152, {2}) == -38);
+    REQUIRE(f.ledger.Unimplemented().size() == 1);
+    CHECK(f.ledger.Unimplemented()[0].id == "syscall.mlockall.future");
+    CHECK(f.Call(153) == 0);
+    // The rejected FUTURE must not make later mappings consume the lock budget.
+    CHECK(f.Call(192, {0x62000000, 32 * 4096, 3, 0x32, UINT32_MAX}) == 0x62000000);
+    CHECK(f.Call(150, {0x61000000, 16 * 4096}) == 0);
+}
+
+TEST_CASE("ARM mlock synchronizes fixed replacement brk retirement and partial holes") {
+    LockedMemorySyscalls f;
+    f.Map(0x61000000, 32);
+    CHECK(f.Call(150, {0x61000000, 16 * 4096}) == 0);
+    CHECK(f.Call(192, {0x61000000, 4096, 3, 0x32, UINT32_MAX}) == 0x61000000);
+    CHECK(f.Call(150, {0x61010000, 4096}) == 0);
+    CHECK(f.Call(153) == 0);
+    CHECK(f.Call(45, {0x50002000}) == 0x50002000);
+    CHECK(f.Call(150, {0x50000000, 8192}) == 0);
+    CHECK(f.Call(45, {0x50000000}) == 0x50000000);
+    CHECK(f.Call(150, {0x61000000, 16 * 4096}) == 0);
+    CHECK(f.Call(153) == 0);
+    f.Map(0x63000000, 1);
+    CHECK(f.Call(150, {0x63000000, 8192}) == -12);
+    CHECK(f.Call(150, {0x61000000, 16 * 4096}) == -12);  // First page stayed locked before the hole.
+    CHECK(f.Call(151, {0x63000000, 4096}) == 0);
+    CHECK(f.Call(150, {0x61000000, 16 * 4096}) == 0);
+}
+
+TEST_CASE("ARM mremap carries VM_LOCKED across growth relocation shrink and VMA splits") {
+    LockedMemorySyscalls f;
+    using ogplay::memory::GuestAddress;
+    f.Map(0x61000000, 16);
+    CHECK(f.Call(150, {0x61000000, 16 * 4096}) == 0);
+    CHECK(f.Call(163, {0x61000000, 16 * 4096, 17 * 4096, 1}) == -11);
+    CHECK(f.Call(163, {0x61000000, 16 * 4096, 8192, 0}) == 0x61000000);
+    CHECK(f.Call(163, {0x61000000, 8192, 3 * 4096, 0}) == 0x61000000);
+    CHECK(f.Call(220, {0x61002000, 4096, 4}) == -22);  // Grown pages inherit VM_LOCKED.
+    f.memory.Write32(GuestAddress{0x61000000}, 42);
+    CHECK(f.Call(163, {0x61000000, 3 * 4096, 3 * 4096, 3, 0x62000000}) == 0x62000000);
+    CHECK(f.memory.Read32(GuestAddress{0x62000000}) == 42);
+    CHECK(f.Call(220, {0x62000000, 4096, 4}) == -22);
+    CHECK(f.Call(163, {0x62000000, 3 * 4096, 17 * 4096, 1}) == -11);
+    f.Map(0x63000000, 14);
+    CHECK(f.Call(150, {0x63000000, 13 * 4096}) == 0);
+    CHECK(f.Call(150, {0x6300d000, 4096}) == -12);  // Move did not lose or double count source locks.
+    CHECK(f.Call(153) == 0);
+    CHECK(f.Call(150, {0x63001000, 4096}) == 0);
+    CHECK(f.Call(163, {0x63000000, 8192, 3 * 4096, 1}) == -14);  // VM_LOCKED split.
+    CHECK(f.Call(163, {0x63001000, 8192, 3 * 4096, 1}) == -14);
+    CHECK(f.Call(163, {0x63001000, 4096, 8192, 1}) == static_cast<std::int32_t>(0xb6ffe000U));
+    CHECK(f.Call(220, {0xb6ffe000, 8192, 4}) == -22);  // Non-fixed move inherits both locks.
+}
+
+TEST_CASE("ARM mremap fixed accounts for retired destination locks before growth checks") {
+    LockedMemorySyscalls f;
+    f.Map(0x61000000, 8);
+    f.Map(0x62000000, 8);
+    CHECK(f.Call(150, {0x61000000, 8 * 4096}) == 0);
+    CHECK(f.Call(150, {0x62000000, 8 * 4096}) == 0);
+    CHECK(f.Call(163, {0x61000000, 8 * 4096, 16 * 4096, 3, 0x62000000}) == 0x62000000);
+    CHECK(f.Call(220, {0x62000000, 16 * 4096, 4}) == -22);
+    CHECK(f.Call(163, {0x62000000, 16 * 4096, 17 * 4096, 1}) == -11);
+    CHECK(f.Call(153) == 0);
+    CHECK(f.Call(220, {0x62000000, 16 * 4096, 4}) == 0);
+}
+
+TEST_CASE("ARM mlockall current locks a small address space without enabling future inheritance") {
+    LockedMemorySyscalls f;
+    f.Map(0x61000000, 2);
+    CHECK(f.Call(152, {1}) == 0);
+    CHECK(f.Call(220, {0x61000000, 4096, 4}) == -22);
+    CHECK(f.Call(153) == 0);
+    CHECK(f.Call(220, {0x61000000, 4096, 4}) == 0);
+    CHECK(f.Call(152, {3}) == -38);
+    CHECK(f.Call(220, {0x61000000, 4096, 4}) == 0);  // Rejected FUTURE left no partial CURRENT state.
+}

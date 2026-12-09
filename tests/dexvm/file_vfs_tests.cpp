@@ -1,4 +1,5 @@
 #include "boot_dex.h"
+#include "ogplay/runtime/syscall/syscall.h"
 // java.io.File through the shared VFS (SBX-5, ADR-0020). Two things matter
 // here: a Java save and a native read see one filesystem, and File.mkdirs
 // reports the truth. The old handler returned true unconditionally without
@@ -889,5 +890,43 @@ TEST_CASE("Java Posix stat lstat and fstat share VFS file identities") {
             vm.CallOn(posix, "close", "(Ljava/io/FileDescriptor;)V", {VmValue::Ref(fd)});
         }
         CHECK(identities[0] != identities[1]);
+    }
+}
+
+TEST_CASE("ROM Posix umask shares syscall state and masks Java creation modes") {
+    for (const auto backend : ogplay::test::InterpreterBackends()) {
+        FileVm vm(nullptr, true, {.backend = backend});
+        vm.vfs.PutFile(std::string(kWritableRoots[0]) + "/parent", {}, true);
+        const auto posix = vm.interpreter.NewIntrinsicInstance("Llibcore/io/Posix;");
+        const auto root = vm.interpreter.ProtectReferences(std::array{posix});
+        ogplay::runtime::A32SyscallDispatcher dispatcher =
+            ogplay::runtime::CreateAndroidArmSyscallDispatcher(vm.ledger);
+        ogplay::memory::AddressSpace memory;
+        ogplay::runtime::BindAndroidFileMetadataSyscalls(dispatcher, vm.vfs, memory);
+        const auto syscall_umask = [&](std::uint32_t mask) {
+            ogplay::runtime::A32SyscallFrame frame;
+            frame.number = 60;
+            frame.thread_id = 1;
+            frame.arguments[0] = mask;
+            return dispatcher.Dispatch(frame);
+        };
+        CHECK(vm.CallOn(posix, "umask", "(I)I", {VmValue::Int(0022)}).AsInt() == 0077);
+        CHECK(syscall_umask(0077) == 0022);                                              // Java -> syscall
+        CHECK(vm.CallOn(posix, "umask", "(I)I", {VmValue::Int(0077)}).AsInt() == 0077);  // syscall -> Java
+        const std::string path = std::string(kWritableRoots[0]) + "/masked-file";
+        const auto fd =
+            vm.CallOn(posix, "open", "(Ljava/lang/String;II)Ljava/io/FileDescriptor;",
+                      {VmValue::Ref(vm.interpreter.NewStringUtf8(path)), VmValue::Int(0102), VmValue::Int(0666)})
+                .ref;
+        const auto fd_root = vm.interpreter.ProtectReferences(std::array{fd});
+        CHECK((vm.vfs.Stat(path).Mode() & 0777) == 0600);
+        const std::string dir = std::string(kWritableRoots[0]) + "/masked-dir";
+        vm.CallOn(posix, "mkdir", "(Ljava/lang/String;I)V",
+                  {VmValue::Ref(vm.interpreter.NewStringUtf8(dir)), VmValue::Int(0777)});
+        CHECK((vm.vfs.Stat(dir).Mode() & 0777) == 0700);
+        vm.CallOn(posix, "chmod", "(Ljava/lang/String;I)V",
+                  {VmValue::Ref(vm.interpreter.NewStringUtf8(path)), VmValue::Int(0666)});
+        CHECK((vm.vfs.Stat(path).Mode() & 0777) == 0666);
+        vm.CallOn(posix, "close", "(Ljava/io/FileDescriptor;)V", {VmValue::Ref(fd)});
     }
 }

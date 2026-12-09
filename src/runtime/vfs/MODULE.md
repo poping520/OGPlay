@@ -86,6 +86,35 @@
 建立宿主服务存储身份；未挂沙盒或临时 overlay 返回空，不向 guest 暴露宿主路径。普通 guest 文件
 仍经 VFS；此接口不允许网页绕开 guest VFS 读取本地内容。前端对 --ephemeral-sandbox 传 false。
 
+## umask、proc 魔法链接与时间设置
+
+umask 与 cwd 同为 VFS 进程级 fs 状态，以索引锁保护。`SetUmask(mask)` 保存 mask&0777、返回旧值；
+虚拟 fork 与现有 cwd 一样继承共享状态。初值 0077 的来源为 AOSP android-4.4.4_r2.0.1
+system/core/init/init.c service_start：服务子进程执行 umask(077) 后 exec；rootdir/init.rc:497
+把 zygote 注册为 init 服务。app_process/Zygote 的应用 fork 不改 umask；
+ZygoteInit.java:472 的 umask(S_IRWXG|S_IRWXO) 仅属于 system_server 分支。
+system/core 未在本地 .aosp 中，此来源按已核对的 API19 原文记录。
+
+Open 的可选 creation_mode 与 CreateDirectory 的可选 mode 仅在新建时应用 mode&~umask，
+包括 syscall open/openat/mkdir/mkdirat 和 Java Posix 经 DexVmIoVfsAdapter 的入口；
+已存在节点、chmod/fchmod 与未显式给 mode 的 VFS 自有合成节点不受影响。
+AF_UNIX bind 当前只登记 socket 栈地址，不创建 VFS 节点，未扩展其范围。
+
+`ReadLink(path,pid,executable,alias)` 接收 owner 的进程身份与可执行目标，使用当前 FD 表/cwd；
+PID 与 exe 来自 AndroidProcessIdentity 和与进程 application_name 共用的 app_process 事实。
+无 symlink、路径别名透明的契约不变：普通节点返回无目标并报告 alias，syscall 转 EINVAL；
+proc self/exe/cwd/fd/N 是只读魔法链接查询，不创建链接节点或改变 stat/open 语义。
+/proc/<pid> 与 self 同源；cwd 被删除时及普通文件/目录 FD 在 unlink 后加 ` (deleted)`。
+FD 目标用规范 guest 路径；pipe/socket 使用同一节点 inode 的 pipe:[ino]/socket:[ino]；
+epoll/inotify 用 anon_inode:[eventpoll]/anon_inode:inotify，描述符对象可提供不可变 ProcLinkName
+（若以后接入 eventfd，其名应为 [eventfd]）。stdio EOF/输出端点等价 /dev/null，日志端点保留
+/dev/log/* 身份；关闭的 fd 返回 ENOENT。不会调用宿主 /proc 或宿主 readlink。
+
+`SetTimes(path|fd, optional_mtime, explicit_times, uid)` 在同一索引锁下校验卷与属主/可写事实，
+只写 guest mtime，向下截到毫秒由 syscall 完成；无 mtime 时仍执行权限检查和既有 IN_ATTRIB。
+fd 直接持有打开节点，unlink 后不通过路径重新查找；目录 fd 的快照与存活目录元数据同步。
+atime 仍不保存，stat64 报 mtime 的秒/纳秒投影；不设置宿主时间、不变更沙盒格式。
+
 ## 文件系统统计
 
 `StatVfs(path)` 在索引锁内解析别名、cwd 与 `..`，校验路径存在性，再按规范路径的最长卷前缀
@@ -128,6 +157,13 @@ fstat 报当前快照大小。每份快照保留独立 node_id 供 lease/缓存/
 注册句柄销毁同步等待正在生成的调用并撤销 provider；新 stat/open 返回 ENOENT，
 已有快照继续可读，close/lease 释放回收预算。退役路径可重新注册，不允许覆盖活跃节点。
 VFS 不依赖 provider 所属上层模块，也不调用宿主 procfs。
+
+Chown/Fchown 在同一 VFS 元数据锁下校验普通应用 fsuid/egid 与更新节点，先拒绝只读卷
+EROFS；uid/gid=-1 表示不变。无 CAP_CHOWN 时 uid 只允许属主设为原值，gid 只允许属主设为
+当前 gid 或 egid，不支持补充组。gid 覆盖与权限位属于会话元数据，stat/fstat 与打开目录
+快照共用，unlink 后 FD 继续作用于原节点。非目录清除 setuid；setgid 仅在 group-executable
+时清除（Linux 3.4 notify_change），目录不清除。成功发 IN_ATTRIB，不调用宿主 chown，
+不改变既有写域准入或持久化格式。
 
 ## 字符设备
 
@@ -190,7 +226,7 @@ poll/select/epoll、dup/fork/cloexec/O_NONBLOCK 均复用描述符对象路径�
 中枢不回调 VFS，read/poll 只取叶子锁。readiness 通知延迟到释放 VFS 锁之后。
 无 watch 时变更事件入口只检查原子标志，不获取中枢锁。不产生共享 mmap 写回、生成文件、
 /proc 文件及字符设备 IO 事件；不监控 OGPlay 进程外对沙盒的修改，不调用宿主目录监控。
-ROM FileObserver native 与 `/proc/self/fd`/readlink 尚未接入。
+ROM FileObserver native 尚未接入；`/proc/self/fd/N` 已提供 readlink 魔法链接，重新打开与 stat 链接类型仍未接入。
 
 ## 安装实例存储
 

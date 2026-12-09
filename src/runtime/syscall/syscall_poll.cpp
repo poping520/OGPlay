@@ -129,6 +129,7 @@ WaitResult WaitReady(VirtualFileSystem& vfs, const GuestPollWaitHooks& hooks, Gu
 // level-triggered, which callers that drain to EAGAIN cannot distinguish.
 class EpollInstance final : public VfsDescriptorObject {
 public:
+    std::string_view ProcLinkName() const override { return "[eventpoll]"; }
     struct Interest final {
         std::uint32_t events{};
         std::uint64_t data{};
@@ -381,8 +382,8 @@ void BindAndroidPollSyscalls(A32SyscallDispatcher& dispatcher, VirtualFileSystem
     };
 
     // _newselect(142): nfds, readfds, writefds, exceptfds, struct timeval*.
-    dispatcher.Register(
-        142, "_newselect", SyscallGroup::poll,
+    dispatcher.Implement(
+        142,
         [&vfs, &address_space, shared, read_word, write_bytes,
          signals = dispatcher.signal_binding](const A32SyscallFrame& frame) -> A32SyscallOutcome {
             const auto count = std::bit_cast<std::int32_t>(frame.arguments[0]);

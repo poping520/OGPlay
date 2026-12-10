@@ -492,6 +492,11 @@ public:
     [[nodiscard]] ResolvedFieldRef ResolveFieldIndex(DexUnitId unit, std::uint32_t field_index, bool is_static,
                                                      std::optional<DexClassId> caller = std::nullopt);
 
+    // API19 dvmGetVirtualizedMethod for JNI (not bytecode invoke checks).
+    // Throws JavaLinkageError for ICCE/AME; invalid/static IDs and bad slots
+    // remain host contract failures. Caller holds the VM execution lock.
+    [[nodiscard]] VmMethodId SelectJniInstanceTarget(DexClassId dispatch_class, VmMethodId declared_method);
+
     // Runtime dispatch helpers.
     [[nodiscard]] std::optional<std::uint16_t> FindVtableIndex(DexClassId owner, const std::string& name,
                                                                const std::string& descriptor) const;

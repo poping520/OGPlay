@@ -107,7 +107,7 @@ Guest heap free hook 由 integration 经 `JniGuestHeapHooks` 注入。
   预注册的 host object 共享精确 class identity；`FindClass` 返回的 `jclass` 同时是
   `java.lang.Class` 的合法 instance receiver。GetObjectClass/IsInstanceOf 与 30 个
   普通 instance Call/CallV/CallA 统一查询该 registry,并复用 invocation engine 的
-  assignability、argument/return 校验；伪 receiver 明确失败。成员查找异常消息保留
+  owner 虚分派及 argument/return 校验；伪 receiver 明确失败。参数仍按声明布局读取，选中方法的完整参数类型须一致；返回编码使用选中方法元数据。成员查找异常消息保留
   class name、member name 与 descriptor。
   按 API 19 非 CheckJNI Dalvik 通用兼容语义，实例、static 和 nonvirtual 的 Object
   调用族（普通、V、A）照常执行返回 void 或基本类型的方法。void 或有 pending 异常时

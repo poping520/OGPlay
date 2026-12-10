@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -38,6 +39,12 @@ struct JniInvocation final {
     std::span<const JniValue> arguments;
 };
 
+// nullopt means the owner published a pending Java exception. Installed before
+// guest execution, copied under the engine lock and called outside it; revoke
+// only after all invocations stop. guest_lr is zero for direct host callers.
+using JniVirtualDispatch = std::function<std::optional<JniMethodId>(
+    std::uint64_t thread, JniObjectIdentity dispatch_class, JniMethodId declared_method, std::uint32_t guest_lr)>;
+
 using JniMethodHandler = std::function<JniValue(const JniInvocation&)>;
 
 enum class JniInvocationErrorReason : std::uint8_t {
@@ -71,16 +78,20 @@ public:
     JniInvocationEngine& operator=(JniInvocationEngine&&) noexcept;
 
     void RegisterHandler(std::string implementation, JniMethodHandler handler);
+    void SetVirtualDispatch(JniVirtualDispatch dispatch);
 
-    [[nodiscard]] JniValue InvokeVirtual(
-        std::uint64_t thread_id, JniReference receiver,
-        JniObjectIdentity receiver_class, JniMethodId method,
-        std::span<const JniValue> arguments, JniArgumentSource source) const;
-    [[nodiscard]] JniValue InvokeNonvirtual(
-        std::uint64_t thread_id, JniReference receiver,
-        JniObjectIdentity receiver_class, JniObjectIdentity dispatch_class,
-        JniMethodId method, std::span<const JniValue> arguments,
-        JniArgumentSource source) const;
+    // selected_method, when supplied, receives the actual target metadata for
+    // ABI return encoding. Parameters must match the declared method exactly.
+    [[nodiscard]] JniValue InvokeVirtual(std::uint64_t thread_id, JniReference receiver,
+                                         JniObjectIdentity receiver_class, JniMethodId method,
+                                         std::span<const JniValue> arguments, JniArgumentSource source,
+                                         JniResolvedMethod* selected_method = nullptr,
+                                         std::uint32_t guest_lr = 0) const;
+    [[nodiscard]] JniValue InvokeNonvirtual(std::uint64_t thread_id, JniReference receiver,
+                                            JniObjectIdentity receiver_class, JniObjectIdentity dispatch_class,
+                                            JniMethodId method, std::span<const JniValue> arguments,
+                                            JniArgumentSource source, JniResolvedMethod* selected_method = nullptr,
+                                            std::uint32_t guest_lr = 0) const;
     // API19 Dalvik ignores dispatch_class; the method ID selects the declaring class.
     [[nodiscard]] JniValue InvokeStatic(
         std::uint64_t thread_id, JniObjectIdentity dispatch_class,

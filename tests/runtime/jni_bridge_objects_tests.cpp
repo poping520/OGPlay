@@ -1069,3 +1069,178 @@ TEST_CASE("DVM-242 JNI allocation translates exhausted VM heap to a pending Java
         env.DeleteLocalRef(1, klass);
     }
 }
+
+TEST_CASE("DexVM JNI instance dispatch follows API19 Dalvik virtual slots") {
+    using namespace ogplay;
+    using namespace runtime;
+    using namespace runtime::dexvm;
+    ApplicationProcess f(InterpreterBackend::threaded, std::nullopt, "jni_instance_dispatch.dex");
+    auto& bridge = *f.bridge;
+    auto& linker = bridge.Linker();
+    auto& session = *f.session;
+    auto& env = session.Environment();
+    auto& classes = session.Classes();
+    auto& engine = session.Invocations();
+
+    struct DispatchLog final : base::LogSink {
+        std::vector<base::LogRecord> records;
+
+        void Consume(const base::LogRecord& record, std::string_view, std::string_view) override {
+            if (record.category == "runtime.jni.instance_dispatch") records.push_back(record);
+        }
+    };
+
+    const auto log = std::make_shared<DispatchLog>();
+    f.logger.AddSink(log);
+    const auto type = [&](const char* name) { return linker.ResolveDescriptor("Lfixture/" + std::string(name) + ";"); };
+    const auto identity = [&](DexClassId id) {
+        return *classes.ResolveClass(linker.Class(id).descriptor.substr(1, linker.Class(id).descriptor.size() - 2));
+    };
+    const auto method = [&](DexClassId id, const char* name, const char* descriptor = "()I", bool is_static = false) {
+        const auto found = classes.GetMethodId(identity(id), name, descriptor, is_static);
+        REQUIRE(found.has_value());
+        return *found;
+    };
+    const auto object = [&](DexClassId id) {
+        return bridge.PublishLocal(bridge.Model().NewInstance(id, linker.Class(id).instance_slots));
+    };
+    const auto a = type("JniDispatchA");
+    const auto b = type("JniDispatchB");
+    const auto child = type("JniDispatchChild");
+    const auto contract = type("JniDispatchInterface");
+    const auto implementation = type("JniDispatchImpl");
+    const auto abstract = type("JniDispatchAbstract");
+    const auto a_method = method(a, "a");
+    const auto b_object = object(b);
+    const auto child_object = object(child);
+    const auto invoke = [&](JniReference receiver, DexClassId receiver_class, JniMethodId id) {
+        return engine.InvokeVirtual(1, receiver, identity(receiver_class), id, {}, JniArgumentSource::value_array);
+    };
+    CHECK_FALSE(linker.IsAssignable(a, b));
+    // Different names prove selection by slot, rather than by name/signature.
+    JniResolvedMethod selected;
+    CHECK(std::get<JniInt>(engine.InvokeVirtual(1, b_object, identity(b), a_method, {}, JniArgumentSource::value_array,
+                                                &selected, 0x12345678)) == 22);
+    CHECK(selected.declaration.name == "b");
+    CHECK(std::get<JniInt>(invoke(b_object, b, a_method)) == 22);
+    const auto warnings = f.ledger.Warnings();
+    const auto warning =
+        std::ranges::find_if(warnings, [](const auto& hit) { return hit.id.starts_with("jni.instance_dispatch."); });
+    REQUIRE(warning != warnings.end());
+    CHECK(warning->count == 1);
+    CHECK(warning->first_lr == 0x12345678);
+    REQUIRE(log->records.size() == 1);
+    const auto& record = log->records.front();
+    CHECK(record.level == base::LogLevel::warn);
+    const auto field = [&](std::string_view key) {
+        const auto found = std::ranges::find_if(record.fields, [&](const auto& value) { return value.key == key; });
+        REQUIRE(found != record.fields.end());
+        return std::get<std::string>(found->value);
+    };
+    CHECK(field("declared_method") == "Lfixture/JniDispatchA;->a()I");
+    CHECK(field("selected_method") == "Lfixture/JniDispatchB;->b()I");
+    CHECK(field("dispatch_class") == "Lfixture/JniDispatchB;");
+    const auto lr_field =
+        std::ranges::find_if(record.fields, [](const auto& value) { return value.key == "guest_lr"; });
+    REQUIRE(lr_field != record.fields.end());
+    CHECK(std::get<base::GuestAddress>(lr_field->value).value == 0x12345678);
+    CHECK(std::get<JniInt>(invoke(child_object, child, a_method)) == 33);
+    CHECK(std::get<JniInt>(invoke(child_object, child, method(a, "secret"))) == 37);
+    CHECK(std::get<JniInt>(engine.InvokeNonvirtual(1, child_object, identity(child), identity(child), a_method, {},
+                                                   JniArgumentSource::value_array)) == 33);
+    CHECK(std::get<JniInt>(engine.InvokeNonvirtual(1, child_object, identity(child), identity(a), a_method, {},
+                                                   JniArgumentSource::value_array)) == 11);
+    // Nonvirtual uses only jclazz for selection, without checking the receiver hierarchy.
+    CHECK(std::get<JniInt>(engine.InvokeNonvirtual(1, b_object, identity(b), identity(child), a_method, {},
+                                                   JniArgumentSource::value_array)) == 33);
+    const auto interface_method = method(contract, "a");
+    CHECK(std::get<JniInt>(invoke(object(implementation), implementation, interface_method)) == 55);
+    CHECK(std::get<JniInt>(invoke(b_object, b, interface_method)) == 0);
+    REQUIRE(env.ExceptionCheck(1));
+    auto pending = env.PendingExceptionMetadata(1);
+    REQUIRE(pending.has_value());
+    CHECK(pending->exception_class == identity(linker.ResolveDescriptor("Ljava/lang/IncompatibleClassChangeError;")));
+    env.ExceptionClear(1);
+    CHECK(std::get<JniInt>(engine.InvokeNonvirtual(1, b_object, identity(b), identity(abstract), a_method, {},
+                                                   JniArgumentSource::value_array)) == 0);
+    REQUIRE(env.ExceptionCheck(1));
+    pending = env.PendingExceptionMetadata(1);
+    REQUIRE(pending.has_value());
+    CHECK(pending->exception_class == identity(linker.ResolveDescriptor("Ljava/lang/AbstractMethodError;")));
+    env.ExceptionClear(1);
+    try {
+        static_cast<void>(invoke(b_object, b, method(a, "zExtra")));
+        FAIL("out-of-range JNI virtual slot accepted");
+    } catch (const DexVmError& error) {
+        const std::string message = error.what();
+        CHECK(message.find("Lfixture/JniDispatchA;") != std::string::npos);
+        CHECK(message.find("Lfixture/JniDispatchB;") != std::string::npos);
+        CHECK(message.find("slot=") != std::string::npos);
+    }
+    const auto param_a = type("JniDispatchParamA");
+    const auto param_b = type("JniDispatchParamB");
+    const std::array<JniValue, 1> args{JniReference{}};
+    CHECK_THROWS_WITH_AS(static_cast<void>(engine.InvokeVirtual(1, object(param_b), identity(param_b),
+                                                                method(param_a, "a", "(Ljava/lang/String;)I"), args,
+                                                                JniArgumentSource::value_array)),
+                         doctest::Contains("selected method parameter types differ"), JniInvocationError);
+    CHECK_FALSE(env.ExceptionCheck(1));
+    CHECK_THROWS_AS(static_cast<void>(invoke(b_object, b, method(a, "staticValue", "()I", true))), JniInvocationError);
+    const auto static_vm = linker.FindDirectMethod(a, "staticValue", "()I");
+    REQUIRE(static_vm.has_value());
+    CHECK_THROWS_AS(static_cast<void>(linker.SelectJniInstanceTarget(b, *static_vm)), DexVmError);
+
+    // Exercise the guest ABI too: V/A/variadic zero and pending exception returns,
+    // and CallNonvirtual's jclazz all flow through the installed owner hook.
+    memory::AddressSpace memory;
+    const memory::GuestAddress stack{0x40000000};
+    memory.Map({stack, memory.PageSize()}, memory::PageProtection::read | memory::PageProtection::write);
+    memory::CheckedMemoryBus bus(memory);
+    bus.Write32(stack, 0);
+    cpu::InterpreterCpu cpu(bus);
+    GuestJniAbi abi(memory);
+    JniGuestCallDispatcher dispatcher(f.ledger);
+    JniJavaVm java_vm(env);
+    JniGuestBindingContext context{
+        env,     classes,           engine, session.Fields(), session.Strings(), session.Arrays(),
+        java_vm, session.Objects(), memory};
+    BindJniGuestSlots(dispatcher, context);
+    dispatcher.Seal();
+    const auto call = [&](const std::string& name, std::uint32_t r1, std::uint32_t r2, std::uint32_t r3) {
+        const auto slot = *FindJniSlot(name);
+        const auto target = bus.Read32(kJniGuestEnvironmentTable.Add(slot.Value() * 4U));
+        cpu::A32State state;
+        state.SetThreadId(1);
+        state.SetState(cpu::ExecutionState::thumb);
+        state.SetRegister(cpu::CoreRegister::pc, target & ~1U);
+        state.SetRegister(cpu::CoreRegister::r0, abi.Environment().Value());
+        state.SetRegister(cpu::CoreRegister::r1, r1);
+        state.SetRegister(cpu::CoreRegister::r2, r2);
+        state.SetRegister(cpu::CoreRegister::r3, r3);
+        state.SetRegister(cpu::CoreRegister::lr, 0x10203040);
+        state.SetRegister(cpu::CoreRegister::sp, stack.Value());
+        cpu.SetState(state);
+        REQUIRE(dispatcher.Handle(cpu, cpu.Run(1)));
+        return cpu.GetState().Register(cpu::CoreRegister::r0);
+    };
+    const auto child_class = bridge.PublishLocal(bridge.Model().ClassObject(child));
+    for (const auto variant : {"", "V", "A"}) {
+        CHECK(call("CallIntMethod" + std::string(variant), b_object.Value(), a_method.Value(), 0) == 22);
+        CHECK(call("CallIntMethod" + std::string(variant), b_object.Value(), interface_method.Value(), 0) == 0);
+        REQUIRE(env.ExceptionCheck(1));
+        env.ExceptionClear(1);
+        CHECK(call("CallObjectMethod" + std::string(variant), b_object.Value(), interface_method.Value(), 0) == 0);
+        REQUIRE(env.ExceptionCheck(1));
+        env.ExceptionClear(1);
+        CHECK(call("CallNonvirtualIntMethod" + std::string(variant), child_object.Value(), child_class.Value(),
+                   a_method.Value()) == 33);
+    }
+    // Boot classes are initially published without their members. Selection must
+    // publish the chosen owner's methods before looking up its JNI ID.
+    const auto to_string = method(linker.ResolveDescriptor("Ljava/lang/Object;"), "toString", "()Ljava/lang/String;");
+    const auto string = bridge.PublishLocal(bridge.Vm().NewStringUtf8("deferred-dispatch"));
+    const auto string_class = *classes.FindClass("java/lang/String");
+    const auto result = std::get<JniReference>(
+        engine.InvokeVirtual(1, string, string_class, to_string, {}, JniArgumentSource::value_array));
+    CHECK(bridge.FromReference(result) == bridge.FromReference(string));
+}

@@ -364,4 +364,39 @@ bool DexClassLinker::IsAssignable(const DexClassId target,
     return false;
 }
 
+VmMethodId DexClassLinker::SelectJniInstanceTarget(const DexClassId dispatch_class, const VmMethodId declared_method) {
+    const auto& declared = Method(declared_method);
+    if (declared.is_static)
+        Fail(DexVmErrorReason::invalid_member, "JNI instance dispatch requires a non-static method");
+    // Dalvik returns direct methods unchanged, including private methods and constructors.
+    if (declared.declared_invoke_kind == DeclaredInvokeKind::direct) return declared_method;
+    const auto& owner = Class(declared.owner);
+    const auto& dispatch = Class(dispatch_class);
+    auto slot = declared.vtable_index;
+    if (owner.is_interface) {
+        // The flattened interface list and virtual lookup encode the same
+        // interface-to-vtable mapping as Dalvik's iftable.methodIndexArray.
+        if (std::ranges::find(dispatch.interfaces, owner.id) == dispatch.interfaces.end()) {
+            throw JavaLinkageError(JavaLinkageKind::incompatible_class_change,
+                                   "invoking method from interface not implemented by class: " + owner.descriptor +
+                                       " on " + dispatch.descriptor);
+        }
+        const auto mapped = FindVtableIndex(dispatch_class, declared.name, declared.descriptor);
+        if (!mapped) Fail(DexVmErrorReason::invalid_member, "JNI interface method has no vtable mapping");
+        slot = *mapped;
+    }
+    if (slot < 0 || static_cast<std::size_t>(slot) >= dispatch.vtable.size()) {
+        Fail(DexVmErrorReason::invalid_member,
+             "JNI vtable slot out of range: declared=" + owner.descriptor + " dispatch=" + dispatch.descriptor +
+                 " slot=" + std::to_string(slot) + " size=" + std::to_string(dispatch.vtable.size()));
+    }
+    const auto selected = dispatch.vtable[static_cast<std::size_t>(slot)];
+    if (Method(selected).kind == MethodKind::abstract) {
+        throw JavaLinkageError(JavaLinkageKind::abstract_method,
+                               "JNI dispatch selected abstract method: " + Class(Method(selected).owner).descriptor +
+                                   "->" + Method(selected).name + Method(selected).descriptor);
+    }
+    return selected;
+}
+
 }  // namespace ogplay::runtime::dexvm

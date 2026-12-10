@@ -454,11 +454,12 @@ void BindNonvirtualCall(JniGuestCallDispatcher& dispatcher, JniEnvironment& envi
         if (!dispatch_class.has_value()) {
             throw JniGuestBindingError(name + " requires a valid class reference");
         }
-        const auto method = classes.ResolveMethod(JniMethodId{frame.registers[3]});
+        auto method = classes.ResolveMethod(JniMethodId{frame.registers[3]});
         ValidateCallResultType(type.result, method, name);
         const auto arguments = ReadArguments(address_space, frame, method.layout, source, true);
-        const auto result = invocations.InvokeNonvirtual(frame.thread_id, receiver, objects->ClassOf(*object),
-                                                         *dispatch_class, method.id, arguments, source);
+        const auto result =
+            invocations.InvokeNonvirtual(frame.thread_id, receiver, objects->ClassOf(*object), *dispatch_class,
+                                         method.id, arguments, source, &method, frame.link_register);
         return EncodeCallResult(result, type.result, method, environment, dispatcher, frame, name);
     });
 }
@@ -477,11 +478,11 @@ void BindInstanceCall(JniGuestCallDispatcher& dispatcher, JniEnvironment& enviro
             throw JniGuestBindingError(name + " requires a valid object reference");
         }
         const auto receiver_class = objects->ClassOf(*identity);
-        const auto method = classes.ResolveMethod(JniMethodId{frame.registers[2]});
+        auto method = classes.ResolveMethod(JniMethodId{frame.registers[2]});
         ValidateCallResultType(type.result, method, name);
         const auto arguments = ReadArguments(address_space, frame, method.layout, source);
-        const auto result =
-            invocations.InvokeVirtual(frame.thread_id, receiver, receiver_class, method.id, arguments, source);
+        const auto result = invocations.InvokeVirtual(frame.thread_id, receiver, receiver_class, method.id, arguments,
+                                                      source, &method, frame.link_register);
         return EncodeCallResult(result, type.result, method, environment, dispatcher, frame, name);
     });
 }

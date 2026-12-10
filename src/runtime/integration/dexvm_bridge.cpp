@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cstring>
 #include <mutex>
+#include <set>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
@@ -409,6 +410,9 @@ public:
     std::unordered_map<std::uint32_t, JniObjectIdentity> class_identities;
     std::unordered_map<std::uint64_t, dx::DexClassId> native_class_ids;
     std::unordered_map<std::uint32_t, dx::VmFieldId> field_identities;
+    std::unordered_map<std::uint32_t, dx::VmMethodId> jni_to_vm_methods;
+    std::unordered_map<std::uint32_t, JniMethodId> vm_to_jni_methods;
+    std::set<std::pair<std::uint32_t, std::uint64_t>> dispatch_warnings;
     std::unordered_map<std::uint32_t, JniReference> class_global_refs;
     std::unordered_set<std::uint32_t> registering_classes;
     mutable std::mutex thread_contexts_mutex;
@@ -1025,11 +1029,8 @@ public:
         else
             throw DexVmBridgeError("FromReflectedMethod requires Method or Constructor");
         const auto method = linker.Method(method_id);
-        const auto declaring_identity = RegisterClassForNative(method.owner);
-        const auto id =
-            session->Classes().GetMethodId(declaring_identity, method.name, method.descriptor, method.is_static);
-        if (!id) throw DexVmBridgeError("reflected method has no JNI ID");
-        return *id;
+        static_cast<void>(RegisterClassForNative(method.owner));
+        return vm_to_jni_methods.at(method_id.Value());
     }
 
     void CheckReflectedOwner(std::uint64_t thread, JniReference reference, dx::DexClassId declaring) {
@@ -1103,11 +1104,63 @@ public:
             publish(field);
     }
 
+    void BindMethod(JniMethodId jni_id, dx::VmMethodId vm_id) {
+        jni_to_vm_methods.insert_or_assign(jni_id.Value(), vm_id);
+        vm_to_jni_methods.insert_or_assign(vm_id.Value(), jni_id);
+    }
+
+    [[nodiscard]] std::optional<JniMethodId> SelectJniInstanceTarget(std::uint64_t thread,
+                                                                     JniObjectIdentity dispatch_identity,
+                                                                     JniMethodId declared_id, std::uint32_t guest_lr) {
+        const dx::VmExecutionLockScope guard(vm->ExecutionLock());
+        const auto dispatch = ClassForJniIdentity(dispatch_identity);
+        if (!dispatch) throw DexVmBridgeError("JNI dispatch class has no VM class");
+        const auto mapped = jni_to_vm_methods.find(declared_id.Value());
+        if (mapped == jni_to_vm_methods.end())
+            throw DexVmBridgeError("JNI instance method has no VM mapping: " + std::to_string(declared_id.Value()));
+        const auto named = mapped->second;
+        dx::VmMethodId selected;
+        try {
+            selected = linker.SelectJniInstanceTarget(*dispatch, named);
+        } catch (const dx::JavaLinkageError& error) {
+            const auto error_class = linker.ResolveDescriptor(error.Descriptor());
+            session->Environment().ThrowNew(thread, RegisterClassForNative(error_class), error.what());
+            return std::nullopt;
+        }
+        const auto& declared = linker.Method(named);
+        const auto& target = linker.Method(selected);
+        // The selected class may not have had any JNI members published yet.
+        static_cast<void>(RegisterClassForNative(target.owner));
+        const auto jni_id = vm_to_jni_methods.at(selected.Value());
+        if (!linker.IsAssignable(declared.owner, *dispatch) &&
+            dispatch_warnings.emplace(named.Value(), dispatch_identity.value).second) {
+            const auto method_name = [this](const dx::LinkedMethod& method) {
+                return linker.Class(method.owner).descriptor + "->" + method.name + method.descriptor;
+            };
+            const auto declared_name = method_name(declared);
+            const auto selected_name = method_name(target);
+            const auto& dispatch_name = linker.Class(*dispatch).descriptor;
+            ledger->RecordWarning("jni.instance_dispatch." + declared_name + "@" + dispatch_name + "." +
+                                      std::to_string(named.Value()) + "." + std::to_string(dispatch_identity.value),
+                                  guest_lr);
+            if (logger)
+                logger->Write(base::LogLevel::warn, "runtime.jni.instance_dispatch",
+                              "JNI instance call uses Dalvik dispatch across unrelated classes", {},
+                              {{"declared_method", declared_name},
+                               {"selected_method", selected_name},
+                               {"dispatch_class", dispatch_name},
+                               {"guest_lr", base::GuestAddress{guest_lr}}},
+                              {.mode = base::RateLimitMode::none});
+        }
+        return jni_id;
+    }
+
     void PublishMethod(const JniObjectIdentity identity, const dx::LinkedMethod& method) {
         const auto implementation = "dexvm.m" + std::to_string(method.id.Value());
         try {
-            static_cast<void>(session->Classes().RegisterMethod(
-                identity, {method.name, method.descriptor, implementation, method.is_static}));
+            const auto id = session->Classes().RegisterMethod(
+                identity, {method.name, method.descriptor, implementation, method.is_static});
+            BindMethod(id, method.id);
         } catch (const JniClassRegistryError& error) {
             throw DexVmBridgeError("cannot publish DexVM method to JNI: " + linker.Class(method.owner).descriptor +
                                    "." + method.name + method.descriptor + ": " + error.what());
@@ -1125,6 +1178,7 @@ public:
             if (method.name == "<clinit>") continue;
             const auto existing = classes.GetMethodId(identity, method.name, method.descriptor, method.is_static);
             if (existing.has_value() && classes.ResolveMethod(*existing).declaring_class == identity) {
+                BindMethod(*existing, method_id);
                 continue;
             }
             PublishMethod(identity, method);
@@ -1239,6 +1293,8 @@ public:
         for (const auto field : linked.own_static_fields)
             BindField(identity, field);
         for (const auto& [implementation, method_id] : handlers) {
+            const auto& method = linker.Method(method_id);
+            BindMethod(*classes.GetMethodId(identity, method.name, method.descriptor, method.is_static), method_id);
             invocations.RegisterHandler(implementation, [this, method_id](const JniInvocation& invocation) {
                 return InvokeInterpreted(method_id, invocation);
             });
@@ -1925,6 +1981,10 @@ DexVmGuestBridge::DexVmGuestBridge(AndroidGuestCallSession& session, std::vector
             return bridge_state->FindJniArrayMethod(identity, name, descriptor, is_static);
         },
     });
+    session.Invocations().SetVirtualDispatch(
+        [bridge_state](std::uint64_t thread, JniObjectIdentity dispatch, JniMethodId method, std::uint32_t guest_lr) {
+            return bridge_state->SelectJniInstanceTarget(thread, dispatch, method, guest_lr);
+        });
     session.Environment().SetReflectionHooks(
         JniReflectionHooks{[bridge_state](std::uint64_t thread, JniReference object) {
                                const dx::VmExecutionLockScope guard(bridge_state->vm->ExecutionLock());
@@ -2310,6 +2370,7 @@ DexVmGuestBridge::DexVmGuestBridge(AndroidGuestCallSession& session, std::vector
             session.Environment().SetThreadDetachGuard({});
             session.Environment().SetMonitorHooks({});
             session.Environment().SetReflectionHooks({});
+            session.Invocations().SetVirtualDispatch({});
             session.DirectBuffers() = {};
             session.Environment().SetObjectAllocationHook({});
             session.Environment().SetExceptionDescriber({});
@@ -2436,6 +2497,7 @@ DexVmGuestBridge::~DexVmGuestBridge() {
         impl_->session->Environment().SetThreadDetachGuard({});
         impl_->session->Environment().SetMonitorHooks({});
         impl_->session->Environment().SetReflectionHooks({});
+        impl_->session->Invocations().SetVirtualDispatch({});
         impl_->session->DirectBuffers() = {};
         impl_->session->Environment().SetObjectAllocationHook({});
         impl_->session->Classes().SetClassResolver({});

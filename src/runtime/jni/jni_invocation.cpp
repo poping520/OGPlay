@@ -76,14 +76,20 @@ public:
         }
     }
 
-    [[nodiscard]] JniValue Virtual(
-        const std::uint64_t thread_id, const JniReference receiver,
-        const JniObjectIdentity receiver_class, const JniMethodId method_id,
-        const std::span<const JniValue> arguments,
-        const JniArgumentSource source) const {
+    [[nodiscard]] JniValue Virtual(const std::uint64_t thread_id, const JniReference receiver,
+                                   const JniObjectIdentity receiver_class, const JniMethodId method_id,
+                                   const std::span<const JniValue> arguments, const JniArgumentSource source,
+                                   JniResolvedMethod* selected_method, std::uint32_t guest_lr) const {
         ValidateThreadAndReceiver(thread_id, receiver);
         const auto declared = classes_->ResolveMethod(method_id);
         if (declared.declaration.is_static) WrongKind();
+        if (auto dispatch = DispatchHook()) {
+            const auto selected = Select(dispatch, thread_id, receiver_class, declared, guest_lr);
+            if (!selected) return Zero(declared.layout.result.kind);
+            if (selected_method) *selected_method = *selected;
+            return Invoke({thread_id, JniInvocationKind::virtual_instance, source, receiver, receiver_class, *selected,
+                           arguments});
+        }
         if (!classes_->IsAssignableFrom(declared.declaring_class,
                                         receiver_class)) {
             Incompatible();
@@ -93,24 +99,32 @@ public:
             declared.declaration.descriptor, false);
         if (!selected_id.has_value()) Incompatible();
         const auto selected = classes_->ResolveMethod(*selected_id);
+        if (selected_method) *selected_method = selected;
         return Invoke({thread_id, JniInvocationKind::virtual_instance, source,
                        receiver, receiver_class, selected, arguments});
     }
 
-    [[nodiscard]] JniValue Nonvirtual(
-        const std::uint64_t thread_id, const JniReference receiver,
-        const JniObjectIdentity receiver_class,
-        const JniObjectIdentity dispatch_class, const JniMethodId method_id,
-        const std::span<const JniValue> arguments,
-        const JniArgumentSource source) const {
+    [[nodiscard]] JniValue Nonvirtual(const std::uint64_t thread_id, const JniReference receiver,
+                                      const JniObjectIdentity receiver_class, const JniObjectIdentity dispatch_class,
+                                      const JniMethodId method_id, const std::span<const JniValue> arguments,
+                                      const JniArgumentSource source, JniResolvedMethod* selected_method,
+                                      std::uint32_t guest_lr) const {
         ValidateThreadAndReceiver(thread_id, receiver);
         const auto method = classes_->ResolveMethod(method_id);
         if (method.declaration.is_static) WrongKind();
+        if (auto dispatch = DispatchHook()) {
+            const auto selected = Select(dispatch, thread_id, dispatch_class, method, guest_lr);
+            if (!selected) return Zero(method.layout.result.kind);
+            if (selected_method) *selected_method = *selected;
+            return Invoke({thread_id, JniInvocationKind::nonvirtual_instance, source, receiver, dispatch_class,
+                           *selected, arguments});
+        }
         if (!classes_->IsAssignableFrom(method.declaring_class,
                                         dispatch_class) ||
             !classes_->IsAssignableFrom(dispatch_class, receiver_class)) {
             Incompatible();
         }
+        if (selected_method) *selected_method = method;
         return Invoke({thread_id, JniInvocationKind::nonvirtual_instance,
                        source, receiver, dispatch_class, method, arguments});
     }
@@ -127,7 +141,50 @@ public:
                        method, arguments});
     }
 
+    void SetVirtualDispatch(JniVirtualDispatch dispatch) {
+        std::scoped_lock lock(mutex_);
+        virtual_dispatch_ = std::move(dispatch);
+    }
+
 private:
+    JniVirtualDispatch DispatchHook() const {
+        std::scoped_lock lock(mutex_);
+        return virtual_dispatch_;
+    }
+
+    std::optional<JniResolvedMethod> Select(const JniVirtualDispatch& dispatch, std::uint64_t thread,
+                                            JniObjectIdentity java_class, const JniResolvedMethod& declared,
+                                            std::uint32_t guest_lr) const {
+        const auto id = dispatch(thread, java_class, declared.id, guest_lr);
+        if (!id) return std::nullopt;
+        const auto selected = classes_->ResolveMethod(*id);
+        if (selected.declaration.is_static) WrongKind();
+        if (selected.layout.parameters != declared.layout.parameters) {
+            Fail(JniInvocationErrorReason::argument_type_mismatch,
+                 "JNI selected method parameter types differ: declared=" + declared.declaration.name +
+                     declared.declaration.descriptor + " selected=" + selected.declaration.name +
+                     selected.declaration.descriptor);
+        }
+        return selected;
+    }
+
+    static JniValue Zero(JniTypeKind kind) {
+        switch (kind) {
+        case JniTypeKind::boolean: return JniBoolean{};
+        case JniTypeKind::byte: return JniByte{};
+        case JniTypeKind::character: return JniChar{};
+        case JniTypeKind::short_integer: return JniShort{};
+        case JniTypeKind::integer: return JniInt{};
+        case JniTypeKind::long_integer: return JniLong{};
+        case JniTypeKind::float_value: return JniFloat{};
+        case JniTypeKind::double_value: return JniDouble{};
+        case JniTypeKind::object:
+        case JniTypeKind::array: return JniReference{};
+        case JniTypeKind::void_value: return std::monostate{};
+        }
+        return std::monostate{};
+    }
+
     [[nodiscard]] JniValue Invoke(const JniInvocation& invocation) const {
         ValidateArguments(invocation.method, invocation.arguments);
         JniMethodHandler handler;
@@ -177,6 +234,7 @@ private:
     const JniClassRegistry* classes_{};
     mutable std::mutex mutex_;
     std::map<std::string, JniMethodHandler> handlers_;
+    JniVirtualDispatch virtual_dispatch_;
 };
 
 JniInvocationEngine::JniInvocationEngine(const JniClassRegistry& classes)
@@ -191,22 +249,26 @@ void JniInvocationEngine::RegisterHandler(std::string implementation,
                                           JniMethodHandler handler) {
     impl_->Register(std::move(implementation), std::move(handler));
 }
-JniValue JniInvocationEngine::InvokeVirtual(
-    const std::uint64_t thread_id, const JniReference receiver,
-    const JniObjectIdentity receiver_class, const JniMethodId method,
-    const std::span<const JniValue> arguments,
-    const JniArgumentSource source) const {
-    return impl_->Virtual(thread_id, receiver, receiver_class, method, arguments,
-                          source);
+
+void JniInvocationEngine::SetVirtualDispatch(JniVirtualDispatch dispatch) {
+    impl_->SetVirtualDispatch(std::move(dispatch));
 }
-JniValue JniInvocationEngine::InvokeNonvirtual(
-    const std::uint64_t thread_id, const JniReference receiver,
-    const JniObjectIdentity receiver_class,
-    const JniObjectIdentity dispatch_class, const JniMethodId method,
-    const std::span<const JniValue> arguments,
-    const JniArgumentSource source) const {
-    return impl_->Nonvirtual(thread_id, receiver, receiver_class, dispatch_class,
-                             method, arguments, source);
+
+JniValue JniInvocationEngine::InvokeVirtual(const std::uint64_t thread_id, const JniReference receiver,
+                                            const JniObjectIdentity receiver_class, const JniMethodId method,
+                                            const std::span<const JniValue> arguments, const JniArgumentSource source,
+                                            JniResolvedMethod* selected_method, std::uint32_t guest_lr) const {
+    return impl_->Virtual(thread_id, receiver, receiver_class, method, arguments, source, selected_method, guest_lr);
+}
+
+JniValue JniInvocationEngine::InvokeNonvirtual(const std::uint64_t thread_id, const JniReference receiver,
+                                               const JniObjectIdentity receiver_class,
+                                               const JniObjectIdentity dispatch_class, const JniMethodId method,
+                                               const std::span<const JniValue> arguments,
+                                               const JniArgumentSource source, JniResolvedMethod* selected_method,
+                                               std::uint32_t guest_lr) const {
+    return impl_->Nonvirtual(thread_id, receiver, receiver_class, dispatch_class, method, arguments, source,
+                             selected_method, guest_lr);
 }
 JniValue JniInvocationEngine::InvokeStatic(
     const std::uint64_t thread_id, const JniObjectIdentity dispatch_class,

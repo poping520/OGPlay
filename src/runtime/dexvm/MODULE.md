@@ -45,6 +45,9 @@ switch/threaded 解释、异常、线程/monitor、反射及 `java.*` core intri
   成功缓存不得绕过 caller 访问校验或失败类状态。内部 handle/布局/受审 intrinsic 契约破坏、
   无法解析的 DEX 输入与受限执行器故障仍为 DexVmError，禁止按其消息猜测 Java 异常。
   survey 沿用既有显式记账/替身策略，不为这些失败添加中性返回。
+- `SelectJniInstanceTarget` 单独提供 API19 `dvmGetVirtualizedMethod` 语义，不复用字节码
+  invoke 的继承检查。private/构造器原样返回，接口按已实现接口映射、普通实例方法按虚表槽选取；
+  ICCE/AME 为 JavaLinkageError，static 及槽越界为明确宿主契约错误，越界含声明类、分派类和槽位。
 - `PrecheckMethod` 懒校验 opcode、寄存器/wide pair、invoke 参数、branch/payload 与
   move-result；对照 API 19 `CodeVerify.cpp`，不做全量数据流。
 - 类由（defining loader ID、描述符）唯一标识。ROM BootClassLoader 单例对应 bootstrap，

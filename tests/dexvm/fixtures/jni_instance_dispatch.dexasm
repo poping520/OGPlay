@@ -1,0 +1,79 @@
+# API19 JNI dvmGetVirtualizedMethod; twins deliberately have different names.
+.class public Lfixture/JniDispatchA;
+.super Ljava/lang/Object;
+.method public a()I
+.registers 2
+    const/16 v0, 11
+    return v0
+.end method
+.method private secret()I
+.registers 2
+    const/16 v0, 37
+    return v0
+.end method
+.method public zExtra()I
+.registers 2
+    const/16 v0, 99
+    return v0
+.end method
+.method public static staticValue()I
+.registers 1
+    const/16 v0, 88
+    return v0
+.end method
+
+.class public Lfixture/JniDispatchB;
+.super Ljava/lang/Object;
+.method public b()I
+.registers 2
+    const/16 v0, 22
+    return v0
+.end method
+
+.class public Lfixture/JniDispatchChild;
+.super Lfixture/JniDispatchA;
+.method public a()I
+.registers 2
+    const/16 v0, 33
+    return v0
+.end method
+.method private secret()I
+.registers 2
+    const/16 v0, 44
+    return v0
+.end method
+
+.class public interface abstract Lfixture/JniDispatchInterface;
+.super Ljava/lang/Object;
+.method public abstract a()I
+.end method
+
+.class public Lfixture/JniDispatchImpl;
+.super Ljava/lang/Object;
+.implements Lfixture/JniDispatchInterface;
+.method public a()I
+.registers 2
+    const/16 v0, 55
+    return v0
+.end method
+
+.class public abstract Lfixture/JniDispatchAbstract;
+.super Ljava/lang/Object;
+.method public abstract a()I
+.end method
+
+.class public Lfixture/JniDispatchParamA;
+.super Ljava/lang/Object;
+.method public a(Ljava/lang/String;)I
+.registers 3
+    const/16 v0, 66
+    return v0
+.end method
+
+.class public Lfixture/JniDispatchParamB;
+.super Ljava/lang/Object;
+.method public b(Ljava/lang/Object;)I
+.registers 3
+    const/16 v0, 77
+    return v0
+.end method

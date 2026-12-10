@@ -280,6 +280,12 @@ Android API 的详细行为以 [dexvm_android](dexvm_android/MODULE.md)为准；
   任一侧不属于 VM 返回 nullopt 保留 JNI 校验，不能无条件放行或把不相等视作不兼容。
   数组的继承方法使用 linker vtable 并返回声明类现有的 JNI 成员 ID。
   类查询与兼容回调在 registry/store 锁外、VM 执行锁内运行，guest 线程停止后撤销。
+- JNI 实例虚分派经 owner 回调在 VM 执行锁内调用 linker 的 API19 `dvmGetVirtualizedMethod`
+  接缝，独立于字节码 invoke 校验。private/构造器保持原方法，接口经已实现接口及虚表映射选槽，
+  其他方法按声明方法的 vtable_index 选取分派类的槽；ICCE/AME 经真实 Throwable 挂起，槽位越界
+  明确失败并携带声明类、分派类及槽位。JNI↔VM 方法 ID 双向表随成员发布维护，选中类延迟成员先发布。
+  回调在 guest 启动前安装、调用静止后撤销；未安装的 HLE 保持原约束。声明类不能接受分派类时
+  每个声明方法×分派类首次记结构化 warning 和 warning ledger，包含声明/选中方法、分派类及 guest LR。
 - DEX 字段以稳定 JniFieldId→VmFieldId 访问同一 instance/static 槽；GetFieldID 先 clinit，
   引用按调用线程转换 local ref。未接管 HLE 字段仍归 JniFieldStore，不建 DEX 影子存储。
 - native 出向按 descriptor 编 A32 soft-float 帧：r0=JNIEnv、r1=receiver/jclass，64 位偶对齐、

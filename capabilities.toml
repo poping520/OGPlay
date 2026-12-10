@@ -555,8 +555,8 @@ note = "VFS 为任何存在的路径按规范路径归属卷；data/sdcard 共�
 
 [runtime.jni]
 status = "complete"
-test = "tests/runtime/headless_jni_contract_tests.cpp; tests/runtime/jni_bridge_objects_tests.cpp#DexVM exposes canonical array classes across JNI and Java"
-note = "M3 范围覆盖双向调用、引用、异常及 native 工作线程 attach/HLE callback/detach。233 个 JNIEnv 槽 ABI 固定，未绑定槽可观测。DexVM 提供数组描述符解析、类关系和继承成员查询，NewObjectArray 支持数组元素类。独立 JNI 会话的类查询限于已注册的对象类。"
+test = "tests/runtime/headless_jni_contract_tests.cpp; tests/runtime/jni_bridge_objects_tests.cpp#DexVM exposes canonical array classes across JNI and Java; tests/runtime/jni_bridge_objects_tests.cpp#DexVM JNI instance dispatch follows API19 Dalvik virtual slots"
+note = "M3 范围覆盖双向调用、引用、异常及 native 工作线程 attach/HLE callback/detach。233 个 JNIEnv 槽 ABI 固定，未绑定槽可观测。DexVM 提供数组描述符解析、类关系和继承成员查询，NewObjectArray 支持数组元素类。DexVM 实例调用按 API19 虚表槽分派，ICCE/AME 挂起，槽越界/参数类型差异明确失败，跨类调用首次 warn。独立 JNI 会话仅查询已注册类并保留严格分派。"
 
 [runtime.jni_legacy_app_bug_compat]
 status = "complete"

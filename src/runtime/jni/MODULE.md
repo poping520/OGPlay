@@ -42,7 +42,12 @@ Bionic、syscall、execution 或 integration。
 - 已解析方法缺少 implementation handler 时，错误必须携带规范 implementation ID，禁止
   丢失定位所需的注册表身份。
 - static invocation 按 API19 Dalvik `CALL_STATIC` 忽略传入的 dispatch class，按 method ID
-  的声明类调用；仍校验线程、方法的 static 属性、参数及返回类型。实例调用的类型约束不变。
+  的声明类调用；仍校验线程、方法的 static 属性、参数及返回类型。
+- 实例调用可由 owner 安装 `JniVirtualDispatch`：Virtual 以对象类、Nonvirtual 以传入 jclazz
+  分派，不再先检查声明类/分派类/对象类的继承关系。回调在引擎锁外调用，guest 启动前安装、
+  调用静止后撤销；返回空方法 ID 表示 owner 已发布 pending Java 异常，调用返回类型对应零值。
+  选中方法与声明方法的完整参数类型必须一致，否则明确失败；选中方法元数据交 ABI 层编码返回值。
+  未安装回调的独立 HLE 会话保留继承检查及原有分派行为。
 - guest handle 保持固定宽度，不暴露宿主指针。引用 handle 低位编码类别，表项决定存活性；
   GetObjectRefType 不解引用 handle，严格模式下已删除 local 按 Dalvik ReportJniError 致命失败。
   DeleteLocalRef 收到非本线程存活 local（global、weak、已删除或他线程 handle）时按 Dalvik

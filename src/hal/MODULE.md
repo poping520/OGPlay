@@ -127,6 +127,9 @@
 - `hal::WindowInput::PumpEvents`：处理宿主窗口消息但不移除规范化输入事件，供长任务
   在主线程维持窗口响应；关闭窗口上调用明确失败。
 - `hal::WindowInput::PresentRgba8`：校验完整 RGBA8 帧并缩放提交到当前 SDL 窗口。
+  Android 固定使用 SDL Vulkan 渲染器：ANGLE Vulkan display 把当前上下文写进 bionic `TLS_SLOT_OPENGL`，
+  与 Mali 原生 GLES 驱动共用该槽，同线程的 SDL GLES2 渲染会全黑；不得改回系统 GLES 渲染器。该渲染器恢复前台时会重建设备，
+  收到 `SDL_EVENT_RENDER_DEVICE_RESET/LOST` 后，下一帧之前会丢弃并重建帧纹理。
 - `hal::WindowInput::DisplaySize`：新窗口将打开的显示器（已开窗时为窗口所在显示器）当前模式的像素尺寸，可在建窗前查询；无显示器时为空。
 - `hal::WindowState::display_sleep_inhibited`：窗口打开期间宿主是否阻止显示休眠；SDL 取
   `!SDL_ScreenSaverEnabled()`（视频子系统默认禁用屏保），只报告事实，不另行修改宿主策略。

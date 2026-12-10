@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <limits>
 #include <mutex>
@@ -184,6 +185,10 @@ public:
         // demand-driven sensors. SDL's default blocks inside PollEvent until resume instead.
         if (!SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE, "0"))
             throw SdlError("SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE)");
+        // ANGLE's Vulkan display stores its current context in bionic TLS_SLOT_OPENGL, where
+        // Mali's native GLES driver keeps its own; SDL's GLES2 renderer on the same thread then
+        // draws nothing. The Vulkan renderer shares no GL thread state with ANGLE.
+        if (!SDL_SetHint(SDL_HINT_RENDER_DRIVER, "vulkan")) throw SdlError("SDL_SetHint(SDL_HINT_RENDER_DRIVER)");
 #endif
         // SDL would otherwise follow the last window's close request with SDL_EVENT_QUIT, which
         // the owner cannot refuse.
@@ -559,6 +564,12 @@ private:
     static bool SDLCALL WatchLifecycle(void* userdata, SDL_Event* event) noexcept {
         auto& self = *static_cast<SdlWindowInput*>(userdata);
         const auto type = event->type;
+        // A reset renderer (Android Vulkan recreates its device on restore) has freed every
+        // texture's backing; the owner thread rebuilds the frame texture before its next upload.
+        if (type == SDL_EVENT_RENDER_DEVICE_RESET || type == SDL_EVENT_RENDER_DEVICE_LOST) {
+            self.render_device_reset_.store(true, std::memory_order_relaxed);
+            return true;
+        }
         if (type != SDL_EVENT_WILL_ENTER_BACKGROUND && type != SDL_EVENT_DID_ENTER_BACKGROUND &&
             type != SDL_EVENT_DID_ENTER_FOREGROUND && type != SDL_EVENT_TERMINATING)
             return true;
@@ -595,6 +606,7 @@ private:
     }
 
     void EnsureFrameTexture(const std::uint32_t width, const std::uint32_t height) {
+        if (render_device_reset_.exchange(false, std::memory_order_relaxed)) DestroyFrameTexture();
         if (texture_ != nullptr && texture_width_ == width && texture_height_ == height) {
             return;
         }
@@ -827,6 +839,7 @@ private:
     windows::WindowIcons win32_icons_;
 #endif
     SDL_Texture* texture_{};
+    std::atomic<bool> render_device_reset_{};
     std::uint32_t texture_width_{};
     std::uint32_t texture_height_{};
     bool initialized_{};

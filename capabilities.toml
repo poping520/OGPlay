@@ -726,7 +726,7 @@ note = "M4 提供受检 1..4x 布局和确定性 RGBA8 box resolve，覆盖溢�
 [runtime.android_boundary_hle]
 status = "partial"
 test = "tests/runtime/guest_looper_tests.cpp; tests/runtime/boundary/integration/android_boundary_hle_tests.cpp; tests/runtime/boundary/integration/android_boundary_liblog_tests.cpp; tests/runtime/boundary/integration/android_egl_lifecycle_tests.cpp; tests/runtime/boundary/integration/android_boundary_libc_libdl_tests.cpp; tests/runtime/boundary/integration/android_boundary_opensles_tests.cpp; tests/runtime/boundary/integration/android_gles2_shaders_tests.cpp; tests/runtime/boundary/integration/android_gles1_exports_tests.cpp; tests/runtime/boundary/integration/android_gles_shared_resources_tests.cpp; tests/runtime/boundary/integration/android_gles1_state_tests.cpp; tests/runtime/boundary/integration/android_gles1_rendering_tests.cpp; tests/runtime/boundary/integration/android_boundary_looper_tests.cpp; tests/runtime/boundary/integration/android_egl_sharing_tests.cpp; tests/runtime/boundary/integration/android_frame_presentation_tests.cpp; tests/runtime/boundary/integration/android_native_activity_io_tests.cpp; tests/runtime/boundary/integration/android_gles_texture_formats_tests.cpp; tests/runtime/boundary/integration/android_boundary_sensor_tests.cpp#APS-11; tests/runtime/boundary/integration/android_native_activity_io_tests.cpp#APS-11"
-note = "libandroid 覆盖 API19 NDK 公开导出。配置复用资源核心，Asset 支持 A32 off64_t，NativeActivity 命令按序在所属 Java Looper 派发，窗口 CPU 绘制与 EGL 互斥。OBB 尾部经有界 VFS 读取，挂载/卸载为记账桩。NDK 与 Java 共用传感器目录和数据源，Android 宿主运动输入经旋转换算进入共用队列，AVD 已验、真机待验；非 pipe fd 待支持。"
+note = "libandroid 覆盖 API19 NDK 公开导出。配置复用资源核心，Asset 支持 A32 off64_t，NativeActivity 命令按序在所属 Java Looper 派发，窗口 CPU 绘制与 EGL 互斥。OBB 扫描与挂载查询经 hooks 共用进程内状态；NDK 异步挂载/卸载仍为记账桩。NDK 与 Java 共用传感器目录和数据源，Android 宿主运动输入经旋转换算进入共用队列，AVD 已验、真机待验；非 pipe fd 待支持。"
 
 [runtime.native_activity_session]
 status = "partial"
@@ -2267,3 +2267,8 @@ test = "tests/dexvm/android_webview_network_tests.cpp; tests/dexvm/android_webvi
 status = "partial"
 test = "tests/dexvm/android_webview_host_tests.cpp; tests/dexvm/android_webview_interaction_tests.cpp; tests/dexvm/android_webview_network_tests.cpp; tests/runtime/webview_proxy_tests.cpp; tests/runtime/guest_network_tests.cpp#NET-07; tests/runtime/guest_network_tests.cpp#NET-08; tools/android/webview_selftest.py --serial emulator-5554 --out .local/webview-host-android"
 note = "Windows WebView2/WGC 已接入，Island/Inotia3 reached-fault 已达，真实高 DPI/完整输入历史未验。Android 普通持久沙盒已接入离屏 WebView、随机回环认证代理；像素/输入/Bridge/SSL/离线定向通过，原 APK Island 开场与 Inotia3 协议/代理新闻 reached-fault 已达、正常退出。private/临时沙盒因 WebView 已加载 profile 无法同进程删除而回退。Linux 暂缓。"
+
+[runtime.obb_mount]
+status = "partial"
+test = "tests/runtime/storage/obb_mount_tests.cpp; tests/dexvm/android_context_services_tests.cpp#OBB; tests/runtime/boundary/integration/android_native_activity_io_tests.cpp#OBB"
+note = "进程内只读 FAT12/16/32+VFAT LFN，VFS lazy 区段读取、空目录、忙/force 卸载及 vfat 统计；Java IMountService 全接缝，NDK 仅扫描/查询同源状态。无加密或写入；NDK 异步挂载/卸载待 guest 工作线程投递。"

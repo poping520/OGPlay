@@ -1,6 +1,8 @@
 #include <doctest/doctest.h>
 #include "../../resources_test_support.h"
 #include "../../native_library_fixture.h"
+#include "../../storage/obb_test_image.h"
+#include "runtime/integration/dexvm_android/shared.h"
 #include "runtime/integration/dexvm_android/rom_window.h"
 
 #include <algorithm>
@@ -1023,4 +1025,60 @@ TEST_CASE("API19 NDK NativeActivity worker commands reach the ROM main queue in 
         CHECK_FALSE(process.Running());
         CHECK(process.AttachedJniThreadCount() == 0);
     }
+}
+
+TEST_CASE("OBB Java mount is visible to NDK queries and borrowed path storage") {
+    using namespace ogplay;
+    namespace dx = runtime::dexvm;
+    using namespace runtime::android_intrinsics;
+    test::native_library::RomValueProcess f(dx::InterpreterBackend::threaded);
+    f.context->package_name = "org.example.obb";
+    auto& vm = f.bridge->Vm();
+    auto& process = f.session->Process();
+    test::obb::Image image;
+    image.Footer(f.context->package_name);
+    image.Publish(f.filesystem);
+    const auto raw = vm.NewStringUtf8("/main.obb");
+    const auto looper = f.context->main_looper;
+    const auto manager = NewPlatformObject(vm, "Landroid/os/storage/StorageManager;",
+                                           "(Landroid/content/ContentResolver;Landroid/os/Looper;)V",
+                                           {dx::VmValue::Ref(dx::VmObjectRef{}), dx::VmValue::Ref(looper)});
+    const auto listener = NewPlatformObject(vm, "Landroid/os/storage/OnObbStateChangeListener;", "()V", {});
+    const auto roots = vm.ProtectReferences(std::array{raw, looper, manager, listener});
+    CHECK(CallAndroidMethod(vm, manager, "mountObb",
+                            "(Ljava/lang/String;Ljava/lang/String;Landroid/os/storage/OnObbStateChangeListener;)Z",
+                            {dx::VmValue::Ref(raw), dx::VmValue::Ref(dx::VmObjectRef{}), dx::VmValue::Ref(listener)})
+              .AsInt());
+    const auto mounted =
+        vm.StringUtf8(CallAndroidMethod(vm, manager, "getMountedObbPath", "(Ljava/lang/String;)Ljava/lang/String;",
+                                        {dx::VmValue::Ref(raw)})
+                          .ref);
+    const auto access = process.GuestMemoryAccess();
+    const auto path = access.allocate(32);
+    constexpr char filename[] = "/main.obb";
+    access.write(path, std::as_bytes(std::span(filename)));
+    const runtime::BionicHleSymbolProvider symbols(runtime::detail::BuildAndroidBoundarySymbols());
+    const auto native = [&](const char* name, std::uint32_t handle = 0) {
+        const auto target = symbols.Lookup("libandroid.so", name);
+        REQUIRE(target);
+        return process.Invoke({*target, {handle, path.Value(), 0, 0}, {}}).return_value;
+    };
+    const auto handle = native("AStorageManager_new");
+    CHECK(native("AStorageManager_isObbMounted", handle) == 1);
+    const memory::GuestAddress result{native("AStorageManager_getMountedObbPath", handle)};
+    REQUIRE(result.Value() != 0);
+    std::vector<std::byte> bytes(mounted.size() + 1);
+    access.read(result, bytes);
+    CHECK(std::string(reinterpret_cast<const char*>(bytes.data())) == mounted);
+    CHECK_THROWS(access.write(result, std::span<const std::byte>(bytes).first(1)));
+    CHECK(CallAndroidMethod(vm, manager, "unmountObb",
+                            "(Ljava/lang/String;ZLandroid/os/storage/OnObbStateChangeListener;)Z",
+                            {dx::VmValue::Ref(raw), dx::VmValue::Int(0), dx::VmValue::Ref(listener)})
+              .AsInt());
+    CHECK(native("AStorageManager_isObbMounted", handle) == 0);
+    // The old borrowed string remains readable until the next path query.
+    access.read(result, bytes);
+    CHECK(bytes.back() == std::byte{});
+    CHECK(native("AStorageManager_getMountedObbPath", handle) == 0);
+    native("AStorageManager_delete", handle);
 }

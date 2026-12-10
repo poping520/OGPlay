@@ -244,7 +244,12 @@ provider 保留最新请求；已登记的回调和请求由会话强持有。�
 电话初始无 SIM、无服务、无可用信号、空闲且数据断开。网络保持离线，Wifi 和移动数据开关
 是会话状态。电源记录活跃 WakeLock Binder token，屏幕常亮。音频策略维护 API19 流音量、
 铃声模式、焦点栈和路由观察者，实际播放沿已有 AudioTrack/混音链。无障碍与拼写检查关闭，
-外部存储沿 VFS 事实，无 OBB，备份与 USB 无可用后端。同步初始关闭，无账户或适配器。
+外部存储沿 VFS 事实。OBB 状态由会话唯一 ObbMountManager 保存，Java IMountService 与 NDK
+查询同源；rawPath 为键，成功后返回只读 `/mnt/obb/<md5(canonicalPath)>`。footer/归属/重复/key/FAT
+依序返回 20/25/24/21/1，卸载返回 23/2/22（未挂载/成功/忙）。rawPath、canonicalPath、token 的
+挂载 null 参数按 API19 抛 NPE。同步 token 回调经 ROM Handler 后续投递 listener；不建第二套 Java
+监听器队列。加密 OBB 记账并返回 21；边界与资源生命周期见 [OBB](../../storage/obb/MODULE.md)。
+备份与 USB 无可用后端。同步初始关闭，无账户或适配器。
 可变的剪贴板、通知库存、回调注册和设备开关均归会话；回调及有效 Binder token 由
 会话根保活。进程与任务查询沿 ROM Activity 栈及注入的内存事实。
 Google Services Framework（`com.google.android.gsf`）只在 `google_play` 开启时预装，用户已停用；UID 10001。

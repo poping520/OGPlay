@@ -603,6 +603,8 @@ ogplay_add_module(ogplay_runtime Runtime
     src/runtime/syscall/syscall_socket.cpp
     src/runtime/vfs/sandbox_store.cpp
     src/runtime/vfs/vfs_inotify.cpp
+    src/runtime/storage/obb/fat_image.cpp
+    src/runtime/storage/obb/obb_mount_manager.cpp
     src/runtime/vfs/vfs.cpp
     src/runtime/vfs/host_file_backing.cpp
     src/runtime/vfs/vfs_sandbox.cpp

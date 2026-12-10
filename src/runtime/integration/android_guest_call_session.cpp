@@ -1,3 +1,4 @@
+#include "runtime/storage/obb/obb_mount_manager.h"
 #include "runtime/integration/opensles_callback_queue.h"
 #include "ogplay/runtime/common/guest_address_layout.h"
 #include "ogplay/runtime/common/guest_resource_limits.h"
@@ -644,33 +645,10 @@ struct AndroidGuestProcessStartup final {
     std::function<void(std::chrono::nanoseconds)> native_sleep_observer{};
 };
 
-std::size_t ReadBoundaryObbTail(void* owner, std::string_view path, std::span<std::byte> output) {
-    if (!owner) return 0;
-    auto& filesystem = *static_cast<VirtualFileSystem*>(owner);
-    try {
-        const auto descriptor = filesystem.Open(path, {.read = true, .require_positioned_read = true});
-        std::size_t bytes{};
-        try {
-            const auto size = filesystem.DescriptorInfo(descriptor).size;
-            const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(output.size(), size));
-            const auto got = filesystem.ReadAt(descriptor, size - count, output.first(count));
-            if (got == count) bytes = got;
-        } catch (...) {
-            filesystem.Close(descriptor);
-            throw;
-        }
-        filesystem.Close(descriptor);
-        return bytes;
-    } catch (const VfsError&) {
-        return 0;
-    }
-}
-
 [[nodiscard]] AndroidGuestProcessStartup RootlessStartup(const AndroidGuestProcessRequest& request) {
     auto boundary_options = request.boundary_options;
     boundary_options.guest_file_owner = request.filesystem;
     boundary_options.read_guest_file = &ReadBoundaryGuestFile;
-    boundary_options.obb = {request.filesystem, &ReadBoundaryObbTail};
     return {request.api,
             "libc.so",
             request.system_modules,
@@ -699,7 +677,6 @@ std::size_t ReadBoundaryObbTail(void* owner, std::string_view path, std::span<st
     auto boundary_options = request.boundary_options;
     boundary_options.guest_file_owner = request.filesystem;
     boundary_options.read_guest_file = &ReadBoundaryGuestFile;
-    boundary_options.obb = {request.filesystem, &ReadBoundaryObbTail};
     return {request.api,
             request.root_module,
             request.modules,
@@ -1545,6 +1522,13 @@ public:
     }
 
     static AndroidBoundaryOptions BindProcessCallbacks(AndroidBoundaryOptions options, Impl* owner) {
+        options.obb.scan = [owner](std::string_view path) { return obb::Scan(*owner->filesystem_, path); };
+        options.obb.is_mounted = [owner](std::string_view path) {
+            return owner->obb_mounts_ && owner->obb_mounts_->IsMounted(path);
+        };
+        options.obb.mounted_path = [owner](std::string_view path) {
+            return owner->obb_mounts_ ? owner->obb_mounts_->MountedPath(path) : std::nullopt;
+        };
         options.dynamic_link = {
             owner,
             +[](void* userdata, const std::string_view name, const std::uint32_t flags, const std::uint64_t thread_id) {
@@ -2193,6 +2177,7 @@ public:
         static_cast<void>(environment_.ShutdownMonitors());
         running_ = false;
         boundary_.RetireObbResources();
+        obb_mounts_.reset();
         if (logger_) {
             const auto allocations = arrays_.AllocationStatistics();
             const auto backing = array_payload_.Statistics();
@@ -2520,6 +2505,8 @@ public:
     AndroidSensorQueues& SensorQueues() { return boundary_.SensorQueues(); }
 
     void SetAssetManagerHooks(AndroidAssetManagerHooks hooks) { boundary_.SetAssetManagerHooks(hooks); }
+
+    void SetObbMountManager(std::shared_ptr<obb::ObbMountManager> manager) { obb_mounts_ = std::move(manager); }
 
     memory::GuestAddress RegisterAssetManager(std::shared_ptr<AndroidAssetManagerSource> source) {
         return boundary_.RegisterAssetManager(std::move(source));
@@ -3183,6 +3170,7 @@ private:
     std::function<std::uint64_t()> monotonic_nanos_;
     std::function<void(std::chrono::nanoseconds)> native_sleep_observer_;
     VirtualFileSystem* filesystem_{};
+    std::shared_ptr<obb::ObbMountManager> obb_mounts_;
     // The guest socket stack and, online, its host egress. Sockets are VFS
     // descriptors, so the stack must not outlive *filesystem_.
     std::unique_ptr<hal::HostNetwork> host_network_;
@@ -4206,6 +4194,10 @@ void AndroidGuestProcess::SetSensorDirectory(std::shared_ptr<const AndroidSensor
 
 AndroidSensorQueues& AndroidGuestProcess::SensorQueues() {
     return impl_->SensorQueues();
+}
+
+void AndroidGuestProcess::SetObbMountManager(std::shared_ptr<obb::ObbMountManager> manager) {
+    impl_->SetObbMountManager(std::move(manager));
 }
 
 void AndroidGuestProcess::SetAssetManagerHooks(AndroidAssetManagerHooks hooks) {

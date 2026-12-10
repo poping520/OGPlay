@@ -119,7 +119,11 @@ provider 在 guest 启动前安装、线程停止后解除。
 
 ## OBB
 
-扫描器通过 VFS hook 有界读尾部签名，包名存于 AObbInfo 持有的 guest 只读映射。
-guest 停止后撤销读取 hook 并销毁剩余句柄。
-OBB 挂载未支持。NDK 与 Java IMountService 共用没有已挂载 OBB 的设备状态。
-NDK mount/unmount 记账和限频警告，无异步回调。
+扫描器经 AndroidObbHooks 调用 integration 注入的唯一 footer 解析器（有界 guest VFS 读取），
+包名存于 AObbInfo 持有的 guest 只读映射。isObbMounted/getMountedObbPath 经相同 hooks 查询
+Java IMountService 的会话挂载 manager；boundary 不依赖 VFS、FAT 或 storage 模块。
+路径为借用的 const char*，不由 guest 释放；每个 AStorageManager 保留一份 guest 只读映射，
+在该句柄下一次路径查询（含未挂载查询）、delete 或统一退役时失效。API19 实现直接返回临时
+String8 的 string()，本实现保留所有权避免悬空，不模拟该悬空指针缺陷。
+guest 停止后撤销 hooks 并销毁剩余句柄。NDK mount/unmount 继续记账和限频警告，无异步回调；
+AOSP 的 Binder 线程回调需要 guest 工作线程投递，留到第二阶段。加密 OBB 不支持。

@@ -51,6 +51,9 @@ class EncodedAudioDataSource;
 }  // namespace ogplay::audio
 
 namespace ogplay::runtime {
+namespace obb {
+class ObbMountManager;
+}
 struct GraphicsStateStore;
 struct RomWindowState;
 struct RomActivityState;
@@ -561,6 +564,7 @@ struct DexVmAndroidContext final {
     // save sandbox when one is attached). ADR-0020 retired the separate
     // session-memory overlay that used to shadow it.
     VirtualFileSystem* vfs{};
+    std::shared_ptr<obb::ObbMountManager> obb_mounts;
     bool host_webview_enabled{true};  // Explicit fallback selection for embedders/tests.
     // The process socket stack (runtime/net); its mode also selects the
     // emulated connectivity state: online reports a connected Wi-Fi network.

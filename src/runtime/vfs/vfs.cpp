@@ -329,7 +329,8 @@ void VirtualFileSystem::Impl::RegisterMountDirectoriesLocked(const std::string_v
 void VirtualFileSystem::Impl::MountLazy(const VfsSource source, const std::string_view root,
                                         const std::span<const VfsLazyMountEntry> entries, const bool writable,
                                         const std::span<const std::shared_ptr<HostFileBacking>> host_backings,
-                                        const std::span<const std::string> empty_directories) {
+                                        const std::span<const std::string> empty_directories,
+                                        std::optional<VfsReadOnlyVolume> volume) {
     const auto valid_source = source == VfsSource::apk || source == VfsSource::obb || source == VfsSource::external;
     if (!valid_source || (entries.empty() && empty_directories.empty()) ||
         (!host_backings.empty() && host_backings.size() != entries.size()) ||
@@ -339,10 +340,12 @@ void VirtualFileSystem::Impl::MountLazy(const VfsSource source, const std::strin
     if (root.empty() || root.front() != '/') {
         throw VfsError(kEnotdir, "VFS mount root must be absolute");
     }
+    std::vector<std::string> directory_entries(empty_directories.begin(), empty_directories.end());
     std::vector<std::pair<std::string, std::shared_ptr<File>>> pending;
     pending.reserve(entries.size());
     for (const auto& entry : entries) {
-        if (entry.path.empty() || entry.path.front() == '/' || entry.path.front() == '\\' || !entry.read_all ||
+        if (entry.path.empty() || entry.path.front() == '/' || entry.path.front() == '\\' ||
+            (!entry.directory && !entry.read_all && !entry.read_at) ||
             entry.size > std::numeric_limits<std::size_t>::max()) {
             throw VfsError(kEinval, "lazy VFS mount entry is invalid");
         }
@@ -350,6 +353,10 @@ void VirtualFileSystem::Impl::MountLazy(const VfsSource source, const std::strin
         combined.push_back('/');
         combined.append(entry.path);
         const auto normalized = NormalizePath(combined);
+        if (entry.directory) {
+            directory_entries.push_back(entry.path);
+            continue;
+        }
         const auto duplicate = std::find_if(pending.begin(), pending.end(), [&normalized](const auto& candidate) {
             return candidate.first == normalized;
         });
@@ -366,8 +373,8 @@ void VirtualFileSystem::Impl::MountLazy(const VfsSource source, const std::strin
         }
     }
     std::vector<std::pair<std::string, std::string>> directories;
-    directories.reserve(empty_directories.size());
-    for (const auto& directory : empty_directories) {
+    directories.reserve(directory_entries.size());
+    for (const auto& directory : directory_entries) {
         const auto combined = std::string(root) + "/" + directory;
         const auto normalized = NormalizePath(combined);
         if (std::ranges::any_of(pending, [&](const auto& candidate) { return candidate.first == normalized; }))
@@ -375,6 +382,15 @@ void VirtualFileSystem::Impl::MountLazy(const VfsSource source, const std::strin
         directories.emplace_back(normalized, PreserveSpelling(normalized, combined));
     }
     std::scoped_lock lock(mutex_);
+    const auto mount_root = NormalizePath(root);
+    if (volume) {
+        if (writable || IsDirectoryLocked(mount_root) || files_.contains(mount_root))
+            throw VfsError(kEbusy, "read-only volume mount root already exists");
+        for (const auto& mount : mounts_)
+            if (mount.root == mount_root || mount.root.starts_with(mount_root + "/"))
+                throw VfsError(kEbusy, "read-only volume overlaps another mount");
+    }
+    if (ReadOnlyVolumeLocked(mount_root)) throw VfsError(kErofs, "mount inside read-only volume");
     for (const auto& [path, file] : pending) {
         static_cast<void>(file);
         if (files_.contains(path)) {
@@ -385,10 +401,15 @@ void VirtualFileSystem::Impl::MountLazy(const VfsSource source, const std::strin
         static_cast<void>(spelling);
         if (files_.contains(path)) throw VfsError(kEexist, "VFS mount path already exists");
     }
-    mounts_.push_back({NormalizePath(root), source});
+    if (volume) {
+        read_only_volumes_.emplace(mount_root, *volume);
+        directories_.emplace(mount_root, std::string(root));
+    }
+    mounts_.push_back({mount_root, source});
     for (auto& [path, file] : pending) {
         file->node_id = file->inode = AllocateNodeIdLocked();
         file->canonical_path = path;
+        file->volume = volume;
         if (writable) RegisterMountDirectoriesLocked(path, file->spelling);
         files_.emplace(std::move(path), std::move(file));
     }
@@ -396,6 +417,58 @@ void VirtualFileSystem::Impl::MountLazy(const VfsSource source, const std::strin
         RegisterMountDirectoriesLocked(path, spelling);
         directories_.try_emplace(path, spelling);
     }
+}
+
+const VfsReadOnlyVolume* VirtualFileSystem::Impl::ReadOnlyVolumeLocked(std::string_view path) const {
+    const VfsReadOnlyVolume* found = nullptr;
+    std::size_t longest = 0;
+    for (const auto& [root, volume] : read_only_volumes_)
+        if ((path == root || (path.starts_with(root) && path.size() > root.size() && path[root.size()] == '/')) &&
+            root.size() > longest) {
+            longest = root.size();
+            found = &volume;
+        }
+    return found;
+}
+
+bool VirtualFileSystem::Impl::IsReadOnlyPathLocked(std::string_view path) const {
+    return IsSystemPartitionPath(path) || ReadOnlyVolumeLocked(path);
+}
+
+void VirtualFileSystem::Impl::UnmountReadOnly(std::string_view root, bool force) {
+    std::scoped_lock lock(mutex_);
+    const auto normalized = ResolveDataPathLocked(root);
+    const auto mount = read_only_volumes_.find(normalized);
+    if (mount == read_only_volumes_.end()) throw VfsError(kEnoent, "read-only mount does not exist");
+    const auto under = [&](std::string_view path) { return path == normalized || path.starts_with(normalized + "/"); };
+    if (!force) {
+        for (const auto& [path, file] : files_)
+            if (under(path) && file.use_count() > 1) throw VfsError(kEbusy, "read-only mount has active readers");
+        ForEachOpenLocked([&](std::int32_t, const std::shared_ptr<OpenFile>& open) {
+            if (open->directory && !open->directory->unlinked && under(open->directory->path))
+                throw VfsError(kEbusy, "read-only mount has an open directory");
+        });
+    }
+    ForEachOpenLocked([&](std::int32_t, const std::shared_ptr<OpenFile>& open) {
+        if (open->directory && under(open->directory->path)) open->directory->unlinked = true;
+    });
+    for (auto it = files_.begin(); it != files_.end();) {
+        if (!under(it->first)) {
+            ++it;
+            continue;
+        }
+        it->second->unlinked = true;
+        it = files_.erase(it);
+    }
+    std::erase_if(directories_, [&](const auto& item) { return under(item.first); });
+    std::erase_if(directory_metadata_, [&](const auto& item) { return under(item.first); });
+    std::erase_if(directory_inodes_, [&](const auto& item) { return under(item.first); });
+    std::erase_if(mounts_, [&](const auto& item) { return item.root == normalized; });
+    read_only_volumes_.erase(mount);
+}
+
+void VirtualFileSystem::UnmountReadOnly(std::string_view root, bool force) {
+    impl_->UnmountReadOnly(root, force);
 }
 
 void VirtualFileSystem::Impl::MountHostDirectory(const std::string_view root, const std::filesystem::path& directory,
@@ -663,7 +736,7 @@ std::int32_t VirtualFileSystem::Impl::Open(const std::string_view path, const Vf
     if (options.create && options.exclusive && (found != files_.end() || IsDirectoryLocked(normalized))) {
         throw VfsError(kEexist, "VFS exclusive create path already exists");
     }
-    const bool system_partition = IsSystemPartitionPath(normalized);
+    const bool system_partition = IsReadOnlyPathLocked(normalized);
     if (system_partition && (options.write || (options.create && found == files_.end())))
         throw VfsError(kErofs, "read-only VFS system partition");
     if (found == files_.end()) {
@@ -1710,11 +1783,16 @@ void VirtualFileSystem::Mount(const VfsSource source, const std::string_view roo
 }
 
 void VirtualFileSystem::MountLazyReadOnly(const VfsSource source, const std::string_view root,
-                                          const std::span<const VfsLazyMountEntry> entries) {
+                                          const std::span<const VfsLazyMountEntry> entries,
+                                          std::optional<VfsReadOnlyVolume> volume) {
     if (source != VfsSource::apk && source != VfsSource::obb) {
         throw VfsError(kEinval, "lazy read-only VFS mount requires APK or OBB source");
     }
-    impl_->MountLazy(source, root, entries, false);
+    // A volume may be entirely empty, but must still publish its root.
+    const std::array<std::string, 1> empty_root{""};
+    impl_->MountLazy(
+        source, root, entries, false, {},
+        volume && entries.empty() ? std::span<const std::string>(empty_root) : std::span<const std::string>{}, volume);
 }
 
 void VirtualFileSystem::MountHostDirectory(const std::string_view root, const std::filesystem::path& directory,

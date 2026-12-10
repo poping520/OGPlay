@@ -9,19 +9,6 @@
 #include "ogplay/base/logger.h"
 
 namespace ogplay::runtime {
-namespace {
-constexpr std::size_t kObbTagSize = 8;
-constexpr std::size_t kObbMaxFooterSize = 32768;
-constexpr std::size_t kObbPackageOffset = 24;
-
-std::uint32_t ReadLittleEndian(std::span<const std::byte> bytes, std::size_t offset) {
-    std::uint32_t value{};
-    for (std::size_t i = 0; i < 4; ++i)
-        value |= std::to_integer<std::uint32_t>(bytes[offset + i]) << (i * 8);
-    return value;
-}
-}  // namespace
-
 void AndroidModule::RetireObbResources() {
     std::scoped_lock lock(mutex_);
     obb_hooks_ = {};
@@ -38,33 +25,20 @@ BoundaryResult AndroidModule::AObbScanner_getObbInfo(const A32CallFrame& call) {
     } catch (const std::length_error&) {
         return 0;
     }
-    if (!obb_hooks_.read_tail) throw std::runtime_error("NDK OBB filesystem backend is unavailable");
-
-    std::array<std::byte, kObbMaxFooterSize + kObbTagSize> bytes{};
-    const auto count = obb_hooks_.read_tail(obb_hooks_.owner, path, bytes);
-    if (count <= kObbPackageOffset + kObbTagSize || count > bytes.size()) return 0;
-    const auto tag = count - kObbTagSize;
-    const auto footer_size = ReadLittleEndian(bytes, tag);
-    if (ReadLittleEndian(bytes, tag + 4) != 0x01059983U || footer_size <= kObbPackageOffset ||
-        footer_size > kObbMaxFooterSize || footer_size > tag)
-        return 0;
-    const auto footer = std::span(bytes).subspan(tag - footer_size, footer_size);
-    if (ReadLittleEndian(footer, 0) != 1) return 0;
-    const auto name_size = ReadLittleEndian(footer, 20);
-    if (name_size == 0 || name_size > footer.size() - kObbPackageOffset) return 0;
-    // API 19 treats flags and the fixed-width salt as opaque. There are no
-    // allowed-bit or salt-content checks in ObbFile::parseObbFile.
+    if (!obb_hooks_.scan) throw std::runtime_error("NDK OBB filesystem backend is unavailable");
+    const auto metadata = obb_hooks_.scan(path);
+    if (!metadata) return 0;
     ObbInfo info;
-    info.version = ReadLittleEndian(footer, 4);
-    info.flags = ReadLittleEndian(footer, 8);
-    std::copy_n(footer.begin() + 12, info.salt.size(), info.salt.begin());
-    const auto package = footer.subspan(kObbPackageOffset, name_size);
-    std::vector<std::byte> name(package.begin(), package.end());
-    name.push_back(std::byte{});
+    info.version = metadata->version;
+    info.flags = metadata->flags;
+    info.salt = metadata->salt;
+    auto name = std::as_bytes(std::span(metadata->package));
+    std::vector<std::byte> package(name.begin(), name.end());
+    package.push_back(std::byte{});
     std::scoped_lock lock(mutex_);
     if (obb_info_.size() >= 1024 || next_obb_info_.Value() >= guest_layout::kStorageManagerHandleBegin)
         throw std::length_error("AObbInfo handle budget exhausted");
-    info.package = ReadOnlyBuffer(name, call.ThreadId());
+    info.package = ReadOnlyBuffer(package, call.ThreadId());
     const auto handle = next_obb_info_;
     obb_info_.emplace(handle.Value(), std::move(info));
     next_obb_info_ = handle.Add(4);
@@ -102,11 +76,11 @@ BoundaryResult AndroidModule::AObbInfo_getFlags(const A32CallFrame& call) {
 
 BoundaryResult AndroidModule::AStorageManager_new(const A32CallFrame&) {
     std::scoped_lock lock(mutex_);
-    // The process has an IMountService even though device storage has no mounted OBBs.
+    // The process has an IMountService and shares its mount state through hooks.
     if (storage_managers_.size() >= 1024 || next_storage_manager_.Value() >= guest_layout::kStorageManagerHandleEnd)
         throw std::length_error("AStorageManager handle budget exhausted");
     const auto handle = next_storage_manager_;
-    storage_managers_.insert(handle.Value());
+    storage_managers_.emplace(handle.Value(), nullptr);
     next_storage_manager_ = handle.Add(4);
     return handle.Value();
 }
@@ -132,12 +106,13 @@ void AndroidModule::RequireStorageManager(const A32CallFrame& call) {
 void AndroidModule::RecordStorageStub(std::string_view name, std::uint64_t thread) {
     if (ledger_) ledger_->RecordUnimplemented("boundary.android." + std::string(name), 0);
     if (logger_)
-        logger_->Write(base::LogLevel::warn, "runtime.android.obb", std::string(name) + " has no vold mount backend",
-                       {.guest_thread = thread}, {}, {.mode = base::RateLimitMode::first_and_count});
+        logger_->Write(base::LogLevel::warn, "runtime.android.obb",
+                       std::string(name) + " requires asynchronous guest callback delivery", {.guest_thread = thread},
+                       {}, {.mode = base::RateLimitMode::first_and_count});
 }
 
 BoundaryResult AndroidModule::AStorageManager_mountObb(const A32CallFrame& call) {
-    // OGPLAY_STUB(libandroid): AOSP reports the result asynchronously on a Binder thread. OGPlay has no vold mounts.
+    // OGPLAY_STUB(libandroid): AOSP reports the result asynchronously on a Binder thread. Guest worker-thread callback delivery is not implemented.
     RequireStorageManager(call);
     if (call.Pointer<void>(3).IsNull()) throw std::invalid_argument("AStorageManager_mountObb requires a callback");
     RecordStorageStub("AStorageManager_mountObb", call.ThreadId());
@@ -145,7 +120,7 @@ BoundaryResult AndroidModule::AStorageManager_mountObb(const A32CallFrame& call)
 }
 
 BoundaryResult AndroidModule::AStorageManager_unmountObb(const A32CallFrame& call) {
-    // OGPLAY_STUB(libandroid): AOSP reports the result asynchronously on a Binder thread. OGPlay has no vold mounts.
+    // OGPLAY_STUB(libandroid): AOSP reports the result asynchronously on a Binder thread. Guest worker-thread callback delivery is not implemented.
     RequireStorageManager(call);
     if (call.Pointer<void>(3).IsNull()) throw std::invalid_argument("AStorageManager_unmountObb requires a callback");
     RecordStorageStub("AStorageManager_unmountObb", call.ThreadId());
@@ -154,13 +129,23 @@ BoundaryResult AndroidModule::AStorageManager_unmountObb(const A32CallFrame& cal
 
 BoundaryResult AndroidModule::AStorageManager_isObbMounted(const A32CallFrame& call) {
     RequireStorageManager(call);
-    // Matches the process-local IMountService device state: no OBB is mounted.
-    return 0;
+    return obb_hooks_.is_mounted && obb_hooks_.is_mounted(AssetPath(call, 1));
 }
 
 BoundaryResult AndroidModule::AStorageManager_getMountedObbPath(const A32CallFrame& call) {
     RequireStorageManager(call);
-    // The same IMountService state has no mounted path for any OBB.
-    return 0;
+    const auto path = obb_hooks_.mounted_path ? obb_hooks_.mounted_path(AssetPath(call, 1)) : std::nullopt;
+    std::scoped_lock lock(mutex_);
+    auto& buffer = storage_managers_.at(call.Pointer<void>(0).Address().Value());
+    buffer.reset();
+    if (!path) return 0;
+    std::vector<std::byte> bytes;
+    const auto name = std::as_bytes(std::span(*path));
+    bytes.assign(name.begin(), name.end());
+    bytes.push_back(std::byte{});
+    // Borrowed const char*: caller never frees it. Retain through the next
+    // path query on this manager or delete (API19 String8 temporary is unsafe).
+    buffer = ReadOnlyBuffer(bytes, call.ThreadId());
+    return buffer->range.Start().Value();
 }
 }  // namespace ogplay::runtime

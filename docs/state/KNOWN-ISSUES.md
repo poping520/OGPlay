@@ -78,7 +78,7 @@
   UnrealScript，与 GLThread 共用进程全局 `GProperty`/`GPropAddr`，可使 `execLetBool` 读到另一属性并读 0x64 崩溃。
   API 19 同样把该监听器派发到主 Looper，属游戏固有竞争；真机概率与模拟执行变慢的放大程度未测，未选定缓解方案。
   复现：扩大 GLThread 求值后的交错窗口可稳定重现，无插桩时间歇（历史 1～2 分钟到 800 秒未出现不等）。
-- **游戏路径**：各游戏当前首错、到达点及交互/退出待验继续以 [CURRENT 游戏进度](CURRENT.md#游戏进度) 为准。
+- **游戏路径**：近期推进游戏的首错、到达点及交互/退出待验以 [CURRENT 游戏进度](CURRENT.md#游戏进度) 为准，更早记录见 git 历史。
   Tales 的尺寸裁剪/偶发黑屏、Bad Piggies JNI 字符串归属、Sacred Odyssey 黑色 3D 区域等尚未完成正式 title gate。
 - **回归与平台**：现有测试并非全绿；受影响主题的已有失败、dalvik 输出差异和场景失败未全部闭合，不能把历史局部通过当当前全量结果。
   复核入口：CURRENT 未闭合问题与一致性工具；多数近期真实游戏验证仅 macOS，Windows/Linux、Android 退出/后台/方向仍有缺口。

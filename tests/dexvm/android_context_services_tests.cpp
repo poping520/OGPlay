@@ -43,6 +43,7 @@
 #include "../fixtures/bitmap_decode_data.h"
 
 #include "android_value_fixture.h"
+#include "../runtime/storage/obb_test_image.h"
 #include "interpreter_backends.h"
 
 using namespace ogplay::test::android_value;
@@ -1179,10 +1180,7 @@ TEST_CASE("Local device services enforce permissions and retain session changes"
                     "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Landroid/os/storage/IObbActionListener;I)V",
                     {null, null, null, null, zero});
     REQUIRE(obb.exception.IsValid());
-    CHECK(f.linker.Class(obb.exception_class).descriptor == "Ljava/lang/UnsupportedOperationException;");
-    const auto hits = f.ledger.Unimplemented();
-    CHECK(std::ranges::any_of(
-        hits, [](const auto& hit) { return hit.id.starts_with("android.os.storage.IMountService.mountObb"); }));
+    CHECK(f.linker.Class(obb.exception_class).descriptor == "Ljava/lang/NullPointerException;");
 
     const auto usb = service("usb");
     CHECK_FALSE(f.On(usb, "getCurrentAccessory", "()Landroid/hardware/usb/UsbAccessory;").ref.IsValid());
@@ -2184,4 +2182,119 @@ TEST_CASE("Java SystemClock and VMDebug CPU time share CLOCK_THREAD_CPUTIME with
         CHECK(sec * 1'000'000'000 + remainder == static_cast<std::uint64_t>(nanos));
         memory.release(output, 8);
     });
+}
+
+TEST_CASE("OBB LocalMountService validates inputs ownership statuses and VFS unmount") {
+    struct Result {
+        std::string path;
+        int nonce{}, status{};
+    } result;
+
+    auto callback = IntrinsicClassBuilder::Class("Ltest/ObbAction;", "Ljava/lang/Object;",
+                                                 {"Landroid/os/storage/IObbActionListener;"});
+    callback.Constructor("()V", [](IntrinsicContext&) { return VmValue::Void(); });
+    callback.VirtualMethod("onObbResult", "(Ljava/lang/String;II)V", [&](IntrinsicContext& call) {
+        result = {call.vm.StringUtf8(call.arguments[0].ref), call.arguments[1].AsInt(), call.arguments[2].AsInt()};
+        return VmValue::Void();
+    });
+    AndroidValueVm f(InterpreterBackend::threaded, {std::move(callback).Build()});
+    f.context->package_name = "org.example.obb";
+    auto& vfs = *f.context->vfs;
+    ogplay::test::obb::Image image;
+    image.Footer(f.context->package_name);
+    image.Publish(vfs);
+    ogplay::test::obb::Image other;
+    other.Footer("other.package");
+    other.Publish(vfs, "/other.obb");
+    ogplay::test::obb::Image bad;
+    bad.Fat(4, 4);
+    bad.Footer(f.context->package_name);
+    bad.Publish(vfs, "/bad.obb");
+    const auto service =
+        f.Static("Landroid/os/ServiceManager;", "getService", "(Ljava/lang/String;)Landroid/os/IBinder;",
+                 {VmValue::Ref(f.vm.NewStringUtf8("mount"))})
+            .ref;
+    const auto listener = f.New("Ltest/ObbAction;");
+    const auto roots = f.vm.ProtectReferences(std::array{service, listener});
+    constexpr auto mount_sig =
+        "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Landroid/os/storage/IObbActionListener;I)V";
+    const auto null = VmValue::Ref(VmObjectRef{});
+    const auto raw = VmValue::Ref(f.vm.NewStringUtf8("/raw.obb"));
+    const auto canonical = VmValue::Ref(f.vm.NewStringUtf8("/main.obb"));
+    const auto path_roots = f.vm.ProtectReferences(std::array{raw.ref, canonical.ref});
+    const auto mount = [&](std::string_view path, VmValue key, int expected) {
+        f.On(service, "mountObb", mount_sig,
+             {raw, VmValue::Ref(f.vm.NewStringUtf8(path)), key, VmValue::Ref(listener), VmValue::Int(42)});
+        CHECK(result.path == "/raw.obb");
+        CHECK(result.nonce == 42);
+        CHECK(result.status == expected);
+    };
+    mount("/missing", null, 20);
+    mount("/other.obb", null, 25);
+    mount("/main.obb", VmValue::Ref(f.vm.NewStringUtf8("")), 21);
+    mount("/bad.obb", null, 21);
+    const auto ledger = f.ledger.Unimplemented();
+    CHECK(std::ranges::any_of(ledger, [](const auto& hit) { return hit.id == "storage.obb.encrypted"; }));
+    mount("/main.obb", null, 1);
+    mount("/main.obb", null, 24);
+    CHECK(f.On(service, "isObbMounted", "(Ljava/lang/String;)Z", {raw}).AsInt() == 1);
+    const auto root =
+        f.vm.StringUtf8(f.On(service, "getMountedObbPath", "(Ljava/lang/String;)Ljava/lang/String;", {raw}).ref);
+    CHECK(vfs.Stat(root + "/lower.txt").size == 3);
+    const auto fd = vfs.Open(root + "/lower.txt", {.read = true});
+    const auto unmount = [&](bool force, int expected) {
+        f.On(service, "unmountObb", "(Ljava/lang/String;ZLandroid/os/storage/IObbActionListener;I)V",
+             {raw, VmValue::Int(force), VmValue::Ref(listener), VmValue::Int(43)});
+        CHECK(result.nonce == 43);
+        CHECK(result.status == expected);
+    };
+    unmount(false, 22);
+    unmount(true, 2);
+    unmount(false, 23);
+    CHECK_FALSE(f.On(service, "isObbMounted", "(Ljava/lang/String;)Z", {raw}).AsInt());
+    CHECK_FALSE(f.On(service, "getMountedObbPath", "(Ljava/lang/String;)Ljava/lang/String;", {raw}).ref.IsValid());
+    std::array<std::byte, 3> data{};
+    CHECK(vfs.Read(fd, data) == 3);
+    CHECK(data[0] == std::byte('x'));
+    vfs.Close(fd);
+    for (const auto index : {0U, 1U, 3U}) {
+        std::vector<VmValue> args{raw, canonical, null, VmValue::Ref(listener), VmValue::Int(0)};
+        args[index] = null;
+        const auto outcome = f.OnOutcome(service, "mountObb", mount_sig, args);
+        REQUIRE(outcome.exception.IsValid());
+        CHECK(f.linker.Class(outcome.exception_class).descriptor == "Ljava/lang/NullPointerException;");
+    }
+}
+
+TEST_CASE("OBB ROM StorageManager delivers mount results through its Handler") {
+    std::vector<int> statuses;
+    auto listener_type =
+        IntrinsicClassBuilder::Class("Ltest/ObbObserver;", "Landroid/os/storage/OnObbStateChangeListener;");
+    listener_type.Constructor("()V", [](IntrinsicContext&) { return VmValue::Void(); });
+    listener_type.VirtualMethod("onObbStateChange", "(Ljava/lang/String;I)V", [&](IntrinsicContext& call) {
+        statuses.push_back(call.arguments[1].AsInt());
+        return VmValue::Void();
+    });
+    AndroidValueVm f(InterpreterBackend::threaded, {std::move(listener_type).Build()});
+    f.context->package_name = "org.example.obb";
+    ogplay::test::obb::Image image;
+    image.Footer(f.context->package_name);
+    image.Publish(*f.context->vfs);
+    const auto looper = f.Static("Landroid/os/Looper;", "getMainLooper", "()Landroid/os/Looper;").ref;
+    REQUIRE(looper.IsValid());
+    const auto manager =
+        f.New("Landroid/os/storage/StorageManager;", "(Landroid/content/ContentResolver;Landroid/os/Looper;)V",
+              {VmValue::Ref(VmObjectRef{}), VmValue::Ref(looper)});
+    const auto listener = f.New("Ltest/ObbObserver;");
+    const auto roots = f.vm.ProtectReferences(std::array{manager, listener});
+    const auto raw = VmValue::Ref(f.vm.NewStringUtf8("/main.obb"));
+    const auto path_root = f.vm.ProtectReferences(std::array{raw.ref});
+    CHECK(f.On(manager, "mountObb",
+               "(Ljava/lang/String;Ljava/lang/String;Landroid/os/storage/OnObbStateChangeListener;)Z",
+               {raw, VmValue::Ref(VmObjectRef{}), VmValue::Ref(listener)})
+              .AsInt());
+    CHECK(statuses.empty());
+    REQUIRE_FALSE(DispatchFixtureMessages(f.vm, *f.context));
+    CHECK(statuses == std::vector{1});
+    CHECK(f.On(manager, "isObbMounted", "(Ljava/lang/String;)Z", {raw}).AsInt());
 }

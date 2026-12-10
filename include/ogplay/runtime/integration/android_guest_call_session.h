@@ -41,6 +41,9 @@ class HostNetwork;
 }
 
 namespace ogplay::runtime {
+namespace obb {
+class ObbMountManager;
+}
 
 enum class GuestFinalizationPolicy : std::uint8_t {
     permitted,
@@ -297,6 +300,7 @@ public:
     void ProtectGuestReadOnly(memory::GuestAddress address, std::uint32_t size);
     void SetBitmapHooks(AndroidBitmapHooks hooks);
     void SetAssetManagerHooks(AndroidAssetManagerHooks hooks);
+    void SetObbMountManager(std::shared_ptr<obb::ObbMountManager> manager);
     void SetSurfaceHooks(AndroidSurfaceHooks hooks);
     void SetMotionEventLookup(AndroidMotionEventLookup lookup);
     void RetireSurfaceWindow(memory::GuestAddress identity);

@@ -187,7 +187,7 @@ private:
     void RecordStorageStub(std::string_view name, std::uint64_t thread);
     AndroidObbHooks obb_hooks_;
     std::map<std::uint32_t, ObbInfo> obb_info_;
-    std::set<std::uint32_t> storage_managers_;
+    std::map<std::uint32_t, std::unique_ptr<GuestBuffer>> storage_managers_;
     memory::GuestAddress next_obb_info_{guest_layout::kObbInfoHandleBegin};
     memory::GuestAddress next_storage_manager_{guest_layout::kStorageManagerHandleBegin};
 

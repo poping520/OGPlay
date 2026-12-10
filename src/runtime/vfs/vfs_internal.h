@@ -131,6 +131,7 @@ struct File final {
     std::uint64_t persisted_size{};
     std::uint64_t generation{1U};
     VfsFileMetadata metadata;
+    std::optional<VfsReadOnlyVolume> volume;
 };
 
 // A descriptor opened on a directory: the children are snapshotted so
@@ -333,7 +334,10 @@ public:
     void Mount(VfsSource source, std::string_view root, std::span<const VfsMountEntry> entries);
     void MountLazy(VfsSource source, std::string_view root, std::span<const VfsLazyMountEntry> entries, bool writable,
                    std::span<const std::shared_ptr<HostFileBacking>> host_backings = {},
-                   std::span<const std::string> empty_directories = {});
+                   std::span<const std::string> empty_directories = {}, std::optional<VfsReadOnlyVolume> volume = {});
+    void UnmountReadOnly(std::string_view root, bool force);
+    bool IsReadOnlyPathLocked(std::string_view path) const;
+    const VfsReadOnlyVolume* ReadOnlyVolumeLocked(std::string_view path) const;
     void MountHostDirectory(std::string_view root, const std::filesystem::path& directory, VfsHostWrites writes);
     void MountHostFile(VfsSource source, std::string_view root, const std::filesystem::path& file);
     void AddPathAlias(std::string_view alias, std::string_view target);
@@ -529,6 +533,8 @@ public:
     // Folded path -> original spelling for explicit directories.
     std::map<std::string, std::string, std::less<>> directories_;
     std::vector<VfsMountSnapshot> mounts_;
+    // Only independently mounted read-only volumes participate in unmount.
+    std::map<std::string, VfsReadOnlyVolume, std::less<>> read_only_volumes_;
     mutable std::map<VfsDescriptorTableId, DescriptorTable> descriptor_tables_{{kVfsApplicationDescriptorTable, {}}};
     VfsDescriptorTableId next_descriptor_table_{1U};
     // Sandbox overlay (ADR-0020). Absent until AttachSandbox.

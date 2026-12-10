@@ -1,3 +1,4 @@
+#include "runtime/storage/obb/obb_mount_manager.h"
 #include "runtime/integration/dexvm_android/rom_window.h"
 #include "ogplay/runtime/raster/bitmap.h"
 #include "ogplay/runtime/integration/native_activity_runtime.h"
@@ -1731,6 +1732,13 @@ DexVmGuestBridge::DexVmGuestBridge(AndroidGuestCallSession& session, std::vector
     impl_->logger = logger;
     impl_->config = config;
     impl_->android_context = android_context;
+    if (android_context && android_context->vfs) {
+        // The only owner-side creation point: Java IMountService and the NDK
+        // hooks below share this session manager.
+        android_context->obb_mounts =
+            std::make_shared<obb::ObbMountManager>(*android_context->vfs, android_context->application_uid, logger);
+        session.Process().SetObbMountManager(android_context->obb_mounts);
+    }
     impl_->owner = this;
 
     const auto target_sdk = android_context != nullptr ? android_context->target_sdk_version : 0U;
@@ -2431,6 +2439,7 @@ DexVmGuestBridge::~DexVmGuestBridge() {
     }
     if (impl_->android_context && impl_->owns_process_memory_reader) impl_->android_context->read_process_memory = {};
     if (impl_->android_context) {
+        impl_->android_context->obb_mounts.reset();
         ShutdownAndroidScheduler(*impl_->android_context);
     }
     if (impl_->threads) impl_->threads->Shutdown();

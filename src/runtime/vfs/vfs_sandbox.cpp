@@ -22,12 +22,13 @@ constexpr std::uint32_t kExt4Magic = 0xEF53;
 constexpr std::uint64_t kReadOnlyFilesystem = 1;
 
 // Linux makedev(0, minor), with a distinct nonzero minor per guest volume.
-enum class Volume : std::uint32_t { rootfs = 1, data, sdcard, system, proc, dev, pipefs };
+enum class Volume : std::uint32_t { rootfs = 1, data, sdcard, system, proc, dev, pipefs, obb };
 
 [[nodiscard]] Volume PathVolume(std::string_view path) {
     const auto under = [path](std::string_view root) {
         return path == root || (path.starts_with(root) && path.size() > root.size() && path[root.size()] == '/');
     };
+    if (under("/mnt/obb")) return Volume::obb;
     if (under("/data")) return Volume::data;
     if (under("/sdcard")) return Volume::sdcard;
     if (under("/system")) return Volume::system;
@@ -115,6 +116,7 @@ std::uint32_t VirtualFileSystem::Impl::OwnerLocked(std::string_view path) const 
     const auto under = [path](std::string_view root) {
         return path == root || (path.starts_with(root) && path.size() > root.size() && path[root.size()] == '/');
     };
+    if (const auto* volume = ReadOnlyVolumeLocked(path)) return volume->uid;
     if (!application_data_root_.empty() && under(application_data_root_)) return application_uid_;
     if (under("/data")) return 1000;                         // AID_SYSTEM
     if (under("/sdcard") || under("/storage")) return 1023;  // AID_MEDIA_RW
@@ -122,6 +124,12 @@ std::uint32_t VirtualFileSystem::Impl::OwnerLocked(std::string_view path) const 
 }
 
 VfsFileInfo VirtualFileSystem::Impl::FileInfoLocked(const File& file, std::uint32_t owner) const {
+    auto metadata = file.metadata;
+    if (const auto& volume = file.volume) {
+        owner = volume->uid;
+        metadata.permissions = volume->permissions;
+        metadata.group_id = volume->gid;
+    }
     return {file.size,
             file.writable,
             file.source,
@@ -130,14 +138,14 @@ VfsFileInfo VirtualFileSystem::Impl::FileInfoLocked(const File& file, std::uint3
             static_cast<bool>(file.character_device),
             file.character_device ? file.character_device->device_number : 0,
             owner,
-            file.metadata.group_id.value_or(owner),
-            file.metadata,
+            metadata.group_id.value_or(owner),
+            metadata,
             static_cast<std::uint32_t>(PathVolume(file.canonical_path)),
             file.inode};
 }
 
 VfsFileMetadata& VirtualFileSystem::Impl::PathMetadataLocked(const std::string& path, const VfsFileInfo& info) {
-    if (IsSystemPartitionPath(path)) throw VfsError(kErofs, "read-only VFS system partition");
+    if (IsReadOnlyPathLocked(path)) throw VfsError(kErofs, "read-only VFS system partition");
     if (!info.writable || (sandbox_ && !IsWritableNamespaceLocked(path)))
         throw VfsError(1, "VFS metadata is not writable by the application");
     return info.is_directory ? directory_metadata_[path] : files_.at(path)->metadata;
@@ -214,7 +222,7 @@ void VirtualFileSystem::Impl::SetTimes(const std::string_view path, const std::o
     std::scoped_lock lock(mutex_);
     const auto normalized = ResolveDataPathLocked(path);
     const auto info = StatLocked(normalized);
-    CheckTimesLocked(info, IsSystemPartitionPath(normalized), explicit_times, uid);
+    CheckTimesLocked(info, IsReadOnlyPathLocked(normalized), explicit_times, uid);
     if (info.is_directory) {
         auto& metadata = directory_metadata_[normalized];
         if (millis) metadata.modified_millis = *millis;
@@ -292,7 +300,7 @@ void VirtualFileSystem::Impl::Chown(std::string_view path, std::uint32_t uid, st
     const auto normalized = ResolveDataPathLocked(path);
     const auto info = StatLocked(normalized);
     // Check read-only before materializing metadata (and before ownership checks).
-    const bool read_only = PathVolume(normalized) == Volume::rootfs || IsSystemPartitionPath(normalized);
+    const bool read_only = PathVolume(normalized) == Volume::rootfs || IsReadOnlyPathLocked(normalized);
     if (read_only) throw VfsError(kErofs, "read-only VFS volume");
     if (info.is_directory) {
         auto& metadata = directory_metadata_[normalized];
@@ -406,15 +414,18 @@ GuestFileSystemStats VirtualFileSystem::Impl::StatVfs(std::int32_t descriptor) c
     std::scoped_lock lock(mutex_);
     const auto open = FindDescriptor(descriptor);
     if (open->pipe) return SyntheticVolumeStats("pipefs", 0x50495045);
+    if (!open->directory && open->file->volume) return open->file->volume->statistics;
     return VolumeStatsLocked(open->directory ? open->directory->path : open->file->canonical_path);
 }
 
 GuestFileSystemStats VirtualFileSystem::Impl::VolumeStatsLocked(std::string_view path) const {
+    if (const auto* volume = ReadOnlyVolumeLocked(path)) return volume->statistics;
     switch (PathVolume(path)) {
     case Volume::data: return SandboxStatsLocked(kExt4Magic);
     case Volume::sdcard: return SandboxStatsLocked(0x65735546);
     case Volume::proc: return SyntheticVolumeStats("proc", 0x9FA0);
     case Volume::dev: return SyntheticVolumeStats("dev", 0x01021994);
+    case Volume::obb: return SyntheticVolumeStats("obb", 0x4d44, kReadOnlyFilesystem);
     case Volume::system: break;
     default: return SyntheticVolumeStats("rootfs", 0x858458F6, kReadOnlyFilesystem);
     }
@@ -433,7 +444,7 @@ GuestFileSystemStats VirtualFileSystem::Impl::VolumeStatsLocked(std::string_view
     }
     for (auto it = directories_.lower_bound("/system"); it != directories_.end() && it->first.starts_with("/system");
          ++it) {
-        if (IsSystemPartitionPath(it->first)) ++nodes;
+        if (IsReadOnlyPathLocked(it->first)) ++nodes;
     }
     stats.values[2] = bytes / kFilesystemBlockSize + (bytes % kFilesystemBlockSize != 0);
     stats.values[5] = nodes;
@@ -550,7 +561,7 @@ std::uint32_t VirtualFileSystem::Impl::EntryInodeLocked(const std::string& path)
 }
 
 VfsFileInfo VirtualFileSystem::Impl::DirectoryInfoLocked(const std::string& path) const {
-    const bool writable = !IsSystemPartitionPath(path) && (sandbox_ == nullptr || IsWritableNamespaceLocked(path));
+    const bool writable = !IsReadOnlyPathLocked(path) && (sandbox_ == nullptr || IsWritableNamespaceLocked(path));
     VfsSource source = VfsSource::runtime;
     if (!writable) {
         auto prefix = path;
@@ -562,6 +573,13 @@ VfsFileInfo VirtualFileSystem::Impl::DirectoryInfoLocked(const std::string& path
     }
     const auto owner = OwnerLocked(path);
     const auto metadata = directory_metadata_.find(path);
+    auto attributes = metadata != directory_metadata_.end() ? metadata->second : VfsFileMetadata{};
+    if (const auto* volume = ReadOnlyVolumeLocked(path)) {
+        attributes.permissions = volume->permissions;
+        attributes.group_id = volume->gid;
+        for (const auto& mount : mounts_)
+            if (path == mount.root || path.starts_with(mount.root + "/")) source = mount.source;
+    }
     return {0,
             writable,
             source,
@@ -570,8 +588,8 @@ VfsFileInfo VirtualFileSystem::Impl::DirectoryInfoLocked(const std::string& path
             false,
             0,
             owner,
-            metadata != directory_metadata_.end() ? metadata->second.group_id.value_or(owner) : owner,
-            metadata != directory_metadata_.end() ? metadata->second : VfsFileMetadata{},
+            attributes.group_id.value_or(owner),
+            attributes,
             static_cast<std::uint32_t>(PathVolume(path)),
             DirectoryInodeLocked(path)};
 }
@@ -739,7 +757,7 @@ std::int32_t VirtualFileSystem::Impl::OpenDirectory(const std::string_view path,
     auto directory = std::make_shared<OpenDirectoryState>();
     directory->entries = std::move(entries);
     directory->info = DirectoryInfoLocked(normalized);
-    directory->system_partition = IsSystemPartitionPath(normalized);
+    directory->system_partition = IsReadOnlyPathLocked(normalized);
     directory->path = normalized;
     directory->spelling = PreserveSpelling(
         normalized, !path.empty() && path.front() == '/'
@@ -807,7 +825,7 @@ void VirtualFileSystem::Impl::CreateDirectory(const std::string_view path, std::
     if (IsDirectoryLocked(normalized)) {
         throw VfsError(kEexist, "VFS directory already exists");
     }
-    if (IsSystemPartitionPath(normalized)) throw VfsError(kErofs, "read-only VFS system partition");
+    if (IsReadOnlyPathLocked(normalized)) throw VfsError(kErofs, "read-only VFS system partition");
     if (sandbox_ != nullptr && !IsWritableNamespaceLocked(normalized)) {
         throw VfsError(kEacces, "VFS path is outside the writable namespace");
     }
@@ -835,7 +853,7 @@ void VirtualFileSystem::Impl::RemoveFile(const std::string_view path) {
         }
         throw VfsError(kEnoent, "VFS file not found");
     }
-    if (IsSystemPartitionPath(normalized)) throw VfsError(kErofs, "read-only VFS system partition");
+    if (IsReadOnlyPathLocked(normalized)) throw VfsError(kErofs, "read-only VFS system partition");
     if (!found->second->writable || found->second->character_device) {
         throw VfsError(kEacces, "VFS file is read-only");
     }
@@ -867,7 +885,7 @@ void VirtualFileSystem::Impl::RemoveDirectory(const std::string_view path) {
     if (!IsDirectoryLocked(normalized)) {
         throw VfsError(kEnoent, "VFS directory not found");
     }
-    if (IsSystemPartitionPath(normalized)) throw VfsError(kErofs, "read-only VFS system partition");
+    if (IsReadOnlyPathLocked(normalized)) throw VfsError(kErofs, "read-only VFS system partition");
     auto prefix = normalized;
     prefix.push_back('/');
     const auto child_file = files_.lower_bound(prefix);
@@ -944,7 +962,7 @@ void VirtualFileSystem::Impl::RenameDirectoryLocked(const std::string& source, c
     };
 
     const auto snapshot = [&] {
-        if (IsSystemPartitionPath(source) || IsSystemPartitionPath(target))
+        if (IsReadOnlyPathLocked(source) || IsReadOnlyPathLocked(target))
             throw VfsError(kErofs, "read-only VFS system partition");
         if (sandbox_ != nullptr && (!IsWritableNamespaceLocked(source) || !IsWritableNamespaceLocked(target)))
             throw VfsError(kEacces, "VFS path is outside the writable namespace");
@@ -1170,7 +1188,7 @@ void VirtualFileSystem::Impl::Rename(const std::string_view from, const std::str
         throw VfsError(kEnoent, "VFS rename source not found");
     }
     if (source == target) return;
-    if (IsSystemPartitionPath(source) || IsSystemPartitionPath(target))
+    if (IsReadOnlyPathLocked(source) || IsReadOnlyPathLocked(target))
         throw VfsError(kErofs, "read-only VFS system partition");
     if (!found->second->writable) {
         throw VfsError(kEacces, "VFS rename source is read-only");
@@ -1252,7 +1270,7 @@ void VirtualFileSystem::Impl::Truncate(const std::string_view path, const std::u
             throw VfsError(kEnoent, "VFS file not found");
         }
         if (found->second->character_device) throw VfsError(kEinval, "VFS character device cannot be truncated");
-        if (IsSystemPartitionPath(normalized)) throw VfsError(kErofs, "read-only VFS system partition");
+        if (IsReadOnlyPathLocked(normalized)) throw VfsError(kErofs, "read-only VFS system partition");
         if (!found->second->writable || found->second->generated) {
             throw VfsError(kEacces, "VFS file is read-only");
         }

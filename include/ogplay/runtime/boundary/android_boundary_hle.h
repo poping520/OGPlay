@@ -1,4 +1,5 @@
 #pragma once
+#include "ogplay/runtime/common/obb_metadata.h"
 
 #include "ogplay/runtime/common/guest_address_layout.h"
 #include "ogplay/runtime/boundary/device_locale.h"
@@ -171,9 +172,9 @@ using AndroidMotionEventLookup =
     std::function<std::shared_ptr<const AndroidBoundaryInput>(memory::GuestAddress native_ptr)>;
 
 struct AndroidObbHooks final {
-    void* owner{};
-    // Reads up to output.size() bytes from the end of one guest file, in file order.
-    std::size_t (*read_tail)(void*, std::string_view, std::span<std::byte>){};
+    std::function<std::optional<ObbMetadata>(std::string_view)> scan;
+    std::function<bool(std::string_view)> is_mounted;
+    std::function<std::optional<std::string>(std::string_view)> mounted_path;
 };
 
 // Process services for the API19 zlib boundary. Failures carry guest errno;

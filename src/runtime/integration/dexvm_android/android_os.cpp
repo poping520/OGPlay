@@ -1,3 +1,4 @@
+#include "runtime/storage/obb/obb_mount_manager.h"
 #include "ogplay/runtime/dexvm/vm_monitors.h"
 #include "ogplay/runtime/process/virtual_process.h"
 #include "ogplay/runtime/integration/android_guest_call_session.h"
@@ -253,6 +254,12 @@ namespace ogplay::runtime::android_intrinsics {}  // namespace ogplay::runtime::
 
 namespace ogplay::runtime::android_intrinsics {
 
+static obb::ObbMountManager& MountManager(const Context& context) {
+    // DexVmGuestBridge installs the session manager together with the guest VFS.
+    if (!context->obb_mounts) throw std::runtime_error("OBB mounts require the session ObbMountManager");
+    return *context->obb_mounts;
+}
+
 Decl Declare_local_MountService_Class(const Context& context) {
     auto builder = dx::IntrinsicClassBuilder::Class("Lorg/ogplay/framework/LocalMountService;",
                                                     "Landroid/os/storage/IMountService$Stub;");
@@ -348,34 +355,55 @@ Decl Declare_local_MountService_Class(const Context& context) {
          }) {
         DenyServiceMethod(builder, name, descriptor, "WRITE_MEDIA_STORAGE");
     }
-    for (const auto& [name, descriptor] : std::array{
-             std::pair{"getMountedObbPath", "(Ljava/lang/String;)Ljava/lang/String;"},
-         }) {
-        builder.VirtualMethod(name, descriptor,
-                              [](dx::IntrinsicContext&) { return dx::VmValue::Ref(dx::VmObjectRef{}); });
-    }
+    builder.VirtualMethod("getMountedObbPath", "(Ljava/lang/String;)Ljava/lang/String;",
+                          [context](dx::IntrinsicContext& call) {
+                              const auto raw = dx::IntrinsicCall(call).NonNullRef(0, "rawPath");
+                              const auto path = MountManager(context).MountedPath(call.vm.StringUtf8(raw));
+                              return path ? MakeString(call, *path) : dx::VmValue::Ref(dx::VmObjectRef{});
+                          });
+    builder.VirtualMethod("isObbMounted", "(Ljava/lang/String;)Z", [context](dx::IntrinsicContext& call) {
+        const auto raw = dx::IntrinsicCall(call).NonNullRef(0, "rawPath");
+        return dx::VmValue::Int(MountManager(context).IsMounted(call.vm.StringUtf8(raw)));
+    });
     for (const auto& [name, descriptor] : std::array{
              std::pair{"isExternalStorageEmulated", "()Z"},
-             std::pair{"isObbMounted", "(Ljava/lang/String;)Z"},
              std::pair{"isUsbMassStorageConnected", "()Z"},
              std::pair{"isUsbMassStorageEnabled", "()Z"},
          }) {
         builder.VirtualMethod(name, descriptor, [](dx::IntrinsicContext&) { return dx::VmValue::Int(0); });
     }
-    for (const auto& [name, descriptor] : std::array{
-             std::pair{
-                 "mountObb",
-                 "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Landroid/os/storage/IObbActionListener;I)V"},
-         }) {
-        RejectUnsupportedServiceMethod(builder, "android.os.storage.IMountService", name, descriptor);
-    }
-
     builder.VirtualMethod(
-        "unmountObb", "(Ljava/lang/String;ZLandroid/os/storage/IObbActionListener;I)V", [](dx::IntrinsicContext& call) {
+        "mountObb", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Landroid/os/storage/IObbActionListener;I)V",
+        [context](dx::IntrinsicContext& call) {
+            const auto raw = dx::IntrinsicCall(call).NonNullRef(0, "rawPath");
+            const auto canonical = dx::IntrinsicCall(call).NonNullRef(1, "canonicalPath");
+            const auto callback = dx::IntrinsicCall(call).NonNullRef(3, "token");
+            const auto key = call.arguments[2].ref;
+            const auto key_text = key.IsValid() ? std::optional(call.vm.StringUtf8(key)) : std::nullopt;
+            const auto status = MountManager(context).Mount(
+                call.vm.StringUtf8(raw), call.vm.StringUtf8(canonical),
+                key_text ? std::optional<std::string_view>(*key_text) : std::nullopt, context->package_name);
+            if (key.IsValid() && status == 21)
+                if (auto* ledger = call.vm.Ledger()) ledger->RecordUnimplemented("storage.obb.encrypted", 0);
+            if (auto* logger = call.vm.Log())
+                logger->Write(base::LogLevel::info, "runtime.storage.obb", "Deliver OBB mount callback", {},
+                              {{"raw_path", call.vm.StringUtf8(raw)},
+                               {"nonce", static_cast<std::int64_t>(call.arguments[4].AsInt())},
+                               {"status", static_cast<std::int64_t>(status)}});
+            // StorageManager has already addListener'ed the nonce. Its
+            // ObbListenerDelegate posts to Handler, so the game callback runs in a
+            // later Looper message, as with AOSP's asynchronous MountObbAction.
+            return CallAndroidMethod(call.vm, callback, "onObbResult", "(Ljava/lang/String;II)V",
+                                     {dx::VmValue::Ref(raw), call.arguments[4], dx::VmValue::Int(status)});
+        });
+    builder.VirtualMethod(
+        "unmountObb", "(Ljava/lang/String;ZLandroid/os/storage/IObbActionListener;I)V",
+        [context](dx::IntrinsicContext& call) {
             const auto path = dx::IntrinsicCall(call).NonNullRef(0, "rawPath");
             const auto callback = dx::IntrinsicCall(call).NonNullRef(2, "token");
+            const auto status = MountManager(context).Unmount(call.vm.StringUtf8(path), call.arguments[1].AsInt() != 0);
             return CallAndroidMethod(call.vm, callback, "onObbResult", "(Ljava/lang/String;II)V",
-                                     {dx::VmValue::Ref(path), call.arguments[3], dx::VmValue::Int(23)});
+                                     {dx::VmValue::Ref(path), call.arguments[3], dx::VmValue::Int(status)});
         });
     builder.VirtualMethod(
         "registerListener", "(Landroid/os/storage/IMountServiceListener;)V", [context](dx::IntrinsicContext& call) {

@@ -33,7 +33,7 @@
   新建文件要求别名解析后的父目录存在，含隐式目录。父目录不存在返回 ENOENT，
   父路径为文件返回 ENOTDIR。
 - 可写挂载的各级目录及宿主空子目录是显式目录，子文件删空后仍存在，可 rmdir；登记不写沙盒。
-  PutFile 和只读挂载的目录仍为隐式目录。
+  PutFile 的目录仍为隐式目录；只读 lazy 挂载可用 directory 条目显式发布空目录。
 - append 是打开状态的不可变属性，Duplicate 共享；每次非空 Write 在节点锁内选当前
   EOF、写入并提交 offset，先 seek 不解除追加。WriteAt 对 append fd 按 Android/Linux
   pwrite 行为忽略请求位置并追加，但不移动顺序 offset；其他 fd 保持定位写。
@@ -115,15 +115,28 @@ epoll/inotify 用 anon_inode:[eventpoll]/anon_inode:inotify，描述符对象可
 fd 直接持有打开节点，unlink 后不通过路径重新查找；目录 fd 的快照与存活目录元数据同步。
 atime 仍不保存，stat64 报 mtime 的秒/纳秒投影；不设置宿主时间、不变更沙盒格式。
 
+## 独立只读卷
+
+`MountLazyReadOnly` 的可选 `VfsReadOnlyVolume` 原子发布独立只读卷及根目录（包括完全空镜像），
+携带上层提供的统计、uid/gid/权限；VFS 不解释镜像格式。directory 条目显式发布空目录，read_at-only
+文件无需整份读取回调。独立卷根不能覆盖已有目录或挂载；卷内禁止写入、元数据变更及嵌套挂载。
+普通 APK/宿主 OBB 文件挂载行为不变，所有路径继续使用现有 ASCII case-fold。
+
+`UnmountReadOnly(root, force=false)` 在索引锁内撤销卷根及其全部节点、目录身份和统计登记。
+FD、lease、映射及目录 FD 持有时非 force 返回 EBUSY。force 只退役名字，打开文件及其读取源
+保留节点与 backing，仍可读/fstat，目录 FD 保留冻结条目；重挂产生新节点。旧文件 FD 的卷统计与
+属主/权限随节点保留。上层服务负责会话结束时统一撤销卷。
+
 ## 文件系统统计
 
 `StatVfs(path)` 在索引锁内解析别名、cwd 与 `..`，校验路径存在性，再按规范路径的最长卷前缀
-返回统计。块大小和分片大小均为 4096 字节。
+返回统计。合成卷块大小和分片大小均为 4096 字节；独立只读卷使用上层注入的簇大小。
 
 | 规范路径 | 文件系统类型 | 容量及条目 | flags |
 | --- | --- | --- | --- |
 | `/data`（含 APK 与 native 库） | ext4 (`0xEF53`) | 沙盒配额 | 0 |
 | `/sdcard`（含映射至此的别名、宿主目录及 OBB） | FUSE (`0x65735546`) | 与 data 共用沙盒配额 | 0 |
+| `/mnt/obb` | vfat (`0x4d44`) | 独立卷的容量/簇大小与条目由上层注入，未挂卷时为 0 | `ST_RDONLY` |
 | `/system` | ext4 (`0xEF53`) | 已索引节点总字节数向上取整为块数，条目为可见文件与显式目录数，可用块与条目为 0 | `ST_RDONLY` |
 | `/proc` | procfs (`0x9FA0`) | 计数为 0 | 0 |
 | `/dev` | tmpfs (`0x01021994`) | 计数为 0 | 0 |
@@ -135,8 +148,8 @@ data 与 sdcard 共用安装身份 fsid。总量按配额向下取整，剩余�
 配额范围与账本异常明确失败。其他卷的 fsid 按卷名稳定派生，名称上限为 255。
 统计使用虚拟配额与 VFS 元数据，不查询宿主磁盘。
 
-st_dev 与上述统计共用唯一规范路径卷分类，按 rootfs/data/sdcard/system/proc/dev/pipefs
-分别使用 Linux makedev(0, 1..7)。身份查询不依赖沙盒挂载；StatVfs 的 ENOTSUP 保持不变。
+st_dev 与上述统计共用唯一规范路径卷分类，按 rootfs/data/sdcard/system/proc/dev/pipefs/obb
+分别使用 Linux makedev(0, 1..8)。身份查询不依赖沙盒挂载；StatVfs 的 ENOTSUP 保持不变。
 打开节点按最后的规范路径确定卷，unlink 不丢失该路径。身份仅保证会话内稳定，不写入沙盒格式。
 
 `StatVfs(fd)` 在 FD 表及索引锁下按打开节点当前的规范路径查询，unlink 后继续使用该节点最后的路径。

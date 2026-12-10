@@ -189,6 +189,13 @@ struct VfsLazyMountEntry final {
     // Optional bounded reader. When present, ordinary reads do not invoke
     // read_all or allocate the complete file.
     VfsReadAtLoader read_at;
+    bool directory{};
+};
+
+// Optional generic metadata for an independently mounted read-only volume.
+struct VfsReadOnlyVolume final {
+    GuestFileSystemStats statistics{};
+    std::uint32_t uid{}, gid{}, permissions{0555U};
 };
 
 enum class VfsSeekWhence : std::uint8_t { begin, current, end };
@@ -389,7 +396,11 @@ public:
     // and mappings go through read_at, so the VFS keeps no copy.
     void PutReadOnlyFile(std::string_view path, std::uint64_t size, VfsReadAtLoader read_at);
     void Mount(VfsSource source, std::string_view root, std::span<const VfsMountEntry> entries);
-    void MountLazyReadOnly(VfsSource source, std::string_view root, std::span<const VfsLazyMountEntry> entries);
+    void MountLazyReadOnly(VfsSource source, std::string_view root, std::span<const VfsLazyMountEntry> entries,
+                           std::optional<VfsReadOnlyVolume> volume = {});
+    // EBUSY while FDs, leases or mappings pin nodes. Force only revokes names;
+    // already-open files and their readers retain the old backing.
+    void UnmountReadOnly(std::string_view root, bool force = false);
     // With a sandbox attached, in_place writes, creates and deletes the host
     // files themselves; overlay leaves the host directory untouched and keeps
     // changes in the sandbox, where a deletion lasts only for the session.

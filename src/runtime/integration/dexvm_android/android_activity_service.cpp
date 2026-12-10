@@ -806,6 +806,7 @@ void AddRomActivityMethods(dx::IntrinsicClassBuilder& b, const Context& context)
 }
 
 void PumpAndroidHostRequests(dx::Interpreter& vm, const Context& context) {
+    PumpLocalDownloads(vm, context);
     std::deque<DexVmAndroidContext::HostActivityRequest> activities;
     std::deque<DexVmAndroidContext::HostTextEvent> text;
     bool media{};
@@ -2032,7 +2033,7 @@ void AddLocalProviderMethods(dx::IntrinsicClassBuilder& builder, const Context& 
             const auto authority = PackageRequiredString(call, 1U, "authority");
             const auto found = context->local_provider_holders.find(authority);
             if (found != context->local_provider_holders.end()) return dx::VmValue::Ref(found->second);
-            if (authority == "settings") {
+            if (authority == "settings" || authority == "downloads") {
                 auto& vm = call.vm;
                 const auto info = NewPackageQueryObject(call, "Landroid/content/pm/ProviderInfo;");
                 const auto info_root = vm.ProtectReferences(std::array{info});
@@ -2041,11 +2042,17 @@ void AddLocalProviderMethods(dx::IntrinsicClassBuilder& builder, const Context& 
                 SetPackageInfoRef(call, info, "applicationInfo", "Landroid/content/pm/ApplicationInfo;", app);
                 SetPackageInfoRef(call, info, "authority", "Ljava/lang/String;", call.arguments[1].ref);
                 SetPackageInfoRef(call, info, "name", "Ljava/lang/String;",
-                                  PackageInfoString(call, "org.ogplay.framework.LocalSettingsProvider"));
+                                  PackageInfoString(call, authority == "downloads"
+                                                              ? "org.ogplay.framework.LocalDownloadsProvider"
+                                                              : "org.ogplay.framework.LocalSettingsProvider"));
                 const auto holder = NewPlatformObject(vm, "Landroid/app/IActivityManager$ContentProviderHolder;",
                                                       "(Landroid/content/pm/ProviderInfo;)V", {dx::VmValue::Ref(info)});
                 const auto holder_root = vm.ProtectReferences(std::array{holder});
-                const auto provider = NewPlatformObject(vm, "Lorg/ogplay/framework/LocalSettingsProvider;", "()V", {});
+                const auto provider =
+                    NewPlatformObject(vm,
+                                      authority == "downloads" ? "Lorg/ogplay/framework/LocalDownloadsProvider;"
+                                                               : "Lorg/ogplay/framework/LocalSettingsProvider;",
+                                      "()V", {});
                 SetPackageInfoRef(call, holder, "provider", "Landroid/content/IContentProvider;", provider);
                 SetPackageInfoBoolean(call, holder, "noReleaseNeeded", true);
                 return dx::VmValue::Ref(context->local_provider_holders.emplace(authority, holder).first->second);

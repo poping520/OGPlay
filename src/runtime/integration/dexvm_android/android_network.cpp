@@ -54,13 +54,6 @@ AndroidOfflineConnectivity& RequireOfflineConnectivity(dx::IntrinsicContext& cal
     return *context->offline_connectivity;
 }
 
-// Online mode: the device is on a connected Wi-Fi network while the user keeps Wi-Fi enabled.
-bool WifiConnected(const Context& context) {
-    return context->offline_connectivity && context->offline_connectivity->wifi_type_supported &&
-           context->network != nullptr && context->network->Mode() == net::NetworkMode::online &&
-           context->device_state.network.wifi_enabled;
-}
-
 constexpr std::string_view kWifiSsid = "OGPlay";
 
 dx::VmValue CallAndroidStatic(dx::Interpreter& vm, const char* type, const char* name, const char* signature,
@@ -121,12 +114,19 @@ dx::VmObjectRef NewOfflineNetworkInfo(dx::IntrinsicContext& call, int network_ty
 }
 }  // namespace
 
+// Online mode: the device is on a connected Wi-Fi network while the user keeps Wi-Fi enabled.
+bool IsSimulatedWifiConnected(const Context& context) {
+    return context->offline_connectivity && context->offline_connectivity->wifi_type_supported &&
+           context->network != nullptr && context->network->Mode() == net::NetworkMode::online &&
+           context->device_state.network.wifi_enabled;
+}
+
 void EnsureLocalConnectivityBroadcast(dx::IntrinsicContext& call, const Context& context) {
     constexpr auto action = "android.net.conn.CONNECTIVITY_CHANGE";
     if (!context->offline_connectivity || !context->offline_connectivity->wifi_type_supported ||
         context->local_sticky_broadcasts.contains(action))
         return;
-    const bool connected = WifiConnected(context);
+    const bool connected = IsSimulatedWifiConnected(context);
     auto& vm = call.vm;
     const auto intent = NewPlatformObject(vm, "Landroid/content/Intent;", "(Ljava/lang/String;)V",
                                           {dx::VmValue::Ref(vm.NewStringUtf8(action))});
@@ -153,7 +153,7 @@ Decl Declare_local_ConnectivityService_Class(const Context& context) {
     });
     builder.VirtualMethod("getActiveNetworkInfo", "()Landroid/net/NetworkInfo;", [context](dx::IntrinsicContext& call) {
         static_cast<void>(RequireOfflineConnectivity(call, context, true));
-        if (!WifiConnected(context)) return dx::VmValue::Ref(dx::VmObjectRef{});
+        if (!IsSimulatedWifiConnected(context)) return dx::VmValue::Ref(dx::VmObjectRef{});
         return dx::VmValue::Ref(NewOfflineNetworkInfo(call, 1, "WIFI", true));
     });
     const auto networks = [context](dx::IntrinsicContext& call) {
@@ -166,7 +166,7 @@ Decl Declare_local_ConnectivityService_Class(const Context& context) {
             return dx::VmValue::Ref(type == types.end()
                                         ? dx::VmObjectRef{}
                                         : NewOfflineNetworkInfo(call, type->first, type->second,
-                                                                type->first == 1 && WifiConnected(context)));
+                                                                type->first == 1 && IsSimulatedWifiConnected(context)));
         });
     builder.VirtualMethod(
         "getAllNetworkInfo", "()[Landroid/net/NetworkInfo;", [networks, context](dx::IntrinsicContext& call) {
@@ -177,19 +177,20 @@ Decl Declare_local_ConnectivityService_Class(const Context& context) {
             JniSize index = 0;
             for (const auto& [type, name] : types)
                 vm.Model().SetObjectElement(
-                    array, index++, NewOfflineNetworkInfo(call, type, name, type == 1 && WifiConnected(context)));
+                    array, index++,
+                    NewOfflineNetworkInfo(call, type, name, type == 1 && IsSimulatedWifiConnected(context)));
             return dx::VmValue::Ref(array);
         });
     builder.VirtualMethod("getProvisioningOrActiveNetworkInfo", "()Landroid/net/NetworkInfo;",
                           [context](dx::IntrinsicContext& call) {
                               static_cast<void>(RequireOfflineConnectivity(call, context, true));
-                              if (!WifiConnected(context)) return dx::VmValue::Ref(dx::VmObjectRef{});
+                              if (!IsSimulatedWifiConnected(context)) return dx::VmValue::Ref(dx::VmObjectRef{});
                               return dx::VmValue::Ref(NewOfflineNetworkInfo(call, 1, "WIFI", true));
                           });
     builder.VirtualMethod(
         "getActiveLinkProperties", "()Landroid/net/LinkProperties;", [context](dx::IntrinsicContext& call) {
             static_cast<void>(RequireOfflineConnectivity(call, context, true));
-            if (!WifiConnected(context)) return dx::VmValue::Ref(dx::VmObjectRef{});
+            if (!IsSimulatedWifiConnected(context)) return dx::VmValue::Ref(dx::VmObjectRef{});
             const auto properties = NewPlatformObject(call.vm, "Landroid/net/LinkProperties;", "()V", {});
             const auto root = call.vm.ProtectReferences(std::array{properties});
             static_cast<void>(CallAndroidMethod(call.vm, properties, "setInterfaceName", "(Ljava/lang/String;)V",
@@ -212,7 +213,8 @@ Decl Declare_local_ConnectivityService_Class(const Context& context) {
             const auto array_root = vm.ProtectReferences(std::array{array});
             JniSize index = 0;
             for (const auto& [type, name] : types) {
-                const auto info = NewOfflineNetworkInfo(call, type, name, type == 1 && WifiConnected(context));
+                const auto info =
+                    NewOfflineNetworkInfo(call, type, name, type == 1 && IsSimulatedWifiConnected(context));
                 const auto info_root = vm.ProtectReferences(std::array{info});
                 const auto properties = NewPlatformObject(vm, "Landroid/net/LinkProperties;", "()V", {});
                 const auto properties_root = vm.ProtectReferences(std::array{properties});
@@ -288,7 +290,7 @@ Decl Declare_local_ConnectivityService_Class(const Context& context) {
         // Wi-Fi is unmetered; with no active network API 19 reports metered.
         builder.VirtualMethod(name, descriptor, [context](dx::IntrinsicContext&) {
             RequireServicePermission(context, "ACCESS_NETWORK_STATE");
-            return dx::VmValue::Int(WifiConnected(context) ? 0 : 1);
+            return dx::VmValue::Int(IsSimulatedWifiConnected(context) ? 0 : 1);
         });
     }
     for (const auto& [name, descriptor] : std::array{
@@ -419,7 +421,7 @@ Decl Declare_local_WifiService_Class(const Context& context) {
         static_cast<void>(RequireOfflineConnectivity(call, context, false));
         auto& vm = call.vm;
         const auto info = NewPlatformObject(vm, "Landroid/net/wifi/WifiInfo;", "()V", {});
-        if (!WifiConnected(context)) return dx::VmValue::Ref(info);
+        if (!IsSimulatedWifiConnected(context)) return dx::VmValue::Ref(info);
         const auto root = vm.ProtectReferences(std::array{info});
         // The emulated access point: a completed association with the device address.
         const auto ssid = CallAndroidStatic(vm, "Landroid/net/wifi/WifiSsid;", "createFromAsciiEncoded",

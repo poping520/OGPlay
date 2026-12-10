@@ -96,6 +96,7 @@ using AndroidKeyguardStateProvider = std::function<AndroidKeyguardState()>;
 
 // Offline GSM and optional Wi-Fi topology, independent of host adapters.
 class GuestNetworkEnvironment;
+class LocalDownloads;
 
 struct AndroidOfflineConnectivity final {
     bool wifi_type_supported{true};
@@ -563,6 +564,7 @@ struct DexVmAndroidContext final {
     // The process socket stack (runtime/net); its mode also selects the
     // emulated connectivity state: online reports a connected Wi-Fi network.
     net::GuestNetworkStack* network{};
+    std::shared_ptr<LocalDownloads> downloads;
     std::optional<AndroidOfflineConnectivity> offline_connectivity{AndroidOfflineConnectivity{}};
     std::shared_ptr<GuestNetworkEnvironment> network_environment;
 

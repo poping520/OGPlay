@@ -23,6 +23,7 @@ dx::VmObjectRef CreateApplicationResources(dx::IntrinsicContext& call, const Con
 std::optional<dx::CoreIntrinsicServices::Passwd> ReadGuestPasswd(dx::Interpreter& vm, const Context& context,
                                                                  std::int32_t uid);
 
+[[nodiscard]] bool IsSimulatedWifiConnected(const Context&);
 void EnsureLocalConnectivityBroadcast(dx::IntrinsicContext& call, const Context& context);
 
 // Normal guest dispatch; preserve Java exception identity across the boundary.

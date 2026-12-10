@@ -241,6 +241,15 @@ own method flags 与 catalog，区分 native、abstract 声明和真正覆盖的
 [ROM 替换问题](../state/KNOWN-ISSUES.md#rom-replacements)。
 本文解释的是当前执行机制，不是完整 API19 或游戏兼容验收声明。
 
+## DownloadManager 的进程内接缝
+
+DownloadManager 的请求构造、ContentResolver 调用和 CursorTranslator 状态转换继续执行 ROM。
+AMS 把 downloads authority 解析到宿主本地 IContentProvider；它持有会话内 SQLite 行和唯一下载 worker，
+由 runtime/net 服务流执行 HTTP GET，写入同一 VFS。worker 只发布状态并唤醒主队列，主 Looper 再通过
+IContentService 和 AMS 分发观察者通知与完成广播。会话关闭先取消并 join worker、关闭表，再退役 VFS。
+支持范围及权限、重试、存储边界见 [downloads provider 契约](../../src/runtime/integration/dexvm_android/MODULE.md#进程内-downloads-provider)
+与 [HTTP 下载器](../../src/runtime/net/MODULE.md#http-下载服务)。
+
 ## 契约、决定与操作
 
 - [DexVM](../../src/runtime/dexvm/MODULE.md)、[intrinsics](../../src/runtime/dexvm/intrinsics/MODULE.md)

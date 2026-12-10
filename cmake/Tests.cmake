@@ -192,6 +192,7 @@ set(OGPLAY_TEST_SOURCES
     tests/runtime/rom_window_integration_tests.cpp
     tests/runtime/tls_trust_tests.cpp
     tests/runtime/guest_network_tests.cpp
+    tests/runtime/android_downloads_tests.cpp
     tests/runtime/host_network_fixture.cpp
     tests/runtime/webview_proxy_tests.cpp
     tests/runtime/preferences_xml_tests.cpp

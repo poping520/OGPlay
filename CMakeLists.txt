@@ -598,6 +598,7 @@ ogplay_add_module(ogplay_runtime Runtime
     src/runtime/process/virtual_process_kernel.cpp
     src/runtime/net/dns_proxy.cpp
     src/runtime/net/guest_network.cpp
+    src/runtime/net/http_download.cpp
     src/runtime/webview/proxy.cpp
     src/runtime/syscall/syscall_socket.cpp
     src/runtime/vfs/sandbox_store.cpp

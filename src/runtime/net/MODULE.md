@@ -9,7 +9,7 @@ socket 对象与描述符号；AF_UNIX 与回环在进程内实现，其他目�
 ## 依赖
 
 `runtime/vfs`（描述符对象、FD 表、就绪计数）与 `hal`（`HostNetwork` 出口、`base::Logger`）。
-不依赖 syscall、dexvm、JNI 或 integration；上层只经 `GuestNetworkStack` 调用。
+不依赖 syscall、dexvm、JNI 或 integration；上层经 `GuestNetworkStack` 和 `DownloadHttpGet` 调用。
 
 ## 公共 API
 
@@ -22,7 +22,7 @@ socket 对象与描述符号；AF_UNIX 与回环在进程内实现，其他目�
   Resolve 可接取消谓词，macOS 代理使用 HAL 可取消查询，会话 Stop 也参与取消。
 - `DecodeSockaddr/EncodeSockaddr/ParseNumericAddress/FormatNumericAddress/IsLoopback`：sockaddr_un/in/in6
   编解码与地址工具。
-- `OpenServiceStream(address, wake, error)`：进程内宿主服务（WebView 代理上游）的非阻塞出站流，
+- `OpenServiceStream(address, wake, error)`：进程内宿主服务（WebView 代理上游与本地下载器）的非阻塞出站流，
   返回 `ServiceStream`（FinishConnect/Send/Receive/ReadinessSocket）。不进入 guest 描述符表；
   与 Connect 同一网络策略和 `runtime.net` 出口日志：回环连到进程内监听者，其他地址须联网模式。
   进程内对端变化或 Stop 时调用 `wake`（任意线程、可能持栈锁，只能发信号）；联网时宿主 socket 只暴露
@@ -60,3 +60,20 @@ socket 对象与描述符号；AF_UNIX 与回环在进程内实现，其他目�
 不支持：辅助数据（SCM_RIGHTS）、OOB、raw/packet/netlink socket、AF_UNIX 自动绑定与文件系统节点、
 宿主端口监听与局域网入站、组播成员、对外 IPv6（设备无 IPv6 地址）、宿主代理设置（TUN 模式代理
 对宿主出口透明）。
+
+## HTTP 下载服务
+
+`DownloadHttpGet` 是在调用方宿主线程同步运行的 HTTP/1.1 GET 下载器，不依赖 DexVM、Android 或 frontend。
+解析及连接统一经 GuestNetworkStack 的服务流/HostNetwork，不创建 guest FD 或监听宿主端口；
+仅 online 模式执行，其他模式返回 offline，由上层决定等待状态。下载器不决定 Android 状态或权限。
+
+支持 http/https、绝对/相对重定向（与 API19 DownloadThread 一致，最多 5 次 HTTP 请求，301/302/303/307）、
+Content-Length、chunked/有界 trailers、ETag/Range 续传；无长度且非 chunked 按原版无法续传失败。
+响应体按最多 16 KiB 块交给写入回调，不整块驻留内存，文件/配额错误保留给上层；行限 8 KiB、
+请求/响应头及 trailers 各限 64 KiB。拒绝冲突 framing、不支持的编码、坏 Content-Range 和截断响应。
+
+HTTPS 经 HostTls 内存 BIO，系统根链校验和 `HostTlsCertificateMatchesName` 主机名校验均必须成功，
+不接受自签名或主机名例外；证书验证时间由上层统一 Clock 的墙钟回调提供。
+所有读写等待都检查取消，IO 超时 30 秒取显式 deadline Clock；HAL 等待只阻塞宿主线程，不推进 guest 时间。
+解析、连接沿既有 runtime.net 出口日志，HTTP 请求/状态/完成/失败记 runtime.net.download，不记录正文。
+下载线程必须先取消并退役，再销毁网络栈、Clock 和写入接收方。宿主解析器取消能力沿 HostNetwork 契约。

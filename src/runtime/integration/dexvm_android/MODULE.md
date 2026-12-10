@@ -306,6 +306,34 @@ NameNotFoundException。其他 GMS action、组件与 provider（含 chimera、a
 每个接收器使用独立完成令牌。主 Looper 按统一 Clock 在前台 10 秒或后台 60 秒后跳过超时接收器，
 保留先前广播结果并忽略迟到的完成回调。受权限保护的 sticky 保留未定向的 action 快照，电池快照声明无电池。
 
+## 进程内 downloads provider
+
+ROM API19 `DownloadManager` 保持原样，AMS 对 authority `downloads` 返回
+`org.ogplay.framework.LocalDownloadsProvider` 本地 IContentProvider（与 LocalSettingsProvider 同装配）。
+只服务当前包的公共 DownloadManager 请求：insert、投影/ID/status 选择及排序 query、deleted/restart update、
+delete、getType、只读 openFile 及 ContentResolver 所需的 asset/typed-asset 包装、addCompletedDownload。
+列、内部状态与客户端转换以 pinned `packages/providers/DownloadProvider` 和 ROM 为准；不实现
+DownloadProvider 进程、DownloadService、系统通知栏 UI、跨应用下载或 Downloads 应用。
+
+- 表和重试状态仅在会话内有效，不跨重启持久化；表最多 1024 行。文件属于唯一 guest VFS，下载以有界
+  块流式写入沙盒 cache 临时文件，成功后移至目标。完成文件保留；remove/delete 删除其对应目标及临时文件。
+  会话关闭取消并 join 唯一宿主下载线程，删除临时文件，随后在 VFS 退役前关闭会话 SQLite 连接。
+  下载线程无 guest 身份，不执行 Java，不占 guest 线程槽。
+- 调用包必须为当前包，权限从会话真实 grant set 判断，不能因服务在进程内就绕过 INTERNET；外部文件
+  目标还检查 WRITE_EXTERNAL_STORAGE。file URI 规范化后限于外部根，addCompletedDownload 还允许本包私有
+  路径。默认目的地为本包 cache；只支持公共 API 的 cache、FILE_URI、NON_DOWNLOADMANAGER_DOWNLOAD。
+  已存在 FILE_URI 不覆盖；restart 重置状态，cache 使用新路径，外部目标存在时仍按原版报 488。
+  通知可见性的原版权限检查保留，通过后统一 `RecordUiDegraded`，不显示通知。
+- 联网判定复用 Connectivity/Wifi 的 `IsSimulatedWifiConnected`，不读宿主网卡。当前设备无 SIM/移动连接，
+  活动网络仅为非漫游、非计费 Wi-Fi；allowedNetworkTypes 必须允许 Wi-Fi，roaming/metered 限制不会屏蔽
+  这条网络。未连接或类型不允许为 195（ROM 映射 PAUSED_WAITING_FOR_NETWORK），恢复连接后重试。
+- HTTP 执行走 runtime/net 的服务流，支持原版 5 次请求内重定向、ETag/Range 续传；IO/500/503 依原版最多
+  5 次失败及 Clock 退避，paused/retry 状态不伪装为完成。lastmod 取会话墙钟，超时和重试取注入 Clock。
+  VFS 错误映射原版文件/空间状态；198 保留原版存储等待语义，不当作已完成广播。
+- 宿主线程只更新状态并唤醒主队列，主 Looper 的既有 pump 经 IContentService 通知 my_downloads URI；
+  成功或终止失败经现有 AMS 投递 setPackage 当前包的 ACTION_DOWNLOAD_COMPLETE，携带 EXTRA_DOWNLOAD_ID。
+  不在 worker 直接调用 receiver，不把失败当作成功；ROM CursorTranslator 独占公共 status/reason 换算。
+
 ## 资源、图像与存储
 
 - API19 ROM Java 管理 Resources、AssetManager、Theme、TypedArray、XML 与流的状态和调用协议。

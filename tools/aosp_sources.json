@@ -53,6 +53,9 @@
         },
         {
           "path": "external/junit"
+        },
+        {
+          "path": "packages/providers/DownloadProvider"
         }
       ],
       "rom": {
@@ -146,6 +149,10 @@
         [
           "动态链接器",
           "bionic/linker/"
+        ],
+        [
+          "DownloadManager 后端语义参考（本地 provider，不运行系统进程）",
+          "packages/providers/DownloadProvider/src/com/android/providers/downloads/"
         ],
         [
           "ROM 二进制（framework jar、framework-res.apk）",

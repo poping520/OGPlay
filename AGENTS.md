@@ -22,7 +22,8 @@ OGPlay 是安卓老游戏兼容层，不是 Android 模拟器：只实现游戏�
 - 允许的进程内替身：本地 Binder 对象与 AIDL 服务（ServiceManager 返回本进程对象，不经 Parcel）、
   虚拟进程（`src/runtime/process`，exec 只运行注册的宿主内置命令）、socket 栈与宿主网络出口
   （`src/runtime/net`）、宿主引擎承载的 guest WebView（`src/guest/webview`）、Google Play/GMS 模拟
-  （`src/runtime/integration/dexvm_android` 的“Google Play 环境”）。各自边界以对应 `MODULE.md` 为准。
+  （`src/runtime/integration/dexvm_android` 的“Google Play 环境”）、本地 downloads provider
+  （DownloadManager 后端，宿主下载经 `src/runtime/net` 联网策略）。各自边界以对应 `MODULE.md` 为准。
 - 禁止：Binder 驱动、跨进程通信、system_server 进程、Zygote、完整 ART/Dalvik、现代支付/社交/反作弊能力。
 - 范围有争议时先与用户确认；用户已明确同意的决定不补写 ADR，直接写进本文件或相关 `MODULE.md`。
 

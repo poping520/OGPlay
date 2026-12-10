@@ -269,6 +269,7 @@ std::vector<dexvm::IntrinsicClassDecl> AndroidIntrinsicCatalog(const std::shared
         Declare_local_VibratorService_Class(context),
         Declare_android_os_Process_Natives(context),
         Declare_local_SettingsProvider_Class(context),
+        Declare_local_DownloadsProvider_Class(context),
         Declare_local_SmsService_Class(context),
         Declare_local_PhoneSubscriberService_Class(context),
         Declare_local_TelephonyService_Class(context),

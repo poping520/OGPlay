@@ -16,7 +16,7 @@
 #include <tuple>
 #include <utility>
 
-#include "shared.h"
+#include "catalog.h"
 #include "ogplay/runtime/boundary/android_boundary_hle.h"
 #include "ogplay/runtime/integration/native_library_loader.h"
 
@@ -751,6 +751,8 @@ void ShutdownAndroidScheduler(DexVmAndroidContext& context) {
             looper.quitting = true;
         context.scheduled_work.clear();
     }
+    // After the shutdown flag, no guest call can publish a new download worker.
+    android_intrinsics::StopLocalDownloads(context);
     NotifyAndroidScheduler(context);
 }
 

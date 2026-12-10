@@ -32,7 +32,8 @@ struct RomWindowApp {
     std::unique_ptr<session::AndroidAppProcess> app;
     std::optional<AndroidBoundaryFrame> image;
 
-    explicit RomWindowApp(std::string_view activity, bool realtime = false, bool host_webview = true) {
+    explicit RomWindowApp(std::string_view activity, bool realtime = false, bool host_webview = true,
+                          int entry_orientation = -1, unsigned width = 320, unsigned height = 400) {
         const auto android = std::filesystem::path(OGPLAY_SOURCE_DIR) / "data/android/19";
         context = AssembleAndroidContext(ReadBootClasspath(android / "framework"));
         context->host_webview_enabled = host_webview;
@@ -53,7 +54,10 @@ struct RomWindowApp {
         const auto launch_filters = manifest.activity_components.front().intent_filters;
         for (auto& component : manifest.activity_components) {
             component.intent_filters.clear();
-            if (component.name == name) component.intent_filters = launch_filters;
+            if (component.name == name) {
+                component.intent_filters = launch_filters;
+                if (entry_orientation != -1) component.screen_orientation = entry_orientation;
+            }
         }
         manifest.launcher_activity = name;
         const auto dex = loader::ReadApkEntry(context->apk_bytes, context->archive, "classes.dex");
@@ -72,8 +76,8 @@ struct RomWindowApp {
             request.dex_bytes.push_back(std::to_integer<std::uint8_t>(byte));
         request.boot_dex_files = BootClasspathDexFiles(context->boot_classpath);
         request.filesystem = &filesystem;
-        request.surface_width = 320;
-        request.surface_height = 400;
+        request.surface_width = width;
+        request.surface_height = height;
         request.platform.android_id = "0123456789abcdef";
         request.ledger = &ledger;
         request.logger = &logger;
@@ -134,6 +138,23 @@ struct RomWindowApp {
         const auto field = linker.FindFieldRecursive(type, name, "I");
         REQUIRE(field);
         return static_cast<int>(linker.Class(type).static_storage[linker.Field(*field).slot]);
+    }
+
+    void Command(int orientation, int watcher_command = 0) {
+        auto& vm = app->DexVm().Vm();
+        {
+            const dexvm::VmExecutionLockScope lock(vm.ExecutionLock());
+            const auto type = vm.Linker().ResolveDescriptor("Lorg/ogplay/fixture/window/ConfigActivity;");
+            for (const auto& [name, value] :
+                 {std::pair{"nextOrientation", orientation}, std::pair{"watcherCommand", watcher_command}}) {
+                const auto field = vm.Linker().FindFieldRecursive(type, name, "I");
+                REQUIRE(field);
+                vm.Linker().MutableClass(type).static_storage[vm.Linker().Field(*field).slot] =
+                    static_cast<std::uint32_t>(value);
+            }
+        }
+        Click(100, 100);
+        Step(3);
     }
 
     std::uint64_t Windows() {
@@ -409,6 +430,83 @@ TEST_CASE("P3 handled orientation dispatches configuration and relayout without 
     CHECK(fixture.image->width == 400);
     CHECK(fixture.Pixel(399, 319) == std::array{32, 160, 64, 255});
     CHECK(fixture.Windows() == 1);
+}
+
+TEST_CASE("P3 orientation rotation starts from a fixed portrait-natural phone model") {
+    for (const int orientation : {0, 1}) {
+        INFO("Manifest orientation=" << orientation);
+        RomWindowApp fixture("ConfigActivity", false, true, orientation, orientation == 0 ? 400 : 320,
+                             orientation == 0 ? 320 : 400);
+        CHECK(fixture.Read("ConfigActivity", "initialDisplayRotation") == (orientation == 0 ? 1 : 0));
+        CHECK(fixture.Read("ConfigActivity", "initialWindowRotation") == (orientation == 0 ? 1 : 0));
+        fixture.Step(2);
+        CHECK(fixture.Read("ConfigActivity", "notifications") == 0);
+    }
+    // Other requests preserve the logical shape, including a square display.
+    for (const int orientation : {-1, 2, 4, 5, 10, 3, 13, 14}) {
+        CHECK(GuestDisplayRotation(400, 320, orientation) == 1);
+        CHECK(GuestDisplayRotation(320, 400, orientation) == 0);
+        CHECK(GuestDisplayRotation(320, 320, orientation) == 0);
+    }
+    for (const auto& [orientation, rotation] :
+         {std::pair{0, 1}, {6, 1}, {11, 1}, {8, 3}, {1, 0}, {7, 0}, {12, 0}, {9, 2}})
+        CHECK(GuestDisplayRotation(320, 320, orientation) == rotation);
+}
+
+TEST_CASE("P3 orientation rotation watchers see display updates before configuration changes") {
+    RomWindowApp fixture("HandledConfigActivity", false, true, 0, 400, 320);
+    fixture.Step(2);
+    fixture.Command(0, 1);
+    CHECK(fixture.Read("ConfigActivity", "watchRotation") == 1);
+    CHECK(fixture.Read("ConfigActivity", "notifications") == 0);
+    fixture.Command(0, 4);  // Collect on the guest main thread while only the session holds the watcher.
+    fixture.Command(1);
+    CHECK(fixture.Read("ConfigActivity", "notifications") == 1);
+    CHECK(fixture.Read("ConfigActivity", "notifiedRotation") == 0);
+    CHECK(fixture.Read("ConfigActivity", "callbackDisplayRotation") == 0);
+    CHECK(fixture.Read("ConfigActivity", "callbackChanges") == 0);
+    CHECK(fixture.Read("ConfigActivity", "callbackCreates") == 1);
+    CHECK(fixture.Read("ConfigActivity", "displayRotation") == 0);
+    CHECK(fixture.Read("ConfigActivity", "windowRotation") == 0);
+    CHECK(fixture.Read("ConfigActivity", "changes") == 1);
+    CHECK(fixture.Read("ConfigActivity", "creates") == 1);
+    CHECK(fixture.Read("ConfigActivity", "width") == 320);
+    CHECK(fixture.Read("ConfigActivity", "height") == 400);
+    CHECK(fixture.Read("ConfigActivity", "metricWidth") == 320);
+    CHECK(fixture.Read("ConfigActivity", "orientation") == 1);
+    fixture.Command(1);
+    CHECK(fixture.Read("ConfigActivity", "notifications") == 1);
+}
+
+TEST_CASE("P3 orientation 180 degree flips only invalidate display and notify registered binders") {
+    RomWindowApp fixture("ConfigActivity", false, true, 0, 400, 320);
+    fixture.Step(2);
+    fixture.Command(0, 1);
+    fixture.Command(8);
+    fixture.Command(8, 3);
+    CHECK(fixture.Read("ConfigActivity", "notifications") == 1);
+    CHECK(fixture.Read("ConfigActivity", "notifiedRotation") == 3);
+    CHECK(fixture.Read("ConfigActivity", "callbackDisplayRotation") == 3);
+    CHECK(fixture.Read("ConfigActivity", "displayRotation") == 3);
+    CHECK(fixture.Read("ConfigActivity", "windowRotation") == 3);
+    CHECK(fixture.Read("ConfigActivity", "changes") == 0);
+    CHECK(fixture.Read("ConfigActivity", "creates") == 1);
+    CHECK(fixture.Read("ConfigActivity", "order") == 0);
+    CHECK(fixture.Read("ConfigActivity", "width") == 400);
+    CHECK(fixture.Read("ConfigActivity", "height") == 320);
+    CHECK(fixture.Read("ConfigActivity", "metricWidth") == 400);
+    CHECK(fixture.Windows() == 1);
+    fixture.Command(8);
+    CHECK(fixture.Read("ConfigActivity", "notifications") == 1);
+    fixture.Command(8, 1);  // AOSP allows duplicate registrations.
+    CHECK(fixture.Read("ConfigActivity", "watchRotation") == 3);
+    fixture.Command(0);
+    CHECK(fixture.Read("ConfigActivity", "notifications") == 3);
+    fixture.Command(0, 2);
+    fixture.Command(8);
+    CHECK(fixture.Read("ConfigActivity", "notifications") == 3);
+    fixture.Command(8, 3);  // Read the cached Display again after unregistering.
+    CHECK(fixture.Read("ConfigActivity", "displayRotation") == 3);
 }
 
 TEST_CASE("P3 continuous EGL producer completes one swap per Clock advance") {

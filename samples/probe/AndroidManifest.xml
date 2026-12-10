@@ -25,6 +25,8 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity android:name=".MotionActivity" android:exported="false" android:screenOrientation="portrait"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
         <activity android:name=".CallbackActivity" android:exported="false" />
         <activity android:name=".GlProbeActivity" android:exported="false" />
         <service android:name=".RemoteProbeService" android:process=":probe_remote" android:exported="false" />

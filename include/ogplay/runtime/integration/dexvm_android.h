@@ -151,7 +151,9 @@ AssembleAndroidContext(std::vector<BootClasspathJar> boot_classpath);
 [[nodiscard]] std::vector<std::vector<std::uint8_t>> ApplicationSecondaryDexFiles(std::span<const std::byte> bytes,
                                                                                   const loader::ApkArchive& archive);
 
-// First boot jar, in classpath order, that contains the entry.
+// Surface.ROTATION_* for the fixed portrait-natural guest phone.
+[[nodiscard]] int GuestDisplayRotation(std::uint32_t width, std::uint32_t height, int orientation);
+
 struct SimulatedDeviceState final {
     // ro.product.* / ro.build.* identity from the selected device preset. Empty
     // fields are not published, so Build reads them as "unknown".
@@ -164,6 +166,17 @@ struct SimulatedDeviceState final {
 
         bool operator==(const BuildIdentity&) const = default;
     } build_identity;
+
+    // Fixed portrait-natural phone, independent of the host display. VM lock protected.
+    struct Display final {
+        int rotation{};  // Surface.ROTATION_*
+
+        struct Watcher {
+            dexvm::VmObjectRef binder, callback;
+        };
+
+        std::vector<Watcher> watchers;
+    } display;
 
     struct Location final {
         struct Provider final {
@@ -932,6 +945,8 @@ struct DexVmAndroidContext final {
     std::atomic<bool> host_ime_visible{};
     std::atomic<bool> activities_stopped_for_shutdown{};
     std::atomic<int> requested_activity_orientation{-1};
+    // Sensor input reads without taking the VM lock while AndroidModule is locked.
+    std::atomic<int> display_rotation_for_input{};
 
     struct MessageQueueState final {
         std::uint64_t context_token{};

@@ -721,7 +721,7 @@ note = "M4 提供受检 1..4x 布局和确定性 RGBA8 box resolve，覆盖溢�
 [runtime.android_boundary_hle]
 status = "partial"
 test = "tests/runtime/guest_looper_tests.cpp; tests/runtime/boundary/integration/android_boundary_hle_tests.cpp; tests/runtime/boundary/integration/android_boundary_liblog_tests.cpp; tests/runtime/boundary/integration/android_egl_lifecycle_tests.cpp; tests/runtime/boundary/integration/android_boundary_libc_libdl_tests.cpp; tests/runtime/boundary/integration/android_boundary_opensles_tests.cpp; tests/runtime/boundary/integration/android_gles2_shaders_tests.cpp; tests/runtime/boundary/integration/android_gles1_exports_tests.cpp; tests/runtime/boundary/integration/android_gles_shared_resources_tests.cpp; tests/runtime/boundary/integration/android_gles1_state_tests.cpp; tests/runtime/boundary/integration/android_gles1_rendering_tests.cpp; tests/runtime/boundary/integration/android_boundary_looper_tests.cpp; tests/runtime/boundary/integration/android_egl_sharing_tests.cpp; tests/runtime/boundary/integration/android_frame_presentation_tests.cpp; tests/runtime/boundary/integration/android_native_activity_io_tests.cpp; tests/runtime/boundary/integration/android_gles_texture_formats_tests.cpp; tests/runtime/boundary/integration/android_boundary_sensor_tests.cpp#APS-11; tests/runtime/boundary/integration/android_native_activity_io_tests.cpp#APS-11"
-note = "libandroid 覆盖 API19 NDK 公开导出。配置复用资源核心，Asset 支持 A32 off64_t，NativeActivity 命令按序在所属 Java Looper 派发，窗口 CPU 绘制与 EGL 互斥。OBB 尾部经有界 VFS 读取，挂载/卸载为记账桩。NDK 与 Java 共用传感器目录和数据源，非 pipe fd 与真实传感器待支持。"
+note = "libandroid 覆盖 API19 NDK 公开导出。配置复用资源核心，Asset 支持 A32 off64_t，NativeActivity 命令按序在所属 Java Looper 派发，窗口 CPU 绘制与 EGL 互斥。OBB 尾部经有界 VFS 读取，挂载/卸载为记账桩。NDK 与 Java 共用传感器目录和数据源，Android 宿主运动输入经旋转换算进入共用队列，AVD 已验、真机待验；非 pipe fd 待支持。"
 
 [runtime.native_activity_session]
 status = "partial"
@@ -2060,8 +2060,8 @@ note = "API19 Bionic tzdata 2014a 原版归档经来源/哈希/TZif 校验进入
 
 [dexvm.motion_sensors]
 status = "partial"
-test = "tools/bootdex/build_bootdex.py check; tools.android_payload_current; tests/dexvm/android_context_services_tests.cpp#DVM-220; tests/dexvm/android_context_services_tests.cpp#DVM-136; tests/runtime/jni_bridge_framework_tests.cpp#JNI framework services; tests/runtime/boundary/integration/android_boundary_sensor_tests.cpp"
-note = "ROM SystemSensorManager 与 NDK ASensorManager 共用会话注入的目录和数据源。桌面发布固定姿态的运动设备，经统一 Clock 采样、VFS pipe 与 Looper 投递；LegacySensorManager 查询固定 ROTATION_0。手机真实数据源待接入。"
+test = "tools/bootdex/build_bootdex.py check; tools.android_payload_current; tests/dexvm/android_context_services_tests.cpp#DVM-220; tests/dexvm/android_context_services_tests.cpp#DVM-136; tests/runtime/jni_bridge_framework_tests.cpp#JNI framework services; tests/runtime/boundary/integration/android_boundary_sensor_tests.cpp; tests/runtime/rom_window_integration_tests.cpp#P3 orientation; tests/runtime/boundary/integration/android_motion_transform_tests.cpp"
+note = "Java/NDK 共用固定运动设备目录和 Clock 调度器。桌面保持平放朝北，Android 从 SDL 宿主快照取真实输入，按 Rh−Rg 换算到固定竖屏自然方向的 guest，旧方向类型由旋转矢量推导。缺失类型退回静态并记账；按订阅/前后台启停。AVD 已验，真机待验。"
 
 [runtime.asset_manager]
 status = "partial"

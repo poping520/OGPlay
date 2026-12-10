@@ -7,6 +7,16 @@
 
 ## 公共 API
 
+- `MotionSensors`：Android 专用的运动输入快照，目录选择不改变 guest 设备目录；桌面平台不创建或初始化宿主传感器。
+  `SetNeeded` 只写原子需要标志，`Snapshot` 只复制 mutex 保护的值，不调用 SDL；SDL 拥有线程的 `Pump`
+  查询当前相对自然方向的旋转角，并在有 guest 订阅且前台时打开传感器，零订阅或后台时关闭；恢复时重新等待首样本。
+  SDL Android 传感器线程约 60 Hz 写入快照；事件过滤器消费并丢弃 SENSOR_UPDATE，禁止它们进入前端事件队列。
+  保留 SDL 该事件产生以辨认真实首样本（全零亦有效），不使用尚无样本时全零的 SDL_GetSensorData 缓存判定就绪。
+  Open/Close、子系统生命周期和过滤器安装/撤销均在 SDL 拥有线程，过滤器不调用 SDL、不进入 guest。
+  Android 关闭 SDL 默认的 block-on-pause，由既有前端生命周期暂停 guest/Clock 并关闭传感器，避免 PollEvent 等到恢复才交付后台通知。
+  同类型优先 NDK 非唤醒默认传感器，只有唤醒版本时再选它；SDL 与 NDK 按同一原始目录顺序对应，不修改 SDL。
+  加速度/磁场/陀螺/重力/线性加速度/旋转矢量发布宿主自然坐标中的最新值及 available/ready；宿主旧方向类型不打开。
+
 - `FileLock::TryAcquire`：不阻塞的 OS 文件锁，默认排他，`FileLockMode::shared` 可与其他共享持有者并存；冲突返回空，IO 错误抛出；句柄不继承，析构/进程退出释放，锁文件不得在竞争期间删除。Windows 使用 LockFileEx，POSIX 使用 flock。
 
 - `ReplaceHostFileAtomic`：提交已关闭的同目录临时文件，以原子名字替换保留旧读取对象；

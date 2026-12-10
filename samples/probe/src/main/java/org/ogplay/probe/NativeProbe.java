@@ -30,5 +30,8 @@ final class NativeProbe {
     static native long[] looper();
     static native long[] openSl();
     static native long[] sensor();
+    static native void motionOpen();
+    static native float[] motionRead();
+    static native void motionClose();
     static native void abortProcess();
 }

@@ -11,3 +11,5 @@ python3 tools/conformance/probe_tests.py selftest
 ```
 
 签名 APK 在 `samples/probe/out/ogplay-probe.apk`。runner 会打印汇总 `report.json` 路径。同目录的 `summary.md` 有通过率、首个异常或观测差异、关联 ledger 和启动结局。参数、差分、基线和续跑判读见 [Probe 操作手册](../../docs/playbook/PROBE.md)。
+
+“传感器实时”页显示 Java/NDK 加速度、重力、旋转矢量和方向值，以及两种换轴写法的小球；可切换 Activity 请求方向、停用订阅并通过 OGMotion 日志核对运动输入。旧游戏写死的横屏换轴在 reverseLandscape（270°）会与规范写法反向，页面忠实展示并注明这一差异。

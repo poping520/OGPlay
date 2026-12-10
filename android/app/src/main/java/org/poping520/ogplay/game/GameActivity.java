@@ -9,10 +9,13 @@ import android.content.IntentFilter;
 import android.content.res.Configuration;
 import android.os.Build;
 import android.os.Bundle;
+import android.hardware.Sensor;
+import android.hardware.display.DisplayManager;
 
 import org.poping520.ogplay.runtime.RuntimeData;
 
 import org.libsdl.app.SDLActivity;
+import org.libsdl.app.SDLSurface;
 
 /** Runs one game in the :game process; the native runtime starts from SDL_main. */
 public final class GameActivity extends SDLActivity {
@@ -62,7 +65,31 @@ public final class GameActivity extends SDLActivity {
             registerReceiver(quitReceiver, filter);
         }
         quitRegistered = true;
+        displays = (DisplayManager) getSystemService(DISPLAY_SERVICE);
+        displays.registerDisplayListener(displayListener, null);
     }
+
+    // SDL's default surface keeps an accelerometer listener just to notice display rotation.
+    // Motion input is demand-driven instead; DisplayListener covers rotations without sensor power.
+    @Override protected SDLSurface createSDLSurface(Context context) {
+        return new SDLSurface(context) {
+            @Override protected void enableSensor(int type, boolean enabled) {
+                if (type != Sensor.TYPE_ACCELEROMETER || !enabled) super.enableSensor(type, enabled);
+            }
+        };
+    }
+    private DisplayManager displays;
+    private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
+        public void onDisplayAdded(int id) {}
+        public void onDisplayRemoved(int id) {}
+        public void onDisplayChanged(int id) {
+            int rotation = SDLActivity.getCurrentRotation();
+            if (rotation != mCurrentRotation) {
+                mCurrentRotation = rotation;
+                SDLActivity.onNativeRotationChanged(rotation);
+            }
+        }
+    };
 
     private boolean quitRegistered;
 
@@ -153,6 +180,7 @@ public final class GameActivity extends SDLActivity {
 
     @Override
     protected void onDestroy() {
+        if (displays != null) displays.unregisterDisplayListener(displayListener);
         HostWebContent.closeAll();
         if (quitRegistered) unregisterReceiver(quitReceiver);
         super.onDestroy();

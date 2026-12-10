@@ -227,9 +227,16 @@ void AddWindowManagerMethods(dx::IntrinsicClassBuilder& builder, const Context& 
             return V::Int(DeviceDensityDpi(context));
         });
     builder.VirtualMethod("hasNavigationBar", "()Z", [](dx::IntrinsicContext&) { return V::Int(0); });
-    builder.VirtualMethod("getRotation", "()I", [](dx::IntrinsicContext&) { return V::Int(0); });
-    builder.VirtualMethod("removeRotationWatcher", "(Landroid/view/IRotationWatcher;)V",
-                          [](dx::IntrinsicContext&) { return V::Void(); });
+    builder.VirtualMethod("getRotation", "()I",
+                          [context](dx::IntrinsicContext&) { return V::Int(context->device_state.display.rotation); });
+    builder.VirtualMethod(
+        "removeRotationWatcher", "(Landroid/view/IRotationWatcher;)V", [context](dx::IntrinsicContext& call) {
+            const auto watcher = dx::IntrinsicCall(call).NonNullRef(0, "rotation watcher");
+            const auto binder = CallAndroidMethod(call.vm, watcher, "asBinder", "()Landroid/os/IBinder;").ref;
+            std::erase_if(context->device_state.display.watchers,
+                          [binder](const auto& entry) { return entry.binder == binder; });
+            return V::Void();
+        });
     builder.VirtualMethod("setInTouchMode", "(Z)V", [context](dx::IntrinsicContext& c) {
         RomWindows(context).system.SetInTouchMode(c.arguments[0].AsInt() != 0);
         return V::Void();

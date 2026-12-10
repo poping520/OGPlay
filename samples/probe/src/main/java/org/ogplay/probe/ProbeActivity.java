@@ -219,6 +219,9 @@ public final class ProbeActivity extends Activity {
             if (interrupted == null) action(R.string.run_failed, ready && !active && results.length() > 0, new Runnable() {
                 public void run() { beginAgain("failed"); }
             });
+            action(R.string.motion_live, true, new Runnable() {
+                public void run() { startActivity(new Intent(ProbeActivity.this, MotionActivity.class)); }
+            });
             action(R.string.device_info, true, new Runnable() {
                 public void run() { devices = true; devicePage.refresh(); render(); }
             });

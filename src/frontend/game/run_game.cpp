@@ -1,3 +1,4 @@
+#include "ogplay/hal/motion_sensors.h"
 #include "run_game.h"
 #include "run_game_vfs.h"
 #include <algorithm>
@@ -73,6 +74,10 @@ std::string PathUtf8(const std::filesystem::path& path) {
 constexpr hal::AudioStreamConfig kDesktopAudioOutputSpec{48000U, 2U, hal::AudioSampleFormat::signed_16_le};
 
 constexpr base::RateLimitPolicy kUnrestrictedLog{.mode = base::RateLimitMode::none};
+
+// About 20 background wakeups per second, with at most 50 ms of polling delay
+// for foreground notifications, MCP requests and quit broadcasts.
+constexpr std::uint64_t kBackgroundIdleWaitNs = 50'000'000;
 
 std::vector<std::byte> ReadBytes(const std::filesystem::path& path) {
     std::ifstream input(path, std::ios::binary | std::ios::ate);
@@ -455,6 +460,9 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
     {
         const auto payload_root = bundled_data.root / bionic.data_directory;
         auto system_font_source = MountApi19SystemPayload(filesystem, payload_root);
+#ifdef __ANDROID__
+        auto motion_sensors = hal::CreateMotionSensors(logger);
+#endif
         std::shared_ptr<runtime::DexVmAndroidContext> dex_context;
         {
             dex_context = runtime::AssembleAndroidContext(runtime::ReadBootClasspath(payload_root / "framework"));
@@ -465,11 +473,37 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
             dex_context->native_output_buffer_frames = session::AudioOutputPump::kChunkFrames;
             dex_context->native_output_target_queued_frames = session::AudioOutputPump::kTargetQueuedFrames;
             dex_context->sensor_directory = runtime::StaticAndroidSensorDirectory();
-            dex_context->sensor_source = runtime::MakeStaticAndroidSensorSource(
-                dex_context->sensor_directory, [ctx = std::weak_ptr(dex_context)] {
-                    const auto context = ctx.lock();
-                    return context ? context->uptime_nanos.load() : std::int64_t{0};
-                });
+            const auto sensor_clock = [ctx = std::weak_ptr(dex_context)] {
+                const auto context = ctx.lock();
+                return context ? context->uptime_nanos.load() : std::int64_t{0};
+            };
+#ifdef __ANDROID__
+            runtime::AndroidMotionInput motion_input;
+            motion_input.snapshot = [motion_sensors] {
+                const auto host = motion_sensors->Snapshot();
+                runtime::AndroidMotionSnapshot snapshot;
+                snapshot.rotation = host.rotation;
+                for (std::size_t i = 0; i < snapshot.samples.size(); ++i) {
+                    snapshot.samples[i] = {host.samples[i].available, host.samples[i].ready, host.samples[i].values};
+                }
+                return snapshot;
+            };
+            motion_input.guest_rotation = [ctx = std::weak_ptr(dex_context)] {
+                const auto context = ctx.lock();
+                return context ? context->display_rotation_for_input.load() : 0;
+            };
+            motion_input.set_needed = [motion_sensors](bool needed) { motion_sensors->SetNeeded(needed); };
+            motion_input.missing_type = [&dexvm_ledger, &logger](int type) {
+                dexvm_ledger.RecordUnimplemented("dexvm.motion_sensors.host_type_" + std::to_string(type), 0);
+                logger.Write(base::LogLevel::warn, "frontend.motion_sensors", "host sensor absent; using static pose",
+                             {}, {{"type", static_cast<std::int64_t>(type)}});
+            };
+            dex_context->sensor_source = runtime::MakeLiveAndroidSensorSource(dex_context->sensor_directory,
+                                                                              sensor_clock, std::move(motion_input));
+#else
+            dex_context->sensor_source =
+                runtime::MakeStaticAndroidSensorSource(dex_context->sensor_directory, sensor_clock);
+#endif
             dex_context->framework_resource_apk = payload_root / "framework/framework-res.apk";
             dex_context->apk_bytes = std::move(apk_bytes);
             dex_context->archive = archive;
@@ -1008,6 +1042,9 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                     logger.Write(base::LogLevel::warn, "frontend.run_apk", "SDL orientation request failed");
             }
             bool close_answered = false;
+#ifdef __ANDROID__
+            motion_sensors->Pump(!host_background);
+#endif
             const auto events = window->PollEvents();
             for (std::size_t index = 0; index < events.size(); ++index) {
                 const auto& event = events[index];
@@ -1032,6 +1069,9 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                     if (!failure) driver.cancel_input();
                     if (event.type == Type::app_background) {
                         host_background = true;
+#ifdef __ANDROID__
+                        motion_sensors->Pump(false);
+#endif
                         if (!failure && mcp_lifecycle == agent::McpLifecycleState::running) {
                             static_cast<void>(driver.suspend());
                             if (audio_pump) audio_pump->SetSuspended(true);
@@ -1042,6 +1082,9 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                     }
                 } else if (event.type == Type::app_foreground) {
                     host_background = false;
+#ifdef __ANDROID__
+                    motion_sensors->Pump(true);
+#endif
                     if (!failure && host_suspended_session) {
                         static_cast<void>(driver.resume());
                         if (audio_pump) audio_pump->SetSuspended(false);
@@ -1154,7 +1197,7 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                         static_cast<void>(present_latest());
                         publish_session();
                     }
-                    hal::WaitHostEvents(1'000'000);
+                    hal::WaitHostEvents(host_background ? kBackgroundIdleWaitNs : 1'000'000);
                     continue;
                 }
                 if (frame_period_ns != 0U) {

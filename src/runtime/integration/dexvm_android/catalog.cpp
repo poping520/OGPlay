@@ -159,8 +159,27 @@ dexvm::CoreIntrinsicServices AndroidCoreIntrinsicServices(const std::shared_ptr<
     return services;
 }
 
+int GuestDisplayRotation(std::uint32_t width, std::uint32_t height, int orientation) {
+    // API19 PhoneWindowManager, portrait natural orientation and
+    // config_reverseDefaultRotation=false; no sensor-driven flips yet.
+    switch (orientation) {
+    case 1:
+    case 7:
+    case 12: return 0;
+    case 9: return 2;
+    case 0:
+    case 6:
+    case 11: return 1;
+    case 8: return 3;
+    default: return width > height ? 1 : 0;
+    }
+}
+
 std::vector<dexvm::IntrinsicClassDecl> AndroidIntrinsicCatalog(const std::shared_ptr<DexVmAndroidContext>& context) {
     using namespace android_intrinsics;
+    context->device_state.display.rotation = GuestDisplayRotation(context->surface_width, context->surface_height,
+                                                                  context->requested_activity_orientation.load());
+    context->display_rotation_for_input.store(context->device_state.display.rotation);
     DebugMemoryInfoFields memory_fields;
     auto debug_memory_info = Declare_android_os_Debug_MemoryInfo_Fields(context, memory_fields);
     auto debug = Declare_android_os_Debug_Natives(context, memory_fields);

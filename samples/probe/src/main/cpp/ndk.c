@@ -177,3 +177,52 @@ destroy:
     jlong result[] = {stage, status, queued, atomic_load(&consumed)};
     return probe_longs(env, result, COUNT(result));
 }
+
+// Interactive page owns one queue on its UI thread, independent of the sensor probe ID.
+static ASensorManager* motion_manager;
+static ASensorEventQueue* motion_queue;
+static const ASensor* motion_accel;
+static float motion_latest[4];
+
+JNIEXPORT void JNICALL Java_org_ogplay_probe_NativeProbe_motionOpen(JNIEnv* env, jclass type) {
+    (void)env;
+    (void)type;
+    if (motion_queue != NULL) return;
+    motion_manager = ASensorManager_getInstance();
+    motion_accel = ASensorManager_getDefaultSensor(motion_manager, ASENSOR_TYPE_ACCELEROMETER);
+    ALooper* looper = ALooper_forThread();
+    if (looper == NULL) looper = ALooper_prepare(ALOOPER_PREPARE_ALLOW_NON_CALLBACKS);
+    if (motion_accel == NULL || looper == NULL) return;
+    motion_queue = ASensorManager_createEventQueue(motion_manager, looper, 42, NULL, NULL);
+    if (motion_queue != NULL) {
+        ASensorEventQueue_enableSensor(motion_queue, motion_accel);
+        ASensorEventQueue_setEventRate(motion_queue, motion_accel, 20000);
+    }
+    for (int i = 0; i < 4; ++i)
+        motion_latest[i] = 0;
+}
+
+JNIEXPORT jfloatArray JNICALL Java_org_ogplay_probe_NativeProbe_motionRead(JNIEnv* env, jclass type) {
+    (void)type;
+    ASensorEvent event;
+    // Bound the work per UI refresh even on a slow guest.
+    for (int i = 0; motion_queue != NULL && i < 256; ++i) {
+        if (ASensorEventQueue_getEvents(motion_queue, &event, 1) <= 0) break;
+        if (event.type != ASENSOR_TYPE_ACCELEROMETER) continue;
+        for (int axis = 0; axis < 3; ++axis)
+            motion_latest[axis] = event.data[axis];
+        motion_latest[3] = 1;
+    }
+    jfloatArray result = (*env)->NewFloatArray(env, 4);
+    if (result != NULL) (*env)->SetFloatArrayRegion(env, result, 0, 4, motion_latest);
+    return result;
+}
+
+JNIEXPORT void JNICALL Java_org_ogplay_probe_NativeProbe_motionClose(JNIEnv* env, jclass type) {
+    (void)env;
+    (void)type;
+    if (motion_queue == NULL) return;
+    ASensorEventQueue_disableSensor(motion_queue, motion_accel);
+    ASensorManager_destroyEventQueue(motion_manager, motion_queue);
+    motion_queue = NULL;
+}

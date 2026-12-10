@@ -206,7 +206,7 @@ calling identity 固定为进程 UID/PID，StrictMode mask 按执行上下文隔
 | UserManager | 本地 IUserManager 建模单一 owner（ID 和 serial 为 0）、无访客、全局用户限制或限制 PIN。当前应用的限制经本地 PMS 校验身份后可在会话内读写独立 Bundle 副本。普通 APK 的管理操作经 AMS 权限检查拒绝。无持久化。 |
 | DropBox | 本地 IDropBoxManagerService 经 ROM Global Settings 读取标签开关，拒绝空条目，接受启用标签的条目并交由调用方关闭。条目不保存、不广播，普通 APK 的读取经 AMS 权限检查拒绝。 |
 | WifiLock/MulticastLock | ROM WifiManager 计数、held 和每 manager 50 锁上限；本地 IWifiManager 校验锁模式及 WAKE_LOCK/CHANGE_WIFI_MULTICAST_STATE 权限，不改变连接、网卡或组播。 |
-| Sensor/Telephony/Keyguard | ROM SystemSensorManager 与 NDK 共用会话注入的不可变设备目录和可替换数据源，独立订阅经同一 Looper fd 路径投递。桌面数据源发布静止朝北的运动传感器，手机端可替换数据源。LegacySensorManager 经 IWindowManager 查询固定 ROTATION_0；Keyguard 查询沿进程 provider，缺席表示桌面无锁屏。ITelephony 报告 PHONE_TYPE_GSM，SIM 为 ABSENT，运营商为空，无订阅时 subscriberId=null；身份经 IPhoneSubInfo 与 SystemProperties 读取。ITelephonyRegistry 按掩码推送当前状态，注销时释放回调。 |
+| Sensor/Telephony/Keyguard | ROM SystemSensorManager 与 NDK 共用会话注入的不可变设备目录和可替换数据源，独立订阅经同一 Looper fd 路径投递。桌面数据源发布静止朝北的运动传感器；Android 宿主用真实运动输入，按宿主当前方向与 guest 旋转角换算。LegacySensorManager 经 IWindowManager 查询当前旋转角并接收 rotation watcher 通知；Keyguard 查询沿进程 provider，缺席表示桌面无锁屏。ITelephony 报告 PHONE_TYPE_GSM，SIM 为 ABSENT，运营商为空，无订阅时 subscriberId=null；身份经 IPhoneSubInfo 与 SystemProperties 读取。ITelephonyRegistry 按掩码推送当前状态，注销时释放回调。 |
 | AccountManager | 本地 IAccountManager 表示零账户、零 authenticator。查询保留 API19 权限检查并返回空数组，令牌失效为空操作。空 feature 查询通过 onResult 返回空数组，需 authenticator 的会话以 onError 报 bind failure。账户权限变更、跨用户与共享账户写入受限。 |
 | Google Play 环境 | `google_play` 默认开启，模拟商店与 Play 服务工作正常、用户对每次购买和登录都选择取消的设备。`android_google_play.cpp` 集中拥有包事实、组件声明与本地 Binder 工厂；PMS 查询及 AMS 绑定共用声明。三个服务分别持有共享 Binder/连接，支持纯 action（包名为空或 vending）及显式组件绑定；BIND_AUTO_CREATE、支持 flags、重复连接合并、禁止跨组件复用、最后解绑释放及 session GC/关闭清理共用一条路由。LVL 经主 Looper 异步回传会话注入的响应码（`play_license_response`，默认 NOT_LICENSED 1，可选 LICENSED 0 或 ERROR_CONTACTING_SERVER 257）：0/1 按 SDK `ResponseData` 格式回传 `code|nonce|packageName|versionCode|userId|timestamp`（nonce 与包名取自请求，versionCode 取当前 APK，时间取统一 Clock，LICENSED 另带 VT/GT/GR extras），签名为 344 字符 Base64 的 256 字节伪随机值，必然验签失败，标准 SDK 一律 dontAllow(NOT_LICENSED)；257 两个字段为空串，客户端交由 RETRY 策略决定访问；IAB v3 仅事务 1–5：isBillingSupported 得 0；getPurchases 得 0 及空 ITEM_ID/PURCHASE_DATA/SIGNATURE 列表；getSkuDetails 得 0 及空 DETAILS_LIST；getBuyIntent 得 0 及商店所有的 BUY_INTENT；consumePurchase 得 ITEM_NOT_OWNED 8。包名不符或类型非 inapp/subs 得 DEVELOPER_ERROR 5，API 非 3 得 3。v2 仅 sendBillingRequest：CHECK_BILLING_SUPPORTED 得 0；其他已知请求同步得 0 与递增 REQUEST_ID，并向本应用广播 `com.android.vending.billing.RESPONSE_CODE`（REQUEST_PURCHASE 另附 PURCHASE_INTENT，其响应码在购买界面取消时广播 USER_CANCELED 1，其余请求立即广播 0）。会话 `play_billing_available=false`（CLI `--play-billing unavailable`）恢复为一律同步回传计费不可用 3、只含 RESPONSE_CODE、不发广播。从不授予购买、不伪造签名。其他事务交 Binder.onTransact，v3 新增事务不实现。 |
 | AudioSystem/AudioManager | AudioSystem 发布内置扬声器和未静音麦克风。主输出采样率和缓冲帧数取会话 PCM 输出配置。AudioSystem 的设备、路由、音量、静音和低内存策略 setter 返回错误并逐方法记账。setParameters 接受参数并按键限流告警，getParameters 返回空串。输出延迟根据 PCM 缓冲与目标排队帧数计算，输出参数缺席时返回 -1。IAudioService 用同一份别名流索引、按 token 计数的静音和铃声模式派生线性混音增益。音频模式和强制路由状态只在进程内维护。媒体键经本地 PendingIntent 投递给栈顶接收器，RCC 仅登记。oneway 方法不向调用方抛 Java 异常。显示端及不支持的系统专用操作记账，系统 UI 音效播放走 UI 降级。 |
@@ -222,6 +222,17 @@ calling identity 固定为进程 UID/PID，StrictMode mask 按执行上下文隔
 在该状态下推出。本地服务实现的每个 AIDL 方法都必须有声明：如实实现，或审定后显式拒绝并记账，
 不得留下未绑定的抽象方法。不接入宿主真实服务（定位、电源、电话等），确有需要时先与用户确认；
 连接性服务按同一状态回答（见上表 Connectivity/Wifi），不读宿主网卡与网络状态。
+
+用户已同意：guest 自然方向固定为竖屏手机，不随宿主变化，无设置项或 CLI 参数。
+旋转角由当前逻辑画面形状和栈顶 Activity 请求方向推导，取 API19 PhoneWindowManager 的
+竖屏自然方向映射（config_reverseDefaultRotation=false）：portrait/sensorPortrait/userPortrait 为 0，
+reversePortrait 为 180，landscape/sensorLandscape/userLandscape 为 90，reverseLandscape 为 270；
+其他请求按形状取竖屏或正方形 0、横屏 90。guest 旋转角不随宿主物理翻转，宿主方向锁定
+仍按画面形状允许两个方向，这是用户同意的有意设计；运动输入以 Rh−Rg 坐标换算保证与画面一致。
+旋转角更新同时发布 `display_rotation_for_input` 原子镜像，持 AndroidModule 锁的数据源只读镜像，禁止取 VM 锁。旋转角及 watcher 登记归
+`device_state.display` 会话状态，登记的 Binder 与回调由会话根保活，按 Binder 身份注销所有匹配项。
+启动时按入口 Activity 方向和逻辑尺寸初始化，首次 resume 前查询即有效；不改变逻辑尺寸选择、
+smallestScreenWidthDp 或 screenLayout，也不读取宿主自然方向。
 
 定位设备具有 gps、network 和 passive。Secure 的 provider 允许列表为空，定位模式由 gps/network
 的设置推导为 OFF，mock 关闭。LMS 的始终启用规则使 passive 可用，Secure 的允许列表查询仍返回
@@ -345,6 +356,10 @@ ROM 自己测量、定位和绘制 View。PopupWindow 的锚点与 gravity 是 W
 系统 inset 为零，窗口动画缩放为零。多显示、系统装饰和非单位窗口矩阵超出支持范围。
 显示宽高变化先取消当前触摸捕获，再更新 WMS 几何并经 IWindow.resized 请求 ROM relayout。
 DisplayManager 的本地回调失效缓存后，资源管理器读取新尺寸；新帧尺寸更新前端触摸映射。
+IWindowManager.getRotation/watchRotation 返回值与 DisplayInfo.rotation 共用会话旋转角。
+旋转时先发布显示信息并发 onDisplayEvent(0, 2)，再按 API19 逆登记顺序通知 rotation watcher，
+最后在尺寸变化时派发 Configuration。180° 翻转只更新旋转角、失效显示缓存并通知 watcher，
+不改 Configuration、不 resize 或重建 Activity；角度与尺寸均不变时不重复发事件。
 重建窗口沿已有 remove/add 与 Surface 退役路径，EGL backing 随 ROM Surface 生命周期重建。
 带 RELAYOUT_DEFER_SURFACE_DESTROY 的隐藏保留旧 Surface 有效性，ROM 完成 surfaceDestroyed
 和 transferFrom 后，由 performDeferredDestroy 退役；窗口移除同时清理延迟持有的引用。

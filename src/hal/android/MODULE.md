@@ -17,6 +17,11 @@
 - `HostPreferredLocale` 读取 `OGPLAY_ANDROID_LOCALE`（`language[-COUNTRY]`），未发布时返回空；
   启动器进程没有 SDLActivity，不能用 SDL 查询 locale。
 
+## 运动输入
+
+`motion_sensors.cpp` 用 SDL Android sensor 后端读取用户运动输入，线程、快照、后台及按需启停规则见
+[HAL 契约](../MODULE.md)。传感器数据与触摸同属输入，不接入模拟设备之外的系统服务；不含 guest 坐标换算。
+
 ## 离屏网页接口
 
 Java 引擎只在 `android/app`，本模块通过 JNI 传递 UTF-8 命令、拥有型像素与值型事件；

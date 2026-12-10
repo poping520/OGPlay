@@ -22,6 +22,11 @@ Android 宿主工程（Gradle 根），只含 Java 外壳和打包配置。C++ �
 - `runtime/RuntimeData`：把 assets 的 `data/` 按安装版本原子解压到私有目录，供原生层按普通
   文件读取；`publishEnvironment` 发布两个根目录与 `OGPLAY_ANDROID_LOCALE`。
 
+GameActivity 使用 SDLSurface 扩展禁用 SDL 为检测方向常驻的加速度订阅；DisplayListener 将
+真实显示旋转变化（含 180°）交给 SDL 原有 onNativeRotationChanged。方向锁定规则不变，
+运动输入只由 HAL 的按需传感器打开，后台/零 guest 订阅时不保留 SDL 外壳隐式订阅。
+SDL block-on-pause 关闭，暂停 guest/Clock 和按需资源由既有前端生命周期处理；不在 SDL PollEvent 内等到恢复才交付后台通知。
+
 ## 构建约定
 
 - `minSdk` 29、`targetSdk`/`compileSdk` 36，只打 `arm64-v8a`；NDK 固定 r30。

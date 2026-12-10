@@ -449,6 +449,9 @@ public:
                     context->api_level = static_cast<std::int32_t>(request.api_level);
                     context->vfs = request.filesystem;
 
+                    if (const auto* entry = loader::FindAndroidManifestActivityComponent(context->activity_components,
+                                                                                         launcher_component_name))
+                        context->requested_activity_orientation.store(entry->screen_orientation);
                     auto catalog = runtime::AndroidIntrinsicCatalog(context);
                     bridge = std::make_unique<runtime::DexVmGuestBridge>(
                         *session, std::move(request.dex_bytes), catalog, context, *request.ledger, request.logger,

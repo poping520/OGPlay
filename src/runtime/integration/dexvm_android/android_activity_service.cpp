@@ -277,22 +277,39 @@ void ApplyOrientation(dx::Interpreter& vm, const Context& context) {
     const auto orientation = s.stack.back().orientation;
     const bool portrait = orientation == 1 || orientation == 7 || orientation == 9 || orientation == 12;
     const bool landscape = orientation == 0 || orientation == 6 || orientation == 8 || orientation == 11;
-    if ((!portrait && !landscape) || context->surface_width == context->surface_height ||
-        portrait == (context->surface_width < context->surface_height))
-        return;
-    const auto old = s.configuration;
-    const auto config = NewPlatformObject(vm, "Landroid/content/res/Configuration;",
-                                          "(Landroid/content/res/Configuration;)V", {V::Ref(old)});
+    const bool resize = (portrait || landscape) && context->surface_width != context->surface_height &&
+                        portrait != (context->surface_width < context->surface_height);
+    auto& display = context->device_state.display;
+    const auto rotation = GuestDisplayRotation(context->surface_width, context->surface_height, orientation);
+    const bool rotated = display.rotation != rotation;
+    if (!resize && !rotated) return;
+    Ref config;
+    if (resize) {
+        config = NewPlatformObject(vm, "Landroid/content/res/Configuration;", "(Landroid/content/res/Configuration;)V",
+                                   {V::Ref(s.configuration)});
+        std::swap(context->surface_width, context->surface_height);
+        std::swap(WindowField(vm, config, "screenWidthDp", "I"), WindowField(vm, config, "screenHeightDp", "I"));
+        WindowField(vm, config, "orientation", "I") = {portrait ? 1U : 2U, dx::SlotTag::cat1};
+        WindowField(vm, config, "seq", "I") = {static_cast<unsigned>(++s.configuration_sequence), dx::SlotTag::cat1};
+        s.configuration = config;
+        ResizeRomDisplay(vm, context);
+    }
     const auto root = vm.ProtectReferences(std::array{config});
-    std::swap(context->surface_width, context->surface_height);
-    std::swap(WindowField(vm, config, "screenWidthDp", "I"), WindowField(vm, config, "screenHeightDp", "I"));
-    WindowField(vm, config, "orientation", "I") = {portrait ? 1U : 2U, dx::SlotTag::cat1};
-    WindowField(vm, config, "seq", "I") = {static_cast<unsigned>(++s.configuration_sequence), dx::SlotTag::cat1};
-    s.configuration = config;
-    ResizeRomDisplay(vm, context);
+    display.rotation = rotation;
+    context->display_rotation_for_input.store(rotation);
     // Invalidate DisplayManagerGlobal before ResourcesManager fetches new metrics.
     if (const auto callback = context->singletons.find("display_callback"); callback != context->singletons.end())
         static_cast<void>(CallAndroidMethod(vm, callback->second, "onDisplayEvent", "(II)V", {V::Int(0), V::Int(2)}));
+    // API19 WMS updates DisplayInfo before watchers, then sends the new Configuration.
+    if (rotated) {
+        std::vector<Ref> callbacks;
+        for (const auto& watcher : display.watchers)
+            callbacks.push_back(watcher.callback);
+        const auto roots = vm.ProtectReferences(callbacks);
+        for (auto it = callbacks.rbegin(); it != callbacks.rend(); ++it)
+            static_cast<void>(CallAndroidMethod(vm, *it, "onRotationChanged", "(I)V", {V::Int(rotation)}));
+    }
+    if (!resize) return;  // A 180-degree flip has no Configuration fields to change.
     Send(vm, s, "scheduleConfigurationChanged", "(Landroid/content/res/Configuration;)V", {V::Ref(config)});
     for (auto& r : s.stack)
         if (r.visible) EnsureConfiguration(vm, s, r);

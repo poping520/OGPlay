@@ -1063,5 +1063,5 @@ TEST_CASE("bounded method reflection enumerates and invokes display rotation") {
     outcome = vm.interpreter.Call(vm.Virtual("Ljava/lang/Integer;", "intValue", "()I"),
                                   std::vector<VmValue>{VmValue::Ref(boxed)});
     REQUIRE_FALSE(outcome.exception.IsValid());
-    CHECK(outcome.value.AsInt() == 0);
+    CHECK(outcome.value.AsInt() == 1);  // 800x480 on a portrait-natural phone.
 }

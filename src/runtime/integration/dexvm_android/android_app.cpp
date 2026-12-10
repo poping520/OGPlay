@@ -720,9 +720,12 @@ Decl Declare_local_WindowService_Class(const Context& context) {
     builder.VirtualMethod("inKeyguardRestrictedInputMode", "()Z", [state](dx::IntrinsicContext&) {
         return dx::VmValue::Int(state().restricted_input ? 1 : 0);
     });
-    // Managed display rotation is fixed. No orientation events can occur.
-    builder.VirtualMethod("watchRotation", "(Landroid/view/IRotationWatcher;)I",
-                          [](dx::IntrinsicContext&) { return dx::VmValue::Int(0); });
+    builder.VirtualMethod("watchRotation", "(Landroid/view/IRotationWatcher;)I", [context](dx::IntrinsicContext& call) {
+        const auto watcher = dx::IntrinsicCall(call).NonNullRef(0, "rotation watcher");
+        const auto binder = CallAndroidMethod(call.vm, watcher, "asBinder", "()Landroid/os/IBinder;").ref;
+        context->device_state.display.watchers.push_back({binder, watcher});
+        return dx::VmValue::Int(context->device_state.display.rotation);
+    });
     AddWindowManagerMethods(builder, context);
     return std::move(builder).Build();
 }

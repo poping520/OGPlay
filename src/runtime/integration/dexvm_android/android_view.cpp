@@ -508,6 +508,7 @@ Decl Declare_local_DisplayService_Class(const Context& context) {
             call.vm.Model().InstanceSlots(info)[call.vm.Linker().Field(*field).slot] = {bits, dx::SlotTag::cat1};
         };
         write("refreshRate", "F", std::bit_cast<std::uint32_t>(context->display_refresh_rate_hz));
+        write("rotation", "I", static_cast<std::uint32_t>(context->device_state.display.rotation));
         write("logicalWidth", "I", context->surface_width);
         write("logicalHeight", "I", context->surface_height);
         write("appWidth", "I", context->surface_width);

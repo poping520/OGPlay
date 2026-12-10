@@ -115,4 +115,18 @@
     <string name="value_copied">已复制该行的值</string>
     <string name="clipboard_unavailable">剪贴板服务不可用</string>
     <string name="category_crypto">Crypto</string>
+    <string name="motion_live">传感器实时</string>
+    <string name="motion_portrait">portrait 竖屏</string>
+    <string name="motion_landscape">landscape 横屏</string>
+    <string name="motion_reverse_landscape">reverseLandscape 反向横屏</string>
+    <string name="motion_sensor_landscape">sensorLandscape 感应横屏</string>
+    <string name="motion_legend">蓝球：规范换轴；橙球：旧游戏写死横屏换轴。旧写法在 270°（反向横屏）时反向。</string>
+    <string name="motion_pause">停用传感器</string>
+    <string name="motion_resume">启用传感器</string>
+    <string name="motion_accel">加速度 (1)</string>
+    <string name="motion_magnetic">磁场 (2)</string>
+    <string name="motion_gyro">陀螺 (4)</string>
+    <string name="motion_gravity">重力 (9)</string>
+    <string name="motion_vector">旋转矢量 (11)</string>
+    <string name="motion_orientation">方向 (3)</string>
 </resources>

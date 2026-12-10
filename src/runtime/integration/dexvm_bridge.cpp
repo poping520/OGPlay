@@ -270,6 +270,10 @@ void VisitAndroidSessionRoots(const DexVmAndroidContext& context, const dx::VmRo
         root(fence.sender);
     }
     const auto& state = context.device_state;
+    for (const auto& watcher : state.display.watchers) {
+        root(watcher.binder);
+        root(watcher.callback);
+    }
     for (const auto& [callback, _] : context.telephony_listeners)
         root(callback);
     for (const auto listener : state.telephony.call_listeners)

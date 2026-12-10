@@ -60,8 +60,16 @@ memory、base/hal；VFS 和线程存活事实通过 AndroidLooperHooks 注入，
 ## 传感器目录和事件
 
 - Java/NDK 共享会话注入的不可变 AndroidSensorDirectory 和 AndroidSensorSource。目录发布 API19
-  传感器描述，数据源为每个客户端创建按 handle 启停和设定采样周期的订阅。桌面数据源使用统一 Clock，
-  以固定朝北平放姿态产出时间有序的运动样本。启用本身不产出样本，首个样本在满一个采样周期后
+  传感器描述，数据源为每个客户端创建按 handle 启停和设定采样周期的订阅。
+  静态与实时值提供者共用同一 Clock 调度器（周期、首样本、时间戳、积压上限与 Flush 语义不变）；
+  桌面固定朝北平放，Android 由前端注入宿主当前快照，不依赖 hal 或调用 SDL。
+  矢量从宿主自然坐标按 Δ=Rh−Rg 绕 z 换算：0=(x,y,z)，90=(−y,x,z)，180=(−x,−y,z)，270=(y,−x,z)。
+  API19 旋转矢量表示设备→世界，等价矩阵为 Rg=RhMatrix·Z(−Δ)（世界→设备四元数左乘 Z(Δ) 后再共轭）；
+  保证重力与 getRotationMatrixFromVector 相符，并将四元数符号规范为 w≥0，兼容原版 3/5 值数组重建 w。
+  类型 3 从 guest 旋转矢量按 API19 sensorservice/OrientationSensor.cpp 的欧拉角顺序、符号和范围推导，
+  不转发宿主旧欧拉角。宿主类型缺席时保留原静态值，每类型每会话记账/警告一次；首样本未到仅暂用静态值。
+  所有流的有效订阅合计驱动注入的需要标志，重复 enable/disable 不多计数，流关闭释放全部需要量；
+  需要回调只写输入标志，不调用宿主 API。按自身周期重复读取最近宿主值，不使用宿主样本时间戳。启用本身不产出样本，首个样本在满一个采样周期后
   到达，首样本前改周期按启用时刻重算（API 19 SensorService 不为连续传感器补发最近值）。
 - ASensorManager 是进程 opaque token。列表、ASensor token 与字符串在 guest 只读内存中稳定，
   缺席类型返回 null，非法句柄和无效输出地址明确失败。

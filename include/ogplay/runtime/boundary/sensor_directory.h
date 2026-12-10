@@ -71,6 +71,36 @@ public:
     virtual std::size_t ReadSensors(std::uint32_t queue, std::span<AndroidSensorSample> events) = 0;
 };
 
+// Input snapshots contain no host API objects or host timestamps. Clock owns scheduling.
+struct AndroidMotionSnapshot final {
+    struct Sample {
+        bool available{}, ready{};
+        std::array<float, 5> values{};
+    };
+
+    std::array<Sample, 12> samples{};
+    int rotation{};  // host Surface.ROTATION_*, relative to its natural orientation
+};
+
+[[nodiscard]] std::array<float, 3> TransformAndroidMotionVector(std::array<float, 3> value, int host_rotation,
+                                                                int guest_rotation);
+[[nodiscard]] std::array<float, 4> TransformAndroidRotationVector(std::array<float, 4> quaternion, int host_rotation,
+                                                                  int guest_rotation);
+[[nodiscard]] std::array<float, 3> AndroidOrientationFromRotationVector(std::array<float, 4> quaternion);
+
+struct AndroidMotionInput final {
+    std::function<AndroidMotionSnapshot()> snapshot;
+    std::function<int()> guest_rotation;
+    // Called only on transitions between zero and non-zero active subscriptions, across all streams.
+    // These callbacks must not call host APIs or acquire a VM lock.
+    std::function<void(bool)> set_needed;
+    std::function<void(int)> missing_type;
+};
+
+[[nodiscard]] std::shared_ptr<AndroidSensorSource>
+MakeLiveAndroidSensorSource(std::shared_ptr<const AndroidSensorDirectory> directory,
+                            std::function<std::int64_t()> elapsed_nanos, AndroidMotionInput input);
+
 [[nodiscard]] std::shared_ptr<const AndroidSensorDirectory> StaticAndroidSensorDirectory();
 [[nodiscard]] std::shared_ptr<AndroidSensorSource>
 MakeStaticAndroidSensorSource(std::shared_ptr<const AndroidSensorDirectory> directory,

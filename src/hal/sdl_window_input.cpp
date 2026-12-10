@@ -179,6 +179,12 @@ public:
         if (!already_initialized && !requested.empty() && !SDL_SetHint(SDL_HINT_VIDEO_DRIVER, requested.c_str())) {
             throw SdlError("SDL_SetHint(SDL_HINT_VIDEO_DRIVER)");
         }
+#ifdef __ANDROID__
+        // The frontend must consume background events before pausing the guest and closing
+        // demand-driven sensors. SDL's default blocks inside PollEvent until resume instead.
+        if (!SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE, "0"))
+            throw SdlError("SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE)");
+#endif
         // SDL would otherwise follow the last window's close request with SDL_EVENT_QUIT, which
         // the owner cannot refuse.
         if (!SDL_SetHint(SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0")) {

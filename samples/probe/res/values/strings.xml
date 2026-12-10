@@ -124,4 +124,18 @@
     <string name="value_copied">Value copied</string>
     <string name="clipboard_unavailable">Clipboard unavailable</string>
     <string name="category_crypto" translatable="false">Crypto</string>
+    <string name="motion_live">Live sensors</string>
+    <string name="motion_portrait">portrait</string>
+    <string name="motion_landscape">landscape</string>
+    <string name="motion_reverse_landscape">reverseLandscape</string>
+    <string name="motion_sensor_landscape">sensorLandscape</string>
+    <string name="motion_legend">Blue: rotation-aware; orange: legacy fixed landscape mapping. Legacy reverses at 270° (reverseLandscape).</string>
+    <string name="motion_pause">Pause sensors</string>
+    <string name="motion_resume">Resume sensors</string>
+    <string name="motion_accel">Acceleration (1)</string>
+    <string name="motion_magnetic">Magnetic field (2)</string>
+    <string name="motion_gyro">Gyroscope (4)</string>
+    <string name="motion_gravity">Gravity (9)</string>
+    <string name="motion_vector">Rotation vector (11)</string>
+    <string name="motion_orientation">Orientation (3)</string>
 </resources>

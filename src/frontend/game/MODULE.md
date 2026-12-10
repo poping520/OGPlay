@@ -76,3 +76,4 @@ surface_adaptation（`--surface-adapt limit|follow`，库启动的分辨率预�
 实时循环在开始计时和推进 step 前查询 session 的 ReadyForFrame；生产者未完成且未进入真实阻塞时，
 复用已有空闲分支处理窗口/MCP 事件。查询不放行 swap，也不推进 guest 时间；手动步进仍以完整
 step 为单位。帧时间的计算口径保持原样，空闲分支与原有 FPS 节流一样位于活跃帧计时之外。
+Android 后台期间空闲等待为 50 ms，每秒约 20 次唤醒，前台通知、MCP 请求和退出广播增加的轮询延迟最多为 50 ms。

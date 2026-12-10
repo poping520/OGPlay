@@ -4,6 +4,7 @@
 #include <bit>
 #include <deque>
 #include <map>
+#include <mutex>
 
 namespace ogplay::runtime {
 namespace {
@@ -28,10 +29,36 @@ AndroidSensorSample StaticSample(const AndroidSensor& sensor, std::int64_t times
     return event;
 }
 
-class StaticSensorStream final : public AndroidSensorStream {
+using SampleProvider = std::function<void(const AndroidSensor&, AndroidSensorSample&)>;
+
+struct SensorDemand {
+    std::mutex mutex;
+    std::size_t count{};
+    std::function<void(bool)> set_needed;
+
+    void Add(std::size_t count_to_add) {
+        const std::lock_guard lock(mutex);
+        const bool was_empty = count == 0;
+        count += count_to_add;
+        if (was_empty && count != 0 && set_needed) set_needed(true);
+    }
+
+    void Remove(std::size_t count_to_remove) {
+        const std::lock_guard lock(mutex);
+        const bool was_active = count != 0;
+        count -= count_to_remove;
+        if (was_active && count == 0 && set_needed) set_needed(false);
+    }
+};
+
+class ClockSensorStream final : public AndroidSensorStream {
 public:
-    StaticSensorStream(std::shared_ptr<const AndroidSensorDirectory> directory, std::function<std::int64_t()> clock)
-        : directory_(std::move(directory)), clock_(std::move(clock)) {}
+    ClockSensorStream(std::shared_ptr<const AndroidSensorDirectory> directory, std::function<std::int64_t()> clock,
+                      SampleProvider provider, std::shared_ptr<SensorDemand> demand)
+        : directory_(std::move(directory)), clock_(std::move(clock)), provider_(std::move(provider)),
+          demand_(std::move(demand)) {}
+
+    ~ClockSensorStream() override { demand_->Remove(active_.size()); }
 
     bool Enable(std::int32_t handle, std::int32_t period_us) override {
         const auto sensors = directory_->Sensors();
@@ -42,6 +69,7 @@ public:
         // reports first at its next sampling point, one period later.
         const auto period = Period(*sensor, period_us);
         active_.emplace(handle, Subscription{&*sensor, clock_() + period, period});
+        demand_->Add(1);
         return true;
     }
 
@@ -50,7 +78,9 @@ public:
             return event.sensor == handle ||
                    (event.type == 0 && std::bit_cast<std::int32_t>(event.values[1]) == handle);
         });
-        return active_.erase(handle) != 0;
+        const auto removed = active_.erase(handle);
+        demand_->Remove(removed);
+        return removed != 0;
     }
 
     bool SetPeriod(std::int32_t handle, std::int32_t period_us) override {
@@ -112,7 +142,9 @@ private:
             auto& entry = earliest->second;
             const auto timestamp = std::max(entry.next, last_timestamp_ + 1);
             if (timestamp > now) break;
-            pending_.push_back(StaticSample(*entry.sensor, timestamp));
+            auto sample = StaticSample(*entry.sensor, timestamp);
+            if (provider_) provider_(*entry.sensor, sample);
+            pending_.push_back(sample);
             last_timestamp_ = timestamp;
             entry.next += entry.period;
         }
@@ -120,23 +152,31 @@ private:
 
     std::shared_ptr<const AndroidSensorDirectory> directory_;
     std::function<std::int64_t()> clock_;
+    SampleProvider provider_;
+    std::shared_ptr<SensorDemand> demand_;
     std::map<std::int32_t, Subscription> active_;
     std::deque<AndroidSensorSample> pending_;
     std::int64_t last_timestamp_{-1};
 };
 
-class StaticSensorSource final : public AndroidSensorSource {
+class ClockSensorSource final : public AndroidSensorSource {
 public:
-    StaticSensorSource(std::shared_ptr<const AndroidSensorDirectory> directory, std::function<std::int64_t()> clock)
-        : directory_(std::move(directory)), clock_(std::move(clock)) {}
+    ClockSensorSource(std::shared_ptr<const AndroidSensorDirectory> directory, std::function<std::int64_t()> clock,
+                      SampleProvider provider = {}, std::function<void(bool)> set_needed = {})
+        : directory_(std::move(directory)), clock_(std::move(clock)), provider_(std::move(provider)),
+          demand_(std::make_shared<SensorDemand>()) {
+        demand_->set_needed = std::move(set_needed);
+    }
 
     std::unique_ptr<AndroidSensorStream> OpenStream() override {
-        return std::make_unique<StaticSensorStream>(directory_, clock_);
+        return std::make_unique<ClockSensorStream>(directory_, clock_, provider_, demand_);
     }
 
 private:
     std::shared_ptr<const AndroidSensorDirectory> directory_;
     std::function<std::int64_t()> clock_;
+    SampleProvider provider_;
+    std::shared_ptr<SensorDemand> demand_;
 };
 }  // namespace
 
@@ -156,6 +196,56 @@ std::shared_ptr<const AndroidSensorDirectory> StaticAndroidSensorDirectory() {
 std::shared_ptr<AndroidSensorSource>
 MakeStaticAndroidSensorSource(std::shared_ptr<const AndroidSensorDirectory> directory,
                               std::function<std::int64_t()> elapsed_nanos) {
-    return std::make_shared<StaticSensorSource>(std::move(directory), std::move(elapsed_nanos));
+    return std::make_shared<ClockSensorSource>(std::move(directory), std::move(elapsed_nanos));
 }
+
+std::shared_ptr<AndroidSensorSource>
+MakeLiveAndroidSensorSource(std::shared_ptr<const AndroidSensorDirectory> directory,
+                            std::function<std::int64_t()> elapsed_nanos, AndroidMotionInput input) {
+    struct Provider {
+        AndroidMotionInput input;
+        std::mutex mutex;
+        std::array<bool, 12> reported{};
+
+        void Sample(const AndroidSensor& sensor, AndroidSensorSample& event) {
+            const auto snapshot = input.snapshot();
+            const auto type = sensor.type == 3 ? 11 : sensor.type;
+            if (type < 0 || type >= static_cast<int>(snapshot.samples.size())) return;
+            const auto& host = snapshot.samples[static_cast<std::size_t>(type)];
+            if (!host.available) {
+                const std::lock_guard lock(mutex);
+                auto& once = reported[static_cast<std::size_t>(sensor.type)];
+                if (!once && input.missing_type) input.missing_type(sensor.type);
+                once = true;
+                return;
+            }
+            if (!host.ready) return;  // Warmup never blocks or reports an absent device.
+            const auto rotation = input.guest_rotation();
+            if (type == 11) {
+                const auto q = TransformAndroidRotationVector(
+                    {host.values[0], host.values[1], host.values[2], host.values[3]}, snapshot.rotation, rotation);
+                if (sensor.type == 3) {
+                    const auto angles = AndroidOrientationFromRotationVector(q);
+                    std::copy(angles.begin(), angles.end(), event.values.begin());
+                } else {
+                    std::copy(q.begin(), q.end(), event.values.begin());
+                    event.values[4] = host.values[4];
+                }
+            } else {
+                const auto v = TransformAndroidMotionVector({host.values[0], host.values[1], host.values[2]},
+                                                            snapshot.rotation, rotation);
+                std::copy(v.begin(), v.end(), event.values.begin());
+            }
+        }
+    };
+
+    auto provider = std::make_shared<Provider>();
+    auto set_needed = input.set_needed;
+    provider->input = std::move(input);
+    return std::make_shared<ClockSensorSource>(
+        std::move(directory), std::move(elapsed_nanos),
+        [provider](const AndroidSensor& sensor, AndroidSensorSample& event) { provider->Sample(sensor, event); },
+        std::move(set_needed));
+}
+
 }  // namespace ogplay::runtime

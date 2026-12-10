@@ -193,7 +193,8 @@ elseif(APPLE)
 elseif(UNIX)
     target_sources(ogplay_hal PRIVATE src/hal/rgb_surface_storage.cpp)
     if(ANDROID)
-        target_sources(ogplay_hal PRIVATE src/hal/android/host_paths.cpp src/hal/android/web_content.cpp)
+        target_link_libraries(ogplay_hal PRIVATE android)
+        target_sources(ogplay_hal PRIVATE src/hal/android/host_paths.cpp src/hal/android/web_content.cpp src/hal/android/motion_sensors.cpp)
     else()
         target_sources(ogplay_hal PRIVATE src/hal/linux/host_paths.cpp)
     endif()
@@ -496,6 +497,7 @@ ogplay_add_module(ogplay_runtime Runtime
     src/runtime/boundary/modules/android/android_surface.cpp
     src/runtime/boundary/modules/android/android_sensor.cpp
     src/runtime/boundary/modules/android/android_sensor_source.cpp
+    src/runtime/boundary/modules/android/android_motion_transform.cpp
     src/runtime/boundary/modules/android/android_asset.cpp
     src/runtime/boundary/modules/android/android_configuration.cpp
     src/runtime/boundary/modules/android/android_obb.cpp

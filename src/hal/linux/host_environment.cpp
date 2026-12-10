@@ -14,7 +14,7 @@
 #include <sys/random.h>
 #include <cerrno>
 
-#if !defined(__ANDROID__) && OGPLAY_HAS_SDL3
+#if !defined(__ANDROID__)
 #include <SDL3/SDL_hints.h>
 #endif
 
@@ -101,7 +101,7 @@ void SetHostApplicationIdentity(const std::string_view identity) {
                    c == '-';
         }))
         throw std::invalid_argument("host application identity must be 1..128 characters of [A-Za-z0-9._-]");
-#if !defined(__ANDROID__) && OGPLAY_HAS_SDL3
+#if !defined(__ANDROID__)
     if (!SDL_SetHint(SDL_HINT_APP_ID, std::string(identity).c_str()))
         throw std::runtime_error("failed to set SDL application identity");
 #endif

@@ -11,9 +11,7 @@
 
 #include <doctest/doctest.h>
 
-#if OGPLAY_TEST_HAS_SDL3
 #include <SDL3/SDL.h>
-#endif
 
 namespace {
 
@@ -298,7 +296,6 @@ TEST_CASE("MCP screenshot tool compresses full frames as JPEG and PNG") {
     CHECK(BigEndian(png, 20U) == height);
     CHECK(static_cast<unsigned char>(png[24U]) == 8U);
     CHECK(static_cast<unsigned char>(png[25U]) == 6U);
-#if OGPLAY_TEST_HAS_SDL3
     auto* const io = SDL_IOFromConstMem(png.data(), png.size());
     REQUIRE(io != nullptr);
     auto* const surface = SDL_LoadPNG_IO(io, true);
@@ -306,7 +303,6 @@ TEST_CASE("MCP screenshot tool compresses full frames as JPEG and PNG") {
     CHECK(surface->w == static_cast<int>(width));
     CHECK(surface->h == static_cast<int>(height));
     SDL_DestroySurface(surface);
-#endif
 }
 
 TEST_CASE("MCP coordinate overlay draws guides on only the returned frame copy") {

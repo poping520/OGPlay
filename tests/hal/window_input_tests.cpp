@@ -6,11 +6,9 @@
 #include <vector>
 #include <thread>
 
-#if OGPLAY_TEST_HAS_SDL3
 #include <SDL3/SDL.h>
-#endif
 
-#if OGPLAY_TEST_HAS_SDL3 && defined(_WIN32)
+#if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #endif
@@ -62,7 +60,6 @@ TEST_CASE("frame rate sampler reports deterministic presentation intervals") {
     CHECK_THROWS_AS(ogplay::hal::FrameRateSampler(0U, 1U), std::invalid_argument);
 }
 
-#if OGPLAY_TEST_HAS_SDL3
 namespace {
 
 std::unique_ptr<ogplay::hal::WindowInput> OpenDummyWindow() {
@@ -270,14 +267,7 @@ TEST_CASE("a window close request stays refusable") {
     // SDL must not follow the last window's close request with an SDL_EVENT_QUIT.
     CHECK_FALSE(SDL_GetHintBoolean(SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, true));
 }
-#else
-TEST_CASE("SDL-disabled builds fail the window factory explicitly") {
-    CHECK_THROWS_WITH_AS(static_cast<void>(ogplay::hal::CreateSdlWindowInput(ogplay::hal::VideoBackend::dummy)),
-                         "SDL3 support is disabled in this build", std::runtime_error);
-}
-#endif
 
-#if OGPLAY_TEST_HAS_SDL3
 TEST_CASE("INP-9 SDL trackpad pinch maps windowless events to this window") {
     auto host = OpenDummyWindow();
     const auto window_id = host->State().id;
@@ -405,9 +395,8 @@ TEST_CASE("BND46 SDL lifecycle watch reports overflow instead of losing transiti
     }
     CHECK_THROWS_WITH(static_cast<void>(host->PollEvents()), "SDL lifecycle notification budget exhausted");
 }
-#endif
 
-#if OGPLAY_TEST_HAS_SDL3 && defined(_WIN32)
+#if defined(_WIN32)
 TEST_CASE("GUI-17 Windows window has game icons before its first show") {
     // Other HAL tests use the dummy backend; this contract requires a real HWND.
     SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);

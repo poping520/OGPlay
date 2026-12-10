@@ -7,6 +7,9 @@
 ## 依赖与边界
 
 - 文件克隆暂未实现（ReFS 块克隆未接入），TryCloneFile 恒返回不支持。
+- `native_socket.cpp`：Winsock socket 原语、WSA 错误码到 Linux errno 的换算与 WSAEventSelect 等待器；
+  WSAStartup 在进程内首次联网调用时执行一次，失败时开 socket 与解析返回 ENETDOWN/未找到。可取消解析沿用同步默认实现。
+- `host_trust.cpp`：CertGetCertificateChain + CERT_CHAIN_POLICY_SSL 校验服务端链。
 - 宿主只读文件使用可共享删除/替换的原生 HANDLE；每次读取独立 OVERLAPPED/event，
   完成前保持缓冲与操作状态存活。文件 identity 来自卷编号与 file index。
 - 同目录临时文件提交使用 ReplaceFileW，保留共享删除的存活读取/映射；新目标用不覆盖的

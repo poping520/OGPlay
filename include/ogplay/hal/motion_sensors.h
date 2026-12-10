@@ -28,6 +28,6 @@ public:
     virtual void Pump(bool foreground) = 0;
 };
 
-// Android only. Desktop callers keep their static runtime input provider.
+// Null when the host has no motion sensors (desktop hosts); callers then keep the static runtime input provider.
 [[nodiscard]] std::shared_ptr<MotionSensors> CreateMotionSensors(base::Logger& logger);
 }  // namespace ogplay::hal

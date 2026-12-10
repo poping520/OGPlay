@@ -1,14 +1,10 @@
 #include "ogplay/hal/host_tls.h"
 #include "ogplay/hal/clock.h"
-#include "ogplay/hal/host_environment.h"
-#include "ogplay/base/logger.h"
 
 #include <algorithm>
 #include <array>
 #include <cstring>
-#include <filesystem>
 #include <mutex>
-#include <future>
 #include <stdexcept>
 
 #include <openssl/err.h>
@@ -16,14 +12,6 @@
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
-#if defined(__APPLE__)
-#include <Security/Security.h>
-#include <dispatch/dispatch.h>
-#elif defined(_WIN32)
-#include <windows.h>
-#include <wincrypt.h>
-#include <wininet.h>
-#endif
 
 namespace ogplay::hal {
 
@@ -408,105 +396,6 @@ private:
     mutable std::string failure_;
 };
 
-#if !defined(__APPLE__) && !defined(_WIN32)
-std::vector<X509*> ParseChain(const std::vector<std::vector<std::byte>>& chain) {
-    std::vector<X509*> certificates;
-    for (const auto& der : chain) {
-        const auto* bytes = reinterpret_cast<const unsigned char*>(der.data());
-        auto* certificate = d2i_X509(nullptr, &bytes, static_cast<long>(der.size()));
-        if (certificate == nullptr) {
-            for (auto* parsed : certificates)
-                X509_free(parsed);
-            return {};
-        }
-        certificates.push_back(certificate);
-    }
-    return certificates;
-}
-
-// Android keeps one PEM per root, named by the old subject hash, which the
-// OpenSSL 3 hashed-directory lookup cannot find; load every file instead.
-void LoadCertificateDirectory(X509_STORE* store, const std::filesystem::path& directory) {
-    std::error_code error;
-    for (const auto& entry : std::filesystem::directory_iterator(directory, error)) {
-        if (!entry.is_regular_file(error)) continue;
-        auto* file = BIO_new_file(entry.path().string().c_str(), "r");
-        if (file == nullptr) continue;
-        while (auto* certificate = PEM_read_bio_X509(file, nullptr, nullptr, nullptr)) {
-            X509_STORE_add_cert(store, certificate);
-            X509_free(certificate);
-        }
-        ERR_clear_error();
-        BIO_free(file);
-    }
-}
-
-X509_STORE* SystemStore() {
-    static X509_STORE* store = [] {
-        auto* created = X509_STORE_new();
-        if (!created) throw std::runtime_error("failed to create system certificate store");
-        std::string sources;
-        const auto record = [&](const std::string& source) {
-            if (!sources.empty()) sources += ";";
-            sources += source;
-        };
-        const auto directory = [&](const std::string& path) {
-            const auto before = sk_X509_OBJECT_num(X509_STORE_get0_objects(created));
-            LoadCertificateDirectory(created, path);
-            if (sk_X509_OBJECT_num(X509_STORE_get0_objects(created)) > before) record(path);
-        };
-        const auto bundle = [&](const std::string& path) {
-            const bool loaded = X509_STORE_load_file(created, path.c_str()) == 1;
-            if (loaded) record(path);
-            ERR_clear_error();
-            return loaded;
-        };
-#if defined(__ANDROID__)
-        for (const auto* path : {"/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts",
-                                 "/etc/ssl/certs", "/etc/pki/tls/certs"})
-            directory(path);
-        for (const auto* path :
-             {"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem"})
-            bundle(path);
-#else
-        bool loaded_bundle{};
-        if (const auto file = HostEnvironmentValue("SSL_CERT_FILE"); file && !file->empty())
-            loaded_bundle = bundle(*file);
-        if (const auto directories = HostEnvironmentValue("SSL_CERT_DIR")) {
-            std::size_t start{};
-            while (start < directories->size()) {
-                const auto end = directories->find(':', start);
-                const auto path = directories->substr(start, end - start);
-                if (!path.empty()) directory(path);
-                if (end == std::string::npos) break;
-                start = end + 1;
-            }
-        }
-        if (!loaded_bundle)
-            for (const auto* path :
-                 {"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem",
-                  "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", "/etc/ssl/ca-bundle.pem"})
-                if (bundle(path)) {
-                    loaded_bundle = true;
-                    break;
-                }
-        if (!loaded_bundle) {
-            directory("/etc/ssl/certs");
-            directory("/etc/pki/tls/certs");
-        }
-#endif
-        static base::Logger logger;
-        logger.AddSink(std::make_shared<base::ConsoleSink>());
-        logger.Write(base::LogLevel::info, "hal.tls.roots", "loaded system trust roots", {},
-                     {{"count", static_cast<std::uint64_t>(sk_X509_OBJECT_num(X509_STORE_get0_objects(created)))},
-                      {"sources", sources}});
-        ERR_clear_error();
-        return created;
-    }();
-    return store;
-}
-#endif
-
 }  // namespace
 
 std::vector<std::string> HostTlsSupportedCipherSuites() {
@@ -659,168 +548,6 @@ bool HostTlsCertificateMatchesName(std::span<const std::byte> certificate, std::
                 : X509_check_host(cert, host.c_str(), host.size(), X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS, nullptr) == 1;
     X509_free(cert);
     return match;
-}
-
-HostTrustResult VerifyServerChainWithHostRoots(const std::vector<std::vector<std::byte>>& chain,
-                                               bool allow_network_fetch, const std::function<bool()>& cancelled,
-                                               std::optional<std::int64_t> verification_millis) {
-#if !defined(__APPLE__)
-    static_cast<void>(allow_network_fetch);
-    static_cast<void>(cancelled);
-#endif
-    if (chain.empty()) return {false, "peer certificate chain is empty"};
-#if defined(__APPLE__)
-    auto* certificates = CFArrayCreateMutable(nullptr, 0, &kCFTypeArrayCallBacks);
-    for (const auto& der : chain) {
-        auto* data =
-            CFDataCreate(nullptr, reinterpret_cast<const UInt8*>(der.data()), static_cast<CFIndex>(der.size()));
-        auto* certificate = data != nullptr ? SecCertificateCreateWithData(nullptr, data) : nullptr;
-        if (data != nullptr) CFRelease(data);
-        if (certificate == nullptr) {
-            CFRelease(certificates);
-            return {false, "peer certificate is not DER X.509"};
-        }
-        CFArrayAppendValue(certificates, certificate);
-        CFRelease(certificate);
-    }
-    auto* policy = SecPolicyCreateSSL(true, nullptr);
-    SecTrustRef trust{};
-    auto status = SecTrustCreateWithCertificates(certificates, policy, &trust);
-    CFRelease(certificates);
-    CFRelease(policy);
-    if (status != errSecSuccess || trust == nullptr) return {false, "host trust evaluation is unavailable"};
-    if (verification_millis) {
-        auto* date = CFDateCreate(nullptr, static_cast<double>(*verification_millis) / 1000.0 -
-                                               kCFAbsoluteTimeIntervalSince1970);
-        SecTrustSetVerifyDate(trust, date);
-        CFRelease(date);
-    }
-    SecTrustSetNetworkFetchAllowed(trust, allow_network_fetch);
-    if (cancelled) {
-        auto promise = std::make_shared<std::promise<HostTrustResult>>();
-        auto result = promise->get_future();
-        CFRetain(trust);  // The asynchronous evaluation owns this lease after cancellation.
-        static dispatch_queue_t queue = dispatch_queue_create("ogplay.tls.trust", DISPATCH_QUEUE_SERIAL);
-        dispatch_async(queue, ^{
-          const auto queued =
-              SecTrustEvaluateAsyncWithError(trust, queue, ^(SecTrustRef evaluated, bool trusted, CFErrorRef failure) {
-                HostTrustResult answer{trusted, {}};
-                if (!trusted) {
-                    answer.reason = "certificate is not trusted by the host";
-                    if (failure) {
-                        auto description = CFErrorCopyDescription(failure);
-                        char buffer[512]{};
-                        if (description &&
-                            CFStringGetCString(description, buffer, sizeof(buffer), kCFStringEncodingUTF8))
-                            answer.reason = buffer;
-                        if (description) CFRelease(description);
-                    }
-                }
-                promise->set_value(std::move(answer));
-                CFRelease(evaluated);
-              });
-          if (queued != errSecSuccess) {
-              CFRelease(trust);
-              promise->set_value({false, "host trust evaluation unavailable"});
-          }
-        });
-        CFRelease(trust);
-        while (result.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready) {
-            if (cancelled()) return {false, "host trust evaluation cancelled"};
-        }
-        return result.get();
-    }
-    CFErrorRef failure{};
-    const bool trusted = SecTrustEvaluateWithError(trust, &failure);
-    std::string reason;
-    if (!trusted && failure != nullptr) {
-        if (auto* description = CFErrorCopyDescription(failure)) {
-            char buffer[512]{};
-            if (CFStringGetCString(description, buffer, sizeof(buffer), kCFStringEncodingUTF8)) reason = buffer;
-            CFRelease(description);
-        }
-    }
-    if (failure != nullptr) CFRelease(failure);
-    CFRelease(trust);
-    return {trusted, trusted ? std::string() : reason.empty() ? "certificate is not trusted by the host" : reason};
-#elif defined(_WIN32)
-    auto* store = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, nullptr);
-    if (store == nullptr) return {false, "host trust evaluation is unavailable"};
-    const auto* leaf = CertCreateCertificateContext(X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
-                                                    reinterpret_cast<const BYTE*>(chain[0].data()),
-                                                    static_cast<DWORD>(chain[0].size()));
-    if (leaf == nullptr) {
-        CertCloseStore(store, 0);
-        return {false, "peer certificate is not DER X.509"};
-    }
-    for (std::size_t index = 1; index < chain.size(); ++index)
-        CertAddEncodedCertificateToStore(store, X509_ASN_ENCODING, reinterpret_cast<const BYTE*>(chain[index].data()),
-                                         static_cast<DWORD>(chain[index].size()), CERT_STORE_ADD_ALWAYS, nullptr);
-    char server_auth[] = szOID_PKIX_KP_SERVER_AUTH;
-    LPSTR usages[] = {server_auth};
-    CERT_CHAIN_PARA parameters{};
-    parameters.cbSize = sizeof(parameters);
-    parameters.RequestedUsage.dwType = USAGE_MATCH_TYPE_AND;
-    parameters.RequestedUsage.Usage.cUsageIdentifier = 1;
-    parameters.RequestedUsage.Usage.rgpszUsageIdentifier = usages;
-    PCCERT_CHAIN_CONTEXT built{};
-    FILETIME verify_time{};
-    if (verification_millis) {
-        const auto ticks =
-            (static_cast<std::uint64_t>(std::max<std::int64_t>(0, *verification_millis)) + UINT64_C(11644473600000)) *
-            10000;
-        verify_time.dwLowDateTime = static_cast<DWORD>(ticks);
-        verify_time.dwHighDateTime = static_cast<DWORD>(ticks >> 32);
-    }
-    const bool have_chain = CertGetCertificateChain(nullptr, leaf, verification_millis ? &verify_time : nullptr, store,
-                                                    &parameters, 0, nullptr, &built) != FALSE;
-    HostTrustResult result{false, "certificate chain could not be built"};
-    if (have_chain) {
-        SSL_EXTRA_CERT_CHAIN_POLICY_PARA ssl{};
-        ssl.cbSize = sizeof(ssl);
-        ssl.dwAuthType = AUTHTYPE_SERVER;
-        ssl.fdwChecks = SECURITY_FLAG_IGNORE_CERT_CN_INVALID;
-        CERT_CHAIN_POLICY_PARA policy{};
-        policy.cbSize = sizeof(policy);
-        policy.pvExtraPolicyPara = &ssl;
-        CERT_CHAIN_POLICY_STATUS status{};
-        status.cbSize = sizeof(status);
-        if (CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_SSL, built, &policy, &status) && status.dwError == 0)
-            result = {true, {}};
-        else
-            result = {false, "certificate is not trusted by the host (0x" + std::to_string(status.dwError) + ")"};
-        CertFreeCertificateChain(built);
-    }
-    CertFreeCertificateContext(leaf);
-    CertCloseStore(store, 0);
-    return result;
-#else
-    static std::mutex mutex;
-    std::scoped_lock lock(mutex);
-    auto certificates = ParseChain(chain);
-    if (certificates.empty()) return {false, "peer certificate is not DER X.509"};
-    auto* untrusted = sk_X509_new_null();
-    for (std::size_t index = 1; index < certificates.size(); ++index)
-        sk_X509_push(untrusted, certificates[index]);
-    auto* context = X509_STORE_CTX_new();
-    HostTrustResult result{false, "host trust evaluation is unavailable"};
-    if (context != nullptr && X509_STORE_CTX_init(context, SystemStore(), certificates[0], untrusted) == 1) {
-        X509_STORE_CTX_set_purpose(context, X509_PURPOSE_SSL_SERVER);
-        X509_STORE_CTX_set_time(context, 0,
-                                static_cast<time_t>(verification_millis.value_or(Clock::HostUnixTimeMillis()) / 1000));
-        if (X509_verify_cert(context) == 1) {
-            result = {true, {}};
-        } else {
-            result = {false, X509_verify_cert_error_string(X509_STORE_CTX_get_error(context))};
-        }
-    }
-    X509_STORE_CTX_free(context);
-    sk_X509_free(untrusted);
-    for (auto* certificate : certificates)
-        X509_free(certificate);
-    ERR_clear_error();
-    return result;
-#endif
 }
 
 }  // namespace ogplay::hal

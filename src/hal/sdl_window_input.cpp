@@ -13,24 +13,18 @@
 #include <string>
 #include <utility>
 
-#if OGPLAY_HAS_SDL3
 #include <SDL3/SDL.h>
-#ifdef __ANDROID__
-#include <jni.h>
-#endif
 
-#ifdef _WIN32
+#include "android/launcher_task.h"
+#include "host_platform.h"
 #include "windows/game_window.h"
 #include "windows/window_icon.h"
-#endif
-#endif
 
 namespace ogplay::hal {
 // Android reads it from the environment the Java shell publishes (hal/android): the launcher process has
 // no SDLActivity, and SDL's locale query needs one.
 #if !defined(__ANDROID__)
 std::string HostPreferredLocale() {
-#if OGPLAY_HAS_SDL3
     int count{};
     SDL_Locale** locales = SDL_GetPreferredLocales(&count);
 
@@ -46,9 +40,6 @@ std::string HostPreferredLocale() {
         if (locales[0]->country && locales[0]->country[0]) result += std::string("-") + locales[0]->country;
     }
     return result;
-#else
-    return {};
-#endif
 }
 #endif
 
@@ -117,7 +108,6 @@ std::optional<double> FrameRateSampler::Observe(const std::uint64_t presented_fr
     return static_cast<double>(rate);
 }
 
-#if OGPLAY_HAS_SDL3
 namespace {
 
 [[nodiscard]] std::uint32_t NormalizeKeyModifiers(const SDL_Keymod modifiers) {
@@ -180,16 +170,16 @@ public:
         if (!already_initialized && !requested.empty() && !SDL_SetHint(SDL_HINT_VIDEO_DRIVER, requested.c_str())) {
             throw SdlError("SDL_SetHint(SDL_HINT_VIDEO_DRIVER)");
         }
-#ifdef __ANDROID__
-        // The frontend must consume background events before pausing the guest and closing
-        // demand-driven sensors. SDL's default blocks inside PollEvent until resume instead.
-        if (!SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE, "0"))
-            throw SdlError("SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE)");
-        // ANGLE's Vulkan display stores its current context in bionic TLS_SLOT_OPENGL, where
-        // Mali's native GLES driver keeps its own; SDL's GLES2 renderer on the same thread then
-        // draws nothing. The Vulkan renderer shares no GL thread state with ANGLE.
-        if (!SDL_SetHint(SDL_HINT_RENDER_DRIVER, "vulkan")) throw SdlError("SDL_SetHint(SDL_HINT_RENDER_DRIVER)");
-#endif
+        if constexpr (kAndroidHost) {
+            // The frontend must consume background events before pausing the guest and closing
+            // demand-driven sensors. SDL's default blocks inside PollEvent until resume instead.
+            if (!SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE, "0"))
+                throw SdlError("SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE)");
+            // ANGLE's Vulkan display stores its current context in bionic TLS_SLOT_OPENGL, where
+            // Mali's native GLES driver keeps its own; SDL's GLES2 renderer on the same thread then
+            // draws nothing. The Vulkan renderer shares no GL thread state with ANGLE.
+            if (!SDL_SetHint(SDL_HINT_RENDER_DRIVER, "vulkan")) throw SdlError("SDL_SetHint(SDL_HINT_RENDER_DRIVER)");
+        }
         // SDL would otherwise follow the last window's close request with SDL_EVENT_QUIT, which
         // the owner cannot refuse.
         if (!SDL_SetHint(SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0")) {
@@ -230,30 +220,27 @@ public:
             throw SdlError("SDL_SetHint(SDL_HINT_ORIENTATIONS)");
         }
 
-        // Size and position the decorated window before its first visible frame.
         SDL_WindowFlags flags = options.hidden ? SDL_WINDOW_HIDDEN : 0;
-#ifndef __ANDROID__
-        flags |= SDL_WINDOW_HIDDEN;
-#endif
         if (options.resizable) flags |= SDL_WINDOW_RESIZABLE;
-#ifdef __ANDROID__
-        // A phone window always covers the display; fullscreen also hides the system bars
-        // (SDL keeps them hidden with sticky immersive mode).
-        flags |= SDL_WINDOW_FULLSCREEN;
-#endif
+        if constexpr (kAndroidHost) {
+            // A phone window always covers the display; fullscreen also hides the system bars
+            // (SDL keeps them hidden with sticky immersive mode).
+            flags |= SDL_WINDOW_FULLSCREEN;
+        } else {
+            // Size and position the decorated window before its first visible frame.
+            flags |= SDL_WINDOW_HIDDEN;
+        }
         window_ = SDL_CreateWindow(options.title.c_str(), static_cast<int>(options.width),
                                    static_cast<int>(options.height), flags);
         if (window_ == nullptr) throw SdlError("SDL_CreateWindow");
         try {
-#ifdef _WIN32
-            windows::ApplyGameWindowChrome(Win32Handle());
-#endif
-            FitWindowToDesktop(options);
+            if constexpr (kWindowsHost) windows::ApplyGameWindowChrome(Win32Handle());
+            if constexpr (!kAndroidHost) FitWindowToDesktop(options);
             renderer_ = SDL_CreateRenderer(window_, nullptr);
             if (renderer_ == nullptr) throw SdlError("SDL_CreateRenderer");
-#ifndef __ANDROID__
-            if (!options.hidden && !SDL_ShowWindow(window_)) throw SdlError("SDL_ShowWindow");
-#endif
+            if constexpr (!kAndroidHost) {
+                if (!options.hidden && !SDL_ShowWindow(window_)) throw SdlError("SDL_ShowWindow");
+            }
         } catch (...) {
             Close();
             throw;
@@ -347,69 +334,12 @@ public:
 
     bool ConfirmClose(const CloseConfirmation& text) override {
         if (window_ == nullptr) throw std::logic_error("close confirmation requires an open window");
-#ifdef _WIN32
-        return windows::ShowCloseConfirmation(Win32Handle(), text);
-#else
-        const std::string title{text.title};
-#ifdef __ANDROID__
-        const std::string message{text.library_message.empty() ? text.message : text.library_message};
-#else
-        const std::string message{text.message};
-#endif
-        const std::string confirm{text.confirm_label};
-        const std::string cancel{text.cancel_label};
-        constexpr int kCancel = 0;
-        constexpr int kConfirm = 1;
-        // Enter keeps the game running, so keys still being pressed in play cannot close it.
-#ifdef __ANDROID__
-        constexpr int kLibrary = 2;
-        const std::string library{text.library_label};
-        // The game's task sits beside the launcher's: the third choice switches to the launcher, game still running.
-        const std::array<SDL_MessageBoxButtonData, 3> buttons{
-            { {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, kCancel,
-               cancel.c_str()},
-              {0, kConfirm, confirm.c_str()},
-              {0, kLibrary, library.c_str()},
-            }};
-#else
-        const std::array<SDL_MessageBoxButtonData, 2> buttons{{
-            {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, kCancel,
-             cancel.c_str()},
-            {0, kConfirm, confirm.c_str()},
-        }};
-#endif
-        const SDL_MessageBoxData dialog{
-            .flags = SDL_MESSAGEBOX_WARNING,
-            .window = window_,
-            .title = title.c_str(),
-            .message = message.c_str(),
-            .numbuttons = static_cast<int>(buttons.size()),
-            .buttons = buttons.data(),
-            .colorScheme = nullptr,
-        };
-        int clicked = kCancel;
-        if (!SDL_ShowMessageBox(&dialog, &clicked)) throw SdlError("SDL_ShowMessageBox");
-#ifdef __ANDROID__
-        if (clicked == kLibrary) ShowLauncher();
-#endif
-        return clicked == kConfirm;
-#endif
+        if constexpr (kWindowsHost) {
+            return windows::ShowCloseConfirmation(Win32Handle(), text);
+        } else {
+            return ShowSdlCloseConfirmation(text);
+        }
     }
-
-#ifdef __ANDROID__
-    // GameActivity.showLibrary: the launcher's task comes forward as from its home screen icon. Best effort: the
-    // choice already kept the game running, so a failure leaves the player in the game rather than closing it.
-    static void ShowLauncher() noexcept {
-        auto* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
-        auto activity = static_cast<jobject>(SDL_GetAndroidActivity());
-        if (env == nullptr || activity == nullptr) return;
-        const jclass type = env->GetObjectClass(activity);
-        if (const jmethodID show = env->GetMethodID(type, "showLibrary", "()V")) env->CallVoidMethod(activity, show);
-        if (env->ExceptionCheck()) env->ExceptionClear();
-        env->DeleteLocalRef(type);
-        env->DeleteLocalRef(activity);
-    }
-#endif
 
     WindowState State() const override {
         if (window_ == nullptr) return {};
@@ -521,8 +451,43 @@ public:
     }
 
 private:
+    // SDL message box where the host has no native dialog. Enter and Escape keep the game running, so keys still
+    // pressed in play cannot close it. On Android the game's task sits beside the launcher's: a third choice
+    // switches to the launcher, game still running.
+    bool ShowSdlCloseConfirmation(const CloseConfirmation& text) {
+        constexpr int kCancel = 0;
+        constexpr int kConfirm = 1;
+        constexpr int kLibrary = 2;
+        const std::string title{text.title};
+        const std::string message{kAndroidHost && !text.library_message.empty() ? text.library_message : text.message};
+        const std::string confirm{text.confirm_label};
+        const std::string cancel{text.cancel_label};
+        const std::string library{text.library_label};
+        const std::array<SDL_MessageBoxButtonData, 3> buttons{{
+            {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, kCancel,
+             cancel.c_str()},
+            {0, kConfirm, confirm.c_str()},
+            {0, kLibrary, library.c_str()},
+        }};
+        const SDL_MessageBoxData dialog{
+            .flags = SDL_MESSAGEBOX_WARNING,
+            .window = window_,
+            .title = title.c_str(),
+            .message = message.c_str(),
+            .numbuttons = kAndroidHost ? 3 : 2,
+            .buttons = buttons.data(),
+            .colorScheme = nullptr,
+        };
+        int clicked = kCancel;
+        if (!SDL_ShowMessageBox(&dialog, &clicked)) throw SdlError("SDL_ShowMessageBox");
+        if constexpr (kAndroidHost) {
+            if (clicked == kLibrary) android::ShowLauncherTask();
+        }
+        return clicked == kConfirm;
+    }
+
+    // Desktop only: a phone window is fullscreen.
     void FitWindowToDesktop(const WindowOptions& options) {
-#ifndef __ANDROID__
         SDL_Rect usable{};
         const auto display = SDL_GetDisplayForWindow(window_);
         if (display == 0 || !SDL_GetDisplayUsableBounds(display, &usable) || usable.w <= 0 || usable.h <= 0) return;
@@ -549,17 +514,12 @@ private:
                                        : std::clamp(y, minimum_y, minimum_y + available_height - height);
         if ((x != target_x || y != target_y) && !SDL_SetWindowPosition(window_, target_x, target_y))
             throw SdlError("SDL_SetWindowPosition");
-#else
-        static_cast<void>(options);
-#endif
     }
 
-#ifdef _WIN32
-    // Null on the dummy and offscreen backends, which have no native window.
+    // Null off Windows and on the dummy and offscreen backends, which have no native window.
     [[nodiscard]] void* Win32Handle() const noexcept {
         return SDL_GetPointerProperty(SDL_GetWindowProperties(window_), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);
     }
-#endif
 
     static bool SDLCALL WatchLifecycle(void* userdata, SDL_Event* event) noexcept {
         auto& self = *static_cast<SdlWindowInput*>(userdata);
@@ -700,16 +660,16 @@ private:
             break;
         case SDL_EVENT_KEY_DOWN:
         case SDL_EVENT_KEY_UP:
-#ifdef __ANDROID__
-            // The system back key or gesture asks to leave the game, as closing the window does on the desktop.
-            if (event.key.scancode == SDL_SCANCODE_AC_BACK) {
-                if (event.key.down && !event.key.repeat && IsOwnedWindow(event.key.windowID))
-                    result.push_back({.type = InputEventType::close_requested,
-                                      .timestamp_ns = event.key.timestamp,
-                                      .window_id = event.key.windowID});
-                break;
+            if constexpr (kAndroidHost) {
+                // The system back key or gesture asks to leave the game, as closing the window does on the desktop.
+                if (event.key.scancode == SDL_SCANCODE_AC_BACK) {
+                    if (event.key.down && !event.key.repeat && IsOwnedWindow(event.key.windowID))
+                        result.push_back({.type = InputEventType::close_requested,
+                                          .timestamp_ns = event.key.timestamp,
+                                          .window_id = event.key.windowID});
+                    break;
+                }
             }
-#endif
             if (IsOwnedWindow(event.key.windowID)) {
                 modifiers_ = NormalizeKeyModifiers(event.key.mod);
                 result.push_back({
@@ -848,7 +808,6 @@ private:
 };
 
 }  // namespace
-#endif
 
 void OpenUrlInBrowser(const std::string_view url) {
     if (!url.starts_with("http://") && !url.starts_with("https://"))
@@ -858,12 +817,7 @@ void OpenUrlInBrowser(const std::string_view url) {
 }
 
 std::unique_ptr<WindowInput> CreateSdlWindowInput(const VideoBackend backend) {
-#if OGPLAY_HAS_SDL3
     return std::make_unique<SdlWindowInput>(backend);
-#else
-    static_cast<void>(backend);
-    throw std::runtime_error("SDL3 support is disabled in this build");
-#endif
 }
 
 }  // namespace ogplay::hal

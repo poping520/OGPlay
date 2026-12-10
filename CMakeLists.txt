@@ -37,14 +37,13 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(OGPLAY_BUILD_TESTS "Build OGPlay unit and contract tests" ON)
 option(OGPLAY_WARNINGS_AS_ERRORS "Treat OGPlay warnings as errors" OFF)
-option(OGPLAY_ENABLE_SDL3 "Configure the bundled SDL3 platform dependency" ON)
 set(_ogplay_gui_default OFF)
-if((WIN32 OR APPLE) AND OGPLAY_ENABLE_SDL3)
+if(WIN32 OR APPLE)
     set(_ogplay_gui_default ON)
 endif()
 option(OGPLAY_BUILD_GUI "Build the desktop WebView host (Windows WebView2, macOS WKWebView)" ${_ogplay_gui_default})
-if(OGPLAY_BUILD_GUI AND (NOT (WIN32 OR APPLE) OR NOT OGPLAY_ENABLE_SDL3))
-    message(FATAL_ERROR "OGPLAY_BUILD_GUI requires the Windows or macOS SDL3 host; other GUI hosts are not implemented")
+if(OGPLAY_BUILD_GUI AND NOT (WIN32 OR APPLE))
+    message(FATAL_ERROR "OGPLAY_BUILD_GUI requires the Windows or macOS host; other GUI hosts are not implemented")
 endif()
 # All internal and bundled static libraries must also be usable in ogplay_core.
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
@@ -169,13 +168,15 @@ if(WIN32)
         src/hal/windows/host_events.cpp
         src/hal/windows/host_read_file.cpp
         src/hal/windows/host_replace_file.cpp
+        src/hal/windows/host_trust.cpp
+        src/hal/windows/native_socket.cpp
         src/hal/windows/shared_library.cpp
         src/hal/windows/virtual_memory.cpp
         src/hal/windows/window_icon.cpp)
 elseif(APPLE)
     target_sources(ogplay_hal PRIVATE src/hal/macos/rgb_surface_storage.cpp)
     target_sources(ogplay_hal PRIVATE src/hal/macos/packed_rgb_surface_storage.mm src/hal/macos/web_content.mm)
-    set_source_files_properties(src/hal/host_tls.cpp PROPERTIES COMPILE_OPTIONS "-fblocks")
+    set_source_files_properties(src/hal/macos/host_trust.cpp PROPERTIES COMPILE_OPTIONS "-fblocks")
     set_source_files_properties(src/hal/macos/web_content.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc;-Wno-deprecated-declarations")
     target_link_libraries(ogplay_hal PRIVATE "-framework Cocoa" "-framework WebKit" "-framework Network" "-framework CFNetwork")
     target_link_libraries(ogplay_hal PRIVATE "-framework Metal" "-framework Foundation")
@@ -188,15 +189,19 @@ elseif(APPLE)
         src/hal/macos/host_events.mm
         src/hal/macos/host_environment.cpp
         src/hal/macos/host_read_file.cpp
+        src/hal/macos/host_resolver.cpp
+        src/hal/macos/host_trust.cpp
+        src/hal/posix/native_socket.cpp
         src/hal/macos/shared_library.cpp
         src/hal/macos/virtual_memory.cpp)
 elseif(UNIX)
     target_sources(ogplay_hal PRIVATE src/hal/rgb_surface_storage.cpp)
     if(ANDROID)
         target_link_libraries(ogplay_hal PRIVATE android)
-        target_sources(ogplay_hal PRIVATE src/hal/android/host_paths.cpp src/hal/android/web_content.cpp src/hal/android/motion_sensors.cpp)
+        target_sources(ogplay_hal PRIVATE src/hal/android/host_paths.cpp src/hal/android/web_content.cpp src/hal/android/motion_sensors.cpp
+            src/hal/android/launcher_task.cpp src/hal/android/host_resolver.cpp)
     else()
-        target_sources(ogplay_hal PRIVATE src/hal/linux/host_paths.cpp)
+        target_sources(ogplay_hal PRIVATE src/hal/linux/host_paths.cpp src/hal/linux/host_resolver.cpp)
     endif()
     target_sources(ogplay_hal PRIVATE
         src/hal/linux/file_lock.cpp
@@ -205,24 +210,24 @@ elseif(UNIX)
         src/hal/from_chars.cpp
         src/hal/linux/host_environment.cpp
         src/hal/linux/host_read_file.cpp
+        src/hal/linux/host_trust.cpp
         src/hal/linux/shared_library.cpp
-        src/hal/linux/virtual_memory.cpp)
+        src/hal/linux/virtual_memory.cpp
+        src/hal/posix/native_socket.cpp)
 else()
     message(FATAL_ERROR "OGPlay has no virtual memory HAL for this host platform")
 endif()
 target_sources(ogplay_hal PRIVATE src/hal/host_tls.cpp)
+if(NOT ANDROID)
+    target_sources(ogplay_hal PRIVATE src/hal/desktop_motion_sensors.cpp)
+endif()
 target_link_libraries(ogplay_hal PRIVATE OpenSSL::Host)
 if(APPLE)
     target_link_libraries(ogplay_hal PRIVATE "-framework Security")
 elseif(WIN32)
     target_link_libraries(ogplay_hal PRIVATE crypt32)
 endif()
-if(OGPLAY_ENABLE_SDL3)
-    target_compile_definitions(ogplay_hal PRIVATE OGPLAY_HAS_SDL3=1)
-    target_link_libraries(ogplay_hal PRIVATE SDL3::SDL3)
-else()
-    target_compile_definitions(ogplay_hal PRIVATE OGPLAY_HAS_SDL3=0)
-endif()
+target_link_libraries(ogplay_hal PRIVATE SDL3::SDL3)
 if(NOT WIN32)
     target_link_libraries(ogplay_hal PRIVATE ${CMAKE_DL_LIBS})
 endif()
@@ -715,11 +720,8 @@ add_library(ogplay_core SHARED
 target_link_libraries(ogplay_core PRIVATE
     OGPlay::Frontend "$<LINK_LIBRARY:WHOLE_ARCHIVE,ogplay_library>" OGPlay::Hal OGPlay::Loader OGPlay::Runtime)
 target_compile_definitions(ogplay_core PRIVATE
-    OGPLAY_VERSION="${PROJECT_VERSION}"
-    OGPLAY_HAS_SDL3=$<BOOL:${OGPLAY_ENABLE_SDL3}>)
-if(OGPLAY_ENABLE_SDL3)
-    target_link_libraries(ogplay_core PRIVATE SDL3::SDL3)
-endif()
+    OGPLAY_VERSION="${PROJECT_VERSION}")
+target_link_libraries(ogplay_core PRIVATE SDL3::SDL3)
 if(WIN32)
     set(OGPLAY_NATIVE_ANGLE_RENDERER d3d11)
 elseif(APPLE)
@@ -751,13 +753,11 @@ set_target_properties(ogplay_core PROPERTIES
     CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
 ogplay_set_project_warnings(ogplay_core)
 
-if(OGPLAY_ENABLE_SDL3)
-    add_custom_command(TARGET ogplay_core POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            $<TARGET_FILE:SDL3::SDL3> $<TARGET_FILE_DIR:ogplay_core>)
-    install(TARGETS SDL3-shared RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT Runtime
-        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT Runtime)
-endif()
+add_custom_command(TARGET ogplay_core POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        $<TARGET_FILE:SDL3::SDL3> $<TARGET_FILE_DIR:ogplay_core>)
+install(TARGETS SDL3-shared RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT Runtime
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT Runtime)
 
 include(cmake/WebUi.cmake)
 # Launcher RPC model shared by the desktop GUI and the Android launcher; no SDL or WebView.
@@ -777,22 +777,17 @@ endif()
 ogplay_set_project_warnings(ogplay_launcher_rpc)
 
 if(OGPLAY_BUILD_GUI OR OGPLAY_BUILD_TESTS)
-    if(OGPLAY_ENABLE_SDL3)
-        add_library(ogplay_desktop_app STATIC
-            src/frontend/gui/process_manager.cpp src/frontend/gui/webview_shell.cpp)
-        target_link_libraries(ogplay_desktop_app PUBLIC ogplay_launcher_rpc PRIVATE ogplay_desktop_webview SDL3::SDL3)
-        target_include_directories(ogplay_desktop_app PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-        target_include_directories(ogplay_desktop_app SYSTEM PRIVATE
-            "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ext-boost")
-        target_compile_definitions(ogplay_desktop_app PRIVATE OGPLAY_VERSION="${PROJECT_VERSION}")
-        if(WIN32)
-            target_link_libraries(ogplay_desktop_app PRIVATE ws2_32)
-        endif()
-        ogplay_set_project_warnings(ogplay_desktop_app)
-    else()
-        add_library(ogplay_desktop_app INTERFACE)
-        target_link_libraries(ogplay_desktop_app INTERFACE ogplay_launcher_rpc)
+    add_library(ogplay_desktop_app STATIC
+        src/frontend/gui/process_manager.cpp src/frontend/gui/webview_shell.cpp)
+    target_link_libraries(ogplay_desktop_app PUBLIC ogplay_launcher_rpc PRIVATE ogplay_desktop_webview SDL3::SDL3)
+    target_include_directories(ogplay_desktop_app PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_include_directories(ogplay_desktop_app SYSTEM PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ext-boost")
+    target_compile_definitions(ogplay_desktop_app PRIVATE OGPLAY_VERSION="${PROJECT_VERSION}")
+    if(WIN32)
+        target_link_libraries(ogplay_desktop_app PRIVATE ws2_32)
     endif()
+    ogplay_set_project_warnings(ogplay_desktop_app)
     if(OGPLAY_BUILD_GUI)
         add_dependencies(ogplay_desktop_app ogplay_check_webui)
     endif()

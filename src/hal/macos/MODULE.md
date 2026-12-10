@@ -7,6 +7,8 @@
 ## 依赖与边界
 
 - 文件克隆用 clonefile(CLONE_NOFOLLOW)，ENOTSUP/EXDEV 视为不支持。
+- socket 原语与等待器复用 `hal/posix`；`host_resolver.cpp` 用公开 CFHost 在调用线程 run loop 上做可取消解析；
+  `host_trust.cpp` 用 SecTrust 校验服务端链，异步求值依赖 blocks（该文件以 `-fblocks` 编译）。
 - 宿主只读文件使用 O_CLOEXEC/O_NOFOLLOW fd 与 pread；身份来自 fstat dev/inode，
   EINTR 重试、取消及错误传播，不使用共享文件偏移。
 

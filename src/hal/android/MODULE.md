@@ -16,6 +16,12 @@
 - `HostUserDataDirectory` 读取 `OGPLAY_ANDROID_USER_DATA_DIR`，未发布时返回空。
 - `HostPreferredLocale` 读取 `OGPLAY_ANDROID_LOCALE`（`language[-COUNTRY]`），未发布时返回空；
   启动器进程没有 SDLActivity，不能用 SDL 查询 locale。
+- `host_resolver.cpp`：Bionic 没有 getaddrinfo_a，`ResolveCancellable` 保持同步解析，仅在开始前检查取消。
+
+## 启动器切换
+
+`launcher_task.cpp` 经 JNI 调用 `GameActivity.showLibrary`，供 SDL 关闭确认框的“回到游戏库”选项把启动器任务带到前台；
+游戏继续运行，失败时留在游戏内。SDL 窗口代码只包含它的平台无关声明，`<jni.h>` 不出现在 hal 根目录。
 
 ## 运动输入
 

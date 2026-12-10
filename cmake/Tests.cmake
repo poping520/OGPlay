@@ -346,9 +346,7 @@ target_compile_definitions(ogplay_desktop_integration_tests PRIVATE OGPLAY_TEST_
 if(MSVC)
     target_link_libraries(ogplay_desktop_integration_tests PRIVATE ws2_32)
 endif()
-if(OGPLAY_ENABLE_SDL3)
-    target_link_libraries(ogplay_desktop_integration_tests PRIVATE SDL3::SDL3)
-endif()
+target_link_libraries(ogplay_desktop_integration_tests PRIVATE SDL3::SDL3)
 ogplay_add_test_executable(ogplay_file_lock_tests tests/hal/file_lock_tests.cpp
     tests/frontend/library_lock_contention_tests.cpp)
 target_link_libraries(ogplay_file_lock_tests PRIVATE OGPlay::Hal ogplay_core ogplay_desktop_app)
@@ -378,12 +376,7 @@ target_include_directories(ogplay_tests PRIVATE
 )
 target_include_directories(ogplay_tests SYSTEM PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/ext-boost)
-if(OGPLAY_ENABLE_SDL3)
-    target_compile_definitions(ogplay_tests PRIVATE OGPLAY_TEST_HAS_SDL3=1)
-    target_link_libraries(ogplay_tests PRIVATE SDL3::SDL3)
-else()
-    target_compile_definitions(ogplay_tests PRIVATE OGPLAY_TEST_HAS_SDL3=0)
-endif()
+target_link_libraries(ogplay_tests PRIVATE SDL3::SDL3)
 target_compile_definitions(ogplay_tests PRIVATE
     OGPLAY_TEST_HAS_GUI=$<BOOL:${OGPLAY_BUILD_GUI}>
     OGPLAY_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"

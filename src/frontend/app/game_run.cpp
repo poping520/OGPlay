@@ -6,10 +6,8 @@
 #include "../game/run_game.h"
 #include <memory>
 #include <exception>
-#if OGPLAY_HAS_SDL3
 #define SDL_MAIN_HANDLED
 #include <SDL3/SDL_main.h>
-#endif
 namespace ogplay::app {
 std::string DescribeUnhandledException(std::exception_ptr failure) {
     return detail::DescribeRuntimeFailure(failure);
@@ -23,7 +21,6 @@ int RunGame(GameRunOptions options, const LogConfig& config) {
     if (config.stderr_enabled)
         logger.AddSink(std::make_shared<base::ConsoleSink>(stderr), static_cast<base::LogLevel>(config.console_level));
     if (config.file) logger.AddSink(std::make_shared<base::FileSink>(*config.file));
-#if OGPLAY_HAS_SDL3
     struct Invocation {
         GameRunOptions options;
         base::Logger& logger;
@@ -45,12 +42,5 @@ int RunGame(GameRunOptions options, const LogConfig& config) {
     active = nullptr;
     if (invocation.error) detail::RethrowRuntimeFailure(invocation.error);
     return result;
-#else
-    try {
-        return frontend::RunGame(std::move(options), logger, config.status_to_stderr);
-    } catch (...) {
-        detail::RethrowRuntimeFailure(std::current_exception());
-    }
-#endif
 }
 }

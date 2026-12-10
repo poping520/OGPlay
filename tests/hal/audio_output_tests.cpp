@@ -6,7 +6,6 @@
 
 #include "ogplay/hal/audio.h"
 
-#if OGPLAY_TEST_HAS_SDL3
 
 TEST_CASE("SDL dummy audio output queues complete PCM frames") {
     auto output = ogplay::hal::CreateSdlAudioOutput(
@@ -42,13 +41,3 @@ TEST_CASE("SDL audio output rejects invalid stream configs") {
         std::invalid_argument);
 }
 
-#else
-
-TEST_CASE("SDL-disabled builds fail the audio factory explicitly") {
-    CHECK_THROWS_WITH_AS(
-        static_cast<void>(ogplay::hal::CreateSdlAudioOutput(
-            {48000U, 2U, ogplay::hal::AudioSampleFormat::signed_16_le})),
-        "SDL3 support is disabled in this build", std::runtime_error);
-}
-
-#endif

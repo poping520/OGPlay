@@ -6,7 +6,7 @@
 
 #include "ogplay/hal/host_environment.h"
 
-#if defined(__linux__) && !defined(__ANDROID__) && OGPLAY_TEST_HAS_SDL3
+#if defined(__linux__) && !defined(__ANDROID__)
 #include <SDL3/SDL_hints.h>
 #endif
 
@@ -16,7 +16,7 @@ TEST_CASE("host application identity validates before changing the process ident
     CHECK_THROWS_AS(SetHostApplicationIdentity("invalid identity"), std::invalid_argument);
     CHECK_THROWS_AS(SetHostApplicationIdentity(std::string(129, 'x')), std::invalid_argument);
     CHECK_NOTHROW(SetHostApplicationIdentity("OGPlay.Test-1"));
-#if defined(__linux__) && !defined(__ANDROID__) && OGPLAY_TEST_HAS_SDL3
+#if defined(__linux__) && !defined(__ANDROID__)
     const auto* identity = SDL_GetHint(SDL_HINT_APP_ID);
     REQUIRE(identity);
     CHECK(std::string(identity) == "OGPlay.Test-1");

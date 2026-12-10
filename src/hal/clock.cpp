@@ -7,9 +7,7 @@
 #include <thread>
 #include <utility>
 
-#if OGPLAY_HAS_SDL3
 #include <SDL3/SDL_timer.h>
-#endif
 
 namespace ogplay::hal {
 std::int64_t Clock::HostUnixTimeMillis() {
@@ -230,13 +228,9 @@ void FramePacer::Reset() noexcept {
 
 void SleepPreciseNs(const std::uint64_t duration_ns) {
     if (duration_ns == 0) return;
-#if OGPLAY_HAS_SDL3
     // Uses the high-resolution waitable timer on Windows, where a plain sleep rounds to the
     // system timer tick, and finishes the last stretch by yielding.
     SDL_DelayPrecise(duration_ns);
-#else
-    std::this_thread::sleep_for(std::chrono::nanoseconds(duration_ns));
-#endif
 }
 
 #if !defined(__APPLE__) && !defined(_WIN32)

@@ -6,13 +6,10 @@
 #include <string_view>
 #include <utility>
 
-#if OGPLAY_HAS_SDL3
 #include <SDL3/SDL.h>
-#endif
 
 namespace ogplay::hal {
 
-#if OGPLAY_HAS_SDL3
 namespace {
 
 [[nodiscard]] std::string RequestedDriverName(const AudioBackend backend) {
@@ -144,17 +141,10 @@ private:
 };
 
 }  // namespace
-#endif
 
 std::unique_ptr<AudioOutput> CreateSdlAudioOutput(
     const AudioStreamConfig config, const AudioBackend backend) {
-#if OGPLAY_HAS_SDL3
     return std::make_unique<SdlAudioOutput>(config, backend);
-#else
-    static_cast<void>(config);
-    static_cast<void>(backend);
-    throw std::runtime_error("SDL3 support is disabled in this build");
-#endif
 }
 
 }  // namespace ogplay::hal

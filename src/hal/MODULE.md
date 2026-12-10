@@ -3,11 +3,14 @@
 ## 职责
 
 定义 window、gfx、audio、input、fs、video、thread、clock 的宿主接口；平台实现只能位于
-`hal/windows`、`hal/linux`、`hal/macos`、`hal/android`。
+`hal/windows`、`hal/linux`、`hal/macos`、`hal/android`，以及 macOS/Linux/Android 共用的 `hal/posix`。
+根目录的公共实现需要按宿主分支时，经私有头（如 `native_socket.h`）声明钩子，由各平台目录定义，不在公共
+`.cpp` 里写整段平台宏分支。
 
 ## 公共 API
 
-- `MotionSensors`：Android 专用的运动输入快照，目录选择不改变 guest 设备目录；桌面平台不创建或初始化宿主传感器。
+- `MotionSensors`：Android 专用的运动输入快照，目录选择不改变 guest 设备目录；桌面平台的 `CreateMotionSensors`
+  返回空（`desktop_motion_sensors.cpp`），不创建或初始化宿主传感器，调用方据此保留静态姿态。
   `SetNeeded` 只写原子需要标志，`Snapshot` 只复制 mutex 保护的值，不调用 SDL；SDL 拥有线程的 `Pump`
   查询当前相对自然方向的旋转角，并在有 guest 订阅且前台时打开传感器，零订阅或后台时关闭；恢复时重新等待首样本。
   SDL Android 传感器线程约 60 Hz 写入快照；事件过滤器消费并丢弃 SENSOR_UPDATE，禁止它们进入前端事件队列。
@@ -147,7 +150,7 @@
 - `hal::ScopedHostEnvironment`：串行覆盖一组宿主进程环境变量并在嵌套、异常和析构路径恢复
   原值；`HostEnvironmentValue` 提供同锁只读查询。
 - `hal::HostPreferredLocale`：SDL 首选 locale 的第一项（含 country 时以 `-` 连接），释放 SDL 分配；
-  无 SDL 或取不到时返回空串，不读取或修改 guest Locale。Android 改读 Java 外壳发布的环境变量（见 hal/android）。
+  取不到时返回空串，不读取或修改 guest Locale。Android 改读 Java 外壳发布的环境变量（见 hal/android）。
 - `hal::HostExecutableDirectory`：通过平台实现返回当前宿主可执行文件所在的绝对目录，
   供上层定位随程序交付且可重定位的运行时资源。
 - `hal::SharedLibraryFileName` / `OpenSharedLibrary` / `ResolveSharedLibrarySymbol`：

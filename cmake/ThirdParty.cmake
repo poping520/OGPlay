@@ -45,19 +45,17 @@ if(NOT EXISTS "${PROJECT_SOURCE_DIR}/third_party/ext-boost/boost/url/encode.hpp"
         "Run: git submodule update --init --recursive")
 endif()
 
-if(OGPLAY_ENABLE_SDL3)
-    set(SDL_SHARED ON CACHE BOOL "" FORCE)
-    set(SDL_STATIC OFF CACHE BOOL "" FORCE)
-    set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
-    set(SDL_TESTS OFF CACHE BOOL "" FORCE)
-    set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
-    set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
-    set(SDL_UNINSTALL OFF CACHE BOOL "" FORCE)
-    # The Android app compiles SDL's Java sources itself.
-    set(SDL_ANDROID_JAR OFF CACHE BOOL "" FORCE)
-    add_subdirectory("${PROJECT_SOURCE_DIR}/third_party/SDL"
-        "${CMAKE_BINARY_DIR}/_deps/sdl-build" EXCLUDE_FROM_ALL)
-endif()
+set(SDL_SHARED ON CACHE BOOL "" FORCE)
+set(SDL_STATIC OFF CACHE BOOL "" FORCE)
+set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+set(SDL_TESTS OFF CACHE BOOL "" FORCE)
+set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
+set(SDL_UNINSTALL OFF CACHE BOOL "" FORCE)
+# The Android app compiles SDL's Java sources itself.
+set(SDL_ANDROID_JAR OFF CACHE BOOL "" FORCE)
+add_subdirectory("${PROJECT_SOURCE_DIR}/third_party/SDL"
+    "${CMAKE_BINARY_DIR}/_deps/sdl-build" EXCLUDE_FROM_ALL)
 
 if(OGPLAY_ENABLE_DYNARMIC)
     if(NOT EXISTS

@@ -85,7 +85,6 @@ export const messages: Record<string, string> = {
   "library.deleteAndReimport": "Eliminar y volver a importar →",
   "library.mcpPort": " · puerto MCP {port}",
   "library.importedOnSuffix": " · importado el {date}",
-  "library.importedOn": "Importado el {date}",
   "library.packageUnavailable": "Paquete no disponible",
   "library.versionCode": "Versión · {code}",
   "library.runningGames": "Juegos en ejecución",

@@ -85,7 +85,6 @@ export const messages: Record<string, string> = {
   "library.deleteAndReimport": "삭제 후 다시 가져오기 →",
   "library.mcpPort": " · MCP 포트 {port}",
   "library.importedOnSuffix": " · {date}에 가져옴",
-  "library.importedOn": "{date}에 가져옴",
   "library.packageUnavailable": "패키지 이름을 사용할 수 없음",
   "library.versionCode": "버전 · {code}",
   "library.runningGames": "실행 중인 게임",

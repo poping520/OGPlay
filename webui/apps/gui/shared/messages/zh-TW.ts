@@ -85,7 +85,6 @@ export const messages: Record<string, string> = {
   "library.deleteAndReimport": "刪除後重新匯入 →",
   "library.mcpPort": " · MCP 連接埠 {port}",
   "library.importedOnSuffix": " · 匯入於 {date}",
-  "library.importedOn": "匯入於 {date}",
   "library.packageUnavailable": "套件名稱無法使用",
   "library.versionCode": "版本 · {code}",
   "library.runningGames": "執行中的遊戲",

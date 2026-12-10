@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <map>
 #include <optional>
@@ -34,6 +35,14 @@ struct ApkImportAnalysis final {
 [[nodiscard]] OGPLAYCORE_API ApkImportAnalysis AnalyzeApkImportFile(
     const std::filesystem::path& source_apk,
     const ProfileCatalog& profiles);
+
+// An installed APK's SDK range and the ABIs of its lib/ native libraries, read on request (install info).
+struct ApkTargets final {
+    std::optional<std::uint32_t> min_sdk, target_sdk;
+    std::vector<std::string> abis;
+};
+
+[[nodiscard]] OGPLAYCORE_API ApkTargets ReadApkTargets(const std::filesystem::path& apk);
 
 // external_dir is optional. A selected path must be an existing directory;
 // copy mode imports it into the library, link mode records the path.

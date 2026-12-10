@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "ogplay/loader/apk.h"
+#include "ogplay/loader/apk_manifest.h"
 #include "ogplay/loader/apk_native.h"
 #include "locks.h"
 #include "profiles_private.h"
@@ -33,6 +34,17 @@ namespace {
         throw LibraryError(LibraryErrorCode::io_error, "selected APK could not be read completely", path);
     }
     return bytes;
+}
+
+// ABI directories under lib/ that hold at least one .so, sorted.
+[[nodiscard]] std::vector<std::string> NativeAbis(const loader::ApkArchive& archive) {
+    std::set<std::string> abis;
+    for (const auto& entry : archive.entries) {
+        if (!entry.name.starts_with("lib/") || !entry.name.ends_with(".so")) continue;
+        const auto end = entry.name.find('/', 4);
+        if (end != std::string::npos) abis.insert(entry.name.substr(4, end - 4));
+    }
+    return {abis.begin(), abis.end()};
 }
 
 }  // namespace
@@ -102,14 +114,8 @@ ApkImportAnalysis AnalyzeApkImport(const std::span<const std::byte> apk_bytes, c
         .profile_notes = {},
         .localized_names = std::move(visuals.localized_names),
     };
-    std::set<std::string> abis;
-    for (const auto& entry : archive.entries) {
-        if (!entry.name.starts_with("lib/") || !entry.name.ends_with(".so")) continue;
-        const auto end = entry.name.find('/', 4);
-        if (end != std::string::npos) abis.insert(entry.name.substr(4, end - 4));
-    }
     result.profile_notes = selection.applicability_notes;
-    result.abis.assign(abis.begin(), abis.end());
+    result.abis = NativeAbis(archive);
     if (selection.profile != nullptr) {
         result.profile = ProfileAccess::Summary(*selection.profile);
     }
@@ -149,6 +155,13 @@ LibraryImport BuildLibraryImport(const ApkImportAnalysis& analysis, std::optiona
     };
     return {analysis.source_apk,     std::move(metadata), analysis.icon_png,
             std::move(external_dir), external_mode,       std::move(external_guest_dir)};
+}
+
+ApkTargets ReadApkTargets(const std::filesystem::path& apk) {
+    const auto bytes = ReadApkBytes(apk);
+    const auto archive = loader::ParseApkArchive(bytes);
+    const auto manifest = loader::ReadAndroidManifest(bytes, archive);
+    return {manifest.min_sdk, manifest.target_sdk, NativeAbis(archive)};
 }
 
 ApkInspection InspectApk(const std::filesystem::path& path, const ProfileCatalog& profiles) {

@@ -1,6 +1,7 @@
 #include "native_library_fixture.h"
 #include "ogplay/runtime/boundary/android_boundary_hle.h"
 #include "ogplay/runtime/dexvm/access_flags.h"
+#include "ogplay/runtime/dexvm/access_flags.h"
 #include "ogplay/session/dex_activity_lifecycle.h"
 #include <doctest/doctest.h>
 #include <algorithm>
@@ -222,16 +223,20 @@ TEST_CASE("DVM-337 ROM update listeners cancel and end order and reflection fall
     const auto roots = f.vm.ProtectReferences(std::array{target, animator});
     int writes = 0, updates = 0, reflection_attempts = 0;
     const auto class_type = f.vm.Linker().ResolveDescriptor("Ljava/lang/Class;");
-    const auto lookup_slot = f.vm.Linker().FindVtableIndex(
-        class_type, "getMethod", "(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;");
-    REQUIRE(lookup_slot);
-    const auto original_lookup =
-        f.vm.Linker().Method(f.vm.Linker().Class(class_type).vtable[*lookup_slot]).implementation;
-    f.Hook("Ljava/lang/Class;", "getMethod", "(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;",
-           [&, original_lookup](IntrinsicContext& call) {
-               if (f.vm.StringUtf8(call.arguments[0].ref) == "setValue") ++reflection_attempts;
-               return original_lookup(call);
-           });
+    // API19 Class.getMethod executes ROM Java and delegates to this native.
+    // Observe that boundary without replacing the ROM reflection fallback.
+    const auto lookup = f.vm.Linker().FindDirectMethod(
+        class_type, "getDeclaredConstructorOrMethod",
+        "(Ljava/lang/Class;Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Member;");
+    REQUIRE(lookup);
+    auto& lookup_method = f.vm.Linker().MutableMethod(*lookup);
+    REQUIRE((lookup_method.access_flags & kAccNative) != 0);
+    const auto original_lookup = lookup_method.implementation;
+    REQUIRE(original_lookup);
+    lookup_method.implementation = [&, original_lookup](IntrinsicContext& call) {
+        if (f.vm.StringUtf8(call.arguments[1].ref) == "setValue") ++reflection_attempts;
+        return original_lookup(call);
+    };
     std::vector<char> events;
     f.Hook("Lfixture/AnimationProbe;", "setValue", "(Ljava/lang/Float;)V", [&](IntrinsicContext&) {
         ++writes;

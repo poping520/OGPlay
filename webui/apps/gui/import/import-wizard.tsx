@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { rpc } from '../shared/rpc';
-import { archivePreview, formatBytes, guestPathError, importingStage, normalizeGuestPath, pause, pickSource, upload, type ArchiveData, type DataPack, type ExternalMode, type ImportJob } from './import';
+import { apkTargetTags, archivePreview, formatBytes, guestPathError, importingStage, normalizeGuestPath, pause, pickSource, upload, type ArchiveData, type DataPack, type ExternalMode, type ImportJob } from './import';
 import { MountPreview } from './mount-preview';
 import { gameName, t, uiText } from '../shared/i18n';
 import { has } from '../shared/features';
@@ -202,8 +202,7 @@ export function ImportWizard({ file, defaultExternal = '', onClose, onImported }
           <p class="mono">{summary.package}</p>
           <ul class="iw-tags">
             <li>{summary.version_name || t('common.version')} ({summary.version_code})</li>
-            <li>API {summary.min_sdk ?? '?'}{summary.target_sdk ? ` → ${summary.target_sdk}` : ''}</li>
-            <li>{summary.abis.join(' / ') || t('import.noNativeLibraries')}</li>
+            {apkTargetTags(summary).map(text => <li key={text}>{text}</li>)}
             {summary.profile && <li>Profile {summary.profile}</li>}
           </ul>
         </div>

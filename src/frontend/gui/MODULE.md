@@ -25,7 +25,7 @@ ogplay_desktop_app，Android 外壳见 `frontend/android`。
   入口由 desktop/main 分派；GUI 日志由桌面配置。
   原生窗口、导航限制和目录打开经 `hal::WebViewHost`，不直接包含 Windows/WebView2 API。
 - `GuiRpcService::Handle`：复用 `app::JsonRpcDispatcher` 注入模式；同步分派
-  `library.list`、`library.launch`、`library.open_dir`、`library.remove`、`library.clear_data`、`library.storage`，以及导入任务与对话框 RPC。
+  `library.list`、`library.launch`、`library.open_dir`、`library.remove`、`library.clear_data`、`library.storage`、`library.apk_info`，以及导入任务与对话框 RPC。
   宿主上下文、进程、目录打开、分析、选择器与 UTC 时间通过显式回调注入。
 - `library.analyze {path, apk?}` / `library.upload.begin/chunk/finish`：原生路径或拖放字节进入独立快照，
   单体 APK 上限 1 GiB；分块 base64 最大 256 KiB，严格顺序/总长度检查（拖放只收 APK）。`analyze` 按文件头区分 APK 与
@@ -141,6 +141,7 @@ ogplay_desktop_app，Android 外壳见 `frontend/android`。
   删除 Demo 时同时关闭该项并返回 `demo_hidden`；`settings.set` 把它由关改开时立即补入。
 - `library.storage` 只在请求时（安装信息弹窗）统计 APK、数据包目录与 storage/data（游戏数据，`data_bytes`）的普通文件字节数，
   不跟随链接，尚不存在为 null；storage/sdcard 内游戏写的文件不计入游戏数据；有数据包时同时返回生效的 guest 挂载位置。`library.list` 不做目录统计。
+- `library.apk_info` 只在请求时（安装信息弹窗）读库内 APK 清单，返回 `{min_sdk, target_sdk, abis}`（与导入摘要同形），库元数据不记录这些字段。
 - GUI 日志覆盖写入 `<library-root>/logs/gui.log`，桌面入口同时保留 stderr sink。
   `frontend.user_data` 记录有效根与便携模式状态，便携启动时若标准根存在则附记其路径。
 - Windows WebView2 数据根直接使用 `<library-root>`，浏览器在其下管理 `EBWebView/`。标准默认位置为

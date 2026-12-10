@@ -23,6 +23,8 @@ export interface LibraryItem {
 export interface Library { items: LibraryItem[]; library_root: string }
 /** `library.storage`: bytes on disk (null when not there yet) and where the data pack mounts in the guest. */
 export interface LibraryStorage { apk_bytes: number | null; external_bytes: number | null; data_bytes: number | null; external_guest_dir: string | null }
+/** `library.apk_info`: the installed APK's SDK range and lib/ ABIs, read when the install info dialog opens. */
+export interface LibraryApkInfo { min_sdk: number | null; target_sdk: number | null; abis: string[] }
 declare global {
   interface Window { rpc?: (request: string) => Promise<unknown>; __ogplaySmoke?: number }
 }

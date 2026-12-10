@@ -85,7 +85,6 @@ export const messages: Record<string, string> = {
   "library.deleteAndReimport": "削除して再インポート →",
   "library.mcpPort": " · MCP ポート {port}",
   "library.importedOnSuffix": " · {date} にインポート",
-  "library.importedOn": "{date} にインポート",
   "library.packageUnavailable": "パッケージ名を取得できません",
   "library.versionCode": "バージョン · {code}",
   "library.runningGames": "実行中のゲーム",

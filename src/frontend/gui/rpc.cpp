@@ -1,5 +1,6 @@
 #include "frontend/gui/rpc.h"
 #include "frontend/gui/rpc_error.h"
+#include "ogplay/app/apk_inspect.h"
 #include "ogplay/app/library.h"
 #include "ogplay/app/run_report.h"
 
@@ -311,7 +312,7 @@ app::ConsoleResponse GuiRpcService::Request(std::string_view method, app::JsonVa
             return ImportRequest(method, params);
         if (method != "library.list" && method != "library.launch" && method != "library.open_dir" &&
             method != "library.remove" && method != "library.clear_data" && method != "library.storage" &&
-            method != "library.resume" && method != "library.stop")
+            method != "library.apk_info" && method != "library.resume" && method != "library.stop")
             return Error(-32601, "unknown method", "host.next.useSupportedMethod");
         if (method == "library.list")
             CheckFields(params, {});
@@ -321,7 +322,8 @@ app::ConsoleResponse GuiRpcService::Request(std::string_view method, app::JsonVa
             CheckFields(params, {"installation_id", "confirmed", "delete_saves"});
         else if (method == "library.clear_data")
             CheckFields(params, {"installation_id", "confirmed"});
-        else if (method == "library.storage" || method == "library.resume" || method == "library.stop")
+        else if (method == "library.storage" || method == "library.apk_info" || method == "library.resume" ||
+                 method == "library.stop")
             CheckFields(params, {"installation_id"});
         else
             CheckFields(params, {"installation_id", "kind"});
@@ -475,6 +477,21 @@ app::ConsoleResponse GuiRpcService::Request(std::string_view method, app::JsonVa
                     writer.AddString(result, "external_guest_dir", entry->external_guest_dir);
                 else
                     writer.AddNull(result, "external_guest_dir");
+            } else if (method == "library.apk_info") {
+                // Read from the installed APK on request (the install info dialog): the metadata keeps neither.
+                const auto targets = ReadApkTargets(LibraryApkPath(entry->directory));
+                if (targets.min_sdk)
+                    writer.AddUnsignedInteger(result, "min_sdk", *targets.min_sdk);
+                else
+                    writer.AddNull(result, "min_sdk");
+                if (targets.target_sdk)
+                    writer.AddUnsignedInteger(result, "target_sdk", *targets.target_sdk);
+                else
+                    writer.AddNull(result, "target_sdk");
+                const auto abis = writer.Array();
+                for (const auto& abi : targets.abis)
+                    writer.Append(abis, writer.String(abi));
+                writer.Add(result, "abis", abis);
             } else if (method == "library.resume" || method == "library.stop") {
                 const auto tile =
                     std::find_if(tiles.begin(), tiles.end(), [&](const auto& item) { return item.key == key; });

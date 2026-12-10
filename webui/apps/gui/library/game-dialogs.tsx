@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { ComponentChildren } from 'preact';
-import { rpc, type LibraryItem, type LibraryStorage } from '../shared/rpc';
+import { rpc, type LibraryApkInfo, type LibraryItem, type LibraryStorage } from '../shared/rpc';
+import { apkTargetTags } from '../import/import';
 import { externalText, profileText, statuses, storageText, versionLabel } from './library';
 import { t } from '../shared/i18n';
 import { CopyPath } from '../shared/copy';
@@ -49,10 +50,14 @@ export function InstallInfoDialog({ item, busy, openDir, onClose }: {
   const packPlace = dataPackPlace(item, openDir && (() => openDir('external')));
   // Measured when the dialog opens, since data packs can be large; the list itself stays cheap.
   const [storage, setStorage] = useState<LibraryStorage | 'failed'>();
+  // The APK's SDK range and ABIs, the import wizard's tags; read from the installed APK, left out if it cannot be read.
+  const [targets, setTargets] = useState<string[]>([]);
   useEffect(() => {
     let live = true;
     rpc<LibraryStorage>('library.storage', { installation_id: item.installation_id })
       .then(value => { if (live) setStorage(value); }, () => { if (live) setStorage('failed'); });
+    rpc<LibraryApkInfo>('library.apk_info', { installation_id: item.installation_id })
+      .then(value => { if (live) setTargets(apkTargetTags(value)); }, () => {});
     return () => { live = false; };
   }, [item.installation_id]);
   const measured = typeof storage === 'object' ? storage : undefined;
@@ -60,8 +65,8 @@ export function InstallInfoDialog({ item, busy, openDir, onClose }: {
     <header class="iw-head"><h2>{t('common.installInfo')}</h2>
       <span class="iw-stage"><i class={`led ${item.running ? 'running' : status.tone}`} />{t(item.running ? 'library.status.running' : status.label)}</span></header>
     <GameCard item={item}><div class="mono">{versionLabel(item)}</div>
-      <ul class="iw-tags"><li title={item.imported_at ?? undefined}>{t('library.importedOn', { date: importedAt(item.imported_at) })}</li>
-        {profile && <li title={profile.detail}>Profile · {profile.value}</li>}</ul></GameCard>
+      {(targets.length > 0 || profile) && <ul class="iw-tags">{targets.map(text => <li key={text}>{text}</li>)}
+        {profile && <li title={profile.detail}>Profile · {profile.value}</li>}</ul>}</GameCard>
     <dl class="ii-facts">
       {item.installation_id !== item.package && <><dt>{t('library.info.installId')}</dt><dd class="mono">{item.installation_id}</dd></>}
       <dt>{t('library.info.package')}</dt>{item.package ? <dd class="mono"><CopyPath text={item.package} /></dd> : <dd class="mono">{t('library.packageUnavailable')}</dd>}
@@ -69,6 +74,7 @@ export function InstallInfoDialog({ item, busy, openDir, onClose }: {
         ? <dd>{external.value} · {t(owned ? 'import.mode.copy' : 'import.mode.link')}</dd>
         : <dd>{external.value}<small>{external.detail}</small></dd>}
       {hasExternal && !owned && measured?.external_guest_dir && <><dt>{t('common.mountAt')}</dt><dd class="mono">{measured.external_guest_dir}</dd></>}
+      <dt>{t('library.info.importedAt')}</dt><dd title={item.imported_at ?? undefined}>{importedAt(item.imported_at)}</dd>
     </dl>
     <div class={`ii-usage ${hasExternal ? '' : 'two'}`} aria-busy={storage === undefined}>
       <div><small>APK</small><b>{storageText(storage, measured?.apk_bytes, 'library.info.fileMissing')}</b></div>

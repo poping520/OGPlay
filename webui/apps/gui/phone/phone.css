@@ -196,7 +196,7 @@
 .cfg-phone .cfg-main { padding: 4px 16px calc(36px + var(--safe-bottom)); overflow: hidden auto; overscroll-behavior: none; }
 .cfg-phone .cfg-idle { margin: 0 4px 10px; color: var(--muted); font-size: 13px; font-weight: 700; }
 .cfg-phone .who { padding: 6px 4px 16px; }
-.cfg.cfg-phone .groups { gap: 6px; padding: 0; overflow: visible; }
+.cfg.cfg-phone .groups { flex: none; gap: 6px; padding: 0; overflow: visible; }
 .cfg.cfg-phone .groups button { gap: 14px; height: 60px; padding: 0 12px 0 12px; border-radius: 18px; background: var(--glass); color: var(--ink); font-size: 16px; }
 .cfg-phone .groups .n { margin-left: auto; }
 .cfg-phone .ph-next { width: 18px; height: 18px; color: var(--dim); stroke-width: 2.4; }

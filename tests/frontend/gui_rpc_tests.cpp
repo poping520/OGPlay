@@ -12,6 +12,7 @@
 #include "ogplay/app/encoding.h"
 #include "frontend/gui/rpc.h"
 #include "zip_fixture.h"
+#include "apk_fixture.h"
 #include "frontend/gui/rpc_error.h"
 #include "ogplay/app/library.h"
 
@@ -611,6 +612,25 @@ TEST_CASE("GUI RPC measures APK, data pack and game data storage on request") {
                 R"({"jsonrpc":"2.0","id":1,"method":"library.storage","params":{"installation_id":"org.example.game","x":1}})"))
             .Root()
             .Member("error"));
+}
+
+TEST_CASE("GUI RPC reads the installed APK's SDK range and ABIs on request") {
+    Fixture fixture;
+    const auto apk_info = [&] {
+        return Decode(fixture.rpc.Handle(
+            R"({"jsonrpc":"2.0","id":1,"method":"library.apk_info","params":{"installation_id":"org.example.game"}})"));
+    };
+    // The fixture's placeholder bytes are no APK: an error, which the dialog answers by leaving the tags out.
+    CHECK(apk_info().Root().Member("error"));
+    const auto bytes = ogplay::test::MinimalApk();
+    std::ofstream(fixture.root / "library/org.example.game/app/base.apk", std::ios::binary | std::ios::trunc)
+        .write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    auto read = apk_info();
+    const auto result = read.Root().Member("result");
+    REQUIRE(result);
+    CHECK(result->Member("min_sdk")->IsNull());
+    CHECK(result->Member("target_sdk")->IsNull());
+    CHECK(result->Member("abis")->Size() == 0);
 }
 
 TEST_CASE("GUI RPC hides demo games with the setting, and removing one turns demos off") {

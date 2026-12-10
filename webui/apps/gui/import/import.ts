@@ -32,6 +32,11 @@ export interface ImportJob {
 }
 export type ExternalMode = 'copy' | 'link';
 const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+/** The APK's SDK range and native ABIs as tag texts, shared by the import wizard and install info. */
+export function apkTargetTags(value: { min_sdk: number | null; target_sdk: number | null; abis: string[] }): [string, string] {
+  return [`API ${value.min_sdk ?? '?'}${value.target_sdk ? ` → ${value.target_sdk}` : ''}`,
+    value.abis.join(' / ') || t('import.noNativeLibraries')];
+}
 export function formatBytes(value: number): string {
   let unit = 0;
   while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }

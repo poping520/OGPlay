@@ -1008,10 +1008,19 @@ TEST_CASE("API19 NDK NativeActivity worker commands reach the ROM main queue in 
             CHECK(f.context->native_activity->InputQueuePointer(activity).IsNull());
         });
         auto stale = std::async(std::launch::async, [&] { post("ANativeActivity_finish"); });
-        CHECK_THROWS(stale.get());
+        // API19 unload deletes NativeCode. A stale pointer is rejected at the
+        // host-call boundary, which quarantines native state under the execution contract.
+        CHECK_THROWS_WITH_AS(stale.get(),
+                             doctest::Contains("ANativeActivity is unregistered, retired or has no command queue"),
+                             runtime::A32GuestHostCallError);
         CHECK_FALSE(f.logger.Snapshot(base::LogLevel::warn, "runtime.native_activity.command").empty());
         process.ReleaseDexVmThread(worker_tid);
-        // The test already called the ROM unload native entry directly.
-        static_cast<void>(f.app->Stop(session::DexProcessStopReason::runtime_failure));
+        // integration/MODULE.md forbids guest cleanup after a typed CPU fault;
+        // Stop still completes host reclamation before reporting that failure.
+        CHECK_THROWS_WITH_AS(f.app->Stop(session::DexProcessStopReason::runtime_failure),
+                             "guest cleanup unavailable after a CPU fault", runtime::AndroidGuestProcessError);
+        CHECK(f.app->State() == session::AndroidAppProcessState::stopped);
+        CHECK_FALSE(process.Running());
+        CHECK(process.AttachedJniThreadCount() == 0);
     }
 }

@@ -529,3 +529,6 @@ Process 优先级经进程 ThreadState 访问 syscall 生命周期唯一状态�
 进程 ITIMER_REAL 的宿主辅助线程由 signal runtime 拥有，BeginTeardown/Stop 先停止并 join；
 rootless、NativeActivity 与 headless 以 GuestSignalTimerScope 在 Clock/lifecycle/futex 之前退役，
 包含构造失败展开。该线程没有 guest 身份，不执行 Java/native guest，不属于 guest worker。
+
+OpenSL 专用回调队列上限为 256，满时仍丢弃新事件；进程与 session 的
+`OpenSlesCallbackDropCount()` 可无锁查询累计丢弃数，首次及 2 的幂次写结构化警告。

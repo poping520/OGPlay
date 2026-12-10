@@ -1,3 +1,4 @@
+#include "runtime/integration/opensles_callback_queue.h"
 #include "ogplay/runtime/common/guest_address_layout.h"
 #include "ogplay/runtime/common/guest_resource_limits.h"
 #include "ogplay/runtime/common/guest_inotify_limits.h"
@@ -1995,8 +1996,7 @@ public:
         {
             const std::scoped_lock lock(open_sles_callback_mutex_);
             if (open_sles_callback_stopping_ || open_sles_callback_failure_) return;
-            if (open_sles_callbacks_.size() >= 256U) return;
-            open_sles_callbacks_.push_back(callback);
+            if (!open_sles_callbacks_.Push(callback, logger_)) return;
         }
         open_sles_callback_ready_.notify_one();
     }
@@ -2589,6 +2589,7 @@ public:
 
     audio::EncodedMusicMixer& EncodedMusic() noexcept { return encoded_music_; }
 
+    std::uint64_t OpenSlesCallbackDropCount() const noexcept { return open_sles_callbacks_.Dropped(); }
     audio::OpenSlesPcmMixer& PcmPlayback() noexcept { return boundary_.PcmPlayback(); }
 
     void SetAuxiliaryAudioMix(std::function<void(std::span<std::int64_t>, std::uint32_t)> mix) {
@@ -3198,7 +3199,7 @@ private:
     std::recursive_mutex guest_call_mutex_;
     std::mutex open_sles_callback_mutex_;
     std::condition_variable open_sles_callback_ready_;
-    std::deque<OpenSlesGuestCallback> open_sles_callbacks_;
+    OpenSlesCallbackQueue open_sles_callbacks_;
     std::exception_ptr open_sles_callback_failure_;
     std::jthread open_sles_callback_thread_;
     bool open_sles_callback_stopping_{};
@@ -3480,6 +3481,10 @@ audio::JavaSoundPoolMixer& AndroidGuestProcess::SoundPoolMixer() noexcept {
 
 audio::EncodedMusicMixer& AndroidGuestProcess::EncodedMusic() noexcept {
     return impl_->EncodedMusic();
+}
+
+std::uint64_t AndroidGuestProcess::OpenSlesCallbackDropCount() const noexcept {
+    return impl_->OpenSlesCallbackDropCount();
 }
 
 audio::OpenSlesPcmMixer& AndroidGuestProcess::PcmPlayback() noexcept {
@@ -3916,6 +3921,10 @@ audio::JavaSoundPoolMixer& AndroidGuestCallSession::SoundPoolMixer() noexcept {
 
 audio::EncodedMusicMixer& AndroidGuestCallSession::EncodedMusic() noexcept {
     return process_->EncodedMusic();
+}
+
+std::uint64_t AndroidGuestCallSession::OpenSlesCallbackDropCount() const noexcept {
+    return process_->OpenSlesCallbackDropCount();
 }
 
 audio::OpenSlesPcmMixer& AndroidGuestCallSession::PcmPlayback() noexcept {

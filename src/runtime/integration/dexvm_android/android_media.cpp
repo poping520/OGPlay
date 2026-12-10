@@ -1461,6 +1461,7 @@ std::vector<AndroidAudioTrackDiagnosticSnapshot> SnapshotAndroidAudioTracks(cons
             state.periodic_callbacks_generated,
             state.periodic_callbacks_delivered,
             state.PendingPeriodicCallbacks(),
+            player.kind,
         });
     }
     std::ranges::sort(snapshots, {}, &AndroidAudioTrackDiagnosticSnapshot::receiver);
@@ -1490,7 +1491,14 @@ TrySnapshotAndroidAudioTracks(dexvm::Interpreter& vm, const DexVmAndroidContext&
         result.push_back({receiver, state.player, state.written_frames, player->queued_bytes,
                           player->consumed_source_frames, player->underrun_output_frames, player->underrun_count,
                           state.periodic_callbacks_generated, state.periodic_callbacks_delivered,
-                          state.PendingPeriodicCallbacks()});
+                          state.PendingPeriodicCallbacks(), player->kind});
+    }
+    const auto queues = context.pcm_playback->TrySnapshotBufferQueues();
+    if (!queues) return std::nullopt;
+    for (const auto& [id, player] : *queues) {
+        if (result.size() == 129U) break;
+        result.push_back({0U, id, 0U, player.queued_bytes, player.consumed_source_frames, player.underrun_output_frames,
+                          player.underrun_count, 0U, 0U, 0U, audio::OpenSlesPlayerKind::buffer_queue});
     }
     return result;
 }

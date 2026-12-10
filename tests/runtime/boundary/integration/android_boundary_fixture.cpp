@@ -189,6 +189,7 @@ BoundaryFixture::BoundaryFixture(const std::uint32_t supersample_factor,
                 .frame_period_ns = frame_period_ns,
                 .zlib = std::move(zlib),
                 .open_sles_media = std::move(open_sles_media),
+                .open_sles_pcm_device = {1024U, 48000U},
                 .gl_vendor = std::move(gl_vendor),
                 .gl_renderer = std::move(gl_renderer)}) {
     memory.Map({stack, memory.PageSize()},

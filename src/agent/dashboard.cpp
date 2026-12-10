@@ -825,7 +825,14 @@ ControlResponse DashboardService::Request(std::string_view method, base::JsonVal
                                 for (const auto& track : *tracks) {
                                     const auto item = writer.Object();
                                     writer.AddUnsignedInteger(item, "player", track.player);
-                                    writer.AddUnsignedInteger(item, "written_frames", track.written_frames);
+                                    writer.AddString(item, "kind",
+                                                     track.kind == audio::OpenSlesPlayerKind::buffer_queue
+                                                         ? "opensl_buffer_queue"
+                                                     : track.kind == audio::OpenSlesPlayerKind::audio_track_static
+                                                         ? "audio_track_static"
+                                                         : "audio_track_stream");
+                                    if (track.kind != audio::OpenSlesPlayerKind::buffer_queue)
+                                        writer.AddUnsignedInteger(item, "written_frames", track.written_frames);
                                     writer.AddUnsignedInteger(item, "consumed_frames", track.consumed_frames);
                                     writer.AddUnsignedInteger(item, "queued_bytes", track.queued_bytes);
                                     writer.AddUnsignedInteger(item, "underrun_count", track.underrun_count);
@@ -833,8 +840,7 @@ ControlResponse DashboardService::Request(std::string_view method, base::JsonVal
                                                               track.underrun_output_frames);
                                     writer.Append(value, item);
                                 }
-                                section(name, "partial", 0, truncated ? "limit; AudioTrack only" : "AudioTrack only",
-                                        value);
+                                section(name, "partial", 0, truncated ? "limit" : "PCM players", value);
                                 continue;
                             }
                     }

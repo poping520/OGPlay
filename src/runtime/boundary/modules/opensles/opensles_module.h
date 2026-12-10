@@ -18,7 +18,7 @@ struct BoundaryCallServices;
 class OpenSlesModule final {
 public:
     OpenSlesModule(BoundaryCallServices& calls, audio::OpenSlesPcmMixer& mixer, OpenSlesCallbackSink callbacks,
-                   OpenSlesMediaHooks media);
+                   OpenSlesMediaHooks media, OpenSlesPcmDevice pcm_device);
     ~OpenSlesModule();
     OpenSlesModule(const OpenSlesModule&) = delete;
     OpenSlesModule& operator=(const OpenSlesModule&) = delete;

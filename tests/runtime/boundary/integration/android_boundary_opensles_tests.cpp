@@ -224,9 +224,17 @@ TEST_CASE("OpenSL ES guest vtables create and play a PCM buffer queue") {
     CHECK(call(fixture.bus.Read32(ogplay::memory::GuestAddress{volume_vtable + 5U * 4U}, 1U), {volume, 1U}) == 0U);
     CHECK(call(fixture.bus.Read32(ogplay::memory::GuestAddress{volume_vtable + 7U * 4U}, 1U), {volume, 1000U}) == 0U);
     std::array<std::int16_t, 4> mixed{};
-    const auto consumed = fixture.boundary.MixOpenSlesPcm16(mixed, 48000U);
+    // A zero-frame pump hands off the whole block before any samples are played.
+    const auto consumed = fixture.boundary.MixOpenSlesPcm16({}, 48000U);
     REQUIRE(consumed.size() == 1U);
+    REQUIRE(callbacks.size() == 2U);  // object + queue; no premature HEADATEND
+    CHECK(fixture.boundary.PcmPlayback().PositionFrames(consumed[0].player) == 0U);
+    CHECK(fixture.boundary.MixOpenSlesPcm16(mixed, 48000U).empty());
     CHECK(mixed == std::array<std::int16_t, 4>{0, 1000, 0, 2000});
+    CHECK(callbacks.size() == 2U);  // exact end has no output hole
+    mixed.fill(0);
+    CHECK(fixture.boundary.MixOpenSlesPcm16(mixed, 48000U).empty());
+    CHECK(mixed == std::array<std::int16_t, 4>{});
     REQUIRE(callbacks.size() == 3U);
     CHECK(callbacks[1].function == 0x60000003U);
     CHECK(callbacks[1].argument_count == 2U);
@@ -237,6 +245,8 @@ TEST_CASE("OpenSL ES guest vtables create and play a PCM buffer queue") {
     CHECK(callbacks[2].arguments[0] == play);
     CHECK(callbacks[2].arguments[1] == 0x9abcU);
     CHECK(callbacks[2].arguments[2] == 1U);
+    CHECK(fixture.boundary.MixOpenSlesPcm16(mixed, 48000U).empty());
+    CHECK(callbacks.size() == 3U);  // same starvation episode
     const auto queue_state = fixture.output.Add(0x220U);
     CHECK(call(fixture.bus.Read32(ogplay::memory::GuestAddress{queue_vtable + 2U * 4U}, 1U),
                {queue, queue_state.Value()}) == 0U);
@@ -249,6 +259,9 @@ TEST_CASE("OpenSL ES guest vtables create and play a PCM buffer queue") {
     mixed.fill(123);
     CHECK(fixture.boundary.MixOpenSlesPcm16(mixed, 48000U).size() == 1U);
     CHECK(mixed == std::array<std::int16_t, 4>{123, 123, 123, 123});
+    CHECK(callbacks.size() == 4U);  // refill only produces a queue callback
+    CHECK(fixture.boundary.MixOpenSlesPcm16(mixed, 48000U).empty());
+    CHECK(callbacks.size() == 5U);  // next real hole starts another episode
     fixture.boundary.PcmPlayback().SetStreamGain(5, 1.0F);
 
     // AndroidConfiguration is explicit: an unrequested interface is absent.
@@ -854,6 +867,30 @@ TEST_CASE("OpenSL ES FD source interfaces reject required queues and unsupported
     CHECK(t.Call(seek, 1, {1, 0, 0xffffffffU}) == 12U);
 }
 
+TEST_CASE("OpenSL ES PCM players accept only the API19 Wilhelm sample rates") {
+    // android_audioPlayer_checkSourceSink accepts SL_SAMPLINGRATE_8 .. SL_SAMPLINGRATE_48 only.
+    FdPlayerFixture t;
+    t.Write(t.locator, 6);
+    t.Write(t.locator.Add(4), 1);
+    t.Write(t.format, 2);
+    t.Write(t.format.Add(4), 2);
+    t.Write(t.format.Add(12), 16);
+    t.Write(t.format.Add(16), 16);
+    t.Write(t.format.Add(20), 3);
+    t.Write(t.format.Add(24), 2);
+    for (const auto milli_hz : {0U, 1000U, 30000000U, 44100001U, 64000000U, 88200000U, 96000000U, 192000000U}) {
+        t.Write(t.format.Add(8), milli_hz);
+        CHECK(t.Create(0) == 9U);
+        CHECK(t.player == 0U);
+    }
+    for (const auto milli_hz :
+         {8000000U, 11025000U, 12000000U, 16000000U, 22050000U, 24000000U, 32000000U, 44100000U, 48000000U}) {
+        t.Write(t.format.Add(8), milli_hz);
+        REQUIRE(t.Create(0) == 0U);
+        CHECK(t.Call(t.player, 6) == 0U);
+    }
+}
+
 TEST_CASE("OpenSL ES FD prepare captures at first pause and fails silently with accounting") {
     FdPlayerFixture t;
     REQUIRE(t.Create() == 0U);
@@ -973,4 +1010,15 @@ TEST_CASE("OpenSL ES FD shares the existing encoded music voice budget") {
     const auto pcm = t.Pump();
     CHECK(std::all_of(pcm.begin(), pcm.end(), [](auto sample) { return sample == 0; }));
     CHECK(t.music.Stats().peak_reserved_voices == 32U);
+}
+
+TEST_CASE("OpenSL PCM device derives source-rate prefetch depth and rejects missing configuration") {
+    using ogplay::runtime::OpenSlesPcmDevice;
+    const OpenSlesPcmDevice device{1024U, 48000U};
+    CHECK(device.PrefetchFrames(48000U) == 2048U);
+    CHECK(device.PrefetchFrames(44100U) == 1881U);
+    CHECK(device.PrefetchFrames(22050U) == 940U);
+    CHECK(OpenSlesPcmDevice{512U, 44100U}.PrefetchFrames(44100U) == 1024U);
+    CHECK_THROWS(static_cast<void>(OpenSlesPcmDevice{}.PrefetchFrames(48000U)));
+    CHECK_THROWS(static_cast<void>(device.PrefetchFrames(0U)));
 }

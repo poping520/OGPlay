@@ -37,6 +37,14 @@
   millibel volume、mute、pan、独立左右声道 gain、无符号 32 位回绕的 playback head，
   以及多 player 64-bit 累加后一次饱和。AudioTrack STREAM/STATIC 与 OpenSL buffer
   queue 使用不同 stop/clear 语义；STATIC 数据不被播放消费。
+  OpenSL buffer_queue 以已复制的宿主 Buffer 构成预取环，不再复制 PCM；游戏可见 count/capacity
+  只计尚未交还块。每轮混音前后补满预取环，整块拉取完即交还并推进 play_index，
+  实际 position 仍按播出推进，保留跨块插值与分数相位。播放推进不得越过已拉取帧，
+  尚未交还的块永不在混音中退役（源采样率高于输出时步长大于 1 仍成立）。深度必须显式设置为正数，
+  由上层按模拟设备 primary output 的帧数、采样率与源采样率换算 API19 minBufCount=2。
+  Clear 丢弃预取及未交还队列并复位；STOPPED 丢弃已交还未播帧、清除部分拉取进度，
+  保留未交还块从头播放；PAUSED 冻结播放与预取。Clear→flush / STOPPED→stop 的丢弃区别
+  依据 Wilhelm 调用关系推断，参考目录未含 API19 libmedia 实现。
 - `DecodeWav`：解码有界 RIFF/WAVE PCM8/16 mono/stereo，拒绝压缩 WAVE。
 - `ExternalAudioDecoder`：生产由集成层注入 FFmpeg，用于 MP3 和 MP4/M4A AAC。读取有界的交错 S16
   PCM 块并支持回到流首，audio 模块无需链接 video。MP3 支持 ID3v1/ID3v2，允许 ID3v1 前的无帧尾部填充，
@@ -56,8 +64,11 @@
 
 - guest buffer 所有权和回调线程明确。
 - 音频时钟接入统一 Clock；对象状态可快照。
-- AudioTrack 诊断快照按 player 报告累计写入/消费帧、当前队列字节、欠载次数与欠载输出帧，
-  并同时报告 periodic callback 的生成、投递和延期数量；统计不得改变混音或回调时序。
+- PCM 诊断快照按 player 报告实际消费帧、当前队列字节、欠载次数与欠载输出帧，
+  AudioTrack 另报告累计写入帧与 periodic callback 的生成、投递和延期数量；统计不得改变混音或回调时序。
+  OpenSL buffer_queue 只在 PLAYING 且曾入队后计真实输出空洞，按 episode 累计次数与输出帧；
+  新缓冲、Clear/STOPPED/PAUSED 复位 episode，Clear 后未重新供数的空闲不计。
+  混音器单独报告首次欠载事件供 HEADATEND 使用；交还块或仅恰好播到尾端不代表欠载。
 - 编码资源的来源与路径解析发生在上层；音乐播放器只接收拥有型
   `EncodedAudioDataSource`，不得在接入后再复制完整编码源。OGG/MP3 输入请求块不超过
   64 KiB，Vorbis header arena 不超过 2 MiB；WAV 用定位读取。短 SoundPool 音效才允许
@@ -103,3 +114,5 @@
 `tests/audio/` 的 ABI、状态机和无设备离线混音测试。
 
 `OpenSlesPcmMixer::TrySnapshot(player)` 使用 try-lock，仅复制已有 player 标量统计；竞争或 player 不存在返回 nullopt，不触发混音、消费或回调。
+
+`TrySnapshotBufferQueues()` 以单次 try-lock 复制有界 OpenSL 队列诊断，忙时返回 nullopt。

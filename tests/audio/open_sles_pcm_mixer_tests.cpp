@@ -31,6 +31,7 @@ namespace {
 TEST_CASE("OpenSL mixer queues plays pauses clears and reports consumption") {
     ogplay::audio::OpenSlesPcmMixer mixer;
     const auto player = mixer.CreatePlayer({48000U, 1U, 16U}, 1U);
+    mixer.SetPrefetchFrames(player, 2048U);
     const auto pcm = Pcm16({1000, 2000, 3000, 4000});
     CHECK(mixer.Enqueue(player, pcm));
     CHECK_FALSE(mixer.Enqueue(player, pcm));
@@ -55,6 +56,7 @@ TEST_CASE("OpenSL mixer queues plays pauses clears and reports consumption") {
 TEST_CASE("AudioTrack byte budget blocks until playback frees space") {
     ogplay::audio::OpenSlesPcmMixer mixer;
     const auto player = mixer.CreatePlayer({48000U, 1U, 16U}, 255U);
+    mixer.SetPlayerKind(player, ogplay::audio::OpenSlesPlayerKind::audio_track_stream);
     const auto pcm = Pcm16({1000, 2000, 3000, 4000});
     REQUIRE(mixer.EnqueueBlocking(player, pcm, pcm.size()) ==
             ogplay::audio::OpenSlesEnqueueResult::enqueued);
@@ -133,6 +135,7 @@ TEST_CASE("AudioTrack budget-sized write refills in parts before the queue drain
 TEST_CASE("AudioTrack blocking enqueue is interrupted by teardown") {
     ogplay::audio::OpenSlesPcmMixer mixer;
     const auto player = mixer.CreatePlayer({48000U, 1U, 16U}, 255U);
+    mixer.SetPlayerKind(player, ogplay::audio::OpenSlesPlayerKind::audio_track_stream);
     const auto pcm = Pcm16({1000, 2000, 3000, 4000});
     REQUIRE(mixer.EnqueueBlocking(player, pcm, pcm.size()) ==
             ogplay::audio::OpenSlesEnqueueResult::enqueued);
@@ -161,6 +164,7 @@ TEST_CASE("AudioTrack blocking enqueue is interrupted by teardown") {
 TEST_CASE("AudioTrack blocking enqueue wakes when its player is destroyed") {
     ogplay::audio::OpenSlesPcmMixer mixer;
     const auto player = mixer.CreatePlayer({48000U, 1U, 16U}, 255U);
+    mixer.SetPlayerKind(player, ogplay::audio::OpenSlesPlayerKind::audio_track_stream);
     const auto pcm = Pcm16({1000, 2000, 3000, 4000});
     REQUIRE(mixer.EnqueueBlocking(player, pcm, pcm.size()) ==
             ogplay::audio::OpenSlesEnqueueResult::enqueued);
@@ -197,13 +201,15 @@ TEST_CASE("AudioTrack stop interrupts a blocked enqueue") {
 TEST_CASE("OpenSL mixer decodes PCM8 resamples and applies volume mute pan") {
     ogplay::audio::OpenSlesPcmMixer mixer;
     const auto player = mixer.CreatePlayer({24000U, 1U, 8U}, 2U);
+    mixer.SetPrefetchFrames(player, 2048U);
     const std::array pcm{std::byte{128}, std::byte{192}, std::byte{255}};
     REQUIRE(mixer.Enqueue(player, pcm));
     mixer.SetVolume(player, -602);
     mixer.SetStereoPosition(player, 1000);
     mixer.SetPlayState(player, ogplay::audio::OpenSlesPlayState::playing);
     std::array<std::int16_t, 8> output{};
-    static_cast<void>(mixer.MixAdditiveStereoPcm16(output, 48000U));
+    const auto early_consumed = mixer.MixAdditiveStereoPcm16(output, 48000U);
+    REQUIRE(early_consumed.size() == 1U);
     CHECK(output[0] == 0);
     CHECK(output[1] == 0);
     CHECK(output[2] == 0);
@@ -215,8 +221,8 @@ TEST_CASE("OpenSL mixer decodes PCM8 resamples and applies volume mute pan") {
     const auto muted_consumed =
         mixer.MixAdditiveStereoPcm16(output, 48000U);
     CHECK(output == std::array<std::int16_t, 8>{7, 7, 7, 7, 7, 7, 7, 7});
-    REQUIRE(muted_consumed.size() == 1U);
-    CHECK(muted_consumed[0].player == player);
+    CHECK(muted_consumed.empty());
+    CHECK(early_consumed[0].player == player);
     CHECK(mixer.QueueState(player).count == 0U);
     CHECK(mixer.QueueState(player).play_index == 1U);
 }
@@ -224,7 +230,9 @@ TEST_CASE("OpenSL mixer decodes PCM8 resamples and applies volume mute pan") {
 TEST_CASE("OpenSL mixer additively saturates multiple players and serializes controls") {
     ogplay::audio::OpenSlesPcmMixer mixer;
     const auto left = mixer.CreatePlayer({48000U, 2U, 16U}, 2U);
+    mixer.SetPrefetchFrames(left, 2048U);
     const auto right = mixer.CreatePlayer({48000U, 2U, 16U}, 2U);
+    mixer.SetPrefetchFrames(right, 2048U);
     const auto pcm = Pcm16({30000, 30000, 30000, 30000});
     REQUIRE(mixer.Enqueue(left, pcm));
     REQUIRE(mixer.Enqueue(right, pcm));
@@ -236,6 +244,7 @@ TEST_CASE("OpenSL mixer additively saturates multiple players and serializes con
     CHECK(output == std::array<std::int16_t, 4>{32767, 32767, 32767, 32767});
 
     const auto concurrent = mixer.CreatePlayer({48000U, 1U, 16U}, 8U);
+    mixer.SetPrefetchFrames(concurrent, 2048U);
     std::jthread renderer{[&] {
         std::array<std::int16_t, 16> block{};
         for (std::size_t iteration = 0; iteration < 64U; ++iteration) {
@@ -253,6 +262,7 @@ TEST_CASE("OpenSL mixer additively saturates multiple players and serializes con
 TEST_CASE("OpenSL mixer keeps resample phase across buffer boundaries") {
     ogplay::audio::OpenSlesPcmMixer mixer;
     const auto player = mixer.CreatePlayer({24000U, 1U, 16U}, 4U);
+    mixer.SetPrefetchFrames(player, 2048U);
     const auto first = Pcm16({0, 20000});
     const auto second = Pcm16({20000, 0});
     REQUIRE(mixer.Enqueue(player, first));
@@ -268,6 +278,7 @@ TEST_CASE("OpenSL mixer keeps resample phase across buffer boundaries") {
 
     ogplay::audio::OpenSlesPcmMixer whole;
     const auto other = whole.CreatePlayer({24000U, 1U, 16U}, 4U);
+    whole.SetPrefetchFrames(other, 2048U);
     REQUIRE(whole.Enqueue(other, Pcm16({0, 20000, 20000, 0})));
     whole.SetPlayState(other, ogplay::audio::OpenSlesPlayState::playing);
     std::array<std::int16_t, 16> combined{};
@@ -278,7 +289,9 @@ TEST_CASE("OpenSL mixer keeps resample phase across buffer boundaries") {
 TEST_CASE("OpenSL mixer cancels opposite signals without intermediate clip") {
     ogplay::audio::OpenSlesPcmMixer mixer;
     const auto left = mixer.CreatePlayer({48000U, 1U, 16U}, 1U);
+    mixer.SetPrefetchFrames(left, 2048U);
     const auto right = mixer.CreatePlayer({48000U, 1U, 16U}, 1U);
+    mixer.SetPrefetchFrames(right, 2048U);
     REQUIRE(mixer.Enqueue(left, Pcm16({30000})));
     REQUIRE(mixer.Enqueue(right, Pcm16({-30000})));
     mixer.SetPlayState(left, ogplay::audio::OpenSlesPlayState::playing);
@@ -313,6 +326,7 @@ TEST_CASE("OpenSL mixer 44.1 kHz resample matches across 1 and 17 frame pumps") 
     const auto mix = [&](const std::size_t frames_per_call) {
         ogplay::audio::OpenSlesPcmMixer mixer;
         const auto player = mixer.CreatePlayer({44100U, 1U, 16U}, 1U);
+        mixer.SetPrefetchFrames(player, 2048U);
         REQUIRE(mixer.Enqueue(player, pcm));
         mixer.SetPlayState(player, ogplay::audio::OpenSlesPlayState::playing);
         std::array<std::int16_t, 140> output{};
@@ -339,6 +353,7 @@ TEST_CASE("OpenSL mixer output is independent of mix block size") {
     const auto mix = [&](const std::size_t frames_per_call) {
         ogplay::audio::OpenSlesPcmMixer mixer;
         const auto player = mixer.CreatePlayer({48000U, 1U, 16U}, 1U);
+        mixer.SetPrefetchFrames(player, 2048U);
         REQUIRE(mixer.Enqueue(player, pcm));
         mixer.SetPlayState(player, ogplay::audio::OpenSlesPlayState::playing);
         std::array<std::int16_t, 16> output{};
@@ -356,6 +371,7 @@ TEST_CASE("OpenSL mixer output is independent of mix block size") {
 TEST_CASE("OpenSL mixer Clear resets play_index") {
     ogplay::audio::OpenSlesPcmMixer mixer;
     const auto player = mixer.CreatePlayer({48000U, 1U, 16U}, 2U);
+    mixer.SetPrefetchFrames(player, 2048U);
     REQUIRE(mixer.Enqueue(player, Pcm16({1})));
     mixer.SetPlayState(player, ogplay::audio::OpenSlesPlayState::playing);
     std::array<std::int16_t, 2> output{};
@@ -375,6 +391,7 @@ TEST_CASE("OpenSL mixer 8 kHz resample matches 1 17 and 1024 frame pumps") {
     const auto mix = [&](const std::size_t frames_per_call) {
         ogplay::audio::OpenSlesPcmMixer mixer;
         const auto player = mixer.CreatePlayer({8000U, 1U, 16U}, 1U);
+        mixer.SetPrefetchFrames(player, 2048U);
         REQUIRE(mixer.Enqueue(player, pcm));
         mixer.SetPlayState(player, ogplay::audio::OpenSlesPlayState::playing);
         std::array<std::int16_t, 2400> output{};
@@ -415,6 +432,7 @@ TEST_CASE("AudioTrack static loop and rate replay the same buffer") {
 TEST_CASE("AudioTrack blocking enqueue wakes a second writer") {
     ogplay::audio::OpenSlesPcmMixer mixer;
     const auto player = mixer.CreatePlayer({48000U, 1U, 16U}, 8U);
+    mixer.SetPlayerKind(player, ogplay::audio::OpenSlesPlayerKind::audio_track_stream);
     const auto pcm = Pcm16({1000, 2000});
     REQUIRE(mixer.EnqueueBlocking(player, pcm, pcm.size()) ==
             ogplay::audio::OpenSlesEnqueueResult::enqueued);
@@ -474,4 +492,210 @@ TEST_CASE("AudioTrack stream snapshot counts underrun episodes and frames") {
     CHECK(snapshot.consumed_source_frames == 2U);
     CHECK(snapshot.underrun_output_frames == 18U);
     CHECK(snapshot.underrun_count == 2U);
+}
+
+TEST_CASE("OpenSL prefetch single 1440 frame refill has no block silence") {
+    using namespace ogplay::audio;
+    OpenSlesPcmMixer mixer;
+    const auto player = mixer.CreatePlayer({48000U, 2U, 16U}, 1U);
+    mixer.SetPrefetchFrames(player, 2048U);
+    const auto constant = [](std::size_t frames) {
+        std::vector<std::byte> pcm(frames * 4U);
+        for (std::size_t offset = 0; offset < pcm.size(); offset += 2U) {
+            pcm[offset] = std::byte{0xe8};
+            pcm[offset + 1U] = std::byte{0x03};
+        }
+        return pcm;
+    };
+    REQUIRE(mixer.Enqueue(player, constant(7200U)));
+    mixer.SetPlayState(player, OpenSlesPlayState::playing);
+    const auto block = constant(1440U);
+    std::size_t callbacks{}, silence{}, delayed{};
+    bool delay_once{};
+    SUBCASE("immediate refill") {}
+    SUBCASE("occasional whole pump delay during steady supply") {
+        delay_once = true;
+    }
+    for (std::size_t round = 0; round < 300U; ++round) {
+        std::array<std::int16_t, 2048> output{};
+        const auto consumed = mixer.MixAdditiveStereoPcm16(output, 48000U);
+        for (std::size_t frame = 0; frame < 1024U; ++frame) {
+            if (round * 1024U + frame >= 7200U && output[frame * 2U] == 0) ++silence;
+        }
+        // Delay callback 50 by one full pump during steady supply, then resume normal supply.
+        if (delayed != 0U) {
+            REQUIRE(mixer.Enqueue(player, block));
+            --delayed;
+        }
+        for (const auto& event : consumed) {
+            CHECK(event.player == player);
+            ++callbacks;
+            if (delay_once && callbacks == 50U) {
+                ++delayed;
+                delay_once = false;
+            } else
+                REQUIRE(mixer.Enqueue(player, block));
+        }
+    }
+    CHECK(silence == 0U);
+    CHECK(callbacks == 210U);  // initial 7200 frames plus 209 complete 1440-frame handoffs.
+    CHECK(mixer.QueueState(player).play_index == callbacks);
+    CHECK(mixer.Snapshot(player).underrun_count == 0U);
+}
+
+TEST_CASE("OpenSL prefetch releases before playback and obeys lifecycle") {
+    using namespace ogplay::audio;
+    OpenSlesPcmMixer mixer;
+    const auto player = mixer.CreatePlayer({48000U, 1U, 16U}, 1U);
+    CHECK_THROWS(mixer.SetPrefetchFrames(player, 0U));
+    CHECK_THROWS(mixer.SetPlayState(player, OpenSlesPlayState::playing));
+    mixer.SetPrefetchFrames(player, 4U);
+    const auto first = Pcm16({100, 200, 300});
+    const auto second = Pcm16({1000, 2000, 3000});
+    REQUIRE(mixer.Enqueue(player, first));
+    mixer.SetPlayState(player, OpenSlesPlayState::paused);
+    std::span<std::int64_t> empty;
+    CHECK(mixer.MixIntoAccumulator(empty, 48000U).empty());
+    CHECK(mixer.QueueState(player).count == 1U);
+    mixer.SetPlayState(player, OpenSlesPlayState::playing);
+    REQUIRE(mixer.MixIntoAccumulator(empty, 48000U).size() == 1U);
+    CHECK(mixer.PositionFrames(player) == 0U);
+    CHECK(mixer.QueueState(player).count == 0U);
+    CHECK(mixer.QueueState(player).play_index == 1U);
+    REQUIRE(mixer.Enqueue(player, second));  // released host-owned block does not fill guest capacity
+    CHECK_FALSE(mixer.Enqueue(player, second));
+    CHECK(mixer.MixIntoAccumulator(empty, 48000U).empty());  // second partially pulled
+    mixer.SetPlayState(player, OpenSlesPlayState::paused);
+    std::array<std::int16_t, 2> paused{};
+    CHECK(mixer.MixAdditiveStereoPcm16(paused, 48000U).empty());
+    CHECK(paused[0] == 0);
+    CHECK(mixer.PositionFrames(player) == 0U);
+    SUBCASE("Clear flushes both prefetched and unreturned buffers") {
+        mixer.Clear(player);
+        CHECK(mixer.QueueState(player).count == 0U);
+        CHECK(mixer.QueueState(player).play_index == 0U);
+        mixer.SetPlayState(player, OpenSlesPlayState::playing);
+        CHECK(mixer.MixAdditiveStereoPcm16(paused, 48000U).empty());
+        CHECK(paused[0] == 0);
+        CHECK(mixer.Snapshot(player).underrun_count == 0U);
+    }
+    SUBCASE("STOPPED drops handed-off data and rewinds partial pull of retained block") {
+        mixer.SetPlayState(player, OpenSlesPlayState::stopped);
+        CHECK(mixer.QueueState(player).count == 1U);
+        CHECK(mixer.QueueState(player).play_index == 1U);
+        mixer.SetPlayState(player, OpenSlesPlayState::playing);
+        CHECK(mixer.MixAdditiveStereoPcm16(paused, 48000U).size() == 1U);
+        CHECK(paused[0] == 1000);
+        CHECK(mixer.PositionFrames(player) == 1U);
+    }
+}
+
+TEST_CASE("OpenSL prefetch counts real starvation episodes and frames") {
+    using namespace ogplay::audio;
+    OpenSlesPcmMixer mixer;
+    const auto player = mixer.CreatePlayer({48000U, 1U, 16U}, 1U);
+    mixer.SetPrefetchFrames(player, 4U);
+    mixer.SetPlayState(player, OpenSlesPlayState::playing);
+    std::array<std::int64_t, 8> output{};
+    std::vector<OpenSlesPcmMixer::PlayerId> starved;
+    static_cast<void>(mixer.MixIntoAccumulator(output, 48000U, &starved));
+    CHECK(mixer.Snapshot(player).underrun_count == 0U);  // never had data
+    REQUIRE(mixer.Enqueue(player, Pcm16({100, 200})));
+    static_cast<void>(mixer.MixIntoAccumulator(output, 48000U, &starved));
+    REQUIRE(starved.size() == 1U);
+    CHECK(starved.front() == player);
+    CHECK(mixer.Snapshot(player).underrun_output_frames == 2U);
+    static_cast<void>(mixer.MixIntoAccumulator(output, 48000U, &starved));
+    CHECK(starved.size() == 1U);
+    CHECK(mixer.TrySnapshot(player)->underrun_output_frames == 6U);
+    REQUIRE(mixer.Enqueue(player, Pcm16({300, 400})));
+    static_cast<void>(mixer.MixIntoAccumulator(output, 48000U, &starved));
+    CHECK(starved.size() == 2U);
+    CHECK(mixer.Snapshot(player).underrun_count == 2U);
+    CHECK(mixer.Snapshot(player).underrun_output_frames == 8U);
+    CHECK(mixer.TrySnapshotBufferQueues()->front().second.underrun_count == 2U);
+    std::uint64_t expected_gap = 8U;
+    for (const auto state : {OpenSlesPlayState::paused, OpenSlesPlayState::stopped}) {
+        mixer.SetPlayState(player, state);
+        static_cast<void>(mixer.MixIntoAccumulator(output, 48000U, &starved));
+        CHECK(mixer.Snapshot(player).underrun_output_frames == expected_gap);
+        expected_gap += 4U;
+        mixer.SetPlayState(player, OpenSlesPlayState::playing);
+        static_cast<void>(mixer.MixIntoAccumulator(output, 48000U, &starved));
+    }
+    CHECK(mixer.Snapshot(player).underrun_count == 4U);
+}
+
+TEST_CASE("OpenSL prefetch never plays past a buffer the guest still owns when step exceeds one") {
+    using namespace ogplay::audio;
+    OpenSlesPcmMixer mixer;
+    // A 96 kHz source into 48 kHz output advances two source frames per output frame.
+    const auto player = mixer.CreatePlayer({96000U, 1U, 16U}, 1U);
+    mixer.SetPrefetchFrames(player, 3U);
+    REQUIRE(mixer.Enqueue(player, Pcm16({100, 200, 300, 400})));
+    mixer.SetPlayState(player, OpenSlesPlayState::playing);
+    std::size_t released{};
+    for (std::size_t round = 0; round < 4U; ++round) {
+        std::array<std::int64_t, 8> output{};
+        released += mixer.MixIntoAccumulator(output, 48000U).size();
+        const auto state = mixer.QueueState(player);
+        CHECK(state.count + released == 1U);
+        CHECK(state.play_index == released);
+    }
+    CHECK(released == 1U);
+    CHECK(mixer.Snapshot(player).consumed_source_frames == 4U);
+    CHECK(mixer.Snapshot(player).queued_bytes == 0U);
+}
+
+TEST_CASE("OpenSL prefetch preserves 44.1 and 22.05 kHz cross-buffer resampling") {
+    using namespace ogplay::audio;
+    for (const auto rate : {44100U, 22050U}) {
+        const auto render = [rate](bool split) {
+            OpenSlesPcmMixer mixer;
+            const auto player = mixer.CreatePlayer({rate, 1U, 16U}, 2U);
+            mixer.SetPrefetchFrames(player, 1024U * 2U * rate / 48000U);
+            if (split) {
+                REQUIRE(mixer.Enqueue(player, Pcm16({1000, 2000, 3000})));
+                REQUIRE(mixer.Enqueue(player, Pcm16({4000, 5000, 6000})));
+            } else
+                REQUIRE(mixer.Enqueue(player, Pcm16({1000, 2000, 3000, 4000, 5000, 6000})));
+            mixer.SetPlayState(player, OpenSlesPlayState::playing);
+            std::array<std::int16_t, 32> output{};
+            std::size_t callbacks{};
+            for (std::size_t frame = 0; frame < 16U; ++frame)
+                callbacks += mixer.MixAdditiveStereoPcm16(std::span{output}.subspan(frame * 2U, 2U), 48000U).size();
+            CHECK(callbacks == (split ? 2U : 1U));
+            return output;
+        };
+        CHECK(render(true) == render(false));
+    }
+}
+
+TEST_CASE("OpenSL prefetch fixed one-pump refill delay reports protocol throughput starvation") {
+    using namespace ogplay::audio;
+    OpenSlesPcmMixer mixer;
+    const auto player = mixer.CreatePlayer({48000U, 1U, 16U}, 1U);
+    mixer.SetPrefetchFrames(player, 2048U);
+    std::vector<std::byte> startup(7200U * 2U), block(1440U * 2U);
+    for (auto* pcm : {&startup, &block})
+        for (std::size_t offset = 0; offset < pcm->size(); offset += 2U)
+            (*pcm)[offset] = std::byte{1};
+    REQUIRE(mixer.Enqueue(player, startup));
+    mixer.SetPlayState(player, OpenSlesPlayState::playing);
+    std::size_t pending{}, silence{};
+    for (std::size_t round = 0; round < 100U; ++round) {
+        std::array<std::int16_t, 2048> output{};
+        const auto consumed = mixer.MixAdditiveStereoPcm16(output, 48000U);
+        for (std::size_t frame = 0; frame < 1024U; ++frame)
+            if (output[frame * 2U] == 0) ++silence;
+        if (pending != 0U) {
+            REQUIRE(mixer.Enqueue(player, block));
+            --pending;
+        }
+        pending += consumed.size();
+    }
+    const auto snapshot = mixer.Snapshot(player);
+    CHECK(silence > 0U);
+    CHECK(snapshot.underrun_count > 1U);
+    CHECK(snapshot.underrun_output_frames == silence);
 }

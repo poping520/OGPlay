@@ -190,6 +190,7 @@ TEST_CASE("manual audio pump releases synchronous step backpressure without idle
     for (const bool fail_mix : {false, true}) {
         audio::OpenSlesPcmMixer mixer;
         const auto player = mixer.CreatePlayer({48000U, 2U, 16U}, 2U);
+        mixer.SetPlayerKind(player, audio::OpenSlesPlayerKind::audio_track_stream);
         const std::vector<std::byte> pcm(4096U);
         REQUIRE(mixer.Enqueue(player, pcm));
         mixer.SetPlayState(player, audio::OpenSlesPlayState::playing);

@@ -1,3 +1,4 @@
+#include "runtime/integration/opensles_callback_queue.h"
 #include "native_library_fixture.h"
 #include "ogplay/session/android_app_process.h"
 #include "ogplay/runtime/integration/dexvm_bridge.h"
@@ -653,8 +654,10 @@ TEST_CASE("OpenSL buffer callback runs on its guest thread and re-enqueues") {
     auto libc = OpenSlesCallbackLibcElf();
     const ogplay::loader::Elf32ModuleInput module{"libc.so", libc, ogplay::memory::GuestAddress{0x10000000U}};
     ogplay::runtime::VirtualFileSystem filesystem;
+    ogplay::runtime::AndroidBoundaryOptions options;
+    options.open_sles_pcm_device = {1024U, 48000U};
     auto process = ogplay::runtime::AndroidGuestProcess::Start(
-        {19, std::span{&module, 1}, {}, 64, 36, 100000, 1, &filesystem, {}});
+        {19, std::span{&module, 1}, {}, 64, 36, 100000, 1, &filesystem, {}, std::nullopt, options});
 
     const auto invoke = [&](const std::uint32_t target, const std::array<std::uint32_t, 4> registers,
                             const std::span<const std::uint32_t> stack) {
@@ -2362,4 +2365,28 @@ TEST_CASE("Android guest SoundPool handlers commit decoded mixer voices") {
         invocations.InvokeStatic(1U, java_class, *load, missing, ogplay::runtime::JniArgumentSource::variadic));
     CHECK(state.PendingLoadCount() == 1U);
     REQUIRE(mixer.LoadFailure(99).has_value());
+}
+
+TEST_CASE("OpenSL callback queue overflow counts drops and rate limits warnings") {
+    using namespace ogplay;
+    runtime::OpenSlesCallbackQueue queue;
+    base::Logger logger;
+    runtime::OpenSlesGuestCallback callback;
+    callback.function = 1U;
+    callback.argument_count = 1U;
+    for (std::size_t index = 0; index < 256U; ++index)
+        REQUIRE(queue.Push(callback, &logger));
+    for (std::size_t index = 0; index < 9U; ++index)
+        CHECK_FALSE(queue.Push(callback, &logger));
+    CHECK(queue.Dropped() == 9U);
+    const auto logs = logger.TrySnapshot(128U);
+    REQUIRE(logs);
+    REQUIRE(logs->size() == 4U);  // drops 1, 2, 4 and 8
+    for (const auto& log : *logs) {
+        CHECK(log.level == base::LogLevel::warn);
+        CHECK(log.category == "runtime.opensles.callback_overflow");
+    }
+    queue.pop_front();
+    CHECK(queue.Push(callback, &logger));
+    CHECK(queue.Dropped() == 9U);
 }

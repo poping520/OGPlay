@@ -41,6 +41,14 @@ PREFETCHSTATUS、PLAYBACKRATE、recorder、MIDI、3D、effect 仍明确失败。
   BufferQueue callback 在释放 module/mixer lock 后发布到注入的 `OpenSlesCallbackSink`；
   process 使用专用 guest thread/CPU/TLS/stack 执行，callback 内 Enqueue 仍走普通 SVC #2，
   C++ exception 不跨 CPU callback并在 process 边界恢复。
+- PCM buffer queue 源采样率按 API19 `android_audioPlayer_checkSourceSink` 只接受
+  `SL_SAMPLINGRATE_8`～`SL_SAMPLINGRATE_48` 九档，其余返回 CONTENT_UNSUPPORTED。
+- PCM 创建必须经模块构造选项注入 `OpenSlesPcmDevice`，帧数与采样率来自同一模拟设备
+  primary output 参数；未注入明确返回 PRECONDITIONS_VIOLATED。预取源帧数为
+  `output_buffer_frames * 2 * source_rate / output_sample_rate`（API19 minBufCount=2），
+  boundary 不依赖 dexvm_android。缓冲完成回调在整块拉入预取环、交还游戏时产生，
+  不等待实际播完。HEADATEND 只使用混音器报告的真实输出空洞，每次欠载一次，
+  补入缓冲后允许下一 episode；队列交还完但预取环仍有声音时不触发，不改 PLAYING 状态。
 
 ## 测试
 

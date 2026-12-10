@@ -329,6 +329,7 @@ public:
     [[nodiscard]] audio::JavaSoundPoolState& SoundPoolState() noexcept;
     [[nodiscard]] audio::JavaSoundPoolMixer& SoundPoolMixer() noexcept;
     [[nodiscard]] audio::EncodedMusicMixer& EncodedMusic() noexcept;
+    [[nodiscard]] std::uint64_t OpenSlesCallbackDropCount() const noexcept;
     [[nodiscard]] audio::OpenSlesPcmMixer& PcmPlayback() noexcept;
     void SetAuxiliaryAudioMix(std::function<void(std::span<std::int64_t>, std::uint32_t)> mix);
     [[nodiscard]] VirtualFileSystem* Filesystem() noexcept;
@@ -488,6 +489,7 @@ public:
     [[nodiscard]] audio::JavaSoundPoolState& SoundPoolState() noexcept;
     [[nodiscard]] audio::JavaSoundPoolMixer& SoundPoolMixer() noexcept;
     [[nodiscard]] audio::EncodedMusicMixer& EncodedMusic() noexcept;
+    [[nodiscard]] std::uint64_t OpenSlesCallbackDropCount() const noexcept;
     [[nodiscard]] audio::OpenSlesPcmMixer& PcmPlayback() noexcept;
     void SetAuxiliaryAudioMix(std::function<void(std::span<std::int64_t>, std::uint32_t)> mix);
     [[nodiscard]] VirtualFileSystem* Filesystem() noexcept;

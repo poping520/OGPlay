@@ -290,6 +290,8 @@ public:
                                   {base::RateLimitMode::none});
         }
         request.boundary_options.logger = request.logger;
+        request.boundary_options.open_sles_pcm_device = {context->native_output_buffer_frames,
+                                                         context->native_output_sample_rate};
         if (!request.sound_resource_loader && context != nullptr) {
             const auto android_context = context;
             request.sound_resource_loader = [android_context](const audio::EncodedAudioSource& source) {

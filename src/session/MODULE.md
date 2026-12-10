@@ -64,6 +64,8 @@ guest 主线程在独立宿主线程持续执行 ROM Looper.loop。session 提�
   `DecodeControlLayerJson`/`WriteControlLayerJson` 共用同一 zone/binding 校验。
   `LoadControlOverrideIfPresent` 把缺失文件视为空用户层，不读取 Profile 或 bundled 模板。
 - `Session::OpenEmpty/Close/State/Step/UntilFrame/Pause/Resume`：确定性会话原语。
+- `AndroidAppProcess` 将 context 的 primary output 帧数/采样率经 boundary 构造选项注入
+  OpenSL PCM 预取配置，与 ROM AudioSystem 设备参数同源，不提供隐式默认。
 - `AudioOutputPump`：会话拥有的音频消费；实时 worker 按设备队列补 PCM，离线路径按
   统一 Clock 差值换算帧数并保留不足一帧的余数。frontend 只注入 HAL 输出。设备
   Submit/水位查询失败时置位 `DeviceFailed` 并停止继续提交。设备、mixer 和 callback

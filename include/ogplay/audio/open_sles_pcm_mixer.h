@@ -9,6 +9,7 @@
 #include <mutex>
 #include <span>
 #include <vector>
+#include <utility>
 
 namespace ogplay::audio {
 
@@ -41,6 +42,7 @@ struct OpenSlesPlayerSnapshot final {
     std::uint64_t consumed_source_frames{};
     std::uint64_t underrun_output_frames{};
     std::uint64_t underrun_count{};
+    OpenSlesPlayerKind kind{OpenSlesPlayerKind::buffer_queue};
 };
 
 enum class OpenSlesEnqueueResult : std::uint8_t {
@@ -65,6 +67,10 @@ public:
     [[nodiscard]] bool HasPlayer(PlayerId player) const;
     void SetPlayerKind(PlayerId player, OpenSlesPlayerKind kind);
     [[nodiscard]] OpenSlesPlayerKind PlayerKind(PlayerId player) const;
+    // Required before playing a buffer_queue; no implicit device configuration.
+    void SetPrefetchFrames(PlayerId player, std::size_t frames);
+    [[nodiscard]] std::optional<std::vector<std::pair<PlayerId, OpenSlesPlayerSnapshot>>>
+    TrySnapshotBufferQueues() const;
     void SetPlaybackRate(PlayerId player, float rate);
     void SetLoop(PlayerId player, std::uint32_t start_frame,
                  std::uint32_t end_frame, std::int32_t loop_count);
@@ -96,8 +102,9 @@ public:
     void SetMute(PlayerId player, bool mute);
     void SetStereoPosition(PlayerId player, std::int16_t permille);
 
-    [[nodiscard]] std::vector<OpenSlesConsumedBuffer> MixIntoAccumulator(
-        std::span<std::int64_t> accumulator, std::uint32_t output_rate);
+    [[nodiscard]] std::vector<OpenSlesConsumedBuffer> MixIntoAccumulator(std::span<std::int64_t> accumulator,
+                                                                         std::uint32_t output_rate,
+                                                                         std::vector<PlayerId>* starved = nullptr);
     [[nodiscard]] std::vector<OpenSlesConsumedBuffer> MixAdditiveStereoPcm16(
         std::span<std::int16_t> output, std::uint32_t output_rate);
 
@@ -110,6 +117,10 @@ private:
         OpenSlesPcmFormat format;
         OpenSlesPlayerKind kind{OpenSlesPlayerKind::buffer_queue};
         std::uint8_t capacity{};
+        std::size_t prefetch_frames{};
+        std::size_t released{};
+        std::size_t pulled_frames{};
+        bool had_data{};
         OpenSlesPlayState state{OpenSlesPlayState::stopped};
         std::int16_t millibel{};
         std::int16_t stereo_position{};
@@ -145,6 +156,8 @@ private:
     [[nodiscard]] Player& Require(PlayerId player);
     [[nodiscard]] const Player& Require(PlayerId player) const;
     [[nodiscard]] static std::size_t QueuedBytes(const Player& player);
+    [[nodiscard]] static double PrefetchedFrames(const Player& player);
+    static void TopUp(Player& player, PlayerId id, std::vector<OpenSlesConsumedBuffer>& consumed);
     void ReplaceStatic(Player& player, std::span<const std::byte> pcm);
     [[nodiscard]] bool MixPlayerFrame(Player& player, PlayerId id,
                                       std::size_t out_frame,

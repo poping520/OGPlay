@@ -33,6 +33,7 @@
 #include <vector>
 
 #include "ogplay/audio/java_sound_pool_mixer.h"
+#include "ogplay/audio/open_sles_pcm_mixer.h"
 #include "ogplay/loader/apk.h"
 #include "ogplay/loader/apk_manifest.h"
 #include "ogplay/loader/binary_xml.h"
@@ -1085,6 +1086,7 @@ struct AndroidAudioTrackDiagnosticSnapshot final {
     std::uint64_t periodic_callbacks_generated{};
     std::uint64_t periodic_callbacks_delivered{};
     std::uint64_t periodic_callbacks_deferred{};
+    audio::OpenSlesPlayerKind kind{audio::OpenSlesPlayerKind::audio_track_stream};
 };
 
 struct AndroidUiSnapshot final {

@@ -70,6 +70,22 @@ enum class ObjectKind : std::uint8_t { engine, output_mix, audio_player };
     }
 }
 
+// API19 android_audioPlayer_checkSourceSink accepts only SL_SAMPLINGRATE_8 .. SL_SAMPLINGRATE_48.
+[[nodiscard]] bool SupportedPcmMilliHz(const std::uint32_t milli_hz) {
+    switch (milli_hz) {
+    case 8000000U:
+    case 11025000U:
+    case 12000000U:
+    case 16000000U:
+    case 22050000U:
+    case 24000000U:
+    case 32000000U:
+    case 44100000U:
+    case 48000000U: return true;
+    default: return false;
+    }
+}
+
 [[nodiscard]] std::uint32_t EncodePlayState(const audio::OpenSlesPlayState state) {
     switch (state) {
     case audio::OpenSlesPlayState::stopped: return kPlayStopped;
@@ -84,8 +100,8 @@ enum class ObjectKind : std::uint8_t { engine, output_mix, audio_player };
 class OpenSlesModule::Impl final {
 public:
     Impl(BoundaryCallServices& calls, audio::OpenSlesPcmMixer& mixer, const OpenSlesCallbackSink callbacks,
-         OpenSlesMediaHooks media)
-        : calls_(calls), mixer_(mixer), callbacks_(callbacks), media_(std::move(media)) {}
+         OpenSlesMediaHooks media, OpenSlesPcmDevice pcm_device)
+        : calls_(calls), mixer_(mixer), callbacks_(callbacks), media_(std::move(media)), pcm_device_(pcm_device) {}
 
     ~Impl() {
         for (const auto& [_, object] : objects_)
@@ -99,7 +115,8 @@ public:
 
     std::vector<audio::OpenSlesConsumedBuffer> MixInto(const std::span<std::int64_t> accumulator,
                                                        const std::uint32_t output_rate) {
-        auto consumed = mixer_.MixIntoAccumulator(accumulator, output_rate);
+        std::vector<audio::OpenSlesPcmMixer::PlayerId> starved;
+        auto consumed = mixer_.MixIntoAccumulator(accumulator, output_rate, &starved);
         std::vector<OpenSlesGuestCallback> pending;
         {
             std::scoped_lock lock(mutex_);
@@ -128,7 +145,7 @@ public:
                     position / object.update_period > object.last_position / object.update_period) {
                     AddPlayCallback(pending, object, 0x4U);
                 }
-                if (consumed_count != 0U && (object.play_mask & 0x1U) != 0U && mixer_.QueueState(player).count == 0U) {
+                if ((object.play_mask & 0x1U) != 0U && std::ranges::find(starved, player) != starved.end()) {
                     AddPlayCallback(pending, object, 0x1U);
                 }
                 object.last_position = position;
@@ -356,8 +373,8 @@ public:
         const auto container = Read32(source_format + 16U, call.ThreadId());
         const auto endian = Read32(source_format + 24U, call.ThreadId());
         const auto channel_mask = Read32(source_format + 20U, call.ThreadId());
-        if ((channels != 1U && channels != 2U) || (bits != 8U && bits != 16U) || container != bits || milli_hz == 0U ||
-            milli_hz % 1000U != 0U || (bits == 16U && endian != kByteOrderLittleEndian)) {
+        if ((channels != 1U && channels != 2U) || (bits != 8U && bits != 16U) || container != bits ||
+            !SupportedPcmMilliHz(milli_hz) || (bits == 16U && endian != kByteOrderLittleEndian)) {
             return kContentUnsupported;
         }
         if (channel_mask != 0U) {
@@ -390,8 +407,12 @@ public:
         }
         const audio::OpenSlesPcmFormat format{milli_hz / 1000U, static_cast<std::uint8_t>(channels),
                                               static_cast<std::uint8_t>(bits)};
+        if (pcm_device_.output_buffer_frames == 0U || pcm_device_.output_sample_rate == 0U)
+            return kPreconditionsViolated;
+        const auto prefetch_frames = pcm_device_.PrefetchFrames(format.sample_rate);
         const auto player_id = mixer_.CreatePlayer(format, static_cast<std::uint8_t>(capacity));
         try {
+            mixer_.SetPrefetchFrames(player_id, prefetch_frames);
             auto& player = Allocate(ObjectKind::audio_player, exposed, call.ThreadId());
             player.player = player_id;
             player.sample_rate = format.sample_rate;
@@ -1239,6 +1260,7 @@ private:
     audio::OpenSlesPcmMixer& mixer_;
     OpenSlesCallbackSink callbacks_;
     OpenSlesMediaHooks media_;
+    OpenSlesPcmDevice pcm_device_;
     mutable std::mutex mutex_;
     std::map<std::uint32_t, Object> objects_;
     std::deque<std::size_t> free_offsets_;
@@ -1247,8 +1269,9 @@ private:
 };
 
 OpenSlesModule::OpenSlesModule(BoundaryCallServices& calls, audio::OpenSlesPcmMixer& mixer,
-                               const OpenSlesCallbackSink callbacks, OpenSlesMediaHooks media)
-    : calls_(calls), impl_(std::make_unique<Impl>(calls, mixer, callbacks, std::move(media))) {}
+                               const OpenSlesCallbackSink callbacks, OpenSlesMediaHooks media,
+                               OpenSlesPcmDevice pcm_device)
+    : calls_(calls), impl_(std::make_unique<Impl>(calls, mixer, callbacks, std::move(media), pcm_device)) {}
 
 OpenSlesModule::~OpenSlesModule() = default;
 

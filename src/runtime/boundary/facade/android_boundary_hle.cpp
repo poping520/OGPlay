@@ -148,8 +148,8 @@ public:
           gles2_module_(call_services_, graphics_context_), gles3_module_(call_services_, graphics_context_),
           log_context_{address_space_,          options.logger,           this,
                        &ServiceRecordFastFault, options.guest_file_owner, options.read_guest_file},
-          log_module_(log_context_),
-          open_sles_module_(call_services_, open_sles_mixer_, options.open_sles_callbacks, options.open_sles_media),
+          log_module_(log_context_), open_sles_module_(call_services_, open_sles_mixer_, options.open_sles_callbacks,
+                                                       options.open_sles_media, options.open_sles_pcm_device),
           zlib_module_(call_services_, options.zlib), libc_override_module_(call_services_),
           libdl_override_module_(call_services_, options.dynamic_link) {
         graphics_context_.compressed_texture_family = options.compressed_texture_family;

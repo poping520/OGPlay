@@ -102,3 +102,6 @@
 `tests/agent/` 的方法分派和错误契约测试。
 
 - GPU provider 明确声明 GL error 是否已记账；未记账时字段为 null、计数事件 unavailable，不把默认值当成已验证的零。
+
+Dashboard audio 快照沿用统一 PCM 诊断路径，包含 AudioTrack STREAM/STATIC 和 OpenSL
+buffer_queue，以 kind 区分；三者的欠载计数均参与 audio_underrun 观测，查询只用 try-lock。

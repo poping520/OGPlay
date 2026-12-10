@@ -206,6 +206,7 @@ struct AndroidBoundaryOptions final {
     AndroidObbHooks obb{};
     ZlibBoundaryHooks zlib{};
     OpenSlesMediaHooks open_sles_media{};
+    OpenSlesPcmDevice open_sles_pcm_device{};
     // GL_VENDOR / GL_RENDERER from the device preset; empty keeps ANGLE's strings.
     std::string gl_vendor;
     std::string gl_renderer;

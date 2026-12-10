@@ -14,3 +14,5 @@
 - frame 选择固定该采样快照，不以实时数据替代历史；选中快照被淘汰时明确提示。日志仅匹配结构化 fields，不搜索消息来伪造能力关联。
 - 计数观测事件用空心标记，保留无精确发生帧/时刻的事实；九类泳道共享采样时间范围。GLES trace 缺少共享键时不强行过滤。
 - 各来源独立标注 partial/unavailable，告警仅来自本模块计数；调用链与 monitor/futex 显示子来源忙碌。仅 confirmed_cycles 标红。
+
+- 音频面板按 kind 区分 AudioTrack STREAM/STATIC 与 OpenSL buffer_queue，显示欠载次数及帧数。

@@ -69,6 +69,42 @@ OpenSlesPlayerKind OpenSlesPcmMixer::PlayerKind(const PlayerId player) const {
     return Require(player).kind;
 }
 
+void OpenSlesPcmMixer::SetPrefetchFrames(const PlayerId player, const std::size_t frames) {
+    if (frames == 0U) throw std::invalid_argument("OpenSL prefetch frames must be positive");
+    std::scoped_lock lock(mutex_);
+    auto& target = Require(player);
+    if (target.kind != OpenSlesPlayerKind::buffer_queue || target.state != OpenSlesPlayState::stopped ||
+        target.released != 0U || target.pulled_frames != 0U) {
+        throw std::invalid_argument("OpenSL prefetch requires an unstarted buffer queue");
+    }
+    target.prefetch_frames = frames;
+}
+
+double OpenSlesPcmMixer::PrefetchedFrames(const Player& player) {
+    double frames = static_cast<double>(player.pulled_frames) - player.frame_position;
+    for (std::size_t index = 0; index < player.released; ++index)
+        frames += static_cast<double>(player.queue[index].pcm.size() / BytesPerFrame(player.format));
+    return std::max(0.0, frames);
+}
+
+void OpenSlesPcmMixer::TopUp(Player& player, const PlayerId id, std::vector<OpenSlesConsumedBuffer>& consumed) {
+    auto space =
+        static_cast<std::size_t>(std::max(0.0, static_cast<double>(player.prefetch_frames) - PrefetchedFrames(player)));
+    while (space != 0U && player.released < player.queue.size()) {
+        const auto& buffer = player.queue[player.released];
+        const auto frames = buffer.pcm.size() / BytesPerFrame(player.format);
+        const auto pulled = std::min(space, frames - player.pulled_frames);
+        player.pulled_frames += pulled;
+        space -= pulled;
+        if (player.pulled_frames == frames) {
+            consumed.push_back({id, buffer.sequence});
+            ++player.play_index;
+            ++player.released;
+            player.pulled_frames = 0U;
+        }
+    }
+}
+
 void OpenSlesPcmMixer::SetPlaybackRate(const PlayerId player, const float rate) {
     if (!std::isfinite(rate) || rate < 0.5F || rate > 2.0F) {
         throw std::invalid_argument("PCM playback rate must be within 0.5..2");
@@ -117,7 +153,7 @@ bool OpenSlesPcmMixer::Enqueue(const PlayerId player,
         ReplaceStatic(target, pcm);
         return true;
     }
-    if (target.queue.size() >= target.capacity) return false;
+    if (target.queue.size() - target.released >= target.capacity) return false;
     std::size_t queued_bytes{};
     for (const auto& queued : target.queue) queued_bytes += queued.pcm.size();
     if (queued_bytes > kMaximumQueuedBytes - pcm.size()) {
@@ -125,6 +161,10 @@ bool OpenSlesPcmMixer::Enqueue(const PlayerId player,
     }
     target.queue.push_back(
         Buffer{target.next_sequence++, {pcm.begin(), pcm.end()}});
+    if (target.kind == OpenSlesPlayerKind::buffer_queue) {
+        target.had_data = true;
+        target.underrun_active = false;
+    }
     return true;
 }
 
@@ -219,6 +259,7 @@ OpenSlesPlayerSnapshot OpenSlesPcmMixer::Snapshot(
         static_cast<std::uint64_t>(target.played_source_frames),
         target.underrun_output_frames,
         target.underrun_count,
+        target.kind,
     };
 }
 
@@ -258,6 +299,9 @@ void OpenSlesPcmMixer::Clear(const PlayerId player) {
         target.play_index = 0U;
         target.has_carry = false;
         target.underrun_active = false;
+        target.released = 0U;
+        target.pulled_frames = 0U;
+        target.had_data = false;
     }
     queue_changed_.notify_all();
 }
@@ -271,6 +315,9 @@ void OpenSlesPcmMixer::ClearQueueKeepHead(const PlayerId player) {
         target.frame_position = 0.0;
         target.has_carry = false;
         target.underrun_active = false;
+        target.released = 0U;
+        target.pulled_frames = 0U;
+        target.had_data = false;
     }
     queue_changed_.notify_all();
 }
@@ -278,7 +325,7 @@ void OpenSlesPcmMixer::ClearQueueKeepHead(const PlayerId player) {
 OpenSlesQueueState OpenSlesPcmMixer::QueueState(const PlayerId player) const {
     std::scoped_lock lock(mutex_);
     const auto& target = Require(player);
-    return {static_cast<std::uint32_t>(target.queue.size()), target.play_index};
+    return {static_cast<std::uint32_t>(target.queue.size() - target.released), target.play_index};
 }
 
 void OpenSlesPcmMixer::SetPlayState(const PlayerId player,
@@ -286,6 +333,10 @@ void OpenSlesPcmMixer::SetPlayState(const PlayerId player,
     {
         std::scoped_lock lock(mutex_);
         auto& target = Require(player);
+        if (state == OpenSlesPlayState::playing && target.kind == OpenSlesPlayerKind::buffer_queue &&
+            target.prefetch_frames == 0U) {
+            throw std::invalid_argument("OpenSL PCM device prefetch configuration missing");
+        }
         target.state = state;
         if (state != OpenSlesPlayState::playing) {
             target.underrun_active = false;
@@ -296,6 +347,15 @@ void OpenSlesPcmMixer::SetPlayState(const PlayerId player,
         if (target.kind == OpenSlesPlayerKind::audio_track_stream) {
             queue_changed_.notify_all();
             return;
+        }
+        if (target.kind == OpenSlesPlayerKind::buffer_queue) {
+            // Wilhelm STOPPED calls AudioTrack::stop, whereas bufferQueue_onClear calls flush.
+            // Dropping the handed-off track data on stop is inferred from those calls;
+            // the API19 libmedia implementation is not in our reference checkout.
+            target.queue.erase(target.queue.begin(),
+                               target.queue.begin() + static_cast<std::ptrdiff_t>(target.released));
+            target.released = 0U;
+            target.pulled_frames = 0U;
         }
         target.frame_position = 0.0;
         target.has_carry = false;
@@ -402,12 +462,18 @@ bool OpenSlesPcmMixer::MixPlayerFrame(
         const auto frames =
             player.queue.front().pcm.size() / BytesPerFrame(player.format);
         if (player.frame_position < static_cast<double>(frames)) return false;
+        // A buffer_queue front still owned by the guest has not been fully pulled; never retire it.
+        if (player.kind == OpenSlesPlayerKind::buffer_queue && player.released == 0U) return false;
         player.carry_left = Sample(player, player.queue.front(), frames - 1U, 0U);
         player.carry_right = Sample(player, player.queue.front(), frames - 1U, 1U);
         player.has_carry = true;
-        consumed.push_back({id, player.queue.front().sequence});
+        if (player.kind == OpenSlesPlayerKind::buffer_queue) {
+            --player.released;
+        } else {
+            consumed.push_back({id, player.queue.front().sequence});
+            ++player.play_index;
+        }
         player.queue.erase(player.queue.begin());
-        ++player.play_index;
         player.frame_position -= static_cast<double>(frames);
         return true;
     };
@@ -464,8 +530,9 @@ bool OpenSlesPcmMixer::MixPlayerFrame(
     return true;
 }
 
-std::vector<OpenSlesConsumedBuffer> OpenSlesPcmMixer::MixIntoAccumulator(
-    const std::span<std::int64_t> accumulator, const std::uint32_t output_rate) {
+std::vector<OpenSlesConsumedBuffer> OpenSlesPcmMixer::MixIntoAccumulator(const std::span<std::int64_t> accumulator,
+                                                                         const std::uint32_t output_rate,
+                                                                         std::vector<PlayerId>* const starved) {
     if (output_rate == 0U || accumulator.size() % 2U != 0U) {
         throw std::invalid_argument("OpenSL output must be stereo with a positive rate");
     }
@@ -475,6 +542,8 @@ std::vector<OpenSlesConsumedBuffer> OpenSlesPcmMixer::MixIntoAccumulator(
     const auto output_frames = accumulator.size() / 2U;
     for (auto& [id, player] : players_) {
         if (player.state != OpenSlesPlayState::playing) continue;
+        if (player.kind == OpenSlesPlayerKind::buffer_queue) TopUp(player, id, consumed);
+        auto prefetched = player.kind == OpenSlesPlayerKind::buffer_queue ? PrefetchedFrames(player) : 0.0;
         const auto step = static_cast<double>(player.format.sample_rate) /
                           static_cast<double>(output_rate) *
                           static_cast<double>(player.playback_rate);
@@ -484,17 +553,24 @@ std::vector<OpenSlesConsumedBuffer> OpenSlesPcmMixer::MixIntoAccumulator(
         const auto right_gain = gain.right * player.right_volume * stream_gain;
         std::size_t mixed_frames{};
         for (; mixed_frames < output_frames; ++mixed_frames) {
+            // Advancing by step must stay within pulled frames, so playback never reaches the end of a
+            // buffer the guest still owns (step exceeds 1 when the source rate is above the output rate).
+            if (player.kind == OpenSlesPlayerKind::buffer_queue && prefetched < step) break;
             if (!MixPlayerFrame(player, id, mixed_frames, left_gain, right_gain,
                                 accumulator, consumed, step)) {
                 break;
             }
+            prefetched -= step;
             player.underrun_active = false;
             queue_progressed = true;
         }
-        if (player.kind == OpenSlesPlayerKind::audio_track_stream &&
+        if ((player.kind == OpenSlesPlayerKind::audio_track_stream ||
+             (player.kind == OpenSlesPlayerKind::buffer_queue && player.had_data &&
+              player.queue.size() == player.released && prefetched < step)) &&
             mixed_frames < output_frames) {
             player.underrun_output_frames += output_frames - mixed_frames;
             if (!player.underrun_active) {
+                if (starved && player.kind == OpenSlesPlayerKind::buffer_queue) starved->push_back(id);
                 ++player.underrun_count;
                 player.underrun_active = true;
             }
@@ -504,17 +580,23 @@ std::vector<OpenSlesConsumedBuffer> OpenSlesPcmMixer::MixIntoAccumulator(
             const auto frames = player.queue.front().pcm.size() /
                                 BytesPerFrame(player.format);
             if (player.frame_position < static_cast<double>(frames)) break;
+            if (player.kind == OpenSlesPlayerKind::buffer_queue && player.released == 0U) break;
             player.carry_left =
                 Sample(player, player.queue.front(), frames - 1U, 0U);
             player.carry_right =
                 Sample(player, player.queue.front(), frames - 1U, 1U);
             player.has_carry = true;
-            consumed.push_back({id, player.queue.front().sequence});
+            if (player.kind == OpenSlesPlayerKind::buffer_queue) {
+                --player.released;
+            } else {
+                consumed.push_back({id, player.queue.front().sequence});
+                ++player.play_index;
+            }
             player.queue.erase(player.queue.begin());
-            ++player.play_index;
             player.frame_position -= static_cast<double>(frames);
             queue_progressed = true;
         }
+        if (player.kind == OpenSlesPlayerKind::buffer_queue) TopUp(player, id, consumed);
     }
     lock.unlock();
     if (queue_progressed) queue_changed_.notify_all();
@@ -551,6 +633,23 @@ std::optional<OpenSlesPlayerSnapshot> OpenSlesPcmMixer::TrySnapshot(PlayerId pla
     const auto found = players_.find(player);
     if (found == players_.end()) return std::nullopt;
     const auto& target = found->second;
-    return OpenSlesPlayerSnapshot{QueuedBytes(target), static_cast<std::uint64_t>(target.played_source_frames), target.underrun_output_frames, target.underrun_count};
+    return OpenSlesPlayerSnapshot{QueuedBytes(target), static_cast<std::uint64_t>(target.played_source_frames),
+                                  target.underrun_output_frames, target.underrun_count, target.kind};
 }
+}  // namespace ogplay::audio
+
+namespace ogplay::audio {
+std::optional<std::vector<std::pair<OpenSlesPcmMixer::PlayerId, OpenSlesPlayerSnapshot>>>
+OpenSlesPcmMixer::TrySnapshotBufferQueues() const {
+    std::unique_lock lock(mutex_, std::try_to_lock);
+    if (!lock.owns_lock()) return std::nullopt;
+    std::vector<std::pair<PlayerId, OpenSlesPlayerSnapshot>> result;
+    for (const auto& [id, player] : players_) {
+        if (player.kind != OpenSlesPlayerKind::buffer_queue) continue;
+        result.push_back({id,
+                          {QueuedBytes(player), static_cast<std::uint64_t>(player.played_source_frames),
+                           player.underrun_output_frames, player.underrun_count}});
+    }
+    return result;
 }
+}  // namespace ogplay::audio

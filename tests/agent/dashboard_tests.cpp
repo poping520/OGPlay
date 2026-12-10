@@ -380,3 +380,24 @@ TEST_CASE("Dashboard busy FD access flags remain unknown") {
     CHECK(Uint(fallback_vfs, "host_file_handle_high_water") == 3);
     CHECK(Uint(fallback_vfs, "host_file_handle_evictions") == 9);
 }
+
+TEST_CASE("Dashboard audio includes OpenSL queue kind and underrun alerts") {
+    runtime::AndroidAudioTrackDiagnosticSnapshot track;
+    track.player = 42U;
+    track.kind = audio::OpenSlesPlayerKind::buffer_queue;
+    track.underrun_count = 3U;
+    track.underrun_output_frames = 608U;
+    agent::DashboardSources sources;
+    sources.audio = [&]() -> std::optional<std::vector<runtime::AndroidAudioTrackDiagnosticSnapshot>> {
+        return std::vector{track};
+    };
+    agent::DashboardService service{sources};
+    const auto document = Call(service, "dash.snapshot", R"({"sections":["audio"]})");
+    const auto rows = At(At(Result(document), "audio"), "data");
+    REQUIRE(rows.Size() == 1U);
+    CHECK(At(*rows.Element(0), "kind").String() == "opensl_buffer_queue");
+    CHECK_FALSE(rows.Element(0)->Member("written_frames"));
+    CHECK(Uint(*rows.Element(0), "underrun_output_frames") == 608U);
+    const auto events = Call(service, "dash.events", R"({"since_sequence":0,"kinds":["audio_underrun"]})");
+    CHECK(At(Result(events), "events").Size() == 1U);
+}

@@ -3,6 +3,7 @@
 #include <doctest/doctest.h>
 #include <future>
 #include "ogplay/agent/dashboard.h"
+#include "ogplay/runtime/integration/dexvm_android.h"
 #include "ogplay/runtime/dexvm/interpreter.h"
 #include "ogplay/runtime/jni/jni_object.h"
 #include "ogplay/runtime/jni/jni_array.h"
@@ -35,6 +36,17 @@ TEST_CASE("Dashboard source DexVM busy snapshot never waits for execution lock")
     CHECK(after->stats.gc_pause_ns >= before->stats.gc_pause_ns);
     CHECK(after->heap_used < before->heap_used);
 
+    audio::OpenSlesPcmMixer mixer;
+    runtime::DexVmAndroidContext context;
+    context.pcm_playback = &mixer;
+    const auto player = mixer.CreatePlayer({48000U, 1U, 16U}, 1U);
+    mixer.SetPrefetchFrames(player, 2048U);
+    const auto audio_before = runtime::TrySnapshotAndroidAudioTracks(vm, context);
+    REQUIRE(audio_before);
+    REQUIRE(audio_before->size() == 1U);
+    CHECK(audio_before->front().player == player);
+    CHECK(audio_before->front().kind == audio::OpenSlesPlayerKind::buffer_queue);
+
     std::promise<void> held, release;
     auto future = release.get_future();
     auto owner = std::async(std::launch::async, [&] {
@@ -46,6 +58,7 @@ TEST_CASE("Dashboard source DexVM busy snapshot never waits for execution lock")
     held.get_future().wait();
     const auto start = hal::Clock::SteadyTimestampNs();
     CHECK_FALSE(vm.TrySnapshot());
+    CHECK_FALSE(runtime::TrySnapshotAndroidAudioTracks(vm, context));
     CHECK(hal::Clock::SteadyTimestampNs() - start < 100000000ULL);
     release.set_value();
     owner.get();

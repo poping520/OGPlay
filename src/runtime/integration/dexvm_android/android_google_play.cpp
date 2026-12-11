@@ -2,6 +2,9 @@
 #include "google_play_certificate.h"
 #include "rom_activity.h"
 #include "ogplay/base/encoding.h"
+#include "ogplay/hal/host_environment.h"
+
+#include <openssl/evp.h>
 
 #include <array>
 #include <algorithm>
@@ -70,7 +73,8 @@ constexpr auto kBinderTransactSignature = "(ILandroid/os/Parcel;Landroid/os/Parc
 // SDK skips signature verification for the error and passes Policy.RETRY to its
 // policy. Responses 0, 1 and 2 require signed data, including NOT_LICENSED;
 // without Google's private key the signature never verifies, so the SDK maps
-// both signed answers to dontAllow(Policy.NOT_LICENSED).
+// both signed answers to dontAllow(Policy.NOT_LICENSED) unless the session
+// explicitly accepts its own LICENSED response through the host crypto seam.
 constexpr std::int32_t kPlayLicensingLicensed = 0x000;
 constexpr std::int32_t kPlayLicensingErrorContactingServer = 0x101;
 // SHA1withRSA under a 2048-bit Play licensing key.
@@ -120,6 +124,21 @@ PlayLicensingAnswer MakePlayLicensingAnswer(const Context& context, std::int32_t
     if (code == kPlayLicensingLicensed)
         signed_data += ":VT=" + std::to_string(timestamp + kMillisPerDay) +
                        "&GT=" + std::to_string(timestamp + 7 * kMillisPerDay) + "&GR=10";
+    if (context->google_play && context->play_license_compat && code == kPlayLicensingLicensed) {
+        std::array<std::byte, kPlayLicensingSignatureBytes> token{};
+        hal::FillSecureRandom(token);
+        DexVmAndroidContext::LocalPlayLicense response;
+        response.signature.assign(reinterpret_cast<const char*>(token.data()), token.size());
+        unsigned size{};
+        if (EVP_Digest(signed_data.data(), signed_data.size(), reinterpret_cast<unsigned char*>(response.sha1.data()),
+                       &size, EVP_sha1(), nullptr) != 1 ||
+            size != response.sha1.size())
+            throw std::runtime_error("local Play license digest failed");
+        const auto signature = base::EncodeBase64(token);
+        context->local_play_licenses.push_back(std::move(response));
+        if (context->local_play_licenses.size() > 64) context->local_play_licenses.pop_front();
+        return {std::move(signed_data), signature};
+    }
     return {signed_data, PseudoRandomBase64(Fnv1a64(signed_data), kPlayLicensingSignatureBytes)};
 }
 

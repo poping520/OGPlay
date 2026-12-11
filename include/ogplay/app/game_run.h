@@ -106,6 +106,8 @@ struct GameRunOptions final {
     bool google_play{true};
     // Launcher google_play_license: the LVL answer "not-licensed", "licensed" or "error-contacting-server".
     std::string play_license{"not-licensed"};
+    // Accept this session's local LICENSED response through system RSA/SHA-1 verification.
+    bool play_license_compat{};
     // --play-billing: in-app billing "available" (no owned items, purchases cancelled) or "unavailable".
     bool play_billing_available{true};
     // Launcher network_policy: "disabled" (offline device), "loopback" or "allow" (host egress).

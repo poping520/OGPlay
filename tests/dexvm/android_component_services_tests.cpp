@@ -386,7 +386,14 @@ TEST_CASE("Play licensing bind answers the configured LVL response in SDK format
         set_package("com.android.vending");
         f.On(intent, "addCategory", "(Ljava/lang/String;)Landroid/content/Intent;",
              {VmValue::Ref(f.vm.NewStringUtf8("org.example.EXTRA"))});
-        expect_rejected(intent, 1);
+        // API19 ActiveServices returns 0 for an unmatched category; ROM ContextImpl
+        // converts that to false, without binding a service or delivering callbacks.
+        expect_bind(intent, 1, false);
+        drain();
+        CHECK(f.context->google_play_bindings.empty());
+        CHECK(f.context->rom_services.empty());
+        CHECK(connected == 0);
+        CHECK(disconnected == 0);
         f.On(intent, "removeCategory", "(Ljava/lang/String;)V",
              {VmValue::Ref(f.vm.NewStringUtf8("org.example.EXTRA"))});
         expect_rejected(intent, 0x41);

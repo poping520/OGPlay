@@ -2,7 +2,7 @@ import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { rpc } from '../shared/rpc';
 import { pickPath } from '../import/import';
-import { factRows, groups, isLauncherGroup, overlayFields, settingsError, shownFields, type Settings } from './settings';
+import { factRows, groups, isLauncherGroup, overlayFields, playFieldDisabled, settingsError, shownFields, type Settings } from './settings';
 import { Note, Paths, SettingsFrame, useAutoSave, useToast } from './settings-ui';
 import { FolderRows, relativePath } from '../shared/folders';
 import { IconPreview } from './icon-preview';
@@ -70,7 +70,7 @@ export function SettingsPage({ onBack, onSaved }: { onBack: () => void; onSaved:
   return <SettingsFrame skin={skin} crumb={<b>{t('settings.global.title')}</b>} idle={t('settings.global.subtitle')} resetLabel={t('settings.restoreDefaults')}
     resetTitle={t('settings.confirmRestoreDefaults', { n: resetKeys.length })} resetKeys={resetKeys} busy={busy} saving={store.saving} loaded={!!saved}
     groupsTitle={t('settings.global.title')} groups={groups.filter(([key]) => groupAvailable(key))} group={group} setGroup={setGroup} badges={{ about: !!update?.available }} fields={overlayFields(screenFields(saved?.fields ?? [], draft, display), draft)} reservedVisible={saved?.reserved_visible ?? true}
-    model={field => ({ value: draft[field.key] ?? field.initial, disabled: busy })}
+    model={field => ({ value: draft[field.key] ?? field.initial, disabled: busy || playFieldDisabled(field, draft) })}
     change={(field, value) => store.edit(current => ({ ...current, [field.key]: value }))}
     browse={field => void run(async () => { const path = await pickPath('directory'); if (path) store.edit(current => ({ ...current, [field.key]: path })); })}
     fileLabel={t('settings.global.configFile')} filePath={saved?.config_path ?? ''} kicker={t('settings.global.crumb')} note={saved?.reserved_visible === false ? '' : t('settings.global.reservedNote')}

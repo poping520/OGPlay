@@ -385,6 +385,43 @@ TEST_CASE("GUI passes the Play license answer only when it differs from not lice
     CHECK_THROWS_AS(static_cast<void>(ParseGameRunArgs(invalid)), std::invalid_argument);
 }
 
+TEST_CASE("GUI enables local Play license verification only for effective licensed games") {
+    using namespace ogplay::frontend;
+    using namespace ogplay::app;
+    TemporaryDirectory tree;
+    const auto cli = tree.path / "ogplay", directory = tree.path / "library" / "org.example.game";
+    Write(cli, "exe");
+    Write(directory / "app/base.apk", "apk");
+    auto entry = Entry(directory, {});
+    entry.external_dir.reset();
+    LibraryConfig global;
+    const auto enabled = [&] {
+        const auto args = BuildLaunchPlan(cli, tree.path, entry, global).argv;
+        return std::find(args.begin(), args.end(), "--play-license-compat") != args.end();
+    };
+    CHECK_FALSE(enabled());
+    SetSetting(global, "google_play_license_compat", true);
+    CHECK(enabled());
+    SaveGameSettings(directory, {{{"google_play_license_compat", false}}});
+    CHECK_FALSE(enabled());
+    SaveGameSettings(directory, {{{"google_play_license", std::string("not-licensed")}}});
+    CHECK_FALSE(enabled());
+    SaveGameSettings(directory, {{{"google_play_license", std::string("error-contacting-server")}}});
+    CHECK_FALSE(enabled());
+    SaveGameSettings(directory, {});
+    CHECK(enabled());  // The inherited preference was retained.
+    SetSetting(global, "google_play", false);
+    CHECK_FALSE(enabled());
+    SetSetting(global, "google_play", true);
+    CHECK(enabled());
+    const std::array<std::string_view, 4> args{"game.apk", "--play-license", "licensed", "--play-license-compat"};
+    const auto options = ParseGameRunArgs(args);
+    CHECK(options.play_license_compat);
+    const auto formatted = FormatGameRunArgs(options);
+    const std::vector<std::string_view> views(formatted.begin(), formatted.end());
+    CHECK(ParseGameRunArgs(views).play_license_compat);
+}
+
 TEST_CASE("GUI passes the Play billing answer only when it is unavailable") {
     using namespace ogplay::frontend;
     using namespace ogplay::app;

@@ -52,6 +52,9 @@ struct CoreIntrinsicServices final {
     std::function<std::optional<Passwd>(Interpreter&, std::int32_t)> guest_passwd;
     // Pinned ROM common data, read by integration through guest VFS.
     std::function<std::vector<std::byte>()> icu_common_data;
+    // Session-local simulated license responses only. Called under the VM lock,
+    // at RSA/SHA-1 verify final; an unknown signature keeps normal verification.
+    std::function<std::optional<std::array<std::byte, 20>>(std::span<const std::byte>)> local_license_sha1;
     std::function<void(Interpreter&, bool, std::span<const std::byte>)> write_standard_stream;
     IntrinsicHandler runtime_load;
     IntrinsicHandler runtime_load_library;

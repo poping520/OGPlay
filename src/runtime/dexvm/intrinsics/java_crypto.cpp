@@ -333,12 +333,12 @@ IntrinsicClassDecl Declare_org_ogplay_security_NativeTrust_Overrides() {
     return std::move(b).Build();
 }
 
-IntrinsicClassDecl Declare_com_android_org_conscrypt_NativeCrypto_Natives() {
+IntrinsicClassDecl Declare_com_android_org_conscrypt_NativeCrypto_Natives(const CoreIntrinsicServices& services) {
     auto b = IntrinsicClassBuilder::Class(kNative);
     b.MergesBootClass();
     conscrypt::AddRand(b);
     conscrypt::AddEvp(b);
-    conscrypt::AddRsa(b);
+    conscrypt::AddRsa(b, services);
     conscrypt::AddX509(b);
     conscrypt::AddSsl(b);
     return std::move(b).Build();
@@ -415,12 +415,12 @@ IntrinsicClassDecl DeclareVerificationSpiClass(const std::string& algorithm) {
 }
 }  // namespace
 
-void AppendJavaCrypto(std::vector<IntrinsicClassDecl>& catalog) {
+void AppendJavaCrypto(std::vector<IntrinsicClassDecl>& catalog, const CoreIntrinsicServices& services) {
     catalog.push_back(Declare_java_security_Security_Overrides());
     catalog.push_back(Declare_com_android_org_conscrypt_OpenSSLProvider_Overrides());
     catalog.push_back(Declare_org_apache_harmony_security_provider_crypto_CryptoProvider_Class());
     catalog.push_back(Declare_org_ogplay_security_DefaultAes_Class());
-    catalog.push_back(Declare_com_android_org_conscrypt_NativeCrypto_Natives());
+    catalog.push_back(Declare_com_android_org_conscrypt_NativeCrypto_Natives(services));
     catalog.push_back(Declare_org_ogplay_security_NativeVerification_Class());
     catalog.push_back(Declare_org_ogplay_security_NativeKeyStoreCrypto_Natives());
     catalog.push_back(Declare_org_ogplay_security_NativeTrust_Overrides());

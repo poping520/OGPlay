@@ -89,6 +89,7 @@ struct AndroidGuestPlatformConfig final {
     bool google_play{true};
     // LVL response code: 0 LICENSED, 1 NOT_LICENSED or 0x101 ERROR_CONTACTING_SERVER.
     std::int32_t play_license_response{1};
+    bool play_license_compat{};
     // In-app billing available (default) or BILLING_UNAVAILABLE.
     bool play_billing_available{true};
     // disabled/loopback keep the device offline; online uses the host egress (runtime/net).

@@ -427,6 +427,16 @@ struct DexVmAndroidContext final {
     // 1 NOT_LICENSED (signed data with an invalid signature) or 0x101
     // ERROR_CONTACTING_SERVER (no signed data).
     std::int32_t play_license_response{1};
+    bool play_license_compat{};
+
+    struct LocalPlayLicense final {
+        std::string signature;  // Decoded binary token, not Base64.
+        std::array<std::byte, 20> sha1;
+    };
+
+    // VM lock protected; retain the latest 64 responses until service/session
+    // teardown. Repeated verification does not consume a response.
+    std::deque<LocalPlayLicense> local_play_licenses;
     // In-app billing answers as a working store (no owned items, every purchase cancelled); false
     // restores the BILLING_UNAVAILABLE answer for titles that need it.
     bool play_billing_available{true};

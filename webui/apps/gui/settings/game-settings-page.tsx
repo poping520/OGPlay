@@ -2,7 +2,7 @@ import { Fragment, type ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { rpc, type LibraryItem } from '../shared/rpc';
 import { pickPath } from '../import/import';
-import { displayValue, overlayFields, shownFields } from './settings';
+import { displayValue, overlayFields, playFieldDisabled, shownFields } from './settings';
 import { gameGroups, gameSettingsError, inheritAllSettings, inheritSetting, isInstanceOnlySetting, type GameSettings } from './game-settings';
 import { statuses, versionLabel } from '../library/library';
 import { useIconColor } from '../cartridge/cartridge';
@@ -112,7 +112,7 @@ export function GameSettingsPage({ id, item, skin, cart3d, icons, onBack, clearD
       return {
         value: overridden ? draft[field.key] : copied ? '' : saved!.inherited[field.key],
         // Shown as ~/…, with a break allowed after each separator so the field wraps between names.
-        placeholder: copied ? shortPath(item!.external.value).replace(/([\/\\.])/g, '$1\u200b') : undefined, placeholderIsValue: copied, disabled: busy, confirmed: isInstanceOnlySetting(field.key),
+        placeholder: copied ? shortPath(item!.external.value).replace(/([\/\\.])/g, '$1\u200b') : undefined, placeholderIsValue: copied, disabled: busy || playFieldDisabled(field, effective), confirmed: isInstanceOnlySetting(field.key),
         inherit: isInstanceOnlySetting(field.key) ? undefined : { overridden,
           shown: displayValue(field, saved!.inherited[field.key]), fromDefault: field.scope === 'game' },
       };

@@ -115,6 +115,7 @@ constexpr std::string_view kRunApkHelp =
     "                                (default gt-i9300; gt-i9100, gt-i9500, gt-i9505, sm-g900f)\n"
     "    --no-google-play           No Play Store or Google services framework on the device\n"
     "    --play-license <licensed|not-licensed|error-contacting-server>\n"
+    "    --play-license-compat (accept local licensed responses; requires Play and licensed)\n"
     "                                LVL license check answer (default not-licensed)\n"
     "    --play-billing <available|unavailable>\n"
     "                                In-app billing answer (default available: no owned\n"

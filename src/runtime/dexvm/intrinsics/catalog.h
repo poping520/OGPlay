@@ -9,7 +9,7 @@
 
 namespace ogplay::runtime::dexvm::intrinsics {
 
-void AppendJavaCrypto(std::vector<IntrinsicClassDecl>& catalog);
+void AppendJavaCrypto(std::vector<IntrinsicClassDecl>& catalog, const CoreIntrinsicServices& services);
 void AppendJavaMath(std::vector<IntrinsicClassDecl>& catalog);
 void AppendJavaLangWrapperNatives(std::vector<IntrinsicClassDecl>& catalog, const CoreIntrinsicServices& services);
 void AppendJavaIoStreams(std::vector<IntrinsicClassDecl>& catalog);

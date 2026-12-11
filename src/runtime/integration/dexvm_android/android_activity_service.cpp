@@ -2827,6 +2827,7 @@ namespace ogplay::runtime {
 void ShutdownLocalServices(DexVmAndroidContext& context) {
     context.rom_services.clear();
     context.google_play_bindings.clear();
+    context.local_play_licenses.clear();
     context.local_broadcast_filters.clear();
     context.local_serial_broadcasts.clear();
     android_intrinsics::SetBroadcastDeadline(context, android_intrinsics::kNoBroadcastDeadline);

@@ -36,6 +36,7 @@ struct ConscryptResourceTestAccess {
 #include <windows.h>
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#undef CreateDirectory
 #else
 #include <arpa/inet.h>
 #include <netinet/in.h>

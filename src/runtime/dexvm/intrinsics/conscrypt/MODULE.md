@@ -53,3 +53,9 @@ ASN1_TIME 是证书的受检借用，随证书释放失效。阻塞调用持共�
   路径验证使用宿主 X509_verify_cert，不联网获取 AIA/OCSP/CRL。
 
 验证归 crypto RSA/BKS/证书、tls_trust、bootdex_security、network_sqlite 与资源回收主题。
+
+模拟授权的显式例外：`CoreIntrinsicServices.local_license_sha1` 可按签名字节查询本会话已签发的
+本地授权响应摘要，仅在 RSA/SHA-1 `EVP_VerifyFinal` 调用。未知签名继续正常验签；命中后复制
+已累计的摘要上下文并收尾，与登记 SHA-1 一致才返回成功，不要求本地令牌长度等于公钥模数长度。
+`Signature.update` 不增加数据缓冲、额外摘要或登记查询；重复验签不消费记录，ROM 的重置/异常流程不变。
+该接口不覆盖其他 Provider、游戏自带密码库或一般证书/TLS 验证；记录、配置前置条件与生命周期归 Android integration。

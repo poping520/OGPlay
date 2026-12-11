@@ -19,6 +19,13 @@ TEST_CASE("Game run args round trip every value and optional field") {
     GameRunOptions o;
     o.apk_path = std::filesystem::path(u8"/tmp/中文 空格/game.apk");
     CHECK(RoundTrip(o) == o);
+    o.play_license_compat = true;
+    CHECK(RoundTrip(o) == o);  // The preference survives even when its runtime prerequisites are absent.
+    o.play_license = "licensed";
+    CHECK(RoundTrip(o) == o);
+    o.google_play = false;
+    CHECK(RoundTrip(o) == o);
+    o.google_play = true;
     o.external_directory = "/data";
     o.external_guest_directory = "/sdcard/data";
     o.obb_path = "/data/game.obb";

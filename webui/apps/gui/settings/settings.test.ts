@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { changedKeys, displayValue, factRows, fieldMeta, globalOnlyInSharedGroup, groups, isDirty, isLauncherGroup, overlayFields, settingsError, shownFields, shownGroups, stepValue, type SettingField } from './settings';
+import { changedKeys, displayValue, factRows, fieldMeta, globalOnlyInSharedGroup, groups, isDirty, isLauncherGroup, overlayFields, playFieldDisabled, settingsError, shownFields, shownGroups, stepValue, type SettingField } from './settings';
 import { gameGroups } from './game-settings';
 import { SETTING_ICONS, SHARED_ICONS } from './setting-icons';
 import { creditSummary, creditTree, type CreditProject } from './credits';
@@ -127,16 +127,37 @@ describe('fps overlay rows', () => {
   });
 });
 describe('play license and billing rows', () => {
-  it('shows the license and billing answers only while Google Play is on', () => {
+  it('keeps the license result visible and hides billing while Google Play is off', () => {
     const fields = [
       field('google_play', true),
       field('google_play_license', 'not-licensed', ['not-licensed', 'licensed', 'error-contacting-server']),
       field('google_play_billing', 'available', ['available', 'unavailable']),
     ];
-    expect(overlayFields(fields, { google_play: false }).map(item => item.key)).toEqual(['google_play']);
+    expect(overlayFields(fields, { google_play: false }).map(item => item.key)).toEqual(['google_play', 'google_play_license']);
     expect(overlayFields(fields, { google_play: true }).map(item => item.key)).toEqual(['google_play', 'google_play_license', 'google_play_billing']);
-    expect(displayValue(fields[1], 'error-contacting-server')).toBe('无法连接服务器 (0x101)');
+    expect(displayValue(fields[1], 'error-contacting-server')).toBe('暂时无法验证');
     expect(displayValue(fields[2], 'unavailable')).toBe('不可用');
+  });
+
+  it('keeps the license helper preference while hiding or disabling its row', () => {
+    const license = field('google_play_license', 'licensed');
+    const helper = field('google_play_license_compat', false);
+    const fields = [license, helper];
+    const values = { google_play: true, google_play_license: 'licensed', google_play_license_compat: true };
+    expect(overlayFields(fields, values)).toEqual(fields);
+    expect(playFieldDisabled(helper, values)).toBe(false);
+    for (const result of ['not-licensed', 'error-contacting-server']) {
+      expect(overlayFields(fields, { ...values, google_play_license: result })).toEqual([license]);
+      expect(playFieldDisabled(helper, { ...values, google_play_license: result })).toBe(true);
+    }
+    const off = { ...values, google_play: false };
+    expect(overlayFields(fields, off)).toEqual(fields);
+    expect(playFieldDisabled(license, off)).toBe(true);
+    expect(playFieldDisabled(helper, off)).toBe(true);
+    expect(values.google_play_license_compat).toBe(true);
+    expect(overlayFields(fields, values)).toEqual(fields);
+    expect(fieldMeta(helper).label).toBe('帮助游戏通过授权检查');
+    expect(fieldMeta(license).label).toBe('Play 授权结果');
   });
 });
 describe('device preset row', () => {

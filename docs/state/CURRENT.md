@@ -1,6 +1,6 @@
 # 当前状态
 
-更新：2026-12-10。
+更新：2026-12-11。
 
 本文件是项目当前状态的快照：只写“现在怎样”，不写过程。修改时覆盖对应行，不追加流水；
 跨会话在办事项写入任务单，完成后的过程、验证明细及证据留在提交说明中。能力见 [capabilities.toml](../../capabilities.toml)，
@@ -31,7 +31,7 @@ Linux x64 第一阶段：release CLI 与 dev 单元测试可构建，HAL、WebVi
 
 | 游戏 | 平台 | 到达点 | 阻塞 / 待办 | 任务 |
 | --- | --- | --- | --- | --- |
-| Clannad hz01 (`jp.vmotto.novel.clannad_hz01`) | macOS | ROM Reader/Writer 经宿主 ICU，越过 SJIS 异常及 GetStringChars 空引用崩溃，到达 LVL 认证；Release/threaded 呈现 11 帧、退出 0 | 后续错误为 `LicenseValidator: Signature verification failed`，未出现新 native fault；CJK 转换器仅 macOS 实证，其他平台、完整游戏未验。证据 `.local/clannad-sjis-reader-fix/` | — |
+| Clannad hz01 (`jp.vmotto.novel.clannad_hz01`) | macOS / Windows | ROM Reader/Writer 经宿主 ICU，越过 SJIS 异常及 GetStringChars 空引用崩溃；Windows Release/threaded 开启授权辅助后呈现 600 帧、退出 0，本地授权验签命中 1 次 | 原 `LicenseValidator: Signature verification failed` 消失，未出现新终止首错；画面交互、完整游戏与其他平台未验。授权证据 `.local/lvl-compat/`，原 SJIS 证据 `.local/clannad-sjis-reader-fix/` | — |
 | Radiation Island 1.2.4 | macOS | 进程内只读 FAT OBB 挂载接通，native 从 `/mnt/obb` 读取资源；Release 45.8 秒 7,200 帧、退出 0，用户实测有画面 | 无新终止首错；交互、声音、长时、跨平台未验；NDK 异步挂载、加密 OBB 不支持。证据 `.local/radiationisland-obb-mount/` | — |
 | ProjectY 1.0.71.gf | macOS | 进程内 downloads provider 承载 DownloadManager，联网下载地图 zip、收到完成广播并解压入 addon；4,992 帧、退出 0 | 无新终止首错；完整游戏、长时、跨平台未验；游戏 Cursor 未 close 的 GC 警告仍在。证据 `.local/projecty-download-20261210/provider-verification/` | — |
 | Azkend 1.2.6 | macOS | OpenSL ANDROIDFD 编码播放接入，START 到主菜单；7,200 帧、退出 0，用户实机听测声音正常 | 无新终止首错；关卡、长时、跨平台未验。证据 `.local/azkend-opensl-fd-20261209/` | — |

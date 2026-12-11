@@ -125,7 +125,7 @@ void Bind(Builder& b, const char* name, const char* signature, F handler) {
 }
 
 void AddEvp(Builder&);
-void AddRsa(Builder&);
+void AddRsa(Builder&, const CoreIntrinsicServices&);
 void AddRand(Builder&);
 void AddX509(Builder&);
 void AddSsl(Builder&);

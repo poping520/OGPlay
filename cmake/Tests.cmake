@@ -281,6 +281,7 @@ set(OGPLAY_TEST_SOURCES
     tests/dexvm/android_value_tests.cpp
     tests/dexvm/android_logging_tests.cpp
     tests/dexvm/android_component_services_tests.cpp
+    tests/dexvm/android_play_licensing_tests.cpp
     tests/dexvm/android_package_metadata_tests.cpp
     tests/dexvm/android_text_drawable_tests.cpp
     tests/dexvm/android_preferences_tests.cpp

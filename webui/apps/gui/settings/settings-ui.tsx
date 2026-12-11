@@ -223,7 +223,7 @@ function FieldRow({ field, model, focused, focus, change, browse, restoreInherit
   change: (value: SettingValue) => void; browse?: () => void; restoreInherit?: () => void;
 }) {
   const meta = fieldMeta(field), inherit = model.inherit, overridden = !!inherit?.overridden;
-  return <div class={`row ${focused ? 'focus' : ''} ${overridden ? 'override' : ''}`} data-row onPointerDown={focus}
+  return <div class={`row ${focused ? 'focus' : ''} ${overridden ? 'override' : ''} ${field.key === 'google_play_license_compat' ? 'license-help' : ''}`} aria-disabled={model.disabled} data-row onPointerDown={focus}
     onClick={rowClick(field, model, change)}>
     <GroupIcon name={field.group} glyph={SETTING_ICONS[field.key]} />
     <div class="lbl"><b>{meta.label}</b>
@@ -441,7 +441,7 @@ function ConsoleFrame(props: FrameProps) {
         activateRow(main.current?.querySelectorAll('[data-row]')[focus], field, props.model(field), value => props.change(field, value));
       } else if ((event.key === 'q' || event.key === 'e') && groups.length) {
         selectGroup(groups[(at + (event.key === 'e' ? 1 : groups.length - 1)) % groups.length][0]);
-      } else if (event.key === 'i' && field && props.restoreInherit && props.model(field).inherit?.overridden) props.restoreInherit(field);
+      } else if (event.key === 'i' && field && props.restoreInherit && !props.model(field).disabled && props.model(field).inherit?.overridden) props.restoreInherit(field);
       else if (event.key === 'x') askReset();
       else if (event.key === 'Escape' || event.key === 'b') props.back();
     };

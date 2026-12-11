@@ -45,7 +45,7 @@ std::vector<IntrinsicClassDecl> CoreIntrinsicCatalog(CoreIntrinsicServices servi
     AppendJavaNetPlatform(catalog, services);
     AppendJavaNio(catalog);
     AppendJavaIcu(catalog, services);
-    AppendJavaCrypto(catalog);
+    AppendJavaCrypto(catalog, services);
     catalog.push_back(Declare_java_util_regex_Pattern_Natives(services));
     catalog.push_back(Declare_java_util_regex_Matcher_Natives(services));
     AppendJavaConcurrent(catalog, services);

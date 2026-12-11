@@ -150,6 +150,8 @@ GameRunOptions ParseGameRunArgs(std::span<const std::string_view> args) {
                 throw std::invalid_argument(
                     "--play-license requires licensed, not-licensed or error-contacting-server");
             options.play_license = std::string(value);
+        } else if (option == "--play-license-compat") {
+            options.play_license_compat = true;
         } else if (option == "--play-billing" && index + 1 < args.size()) {
             const auto value = args[++index];
             if (value != "available" && value != "unavailable")
@@ -453,6 +455,7 @@ std::vector<std::string> FormatGameRunArgs(const GameRunOptions& o) {
         args.emplace_back("--play-license");
         args.emplace_back(o.play_license);
     }
+    if (o.play_license_compat) args.emplace_back("--play-license-compat");
     if (!o.play_billing_available) {
         args.emplace_back("--play-billing");
         args.emplace_back("unavailable");

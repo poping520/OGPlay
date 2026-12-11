@@ -20,6 +20,16 @@ namespace ogplay::runtime {
 dexvm::CoreIntrinsicServices AndroidCoreIntrinsicServices(const std::shared_ptr<DexVmAndroidContext>& context) {
     dexvm::CoreIntrinsicServices services;
     if (context == nullptr) return services;
+    services.local_license_sha1 =
+        [context](std::span<const std::byte> signature) -> std::optional<std::array<std::byte, 20>> {
+        if (!context->google_play || !context->play_license_compat || context->play_license_response != 0 ||
+            context->local_play_licenses.empty())
+            return std::nullopt;
+        const std::string_view token(reinterpret_cast<const char*>(signature.data()), signature.size());
+        for (const auto& response : context->local_play_licenses)
+            if (response.signature == token) return response.sha1;
+        return std::nullopt;
+    };
     services.create_dex_buffer = [context](dexvm::Interpreter& vm, std::span<const std::uint8_t> bytes) {
         if (!context->session || bytes.size() > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()))
             throw dexvm::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;",

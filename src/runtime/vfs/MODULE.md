@@ -118,7 +118,7 @@ proc self/exe/cwd/fd/N 是只读魔法链接查询，不创建链接节点或改
 /proc/<pid> 与 self 同源；cwd 被删除时及普通文件/目录 FD 在 unlink 后加 ` (deleted)`。
 FD 目标用规范 guest 路径；pipe/socket 使用同一节点 inode 的 pipe:[ino]/socket:[ino]；
 epoll/inotify 用 anon_inode:[eventpoll]/anon_inode:inotify，描述符对象可提供不可变 ProcLinkName
-（若以后接入 eventfd，其名应为 [eventfd]）。stdio EOF/输出端点等价 /dev/null，日志端点保留
+（eventfd 为 [eventfd]）。stdio EOF/输出端点等价 /dev/null，日志端点保留
 /dev/log/* 身份；关闭的 fd 返回 ENOENT。不会调用宿主 /proc 或宿主 readlink。
 
 `SetTimes(path|fd, optional_mtime, explicit_times, uid)` 在同一索引锁下校验卷与属主/可写事实，
@@ -381,6 +381,7 @@ EPIPE（不产生 SIGPIPE）；pipe2 的 O_NONBLOCK 端以 EAGAIN 代替阻塞�
 定位、租约、截断沿 pipe 规则失败。最后一个共享打开状态退役时对象收到一次 `OnLastClose`。
 `SetNonBlocking` 改写共享打开状态的 O_NONBLOCK（F_SETFL），`NotifyReadiness` 递增就绪计数，
 供对象在状态变化后唤醒 poll 等待方；对象自身不在 VFS 锁内回调 VFS。
+VFS 自身析构、实现已退役时的 NotifyReadiness 为空操作，允许最后关闭回调通知就绪。
 
 PipePollEvents 是不消费数据的快照查询：返回读/写/错误/挂断/无效位，普通文件或目录返回不支持。
 读端有数据或无写端为可读，无写端同时报挂断；写端无读端报错误，剩余空间 ≥4096 才报可写。

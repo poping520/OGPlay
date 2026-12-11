@@ -38,13 +38,23 @@
   以及多 player 64-bit 累加后一次饱和。AudioTrack STREAM/STATIC 与 OpenSL buffer
   queue 使用不同 stop/clear 语义；STATIC 数据不被播放消费。
   OpenSL buffer_queue 以已复制的宿主 Buffer 构成预取环，不再复制 PCM；游戏可见 count/capacity
-  只计尚未交还块。每轮混音前后补满预取环，整块拉取完即交还并推进 play_index，
+  只计尚未交还块。OpenSL 接口在入队、进入 PLAYING 及每轮混音前后都补满预取环，
+  对应 API19 AudioTrack 的连续拉取循环：整块拷入 track 即交还、回调并推进 play_index，
+  不等待下一轮混音；回调内再次入队沿同一路径继续预取，直到环满。
   实际 position 仍按播出推进，保留跨块插值与分数相位。播放推进不得越过已拉取帧，
   尚未交还的块永不在混音中退役（源采样率高于输出时步长大于 1 仍成立）。深度必须显式设置为正数，
   由上层按模拟设备 primary output 的帧数、采样率与源采样率换算 API19 minBufCount=2。
   Clear 丢弃预取及未交还队列并复位；STOPPED 丢弃已交还未播帧、清除部分拉取进度，
   保留未交还块从头播放；PAUSED 冻结播放与预取。Clear→flush / STOPPED→stop 的丢弃区别
   依据 Wilhelm 调用关系推断，参考目录未含 API19 libmedia 实现。
+  buffer_queue 与 API19 IBufferQueue::Enqueue 一样接受任意非空、正字节长度（仍受容量与字节上限约束）；
+  AudioTrack STREAM/STATIC 的入队仍要求整帧对齐。每块只播放 `size / BytesPerFrame` 个整帧，
+  尾部不足一帧的字节丢弃，不跨缓冲拼接；这与 AOSP 消费侧按字节复制的行为存在差异。
+  零帧块入队仍占一个游戏可见队列槽，PLAYING 下随入队即时 TopUp（否则等恢复 PLAYING）
+  按入队顺序立即交还并移除，
+  即使预取环已满也推进 play_index、产生完成回调并更新 GetState，不推进播放位置。
+  Clear 丢弃它且不回调，STOPPED 保留未交还块，PAUSED 不拉取。诊断队列字节包含尚保留的
+  尾部字节，随整块退役一起移除；零帧块在交还时移除全部字节，消费帧统计只计实际播放的整帧。
 - `DecodeWav`：解码有界 RIFF/WAVE PCM8/16 mono/stereo，拒绝压缩 WAVE。
 - `ExternalAudioDecoder`：生产由集成层注入 FFmpeg，用于 MP3 和 MP4/M4A AAC。读取有界的交错 S16
   PCM 块并支持回到流首，audio 模块无需链接 video。MP3 支持 ID3v1/ID3v2，允许 ID3v1 前的无帧尾部填充，

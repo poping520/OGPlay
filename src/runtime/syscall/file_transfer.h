@@ -76,6 +76,9 @@ inline std::int32_t TransferFile(VirtualFileSystem& vfs,
     std::uint32_t completed{};
     try {
         const auto fd = std::bit_cast<std::int32_t>(frame.arguments[0]);
+        // Record objects must see empty writes too (eventfd requires 8 bytes).
+        if (write && !offset && count == 0 && vfs.DescriptorObject(fd))
+            return static_cast<std::int32_t>(vfs.Write(fd, {}));
         if (!write && !offset && vfs.DescriptorObject(fd)) {
             const auto address = memory::GuestAddress{frame.arguments[1]};
             auto bytes = std::span(scratch).first(std::min<std::size_t>(count, scratch.size()));

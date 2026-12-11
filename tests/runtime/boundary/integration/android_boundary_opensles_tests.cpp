@@ -224,11 +224,13 @@ TEST_CASE("OpenSL ES guest vtables create and play a PCM buffer queue") {
     CHECK(call(fixture.bus.Read32(ogplay::memory::GuestAddress{volume_vtable + 5U * 4U}, 1U), {volume, 1U}) == 0U);
     CHECK(call(fixture.bus.Read32(ogplay::memory::GuestAddress{volume_vtable + 7U * 4U}, 1U), {volume, 1000U}) == 0U);
     std::array<std::int16_t, 4> mixed{};
-    // A zero-frame pump hands off the whole block before any samples are played.
-    const auto consumed = fixture.boundary.MixOpenSlesPcm16({}, 48000U);
-    REQUIRE(consumed.size() == 1U);
+    // Entering PLAYING hands off the block before any mix or playback.
     REQUIRE(callbacks.size() == 2U);  // object + queue; no premature HEADATEND
-    CHECK(fixture.boundary.PcmPlayback().PositionFrames(consumed[0].player) == 0U);
+    CHECK(fixture.boundary.MixOpenSlesPcm16({}, 48000U).empty());
+    const auto snapshots = fixture.boundary.PcmPlayback().TrySnapshotBufferQueues();
+    REQUIRE(snapshots.has_value());
+    REQUIRE(snapshots->size() == 1U);
+    CHECK(snapshots->front().second.consumed_source_frames == 0U);
     CHECK(fixture.boundary.MixOpenSlesPcm16(mixed, 48000U).empty());
     CHECK(mixed == std::array<std::int16_t, 4>{0, 1000, 0, 2000});
     CHECK(callbacks.size() == 2U);  // exact end has no output hole
@@ -257,7 +259,7 @@ TEST_CASE("OpenSL ES guest vtables create and play a PCM buffer queue") {
     CHECK(call(fixture.bus.Read32(ogplay::memory::GuestAddress{queue_vtable}, 1U),
                {queue, pcm.Value(), static_cast<std::uint32_t>(pcm_bytes.size())}) == 0U);
     mixed.fill(123);
-    CHECK(fixture.boundary.MixOpenSlesPcm16(mixed, 48000U).size() == 1U);
+    CHECK(fixture.boundary.MixOpenSlesPcm16(mixed, 48000U).empty());
     CHECK(mixed == std::array<std::int16_t, 4>{123, 123, 123, 123});
     CHECK(callbacks.size() == 4U);  // refill only produces a queue callback
     CHECK(fixture.boundary.MixOpenSlesPcm16(mixed, 48000U).empty());
@@ -273,6 +275,24 @@ TEST_CASE("OpenSL ES guest vtables create and play a PCM buffer queue") {
     CHECK(fixture.bus.Read32(configuration_out, 1U) == 0U);
 
     const auto enqueue = fixture.bus.Read32(ogplay::memory::GuestAddress{queue_vtable}, 1U);
+    CHECK(call(fixture.bus.Read32(ogplay::memory::GuestAddress{play_vtable}, 1U), {play, 2U}) == 0U);
+    CHECK(call(enqueue, {queue, 0U, 4U}) == 2U);
+    CHECK(call(enqueue, {queue, pcm.Value(), 0U}) == 2U);
+    CHECK(call(enqueue, {queue, pcm.Value(), 1U}) == 0U);
+    CHECK(call(enqueue, {queue, pcm.Value(), 1U}) == 7U);
+    CHECK(call(fixture.bus.Read32(ogplay::memory::GuestAddress{queue_vtable + 2U * 4U}, 1U),
+               {queue, queue_state.Value()}) == 0U);
+    CHECK(fixture.bus.Read32(queue_state, 1U) == 1U);
+    const auto callback_count = callbacks.size();
+    CHECK(call(fixture.bus.Read32(ogplay::memory::GuestAddress{play_vtable}, 1U), {play, 3U}) == 0U);
+    CHECK(fixture.boundary.MixOpenSlesPcm16({}, 48000U).empty());
+    REQUIRE(callbacks.size() == callback_count + 1U);
+    CHECK(callbacks.back().function == 0x60000003U);
+    CHECK(callbacks.back().arguments[0] == queue);
+    CHECK(call(fixture.bus.Read32(ogplay::memory::GuestAddress{queue_vtable + 2U * 4U}, 1U),
+               {queue, queue_state.Value()}) == 0U);
+    CHECK(fixture.bus.Read32(queue_state, 1U) == 0U);
+    CHECK(fixture.bus.Read32(queue_state.Add(4U), 1U) == 3U);
     std::string slow_fault;
     try {
         static_cast<void>(call(enqueue, {queue, 0x12345000U, 4U}));
@@ -367,6 +387,169 @@ TEST_CASE("OpenSL ES rejects oversized enqueue before copying guest memory") {
     const auto enqueue = fixture.bus.Read32(ogplay::memory::GuestAddress{queue_vtable}, 1U);
     CHECK(call(enqueue, {queue, fixture.output.Add(0x200U).Value(),
                          ogplay::audio::OpenSlesPcmMixer::kMaximumBufferBytes + 1U}) == 3U);
+}
+
+TEST_CASE("OpenSL single-buffer callbacks refill the track before the next mix") {
+    std::vector<ogplay::runtime::OpenSlesGuestCallback> callbacks;
+    BoundaryFixture fixture(1U, &callbacks);
+    const auto call = [&](const std::uint32_t address, const std::initializer_list<std::uint32_t> arguments) {
+        const std::vector words(arguments);
+        return BoundaryCallAddress(fixture, address, words);
+    };
+    const auto iid = [](const std::string_view name) {
+        const auto found = std::find_if(ogplay::runtime::OpenSlesIids().begin(), ogplay::runtime::OpenSlesIids().end(),
+                                        [&](const auto& candidate) { return candidate.name == name; });
+        REQUIRE(found != ogplay::runtime::OpenSlesIids().end());
+        return found->value_address.Value();
+    };
+    const auto create = fixture.boundary.Symbols().Lookup("libOpenSLES.so", "slCreateEngine");
+    REQUIRE(create.has_value());
+    CHECK(call(create->Value(), {fixture.output.Value(), 0U, 0U, 0U, 0U, 0U}) == 0U);
+    const auto engine_object = fixture.bus.Read32(fixture.output, 1U);
+    const auto object_vtable = fixture.bus.Read32(ogplay::memory::GuestAddress{engine_object}, 1U);
+    CHECK(call(fixture.bus.Read32(ogplay::memory::GuestAddress{object_vtable}, 1U), {engine_object, 0U}) == 0U);
+    CHECK(call(fixture.bus.Read32(ogplay::memory::GuestAddress{object_vtable + 12U}, 1U),
+               {engine_object, iid("SL_IID_ENGINE"), fixture.output.Add(4U).Value()}) == 0U);
+    const auto engine = fixture.bus.Read32(fixture.output.Add(4U), 1U);
+    const auto engine_vtable = fixture.bus.Read32(ogplay::memory::GuestAddress{engine}, 1U);
+    CHECK(call(fixture.bus.Read32(ogplay::memory::GuestAddress{engine_vtable + 7U * 4U}, 1U),
+               {engine, fixture.output.Add(8U).Value(), 0U, 0U, 0U}) == 0U);
+    const auto mix_object = fixture.bus.Read32(fixture.output.Add(8U), 1U);
+    const auto mix_object_vtable = fixture.bus.Read32(ogplay::memory::GuestAddress{mix_object}, 1U);
+    CHECK(call(fixture.bus.Read32(ogplay::memory::GuestAddress{mix_object_vtable}, 1U), {mix_object, 0U}) == 0U);
+    const auto source = fixture.output.Add(0x100U);
+    const auto source_locator = fixture.output.Add(0x120U);
+    const auto source_format = fixture.output.Add(0x140U);
+    const auto sink = fixture.output.Add(0x180U);
+    const auto sink_locator = fixture.output.Add(0x1a0U);
+    fixture.bus.Write32(source, source_locator.Value(), 1U);
+    fixture.bus.Write32(source.Add(4U), source_format.Value(), 1U);
+    fixture.bus.Write32(source_locator, 0x800007bdU, 1U);
+    fixture.bus.Write32(source_locator.Add(4U), 1U, 1U);
+    fixture.bus.Write32(source_format, 2U, 1U);
+    fixture.bus.Write32(source_format.Add(4U), 2U, 1U);
+    fixture.bus.Write32(source_format.Add(8U), 44100000U, 1U);
+    fixture.bus.Write32(source_format.Add(12U), 16U, 1U);
+    fixture.bus.Write32(source_format.Add(16U), 16U, 1U);
+    fixture.bus.Write32(source_format.Add(20U), 3U, 1U);
+    fixture.bus.Write32(source_format.Add(24U), 2U, 1U);
+    fixture.bus.Write32(sink, sink_locator.Value(), 1U);
+    fixture.bus.Write32(sink.Add(4U), 0U, 1U);
+    fixture.bus.Write32(sink_locator, 4U, 1U);
+    fixture.bus.Write32(sink_locator.Add(4U), mix_object, 1U);
+    const auto interface_ids = fixture.output.Add(0x1c0U);
+    const auto interface_required = fixture.output.Add(0x1d0U);
+    fixture.bus.Write32(interface_ids, iid("SL_IID_ANDROIDSIMPLEBUFFERQUEUE"), 1U);
+    fixture.bus.Write32(interface_required, 1U, 1U);
+    CHECK(call(fixture.bus.Read32(ogplay::memory::GuestAddress{engine_vtable + 2U * 4U}, 1U),
+               {engine, fixture.output.Add(12U).Value(), source.Value(), sink.Value(), 1U, interface_ids.Value(),
+                interface_required.Value()}) == 0U);
+    const auto player_object = fixture.bus.Read32(fixture.output.Add(12U), 1U);
+    const auto player_object_vtable = fixture.bus.Read32(ogplay::memory::GuestAddress{player_object}, 1U);
+    CHECK(call(fixture.bus.Read32(ogplay::memory::GuestAddress{player_object_vtable}, 1U), {player_object, 0U}) == 0U);
+    CHECK(call(fixture.bus.Read32(ogplay::memory::GuestAddress{player_object_vtable + 12U}, 1U),
+               {player_object, iid("SL_IID_ANDROIDSIMPLEBUFFERQUEUE"), fixture.output.Add(20U).Value()}) == 0U);
+    const auto queue = fixture.bus.Read32(fixture.output.Add(20U), 1U);
+    const auto queue_vtable = fixture.bus.Read32(ogplay::memory::GuestAddress{queue}, 1U);
+    CHECK(call(fixture.bus.Read32(ogplay::memory::GuestAddress{queue_vtable + 3U * 4U}, 1U),
+               {queue, 0x60000003U, 0U}) == 0U);
+    CHECK(call(fixture.bus.Read32(ogplay::memory::GuestAddress{player_object_vtable + 12U}, 1U),
+               {player_object, iid("SL_IID_PLAY"), fixture.output.Add(24U).Value()}) == 0U);
+    const auto play = fixture.bus.Read32(fixture.output.Add(24U), 1U);
+    const auto play_vtable = fixture.bus.Read32(ogplay::memory::GuestAddress{play}, 1U);
+    CHECK(call(fixture.bus.Read32(ogplay::memory::GuestAddress{play_vtable + 4U * 4U}, 1U), {play, 0x60000005U, 0U}) ==
+          0U);
+    CHECK(call(fixture.bus.Read32(ogplay::memory::GuestAddress{play_vtable + 5U * 4U}, 1U), {play, 7U}) == 0U);
+    const auto pcm = fixture.output.Add(0x400U);
+    std::vector<std::byte> pcm_bytes(1024U);
+    for (std::size_t offset = 0; offset < pcm_bytes.size(); offset += 2U) {
+        pcm_bytes[offset] = std::byte{0xe8};
+        pcm_bytes[offset + 1U] = std::byte{0x03};
+    }
+    fixture.memory.Write(pcm, pcm_bytes, 1U);
+    const auto enqueue = fixture.bus.Read32(ogplay::memory::GuestAddress{queue_vtable}, 1U);
+    const auto set_state = fixture.bus.Read32(ogplay::memory::GuestAddress{play_vtable}, 1U);
+    const auto queue_state = fixture.output.Add(0x300U);
+    const auto get_state = [&] {
+        REQUIRE(call(fixture.bus.Read32(ogplay::memory::GuestAddress{queue_vtable + 8U}, 1U),
+                     {queue, queue_state.Value()}) == 0U);
+        return std::pair{fixture.bus.Read32(queue_state, 1U), fixture.bus.Read32(queue_state.Add(4U), 1U)};
+    };
+    SUBCASE("enqueue and PLAYING pull immediately but play events require playback") {
+        for (const auto state : {1U, 2U}) {
+            REQUIRE(call(set_state, {play, state}) == 0U);
+            REQUIRE(call(enqueue, {queue, pcm.Value(), 1024U}) == 0U);
+            CHECK(callbacks.empty());
+            CHECK(get_state() == std::pair{1U, 0U});
+            REQUIRE(call(fixture.bus.Read32(ogplay::memory::GuestAddress{queue_vtable + 4U}, 1U), {queue}) == 0U);
+        }
+        REQUIRE(call(fixture.bus.Read32(ogplay::memory::GuestAddress{play_vtable + 7U * 4U}, 1U), {play, 1U}) == 0U);
+        REQUIRE(call(fixture.bus.Read32(ogplay::memory::GuestAddress{play_vtable + 10U * 4U}, 1U), {play, 1U}) == 0U);
+        REQUIRE(call(enqueue, {queue, pcm.Value(), 1024U}) == 0U);
+        REQUIRE(call(set_state, {play, 3U}) == 0U);
+        CHECK(callbacks.size() == 1U);
+        CHECK(get_state() == std::pair{0U, 1U});
+        // Seven whole blocks fit in the 1881-frame track; the eighth is partly pulled.
+        for (std::size_t index = 0; index < 7U; ++index)
+            REQUIRE(call(enqueue, {queue, pcm.Value(), 1024U}) == 0U);
+        REQUIRE(callbacks.size() == 7U);
+        CHECK(get_state() == std::pair{1U, 7U});
+        CHECK(call(enqueue, {queue, pcm.Value(), 1024U}) == 7U);
+        const auto snapshots = fixture.boundary.PcmPlayback().TrySnapshotBufferQueues();
+        REQUIRE(snapshots.has_value());
+        REQUIRE(snapshots->size() == 1U);
+        const auto player = snapshots->front().first;
+        CHECK(fixture.boundary.PcmPlayback().PositionFrames(player) == 0U);
+        for (const auto& callback : callbacks)
+            CHECK(callback.function == 0x60000003U);
+        std::array<std::int16_t, 512> output{};
+        static_cast<void>(fixture.boundary.MixOpenSlesPcm16(output, 48000U));
+        CHECK(get_state() == std::pair{0U, 8U});
+        CHECK(fixture.boundary.PcmPlayback().PositionFrames(player) > 0U);
+        const auto count_event = [&](std::uint32_t event) {
+            return std::count_if(callbacks.begin(), callbacks.end(), [&](const auto& cb) {
+                return cb.function == 0x60000005U && cb.arguments[2] == event;
+            });
+        };
+        CHECK(count_event(1U) == 0);
+        CHECK(count_event(2U) == 1);
+        CHECK(count_event(4U) == 1);
+        const auto old = callbacks.front();
+        CHECK(fixture.boundary.OpenSlesCallbackCurrent(old.object_key, old.generation));
+        REQUIRE(call(fixture.bus.Read32(ogplay::memory::GuestAddress{queue_vtable + 4U}, 1U), {queue}) == 0U);
+        CHECK_FALSE(fixture.boundary.OpenSlesCallbackCurrent(old.object_key, old.generation));
+        return;
+    }
+    SUBCASE("single-slot callback refill keeps up with output") {}
+    std::size_t dispatched{};
+    const auto refill = [&] {
+        std::size_t iterations{};
+        while (dispatched < callbacks.size() && iterations++ < 32U) {
+            const auto callback = callbacks[dispatched++];
+            REQUIRE(fixture.boundary.OpenSlesCallbackCurrent(callback.object_key, callback.generation));
+            if (callback.function == 0x60000003U) REQUIRE(call(enqueue, {queue, pcm.Value(), 1024U}) == 0U);
+        }
+        REQUIRE(dispatched == callbacks.size());
+    };
+    REQUIRE(call(enqueue, {queue, pcm.Value(), 1U}) == 0U);
+    REQUIRE(call(fixture.bus.Read32(ogplay::memory::GuestAddress{play_vtable}, 1U), {play, 3U}) == 0U);
+    refill();
+    std::array<std::int16_t, 2048> output{};
+    std::uint64_t player{};
+    for (std::size_t round = 0; round < 32U; ++round) {
+        output.fill(0);
+        const auto consumed = fixture.boundary.MixOpenSlesPcm16(output, 48000U);
+        if (!consumed.empty()) player = consumed[0].player;
+        refill();
+        if (round != 0U) CHECK(std::all_of(output.begin(), output.end(), [](auto sample) { return sample == 1000; }));
+    }
+    REQUIRE(player != 0U);
+    const auto snapshot = fixture.boundary.PcmPlayback().Snapshot(player);
+    CHECK(snapshot.underrun_count <= 1U);
+    CHECK(snapshot.underrun_output_frames <= 1024U);
+    const auto expected = 32U * 1024U * 44100U / 48000U;
+    CHECK(snapshot.consumed_source_frames >= expected - 256U);
+    CHECK(snapshot.consumed_source_frames <= expected + 256U);
 }
 
 TEST_CASE("OpenSL ES caps pending callbacks in one mix") {
@@ -534,7 +717,7 @@ TEST_CASE("OpenSL ES recycles destroyed object slots and drops stale callbacks")
     const auto play_vtable = fixture.bus.Read32(ogplay::memory::GuestAddress{play}, 1U);
     CHECK(call(fixture.bus.Read32(ogplay::memory::GuestAddress{play_vtable}, 1U), {play, 3U}) == 0U);
     std::array<std::int16_t, 4> mixed{};
-    CHECK(fixture.boundary.MixOpenSlesPcm16(mixed, 48000U).size() == 1U);
+    CHECK(fixture.boundary.MixOpenSlesPcm16(mixed, 48000U).empty());
     REQUIRE(callbacks.size() == 1U);
     const auto generation = callbacks[0].generation;
     CHECK(fixture.boundary.OpenSlesCallbackCurrent(callbacks[0].object_key, generation));

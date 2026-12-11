@@ -2317,7 +2317,9 @@ std::optional<std::size_t> VirtualFileSystem::PipeBuffered(const std::int32_t de
 }
 
 void VirtualFileSystem::NotifyReadiness() const {
-    impl_->NotifyPipeReadiness();
+    // Object OnLastClose callbacks may run as impl_ retires its FD tables.
+    // No waiters remain once the owning VFS implementation is being deleted.
+    if (impl_) impl_->NotifyPipeReadiness();
 }
 
 std::int32_t VirtualFileSystem::OpenObject(std::shared_ptr<VfsDescriptorObject> object, const VfsOpenStatus status) {

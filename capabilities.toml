@@ -21,7 +21,7 @@ note = "按 API 过滤的 sealed BoundaryCatalog 生成完整 active-export synt
 [runtime.opensles_virtual_so]
 status = "complete"
 test = "tests/audio/open_sles_pcm_mixer_tests.cpp; tests/runtime/bionic_profile_tests.cpp; tests/runtime/boundary/integration/android_boundary_hle_tests.cpp; tests/runtime/boundary/integration/android_boundary_liblog_tests.cpp; tests/runtime/boundary/integration/android_egl_lifecycle_tests.cpp; tests/runtime/boundary/integration/android_boundary_libc_libdl_tests.cpp; tests/runtime/boundary/integration/android_boundary_opensles_tests.cpp; tests/runtime/boundary/integration/android_gles2_shaders_tests.cpp; tests/runtime/boundary/integration/android_gles1_exports_tests.cpp; tests/runtime/boundary/integration/android_gles_shared_resources_tests.cpp; tests/runtime/boundary/integration/android_gles1_state_tests.cpp; tests/runtime/boundary/integration/android_gles1_rendering_tests.cpp; tests/runtime/boundary/integration/android_boundary_looper_tests.cpp; tests/runtime/boundary/integration/android_egl_sharing_tests.cpp; tests/runtime/boundary/integration/android_frame_presentation_tests.cpp; tests/runtime/boundary/integration/android_native_activity_io_tests.cpp; tests/runtime/boundary/integration/android_gles_texture_formats_tests.cpp; tests/runtime/android_guest_call_session_tests.cpp"
-note = "API19 Wilhelm ABI；Engine/OutputMix、PCM8/16 queue 与 ANDROIDFD+MIME 编码播放共用会话混音。支持 Play、显式 Seek/Volume/AndroidConfiguration stream type、marker/periodic/HEADATEND 与专用 A32 回调；FD lease 在首次 prepare 捕获，32 编码声部与 MediaPlayer 共享。URI、FD→BufferQueue、TS/ADTS、PrefetchStatus、PlaybackRate、录音及系统路由不支持。"
+note = "API19 Wilhelm ABI；Engine/OutputMix、PCM8/16 queue 与 ANDROIDFD+MIME 共用混音。queue 入队/PLAYING 即预取并异步回调，接受非整帧、尾字节不拼接。支持 Play、显式 Seek/Volume/AndroidConfiguration、marker/periodic/HEADATEND 与专用 A32 回调；FD lease 延迟捕获，32 编码声部与 MediaPlayer 共享。URI、FD→BufferQueue、TS/ADTS、PrefetchStatus、PlaybackRate、录音及系统路由不支持。"
 
 [runtime.liblog_virtual_so]
 status = "complete"
@@ -530,8 +530,8 @@ note = "ROM DownloadManager 经当前包本地 downloads provider；会话内表
 
 [runtime.syscall_poll]
 status = "partial"
-test = "tests/runtime/syscall_poll_tests.cpp; tests/runtime/guest_network_tests.cpp#NET-06"
-note = "poll/ppoll、_newselect 与 epoll 共用掩码与等待，覆盖 VFS pipe、socket 等描述符对象、其他 VFS fd（DEFAULT_POLLMASK）与 stdio/日志端点；写入/关闭即时唤醒，宿主 socket 与信号按 10ms 片复查。ppoll/epoll_pwait 临时 sigmask 返回 ENOSYS 记账；EPOLLET 按电平上报；eventfd 未实现；pipe 挂断时读端同报 POLLIN。"
+test = "tests/runtime/syscall_poll_tests.cpp; tests/runtime/syscall_eventfd_tests.cpp; tests/runtime/guest_network_tests.cpp#NET-06"
+note = "poll/ppoll、_newselect 与 epoll 共用等待，覆盖 VFS pipe、socket 等对象、其他 fd（DEFAULT_POLLMASK）及 stdio/日志；写入/关闭即时唤醒，宿主 socket 与信号按 10ms 片复查。eventfd(351)/eventfd2(356) 支持 u64 计数器、SEMAPHORE、NONBLOCK/CLOEXEC、阻塞 IO 与 EINTR（无 SA_RESTART）。ppoll/epoll_pwait 临时 sigmask 返回 ENOSYS 记账；EPOLLET 按电平上报；pipe 挂断时读端同报 POLLIN。"
 
 [runtime.syscall_file_metadata]
 status = "partial"

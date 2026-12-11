@@ -6,6 +6,7 @@
 #include "ogplay/runtime/common/guest_resource_limits.h"
 #include "poll_syscalls.h"
 #include "inotify_syscalls.h"
+#include "eventfd_syscalls.h"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -2068,6 +2069,7 @@ void BindAndroidFileSyscalls(A32SyscallDispatcher& dispatcher, VirtualFileSystem
                              }
                          });
     BindAndroidInotifySyscalls(dispatcher, vfs, address_space);
+    BindAndroidEventFdSyscalls(dispatcher, vfs);
     BindAndroidDescriptorIoctlSyscalls(dispatcher, vfs, address_space);
     BindAndroidPollSyscalls(
         dispatcher, vfs, address_space,

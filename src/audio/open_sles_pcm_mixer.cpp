@@ -80,6 +80,15 @@ void OpenSlesPcmMixer::SetPrefetchFrames(const PlayerId player, const std::size_
     target.prefetch_frames = frames;
 }
 
+std::vector<OpenSlesConsumedBuffer> OpenSlesPcmMixer::TopUpBufferQueue(const PlayerId player) {
+    std::scoped_lock lock(mutex_);
+    auto& target = Require(player);
+    std::vector<OpenSlesConsumedBuffer> consumed;
+    if (target.kind == OpenSlesPlayerKind::buffer_queue && target.state == OpenSlesPlayState::playing)
+        TopUp(target, player, consumed);
+    return consumed;
+}
+
 double OpenSlesPcmMixer::PrefetchedFrames(const Player& player) {
     double frames = static_cast<double>(player.pulled_frames) - player.frame_position;
     for (std::size_t index = 0; index < player.released; ++index)
@@ -90,9 +99,18 @@ double OpenSlesPcmMixer::PrefetchedFrames(const Player& player) {
 void OpenSlesPcmMixer::TopUp(Player& player, const PlayerId id, std::vector<OpenSlesConsumedBuffer>& consumed) {
     auto space =
         static_cast<std::size_t>(std::max(0.0, static_cast<double>(player.prefetch_frames) - PrefetchedFrames(player)));
-    while (space != 0U && player.released < player.queue.size()) {
+    while (player.released < player.queue.size()) {
         const auto& buffer = player.queue[player.released];
         const auto frames = buffer.pcm.size() / BytesPerFrame(player.format);
+        if (frames == 0U) {
+            // A nonempty sub-frame buffer still occupies a guest slot until this pull.
+            // It has no samples to retain for playback or cross-buffer interpolation.
+            consumed.push_back({id, buffer.sequence});
+            ++player.play_index;
+            player.queue.erase(player.queue.begin() + static_cast<std::ptrdiff_t>(player.released));
+            continue;
+        }
+        if (space == 0U) break;
         const auto pulled = std::min(space, frames - player.pulled_frames);
         player.pulled_frames += pulled;
         space -= pulled;
@@ -143,7 +161,7 @@ bool OpenSlesPcmMixer::Enqueue(const PlayerId player,
     std::scoped_lock lock(mutex_);
     auto& target = Require(player);
     const auto bytes_per_frame = BytesPerFrame(target.format);
-    if (pcm.empty() || pcm.size() % bytes_per_frame != 0U) {
+    if (pcm.empty() || (target.kind != OpenSlesPlayerKind::buffer_queue && pcm.size() % bytes_per_frame != 0U)) {
         throw std::invalid_argument("OpenSL PCM buffer is empty or frame-misaligned");
     }
     if (pcm.size() > kMaximumBufferBytes) {

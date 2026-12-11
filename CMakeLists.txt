@@ -592,6 +592,7 @@ ogplay_add_module(ogplay_runtime Runtime
     src/runtime/syscall/syscall_bridge.cpp
     src/runtime/syscall/syscall_file_metadata.cpp
     src/runtime/syscall/syscall_inotify.cpp
+    src/runtime/syscall/syscall_eventfd.cpp
     src/runtime/syscall/syscall_poll.cpp
     src/runtime/syscall/syscall_process.cpp
     src/runtime/syscall/itimer.cpp

@@ -47,7 +47,11 @@ PREFETCHSTATUS、PLAYBACKRATE、recorder、MIDI、3D、effect 仍明确失败。
   primary output 参数；未注入明确返回 PRECONDITIONS_VIOLATED。预取源帧数为
   `output_buffer_frames * 2 * source_rate / output_sample_rate`（API19 minBufCount=2），
   boundary 不依赖 dexvm_android。缓冲完成回调在整块拉入预取环、交还游戏时产生，
-  不等待实际播完。HEADATEND 只使用混音器报告的真实输出空洞，每次欠载一次，
+  不等待实际播完。PLAYING 下成功 Enqueue 及切到 PLAYING 都立即补满该播放器的预取环；
+  完成回调携带当前 generation，经同一有界 callback sink 在 module/mixer 解锁后投递，
+  回调内再次 Enqueue 可继续补满，不等待下一轮混音。marker、update period 与 HEADATEND
+  仍只在混音时依据播出位置或真实输出空洞判定，提前预取不触发 play 回调。
+  HEADATEND 每次欠载一次，
   补入缓冲后允许下一 episode；队列交还完但预取环仍有声音时不触发，不改 PLAYING 状态。
 
 ## 测试

@@ -31,6 +31,7 @@ Linux x64 第一阶段：release CLI 与 dev 单元测试可构建，HAL、WebVi
 
 | 游戏 | 平台 | 到达点 | 阻塞 / 待办 | 任务 |
 | --- | --- | --- | --- | --- |
+| The Blockheads 1.7.6 (`com.noodlecake.blockheads`) | macOS / Android 4.4.4 参考 | 同 APK 真机正常；通用 eventfd/eventfd2、OpenSL 非整帧入队及即时预取接通。已有存档副本到 CREATE WORLD，菜单、OFFLINE/ONLINE 点击及 MCP 暂停恢复后共 16 段约 2 秒采样：消费 43,660–44,179 源帧/s，欠载帧与次数增量均为 0；最终 1,262 帧、退出 0，截图非黑且无 guestFault | 无 Enqueue 失败或关闭超时；用户听测按钮音效正常。`Failed waiting for AudioManagerService!` 为原版主线程等待所致，真机同样出现且服务随后连上（`.local/blockheads-audiofocus-20261211/`）。定向回归通过，证据 `.local/blockheads-opensl-prefetch-20261211/run-03/`；原存档未改，完整游戏、跨平台未验 | — |
 | Clannad hz01 (`jp.vmotto.novel.clannad_hz01`) | macOS / Windows | ROM Reader/Writer 经宿主 ICU，越过 SJIS 异常及 GetStringChars 空引用崩溃；Windows Release/threaded 开启授权辅助后呈现 600 帧、退出 0，本地授权验签命中 1 次；macOS Release/threaded 关闭辅助时 13 帧退出 0、检测拒绝并生成建议，开启后 600 帧退出 0、建议为空 | 开启后原 `LicenseValidator: Signature verification failed` 消失，未出现新终止首错；GUI 提示、画面交互、完整游戏与其他平台未验。检测证据 `.local/play-license-hint/`，授权证据 `.local/lvl-compat/`，原 SJIS 证据 `.local/clannad-sjis-reader-fix/` | — |
 | Radiation Island 1.2.4 | macOS | 进程内只读 FAT OBB 挂载接通，native 从 `/mnt/obb` 读取资源；Release 45.8 秒 7,200 帧、退出 0，用户实测有画面 | 无新终止首错；交互、声音、长时、跨平台未验；NDK 异步挂载、加密 OBB 不支持。证据 `.local/radiationisland-obb-mount/` | — |
 | ProjectY 1.0.71.gf | macOS | 进程内 downloads provider 承载 DownloadManager，联网下载地图 zip、收到完成广播并解压入 addon；4,992 帧、退出 0 | 无新终止首错；完整游戏、长时、跨平台未验；游戏 Cursor 未 close 的 GC 警告仍在。证据 `.local/projecty-download-20261210/provider-verification/` | — |

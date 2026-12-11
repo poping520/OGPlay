@@ -138,6 +138,19 @@ framework、execution 或 integration。
   描述符对象的 read 单次进入对象，不因恰好填满 syscall 暂存缓冲再次阻塞；允许短读。
   ioctl FIONREAD/FIONBIO/TCGETS 经公共描述符 binder 随文件绑定，独立 file runner
   同样可查询 inotify 队列；fstat64 使用对象可选完整 mode，inotify 为 0600、无 S_IFMT。
+- `eventfd`(351)/`eventfd2`(356) 随 BindAndroidFileSyscalls 装配（`syscall_eventfd.cpp`，poll 组），
+  会话/headless/NativeActivity 共用宿主描述符对象，语义依据 Linux 3.4 fs/eventfd.c。
+  eventfd 等价 eventfd2(initval,0)，initval 为 u32；eventfd2 仅接受 SEMAPHORE(1)、
+  NONBLOCK(04000)、CLOEXEC(02000000)。VFS 管理 fd、dup/fork 共享计数器与 fd CLOEXEC，
+  每次 IO 使用打开描述当前的 O_NONBLOCK（可由 F_SETFL 修改）。读写至少 8 字节，每次仅传输
+  前 8 字节小端 u64；普通读取出全部并清零，SEMAPHORE 读返回 1 并减 1。写累加，UINT64_MAX
+  返回 EINVAL，不能使计数超过 UINT64_MAX-1；写 0 合法。空读/溢出写非阻塞 EAGAIN，
+  否则先取 VFS 就绪代数再检查条件、按至多 10ms 片等待同一代数变化并复查中断。
+  阻塞 IO 对未屏蔽 pending 信号/线程退出返回 EINTR，沿用 pipe 约定；内核为 ERESTARTSYS，
+  此处不按 SA_RESTART 重启。读写成功及最后关闭均通知就绪；不引入关闭后的特殊 IO 语义。
+  count>0 可读，count<UINT64_MAX-1 可写，保留 count==UINT64_MAX 的错误位供现有 poll/select/epoll
+  映射。fstat64 mode=0600（无 S_IFMT），proc fd 链接为 anon_inode:[eventfd]；无 fdinfo count。
+  Available 保持 nullopt，公共 FIONREAD 返回 ENOTTY；lseek 沿用 VFS 对象路径。
 - `poll`(168)/`ppoll`(336) 随文件绑定装配（`syscall_poll.cpp`），共用同一 VFS 与诊断端点表。
   先整表受检读入（nfds 上限 1024，超出 EINVAL，坏表 EFAULT），每轮先取 VFS 管道就绪代数再
   评估，未就绪时在该代数上等待，pipe 写入/关闭即时唤醒，不丢通知。pipe 按 PipePollEvents

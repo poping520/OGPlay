@@ -129,12 +129,7 @@ public:
                 const auto player = *object.player;
                 const auto consumed_count = static_cast<std::size_t>(std::count_if(
                     consumed.begin(), consumed.end(), [&](const auto& event) { return event.player == player; }));
-                if (object.queue_callback != 0U) {
-                    for (std::size_t index = 0; index < consumed_count; ++index) {
-                        pending.push_back(MakeCallback(object, object.queue_callback,
-                                                       {object.base.Add(8U).Value(), object.queue_context}));
-                    }
-                }
+                AddQueueCallbacks(pending, object, consumed_count);
                 const auto position = mixer_.PositionMillis(player);
                 if ((object.play_mask & 0x2U) != 0U && object.marker.has_value() && !object.marker_fired &&
                     object.last_position < *object.marker && position >= *object.marker) {
@@ -151,11 +146,7 @@ public:
                 object.last_position = position;
             }
         }
-        if (pending.size() > kMaximumOpenSlesPendingCallbacks) {
-            pending.resize(kMaximumOpenSlesPendingCallbacks);
-        }
-        for (const auto& callback : pending)
-            callbacks_.Enqueue(callback);
+        DispatchCallbacks(pending);
         return consumed;
     }
 
@@ -535,25 +526,31 @@ public:
     std::uint32_t PlaySetState(const A32CallFrame& call) {
         const auto state = DecodePlayState(call.Argument(1));
         if (!state.has_value()) return kParameterInvalid;
-        std::scoped_lock lock(mutex_);
-        auto& object = RequirePlayer(call.Argument(0));
-        if (object.state != kObjectRealized) return kPreconditionsViolated;
-        if (object.backend == PlayerBackend::encoded_fd) {
-            object.play_state = call.Argument(1);
-            if (object.play_state == kPlayStopped) {
-                media_.music->Stop(*object.music);
-                object.pending_seek = 0U;
-                object.last_position = 0U;
-                object.marker_fired = false;
+        std::vector<OpenSlesGuestCallback> pending;
+        {
+            std::scoped_lock lock(mutex_);
+            auto& object = RequirePlayer(call.Argument(0));
+            if (object.state != kObjectRealized) return kPreconditionsViolated;
+            if (object.backend == PlayerBackend::encoded_fd) {
+                object.play_state = call.Argument(1);
+                if (object.play_state == kPlayStopped) {
+                    media_.music->Stop(*object.music);
+                    object.pending_seek = 0U;
+                    object.last_position = 0U;
+                    object.marker_fired = false;
+                } else {
+                    if (object.phase == MediaPhase::uninitialized) BeginMediaPrepare(object, call);
+                    if (object.play_state == kPlayPaused)
+                        media_.music->Pause(*object.music);
+                    else if (object.phase == MediaPhase::ready)
+                        StartMedia(object);
+                }
             } else {
-                if (object.phase == MediaPhase::uninitialized) BeginMediaPrepare(object, call);
-                if (object.play_state == kPlayPaused)
-                    media_.music->Pause(*object.music);
-                else if (object.phase == MediaPhase::ready)
-                    StartMedia(object);
+                mixer_.SetPlayState(*object.player, *state);
+                TopUpQueue(object, pending);
             }
-        } else
-            mixer_.SetPlayState(*object.player, *state);
+        }
+        DispatchCallbacks(pending);
         return kSuccess;
     }
 
@@ -642,21 +639,27 @@ public:
         if (call.Argument(2) > audio::OpenSlesPcmMixer::kMaximumBufferBytes) {
             return kMemoryFailure;
         }
-        std::scoped_lock lock(mutex_);
-        auto& object = RequirePlayer(call.Argument(0));
-        if (object.state != kObjectRealized) return kPreconditionsViolated;
-        if (mixer_.QueueState(*object.player).count >= object.queue_capacity) {
-            return kBufferInsufficient;
+        std::vector<OpenSlesGuestCallback> pending;
+        {
+            std::scoped_lock lock(mutex_);
+            auto& object = RequirePlayer(call.Argument(0));
+            if (object.state != kObjectRealized) return kPreconditionsViolated;
+            if (mixer_.QueueState(*object.player).count >= object.queue_capacity) {
+                return kBufferInsufficient;
+            }
+            std::vector<std::byte> bytes(call.Argument(2));
+            calls_.address_space.Read(memory::GuestAddress{call.Argument(1)}, bytes, call.ThreadId());
+            try {
+                if (!mixer_.Enqueue(*object.player, bytes)) return kBufferInsufficient;
+                TopUpQueue(object, pending);
+            } catch (const std::invalid_argument&) {
+                return kParameterInvalid;
+            } catch (const std::length_error&) {
+                return kMemoryFailure;
+            }
         }
-        std::vector<std::byte> bytes(call.Argument(2));
-        calls_.address_space.Read(memory::GuestAddress{call.Argument(1)}, bytes, call.ThreadId());
-        try {
-            return mixer_.Enqueue(*object.player, bytes) ? kSuccess : kBufferInsufficient;
-        } catch (const std::invalid_argument&) {
-            return kParameterInvalid;
-        } catch (const std::length_error&) {
-            return kMemoryFailure;
-        }
+        DispatchCallbacks(pending);
+        return kSuccess;
     }
 
     std::uint32_t BufferQueueClear(const A32CallFrame& call) {
@@ -1247,6 +1250,25 @@ private:
         if (object.play_callback == 0U) return;
         pending.push_back(
             MakeCallback(object, object.play_callback, {object.base.Add(4U).Value(), object.play_context, event}));
+    }
+
+    static void AddQueueCallbacks(std::vector<OpenSlesGuestCallback>& pending, const Object& object,
+                                  const std::size_t count) {
+        if (object.queue_callback == 0U) return;
+        for (std::size_t index = 0; index < count; ++index)
+            pending.push_back(
+                MakeCallback(object, object.queue_callback, {object.base.Add(8U).Value(), object.queue_context}));
+    }
+
+    void TopUpQueue(const Object& object, std::vector<OpenSlesGuestCallback>& pending) {
+        const auto consumed = mixer_.TopUpBufferQueue(*object.player);
+        AddQueueCallbacks(pending, object, consumed.size());
+    }
+
+    void DispatchCallbacks(std::vector<OpenSlesGuestCallback>& pending) {
+        if (pending.size() > kMaximumOpenSlesPendingCallbacks) pending.resize(kMaximumOpenSlesPendingCallbacks);
+        for (const auto& callback : pending)
+            callbacks_.Enqueue(callback);
     }
 
     template <typename Read>

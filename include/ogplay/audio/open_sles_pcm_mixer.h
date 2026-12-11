@@ -69,6 +69,8 @@ public:
     [[nodiscard]] OpenSlesPlayerKind PlayerKind(PlayerId player) const;
     // Required before playing a buffer_queue; no implicit device configuration.
     void SetPrefetchFrames(PlayerId player, std::size_t frames);
+    // Pulls only a PLAYING buffer_queue; completion does not advance playback position.
+    [[nodiscard]] std::vector<OpenSlesConsumedBuffer> TopUpBufferQueue(PlayerId player);
     [[nodiscard]] std::optional<std::vector<std::pair<PlayerId, OpenSlesPlayerSnapshot>>>
     TrySnapshotBufferQueues() const;
     void SetPlaybackRate(PlayerId player, float rate);

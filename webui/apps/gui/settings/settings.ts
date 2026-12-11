@@ -19,7 +19,8 @@ export interface Settings {
 // game page. The launcher's own sections (general, diagnostics, about) are on the global page alone.
 export const groups = [
   ['general', 'settings.group.general'], ['display', 'settings.group.display'], ['data', 'settings.group.data'], ['input', 'settings.group.input'],
-  ['audio', 'settings.group.audio'], ['device', 'settings.group.device'], ['performance', 'settings.group.performance'], ['network', 'settings.group.network'],
+  ['audio', 'settings.group.audio'], ['device', 'settings.group.device'], ['google', 'settings.group.google'], ['performance', 'settings.group.performance'],
+  ['network', 'settings.group.network'],
   ['diagnostics', 'settings.group.diagnostics'], ['developer', 'settings.group.developer'], ['about', 'settings.group.about'],
 ] as const;
 const launcherGroups: readonly string[] = ['general', 'diagnostics', 'about'];
@@ -87,16 +88,14 @@ const labels: Record<string, string> = {
   licensed: 'setting.choice.licensed', 'not-licensed': 'setting.choice.notLicensed', 'error-contacting-server': 'setting.choice.errorContactingServer',
   available: 'setting.choice.billingAvailable', unavailable: 'setting.choice.billingUnavailable',
 };
-// Keep the license result visible while Play is off (disabled by playFieldDisabled).
-// Its helper is subordinate to Licensed; filtering never changes stored preferences.
+// The Play rows always stay visible; playFieldDisabled greys them out while Play is off, and the license helper
+// also while the result is not Licensed. Disabling never changes stored preferences.
 export function overlayFields(fields: SettingField[], values: Record<string, SettingValue>): SettingField[] {
   return fields.filter(field =>
-    (field.key !== 'fps_overlay_position' || values.fps_overlay === true) &&
-    (field.key !== 'google_play_billing' || values.google_play !== false) &&
-    (field.key !== 'google_play_license_compat' || values.google_play_license === 'licensed'));
+    field.key !== 'fps_overlay_position' || values.fps_overlay === true);
 }
 export function playFieldDisabled(field: SettingField, values: Record<string, SettingValue>): boolean {
-  return (field.key === 'google_play_license' || field.key === 'google_play_license_compat') &&
+  return field.key.startsWith('google_play_') &&
     (values.google_play === false || (field.key === 'google_play_license_compat' && values.google_play_license !== 'licensed'));
 }
 // Hidden rows never show; release builds (host reserved_visible false) also leave reserved rows out, and with

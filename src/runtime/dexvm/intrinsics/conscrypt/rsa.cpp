@@ -331,18 +331,18 @@ void AddRsa(Builder& b, const CoreIntrinsicServices& services) {
         OPENSSL_cleanse(bytes.data(), bytes.size());
         return VmValue::Int(static_cast<int>(n));
     });
-    Bind(b, "EVP_VerifyFinal", "(J[BIIJ)I", [local_license_sha1 = services.local_license_sha1](Call& c) {
+    Bind(b, "EVP_VerifyFinal", "(J[BIIJ)I", [local_license = services.local_license](Call& c) {
         auto p = Signature(c);
         auto k = KeyAt(c, 4);
         auto rsa = RsaOf(k->value);
         const int off = c.arguments[2].AsInt(), n = c.arguments[3].AsInt();
         Range(c, c.arguments[1].ref, off, n);
         const bool local_candidate =
-            local_license_sha1 && n == 256 && EVP_MD_get_type(EVP_MD_CTX_get0_md(p->value)) == NID_sha1;
+            local_license && n == 256 && EVP_MD_get_type(EVP_MD_CTX_get0_md(p->value)) == NID_sha1;
         if (n != RSA_size(rsa.get()) && !local_candidate) return VmValue::Int(0);
         auto bytes = c.vm.Model().ReadByteRegion(c.arguments[1].ref, off, n);
         if (local_candidate) {
-            if (const auto expected = local_license_sha1(bytes)) {
+            if (const auto expected = local_license(bytes)) {
                 // Reuse the digest already accumulated by update(). No message
                 // buffering, extra hashing or lookup is added to that hot path.
                 Owned<EVP_MD_CTX, EVP_MD_CTX_free> copy(EVP_MD_CTX_new(), EVP_MD_CTX_free);
@@ -351,9 +351,13 @@ void AddRsa(Builder& b, const CoreIntrinsicServices& services) {
                 Check(copy && EVP_MD_CTX_copy_ex(copy.get(), p->value) == 1 &&
                           EVP_DigestFinal_ex(copy.get(), hash.data(), &hash_size) == 1,
                       "Ljava/security/SignatureException;", "local license digest failed");
-                if (hash_size == expected->size() && CRYPTO_memcmp(hash.data(), expected->data(), hash_size) == 0) {
-                    if (auto* ledger = c.vm.Ledger()) ledger->RecordWarning("google_play.license.local_verified", 0);
-                    return VmValue::Int(1);
+                if (hash_size == expected->sha1.size() &&
+                    CRYPTO_memcmp(hash.data(), expected->sha1.data(), hash_size) == 0) {
+                    if (auto* ledger = c.vm.Ledger())
+                        ledger->RecordWarning(expected->accepted ? "google_play.license.local_verified"
+                                                                 : "google_play.license.local_rejected",
+                                              0);
+                    if (expected->accepted) return VmValue::Int(1);
                 }
             }
         }

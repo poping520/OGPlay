@@ -303,12 +303,15 @@ v3 BUY_INTENT kind=play_billing_purchase、v2 PURCHASE_INTENT kind=play_market_p
 startIntentSender 或 send 启动均不创建 Activity。v3 购买以 RESULT_CANCELED 加 RESPONSE_CODE=1 的 Intent
 回送，v2 购买广播 USER_CANCELED，登录回送无数据的 RESULT_CANCELED。
 本地授权辅助 `play_license_compat` 默认关闭，只有 `google_play` 开启且响应为 LICENSED 0 时生效。
-服务为每份本地响应产生 256 字节宿主安全随机令牌，并登记令牌对应的准确消息字节 SHA-1；由
-`AndroidCoreIntrinsicServices.local_license_sha1` 向宿主 Conscrypt 提供受限查询，不修改 APK 或 ROM Java。
+商店开启时每份 LICENSED 响应均登记签名字节及准确消息字节的 SHA-1；辅助关闭时保留原有确定性
+伪随机签名字节，开启时产生 256 字节宿主安全随机令牌。`AndroidCoreIntrinsicServices.local_license`
+向宿主 Conscrypt 返回 `{sha1, accepted}`：仅签发时与查询时辅助均开启的安全随机令牌才接受，
+辅助关闭时签发的确定性签名即使之后开启也不接受；不修改 APK 或 ROM Java。
 登记表由当前 context 持有、受 VM execution lock 保护，保留最近 64 份（超限淘汰最旧项），重复验证不消费，
-不跨 VM/会话持久化；服务 shutdown 清空。未授权/连接失败不登记也不接受历史令牌，关闭商店或辅助项同样拒绝查询。
-仅认可系统 RSA/SHA-1 接缝中令牌与摘要均匹配的本地响应，其他输入继续正常验签；成功命中记账
-`google_play.license.local_verified`。nonce、包名、版本、有效期与最终策略继续由游戏的原版 LVL 检查。
+不跨 VM/会话持久化；服务 shutdown 清空。未授权/连接失败不登记也不接受历史签名，关闭商店拒绝查询。
+仅系统 RSA/SHA-1 接缝中签名与摘要均匹配时记账：接受返回成功并记 `google_play.license.local_verified`；
+辅助关闭则记 `google_play.license.local_rejected` 并走真实验签，游戏可见行为不变。其他输入正常验签。
+nonce、包名、版本、有效期与最终策略继续由游戏的原版 LVL 检查。
 
 Play 交互经能力账本以 `google_play.` 前缀记数（`billing.<方法>=<码>`、`activity.<kind>`、`gms.sign_in_required`、
 `absent_service.<action 或组件>`），运行结束由前端汇总；绑定未提供的 GMS/商店服务记 absent_service 并记日志。

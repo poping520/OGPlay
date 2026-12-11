@@ -3,7 +3,8 @@ import { rpc, type Library, type LibraryItem } from '../shared/rpc';
 import { gameName, resolvedLanguage, setLanguage, t, uiText, useLanguage, type UiText } from '../shared/i18n';
 import { recall, remember } from '../shared/prefs';
 import { has } from '../shared/features';
-import { validatePackageSelection, visibleItems, type Filter, type Sort } from './library';
+import { playLicenseCompatUpdate, shouldSuggestPlayLicenseCompat, validatePackageSelection, visibleItems, type Filter, type Sort } from './library';
+import type { GameSettings } from '../settings/game-settings';
 import type { Settings } from '../settings/settings';
 import type { DataHint } from '../import/import';
 import { skinOf } from '../kit';
@@ -33,6 +34,7 @@ export function useLauncher({ splash = false }: { splash?: boolean } = {}) {
   const [dashboards, setDashboards] = useState<DashboardInfo[]>([]);
   const [removing, setRemoving] = useState<LibraryItem | null>(null);
   const [clearing, setClearing] = useState<LibraryItem | null>(null);
+  const [licenseHint, setLicenseHint] = useState<string | null>(null);
   const [dataHint, setDataHint] = useState<{ id: string; hint: DataHint } | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [settingsFailed, setSettingsFailed] = useState(false);
@@ -69,6 +71,7 @@ export function useLauncher({ splash = false }: { splash?: boolean } = {}) {
     try {
       const result = await rpc<Library>('library.list');
       if (request === generation.current) setLibrary(result);
+      return result;
     } finally { if (request === generation.current) setLoading(false); }
   }
   useEffect(() => {
@@ -85,15 +88,29 @@ export function useLauncher({ splash = false }: { splash?: boolean } = {}) {
     const exited = (event: Event) => {
       const detail = (event as CustomEvent<{ installation_id: string; exit_code: number; log_tail: string }>).detail;
       setDashboards(current => current.filter(instance => instance.installation_id !== detail.installation_id));
-      if (detail.exit_code !== 0 && settingsRef.current?.values.show_exit_log !== false) {
+      const showExitLog = () => {
+        if (detail.exit_code === 0 || settingsRef.current?.values.show_exit_log === false) return;
         const name = libraryRef.current.items.find(item => item.installation_id === detail.installation_id)?.display_name ?? detail.installation_id;
         report(`${t('library.exit.logTail', { name, code: detail.exit_code })}\n\n${detail.log_tail}`, t('library.exit.title'));
-      }
-      void refresh().catch(report);
+      };
       // ADR-0146: what the run failed to find may point at a better data mount.
-      void rpc<DataHint>('library.data_hint', { installation_id: detail.installation_id })
+      const requestDataHint = () => void rpc<DataHint>('library.data_hint', { installation_id: detail.installation_id })
         .then(hint => { if (!disposed && hint.kind !== 'none') setDataHint({ id: detail.installation_id, hint }); })
         .catch(() => { /* a missing or unreadable report only means there is nothing to suggest */ });
+      // A rejected local license gets the exit's only dialog; anything that keeps it from being offered
+      // (no evidence, settings already changed, a failed read) leaves the exit log and data hint as before.
+      void (async () => {
+        const refreshed = await refresh().catch(reason => { report(reason); return null; });
+        const game = refreshed?.items.find(item => item.installation_id === detail.installation_id);
+        if (game?.last_run?.suggestions?.includes('play_license_compat')) {
+          const saved = await rpc<GameSettings>('game_settings.get', { installation_id: detail.installation_id }).catch(() => null);
+          if (disposed) return;
+          if (saved && shouldSuggestPlayLicenseCompat(game.last_run, saved)) { setLicenseHint(detail.installation_id); return; }
+        }
+        if (disposed) return;
+        showExitLog();
+        requestDataHint();
+      })();
     };
     let polling = false;
     const poll = async () => {
@@ -151,12 +168,26 @@ export function useLauncher({ splash = false }: { splash?: boolean } = {}) {
     setDataHint(null); await refresh();
     if (relaunch) await rpc('library.launch', { installation_id: id });
   };
+  const applyLicenseHint = async () => {
+    if (!licenseHint || inFlight.current) return;
+    const id = licenseHint;
+    inFlight.current = true; setBusy(true);
+    try {
+      const saved = await rpc<GameSettings>('game_settings.get', { installation_id: id });
+      await rpc('game_settings.set', playLicenseCompatUpdate(saved));
+      await refresh();
+      setLicenseHint(null);
+      await rpc('library.launch', { installation_id: id });
+    } catch (reason) { setLicenseHint(null); report(reason); }
+    finally { inFlight.current = false; setBusy(false); }
+  };
   return {
     library, items, loading, refresh, act, busy,
     query, setQuery, filter, setFilter, sort, setSort, resetFilters, view, setView,
     settings, applySettings, skin, cartMode, cart3d, viewer,
     dashboards, errors, report, dismissError: () => setErrors(queue => queue.slice(1)),
     importing, pendingFile, startImport, intake, closeImport, imported,
+    licenseHint, closeLicenseHint: () => setLicenseHint(null), applyLicenseHint,
     dataHint, closeDataHint: () => setDataHint(null), applyDataHint,
     removing, requestRemoval, cancelRemoval: () => setRemoving(null), remove,
     clearing, setClearing, clearData,

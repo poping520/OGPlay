@@ -134,7 +134,8 @@ TEST_CASE("GUI-23 last run report round trips and drives the CLI attention filte
                               .ended_at = "2026-11-08T10:01:00Z",
                               .end = "fault",
                               .presented = 12,
-                              .error = std::string("java/lang/IllegalStateException: bad \xff byte")};
+                              .error = std::string("java/lang/IllegalStateException: bad \xff byte"),
+                              .suggestions = {"play_license_compat"}};
     ogplay::app::WriteLastRunReport(entries / "org.example.game" / "run" / "last-run.json", fault);
     const auto loaded = ogplay::app::LoadLastRunReport(entries / "org.example.game" / "run" / "last-run.json");
     REQUIRE(loaded.has_value());
@@ -167,6 +168,14 @@ TEST_CASE("GUI-23 last run report round trips and drives the CLI attention filte
     const auto fault_detail = f.Run({"show", "org.example.game"});
     JsonSuccess(fault_detail);
     CHECK(fault_detail.out.find("\"outcome\":\"fault\"") != std::string::npos);
+    CHECK(fault_detail.out.find("\"suggestions\":[\"play_license_compat\"]") != std::string::npos);
+    // Schema 1 readers have always ignored unknown members; no schema bump is needed.
+    const auto legacy_path = entries / "org.example.game-3" / "run" / "last-run.json";
+    std::ofstream(legacy_path)
+        << R"({"schema":1,"finished":true,"started_at":"t","ended_at":null,"end":"exited","exit_code":0,"presented":9,"error":null,"exit_error":null,"future_field":true})";
+    const auto legacy = ogplay::app::LoadLastRunReport(legacy_path);
+    REQUIRE(legacy.has_value());
+    CHECK(legacy->suggestions.empty());
     const auto interrupted_detail = f.Run({"show", "org.example.game-2"});
     JsonSuccess(interrupted_detail);
     CHECK(interrupted_detail.out.find("\"outcome\":\"interrupted\"") != std::string::npos);

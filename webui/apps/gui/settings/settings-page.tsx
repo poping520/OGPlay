@@ -52,6 +52,7 @@ export function SettingsPage({ onBack, onSaved }: { onBack: () => void; onSaved:
         open={has('open_directory') ? openLibrary : undefined}
         places={[{ label: t('settings.global.config'), name: relativePath(saved.library_root, saved.config_path), path: saved.config_path }]} /></Note>,
     device: <Note icon="device" title="Android 4.4.4 · API 19"><p>{t('settings.game.deviceNote')}{saved.reserved_visible && t('settings.game.presetNote')}</p></Note>,
+    google: <Note icon="google" title={t('settings.googleTitle')}><p>{t('settings.googleNote')}</p></Note>,
     about: <><StarCard onError={setError} /><Note icon="about" title="OGPlay"><p>{t('settings.global.about')}</p>
       {factRows(facts).map(([label, value]) => <details key={label} class="fact"><summary>{label}</summary><pre>{value}</pre></details>)}
       {actions(<button class="mini" disabled>{t('settings.global.exportDiagnostics')}<em>{t('settings.notAvailableYet')}</em></button>)}</Note>

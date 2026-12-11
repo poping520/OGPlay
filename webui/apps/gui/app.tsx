@@ -13,6 +13,7 @@ import { GameSettingsPage } from './settings/game-settings-page';
 import { CartViewer } from './cartridge/cart-viewer';
 import { ImportWizard } from './import/import-wizard';
 import { DataHintDialog } from './import/data-hint';
+import { LicenseHintDialog } from './library/license-hint';
 import { ClearDataDialog, InstallInfoDialog, RemoveGameDialog } from './library/game-dialogs';
 import { Backdrop, Cartridge } from './cartridge/cartridge';
 import { Hero3D, TileCart } from './cartridge/cartridge3d';
@@ -351,6 +352,8 @@ export function App() {
     {importing && <ImportWizard defaultExternal={String(settings?.values.default_external_dir ?? '')} file={pendingFile} onClose={launcher.closeImport} onImported={async id => {
       setSearchOpen(false); await launcher.imported(); setSelected(id);
     }} />}
+    {launcher.licenseHint && <LicenseHintDialog name={library.items.find(game => game.installation_id === launcher.licenseHint)?.display_name ?? launcher.licenseHint}
+      busy={busy} onClose={launcher.closeLicenseHint} onApply={launcher.applyLicenseHint} />}
     {dataHint && <DataHintDialog id={dataHint.id} initial={dataHint.hint}
       name={library.items.find(game => game.installation_id === dataHint.id)?.display_name ?? dataHint.id}
       onClose={launcher.closeDataHint} onApplied={launcher.applyDataHint} />}

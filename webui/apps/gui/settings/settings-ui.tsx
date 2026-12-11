@@ -20,6 +20,7 @@ const ICON: Record<string, string> = {
   input: '<rect x="2" y="7" width="20" height="10" rx="5"/><path d="M7 10v4M5 12h4"/><circle cx="16" cy="11" r=".6"/><circle cx="18" cy="13" r=".6"/>',
   performance: '<path d="M12 14l4-4"/><path d="M3.3 17a9 9 0 1 1 17.4 0"/>',
   device: '<rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/>',
+  google: '<path d="M17.66 6.34A8 8 0 1 0 20 12h-7"/>',
   network: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
   diagnostics: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
   developer: '<path d="M4 17l6-5-6-5M12 19h8"/>',
@@ -32,7 +33,7 @@ const ICON: Record<string, string> = {
 // glass skin: each group has its own glossy chip colours
 const TINT: Record<string, [string, string]> = {
   general: ['#ff8be0', '#c13dff'], display: ['#ffd36e', '#ff6a3d'], data: ['#9bf3b4', '#16a34a'], input: ['#b9c3ff', '#5b4cf0'],
-  audio: ['#7ff5cf', '#10a39a'], device: ['#86e3ff', '#5b4cf0'], performance: ['#ffd36e', '#ff4f7b'], network: ['#9fd0ff', '#2563eb'],
+  audio: ['#7ff5cf', '#10a39a'], device: ['#86e3ff', '#5b4cf0'], google: ['#9bf3b4', '#0ea5e9'], performance: ['#ffd36e', '#ff4f7b'], network: ['#9fd0ff', '#2563eb'],
   diagnostics: ['#ffb1c1', '#e11d5c'], developer: ['#d2c2ff', '#7c3aed'], about: ['#fff07a', '#f59e0b'], update: ['#9bf3b4', '#16a34a'], compatibility: ['#f7b5ff', '#a21caf'],
   info: ['#9fd0ff', '#2563eb'], warn: ['#ffd36e', '#ff8a3d'],
 };
@@ -223,7 +224,7 @@ function FieldRow({ field, model, focused, focus, change, browse, restoreInherit
   change: (value: SettingValue) => void; browse?: () => void; restoreInherit?: () => void;
 }) {
   const meta = fieldMeta(field), inherit = model.inherit, overridden = !!inherit?.overridden;
-  return <div class={`row ${focused ? 'focus' : ''} ${overridden ? 'override' : ''} ${field.key === 'google_play_license_compat' ? 'license-help' : ''}`} aria-disabled={model.disabled} data-row onPointerDown={focus}
+  return <div class={`row ${focused ? 'focus' : ''} ${overridden ? 'override' : ''}`} aria-disabled={model.disabled} data-row onPointerDown={focus}
     onClick={rowClick(field, model, change)}>
     <GroupIcon name={field.group} glyph={SETTING_ICONS[field.key]} />
     <div class="lbl"><b>{meta.label}</b>

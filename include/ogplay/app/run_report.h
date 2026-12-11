@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace ogplay::app {
 
@@ -25,6 +26,9 @@ struct LastRunReport final {
     std::optional<std::string> error;
     // A failure while shutting down a run that itself went well (an onDestroy error after closing).
     std::optional<std::string> exit_error;
+
+    // Generic follow-up actions inferred from runtime facts.
+    std::vector<std::string> suggestions;
 
     bool operator==(const LastRunReport&) const = default;
 };

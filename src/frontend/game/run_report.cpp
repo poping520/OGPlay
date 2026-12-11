@@ -65,6 +65,10 @@ void WriteLastRunReport(const std::filesystem::path& file, LastRunReport report)
     writer.AddUnsignedInteger(root, "presented", report.presented);
     AddOptional(writer, root, "error", report.error);
     AddOptional(writer, root, "exit_error", report.exit_error);
+    const auto suggestions = writer.Array();
+    for (const auto& suggestion : report.suggestions)
+        writer.Append(suggestions, writer.String(suggestion));
+    writer.Add(root, "suggestions", suggestions);
     const auto text = writer.Serialize(root);
     if (!file.parent_path().empty()) std::filesystem::create_directories(file.parent_path());
     auto temporary = file;
@@ -114,6 +118,14 @@ std::optional<LastRunReport> LoadLastRunReport(const std::filesystem::path& file
         if (!code->Integer()) return std::nullopt;
         report.exit_code = *code->Integer();
     }
+    if (const auto suggestions = member("suggestions")) {
+        if (!suggestions->IsArray()) return std::nullopt;
+        for (std::size_t i = 0; i < suggestions->Size(); ++i) {
+            const auto value = suggestions->Element(i)->String();
+            if (!value) return std::nullopt;
+            report.suggestions.emplace_back(*value);
+        }
+    }
     return report;
 }
 
@@ -141,6 +153,10 @@ JsonWriter::Value LastRunJson(JsonWriter& writer, const LastRunReport& report, c
     writer.AddUnsignedInteger(object, "presented", report.presented);
     AddOptional(writer, object, "error", report.error);
     AddOptional(writer, object, "exit_error", report.exit_error);
+    const auto suggestions = writer.Array();
+    for (const auto& suggestion : report.suggestions)
+        writer.Append(suggestions, writer.String(suggestion));
+    writer.Add(object, "suggestions", suggestions);
     return object;
 }
 

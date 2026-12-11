@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cycle, externalText, lastRunText, profileText, shellPalette, statusDetail, storageText, vividIconColor, validatePackageSelection, versionLabel, visibleItems } from './library';
+import { playLicenseCompatUpdate, shouldSuggestPlayLicenseCompat, cycle, externalText, lastRunText, profileText, shellPalette, statusDetail, storageText, vividIconColor, validatePackageSelection, versionLabel, visibleItems } from './library';
 import type { LastRun, LibraryItem } from '../shared/rpc';
 import { setLanguage } from '../shared/i18n';
 
@@ -11,7 +11,7 @@ const item = (id: string, values: Partial<LibraryItem> = {}): LibraryItem => ({
 });
 const run = (values: Partial<LastRun>): LastRun => ({
   outcome: 'closed', failed: false, started_at: '2026-11-08T10:00:00Z', ended_at: '2026-11-08T10:05:00Z',
-  exit_code: 0, presented: 100, error: null, exit_error: null, ...values,
+  exit_code: 0, presented: 100, error: null, exit_error: null, suggestions: [], ...values,
 });
 describe('library presentation', () => {
   it('combines search terms and host eligibility without merging installation instances', () => {
@@ -114,5 +114,27 @@ describe('console navigation and cartridge tint', () => {
       expect(luminance(palette.light)).toBeGreaterThan(luminance(palette.shell));
       expect(luminance(palette.shell)).toBeGreaterThan(luminance(palette.dark));
     }
+  });
+});
+
+describe('local Play license suggestion', () => {
+  const inherited = { google_play: true, google_play_license: 'licensed', google_play_license_compat: false };
+  const evidence = run({ suggestions: ['play_license_compat'] });
+  it('requires runtime evidence and effective licensed Play settings with forced acceptance off', () => {
+    expect(shouldSuggestPlayLicenseCompat(evidence, { inherited, values: {} })).toBe(true);
+    for (const values of [{ ...inherited, google_play_license_compat: true }, { ...inherited, google_play: false },
+      { ...inherited, google_play_license: 'not-licensed' }, { ...inherited, google_play_license: 'error-contacting-server' }])
+      expect(shouldSuggestPlayLicenseCompat(evidence, { inherited, values })).toBe(false);
+    expect(shouldSuggestPlayLicenseCompat(evidence, { inherited: { ...inherited, google_play_license_compat: true }, values: {} })).toBe(false);
+    expect(shouldSuggestPlayLicenseCompat(evidence, { inherited: { ...inherited, google_play: false }, values: {} })).toBe(false);
+    expect(shouldSuggestPlayLicenseCompat(run({}), { inherited, values: {} })).toBe(false);
+    expect(shouldSuggestPlayLicenseCompat(null, { inherited, values: {} })).toBe(false);
+  });
+  it('preserves current per-game overrides and revision without copying inherited settings', () => {
+    const saved = { installation_id: 'game-2', revision: 'current-revision', values: { volume: 75, external_dir: '/data', google_play_license_compat: false } };
+    expect(playLicenseCompatUpdate(saved)).toEqual({ installation_id: 'game-2', revision: 'current-revision',
+      values: { volume: 75, external_dir: '/data', google_play_license_compat: true } });
+    expect(saved.values.google_play_license_compat).toBe(false);
+    expect(playLicenseCompatUpdate({ ...saved, values: {} }).values).toEqual({ google_play_license_compat: true });
   });
 });

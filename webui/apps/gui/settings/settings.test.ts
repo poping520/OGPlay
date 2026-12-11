@@ -127,19 +127,21 @@ describe('fps overlay rows', () => {
   });
 });
 describe('play license and billing rows', () => {
-  it('keeps the license result visible and hides billing while Google Play is off', () => {
+  it('keeps every Play row visible and disabled while Google Play is off', () => {
     const fields = [
       field('google_play', true),
       field('google_play_license', 'not-licensed', ['not-licensed', 'licensed', 'error-contacting-server']),
       field('google_play_billing', 'available', ['available', 'unavailable']),
     ];
-    expect(overlayFields(fields, { google_play: false }).map(item => item.key)).toEqual(['google_play', 'google_play_license']);
-    expect(overlayFields(fields, { google_play: true }).map(item => item.key)).toEqual(['google_play', 'google_play_license', 'google_play_billing']);
+    expect(overlayFields(fields, { google_play: false })).toEqual(fields);
+    expect(overlayFields(fields, { google_play: true })).toEqual(fields);
+    expect(fields.map(item => playFieldDisabled(item, { google_play: false }))).toEqual([false, true, true]);
+    expect(fields.map(item => playFieldDisabled(item, { google_play: true }))).toEqual([false, false, false]);
     expect(displayValue(fields[1], 'error-contacting-server')).toBe('暂时无法验证');
     expect(displayValue(fields[2], 'unavailable')).toBe('不可用');
   });
 
-  it('keeps the license helper preference while hiding or disabling its row', () => {
+  it('keeps the license helper row and preference while disabling it', () => {
     const license = field('google_play_license', 'licensed');
     const helper = field('google_play_license_compat', false);
     const fields = [license, helper];
@@ -147,7 +149,7 @@ describe('play license and billing rows', () => {
     expect(overlayFields(fields, values)).toEqual(fields);
     expect(playFieldDisabled(helper, values)).toBe(false);
     for (const result of ['not-licensed', 'error-contacting-server']) {
-      expect(overlayFields(fields, { ...values, google_play_license: result })).toEqual([license]);
+      expect(overlayFields(fields, { ...values, google_play_license: result })).toEqual(fields);
       expect(playFieldDisabled(helper, { ...values, google_play_license: result })).toBe(true);
     }
     const off = { ...values, google_play: false };
@@ -156,7 +158,7 @@ describe('play license and billing rows', () => {
     expect(playFieldDisabled(helper, off)).toBe(true);
     expect(values.google_play_license_compat).toBe(true);
     expect(overlayFields(fields, values)).toEqual(fields);
-    expect(fieldMeta(helper).label).toBe('帮助游戏通过授权检查');
+    expect(fieldMeta(helper).label).toBe('强制游戏认可“已授权”');
     expect(fieldMeta(license).label).toBe('Play 授权结果');
   });
 });
@@ -169,7 +171,7 @@ describe('device preset row', () => {
 });
 describe('setting sections', () => {
   it('gives game pages the global sections in the same order, without the launcher ones', () => {
-    expect(gameGroups.map(([key]) => key)).toEqual(['display', 'data', 'input', 'audio', 'device', 'performance', 'network', 'developer']);
+    expect(gameGroups.map(([key]) => key)).toEqual(['display', 'data', 'input', 'audio', 'device', 'google', 'performance', 'network', 'developer']);
     expect(groups.map(([key]) => key).filter(key => !isLauncherGroup(key))).toEqual(gameGroups.map(([key]) => key));
   });
   it('marks launcher-only fields only where games share the section', () => {

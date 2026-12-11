@@ -55,8 +55,20 @@ TEST_CASE("Local Play license verification accepts only this session's licensed 
         check_license(-7);
         CHECK(listener_code == 1);
         CHECK(f.context->local_play_licenses.empty());
+        const auto not_licensed_data = signed_data, not_licensed_signature = signature;
+        f.context->wall_epoch_millis = 1'700'000'000'000;
+        f.context->uptime_nanos = 0;
         f.context->play_license_response = 0;
         check_license(1579380448);
+        // Golden bytes from the deterministic signature generator before rejection detection.
+        CHECK(
+            signed_data ==
+            "0|1579380448|org.example.game|42|1yzrTiZO8ZqwmG+jAgj6IOp9HVmPTGYGlw==|1700000000000:VT=1700086400000&GT=1700604800000&GR=10");
+        CHECK(signature ==
+              "MKx7fEvk/2JPXbpwe4DYdCb3FDBJthwPfQPJc6o4rI+Rm9GGdiufjQjK4D22Wl24h4Z5+mzXxORh32ucP/wxoBQ0cS81baBOqP1B"
+              "o4C+v4TH4xdbElJ8mK2ZeO6HZJRNoRSscHAUJl64HQdw6cypxA2H/g7q6NBYB0DoVxwr5BADgSA87RX/CSeNcXBG2NgYkLUJgxw/"
+              "UPM3zBYKe4l4ypGUoGfrruOv1NtyDdjlqsgXyRvmxDawL7mGo4Ptk2D+PegF09PvVf3I1HqmvGmPBtV9tuI4qweOaevIdLyH2YSQ"
+              "vKa6O2Ex0Vb8+BnUssU0aieDdCA1JLlqBq5flpc6kg==");
         // System JCA follows the ROM provider into the host crypto seam.
         const auto generator =
             f.Static("Ljava/security/KeyPairGenerator;", "getInstance",
@@ -89,15 +101,42 @@ TEST_CASE("Local Play license verification accepts only this session's licensed 
                  {VmValue::Ref(input), VmValue::Int(6 + half), VmValue::Int(static_cast<int>(data.size()) - half)});
             return f.On(verifier, "verify", "([B)Z", {VmValue::Ref(signature_bytes)}).AsInt();
         };
-        CHECK(f.context->local_play_licenses.empty());
-        CHECK(verify(signed_data, signature) == 0);
-        const auto unsigned_signature = signature;
-        f.context->play_license_compat = true;
-        CHECK(verify(signed_data, unsigned_signature) == 0);  // Enabling never registers old tokens.
-        check_license(1579380448);
+        const auto count = [&](std::string_view id) {
+            for (const auto& hit : f.ledger.Warnings())
+                if (hit.id == id) return hit.count;
+            return std::uint64_t{0};
+        };
+        const auto rejected = [&] { return count("google_play.license.local_rejected"); };
+        const auto verified = [&] { return count("google_play.license.local_verified"); };
         REQUIRE(f.context->local_play_licenses.size() == 1);
+        CHECK(verify(not_licensed_data, not_licensed_signature) == 0);
+        auto unknown = signature;
+        unknown[0] = unknown[0] == 'A' ? 'B' : 'A';
+        CHECK(verify(signed_data, unknown) == 0);
+        CHECK(verify(signed_data + "x", signature) == 0);
+        CHECK(verify(signed_data, signature, "SHA256withRSA") == 0);
+        f.context->google_play = false;
+        check_license(1579380448);  // Even LICENSED responses are not registered with the store off.
+        CHECK(f.context->local_play_licenses.size() == 1);
+        CHECK(verify(signed_data, signature) == 0);
+        CHECK(rejected() == 0);
+        CHECK(verified() == 0);
+        f.context->google_play = true;
+        CHECK(verify(signed_data, signature) == 0);
+        CHECK(rejected() == 1);
+        CHECK(verified() == 0);
+        const auto unaccepted_data = signed_data, unaccepted_signature = signature;
+        f.context->play_license_compat = true;
+        check_license(1579380448);
+        REQUIRE(f.context->local_play_licenses.size() == 2);
         const auto local_data = signed_data, local_signature = signature;
         CHECK(verify(local_data, local_signature) == 1);
+        CHECK(verified() == 1);
+        CHECK(rejected() == 1);
+        // Enabling never accepts a response issued while the helper was off.
+        CHECK(verify(unaccepted_data, unaccepted_signature) == 0);
+        CHECK(rejected() == 2);
+        CHECK(verified() == 1);
         CHECK(verify(local_data, local_signature) == 1);  // A response is reusable.
         CHECK(verify(local_data + "x", local_signature) == 0);
         CHECK(verify(local_data, local_signature, "SHA256withRSA") == 0);
@@ -126,13 +165,19 @@ TEST_CASE("Local Play license verification accepts only this session's licensed 
         CHECK(verify(local_data, local_signature, "SHA1withRSA", small_key) == 1);
         auto bad_signature = local_signature;
         bad_signature[0] = bad_signature[0] == 'A' ? 'B' : 'A';
+        const auto accepted_before_unknown = verified();
+        const auto rejected_before_unknown = rejected();
         CHECK(verify(local_data, bad_signature) == 0);
+        CHECK(verified() == accepted_before_unknown);
+        CHECK(rejected() == rejected_before_unknown);
         check_license(12345);
         CHECK(verify(signed_data, signature) == 1);
         CHECK(verify(local_data, local_signature) == 1);  // Multiple outstanding requests stay independent.
         CHECK(verify(local_data, signature) == 0);
         f.context->play_license_compat = false;
         CHECK(verify(local_data, local_signature) == 0);
+        const auto rejected_before_absent = rejected();
+        const auto verified_before_absent = verified();
         f.context->play_license_compat = true;
         f.context->google_play = false;
         CHECK(verify(local_data, local_signature) == 0);
@@ -141,13 +186,15 @@ TEST_CASE("Local Play license verification accepts only this session's licensed 
         check_license(7);
         CHECK(verify(signed_data, signature) == 0);
         CHECK(verify(local_data, local_signature) == 0);
-        CHECK(f.context->local_play_licenses.size() == 2);
+        CHECK(f.context->local_play_licenses.size() == 3);
 
         f.context->play_license_response = 0x101;
         check_license(7);
         CHECK(signed_data.empty());
         CHECK(signature.empty());
         CHECK(verify(local_data, local_signature) == 0);
+        CHECK(rejected() == rejected_before_absent);
+        CHECK(verified() == verified_before_absent);
         f.context->play_license_response = 0;
         for (int i = 0; i < 64; ++i)
             check_license(i);
@@ -159,7 +206,7 @@ TEST_CASE("Local Play license verification accepts only this session's licensed 
         other->play_license_response = 0;
         const auto decoded = ogplay::base::DecodeBase64(signature);
         REQUIRE(decoded.has_value());
-        CHECK_FALSE(AndroidCoreIntrinsicServices(other).local_license_sha1(*decoded).has_value());
+        CHECK_FALSE(AndroidCoreIntrinsicServices(other).local_license(*decoded).has_value());
         ShutdownLocalServices(*f.context);
         CHECK(f.context->local_play_licenses.empty());
         CHECK(verify(signed_data, signature) == 0);

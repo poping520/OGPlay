@@ -1,4 +1,5 @@
-import type { LibraryItem, LibraryStorage } from '../shared/rpc';
+import type { GameSettings } from '../settings/game-settings';
+import type { LastRun, LibraryItem, LibraryStorage } from '../shared/rpc';
 import { formatBytes } from '../import/import';
 import { t } from '../shared/i18n';
 
@@ -154,4 +155,16 @@ export function shellPalette([red, green, blue]: [number, number, number]): { sh
   const base = [red, green, blue].map(value => lift >= 0 ? mix(value, 150, lift) : mix(value, 40, -lift));
   const rgb = (values: number[]) => `rgb(${values.join(', ')})`;
   return { shell: rgb(base), light: rgb(base.map(value => mix(value, 255, 0.32))), dark: rgb(base.map(value => mix(value, 0, 0.42))) };
+}
+
+/** Runtime evidence plus current effective settings; never infer licensing from an exit code or log. */
+export function shouldSuggestPlayLicenseCompat(run: LastRun | null, saved: Pick<GameSettings, 'values' | 'inherited'>): boolean {
+  const effective = { ...saved.inherited, ...saved.values };
+  return run?.suggestions?.includes('play_license_compat') === true && effective.google_play === true &&
+    effective.google_play_license === 'licensed' && effective.google_play_license_compat === false;
+}
+/** game_settings.set replaces all overrides, so retain unrelated values and the optimistic revision. */
+export function playLicenseCompatUpdate(saved: Pick<GameSettings, 'installation_id' | 'revision' | 'values'>) {
+  return { installation_id: saved.installation_id, revision: saved.revision,
+    values: { ...saved.values, google_play_license_compat: true } };
 }

@@ -80,7 +80,9 @@ CLI `library data-hint` 同源。
 
 运行结果：ResolveLaunch 在非 preflight 时同时传 `run/last-run.json`（`--run-report`）。报告由游戏进程写，
 格式、失败判定与列表 JSON（`LastRunJson`）只在 `app/run_report.h` 定义：未完成且无运行锁为 interrupted；
-startup_failed/fault/crashed/no_frame、interrupted 或带 exit_error 为失败。读不出的报告视为无运行信息，不改变条目状态。
+startup_failed/fault/crashed/no_frame、interrupted 或带 exit_error 为失败。schema 1 的 `suggestions` 为通用建议字符串列表，
+缺字段视为空；读取器忽略未知字段，新增此字段不升级 schema，旧构建仍可读取。LastRunJson 向 GUI/CLI 输出同一列表。
+读不出的报告视为无运行信息，不改变条目状态。
 导入前 GuessDataMount 只看宿主路径：最内层 `Android/data|obb|media`、`sdcard`、`emulated/0`
 之下的部分映射到 /sdcard 下，目录名等于包名时映射 Android/data（含 .obb 为 Android/obb），其余为
 `/sdcard/<目录名>`（Gameloft 早期游戏为 `/sdcard/gameloft/games/<目录名>`）；顶层含 Android/ 或 gameloft/

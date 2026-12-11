@@ -1403,6 +1403,9 @@ int RunGame(GameRunOptions options, base::Logger& logger, bool status_to_stderr)
         report.end = std::string(RunEndName(end));
         report.exit_code = code;
         report.presented = exit_state.presented;
+        for (const auto& hit : dexvm_ledger.Warnings())
+            if (hit.id == "google_play.license.local_rejected" && hit.count > 0)
+                report.suggestions.emplace_back("play_license_compat");
         if (end == RunEnd::closed || end == RunEnd::exited) {
             report.exit_error = outcome.exit_error;
             if (!report.exit_error && failure) report.exit_error = DescribeFailure(failure);

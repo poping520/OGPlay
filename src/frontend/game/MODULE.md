@@ -42,6 +42,8 @@ teardown 之前判定，用户关闭后 onDestroy 等退出错误不改变它：
 `--run-report <file>`：非 preflight 时 RunGame 开局原子写未完成报告（started_at），结束写 finished、
 同一 end（会话未到判定点即失败时，进入运行循环或已有 guest 退出按 ClassifyRunEnd，否则 startup_failed）、退出码
 （异常退出为 null）、呈现帧、首个故障/启动失败文本与 closed/exited 后的 teardown 错误（exit_error）。
+通用建议列表 `suggestions` 仅由运行事实产生：结束时 DexVM 账本的
+`google_play.license.local_rejected` 计数大于 0 则含 `play_license_compat`，其余为空；preflight 不写报告。
 文本截断至 4 KiB 并保证 UTF-8；写失败只记 warn，不改变运行结果。
 
 `--window-title <name>`：窗口标题为 `OGPlay · <name>`（不含 FPS，帧率只由 `--fps-overlay` 画面计数显示），缺省用 APK 文件名；限 1～256 字节可打印 UTF-8。

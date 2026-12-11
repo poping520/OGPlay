@@ -13,6 +13,7 @@ import { GameSettingsPage } from '../settings/game-settings-page';
 import { CartViewer } from '../cartridge/cart-viewer';
 import { ImportWizard } from '../import/import-wizard';
 import { DataHintDialog } from '../import/data-hint';
+import { LicenseHintDialog } from '../library/license-hint';
 import { ClearDataDialog, InstallInfoDialog, RemoveGameDialog, dataPackPlace } from '../library/game-dialogs';
 import { CopyPath } from '../shared/copy';
 import { FolderRows } from '../shared/folders';
@@ -141,6 +142,8 @@ export function PhoneApp() {
     {importing && <ImportWizard file={pendingFile} onClose={launcher.closeImport} onImported={async id => {
       closeSearch(); await launcher.imported(); setStack([{ kind: 'home' }, { kind: 'game', id }]);
     }} />}
+    {launcher.licenseHint && <LicenseHintDialog name={find(launcher.licenseHint)?.display_name ?? launcher.licenseHint}
+      busy={busy} onClose={launcher.closeLicenseHint} onApply={launcher.applyLicenseHint} />}
     {dataHint && <DataHintDialog id={dataHint.id} initial={dataHint.hint} name={find(dataHint.id)?.display_name ?? dataHint.id}
       onClose={launcher.closeDataHint} onApplied={launcher.applyDataHint} />}
     {clearing && <ClearDataDialog item={find(clearing.installation_id) ?? clearing} busy={busy}

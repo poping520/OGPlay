@@ -6,7 +6,7 @@ export interface Condition { status: string; value: string; owned: boolean }
  *  mid-run); failed marks a run worth investigating. */
 export interface LastRun {
   outcome: string; failed: boolean; started_at: string; ended_at: string | null;
-  exit_code: number | null; presented: number; error: string | null; exit_error: string | null;
+  exit_code: number | null; presented: number; error: string | null; exit_error: string | null; suggestions: string[];
 }
 export interface LibraryItem {
   installation_id: string; display_name: string; package: string;

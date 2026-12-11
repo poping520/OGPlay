@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -97,13 +98,17 @@ std::uint64_t Fnv1a64(std::string_view text) {
     return hash;
 }
 
-std::string PseudoRandomBase64(std::uint64_t seed, std::size_t size) {
-    std::vector<std::byte> bytes(size);
-    for (std::size_t i = 0; i < size; i += 8) {
+void FillPseudoRandom(std::uint64_t seed, std::span<std::byte> bytes) {
+    for (std::size_t i = 0; i < bytes.size(); i += 8) {
         const auto word = SplitMix64(seed);
-        for (std::size_t j = 0; j < 8 && i + j < size; ++j)
+        for (std::size_t j = 0; j < 8 && i + j < bytes.size(); ++j)
             bytes[i + j] = std::byte(word >> (8U * j));
     }
+}
+
+std::string PseudoRandomBase64(std::uint64_t seed, std::size_t size) {
+    std::vector<std::byte> bytes(size);
+    FillPseudoRandom(seed, bytes);
     return base::EncodeBase64(bytes);
 }
 
@@ -124,22 +129,27 @@ PlayLicensingAnswer MakePlayLicensingAnswer(const Context& context, std::int32_t
     if (code == kPlayLicensingLicensed)
         signed_data += ":VT=" + std::to_string(timestamp + kMillisPerDay) +
                        "&GT=" + std::to_string(timestamp + 7 * kMillisPerDay) + "&GR=10";
-    if (context->google_play && context->play_license_compat && code == kPlayLicensingLicensed) {
-        std::array<std::byte, kPlayLicensingSignatureBytes> token{};
+    if (!context->google_play || code != kPlayLicensingLicensed)
+        return {signed_data, PseudoRandomBase64(Fnv1a64(signed_data), kPlayLicensingSignatureBytes)};
+    // Every LICENSED response is registered so a rejected one can be reported. With the helper off the
+    // signature keeps its deterministic bytes and is never accepted, even if the helper is turned on later.
+    std::array<std::byte, kPlayLicensingSignatureBytes> token{};
+    const bool accepted = context->play_license_compat;
+    if (accepted)
         hal::FillSecureRandom(token);
-        DexVmAndroidContext::LocalPlayLicense response;
-        response.signature.assign(reinterpret_cast<const char*>(token.data()), token.size());
-        unsigned size{};
-        if (EVP_Digest(signed_data.data(), signed_data.size(), reinterpret_cast<unsigned char*>(response.sha1.data()),
-                       &size, EVP_sha1(), nullptr) != 1 ||
-            size != response.sha1.size())
-            throw std::runtime_error("local Play license digest failed");
-        const auto signature = base::EncodeBase64(token);
-        context->local_play_licenses.push_back(std::move(response));
-        if (context->local_play_licenses.size() > 64) context->local_play_licenses.pop_front();
-        return {std::move(signed_data), signature};
-    }
-    return {signed_data, PseudoRandomBase64(Fnv1a64(signed_data), kPlayLicensingSignatureBytes)};
+    else
+        FillPseudoRandom(Fnv1a64(signed_data), token);
+    DexVmAndroidContext::LocalPlayLicense response;
+    response.accepted = accepted;
+    response.signature.assign(reinterpret_cast<const char*>(token.data()), token.size());
+    unsigned size{};
+    if (EVP_Digest(signed_data.data(), signed_data.size(), reinterpret_cast<unsigned char*>(response.sha1.data()),
+                   &size, EVP_sha1(), nullptr) != 1 ||
+        size != response.sha1.size())
+        throw std::runtime_error("local Play license digest failed");
+    context->local_play_licenses.push_back(std::move(response));
+    if (context->local_play_licenses.size() > 64) context->local_play_licenses.pop_front();
+    return {std::move(signed_data), base::EncodeBase64(token)};
 }
 
 dx::VmValue CallBinderOnTransact(dx::IntrinsicContext& call) {

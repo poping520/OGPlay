@@ -146,7 +146,6 @@
 .cfg :is(.seg, .step, .txt, .range, .path-edit) :disabled, .cfg .sel:disabled { cursor: not-allowed; }
 .cfg .sel:disabled { opacity: .5; }
 .cfg .row[aria-disabled=true] { opacity: .5; cursor: default; }
-.cfg .row.license-help { margin-inline-start: 20px; border-inline-start: 2px solid var(--yellow); }
 /* a path that must be right: the field takes the row's whole width and wraps, so all of it stays readable */
 .cfg .row.path-row { grid-template-columns: auto minmax(0, 1fr); row-gap: 10px; }
 .path-row .lbl .tag { margin-left: 8px; vertical-align: 2px; }

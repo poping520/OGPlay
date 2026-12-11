@@ -220,8 +220,8 @@ TEST_CASE("game settings place every field in the global page's group and order"
         if (std::find(game_groups.begin(), game_groups.end(), group) != game_groups.end())
             shared_groups.push_back(group);
     CHECK(shared_groups == game_groups);
-    CHECK(game_groups == std::vector<std::string>{"display", "data", "input", "audio", "device", "performance",
-                                                  "network", "developer"});
+    CHECK(game_groups == std::vector<std::string>{"display", "data", "input", "audio", "device", "google",
+                                                  "performance", "network", "developer"});
 }
 
 TEST_CASE("GUI instance settings persist only overrides with strict schema and backup recovery") {

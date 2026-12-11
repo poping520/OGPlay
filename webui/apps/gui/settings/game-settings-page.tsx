@@ -72,6 +72,7 @@ export function GameSettingsPage({ id, item, skin, cart3d, icons, onBack, clearD
     input: <Note icon="input" title={t('common.keySettings')}><p>{t('settings.keysHint')}</p></Note>,
     device: <Note icon="device" title="Android 4.4.4 · API 19"><p>{t('settings.game.deviceNote')}{saved.reserved_visible && t('settings.game.presetNote')}</p>
       {actions(<button class="mini" disabled>{t('settings.game.androidId')}<em>{t('settings.game.managementPending')}</em></button>)}</Note>,
+    google: <Note icon="google" title={t('settings.googleTitle')}><p>{t('settings.googleNote')}</p></Note>,
     // The game folder once in full; its data and configuration by their names inside it.
     data: <Note icon="data" title={t('settings.game.savesFolders')}>
       {item ? <FolderRows label={t('settings.game.gameFolder')} path={item.game_directory} busy={busy}

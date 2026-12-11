@@ -159,9 +159,8 @@ Posix.mmap/munmap/msync 经 CoreIntrinsicServices 接入进程的 syscall 映射
   不与 ENOENT 混淆。Posix.access 按 VFS 可写事实检查 W_OK，缺文件系统为 ENOSYS；
   open 的 O_CREAT|O_EXCL 在 VFS 索引锁内判定 EEXIST，不截断已有文件。
   setWritable 沿原版 File 将 chmod 的 ENOSYS 转为 false，不伪造权限改变。
-- InputStreamReader 用 Reader.lock 保护固定 ICU 六标准编码的增量转换，close/GC/teardown
-  回收。OutputStreamWriter 使用同一编码集合写入真实 OutputStream，并传播 write/flush/close
-  异常；PrintStream 保留原版 FilterOutputStream 继承和目标路由，不覆盖普通方法。
+- InputStreamReader/OutputStreamWriter 原样运行 ROM，经 CharsetDecoder/Encoder → NativeConverter →
+  宿主 ICU，宿主不保存流解码状态；PrintStream 保留原版 FilterOutputStream 继承和目标路由，不覆盖普通方法。
   String 的命名字符集范围构造执行 ROM 字节码；日志端点不暴露宿主 FD。基类 bulk
   read/write 必须虚派子类，不能要求任意 guest 流存在宿主资源状态。
   ObjectStreamClass 仅保留六个受检反射原语；ObjectOutputStream.getFieldL、Proxy 生成和
@@ -177,8 +176,6 @@ Posix.mmap/munmap/msync 经 CoreIntrinsicServices 接入进程的 syscall 映射
 - NIO 缓冲区家族与 MemoryBlock/NIOAccess/NioUtils 原样运行 ROM；ByteOrder 只绑定
   isLittleEndian，Memory 只绑定原版 native，按 ARM 小端及 swap 参数访问稳定 payload。
   批量传输单次预检后整块复制/交换，memmove 保留重叠语义；没有 HeapByteBuffer 合成类。
-  装载统一 guest JNI 的会话执行原版 Charset/CharsetICU，绑定 NativeConverter 到 ICU 51。
-  无 guest JNI 的环境仍沿用六种标准字符集的既有 intrinsic；流 adapter 的范围仍为六种。
   File.setLastModifiedImpl 和 Posix chmod/fchmod 转发到 VFS，stat 系列读取同源属主、
   mode 与修改时间。ROM File.lastModified 按 API19 秒精度读取。
   Posix bytes 接口接受 byte[] 或 direct ByteBuffer；定位 IO 使用 VFS ReadAt/WriteAt，

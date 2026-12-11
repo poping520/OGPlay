@@ -67,7 +67,12 @@ API 19 有意偏离，全局开启且无游戏分支或开关。次级条目从 
 独立 run-dex 的单 DEX 边界保持不变。
 Activity、PhoneWindow、WindowManagerGlobal 和 ViewRootImpl 执行 ROM。AMS 通过 IApplicationThread
 调度启动、暂停、停止、结果、恢复及销毁。当前 APK 的封存 Manifest 提供组件身份、主题和 alias。
-同包 Activity 由封存清单解析；task 与实例复用遵循四种 launchMode，支持本地 for-result。
+同包 Activity 由封存清单解析，隐式解析遵守 Intent 的目标包；task 与实例复用遵循四种 launchMode，
+支持本地 for-result，包含 Fragment/子 Activity 的 resultWho 路由。resultWho 以宿主字符串保存，
+交付结果时重建 guest String，由 ROM dispatchActivityResult 分发；finishSubActivity 同时匹配 caller、requestCode
+和 resultWho（双方均为 null 或值相等）。ActivityOptions 的转场动画忽略并记录 UI 降级。
+可见性按 API19 fullscreen 规则（透明/浮动主题）计算；被透明 Activity 覆盖的下层保持可见，停止时保留窗口。
+动态透明转换遵循原主题的可转换条件；TranslucentConversionListener 完成回调尚未派发。
 singleTop 按 API 19 topRunningActivity 判断栈顶，跳过正在结束的 Activity。
 token、Intent 与结果由 AMS 持有至对应确认。宿主关闭复用 suspend，等整栈 stop 确认与主队列空闲后结束进程；
 guest finish 保留实例销毁与最后一个实例销毁后的退出信号。关闭截止时间按宿主稳定 Clock 计。
@@ -258,7 +263,8 @@ Google Play 范围：只模拟“装有商店、预装已更新的 Play 服务�
 `google_play` 开关控制；AccountManager 仍为零账户。GMS 取 KitKat 可得的最终版本系列（23.30.x），客户端可用性
 检查得 SUCCESS，不触发更新、获取或启用 Play 服务的提示；进程内只提供广告 ID 服务，以及按用户尚未授权该 API
 拒绝连接的 Play 游戏、Plus 与 GoogleApiClient 登录服务（连接得可解析的 SIGN_IN_REQUIRED，登录界面打开即视为
-用户退出）；另一项依赖登录的服务只需在服务表登记。Google 登录（auth.api.signin）、推送、定位、
+用户退出）；直接 GOOGLE_SIGN_IN 界面也按用户立即返回处理；另一项依赖登录的服务只需在服务表登记。
+Google 登录（auth.api.signin）的账户与授权、推送、定位、
 Firebase 远程、Dynamite 模块等其他 GMS 能力以及真实授权、购买一律不实现，缺席服务按下文绑定失败、查询为空，
 客户端得 API_UNAVAILABLE 后自行降级。
 扩展 GMS 能力或改变上述设备事实须先与用户确认。
@@ -270,7 +276,7 @@ Firebase 远程、Dynamite 模块等其他 GMS 能力以及真实授权、购买
 | com.google.android.gms | 已安装、启用的系统包；UID 10003、versionCode 233013000、versionName 23.30.13 (000300-552628474)、/system/priv-app/PrebuiltGmsCore.apk；复用 vending 证书，客户端版本检查得 SUCCESS | 不存在，单包查询 NameNotFound |
 | LVL / IAB v3 / IAB v2 | queryIntentServices/resolveService 发布 vending 已声明服务，绑定本地服务；LVL 按设置回答（签名无效），计费可用但购买一律取消（可按会话恢复为计费不可用） | 查询为空、绑定失败，LVL 客户端走 RETRY |
 | market: VIEW | 解析为 exported/enabled 的 LaunchUrlHandlerActivity（DEFAULT/BROWSABLE）；启动记录 kind=play_store、scheme/host 后静默成功，不切换 Activity；for-result 随即回送 RESULT_CANCELED | 解析为空，启动抛 ActivityNotFoundException |
-| Play 游戏 / Plus / 登录 | 服务可查询、可绑定；连接回调 SIGN_IN_REQUIRED，附 GMS 账号选择 PendingIntent；启动它记录 kind=play_services_sign_in 后静默成功，for-result 随即回送 RESULT_CANCELED | 查询为空、绑定失败 |
+| Play 游戏 / Plus / 登录 | 服务可查询、可绑定；连接回调 SIGN_IN_REQUIRED，附 GMS 账号选择 PendingIntent；启动它或直接以 GOOGLE_SIGN_IN action 并 setPackage(com.google.android.gms) 启动时，记录 kind=play_services_sign_in，不入栈；for-result 随即回送 RESULT_CANCELED、null data 并保留 resultWho，不添加未经真机基线确认的 12501 errorCode | 查询为空、绑定失败；直接登录启动抛 ActivityNotFoundException |
 | Google 账户 / 安装来源 | 零账户 / 当前 APK 的 installer 默认 null，可按上表修改 | 同左 |
 
 商店的三个 exported/enabled 服务组件为 LicensingService、InAppBillingService 和 MarketBillingService，

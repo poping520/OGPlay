@@ -487,7 +487,6 @@ void IoRuntime::WriteFile(const std::string_view path, const std::span<const std
 }
 
 void IoRuntime::Sweep(const VmObjectRef owner) {
-    decoders_.erase(owner.Value());
     inputs_.erase(owner.Value());
     outputs_.erase(owner.Value());
     file_streams_.erase(owner.Value());

@@ -51,17 +51,91 @@ void Pause(dx::Interpreter& vm, RomActivityState& s, Record& r) {
          {V::Ref(r.token), V::Int(r.finishing), V::Int(0), V::Int(0)});
 }
 
-void Hide(dx::Interpreter& vm, const Context& context, Record& r) {
-    if (!r.visible) return;
-    r.visible = false;
-    SetRomApplicationVisibility(vm, context, r.token, false);
+// API19 ActivityRecord derives occlusion and conversion eligibility from the ROM theme.
+struct ActivityWindowStyle {
+    bool fullscreen{true}, convertible{};
+};
+
+ActivityWindowStyle ReadActivityWindowStyle(dx::Interpreter& vm, const Context& context, Ref component,
+                                            Ref info = Ref{}) {
+    try {
+        if (!info.IsValid()) {
+            const auto service = GetLocalServiceInterface(vm, "package", "Landroid/content/pm/IPackageManager$Stub;",
+                                                          "Landroid/content/pm/IPackageManager;");
+            info = CallAndroidMethod(vm, service, "getActivityInfo",
+                                     "(Landroid/content/ComponentName;II)Landroid/content/pm/ActivityInfo;",
+                                     {V::Ref(component), V::Int(0), V::Int(0)})
+                       .ref;
+        }
+        const auto info_root = vm.ProtectReferences(std::array{info});
+        auto theme_id = CallAndroidMethod(vm, info, "getThemeResource", "()I").AsInt();
+        if (!theme_id) theme_id = static_cast<std::int32_t>(context->application_theme);
+        dx::IntrinsicContext call{vm, Ref{}, {}};
+        const auto resources = ResourceObject(call, context, false);
+        const auto resource_root = vm.ProtectReferences(std::array{resources});
+        const auto theme = CallAndroidMethod(vm, resources, "newTheme", "()Landroid/content/res/Resources$Theme;").ref;
+        const auto theme_root = vm.ProtectReferences(std::array{theme});
+        static_cast<void>(CallAndroidMethod(vm, theme, "applyStyle", "(IZ)V", {V::Int(theme_id), V::Int(1)}));
+        const auto styleable = vm.Linker().ResolveDescriptor("Lcom/android/internal/R$styleable;");
+        const auto initialized = vm.EnsureClassInitialized(styleable);
+        if (initialized.exception.IsValid()) throw dx::VmJavaThrow{"", "", initialized.exception};
+        const auto field = [&](const char* name, const char* type) {
+            const auto id = vm.Linker().FindFieldRecursive(styleable, name, type).value();
+            return vm.Linker().Class(styleable).static_storage[vm.Linker().Field(id).slot];
+        };
+        const auto window = Ref{field("Window", "[I")};
+        const auto window_root = vm.ProtectReferences(std::array{window});
+        const auto attributes = CallAndroidMethod(vm, theme, "obtainStyledAttributes",
+                                                  "([I)Landroid/content/res/TypedArray;", {V::Ref(window)})
+                                    .ref;
+        const auto attributes_root = vm.ProtectReferences(std::array{attributes});
+        bool floating{}, translucent{};
+        try {
+            floating = CallAndroidMethod(vm, attributes, "getBoolean", "(IZ)Z",
+                                         {V::Int(static_cast<int>(field("Window_windowIsFloating", "I"))), V::Int(0)})
+                           .AsInt();
+            translucent =
+                CallAndroidMethod(vm, attributes, "getBoolean", "(IZ)Z",
+                                  {V::Int(static_cast<int>(field("Window_windowIsTranslucent", "I"))), V::Int(0)})
+                    .AsInt();
+        } catch (...) {
+            static_cast<void>(CallAndroidMethod(vm, attributes, "recycle", "()V"));
+            throw;
+        }
+        static_cast<void>(CallAndroidMethod(vm, attributes, "recycle", "()V"));
+        return {!floating && !translucent, translucent && !floating};
+    } catch (const dx::VmJavaThrow&) {
+    } catch (const std::exception&) {
+    }
+    if (auto* ledger = vm.Ledger()) ledger->RecordUnimplemented("dexvm.activity_result", 0);
+    return {};  // Unresolved themes must not accidentally expose another Activity.
+}
+
+void EnsureVisibility(dx::Interpreter& vm, const Context& context, RomActivityState& s) {
+    bool behind_fullscreen = s.suspended || s.host_closing;
+    const auto* top = TopRunning(s);
+    for (auto it = s.stack.rbegin(); it != s.stack.rend(); ++it) {
+        auto& r = *it;
+        const bool active = !r.finishing && !r.destroying && !s.background_tasks.contains(r.task);
+        const bool visible = active && !behind_fullscreen && !r.suspend_stop_required;
+        if (r.visible != visible) {
+            r.visible = visible;
+            SetRomApplicationVisibility(vm, context, r.token, visible);
+            // ROM keepShown stops do not call onStop. Visibility changes of a covered,
+            // already stopping/stopped Activity must still reach ActivityThread.
+            // The top Activity instead receives the normal resume/stop scheduling.
+            if (&r != top && !r.destroying && (r.stopping || r.stopped))
+                Send(vm, s, "scheduleWindowVisibility", "(Landroid/os/IBinder;Z)V", {V::Ref(r.token), V::Int(visible)});
+        }
+        if (active && r.fullscreen) behind_fullscreen = true;
+    }
 }
 
 void Stop(dx::Interpreter& vm, const Context& context, RomActivityState& s, Record& r) {
     if (r.stopping || r.stopped) return;
     r.stopping = true;
-    Hide(vm, context, r);
-    Send(vm, s, "scheduleStopActivity", "(Landroid/os/IBinder;ZI)V", {V::Ref(r.token), V::Int(0), V::Int(0)});
+    if (!r.visible) SetRomApplicationVisibility(vm, context, r.token, false);
+    Send(vm, s, "scheduleStopActivity", "(Landroid/os/IBinder;ZI)V", {V::Ref(r.token), V::Int(r.visible), V::Int(0)});
 }
 
 Ref List(dx::Interpreter& vm) {
@@ -76,7 +150,8 @@ void Result(dx::Interpreter& vm, RomActivityState& s, const Record& r) {
     if (r.request < 0 || !Find(s, r.caller)) return;
     const auto result =
         NewPlatformObject(vm, "Landroid/app/ResultInfo;", "(Ljava/lang/String;IILandroid/content/Intent;)V",
-                          {null, V::Int(r.request), V::Int(r.result), V::Ref(r.result_data)});
+                          {r.result_who ? V::Ref(vm.NewStringUtf8(*r.result_who)) : null, V::Int(r.request),
+                           V::Int(r.result), V::Ref(r.result_data)});
     const auto roots = vm.ProtectReferences(std::array{result});
     const auto list = List(vm);
     const auto list_root = vm.ProtectReferences(std::array{list});
@@ -84,10 +159,11 @@ void Result(dx::Interpreter& vm, RomActivityState& s, const Record& r) {
     Send(vm, s, "scheduleSendResult", "(Landroid/os/IBinder;Ljava/util/List;)V", {V::Ref(r.caller), V::Ref(list)});
 }
 
-void Destroy(dx::Interpreter& vm, RomActivityState& s, Record& r) {
+void Destroy(dx::Interpreter& vm, const Context& context, RomActivityState& s, Record& r) {
     if (r.destroying) return;
     Result(vm, s, r);
     r.destroying = true;
+    EnsureVisibility(vm, context, s);
     Send(vm, s, "scheduleDestroyActivity", "(Landroid/os/IBinder;ZI)V", {V::Ref(r.token), V::Int(1), V::Int(0)});
 }
 
@@ -97,7 +173,7 @@ void Finish(dx::Interpreter& vm, const Context& context, RomActivityState& s, Re
         Pause(vm, s, r);
     } else {
         Stop(vm, context, s, r);
-        Destroy(vm, s, r);
+        Destroy(vm, context, s, r);
     }
 }
 
@@ -145,6 +221,7 @@ void EnsureConfiguration(dx::Interpreter& vm, RomActivityState& s, Record& r) {
 }
 
 void Resume(dx::Interpreter& vm, const Context& context, RomActivityState& s) {
+    EnsureVisibility(vm, context, s);
     if (s.suspended || s.stack.empty()) return;
     auto& top = s.stack.back();
     if (s.background_tasks.contains(top.task)) return;
@@ -193,12 +270,12 @@ void Launch(dx::Interpreter& vm, const Context& context, const DexVmAndroidConte
             for (auto i = std::next(reuse); i != s.stack.end(); ++i) {
                 if (i->task != task) continue;
                 i->finishing = true;
-                Hide(vm, context, *i);
             }
+            EnsureVisibility(vm, context, s);
             for (auto i = std::next(reuse); i != s.stack.end(); ++i)
                 if (i->task == task) {
                     Stop(vm, context, s, *i);
-                    Destroy(vm, s, *i);
+                    Destroy(vm, context, s, *i);
                 }
         }
         const auto list = List(vm);
@@ -227,6 +304,7 @@ void Launch(dx::Interpreter& vm, const Context& context, const DexVmAndroidConte
                           .ref;
     const auto info_root = vm.ProtectReferences(std::array{info});
     const auto token = NewPlatformObject(vm, "Landroid/os/Binder;", "()V", {});
+    const auto token_root = vm.ProtectReferences(std::array{token});
     Record r;
     r.token = token;
     r.intent = cmd.intent;
@@ -237,12 +315,15 @@ void Launch(dx::Interpreter& vm, const Context& context, const DexVmAndroidConte
     r.task = task;
     r.request = cmd.request_code;
     r.caller = cmd.owner;
+    r.result_who = cmd.result_who;
     r.mode = cmd.launch_mode;
+    r.fullscreen = ReadActivityWindowStyle(vm, context, component, info).fullscreen;
     if (const auto* declared =
             loader::FindAndroidManifestActivityComponent(context->activity_components, cmd.component))
         r.orientation = declared->screen_orientation;
     context->requested_activity_orientation.store(r.orientation);
     s.stack.push_back(std::move(r));
+    EnsureVisibility(vm, context, s);
     const auto resources = [&] {
         dx::IntrinsicContext call{vm, token, {}};
         return ResourceObject(call, context, false);
@@ -383,8 +464,7 @@ void RequestRomActivitySuspend(dx::Interpreter& vm, const Context& context, bool
     if (s.suspended == suspend || (!suspend && s.host_closing)) return;
     s.suspended = suspend;
     if (suspend) {
-        for (auto& r : s.stack)
-            Hide(vm, context, r);
+        EnsureVisibility(vm, context, s);
         for (auto& r : s.stack) {
             if (r.resumed || r.launching || r.pausing) {
                 r.suspend_stop_required = true;
@@ -406,15 +486,24 @@ void AddRomActivityMethods(dx::IntrinsicClassBuilder& b, const Context& context)
             auto& s = Activities(context);
             if (s.host_closing || context->process_stopping)
                 throw dx::VmJavaThrow{"Ljava/lang/IllegalStateException;", "process is stopping"};
-            if (c.arguments[3].ref.IsValid() || c.arguments[5].ref.IsValid() || c.arguments[7].AsInt() ||
-                c.arguments[8].ref.IsValid() || c.arguments[9].ref.IsValid() || c.arguments[10].ref.IsValid())
-                throw dx::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;",
-                                      "unsupported Activity start options"};
+            for (const auto& [unsupported, message] :
+                 std::array{std::pair{c.arguments[3].ref.IsValid(), "Activity resolvedType is not supported"},
+                            std::pair{c.arguments[7].AsInt() != 0, "Activity startFlags are not supported"},
+                            std::pair{c.arguments[8].ref.IsValid(), "Activity profileFile is not supported"},
+                            std::pair{c.arguments[9].ref.IsValid(), "Activity profileFd is not supported"}}) {
+                if (!unsupported) continue;
+                if (auto* ledger = c.vm.Ledger()) ledger->RecordUnimplemented("dexvm.activity_result", 0);
+                throw dx::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;", message};
+            }
+            if (c.arguments[10].ref.IsValid()) RecordUiDegraded(c.vm, "Activity start transition animation");
+            const auto result_who =
+                c.arguments[5].ref.IsValid() ? std::optional{c.vm.StringUtf8(c.arguments[5].ref)} : std::nullopt;
             const std::array args{c.arguments[2]};
             dx::IntrinsicContext resolve{c.vm, c.arguments[4].ref, args};
             auto cmd = ResolveAndroidActivity(resolve, context, c.arguments[6].AsInt());
             if (cmd) {
                 cmd->owner = c.arguments[4].ref;
+                cmd->result_who = result_who;
                 const bool isolated = !s.stack.empty() && s.stack.back().mode == 3;
                 const auto* top = TopRunning(s);
                 const bool top_reuse = top && top->descriptor == cmd->descriptor && cmd->launch_mode == 1;
@@ -429,10 +518,11 @@ void AddRomActivityMethods(dx::IntrinsicClassBuilder& b, const Context& context)
                 s.pending.push_back(*cmd);
                 Drain(c.vm, context);
             } else if (c.arguments[6].AsInt() >= 0) {
-                // The ignored store launch behaves like the user leaving the store at once.
+                // The user leaves the Play Store or Play services screen at once.
                 Record store;
                 store.caller = c.arguments[4].ref;
                 store.request = c.arguments[6].AsInt();
+                store.result_who = result_who;
                 Result(c.vm, s, store);
             }
             return V::Int(0);
@@ -453,16 +543,17 @@ void AddRomActivityMethods(dx::IntrinsicClassBuilder& b, const Context& context)
             if (found->second.canceled) return V::Int(-6);  // ActivityManager.START_CANCELED
             // Only Play Store / GMS screens (purchase, account picker) are launched this way; the user backs
             // out of them at once.
-            if (!IsGooglePlayPackage(found->second.creator_package) || c.arguments[5].ref.IsValid() ||
-                c.arguments[9].ref.IsValid()) {
+            if (!IsGooglePlayPackage(found->second.creator_package)) {
                 if (auto* ledger = c.vm.Ledger()) ledger->RecordUnimplemented("dexvm.pending_intent", 0);
                 throw dx::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;",
                                       "startIntentSender supports only Play Store and Play services screens"};
             }
+            if (c.arguments[9].ref.IsValid()) RecordUiDegraded(c.vm, "Activity start transition animation");
             const auto record = found->second;
             Record cancel;
             cancel.caller = c.arguments[4].ref;
             cancel.request = c.arguments[6].AsInt();
+            if (c.arguments[5].ref.IsValid()) cancel.result_who = c.vm.StringUtf8(c.arguments[5].ref);
             cancel.result_data = CancelGooglePlayActivity(c.vm, context, record, cancel.request);
             const auto data_root = c.vm.ProtectReferences(std::array{cancel.result_data});
             Result(c.vm, s, cancel);
@@ -476,7 +567,7 @@ void AddRomActivityMethods(dx::IntrinsicClassBuilder& b, const Context& context)
                         r->finishing = true;
                         r->result = c.arguments[1].AsInt();
                         r->result_data = c.arguments[2].ref;
-                        Hide(c.vm, context, *r);
+                        EnsureVisibility(c.vm, context, s);
                         Finish(c.vm, context, s, *r);
                         return V::Int(1);
                     });
@@ -488,11 +579,8 @@ void AddRomActivityMethods(dx::IntrinsicClassBuilder& b, const Context& context)
             r->stopped = false;
             r->stopping = false;
             r->launching = false;
-            if (!r->finishing && !s.host_closing) {
-                r->visible = true;
-                SetRomApplicationVisibility(c.vm, context, r->token, true);
-            }
         }
+        EnsureVisibility(c.vm, context, s);
         for (auto& r : s.stack)
             if (r.token != c.arguments[0].ref && r.paused && !r.stopped && !r.destroying) Stop(c.vm, context, s, r);
         if (auto* r = Find(s, c.arguments[0].ref);
@@ -511,7 +599,7 @@ void AddRomActivityMethods(dx::IntrinsicClassBuilder& b, const Context& context)
             if (r->finishing || s.suspended || r->suspend_stop_required || s.background_tasks.contains(r->task)) {
                 Stop(c.vm, context, s, *r);
                 r->suspend_stop_required = false;
-                if (r->finishing) Destroy(c.vm, s, *r);
+                if (r->finishing) Destroy(c.vm, context, s, *r);
             }
         }
         Drain(c.vm, context);
@@ -537,9 +625,8 @@ void AddRomActivityMethods(dx::IntrinsicClassBuilder& b, const Context& context)
                             r->launching = false;
                             if (completed_launch && !s.suspended && !s.background_tasks.contains(r->task)) {
                                 r->resumed = true;
-                                r->visible = true;
-                                SetRomApplicationVisibility(c.vm, context, r->token, true);
                             }
+                            EnsureVisibility(c.vm, context, s);
                             if (s.suspended || s.background_tasks.contains(r->task)) {
                                 if (r->resumed)
                                     Pause(c.vm, s, *r);
@@ -557,6 +644,7 @@ void AddRomActivityMethods(dx::IntrinsicClassBuilder& b, const Context& context)
     b.VirtualMethod("activityDestroyed", "(Landroid/os/IBinder;)V", [context](dx::IntrinsicContext& c) {
         auto& s = Activities(context);
         std::erase_if(s.stack, [&](const auto& r) { return r.token == c.arguments[0].ref; });
+        EnsureVisibility(c.vm, context, s);
         if (s.stack.empty() && s.pending.empty()) {
             s.exit_requested = true;
             context->exit_requested.store(true);
@@ -591,15 +679,19 @@ void AddRomActivityMethods(dx::IntrinsicClassBuilder& b, const Context& context)
     b.VirtualMethod("willActivityBeVisible", "(Landroid/os/IBinder;)Z", [context](dx::IntrinsicContext& c) {
         auto& s = Activities(context);
         const auto* r = Find(s, c.arguments[0].ref);
-        if (!r || r->finishing || r->destroying || s.host_closing || s.background_tasks.contains(r->task))
+        if (!r || r->finishing || r->destroying || s.suspended || s.host_closing ||
+            s.background_tasks.contains(r->task))
             return V::Int(0);
-        // API 19 willActivityBeVisibleLocked: a live Activity above the caller covers it. A
-        // queued start already sits above the stack top there, unless it reuses the caller.
-        if (std::ranges::any_of(
-                s.pending, [&](const auto& cmd) { return cmd.launch_mode == 0 || cmd.descriptor != r->descriptor; }))
-            return V::Int(0);
+        // API19: only fullscreen Activities above the caller occlude it, including queued starts.
+        for (const auto& cmd : s.pending) {
+            if (cmd.launch_mode != 0 && cmd.descriptor == r->descriptor) continue;
+            const auto component =
+                CallAndroidMethod(c.vm, cmd.intent, "getComponent", "()Landroid/content/ComponentName;").ref;
+            const auto root = c.vm.ProtectReferences(std::array{component});
+            if (ReadActivityWindowStyle(c.vm, context, component).fullscreen) return V::Int(0);
+        }
         for (auto it = s.stack.rbegin(); it != s.stack.rend() && it->token != r->token; ++it)
-            if (!it->finishing) return V::Int(0);
+            if (!it->finishing && it->fullscreen && !s.background_tasks.contains(it->task)) return V::Int(0);
         return V::Int(1);
     });
     b.VirtualMethod("setRequestedOrientation", "(Landroid/os/IBinder;I)V", [context](dx::IntrinsicContext& c) {
@@ -620,6 +712,7 @@ void AddRomActivityMethods(dx::IntrinsicClassBuilder& b, const Context& context)
         const auto first = std::ranges::find_if(s.stack, [&](const auto& item) { return item.task == task; });
         if (!c.arguments[1].AsInt() && first->token != r->token) return V::Int(0);
         s.background_tasks.insert(task);
+        EnsureVisibility(c.vm, context, s);
         if (!s.stack.empty() && s.stack.back().task == task) {
             if (s.stack.back().resumed)
                 Pause(c.vm, s, s.stack.back());
@@ -765,10 +858,13 @@ void AddRomActivityMethods(dx::IntrinsicClassBuilder& b, const Context& context)
     });
     b.VirtualMethod("finishSubActivity", "(Landroid/os/IBinder;Ljava/lang/String;I)V",
                     [context](dx::IntrinsicContext& call) {
-                        if (call.arguments[1].ref.IsValid()) return V::Void();  // No nested Activity identities.
+                        const auto who = call.arguments[1].ref.IsValid()
+                                             ? std::optional{call.vm.StringUtf8(call.arguments[1].ref)}
+                                             : std::nullopt;
                         std::vector<dx::VmObjectRef> tokens;
                         for (const auto& record : Activities(context).stack)
-                            if (record.caller == call.arguments[0].ref && record.request == call.arguments[2].AsInt())
+                            if (record.caller == call.arguments[0].ref && record.request == call.arguments[2].AsInt() &&
+                                record.result_who == who)
                                 tokens.push_back(record.token);
                         const auto root = call.vm.ProtectReferences(tokens);
                         for (const auto token : tokens)
@@ -1148,7 +1244,26 @@ ResolveAndroidActivity(dx::IntrinsicContext& call, const Context& context, const
         const auto data = CallAndroidMethod(call.vm, intent, "getData", "()Landroid/net/Uri;").ref;
         const auto type = CallAndroidMethod(call.vm, intent, "getType", "()Ljava/lang/String;").ref;
         const auto action = CallAndroidMethod(call.vm, intent, "getAction", "()Ljava/lang/String;").ref;
-        const auto intent_roots = call.vm.ProtectReferences(std::array{data, type, action});
+        const auto package_ref = CallAndroidMethod(call.vm, intent, "getPackage", "()Ljava/lang/String;").ref;
+        const auto intent_roots = call.vm.ProtectReferences(std::array{data, type, action, package_ref});
+        const auto target_package = package_ref.IsValid() ? call.vm.StringUtf8(package_ref) : "";
+        if (!target_package.empty() && target_package != context->package_name) {
+            if (target_package == kGooglePlayServicesPackage && action.IsValid() &&
+                call.vm.StringUtf8(action) == "com.google.android.gms.auth.GOOGLE_SIGN_IN") {
+                if (!context->google_play)
+                    throw dx::VmJavaThrow{"Landroid/content/ActivityNotFoundException;",
+                                          "Play services is not installed"};
+                RecordGooglePlay(call.vm, "activity.play_services_sign_in");
+                if (auto* logger = call.vm.Log())
+                    logger->Write(base::LogLevel::info, "runtime.android.google_play", "user left Play activity", {},
+                                  {{"kind", kPlayServicesSignIn}, {"request_code", std::to_string(request_code)}},
+                                  {.mode = base::RateLimitMode::first_and_count});
+                return std::nullopt;
+            }
+            if (IsGooglePlayPackage(target_package)) unsupported("unsupported Play Activity action");
+            throw dx::VmJavaThrow{"Landroid/content/ActivityNotFoundException;",
+                                  "No Activity found in package " + target_package};
+        }
         if (action.IsValid() && data.IsValid() && call.vm.StringUtf8(action) == "android.intent.action.VIEW") {
             const auto uri_text =
                 call.vm.StringUtf8(CallAndroidMethod(call.vm, data, "toString", "()Ljava/lang/String;").ref);
@@ -1249,7 +1364,8 @@ ResolveAndroidActivity(dx::IntrinsicContext& call, const Context& context, const
         throw dx::VmJavaThrow{call.vm.Linker().Class(copied.exception_class).descriptor, copied.exception_message,
                               copied.exception};
     return DexVmAndroidContext::ActivityCommand{
-        call.receiver, copy, "L" + activity_class + ";", component_name, request_code, launch_mode, package_affinity};
+        call.receiver,   copy, "L" + activity_class + ";", component_name, std::nullopt, request_code, launch_mode,
+        package_affinity};
 }
 
 Decl Declare_local_ActivityService_Class(const Context& context) {
@@ -1717,11 +1833,24 @@ Decl Declare_local_ActivityService_Class(const Context& context) {
         builder.VirtualMethod(name, descriptor, [](dx::IntrinsicContext&) { return dx::VmValue::Void(); });
     }
     for (const auto& [name, descriptor] : std::array{
-             std::pair{"convertFromTranslucent", "(Landroid/os/IBinder;)Z"},
-             std::pair{"convertToTranslucent", "(Landroid/os/IBinder;)Z"},
              std::pair{"navigateUpTo", "(Landroid/os/IBinder;Landroid/content/Intent;ILandroid/content/Intent;)Z"},
          }) {
         builder.VirtualMethod(name, descriptor, [](dx::IntrinsicContext&) { return dx::VmValue::Int(0); });
+    }
+    for (const auto& [name, opaque] :
+         std::array{std::pair{"convertFromTranslucent", true}, std::pair{"convertToTranslucent", false}}) {
+        builder.VirtualMethod(name, "(Landroid/os/IBinder;)Z", [context, opaque](dx::IntrinsicContext& call) {
+            auto& s = Activities(context);
+            auto* r = Find(s, call.arguments[0].ref);
+            if (!r || r->fullscreen == opaque ||
+                !ReadActivityWindowStyle(call.vm, context, r->component, r->info).convertible)
+                return V::Int(0);
+            r->fullscreen = opaque;
+            EnsureVisibility(call.vm, context, s);
+            for (auto& record : s.stack)
+                if (record.paused && !record.visible && !record.destroying) Stop(call.vm, context, s, record);
+            return V::Int(1);
+        });
     }
     builder.VirtualMethod(
         "handleApplicationCrash", "(Landroid/os/IBinder;Landroid/app/ApplicationErrorReport$CrashInfo;)V",

@@ -239,7 +239,7 @@ TEST_CASE("dexvm core intrinsic catalog is unique and structurally stable") {
     }
 
     CHECK(descriptors.contains("Ljava/net/URL;"));
-    CHECK(descriptors.contains("Ljava/nio/charset/Charset;"));
+    CHECK_FALSE(descriptors.contains("Ljava/nio/charset/Charset;"));
     CHECK_FALSE(descriptors.contains("Ljava/util/Locale;"));
     CHECK_FALSE(descriptors.contains("Ljavax/net/ssl/SSLSocketFactory;"));
     CHECK(descriptors.contains("Ljavax/xml/parsers/SAXParserFactory;"));
@@ -351,21 +351,11 @@ TEST_CASE("dexvm core intrinsic catalog is unique and structurally stable") {
     CHECK(boot_linker.FindVtableIndex(string_type, "regionMatches", "(ZILjava/lang/String;II)Z"));
     CHECK(boot_linker.FindVtableIndex(string_type, "toLowerCase", "(Ljava/util/Locale;)Ljava/lang/String;"));
 
-    CHECK(signatures("Ljava/io/InputStreamReader;") ==
-          std::set<std::pair<std::string, std::string>>{
-              {"<init>", "(Ljava/io/InputStream;)V"},
-              {"<init>", "(Ljava/io/InputStream;Ljava/nio/charset/Charset;)V"},
-              {"<init>", "(Ljava/io/InputStream;Ljava/lang/String;)V"},
-              {"read", "()I"},
-              {"read", "([CII)I"},
-              {"ready", "()Z"},
-              {"close", "()V"},
-              {"getEncoding", "()Ljava/lang/String;"},
-          });
     // Migrated IO shapes come from the linked BootDex class, not the native overlay catalog.
     for (const auto* descriptor :
-         {"Ljava/io/ObjectInputStream;", "Ljava/io/ObjectOutputStream;", "Ljava/io/DataInput;", "Ljava/io/DataOutput;",
-          "Ljava/io/ObjectInput;", "Ljava/io/ObjectOutput;", "Ljava/io/ObjectStreamConstants;"}) {
+         {"Ljava/io/InputStreamReader;", "Ljava/io/OutputStreamWriter;", "Ljava/io/ObjectInputStream;",
+          "Ljava/io/ObjectOutputStream;", "Ljava/io/DataInput;", "Ljava/io/DataOutput;", "Ljava/io/ObjectInput;",
+          "Ljava/io/ObjectOutput;", "Ljava/io/ObjectStreamConstants;"}) {
         const auto type = boot_linker.ResolveDescriptor(descriptor);
         REQUIRE(boot_linker.Class(type).is_boot_dex);
         boot_linker.EnsureClassLinked(type);

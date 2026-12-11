@@ -20,6 +20,10 @@ struct Trace {
     std::vector<std::string> calls;
     // RESPONSE_CODE extra of each delivered result's data; -1 when it carries no data.
     std::vector<int> result_response_codes;
+    std::vector<std::optional<std::string>> result_whos;
+    std::vector<int> result_codes, result_requests;
+    std::vector<bool> result_has_data;
+    std::vector<std::pair<VmObjectRef, bool>> stops, window_visibility;
 };
 
 IntrinsicClassDecl ThreadProbe(const std::shared_ptr<Trace>& trace) {
@@ -32,20 +36,30 @@ IntrinsicClassDecl ThreadProbe(const std::shared_ptr<Trace>& trace) {
                 "(Landroid/content/Intent;Landroid/os/IBinder;ILandroid/content/pm/ActivityInfo;Landroid/content/res/Configuration;Landroid/content/res/CompatibilityInfo;ILandroid/os/Bundle;Ljava/util/List;Ljava/util/List;ZZLjava/lang/String;Landroid/os/ParcelFileDescriptor;Z)V"},
             std::pair{"schedulePauseActivity", "(Landroid/os/IBinder;ZZI)V"},
             std::pair{"scheduleStopActivity", "(Landroid/os/IBinder;ZI)V"},
+            std::pair{"scheduleWindowVisibility", "(Landroid/os/IBinder;Z)V"},
             std::pair{"scheduleResumeActivity", "(Landroid/os/IBinder;IZ)V"},
             std::pair{"scheduleDestroyActivity", "(Landroid/os/IBinder;ZI)V"},
             std::pair{"scheduleNewIntent", "(Ljava/util/List;Landroid/os/IBinder;)V"},
             std::pair{"scheduleSendResult", "(Landroid/os/IBinder;Ljava/util/List;)V"}})
         b.VirtualMethod(name, sig, [trace, name](IntrinsicContext& c) {
+            if (std::string_view(name) == "scheduleStopActivity")
+                trace->stops.emplace_back(c.arguments[0].ref, c.arguments[1].AsInt() != 0);
+            if (std::string_view(name) == "scheduleWindowVisibility")
+                trace->window_visibility.emplace_back(c.arguments[0].ref, c.arguments[1].AsInt() != 0);
             if (std::string_view(name) == "scheduleLaunchActivity") CHECK(c.arguments[5].ref.IsValid());
             if (std::string_view(name) == "scheduleSendResult") {
                 using ogplay::runtime::android_intrinsics::CallAndroidMethod;
                 const auto info =
                     CallAndroidMethod(c.vm, c.arguments[1].ref, "get", "(I)Ljava/lang/Object;", {V::Int(0)}).ref;
+                const auto who = VmObjectRef{WindowField(c.vm, info, "mResultWho", "Ljava/lang/String;").bits};
+                trace->result_whos.push_back(who.IsValid() ? std::optional{c.vm.StringUtf8(who)} : std::nullopt);
+                trace->result_codes.push_back(static_cast<int>(WindowField(c.vm, info, "mResultCode", "I").bits));
+                trace->result_requests.push_back(static_cast<int>(WindowField(c.vm, info, "mRequestCode", "I").bits));
                 const auto field = c.vm.Linker().FindFieldRecursive(c.vm.Model().ObjectClass(info), "mData",
                                                                     "Landroid/content/Intent;");
                 REQUIRE(field);
                 const auto data = VmObjectRef{c.vm.Model().InstanceSlots(info)[c.vm.Linker().Field(*field).slot].bits};
+                trace->result_has_data.push_back(data.IsValid());
                 trace->result_response_codes.push_back(
                     data.IsValid() ? CallAndroidMethod(c.vm, data, "getIntExtra", "(Ljava/lang/String;I)I",
                                                        {V::Ref(c.vm.NewStringUtf8("RESPONSE_CODE")), V::Int(-1)})
@@ -73,6 +87,9 @@ struct Fixture {
             c.screen_orientation = 0;
             f.context->activity_components.push_back(std::move(c));
         }
+        // Original API19 framework themes, resolved through ROM Resources/Theme.
+        f.context->activity_components.push_back({.name = "probe.Activity4", .theme = 0x01030010U});
+        f.context->activity_components.push_back({.name = "probe.Activity5", .theme = 0x0103000bU});
         am = f.Static("Landroid/os/ServiceManager;", "getService", "(Ljava/lang/String;)Landroid/os/IBinder;",
                       {V::Ref(f.vm.NewStringUtf8("activity"))})
                  .ref;
@@ -80,7 +97,8 @@ struct Fixture {
         SetRomApplicationThread(f.context, thread);
     }
 
-    void Start(int mode = 0, int request = -1) {
+    void Start(int mode = 0, int request = -1, std::optional<std::string> who = std::nullopt,
+               VmObjectRef options = VmObjectRef{}) {
         auto intent = f.New("Landroid/content/Intent;");
         const auto root = f.vm.ProtectReferences(std::array{intent});
         auto component = f.New("Landroid/content/ComponentName;", "(Ljava/lang/String;Ljava/lang/String;)V",
@@ -91,7 +109,7 @@ struct Fixture {
             f.context->rom_activities->stack.empty() ? VmObjectRef{} : f.context->rom_activities->stack.back().token;
         f.On(am, "startActivity", start_signature,
              {V::Ref(thread), V::Ref(f.vm.NewStringUtf8(f.context->package_name)), V::Ref(intent), null, V::Ref(caller),
-              null, V::Int(request), V::Int(0), null, null, null});
+              who ? V::Ref(f.vm.NewStringUtf8(*who)) : null, V::Int(request), V::Int(0), null, null, V::Ref(options)});
     }
 
     VmObjectRef Top() { return f.context->rom_activities->stack.back().token; }
@@ -108,13 +126,24 @@ TEST_CASE("P3 AMS launch for-result finish and return use IApplicationThread sch
     REQUIRE(x.trace->calls == std::vector<std::string>{"scheduleLaunchActivity"});
     x.Resumed();
     const auto caller = x.Top();
-    x.Start(0, 7);
+    std::optional<std::string> who;
+    SUBCASE("Activity result has no identity") {}
+    SUBCASE("Fragment result preserves its identity") {
+        who = "android:fragment:0";
+    }
+    SUBCASE("Empty identity remains distinct from null") {
+        who = "";
+    }
+    x.Start(0, 7, who);
     CHECK(x.trace->calls.back() == "schedulePauseActivity");
     x.Paused(caller);
     CHECK(x.trace->calls.back() == "scheduleLaunchActivity");
     const auto child = x.Top();
     CHECK(child != caller);
     x.Resumed();
+    CHECK_FALSE(x.f.context->rom_activities->stack.front().visible);
+    REQUIRE_FALSE(x.trace->stops.empty());
+    CHECK(x.trace->stops.front() == std::pair{caller, false});
     CHECK(x.f.On(x.am, "getTaskForActivity", "(Landroid/os/IBinder;Z)I", {V::Ref(caller), V::Int(1)}).AsInt() == 1);
     const auto tasks =
         x.f.On(x.am, "getTasks", "(IILandroid/app/IThumbnailReceiver;)Ljava/util/List;", {V::Int(10), V::Int(0), null})
@@ -128,6 +157,10 @@ TEST_CASE("P3 AMS launch for-result finish and return use IApplicationThread sch
     REQUIRE(x.trace->calls.size() >= 3);
     CHECK(x.trace->calls[x.trace->calls.size() - 2] == "scheduleSendResult");
     CHECK(x.trace->calls.back() == "scheduleDestroyActivity");
+    REQUIRE(x.trace->result_whos.size() == 1);
+    CHECK(x.trace->result_whos.back() == who);
+    CHECK(x.trace->result_requests.back() == 7);
+    CHECK(x.trace->result_codes.back() == -1);
     x.f.On(x.am, "activityDestroyed", "(Landroid/os/IBinder;)V", {V::Ref(child)});
     CHECK(x.Top() == caller);
     CHECK(x.trace->calls.back() == "scheduleResumeActivity");
@@ -285,6 +318,8 @@ TEST_CASE("P3 AMS a fast host resume keeps the queued pause stop resume order") 
     x.Paused(token);
     CHECK(x.trace->calls ==
           std::vector<std::string>{"schedulePauseActivity", "scheduleStopActivity", "scheduleResumeActivity"});
+    REQUIRE(x.trace->stops.size() == 1);
+    CHECK(x.trace->stops.back() == std::pair{token, false});
 }
 
 TEST_CASE("Google Play market links resolve and launch without changing the Activity stack") {
@@ -310,10 +345,11 @@ TEST_CASE("Google Play market links resolve and launch without changing the Acti
                 {V::Ref(intent), V::Int(0)})
             .ref;
     };
-    const auto start = [&](int request) {
+    const auto start = [&](int request, std::optional<std::string> who = std::nullopt) {
         return x.f.OnOutcome(x.am, "startActivity", start_signature,
                              {V::Ref(x.thread), V::Ref(x.f.vm.NewStringUtf8(x.f.context->package_name)), V::Ref(intent),
-                              null, V::Ref(caller), null, V::Int(request), V::Int(0), null, null, null});
+                              null, V::Ref(caller), who ? V::Ref(x.f.vm.NewStringUtf8(*who)) : null, V::Int(request),
+                              V::Int(0), null, null, null});
     };
     for (int mode = 0; mode < 3; ++mode) {
         if (mode == 1)
@@ -356,11 +392,14 @@ TEST_CASE("Google Play market links resolve and launch without changing the Acti
     }
     x.f.context->google_play = true;
     // The user leaves the store without a result.
-    const auto for_result = start(7);
+    const auto for_result = start(7, "android:fragment:store");
     CHECK_FALSE(for_result.exception.IsValid());
     CHECK(x.Top() == caller);
     REQUIRE(x.trace->calls.size() == calls.size() + 1U);
     CHECK(x.trace->calls.back() == "scheduleSendResult");
+    CHECK(x.trace->result_whos.back() == std::optional<std::string>{"android:fragment:store"});
+    CHECK(x.trace->result_codes.back() == 0);
+    CHECK_FALSE(x.trace->result_has_data.back());
 }
 
 TEST_CASE("Play Store and Play services IntentSenders return a cancelled result without an Activity") {
@@ -373,12 +412,14 @@ TEST_CASE("Play Store and Play services IntentSenders return a cancelled result 
     x.f.context->google_play = true;
     const auto caller = x.Top();
     const auto calls = x.trace->calls;
-    const auto start = [&](VmObjectRef pending, int request) {
+    const auto start = [&](VmObjectRef pending, int request, std::optional<std::string> who = std::nullopt,
+                           VmObjectRef options = VmObjectRef{}) {
         const auto sender = x.f.On(pending, "getIntentSender", "()Landroid/content/IntentSender;").ref;
         const auto sender_root = x.f.vm.ProtectReferences(std::array{sender});
         return x.f.OnOutcome(x.am, "startActivityIntentSender", intent_sender_signature,
-                             {V::Ref(x.thread), V::Ref(sender), null, null, V::Ref(caller), null, V::Int(request),
-                              V::Int(0), V::Int(0), null});
+                             {V::Ref(x.thread), V::Ref(sender), null, null, V::Ref(caller),
+                              who ? V::Ref(x.f.vm.NewStringUtf8(*who)) : null, V::Int(request), V::Int(0), V::Int(0),
+                              V::Ref(options)});
     };
     namespace ai = ogplay::runtime::android_intrinsics;
     const auto pending =
@@ -394,12 +435,19 @@ TEST_CASE("Play Store and Play services IntentSenders return a cancelled result 
     CHECK(x.Top() == caller);
     CHECK(x.trace->calls == calls);
     // GameHelper resolves SIGN_IN_REQUIRED for a result; the user backs out of the account picker.
-    const auto for_result = start(pending, 9001);
+    const auto options = x.f.New("Landroid/os/Bundle;");
+    const auto options_root = x.f.vm.ProtectReferences(std::array{options});
+    const auto for_result = start(pending, 9001, "android:fragment:signin", options);
     CHECK_FALSE(for_result.exception.IsValid());
     CHECK(x.Top() == caller);
     REQUIRE(x.trace->calls.size() == calls.size() + 1U);
     CHECK(x.trace->calls.back() == "scheduleSendResult");
     CHECK(x.trace->result_response_codes.back() == -1);
+    CHECK(x.trace->result_whos.back() == std::optional<std::string>{"android:fragment:signin"});
+    CHECK(x.trace->result_codes.back() == 0);
+    CHECK_FALSE(x.trace->result_has_data.back());
+    const auto warning = std::string(ogplay::base::kUiDegradedWarningPrefix) + "Activity start transition animation";
+    CHECK(std::ranges::any_of(x.f.ledger.Warnings(), [&](const auto& hit) { return hit.id == warning; }));
     // IabHelper starts BUY_INTENT for a result; Play finishes it with RESULT_CANCELED and RESPONSE_CODE 1.
     const auto purchase = ai::NewGooglePlayActivityIntent(x.f.vm, x.f.context, ai::kPlayStorePackage,
                                                           ai::kPlayStoreBillingActivity, ai::kPlayBillingPurchase);
@@ -411,4 +459,317 @@ TEST_CASE("Play Store and Play services IntentSenders return a cancelled result 
     REQUIRE(x.trace->calls.size() == calls.size() + 2U);
     CHECK(x.trace->calls.back() == "scheduleSendResult");
     CHECK(x.trace->result_response_codes.back() == 1);
+    CHECK_FALSE(x.trace->result_whos.back().has_value());
+    CHECK(x.trace->result_codes.back() == 0);
+}
+
+TEST_CASE("P3 AMS finishSubActivity matches caller request and resultWho by value") {
+    Fixture x;
+    x.Start();
+    x.Resumed();
+    const auto caller = x.Top();
+    const auto start = [&](VmObjectRef owner, int request, std::optional<std::string> who) {
+        const auto previous = x.Top();
+        x.f.On(x.am, "startActivity", start_signature,
+               {V::Ref(x.thread), V::Ref(x.f.vm.NewStringUtf8(x.f.context->package_name)),
+                V::Ref(x.f.context->rom_activities->stack.front().intent), null, V::Ref(owner),
+                who ? V::Ref(x.f.vm.NewStringUtf8(*who)) : null, V::Int(request), V::Int(0), null, null, null});
+        x.Paused(previous);
+        x.Resumed();
+        return x.Top();
+    };
+    const auto a = start(caller, 7, "android:fragment:0");
+    const auto b = start(caller, 7, "android:fragment:1");
+    const auto plain = start(caller, 7, std::nullopt);
+    const auto other_request = start(caller, 8, "android:fragment:0");
+    const auto other_caller = start(a, 7, "android:fragment:0");
+    const auto finishing = [&](VmObjectRef token) {
+        const auto& stack = x.f.context->rom_activities->stack;
+        const auto record = std::ranges::find_if(stack, [token](const auto& r) { return r.token == token; });
+        REQUIRE(record != stack.end());
+        return record->finishing;
+    };
+    const auto finish = [&](std::optional<std::string> who) {
+        x.f.On(x.am, "finishSubActivity", "(Landroid/os/IBinder;Ljava/lang/String;I)V",
+               {V::Ref(caller), who ? V::Ref(x.f.vm.NewStringUtf8(*who)) : null, V::Int(7)});
+    };
+    // A fresh guest String with equal contents must match, rather than requiring object identity.
+    finish("android:fragment:0");
+    CHECK(finishing(a));
+    CHECK_FALSE(finishing(b));
+    CHECK_FALSE(finishing(plain));
+    CHECK_FALSE(finishing(other_request));
+    CHECK_FALSE(finishing(other_caller));
+    finish("");
+    CHECK_FALSE(finishing(plain));
+    finish(std::nullopt);
+    CHECK(finishing(plain));
+    CHECK_FALSE(finishing(b));
+    CHECK_FALSE(finishing(other_request));
+    CHECK_FALSE(finishing(other_caller));
+}
+
+TEST_CASE("Google Play direct sign-in cancels for resultWho without changing the Activity stack") {
+    Fixture x;
+    x.Start();
+    x.Resumed();
+    const auto caller = x.Top();
+    const auto calls = x.trace->calls;
+    const auto intent = x.f.New("Landroid/content/Intent;", "(Ljava/lang/String;)V",
+                                {V::Ref(x.f.vm.NewStringUtf8("com.google.android.gms.auth.GOOGLE_SIGN_IN"))});
+    const auto root = x.f.vm.ProtectReferences(std::array{intent});
+    x.f.On(intent, "setPackage", "(Ljava/lang/String;)Landroid/content/Intent;",
+           {V::Ref(x.f.vm.NewStringUtf8("com.google.android.gms"))});
+    bool as_user = false;
+    SUBCASE("startActivity") {}
+    SUBCASE("startActivityAsUser preserves resultWho") {
+        as_user = true;
+    }
+    const auto start = [&](int request) {
+        std::vector<V> args{V::Ref(x.thread),
+                            V::Ref(x.f.vm.NewStringUtf8(x.f.context->package_name)),
+                            V::Ref(intent),
+                            null,
+                            V::Ref(caller),
+                            V::Ref(x.f.vm.NewStringUtf8("android:fragment:0")),
+                            V::Int(request),
+                            V::Int(0),
+                            null,
+                            null,
+                            null};
+        if (as_user) {
+            args.push_back(V::Int(0));
+            return x.f.OnOutcome(
+                x.am, "startActivityAsUser",
+                "(Landroid/app/IApplicationThread;Ljava/lang/String;Landroid/content/Intent;Ljava/lang/String;"
+                "Landroid/os/IBinder;Ljava/lang/String;IILjava/lang/String;Landroid/os/ParcelFileDescriptor;Landroid/os/Bundle;I)I",
+                std::move(args));
+        }
+        return x.f.OnOutcome(x.am, "startActivity", start_signature, std::move(args));
+    };
+    x.f.context->google_play = false;
+    CHECK(start(40962).exception_class == x.f.linker.ResolveDescriptor("Landroid/content/ActivityNotFoundException;"));
+    CHECK(x.trace->calls == calls);
+    x.f.context->google_play = true;
+    CHECK_FALSE(start(-1).exception.IsValid());
+    CHECK(x.trace->calls == calls);
+    CHECK_FALSE(start(40962).exception.IsValid());
+    CHECK(x.f.context->rom_activities->stack.size() == 1);
+    CHECK(x.Top() == caller);
+    REQUIRE(x.trace->result_whos.size() == 1);
+    CHECK(x.trace->result_whos.back() == std::optional<std::string>{"android:fragment:0"});
+    CHECK(x.trace->result_codes.back() == 0);
+    CHECK(x.trace->result_requests.back() == 40962);
+    CHECK_FALSE(x.trace->result_has_data.back());
+    CHECK(x.trace->calls.back() == "scheduleSendResult");
+    const auto warning = std::string(ogplay::base::kGooglePlayWarningPrefix) + "activity.play_services_sign_in";
+    CHECK(std::ranges::any_of(x.f.ledger.Warnings(),
+                              [&](const auto& hit) { return hit.id == warning && hit.count == 2; }));
+}
+
+TEST_CASE("P3 AMS implicit Activity resolution respects the requested package") {
+    Fixture x;
+    // A matching local filter must never satisfy a request for another package.
+    ogplay::loader::AndroidManifestIntentFilter filter;
+    filter.actions.push_back("probe.LOCAL");
+    filter.categories.push_back("android.intent.category.DEFAULT");
+    x.f.context->activity_components.front().intent_filters.push_back(filter);
+    const auto intent =
+        x.f.New("Landroid/content/Intent;", "(Ljava/lang/String;)V", {V::Ref(x.f.vm.NewStringUtf8("probe.LOCAL"))});
+    const auto root = x.f.vm.ProtectReferences(std::array{intent});
+    for (const auto* package : {"another.package", "com.google.android.gms", "com.android.vending"}) {
+        x.f.On(intent, "setPackage", "(Ljava/lang/String;)Landroid/content/Intent;",
+               {V::Ref(x.f.vm.NewStringUtf8(package))});
+        const auto outcome = x.f.OnOutcome(x.am, "startActivity", start_signature,
+                                           {V::Ref(x.thread), V::Ref(x.f.vm.NewStringUtf8(x.f.context->package_name)),
+                                            V::Ref(intent), null, null, null, V::Int(-1), V::Int(0), null, null, null});
+        CHECK(outcome.exception_class ==
+              x.f.linker.ResolveDescriptor(std::string_view(package) == "another.package"
+                                               ? "Landroid/content/ActivityNotFoundException;"
+                                               : "Ljava/lang/UnsupportedOperationException;"));
+        CHECK(x.f.context->rom_activities->stack.empty());
+    }
+    const auto hits = x.f.ledger.Unimplemented();
+    REQUIRE(hits.size() == 1);
+    CHECK(hits.front().id == "dexvm.activity_resolution");
+    CHECK(hits.front().count == 2);
+    for (const auto* package : {"", x.f.context->package_name.c_str()}) {
+        x.f.On(intent, "setComponent", "(Landroid/content/ComponentName;)Landroid/content/Intent;", {null});
+        x.f.On(intent, "setPackage", "(Ljava/lang/String;)Landroid/content/Intent;",
+               {V::Ref(x.f.vm.NewStringUtf8(package))});
+        const std::array args{V::Ref(intent)};
+        IntrinsicContext call{x.f.vm, VmObjectRef{}, args};
+        CHECK(ResolveAndroidActivity(call, x.f.context, -1).has_value());
+    }
+}
+
+TEST_CASE("P3 AMS ActivityOptions transition animations are degraded while launch succeeds") {
+    Fixture x;
+    const auto options = x.f.New("Landroid/os/Bundle;");
+    const auto root = x.f.vm.ProtectReferences(std::array{options});
+    x.Start(0, -1, std::nullopt, options);
+    REQUIRE(x.f.context->rom_activities->stack.size() == 1);
+    CHECK(x.trace->calls == std::vector<std::string>{"scheduleLaunchActivity"});
+    const auto warning = std::string(ogplay::base::kUiDegradedWarningPrefix) + "Activity start transition animation";
+    CHECK(std::ranges::any_of(x.f.ledger.Warnings(), [&](const auto& hit) { return hit.id == warning; }));
+    CHECK(x.f.ledger.Unimplemented().empty());
+}
+
+TEST_CASE("P3 AMS unsupported Activity start parameters retain distinct errors and ledger hits") {
+    Fixture x;
+    const auto intent = x.f.New("Landroid/content/Intent;");
+    const auto root = x.f.vm.ProtectReferences(std::array{intent});
+    const auto file = x.f.New("Ljava/io/FileDescriptor;");
+    const auto file_root = x.f.vm.ProtectReferences(std::array{file});
+    const auto profile = x.f.New("Landroid/os/ParcelFileDescriptor;", "(Ljava/io/FileDescriptor;)V", {V::Ref(file)});
+    const auto profile_root = x.f.vm.ProtectReferences(std::array{profile});
+    for (const auto& [index, message] : std::array{std::pair{3, "Activity resolvedType is not supported"},
+                                                   std::pair{7, "Activity startFlags are not supported"},
+                                                   std::pair{8, "Activity profileFile is not supported"},
+                                                   std::pair{9, "Activity profileFd is not supported"}}) {
+        std::vector<V> args{V::Ref(x.thread),
+                            V::Ref(x.f.vm.NewStringUtf8(x.f.context->package_name)),
+                            V::Ref(intent),
+                            null,
+                            null,
+                            null,
+                            V::Int(-1),
+                            V::Int(0),
+                            null,
+                            null,
+                            null};
+        args[static_cast<std::size_t>(index)] =
+            index == 7 ? V::Int(1) : V::Ref(index == 9 ? profile : x.f.vm.NewStringUtf8("unsupported"));
+        const auto outcome = x.f.OnOutcome(x.am, "startActivity", start_signature, std::move(args));
+        CHECK(outcome.exception_class == x.f.linker.ResolveDescriptor("Ljava/lang/UnsupportedOperationException;"));
+        CHECK(outcome.exception_message == message);
+    }
+    const auto hits = x.f.ledger.Unimplemented();
+    REQUIRE(hits.size() == 1);
+    CHECK(hits.front().id == "dexvm.activity_result");
+    CHECK(hits.front().count == 4);
+}
+
+TEST_CASE("P3 AMS translucent and floating children keep the paused caller visible and resume it directly") {
+    Fixture x;
+    int child_mode = 4;
+    SUBCASE("Transparent theme") {}
+    SUBCASE("Floating theme") {
+        child_mode = 5;
+    }
+    SUBCASE("Application theme fallback") {
+        child_mode = 0;
+        x.f.context->application_theme = 0x01030010U;
+    }
+    x.Start();
+    const auto caller = x.Top();
+    const auto visible = [&] {
+        return x.f.On(x.am, "willActivityBeVisible", "(Landroid/os/IBinder;)Z", {V::Ref(caller)}).AsInt();
+    };
+    // Keep the start queued until activityResumed, so both queued and live queries are covered.
+    x.Start(child_mode, 7);
+    CHECK(visible() == 1);
+    x.Resumed();
+    x.Paused(caller);
+    const auto child = x.Top();
+    REQUIRE(child != caller);
+    CHECK_FALSE(x.f.context->rom_activities->stack.back().fullscreen);
+    CHECK(x.f.context->rom_activities->stack.front().visible);
+    CHECK(visible() == 1);
+    x.Resumed();
+    x.f.On(x.am, "activityIdle", "(Landroid/os/IBinder;Landroid/content/res/Configuration;Z)V",
+           {V::Ref(child), null, V::Int(0)});
+    REQUIRE(x.trace->stops.size() == 1);
+    CHECK(x.trace->stops.front() == std::pair{caller, true});
+    x.f.On(x.am, "activityStopped",
+           "(Landroid/os/IBinder;Landroid/os/Bundle;Landroid/graphics/Bitmap;Ljava/lang/CharSequence;)V",
+           {V::Ref(caller), null, null, null});
+    x.f.On(x.am, "finishActivity", "(Landroid/os/IBinder;ILandroid/content/Intent;)Z",
+           {V::Ref(child), V::Int(0), null});
+    x.Paused(child);
+    x.trace->calls.clear();
+    x.f.On(x.am, "activityDestroyed", "(Landroid/os/IBinder;)V", {V::Ref(child)});
+    CHECK(x.Top() == caller);
+    CHECK(x.trace->calls == std::vector<std::string>{"scheduleResumeActivity"});
+    CHECK(x.f.context->rom_activities->stack.front().visible);
+    CHECK(std::ranges::none_of(x.trace->stops,
+                               [caller](const auto& stop) { return stop.first == caller && !stop.second; }));
+}
+
+TEST_CASE("P3 AMS translucency conversion uses the original theme and updates covered window visibility") {
+    Fixture x;
+    x.Start();
+    x.Resumed();
+    const auto caller = x.Top();
+    x.Start(4);
+    x.Paused(caller);
+    x.Resumed();
+    const auto child = x.Top();
+    const auto convert = [&](const char* method, VmObjectRef token) {
+        return x.f.On(x.am, method, "(Landroid/os/IBinder;)Z", {V::Ref(token)}).AsInt();
+    };
+    const auto visible = [&] {
+        return x.f.On(x.am, "willActivityBeVisible", "(Landroid/os/IBinder;)Z", {V::Ref(caller)}).AsInt();
+    };
+    x.f.On(x.am, "activityStopped",
+           "(Landroid/os/IBinder;Landroid/os/Bundle;Landroid/graphics/Bitmap;Ljava/lang/CharSequence;)V",
+           {V::Ref(caller), null, null, null});
+    CHECK(convert("convertToTranslucent", child) == 0);
+    CHECK(convert("convertFromTranslucent", child) == 1);
+    CHECK(x.f.context->rom_activities->stack.back().fullscreen);
+    CHECK_FALSE(x.f.context->rom_activities->stack.front().visible);
+    CHECK(visible() == 0);
+    REQUIRE_FALSE(x.trace->window_visibility.empty());
+    // API19 scheduleWindowVisibility(false) stops an Activity previously kept shown.
+    CHECK(x.trace->window_visibility.back() == std::pair{caller, false});
+    CHECK(convert("convertFromTranslucent", child) == 0);
+    CHECK(convert("convertToTranslucent", child) == 1);
+    CHECK_FALSE(x.f.context->rom_activities->stack.back().fullscreen);
+    CHECK(x.f.context->rom_activities->stack.front().visible);
+    CHECK(visible() == 1);
+    CHECK(x.trace->window_visibility.back() == std::pair{caller, true});
+    CHECK(convert("convertToTranslucent", child) == 0);
+    // Ordinary opaque and floating themes are ineligible for API19 conversion.
+    CHECK(convert("convertToTranslucent", caller) == 0);
+    x.Start(5);
+    x.Paused(child);
+    x.Resumed();
+    CHECK(convert("convertFromTranslucent", x.Top()) == 0);
+    CHECK(convert("convertFromTranslucent", VmObjectRef{}) == 0);
+}
+
+TEST_CASE("P3 AMS suspend and host shutdown hide every Activity beneath a translucent child") {
+    Fixture x;
+    x.Start();
+    x.Resumed();
+    const auto caller = x.Top();
+    x.Start(4);
+    x.Paused(caller);
+    x.Resumed();
+    const auto child = x.Top();
+    CHECK(x.f.context->rom_activities->stack.front().visible);
+    bool shutdown = false;
+    SUBCASE("Suspend then resume") {}
+    SUBCASE("Host shutdown") {
+        shutdown = true;
+    }
+    if (shutdown) {
+        QueueAndroidActivityRequest(*x.f.context, {DexVmAndroidContext::HostActivityRequest::Kind::shutdown, {}, {}});
+        PumpAndroidHostRequests(x.f.vm, x.f.context);
+    } else {
+        RequestRomActivitySuspend(x.f.vm, x.f.context, true);
+    }
+    for (const auto& r : x.f.context->rom_activities->stack)
+        CHECK_FALSE(r.visible);
+    CHECK(x.trace->window_visibility.back() == std::pair{caller, false});
+    CHECK(x.f.On(x.am, "willActivityBeVisible", "(Landroid/os/IBinder;)Z", {V::Ref(caller)}).AsInt() == 0);
+    x.Paused(child);
+    CHECK(x.trace->stops.back() == std::pair{child, false});
+    if (!shutdown) {
+        RequestRomActivitySuspend(x.f.vm, x.f.context, false);
+        for (const auto& r : x.f.context->rom_activities->stack)
+            CHECK(r.visible);
+        CHECK(x.trace->calls.back() == "scheduleResumeActivity");
+        CHECK(x.trace->window_visibility.back() == std::pair{caller, true});
+    }
 }

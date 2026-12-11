@@ -546,6 +546,7 @@ struct DexVmAndroidContext final {
     struct ActivityCommand final {
         dexvm::VmObjectRef owner{}, intent{};
         std::string descriptor, component;
+        std::optional<std::string> result_who;
         std::int32_t request_code{-1};
         std::uint32_t launch_mode{};
         bool package_affinity{true};

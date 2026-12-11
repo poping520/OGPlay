@@ -3,7 +3,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <deque>
 #include <memory>
 #include <optional>
 #include <span>
@@ -128,15 +127,6 @@ public:
         bool closed{};
     };
 
-    struct DecoderState final {
-        std::string encoding;
-        std::vector<std::byte> encoded;
-        std::deque<char16_t> pending;
-        bool ended{};
-    };
-
-    DecoderState& Decoder(VmObjectRef owner) { return decoders_[owner.Value()]; }
-
     struct OpenFileDescription final {
         std::string path;
         std::int32_t handle{-1};
@@ -247,7 +237,6 @@ private:
     };
 
     IoFileSystem* file_system_{};
-    std::unordered_map<std::uint32_t, DecoderState> decoders_;
     std::unordered_map<std::uint32_t, InputHandle> inputs_;
     std::unordered_map<std::uint32_t, OutputHandle> outputs_;
     std::unordered_map<std::uint32_t, FileStreamHandle> file_streams_;

@@ -414,6 +414,87 @@ TEST_CASE("DVM-104 standard charset names encode decode and incremental reader a
 
             f.RequireOk(f.Virtual(reader, "close", "()V"));
         }
+        // Fixed Shift_JIS bytes exercise both fullwidth and halfwidth katakana independently of encoding.
+        const std::u16string sjis_text = u"日本語カナｶﾅ";
+        const std::array sjis_bytes{std::byte{0x93}, std::byte{0xfa}, std::byte{0x96}, std::byte{0x7b},
+                                    std::byte{0x8c}, std::byte{0xea}, std::byte{0x83}, std::byte{0x4a},
+                                    std::byte{0x83}, std::byte{0x69}, std::byte{0xb6}, std::byte{0xc5}};
+        const auto sjis =
+            f.Static("Ljava/nio/charset/Charset;", "forName", "(Ljava/lang/String;)Ljava/nio/charset/Charset;",
+                     {VmValue::Ref(f.vm.NewStringUtf8("SJIS"))});
+        f.RequireOk(sjis);
+        const auto sjis_root = f.vm.ProtectReferences(std::array{sjis.value.ref});
+        for (const bool explicit_codec : {false, true}) {
+            CAPTURE(explicit_codec);
+            const auto encoded =
+                f.model.NewPrimitiveArray(f.linker.ResolveDescriptor("[B"), JniPrimitiveKind::byte, sjis_bytes.size());
+            f.model.WriteByteRegion(encoded, 0, sjis_bytes);
+            const auto source = f.vm.NewIntrinsicInstance("Ljava/io/ByteArrayInputStream;");
+            f.Construct(source, "Ljava/io/ByteArrayInputStream;", "([B)V", {VmValue::Ref(encoded)});
+            const auto reader = f.vm.NewIntrinsicInstance("Ljava/io/InputStreamReader;");
+            const auto decoder = f.Virtual(sjis.value.ref, "newDecoder", "()Ljava/nio/charset/CharsetDecoder;");
+            f.RequireOk(decoder);
+            f.Construct(
+                reader, "Ljava/io/InputStreamReader;",
+                explicit_codec ? "(Ljava/io/InputStream;Ljava/nio/charset/CharsetDecoder;)V"
+                               : "(Ljava/io/InputStream;Ljava/lang/String;)V",
+                {VmValue::Ref(source), VmValue::Ref(explicit_codec ? decoder.value.ref : f.vm.NewStringUtf8("SJIS"))});
+            const auto reader_root = f.vm.ProtectReferences(std::array{reader});
+            const auto encoding = f.Virtual(reader, "getEncoding", "()Ljava/lang/String;");
+            f.RequireOk(encoding);
+            CHECK(f.vm.StringUtf8(encoding.value.ref) == "Shift_JIS");
+            std::u16string result;
+            for (std::size_t i = 0; i <= sjis_text.size(); ++i) {
+                const auto unit = f.Virtual(reader, "read", "()I");
+                f.RequireOk(unit);
+                if (unit.value.AsInt() < 0) break;
+                result.push_back(static_cast<char16_t>(unit.value.AsInt()));
+            }
+            CHECK(result == sjis_text);
+            f.RequireOk(f.Virtual(reader, "close", "()V"));
+
+            const auto target = f.vm.NewIntrinsicInstance("Ljava/io/ByteArrayOutputStream;");
+            f.Construct(target, "Ljava/io/ByteArrayOutputStream;", "()V");
+            const auto writer = f.vm.NewIntrinsicInstance("Ljava/io/OutputStreamWriter;");
+            const auto encoder = f.Virtual(sjis.value.ref, "newEncoder", "()Ljava/nio/charset/CharsetEncoder;");
+            f.RequireOk(encoder);
+            f.Construct(
+                writer, "Ljava/io/OutputStreamWriter;",
+                explicit_codec ? "(Ljava/io/OutputStream;Ljava/nio/charset/CharsetEncoder;)V"
+                               : "(Ljava/io/OutputStream;Ljava/lang/String;)V",
+                {VmValue::Ref(target), VmValue::Ref(explicit_codec ? encoder.value.ref : f.vm.NewStringUtf8("SJIS"))});
+            const auto writer_root = f.vm.ProtectReferences(std::array{writer});
+            f.RequireOk(
+                f.Virtual(writer, "write", "(Ljava/lang/String;)V", {VmValue::Ref(f.model.NewString(sjis_text))}));
+            f.RequireOk(f.Virtual(writer, "flush", "()V"));
+            const auto output = f.Virtual(target, "toByteArray", "()[B");
+            f.RequireOk(output);
+            const auto actual = f.model.ReadByteRegion(output.value.ref, 0, f.model.ArrayLength(output.value.ref));
+            CHECK(actual == std::vector<std::byte>(sjis_bytes.begin(), sjis_bytes.end()));
+            f.RequireOk(f.Virtual(writer, "close", "()V"));
+        }
+        const auto target = f.vm.NewIntrinsicInstance("Ljava/io/ByteArrayOutputStream;");
+        f.Construct(target, "Ljava/io/ByteArrayOutputStream;", "()V");
+        const auto writer = f.vm.NewIntrinsicInstance("Ljava/io/OutputStreamWriter;");
+        f.Construct(writer, "Ljava/io/OutputStreamWriter;", "(Ljava/io/OutputStream;Ljava/lang/String;)V",
+                    {VmValue::Ref(target), VmValue::Ref(f.vm.NewStringUtf8("UTF-16"))});
+        const auto writer_root = f.vm.ProtectReferences(std::array{writer});
+        // The first write ends with a high surrogate; the second starts with its low surrogate.
+        const std::u16string split_text = u"A😀B";
+        for (const auto part :
+             {std::u16string_view(split_text).substr(0, 2), std::u16string_view(split_text).substr(2)})
+            f.RequireOk(f.Virtual(writer, "write", "(Ljava/lang/String;)V", {VmValue::Ref(f.model.NewString(part))}));
+        f.RequireOk(f.Virtual(writer, "flush", "()V"));
+        const auto output = f.Virtual(target, "toByteArray", "()[B");
+        f.RequireOk(output);
+        const auto actual = f.model.ReadByteRegion(output.value.ref, 0, f.model.ArrayLength(output.value.ref));
+        // API19 on little-endian ARM writes ICU's platform-endian UTF-16 (OldCharset_MultiByte_UTF_16_Android):
+        // one LE BOM and the intact pair.
+        const std::vector<std::byte> little_endian{std::byte{0xff}, std::byte{0xfe}, std::byte{0x41}, std::byte{0x00},
+                                                   std::byte{0x3d}, std::byte{0xd8}, std::byte{0x00}, std::byte{0xde},
+                                                   std::byte{0x42}, std::byte{0x00}};
+        CHECK(actual == little_endian);
+        f.RequireOk(f.Virtual(writer, "close", "()V"));
         const auto malformed = f.model.NewString(std::u16string(1, static_cast<char16_t>(0xd800)));
         for (const auto* name : {"UTF-8", "UTF-16BE", "UTF-16LE", "US-ASCII"}) {
             const auto bytes =

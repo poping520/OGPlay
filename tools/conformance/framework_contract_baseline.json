@@ -109,8 +109,6 @@
     "Ldalvik/system/BaseDexClassLoader;",
     "Ldalvik/system/PathClassLoader;",
     "Ljava/io/EOFException;",
-    "Ljava/io/InputStreamReader;",
-    "Ljava/io/OutputStreamWriter;",
     "Ljava/io/UnsupportedEncodingException;",
     "Ljava/lang/Boolean;",
     "Ljava/lang/BootClassLoader;",

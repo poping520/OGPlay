@@ -49,6 +49,17 @@ IntrinsicClassDecl Declare_java_nio_FileChannelImpl_Overrides() {
     return std::move(b).Build();
 }
 
+// API19 Charsets natives replace unencodable single-byte code units and malformed UTF-16 with '?'.
+std::vector<std::byte> EncodeCharset(std::u16string_view text, std::string_view charset) {
+    if (charset == "UTF-8") return detail::Utf8Encode(text);
+    const auto max_unit = charset == "US-ASCII" ? 0x7fU : 0xffU;
+    std::vector<std::byte> result;
+    result.reserve(text.size());
+    for (const auto unit : text)
+        result.push_back(static_cast<std::byte>(unit <= max_unit ? unit : '?'));
+    return result;
+}
+
 IntrinsicClassDecl Declare_java_nio_charset_Charsets_Natives() {
     auto builder = IntrinsicClassBuilder::Class("Ljava/nio/charset/Charsets;");
     builder.MergesBootClass();
@@ -104,96 +115,6 @@ IntrinsicClassDecl Declare_java_nio_charset_Charsets_Natives() {
     return std::move(builder).Build();
 }
 
-}  // namespace
-
-std::string CanonicalCharset(std::string name) {
-    const auto original = name;
-    if (name.empty()) throw VmJavaThrow{"Ljava/nio/charset/IllegalCharsetNameException;", name};
-    for (std::size_t i = 0; i < name.size(); ++i) {
-        auto& c = name[i];
-        const bool alnum = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
-        if (!alnum && (i == 0 || (c != '-' && c != '+' && c != ':' && c != '_' && c != '.')))
-            throw VmJavaThrow{"Ljava/nio/charset/IllegalCharsetNameException;", original};
-        if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
-    }
-    if (name == "UTF8" || name == "UTF-8") return "UTF-8";
-    if (name == "UTF16" || name == "UTF-16") return "UTF-16";
-    if (name == "UTF16BE" || name == "UTF-16BE") return "UTF-16BE";
-    if (name == "UTF16LE" || name == "UTF-16LE") return "UTF-16LE";
-    if (name == "ASCII" || name == "US-ASCII" || name == "ISO646-US") return "US-ASCII";
-    if (name == "ISO-8859-1" || name == "ISO_8859-1" || name == "ISO8859_1" || name == "LATIN1") return "ISO-8859-1";
-    throw VmJavaThrow{"Ljava/nio/charset/UnsupportedCharsetException;", original};
-}
-
-std::string CharsetName(Interpreter& vm, VmObjectRef charset) {
-    return CanonicalCharset(vm.StringUtf8(detail::InvokeGuest(vm, charset, "name", "()Ljava/lang/String;").ref));
-}
-
-std::u16string DecodeCharset(std::span<const std::byte> bytes, const std::string& charset) {
-    if (charset == "UTF-8") return detail::Utf8DecodeReplace(bytes);
-    std::u16string result;
-    if (charset == "US-ASCII" || charset == "ISO-8859-1") {
-        result.reserve(bytes.size());
-        for (const auto byte : bytes) {
-            const auto value = static_cast<std::uint8_t>(byte);
-            result.push_back(charset == "US-ASCII" && value > 0x7fU ? u'\ufffd' : static_cast<char16_t>(value));
-        }
-        return result;
-    }
-    bool big = charset != "UTF-16LE";
-    std::size_t offset{};
-    if (charset == "UTF-16" && bytes.size() >= 2U) {
-        const auto first = static_cast<std::uint8_t>(bytes[0]);
-        const auto second = static_cast<std::uint8_t>(bytes[1]);
-        if (first == 0xffU && second == 0xfeU) {
-            big = false;
-            offset = 2;
-        } else if (first == 0xfeU && second == 0xffU) {
-            big = true;
-            offset = 2;
-        }
-    }
-    for (; offset + 1U < bytes.size(); offset += 2U) {
-        const auto a = static_cast<std::uint8_t>(bytes[offset]);
-        const auto b = static_cast<std::uint8_t>(bytes[offset + 1U]);
-        result.push_back(static_cast<char16_t>(big ? (a << 8U) | b : (b << 8U) | a));
-    }
-    if (offset != bytes.size()) result.push_back(u'\ufffd');
-    return result;
-}
-
-std::vector<std::byte> EncodeCharset(std::u16string_view text, const std::string& charset) {
-    if (charset == "UTF-8") return detail::Utf8Encode(text);
-    std::vector<std::byte> result;
-    if (charset == "US-ASCII" || charset == "ISO-8859-1") {
-        result.reserve(text.size());
-        for (const auto unit : text)
-            result.push_back(static_cast<std::byte>(unit <= (charset == "US-ASCII" ? 0x7fU : 0xffU) ? unit : '?'));
-        return result;
-    }
-    const bool big = charset != "UTF-16LE";
-    if (charset == "UTF-16") {
-        result.push_back(std::byte{0xfe});
-        result.push_back(std::byte{0xff});
-    }
-    result.reserve(result.size() + text.size() * 2U);
-    for (std::size_t i = 0; i < text.size(); ++i) {
-        auto unit = text[i];
-        const bool pair = unit >= 0xd800U && unit <= 0xdbffU && i + 1U < text.size() && text[i + 1U] >= 0xdc00U &&
-                          text[i + 1U] <= 0xdfffU;
-        if (unit >= 0xd800U && unit <= 0xdfffU && !pair) unit = u'\ufffd';
-        result.push_back(static_cast<std::byte>(big ? unit >> 8U : unit & 0xffU));
-        result.push_back(static_cast<std::byte>(big ? unit & 0xffU : unit >> 8U));
-        if (pair) {
-            unit = text[++i];
-            result.push_back(static_cast<std::byte>(big ? unit >> 8U : unit & 0xffU));
-            result.push_back(static_cast<std::byte>(big ? unit & 0xffU : unit >> 8U));
-        }
-    }
-    return result;
-}
-
-namespace {
 std::uint64_t MemorySwap(std::uint64_t value, unsigned width) {
     std::uint64_t result{};
     for (unsigned i = 0; i < width; ++i) {

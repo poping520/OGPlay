@@ -7,11 +7,12 @@ struct RomActivityState {
     struct Record {
         dexvm::VmObjectRef token{}, intent{}, info{}, component{}, caller{}, result_data{}, configuration{};
         std::string descriptor, component_name;
+        std::optional<std::string> result_who;
         int task{1}, request{-1}, result{}, orientation{-1};
         unsigned mode{};
         bool resumed{}, paused{}, stopped{}, idle{}, finishing{}, destroying{};
         bool launching{true}, pausing{};
-        bool visible{true}, immersive{};
+        bool visible{true}, fullscreen{true}, immersive{};
         bool stopping{};
         bool suspend_stop_required{};
     };

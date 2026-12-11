@@ -1572,14 +1572,14 @@ public:
         };
         options.zlib.open = [owner, zlib_io](std::string_view path, std::uint32_t flags, std::uint32_t mode) {
             return zlib_io([&] {
-                const auto fd = owner->filesystem_->Open(path, {.read = (flags & 3U) != 1U,
-                                                                .write = (flags & 3U) != 0,
-                                                                .create = (flags & 0100U) != 0,
-                                                                .truncate = (flags & 01000U) != 0,
-                                                                .append = (flags & 02000U) != 0,
-                                                                .exclusive = (flags & 0200U) != 0});
-                static_cast<void>(mode);  // gz opens use the guest open default 0666, subject to its VFS policy.
-                owner->filesystem_->SetCloseOnExec(fd, (flags & 02000000U) != 0);
+                const auto decoded = DecodeArmLinuxOpenFlags(flags);
+                if (!decoded.unimplemented_id.empty()) {
+                    owner->ledger_.RecordUnimplemented(std::string(decoded.unimplemented_id), 0);
+                    throw VfsError(22, "unsupported open description mode");
+                }
+                const auto fd = owner->filesystem_->Open(path, decoded.options);
+                static_cast<void>(mode);  // gz opens retain the default VFS creation policy.
+                owner->filesystem_->SetCloseOnExec(fd, decoded.close_on_exec);
                 return fd;
             });
         };

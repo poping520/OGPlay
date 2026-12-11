@@ -28,7 +28,6 @@ namespace {
 
 constexpr std::int32_t kEfault = 14;
 constexpr std::int32_t kEinval = 22;
-constexpr std::int32_t kEnotsup = 95;
 constexpr std::int32_t kEacces = 13;
 constexpr std::int32_t kEnoent = 2;
 constexpr std::int32_t kErange = 34;
@@ -131,11 +130,8 @@ void BindAndroidFileMetadataSyscalls(A32SyscallDispatcher& dispatcher, VirtualFi
 
     // AT_FDCWD shares the same process cwd as ordinary file operations.
     // Arbitrary directory-fd relative lookup remains explicitly unsupported.
-    const auto absolute_at = [read_path](const std::uint32_t directory_fd, const std::uint32_t raw_path) {
-        auto path = read_path(raw_path);
-        if ((path.empty() || path.front() != '/') && directory_fd != kAtFdCwd)
-            throw VfsError(kEnotsup, "directory-relative *at() paths are not implemented");
-        return path;
+    const auto absolute_at = [&address_space](const std::uint32_t directory_fd, const std::uint32_t raw_path) {
+        return syscall_detail::ReadGuestPathAt(address_space, directory_fd, raw_path);
     };
 
     dispatcher.Implement(60, [&vfs](const A32SyscallFrame& frame) {

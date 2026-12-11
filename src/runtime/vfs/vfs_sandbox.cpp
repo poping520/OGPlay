@@ -1010,7 +1010,7 @@ void VirtualFileSystem::Impl::RenameDirectoryLocked(const std::string& source, c
             const auto& file = it->second;
             if (!file->writable || file->generated || file->character_device)
                 throw VfsError(kEacces, "VFS directory contains a read-only or provider node");
-            RejectMappedMutationLocked(*file);
+            RejectPinnedMutationLocked(*file);
             result.files.emplace(it->first, std::pair{file, file->generation});
             const auto slash = it->first.rfind('/');
             add_directories(it->first.substr(0, slash), file->spelling.substr(0, slash));
@@ -1023,7 +1023,13 @@ void VirtualFileSystem::Impl::RenameDirectoryLocked(const std::string& source, c
         auto tree = snapshot();
         // Backing IO never holds the namespace lock; take only one node lock at a time.
         const bool persist = sandbox_ != nullptr;
+        std::vector<std::shared_ptr<const std::function<void()>>> mapped;
+        for (const auto& [path, item] : tree.files) {
+            static_cast<void>(path);
+            CollectMappedWritesLocked(*item.first, mapped);
+        }
         lock.unlock();
+        WriteBackMappings(mapped);
         if (persist) {
             for (const auto& [path, item] : tree.files) {
                 static_cast<void>(path);
@@ -1207,11 +1213,11 @@ void VirtualFileSystem::Impl::Rename(const std::string_view from, const std::str
     auto file = found->second;
     auto spelling = NewPathSpellingLocked(target, to);
     RequireHostNameLocked(target, spelling);
-    RejectMappedMutationLocked(*file);
-    if (target_file != files_.end()) RejectMappedMutationLocked(*target_file->second);
+    RejectPinnedMutationLocked(*file);
+    if (target_file != files_.end()) RejectPinnedMutationLocked(*target_file->second);
     const bool needs_materialization = sandbox_ != nullptr && file->dirty && !file->overlay_path.empty();
     lock.unlock();
-    std::scoped_lock file_lock(*file->mutex);
+    auto mutation = BeginMappingMutation(*file);
     if (needs_materialization) Materialize(*file);
     lock.lock();
     found = files_.find(source);
@@ -1231,9 +1237,9 @@ void VirtualFileSystem::Impl::Rename(const std::string_view from, const std::str
         current_target != files_.end() &&
         (current_target->second->generated || current_target->second->character_device))
         throw VfsError(kEacces, "VFS provider node cannot be replaced");
-    RejectMappedMutationLocked(*file);
+    RejectPinnedMutationLocked(*file);
     if (const auto replaced = files_.find(target); replaced != files_.end())
-        RejectMappedMutationLocked(*replaced->second);
+        RejectPinnedMutationLocked(*replaced->second);
     const auto source_spelling = file->spelling;
     MoveFileNodeLocked(source, target, file, std::move(spelling));
     InotifyMoveLocked(source, target, file->inode, false, source_spelling, file->spelling);
@@ -1247,7 +1253,6 @@ void VirtualFileSystem::Impl::Truncate(const std::int32_t descriptor, const std:
         std::scoped_lock lock(mutex_);
         open = FindDescriptor(descriptor);
     }
-    std::scoped_lock operation(open->mutex);
     if (open->directory) {
         throw VfsError(kEisdir, "VFS descriptor is a directory");
     }
@@ -1286,27 +1291,40 @@ void VirtualFileSystem::Impl::TruncateFileNode(const std::shared_ptr<File>& file
     }
     // Growing has to see the backing bytes first, or the tail would be
     // zeroes over content that was never read.
-    std::scoped_lock file_lock(*file->mutex);
+    auto mutation = BeginMappingMutation(*file);
+    auto& file_lock = mutation.node_lock;
+    const auto old_size = file->size;
     {
         std::scoped_lock lock(mutex_);
-        RejectMappedMutationLocked(*file);
+        RejectPinnedMutationLocked(*file);
     }
     Materialize(*file);
-    std::scoped_lock lock(mutex_);
-    RejectMappedMutationLocked(*file);
+    std::unique_lock lock(mutex_);
+    RejectPinnedMutationLocked(*file);
     RequireSandboxQuotaLocked(*file, size);
     file->contents.resize(static_cast<std::size_t>(size));
     ++file->generation;
     SetNodeSizeDirtyLocked(*file, size, file->dirty || !file->overlay_path.empty());
     InotifyFileLocked(*file, 0x2);
+    lock.unlock();
+    file_lock.unlock();
+    mutation.Changed(file->node_id, std::min(old_size, size), old_size > size ? old_size - size : size - old_size,
+                     size);
 }
 
 void VirtualFileSystem::Impl::Flush(const std::int32_t descriptor) {
     std::shared_ptr<OpenFile> open;
-    std::vector<std::shared_ptr<const std::function<void()>>> mapped;
     {
         std::scoped_lock lock(mutex_);
         open = FindDescriptor(descriptor);
+    }
+    FlushOpen(open);
+}
+
+void VirtualFileSystem::Impl::FlushOpen(const std::shared_ptr<OpenFile>& open) {
+    std::vector<std::shared_ptr<const std::function<void()>>> mapped;
+    {
+        std::scoped_lock lock(mutex_);
         if (open->file) CollectMappedWritesLocked(*open->file, mapped);
     }
     WriteBackMappings(mapped);

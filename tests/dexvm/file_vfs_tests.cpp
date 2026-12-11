@@ -106,6 +106,50 @@ TEST_CASE("ROM FileChannel maps an unaligned read-only VFS slice in the native m
     f.CallOn(input, "close", "()V");
 }
 
+TEST_CASE("ROM FileChannel maps READ_ONLY from RandomAccessFile rw and sees channel writes immediately") {
+    for (const auto backend : ogplay::test::InterpreterBackends()) {
+        FileVm f(nullptr, true, {.backend = backend});
+        f.vfs.PutFile("/mapped-rw", std::vector<std::byte>(8192, std::byte{0x12}), true);
+        const auto file = f.interpreter.NewIntrinsicInstance("Ljava/io/RandomAccessFile;");
+        const auto file_root = f.interpreter.ProtectReferences(std::array{file});
+        f.CallOn(
+            file, "<init>", "(Ljava/lang/String;Ljava/lang/String;)V",
+            {VmValue::Ref(f.interpreter.NewStringUtf8("/mapped-rw")), VmValue::Ref(f.interpreter.NewStringUtf8("rw"))});
+        const auto channel = f.CallOn(file, "getChannel", "()Ljava/nio/channels/FileChannel;").ref;
+        const auto channel_root = f.interpreter.ProtectReferences(std::array{channel});
+        for (const auto mode : {"READ_ONLY", "READ_WRITE"}) {
+            const auto map_mode = VmObjectRef{static_cast<std::uint32_t>(f.StaticField(
+                "Ljava/nio/channels/FileChannel$MapMode;", mode, "Ljava/nio/channels/FileChannel$MapMode;"))};
+            const auto mapped =
+                f.CallOn(channel, "map", "(Ljava/nio/channels/FileChannel$MapMode;JJ)Ljava/nio/MappedByteBuffer;",
+                         {VmValue::Ref(map_mode), VmValue::Long(0), VmValue::Long(8192)})
+                    .ref;
+            const auto mapped_root = f.interpreter.ProtectReferences(std::array{mapped});
+            const auto type = f.linker.ResolveDescriptor("Ljava/nio/ByteBuffer;");
+            const auto allocate = f.linker.FindDirectMethod(type, "allocateDirect", "(I)Ljava/nio/ByteBuffer;");
+            REQUIRE(allocate);
+            const auto created = f.interpreter.Call(*allocate, std::array{VmValue::Int(1)});
+            REQUIRE_FALSE(created.exception.IsValid());
+            const auto buffer = created.value.ref;
+            const auto buffer_root = f.interpreter.ProtectReferences(std::array{buffer});
+            f.CallOn(buffer, "put", "(IB)Ljava/nio/ByteBuffer;", {VmValue::Int(0), VmValue::Int(0x56)});
+            CHECK(f.CallOn(channel, "write", "(Ljava/nio/ByteBuffer;J)I", {VmValue::Ref(buffer), VmValue::Long(3)})
+                      .AsInt() == 1);
+            CHECK(f.CallOn(mapped, "get", "(I)B", {VmValue::Int(3)}).AsInt() == 0x56);
+            if (std::string_view{mode} == "READ_WRITE") {
+                f.CallOn(mapped, "put", "(IB)Ljava/nio/ByteBuffer;", {VmValue::Int(4), VmValue::Int(0x67)});
+                f.CallOn(buffer, "position", "(I)Ljava/nio/Buffer;", {VmValue::Int(0)});
+                CHECK(f.CallOn(channel, "write", "(Ljava/nio/ByteBuffer;J)I", {VmValue::Ref(buffer), VmValue::Long(5)})
+                          .AsInt() == 1);
+                CHECK(f.CallOn(mapped, "get", "(I)B", {VmValue::Int(4)}).AsInt() == 0x67);
+                f.CallOn(mapped, "force", "()Ljava/nio/MappedByteBuffer;");
+            }
+            f.CallOn(mapped, "free", "()V");
+        }
+        f.CallOn(file, "close", "()V");
+    }
+}
+
 namespace {
 
 std::vector<IntrinsicClassDecl> FileFilterTestIntrinsics() {
@@ -928,5 +972,94 @@ TEST_CASE("ROM Posix umask shares syscall state and masks Java creation modes") 
                   {VmValue::Ref(vm.interpreter.NewStringUtf8(path)), VmValue::Int(0666)});
         CHECK((vm.vfs.Stat(path).Mode() & 0777) == 0666);
         vm.CallOn(posix, "close", "(Ljava/io/FileDescriptor;)V", {VmValue::Ref(fd)});
+    }
+}
+
+TEST_CASE("ROM Posix open shares ARM Linux flags errno and synchronous persistence with native open") {
+    for (const auto backend : ogplay::test::InterpreterBackends()) {
+        const TemporaryRoot root("posix-open-flags");
+        auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
+        FileVm vm(store.get(), true, {.backend = backend});
+        auto dispatcher = CreateAndroidArmSyscallDispatcher(vm.ledger);
+        ogplay::memory::AddressSpace memory;
+        memory.Map({ogplay::memory::GuestAddress{0x20000}, memory.PageSize()},
+                   ogplay::memory::PageProtection::read | ogplay::memory::PageProtection::write);
+        BindAndroidFileSyscalls(dispatcher, vm.vfs, memory);
+        const auto posix = vm.interpreter.NewIntrinsicInstance("Llibcore/io/Posix;");
+        const auto buffer = vm.model.NewPrimitiveArray(vm.linker.ResolveDescriptor("[B"), JniPrimitiveKind::byte, 3);
+        const auto roots = vm.interpreter.ProtectReferences(std::array{posix, buffer});
+        const std::array data{std::byte{'s'}, std::byte{'y'}, std::byte{'n'}};
+        vm.model.WriteByteRegion(buffer, 0, data);
+        const auto native_open = [&](const std::string& path, std::uint32_t flags) {
+            memory.Write(ogplay::memory::GuestAddress{0x20000},
+                         std::as_bytes(std::span(path.c_str(), path.size() + 1)));
+            A32SyscallFrame frame;
+            frame.number = 5;
+            frame.arguments = {0x20000, flags, 0666};
+            return dispatcher.Dispatch(frame);
+        };
+        const auto java_open = [&](const std::string& path, std::uint32_t flags) {
+            return vm
+                .CallOn(posix, "open", "(Ljava/lang/String;II)Ljava/io/FileDescriptor;",
+                        {VmValue::Ref(vm.interpreter.NewStringUtf8(path)), VmValue::Int(static_cast<int>(flags)),
+                         VmValue::Int(0666)})
+                .ref;
+        };
+        const auto check_errno = [&](const std::string& path, std::uint32_t flags, std::uint32_t expected) {
+            CHECK(native_open(path, flags) == -static_cast<std::int32_t>(expected));
+            const auto result = vm.CallOnOutcome(posix, "open", "(Ljava/lang/String;II)Ljava/io/FileDescriptor;",
+                                                 {VmValue::Ref(vm.interpreter.NewStringUtf8(path)),
+                                                  VmValue::Int(static_cast<int>(flags)), VmValue::Int(0666)});
+            REQUIRE(result.exception.IsValid());
+            CHECK(vm.linker.Class(result.exception_class).descriptor == "Llibcore/io/ErrnoException;");
+            const auto field = vm.linker.FindFieldRecursive(result.exception_class, "errno", "I");
+            REQUIRE(field);
+            CHECK(vm.model.InstanceSlots(result.exception)[vm.linker.Field(*field).slot].bits == expected);
+        };
+        for (const auto flags : {0x21042U, 0x101042U, 0x100042U, 0x820042U, 0x53442U, 0xa8842U}) {
+            CAPTURE(flags);
+            const auto path = "/sdcard/flags-" + std::to_string(flags);
+            const auto fd = java_open(path, flags);
+            const auto fd_root = vm.interpreter.ProtectReferences(std::array{fd});
+            const auto native = native_open(path, flags);
+            REQUIRE(native >= 3);
+            const auto java_flags =
+                vm.CallOn(posix, "fcntlVoid", "(Ljava/io/FileDescriptor;I)I", {VmValue::Ref(fd), VmValue::Int(3)})
+                    .AsInt();
+            CHECK(java_flags == ArmLinuxOpenStatusFlags(vm.vfs.DescriptorStatus(native)));
+            const auto raw_fd = vm.CallOn(fd, "getInt$", "()I").AsInt();
+            CHECK(vm.vfs.CloseOnExec(raw_fd) == ((flags & 0x80000) != 0));
+            CHECK(vm.vfs.CloseOnExec(native) == ((flags & 0x80000) != 0));
+            CHECK(vm.CallOn(posix, "writeBytes", "(Ljava/io/FileDescriptor;Ljava/lang/Object;II)I",
+                            {VmValue::Ref(fd), VmValue::Ref(buffer), VmValue::Int(0), VmValue::Int(3)})
+                      .AsInt() == 3);
+            if ((flags & 0x101000) != 0) {
+                std::ifstream input(store->HostPath(path), std::ios::binary);
+                const std::string text{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+                CHECK(text == "syn");
+            }
+            vm.CallOn(posix, "close", "(Ljava/io/FileDescriptor;)V", {VmValue::Ref(fd)});
+            vm.vfs.Close(native);
+        }
+        CHECK(vm.ledger.Unimplemented().empty());
+        const auto exclusive = java_open("/sdcard/exclusive", 0xc2);
+        const auto exclusive_root = vm.interpreter.ProtectReferences(std::array{exclusive});
+        check_errno("/sdcard/exclusive", 0xc2, 17);
+        const auto no_create = java_open("/sdcard/exclusive", 0x82);
+        const auto no_create_root = vm.interpreter.ProtectReferences(std::array{no_create});
+        vm.CallOn(posix, "close", "(Ljava/io/FileDescriptor;)V", {VmValue::Ref(no_create)});
+        vm.CallOn(posix, "close", "(Ljava/io/FileDescriptor;)V", {VmValue::Ref(exclusive)});
+        vm.vfs.CreateDirectory("/sdcard/directory");
+        const auto directory = java_open("/sdcard/directory", 0x2c800);
+        const auto directory_root = vm.interpreter.ProtectReferences(std::array{directory});
+        CHECK(vm.CallOn(posix, "fcntlVoid", "(Ljava/io/FileDescriptor;I)I", {VmValue::Ref(directory), VmValue::Int(3)})
+                  .AsInt() == 0x2c800);
+        vm.CallOn(posix, "close", "(Ljava/io/FileDescriptor;)V", {VmValue::Ref(directory)});
+        check_errno("/sdcard/exclusive", 0x200003, 22);
+        check_errno("/sdcard/exclusive", 3, 22);
+        const auto hits = vm.ledger.Unimplemented();
+        REQUIRE(hits.size() == 2);
+        CHECK(std::ranges::any_of(hits, [](const auto& hit) { return hit.id == "syscall.open.path"; }));
+        CHECK(std::ranges::any_of(hits, [](const auto& hit) { return hit.id == "syscall.open.accmode3"; }));
     }
 }

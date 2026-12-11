@@ -152,7 +152,7 @@ TEST_CASE("OBB manager shares read-only VFS state statuses and force-unlinked re
     CHECK(manager.Unmount("raw", false) == 22);
     lease.reset();
     const auto mapped_fd = vfs.Open(path, {.read = true});
-    auto mapping = vfs.CaptureMappingSource(mapped_fd, [] {});
+    auto mapping = vfs.CaptureMappingSource(mapped_fd);
     vfs.Close(mapped_fd);
     CHECK(manager.Unmount("raw", false) == 22);
     mapping.lease.reset();

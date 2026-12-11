@@ -416,8 +416,7 @@ TEST_CASE("DexVM IO adapter preserves VFS errno on descriptor failures") {
         }
     };
     try {
-        static_cast<void>(adapter.OpenHandle(
-            "/missing", true, false, false, false));
+        static_cast<void>(adapter.OpenHandle("/missing", {.read = true}));
         FAIL("missing VFS file unexpectedly opened");
     } catch (const IoRuntimeError& error) {
         CHECK(error.ErrorNumber() == 2);

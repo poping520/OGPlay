@@ -95,6 +95,7 @@ set(OGPLAY_TEST_SOURCES
     tests/memory/snapshot_tests.cpp
     tests/runtime/syscall_tests.cpp
     tests/runtime/syscall_memory_tests.cpp
+    tests/runtime/syscall_file_mapping_tests.cpp
     tests/runtime/syscall_thread_tests.cpp
     tests/runtime/syscall_file_io_tests.cpp
     tests/runtime/syscall_file_metadata_tests.cpp

@@ -861,9 +861,14 @@ TEST_CASE("VFS sandbox directory rename rejects protected descendants before wri
     }
     SUBCASE("mapped descendant") {
         const auto fd = vfs.Open("/sdcard/Source/A", {.read = true});
-        const auto mapping = vfs.CaptureMappingSource(fd, [] {});
-        CHECK(ErrnoOf([&] { vfs.Rename("/sdcard/Source", "/sdcard/Moved"); }) == 16);
+        const auto mapping = vfs.CaptureMappingSource(fd);
+        CHECK_NOTHROW(vfs.Rename("/sdcard/Source", "/sdcard/Moved"));
+        std::array<std::byte, 4> bytes{};
+        CHECK(mapping.lease->ReadAt(0, bytes) == 4);
+        CHECK(bytes == std::array{std::byte{'b'}, std::byte{'o'}, std::byte{'d'}, std::byte{'y'}});
+        CHECK(ReadAll(vfs, "/sdcard/Moved/A") == "body");
         vfs.Close(fd);
+        return;
     }
     CHECK(ReadAll(vfs, "/sdcard/Source/A") == "body");
     CHECK(ErrnoOf([&] { static_cast<void>(vfs.Stat("/sdcard/Moved")); }) == 2);
@@ -1181,7 +1186,7 @@ TEST_CASE("sandbox flush persists pages of a live writable mapping") {
         vfs.AttachSandbox(*store, kWritableRoots);
         WriteThrough(vfs, "/sdcard/pool", "abcd");
         const auto fd = vfs.Open("/sdcard/pool", {.read = true, .write = true});
-        const auto source = vfs.CaptureMappingSource(fd, [] {});
+        const auto source = vfs.CaptureMappingSource(fd);
         REQUIRE(source.writer != nullptr);
         vfs.Close(fd);
         const auto page = Bytes("X");
@@ -1189,7 +1194,7 @@ TEST_CASE("sandbox flush persists pages of a live writable mapping") {
         CHECK_THROWS_AS(source.writer->WriteAt(4, page), VfsError);
         vfs.FlushAll();
         const auto reader = vfs.Open("/sdcard/pool", {.read = true});
-        CHECK(vfs.CaptureMappingSource(reader, [] {}).writer == nullptr);
+        CHECK(vfs.CaptureMappingSource(reader).writer == nullptr);
     }
     auto reopened = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
     VirtualFileSystem vfs;

@@ -113,9 +113,10 @@ public:
 // numeric values, execution state, guest thread id and the code bytes around
 // pc. Shared by the runners so every such report stays decodable without the
 // enum tables or a decimal-to-hex conversion at hand.
-[[nodiscard]] std::string DescribeA32GuestStop(const cpu::RunResult& stopped, const cpu::A32State& state,
-                                               const memory::AddressSpace& address_space,
-                                               const GuestModuleLocator& locate_module = {});
+[[nodiscard]] std::string
+DescribeA32GuestStop(const cpu::RunResult& stopped, const cpu::A32State& state,
+                     const memory::AddressSpace& address_space, const GuestModuleLocator& locate_module = {},
+                     const std::function<std::string(memory::GuestAddress)>& fault_detail = {});
 
 [[nodiscard]] SupervisorCallProgress ConsumeAndroidArmSupervisorCall(cpu::Cpu& cpu, const cpu::RunResult& stopped,
                                                                      A32SyscallDispatcher& dispatcher,

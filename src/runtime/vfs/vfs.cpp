@@ -21,6 +21,49 @@
 
 namespace ogplay::runtime {
 
+VfsDecodedOpenFlags DecodeArmLinuxOpenFlags(const std::uint32_t flags) {
+    VfsDecodedOpenFlags decoded;
+    if ((flags & 0x200000U) != 0) {
+        decoded.unimplemented_id = "syscall.open.path";
+        return decoded;
+    }
+    const auto access = flags & 3U;
+    if (access == 3U) {
+        decoded.unimplemented_id = "syscall.open.accmode3";
+        return decoded;
+    }
+    auto& options = decoded.options;
+    options.read = access == 0 || access == 2;
+    options.write = access == 1 || access == 2;
+    options.create = (flags & 0x40U) != 0;
+    options.exclusive = (flags & 0x80U) != 0;
+    options.truncate = (flags & 0x200U) != 0;
+    options.append = (flags & 0x400U) != 0;
+    options.non_blocking = (flags & 0x800U) != 0;
+    // __O_SYNC implies O_DSYNC, including when userspace supplies only __O_SYNC.
+    options.sync = (flags & 0x100000U) != 0 ? VfsSyncMode::full
+                   : (flags & 0x1000U) != 0 ? VfsSyncMode::data
+                                            : VfsSyncMode::none;
+    // arch/arm overrides these bits from asm-generic/fcntl.h.
+    options.directory = (flags & 0x4000U) != 0;
+    options.no_follow = (flags & 0x8000U) != 0;
+    options.direct = (flags & 0x10000U) != 0;
+    options.large_file = (flags & 0x20000U) != 0;
+    options.no_atime = (flags & 0x40000U) != 0;
+    decoded.close_on_exec = (flags & 0x80000U) != 0;
+    return decoded;
+}
+
+std::int32_t ArmLinuxOpenStatusFlags(const VfsOpenStatus& status) {
+    return (status.write ? (status.read ? 2 : 1) : 0) | (status.append ? 0x400 : 0) |
+           (status.non_blocking ? 0x800 : 0) |
+           (status.sync == VfsSyncMode::full   ? 0x101000
+            : status.sync == VfsSyncMode::data ? 0x1000
+                                               : 0) |
+           (status.directory ? 0x4000 : 0) | (status.no_follow ? 0x8000 : 0) | (status.direct ? 0x10000 : 0) |
+           (status.large_file ? 0x20000 : 0) | (status.no_atime ? 0x40000 : 0);
+}
+
 class BackingLease final : public VfsReadLease {
 public:
     BackingLease(std::shared_ptr<File> file, const std::uint64_t begin, const std::uint64_t length,
@@ -28,15 +71,38 @@ public:
         : file_(std::move(file)), begin_(begin), length_(length), host_pin_(std::move(host_pin)),
           mapping_guard_(std::move(mapping_guard)) {}
 
-    std::uint64_t Size() const noexcept override { return length_; }
+    std::uint64_t Size() const noexcept override {
+        if (!mapping_guard_) return length_;
+        std::scoped_lock lock(*file_->mutex);
+        return file_->size;
+    }
 
     std::size_t ReadAt(const std::uint64_t offset, const std::span<std::byte> destination,
                        const std::stop_token stop = {}) const override {
         if (stop.stop_requested()) throw VfsError(kEcanceled, "VFS read cancelled");
-        if (offset >= length_) return 0;
-        const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(destination.size(), length_ - offset));
         std::scoped_lock lock(*file_->mutex);
-        auto output = destination.first(count);
+        const auto length = mapping_guard_ ? file_->size : length_;
+        if (offset >= length) return 0;
+        const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(destination.size(), length - offset));
+        return ReadLocked(offset, destination.first(count), stop);
+    }
+
+    VfsMappingSnapshot
+    Snapshot(std::uint64_t offset, std::uint64_t length,
+             const std::function<std::shared_ptr<const VfsResourceReservation>(std::uint64_t)>& reserve) const {
+        std::scoped_lock lock(*file_->mutex);
+        VfsMappingSnapshot result;
+        result.file_size = file_->size;
+        const auto count = offset >= file_->size ? 0 : std::min(length, file_->size - offset);
+        result.reservation = reserve(count);
+        result.bytes.resize(static_cast<std::size_t>(count));
+        if (count) ReadLocked(offset, result.bytes, {});
+        return result;
+    }
+
+private:
+    std::size_t ReadLocked(std::uint64_t offset, std::span<std::byte> output, std::stop_token stop) const {
+        const auto count = output.size();
         if (file_->read_at) {
             const auto got = file_->read_at(begin_ + offset, output, stop);
             if (stop.stop_requested()) {
@@ -719,17 +785,26 @@ std::int32_t VirtualFileSystem::Impl::Open(const std::string_view path, const Vf
     if (!options.read && !options.write) {
         throw VfsError(kEinval, "VFS open has no access mode");
     }
+    const auto open_directory = [&] {
+        const auto descriptor = OpenDirectory(path, options.large_file, options.no_follow, options.non_blocking);
+        std::scoped_lock lock(mutex_);
+        const auto opened = FindDescriptor(descriptor);
+        opened->sync = options.sync;
+        opened->direct = options.direct;
+        opened->no_atime = options.no_atime;
+        return descriptor;
+    };
     if (options.directory) {
         if (options.write || options.create || options.truncate || options.append) {
             throw VfsError(kEinval, "VFS directory open has file-only options");
         }
-        return OpenDirectory(path, options.large_file, options.no_follow, options.non_blocking);
+        return open_directory();
     }
     std::unique_lock lock(mutex_);
     const auto normalized = ResolveDataPathLocked(path);
     if (!options.write && !options.create && !options.truncate && !options.append && IsDirectoryLocked(normalized)) {
         lock.unlock();
-        return OpenDirectory(path, options.large_file, options.no_follow, options.non_blocking);
+        return open_directory();
     }
     if (normalized == "/") throw VfsError(kEisdir, "VFS root is not a file");
     auto found = files_.find(normalized);
@@ -819,9 +894,10 @@ std::int32_t VirtualFileSystem::Impl::Open(const std::string_view path, const Vf
         }
         auto file = selected_file;
         lock.unlock();
-        std::scoped_lock file_lock(*file->mutex);
+        auto mutation = BeginMappingMutation(*file);
+        auto& file_lock = mutation.node_lock;
         lock.lock();
-        RejectMappedMutationLocked(*file);
+        RejectPinnedMutationLocked(*file);
         file->contents.clear();
         file->read_all = {};
         file->read_at = {};
@@ -829,6 +905,10 @@ std::int32_t VirtualFileSystem::Impl::Open(const std::string_view path, const Vf
         ++file->generation;
         SetNodeSizeDirtyLocked(*file, 0, file->dirty || !file->overlay_path.empty());
         InotifyFileLocked(*file, 0x2);
+        lock.unlock();
+        file_lock.unlock();
+        mutation.Changed(file->node_id, 0, 0, 0);
+        lock.lock();
     }
     // Native open/identity checks may block, so never hold the path/FD
     // metadata lock across them. The selected node remains owned.
@@ -847,6 +927,9 @@ std::int32_t VirtualFileSystem::Impl::Open(const std::string_view path, const Vf
     opened->non_blocking = options.non_blocking;
     opened->large_file = options.large_file;
     opened->no_follow = options.no_follow;
+    opened->sync = options.sync;
+    opened->direct = options.direct;
+    opened->no_atime = options.no_atime;
     opened->host_pin = std::move(host_pin);
     InotifyOpenLocked(*opened);
     CurrentTableLocked().entries.emplace(descriptor, std::move(opened));
@@ -1050,9 +1133,12 @@ std::size_t VirtualFileSystem::Impl::Write(const std::int32_t descriptor, const 
         if (!source.empty()) open->endpoint->write(source);
         return source.size();
     }
-    std::scoped_lock operation(open->mutex);
     if (open->directory) throw VfsError(kEisdir, "VFS descriptor is a directory");
     if (!open->writable) throw VfsError(kEbadf, "VFS descriptor is not writable");
+    std::unique_lock operation(open->mutex, std::defer_lock);
+    auto mutation =
+        open->file && !open->file->character_device ? BeginMappingMutation(*open->file, &operation) : MappingMutation{};
+    if (!operation.owns_lock()) operation.lock();
     auto file = open->file;
     if (file->character_device) {
         const auto state = file->character_device;
@@ -1061,10 +1147,10 @@ std::size_t VirtualFileSystem::Impl::Write(const std::int32_t descriptor, const 
         if (!state->options.discard_writes) throw VfsError(kEbadf, "VFS character device is read-only");
         return source.size();
     }
-    std::scoped_lock file_lock(*file->mutex);
+    auto& file_lock = mutation.node_lock;
     {
         std::scoped_lock lock(mutex_);
-        RejectMappedMutationLocked(*file);
+        RejectPinnedMutationLocked(*file);
     }
     Materialize(*file);
     if (source.empty()) return 0;
@@ -1079,7 +1165,7 @@ std::size_t VirtualFileSystem::Impl::Write(const std::int32_t descriptor, const 
     }
     {
         std::scoped_lock lock(mutex_);
-        RejectMappedMutationLocked(*file);
+        RejectPinnedMutationLocked(*file);
         RequireSandboxQuotaLocked(*file, std::max<std::uint64_t>(file->size, end));
         std::shared_ptr<const VfsResourceReservation> growth;
         if (!file->materialized_reservations.empty() && end > file->materialized_reserved_bytes) {
@@ -1099,6 +1185,11 @@ std::size_t VirtualFileSystem::Impl::Write(const std::int32_t descriptor, const 
         SetNodeSizeDirtyLocked(*file, file->contents.size(), file->dirty || !file->overlay_path.empty());
         InotifyFileLocked(*file, 0x2);
     }
+    const auto size = file->size;
+    file_lock.unlock();
+    operation.unlock();
+    mutation.Changed(file->node_id, offset, source.size(), size);
+    if (open->sync != VfsSyncMode::none) FlushOpen(open);
     return source.size();
 }
 
@@ -1110,16 +1201,19 @@ std::size_t VirtualFileSystem::Impl::WriteAt(const std::int32_t descriptor, cons
         std::scoped_lock lock(mutex_);
         open = FindDescriptor(descriptor);
     }
-    std::scoped_lock operation(open->mutex);
     if (open->directory) throw VfsError(kEisdir, "VFS descriptor is a directory");
     if (open->pipe || open->endpoint) throw VfsError(kEspipe, "VFS pipe does not support positioned IO");
     if (!open->writable) throw VfsError(kEbadf, "VFS descriptor is not writable");
+    std::unique_lock operation(open->mutex, std::defer_lock);
+    auto mutation =
+        open->file && !open->file->character_device ? BeginMappingMutation(*open->file, &operation) : MappingMutation{};
+    if (!operation.owns_lock()) operation.lock();
     auto file = open->file;
     if (file->character_device) throw VfsError(kEspipe, "VFS character device does not support positioned IO");
-    std::scoped_lock file_lock(*file->mutex);
+    auto& file_lock = mutation.node_lock;
     {
         std::scoped_lock lock(mutex_);
-        RejectMappedMutationLocked(*file);
+        RejectPinnedMutationLocked(*file);
     }
     Materialize(*file);
     if (source.empty()) return 0;
@@ -1135,7 +1229,7 @@ std::size_t VirtualFileSystem::Impl::WriteAt(const std::int32_t descriptor, cons
     }
     {
         std::scoped_lock lock(mutex_);
-        RejectMappedMutationLocked(*file);
+        RejectPinnedMutationLocked(*file);
         RequireSandboxQuotaLocked(*file, std::max<std::uint64_t>(file->size, end));
         std::shared_ptr<const VfsResourceReservation> growth;
         if (!file->materialized_reservations.empty() && end > file->materialized_reserved_bytes) {
@@ -1154,17 +1248,57 @@ std::size_t VirtualFileSystem::Impl::WriteAt(const std::int32_t descriptor, cons
         SetNodeSizeDirtyLocked(*file, file->contents.size(), file->dirty || !file->overlay_path.empty());
         InotifyFileLocked(*file, 0x2);
     }
+    const auto size = file->size;
+    file_lock.unlock();
+    operation.unlock();
+    mutation.Changed(file->node_id, offset, source.size(), size);
+    if (open->sync != VfsSyncMode::none) FlushOpen(open);
     return source.size();
 }
 
-void VirtualFileSystem::Impl::RejectMappedMutationLocked(File& file) const {
-    std::erase_if(file.mapping_readers, [](const auto& reader) { return reader.expired(); });
-    for (const auto& reader : file.mapping_readers) {
-        if (const auto token = reader.lock()) {
-            (*token)();
-            throw VfsError(kEbusy, "VFS node has a shared read-only mapping");
+void VirtualFileSystem::Impl::RejectPinnedMutationLocked(File& file) const {
+    std::erase_if(file.pinned_readers, [](const auto& reader) { return reader.expired(); });
+    if (!file.pinned_readers.empty()) throw VfsError(kEbusy, "VFS node has an immutable positioned reader");
+}
+
+VirtualFileSystem::Impl::MappingMutation
+VirtualFileSystem::Impl::BeginMappingMutation(File& file, std::unique_lock<std::mutex>* operation) {
+    for (;;) {
+        MappingMutation result;
+        std::uint64_t generation{};
+        std::vector<std::shared_ptr<const std::function<void()>>> barriers;
+        {
+            std::scoped_lock lock(mutex_);
+            RejectPinnedMutationLocked(file);
+            generation = file.mapping_observer_generation;
+            std::erase_if(file.mapping_observers, [](const auto& observer) { return observer.expired(); });
+            for (const auto& observer : file.mapping_observers)
+                if (auto live = observer.lock()) result.observers.push_back(std::move(live));
+            CollectMappedWritesLocked(file, barriers);
         }
+        // Never take an external mapping lock while holding a VFS lock. Guards
+        // serialize write-back, fd mutation and refresh as one mapping transaction.
+        for (const auto& observer : result.observers)
+            if (observer->before_mutation) result.guards.push_back(observer->before_mutation(file.node_id));
+        WriteBackMappings(barriers);
+        if (operation) operation->lock();
+        result.node_lock = std::unique_lock(*file.mutex);
+        {
+            std::scoped_lock lock(mutex_);
+            // A mapping may have been registered since the callback snapshot.
+            // Registration holds the node lock too. Retry outside every VFS
+            // lock so even the first mapping races safely with an in-flight fd write.
+            if (generation == file.mapping_observer_generation) return result;
+        }
+        result.node_lock.unlock();
+        if (operation) operation->unlock();
     }
+}
+
+void VirtualFileSystem::Impl::MappingMutation::Changed(const std::uint64_t node, const std::uint64_t offset,
+                                                       const std::uint64_t length, const std::uint64_t size) const {
+    for (const auto& observer : observers)
+        if (observer->changed) observer->changed(node, offset, length, size);
 }
 
 void VirtualFileSystem::Impl::CollectMappedWritesLocked(
@@ -1223,10 +1357,8 @@ std::optional<bool> VirtualFileSystem::ZeroDeviceMappingReadable(const std::int3
     return open->readable;
 }
 
-VfsMappingSource VirtualFileSystem::CaptureMappingSource(const std::int32_t descriptor,
-                                                         std::function<void()> rejected) {
-    if (!rejected) throw std::invalid_argument("mapping source requires rejection diagnostics");
-    auto token = std::make_shared<const std::function<void()>>(std::move(rejected));
+VfsMappingSource VirtualFileSystem::CaptureMappingSource(const std::int32_t descriptor, VfsMappingObserver observer) {
+    auto token = std::make_shared<const VfsMappingObserver>(std::move(observer));
     std::shared_ptr<OpenFile> open;
     {
         std::scoped_lock lock(impl_->mutex_);
@@ -1237,17 +1369,47 @@ VfsMappingSource VirtualFileSystem::CaptureMappingSource(const std::int32_t desc
         throw VfsError(19, "VFS descriptor is not a regular mapping source");
     auto file = open->file;
     std::scoped_lock file_lock(*file->mutex);
-    // Freeze legacy read-all backing before sharing the positioned reader.
     if (!file->read_at && file->read_all) impl_->Materialize(*file);
     auto lease = std::make_shared<BackingLease>(file, 0, file->size, open->host_pin, token);
     std::scoped_lock lock(impl_->mutex_);
-    std::erase_if(file->mapping_readers, [](const auto& reader) { return reader.expired(); });
-    file->mapping_readers.push_back(token);
+    file->mapping_observers.push_back(token);
+    ++file->mapping_observer_generation;
     std::shared_ptr<VfsMappingWriter> writer;
     if (open->writable) writer = std::make_shared<Impl::MappingWriter>(*impl_, file);
     const auto info = impl_->FileInfoLocked(*file, open->owner_id);
-    return {std::move(lease), open->readable, open->writable, std::move(writer),
-            file->node_id,    file->spelling, info.device,    info.inode};
+    return {lease,
+            open->readable,
+            open->writable,
+            std::move(writer),
+            file->node_id,
+            file->spelling,
+            info.device,
+            info.inode,
+            [weak = std::weak_ptr(lease), owner = impl_.get()](std::uint64_t offset, std::uint64_t length) {
+                const auto pinned = weak.lock();
+                if (!pinned) throw VfsError(kEio, "mapping source retired");
+                return pinned->Snapshot(offset, length, [owner](std::uint64_t count) {
+                    return owner->ReserveResourceMemory(count, false);
+                });
+            }};
+}
+
+std::shared_ptr<const VfsReadLease> VirtualFileSystem::CapturePinnedReadLease(const std::int32_t descriptor) {
+    std::shared_ptr<OpenFile> open;
+    {
+        std::scoped_lock lock(impl_->mutex_);
+        open = impl_->FindDescriptor(descriptor);
+    }
+    std::scoped_lock operation(open->mutex);
+    if (open->directory || open->pipe || open->endpoint || open->file->character_device)
+        throw VfsError(19, "VFS descriptor is not a regular positioned source");
+    if (!open->readable) throw VfsError(kEbadf, "VFS descriptor is not readable");
+    std::scoped_lock node_lock(*open->file->mutex);
+    if (!open->file->read_at && open->file->read_all) impl_->Materialize(*open->file);
+    auto token = std::make_shared<const int>(0);
+    std::scoped_lock lock(impl_->mutex_);
+    open->file->pinned_readers.push_back(token);
+    return std::make_shared<BackingLease>(open->file, 0, open->file->size, open->host_pin, token);
 }
 
 std::shared_ptr<const VfsReadLease> VirtualFileSystem::Impl::CaptureReadLease(const std::int32_t descriptor,
@@ -1470,6 +1632,9 @@ namespace {
     open->non_blocking = status.non_blocking;
     open->large_file = status.large_file;
     open->no_follow = status.no_follow;
+    open->sync = status.sync;
+    open->direct = status.direct;
+    open->no_atime = status.no_atime;
     open->endpoint = std::move(endpoint);
     return open;
 }
@@ -1696,6 +1861,10 @@ std::int32_t VirtualFileSystem::Impl::OpenObject(std::shared_ptr<VfsDescriptorOb
     node->node_id = node->inode = AllocateNodeIdLocked();
     auto open = std::make_shared<OpenFile>(std::move(node), 0, status.read, status.write, nullptr, true);
     open->non_blocking = status.non_blocking;
+    open->append = status.append;
+    open->sync = status.sync;
+    open->direct = status.direct;
+    open->no_atime = status.no_atime;
     open->object = object;
     open->object_pin = std::make_unique<ObjectPin>(std::move(object));
     const auto descriptor = AllocateDescriptor();
@@ -1718,6 +1887,21 @@ void VirtualFileSystem::Impl::SetNonBlocking(const std::int32_t descriptor, cons
     // Shared by dup and fork, as the Linux open-description flag is.
     open->non_blocking = non_blocking;
     NotifyPipeReadiness();
+}
+
+void VirtualFileSystem::Impl::SetAppend(const std::int32_t descriptor, const bool append) {
+    std::scoped_lock lock(mutex_);
+    FindDescriptor(descriptor)->append = append;
+}
+
+void VirtualFileSystem::Impl::SetDirect(const std::int32_t descriptor, const bool direct) {
+    std::scoped_lock lock(mutex_);
+    FindDescriptor(descriptor)->direct = direct;
+}
+
+void VirtualFileSystem::Impl::SetNoAtime(const std::int32_t descriptor, const bool no_atime) {
+    std::scoped_lock lock(mutex_);
+    FindDescriptor(descriptor)->no_atime = no_atime;
 }
 
 VfsIoContext VirtualFileSystem::Impl::IoContext(const std::int32_t descriptor) const {
@@ -2029,8 +2213,8 @@ bool VirtualFileSystem::IsAppend(const std::int32_t descriptor) const {
 VfsOpenStatus VirtualFileSystem::Impl::DescriptorStatus(const std::int32_t descriptor) const {
     std::scoped_lock lock(mutex_);
     const auto open = FindDescriptor(descriptor);
-    return {open->readable,   open->writable, open->append, open->non_blocking, static_cast<bool>(open->directory),
-            open->large_file, open->no_follow};
+    return {open->readable,   open->writable,  open->append, open->non_blocking, static_cast<bool>(open->directory),
+            open->large_file, open->no_follow, open->sync,   open->direct,       open->no_atime};
 }
 
 VfsFlockResult VirtualFileSystem::Impl::Flock(const std::int32_t descriptor, const VfsFlockOperation operation,
@@ -2142,6 +2326,18 @@ std::int32_t VirtualFileSystem::OpenObject(std::shared_ptr<VfsDescriptorObject> 
 
 std::shared_ptr<VfsDescriptorObject> VirtualFileSystem::DescriptorObject(const std::int32_t descriptor) const {
     return impl_->DescriptorObject(descriptor);
+}
+
+void VirtualFileSystem::SetAppend(const std::int32_t descriptor, const bool append) {
+    impl_->SetAppend(descriptor, append);
+}
+
+void VirtualFileSystem::SetDirect(const std::int32_t descriptor, const bool direct) {
+    impl_->SetDirect(descriptor, direct);
+}
+
+void VirtualFileSystem::SetNoAtime(const std::int32_t descriptor, const bool no_atime) {
+    impl_->SetNoAtime(descriptor, no_atime);
 }
 
 void VirtualFileSystem::SetNonBlocking(const std::int32_t descriptor, const bool non_blocking) {

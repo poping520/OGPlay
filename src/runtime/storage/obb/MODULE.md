@@ -28,7 +28,7 @@ MountObbAction 顺序返回：footer 无法读取或无效 20；包名不属于�
 key（包括空字符串）或镜像/预算/挂载失败 21；成功 1。无加密 OBB 支持，Java 入口对 key 路径记账。
 不接宿主设备服务，不从宿主目录直接打开镜像。
 
-源通过 VFS protected positioned lease 固定节点、宿主句柄与文件身份；可写沙盒 OBB 不做全文件快照，
+源通过 VFS `CapturePinnedReadLease` 固定节点、宿主句柄与文件身份；可写沙盒 OBB 不做全文件快照，
 挂载存续期拒绝 VFS 修改/截断及 rename，unlink 后仍读旧节点。宿主外部原地修改不保证快照。
 挂载点 `/mnt/obb/<md5 hex(canonicalPath)>`（vold `asecHash` + `Volume::LOOPDIR`）；设备
 externalStorageEmulated=false，因此 API19 buildObbPath 的 voldPath 为 canonicalPath。VFS 节点只读，

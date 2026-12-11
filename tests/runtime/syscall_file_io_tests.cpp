@@ -1,5 +1,8 @@
 #include <doctest/doctest.h>
 
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <span>
 #include <stdexcept>
 
@@ -13,6 +16,7 @@
 
 #include "ogplay/runtime/syscall/syscall.h"
 #include "syscall_file_fixture.h"
+#include "ogplay/runtime/vfs/sandbox_store.h"
 #include "ogplay/runtime/net/guest_network.h"
 
 using ogplay::memory::GuestAddress;
@@ -305,7 +309,10 @@ TEST_CASE("VFS-08 ARM append openat writev and pwrite64 use one shared file stat
     CHECK(fixture.vfs.Stat("/sdcard/log").generation == generation);
     CHECK(fixture.Call(146, {fd, 0, 0, 0, 0, 0}) == 0);
     CHECK(fixture.Call(146, {0xffffffffU, 0, 0, 0, 0, 0}) == -9);
-    CHECK(fixture.Call(5, {0x20000, 0x1000000U | 0x401U, 0, 0, 0, 0}) == -22);
+    const auto ignored = fixture.Call(5, {0x20000, 0x1000000U | 0x401U, 0, 0, 0, 0});
+    REQUIRE(ignored >= 3);  // Linux strips FMODE_NONOTIFY from userspace flags.
+    CHECK(fixture.Call(55, {static_cast<std::uint32_t>(ignored), 3}) == 0x401);
+    CHECK(fixture.Call(6, {static_cast<std::uint32_t>(ignored)}) == 0);
     CHECK(fixture.Call(55, {fd, 3, 0, 0, 0, 0}) == 0x20401);  // WRONLY | APPEND | LARGEFILE
     const auto reader = fixture.vfs.Open("/sdcard/log", {.read = true});
     std::array<std::byte, 9> bytes{};
@@ -695,4 +702,170 @@ TEST_CASE("ARM sendfile writes through runtime net and handles nonblocking socke
     f.memory.Write64(GuestAddress{0x20000}, 0);
     CHECK(f.Call(239, {out, static_cast<std::uint32_t>(pair[1]), 0x20000, 1}) == -29);
     CHECK(f.Call(239, {out, static_cast<std::uint32_t>(pair[1]), 0, 1}) == -22);
+}
+
+TEST_CASE("ARM Linux open flags normalize sync ignore unknown bits and account unsupported modes") {
+    MetadataSyscallFixture f;
+    f.vfs.PutFile("/data/flags", {}, true);
+    f.WriteString(0x20000, "/data/flags");
+    for (const auto syscall : {5U, 322U}) {
+        const auto open = [&](std::uint32_t flags) {
+            return syscall == 5 ? f.Call(5, {0x20000, flags, 0666}) : f.Call(322, {0xffffff9c, 0x20000, flags, 0666});
+        };
+        for (const auto flags : {0x21002U, 0x101002U, 0x100002U, 0x2002U, 0x10002U, 0x40002U, 0x800002U, 0x1f9f42U}) {
+            CAPTURE(syscall);
+            CAPTURE(flags);
+            const auto fd = open(flags);
+            REQUIRE(fd >= 3);
+            auto expected = flags & (3U | 0x400U | 0x800U | 0x101000U | 0x8000U | 0x10000U | 0x20000U | 0x40000U);
+            if ((flags & 0x100000U) != 0) expected |= 0x1000U;
+            for (const auto fcntl : {55U, 221U})
+                CHECK(f.Call(fcntl, {static_cast<std::uint32_t>(fd), 3}) == static_cast<std::int32_t>(expected));
+            const auto dup = f.Call(41, {static_cast<std::uint32_t>(fd)});
+            REQUIRE(dup >= 3);
+            CHECK(f.Call(6, {static_cast<std::uint32_t>(fd)}) == 0);
+            CHECK(f.Call(55, {static_cast<std::uint32_t>(dup), 3}) == static_cast<std::int32_t>(expected));
+            CHECK(f.Call(6, {static_cast<std::uint32_t>(dup)}) == 0);
+        }
+        CHECK(f.ledger.Unimplemented().empty());
+    }
+    for (const auto syscall : {5U, 322U}) {
+        for (const auto flags : {0x200003U, 3U}) {
+            const auto result = syscall == 5 ? f.Call(5, {0x20000, flags}) : f.Call(322, {0xffffff9c, 0x20000, flags});
+            CHECK(result == -22);
+        }
+    }
+    const auto hits = f.ledger.Unimplemented();
+    REQUIRE(hits.size() == 2);
+    CHECK(std::ranges::any_of(hits, [](const auto& hit) { return hit.id == "syscall.open.path"; }));
+    CHECK(std::ranges::any_of(hits, [](const auto& hit) { return hit.id == "syscall.open.accmode3"; }));
+}
+
+TEST_CASE("ARM Linux open exclusive create and AT_FDCWD share the process cwd") {
+    MetadataSyscallFixture f;
+    f.vfs.CreateDirectory("/data");
+    f.vfs.CreateDirectory("/data/cwd");
+    f.WriteString(0x20000, "/data/cwd");
+    CHECK(f.Call(12, {0x20000}) == 0);
+    f.WriteString(0x20000, "relative");
+    for (const auto syscall : {5U, 322U}) {
+        const auto open = [&](std::uint32_t flags) {
+            return syscall == 5 ? f.Call(5, {0x20000, flags, 0666}) : f.Call(322, {0xffffff9c, 0x20000, flags, 0666});
+        };
+        if (syscall == 322) f.vfs.RemoveFile("/data/cwd/relative");
+        const auto fd = open(0xc2);
+        REQUIRE(fd >= 3);
+        CHECK(f.vfs.DescriptorInfo(fd).inode == f.vfs.Stat("/data/cwd/relative").inode);
+        CHECK(open(0xc2) == -17);
+        const auto noncreating = open(0x82);
+        REQUIRE(noncreating >= 3);
+        CHECK(f.Call(6, {static_cast<std::uint32_t>(noncreating)}) == 0);
+        CHECK(f.Call(6, {static_cast<std::uint32_t>(fd)}) == 0);
+    }
+    const auto dir = f.vfs.OpenDirectory("/data/cwd");
+    CHECK(f.Call(322, {static_cast<std::uint32_t>(dir), 0x20000, 2}) == -95);
+    f.WriteString(0x20000, "/data/cwd/relative");
+    const auto absolute = f.Call(322, {0xffffffff, 0x20000, 2});
+    REQUIRE(absolute >= 3);
+    CHECK(f.Call(6, {static_cast<std::uint32_t>(absolute)}) == 0);
+    CHECK(f.ledger.Unimplemented().empty());
+}
+
+TEST_CASE("ARM Linux F_SETFL changes shared append direct and noatime while preserving sync") {
+    MetadataSyscallFixture f;
+    const std::array initial{std::byte{'a'}, std::byte{'b'}};
+    f.vfs.PutFile("/data/setfl", initial, true);
+    f.WriteString(0x20000, "/data/setfl");
+    f.WriteString(0x20100, "x");
+    for (const auto fcntl : {55U, 221U}) {
+        const auto opened = f.Call(5, {0x20000, 0x21002});
+        REQUIRE(opened >= 3);
+        const auto fd = static_cast<std::uint32_t>(opened);
+        const auto duplicated = f.Call(41, {fd});
+        REQUIRE(duplicated >= 3);
+        const auto dup = static_cast<std::uint32_t>(duplicated);
+        // Access/creation/sync/unknown bits are ignored by SETFL_MASK.
+        CHECK(f.Call(fcntl, {fd, 4, 0x100000 | 0x800000 | 0x1c0 | 0x400 | 0x800 | 0x50000}) == 0);
+        CHECK(f.Call(fcntl, {dup, 3}) == 0x71c02);
+        CHECK(f.Call(19, {dup, 0, 0}) == 0);
+        const auto old_size = f.vfs.DescriptorInfo(opened).size;
+        CHECK(f.Call(4, {dup, 0x20100, 1}) == 1);
+        CHECK(f.vfs.DescriptorInfo(opened).size == old_size + 1);
+        CHECK(f.Call(fcntl, {dup, 4, 0}) == 0);
+        CHECK(f.Call(fcntl, {fd, 3}) == 0x21002);
+        CHECK(f.Call(19, {fd, 0, 0}) == 0);
+        CHECK(f.Call(4, {fd, 0x20100, 1}) == 1);
+        CHECK(f.vfs.DescriptorInfo(opened).size == old_size + 1);
+        CHECK(f.Call(fcntl, {fd, 4, 0x2400}) == -38);
+        CHECK(f.Call(fcntl, {fd, 3}) == 0x21002);  // FASYNC failure commits no other changes.
+        CHECK(f.Call(6, {fd}) == 0);
+        CHECK(f.Call(6, {dup}) == 0);
+        CHECK(f.Call(fcntl, {fd, 4, 0x2000}) == -9);
+    }
+    const auto ordinary = static_cast<std::uint32_t>(f.vfs.Open("/data/setfl", {.read = true, .write = true}));
+    CHECK(f.Call(55, {ordinary, 4, 0x101000}) == 0);
+    CHECK(f.Call(55, {ordinary, 3}) == 2);  // F_SETFL cannot enable sync.
+    const auto hits = f.ledger.Unimplemented();
+    REQUIRE(hits.size() == 1);
+    CHECK(hits[0].id == "syscall.fcntl.fasync");
+}
+
+TEST_CASE("ARM Linux synchronous writes flush after mapping notification without flushing ordinary files") {
+    using namespace ogplay::runtime;
+
+    struct TemporaryDirectory {
+        std::filesystem::path path = std::filesystem::temp_directory_path() / "ogplay-open-sync";
+
+        TemporaryDirectory() {
+            std::filesystem::remove_all(path);
+            std::filesystem::create_directories(path);
+        }
+
+        ~TemporaryDirectory() { std::filesystem::remove_all(path); }
+    } root;
+
+    constexpr auto package = "com.example.openflags";
+    auto store = SandboxStore::Open(root.path / package, package, package);
+    MetadataSyscallFixture f;
+    const std::array<std::string, 1> writable{"/sdcard"};
+    f.vfs.AttachSandbox(*store, writable);
+    const auto host_text = [&](const std::string& name) {
+        std::ifstream stream(root.path / package / "sdcard" / name, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());
+    };
+    f.WriteString(0x20000, "/sdcard/ordinary");
+    f.WriteString(0x20100, "abc");
+    const auto ordinary = static_cast<std::uint32_t>(f.Call(5, {0x20000, 0x42, 0666}));
+    REQUIRE(ordinary >= 3);
+    CHECK(f.Call(4, {ordinary, 0x20100, 3}) == 3);
+    CHECK(store->UsedBytes() == 0);
+    CHECK_FALSE(std::filesystem::exists(root.path / package / "sdcard/ordinary"));
+    for (const auto flags : {0x1042U, 0x101042U, 0x100042U}) {
+        CAPTURE(flags);
+        const auto name = std::to_string(flags);
+        f.WriteString(0x20000, "/sdcard/" + name);
+        const auto opened = f.Call(5, {0x20000, flags, 0666});
+        REQUIRE(opened >= 3);
+        const auto fd = static_cast<std::uint32_t>(opened);
+        std::size_t notifications{};
+        auto mapping = f.vfs.CaptureMappingSource(opened, {.changed = [&](auto, auto, auto, auto) {
+                                                      CHECK(host_text(name) == (notifications == 0 ? "" : "abc"));
+                                                      ++notifications;
+                                                  }});
+        CHECK(f.Call(4, {fd, 0x20100, 3}) == 3);
+        CHECK(notifications == 1);
+        CHECK(host_text(name) == "abc");
+        f.WriteString(0x20100, "XYZ");
+        CHECK(f.Call(181, {fd, 0x20100, 3, 0, 1, 0}) == 3);  // pwrite64 -> WriteAt.
+        CHECK(notifications == 2);
+        CHECK(host_text(name) == "aXYZ");
+        CHECK(f.vfs.Seek(opened, 0, VfsSeekWhence::current) == 3);
+        mapping = {};
+        CHECK(f.Call(6, {fd}) == 0);
+        f.WriteString(0x20100, "abc");
+    }
+    CHECK_FALSE(std::filesystem::exists(root.path / package / "sdcard/ordinary"));
+    CHECK(f.Call(118, {ordinary}) == 0);
+    CHECK(host_text("ordinary") == "abc");
+    CHECK(f.Call(6, {ordinary}) == 0);
 }

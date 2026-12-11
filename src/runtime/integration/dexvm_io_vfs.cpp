@@ -101,21 +101,6 @@ void DexVmIoVfsAdapter::MakeDirectoryMode(std::string_view path, std::uint32_t m
     }
 }
 
-std::int32_t DexVmIoVfsAdapter::OpenHandleMode(std::string_view path, bool read, bool write, bool create, bool truncate,
-                                               bool exclusive, bool append, std::uint32_t mode) {
-    try {
-        return file_system_.Open(path, {.read = read,
-                                        .write = write,
-                                        .create = create,
-                                        .truncate = truncate,
-                                        .append = append,
-                                        .exclusive = exclusive,
-                                        .creation_mode = mode});
-    } catch (const VfsError& error) {
-        throw dexvm::IoRuntimeError(error.what(), error.ErrorNumber());
-    }
-}
-
 void DexVmIoVfsAdapter::MakeDirectory(const std::string_view path) {
     try {
         file_system_.CreateDirectory(path);
@@ -207,16 +192,12 @@ void DexVmIoVfsAdapter::WriteFile(const std::string_view path, const std::span<c
     }
 }
 
-std::int32_t DexVmIoVfsAdapter::OpenHandle(const std::string_view path, const bool read, const bool write,
-                                           const bool create, const bool truncate, const bool exclusive,
-                                           const bool append) {
+std::int32_t DexVmIoVfsAdapter::OpenHandle(const std::string_view path, const VfsOpenOptions options,
+                                           const bool close_on_exec) {
     try {
-        return file_system_.Open(path, {.read = read,
-                                        .write = write,
-                                        .create = create,
-                                        .truncate = truncate,
-                                        .append = append,
-                                        .exclusive = exclusive});
+        const auto fd = file_system_.Open(path, options);
+        if (close_on_exec) file_system_.SetCloseOnExec(fd, true);
+        return fd;
     } catch (const VfsError& error) {
         throw dexvm::IoRuntimeError(error.what(), error.ErrorNumber());
     }
@@ -224,10 +205,7 @@ std::int32_t DexVmIoVfsAdapter::OpenHandle(const std::string_view path, const bo
 
 std::int32_t DexVmIoVfsAdapter::HandleFlags(const std::int32_t handle) const {
     try {
-        const auto status = file_system_.DescriptorStatus(handle);
-        return (status.read ? (status.write ? 2 : 0) : 1) | (status.append ? 1024 : 0) |
-               (status.non_blocking ? 2048 : 0) | (status.directory ? 65536 : 0) | (status.large_file ? 32768 : 0) |
-               (status.no_follow ? 131072 : 0);
+        return ArmLinuxOpenStatusFlags(file_system_.DescriptorStatus(handle));
     } catch (const VfsError& error) {
         throw dexvm::IoRuntimeError(error.what(), error.ErrorNumber());
     }

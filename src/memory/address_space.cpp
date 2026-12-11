@@ -451,6 +451,18 @@ public:
         std::memcpy(destination.data(), reservation_->Base() + address.Value(), destination.size());
     }
 
+    void WriteMapped(const GuestAddress address, const std::span<const std::byte> source) {
+        if (source.empty()) return;
+        const GuestRange range(address, source.size());
+        {
+            std::scoped_lock lock(mutex_);
+            ValidateMappedLocked(range, 0);
+            std::memcpy(reservation_->Base() + address.Value(), source.data(), source.size());
+            ++mapping_generation_;
+        }
+        PublishMappingChange(range);
+    }
+
     [[nodiscard]] bool IsWritableCode(const GuestAddress address) const {
         std::scoped_lock lock(mutex_);
         const auto page = static_cast<std::size_t>(address.Value() / page_size_);
@@ -962,6 +974,10 @@ void AddressSpace::DiscardAnonymous(const GuestRange& range, const std::uint64_t
 
 void AddressSpace::ValidateMapped(const GuestRange& range, const std::uint64_t thread_id) const {
     impl_->ValidateMapped(range, thread_id);
+}
+
+void AddressSpace::WriteMapped(const GuestAddress address, const std::span<const std::byte> source) {
+    impl_->WriteMapped(address, source);
 }
 
 void AddressSpace::ReadMapped(const GuestAddress address, const std::span<std::byte> destination) const {

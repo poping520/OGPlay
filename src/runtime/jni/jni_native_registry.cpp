@@ -3,7 +3,6 @@
 #include <compare>
 #include <map>
 #include <mutex>
-#include <set>
 #include <tuple>
 #include <utility>
 
@@ -72,35 +71,23 @@ public:
     void Register(const JniObjectIdentity java_class,
                   const std::span<const JniNativeMethod> methods) {
         ValidateClass(java_class);
-        std::set<MethodKey> batch;
         for (const auto& method : methods) {
             ValidateMethod(method);
-            if (!batch.emplace(method.name, method.descriptor).second) {
-                Fail(JniNativeRegistryErrorReason::duplicate_declaration,
-                     "RegisterNatives batch contains a duplicate method");
-            }
         }
 
         std::scoped_lock lock(mutex_);
-        const auto class_key = ToKey(java_class);
-        const auto existing_class = classes_.find(class_key);
-        if (existing_class != classes_.end()) {
-            for (const auto& method : methods) {
-                const auto existing = existing_class->second.find(
-                    MethodKey{method.name, method.descriptor});
-                if (existing != existing_class->second.end() &&
-                    existing->second != method.target) {
-                    Fail(JniNativeRegistryErrorReason::conflicting_declaration,
-                         "RegisterNatives method already has another target");
-                }
-            }
-        }
-
-        auto& destination = classes_[class_key];
+        auto& destination = classes_[ToKey(java_class)];
         for (const auto& method : methods) {
-            destination.emplace(MethodKey{method.name, method.descriptor},
-                                method.target);
+            static_cast<void>(Upsert(destination, method));
         }
+    }
+
+    [[nodiscard]] std::optional<memory::GuestAddress> RegisterOne(const JniObjectIdentity java_class,
+                                                                  const JniNativeMethod& method) {
+        ValidateClass(java_class);
+        ValidateMethod(method);
+        std::scoped_lock lock(mutex_);
+        return Upsert(classes_[ToKey(java_class)], method);
     }
 
     [[nodiscard]] std::size_t Unregister(
@@ -144,6 +131,16 @@ public:
 
 private:
     using MethodMap = std::map<MethodKey, memory::GuestAddress>;
+
+    static std::optional<memory::GuestAddress> Upsert(MethodMap& destination, const JniNativeMethod& method) {
+        const auto [entry, inserted] =
+            destination.try_emplace(MethodKey{method.name, method.descriptor}, method.target);
+        if (inserted) return std::nullopt;
+        const auto previous = entry->second;
+        entry->second = method.target;
+        return previous;
+    }
+
     mutable std::mutex mutex_;
     std::map<ClassKey, MethodMap> classes_;
 };
@@ -158,6 +155,11 @@ void JniNativeRegistry::RegisterNatives(
     const JniObjectIdentity java_class,
     const std::span<const JniNativeMethod> methods) {
     impl_->Register(java_class, methods);
+}
+
+std::optional<memory::GuestAddress> JniNativeRegistry::RegisterNative(const JniObjectIdentity java_class,
+                                                                      const JniNativeMethod& method) {
+    return impl_->RegisterOne(java_class, method);
 }
 
 std::size_t JniNativeRegistry::UnregisterNatives(

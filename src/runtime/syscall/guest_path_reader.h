@@ -31,4 +31,13 @@ namespace ogplay::runtime::syscall_detail {
     throw VfsError(kEnametoolong, "guest path is not null-terminated");
 }
 
+// Absolute paths ignore dirfd; VFS resolves AT_FDCWD relative paths using guest cwd.
+[[nodiscard]] inline std::string ReadGuestPathAt(memory::AddressSpace& address_space, const std::uint32_t directory_fd,
+                                                 const std::uint32_t raw_path) {
+    auto path = ReadGuestPath(address_space, raw_path);
+    if ((path.empty() || path.front() != '/') && directory_fd != 0xffffff9cU)
+        throw VfsError(95, "directory-relative *at() paths are not implemented");
+    return path;
+}
+
 }  // namespace ogplay::runtime::syscall_detail

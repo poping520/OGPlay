@@ -134,7 +134,7 @@ TEST_CASE("VFS-06 writable character devices bypass sandbox storage and retain d
     ExpectHostErrno([&] { static_cast<void>(vfs.ReadAt(fd, 0, bytes)); }, 29);
     ExpectHostErrno([&] { static_cast<void>(vfs.WriteAt(fd, 0, bytes)); }, 29);
     ExpectHostErrno([&] { static_cast<void>(vfs.CaptureReadLease(fd, 0)); }, 95);
-    ExpectHostErrno([&] { static_cast<void>(vfs.CaptureMappingSource(fd, [] {})); }, 19);
+    ExpectHostErrno([&] { static_cast<void>(vfs.CaptureMappingSource(fd)); }, 19);
     ExpectHostErrno([&] { vfs.Truncate(fd, 8); }, 22);
     ExpectHostErrno([&] { vfs.RemoveFile("/dev/zero"); }, 13);
     ExpectHostErrno([&] { vfs.Rename("/dev/zero", "/sdcard/moved"); }, 13);

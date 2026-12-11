@@ -24,8 +24,6 @@ enum class JniNativeRegistryErrorReason : std::uint8_t {
     invalid_name,
     invalid_descriptor,
     invalid_target,
-    duplicate_declaration,
-    conflicting_declaration,
 };
 
 class JniNativeRegistryError final : public std::runtime_error {
@@ -49,6 +47,9 @@ public:
 
     void RegisterNatives(JniObjectIdentity java_class,
                          std::span<const JniNativeMethod> methods);
+    // Returns the previous target, if any, from the same locked update.
+    [[nodiscard]] std::optional<memory::GuestAddress> RegisterNative(JniObjectIdentity java_class,
+                                                                     const JniNativeMethod& method);
     [[nodiscard]] std::size_t UnregisterNatives(
         JniObjectIdentity java_class);
     [[nodiscard]] std::optional<memory::GuestAddress> Resolve(

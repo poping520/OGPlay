@@ -31,6 +31,8 @@ public:
                        ogplay::memory::PageProtection::write);
         bus.Write16(code, 0x202aU);         // movs r0, #42
         bus.Write16(code.Add(2U), 0x4770U); // bx lr
+        bus.Write16(code.Add(4U), 0x203fU);  // movs r0, #63
+        bus.Write16(code.Add(6U), 0x4770U);  // bx lr
         memory.Protect({code, memory.PageSize()},
                        ogplay::memory::PageProtection::read |
                            ogplay::memory::PageProtection::execute);
@@ -164,17 +166,15 @@ TEST_CASE("RegisterNatives validates a whole batch before mutation") {
     CHECK(registry.Declarations(java_class).empty());
 
     const std::array duplicate{
-        ogplay::runtime::JniNativeMethod{
-            "same", "()V", ogplay::memory::GuestAddress{0x71001000}},
-        ogplay::runtime::JniNativeMethod{
-            "same", "()V", ogplay::memory::GuestAddress{0x71001000}},
+        ogplay::runtime::JniNativeMethod{"same", "()V", ogplay::memory::GuestAddress{0x71001000}},
+        ogplay::runtime::JniNativeMethod{"same", "()V", ogplay::memory::GuestAddress{0x71002000}},
     };
-    CHECK_THROWS_AS(registry.RegisterNatives(java_class, duplicate),
-                    ogplay::runtime::JniNativeRegistryError);
-    CHECK(registry.Declarations(java_class).empty());
+    registry.RegisterNatives(java_class, duplicate);
+    CHECK(registry.Resolve(java_class, "same", "()V") == duplicate[1].target);
+    CHECK(registry.Declarations(java_class).size() == 1);
 }
 
-TEST_CASE("RegisterNatives rejects target conflicts and unregisters one class") {
+TEST_CASE("RegisterNatives replaces targets and unregisters one class") {
     ogplay::runtime::JniNativeRegistry registry;
     const auto first_class = ogplay::runtime::AllocateJniHostObjectIdentity();
     const ogplay::runtime::JniObjectIdentity second_class{
@@ -183,10 +183,11 @@ TEST_CASE("RegisterNatives rejects target conflicts and unregisters one class") 
         "run", "()V", ogplay::memory::GuestAddress{0x71001000}}};
     const std::array conflict{ogplay::runtime::JniNativeMethod{
         "run", "()V", ogplay::memory::GuestAddress{0x71002000}}};
-    registry.RegisterNatives(first_class, first);
+    CHECK_FALSE(registry.RegisterNative(first_class, first[0]).has_value());
     registry.RegisterNatives(second_class, conflict);
-    CHECK_THROWS_AS(registry.RegisterNatives(first_class, conflict),
-                    ogplay::runtime::JniNativeRegistryError);
+    CHECK(registry.RegisterNative(first_class, conflict[0]) == first[0].target);
+    CHECK(registry.Resolve(first_class, "run", "()V") == conflict[0].target);
+    registry.RegisterNatives(first_class, first);
     CHECK(registry.Resolve(first_class, "run", "()V") == first[0].target);
     CHECK(registry.UnregisterNatives(first_class) == 1);
     CHECK_FALSE(registry.Resolve(first_class, "run", "()V").has_value());
@@ -229,6 +230,14 @@ TEST_CASE("guest RegisterNatives drives a real Thumb native and unregisters by c
           memory::GuestAddress{fixture.code.Value() | 1U});
     CHECK(fixture.Execute(resolved) == 42U);
 
+    fixture.WriteMethod(0x200U, 0x100U, 0x120U, fixture.code.Add(4U).Value() | 1U);
+    CHECK(fixture.Call("RegisterNatives", first_ref.Value(), fixture.data.Add(0x200U).Value(), 1U) == 0U);
+    const auto rebound =
+        runtime::ResolveJniRegisteredNativeCall(fixture.natives, first_class, "nativeStep", "(I)I", call);
+    CHECK(rebound.target == memory::GuestAddress{fixture.code.Add(4U).Value() | 1U});
+    CHECK(fixture.Execute(rebound) == 63U);
+    CHECK_FALSE(fixture.environment.ExceptionCheck(fixture.thread_id));
+
     fixture.WriteString(0x140U, "nativeOther");
     fixture.WriteString(0x160U, "()V");
     fixture.WriteMethod(0x20cU, 0x140U, 0x160U,
@@ -249,39 +258,90 @@ TEST_CASE("guest RegisterNatives drives a real Thumb native and unregisters by c
         runtime::JniGuestBindingError);
 }
 
-TEST_CASE("guest RegisterNatives validates its complete ARM32 batch") {
+TEST_CASE("guest RegisterNatives commits entries before a registration failure") {
     using namespace ogplay;
     GuestNativeFixture fixture;
-    const auto java_class = fixture.classes.RegisterClass(
-        {"example/Batch", std::nullopt,
-         {{"first", "()V", "native.batch.first", true},
-          {"second", "()V", "native.batch.second", true}},
-         {}});
+    const auto java_class = fixture.classes.RegisterClass({"example/Batch",
+                                                           std::nullopt,
+                                                           {{"first", "()V", "native.batch.first", true},
+                                                            {"second", "()V", "native.batch.second", true},
+                                                            {"third", "()V", "native.batch.third", true}},
+                                                           {}});
     const auto class_ref = fixture.environment.PublishLocalObject(
         fixture.thread_id, java_class);
     fixture.WriteString(0x100U, "first");
     fixture.WriteString(0x120U, "()V");
-    fixture.WriteString(0x140U, "second");
-    fixture.WriteString(0x160U, "(V)V");
-    fixture.WriteMethod(0x200U, 0x100U, 0x120U,
-                        fixture.code.Value() | 1U);
-    fixture.WriteMethod(0x20cU, 0x140U, 0x160U,
-                        fixture.code.Value() | 1U);
-    CHECK_THROWS_AS(
-        static_cast<void>(fixture.Call(
-            "RegisterNatives", class_ref.Value(),
-            fixture.data.Add(0x200U).Value(), 2U)),
-        runtime::JniGuestBindingError);
-    CHECK(fixture.natives.Declarations(java_class).empty());
-    CHECK_THROWS_WITH_AS(
-        static_cast<void>(fixture.Call(
-            "RegisterNatives", class_ref.Value(),
-            fixture.data.Add(0x200U).Value(), 0xffffffffU)),
-        "RegisterNatives method count cannot be negative",
-        runtime::JniGuestBindingError);
-    CHECK_THROWS_AS(
-        static_cast<void>(fixture.Call(
-            "RegisterNatives", class_ref.Value(), 0xfffffff8U, 1U)),
-        std::exception);
+    fixture.WriteString(0x140U, "missing");
+    fixture.WriteString(0x160U, "()V");
+    fixture.WriteString(0x180U, "third");
+    fixture.WriteMethod(0x200U, 0x100U, 0x120U, fixture.code.Value() | 1U);
+    fixture.WriteMethod(0x20cU, 0x140U, 0x160U, fixture.code.Value() | 1U);
+    fixture.WriteMethod(0x218U, 0x180U, 0x120U, fixture.code.Value() | 1U);
+
+    bool expects_exception = true;
+    std::string expected_member = "missing()V";
+    SUBCASE("missing method") {}
+    SUBCASE("malformed descriptor") {
+        fixture.WriteString(0x140U, "second");
+        fixture.WriteString(0x160U, "(V)V");
+        expected_member = "second(V)V";
+    }
+    SUBCASE("empty name") {
+        fixture.WriteString(0x140U, "");
+        expected_member = "()V";
+    }
+    SUBCASE("null target") {
+        fixture.WriteMethod(0x20cU, 0x140U, 0x160U, 0U);
+        expects_exception = false;
+    }
+    CHECK(fixture.Call("RegisterNatives", class_ref.Value(), fixture.data.Add(0x200U).Value(), 3U) == 0xffffffffU);
+    CHECK(fixture.environment.ExceptionCheck(fixture.thread_id) == expects_exception);
+    if (expects_exception) {
+        const auto pending = fixture.environment.PendingExceptionMetadata(fixture.thread_id);
+        REQUIRE(pending);
+        CHECK(fixture.classes.ClassName(pending->exception_class) == "java/lang/NoSuchMethodError");
+        CHECK(pending->modified_utf8_message ==
+              "no static or non-static method \"Lexample/Batch;." + expected_member + "\"");
+        fixture.environment.ExceptionClear(fixture.thread_id);
+    }
+    CHECK(fixture.natives.Resolve(java_class, "first", "()V") == memory::GuestAddress{fixture.code.Value() | 1U});
+    CHECK_FALSE(fixture.natives.Resolve(java_class, "second", "()V"));
+    CHECK_FALSE(fixture.natives.Resolve(java_class, "third", "()V"));
+    CHECK(fixture.natives.Declarations(java_class).size() == 1U);
+}
+
+TEST_CASE("guest RegisterNatives validates ARM32 memory and rejects fast JNI explicitly") {
+    using namespace ogplay;
+    GuestNativeFixture fixture;
+    const auto java_class = fixture.classes.RegisterClass(
+        {"example/Batch", std::nullopt, {{"first", "()V", "native.batch.first", true}}, {}});
+    const auto class_ref = fixture.environment.PublishLocalObject(fixture.thread_id, java_class);
+    SUBCASE("negative and zero counts do not read the array") {
+        CHECK(fixture.Call("RegisterNatives", class_ref.Value(), 0xfffffff8U, 0xffffffffU) == 0U);
+        CHECK(fixture.Call("RegisterNatives", class_ref.Value(), 0xfffffff8U, 0U) == 0U);
+        CHECK_FALSE(fixture.environment.ExceptionCheck(fixture.thread_id));
+    }
+    SUBCASE("bad array range") {
+        CHECK_THROWS_AS(static_cast<void>(fixture.Call("RegisterNatives", class_ref.Value(), 0xfffffff8U, 1U)),
+                        std::exception);
+    }
+    SUBCASE("whole array is read before committing the first entry") {
+        fixture.WriteString(0x100U, "first");
+        fixture.WriteString(0x120U, "()V");
+        const auto last_entry = static_cast<std::uint32_t>(fixture.memory.PageSize()) - 12U;
+        fixture.WriteMethod(last_entry, 0x100U, 0x120U, fixture.code.Value() | 1U);
+        CHECK_THROWS_AS(static_cast<void>(fixture.Call("RegisterNatives", class_ref.Value(),
+                                                       fixture.data.Add(last_entry).Value(), 2U)),
+                        std::exception);
+    }
+    SUBCASE("fast JNI has a distinct fatal diagnostic") {
+        fixture.WriteString(0x100U, "first");
+        fixture.WriteString(0x120U, "!()V");
+        fixture.WriteMethod(0x200U, 0x100U, 0x120U, fixture.code.Value() | 1U);
+        CHECK_THROWS_WITH_AS(
+            static_cast<void>(fixture.Call("RegisterNatives", class_ref.Value(), fixture.data.Add(0x200U).Value(), 1U)),
+            "fast JNI '!' registration is unsupported: Lexample/Batch;.first!()V", runtime::JniGuestBindingError);
+        CHECK_FALSE(fixture.environment.ExceptionCheck(fixture.thread_id));
+    }
     CHECK(fixture.natives.Declarations(java_class).empty());
 }

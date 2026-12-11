@@ -200,24 +200,20 @@ void IoRuntime::CloseDescriptor(const VmObjectRef owner) {
     if (state.file) CloseOpenFile(*state.file);
 }
 
-std::shared_ptr<IoRuntime::OpenFileDescription>
-IoRuntime::OpenFile(std::string path, const bool readable, const bool writable, const bool append, const bool truncate,
-                    const bool create, const bool exclusive, const std::optional<std::uint32_t> creation_mode) {
-    if (!readable && !writable) {
+std::shared_ptr<IoRuntime::OpenFileDescription> IoRuntime::OpenFile(std::string path, const VfsOpenOptions options,
+                                                                    const bool close_on_exec) {
+    if (!options.read && !options.write) {
         throw IoRuntimeError("file descriptor has no access mode");
     }
     if (file_system_ == nullptr) throw IoRuntimeError("guest filesystem is unavailable");
     auto file = std::make_shared<OpenFileDescription>();
     file->path = std::move(path);
-    file->readable = readable;
-    file->writable = writable;
-    file->append = append;
-    file->handle = creation_mode
-                       ? file_system_->OpenHandleMode(file->path, readable, writable, create, truncate, exclusive,
-                                                      append, *creation_mode)
-                       : file_system_->OpenHandle(file->path, readable, writable, create, truncate, exclusive, append);
+    file->readable = options.read;
+    file->writable = options.write;
+    file->append = options.append;
+    file->handle = file_system_->OpenHandle(file->path, options, close_on_exec);
     try {
-        if (append) static_cast<void>(file_system_->SeekHandle(file->handle, 0, IoFileSystem::SeekWhence::end));
+        if (options.append) static_cast<void>(file_system_->SeekHandle(file->handle, 0, IoFileSystem::SeekWhence::end));
     } catch (...) {
         try {
             file_system_->CloseHandle(file->handle);

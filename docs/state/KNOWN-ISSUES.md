@@ -30,8 +30,8 @@
   对外 IPv6 不支持。Windows 本次未编译未实测。
   复核入口：`tests/runtime/guest_network_tests.cpp`、`tests/runtime/tls_trust_tests.cpp`、
   `tests/runtime/guest_crypto_certificates_tests.cpp`。
-- **文件与 Looper**：Java Posix 与 native 共用 PRIVATE R/RW、只读 fd 的 SHARED R 文件映射及区间校验。
-  共享回写、文件执行映射、MS_INVALIDATE、跨进程文件锁、WAL/跨进程共享以及 NDK Looper 非 pipe fd 仍未实现。
+- **文件与 Looper**：Java Posix 与 native 共用文件映射、共享回写、fd 变更刷新与 EOF 门控，MS_INVALIDATE 校验锁页。
+  文件执行映射、重叠可写别名、文件 mremap 增长/搬移、SIGBUS 投递、跨进程文件锁/共享及 NDK Looper 非 pipe fd 仍未实现。
   复核入口：VFS/syscall/guest_looper 主题；临时沙盒的 Dungeon Hunter `/sdcard` 路径仍待相同启动复核。
 
 ## 窗口、图形与媒体

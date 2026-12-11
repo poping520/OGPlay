@@ -629,3 +629,29 @@ TEST_CASE("anonymous relocation rejects invalid source protected owners and unav
     CHECK(notifications == 0);
     CHECK(diagnostics == std::vector<std::string>{"mremap", "mremap"});
 }
+
+TEST_CASE("internal mapped writes bypass guest protection and publish generation changes") {
+    using namespace ogplay::memory;
+    AddressSpace memory;
+    const GuestAddress base{0x61000000};
+    memory.Map({base, 4096}, PageProtection::none);
+    std::size_t changes{};
+    auto subscription = memory.ObserveMappingChanges([&](const GuestRange& range) {
+        CHECK(range.Start() == base);
+        ++changes;
+    });
+    const auto ticket_generation = memory.TrySnapshot()->generation;
+    const std::array bytes{std::byte{0x51}, std::byte{0x62}};
+    memory.WriteMapped(base, bytes);
+    CHECK(changes == 1);
+    CHECK(memory.TrySnapshot()->generation > ticket_generation);
+    CHECK_THROWS_AS((void)memory.Read8(base), MemoryFault);
+    std::array<std::byte, 2> stored{};
+    memory.ReadMapped(base, stored);
+    CHECK(stored == bytes);
+    CHECK_THROWS_AS(memory.WriteMapped(base.Add(4095), bytes), MemoryFault);
+    CHECK(changes == 1);
+    std::array<std::byte, 1> tail{};
+    memory.ReadMapped(base.Add(4095), tail);
+    CHECK(tail[0] == std::byte{});
+}

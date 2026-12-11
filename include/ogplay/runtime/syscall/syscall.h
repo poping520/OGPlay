@@ -194,7 +194,6 @@ public:
     std::shared_ptr<std::function<std::uint64_t()>> uptime_nanos_binding{
         std::make_shared<std::function<std::uint64_t()>>()};
     GuestMemoryMappings memory_mappings;
-    [[nodiscard]] std::function<void()> MappingMutationRecorder() const;
     // A guest MAP_FIXED request that intersects an owner's reserved window.
     [[nodiscard]] std::function<void()> ReservedWindowRecorder() const;
 

@@ -100,8 +100,10 @@ struct File final {
     std::string canonical_path;
     std::string spelling;
     // Accessed only under the VFS metadata lock; weak tokens do not pin nodes.
-    std::vector<std::weak_ptr<const std::function<void()>>> mapping_readers;
-    // Write-back of live writable mappings; same locking as mapping_readers.
+    std::vector<std::weak_ptr<const void>> pinned_readers;
+    std::vector<std::weak_ptr<const VfsMappingObserver>> mapping_observers;
+    std::uint64_t mapping_observer_generation{};
+    // Write-back of live writable mappings; same metadata locking as mapping_observers.
     std::vector<std::weak_ptr<const std::function<void()>>> mapping_writers;
     std::shared_ptr<VfsGeneratedFileState> generated;
     std::shared_ptr<VfsCharacterDeviceState> character_device;
@@ -252,11 +254,14 @@ struct OpenFile final {
     bool readable{};
     bool writable{};
     std::shared_ptr<OpenDirectoryState> directory;
-    bool append{};
+    std::atomic<bool> append{};
     // Atomic: F_SETFL may change it while another thread blocks on the description.
     std::atomic<bool> non_blocking{};
     bool large_file{};
     bool no_follow{};
+    VfsSyncMode sync{};
+    std::atomic<bool> direct{};
+    std::atomic<bool> no_atime{};
     bool pipe{};
     std::uint32_t owner_id{};
     bool system_partition{};
@@ -365,6 +370,9 @@ public:
                                           bool close_on_exec = false);
     [[nodiscard]] std::shared_ptr<VfsDescriptorObject> DescriptorObject(std::int32_t descriptor) const;
     void SetNonBlocking(std::int32_t descriptor, bool non_blocking);
+    void SetAppend(std::int32_t descriptor, bool append);
+    void SetDirect(std::int32_t descriptor, bool direct);
+    void SetNoAtime(std::int32_t descriptor, bool no_atime);
     [[nodiscard]] VfsIoContext IoContext(std::int32_t descriptor) const;
     [[nodiscard]] std::function<bool()> ThreadInterrupt() const;
     [[nodiscard]] std::size_t Read(std::int32_t descriptor, std::span<std::byte> destination);
@@ -416,6 +424,7 @@ public:
     // Shared tail of both truncates: takes the node lock itself.
     void TruncateFileNode(const std::shared_ptr<File>& file, std::uint64_t size);
     void Flush(std::int32_t descriptor);
+    void FlushOpen(const std::shared_ptr<OpenFile>& open);
     void FlushAll();
     void AttachSandbox(SandboxStore& store, std::span<const std::string> writable_roots);
     [[nodiscard]] bool SandboxAttached() const;
@@ -425,7 +434,16 @@ public:
                                                                                       bool snapshot);
 
     void Materialize(File& file);
-    void RejectMappedMutationLocked(File& file) const;
+    void RejectPinnedMutationLocked(File& file) const;
+
+    struct MappingMutation final {
+        std::vector<std::shared_ptr<const VfsMappingObserver>> observers;
+        std::vector<std::shared_ptr<void>> guards;
+        std::unique_lock<std::mutex> node_lock;
+        void Changed(std::uint64_t node, std::uint64_t offset, std::uint64_t length, std::uint64_t size) const;
+    };
+
+    [[nodiscard]] MappingMutation BeginMappingMutation(File& file, std::unique_lock<std::mutex>* operation = nullptr);
     // Collect under mutex_, then run with no VFS lock held.
     static void CollectMappedWritesLocked(File& file,
                                           std::vector<std::shared_ptr<const std::function<void()>>>& barriers);

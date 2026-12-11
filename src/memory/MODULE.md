@@ -45,7 +45,7 @@
 - `MemoryFault`：携带 guest 地址、访问类型、失败原因和 guest 线程 ID。
 - `MemoryBus`：CPU 只依赖的 8/16/32/64 位小端数据访存及 16/32 位取指接口。
 - `AddressSpace/MemoryBus::ObserveMappingChanges`：显式范围通知；Map、Protect、Unmap、
-  匿名替换、搬移、first-fit 映射成功后发布，快照恢复发布完整地址空间。失败校验和普通写入不发布。
+  匿名替换、搬移、first-fit 映射成功后发布，快照恢复发布完整地址空间。失败校验和普通 guest 写入不发布；内部 WriteMapped 刷新会发布。
   回调在账本锁外、变更返回前执行；订阅退役与正在执行的回调串行化，回调不得重入映射变更或订阅管理。
   mutable bus 必须转发，固定映射 bus 可不订阅；内存层不依赖 CPU 或 syscall。
 - `AddressSpace/MemoryBus::CompareExchange8/16/32/64`：自然对齐、小端的强原子比较交换；
@@ -56,7 +56,9 @@
 - `CheckedMemoryBus`：完整权限验证和观察器钩子的 soft-MMU 调试后端。
 - `DirectMemoryPageTable`：按 4 KiB guest 页索引的稳定数据页表；只有无 observer 的 RW
   非执行页可交给 JIT，其他页和跨页访问继续回退受检 bus。
-- `ReadMapped`：不看 guest 权限读取已映射页，只供共享文件映射写回；未映射仍抛 MemoryFault。
+- `ReadMapped` / `WriteMapped`：忽略 guest 权限读取/写入已映射页，供共享文件映射写回及节点刷新；
+  整段先校验，未映射仍抛 MemoryFault，失败不写入。WriteMapped 在账本锁内搬运字节并推进 generation，
+  锁外发布范围变更，保证写票据与翻译缓存失效；不临时改变 guest 保护位。
 - `IsWritableCode`：查询已映射页是否同时可写可执行，供 CPU 识别 guest 运行时生成的代码；权限变化经映射通知使旧块失效。
 - `DirectReadPageTable`：独立的数据读取页表，仅发布已映射且具有 read 权限的页，
   包含 R/RX；不得用于写入或取指。observer 禁用，两张表使用相同映射发布及恢复边界。

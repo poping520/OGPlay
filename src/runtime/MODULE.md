@@ -112,8 +112,8 @@
 - `JniObjectArrayStore`：保存对象身份及其声明类，按 Java 父类关系约束初值和逐元素写入，
   null、越界、未知数组和不兼容赋值均有独立语义。
 - API19 Java ZIP native 由宿主 zlib 1.2.8 实现，不再装载自有 guest JNI 桥；游戏 native 的 JNI 装配不变。
-- `JniNativeRegistry`：按类身份、方法名和严格描述符事务注册 guest native 地址，
-  支持重载精确查询、幂等重注册、冲突拒绝与按类 UnregisterNatives。
+- `JniNativeRegistry`：按类身份、方法名和严格描述符逐条注册 guest native 地址，同键覆盖（后者生效），
+  支持重载精确查询、返回单条注册的旧地址与按类 UnregisterNatives；宿主批量 API 先校验整批参数。
 - `JniClassRegistry`：事务装载声明式类、方法和字段，提供稳定强类型 ID、父类查找、
   可赋值判断及遵循继承/静态/构造器规则的成员查找；多个通用平台 provider 可向同一
   已注册类追加互不冲突的方法，重复签名仍明确失败。
@@ -184,7 +184,7 @@
 - primitive array region 与 release 数据必须保持元素类型和长度；commit 保留租约，
   abort 不回写，普通 release 回写并关闭租约。
 - object array 的非 null 元素必须携带已注册声明类，且可赋值到数组创建时冻结的元素类。
-- RegisterNatives 必须先验证整批声明再提交；同键不同地址不得覆盖，重载必须按描述符区分。
+- RegisterNatives 重绑覆盖，批内同键后者生效；guest 侧逐条提交，失败前已注册条目保留，重载按描述符区分。
 - 类必须按父类优先注册；成员键由名称和严格描述符组成，构造器不得从父类继承。
 - 字段值必须与声明 descriptor 精确匹配；实例字段按对象身份隔离，继承到子类的静态字段
   仍只有声明对应的一份存储。DEX 声明字段跨 JNI 时必须与解释器共享槽，引用读取发布

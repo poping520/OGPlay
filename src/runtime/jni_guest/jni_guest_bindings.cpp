@@ -25,6 +25,7 @@
 #include "ogplay/runtime/jni/jni_invocation.h"
 #include "ogplay/runtime/jni/jni_java_vm.h"
 #include "ogplay/runtime/jni/jni_native_registry.h"
+#include "ogplay/runtime/jni/jni_signature.h"
 #include "jni_guest_memory.h"
 #include "ogplay/runtime/jni/jni_object.h"
 #include "ogplay/runtime/jni/jni_utf.h"
@@ -491,9 +492,9 @@ void BindJniGuestJavaVmSlots(JniGuestCallDispatcher& dispatcher, JniJavaVm& java
 
 void BindJniGuestNativeRegistrationSlots(JniGuestCallDispatcher& dispatcher, JniEnvironment& environment,
                                          JniClassRegistry& classes, JniNativeRegistry& natives,
-                                         memory::AddressSpace& address_space) {
-    dispatcher.BindEnvironment(EnvironmentSlot("RegisterNatives"), [&environment, &classes, &natives,
-                                                                    &address_space](const JniGuestCallFrame& frame) {
+                                         memory::AddressSpace& address_space, base::Logger* logger) {
+    dispatcher.BindEnvironment(EnvironmentSlot("RegisterNatives"), [&environment, &classes, &natives, &address_space,
+                                                                    logger](const JniGuestCallFrame& frame) {
         const auto java_class = environment.ResolveObjectForHle(frame.thread_id, JniReference{frame.registers[1]});
         if (!java_class.has_value()) {
             throw JniGuestBindingError("RegisterNatives requires a valid class reference");
@@ -506,7 +507,7 @@ void BindJniGuestNativeRegistrationSlots(JniGuestCallDispatcher& dispatcher, Jni
 
         const auto signed_count = std::bit_cast<JniInt>(frame.registers[3]);
         if (signed_count < 0) {
-            throw JniGuestBindingError("RegisterNatives method count cannot be negative");
+            return Int(static_cast<JniInt>(JniStatus::ok));
         }
         constexpr std::uint64_t kNativeMethodSize = 12U;
         constexpr std::uint64_t kMaximumNativeMethods = 65536U;
@@ -532,8 +533,8 @@ void BindJniGuestNativeRegistrationSlots(JniGuestCallDispatcher& dispatcher, Jni
             }
             return value;
         };
-        std::vector<JniNativeMethod> methods;
-        methods.reserve(static_cast<std::size_t>(count));
+        const auto class_name = classes.ClassName(*java_class);
+        const auto class_descriptor = class_name.starts_with('[') ? class_name : "L" + class_name + ";";
         for (std::size_t index = 0; index < count; ++index) {
             const auto offset = index * static_cast<std::size_t>(kNativeMethodSize);
             const auto name = ReadGuestCString(address_space, memory::GuestAddress{word(offset)}, frame.thread_id,
@@ -542,21 +543,39 @@ void BindJniGuestNativeRegistrationSlots(JniGuestCallDispatcher& dispatcher, Jni
                                                      frame.thread_id, "native method descriptor");
             const auto target = memory::GuestAddress{word(offset + 8U)};
             if (target.IsNull()) {
-                throw JniGuestBindingError("RegisterNatives target cannot be null");
+                return Int(static_cast<JniInt>(JniStatus::error));
+            }
+            if (descriptor.starts_with('!')) {
+                throw JniGuestBindingError("fast JNI '!' registration is unsupported: " + class_descriptor + "." +
+                                           name + descriptor);
             }
             bool declared{};
             try {
                 declared = classes.GetMethodId(*java_class, name, descriptor, false).has_value() ||
                            classes.GetMethodId(*java_class, name, descriptor, true).has_value();
-            } catch (const std::exception& error) {
-                throw JniGuestBindingError("RegisterNatives method is invalid: " + std::string(error.what()));
+            } catch (const JniSignatureError&) {
+                // Dalvik reports malformed signatures through the same lookup failure.
+            } catch (const JniClassRegistryError& error) {
+                if (error.Reason() != JniClassRegistryErrorReason::invalid_member) throw;
             }
             if (!declared) {
-                throw JniGuestBindingError("RegisterNatives method is not declared: " + name + descriptor);
+                jni_guest_detail::ThrowLookupError(environment, classes, frame.thread_id, "java/lang/NoSuchMethodError",
+                                                   "no static or non-static method \"" + class_descriptor + "." + name +
+                                                       descriptor + "\"");
+                return Int(static_cast<JniInt>(JniStatus::error));
             }
-            methods.push_back({name, descriptor, target});
+            const auto previous = natives.RegisterNative(*java_class, {name, descriptor, target});
+            if (logger && previous && *previous != target) {
+                logger->Write(base::LogLevel::debug, "runtime.jni.registration", "JNI native target replaced",
+                              {.guest_thread = frame.thread_id},
+                              {{"class", class_descriptor},
+                               {"name", name},
+                               {"descriptor", descriptor},
+                               {"old_target", base::GuestAddress{previous->Value()}},
+                               {"new_target", base::GuestAddress{target.Value()}}},
+                              {.mode = base::RateLimitMode::none});
+            }
         }
-        natives.RegisterNatives(*java_class, methods);
         return Int(static_cast<JniInt>(JniStatus::ok));
     });
     dispatcher.BindEnvironment(
@@ -665,7 +684,7 @@ void BindJniGuestSlots(JniGuestCallDispatcher& dispatcher, JniGuestBindingContex
                             context.string_limits, context.logger, context.guest_heap);
     if (context.natives != nullptr) {
         BindJniGuestNativeRegistrationSlots(dispatcher, context.environment, context.classes, *context.natives,
-                                            context.address_space);
+                                            context.address_space, context.logger);
     }
     if (context.direct_buffers != nullptr) BindDirectBufferSlots(dispatcher, context);
     BindJniGuestJavaVmSlots(dispatcher, context.java_vm, context.address_space);

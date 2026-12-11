@@ -250,7 +250,10 @@ Android MessageQueue 的队列等待由此在 VM 线程回收时展开。
   覆盖按阶段移除，新代码不得增加。ROM Looper/Handler 管理消息协议，宿主只提供 native poll/wake。
   DatagramPacket 与 DatagramSocket 状态归 ROM（PlainDatagramSocketImpl 经 Posix 收发）。InputSource 的值状态和 Appendable 接口归 ROM；SAX 使用 [BootDex 文本流适配器](../../guest/xml/MODULE.md)。
 - `IoRuntime` 只持文件资源、本地接口查询描述符与增量解码状态，文件仅走注入 `IoFileSystem`；API 19
-  File/FIS/FOS/RAF/FileChannelImpl 普通算法来自 BootDex，Posix 文件 native 是唯一入口。FIS/FOS 的
+  File/FIS/FOS/RAF/FileChannelImpl 普通算法来自 BootDex，Posix 文件 native 是唯一入口。
+  Posix.open 经 VFS `DecodeArmLinuxOpenFlags`；IoRuntime::OpenFile 与 IoFileSystem::OpenHandle
+  传递完整 VfsOpenOptions 及独立的 close-on-exec 位，不丢弃 sync/direct/no_atime、目录与非阻塞状态。
+  O_PATH/访问模式 3 抛 EINVAL 的 ErrnoException，并按解码结果的 id 记账。FIS/FOS 的
   OpenFileDescription 保存隔离的 VFS descriptor 与访问模式，同一逻辑 FileDescriptor 共享
   VFS offset；未登记的非负 guest fd 可按 HandleInfo/HandleFlags 惰性接管，不复制数据或移动 offset。
   DuplicateHandle 共享 VFS offset，关闭互不影响；GC sweep 只移除登记，不关闭 fd。

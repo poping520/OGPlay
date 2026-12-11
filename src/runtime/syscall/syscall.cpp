@@ -224,10 +224,6 @@ void A32SyscallDispatcher::Implement(const std::uint32_t number, Handler handler
     found->second.handler = std::move(handler);
 }
 
-std::function<void()> A32SyscallDispatcher::MappingMutationRecorder() const {
-    return [ledger = &ledger_] { ledger->RecordUnimplemented("vfs.shared_mapping_mutation", 0); };
-}
-
 std::function<void()> A32SyscallDispatcher::ReservedWindowRecorder() const {
     return [ledger = &ledger_] { ledger->RecordUnimplemented("memory.map_fixed_reserved_window", 0); };
 }
@@ -661,7 +657,7 @@ void BindAndroidMemorySyscalls(A32SyscallDispatcher& dispatcher, memory::Address
         // One shared file mapping; split intervals keep sharing it.
         struct SharedSource final {
             std::shared_ptr<const VfsReadLease> lease;
-            std::shared_ptr<VfsMappingWriter> writer;  // null for read-only mappings
+            std::shared_ptr<VfsMappingWriter> writer;  // null for read-only fd sources
             std::uint64_t node_id{};
             std::uint64_t file_offset{};
             std::uint64_t address{};
@@ -675,12 +671,19 @@ void BindAndroidMemorySyscalls(A32SyscallDispatcher& dispatcher, memory::Address
             std::uint64_t begin, end;
             std::shared_ptr<const SharedSource> shared;  // null for private mappings
             GuestFileMapping file;
+            memory::PageProtection requested{memory::PageProtection::none};
+            // First guest page wholly beyond EOF; may lie outside a split interval.
+            std::uint64_t eof{};
+            std::uint64_t file_size{};
 
             // MAP_SHARED|MAP_ANONYMOUS: a shmem object only this process maps.
             [[nodiscard]] bool Shmem() const { return !shared && file.shared; }
         };
 
-        std::mutex mapping_mutex;
+        // Mutation guards may reenter through read barriers/notifications and
+        // multiple views of the same node. No VFS lock is held at entry. Order:
+        // mapping_mutex -> node -> VFS metadata. WriteMapped never calls observers.
+        std::recursive_mutex mapping_mutex;
         std::vector<Mapping> mappings;
         std::uint64_t next_shmem_inode{1};
         // At most RLIMIT_MEMLOCK/PAGE_SIZE entries. Reserve before any memory mutation.
@@ -752,9 +755,72 @@ void BindAndroidMemorySyscalls(A32SyscallDispatcher& dispatcher, memory::Address
                     address_space.ReadMapped(memory::GuestAddress{static_cast<std::uint32_t>(cursor)}, pages);
                     if (m.shared->lease->ReadAt(offset, stored) != count)
                         throw VfsError(5, "short shared mapping read");
-                    if (pages != stored) m.shared->writer->WriteAt(offset, pages);
+                    for (std::size_t i = 0; i < count;) {
+                        if (pages[i] == stored[i]) {
+                            ++i;
+                            continue;
+                        }
+                        const auto first = i++;
+                        while (i < count && pages[i] != stored[i])
+                            ++i;
+                        m.shared->writer->WriteAt(offset + first, std::span{pages}.subspan(first, i - first));
+                    }
                     cursor += count;
                 }
+            }
+        }
+
+        static std::uint64_t Eof(const Mapping& m, std::uint64_t size) {
+            if (size <= m.file.offset) return m.begin;
+            const auto bytes = std::min(size - m.file.offset, m.end - m.begin);
+            return std::min(m.end, m.begin + ((bytes + 4095U) & ~UINT64_C(4095)));
+        }
+
+        // Caller holds mapping_mutex, never a VFS lock. Refresh only the
+        // changed bytes, plus pages entering/leaving the file on a size change.
+        void Refresh(memory::AddressSpace& memory, std::uint64_t node, std::uint64_t offset, std::uint64_t length,
+                     std::uint64_t size) {
+            std::array<std::byte, 64U * 1024U> bytes{};
+            for (auto& m : mappings) {
+                if (!m.shared || m.shared->node_id != node) continue;
+                const auto copy = [&](std::uint64_t first, std::uint64_t last) {
+                    first = std::max(first, m.file.offset);
+                    last = std::min({last, size, m.file.offset + m.end - m.begin});
+                    while (first < last) {
+                        const auto count =
+                            static_cast<std::size_t>(std::min<std::uint64_t>(bytes.size(), last - first));
+                        auto output = std::span{bytes}.first(count);
+                        if (m.shared->lease->ReadAt(first, output) != count) throw VfsError(5, "short mapping refresh");
+                        memory.WriteMapped(
+                            memory::GuestAddress{static_cast<std::uint32_t>(m.begin + first - m.file.offset)}, output);
+                        first += count;
+                    }
+                };
+                copy(offset, offset + length);
+                if (size > m.file_size) copy(m.file_size, size);
+                const auto eof = Eof(m, size);
+                if (size < m.file_size) {
+                    const auto first =
+                        size <= m.file.offset ? m.begin : std::min(m.end, m.begin + size - m.file.offset);
+                    const auto last = std::clamp(m.eof, m.begin, m.end);
+                    bytes.fill(std::byte{});
+                    for (auto cursor = first; cursor < last;) {
+                        const auto count =
+                            static_cast<std::size_t>(std::min<std::uint64_t>(bytes.size(), last - cursor));
+                        memory.WriteMapped(memory::GuestAddress{static_cast<std::uint32_t>(cursor)},
+                                           std::span{bytes}.first(count));
+                        cursor += count;
+                    }
+                }
+                if (eof != m.eof) {
+                    const auto first = std::clamp(std::min(eof, m.eof), m.begin, m.end);
+                    const auto last = std::clamp(std::max(eof, m.eof), m.begin, m.end);
+                    if (first < last)
+                        memory.Protect({memory::GuestAddress{static_cast<std::uint32_t>(first)}, last - first},
+                                       eof > m.eof ? m.requested : memory::PageProtection::none);
+                }
+                m.eof = eof;
+                m.file_size = size;
             }
         }
 
@@ -815,6 +881,14 @@ void BindAndroidMemorySyscalls(A32SyscallDispatcher& dispatcher, memory::Address
     };
 
     auto& mappings = dispatcher.memory_mappings;
+    mappings.fault_detail = [state](memory::GuestAddress address) -> std::string {
+        std::scoped_lock lock(state->mapping_mutex);
+        for (const auto& m : state->mappings)
+            if (!m.Shmem() && m.begin <= address.Value() && address.Value() < m.end && address.Value() >= m.eof)
+                return "file mapping access beyond EOF (Linux SIGBUS): path=" + m.file.path +
+                       " offset=" + std::to_string(m.file.offset + address.Value() - m.begin);
+        return {};
+    };
     mappings.describe = [state] {
         std::scoped_lock lock(state->mapping_mutex);
         std::vector<GuestFileMapping> result;
@@ -828,7 +902,6 @@ void BindAndroidMemorySyscalls(A32SyscallDispatcher& dispatcher, memory::Address
         return result;
     };
     mappings.map = [&address_space, state, binding = dispatcher.filesystem_binding,
-                    rejected = dispatcher.MappingMutationRecorder(),
                     window_rejected = dispatcher.ReservedWindowRecorder(), page_size, aligned_size, protection,
                     place_mmap](const GuestMmapRequest& request) -> std::int64_t {
         std::scoped_lock lock(state->mapping_mutex);
@@ -857,15 +930,18 @@ void BindAndroidMemorySyscalls(A32SyscallDispatcher& dispatcher, memory::Address
             std::shared_ptr<const VfsResourceReservation> reservation;
             std::vector<std::byte> snapshot;
             bool anonymous = (flags & kMapAnonymous) != 0;
-            const bool shmem = anonymous && kind == 1U;
+            std::uint64_t file_size{};
+            std::uint64_t eof{};
             if (!anonymous) {
                 auto* vfs = *binding;
                 if (!vfs) return -9;
                 if (const auto readable = vfs->ZeroDeviceMappingReadable(request.fd); readable.has_value()) {
-                    if (!*readable) return -13;
+                    if (!*readable || (kind == 1U && (prot & 2U) && !vfs->DescriptorStatus(request.fd).write))
+                        return -13;
                     anonymous = true;
                 }
             }
+            const bool shmem = anonymous && kind == 1U;
             if (shmem) {
                 // Every view of this shmem object lives in one address space (threads and
                 // in-process fork share it), so its pages are plain anonymous memory; the
@@ -879,57 +955,84 @@ void BindAndroidMemorySyscalls(A32SyscallDispatcher& dispatcher, memory::Address
             } else {
                 auto* vfs = *binding;
                 if (!vfs) return -9;
-                // Guard first, then inspect size/copy: VFS mutations serialize
-                // on its metadata lock. Private snapshots release at return.
-                const auto source = vfs->CaptureMappingSource(request.fd, rejected);
+                VfsMappingObserver observer;
+                if (kind == 1U) {
+                    observer.before_mutation =
+                        [&address_space, weak = std::weak_ptr(state)](std::uint64_t node) -> std::shared_ptr<void> {
+                        const auto owner = weak.lock();
+                        if (!owner) return {};
+                        struct Guard final {
+                            std::shared_ptr<State> state;
+                            std::unique_lock<std::recursive_mutex> lock;
+                            explicit Guard(std::shared_ptr<State> s)
+                                : state(std::move(s)), lock(state->mapping_mutex) {}
+                        };
+                        auto guard = std::make_shared<Guard>(owner);
+                        owner->WriteBack(address_space, 0, UINT64_C(0x100000000), node);
+                        return guard;
+                    };
+                    observer.changed = [&address_space,
+                                        weak = std::weak_ptr(state)](std::uint64_t node, std::uint64_t offset,
+                                                                     std::uint64_t length, std::uint64_t size) {
+                        if (const auto owner = weak.lock()) {
+                            std::scoped_lock refresh_lock(owner->mapping_mutex);
+                            owner->Refresh(address_space, node, offset, length, size);
+                        }
+                    };
+                }
+                const auto source = vfs->CaptureMappingSource(request.fd, std::move(observer));
                 const bool shared_write = kind == 1U && (prot & 2U) != 0;
                 if (!source.readable || (shared_write && !source.writable)) return -13;
-                if ((prot & 4U) != 0 || (prot != 1U && prot != 3U)) return -kLinuxEnosys;
-                if (kind == 1U && source.writable && !shared_write) return -kLinuxEnosys;
+                if ((prot & 4U) != 0) return -kLinuxEnosys;
                 const auto offset = std::uint64_t{request.page_offset} * kApi19MmapPageSize;
                 file.path = source.path;
                 file.offset = offset;
                 file.device = source.device;
                 file.inode = source.inode;
                 file.shared = kind == 1U;
-                if (source.lease->Size() == 0 || offset + size - page_size >= source.lease->Size())
-                    return -kLinuxEnosys;
-                const auto count = std::min<std::uint64_t>(size, source.lease->Size() - offset);
                 if (kind == 1U) {
                     // Pages are never aliased: overlapping views of one file need that.
                     for (const auto& m : state->mappings)
-                        if (m.shared && m.shared->node_id == source.node_id && (shared_write || m.shared->writer) &&
+                        if (m.shared && m.shared->node_id == source.node_id &&
+                            (shared_write || ((static_cast<unsigned>(m.requested) & 2U) != 0)) &&
                             m.shared->FileOffset(m.begin) < offset + size && offset < m.shared->FileOffset(m.end))
                             return -kLinuxEnosys;
                     shared = std::make_shared<State::SharedSource>();
                     shared->lease = source.lease;
-                    if (shared_write) shared->writer = source.writer;
+                    shared->writer = source.writer;
                     shared->node_id = source.node_id;
                     shared->file_offset = offset;
                 }
                 state->WriteBack(address_space, 0, UINT64_C(0x100000000), source.node_id);
-                reservation = vfs->ReserveResourceMemory(count);
-                snapshot.resize(static_cast<std::size_t>(count));
-                std::size_t copied{};
-                while (copied < snapshot.size()) {
-                    const auto got = source.lease->ReadAt(offset + copied, std::span{snapshot}.subspan(copied));
-                    if (got == 0) throw VfsError(5, "short mapping snapshot read");
-                    copied += got;
-                }
+                auto captured = source.snapshot(offset, size);
+                file_size = captured.file_size;
+                snapshot = std::move(captured.bytes);
+                reservation = std::move(captured.reservation);
             }
             if (fixed) state->WriteBack(address_space, address, std::uint64_t{address} + size);
             auto next = fixed ? state->Without(address, std::uint64_t{address} + size) : state->mappings;
             next.reserve(next.size() + 1U);
+            // Publish file pages inaccessible first. Only the prefix inside EOF
+            // is then opened; a concurrent guest never sees an accessible EOF gate.
+            const auto committed_permissions = anonymous ? permissions : memory::PageProtection::none;
             if (fixed) {
-                address_space.ReplaceAnonymous({memory::GuestAddress{address}, size}, permissions, snapshot);
+                address_space.ReplaceAnonymous({memory::GuestAddress{address}, size}, committed_permissions, snapshot);
                 state->Unlock(address, std::uint64_t{address} + size);
             } else {
                 address = place_mmap([&](const memory::GuestRange& bounds, memory::MapPlacement placement) {
-                    return address_space.MapAnywhere(bounds, size, permissions, snapshot, placement).Value();
+                    return address_space.MapAnywhere(bounds, size, committed_permissions, snapshot, placement).Value();
                 });
             }
             if (shared) shared->address = address;
-            if (!anonymous || shmem) next.push_back({address, std::uint64_t{address} + size, shared, std::move(file)});
+            if (!anonymous || shmem) {
+                State::Mapping mapping{address,  std::uint64_t{address} + size, shared, std::move(file), permissions, 0,
+                                       file_size};
+                eof = shmem ? mapping.end : State::Eof(mapping, file_size);
+                mapping.eof = eof;
+                next.push_back(std::move(mapping));
+            }
+            if (!anonymous && address < eof && permissions != memory::PageProtection::none)
+                address_space.Protect({memory::GuestAddress{address}, eof - address}, permissions);
             std::ranges::sort(next, {}, &State::Mapping::begin);
             state->mappings.swap(next);
             if (shared && shared->writer)
@@ -973,23 +1076,24 @@ void BindAndroidMemorySyscalls(A32SyscallDispatcher& dispatcher, memory::Address
         if (!address.IsAligned(page_size) || (flags & ~(kMsAsync | kMsInvalidate | kMsSync)) != 0 ||
             (flags & (kMsAsync | kMsSync)) == (kMsAsync | kMsSync))
             return -kEinval;
-        if ((flags & kMsInvalidate) != 0) return -kLinuxEnosys;
         if (count == 0) return 0;
         std::scoped_lock lock(state->mapping_mutex);
         try {
             const memory::GuestRange range{address, aligned_size(count)};
-            address_space.ValidateMapped(range, thread_id);
+            (void)thread_id;
             std::uint64_t cursor = address.Value();
-            for (const auto& mapping : state->mappings) {
-                if (mapping.end <= cursor) continue;
-                if (mapping.begin > cursor) break;
-                cursor = mapping.end;
-                if (cursor >= range.EndExclusive()) {
-                    state->WriteBack(address_space, range.Start().Value(), range.EndExclusive());
-                    return 0;
-                }
+            bool hole{};
+            for (const auto& mapping : address_space.DescribeMappings()) {
+                const auto begin = std::max<std::uint64_t>(mapping.range.Start().Value(), address.Value());
+                const auto end = std::min(mapping.range.EndExclusive(), range.EndExclusive());
+                if (begin >= end) continue;
+                if (begin > cursor) hole = true;
+                for (auto page = begin; page < end; page += page_size)
+                    if ((flags & kMsInvalidate) && state->Locked(page)) return -16;
+                state->WriteBack(address_space, begin, end);
+                cursor = end;
             }
-            return -kLinuxEnosys;
+            return hole || cursor < range.EndExclusive() ? -kEnomem : 0;
         } catch (const VfsError& error) {
             return -error.ErrorNumber();
         } catch (const memory::MemoryFault&) {
@@ -1015,14 +1119,62 @@ void BindAndroidMemorySyscalls(A32SyscallDispatcher& dispatcher, memory::Address
             std::scoped_lock lock(state->mapping_mutex);
             try {
                 if (frame.arguments[0] % page_size != 0) return -kEinval;
-                const auto end = std::uint64_t{frame.arguments[0]} + aligned_size(frame.arguments[1]);
-                for (const auto& m : state->mappings)
-                    if (m.begin < end && frame.arguments[0] < m.end && !m.Shmem() &&
-                        ((frame.arguments[2] & 4U) != 0 ||
-                         (m.shared && !m.shared->writer && (frame.arguments[2] & 2U) != 0)))
-                        return -kLinuxEnosys;
-                address_space.Protect({memory::GuestAddress{frame.arguments[0]}, aligned_size(frame.arguments[1])},
-                                      protection(frame.arguments[2]));
+                const auto begin = std::uint64_t{frame.arguments[0]};
+                const memory::GuestRange range{memory::GuestAddress{frame.arguments[0]},
+                                               aligned_size(frame.arguments[1])};
+                const auto end = range.EndExclusive();
+                const auto permissions = protection(frame.arguments[2]);
+                address_space.RejectProtectedMutation(range, "mprotect");
+                address_space.ValidateMapped(range);
+                for (const auto& m : state->mappings) {
+                    if (m.begin >= end || begin >= m.end || m.Shmem()) continue;
+                    if ((frame.arguments[2] & 4U) != 0) return -kLinuxEnosys;
+                    if (m.shared && !m.shared->writer && (frame.arguments[2] & 2U)) return -13;
+                    if (m.shared && (frame.arguments[2] & 2U)) {
+                        const auto first = m.shared->FileOffset(std::max(begin, m.begin));
+                        const auto last = m.shared->FileOffset(std::min(end, m.end));
+                        for (const auto& other : state->mappings)
+                            if (&other != &m && other.shared && other.shared->node_id == m.shared->node_id &&
+                                other.shared->FileOffset(other.begin) < last &&
+                                first < other.shared->FileOffset(other.end))
+                                return -kLinuxEnosys;
+                    }
+                }
+                auto next = state->Without(begin, end);
+                next.reserve(next.size() + state->mappings.size());
+                for (const auto& m : state->mappings) {
+                    if (m.begin >= end || begin >= m.end) continue;
+                    auto middle = m;
+                    middle.begin = std::max(begin, m.begin);
+                    middle.end = std::min(end, m.end);
+                    middle.file.offset += middle.begin - m.begin;
+                    middle.requested = permissions;
+                    next.push_back(std::move(middle));
+                }
+                std::ranges::sort(next, {}, &State::Mapping::begin);
+                // Apply the requested permissions only to pages inside EOF.
+                // Holes were rejected above; anonymous and shmem have no gate.
+                auto cursor = begin;
+                for (const auto& m : next) {
+                    if (m.end <= begin || m.begin >= end || m.Shmem()) continue;
+                    const auto first = std::max(begin, m.begin);
+                    const auto last = std::min(end, m.end);
+                    if (cursor < first)
+                        address_space.Protect(
+                            {memory::GuestAddress{static_cast<std::uint32_t>(cursor)}, first - cursor}, permissions);
+                    const auto gate = std::clamp(m.eof, first, last);
+                    if (first < gate)
+                        address_space.Protect({memory::GuestAddress{static_cast<std::uint32_t>(first)}, gate - first},
+                                              permissions);
+                    if (gate < last)
+                        address_space.Protect({memory::GuestAddress{static_cast<std::uint32_t>(gate)}, last - gate},
+                                              memory::PageProtection::none);
+                    cursor = last;
+                }
+                if (cursor < end)
+                    address_space.Protect({memory::GuestAddress{static_cast<std::uint32_t>(cursor)}, end - cursor},
+                                          permissions);
+                state->mappings.swap(next);
                 return 0;
             } catch (const memory::ProtectedMappingError&) {
                 return -kEperm;
@@ -1407,7 +1559,6 @@ void BindAndroidFileSyscalls(A32SyscallDispatcher& dispatcher, VirtualFileSystem
     constexpr std::int32_t kEfault = 14;
     constexpr std::int32_t kEinval = 22;
     constexpr std::int32_t kEoverflow = 75;
-    constexpr std::int32_t kEnotsup = 95;
     for (const auto number : {187U, 239U}) {
         dispatcher.Implement(number, [&vfs, &address_space](const A32SyscallFrame& frame) -> A32SyscallOutcome {
             try {
@@ -1441,38 +1592,6 @@ void BindAndroidFileSyscalls(A32SyscallDispatcher& dispatcher, VirtualFileSystem
             }
         });
     }
-    const auto read_path = [&address_space](const std::uint32_t raw_address) {
-        return syscall_detail::ReadGuestPath(address_space, raw_address);
-    };
-    const auto options = [](const std::uint32_t flags) {
-        constexpr std::uint32_t kCreate = 0x40;
-        constexpr std::uint32_t kTruncate = 0x200;
-        constexpr std::uint32_t kAppend = 0x400;
-        // arch/arm/include/uapi/asm/fcntl.h, not asm-generic: the guest is
-        // an ARM EABI process, and ARM swaps these four around. bionic
-        // opendir() passes O_DIRECTORY = 040000.
-        constexpr std::uint32_t kDirectory = 0x4000;
-        constexpr std::uint32_t kNoFollow = 0x8000;
-        constexpr std::uint32_t kLargeFile = 0x20000;
-        constexpr std::uint32_t kCloseOnExec = 0x80000;
-        constexpr std::uint32_t kNoControllingTerminal = 0x100;
-        constexpr std::uint32_t kNonBlocking = 0x800;
-        constexpr std::uint32_t kKnown = 3 | kCreate | kTruncate | kAppend | kLargeFile | kDirectory | kNoFollow |
-                                         kCloseOnExec | kNoControllingTerminal | kNonBlocking;
-        if ((flags & ~kKnown) != 0 || (flags & 3U) == 3U) {
-            throw VfsError(kEinval, "unsupported Android open flags");
-        }
-        const auto access = flags & 3U;
-        return VfsOpenOptions{access == 0 || access == 2, access == 1 || access == 2, (flags & kCreate) != 0,
-                              (flags & kTruncate) != 0,   (flags & kDirectory) != 0,  (flags & kNonBlocking) != 0,
-                              (flags & kAppend) != 0,     (flags & kLargeFile) != 0,  (flags & kNoFollow) != 0};
-    };
-    const auto status_flags = [](const VfsOpenStatus& status) {
-        // ARM EABI status flags; creation flags and FD_CLOEXEC are excluded.
-        return (status.write ? (status.read ? 2 : 1) : 0) | (status.append ? 0x400 : 0) |
-               (status.non_blocking ? 0x800 : 0) | (status.directory ? 0x4000 : 0) | (status.no_follow ? 0x8000 : 0) |
-               (status.large_file ? 0x20000 : 0);
-    };
 
     // fd 0/1/2 and /dev/log/* are VFS stream endpoints, so they follow the
     // descriptor table (dup, close, inheritance by virtual processes). The
@@ -1524,11 +1643,18 @@ void BindAndroidFileSyscalls(A32SyscallDispatcher& dispatcher, VirtualFileSystem
         }
         return DiagnosticEndpoint{endpoint->name, stream, status.read, status.write};
     };
-    const auto open = [&vfs, read_path, options, io_sink,
-                       make_endpoint](const std::uint32_t path, const std::uint32_t flags, const std::uint32_t mode) {
+    const auto open = [&vfs, &address_space, io_sink,
+                       make_endpoint](const std::uint32_t path, const std::uint32_t flags, const std::uint32_t mode,
+                                      const std::uint32_t dirfd = 0xffffff9cU) -> A32SyscallOutcome {
         try {
-            const auto guest_path = read_path(path);
-            auto open_options = options(flags);
+            const auto guest_path = syscall_detail::ReadGuestPathAt(address_space, dirfd, path);
+            const auto decoded = DecodeArmLinuxOpenFlags(flags);
+            if (!decoded.unimplemented_id.empty()) {
+                A32SyscallOutcome outcome{-kEinval};
+                outcome.unimplemented_id = decoded.unimplemented_id;
+                return outcome;
+            }
+            auto open_options = decoded.options;
             open_options.creation_mode = mode;
             if (io_sink && guest_path.starts_with("/dev/log/") && open_options.write) {
                 return vfs.OpenStreamEndpoint(
@@ -1538,11 +1664,13 @@ void BindAndroidFileSyscalls(A32SyscallDispatcher& dispatcher, VirtualFileSystem
                      .append = open_options.append,
                      .non_blocking = open_options.non_blocking,
                      .large_file = open_options.large_file,
-                     .no_follow = open_options.no_follow});
+                     .no_follow = open_options.no_follow,
+                     .sync = open_options.sync,
+                     .direct = open_options.direct,
+                     .no_atime = open_options.no_atime});
             }
             const auto descriptor = vfs.Open(guest_path, open_options);
-            constexpr std::uint32_t kCloseOnExec = 0x80000;
-            if ((flags & kCloseOnExec) != 0) vfs.SetCloseOnExec(descriptor, true);
+            if (decoded.close_on_exec) vfs.SetCloseOnExec(descriptor, true);
             return descriptor;
         } catch (const memory::MemoryFault&) {
             return -kEfault;
@@ -1555,23 +1683,8 @@ void BindAndroidFileSyscalls(A32SyscallDispatcher& dispatcher, VirtualFileSystem
     dispatcher.Implement(5, [open](const A32SyscallFrame& frame) {
         return open(frame.arguments[0], frame.arguments[1], frame.arguments[2]);
     });
-    dispatcher.Implement(322, [open, read_path](const A32SyscallFrame& frame) {
-        try {
-            const auto path = read_path(frame.arguments[1]);
-            const auto absolute = !path.empty() && path.front() == '/';
-            if (!absolute && frame.arguments[0] != std::bit_cast<std::uint32_t>(-100)) {
-                return -kEnotsup;
-            }
-            if (!absolute) return -kEnotsup;
-
-        } catch (const memory::MemoryFault&) {
-            return -kEfault;
-        } catch (const std::overflow_error&) {
-            return -kEfault;
-        } catch (const VfsError& error) {
-            return -error.ErrorNumber();
-        }
-        return open(frame.arguments[1], frame.arguments[2], frame.arguments[3]);
+    dispatcher.Implement(322, [open](const A32SyscallFrame& frame) {
+        return open(frame.arguments[1], frame.arguments[2], frame.arguments[3], frame.arguments[0]);
     });
     dispatcher.Implement(3, [&vfs, &address_space, diagnostic](const A32SyscallFrame& frame) {
         if (const auto found = diagnostic(std::bit_cast<std::int32_t>(frame.arguments[0]))) {
@@ -1677,7 +1790,7 @@ void BindAndroidFileSyscalls(A32SyscallDispatcher& dispatcher, VirtualFileSystem
         address_space.Write(address, bytes, frame.thread_id);
         return 0;
     };
-    const auto get_status = [&vfs, status_flags, record_lock](const A32SyscallFrame& frame) {
+    const auto get_status = [&vfs, record_lock](const A32SyscallFrame& frame) -> A32SyscallOutcome {
         constexpr std::uint32_t kGetDescriptorFlags = 1;
         constexpr std::uint32_t kSetDescriptorFlags = 2;
         constexpr std::uint32_t kGetStatusFlags = 3;
@@ -1697,19 +1810,20 @@ void BindAndroidFileSyscalls(A32SyscallDispatcher& dispatcher, VirtualFileSystem
             case kSetDescriptorFlags:
                 vfs.SetCloseOnExec(descriptor, (frame.arguments[2] & kDescriptorCloseOnExec) != 0);
                 return 0;
-            case kGetStatusFlags: return status_flags(vfs.DescriptorStatus(descriptor));
+            case kGetStatusFlags: return ArmLinuxOpenStatusFlags(vfs.DescriptorStatus(descriptor));
             case kSetStatusFlags: {
-                // Linux F_SETFL ignores access mode and creation flags. Only
-                // O_NONBLOCK changes are supported; O_APPEND/O_ASYNC/O_DIRECT/
-                // O_NOATIME changes stay unimplemented.
-                constexpr std::uint32_t kAppend = 0x400;
-                constexpr std::uint32_t kNonBlocking = 0x800;
-                constexpr std::uint32_t kUnsupported = 0x2000 | 0x10000 | 0x40000;
-                const auto status = vfs.DescriptorStatus(descriptor);
+                // Linux SETFL_MASK leaves access/creation/sync flags unchanged.
+                static_cast<void>(vfs.DescriptorStatus(descriptor));  // EBADF first.
                 const auto requested = frame.arguments[2];
-                if ((requested & kUnsupported) != 0 || ((requested & kAppend) != 0) != status.append)
-                    return -kLinuxEnosys;
-                vfs.SetNonBlocking(descriptor, (requested & kNonBlocking) != 0);
+                if ((requested & 0x2000U) != 0) {
+                    A32SyscallOutcome outcome{-kLinuxEnosys};
+                    outcome.unimplemented_id = "syscall.fcntl.fasync";
+                    return outcome;
+                }
+                vfs.SetAppend(descriptor, (requested & 0x400U) != 0);
+                vfs.SetNonBlocking(descriptor, (requested & 0x800U) != 0);
+                vfs.SetDirect(descriptor, (requested & 0x10000U) != 0);
+                vfs.SetNoAtime(descriptor, (requested & 0x40000U) != 0);
                 return 0;
             }
             default: return -kLinuxEnosys;

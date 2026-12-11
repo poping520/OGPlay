@@ -47,29 +47,39 @@ framework、execution 或 integration。
   `MAP_SHARED|MAP_ANONYMOUS` 按 Linux 3.4 shmem 实现：同一地址空间内每个视图（线程、进程内 fork）看到的页
   本就相同，页面用匿名内存，另记一条 `/dev/zero (deleted)`（设备 00:04、每次映射一个合成 inode、offset 从 0
   按拆分推进）区间供 `/proc/self/maps` 显示；mprotect 可增减执行，DONTNEED 保留其内容只清零私有匿名页，
-  msync 成功。经 fd 的 `/dev/zero` 共享映射仍 ENOSYS 记账（缺可写 fd 检查）。
+  msync 成功。经 fd 的 `/dev/zero` MAP_SHARED 复用 shmem 路径，要求 fd 可读，初始 WRITE 另要求 fd 可写。
   mmap2 在区分匿名/文件映射前检查 pgoff 加对齐后页数的 32 位溢出，回绕返回 EOVERFLOW。
-- 文件 mmap2 的 pgoff 单位为 4096 字节；支持 PRIVATE 的 R/RW、只读 fd 的 SHARED R 与读写 fd 的 SHARED RW。
-  读取 VFS 节点快照后一次发布内存，尾页补零；失败不消耗地址或破坏固定目标。
-  SHARED RW 在 msync、munmap、固定覆盖前，以及 VFS 读取或落盘该节点前，把改动写回节点；不扩展文件，
-  EOF 后的尾页字节不写回，PROT_NONE 页也写回。页面不做别名：同节点区间重叠且任一可写的共享映射返回 ENOSYS，
-  活跃期间经 fd 的写入、截断与 rename 仍为 EBUSY。
-  文件执行映射、整页超 EOF、读写 fd 的 SHARED R 与其他未支持组合返回 ENOSYS，由 dispatcher 记账；
-  SHARED WRITE 的只读 fd 及不可读 fd 返回 EACCES，非普通文件 ENODEV，坏 fd EBADF。
+- 文件 mmap2 的 pgoff 单位为 4096 字节；PRIVATE/SHARED 支持 NONE、R、W（ARM 隐含 R）、RW。
+  fd 必须可读，SHARED 初始 WRITE 还必须可写，否则 EACCES；非普通文件 ENODEV，坏 fd EBADF。
+  rw fd 的 SHARED R 保留 writer，后续 mprotect 可以加写；只读 fd 的共享区间加写返回 EACCES。
+  文件执行映射和 mprotect 加执行仍 ENOSYS；同节点重叠共享区间任一可写时 ENOSYS，
+  重叠只读视图允许，但 mprotect 加写会重新检查别名冲突。
+  在节点锁内一次读取尺寸与初始内容，尾页补零；失败不消耗地址或破坏固定目标。
+  映射可覆盖 EOF 外整页，包括空文件或起点超过 EOF；这些页保留映射账目、实际权限为 NONE。
+  区间另记请求保护位和 EOF 门控，mprotect 拆分区间并更新请求位，不能开放 EOF 外页。
+  访问门控页沿 native 内存故障路径报告 `file mapping access beyond EOF (Linux SIGBUS)`、路径及文件 offset，
+  不投递 SIGBUS，也不把它转成 SIGSEGV。PRIVATE 为捕获时快照；共享区间随节点增长开放新页、补零尾部，
+  缩小时清零跨 EOF 页尾部、清零并关闭 EOF 外整页；重新开放时使用最近请求的保护位。
+  所有共享区间登记 VFS 观察者并保活节点/backing；Write/WriteAt/Truncate/O_TRUNC 返回前按节点刷新映射，
+  fd 写入只覆盖所写字节，尺寸增长同时填充新文件字节；rename 不改变映射的节点身份。
+  SHARED rw 来源在 msync、munmap、固定覆盖前，以及 VFS 读取、变更或落盘节点前，仅把与节点不同的
+  字节段写回；不扩展文件，EOF 后的尾页不写回，PROT_NONE 页也写回。普通 fd 写入不会被旧页反向覆盖。
+  观察者在无 VFS 锁时进入，锁序为 mapping_mutex → node → VFS metadata。
+  fd 变更的外部 guard 从写回持有到通知刷新结束；注册代际检查关闭首次 mmap 与在途变更的竞争窗口。
+  mapping_mutex 可同线程递归以容纳同节点多只读视图的通知及读屏障；WriteMapped 不触发屏障/通知，避免互相重入。
   文件绑定通过 dispatcher 共享间接状态提供同一个 VFS，先后绑定次序均支持。
-  Java Posix.mmap/munmap/msync 和 native syscall 经同一进程映射入口使用相同地址空间、VFS fd 和区间账本。
-  所有 PRIVATE/SHARED 文件映射捕获同一 VFS 打开节点的规范 guest 路径及 guest device/inode，
-  另存文件字节 offset 与共享属性；关闭 fd 不影响记录。部分 munmap 和 MAP_FIXED 覆盖拆分时推进
-  右段 offset，完全退役时删除。`GuestMemoryMappings::describe` 在映射锁内返回按地址排序的
-  `GuestFileMapping` 值快照（区间、路径、起始 offset、device/inode、shared），不暴露内部状态。
-  munmap/固定覆盖先准备拆分，再提交内存与区间账本；
-  共享 R 区间持有 VFS 节点读保护，最后区间释放或进程 owner 退役时解除。
-  msync 校验页对齐、标志及整个映射范围，PRIVATE 和 SHARED R 文件快照校验后成功，无需回写。
-  未映射范围返回 ENOMEM，匿名等其他区间及 MS_INVALIDATE 返回 ENOSYS 并记账。
-  mprotect 不允许共享 R 增加写入，也不允许文件映射增加执行权限，返回 ENOSYS 并记账。
+  Java Posix.mmap/munmap/msync 和 native syscall 共用同一进程映射入口、地址空间、VFS fd 和区间账本。
+  所有文件映射捕获打开节点的规范 guest 路径及 guest device/inode，另存字节 offset 与共享属性；
+  关闭 fd 不影响记录，rename 后继续报告捕获时路径。部分 munmap/MAP_FIXED/mprotect 拆分推进右段 offset。
+  `GuestMemoryMappings::describe` 在映射锁内返回按地址排序的值快照，不暴露内部状态；
+  munmap/固定覆盖先准备拆分，再提交内存与区间账本，最后区间退役释放节点保护。
+  msync 校验对齐和标志，匿名私有、shmem、PRIVATE/只读共享文件区间成功，可写共享区间回写。
+  MS_INVALIDATE 不逐出内容，遇 mlock 页 EBUSY；空洞跳过，其余区间仍处理，最终 ENOMEM。
+  MapAnywhere/ReplaceAnonymous 当前清零整个映射，宿主物理内存会随 mapsize 实际触碰；
+  VFS 临时快照预算只计本次复制的文件字节，EOF 外长度不计入该预算。
   mmap2 接受本模型无可观察差异的提示位 DENYWRITE/EXECUTABLE/LOCKED/NORESERVE/POPULATE/
   NONBLOCK/STACK（bionic pthread 栈带 NORESERVE）；GROWSDOWN、HUGETLB 与未知位 ENOSYS 记账。
-  私有文件映射复制期间临时冻结节点，并发写入得到 EBUSY 并记账。
+  私有快照复制在节点锁内完成，并发 VFS 写入等待该锁，不返回映射 EBUSY。
   madvise 的 advice 0–4、12–15 只要求范围已映射，与页保护无关；DONTNEED 清零匿名页并保持原有保护属性；与文件映射
   区间重叠的 DONTNEED 返回 ENOSYS 记账（Linux 从文件重填，快照无来源），其余 advice 如实成功。
 - memory 登记的 provider 保护范围：munmap/mprotect、madvise DONTNEED 和 MAP_FIXED 任意部分重叠均返回
@@ -384,14 +394,21 @@ BindAndroidTimeSyscalls 注入的同一会话墙钟，UTIME_OMIT 保留 mtime；
 ## 文件元数据与目录（ADR-0020）
 
 VFS 字符设备使用 ARM stat64 的 S_IFCHR、st_rdev（偏移 32）与 DT_CHR；文件大小为 0
-不限制 read。open 放行 O_NOCTTY（VFS 没有控制终端）及字符设备 O_NONBLOCK，普通文件
-的非阻塞 IO 仍明确 EINVAL。dup(41) 共享 VFS 打开状态。
+不限制 read。open/openat 共用 VFS 的 `DecodeArmLinuxOpenFlags`，按 Linux 3.4 ARM 位值解码：
+未知位、O_NOCTTY（无控制终端）与 open 时的 FASYNC 忽略，__O_SYNC 补齐 O_DSYNC；
+O_EXCL 仅在 O_CREAT 时检查存在。O_PATH 与访问模式 3 返回 EINVAL，分别经 outcome 记账
+`syscall.open.path` / `syscall.open.accmode3`。普通文件、目录与字符设备接受 O_NONBLOCK。
+openat 绝对路径忽略 dirfd，AT_FDCWD 相对路径经 VFS 的进程 cwd 解析；其他 dirfd 相对路径 ENOTSUP。
+dup(41) 共享 VFS 打开状态。
 fcntl(55)/fcntl64(221) 共用 F_GETFL：按真实 VFS/端点状态返回 ARM O_ACCMODE、O_APPEND、
-O_NONBLOCK、O_DIRECTORY、O_NOFOLLOW、O_LARGEFILE，不含创建标志与 FD_CLOEXEC；F_GETFD/F_SETFD 读写
+O_NONBLOCK、O_DIRECTORY、O_NOFOLLOW、O_LARGEFILE、O_DSYNC/完整 O_SYNC、O_DIRECT 与 O_NOATIME，
+不含 O_CREAT/O_EXCL/O_TRUNC/O_NOCTTY/FD_CLOEXEC；F_GETFD/F_SETFD 读写
 表项的 FD_CLOEXEC。open/openat 的 O_CLOEXEC、dup3 的 O_CLOEXEC 与 pipe2 的 O_CLOEXEC/O_NONBLOCK 同样生效；
 dup2(63)/dup3(358) 替换目标表项，dup3 拒绝相同编号与其他标志（EINVAL）。
-F_SETFL 只改变共享打开状态的 O_NONBLOCK（忽略访问模式与创建标志）；改变 O_APPEND/O_ASYNC/
-O_DIRECT/O_NOATIME 返回 ENOSYS 并记账。未知/已关闭 fd 返回 EBADF。
+F_SETFL 按 Linux 3.4 SETFL_MASK 改变共享打开状态的 O_APPEND/O_NONBLOCK/O_DIRECT/O_NOATIME，
+忽略访问模式、创建、O_DSYNC/O_SYNC 与其他位。O_DIRECT 只保存状态，不模拟对齐或绕过缓存；
+O_NOATIME 不接宿主 atime。置 FASYNC 返回 ENOSYS 并记 `syscall.fcntl.fasync`，不提交其他修改；
+清除 FASYNC 无操作。未知/已关闭 fd 优先返回 EBADF。
 fcntl/fcntl64 均支持 F_GETLK/F_SETLK/F_SETLKW（5/6/7，16 字节 flock：s16 type@0、
 s16 whence@2、s32 start@4、s32 len@8、s32 pid@12）；仅 fcntl64 支持 12/13/14 的
 F_GETLK64/F_SETLK64/F_SETLKW64（32 字节 ARM EABI flock64：s16 type@0、s16 whence@2、
@@ -423,7 +440,7 @@ writev 完整预检向量/输入，在共享资源预算内合并后只提交一
 每段至多 1 MiB，坏输入/超预算在写入前失败。大于 64 KiB scratch 的 append write/
 pwrite64 也在共享预算内一次暂存并提交，保持整条追加记录的节点锁；非 append IO
 沿用原分块/短 IO 语义。pwrite64 保持顺序 offset，append fd 使用 Linux EOF 写入规则。
-不提供 O_NONBLOCK 以外的 fcntl 状态修改、跨进程/NFS 追加或通用 Linux open flags。
+不提供跨进程/NFS 追加、O_PATH、访问模式 3 或 FASYNC/SIGIO。
 
 `BindAndroidFileMetadataSyscalls`（`syscall_file_metadata.cpp`）把
 mkdir/rmdir/unlink/rename 及其 `*at` 变体、stat64 家族、`statfs64`/`fstatfs64`、`getdents64`、

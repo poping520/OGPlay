@@ -39,7 +39,7 @@ void AddRand(Builder& b) {
         if (limit < 0) limit = static_cast<std::int64_t>(fs->Stat(path).value_or(IoFileInfo{}).size);
         int fd = -1, total = 0;
         try {
-            fd = fs->OpenHandle(path, true, false, false, false);
+            fd = fs->OpenHandle(path, {.read = true});
             std::array<std::byte, 4096> bytes{};
             while (total < limit && total < INT_MAX) {
                 const auto size =

@@ -266,7 +266,7 @@ V OpenFd(Call& c, Manager& manager, std::string_view path, std::optional<std::in
             throw dx::VmJavaThrow{kFile, "asset archive changed"};
         offset = range.offset;
         length = range.length;
-        file = io.OpenFile(range.source.name, true, false, false, false, false);
+        file = io.OpenFile(range.source.name, {.read = true});
     }
     dx::VmObjectRef descriptor;
     bool descriptor_bound = false;

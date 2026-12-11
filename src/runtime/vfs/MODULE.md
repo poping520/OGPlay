@@ -28,19 +28,28 @@
   拒绝生成节点、字符设备及只能整份物化的 backing，允许已在内存中的普通文件。
 - 路径 `Truncate(path, size)` 与 fd 截断共用节点尾部：作用于该路径当前节点，已打开的 fd 立即看到新尺寸，
   增长部分读为 0，脏数据在 fsync/close/FlushAll 落盘。不存在 ENOENT、目录 EISDIR、字符设备 EINVAL、
-  系统分区 EROFS、只读或生成节点 EACCES，映射保护期间 EBUSY，超配额 ENOSPC。
+  系统分区 EROFS、只读或生成节点 EACCES，超配额 ENOSPC。
 - create+exclusive 在同一索引锁内检查存在并创建，已存在路径返回 EEXIST，早于截断/写入。
   新建文件要求别名解析后的父目录存在，含隐式目录。父目录不存在返回 ENOENT，
   父路径为文件返回 ENOTDIR。
 - 可写挂载的各级目录及宿主空子目录是显式目录，子文件删空后仍存在，可 rmdir；登记不写沙盒。
   PutFile 的目录仍为隐式目录；只读 lazy 挂载可用 directory 条目显式发布空目录。
-- append 是打开状态的不可变属性，Duplicate 共享；每次非空 Write 在节点锁内选当前
+- `DecodeArmLinuxOpenFlags` 是 guest ARM Linux open 标志的唯一解码入口，返回打开选项、独立的
+  close-on-exec 位及未实现原因 id；未知位与 open 时 FASYNC 忽略，__O_SYNC 补齐 O_DSYNC。
+  O_EXCL 在 create 时生效；O_PATH/访问模式 3 由调用方以 EINVAL 拒绝并记账，id 分别为
+  `syscall.open.path` / `syscall.open.accmode3`。`ArmLinuxOpenStatusFlags` 统一编组 ARM F_GETFL。
+- append 是共享打开状态，可由 `SetAppend` 改变；每次非空 Write 在节点锁内选当前
   EOF、写入并提交 offset，先 seek 不解除追加。WriteAt 对 append fd 按 Android/Linux
   pwrite 行为忽略请求位置并追加，但不移动顺序 offset；其他 fd 保持定位写。
   空写不改位置/尺寸/generation，配额失败不推进位置；别名/独立打开共用节点锁与 overlay。
-- `DescriptorStatus` 在 FD 表锁内读取不可变的访问模式、append/nonblocking、directory 及
-  large-file/no-follow 打开标志，供 syscall 编组 F_GETFL；不返回创建/截断/close-on-exec。
-  Duplicate 共享同一打开状态，关闭或非法 FD 返回 EBADF。VFS 不保存 ARM 数值标志。
+- `DescriptorStatus` 在 FD 表锁内读取访问模式、append/nonblocking、directory、large-file/no-follow，
+  以及 sync（none/data/full）、direct、no_atime；不返回创建/截断/close-on-exec。
+  Duplicate 共享同一打开状态。append/nonblocking/direct/no_atime 可由对应 setter 修改，使用原子字段，
+  其余状态打开后不变；关闭或非法 FD 返回 EBADF。VFS 不保存 ARM 数值标志。
+- O_DSYNC/O_SYNC 普通文件的非空 Write/WriteAt 在返回前按“写入提交 → 释放 VFS 锁 → 共享映射
+  changed 通知 → 与 Flush 相同的映射读屏障及落盘”执行。落盘持有原打开状态，不重新查找可能复用的 fd；
+  未挂沙盒时与 Flush 一样不伪装落盘。data/full 当前共用同一落盘实现，状态仍区分以便 F_GETFL 回报。
+  direct 只保存状态，不实现对齐/绕过缓存；no_atime 不接宿主 atime。
 - 宿主目录挂载在发布前拒绝 symlink、特殊文件与大小写歧义；不含文件的根目录挂为空目录，
   `.__ogplay_tmp__` 后缀文件不发布。单个 OBB 宿主文件可按原文件名只读挂载。挂载只索引元数据，
   首次 guest Open 绑定打开对象身份。
@@ -55,17 +64,19 @@
   回收后重新打开复核身份与挂载大小，变化失败；挂载至首次 Open 之间不保证原身份。
   不通过无界重开或提高 OS/CRT 上限兜底。小读不触发全文件物化；宿主外部
   原地修改不承诺快照，截断造成短读时明确 `-EIO`。
-- `CaptureMappingSource` 在打开状态、节点、元数据锁序下捕获稳定普通节点的
-  positioned reader、尺寸和访问模式，以及同一打开节点的规范 guest 路径拼写和
-  `DescriptorInfo` 同源的 guest device/inode，不依赖 fd 后续存活或数字复用。
-  来源元数据只读，不读取 backing；映射按捕获时路径报告。读取源持有读保护，
-  活跃期间 Write/WriteAt/Truncate、O_TRUNC 与 rename 的源/替换目标返回 EBUSY；
-  拒绝与保护登记在同一元数据锁下排序，回调记账且不得重入 VFS。弱 token 关联节点身份，
-  最后读取源释放后自动解除；unlink 后旧节点仍受保护，同名新节点独立。
-  syscall 负责区间生命周期与快照内存，VFS 不依赖 syscall 或其账本。
-  可写 fd 另得 VfsMappingWriter：按节点写回且不受自身保护拒绝，不得越过 EOF；其 read barrier 在
-  Read/ReadAt/read lease/Flush/FlushAll 取锁前、不持任何 VFS 锁时运行，随 writer 退役。
-  私有快照复制期间也临时持有保护；不拦截宿主在 VFS 外对 backing 的修改。
+- `CaptureMappingSource` 按 open-state → node → metadata 锁序捕获普通节点的动态 positioned reader、
+  访问模式、规范 guest 路径及 device/inode；来源独立于 fd 关闭、复用和路径 rename/unlink，持有节点与 backing。
+  `snapshot(offset,length)` 在节点锁内一起捕获尺寸和字节，资源预算只预留实际复制内容，不冻结并发变更。
+  所有共享映射登记 `VfsMappingObserver`，其弱 token 随来源 lease 退役；不因映射拒绝节点写入、截断或 rename。
+  Write/WriteAt/Truncate/O_TRUNC 在获取 VFS 锁前调用 before_mutation，沿读屏障先提交可写页，
+  外部同步 guard 保留至变更提交、释放全部 VFS 锁并通知 changed(node,offset,length,new_size) 后。
+  通知在调用返回前完成；注册代际在节点锁内复核，新增观察者时释放锁并重试，避免遗漏首次映射。
+  syscall 的 mapping_mutex 必须先于 open-state/node/metadata；VFS 不依赖 syscall，回调经显式接口。
+  可写 fd 另得 `VfsMappingWriter`，按节点写回且不扩展 EOF；它不触发读屏障或变更通知，防止递归。
+  read barrier 在 Read/ReadAt/read lease/Flush/FlushAll 取锁前运行，随 writer 退役。
+  `CapturePinnedReadLease` 供 OBB 等不可变源保活节点、宿主句柄与身份，不做整份快照；
+  其活跃期间变更/截断/rename 返回 EBUSY。这是不可变消费者契约，普通文件映射不登记此保护。
+  不拦截宿主在 VFS 外对 backing 的修改。
 - `VfsReadLease` 固定节点来源版本与窗口，独立于 FD offset/Close/unlink/rename。只读
   backing 共享拥有状态，并将每次读取的取消 token 传到上层注入的区间 reader；lease
   不提供无预算的全量复制接口。可写来源捕获时在统一资源预算内复制窗口，超限 `-ENOSPC`。
@@ -194,7 +205,7 @@ stat/fstat 发布字符设备类型、size=0 和 rdev；目录条目保留 DT_CH
 `ZeroDeviceMappingReadable` 只读查询 fd 是否为零页设备及是否可读；普通字符设备的
 `CaptureMappingSource` 仍返回 ENODEV。`/dev/zero` 的可读 fd 支持任意保护位、忽略 offset 的
 私有零页映射，按匿名映射处理，不捕获文件快照、不登记文件映射、不回写；不可读 fd 返回 EACCES。
-`/dev/zero` 的 MAP_SHARED 返回 ENOSYS，本次不实现 shmem；`/dev/null` mmap 返回 ENODEV。
+`/dev/zero` 的 MAP_SHARED 由 syscall 作为 shmem 处理，初始 WRITE 要求 fd 可写；`/dev/null` mmap 返回 ENODEV。
 只读设备 write/create/truncate 拒绝；所有设备 ftruncate/unlink/rename/替换拒绝。
 seek 默认 ESPIPE，`/dev/zero` 与 `/dev/null` 按 Linux 返回 0；pread 返回 ESPIPE，lease 返回 ENOTSUP，
 fsync 返回 EINVAL。普通文件与目录接受 O_NONBLOCK 并记入打开状态，IO 不受影响（同 Linux）；
@@ -279,7 +290,7 @@ mkdir/unlink/rmdir/rename 立即落元数据。unlink/覆盖后的存活句柄�
 子树 EINVAL，目标为文件 ENOTDIR、非空目录 ENOTEMPTY，空目录按 rmdir 语义替换并退役
 旧 cwd/目录 FD。缺父目录 ENOENT，中间文件 ENOTDIR；根、语义根（含源子树中的语义根）及
 宿主挂载根 EBUSY。只读、生成或字符设备子项 EACCES，系统分区 EROFS，超出可写命名空间
-EACCES，映射保护节点 EBUSY。与 `host_write_roots_` 相交的源/目标子树返回 EXDEV；
+EACCES，不可变 pinned lease 的源节点 EBUSY（普通映射允许移动）。与 `host_write_roots_` 相交的源/目标子树返回 EXDEV；
 沙盒内 `/data` 与 `/sdcard` 之间移动沿用文件 rename 行为，不因跨卷返回 EXDEV。
 
 移动先在索引锁内校验并拍摄子树快照；锁外逐文件取节点锁物化 backing，重新加锁复核，

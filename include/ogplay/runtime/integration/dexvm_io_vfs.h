@@ -20,16 +20,14 @@ public:
     void MakeDirectory(std::string_view path) override;
     void MakeDirectoryMode(std::string_view path, std::uint32_t mode) override;
     std::uint32_t SetUmask(std::uint32_t mask) override;
-    std::int32_t OpenHandleMode(std::string_view path, bool read, bool write, bool create, bool truncate,
-                                bool exclusive, bool append, std::uint32_t mode) override;
     [[nodiscard]] bool MakeDirectories(std::string_view path) override;
     [[nodiscard]] bool CreateFile(std::string_view path) override;
     void Delete(std::string_view path) override;
     void Rename(std::string_view from, std::string_view to) override;
     [[nodiscard]] std::optional<std::vector<std::byte>> ReadFile(std::string_view path) const override;
     void WriteFile(std::string_view path, std::span<const std::byte> bytes) override;
-    [[nodiscard]] std::int32_t OpenHandle(std::string_view path, bool read, bool write, bool create, bool truncate,
-                                          bool exclusive = false, bool append = false) override;
+    [[nodiscard]] std::int32_t OpenHandle(std::string_view path, VfsOpenOptions options,
+                                          bool close_on_exec = false) override;
     [[nodiscard]] std::int32_t HandleFlags(std::int32_t handle) const override;
     [[nodiscard]] std::int32_t DuplicateHandle(std::int32_t handle) override;
     [[nodiscard]] dexvm::IoFileInfo HandleInfo(std::int32_t handle) const override;

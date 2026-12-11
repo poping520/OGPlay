@@ -6,6 +6,7 @@
 跨子模块复用的内存映射入口也在此声明，页大小与请求字段由 API19 ABI 定义，回调只传 guest 值与 Linux 结果，映射状态由 syscall 层持有。
 `GuestMemoryMappings::describe` 返回拥有路径字符串的文件映射值快照，包含区间、字节 offset、
 guest device/inode 与共享属性；调用方不得据此访问实现账本。
+`fault_detail` 在 EOF 门控页返回带路径/offset 的 Linux SIGBUS 诊断，其他地址返回空，执行层不得将其投递为 SIGSEGV。
 
 ## 不变量
 

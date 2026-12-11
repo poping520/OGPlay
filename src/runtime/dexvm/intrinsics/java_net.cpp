@@ -1701,17 +1701,15 @@ void AppendAddressNatives(std::vector<IntrinsicClassDecl>& catalog, const CoreIn
         "open", "(Ljava/lang/String;II)Ljava/io/FileDescriptor;",
         [](IntrinsicContext& call) {
             const auto path = call.vm.StringUtf8(call.arguments[0].ref);
-            const auto flags = call.arguments[1].AsInt();
-            const auto access = flags & 3;
-            const bool readable = access == 0 || access == 2;
-            const bool writable = access == 1 || access == 2;
-            const bool create = (flags & 64) != 0;
-            const bool exclusive = (flags & 128) != 0;
-            const bool truncate = (flags & 512) != 0;
-            const bool append = (flags & 1024) != 0;
+            auto decoded = DecodeArmLinuxOpenFlags(static_cast<std::uint32_t>(call.arguments[1].AsInt()));
+            if (!decoded.unimplemented_id.empty()) {
+                if (auto* ledger = call.vm.Ledger())
+                    ledger->RecordUnimplemented(std::string(decoded.unimplemented_id), 0);
+                ThrowErrno(call.vm, "open", 22, "unsupported open description mode");
+            }
+            decoded.options.creation_mode = static_cast<std::uint32_t>(call.arguments[2].AsInt());
             try {
-                auto file = call.vm.IO().OpenFile(path, readable, writable, append, truncate, create, exclusive,
-                                                  static_cast<std::uint32_t>(call.arguments[2].AsInt()));
+                auto file = call.vm.IO().OpenFile(path, decoded.options, decoded.close_on_exec);
                 const auto descriptor = call.vm.NewIntrinsicInstance("Ljava/io/FileDescriptor;");
                 call.vm.IO().SetDescriptor(descriptor,
                                            {IoRuntime::DescriptorKind::vfs_path, path, 0, false, {}, {}, file});

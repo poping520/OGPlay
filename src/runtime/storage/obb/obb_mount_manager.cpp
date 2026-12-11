@@ -21,7 +21,7 @@ std::shared_ptr<const VfsReadLease> Source(VirtualFileSystem& vfs, std::string_v
     std::shared_ptr<const VfsReadLease> source;
     try {  // A protected positioned source also works for writable sandbox nodes:
         // it pins identity and rejects mutation without copying multi-GiB OBBs.
-        source = vfs.CaptureMappingSource(fd, [] {}).lease;
+        source = vfs.CapturePinnedReadLease(fd);
     } catch (...) {
         vfs.Close(fd);
         throw;

@@ -46,9 +46,9 @@ TEST_CASE("ARM F_GETFL reports the shared VFS open description") {
     const auto read_only = f.vfs.Open("/data/status", {.read = true});
     const auto fd = static_cast<std::uint32_t>(read_only);
     CHECK(f.Call(syscall, {fd, 3}) == 0);
-    CHECK(f.Call(syscall, {fd, 4, 0x400}) == -38);  // F_SETFL remains unimplemented.
-    REQUIRE(f.ledger.Unimplemented().size() == 1);
-    CHECK(f.ledger.Unimplemented()[0].id == (syscall == 55 ? "syscall.fcntl" : "syscall.fcntl64"));
+    CHECK(f.Call(syscall, {fd, 4, 0x400}) == 0);
+    CHECK(f.Call(syscall, {fd, 3}) == 0x400);
+    CHECK(f.ledger.Unimplemented().empty());
     CHECK(f.Call(syscall, {0xffffffffU, 3}) == -9);
     CHECK(f.Call(syscall, {123456, 3}) == -9);
     f.vfs.Close(read_only);

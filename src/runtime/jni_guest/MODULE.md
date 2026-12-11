@@ -76,10 +76,13 @@ Guest heap free hook 由 integration 经 `JniGuestHeapHooks` 注入。
   reference/type/region 或输出缓冲仍明确失败，成功查询只发布统一 Guest JNI ABI 地址。
   static call 与 static field 的 primitive/reference 返回编码共用同一 value codec；void
   是否允许由调用方策略显式决定，原 family 错误文案保持稳定。
-- guest `RegisterNatives` 将完整 ARM32 12-byte method 数组、字符串、descriptor、class 与
-  target 先整批校验/resolve,再一次提交到唯一 `JniNativeRegistry`;Thumb bit 保持不变,
-  `ResolveJniRegisteredNativeCall` 把 mapping 交给通用 A32 executor。`UnregisterNatives`
-  只清除指定 class,非法 count/range/method 或注销后的解析必须明确失败。
+- guest `RegisterNatives` 校验 class 并读入完整 ARM32 12-byte method 数组，再逐条读取字符串、
+  查找和提交到唯一 `JniNativeRegistry`；同键覆盖，批内后者生效，失败前的条目保留，Thumb bit 不变。
+  畸形描述符或方法缺失挂起 `NoSuchMethodError` 并返回 `JNI_ERR`；null target 返回 `JNI_ERR`，不挂异常；
+  负数 count 不读数组并返回 `JNI_OK`。非法类、指针/范围、超限 count 与 fast JNI `!` 注册仍明确失败。
+  注册查找仍沿父类且未校验 native 标志，fast JNI 调用约定未实现。不同目标的覆盖写 debug 结构化日志。
+  `ResolveJniRegisteredNativeCall` 把 mapping 交给通用 A32 executor；`UnregisterNatives` 只清除指定 class，
+  返回 `JNI_OK`，注销后未重新绑定的解析仍明确失败。
 - static field 19 槽(`GetStaticFieldID` 与 9 对 getter/setter)与 instance field 19 槽
   共用类型编码和统一 `JniFieldStore`;field ID 只精确查询统一 class registry,槽类型必须
   匹配 descriptor,static/instance ID、descriptor 与 getter/setter kind 不得混用。

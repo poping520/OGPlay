@@ -31,9 +31,10 @@ namespace {
 
 [[nodiscard]] std::string DescribeGuestCallStop(const cpu::RunResult& stopped, const cpu::A32State& state,
                                                 const memory::AddressSpace& address_space,
-                                                const GuestModuleLocator& locate_module) {
+                                                const GuestModuleLocator& locate_module,
+                                                const GuestMemoryMappings& mappings) {
     return "A32 guest call stopped outside a handled boundary:\n" +
-           DescribeA32GuestStop(stopped, state, address_space, locate_module);
+           DescribeA32GuestStop(stopped, state, address_space, locate_module, mappings.fault_detail);
 }
 
 [[nodiscard]] std::string_view ExitOriginName(
@@ -93,6 +94,9 @@ bool TryDeliverSynchronousCpuSignal(cpu::Cpu& cpu, const cpu::RunResult& stopped
                                     const A32SyscallDispatcher& dispatcher) {
     const auto& binding = *dispatcher.signal_binding;
     if (stopped.reason == cpu::RunStopReason::memory_fault) {
+        if (stopped.fault && dispatcher.memory_mappings.fault_detail &&
+            !dispatcher.memory_mappings.fault_detail(stopped.fault->address).empty())
+            return false;
         return binding.runtime && stopped.fault && stopped.fault->precise_state &&
                stopped.fault->reason != memory::FaultReason::misaligned &&  // SIGBUS on Linux
                binding.runtime->DeliverSynchronousSigsegv(cpu, stopped.pc, *stopped.fault);
@@ -137,7 +141,8 @@ SupervisorCallProgress ConsumeAndroidArmSupervisorCall(cpu::Cpu& cpu, const cpu:
                                         memory_fault->ThreadId()};
         std::throw_with_nested(A32GuestHostCallError(
             std::string(error.what()) + '\n' +
-            DescribeA32GuestStop(fault, cpu.GetState(), *fault_context.address_space, fault_context.locate_module)));
+            DescribeA32GuestStop(fault, cpu.GetState(), *fault_context.address_space, fault_context.locate_module,
+                                 dispatcher.memory_mappings.fault_detail)));
     }
 }
 
@@ -255,7 +260,8 @@ A32GuestCallResult InvokeA32GuestCall(cpu::Cpu& cpu, A32SyscallDispatcher& dispa
         const auto boundary_progress =
             ConsumeAndroidArmSupervisorCall(cpu, stopped, dispatcher, hle_handler, fault_context);
         if (boundary_progress == SupervisorCallProgress::not_handled) {
-            throw A32GuestCallFault(DescribeGuestCallStop(stopped, cpu.GetState(), address_space, locate_module));
+            throw A32GuestCallFault(DescribeGuestCallStop(stopped, cpu.GetState(), address_space, locate_module,
+                                                          dispatcher.memory_mappings));
         }
         const auto current = lifecycle.State(state.ThreadId());
         if (current.status != GuestThreadStatus::running) {
@@ -348,7 +354,8 @@ GuestThreadRunOutcome RunAndroidArmGuestThread(cpu::Cpu& cpu, A32SyscallDispatch
 }
 
 std::string DescribeA32GuestStop(const cpu::RunResult& stopped, const cpu::A32State& state,
-                                 const memory::AddressSpace& address_space, const GuestModuleLocator& locate_module) {
+                                 const memory::AddressSpace& address_space, const GuestModuleLocator& locate_module,
+                                 const std::function<std::string(memory::GuestAddress)>& fault_detail) {
     const auto hex32 = [](const std::uint32_t value) {
         std::ostringstream encoded;
         encoded << std::hex << std::nouppercase << std::setw(8)
@@ -397,6 +404,10 @@ std::string DescribeA32GuestStop(const cpu::RunResult& stopped, const cpu::A32St
                   " reason=" +
                   numeric(memory::ToString(stopped.fault->reason),
                           static_cast<std::uint8_t>(stopped.fault->reason));
+        if (fault_detail) {
+            const auto detail = fault_detail(stopped.fault->address);
+            if (!detail.empty()) result += "\n             " + detail;
+        }
     }
     result +=
         "\n  thread:    guest=" + std::to_string(state.ThreadId()) +

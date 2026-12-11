@@ -1316,9 +1316,11 @@ Decl Declare_android_os_Parcel_Natives(const Context& context) {
             const auto mode = call.arguments[1].AsInt();
             const auto access = mode & 0x30000000;
             try {
-                const auto file =
-                    call.vm.IO().OpenFile(path, access != 0x20000000, access == 0x20000000 || access == 0x30000000,
-                                          (mode & 0x02000000) != 0, (mode & 0x04000000) != 0, (mode & 0x08000000) != 0);
+                const auto file = call.vm.IO().OpenFile(path, {.read = access != 0x20000000,
+                                                               .write = access == 0x20000000 || access == 0x30000000,
+                                                               .create = (mode & 0x08000000) != 0,
+                                                               .truncate = (mode & 0x04000000) != 0,
+                                                               .append = (mode & 0x02000000) != 0});
                 const auto fd = call.vm.NewIntrinsicInstance("Ljava/io/FileDescriptor;");
                 const auto root = call.vm.ProtectReferences(std::array{fd});
                 call.vm.IO().SetDescriptor(fd, {dx::IoRuntime::DescriptorKind::vfs_path, path, 0, false, {}, {}, file});

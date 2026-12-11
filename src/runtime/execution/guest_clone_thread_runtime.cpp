@@ -158,9 +158,10 @@ void GuestCloneThreadRuntime::RunChildBody(const std::uint64_t thread_id,
     }
     if (outcome.reason != GuestThreadRunStop::guest_exit) {
         if (lifecycle_.State(thread_id).status != GuestThreadStatus::exit_requested) {
-            throw A32GuestCallError(
-                "Android guest clone thread stopped unexpectedly:\n" +
-                DescribeA32GuestStop(outcome.cpu_stop, cpu.GetState(), address_space_, fault_context_.locate_module));
+            throw A32GuestCallError("Android guest clone thread stopped unexpectedly:\n" +
+                                    DescribeA32GuestStop(outcome.cpu_stop, cpu.GetState(), address_space_,
+                                                         fault_context_.locate_module,
+                                                         dispatcher_.memory_mappings.fault_detail));
         }
         // A concurrent process cancellation remains an orderly exit.
         outcome.reason = GuestThreadRunStop::guest_exit;

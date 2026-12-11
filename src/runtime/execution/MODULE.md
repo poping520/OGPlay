@@ -36,6 +36,7 @@ JNI、framework 或 integration。
 - CPU `host_call_fault` 是 noexcept fast callback 的结构化退出；执行循环必须先交回显式
   HLE handler 取出 pending exception。逃出的宿主异常复用 A32 stop 格式附线程、PC/LR、寄存器、
   帧链和指令窗口，MemoryFault 同时附地址、访问类型和原因，原异常作为嵌套异常保留。
+  文件 EOF 门控页通过映射查询附 Linux SIGBUS、路径与 offset 诊断，保留 native fault，不投递 SIGSEGV/SIGBUS。
   取消及退出控制异常原样传播。注入 ELF 查询时，PC/LR 和帧按实际映射范围标注 SONAME+offset。
 - 外部退出请求可发生在 child 首次执行前或任意 budget slice 之间；runner 必须在下一安全
   边界完成 lifecycle exit 与 clear-child-tid/futex 清理，不能再次以 running 前置条件失败。

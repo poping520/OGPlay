@@ -77,7 +77,7 @@ void BindJniGuestJavaVmSlots(JniGuestCallDispatcher& dispatcher, JniJavaVm& java
 
 void BindJniGuestNativeRegistrationSlots(JniGuestCallDispatcher& dispatcher, JniEnvironment& environment,
                                          JniClassRegistry& classes, JniNativeRegistry& natives,
-                                         memory::AddressSpace& address_space);
+                                         memory::AddressSpace& address_space, base::Logger* logger = nullptr);
 
 [[nodiscard]] A32GuestCallFrame ResolveJniRegisteredNativeCall(const JniNativeRegistry& natives,
                                                                JniObjectIdentity java_class, std::string_view name,

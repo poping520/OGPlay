@@ -100,6 +100,21 @@ public:
     virtual void SetReadBarrier(std::function<void()> write_back) = 0;
 };
 
+// All callbacks run without VFS locks. before_mutation may retain an external
+// synchronization guard until after changed returns; mapping writes bypass callbacks.
+struct VfsMappingObserver final {
+    std::function<std::shared_ptr<void>(std::uint64_t node)> before_mutation;
+    std::function<void(std::uint64_t node, std::uint64_t offset, std::uint64_t length, std::uint64_t size)> changed;
+};
+
+class VfsResourceReservation;
+
+struct VfsMappingSnapshot final {
+    std::vector<std::byte> bytes;
+    std::uint64_t file_size{};
+    std::shared_ptr<const VfsResourceReservation> reservation;
+};
+
 struct VfsMappingSource final {
     std::shared_ptr<const VfsReadLease> lease;
     bool readable{}, writable{};
@@ -109,7 +124,11 @@ struct VfsMappingSource final {
     // Captured from the same open node as the reader, with aliases resolved.
     std::string path;
     std::uint64_t device{}, inode{};
+    // Reads size and bytes together under the node lock; never freezes mutations.
+    std::function<VfsMappingSnapshot(std::uint64_t offset, std::uint64_t length)> snapshot;
 };
+
+enum class VfsSyncMode : std::uint8_t { none, data, full };
 
 struct VfsOpenOptions final {
     bool read{};
@@ -126,9 +145,12 @@ struct VfsOpenOptions final {
     // Host callers that must not materialize a whole backing use this with read-only open.
     bool require_positioned_read{};
     std::optional<std::uint32_t> creation_mode{};
+    VfsSyncMode sync{};
+    bool direct{};
+    bool no_atime{};
 };
 
-// Immutable open-description flags, excluding creation and descriptor flags.
+// Open-description flags shared by Duplicate, excluding creation and descriptor flags.
 struct VfsOpenStatus final {
     bool read{};
     bool write{};
@@ -137,7 +159,21 @@ struct VfsOpenStatus final {
     bool directory{};
     bool large_file{};
     bool no_follow{};
+    VfsSyncMode sync{};
+    bool direct{};
+    bool no_atime{};
 };
+
+struct VfsDecodedOpenFlags final {
+    VfsOpenOptions options;
+    bool close_on_exec{};
+    // Nonempty means EINVAL with caller-owned unimplemented accounting.
+    std::string_view unimplemented_id;
+};
+
+// ARM Linux 3.4 build_open_flags: unknown flags and open-time FASYNC are ignored.
+[[nodiscard]] VfsDecodedOpenFlags DecodeArmLinuxOpenFlags(std::uint32_t flags);
+[[nodiscard]] std::int32_t ArmLinuxOpenStatusFlags(const VfsOpenStatus& status);
 
 // sandbox: backed by the per-title persistent overlay (ADR-0020).
 enum class VfsSource : std::uint8_t { runtime, apk, obb, external, sandbox };
@@ -485,15 +521,20 @@ public:
     [[nodiscard]] std::shared_ptr<VfsDescriptorObject> DescriptorObject(std::int32_t descriptor) const;
     // F_SETFL O_NONBLOCK on the shared open description.
     void SetNonBlocking(std::int32_t descriptor, bool non_blocking);
+    void SetAppend(std::int32_t descriptor, bool append);
+    void SetDirect(std::int32_t descriptor, bool direct);
+    void SetNoAtime(std::int32_t descriptor, bool no_atime);
     // O_NONBLOCK of the descriptor plus the calling thread's interrupt check.
     [[nodiscard]] VfsIoContext IoContext(std::int32_t descriptor) const;
     [[nodiscard]] std::size_t Read(std::int32_t descriptor, std::span<std::byte> destination);
     [[nodiscard]] std::size_t ReadAt(std::int32_t descriptor, std::uint64_t offset, std::span<std::byte> destination);
     [[nodiscard]] std::size_t Write(std::int32_t descriptor, std::span<const std::byte> source);
     [[nodiscard]] std::size_t WriteAt(std::int32_t descriptor, std::uint64_t offset, std::span<const std::byte> source);
-    // Pins a regular node and its bytes against VFS mutations (EBUSY). Diagnostic
-    // runs under the metadata lock and must not reenter VFS. Token outlives FD.
-    [[nodiscard]] VfsMappingSource CaptureMappingSource(std::int32_t descriptor, std::function<void()> rejected);
+    // Pins node/backing identity, permits mutations and optionally observes them.
+    [[nodiscard]] VfsMappingSource CaptureMappingSource(std::int32_t descriptor, VfsMappingObserver observer = {});
+    // Immutable positioned source for consumers such as mounted OBB images.
+    // Unlike a mapping, this rejects node mutations until the lease retires.
+    [[nodiscard]] std::shared_ptr<const VfsReadLease> CapturePinnedReadLease(std::int32_t descriptor);
     // Nullopt for other descriptors; otherwise whether the zero-page device FD
     // is readable. Invalid FD is EBADF, retired zero-page device is EIO.
     [[nodiscard]] std::optional<bool> ZeroDeviceMappingReadable(std::int32_t descriptor) const;

@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "ogplay/runtime/dexvm/dexvm_types.h"
+#include "ogplay/runtime/vfs/vfs.h"
 #include "ogplay/runtime/common/guest_filesystem_stats.h"
 
 namespace ogplay::runtime::dexvm {
@@ -62,18 +63,14 @@ public:
 
     virtual std::uint32_t SetUmask(std::uint32_t) { throw IoRuntimeError("umask is unavailable", 38); }
 
-    virtual std::int32_t OpenHandleMode(std::string_view path, bool read, bool write, bool create, bool truncate,
-                                        bool exclusive, bool append, std::uint32_t) {
-        return OpenHandle(path, read, write, create, truncate, exclusive, append);
-    }
     [[nodiscard]] virtual bool MakeDirectories(std::string_view path) = 0;
     [[nodiscard]] virtual bool CreateFile(std::string_view path) = 0;
     virtual void Delete(std::string_view path) = 0;
     virtual void Rename(std::string_view from, std::string_view to) = 0;
     [[nodiscard]] virtual std::optional<std::vector<std::byte>> ReadFile(std::string_view path) const = 0;
     virtual void WriteFile(std::string_view path, std::span<const std::byte> bytes) = 0;
-    [[nodiscard]] virtual std::int32_t OpenHandle(std::string_view path, bool read, bool write, bool create,
-                                                  bool truncate, bool exclusive = false, bool append = false) = 0;
+    [[nodiscard]] virtual std::int32_t OpenHandle(std::string_view path, VfsOpenOptions options,
+                                                  bool close_on_exec = false) = 0;
     // API19/Linux open-description flags, obtained from the guest filesystem.
     [[nodiscard]] virtual std::int32_t HandleFlags(std::int32_t handle) const = 0;
     [[nodiscard]] virtual std::int32_t DuplicateHandle(std::int32_t handle) = 0;
@@ -175,10 +172,8 @@ public:
     [[nodiscard]] std::int32_t DescriptorFlags(VmObjectRef owner) const;
     [[nodiscard]] IoFileInfo DescriptorInfo(VmObjectRef owner) const;
 
-    [[nodiscard]] std::shared_ptr<OpenFileDescription> OpenFile(std::string path, bool readable, bool writable,
-                                                                bool append, bool truncate, bool create,
-                                                                bool exclusive = false,
-                                                                std::optional<std::uint32_t> creation_mode = {});
+    [[nodiscard]] std::shared_ptr<OpenFileDescription> OpenFile(std::string path, VfsOpenOptions options,
+                                                                bool close_on_exec = false);
     void CloseOpenFile(OpenFileDescription& file);
     void BindFileStream(VmObjectRef owner, std::shared_ptr<OpenFileDescription> file, bool close_underlying);
     [[nodiscard]] std::size_t FileAvailable(VmObjectRef owner) const;

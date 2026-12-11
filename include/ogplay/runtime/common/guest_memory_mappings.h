@@ -30,6 +30,8 @@ struct GuestFileMapping final {
 struct GuestMemoryMappings final {
     // Sorted, owned snapshots of current file intervals; offsets refer to range start.
     std::function<std::vector<GuestFileMapping>()> describe;
+    // Nonempty only for a file page gated by EOF (Linux SIGBUS).
+    std::function<std::string(memory::GuestAddress)> fault_detail;
     std::function<std::int64_t(const GuestMmapRequest&)> map;
     std::function<std::int32_t(memory::GuestAddress, std::uint32_t)> unmap;
     std::function<std::int32_t(memory::GuestAddress, std::uint32_t, std::uint32_t, std::uint64_t)> sync;

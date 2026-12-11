@@ -384,7 +384,7 @@ TEST_CASE("inotify VFS excludes generated proc character device and mapped write
     CHECK(Drain(f.vfs, f.fd).empty());
     const auto file = f.File();
     CHECK(f.vfs.Write(file, std::array{std::byte{1}}) == 1);
-    const auto mapping = f.vfs.CaptureMappingSource(file, [] {});
+    const auto mapping = f.vfs.CaptureMappingSource(file);
     static_cast<void>(Drain(f.vfs, f.fd));
     REQUIRE(mapping.writer);
     mapping.writer->WriteAt(0, std::array{std::byte{2}});

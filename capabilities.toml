@@ -1085,8 +1085,8 @@ note = "Java EGL10 与 API19 EGL14 复用 Native EGL registry，共享 thread cu
 
 [frontend.profile_gl_surface_run]
 status = "complete"
-test = "frontend.run_apk_options; tests/frontend/game_run_args_tests.cpp; tests/frontend/gui_launch_tests.cpp; tests/loader/apk_manifest_tests.cpp#APK Manifest Activity screenOrientation"
-note = "ADR-0142/：Manifest Activity、SDL input、ANGLE 与通用 session；Profile 仅身份匹配。尺寸/密度/超采样按游戏 > 全局 > 默认，默认 1280×720 @ 320 dpi。入口 portrait/sensorPortrait/reversePortrait/userPortrait 对全局或默认尺寸交换宽高；CLI/游戏级显式尺寸固定，窗口/指标/Surface/触摸同源，无运行时旋转。CLI 尺寸 1..4096、dpi 72..1280、超采样 1..4。"
+test = "frontend.run_apk_options; tests/frontend/game_run_args_tests.cpp; tests/frontend/gui_launch_tests.cpp; tests/loader/apk_manifest_tests.cpp#APK Manifest Activity screenOrientation; tests/hal/window_input_tests.cpp#window orientation; tests/frontend/frame_orientation_tests.cpp"
+note = "ADR-0142/：Manifest Activity、SDL input、ANGLE 与通用 session；Profile 仅身份匹配。尺寸/密度/超采样按游戏 > 全局 > 默认，默认 1280×720 @ 320 dpi。入口竖屏对继承尺寸交换宽高，显式尺寸固定初值。运行中按逻辑显示等待同向首帧，桌面交换客户区并适配工作区、同步输入；全屏/最大化不改尺寸。Android 经公开 SDL API 重锁方向，真机已验。CLI 尺寸 1..4096、dpi 72..1280、超采样 1..4。"
 
 [gles.gles1_core_catalog]
 status = "complete"

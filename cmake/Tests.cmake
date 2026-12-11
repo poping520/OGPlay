@@ -57,6 +57,7 @@ set(OGPLAY_TEST_SOURCES
     tests/agent/dashboard_tests.cpp
     tests/agent/mcp_protocol_tests.cpp
     tests/frontend/mcp_input_dispatch_tests.cpp
+    tests/frontend/frame_orientation_tests.cpp
     tests/frontend/run_apk_progress_tests.cpp
     tests/frontend/data_directory_tests.cpp
     tests/frontend/user_data_dir_tests.cpp

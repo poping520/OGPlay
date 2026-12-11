@@ -17,6 +17,7 @@
 
 #include "android/launcher_task.h"
 #include "host_platform.h"
+#include "macos/game_window.h"
 #include "windows/game_window.h"
 #include "windows/window_icon.h"
 
@@ -62,6 +63,52 @@ DisplayRect FitDisplayRect(const std::uint32_t source_width, const std::uint32_t
         if (width == 0) width = 1;
     }
     return {(target_width - width) / 2U, (target_height - height) / 2U, width, height};
+}
+
+WindowGeometry FitWindowToDesktop(WindowGeometry client, const WindowGeometry work, const WindowBorders borders) {
+    if (client.width <= 0 || client.height <= 0 || work.width <= 0 || work.height <= 0 || borders.top < 0 ||
+        borders.left < 0 || borders.bottom < 0 || borders.right < 0)
+        throw std::invalid_argument("invalid desktop window geometry");
+    using Wide = std::int64_t;
+    const Wide available_width = std::max<Wide>(1, Wide{work.width} - borders.left - borders.right);
+    const Wide available_height = std::max<Wide>(1, Wide{work.height} - borders.top - borders.bottom);
+    const bool oversized = client.width > available_width || client.height > available_height;
+    if (oversized) {
+        const auto fitted =
+            FitDisplayRect(static_cast<std::uint32_t>(client.width), static_cast<std::uint32_t>(client.height),
+                           static_cast<std::uint32_t>(available_width), static_cast<std::uint32_t>(available_height));
+        client.width = static_cast<std::int32_t>(fitted.width);
+        client.height = static_cast<std::int32_t>(fitted.height);
+    }
+    const Wide min_x = Wide{work.x} + borders.left, min_y = Wide{work.y} + borders.top;
+    const Wide x = oversized ? min_x + (available_width - client.width) / 2 : client.x;
+    const Wide y = oversized ? min_y + (available_height - client.height) / 2 : client.y;
+    client.x = static_cast<std::int32_t>(std::clamp(x, min_x, min_x + available_width - client.width));
+    client.y = static_cast<std::int32_t>(std::clamp(y, min_y, min_y + available_height - client.height));
+    return client;
+}
+
+WindowGeometry OrientWindowToDesktop(WindowGeometry client, const WindowOrientation orientation,
+                                     const WindowGeometry work, const WindowBorders borders, const bool fullscreen,
+                                     const bool maximized, const std::optional<WindowSize> requested) {
+    if (fullscreen || maximized || orientation == WindowOrientation::automatic || client.width == client.height ||
+        (orientation == WindowOrientation::portrait) == (client.width < client.height))
+        return client;
+    // Fit after exchanging the size, but keep the original center (including when fitting shrinks it).
+    auto swapped = client;
+    if (requested && requested->width > 0 && requested->height > 0 &&
+        (requested->width < requested->height) == (client.width < client.height)) {
+        swapped.width = requested->height;
+        swapped.height = requested->width;
+    } else {
+        std::swap(swapped.width, swapped.height);
+    }
+    swapped = FitWindowToDesktop(swapped, work, borders);
+    client.x += (client.width - swapped.width) / 2;
+    client.y += (client.height - swapped.height) / 2;
+    client.width = swapped.width;
+    client.height = swapped.height;
+    return FitWindowToDesktop(client, work, borders);
 }
 
 MappedDisplayPoint MapDisplayPoint(const float target_x, const float target_y, const std::uint32_t source_width,
@@ -239,7 +286,7 @@ public:
             renderer_ = SDL_CreateRenderer(window_, nullptr);
             if (renderer_ == nullptr) throw SdlError("SDL_CreateRenderer");
             if constexpr (!kAndroidHost) {
-                if (!options.hidden && !SDL_ShowWindow(window_)) throw SdlError("SDL_ShowWindow");
+                if (!options.hidden) ShowDesktopWindow();
             }
         } catch (...) {
             Close();
@@ -263,7 +310,11 @@ public:
 
     void Show() override {
         if (window_ == nullptr) throw std::logic_error("show requires an open window");
-        if (!SDL_ShowWindow(window_)) throw SdlError("SDL_ShowWindow");
+        if constexpr (kAndroidHost) {
+            if (!SDL_ShowWindow(window_)) throw SdlError("SDL_ShowWindow");
+        } else {
+            ShowDesktopWindow();
+        }
     }
 
     bool Hide() noexcept override { return window_ != nullptr && SDL_HideWindow(window_); }
@@ -278,14 +329,44 @@ public:
         return enabled ? SDL_StartTextInput(window_) : SDL_StopTextInput(window_);
     }
 
-    bool SetOrientation(WindowOrientation orientation) override {
+    void ResizeForOrientation(WindowOrientation orientation) override {
+        if (window_ == nullptr) throw std::logic_error("orientation resize requires an open window");
+        if (orientation == WindowOrientation::automatic) return;
         const char* directions = "";
         switch (orientation) {
         case WindowOrientation::automatic: break;
         case WindowOrientation::portrait: directions = "Portrait PortraitUpsideDown"; break;
         case WindowOrientation::landscape: directions = "LandscapeLeft LandscapeRight"; break;
         }
-        return SDL_SetHint(SDL_HINT_ORIENTATIONS, directions);
+        if constexpr (kAndroidHost) {
+            if (!SDL_SetHint(SDL_HINT_ORIENTATIONS, directions)) throw SdlError("SDL_SetHint(SDL_HINT_ORIENTATIONS)");
+            // SDL Android reapplies the hint in SetWindowResizable, not in a hint callback.
+            // Toggle and restore: SDL skips the backend call when the flag does not change.
+            const bool resizable = (SDL_GetWindowFlags(window_) & SDL_WINDOW_RESIZABLE) != 0;
+            if (!SDL_SetWindowResizable(window_, !resizable) || !SDL_SetWindowResizable(window_, resizable))
+                throw SdlError("SDL_SetWindowResizable");
+        } else {
+            const auto flags = SDL_GetWindowFlags(window_);
+            if ((flags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED)) != 0) return;
+            const auto state = State();
+            if (state.width == state.height ||
+                (orientation == WindowOrientation::portrait) == (state.width < state.height))
+                return;
+            const auto [work, borders] = DesktopBounds();
+            WindowGeometry client{.width = static_cast<int>(state.width), .height = static_cast<int>(state.height)};
+            if (!SDL_GetWindowPosition(window_, &client.x, &client.y)) throw SdlError("SDL_GetWindowPosition");
+            // Untouched since OGPlay last sized it: rotate the unfitted request, not the work-area fit.
+            const bool user_sized = client.width != applied_size_.width || client.height != applied_size_.height;
+            if (user_sized) requested_size_.reset();
+            const auto target =
+                OrientWindowToDesktop(client, orientation, work, borders, false, false, requested_size_);
+            if (!SDL_SetWindowSize(window_, target.width, target.height)) throw SdlError("SDL_SetWindowSize");
+            if (!SDL_SetWindowPosition(window_, target.x, target.y)) throw SdlError("SDL_SetWindowPosition");
+            // State() and the renderer must see the new size before any next input/present.
+            if (!SDL_SyncWindow(window_)) throw SdlError("SDL_SyncWindow");
+            if (requested_size_) std::swap(requested_size_->width, requested_size_->height);
+            RecordAppliedSize();
+        }
     }
 
     void SetTitle(const std::string_view title) override {
@@ -487,33 +568,51 @@ private:
     }
 
     // Desktop only: a phone window is fullscreen.
-    void FitWindowToDesktop(const WindowOptions& options) {
+    std::pair<WindowGeometry, WindowBorders> DesktopBounds() const {
         SDL_Rect usable{};
         const auto display = SDL_GetDisplayForWindow(window_);
-        if (display == 0 || !SDL_GetDisplayUsableBounds(display, &usable) || usable.w <= 0 || usable.h <= 0) return;
-        int top{}, left{}, bottom{}, right{};
-        if (!SDL_GetWindowBordersSize(window_, &top, &left, &bottom, &right)) top = left = bottom = right = 0;
-        const int available_width = std::max(1, usable.w - left - right);
-        const int available_height = std::max(1, usable.h - top - bottom);
-        int width = static_cast<int>(options.width), height = static_cast<int>(options.height);
-        const bool oversized = width > available_width || height > available_height;
-        if (oversized) {
-            const auto fitted =
-                FitDisplayRect(options.width, options.height, static_cast<std::uint32_t>(available_width),
-                               static_cast<std::uint32_t>(available_height));
-            width = static_cast<int>(fitted.width);
-            height = static_cast<int>(fitted.height);
-            if (!SDL_SetWindowSize(window_, width, height)) throw SdlError("SDL_SetWindowSize");
+        if (display == 0) throw SdlError("SDL_GetDisplayForWindow");
+        if (!SDL_GetDisplayUsableBounds(display, &usable)) throw SdlError("SDL_GetDisplayUsableBounds");
+        WindowBorders borders;
+        // SDL's Cocoa backend reports no decorations: ask AppKit. Others that cannot (dummy/Wayland) count zero.
+        if constexpr (kMacHost) {
+            if (const char* driver = SDL_GetCurrentVideoDriver();
+                driver != nullptr && std::string_view{driver} == "cocoa")
+                borders = macos::GameWindowBorders(SDL_GetPointerProperty(
+                    SDL_GetWindowProperties(window_), SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr));
+        } else if (!SDL_GetWindowBordersSize(window_, &borders.top, &borders.left, &borders.bottom, &borders.right)) {
+            borders = {};
         }
-        int x{}, y{};
-        if (!SDL_GetWindowPosition(window_, &x, &y)) throw SdlError("SDL_GetWindowPosition");
-        const int minimum_x = usable.x + left, minimum_y = usable.y + top;
-        const int target_x = oversized ? minimum_x + (available_width - width) / 2
-                                       : std::clamp(x, minimum_x, minimum_x + available_width - width);
-        const int target_y = oversized ? minimum_y + (available_height - height) / 2
-                                       : std::clamp(y, minimum_y, minimum_y + available_height - height);
-        if ((x != target_x || y != target_y) && !SDL_SetWindowPosition(window_, target_x, target_y))
+        return {{usable.x, usable.y, usable.w, usable.h}, borders};
+    }
+
+    void FitWindowToDesktop(const WindowOptions& options) {
+        const auto [work, borders] = DesktopBounds();
+        WindowGeometry client{.width = static_cast<int>(options.width), .height = static_cast<int>(options.height)};
+        if (!SDL_GetWindowPosition(window_, &client.x, &client.y)) throw SdlError("SDL_GetWindowPosition");
+        const auto target = hal::FitWindowToDesktop(client, work, borders);
+        if ((target.width != client.width || target.height != client.height) &&
+            !SDL_SetWindowSize(window_, target.width, target.height))
+            throw SdlError("SDL_SetWindowSize");
+        if ((client.x != target.x || client.y != target.y) && !SDL_SetWindowPosition(window_, target.x, target.y))
             throw SdlError("SDL_SetWindowPosition");
+        requested_size_ = WindowSize{client.width, client.height};
+        // Best effort: an unsynced size reads as user-sized and rotation keeps the fitted scale.
+        static_cast<void>(SDL_SyncWindow(window_));
+        RecordAppliedSize();
+    }
+
+    // The window manager may still adjust the frame when it first shows; that is not a user resize.
+    void ShowDesktopWindow() {
+        if (!SDL_ShowWindow(window_)) throw SdlError("SDL_ShowWindow");
+        static_cast<void>(SDL_SyncWindow(window_));
+        RecordAppliedSize();
+    }
+
+    // The client size OGPlay last gave the window; a different size later means the user resized it.
+    void RecordAppliedSize() {
+        if (!SDL_GetWindowSize(window_, &applied_size_.width, &applied_size_.height))
+            throw SdlError("SDL_GetWindowSize");
     }
 
     // Null off Windows and on the dummy and offscreen backends, which have no native window.
@@ -805,6 +904,9 @@ private:
     bool initialized_{};
     std::uint64_t present_count_{};
     std::uint32_t modifiers_{};
+    // Desktop: the unfitted client size of the current shape while the user has not resized the window.
+    std::optional<WindowSize> requested_size_;
+    WindowSize applied_size_;
 };
 
 }  // namespace

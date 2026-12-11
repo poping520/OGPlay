@@ -15,6 +15,49 @@
 
 #include "ogplay/hal/window_input.h"
 
+TEST_CASE("window orientation swaps the resized client and preserves its center") {
+    using namespace ogplay::hal;
+    const WindowGeometry work{0, 0, 1920, 1080};
+    CHECK((OrientWindowToDesktop({600, 100, 450, 800}, WindowOrientation::landscape, work, {}) ==
+           WindowGeometry{425, 275, 800, 450}));
+    CHECK((OrientWindowToDesktop({425, 275, 800, 450}, WindowOrientation::portrait, work, {}) ==
+           WindowGeometry{600, 100, 450, 800}));
+    // A 180-degree guest rotation still requests the same client shape.
+    const WindowGeometry landscape{425, 275, 800, 450};
+    CHECK(OrientWindowToDesktop(landscape, WindowOrientation::landscape, work, {}) == landscape);
+    CHECK(OrientWindowToDesktop(landscape, WindowOrientation::automatic, work, {}) == landscape);
+    CHECK(OrientWindowToDesktop(landscape, WindowOrientation::portrait, work, {}, true, false) == landscape);
+    CHECK(OrientWindowToDesktop(landscape, WindowOrientation::portrait, work, {}, false, true) == landscape);
+    const WindowGeometry square{10, 10, 300, 300};
+    CHECK(OrientWindowToDesktop(square, WindowOrientation::portrait, work, {}) == square);
+}
+
+TEST_CASE("window orientation rotates the unfitted request while the user has not resized") {
+    using namespace ogplay::hal;
+    const WindowGeometry work{0, 0, 1600, 900};
+    // 720x1280 was shrunk to the work area at launch; landscape restores the full 1280x720 request.
+    const WindowGeometry fitted_portrait{547, 0, 506, 900};
+    CHECK((OrientWindowToDesktop(fitted_portrait, WindowOrientation::landscape, work, {}, false, false,
+                                 WindowSize{720, 1280}) == WindowGeometry{160, 90, 1280, 720}));
+    // A request of the other shape does not describe this window: exchange the current size.
+    CHECK((OrientWindowToDesktop(fitted_portrait, WindowOrientation::landscape, work, {}, false, false,
+                                 WindowSize{1280, 720}) == WindowGeometry{350, 197, 900, 506}));
+}
+
+TEST_CASE("window orientation fits decorations proportionally and clamps to the current work area") {
+    using namespace ogplay::hal;
+    // A secondary monitor can have a negative origin. Its available client is 1000x600.
+    const WindowGeometry work{-1200, 40, 1020, 640};
+    const WindowBorders borders{30, 10, 10, 10};
+    CHECK((OrientWindowToDesktop({-900, 100, 720, 1280}, WindowOrientation::landscape, work, borders) ==
+           WindowGeometry{-1190, 108, 1000, 562}));
+    CHECK((OrientWindowToDesktop({-1100, 100, 1280, 720}, WindowOrientation::portrait, work, borders) ==
+           WindowGeometry{-629, 70, 337, 600}));
+    CHECK((OrientWindowToDesktop({-200, 500, 300, 600}, WindowOrientation::landscape, work, borders) ==
+           WindowGeometry{-790, 370, 600, 300}));
+    CHECK_THROWS_AS(static_cast<void>(FitWindowToDesktop({0, 0, 0, 100}, work, borders)), std::invalid_argument);
+}
+
 TEST_CASE("display layout preserves aspect ratio and centers black bars") {
     using ogplay::hal::FitDisplayRect;
     CHECK((FitDisplayRect(1280, 720, 1920, 1080) == ogplay::hal::DisplayRect{0, 0, 1920, 1080}));
@@ -79,6 +122,7 @@ TEST_CASE("SDL dummy window has an explicit lifecycle") {
     CHECK_THROWS_AS(host->Open({.width = 0, .height = 180}), std::invalid_argument);
     CHECK_THROWS_AS(host->SetTitle("closed"), std::logic_error);
     CHECK_THROWS_AS(host->PumpEvents(), std::logic_error);
+    CHECK_THROWS_AS(host->ResizeForOrientation(ogplay::hal::WindowOrientation::portrait), std::logic_error);
     const std::vector<std::uint8_t> icon(16U * 16U * 4U, 0xffU);
     const ogplay::hal::IconImage sizes[]{{icon, 16, 16}};
     CHECK_THROWS_AS(host->SetIcon(sizes), std::logic_error);
@@ -107,6 +151,67 @@ TEST_CASE("SDL dummy window has an explicit lifecycle") {
     host->PumpEvents();
     host->Close();
     CHECK_FALSE(host->State().open);
+    host->Close();
+}
+
+TEST_CASE("SDL dummy window orientation updates State before presentation or input mapping") {
+    using namespace ogplay::hal;
+    auto host = OpenDummyWindow();
+    const auto id = host->State().id;
+    host->ResizeForOrientation(WindowOrientation::portrait);
+    CHECK(host->State().id == id);
+    CHECK(host->State().width == 180);
+    CHECK(host->State().height == 320);
+    const auto mapped = MapDisplayPoint(45, 240, 720, 1280, host->State().width, host->State().height);
+    CHECK(mapped.inside);
+    CHECK(mapped.x == 180);
+    CHECK(mapped.y == 960);
+    // The interface does not reapply sizes while the logical orientation is unchanged.
+    host->ResizeForOrientation(WindowOrientation::portrait);
+    CHECK(host->State().width == 180);
+    CHECK(host->State().height == 320);
+    host->ResizeForOrientation(WindowOrientation::landscape);
+    CHECK(host->State().width == 320);
+    CHECK(host->State().height == 180);
+    host->ResizeForOrientation(WindowOrientation::automatic);
+    CHECK(host->State().width == 320);
+    const std::vector<std::uint8_t> pixels(4U * 2U * 4U, 255);
+    host->PresentRgba8(pixels, 4, 2);
+    CHECK(host->State().present_count == 1);
+    auto* window = SDL_GetWindowFromID(id);
+    REQUIRE(window != nullptr);
+    REQUIRE(SDL_SetWindowFullscreen(window, true));
+    REQUIRE(SDL_SyncWindow(window));
+    const auto fullscreen = host->State();
+    host->ResizeForOrientation(WindowOrientation::portrait);
+    CHECK(host->State().width == fullscreen.width);
+    CHECK(host->State().height == fullscreen.height);
+}
+
+TEST_CASE("SDL dummy window rotates its launch request until the user resizes it") {
+    using namespace ogplay::hal;
+    // The dummy display is 1024x768 without decorations: the portrait request is fitted at launch.
+    auto host = CreateSdlWindowInput(VideoBackend::dummy);
+    host->Open({.title = "OGPlay HAL rotation", .width = 400, .height = 1600, .hidden = true});
+    CHECK(host->State().width == 192);
+    CHECK(host->State().height == 768);
+    host->ResizeForOrientation(WindowOrientation::landscape);
+    CHECK(host->State().width == 1024);
+    CHECK(host->State().height == 256);
+    host->ResizeForOrientation(WindowOrientation::portrait);
+    CHECK(host->State().width == 192);
+    CHECK(host->State().height == 768);
+    auto* window = SDL_GetWindowFromID(host->State().id);
+    REQUIRE(window != nullptr);
+    REQUIRE(SDL_SetWindowSize(window, 150, 300));
+    REQUIRE(SDL_SyncWindow(window));
+    // A user-chosen size keeps its scale from then on.
+    host->ResizeForOrientation(WindowOrientation::landscape);
+    CHECK(host->State().width == 300);
+    CHECK(host->State().height == 150);
+    host->ResizeForOrientation(WindowOrientation::portrait);
+    CHECK(host->State().width == 150);
+    CHECK(host->State().height == 300);
     host->Close();
 }
 

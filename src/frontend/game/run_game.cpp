@@ -1,6 +1,7 @@
 #include "ogplay/hal/motion_sensors.h"
 #include "run_game.h"
 #include "run_game_vfs.h"
+#include "frame_orientation.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -939,9 +940,17 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                 Write(std::string("OGPlay: cannot open the key editor: ") + error.what() + "\n");
             }
         };
+        FrameOrientation frame_orientation{surface_width, surface_height};
         const auto present_latest = [&] {
             bool did_present = false;
             if (auto frame = guest->TakeLatestFrame(); frame.has_value()) {
+                // This atomic mirrors the current logical display under the VM lock; Activity
+                // requests and in-flight frame sizes alone are not authoritative.
+                if (!frame_orientation.Prepare(*window, dex_context->display_rotation_for_input.load(), frame->width,
+                                               frame->height)) {
+                    guest->RecycleFrame(std::move(*frame));
+                    return false;
+                }
                 guest_width = frame->width;
                 guest_height = frame->height;
                 control_mapper.SetSurface(guest_width, guest_height);
@@ -1019,7 +1028,6 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
         };
         outcome.loop_entered = true;
         bool host_text_input{};
-        int requested_orientation = -1;
         while (!quit && !guest->ExitRequested() && !(dex_context && runtime::SessionExitRequested(*dex_context))) {
             const bool wants_text = !host_background && !failure &&
                                     mcp_lifecycle == agent::McpLifecycleState::running &&
@@ -1028,26 +1036,6 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                 host_text_input = wants_text;
                 if (!window->SetTextInput(wants_text))
                     logger.Write(base::LogLevel::warn, "frontend.run_apk", "SDL text input request failed");
-            }
-            if (const auto orientation = dex_context->requested_activity_orientation.load();
-                orientation != requested_orientation) {
-                requested_orientation = orientation;
-                const auto target = [&] {
-                    using Orientation = hal::WindowOrientation;
-                    switch (orientation) {
-                    case 1:
-                    case 7:
-                    case 9:
-                    case 12: return Orientation::portrait;
-                    case 0:
-                    case 6:
-                    case 8:
-                    case 11: return Orientation::landscape;
-                    default: return Orientation::automatic;
-                    }
-                }();
-                if (!window->SetOrientation(target))
-                    logger.Write(base::LogLevel::warn, "frontend.run_apk", "SDL orientation request failed");
             }
             bool close_answered = false;
             if (motion_sensors) motion_sensors->Pump(!host_background);

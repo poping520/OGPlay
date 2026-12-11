@@ -15,5 +15,10 @@ inline constexpr bool kWindowsHost = true;
 #else
 inline constexpr bool kWindowsHost = false;
 #endif
+#if defined(__APPLE__)
+inline constexpr bool kMacHost = true;
+#else
+inline constexpr bool kMacHost = false;
+#endif
 
 }  // namespace ogplay::hal

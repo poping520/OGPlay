@@ -104,8 +104,20 @@
 - `hal::RealtimeClock`：基于单调宿主时间的实时后端，支持暂停与倍速。
 - `hal::WindowInput`：不暴露 SDL 类型的窗口生命周期与输入事件接口。
   `Open` 按窗口宽高锁定移动设备的屏幕方向：宽 ≥ 高只允许两个横屏方向，否则只允许两个竖屏
-  方向；桌面忽略。运行中不随 guest 的 `setRequestedOrientation` 改变。Android 上窗口总是
+  方向；桌面忽略该提示。`ResizeForOrientation` 在运行中接收明确的横/竖方向；桌面客户区形状不符时
+  用户未手动改过尺寸时交换启动请求的未适配尺寸（启动时被工作区缩小的竖屏窗口转横屏后与横屏启动同大），
+  改过后交换当前宽高、保留用户缩放比例；均复用 `FitWindowToDesktop` 的工作区/边框计算等比缩小，
+  以原客户区中心定位并夹紧到所在显示器工作区。方向形状相同（包括 180° 翻转）、正方形或 automatic
+  不变；全屏/最大化不改尺寸，继续等比黑边呈现。桌面在返回前 `SDL_SyncWindow`，后续 State、
+  present 和输入映射读取已完成调整的窗口尺寸；设置尺寸、位置和同步失败抛出。
+  启动与旋转共用同一边框来源：macOS 的 SDL Cocoa 后端不报告边框，由 AppKit 按 NSWindow 计算标题栏/边框；
+  其他后端取 SDL 值，无法提供时（dummy/Wayland）按零计算。首次显示时窗口管理器对框架的调整不算用户缩放。
+  Android 上窗口总是
   全屏，并以沉浸式模式隐藏状态栏与导航栏；桌面仍为普通窗口。
+  Android 运行中仅修改 `SDL_HINT_ORIENTATIONS` 不会重新锁定方向；`ResizeForOrientation` 设置提示后，
+  通过公开的 `SDL_SetWindowResizable` 临时切换并恢复原标志，触发 SDL Android 后端重新调用
+  `SDLActivity.setOrientation`。横/竖各允许两个方向；不新增自有 Java/JNI，实际 surface 变化异步到达，
+  变化期间继续等比绘制并按当前 State 映射输入。SDL API 报错明确抛出；已在 Android 真机验证跟随旋转。
   桌面窗口首次显示前，按所在显示器可用工作区与真实窗口边框等比缩小过大的客户端并校正位置，
   避免竖屏/高分辨率窗口超出桌面。只改变宿主窗口尺寸，生产者帧与 guest 分辨率不变，
   PresentRgba8/MapDisplayPoint 沿用同一等比适配完成绘制与输入换算；Android 全屏路径不受此策略影响。

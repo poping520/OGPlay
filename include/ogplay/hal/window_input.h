@@ -46,6 +46,31 @@ enum class InputEventType : std::uint8_t {
 
 enum class WindowOrientation { automatic, portrait, landscape };
 
+// Desktop screen coordinates describe the client area; decorations are outside it.
+struct WindowGeometry {
+    std::int32_t x{}, y{}, width{}, height{};
+    bool operator==(const WindowGeometry&) const = default;
+};
+
+struct WindowBorders {
+    std::int32_t top{}, left{}, bottom{}, right{};
+};
+
+[[nodiscard]] WindowGeometry FitWindowToDesktop(WindowGeometry client, WindowGeometry work_area, WindowBorders borders);
+
+struct WindowSize {
+    std::int32_t width{}, height{};
+    bool operator==(const WindowSize&) const = default;
+};
+
+// requested: the unfitted client size the window was asked for in its current shape, given while the user has not
+// resized it since. Rotation then exchanges that size instead of one the work area shrank, so a portrait window
+// shrunk to fit the desktop turns into the same landscape window a landscape launch would open.
+[[nodiscard]] WindowGeometry OrientWindowToDesktop(WindowGeometry client, WindowOrientation orientation,
+                                                   WindowGeometry work_area, WindowBorders borders,
+                                                   bool fullscreen = false, bool maximized = false,
+                                                   std::optional<WindowSize> requested = std::nullopt);
+
 enum class PointerButton : std::int32_t {
     unknown = -1,
     primary = 0,
@@ -191,7 +216,11 @@ public:
     // The host releases it while the window is unfocused. False when the host cannot provide it.
     [[nodiscard]] virtual bool SetRelativePointer(bool enabled) = 0;
     [[nodiscard]] virtual bool SetTextInput(bool enabled) = 0;
-    [[nodiscard]] virtual bool SetOrientation(WindowOrientation orientation) = 0;
+    // Desktop: swap the current client dimensions if needed, fit decorations to the work area,
+    // and preserve the old center where possible. Fullscreen/maximized windows keep their size.
+    // Android: reapply the orientation lock through SDL; the surface changes asynchronously.
+    // automatic leaves the window unchanged. Requires an open window; failures throw.
+    virtual void ResizeForOrientation(WindowOrientation orientation) = 0;
     virtual void PumpEvents() = 0;
     [[nodiscard]] virtual std::vector<InputEvent> PollEvents() = 0;
     virtual void PresentRgba8(std::span<const std::uint8_t> pixels, std::uint32_t width, std::uint32_t height) = 0;

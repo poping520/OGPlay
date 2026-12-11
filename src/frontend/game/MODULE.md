@@ -73,7 +73,14 @@ surface_adaptation（`--surface-adapt limit|follow`，库启动的分辨率预�
 短边超过显示器短边时按原比例缩到显示器短边；follow 再按显示器比例取长边（SurfaceLongSide），方向不变；
 未知显示器保持原尺寸。命令行与 custom 的 guest 尺寸不适配。guest 帧、DisplayMetrics 与 Surface 使用同源尺寸；
 桌面宿主窗口另由 HAL 在首次显示前按可用工作区和边框等比缩小，保持 guest 分辨率并复用绘制/输入坐标换算。
-运行中请求仍仅向 SDL 设置方向提示；逻辑显示宽高及后续 Activity 配置变化由本地 AMS/WMS 更新，前端从呈现帧取得新尺寸并同步输入映射。
+逻辑显示宽高及后续 Activity 配置变化由本地 AMS/WMS 更新。运行中前端只读该逻辑显示的
+`display_rotation_for_input` 原子镜像（固定竖屏自然方向，奇数为横屏），不以 Activity 请求值或单帧尺寸
+决定窗口方向。与当前逻辑方向不符的在途帧直接回收，保留上一幅已呈现画面；匹配新方向的首帧呈现前
+调用 `ResizeForOrientation`，成功后同一宿主线程更新 guest 尺寸、control_mapper surface 并呈现，
+中间不消费输入。后续指针事件使用新的 WindowState，绝对坐标沿用 MapDisplayPoint，相对指针保留锁定状态，
+look 原点/范围随新 surface 重算。已应用的方向形状不变时不再调整窗口，因此用户缩放及 180° 翻转不会
+触发重复调整；正方形帧不触发方向调整。主动请求与后续 Activity 声明方向共用此路径。
+桌面尺寸同步完成后才呈现；Android 的公开 SDL 方向锁定异步生效，过渡期间继续按真实窗口尺寸等比适配。
 
 实时循环在开始计时和推进 step 前查询 session 的 ReadyForFrame；生产者未完成且未进入真实阻塞时，
 复用已有空闲分支处理窗口/MCP 事件。查询不放行 swap，也不推进 guest 时间；手动步进仍以完整

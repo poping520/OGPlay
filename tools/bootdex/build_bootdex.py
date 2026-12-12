@@ -2,7 +2,9 @@
 """Build and check the API 19 boot classpath payload.
 
 bootdex.jar contains OGPlay's compiled guest Java followed by the original DEX
-files and resources from the pinned .aosp/api19/rom jars. build/check also
+files and resources from the pinned .aosp/api19/rom jars. All DEX entries are
+STORED with 4-byte-aligned data offsets so the runtime can borrow read-only
+mapped slices; resources preserve their original compression. build/check also
 produce framework-res.apk from the pinned ROM original (wallpapers and META-INF
 removed, everything else kept).
 """
@@ -308,8 +310,14 @@ class BootZipWriter:
         offset = self.output.tell()
         # ZIP version, flags, method, DOS time/date, CRC, sizes and name length.
         fields = (20, flags, method, 0, 0x21, crc, len(compressed), size, len(encoded))
-        self.output.write(struct.pack("<I5H3I2H", 0x04034B50, *fields, 0))
+        extra = b""
+        if method == zipfile.ZIP_STORED and name.endswith(".dex"):
+            padding = -(offset + 30 + len(encoded)) % 4
+            if padding:
+                extra = struct.pack("<HH", 0xD935, padding) + bytes(padding)
+        self.output.write(struct.pack("<I5H3I2H", 0x04034B50, *fields, len(extra)))
         self.output.write(encoded)
+        self.output.write(extra)
         self.output.write(compressed)
         self.directory.write(struct.pack("<I6H3I5H2I", 0x02014B50, 0x314, *fields,
                                          0, 0, 0, 0, 0o100644 << 16, offset))
@@ -369,7 +377,7 @@ def pack_boot_classpath(dex: bytes) -> tuple[bytes, list[dict]]:
             info = rom.getinfo("classes.dex")
             if sha256(rom.read(info)) != dex_hash:
                 raise BuildError(f"unexpected ROM DEX: {name}/classes.dex")
-            writer.add(entry, compressed_zip_data(source, info), info.compress_type, info.CRC, info.file_size)
+            writer.add_stored(entry, rom.read(info))
             for resource in rom.infolist():
                 if resource.is_dir() or resource.filename.startswith("META-INF/") or resource.filename.endswith(".dex"):
                     continue

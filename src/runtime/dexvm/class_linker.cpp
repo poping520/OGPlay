@@ -326,7 +326,7 @@ VmFieldId DexClassLinker::ResolveIntrinsicFieldBinding(const std::uint64_t token
     return found->second;
 }
 
-DexUnitId DexClassLinker::RegisterBootDex(std::vector<std::uint8_t> dex_bytes) {
+DexUnitId DexClassLinker::RegisterBootDex(DexFileBytes dex_bytes) {
     return RegisterDexUnit(std::move(dex_bytes), true);
 }
 
@@ -383,7 +383,7 @@ void ValidateDeferredDexMethods(const std::span<const std::uint8_t> bytes, const
 
 }  // namespace
 
-DexUnitId DexClassLinker::RegisterDexUnit(std::vector<std::uint8_t> dex_bytes, const bool boot) {
+DexUnitId DexClassLinker::RegisterDexUnit(DexFileBytes dex_bytes, const bool boot) {
     if (impl_->link_complete) {
         Fail(DexVmErrorReason::internal_invariant, "dex registered after linking");
     }
@@ -453,11 +453,12 @@ DexUnitId DexClassLinker::RegisterDexUnit(std::vector<std::uint8_t> dex_bytes, c
     return unit_id;
 }
 
-DexUnitId DexClassLinker::Impl::AddUnit(std::vector<std::uint8_t> bytes, const bool boot, const bool dynamic,
+DexUnitId DexClassLinker::Impl::AddUnit(DexFileBytes storage, const bool boot, const bool dynamic,
                                         const std::function<void(std::span<const std::uint8_t>)>& write_output) {
     if (dex_units.size() >= static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()))
         Fail(DexVmErrorReason::invalid_image, "too many DEX units");
     const auto id = DexUnitId{static_cast<std::uint32_t>(dex_units.size() + 1U)};
+    const auto bytes = storage.Bytes();
     auto image = [&] {
         try {
             return loader::ParseDex(bytes);
@@ -481,7 +482,8 @@ DexUnitId DexClassLinker::Impl::AddUnit(std::vector<std::uint8_t> bytes, const b
     auto cache = ResolutionCache(image);
     dex_units.push_back({id,
                          boot,
-                         std::move(bytes),
+                         std::move(storage),
+                         bytes,
                          std::move(image),
                          std::move(class_data),
                          std::move(cache),

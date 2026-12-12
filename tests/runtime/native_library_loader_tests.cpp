@@ -898,7 +898,7 @@ TEST_CASE("ROM application ClassLoader finds published system libraries through 
     request.context = std::make_shared<runtime::DexVmAndroidContext>();
     test::BindBootDexArchive(*request.context);
     const std::array entries{std::pair{std::string("fixture"), std::vector<std::byte>{}}};
-    request.context->apk_bytes = test::resources::Zip(entries);
+    request.context->apk_bytes = ogplay::test::OwnedMapping(test::resources::Zip(entries));
     request.filesystem = &filesystem;
     request.ledger = &ledger;
     request.logger = &logger;

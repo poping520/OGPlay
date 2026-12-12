@@ -57,7 +57,8 @@ public:
     struct DexUnit final {
         DexUnitId id;
         bool boot{};
-        std::vector<std::uint8_t> bytes;
+        DexFileBytes storage;
+        std::span<const std::uint8_t> bytes;
         loader::DexImage image;
         std::vector<loader::DexClassData> class_data;
         ResolutionCache primary_cache;
@@ -133,7 +134,7 @@ public:
         return found == space->second.end() ? std::nullopt : std::optional(found->second);
     }
 
-    [[nodiscard]] DexUnitId AddUnit(std::vector<std::uint8_t> bytes, bool boot, bool dynamic,
+    [[nodiscard]] DexUnitId AddUnit(DexFileBytes storage, bool boot, bool dynamic,
                                     const std::function<void(std::span<const std::uint8_t>)>& write_output = {});
 
     std::unordered_map<std::uint64_t, VmFieldId> intrinsic_field_bindings;

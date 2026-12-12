@@ -55,6 +55,14 @@ public:
         SetProtection(offset, size, protection);
     }
 
+    void ResetToZero(const std::uint64_t offset, const std::uint64_t size) override {
+        ValidateRange(offset, size);
+        auto* const address = base_ + static_cast<std::size_t>(offset);
+        const auto result = mmap(address, static_cast<std::size_t>(size), PROT_READ | PROT_WRITE,
+                                 MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
+        if (result != address) throw std::runtime_error("mmap zero reset failed");
+    }
+
     void Decommit(const std::uint64_t offset, const std::uint64_t size) override {
         ValidateRange(offset, size);
         auto* const address = base_ + static_cast<std::size_t>(offset);

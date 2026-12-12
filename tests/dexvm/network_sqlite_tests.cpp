@@ -130,8 +130,8 @@ std::vector<std::byte> MakeStoredZip(const std::string_view name, const std::spa
 void SingleBootJar(DexVmAndroidContext& context, std::vector<std::byte> bytes) {
     BootClasspathJar jar;
     jar.guest_path = "/system/framework/ogplay.jar";
-    jar.bytes = std::move(bytes);
-    jar.archive = ogplay::loader::ParseApkArchive(jar.bytes);
+    jar.bytes = ogplay::test::OwnedMapping(std::move(bytes));
+    jar.archive = ogplay::loader::ParseApkArchive(jar.bytes.bytes);
     context.boot_classpath = {std::move(jar)};
 }
 
@@ -1752,14 +1752,15 @@ TEST_CASE("Sealed classpath URLs read registered ZIP entries with parent first a
             const std::string boot_contents = "version=boot\n";
             auto& context = *fixture.context;
             context.package_resource_path = "/data/app/test.game-1.apk";
-            context.apk_bytes = MakeStoredZip(name, std::as_bytes(std::span(contents)));
-            context.archive = ogplay::loader::ParseApkArchive(context.apk_bytes);
+            context.apk_bytes = ogplay::test::OwnedMapping(MakeStoredZip(name, std::as_bytes(std::span(contents))));
+            context.archive = ogplay::loader::ParseApkArchive(context.apk_bytes.bytes);
             context.boot_classpath.clear();
             if (boot_present) SingleBootJar(context, MakeStoredZip(name, std::as_bytes(std::span(boot_contents))));
             // ROM DexPathList reads the actual ZIP in VFS; merely changing the
             // old facade's resource callback no longer supplies a Java zip element.
-            auto sealed = std::make_shared<std::vector<std::byte>>(context.apk_bytes);
-            context.sealed_apk_bytes = sealed;
+            auto sealed = std::make_shared<std::vector<std::byte>>(context.apk_bytes.bytes.begin(),
+                                                                   context.apk_bytes.bytes.end());
+            context.sealed_apk_bytes = ogplay::test::OwnedMapping(sealed);
             fixture.vfs.PutFile(context.package_resource_path, *sealed, false);
             const auto loader =
                 fixture.New("Ldalvik/system/PathClassLoader;", "(Ljava/lang/String;Ljava/lang/ClassLoader;)V",
@@ -1792,8 +1793,14 @@ TEST_CASE("Sealed classpath URLs read registered ZIP entries with parent first a
             // CRC comparison; loader/MODULE.md has the same contract. Preserve
             // corruption coverage by checking the exact changed payload, rather
             // than demanding a non-ROM CRC exception from URL.openStream.
-            auto& bytes = boot_present ? context.boot_classpath.front().bytes : *sealed;
+            const auto original =
+                boot_present ? context.boot_classpath.front().bytes.bytes : std::span<const std::byte>(*sealed);
+            std::vector<std::byte> bytes(original.begin(), original.end());
             bytes[30 + name.size()] ^= std::byte{1};
+            if (boot_present)
+                context.boot_classpath.front().bytes = ogplay::test::OwnedMapping(std::move(bytes));
+            else
+                *sealed = std::move(bytes);
             auto expected_changed = boot_present ? boot_contents : contents;
             expected_changed[0] = static_cast<char>(expected_changed[0] ^ 1);
             const auto read_text = [&](VmObjectRef input) {

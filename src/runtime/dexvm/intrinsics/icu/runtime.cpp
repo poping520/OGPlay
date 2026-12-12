@@ -3,7 +3,6 @@
 
 #include <algorithm>
 #include <exception>
-#include <new>
 #include <string>
 #include <unicode/uclean.h>
 #include <unicode/udata.h>
@@ -26,12 +25,14 @@ void CheckIcu(const char* operation, UErrorCode status) {
 }  // namespace ogplay::runtime::dexvm::intrinsics::icu
 
 namespace ogplay::runtime::dexvm {
-void IcuRuntime::Initialize(const std::function<std::vector<std::byte>()>& provider) {
+void IcuRuntime::Initialize(const std::function<IcuCommonData()>& provider) {
     if (data_verified_) return;
     if (!provider)
         throw VmJavaThrow{"Ljava/lang/UnsupportedOperationException;", "ICU common data provider is unavailable"};
-    const auto bytes = provider();
-    if (bytes.size() != kIcu51CommonDataSize)
+    const auto mapping = provider();
+    const auto bytes = mapping.bytes;
+    if (!mapping.owner || bytes.size() != kIcu51CommonDataSize ||
+        reinterpret_cast<std::uintptr_t>(bytes.data()) % 16U != 0)
         throw VmJavaThrow{"Ljava/lang/UnsatisfiedLinkError;", "unexpected pinned ICU data size"};
 
     static std::once_flag once;
@@ -41,9 +42,8 @@ void IcuRuntime::Initialize(const std::function<std::vector<std::byte>()>& provi
         try {
             // ICU retains this pointer globally. It deliberately outlives all
             // VMs and static destructors; never call u_cleanup or free it.
-            auto* aligned = static_cast<std::byte*>(::operator new(bytes.size(), std::align_val_t{16}));
-            std::copy(bytes.begin(), bytes.end(), aligned);
-            common_data = aligned;
+            static_cast<void>(new std::shared_ptr<const void>(mapping.owner));
+            common_data = bytes.data();
             UErrorCode status = U_ZERO_ERROR;
             udata_setFileAccess(UDATA_NO_FILES, &status);
             intrinsics::icu::CheckIcu("udata_setFileAccess", status);

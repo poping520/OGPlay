@@ -271,6 +271,38 @@ TEST_CASE("Android madvise validates hints and discards anonymous pages regardle
     CHECK(discarded == marker);
 }
 
+TEST_CASE("Android MADV_DONTNEED zeroes host pages and partial ends without touching neighboring guest mappings") {
+    using namespace ogplay::memory;
+    ogplay::base::CapabilityLedger ledger;
+    auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
+    AddressSpace memory;
+    ogplay::runtime::BindAndroidMemorySyscalls(dispatcher, memory);
+    const GuestAddress base{0x10000};
+    const auto page = memory.PageSize();
+    const auto size = 128U * 1024U + 4 * memory.BackingPageSize();
+    const auto rw = PageProtection::read | PageProtection::write;
+    memory.Map({base, page}, rw);
+    memory.Map({base.Add(page), size - 2 * page}, rw);
+    memory.Map({base.Add(size - page), page}, rw);
+    const std::vector marker(static_cast<std::size_t>(size), std::byte{0x5a});
+    memory.Write(base, marker);
+    memory.Protect({base.Add(page), page}, PageProtection::none);
+    ogplay::runtime::A32SyscallFrame frame;
+    frame.number = 220;
+    frame.arguments[0] = base.Add(page).Value();
+    frame.arguments[1] = static_cast<std::uint32_t>(size - 2 * page);
+    frame.arguments[2] = 4;
+    REQUIRE(dispatcher.Dispatch(frame) == 0);
+    CHECK_THROWS_AS(static_cast<void>(memory.Read8(base.Add(page))), MemoryFault);
+    std::vector<std::byte> output(static_cast<std::size_t>(size));
+    memory.ReadMapped(base, output);
+    CHECK(std::equal(output.begin(), output.begin() + static_cast<std::ptrdiff_t>(page), marker.begin()));
+    CHECK(std::all_of(output.begin() + static_cast<std::ptrdiff_t>(page),
+                      output.end() - static_cast<std::ptrdiff_t>(page),
+                      [](const auto byte) { return byte == std::byte{}; }));
+    CHECK(std::equal(output.end() - static_cast<std::ptrdiff_t>(page), output.end(), marker.begin()));
+}
+
 TEST_CASE("Android shared anonymous mmap behaves as API 19 shmem within the process") {
     using namespace ogplay::memory;
     ogplay::base::CapabilityLedger ledger;

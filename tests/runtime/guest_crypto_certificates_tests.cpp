@@ -78,7 +78,7 @@ TEST_CASE("DVM-106 Certificate parses DER PEM and verifies RSA EC through host O
         auto context = std::make_shared<runtime::DexVmAndroidContext>();
         test::BindBootDexArchive(*context);
         const std::array entries{std::pair{std::string("fixture"), std::vector<std::byte>{}}};
-        context->apk_bytes = test::resources::Zip(entries);
+        context->apk_bytes = ogplay::test::OwnedMapping(test::resources::Zip(entries));
         session::AndroidAppProcessRequest request;
         request.manifest = AppManifest("fixture.MainActivity");
         request.system_libraries = libraries;
@@ -501,7 +501,7 @@ TEST_CASE("DVM-108/109 UUID MessageDigest and serialization use BootDex with hos
         auto context = std::make_shared<runtime::DexVmAndroidContext>();
         test::BindBootDexArchive(*context);
         const std::array entries{std::pair{std::string("fixture"), std::vector<std::byte>{}}};
-        context->apk_bytes = test::resources::Zip(entries);
+        context->apk_bytes = ogplay::test::OwnedMapping(test::resources::Zip(entries));
         session::AndroidAppProcessRequest request;
         request.manifest = AppManifest("fixture.MainActivity");
         request.system_libraries = libraries;

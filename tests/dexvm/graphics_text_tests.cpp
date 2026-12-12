@@ -146,8 +146,9 @@ TEST_CASE("ROM Paint compares widths bounds fallback and integer metrics with Sk
 TEST_CASE("ROM Typeface loads APK and VFS fonts with API19 exceptions") {
     AndroidValueVm f;
     const auto font = ogplay::test::ReadTestSystemFont("DroidSerif-BoldItalic.ttf");
-    f.context->apk_bytes = ogplay::test::file_vfs::MakeStoredZip("assets/fixture.ttf", font);
-    f.context->archive = ogplay::loader::ParseApkArchive(f.context->apk_bytes);
+    f.context->apk_bytes =
+        ogplay::test::OwnedMapping(ogplay::test::file_vfs::MakeStoredZip("assets/fixture.ttf", font));
+    f.context->archive = ogplay::loader::ParseApkArchive(f.context->apk_bytes.bytes);
     auto& vfs = *f.context->vfs;
     vfs.PutFile("/fixture.ttf", font, false);
     vfs.PutFile("/bad.ttf", std::array{std::byte{0}}, false);

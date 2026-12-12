@@ -1,3 +1,4 @@
+#include "dexvm/boot_dex.h"
 #include "android_value_fixture.h"
 #include "runtime/integration/dexvm_android/shared.h"
 #include "dexvm/resource_fixture.h"
@@ -999,9 +1000,9 @@ void InstallInflateLayouts(ContainerVm& f, const std::vector<InflateNode>& layou
     Append32(zip, static_cast<std::uint32_t>(central.size()));
     Append32(zip, offset);
     Append16(zip, 0);
-    f.context->apk_bytes = std::move(zip);
-    f.context->archive = ogplay::loader::ParseApkArchive(f.context->apk_bytes);
-    const auto arsc = ogplay::loader::ReadApkEntry(f.context->apk_bytes, f.context->archive, "resources.arsc");
+    f.context->apk_bytes = ogplay::test::OwnedMapping(std::move(zip));
+    f.context->archive = ogplay::loader::ParseApkArchive(f.context->apk_bytes.bytes);
+    const auto arsc = ogplay::loader::ReadApkEntry(f.context->apk_bytes.bytes, f.context->archive, "resources.arsc");
     ogplay::test::ResourceFixture(*f.context) = ogplay::test::ReadResourceFixture(arsc);
 }
 
@@ -1283,8 +1284,8 @@ TEST_CASE("DVM-292 leaf bitmap and scalar colors execute ROM getters on both bac
     for (const auto backend : ogplay::test::InterpreterBackends()) {
         ContainerVm f(backend);
         f.context->ui_density = 2;
-        f.context->apk_bytes = ogplay::test::BitmapDecodeApk();
-        f.context->archive = ogplay::loader::ParseApkArchive(f.context->apk_bytes);
+        f.context->apk_bytes = ogplay::test::OwnedMapping(ogplay::test::BitmapDecodeApk());
+        f.context->archive = ogplay::loader::ParseApkArchive(f.context->apk_bytes.bytes);
         ogplay::test::ResourceFixture(*f.context) = Table();
         ogplay::test::ResourceFixture(*f.context).global_string_pool =
             StringPool({"res/drawable/fixture.png", "res/drawable/leaf.jpg"}, true);
@@ -1437,8 +1438,9 @@ TEST_CASE("DVM-292 leaf bitmap and scalar colors execute ROM getters on both bac
         std::vector<std::byte> jpeg;
         for (auto byte : jpeg_bytes)
             jpeg.push_back(static_cast<std::byte>(byte));
-        f.context->apk_bytes = ogplay::test::file_vfs::MakeStoredZip("res/drawable/leaf.jpg", jpeg);
-        f.context->archive = ogplay::loader::ParseApkArchive(f.context->apk_bytes);
+        f.context->apk_bytes =
+            ogplay::test::OwnedMapping(ogplay::test::file_vfs::MakeStoredZip("res/drawable/leaf.jpg", jpeg));
+        f.context->archive = ogplay::loader::ParseApkArchive(f.context->apk_bytes.bytes);
         ogplay::test::ResourceFixture(*f.context)
             .entries.push_back({.resource_id = 0x7f030010,
                                 .type_name = "drawable",

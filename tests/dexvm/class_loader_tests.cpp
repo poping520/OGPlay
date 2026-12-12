@@ -73,20 +73,20 @@ struct LoaderVm final {
                       const std::array boot_entries{std::pair{std::string("java/lang/boot.txt"), *data}};
                       BootClasspathJar jar;
                       jar.guest_path = "/system/framework/test-resources.jar";
-                      jar.bytes = ogplay::test::resources::Zip(boot_entries);
-                      jar.archive = ogplay::loader::ParseApkArchive(jar.bytes);
+                      jar.bytes = ogplay::test::OwnedMapping(ogplay::test::resources::Zip(boot_entries));
+                      jar.archive = ogplay::loader::ParseApkArchive(jar.bytes.bytes);
                       context->boot_classpath.push_back(std::move(jar));
                   }
               }
-              context->sealed_apk_bytes =
-                  std::make_shared<const std::vector<std::byte>>(ogplay::test::resources::Zip(entries));
-              context->archive = ogplay::loader::ParseApkArchive(*context->sealed_apk_bytes);
-              filesystem.PutFile(context->package_resource_path, *context->sealed_apk_bytes, false);
+              context->sealed_apk_bytes = ogplay::test::OwnedMapping(
+                  std::make_shared<const std::vector<std::byte>>(ogplay::test::resources::Zip(entries)));
+              context->archive = ogplay::loader::ParseApkArchive(context->sealed_apk_bytes.bytes);
+              filesystem.PutFile(context->package_resource_path, context->sealed_apk_bytes.bytes, false);
               return std::make_unique<ogplay::test::container_traversal::AndroidTestRuntime>(
                   context, ledger, logger, AndroidIntrinsicCatalog(context), std::move(dex),
                   InterpreterConfig{.backend = backend}, &filesystem, std::move(libraries),
                   ogplay::gles::AngleBackend{}, ogplay::gles::CompressedTextureFamily::all,
-                  ApplicationSecondaryDexFiles(*context->sealed_apk_bytes, context->archive));
+                  ApplicationSecondaryDexFiles(context->sealed_apk_bytes.bytes, context->archive));
           }()),
           model(runtime->bridge->Model()), linker(runtime->bridge->Linker()), interpreter(runtime->bridge->Vm()) {}
 

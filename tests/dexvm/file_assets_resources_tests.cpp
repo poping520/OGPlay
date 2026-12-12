@@ -142,8 +142,8 @@ TEST_CASE("AssetManager openFd publishes exact logical asset length") {
     FileVm vm;
     const std::vector<std::byte> payload{std::byte{'m'}, std::byte{'u'}, std::byte{'s'}, std::byte{'i'},
                                          std::byte{'c'}};
-    vm.context->apk_bytes = MakeStoredZip("assets/main.obb", payload);
-    vm.context->archive = ogplay::loader::ParseApkArchive(vm.context->apk_bytes);
+    vm.context->apk_bytes = ogplay::test::OwnedMapping(MakeStoredZip("assets/main.obb", payload));
+    vm.context->archive = ogplay::loader::ParseApkArchive(vm.context->apk_bytes.bytes);
     const auto manager = vm.AppAssets();
     const auto descriptor =
         vm.CallOn(manager, "openFd", "(Ljava/lang/String;)Landroid/content/res/AssetFileDescriptor;",
@@ -182,9 +182,9 @@ TEST_CASE("AssetManager opens ROM AssetInputStream for STORED and DEFLATED entri
     const std::array deflate{std::byte{0x4b}, std::byte{0x4c}, std::byte{0x4a}, std::byte{0x06}, std::byte{0}};
     for (const bool compressed : {false, true}) {
         FileVm vm;
-        vm.context->apk_bytes =
+        vm.context->apk_bytes = ogplay::test::OwnedMapping(
             MakeStoredZip("assets/gamecfg.bar", payload,
-                          compressed ? std::span<const std::byte>(deflate) : std::span<const std::byte>());
+                          compressed ? std::span<const std::byte>(deflate) : std::span<const std::byte>()));
         const auto manager = vm.AppAssets();
         CHECK_FALSE(vm.CallStatic("Landroid/content/res/AssetManager;", "getAssetAllocations", "()Ljava/lang/String;")
                         .ref.IsValid());
@@ -230,8 +230,8 @@ TEST_CASE("Resources Context and PackageManager share application assets and iso
         FileVm vm(nullptr, true, {.backend = backend});
         vm.context->package_inventory_known = true;
         const std::vector<std::byte> payload{std::byte{0x41}};
-        vm.context->apk_bytes = MakeStoredZip("assets/gamecfg.bar", payload);
-        vm.context->archive = ogplay::loader::ParseApkArchive(vm.context->apk_bytes);
+        vm.context->apk_bytes = ogplay::test::OwnedMapping(MakeStoredZip("assets/gamecfg.bar", payload));
+        vm.context->archive = ogplay::loader::ParseApkArchive(vm.context->apk_bytes.bytes);
         const auto context = ogplay::test::MakeRomAppContext(vm.interpreter, vm.context);
         const auto context_root = vm.interpreter.ProtectReferences(std::array{context});
         const auto manager = vm.CallOn(context, "getPackageManager", "()Landroid/content/pm/PackageManager;").ref;
@@ -308,8 +308,8 @@ TEST_CASE("Resources getXml exposes compiled APK XML as pull events") {
         FileVm vm(nullptr, true, {.backend = backend});
         constexpr std::uint32_t kResourceId = 0x7f010000U;
         const auto xml = MakeBinaryXmlTextResource();
-        vm.context->apk_bytes = MakeStoredZip("res/xml/settings.xml", xml);
-        vm.context->archive = ogplay::loader::ParseApkArchive(vm.context->apk_bytes);
+        vm.context->apk_bytes = ogplay::test::OwnedMapping(MakeStoredZip("res/xml/settings.xml", xml));
+        vm.context->archive = ogplay::loader::ParseApkArchive(vm.context->apk_bytes.bytes);
         ogplay::test::ResourceFixture(*vm.context)
             .entries.push_back({
                 .resource_id = kResourceId,
@@ -381,8 +381,8 @@ TEST_CASE("Resources openRawResourceFd exposes a stored raw APK window") {
     FileVm vm;
     constexpr std::uint32_t kResourceId = 0x7f040001U;
     const std::vector<std::byte> payload{std::byte{'O'}, std::byte{'g'}, std::byte{'g'}, std::byte{'S'}};
-    vm.context->apk_bytes = MakeStoredZip("res/raw/click.ogg", payload);
-    vm.context->archive = ogplay::loader::ParseApkArchive(vm.context->apk_bytes);
+    vm.context->apk_bytes = ogplay::test::OwnedMapping(MakeStoredZip("res/raw/click.ogg", payload));
+    vm.context->archive = ogplay::loader::ParseApkArchive(vm.context->apk_bytes.bytes);
     ogplay::test::ResourceFixture(*vm.context)
         .entries.push_back({
             .resource_id = kResourceId,
@@ -407,11 +407,12 @@ TEST_CASE("Resources openRawResourceFd exposes a stored raw APK window") {
 TEST_CASE("AssetManager openFd rejects a compressed APK entry") {
     FileVm vm;
     const std::string name = "assets/compressed.bin";
-    vm.context->apk_bytes = MakeStoredZip(name, std::vector<std::byte>{std::byte{'x'}});
-    vm.context->apk_bytes[8] = std::byte{8};
+    auto zip = MakeStoredZip(name, std::vector<std::byte>{std::byte{'x'}});
+    zip[8] = std::byte{8};
     const auto central = 30U + name.size() + 1U;
-    vm.context->apk_bytes[central + 10U] = std::byte{8};
-    vm.context->archive = ogplay::loader::ParseApkArchive(vm.context->apk_bytes);
+    zip[central + 10U] = std::byte{8};
+    vm.context->apk_bytes = ogplay::test::OwnedMapping(std::move(zip));
+    vm.context->archive = ogplay::loader::ParseApkArchive(vm.context->apk_bytes.bytes);
     const auto manager = vm.AppAssets();
     const auto outcome =
         vm.CallOnOutcome(manager, "openFd", "(Ljava/lang/String;)Landroid/content/res/AssetFileDescriptor;",
@@ -474,7 +475,7 @@ TEST_CASE("AssetManager list returns sorted unique direct children") {
          {"assets/root.txt", "assets/fixture-sounds/z.ogg", "assets/fixture-sounds/a.ogg",
           "assets/fixture-sounds/sub/deep.ogg", "assets/fixture-sounds/sub/second.ogg", "res/not-an-asset"})
         entries.emplace_back(name, std::vector<std::byte>{});
-    vm.context->apk_bytes = ogplay::test::resources::Zip(entries);
+    vm.context->apk_bytes = ogplay::test::OwnedMapping(ogplay::test::resources::Zip(entries));
     const auto manager = vm.AppAssets();
     const auto list = [&](const std::string& path) {
         return vm
@@ -550,9 +551,9 @@ TEST_CASE("XML Pull original factory parses BOM APK assets through KXml on both 
         const auto open = [&](std::string_view text) {
             std::vector<std::byte> bytes(text.size());
             std::memcpy(bytes.data(), text.data(), text.size());
-            vm.context->apk_bytes = MakeStoredZip("assets/settings.xml", bytes);
-            vm.context->archive = ogplay::loader::ParseApkArchive(vm.context->apk_bytes);
-            vm.context->sealed_apk_bytes.reset();
+            vm.context->apk_bytes = ogplay::test::OwnedMapping(MakeStoredZip("assets/settings.xml", bytes));
+            vm.context->archive = ogplay::loader::ParseApkArchive(vm.context->apk_bytes.bytes);
+            vm.context->sealed_apk_bytes = ogplay::hal::HostReadMapping{};
             if (!vm.context->package_resource_path.empty()) vm.context->package_resource_path += ".next";
             vm.context->singletons.erase("resources");
             const auto manager = vm.AppAssets();
@@ -676,9 +677,10 @@ TEST_CASE("DVM-375 SAX dispatches APK text XML to a guest handler on both backen
         const auto ctor = vm.linker.FindDirectMethod(input_type, "<init>", "(Ljava/io/InputStream;)V");
         REQUIRE(ctor.has_value());
         const auto parse = [&](const std::string_view document) {
-            vm.context->apk_bytes = MakeStoredZip("assets/settings.xml", std::as_bytes(std::span(document)));
-            vm.context->archive = ogplay::loader::ParseApkArchive(vm.context->apk_bytes);
-            vm.context->sealed_apk_bytes.reset();
+            vm.context->apk_bytes =
+                ogplay::test::OwnedMapping(MakeStoredZip("assets/settings.xml", std::as_bytes(std::span(document))));
+            vm.context->archive = ogplay::loader::ParseApkArchive(vm.context->apk_bytes.bytes);
+            vm.context->sealed_apk_bytes = ogplay::hal::HostReadMapping{};
             if (!vm.context->package_resource_path.empty()) vm.context->package_resource_path += ".next";
             vm.context->singletons.erase("resources");
             const auto assets = vm.AppAssets();

@@ -35,6 +35,9 @@ public:
     virtual void Protect(std::uint64_t offset, std::uint64_t size,
                          MemoryProtection protection) = 0;
     virtual void Decommit(std::uint64_t offset, std::uint64_t size) = 0;
+    // Reset committed read/write anonymous pages to zero without an inaccessible
+    // interval. The host address and read/write access remain unchanged.
+    virtual void ResetToZero(std::uint64_t offset, std::uint64_t size) = 0;
 };
 
 [[nodiscard]] std::unique_ptr<VirtualMemoryReservation> ReserveVirtualMemory(

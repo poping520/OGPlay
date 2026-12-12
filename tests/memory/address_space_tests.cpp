@@ -206,6 +206,81 @@ TEST_CASE("adjacent guest pages remain independent within host backing") {
     CHECK(output == second_marker);
 }
 
+TEST_CASE("anonymous remap clears reused and newly committed host pages without changing neighbors") {
+    using namespace ogplay::memory;
+    AddressSpace memory;
+    const auto page = memory.PageSize();
+    const auto size = 3 * memory.BackingPageSize();
+    const GuestAddress base{0x10000};
+    const auto rw = PageProtection::read | PageProtection::write;
+    const GuestRange middle{base.Add(page), size - 2 * page};
+    memory.Map({base, size}, rw);
+    const std::vector marker(static_cast<std::size_t>(size), std::byte{0x5a});
+    memory.Write(base, marker);
+    memory.Protect({base, page}, PageProtection::none);
+    memory.Protect({base.Add(size - page), page}, PageProtection::read | PageProtection::execute);
+
+    memory.Unmap(middle);
+    std::vector<std::byte> output(static_cast<std::size_t>(middle.Size()));
+    CHECK_THROWS_AS(memory.ReadMapped(middle.Start(), output), MemoryFault);
+    CHECK_THROWS_AS(static_cast<void>(memory.ResolveNativeRange(middle, AccessType::read)), MemoryFault);
+    CHECK((*memory.DirectPageTable())[middle.Start().Value() >> kGuestPageBits] == nullptr);
+    CHECK((*memory.DirectReadPageTable())[middle.Start().Value() >> kGuestPageBits] == nullptr);
+    memory.Map(middle, rw);
+    memory.Read(middle.Start(), output);
+    CHECK(std::all_of(output.begin(), output.end(), [](const auto byte) { return byte == std::byte{}; }));
+    for (const auto neighbor : {base, base.Add(size - page)}) {
+        output.resize(static_cast<std::size_t>(page));
+        memory.ReadMapped(neighbor, output);
+        CHECK(std::all_of(output.begin(), output.end(), [](const auto byte) { return byte == std::byte{0x5a}; }));
+        CHECK_THROWS_AS(memory.Write8(neighbor, 1), MemoryFault);
+    }
+}
+
+TEST_CASE("anonymous discard clears full host pages and partial ends while preserving neighbors and direct tables") {
+    using namespace ogplay::memory;
+    AddressSpace memory;
+    const auto page = memory.PageSize();
+    std::uint64_t size = 0;
+    SUBCASE("small discard uses byte clearing") {
+        size = 3 * memory.BackingPageSize();
+    }
+    SUBCASE("large discard resets full host pages") {
+        size = 128U * 1024U + 4 * memory.BackingPageSize();
+    }
+    const GuestAddress base{0x10000};
+    const auto rw = PageProtection::read | PageProtection::write;
+    memory.Map({base, size}, rw);
+    const std::vector marker(static_cast<std::size_t>(size), std::byte{0x5a});
+    memory.Write(base, marker);
+    const GuestRange discard{base.Add(page), size - 2 * page};
+    memory.Protect({base, page}, PageProtection::none);
+    const auto direct_index = base.Add(memory.BackingPageSize()).Value() >> kGuestPageBits;
+    auto* const direct = (*memory.DirectPageTable())[direct_index];
+    auto* const direct_read = (*memory.DirectReadPageTable())[direct_index];
+    REQUIRE(direct != nullptr);
+    const auto generation = memory.TrySnapshot()->generation;
+    const auto protections = memory.TrySnapshot()->pages_by_protection;
+
+    memory.DiscardAnonymous(discard);
+    CHECK(memory.TrySnapshot()->generation == generation);
+    CHECK(memory.TrySnapshot()->pages_by_protection == protections);
+    CHECK((*memory.DirectPageTable())[direct_index] == direct);
+    CHECK((*memory.DirectReadPageTable())[direct_index] == direct_read);
+    CHECK_THROWS_AS(static_cast<void>(memory.Read8(base)), MemoryFault);
+    std::vector<std::byte> output(static_cast<std::size_t>(size));
+    memory.ReadMapped(base, output);
+    CHECK(std::equal(output.begin(), output.begin() + static_cast<std::ptrdiff_t>(page), marker.begin()));
+    CHECK(std::all_of(output.begin() + static_cast<std::ptrdiff_t>(page),
+                      output.end() - static_cast<std::ptrdiff_t>(page),
+                      [](const auto byte) { return byte == std::byte{}; }));
+    CHECK(std::equal(output.end() - static_cast<std::ptrdiff_t>(page), output.end(), marker.begin()));
+    // A cached direct address remains usable after the host pages are replaced.
+    CHECK(*direct == 0);
+    *direct = 0x7b;
+    CHECK(memory.Read8(base.Add(memory.BackingPageSize())) == 0x7b);
+}
+
 TEST_CASE("guest mappings support copy protect fault and zeroed remap") {
     ogplay::memory::AddressSpace memory;
     const auto page = memory.PageSize();

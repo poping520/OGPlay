@@ -435,7 +435,7 @@ Decl Declare_dalvik_system_DexFile_Natives(const Context& context) {
             auto& vm = call.vm;
             const auto source = vm.StringUtf8(dx::IntrinsicCall(call).NonNullRef(0, "sourceName"));
             const auto output = call.arguments[1].ref;
-            const bool sealed = (context->sealed_apk_bytes && source == context->package_resource_path) ||
+            const bool sealed = (context->sealed_apk_bytes.owner && source == context->package_resource_path) ||
                                 (!context->standalone_dex_path.empty() && source == context->standalone_dex_path);
             if (sealed && !output.IsValid())
                 return dx::VmValue::Int(static_cast<std::int32_t>(vm.Linker().ApplicationUnit().value().value));
@@ -488,7 +488,7 @@ Decl Declare_dalvik_system_DexFile_Natives(const Context& context) {
             if (!loader) throw dx::VmJavaThrow{"Ljava/lang/IllegalArgumentException;", "unknown class loader"};
             // The APK occupies the system path for resource queries. Its main
             // classes are defined by LoadedApk's separate application loader.
-            if (context->sealed_apk_bytes && unit == vm.Linker().ApplicationUnit() &&
+            if (context->sealed_apk_bytes.owner && unit == vm.Linker().ApplicationUnit() &&
                 *loader != dx::kApplicationLoader && object.IsValid() && object == vm.ClassLoaders().SystemLoader())
                 return dx::VmValue::Ref(dx::VmObjectRef{});
             const auto type = vm.Linker().DefineDexClass(unit, *loader, "L" + name + ";");

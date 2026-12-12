@@ -1,4 +1,6 @@
 #pragma once
+
+#include "ogplay/hal/fs.h"
 #include "ogplay/runtime/integration/surface_stream.h"
 #include "ogplay/gles/external_texture.h"
 #include "ogplay/runtime/common/guest_memory_facts.h"
@@ -134,7 +136,7 @@ struct AndroidInputDevice final {
 // Fixed ROM classpath for the process.
 struct BootClasspathJar final {
     std::string guest_path;
-    std::vector<std::byte> bytes;
+    hal::HostReadMapping bytes;
     loader::ApkArchive archive;
 };
 
@@ -150,7 +152,7 @@ inline constexpr std::string_view kBootClasspathDirectory = "/system/framework/"
 AssembleAndroidContext(std::vector<BootClasspathJar> boot_classpath);
 
 // classes.dex, classes2.dex, ... of every boot jar, in classpath order.
-[[nodiscard]] std::vector<std::vector<std::uint8_t>> BootClasspathDexFiles(std::span<const BootClasspathJar> jars);
+[[nodiscard]] std::vector<dexvm::DexFileBytes> BootClasspathDexFiles(std::span<const BootClasspathJar> jars);
 
 // Sealed APK only: classes2.dex onward, stopping at the first missing entry.
 [[nodiscard]] std::vector<std::vector<std::uint8_t>> ApplicationSecondaryDexFiles(std::span<const std::byte> bytes,
@@ -323,11 +325,12 @@ struct DexVmAndroidContext final {
     std::shared_ptr<ResourceNativeState> resource_natives;
     std::weak_ptr<ResourceAssetManager> application_resource_manager;
     std::filesystem::path framework_resource_apk;
-    std::shared_ptr<const std::vector<std::byte>> sealed_apk_bytes;
-    std::vector<std::byte> apk_bytes;
+    hal::HostReadMapping sealed_apk_bytes;
+    hal::HostReadMapping apk_bytes;
+    std::filesystem::path icu_common_data;
 
     [[nodiscard]] std::span<const std::byte> ApkBytes() const {
-        return sealed_apk_bytes ? std::span<const std::byte>(*sealed_apk_bytes) : std::span<const std::byte>(apk_bytes);
+        return sealed_apk_bytes.owner ? sealed_apk_bytes.bytes : apk_bytes.bytes;
     }
 
     loader::ApkArchive archive;

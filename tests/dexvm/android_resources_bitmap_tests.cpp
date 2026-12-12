@@ -214,8 +214,8 @@ TEST_CASE("DVM-244 bitmap resource decoding shares ARSC selection pixels and den
     for (const auto backend : ogplay::test::InterpreterBackends()) {
         AndroidValueVm f(backend);
         f.context->ui_density = 2;
-        f.context->apk_bytes = ogplay::test::BitmapDecodeApk();
-        f.context->archive = ogplay::loader::ParseApkArchive(f.context->apk_bytes);
+        f.context->apk_bytes = ogplay::test::OwnedMapping(ogplay::test::BitmapDecodeApk());
+        f.context->archive = ogplay::loader::ParseApkArchive(f.context->apk_bytes.bytes);
         ogplay::test::ResourceFixture(*f.context).entries = {{.resource_id = 0x7f020001,
                                                               .type_name = "drawable",
                                                               .entry_name = "fixture",

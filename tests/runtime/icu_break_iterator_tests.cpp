@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "native_library_fixture.h"
+#include "../dexvm/file_vfs_fixture.h"
 #include "../dexvm/boot_dex.h"
 #include "../dexvm/container_traversal_fixture.h"
 #include "runtime/dexvm/intrinsics/icu/runtime.h"
@@ -228,24 +229,33 @@ TEST_CASE("ICU51 host BreakIterator ROM finalization VM teardown and null locale
         teardown = vm.ICU().Get<IcuRuntime::Resource>(f.Token(remaining));
         CHECK(vm.ICU().Size(IcuRuntime::Kind::break_iterator) == 1);
         CHECK_FALSE(teardown.expired());
-        // Each VM must supply its own VFS bytes, even after process-wide init.
+        // Each VM must verify its payload bytes, even after process-wide init.
         IcuRuntime other;
         const auto provider = runtime::AndroidCoreIntrinsicServices(f.context).icu_common_data;
         CHECK_THROWS_AS(other.Initialize({}), VmJavaThrow);
-        CHECK_THROWS_AS(other.Initialize([] { return std::vector<std::byte>{}; }), VmJavaThrow);
+        CHECK_THROWS_AS(other.Initialize([] { return IcuCommonData{}; }), VmJavaThrow);
         CHECK_THROWS_AS(other.Initialize([&] {
-            auto data = provider();
-            data.back() ^= std::byte{1};
-            return data;
+            auto mapped = provider();
+            auto data = std::make_shared<std::vector<std::byte>>(mapped.bytes.begin(), mapped.bytes.end());
+            data->back() ^= std::byte{1};
+            return IcuCommonData{data, *data};
         }),
                         VmJavaThrow);
-        runtime::VirtualFileSystem invalid_vfs;
         auto invalid_context = std::make_shared<runtime::DexVmAndroidContext>();
         const auto invalid_provider = runtime::AndroidCoreIntrinsicServices(invalid_context).icu_common_data;
         CHECK_THROWS_AS(invalid_provider(), VmJavaThrow);
-        invalid_context->vfs = &invalid_vfs;
+        test::file_vfs::TemporaryRoot data_root("invalid-icu-data");
+        invalid_context->icu_common_data = data_root.path / "missing.dat";
         CHECK_THROWS_AS(invalid_provider(), VmJavaThrow);
-        invalid_vfs.PutFile("/system/usr/icu/icudt51l.dat", std::array{std::byte{}}, false);
+        invalid_context->icu_common_data = data_root.path / "empty.dat";
+        {
+            std::ofstream output(invalid_context->icu_common_data, std::ios::binary);
+        }
+        CHECK_THROWS_AS(invalid_provider(), VmJavaThrow);
+        {
+            std::ofstream output(invalid_context->icu_common_data, std::ios::binary);
+            output.put('x');
+        }
         CHECK_THROWS_AS(invalid_provider(), VmJavaThrow);
         CHECK(vm.ICU().Size(IcuRuntime::Kind::break_iterator) == 1);
         CHECK(f.ledger.Unimplemented().empty());

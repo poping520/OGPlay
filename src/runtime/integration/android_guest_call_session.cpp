@@ -3055,10 +3055,12 @@ private:
         const auto align_up = [](const std::uint64_t value) {
             return (value + kLoadAlignment - 1U) & ~(kLoadAlignment - 1U);
         };
-        const auto snapshot = address_space_.CaptureSnapshot();
+        // Even one range per guest page must fit; the default metadata limit
+        // must not make dynamic loading fail for fragmented address spaces.
+        const auto mappings = address_space_.DescribeMappings(memory::kGuestPageCount);
         auto occupied = address_space_.ReservedWindows();
-        occupied.reserve(snapshot.mappings.size() + sources.size() * 2U);
-        for (const auto& mapping : snapshot.mappings) {
+        occupied.reserve(occupied.size() + mappings.size() + sources.size() * 2U);
+        for (const auto& mapping : mappings) {
             occupied.push_back(mapping.range);
         }
         std::vector<loader::Elf32ModuleInput> result;

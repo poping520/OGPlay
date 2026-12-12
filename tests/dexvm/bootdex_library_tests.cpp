@@ -1,5 +1,6 @@
 #include <bit>
 #include "boot_dex.h"
+#include "file_vfs_fixture.h"
 #include "ogplay/session/device_preset.h"
 #include <doctest/doctest.h>
 
@@ -342,4 +343,67 @@ TEST_CASE("DVM-104 formatters events tokenizer and key parameters use guest stat
             CHECK(f.model.ReadByteRegion(copied.value.ref, 0, 3) == f.model.ReadByteRegion(keybytes, 0, 3));
         }
     }
+}
+
+TEST_CASE("BootDex STORED units retain and borrow the read-only jar mapping") {
+    auto jars = ReadBootClasspath(std::filesystem::path(OGPLAY_SOURCE_DIR) / "data/android/19/framework");
+    for (auto& jar : jars)
+        jar.archive = ogplay::loader::ParseApkArchive(jar.bytes.bytes);
+    auto files = BootClasspathDexFiles(jars);
+    REQUIRE_FALSE(files.empty());
+    DexClassLinker linker;
+    const auto& mapping = jars.front().bytes;
+    const auto begin = reinterpret_cast<std::uintptr_t>(mapping.bytes.data());
+    const auto end = begin + mapping.bytes.size();
+    std::weak_ptr<const void> lifetime = mapping.owner;
+    std::vector<DexUnitId> units;
+    for (auto& file : files) {
+        REQUIRE(file.owner == mapping.owner);
+        CHECK(file.owned.empty());
+        const auto bytes = file.Bytes();
+        const auto address = reinterpret_cast<std::uintptr_t>(bytes.data());
+        CHECK(address >= begin);
+        CHECK(address + bytes.size() <= end);
+        CHECK(address % 4U == 0);
+        const auto id = linker.RegisterBootDex(std::move(file));
+        CHECK(linker.DexBytes(id).data() == bytes.data());
+        CHECK(linker.DexBytes(id).size() == bytes.size());
+        units.push_back(id);
+    }
+    files.clear();
+    jars.clear();
+    CHECK_FALSE(lifetime.expired());
+    for (const auto unit : units)
+        CHECK(linker.DexBytes(unit).front() == 'd');
+}
+
+TEST_CASE("BootDex deflate units keep owned storage for old payloads") {
+    const auto input = ogplay::test::ReadBootDex().front();
+    const auto bytes = std::as_bytes(input.Bytes());
+    // Raw Deflate stored blocks exercise the legacy compression-method path.
+    std::vector<std::byte> deflated;
+    for (std::size_t offset = 0; offset < bytes.size();) {
+        const auto count = static_cast<std::uint16_t>(std::min<std::size_t>(65535, bytes.size() - offset));
+        deflated.push_back(std::byte(offset + count == bytes.size() ? 1 : 0));
+        ogplay::test::file_vfs::Append16(deflated, count);
+        ogplay::test::file_vfs::Append16(deflated, static_cast<std::uint16_t>(~count));
+        deflated.insert(deflated.end(), bytes.begin() + static_cast<std::ptrdiff_t>(offset),
+                        bytes.begin() + static_cast<std::ptrdiff_t>(offset + count));
+        offset += count;
+    }
+    BootClasspathJar jar;
+    jar.guest_path = "/system/framework/bootdex.jar";
+    jar.bytes = ogplay::test::OwnedMapping(ogplay::test::file_vfs::MakeStoredZip("classes.dex", bytes, deflated));
+    jar.archive = ogplay::loader::ParseApkArchive(jar.bytes.bytes);
+    auto files = BootClasspathDexFiles(std::span(&jar, 1));
+    REQUIRE(files.size() == 1);
+    CHECK_FALSE(files.front().owner);
+    CHECK(std::ranges::equal(files.front().Bytes(), input.Bytes()));
+    DexClassLinker linker;
+    const auto expected = files.front().Bytes().data();
+    const auto unit = linker.RegisterBootDex(std::move(files.front()));
+    files.clear();
+    jar = {};
+    CHECK(linker.DexBytes(unit).data() == expected);
+    CHECK(std::ranges::equal(linker.DexBytes(unit), input.Bytes()));
 }

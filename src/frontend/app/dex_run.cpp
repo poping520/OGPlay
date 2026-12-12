@@ -212,6 +212,7 @@ int RunDex(const DexRunOptions& options, const DexConsole& console) {
     const auto context = runtime::AssembleAndroidContext(runtime::ReadBootClasspath(payload_root / "framework"));
     context->system_font_source = std::move(system_font_source);
     context->framework_resource_apk = payload_root / "framework/framework-res.apk";
+    context->icu_common_data = payload_root / "icu/icudt51l.dat";
     context->standalone_dex_path = "/data/local/ogplay-main.dex";
     context->device_state.build_identity =
         session::LoadDevicePreset(BundledDataPaths().root / "devices", session::kDefaultDevicePresetId).build;

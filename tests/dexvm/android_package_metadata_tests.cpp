@@ -1416,9 +1416,10 @@ TEST_CASE("PackageManager GET_SIGNATURES caches DER and failures, and returns fr
                                {VmValue::Ref(package), VmValue::Int(flags)});
         };
         // Avoid the resource fixture remounting its staging bytes on each call.
-        context.apk_bytes.clear();
+        context.apk_bytes = {};
         const auto load = [&](auto bytes) {
-            context.sealed_apk_bytes = std::make_shared<const std::vector<std::byte>>(bytes.begin(), bytes.end());
+            context.sealed_apk_bytes =
+                ogplay::test::OwnedMapping(std::make_shared<const std::vector<std::byte>>(bytes.begin(), bytes.end()));
             context.archive = ogplay::loader::ParseApkArchive(context.ApkBytes());
         };
         const auto first_is_signed = backend == InterpreterBackend::switch_dispatch;

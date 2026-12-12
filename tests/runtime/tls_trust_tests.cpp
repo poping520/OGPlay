@@ -237,7 +237,7 @@ struct TlsApp final {
             libraries.push_back({name, contents.back()});
         }
         const std::array entries{std::pair{std::string("fixture"), std::vector<std::byte>{}}};
-        context->apk_bytes = ogplay::test::resources::Zip(entries);
+        context->apk_bytes = ogplay::test::OwnedMapping(ogplay::test::resources::Zip(entries));
         AndroidAppProcessRequest request;
         request.manifest = AppManifest();
         request.system_libraries = libraries;

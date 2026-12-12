@@ -372,17 +372,16 @@ public:
                     context->package_name = manifest.package;
                     context->secure_settings.insert_or_assign("android_id", android_id);
                     context->package_resource_path = "/data/app/" + manifest.package + "-1.apk";
-                    if (!context->apk_bytes.empty()) {
-                        const auto bytes =
-                            std::make_shared<const std::vector<std::byte>>(std::move(context->apk_bytes));
+                    if (!context->apk_bytes.bytes.empty()) {
+                        const auto bytes = std::exchange(context->apk_bytes, {});
                         context->sealed_apk_bytes = bytes;
                         request.filesystem->PutReadOnlyFile(
-                            context->package_resource_path, bytes->size(),
+                            context->package_resource_path, bytes.bytes.size(),
                             [bytes](std::uint64_t offset, std::span<std::byte> destination) {
-                                if (offset >= bytes->size()) return std::size_t{};
+                                if (offset >= bytes.bytes.size()) return std::size_t{};
                                 const auto start = static_cast<std::size_t>(offset);
-                                const auto count = std::min(destination.size(), bytes->size() - start);
-                                std::copy_n(bytes->data() + start, count, destination.begin());
+                                const auto count = std::min(destination.size(), bytes.bytes.size() - start);
+                                std::copy_n(bytes.bytes.data() + start, count, destination.begin());
                                 return count;
                             });
                     }

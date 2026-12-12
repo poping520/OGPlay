@@ -175,8 +175,8 @@
   },
   "boot_classpath": {
     "path": "framework/bootdex.jar",
-    "size": 8133616,
-    "sha256": "9b2698a4c1d7dcf8525ecf5c747e0ea74dcce23d1d635c600d144716ed83df60",
+    "size": 18166029,
+    "sha256": "028eb157aa600b2374ccad0a8b1d3707054036f760c6bba0fd5f6703921c67c5",
     "dex": [
       {
         "entry": "classes.dex",

@@ -1,3 +1,4 @@
+#include "dexvm/boot_dex.h"
 #include "dexvm/resource_fixture.h"
 #include "container_traversal_fixture.h"
 #include "../fixtures/bitmap_decode_data.h"
@@ -145,8 +146,9 @@ std::vector<std::byte> AttributeXml(const std::vector<std::vector<XmlValue>>& ta
 }
 
 VmObjectRef OpenAttributeXml(ContainerVm& f, VmObjectRef owner, const std::vector<std::byte>& xml) {
-    f.context->apk_bytes = ogplay::test::file_vfs::MakeStoredZip("res/layout/attributes.xml", xml);
-    f.context->archive = ogplay::loader::ParseApkArchive(f.context->apk_bytes);
+    f.context->apk_bytes =
+        ogplay::test::OwnedMapping(ogplay::test::file_vfs::MakeStoredZip("res/layout/attributes.xml", xml));
+    f.context->archive = ogplay::loader::ParseApkArchive(f.context->apk_bytes.bytes);
     const auto assets = f.On(owner, "getAssets", "()Landroid/content/res/AssetManager;").ref;
     const auto parser =
         f.On(assets, "openXmlResourceParser", "(Ljava/lang/String;)Landroid/content/res/XmlResourceParser;",

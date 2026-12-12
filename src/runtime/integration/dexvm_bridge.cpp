@@ -1724,7 +1724,7 @@ DexVmGuestBridge::DexVmGuestBridge(AndroidGuestCallSession& session, std::vector
                                    const std::span<const dexvm::IntrinsicClassDecl> platform_catalog,
                                    const std::shared_ptr<DexVmAndroidContext>& android_context,
                                    base::CapabilityLedger& ledger, base::Logger* logger, const DexVmBridgeConfig config,
-                                   std::vector<std::vector<std::uint8_t>> boot_dex_files,
+                                   std::vector<dexvm::DexFileBytes> boot_dex_files,
                                    std::vector<std::vector<std::uint8_t>> secondary_dex_bytes)
     : impl_(std::make_unique<Impl>()) {
     impl_->session = &session;
@@ -2328,7 +2328,7 @@ DexVmGuestBridge::DexVmGuestBridge(AndroidGuestCallSession& session, std::vector
             return declaration.descriptor == "Landroid/os/MessageQueue;";
         })) {
         auto& vm = *impl_->vm;
-        if (android_context->sealed_apk_bytes) {
+        if (android_context->sealed_apk_bytes.owner) {
             vm.ClassLoaders().SetApplicationLoaderFactory([&vm, path = android_context->package_resource_path] {
                 auto& linker = vm.Linker();
                 const auto type = linker.ResolveDescriptor("Landroid/app/ApplicationLoaders;");
@@ -2354,7 +2354,7 @@ DexVmGuestBridge::DexVmGuestBridge(AndroidGuestCallSession& session, std::vector
         session.Process().SetSignalObserver([&vm] { vm.NotifyNativeSignal(); });
         try {
             PrepareAndroidMainLooper(*impl_->vm, android_context);
-            if (android_context->sealed_apk_bytes || !android_context->standalone_dex_path.empty()) {
+            if (android_context->sealed_apk_bytes.owner || !android_context->standalone_dex_path.empty()) {
                 const auto loader = vm.ClassLoaders().ApplicationLoader();
                 const auto thread = vm.Threads().CurrentThreadObject();
                 static_cast<void>(android_intrinsics::CallAndroidMethod(

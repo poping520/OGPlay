@@ -47,7 +47,7 @@ std::vector<std::uint8_t> ReadBootDexFromSource(std::string_view source) {
     const auto found = std::ranges::find(sources, source, &std::pair<std::string, std::string>::first);
     if (found == sources.end()) throw std::invalid_argument("unknown boot DEX source: " + std::string(source));
     const auto& jar = BootClasspathJars().front();
-    const auto dex = loader::ReadApkEntry(jar.bytes, jar.archive, found->second);
+    const auto dex = loader::ReadApkEntry(jar.bytes.bytes, jar.archive, found->second);
     std::vector<std::uint8_t> result(dex.size());
     std::memcpy(result.data(), dex.data(), dex.size());
     return result;
@@ -71,7 +71,7 @@ runtime::dexvm::VmObjectRef MakeRomAppContext(runtime::dexvm::Interpreter& vm,
     if (context->application_base_context.IsValid()) return context->application_base_context;
     if (context->ApkBytes().empty()) {
         const std::array entries{std::pair{std::string("fixture"), std::vector<std::byte>{}}};
-        context->apk_bytes = resources::Zip(entries);
+        context->apk_bytes = ogplay::test::OwnedMapping(resources::Zip(entries));
     }
     MountResourceFixture(*context, vm);
     if (context->vfs) {
@@ -258,13 +258,14 @@ ResourceFixtureTable& ResourceFixture(runtime::DexVmAndroidContext& context) {
 }
 
 void MountResourceFixture(runtime::DexVmAndroidContext& context, runtime::dexvm::Interpreter& vm) {
-    if (!context.vfs || (context.apk_bytes.empty() && ogplay::test::ResourceFixture(context).entries.empty())) return;
+    if (!context.vfs || (context.apk_bytes.bytes.empty() && ogplay::test::ResourceFixture(context).entries.empty()))
+        return;
     namespace res = runtime::resources;
     std::vector<std::pair<std::string, std::vector<std::byte>>> entries;
     loader::ApkArchive archive;
-    if (!context.apk_bytes.empty()) {
+    if (!context.apk_bytes.bytes.empty()) {
         try {
-            archive = loader::ParseApkArchive(context.apk_bytes);
+            archive = loader::ParseApkArchive(context.apk_bytes.bytes);
         } catch (const std::runtime_error&) {
             return;
         }
@@ -272,7 +273,7 @@ void MountResourceFixture(runtime::DexVmAndroidContext& context, runtime::dexvm:
     if (!ogplay::test::ResourceFixture(context).entries.empty()) {
         for (const auto& entry : archive.entries)
             if (entry.name != "resources.arsc")
-                entries.emplace_back(entry.name, loader::ReadApkEntry(context.apk_bytes, archive, entry.name));
+                entries.emplace_back(entry.name, loader::ReadApkEntry(context.apk_bytes.bytes, archive, entry.name));
         std::vector<std::u16string> types, strings;
         std::vector<resources::Entry> rows;
         if (!ogplay::test::ResourceFixture(context).global_string_pool.empty()) {
@@ -340,16 +341,16 @@ void MountResourceFixture(runtime::DexVmAndroidContext& context, runtime::dexvm:
                             : ogplay::test::ResourceFixture(context).package_name;
             if (name.empty()) name = "fixture";
             entries.emplace_back("resources.arsc", resources::ResourceTable(rows, package, name, strings, types));
-            context.apk_bytes = resources::Zip(entries);
+            context.apk_bytes = ogplay::test::OwnedMapping(resources::Zip(entries));
         }
     }
-    if (context.apk_bytes.empty()) return;
-    if (context.sealed_apk_bytes && *context.sealed_apk_bytes == context.apk_bytes) return;
-    if (context.sealed_apk_bytes) context.package_resource_path += ".fixture";
+    if (context.apk_bytes.bytes.empty()) return;
+    if (context.sealed_apk_bytes.owner && std::ranges::equal(context.sealed_apk_bytes.bytes, context.apk_bytes.bytes))
+        return;
+    if (context.sealed_apk_bytes.owner) context.package_resource_path += ".fixture";
     if (context.package_resource_path.empty()) context.package_resource_path = "/data/app/fixture-1.apk";
-    const auto bytes = std::make_shared<const std::vector<std::byte>>(context.apk_bytes);
-    context.sealed_apk_bytes = bytes;
-    context.vfs->PutFile(context.package_resource_path, *bytes, false);
+    context.sealed_apk_bytes = context.apk_bytes;
+    context.vfs->PutFile(context.package_resource_path, context.sealed_apk_bytes.bytes, false);
     if (const auto found = context.singletons.find("resources"); found != context.singletons.end()) {
         const auto resourceClass = vm.Model().ObjectClass(found->second);
         const auto field =
@@ -398,13 +399,8 @@ runtime::dexvm::CoreIntrinsicServices CoreBootFixtureServices(runtime::dexvm::Co
     };
     services.icu_common_data = [] {
         const auto path = std::filesystem::path(OGPLAY_SOURCE_DIR) / "data/android/19/icu/icudt51l.dat";
-        std::ifstream stream(path, std::ios::binary | std::ios::ate);
-        if (!stream) throw std::runtime_error("pinned ICU fixture data is missing");
-        std::vector<std::byte> bytes(static_cast<std::size_t>(stream.tellg()));
-        stream.seekg(0);
-        if (!stream.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size())))
-            throw std::runtime_error("pinned ICU fixture data read failed");
-        return bytes;
+        auto mapping = hal::OpenHostReadFile(path)->Map();
+        return runtime::dexvm::IcuCommonData{std::move(mapping.owner), mapping.bytes};
     };
     return services;
 }

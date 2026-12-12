@@ -233,8 +233,16 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
         static_cast<void>(std::fwrite(text.data(), sizeof(char), text.size(), stream));
         static_cast<void>(std::fflush(stream));
     };
-    // Moved into the Android context below, which then owns the only APK copy.
-    auto apk_bytes = ReadBytes(options.apk_path);
+    // Moved into the Android context below; all readers share this read-only mapping.
+    auto apk_mapping = [&] {
+        try {
+            return hal::OpenHostReadFile(options.apk_path)->Map();
+        } catch (const std::exception& error) {
+            throw std::runtime_error("cannot map APK " + PathUtf8(options.apk_path) + ": " + error.what());
+        }
+    }();
+    const auto apk_bytes = apk_mapping.bytes;
+    if (apk_bytes.empty()) throw std::runtime_error("APK is empty: " + PathUtf8(options.apk_path));
     const auto archive = loader::ParseApkArchive(apk_bytes);
     const auto manifest = loader::ReadAndroidManifest(apk_bytes, archive);
     if (manifest.launcher_activity) {
@@ -513,7 +521,8 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
             dex_context->sensor_source =
                 MakeGuestSensorSource(motion_sensors, dex_context, sensor_clock, dexvm_ledger, logger);
             dex_context->framework_resource_apk = payload_root / "framework/framework-res.apk";
-            dex_context->apk_bytes = std::move(apk_bytes);
+            dex_context->apk_bytes = std::move(apk_mapping);
+            dex_context->icu_common_data = payload_root / "icu/icudt51l.dat";
             dex_context->archive = archive;
             dex_context->package_name = manifest.package;
             dex_context->surface_width = surface_width;
@@ -591,7 +600,7 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
         };
 
         LifecycleDriver driver;
-        const auto dex_entry = loader::ReadApkEntry(dex_context->apk_bytes, archive, "classes.dex");
+        const auto dex_entry = loader::ReadApkEntry(dex_context->ApkBytes(), archive, "classes.dex");
         std::vector<std::uint8_t> dex_bytes(dex_entry.size());
         std::memcpy(dex_bytes.data(), dex_entry.data(), dex_entry.size());
         runtime::DexVmBridgeConfig bridge_config;
@@ -621,7 +630,7 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
         app_request.system_libraries = system_sources;
         app_request.boot_dex_files = runtime::BootClasspathDexFiles(dex_context->boot_classpath);
         app_request.dex_bytes = std::move(dex_bytes);
-        app_request.secondary_dex_bytes = runtime::ApplicationSecondaryDexFiles(dex_context->apk_bytes, archive);
+        app_request.secondary_dex_bytes = runtime::ApplicationSecondaryDexFiles(dex_context->ApkBytes(), archive);
         logger.Write(base::LogLevel::info, "frontend.run_apk", "Application DEX group loaded", {},
                      {{"dex_count", static_cast<std::uint64_t>(1U + app_request.secondary_dex_bytes.size())}},
                      kUnrestrictedLog);

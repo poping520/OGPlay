@@ -155,6 +155,9 @@
   将越界坐标夹紧到 guest 尺寸。
 - `hal::CreateSdlWindowInput`：SDL3 实现工厂；关闭 SDL 的构建会明确失败。
 - `hal::VirtualMemoryReservation`：页对齐的宿主预留、提交、权限和释放接口。
+  `ResetToZero(offset,size)` 要求范围为已提交的 RW 私有匿名宿主页，保持宿主地址和可读写访问，
+  不经过不可访问的中间状态；返回后读回零。macOS 用 MAP_FIXED 匿名覆盖，Linux/Android 用
+  MADV_DONTNEED，Windows 用 memset 保证清零，不承诺释放物理页。参数不合法或 OS 操作失败抛出。
 - `hal::ReserveVirtualMemory`：按目标平台选择 VirtualAlloc 或 mmap 后端。
 - `hal::HostThread` / `StartHostThread`：真实宿主线程启动、标识与显式 join 边界。
 - `hal::DiagnosticTrigger`：封装当前用户命名 event 或 POSIX signal/self-pipe 的阻塞

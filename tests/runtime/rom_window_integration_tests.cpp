@@ -1,3 +1,4 @@
+#include "dexvm/boot_dex.h"
 #include "native_library_fixture.h"
 #include "frontend/game/run_game_vfs.h"
 #include "runtime/integration/dexvm_android/rom_window.h"
@@ -38,6 +39,7 @@ struct RomWindowApp {
         context = AssembleAndroidContext(ReadBootClasspath(android / "framework"));
         context->host_webview_enabled = host_webview;
         context->framework_resource_apk = android / "framework/framework-res.apk";
+        context->icu_common_data = android / "icu/icudt51l.dat";
         context->system_font_source = frontend::MountApi19SystemPayload(filesystem, android);
         if (video::FfmpegAvailable())
             context->video_source_player_factory = video::MakeFfmpegVideoSourcePlayerFactory();
@@ -46,10 +48,10 @@ struct RomWindowApp {
         REQUIRE(apk);
         const std::vector<char> bytes{std::istreambuf_iterator<char>(apk), {}};
         const auto data = std::as_bytes(std::span{bytes});
-        context->apk_bytes.assign(data.begin(), data.end());
-        context->archive = loader::ParseApkArchive(context->apk_bytes);
+        context->apk_bytes = ogplay::test::OwnedMapping(std::vector<std::byte>(data.begin(), data.end()));
+        context->archive = loader::ParseApkArchive(context->apk_bytes.bytes);
         auto manifest = loader::ParseAndroidBinaryManifest(
-            loader::ReadApkEntry(context->apk_bytes, context->archive, "AndroidManifest.xml"));
+            loader::ReadApkEntry(context->apk_bytes.bytes, context->archive, "AndroidManifest.xml"));
         const auto name = manifest.package + "." + std::string(activity);
         const auto launch_filters = manifest.activity_components.front().intent_filters;
         for (auto& component : manifest.activity_components) {
@@ -60,7 +62,7 @@ struct RomWindowApp {
             }
         }
         manifest.launcher_activity = name;
-        const auto dex = loader::ReadApkEntry(context->apk_bytes, context->archive, "classes.dex");
+        const auto dex = loader::ReadApkEntry(context->apk_bytes.bytes, context->archive, "classes.dex");
         std::vector<std::vector<std::byte>> module_bytes;
         std::vector<BionicModuleSource> modules;
         for (const auto soname : SelectBionicProfile(19).guest_libraries) {

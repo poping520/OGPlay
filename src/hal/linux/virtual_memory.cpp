@@ -55,6 +55,13 @@ public:
         SetProtection(offset, size, protection);
     }
 
+    void ResetToZero(const std::uint64_t offset, const std::uint64_t size) override {
+        ValidateRange(offset, size);
+        if (madvise(base_ + static_cast<std::size_t>(offset), static_cast<std::size_t>(size), MADV_DONTNEED) != 0) {
+            throw std::runtime_error("madvise zero reset failed");
+        }
+    }
+
     void Decommit(const std::uint64_t offset, const std::uint64_t size) override {
         ValidateRange(offset, size);
         auto* const address = base_ + static_cast<std::size_t>(offset);

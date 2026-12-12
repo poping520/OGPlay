@@ -96,10 +96,10 @@ res::Source ReadResourceApk(DexVmAndroidContext& context, const std::string& pat
             return false;
         }
     };
-    if (path == context.package_resource_path && context.sealed_apk_bytes && !info.writable &&
-        info.size == context.sealed_apk_bytes->size()) {
+    if (path == context.package_resource_path && context.sealed_apk_bytes.owner && !info.writable &&
+        info.size == context.sealed_apk_bytes.bytes.size()) {
         // The installed node and the resource path borrow the same immutable APK.
-        return {context.sealed_apk_bytes, *context.sealed_apk_bytes, path, unchanged};
+        return {context.sealed_apk_bytes.owner, context.sealed_apk_bytes.bytes, path, unchanged};
     }
     if (info.size > 1024ULL * 1024 * 1024) throw res::ResourceError("asset path exceeds APK size limit");
     const auto fd = context.vfs->Open(path, {.read = true});

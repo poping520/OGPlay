@@ -88,33 +88,20 @@ dexvm::CoreIntrinsicServices AndroidCoreIntrinsicServices(const std::shared_ptr<
     services.vm_property_assignments = [context] {
         std::vector<std::string> assignments{"user.language=" + context->locale_language,
                                              "user.region=" + context->locale_region};
-        if (context->sealed_apk_bytes) assignments.emplace_back("java.io.tmpdir=/sdcard");
+        if (context->sealed_apk_bytes.owner) assignments.emplace_back("java.io.tmpdir=/sdcard");
         return assignments;
     };
     services.guest_passwd = [context](dexvm::Interpreter& vm, std::int32_t uid) {
         return android_intrinsics::ReadGuestPasswd(vm, context, uid);
     };
-    services.icu_common_data = [context] {
-        if (!context->vfs) throw dexvm::VmJavaThrow{"Ljava/lang/UnsatisfiedLinkError;", "guest ICU VFS is unavailable"};
-        auto& fs = *context->vfs;
+    services.icu_common_data = [context]() -> dexvm::IcuCommonData {
         try {
-            const auto fd = fs.Open("/system/usr/icu/icudt51l.dat", {.read = true});
-            struct Close final {
-                VirtualFileSystem& fs;
-                std::int32_t fd;
-                ~Close() { fs.Close(fd); }
-            } close{fs, fd};
-            if (fs.DescriptorInfo(fd).size != dexvm::kIcu51CommonDataSize)
-                throw dexvm::VmJavaThrow{"Ljava/lang/UnsatisfiedLinkError;", "unexpected pinned ICU data size"};
-            std::vector<std::byte> data(dexvm::kIcu51CommonDataSize);
-            std::size_t offset = 0;
-            while (offset < data.size()) {
-                const auto count = fs.Read(fd, std::span(data).subspan(offset));
-                if (!count) throw dexvm::VmJavaThrow{"Ljava/lang/UnsatisfiedLinkError;", "truncated pinned ICU data"};
-                offset += count;
-            }
-            return data;
-        } catch (const VfsError& error) {
+            if (context->icu_common_data.empty()) throw std::runtime_error("ICU payload path was not injected");
+            auto mapping = hal::OpenHostReadFile(context->icu_common_data)->Map();
+            if (mapping.bytes.size() != dexvm::kIcu51CommonDataSize)
+                throw std::runtime_error("unexpected pinned ICU data size");
+            return {std::move(mapping.owner), mapping.bytes};
+        } catch (const std::exception& error) {
             throw dexvm::VmJavaThrow{"Ljava/lang/UnsatisfiedLinkError;", error.what()};
         }
     };
@@ -147,8 +134,7 @@ dexvm::CoreIntrinsicServices AndroidCoreIntrinsicServices(const std::shared_ptr<
             std::find_if(archive.entries.begin(), archive.entries.end(),
                          [&resource](const loader::ApkEntry& entry) { return entry.name == resource.entry_name; });
         if (found == archive.entries.end()) return std::nullopt;
-        return loader::ReadApkEntry(is_boot ? std::span<const std::byte>(boot->bytes) : context->ApkBytes(), archive,
-                                    resource.entry_name);
+        return loader::ReadApkEntry(is_boot ? boot->bytes.bytes : context->ApkBytes(), archive, resource.entry_name);
     };
     services.singleton = [context](dexvm::Interpreter& vm, const std::string_view key,
                                    const std::string_view descriptor) {

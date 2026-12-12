@@ -12,20 +12,29 @@
 #include "ogplay/runtime/integration/dexvm_android.h"
 
 namespace ogplay::test {
+inline hal::HostReadMapping OwnedMapping(std::vector<std::byte> bytes) {
+    auto owner = std::make_shared<const std::vector<std::byte>>(std::move(bytes));
+    return {owner, *owner};
+}
+
+inline hal::HostReadMapping OwnedMapping(std::shared_ptr<const std::vector<std::byte>> owner) {
+    return {owner, *owner};
+}
+
 // The payload's bootdex.jar, parsed once per test binary.
 inline const std::vector<runtime::BootClasspathJar>& BootClasspathJars() {
     static const auto jars = [] {
         auto result =
             runtime::ReadBootClasspath(std::filesystem::path(OGPLAY_SOURCE_DIR) / "data/android/19/framework");
         for (auto& jar : result)
-            jar.archive = loader::ParseApkArchive(jar.bytes);
+            jar.archive = loader::ParseApkArchive(jar.bytes.bytes);
         return result;
     }();
     return jars;
 }
 
 // Boot classpath DEX files in classpath order.
-inline std::vector<std::vector<std::uint8_t>> ReadBootDex() {
+inline std::vector<runtime::dexvm::DexFileBytes> ReadBootDex() {
     return runtime::BootClasspathDexFiles(BootClasspathJars());
 }
 
@@ -37,6 +46,7 @@ std::vector<std::byte> ReadTestSystemFont(std::string_view name);
 inline void BindBootDexArchive(runtime::DexVmAndroidContext& context) {
     context.framework_resource_apk =
         std::filesystem::path(OGPLAY_SOURCE_DIR) / "data/android/19/framework/framework-res.apk";
+    context.icu_common_data = std::filesystem::path(OGPLAY_SOURCE_DIR) / "data/android/19/icu/icudt51l.dat";
     context.boot_classpath = BootClasspathJars();
     context.system_font_source = ReadTestSystemFont;
 }

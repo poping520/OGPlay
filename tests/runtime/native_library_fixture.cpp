@@ -489,7 +489,7 @@ OrchestratedApp::OrchestratedApp(const std::string& activity, const bool has_lau
     if (activity == "android.app.NativeActivity" || activity == "fixture.NativeTakeoverActivity")
         native_a = NativeActivityElf(overwrite_native_activity_callbacks);
     const std::array entries{std::pair{std::string("fixture"), std::vector<std::byte>{}}};
-    context->apk_bytes = ogplay::test::resources::Zip(entries);
+    context->apk_bytes = ogplay::test::OwnedMapping(ogplay::test::resources::Zip(entries));
     // Match production process assembly: the pinned guest JNI library supplies
     // ICU regex natives used by ROM Rect initialization during View construction.
     std::vector<std::vector<std::byte>> system_bytes;

@@ -46,7 +46,7 @@ public:
                      std::span<const dexvm::IntrinsicClassDecl> platform_catalog,
                      const std::shared_ptr<DexVmAndroidContext>& android_context, base::CapabilityLedger& ledger,
                      base::Logger* logger, DexVmBridgeConfig config = {},
-                     std::vector<std::vector<std::uint8_t>> boot_dex_files = {},
+                     std::vector<dexvm::DexFileBytes> boot_dex_files = {},
                      std::vector<std::vector<std::uint8_t>> secondary_dex_bytes = {});
     ~DexVmGuestBridge() override;
     DexVmGuestBridge(const DexVmGuestBridge&) = delete;

@@ -1,3 +1,4 @@
+#include "dexvm/boot_dex.h"
 #include "container_traversal_fixture.h"
 #include "file_vfs_fixture.h"
 #include <bit>
@@ -448,8 +449,9 @@ TEST_CASE("DVM-287 APK XML entry executes ROM Parser and GC retires native state
     for (auto backend : ogplay::test::InterpreterBackends()) {
         XmlVm f(backend);
         auto fixture = CompiledFactsFixture();
-        f.context->apk_bytes = ogplay::test::file_vfs::MakeStoredZip("res/layout/example.xml", fixture);
-        f.context->archive = ogplay::loader::ParseApkArchive(f.context->apk_bytes);
+        f.context->apk_bytes =
+            ogplay::test::OwnedMapping(ogplay::test::file_vfs::MakeStoredZip("res/layout/example.xml", fixture));
+        f.context->archive = ogplay::loader::ParseApkArchive(f.context->apk_bytes.bytes);
         auto owner = f.New("Landroid/content/Context;");
         auto assets = f.On(owner, "getAssets", "()Landroid/content/res/AssetManager;").ref;
         auto name = f.vm.NewStringUtf8("res/layout/example.xml");

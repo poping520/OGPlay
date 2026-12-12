@@ -1,3 +1,4 @@
+#include "dexvm/boot_dex.h"
 #include "container_traversal_fixture.h"
 #include "ogplay/runtime/bionic/bionic_module_set.h"
 #include "../runtime/resources_test_support.h"
@@ -26,10 +27,11 @@ std::unique_ptr<AndroidTestRuntime> ContainerVm::Create(InterpreterBackend backe
     if (sealed_apk) {
         const auto bytes = std::as_bytes(std::span{dex});
         const std::array entries{std::pair{std::string("classes.dex"), std::vector(bytes.begin(), bytes.end())}};
-        context->sealed_apk_bytes = std::make_shared<const std::vector<std::byte>>(resources::Zip(entries));
+        context->sealed_apk_bytes =
+            ogplay::test::OwnedMapping(std::make_shared<const std::vector<std::byte>>(resources::Zip(entries)));
         for (const auto* dir : {"/data", "/data/data", "/data/data/fixture"})
             filesystem.CreateDirectory(dir);
-        filesystem.PutFile(context->package_resource_path, *context->sealed_apk_bytes, false);
+        filesystem.PutFile(context->package_resource_path, context->sealed_apk_bytes.bytes, false);
     }
     return std::make_unique<AndroidTestRuntime>(
         context, ledger, logger, AndroidIntrinsicCatalog(context), std::move(dex),

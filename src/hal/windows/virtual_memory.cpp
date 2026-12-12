@@ -1,6 +1,7 @@
 #include "ogplay/hal/virtual_memory.h"
 
 #include <limits>
+#include <cstring>
 #include <stdexcept>
 
 #define WIN32_LEAN_AND_MEAN
@@ -64,6 +65,13 @@ public:
                             NativeProtection(protection), &previous)) {
             throw std::runtime_error("VirtualProtect failed");
         }
+    }
+
+    void ResetToZero(const std::uint64_t offset, const std::uint64_t size) override {
+        ValidateRange(offset, size);
+        // MEM_RESET does not guarantee zero bytes. Keep the pages accessible
+        // throughout the reset rather than decommitting and recommitting them.
+        std::memset(base_ + static_cast<SIZE_T>(offset), 0, static_cast<SIZE_T>(size));
     }
 
     void Decommit(const std::uint64_t offset, const std::uint64_t size) override {

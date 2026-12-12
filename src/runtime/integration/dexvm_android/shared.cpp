@@ -314,7 +314,7 @@ dx::IntrinsicHandler PlatformSystemLoadHandlerImpl(const Context& context, const
             throw dx::VmJavaThrow{"Ljava/lang/UnsatisfiedLinkError;", "APK native library loader is unavailable"};
         }
         std::optional<std::string> application_path;
-        if (resolve_application_library && context->sealed_apk_bytes) {
+        if (resolve_application_library && context->sealed_apk_bytes.owner) {
             const auto loader = call.arguments[1].ref;
             if (loader.IsValid() && loader == call.vm.ClassLoaders().ApplicationLoader()) {
                 const auto result = CallAndroidMethod(call.vm, loader, "findLibrary",

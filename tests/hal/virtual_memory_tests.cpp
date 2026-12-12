@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
@@ -43,4 +44,29 @@ TEST_CASE("host virtual memory rejects invalid ranges and write-only pages") {
     CHECK_THROWS_AS(memory->Commit(memory->Size(), page,
                                    ogplay::hal::MemoryProtection::read),
                     std::invalid_argument);
+    CHECK_THROWS_AS(memory->ResetToZero(1, page), std::invalid_argument);
+    CHECK_THROWS_AS(memory->ResetToZero(0, 0), std::invalid_argument);
+    CHECK_THROWS_AS(memory->ResetToZero(0, page - 1), std::invalid_argument);
+    CHECK_THROWS_AS(memory->ResetToZero(memory->Size(), page), std::invalid_argument);
+}
+
+TEST_CASE("host zero reset preserves addresses read write access and neighboring pages") {
+    using namespace ogplay::hal;
+    auto memory = ReserveVirtualMemory(256U * 1024U);
+    const auto page = memory->PageSize();
+    REQUIRE(memory->Size() >= 4 * page);
+    memory->Commit(0, 4 * page, MemoryProtection::read | MemoryProtection::write);
+    auto* const base = memory->Base();
+    std::fill_n(base, static_cast<std::size_t>(4 * page), std::byte{0x5a});
+
+    for (int i = 0; i < 2; ++i) {
+        memory->ResetToZero(page, 2 * page);
+        CHECK(memory->Base() == base);
+        CHECK(std::all_of(base + page, base + 3 * page, [](const auto byte) { return byte == std::byte{}; }));
+        CHECK(std::all_of(base, base + page, [](const auto byte) { return byte == std::byte{0x5a}; }));
+        CHECK(std::all_of(base + 3 * page, base + 4 * page, [](const auto byte) { return byte == std::byte{0x5a}; }));
+        std::fill_n(base + page, static_cast<std::size_t>(2 * page), std::byte{0x7b});
+        CHECK(base[page] == std::byte{0x7b});
+        CHECK(base[3 * page - 1] == std::byte{0x7b});
+    }
 }

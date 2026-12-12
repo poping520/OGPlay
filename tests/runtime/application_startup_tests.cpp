@@ -1,3 +1,4 @@
+#include "dexvm/file_vfs_fixture.h"
 #include "runtime/boundary/core/boundary_symbols.h"
 #include "ogplay/runtime/dexvm/big_int_runtime.h"
 #include <set>
@@ -76,7 +77,7 @@ TEST_CASE("VFS-05 APK startup maps the real central directory read only shared")
     REQUIRE(found != mappings.end());
     CHECK(found->shared);
     CHECK(found->path == "/data/app/fixture-1.apk");
-    const auto& apk = *fixture.context->sealed_apk_bytes;
+    const auto& apk = fixture.context->sealed_apk_bytes.bytes;
     const auto eocd = apk.size() - 22;
     const auto central = ogplay::base::ReadLittleEndian<std::uint32_t>(std::span{apk}, eocd + 16);
     CHECK(found->offset == (central & ~4095U));
@@ -529,13 +530,32 @@ TEST_CASE("DVM-264 ROM application binding publishes tmpdir before Application c
         request.context = std::make_shared<runtime::DexVmAndroidContext>();
         test::BindBootDexArchive(*request.context);
         const std::array entries{std::pair{std::string("fixture"), std::vector<std::byte>{}}};
-        request.context->apk_bytes = test::resources::Zip(entries);
+        test::file_vfs::TemporaryRoot root("mapped-apk-startup");
+        const auto original = test::resources::Zip(entries);
+        const auto apk_path = root.path / "base.apk";
+        {
+            std::ofstream output(apk_path, std::ios::binary);
+            output.write(reinterpret_cast<const char*>(original.data()), static_cast<std::streamsize>(original.size()));
+            REQUIRE(output.good());
+        }
+        request.context->apk_bytes = hal::OpenHostReadFile(apk_path)->Map();
+        const auto mapped = request.context->apk_bytes;
+        const auto context = request.context;
         request.platform.android_id = "0123456789abcdef";
         request.filesystem = &filesystem;
         request.ledger = &ledger;
         request.logger = &logger;
         request.dexvm.interpreter.backend = backend;
         auto app = session::AndroidAppProcess::Create(std::move(request));
+        REQUIRE(context->sealed_apk_bytes.owner == mapped.owner);
+        CHECK(context->ApkBytes().data() == mapped.bytes.data());
+        const auto fd = filesystem.Open(context->package_resource_path, {.read = true});
+        std::vector<std::byte> read_back(original.size());
+        CHECK(filesystem.Read(fd, read_back) == original.size());
+        CHECK(read_back == original);
+        filesystem.Close(fd);
+        CHECK_THROWS_AS(static_cast<void>(filesystem.Open(context->package_resource_path, {.write = true})),
+                        runtime::VfsError);
         app->StartApplication();
         {
             auto& vm = app->DexVm().Vm();

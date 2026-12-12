@@ -4,6 +4,7 @@
 #include <atomic>
 #include <bit>
 #include <cstring>
+#include <cstdlib>
 #include <mutex>
 #include <map>
 #include <type_traits>
@@ -16,6 +17,8 @@ namespace ogplay::memory {
 namespace {
 
 inline constexpr std::uint64_t kGuestPageSize = std::uint64_t{1} << kGuestPageBits;
+// Replacing small spans would fragment the host VM map (notably on macOS).
+inline constexpr std::uint64_t kMinimumZeroResetSize = 64U * 1024U;
 
 [[nodiscard]] bool HasProtection(const PageProtection value, const PageProtection flag) noexcept {
     return (static_cast<std::uint8_t>(value) & static_cast<std::uint8_t>(flag)) != 0;
@@ -96,10 +99,12 @@ public:
         pages_.resize(static_cast<std::size_t>(kGuestAddressSpaceSize / page_size_), PageProtection::none);
         mapped_.resize(pages_.size(), false);
         host_committed_.resize(static_cast<std::size_t>(kGuestAddressSpaceSize / host_page_size_), false);
-        direct_page_table_ = std::make_unique<DirectMemoryPageTable>();
-        direct_page_table_->fill(nullptr);
-        direct_read_page_table_ = std::make_unique<DirectMemoryPageTable>();
-        direct_read_page_table_->fill(nullptr);
+        // Large calloc allocations retain demand-zero backing until entries
+        // are used. All supported hosts represent null pointers as zero bits.
+        direct_page_table_.reset(static_cast<DirectMemoryPageTable*>(std::calloc(1, sizeof(DirectMemoryPageTable))));
+        direct_read_page_table_.reset(
+            static_cast<DirectMemoryPageTable*>(std::calloc(1, sizeof(DirectMemoryPageTable))));
+        if (!direct_page_table_ || !direct_read_page_table_) throw std::bad_alloc{};
     }
 
     [[nodiscard]] std::uint64_t ReservedSize() const noexcept { return reservation_->Size(); }
@@ -372,10 +377,31 @@ public:
     void ReplaceAnonymousLocked(const GuestRange& range, const PageProtection protection,
                                 const std::span<const std::byte> initial = {}) {
         const auto [first, last] = PageIndexes(range);
+        // Record previously committed host spans before preparing backing. A
+        // new host page is already zero; a reused one may contain unmapped bytes
+        // or share backing with a neighboring guest mapping on 16 KiB hosts.
+        std::vector<GuestRange> reused;
+        const auto [first_host, last_host] = HostPageIndexes(range);
+        auto host = first_host;
+        while (host < last_host) {
+            if (!host_committed_[host]) {
+                ++host;
+                continue;
+            }
+            auto end_host = host + 1;
+            while (end_host < last_host && host_committed_[end_host])
+                ++end_host;
+            const auto begin = std::max<std::uint64_t>(range.Start().Value(), host * host_page_size_);
+            const auto end = std::min(range.EndExclusive(), end_host * host_page_size_);
+            reused.emplace_back(GuestAddress{static_cast<std::uint32_t>(begin)}, end - begin);
+            host = end_host;
+        }
         // Prepare every missing host page before touching existing guest bytes
-        // or metadata. Zero only the exact guest range, even on 16 KiB hosts.
+        // or metadata, preserving replacement atomicity to checked readers.
         EnsureHostBacking(range);
-        std::memset(reservation_->Base() + range.Start().Value(), 0, static_cast<std::size_t>(range.Size()));
+        for (const auto& clear : reused) {
+            std::memset(reservation_->Base() + clear.Start().Value(), 0, static_cast<std::size_t>(clear.Size()));
+        }
         if (!initial.empty()) std::memcpy(reservation_->Base() + range.Start().Value(), initial.data(), initial.size());
         std::fill(pages_.begin() + first, pages_.begin() + last, protection);
         std::fill(mapped_.begin() + first, mapped_.begin() + last, true);
@@ -405,7 +431,8 @@ public:
     void UnmapLocked(const GuestRange& range) {
         const auto [first, last] = PageIndexes(range);
         RequireMapped(range, first, last, AccessType::read, 0);
-        std::memset(reservation_->Base() + range.Start().Value(), 0, static_cast<std::size_t>(range.Size()));
+        // Unmapped bytes are inaccessible to checked/native resolution and are
+        // cleared on reuse if neighboring guest pages keep the host page alive.
         std::fill(pages_.begin() + first, pages_.begin() + last, PageProtection::none);
         std::fill(mapped_.begin() + first, mapped_.begin() + last, false);
         UpdateDirectPages(first, last);
@@ -423,6 +450,18 @@ public:
         std::scoped_lock lock(mutex_);
         RejectProtectedLocked(range, "madvise");
         ValidateMappedLocked(range, thread_id);
+        const auto begin = std::uint64_t{range.Start().Value()};
+        const auto end = range.EndExclusive();
+        const auto full_begin = (begin + host_page_size_ - 1U) / host_page_size_ * host_page_size_;
+        const auto full_end = end / host_page_size_ * host_page_size_;
+        if (full_end > full_begin && full_end - full_begin >= kMinimumZeroResetSize) {
+            // No PROT_NONE interval: JIT threads may still access the stable
+            // direct-page-table addresses while the OS replaces these pages.
+            reservation_->ResetToZero(full_begin, full_end - full_begin);
+            std::memset(reservation_->Base() + begin, 0, static_cast<std::size_t>(full_begin - begin));
+            std::memset(reservation_->Base() + full_end, 0, static_cast<std::size_t>(end - full_end));
+            return;
+        }
         std::memset(reservation_->Base() + range.Start().Value(), 0, static_cast<std::size_t>(range.Size()));
     }
 
@@ -845,8 +884,8 @@ private:
     std::vector<bool> mapped_;
     std::vector<bool> host_committed_;
     std::vector<GuestRange> reserved_windows_;
-    std::unique_ptr<DirectMemoryPageTable> direct_page_table_;
-    std::unique_ptr<DirectMemoryPageTable> direct_read_page_table_;
+    std::unique_ptr<DirectMemoryPageTable, decltype(&std::free)> direct_page_table_{nullptr, &std::free};
+    std::unique_ptr<DirectMemoryPageTable, decltype(&std::free)> direct_read_page_table_{nullptr, &std::free};
     mutable std::mutex mutex_;
     std::uint64_t mapping_generation_{};
     std::shared_ptr<MappingObservers> mapping_observers_{std::make_shared<MappingObservers>()};

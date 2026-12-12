@@ -28,6 +28,27 @@ class Logger;
 
 namespace ogplay::runtime::dexvm {
 
+// Immutable DEX storage: application vectors or a retained external read-only slice.
+struct DexFileBytes final {
+    std::vector<std::uint8_t> owned;
+    std::shared_ptr<const void> owner;
+    std::span<const std::uint8_t> borrowed;
+
+    DexFileBytes() = default;
+
+    DexFileBytes(std::vector<std::uint8_t> bytes) : owned(std::move(bytes)) {}
+
+    DexFileBytes(std::shared_ptr<const void> lifetime, std::span<const std::uint8_t> bytes)
+        : owner(std::move(lifetime)), borrowed(bytes) {}
+
+    [[nodiscard]] std::span<const std::uint8_t> Bytes() const { return owner ? borrowed : owned; }
+};
+
+struct IcuCommonData final {
+    std::shared_ptr<const void> owner;
+    std::span<const std::byte> bytes;
+};
+
 struct IntrinsicContext;
 struct VmValue;
 class Interpreter;
@@ -50,8 +71,8 @@ struct CoreIntrinsicServices final {
     };
 
     std::function<std::optional<Passwd>(Interpreter&, std::int32_t)> guest_passwd;
-    // Pinned ROM common data, read by integration through guest VFS.
-    std::function<std::vector<std::byte>()> icu_common_data;
+    // Pinned ROM common data, mapped by integration from the payload.
+    std::function<IcuCommonData()> icu_common_data;
     // Session-local simulated license responses only. Called under the VM lock,
     // at RSA/SHA-1 verify final; an unknown signature keeps normal verification.
     struct LocalLicense final {
@@ -428,7 +449,7 @@ public:
     void RegisterIntrinsics(std::span<const IntrinsicClassDecl> catalog);
     // Call once per boot classpath DEX, in classpath order. The first
     // definition of a descriptor wins; later boot copies are ignored.
-    DexUnitId RegisterBootDex(std::vector<std::uint8_t> dex_bytes);
+    DexUnitId RegisterBootDex(DexFileBytes dex_bytes);
     // Register the ordered application group once, before Link(). The main unit is its cookie.
     DexUnitId RegisterDex(std::vector<std::uint8_t> dex_bytes,
                           std::vector<std::vector<std::uint8_t>> secondary_dex_bytes = {});
@@ -563,7 +584,7 @@ public:
 private:
     void MarkVerificationFailed(DexClassId id);
     [[nodiscard]] DexClassId ResolveDescriptorImpl(std::string_view descriptor, std::optional<VmClassLoaderId> loader);
-    [[nodiscard]] DexUnitId RegisterDexUnit(std::vector<std::uint8_t> dex_bytes, bool boot);
+    [[nodiscard]] DexUnitId RegisterDexUnit(DexFileBytes dex_bytes, bool boot);
     class Impl;
     std::unique_ptr<Impl> impl_;
 };

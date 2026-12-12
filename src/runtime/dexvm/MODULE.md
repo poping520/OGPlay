@@ -13,6 +13,8 @@ switch/threaded 解释、异常、线程/monitor、反射及 `java.*` core intri
 - 装配顺序固定为 `RegisterIntrinsics → RegisterBootDex（按启动类路径顺序逐个 DEX）→
   RegisterDex → Link`。各 DEX unit 保存自己的常量池缓存，解析使用方法所属 unit。
   同一描述符以先注册者为准，后续 boot DEX 副本忽略；应用 DEX 父优先。
+  DexUnit 字节只读：应用及动态 DEX 持有 vector，boot DEX 可通过 owner + span 借用只读文件映射，
+  owner 随 unit 保留；解析、链接和执行均不得原地写字节。
   intrinsic 默认是整类定义，boot DEX 同名类被忽略；声明 `MergesBootClass` 或
   `AdmitBootNativeMethods` 时，第一个 boot DEX 定义并入该声明：DEX 提供 class/field/
   hierarchy，带 handler 的同签名 intrinsic 覆盖方法体，无 handler 的声明让位 DEX 字节码。

@@ -96,7 +96,7 @@ TEST_CASE("DVM-105/169/175-180 crypto and BKS use BootDex and host libcrypto") {
         auto context = std::make_shared<runtime::DexVmAndroidContext>();
         test::BindBootDexArchive(*context);
         const std::array entries{std::pair{std::string("fixture"), std::vector<std::byte>{}}};
-        context->apk_bytes = test::resources::Zip(entries);
+        context->apk_bytes = ogplay::test::OwnedMapping(test::resources::Zip(entries));
         session::AndroidAppProcessRequest request;
         request.manifest = AppManifest("fixture.MainActivity");
         request.system_libraries = libraries;
@@ -1310,7 +1310,7 @@ TEST_CASE("DVM-105/169/175-180 crypto and BKS use BootDex and host libcrypto") {
         reload_request.boot_dex_files = test::ReadBootDex();
         reload_request.context = std::make_shared<runtime::DexVmAndroidContext>();
         test::BindBootDexArchive(*reload_request.context);
-        reload_request.context->apk_bytes = test::resources::Zip(entries);
+        reload_request.context->apk_bytes = ogplay::test::OwnedMapping(test::resources::Zip(entries));
         reload_request.dexvm.interpreter.backend = backend;
         reload_request.surface_width = 64;
         reload_request.surface_height = 36;

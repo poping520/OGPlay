@@ -6,10 +6,10 @@ API19 libcore 的类与普通方法原样执行 ROM BootDex；本目录只实现
 
 ## 数据与资源
 
-`CoreIntrinsicServices.icu_common_data` 由 integration 经 guest VFS 读取
-`/system/usr/icu/icudt51l.dat` 并校验大小；core 不读宿主路径。进程内 `call_once` 按
+`CoreIntrinsicServices.icu_common_data` 由 integration 映射显式注入的 payload
+`icu/icudt51l.dat`（与 guest VFS 挂载同一文件），返回 owner + 只读 span 并校验大小；core 不读宿主路径。进程内 `call_once` 按
 `udata_setFileAccess(UDATA_NO_FILES)`、`udata_setCommonData`、`u_init` 顺序安装数据。
-数据保存在 16 字节对齐的进程缓冲中，永不释放、不调用 `u_cleanup`；后续 VM 首次使用时
+页对齐映射满足 16 字节对齐要求；映射 owner 永久保留，不复制数据、不调用 `u_cleanup`；后续 VM 首次使用时
 核对完整数据一致性。默认 locale 显式固定为同 VM guest ICU 实测的 `en_US_POSIX`，
 默认时区显式为模拟设备的初始 `UTC`，不读取宿主 LANG/TZ。Java Locale/TimeZone 的默认值、
 修改与隔离归 ROM 字段；native 需要地区、时区时使用显式参数，不随 Java setDefault 修改进程级 ICU 状态。

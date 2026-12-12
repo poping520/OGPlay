@@ -56,6 +56,12 @@ Context、ContextWrapper、PackageManager 整类执行 ROM；ContextImpl 和 App
 封存 APK 经 ROM ActivityThread.H 处理 bindApplication，LoadedApk/Instrumentation 创建 Application
 及 ContextImpl。Application 和各 Activity 使用独立的 ROM ContextImpl，应用 loader 由 ROM
 ApplicationLoaders 缓存，与 VM 应用类的 loader 同一对象。
+APK 与 boot classpath 归档通过 HAL 只读映射持有 owner + span，封存 APK 的 VFS 只读节点、
+资源及 asset 共用同一映射，不复制整份归档。boot DEX 的 STORED 条目借用归档区段并把
+owner 传给 DexUnit；旧 deflate 条目仍解压到自有 vector。manifest、资源表、应用 DEX 与
+native 库解压结果继续独立持有。映射期间调用方必须保证文件不被原地改写或截断；游戏库
+更新/移除受 running 租约保护，payload 更新须在游戏结束后进行或发布到新目录。
+
 封存 APK 默认将 classes.dex、classes2.dex…作为一组应用主 DEX 按 ART 语义加载：这是用户已同意的
 API 19 有意偏离，全局开启且无游戏分支或开关。次级条目从 classes2.dex 连续递增，首个缺号即停止；
 启动时全部解析并校验，非法条目明确失败并带条目名。同名描述符以编号最小的 DEX 为准，
@@ -529,7 +535,8 @@ Context 服务派发与 dump-surface 共用 platform_tables.h：未知名称返�
 外接/虚拟显示及监听。ROM System 属性通过显式 core 回调读取 Bionic 环境与 passwd，ICU51 版本由宿主 native 查询。
 随附 JNI 库只保留 ZIP，ICU native 不依赖 guest ICU 导出。Android 时钟按纳秒推进，Java 与
 原生时间查询读取同一计数；Java 毫秒接口由纳秒读数派生。
-宿主 ICU 的 common data 通过 `CoreIntrinsicServices.icu_common_data` 从同一 guest VFS 固定路径读取，
+宿主 ICU 的 common data 通过 `CoreIntrinsicServices.icu_common_data` 映射显式注入的 payload
+`icu/icudt51l.dat` 宿主路径，与 guest VFS `/system/usr/icu/icudt51l.dat` 挂载同一文件，
 校验 pinned 大小后交给 core 安装；不向 core 暴露宿主路径。
 
 ## 图形几何 native

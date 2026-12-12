@@ -31,7 +31,7 @@ public:
         const Kind kind;
     };
 
-    void Initialize(const std::function<std::vector<std::byte>()>& provider);
+    void Initialize(const std::function<IcuCommonData()>& provider);
 
     template <class T>
     std::int64_t Add(std::shared_ptr<T> value) {

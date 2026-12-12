@@ -8,7 +8,7 @@
 
 namespace ogplay::hal {
 
-void WaitHostEvents(const std::uint64_t duration_ns) {
+void WaitHostEvents(const std::uint64_t duration_ns, const bool pump_short_wait) {
     if (duration_ns == 0) return;
     if (![NSThread isMainThread] || !HasActiveWebContent()) {
         SleepPreciseNs(duration_ns);
@@ -21,6 +21,11 @@ void WaitHostEvents(const std::uint64_t duration_ns) {
     // Long run-loop timeouts can overshoot the frame deadline. Bound each idle slice so the
     // precise final sleep still has room, even when there are no sources to handle.
     constexpr std::uint64_t kRunLoopSliceNs = 4'000'000;
+    if (pump_short_wait && duration_ns <= kRunLoopThresholdNs) {
+        @autoreleasepool {
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0, true);
+        }
+    }
     for (;;) {
         const auto elapsed_ns = Clock::SteadyTimestampNs() - started_ns;
         if (elapsed_ns >= duration_ns) return;

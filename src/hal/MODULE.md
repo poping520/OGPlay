@@ -100,6 +100,7 @@
   服务宿主 run loop / 主队列或 Win32 消息，单次等待最多 4 ms，期限前留约 1 ms 用 SleepPreciseNs 补足；短等待、
   无 WebContent、非 UI 线程及其他平台直接 SleepPreciseNs。Windows 用可复用高精度 waitable timer 与入队唤醒 event，
   句柄创建或计时等待失败时退回 SleepPreciseNs。不轮询/消费 SDL 规范化输入、不推进 guest Clock；宿主回调本身可能超过期限。
+  显式 pump_short_wait 选项在短等待中也处理已就绪的宿主 UI 事件，按统一 Clock 扣除回调耗时后补足剩余 sleep；默认短等待语义不变。
 - `hal::FixedStepClock`：无 sleep、按帧推进且保留倍率余数的确定性后端。
 - `hal::RealtimeClock`：基于单调宿主时间的实时后端，支持暂停与倍速。
 - `hal::WindowInput`：不暴露 SDL 类型的窗口生命周期与输入事件接口。

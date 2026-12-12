@@ -15,6 +15,7 @@
 #include <string_view>
 #include <thread>
 #include "ogplay/hal/clock.h"
+#include "ogplay/frontend/run_apk_progress.h"
 #include <future>
 #include "ogplay/runtime/vfs/vfs.h"
 #include <unordered_map>
@@ -167,10 +168,9 @@ TEST_CASE("async window presentation warms once drains final frame and retires o
     std::optional<ogplay::runtime::AndroidBoundaryFrame> last;
     const auto deadline = ogplay::hal::Clock::SteadyTimestampNs() + 3'000'000'000ULL;
     // No next swap: an idle/WHEN_DIRTY producer must still deliver its last frame.
-    while (!last && ogplay::hal::Clock::SteadyTimestampNs() < deadline) {
-        last = fixture.boundary.TakeLatestFrame();
-        std::this_thread::yield();
-    }
+    ogplay::frontend::PresentCappedFramesUntil(
+        16'666'667, deadline, ogplay::hal::Clock::SteadyTimestampNs, [&] { last = fixture.boundary.TakeLatestFrame(); },
+        [&] { return !last; }, [](std::uint64_t ns) { ogplay::hal::WaitHostEvents(ns, true); });
     REQUIRE(last.has_value());
     CHECK(last->sequence == 2U);
     CHECK(last->rgba8[0] == 0U);

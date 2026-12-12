@@ -286,6 +286,30 @@ bool DexActivityLifecycle::ReadyForFrame() {
     }
 }
 
+void DexActivityLifecycle::CollectPendingFrame() {
+    if (state_ != LifecycleRunState::running || suspended_) return;
+    auto& context = *bindings_.context;
+    // StepFrame snapshots this owner under the VM lock. WindowSystem itself is
+    // thread-safe, so collecting late GPU pixels never reacquires the VM lock.
+    if (frame_windows_ && context.session) {
+        if (const auto frame = frame_windows_->system.ComposeIfChanged(window_revision_)) {
+            if (frame->pixels) {
+                context.session->PublishSharedFrame(frame->pixels);
+                if (!reported_borrow_ && frame->borrowed_egl && bindings_.logger) {
+                    reported_borrow_ = true;
+                    bindings_.logger->Write(base::LogLevel::info, "runtime.window.compose",
+                                            "borrowed full-screen EGL window pixels");
+                }
+                posted_frame_ = true;
+                blank_frame_ = false;
+            } else if (posted_frame_ && !blank_frame_) {
+                context.session->PublishBlankFrame(255U);
+                blank_frame_ = true;
+            }
+        }
+    }
+}
+
 LifecycleFrameState DexActivityLifecycle::StepFrame() {
     if (state_ != LifecycleRunState::running) Fail("Activity lifecycle is not running");
     if (suspended_) return State();
@@ -297,11 +321,10 @@ LifecycleFrameState DexActivityLifecycle::StepFrame() {
         // Manual stepping keeps one fixed frame period per step.
         const auto now = FollowHostTime();
         if (!realtime_) runtime::AdvanceAndroidFrameClock(context, kNanosPerFrame);
-        std::shared_ptr<runtime::RomWindowState> windows;
         bool media_tick{};
         {
             const dx::VmExecutionLockScope execution(vm.ExecutionLock());
-            windows = context.rom_windows;
+            frame_windows_ = context.rom_windows;
             for (const auto& input : pending_input_)
                 runtime::android_intrinsics::DispatchRomWindowInput(vm, bindings_.context, input);
             pending_input_.clear();
@@ -321,23 +344,7 @@ LifecycleFrameState DexActivityLifecycle::StepFrame() {
         if (!realtime_) AwaitProducers();
         clock_.AdvanceFrames(1);
         ++frame_;
-        if (windows && context.session) {
-            if (const auto frame = windows->system.ComposeIfChanged(window_revision_)) {
-                if (frame->pixels) {
-                    context.session->PublishSharedFrame(frame->pixels);
-                    if (!reported_borrow_ && frame->borrowed_egl && bindings_.logger) {
-                        reported_borrow_ = true;
-                        bindings_.logger->Write(base::LogLevel::info, "runtime.window.compose",
-                                                "borrowed full-screen EGL window pixels");
-                    }
-                    posted_frame_ = true;
-                    blank_frame_ = false;
-                } else if (posted_frame_ && !blank_frame_) {
-                    context.session->PublishBlankFrame(255U);
-                    blank_frame_ = true;
-                }
-            }
-        }
+        CollectPendingFrame();
         // Lease the completed frame before allowing the producer to replace it.
         // SDL present can then overlap production of the next display frame.
         if (display_frame && realtime_) runtime::AdvanceEglSwapPacer(context);

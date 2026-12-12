@@ -5,6 +5,7 @@
 #include "ogplay/memory/address_space.h"
 #include <optional>
 #include <thread>
+#include <utility>
 
 #include "ogplay/base/logger.h"
 #include "ogplay/frontend/run_apk_progress.h"
@@ -82,6 +83,113 @@ TEST_CASE("frame loop only idle-sleeps when no guest frame was presented") {
     static_assert(ogplay::frontend::ShouldIdleSleepAfterFrameStep(false));
     CHECK_FALSE(ogplay::frontend::ShouldIdleSleepAfterFrameStep(true));
     CHECK(ogplay::frontend::ShouldIdleSleepAfterFrameStep(false));
+}
+
+TEST_CASE("capped frame wait presents late readbacks before the next publication") {
+    using ogplay::frontend::PresentCappedFramesUntil;
+    std::uint64_t now{}, latest{}, published{}, superseded{};
+    std::vector<std::uint64_t> frames, times;
+    const auto publish = [&] {
+        if (latest) ++superseded;
+        latest = ++published;
+    };
+    PresentCappedFramesUntil(
+        16'666'667, 5'500'000, [&] { return now; },
+        [&] {
+            if (latest) {
+                frames.push_back(std::exchange(latest, 0));
+                times.push_back(now);
+                now += 100'000;  // Present cost must come out of the same absolute budget.
+            }
+        },
+        [] { return true; },
+        [&](std::uint64_t ns) {
+            CHECK(ns <= 1'000'000);
+            CHECK(now + ns <= 5'500'000);
+            const auto before = now;
+            now += ns;
+            if (before < 1'700'000 && now >= 1'700'000) publish();
+            if (before < 3'700'000 && now >= 3'700'000) publish();
+        });
+    CHECK(frames == std::vector<std::uint64_t>{1, 2});
+    CHECK(times == std::vector<std::uint64_t>{2'000'000, 4'100'000});
+    CHECK(superseded == 0);
+    CHECK(now == 5'500'000);
+}
+
+TEST_CASE("capped frame wait ends at the deadline even without a readback") {
+    std::uint64_t now = 12'000'000;
+    int takes{};
+    const auto wait = [&](std::uint64_t ns) { now += ns; };
+    ogplay::frontend::PresentCappedFramesUntil(
+        16'666'667, 16'666'667, [&] { return now; }, [&] { ++takes; }, [] { return true; }, wait);
+    CHECK(now == 16'666'667);
+    CHECK(takes == 5);
+    // An expired budget cannot take or wait, including when Present itself consumed it.
+    ogplay::frontend::PresentCappedFramesUntil(
+        16'666'667, now, [&] { return now; }, [&] { FAIL("take after deadline"); }, [] { return true; },
+        [&](std::uint64_t) { FAIL("wait after deadline"); });
+    now = 0;
+    ogplay::frontend::PresentCappedFramesUntil(
+        16'666'667, 1'000'000, [&] { return now; }, [&] { now += 2'000'000; }, [] { return true; },
+        [&](std::uint64_t) { FAIL("wait after expensive present"); });
+    CHECK(now == 2'000'000);
+}
+
+TEST_CASE("uncapped and manual frame waits leave latest-only polling and idle sleep unchanged") {
+    // RunGame resolves manual-step to a zero period, irrespective of max_fps.
+    ogplay::frontend::PresentCappedFramesUntil(
+        0, 16'666'667,
+        []() -> std::uint64_t {
+            FAIL("uncapped clock read");
+            return 0;
+        },
+        [] { FAIL("uncapped extra take"); },
+        [] {
+            FAIL("uncapped state query");
+            return true;
+        },
+        [](std::uint64_t) { FAIL("uncapped wait"); });
+    CHECK(ogplay::frontend::ShouldIdleSleepAfterFrameStep(false));
+    CHECK_FALSE(ogplay::frontend::ShouldIdleSleepAfterFrameStep(true));
+}
+
+TEST_CASE("capped frame wait observes reset stop and readback failures within one slice") {
+    for (const auto event : {"reset", "stop", "failure", "quit-on-present"}) {
+        CAPTURE(event);
+        std::uint64_t now{};
+        int takes{};
+        bool running = true, reset{}, failed{};
+        const auto poll = [&] {
+            ogplay::frontend::PresentCappedFramesUntil(
+                16'666'667, 5'000'000, [&] { return now; },
+                [&] {
+                    ++takes;
+                    if (failed) throw std::runtime_error("collector failure");
+                    if (std::string_view(event) == "quit-on-present") running = false;
+                    if (reset) {  // A retired generation has no frame; polling remains bounded.
+                        CHECK(now <= 5'000'000);
+                    }
+                },
+                [&] { return running; },
+                [&](std::uint64_t ns) {
+                    now += ns;
+                    if (std::string_view(event) == "reset") reset = true;
+                    if (std::string_view(event) == "stop") running = false;
+                    if (std::string_view(event) == "failure") failed = true;
+                });
+        };
+        if (std::string_view(event) == "failure") {
+            CHECK_THROWS_WITH_AS(poll(), "collector failure", std::runtime_error);
+            CHECK(now == 1'000'000);
+            CHECK(takes == 2);
+        } else {
+            CHECK_NOTHROW(poll());
+            CHECK(now == (std::string_view(event) == "reset"  ? 5'000'000
+                          : std::string_view(event) == "stop" ? 1'000'000
+                                                              : 0));
+        }
+    }
 }
 
 TEST_CASE("host event pump gate throttles pumps to the host interval") {

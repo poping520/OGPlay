@@ -92,6 +92,7 @@ auto-reset 入队 event 和 QS_ALLINPUT（MWMO_INPUTAVAILABLE），不用毫秒�
 SDL_RunOnMainThread 仅在 SDL 自己等待且设置 wakeup_window 时 PostMessage，故 Main 入队另行 SetEvent；
 Main 在 UI 线程也始终延迟执行，等待只由回调外的主循环空闲点调用。无 WebContent、非 UI 线程、短等待或
 高精度 timer/唤醒 event 不可用时直接精确 sleep；计时设置/等待失败也退回 sleep。不影响原有 PumpWebContentEvents 的清理泵。
+显式 pump_short_wait 的短等待也排空 UI 任务并在剩余预算内分发已就绪消息，扣除耗时后精确 sleep；不使用清理泵的 500 ms 等待。
 
 每个 guest 进程的 store 与认证代理一起存活到 VM teardown；环境参数不可变，不能在 CookieManager
 先创建环境之后更换代理。普通 profile 在可信沙盒根的 `.ogplay-webview2/`（不映射到 guest 路径），

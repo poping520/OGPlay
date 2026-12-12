@@ -10,6 +10,10 @@
 #include "ogplay/session/android_input_mapping.h"
 #include "ogplay/session/lifecycle.h"
 
+namespace ogplay::runtime {
+struct RomWindowState;
+}
+
 namespace ogplay::session {
 
 enum class DexProcessStopReason : std::uint8_t {
@@ -54,6 +58,8 @@ public:
     [[nodiscard]] LifecycleFrameState Resume();
     [[nodiscard]] LifecycleFrameState StepFrame();
     [[nodiscard]] bool ReadyForFrame();
+    // Host-only collection of changed window pixels; no Clock, callbacks or swap release.
+    void CollectPendingFrame();
     void SetRealtimeVideoClock(bool enabled) noexcept;
     void SetEglProducerWaitBudgetForTesting(std::uint64_t budget_ns) noexcept;
     // Host-shutdown budget for the ROM pause/stop/destroy callbacks.
@@ -74,6 +80,7 @@ private:
     std::uint64_t FollowHostTime();
 
     DexActivityLifecycleBindings bindings_;
+    std::shared_ptr<runtime::RomWindowState> frame_windows_;
     std::vector<runtime::AndroidBoundaryInput> pending_input_;
     AndroidInputTimeline input_timeline_;
     hal::FixedStepClock clock_;

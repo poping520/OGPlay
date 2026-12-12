@@ -72,6 +72,7 @@ Linux x64 第一阶段：release CLI 与 dev 单元测试可构建，HAL、WebVi
   Android 只含竖屏手机布局。游戏压缩包用 7-Zip 动态库，真机待验。
 - 性能（基准 `tools/perf_bench.py`，计数见 Dashboard `perf`）：Wild Blood 1.1.5 主菜单 M1 Pro 720p：JNI 快速宿主调用
   101→133.7 FPS，导出解析按长名缓存 130.3→154.8，Dynarmic 直接映射表 149.5→161.1（各为单项对比）；一加 13 1080p Vulkan 读回异步化后 19.6→60.3 FPS；D3D11 仍同步读回。
+  MC3 一加 13 限 60 帧：到帧即呈现后，宿主呈现 47.4–52.4→60.1 FPS，覆盖帧约 600 帧中 77–126→1，上屏 47.6→60.0 FPS（`.local/mc3-frame-pacing/after/`）。
   APK native 库映像共享，footprint 约 1170→950 MB。`UObject::execLetBool` 读 0x64 为游戏自身竞争
   （[应用差异](KNOWN-ISSUES.md#title-validation)），未修。
 - WebView（[契约](../../src/guest/webview/MODULE.md)）：macOS W1–W3 已收口；Windows WebView2/WGC 定向通过；Android 普通持久沙盒

@@ -711,9 +711,14 @@ void EglDisplayResources::InitializeMultisampleSupport(const std::shared_ptr<Egl
             glBindFramebuffer(GL_FRAMEBUFFER, target);
             std::array<GLubyte, 4> pixel{};
             glReadPixels(1, 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel.data());
-            supported = glGetError() == GL_NO_ERROR && samples == kSamples && pixel[0] >= 24 && pixel[0] <= 27 &&
-                        pixel[1] >= 50 && pixel[1] <= 53 && pixel[2] >= 73 && pixel[2] <= 78 &&
-                        (format == EglColorFormat::rgba8888 ? pixel[3] >= 50 && pixel[3] <= 52 : pixel[3] == 255);
+            const bool pixel_supported =
+                format == EglColorFormat::rgb565
+                    ? pixel[0] >= 24 && pixel[0] <= 25 && pixel[1] >= 49 && pixel[1] <= 53 && pixel[2] >= 74 &&
+                          pixel[2] <= 75 && pixel[3] == 255
+                    : pixel[0] >= 24 && pixel[0] <= 27 && pixel[1] >= 50 && pixel[1] <= 53 && pixel[2] >= 73 &&
+                          pixel[2] <= 78 &&
+                          (format == EglColorFormat::rgba8888 ? pixel[3] >= 50 && pixel[3] <= 52 : pixel[3] == 255);
+            supported = glGetError() == GL_NO_ERROR && samples == kSamples && pixel_supported;
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             glDeleteFramebuffers(1, &multisampled);
             glDeleteFramebuffers(1, &target);

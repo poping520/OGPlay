@@ -234,7 +234,7 @@ void SleepPreciseNs(const std::uint64_t duration_ns) {
 }
 
 #if !defined(__APPLE__) && !defined(_WIN32)
-void WaitHostEvents(const std::uint64_t duration_ns) {
+void WaitHostEvents(const std::uint64_t duration_ns, const bool) {
     SleepPreciseNs(duration_ns);
 }
 #endif

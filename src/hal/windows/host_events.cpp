@@ -41,12 +41,12 @@ void WakeWebContentUi() noexcept {
     if (const auto event = UiWakeEvent()) SetEvent(event);
 }
 
-void WaitHostEvents(const std::uint64_t duration_ns) {
+void WaitHostEvents(const std::uint64_t duration_ns, const bool pump_short_wait) {
     if (duration_ns == 0) return;
     constexpr std::uint64_t kSleepMarginNs = 1'000'000;
     constexpr std::uint64_t kWaitThresholdNs = 1'500'000;
     constexpr std::uint64_t kWaitSliceNs = 4'000'000;
-    if (duration_ns <= kWaitThresholdNs || !CanServiceWebContentEvents()) {
+    if ((!pump_short_wait && duration_ns <= kWaitThresholdNs) || !CanServiceWebContentEvents()) {
         SleepPreciseNs(duration_ns);
         return;
     }
@@ -56,6 +56,16 @@ void WaitHostEvents(const std::uint64_t duration_ns) {
         const auto elapsed_ns = Clock::SteadyTimestampNs() - started_ns;
         return elapsed_ns < duration_ns ? duration_ns - elapsed_ns : std::uint64_t{0};
     };
+    if (pump_short_wait && duration_ns <= kWaitThresholdNs) {
+        DrainWebContentUi();
+        MSG message{};
+        while (remaining() != 0U && PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+        SleepPreciseNs(remaining());
+        return;
+    }
     // One synchronization timer per calling thread, with no callback/APC or periodic rearm.
     thread_local const OwnedHandle timer(CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
                                                                 TIMER_MODIFY_STATE | SYNCHRONIZE));

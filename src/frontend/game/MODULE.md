@@ -59,6 +59,7 @@ ValidateExternalGuestDirectory 为 CLI、导入与游戏设置提供统一 /sdca
 `frontend.frame_timing`：最后至多 4096 个呈现帧的 active wall-time 中位数。统一 Clock
 计时覆盖 step、离线音频混合与 present，累计无呈现的有效 step；不含 MCP 等待、截图、
 启动与循环外 idle sleep。关闭时不读额外时间源，不输出逐帧明细。
+限帧等待中呈现的新读回帧同样计入 active present/帧样本，切片等待时间不计入。
 
 
 `AssembleAndroidContext` 在建立 VM 前校验 API19 启动类路径。ROM AssetManager 从框架归档
@@ -85,4 +86,9 @@ look 原点/范围随新 surface 重算。已应用的方向形状不变时不�
 实时循环在开始计时和推进 step 前查询 session 的 ReadyForFrame；生产者未完成且未进入真实阻塞时，
 复用已有空闲分支处理窗口/MCP 事件。查询不放行 swap，也不推进 guest 时间；手动步进仍以完整
 step 为单位。帧时间的计算口径保持原样，空闲分支与原有 FPS 节流一样位于活跃帧计时之外。
+FPS 上限生效时，本步剩余时间内新读回的帧到达即呈现：沿用下一步的绝对截止时刻，
+以最多 1 ms 的 WaitHostEvents 切片取帧，并显式服务短等待中的宿主 UI 事件；不增加固定一帧延迟，
+不改变 swap 放行或 guest Clock。取帧前仅收集已变化的 WindowSystem 像素，使经 ROM holder 发布的
+异步读回无需等下一步合成。已到截止时刻不再等待，呈现与宿主回调的耗时从剩余预算扣除。
+不限帧率与 MCP 手动步进仍只取最新帧并沿用原空闲睡眠；后台、暂停和等待 producer 的空闲分支不变。
 Android 后台期间空闲等待为 50 ms，每秒约 20 次唤醒，前台通知、MCP 请求和退出广播增加的轮询延迟最多为 50 ms。

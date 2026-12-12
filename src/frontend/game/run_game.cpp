@@ -1005,6 +1005,23 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
         std::uint64_t active_step_ns{}, active_present_ns{};
         std::size_t frame_sample_count{};
         std::uint64_t active_frame_ns{};
+        const auto present_measured = [&] {
+            const auto started_ns = measure_frames ? hal::Clock::SteadyTimestampNs() : 0;
+            const bool did_present = present_latest();
+            if (measure_frames) {
+                const auto elapsed_ns = hal::Clock::SteadyTimestampNs() - started_ns;
+                active_present_ns += elapsed_ns;
+                active_frame_ns += elapsed_ns;
+                if (did_present) {
+                    const auto index = frame_sample_count++ % frame_samples.size();
+                    frame_samples[index] = active_frame_ns;
+                    step_samples[index] = active_step_ns;
+                    present_samples[index] = active_present_ns;
+                    active_step_ns = active_present_ns = active_frame_ns = 0;
+                }
+            }
+            return did_present;
+        };
         // The frame loop stops while the dialog is up. A dialog the host cannot show must not
         // leave the user with a window that will not close.
         const auto confirm_close = [&] {
@@ -1238,24 +1255,22 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                     last_audio_ticks = stepped.clock_ticks;
                 }
                 if (mcp_manual_step) --permitted_steps;
-                const auto present_started_ns = measure_frames ? hal::Clock::SteadyTimestampNs() : 0;
-                frame_presented = present_latest();
-                if (measure_frames) {
-                    active_present_ns += hal::Clock::SteadyTimestampNs() - present_started_ns;
-                    active_frame_ns += hal::Clock::SteadyTimestampNs() - frame_started_ns;
-                    if (frame_presented) {
-                        const auto index = frame_sample_count++ % frame_samples.size();
-                        frame_samples[index] = active_frame_ns;
-                        step_samples[index] = active_step_ns;
-                        present_samples[index] = active_present_ns;
-                        active_step_ns = active_present_ns = 0;
-                        active_frame_ns = 0;
-                    }
-                }
+                if (measure_frames) active_frame_ns += hal::Clock::SteadyTimestampNs() - frame_started_ns;
+                frame_presented = present_measured();
                 const auto stats = guest->Stats();
                 LogProfileFrameProgress(logger, stepped.frame, stepped.clock_ticks, presented, stats.draws,
                                         stats.clears);
                 publish_session();
+                // Consume late readbacks before the next iteration queries producer readiness
+                // or releases another swap. Keep the original absolute step deadline.
+                PresentCappedFramesUntil(
+                    frame_period_ns, step_deadline_ns, hal::Clock::SteadyTimestampNs,
+                    [&] {
+                        dex_lifecycle->CollectPendingFrame();
+                        static_cast<void>(present_measured());
+                    },
+                    [&] { return !quit && !guest->ExitRequested() && !runtime::SessionExitRequested(*dex_context); },
+                    [](const std::uint64_t ns) { hal::WaitHostEvents(ns, true); });
             } catch (const std::exception& error) {
                 const auto description = DescribeRunFault(error);
                 if (!failure) {
@@ -1274,7 +1289,7 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                 publish_session();
                 if (!mcp_manual_step) quit = true;
             }
-            if (ShouldIdleSleepAfterFrameStep(frame_presented)) {
+            if (frame_period_ns == 0U && ShouldIdleSleepAfterFrameStep(frame_presented)) {
                 hal::WaitHostEvents(1'000'000);
             }
         }

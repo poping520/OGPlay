@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <algorithm>
 #include <exception>
 #include <string>
 #include <vector>
@@ -57,6 +58,22 @@ private:
 [[nodiscard]] constexpr bool ShouldIdleSleepAfterFrameStep(
     const bool frame_presented) noexcept {
     return !frame_presented;
+}
+
+// Poll only during an advancing capped step's remaining host time. The caller keeps
+// the original absolute deadline and supplies WaitHostEvents, never a guest clock wait.
+template <class Now, class Present, class Running, class Wait>
+void PresentCappedFramesUntil(std::uint64_t frame_period_ns, std::uint64_t deadline_ns, Now&& now, Present&& present,
+                              Running&& running, Wait&& wait) {
+    if (frame_period_ns == 0U) return;
+    constexpr std::uint64_t kPollSliceNs = 1'000'000;
+    while (running() && now() < deadline_ns) {
+        present();  // TakeLatestFrame also propagates collector failures through the normal path.
+        if (!running()) return;
+        const auto after_present = now();
+        if (after_present >= deadline_ns) return;
+        wait(std::min(kPollSliceNs, deadline_ns - after_present));
+    }
 }
 
 /// 以宿主 Clock ticks 节流长 guest call 期间的窗口事件泵。slice observer 在

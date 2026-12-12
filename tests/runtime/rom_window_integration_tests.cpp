@@ -14,6 +14,7 @@
 #include <doctest/doctest.h>
 
 #include "ogplay/loader/apk.h"
+#include "ogplay/frontend/run_apk_progress.h"
 #include "ogplay/runtime/bionic/bionic_profile.h"
 #include "ogplay/runtime/integration/dexvm_android.h"
 #include "ogplay/video/ffmpeg_video_player.h"
@@ -327,6 +328,60 @@ TEST_CASE("P3 ROM Activity exit takes focus from the dialog before pause and des
         CHECK(fixture.context->rom_windows->system.Layers().empty());
         CHECK(fixture.Read(activity, "lateFocus") == 0);
     }
+}
+
+TEST_CASE("P3 capped frame collection presents late window pixels without advancing the guest") {
+    RomWindowApp fixture("WindowActivity");
+    fixture.Step();
+    auto& lifecycle = fixture.app->ActivityLifecycle();
+    auto& system = fixture.context->rom_windows->system;
+    const auto window = system.Add({.format = 1, .width = 320, .height = 400}, true);
+    const auto post = [&](std::uint8_t red) {
+        auto pixels = std::make_shared<video::VideoFrame>();
+        pixels->width = 320;
+        pixels->height = 400;
+        pixels->rgba8.assign(320U * 400U * 4U, 255U);
+        for (std::size_t i = 0; i < pixels->rgba8.size(); i += 4)
+            pixels->rgba8[i] = red;
+        system.Post(window, std::move(pixels), false, true, false, true);
+    };
+    post(0);
+    lifecycle.CollectPendingFrame();
+    auto initial = fixture.app->NativeProcess().TakeLatestFrame();
+    REQUIRE(initial);
+    const auto before = lifecycle.State();
+    const auto uptime = fixture.context->uptime_nanos.load();
+    const auto generation = [&] {
+        std::scoped_lock lock(fixture.context->egl.pace_mutex);
+        return fixture.context->egl.pace_generation;
+    };
+    const auto swaps = generation();
+    std::uint64_t now{}, sequence = initial->sequence;
+    std::vector<int> colors;
+    frontend::PresentCappedFramesUntil(
+        16'666'667, 5'000'000, [&] { return now; },
+        [&] {
+            lifecycle.CollectPendingFrame();
+            if (auto frame = fixture.app->NativeProcess().TakeLatestFrame()) {
+                CHECK(frame->sequence == ++sequence);
+                colors.push_back(frame->Pixels()[0]);
+                CHECK(now == (colors.size() == 1 ? 1'000'000 : 3'000'000));
+            }
+        },
+        [] { return true; },
+        [&](std::uint64_t ns) {
+            now += ns;
+            if (now == 1'000'000) post(31);
+            if (now == 3'000'000) post(79);
+        });
+    CHECK(colors == std::vector<int>{31, 79});
+    CHECK(now == 5'000'000);
+    CHECK(lifecycle.State().frame == before.frame);
+    CHECK(lifecycle.State().clock_ticks == before.clock_ticks);
+    CHECK(fixture.context->uptime_nanos.load() == uptime);
+    CHECK(generation() == swaps);
+    CHECK_FALSE(fixture.app->NativeProcess().TakeLatestFrame());
+    system.Remove(window);
 }
 
 TEST_CASE("P3 ROM GLSurfaceView publishes beneath software overlays and retains EGL context") {

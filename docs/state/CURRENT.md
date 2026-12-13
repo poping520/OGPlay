@@ -76,7 +76,7 @@ Linux x64 第一阶段：release CLI 与 dev 单元测试可构建，HAL、WebVi
   Android Vulkan/macOS Metal 单一全屏不透明 EGL 图层已接 GPU 直接呈现、GPU 提示浮层与按需源帧读回。
   MC3 限 60 帧：一加 13 instructions 降 21.31%、task-clock 降 19.92%（配对 95% CI 下界 20.93%/12.51%）；
   macOS 标题页 20 秒 CPU 时间 6.57→5.00 s（降 23.9%）。按需读回本步与同会话 HEAD 配对 4.85→4.93 s（+1.65%，小于 5% 阈值）；
-  macOS 窗口交互已手测；Windows/Linux、多图层与独立呈现线程留后续，见 [GPU 呈现](../../src/frontend/game/MODULE.md)。
+  macOS 窗口交互已手测；Windows 已接高性能选卡与 D3D11 子 HWND 直接呈现，MC3 确认 RTX 2060；4 对启动 CPU 降 55.9%（95% CI 51.7%–60.1%），46.6→60 fps、内存下降；缺 EGL fence 的 CPU 回退/捕获保留同步，窗口交互待手测，SDK 缓存缺陷未修复（见 [任务](../tasks/GPU-PRESENT.md)）；Linux、多图层与独立呈现线程留后续，见 [GPU 呈现](../../src/frontend/game/MODULE.md)。
   APK native 库映像共享，footprint 约 1170→950 MB。`UObject::execLetBool` 读 0x64 为游戏自身竞争
   （[应用差异](KNOWN-ISSUES.md#title-validation)），未修。
 - WebView（[契约](../../src/guest/webview/MODULE.md)）：macOS W1–W3 已收口；Windows WebView2/WGC 定向通过；Android 普通持久沙盒

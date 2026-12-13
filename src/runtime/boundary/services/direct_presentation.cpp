@@ -3,8 +3,9 @@
 #include "ogplay/hal/clock.h"
 
 namespace ogplay::runtime {
-DirectPresentation::DirectPresentation(std::shared_ptr<hal::NativeWindow> window, base::Logger& logger, Present present)
-    : window_(std::move(window)), logger_(logger), present_(std::move(present)) {
+DirectPresentation::DirectPresentation(std::shared_ptr<hal::NativeWindow> window, base::Logger& logger, Present present,
+                                       std::function<void()> retire)
+    : window_(std::move(window)), logger_(logger), present_(std::move(present)), retire_(std::move(retire)) {
     logger_.Write(base::LogLevel::info, "runtime.present.eligibility", "CPU frames required", {},
                   {{"reason", "awaiting_eligible_egl_producer"}}, {.mode = base::RateLimitMode::none});
 }
@@ -89,6 +90,7 @@ bool DirectPresentation::TryPresent(std::shared_ptr<gles::EglDisplayResources> d
         std::string reason = consumer_;
         if (reason.empty() && capture_fallback_.load()) reason = "capture_timeout";
         if (reason.empty() && factor != 1) reason = "supersampling";
+        if (reason.empty() && !present_ && display && !display->WindowCapable()) reason = "backend_not_window_capable";
         if (reason.empty() && !scene) reason = "composition_not_single_opaque_egl";
         if (failed_ &&
             (scene != failed_scene_ || holder != failed_holder_ || window_->SurfaceGeneration() != failed_hardware_))
@@ -130,6 +132,8 @@ bool DirectPresentation::TryPresent(std::shared_ptr<gles::EglDisplayResources> d
             success = presenter_->Present(source, overlay ? *overlay : empty);
         }
         if (!success) {
+            // A failed UI handoff follows the same latched CPU fallback as an EGL failure.
+            window_->RethrowPreparationFailure();
             std::scoped_lock lock(mutex_);
             if (state_ == State::gpu) {
                 fallback_ = "native_surface_unavailable";
@@ -181,9 +185,16 @@ bool DirectPresentation::NeedsCpuFrame() const {
 }
 
 void DirectPresentation::CpuFrameReady() {
-    std::scoped_lock lock(mutex_);
+    std::unique_lock lock(mutex_);
     if (state_ != State::returning) return;
-    if (presenter_) presenter_->Retire();
+    // The GL owner serializes swaps. Keep the window in returning while DXGI may
+    // synchronously dispatch messages to a UI thread querying this state.
+    lock.unlock();
+    if (presenter_)
+        presenter_->Retire();
+    else if (retire_)
+        retire_();
+    lock.lock();
     window_->ReturnToCpu();
     Transition(State::cpu, fallback_);
 }

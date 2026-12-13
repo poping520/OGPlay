@@ -231,10 +231,19 @@ Depth32Float_Stencil8 纹理；逻辑格式/导入/位数探测归 gles，
 HAL 持有/释放原生对象，向上层只提供 opaque buffer。不是 guest 指针；不执行 GLES、
 配置选择或呈现。其他宿主返回不可用，由原生 EGL 路径或明确失败处理。
 
+## 宿主 GPU 选择与诊断
+
+`EnumerateHostGpuAdapters/SelectHostGpuAdapter` 在 Windows 依据 DXGI 的高性能、省电或系统默认顺序
+返回硬件适配器，排除软件设备；LUID 只用于本次会话，不持久化，不更改系统图形设置。
+其他平台保持既有选卡行为，不产生 DXGI 身份。`DescribeHostD3d11Device` 从借用的宿主设备查询
+实际适配器与驱动，公共类型不包含 Windows SDK 类型，不接受 guest 句柄。
+`WindowInput::RendererName/RendererAdapter` 独立报告 SDL 渲染器及可查询的实际设备；
+未知设备保持未提供状态，不把游戏所选 GPU 冒充 SDL 的设备。
+
 ## 原生窗口生产者交接
 
 `PresentationPlatform/PresentationWindow/ServicePresentationWindow` 显式提供宿主呈现事实。
-真实 Android 与 macOS Cocoa 的已显示 SDL 窗口分别发布 window/layer 目标类型；
+真实 Android、macOS Cocoa 与 Windows 的已显示 SDL 窗口分别发布 window/layer/hwnd 目标类型；
 dummy/offscreen、隐藏窗口与其他平台不启用。SDL owner 响应 `NativeWindow::Request`，销毁帧纹理与 renderer 后，
 发布宿主句柄和 surface 代际；句柄不进入 guest。回到 CPU 的首帧准备好后，GL owner
 退役 attachment 并 `ReturnToCpu`，SDL owner 重建 renderer、确认 `Reclaimed` 后才上传。
@@ -251,3 +260,12 @@ macOS 通过非阻塞 `BeginInvalidation/Detached` 退役发布代际；UI owner
 归还后才能移除原生 layer。`QueueOwnerWork/ServiceOwnerWork` 在不持 publication 锁时
 执行宿主准备任务，不调用 guest；原生句柄和准备任务均不向 guest 暴露。macOS ANGLE 的适配以实际 backing 像素尺寸
 计算，CPU renderer 保留 SDL 原有的像素密度策略。
+
+Windows 同样使用非阻塞失效；目标同时冻结 HWND 客户区的像素宽高。UI owner 不执行 EGL、
+不等待 GL owner；尺寸、DPI 或可见性变化时先禁止新 attachment，旧 surface 退役后再发布。
+UI 准备失败经 `FailPreparation` 锁存，停止发布；GL owner 在未能呈现时通过
+`RethrowPreparationFailure` 取出原因并触发 CPU 回退，SDL owner 在 `Reclaimed` 时清除错误。
+主动隐藏建窗的手动步进仍可通过 CPU 发布截图，最小化或零尺寸窗口暂停呈现。
+关闭有在途 attachment 时延迟销毁窗口及其 SDL/图标资源，直到 GL owner 归还；细节见 windows MODULE。
+`RecordPresent/HostPresents` 记录固定像素目标最近有界数量的实际宿主 swap 完成点和耗时，
+时间由统一 Clock 提供，不能作为 guest 时钟或节拍来源。

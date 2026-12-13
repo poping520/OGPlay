@@ -134,6 +134,33 @@ beforeunload 使用页面 shim 保证 API19 的无用户手势路径，避免现
 native beforeunload 事件不重复运行已捕获的监听器。主框架 video 采用同形伪全屏 shim；元素/子框架全屏降级。
 暂停经既有页面 shim；原生媒体/全部 CSS/按键、跨框架行为仍需完整矩阵验证，WebArchive 明确返回失败并记账。
 
+## GPU 适配器
+
+`gpu_adapter.cpp` 使用 `IDXGIFactory6::EnumAdapterByGpuPreference` 的高性能、省电或默认排序，
+过滤 `DXGI_ADAPTER_FLAG_SOFTWARE`，不按厂商、设备名称、显存或固定序号推测性能。
+无硬件适配器或 DXGI 查询失败明确报错；要求 Windows 10 1803+ 的 DXGI 1.6（既有 WebView
+窗口路径要求更高版本）。实际 D3D11 设备经 `IDXGIDevice::GetAdapter` 查询 LUID、名称及厂商/设备 ID；
+驱动版本查询不可用时为空，不生成猜测值。不修改系统设置或第三方实现。
+
+## 游戏呈现 HWND
+
+SDL owner 在发布 HWND 前销毁帧纹理及 renderer。D3D11 路径临时持有 renderer 的真实交换链和
+device，销毁后 ClearState/Flush 并释放临时引用，最后一次交换链 Release 必须为零；失败明确报错，
+不发布仍被 SDL 占用的目标。ANGLE 使用全客户区宿主子 HWND：SDL 的 flip 交换链实际呈现后，
+父 HWND 的 bitblt 输出可能继续显示旧 flip 内容，不能仅凭成功 swap 判定交接完成。
+子窗口每代新建，始终只承载 ANGLE bitblt；命中测试穿透给父窗口，不获取焦点或改变 SDL 输入。
+回 CPU 时须先收到 ANGLE surface 的 Detach、销毁子 HWND，再重建父窗口的 SDL renderer。
+
+`GameWindowTarget` 仅在 HWND 所在线程维护，读取 GetClientRect、GetDpiForWindow 和可见/最小化状态；
+尺寸、DPI 或可见性变化使用 BeginInvalidation/Detached，冻结每代像素尺寸后才重新发布。
+等待 Detach 期间即使恢复原尺寸也必须完成退役。交接和模态 timer 内的准备错误通过
+NativeWindow 交给 GL owner，按 CPU 首帧交接顺序恢复 SDL；异常不得穿过 Win32 回调边界。
+16 ms 窗口 timer 使拖动缩放和关闭确认的模态消息循环仍能维护代际；已排队的退役 timer 消息
+须核验窗口当前 owner 身份，不能触碰已释放目标。UI 不调用 EGL、不阻塞等待 GL；
+固定尺寸 surface 的创建、swap 与销毁全部属于 GL owner。子 HWND 每代尺寸不变，父窗口尺寸/DPI
+变化先退役 surface，再销毁旧子窗口并新建。普通 guest 等待保留有效代际，安全点处理失效。
+关闭时若仍有 attachment，保活 HWND、SDL 子系统及图标，timer 在 Detach 后执行最终销毁。
+
 ## 测试
 
 契约测试放在 `tests/hal/`；需要窗口的测试必须提供 headless 跳过条件。

@@ -9,6 +9,12 @@
 `--app-language <ui|标签>` 独立选择模拟 Android 的语言，缺省或 ui 跟随本次解析的界面语言；
 在 VM/资源创建前按标签的 语言-地区 注入同源的 locale_language/locale_region，供 Java Locale、资源与 NDK 配置及只读语言属性使用。应用没有对应翻译时按 Android 资源回退规则处理。
 用户关闭请求经 HAL 确认后才停止，确认框文案来自 app 文案表；取消恢复输入/音频推进。
+Windows GUI 游戏模式与 CLI 共用 HAL 高性能选卡，建会话前确定 LUID 并传给所有 ANGLE 上下文；
+不修改 Windows 或用户配置。`frontend.gpu.selection` 记录选择策略、身份与驱动，
+`frontend.gpu.sdl` 单独记录 SDL renderer 的实际设备及是否跨适配器。SDL D3D11 仍自行选择设备，
+其 CPU 帧上传与主 guest GPU 可不同，不声称已实现统一的 SDL 设备绑定。
+`runtime.gpu.device` 使用真实 ANGLE context 的设备身份和未改写的 GL_RENDERER 记日志，
+不使用模拟 Android 设备的 GPU 文案替代真实硬件。
 非故障停止在调用 guest 关闭回调前先隐藏窗口，避免回调期间停在冻结画面；隐藏失败只记 warn。
 
 VFS 装配、持久实例选择、MCP/诊断、Clock、输入与退出不变量沿用父模块契约。
@@ -93,7 +99,7 @@ FPS 上限生效时，本步剩余时间内新读回的帧到达即呈现：沿�
 不限帧率与 MCP 手动步进仍只取最新帧并沿用原空闲睡眠；后台、暂停和等待 producer 的空闲分支不变。
 Android 后台期间空闲等待为 50 ms，每秒约 20 次唤醒，前台通知、MCP 请求和退出广播增加的轮询延迟最多为 50 ms。
 
-Android/macOS 实时窗口按 HAL 发布的平台事实选择可窗口化 display。后台/挂起、超采样及
+Android/macOS/Windows 实时窗口按 HAL 发布的平台事实显式传入原生平台类型，并选择可窗口化 display。后台/挂起、超采样及
 不符合单一全屏不透明 EGL 图层认证的合成保留 CPU 路径。MCP 会话与编辑器端口本身不要求
 像素；输入只读最新 GPU 呈现元数据，exit-after-frames 使用实际 CPU/GPU 成功呈现计数，
 诊断状态/栈快照不读取画面。这两类模式不因启用而切 CPU；目前退出参数没有保存末帧的消费者。
@@ -119,10 +125,14 @@ GPU 拥有窗口时释放空闲的 CPU 浮层合成暂存；保留最近读回�
 失败走同一临时 CPU 首帧回退；2 秒未交付对 control.frame 明确报超时，其他 editor 请求可继续处理。
 冻结不增加 Android lifecycle 或 guest 时间跳变；这与此前等待 CPU 首帧的可观察边界相同。
 
-第一阶段支持 Android Vulkan 与 macOS Metal，RGBA8888/RGB888/RGB565 backing；Windows/Linux、
+支持 Android Vulkan、macOS Metal 与 Windows D3D11，RGBA8888/RGB888/RGB565 backing；Linux、
 多图层 GPU 合成、独立呈现线程及 vsync 主循环仍不支持。认证来自 WindowSystem，不以游戏名或帧存储形式判定。
 性能复核采用同会话 HEAD Release 基线、MC3 同一标题/菜单、限 60 帧；macOS 取 20 秒进程 CPU
 时间与 sample/top、上屏间隔和 footprint；非性能步骤允许噪声但超过 5% 必须先调查。
 Android 首阶段 MC3 门槛为至少 4 对独立启动、每次 3×20 s，按启动配对的 instructions 降幅
 95% CI 下界 ≥20%、task-clock 下界 ≥10%；未锁频 cycles 仅辅助。后续功能步骤要求不回退。
 macOS 缩放、全屏、最小化、换屏、关闭确认、F1、F2 的实际窗口交互由用户验收。
+Windows 使用同一认证、浮层及按需捕获管线。`OGPLAY_FRAME_BENCHMARK=1` 时，结束日志
+`frontend.present_timing` 导出最近 4096 个 HWND EGL swap 完成时间点、耗时及 p50/p95/max；
+由统一 Clock 计时，不改变 guest swap、帧节拍或时间源。Windows 性能按启动配对计算
+3×20 秒进程 CPU、实际 Present 间隔及内存，95% CI 的 CPU 降幅下界要求至少 10%。

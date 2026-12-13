@@ -259,11 +259,23 @@ query/bind、紧密 RGBA→EGLImage→EXTERNAL_OES 上传及 detach 删除。图
 内部 2D texture/EGLImage 仅作存储导入，绑定后由 external sibling 保有存储；恢复 2D binding 和
 unpack PBO/行状态。无 current、失配与缺 external 能力分别明确失败，不新建 Context 或改写 shader。
 
+## 显式宿主适配器
+
+`AngleBackend::adapter_luid` 可携带上层选定的非零 DXGI LUID，仅允许 hardware D3D11。
+display 创建时通过 `EGL_ANGLE_platform_angle_d3d_luid` 传入，其他后端不得携带此身份。
+初始化后通过 EGL device query 取得真实 D3D11 device，再经 HAL 查询实际适配器；
+`EglContextInfo::host_device/AngleFrame::HostDevice` 保存独立于 guest GPU 字符串的宿主事实。
+显式 LUID 与真实设备不符时清理 display 并明确失败，不能接受 ANGLE 默认设备回退。
+同会话的 managed/guest display、呈现器及异步读回 collector 继承同一 backend 身份；
+共享 context 不得重新按默认适配器选卡。未指定 LUID 的底层调用保留 ANGLE 原选择。
+
 ## 宿主窗口呈现
 
 `EglDisplayMode` 由窗口上层显式注入，缺省 headless。受支持的实时可见原生窗口使用
-`window`：Vulkan 选择 `EGL_PLATFORM_ANDROID_KHR`，Metal 保留原 display 属性并要求 config
-同时具备 WINDOW/PBUFFER_BIT。隐藏、离屏与手动会话不改变 display。模式随 `EglContextInfo` 传递，异步读回 collector 必须继承生产者
+`window` 配合 `AngleBackend::native_platform`：Vulkan 仅在 android 原生平台选择
+`EGL_PLATFORM_ANDROID_KHR`；D3D11 仅在 win32 原生平台窗口化；Metal 保留原 display 属性。
+窗口 config 同时要求 WINDOW/PBUFFER_BIT。Windows Vulkan 回退自动解析为 headless，
+`WindowCapable` 与 `EglContextInfo::display_mode` 反映有效模式，不误用 Android 平台。隐藏、离屏与手动会话不改变 display。模式随 `EglContextInfo` 传递，异步读回 collector 必须继承生产者
 模式，否则跨 display 的共享 Context 会失败。
 
 `WindowPresenter` 在调用 guest swap 的同一宿主线程使用不共享的宿主 Context；它的 program、
@@ -274,7 +286,8 @@ shader、texture 和 buffer 与全部 guest share group 隔离，因此不用在
 窗口 display 上，原生 config 允许时，内部 pbuffer 存储可绑定为纹理；guest 的 surface 属性
 仍取 registry 原值。呈现前解析原有 MSAA，再把 pbuffer 直接绑定到宿主纹理，以最近邻 quad
 按 `FitDisplayRect` 绘制，无中间整帧 FBO/CPU 搬运。Android 已观察到 pbuffer 纹理的纵向
-与原读回相反，采样显式翻转；Metal 的方向由 HAL 发布的目标事实指定。RGB IOSurface
+与原读回相反，采样显式翻转；Metal 的方向由 HAL 发布的目标事实指定。D3D11 的
+RGBA8888/RGB888/RGB565 原生 pbuffer 均直接绑纹理，实测不翻转；不引入整帧 CPU 搬运。RGB IOSurface
 在宿主内部绑定为纹理；packed RGB565 直接导入已有 EGLImage 为宿主纹理，生产者先 flush，
 不产生整帧中间拷贝，也不扩大 guest texture-binding 支持。不具备采样入口的存储回到 CPU。
 浮层只更新变化的预乘 RGBA 纹理（FPS 小块或含控制提示的整屏纹理），与源图使用同一逻辑最近邻像素，避免独立缩放矩形
@@ -291,3 +304,12 @@ Metal 目标显式要求在 owner 上准备：GL 线程排入异步任务后继�
 仅颜色附件的 window surface、初始化宿主 Context，并以无绘制的空 swap 应用 interval 0；此初始化不计
 呈现。准备完成后由 GL 线程使用，主线程从不等待 guest。已发布 layer 的 bounds/scale 不变，
 尺寸变化先失效并退役 surface 再发布下一代，因此 ANGLE 的尺寸检查不在 GL 线程修改 layer。
+
+Windows HWND 目标携带每代固定像素尺寸，以 `EGL_FIXED_SIZE_ANGLE`、EGL_WIDTH/HEIGHT
+创建仅颜色附件的 window surface，按 FitDisplayRect 留黑边。全部 EGL 操作在 GL owner，
+UI 不切换此 display 的 Context；UI 只发布/失效 HWND，不能等待 GL。有效固定目标在普通
+guest 等待时保留，失效后由 GL 安全点销毁并 Detach，随后 UI 才可重建 SDL 或销毁 HWND。
+Windows 原生 RGB565 pbuffer 的采样值在浮层混合前按 5/6/5 UNORM 舍入到 8 位，匹配
+同步 ReadPixels 的输出，避免 D3D11 位复制扩展造成部分分量相差 1；不读取或复制整帧 CPU 像素。
+D3D11 仍排除异步读回：固定 SDK 在 RTX 2060 的 ES2/ES3 提供 PBO/map，但未发布
+`EGL_KHR_fence_sync`，不满足既有 collector 的同步契约；CPU 路径与按需捕获保持同步。

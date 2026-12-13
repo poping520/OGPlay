@@ -148,6 +148,7 @@ ogplay_suppress_source_warnings(third_party/yyjson/src/yyjson.c)
 ogplay_add_module(ogplay_hal Hal
     src/hal/clock.cpp
     src/hal/fs.cpp
+    src/hal/gpu_adapter.cpp
     src/hal/host_network.cpp
     src/hal/sdl_audio_output.cpp
     src/hal/native_window.cpp
@@ -158,12 +159,13 @@ ogplay_add_module(ogplay_hal Hal
 target_link_libraries(ogplay_hal PRIVATE OGPlay::Base)
 if(WIN32)
     target_sources(ogplay_hal PRIVATE src/hal/rgb_surface_storage.cpp)
-    target_link_libraries(ogplay_hal PRIVATE bcrypt d2d1 dwmapi dwrite shell32 ws2_32)
+    target_link_libraries(ogplay_hal PRIVATE bcrypt d2d1 dwmapi dwrite dxgi shell32 ws2_32)
     target_sources(ogplay_hal PRIVATE
         src/hal/windows/file_lock.cpp
         src/hal/windows/file_clone.cpp
         src/hal/windows/diagnostic_trigger.cpp
         src/hal/windows/game_window.cpp
+        src/hal/windows/gpu_adapter.cpp
         src/hal/from_chars.cpp
         src/hal/windows/host_environment.cpp
         src/hal/windows/host_events.cpp

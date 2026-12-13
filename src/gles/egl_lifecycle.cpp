@@ -1,6 +1,7 @@
 #include "ogplay/gles/egl_lifecycle.h"
 
 #include <array>
+#include <bit>
 #include <filesystem>
 #include <iomanip>
 #include <limits>
@@ -26,6 +27,16 @@
 #endif
 
 namespace ogplay::gles {
+EglDisplayMode ResolveEglDisplayMode(AngleBackend backend, EglDisplayMode requested) noexcept {
+    if (requested == EglDisplayMode::headless) return requested;
+    if (backend.device != AngleDevice::hardware) return EglDisplayMode::headless;
+    if (backend.renderer == AngleRenderer::metal) return requested;
+    if (backend.renderer == AngleRenderer::d3d11 && backend.native_platform == AngleNativePlatform::win32)
+        return requested;
+    if (backend.renderer == AngleRenderer::vulkan && backend.native_platform == AngleNativePlatform::android)
+        return requested;
+    return EglDisplayMode::headless;
+}
 namespace {
 
 #if OGPLAY_HAS_ANGLE
@@ -72,6 +83,16 @@ std::map<EglHandle, DisplayReference> native_display_references;
     throw EglLifecycleError(operation, api.GetError());
 }
 
+std::optional<hal::GpuAdapterInfo> QueryHostDevice(EglApi& api, EglHandle display, AngleBackend backend) {
+    if (backend.renderer != AngleRenderer::d3d11 || backend.device != AngleDevice::hardware) return std::nullopt;
+    auto info = api.DeviceInfo(display);
+    if (backend.adapter_luid && (!info || info->luid != *backend.adapter_luid))
+        throw std::runtime_error("ANGLE D3D11 adapter mismatch: requested " + std::to_string(*backend.adapter_luid) +
+                                 ", actual " +
+                                 (info ? std::to_string(info->luid) + " (" + info->name + ")" : "unavailable"));
+    return info;
+}
+
 #if OGPLAY_HAS_ANGLE
 
 template <typename Target, typename Source>
@@ -113,7 +134,22 @@ public:
     explicit NativeAngleEglApi(EglContextTrace trace, EglDisplayMode mode) noexcept : trace_(trace), mode_(mode) {}
 
     EglDisplayMode DisplayMode() const noexcept override { return mode_; }
+
+    std::optional<hal::GpuAdapterInfo> DeviceInfo(EglHandle display) const override {
+        const auto query_display =
+            reinterpret_cast<PFNEGLQUERYDISPLAYATTRIBEXTPROC>(eglGetProcAddress("eglQueryDisplayAttribEXT"));
+        const auto query_device =
+            reinterpret_cast<PFNEGLQUERYDEVICEATTRIBEXTPROC>(eglGetProcAddress("eglQueryDeviceAttribEXT"));
+        EGLAttrib device{}, native{};
+        if (!query_display || !query_device ||
+            !query_display(ReinterpretHandle<EGLDisplay>(display), EGL_DEVICE_EXT, &device) ||
+            !query_device(reinterpret_cast<EGLDeviceEXT>(device), EGL_D3D11_DEVICE_ANGLE, &native) || !native)
+            throw std::runtime_error("ANGLE D3D11 actual adapter query failed");
+        return hal::DescribeHostD3d11Device(reinterpret_cast<void*>(native));
+    }
     EglHandle GetPlatformDisplay(const AngleBackend backend) override {
+        static_cast<void>(AngleBackendName(backend));
+        mode_ = ResolveEglDisplayMode(backend, mode_);
         if (driver_environment_.has_value()) {
             throw std::logic_error(
                 "previous ANGLE display initialization is incomplete");
@@ -162,14 +198,18 @@ public:
             }
             return display;
         }
-        const EGLint attributes[]{
-            EGL_PLATFORM_ANGLE_TYPE_ANGLE, RendererAttribute(backend.renderer),
-            EGL_PLATFORM_ANGLE_DEVICE_TYPE_ANGLE,
-            DeviceAttribute(device),
-            EGL_NONE};
+        std::vector<EGLint> attributes{EGL_PLATFORM_ANGLE_TYPE_ANGLE, RendererAttribute(backend.renderer),
+                                       EGL_PLATFORM_ANGLE_DEVICE_TYPE_ANGLE, DeviceAttribute(device)};
+        if (backend.adapter_luid) {
+            const auto luid = *backend.adapter_luid;
+            attributes.insert(attributes.end(), {EGL_PLATFORM_ANGLE_D3D_LUID_HIGH_ANGLE,
+                                                 std::bit_cast<EGLint>(static_cast<std::uint32_t>(luid >> 32)),
+                                                 EGL_PLATFORM_ANGLE_D3D_LUID_LOW_ANGLE,
+                                                 std::bit_cast<EGLint>(static_cast<std::uint32_t>(luid))});
+        }
+        attributes.push_back(EGL_NONE);
         const auto display = ReinterpretHandle<EglHandle>(
-            eglGetPlatformDisplayEXT(EGL_PLATFORM_ANGLE_ANGLE, nullptr,
-                                     attributes));
+            eglGetPlatformDisplayEXT(EGL_PLATFORM_ANGLE_ANGLE, nullptr, attributes.data()));
         if (display == 0) {
             driver_environment_.reset();
         }
@@ -339,13 +379,15 @@ std::shared_ptr<EglDisplayResources> EglDisplayResources::Create(const AngleBack
     result->mode_ = mode;
     result->api_ = CreateNativeAngleEglApi(trace, mode);
     result->info_.backend = backend;
-    result->info_.display_mode = mode;
     result->display_ = result->api_->GetPlatformDisplay(backend);
+    result->mode_ = result->api_->DisplayMode();
+    result->info_.display_mode = result->mode_;
     if (!result->display_) ThrowLastError(*result->api_, EglOperation::get_platform_display);
     if (!result->api_->Initialize(result->display_, result->info_.egl_major,
                                   result->info_.egl_minor))
         ThrowLastError(*result->api_, EglOperation::initialize);
     result->initialized_ = true;
+    result->info_.host_device = QueryHostDevice(*result->api_, result->display_, backend);
     if (!result->api_->ChoosePbufferConfig(result->display_, result->config_))
         ThrowLastError(*result->api_, EglOperation::choose_config);
 #if OGPLAY_HAS_ANGLE
@@ -1001,6 +1043,7 @@ EglLifecycle EglLifecycle::CreatePbuffer(EglApi& api,
                                  .height = height,
                                  .display_mode = api.DisplayMode()});
     lifecycle.display_ = api.GetPlatformDisplay(backend);
+    lifecycle.info_.display_mode = api.DisplayMode();
     if (lifecycle.display_ == 0) {
         ThrowLastError(api, EglOperation::get_platform_display);
     }
@@ -1009,6 +1052,7 @@ EglLifecycle EglLifecycle::CreatePbuffer(EglApi& api,
         ThrowLastError(api, EglOperation::initialize);
     }
     lifecycle.initialized_ = true;
+    lifecycle.info_.host_device = QueryHostDevice(api, lifecycle.display_, backend);
 
     EglHandle config{};
     if (!api.ChoosePbufferConfig(lifecycle.display_, config) || config == 0) {
@@ -1041,13 +1085,10 @@ EglLifecycle::~EglLifecycle() {
 }
 
 EglLifecycle::EglLifecycle(EglLifecycle&& other) noexcept
-    : api_(std::exchange(other.api_, nullptr)), info_(other.info_),
-      display_(std::exchange(other.display_, 0)),
-      context_(std::exchange(other.context_, 0)),
-      surface_(std::exchange(other.surface_, 0)),
-      initialized_(std::exchange(other.initialized_, false)),
-      current_(std::exchange(other.current_, false)),
-      registry_display_(std::move(other.registry_display_)),
+    : api_(std::exchange(other.api_, nullptr)), info_(std::move(other.info_)),
+      display_(std::exchange(other.display_, 0)), context_(std::exchange(other.context_, 0)),
+      surface_(std::exchange(other.surface_, 0)), initialized_(std::exchange(other.initialized_, false)),
+      current_(std::exchange(other.current_, false)), registry_display_(std::move(other.registry_display_)),
       draw_(std::move(other.draw_)), read_(std::move(other.read_)) {}
 
 EglLifecycle& EglLifecycle::operator=(EglLifecycle&& other) noexcept {
@@ -1056,7 +1097,7 @@ EglLifecycle& EglLifecycle::operator=(EglLifecycle&& other) noexcept {
     }
     Reset();
     api_ = std::exchange(other.api_, nullptr);
-    info_ = other.info_;
+    info_ = std::move(other.info_);
     display_ = std::exchange(other.display_, 0);
     context_ = std::exchange(other.context_, 0);
     surface_ = std::exchange(other.surface_, 0);

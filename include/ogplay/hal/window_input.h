@@ -1,4 +1,5 @@
 #pragma once
+#include "ogplay/hal/gpu_adapter.h"
 #include "ogplay/hal/native_window.h"
 
 #include <cstdint>
@@ -210,6 +211,10 @@ public:
     // Pixel size of the display a new window opens on (its current mode); nullopt when the backend has none.
     [[nodiscard]] virtual std::optional<DisplayRect> DisplaySize() const = 0;
     [[nodiscard]] virtual std::string_view BackendName() const noexcept = 0;
+
+    virtual std::string RendererName() const { return {}; }
+
+    virtual std::optional<GpuAdapterInfo> RendererAdapter() const { return std::nullopt; }
     // Block the owner thread on a dialog attached to the window. True only when the user chose to close;
     // a host that cannot show the dialog throws.
     [[nodiscard]] virtual bool ConfirmClose(const CloseConfirmation& text) = 0;

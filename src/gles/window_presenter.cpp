@@ -1,5 +1,6 @@
 #include "ogplay/gles/window_presenter.h"
 #include "ogplay/gles/angle_frame.h"
+#include "ogplay/hal/clock.h"
 
 #include <array>
 #include <stdexcept>
@@ -9,6 +10,7 @@
 #if OGPLAY_HAS_ANGLE
 #define EGL_EGLEXT_PROTOTYPES 1
 #include <EGL/egl.h>
+#include <EGL/eglext.h>
 #include <GLES2/gl2.h>
 #endif
 
@@ -27,6 +29,9 @@ struct WindowPresenter::Impl {
     EGLContext context{EGL_NO_CONTEXT};
     GLuint program{}, source_texture{}, overlay_texture{}, vertices{};
     GLint sampler{}, source_size{}, overlay_area{}, overlay_enabled{}, source_flipped{};
+    GLint source_rgb565{};
+    bool normalize_rgb565{};
+    std::weak_ptr<EglSurfaceResources> format_source;
     std::uint64_t overlay_generation{};
     std::shared_ptr<EglSurfaceResources> image_source;
 
@@ -42,7 +47,7 @@ struct WindowPresenter::Impl {
 
     void PrepareOutput(bool on_owner) {
         auto config = reinterpret_cast<EGLConfig>(display->Config());
-        if (on_owner) {
+        if (on_owner || target.pixel_width) {
             // The output only samples color. Guest pbuffers keep their original
             // D24S8 configs; allocating those attachments at Retina size wastes memory.
             constexpr EGLint attributes[]{EGL_SURFACE_TYPE,
@@ -66,8 +71,15 @@ struct WindowPresenter::Impl {
             CheckEgl(eglChooseConfig(Display(), attributes, &config, 1, &count));
             if (!count) throw std::runtime_error("host color-only window config unavailable");
         }
-        output =
-            eglCreateWindowSurface(Display(), config, reinterpret_cast<EGLNativeWindowType>(target.handle), nullptr);
+        const EGLint fixed[]{EGL_FIXED_SIZE_ANGLE,
+                             EGL_TRUE,
+                             EGL_WIDTH,
+                             static_cast<EGLint>(target.pixel_width),
+                             EGL_HEIGHT,
+                             static_cast<EGLint>(target.pixel_height),
+                             EGL_NONE};
+        output = eglCreateWindowSurface(Display(), config, reinterpret_cast<EGLNativeWindowType>(target.handle),
+                                        target.pixel_width && target.pixel_height ? fixed : nullptr);
         CheckEgl(output != EGL_NO_SURFACE);
         if (context == EGL_NO_CONTEXT) {
             constexpr EGLint attributes[]{EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
@@ -102,8 +114,11 @@ struct WindowPresenter::Impl {
             "attribute vec2 p;attribute vec2 t;varying vec2 uv;void main(){uv=t;gl_Position=vec4(p,0.,1.);}";
         constexpr const char* fragment =
             "precision highp float;uniform sampler2D image;uniform sampler2D hud;varying vec2 uv;"
-            "uniform vec2 sourceSize;uniform vec4 hudArea;uniform bool hasHud;uniform bool flipped;"
+            "uniform vec2 sourceSize;uniform vec4 hudArea;uniform bool hasHud;uniform bool flipped;uniform bool rgb565;"
             "void main(){vec4 c=texture2D(image,uv);"
+            // D3D11's B5G6R5 sampling can expand bits differently from ANGLE's
+            // normalized ReadPixels conversion. Match the CPU path's 8-bit rounding.
+            "if(rgb565)c.rgb=floor(floor(c.rgb*vec3(31.,63.,31.)+.5)*vec3(255./31.,255./63.,255./31.)+.5)/255.;"
             "vec2 pixel=floor(vec2(uv.x,flipped?uv.y:1.-uv.y)*sourceSize);"
             "vec2 h=pixel-hudArea.xy;"
             "if(hasHud&&h.x>=0.&&h.y>=0.&&h.x<hudArea.z&&h.y<hudArea.w){"
@@ -147,6 +162,7 @@ struct WindowPresenter::Impl {
         overlay_area = glGetUniformLocation(program, "hudArea");
         overlay_enabled = glGetUniformLocation(program, "hasHud");
         source_flipped = glGetUniformLocation(program, "flipped");
+        source_rgb565 = glGetUniformLocation(program, "rgb565");
         glGenTextures(1, &source_texture);
         glGenTextures(1, &overlay_texture);
         glGenBuffers(1, &vertices);
@@ -230,7 +246,7 @@ bool WindowPresenter::Present(const std::shared_ptr<EglSurfaceResources>& source
             if (const auto self = weak.lock()) {
                 std::scoped_lock lock(self->impl_->mutex);
                 if (self->impl_->thread == std::this_thread::get_id() &&
-                    ((park && !self->impl_->target.prepare_on_owner) ||
+                    ((park && !self->impl_->target.prepare_on_owner && !self->impl_->target.pixel_width) ||
                      !self->impl_->window->Current(self->impl_->target)))
                     self->Retire();
             }
@@ -300,6 +316,16 @@ bool WindowPresenter::Present(const std::shared_ptr<EglSurfaceResources>& source
             return false;
         }
         p.Initialize();
+        if (p.target.pixel_width && p.format_source.lock() != source) {
+            EGLint actual{}, packed{};
+            p.CheckEgl(
+                eglQuerySurface(p.Display(), reinterpret_cast<EGLSurface>(source->Surface()), EGL_CONFIG_ID, &actual));
+            const auto config = reinterpret_cast<EGLConfig>(p.display->Config(EglColorFormat::rgb565));
+            if (config) p.CheckEgl(eglGetConfigAttrib(p.Display(), config, EGL_CONFIG_ID, &packed));
+            p.normalize_rgb565 = config && actual == packed;
+            p.format_source = source;
+        }
+        glUniform1i(p.source_rgb565, p.normalize_rgb565);
         p.Texture(p.source_texture);
         if (source->PackedRgbImage()) {
             if (p.image_source != source) {
@@ -345,7 +371,9 @@ bool WindowPresenter::Present(const std::shared_ptr<EglSurfaceResources>& source
             bound = false;
         }
         p.CheckGl();
+        const auto present_start = p.target.pixel_width ? hal::Clock::SteadyTimestampNs() : 0;
         p.CheckEgl(eglSwapBuffers(p.Display(), p.output));
+        if (p.target.pixel_width) p.window->RecordPresent(present_start, hal::Clock::SteadyTimestampNs());
         if (p.did_present) p.did_present();
         restore();
         const bool current = p.window->Current(p.target);

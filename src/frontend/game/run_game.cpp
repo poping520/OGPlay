@@ -116,10 +116,11 @@ std::vector<OwnedSystemLibrary> ReadSystemLibraries(const std::filesystem::path&
     return result;
 }
 
-gles::AngleBackend NativeBackend() {
+gles::AngleBackend NativeBackend(const std::optional<hal::GpuAdapterInfo>& adapter) {
     constexpr std::string_view renderer{OGPLAY_NATIVE_ANGLE_RENDERER};
     if (renderer == "d3d11") {
-        return {gles::AngleRenderer::d3d11, gles::AngleDevice::hardware};
+        return {gles::AngleRenderer::d3d11, gles::AngleDevice::hardware,
+                adapter ? std::optional(adapter->luid) : std::nullopt};
     }
     if (renderer == "metal") {
         return {gles::AngleRenderer::metal, gles::AngleDevice::hardware};
@@ -444,11 +445,30 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
         }
     }
     const auto base_title = "OGPlay · " + window_title.value_or(PathUtf8(apk_path.filename()));
+    const auto gpu_adapter = hal::SelectHostGpuAdapter(hal::GpuPreference::high_performance);
+    if (gpu_adapter) {
+        logger.Write(base::LogLevel::info, "frontend.gpu.selection", "game GPU selected", {},
+                     {{"policy", std::string(hal::GpuPreferenceName(hal::GpuPreference::high_performance))},
+                      {"name", gpu_adapter->name},
+                      {"luid", gpu_adapter->luid},
+                      {"driver", gpu_adapter->driver},
+                      {"vendor_id", static_cast<std::uint64_t>(gpu_adapter->vendor_id)},
+                      {"device_id", static_cast<std::uint64_t>(gpu_adapter->device_id)}},
+                     kUnrestrictedLog);
+    }
     window->Open({.title = base_title,
                   .width = surface_width,
                   .height = surface_height,
                   .hidden = mcp_manual_step || window_icon.has_value(),
                   .resizable = true});
+    const auto renderer_adapter = window->RendererAdapter();
+    logger.Write(base::LogLevel::info, "frontend.gpu.sdl", "SDL renderer device", {},
+                 {{"renderer", window->RendererName()},
+                  {"name", renderer_adapter ? renderer_adapter->name : "unavailable"},
+                  {"luid", renderer_adapter ? renderer_adapter->luid : 0U},
+                  {"driver", renderer_adapter ? renderer_adapter->driver : "unavailable"},
+                  {"cross_adapter", gpu_adapter && renderer_adapter && gpu_adapter->luid != renderer_adapter->luid}},
+                 kUnrestrictedLog);
     logger.Write(
         base::LogLevel::info, "frontend.run_apk", "SDL window opened", {},
         {{"hidden", mcp_manual_step},
@@ -640,7 +660,19 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
         app_request.surface_width = surface_width;
         app_request.surface_height = surface_height;
         app_request.supersample_factor = supersample_factor;
-        app_request.backend = NativeBackend();
+        app_request.backend = NativeBackend(gpu_adapter);
+        switch (window->PresentationPlatform()) {
+        case hal::NativeWindowPlatform::window:
+            app_request.backend.native_platform = gles::AngleNativePlatform::android;
+            break;
+        case hal::NativeWindowPlatform::layer:
+            app_request.backend.native_platform = gles::AngleNativePlatform::metal_layer;
+            break;
+        case hal::NativeWindowPlatform::hwnd:
+            app_request.backend.native_platform = gles::AngleNativePlatform::win32;
+            break;
+        case hal::NativeWindowPlatform::none: break;
+        }
         app_request.filesystem = &filesystem;
         app_request.progress = runtime_progress;
         std::shared_ptr<runtime::DirectPresentation> direct_presentation;
@@ -1523,6 +1555,29 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
         write_survey();
         log_perf();
         if (failure) std::rethrow_exception(failure);
+    }
+    if (hal::HostEnvironmentValue("OGPLAY_FRAME_BENCHMARK") == "1") {
+        const auto samples = window->PresentationWindow()->HostPresents();
+        if (!samples.timestamps.empty()) {
+            auto durations = samples.durations;
+            std::sort(durations.begin(), durations.end());
+            const auto csv = [](const auto& values) {
+                std::string text;
+                for (auto value : values) {
+                    if (!text.empty()) text += ',';
+                    text += std::to_string(value);
+                }
+                return text;
+            };
+            logger.Write(base::LogLevel::info, "frontend.present_timing", "host DXGI present timing", {},
+                         {{"count", static_cast<std::uint64_t>(durations.size())},
+                          {"p50_ns", durations[durations.size() / 2]},
+                          {"p95_ns", durations[(durations.size() - 1) * 95 / 100]},
+                          {"max_ns", durations.back()},
+                          {"timestamps_ns", csv(samples.timestamps)},
+                          {"durations_ns", csv(samples.durations)}},
+                         kUnrestrictedLog);
+        }
     }
     window->Close();
     logger.Write(base::LogLevel::info, "frontend.run_apk", "APK session stopped", {}, {{"presented", presented}},

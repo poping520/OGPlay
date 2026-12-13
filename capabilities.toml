@@ -621,7 +621,7 @@ note = "M3 DEX L1 已完成受检只读解析，并输出应用类/方法/native
 [gles.backend_selection]
 status = "complete"
 test = "tests/gles/angle_backend_tests.cpp"
-note = "M4 冻结三平台 ANGLE renderer/device 候选顺序、显式可用性探测和硬件/SwiftShader 偏好；真实 EGL 创建严格使用所选 renderer/device，不跨硬件与软件回退"
+note = "三平台 ANGLE renderer/device 候选顺序与硬件/SwiftShader 偏好保持显式。Windows 游戏由 HAL 按 DXGI 高性能顺序选硬件 GPU，LUID 传入 D3D11 display 并核验真实设备，失配明确失败；上下文及 collector 继承同一身份。SDL 设备单独记录，尚未统一绑定；省电/系统策略提供 HAL 入口，不修改系统设置。"
 
 [gles.angle_dependency]
 status = "complete"
@@ -691,8 +691,8 @@ note = "在真实 ANGLE pbuffer 上提供 state/query/draw/readback、资源、s
 
 [gles.direct_presentation]
 status = "partial"
-test = "tests/dexvm/rom_window_system_tests.cpp#GPU present; tests/runtime/boundary/integration/android_frame_presentation_tests.cpp#GPU present; tests/hal/window_input_tests.cpp#GPU present; tests/dexvm/vm_monitor_tests.cpp#GPU present; tests/gles/angle_frame_tests.cpp#GPU present; tests/frontend/key_hints_tests.cpp#GPU present; tests/agent/mcp_protocol_tests.cpp#GPU present"
-note = "Android Vulkan/macOS Metal 可见实时窗口的单一全屏不透明 EGL 图层直接呈现；支持 RGBA/RGB888/RGB565、GPU 提示浮层与按需源帧读回，MCP 输入使用独立呈现元数据。后台、超采样及其他合成保留 CPU；读回超时临时取 CPU 首帧。双平台功能、Android 性能与 macOS 窗口交互手测已验。Windows/Linux、多图层和独立呈现线程未接入。"
+test = "tests/gles/angle_backend_tests.cpp#GPU present; tests/dexvm/rom_window_system_tests.cpp#GPU present; tests/runtime/boundary/integration/android_frame_presentation_tests.cpp#GPU present; tests/hal/window_input_tests.cpp#GPU present; tests/dexvm/vm_monitor_tests.cpp#GPU present; tests/gles/angle_frame_tests.cpp#GPU present; tests/frontend/key_hints_tests.cpp#GPU present; tests/agent/mcp_protocol_tests.cpp#GPU present"
+note = "Android Vulkan/macOS Metal/Windows D3D11 的可见实时窗口支持单一全屏不透明 EGL 图层、RGBA/RGB888/RGB565、GPU 浮层与按需源帧捕获。Windows RTX 2060 已验固定尺寸子 HWND 交接及双向切换；Vulkan 回退保持 headless CPU。D3D11 实测有 PBO/map、无 EGL_KHR_fence_sync，CPU 回退及捕获仍同步。Windows 窗口交互待用户手测；Linux、多图层及独立呈现线程未接入。"
 
 [gles.angle_scalar_state]
 status = "complete"

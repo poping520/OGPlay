@@ -1,8 +1,12 @@
 #include <doctest/doctest.h>
 
 #include <stdexcept>
+#include <ostream>
 
 #include "ogplay/gles/angle_backend.h"
+#include "ogplay/gles/angle_frame.h"
+#include "ogplay/hal/gpu_adapter.h"
+#include <future>
 
 using ogplay::gles::AngleBackend;
 using ogplay::gles::AngleBackendAvailability;
@@ -110,3 +114,86 @@ TEST_CASE("ANGLE invalid policy inputs fail explicitly") {
     CHECK_THROWS_AS(invalid_device(), std::invalid_argument);
     CHECK_THROWS_AS(unknown_device(), std::invalid_argument);
 }
+
+TEST_CASE("GPU selection rejects DXGI identities for incompatible backends") {
+    using namespace ogplay::gles;
+    CHECK_THROWS_AS(static_cast<void>(AngleBackendName({AngleRenderer::vulkan, AngleDevice::hardware, 1})),
+                    std::invalid_argument);
+    CHECK_THROWS_AS(static_cast<void>(AngleBackendName({AngleRenderer::metal, AngleDevice::hardware, 1})),
+                    std::invalid_argument);
+    CHECK_THROWS_AS(static_cast<void>(AngleBackendName({AngleRenderer::d3d11, AngleDevice::hardware, 0})),
+                    std::invalid_argument);
+    CHECK_THROWS_AS(static_cast<void>(AngleBackendName({AngleRenderer::d3d11, AngleDevice::swiftshader, 1})),
+                    std::invalid_argument);
+    CHECK(AngleBackendName({AngleRenderer::d3d11, AngleDevice::hardware, 1}) == "d3d11/hardware");
+    CHECK_THROWS_AS(ogplay::hal::GpuPreferenceName(static_cast<ogplay::hal::GpuPreference>(99)), std::invalid_argument);
+}
+
+TEST_CASE("GPU present native platform injection keeps Windows Vulkan fallback headless") {
+    using namespace ogplay::gles;
+    CHECK(ResolveEglDisplayMode({AngleRenderer::vulkan, AngleDevice::hardware, {}, AngleNativePlatform::win32},
+                                EglDisplayMode::window) == EglDisplayMode::headless);
+    CHECK(ResolveEglDisplayMode({AngleRenderer::d3d11, AngleDevice::hardware, {}, AngleNativePlatform::win32},
+                                EglDisplayMode::window) == EglDisplayMode::window);
+    CHECK(ResolveEglDisplayMode({AngleRenderer::vulkan, AngleDevice::hardware, {}, AngleNativePlatform::android},
+                                EglDisplayMode::window) == EglDisplayMode::window);
+    CHECK(ResolveEglDisplayMode({AngleRenderer::vulkan, AngleDevice::hardware}, EglDisplayMode::window) ==
+          EglDisplayMode::headless);
+    CHECK(ResolveEglDisplayMode({AngleRenderer::d3d11, AngleDevice::hardware, {}, AngleNativePlatform::win32},
+                                EglDisplayMode::headless) == EglDisplayMode::headless);
+}
+
+#if defined(_WIN32)
+TEST_CASE("GPU selection Windows policies preserve actual adapter identity across contexts") {
+    using namespace ogplay::hal;
+    using namespace ogplay::gles;
+    const auto high = EnumerateHostGpuAdapters(GpuPreference::high_performance);
+    REQUIRE_FALSE(high.empty());
+    CHECK(SelectHostGpuAdapter(GpuPreference::high_performance) == high.front());
+    for (const auto preference :
+         {GpuPreference::high_performance, GpuPreference::low_power, GpuPreference::system_default}) {
+        const auto selected = SelectHostGpuAdapter(preference);
+        REQUIRE(selected);
+        INFO(GpuPreferenceName(preference));
+        INFO(selected->name);
+        CHECK(selected->luid != 0);
+    }
+    for (const auto& adapter : high) {
+        INFO(adapter.name);
+        INFO(adapter.luid);
+        const AngleBackend backend{AngleRenderer::d3d11, AngleDevice::hardware, adapter.luid};
+        auto display = EglDisplayResources::Create(backend);
+        REQUIRE(display->Info().host_device);
+        CHECK(display->Info().host_device->luid == adapter.luid);
+        CHECK(display->Info().host_device->name == adapter.name);
+        auto frame = AngleFrame::CreateContext(display, 2);
+        auto pixels = EglSurfaceResources::Create(display, 8, 4);
+        frame.BindSurfaces(pixels, pixels);
+        REQUIRE(frame.HostDevice());
+        CHECK(frame.HostDevice()->luid == adapter.luid);
+        frame.ClearColor(0, 1, 0, 1);
+        frame.Clear(0x4000);
+        const auto rgba = frame.ReadRgba8();
+        REQUIRE(rgba.size() == 8 * 4 * 4);
+        CHECK(rgba[0] == 0);
+        CHECK(rgba[1] == 255);
+        // Collector-style shared context creation must retain the same display/device.
+        auto shared = std::async(std::launch::async, [&] {
+            auto collector = AngleFrame::CreatePbuffer(backend, 1, 1, 2, frame.NativeContext());
+            if (collector.NativeDisplay() != frame.NativeDisplay() || !collector.HostDevice() ||
+                collector.HostDevice()->luid != adapter.luid)
+                throw std::runtime_error("collector selected a different GPU");
+        });
+        CHECK_NOTHROW(shared.get());
+    }
+}
+
+TEST_CASE("GPU selection Windows refuses ANGLE silent fallback for an absent adapter") {
+    using namespace ogplay::gles;
+    // ANGLE accepts a nonexistent LUID and selects its default device; OGPlay
+    // must detect that mismatch and retire the initialized display.
+    const AngleBackend missing{AngleRenderer::d3d11, AngleDevice::hardware, ~std::uint64_t{0}};
+    CHECK_THROWS_WITH_AS(EglDisplayResources::Create(missing), doctest::Contains("adapter mismatch"),
+                         std::runtime_error);
+}
+#endif

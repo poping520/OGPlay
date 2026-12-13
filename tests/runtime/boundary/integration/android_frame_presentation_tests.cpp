@@ -429,6 +429,61 @@ TEST_CASE("GPU present switches only after success and a fresh CPU frame") {
     CHECK(direct.TryPresent({}, {}, 2, 2, 1));
 }
 
+TEST_CASE("GPU present UI preparation failure waits for a CPU frame and latches until recertification") {
+    using namespace ogplay;
+    auto window = std::make_shared<hal::NativeWindow>();
+    base::Logger logger;
+    bool ready = false;
+    runtime::DirectPresentation direct(window, logger, [&](const auto&, const auto&, const auto&) { return ready; });
+    CHECK_FALSE(direct.TryPresent({}, {}, 1, 1, 1));
+    REQUIRE(window->Requested());
+    window->FailPreparation(std::make_exception_ptr(std::runtime_error("HWND setup failed")));
+    CHECK_FALSE(direct.TryPresent({}, {}, 1, 1, 1));
+    REQUIRE(direct.NeedsCpuFrame());
+    CHECK_FALSE(window->Returning());
+    const auto transitions = logger.Snapshot({}, "runtime.present.transition");
+    REQUIRE_FALSE(transitions.empty());
+    CHECK(logger.RenderText(transitions.back()).find("HWND setup failed") != std::string::npos);
+    direct.CpuFrameReady();
+    CHECK(window->Returning());
+    window->Reclaimed();
+    ready = true;
+    CHECK_FALSE(direct.TryPresent({}, {}, 1, 1, 1));
+    CHECK_FALSE(window->Requested());
+    CHECK(direct.TryPresent({}, {}, 2, 1, 1));
+}
+
+TEST_CASE("GPU present UI can query and update consumers during GL retirement") {
+    using namespace ogplay;
+    auto window = std::make_shared<hal::NativeWindow>();
+    base::Logger logger;
+    std::promise<void> retiring, serviced;
+    auto entered = retiring.get_future();
+    auto reply = serviced.get_future();
+    bool responsive = false;
+    runtime::DirectPresentation direct(
+        window, logger, [](const auto&, const auto&, const auto&) { return true; },
+        [&] {
+            // Model a synchronous DXGI message, with a timeout so a lock regression fails instead of hanging.
+            retiring.set_value();
+            responsive = reply.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+        });
+    REQUIRE(direct.TryPresent({}, {}, 1, 1, 1));
+    direct.SetConsumer("capture");
+    auto gl = std::async(std::launch::async, [&] { direct.CpuFrameReady(); });
+    REQUIRE(entered.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    CHECK(direct.OwnsWindow());
+    direct.SetConsumer("suspended");
+    CHECK_FALSE(window->Returning());
+    serviced.set_value();
+    gl.get();
+    CHECK(responsive);
+    CHECK(window->Returning());
+    window->Reclaimed();
+    CHECK_FALSE(direct.OwnsWindow());
+    CHECK_FALSE(direct.TryPresent({}, {}, 1, 1, 1));
+}
+
 TEST_CASE("GPU present stale consumer generation never suppresses readback") {
     using namespace ogplay;
     auto window = std::make_shared<hal::NativeWindow>();

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <optional>
+#include <cstdint>
 #include <span>
 #include <string_view>
 
@@ -23,6 +24,8 @@ enum class AngleDevice {
     swiftshader,
 };
 
+enum class AngleNativePlatform { none, android, win32, metal_layer };
+
 enum class AngleBackendPreference {
     automatic,
     hardware_only,
@@ -32,6 +35,9 @@ enum class AngleBackendPreference {
 struct AngleBackend final {
     AngleRenderer renderer{};
     AngleDevice device{};
+    // Explicit host DXGI identity, fixed for all contexts/collectors in a session.
+    std::optional<std::uint64_t> adapter_luid{};
+    AngleNativePlatform native_platform{};
 
     bool operator==(const AngleBackend&) const = default;
 };

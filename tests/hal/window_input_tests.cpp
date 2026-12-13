@@ -7,18 +7,245 @@
 #include <limits>
 #include <stdexcept>
 #include <vector>
-#include <thread>
+#include <array>
 
 #include <SDL3/SDL.h>
+#include <atomic>
+#include "ogplay/hal/window_input.h"
+#include "ogplay/gles/angle_frame.h"
+#include "ogplay/gles/window_presenter.h"
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <dwmapi.h>
+#undef small
 #endif
 
-#include "ogplay/hal/window_input.h"
-#include "ogplay/gles/angle_frame.h"
-#include "ogplay/gles/window_presenter.h"
+#if defined(_WIN32)
+TEST_CASE("GPU present Windows HWND handoff freezes dimensions and reclaims SDL after retirement") {
+    using namespace ogplay::hal;
+    SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+    auto host = CreateSdlWindowInput();
+    if (host->BackendName() != "windows") return;
+    host->Open({.title = "OGPlay HWND handoff", .width = 160, .height = 100, .hidden = true});
+    CHECK(host->PresentationPlatform() == NativeWindowPlatform::none);
+    REQUIRE(host->CpuPresentationReady());
+    const std::vector<std::uint8_t> hidden_frame(160 * 100 * 4, 255);
+    CHECK_NOTHROW(host->PresentRgba8(hidden_frame, 160, 100));
+    CHECK(host->State().present_count == 1);
+    host->Show();
+    REQUIRE(host->PresentationPlatform() == NativeWindowPlatform::hwnd);
+    auto* sdl = SDL_GetWindowFromID(host->State().id);
+    auto parent = static_cast<HWND>(
+        SDL_GetPointerProperty(SDL_GetWindowProperties(sdl), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
+    const auto window = host->PresentationWindow();
+    REQUIRE(SDL_GetRenderer(sdl));
+    ShowWindow(parent, SW_MINIMIZE);
+    CHECK_FALSE(host->CpuPresentationReady());
+    ShowWindow(parent, SW_RESTORE);
+    REQUIRE(host->CpuPresentationReady());
+    // Failure in the first UI preparation must not escape the event loop or retry before reclaim.
+    window->QueueOwnerWork([] { throw std::runtime_error("test HWND preparation failure"); });
+    window->Request();
+    CHECK_NOTHROW(host->ServicePresentationWindow());
+    CHECK_FALSE(window->Requested());
+    CHECK_THROWS_WITH(window->RethrowPreparationFailure(), "test HWND preparation failure");
+    CHECK_FALSE(window->Attach().handle);
+    window->ReturnToCpu();
+    host->ServicePresentationWindow();
+    REQUIRE(host->CpuPresentationReady());
+    CHECK_NOTHROW(window->RethrowPreparationFailure());
+    window->Request();
+    host->ServicePresentationWindow();
+    CHECK(SDL_GetRenderer(sdl) == nullptr);
+    auto first = window->Attach();
+    REQUIRE(first.handle);
+    CHECK(GetParent(static_cast<HWND>(first.handle)) == parent);
+    CHECK(SendMessageW(static_cast<HWND>(first.handle), WM_NCHITTEST, 0, 0) == HTTRANSPARENT);
+    CHECK_FALSE(first.prepare_on_owner);
+    CHECK(first.pixel_width == 160);
+    CHECK(first.pixel_height == 100);
+    REQUIRE(SDL_SetWindowSize(sdl, 200, 120));
+    REQUIRE(SDL_SyncWindow(sdl));
+    host->ServicePresentationWindow();
+    CHECK_FALSE(window->Current(first));
+    CHECK_FALSE(window->Detached());
+    CHECK(first.pixel_width == 160);
+    // Return to the original size before the GL owner detaches. The target is still invalid.
+    REQUIRE(SDL_SetWindowSize(sdl, 160, 100));
+    REQUIRE(SDL_SyncWindow(sdl));
+    host->ServicePresentationWindow();
+    CHECK_FALSE(window->Current(first));
+    window->Detach();
+    host->ServicePresentationWindow();
+    const auto replacement = window->Attach();
+    REQUIRE(replacement.handle);
+    CHECK(replacement.generation > first.generation);
+    CHECK(replacement.pixel_width == 160);
+    CHECK(replacement.pixel_height == 100);
+    REQUIRE(SDL_SetWindowSize(sdl, 200, 120));
+    REQUIRE(SDL_SyncWindow(sdl));
+    host->ServicePresentationWindow();
+    window->Detach();
+    host->ServicePresentationWindow();
+    auto resized = window->Attach();
+    REQUIRE(resized.handle);
+    CHECK(resized.generation > replacement.generation);
+    CHECK(resized.pixel_width == 200);
+    CHECK(resized.pixel_height == 120);
+    ShowWindow(parent, SW_MINIMIZE);
+    host->ServicePresentationWindow();
+    CHECK_FALSE(window->Current(resized));
+    window->Detach();
+    host->ServicePresentationWindow();
+    CHECK_FALSE(window->Attach().handle);
+    ShowWindow(parent, SW_RESTORE);
+    host->ServicePresentationWindow();
+    auto restored = window->Attach();
+    REQUIRE(restored.handle);
+    CHECK(restored.generation > resized.generation);
+    MSG queued_timer{};
+    const auto timer_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    while (!PeekMessageW(&queued_timer, parent, WM_TIMER, WM_TIMER, PM_REMOVE) &&
+           std::chrono::steady_clock::now() < timer_deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    REQUIRE(queued_timer.message == WM_TIMER);
+    REQUIRE(queued_timer.wParam == reinterpret_cast<UINT_PTR>(GetPropW(parent, L"OGPlay.PresentationTarget")));
+    REQUIRE(queued_timer.lParam != 0);
+    window->QueueOwnerWork([] { throw std::runtime_error("test modal HWND failure"); });
+    reinterpret_cast<TIMERPROC>(queued_timer.lParam)(parent, WM_TIMER, queued_timer.wParam, 0);
+    CHECK_FALSE(window->Current(restored));
+    CHECK_THROWS_WITH(window->RethrowPreparationFailure(), "test modal HWND failure");
+    CHECK(IsWindow(static_cast<HWND>(restored.handle)));
+    window->ReturnToCpu();
+    host->ServicePresentationWindow();
+    CHECK(SDL_GetRenderer(sdl) == nullptr);
+    window->Detach();
+    host->ServicePresentationWindow();
+    CHECK(SDL_GetRenderer(sdl));
+    CHECK(host->CpuPresentationReady());
+    CHECK(GetPropW(parent, L"OGPlay.PresentationTarget") == nullptr);
+    // Simulate a callback dequeued before KillTimer, but invoked after retirement.
+    reinterpret_cast<TIMERPROC>(queued_timer.lParam)(parent, WM_TIMER, queued_timer.wParam, 0);
+    CHECK(SDL_GetRenderer(sdl));
+    window->Request();
+    host->ServicePresentationWindow();
+    auto closing = window->Attach();
+    REQUIRE(closing.handle);
+    host->Close();  // Must return with the attachment still alive.
+    CHECK_FALSE(host->State().open);
+    CHECK(IsWindow(static_cast<HWND>(closing.handle)));
+    window->Detach();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (IsWindow(static_cast<HWND>(closing.handle)) && std::chrono::steady_clock::now() < deadline) {
+        SDL_PumpEvents();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    CHECK_FALSE(IsWindow(static_cast<HWND>(closing.handle)));
+}
+
+TEST_CASE("GPU present Windows D3D11 presents all source formats with matching orientation and letterbox") {
+    using namespace ogplay;
+    SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+    auto host = hal::CreateSdlWindowInput();
+    if (host->BackendName() != "windows") return;
+    host->Open({.title = "OGPlay D3D11 format presentation", .width = 160, .height = 100});
+    const auto adapter = hal::SelectHostGpuAdapter(hal::GpuPreference::high_performance);
+    REQUIRE(adapter);
+    auto window = host->PresentationWindow();
+    window->Request();
+    host->ServicePresentationWindow();
+    std::atomic<int> ready{-1}, advance{-1}, cpu_ready{-1}, cpu_advance{-1};
+    std::array<COLORREF, 2> colors{};
+    auto producer = std::async(std::launch::async, [&] {
+        auto display = gles::EglDisplayResources::Create(
+            {gles::AngleRenderer::d3d11, gles::AngleDevice::hardware, adapter->luid, gles::AngleNativePlatform::win32},
+            {}, gles::EglDisplayMode::window);
+        auto presenter = gles::WindowPresenter::Create(display, window);
+        int index = 0;
+        for (auto format :
+             {gles::EglColorFormat::rgba8888, gles::EglColorFormat::rgb888, gles::EglColorFormat::rgb565}) {
+            auto surface = gles::EglSurfaceResources::Create(display, 8, 4, 0x305c, false, format);
+            auto frame = gles::AngleFrame::CreateContext(display, 2, 0, format);
+            frame.BindSurfaces(surface, surface);
+            frame.ClearColor(.125F, .5F, .875F, 1);
+            frame.Clear(0x4000);
+            frame.SetScissorEnabled(true);
+            frame.Scissor(0, 2, 8, 2);
+            frame.ClearColor(.1F, .2F, .3F, 1);
+            frame.Clear(0x4000);
+            frame.SetScissorEnabled(false);
+            auto pixels = frame.ReadRgba8();
+            colors[0] = RGB(pixels[0], pixels[1], pixels[2]);
+            colors[1] = RGB(pixels[96], pixels[97], pixels[98]);
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            bool presented = false;
+            while (!(presented = presenter->Present(surface, {})) && std::chrono::steady_clock::now() < deadline)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            if (!presented) throw std::runtime_error("D3D11 presentation did not acquire HWND");
+            ready = index;
+            while (advance.load() < index && std::chrono::steady_clock::now() < deadline) {
+                hal::ServiceThreadWindowMaintenance();
+                presenter->Present(surface, {});
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            if (frame.ReadRgba8() != pixels) throw std::runtime_error("presenter altered guest pixels");
+            presenter->Retire();
+            window->ReturnToCpu();
+            cpu_ready = index;
+            while (cpu_advance.load() < index && std::chrono::steady_clock::now() < deadline)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            if (cpu_advance.load() < index) throw std::runtime_error("SDL did not reclaim retired HWND");
+            if (index < 2) window->Request();
+            ++index;
+        }
+        presenter->Retire();
+    });
+    int checked = -1, cpu_checked = -1;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+    while (producer.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready &&
+           std::chrono::steady_clock::now() < deadline) {
+        host->PumpEvents();
+        host->ServicePresentationWindow();
+        if (ready.load() > checked) {
+            DwmFlush();
+            auto* sdl = SDL_GetWindowFromID(host->State().id);
+            auto hwnd = static_cast<HWND>(
+                SDL_GetPointerProperty(SDL_GetWindowProperties(sdl), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
+            POINT origin{};
+            REQUIRE(ClientToScreen(hwnd, &origin));
+            const auto dc = GetDC(nullptr);  // Composited DXGI output is not in the window's GDI backing bitmap.
+            const auto composed = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+            while (GetPixel(dc, origin.x + 80, origin.y + 20) != colors[0] &&
+                   std::chrono::steady_clock::now() < composed) {
+                host->PumpEvents();
+                host->ServicePresentationWindow();
+                DwmFlush();
+            }
+            CHECK(GetPixel(dc, origin.x + 80, origin.y + 20) == colors[0]);
+            CHECK(GetPixel(dc, origin.x + 80, origin.y + 80) == colors[1]);
+            CHECK(GetPixel(dc, origin.x + 80, origin.y + 2) == RGB(0, 0, 0));
+            ReleaseDC(nullptr, dc);
+            checked = ready.load();
+            advance = checked;
+        }
+        if (cpu_ready.load() > cpu_checked && host->CpuPresentationReady()) {
+            const std::vector<std::uint8_t> cpu_pixels(160 * 100 * 4, 255);
+            CHECK_NOTHROW(host->PresentRgba8(cpu_pixels, 160, 100));
+            cpu_checked = cpu_ready.load();
+            cpu_advance = cpu_checked;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(producer.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready);
+    CHECK_NOTHROW(producer.get());
+    CHECK(checked == 2);
+    CHECK(cpu_checked == 2);
+    CHECK(host->State().present_count == 3);
+    host->Close();
+}
+#endif
 
 TEST_CASE("window orientation swaps the resized client and preserves its center") {
     using namespace ogplay::hal;

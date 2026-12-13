@@ -293,13 +293,38 @@ public:
             throw;
         }
         if constexpr (kAndroidHost) RegisterAndroidNativeWindow(native_window_);
+        opened_hidden_ = options.hidden;
         present_count_ = 0;
         modifiers_ = NormalizeKeyModifiers(SDL_GetModState());
     }
 
     void Close() noexcept override {
         if (window_ == nullptr) return;
-        native_window_->Invalidate();
+        if constexpr (kWindowsHost) {
+            native_window_->BeginInvalidation();
+#ifdef _WIN32
+            if (hwnd_target_ && !native_window_->Detached()) {
+                // Keep SDL alive until the GL owner retires, without a UI wait.
+                SDL_InitSubSystem(kSdlSubsystems);
+                auto* closing = std::exchange(window_, nullptr);
+                auto* renderer = std::exchange(renderer_, nullptr);
+                auto* texture = std::exchange(texture_, nullptr);
+                hwnd_target_->CloseWhenDetached([closing, renderer, texture, icons = win32_icons_] {
+                    SDL_DestroyTexture(texture);
+                    SDL_DestroyRenderer(renderer);
+                    SDL_DestroyWindow(closing);
+                    icons->Release();
+                    SDL_QuitSubSystem(kSdlSubsystems);
+                });
+                hwnd_target_.reset();
+                return;
+            }
+#endif
+            if (hwnd_target_) hwnd_target_->Release();
+            hwnd_target_.reset();
+        } else {
+            native_window_->Invalidate();
+        }
         if constexpr (kMacHost) {
             if (metal_target_) metal_target_->Release();
             metal_target_.reset();
@@ -310,7 +335,7 @@ public:
         SDL_DestroyWindow(window_);
         window_ = nullptr;
 #ifdef _WIN32
-        win32_icons_.Release();  // after the window: it may draw them until destroyed
+        win32_icons_->Release();  // after the window: it may draw them until destroyed
 #endif
     }
 
@@ -321,6 +346,7 @@ public:
         } else {
             ShowDesktopWindow();
         }
+        opened_hidden_ = false;
     }
 
     bool Hide() noexcept override { return window_ != nullptr && SDL_HideWindow(window_); }
@@ -415,7 +441,7 @@ public:
         if (!set) throw SdlError("SDL_SetWindowIcon");
 #ifdef _WIN32
         // SDL hands Windows one HICON for both slots; give each slot the size that matches it instead.
-        win32_icons_.Apply(Win32Handle(), sizes);
+        win32_icons_->Apply(Win32Handle(), sizes);
 #endif
     }
 
@@ -462,6 +488,22 @@ public:
         return name == nullptr ? std::string_view{} : std::string_view{name};
     }
 
+    std::string RendererName() const override {
+        const auto* name = renderer_ ? SDL_GetRendererName(renderer_) : nullptr;
+        return name ? name : "none";
+    }
+
+    std::optional<GpuAdapterInfo> RendererAdapter() const override {
+        if constexpr (kWindowsHost) {
+            if (renderer_ && RendererName() == "direct3d11") {
+                auto* device = SDL_GetPointerProperty(SDL_GetRendererProperties(renderer_),
+                                                      SDL_PROP_RENDERER_D3D11_DEVICE_POINTER, nullptr);
+                return DescribeHostD3d11Device(device);
+            }
+        }
+        return std::nullopt;
+    }
+
     void PumpEvents() override {
         if (window_ == nullptr) throw std::logic_error("event pumping requires an open window");
         SDL_PumpEvents();
@@ -498,6 +540,9 @@ public:
 
     NativeWindowPlatform PresentationPlatform() const override {
         const char* driver = SDL_GetCurrentVideoDriver();
+        if (kWindowsHost && window_ && driver && std::string_view(driver) == "windows" &&
+            !(SDL_GetWindowFlags(window_) & SDL_WINDOW_HIDDEN))
+            return NativeWindowPlatform::hwnd;
         if (kMacHost && window_ && driver && std::string_view(driver) == "cocoa" &&
             !(SDL_GetWindowFlags(window_) & SDL_WINDOW_HIDDEN))
             return NativeWindowPlatform::layer;
@@ -510,6 +555,29 @@ public:
     std::shared_ptr<NativeWindow> PresentationWindow() const override { return native_window_; }
 
     void ServicePresentationWindow() override {
+        if constexpr (kWindowsHost) {
+            if (!window_ || BackendName() != "windows") return;
+            if (native_window_->Returning()) {
+                if (hwnd_target_ && !hwnd_target_->Release()) return;
+                hwnd_target_.reset();
+                if (!renderer_) {
+                    renderer_ = SDL_CreateRenderer(window_, nullptr);
+                    if (!renderer_) throw SdlError("SDL_CreateRenderer after GPU presentation");
+                }
+                native_window_->Reclaimed();
+            } else if (native_window_->Requested()) {
+                try {
+                    if (!hwnd_target_) {
+                        DestroyFrameTexture();
+                        if (renderer_) windows::DestroyGameRenderer(std::exchange(renderer_, nullptr));
+                        hwnd_target_ = windows::CreateGameWindowTarget(Win32Handle(), native_window_);
+                    }
+                    hwnd_target_->Service();
+                } catch (...) {
+                    native_window_->FailPreparation(std::current_exception());
+                }
+            }
+        }
         if constexpr (kMacHost) {
             if (!window_ || BackendName() != "cocoa") return;
             if (native_window_->Returning()) {
@@ -553,6 +621,14 @@ public:
     }
 
     bool CpuPresentationReady() const override {
+        if constexpr (kWindowsHost) {
+            int width{}, height{};
+            if (!window_ || !renderer_) return false;
+            const auto flags = SDL_GetWindowFlags(window_);
+            // Manual stepping deliberately keeps the CPU capture window hidden.
+            return !(flags & SDL_WINDOW_MINIMIZED) && (opened_hidden_ || !(flags & SDL_WINDOW_HIDDEN)) &&
+                   SDL_GetWindowSizeInPixels(window_, &width, &height) && width > 0 && height > 0;
+        }
         if constexpr (kAndroidHost) {
             int width{}, height{};
             return AndroidSurfaceAvailable() && renderer_ &&
@@ -967,11 +1043,13 @@ private:
     std::array<InputEvent, 64> lifecycle_events_{};
     std::size_t lifecycle_count_{};
     bool background_{}, terminating_{}, lifecycle_overflow_{};
+    bool opened_hidden_{};
     std::shared_ptr<NativeWindow> native_window_{std::make_shared<NativeWindow>()};
     std::shared_ptr<macos::GameWindowTarget> metal_target_;
+    std::shared_ptr<windows::GameWindowTarget> hwnd_target_;
     SDL_Renderer* renderer_{};
 #ifdef _WIN32
-    windows::WindowIcons win32_icons_;
+    std::shared_ptr<windows::WindowIcons> win32_icons_{std::make_shared<windows::WindowIcons>()};
 #endif
     SDL_Texture* texture_{};
     std::atomic<bool> render_device_reset_{};

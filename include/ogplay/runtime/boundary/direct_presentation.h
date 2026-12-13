@@ -15,7 +15,8 @@ public:
     using Present =
         std::function<bool(const std::shared_ptr<gles::EglDisplayResources>&,
                            const std::shared_ptr<gles::EglSurfaceResources>&, const gles::PresentationOverlay&)>;
-    explicit DirectPresentation(std::shared_ptr<hal::NativeWindow> window, base::Logger& logger, Present present = {});
+    explicit DirectPresentation(std::shared_ptr<hal::NativeWindow> window, base::Logger& logger, Present present = {},
+                                std::function<void()> retire = {});
     void SetConsumer(std::string reason);
     void SetOverlay(std::shared_ptr<const gles::PresentationOverlay> overlay);
     bool TryPresent(std::shared_ptr<gles::EglDisplayResources> display,
@@ -58,6 +59,7 @@ private:
     std::function<void(std::uint32_t, std::uint32_t, std::uint64_t)> frame_handler_;
     std::function<void(AndroidBoundaryFrame)> capture_handler_;
     Present present_;
+    std::function<void()> retire_;
     std::uint64_t hardware_generation_{}, failed_scene_{}, failed_holder_{}, failed_hardware_{};
     bool failed_{};
 };

@@ -225,6 +225,19 @@ gles::EglContextTrace EglContextLogging(base::Logger* logger, std::string_view p
 
 void LogCompressedTextureCapabilities(gles::AngleFrame& frame, base::Logger* logger) {
     if (logger == nullptr) return;
+    if (const auto& device = frame.HostDevice()) {
+        logger->Write(base::LogLevel::info, "runtime.gpu.device", "actual ANGLE host device verified", {},
+                      {{"context", static_cast<std::uint64_t>(frame.NativeContext())},
+                       {"name", device->name},
+                       {"luid", device->luid},
+                       {"driver", device->driver},
+                       {"vendor_id", static_cast<std::uint64_t>(device->vendor_id)},
+                       {"device_id", static_cast<std::uint64_t>(device->device_id)},
+                       {"explicit_adapter", frame.Backend().adapter_luid.has_value()},
+                       {"requested_luid", frame.Backend().adapter_luid.value_or(0)},
+                       {"renderer", frame.GetString(0x1f01U)}},
+                      {base::RateLimitMode::none});
+    }
     const auto& capabilities = frame.TextureCapabilities();
     const auto list = [](const auto& formats) {
         std::string result;

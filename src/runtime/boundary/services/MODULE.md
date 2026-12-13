@@ -66,6 +66,10 @@ GPU、GPU、等待 CPU 首帧；认证包括合成、holder 与消费者代际�
 累计，即使随后代际失效也不倒退。宿主呈现错误锁存到认证/窗口/消费者变化后再重试，
 切换和 CPU 原因以结构化日志发布。此服务不以帧是否 shared 或宿主平台判定覆盖；原生目标的异步准备期间保留 CPU 读回，
 无 drawable 的初始化 swap 不计呈现，首次真实 GPU 成功后才停止读回。
+原生窗口准备失败与呈现器失败共用回退和重试规则。CPU 首帧就绪后，GL owner 在状态锁外
+退役呈现器，期间保持等待 CPU 首帧状态，允许 UI 查询和更新消费者；退役完成才交还窗口。
+实际 WindowPresenter 还要求 display 的有效模式可窗口化；Windows Vulkan 回退 display 保持
+headless，以 `backend_not_window_capable` 明确保留 CPU 路径，不尝试创建 HWND surface。
 
 GPU 每次成功呈现也从 FrameService 的同一序号源分配帧号，通过显式 handler 发布尺寸/序号。
 元数据与像素 handler 在启动生产者前配置，运行中不改写；可分别从 GL/collector 线程调用，

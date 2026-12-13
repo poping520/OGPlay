@@ -23,7 +23,25 @@ void NativeWindow::Request() {
 
 bool NativeWindow::Requested() const {
     std::scoped_lock lock(mutex_);
-    return requested_;
+    return requested_ && !preparation_failure_;
+}
+
+void NativeWindow::FailPreparation(std::exception_ptr failure) noexcept {
+    std::scoped_lock lock(mutex_);
+    if (!requested_ || preparation_failure_) return;
+    preparation_failure_ = std::move(failure);
+    available_ = false;
+    target_.handle = nullptr;
+    ++target_.generation;
+}
+
+void NativeWindow::RethrowPreparationFailure() const {
+    std::exception_ptr failure;
+    {
+        std::scoped_lock lock(mutex_);
+        failure = preparation_failure_;
+    }
+    if (failure) std::rethrow_exception(failure);
 }
 
 std::uint64_t NativeWindow::SurfaceGeneration() const {
@@ -31,7 +49,8 @@ std::uint64_t NativeWindow::SurfaceGeneration() const {
     return surface_generation_;
 }
 
-void NativeWindow::Publish(void* handle, std::uint64_t surface_generation, bool prepare_on_owner, bool flip_texture_y) {
+void NativeWindow::Publish(void* handle, std::uint64_t surface_generation, bool prepare_on_owner, bool flip_texture_y,
+                           std::uint32_t pixel_width, std::uint32_t pixel_height) {
     std::scoped_lock lock(mutex_);
     if (!requested_ || returning_ || !handle || !available_ ||
         (allowed_generation_ && surface_generation != allowed_generation_))
@@ -39,7 +58,7 @@ void NativeWindow::Publish(void* handle, std::uint64_t surface_generation, bool 
     if (target_.handle == handle && surface_generation_ == surface_generation) return;
     if (attachments_) return;
     surface_generation_ = surface_generation;
-    target_ = {handle, target_.generation + 1, prepare_on_owner, flip_texture_y};
+    target_ = {handle, target_.generation + 1, prepare_on_owner, flip_texture_y, pixel_width, pixel_height};
 }
 
 NativeWindow::Target NativeWindow::Attach() {
@@ -102,6 +121,28 @@ NativeWindow::DrawableTiming NativeWindow::DrawableWaits() const {
     return drawable_timing_;
 }
 
+void NativeWindow::RecordPresent(std::uint64_t start_ns, std::uint64_t end_ns) {
+    std::scoped_lock lock(mutex_);
+    if (presents_.timestamps.size() < 4096) {
+        presents_.timestamps.push_back(end_ns);
+        presents_.durations.push_back(end_ns - start_ns);
+    } else {
+        presents_.timestamps[present_cursor_] = end_ns;
+        presents_.durations[present_cursor_] = end_ns - start_ns;
+        present_cursor_ = (present_cursor_ + 1) % 4096;
+    }
+}
+
+NativeWindow::PresentSamples NativeWindow::HostPresents() const {
+    std::scoped_lock lock(mutex_);
+    auto result = presents_;
+    std::rotate(result.timestamps.begin(), result.timestamps.begin() + static_cast<std::ptrdiff_t>(present_cursor_),
+                result.timestamps.end());
+    std::rotate(result.durations.begin(), result.durations.begin() + static_cast<std::ptrdiff_t>(present_cursor_),
+                result.durations.end());
+    return result;
+}
+
 void NativeWindow::Invalidate() {
     std::unique_lock lock(mutex_);
     available_ = false;
@@ -130,6 +171,7 @@ bool NativeWindow::Returning() const {
 
 void NativeWindow::Reclaimed() {
     std::scoped_lock lock(mutex_);
+    preparation_failure_ = {};
     returning_ = false;
     target_.handle = nullptr;
     ++target_.generation;

@@ -2,6 +2,7 @@
 
 #include <condition_variable>
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -9,7 +10,7 @@
 
 namespace ogplay::hal {
 
-enum class NativeWindowPlatform { none, window, layer };
+enum class NativeWindowPlatform { none, window, layer, hwnd };
 
 // Host-only producer handoff. SDL owns publication; a GL thread owns each
 // attachment. Invalidate waits for attachments; UI owners use the nonblocking
@@ -21,13 +22,16 @@ public:
         std::uint64_t generation{};
         bool prepare_on_owner{};
         bool flip_texture_y{true};
+        std::uint32_t pixel_width{}, pixel_height{};
     };
 
     void Request();
     bool Requested() const;
+    void FailPreparation(std::exception_ptr failure) noexcept;
+    void RethrowPreparationFailure() const;
     std::uint64_t SurfaceGeneration() const;
     void Publish(void* handle, std::uint64_t surface_generation, bool prepare_on_owner = false,
-                 bool flip_texture_y = true);
+                 bool flip_texture_y = true, std::uint32_t pixel_width = 0, std::uint32_t pixel_height = 0);
     Target Attach();
     void Detach();
     bool Current(Target target) const;
@@ -44,6 +48,13 @@ public:
 
     void RecordDrawableWait(std::uint64_t ns);
     DrawableTiming DrawableWaits() const;
+
+    struct PresentSamples {
+        std::vector<std::uint64_t> timestamps, durations;
+    };
+
+    void RecordPresent(std::uint64_t start_ns, std::uint64_t end_ns);
+    PresentSamples HostPresents() const;
     void AllowPublication(std::uint64_t surface_generation);
     void ReturnToCpu();
     bool Returning() const;
@@ -56,9 +67,12 @@ private:
     std::uint64_t surface_generation_{};
     unsigned attachments_{};
     bool requested_{}, returning_{}, available_{true};
+    std::exception_ptr preparation_failure_;
     std::uint64_t allowed_generation_{};
     std::vector<std::function<void()>> owner_work_;
     DrawableTiming drawable_timing_;
+    PresentSamples presents_;
+    std::size_t present_cursor_{};
 };
 
 // Maintenance executes only on the registered GL thread. Park retires the

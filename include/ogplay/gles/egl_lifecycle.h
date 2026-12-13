@@ -10,6 +10,7 @@
 #include <string_view>
 
 #include "ogplay/gles/angle_backend.h"
+#include "ogplay/hal/gpu_adapter.h"
 
 namespace ogplay::hal { class RgbSurfaceStorage; }
 
@@ -17,6 +18,7 @@ namespace ogplay::gles {
 
 using EglHandle = std::uintptr_t;
 enum class EglDisplayMode { headless, window };
+EglDisplayMode ResolveEglDisplayMode(AngleBackend backend, EglDisplayMode requested) noexcept;
 
 enum class EglColorFormat { rgba8888, rgb888, rgb565 };
 
@@ -57,6 +59,8 @@ public:
 
     virtual EglDisplayMode DisplayMode() const noexcept { return EglDisplayMode::headless; }
 
+    virtual std::optional<hal::GpuAdapterInfo> DeviceInfo(EglHandle) const { return std::nullopt; }
+
     [[nodiscard]] virtual EglHandle GetPlatformDisplay(
         AngleBackend backend) = 0;
     virtual bool Initialize(EglHandle display, int& major, int& minor) = 0;
@@ -88,6 +92,7 @@ struct EglContextInfo final {
     std::uint32_t height{};
 
     EglDisplayMode display_mode{EglDisplayMode::headless};
+    std::optional<hal::GpuAdapterInfo> host_device{};
     bool operator==(const EglContextInfo&) const = default;
 };
 

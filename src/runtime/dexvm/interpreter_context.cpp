@@ -1,3 +1,4 @@
+#include "ogplay/hal/native_window.h"
 #include "ogplay/base/cpu_time.h"
 #include <bit>
 #include "ogplay/hal/clock.h"
@@ -95,8 +96,17 @@ void VmExecutionLock::Acquire() {
     const auto ticket = impl_->next_ticket++;
     impl_->waiters.push_back(ticket);
     base::OffCpuWait([&] {
-        return impl_->released.wait(lock,
-                                    [this, ticket] { return impl_->depth == 0 && impl_->waiters.front() == ticket; });
+        const auto ready = [&] { return impl_->depth == 0 && impl_->waiters.front() == ticket; };
+        if (!hal::HasThreadWindowMaintenance()) {
+            impl_->released.wait(lock, ready);
+            return;
+        }
+        while (!ready()) {
+            lock.unlock();
+            hal::ServiceThreadWindowMaintenance();
+            lock.lock();
+            impl_->released.wait_for(lock, std::chrono::milliseconds(1), ready);
+        }
     });
     impl_->waiters.pop_front();
     impl_->owner = self;
@@ -178,6 +188,7 @@ bool VmExecutionLock::HasWaiters() const {
 
 void VmExecutionLock::YieldToWaiter() {
     if (yield_forbidden_depth != 0) return;
+    hal::ServiceThreadWindowMaintenance();
     std::unique_lock lock(impl_->mutex);
     if (impl_->waiters.empty()) return;
     if (impl_->depth == 0 || impl_->owner != std::this_thread::get_id())
@@ -189,8 +200,17 @@ void VmExecutionLock::YieldToWaiter() {
     impl_->owner = {};
     impl_->released.notify_all();
     base::OffCpuWait([&] {
-        return impl_->released.wait(lock,
-                                    [this, ticket] { return impl_->depth == 0 && impl_->waiters.front() == ticket; });
+        const auto ready = [&] { return impl_->depth == 0 && impl_->waiters.front() == ticket; };
+        if (!hal::HasThreadWindowMaintenance()) {
+            impl_->released.wait(lock, ready);
+            return;
+        }
+        while (!ready()) {
+            lock.unlock();
+            hal::ServiceThreadWindowMaintenance();
+            lock.lock();
+            impl_->released.wait_for(lock, std::chrono::milliseconds(1), ready);
+        }
     });
     impl_->waiters.pop_front();
     impl_->owner = std::this_thread::get_id();

@@ -688,6 +688,12 @@ status = "complete"
 test = "tests/gles/angle_frame_tests.cpp"
 note = "在真实 ANGLE pbuffer 上提供 state/query/draw/readback、资源、shader 与 uniform；读回直接输出 top-left RGBA8 并可复用存储。实时窗口使用受检双 PBO/fence 异步读回与共享 collector context（ADR-0100/），同步 guest 读取与手动步进保持同步路径。跨平台与完整关卡未验收。"
 
+
+[gles.direct_presentation]
+status = "partial"
+test = "tests/dexvm/rom_window_system_tests.cpp#GPU present; tests/runtime/boundary/integration/android_frame_presentation_tests.cpp#GPU present; tests/hal/window_input_tests.cpp#GPU present; tests/dexvm/vm_monitor_tests.cpp#GPU present; tests/gles/angle_frame_tests.cpp#GPU present; tests/frontend/key_hints_tests.cpp#GPU present; tests/agent/mcp_protocol_tests.cpp#GPU present"
+note = "Android Vulkan/macOS Metal 可见实时窗口的单一全屏不透明 EGL 图层直接呈现；支持 RGBA/RGB888/RGB565、GPU 提示浮层与按需源帧读回，MCP 输入使用独立呈现元数据。后台、超采样及其他合成保留 CPU；读回超时临时取 CPU 首帧。双平台功能、Android 性能与 macOS 窗口交互手测已验。Windows/Linux、多图层和独立呈现线程未接入。"
+
 [gles.angle_scalar_state]
 status = "complete"
 test = "tests/gles/angle_frame_tests.cpp"

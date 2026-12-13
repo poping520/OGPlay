@@ -218,3 +218,33 @@ TEST_CASE("P3 WMS input flags and explicit touch region") {
     CHECK(w.CancelTouch().back().input.action == 3);
     CHECK(w.Dispatch(Touch(1, 25, 25)).empty());
 }
+
+TEST_CASE("GPU present certification follows the effective opaque EGL composition") {
+    WindowSystem windows(8, 4);
+    CHECK(windows.CertifyEgl({}, 8, 4) != 0);
+    const auto base = windows.Add({}, true);
+    windows.Post(base, Solid(8, 4, {0, 0, 0, 255}), false, true, false, true);
+    const auto first = windows.CertifyEgl(base, 8, 4);
+    REQUIRE(first != 0);
+    CHECK(windows.CertifyEgl({}, 8, 4) == 0);
+    CHECK(windows.CertifyEgl(base, 4, 8) == 0);
+    windows.SetCrop(base, {0, 0, 7, 4});
+    CHECK(windows.CertifyEgl(base, 8, 4) == 0);
+    windows.SetCrop(base, {});
+    CHECK(windows.CertifyEgl(base, 8, 4) > first);
+    windows.SetTransparentRegion(base, {{0, 0, 1, 1}});
+    CHECK(windows.CertifyEgl(base, 8, 4) == 0);
+    windows.SetTransparentRegion(base, {});
+    WindowAttributes transparent;
+    transparent.format = 1;
+    const auto top = windows.Add(transparent, true);
+    windows.Post(top, Solid(8, 4, {0, 0, 0, 0}), true, false, true);
+    CHECK(windows.CertifyEgl(base, 8, 4) != 0);
+    windows.Post(top, Solid(8, 4, {10, 20, 30, 128}), true, false);
+    CHECK(windows.CertifyEgl(base, 8, 4) == 0);
+    windows.Post(top, Solid(8, 4, {10, 20, 30, 255}), false, true, false, true);
+    CHECK(windows.CertifyEgl(base, 8, 4) == 0);
+    CHECK(windows.CertifyEgl(top, 8, 4) != 0);
+    windows.Post(top, Solid(8, 4, {10, 20, 30, 255}), false, true, false, false);
+    CHECK(windows.CertifyEgl(top, 8, 4) == 0);
+}

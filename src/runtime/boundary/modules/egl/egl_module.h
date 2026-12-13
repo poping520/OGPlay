@@ -51,6 +51,9 @@ struct EglBoundaryContext final {
     // Realtime sessions may publish window swaps from fenced PBO readback; manual stepping keeps
     // the synchronous readback so each step composes the frame it produced.
     bool async_present_readback{};
+    gles::EglDisplayMode display_mode{gles::EglDisplayMode::headless};
+    std::shared_ptr<DirectPresentation> direct_presentation;
+    std::uint64_t (*certify_presentation)(void*, memory::GuestAddress, std::uint32_t, std::uint32_t){};
 };
 
 class EglModule final {

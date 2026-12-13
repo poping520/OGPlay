@@ -1,3 +1,4 @@
+#include "ogplay/runtime/boundary/direct_presentation.h"
 #include "ogplay/hal/motion_sensors.h"
 #include "run_game.h"
 #include "run_game_vfs.h"
@@ -642,7 +643,25 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
         app_request.backend = NativeBackend();
         app_request.filesystem = &filesystem;
         app_request.progress = runtime_progress;
+        std::shared_ptr<runtime::DirectPresentation> direct_presentation;
+        if (!mcp_manual_step && window->PresentationPlatform() != hal::NativeWindowPlatform::none) {
+            direct_presentation = std::make_shared<runtime::DirectPresentation>(window->PresentationWindow(), logger);
+            direct_presentation->SetConsumer("starting");
+            direct_presentation->SetFrameHandler([store = mcp_frames.get()](auto width, auto height, auto sequence) {
+                store->PublishMetadata({width, height, sequence});
+            });
+            direct_presentation->SetCaptureHandler([store = mcp_frames.get()](runtime::AndroidBoundaryFrame frame) {
+                static_cast<void>(store->Publish({frame.width, frame.height, frame.sequence, std::move(frame.rgba8),
+                                                  std::move(frame.shared_rgba8)}));
+            });
+            mcp_frames->SetCaptureRequest([weak = std::weak_ptr(direct_presentation)](bool fallback) {
+                if (const auto direct = weak.lock()) direct->RequestReadback(fallback);
+            });
+        }
         app_request.boundary_options = {.async_present_readback = !mcp_manual_step,
+                                        .display_mode = direct_presentation ? gles::EglDisplayMode::window
+                                                                            : gles::EglDisplayMode::headless,
+                                        .direct_presentation = direct_presentation,
                                         .frame_period_ns = frame_period_ns,
                                         .gl_vendor = device.gpu.vendor,
                                         .gl_renderer = device.gpu.renderer};
@@ -933,6 +952,7 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                     announce_editor();
                 }
                 const auto now = hal::Clock::SteadyTimestampNs();
+                editor_seen_ns = now;
                 if (launcher_seen_ns != 0 && now - launcher_seen_ns < kLauncherPollWindowNs) {
                     ++edit_requests;
                     logger.Write(base::LogLevel::info, "frontend.run_apk.key_editor",
@@ -950,9 +970,96 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
             }
         };
         FrameOrientation frame_orientation{surface_width, surface_height};
+        std::uint64_t observed_gpu_count{}, overlay_generation{};
+        std::string overlay_text;
+        std::uint32_t overlay_width{}, overlay_height{};
+        bool overlay_hints{};
+        std::string overlay_hint_key;
+        std::optional<std::uint64_t> freeze_sequence;
+        std::uint64_t freeze_requested_ns{};
+        const auto freeze_capture_pending = [&] {
+            if (!control_frozen || !freeze_sequence) return false;
+            const auto metadata = mcp_frames->LatestMetadata();
+            const auto pixels = mcp_frames->PixelSequence();
+            return !metadata || pixels == 0 || pixels < metadata->sequence;
+        };
+        const auto sync_direct_presentation = [&] {
+            if (!direct_presentation) return;
+            std::string reason;
+            if (host_background || mcp_lifecycle != agent::McpLifecycleState::running)
+                reason = "background_or_suspended";
+            direct_presentation->SetConsumer(std::move(reason));
+            std::string hint_key;
+            std::vector<input::ControlHint> hints;
+            if (hints_visible) {
+                hints = control_mapper.Hints();
+                hint_key = std::string(control_mapper.Mode()) + ":" + PointerHintLine(control_mapper);
+                for (const auto& hint : hints) {
+                    hint_key += ":" + hint.zone.name + ":" + std::to_string(hint.zone.center_x) + ":" +
+                                std::to_string(hint.zone.center_y) + ":" + std::to_string(hint.zone.half_width) + ":" +
+                                std::to_string(hint.zone.half_height) + ":" + std::to_string(hint.zone.circle) + ":" +
+                                std::to_string(hint.stick);
+                    for (const auto& source : hint.sources)
+                        hint_key += ":" + input::FormatInputSource(source);
+                }
+            }
+            if (overlay_text != fps_text || overlay_width != guest_width || overlay_height != guest_height ||
+                overlay_hints != hints_visible || overlay_hint_key != hint_key) {
+                overlay_text = fps_text;
+                overlay_width = guest_width;
+                overlay_height = guest_height;
+                overlay_hints = hints_visible;
+                overlay_hint_key = std::move(hint_key);
+                auto overlay =
+                    hints_visible ? ControlHintsTexture(guest_width, guest_height, hints, control_mapper.Mode(),
+                                                        PointerHintLine(control_mapper), fps_corner, fps_text,
+                                                        ++overlay_generation)
+                    : fps_corner
+                        ? FrameRateTexture(guest_width, guest_height, fps_text, *fps_corner, ++overlay_generation)
+                        : gles::PresentationOverlay{};
+                direct_presentation->SetOverlay(std::make_shared<gles::PresentationOverlay>(std::move(overlay)));
+            }
+        };
         const auto present_latest = [&] {
+            sync_direct_presentation();
+            if (direct_presentation) {
+                window->ServicePresentationWindow();
+                const auto count = direct_presentation->Presented();
+                const bool changed = count != observed_gpu_count;
+                presented += count - observed_gpu_count;
+                observed_gpu_count = count;
+                update_frame_rate();
+                if (direct_presentation->OwnsWindow()) {
+                    // CPU overlay composition resumes from a fresh fallback frame.
+                    std::vector<std::uint8_t>{}.swap(hint_frame);
+                    if (auto frame = guest->TakeLatestFrame()) {
+                        if (frame->consumer_only) {
+                            PublishPresentedFrame(mcp_frames.get(), std::move(*frame), *guest);
+                            direct_presentation->CaptureReady();
+                        } else
+                            guest->RecycleFrame(std::move(*frame));
+                    }
+                    if (const auto metadata = mcp_frames->LatestMetadata()) {
+                        guest_width = metadata->width;
+                        guest_height = metadata->height;
+                        control_mapper.SetSurface(guest_width, guest_height);
+                    }
+                    if (exit_after_frames && presented >= *exit_after_frames) {
+                        quit = true;
+                        exit_state.host_requested = true;
+                    }
+                    return changed;
+                }
+                window->ServicePresentationWindow();
+                dex_lifecycle->CollectPendingFrame();
+            }
+            if (!window->CpuPresentationReady()) return false;
             bool did_present = false;
             if (auto frame = guest->TakeLatestFrame(); frame.has_value()) {
+                if (frame->consumer_only) {
+                    PublishPresentedFrame(mcp_frames.get(), std::move(*frame), *guest);
+                    return false;
+                }
                 // This atomic mirrors the current logical display under the VM lock; Activity
                 // requests and in-flight frame sizes alone are not authoritative.
                 if (!frame_orientation.Prepare(*window, dex_context->display_rotation_for_input.load(), frame->width,
@@ -992,6 +1099,10 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                 did_present = true;
                 update_frame_rate();
                 PublishPresentedFrame(mcp_frames.get(), std::move(*frame), *guest);
+                if (direct_presentation) {
+                    direct_presentation->CaptureReady();
+                    static_cast<void>(direct_presentation->TakeReadbackRequest());
+                }
                 if (exit_after_frames.has_value() && presented >= *exit_after_frames) {
                     quit = true;
                     exit_state.host_requested = true;
@@ -1065,6 +1176,7 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
             }
             bool close_answered = false;
             if (motion_sensors) motion_sensors->Pump(!host_background);
+            sync_direct_presentation();
             const auto events = window->PollEvents();
             for (std::size_t index = 0; index < events.size(); ++index) {
                 const auto& event = events[index];
@@ -1132,39 +1244,59 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                     control_mapper.Accept(event, window->State());
                 }
             }
-            control_channel->ServePending([&](const std::string_view method, const base::JsonValue params) {
-                return HandleControlRequest(method, params,
-                                            {
-                                                .mapper = control_mapper,
-                                                .frozen = control_frozen,
-                                                .user = user_controls,
-                                                .config_path = input_config_path,
-                                                .frames = mcp_frames.get(),
-                                                .surface_width = guest_width,
-                                                .surface_height = guest_height,
-                                                .freeze =
-                                                    [&] {
-                                                        control_mapper.Reset();
-                                                        mcp_pointer.Cancel(mcp_inputs.get());
-                                                        if (!failure) driver.cancel_input();
-                                                    },
-                                                .deliver =
-                                                    [&](const std::vector<input::ControlOutput>& outputs) {
-                                                        for (const auto& output : outputs)
-                                                            if (const auto input = session::MapControlOutput(output))
-                                                                driver.queue_input(*input);
-                                                    },
-                                                .edit_requests = edit_requests,
-                                                .close_requests = close_requests,
-                                                .close = [&] { ++close_requests; },
-                                                .seen =
-                                                    [&](const bool launcher) {
-                                                        (launcher ? launcher_seen_ns : editor_seen_ns) =
-                                                            hal::Clock::SteadyTimestampNs();
-                                                    },
-                                                .ui_language = app::UiLanguageTag(language),
-                                            });
-            });
+            if (freeze_capture_pending() && direct_presentation &&
+                hal::Clock::SteadyTimestampNs() - freeze_requested_ns > 500'000'000ULL)
+                direct_presentation->RequestReadback(true);
+            if (!freeze_capture_pending() || hal::Clock::SteadyTimestampNs() - freeze_requested_ns > 2'000'000'000ULL)
+                control_channel->ServePending([&](const std::string_view method, const base::JsonValue params) {
+                    if (method == "control.frame" && freeze_capture_pending())
+                        return agent::ControlError(-32011, "timed out waiting for the frozen guest frame");
+                    return HandleControlRequest(
+                        method, params,
+                        {
+                            .mapper = control_mapper,
+                            .frozen = control_frozen,
+                            .user = user_controls,
+                            .config_path = input_config_path,
+                            .frames = mcp_frames.get(),
+                            .surface_width = guest_width,
+                            .surface_height = guest_height,
+                            .freeze =
+                                [&] {
+                                    freeze_sequence.reset();
+                                    if (direct_presentation && direct_presentation->OwnsWindow()) {
+                                        const auto metadata = mcp_frames->LatestMetadata();
+                                        freeze_sequence = metadata ? metadata->sequence : 0;
+                                        freeze_requested_ns = hal::Clock::SteadyTimestampNs();
+                                        logger.Write(base::LogLevel::info, "frontend.run_apk.freeze_capture",
+                                                     "freeze requested", {},
+                                                     {{"sequence", *freeze_sequence},
+                                                      {"pixels", mcp_frames->PixelSequence()},
+                                                      {"steady_ns", freeze_requested_ns}},
+                                                     kUnrestrictedLog);
+                                        direct_presentation->SetFreezeCapture(true);
+                                        direct_presentation->RequestReadback();
+                                    }
+                                    control_mapper.Reset();
+                                    mcp_pointer.Cancel(mcp_inputs.get());
+                                    if (!failure) driver.cancel_input();
+                                },
+                            .deliver =
+                                [&](const std::vector<input::ControlOutput>& outputs) {
+                                    for (const auto& output : outputs)
+                                        if (const auto input = session::MapControlOutput(output))
+                                            driver.queue_input(*input);
+                                },
+                            .edit_requests = edit_requests,
+                            .close_requests = close_requests,
+                            .close = [&] { ++close_requests; },
+                            .seen =
+                                [&](const bool launcher) {
+                                    (launcher ? launcher_seen_ns : editor_seen_ns) = hal::Clock::SteadyTimestampNs();
+                                },
+                            .ui_language = app::UiLanguageTag(language),
+                        });
+                });
             // An editor page polls control.status while open; a window closed without
             // control.resume (crash, killed browser) must not leave the game frozen.
             if (control_frozen && hal::Clock::SteadyTimestampNs() - editor_seen_ns > kEditorIdleResumeNs) {
@@ -1173,6 +1305,13 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                              "key editor stopped responding; resuming the game", {}, {}, kUnrestrictedLog);
             }
             sync_pointer();
+            if (!control_frozen && freeze_sequence) {
+                if (direct_presentation) direct_presentation->SetFreezeCapture(false);
+                freeze_sequence.reset();
+            } else if (freeze_sequence && direct_presentation && !freeze_capture_pending()) {
+                // One capture per freeze: a GL thread still swapping while frozen must not read back every frame.
+                direct_presentation->SetFreezeCapture(false);
+            }
             bool frame_presented = false;
             try {
                 if (audio_pump) audio_pump->RethrowWorkerFailure();
@@ -1206,8 +1345,12 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                     }
                 }
                 const bool advance =
-                    !failure && !control_frozen && mcp_lifecycle == agent::McpLifecycleState::running &&
-                    (!mcp_manual_step || permitted_steps != 0U) && (mcp_manual_step || dex_lifecycle->ReadyForFrame());
+                    !failure &&
+                    (!control_frozen || (direct_presentation && direct_presentation->NeedsCpuFrame()) ||
+                     (freeze_capture_pending() &&
+                      (!mcp_frames->LatestMetadata() || mcp_frames->LatestMetadata()->sequence <= *freeze_sequence))) &&
+                    mcp_lifecycle == agent::McpLifecycleState::running && (!mcp_manual_step || permitted_steps != 0U) &&
+                    (mcp_manual_step || dex_lifecycle->ReadyForFrame());
                 if (!advance || quit) {
                     if (!quit && !failure && !mcp_manual_step) {
                         static_cast<void>(present_latest());
@@ -1304,6 +1447,15 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                           {"step_median_ns", step_samples[count / 2]},
                           {"present_median_ns", present_samples[count / 2]},
                           {"presented_samples", static_cast<std::uint64_t>(frame_sample_count)}},
+                         kUnrestrictedLog);
+        }
+        if (direct_presentation) {
+            const auto timing = window->PresentationWindow()->DrawableWaits();
+            logger.Write(base::LogLevel::info, "frontend.drawable_timing", "Metal drawable acquisition timing", {},
+                         {{"count", timing.count},
+                          {"total_ns", timing.total_ns},
+                          {"maximum_ns", timing.maximum_ns},
+                          {"over_frame_budget", timing.over_budget}},
                          kUnrestrictedLog);
         }
         // Snapshot guest facts before Stop can add a host teardown request.

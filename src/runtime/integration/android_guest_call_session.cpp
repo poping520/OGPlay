@@ -1,3 +1,4 @@
+#include "ogplay/hal/native_window.h"
 #include "runtime/storage/obb/obb_mount_manager.h"
 #include "runtime/integration/opensles_callback_queue.h"
 #include "ogplay/runtime/common/guest_address_layout.h"
@@ -1202,6 +1203,7 @@ public:
                 cleanup_ticks_remaining_ -= delta;
             };
             A32GuestCallSliceObserver observer = [this, target, execution, &charge](const std::uint64_t consumed) {
+                hal::ServiceThreadWindowMaintenance();
                 if (diagnostics_ && execution != 0U) {
                     diagnostics_->UpdateExecution(execution, target->GetState().Register(cpu::CoreRegister::pc));
                 }
@@ -1211,6 +1213,7 @@ public:
             };
             if (admitted_frame.renewable_native_frame) {
                 observer = [this, target, execution, &frame](const std::uint64_t consumed) {
+                    hal::ServiceThreadWindowMaintenance();
                     if (diagnostics_ && execution != 0U) {
                         diagnostics_->UpdateExecution(execution, target->GetState().Register(cpu::CoreRegister::pc));
                     }

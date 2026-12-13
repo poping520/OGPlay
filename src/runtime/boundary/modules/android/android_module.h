@@ -53,6 +53,7 @@ public:
     std::optional<AndroidSurfaceWindow> NativeWindowGeometry(memory::GuestAddress window);
     bool ConnectEglWindow(memory::GuestAddress window, const AndroidSurfaceWindow& geometry);
     void DisconnectEglWindow(memory::GuestAddress window, const AndroidSurfaceWindow& geometry);
+    std::uint64_t CertifyPresentation(memory::GuestAddress window, std::uint32_t width, std::uint32_t height);
     bool PublishSurfacePixels(memory::GuestAddress window, const AndroidSurfaceWindow& expected,
                               std::shared_ptr<video::VideoFrame> pixels);
     void SetMotionEventLookup(AndroidMotionEventLookup lookup);

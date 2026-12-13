@@ -1,3 +1,4 @@
+#include "ogplay/runtime/boundary/direct_presentation.h"
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -39,6 +40,7 @@
 #include "runtime/boundary/modules/gles1/gles1_support.h"
 #include "runtime/boundary/core/boundary_symbols.h"
 #include "runtime/boundary/services/graphics_dispatch.h"
+#include "runtime/boundary/services/frame_service.h"
 #include "runtime/boundary/modules/opensles/opensles_abi.h"
 
 #include "android_boundary_fixture.h"
@@ -383,4 +385,206 @@ TEST_CASE("API19 NDK window CPU lock publishes packed pixels and excludes EGL") 
     CHECK(post() == static_cast<std::uint32_t>(-38));
     f.Call("libandroid.so", "ANativeWindow_release", {window});
     CHECK_THROWS(post());
+}
+
+TEST_CASE("GPU present switches only after success and a fresh CPU frame") {
+    using namespace ogplay;
+    auto window = std::make_shared<hal::NativeWindow>();
+    base::Logger logger;
+    bool success = false;
+    unsigned calls{};
+    runtime::DirectPresentation direct(window, logger, [&](const auto&, const auto&, const auto&) {
+        ++calls;
+        return success;
+    });
+    CHECK_FALSE(direct.TryPresent({}, {}, 0, 1, 1));
+    CHECK_FALSE(window->Requested());
+    CHECK_FALSE(direct.TryPresent({}, {}, 1, 1, 2));
+    direct.SetConsumer("mcp_session");
+    CHECK_FALSE(direct.TryPresent({}, {}, 1, 1, 1));
+    CHECK(calls == 0);
+    direct.SetConsumer({});
+    CHECK_FALSE(direct.TryPresent({}, {}, 1, 1, 1));
+    CHECK(direct.Presented() == 0);
+    success = true;
+    CHECK(direct.TryPresent({}, {}, 1, 1, 1));
+    CHECK(direct.Presented() == 1);
+    CHECK(direct.OwnsWindow());
+    CHECK_FALSE(direct.NeedsCpuFrame());
+    CHECK_FALSE(direct.TryPresent({}, {}, 2, 1, 1));
+    CHECK(direct.NeedsCpuFrame());
+    CHECK(direct.OwnsWindow());
+    direct.CpuFrameReady();
+    CHECK(direct.OwnsWindow());
+    CHECK(window->Returning());
+    window->Reclaimed();
+    CHECK(direct.TryPresent({}, {}, 2, 2, 1));
+    direct.SetConsumer("control_hints");
+    CHECK_FALSE(direct.TryPresent({}, {}, 2, 2, 1));
+    direct.SetConsumer({});
+    CHECK_FALSE(direct.TryPresent({}, {}, 2, 2, 1));
+    CHECK(direct.NeedsCpuFrame());
+    direct.CpuFrameReady();
+    window->Reclaimed();
+    CHECK(direct.TryPresent({}, {}, 2, 2, 1));
+}
+
+TEST_CASE("GPU present stale consumer generation never suppresses readback") {
+    using namespace ogplay;
+    auto window = std::make_shared<hal::NativeWindow>();
+    base::Logger logger;
+    runtime::DirectPresentation* owner{};
+    runtime::DirectPresentation direct(window, logger, [&](const auto&, const auto&, const auto&) {
+        owner->SetConsumer("diagnostic_frames");
+        return true;
+    });
+    owner = &direct;
+    CHECK_FALSE(direct.TryPresent({}, {}, 1, 1, 1));
+    CHECK(direct.Presented() == 1);
+    CHECK(direct.NeedsCpuFrame());
+}
+
+TEST_CASE("GPU present discards idle CPU storage while keeping leases and fresh fallback frames valid") {
+    using namespace ogplay;
+    const auto layout = gles::MakeSupersampleLayout(3, 2, 1);
+    runtime::FrameService frames(layout, {}, false, {});
+    auto pixels = std::make_shared<video::VideoFrame>();
+    pixels->width = 3;
+    pixels->height = 2;
+    pixels->rgba8.assign(24, 73);
+    frames.PublishSharedFrame(pixels);
+    auto leased = frames.TakeLatestFrame();
+    REQUIRE(leased);
+    frames.ResetReadback(true);
+    CHECK(leased->Pixels()[0] == 73);
+    CHECK(leased->Pixels().size() == 24);
+    frames.PublishBlankFrame(255);
+    auto fallback = frames.TakeLatestFrame();
+    REQUIRE(fallback);
+    CHECK(fallback->sequence > leased->sequence);
+    for (std::size_t i = 0; i < fallback->Pixels().size(); ++i)
+        CHECK(fallback->Pixels()[i] == (i % 4 == 3 ? 255 : 0));
+    frames.RecycleFrame(std::move(*fallback));
+    frames.ResetReadback(true);
+    frames.PublishSoftwareFrame(std::vector<std::uint8_t>(24, 91));
+    CHECK(frames.TakeLatestFrame()->Pixels()[0] == 91);
+    CHECK(leased->Pixels()[0] == 73);
+}
+
+TEST_CASE("GPU present one-shot requests capture only the next swap without becoming a CPU consumer") {
+    using namespace ogplay;
+    base::Logger logger;
+    auto direct = std::make_shared<runtime::DirectPresentation>(
+        std::make_shared<hal::NativeWindow>(), logger, [](const auto&, const auto&, const auto&) { return true; });
+    std::uint64_t metadata{};
+    std::atomic<std::uint64_t> delivered{};
+    direct->SetCaptureHandler([&](runtime::AndroidBoundaryFrame frame) {
+        CHECK(frame.consumer_only);
+        CHECK(frame.Pixels()[0] == 255);
+        delivered = frame.sequence;
+    });
+    direct->SetFrameHandler([&](auto width, auto height, auto sequence) {
+        CHECK(width == 4);
+        CHECK(height == 3);
+        metadata = sequence;
+    });
+    BoundaryFixture f(1, nullptr, {}, true, {}, true, gles::CompressedTextureFamily::all, 0, {}, {}, {}, {}, direct);
+    f.boundary.SetSurfaceHooks({.certify_presentation = +[](void*, memory::GuestAddress, std::uint32_t,
+                                                            std::uint32_t) -> std::uint64_t { return 1; }});
+    PrepareNativeEgl(f);
+    REQUIRE(f.Call("libEGL.so", "eglMakeCurrent", {1, 3, 3, 4}) == 1);
+    AuditGl(f, "glClearColor", {std::bit_cast<std::uint32_t>(1.F), 0, 0, std::bit_cast<std::uint32_t>(1.F)});
+    AuditGl(f, "glClear", {0x4000});
+    REQUIRE(f.Call("libEGL.so", "eglSwapBuffers", {1, 3}) == 1);
+    CHECK(metadata == 1);
+    CHECK_FALSE(f.boundary.TakeLatestFrame());
+    direct->RequestReadback();
+    CHECK_FALSE(f.boundary.TakeLatestFrame());
+    REQUIRE(f.Call("libEGL.so", "eglSwapBuffers", {1, 3}) == 1);
+    CHECK(metadata == 2);
+    // Producer immediately draws the next frame; the queued capture stays red.
+    AuditGl(f, "glClearColor", {0, std::bit_cast<std::uint32_t>(1.F), 0, std::bit_cast<std::uint32_t>(1.F)});
+    AuditGl(f, "glClear", {0x4000});
+    std::optional<runtime::AndroidBoundaryFrame> captured;
+    const auto deadline = hal::Clock::SteadyTimestampNs() + 3'000'000'000ULL;
+    while (delivered.load() != 2 && hal::Clock::SteadyTimestampNs() < deadline)
+        hal::WaitHostEvents(1'000'000);
+    CHECK(delivered == 2);
+    captured = f.boundary.TakeLatestFrame();
+    REQUIRE(captured);
+    CHECK(captured->consumer_only);
+    CHECK(captured->sequence == 2);
+    CHECK(captured->Pixels()[0] == 255);
+    CHECK(captured->Pixels()[1] == 0);
+    CHECK(delivered == captured->sequence);
+    REQUIRE(f.Call("libEGL.so", "eglSwapBuffers", {1, 3}) == 1);
+    CHECK(metadata == 3);
+    CHECK(direct->Presented() == 3);
+    CHECK_FALSE(direct->ReadbackRequested());
+    CHECK_FALSE(direct->NeedsCpuFrame());
+    CHECK_FALSE(f.boundary.TakeLatestFrame());
+    direct->SetFreezeCapture(true);
+    CHECK(direct->TakeReadbackRequest());
+    CHECK(direct->TakeReadbackRequest());
+    direct->SetFreezeCapture(false);
+    CHECK_FALSE(direct->TakeReadbackRequest());
+    direct->RequestReadback(true);
+    CHECK(direct->NeedsCpuFrame());
+    CHECK_FALSE(direct->TryPresent({}, {}, 1, 1, 1));
+    CHECK(direct->NeedsCpuFrame());
+}
+
+TEST_CASE("GPU present one-shot source pixels equal CPU readback for all native formats") {
+    using namespace ogplay;
+    for (auto format : {gles::EglColorFormat::rgba8888, gles::EglColorFormat::rgb888, gles::EglColorFormat::rgb565}) {
+        CAPTURE(static_cast<int>(format));
+        auto display = gles::EglDisplayResources::Create({kNativeRenderer, gles::AngleDevice::hardware});
+        auto surface = gles::EglSurfaceResources::Create(display, 9, 5, 0x305C, false, format);
+        auto frame = gles::AngleFrame::CreateContext(display, 2, 0, format);
+        frame.BindSurfaces(surface, surface);
+        frame.ClearColor(.125F, .5F, .875F, 1);
+        frame.Clear(0x4000);
+        frame.SetScissorEnabled(true);
+        frame.Scissor(0, 0, 4, 2);
+        frame.ClearColor(1, .25F, .5F, 1);
+        frame.Clear(0x4000);
+        frame.SetScissorEnabled(false);
+        const auto expected = frame.ReadRgba8();
+        const auto layout = gles::MakeSupersampleLayout(9, 5, 1);
+        runtime::FrameService frames(layout, {}, true, {});
+        const auto sequence = frames.RecordGpuPresent();
+        frames.CaptureAngleFrame(frame, 9, 5, sequence);
+        frame.ClearColor(0, 1, 0, 1);
+        frame.Clear(0x4000);
+        const auto next = frames.RecordGpuPresent();
+        CHECK(next == sequence + 1);
+        std::optional<runtime::AndroidBoundaryFrame> captured;
+        const auto deadline = hal::Clock::SteadyTimestampNs() + 3'000'000'000ULL;
+        while (!captured && hal::Clock::SteadyTimestampNs() < deadline) {
+            captured = frames.TakeLatestFrame();
+            hal::WaitHostEvents(1'000'000);
+        }
+        REQUIRE(captured);
+        CHECK(captured->consumer_only);
+        CHECK(captured->sequence == sequence);
+        CHECK(captured->rgba8 == expected);
+        CHECK_FALSE(frames.TakeLatestFrame());
+
+        // A newer CPU composition has not been shown while GPU owns the window.
+        // It may win the service mailbox, but must never suppress consumer delivery.
+        const auto requested = frames.RecordGpuPresent();
+        frames.PublishBlankFrame(255);
+        const auto green = frame.ReadRgba8();
+        std::promise<runtime::AndroidBoundaryFrame> delivered;
+        auto future = delivered.get_future();
+        frames.CaptureAngleFrame(frame, 9, 5, requested, [&](auto pixels) { delivered.set_value(std::move(pixels)); });
+        REQUIRE(future.wait_for(std::chrono::seconds(3)) == std::future_status::ready);
+        const auto pixels = future.get();
+        CHECK(pixels.sequence == requested);
+        CHECK(std::ranges::equal(pixels.Pixels(), green));
+        const auto pending_cpu = frames.TakeLatestFrame();
+        REQUIRE(pending_cpu);
+        CHECK(pending_cpu->sequence == requested + 1);
+        CHECK_FALSE(pending_cpu->consumer_only);
+    }
 }

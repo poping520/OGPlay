@@ -2189,6 +2189,11 @@ DexVmGuestBridge::DexVmGuestBridge(AndroidGuestCallSession& session, std::vector
                  auto& impl = *static_cast<Impl*>(owner);
                  return impl.android_context &&
                         PaceNativeEglSwap(*impl.android_context, impl.vm->ExecutionLock(), surface);
+             },
+             +[](void* owner, memory::GuestAddress window, std::uint32_t width, std::uint32_t height) {
+                 const auto& context = static_cast<Impl*>(owner)->android_context;
+                 if (!context || !context->rom_windows) return window.IsNull() ? std::uint64_t{1} : 0;
+                 return context->rom_windows->system.CertifyEgl({window.Value()}, width, height);
              }});
         session.Process().SetMotionEventLookup(
             [events = android_intrinsics::RomInput(android_context).motions](memory::GuestAddress native_ptr) {

@@ -78,8 +78,6 @@
 - `third_party/angle-prebuilt`：独立公开仓库的浅 submodule；提供逐字节清单校验的共享头、
   Windows/Linux x64 与 macOS x64/arm64 SDK，不初始化 ANGLE 源码。平台清单中的 GN 参数
   是 SwiftShader 是否可执行黄金帧的唯一构建事实。
-- 后续 M4 Work Unit 在当前 pbuffer 生命周期上增加窗口 surface、资源搬运、present、trace
-  和快照接口。
 
 ## 不变量
 
@@ -167,7 +165,7 @@
 - ANGLE backend 选择经 `EGL_EXT_platform_base` 的 `eglGetPlatformDisplayEXT` 与 `EGLint`
   属性表进入，使用空 `void*` 表达默认 native display；不依赖部分平台包未实现的 EGL 1.5
   core 同名入口，也不把平台相关的 `EGLNativeDisplayType` 泄漏给扩展入口。Vulkan
-  pbuffer 额外声明 `EGL_PLATFORM_VULKAN_DISPLAY_MODE_HEADLESS_ANGLE`。Linux SDK 随包
+  缺省声明 `EGL_PLATFORM_VULKAN_DISPLAY_MODE_HEADLESS_ANGLE`，显式可窗口化模式按下文选择。Linux SDK 随包
   交付 Vulkan loader；SwiftShader 请求在 display 初始化临界区以清单限定 loader 并使用
   hardware device attribute，临界区结束后必须恢复调用方环境，且真实 renderer 与
   `EglContextInfo` 都必须保持 SwiftShader 事实。非法的 renderer/device 组合必须在任何
@@ -260,3 +258,36 @@ Surface；FBO 名称隔离与 RGB565 fallback 共用。`ResolveMultisample` 不�
 query/bind、紧密 RGBA→EGLImage→EXTERNAL_OES 上传及 detach 删除。图像尺寸/长度受检，
 内部 2D texture/EGLImage 仅作存储导入，绑定后由 external sibling 保有存储；恢复 2D binding 和
 unpack PBO/行状态。无 current、失配与缺 external 能力分别明确失败，不新建 Context 或改写 shader。
+
+## 宿主窗口呈现
+
+`EglDisplayMode` 由窗口上层显式注入，缺省 headless。受支持的实时可见原生窗口使用
+`window`：Vulkan 选择 `EGL_PLATFORM_ANDROID_KHR`，Metal 保留原 display 属性并要求 config
+同时具备 WINDOW/PBUFFER_BIT。隐藏、离屏与手动会话不改变 display。模式随 `EglContextInfo` 传递，异步读回 collector 必须继承生产者
+模式，否则跨 display 的共享 Context 会失败。
+
+`WindowPresenter` 在调用 guest swap 的同一宿主线程使用不共享的宿主 Context；它的 program、
+shader、texture 和 buffer 与全部 guest share group 隔离，因此不用在 guest 名字空间生成对象，
+也不扩大现有私有 buffer 高位机制。切回原 display/context/draw/read 后才返回，guest GL 状态与
+错误留在原 Context。窗口 swap interval 固定为 0，不拥有 Clock 或 guest 帧节拍。
+
+窗口 display 上，原生 config 允许时，内部 pbuffer 存储可绑定为纹理；guest 的 surface 属性
+仍取 registry 原值。呈现前解析原有 MSAA，再把 pbuffer 直接绑定到宿主纹理，以最近邻 quad
+按 `FitDisplayRect` 绘制，无中间整帧 FBO/CPU 搬运。Android 已观察到 pbuffer 纹理的纵向
+与原读回相反，采样显式翻转；Metal 的方向由 HAL 发布的目标事实指定。RGB IOSurface
+在宿主内部绑定为纹理；packed RGB565 直接导入已有 EGLImage 为宿主纹理，生产者先 flush，
+不产生整帧中间拷贝，也不扩大 guest texture-binding 支持。不具备采样入口的存储回到 CPU。
+浮层只更新变化的预乘 RGBA 纹理（FPS 小块或含控制提示的整屏纹理），与源图使用同一逻辑最近邻像素，避免独立缩放矩形
+在非整数比例下移动字形。
+
+窗口 surface 在一次 Present 外始终不 current。维护回调只在当前 GL owner 线程运行，
+看到原生窗口代际失效便销毁窗口 surface 并归还 attachment；线程换手前退役旧 attachment，
+线程退出后由 owner 清理仍保活的非 current surface。Android 普通 guest 阻塞前主动退役；
+非阻塞 UI owner 的目标在普通等待时保留有效 attachment，使异步准备可以完成。
+pacer/VM 锁等待和执行安全点处理失效请求。
+维护不获取 VM、graphics 或 SDL 锁。宿主 GL/EGL 错误由上层记录并回退，不进入 guest error 槽。
+
+Metal 目标显式要求在 owner 上准备：GL 线程排入异步任务后继续 CPU 读回，主线程创建
+仅颜色附件的 window surface、初始化宿主 Context，并以无绘制的空 swap 应用 interval 0；此初始化不计
+呈现。准备完成后由 GL 线程使用，主线程从不等待 guest。已发布 layer 的 bounds/scale 不变，
+尺寸变化先失效并退役 surface 再发布下一代，因此 ANGLE 的尺寸检查不在 GL 线程修改 layer。

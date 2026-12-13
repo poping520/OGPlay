@@ -1,3 +1,5 @@
+#include "ogplay/hal/native_window.h"
+#include <future>
 #include "ogplay/runtime/jni/host_copy_payload_provider.h"
 #include "boot_dex.h"
 // Monitor wait set across real host threads (DVM-29, design 04 §4).
@@ -1205,4 +1207,35 @@ TEST_CASE("Java Thread sleep excludes timed-park Clock advancement from CPU time
     vm.fake_real = 100;
     worker.join();
     CHECK(result == 12'000'000);
+}
+
+TEST_CASE("GPU present surface retirement completes while the GL thread waits for the VM lock") {
+    using namespace ogplay;
+    runtime::dexvm::VmExecutionLock vm;
+    auto window = std::make_shared<hal::NativeWindow>();
+    window->Request();
+    window->Publish(reinterpret_cast<void*>(std::uintptr_t{1}), 1);
+    vm.Acquire();
+    std::promise<void> attached;
+    auto gl = std::async(std::launch::async, [&] {
+        const auto target = window->Attach();
+        bool live = true;
+        hal::SetThreadWindowMaintenance([&](bool park) {
+            if (live && (park || !window->Current(target))) {
+                live = false;
+                window->Detach();
+            }
+        });
+        attached.set_value();
+        vm.Acquire();
+        hal::SetThreadWindowMaintenance({});
+        vm.Release();
+    });
+    attached.get_future().wait();
+    auto java = std::async(std::launch::async, [&] { window->Invalidate(); });
+    const bool retired_before_unlock = java.wait_for(std::chrono::seconds(1)) == std::future_status::ready;
+    vm.Release();
+    gl.get();
+    java.get();
+    CHECK(retired_before_unlock);
 }

@@ -1,3 +1,4 @@
+#include "ogplay/hal/native_window.h"
 #include "ogplay/base/cpu_time.h"
 #include "rom_window.h"
 #include "ogplay/runtime/dexvm/vm_monitors.h"
@@ -1058,6 +1059,7 @@ void AttachEglSwapPacer(DexVmAndroidContext& context, dexvm::VmExecutionLock& ex
 void AttachAndroidClockObserver(DexVmAndroidContext& context, dexvm::VmExecutionLock& execution_lock) {
     execution_lock.SetBlockingObserver(
         &context, [](void* opaque, const std::thread::id thread, const bool blocked) noexcept {
+            if (blocked) hal::ServiceThreadWindowMaintenance(true);
             auto& context = *static_cast<DexVmAndroidContext*>(opaque);
             if (thread == context.clock_driver && context.clock_monitors)
                 context.clock_monitors->ObserveClockDriverBlocking(blocked);
@@ -1202,6 +1204,9 @@ bool PaceEglSwap(DexVmAndroidContext& context, dexvm::VmExecutionLock& execution
         const auto deadline =
             std::max(target, previous ? *previous + static_cast<std::int64_t>(context.frame_period_ns) : entered);
         while (!egl.pace_shutdown && egl.pace_driver.has_value()) {
+            lock.unlock();
+            hal::ServiceThreadWindowMaintenance();
+            lock.lock();
             if (egl.pace_driver_blocked) {
                 // Clock advancement can notify schedulers and take monitor locks.
                 // The blocking observer takes those locks before pace_mutex.
@@ -1246,7 +1251,12 @@ bool PaceEglSwap(DexVmAndroidContext& context, dexvm::VmExecutionLock& execution
                     // The bounded wait covers a Clock notification racing this check.
                     base::OffCpuWait([&] { return egl.pace_changed.wait_for(lock, std::chrono::milliseconds(1)); });
                 } else {
-                    base::OffCpuWait([&] { return egl.pace_changed.wait(lock); });
+                    base::OffCpuWait([&] {
+                        if (hal::HasThreadWindowMaintenance())
+                            return egl.pace_changed.wait_for(lock, std::chrono::milliseconds(1));
+                        egl.pace_changed.wait(lock);
+                        return std::cv_status::no_timeout;
+                    });
                 }
             }
         }

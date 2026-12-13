@@ -292,12 +292,18 @@ public:
             Close();
             throw;
         }
+        if constexpr (kAndroidHost) RegisterAndroidNativeWindow(native_window_);
         present_count_ = 0;
         modifiers_ = NormalizeKeyModifiers(SDL_GetModState());
     }
 
     void Close() noexcept override {
         if (window_ == nullptr) return;
+        native_window_->Invalidate();
+        if constexpr (kMacHost) {
+            if (metal_target_) metal_target_->Release();
+            metal_target_.reset();
+        }
         DestroyFrameTexture();
         SDL_DestroyRenderer(renderer_);
         renderer_ = nullptr;
@@ -464,6 +470,7 @@ public:
     std::vector<InputEvent> PollEvents() override {
         if (window_ == nullptr) throw std::logic_error("event polling requires an open window");
         std::vector<InputEvent> result;
+        ServicePresentationWindow();
         SDL_Event event{};
         while (SDL_PollEvent(&event)) {
             AppendEvent(event, result);
@@ -489,6 +496,71 @@ public:
         return result;
     }
 
+    NativeWindowPlatform PresentationPlatform() const override {
+        const char* driver = SDL_GetCurrentVideoDriver();
+        if (kMacHost && window_ && driver && std::string_view(driver) == "cocoa" &&
+            !(SDL_GetWindowFlags(window_) & SDL_WINDOW_HIDDEN))
+            return NativeWindowPlatform::layer;
+        return kAndroidHost && window_ && driver && std::string_view(driver) == "android" &&
+                       !(SDL_GetWindowFlags(window_) & SDL_WINDOW_HIDDEN)
+                   ? NativeWindowPlatform::window
+                   : NativeWindowPlatform::none;
+    }
+
+    std::shared_ptr<NativeWindow> PresentationWindow() const override { return native_window_; }
+
+    void ServicePresentationWindow() override {
+        if constexpr (kMacHost) {
+            if (!window_ || BackendName() != "cocoa") return;
+            if (native_window_->Returning()) {
+                if (metal_target_ && !metal_target_->Release()) return;
+                metal_target_.reset();
+                if (!renderer_) {
+                    renderer_ = SDL_CreateRenderer(window_, nullptr);
+                    if (!renderer_) throw SdlError("SDL_CreateRenderer after GPU presentation");
+                }
+                native_window_->Reclaimed();
+            } else if (native_window_->Requested()) {
+                if (!metal_target_) {
+                    DestroyFrameTexture();
+                    if (renderer_) SDL_DestroyRenderer(std::exchange(renderer_, nullptr));
+                    const auto properties = SDL_GetWindowProperties(window_);
+                    auto* host = SDL_GetPointerProperty(properties, SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr);
+                    macos::RemoveGameMetalView(
+                        host, SDL_GetNumberProperty(properties, SDL_PROP_WINDOW_COCOA_METAL_VIEW_TAG_NUMBER, 0));
+                    metal_target_ = macos::CreateGameWindowTarget(host, native_window_);
+                }
+                metal_target_->Service();
+            }
+        }
+        if constexpr (kAndroidHost) {
+            if (native_window_->Returning()) {
+                if (!AndroidSurfaceAvailable()) return;
+                if (!renderer_) {
+                    renderer_ = SDL_CreateRenderer(window_, nullptr);
+                    if (!renderer_) return;  // Native surface may be between destroyed and changed callbacks.
+                }
+                native_window_->Reclaimed();
+            } else if (native_window_->Requested() && AndroidSurfaceAvailable()) {
+                DestroyFrameTexture();
+                if (renderer_) SDL_DestroyRenderer(std::exchange(renderer_, nullptr));
+                const auto generation = AndroidSurfaceGeneration();
+                native_window_->Publish(SDL_GetPointerProperty(SDL_GetWindowProperties(window_),
+                                                               SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, nullptr),
+                                        generation);
+            }
+        }
+    }
+
+    bool CpuPresentationReady() const override {
+        if constexpr (kAndroidHost) {
+            int width{}, height{};
+            return AndroidSurfaceAvailable() && renderer_ &&
+                   SDL_GetCurrentRenderOutputSize(renderer_, &width, &height) && width > 0 && height > 0;
+        }
+        return renderer_ != nullptr;
+    }
+
     void PresentRgba8(const std::span<const std::uint8_t> pixels, const std::uint32_t width,
                       const std::uint32_t height) override {
         if (window_ == nullptr) throw std::logic_error("frame presentation requires an open window");
@@ -501,6 +573,8 @@ public:
             throw std::invalid_argument("RGBA8 frame byte count does not match dimensions");
         }
 
+        ServicePresentationWindow();
+        if (!renderer_) return;
         EnsureFrameTexture(width, height);
         const auto upload_start = Clock::SteadyTimestampNs();
         if (!SDL_UpdateTexture(texture_, nullptr, pixels.data(), static_cast<int>(row_bytes))) {
@@ -893,6 +967,8 @@ private:
     std::array<InputEvent, 64> lifecycle_events_{};
     std::size_t lifecycle_count_{};
     bool background_{}, terminating_{}, lifecycle_overflow_{};
+    std::shared_ptr<NativeWindow> native_window_{std::make_shared<NativeWindow>()};
+    std::shared_ptr<macos::GameWindowTarget> metal_target_;
     SDL_Renderer* renderer_{};
 #ifdef _WIN32
     windows::WindowIcons win32_icons_;

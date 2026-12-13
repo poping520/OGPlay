@@ -30,8 +30,11 @@ public:
     void PublishBlankFrame(std::uint8_t alpha);
     void PublishAngleFrame(gles::AngleFrame& frame);
     void RecycleFrame(AndroidBoundaryFrame&& frame);
+    std::uint64_t RecordGpuPresent();
+    void CaptureAngleFrame(gles::AngleFrame& frame, std::uint32_t width, std::uint32_t height, std::uint64_t sequence,
+                           std::function<void(AndroidBoundaryFrame)> captured = {});
     void SetReadbackFilter(FrameReadbackFilter covered);
-    void ResetReadback();
+    void ResetReadback(bool release_storage = false);
 
     void SetRenderTargetReady(bool ready);
     void RecordDraw();
@@ -75,6 +78,7 @@ private:
     gles::EglContextTrace readback_trace_;
     std::uint64_t readback_epoch_{};
     std::shared_ptr<gles::AsyncAngleReadback> async_readback_;
+    std::shared_ptr<gles::AsyncAngleReadback> capture_readback_;
 };
 
 }  // namespace ogplay::runtime

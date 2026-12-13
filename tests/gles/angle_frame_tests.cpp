@@ -995,3 +995,48 @@ TEST_CASE("ANGLE async private buffers survive guest implicit low buffer names")
     frame.DeleteBuffers(low);
     frame.DeleteBuffers(generated);
 }
+
+TEST_CASE("GPU present unshared host context hides all presenter object types") {
+    using namespace ogplay::gles;
+    if (!IsNativeAngleEglAvailable()) return;
+    auto display = EglDisplayResources::Create({kNativeRenderer, AngleDevice::hardware});
+    auto pixels = EglSurfaceResources::Create(display, 4, 4);
+    auto guest = AngleFrame::CreateContext(display, 2);
+    guest.BindSurfaces(pixels, pixels);
+    guest.ClearColor(0.25F, 0.5F, 0.75F, 1);
+    guest.Clear(0x4000);
+    const auto expected = guest.ReadRgba8();
+    auto host = AngleFrame::CreateContext(display, 2);
+    auto scratch = EglSurfaceResources::Create(display, 4, 4);
+    host.BindSurfaces(scratch, scratch);
+    const auto texture = host.GenerateTextures(1).front();
+    host.BindTexture(0x0DE1, texture);
+    const auto framebuffer = host.GenerateFramebuffers(1).front();
+    host.BindFramebuffer(0x8D40, framebuffer);
+    const auto renderbuffer = host.GenerateRenderbuffers(1).front();
+    host.BindRenderbuffer(0x8D41, renderbuffer);
+    const auto shader = host.CreateShader(0x8B31), program = host.CreateProgram();
+    guest.BindSurfaces(pixels, pixels);
+    CHECK_FALSE(guest.IsTexture(texture));
+    CHECK_FALSE(guest.IsFramebuffer(framebuffer));
+    CHECK_FALSE(guest.IsRenderbuffer(renderbuffer));
+    CHECK_FALSE(guest.IsShader(shader));
+    CHECK_FALSE(guest.IsProgram(program));
+    CHECK(guest.ReadRgba8() == expected);
+}
+
+TEST_CASE("GPU present window display preserves Metal window and texture-bindable pbuffer support") {
+    using namespace ogplay::gles;
+    if (kNativeRenderer != AngleRenderer::metal) return;
+    if (!IsNativeAngleEglAvailable()) return;
+    auto display = EglDisplayResources::Create({kNativeRenderer, AngleDevice::hardware}, {}, EglDisplayMode::window);
+    CHECK(display->WindowCapable());
+    auto surface = EglSurfaceResources::Create(display, 8, 4);
+    CHECK(surface->TextureBindable());
+    auto frame = AngleFrame::CreateContext(display, 2);
+    frame.BindSurfaces(surface, surface);
+    CHECK(frame.DisplayMode() == EglDisplayMode::window);
+    frame.ClearColor(0.25F, 0.5F, 0.75F, 1);
+    frame.Clear(0x4000);
+    CHECK(frame.ReadRgba8().size() == 8 * 4 * 4);
+}

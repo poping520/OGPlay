@@ -90,3 +90,22 @@ Packed storage 拥有 native Metal B5G6R5 或 Depth32Float_Stencil8 纹理；dim
 仅允许 upper gles 的 host device。无 guest 地址解引用或 GLES/ANGLE 逻辑。
 
 `HostExecutablePath` 返回宿主完整可执行路径，`HostExecutableDirectory` 由其父目录派生；共享库不作为宿主路径锚点。
+
+## 游戏 GPU 目标
+
+`game_window.mm` 在 AppKit 主线程承载独立 NSView/CAMetalLayer。SDL Metal renderer
+销毁后仍保留带 tag 的 Metal view，交接时在局部 autorelease pool 内撤掉其 drawable pool 并移除，
+不让枚举产生的临时 NSArray 延长旧 view 的会话内生命周期。ANGLE 使用新的 CAMetalLayer，
+CPU 首帧准备好且 EGL attachment 已退役后才撤下该 view 并重建 SDL renderer。
+view 不截取输入。主线程设置 layer 的 frame、contentsScale、drawableSize、maximumDrawableCount=2、
+displaySyncEnabled=false 与超时策略，也执行 EGL surface 初始化。发布后 layer 几何冻结，
+不由父 layer 自动缩放；缩放、全屏、换屏和 guest 方向调整引起的新尺寸/比例先非阻塞失效，
+GL owner 退役 surface 后才销毁旧 layer 并发布下一代。最小化/隐藏同样退役，恢复重新发布。
+遮挡不改变有效几何，允许继续呈现。关闭在 guest worker 与 surface 退役后销毁原生对象。
+
+macOS 不使用 Android 的阻塞式 surfaceDestroyed 握手；普通 guest 等待可保留仍有效的
+attachment，失效后在 GL 安全点退役，已挂起线程在唤醒/退出时释放，旧 layer 在此之前继续保活。
+主线程公共 run-loop 模式的 timer 在 live resize 与原生对话框内服务代际和异步准备，
+不等待 guest，不派发 guest 回调。GL 线程只读取固定几何并获取 drawable；interval 已在
+主线程生效。layer 子类保持 nextDrawable 的 timeout 策略不被 ANGLE 的离线程重试改写，
+不关闭超时作无限等待。drawable 获取时长经统一 Clock 计入窗口诊断；不参与 guest 时钟或节拍。

@@ -1,5 +1,9 @@
 #pragma once
 
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <functional>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -42,10 +46,20 @@ public:
     [[nodiscard]] std::optional<FrameSnapshot> Latest() const;
     [[nodiscard]] std::optional<FrameSnapshotMetadata> LatestMetadata() const;
     [[nodiscard]] std::optional<FrameSnapshot> Take();
+    void PublishMetadata(FrameSnapshotMetadata metadata);
+    [[nodiscard]] std::uint64_t PixelSequence() const;
+    // Installed before workers start; invoked without the store lock.
+    void SetCaptureRequest(std::function<void(bool)> request);
+    [[nodiscard]] std::optional<FrameSnapshot>
+    Capture(std::chrono::milliseconds timeout = std::chrono::milliseconds(500));
 
 private:
     mutable std::mutex mutex_;
     std::optional<FrameSnapshot> latest_;
+    void PublishMetadataLocked(FrameSnapshotMetadata metadata);
+    std::atomic<std::uint64_t> metadata_version_{}, metadata_size_{}, metadata_sequence_{};
+    std::condition_variable ready_;
+    std::function<void(bool)> capture_request_;
 };
 
 struct McpPointerEvent final {

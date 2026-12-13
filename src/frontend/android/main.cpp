@@ -29,7 +29,7 @@ extern "C" __attribute__((visibility("default"))) int SDL_main(int argc, char* a
 #endif
         auto options = ogplay::app::ParseGameRunArgs(args);
         ogplay::app::LogConfig logging;
-        if (options.diagnostics_enabled && options.run_report) {
+        if (options.run_report) {
             std::filesystem::create_directories(options.run_report->parent_path());
             logging.file = options.run_report->parent_path() / "last-run.log";
         }

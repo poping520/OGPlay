@@ -127,6 +127,8 @@ ogplay 拥有桌面模式分派、GUI/RPC 和自身子进程管理，ogplay-cli 
 - 编辑器服务来源：`--mcp`/`--mcp-port` 时共用 MCP 服务；`--key-editor-port <port>`（与 MCP
   互斥）启动只含 `/controls/` 的服务（`McpHttpServer::StartKeyEditor`，无 `/mcp`、`/dash/`）；
   都没有时游戏内首次 F2 在空闲端口懒启动。帧快照存储在每个窗口会话中存在，供 `control.frame`。
+  control.frame 在 HTTP worker 先按需获取像素，500 ms 后仅可复用与最新呈现同序号的缓存；
+  否则临时请求 CPU 首帧并再等 1,500 ms，再将编辑器请求交给主循环。窗口/UI 线程不阻塞等待读回。
 - 宿主快捷键（`HostShortcutFilter`）：F1、F2、Cmd/Win 及 Ctrl/Cmd 按住时按下的键由宿主截留，
   同一按键的重复与抬起跟随按下的归属（先松修饰键也不漏给 guest）；Ctrl 单独按下仍是普通键。
 - 宿主文本输入按键（`HostTextKeyFilter`）：guest 开启宿主文本输入时宿主键盘充当软键盘。同一批事件中

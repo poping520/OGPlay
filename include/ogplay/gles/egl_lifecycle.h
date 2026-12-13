@@ -16,6 +16,8 @@ namespace ogplay::hal { class RgbSurfaceStorage; }
 namespace ogplay::gles {
 
 using EglHandle = std::uintptr_t;
+enum class EglDisplayMode { headless, window };
+
 enum class EglColorFormat { rgba8888, rgb888, rgb565 };
 
 struct EglContextTrace final {
@@ -53,6 +55,8 @@ class EglApi {
 public:
     virtual ~EglApi() = default;
 
+    virtual EglDisplayMode DisplayMode() const noexcept { return EglDisplayMode::headless; }
+
     [[nodiscard]] virtual EglHandle GetPlatformDisplay(
         AngleBackend backend) = 0;
     virtual bool Initialize(EglHandle display, int& major, int& minor) = 0;
@@ -83,6 +87,7 @@ struct EglContextInfo final {
     std::uint32_t width{};
     std::uint32_t height{};
 
+    EglDisplayMode display_mode{EglDisplayMode::headless};
     bool operator==(const EglContextInfo&) const = default;
 };
 
@@ -90,8 +95,11 @@ struct EglContextInfo final {
 // their share source, and surfaces are not owned by any particular context.
 class EglDisplayResources final {
 public:
-    static std::shared_ptr<EglDisplayResources> Create(AngleBackend backend, EglContextTrace trace = {});
+    static std::shared_ptr<EglDisplayResources> Create(AngleBackend backend, EglContextTrace trace = {},
+                                                       EglDisplayMode mode = EglDisplayMode::headless);
     ~EglDisplayResources();
+
+    bool WindowCapable() const noexcept { return mode_ != EglDisplayMode::headless; }
     EglApi& Api() const noexcept { return *api_; }
     EglHandle Display() const noexcept { return display_; }
     EglHandle Config(bool rgb = false) const noexcept { return rgb ? rgb_config_ : config_; }
@@ -126,6 +134,7 @@ public:
     void SwapInterval(std::int32_t interval);
 private:
     EglDisplayResources() = default;
+    EglDisplayMode mode_{};
     std::unique_ptr<EglApi> api_;
     EglHandle display_{};
     EglHandle config_{};
@@ -161,6 +170,8 @@ public:
     std::uint32_t Width() const noexcept { return width_; }
     std::uint32_t Height() const noexcept { return height_; }
     void BindTexture(bool bind);
+
+    bool TextureBindable() const noexcept { return texture_bindable_; }
     void SetAttribute(std::uint32_t name, std::int32_t value);
     void SwapBuffers();
     EglHandle PackedRgbImage() const noexcept { return packed_rgb_image_; }
@@ -169,6 +180,7 @@ private:
     EglSurfaceResources() = default;
     std::shared_ptr<EglDisplayResources> display_;
     EglHandle surface_{};
+    bool texture_bindable_{};
     std::unique_ptr<hal::RgbSurfaceStorage> rgb_storage_;
     EglHandle packed_rgb_image_{};
     EglHandle packed_depth_image_{};
@@ -230,6 +242,7 @@ private:
 void ResolveMultisampleFramebuffer(std::uint32_t source, std::uint32_t target, std::uint32_t width,
                                    std::uint32_t height);
 [[nodiscard]] bool IsNativeAngleEglAvailable() noexcept;
-[[nodiscard]] std::unique_ptr<EglApi> CreateNativeAngleEglApi(EglContextTrace trace = {});
+[[nodiscard]] std::unique_ptr<EglApi> CreateNativeAngleEglApi(EglContextTrace trace = {},
+                                                              EglDisplayMode mode = EglDisplayMode::headless);
 
 }  // namespace ogplay::gles

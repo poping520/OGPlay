@@ -55,10 +55,16 @@ constexpr Color kShade{0, 0, 0};
 struct Canvas final {
     std::span<std::uint8_t> pixels;
     std::uint32_t width, height;
+    std::uint32_t origin_x{}, origin_y{};
+    bool transparent{};
 
     void Blend(const std::int64_t x, const std::int64_t y, const Color color, const std::uint8_t alpha) const {
-        if (x < 0 || y < 0 || x >= static_cast<std::int64_t>(width) || y >= static_cast<std::int64_t>(height)) return;
-        const auto offset = (static_cast<std::size_t>(y) * width + static_cast<std::size_t>(x)) * 4U;
+        const auto local_x = x - origin_x, local_y = y - origin_y;
+        if (local_x < 0 || local_y < 0 || local_x >= width || local_y >= height) return;
+        const auto offset = (static_cast<std::size_t>(local_y) * width + static_cast<std::size_t>(local_x)) * 4U;
+        if (transparent)
+            pixels[offset + 3] = static_cast<std::uint8_t>(
+                alpha + (static_cast<unsigned>(pixels[offset + 3]) * (255U - alpha) + 127U) / 255U);
         for (std::size_t channel = 0; channel < 3; ++channel) {
             const auto mixed = static_cast<unsigned>(pixels[offset + channel]) * (255U - alpha) +
                                static_cast<unsigned>(color[channel]) * alpha + 127U;
@@ -258,11 +264,9 @@ std::string PointerHintLine(const input::ControlMapper& mapper) {
     return keys + (mapper.WantsRelativePointer() ? " FREE MOUSE" : " LOCK MOUSE");
 }
 
-void DrawControlHints(const std::span<std::uint8_t> rgba8, const std::uint32_t width, const std::uint32_t height,
-                      const std::span<const input::ControlHint> hints, const std::string_view mode,
-                      const std::string_view pointer_line, const std::uint32_t top) {
-    if (rgba8.size() < static_cast<std::size_t>(width) * height * 4U) return;
-    const Canvas canvas{rgba8, width, height};
+static void PaintControlHints(const Canvas& canvas, const std::uint32_t height,
+                              const std::span<const input::ControlHint> hints, const std::string_view mode,
+                              const std::string_view pointer_line, const std::uint32_t top) {
     const std::int64_t scale = std::max<std::int64_t>(1, static_cast<std::int64_t>(height) / 280);
     for (const auto& hint : hints) Zone(canvas, hint.zone, scale + 1);
     for (const auto& hint : hints) {
@@ -287,6 +291,13 @@ void DrawControlHints(const std::span<std::uint8_t> rgba8, const std::uint32_t w
           static_cast<float>(top) + 20.0F * static_cast<float>(scale), scale);
 }
 
+void DrawControlHints(const std::span<std::uint8_t> rgba8, const std::uint32_t width, const std::uint32_t height,
+                      const std::span<const input::ControlHint> hints, const std::string_view mode,
+                      const std::string_view pointer_line, const std::uint32_t top) {
+    if (rgba8.size() < static_cast<std::size_t>(width) * height * 4U) return;
+    PaintControlHints({rgba8, width, height}, height, hints, mode, pointer_line, top);
+}
+
 std::string FrameRateText(const std::optional<double> fps) {
     if (!fps.has_value() || !std::isfinite(*fps) || *fps < 0) return "--";
     return std::to_string(std::lround(std::min(*fps, 9999.0)));
@@ -307,12 +318,10 @@ OverlayArea FrameRateArea(const std::uint32_t width, const std::uint32_t height,
             static_cast<std::uint32_t>(plate_width), static_cast<std::uint32_t>(plate_height)};
 }
 
-void DrawFrameRate(const std::span<std::uint8_t> rgba8, const std::uint32_t width, const std::uint32_t height,
-                   const std::string_view text, const ScreenCorner corner) {
-    if (rgba8.size() < static_cast<std::size_t>(width) * height * 4U) return;
+static void PaintFrameRate(const Canvas& canvas, const std::uint32_t width, const std::uint32_t height,
+                           const std::string_view text, const ScreenCorner corner) {
     const auto area = FrameRateArea(width, height, text, corner);
     if (area.width == 0) return;
-    const Canvas canvas{rgba8, width, height};
     const auto layout = Layout(width, height, text);
     const auto& face = *layout.face;
     // A translucent pill with anti-aliased ends.
@@ -353,6 +362,41 @@ void DrawFrameRate(const std::span<std::uint8_t> rgba8, const std::uint32_t widt
                     canvas.Blend(x, y, kCounterText, static_cast<std::uint8_t>(std::lround(coverage * 255.0F)));
             }
     }
+}
+
+void DrawFrameRate(const std::span<std::uint8_t> rgba8, const std::uint32_t width, const std::uint32_t height,
+                   const std::string_view text, const ScreenCorner corner) {
+    if (rgba8.size() < static_cast<std::size_t>(width) * height * 4) return;
+    PaintFrameRate({rgba8, width, height}, width, height, text, corner);
+}
+
+gles::PresentationOverlay FrameRateTexture(std::uint32_t width, std::uint32_t height, std::string_view text,
+                                           ScreenCorner corner, std::uint64_t generation) {
+    const auto area = FrameRateArea(width, height, text, corner);
+    gles::PresentationOverlay result{{area.x, area.y, area.width, area.height},
+                                     std::vector<std::uint8_t>(static_cast<std::size_t>(area.width) * area.height * 4),
+                                     generation};
+    PaintFrameRate({result.rgba8, area.width, area.height, area.x, area.y, true}, width, height, text, corner);
+    return result;
+}
+
+gles::PresentationOverlay ControlHintsTexture(std::uint32_t width, std::uint32_t height,
+                                              std::span<const input::ControlHint> hints, std::string_view mode,
+                                              std::string_view pointer_line, std::optional<ScreenCorner> corner,
+                                              std::string_view fps, std::uint64_t generation) {
+    gles::PresentationOverlay result{
+        {0, 0, width, height}, std::vector<std::uint8_t>(static_cast<std::size_t>(width) * height * 4), generation};
+    const Canvas canvas{result.rgba8, width, height, 0, 0, true};
+    std::uint32_t top{};
+    if (corner) {
+        PaintFrameRate(canvas, width, height, fps, *corner);
+        if (*corner == ScreenCorner::top_left) {
+            const auto area = FrameRateArea(width, height, fps, *corner);
+            top = area.y + area.height;
+        }
+    }
+    PaintControlHints(canvas, height, hints, mode, pointer_line, top);
+    return result;
 }
 
 void SavedArea::Save(const std::span<const std::uint8_t> rgba8, const std::uint32_t width, const OverlayArea area) {

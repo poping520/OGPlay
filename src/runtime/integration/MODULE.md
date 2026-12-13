@@ -532,3 +532,7 @@ rootless、NativeActivity 与 headless 以 GuestSignalTimerScope 在 Clock/lifec
 
 OpenSL 专用回调队列上限为 256，满时仍丢弃新事件；进程与 session 的
 `OpenSlesCallbackDropCount()` 可无锁查询累计丢弃数，首次及 2 的幂次写结构化警告。
+
+原生 guest 执行切片服务当前 GL owner 的 HAL 窗口失效请求；只处理宿主资源，不调用
+guest、不推进时钟。Java swap pacer 等待中的维护在 pace mutex 之外执行，维护完成仍
+等待原有 generation/uptime 条件；实际 guest 阻塞前主动退役宿主窗口 attachment。

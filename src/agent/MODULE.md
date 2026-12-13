@@ -19,8 +19,14 @@
 - `JsonRpcAdapter::Handle`：逐行 JSON-RPC 2.0 编解码，可由 stdio/TCP/UDS 共用。
   支持同步 `RequestHandler` 注入供独立 GUI 复用协议封装；JSON view 只在调用期间有效，
   注入模式拒绝额外 envelope 字段，不依赖前端或创建运行时 session。
-- `FrameSnapshotStore`：以移动所有权保留最近一次已呈现 RGBA8 guest frame；发布新帧时
-  返回旧缓冲供前端回收，读取时只按请求复制，不在每帧编码或复制截图。
+- `FrameSnapshotStore`：独立保留最近成功呈现的尺寸/序号和最近一次 RGBA8 像素及其自己的序号。
+  GPU 每次成功呈现更新元数据，输入对齐使用它；迟到的像素不使元数据倒退。
+  元数据使用带版本的原子快照读取，尺寸与序号一致，窗口轮询不与 GL 生产者竞争像素锁。
+  发布以移动所有权返回旧缓冲供前端回收，不在每帧编码或复制截图。
+  实时截图在 HTTP worker 请求下一次 swap 的一次性读回，最多等待 500 ms；到期时像素序号
+  等于最新呈现序号可直接复用，否则请求临时 CPU 首帧再等最多 1,500 ms。仍失败明确报
+  capture timeout，不将旧帧冒充当前帧或报告假的无帧。未注入请求器（含 headless 手动步进）
+  保持原只读语义。等待不持仓库锁调用请求器，不执行 guest。
 - `McpProtocolAdapter::Handle`：实现 MCP initialize/ping/tools/list/tools/call 最小协议面；
   `frame_capture` 只读工具缺省以 quality 85 编码为 MCP `image/jpeg`，也接受显式
   `format: "png"`；可选 `overlay: "coordinates"` 在截图副本上绘制 guest 像素网格，并返回

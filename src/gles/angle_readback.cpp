@@ -79,8 +79,8 @@ class AsyncAngleReadback::Impl final {
 public:
     Impl(const AngleFrame& source, Publish publish, EglContextTrace trace)
         : info_(source.Info()), backend_(source.Backend()), version_(source.ClientVersion()),
-          context_(source.NativeContext()), surface_(source.NativeSurface()), display_(source.NativeDisplay()),
-          publish_(std::move(publish)), trace_(trace) {
+          display_mode_(source.DisplayMode()), context_(source.NativeContext()), surface_(source.NativeSurface()),
+          display_(source.NativeDisplay()), publish_(std::move(publish)), trace_(trace) {
 #if OGPLAY_HAS_ANGLE
         reverse_ = HasToken(reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS)),
                             "GL_ANGLE_pack_reverse_row_order");
@@ -175,8 +175,8 @@ private:
 #if OGPLAY_HAS_ANGLE
         std::optional<AngleFrame> collector;
         try {
-            collector.emplace(
-                AngleFrame::CreatePbuffer(backend_, 1, 1, version_, context_, CompressedTextureFamily::all, trace_));
+            collector.emplace(AngleFrame::CreatePbuffer(backend_, 1, 1, version_, context_,
+                                                        CompressedTextureFamily::all, trace_, display_mode_));
             if (collector->NativeDisplay() != display_) throw std::runtime_error("presentation collector display differs");
             for (auto& slot : slots_) {
                 slot.buffer = collector->GeneratePrivateBuffers(1, 0x88EBU).front();
@@ -246,8 +246,18 @@ private:
                 changed_.notify_all();
             }
         } catch (...) {
+            const auto failure = std::current_exception();
+            if (trace_.sink) {
+                try {
+                    std::rethrow_exception(failure);
+                } catch (const std::exception& error) {
+                    trace_.sink(trace_.owner, "readback_failure", error.what(), display_, 0, 0);
+                } catch (...) {
+                    trace_.sink(trace_.owner, "readback_failure", "unknown collector failure", display_, 0, 0);
+                }
+            }
             std::scoped_lock lock(mutex_);
-            if (!failure_) failure_ = std::current_exception();
+            if (!failure_) failure_ = failure;
             changed_.notify_all();
         }
         // Collector owns object deletion and native context teardown. Protect
@@ -272,6 +282,7 @@ private:
     AngleFrameInfo info_;
     AngleBackend backend_;
     int version_;
+    EglDisplayMode display_mode_;
     EglHandle context_, surface_, display_;
     Publish publish_;
     EglContextTrace trace_;

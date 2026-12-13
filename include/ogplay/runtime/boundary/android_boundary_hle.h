@@ -19,6 +19,7 @@
 #include "ogplay/cpu/cpu.h"
 #include "ogplay/base/gpu_state.h"
 #include "ogplay/gles/angle_backend.h"
+#include "ogplay/gles/egl_lifecycle.h"
 #include "ogplay/gles/compressed_texture_capabilities.h"
 #include "ogplay/gles/gles_dispatch.h"
 #include "ogplay/runtime/bionic/bionic_profile.h"
@@ -39,6 +40,7 @@ struct VideoFrame;
 }
 
 namespace ogplay::runtime {
+class DirectPresentation;
 
 enum class AndroidBoundaryInputType : std::uint8_t {
     key,
@@ -92,6 +94,7 @@ struct AndroidBoundaryFrame final {
     std::uint64_t sequence{};
     std::vector<std::uint8_t> rgba8;
     std::shared_ptr<const std::vector<std::uint8_t>> shared_rgba8{};
+    bool consumer_only{};
 
     [[nodiscard]] std::span<const std::uint8_t> Pixels() const {
         return shared_rgba8 ? std::span<const std::uint8_t>(*shared_rgba8) : std::span<const std::uint8_t>(rgba8);
@@ -152,6 +155,7 @@ struct AndroidSurfaceHooks final {
     // Successful guest-code window swap on the calling host thread. May block until the next
     // display frame, so it runs with no boundary lock held. False leaves pacing to the frame cap.
     bool (*pace_swap)(void*, std::uint32_t surface){};
+    std::uint64_t (*certify_presentation)(void*, memory::GuestAddress, std::uint32_t, std::uint32_t){};
 };
 
 struct AndroidLooperHooks final {
@@ -200,6 +204,8 @@ struct AndroidBoundaryOptions final {
     AndroidLooperHooks loopers{};
     base::CapabilityLedger* ledger{};
     bool async_present_readback{};
+    gles::EglDisplayMode display_mode{gles::EglDisplayMode::headless};
+    std::shared_ptr<DirectPresentation> direct_presentation;
     gles::CompressedTextureFamily compressed_texture_family{gles::CompressedTextureFamily::all};
     // Host frame-rate cap: guest-code eglSwapBuffers on a window surface returns no sooner than
     // one period after that surface's previous release. 0 leaves swaps unpaced.

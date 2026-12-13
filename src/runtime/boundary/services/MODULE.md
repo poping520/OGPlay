@@ -59,3 +59,25 @@ GLES API19 无驱动回退共用显式 logger/ledger 服务，不拥有会话或
 
 AndroidBoundaryServices 的 DeviceLocale provider 由上层显式注入，只向模块返回经严格校验的
 两字母语言/地区投影；服务不保存第二份设备配置，不反向依赖 integration。
+
+`DirectPresentation` 接收显式 compositor 认证及前端 CPU 消费者事实。状态为 CPU、申请
+GPU、GPU、等待 CPU 首帧；认证包括合成、holder 与消费者代际。GPU 首次成功才允许停止
+读回，认证变化或消费者出现先恢复读回，首帧准备好才退役窗口。窗口实际成功 swap 独立
+累计，即使随后代际失效也不倒退。宿主呈现错误锁存到认证/窗口/消费者变化后再重试，
+切换和 CPU 原因以结构化日志发布。此服务不以帧是否 shared 或宿主平台判定覆盖；原生目标的异步准备期间保留 CPU 读回，
+无 drawable 的初始化 swap 不计呈现，首次真实 GPU 成功后才停止读回。
+
+GPU 每次成功呈现也从 FrameService 的同一序号源分配帧号，通过显式 handler 发布尺寸/序号。
+元数据与像素 handler 在启动生产者前配置，运行中不改写；可分别从 GL/collector 线程调用，
+消费者必须活到 collector join 之后，handler 不执行 guest 或等待 UI。
+一次性请求由原子标记合并，在下一次成功 GPU swap 取走；编辑器短期冻结租约覆盖该边界已在途
+swap，直至其最新呈现与像素序号一致。没有请求/租约时不创建或提交额外 GL 读回。
+CaptureAngleFrame 优先使用独立的 AsyncAngleReadback，缺实际能力时同步读取同一 guest backing；
+collector 按捕获的尺寸/序号发布 consumer_only 帧，不走 WindowSystem 像素 hook，不影响图层认证。
+collector 通过显式 consumer handler 立即发布不可变共享像素，不等窗口/UI 线程轮询；
+未上屏的较新 CPU 合成只能占用 FrameService 邮箱，不得拦掉消费者交付。
+它与常规 CPU 管线分开，持续 GPU 的 ResetReadback 不取消已提交的捕获；新请求退役旧管线，
+关闭前 join collector。读回错误记录日志，不进入 guest EGL 错误槽；请求按有界超时规则处理。
+
+GPU 呈现已成功时可显式释放空闲 CPU 读回存储；仍被窗口/消费者持有的帧 lease 保持有效，
+回退的同步首帧按需重建缓存，不保留 GPU 期间不会使用的整帧容量。

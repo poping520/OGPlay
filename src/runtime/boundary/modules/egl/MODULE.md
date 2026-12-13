@@ -60,3 +60,19 @@ guest 代码发起且成功的 window swap 在帧发布并释放全部模块锁�
 
 window swap 成功后经显式 native-window 身份回调通知 buffer queued；创建 surface、
 失败 swap 与 pbuffer 不发送该通知，Java EGL 与 native window 共用此路径，不获取 VM 锁。
+
+实时原生窗口会话可注入 `DirectPresentation`。swap 在既有 guest GL 线程解析 MSAA 后查询
+合成认证，成功 GPU swap 且认证代际仍有效才跳过该层的 PBO/同步读回；成功呈现后停止并 join 旧
+collector，再次复核认证，防止旧回调改变代际；持续 CPU 路径沿用原异步管线。holder 与 standalone 共用该入口：前者按
+WindowSystem 的 EGL 图层认证，后者须唯一 EGL window、逻辑显示尺寸匹配且合成器无附加
+有效像素。该规则不依赖 FrameService 帧存储的共享/独占形式。
+
+回到 CPU 先退役异步读回并清掉旧帧，恢复同步首帧发布；首帧提交后才归还原生窗口。
+宿主窗口丢失、零尺寸、原生窗口错误只影响呈现状态，不映射为 guest EGL 错误或终止游戏。
+原有 backing swap、buffer queued、PaceEglSwap/FramePacer 与 Clock 的调用次序不变。
+
+GPU 呈现同时收到一次性像素请求时，在本次 swap 的 guest draw backing 上、默认读 FBO 绑定且
+MSAA 已解析的相同接缝提交读回，再恢复 guest 绑定并返回；下一帧绘制不能改变已排入 PBO 的像素。
+复用原 ReadRgba8/AsyncAngleReadback 的方向及 RGBA/RGB888 IOSurface/RGB565 EGLImage 转换，
+不读取宿主输出窗口 surface，浮层因此不进入像素。结果只经 FrameService 交付消费者，
+不再次上屏、排队 holder 像素或通知 buffer queued。失败不影响已成功的 GPU 呈现。

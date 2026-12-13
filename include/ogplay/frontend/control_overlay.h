@@ -1,4 +1,5 @@
 #pragma once
+#include "ogplay/gles/window_presenter.h"
 
 #include <cstdint>
 #include <optional>
@@ -38,8 +39,17 @@ struct OverlayArea final {
 [[nodiscard]] OverlayArea FrameRateArea(std::uint32_t width, std::uint32_t height, std::string_view text,
                                         ScreenCorner corner);
 // Draws the counter into FrameRateArea and changes no pixel outside it.
+gles::PresentationOverlay FrameRateTexture(std::uint32_t width, std::uint32_t height, std::string_view text,
+                                           ScreenCorner corner, std::uint64_t generation);
 void DrawFrameRate(std::span<std::uint8_t> rgba8, std::uint32_t width, std::uint32_t height, std::string_view text,
                    ScreenCorner corner);
+
+// A full logical-screen transparent texture combines spatially distributed hints
+// and the FPS counter with exactly the CPU layout and drawing order.
+gles::PresentationOverlay ControlHintsTexture(std::uint32_t width, std::uint32_t height,
+                                              std::span<const input::ControlHint> hints, std::string_view mode,
+                                              std::string_view pointer_line, std::optional<ScreenCorner> corner,
+                                              std::string_view fps, std::uint64_t generation);
 
 // The pixels of one area kept aside, for drawing on a frame in place and putting the frame back afterwards
 // (a whole-frame copy per present costs far more than the few rows the counter covers).

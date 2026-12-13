@@ -319,7 +319,7 @@ base::JsonWriter::Value ToolError(base::JsonWriter& writer, const std::string_vi
 
 base::JsonWriter::Value CaptureResult(base::JsonWriter& writer, FrameSnapshotStore& frames, const CaptureFormat format,
                                       const CaptureOverlay overlay) {
-    auto frame = frames.Latest();
+    auto frame = frames.Capture();
     if (!frame) return ToolError(writer, "No presented guest frame is available.");
 
     if (overlay == CaptureOverlay::kCoordinates) {
@@ -483,8 +483,11 @@ base::JsonWriter::Value SwipeResult(base::JsonWriter& writer, FrameSnapshotStore
 std::optional<FrameSnapshot> FrameSnapshotStore::Publish(FrameSnapshot frame) {
     ValidateFrame(frame);
     std::scoped_lock lock(mutex_);
-    auto previous = std::move(latest_);
+    if (latest_ && latest_->sequence > frame.sequence) return frame;
+    auto previous = std::exchange(latest_, std::nullopt);
+    PublishMetadataLocked({frame.width, frame.height, frame.sequence});
     latest_ = std::move(frame);
+    ready_.notify_all();
     return previous;
 }
 
@@ -494,9 +497,19 @@ std::optional<FrameSnapshot> FrameSnapshotStore::Latest() const {
 }
 
 std::optional<FrameSnapshotMetadata> FrameSnapshotStore::LatestMetadata() const {
-    std::scoped_lock lock(mutex_);
-    if (!latest_.has_value()) return std::nullopt;
-    return FrameSnapshotMetadata{latest_->width, latest_->height, latest_->sequence};
+    // UI polling and input alignment must never contend with the GL producer.
+    // Writers serialize with the pixel-store lock; readers use a versioned
+    // atomic snapshot so a resize cannot pair new dimensions with an old frame.
+    for (;;) {
+        const auto before = metadata_version_.load();
+        if (before & 1U) continue;
+        const auto size = metadata_size_.load();
+        const auto sequence = metadata_sequence_.load();
+        if (before != metadata_version_.load()) continue;
+        if (!size) return std::nullopt;
+        return FrameSnapshotMetadata{static_cast<std::uint32_t>(size >> 32U), static_cast<std::uint32_t>(size),
+                                     sequence};
+    }
 }
 
 std::optional<FrameSnapshot> FrameSnapshotStore::Take() {
@@ -504,6 +517,52 @@ std::optional<FrameSnapshot> FrameSnapshotStore::Take() {
     auto result = std::move(latest_);
     latest_.reset();
     return result;
+}
+
+std::uint64_t FrameSnapshotStore::PixelSequence() const {
+    std::scoped_lock lock(mutex_);
+    return latest_ ? latest_->sequence : 0;
+}
+
+void FrameSnapshotStore::PublishMetadataLocked(FrameSnapshotMetadata metadata) {
+    if (metadata.sequence < metadata_sequence_.load()) return;
+    ++metadata_version_;
+    metadata_size_ = (static_cast<std::uint64_t>(metadata.width) << 32U) | metadata.height;
+    metadata_sequence_ = metadata.sequence;
+    ++metadata_version_;
+}
+
+void FrameSnapshotStore::PublishMetadata(FrameSnapshotMetadata metadata) {
+    std::scoped_lock lock(mutex_);
+    PublishMetadataLocked(metadata);
+}
+
+void FrameSnapshotStore::SetCaptureRequest(std::function<void(bool)> request) {
+    std::scoped_lock lock(mutex_);
+    capture_request_ = std::move(request);
+}
+
+std::optional<FrameSnapshot> FrameSnapshotStore::Capture(std::chrono::milliseconds timeout) {
+    std::unique_lock lock(mutex_);
+    const auto request = capture_request_;
+    if (!request) return latest_;
+    const auto metadata = LatestMetadata();
+    const auto starting = metadata ? metadata->sequence : 0;
+    const auto fresh = [&] { return latest_ && latest_->sequence > starting; };
+    lock.unlock();
+    request(false);
+    lock.lock();
+    if (ready_.wait_for(lock, timeout, fresh)) return latest_;
+    // An idle/paused producer can reuse pixels only when they describe its
+    // latest successful presentation. An older image is never current.
+    const auto current = LatestMetadata();
+    if (latest_ && current && latest_->sequence == current->sequence) return latest_;
+    lock.unlock();
+    request(true);
+    lock.lock();
+    if (!ready_.wait_for(lock, std::chrono::milliseconds(1500), fresh))
+        throw std::runtime_error("Guest frame capture timed out waiting for a fresh CPU fallback frame.");
+    return latest_;
 }
 
 McpProtocolAdapter::McpProtocolAdapter(FrameSnapshotStore& frames, std::string server_version)

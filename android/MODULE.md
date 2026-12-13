@@ -70,3 +70,10 @@ Debug 构建启用 `OGPLAY_ANDROID_WEBVIEW_SELFTEST`，可把单个 `--webview-s
 登记表损坏测试结束后恢复原登记表；Release 不包含此 Activity。
 平台无关代理/HostWaiter/NET 可单独构建 `ogplay_android_webview_tests`，把二进制及其动态依赖推至 AVD 的
 临时目录，以 `-tc='*WebView*,NET-07*,NET-08*'` 运行，不使用 instrumentation。
+
+GameActivity 的 SDLSurface 扩展在 surfaceChanged/surfaceDestroyed 调用 SDL 原实现前
+执行 native 失效屏障；SDL 返回后仅在 surface 尺寸有效时开放新代际。onPause 在原
+生命周期前执行同一屏障，onResume 只重新发布仍有效的 Surface。屏障等待的是 GL owner
+退役宿主 EGL window surface，不是 guest onPause；因此不依赖 VM 锁、guest Clock 或
+后台恢复。原生运行入口有 run-report 时保存同目录结构化 last-run.log，GPU 切换日志
+无需开启会强制 CPU 帧的诊断模式。

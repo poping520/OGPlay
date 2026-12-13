@@ -10,3 +10,17 @@ namespace ogplay::hal::macos {
 [[nodiscard]] WindowBorders GameWindowBorders(void* nswindow) noexcept;
 
 }  // namespace ogplay::hal::macos
+
+namespace ogplay::hal::macos {
+// All methods run on the SDL/AppKit owner. Service also runs in common run-loop
+// modes so live resize and native dialogs cannot stall an asynchronous handoff.
+class GameWindowTarget {
+public:
+    virtual ~GameWindowTarget() = default;
+    virtual void Service() = 0;
+    virtual bool Release() = 0;
+};
+
+void RemoveGameMetalView(void* nswindow, std::int64_t tag);
+std::shared_ptr<GameWindowTarget> CreateGameWindowTarget(void* nswindow, std::shared_ptr<NativeWindow> window);
+}  // namespace ogplay::hal::macos

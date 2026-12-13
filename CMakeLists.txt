@@ -150,6 +150,7 @@ ogplay_add_module(ogplay_hal Hal
     src/hal/fs.cpp
     src/hal/host_network.cpp
     src/hal/sdl_audio_output.cpp
+    src/hal/native_window.cpp
     src/hal/sdl_window_input.cpp
     src/hal/thread.cpp
     src/hal/web_content.cpp
@@ -181,7 +182,7 @@ elseif(APPLE)
     set_source_files_properties(src/hal/macos/host_trust.cpp PROPERTIES COMPILE_OPTIONS "-fblocks")
     set_source_files_properties(src/hal/macos/web_content.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc;-Wno-deprecated-declarations")
     target_link_libraries(ogplay_hal PRIVATE "-framework Cocoa" "-framework WebKit" "-framework Network" "-framework CFNetwork")
-    target_link_libraries(ogplay_hal PRIVATE "-framework Metal" "-framework Foundation")
+    target_link_libraries(ogplay_hal PRIVATE "-framework Metal" "-framework Foundation" "-framework QuartzCore")
     target_link_libraries(ogplay_hal PRIVATE "-framework IOSurface" "-framework CoreFoundation")
     target_sources(ogplay_hal PRIVATE
         src/hal/macos/file_lock.cpp
@@ -201,7 +202,7 @@ elseif(UNIX)
     if(ANDROID)
         target_link_libraries(ogplay_hal PRIVATE android)
         target_sources(ogplay_hal PRIVATE src/hal/android/host_paths.cpp src/hal/android/web_content.cpp src/hal/android/motion_sensors.cpp
-            src/hal/android/launcher_task.cpp src/hal/android/host_resolver.cpp)
+            src/hal/android/launcher_task.cpp src/hal/android/host_resolver.cpp src/hal/android/native_surface.cpp)
     else()
         target_sources(ogplay_hal PRIVATE src/hal/linux/host_paths.cpp src/hal/linux/host_resolver.cpp)
     endif()
@@ -336,6 +337,7 @@ target_include_directories(ogplay_atc_vendor PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/compressonator")
 
 ogplay_add_module(ogplay_gles Gles
+    src/gles/window_presenter.cpp
     src/gles/private_buffers.cpp
     src/gles/angle_readback.cpp
     $<TARGET_OBJECTS:ogplay_atc_vendor>
@@ -489,6 +491,7 @@ ogplay_add_module(ogplay_runtime Runtime
     src/runtime/boundary/core/boundary_fault.cpp
     src/runtime/boundary/core/boundary_symbols.cpp
     src/runtime/boundary/core/boundary_thunk_arena.cpp
+    src/runtime/boundary/services/direct_presentation.cpp
     src/runtime/boundary/services/frame_service.cpp
     src/runtime/boundary/services/graphics_dispatch.cpp
     src/runtime/boundary/services/buffer_mapping.cpp
@@ -856,7 +859,7 @@ elseif(APPLE)
 else()
     set(_ogplay_android_webview_exports "")
     if(ANDROID)
-        set(_ogplay_android_webview_exports "Java_org_poping520_ogplay_game_HostWebContent_*;")
+        set(_ogplay_android_webview_exports "Java_org_poping520_ogplay_game_HostWebContent_*; Java_org_poping520_ogplay_game_GameActivity_nativeSurface*;")
     endif()
     file(WRITE "${OGPLAY_GENERATED_DIR}/ogplay_core.exports"
         "{ global: extern \"C++\" { ogplay::app::*; }; _ZT?N6ogplay3app*; ${_ogplay_android_webview_exports} local: *; };\n")

@@ -177,3 +177,9 @@ ROM ActivityThread 在 Application 类初始化前以 ContextImpl.getCacheDir �
 按清单的 largeHeap 调用 VMRuntime.clearGrowthLimit。ActivityThread 使用独立 ContextImpl 附着 Activity。
 具体窗口服务、Surface、输入和本地 Binder 边界见
 [DexVM Android 契约](../runtime/integration/dexvm_android/MODULE.md)。
+
+GPU 呈现认证使用 WindowSystem 的有效合成图层：裁剪、透明区域、alpha、可见性和
+全屏不透明遮挡与 CPU 合成规则一致；唯一剩余图层须为候选 EGL window。认证代际只在
+合成结构/生产者事实变化时前进，同一生产者的新像素不使它失效。legacy standalone EGL
+作为 FrameService 的不透明基帧时，合成器须没有其他有效像素。共享 lease 与独占帧使用
+同一认证语义；CollectPendingFrame 仍只收集实际像素变化，不拥有 GPU swap 或时钟。

@@ -347,3 +347,13 @@ BoundaryResult AndroidModule::ANativeActivity_hideSoftInput(const A32CallFrame& 
 }
 
 }  // namespace ogplay::runtime
+
+namespace ogplay::runtime {
+std::uint64_t AndroidModule::CertifyPresentation(memory::GuestAddress window, std::uint32_t width,
+                                                 std::uint32_t height) {
+    std::scoped_lock lock(surface_publish_mutex_);
+    return surface_hooks_.certify_presentation
+               ? surface_hooks_.certify_presentation(surface_hooks_.owner, window, width, height)
+               : 0;
+}
+}  // namespace ogplay::runtime

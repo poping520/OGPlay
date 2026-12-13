@@ -1,3 +1,6 @@
+#include <future>
+#include <thread>
+#include <chrono>
 #include <doctest/doctest.h>
 
 #include <ostream>
@@ -14,6 +17,8 @@
 #endif
 
 #include "ogplay/hal/window_input.h"
+#include "ogplay/gles/angle_frame.h"
+#include "ogplay/gles/window_presenter.h"
 
 TEST_CASE("window orientation swaps the resized client and preserves its center") {
     using namespace ogplay::hal;
@@ -525,6 +530,188 @@ TEST_CASE("GUI-17 Windows window has game icons before its first show") {
     CHECK(IsWindowVisible(hwnd));
     CHECK(SendMessageW(hwnd, WM_GETICON, ICON_SMALL, 0) == small);
     CHECK(SendMessageW(hwnd, WM_GETICON, ICON_BIG, 0) == big);
+    host->Close();
+}
+#endif
+
+TEST_CASE("GPU present native window retires attachments before invalidation returns") {
+    using namespace ogplay::hal;
+    auto window = std::make_shared<NativeWindow>();
+    window->Request();
+    auto* handle = reinterpret_cast<void*>(std::uintptr_t{1});
+    window->Publish(handle, 1);
+    const auto old = window->Attach();
+    REQUIRE(old.handle == handle);
+    std::promise<void> entered;
+    auto retired = std::async(std::launch::async, [&] {
+        entered.set_value();
+        window->Invalidate();
+    });
+    entered.get_future().wait();
+    while (window->Current(old))
+        std::this_thread::yield();
+    CHECK(retired.wait_for(std::chrono::milliseconds(1)) == std::future_status::timeout);
+    window->Detach();
+    REQUIRE(retired.wait_for(std::chrono::seconds(1)) == std::future_status::ready);
+    retired.get();
+    window->Publish(handle, 2);
+    CHECK(window->Attach().handle == nullptr);
+    window->AllowPublication(2);
+    window->Publish(handle, 1);
+    CHECK(window->Attach().handle == nullptr);
+    window->Publish(handle, 2);
+    const auto rebuilt = window->Attach();
+    CHECK(rebuilt.generation > old.generation);
+    CHECK_FALSE(window->Current(old));
+    CHECK(window->Current(rebuilt));
+    window->ReturnToCpu();
+    CHECK_FALSE(window->Returning());
+    window->Detach();
+    CHECK(window->Returning());
+    window->Reclaimed();
+    CHECK_FALSE(window->Requested());
+    CHECK_FALSE(window->Returning());
+}
+
+TEST_CASE("GPU present owner invalidation is nonblocking and publishes immutable layer generations") {
+    using namespace ogplay::hal;
+    NativeWindow window;
+    window.Request();
+    auto* layer = reinterpret_cast<void*>(std::uintptr_t{2});
+    window.Publish(layer, 1, true, false);
+    const auto first = window.Attach();
+    REQUIRE(first.handle == layer);
+    CHECK(first.prepare_on_owner);
+    CHECK_FALSE(first.flip_texture_y);
+    bool prepared = false;
+    window.QueueOwnerWork([&] { prepared = window.Current(first); });
+    window.BeginInvalidation();  // Owner must return even while the GL thread is attached.
+    CHECK_FALSE(window.Detached());
+    CHECK_FALSE(window.Current(first));
+    window.ServiceOwnerWork();
+    CHECK_FALSE(prepared);
+    window.Detach();
+    REQUIRE(window.Detached());
+    window.AllowPublication(2);
+    window.Publish(layer, 2, true, false);  // Same address, new pixel size/backing scale.
+    const auto resized = window.Attach();
+    CHECK(resized.generation > first.generation);
+    CHECK(window.Current(resized));
+    CHECK_FALSE(window.Current(first));
+    window.ReturnToCpu();
+    CHECK_FALSE(window.Returning());
+    window.Detach();
+    REQUIRE(window.Returning());
+    window.Reclaimed();
+    window.Request();
+    window.AllowPublication(3);
+    window.Publish(layer, 3, true, false);
+    const auto restored = window.Attach();
+    CHECK(restored.generation > resized.generation);
+    window.Detach();
+}
+
+TEST_CASE("GPU present HiDPI layout centers the same content in backing pixels") {
+    using namespace ogplay::hal;
+    CHECK((FitDisplayRect(1280, 720, 2560, 1600) == DisplayRect{0, 80, 2560, 1440}));
+    CHECK((FitDisplayRect(720, 1280, 2560, 1600) == DisplayRect{830, 0, 900, 1600}));
+    CHECK((FitDisplayRect(1280, 720, 1280, 800) == DisplayRect{0, 40, 1280, 720}));
+}
+
+#if defined(__APPLE__)
+TEST_CASE("GPU present macOS hands Metal layers back before rebuilding the SDL renderer") {
+    using namespace ogplay::hal;
+    SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+    auto host = CreateSdlWindowInput();
+    if (host->BackendName() != "cocoa") return;
+    host->Open({.title = "OGPlay Metal handoff contract", .width = 160, .height = 90, .hidden = true});
+    CHECK(host->PresentationPlatform() == NativeWindowPlatform::none);
+    host->Show();
+    REQUIRE(host->PresentationPlatform() == NativeWindowPlatform::layer);
+    auto* sdl = SDL_GetWindowFromID(host->State().id);
+    REQUIRE(sdl);
+    auto* renderer = SDL_GetRenderer(sdl);
+    REQUIRE(renderer);
+    INFO(SDL_GetRendererName(renderer));
+    CHECK(std::string_view(SDL_GetRendererName(renderer)) == "metal");
+    const auto window = host->PresentationWindow();
+    window->Request();
+    host->ServicePresentationWindow();
+    CHECK(SDL_GetRenderer(sdl) == nullptr);
+    auto first = window->Attach();
+    REQUIRE(first.handle);
+    CHECK(first.prepare_on_owner);
+    window->BeginInvalidation();
+    host->ServicePresentationWindow();
+    CHECK_FALSE(window->Detached());
+    CHECK_FALSE(window->Current(first));
+    window->Detach();
+    REQUIRE(SDL_SetWindowSize(sdl, 240, 150));
+    REQUIRE(SDL_SyncWindow(sdl));
+    host->PumpEvents();
+    host->ServicePresentationWindow();
+    const auto resized = window->Attach();
+    REQUIRE(resized.handle);
+    CHECK(resized.generation > first.generation);
+    window->ReturnToCpu();
+    host->ServicePresentationWindow();
+    CHECK(SDL_GetRenderer(sdl) == nullptr);
+    window->Detach();
+    host->ServicePresentationWindow();
+    REQUIRE(SDL_GetRenderer(sdl));
+    CHECK(host->CpuPresentationReady());
+    CHECK_FALSE(window->Returning());
+    host->Close();
+}
+#endif
+
+#if defined(__APPLE__)
+TEST_CASE("GPU present macOS owner preparation survives a parked producer and retires on close") {
+    using namespace ogplay;
+    SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+    auto host = hal::CreateSdlWindowInput();
+    if (host->BackendName() != "cocoa") return;
+    host->Open({.title = "OGPlay Metal producer contract", .width = 160, .height = 90});
+    auto window = host->PresentationWindow();
+    window->Request();
+    host->ServicePresentationWindow();
+    auto producer = std::async(std::launch::async, [window] {
+        auto display = gles::EglDisplayResources::Create({gles::AngleRenderer::metal, gles::AngleDevice::hardware}, {},
+                                                         gles::EglDisplayMode::window);
+        auto presenter = gles::WindowPresenter::Create(display, window);
+        unsigned presented = 0;
+        for (auto format :
+             {gles::EglColorFormat::rgba8888, gles::EglColorFormat::rgb888, gles::EglColorFormat::rgb565}) {
+            auto pixels = gles::EglSurfaceResources::Create(display, 8, 4, 0x305C, false, format);
+            auto frame = gles::AngleFrame::CreateContext(display, 2, 0, format);
+            frame.BindSurfaces(pixels, pixels);
+            frame.ClearColor(0.25F, 0.5F, 0.75F, 1);
+            frame.Clear(0x4000);
+            const auto source_pixels = frame.ReadRgba8();
+            gles::PresentationOverlay overlay{{2, 1, 4, 2}, std::vector<std::uint8_t>(4 * 2 * 4, 255), 1};
+            const auto before = presented;
+            for (unsigned attempt = 0; attempt < 50; ++attempt) {
+                if (presenter->Present(pixels, overlay)) ++presented;
+                // A normal native/VM wait must not cancel asynchronous owner preparation.
+                hal::ServiceThreadWindowMaintenance(true);
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            if (presented == before) throw std::runtime_error("Metal source format never presented");
+            if (frame.ReadRgba8() != source_pixels) throw std::runtime_error("GPU HUD contaminated source readback");
+        }
+        presenter->Retire();
+        return presented;
+    });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (producer.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready &&
+           std::chrono::steady_clock::now() < deadline) {
+        host->PumpEvents();
+        host->ServicePresentationWindow();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(producer.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready);
+    CHECK(producer.get() > 0);
+    CHECK(window->Detached());
     host->Close();
 }
 #endif

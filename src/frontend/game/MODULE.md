@@ -92,3 +92,37 @@ FPS 上限生效时，本步剩余时间内新读回的帧到达即呈现：沿�
 异步读回无需等下一步合成。已到截止时刻不再等待，呈现与宿主回调的耗时从剩余预算扣除。
 不限帧率与 MCP 手动步进仍只取最新帧并沿用原空闲睡眠；后台、暂停和等待 producer 的空闲分支不变。
 Android 后台期间空闲等待为 50 ms，每秒约 20 次唤醒，前台通知、MCP 请求和退出广播增加的轮询延迟最多为 50 ms。
+
+Android/macOS 实时窗口按 HAL 发布的平台事实选择可窗口化 display。后台/挂起、超采样及
+不符合单一全屏不透明 EGL 图层认证的合成保留 CPU 路径。MCP 会话与编辑器端口本身不要求
+像素；输入只读最新 GPU 呈现元数据，exit-after-frames 使用实际 CPU/GPU 成功呈现计数，
+诊断状态/栈快照不读取画面。这两类模式不因启用而切 CPU；目前退出参数没有保存末帧的消费者。
+MCP 与 control.frame 在 HTTP worker 请求像素，按 agent 的 500 + 1,500 ms 规则等待/回退。
+CPU 首帧成功呈现或一次性像素交付后解除 capture_timeout，重新认证 GPU。
+
+GPU 路径累加实际成功的 EGL window swap 数，更新同一 FrameRateSampler，并回收残留
+FrameService 帧；主循环不再 SDL present。FPS 小纹理由原 CPU 字形及布局生成；F1 打开时改为整屏透明纹理，按原绘制顺序合入 FPS、
+提示区域与文字，沿用 CPU 的位置、尺寸与避让。均使用预乘 alpha 和同一内容缩放矩形，
+仅文字、提示内容/模式、可见性或逻辑尺寸变化时上传。F1 不触发 CPU 路径。
+CPU 路径的原帧、MCP/editor 快照与 guest 像素不加入浮层。
+
+macOS GPU 目标在主线程异步准备；呈现仍由原 guest GL 线程完成。基于统一 Clock 的
+`frontend.drawable_timing` 只汇总 drawable 获取次数、累计/最大时长与超过一帧预算的次数，
+用于确认驱动等待，不改变 FramePacer、PaceEglSwap 或 Choreographer 的调用顺序。
+
+GPU 拥有窗口时释放空闲的 CPU 浮层合成暂存；保留最近读回及其序号以支持静止画面复用。
+一次性读回带 consumer_only，只更新截图仓库，绝不 SDL 上屏或再次计为呈现。
+编辑器已有与最新呈现同序号的像素时直接冻结；否则挂起短期读回租约，覆盖边界内已经在途的 swap。沿用首帧就绪前允许推进的
+边界，正常路径最多再完成一个 guest step，元数据到达后立即停止推进。collector 直接更新截图仓库，
+像素序号必须追平最新呈现序号才完成取帧；期间继续服务宿主事件、暂缓 editor RPC。
+恢复或编辑器断连自动恢复时结束租约；没有租约/请求的普通 GPU 帧不读回。
+失败走同一临时 CPU 首帧回退；2 秒未交付对 control.frame 明确报超时，其他 editor 请求可继续处理。
+冻结不增加 Android lifecycle 或 guest 时间跳变；这与此前等待 CPU 首帧的可观察边界相同。
+
+第一阶段支持 Android Vulkan 与 macOS Metal，RGBA8888/RGB888/RGB565 backing；Windows/Linux、
+多图层 GPU 合成、独立呈现线程及 vsync 主循环仍不支持。认证来自 WindowSystem，不以游戏名或帧存储形式判定。
+性能复核采用同会话 HEAD Release 基线、MC3 同一标题/菜单、限 60 帧；macOS 取 20 秒进程 CPU
+时间与 sample/top、上屏间隔和 footprint；非性能步骤允许噪声但超过 5% 必须先调查。
+Android 首阶段 MC3 门槛为至少 4 对独立启动、每次 3×20 s，按启动配对的 instructions 降幅
+95% CI 下界 ≥20%、task-clock 下界 ≥10%；未锁频 cycles 仅辅助。后续功能步骤要求不回退。
+macOS 缩放、全屏、最小化、换屏、关闭确认、F1、F2 的实际窗口交互由用户验收。

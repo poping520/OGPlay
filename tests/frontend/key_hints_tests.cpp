@@ -203,3 +203,62 @@ TEST_CASE("INP-10 the hint banner names the mouse lock keys for a crosshair") {
     CHECK(frontend::PointerHintLine(input::ControlMapper{config}) == "NO MOUSE LOCK KEY");
     CHECK(frontend::PointerHintLine(input::ControlMapper{}).empty());
 }
+
+TEST_CASE("GPU present FPS texture uses CPU bounds and transparent premultiplied pixels") {
+    using namespace ogplay::frontend;
+    constexpr unsigned width = 640, height = 480;
+    for (auto corner :
+         {ScreenCorner::top_left, ScreenCorner::top_right, ScreenCorner::bottom_left, ScreenCorner::bottom_right}) {
+        const auto area = FrameRateArea(width, height, "60", corner);
+        const auto texture = FrameRateTexture(width, height, "60", corner, 1);
+        CHECK(texture.area.x == area.x);
+        CHECK(texture.area.y == area.y);
+        CHECK(texture.area.width == area.width);
+        CHECK(texture.area.height == area.height);
+        REQUIRE(texture.rgba8.size() == static_cast<std::size_t>(area.width) * area.height * 4);
+        std::vector<std::uint8_t> black(static_cast<std::size_t>(width) * height * 4, 0);
+        DrawFrameRate(black, width, height, "60", corner);
+        bool transparent = false, opaque = false;
+        for (unsigned y = 0; y < area.height; ++y)
+            for (unsigned x = 0; x < area.width; ++x) {
+                const auto i = (static_cast<std::size_t>(y) * area.width + x) * 4;
+                const auto j = (static_cast<std::size_t>(area.y + y) * width + area.x + x) * 4;
+                for (unsigned c = 0; c < 3; ++c) {
+                    CHECK(texture.rgba8[i + c] == black[j + c]);
+                    CHECK(texture.rgba8[i + c] <= texture.rgba8[i + 3]);
+                }
+                transparent |= texture.rgba8[i + 3] == 0;
+                opaque |= texture.rgba8[i + 3] > 240;
+            }
+        CHECK(transparent);
+        CHECK(opaque);
+    }
+}
+
+TEST_CASE("GPU present full screen hints and FPS share CPU positions sizes and clean source pixels") {
+    using namespace ogplay;
+    const std::uint32_t width = 640, height = 480;
+    const std::vector<input::ControlHint> hints{
+        {{"zone", 480, 320, 45, 45, true}, false, {{input::SourceKind::key, kW}}}};
+    for (auto corner : {frontend::ScreenCorner::top_left, frontend::ScreenCorner::bottom_right}) {
+        const auto texture = frontend::ControlHintsTexture(width, height, hints, "default", "MOUSE", corner, "60", 7);
+        CHECK(texture.area.x == 0);
+        CHECK(texture.area.y == 0);
+        CHECK(texture.area.width == width);
+        CHECK(texture.area.height == height);
+        CHECK(texture.generation == 7);
+        std::vector<std::uint8_t> expected(width * height * 4);
+        frontend::DrawFrameRate(expected, width, height, "60", corner);
+        const auto area = frontend::FrameRateArea(width, height, "60", corner);
+        frontend::DrawControlHints(expected, width, height, hints, "default", "MOUSE",
+                                   corner == frontend::ScreenCorner::top_left ? area.y + area.height : 0);
+        bool transparent{}, opaque{};
+        for (std::size_t i = 0; i < expected.size(); i += 4) {
+            CHECK(std::equal(expected.data() + i, expected.data() + i + 3, texture.rgba8.data() + i));
+            transparent |= texture.rgba8[i + 3] == 0;
+            opaque |= texture.rgba8[i + 3] == 255;
+        }
+        CHECK(transparent);
+        CHECK(opaque);
+    }
+}

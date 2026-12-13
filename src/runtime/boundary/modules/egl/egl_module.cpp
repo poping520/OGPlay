@@ -1,3 +1,4 @@
+#include "ogplay/runtime/boundary/direct_presentation.h"
 #include "ogplay/base/cpu_time.h"
 #include "runtime/boundary/modules/egl/egl_module.h"
 #include "ogplay/video/video_player.h"
@@ -359,8 +360,8 @@ bool EglModule::IsConfigLocked(const std::uint32_t handle) {
 
 void EglModule::EnsureNativeDisplayLocked() {
     if (!native_display_)
-        native_display_ = gles::EglDisplayResources::Create(context_.graphics.backend,
-                                                            EglContextLogging(context_.graphics.logger, "guest-egl"));
+        native_display_ = gles::EglDisplayResources::Create(
+            context_.graphics.backend, EglContextLogging(context_.graphics.logger, "guest-egl"), context_.display_mode);
 }
 
 std::uint32_t EglModule::ConfigAttributeLocked(const std::uint32_t handle, const std::uint32_t attribute) {
@@ -1043,7 +1044,58 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
                     }
                     RetirePresentation(std::move(presentation));
                 }
-                if (presentation) {
+                const auto direct = context_.direct_presentation;
+                const bool unique = !geometry->identity.IsNull() ||
+                                    (surface.width == graphics.layout.logical_width &&
+                                     surface.height == graphics.layout.logical_height &&
+                                     std::ranges::count_if(surfaces_, [](const auto& item) {
+                                         return item.second.kind == SurfaceKind::window && !item.second.destroy_pending;
+                                     }) == 1);
+                const auto scene = direct && unique && context_.certify_presentation
+                                       ? context_.certify_presentation(context_.native_window_owner, geometry->identity,
+                                                                       surface.width, surface.height)
+                                       : 0;
+                const bool needs_cpu = direct && direct->NeedsCpuFrame();
+                const auto before_gpu_present = direct ? direct->Presented() : 0;
+                bool gpu_presented = direct && direct->TryPresent(native_display_, draw, scene, geometry->generation,
+                                                                  graphics.layout.factor);
+                if ((gpu_presented || needs_cpu || (direct && direct->NeedsCpuFrame())) && presentation) {
+                    {
+                        std::scoped_lock lock(mutex_);
+                        surfaces_.at(args[1]).presentation.reset();
+                    }
+                    RetirePresentation(std::move(presentation));
+                }
+                if (gpu_presented &&
+                    scene != context_.certify_presentation(context_.native_window_owner, geometry->identity,
+                                                           surface.width, surface.height)) {
+                    direct->InvalidateCertification();
+                    gpu_presented = false;
+                }
+                if (direct && direct->NeedsCpuFrame()) {
+                    graphics.frames.ResetReadback();
+                    if (auto stale = graphics.frames.TakeLatestFrame()) graphics.frames.RecycleFrame(std::move(*stale));
+                }
+                const auto sequence =
+                    direct && direct->Presented() != before_gpu_present ? graphics.frames.RecordGpuPresent() : 0;
+                if (sequence) direct->FramePresented(surface.width, surface.height, sequence);
+                if (gpu_presented) {
+                    graphics.frames.ResetReadback(true);
+                    surface_readbacks_.reset();
+                    if (direct->TakeReadbackRequest()) {
+                        try {
+                            graphics.frames.CaptureAngleFrame(*frame, surface.width, surface.height, sequence,
+                                                              [direct](AndroidBoundaryFrame captured) {
+                                                                  direct->FrameCaptured(std::move(captured));
+                                                              });
+                        } catch (const std::exception& error) {
+                            if (graphics.logger)
+                                graphics.logger->Write(base::LogLevel::warn, "runtime.present.capture",
+                                                       "readback failed", {}, {{"reason", error.what()}},
+                                                       {.mode = base::RateLimitMode::none});
+                        }
+                    }
+                } else if (presentation) {
                     // Like a BufferQueue swap: queue the frame behind a fence and return. The collector
                     // publishes it once the GPU completes; a surface change retires the pipeline first.
                     if (guest_graphics_retired_.load(std::memory_order_acquire) ||
@@ -1077,7 +1129,7 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
                         return 0U;
                     }
                     // The first frame of a target is synchronous; later swaps queue behind a fence.
-                    if (context_.async_present_readback) {
+                    if (context_.async_present_readback && !(direct && direct->NeedsCpuFrame())) {
                         auto readback = gles::AsyncAngleReadback::Create(
                             *frame,
                             [this, presentation_target](std::vector<std::uint8_t> rgba8) {
@@ -1093,6 +1145,7 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
                     }
                 } else
                     graphics.PublishFrame();
+                if (!gpu_presented && direct) direct->CpuFrameReady();
             } catch (...) {
                 restore();
                 throw;

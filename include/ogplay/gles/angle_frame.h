@@ -55,6 +55,8 @@ struct AngleUniformValueCount final {
 class AngleFrame final {
 public:
     [[nodiscard]] int ClientVersion() const noexcept { return lifecycle_.Info().client_version; }
+
+    [[nodiscard]] EglDisplayMode DisplayMode() const noexcept { return lifecycle_.Info().display_mode; }
     [[nodiscard]] AngleBackend Backend() const noexcept { return lifecycle_.Info().backend; }
     [[nodiscard]] std::byte* MappedBufferPointer(std::uint32_t target);
     [[nodiscard]] std::byte* MappedBufferPointerOes(std::uint32_t target, std::uint32_t parameter);
@@ -82,7 +84,7 @@ public:
     static AngleFrame CreatePbuffer(AngleBackend backend, std::uint32_t width, std::uint32_t height,
                                     int client_version = 2, EglHandle share_context = 0,
                                     CompressedTextureFamily family = CompressedTextureFamily::all,
-                                    EglContextTrace trace = {});
+                                    EglContextTrace trace = {}, EglDisplayMode display_mode = EglDisplayMode::headless);
 
     ~AngleFrame();
     AngleFrame(const AngleFrame&) = delete;

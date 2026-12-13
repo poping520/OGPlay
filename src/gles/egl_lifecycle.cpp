@@ -110,7 +110,9 @@ constexpr EGLint kPbufferRenderableTypes[]{EGL_OPENGL_ES2_BIT | kEs3RenderableBi
 
 class NativeAngleEglApi final : public EglApi {
 public:
-    explicit NativeAngleEglApi(EglContextTrace trace) noexcept : trace_(trace) {}
+    explicit NativeAngleEglApi(EglContextTrace trace, EglDisplayMode mode) noexcept : trace_(trace), mode_(mode) {}
+
+    EglDisplayMode DisplayMode() const noexcept override { return mode_; }
     EglHandle GetPlatformDisplay(const AngleBackend backend) override {
         if (driver_environment_.has_value()) {
             throw std::logic_error(
@@ -144,13 +146,14 @@ public:
         // headless Vulkan display mode so initialization does not depend on
         // xcb/wayland WSI being selected for the host.
         if (backend.renderer == AngleRenderer::vulkan) {
-            const EGLint attributes[]{
-                EGL_PLATFORM_ANGLE_TYPE_ANGLE,
-                RendererAttribute(backend.renderer),
-                EGL_PLATFORM_ANGLE_DEVICE_TYPE_ANGLE,
-                DeviceAttribute(device),
-                EGL_PLATFORM_ANGLE_NATIVE_PLATFORM_TYPE_ANGLE,
-                EGL_PLATFORM_VULKAN_DISPLAY_MODE_HEADLESS_ANGLE, EGL_NONE};
+            const EGLint attributes[]{EGL_PLATFORM_ANGLE_TYPE_ANGLE,
+                                      RendererAttribute(backend.renderer),
+                                      EGL_PLATFORM_ANGLE_DEVICE_TYPE_ANGLE,
+                                      DeviceAttribute(device),
+                                      EGL_PLATFORM_ANGLE_NATIVE_PLATFORM_TYPE_ANGLE,
+                                      mode_ == EglDisplayMode::window ? EGL_PLATFORM_ANDROID_KHR
+                                                                      : EGL_PLATFORM_VULKAN_DISPLAY_MODE_HEADLESS_ANGLE,
+                                      EGL_NONE};
             const auto display = ReinterpretHandle<EglHandle>(
                 eglGetPlatformDisplayEXT(
                     EGL_PLATFORM_ANGLE_ANGLE, nullptr, attributes));
@@ -198,11 +201,23 @@ public:
                              EglHandle& config) override {
         config = 0;
         for (const EGLint renderable : kPbufferRenderableTypes) {
-            const EGLint attributes[]{
-                EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE,
-                renderable, EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8,
-                EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_DEPTH_SIZE, 24,
-                EGL_STENCIL_SIZE, 8, EGL_NONE};
+            const EGLint attributes[]{EGL_SURFACE_TYPE,
+                                      EGL_PBUFFER_BIT | (mode_ == EglDisplayMode::window ? EGL_WINDOW_BIT : 0),
+                                      EGL_RENDERABLE_TYPE,
+                                      renderable,
+                                      EGL_RED_SIZE,
+                                      8,
+                                      EGL_GREEN_SIZE,
+                                      8,
+                                      EGL_BLUE_SIZE,
+                                      8,
+                                      EGL_ALPHA_SIZE,
+                                      8,
+                                      EGL_DEPTH_SIZE,
+                                      24,
+                                      EGL_STENCIL_SIZE,
+                                      8,
+                                      EGL_NONE};
             EGLConfig native_config{};
             EGLint count{};
             if (eglChooseConfig(ReinterpretHandle<EGLDisplay>(display), attributes,
@@ -294,6 +309,7 @@ public:
 
 private:
     EglContextTrace trace_;
+    EglDisplayMode mode_;
     std::optional<hal::ScopedHostEnvironment> driver_environment_;
 };
 
@@ -317,10 +333,13 @@ std::uint32_t EglLifecycleError::NativeError() const noexcept {
 EglLifecycle::EglLifecycle(EglApi& api, EglContextInfo info) noexcept
     : api_(&api), info_(std::move(info)) {}
 
-std::shared_ptr<EglDisplayResources> EglDisplayResources::Create(const AngleBackend backend, EglContextTrace trace) {
+std::shared_ptr<EglDisplayResources> EglDisplayResources::Create(const AngleBackend backend, EglContextTrace trace,
+                                                                 EglDisplayMode mode) {
     auto result = std::shared_ptr<EglDisplayResources>(new EglDisplayResources);
-    result->api_ = CreateNativeAngleEglApi(trace);
+    result->mode_ = mode;
+    result->api_ = CreateNativeAngleEglApi(trace, mode);
     result->info_.backend = backend;
+    result->info_.display_mode = mode;
     result->display_ = result->api_->GetPlatformDisplay(backend);
     if (!result->display_) ThrowLastError(*result->api_, EglOperation::get_platform_display);
     if (!result->api_->Initialize(result->display_, result->info_.egl_major,
@@ -441,18 +460,35 @@ std::shared_ptr<EglSurfaceResources> EglSurfaceResources::Create(
             EGL_TEXTURE_TARGET, EGL_TEXTURE_2D, EGL_TEXTURE_FORMAT, EGL_TEXTURE_RGBA,
             EGL_TEXTURE_INTERNAL_FORMAT_ANGLE, 0x1907 /* GL_RGB */,
             EGL_TEXTURE_TYPE_ANGLE, 0x1401 /* GL_UNSIGNED_BYTE */, EGL_NONE};
+        result->texture_bindable_ = result->display_->WindowCapable();
         result->surface_ = ReinterpretHandle<EglHandle>(eglCreatePbufferFromClientBuffer(
             ReinterpretHandle<EGLDisplay>(result->Display()), EGL_IOSURFACE_ANGLE,
             result->rgb_storage_->NativeBuffer(),
             ReinterpretHandle<EGLConfig>(result->display_->Config(true)), attributes));
     } else {
-    const EGLint attributes[]{EGL_WIDTH, static_cast<EGLint>(width), EGL_HEIGHT,
-        static_cast<EGLint>(height), EGL_TEXTURE_FORMAT, static_cast<EGLint>(texture_format),
-        EGL_TEXTURE_TARGET, texture_format == EGL_NO_TEXTURE ? EGL_NO_TEXTURE : EGL_TEXTURE_2D,
-        EGL_MIPMAP_TEXTURE, mipmap ? EGL_TRUE : EGL_FALSE, EGL_NONE};
-    result->surface_ = ReinterpretHandle<EglHandle>(eglCreatePbufferSurface(
-        ReinterpretHandle<EGLDisplay>(result->Display()),
-        ReinterpretHandle<EGLConfig>(result->display_->Config(format)), attributes));
+        EGLint bindable{};
+        const bool rgba = format == EglColorFormat::rgba8888;
+        const auto native_display = ReinterpretHandle<EGLDisplay>(result->Display());
+        const auto config = ReinterpretHandle<EGLConfig>(result->display_->Config(format));
+        if (result->display_->WindowCapable() && texture_format == EGL_NO_TEXTURE)
+            eglGetConfigAttrib(native_display, config, rgba ? EGL_BIND_TO_TEXTURE_RGBA : EGL_BIND_TO_TEXTURE_RGB,
+                               &bindable);
+        const auto storage_texture_format = bindable ? (rgba ? EGL_TEXTURE_RGBA : EGL_TEXTURE_RGB) : texture_format;
+        result->texture_bindable_ = storage_texture_format != EGL_NO_TEXTURE;
+        const EGLint attributes[]{EGL_WIDTH,
+                                  static_cast<EGLint>(width),
+                                  EGL_HEIGHT,
+                                  static_cast<EGLint>(height),
+                                  EGL_TEXTURE_FORMAT,
+                                  static_cast<EGLint>(storage_texture_format),
+                                  EGL_TEXTURE_TARGET,
+                                  storage_texture_format == EGL_NO_TEXTURE ? EGL_NO_TEXTURE : EGL_TEXTURE_2D,
+                                  EGL_MIPMAP_TEXTURE,
+                                  mipmap ? EGL_TRUE : EGL_FALSE,
+                                  EGL_NONE};
+        result->surface_ = ReinterpretHandle<EglHandle>(
+            eglCreatePbufferSurface(ReinterpretHandle<EGLDisplay>(result->Display()),
+                                    ReinterpretHandle<EGLConfig>(result->display_->Config(format)), attributes));
     }
 #else
     static_cast<void>(texture_format); static_cast<void>(mipmap);
@@ -962,7 +998,8 @@ EglLifecycle EglLifecycle::CreatePbuffer(EglApi& api,
     EglLifecycle lifecycle(api, {.backend = backend,
                                  .client_version = client_version,
                                  .width = width,
-                                 .height = height});
+                                 .height = height,
+                                 .display_mode = api.DisplayMode()});
     lifecycle.display_ = api.GetPlatformDisplay(backend);
     if (lifecycle.display_ == 0) {
         ThrowLastError(api, EglOperation::get_platform_display);
@@ -1102,11 +1139,12 @@ bool IsNativeAngleEglAvailable() noexcept {
 #endif
 }
 
-std::unique_ptr<EglApi> CreateNativeAngleEglApi(EglContextTrace trace) {
+std::unique_ptr<EglApi> CreateNativeAngleEglApi(EglContextTrace trace, EglDisplayMode mode) {
 #if OGPLAY_HAS_ANGLE
-    return std::make_unique<NativeAngleEglApi>(trace);
+    return std::make_unique<NativeAngleEglApi>(trace, mode);
 #else
     static_cast<void>(trace);
+    static_cast<void>(mode);
     throw EglLifecycleError(EglOperation::unavailable, 0);
 #endif
 }

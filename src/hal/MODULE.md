@@ -230,3 +230,24 @@ macOS packed storage：仅从 gles 已验证的 native Metal device 创建 B5G6R
 Depth32Float_Stencil8 纹理；逻辑格式/导入/位数探测归 gles，
 HAL 持有/释放原生对象，向上层只提供 opaque buffer。不是 guest 指针；不执行 GLES、
 配置选择或呈现。其他宿主返回不可用，由原生 EGL 路径或明确失败处理。
+
+## 原生窗口生产者交接
+
+`PresentationPlatform/PresentationWindow/ServicePresentationWindow` 显式提供宿主呈现事实。
+真实 Android 与 macOS Cocoa 的已显示 SDL 窗口分别发布 window/layer 目标类型；
+dummy/offscreen、隐藏窗口与其他平台不启用。SDL owner 响应 `NativeWindow::Request`，销毁帧纹理与 renderer 后，
+发布宿主句柄和 surface 代际；句柄不进入 guest。回到 CPU 的首帧准备好后，GL owner
+退役 attachment 并 `ReturnToCpu`，SDL owner 重建 renderer、确认 `Reclaimed` 后才上传。
+`CpuPresentationReady` 阻止在零尺寸、后台或尚未重建 renderer 时虚增呈现计数。
+
+Android Java 外壳在调用 SDL 的 surface changed/destroyed 回调前调用失效屏障：禁止发布
+和新 attachment，等待 GL owner 销毁旧 EGL window surface 并 Detach，然后才进入 SDL
+回调。屏障不持有 SDL 的 Android Activity mutex，不等待 SDL owner 或 guest 生命周期。
+created/changed 完成后才重新允许匹配新代际的句柄发布；旧指针即使地址复用也不能重新认证。
+线程维护回调仅做宿主资源退役，不执行 guest；pacer/VM 等待按原条件继续，不能借维护放行
+swap 或推进 Clock。Android 窗口在 VM 声明的阻塞、native descriptor/futex/nanosleep 等待前及线程退出主动释放 attachment，避免后台挂起死锁。
+
+macOS 通过非阻塞 `BeginInvalidation/Detached` 退役发布代际；UI owner 在 attachment
+归还后才能移除原生 layer。`QueueOwnerWork/ServiceOwnerWork` 在不持 publication 锁时
+执行宿主准备任务，不调用 guest；原生句柄和准备任务均不向 guest 暴露。macOS ANGLE 的适配以实际 backing 像素尺寸
+计算，CPU renderer 保留 SDL 原有的像素密度策略。

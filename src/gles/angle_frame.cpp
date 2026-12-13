@@ -169,8 +169,9 @@ ExternalTextureContext AngleFrame::UseExternalTexture(const ExternalTextureCall&
 
 AngleFrame AngleFrame::CreatePbuffer(const AngleBackend backend, const std::uint32_t width, const std::uint32_t height,
                                      const int client_version, const EglHandle share_context,
-                                     const CompressedTextureFamily family, EglContextTrace trace) {
-    auto api = CreateNativeAngleEglApi(trace);
+                                     const CompressedTextureFamily family, EglContextTrace trace,
+                                     EglDisplayMode display_mode) {
+    auto api = CreateNativeAngleEglApi(trace, display_mode);
     auto lifecycle = EglLifecycle::CreatePbuffer(
         *api, backend, width, height, client_version, share_context);
     return AngleFrame(std::move(api), std::move(lifecycle), width, height, family);

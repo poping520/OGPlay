@@ -98,6 +98,7 @@ public:
 
     std::vector<WindowLayer> Layers() const;
     WindowComposition Compose() const;
+    std::uint64_t CertifyEgl(WindowId window, std::uint32_t width, std::uint32_t height) const;
     std::optional<WindowComposition> ComposeIfChanged(std::uint64_t& revision) const;
     std::vector<WindowInputDelivery> Dispatch(const AndroidBoundaryInput& input);
     std::vector<WindowInputDelivery> CancelTouch();
@@ -139,7 +140,7 @@ private:
     std::map<WindowId, Window> windows_;
     std::map<std::uint32_t, bool> application_visibility_;
     std::uint32_t next_window_{1};
-    std::uint64_t revision_{};
+    std::uint64_t revision_{}, composition_generation_{};
     bool in_touch_mode_{true};
     WindowId touch_target_{};
     std::optional<AndroidBoundaryInput> last_touch_;

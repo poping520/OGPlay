@@ -66,6 +66,7 @@ void WindowSystem::ResizeDisplay(int width, int height) {
     for (auto& [_, window] : windows_)
         window.frame = Layout(window.attrs, window.frame.Width(), window.frame.Height());
     ++revision_;
+    ++composition_generation_;
 }
 
 WindowRect WindowSystem::DisplayFrame() const {
@@ -95,6 +96,7 @@ bool WindowSystem::Visible(WindowId id) const {
 void WindowSystem::SetApplicationVisible(std::uint32_t token, bool visible) {
     std::scoped_lock lock(mutex_);
     ++revision_;
+    ++composition_generation_;
     application_visibility_.insert_or_assign(token, visible);
 }
 
@@ -147,6 +149,7 @@ WindowId WindowSystem::Add(const WindowAttributes& a, bool visible, bool input_c
     Validate(a);
     std::scoped_lock lock(mutex_);
     ++revision_;
+    ++composition_generation_;
     if (a.parent.value && Require(a.parent).attrs.parent.value)
         throw std::invalid_argument("subwindow cannot parent another subwindow");
     if (windows_.size() >= 256 || next_window_ == std::numeric_limits<std::uint32_t>::max())
@@ -178,6 +181,7 @@ WindowRect WindowSystem::Relayout(WindowId id, const WindowAttributes& a, int rw
     if (rw < 0 || rh < 0 || rw > 4096 || rh > 4096) throw std::invalid_argument("invalid requested buffer size");
     std::scoped_lock lock(mutex_);
     ++revision_;
+    ++composition_generation_;
     auto& window = Require(id);
     if (a.type != window.attrs.type || a.parent != window.attrs.parent)
         throw std::invalid_argument("window type and parent are immutable");
@@ -193,6 +197,7 @@ WindowRect WindowSystem::Relayout(WindowId id, const WindowAttributes& a, int rw
 void WindowSystem::Remove(WindowId id) {
     std::scoped_lock lock(mutex_);
     ++revision_;
+    ++composition_generation_;
     Require(id);
     std::erase_if(windows_, [&](const auto& pair) { return pair.first == id || pair.second.attrs.parent == id; });
     if (touch_target_.value && !windows_.contains(touch_target_)) {
@@ -204,12 +209,14 @@ void WindowSystem::Remove(WindowId id) {
 void WindowSystem::SetTransparentRegion(WindowId id, std::vector<WindowRect> region) {
     std::scoped_lock lock(mutex_);
     ++revision_;
+    ++composition_generation_;
     Require(id).transparent = std::move(region);
 }
 
 void WindowSystem::SetCrop(WindowId id, WindowRect crop) {
     std::scoped_lock lock(mutex_);
     ++revision_;
+    ++composition_generation_;
     Require(id).crop = crop;
 }
 
@@ -232,6 +239,10 @@ void WindowSystem::Post(WindowId id, std::shared_ptr<const video::VideoFrame> pi
     std::scoped_lock lock(mutex_);
     ++revision_;
     auto& window = Require(id);
+    if (!window.pixels || window.egl != egl || window.opaque_pixels != opaque_pixels ||
+        window.transparent_pixels != transparent_pixels || window.premultiplied != premultiplied ||
+        window.pixels->width != pixels->width || window.pixels->height != pixels->height)
+        ++composition_generation_;
     window.pixels = std::move(pixels);
     window.premultiplied = premultiplied;
     window.opaque_pixels = opaque_pixels;
@@ -245,6 +256,7 @@ void WindowSystem::ClearFrame(WindowId id, const std::shared_ptr<const video::Vi
     if (!expected || window == windows_.end() || window->second.pixels != expected) return;
     window->second.pixels.reset();
     ++revision_;
+    ++composition_generation_;
 }
 
 WindowRect WindowSystem::Frame(WindowId id) const {
@@ -417,6 +429,7 @@ void WindowSystem::SetInTouchMode(bool value) {
 void WindowSystem::UpdateSurfaces(std::span<const SurfaceUpdate> updates) {
     std::scoped_lock lock(mutex_);
     ++revision_;
+    ++composition_generation_;
     // Validate the whole batch before publishing any state. Shared posted pixels
     // are leased by both versions; this never copies a frame.
     auto candidate = windows_;
@@ -554,5 +567,31 @@ std::vector<WindowInputDelivery> WindowSystem::CancelTouchLocked() {
     last_touch_.reset();
     drop_touch_tail_ = true;
     return result;
+}
+}  // namespace ogplay::runtime::android_intrinsics
+
+namespace ogplay::runtime::android_intrinsics {
+std::uint64_t WindowSystem::CertifyEgl(WindowId window, std::uint32_t width, std::uint32_t height) const {
+    std::scoped_lock lock(mutex_);
+    const WindowRect display{0, 0, width_, height_};
+    if (width != static_cast<unsigned>(width_) || height != static_cast<unsigned>(height_)) return 0;
+    auto layers = ReadLayers();
+    // Legacy/standalone EGL supplies FrameService's base directly. It is
+    // eligible only when WindowSystem adds no effective pixels above that base.
+    if (!window.value) return layers.empty() ? composition_generation_ + 1 : 0;
+    for (std::size_t i = layers.size(); i-- > 0;) {
+        const auto& l = layers[i];
+        if (l.frame == display && l.crop == display && l.transparent.empty() && l.alpha == 1 &&
+            (!HasAlpha(l.format) || l.opaque_pixels)) {
+            layers.erase(layers.begin(), layers.begin() + static_cast<std::ptrdiff_t>(i));
+            break;
+        }
+    }
+    if (layers.size() != 1) return 0;
+    const auto& l = layers.front();
+    return l.window == window && l.egl && l.frame == display && l.crop == display && l.transparent.empty() &&
+                   l.alpha == 1 && (!HasAlpha(l.format) || l.opaque_pixels)
+               ? composition_generation_ + 1
+               : 0;
 }
 }  // namespace ogplay::runtime::android_intrinsics

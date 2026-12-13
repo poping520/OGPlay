@@ -60,3 +60,10 @@ ogplay-tmp-* 残留；保护当前 profile，未登记的持久 profile 只在�
 ## 测试
 
 构建与打包见 `android/MODULE.md`；定向自检可在 AVD 运行，真实设备/完整交互矩阵仍需外验。
+
+## SDL surface 屏障
+
+`native_surface.cpp` 导出 GameActivity 的 surface 生命周期 JNI 接缝，状态与 SDL window
+使用同一 HAL 实例。Java 在进入 SDL surface 回调前使句柄失效，并等 EGL window surface
+attachment 归还；其间不持有 SDL Activity mutex。SDL 完成 changed 且尺寸非零后才开放
+新代际发布。onPause 在暂停 guest 之前先执行同一屏障，避免 guest 挂起后仍持有旧 surface。

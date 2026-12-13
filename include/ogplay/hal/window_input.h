@@ -1,4 +1,5 @@
 #pragma once
+#include "ogplay/hal/native_window.h"
 
 #include <cstdint>
 #include <memory>
@@ -223,6 +224,14 @@ public:
     virtual void ResizeForOrientation(WindowOrientation orientation) = 0;
     virtual void PumpEvents() = 0;
     [[nodiscard]] virtual std::vector<InputEvent> PollEvents() = 0;
+
+    virtual NativeWindowPlatform PresentationPlatform() const { return NativeWindowPlatform::none; }
+
+    virtual std::shared_ptr<NativeWindow> PresentationWindow() const { return {}; }
+
+    virtual void ServicePresentationWindow() {}
+
+    virtual bool CpuPresentationReady() const { return true; }
     virtual void PresentRgba8(std::span<const std::uint8_t> pixels, std::uint32_t width, std::uint32_t height) = 0;
 };
 

@@ -482,3 +482,7 @@ mode 和显式设置的 mtime。chmod/fchmod 共用 Java Posix 的 VFS 元数据
 `statfs64(266)`/`fstatfs64(267)` 读取 VFS 卷统计。ARM EABI 接受 bionic 对齐后的 88 字节和内核
 打包布局的 84 字节两种 size，其他 size 返回 EINVAL。成功时预检并以小端写入前 84 字节，
 bionic 结构末尾 4 字节保持原值。旧 32 位 `statfs(99)`/`fstatfs(100)` 维持 ENOSYS。
+
+已实现的 descriptor 家族（file/poll/network）、native futex WAIT 和非零 nanosleep 在
+可能阻塞前服务当前宿主线程的 HAL 窗口退役回调；不改变 syscall 结果、超时、futex 进展
+分类或 Clock。未登记窗口维护的线程不执行资源操作。

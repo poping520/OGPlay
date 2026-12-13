@@ -17,17 +17,19 @@ FrameService::FrameService(const gles::SupersampleLayout& layout,
 
 FrameService::~FrameService() {
     try {
+        if (capture_readback_) capture_readback_->Stop();
         ResetReadback();
     } catch (...) { /* Explicit lifecycle paths report failures. */
     }
 }
 
-void FrameService::ResetReadback() {
+void FrameService::ResetReadback(bool release_storage) {
     std::shared_ptr<gles::AsyncAngleReadback> retired;
     {
         std::scoped_lock lock(mutex_);
         ++readback_epoch_;
         retired = std::move(async_readback_);
+        if (release_storage) std::vector<std::uint8_t>{}.swap(recycled_rgba8_);
     }
     // No frame-store lock across worker join or callback delivery.
     if (retired) {
@@ -158,6 +160,47 @@ void FrameService::PublishReadback(std::vector<std::uint8_t> readback, const std
     }
     blank_alpha_.reset();
     latest_frame_ = std::move(frame);
+}
+
+std::uint64_t FrameService::RecordGpuPresent() {
+    std::scoped_lock lock(mutex_);
+    return ++frame_sequence_;
+}
+
+void FrameService::CaptureAngleFrame(gles::AngleFrame& source, std::uint32_t width, std::uint32_t height,
+                                     std::uint64_t sequence, std::function<void(AndroidBoundaryFrame)> captured) {
+    if (capture_readback_) {
+        capture_readback_->Stop();
+        auto retired = std::exchange(capture_readback_, {});
+        retired->RethrowFailure();
+    }
+    const auto publish = [this, width, height, sequence,
+                          captured = std::move(captured)](std::vector<std::uint8_t> pixels) {
+        AndroidBoundaryFrame frame{width, height, sequence, {}, {}, true};
+        if (captured)
+            frame.shared_rgba8 = std::make_shared<const std::vector<std::uint8_t>>(std::move(pixels));
+        else
+            frame.rgba8 = std::move(pixels);
+        {
+            std::scoped_lock lock(mutex_);
+            if (!latest_frame_ || latest_frame_->sequence <= sequence) {
+                blank_alpha_.reset();
+                if (captured)
+                    latest_frame_ = frame;
+                else
+                    latest_frame_ = std::move(frame);
+            }
+        }
+        // The UI owner can be inside a native window capture/modal callback.
+        // Deliver consumer pixels immediately without waiting for its next poll.
+        if (captured) captured(std::move(frame));
+    };
+    capture_readback_ = gles::AsyncAngleReadback::Create(source, publish, readback_trace_);
+    if (capture_readback_) {
+        if (!capture_readback_->Enqueue(source)) throw std::runtime_error("one-shot readback retired");
+    } else {
+        publish(source.ReadRgba8());
+    }
 }
 
 void FrameService::SetReadbackFilter(FrameReadbackFilter covered) {

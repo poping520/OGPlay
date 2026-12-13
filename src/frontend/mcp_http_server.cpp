@@ -220,10 +220,11 @@ struct ControlHttp final {
     agent::JsonRpcAdapter rpc;
     StaticAssets assets;
 
-    explicit ControlHttp(ControlHttpConfig config)
+    explicit ControlHttp(ControlHttpConfig config, agent::FrameSnapshotStore& frames)
         : channel(std::move(config.channel)), token(std::move(config.token)),
-          rpc([this](std::string_view method, base::JsonValue params) {
+          rpc([this, &frames](std::string_view method, base::JsonValue params) {
               if (!method.starts_with("control.")) return agent::ControlError(-32601, "unknown key editor method");
+              if (method == "control.frame") static_cast<void>(frames.Capture());
               return channel->Call(method, params);
           }) {
         if (token.size() < 16) throw std::invalid_argument("key editor token must have at least 16 characters");
@@ -241,9 +242,10 @@ struct ControlHttp final {
         return difference == 0U;
     }
 };
-std::shared_ptr<ControlHttp> CreateControls(ControlHttpConfig config) {
+
+std::shared_ptr<ControlHttp> CreateControls(ControlHttpConfig config, agent::FrameSnapshotStore& frames) {
     if (!config.channel) return {};
-    return std::make_shared<ControlHttp>(std::move(config));
+    return std::make_shared<ControlHttp>(std::move(config), frames);
 }
 
 class HttpSession final : public std::enable_shared_from_this<HttpSession> {
@@ -408,21 +410,17 @@ private:
 }  // namespace
 
 struct McpHttpServer::Impl final {
-    explicit Impl(const std::uint16_t requested_port,
-                  agent::FrameSnapshotStore& frames,
-                  agent::McpInputQueue& inputs, DashboardHttpConfig config, ControlHttpConfig control_config,
-                  const bool mcp = true)
+    explicit Impl(const std::uint16_t requested_port, agent::FrameSnapshotStore& frames, agent::McpInputQueue& inputs,
+                  DashboardHttpConfig config, ControlHttpConfig control_config, const bool mcp = true)
         : acceptor(io), protocol(frames, inputs), dashboard(CreateDashboard(std::move(config))),
-          controls(CreateControls(std::move(control_config))), serve_mcp(mcp) {
+          controls(CreateControls(std::move(control_config), frames)), serve_mcp(mcp) {
         Open(requested_port);
     }
 
-    Impl(const std::uint16_t requested_port,
-         agent::FrameSnapshotStore& frames,
-         agent::McpInputQueue& inputs,
+    Impl(const std::uint16_t requested_port, agent::FrameSnapshotStore& frames, agent::McpInputQueue& inputs,
          agent::McpSessionControl& session_control, DashboardHttpConfig config, ControlHttpConfig control_config)
         : acceptor(io), protocol(frames, inputs, session_control), dashboard(CreateDashboard(std::move(config))),
-          controls(CreateControls(std::move(control_config))) {
+          controls(CreateControls(std::move(control_config), frames)) {
         Open(requested_port);
     }
 

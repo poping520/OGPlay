@@ -1,3 +1,4 @@
+#include "ogplay/hal/native_window.h"
 #include "ogplay/runtime/common/guest_address_layout.h"
 #include "ogplay/runtime/syscall/syscall.h"
 
@@ -281,6 +282,9 @@ A32SyscallOutcome A32SyscallDispatcher::DispatchOutcome(const A32SyscallFrame& f
         const auto descriptor_group = found->second.group == SyscallGroup::file ||
                                       found->second.group == SyscallGroup::poll ||
                                       found->second.group == SyscallGroup::network;
+        // A descriptor call can park in VFS, a pipe, poll or the host network.
+        // Give the native window back before entering any of those waits.
+        if (descriptor_group) hal::ServiceThreadWindowMaintenance(true);
         if (auto* vfs = *filesystem_binding; vfs != nullptr && descriptor_group) {
             const auto table = *descriptor_table_binding ? (*descriptor_table_binding)(frame.thread_id)
                                                          : kVfsApplicationDescriptorTable;
@@ -606,6 +610,7 @@ void BindAndroidTimeSyscalls(A32SyscallDispatcher& dispatcher, hal::Clock& clock
                 }
                 const auto duration = std::chrono::seconds(seconds) + std::chrono::nanoseconds(nanoseconds);
                 if (duration.count() == 0) return 0;
+                hal::ServiceThreadWindowMaintenance(true);
                 if (admit_sleep) admit_sleep(frame.thread_id, duration);
                 if (signals->runtime) {
                     const auto result = signals->runtime->Sleep(frame.thread_id, duration);
@@ -1509,6 +1514,8 @@ void BindAndroidThreadSyscalls(A32SyscallDispatcher& dispatcher, cpu::FutexTable
                         const auto limit = wait_limit(frame.thread_id);
                         if (limit && (!timeout || *limit < *timeout)) timeout = limit;
                     }
+                    if (memory_bus.Read32(address, frame.thread_id) == frame.arguments[2])
+                        hal::ServiceThreadWindowMaintenance(true);
                     const auto result = futex_table.Wait(
                         memory_bus, address, frame.arguments[2], frame.thread_id, timeout,
                         [binding, &frame] { return binding->runtime && binding->runtime->Pending(frame.thread_id); });

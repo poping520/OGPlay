@@ -139,7 +139,12 @@ public:
                            return static_cast<Impl*>(owner)->android_module_.PaceWindowSwap(surface);
                        },
                        options.frame_period_ns,
-                       options.async_present_readback},
+                       options.async_present_readback,
+                       options.display_mode,
+                       options.direct_presentation,
+                       +[](void* owner, memory::GuestAddress window, std::uint32_t width, std::uint32_t height) {
+                           return static_cast<Impl*>(owner)->android_module_.CertifyPresentation(window, width, height);
+                       }},
           android_module_(call_services_, android_services_, options.loopers, options.logger, options.ledger,
                           options.obb),
           bitmap_module_(call_services_), egl_module_(call_services_, egl_context_),

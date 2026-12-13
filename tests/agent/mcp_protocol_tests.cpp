@@ -1,3 +1,4 @@
+#include <thread>
 #include "ogplay/agent/mcp_protocol.h"
 #include "ogplay/agent/coordinate_overlay.h"
 #include "ogplay/agent/mcp_session_control.h"
@@ -715,4 +716,59 @@ TEST_CASE("MCP session tools fail closed when unavailable malformed or full") {
         R"({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"step","arguments":{"frames":1}}})");
     REQUIRE(full.has_value());
     CHECK(full->find("session command queue is full") != std::string::npos);
+}
+
+TEST_CASE(
+    "GPU present metadata advances independently from captured pixels and idle captures reuse only current pixels") {
+    using namespace ogplay::agent;
+    FrameSnapshotStore frames;
+    static_cast<void>(frames.Publish({1, 1, 1, {1, 2, 3, 255}}));
+    frames.PublishMetadata({2, 3, 4});
+    CHECK(frames.LatestMetadata()->sequence == 4);
+    CHECK(frames.LatestMetadata()->width == 2);
+    CHECK(frames.Latest()->sequence == 1);
+    unsigned requests{}, fallbacks{};
+    frames.SetCaptureRequest([&](bool fallback) {
+        ++requests;
+        if (fallback) {
+            ++fallbacks;
+            static_cast<void>(frames.Publish({1, 1, 5, {9, 8, 7, 255}}));
+        }
+    });
+    const auto fresh = frames.Capture(std::chrono::milliseconds(0));
+    REQUIRE(fresh);
+    CHECK(fresh->sequence == 5);
+    CHECK(fallbacks == 1);
+    const auto idle = frames.Capture(std::chrono::milliseconds(0));
+    REQUIRE(idle);
+    CHECK(idle->sequence == 5);
+    CHECK(fallbacks == 1);
+    CHECK(requests == 3);
+    frames.SetCaptureRequest([&](bool fallback) {
+        CHECK_FALSE(fallback);
+        frames.PublishMetadata({1, 1, 6});
+        static_cast<void>(frames.Publish({1, 1, 6, {3, 2, 1, 255}}));
+    });
+    CHECK(frames.Capture(std::chrono::milliseconds(0))->sequence == 6);
+    static_cast<void>(frames.Publish({1, 1, 3, {0, 0, 0, 255}}));
+    CHECK(frames.LatestMetadata()->sequence == 6);
+    CHECK(frames.PixelSequence() == 6);
+}
+
+TEST_CASE("GPU present concurrent metadata reads keep dimensions and sequence together") {
+    ogplay::agent::FrameSnapshotStore frames;
+    std::atomic<bool> done{};
+    std::thread producer([&] {
+        for (std::uint64_t n = 1; n <= 10000; ++n)
+            frames.PublishMetadata({static_cast<std::uint32_t>(n), 17, n});
+        done = true;
+    });
+    bool coherent = true;
+    while (!done.load()) {
+        if (const auto metadata = frames.LatestMetadata())
+            coherent &= metadata->width == metadata->sequence && metadata->height == 17;
+    }
+    producer.join();
+    CHECK(coherent);
+    CHECK(frames.LatestMetadata()->sequence == 10000);
 }

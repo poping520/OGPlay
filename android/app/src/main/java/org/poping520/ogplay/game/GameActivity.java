@@ -9,6 +9,7 @@ import android.content.IntentFilter;
 import android.content.res.Configuration;
 import android.os.Build;
 import android.os.Bundle;
+import android.view.SurfaceHolder;
 import android.hardware.Sensor;
 import android.hardware.display.DisplayManager;
 
@@ -72,12 +73,30 @@ public final class GameActivity extends SDLActivity {
     // SDL's default surface keeps an accelerometer listener just to notice display rotation.
     // Motion input is demand-driven instead; DisplayListener covers rotations without sensor power.
     @Override protected SDLSurface createSDLSurface(Context context) {
-        return new SDLSurface(context) {
+        gameSurface = new SDLSurface(context) {
+            @Override public void surfaceCreated(SurfaceHolder holder) {
+                super.surfaceCreated(holder);
+                nativeSurfaceDidChange(false);
+            }
+            @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+                nativeSurfaceWillChange();
+                super.surfaceChanged(holder, format, width, height);
+                nativeSurfaceDidChange(width > 0 && height > 0);
+            }
+            @Override public void surfaceDestroyed(SurfaceHolder holder) {
+                nativeSurfaceWillChange();
+                super.surfaceDestroyed(holder);
+                nativeSurfaceDidChange(false);
+            }
             @Override protected void enableSensor(int type, boolean enabled) {
                 if (type != Sensor.TYPE_ACCELEROMETER || !enabled) super.enableSensor(type, enabled);
             }
         };
+        return gameSurface;
     }
+    private SDLSurface gameSurface;
+    private static native void nativeSurfaceWillChange();
+    private static native void nativeSurfaceDidChange(boolean available);
     private DisplayManager displays;
     private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
         public void onDisplayAdded(int id) {}
@@ -168,6 +187,7 @@ public final class GameActivity extends SDLActivity {
 
     @Override
     protected void onPause() {
+        nativeSurfaceWillChange();
         HostWebContent.lifecycle(true);
         super.onPause();
     }
@@ -175,6 +195,7 @@ public final class GameActivity extends SDLActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (gameSurface != null) nativeSurfaceDidChange(gameSurface.getHolder().getSurface().isValid());
         HostWebContent.lifecycle(false);
     }
 

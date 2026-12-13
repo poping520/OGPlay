@@ -151,15 +151,13 @@ std::uint32_t AuditPixel(BoundaryFixture& f) {
     return f.bus.Read32(f.output.Add(160), 1U);
 }
 
-BoundaryFixture::BoundaryFixture(const std::uint32_t supersample_factor,
-                                 std::vector<ogplay::runtime::OpenSlesGuestCallback>* callbacks,
-                                 const ogplay::runtime::BionicDynamicLinkHooks dynamic_link,
-                                 const bool allow_single_stage_texcoord_fallback,
-                                 ogplay::runtime::AndroidLooperHooks loopers, const bool async_readback,
-                                 const ogplay::gles::CompressedTextureFamily texture_family,
-                                 const std::uint64_t frame_period_ns, std::string gl_vendor, std::string gl_renderer,
-                                 ogplay::runtime::ZlibBoundaryHooks zlib,
-                                 ogplay::runtime::OpenSlesMediaHooks open_sles_media)
+BoundaryFixture::BoundaryFixture(
+    const std::uint32_t supersample_factor, std::vector<ogplay::runtime::OpenSlesGuestCallback>* callbacks,
+    const ogplay::runtime::BionicDynamicLinkHooks dynamic_link, const bool allow_single_stage_texcoord_fallback,
+    ogplay::runtime::AndroidLooperHooks loopers, const bool async_readback,
+    const ogplay::gles::CompressedTextureFamily texture_family, const std::uint64_t frame_period_ns,
+    std::string gl_vendor, std::string gl_renderer, ogplay::runtime::ZlibBoundaryHooks zlib,
+    ogplay::runtime::OpenSlesMediaHooks open_sles_media, std::shared_ptr<ogplay::runtime::DirectPresentation> direct)
     : bus(memory), cpu(bus),
       boundary(memory, {kNativeRenderer, ogplay::gles::AngleDevice::hardware}, 4, 3, supersample_factor,
                {.allow_gles1_single_stage_texcoord_fallback = allow_single_stage_texcoord_fallback,
@@ -185,6 +183,7 @@ BoundaryFixture::BoundaryFixture(const std::uint32_t supersample_factor,
                 .loopers = std::move(loopers),
                 .ledger = &ledger,
                 .async_present_readback = async_readback,
+                .direct_presentation = std::move(direct),
                 .compressed_texture_family = texture_family,
                 .frame_period_ns = frame_period_ns,
                 .zlib = std::move(zlib),

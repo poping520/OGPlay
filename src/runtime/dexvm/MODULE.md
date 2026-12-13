@@ -409,3 +409,7 @@ ExceptionInInitializerError.exception、ClassNotFoundException.ex，否则读取
 DescribeThrowableCauses 与 JNI bridge 共用，不执行 guest、不改异常身份或 pending。
 DescribeThrowableCauses 附带 ROM 保存的首栈，最多16层，循环与截断明确标注；无 cause 返回空串。
 此诊断接缝不改变 ThrowableCause 的基类字段访问语义。
+
+VM 锁竞争及字节码安全点可服务当前宿主线程显式登记的 HAL 窗口维护回调。竞争时仅在
+登记了维护回调的线程使用短 wait_for；回调在 VM 锁内部 mutex 之外执行，不获取 VM 执行权，
+不改变 FIFO 竞争次序、递归深度、guest monitor、Clock 或阻塞观察事实。

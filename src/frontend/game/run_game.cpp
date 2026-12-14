@@ -1376,18 +1376,22 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                         }
                     }
                 }
-                const bool advance =
+                const bool can_step =
                     !failure &&
                     (!control_frozen || (direct_presentation && direct_presentation->NeedsCpuFrame()) ||
                      (freeze_capture_pending() &&
                       (!mcp_frames->LatestMetadata() || mcp_frames->LatestMetadata()->sequence <= *freeze_sequence))) &&
-                    mcp_lifecycle == agent::McpLifecycleState::running && (!mcp_manual_step || permitted_steps != 0U) &&
-                    (mcp_manual_step || dex_lifecycle->ReadyForFrame());
+                    mcp_lifecycle == agent::McpLifecycleState::running && (!mcp_manual_step || permitted_steps != 0U);
+                const bool wait_for_producers =
+                    can_step && !quit && !host_background && !mcp_manual_step && frame_period_ns == 0U;
+                const bool advance = can_step && (mcp_manual_step || dex_lifecycle->ReadyForFrame(wait_for_producers));
                 if (!advance || quit) {
                     if (!quit && !failure && !mcp_manual_step) {
                         static_cast<void>(present_latest());
                         publish_session();
                     }
+                    // An unsettled producer already consumed the bounded wait in ReadyForFrame.
+                    if (wait_for_producers) continue;
                     hal::WaitHostEvents(host_background ? kBackgroundIdleWaitNs : 1'000'000);
                     continue;
                 }

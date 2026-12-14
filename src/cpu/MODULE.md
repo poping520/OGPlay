@@ -78,10 +78,10 @@
   （guest 运行时生成的代码）的块保留完整寄存器现场并置 `precise_state`，其他块继续做寄存器读写消除，
   寄存器可能滞后；取指故障不精确。检查只在回调 fallback 之后，直接页访问无额外开销。基址回写及同一指令
   已完成的传输可能先于故障可见。Dynarmic 的精确停机与每块选择由受检构建扩展接入所有宿主。
-- CPU 后端只通过 `MemoryBus` 及其显式页表能力访存；ARM64 的独立读表允许 R/RX 数据
+- CPU 后端只通过 `MemoryBus` 及其显式页表能力访存；ARM64 和 Windows x64 的独立读表允许 R/RX 数据
   读取，写入仍只使用 RW 非执行页表。observer、取指及跨页访问回退受检 bus；exclusive
   保持原有 monitor；inline 及其回调只在对应已发布页内借用 backing，跨页/对齐/权限不满足即回退，
-  不额外保存宿主指针。寄存器状态不得包含宿主指针。ARM64 读表通过哈希受检构建扩展
+  不额外保存宿主指针。寄存器状态不得包含宿主指针。独立读表通过哈希受检构建扩展
   接入 Dynarmic，其他宿主保留既有读写表路径。
 - ARM64 A32 普通页表访存保留 live FPSR，不在纯整数访存上反复 spill/reload；受检
   wrapped memory fallback 在调用 C++ 前后保存/恢复 FPSR。浮点结果、累积异常、VMRS

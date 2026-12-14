@@ -274,11 +274,11 @@ void DexActivityLifecycle::AwaitProducers() {
     CheckGuest();
 }
 
-bool DexActivityLifecycle::ReadyForFrame() {
+bool DexActivityLifecycle::ReadyForFrame(bool wait_for_producers) {
     if (state_ != LifecycleRunState::running || suspended_) return true;
     try {
         CheckGuest();
-        return ProducersReady(false);
+        return ProducersReady(wait_for_producers);
     } catch (...) {
         if (bindings_.bridge->Vm().ExitCode()) return true;
         state_ = LifecycleRunState::failed;

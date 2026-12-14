@@ -654,10 +654,10 @@ TEST_CASE("P3 slow EGL producer releases the Clock until it swaps again") {
         if (realtime) {
             // The held producer may poll native time; realtime uptime keeps following host
             // time while the step waits (each fake host read is one 16 ms interval).
-            CHECK_FALSE(lifecycle.ReadyForFrame());
+            CHECK_FALSE(lifecycle.ReadyForFrame(true));
             CHECK(fixture.context->UptimeMillis() == ticks + 32);
             hal::SleepPreciseNs(budget_ns);
-            CHECK(lifecycle.ReadyForFrame());
+            CHECK(lifecycle.ReadyForFrame(true));
         }
         const auto draws = fixture.Read("GlActivity", "draws");
         fixture.Step(2);

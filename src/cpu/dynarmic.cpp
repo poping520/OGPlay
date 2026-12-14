@@ -484,10 +484,12 @@ public:
         config.arch_version = Dynarmic::A32::ArchVersion::v7;
         config.always_little_endian = true;
         config.page_table = callbacks.DirectPageTable();
+#if defined(__aarch64__) || defined(_M_ARM64) || (defined(_WIN32) && defined(_M_X64))
+        config.read_page_table = callbacks.DirectReadPageTable();
+#endif
 #if defined(__aarch64__) || defined(_M_ARM64)
         static_assert(std::atomic<std::size_t>::is_always_lock_free);
         static_assert(sizeof(std::atomic<std::size_t>) == sizeof(std::size_t));
-        config.read_page_table = callbacks.DirectReadPageTable();
         config.exclusive_processor_bound = &context.impl_->processor_high_water;
         config.inline_exclusive_memory = true;
 #endif

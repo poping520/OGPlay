@@ -469,7 +469,7 @@ uptime 不超过停滞起点加真实已过时间，放行截止为进入 swap �
 允许继续步进。登记的 Java 生产者也可在 native 方法中直接调用 `eglSwapBuffers`（游戏常跳过 Java swap）：
 同一宿主线程对登记 surface 的成功原生 swap 与 Java swap 等价，计为该帧完成并等待下一次放行；节流未生效时改用帧率上限。
 未登记的原生 EGL 边界线程沿自身 FramePacer；原生拥有的 JNI 附着线程调用 EGL 时保留原有单向 pacer，均不纳入 Java 线程的双向同步，避免其进程级循环反向依赖 Clock。只有活的 EGL window surface 登记生产者，pbuffer 不参与帧等待。
-等待生产者时不持 VM 锁。到达等待预算（实时步进 250 ms，手动步进 30 秒）后，按生产者记录一次等待时长并放行 Clock，
+等待生产者时不持 VM 锁。实时不限帧时条件等待切片为 3 ms，仍需满足 swap 最小 uptime 间隔时沿用 1 ms；切片超时只触发复查和跟时，不直接放行 swap。到达等待预算（实时步进 250 ms，手动步进 30 秒）后，按生产者记录一次等待时长并放行 Clock，
 该生产者在下一次 swap 或可观测阻塞后重新参与双向同步。
 
 Handler、Looper、MessageQueue 和 Choreographer 由 ROM 执行。主 Looper 持续派发；宿主推进 Clock，

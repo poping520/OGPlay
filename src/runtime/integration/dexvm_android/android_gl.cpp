@@ -1029,6 +1029,8 @@ dx::IntrinsicHandler Egl14ConfigsHandler(const Context& context, const bool choo
 namespace ogplay::runtime {
 namespace {
 
+constexpr std::int64_t kMillis = 1'000'000;
+
 bool EglProducerSettled(DexVmAndroidContext& context, const DexVmAndroidContext::EglFacadeState::Producer& producer,
                         const std::optional<std::vector<dexvm::VmThreadSnapshot>>& threads) {
     if (producer.waiting || producer.blocked) return true;
@@ -1106,9 +1108,20 @@ bool EglProducersSettled(DexVmAndroidContext& context, bool wait) {
     };
     // Native futex residency has no VM-lock transition. Poll only to recheck that
     // exact wait state and the caller's Clock deadline; no elapsed-time heuristic.
-    return wait ? base::OffCpuWait(
-                      [&] { return egl.pace_changed.wait_for(lock, std::chrono::milliseconds(1), settled); })
-                : settled();
+    if (!wait) return settled();
+    // In uncapped realtime, allow rendering to overlap a longer interruptible
+    // slice. Refreshing uptime just before swap would leave almost the entire
+    // minimum Clock interval to wait after the generation is granted.
+    auto slice = std::chrono::milliseconds(1);
+    if (context.frame_period_ns == 0 && egl.pace_follows_host.load(std::memory_order_relaxed)) {
+        const auto now = context.uptime_nanos.load();
+        const bool needs_clock = std::ranges::any_of(egl.producers, [&](const auto& item) {
+            const auto it = egl.swap_timing.find(item.first);
+            return it != egl.swap_timing.end() && now - it->second.entered_uptime_nanos < kMillis;
+        });
+        if (!needs_clock) slice = std::chrono::milliseconds(3);
+    }
+    return base::OffCpuWait([&] { return egl.pace_changed.wait_for(lock, slice, settled); });
 }
 
 void ReleaseOverdueEglProducers(DexVmAndroidContext& context, std::uint64_t waited_ns, base::Logger* logger) {
@@ -1198,7 +1211,6 @@ bool PaceEglSwap(DexVmAndroidContext& context, dexvm::VmExecutionLock& execution
         std::unique_lock lock(egl.pace_mutex);
         // Never retain a map reference across a park: thread retirement may
         // erase it while the execution lock is released.
-        constexpr std::int64_t kMillis = 1'000'000;
         const auto target = entered + kMillis;
         bool granted = false;
         const auto deadline =

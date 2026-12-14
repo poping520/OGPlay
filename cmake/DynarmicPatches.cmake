@@ -598,13 +598,19 @@ target_include_directories(dynarmic BEFORE PUBLIC "$<BUILD_INTERFACE:${_rp_outpu
 target_compile_definitions(dynarmic PUBLIC OGPLAY_DYNARMIC_READ_PAGES_ABI=11)
 endif()
 
-# ---- x64 precise data faults ----
+# ---- x64 precise data faults and Windows A32 data reads ----
 set(_dyn_x64_interface "${PROJECT_SOURCE_DIR}/third_party/dynarmic/src/dynarmic/backend/x64/a32_interface.cpp")
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64)$")
 set(_precise_output "${CMAKE_BINARY_DIR}/generated/dynarmic-precise-faults")
-foreach(_precise_entry IN ITEMS
+set(_precise_entries
     "dynarmic/interface/A32/config.h|${_precise_config_hash}"
     "dynarmic/backend/x64/a32_interface.cpp|6e636794b5a8e64e9ee86c573edcee2c787bf5840efae14db4eef325cf84a912")
+if(WIN32)
+    list(APPEND _precise_entries
+        "dynarmic/backend/x64/emit_x64_memory.h|7d7818e60bdca3ae24feeec12d16ae14df871221d4457dfccb2af4ecf83a7f70"
+        "dynarmic/backend/x64/emit_x64_memory.cpp.inc|3e08801ea80fc0581d14c2adba4f0e34d96767d197af0c3358073f4d4d602d76")
+endif()
+foreach(_precise_entry IN LISTS _precise_entries)
     string(REPLACE "|" ";" _precise_entry "${_precise_entry}")
     list(GET _precise_entry 0 _precise_relative)
     list(GET _precise_entry 1 _precise_expected)
@@ -614,10 +620,43 @@ foreach(_precise_entry IN ITEMS
     string(REPLACE "\r\n" "\n" _source "${_source}")
     string(SHA256 _precise_hash "${_source}")
     if(NOT _precise_hash STREQUAL _precise_expected)
-        message(FATAL_ERROR "Dynarmic ${_precise_relative} changed; review the precise data fault adaptation")
+        message(FATAL_ERROR "Dynarmic ${_precise_relative} changed; review the x64 memory adaptation")
     endif()
     if(_precise_relative MATCHES "config\\.h$")
         _precise_adapt_config()
+        if(WIN32)
+            string(REPLACE "    /// Determines if the pointer in the page_table shall be offseted locally or globally."
+                "    decltype(page_table) read_page_table = nullptr;\n    /// Determines if the pointer in the page_table shall be offseted locally or globally."
+                _source "${_source}")
+        endif()
+    elseif(_precise_relative MATCHES "emit_x64_memory\\.h$")
+        set(_lookup_tail "size_t bitsize, Xbyak::Label& abort, Xbyak::Reg64 vaddr")
+        string(REPLACE "${_lookup_tail});" "${_lookup_tail}, bool read = false);" _source "${_source}")
+        string(REPLACE "${_lookup_tail}) {" "${_lookup_tail}, [[maybe_unused]] bool read) {" _source "${_source}")
+        string(REPLACE "const Xbyak::Reg32 tmp = ctx.conf.absolute_offset_page_table ?"
+            [=[// R14 remains the RW base. Select the displacement at translation time.
+    const auto table = read && ctx.conf.read_page_table ? ctx.conf.read_page_table : ctx.conf.page_table;
+    const u64 offset = mcl::bit_cast<u64>(table) - mcl::bit_cast<u64>(ctx.conf.page_table);
+    const bool near_table = Xbyak::inner::IsInInt32(offset);
+    const Xbyak::Reg32 tmp = ctx.conf.absolute_offset_page_table && near_table ?]=]
+            _source "${_source}")
+        string(REPLACE "    code.mov(page, qword[r14 + tmp.cvt64() * sizeof(void*)]);"
+            [=[    if (near_table) {
+        code.mov(page, qword[r14 + tmp.cvt64() * sizeof(void*) + offset]);
+    } else {
+        code.mov(page, mcl::bit_cast<u64>(table));
+        code.mov(page, qword[page + tmp.cvt64() * sizeof(void*)]);
+    }]=] _source "${_source}")
+        if(NOT _source MATCHES "if \\(near_table\\)")
+            message(FATAL_ERROR "Dynarmic x64 page table lookup adaptation did not apply")
+        endif()
+    elseif(_precise_relative MATCHES "emit_x64_memory\\.cpp\\.inc$")
+        string(REPLACE "src_ptr = EmitVAddrLookup(code, ctx, bitsize, *abort, vaddr);"
+            "src_ptr = EmitVAddrLookup(code, ctx, bitsize, *abort, vaddr, true);"
+            _source "${_source}")
+        if(NOT _source MATCHES "src_ptr = EmitVAddrLookup[^;]+vaddr, true")
+            message(FATAL_ERROR "Dynarmic x64 read page table adaptation did not apply")
+        endif()
     else()
         string(REPLACE "GetSetElimination) && !conf.check_halt_on_memory_access)"
             "GetSetElimination) && !conf.callbacks->PreciseDataFaults(A32::LocationDescriptor{descriptor}.PC()))"

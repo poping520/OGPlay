@@ -57,7 +57,8 @@ public:
     [[nodiscard]] LifecycleFrameState Suspend();
     [[nodiscard]] LifecycleFrameState Resume();
     [[nodiscard]] LifecycleFrameState StepFrame();
-    [[nodiscard]] bool ReadyForFrame();
+    // Optionally wait one bounded producer slice. A timeout still follows realtime uptime.
+    [[nodiscard]] bool ReadyForFrame(bool wait_for_producers = false);
     // Host-only collection of changed window pixels; no Clock, callbacks or swap release.
     void CollectPendingFrame();
     void SetRealtimeVideoClock(bool enabled) noexcept;

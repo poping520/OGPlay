@@ -16,6 +16,12 @@
 传感器实时页为独立 MotionActivity，供 AVD/真机交互检查 Java/NDK 同源运动输入和方向换轴；
 约 2 Hz 的 OGMotion JSON 日志是观测通道，不新增探针 ID 或修改报告/基线。页面暂停或手动停用时释放 Java/NDK 订阅。
 
+3D 性能测试页为独立横屏 BenchActivity，同样不属于探针 ID、报告与基线。场景代码在单独的 `libogbench.so`，
+探针库不依赖 GLES。负载分布在各层：Java GLSurfaceView 循环与飞船避让、JNI、native 模拟（陨石矩阵、
+CPU 变形网格、粒子、动态纹理）、大量 GL 调用与每帧缓冲上传。动画按帧序号推进，每帧工作量恒定；
+前 3 秒预热不计入平均。HUD 由 GL 绘制，不叠加 View 图层；每秒一条 OGBench JSON 日志。
+负载规模集中在 `bench.c` 顶部常量与 BenchActivity 的 SHIPS，改动会使前后 FPS 不可比。
+
 ## 不变量
 
 - 探针 ID、scope、调用描述符和状态词是报告接口。JSON 报告为 `ogplay.probe.report/1`，键序固定，结果按 ID 排序。

@@ -213,6 +213,9 @@ public final class ProbeActivity extends Activity {
                     ready && !active, new Runnable() {
                 public void run() { beginAgain(null); }
             });
+            action(R.string.bench_title, true, new Runnable() {
+                public void run() { startActivity(new Intent(ProbeActivity.this, BenchActivity.class)); }
+            });
             actionRow = new LinearLayout(this);
             actionRow.setBaselineAligned(false);
             actions.addView(actionRow, new LinearLayout.LayoutParams(-1, -2));

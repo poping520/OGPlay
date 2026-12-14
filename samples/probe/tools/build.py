@@ -143,15 +143,16 @@ def build(sdk: Path, ndk: Path, tools_version: str | None) -> Path:
         f"-DANDROID_ABI={ABI}", "-DANDROID_PLATFORM=android-19",
         "-DANDROID_STL=c++_static", "-DCMAKE_BUILD_TYPE=Release")
     run(cmake, "--build", native)
-    library = work / "libogprobe.so"
-    run(strip, "--strip-unneeded", native / library.name, "-o", library)
-    header = run(readelf, "-h", library)
-    symbols = run(readelf, "--dyn-syms", "--wide", library)
-    dynamic = run(readelf, "-d", library)
-    if ("ELF32" not in header or "ARM" not in header or
-            "Java_org_ogplay_probe_NativeProbe_ping" not in symbols or "(GNU_HASH)" in dynamic or
-            "libc++_shared.so" in dynamic):
-        raise RuntimeError("invalid ARMv7 JNI library")
+    library, bench = work / "libogprobe.so", work / "libogbench.so"
+    for path, entry in ((library, "Java_org_ogplay_probe_NativeProbe_ping"),
+                        (bench, "Java_org_ogplay_probe_BenchNative_frame")):
+        run(strip, "--strip-unneeded", native / path.name, "-o", path)
+        header = run(readelf, "-h", path)
+        symbols = run(readelf, "--dyn-syms", "--wide", path)
+        dynamic = run(readelf, "-d", path)
+        if ("ELF32" not in header or "ARM" not in header or entry not in symbols or
+                "(GNU_HASH)" in dynamic or "libc++_shared.so" in dynamic):
+            raise RuntimeError(f"invalid ARMv7 JNI library {path.name}")
 
     generated = work / "generated"
     generated.mkdir()
@@ -190,7 +191,8 @@ def build(sdk: Path, ndk: Path, tools_version: str | None) -> Path:
             archive.write(path, path.relative_to(classes).as_posix())
     run(d8, "--release", "--min-api", "9", "--lib", platform, "--output", dex,
         class_jar)
-    members = {"classes.dex": dex / "classes.dex", f"lib/{ABI}/{library.name}": library}
+    members = {"classes.dex": dex / "classes.dex", f"lib/{ABI}/{library.name}": library,
+               f"lib/{ABI}/{bench.name}": bench}
     packed = work / "packed.apk"
     with zipfile.ZipFile(unsigned) as linked, zipfile.ZipFile(packed, "w") as apk:
         for entry in linked.infolist():

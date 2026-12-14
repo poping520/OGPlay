@@ -116,6 +116,7 @@
     <string name="clipboard_unavailable">剪贴板服务不可用</string>
     <string name="category_crypto">Crypto</string>
     <string name="motion_live">传感器实时</string>
+    <string name="bench_title">3D 性能测试</string>
     <string name="motion_portrait">portrait 竖屏</string>
     <string name="motion_landscape">landscape 横屏</string>
     <string name="motion_reverse_landscape">reverseLandscape 反向横屏</string>

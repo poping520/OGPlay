@@ -125,6 +125,7 @@
     <string name="clipboard_unavailable">Clipboard unavailable</string>
     <string name="category_crypto" translatable="false">Crypto</string>
     <string name="motion_live">Live sensors</string>
+    <string name="bench_title">3D benchmark</string>
     <string name="motion_portrait">portrait</string>
     <string name="motion_landscape">landscape</string>
     <string name="motion_reverse_landscape">reverseLandscape</string>

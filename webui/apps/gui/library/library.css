@@ -1,4 +1,7 @@
 /* Launcher main screen ("磨砂黑"): layout and screen-specific parts. Tokens and shared controls live in ui-kit. */
+/* Interface motion effects off (shared/motion.ts: the ui_motion setting or the system's reduce-motion request):
+   nothing animates or transitions anywhere in the launcher; every element simply shows its resting state. */
+:root[data-motion=off] *, :root[data-motion=off] *::before, :root[data-motion=off] *::after { animation: none !important; transition: none !important; }
 .console {
   position: relative; height: 100dvh; min-width: 900px; overflow: hidden; display: grid; grid-template-columns: minmax(0, 1fr);
   grid-template-rows: 68px minmax(0, 1fr) auto 42px; font: 14px/1.5 var(--font); color: var(--ink); background: var(--bg); color-scheme: dark;
@@ -7,21 +10,23 @@
 /* screen buttons fade between states and dim when disabled */
 .console button { transition: background .15s, border-color .15s; }
 .console button:disabled { opacity: .45; }
-@media (prefers-reduced-motion: reduce) { .console button { transition: none; } }
 .console .mono { font: 13px var(--code); }
 
 /* backdrop: blurred icon art, vignette, grain */
 .backdrop { position: absolute; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; }
 /* art arrives pre-blurred (cartridge.tsx) and is only scaled here; layers fade in by opacity, no CSS filter. Each
    layer is opaque and the group carries the translucency, so a new layer fading in over the old one never lets the
-   two add up, and dropping the covered layer afterwards changes nothing on screen. */
+   two add up, and dropping the covered layer afterwards changes nothing on screen. The layers paint into the page and
+   are composited only while fading: a lasting GPU layer here (will-change, a held animation) would also push everything
+   overlapping it above into window-sized layers of their own, tens of MB at 2x. */
 .backdrop-layers { position: absolute; inset: 0; opacity: .55; }
 .backdrop-art { position: absolute; inset: -10%; background: radial-gradient(circle at 70% 40%, var(--shell-l, #2f86eb), var(--shell-d, #090c16) 70%) center / cover;
-  animation: backdrop-in .5s ease both; will-change: opacity; }
+  animation: backdrop-in .5s ease; }
 /* the brand glow at .35 overall: colours pre-mixed with the page so the layer stays opaque inside the .55 group */
 .backdrop-art.welcome { background: radial-gradient(circle at 70% 35%, color-mix(in srgb, #2f86eb 64%, var(--bg)), transparent 55%),
   radial-gradient(circle at 30% 70%, color-mix(in srgb, #ffc21a 64%, var(--bg)), transparent 55%), var(--bg); }
 @keyframes backdrop-in { from { opacity: 0; } }
+.backdrop-art.still { animation: none; }
 .backdrop-fade { position: absolute; inset: 0; background: radial-gradient(70% 60% at 75% 35%, transparent, rgba(9,12,22,.6) 70%),
   linear-gradient(180deg, rgba(9,12,22,.2), rgba(9,12,22,0) 30%, rgba(9,12,22,.85) 68%, var(--bg) 100%); }
 .backdrop-grain { position: absolute; inset: 0; opacity: .08; mix-blend-mode: overlay; background-image: var(--grain); }
@@ -365,10 +370,6 @@
 @keyframes floor { 50% { transform: scale(.85); opacity: .7; } }
 @keyframes rise { from { transform: translateY(8px); opacity: 0; } }
 @media (max-width: 1180px) { .hint kbd { display: none; } }
-@media (prefers-reduced-motion: reduce) {
-  .float, .ghost-cart, .floor, .splash, .splash *, .viewer-info > *, .splash-bar::after, .hero-cart .cart-foil, .cart-led.running::after, .led.running { animation: none; }
-  .console .pill, .tilt { transition: none; }
-}
 
 /* An OGPlay update is waiting (shared/update.ts): a red dot on the settings button's corner. */
 .update-dot { position: absolute; top: 2px; right: 2px; width: 9px; height: 9px; border-radius: 50%; background: #ff3b30; box-shadow: 0 0 0 2px rgba(10,10,16,.85); pointer-events: none; }

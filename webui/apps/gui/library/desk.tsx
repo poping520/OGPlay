@@ -2,6 +2,7 @@ import type { ComponentChildren, Ref } from 'preact';
 import { useLayoutEffect, useRef } from 'preact/hooks';
 import type { LibraryItem } from '../shared/rpc';
 import { t } from '../shared/i18n';
+import { scrollBehavior } from '../shared/motion';
 import { statusOf, versionLabel } from './library';
 import { GameIcon } from './game-icon';
 
@@ -37,8 +38,8 @@ export const gridColumns = (grid: HTMLElement) => getComputedStyle(grid).gridTem
 // Scrolls only the given container (scrollIntoView would also move the console, which clips instead of scrolling).
 export function revealIn(container: HTMLElement, element: HTMLElement, margin = 16) {
   const top = element.offsetTop - margin, bottom = element.offsetTop + element.offsetHeight + margin;
-  if (top < container.scrollTop) container.scrollTo({ top, behavior: 'smooth' });
-  else if (bottom > container.scrollTop + container.clientHeight) container.scrollTo({ top: bottom - container.clientHeight, behavior: 'smooth' });
+  if (top < container.scrollTop) container.scrollTo({ top, behavior: scrollBehavior() });
+  else if (bottom > container.scrollTop + container.clientHeight) container.scrollTo({ top: bottom - container.clientHeight, behavior: scrollBehavior() });
 }
 
 // A game's menu at the pointer (`.menu` look), kept inside the window.

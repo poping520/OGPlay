@@ -33,7 +33,7 @@ const easeInOut = (u: number) => u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u +
 export function createInspector(host: ViewerHost, stage: HTMLElement, events: InspectEvents): Inspector {
   const { kit, renderer, scene, pivot, shadow } = host;
   const canvas = renderer.domElement;
-  const still = matchMedia('(prefers-reduced-motion: reduce)');
+  const still = { get matches() { return document.documentElement.dataset.motion === 'off'; } };   // shared/motion.ts
   pivot.position.set(0, 0, 0); pivot.rotation.set(0, 0, 0);
   pivot.updateMatrixWorld(true);
 

@@ -4,6 +4,7 @@ import { Glyph } from '../../packages/ui-kit/glyph';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { rpc, type LibraryItem } from './shared/rpc';
 import { t, tj } from './shared/i18n';
+import { scrollBehavior } from './shared/motion';
 import { has } from './shared/features';
 import { useUpdate } from './shared/update';
 import { cycle, externalText, filters, lastRunText, profileText, statusDetail, statusOf, versionLabel, visibleItems } from './library/library';
@@ -31,8 +32,8 @@ import './library/console.css';
 // is the cartridge hero and rail, or in the icon view (the simple one) a desktop of app icons over the selected game's bar.
 export function App() {
   const [splash, setSplash] = useState(true);
-  const launcher = useLauncher({ splash });
-  const { library, items, loading, refresh, act, busy, query, setQuery, filter, setFilter, sort, setSort, view, setView, settings, applySettings, skin, cartMode, cart3d, viewer,
+  const launcher = useLauncher();
+  const { library, items, loading, refresh, act, busy, query, setQuery, filter, setFilter, sort, setSort, view, setView, settings, applySettings, skin, cartMode, cart3d, viewer, canView, withViewer,
     dashboards, errors, report, importing, pendingFile, startImport, intake, dataHint, removing, clearing, setClearing, clearData } = launcher;
   const [dashboardListOpen, setDashboardListOpen] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
@@ -73,7 +74,7 @@ export function App() {
     const rail = strip.current, tile = rail?.querySelector<HTMLElement>('.tile[aria-pressed=true]');
     if (!rail || !tile) return;
     const offset = tile.getBoundingClientRect().left - rail.getBoundingClientRect().left;
-    rail.scrollTo({ left: rail.scrollLeft + offset - (rail.clientWidth - tile.offsetWidth) / 2, behavior: 'smooth' });
+    rail.scrollTo({ left: rail.scrollLeft + offset - (rail.clientWidth - tile.offsetWidth) / 2, behavior: scrollBehavior() });
   }, [item?.installation_id, filter, desk]);
   const remove = async (game: LibraryItem, withSaves = false) => { if (await launcher.remove(game, withSaves)) setSelected(''); };
   const closeMenus = () => { setMenuOpen(false); setContext(null); };
@@ -83,7 +84,7 @@ export function App() {
   const openSearch = () => { setSearchOpen(true); requestAnimationFrame(() => search.current?.focus()); };
   const editorReady = instance?.key_editor_status === 'ready';
   const openControls = (game: LibraryItem) => { if (has('key_editor') && dashboards.find(value => value.installation_id === game.installation_id)?.key_editor_status === 'ready') void act('controls.open', game); };
-  const openViewer = () => { if (viewer) { closeMenus(); setViewing(true); } };
+  const openViewer = () => { if (canView) { closeMenus(); withViewer(() => setViewing(true)); } };
   const openGameSettings = (game: LibraryItem) => { if (!busy && !importing) { closeMenus(); setGameSettingsId(game.installation_id); } };
 
   const launch = (game: LibraryItem) => { if (game.can_launch && !game.running) void act('library.launch', game); };
@@ -179,7 +180,7 @@ export function App() {
   // The game's own entries: the 'common.more' menu, and its right-click menu after the actions.
   const menuEntries = (game: LibraryItem) => <>
     {game.running && <button role="menuitem" disabled={busy || importing} onClick={() => openGameSettings(game)}>{t('common.gameSettings')}<small>{t('common.appliesNextLaunch')}</small></button>}
-    <button role="menuitem" disabled={!viewer} onClick={openViewer}>{t('library.viewCartridge')}<small>{viewer ? t('library.viewCartridgeHint') : t('cartridge.needs3d')}</small></button>
+    <button role="menuitem" disabled={!canView} onClick={openViewer}>{t('library.viewCartridge')}<small>{canView ? t('library.viewCartridgeHint') : t('cartridge.needs3d')}</small></button>
     {/* One folder holds the game, its data and its logs. */}
     {has('open_directory') &&
       <button role="menuitem" disabled={busy} onClick={() => { closeMenus(); void act('library.open_dir', game, 'game'); }}>{t('common.openGameFolder')}</button>}
@@ -292,7 +293,7 @@ export function App() {
     onDragOver={event => { if (has('file_upload') && isFileDrag(event)) { event.preventDefault(); if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'; } }}
     onDragLeave={event => { event.preventDefault(); if (--dragDepth.current <= 0) { dragDepth.current = 0; setDragging(false); } }}
     onDrop={event => { event.preventDefault(); dragDepth.current = 0; setDragging(false); if (has('file_upload') && isFileDrag(event)) intake(Array.from(event.dataTransfer?.files ?? [])); }}>
-    <Backdrop item={loading ? undefined : item} skin={skin} />
+    <Backdrop item={loading ? undefined : item} skin={skin} still={splash} />
     <header class="top">
       <Brand />
       <nav class="tabs" aria-label={t('library.filter.label')}>
@@ -344,7 +345,7 @@ export function App() {
     <footer class="foot">
       <span class="hint"><Key>{desk ? '↑ ↓ ← →' : '← →'}</Key>{t('common.select')}</span><span class="hint"><Key>A</Key>{t('common.start')}<kbd>Enter</kbd></span><span class="hint"><Key>B</Key>{t('common.back')}<kbd>Esc</kbd></span>
       {has('key_editor') && <span class="hint"><Key>X</Key>{t('common.keySettings')}</span>}<span class="hint"><Key>Y</Key>{t('common.gameSettings')}</span>
-      {viewer && <span class="hint"><Key>⧉</Key>{t('library.viewCartridge')}<kbd>V</kbd></span>}<span class="hint"><Key>L R</Key>{t('library.filter.switchCategory')}<kbd>Q E</kbd></span>
+      {canView && <span class="hint"><Key>⧉</Key>{t('library.viewCartridge')}<kbd>V</kbd></span>}<span class="hint"><Key>L R</Key>{t('library.filter.switchCategory')}<kbd>Q E</kbd></span>
       <span class="hint"><Key>＋</Key>{t('common.importGame')}<kbd>{importKeys}</kbd></span>
     </footer>
     {splash && <Splash ready={startReady} onDone={() => setSplash(false)} />}

@@ -140,11 +140,12 @@ export function Cartridge({ item, tone, hero = false }: { item: LibraryItem; ton
   </span>;
 }
 // Selection changes crossfade stacked layers by opacity only (compositor work); the art is pre-blurred. The glass
-// skin paints the shared sky from the shell colours instead, so it skips the art.
-export function Backdrop({ item, skin }: { item: LibraryItem | undefined; skin: Skin }) {
+// skin paints the shared sky from the shell colours instead, so it skips the art. Layers that arrive while `still` (under
+// the splash) appear without the fade: a running opacity animation pushes the content above into window-sized layers.
+export function Backdrop({ item, skin, still = false }: { item: LibraryItem | undefined; skin: Skin; still?: boolean }) {
   const color = useIconColor(item?.icon ?? '');
   const art = useBackdropArt(skin === 'glass' ? '' : item?.icon ?? '');
-  const [layers, setLayers] = useState<{ key: number; welcome: boolean; style: Record<string, string> }[]>([]);
+  const [layers, setLayers] = useState<{ key: number; welcome: boolean; still: boolean; style: Record<string, string> }[]>([]);
   const serial = useRef(0);
   const style: Record<string, string> = item ? { ...shellStyle(color), ...(art ? { backgroundImage: `url("${art}")` } : {}) } : {};
   // art: null while pending, '' when none. The art hides the shell gradient, so a late icon colour adds no layer.
@@ -153,13 +154,13 @@ export function Backdrop({ item, skin }: { item: LibraryItem | undefined; skin: 
     if (item && art === null) return;                 // wait for the blurred art instead of flashing the gradient
     const key = ++serial.current;
     // Older layers stay under the fading one until it is fully opaque; quick browsing keeps only the newest few.
-    setLayers(current => [...current.slice(-(BACKDROP_LAYERS - 1)), { key, welcome: !item, style }]);
+    setLayers(current => [...current.slice(-(BACKDROP_LAYERS - 1)), { key, welcome: !item, still, style }]);
     const timer = window.setTimeout(() => setLayers(current => current.filter(layer => layer.key >= key)), 600);
     return () => window.clearTimeout(timer);
   }, [signature]);
   return <div class="backdrop" aria-hidden="true">
     <div class="backdrop-layers">
-      {layers.map(layer => <div key={layer.key} class={`backdrop-art glass-sky ${layer.welcome ? 'welcome' : ''}`} style={layer.style} />)}
+      {layers.map(layer => <div key={layer.key} class={`backdrop-art glass-sky ${layer.welcome ? 'welcome' : ''} ${layer.still ? 'still' : ''}`} style={layer.style} />)}
     </div>
     <div class="backdrop-fade" /><div class="backdrop-grain" />
   </div>;

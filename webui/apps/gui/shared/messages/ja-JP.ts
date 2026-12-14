@@ -619,6 +619,8 @@ export const messages: Record<string, string> = {
   "setting.density.label": "ライブラリの表示密度",
   "setting.cartridge.label": "ライブラリのカートリッジ",
   "setting.settings_style.label": "画面のスタイル",
+  "setting.ui_motion.label": "画面のアニメーション効果",
+  "setting.ui_motion.hint": "オフにするとアニメーションや切り替え効果を再生せず、メモリと電力を節約します。システムの「視差効果を減らす」設定がオンのときもオフになります",
   "setting.running_icon.label": "実行中のゲームのアイコン",
   "setting.running_icon.hint": "ゲーム実行中に Dock／タスクバーに表示するアイコン。次回の起動から反映されます",
   "setting.minimize_on_launch.label": "ゲームの起動後に最小化",

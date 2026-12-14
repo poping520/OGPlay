@@ -619,6 +619,8 @@ export const messages: Record<string, string> = {
   "setting.density.label": "라이브러리 표시 밀도",
   "setting.cartridge.label": "라이브러리 카트리지",
   "setting.settings_style.label": "화면 스타일",
+  "setting.ui_motion.label": "화면 움직임 효과",
+  "setting.ui_motion.hint": "끄면 애니메이션과 전환 효과를 재생하지 않아 메모리와 전력을 아낍니다. 시스템의 동작 줄이기 설정이 켜져 있을 때도 꺼집니다",
   "setting.running_icon.label": "실행 중인 게임 아이콘",
   "setting.running_icon.hint": "게임 실행 중 Dock/작업 표시줄에 표시되는 아이콘이며 다음 실행부터 적용됩니다",
   "setting.minimize_on_launch.label": "게임 실행 후 최소화",

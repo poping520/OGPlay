@@ -1,6 +1,7 @@
 import { render, type ComponentType } from 'preact';
 import { initialLanguage, setLanguage } from './shared/i18n';
 import { recall } from './shared/prefs';
+import { initMotion } from './shared/motion';
 import { hostPlatform, layout, loadFeatures } from './shared/features';
 import { editable } from './kit';
 
@@ -9,6 +10,7 @@ import { editable } from './kit';
 export function boot(Root: ComponentType) {
   if (navigator.platform.startsWith('Win')) document.documentElement.dataset.platform = 'windows';
   setLanguage(initialLanguage(recall('ogplay.language'), navigator.language));
+  initMotion();
   // The launcher is an app, not a page: the WebView's own menu (Reload, Back, Inspect…) stays off except in text
   // fields and on selected text, where it carries Cut/Copy/Paste.
   window.addEventListener('contextmenu', event => {

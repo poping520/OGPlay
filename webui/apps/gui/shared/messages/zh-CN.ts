@@ -620,6 +620,8 @@ export const messages: Record<string, string> = {
   "setting.density.label": "游戏库密度",
   "setting.cartridge.label": "主界面卡带",
   "setting.settings_style.label": "界面风格",
+  "setting.ui_motion.label": "界面动态效果",
+  "setting.ui_motion.hint": "关闭后界面不再播放动画和过渡，更省内存和电量；系统开启了减弱动态效果时也会关闭",
   "setting.running_icon.label": "运行中游戏图标",
   "setting.running_icon.hint": "游戏运行时程序坞/任务栏显示的图标，下次启动生效",
   "setting.minimize_on_launch.label": "启动游戏后最小化",

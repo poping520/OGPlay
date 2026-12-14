@@ -619,6 +619,8 @@ export const messages: Record<string, string> = {
   "setting.density.label": "遊戲庫密度",
   "setting.cartridge.label": "主畫面卡帶",
   "setting.settings_style.label": "介面風格",
+  "setting.ui_motion.label": "介面動態效果",
+  "setting.ui_motion.hint": "關閉後介面不再播放動畫和轉場，更省記憶體和電量；系統開啟了減少動態效果時也會關閉",
   "setting.running_icon.label": "執行中的遊戲圖示",
   "setting.running_icon.hint": "遊戲執行時 Dock／工作列顯示的圖示，下次啟動生效",
   "setting.minimize_on_launch.label": "啟動遊戲後縮到最小",

@@ -266,4 +266,3 @@
 .phone-viewer .foot .hint { display: none; }
 .phone-viewer .foot-note { margin: 0; }
 
-@media (prefers-reduced-motion: reduce) { :root[data-layout="phone"] dialog[open] { animation: none; } .ph-card { transition: none; } }

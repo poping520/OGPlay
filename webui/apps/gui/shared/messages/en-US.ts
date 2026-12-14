@@ -619,6 +619,8 @@ export const messages: Record<string, string> = {
   "setting.density.label": "Library density",
   "setting.cartridge.label": "Library cartridges",
   "setting.settings_style.label": "Interface style",
+  "setting.ui_motion.label": "Interface motion effects",
+  "setting.ui_motion.hint": "When off, the launcher plays no animations or transitions, saving memory and power; the system’s reduce-motion setting also turns them off",
   "setting.running_icon.label": "Running game icon",
   "setting.running_icon.hint": "The Dock/taskbar icon while a game runs; applies from its next launch",
   "setting.minimize_on_launch.label": "Minimize after launching a game",

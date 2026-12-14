@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import logo from '../assets/logo.png';
 import { t } from '../shared/i18n';
+import { motionOff } from '../shared/motion';
 
 // Launch splash: icon and wordmark stay up at least SPLASH_MIN_MS and until the main screen is ready (library,
 // settings, and with 3D the hero's first frame and the first rail stills), never longer than SPLASH_MAX_MS.
@@ -17,7 +18,7 @@ export function Splash({ ready, onDone }: { ready: boolean; onDone: () => void }
   }, [ready, expired, leaving]);
   useEffect(() => {
     if (!leaving) return;
-    const timer = window.setTimeout(onDone, matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 450);
+    const timer = window.setTimeout(onDone, motionOff() ? 0 : 450);
     return () => window.clearTimeout(timer);
   }, [leaving]);
   return <div class={`splash glass-sky ${leaving ? 'leaving' : ''}`} role="status" aria-label={t('common.starting')}>

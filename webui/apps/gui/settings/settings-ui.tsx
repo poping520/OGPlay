@@ -4,6 +4,7 @@ import { createPortal } from 'preact/compat';
 import { changedKeys, choiceLabel, fieldMeta, globalOnlyInSharedGroup, stepValue, shownFields, shownGroups, type SettingField, type SettingValue } from './settings';
 import { shellStyle } from '../cartridge/cartridge';
 import { t } from '../shared/i18n';
+import { scrollBehavior } from '../shared/motion';
 import { Back, Brand, type Skin } from '../kit';
 import { Glyph } from '../../../packages/ui-kit/glyph';
 import { Key } from '../../../packages/ui-kit/key';
@@ -431,7 +432,7 @@ function ConsoleFrame(props: FrameProps) {
         event.preventDefault();
         const next = (focus + (event.key === 'ArrowDown' ? 1 : visible.length - 1)) % visible.length;
         setFocus(next);
-        requestAnimationFrame(() => main.current?.querySelectorAll('[data-row]')[next]?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
+        requestAnimationFrame(() => main.current?.querySelectorAll('[data-row]')[next]?.scrollIntoView({ block: 'nearest', behavior: scrollBehavior() }));
       } else if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && field) {
         event.preventDefault();
         const model = props.model(field);

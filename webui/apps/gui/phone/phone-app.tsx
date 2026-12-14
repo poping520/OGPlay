@@ -39,8 +39,8 @@ const filters = allFilters.filter(([value]) => value !== 'launchable');
 
 export function PhoneApp() {
   const [splash, setSplash] = useState(true);
-  const launcher = useLauncher({ splash });
-  const { library, items, loading, refresh, act, busy, query, setQuery, filter, setFilter, sort, setSort, view, setView, applySettings, skin, cartMode, cart3d, viewer,
+  const launcher = useLauncher();
+  const { library, items, loading, refresh, act, busy, query, setQuery, filter, setFilter, sort, setSort, view, setView, applySettings, skin, cartMode, cart3d, viewer, canView, withViewer,
     errors, importing, pendingFile, startImport, dataHint, removing, clearing, setClearing, clearData } = launcher;
   const [stack, setStack] = useState<Page[]>([{ kind: 'home' }]);
   const [sheet, setSheet] = useState<SheetState>(null);
@@ -80,7 +80,7 @@ export function PhoneApp() {
   const closeSearch = () => { setQuery(''); setSearchOpen(false); search.current?.blur(); };
   const openSearch = () => { setSearchOpen(true); requestAnimationFrame(() => search.current?.focus()); };
   const openGameSettings = (game: LibraryItem) => { if (!busy && !importing) push({ kind: 'game-settings', id: game.installation_id }); };
-  const openViewer = (game: LibraryItem) => { if (viewer) push({ kind: 'viewer', id: game.installation_id }); };
+  const openViewer = (game: LibraryItem) => withViewer(() => push({ kind: 'viewer', id: game.installation_id }));
   // Android runs one game at a time, in its own task: a running game is gone back to (it keeps its place), and
   // starting another first asks whether to go back to the running one or close it.
   const running = library.items.find(entry => entry.running);
@@ -154,7 +154,7 @@ export function PhoneApp() {
     {sheet?.kind === 'sort' && <Sheet title={t('library.sort.label')} onClose={() => setSheet(null)}>{sorts.map(([key, label]) =>
       <SheetItem key={key} label={t(label)} checked={key === sort} onClick={() => { setSort(key); setSheet(null); }} />)}</Sheet>}
     {sheet?.kind === 'actions' && find(sheet.id) && <GameSheet launcher={launcher} game={find(sheet.id)!} close={() => setSheet(null)}
-      start={launch} settings={openGameSettings} view={viewer ? openViewer : undefined} info={game => setInfo(game.installation_id)}
+      start={launch} settings={openGameSettings} view={canView ? openViewer : undefined} info={game => setInfo(game.installation_id)}
       stop={game => setSheet({ kind: 'stop', id: game.installation_id })} />}
     {sheet?.kind === 'stop' && find(sheet.id) && <Sheet title={t('library.running.closeTitle', { name: find(sheet.id)!.display_name })} onClose={() => setSheet(null)}>
       <SheetItem label={t('library.running.close')} note={t('library.running.unsavedLost')} danger disabled={busy}
@@ -180,9 +180,9 @@ export function PhoneApp() {
 
   const game = page.kind === 'game' ? find(page.id) : undefined;
   return <div class={`console phone skin-${skin}`}>
-    <Backdrop item={game} skin={skin} />
+    <Backdrop item={game} skin={skin} still={splash} />
     {game ? <GamePage key={game.installation_id} launcher={launcher} game={game} icons={view === 'icons'} back={pop} more={() => setSheet({ kind: 'actions', id: game.installation_id })}
-      start={launch} settings={openGameSettings} view={viewer ? openViewer : undefined} /> :
+      start={launch} settings={openGameSettings} view={canView ? openViewer : undefined} /> :
     <div class="ph-page ph-home">
       <header class="ph-bar">
         <Brand />

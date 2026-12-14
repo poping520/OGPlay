@@ -619,6 +619,8 @@ export const messages: Record<string, string> = {
   "setting.density.label": "Плотность библиотеки",
   "setting.cartridge.label": "Картриджи в библиотеке",
   "setting.settings_style.label": "Стиль интерфейса",
+  "setting.ui_motion.label": "Анимация интерфейса",
+  "setting.ui_motion.hint": "Если выключено, лаунчер не воспроизводит анимации и переходы, экономя память и энергию; системная настройка уменьшения движения тоже их отключает",
   "setting.running_icon.label": "Значок запущенной игры",
   "setting.running_icon.hint": "Значок в Dock/на панели задач во время игры; применится при следующем запуске",
   "setting.minimize_on_launch.label": "Сворачивать после запуска игры",

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { rpc, type Library, type LibraryItem } from '../shared/rpc';
 import { gameName, resolvedLanguage, setLanguage, t, uiText, useLanguage, type UiText } from '../shared/i18n';
 import { recall, remember } from '../shared/prefs';
+import { setMotion } from '../shared/motion';
 import { has } from '../shared/features';
 import { playLicenseCompatUpdate, shouldSuggestPlayLicenseCompat, validatePackageSelection, visibleItems, type Filter, type Sort } from './library';
 import type { GameSettings } from '../settings/game-settings';
@@ -22,10 +23,7 @@ const VIEW_KEY = __OGPLAY_PHONE__ ? 'ogplay.phone.view' : 'ogplay.console.view';
 const DEFAULT_VIEW: LibraryView = 'icons';
 export interface DashboardInfo { installation_id: string; process_id: number; port: number | null; status: string; detail_id: string; key_editor_status: string; key_editor_detail_id: string }
 
-// `splash`: the layout's launch splash is up. The icon view shows no 3D on its first screen, so while a library of games
-// opens there the 3D bundle waits for the splash to leave (building the scene takes long main-thread steps); the
-// cartridge view loads it at once and its splash waits for it.
-export function useLauncher({ splash = false }: { splash?: boolean } = {}) {
+export function useLauncher() {
   const lang = useLanguage();
   const [hostLibrary, setLibrary] = useState<Library>({ items: [], library_root: '' });
   // Names follow the launcher language everywhere below: tiles, cartridges, dialogs, sorting.
@@ -58,14 +56,30 @@ export function useLauncher({ splash = false }: { splash?: boolean } = {}) {
     setErrors(queue => [...queue, { title, text: reason instanceof Error ? reason.message : String(reason) }]);
   const applySettings = (value: Settings) => {
     settingsRef.current = value; setSettings(value); applyLanguage(value); remember('ogplay.skin', value.values.settings_style);
+    setMotion(value.values.ui_motion !== false);
   };
   const skin = settings ? skinOf(settings.values.settings_style) : rememberedSkin;
   // Pending until settings load, so a CSS preference never starts loading the 3D bundle; unreadable settings use the default.
   const cartMode: CartMode = settings ? (settings.values.cartridge === 'css' ? 'css' : '3d') : settingsFailed ? '3d' : 'pending';
-  const hold3d = splash && view === 'icons' && (loading || hostLibrary.items.length > 0);
-  const cart3d = useCart3D(hold3d && cartMode === '3d' ? 'pending' : cartMode, report);
-  // The cartridge viewer needs the 3D bundle; with the CSS cartridge its entries stay disabled and say why.
+  // The icon view never shows 3D, so the 3D bundle (tens of MB of scene, GL context and decoded model, built in long
+  // main-thread steps) loads only once the cartridge view or the cartridge viewer is asked for, then stays.
+  const [want3d, setWant3d] = useState(view === 'carts');
+  useEffect(() => { if (view === 'carts') setWant3d(true); }, [view]);
+  const cart3d = useCart3D(cartMode === '3d' && !want3d ? 'pending' : cartMode, report);
+  // The cartridge viewer needs the 3D bundle; with the CSS cartridge or a failed bundle its entries stay disabled and
+  // say why. `withViewer` opens it at once when the bundle is there, otherwise loads it and opens it once ready.
   const viewer = cart3d && cart3d !== 'waiting' ? cart3d : null;
+  const canView = cart3d !== null;
+  const pendingView = useRef<(() => void) | null>(null);
+  const withViewer = (open: () => void) => {
+    if (viewer) open();
+    else if (canView) { pendingView.current = open; setWant3d(true); }
+  };
+  useEffect(() => {
+    const open = pendingView.current;
+    if (viewer || !canView) pendingView.current = null;
+    if (viewer) open?.();
+  }, [viewer, canView]);
   async function refresh() {
     const request = ++generation.current;
     try {
@@ -116,7 +130,12 @@ export function useLauncher({ splash = false }: { splash?: boolean } = {}) {
     const poll = async () => {
       if (polling || disposed) return;
       polling = true;
-      try { const result = await rpc<{ items: DashboardInfo[] }>('dashboard.list'); if (!disposed) setDashboards(result.items); }
+      try {
+        const result = await rpc<{ items: DashboardInfo[] }>('dashboard.list');
+        // An unchanged list keeps its array, so the once-a-second poll does not re-render the whole console.
+        const next = JSON.stringify(result.items);
+        if (!disposed) setDashboards(current => JSON.stringify(current) === next ? current : result.items);
+      }
       catch { /* Host errors are reported by explicit actions; retry on the next poll. */ }
       finally { polling = false; }
     };
@@ -184,7 +203,7 @@ export function useLauncher({ splash = false }: { splash?: boolean } = {}) {
   return {
     library, items, loading, refresh, act, busy,
     query, setQuery, filter, setFilter, sort, setSort, resetFilters, view, setView,
-    settings, applySettings, skin, cartMode, cart3d, viewer,
+    settings, applySettings, skin, cartMode, cart3d, viewer, canView, withViewer,
     dashboards, errors, report, dismissError: () => setErrors(queue => queue.slice(1)),
     importing, pendingFile, startImport, intake, closeImport, imported,
     licenseHint, closeLicenseHint: () => setLicenseHint(null), applyLicenseHint,

@@ -619,6 +619,8 @@ export const messages: Record<string, string> = {
   "setting.density.label": "Densidade da biblioteca",
   "setting.cartridge.label": "Cartuchos da biblioteca",
   "setting.settings_style.label": "Estilo da interface",
+  "setting.ui_motion.label": "Efeitos de movimento da interface",
+  "setting.ui_motion.hint": "Quando desativado, o launcher não reproduz animações nem transições, economizando memória e energia; a opção do sistema de reduzir movimento também os desativa",
   "setting.running_icon.label": "Ícone do jogo em execução",
   "setting.running_icon.hint": "O ícone do Dock/barra de tarefas enquanto um jogo roda; vale a partir do próximo início",
   "setting.minimize_on_launch.label": "Minimizar ao iniciar um jogo",

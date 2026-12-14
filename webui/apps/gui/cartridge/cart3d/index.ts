@@ -14,7 +14,7 @@ async function createCart3D(): Promise<Cart3D> {
   pivot.add(kit.model);
   scene.add(pivot, ...kit.stageLights());
   const useEnv = (env: THREE.Texture) => { scene.environment = env; scene.environmentIntensity = 0.5; };
-  const still = matchMedia('(prefers-reduced-motion: reduce)');
+  const still = { get matches() { return document.documentElement.dataset.motion === 'off'; } };   // shared/motion.ts
 
   // ---------------------------------------------------------------- hero
   const { renderer: hero, env: heroEnv } = await kit.makeRenderer();

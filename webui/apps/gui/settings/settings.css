@@ -250,7 +250,6 @@ details.credit details.credit { background: rgba(255,255,255,.04); }
   .row { grid-template-columns: auto minmax(0, 1fr) minmax(250px, max-content); } .sel, .step, .range { width: 196px; }
 }
 @media (max-width: 1100px) { .cfg-top .save-state { display: none; } .cfg-foot .hk:nth-child(n+6) kbd { display: none; } }
-@media (prefers-reduced-motion: reduce) { .rows > *, .save-state.on i, .toast, .cfg dialog[open] { animation: none; } .cfg .switch::after { transition: none; } }
 
 /* About · Star on GitHub: a warm card whose star breathes and sparkles; pressing spins the star. */
 .star-card { position: relative; overflow: hidden; display: flex; align-items: center; gap: 18px; width: 100%; padding: 18px 20px;
@@ -283,7 +282,6 @@ details.credit details.credit { background: rgba(255,255,255,.04); }
 .cfg-phone .star-card { flex-wrap: wrap; gap: 12px 14px; padding: 16px; }
 .cfg-phone .star-copy { flex-basis: calc(100% - 66px); }
 .cfg-phone .star-cta { width: 100%; justify-content: center; }
-@media (prefers-reduced-motion: reduce) { .star-card, .star-glyph, .star-glyph.spun, .star-spark { animation: none; transition: none; } }
 
 /* ================================================================== skin-glass · 玻璃紫 */
 /* tokens, sky, keys, pills, segments and dialog surface come from the ui-kit skin-glass section */

@@ -16,11 +16,35 @@
 传感器实时页为独立 MotionActivity，供 AVD/真机交互检查 Java/NDK 同源运动输入和方向换轴；
 约 2 Hz 的 OGMotion JSON 日志是观测通道，不新增探针 ID 或修改报告/基线。页面暂停或手动停用时释放 Java/NDK 订阅。
 
-3D 性能测试页为独立横屏 BenchActivity，同样不属于探针 ID、报告与基线。场景代码在单独的 `libogbench.so`，
-探针库不依赖 GLES。负载分布在各层：Java GLSurfaceView 循环与飞船避让、JNI、native 模拟（陨石矩阵、
-CPU 变形网格、粒子、动态纹理）、大量 GL 调用与每帧缓冲上传。动画按帧序号推进，每帧工作量恒定；
-前 3 秒预热不计入平均。HUD 由 GL 绘制，不叠加 View 图层；每秒一条 OGBench JSON 日志。
-负载规模集中在 `bench.c` 顶部常量与 BenchActivity 的 SHIPS，改动会使前后 FPS 不可比。
+### 3D 性能测试
+
+独立横屏 `BenchActivity` 不占用探针 ID，不写入兼容性报告与基线。场景代码在单独的 `libogbench.so`
+（C++17、静态 libc++），探针库不依赖 GLES。Probe 通过 `samples/probe/third_party/lua` 子模块固定
+LuaDist 的 Lua 5.1.5。仅 `libogbench.so` 编入 Lua 虚拟机与标准库，CMake 将原版 `luaconf.h.orig`
+复制到构建目录作为 `luaconf.h`。负载分层如下。
+
+- Lua 驱动镜头、交通、人群、招牌与事件。`assets/bench/scripts/director.lua` 按帧序号控制 8 个镜头，
+  在切镜前后插值各镜头的 `look`，通过 `bench.post` 传入光照、雾和后处理参数。
+- native 游戏线程与 2 个 job worker 负责交通、人群、碎片刚体、粒子模拟、骨骼采样混合与蒙皮、剔除排序和渲染包。
+- GL 线程执行阴影、平面反射、主场景、透明、bloom、景深与合成，使用 ETC1 贴图和每帧缓冲上传。
+  城市灯带和招牌复用静态材质合批。场景以四分之一强度存储 HDR 颜色，合成时恢复线性强度，
+  再做 ACES 近似色调映射、sRGB 编码与 LUT 调色。
+- Java 负责 GLSurfaceView 循环、SpriteBatch HUD、无人机群集与 JNI。OpenSL ES 线程合成音频。
+
+正常播放时，GL 线程每帧请求游戏线程模拟并等待同帧渲染包，拿到后才提交绘制，各层耗时计入同一帧。
+模拟和镜头按帧序号推进，1800 帧一轮，轮首重置世界与脚本。第 1 轮预热，分数取随后各完整轮 FPS 的算术平均。
+每秒和每轮分别输出 `OGBench` JSON（`ogplay.bench/2`，`kind` 为 `second` 或 `pass`）。
+负载常量集中在 `bench/config.h`。已发布的负载变化时同步递增 `kWorkloadVersion` 和 Java 的
+`BenchNative.WORKLOAD_VERSION`，只比较相同 `workload` 的结果。guest 内分阶段耗时取 CLOCK_MONOTONIC，
+在 OGPlay 上随虚拟时钟成段推进，仅作参考。
+
+`BenchActivity` 的 Intent extra `hud` 支持 `compact`（默认）、`full` 和 `off`。指定整数 `frame`（0–1799）
+进入定格预览，逐帧推进模拟与相机历史，只绘制目标帧，不参与跑分。首页可从外部存储的
+`OGPlayProbe/bench.json` 读取预览参数，可选的 `next` 数组按点击依次推进到严格递增的后续帧。
+预览通过 `OGBenchShot` 报告目标帧与镜头编号。
+
+`assets/bench/` 由 Blender 脚本经 `tools/bench_assets.py` 生成并写 manifest，APK 构建按 manifest 校验。
+API 19 Bionic 未导出而静态 libc++ 与 Lua 引用的符号由 `bench/api19.cpp` 在库内补齐。
 
 ## 不变量
 

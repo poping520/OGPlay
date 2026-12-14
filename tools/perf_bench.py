@@ -4,7 +4,8 @@
 desktop: starts `ogplay-cli run-apk ... --mcp`, waits for a ready log line,
          optionally clicks through to the measured screen, discards a warm-up,
          then samples the Dashboard `session` and `perf` sections once per
-         second. Rates are counter deltas over host monotonic time.
+         second. Rates are counter deltas over host monotonic time. Probe 3D
+         benchmark pass summaries in the session log are kept as well.
 android: measures an OGPlay game already running on the attached device from
          SurfaceFlinger present timestamps of the GameActivity layer.
 
@@ -72,6 +73,19 @@ def summarize_desktop(samples: list[dict]) -> dict:
         },
         "perf_delta": perf,
     }
+
+
+def bench_passes(log: str) -> list[dict]:
+    """Probe 3D benchmark pass summaries (`OGBench` lines of kind "pass") found in a session log."""
+    passes = []
+    for line in log.splitlines():
+        start = line.find("OGBench: {")
+        if start >= 0 and '"kind":"pass"' in line:
+            try:
+                passes.append(json.loads(line[start + len("OGBench: "):]))
+            except json.JSONDecodeError:
+                continue
+    return passes
 
 
 def desktop(args: argparse.Namespace) -> dict:
@@ -142,8 +156,14 @@ def desktop(args: argparse.Namespace) -> dict:
         log.close()
     if len(samples) < 2:
         raise RuntimeError(f"only {len(samples)} usable Dashboard samples ({skipped} unavailable)")
-    return {"mode": "desktop", "command": command, "exit_code": process.returncode,
-            "summary": summarize_desktop(samples), "unavailable_samples": skipped, "samples": samples}
+    summary = summarize_desktop(samples)
+    passes = bench_passes(log_path.read_text(encoding="utf-8", errors="replace"))
+    if passes:
+        scored = [p["fps"] for p in passes if not p.get("warmup")]
+        summary["bench"] = {"workload": passes[-1].get("workload"), "passes": len(passes),
+                            "score_fps": statistics.mean(scored) if scored else None}
+    return {"mode": "desktop", "command": command, "exit_code": process.returncode, "summary": summary,
+            "bench_passes": passes, "unavailable_samples": skipped, "samples": samples}
 
 
 def android(args: argparse.Namespace) -> dict:

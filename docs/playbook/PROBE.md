@@ -4,9 +4,11 @@
 
 ## 构建与运行
 
-在仓库根目录使用 Python 3.11+ 和 JDK 17。Android SDK 需含 `platforms/android-19/android.jar`、Build Tools、SDK CMake 和 NDK。通过参数或环境变量定位 SDK 和 NDK。
+在仓库根目录使用 Python 3.11+ 和 JDK 17。Android SDK 需含 `platforms/android-19/android.jar`、Build Tools、SDK CMake 和 NDK。通过参数或环境变量定位 SDK 和 NDK。首次构建需用 Blender 5.2 和 SDK 的 `etc1tool` 生成本地 3D 资源，资源未变时可跳过该步。
 
 ```sh
+git submodule update --init -- samples/probe/third_party/lua
+python3 samples/probe/tools/bench_assets.py
 cmake --build build/release --target ogplay-cli
 python3 tools/conformance/probe_tests.py build
 python3 tools/conformance/probe_tests.py run --config a --filter crypto. --out .local/probe/a-threaded

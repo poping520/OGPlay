@@ -143,6 +143,17 @@ final class ProbeSession {
             previousResult = pending == null && results.size() > 0;
             busy = false;
             publish(null, previousResult);
+            // run-apk launches the manifest entry point and mounts its inputs under /sdcard.
+            File bench = new File(directory, "bench.json");
+            if (bench.isFile()) {
+                final android.content.Intent intent = BenchActivity.previewIntent(activity, ProbeFiles.json(bench));
+                main.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        activity.startActivity(intent);
+                    }
+                });
+            }
             return;
         }
         if (!opening && "resume".equals(selection)) {

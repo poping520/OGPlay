@@ -70,6 +70,20 @@ def clear_type_spec_res1(data: bytes) -> bytes:
 
 
 RESOURCE_PACKS = {"aapt2.apk": True, "control.apk": False}
+BENCH_ASSETS = ROOT / "assets/bench"
+
+
+def bench_assets() -> dict[str, Path]:
+    """Local Probe 3D assets, checked against the manifest written by tools/bench_assets.py."""
+    manifest = json.loads((BENCH_ASSETS / "manifest.json").read_text(encoding="utf-8"))
+    files = {}
+    for name, entry in manifest["files"].items():
+        path = BENCH_ASSETS / name
+        data = path.read_bytes()
+        if len(data) != entry["size"] or hashlib.sha256(data).hexdigest() != entry["sha256"]:
+            raise RuntimeError(f"bench asset {name} does not match manifest.json; run tools/bench_assets.py")
+        files[f"assets/bench/{name}"] = path
+    return files
 
 
 def build_resource_packs(aapt: Path, platform: Path, work: Path) -> Path:
@@ -193,6 +207,7 @@ def build(sdk: Path, ndk: Path, tools_version: str | None) -> Path:
         class_jar)
     members = {"classes.dex": dex / "classes.dex", f"lib/{ABI}/{library.name}": library,
                f"lib/{ABI}/{bench.name}": bench}
+    bench = bench_assets()
     packed = work / "packed.apk"
     with zipfile.ZipFile(unsigned) as linked, zipfile.ZipFile(packed, "w") as apk:
         for entry in linked.infolist():
@@ -206,6 +221,8 @@ def build(sdk: Path, ndk: Path, tools_version: str | None) -> Path:
         for name in RESOURCE_PACKS:
             apk.writestr(zipfile.ZipInfo(f"assets/restable/{name}"), (resource_packs / name).read_bytes(),
                          compress_type=zipfile.ZIP_STORED)
+        for name, path in bench.items():
+            apk.writestr(zipfile.ZipInfo(name), path.read_bytes(), compress_type=zipfile.ZIP_STORED)
     aligned = work / "aligned.apk"
     run(zipalign, "-f", "-p", "4", packed, aligned)
 
@@ -227,7 +244,7 @@ def build(sdk: Path, ndk: Path, tools_version: str | None) -> Path:
             raise RuntimeError(f"missing APK declaration: {marker}")
     with zipfile.ZipFile(signed) as zip_file:
         verify_resource_packs(zip_file)
-        required = set(members) | {f"assets/fixtures/{path.name}" for path in fixtures.iterdir()}
+        required = set(members) | set(bench) | {f"assets/fixtures/{path.name}" for path in fixtures.iterdir()}
         if zip_file.testzip() or not required <= set(zip_file.namelist()):
             raise RuntimeError("invalid APK contents")
         for name, (method, data) in assets.FIXTURES.items():

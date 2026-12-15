@@ -1,5 +1,6 @@
 #include "ogplay/runtime/common/guest_address_layout.h"
 #include "log_module.h"
+#include "log_format.h"
 #include "ogplay/runtime/boundary/boundary_symbol.h"
 
 #include <algorithm>
@@ -32,8 +33,7 @@ namespace ogplay::runtime {
 namespace {
 
 constexpr std::size_t kMaximumLogBytes = 4096U;
-constexpr std::size_t kMaximumLogArgumentWords = 1024U;
-constexpr std::size_t kMaximumBinaryLogBytes = 64U * 1024U;
+constexpr std::size_t kPayloadBytes = 4076U;
 constexpr std::uint32_t kFirstFormatHandle = guest_layout::kLogFormatHandleBegin;
 constexpr std::uint32_t kHandleStride = 4U;
 constexpr auto kEventTagPoolBegin = kBoundaryEventTags.Start().Value();
@@ -96,19 +96,36 @@ std::string ReadCString(memory::AddressSpace& memory,
     return result;
 }
 
-std::vector<std::byte> ReadBytes(memory::AddressSpace& memory,
-                                 const GuestPtr<const void> value,
-                                 const std::size_t size,
-                                 const std::uint64_t thread_id) {
-    if (size > kMaximumBinaryLogBytes) {
-        throw std::length_error("guest liblog binary payload exceeds limit");
+std::string ReadPrefix(memory::AddressSpace& memory, GuestCString value, std::size_t limit, std::uint64_t thread) {
+    if (value.IsNull() || !limit) return {};
+    const auto length = memory.BoundedCStringLength(value.Address(), limit, thread);
+    std::string text(length, '\0');
+    if (length) memory.Read(value.Address(), std::as_writable_bytes(std::span{text}), thread);
+    return text;
+}
+
+void TrimPartialUtf8(std::string& text) {
+    if (base::ValidateUtf8(text).error != base::Utf8Error::truncated) return;
+    auto start = text.size() - 1U;
+    while (start && (static_cast<unsigned char>(text[start]) & 0xc0U) == 0x80U)
+        --start;
+    const auto lead = static_cast<unsigned char>(text[start]);
+    // An incomplete sequence must still be a possible prefix of a valid scalar.
+    if (text.size() - start > 1U) {
+        const auto second = static_cast<unsigned char>(text[start + 1U]);
+        if ((lead == 0xe0U && second < 0xa0U) || (lead == 0xedU && second >= 0xa0U) ||
+            (lead == 0xf0U && second < 0x90U) || (lead == 0xf4U && second >= 0x90U))
+            return;
     }
-    if (size != 0U && value.IsNull()) {
-        throw std::invalid_argument("guest liblog binary payload is null");
-    }
-    std::vector<std::byte> result(size);
-    if (!result.empty()) memory.Read(value.Address(), result, thread_id);
-    return result;
+    if (base::ValidateUtf8(std::string_view(text).substr(start)).error == base::Utf8Error::truncated &&
+        base::IsValidUtf8(std::string_view(text).substr(0, start)))
+        text.resize(start);
+}
+
+// Android log strings are bytes. Encode non-UTF-8 data before JSON output.
+std::string DisplayText(const std::string& value) {
+    if (base::IsValidUtf8(value)) return value;
+    return "<hex:" + base::EncodeHex(std::as_bytes(std::span{value.data(), value.size()})) + ">";
 }
 
 std::string HexPayload(const std::span<const std::byte> bytes) {
@@ -192,226 +209,6 @@ std::string ParseBinaryEvent(const std::span<const std::byte> bytes,
     }
 }
 
-std::size_t AlignWideArgument(std::size_t word) {
-    return (word + 1U) & ~std::size_t{1};
-}
-
-class WordReader final {
-public:
-    WordReader(memory::AddressSpace& memory, const A32CallFrame& call, std::span<const std::uint32_t> arguments,
-               const std::size_t first)
-        : memory_(memory), arguments_(arguments), cursor_(first), thread_id_(call.ThreadId()) {}
-
-    WordReader(memory::AddressSpace& memory, const A32CallFrame& call, const memory::GuestAddress list)
-        : memory_(memory), list_(list), thread_id_(call.ThreadId()) {}
-
-    std::uint32_t Next() {
-        if (list_.has_value()) {
-            const auto result = memory_.Read32(list_->Add(list_cursor_ * 4U), thread_id_);
-            ++list_cursor_;
-            return result;
-        }
-        if (cursor_ >= arguments_.size()) {
-            throw std::length_error("guest liblog format consumes too many A32 arguments");
-        }
-        return arguments_[cursor_++];
-    }
-
-    std::uint64_t Next64() {
-        if (list_.has_value()) {
-            if ((((list_->Value() / 4U) + list_cursor_) & 1U) != 0U) {
-                ++list_cursor_;
-            }
-        } else {
-            cursor_ = AlignWideArgument(cursor_);
-        }
-        const auto low = Next();
-        const auto high = Next();
-        return static_cast<std::uint64_t>(low) |
-               (static_cast<std::uint64_t>(high) << 32U);
-    }
-
-private:
-    memory::AddressSpace& memory_;
-    std::span<const std::uint32_t> arguments_;
-    std::optional<memory::GuestAddress> list_;
-    std::size_t cursor_{};
-    std::size_t list_cursor_{};
-    std::uint64_t thread_id_{};
-};
-
-struct FormatConversion {
-    char type{};
-    std::size_t stars{};
-    std::size_t value_words{};
-    bool escaped_percent{};
-};
-
-FormatConversion ParseConversion(std::string_view format, std::size_t& cursor) {
-    FormatConversion conversion;
-    if (++cursor >= format.size()) return conversion;
-    if (format[cursor] == '%') {
-        conversion.escaped_percent = true;
-        return conversion;
-    }
-    while (cursor < format.size() && std::string_view{"-+ #0"}.find(format[cursor]) != std::string_view::npos) {
-        ++cursor;
-    }
-    const auto parse_size = [&] {
-        if (cursor < format.size() && format[cursor] == '*') {
-            ++conversion.stars;
-            ++cursor;
-        } else {
-            while (cursor < format.size() && std::isdigit(static_cast<unsigned char>(format[cursor])))
-                ++cursor;
-        }
-    };
-    parse_size();
-    if (cursor < format.size() && format[cursor] == '.') {
-        ++cursor;
-        parse_size();
-    }
-    bool wide = false;
-    if (cursor < format.size() && (format[cursor] == 'l' || format[cursor] == 'j')) {
-        wide = format[cursor] == 'j' || (cursor + 1U < format.size() && format[cursor + 1U] == 'l');
-        cursor += wide && format[cursor] == 'l' ? 2U : 1U;
-    } else if (cursor < format.size() && std::string_view{"hztL"}.find(format[cursor]) != std::string_view::npos) {
-        wide = format[cursor] == 'L';
-        ++cursor;
-        if (cursor < format.size() && format[cursor - 1U] == 'h' && format[cursor] == 'h') ++cursor;
-    }
-    if (cursor >= format.size()) return conversion;
-    conversion.type = format[cursor];
-    switch (conversion.type) {
-    case 's':
-    case 'c':
-    case 'p':
-    case 'n': conversion.value_words = 1U; break;
-    case 'd':
-    case 'i':
-    case 'u':
-    case 'x':
-    case 'X':
-    case 'o': conversion.value_words = wide ? 2U : 1U; break;
-    case 'f':
-    case 'F':
-    case 'e':
-    case 'E':
-    case 'g':
-    case 'G': conversion.value_words = 2U; break;
-    default: break;
-    }
-    return conversion;
-}
-
-std::size_t CountArgumentWords(std::string_view format, std::size_t words) {
-    for (auto cursor = format.find('%'); cursor != std::string_view::npos; cursor = format.find('%', cursor + 1U)) {
-        const auto conversion = ParseConversion(format, cursor);
-        words += conversion.stars;
-        if (conversion.value_words == 2U) words = AlignWideArgument(words);
-        words += conversion.value_words;
-        if (words > kMaximumLogArgumentWords)
-            throw std::length_error("guest liblog format exceeds the 1024-word A32 argument limit");
-    }
-    return words;
-}
-
-std::string FormatGuest(memory::AddressSpace& memory, const A32CallFrame& call, const std::string_view format,
-                        WordReader& words) {
-    std::string output;
-    output.reserve(std::min<std::size_t>(format.size() + 64U, kMaximumLogBytes));
-    for (std::size_t cursor = 0; cursor < format.size() && output.size() < kMaximumLogBytes; ++cursor) {
-        if (format[cursor] != '%') {
-            output.push_back(format[cursor]);
-            continue;
-        }
-        const auto conversion = ParseConversion(format, cursor);
-        for (std::size_t star = 0; star < conversion.stars; ++star)
-            static_cast<void>(words.Next());
-        if (conversion.escaped_percent) {
-            output.push_back('%');
-            continue;
-        }
-        if (conversion.type == '\0') break;
-        std::uint64_t argument = 0;
-        if (conversion.value_words == 2U) argument = words.Next64();
-        if (conversion.value_words == 1U) argument = words.Next();
-        std::ostringstream value;
-        switch (conversion.type) {
-        case 's':
-            output += ReadCString(memory, GuestCString{memory::GuestAddress{static_cast<std::uint32_t>(argument)}},
-                                  call.ThreadId());
-            continue;
-        case 'c': value << static_cast<char>(argument); break;
-        case 'd':
-        case 'i':
-            if (conversion.value_words == 2U)
-                value << static_cast<std::int64_t>(argument);
-            else
-                value << std::bit_cast<std::int32_t>(static_cast<std::uint32_t>(argument));
-            break;
-        case 'u': value << argument; break;
-        case 'x':
-        case 'X':
-        case 'o':
-            if (conversion.type == 'o')
-                value << std::oct;
-            else
-                value << std::hex << (conversion.type == 'X' ? std::uppercase : std::nouppercase);
-            value << argument;
-            break;
-        case 'p': value << "0x" << std::hex << argument; break;
-        case 'f':
-        case 'F':
-        case 'e':
-        case 'E':
-        case 'g':
-        case 'G':
-            if (conversion.type == 'e' || conversion.type == 'E') value << std::scientific;
-            value << std::bit_cast<double>(argument);
-            break;
-        case 'n': {
-            const auto address = memory::GuestAddress{static_cast<std::uint32_t>(argument)};
-            if (!address.IsNull()) memory.Write32(address, static_cast<std::uint32_t>(output.size()), call.ThreadId());
-            continue;
-        }
-        default:
-            output.push_back('%');
-            output.push_back(conversion.type);
-            continue;
-        }
-        output += value.str();
-    }
-    if (output.size() > kMaximumLogBytes) output.resize(kMaximumLogBytes);
-    return output;
-}
-
-std::string FormatGuestVariadic(memory::AddressSpace& memory, const A32CallFrame& call, std::string_view format,
-                                std::size_t first) {
-    const auto stack_pointer = call.StackPointer();
-    const auto frame_words = call.Arguments();
-    const auto required = stack_pointer ? CountArgumentWords(format, first) : frame_words.size();
-    if (required <= frame_words.size()) {
-        WordReader words(memory, call, frame_words, first);
-        return FormatGuest(memory, call, format, words);
-    }
-
-    // The registered frame already holds the register prefix. Read the needed stack span at once.
-    const auto registers = call.RegisterArguments();
-    const auto stack_words = required - registers.size();
-    constexpr auto word_bytes = sizeof(std::uint32_t);
-    std::vector<std::byte> stack_bytes(stack_words * word_bytes);
-    const auto stack = std::span(stack_bytes);
-    memory.Read(*stack_pointer, stack, call.ThreadId());
-    std::vector<std::uint32_t> arguments(required);
-    std::ranges::copy(registers, arguments.begin());
-    for (std::size_t word = 0; word < stack_words; ++word) {
-        arguments[registers.size() + word] = base::ReadLittleEndian<std::uint32_t>(stack, word * word_bytes);
-    }
-    WordReader words(memory, call, arguments, first);
-    return FormatGuest(memory, call, format, words);
-}
-
 struct GuestLogEntry final {
     std::int32_t seconds{};
     std::int32_t nanoseconds{};
@@ -473,13 +270,8 @@ public:
         const auto bytes = std::min<std::size_t>(message.size() + tag.size() + 3U,
                                                  std::numeric_limits<std::int32_t>::max());
         if (context_.logger != nullptr) {
-            // Android log strings are bytes. Encode non-UTF-8 data before JSON output.
-            const auto log_text = [](const std::string& value) {
-                if (base::IsValidUtf8(value)) return value;
-                return "<hex:" + base::EncodeHex(std::as_bytes(std::span{value.data(), value.size()})) + ">";
-            };
-            tag = log_text(tag);
-            message = log_text(message);
+            tag = DisplayText(tag);
+            message = DisplayText(message);
             const auto rendered = "[guest] " + tag + ": " + message;
             context_.logger->Write(ProjectLevel(priority), "guest.liblog",
                 rendered,
@@ -489,6 +281,48 @@ public:
                  {"guest_log_buffer", static_cast<std::int64_t>(buffer)}});
         }
         return static_cast<std::uint32_t>(bytes);
+    }
+
+    std::uint32_t WriteText(const A32CallFrame& call, std::int32_t buffer, std::int32_t priority, GuestCString tag_ptr,
+                            GuestCString body, FormattedLog message = {}) {
+        const auto thread = call.ThreadId();
+        auto tag = ReadPrefix(context_.address_space, tag_ptr, kPayloadBytes - 1U, thread);
+        const auto room = kPayloadBytes - std::min(kPayloadBytes, tag.size() + 3U);
+        if (!body.IsNull() && tag.size() <= kPayloadBytes - 3U)
+            message.text = ReadPrefix(context_.address_space, body, room + 1U, thread);
+        const auto bytes = std::min(kPayloadBytes, tag.size() + message.text.size() + 3U);
+        if (tag.size() > kPayloadBytes - 2U) {
+            tag.resize(kPayloadBytes - 2U);
+            TrimPartialUtf8(tag);
+        }
+        if (message.text.size() > room) {
+            message.text.resize(room);
+            message.truncated = true;
+        }
+        if (message.truncated) TrimPartialUtf8(message.text);
+        if (message.positional && context_.logger) {
+            std::call_once(positional_warning_, [&] {
+                context_.logger->Write(base::LogLevel::warn, "runtime.liblog",
+                                       "Positional arguments unsupported, emitting remaining format literally",
+                                       {.guest_thread = thread});
+            });
+        }
+        Emit(buffer, priority, std::move(tag), std::move(message.text), thread);
+        return static_cast<std::uint32_t>(bytes);
+    }
+
+    std::uint32_t WriteBinary(const A32CallFrame& call, bool typed) {
+        const auto index = typed ? 2U : 1U;
+        const auto header = typed ? 5U : 4U;
+        const auto source = call.Pointer<const void>(index);
+        const auto size = std::min<std::size_t>(call.Argument(index + 1U), kPayloadBytes - header);
+        if (size && source.IsNull()) return Signed(-1);
+        std::vector<std::byte> payload(size);
+        if (size) context_.address_space.Read(source.Address(), payload, call.ThreadId());
+        const auto prefix = typed ? "type=" + std::to_string(call.Argument(1) & 0xffU) + " " : "";
+        Emit(2, kLogInfo, "event/" + std::to_string(call.Scalar<std::int32_t>(0)), prefix + HexPayload(payload),
+             call.ThreadId());
+        return static_cast<std::uint32_t>(header + size);
     }
 
     FormatState* FindFormat(const std::uint32_t handle) {
@@ -630,6 +464,7 @@ public:
     }
 
     LogBoundaryContext& context_;
+    std::once_flag positional_warning_;
     std::mutex mutex_;
     std::uint32_t next_handle_{kFirstFormatHandle};
     std::uint32_t event_tag_pool_cursor_{kEventTagPoolBegin};
@@ -647,72 +482,53 @@ LogBoundaryContext& LogModule::CallServices() noexcept {
 std::uint32_t LogModule::DevAvailable(const A32CallFrame&) { return 1U; }
 
 std::uint32_t LogModule::Write(const A32CallFrame& call) {
-    return impl_->Emit(0, call.Scalar<std::int32_t>(0),
-        ReadCString(impl_->context_.address_space, call.CString(1), call.ThreadId()),
-        ReadCString(impl_->context_.address_space, call.CString(2), call.ThreadId()),
-        call.ThreadId());
+    return impl_->WriteText(call, 0, call.Scalar<std::int32_t>(0), call.CString(1), call.CString(2));
 }
 
 std::uint32_t LogModule::BufWrite(const A32CallFrame& call) {
-    return impl_->Emit(call.Scalar<std::int32_t>(0), call.Scalar<std::int32_t>(1),
-        ReadCString(impl_->context_.address_space, call.CString(2), call.ThreadId()),
-        ReadCString(impl_->context_.address_space, call.CString(3), call.ThreadId()),
-        call.ThreadId());
+    return impl_->WriteText(call, call.Scalar<std::int32_t>(0), call.Scalar<std::int32_t>(1), call.CString(2),
+                            call.CString(3));
 }
 
 std::uint32_t LogModule::VPrint(const A32CallFrame& call) {
-    auto& memory = impl_->context_.address_space;
-    const auto format = ReadCString(memory, call.CString(2), call.ThreadId());
-    WordReader words(memory, call, memory::GuestAddress{call.Argument(3)});
-    return impl_->Emit(0, call.Scalar<std::int32_t>(0),
-        ReadCString(memory, call.CString(1), call.ThreadId()),
-        FormatGuest(memory, call, format, words), call.ThreadId());
+    return impl_->WriteText(call, 0, call.Scalar<std::int32_t>(0), call.CString(1), GuestCString{},
+                            FormatLog(impl_->context_.address_space, call, 2U, call.Pointer<const void>(3).Address()));
 }
 
 std::uint32_t LogModule::Print(const A32CallFrame& call) {
-    auto& memory = impl_->context_.address_space;
-    const auto format = ReadCString(memory, call.CString(2), call.ThreadId());
-    return impl_->Emit(0, call.Scalar<std::int32_t>(0), ReadCString(memory, call.CString(1), call.ThreadId()),
-                       FormatGuestVariadic(memory, call, format, 3U), call.ThreadId());
+    return impl_->WriteText(call, 0, call.Scalar<std::int32_t>(0), call.CString(1), GuestCString{},
+                            FormatLog(impl_->context_.address_space, call, 2U));
 }
 
 std::uint32_t LogModule::BufPrint(const A32CallFrame& call) {
-    auto& memory = impl_->context_.address_space;
-    const auto format = ReadCString(memory, call.CString(3), call.ThreadId());
-    return impl_->Emit(call.Scalar<std::int32_t>(0), call.Scalar<std::int32_t>(1),
-                       ReadCString(memory, call.CString(2), call.ThreadId()),
-                       FormatGuestVariadic(memory, call, format, 4U), call.ThreadId());
+    return impl_->WriteText(call, call.Scalar<std::int32_t>(0), call.Scalar<std::int32_t>(1), call.CString(2),
+                            GuestCString{}, FormatLog(impl_->context_.address_space, call, 3U));
 }
 
 std::uint32_t LogModule::Assert(const A32CallFrame& call) {
     auto& memory = impl_->context_.address_space;
-    const auto condition = ReadCString(memory, call.CString(0), call.ThreadId());
-    const auto tag = ReadCString(memory, call.CString(1), call.ThreadId());
-    std::string message;
+    FormattedLog message;
     if (!call.CString(2).IsNull()) {
-        const auto format = ReadCString(memory, call.CString(2), call.ThreadId());
-        message = FormatGuestVariadic(memory, call, format, 3U);
+        message = FormatLog(memory, call, 2U);
+    } else if (call.CString(0).IsNull()) {
+        message.text = "Unspecified assertion failed";
     } else {
-        message = condition.empty() ? "Unspecified assertion failed"
-                                    : "Assertion failed: " + condition;
+        message.text = "Assertion failed: ";
+        message.text += ReadPrefix(memory, call.CString(0), kLogMessageBytes - message.text.size(), call.ThreadId());
+        message.truncated = message.text.size() == kLogMessageBytes;
     }
-    static_cast<void>(impl_->Emit(0, kLogFatal, tag, message, call.ThreadId()));
-    throw std::runtime_error("guest liblog assertion: " + message);
+    impl_->WriteText(call, 0, kLogFatal, call.CString(1), GuestCString{}, message);
+    // The fault log rejects invalid UTF-8, so the exception carries the displayed text.
+    if (message.truncated) TrimPartialUtf8(message.text);
+    throw std::runtime_error("guest liblog assertion: " + DisplayText(message.text));
 }
 
 std::uint32_t LogModule::BinaryWrite(const A32CallFrame& call) {
-    const auto payload = ReadBytes(impl_->context_.address_space,
-        call.Pointer<const void>(1), call.Argument(2), call.ThreadId());
-    return impl_->Emit(2, kLogInfo, "event/" + std::to_string(call.Scalar<std::int32_t>(0)),
-        HexPayload(payload), call.ThreadId());
+    return impl_->WriteBinary(call, false);
 }
 
 std::uint32_t LogModule::BinaryTypedWrite(const A32CallFrame& call) {
-    const auto payload = ReadBytes(impl_->context_.address_space,
-        call.Pointer<const void>(2), call.Argument(3), call.ThreadId());
-    return impl_->Emit(2, kLogInfo, "event/" + std::to_string(call.Scalar<std::int32_t>(0)),
-        "type=" + std::to_string(call.Argument(1) & 0xffU) + " " + HexPayload(payload),
-        call.ThreadId());
+    return impl_->WriteBinary(call, true);
 }
 
 std::uint32_t LogModule::FormatNew(const A32CallFrame&) { return impl_->NewFormat(); }

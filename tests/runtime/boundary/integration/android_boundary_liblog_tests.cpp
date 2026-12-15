@@ -32,6 +32,7 @@
 #include "ogplay/loader/link_namespace.h"
 #include "ogplay/runtime/boundary/android_boundary_hle.h"
 #include "runtime/boundary/core/a32_call_frame.h"
+#include "runtime/boundary/modules/log/log_module.h"
 #include "runtime/boundary/modules/gles1/gles1_dispatch.h"
 #include "runtime/boundary/modules/gles1/gles1_draw.h"
 #include "runtime/boundary/modules/gles1/gles1_query.h"
@@ -84,7 +85,7 @@ TEST_CASE("Android liblog text and A32 variadic calls enter structured guest log
     CHECK(records[0].level == ogplay::base::LogLevel::info);
     CHECK(records[0].message == "[guest] PVZ: loaded");
     CHECK(records[1].level == ogplay::base::LogLevel::debug);
-    CHECK(records[1].message == "[guest] PVZ: score=42 name=");
+    CHECK(records[1].message == "[guest] PVZ: score=42 name=(null)");
 
     const auto arguments = fixture.output.Add(256U);
     fixture.bus.Write32(arguments, 7U, 1U);
@@ -133,7 +134,7 @@ TEST_CASE("Android liblog reads extended A32 varargs and aligns wide values") {
     REQUIRE(records.size() == 3U);
     CHECK(records[0].message == "[guest] threaded_app: Config: mcc=0 mnc=0 lang=zh cnt=CN orien=2 touch=3 dens=320 "
                                 "keys=1 nav=1 keysHid=3 navHid=1 sdk=19 size=3 long=2 modetype=1 modenight=1");
-    CHECK(records[1].message == "[guest] threaded_app: wide=-4294967297 tail=73 real=1.5 last=99");
+    CHECK(records[1].message == "[guest] threaded_app: wide=-4294967297 tail=        0073 real=1.5 last=99");
     CHECK(records[2].message == "[guest] threaded_app: buffer=1 2 3 4 5 6");
 }
 
@@ -277,4 +278,180 @@ TEST_CASE("Android liblog processes and formats KitKat text wire buffers") {
     }
     CHECK(rendered.find("Guest") != std::string::npos);
     CHECK(rendered.find("hello") != std::string::npos);
+}
+
+TEST_CASE("Android liblog bounds formatted and raw payloads by API 19 byte counts") {
+    BoundaryFixture f;
+    const auto tag = f.output;
+    const auto format = tag.Add(32U);
+    const ogplay::memory::GuestAddress data{0x53000000U};
+    f.memory.Map({data, 2U * f.memory.PageSize()},
+                 ogplay::memory::PageProtection::read | ogplay::memory::PageProtection::write);
+    WriteGuestString(f, tag, "DOTENGINE");
+    WriteGuestString(f, format, "Atlas=%s");
+    const std::string atlas(5886U, 'x');
+    WriteGuestString(f, data, atlas);
+    f.bus.Write32(f.stack, data.Value(), 1U);
+    CHECK(FastBoundaryCall(f, "liblog.so", "__android_log_print", {3U, tag.Value(), format.Value(), data.Value()}) ==
+          1035U);
+    CHECK(FastBoundaryCall(f, "liblog.so", "__android_log_vprint",
+                           {3U, tag.Value(), format.Value(), f.stack.Value()}) == 1035U);
+    CHECK(FastBoundaryCall(f, "liblog.so", "__android_log_buf_print", {0U, 3U, tag.Value(), format.Value()}) == 1035U);
+    const auto records = f.logger.Snapshot(std::nullopt, "guest.liblog");
+    const std::string prefix = "[guest] DOTENGINE: ";
+    const auto expected = prefix + "Atlas=" + atlas.substr(0, 1017U);
+    // The logger coalesces identical debug records by category and message.
+    REQUIRE(records.size() == 1U);
+    CHECK(records.front().message == expected);
+    CHECK(f.logger.SuppressedCount("guest.liblog", expected) == 2U);
+    const auto last = [&] { return f.logger.Snapshot(std::nullopt, "guest.liblog").back().message; };
+    CHECK(FastBoundaryCall(f, "liblog.so", "__android_log_print", {3U, tag.Value(), data.Value(), 0U}) == 1035U);
+    CHECK(last() == prefix + atlas.substr(0, 1023U));
+    CHECK(FastBoundaryCall(f, "liblog.so", "__android_log_write", {3U, tag.Value(), data.Value(), 0U}) == 4076U);
+    CHECK(last() == prefix + atlas.substr(0, 4064U));
+    CHECK(FastBoundaryCall(f, "liblog.so", "__android_log_write", {3U, data.Value(), 0U, 0U}) == 4076U);
+    CHECK(last() == "[guest] " + atlas.substr(0, 4074U) + ": ");
+    CHECK(FastBoundaryCall(f, "liblog.so", "__android_log_write", {3U, 0U, 0U, 0U}) == 3U);
+    WriteGuestString(f, data, atlas.substr(0, 4061U) + "中");
+    CHECK(FastBoundaryCall(f, "liblog.so", "__android_log_buf_write", {0U, 3U, tag.Value(), data.Value()}) == 4076U);
+    CHECK(last() == prefix + atlas.substr(0, 4061U) + "中");
+    WriteGuestString(f, data, atlas.substr(0, 4062U) + "中");
+    CHECK(FastBoundaryCall(f, "liblog.so", "__android_log_write", {3U, tag.Value(), data.Value(), 0U}) == 4076U);
+    CHECK(last() == prefix + atlas.substr(0, 4062U));
+    WriteGuestString(f, data, atlas.substr(0, 1016U) + "中");
+    CHECK(FastBoundaryCall(f, "liblog.so", "__android_log_print", {3U, tag.Value(), format.Value(), data.Value()}) ==
+          1035U);
+    CHECK(last() == prefix + "Atlas=" + atlas.substr(0, 1016U));
+    WriteGuestString(f, data, "\xff" + atlas.substr(0, 1015U) + "中");
+    CHECK(FastBoundaryCall(f, "liblog.so", "__android_log_print", {3U, tag.Value(), format.Value(), data.Value()}) ==
+          1035U);
+    CHECK(last().starts_with(prefix + "<hex:"));
+    std::string empty_fields;
+    for (int i = 0; i < 1025; ++i)
+        empty_fields += "%.0d";
+    WriteGuestString(f, data, empty_fields + "%d");
+    // The stack page continues into output. Keep the format in a separate mapping.
+    f.memory.Write(f.stack, std::vector<std::byte>(1026U * 4U));
+    f.memory.Write32(f.stack.Add(1025U * 4U), 7U);
+    CHECK(FastBoundaryCall(f, "liblog.so", "__android_log_vprint", {3U, 0U, data.Value(), f.stack.Value()}) == 4U);
+    CHECK(last() == "[guest] <null>: 7");
+    CHECK(FastBoundaryCall(f, "liblog.so", "__android_log_bwrite", {1U, data.Value(), 70000U, 0U}) == 4076U);
+    CHECK(FastBoundaryCall(f, "liblog.so", "__android_log_btwrite", {1U, 2U, data.Value(), UINT32_MAX}) == 4076U);
+    CHECK(FastBoundaryCall(f, "liblog.so", "__android_log_btwrite", {1U, 2U, data.Value(), 3U}) == 8U);
+    CHECK(FastBoundaryCall(f, "liblog.so", "__android_log_bwrite", {1U, 0U, 1U, 0U}) == UINT32_MAX);
+}
+
+TEST_CASE("Android liblog respects Bionic field flags and A32 value types") {
+    BoundaryFixture f;
+    const auto format = f.output;
+    const auto text = format.Add(1256U);
+    WriteGuestString(f, text, "hello");
+
+    struct Sample {
+        std::string_view format;
+        std::uint64_t value;
+        std::string expected;
+    };
+
+    const auto real = std::bit_cast<std::uint64_t>(1.25);
+    const Sample samples[]{{"%5d", 42, "   42"},
+                           {"%-5d", 42, "42   "},
+                           {"%05d", 42, "00042"},
+                           {"%+d", 42, "+42"},
+                           {"%.3d", 42, "042"},
+                           {"%#x", 42, "0x2a"},
+                           {"%hd", 65535, "-1"},
+                           {"%hhd", 257, "257"},
+                           {"%f", real, "1.250000"},
+                           {"%.2f", real, "1.25"},
+                           {"%g", real, "1.25"},
+                           {"%e", real, "1.250000e+00"},
+                           {"%p", 0, "0x0"},
+                           {"%p", 42, "0x2a"},
+                           {"%10s", text.Value(), "     hello"},
+                           {"%-10s", text.Value(), "hello     "},
+                           {"%.3s", text.Value(), "hel"},
+                           {"%5%", 0, "    %"},
+                           {"%s", 0, "(null)"},
+                           {"%.3s", 0, "(nu"},
+                           {"%*d", UINT64_C(0x2afffffffb), "42   "},
+                           {"%.*s", (static_cast<std::uint64_t>(text.Value()) << 32U) | UINT32_MAX, "hello"},
+                           {"%Lf", std::bit_cast<std::uint64_t>(-std::numeric_limits<double>::infinity()), "-Inf"},
+                           {"%f", std::bit_cast<std::uint64_t>(-0.0), "0.000000"},
+                           {"%+g", std::bit_cast<std::uint64_t>(-0.0), "+0"},
+                           {"%.1f", std::bit_cast<std::uint64_t>(-1.25), "-1.2"},
+                           {"%G", std::bit_cast<std::uint64_t>(std::numeric_limits<double>::quiet_NaN()), "NaN"},
+                           {"%F%a%A%m%d", 7, "FaAm7"},
+                           {"%qd", UINT64_C(0x100000001), "4294967297"},
+                           {"%Ld", UINT64_C(0x100000001), "1"},
+                           {"a%cb", 0, "a"},
+                           {"a%", 0, "a"},
+                           {"%9999999999999999999d", 7, std::string(1023U, ' ')},
+                           {"%.9999999999999999f", real, "1.25" + std::string(1019U, '0')},
+                           {"%1025s", text.Value(), std::string(1020U, ' ') + "hel"}};
+    for (const auto& sample : samples) {
+        CAPTURE(sample.format);
+        WriteGuestString(f, format, sample.format);
+        f.memory.Write64(f.stack, sample.value);
+        // Warn priority keeps duplicate results visible across table rows.
+        CHECK(FastBoundaryCall(f, "liblog.so", "__android_log_vprint", {5U, 0U, format.Value(), f.stack.Value()}) ==
+              sample.expected.size() + 3U);
+        CHECK(f.logger.Snapshot(std::nullopt, "guest.liblog").back().message == "[guest] <null>: " + sample.expected);
+    }
+    WriteGuestString(f, format, "%n%d");
+    CHECK(FastBoundaryCall(f, "liblog.so", "__android_log_print", {3U, 0U, format.Value(), text.Value()}) > 0U);
+    CHECK(f.memory.Read8(text) == 'h');
+    CHECK(f.logger.Snapshot(std::nullopt, "guest.liblog").back().message ==
+          "[guest] <null>: n" + std::to_string(text.Value()));
+    WriteGuestString(f, format, std::string(1019U, 'x') + "%7s");
+    CHECK(FastBoundaryCall(f, "liblog.so", "__android_log_print", {3U, 0U, format.Value(), text.Value()}) == 1026U);
+    CHECK(f.logger.Snapshot(std::nullopt, "guest.liblog").back().message.ends_with("  he"));
+}
+
+TEST_CASE("Android liblog reads only required format bytes and arguments") {
+    using namespace ogplay::runtime;
+    BoundaryFixture f;
+    LogBoundaryContext context{f.memory, &f.logger};
+    LogModule module(context);
+    const auto format = f.output;
+    const auto tail = f.output.Add(f.memory.PageSize() - 3U);
+    WriteGuestString(f, tail, "abc", false);
+    WriteGuestString(f, format, "%.*s");
+    const auto print = [&](std::uint32_t arg) {
+        return module.Print(A32CallFrame(std::array{3U, 0U, format.Value(), arg, tail.Value()}));
+    };
+    CHECK(print(3U) == 6U);
+    WriteGuestString(f, format, "%s");
+    CHECK_THROWS_AS(print(tail.Value()), ogplay::memory::MemoryFault);
+    WriteGuestString(f, format, "%d%d");
+    CHECK_THROWS_AS(module.Print(A32CallFrame(std::array{3U, 0U, format.Value(), 1U})), std::length_error);
+    WriteGuestString(f, format, "abc%1$s%d");
+    for (int i = 0; i < 2; ++i)
+        CHECK(module.VPrint(A32CallFrame(std::array{3U, 0U, format.Value(), 0U})) == 12U);
+    CHECK(f.logger.Snapshot(std::nullopt, "guest.liblog").back().message == "[guest] <null>: abc%1$s%d");
+    CHECK(f.logger.Snapshot(std::nullopt, "runtime.liblog").size() == 1U);
+    WriteGuestString(f, format, std::string(1023U, 'x') + "%s");
+    CHECK(module.VPrint(A32CallFrame(std::array{3U, 0U, format.Value(), 0U})) == 1026U);
+    const auto end = format.Add(f.memory.PageSize() - 1023U);
+    WriteGuestString(f, end, std::string(1023U, 'x'), false);
+    CHECK(module.Print(A32CallFrame(std::array{3U, 0U, end.Value()})) == 1026U);
+    WriteGuestString(f, format, "ok");
+    CHECK_THROWS_WITH(module.Assert(A32CallFrame(std::array{1U, 0U, format.Value()})), "guest liblog assertion: ok");
+    CHECK_THROWS_WITH(module.Assert(A32CallFrame(std::array{0U, 0U, 0U})),
+                      "guest liblog assertion: Unspecified assertion failed");
+    WriteGuestString(f, format, "");
+    CHECK_THROWS_WITH(module.Assert(A32CallFrame(std::array{format.Value(), 0U, 0U})),
+                      "guest liblog assertion: Assertion failed: ");
+    // Exception text reaches the JSON fault log and must stay valid UTF-8.
+    const std::string filler(1022U, 'x');
+    WriteGuestString(f, format, filler + "中");
+    CHECK_THROWS_WITH(module.Assert(A32CallFrame(std::array{0U, 0U, format.Value()})),
+                      ("guest liblog assertion: " + filler).c_str());
+    const std::string condition(1004U, 'x');
+    WriteGuestString(f, format, condition + "中");
+    CHECK_THROWS_WITH(module.Assert(A32CallFrame(std::array{format.Value(), 0U, 0U})),
+                      ("guest liblog assertion: Assertion failed: " + condition).c_str());
+    WriteGuestString(f, format, "\xd6\xd0");
+    CHECK_THROWS_WITH(module.Assert(A32CallFrame(std::array{0U, 0U, format.Value()})),
+                      "guest liblog assertion: <hex:d6d0>");
 }

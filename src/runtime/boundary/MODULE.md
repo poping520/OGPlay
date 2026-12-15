@@ -148,7 +148,12 @@ API19 桩库要求的 GLES ELF 入口始终可解析；缺后端能力时按 4.4
 - liblog 使用固定 API19 surface 和 LogBoundaryContext；内存经 AddressSpace，event tag map
   经注入 VFS reader，tag 存只读页。输出结构化 guest.liblog/[guest]，不访问 host filesystem、
   伪造 logger device 或裸输出；message/guest_log_tag 从同一未移动值构造。
-  tag/message 含非 UTF-8 字节时以 `<hex:…>` 无损表示后投递结构化日志；返回值仍按原字节数计算。
+  print、vprint、buf_print 和 assert 按 API 19 Bionic 解析标志、宽度、精度和长度修饰符，
+  按需读取 A32 参数，支持 `c diD uU oO xX p s eEfgG`，正文最多 1023 字节。
+  未识别转换（含 `%n`）输出转换字符，不取值；位置参数从该转换起保留原文，每会话警告一次。
+  文本写入按优先级、tag 和正文（含两个 NUL）计数，二进制按事件号、可选类型和数据计数，
+  payload 最多 4076 字节。仅截断时去掉显示末尾不完整的 UTF-8 序列，仍非法的 tag/message
+  以 `<hex:…>` 表示，显示处理不影响原始字节返回值。读取类接口仍要求上限内有 NUL。
 - [OpenSL ES](modules/opensles/MODULE.md) 以 immutable vtable thunk 与防陈旧句柄表实现
   Engine→OutputMix→PCM AudioPlayer；范围外 constructor 返回 FEATURE_UNSUPPORTED。
   唯一 OpenSlesPcmMixer 经 façade 提供 AudioTrack 适配，module 不依赖 integration/façade/HAL。

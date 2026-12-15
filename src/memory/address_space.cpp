@@ -570,8 +570,8 @@ public:
         std::memcpy(reservation_->Base() + address.Value(), source.data(), source.size());
     }
 
-    [[nodiscard]] std::size_t CStringLength(const GuestAddress address, const std::size_t maximum_bytes,
-                                            const std::uint64_t thread_id) const {
+    [[nodiscard]] std::size_t BoundedCStringLength(const GuestAddress address, const std::size_t maximum_bytes,
+                                                   const std::uint64_t thread_id) const {
         std::scoped_lock lock(mutex_);
         std::size_t scanned{};
         while (scanned < maximum_bytes) {
@@ -587,7 +587,7 @@ public:
             }
             scanned += chunk;
         }
-        throw std::length_error("guest C string is not terminated within the byte limit");
+        return scanned;
     }
 
     template <typename UInt>
@@ -1076,7 +1076,14 @@ void AddressSpace::WritePrevalidated(const ValidatedGuestWrite& validation, cons
 
 std::size_t AddressSpace::CStringLength(const GuestAddress address, const std::size_t maximum_bytes,
                                         const std::uint64_t thread_id) const {
-    return impl_->CStringLength(address, maximum_bytes, thread_id);
+    const auto length = BoundedCStringLength(address, maximum_bytes, thread_id);
+    if (length == maximum_bytes) throw std::length_error("guest C string is not terminated within the byte limit");
+    return length;
+}
+
+std::size_t AddressSpace::BoundedCStringLength(const GuestAddress address, const std::size_t maximum_bytes,
+                                               const std::uint64_t thread_id) const {
+    return impl_->BoundedCStringLength(address, maximum_bytes, thread_id);
 }
 
 std::uint8_t AddressSpace::Read8(const GuestAddress address, const std::uint64_t thread_id) const {

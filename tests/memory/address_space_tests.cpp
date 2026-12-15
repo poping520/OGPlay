@@ -380,7 +380,13 @@ TEST_CASE("guest C string scan is page aware bounded and fault precise") {
     memory.Write8(first.Add(17U), 0U, 91);
     CHECK(memory.CStringLength(first.Add(17U), 1U, 91) == 0U);
 
+    CHECK(memory.BoundedCStringLength(crossing, 1U) == 1U);
+    CHECK(memory.BoundedCStringLength(crossing, 3U) == 3U);
+    CHECK(memory.BoundedCStringLength(crossing, 4U) == 3U);
     memory.Protect({second, page}, ogplay::memory::PageProtection::none);
+    CHECK(memory.BoundedCStringLength(second, 0U) == 0U);
+    CHECK(memory.BoundedCStringLength(crossing, 2U) == 2U);
+    CHECK_THROWS_AS(static_cast<void>(memory.BoundedCStringLength(crossing, 3U)), ogplay::memory::MemoryFault);
     CHECK_THROWS_AS(static_cast<void>(
                         memory.CStringLength(crossing, 2U, 92)),
                     std::length_error);
@@ -394,6 +400,8 @@ TEST_CASE("guest C string scan is page aware bounded and fault precise") {
               ogplay::memory::FaultReason::permission_denied);
         CHECK(fault.ThreadId() == 93U);
     }
+    memory.Write8(crossing.Add(1U), 0U);
+    CHECK(memory.BoundedCStringLength(crossing, 4U) == 1U);
     CHECK_THROWS_AS(static_cast<void>(memory.CStringLength(first, 0U, 94)),
                     std::length_error);
 }

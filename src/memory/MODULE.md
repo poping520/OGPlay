@@ -37,7 +37,9 @@
   至少 64 KiB 时经 HAL 换成零页，避免小范围重置切碎宿主 VM 区域，首尾部分及小范围只清零目标字节；
   固定宽度标量访问在一次锁内完成验证与小端搬运；
   `CStringLength` 在一次锁内逐 guest 页验证并对连续宿主字节使用 `memchr`，越界页仍发布
-  精确 fault。
+  精确 fault。上限内未遇 NUL 时抛出 `std::length_error`（包括上限为零）。
+  `BoundedCStringLength` 共用逐页扫描，未遇 NUL 时返回上限，上限为零时不访问内存。
+  两者均不检查 NUL 或上限之后的页，之前遇到不可读页均抛出 `MemoryFault`。
 - `PreflightWrite` 返回绑定地址、大小、线程与映射世代的不可伪造票据；
   `WritePrevalidated` 只在世代未变化时省略重复权限验证，映射或权限变化后必须在写入前
   重新验证。

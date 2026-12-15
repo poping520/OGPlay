@@ -291,16 +291,20 @@ void BindJniGuestCoreSlots(JniGuestCallDispatcher& dispatcher, JniEnvironment& e
         return Int(static_cast<JniInt>(JniStatus::ok));
     });
     dispatcher.BindEnvironment(
-        EnvironmentSlot("ThrowNew"), [&environment, &classes, &address_space](const JniGuestCallFrame& frame) {
+        EnvironmentSlot("ThrowNew"), [&environment, &classes, &address_space, limits](const JniGuestCallFrame& frame) {
             const auto java_class = environment.ResolveObjectForHle(frame.thread_id, JniReference{frame.registers[1]});
             if (!java_class.has_value()) {
                 throw JniGuestBindingError("ThrowNew requires a valid exception class reference");
             }
             static_cast<void>(classes.IsAssignableFrom(*java_class, *java_class));
-            const auto message = ReadGuestCString(address_space, memory::GuestAddress{frame.registers[2]},
-                                                  frame.thread_id, "exception message");
-            const std::vector<std::uint8_t> encoded(message.begin(), message.end());
-            static_cast<void>(DecodeJniModifiedUtf8(encoded));
+            const memory::GuestAddress address{frame.registers[2]};
+            std::string message;
+            if (!address.IsNull()) {
+                const auto encoded =
+                    ReadGuestModifiedUtf8(address_space, address, frame.thread_id, limits.maximum_modified_utf8_bytes);
+                static_cast<void>(DecodeJniModifiedUtf8(encoded));
+                message.assign(encoded.begin(), encoded.end());
+            }
             if (java_class->domain == JniObjectDomain::dex_vm && classes.ClassName(*java_class).starts_with('[')) {
                 // Dalvik Exception.cpp:initException falls back when the exception class has no constructor.
                 jni_guest_detail::ThrowJavaError(environment, classes, frame.thread_id, "java/lang/RuntimeException",

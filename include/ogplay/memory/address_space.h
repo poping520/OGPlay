@@ -201,6 +201,8 @@ public:
     void Write(GuestAddress address, std::span<const std::byte> source, std::uint64_t thread_id = 0);
     [[nodiscard]] ValidatedGuestWrite PreflightWrite(const GuestRange& range, std::uint64_t thread_id = 0) const;
     void WritePrevalidated(const ValidatedGuestWrite& validation, std::span<const std::byte> source);
+    [[nodiscard]] std::size_t BoundedCStringLength(GuestAddress address, std::size_t maximum_bytes,
+                                                   std::uint64_t thread_id = 0) const;
     [[nodiscard]] std::size_t CStringLength(GuestAddress address, std::size_t maximum_bytes,
                                             std::uint64_t thread_id = 0) const;
     [[nodiscard]] std::uint8_t Read8(GuestAddress address, std::uint64_t thread_id = 0) const;

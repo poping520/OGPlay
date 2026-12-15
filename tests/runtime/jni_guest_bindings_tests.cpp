@@ -341,6 +341,35 @@ TEST_CASE("guest JNI static field slots read Environment MEDIA_MOUNTED") {
     memory.release(scratch, 128U);
 }
 
+TEST_CASE("guest JNI ThrowNew accepts null and uses the Modified UTF-8 message budget") {
+    using namespace ogplay::runtime;
+    JniGuestStringLimits limits;
+    limits.maximum_modified_utf8_bytes = 2000U;
+    GuestBindingsFixture fixture(false, limits);
+    const auto type = fixture.classes.RegisterClass({"fixture/Exception", std::nullopt, {}, {}});
+    REQUIRE(fixture.java_vm.AttachCurrentThread(201U, kJniVersion1_6).status == JniStatus::ok);
+    const auto reference = fixture.environment.PublishLocalObject(201U, type);
+    fixture.Seal();
+    const auto raise = [&](std::uint32_t address) {
+        return fixture.CallEnvironment("ThrowNew", 201U, reference.Value(), address);
+    };
+    const std::string message(2000U, 'x');
+    fixture.WriteString(0U, message);
+    CHECK(raise(fixture.output.Value()) == 0U);
+    auto pending = fixture.environment.PendingExceptionMetadata(201U);
+    REQUIRE(pending.has_value());
+    CHECK(pending->modified_utf8_message == message);
+    fixture.environment.ExceptionClear(201U);
+    CHECK(raise(0U) == 0U);
+    pending = fixture.environment.PendingExceptionMetadata(201U);
+    REQUIRE(pending.has_value());
+    CHECK(pending->modified_utf8_message.empty());
+    fixture.environment.ExceptionClear(201U);
+    fixture.WriteString(0U, message + "!");
+    CHECK_THROWS_AS(raise(fixture.output.Value()), JniGuestBindingError);
+    CHECK_THROWS_AS(raise(0x73000000U), ogplay::memory::MemoryFault);
+}
+
 TEST_CASE("guest JNI missing static field diagnostic identifies its class") {
     using namespace ogplay::runtime;
     GuestBindingsFixture fixture;

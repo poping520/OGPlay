@@ -159,7 +159,8 @@ Guest heap free hook 由 integration 经 `JniGuestHeapHooks` 注入。
 - nonvirtual 30 槽与 virtual/static call 共用 descriptor 驱动的 A32 word cursor、
   va_list、jvalue 与返回编码;仅按 JNI ABI 从 r3 取得 method,并从 guest 栈取得首个
   Java 参数或 V/A pointer,随后调用唯一 `JniInvocationEngine::InvokeNonvirtual` 完成
-  method/class/receiver 语义。ThrowNew 完整读取并校验 Modified UTF-8 message,在
+  method/class/receiver 语义。ThrowNew 的非空消息按 `maximum_modified_utf8_bytes` 预算完整读取并校验
+  Modified UTF-8，超预算明确失败。空指针按空串传入，对应 throwable 的 null message。在
   runtime/jni 保存 throwable identity、exception class 与 message。数组类缺少异常构造器，
   按 Dalvik 的构造失败路径发布 RuntimeException。ExceptionDescribe 写
   结构化 `runtime.jni.exception` diagnostic,且不得清除或替换 pending throwable。

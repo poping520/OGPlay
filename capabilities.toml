@@ -26,7 +26,7 @@ note = "API19 Wilhelm ABI；Engine/OutputMix、PCM8/16 queue 与 ANDROIDFD+MIME 
 [runtime.liblog_virtual_so]
 status = "complete"
 test = "tests/runtime/boundary/integration/android_boundary_hle_tests.cpp; tests/runtime/boundary/integration/android_boundary_liblog_tests.cpp; tests/runtime/boundary/integration/android_egl_lifecycle_tests.cpp; tests/runtime/boundary/integration/android_boundary_libc_libdl_tests.cpp; tests/runtime/boundary/integration/android_boundary_opensles_tests.cpp; tests/runtime/boundary/integration/android_gles2_shaders_tests.cpp; tests/runtime/boundary/integration/android_gles1_exports_tests.cpp; tests/runtime/boundary/integration/android_gles_shared_resources_tests.cpp; tests/runtime/boundary/integration/android_gles1_state_tests.cpp; tests/runtime/boundary/integration/android_gles1_rendering_tests.cpp; tests/runtime/boundary/integration/android_boundary_looper_tests.cpp; tests/runtime/boundary/integration/android_egl_sharing_tests.cpp; tests/runtime/boundary/integration/android_frame_presentation_tests.cpp; tests/runtime/boundary/integration/android_native_activity_io_tests.cpp; tests/runtime/boundary/integration/android_gles_texture_formats_tests.cpp; tests/runtime/bionic_profile_tests.cpp"
-note = "按 Android 4.4.4 system/core/liblog 的 target 源完整发布并实现 23 个 writer/logprint/event-tag-map API；A32 variadic 与 va_list、text/binary logger_entry、filter/format 和 guest-VFS event tags 均受检，输出进入 guest.liblog structured category 且统一带 [guest] 前缀； 验收补强消除 tag move 与消息拼接的参数求值顺序歧义"
+note = "API 19 liblog 提供 writer、logprint 和 guest VFS event tag map。A32 可变参数和 va_list 按 Bionic 格式化，正文限 1023 字节，文本与二进制 payload 限 4076 字节。guest.liblog 显示时修剪截断的 UTF-8 尾部。位置参数不支持，从该转换起输出原文并警告。"
 
 [runtime.fast_host_call]
 status = "complete"

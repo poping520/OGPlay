@@ -178,7 +178,7 @@ integration 装配进程、桥与平台接缝；Android family 归其 dexvm_andr
 
 ### 决定
 
-syscall dispatcher 唯一拥有进程 dispositions，mask/pending/备用栈/活动帧按 guest 线程隔离。
+syscall dispatcher 唯一拥有进程 dispositions，mask/pending/备用栈按 guest 线程隔离。
 clone 仅继承 mask；发送方只登记 pending，不改写目标 CPU。目标宿主线程在 CPU 安全边界
 建立 ARM EABI guest 帧、执行 handler，并从受检 sigreturn 恢复上下文。
 旧与 RT 入口独立编组；信号帧使用 ucontext/siginfo/VFP，返回桥使用 RX guest 页。
@@ -196,9 +196,9 @@ RT siginfo 使用 ILL_ILLOPC 和故障 PC，ucontext 保存故障 PC 及原 CPSR
 TPIDRURW、CP14、VFP/NEON 等后端缺口继续明确失败，避免伪装成硬件不支持。
 坏帧、坏栈明确失败。
 
-2026-11-25 补充：运行时生成代码（可写可执行页）中的数据访问故障同步投递 SIGSEGV，满足托管运行库的空引用
-检查；仅向未屏蔽的用户 handler 投递。`.so` 代码块为保持优化不保留精确寄存器，其访存故障、取指故障、
-未对齐和宿主函数内的故障保留原诊断。
+2026-11-25 补充：所有 guest 代码的数据访问故障仅向未屏蔽的用户 handler 同步投递 SIGSEGV。
+精确寄存器现场从首次安装该 handler 起保留，没有 handler 的进程保持完整 JIT 优化。取指、未对齐、宿主函数内故障及文件 EOF 门控页保留原诊断。sigreturn 从当前 guest SP
+定位帧，允许 siglongjmp 直接离开处理器，嵌套由栈空间限制。
 
 <a id="adr-0168"></a>
 

@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <utility>
 #include "ogplay/cpu/cpu.h"
 
@@ -16,6 +17,13 @@ struct A32SyscallOutcome;
 
 struct GuestItimerValue final {
     std::uint64_t interval_ns{}, value_ns{};
+};
+
+struct GuestSynchronousSignal final {
+    std::uint32_t signal;
+    cpu::RunResult stop;
+    cpu::A32State registers;
+    bool returned{};
 };
 
 // Process-owned ARM signal state. Only the owning host thread may Deliver.
@@ -33,9 +41,11 @@ public:
     void ShutdownTimers() noexcept;
     [[nodiscard]] bool TimerWorkerRunning() const;
     void Deliver(cpu::Cpu&);
-    [[nodiscard]] bool DeliverSynchronousSigill(cpu::Cpu&, memory::GuestAddress fault_address);
-    // Requires a precise data fault; pc is the faulting instruction.
-    [[nodiscard]] bool DeliverSynchronousSigsegv(cpu::Cpu&, memory::GuestAddress pc, const cpu::CpuFault& fault);
+    // Execution has classified this stop as a user SIGILL or data SIGSEGV.
+    [[nodiscard]] bool DeliverSynchronous(cpu::Cpu&, const cpu::RunResult&);
+    // Sticky: true once any user SIGSEGV handler was installed.
+    [[nodiscard]] bool CatchesDataFaults() const noexcept;
+    [[nodiscard]] std::optional<GuestSynchronousSignal> LastSynchronousSignal(std::uint64_t thread_id) const;
     [[nodiscard]] bool Pending(std::uint64_t thread_id) const;
     // Lock-free hint: false means no thread has a pending signal.
     [[nodiscard]] bool AnyPending() const noexcept;

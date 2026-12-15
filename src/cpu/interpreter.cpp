@@ -167,13 +167,9 @@ RunResult InterpreterCpu::Run(const std::uint64_t tick_budget) {
             }
             ++consumed;
         } catch (const memory::MemoryFault& fault) {
-            return {consumed,
-                    RunStopReason::memory_fault,
-                    pc,
-                    instruction,
-                    0,
-                    CpuFault{fault.Address(), fault.Access(), fault.Reason(), fault.ThreadId(),
-                             fault.Access() != memory::AccessType::execute}};
+            return {consumed, RunStopReason::memory_fault,
+                    pc,       instruction,
+                    0,        CpuFault{fault.Address(), fault.Access(), fault.Reason(), fault.ThreadId()}};
         }
     }
     return {consumed,

@@ -52,6 +52,7 @@ public:
     void SetState(const A32State& state) override;
     void RequestHalt() noexcept override;
     void InvalidateCodeRange(memory::GuestRange range) override;
+    void RequirePreciseDataFaults() override;
     void SetHostCallHook(HostCallHook hook) noexcept override;
 
 private:

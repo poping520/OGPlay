@@ -708,7 +708,7 @@ TEST_CASE("Dynarmic exclusive reservations include sparse processor IDs and call
     }
 }
 
-TEST_CASE("Dynarmic data faults stop at the access and keep registers current in writable code") {
+TEST_CASE("Dynarmic data faults stop at the access and keep registers current in RX and RWX code") {
     using namespace ogplay;
 
     struct Observer final : memory::MemoryAccessObserver {
@@ -720,8 +720,25 @@ TEST_CASE("Dynarmic data faults stop at the access and keep registers current in
         bool thumb;
         std::uint32_t fault_offset;
         std::vector<std::uint32_t> words;
+        bool extended{};
+        bool store{};
+        std::uint32_t resumed_r1{};
     };
 
+    const auto registers = [](const char* name, bool store) {
+        // r4 = ~0, r5 = 0. Set GE, S0, D2 and Q2 from r4 before the
+        // access, then overwrite them from r5, along with NZCV and r2.
+        return Program{name,
+                       false,
+                       24,
+                       {0xe1500000U, 0xe3a02007U,                                     // cmp r0,r0; mov r2,#7
+                        0xe6546f94U, 0xee004a10U, 0xec444b12U, 0xeea44b10U,           // uadd8; vmov; vmov; vdup.32
+                        store ? 0xe5801000U : 0xe5901000U, 0xe3550001U, 0xe3a02009U,  // cmp r5,#1; mov r2,#9
+                        0xe6556f95U, 0xee005a10U, 0xec455b12U, 0xeea45b10U, 0xe5832000U, 0xef000001U},
+                       true,
+                       store,
+                       store ? 3U : 0U};
+    };
     const std::array programs{
         // cmp r0,r0; mov r2,#7; ldr r1,[r0]; mov r2,#9; str r2,[r3]; svc #1
         Program{"load", false, 8, {0xe1500000U, 0xe3a02007U, 0xe5901000U, 0xe3a02009U, 0xe5832000U, 0xef000001U}},
@@ -729,50 +746,75 @@ TEST_CASE("Dynarmic data faults stop at the access and keep registers current in
             "exclusive load", false, 8, {0xe1500000U, 0xe3a02007U, 0xe1901f9fU, 0xe3a02009U, 0xe5832000U, 0xef000001U}},
         // cmp r0,r0; movs r2,#7; cmp r0,r0; it eq; ldreq r1,[r0]; movs r2,#9; str r2,[r3]; svc #1
         Program{"Thumb load inside an IT block", true, 8, {0x22074280U, 0xbf084280U, 0x22096801U, 0xdf01601aU}},
+        // Overwrite the load result without using it.
+        Program{"unused load",
+                false,
+                8,
+                {0xe1500000U, 0xe3a02007U, 0xe5901000U, 0xe3a01009U, 0xe3a02009U, 0xe5832000U, 0xef000001U},
+                false,
+                false,
+                9},
+        registers("registers across load", false),
+        registers("registers across store", true),
     };
     const auto rw = memory::PageProtection::read | memory::PageProtection::write;
     for (const auto& program : programs) {
-        for (const bool callbacks : {false, true}) {
-            CAPTURE(program.name);
-            CAPTURE(callbacks);
-            memory::AddressSpace space;
-            const memory::GuestAddress code{sample::kCodeAddress}, data{0x40000}, target{0x50000};
-            space.Map({code, space.PageSize()}, rw);
-            space.Map({data, space.PageSize()}, rw);
-            Observer observer;
-            memory::CheckedMemoryBus bus(space, callbacks ? &observer : nullptr);
-            for (std::uint32_t index = 0; index < program.words.size(); ++index)
-                bus.Write32(code.Add(index * 4U), program.words[index]);
-            space.Protect({code, space.PageSize()}, rw | memory::PageProtection::execute);
-            CHECK(bus.IsWritableCode(code));
-            CHECK_FALSE(bus.IsWritableCode(data));
+        for (const auto permissions : {rw, memory::PageProtection::read}) {
+            for (const bool callbacks : {false, true}) {
+                CAPTURE(program.name);
+                CAPTURE(callbacks);
+                CAPTURE(permissions);
+                memory::AddressSpace space;
+                const memory::GuestAddress code{sample::kCodeAddress}, data{0x40000}, target{0x50000};
+                space.Map({code, space.PageSize()}, rw);
+                space.Map({data, space.PageSize()}, rw);
+                Observer observer;
+                memory::CheckedMemoryBus bus(space, callbacks ? &observer : nullptr);
+                for (std::uint32_t index = 0; index < program.words.size(); ++index)
+                    bus.Write32(code.Add(index * 4U), program.words[index]);
+                space.Protect({code, space.PageSize()}, permissions | memory::PageProtection::execute);
 
-            cpu::DynarmicCpu executor(bus);
-            cpu::A32State state;
-            state.SetRegister(cpu::CoreRegister::pc, code.Value());
-            state.SetRegister(cpu::CoreRegister::r0, target.Value());
-            state.SetRegister(cpu::CoreRegister::r1, 3);
-            state.SetRegister(cpu::CoreRegister::r3, data.Value());
-            if (program.thumb) state.SetState(cpu::ExecutionState::thumb);
-            executor.SetState(state);
-            const auto stopped = executor.Run(64);
-            REQUIRE(stopped.reason == cpu::RunStopReason::memory_fault);
-            REQUIRE(stopped.fault.has_value());
-            CHECK(stopped.fault->precise_state);
-            CHECK(stopped.pc == code.Add(program.fault_offset));
-            const auto after = executor.GetState();
-            CHECK(after.Register(cpu::CoreRegister::r1) == 3);
-            CHECK(after.Register(cpu::CoreRegister::r2) == 7);
-            CHECK((after.Cpsr() & 0xc0000000U) == 0x40000000U);
-            CHECK((after.Cpsr() & 0x0600fc00U) == (program.thumb ? 0x800U : 0U));
-            CHECK(bus.Read32(data) == 0);
+                const auto context = std::make_shared<cpu::DynarmicExecutionContext>(2);
+                cpu::DynarmicCpu executor(bus, context), peer(bus, context);
+                cpu::A32State state;
+                state.SetRegister(cpu::CoreRegister::pc, code.Value());
+                state.SetRegister(cpu::CoreRegister::r0, target.Value());
+                state.SetRegister(cpu::CoreRegister::r1, 3);
+                state.SetRegister(cpu::CoreRegister::r3, data.Value());
+                state.SetRegister(cpu::CoreRegister::r4, UINT32_MAX);
+                if (program.thumb) state.SetState(cpu::ExecutionState::thumb);
+                // Cache the optimized block first: a request from any CPU of the
+                // process must replace it.
+                executor.SetState(state);
+                static_cast<void>(executor.Run(64));
+                peer.RequirePreciseDataFaults();
+                bus.Write32(data, 0);  // The optimized unused load does not fault.
+                executor.SetState(state);
+                const auto stopped = executor.Run(64);
+                REQUIRE(stopped.reason == cpu::RunStopReason::memory_fault);
+                REQUIRE(stopped.fault.has_value());
+                CHECK(stopped.fault->access == (program.store ? memory::AccessType::write : memory::AccessType::read));
+                CHECK(stopped.pc == code.Add(program.fault_offset));
+                const auto after = executor.GetState();
+                CHECK(after.Register(cpu::CoreRegister::r1) == 3);
+                CHECK(after.Register(cpu::CoreRegister::r2) == 7);
+                CHECK((after.Cpsr() & 0xc0000000U) == 0x40000000U);
+                CHECK((after.Cpsr() & 0x0600fc00U) == (program.thumb ? 0x800U : 0U));
+                if (program.extended) {
+                    CHECK((after.Cpsr() & 0xf00f0000U) == 0x600f0000U);
+                    for (const auto index : {0U, 4U, 5U, 8U, 9U, 10U, 11U})
+                        CHECK(after.ExtendedRegisters()[index] == UINT32_MAX);
+                }
+                CHECK(bus.Read32(data) == 0);
 
-            // Mapping the page lets the same instruction resume with intact state.
-            space.Map({target, space.PageSize()}, rw);
-            executor.SetState(after);
-            REQUIRE(executor.Run(64).reason == cpu::RunStopReason::supervisor_call);
-            CHECK(executor.GetState().Register(cpu::CoreRegister::r1) == 0);
-            CHECK(bus.Read32(data) == 9);
+                // Mapping the page lets the same instruction resume with intact state.
+                space.Map({target, space.PageSize()}, rw);
+                executor.SetState(after);
+                REQUIRE(executor.Run(64).reason == cpu::RunStopReason::supervisor_call);
+                CHECK(executor.GetState().Register(cpu::CoreRegister::r1) == program.resumed_r1);
+                CHECK(bus.Read32(data) == 9);
+                if (program.store) CHECK(bus.Read32(target) == 3);
+            }
         }
     }
 }

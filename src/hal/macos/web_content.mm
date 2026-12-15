@@ -780,6 +780,8 @@ public:
                         identifier = NSUUID.UUID;
                         [@{@"root" : root, @"id" : identifier.UUIDString} writeToFile:marker atomically:YES];
                     }
+                    // Creating the store initializes WebKit's main RunLoop for background removal callbacks.
+                    store = [WKWebsiteDataStore dataStoreForIdentifier:identifier];
                     const auto userData = HostUserDataDirectory();
                     if (userData && !userData->empty()) {
                         NSString* registryPath = Text((*userData / "webview-profiles.plist").string());
@@ -817,7 +819,6 @@ public:
                         registry[identifier.UUIDString] = root;
                         [registry writeToFile:registryPath atomically:YES];
                     }
-                    store = [WKWebsiteDataStore dataStoreForIdentifier:identifier];
                 } else
                     store = [WKWebsiteDataStore nonPersistentDataStore];
             } else

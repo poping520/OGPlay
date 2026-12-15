@@ -1,4 +1,7 @@
 #include "ogplay/base/cpu_time.h"
+#include "ogplay/base/logger.h"
+#include <sstream>
+#include <iomanip>
 #include "itimer.h"
 #include "ogplay/runtime/common/guest_address_layout.h"
 #include "ogplay/runtime/syscall/syscall.h"
@@ -63,11 +66,11 @@ struct SynchronousFault final {
     std::uint32_t error_code{};
     std::uint32_t context_address{};
 };
-struct SignalFrame final {
-    memory::GuestAddress stack;
-    memory::GuestAddress context;
-    bool realtime{};
-    cpu::A32State saved;
+
+struct SignalDiagnostic final {
+    GuestSynchronousSignal delivery;
+    // For diagnostic attribution only. A stack slot may be reused after siglongjmp.
+    std::optional<memory::GuestAddress> context;
 };
 
 struct ProcessSignalInfo final {
@@ -86,11 +89,13 @@ struct SignalData {
     std::uint64_t curr_target{};
     std::weak_ptr<GuestSignalBinding> binding;
     std::unordered_map<std::uint64_t, std::array<A32SyscallFrame, 32>> senders;
-    std::unordered_map<std::uint64_t, std::vector<SignalFrame>> frames;
+    std::array<std::optional<SignalDiagnostic>, 8> recent;
+    std::uint64_t deliveries{};
     std::unordered_map<std::uint64_t, std::uint64_t> suspend_masks;
     std::unordered_map<std::uint64_t, A32SyscallFrame> restart;
     std::condition_variable changed;
     std::atomic_bool any_pending{};
+    std::atomic_bool catches_data_faults{};
     std::mutex observer_mutex;
     std::function<void()> send_observer;
 };
@@ -172,9 +177,9 @@ public:
     A32SyscallOutcome Send(const A32SyscallFrame&);
     A32SyscallOutcome Suspend(const A32SyscallFrame&);
     A32SyscallOutcome Return(const A32SyscallFrame&);
-    void DeliverHandler(cpu::Cpu&, const cpu::A32State&, std::uint32_t signal, const SignalAction&,
-                        std::uint64_t old_mask, std::optional<SynchronousFault> fault_address,
-                        const ProcessSignalInfo* process = nullptr);
+    memory::GuestAddress DeliverHandler(cpu::Cpu&, const cpu::A32State&, std::uint32_t signal, const SignalAction&,
+                                        std::uint64_t old_mask, std::optional<SynchronousFault> fault_address,
+                                        const ProcessSignalInfo* process = nullptr);
 
     bool Wants(const std::uint64_t id, const std::uint32_t signal) {
         if (!lifecycle || (masks[id] & (UINT64_C(1) << (signal - 1))) != 0) return false;
@@ -525,6 +530,8 @@ A32SyscallOutcome GuestSignalRuntime::Impl::Action(const A32SyscallFrame& frame)
         }
         if (!input.IsNull()) {
             actions[signal] = requested;
+            if (signal == kSigsegv && requested.handler.Value() > 1)
+                catches_data_faults.store(true, std::memory_order_release);
             if (requested.handler.Value() == 1) {
                 const auto bit = UINT64_C(1) << (signal - 1);
                 for (auto& item : pending) item.second &= ~bit;
@@ -623,6 +630,10 @@ bool GuestSignalRuntime::AnyPending() const noexcept {
     return impl_->any_pending.load(std::memory_order_acquire);
 }
 
+bool GuestSignalRuntime::CatchesDataFaults() const noexcept {
+    return impl_->catches_data_faults.load(std::memory_order_acquire);
+}
+
 bool GuestSignalRuntime::Deliverable(const std::uint64_t id) const {
     if (!AnyPending()) return false;
     std::scoped_lock lock(impl_->mutex);
@@ -694,7 +705,8 @@ void GuestSignalRuntime::SetMask(const std::uint64_t id, const std::uint64_t mas
 void GuestSignalRuntime::Retire(const std::uint64_t id) {
     std::unique_lock lock(impl_->mutex);
     impl_->masks.erase(id); impl_->alternate_stacks.erase(id);
-    impl_->pending.erase(id); impl_->senders.erase(id); impl_->frames.erase(id);
+    impl_->pending.erase(id);
+    impl_->senders.erase(id);
     impl_->suspend_masks.erase(id); impl_->restart.erase(id);
     impl_->RefreshAnyPending();
     lock.unlock();
@@ -804,47 +816,67 @@ void GuestSignalRuntime::Deliver(cpu::Cpu& cpu) {
     clear();
 }
 
-bool GuestSignalRuntime::DeliverSynchronousSigill(cpu::Cpu& cpu, const memory::GuestAddress fault_address) {
+std::optional<GuestSynchronousSignal> GuestSignalRuntime::LastSynchronousSignal(const std::uint64_t id) const {
+    const auto& s = *impl_;
+    std::scoped_lock lock(impl_->mutex);
+    for (std::size_t i = 0; i < s.recent.size() && i < s.deliveries; ++i) {
+        const auto& entry = s.recent[(s.deliveries - 1 - i) % s.recent.size()];
+        if (entry && entry->delivery.registers.ThreadId() == id) return entry->delivery;
+    }
+    return std::nullopt;
+}
+
+bool GuestSignalRuntime::DeliverSynchronous(cpu::Cpu& cpu, const cpu::RunResult& stop) {
     auto saved = cpu.GetState();
     const auto id = saved.ThreadId();
     auto& s = *impl_;
-    std::scoped_lock lock(s.mutex);
-    const auto action = s.actions[kSigill];
+    std::unique_lock lock(s.mutex);
+    const auto signal = stop.reason == cpu::RunStopReason::memory_fault ? kSigsegv : kSigill;
+    const auto action = s.actions[signal];
     const auto mask = s.masks[id];
-    if (action.handler.Value() <= 1 || (mask & (UINT64_C(1) << (kSigill - 1))) != 0) return false;
+    if (action.handler.Value() <= 1 || (mask & (UINT64_C(1) << (signal - 1))) != 0) return false;
     if (s.lifecycle && s.lifecycle->State(id).status != GuestThreadStatus::running) return false;
-    saved.SetRegister(cpu::CoreRegister::pc, fault_address.Value());
-    s.DeliverHandler(cpu, saved, kSigill, action, mask, SynchronousFault{fault_address.Value(), kIllIllopc});
+    saved.SetRegister(cpu::CoreRegister::pc, stop.pc.Value());
+    SynchronousFault info{stop.pc.Value(), kIllIllopc};
+    if (signal == kSigsegv) {
+        const auto& fault = stop.fault.value();
+        const bool unmapped = fault.reason == memory::FaultReason::unmapped;
+        info = {fault.address.Value(), unmapped ? kSegvMaperr : kSegvAccerr, kArmDataAbortTrap,
+                (unmapped ? kArmPageTranslationFault : kArmPagePermissionFault) |
+                    (fault.access == memory::AccessType::write ? kArmWriteFault : 0U),
+                fault.address.Value()};
+    }
+    const auto context = s.DeliverHandler(cpu, saved, signal, action, mask, info);
+    s.recent[s.deliveries % s.recent.size()] = SignalDiagnostic{{signal, stop, saved}, context};
+    const auto count = ++s.deliveries;
+    if (count > 8 && !std::has_single_bit(count)) return true;
+    lock.unlock();
+    if (const auto binding = s.binding.lock(); binding && binding->logger) {
+        try {
+            binding->logger->Write(
+                base::LogLevel::info, "runtime.signal", "delivered synchronous guest signal", {.guest_thread = id},
+                {{"count", count},
+                 {"signal", std::string{signal == kSigsegv ? "SIGSEGV" : "SIGILL"}},
+                 {"pc", base::GuestAddress{stop.pc.Value()}},
+                 {"address", base::GuestAddress{info.address}},
+                 {"access", std::string{stop.fault ? memory::ToString(stop.fault->access) : "execute"}},
+                 {"reason",
+                  std::string{stop.fault ? memory::ToString(stop.fault->reason) : cpu::ToString(stop.reason)}}},
+                {.mode = base::RateLimitMode::none});
+        } catch (...) {
+            // A failing diagnostic sink cannot undo delivery.
+        }
+    }
     return true;
 }
 
-bool GuestSignalRuntime::DeliverSynchronousSigsegv(cpu::Cpu& cpu, const memory::GuestAddress pc,
-                                                   const cpu::CpuFault& fault) {
-    auto saved = cpu.GetState();
-    const auto id = saved.ThreadId();
-    auto& s = *impl_;
-    std::scoped_lock lock(s.mutex);
-    const auto action = s.actions[kSigsegv];
-    const auto mask = s.masks[id];
-    if (action.handler.Value() <= 1 || (mask & (UINT64_C(1) << (kSigsegv - 1))) != 0) return false;
-    if (s.lifecycle && s.lifecycle->State(id).status != GuestThreadStatus::running) return false;
-    saved.SetRegister(cpu::CoreRegister::pc, pc.Value());
-    const bool unmapped = fault.reason == memory::FaultReason::unmapped;
-    s.DeliverHandler(cpu, saved, kSigsegv, action, mask,
-                     SynchronousFault{fault.address.Value(), unmapped ? kSegvMaperr : kSegvAccerr, kArmDataAbortTrap,
-                                      (unmapped ? kArmPageTranslationFault : kArmPagePermissionFault) |
-                                          (fault.access == memory::AccessType::write ? kArmWriteFault : 0U),
-                                      fault.address.Value()});
-    return true;
-}
-
-void GuestSignalRuntime::Impl::DeliverHandler(cpu::Cpu& cpu, const cpu::A32State& saved, const std::uint32_t signal,
-                                              const SignalAction& action, const std::uint64_t old_mask,
-                                              const std::optional<SynchronousFault> fault,
-                                              const ProcessSignalInfo* process) {
+memory::GuestAddress GuestSignalRuntime::Impl::DeliverHandler(cpu::Cpu& cpu, const cpu::A32State& saved,
+                                                              const std::uint32_t signal, const SignalAction& action,
+                                                              const std::uint64_t old_mask,
+                                                              const std::optional<SynchronousFault> fault,
+                                                              const ProcessSignalInfo* process) {
     const auto id = saved.ThreadId();
     const auto bit = UINT64_C(1) << (signal - 1);
-    if (frames[id].size() >= 32) throw SyscallError("guest signal nesting limit exceeded");
     const auto alt = alternate_stacks.contains(id) ? alternate_stacks.at(id) : AlternateStack{};
     const auto sp = saved.Register(cpu::CoreRegister::sp);
     const bool on_alt = alt.flags != 2 && sp >= alt.pointer && static_cast<std::uint64_t>(sp) < static_cast<std::uint64_t>(alt.pointer) + alt.size;
@@ -854,10 +886,16 @@ void GuestSignalRuntime::Impl::DeliverHandler(cpu::Cpu& cpu, const cpu::A32State
     constexpr std::uint32_t context_size = 744;
     const auto prefix = rt ? 128U : 0U;
     const auto size = prefix + context_size + 8U;
-    if (top < size || top > UINT32_MAX) throw SyscallError("guest signal stack overflow");
+    const auto overflow = [&](std::uint64_t address) {
+        std::ostringstream out;
+        out << "guest signal stack overflow signal=" << signal << " thread=" << id << " stack=0x" << std::hex
+            << std::setw(8) << std::setfill('0') << address << " sp=0x" << std::setw(8) << sp;
+        return SyscallError(out.str());
+    };
+    if (top < size || top > UINT32_MAX) throw overflow(top);
     const memory::GuestAddress stack{static_cast<std::uint32_t>((top - size) & ~UINT64_C(7))};
     if (((action.flags & 0x08000000U) || on_alt) && alt.flags != 2 && stack.Value() < alt.pointer)
-        throw SyscallError("guest alternate signal stack overflow");
+        throw overflow(stack.Value());
     const auto context = stack.Add(prefix);
     std::vector<std::byte> bytes(size);
     auto word = [&](std::uint32_t offset, std::uint32_t value) {
@@ -901,8 +939,14 @@ void GuestSignalRuntime::Impl::DeliverHandler(cpu::Cpu& cpu, const cpu::A32State
     const auto restorer = (action.flags & 0x04000000U) ? action.restorer : trampoline.Add(rt ? 8 : 0);
     memory.Validate({memory::GuestAddress{action.handler.Value() & ~1U}, 2}, memory::AccessType::execute, id);
     memory.Validate({memory::GuestAddress{restorer.Value() & ~1U}, 2}, memory::AccessType::execute, id);
-    memory.Write(stack, bytes, id);
-    frames[id].push_back({stack, context, rt, saved});
+    try {
+        memory.Write(stack, bytes, id);
+    } catch (const memory::MemoryFault&) {
+        throw overflow(stack.Value());
+    }
+    for (auto& entry : recent) {
+        if (entry && entry->context == context && entry->delivery.registers.ThreadId() == id) entry->context.reset();
+    }
     masks[id] = (masks[id] | action.mask | ((action.flags & 0x40000000U) ? 0 : bit)) & ~kUnblockableSignals;
     if (action.flags & 0x80000000U) actions[signal] = {};
     auto next = saved;
@@ -913,42 +957,51 @@ void GuestSignalRuntime::Impl::DeliverHandler(cpu::Cpu& cpu, const cpu::A32State
     next.SetState((action.handler.Value() & 1) ? cpu::ExecutionState::thumb : cpu::ExecutionState::a32);
     next.SetRegister(cpu::CoreRegister::pc, action.handler.Value() & ~1U);
     cpu.SetState(next);
+    return context;
 }
 
 A32SyscallOutcome GuestSignalRuntime::Impl::Return(const A32SyscallFrame& frame) {
     std::scoped_lock lock(mutex);
-    auto& active = frames[frame.thread_id];
-    if (!frame.cpu_state || active.empty()) throw SyscallError("sigreturn without active signal frame");
-    const auto record = active.back();
-    if (record.stack.Value() != frame.cpu_state->Register(cpu::CoreRegister::sp) || record.realtime != (frame.number == 173))
-        throw SyscallError("sigreturn stack or ABI mismatch");
-    auto restored = record.saved;
+    if (!frame.cpu_state) throw SyscallError("sigreturn missing CPU state");
+    auto restored = *frame.cpu_state;
+    const memory::GuestAddress stack{restored.Register(cpu::CoreRegister::sp)};
+    if (stack.Value() & 7U) throw SyscallError("sigreturn unaligned stack");
+    const bool realtime = frame.number == 173;
+    const auto context = stack.Add(realtime ? 128U : 0U);
     for (std::uint32_t i = 0; i < 16; ++i)
-        restored.SetRegister(static_cast<cpu::CoreRegister>(i), memory.Read32(record.context.Add(32 + i * 4), frame.thread_id));
-    const auto cpsr = memory.Read32(record.context.Add(96), frame.thread_id);
+        restored.SetRegister(static_cast<cpu::CoreRegister>(i),
+                             memory.Read32(context.Add(32 + i * 4), frame.thread_id));
+    const auto cpsr = memory.Read32(context.Add(96), frame.thread_id);
     if ((cpsr & 0x1f) != 0x10 || (cpsr & 0xc0)) throw SyscallError("sigreturn invalid user CPSR");
     restored.SetCpsr(cpsr);
     const auto alignment = restored.State() == cpu::ExecutionState::thumb ? 1U : 3U;
     if ((restored.Register(cpu::CoreRegister::pc) & alignment) != 0)
         throw SyscallError("sigreturn unaligned program counter");
-    if (memory.Read32(record.context.Add(232), frame.thread_id) != 0x56465001 || memory.Read32(record.context.Add(236), frame.thread_id) != 288)
+    if (memory.Read32(context.Add(232), frame.thread_id) != 0x56465001 ||
+        memory.Read32(context.Add(236), frame.thread_id) != 288)
         throw SyscallError("sigreturn invalid VFP context");
     for (std::uint8_t i = 0; i < 64; ++i)
-        restored.SetExtendedRegister(i, memory.Read32(record.context.Add(240 + static_cast<std::uint32_t>(i) * 4), frame.thread_id));
-    restored.SetFpscr(memory.Read32(record.context.Add(496), frame.thread_id));
-    restored.SetFpexc(memory.Read32(record.context.Add(504), frame.thread_id));
-    const auto mask = ReadMask(memory, record.context.Add(104), 8, frame.thread_id);
-    if (record.realtime) {
-        const auto pointer = memory.Read32(record.context.Add(8), frame.thread_id);
-        const auto flags = memory.Read32(record.context.Add(12), frame.thread_id);
-        const auto size = memory.Read32(record.context.Add(16), frame.thread_id);
+        restored.SetExtendedRegister(
+            i, memory.Read32(context.Add(240 + static_cast<std::uint32_t>(i) * 4), frame.thread_id));
+    restored.SetFpscr(memory.Read32(context.Add(496), frame.thread_id));
+    restored.SetFpexc(memory.Read32(context.Add(504), frame.thread_id));
+    const auto mask = ReadMask(memory, context.Add(104), 8, frame.thread_id);
+    if (realtime) {
+        const auto pointer = memory.Read32(context.Add(8), frame.thread_id);
+        const auto flags = memory.Read32(context.Add(12), frame.thread_id);
+        const auto size = memory.Read32(context.Add(16), frame.thread_id);
         if (flags > 2 || (flags != 2 && (pointer == 0 || size < 2048 ||
             static_cast<std::uint64_t>(pointer) + size > UINT32_MAX)))
             throw SyscallError("sigreturn invalid alternate stack");
         alternate_stacks[frame.thread_id] = {pointer, flags == 2 ? 2U : 0U, size};
     }
     masks[frame.thread_id] = mask & ~kUnblockableSignals;
-    active.pop_back();
+    for (auto& entry : recent) {
+        if (entry && entry->context == context && entry->delivery.registers.ThreadId() == frame.thread_id) {
+            entry->delivery.returned = true;
+            entry->context.reset();
+        }
+    }
     A32SyscallOutcome outcome{std::bit_cast<std::int32_t>(restored.Register(cpu::CoreRegister::r0))};
     outcome.restored_state = restored;
     return outcome;

@@ -142,14 +142,14 @@ enum class RunStopReason : std::uint8_t {
     return "unknown";
 }
 
+// Data faults preserve PC at the access. Registers are current as well once
+// RequirePreciseDataFaults was called; base writeback and earlier transfers of
+// the same instruction may already be visible.
 struct CpuFault final {
     memory::GuestAddress address;
     memory::AccessType access;
     memory::FaultReason reason;
     std::uint64_t thread_id{};
-    // The stop PC is the faulting data access and the registers hold its state.
-    // A base writeback or the earlier transfers of the same instruction may already be visible.
-    bool precise_state{};
 };
 
 struct RunResult final {
@@ -173,6 +173,9 @@ public:
     virtual void InvalidateCodeRange(memory::GuestRange) {
         throw std::logic_error("CPU code invalidation is not implemented");
     }
+    // Keep registers current at every data fault from now on, for all CPUs sharing
+    // this process. Backends that always do so need no override.
+    virtual void RequirePreciseDataFaults() {}
     virtual void SetHostCallHook(HostCallHook hook) noexcept {
         static_cast<void>(hook);
     }

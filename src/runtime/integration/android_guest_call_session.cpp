@@ -2292,6 +2292,7 @@ public:
             if (native_sleep_observer_) native_sleep_observer_(waited);
         };
         BindAndroidThreadSyscalls(dispatcher_, futex_table_, memory_bus_, cleanup_wait_limit, account_wait);
+        dispatcher_.signal_binding->logger = logger_;
         BindAndroidSignalSyscalls(dispatcher_, address_space_, &lifecycle_, GuestCpuEnvironment::ClassifyUserUndefined);
         signal_timer_scope_.emplace(dispatcher_.signal_binding->runtime);
         BindAndroidProcessSyscalls(dispatcher_, address_space_, [this](const GuestVmaAnnotation& annotation) {

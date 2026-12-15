@@ -53,7 +53,8 @@ namespace {
                                                 const cpu::RunResult& stopped, const cpu::A32State& state,
                                                 const GuestThreadRuntimeState& lifecycle_state,
                                                 const memory::AddressSpace& address_space,
-                                                const GuestModuleLocator& locate_module) {
+                                                const GuestModuleLocator& locate_module,
+                                                const GuestSignalBinding& signals) {
     const auto& request = lifecycle_state.exit_request;
     std::ostringstream out;
     out << "A32 guest call terminated by a guest thread exit request:\n"
@@ -85,6 +86,14 @@ namespace {
             << request.link_register << "\n";
     }
     out << DescribeA32GuestStop(stopped, state, address_space, locate_module);
+    if (signals.runtime) {
+        if (const auto prior = signals.runtime->LastSynchronousSignal(request.requesting_thread_id)) {
+            out << "\n  previously delivered synchronous signal (not necessarily the cause of exit): " << std::dec
+                << prior->signal << (prior->signal == 11 ? "(SIGSEGV)" : "(SIGILL)")
+                << " sigreturn=" << (prior->returned ? "yes" : "no") << "\n"
+                << DescribeA32GuestStop(prior->stop, prior->registers, address_space, locate_module);
+        }
+    }
     return out.str();
 }
 
@@ -97,9 +106,9 @@ bool TryDeliverSynchronousCpuSignal(cpu::Cpu& cpu, const cpu::RunResult& stopped
         if (stopped.fault && dispatcher.memory_mappings.fault_detail &&
             !dispatcher.memory_mappings.fault_detail(stopped.fault->address).empty())
             return false;
-        return binding.runtime && stopped.fault && stopped.fault->precise_state &&
+        return binding.runtime && stopped.fault && stopped.fault->access != memory::AccessType::execute &&
                stopped.fault->reason != memory::FaultReason::misaligned &&  // SIGBUS on Linux
-               binding.runtime->DeliverSynchronousSigsegv(cpu, stopped.pc, *stopped.fault);
+               binding.runtime->DeliverSynchronous(cpu, stopped);
     }
     if (stopped.reason != cpu::RunStopReason::unsupported_instruction &&
         stopped.reason != cpu::RunStopReason::undefined_instruction) {
@@ -107,7 +116,7 @@ bool TryDeliverSynchronousCpuSignal(cpu::Cpu& cpu, const cpu::RunResult& stopped
     }
     return binding.runtime && binding.classify_user_undefined &&
            binding.classify_user_undefined(stopped.reason, stopped.instruction, cpu.GetState().State()) &&
-           binding.runtime->DeliverSynchronousSigill(cpu, stopped.pc);
+           binding.runtime->DeliverSynchronous(cpu, stopped);
 }
 
 SupervisorCallProgress ConsumeAndroidArmSupervisorCall(cpu::Cpu& cpu, const cpu::RunResult& stopped,
@@ -224,7 +233,7 @@ A32GuestCallResult InvokeA32GuestCall(cpu::Cpu& cpu, A32SyscallDispatcher& dispa
             const cpu::RunResult interrupted{0, cpu::RunStopReason::halt_requested,
                 memory::GuestAddress{cpu.GetState().Register(cpu::CoreRegister::pc)}, 0, 0, std::nullopt};
             const auto message = DescribeGuestCallExit(frame, consumed, interrupted, cpu.GetState(), current_before_run,
-                                                       address_space, locate_module);
+                                                       address_space, locate_module, *dispatcher.signal_binding);
             if (current_before_run.exit_request.origin == GuestThreadExitOrigin::syscall_exit ||
                 current_before_run.exit_request.origin == GuestThreadExitOrigin::syscall_exit_group)
                 throw A32GuestCallExit(message, current_before_run);
@@ -265,8 +274,8 @@ A32GuestCallResult InvokeA32GuestCall(cpu::Cpu& cpu, A32SyscallDispatcher& dispa
         }
         const auto current = lifecycle.State(state.ThreadId());
         if (current.status != GuestThreadStatus::running) {
-            const auto message =
-                DescribeGuestCallExit(frame, consumed, stopped, cpu.GetState(), current, address_space, locate_module);
+            const auto message = DescribeGuestCallExit(frame, consumed, stopped, cpu.GetState(), current, address_space,
+                                                       locate_module, *dispatcher.signal_binding);
             if (current.exit_request.origin == GuestThreadExitOrigin::syscall_exit ||
                 current.exit_request.origin == GuestThreadExitOrigin::syscall_exit_group)
                 throw A32GuestCallExit(message, current);

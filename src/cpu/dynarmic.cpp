@@ -107,6 +107,8 @@ public:
     std::vector<Dynarmic::A32::Jit*> jits;
     std::vector<DynarmicCacheSnapshot> snapshots;
     const std::shared_ptr<ExecutionBudget> budget;
+    // Set once, before the cached blocks of every registered JIT are dropped.
+    std::atomic_bool precise_data_faults{};
     // Publish before a leased processor can create any reservation. Never
     // shrink: retired IDs can still be conservatively scanned and reused.
     std::atomic<std::size_t> processor_high_water{};
@@ -147,8 +149,9 @@ class DynarmicCpu::Impl final {
 public:
     class Callbacks final : public Dynarmic::A32::UserCallbacks {
     public:
-        explicit Callbacks(memory::MemoryBus& memory_bus) noexcept
+        Callbacks(memory::MemoryBus& memory_bus, const std::atomic_bool& precise_data_faults) noexcept
             : memory_bus_(memory_bus),
+              precise_data_faults_(precise_data_faults),
               direct_pages_(memory_bus.DirectPageTable()),
               read_pages_(memory_bus.DirectReadPageTable()) {}
 
@@ -246,11 +249,9 @@ public:
                                   &memory::MemoryBus::CompareExchange64);
         }
 
-        // Runtime-generated code may rely on fault handlers that inspect and
-        // resume guest state (managed null checks). Other code stays optimized.
-        bool PreciseDataFaults(const Dynarmic::A32::VAddr pc) override {
-            return memory_bus_.IsWritableCode(memory::GuestAddress{pc});
-        }
+        // Only a guest fault handler can observe or resume registers, so other
+        // processes keep dead register writes and unused loads eliminated.
+        bool PreciseDataFaults() override { return precise_data_faults_.load(std::memory_order_acquire); }
 
         void InterpreterFallback(const Dynarmic::A32::VAddr pc,
                                  std::size_t) override {
@@ -434,6 +435,7 @@ public:
         }
 
         memory::MemoryBus& memory_bus_;
+        const std::atomic_bool& precise_data_faults_;
         memory::DirectMemoryPageTable* direct_pages_;
         memory::DirectMemoryPageTable* read_pages_;
         Dynarmic::A32::Jit* jit_{};
@@ -460,7 +462,7 @@ public:
         : context(std::move(execution_context)),
           processor_lease(context),
           processor_id(processor_lease.id),
-          callbacks(memory_bus),
+          callbacks(memory_bus, context->impl_->precise_data_faults),
           jit(MakeConfig(callbacks, thread_pointer, *context, processor_id)) {
         callbacks.Attach(jit);
         mapping_subscription = memory_bus.ObserveMappingChanges([this](memory::GuestRange range) {
@@ -497,7 +499,7 @@ public:
             8U | 16U | 32U | 64U;
         config.only_detect_misalignment_via_page_table_on_page_boundary = true;
         // Checked only after a callback fallback, so direct page accesses pay nothing.
-        // Register get/set elimination is chosen per block by PreciseDataFaults.
+        // PreciseDataFaults decides whether accesses also fence register elimination.
         config.check_halt_on_memory_access = true;
         config.enable_cycle_counting = true;
         // 16 MiB was exhausted by real titles at steady state: Dynarmic clears
@@ -581,7 +583,6 @@ RunResult DynarmicCpu::Run(const std::uint64_t tick_budget) {
                                                                        : base::PerfCounter::cpu_exit_other);
         if (pending.fault && pending.fault->access != memory::AccessType::execute) {
             pending.pc = memory::GuestAddress{impl_->jit.Regs()[15]};
-            pending.fault->precise_state = impl_->callbacks.PreciseDataFaults(pending.pc.Value());
         }
         return {ticks, pending.reason, pending.pc, pending.instruction,
                 pending.immediate, pending.fault};
@@ -631,6 +632,16 @@ void DynarmicCpu::SetHostCallHook(const HostCallHook hook) noexcept {
     // HLE/JNI may block or reenter guest code. Under admission control every
     // SVC returns to the runner first, releasing the lease before dispatch.
     impl_->callbacks.SetHostCallHook(impl_->context->impl_->budget ? HostCallHook{} : hook);
+}
+
+void DynarmicCpu::RequirePreciseDataFaults() {
+    auto& context = *impl_->context->impl_;
+    std::scoped_lock lock(context.mutex);
+    if (context.precise_data_faults.exchange(true, std::memory_order_acq_rel)) return;
+    // Queued like a range invalidation. A block translated before the flag was
+    // visible is dropped when its owner next enters or leaves the JIT.
+    for (auto* jit : context.jits)
+        if (jit) jit->ClearCache();
 }
 
 void DynarmicCpu::InvalidateCodeRange(const memory::GuestRange range) {

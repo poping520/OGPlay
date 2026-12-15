@@ -518,11 +518,43 @@ TEST_CASE("guest exit syscall report keeps syscall and call-site evidence") {
               ogplay::runtime::GuestThreadExitOrigin::syscall_exit);
         const std::string message = error.what();
         INFO(message);
+        CHECK(message.find("previously delivered synchronous signal") == std::string::npos);
         CHECK(message.find("origin=syscall_exit code=23") != std::string::npos);
         CHECK(message.find("syscall=1(exit)") != std::string::npos);
         CHECK(message.find("pc=0x00012000 lr=0x00010040") !=
               std::string::npos);
         CHECK(message.find("thread:    guest=95") != std::string::npos);
+    }
+}
+
+TEST_CASE("guest exit_group from a SIGSEGV handler reports the previous fault") {
+    using namespace ogplay;
+    RunnerFixture f;
+    f.bus.Write32(f.code, 0xe5901000U);          // ldr r1,[r0]
+    f.bus.Write32(f.code.Add(16), 0xe3a070f8U);  // mov r7,#248
+    f.bus.Write32(f.code.Add(20), 0xef000000U);
+    f.Start(95);
+    runtime::BindAndroidThreadLifecycleSyscalls(f.dispatcher, f.lifecycle);
+    runtime::BindAndroidSignalSyscalls(f.dispatcher, f.memory, &f.lifecycle);
+    f.bus.Write32(f.stack, f.code.Add(16).Value());
+    runtime::A32SyscallFrame action;
+    action.number = 67;
+    action.thread_id = 95;
+    action.arguments = {11, f.stack.Value()};
+    REQUIRE(f.dispatcher.Dispatch(action) == 0);
+    const runtime::A32GuestCallFrame frame{f.code, {0x1234, 0, 0, 0}, {}, 95, false};
+    try {
+        static_cast<void>(runtime::InvokeA32GuestCall(f.cpu, f.dispatcher, f.lifecycle, f.memory, frame,
+                                                      f.stack.Add(f.memory.PageSize()), f.code.Add(64), 32));
+        FAIL("exit_group returned");
+    } catch (const runtime::A32GuestCallExit& error) {
+        const std::string message = error.what();
+        CHECK(message.find("syscall=248(exit_group)") != std::string::npos);
+        const auto prior = message.find("previously delivered synchronous signal (not necessarily the cause of exit)");
+        REQUIRE(prior != std::string::npos);
+        CHECK(message.find("11(SIGSEGV) sigreturn=no", prior) != std::string::npos);
+        CHECK(message.find("pc=0x00010000", prior) != std::string::npos);
+        CHECK(message.find("address=0x00001234", prior) != std::string::npos);
     }
 }
 

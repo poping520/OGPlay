@@ -190,7 +190,6 @@ public:
     // Reads mapped pages whatever their guest protection, for file write-back.
     void ReadMapped(GuestAddress address, std::span<std::byte> destination) const;
     void WriteMapped(GuestAddress address, std::span<const std::byte> source);
-    [[nodiscard]] bool IsWritableCode(GuestAddress address) const;
     [[nodiscard]] std::uint64_t AccessiblePrefix(GuestAddress address, std::uint64_t maximum, AccessType access) const;
     void Validate(const GuestRange& range, AccessType access, std::uint64_t thread_id = 0) const;
     // Synchronous native access. Caller excludes unmap/protect/restore and keeps the

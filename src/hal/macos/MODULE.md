@@ -51,6 +51,7 @@
 数据由 WebKit 放在 Library/WebKit。private/临时沙盒/13.x 使用 nonPersistentDataStore。
 登记表通过 HostUserDataDirectory 定位，目录为空不写；测试使用隔离目录。
 旧登记路径失效时，在下次持久 store 初始化申请删除；成功才移除登记，失败保留重试。
+必须先创建本沙盒的 store 再申请删除，因为删除回调依赖创建 store 时初始化的 WebKit 主 RunLoop。
 外部删沙盒后即时无残余尚不保证。
 不使用 defaultDataStore 或用户浏览器资料，最低系统版本仍为 13.3，无私有 WebKit API。
 

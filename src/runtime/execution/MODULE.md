@@ -28,6 +28,9 @@ JNI、framework 或 integration。
 - 启用 signal runtime 时，主调用与 clone runner 每次 CPU 运行前投递信号，纯计算最多
   50000 tick 检查一次；目标 CPU 只由其所属宿主线程修改。clone 发布 child 前继承 mask，
   join 后退役信号状态，pending 与备用栈不继承。
+- 所有 guest 代码的数据访问故障向未屏蔽的用户处理器同步投递 SIGSEGV。默认、忽略、屏蔽、
+  取指、未对齐、宿主调用内故障及文件 EOF 门控页保留原诊断。同步 SIGILL 仍需虚拟 CPU 分类。
+  sigreturn 通过 syscall 从当前 guest 栈恢复，执行器不跟踪活动信号帧。
 - init array 正序、fini array 逆序，调用前完整验证。
 - child 从 parent CPU 状态派生，r0、SP、TLS、TID 和退出清理必须精确。child TID 递增分配，
   本进程 PID 留给主线程、分配器跳过；提交器对 DexVM 身份区间 [0x4000, 0x4f00) 与 OpenSL callback TID 返回 EAGAIN，分配器顺延。
@@ -50,6 +53,8 @@ JNI、framework 或 integration。
   预算耗尽诊断必须包含 consumed tick、PC 与 LR，供 exact-title 定位有限但昂贵的 guest 路径。
   guest 在调用中请求退出时，报告必须保留调用 target/累计 tick、退出来源/码/requester、
   syscall PC/LR，以及统一 A32 stop、寄存器和可读时的指令窗口；不得折叠为固定短句。
+  退出报告按 requester 查询信号运行时保留的最近一次同步投递，附当时的 PC、寄存器、故障和
+  sigreturn 标记，模块名由执行层解析。此前信号可能是正常探测，不一定是退出原因。
   同一报告从 r11 按 API 19 GCC frame record 最多展开 16 帧，输出归一化 PC、原始 LR、FP
   及明确停止原因；不可读、非单调或无 frame pointer 只截断回溯，不得遮蔽退出事实。
   JNI native 帧可显式参与 watchdog 续期，但只有分发结果为 `handled_advanced`（真实 park、

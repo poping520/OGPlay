@@ -1,11 +1,19 @@
 #include "ogplay/runtime/syscall/syscall_bridge.h"
 
+#include "ogplay/runtime/syscall/guest_signal_runtime.h"
+
 #include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 
 namespace ogplay::runtime {
+namespace {
+
+constexpr std::uint32_t kArmSigaction = 67;
+constexpr std::uint32_t kArmRtSigaction = 174;
+
+}  // namespace
 
 std::optional<A32SyscallDispatchResult> DispatchAndroidArmSupervisorCall(
     cpu::Cpu& cpu, const cpu::RunResult& stop,
@@ -33,6 +41,12 @@ std::optional<A32SyscallDispatchResult> DispatchAndroidArmSupervisorCall(
         frame.arguments[1] > frame.arguments[0]) {
         cpu.InvalidateCodeRange({memory::GuestAddress{frame.arguments[0]},
             static_cast<std::uint64_t>(frame.arguments[1]) - frame.arguments[0]});
+    }
+    // A new SIGSEGV handler may inspect or resume registers at its next fault, so
+    // the CPU backend must be exact before the installing guest code resumes.
+    if ((frame.number == kArmSigaction || frame.number == kArmRtSigaction) && dispatcher.signal_binding->runtime &&
+        dispatcher.signal_binding->runtime->CatchesDataFaults()) {
+        cpu.RequirePreciseDataFaults();
     }
     if (outcome.restored_state) {
         state = *outcome.restored_state;

@@ -65,7 +65,6 @@
 - `ReadMapped` / `WriteMapped`：忽略 guest 权限读取/写入已映射页，供共享文件映射写回及节点刷新；
   整段先校验，未映射仍抛 MemoryFault，失败不写入。WriteMapped 在账本锁内搬运字节并推进 generation，
   锁外发布范围变更，保证写票据与翻译缓存失效；不临时改变 guest 保护位。
-- `IsWritableCode`：查询已映射页是否同时可写可执行，供 CPU 识别 guest 运行时生成的代码；权限变化经映射通知使旧块失效。
 - `DirectReadPageTable`：独立的数据读取页表，仅发布已映射且具有 read 权限的页，
   包含 R/RX；不得用于写入或取指。observer 禁用，两张表使用相同映射发布及恢复边界。
 - `DescribeMappings(maximum_ranges)`：同一锁内按地址合并连续同权限已映射页，仅返回

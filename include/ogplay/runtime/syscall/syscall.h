@@ -27,6 +27,10 @@
 #include "ogplay/runtime/common/supervisor_call_progress.h"
 #include "ogplay/runtime/vfs/vfs.h"
 
+namespace ogplay::base {
+class Logger;
+}
+
 namespace ogplay::runtime::net {
 class GuestNetworkStack;
 }
@@ -153,6 +157,7 @@ struct GuestSignalBinding final {
     std::shared_ptr<GuestSignalRuntime> runtime;
     cpu::FutexTable* waiters{};
     UserUndefinedClassifier classify_user_undefined{};
+    base::Logger* logger{};
 };
 
 class A32SyscallDispatcher final {

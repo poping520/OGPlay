@@ -421,7 +421,7 @@ note = "M1 固定 A32/T32 核心与扩展寄存器、线程号、运行结果和
 [runtime.guest_fault_diagnostics]
 status = "complete"
 test = "tests/base/logger_tests.cpp; tests/runtime/guest_thread_runner_tests.cpp; tests/runtime/application_startup_tests.cpp; tests/runtime/native_library_loader_tests.cpp; tests/runtime/jni_bridge_framework_tests.cpp; tests/runtime/jni_bridge_objects_tests.cpp; tests/runtime/jni_bridge_threads_tests.cpp; tests/runtime/jni_android_platform_tests.cpp; tests/runtime/guest_native_values_tests.cpp; tests/runtime/java_zip_native_tests.cpp; tests/runtime/guest_crypto_bks_tests.cpp; tests/runtime/guest_crypto_certificates_tests.cpp; tests/runtime/application_exit_tests.cpp; tests/runtime/native_activity_process_tests.cpp; tests/runtime/native_dlopen_tests.cpp; tests/dexvm/vm_thread_tests.cpp"
-note = "统一 A32 异常停止报告，含十六进制 PC/fault/核心寄存器、具名 stop/fault、guest thread 与有界指令窗口；文本按 Java/JNI/stop/fault/register/code 分层，JSONL 保留原值。RegisterNatives 失败附 class/method/descriptor，未捕获 Java 异常附类名、消息与 guest 栈。"
+note = "统一 A32 异常停止报告，含十六进制 PC/fault/核心寄存器、具名 stop/fault、guest thread 与有界指令窗口；文本按 Java/JNI/stop/fault/register/code 分层，JSONL 保留原值。RegisterNatives 失败附 class/method/descriptor，未捕获 Java 异常附类名、消息与 guest 栈。进程保留最近 8 次同步信号，退出报告按请求线程附最近投递现场及 sigreturn 标记，不推断因果。"
 
 [cpu.interpreter]
 status = "partial"
@@ -436,7 +436,7 @@ note = "主执行后端，遵守 MemoryBus、tick、停止与 fault 契约，支
 [cpu.arm_user_coprocessor]
 status = "partial"
 test = "tests/cpu/dynarmic_tests.cpp#BND-44; tests/runtime/guest_thread_runner_tests.cpp#BND-44; tests/runtime/guest_thread_runner_tests.cpp#BND-57; tests/runtime/guest_cpu_environment_tests.cpp#BND-57"
-note = "A32/T32 旧式 CP15 DMB/DSB/ISB 映射为原生屏障，TPIDRURO 只读；其他协处理器操作停在原 PC/IT。上层仅将虚拟 Cortex-A9 PL0 不可访问的 CP15、不存在的协处理器和非法编码转同步 SIGILL。TPIDRURW、CP14、完整 CP15、访存 fault 到 SIGSEGV 与 JIT 内部断言隔离仍有缺口。"
+note = "A32/T32 旧式 CP15 DMB/DSB/ISB 映射为原生屏障，TPIDRURO 只读；其他协处理器操作停在原 PC/IT。上层仅将虚拟 Cortex-A9 PL0 不可访问的 CP15、不存在的协处理器和非法编码转同步 SIGILL。TPIDRURW、CP14、完整 CP15 与 JIT 内部断言隔离仍有缺口。"
 
 [cpu.thread_model]
 status = "complete"
@@ -2042,7 +2042,7 @@ note = "按打开冻结的 cmdline 与 ps/setArgV0 共用应用名；maps 报告
 [runtime.guest_signals]
 status = "partial"
 test = "tests/runtime/syscall_signal_tests.cpp; tests/runtime/guest_thread_runner_tests.cpp; tests/runtime/guest_clone_thread_runtime_tests.cpp; tests/cpu/futex_tests.cpp; tests/runtime/guest_cpu_environment_tests.cpp#BND-57; tests/dexvm/vm_monitor_tests.cpp; tests/runtime/android_guest_call_session_tests.cpp"
-note = "ARM legacy/RT 帧支持备用栈、嵌套、ucontext。tkill/tgkill 私有 pending；kill 本进程共享 pending，主线程优先、否则轮转，私有先出队。ITIMER_REAL 用统一 Clock 和进程辅助线程发 SI_KERNEL SIGALRM，默认组退出保留来源；VIRTUAL/PROF 子键 ENOSYS。SA_RESTART 仅无超时 futex。同步 SIGILL/可写可执行页 SIGSEGV 与 Java 投递沿原边界；实时队列、作业控制、rt_sigqueueinfo、自动 SIGCHLD、外部进程信号未实现。"
+note = "ARM legacy/RT 帧支持备用栈、嵌套、ucontext。tkill/tgkill 私有 pending；kill 本进程共享 pending，主线程优先、否则轮转，私有先出队。ITIMER_REAL 用统一 Clock 和进程辅助线程发 SI_KERNEL SIGALRM，默认组退出保留来源；VIRTUAL/PROF 子键 ENOSYS。SA_RESTART 仅无超时 futex。同步 SIGILL、任意代码数据故障 SIGSEGV 仅投未屏蔽用户处理器，sigreturn 从 SP 恢复；实时队列、作业控制、rt_sigqueueinfo、自动 SIGCHLD、外部进程信号未实现。"
 
 [runtime.guest_cpu_facts]
 status = "partial"

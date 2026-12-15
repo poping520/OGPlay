@@ -515,13 +515,6 @@ public:
         PublishMappingChange(range);
     }
 
-    [[nodiscard]] bool IsWritableCode(const GuestAddress address) const {
-        std::scoped_lock lock(mutex_);
-        const auto page = static_cast<std::size_t>(address.Value() / page_size_);
-        return mapped_[page] && HasProtection(pages_[page], PageProtection::write) &&
-               HasProtection(pages_[page], PageProtection::execute);
-    }
-
     std::byte* ResolveNativeRange(const GuestRange& range, AccessType access) {
         std::scoped_lock lock(mutex_);
         if (range.Size() != 0) ValidateLocked(range, access, 0);
@@ -1034,10 +1027,6 @@ void AddressSpace::WriteMapped(const GuestAddress address, const std::span<const
 
 void AddressSpace::ReadMapped(const GuestAddress address, const std::span<std::byte> destination) const {
     impl_->ReadMapped(address, destination);
-}
-
-bool AddressSpace::IsWritableCode(const GuestAddress address) const {
-    return impl_->IsWritableCode(address);
 }
 
 std::uint64_t AddressSpace::AccessiblePrefix(GuestAddress address, std::uint64_t maximum, AccessType access) const {

@@ -400,16 +400,94 @@ bool TranslatorVisitor::asimd_VQDMULH_scalar(]=] _asimd_source "${_asimd_source}
 endforeach()
 target_include_directories(dynarmic BEFORE PRIVATE "${_asimd_output}")
 
-# ---- Precise data faults (all hosts) ----
-# Every data access leaves a block at a MemoryAbort with the faulting PC. Blocks the
-# callbacks select also keep guest registers current; the others stay optimized.
+# ---- Fault-observable IR (all hosts) ----
+# Once a guest can catch data faults, an abort exposes every preceding register write,
+# even for an unused load. Until then the passes keep their upstream output.
+function(_fault_pass name expected)
+    set(_input "${PROJECT_SOURCE_DIR}/third_party/dynarmic/src/dynarmic/ir/opt/${name}.cpp")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_input}")
+    file(READ "${_input}" _source)
+    string(REPLACE "\r\n" "\n" _source "${_source}")
+    string(SHA256 _hash "${_source}")
+    if(NOT _hash STREQUAL expected)
+        message(FATAL_ERROR "Dynarmic ${name} changed; review data fault barriers")
+    endif()
+    if(name STREQUAL "a32_get_set_elimination_pass")
+        string(REPLACE "void FlagsPass(IR::Block& block) {" "void FlagsPass(IR::Block& block, const bool precise) {"
+            _source "${_source}")
+        string(REPLACE "void RegisterPass(IR::Block& block) {" "void RegisterPass(IR::Block& block, const bool precise) {"
+            _source "${_source}")
+        string(REPLACE "void A32GetSetElimination(IR::Block& block, A32GetSetEliminationOptions) {\n    FlagsPass(block);\n    RegisterPass(block);"
+            "void A32GetSetElimination(IR::Block& block, const bool precise) {\n    FlagsPass(block, precise);\n    RegisterPass(block, precise);"
+            _source "${_source}")
+        string(REPLACE "            if (ReadsFromCPSR(opcode)"
+            [=[            if (precise && IsMemoryReadOrWrite(opcode)) {
+                nzcvq.set_not_required = nzcv.set_not_required = nz.set_not_required = false;
+                c_flag.set_not_required = ge.set_not_required = false;
+            }
+            if (ReadsFromCPSR(opcode)]=] _source "${_source}")
+        string(REPLACE "            if (ReadsFromCoreRegister(opcode)"
+            [=[            if (precise && IsMemoryReadOrWrite(opcode)) {
+                for (auto& info : reg_info) info.last_set_instruction.reset();
+                for (auto& info : ext_reg_info) info.last_set_instruction.reset();
+            }
+            if (ReadsFromCoreRegister(opcode)]=] _source "${_source}")
+        if(NOT _source MATCHES "c_flag.set_not_required = ge.set_not_required = false" OR
+           NOT _source MATCHES "FlagsPass\\(block, precise\\);\n    RegisterPass\\(block, precise\\);" OR
+           NOT _source MATCHES "ext_reg_info\\) info.last_set_instruction.reset")
+            message(FATAL_ERROR "Dynarmic register or flag fault barrier did not apply")
+        endif()
+    else()
+        string(REPLACE "!inst.HasUses() && !MayHaveSideEffects(inst.GetOpcode())"
+            "!inst.HasUses() && !MayHaveSideEffects(inst.GetOpcode()) && !(keep_loads && IsMemoryRead(inst.GetOpcode()))"
+            _source "${_source}")
+        string(REPLACE "void DeadCodeElimination(IR::Block& block) {"
+            "void DeadCodeElimination(IR::Block& block, bool keep_loads);\n\nvoid DeadCodeElimination(IR::Block& block) {\n    DeadCodeElimination(block, false);\n}\n\nvoid DeadCodeElimination(IR::Block& block, const bool keep_loads) {"
+            _source "${_source}")
+        if(NOT _source MATCHES "keep_loads && IsMemoryRead" OR NOT _source MATCHES "const bool keep_loads\\) {")
+            message(FATAL_ERROR "Dynarmic unused load protection did not apply")
+        endif()
+    endif()
+    set(_output "${CMAKE_BINARY_DIR}/generated/dynarmic-fault-passes/${name}.cpp")
+    file(WRITE "${_output}.in" "${_source}")
+    configure_file("${_output}.in" "${_output}" COPYONLY)
+    get_target_property(_sources dynarmic SOURCES)
+    set(_original "${_sources}")
+    list(FILTER _sources EXCLUDE REGEX "ir/opt/${name}\\.cpp$")
+    if(_sources STREQUAL _original)
+        message(FATAL_ERROR "Dynarmic source missing: ${name}")
+    endif()
+    list(APPEND _sources "${_output}")
+    set_property(TARGET dynarmic PROPERTY SOURCES "${_sources}")
+endfunction()
+_fault_pass(a32_get_set_elimination_pass 4277278ada77387fbec2e6a306acb4af86405f40bc54deb75df16d5274de1d80)
+_fault_pass(dead_code_elimination_pass 57782ff414e7d1c716842e50cc61a11bf62f1aba9e2ee15cf77aefad3ac52380)
+
 set(_precise_config_hash a3b54e06be8f22f13271d47fb5e49d1573f6236f08080d18dbdcb1f0ea01c658)
 macro(_precise_adapt_config)
     string(REPLACE "    /// The interpreter must execute exactly num_instructions starting from PC."
-        "    // OGPlay extension: keep guest state current at data faults in the block at pc.\n    virtual bool PreciseDataFaults(VAddr /*pc*/) { return false; }\n\n    /// The interpreter must execute exactly num_instructions starting from PC."
+        "    // OGPlay extension: true once guest code can observe state at data faults.\n    virtual bool PreciseDataFaults() { return false; }\n\n    /// The interpreter must execute exactly num_instructions starting from PC."
         _source "${_source}")
     if(NOT _source MATCHES "PreciseDataFaults")
         message(FATAL_ERROR "Dynarmic precise data fault configuration did not apply")
+    endif()
+endmacro()
+# Makes a backend's IR pipeline ask the callbacks before each translation.
+macro(_precise_adapt_pipeline backend_namespace options)
+    string(REPLACE "namespace ${backend_namespace} {"
+        "namespace Dynarmic::Optimization {\nvoid A32GetSetElimination(IR::Block& block, bool precise);\nvoid DeadCodeElimination(IR::Block& block, bool keep_loads);\n}\n\nnamespace ${backend_namespace} {"
+        _source "${_source}")
+    string(REPLACE "Optimization::NamingPass(ir_block);"
+        "Optimization::NamingPass(ir_block);\n    const bool precise = conf.callbacks->PreciseDataFaults();"
+        _source "${_source}")
+    string(REPLACE "Optimization::A32GetSetElimination(ir_block, ${options});"
+        "Optimization::A32GetSetElimination(ir_block, precise);" _source "${_source}")
+    string(REPLACE "Optimization::DeadCodeElimination(ir_block);"
+        "Optimization::DeadCodeElimination(ir_block, precise);" _source "${_source}")
+    if(NOT _source MATCHES "bool precise = conf" OR NOT _source MATCHES "A32GetSetElimination\\(ir_block, precise\\)" OR
+       NOT _source MATCHES "DeadCodeElimination\\(ir_block, precise\\)" OR
+       NOT _source MATCHES "void DeadCodeElimination\\(IR::Block& block, bool keep_loads\\);")
+        message(FATAL_ERROR "${backend_namespace} precise data fault pipeline did not apply")
     endif()
 endmacro()
 
@@ -452,12 +530,7 @@ function(_rp_adapt relative expected)
         string(REPLACE "        Optimization::A32GetSetElimination(ir_block, {.convert_nzc_to_nz = true});"
             "        Optimization::A32GetSetElimination(ir_block, {.convert_nzc_to_nz = true});\n        ForwardAdjacentFpscrNZCV(ir_block);"
             _source "${_source}")
-        string(REPLACE "    if (conf.HasOptimization(OptimizationFlag::GetSetElimination)) {"
-            "    if (conf.HasOptimization(OptimizationFlag::GetSetElimination) && !conf.callbacks->PreciseDataFaults(A32::LocationDescriptor{descriptor}.PC())) {"
-            _source "${_source}")
-        if(NOT _source MATCHES "PreciseDataFaults")
-            message(FATAL_ERROR "Dynarmic A32 precise data fault adaptation did not apply")
-        endif()
+        _precise_adapt_pipeline(Dynarmic::Backend::Arm64 "{.convert_nzc_to_nz = true}")
         # Wrapped fallback memory calls preserve live guest FPSR. Normal
         # page-table loads/stores need not spill it on their fast path.
         string(REPLACE "ABI_PushRegisters(code, save_regs, 0);"
@@ -595,7 +668,7 @@ target_include_directories(dynarmic BEFORE PUBLIC "$<BUILD_INTERFACE:${_rp_outpu
 # A newly shadowed vendor header is absent from existing dependency files.
 # Bump the ABI marker when adding such a header so incremental builds rebuild
 # both the backend and its consumers rather than mixing object layouts.
-target_compile_definitions(dynarmic PUBLIC OGPLAY_DYNARMIC_READ_PAGES_ABI=11)
+target_compile_definitions(dynarmic PUBLIC OGPLAY_DYNARMIC_READ_PAGES_ABI=13)
 endif()
 
 # ---- x64 precise data faults and Windows A32 data reads ----
@@ -659,11 +732,12 @@ foreach(_precise_entry IN LISTS _precise_entries)
         endif()
     else()
         string(REPLACE "GetSetElimination) && !conf.check_halt_on_memory_access)"
-            "GetSetElimination) && !conf.callbacks->PreciseDataFaults(A32::LocationDescriptor{descriptor}.PC()))"
+            "GetSetElimination))"
             _source "${_source}")
-        if(NOT _source MATCHES "PreciseDataFaults")
+        if(NOT _source MATCHES "GetSetElimination\\)\\) \\{")
             message(FATAL_ERROR "Dynarmic x64 precise data fault adaptation did not apply")
         endif()
+        _precise_adapt_pipeline(Dynarmic::A32 "{.convert_nz_to_nzc = true}")
     endif()
     get_filename_component(_parent "${_precise_output}/${_precise_relative}" DIRECTORY)
     file(MAKE_DIRECTORY "${_parent}")
@@ -685,7 +759,7 @@ endif()
 list(APPEND _precise_sources "${_dyn_x64_interface}")
 set_property(TARGET dynarmic PROPERTY SOURCES "${_precise_sources}")
 target_include_directories(dynarmic BEFORE PUBLIC "$<BUILD_INTERFACE:${_precise_output}>")
-target_compile_definitions(dynarmic PUBLIC OGPLAY_DYNARMIC_PRECISE_FAULTS_ABI=1)
+target_compile_definitions(dynarmic PUBLIC OGPLAY_DYNARMIC_PRECISE_FAULTS_ABI=3)
 endif()
 
 # ---- Windows x64 cache statistics ----

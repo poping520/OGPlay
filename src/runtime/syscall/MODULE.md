@@ -177,7 +177,7 @@ framework、execution 或 integration。
   线程共享同一请求事实，供即时错误与后续诊断读取。宿主失败通知可由已 exited 但未 reap
   的线程发起，终止其余存活线程；syscall 来源仍要求活跃调用者，已退出状态不回退。
 - 进程 signal runtime 共享 dispositions 与 shared_pending，按线程保存 mask/private pending/
-  备用栈/活动帧；旧与 RT action/suspend/return ABI 独立编组。tkill 只接受当前进程活跃 TID，
+  备用栈；旧与 RT action/suspend/return ABI 独立编组。tkill 只接受当前进程活跃 TID，
   tgkill 额外校验当前 PID，仍只进入线程私有 pending；kill 本进程进入 shared_pending。
   两类标准信号在各自集合内合并，保留首次来源。共享信号首选未屏蔽且 running 的主线程，
   否则按 curr_target 在线程身份顺序轮转；全屏蔽时滞留共享集合，解除屏蔽/目标退出后重选。
@@ -197,11 +197,17 @@ framework、execution 或 integration。
   延后到 native 上下文可用。本次不扩展其惰性上下文准备协议；默认组终止不依赖 native 上下文。
 - 同步 SIGILL 仅投递给未屏蔽的用户 handler，与异步信号共用帧和 flags 语义。RT siginfo
   为 ILL_ILLOPC 并携带故障地址，保存故障 PC/CPSR，不消费异步 pending 或触发默认终止。
-- 同步 SIGSEGV 只用于 `precise_state` 的数据访问故障，投递条件与 SIGILL 相同：RT siginfo 为
+- 同步 SIGSEGV 适用于所有 guest 代码的数据访问故障，投递条件与 SIGILL 相同：RT siginfo 为
   SEGV_MAPERR/SEGV_ACCERR 和出错地址，sigcontext 填 trap_no、error_code（页级 DFSR 与写位）和
-  fault_address。未对齐、取指、宿主函数内的访存故障及非精确现场保留原 CPU fault 诊断。
+  fault_address。未对齐、取指、宿主函数内的访存故障及文件 EOF 门控页保留原 CPU fault 诊断。
+  guest 首次成功安装 SIGSEGV 用户 handler 时，bridge 在恢复 guest 前要求 CPU 后端保留精确寄存器现场，
+  此后不撤销；从未安装 handler 的进程不承担该开销，其故障诊断中的寄存器可能滞后。
 - signal return 通过 syscall outcome 显式恢复整个 CPU 状态，bridge 不再覆盖其 r0。
-  guest frame 保存 ucontext/VFP；坏帧明确失败。clone mask 继承与线程退役由上层通知。
+  返回无宿主活动帧依赖，从当前 8 字节对齐 SP（RT 为 SP+128）读取 guest ucontext/VFP 和掩码，
+  TLS、线程身份沿用 syscall 入口。坏帧明确失败。是否在备用栈只看 SP，siglongjmp 可直接离开。
+  嵌套由可写栈空间限制，栈溢出报告信号、线程和地址。clone mask 继承与线程退役由上层通知。
+- 进程保留最近 8 次成功同步投递的 CPU 停止现场，线程退役不清除。按线程和 ucontext 地址
+  标记已观察到的 sigreturn，仅供诊断。有 logger 时前 8 次逐条记录，此后只记录累计数为 2 的幂的投递。
 - action 保留 SA_NOCLDSTOP 供查询；对非 SIGCHLD 无效果，不扩展子进程/作业控制支持面。
 - 信号通知不制造 futex WAKE token；目标 wait 的谓词检查 pending/退出，SA_RESTART 仅
   重启无超时 futex WAIT，有超时等待中断为 EINTR。sigsuspend 退出请求可取消。

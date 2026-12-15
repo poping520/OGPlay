@@ -4,6 +4,7 @@
 #include <chrono>
 #include <future>
 #include <thread>
+#include "ogplay/base/logger.h"
 #include "ogplay/cpu/interpreter.h"
 #include "ogplay/cpu/dynarmic.h"
 #include "ogplay/runtime/execution/guest_thread_runner.h"
@@ -380,8 +381,8 @@ TEST_CASE_TEMPLATE("BND-57 synchronous SIGILL signal handler resumes an A32 or T
     CHECK(result.return_value_high == 0xfedcba98);
 }
 
-TEST_CASE_TEMPLATE("synchronous SIGSEGV reports a precise data fault and resumes generated code", Cpu,
-                   cpu::InterpreterCpu, cpu::DynarmicCpu) {
+TEST_CASE_TEMPLATE("synchronous SIGSEGV reports a precise data fault and resumes guest code", Cpu, cpu::InterpreterCpu,
+                   cpu::DynarmicCpu) {
     SignalFixture<Cpu> f;
     constexpr GuestAddress stack_top{0x24000}, return_trap{0x100f0}, report{0x20080};
     f.Code(return_trap.Value(), {0xef000001});
@@ -418,6 +419,11 @@ TEST_CASE_TEMPLATE("synchronous SIGSEGV reports a precise data fault and resumes
         // A dead result still faults: r5 is overwritten before any use.
         f.Code(0x10000, {0xe3a04005, 0xe595501c, 0xe3a05009, 0xe5835000, 0xe12fff1e});
     }
+    SUBCASE("optimized read-only code") {
+        f.Code(0x10000, {0xe3a04005, 0xe595501c, 0xe3a04009, 0xe5834000, 0xe12fff1e});
+        f.memory.Protect({GuestAddress{0x10000}, 0x1000},
+                         memory::PageProtection::read | memory::PageProtection::execute);
+    }
     SUBCASE("null write") {
         error = 0x807;
         f.Code(0x10000, {0xe3a04005, 0xe585401c, 0xe3a05009, 0xe5835000, 0xe12fff1e});
@@ -450,6 +456,91 @@ TEST_CASE_TEMPLATE("synchronous SIGSEGV reports a precise data fault and resumes
     CHECK(result.return_value == 0x13579bdf);
 }
 
+TEST_CASE("SIGSEGV siglongjmp can abandon 40 frames and still nest and sigreturn") {
+    base::Logger logger;
+    SignalFixture<cpu::InterpreterCpu> f;
+    f.dispatcher.signal_binding->logger = &logger;
+    auto& signals = *f.dispatcher.signal_binding->runtime;
+    bool alternate = false;
+    SUBCASE("ordinary stack") {}
+    SUBCASE("alternate stack") {
+        alternate = true;
+        f.Code(0x20020, {0x21000, 0, 0x1000});
+        REQUIRE(f.Call(186, {0x20020}) == 0);
+    }
+    f.Action(11, 0x10100, 0x08000004U);
+    f.Action(10, 0x10200);
+    f.Code(0x10000, {0xe5901000});  // ldr r1,[r0]
+    f.Code(0x10100, {0xe12fff1e});
+    f.Code(0x10200, {0xe12fff1e});
+    const auto initial = f.cpu.GetState();
+    for (int i = 0; i < 41; ++i) {
+        const auto stop = f.cpu.Run(8);
+        REQUIRE(runtime::TryDeliverSynchronousCpuSignal(f.cpu, stop, f.dispatcher));
+        CHECK(f.cpu.GetState().Register(CoreRegister::sp) == (alternate ? 0x22000U : 0x24000U) - 880U);
+        if (i == 40) break;
+        // siglongjmp restores the saved mask, SP and continuation without sigreturn.
+        signals.SetMask(2, 0);
+        f.cpu.SetState(initial);
+    }
+    CHECK(logger.Snapshot({}, "runtime.signal").size() == 10);  // 1..8, 16, 32
+    const auto outer = f.cpu.GetState();
+    REQUIRE(f.Send(10) == 0);
+    signals.Deliver(f.cpu);
+    CHECK(f.cpu.GetState().Register(CoreRegister::sp) == outer.Register(CoreRegister::sp) - 752U);
+    for (const auto& expected : {outer, initial}) {
+        const auto stop = f.cpu.Run(16);
+        REQUIRE(stop.reason == cpu::RunStopReason::supervisor_call);
+        REQUIRE(runtime::ConsumeAndroidArmSupervisorCall(f.cpu, stop, f.dispatcher) !=
+                runtime::SupervisorCallProgress::not_handled);
+        CHECK(f.cpu.GetState() == expected);
+    }
+    CHECK(signals.Mask(2) == 0);
+    signals.Retire(2);
+    const auto last = signals.LastSynchronousSignal(2);
+    REQUIRE(last.has_value());
+    CHECK(last->returned);
+}
+
+TEST_CASE("signal stack overflow and invalid sigreturn frames fail explicitly") {
+    SignalFixture<cpu::InterpreterCpu> f;
+    f.Action(10, 0x10100, 4);
+    REQUIRE(f.Send(10) == 0);
+    auto& signals = *f.dispatcher.signal_binding->runtime;
+    SUBCASE("unwritable stack") {
+        f.memory.Protect({GuestAddress{0x23000}, 0x1000}, memory::PageProtection::read);
+        CHECK_THROWS_WITH_AS(signals.Deliver(f.cpu),
+                             "guest signal stack overflow signal=10 thread=2 stack=0x00023c90 sp=0x00024000",
+                             runtime::SyscallError);
+        return;
+    }
+    signals.Deliver(f.cpu);
+    runtime::A32SyscallFrame frame;
+    frame.number = 173;
+    frame.thread_id = 2;
+    frame.cpu_state = f.cpu.GetState();
+    const auto sp = frame.cpu_state->Register(CoreRegister::sp);
+    SUBCASE("misaligned SP") {
+        frame.cpu_state->SetRegister(CoreRegister::sp, sp + 4);
+        CHECK_THROWS_WITH_AS(f.dispatcher.Dispatch(frame), "sigreturn unaligned stack", runtime::SyscallError);
+    }
+    SUBCASE("invalid VFP magic") {
+        f.memory.Write32(GuestAddress{sp + 128 + 232}, 0);
+        CHECK_THROWS_WITH_AS(f.dispatcher.Dispatch(frame), "sigreturn invalid VFP context", runtime::SyscallError);
+    }
+    SUBCASE("relocated guest frame and current TLS") {
+        std::array<std::byte, 880> bytes{};
+        f.memory.Read(GuestAddress{sp}, bytes);
+        f.memory.Write(GuestAddress{0x22000}, bytes);
+        frame.cpu_state->SetRegister(CoreRegister::sp, 0x22000);
+        frame.cpu_state->SetThreadPointer(GuestAddress{0x21000});
+        const auto result = f.dispatcher.DispatchOutcome(frame);
+        REQUIRE(result.restored_state.has_value());
+        CHECK(result.restored_state->ThreadPointer() == GuestAddress{0x21000});
+        CHECK(result.restored_state->Register(CoreRegister::sp) == 0x24000);
+    }
+}
+
 TEST_CASE("data faults without a deliverable SIGSEGV keep the original CPU stop") {
     SignalFixture<cpu::DynarmicCpu> f;
     f.Code(0x10100, {0xe12fff1e});
@@ -458,16 +549,6 @@ TEST_CASE("data faults without a deliverable SIGSEGV keep the original CPU stop"
         f.Action(11, 0x10100);
         f.memory.Write64(GuestAddress{0x20020}, 1U << (11 - 1));
         REQUIRE(f.Call(175, {0, 0x20020, 0, 8}) == 0);
-    }
-    SUBCASE("optimized read-only code has no precise registers") {
-        f.Action(11, 0x10100);
-        f.memory.Map({GuestAddress{0x30000}, 0x1000}, memory::PageProtection::read | memory::PageProtection::write);
-        f.Code(0x30000, {0xe3a04005, 0xe595501c});
-        f.memory.Protect({GuestAddress{0x30000}, 0x1000},
-                         memory::PageProtection::read | memory::PageProtection::execute);
-        auto state = f.cpu.GetState();
-        state.SetRegister(CoreRegister::pc, 0x30000);
-        f.cpu.SetState(state);
     }
     SUBCASE("instruction fetch") {
         f.Action(11, 0x10100);
@@ -479,10 +560,7 @@ TEST_CASE("data faults without a deliverable SIGSEGV keep the original CPU stop"
     CHECK(result.reason == runtime::GuestThreadRunStop::cpu_stop);
     CHECK(result.cpu_stop.reason == cpu::RunStopReason::memory_fault);
     REQUIRE(result.cpu_stop.fault.has_value());
-    if (result.cpu_stop.fault->access == memory::AccessType::execute)
-        CHECK_FALSE(result.cpu_stop.fault->precise_state);
-    else
-        CHECK(result.cpu_stop.pc.Value() == pc + 4U);
+    if (result.cpu_stop.fault->access != memory::AccessType::execute) CHECK(result.cpu_stop.pc.Value() == pc + 4U);
 }
 
 TEST_CASE_TEMPLATE("BND-57 ineligible synchronous signals preserve the original CPU stop", Cpu, cpu::InterpreterCpu,

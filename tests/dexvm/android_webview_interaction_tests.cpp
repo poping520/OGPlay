@@ -203,6 +203,13 @@ TEST_CASE("WebView interaction bridge, dialogs, IO thread, touch, find and edito
         touch(1, 50, 20);
         CHECK(evaluate("touches.slice(0,3)") == "[\"touchstart\",\"touchmove\",\"touchend\"]");
         CHECK(evaluate("s.scrollTop>0") == "true");
+        // Movement within the API 19 touch slop from the down point is still a tap, as a mouse click with jitter.
+        evaluate("s.scrollTop=0;touches=[]");
+        touch(0, 50, 50);
+        touch(2, 54, 53);
+        touch(1, 54, 53);
+        REQUIRE(pump([&] { return evaluate("touches.includes('click')") == "true"; }));
+        CHECK(evaluate("s.scrollTop") == "0");
         CHECK(
             evaluate(
                 "window.propertyTouch=0;document.ontouchstart=e=>{propertyTouch=e.touches.item(0).identifier+1};true") ==

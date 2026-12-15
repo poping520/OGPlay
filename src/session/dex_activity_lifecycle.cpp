@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <exception>
+#include <limits>
 
 namespace ogplay::session {
 namespace {
@@ -308,6 +309,12 @@ void DexActivityLifecycle::CollectPendingFrame() {
             }
         }
     }
+}
+
+void DexActivityLifecycle::RecomposeFrame() noexcept {
+    // WindowSystem revisions only grow, so this never equals a live revision.
+    window_revision_ = std::numeric_limits<std::uint64_t>::max();
+    blank_frame_ = false;
 }
 
 LifecycleFrameState DexActivityLifecycle::StepFrame() {

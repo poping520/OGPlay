@@ -91,7 +91,10 @@ provider 创建自定义 View（黑底、等比缩放绘制引擎帧、触摸反
 CustomViewCallback、页面退出全屏或导航到新页面都会退出并回调 `onHideCustomView`。无 WebChromeClient
 时立即退出全屏。非视频元素全屏、子框架视频全屏、系统原生全屏/画中画不支持，非视频请求记
 `RecordUiDegraded(WebView.elementFullscreen)`；自定义 View 显示时页面仍按可见渲染，音频仍走宿主。
-触摸事件、preventDefault、嵌套拖动、取消、pinch/fling、页面滚动回写、软键盘输入连接与物理键事件已接线；
+创建引擎时按 HAL 能力固定触摸路径，伪全屏视频先反映射到 WebView 坐标。macOS 和 Windows 走页面脚本，
+处理触摸事件、preventDefault、嵌套拖动、取消与 pinch/fling；
+单指点击按 API19 `ViewConfiguration` touch slop 自按下点累计判定，未越过 slop 不滚动且抬起仍合成点击。
+页面滚动回写、软键盘输入连接与物理键事件沿用共同的页面接口。
 已验证默认 ROM alert 与应用接管 prompt、单指/嵌套滚动、输入提交/替换 composing/删除、基本 hit test、查找。
 contenteditable 的文本区间 composing 替换、selection/提交及页面缩放有定向回归；
 富文本跨块/双向选择、完整多触点 MotionEvent、缩放边界、按键默认行为、滚动条与暂停恢复矩阵仍缺验收。
@@ -174,11 +177,16 @@ Cookie 接受开关与 WebArchive 暂不支持；WebStorage origin/配额等沿�
 ## Android 接入与差异（W4）
 
 宿主 android.webkit.WebView 只在 :game 进程的主 Looper 创建、操作和释放，沿原 HostWebEngine/HAL
-值型事件、独立 IO/JavaBridge 线程接缝；guest Java 与 ROM 不改。像素由私有 VirtualDisplay + Presentation +
+值型事件、独立 IO/JavaBridge 线程接缝。像素由私有 VirtualDisplay + Presentation +
 ImageReader 读回，最高 30 FPS，再经 guest Bitmap/Canvas 合成；没有物理显示器上的原生网页叠层。
 透明 alpha 与 density 换算已接线；原型同时比较软件 View.draw，后者无法保留 WebGL，故未采用。
 完全遮挡/后台时原型 GPU 画面仍能推进 rAF，正式后端在 Activity 后台停止读回并调用页面暂停 shim/宿主 onPause；
 不承诺引擎后台音视频、计时和所有动画都立即停止。
+
+Android 由 native 读取 ROM MotionEvent 的当前与历史采样，按物理像素交给宿主 WebView。
+点击、按下态、聚焦、滚动和惯性由 Chromium 处理，不注入模拟触摸脚本，也不补 Pointer 点击。
+DOWN 之后再查询 hit 并停止 `flingScroll` 发起的脚本惯性。长按由宿主消费，抬手不补点击，不支持长按选字；
+多指按原触点交付，双指缩放与 scale 回报不支持。
 
 HTTP(S)/ws/wss 经进程级 ProxyController（公开 AndroidX WebKit API）进入 runtime/webview：
 每生命周期随机 127/8 地址（避开 127.0.0.0/24）、端口、realm 与凭据；取消回环隐式旁路且无 DIRECT 回退。

@@ -37,9 +37,15 @@ JavaBridge 用 addJavascriptInterface 的宿主后台线程等待值型回复，
 资源回包经 JNI Send→command→UI.post，在独立于 SDL 游戏线程的 Android 主 Looper 完成 shouldInterceptRequest 的 future；不经 SDL 帧节拍等待，因此 WaitHostEvents 保持 SleepPreciseNs。
 JNI 回调按代际注册表找实例，销毁完成所有未决等待、移除脚本与接口，再释放 WebView/Presentation/VirtualDisplay/ImageReader。
 
+`Touch` 在普通命令队列中向 WebView 派发触屏手指 MotionEvent，`Pointer` 复用同一派发入口。
+首次按下用宿主 uptime 定基准，后续采样保留相对时间与触点身份。没有按下的后续事件丢弃；
+新手势、暂停、隐藏、销毁或渲染进程退出时，向尚未结束的手势发送包含剩余触点的 CANCEL。
+宿主消费长按并关闭触感反馈，隐藏的 Presentation 不提供长按选字或菜单。多指事件照常派发，双指缩放与比例回报不支持。
+
 截图承载是私有 VirtualDisplay + 不可聚焦的 Presentation + RGBA ImageReader，不创建物理显示器上的网页叠层，
 不抢 SDL 焦点。只在新图像到达且 View 可见/Activity 前台/未暂停时读回，上限 30 FPS；静止页面不轮询捕获。
-帧按 stride 复制并反预乘为顶部起始 ARGB32，guest Bitmap/Canvas 负责最终合成。viewport 的物理尺寸与 density 一起传给显示器。
+帧按 stride 复制并反预乘为顶部起始 ARGB32，guest Bitmap/Canvas 负责最终合成。VirtualDisplay 仅在宽高变化时一并应用 density，
+布局前的 1×1 占位配置仍更新可见性。仅改 density 的 resize 会让 Android 15 的显示变更过渡等待超时，阻塞后续窗口更新。
 Activity pause/resume 与 guest pause 共同控制可见性/媒体和页面 shim；配置变化由既有 GameActivity 保持实例并接受后续 configure，QUIT_GAME 沿原退出路径回收。
 公开系统引擎自身仍可能有后台计时或 GPU 活动，不承诺网页 manual-step 确定性。
 

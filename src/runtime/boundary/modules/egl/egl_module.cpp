@@ -1207,18 +1207,23 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
             SetError(tid, kEglBadDisplay);
             return 0U;
         }
-        std::scoped_lock lock(mutex_);
-        if (!initialized_) {
-            threads_[tid].error = kEglNotInitialized;
-            return 0U;
+        std::shared_ptr<gles::EglSurfaceResources> retired;
+        {
+            std::scoped_lock lock(mutex_);
+            if (!initialized_) {
+                threads_[tid].error = kEglNotInitialized;
+                return 0U;
+            }
+            const auto found = surfaces_.find(args[1]);
+            if (found == surfaces_.end()) {
+                threads_[tid].error = kEglBadSurface;
+                return 0U;
+            }
+            if (found->second.kind == SurfaceKind::window) retired = found->second.backing;
+            found->second.destroy_pending = true;
+            CollectRetiredObjectsLocked();
         }
-        const auto found = surfaces_.find(args[1]);
-        if (found == surfaces_.end()) {
-            threads_[tid].error = kEglBadSurface;
-            return 0U;
-        }
-        found->second.destroy_pending = true;
-        CollectRetiredObjectsLocked();
+        if (retired && context_.direct_presentation) context_.direct_presentation->ProducerRetired(retired);
         return 1U;
     }
     if constexpr (FunctionId == 11U) {
@@ -1227,27 +1232,34 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
             SetError(tid, kEglBadDisplay);
             return 0U;
         }
-        std::scoped_lock lock(mutex_);
-        // EGL 1.4 keeps resources that are current to any thread alive until
-        // they are subsequently released. Termination does not unbind the
-        // caller, invalidate another thread's current route, or fail merely
-        // because this display was already terminated.
-        if (!initialized_) return 1U;
-        initialized_ = false;
-        RetireExtensionsLocked();
-        for (auto& [handle, context] : contexts_) {
-            static_cast<void>(handle);
-            context.destroy_pending = true;
+        std::vector<std::shared_ptr<gles::EglSurfaceResources>> retired;
+        {
+            std::scoped_lock lock(mutex_);
+            // EGL 1.4 keeps resources that are current to any thread alive until
+            // they are subsequently released. Termination does not unbind the
+            // caller, invalidate another thread's current route, or fail merely
+            // because this display was already terminated.
+            if (!initialized_) return 1U;
+            initialized_ = false;
+            RetireExtensionsLocked();
+            for (auto& [handle, context] : contexts_) {
+                static_cast<void>(handle);
+                context.destroy_pending = true;
+            }
+            for (auto& [handle, surface] : surfaces_) {
+                static_cast<void>(handle);
+                if (surface.kind == SurfaceKind::window && surface.backing) retired.push_back(surface.backing);
+                surface.destroy_pending = true;
+            }
+            CollectRetiredObjectsLocked();
+            if (active_shadow_context_ != 0U && !contexts_.contains(active_shadow_context_)) {
+                active_shadow_context_ = 0U;
+                graphics.ResetGuestGraphics();
+            }
         }
-        for (auto& [handle, surface] : surfaces_) {
-            static_cast<void>(handle);
-            surface.destroy_pending = true;
-        }
-        CollectRetiredObjectsLocked();
-        if (active_shadow_context_ != 0U && !contexts_.contains(active_shadow_context_)) {
-            active_shadow_context_ = 0U;
-            graphics.ResetGuestGraphics();
-        }
+        if (context_.direct_presentation)
+            for (const auto& surface : retired)
+                context_.direct_presentation->ProducerRetired(surface);
         return 1U;
     }
     if constexpr (FunctionId == 12U) return TakeError(tid);

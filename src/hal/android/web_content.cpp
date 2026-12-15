@@ -335,6 +335,31 @@ public:
         Send(r);
     }
 
+    bool SupportsTouch() const override { return true; }
+
+    void Touch(const WebTouchEvent& event) override {
+        Request r("touch");
+        switch (event.phase) {
+        case WebTouchPhase::down: r.String("phase", "down"); break;
+        case WebTouchPhase::move: r.String("phase", "move"); break;
+        case WebTouchPhase::up: r.String("phase", "up"); break;
+        case WebTouchPhase::cancel: r.String("phase", "cancel"); break;
+        }
+        r.writer.AddUnsignedInteger(r.root, "index", event.changed_index);
+        r.writer.AddInteger(r.root, "elapsed", event.elapsed_ms);
+        const auto points = r.writer.Array();
+        for (const auto& point : event.points) {
+            const auto item = r.writer.Object();
+            r.writer.AddInteger(item, "id", point.id);
+            r.writer.AddReal(item, "x", point.x);
+            r.writer.AddReal(item, "y", point.y);
+            r.writer.AddReal(item, "pressure", point.pressure);
+            r.writer.Append(points, item);
+        }
+        r.writer.Add(r.root, "points", points);
+        Send(r);
+    }
+
     void Pointer(int action, float x, float y) override {
         Request r("pointer");
         r.Number("action", action);

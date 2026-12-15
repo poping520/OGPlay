@@ -1,4 +1,5 @@
 #include "catalog.h"
+#include "rom_input.h"
 #include "ogplay/hal/web_content.h"
 #include "ogplay/runtime/net/guest_network.h"
 #include "ogplay/runtime/webview/proxy.h"
@@ -286,6 +287,38 @@ Decl Declare_org_ogplay_webview_HostWebEngine_Natives(const Context& context) {
     });
     bind("nativeStop", "()V", [view](dx::IntrinsicContext& c) {
         view(c)->Stop();
+        return dx::VmValue::Void();
+    });
+    bind("nativeSupportsTouch", "()Z",
+         [view](dx::IntrinsicContext& c) { return dx::VmValue::Int(view(c)->SupportsTouch()); });
+    bind("nativeTouch", "(Landroid/view/MotionEvent;)V", [view, context](dx::IntrinsicContext& c) {
+        const auto handle = WindowField(c.vm, c.arguments[0].ref, "mNativePtr", "I").bits;
+        const auto motion = RomInput(context).motions->Find(static_cast<int>(handle));
+        if (!motion) throw dx::VmJavaThrow{"Ljava/lang/IllegalStateException;", "invalid MotionEvent native handle"};
+        hal::WebTouchPhase phase;
+        switch (motion->action & 0xff) {
+        case 0:
+        case 5: phase = hal::WebTouchPhase::down; break;
+        case 1:
+        case 6: phase = hal::WebTouchPhase::up; break;
+        case 2: phase = hal::WebTouchPhase::move; break;
+        case 3: phase = hal::WebTouchPhase::cancel; break;
+        default: return dx::VmValue::Void();
+        }
+        const auto engine = view(c);
+        const auto send = [&](const auto& sample, hal::WebTouchPhase kind, std::size_t changed) {
+            hal::WebTouchEvent event;
+            event.phase = kind;
+            event.changed_index = changed;
+            event.elapsed_ms = (sample.event_time_ns - motion->down_time_ns) / 1'000'000;
+            for (const auto& point : sample.pointers)
+                event.points.push_back(
+                    {point.id, point.axes[0] + motion->x_offset, point.axes[1] + motion->y_offset, point.axes[2]});
+            engine->Touch(event);
+        };
+        for (const auto& sample : motion->history)
+            send(sample, hal::WebTouchPhase::move, 0);
+        send(*motion, phase, (motion->action >> 8) & 0xff);
         return dx::VmValue::Void();
     });
     bind("nativePointer", "(IFF)V", [view](dx::IntrinsicContext& c) {

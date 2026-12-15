@@ -38,6 +38,9 @@ public:
     void SetCaptureHandler(std::function<void(AndroidBoundaryFrame)> handler);
     void FrameCaptured(AndroidBoundaryFrame frame);
     void InvalidateCertification();
+    // The guest destroyed this EGL window surface. No later swap will hand the
+    // window back, so the GPU path returns it here when that surface is the producer.
+    void ProducerRetired(const std::shared_ptr<gles::EglSurfaceResources>& source);
     void CpuFrameReady();
     bool OwnsWindow() const;
 
@@ -54,6 +57,7 @@ private:
     std::uint64_t epoch_{1}, certified_scene_{}, certified_holder_{}, certified_epoch_{};
     std::shared_ptr<const gles::PresentationOverlay> overlay_;
     std::shared_ptr<gles::WindowPresenter> presenter_;
+    std::weak_ptr<gles::EglSurfaceResources> producer_;
     std::atomic<std::uint64_t> presented_{};
     std::atomic<bool> readback_requested_{}, capture_fallback_{}, freeze_capture_{};
     std::function<void(std::uint32_t, std::uint32_t, std::uint64_t)> frame_handler_;

@@ -333,6 +333,10 @@ if(OGPLAY_ENABLE_DYNARMIC)
         tests/runtime/arm_kernel_helpers_tests.cpp
     )
 endif()
+if(APPLE)
+    list(APPEND OGPLAY_TEST_SOURCES tests/hal/macos_web_content_tests.mm)
+    set_source_files_properties(tests/hal/macos_web_content_tests.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+endif()
 ogplay_add_test_executable(ogplay_desktop_integration_tests
     tests/frontend/mcp_http_server_tests.cpp tests/frontend/gui_dashboard_window_tests.cpp)
 if(WIN32)

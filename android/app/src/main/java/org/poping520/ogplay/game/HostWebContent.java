@@ -38,7 +38,8 @@ public final class HostWebContent {
     private int width = 1, height = 1, authError;
     private final java.util.concurrent.atomic.AtomicInteger sequence = new java.util.concurrent.atomic.AtomicInteger();
     private float density = 1;
-    private long downTime;
+    private long downTime, lastTouchTime;
+    private TouchPoints activeTouch;
     private String script = "", committed = "";
     private final ArrayDeque<Runnable> commands = new ArrayDeque<>();
     private final Map<String, Consumer<String>> replies = new HashMap<>();
@@ -153,6 +154,8 @@ public final class HostWebContent {
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         settings.setSafeBrowsingEnabled(false); settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setSupportMultipleWindows(false);
+        web.setHapticFeedbackEnabled(false);
+        web.setOnLongClickListener(view -> true);
         web.setBackgroundColor(0xffffffff);
         web.addJavascriptInterface(new HostBridge(), "OGPlayHost");
         web.setWebViewClient(new Client()); web.setWebChromeClient(new Chrome());
@@ -240,6 +243,7 @@ public final class HostWebContent {
     }
     private void refreshVisibility() {
         boolean active = !paused && !lifecyclePaused;
+        if (!active || !visible) cancelTouch();
         capture.configure(width, height, density, visible && active);
         if (active) web.onResume(); else web.onPause();
         eval("window.__ogplayPause&&window.__ogplayPause(" + !active + ")", null);
@@ -460,10 +464,14 @@ public final class HostWebContent {
                 case "background": web.setBackgroundColor((int)request.optLong("color")); break;
                 case "stop": web.stopLoading(); break;
                 case "focus": if (request.optBoolean("focused")) web.requestFocus(); else web.clearFocus(); break;
+                case "touch": touch(request); break;
                 case "pointer": {
-                    int action = request.optInt("action"); long now = nativeNow(); if (action == 0) downTime = now;
-                    MotionEvent event = MotionEvent.obtain(downTime, now, action, (float)request.optDouble("x"), (float)request.optDouble("y"), 0);
-                    try { web.dispatchTouchEvent(event); } finally { event.recycle(); } break;
+                    int action = request.getInt("action");
+                    TouchPoints single = new TouchPoints(1);
+                    single.set(0, 0, (float)request.getDouble("x"), (float)request.getDouble("y"),
+                               action == MotionEvent.ACTION_UP ? 0 : 1);
+                    dispatchTouch(action, single, action == MotionEvent.ACTION_DOWN ? 0 : nativeNow() - downTime);
+                    break;
                 }
                 case "navigate": {
                     int steps = request.optInt("steps");
@@ -492,6 +500,82 @@ public final class HostWebContent {
             }
         } catch (Exception error) { log(error.toString()); event("error", "-1", guestUrl(committed), "Host WebView operation failed"); }
     }
+    private static final class TouchPoints {
+        final MotionEvent.PointerProperties[] properties;
+        final MotionEvent.PointerCoords[] coords;
+        int count;
+
+        TouchPoints(int count) {
+            this.count = count;
+            properties = new MotionEvent.PointerProperties[count];
+            coords = new MotionEvent.PointerCoords[count];
+        }
+
+        void set(int i, int id, float x, float y, float pressure) {
+            MotionEvent.PointerProperties prop = properties[i] = new MotionEvent.PointerProperties();
+            prop.id = id;
+            prop.toolType = MotionEvent.TOOL_TYPE_FINGER;
+            MotionEvent.PointerCoords point = coords[i] = new MotionEvent.PointerCoords();
+            point.x = x;
+            point.y = y;
+            point.pressure = pressure;
+        }
+
+        void remove(int index) {
+            --count;
+            System.arraycopy(properties, index + 1, properties, index, count - index);
+            System.arraycopy(coords, index + 1, coords, index, count - index);
+        }
+    }
+
+    private void touch(JSONObject request) throws JSONException {
+        JSONArray samples = request.getJSONArray("points");
+        int count = samples.length(), index = request.getInt("index");
+        if (count == 0 || index < 0 || index >= count) throw new IllegalArgumentException("Invalid touch index");
+        int action;
+        switch (request.getString("phase")) {
+            case "down": action = count == 1 ? MotionEvent.ACTION_DOWN : MotionEvent.ACTION_POINTER_DOWN; break;
+            case "up": action = count == 1 ? MotionEvent.ACTION_UP : MotionEvent.ACTION_POINTER_UP; break;
+            case "move": action = MotionEvent.ACTION_MOVE; break;
+            case "cancel": action = MotionEvent.ACTION_CANCEL; break;
+            default: throw new IllegalArgumentException("Invalid touch phase");
+        }
+        if (action == MotionEvent.ACTION_POINTER_DOWN || action == MotionEvent.ACTION_POINTER_UP)
+            action |= index << MotionEvent.ACTION_POINTER_INDEX_SHIFT;
+        TouchPoints points = new TouchPoints(count);
+        for (int i = 0; i < count; ++i) {
+            JSONObject point = samples.getJSONObject(i);
+            points.set(i, point.getInt("id"), (float)point.getDouble("x"),
+                       (float)point.getDouble("y"), (float)point.getDouble("pressure"));
+        }
+        dispatchTouch(action, points, request.getLong("elapsed"));
+    }
+
+    private void cancelTouch() {
+        if (activeTouch != null)
+            dispatchTouch(MotionEvent.ACTION_CANCEL, activeTouch, nativeNow() - downTime);
+    }
+
+    private void dispatchTouch(int action, TouchPoints points, long elapsed) {
+        int phase = action & MotionEvent.ACTION_MASK;
+        if (phase == MotionEvent.ACTION_DOWN) {
+            cancelTouch();
+            if (paused || lifecyclePaused || !visible) return;
+            downTime = nativeNow();
+            lastTouchTime = downTime;
+        } else if (activeTouch == null) return;
+
+        lastTouchTime = Math.max(lastTouchTime, downTime + elapsed);
+        MotionEvent event = MotionEvent.obtain(downTime, lastTouchTime, action, points.count,
+            points.properties, points.coords, 0, 0, 1, 1, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
+        try {
+            // Keep only contacts still down, so lifecycle cancellation never revives a lifted finger.
+            if (phase == MotionEvent.ACTION_POINTER_UP) points.remove(event.getActionIndex());
+            activeTouch = phase == MotionEvent.ACTION_UP || phase == MotionEvent.ACTION_CANCEL ? null : points;
+            web.dispatchTouchEvent(event);
+        } finally { event.recycle(); }
+    }
+
     private void dataCommand(String command, String value) {
         switch (command) {
             case "multipleWindows": multipleWindows = value.equals("true"); web.getSettings().setSupportMultipleWindows(multipleWindows); break;
@@ -507,6 +591,7 @@ public final class HostWebContent {
     }
     private void close() {
         if (closed) return;
+        cancelTouch();
         closed = true; HOSTS.remove(token); commands.clear();
         for (CompletableFuture<String> result : bridge.values()) result.complete(null); bridge.clear();
         for (CompletableFuture<WebResourceResponse> result : resources.values()) result.complete(denied()); resources.clear();

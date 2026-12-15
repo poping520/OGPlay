@@ -19,6 +19,20 @@ struct WebContentFrame final {
     std::vector<std::uint32_t> argb;
 };
 
+enum class WebTouchPhase { down, move, up, cancel };
+
+struct WebTouchPoint final {
+    int id{};
+    float x{}, y{}, pressure{};
+};
+
+struct WebTouchEvent final {
+    WebTouchPhase phase{};
+    std::size_t changed_index{};        // Down/up only. The lifted point is still in points.
+    std::int64_t elapsed_ms{};          // Relative to the first down.
+    std::vector<WebTouchPoint> points;  // View-local physical pixels.
+};
+
 class WebContentStorage {
 public:
     virtual ~WebContentStorage() = default;
@@ -49,6 +63,11 @@ public:
     // Notification only: the callback must enqueue work, never enter a guest VM.
     virtual void SetEventWake(std::function<void()> wake) = 0;
     virtual void Reply(std::string id, std::optional<std::string> value) = 0;
+
+    // Fixed for this content's lifetime. Submit samples in chronological order.
+    virtual bool SupportsTouch() const { return false; }
+
+    virtual void Touch(const WebTouchEvent&) {}
     virtual void Pointer(int action, float x, float y) = 0;
     virtual void Focus(bool focused) = 0;
     virtual void NavigationDecision(std::string id, bool allow) = 0;

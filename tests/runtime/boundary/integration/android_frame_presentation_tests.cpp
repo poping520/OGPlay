@@ -429,6 +429,41 @@ TEST_CASE("GPU present switches only after success and a fresh CPU frame") {
     CHECK(direct.TryPresent({}, {}, 2, 2, 1));
 }
 
+TEST_CASE("GPU present returns the window when its EGL producer retires without another swap") {
+    using namespace ogplay;
+    auto window = std::make_shared<hal::NativeWindow>();
+    base::Logger logger;
+    bool ready = false;
+    unsigned retired{};
+    runtime::DirectPresentation direct(
+        window, logger, [&](const auto&, const auto&, const auto&) { return ready; }, [&] { ++retired; });
+    auto display = gles::EglDisplayResources::Create({kNativeRenderer, gles::AngleDevice::hardware});
+    auto producer = gles::EglSurfaceResources::Create(display, 4, 2);
+    auto other = gles::EglSurfaceResources::Create(display, 4, 2);
+    // The UI handoff is still pending when the Activity's surface goes away.
+    CHECK_FALSE(direct.TryPresent(display, producer, 1, 1, 1));
+    REQUIRE(window->Requested());
+    REQUIRE(direct.OwnsWindow());
+    direct.ProducerRetired(other);
+    CHECK(direct.OwnsWindow());
+    CHECK(retired == 0);
+    direct.ProducerRetired(producer);
+    CHECK(retired == 1);
+    CHECK_FALSE(window->Requested());
+    CHECK(window->Returning());
+    window->Reclaimed();
+    CHECK_FALSE(direct.OwnsWindow());
+    // A presenting producer returns the same way, and a later producer may certify again.
+    ready = true;
+    CHECK(direct.TryPresent(display, other, 2, 2, 1));
+    direct.ProducerRetired(other);
+    CHECK(retired == 2);
+    window->Reclaimed();
+    CHECK_FALSE(direct.OwnsWindow());
+    direct.ProducerRetired(other);
+    CHECK(retired == 2);
+}
+
 TEST_CASE("GPU present UI preparation failure waits for a CPU frame and latches until recertification") {
     using namespace ogplay;
     auto window = std::make_shared<hal::NativeWindow>();

@@ -61,6 +61,8 @@ public:
     [[nodiscard]] bool ReadyForFrame(bool wait_for_producers = false);
     // Host-only collection of changed window pixels; no Clock, callbacks or swap release.
     void CollectPendingFrame();
+    // The next collection recomposes unchanged windows, e.g. after the GPU path returns the window.
+    void RecomposeFrame() noexcept;
     void SetRealtimeVideoClock(bool enabled) noexcept;
     void SetEglProducerWaitBudgetForTesting(std::uint64_t budget_ns) noexcept;
     // Host-shutdown budget for the ROM pause/stop/destroy callbacks.

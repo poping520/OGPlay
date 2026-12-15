@@ -88,6 +88,7 @@ final class HostWebEngine implements WebEngine, Runnable {
     private boolean editable;
     private String editableType = "text";
     private boolean networkAvailable;
+    private boolean nativeTouchEnabled;
     private float pageScale = 1;
     private JSONObject storage = new JSONObject();
     private File storageFile;
@@ -99,6 +100,7 @@ final class HostWebEngine implements WebEngine, Runnable {
             return new NoWebEngine(view.getContext(), handler, settings, events);
         }
         Log.i(TAG, "engine=HostWebEngine");
+        engine.nativeTouchEnabled = engine.nativeSupportsTouch();
         engine.networkAvailable = nativeNetworkAvailable();
         engine.ioThread = new HandlerThread("WebView-IO");
         engine.ioThread.start();
@@ -159,7 +161,7 @@ final class HostWebEngine implements WebEngine, Runnable {
             "}catch(e){}})();";
         script +=
             "(()=>{const open=window.open.bind(window);window.open=(url,...args)=>open(typeof url==='string'?url.replace(/^file:/,'ogfile:').replace(/^content:/,'ogcontent:'):url,...args)})();";
-        script += PageScripts.GEOLOCATION + PageScripts.LIFECYCLE + PageScripts.INPUT + PageScripts.FIND + bridgeScript;
+        script += PageScripts.GEOLOCATION + PageScripts.LIFECYCLE + PageScripts.input(nativeTouchEnabled) + PageScripts.FIND + bridgeScript;
         script +=
             "addEventListener('DOMContentLoaded',()=>{const d=document.documentElement;const meta=document.querySelector('meta[name=viewport]');const content=meta?meta.content:'';"
             + "window.webkit.messageHandlers.interaction.postMessage(JSON.stringify({type:'layout',wide:" +
@@ -246,13 +248,16 @@ final class HostWebEngine implements WebEngine, Runnable {
     public boolean touch(MotionEvent event) {
         if (destroyed) return false;
         final int action = event.getActionMasked();
-        if (action == 0)
+        if (nativeTouchEnabled) nativeTouch(event);
+        if (action == MotionEvent.ACTION_DOWN)
             executeJavaScript(
-                "(()=>{const h=window.__ogplayInput.hit(" +
+                "(()=>{" + (nativeTouchEnabled ? "window.__ogplayInput.stopFling();" : "") +
+                    "const h=window.__ogplayInput.hit(" +
                     event.getX() / (context.getResources().getDisplayMetrics().density * pageScale) + "," +
                     event.getY() / (context.getResources().getDisplayMetrics().density * pageScale) +
                     ");window.webkit.messageHandlers.interaction.postMessage(JSON.stringify({type:'hit',kind:h.type,extra:h.extra}))})()",
                 null);
+        if (nativeTouchEnabled) return true;
         final float x = event.getX(), y = event.getY();
         final float scale = context.getResources().getDisplayMetrics().density * pageScale;
         JSONArray points = new JSONArray();
@@ -267,8 +272,11 @@ final class HostWebEngine implements WebEngine, Runnable {
         } catch (org.json.JSONException error) {
             return false;
         }
+        // A tap survives movement within the API 19 touch slop, measured from the down point.
+        final float slop = android.view.ViewConfiguration.get(context).getScaledTouchSlop() / scale;
         executeJavaScript("window.__ogplayInput.touch(" + action + "," + event.getPointerId(event.getActionIndex()) +
-                              "," + points + "," + (settings.supportZoom() && settings.getBuiltInZoomControls()) + ")",
+                              "," + points + "," + (settings.supportZoom() && settings.getBuiltInZoomControls()) + "," +
+                              slop + ")",
                           new ScriptResult() {
                               @Override
                               public void complete(String value) {
@@ -1058,6 +1066,8 @@ final class HostWebEngine implements WebEngine, Runnable {
                                         String ua, String documentScript);
     private native void nativeScript(String source, String id);
     private native void nativeStop();
+    private native boolean nativeSupportsTouch();
+    private native void nativeTouch(MotionEvent event);
     private native void nativePointer(int action, float x, float y);
     private native void nativeFocus(boolean focused);
     private native void nativeDecision(String id, boolean allow);

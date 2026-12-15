@@ -31,7 +31,7 @@ final class WebContentCapture implements AutoCloseable {
     private Image pending;
     private boolean visible = true, queued, closed;
     private long nextFrame;
-    private int width, height, dpi;
+    private int width, height;
     private static final long FRAME_MILLIS = 34; // At most 30 snapshots/second.
     private final Runnable capture = this::captureFrame;
     private void captureFrame() {
@@ -52,10 +52,9 @@ final class WebContentCapture implements AutoCloseable {
         this.clockMillis = clockMillis;
         this.sink = sink;
         width = height = 1;
-        dpi = 160;
         reader = makeReader(width, height);
         DisplayManager manager = (DisplayManager)activity.getSystemService(Activity.DISPLAY_SERVICE);
-        display = manager.createVirtualDisplay("OGPlay guest WebView", width, height, dpi, reader.getSurface(),
+        display = manager.createVirtualDisplay("OGPlay guest WebView", width, height, 160, reader.getSurface(),
             DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY | DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION);
         if (display == null) {
             reader.close();
@@ -93,13 +92,14 @@ final class WebContentCapture implements AutoCloseable {
         if (closed) return;
         if (w < 1 || h < 1 || w > 8192 || h > 8192 || (long)w * h > 16 * 1024 * 1024 || !Float.isFinite(density) || density <= 0)
             throw new IllegalArgumentException("Invalid WebView viewport");
-        int newDpi = Math.max(1, Math.round(160 * density));
-        if (width != w || height != h || dpi != newDpi) {
+        // A density-only change (including the initial 1x1 placeholder) can block
+        // WindowManager transitions on Android 15. Apply it with the next size change.
+        if (width != w || height != h) {
             discardPending();
             ImageReader old = reader;
             reader = makeReader(w, h);
-            width = w; height = h; dpi = newDpi;
-            display.resize(w, h, dpi);
+            width = w; height = h;
+            display.resize(w, h, Math.max(1, Math.round(160 * density)));
             display.setSurface(reader.getSurface());
             old.close();
         }

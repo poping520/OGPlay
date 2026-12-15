@@ -65,6 +65,150 @@ struct Report {
     }
 };
 
+void CheckViewportResize(Report& report, const std::shared_ptr<hal::WebContentStorage>& storage,
+                         const hal::WebContentProxy& config) {
+    std::array<std::unique_ptr<hal::WebContent>, 3> views;
+    for (std::size_t i = 0; i < views.size(); ++i) {
+        auto& view = views[i];
+        view = hal::CreateWebContent(true, storage, config);
+        Require(view != nullptr, "resize fixture WebView");
+        view->Configure(1, 1, 2, true, true, "OGPlay fixture", "");
+        view->LoadData("https://resize.invalid/",
+                       Copy("<meta name=viewport content='width=device-width,initial-scale=1'>"
+                            "<div style='position:fixed;inset:50% 0 0 50%;background:#00ff00'></div>"),
+                       "text/html", "UTF-8");
+        std::this_thread::sleep_for(100ms);
+        const auto start = std::chrono::steady_clock::now();
+        constexpr int width = 1544, height = 510;
+        view->Configure(width, height, 2, true, true, "OGPlay fixture", "");
+        bool painted = false;
+        while (std::chrono::steady_clock::now() - start < 1s) {
+            // ImageReader may already have the new dimensions while the window is still 1x1.
+            if (auto frame = view->TakeFrame(); frame && frame->width == width && frame->height == height &&
+                                                frame->argb[(height * 3 / 4) * width + width * 3 / 4] == 0xff00ff00U) {
+                painted = true;
+                break;
+            }
+            std::this_thread::sleep_for(5ms);
+        }
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        const auto name = "viewport_" + std::to_string(i + 1);
+        report.writer.AddInteger(report.root, name + "_ms",
+                                 std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count());
+        report.Check(name, painted && elapsed < 1s);
+    }
+}
+
+void CheckTouch(Report& report, hal::WebContent& web, const std::function<std::string(std::string)>& evaluate) {
+    using Phase = hal::WebTouchPhase;
+    using Point = hal::WebTouchPoint;
+    report.Check("native_touch", web.SupportsTouch());
+    evaluate(R"JS(
+        window.eventsSeen=[];window.blockStart=false;
+        for (const type of ['touchstart','touchend','touchcancel','click']) {
+            document.addEventListener(type,e=>{
+                if(type==='touchstart' && blockStart)e.preventDefault();
+                const ids=list=>Array.from(list||[],t=>t.identifier);
+                eventsSeen.push([type,e.isTrusted,ids(e.touches),ids(e.changedTouches)]);
+            },{passive:false});
+        }
+        window.resetEvents=()=>{eventsSeen.length=0;clicks=0};
+        window.oneTap=()=>clicks===1 && eventsSeen.every(e=>e[1]) &&
+            eventsSeen.map(e=>e[0]).join(',')==='touchstart,touchend,click';
+        true
+    )JS");
+    const auto send = [&](Phase phase, int elapsed, float x, float y) {
+        web.Touch({phase, 0, elapsed, {{7, x, y, phase == Phase::up ? 0.f : 1.f}}});
+    };
+    const auto tap = [&](float dx) {
+        send(Phase::down, 0, 50, 60);
+        std::this_thread::sleep_for(30ms);
+        if (dx != 0) send(Phase::move, 30, 50 + dx, 60);
+        std::this_thread::sleep_for(30ms);
+        send(Phase::up, 60, 50 + dx, 60);
+        std::this_thread::sleep_for(350ms);
+        evaluate("eventsSeen");
+    };
+    tap(0);
+    report.Check("native_click", evaluate("oneTap()") == "true");
+    evaluate("resetEvents()");
+    tap(3);
+    report.Check("touch_jitter_click", evaluate("oneTap()") == "true");
+    evaluate("resetEvents()");
+    tap(90);  // Both endpoints are on the button.
+    report.Check("touch_drag_no_click",
+                 evaluate("eventsSeen[0][0]==='touchstart' && !eventsSeen.some(e=>e[0]==='click')") == "true");
+
+    evaluate("resetEvents()");
+    const Point first{7, 60, 60, 1}, second{11, 280, 60, 1};
+    web.Touch({Phase::down, 0, 0, {first}});
+    web.Touch({Phase::down, 1, 20, {first, second}});
+    web.Touch({Phase::up, 0, 40, {first, second}});
+    web.Touch({Phase::up, 0, 60, {second}});
+    std::this_thread::sleep_for(200ms);
+    evaluate("eventsSeen");
+    // Chromium may assign its own DOM identifiers. Verify which contact leaves first.
+    report.Check("touch_identifiers", evaluate(R"JS((()=>{
+        const [a,b,c,d]=eventsSeen, x=a[3][0], y=b[3][0];
+        return Number.isInteger(x) && Number.isInteger(y) && x!==y && JSON.stringify(eventsSeen)===JSON.stringify([
+          ['touchstart',true,[x],[x]],['touchstart',true,[x,y],[y]],
+          ['touchend',true,[y],[x]],['touchend',true,[],[y]]]);
+    })())JS") == "true");
+
+    for (bool pause : {false, true}) {
+        evaluate("resetEvents()");
+        send(Phase::down, 0, 50, 60);
+        std::this_thread::sleep_for(50ms);
+        if (pause) {
+            web.Pause(true);
+            web.Pause(false);
+        } else
+            send(Phase::cancel, 50, 50, 60);
+        send(Phase::move, 70, 60, 60);
+        send(Phase::up, 80, 60, 60);
+        std::this_thread::sleep_for(200ms);
+        evaluate("eventsSeen");
+        report.Check(pause ? "touch_pause_cancel" : "touch_cancel",
+                     evaluate("eventsSeen.map(e=>e[0]).join(',')==='touchstart,touchcancel' && eventsSeen[1][1]") ==
+                         "true");
+        evaluate("resetEvents()");
+        tap(0);
+        report.Check(pause ? "touch_after_pause" : "touch_after_cancel", evaluate("oneTap()") == "true");
+    }
+
+    const auto swipe = [&](float x) {
+        send(Phase::down, 0, x, 210);
+        for (int i = 1; i <= 6; ++i) {
+            std::this_thread::sleep_for(16ms);
+            send(Phase::move, i * 16, x, 210.f - i * 30.f);
+        }
+        std::this_thread::sleep_for(8ms);
+        send(Phase::up, 104, x, 30);
+    };
+    evaluate("resetEvents();blockStart=true");
+    tap(0);
+    report.Check("prevent_click",
+                 evaluate("!clicks && eventsSeen.map(e=>e[0]).join(',')==='touchstart,touchend'") == "true");
+    evaluate("resetEvents()");
+    swipe(300);
+    std::this_thread::sleep_for(300ms);
+    report.Check("prevent_scroll",
+                 evaluate("eventsSeen[0][0]==='touchstart' && scrollY===0 && !eventsSeen.some(e=>e[0]==='click')") ==
+                     "true");
+    evaluate(
+        "blockStart=false;document.body.insertAdjacentHTML('beforeend',\"<div id=box style='position:fixed;inset:0 55% 0 0;overflow:auto'><div style='height:3000px'></div></div>\")");
+    std::this_thread::sleep_for(100ms);
+    swipe(60);
+    std::this_thread::sleep_for(180ms);
+    report.Check("nested_scroll", evaluate("box.scrollTop>0 && scrollY===0") == "true");
+    evaluate("box.remove()");
+    swipe(300);
+    std::this_thread::sleep_for(70ms);
+    report.Check("drag_scroll", evaluate("window.afterUp=scrollY;afterUp>0") == "true");
+    std::this_thread::sleep_for(200ms);
+    report.Check("touch_fling", evaluate("scrollY>afterUp") == "true");
+}
+
 // Exact production parser/HostWaiter, using a separate socket as an engine would.
 std::string Wire(const hal::WebContentProxy& config, std::string request) {
     auto host = hal::CreateSystemHostNetwork();
@@ -299,18 +443,6 @@ OGPLAYCORE_API int RunAndroidWebViewSelfTest(std::string_view mode) {
             report.Check("density", evaluate("window.devicePixelRatio") == "2");
             report.Check("frame_size", until([&] { return frame && frame->width == 400 && frame->height == 240; }));
             report.Check("transparent_pixel", until([&] { return frame && (frame->argb.back() >> 24U) == 0; }));
-            evaluate(
-                "window.tapEvents=[];for(const type of ['touchstart','touchend','click'])document.addEventListener(type,e=>tapEvents.push([type,e.clientX,e.clientY,e.target.tagName]));JSON.stringify({rect:b.getBoundingClientRect().toJSON(),width:innerWidth,scale:visualViewport.scale})");
-            web->Pointer(0, 40, 40);
-            std::this_thread::sleep_for(80ms);
-            web->Pointer(1, 40, 40);
-            bool clicked = false;
-            for (int attempt = 0; attempt < 30 && !clicked; ++attempt) {
-                clicked = evaluate("window.clicks") == "1";
-                if (!clicked) std::this_thread::sleep_for(50ms);
-            }
-            evaluate("JSON.stringify(window.tapEvents)");
-            report.Check("native_click", clicked);
             report.Check("pixel_density_mapping", frame && frame->argb[40 * 400 + 40] == 0xffff0000U);
             report.Check("dialogs",
                          evaluate("alert('alert');JSON.stringify([confirm('confirm'),prompt('prompt','default')])") ==
@@ -332,11 +464,8 @@ OGPLAYCORE_API int RunAndroidWebViewSelfTest(std::string_view mode) {
             report.Check("edit", evaluate("i.focus();document.execCommand('insertText',false,'editable');i.value") ==
                                      "\"editable\"");
             evaluate("i.blur()");
-            web->Pointer(0, 300, 200);
-            web->Pointer(2, 300, 25);
-            web->Pointer(1, 300, 25);
-            std::this_thread::sleep_for(100ms);
-            report.Check("drag_scroll", evaluate("scrollY>0") == "true");
+            CheckTouch(report, *web, evaluate);
+            CheckViewportResize(report, storage, config);
             finished = false;
             web->Load("ogfile:///android_asset/fixture.html", "", {});
             report.Check("local_guest_resource",

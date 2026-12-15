@@ -55,6 +55,7 @@
 不使用 defaultDataStore 或用户浏览器资料，最低系统版本仍为 13.3，无私有 WebKit API。
 
 WKWebView 挂在 SDL 窗口自己的容器中、SDL 内容视图下方；HAL 内取得窗口，不向上返回句柄。
+该视图不参与 AppKit 命中测试，真实鼠标事件始终归 SDL；网页输入只由 guest 经 Pointer/脚本送入。
 不再创建独立 alpha=0.01 窗口，随游戏进入同一全屏 Space，最小化时由 WebKit 暂停。
 公开 API 原型：无遮挡约 166 次/3 秒，完全遮挡只增加 15 次后暂停，全屏 Space 继续增加约 210 次/4 秒。
 无 SDL 窗口时不另开承载窗，快照可用但 rAF 可能暂停；manual-step 不承诺网页计时可复现。

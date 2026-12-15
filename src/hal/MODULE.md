@@ -40,6 +40,9 @@
   不暴露 native handle，不含 Android/guest 语义；引擎调用只在宿主 UI 线程执行。具体 API 为 `WebContent`：`Load/LoadData/Script/Configure/Stop/Pointer/Focus` 提交异步命令，
   `Poll` 取得值型事件，`NavigationDecision/Resource` 回应请求；`TakeFrame` 取最新拥有型帧（顶部起始、
   非预乘 ARGB32），无帧返回空。`CreateWebContent` 不可用时返回空，`PumpWebContentEvents` 仅在宿主主线程泵事件。
+  `SupportsTouch` 在实例生命周期内固定，默认不支持。支持时 `Touch` 与导航、脚本按提交顺序执行，
+  每个采样携带 down/move/up/cancel 阶段、按下或抬起的触点索引、相对首次按下的毫秒数和全部触点
+  （id、视图局部物理像素 x/y、压力），抬起采样仍包含离开的触点。历史采样按时间顺序先于当前采样提交。
   `SetEventWake` 只通知队列非空，上层只能排队；`Reply` 回应异步 UI/认证请求，不能被普通 Script 的
   排序等待挡住。`Navigate/SessionState/RestoreSession` 使用引擎历史与 opaque session，`AdoptWindow`
   接收引擎已经创建的子窗口；帧可通过 `RecycleFrame` 归还缓冲。`WebContentStorage::Command` 在宿主

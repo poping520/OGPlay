@@ -2,20 +2,22 @@ package org.ogplay.webview;
 
 /** Compatibility scripts installed before application scripts in every document/frame. */
 final class PageScripts {
-    static final String
-        INPUT =
-            "(()=>{const api=window.__ogplayInput={};let target=null,last=[],moved=false,blocked=false,vx=0,vy=0,lastTime=0,fling=0;"
+    private static final String FLING =
+            "(()=>{const api=window.__ogplayInput={};let target=null,fling=0;"
+            +
+            "function scroll(node,dx,dy){for(let p=node;p;p=p.parentElement){const s=getComputedStyle(p);if(/auto|scroll/.test(s.overflow+s.overflowX+s.overflowY)){const x=p.scrollLeft,y=p.scrollTop;p.scrollLeft+=dx;p.scrollTop+=dy;dx-=p.scrollLeft-x;dy-=p.scrollTop-y;if(!dx&&!dy)return}}window.scrollBy(dx,dy)}"
+            +
+            "api.fling=(x,y)=>{cancelAnimationFrame(fling);let t=performance.now();function frame(now){const dt=Math.min(32,now-t);t=now;scroll(target,x*dt/1000,y*dt/1000);x*=Math.pow(.94,dt/16);y*=Math.pow(.94,dt/16);if(Math.abs(x)+Math.abs(y)>10)fling=requestAnimationFrame(frame)}fling=requestAnimationFrame(frame)};";
+
+    private static final String SCRIPT_TOUCH =
+            "let last=[],sx=0,sy=0,moved=false,blocked=false,vx=0,vy=0,lastTime=0;"
             +
             "for(const p of [window,document,HTMLElement.prototype])for(const type of ['touchstart','touchmove','touchend','touchcancel'])if(!(('on'+type)in p)){const handlers=new WeakMap();Object.defineProperty(p,'on'+type,{configurable:true,get(){return handlers.get(this)||null},set(fn){const old=handlers.get(this);if(old)this.removeEventListener(type,old);if(typeof fn==='function'){handlers.set(this,fn);this.addEventListener(type,fn)}else handlers.delete(this)}})}"
             + "if(!window.Touch)window.Touch=class Touch{constructor(v){Object.assign(this,v)}};"
             +
             "if(!window.TouchEvent)window.TouchEvent=class TouchEvent extends UIEvent{constructor(t,v){super(t,v);for(const k of ['touches','targetTouches','changedTouches']){const list=v[k]||[];list.item=i=>list[i]||null;list.identifiedTouch=id=>list.find(t=>t.identifier===id)||null;Object.defineProperty(this,k,{value:list})}}};"
             +
-            "function scroll(node,dx,dy){for(let p=node;p;p=p.parentElement){const s=getComputedStyle(p);if(/auto|scroll/.test(s.overflow+s.overflowX+s.overflowY)){const x=p.scrollLeft,y=p.scrollTop;p.scrollLeft+=dx;p.scrollTop+=dy;dx-=p.scrollLeft-x;dy-=p.scrollTop-y;if(!dx&&!dy)return}}window.scrollBy(dx,dy)}"
-            +
-            "api.fling=(x,y)=>{cancelAnimationFrame(fling);let t=performance.now();function frame(now){const dt=Math.min(32,now-t);t=now;scroll(target,x*dt/1000,y*dt/1000);x*=Math.pow(.94,dt/16);y*=Math.pow(.94,dt/16);if(Math.abs(x)+Math.abs(y)>10)fling=requestAnimationFrame(frame)}fling=requestAnimationFrame(frame)};"
-            +
-            "api.touch=(action,changed,points,zoom)=>{cancelAnimationFrame(fling);const now=performance.now();if(action===0){target=document.elementFromPoint(points[0].x,points[0].y);moved=false;blocked=false;vx=vy=0}if(!target)return false;"
+            "api.touch=(action,changed,points,zoom,slop=8)=>{cancelAnimationFrame(fling);const now=performance.now();if(action===0){target=document.elementFromPoint(points[0].x,points[0].y);sx=points[0].x;sy=points[0].y;moved=false;blocked=false;vx=vy=0}if(!target)return false;"
             +
             "const make=p=>new Touch({identifier:p.id,target,clientX:p.x,clientY:p.y,pageX:p.x+scrollX,pageY:p.y+scrollY,screenX:p.x,screenY:p.y,radiusX:1,radiusY:1,rotationAngle:0,force:1});"
             +
@@ -29,10 +31,15 @@ final class PageScripts {
             +
             "if(action===2&&last.length&&all.length){const dx=last[0].clientX-all[0].clientX,dy=last[0].clientY-all[0].clientY;"
             +
-            "if(Math.abs(dx)+Math.abs(dy)>2)moved=true;if(accepted&&!blocked){if(zoom&&all.length===2&&last.length===2){const d=Math.hypot(all[0].clientX-all[1].clientX,all[0].clientY-all[1].clientY),old=Math.hypot(last[0].clientX-last[1].clientX,last[0].clientY-last[1].clientY);if(old)window.webkit.messageHandlers.interaction.postMessage(JSON.stringify({type:'pinch',ratio:d/old}))}else{scroll(target,dx,dy);vx=dx*1000/Math.max(1,now-lastTime);vy=dy*1000/Math.max(1,now-lastTime)}}}"
+            "if(!moved&&Math.hypot(all[0].clientX-sx,all[0].clientY-sy)>slop)moved=true;if(accepted&&!blocked){if(zoom&&all.length===2&&last.length===2){const d=Math.hypot(all[0].clientX-all[1].clientX,all[0].clientY-all[1].clientY),old=Math.hypot(last[0].clientX-last[1].clientX,last[0].clientY-last[1].clientY);if(old)window.webkit.messageHandlers.interaction.postMessage(JSON.stringify({type:'pinch',ratio:d/old}))}else if(moved){scroll(target,dx,dy);vx=dx*1000/Math.max(1,now-lastTime);vy=dy*1000/Math.max(1,now-lastTime)}}}"
             +
-            "last=active;lastTime=now;if(action===1){if(moved&&!blocked)api.fling(vx,vy);return !moved&&!blocked}return false};"
-            +
+            "last=active;lastTime=now;if(action===1){if(moved&&!blocked)api.fling(vx,vy);return !moved&&!blocked}return false};";
+
+    static String input(boolean nativeTouch) {
+        return FLING + (nativeTouch ? "api.stopFling=()=>cancelAnimationFrame(fling);" : SCRIPT_TOUCH) + INPUT;
+    }
+
+    private static final String INPUT =
             "api.hit=(x,y)=>{const n=document.elementFromPoint(x,y);if(!n)return {type:0};const a=n.closest('a[href]'),img=n.closest('img'),edit=n.closest('input,textarea,[contenteditable=true]');let type=0,extra=null;"
             +
             "if(edit)type=9;else if(a){const href=a.href;if(href.startsWith('tel:')){type=2;extra=href.slice(4)}else if(href.startsWith('mailto:')){type=4;extra=href.slice(7)}else{type=img?8:7;extra=img?img.src:href}}else if(img){type=5;extra=img.src}"

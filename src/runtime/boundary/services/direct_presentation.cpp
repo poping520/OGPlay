@@ -117,6 +117,7 @@ bool DirectPresentation::TryPresent(std::shared_ptr<gles::EglDisplayResources> d
             return false;
         }
         window_->Request();
+        producer_ = source;
         if (state_ == State::cpu) Transition(State::requesting, "certified_single_opaque_egl");
         epoch = epoch_;
         overlay = overlay_;
@@ -177,6 +178,18 @@ void DirectPresentation::InvalidateCertification() {
     ++epoch_;
     fallback_ = "composition_generation_changed_during_present";
     if (state_ != State::cpu) Transition(State::returning, fallback_);
+}
+
+void DirectPresentation::ProducerRetired(const std::shared_ptr<gles::EglSurfaceResources>& source) {
+    {
+        std::scoped_lock lock(mutex_);
+        if (state_ == State::cpu || !source || producer_.lock() != source) return;
+        ++epoch_;
+        fallback_ = "egl_producer_retired";
+        Transition(State::returning, fallback_);
+    }
+    // Same completion as a CPU swap: the destroying thread retires the host output.
+    CpuFrameReady();
 }
 
 bool DirectPresentation::NeedsCpuFrame() const {

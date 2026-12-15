@@ -68,6 +68,8 @@ GPU、GPU、等待 CPU 首帧；认证包括合成、holder 与消费者代际�
 无 drawable 的初始化 swap 不计呈现，首次真实 GPU 成功后才停止读回。
 原生窗口准备失败与呈现器失败共用回退和重试规则。CPU 首帧就绪后，GL owner 在状态锁外
 退役呈现器，期间保持等待 CPU 首帧状态，允许 UI 查询和更新消费者；退役完成才交还窗口。
+申请或持有窗口的 EGL 生产者被 guest 销毁时不会再有 swap，销毁线程按同一顺序退役并交还窗口，
+不等待 CPU 首帧；其他 surface 的销毁不影响状态。
 实际 WindowPresenter 还要求 display 的有效模式可窗口化；Windows Vulkan 回退 display 保持
 headless，以 `backend_not_window_capable` 明确保留 CPU 路径，不尝试创建 HWND surface。
 

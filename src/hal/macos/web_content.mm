@@ -53,6 +53,19 @@ struct Shared {
 };
 }  // namespace
 
+// The page is drawn off screen below SDL's content view. AppKit forwards a mouse event the SDL view leaves to its
+// superview on to any lower view that accepts the hit, so host clicks over this frame would never reach SDL.
+// Guest input calls mouseDown:/mouseUp: directly.
+@interface OGPlayWebView : WKWebView
+@end
+@implementation OGPlayWebView
+
+- (NSView*)hitTest:(NSPoint)point {
+    return nil;
+}
+
+@end
+
 @interface OGPlayWebContent : NSObject <WKNavigationDelegate, WKUIDelegate, WKURLSchemeHandler, WKScriptMessageHandler>
 @property(nonatomic) WKWebView* web;
 @property(nonatomic) OGPlayWebContent* forward;
@@ -557,7 +570,7 @@ static NSString* const kPageShims =
         [controller addScriptMessageHandler:child name:name];
     if (child.rules) [controller addContentRuleList:child.rules];
     configuration.userContentController = controller;
-    child.web = [[WKWebView alloc] initWithFrame:web.frame configuration:configuration];
+    child.web = [[OGPlayWebView alloc] initWithFrame:web.frame configuration:configuration];
     [WebHosts() setObject:child forKey:child.web];
     child.web.navigationDelegate = child;
     child.web.UIDelegate = child;
@@ -986,7 +999,7 @@ public:
             [config.userContentController addScriptMessageHandler:host name:@"dirty"];
             [config.userContentController addScriptMessageHandler:host name:@"storage"];
             [config.userContentController addScriptMessageHandler:host name:@"interaction"];
-            host.web = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 1, 1) configuration:config];
+            host.web = [[OGPlayWebView alloc] initWithFrame:NSMakeRect(0, 0, 1, 1) configuration:config];
             [WebHosts() setObject:host forKey:host.web];
             host.web.navigationDelegate = host;
             host.web.UIDelegate = host;

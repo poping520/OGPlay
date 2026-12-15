@@ -20,6 +20,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "ogplay/base/perf_counters.h"
@@ -1003,6 +1004,7 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
         };
         FrameOrientation frame_orientation{surface_width, surface_height};
         std::uint64_t observed_gpu_count{}, overlay_generation{};
+        bool gpu_owned_window{};
         std::string overlay_text;
         std::uint32_t overlay_width{}, overlay_height{};
         bool overlay_hints{};
@@ -1062,6 +1064,7 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                 observed_gpu_count = count;
                 update_frame_rate();
                 if (direct_presentation->OwnsWindow()) {
+                    gpu_owned_window = true;
                     // CPU overlay composition resumes from a fresh fallback frame.
                     std::vector<std::uint8_t>{}.swap(hint_frame);
                     if (auto frame = guest->TakeLatestFrame()) {
@@ -1083,6 +1086,9 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                     return changed;
                 }
                 window->ServicePresentationWindow();
+                // Frames composed while the GPU owned the window were recycled. A window returned
+                // without a swap (retired producer) may show a still UI, so recompose it once.
+                if (std::exchange(gpu_owned_window, false)) dex_lifecycle->RecomposeFrame();
                 dex_lifecycle->CollectPendingFrame();
             }
             if (!window->CpuPresentationReady()) return false;

@@ -68,6 +68,8 @@ WindowSystem 的 EGL 图层认证，后者须唯一 EGL window、逻辑显示尺
 有效像素。该规则不依赖 FrameService 帧存储的共享/独占形式。
 
 回到 CPU 先退役异步读回并清掉旧帧，恢复同步首帧发布；首帧提交后才归还原生窗口。
+eglDestroySurface/eglTerminate 在释放模块锁后把被销毁的 window surface 通知 `DirectPresentation`，
+使 Activity 切走等生产者退役场景不依赖下一次 swap 交还窗口。
 宿主窗口丢失、零尺寸、原生窗口错误只影响呈现状态，不映射为 guest EGL 错误或终止游戏。
 原有 backing swap、buffer queued、PaceEglSwap/FramePacer 与 Clock 的调用次序不变。
 

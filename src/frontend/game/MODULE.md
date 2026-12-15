@@ -106,6 +106,8 @@ Android/macOS/Windows 实时窗口按 HAL 发布的平台事实显式传入原�
 诊断状态/栈快照不读取画面。这两类模式不因启用而切 CPU；目前退出参数没有保存末帧的消费者。
 MCP 与 control.frame 在 HTTP worker 请求像素，按 agent 的 500 + 1,500 ms 规则等待/回退。
 CPU 首帧成功呈现或一次性像素交付后解除 capture_timeout，重新认证 GPU。
+GPU 持有窗口期间合成的 CPU 帧被回收；窗口交还后强制重新合成一次，使无 swap 交还（生产者退役）
+时静止的软件 UI 也能上屏。
 
 GPU 路径累加实际成功的 EGL window swap 数，更新同一 FrameRateSampler，并回收残留
 FrameService 帧；主循环不再 SDL present。FPS 小纹理由原 CPU 字形及布局生成；F1 打开时改为整屏透明纹理，按原绘制顺序合入 FPS、

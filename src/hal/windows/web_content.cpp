@@ -168,8 +168,10 @@ HWND Carrier() {
         return RegisterClassW(&c);
     }();
     if (!atom) return nullptr;
-    return CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, MAKEINTRESOURCEW(atom), L"", WS_POPUP, 0, 0, 1, 1,
-                           nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    // NOACTIVATE alone permits WebView2 to take focus on pointer down.
+    // SDL then loses focus and cancels the gesture before the first move.
+    return CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, MAKEINTRESOURCEW(atom), L"", WS_POPUP | WS_DISABLED, 0,
+                           0, 1, 1, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
 }
 
 bool Available() {
@@ -266,11 +268,12 @@ struct Environment : std::enable_shared_from_this<Environment> {
 
     void Start() {
         auto options = Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
-        std::string args = "--no-first-run --disable-quic --disable-background-networking --dns-prefetch-disable "
-                           "--force-webrtc-ip-handling-policy=disable_non_proxied_udp "
-                           "--webrtc-ip-handling-policy=disable_non_proxied_udp --proxy-bypass-list=<-loopback> "
-                           "--proxy-server=http://127.0.0.1:" +
-                           std::to_string(proxy.port ? proxy.port : 9);
+        std::string args =
+            "--no-first-run --touch-events=enabled --disable-quic --disable-background-networking --dns-prefetch-disable "
+            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp "
+            "--webrtc-ip-handling-policy=disable_non_proxied_udp --proxy-bypass-list=<-loopback> "
+            "--proxy-server=http://127.0.0.1:" +
+            std::to_string(proxy.port ? proxy.port : 9);
         Check(options->put_AdditionalBrowserArguments(Wide(args).c_str()));
         auto file = Microsoft::WRL::Make<CoreWebView2CustomSchemeRegistration>(L"ogfile");
         auto content = Microsoft::WRL::Make<CoreWebView2CustomSchemeRegistration>(L"ogcontent");
@@ -396,6 +399,11 @@ struct Host : std::enable_shared_from_this<Host> {
     int auth_error{};
     float density{1};
     double zoom{1};
+    bool paused{}, pinch_enabled{};
+    std::vector<WebTouchPoint> contacts;
+    int primary_id{};
+    UINT32 touch_frame{};
+    std::uint64_t touch_start{}, touch_time{};
     unsigned sequence{};
     UINT64 allowed_navigation{};
     UINT64 denied_navigation{};
@@ -421,6 +429,103 @@ struct Host : std::enable_shared_from_this<Host> {
 
     std::string Key() { return std::to_string(++sequence); }
 
+    // WebView2 treats UP | CANCELED as a successful tap. Hiding the
+    // composition controller releases all contacts with trusted touchcancel.
+    void CancelTouch() {
+        if (contacts.empty()) return;
+        contacts.clear();
+        Check(controller->put_IsVisible(FALSE));
+        if (engine_visible) Check(controller->put_IsVisible(TRUE));
+    }
+
+    void SendTouch(const WebTouchPoint& point, WebTouchPhase phase) {
+        const bool down = phase == WebTouchPhase::down;
+        const bool up = phase == WebTouchPhase::up;
+        ComPtr<ICoreWebView2Environment3> environment;
+        Check(store->environment->env.As(&environment));
+        ComPtr<ICoreWebView2PointerInfo> info;
+        Check(environment->CreateCoreWebView2PointerInfo(&info));
+        auto flags = POINTER_FLAG_CONFIDENCE | (point.id == primary_id ? POINTER_FLAG_PRIMARY : 0);
+        flags |= down ? POINTER_FLAG_DOWN | POINTER_FLAG_NEW : up ? POINTER_FLAG_UP : POINTER_FLAG_UPDATE;
+        if (!up) flags |= POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT | POINTER_FLAG_FIRSTBUTTON;
+        Check(info->put_PointerKind(PT_TOUCH));
+        Check(info->put_PointerId(static_cast<UINT32>(point.id) + 1));
+        Check(info->put_FrameId(touch_frame));
+        Check(info->put_PointerFlags(flags));
+        Check(info->put_Time(static_cast<UINT32>(touch_time)));
+        Check(info->put_HistoryCount(1));
+        Check(info->put_ButtonChangeKind(down ? POINTER_CHANGE_FIRSTBUTTON_DOWN
+                                         : up ? POINTER_CHANGE_FIRSTBUTTON_UP
+                                              : POINTER_CHANGE_NONE));
+        // Controller bounds and input are in physical WebView pixels. Map
+        // our virtual contact surface to hundredths of a millimeter.
+        const auto dpi = std::max(1L, std::lround(96 * density));
+        const auto metric = [dpi](LONG px) { return MulDiv(px, 2540, dpi); };
+        const POINT px{std::lround(point.x), std::lround(point.y)};
+        // WebView2 moves the system cursor to the screen position of a touch
+        // down. Align the invisible carrier with the current cursor so SDL
+        // never interprets that warp as a drag. Leave view-local input intact.
+        if (down) {
+            POINT cursor{};
+            if (GetCursorPos(&cursor) && SetWindowPos(carrier, nullptr, cursor.x - px.x, cursor.y - px.y, 0, 0,
+                                                      SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER))
+                Check(controller->NotifyParentWindowPositionChanged());
+        }
+        const POINT hm{metric(px.x), metric(px.y)};
+        Check(info->put_PointerDeviceRect({0, 0, metric(width), metric(height)}));
+        Check(info->put_DisplayRect({0, 0, width, height}));
+        Check(info->put_PixelLocation(px));
+        Check(info->put_PixelLocationRaw(px));
+        Check(info->put_HimetricLocation(hm));
+        Check(info->put_HimetricLocationRaw(hm));
+        const LONG radius = std::max(1L, std::lround(2 * density));
+        const RECT area{px.x - radius, px.y - radius, px.x + radius, px.y + radius};
+        Check(info->put_TouchMask(TOUCH_MASK_CONTACTAREA | TOUCH_MASK_PRESSURE));
+        Check(info->put_TouchContact(area));
+        Check(info->put_TouchContactRaw(area));
+        Check(info->put_TouchPressure(up ? 0 : static_cast<UINT32>(std::clamp(point.pressure, 0.f, 1.f) * 1024)));
+        const auto kind = down ? COREWEBVIEW2_POINTER_EVENT_KIND_DOWN
+                          : up ? COREWEBVIEW2_POINTER_EVENT_KIND_UP
+                               : COREWEBVIEW2_POINTER_EVENT_KIND_UPDATE;
+        Check(composition->SendPointerInput(kind, info.Get()));
+    }
+
+    void Touch(const WebTouchEvent& event) {
+        if (event.phase == WebTouchPhase::cancel) return CancelTouch();
+        if (paused || !engine_visible || event.changed_index >= event.points.size()) return;
+        const bool down = event.phase == WebTouchPhase::down;
+        const auto& changed = event.points[event.changed_index];
+        if (down && event.points.size() == 1) {
+            CancelTouch();
+            primary_id = changed.id;
+            touch_start = touch_time = Clock::SteadyTimestampNs() / 1'000'000;
+        } else if (contacts.empty())
+            return;
+        touch_time =
+            std::max(touch_time, touch_start + static_cast<std::uint64_t>(std::max<std::int64_t>(0, event.elapsed_ms)));
+        ++touch_frame;
+        if (down) {
+            contacts.push_back(changed);
+            SendTouch(changed, event.phase);
+            return;
+        }
+        // MotionEvent indices can change when another finger lifts. Keep
+        // dispatch in press order and retire only the changed contact.
+        for (auto it = contacts.begin(); it != contacts.end(); ++it) {
+            const auto sample = std::ranges::find(event.points, it->id, &WebTouchPoint::id);
+            if (sample == event.points.end()) continue;
+            if (event.phase == WebTouchPhase::up) {
+                if (it->id != changed.id) continue;
+                SendTouch(*sample, event.phase);
+                contacts.erase(it);
+                return;
+            }
+            if (it->x == sample->x && it->y == sample->y && it->pressure == sample->pressure) continue;
+            *it = *sample;
+            SendTouch(*sample, event.phase);
+        }
+    }
+
     void RefreshVisibility() {
         bool shown = visible;
         if (shown && SDL_WasInit(SDL_INIT_VIDEO)) {
@@ -436,12 +541,13 @@ struct Host : std::enable_shared_from_this<Host> {
         if (engine_visible == shown) return;
         engine_visible = shown;
         if (controller) controller->put_IsVisible(shown);
-        if (capture) capture->Request(shown);
-    }
-
-    void Dirty() {
-        RefreshVisibility();
-        if (capture) capture->Request(engine_visible);
+        if (capture) capture->SetVisible(shown);
+        if (!shown) {
+            contacts.clear();
+            std::lock_guard lock(state->mutex);
+            state->frame.reset();
+            std::erase_if(state->events, [](const auto& event) { return event.type == "frame"; });
+        }
     }
 
     void Drain() {
@@ -474,6 +580,8 @@ struct Host : std::enable_shared_from_this<Host> {
         for (auto& [_, child] : children)
             child->Close();
         children.clear();
+        if (!contacts.empty()) controller->put_IsVisible(FALSE);
+        contacts.clear();
         capture.reset();
         if (controller) controller->Close();
         web.Reset();
@@ -589,8 +697,8 @@ public:
             c3->put_ShouldDetectMonitorScaleChanges(FALSE);
             c3->put_RasterizationScale(density);
             h.controller->put_Bounds({0, 0, width, height});
-            h.RefreshVisibility();
             h.capture->Resize(width, height);
+            h.RefreshVisibility();
             ComPtr<ICoreWebView2Settings> settings;
             h.web->get_Settings(&settings);
             settings->put_IsScriptEnabled(javascript);
@@ -602,7 +710,6 @@ public:
             h.Install([self] {
                 if (auto complete = std::move(self->adopt_complete)) complete();
                 self->busy = false;
-                self->Dirty();
                 self->Drain();
             });
         });
@@ -691,11 +798,10 @@ public:
     }
 
     void Pause(bool paused) override {
-        auto root = host_;
-        Main([root, paused] {
-            auto host = root->forward ? root->forward : root;
-            if (host->ready && !host->closed)
-                host->Eval(std::string("window.__ogplayPause&&window.__ogplayPause(") + (paused ? "true)" : "false)"));
+        Run([paused](Host& host) {
+            host.paused = paused;
+            if (paused) host.CancelTouch();
+            host.Eval(std::string("window.__ogplayPause&&window.__ogplayPause(") + (paused ? "true)" : "false)"));
         });
     }
 
@@ -703,6 +809,8 @@ public:
         Run([command = std::move(command), id = std::move(id)](Host& h) {
             if (command == "proxySslCancel")
                 h.auth_error = -11;
+            else if (command == "pinchZoom")
+                h.pinch_enabled = id == "true";
             else if (command == "multipleWindows")
                 h.multiple_windows = id == "true";
             else if (command == "archive") {
@@ -726,12 +834,17 @@ public:
             if (SUCCEEDED(h.controller.As(&c2)))
                 c2->put_DefaultBackgroundColor({static_cast<BYTE>(argb >> 24U), static_cast<BYTE>(argb >> 16U),
                                                 static_cast<BYTE>(argb >> 8U), static_cast<BYTE>(argb)});
-            h.Dirty();
         });
     }
 
     void Stop() override {
         Run([](Host& h) { h.web->Stop(); });
+    }
+
+    bool SupportsTouch() const override { return true; }
+
+    void Touch(const WebTouchEvent& event) override {
+        Run([event](Host& host) { host.Touch(event); });
     }
 
     void Pointer(int action, float x, float y) override {
@@ -743,7 +856,6 @@ public:
                                           action == 1 ? COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_NONE
                                                       : COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_LEFT_BUTTON,
                                           0, {static_cast<LONG>(x), static_cast<LONG>(y)});
-            h.Dirty();
         });
     }
 
@@ -949,21 +1061,32 @@ void Host::Install(std::function<void()> then) {
     if (!script_id.empty()) web->RemoveScriptToExecuteOnDocumentCreated(Wide(script_id).c_str());
     std::string source =
         "(()=>{const post=(channel,body)=>chrome.webview.postMessage(JSON.stringify({channel,body}));"
-        "window.webkit={messageHandlers:{dirty:{postMessage:v=>post('dirty',v)},interaction:{postMessage:v=>post('interaction',v)},storage:{postMessage:v=>post('storage',v)}}};})();";
+        "window.webkit={messageHandlers:{interaction:{postMessage:v=>post('interaction',v)},storage:{postMessage:v=>post('storage',v)}}};})();";
     source += PageShims();
+    // Observe actual dispatched contacts. The next task sees preventDefault
+    // even when a page listener stops propagation. Screen distances do not
+    // change when the controller applies the preceding zoom.
+    source += R"JS((()=>{
+        let distance=0,blocked=false;
+        const queue=[],channel=new MessageChannel();
+        channel.port1.onmessage=()=>{
+            const e=queue.shift();
+            if(e.type==='touchstart' && e.touches.length===1) blocked=false;
+            if(e.defaultPrevented) blocked=true;
+            const [a,b]=e.touches;
+            const next=e.touches.length===2?Math.hypot(a.screenX-b.screenX,a.screenY-b.screenY):0;
+            if(!blocked && e.type==='touchmove' && distance && next && next!==distance)
+                window.webkit.messageHandlers.interaction.postMessage(JSON.stringify({type:'pinch',ratio:next/distance}));
+            distance=next;
+        };
+        for(const type of ['touchstart','touchmove','touchend','touchcancel'])
+            addEventListener(type,e=>{if(e.isTrusted){queue.push(e);channel.port2.postMessage(0)}},{capture:true,passive:true});
+    })();)JS";
     source +=
         "Object.defineProperty(window,'devicePixelRatio',{configurable:true,get:()=>" + std::to_string(density) + "});";
     source +=
         "window.__ogplayFirstOrigin=true;" + document_script +
-        ";(()=>{const open=window.open.bind(window);window.open=(url,...args)=>open(typeof url==='string'?url.replace(/^(?:file|ogfile):\\/\\/\\//,'ogfile://guest/'):url,...args)})();"
-        ";(()=>{let pending=false;"
-        "const raf=requestAnimationFrame.bind(window),dirty=()=>{if(pending)return;pending=true;raf(()=>{pending=false;window.webkit.messageHandlers.dirty.postMessage(0)})};"
-        "addEventListener('load',dirty,true);addEventListener('scroll',dirty,true);addEventListener('resize',dirty);"
-        "new MutationObserver(dirty).observe(document,{subtree:true,childList:true,attributes:true,characterData:true});"
-        "window.requestAnimationFrame=f=>raf(t=>{f(t);dirty()});"
-        "for(const name of ['fillRect','clearRect','strokeRect','drawImage','fill','stroke','fillText','strokeText','putImageData']){const f=CanvasRenderingContext2D.prototype[name];CanvasRenderingContext2D.prototype[name]=function(...a){const r=f.apply(this,a);dirty();return r}}"
-        "let animating=false;const animations=()=>{dirty();if(document.getAnimations().some(a=>a.playState==='running')||[...document.querySelectorAll('video')].some(v=>!v.paused))raf(animations);else animating=false};"
-        "for(const e of ['animationstart','transitionrun','play'])addEventListener(e,()=>{if(!animating){animating=true;raf(animations)}},true);})();";
+        ";(()=>{const open=window.open.bind(window);window.open=(url,...args)=>open(typeof url==='string'?url.replace(/^(?:file|ogfile):\\/\\/\\//,'ogfile://guest/'):url,...args)})();";
     const auto self = shared_from_this();
     web->AddScriptToExecuteOnDocumentCreated(
         Wide(source).c_str(),
@@ -1022,12 +1145,14 @@ void Host::Start() {
                         self->capture =
                             windows::CreateWebContentCapture(self->carrier, c, [route](WebContentFrame frame) {
                                 const auto state = route->load();
-                                {
-                                    std::lock_guard lock(state->mutex);
-                                    if (state->closed) return;
-                                    state->frame = std::move(frame);
-                                }
-                                state->Event("frame");
+                                std::lock_guard lock(state->mutex);
+                                if (state->closed) return;
+                                const bool pending = state->frame.has_value();
+                                state->frame = std::move(frame);
+                                if (pending) return;
+                                const bool notify = state->events.empty();
+                                state->events.push_back({"frame", {}, {}, {}});
+                                if (notify && state->wake) state->wake();
                             });
                         self->Bind();
                         self->ready = true;
@@ -1294,14 +1419,11 @@ void Host::Dialog(ICoreWebView2ScriptDialogOpeningEventArgs* args) {
 }
 
 void Host::Message(const std::string& channel, const std::string& body) {
-    if (channel == "dirty") {
-        Dirty();
-        return;
-    }
     if (channel == "interaction") {
         auto data = Parse(body);
         if (data) {
             const auto type = String(Member(data->Root(), "type"));
+            if (type == "pinch" && !pinch_enabled) return;
             if (type == "zoom" || type == "pinch" || type == "layout") {
                 if (type == "layout") {
                     if (Member(data->Root(), "wide").Bool().value_or(false)) {
@@ -1330,7 +1452,6 @@ void Host::Message(const std::string& channel, const std::string& body) {
                 zoom = std::clamp(zoom, .05, 5.0);
                 controller->put_ZoomFactor(zoom);
                 state->Event("interaction", {}, "{\"type\":\"scale\",\"value\":" + std::to_string(zoom) + "}");
-                Dirty();
             }
         }
         state->Event("interaction", {}, body);
@@ -1366,6 +1487,10 @@ void Host::Bind() {
     settings->put_AreDefaultScriptDialogsEnabled(FALSE);
     settings->put_AreDevToolsEnabled(FALSE);
     settings->put_AreDefaultContextMenusEnabled(FALSE);
+    ComPtr<ICoreWebView2Settings6> gestures;
+    Check(settings.As(&gestures));
+    Check(gestures->put_IsSwipeNavigationEnabled(FALSE));
+    Check(gestures->put_IsPinchZoomEnabled(FALSE));
     settings->put_IsStatusBarEnabled(FALSE);
     web->CallDevToolsProtocolMethod(L"Emulation.setFocusEmulationEnabled", L"{\"enabled\":true}", nullptr);
     EventRegistrationToken token{};
@@ -1410,7 +1535,6 @@ void Host::Bind() {
                                    ReadText([&](LPWSTR* out) { return self->web->get_DocumentTitle(out); }));
                 self->state->Event("progress", "100");
                 self->state->Event("finished", {}, self->current_url);
-                self->Dirty();
             }
             return S_OK;
         }).Get(),

@@ -32,7 +32,14 @@ struct Monitor final {
     std::int32_t recursion{};
     // Wait set in arrival order; notify() wakes the head (AOSP appends to
     // the tail and signals from the head).
-    std::deque<std::uint64_t> wait_set;
+    struct Waiter {
+        std::uint64_t token;
+        std::int64_t deadline_millis;
+
+        bool operator==(std::uint64_t context) const { return token == context; }
+    };
+
+    std::deque<Waiter> wait_set;
     // Contexts blocked in monitor-enter (or re-acquiring after wait). Unlike
     // wait_set, these have an actual wait-for edge to owner.
     std::deque<std::uint64_t> entry_waiters;
@@ -275,6 +282,19 @@ void VmMonitorTable::Exit(const VmObjectRef object, const std::uint64_t owner) {
     impl_->changed.notify_all();
 }
 
+std::optional<std::int64_t> VmMonitorTable::BlockingOwnerDeadlineMillis(std::uint64_t entrant) const {
+    const std::lock_guard guard(impl_->mutex);
+    for (const auto& [_, monitor] : impl_->monitors) {
+        if (!monitor->owner || std::ranges::find(monitor->entry_waiters, entrant) == monitor->entry_waiters.end())
+            continue;
+        for (const auto& entry : impl_->monitors)
+            for (const auto& waiter : entry.second->wait_set)
+                if (waiter.token == monitor->owner && waiter.deadline_millis) return waiter.deadline_millis;
+        break;
+    }
+    return std::nullopt;
+}
+
 bool VmMonitorTable::IsOwner(const VmObjectRef object, const std::uint64_t owner) const {
     const std::lock_guard guard(impl_->mutex);
     const auto found = impl_->monitors.find(object.Value());
@@ -340,19 +360,19 @@ VmWaitOutcome VmMonitorTable::Wait(const VmObjectRef object, const std::uint64_t
                                                                "session published no time source");
     }
 
+    const std::int64_t deadline = timed ? clock() + timeout_millis : 0;
     // Join the wait set and release the monitor completely, keeping the
     // AOSP ordering: append first, then clear count and owner.
     {
         const std::lock_guard guard(impl_->mutex);
         auto& monitor = impl_->MonitorFor(object);
-        monitor.wait_set.push_back(owner);
+        monitor.wait_set.push_back({owner, deadline});
         monitor.recursion = 0;
         monitor.owner = 0;
         impl_->woken.erase(owner);
     }
     impl_->changed.notify_all();
 
-    const std::int64_t deadline = timed ? clock() + timeout_millis : 0;
     auto outcome = VmWaitOutcome::notified;
     const auto signal_thread = impl_->vm->NativeSignalThread(owner);
     impl_->SetMonitorWaitState(owner, VmThreadWaitState::monitor);
@@ -467,7 +487,7 @@ void VmMonitorTable::Notify(const VmObjectRef object, const std::uint64_t owner)
         if (monitor.wait_set.empty()) return;
         const auto waiter = monitor.wait_set.front();
         monitor.wait_set.pop_front();
-        impl_->woken.insert(waiter);
+        impl_->woken.insert(waiter.token);
     }
     impl_->changed.notify_all();
 }
@@ -480,7 +500,7 @@ void VmMonitorTable::NotifyAll(const VmObjectRef object, const std::uint64_t own
             throw Impl::NotOwner("notifyAll()");
         }
         for (const auto waiter : monitor.wait_set) {
-            impl_->woken.insert(waiter);
+            impl_->woken.insert(waiter.token);
         }
         monitor.wait_set.clear();
     }
@@ -492,7 +512,7 @@ void VmMonitorTable::NotifyForGc(const VmObjectRef object) {
         const std::lock_guard guard(impl_->mutex);
         auto& monitor = impl_->MonitorFor(object);
         for (const auto waiter : monitor.wait_set)
-            impl_->woken.insert(waiter);
+            impl_->woken.insert(waiter.token);
         monitor.wait_set.clear();
     }
     impl_->changed.notify_all();
@@ -590,7 +610,9 @@ std::optional<std::vector<VmMonitorDiagnosticSnapshot>> VmMonitorTable::TrySnaps
                           monitor->owner,
                           static_cast<std::uint32_t>(monitor->recursion),
                           {monitor->entry_waiters.begin(), monitor->entry_waiters.end()},
-                          {monitor->wait_set.begin(), monitor->wait_set.end()}});
+                          {}});
+        for (const auto& waiter : monitor->wait_set)
+            result.back().notify_wait_set.push_back(waiter.token);
     }
     std::ranges::sort(result, {}, &VmMonitorDiagnosticSnapshot::object);
     return result;

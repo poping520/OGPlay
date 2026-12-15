@@ -984,6 +984,43 @@ TEST_CASE("DVM-353 synchronous worker wait retains elapsed time across VM lock p
     CHECK(vm.clock_millis.load() == 33);
 }
 
+TEST_CASE("dexvm startup sees only the blocking monitor owner's timed wait") {
+    for (const auto timeout : {0, 50}) {
+        MonitorVm vm;
+        vm.UseTestClock();
+        auto& monitors = vm.interpreter.Monitors();
+        const auto gate = vm.Lock();
+        const auto condition = vm.NewThreadObject();
+        std::thread worker([&] {
+            VmExecutionLockScope execution(vm.interpreter.ExecutionLock());
+            monitors.Enter(gate, 2);
+            monitors.Enter(condition, 2);
+            static_cast<void>(monitors.Wait(condition, 2, timeout));
+            monitors.Exit(condition, 2);
+            monitors.Exit(gate, 2);
+        });
+        CHECK(WaitFor([&] { return monitors.WaitingCount(condition) == 1; }));
+        CHECK_FALSE(monitors.BlockingOwnerDeadlineMillis(kRootLifecycleToken));
+        std::thread entrant([&] {
+            VmExecutionLockScope execution(vm.interpreter.ExecutionLock());
+            monitors.Enter(gate, kRootLifecycleToken);
+            monitors.Exit(gate, kRootLifecycleToken);
+        });
+        CHECK(WaitFor([&] {
+            const auto snapshot = monitors.TrySnapshotAll();
+            return snapshot && std::ranges::any_of(*snapshot, [&](const auto& m) {
+                       return m.object == gate.Value() && !m.entry_waiters.empty();
+                   });
+        }));
+        const auto deadline = monitors.BlockingOwnerDeadlineMillis(kRootLifecycleToken);
+        CHECK(deadline == (timeout ? std::optional<std::int64_t>(timeout) : std::nullopt));
+        monitors.Interrupt(2);
+        worker.join();
+        entrant.join();
+        CHECK_FALSE(monitors.BlockingOwnerDeadlineMillis(kRootLifecycleToken));
+    }
+}
+
 TEST_CASE("dexvm worker timed wait advances only with a blocked clock driver") {
     MonitorVm vm;
     vm.UseTestClock();

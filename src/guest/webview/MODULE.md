@@ -91,7 +91,7 @@ provider 创建自定义 View（黑底、等比缩放绘制引擎帧、触摸反
 CustomViewCallback、页面退出全屏或导航到新页面都会退出并回调 `onHideCustomView`。无 WebChromeClient
 时立即退出全屏。非视频元素全屏、子框架视频全屏、系统原生全屏/画中画不支持，非视频请求记
 `RecordUiDegraded(WebView.elementFullscreen)`；自定义 View 显示时页面仍按可见渲染，音频仍走宿主。
-创建引擎时按 HAL 能力固定触摸路径，伪全屏视频先反映射到 WebView 坐标。macOS 和 Windows 走页面脚本，
+创建引擎时按 HAL 能力固定触摸路径，伪全屏视频先反映射到 WebView 坐标。macOS 走页面脚本，
 处理触摸事件、preventDefault、嵌套拖动、取消与 pinch/fling；
 单指点击按 API19 `ViewConfiguration` touch slop 自按下点累计判定，未越过 slop 不滚动且抬起仍合成点击。
 页面滚动回写、软键盘输入连接与物理键事件沿用共同的页面接口。
@@ -161,6 +161,11 @@ WebView2 使用系统 Evergreen Runtime，CompositionController/WGC 取像素，
 游戏子进程均可使用。无 Runtime、交互式会话或创建失败时回退；具体系统/API 下限见 hal/windows。
 共享 store 的认证代理在初始化前固定，HTTP absolute-form 与 CONNECT 都沿既有 IO/View/Bridge 接缝，
 guest Java 与 ROM 不变。窗口最小化/隐藏或 guest View 不可见时不读回；静止页面不持续捕获。
+
+Windows 把物理像素触点交给 WebView2，点击、拖动与惯性由 Chromium 判定，既不模拟 TouchEvent 也不补发点击。
+第二指按下时同步 `supportZoom() && getBuiltInZoomControls()`。引擎自带的 pinch 关闭，
+页面脚本只观察可信触摸，派发结束后检查 `defaultPrevented`。未被页面阻止且设置允许时，
+按两指屏幕距离之比更新 controller 的 ZoomFactor，并沿用 scale 回报。
 
 相对 macOS 的明确差异：WGC 保留透明 alpha；普通网页数据在沙盒内专用 WebView2 profile，复制沙盒
 可携带 profile 文件，但热复制一致性不保证；临时/InPrivate 不保存网页存储，崩溃后的临时文件不保证即时清理。

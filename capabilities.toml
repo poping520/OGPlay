@@ -2272,7 +2272,7 @@ test = "tests/dexvm/android_webview_network_tests.cpp; tests/dexvm/android_webvi
 [dexvm.webview_host_platforms]
 status = "partial"
 test = "tests/dexvm/android_webview_host_tests.cpp; tests/dexvm/android_webview_interaction_tests.cpp; tests/dexvm/android_webview_network_tests.cpp; tests/runtime/webview_proxy_tests.cpp; tests/runtime/guest_network_tests.cpp#NET-07; tests/runtime/guest_network_tests.cpp#NET-08; tools/android/webview_selftest.py --serial emulator-5554 --out .local/webview-host-android"
-note = "Windows WebView2/WGC 已接入，Island/Inotia3 reached-fault 已达，真实高 DPI/完整输入历史未验。Android 普通持久沙盒已接入离屏 WebView、随机回环认证代理与原生触摸（含多指、取消和惯性滚动，不支持长按选字与双指缩放）；像素/输入/Bridge/SSL/离线定向通过，原 APK Island 开场与 Inotia3 协议/代理新闻 reached-fault 已达、正常退出。private/临时沙盒因 WebView 已加载 profile 无法同进程删除而回退。Linux 暂缓。"
+note = "Windows WebView2/WGC 按合成帧交付，原生触摸支持取消、多指和受设置及 preventDefault 限制的双指缩放。Island/Inotia3 reached-fault 已达，真实高 DPI/完整输入历史未验。Android 普通持久沙盒支持离屏 WebView、随机回环认证代理与原生多指、取消和惯性滚动，不支持长按选字与双指缩放。像素/输入/Bridge/SSL/离线定向通过，Island 开场与 Inotia3 协议/代理新闻 reached-fault 已达。private/临时沙盒因已加载的 profile 无法同进程删除而回退。Linux 暂缓。"
 
 [runtime.obb_mount]
 status = "partial"

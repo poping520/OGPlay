@@ -1,5 +1,6 @@
 #include "ogplay/session/dex_activity_lifecycle.h"
 #include "ogplay/hal/web_content.h"
+#include "ogplay/runtime/dexvm/vm_monitors.h"
 
 #include "../runtime/integration/dexvm_android/rom_input.h"
 #include "../runtime/integration/dexvm_android/rom_window.h"
@@ -129,14 +130,35 @@ void DexActivityLifecycle::CheckGuest() {
     if (bindings_.check_main_thread) bindings_.check_main_thread();
 }
 
-void DexActivityLifecycle::AwaitIdle(std::uint64_t budget_ns) {
-    const auto deadline = hal::Clock::SteadyTimestampNs() + budget_ns;
+void DexActivityLifecycle::AwaitIdle(std::uint64_t budget_ns, bool startup) {
+    auto deadline = hal::Clock::SteadyTimestampNs() + budget_ns;
+    const auto hard_deadline = deadline + (startup ? 2 * kStartupBudgetNs : 0);
+    std::int64_t last_owner_deadline{};
     while (!runtime::AndroidMainQueueIdle(*bindings_.context)) {
         // Synchronous guest CookieManager queries can need WebKit's main queue
         // before Activity.onCreate returns. Keep that queue live during startup.
         hal::PumpWebContentEvents();
         CheckGuest();
-        if (hal::Clock::SteadyTimestampNs() >= deadline) Fail("ROM main MessageQueue did not become idle");
+        const auto now = hal::Clock::SteadyTimestampNs();
+        if (now >= deadline) {
+            // A worker may hold a lock needed by onCreate while doing a timed park
+            // for a callback queued on this same Looper. Let the guest timeout run
+            // and allow one callback budget to unwind, without re-entering Java.
+            if (now >= hard_deadline) Fail("ROM main MessageQueue did not become idle");
+            const auto until = bindings_.bridge->Vm().Monitors().BlockingOwnerDeadlineMillis(dx::kRootLifecycleToken);
+            const auto uptime = bindings_.context->UptimeMillis();
+            if (!until || *until <= last_owner_deadline || *until < uptime ||
+                *until - uptime > static_cast<std::int64_t>((hard_deadline - now) / 1'000'000))
+                Fail("ROM main MessageQueue did not become idle");
+            last_owner_deadline = *until;
+            const auto remaining = static_cast<std::uint64_t>(*until - uptime);
+            deadline = std::min(hard_deadline, now + remaining * 1'000'000 + kCallbackBudgetNs);
+            if (bindings_.logger)
+                bindings_.logger->Write(base::LogLevel::warn, "session.lifecycle.startup_wait",
+                                        "main Looper blocked by a timed monitor owner", {},
+                                        {{"remaining_ms", std::to_string(remaining)}},
+                                        {.mode = base::RateLimitMode::none});
+        }
         hal::SleepPreciseNs(150'000);
     }
     CheckGuest();
@@ -152,7 +174,7 @@ LifecycleFrameState DexActivityLifecycle::Start() {
         runtime::QueueAndroidActivityRequest(
             *bindings_.context,
             {ActivityRequest::Kind::launch, bindings_.launcher_descriptor, bindings_.launcher_component_name});
-        AwaitIdle(kStartupBudgetNs);
+        AwaitIdle(kStartupBudgetNs, true);
         previous_step_ns_ = realtime_now_ns_ ? realtime_now_ns_() : hal::Clock::SteadyTimestampNs();
         state_ = LifecycleRunState::running;
         if (bindings_.diagnostics) bindings_.diagnostics->SetLifecyclePhase("running", false);

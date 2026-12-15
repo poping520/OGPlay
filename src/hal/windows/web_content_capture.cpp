@@ -1,4 +1,5 @@
 #include "web_content_capture.h"
+#include "ogplay/base/logger.h"
 
 #include <d3d11.h>
 #include <dispatcherqueue.h>
@@ -11,7 +12,6 @@
 #include <winrt/Windows.UI.Composition.h>
 #include <winrt/Windows.UI.Composition.Desktop.h>
 #include <wrl.h>
-#include <atomic>
 #include <algorithm>
 #include <mutex>
 
@@ -24,8 +24,10 @@ namespace composition = winrt::Windows::UI::Composition;
 class WgcCapture final : public WebContentCapture {
     struct State {
         std::mutex mutex;
-        bool closed{};
-        std::atomic<bool> requested{}, visible{};
+        bool closed{}, visible{}, has_copy{}, retry_pending{}, retried{};
+        unsigned generation{};
+        // Only read and cleared on the owning STA.
+        std::function<void()> restart;
         std::function<void(WebContentFrame)> deliver;
         ComPtr<ID3D11Device> device;
         ComPtr<ID3D11DeviceContext> context;
@@ -33,24 +35,31 @@ class WgcCapture final : public WebContentCapture {
         int width{}, height{};
         WebContentFrame spare;
 
-        void Frame(const capture::Direct3D11CaptureFramePool& pool) {
+        void Frame(const capture::Direct3D11CaptureFramePool& pool, unsigned source) {
+            std::lock_guard lock(mutex);
+            if (closed || source != generation) return;
             const auto frame = pool.TryGetNextFrame();
             if (!frame) return;
-            std::lock_guard lock(mutex);
-            if (closed || !visible || !requested.exchange(false)) return;
             const auto size = frame.ContentSize();
-            if (size.Width != width || size.Height != height) {
-                requested = true;
-                return;
-            }
+            if (size.Width != width || size.Height != height) throw winrt::hresult_error(E_BOUNDS);
             auto access = frame.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
             ComPtr<ID3D11Texture2D> texture;
             winrt::check_hresult(access->GetInterface(IID_PPV_ARGS(&texture)));
+            D3D11_TEXTURE2D_DESC desc{};
+            texture->GetDesc(&desc);
+            if (desc.Width != static_cast<UINT>(width) || desc.Height != static_cast<UINT>(height))
+                throw winrt::hresult_error(E_BOUNDS);
+            context->CopyResource(staging.Get(), texture.Get());
+            has_copy = true;
+            if (visible) Readback();
+            retried = retry_pending = false;
+        }
+
+        void Readback() {
             WebContentFrame output = std::move(spare);
             output.width = width;
             output.height = height;
             output.argb.resize(static_cast<std::size_t>(width) * height);
-            context->CopyResource(staging.Get(), texture.Get());
             D3D11_MAPPED_SUBRESOURCE mapped{};
             winrt::check_hresult(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped));
             for (int y = 0; y < height; ++y) {
@@ -106,24 +115,8 @@ public:
         winrt::check_hresult(CreateDirect3D11DeviceFromDXGIDevice(dxgi.Get(), inspectable.put()));
         device_ = inspectable.as<winrt::Windows::Graphics::DirectX::Direct3D11::IDirect3DDevice>();
         Resize(1, 1);
-        auto item = capture::GraphicsCaptureItem::CreateFromVisual(root_);
-        pool_ = capture::Direct3D11CaptureFramePool::CreateFreeThreaded(
-            device_, winrt::Windows::Graphics::DirectX::DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, {1, 1});
-        const std::weak_ptr<State> weak = state_;
-        token_ = pool_.FrameArrived([weak](const auto& pool, const auto&) {
-            if (const auto state = weak.lock()) {
-                try {
-                    state->Frame(pool);
-                } catch (const winrt::hresult_error&) {
-                    // No exceptions may escape an engine callback. The next
-                    // dirty request retries after transient capture failure.
-                    state->requested = true;
-                }
-            }
-        });
-        session_ = pool_.CreateCaptureSession(item);
-        session_.IsCursorCaptureEnabled(false);
-        session_.StartCapture();
+        state_->restart = [this] { StartSession(); };
+        StartSession();
     }
 
     ~WgcCapture() override {
@@ -131,10 +124,9 @@ public:
             std::lock_guard lock(state_->mutex);
             state_->closed = true;
             state_->deliver = {};
+            state_->restart = {};
         }
-        pool_.FrameArrived(token_);
-        session_.Close();
-        pool_.Close();
+        StopSession();
     }
 
     void Resize(int width, int height) override {
@@ -153,7 +145,7 @@ public:
             winrt::check_hresult(state_->device->CreateTexture2D(&desc, nullptr, &state_->staging));
             state_->width = width;
             state_->height = height;
-            state_->requested = true;
+            state_->has_copy = state_->retry_pending = state_->retried = false;
         }
         root_.Size({static_cast<float>(width), static_cast<float>(height)});
         if (pool_)
@@ -161,9 +153,16 @@ public:
                            {width, height});
     }
 
-    void Request(bool visible) override {
-        state_->visible = visible;
-        state_->requested = visible;
+    void SetVisible(bool visible) override {
+        try {
+            std::lock_guard lock(state_->mutex);
+            state_->visible = visible;
+            // Even the last visible frame might not have been consumed before
+            // hiding. The staging texture is authoritative until the next resize.
+            if (visible && state_->has_copy) state_->Readback();
+        } catch (...) {
+            Recover(state_, winrt::Windows::System::DispatcherQueue::GetForCurrentThread(), winrt::to_hresult());
+        }
     }
 
     void Recycle(WebContentFrame frame) override {
@@ -172,6 +171,85 @@ public:
     }
 
 private:
+    static void LogFailure(winrt::hresult error) noexcept {
+        static base::Logger logger;
+        static const bool sink = [] {
+            logger.AddSink(std::make_shared<base::ConsoleSink>());
+            return true;
+        }();
+        logger.Write(base::LogLevel::warn, "hal.webview.capture", "WGC frame recovery failed", {},
+                     {{"hresult", std::to_string(error.value)}});
+    }
+
+    // A failed frame may be the last one. Restart once on the STA unless
+    // superseded by a good frame, resize or shutdown.
+    static void Recover(const std::shared_ptr<State>& state, const winrt::Windows::System::DispatcherQueue& dispatcher,
+                        winrt::hresult error) noexcept {
+        try {
+            {
+                std::lock_guard lock(state->mutex);
+                if (state->closed || state->retry_pending) return;
+                if (state->retried) return LogFailure(error);
+                state->retry_pending = true;
+            }
+            const std::weak_ptr<State> weak = state;
+            if (!dispatcher.TryEnqueue([weak] {
+                    const auto current = weak.lock();
+                    if (!current) return;
+                    {
+                        std::lock_guard guard(current->mutex);
+                        if (!current->retry_pending || current->closed) return;
+                        current->retried = true;
+                        current->retry_pending = false;
+                    }
+                    try {
+                        current->restart();
+                    } catch (...) {
+                        LogFailure(winrt::to_hresult());
+                    }
+                }))
+                LogFailure(error);
+        } catch (...) {
+            LogFailure(error);
+        }
+    }
+
+    void StopSession() {
+        if (!pool_) return;
+        pool_.FrameArrived(token_);
+        if (session_) session_.Close();
+        session_ = nullptr;
+        pool_.Close();
+        pool_ = nullptr;
+    }
+
+    void StartSession() {
+        unsigned generation;
+        {
+            std::lock_guard lock(state_->mutex);
+            generation = ++state_->generation;
+        }
+        StopSession();
+        auto item = capture::GraphicsCaptureItem::CreateFromVisual(root_);
+        pool_ = capture::Direct3D11CaptureFramePool::CreateFreeThreaded(
+            device_, winrt::Windows::Graphics::DirectX::DirectXPixelFormat::B8G8R8A8UIntNormalized, 2,
+            {state_->width, state_->height});
+        const std::weak_ptr<State> weak = state_;
+        const auto dispatcher = winrt::Windows::System::DispatcherQueue::GetForCurrentThread();
+        token_ = pool_.FrameArrived([weak, dispatcher, generation](const auto& pool, const auto&) noexcept {
+            const auto state = weak.lock();
+            if (!state) return;
+            try {
+                state->Frame(pool, generation);
+            } catch (...) {
+                Recover(state, dispatcher, winrt::to_hresult());
+            }
+        });
+        session_ = pool_.CreateCaptureSession(item);
+        session_.IsCursorCaptureEnabled(false);
+        session_.StartCapture();
+    }
+
     std::shared_ptr<State> state_;
     composition::Compositor compositor_{nullptr};
     composition::ContainerVisual root_{nullptr};

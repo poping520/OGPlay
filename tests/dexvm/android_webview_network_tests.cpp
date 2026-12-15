@@ -136,9 +136,11 @@ TEST_CASE("WebView Windows form POST preserves body and navigation decisions pre
             body_matches = request.substr(body) == "answer=forty+two";
         }
         ++requests;
-        Server::SendAll(
-            socket,
-            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 21\r\nConnection: close\r\n\r\n<title>posted</title> ");
+        // A default /favicon.ico fetch races the navigation count on Windows.
+        // Supply the icon inline so every network request still counts.
+        const std::string html = "<link rel=icon href='data:,'><title>posted</title>";
+        Server::SendAll(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: " +
+                                    std::to_string(html.size()) + "\r\nConnection: close\r\n\r\n" + html);
     });
     ogplay::test::host_network::RedirectHostNetwork host({"form.fixture"});
     ogplay::runtime::VirtualFileSystem vfs;
@@ -152,7 +154,8 @@ TEST_CASE("WebView Windows form POST preserves body and navigation decisions pre
     web->Configure(320, 180, 1, true, true, "OGPlay test", "");
     web->LoadData(
         target + "/page",
-        Bytes("<title>form</title><form method=post action='/submit'><input name=answer value='forty two'></form>"),
+        Bytes(
+            "<link rel=icon href='data:,'><title>form</title><form method=post action='/submit'><input name=answer value='forty two'></form>"),
         "text/html", "UTF-8");
     bool finished{};
     unsigned decisions{};

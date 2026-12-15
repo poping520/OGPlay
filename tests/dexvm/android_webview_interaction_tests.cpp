@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <thread>
 
@@ -198,11 +199,26 @@ TEST_CASE("WebView interaction bridge, dialogs, IO thread, touch, find and edito
                                    .ref;
             f.On(view, "onTouchEvent", "(Landroid/view/MotionEvent;)Z", {VmValue::Ref(event)});
         };
+#if defined(_WIN32)
+        CHECK(
+            evaluate(
+                "['ontouchstart' in window,'ontouchstart' in document,'ontouchstart' in HTMLElement.prototype,typeof __ogplayInput.touch]") ==
+            "[true,true,true,\"undefined\"]");
+        evaluate("window.settled=false;s.addEventListener('scrollend',()=>settled=true,{once:true})");
+        evaluate(
+            "window.trusted=true;for(const t of ['touchstart','touchmove','touchend','touchcancel','click'])s.addEventListener(t,e=>trusted&&=e.isTrusted)");
+#endif
         touch(0, 50, 50);
         touch(2, 50, 20);
         touch(1, 50, 20);
         CHECK(evaluate("touches.slice(0,3)") == "[\"touchstart\",\"touchmove\",\"touchend\"]");
-        CHECK(evaluate("s.scrollTop>0") == "true");
+        REQUIRE(pump([&] { return evaluate("s.scrollTop>0") == "true"; }));
+#if defined(_WIN32)
+        // A tap during Chromium's native fling stops the fling. Exercise
+        // independent jitter and drag gestures after the scroll has ended.
+        REQUIRE(pump([&] { return evaluate("settled") == "true"; }));
+        CHECK(evaluate("touches.includes('click')") == "false");
+#endif
         // Movement within the API 19 touch slop from the down point is still a tap, as a mouse click with jitter.
         evaluate("s.scrollTop=0;touches=[]");
         touch(0, 50, 50);
@@ -216,7 +232,12 @@ TEST_CASE("WebView interaction bridge, dialogs, IO thread, touch, find and edito
             "true");
         touch(0, 50, 50);
         touch(3, 50, 50);
+#if defined(_WIN32)
+        REQUIRE(pump([&] { return evaluate("propertyTouch>0 && touches.at(-1)==='touchcancel'") == "true"; }));
+        CHECK(evaluate("[trusted,touches.filter(t=>t==='click').length]") == "[true,1]");
+#else
         CHECK(evaluate("propertyTouch") == "1");
+#endif
 
         evaluate("s.scrollTop=0;touches=[];window.prevent=true");
         touch(0, 50, 50);
@@ -266,12 +287,75 @@ TEST_CASE("WebView interaction bridge, dialogs, IO thread, touch, find and edito
         f.On(connection, "setSelection", "(II)Z", {VmValue::Int(1), VmValue::Int(2)});
         f.On(connection, "commitText", "(Ljava/lang/CharSequence;I)Z", {str("Q"), VmValue::Int(1)});
         CHECK(evaluate("ce.textContent") == "\"AQD\"");
+#if defined(_WIN32)
+        // Feed real two-contact ROM MotionEvents through the provider, including
+        // a nonzero changed index and a change of order in the move sample.
+        const auto pair = [&](int action, int time, int first, float x0, float x1) {
+            constexpr auto type = "Landroid/view/MotionEvent$PointerCoords;";
+            const auto ids = f.model.NewPrimitiveArray(f.linker.ResolveDescriptor("[I"), JniPrimitiveKind::integer, 2);
+            const auto points = f.model.NewObjectArray(f.linker.ResolveDescriptor(std::string("[") + type),
+                                                       f.linker.ResolveDescriptor(type), 2);
+            const auto keep = f.vm.ProtectReferences(std::array{ids, points});
+            for (int i = 0; i < 2; ++i) {
+                f.model.SetPrimitiveElement(ids, i, i == first ? 0 : 7);
+                const auto point = f.New(type);
+                for (auto [field, value] :
+                     {std::pair{"x", i == 0 ? x0 : x1}, std::pair{"y", 20.f}, std::pair{"pressure", 1.f}}) {
+                    const auto id = f.linker.FindFieldRecursive(f.model.ObjectClass(point), field, "F");
+                    REQUIRE(id);
+                    f.model.InstanceSlots(point)[f.linker.Field(*id).slot] = {std::bit_cast<std::uint32_t>(value),
+                                                                              SlotTag::cat1};
+                }
+                f.model.SetObjectElement(points, i, point);
+            }
+            const auto event =
+                f.Static("Landroid/view/MotionEvent;", "obtain",
+                         "(JJII[I[Landroid/view/MotionEvent$PointerCoords;IFFIIII)Landroid/view/MotionEvent;",
+                         {VmValue::Long(0), VmValue::Long(time), VmValue::Int(action), VmValue::Int(2),
+                          VmValue::Ref(ids), VmValue::Ref(points), VmValue::Int(0), VmValue::Float(1),
+                          VmValue::Float(1), VmValue::Int(0), VmValue::Int(0), VmValue::Int(0x1002), VmValue::Int(0)})
+                    .ref;
+            f.On(view, "onTouchEvent", "(Landroid/view/MotionEvent;)Z", {VmValue::Ref(event)});
+        };
+        evaluate(
+            "window.scrollTo(0,0);s.scrollTop=0;window.multi=[];for(const t of ['touchstart','touchmove','touchend'])s.addEventListener(t,e=>multi.push([t,e.touches.length,e.isTrusted]))");
+        const auto pinch = [&](bool support, bool controls, bool prevent) {
+            f.On(settings, "setSupportZoom", "(Z)V", {VmValue::Int(support)});
+            f.On(settings, "setBuiltInZoomControls", "(Z)V", {VmValue::Int(controls)});
+            evaluate(prevent ? "multi=[];window.prevent=true" : "multi=[];window.prevent=false");
+            touch(0, 20, 20);
+            pair(5 | (1 << 8), 10, 0, 20, 80);
+            pair(2, 30, 1, 140, 20);
+            pair(6, 50, 1, 140, 20);
+            touch(1, 20, 20);
+            REQUIRE(pump([&] { return evaluate("multi.at(-1)?.[1]===0") == "true"; }));
+            CHECK(
+                evaluate("multi") ==
+                R"([["touchstart",1,true],["touchstart",2,true],["touchmove",2,true],["touchend",1,true],["touchend",0,true]])");
+        };
+        const auto scale = [&] { return f.On(view, "getScale", "()F").AsFloat(); };
+        const auto original = scale();
+        for (auto [support, controls, prevent] :
+             {std::array{true, false, false}, std::array{false, true, false}, std::array{true, true, true}}) {
+            pinch(support, controls, prevent);
+            CHECK(evaluate("devicePixelRatio*innerWidth") == "320");
+            CHECK(scale() == original);
+        }
+        pinch(true, true, false);
+        REQUIRE(pump([&] { return scale() == original * 2 && evaluate("devicePixelRatio*innerWidth") == "160"; }));
+        evaluate("window.taps=[];document.addEventListener('click',e=>taps.push([e.clientX,e.clientY,e.isTrusted]))");
+        touch(0, 180, 80);
+        touch(1, 180, 80);
+        REQUIRE(pump([&] { return evaluate("taps.length>0") == "true"; }));
+        CHECK(evaluate("taps") == "[[90,40,true]]");
+#else
         CHECK(
             evaluate(
                 "window.prevent=false;window.scrollTo(0,0);window.__ogplayInput.touch(0,0,[{id:0,x:10,y:10}],true);window.__ogplayInput.touch(5,1,[{id:0,x:10,y:10},{id:1,x:30,y:10}],true);window.__ogplayInput.touch(2,0,[{id:0,x:10,y:10},{id:1,x:50,y:10}],true);true") ==
             "true");
         REQUIRE(pump([&] { return evaluate("devicePixelRatio*innerWidth") == "160"; }));
         evaluate("window.__ogplayInput.touch(3,0,[{id:0,x:10,y:10},{id:1,x:50,y:10}],true)");
+#endif
         evaluate("window.geo=0;navigator.geolocation.getCurrentPosition(()=>geo=99,e=>geo=e.code)");
         REQUIRE(pump([&] { return evaluate("geo") == "2"; }));
         finished = false;

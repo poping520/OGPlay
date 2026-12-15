@@ -248,7 +248,11 @@ final class HostWebEngine implements WebEngine, Runnable {
     public boolean touch(MotionEvent event) {
         if (destroyed) return false;
         final int action = event.getActionMasked();
-        if (nativeTouchEnabled) nativeTouch(event);
+        if (nativeTouchEnabled) {
+            if (action == MotionEvent.ACTION_POINTER_DOWN && event.getPointerCount() == 2)
+                nativeDataCommand("pinchZoom", Boolean.toString(settings.supportZoom() && settings.getBuiltInZoomControls()));
+            nativeTouch(event);
+        }
         if (action == MotionEvent.ACTION_DOWN)
             executeJavaScript(
                 "(()=>{" + (nativeTouchEnabled ? "window.__ogplayInput.stopFling();" : "") +

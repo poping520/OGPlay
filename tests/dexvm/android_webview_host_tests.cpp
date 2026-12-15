@@ -239,6 +239,86 @@ TEST_CASE("WebView host records unsupported transparent snapshot backgrounds") {
 }
 
 #if defined(_WIN32)
+TEST_CASE("WebView Windows trusted touch targets physical pixels and cancels active contacts") {
+    using namespace ogplay::hal;
+    auto web = CreateWebContent(false);
+    if (!web) {
+        MESSAGE("WebView2 Runtime or interactive capture session unavailable");
+        return;
+    }
+    REQUIRE(web->SupportsTouch());
+    const auto configure = [&](bool visible) { web->Configure(640, 360, 2, visible, true, "OGPlay touch test", ""); };
+    configure(true);
+    const std::string html = R"HTML(<body style="margin:0"><button style="width:160px;height:80px">tap</button>
+        <script>
+        window.seen=[];
+        for (const t of ['touchstart','touchcancel','touchend','click'])
+            document.addEventListener(t,e=>seen.push([t,e.isTrusted,e.target.tagName,e.touches?.length,
+                e.changedTouches?.[0]?.identifier,(e.changedTouches?.[0]||e).clientX]));
+        </script></body>)HTML";
+    const auto bytes = std::as_bytes(std::span{html});
+    web->LoadData("https://touch.fixture/", {bytes.begin(), bytes.end()}, "text/html", "UTF-8");
+    const auto wait = [&](std::string_view type) {
+        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        do {
+            PumpWebContentEvents();
+            while (auto e = web->Poll())
+                if (e->type == type) return e->value;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        } while (std::chrono::steady_clock::now() < end);
+        return std::string{};
+    };
+    REQUIRE_FALSE(wait("finished").empty());
+    auto evaluate = [&](std::string script) {
+        web->Script(std::move(script), "result");
+        return wait("script");
+    };
+    const auto tap = [&](WebTouchPhase phase, int time) { web->Touch({phase, 0, time, {{4, 240, 100, 1}}}); };
+    const auto click = [&] {
+        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (evaluate("seen.at(-1)?.[0]") != "\"click\"" && std::chrono::steady_clock::now() < end)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        const auto events = evaluate("seen");
+        INFO(events);
+        CHECK(evaluate("seen.every(e=>e[1] && e[2]==='BUTTON')") == "true");
+        CHECK(evaluate("seen.filter(e=>e[0]==='click').length") == "1");
+    };
+    REQUIRE(evaluate("[innerWidth,devicePixelRatio]") == "[320,2]");
+    tap(WebTouchPhase::down, 0);
+    web->Touch({WebTouchPhase::move, 0, 20, {{4, 244, 103, 1}}});
+    web->Touch({WebTouchPhase::up, 0, 40, {{4, 244, 103, 0}}});
+    click();
+    CHECK(evaluate("seen[0][5]") == "120");
+    for (int mode = 0; mode < 4; ++mode) {
+        CAPTURE(mode);
+        evaluate("seen=[]");
+        tap(WebTouchPhase::down, 0);
+        if (mode == 0) tap(WebTouchPhase::cancel, 10);
+        if (mode == 1) {
+            web->Pause(true);
+            web->Pause(false);
+        }
+        if (mode == 2) {
+            configure(false);
+            configure(true);
+        }
+        // A fresh single-finger down must also cancel any unfinished gesture.
+        tap(WebTouchPhase::down, 0);
+        tap(WebTouchPhase::up, 40);
+        click();
+        CHECK(evaluate("seen.map(e=>e[0]).join()") == "\"touchstart,touchcancel,touchstart,touchend,click\"");
+    }
+    evaluate("seen=[]");
+    tap(WebTouchPhase::down, 0);
+    web->Touch({WebTouchPhase::down, 0, 10, {{9, 100, 80, 1}, {4, 240, 100, 1}}});
+    web->Touch({WebTouchPhase::up, 1, 20, {{9, 100, 80, 1}, {4, 240, 100, 0}}});
+    web->Touch({WebTouchPhase::up, 0, 30, {{9, 100, 80, 0}}});
+    REQUIRE(evaluate("seen.map(e=>e[3])") == "[1,2,1,0]");
+    CHECK(evaluate(
+              "seen.every(e=>e[1]) && seen[0][4]!==seen[1][4] && seen[0][4]===seen[2][4] && seen[1][4]===seen[3][4]") ==
+          "true");
+}
+
 TEST_CASE("WebView Windows WGC preserves alpha density visibility and idle capture") {
     auto web = ogplay::hal::CreateWebContent(false);
     if (!web) {
@@ -289,6 +369,16 @@ TEST_CASE("WebView Windows WGC preserves alpha density visibility and idle captu
     until = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
     REQUIRE(pump([&] { return std::chrono::steady_clock::now() >= until; }));
     CHECK(wakes == idle_wakes);
+
+    // No page dirty bridge or input. Each shadow-only change must reach the
+    // guest, even after the navigation's initial frame request was consumed.
+    web->Script("document.body.attachShadow({mode:'open'}).innerHTML='<div style=height:100vh;background:red></div>'",
+                "shadow");
+    REQUIRE(pump([&] { return frame && frame->argb.back() == 0xffff0000U; }));
+    web->Script("document.body.shadowRoot.firstChild.style.background='blue'", "shadow-blue");
+    REQUIRE(pump([&] { return frame && frame->argb.back() == 0xff0000ffU; }));
+    web->Script("document.body.shadowRoot.firstChild.remove()", "shadow-clear");
+    REQUIRE(pump([&] { return frame && frame->argb.back() == 0; }));
     web->Configure(640, 360, 2, false, true, "OGPlay capture test", "");
     web->Script("document.body.style.background='#123456'", "hidden");
     REQUIRE(pump([&] { return script == "\"#123456\""; }));
@@ -302,6 +392,15 @@ TEST_CASE("WebView Windows WGC preserves alpha density visibility and idle captu
     web->Configure(640, 360, 2, true, true, "OGPlay capture test", "");
     REQUIRE(
         pump([&] { return frame && frame->width == 640 && frame->height == 360 && frame->argb.back() == 0xff123456; }));
+    web->Configure(640, 360, 2, false, true, "OGPlay capture test", "");
+    web->Script("document.body.style.background='#abcdef'", "hidden-same-size");
+    REQUIRE(pump([&] { return script == "\"#abcdef\""; }));
+    frame.reset();
+    until = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+    REQUIRE(pump([&] { return std::chrono::steady_clock::now() >= until; }));
+    CHECK_FALSE(frame);
+    web->Configure(640, 360, 2, true, true, "OGPlay capture test", "");
+    REQUIRE(pump([&] { return frame && frame->argb.back() == 0xffabcdef; }));
     web->SetEventWake({});
 }
 #endif

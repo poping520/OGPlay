@@ -76,7 +76,7 @@ public:
     [[nodiscard]] std::uint64_t TicksPerSecond() const noexcept;
 
 private:
-    void AwaitIdle(std::uint64_t budget_ns);
+    void AwaitIdle(std::uint64_t budget_ns, bool startup = false);
     void CheckGuest();
     void AwaitProducers();
     bool ProducersReady(bool wait);

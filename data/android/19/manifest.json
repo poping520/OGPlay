@@ -175,13 +175,13 @@
   },
   "boot_classpath": {
     "path": "framework/bootdex.jar",
-    "size": 18157173,
-    "sha256": "3ed647b3f5086ad17a1323cbeabcea68c1839e850ac2f4dae7dbde38f3a3ab25",
+    "size": 18157265,
+    "sha256": "2dce2c29f64926f07db202c6c91e709414867ae26fc1d654591dd42203a7ac0d",
     "dex": [
       {
         "entry": "classes.dex",
-        "size": 179876,
-        "sha256": "18084512d55523ef943d2d04bb85b71726ba9759668e561670935e9ffaef13d4",
+        "size": 179968,
+        "sha256": "67c49d602075cab41703ae70c0253cf5a2eb444800ab1fb777b206dcd76c799e",
         "sources": {
           "roots": [
             "src/guest/crypto/java",
@@ -190,8 +190,8 @@
             "src/guest/webview/java",
             "src/guest/xml/java"
           ],
-          "sha256": "bb0beda7bcdb64aa747d8a21ebe3e75a9b6588501b8355ac8526df2dbe9d9133",
-          "javac": "17.0.18",
+          "sha256": "04f7493e0315947d2eb68149309bed18b0aa5757e1944c2428a10a6638cfa259",
+          "javac": "17.0.2",
           "android_jar_sha256": "4032a201eeb1d0430c7d9f1075151dd280427de5ca9e36f734f464ab605cb690",
           "d8_sha256": "d9e6acde0cb6f2453d6835b52c31d2066054394fb79e91115dd4978bde6afd16"
         }

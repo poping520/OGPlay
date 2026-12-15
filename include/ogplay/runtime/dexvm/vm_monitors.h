@@ -83,6 +83,9 @@ public:
     [[nodiscard]] bool IsOwner(VmObjectRef object, std::uint64_t owner) const;
     [[nodiscard]] std::size_t HeldCount(std::uint64_t owner) const;
 
+    // Guest uptime deadline, only when the direct owner blocking entry is in a timed Object.wait.
+    [[nodiscard]] std::optional<std::int64_t> BlockingOwnerDeadlineMillis(std::uint64_t entrant) const;
+
     // Object.wait: validates ownership, saves the recursion depth, releases
     // the monitor completely, joins the wait set, and only returns after it
     // has re-acquired the monitor and restored that depth.

@@ -64,12 +64,22 @@
 Runtime、交互式桌面会话、环境、controller 或捕获初始化不可用时返回空，记录 NoWebEngine 选择。
 
 承载采用 CompositionController + Windows.UI.Composition ContainerVisual；visual 挂在从不显示的
-WS_EX_TOOLWINDOW/WS_EX_NOACTIVATE 承载窗，既不叠在 SDL 上，也不生成任务栏/Alt-Tab 项。
+WS_EX_TOOLWINDOW/WS_EX_NOACTIVATE 承载窗，设置 WS_DISABLED 避免按下时抢走 SDL 焦点，
+既不叠在 SDL 上，也不生成任务栏/Alt-Tab 项。
 GraphicsCaptureItem.CreateFromVisual + free-threaded frame pool 经 D3D11 staging 读回，
 由独立的 WebContentCapture 接口封装；未依赖未公开纹理接口。WGC BGRA 是预乘 alpha，转为顶部起始、
 非预乘 ARGB32 后交给 Canvas。透明背景可保留，区别于 macOS snapshot 的不透明降级。
-只在 guest View 可见、游戏窗口未隐藏/最小化且收到 dirty 请求时读回；变更/在途请求合并，静止时不持续截图。
+只在 guest View 可见且游戏窗口未隐藏/最小化时读回。WGC 到帧即更新最新像素，合并未取走的帧和通知，
+不依赖页面脚本或输入。隐藏期间只保留最新 GPU 副本，恢复可见时补交；静止时不轮询。
 SDL 窗口状态事件只排队，STA 上更新可见性；没有 SDL 窗口的测试夹具仍可离屏捕获。
+尺寸不符或取帧失败时，若未被有效帧、尺寸变化或关闭取代，在 STA 上重建一次捕获会话。
+
+CompositionController 通过 `SendPointerInput` 接收 PT_TOUCH，坐标为视图局部物理像素。
+每次按下前只平移隐藏承载窗，使按下点映射到当前系统光标，避免 WebView2 将光标移到视图局部坐标，
+从而让 SDL 把按住误判为拖动。此定位不改变捕获范围与触摸坐标。
+触点按按下顺序和稳定 id 更新，采样时间相对首次按下。取消、暂停、隐藏、关闭或新手势开始时，
+通过将 controller 设为不可见释放残留触点，可见的 View 随即恢复。关闭默认菜单、边缘导航和内建双指缩放。
+环境启用 `--touch-events=enabled`，让没有触摸屏的机器也暴露页面触摸属性。
 
 原型在本机 Runtime 158.0.4370.45、96 DPI 下，1280×720 动画约 60 fps，前台 staging 读回约 1.9 ms，
 遮挡/最小化原型约 4.1–6.0 ms；游戏窗口全屏时约 60 fps、1.9–5.8 ms。

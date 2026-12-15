@@ -11,7 +11,7 @@ class WebContentCapture {
 public:
     virtual ~WebContentCapture() = default;
     virtual void Resize(int width, int height) = 0;
-    virtual void Request(bool visible) = 0;
+    virtual void SetVisible(bool visible) = 0;
     virtual void Recycle(WebContentFrame frame) = 0;
 };
 

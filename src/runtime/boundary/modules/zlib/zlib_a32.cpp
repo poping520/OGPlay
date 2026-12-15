@@ -76,6 +76,11 @@ BoundaryResult ZlibModule::Invoke(const A32CallFrame& call) {
             s.hooks.invoke_libc(call.ThreadId(), "free", args);
             return 0;
         } else if constexpr (Op == O::F_adler32 || Op == O::F_crc32) {
+            if constexpr (Op == O::F_adler32) {
+                if (p(1).IsNull() && u(2) == 1)
+                    throw memory::MemoryFault(p(1).Address(), memory::AccessType::read, memory::FaultReason::unmapped,
+                                              call.ThreadId());
+            }
             const auto* input = s.Direct(p(1), u(2), memory::AccessType::read);
             const auto value = Op == O::F_adler32 ? adler32(u(0), input, u(2)) : crc32(u(0), input, u(2));
             return static_cast<std::uint32_t>(value);
@@ -88,17 +93,22 @@ BoundaryResult ZlibModule::Invoke(const A32CallFrame& call) {
         } else if constexpr (Op == O::F_compressBound)
             return static_cast<std::uint32_t>(compressBound(u(0)));
         else if constexpr (Op == O::F_compress || Op == O::F_compress2 || Op == O::F_uncompress) {
-            uLongf capacity = s.services.address_space.Read32(p(1).Address());
-            auto* output = s.Direct(p(0), static_cast<std::uint32_t>(capacity), memory::AccessType::write);
-            const auto* input = s.Direct(p(2), u(3), memory::AccessType::read);
+            const auto requested = s.services.address_space.Read32(p(1).Address());
+            const auto limit = s.Prefix(p(0), requested, memory::AccessType::write);
+            const auto length = Op == O::F_uncompress ? s.Prefix(p(2), u(3), memory::AccessType::read) : u(3);
+            auto* output = s.Direct(p(0), limit, memory::AccessType::write);
+            const auto* input = s.Direct(p(2), length, memory::AccessType::read);
+            uLongf capacity = limit;
             int result;
             if constexpr (Op == O::F_uncompress)
-                result = uncompress(output, &capacity, input, u(3));
+                result = uncompress(output, &capacity, input, length);
             else if constexpr (Op == O::F_compress)
-                result = compress(output, &capacity, input, u(3));
+                result = compress(output, &capacity, input, length);
             else
-                result = compress2(output, &capacity, input, u(3), i(4));
-            s.services.address_space.Write32(p(1).Address(), static_cast<std::uint32_t>(capacity));
+                result = compress2(output, &capacity, input, length, i(4));
+            s.services.address_space.Write32(p(1).Address(),
+                                             result == Z_OK ? static_cast<std::uint32_t>(capacity) : requested);
+            if (result == Z_BUF_ERROR && limit < requested) s.OutputFault(p(0), limit, call.ThreadId());
             return Word(result);
         } else if constexpr (streaming<Op>) {
             if constexpr (initializing<Op>) {
@@ -145,13 +155,19 @@ BoundaryResult ZlibModule::Invoke(const A32CallFrame& call) {
             // One engine call works on the checked guest backing directly: zlib only
             // reads input it consumes and output it produced in this call, so no
             // snapshot or write-back is needed. Ranges are resolved per call only.
-            if constexpr (Op == O::F_inflate || Op == O::F_deflate || Op == O::F_deflateParams ||
-                          Op == O::F_inflateSync)
-                peer->z.next_in = s.Direct(record.Ptr(next_in), record.Get(avail_in), memory::AccessType::read);
-            if constexpr (Op == O::F_inflate || Op == O::F_deflate || Op == O::F_deflateParams)
-                peer->z.next_out = s.Direct(record.Ptr(next_out), record.Get(avail_out), memory::AccessType::write);
-            const auto* input_begin = peer->z.next_in;
-            const auto* output_begin = peer->z.next_out;
+            constexpr bool has_output = Op == O::F_inflate || Op == O::F_deflate || Op == O::F_deflateParams;
+            constexpr bool has_input = has_output || Op == O::F_inflateSync;
+            auto& stream = peer->z;
+            if constexpr (has_input && inflater<Op>)
+                stream.avail_in = s.Prefix(record.Ptr(next_in), stream.avail_in, memory::AccessType::read);
+            if constexpr (has_output)
+                stream.avail_out = s.Prefix(record.Ptr(next_out), stream.avail_out, memory::AccessType::write);
+            const auto input_limit = stream.avail_in;
+            const auto output_limit = stream.avail_out;
+            if constexpr (has_input)
+                stream.next_in = s.Direct(record.Ptr(next_in), input_limit, memory::AccessType::read);
+            if constexpr (has_output)
+                stream.next_out = s.Direct(record.Ptr(next_out), output_limit, memory::AccessType::write);
             if constexpr (Op == O::F_deflateInit_)
                 result = deflateInit(&peer->z, i(1));
             else if constexpr (Op == O::F_deflateInit2_)
@@ -162,14 +178,16 @@ BoundaryResult ZlibModule::Invoke(const A32CallFrame& call) {
                 result = inflateInit2(&peer->z, i(1));
             else if constexpr (Op == O::F_deflate || Op == O::F_inflate || Op == O::F_deflateParams) {
                 const std::lock_guard header_lock(peer->header->mutex);
-                s.ReadHeader(*peer, inflater<Op>);
+                const bool sync_header =
+                    inflater<Op> ? ogplay_z_inflate_header_active(&stream) : ogplay_z_deflate_header_active(&stream);
+                if (sync_header) s.ReadHeader(*peer, inflater<Op>);
                 if constexpr (Op == O::F_deflate)
                     result = deflate(&peer->z, i(1));
                 else if constexpr (Op == O::F_inflate)
                     result = inflate(&peer->z, i(1));
                 else
                     result = deflateParams(&peer->z, i(1), i(2));
-                s.WriteHeader(*peer);
+                if (sync_header) s.WriteHeader(*peer);
             } else if constexpr (Op == O::F_deflateEnd)
                 result = deflateEnd(&peer->z);
             else if constexpr (Op == O::F_inflateEnd)
@@ -261,11 +279,17 @@ BoundaryResult ZlibModule::Invoke(const A32CallFrame& call) {
                 peer->initialized = peer->z.state != nullptr;
                 if (!peer->initialized) s.Erase(token);
             }
-            if (input_begin && peer->z.next_in)
-                record.Set(next_in, record.Get(next_in) + static_cast<std::uint32_t>(peer->z.next_in - input_begin));
-            if (output_begin && peer->z.next_out)
-                record.Set(next_out,
-                           record.Get(next_out) + static_cast<std::uint32_t>(peer->z.next_out - output_begin));
+            // Restore the unoffered tail and advance only by the bytes actually used.
+            if constexpr (has_input) {
+                const auto consumed = input_limit - stream.avail_in;
+                record.Set(next_in, record.Get(next_in) + consumed);
+                stream.avail_in = record.Get(avail_in) - consumed;
+            }
+            if constexpr (has_output) {
+                const auto produced = output_limit - stream.avail_out;
+                record.Set(next_out, record.Get(next_out) + produced);
+                stream.avail_out = record.Get(avail_out) - produced;
+            }
             peer->z.next_in = nullptr;
             peer->z.next_out = nullptr;
             s.SyncOut(*peer, record, token);
@@ -330,7 +354,7 @@ BoundaryResult ZlibModule::Invoke(const A32CallFrame& call) {
             const auto peer = s.File(file_pointer);
             if (!peer) {
                 if constexpr (Op == O::F_gzerror || Op == O::F_gzgets || Op == O::F_gzclearerr || Op == O::F_gzeof ||
-                              Op == O::F_gzdirect)
+                              Op == O::F_gzdirect || Op == O::F_gzwrite)
                     return 0;
                 if constexpr (Op == O::F_gzclose || Op == O::F_gzclose_r || Op == O::F_gzclose_w ||
                               Op == O::F_gzsetparams)
@@ -369,24 +393,34 @@ BoundaryResult ZlibModule::Invoke(const A32CallFrame& call) {
             else if constexpr (Op == O::F_gzsetparams)
                 result = Word(gzsetparams(peer->file, i(1), i(2)));
             else if constexpr (Op == O::F_gzread || Op == O::F_gzwrite) {
-                if (p(1).IsNull() && u(2))
-                    s.services.address_space.Validate({p(1).Address(), u(2)}, Op == O::F_gzread
-                                                                                  ? memory::AccessType::write
-                                                                                  : memory::AccessType::read);
-                if constexpr (Op == O::F_gzread)
-                    result = Word(gzread(peer->file, s.Direct(p(1), u(2), memory::AccessType::write), u(2)));
-                else
-                    result = Word(gzwrite(peer->file, s.Direct(p(1), u(2), memory::AccessType::read), u(2)));
+                constexpr auto access = Op == O::F_gzread ? memory::AccessType::write : memory::AccessType::read;
+                const bool oversized = u(2) > std::numeric_limits<int>::max();
+                if (!oversized && p(1).IsNull() && u(2))
+                    s.services.address_space.Validate({p(1).Address(), 1}, access, call.ThreadId());
+                const auto length = !oversized && Op == O::F_gzread ? s.Prefix(p(1), u(2), access) : u(2);
+                auto* buffer = oversized ? nullptr : s.Direct(p(1), length, access);
+                if constexpr (Op == O::F_gzread) {
+                    result = Word(gzread(peer->file, buffer, length));
+                    if (length < u(2) && result == length) s.OutputFault(p(1), length, call.ThreadId());
+                } else
+                    result = Word(gzwrite(peer->file, buffer, length));
             } else if constexpr (Op == O::F_gzputs) {
                 const auto text = s.ReadString(p(1), UINT32_MAX);
                 result = Word(gzputs(peer->file, text.c_str()));
             } else if constexpr (Op == O::F_gzgets) {
-                if (i(2) <= 0) return 0;
-                s.services.address_space.Validate({p(1).Address(), u(2)}, memory::AccessType::write);
-                auto bytes = s.Output(p(1), u(2));
-                const auto line = gzgets(peer->file, reinterpret_cast<char*>(Data(bytes)), i(2));
+                if (i(2) <= 0 || p(1).IsNull()) return 0;
+                const auto limit = s.Prefix(p(1), u(2), memory::AccessType::write);
+                auto bytes = s.Output(p(1), limit);
+                // With only one accessible byte, distinguish EOF from a missing terminator.
+                if (limit == 1 && limit < u(2)) bytes.resize(2);
+                const auto line =
+                    gzgets(peer->file, reinterpret_cast<char*>(Data(bytes)), static_cast<int>(bytes.size()));
                 if (line) {
-                    s.Write(p(1), std::span(bytes).first(std::strlen(line) + 1));
+                    const auto end = std::find(bytes.rbegin(), bytes.rend(), std::byte{0}).base();
+                    const auto count = static_cast<std::size_t>(end - bytes.begin());
+                    if (count > limit || (limit < u(2) && count == limit && line[count - 2] != '\n'))
+                        s.OutputFault(p(1), limit, call.ThreadId());
+                    s.Write(p(1), std::span(bytes).first(count));
                     result = u(1);
                 }
             } else if constexpr (Op == O::F_gzerror) {

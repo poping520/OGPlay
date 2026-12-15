@@ -22,8 +22,9 @@ void ZlibModule::Impl::ReadHeader(Stream& peer, bool inflate) {
     h.value.done = std::bit_cast<std::int32_t>(r.Get(H::done));
     const auto buffer = [&](Pointer p, std::uint32_t capacity, std::vector<Bytef>& bytes) -> Bytef* {
         if (p.IsNull()) return nullptr;
-        services.address_space.Validate({p.Address(), capacity},
-                                        inflate ? memory::AccessType::write : memory::AccessType::read);
+        if (capacity != 0)
+            services.address_space.Validate({p.Address(), capacity},
+                                            inflate ? memory::AccessType::write : memory::AccessType::read);
         bytes.resize(std::max<std::size_t>(capacity, 1));
         if (inflate)
             services.address_space.ReadMapped(p.Address(), std::as_writable_bytes(std::span(bytes).first(capacity)));

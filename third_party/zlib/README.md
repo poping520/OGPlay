@@ -26,6 +26,9 @@ revision `a5c7131da47c991585a6c6ac0c063b6d7d56e3fc`，与 API19 source-manifest.
 
 阶段 2 补丁（同 revision 的 gzlib.c、gzread.c、gzwrite.c、gzclose.c）：
 
+- `ogplay_header_state.c` 提供只读查询 `ogplay_z_inflate_header_active` 和
+  `ogplay_z_deflate_header_active`，供 boundary 判断各流是否仍会访问 gzip 头。
+  只检查内部状态，不改变算法和输出。
 - 新增 `ogplay_gz_io.h/.c` 的 per-file IO 函数表；打开时从线程局部作用域取得所属表，
   gz_state 持有表指针。open/read/write/lseek/close 全部改经该表，文件错误文本由所属
   guest VFS 提供。打开标志在 gzlib.c 使用 Android/Linux 常量，保持 r/w/a、x/e 语义；

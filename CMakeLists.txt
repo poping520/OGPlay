@@ -419,6 +419,7 @@ add_library(ogplay_zlib STATIC
     third_party/zlib/gzwrite.c
     third_party/zlib/gzclose.c
     third_party/zlib/ogplay_gz_io.c
+    third_party/zlib/ogplay_header_state.c
 )
 target_include_directories(ogplay_zlib SYSTEM PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/third_party/zlib")
 set_target_properties(ogplay_zlib PROPERTIES C_EXTENSIONS ON)

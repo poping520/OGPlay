@@ -41,6 +41,8 @@
 - `PreflightWrite` 返回绑定地址、大小、线程与映射世代的不可伪造票据；
   `WritePrevalidated` 只在世代未变化时省略重复权限验证，映射或权限变化后必须在写入前
   重新验证。
+- `AccessiblePrefix(address, maximum, access)` 在一次加锁内按页查询连续可访问字节数，
+  以 maximum 和 4 GiB 边界为限。首页未映射或权限不足时返回 0，结果不保证后续映射稳定。
 - `ResolveNativeRange` 在一次权限/边界校验后向同步 native 返回连续 backing 地址；
   调用者必须保活 process/Java owner，并排除使用期间的映射、保护和 restore 变化。
   不允许跨调用保存地址；protected payload 继续沿所属 owner 的稳定寿命。

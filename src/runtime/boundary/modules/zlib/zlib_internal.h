@@ -139,6 +139,8 @@ public:
     std::string ReadString(zlib_boundary::Pointer p, std::size_t maximum = 65536) const;
     std::vector<std::byte> Read(zlib_boundary::Pointer p, std::uint32_t size) const;
     std::vector<std::byte> Output(zlib_boundary::Pointer p, std::uint32_t size) const;
+    std::uint32_t Prefix(zlib_boundary::Pointer p, std::uint32_t size, memory::AccessType access) const;
+    [[noreturn]] void OutputFault(zlib_boundary::Pointer p, std::uint32_t length, std::uint64_t tid) const;
     // Checked direct backing for one synchronous engine call; never retained.
     Bytef* Direct(zlib_boundary::Pointer p, std::uint32_t size, memory::AccessType access) const;
     void Write(zlib_boundary::Pointer p, std::span<const std::byte> data) const;

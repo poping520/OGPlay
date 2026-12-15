@@ -440,6 +440,19 @@ public:
         ++mapping_generation_;
     }
 
+    std::uint64_t AccessiblePrefix(GuestAddress address, std::uint64_t maximum, AccessType access) const {
+        const std::scoped_lock lock(mutex_);
+        const std::uint64_t start = address.Value();
+        const auto end = start + std::min(maximum, kGuestAddressSpaceSize - start);
+        auto cursor = start;
+        while (cursor < end) {
+            const auto page = static_cast<std::size_t>(cursor / page_size_);
+            if (!mapped_[page] || !Allows(pages_[page], access)) break;
+            cursor = std::min(end, (page + 1) * page_size_);
+        }
+        return cursor - start;
+    }
+
     void Validate(const GuestRange& range, const AccessType access, const std::uint64_t thread_id) const {
         std::scoped_lock lock(mutex_);
         ValidateLocked(range, access, thread_id);
@@ -1025,6 +1038,10 @@ void AddressSpace::ReadMapped(const GuestAddress address, const std::span<std::b
 
 bool AddressSpace::IsWritableCode(const GuestAddress address) const {
     return impl_->IsWritableCode(address);
+}
+
+std::uint64_t AddressSpace::AccessiblePrefix(GuestAddress address, std::uint64_t maximum, AccessType access) const {
+    return impl_->AccessiblePrefix(address, maximum, access);
 }
 
 void AddressSpace::Validate(const GuestRange& range, const AccessType access, const std::uint64_t thread_id) const {

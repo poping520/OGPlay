@@ -159,7 +159,7 @@ std::string ZlibModule::Impl::ReadString(Pointer p, std::size_t maximum) const {
 
 std::vector<std::byte> ZlibModule::Impl::Read(Pointer p, std::uint32_t size) const {
     if (p.IsNull()) return {};
-    services.address_space.Validate({p.Address(), size}, memory::AccessType::read);
+    if (size != 0) services.address_space.Validate({p.Address(), size}, memory::AccessType::read);
     std::vector<std::byte> data(std::max<std::size_t>(size, 1));
     services.address_space.Read(p.Address(), std::span(data).first(size));
     return data;
@@ -167,16 +167,29 @@ std::vector<std::byte> ZlibModule::Impl::Read(Pointer p, std::uint32_t size) con
 
 std::vector<std::byte> ZlibModule::Impl::Output(Pointer p, std::uint32_t size) const {
     if (p.IsNull()) return {};
-    services.address_space.Validate({p.Address(), size}, memory::AccessType::write);
-    std::vector<std::byte> bytes(std::max<std::size_t>(size, 1));
-    // Preserve untouched output bytes even on Z_BUF_ERROR; read mapped backing
-    // as a trusted copy operation after validating the guest write permission.
-    services.address_space.ReadMapped(p.Address(), std::span(bytes).first(size));
-    return bytes;
+    if (size != 0) services.address_space.Validate({p.Address(), size}, memory::AccessType::write);
+    // gzgets may contain embedded zeros. Mark the untouched tail with nonzero bytes.
+    return std::vector<std::byte>(std::max<std::size_t>(size, 1), std::byte{0xff});
+}
+
+std::uint32_t ZlibModule::Impl::Prefix(Pointer p, std::uint32_t size, memory::AccessType access) const {
+    if (p.IsNull() || size == 0) return size;
+    const auto length = services.address_space.AccessiblePrefix(p.Address(), size, access);
+    if (!length) services.address_space.Validate({p.Address(), 1}, access);
+    return static_cast<std::uint32_t>(length);
+}
+
+void ZlibModule::Impl::OutputFault(Pointer p, std::uint32_t length, std::uint64_t tid) const {
+    // The first byte beyond 4 GiB wraps to zero in the A32 ABI.
+    const Address end(p.Address().Value() + length);
+    if (end.Value() != 0) services.address_space.Validate({end, 1}, memory::AccessType::write, tid);
+    throw memory::MemoryFault(end, memory::AccessType::write, memory::FaultReason::unmapped, tid);
 }
 
 Bytef* ZlibModule::Impl::Direct(Pointer p, std::uint32_t size, memory::AccessType access) const {
     if (p.IsNull()) return nullptr;
+    static Bytef empty;
+    if (size == 0) return &empty;
     return reinterpret_cast<Bytef*>(services.address_space.ResolveNativeRange({p.Address(), size}, access));
 }
 

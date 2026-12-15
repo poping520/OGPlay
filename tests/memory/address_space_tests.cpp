@@ -730,3 +730,20 @@ TEST_CASE("internal mapped writes bypass guest protection and publish generation
     memory.ReadMapped(base.Add(4095), tail);
     CHECK(tail[0] == std::byte{});
 }
+
+TEST_CASE("AddressSpace AccessiblePrefix stops at holes permissions and the A32 boundary") {
+    using namespace ogplay::memory;
+    AddressSpace memory;
+    const GuestAddress base(0x30000);
+    memory.Map({base, 4096}, PageProtection::read | PageProtection::write);
+    memory.Map({base.Add(4096), 4096}, PageProtection::read);
+    const auto start = base.Add(4093);
+    CHECK(memory.AccessiblePrefix(start, 0, AccessType::read) == 0);
+    CHECK(memory.AccessiblePrefix(start, 10, AccessType::read) == 10);
+    CHECK(memory.AccessiblePrefix(start, 8192, AccessType::read) == 4099);
+    CHECK(memory.AccessiblePrefix(start, 8192, AccessType::write) == 3);
+    CHECK(memory.AccessiblePrefix(start, 5, AccessType::execute) == 0);
+    CHECK(memory.AccessiblePrefix(base.Add(8192), 1, AccessType::read) == 0);
+    memory.Map({GuestAddress(0xfffff000), 4096}, PageProtection::read);
+    CHECK(memory.AccessiblePrefix(GuestAddress(0xfffffffa), UINT64_MAX, AccessType::read) == 6);
+}

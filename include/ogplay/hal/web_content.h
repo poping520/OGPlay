@@ -84,6 +84,15 @@ struct WebContentProxy final {
     std::vector<std::byte> certificate;
     std::string host{"127.0.0.1"};
     std::string realm{};
+
+    struct Hooks {
+        std::function<void(std::string, std::function<void(bool)>)> prepare;
+        std::function<void(std::function<void()>)> reauthenticate;
+    };
+
+    // Installation replaces both callbacks for this proxy, not for an individual view.
+    std::function<void(Hooks)> install{};
+    std::function<std::uint64_t()> authenticatedLoads{};
 };
 
 // Windows environment arguments are immutable; storage must receive the same

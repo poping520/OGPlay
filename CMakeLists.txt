@@ -154,7 +154,6 @@ ogplay_add_module(ogplay_hal Hal
     src/hal/native_window.cpp
     src/hal/sdl_window_input.cpp
     src/hal/thread.cpp
-    src/hal/web_content.cpp
 )
 target_link_libraries(ogplay_hal PRIVATE OGPlay::Base)
 if(WIN32)
@@ -206,7 +205,12 @@ elseif(UNIX)
         target_sources(ogplay_hal PRIVATE src/hal/android/host_paths.cpp src/hal/android/web_content.cpp src/hal/android/motion_sensors.cpp
             src/hal/android/launcher_task.cpp src/hal/android/host_resolver.cpp src/hal/android/native_surface.cpp)
     else()
-        target_sources(ogplay_hal PRIVATE src/hal/linux/host_paths.cpp src/hal/linux/host_resolver.cpp)
+        find_package(PkgConfig REQUIRED)
+        pkg_check_modules(GTK3 REQUIRED IMPORTED_TARGET gtk+-3.0)
+        pkg_check_modules(WEBKITGTK REQUIRED IMPORTED_TARGET webkit2gtk-4.1)
+        target_sources(ogplay_hal PRIVATE src/hal/linux/host_paths.cpp src/hal/linux/host_resolver.cpp
+            src/hal/linux/web_content.cpp)
+        target_link_libraries(ogplay_hal PRIVATE PkgConfig::GTK3 PkgConfig::WEBKITGTK)
     endif()
     target_sources(ogplay_hal PRIVATE
         src/hal/linux/file_lock.cpp

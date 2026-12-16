@@ -2,7 +2,7 @@
 
 构建基线为 Ubuntu 24.04、Clang 18 与系统 libstdc++ 13；目标 glibc ≥ 2.38。
 OGPlay 与 prebuilt 使用同一基线，不随包携带 libstdc++。桌面启动器使用 GTK3 与 WebKitGTK 4.1。
-guest WebView 仍使用离线引擎。
+guest WebView 也依赖 GTK3 与 WebKitGTK 4.1，关闭启动器构建时仍须安装。
 
 SDL3 从 third_party/SDL 源码构建。以下开发包覆盖 X11、Wayland/libdecor、PipeWire/ALSA、
 D-Bus 与 udev；不要求同时安装 PulseAudio 开发包：

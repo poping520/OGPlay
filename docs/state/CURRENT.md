@@ -83,7 +83,7 @@ Linux x64 第一阶段：release CLI 与 dev 单元测试可构建，HAL、WebVi
   APK native 库映像共享，footprint 约 1170→950 MB。`UObject::execLetBool` 读 0x64 为游戏自身竞争
   （[应用差异](KNOWN-ISSUES.md#title-validation)），未修。
 - WebView（[契约](../../src/guest/webview/MODULE.md)）：macOS W1–W3 已收口；Windows WebView2/WGC 定向通过；Android 普通持久沙盒
-  已接入并经原 APK 验证（证据 `.local/webview-host-android/`），private/临时沙盒回退。Linux WebKitGTK 原型未通过
-  WebSocket 代理认证与 WSS 证书准入，保留 `NoWebEngine`。TextToSpeech 未实现。
+  已接入并经原 APK 验证（证据 `.local/webview-host-android/`），private/临时沙盒回退。Linux 已接入 WebKitGTK 离屏引擎、认证代理与沙盒存储，
+  X11 与 Wayland 的像素、交互、Bridge、SSL 和离线定向测试通过。TextToSpeech 未实现。
 - NDK Looper 支持 pipe 的 ident 和 callback 轮询；非 pipe fd、完整 mmap/lock 待验收。网络见 [runtime/net](../../src/runtime/net/MODULE.md)：
   默认离线，联网经宿主出口与宿主 TLS。

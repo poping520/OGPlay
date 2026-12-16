@@ -20,7 +20,7 @@
 | JIT 读表 | `src/cpu/dynarmic.cpp`、`cmake/DynarmicPatches.cmake` | R/RX 页直读只对 ARM64 与 Windows x64 开启，Linux x64 走较慢的回调 | L2 |
 | 启动器 GUI | `CMakeLists.txt` 的 `OGPLAY_BUILD_GUI`、`cmake/WebUi.cmake` | 非 Windows/macOS 直接 FATAL；无 Linux `WebViewHost` | L3 |
 | GPU 直接呈现 | `sdl_window_input.cpp`、`egl_lifecycle.cpp` | Linux 返回 none，每帧读回 CPU 再上屏 | L4 |
-| guest WebView | `src/hal/web_content.cpp` | 空实现，回退 `NoWebEngine` | L5 |
+| guest WebView | `src/hal/linux/web_content.cpp` | GTK3/WebKitGTK 离屏引擎与认证代理已接入 | L5 |
 
 ## 实施环境
 
@@ -94,24 +94,20 @@ L3 启动器经现有 `third_party/webview` 使用，L5 复用。选 GTK3 是因
     由用户决定是否默认启用。
 - 同步 hal、gles、frontend/game MODULE 与 GPU-PRESENT。
 
-### L5 guest WebView（原型、实现各一次会话）
-- 原型：`GtkOffscreenWindow` + WebKitGTK 在游戏进程主线程取帧，GLib 主循环接入 `PumpWebContentEvents`/`WaitHostEvents`，确认帧率、透明、
-  触摸注入，以及启动后 SDL 事件与帧节拍不受影响。
-- 代理：确认 `WebKitNetworkProxySettings` 能让全部流量（含回环与 WebSocket）走 `runtime/webview` 认证代理且无直连回退；
-  子资源的内存代理证书如何精确放行是最大未知项，未解决前不得以忽略全部 TLS 错误上线。
-- 通过后实现 `src/hal/linux/web_content.cpp`，存储按沙盒隔离，临时沙盒用 ephemeral 上下文；复用 `android_webview_*_tests.cpp`。
-- 判据：像素、输入、Bridge、SSL 与离线策略的定向测试通过；一个含网页的游戏实际显示并可点击。
-  原型不成立则保留 `NoWebEngine`，把原因写入 guest/webview MODULE。
+### L5 guest WebView（2026-12-16 已接入）
 
-2026-12-16 按原型未通过分支收口，Linux 保留 `NoWebEngine`。阻塞点见
-[guest WebView 支持边界](../../src/guest/webview/MODULE.md#支持边界)。本机原型与日志在 `.local/linux-l5/`。
-- Xvfb 与无头 Sway 下，主线程泵送 GLib 并用 HAL 定时等待。固定 60 Hz 目标下，启动前 1 秒各 59 帧，
-  启动后 4.5 秒各 269 次 SDL 提交、收到全部 269 个测试事件。离屏像素有透明、半透明红绿变化，
-  页面收到 touchstart、touchend 和 click。该计数不代表物理显示帧率。
-- X11 回环对照中，关闭代理时本地服务收到 8 次连接，使用认证代理、离线或停止代理时均为 0。
-  HTTPS 子资源按主机放行代理叶证书后进入资源回调，换成同名不同证书则失败。先完成 HTTP 认证后，
-  预先登记两个主机的证书可收到两条 WSS 资源回调，仅依赖资源开始通知时为 0。未验证升级后的数据交换。
-- 现有代理认证、离线和 absolute-form 定向测试 5 项通过。未接入生产 HAL，未验收 guest Bridge、存储隔离或真实游戏网页。
+- 原型在 Xvfb 与无头 Sway 下验证透明离屏取帧和触摸。60 Hz 目标下启动前 1 秒各 59 帧，
+  启动后 4.5 秒各 269 次 SDL 提交及 269 个测试事件，不代表物理显示帧率。
+- 同一 context 先经认证代理加载本地保留页，ws:// 仅放行 WebSocket Upgrade，CONNECT 返回 200 前逐主机登记代理叶证书。
+  X11 与 Wayland 各完成 WS、WSS 主动恢复各 10 轮，逐轮核对随机消息与源站连接增量。
+  两轮首次加载报告内部错误，原隐藏页延迟 50 ms 后恢复。两端也均通过缺失认证触发恢复的重连。
+  NetworkProcess 崩溃时允许在途失败及恢复前的 onerror，恢复后由页面重连。
+- 原型覆盖源站 407 同/异 realm、跨源 omit、离线和停代理零连接、多 context、IPv6、同名异证书、
+  准备失败/超时/断开及非法请求。正式代理、沙盒回归及双后端像素、输入、Bridge、SSL cancel/proceed、
+  离线、跨进程存储隔离定向通过。契约见 [guest WebView](../../src/guest/webview/MODULE.md#支持边界)。
+- 《孤岛余生》1.3 原 APK 与 OBB 使用持久沙盒副本。X11（Xvfb，XTest）与 Wayland（无头 Sway，原生虚拟指针及 MCP 点击）
+  均从离线 xpromo 网页点击 Play Now 进入海豚开场，窗口截图确认，退出 0。未验完整游戏和物理触屏。
+  本机记录位于 `.local/linux-l5-recovery/`。
 
 ### L6 功能回归与收尾
 - X11 与 Wayland 分别从 GUI 启动游戏，验证窗口缩放、全屏、HiDPI、键鼠、文本输入、音频输出与视频播放；手柄经 USB 直通，没有则记为未验。

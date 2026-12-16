@@ -529,6 +529,8 @@ std::unique_ptr<SandboxStore> SandboxStore::OpenInternal(const std::filesystem::
             }
             // Host file managers leave hidden files (.DS_Store) in any folder they show.
             if (name.starts_with('.')) continue;
+            // A Linux WebView profile is host-owned. Never enumerate it as guest storage.
+            if (name == "WebKitGTK" && std::filesystem::is_directory(it->symlink_status(error))) continue;
             if (std::find(kAllowed.begin(), kAllowed.end(), name) == kAllowed.end()) {
                 throw VfsError(kEinval, "storage contains an unknown entry: " + name);
             }

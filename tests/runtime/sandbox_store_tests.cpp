@@ -89,6 +89,9 @@ TEST_CASE("sandbox store round-trips its layout across two openings") {
     // Private data omits the repeated package.
     CHECK(std::filesystem::exists(root.path / kPackage / "data" / "files" / "save0.dat"));
 
+    const auto browser = root.path / kPackage / "WebKitGTK";
+    REQUIRE(std::filesystem::create_directory(browser));
+    std::ofstream(browser / "cookies.sqlite") << "host-only";
     auto reopened = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
     const auto entries = reopened->Entries();
     const auto* save = Find(entries, "/data/data/com.example.game/files/save0.dat");
@@ -359,6 +362,9 @@ TEST_CASE("sandbox store does not repair unknown layouts or replace a root file"
         CHECK_FALSE(std::filesystem::exists(data));
         std::filesystem::remove(directory / unknown);
     }
+    std::ofstream(directory / "WebKitGTK") << "not a profile";
+    CHECK_THROWS_AS(static_cast<void>(SandboxStore::Open(directory, kPackage, kPackage)), VfsError);
+    REQUIRE(std::filesystem::remove(directory / "WebKitGTK"));
     // Hidden files a host file manager leaves behind are not layout.
     std::ofstream(directory / ".DS_Store") << "finder";
     CHECK_NOTHROW(static_cast<void>(SandboxStore::Open(directory, kPackage, kPackage)));

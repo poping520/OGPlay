@@ -229,9 +229,9 @@ TEST_CASE("WebView host records unsupported transparent snapshot backgrounds") {
     REQUIRE(finished);
     REQUIRE(frame.has_value());
     CHECK(frame->argb[0] == 0xffff0000U);
-#if defined(_WIN32)
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
     CHECK_FALSE(degraded);
-    CHECK((frame->argb.back() >> 24U) == 0);  // WGC preserves the transparent composition visual.
+    CHECK((frame->argb.back() >> 24U) == 0);  // Offscreen capture preserves the transparent composition visual.
 #else
     CHECK(degraded);
     CHECK((frame->argb.back() >> 24U) == 255);  // Public WK snapshot API flattens the page background.

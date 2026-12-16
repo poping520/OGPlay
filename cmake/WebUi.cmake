@@ -63,10 +63,7 @@ if(OGPLAY_BUILD_GUI)
         add_library(ogplay_desktop_webview STATIC src/hal/windows/webview_host.cpp)
         target_link_libraries(ogplay_desktop_webview PRIVATE dwmapi)
     elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        find_package(PkgConfig REQUIRED)
         find_library(OGPLAY_SYSTEM_EGL NAMES libEGL.so.1 REQUIRED)
-        pkg_check_modules(GTK3 REQUIRED IMPORTED_TARGET gtk+-3.0)
-        pkg_check_modules(WEBKITGTK REQUIRED IMPORTED_TARGET webkit2gtk-4.1)
         # Upstream constructs the default context. Pass our library-scoped context
         # through the supplied GtkWindow without changing the pinned submodule.
         set(_webview_header "${PROJECT_SOURCE_DIR}/third_party/webview/core/include/webview/webview.h")

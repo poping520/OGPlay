@@ -36,7 +36,7 @@
 - `WebViewHost`：归 ogplay_desktop_webview，移出 ogplay_hal，仅桌面链接（Windows WebView2、macOS WKWebView、Linux WebKitGTK）；仅宿主启动器使用的静态页面窗口、RPC 字符串回调、事件轮询与脚本投递；
   不暴露 native handle，不创建 guest。各桌面宿主均在 UI 线程派发 RPC；冒烟可记录响应并保存 PNG。
 - 离屏网页内容接口（供 guest WebView）：与 `WebViewHost` 分开，归 ogplay_hal，core、CLI 与 `--run-game`
-  均可使用；macOS 用 WKWebView，Windows 用 WebView2，Android 用宿主 WebView，Linux 报告不可用。
+  均可使用；macOS 用 WKWebView，Windows 用 WebView2，Android 用宿主 WebView，Linux 用 GTK3/WebKitGTK。
   不暴露 native handle，不含 Android/guest 语义；引擎调用只在宿主 UI 线程执行。具体 API 为 `WebContent`：`Load/LoadData/Script/Configure/Stop/Pointer/Focus` 提交异步命令，
   `Poll` 取得值型事件，`NavigationDecision/Resource` 回应请求；`TakeFrame` 取最新拥有型帧（顶部起始、
   非预乘 ARGB32），无帧返回空。`CreateWebContent` 不可用时返回空，`PumpWebContentEvents` 仅在宿主主线程泵事件。
@@ -50,8 +50,9 @@
   接收引擎已经创建的子窗口；帧可通过 `RecycleFrame` 归还缓冲。`WebContentStorage::Command` 在宿主
   UI 队列异步完成，多个 View 可共享一个 storage；工厂的可信沙盒目录用于持久化身份，空目录为内存存储。
   接口不直接调用 guest，宿主 UI 线程不等待 guest；析构在宿主 UI 线程取消请求并释放实例。
-  `WebContentProxySupported/WebContentProxy` 提供 macOS 14+、Windows 与 Android 公开引擎代理配置入口，
+  `WebContentProxySupported/WebContentProxy` 提供 macOS 14+、Windows、Linux 与 Android 公开引擎代理配置入口，
   接受回环地址/端口、随机 realm、凭据及精确批准的 DER 叶证书；不包含 HTTP 解析、请求归属或 Android 语义。
+  Linux 通过可选回调完成隧道建立前的叶证书登记及丢失认证后的恢复。
   带 WebContentProxy 的存储工厂重载供环境初始化前装配代理；Windows 的环境参数不可变，
   CookieManager 初始化与 View 必须使用同一代理身份。旧重载用于无代理存储，macOS 仍在创建 View 时配置 store。
   Windows 泵在回调返回后派发 UI 任务，退出时可用至多 500 ms 等待临时环境退出与清理；不进入 guest VM。
@@ -101,7 +102,7 @@
 - `hal::FramePeriodNs` / `hal::FramePacer`：宿主帧率上限的纳秒周期（0 表示不限）与按生产者独立的截止时间节拍；
   早于槽位返回需等待时长，准时或落后不等待，落后不足一个周期保持节拍，超过则从当前时刻重排而不补帧。
 - `hal::SleepPreciseNs`：亚毫秒精度阻塞当前宿主线程（SDL 可用时经 SDL_DelayPrecise，否则 sleep_for）。
-- `hal::WaitHostEvents`：按统一 Clock 的宿主 steady 时间等待指定时长；macOS/Windows 的宿主 UI 线程有存活 WebContent 时在空闲期间
+- `hal::WaitHostEvents`：按统一 Clock 的宿主 steady 时间等待指定时长；Linux 主线程有存活网页对象时分段泵送 GLib。macOS/Windows 的宿主 UI 线程有存活 WebContent 时在空闲期间
   服务宿主 run loop / 主队列或 Win32 消息，单次等待最多 4 ms，期限前留约 1 ms 用 SleepPreciseNs 补足；短等待、
   无 WebContent、非 UI 线程及其他平台直接 SleepPreciseNs。Windows 用可复用高精度 waitable timer 与入队唤醒 event，
   句柄创建或计时等待失败时退回 SleepPreciseNs。不轮询/消费 SDL 规范化输入、不推进 guest Clock；宿主回调本身可能超过期限。

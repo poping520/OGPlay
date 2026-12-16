@@ -233,7 +233,7 @@ void SleepPreciseNs(const std::uint64_t duration_ns) {
     SDL_DelayPrecise(duration_ns);
 }
 
-#if !defined(__APPLE__) && !defined(_WIN32)
+#if !defined(__APPLE__) && !defined(_WIN32) && (!defined(__linux__) || defined(__ANDROID__))
 void WaitHostEvents(const std::uint64_t duration_ns, const bool) {
     SleepPreciseNs(duration_ns);
 }

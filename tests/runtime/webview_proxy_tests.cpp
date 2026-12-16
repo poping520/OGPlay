@@ -5,6 +5,7 @@
 #include "ogplay/runtime/vfs/vfs.h"
 #include "ogplay/hal/host_tls.h"
 #include <chrono>
+#include <future>
 #include <thread>
 
 namespace {
@@ -381,7 +382,12 @@ TEST_CASE("WebView proxy absolute-form Upgrade retains WebSocket streaming") {
     const auto authority = "proxy.test:" + std::to_string(server.Port());
     view->SetMainUrl("http://" + authority + "/");
     Client client(config);
-    client.Send("GET http://" + authority + "/ws HTTP/1.1\r\nHost: " + authority +
+    std::string scheme = "http://";
+    SUBCASE("WebKitGTK ws scheme") {
+        scheme = "ws://";
+    }
+    SUBCASE("HTTP scheme") {}
+    client.Send("GET " + scheme + authority + "/ws HTTP/1.1\r\nHost: " + authority +
                 "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nProxy-Authorization: Basic " +
                 Base64(config.username + ":" + config.password) + "\r\n\r\n");
     std::optional<ogplay::hal::WebContentEvent> event;
@@ -608,4 +614,101 @@ TEST_CASE("WebView proxy keeps excess clients in the backlog and reclaims idle k
     while (response.find("\r\n\r\nok") == response.npos)
         response += second.Read();
     proxy.Stop();
+}
+
+TEST_CASE("WebView proxy bootstrap stays local and merges missing WebSocket credentials") {
+    ogplay::test::host_network::RedirectHostNetwork host({"ogplay-webview.invalid"});
+    ogplay::runtime::VirtualFileSystem vfs;
+    net::GuestNetworkStack stack(vfs, {.mode = net::NetworkMode::disabled, .host = &host});
+    web::Proxy service(stack);
+    auto config = service.Configuration();
+    auto view = service.AddView();
+    const auto auth = "Proxy-Authorization: Basic " + Base64(config.username + ":" + config.password) + "\r\n";
+    std::atomic<int> count{};
+    std::promise<std::function<void()>> notified;
+    config.install({{}, [&](auto done) {
+                        if (++count == 1) notified.set_value(std::move(done));
+                    }});
+    auto request = [&](std::string wire) {
+        Client client(config);
+        client.Send(wire + "\r\n");
+        return client.Read();
+    };
+    const std::string warm = "GET http://ogplay-webview.invalid/ HTTP/1.1\r\nHost: ogplay-webview.invalid\r\n";
+    CHECK(request(warm).starts_with("HTTP/1.1 407"));
+    CHECK(request(warm + auth).starts_with("HTTP/1.1 200"));
+    CHECK(config.authenticatedLoads() == 1);
+    CHECK(request("GET http://proxy.test/ HTTP/1.1\r\nHost: proxy.test\r\n").starts_with("HTTP/1.1 407"));
+    CHECK(count == 0);
+    CHECK(request("GET ws://proxy.test/ HTTP/1.1\r\nHost: proxy.test\r\nUpgrade: websocket\r\n")
+              .starts_with("HTTP/1.1 407"));
+    CHECK(request("CONNECT proxy.test:443 HTTP/1.1\r\n").starts_with("HTTP/1.1 407"));
+    REQUIRE(count == 1);
+    notified.get_future().get()();
+    CHECK_FALSE(view->Poll());
+    CHECK(host.Resolutions() == 0);
+    service.Stop();
+}
+
+TEST_CASE("WebView proxy tunnel preparation gates CONNECT and cancels safely") {
+    ogplay::test::host_network::RedirectHostNetwork host({"proxy.test"});
+    ogplay::runtime::VirtualFileSystem vfs;
+    net::GuestNetworkStack stack(vfs, {.mode = net::NetworkMode::online, .host = &host});
+    web::Proxy service(stack, 1);
+    auto config = service.Configuration();
+    std::promise<std::pair<std::string, std::function<void(bool)>>> pending;
+    auto ready = pending.get_future();
+    config.install({[&](auto name, auto done) { pending.set_value({name, std::move(done)}); }, {}});
+    Client client(config);
+    client.Send("CONNECT [2001:db8::1]:443 HTTP/1.1\r\nProxy-Authorization: Basic " +
+                Base64(config.username + ":" + config.password) + "\r\n\r\n");
+    REQUIRE(ready.wait_for(2s) == std::future_status::ready);
+    auto [name, done] = ready.get();
+    CHECK(name == "2001:db8::1");
+    CHECK_FALSE(client.socket->Wait(true, false, 20ms).readable);
+    SUBCASE("success") {
+        done(true);
+        CHECK(client.Read().starts_with("HTTP/1.1 200"));
+    }
+    SUBCASE("failure") {
+        done(false);
+        CHECK(client.Read().empty());
+    }
+    SUBCASE("timeout") {
+        CHECK(client.Read().empty());
+        done(true);
+    }
+    SUBCASE("client disconnect releases only slot") {
+        client.socket.reset();
+        config.install({});
+        Client next(config);
+        next.Tunnel(config, 443);
+        done(true);
+    }
+    SUBCASE("stop") {
+        auto start = std::chrono::steady_clock::now();
+        service.Stop();
+        CHECK(std::chrono::steady_clock::now() - start < 500ms);
+        CHECK(client.Read().empty());
+        done(true);
+    }
+    CHECK(host.Resolutions() == 0);
+}
+
+TEST_CASE("WebView proxy rejects non-upgraded ws and absolute wss before routing") {
+    ogplay::test::host_network::RedirectHostNetwork host({"proxy.test"});
+    ogplay::runtime::VirtualFileSystem vfs;
+    net::GuestNetworkStack stack(vfs, {.mode = net::NetworkMode::online, .host = &host});
+    web::Proxy service(stack);
+    auto config = service.Configuration();
+    auto view = service.AddView();
+    for (auto request :
+         {"GET ws://proxy.test/ HTTP/1.1\r\n", "GET wss://proxy.test/ HTTP/1.1\r\nUpgrade: websocket\r\n"}) {
+        Client client(config);
+        client.Send(std::string(request) + "Host: proxy.test\r\nProxy-Authorization: Basic " +
+                    Base64(config.username + ":" + config.password) + "\r\n\r\n");
+        CHECK(client.Read().empty());
+    }
+    CHECK_FALSE(view->Poll());
+    CHECK(host.Resolutions() == 0);
 }

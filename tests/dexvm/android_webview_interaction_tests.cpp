@@ -235,6 +235,8 @@ TEST_CASE("WebView interaction bridge, dialogs, IO thread, touch, find and edito
 #if defined(_WIN32)
         REQUIRE(pump([&] { return evaluate("propertyTouch>0 && touches.at(-1)==='touchcancel'") == "true"; }));
         CHECK(evaluate("[trusted,touches.filter(t=>t==='click').length]") == "[true,1]");
+#elif defined(__linux__) && !defined(__ANDROID__)
+        CHECK(evaluate("propertyTouch>0 && touches.at(-1)==='touchcancel'") == "true");
 #else
         CHECK(evaluate("propertyTouch") == "1");
 #endif
@@ -287,7 +289,7 @@ TEST_CASE("WebView interaction bridge, dialogs, IO thread, touch, find and edito
         f.On(connection, "setSelection", "(II)Z", {VmValue::Int(1), VmValue::Int(2)});
         f.On(connection, "commitText", "(Ljava/lang/CharSequence;I)Z", {str("Q"), VmValue::Int(1)});
         CHECK(evaluate("ce.textContent") == "\"AQD\"");
-#if defined(_WIN32)
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
         // Feed real two-contact ROM MotionEvents through the provider, including
         // a nonzero changed index and a change of order in the move sample.
         const auto pair = [&](int action, int time, int first, float x0, float x1) {

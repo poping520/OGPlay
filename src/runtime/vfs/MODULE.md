@@ -32,6 +32,7 @@
 - create+exclusive 在同一索引锁内检查存在并创建，已存在路径返回 EEXIST，早于截断/写入。
   新建文件要求别名解析后的父目录存在，含隐式目录。父目录不存在返回 ENOENT，
   父路径为文件返回 ENOTDIR。
+- 沙盒根下的 WebKitGTK 仅允许为真实目录，属于宿主网页存储，不作为 guest 文件枚举。
 - 可写挂载的各级目录及宿主空子目录是显式目录，子文件删空后仍存在，可 rmdir；登记不写沙盒。
   PutFile 的目录仍为隐式目录；只读 lazy 挂载可用 directory 条目显式发布空目录。
 - `DecodeArmLinuxOpenFlags` 是 guest ARM Linux open 标志的唯一解码入口，返回打开选项、独立的

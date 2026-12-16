@@ -218,7 +218,31 @@ void ProxyView::Reply(std::string id, bool proceed) {
     }
 }
 
-struct Proxy::Core {
+struct Proxy::Core : std::enable_shared_from_this<Proxy::Core> {
+    hal::WebContentProxy::Hooks hooks;
+    std::atomic<std::uint64_t> authenticated_loads{};
+    bool refreshing{};
+    std::uint64_t next_refresh_ns{};
+
+    void MissingCredentials(const std::string& first, const std::string& upgrade) {
+        if (!authenticated_loads || (!first.starts_with("CONNECT ") && Lower(upgrade) != "websocket")) return;
+        decltype(hooks.reauthenticate) notify;
+        {
+            std::lock_guard lock(mutex);
+            auto now = hal::Clock::SteadyTimestampNs();
+            if (!hooks.reauthenticate || refreshing || now < next_refresh_ns) return;
+            refreshing = true;
+            next_refresh_ns = now + 250'000'000;
+            notify = hooks.reauthenticate;
+        }
+        notify([weak = weak_from_this()] {
+            if (auto core = weak.lock()) {
+                std::lock_guard lock(core->mutex);
+                core->refreshing = false;
+            }
+        });
+    }
+
     net::GuestNetworkStack& network;
     std::size_t max_connections;
     std::unique_ptr<hal::HostLoopbackListener> listener;
@@ -606,9 +630,12 @@ HttpAuthority ForwardRequest(Header& header) {
     const auto space = header.first.find(' '), last = header.first.rfind(' ');
     if (space == header.first.npos || space == last || !header.first.ends_with(" HTTP/1.1")) throw Failure{};
     auto target = std::string_view(header.first).substr(space + 1, last - space - 1);
-    if (!target.starts_with("http://") || target.find_first_of("# \t\r\n") != target.npos) throw Failure{};
-    const auto end = target.find_first_of("/?", 7);
-    const auto authority = ForwardAuthority(target.substr(7, end == target.npos ? end : end - 7));
+    const bool ws =
+        target.starts_with("ws://") && header.counts["upgrade"] == 1 && Lower(header.Get("upgrade")) == "websocket";
+    const std::size_t prefix = ws ? 5 : 7;
+    if ((!ws && !target.starts_with("http://")) || target.find_first_of("# \t\r\n") != target.npos) throw Failure{};
+    const auto end = target.find_first_of("/?", prefix);
+    const auto authority = ForwardAuthority(target.substr(prefix, end == target.npos ? end : end - prefix));
     if (header.counts["host"] != 1 || header.counts["proxy-authorization"] != 1 ||
         ForwardAuthority(header.Get("host")) != authority)
         throw Failure{"absolute-form Host conflict"};
@@ -781,6 +808,7 @@ void Serve(Proxy::Core& core, Connection& connection, hal::HostSocket& socket) {
     Header connect(request.Until("\r\n\r\n"));
     const auto expected = "Basic " + Base64(Data(core.config.username + ":" + core.config.password));
     if (connect.Get("proxy-authorization") != expected) {
+        core.MissingCredentials(connect.first, connect.Get("upgrade"));
         down.Write("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"" +
                    core.config.realm + "\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         return;
@@ -804,6 +832,32 @@ void Serve(Proxy::Core& core, Connection& connection, hal::HostSocket& socket) {
         }
         core.Log("authenticated tunnel", {{"host", host}, {"port", number}});
         if (core.network.Mode() != net::NetworkMode::online) throw Failure{};
+        decltype(core.hooks.prepare) prepare;
+        {
+            std::lock_guard lock(core.mutex);
+            prepare = core.hooks.prepare;
+        }
+        if (prepare) {
+            if (host.starts_with('[') && host.ends_with(']')) host = host.substr(1, host.size() - 2);
+            auto result = std::make_shared<std::atomic<int>>(0);
+            prepare(host, [result, weak = std::weak_ptr(connection.waiter)](bool ok) {
+                *result = ok ? 1 : -1;
+                if (auto waiter = weak.lock()) waiter->Wake();
+            });
+            const auto deadline = hal::Clock::SteadyTimestampNs() + 3'000'000'000ULL;
+            while (!*result) {
+                down.Check();
+                if (connection.client_pending) throw Failure{};
+                const auto now = hal::Clock::SteadyTimestampNs();
+                if (now >= deadline) throw Failure{"tunnel preparation timeout"};
+                const auto left =
+                    std::chrono::ceil<std::chrono::milliseconds>(std::chrono::nanoseconds(deadline - now));
+                std::array<hal::HostWaitItem, 1> items{{{&socket, nullptr, true, false, {}}}};
+                core.Wait(*connection.waiter, items, left);
+            }
+            down.Check();
+            if (*result != 1) throw Failure{"tunnel preparation failed"};
+        }
         down.Write("HTTP/1.1 200 Connection Established\r\n\r\n");
         while (request.buffer.empty())
             request.Fill();
@@ -829,11 +883,19 @@ void Serve(Proxy::Core& core, Connection& connection, hal::HostSocket& socket) {
             // Credentials, policy, authority and View ownership are per request,
             // including requests on an already authenticated keep-alive socket.
             if (header.Get("proxy-authorization") != expected) {
+                core.MissingCredentials(header.first, header.Get("upgrade"));
                 down.Write("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"" +
                            core.config.realm + "\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                 return;
             }
+            const bool warm = header.first == "GET http://ogplay-webview.invalid/ HTTP/1.1";
             const auto target = ForwardRequest(header);
+            if (warm) {
+                ++core.authenticated_loads;
+                down.Write(
+                    "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Type: text/html\r\nContent-Length: 13\r\nConnection: close\r\n\r\n<html></html>");
+                return;
+            }
             host = target.host;
             number = target.port;
             if (core.RejectDestination(host, number)) {
@@ -1081,7 +1143,18 @@ std::uint64_t Proxy::WakeupCount() const {
 }
 
 hal::WebContentProxy Proxy::Configuration() const {
-    return core_->config;
+    auto config = core_->config;
+    config.install = [weak = std::weak_ptr(core_)](hal::WebContentProxy::Hooks hooks) {
+        if (auto core = weak.lock()) {
+            std::lock_guard lock(core->mutex);
+            core->hooks = std::move(hooks);
+        }
+    };
+    config.authenticatedLoads = [weak = std::weak_ptr(core_)]() -> std::uint64_t {
+        if (auto core = weak.lock()) return core->authenticated_loads.load();
+        return 0;
+    };
+    return config;
 }
 
 std::shared_ptr<ProxyView> Proxy::AddView() {

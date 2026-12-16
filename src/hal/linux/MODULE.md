@@ -51,3 +51,16 @@ macOS `~/Library/Application Support/OGPlay`、Linux `$XDG_DATA_HOME/ogplay` 或
 FillSecureRandom 循环调用 getrandom，处理 EINTR/短读，其余失败抛出。
 
 `HostExecutablePath` 返回宿主完整可执行路径，`HostExecutableDirectory` 由其父目录派生；共享库不作为宿主路径锚点。
+
+## guest WebView
+
+`WebContent` 与启动器窗口分离。主线程在 PumpWebContentEvents 和 WaitHostEvents 中泵送 GLib，
+初始化 WebKit context 时通过 SDL 临时解绑并恢复当前 GL 上下文，避免 Wayland 窗口停在旧帧。
+通过 GTK3 离屏窗口的重绘通知取帧，交付非预乘 ARGB。WebKitGTK 4.1 的 context 按存储实例共享，
+持久数据与缓存位于对应沙盒的 WebKitGTK 目录，临时实例使用 ephemeral 数据管理器。
+代理设置覆盖 HTTP、HTTPS、WS、WSS。仅代理地址、端口和 realm 均匹配时提供非持久凭据。
+
+隐藏页面访问保留地址，须同时确认代理已认证请求和页面收到 200。失败按 50、100、200、400、800 ms
+在主循环重试，耗尽后重建隐藏页面再试一轮。初次失败不创建引擎，恢复期间延后导航。
+每次 CONNECT 都为共享代理的存活 context 按主机登记本代理叶证书，IPv6 去方括号。
+等各 context 的 Cookie 接受策略查询完成后才确认准备成功，不缓存主机。上游信任决策仍由代理与 guest 处理。

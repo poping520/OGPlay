@@ -12,13 +12,14 @@ API 19 ROM 的 `WebViewFactory` 通过固定类名加载 OGPlay 的 Java provide
 
 目标是对齐 Android 4.4 系统 WebView（Chromium 30 内核）的 `android.webkit` 行为，作为通用能力，
 不按单个游戏裁剪。页面由宿主系统 WebView 引擎执行（`HostWebEngine`）：macOS WKWebView、
-Windows WebView2、Android 宿主 WebView。Linux 以及宿主无可用引擎时使用 `NoWebEngine`，并在日志中
-注明所选引擎。Android 的 private/临时沙盒按下文边界回退。
+Windows WebView2、Android 宿主 WebView、Linux WebKitGTK。宿主引擎创建失败时使用 `NoWebEngine`，
+日志注明所选引擎。Android 的 private/临时沙盒按下文边界回退。
 
-Linux 的 WebKitGTK 2.52.6 离屏原型未通过认证代理准入。页面首先发起 WS/WSS 时，代理返回 407 后
-未收到 WebView 的认证回调。即使先完成 HTTP 认证，WS 的 `ws://` 请求目标也不符合代理仅接受
-`http://` 的 absolute-form 契约。WSS 首次访问新主机时未触发 `resource-load-started`，无法经该回调
-在握手前为该主机放行内存代理叶证书。Linux 保留 `NoWebEngine`，不开放直连或全局忽略 TLS 错误。
+Linux 使用 GTK3 离屏窗口，持久沙盒独享数据目录，临时存储使用 ephemeral context。
+加载须等待同一 context 的隐藏页面完成代理预认证。预认证失败不直连。
+NetworkProcess 崩溃时在途请求可失败，恢复前发起的 WebSocket 可收到 onerror。
+代理收到缺少有效认证的 CONNECT 或 WebSocket Upgrade 时触发重新预认证，恢复后由页面重新连接。
+Linux 暂不支持 WebArchive 与直接携带 POST 数据的导航。
 
 ## 宿主引擎不变量
 

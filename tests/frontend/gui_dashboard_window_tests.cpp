@@ -1,5 +1,5 @@
 #include <doctest/doctest.h>
-#if (defined(_WIN32) || defined(__APPLE__)) && OGPLAY_TEST_HAS_GUI
+#if OGPLAY_TEST_HAS_GUI
 #include "ogplay/agent/dashboard.h"
 #include "ogplay/agent/mcp_protocol.h"
 #include "ogplay/app/logging.h"
@@ -9,6 +9,8 @@
 #include "../../src/frontend/gui/process_manager.h"
 #if defined(_WIN32)
 #include <windows.h>
+#elif defined(__linux__)
+#include <gtk/gtk.h>
 #else
 #include "gui_window_test_support.h"
 #endif
@@ -71,8 +73,12 @@ TEST_CASE("GUI Dashboard windows load without launcher bridge and reopen" * doct
                 ++stage; host->OpenDashboard("fixture", server->Port()); host->OpenDashboard("fixture", server->Port());
 #if defined(_WIN32)
                 CHECK(CheckApplicationWindowIcons() == 2);
+#endif
+#if defined(_WIN32) || defined(__linux__)
                 host->OpenKeyEditor("fixture", server->Port(), "0123456789abcdef", "OGPlay key editor fixture");
+#if defined(_WIN32)
                 CHECK(CheckApplicationWindowIcons() == 3);
+#endif
                 host->CloseKeyEditor("fixture");
 #endif
             }
@@ -92,7 +98,7 @@ TEST_CASE("GUI Dashboard windows load without launcher bridge and reopen" * doct
     CHECK(std::filesystem::is_directory(fixture.root / "EBWebView"));
 #endif
     host.reset();
-    // Exercise the actual WM_CLOSE path with a Dashboard still open.
+    // Close the launcher with a Dashboard still open.
     bool close_sent = false;
     const auto close_deadline = app::MonotonicClock::NowNs() + 5000000000ULL;
     host = hal::CreateWebViewHost({fixture.root / "index.html", std::nullopt, {}, {}, {},
@@ -119,6 +125,16 @@ TEST_CASE("GUI Dashboard windows load without launcher bridge and reopen" * doct
                 SendMessageW(launcher, WM_CLOSE, 0, 0);
                 REQUIRE_FALSE(IsWindowVisible(launcher));
                 SendMessageW(launcher, WM_COMMAND, 2, 0);
+#elif defined(__linux__)
+                GList* windows = gtk_window_list_toplevels();
+                GtkWindow* launcher{};
+                for (auto* item = windows; item; item = item->next) {
+                    auto* window = GTK_WINDOW(item->data);
+                    if (g_strcmp0(gtk_window_get_title(window), "OGPlay") == 0) launcher = window;
+                }
+                g_list_free(windows);
+                REQUIRE(launcher);
+                gtk_window_close(launcher);
 #else
                 // The close button keeps the launcher resident; quitting from the menu ends it.
                 REQUIRE(ogplay::test::CloseWindowTitled("OGPlay"));

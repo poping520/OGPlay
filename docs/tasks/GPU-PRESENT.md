@@ -1,92 +1,121 @@
-# 任务：GPU 直接呈现的后续阶段
+# 任务：补齐 Linux x64 桌面端功能
 
-第一阶段（Android/macOS 单 EGL 图层、GPU 浮层与按需源帧读回）已完成：自动验收通过，macOS 窗口交互经用户手测通过（2026-12-13）。
+目标：让 Linux x64 补上相对 Windows/macOS 落下的功能：启动器 GUI、GPU 直接呈现、guest WebView 与 JIT 读表直读，并恢复 HEAD 的构建和回归。
+依赖：[BUILD-LINUX](../playbook/BUILD-LINUX.md)、[frontend/gui](../../src/frontend/gui/MODULE.md)、[hal/linux](../../src/hal/linux/MODULE.md)、
+[gles](../../src/gles/MODULE.md)、[guest/webview](../../src/guest/webview/MODULE.md)、[GPU-PRESENT](GPU-PRESENT.md)。五个 prebuilt 均已带 linux-x64，不需要重编 SDK。
+范围：Ubuntu 24.04 基线（Clang 18、系统 libstdc++ 13、glibc ≥ 2.38），X11 与 Wayland。
+不含：版本发布、打包脚本与安装包、arm64、更低 glibc、系统托盘、应用内自动更新。
 
-当前职责与支持边界按归属维护在 [frontend/game](../../src/frontend/game/MODULE.md)、
-[boundary services](../../src/runtime/boundary/services/MODULE.md)、[EGL](../../src/runtime/boundary/modules/egl/MODULE.md)、
-[gles](../../src/gles/MODULE.md)、[HAL](../../src/hal/MODULE.md)、[macOS HAL](../../src/hal/macos/MODULE.md)
-及 [agent](../../src/agent/MODULE.md)。性能现状见 [CURRENT](../state/CURRENT.md)。
+## 现状（2026-12-15，macOS 上静态核对，未在 Linux 编译）
 
-## 后续阶段
+- 第一阶段 `923a75db4`（12-05）：CLI 与单元测试可构建，HAL/ANGLE/SwiftShader/Conscrypt 定向通过，Temple Run Oz 在 Wayland
+  呈现 600 帧。
+- 此后有 49 个提交未在 Linux 编译过，含宿主 ICU51、宿主 zlib、HAL 按宿主拆分、GPU 呈现、内存映射与 x64 精确故障补丁。
+- 已确认的缺口：
 
-- 当前 Windows 阶段：ANGLE D3D11 + 固定尺寸宿主子 HWND 已接入；功能与定向测试已验，性能配对见本阶段记录。
-  固定 SDK 缺 EGL_KHR_fence_sync，D3D11 CPU 回退及按需捕获保留同步读回。
-- 独立呈现线程与 vsync 驱动主循环：从 guest GL 线程移出呈现工作，保留 Clock 与 guest swap 返回边界。
-- GPU 多图层合成：通过 WindowSystem 契约覆盖对话框、软件 Canvas、视频等混合图层。
-- Linux：按 [BUILD-LINUX](../playbook/BUILD-LINUX.md) 的宿主基线接入真实窗口与物理 GPU 验证。
+| 项 | 位置 | 现状 | 步骤 |
+| --- | --- | --- | --- |
+| CI | `.github/workflows/ci.yml` | 子模块清单缺必需的 `icu-prebuilt`，配置必失败 | L1 |
+| 安装规则 | `cmake/RuntimePackaging.cmake` | 漏装 ANGLE `bin/` 的 SwiftShader 库与 ICD JSON；运行时在可执行文件旁查找 | L1 |
+| JIT 读表 | `src/cpu/dynarmic.cpp`、`cmake/DynarmicPatches.cmake` | R/RX 页直读只对 ARM64 与 Windows x64 开启，Linux x64 走较慢的回调 | L2 |
+| 启动器 GUI | `CMakeLists.txt` 的 `OGPLAY_BUILD_GUI`、`cmake/WebUi.cmake` | 非 Windows/macOS 直接 FATAL；无 Linux `WebViewHost` | L3 |
+| GPU 直接呈现 | `sdl_window_input.cpp`、`egl_lifecycle.cpp` | Linux 返回 none，每帧读回 CPU 再上屏 | L4 |
+| guest WebView | `src/hal/web_content.cpp` | 空实现，回退 `NoWebEngine` | L5 |
 
-## 后续仍适用的决定
+## 实施环境
 
-- 使用 ANGLE window surface 与 SDL 发布的原生目标，不重新实现 GLES 到桌面 GL 转译；SDL 管窗口、输入与原生对话框。
-- display 模式由可见窗口上层显式注入，collector 继承同一模式；headless、手动步进与确定性会话保持原路径。
-- 认证来自合成器与窗口/holder 代际，不按游戏名、尺寸常量或 CPU 帧存储形式启用。
-  不满足条件或宿主资源出错时保留 CPU 路径；新路径首帧成功后才停止旧路径，回 CPU 先备好首帧。
-- 宿主 GL 对象与 guest 名字空间隔离；上下文、surface 与原生目标的 owner/代际退役顺序继续遵守现有 MODULE。
-- 读回只取 swap 接缝的 guest 源 backing；浮层不进入消费者像素，元数据与像素分别携带正确序号。
-- Android AHardwareBuffer + ASurfaceControl 可作为后续后端备选：headless AHB 导入、FBO 与 native fence 已做原型验证，SurfaceFlinger 呈现尚未验证。
-- 上述架构决定已经用户确认，按实际接口更新 MODULE，不补 ADR；不修改第三方实现或引入未经确认的依赖。
+全部步骤都在 VMware 虚拟机（Ubuntu 24.04）内实施和验收，没有 Linux 物理机（2026-12-15 确认），不为任何步骤设物理机前提。
 
-## 后续验收边界
+- 第一阶段虚拟机的系统 Vulkan 是 llvmpipe（软件渲染）。开工时用 `vulkaninfo --summary` 记录实际设备。
+- GPU 直接呈现同样可以在虚拟机开发：固定 SDK 的 ANGLE、Vulkan loader 与 SwiftShader 都含 xcb 和 Wayland surface 支持，
+  窗口 surface、swap、代际退役与画面正确性都能实测。
+- 性能只做同一虚拟机、同一 HEAD 的前后配对比较，不作为物理显卡的性能数据。物理 GPU 统一记为“未验”，不阻塞任务完成。
 
-- 使用同一会话重新构建的当前 HEAD Release 作基线，同一游戏到达点、限 60 帧；测量方法和第一阶段判据见 frontend/game MODULE。
-  功能步骤只要求开销不回退，超过 5% 先调查；不重复 Android 第一阶段的完整性能矩阵。
-- 画面除浮层外与 CPU 源帧一致；呈现帧号、源像素、Clock 与 swap 节拍语义不变。
-- 原生窗口失效、前后台、方向、缩放后能恢复；关闭确认可用，不合格合成正确回 CPU。
-- 涉及的平台分别验证，不把 Android/macOS 的证据外推到 Windows/Linux 或其他 GPU；Linux 与 GPU 多图层尚未接入；Windows 的真实窗口交互仍待用户手测。
+## 已确认的决定（2026-12-15）
 
-## 遗留
+新增系统依赖 WebKitGTK，固定 `webkit2gtk-4.1` + GTK3，为必需依赖，缺失即在配置期失败，不回退到 4.0 或 6.0。
+L3 启动器经现有 `third_party/webview` 使用，L5 复用。选 GTK3 是因为它有 `GtkOffscreenWindow`，GTK4 已移除。
 
-- guest GL 线程仍承担源绑定、绘制/窗口 swap 等开销；独立呈现线程阶段继续处理，当前不扩展优化范围。
+## 另一台电脑的准备
 
-## Windows 阶段基线阻塞（2026-12-13）
+1. 拉取本仓库并 `git submodule update --init --recursive`，按 BUILD-LINUX 安装依赖；GUI 另需
+   `libgtk-3-dev libwebkit2gtk-4.1-dev` 与 Node 24。
+2. 从 Mac 复制 `data/android/19/framework/`（`bootdex.jar`、`framework-res.apk`）：该目录被 gitignore，拉代码得不到。
+   同时使用与之配套的 `data/android/19/manifest.json`。
+3. 准备 2～3 个画面较轻的测试 APK。虚拟机尽量多分 CPU 核心与内存，安装 `mesa-vulkan-drivers` 与 `vulkan-tools`；
+   确认登录界面可分别选择 X11 与 Wayland 会话。
 
-此前默认选到 Intel UHD 630 时的固定 SDK 阻塞仍属 SDK 遗留；显式选择 RTX 2060 后基线已正常退出，
-不再以该阻塞暂停本次 HWND 阶段。未修改 SDK，也不宣称已修复其缓存缺陷。
+## 步骤（依次进行，L4、L5 各分两次会话，其余各一次）
 
-- `main` 的 `8664f579` 与必要的统一选卡改动已重新构建 Windows Release `ogplay-cli`、`ogplay_tests`，
-  无构建修复。RTX 2060 CPU 呈现基线到 MC3 标题、约 73 秒退出 0；保存在 `.local/gpu-present-win/baseline/`。
-- 原 Intel 路径的独立 C++/ctypes 程序与 MC3 已确认：`PackedAttributeLayout` 的未初始化填充参与哈希，
-  相等比较及成员复制却不包含填充，造成 MRU 索引失配与原生崩溃。ANGLE commit
-  `c24d9971269a878a221238a5923abdcc933fa2e9`；Intel 驱动 `31.0.101.2140`。
-  证据 `.local/gpu-windows/MC3-CRASH-ANALYSIS.md`、`sw-layout-cache.jsonl`、`mc3-layout-summary.json`。
-  原 shutdown 堆损坏是否逐条同源及其他设备范围未验证。
-- RTX 2060 实测驱动 `25.21.14.1749`；真实设备日志独立于模拟 Android GPU 文案。
-  基线及本阶段证据在 `.local/gpu-present-win/`，不把标题运行外推为完整游戏兼容验收。
+### L1 恢复 HEAD 构建与基线
+- 构建 release CLI 与 dev `ogplay_tests`/`ogplay_app_tests`，只修编译与可移植性问题；release 开启 warnings-as-errors。
+- 定向测试：HAL、宿主 ICU、libz/Java ZIP、Conscrypt、内存映射、x64 精确数据故障与 SIGSEGV 投递、ANGLE/SwiftShader。
+- 用同一 HEAD 的 macOS 结果对照 KNOWN-ISSUES 中“Field runtime marker annotations”断言失败，判定是否 Linux 特有。
+- CI 子模块清单补 `icu-prebuilt`；安装规则把 SwiftShader 库与 ICD JSON 装到可执行文件旁。
+- 判据：两个目标构建通过；Demo（sweetshop）与一个真实 APK 各呈现 600 帧、退出 0；`cmake --install` 到临时目录后，
+  显式选择 SwiftShader 能启动 Demo。
 
-## Windows 统一选卡（2026-12-13）
+### L2 Linux x64 读表直读
+- 把 `DynarmicPatches.cmake` 与 `dynarmic.cpp` 中 Windows x64 的独立读表条件扩到 Linux x64；缓存统计扩展不动。
+- 判据：`tests/cpu/dynarmic_tests.cpp` 的读表/权限用例与 L1 的精确故障用例通过；`tools/perf_bench.py` 选 CPU 受限场景前后交替各跑
+  至少 4 次，配对差值不回退。
+- 同步 `src/cpu/MODULE.md`。
 
-- GUI 游戏进程与 CLI 已共用 HAL 高性能选卡；DXGI 选择非软件适配器后，以会话内 LUID 指定
-  ANGLE D3D11 display，初始化后查询实际 D3D11 device 并核验身份。shared context 和 collector
-  继承相同 backend。真实宿主 GPU/驱动与 guest 模拟型号分开记录，SDL 实际设备独立记日志。
-- 本机 MC3 的 managed 与 guest EGL context 均确认使用 RTX 2060；CLI、桌面 `--run-game`
-  各实时运行 60 秒，无 guest fault，MCP shutdown 正常退出 0。桌面标题截图正常。
-  证据 `.local/gpu-selection/`；不把这两轮功能检查当作正式性能配对或完整游戏兼容验收。
-- SDL D3D11 的 CPU 路径仍选 UHD 630，日志明确标记跨适配器；直接呈现使用选定 ANGLE display，
-  不再经过 SDL 上传。SDL 显式设备绑定与 D3D11 异步读回仍未接入，固定 SDK 缓存缺陷仍待 SDK 修复。
+### L3 启动器 GUI
+- 新增 `src/hal/linux/webview_host.cpp` 与 `webview_backend.cpp`，实现 `WebViewHost` 全部接口，行为以 macOS/Windows 宿主为准：
+  本地入口与回环窗口的导航白名单、`rpc` 只绑主窗口、按键设置令牌经文档脚本注入、100 ms 轮询、冒烟截图、
+  `GtkFileChooserNative` 选择器、打开目录、最小化。
+- `user_data_directory` 指向库根，便携模式随之生效。
+- 启动器按登录会话单例，再次打开恢复已有窗口；无托盘，关闭主窗口即退出启动器，不结束游戏。
+- CMake：放开 GUI 门槛；当前 `add_executable(ogplay …)` 的非 Windows 分支是 macOS bundle，需单列 Linux；
+  `cmake/WebUi.cmake` 只用 `third_party/webview` 的头文件，Linux 分支需自行用 pkg-config 查找并链接 `webkit2gtk-4.1` 与 `gtk+-3.0`；
+  `ogplay` 同样调用 `ogplay_stage_angle_runtime`/`ogplay_stage_ffmpeg_runtime`。
+- `gui_dashboard_window_tests.cpp` 扩到 Linux；CI 加 WebKitGTK 开发包、`third_party/webview` 与 Node。
+- 先验证的风险：
+  - 页面从 `file://` 加载 ES module 可能被 WebKitGTK 拦截；被拦时改用只读自定义 scheme，不放宽到任意文件访问。
+  - 进程全局符号表里已有 ANGLE 的 `egl*`，随包 `libvulkan.so.1` 与系统库同名；用 `LD_DEBUG=bindings,libs` 确认 GTK/WebKit 绑定系统 EGL。
+  - 虚拟显卡下 WebKitGTK 白屏或闪烁：先用 `WEBKIT_DISABLE_DMABUF_RENDERER=1` 对照，区分虚拟机驱动问题与实现问题；
+    不因虚拟机现象默认关闭硬件加速。
+- 判据：`frontend.gui_smoke`、`frontend.gui_library_smoke`、`frontend.gui_dashboard_window`、GUI RPC 测试通过；
+  X11 与 Wayland 各实测一次导入、启动、按键设置、退出回报。
 
-## Windows ANGLE D3D11 + HWND 阶段（2026-12-13）
+### L4 GPU 直接呈现（X11、Wayland 各一次会话）
+- 沿 [GPU-PRESENT](GPU-PRESENT.md) 已定架构接入，不新建呈现路径。
+- 公共接缝：`NativeWindowPlatform`/`AngleNativePlatform` 增加 X11 与 Wayland；原生目标目前只带一个 handle、EGL display 传 nullptr，
+  需要能带原生 display；`egl_lifecycle.cpp` 的 Vulkan window 模式写死 `EGL_PLATFORM_ANDROID_KHR`，改为按原生平台选择。
+  异步读回 collector 必须继承同一 display 身份。
+- X11：使用 SDL 窗口的 X11 display 与 window；确认 SDL renderer 释放后再交接，验证缩放、最小化、全屏与回 CPU 后重建 renderer。
+- Wayland：使用 SDL 的 `wl_display` 与 `wl_egl_window`；重点验证缩放与 HiDPI、窗口隐藏时 swap 是否阻塞 guest GL 线程、跨线程提交。
+- 系统 Vulkan（llvmpipe）与显式 SwiftShader 都要跑通；宿主资源出错或画面不合格时仍回 CPU 路径。
+- 判据：
+  - `*GPU present*` 定向测试扩到 Linux 并通过，含源帧比对、三轮 GPU→SDL→GPU 与代际退役。
+  - X11 与 Wayland 各用一个真实 APK 运行 60 秒以上，完成缩放、最小化恢复、全屏与关闭，画面与 CPU 路径一致、退出 0。
+  - 与 CPU 路径交替配对至少 4 次，记录 CPU 时间与实际 Present 帧率。若虚拟机内更慢，先定位开销；仍无法消除时列出数据，
+    由用户决定是否默认启用。
+- 同步 hal、gles、frontend/game MODULE 与 GPU-PRESENT。
 
-- 原生平台类型从前端显式注入；Windows D3D11 可窗口化，Windows Vulkan 保持 headless CPU，
-  Android Vulkan 的 Android 平台选择不变。
-- SDL owner 销毁帧纹理和 renderer，检查最后一个交换链引用释放为零后，发布固定像素尺寸子 HWND。
-  采用子窗口是因为同一父 HWND 从已呈现的 SDL flip 交换链切换到 ANGLE bitblt 时可能保留旧 SDL 画面。
-  子窗口每代重建，命中测试透传给 SDL；ANGLE surface 退役、Detach 后才销毁子窗口及恢复 SDL。
-- UI 线程不调用 EGL、不等待 GL；父窗口尺寸、DPI、可见性变化通过非阻塞代际失效处理，
-  窗口 timer 覆盖模态消息循环。关闭有在途 attachment 时保活 HWND/SDL，等待 GL 安全点退役后最终销毁。
-- RGBA8888/RGB888/RGB565 均实测原生 pbuffer 直接采样，不翻转；RGB565 在宿主 shader 内按 UNORM
-  舍入到 8 位，以匹配 CPU ReadPixels；无整帧 CPU 复制。最近邻、letterbox、浮层与第一阶段共用。
-- 固定 SDK 的 ES2/ES3 在 RTX 2060 有 PBO/map，未发布 EGL_KHR_fence_sync；不启用 D3D11 异步读回，
-  不宣称完成其逐字节等价或独立性能收益。CPU 回退和按需捕获保留同步实现。
-- Release/threaded 的 `*GPU present*` 19 项通过；包含中间色实际屏幕比对、三轮真实 GPU→SDL→GPU、
-  最小化恢复、固定尺寸代际和延迟销毁。MC3 最终运行约 68 秒、10 次捕获序号递增、捕获期间不回 CPU，退出 0。
-  实际 HWND 与 CPU 基线逐像素对照，差异仅为闪烁提示文字的时间相位和 FPS 数值；静态区域相等。
-- Azkend 到 START、Blockheads 到 CREATE WORLD，分别约 68 秒，无 guest fault、退出 0；
-  前者单图层认证后 GPU，后者因合成不满足单一不透明 EGL 条件保留 CPU。
-- 窗口拖动、全屏、真实跨 DPI、关闭确认、F1/F2 等用户手测仍待完成；不以单元测试替代实机交互。
-  详细证据、性能表及手测操作见 `.local/gpu-present-win/REPORT.md`。
+### L5 guest WebView（原型、实现各一次会话）
+- 原型：`GtkOffscreenWindow` + WebKitGTK 在游戏进程主线程取帧，GLib 主循环接入 `PumpWebContentEvents`/`WaitHostEvents`，确认帧率、透明、
+  触摸注入，以及启动后 SDL 事件与帧节拍不受影响。
+- 代理：确认 `WebKitNetworkProxySettings` 能让全部流量（含回环与 WebSocket）走 `runtime/webview` 认证代理且无直连回退；
+  子资源的内存代理证书如何精确放行是最大未知项，未解决前不得以忽略全部 TLS 错误上线。
+- 通过后实现 `src/hal/linux/web_content.cpp`，存储按沙盒隔离，临时沙盒用 ephemeral 上下文；复用 `android_webview_*_tests.cpp`。
+- 判据：像素、输入、Bridge、SSL 与离线策略的定向测试通过；一个含网页的游戏实际显示并可点击。
+  原型不成立则保留 `NoWebEngine`，把原因写入 guest/webview MODULE。
 
-- 最终制品四对交替启动、每次 3×20 秒：CPU 秒/20 秒 23.16±0.35→10.20±0.49，
-  配对降幅 55.9%，95% CI 51.7%–60.1%；实际 Present 46.58±1.80→59.99±0.01 fps，
-  间隔 p95 26.19→18.42 ms；私有内存 944.5→836.6 MiB、工作集 640.1→534.2 MiB。
-  GPU swap p50/p95 0.533/0.779 ms、测量段最大 6.592 ms；平衡计划、全轮接电源，自动性能判据通过。
-  仅采用 `verified-*` 数据；先前候选与编译重叠采集未混入统计。
+### L6 功能回归与收尾
+- X11 与 Wayland 分别从 GUI 启动游戏，验证窗口缩放、全屏、HiDPI、键鼠、文本输入、音频输出与视频播放；手柄经 USB 直通，没有则记为未验。
+- 2～3 个画面较轻的游戏各玩 15 分钟以上并复核存档，判断功能、稳定与退出。第一阶段的 Zenonia 0 帧超时复测一次并记录。
+- 补跑账本与 KNOWN-ISSUES 中明确写着“Linux 未实跑/未验”的已有能力的定向测试（FBO 与深度纹理、压缩纹理、buffer 映射、视频）。
+- 更新 BUILD-LINUX、CURRENT、KNOWN-ISSUES 与能力账本；README 的平台说明本次不改。
+
+## 当前状态与下一步
+
+Linux X11 和 Wayland 已接入既有 DirectPresentation。Xvfb 与 Sway 下 llvmpipe 和 SwiftShader
+均通过 RGBA8888 呈现、代际退役与 SDL 回切。物理显卡未验。验证详情见
+[Linux 桌面任务](LINUX-DESKTOP.md)。
+
+## 验收边界
+
+以 L1–L6 在虚拟机内的判据为准，X11 与 Wayland 分别取证、不互相外推。物理 GPU 兼容与性能记为未验，不因此保留本任务。
+完成后按事实归属迁移结论并删除本文件。

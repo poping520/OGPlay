@@ -1,6 +1,6 @@
 # 当前状态
 
-更新：2026-12-13。
+更新：2026-12-16。
 
 本文件是项目当前状态的快照：只写“现在怎样”，不写过程。修改时覆盖对应行，不追加流水；
 跨会话在办事项写入任务单，完成后的过程、验证明细及证据留在提交说明中。能力见 [capabilities.toml](../../capabilities.toml)，
@@ -57,7 +57,7 @@ Linux x64 第一阶段：release CLI 与 dev 单元测试可构建，HAL、WebVi
 - VFS：语义根删除返回 EBUSY、缺失自动重建（证据 `.local/sandbox-roots-{tests.log,proof.json}`）。多实例需显式
   installation-id；PackageManager 安装清单仅含当前 APK；多 ROM 未验收。
 - GUI/Dashboard（[GUI-10](KNOWN-ISSUES.md)）：C++ 外观与共享游戏库，桌面/CLI 各自拥有交互，macOS 已验证；
-  Windows Release/原生 GUI 待复验，Linux GUI 未接入。macOS 交付 ad-hoc 签名 OGPlay.app（[GUI-11](KNOWN-ISSUES.md)）。
+  Windows Release/原生 GUI 待复验，Linux WebKitGTK 启动器已接入，见 [Linux 桌面](../tasks/LINUX-DESKTOP.md)。macOS 交付 ad-hoc 签名 OGPlay.app（[GUI-11](KNOWN-ISSUES.md)）。
   同包导入可覆盖或另加副本；数据包默认复制入库（[GUI-12](KNOWN-ISSUES.md)）；退出后提示缺失路径挂载位置
   （[GUI-13](KNOWN-ISSUES.md)）；运行结果记 last-run.json，失败归入“待排查”（[GUI-23](KNOWN-ISSUES.md)）。
   以上 GUI 向导/App 内点击未实测；Windows 单例与托盘已实测（[GUI-21](KNOWN-ISSUES.md)）。
@@ -78,10 +78,12 @@ Linux x64 第一阶段：release CLI 与 dev 单元测试可构建，HAL、WebVi
   Android Vulkan/macOS Metal 单一全屏不透明 EGL 图层已接 GPU 直接呈现、GPU 提示浮层与按需源帧读回。
   MC3 限 60 帧：一加 13 instructions 降 21.31%、task-clock 降 19.92%（配对 95% CI 下界 20.93%/12.51%）；
   macOS 标题页 20 秒 CPU 时间 6.57→5.00 s（降 23.9%）。按需读回本步与同会话 HEAD 配对 4.85→4.93 s（+1.65%，小于 5% 阈值）；
-  macOS 窗口交互已手测；Windows 已接高性能选卡与 D3D11 子 HWND 直接呈现，MC3 确认 RTX 2060；4 对启动 CPU 降 55.9%（95% CI 51.7%–60.1%），46.6→60 fps、内存下降；缺 EGL fence 的 CPU 回退/捕获保留同步，窗口交互待手测，SDK 缓存缺陷未修复（见 [任务](../tasks/GPU-PRESENT.md)）；Linux、多图层与独立呈现线程留后续，见 [GPU 呈现](../../src/frontend/game/MODULE.md)。
+  macOS 窗口交互已手测；Windows 已接高性能选卡与 D3D11 子 HWND 直接呈现，MC3 确认 RTX 2060；4 对启动 CPU 降 55.9%（95% CI 51.7%–60.1%），46.6→60 fps、内存下降；缺 EGL fence 的 CPU 回退/捕获保留同步，窗口交互待手测，SDK 缓存缺陷未修复（见 [任务](../tasks/GPU-PRESENT.md)）。
+  Linux X11 与 Wayland 已接入 Vulkan 直接呈现，Xvfb 和 Sway 下验证 llvmpipe、SwiftShader 和 SDL 回切。物理 GPU 未验，多图层与独立呈现线程尚未接入，见 [GPU 呈现](../../src/frontend/game/MODULE.md)。
   APK native 库映像共享，footprint 约 1170→950 MB。`UObject::execLetBool` 读 0x64 为游戏自身竞争
   （[应用差异](KNOWN-ISSUES.md#title-validation)），未修。
 - WebView（[契约](../../src/guest/webview/MODULE.md)）：macOS W1–W3 已收口；Windows WebView2/WGC 定向通过；Android 普通持久沙盒
-  已接入并经原 APK 验证（证据 `.local/webview-host-android/`），private/临时沙盒回退，Linux 暂缓；TextToSpeech 未实现。
+  已接入并经原 APK 验证（证据 `.local/webview-host-android/`），private/临时沙盒回退。Linux WebKitGTK 原型未通过
+  WebSocket 代理认证与 WSS 证书准入，保留 `NoWebEngine`。TextToSpeech 未实现。
 - NDK Looper 支持 pipe 的 ident 和 callback 轮询；非 pipe fd、完整 mmap/lock 待验收。网络见 [runtime/net](../../src/runtime/net/MODULE.md)：
   默认离线，联网经宿主出口与宿主 TLS。

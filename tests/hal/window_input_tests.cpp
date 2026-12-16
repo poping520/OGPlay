@@ -942,3 +942,81 @@ TEST_CASE("GPU present macOS owner preparation survives a parked producer and re
     host->Close();
 }
 #endif
+
+#if defined(__linux__) && !defined(__ANDROID__)
+TEST_CASE("GPU present Wayland GL worker retires hidden targets and hands three generations back to SDL") {
+    using namespace ogplay;
+    using namespace std::chrono_literals;
+    if (!SDL_getenv("WAYLAND_DISPLAY")) return;
+    SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+    auto host = hal::CreateSdlWindowInput();
+    if (host->BackendName() != "wayland") return;
+    host->Open({.title = "OGPlay Wayland presentation", .width = 240, .height = 160});
+    REQUIRE(host->PresentationPlatform() == hal::NativeWindowPlatform::wayland);
+    auto window = host->PresentationWindow();
+    auto* sdl = SDL_GetWindowFromID(host->State().id);
+    auto* native = host->PresentationDisplay();
+    REQUIRE(native);
+    for (auto device : {gles::AngleDevice::hardware, gles::AngleDevice::swiftshader, gles::AngleDevice::hardware}) {
+        const auto previous = window->SurfaceGeneration();
+        window->Request();
+        host->ServicePresentationWindow();
+        REQUIRE_FALSE(SDL_GetRenderer(sdl));
+        REQUIRE(window->SurfaceGeneration() > previous);
+        int width{}, height{};
+        REQUIRE(SDL_GetWindowSizeInPixels(sdl, &width, &height));
+        auto target = window->Attach();
+        window->Detach();
+        REQUIRE(target.display == native);
+        REQUIRE(target.handle == SDL_GetPointerProperty(SDL_GetWindowProperties(sdl),
+                                                        SDL_PROP_WINDOW_WAYLAND_EGL_WINDOW_POINTER, nullptr));
+        REQUIRE(target.pixel_width == static_cast<unsigned>(width));
+        REQUIRE(target.pixel_height == static_cast<unsigned>(height));
+        std::promise<void> swapped;
+        auto ready = swapped.get_future();
+        auto producer = std::async(std::launch::async, [&, device] {
+            auto display = gles::EglDisplayResources::Create(
+                {gles::AngleRenderer::vulkan, device, {}, gles::AngleNativePlatform::wayland, native}, {},
+                gles::EglDisplayMode::window);
+            auto surface =
+                gles::EglSurfaceResources::Create(display, 8, 4, 0x305c, false, gles::EglColorFormat::rgba8888);
+            auto frame = gles::AngleFrame::CreateContext(display, 2, 0, gles::EglColorFormat::rgba8888);
+            frame.BindSurfaces(surface, surface);
+            auto presenter = gles::WindowPresenter::Create(display, window);
+            frame.ClearColor(.125F, .5F, .875F, 1);
+            frame.Clear(0x4000);
+            auto pixels = frame.ReadRgba8();
+            if (!presenter->Present(surface, {})) throw std::runtime_error("Wayland swap failed");
+            swapped.set_value();
+            const auto deadline = std::chrono::steady_clock::now() + 4s;
+            while (window->Current(target) && std::chrono::steady_clock::now() < deadline)
+                std::this_thread::sleep_for(1ms);
+            hal::ServiceThreadWindowMaintenance();
+            if (!window->Detached() || presenter->Present(surface, {}))
+                throw std::runtime_error("hidden Wayland target still attached");
+            if (frame.ReadRgba8() != pixels) throw std::runtime_error("Wayland swap altered source");
+            presenter->Retire();
+            window->ReturnToCpu();
+            return pixels;
+        });
+        const auto deadline = std::chrono::steady_clock::now() + 8s;
+        while (ready.wait_for(1ms) != std::future_status::ready &&
+               producer.wait_for(0ms) != std::future_status::ready && std::chrono::steady_clock::now() < deadline)
+            host->PumpEvents();
+        if (producer.wait_for(0ms) == std::future_status::ready) producer.get();
+        REQUIRE(ready.wait_for(0ms) == std::future_status::ready);
+        REQUIRE(host->Hide());
+        host->ServicePresentationWindow();
+        REQUIRE(producer.wait_for(5s) == std::future_status::ready);
+        auto pixels = producer.get();
+        CHECK_FALSE(window->Current(target));
+        host->Show();
+        host->ServicePresentationWindow();
+        REQUIRE(host->CpuPresentationReady());
+        host->PresentRgba8(pixels, 8, 4);
+        host->ResizeForOrientation(host->State().width > host->State().height ? hal::WindowOrientation::portrait
+                                                                              : hal::WindowOrientation::landscape);
+    }
+    CHECK(host->State().present_count == 3);
+}
+#endif

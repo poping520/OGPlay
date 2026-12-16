@@ -66,6 +66,10 @@ ogplay_stage_ffmpeg_runtime(ogplay_core)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ogplay_stage_angle_runtime(ogplay-cli)
     ogplay_stage_ffmpeg_runtime(ogplay-cli)
+    if(TARGET ogplay)
+        ogplay_stage_angle_runtime(ogplay)
+        ogplay_stage_ffmpeg_runtime(ogplay)
+    endif()
 endif()
 
 # Data directories are replaced wholesale so files removed from the source tree
@@ -181,6 +185,11 @@ if(OGPLAY_ENABLE_ANGLE)
     else()
         install(DIRECTORY "${_angle_sdk}/lib/" DESTINATION ${CMAKE_INSTALL_LIBDIR}
             COMPONENT Runtime FILES_MATCHING PATTERN "*.so*")
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND _angle_has_swiftshader)
+            install(FILES "${_angle_sdk}/bin/libvk_swiftshader.so"
+                          "${_angle_sdk}/bin/vk_swiftshader_icd.json"
+                DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT Runtime)
+        endif()
     endif()
 endif()
 if(WIN32)

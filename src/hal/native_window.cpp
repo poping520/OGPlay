@@ -50,7 +50,7 @@ std::uint64_t NativeWindow::SurfaceGeneration() const {
 }
 
 void NativeWindow::Publish(void* handle, std::uint64_t surface_generation, bool prepare_on_owner, bool flip_texture_y,
-                           std::uint32_t pixel_width, std::uint32_t pixel_height) {
+                           std::uint32_t pixel_width, std::uint32_t pixel_height, void* display) {
     std::scoped_lock lock(mutex_);
     if (!requested_ || returning_ || !handle || !available_ ||
         (allowed_generation_ && surface_generation != allowed_generation_))
@@ -58,7 +58,7 @@ void NativeWindow::Publish(void* handle, std::uint64_t surface_generation, bool 
     if (target_.handle == handle && surface_generation_ == surface_generation) return;
     if (attachments_) return;
     surface_generation_ = surface_generation;
-    target_ = {handle, target_.generation + 1, prepare_on_owner, flip_texture_y, pixel_width, pixel_height};
+    target_ = {handle, target_.generation + 1, prepare_on_owner, flip_texture_y, pixel_width, pixel_height, display};
 }
 
 NativeWindow::Target NativeWindow::Attach() {

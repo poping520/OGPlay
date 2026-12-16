@@ -79,7 +79,7 @@ struct WindowPresenter::Impl {
                              static_cast<EGLint>(target.pixel_height),
                              EGL_NONE};
         output = eglCreateWindowSurface(Display(), config, reinterpret_cast<EGLNativeWindowType>(target.handle),
-                                        target.pixel_width && target.pixel_height ? fixed : nullptr);
+                                        !target.display && target.pixel_width && target.pixel_height ? fixed : nullptr);
         CheckEgl(output != EGL_NO_SURFACE);
         if (context == EGL_NO_CONTEXT) {
             constexpr EGLint attributes[]{EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
@@ -116,6 +116,8 @@ struct WindowPresenter::Impl {
             "precision highp float;uniform sampler2D image;uniform sampler2D hud;varying vec2 uv;"
             "uniform vec2 sourceSize;uniform vec4 hudArea;uniform bool hasHud;uniform bool flipped;uniform bool rgb565;"
             "void main(){vec4 c=texture2D(image,uv);"
+            // Skip HUD coordinates and bounds checks for the usual plain source blit.
+            "if(!hasHud&&!rgb565){gl_FragColor=c;return;}"
             // D3D11's B5G6R5 sampling can expand bits differently from ANGLE's
             // normalized ReadPixels conversion. Match the CPU path's 8-bit rounding.
             "if(rgb565)c.rgb=floor(floor(c.rgb*vec3(31.,63.,31.)+.5)*vec3(255./31.,255./63.,255./31.)+.5)/255.;"
@@ -260,6 +262,10 @@ bool WindowPresenter::Present(const std::shared_ptr<EglSurfaceResources>& source
         if (p.preparing) return false;
         p.target = p.window->Attach();
         if (!p.target.handle) return false;
+        if (p.target.display != p.display->Info().backend.native_display) {
+            Retire();
+            throw std::runtime_error("native window display changed");
+        }
         if (p.target.prepare_on_owner) {
             p.preparing = true;
             const auto generation = p.target.generation;
@@ -316,7 +322,9 @@ bool WindowPresenter::Present(const std::shared_ptr<EglSurfaceResources>& source
             return false;
         }
         p.Initialize();
-        if (p.target.pixel_width && p.format_source.lock() != source) {
+        // Only D3D11 needs B5G6R5 normalization. On Vulkan a missing RGB565
+        // config can alias the RGBA config and would quantize normal frames.
+        if (p.display->Info().backend.renderer == AngleRenderer::d3d11 && p.format_source.lock() != source) {
             EGLint actual{}, packed{};
             p.CheckEgl(
                 eglQuerySurface(p.Display(), reinterpret_cast<EGLSurface>(source->Surface()), EGL_CONFIG_ID, &actual));

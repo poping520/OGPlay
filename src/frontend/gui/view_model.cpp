@@ -90,6 +90,9 @@ LibraryDetail BuildLibraryDetail(const LibraryEntry& entry, const LibraryTile& t
         .package = tile.key,
         .status = tile.status,
         .icon_png = tile.icon_png,
+        .damage_reason = {},
+        .profile = {},
+        .external = {},
         .can_launch = tile.can_launch,
         .can_delete = !tile.running,
     };

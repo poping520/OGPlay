@@ -343,7 +343,9 @@ if(WIN32)
     target_sources(ogplay_desktop_integration_tests PRIVATE ${_ogplay_icon_resource})
 endif()
 target_link_libraries(ogplay_desktop_integration_tests PRIVATE OGPlay::Frontend ogplay_desktop_app ogplay_desktop_webview)
-if(APPLE AND OGPLAY_BUILD_GUI)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND OGPLAY_BUILD_GUI)
+    target_link_libraries(ogplay_desktop_integration_tests PRIVATE PkgConfig::GTK3)
+elseif(APPLE AND OGPLAY_BUILD_GUI)
     target_sources(ogplay_desktop_integration_tests PRIVATE tests/frontend/gui_window_test_support.mm)
     target_compile_options(ogplay_desktop_integration_tests PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
     target_link_libraries(ogplay_desktop_integration_tests PRIVATE "-framework Cocoa")
@@ -385,6 +387,11 @@ target_include_directories(ogplay_tests PRIVATE
 target_include_directories(ogplay_tests SYSTEM PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/ext-boost)
 target_link_libraries(ogplay_tests PRIVATE SDL3::SDL3)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(X11 REQUIRED)
+    target_sources(ogplay_tests PRIVATE tests/hal/x11_presentation_tests.cpp)
+    target_link_libraries(ogplay_tests PRIVATE X11::X11)
+endif()
 target_compile_definitions(ogplay_tests PRIVATE
     OGPLAY_TEST_HAS_GUI=$<BOOL:${OGPLAY_BUILD_GUI}>
     OGPLAY_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"

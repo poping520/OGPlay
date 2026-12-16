@@ -230,6 +230,7 @@ public:
     virtual void PumpEvents() = 0;
     [[nodiscard]] virtual std::vector<InputEvent> PollEvents() = 0;
 
+    virtual void* PresentationDisplay() const { return nullptr; }
     virtual NativeWindowPlatform PresentationPlatform() const { return NativeWindowPlatform::none; }
 
     virtual std::shared_ptr<NativeWindow> PresentationWindow() const { return {}; }

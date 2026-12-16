@@ -454,7 +454,8 @@ TEST_CASE("GUI about RPC lists the shipped open-source projects and reads each l
     CHECK(parents.at("oaknut") == "dynarmic");
     CHECK(parents.at("zycore") == "zydis");
     CHECK(parents.at("draco") == "three");
-    CHECK(parents.at("zlib") == "aosp");
+    CHECK(std::find(ids.begin(), ids.end(), "zlib-host") != ids.end());
+    CHECK_FALSE(parents.contains("zlib-host"));
     for (const auto* id : {"dynarmic", "boost", "three", "aosp"})
         CHECK_FALSE(parents.contains(id));
     // SN Pro ships everywhere: the in-game FPS counter draws its digits.

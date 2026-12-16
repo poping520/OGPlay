@@ -152,6 +152,7 @@ LibraryImport BuildLibraryImport(const ApkImportAnalysis& analysis, std::optiona
             analysis.profile.has_value() ? std::optional<std::string>(analysis.profile->profile_id) : std::nullopt,
         .data_dir = {},
         .localized_names = analysis.localized_names,
+        .unknown_values = {},
     };
     return {analysis.source_apk,     std::move(metadata), analysis.icon_png,
             std::move(external_dir), external_mode,       std::move(external_guest_dir)};

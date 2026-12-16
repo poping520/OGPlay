@@ -13,7 +13,12 @@ API 19 ROM 的 `WebViewFactory` 通过固定类名加载 OGPlay 的 Java provide
 目标是对齐 Android 4.4 系统 WebView（Chromium 30 内核）的 `android.webkit` 行为，作为通用能力，
 不按单个游戏裁剪。页面由宿主系统 WebView 引擎执行（`HostWebEngine`）：macOS WKWebView、
 Windows WebView2、Android 宿主 WebView。Linux 以及宿主无可用引擎时使用 `NoWebEngine`，并在日志中
-注明所选引擎。目前 macOS、Windows 与 Android 已接入 `HostWebEngine`；Android 的 private/临时沙盒按下文边界回退，Linux 仍使用 `NoWebEngine`。
+注明所选引擎。Android 的 private/临时沙盒按下文边界回退。
+
+Linux 的 WebKitGTK 2.52.6 离屏原型未通过认证代理准入。页面首先发起 WS/WSS 时，代理返回 407 后
+未收到 WebView 的认证回调。即使先完成 HTTP 认证，WS 的 `ws://` 请求目标也不符合代理仅接受
+`http://` 的 absolute-form 契约。WSS 首次访问新主机时未触发 `resource-load-started`，无法经该回调
+在握手前为该主机放行内存代理叶证书。Linux 保留 `NoWebEngine`，不开放直连或全局忽略 TLS 错误。
 
 ## 宿主引擎不变量
 

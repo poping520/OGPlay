@@ -211,7 +211,7 @@ note = "启动器、宿主状态/错误、原生菜单/托盘/选择器、游戏
 [frontend.gui_shell]
 status = "complete"
 test = "frontend.app_entrypoints; frontend.gui_dashboard_window; frontend.gui_smoke; frontend.gui_library_smoke; frontend.gui_webui_manifest; tests/frontend/gui_rpc_tests.cpp; webui/apps/gui/shared/rpc.test.ts; webui/apps/gui/library/library.test.ts; webui/apps/gui/import/import.test.ts; webui/apps/gui/settings/settings.test.ts; webui/apps/gui/settings/game-settings.test.ts"
-note = "ogplay 桌面主入口与 ogplay-cli 共用 ogplay_core；Windows 使用 WebView2 + Preact 外壳，closed schema JSON-RPC、导航限制与 CSP；启动器按登录会话单例，重复打开恢复已有窗口，游戏子进程独立。支持库视图、单体 APK 导入（分包拒绝）、全局与每实例设置、运行实例 Dashboard 窗口及移除（保留存档）。macOS 使用 WKWebView 与 ad-hoc 签名的 OGPlay.app。部分设置仅保存不生效，沙盒管理未接入；Linux 暂缓。"
+note = "ogplay 桌面主入口与 ogplay-cli 共用 ogplay_core；Windows 使用 WebView2 + Preact 外壳，closed schema JSON-RPC、导航限制与 CSP；启动器按登录会话单例，重复打开恢复已有窗口，游戏子进程独立。支持库视图、单体 APK 导入（分包拒绝）、全局与每实例设置、运行实例 Dashboard 窗口及移除（保留存档）。macOS 使用 WKWebView 与 ad-hoc 签名的 OGPlay.app。Linux x64 使用 GTK3/WebKitGTK 4.1，关闭主窗退出启动器。部分设置仅保存不生效，沙盒管理未接入。"
 
 [frontend.device_presets]
 status = "partial"
@@ -431,7 +431,7 @@ note = "M1 参考后端覆盖裸样本与基础诊断指令族；完整 ISA 不�
 [cpu.dynarmic]
 status = "complete"
 test = "tests/cpu/dynarmic_tests.cpp"
-note = "主执行后端，遵守 MemoryBus、tick、停止与 fault 契约，支持 TPIDRURO、受保护页表、跨页/callback fault、cacheflush 失效与映射订阅。ARM64 宿主：读写页表分离、内联 exclusive 与真实 CAS、writer epoch reservation、Run 内跨块保留 FPSR（ADR-0097/0098/0101）。不支持普通直接写入恢复原值的 ABA 跟踪。"
+note = "主执行后端，遵守 MemoryBus、tick、停止与 fault 契约，支持 TPIDRURO、受保护页表、跨页/callback fault、cacheflush 失效与映射订阅。ARM64、Windows x64 和 Linux x64 读写页表分离。ARM64 宿主：内联 exclusive 与真实 CAS、writer epoch reservation、Run 内跨块保留 FPSR（ADR-0097/0098/0101）。不支持普通直接写入恢复原值的 ABA 跟踪。"
 
 [cpu.arm_user_coprocessor]
 status = "partial"
@@ -691,8 +691,8 @@ note = "在真实 ANGLE pbuffer 上提供 state/query/draw/readback、资源、s
 
 [gles.direct_presentation]
 status = "partial"
-test = "tests/gles/angle_backend_tests.cpp#GPU present; tests/dexvm/rom_window_system_tests.cpp#GPU present; tests/runtime/boundary/integration/android_frame_presentation_tests.cpp#GPU present; tests/hal/window_input_tests.cpp#GPU present; tests/dexvm/vm_monitor_tests.cpp#GPU present; tests/gles/angle_frame_tests.cpp#GPU present; tests/frontend/key_hints_tests.cpp#GPU present; tests/agent/mcp_protocol_tests.cpp#GPU present"
-note = "Android Vulkan/macOS Metal/Windows D3D11 的可见实时窗口支持单一全屏不透明 EGL 图层、RGBA/RGB888/RGB565、GPU 浮层与按需源帧捕获。Windows RTX 2060 已验固定尺寸子 HWND 交接及双向切换；Vulkan 回退保持 headless CPU。D3D11 实测有 PBO/map、无 EGL_KHR_fence_sync，CPU 回退及捕获仍同步。Windows 窗口交互待用户手测；Linux、多图层及独立呈现线程未接入。"
+test = "tests/gles/angle_backend_tests.cpp#GPU present; tests/dexvm/rom_window_system_tests.cpp#GPU present; tests/runtime/boundary/integration/android_frame_presentation_tests.cpp#GPU present; tests/hal/window_input_tests.cpp#GPU present; tests/hal/x11_presentation_tests.cpp#GPU present; tests/dexvm/vm_monitor_tests.cpp#GPU present; tests/gles/angle_frame_tests.cpp#GPU present; tests/frontend/key_hints_tests.cpp#GPU present; tests/agent/mcp_protocol_tests.cpp#GPU present"
+note = "Android Vulkan、macOS Metal、Windows D3D11 的可见实时窗口支持单一全屏不透明 EGL 图层、RGBA/RGB888/RGB565、浮层与按需捕获。Windows RTX 2060 已验子 HWND 交接，交互待手测；Vulkan 回退 headless，D3D11 缺 EGL fence，读回同步。Linux X11 和 Wayland 的 RGBA8888 与 SDL 交接已验 llvmpipe 和 SwiftShader。Wayland 支持跨线程提交和高像素密度。物理 GPU 未验，多图层及独立呈现线程未接入。"
 
 [gles.angle_scalar_state]
 status = "complete"

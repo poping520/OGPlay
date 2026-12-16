@@ -2,11 +2,11 @@
 
 ## 职责
 
-系统 WebView 启动器（Windows WebView2、macOS WKWebView、Android WebView）的 RPC 模型、导入向导与桌面子进程管理。
+系统 WebView 启动器（Windows WebView2、macOS WKWebView、Linux WebKitGTK、Android WebView）的 RPC 模型、导入向导与桌面子进程管理。
 平台无关部分（RPC、启动计划、共享装配 `LauncherServices`、`GuiPlatform`）编入 `ogplay_launcher_rpc`，桌面外壳与进程管理编入
 ogplay_desktop_app，Android 外壳见 `frontend/android`。
 游戏库领域经 ogplay::app 外观共享，GUI 装配当前 EXE 的
-`--run-game` 子进程，不拥有 guest/runtime。GUI v2 第一阶段已替换 ImGui；macOS 使用 WKWebView，Linux 暂缓。
+`--run-game` 子进程，不拥有 guest/runtime。Linux 使用 GTK3 和 WebKitGTK 4.1。
 
 ## 公共 API
 
@@ -126,7 +126,7 @@ ogplay_desktop_app，Android 外壳见 `frontend/android`。
   否则为 null。
   外部数据只检查用户已选择的目录是否有效，不从 Profile 推断 required；默认 Profile
   来自 bundled payload。
-- 启动器主窗口只加载 bundled `webui/gui/index.html`；WebView2 仅允许该入口导航，禁止新窗口。
+- 启动器主窗口只加载 bundled `webui/gui/index.html`；桌面宿主仅允许该入口导航，禁止新窗口。
   静态 CSP 禁止网络、框架、对象、表单和 base 重定向；只绑定 `rpc(string)`，不启用 HTTP 服务。
   Dashboard 独立窗口只允许宿主选择的 loopback `/dash/`，无启动器 RPC，禁止弹窗。按键设置窗口
   同样只允许 `/controls/`，令牌由文档创建脚本写入 sessionStorage，不进 URL。
@@ -144,6 +144,7 @@ ogplay_desktop_app，Android 外壳见 `frontend/android`。
 - `library.apk_info` 只在请求时（安装信息弹窗）读库内 APK 清单，返回 `{min_sdk, target_sdk, abis}`（与导入摘要同形），库元数据不记录这些字段。
 - GUI 日志覆盖写入 `<library-root>/logs/gui.log`，桌面入口同时保留 stderr sink。
   `frontend.user_data` 记录有效根与便携模式状态，便携启动时若标准根存在则附记其路径。
+- Linux WebKitGTK 共享库根下的 `WebKitGTK/` 数据与缓存，便携模式随库根切换。
 - Windows WebView2 数据根直接使用 `<library-root>`，浏览器在其下管理 `EBWebView/`。标准默认位置为
   `%APPDATA%\OGPlay\EBWebView`，便携模式为 `<EXE目录>\userdata\EBWebView`。
   主窗口及辅助窗口共用，不再使用按 EXE 名命名的 AppData 目录。旧浏览器数据不自动迁移或删除。

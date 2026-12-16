@@ -672,6 +672,14 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
         case hal::NativeWindowPlatform::hwnd:
             app_request.backend.native_platform = gles::AngleNativePlatform::win32;
             break;
+        case hal::NativeWindowPlatform::x11:
+            app_request.backend.native_platform = gles::AngleNativePlatform::x11;
+            app_request.backend.native_display = window->PresentationDisplay();
+            break;
+        case hal::NativeWindowPlatform::wayland:
+            app_request.backend.native_platform = gles::AngleNativePlatform::wayland;
+            app_request.backend.native_display = window->PresentationDisplay();
+            break;
         case hal::NativeWindowPlatform::none: break;
         }
         app_request.filesystem = &filesystem;
@@ -1579,7 +1587,7 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                 }
                 return text;
             };
-            logger.Write(base::LogLevel::info, "frontend.present_timing", "host DXGI present timing", {},
+            logger.Write(base::LogLevel::info, "frontend.present_timing", "host window present timing", {},
                          {{"count", static_cast<std::uint64_t>(durations.size())},
                           {"p50_ns", durations[durations.size() / 2]},
                           {"p95_ns", durations[(durations.size() - 1) * 95 / 100]},

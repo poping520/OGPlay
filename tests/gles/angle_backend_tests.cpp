@@ -129,6 +129,20 @@ TEST_CASE("GPU selection rejects DXGI identities for incompatible backends") {
     CHECK_THROWS_AS(ogplay::hal::GpuPreferenceName(static_cast<ogplay::hal::GpuPreference>(99)), std::invalid_argument);
 }
 
+TEST_CASE("GPU present Linux Vulkan requires the session display and honors headless requests") {
+    using namespace ogplay::gles;
+    int display{};
+    for (auto platform : {AngleNativePlatform::x11, AngleNativePlatform::wayland}) {
+        for (auto device : {AngleDevice::hardware, AngleDevice::swiftshader}) {
+            AngleBackend backend{AngleRenderer::vulkan, device, {}, platform};
+            CHECK(ResolveEglDisplayMode(backend, EglDisplayMode::window) == EglDisplayMode::headless);
+            backend.native_display = &display;
+            CHECK(ResolveEglDisplayMode(backend, EglDisplayMode::window) == EglDisplayMode::window);
+            CHECK(ResolveEglDisplayMode(backend, EglDisplayMode::headless) == EglDisplayMode::headless);
+        }
+    }
+}
+
 TEST_CASE("GPU present native platform injection keeps Windows Vulkan fallback headless") {
     using namespace ogplay::gles;
     CHECK(ResolveEglDisplayMode({AngleRenderer::vulkan, AngleDevice::hardware, {}, AngleNativePlatform::win32},

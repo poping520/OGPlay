@@ -6,6 +6,10 @@
 ## 执行与平台
 
 - **解释器覆盖**（状态：active；目标阶段：持续）：`cpu.interpreter` 是确定性参考/诊断后端，未覆盖完整 A32/Thumb-2、VFP/NEON、原子访问和异常模型；主执行后端为 Dynarmic，缺失指令必须明确失败。
+- **Linux x64 Dynarmic 跨页回调的浮点状态**：`tests/cpu/dynarmic_tests.cpp` 的
+  `Dynarmic page memory preserves floating exceptions through fast and clobbering fallback paths`
+  在跨页读、写回调主动设置宿主 FE_INVALID 时，VMRS 和 FPSCR 均读到 3（预期 2），页内路径通过。
+  `56929b3d` 回调基线与 Linux 独立读表版本均复现，证据见 `.local/linux-l2/{baseline-fp,tests-with-fp}.log`。
 
 <a id="rom-replacements"></a>
 
@@ -86,7 +90,7 @@
   Tales 的尺寸裁剪/偶发黑屏、Bad Piggies JNI 字符串归属、Sacred Odyssey 黑色 3D 区域等尚未完成正式 title gate。
 - **回归与平台**：现有测试并非全绿；受影响主题的已有失败、dalvik 输出差异和场景失败未全部闭合，不能把历史局部通过当当前全量结果。
   复核入口：CURRENT 未闭合问题与一致性工具；多数近期真实游戏验证仅 macOS，Windows/Linux、Android 退出/后台/方向仍有缺口。
-- **前端交互**：Linux GUI 未接入；macOS 部分设置/挂载提示/运行分类和 Windows 新 GUI 仍缺 App 内实际点击复核。
+- **前端交互**：Linux 启动器已完成 Wayland 与 Xvfb 自动化联调，独立 X11 登录会话未验；macOS 部分设置/挂载提示/运行分类和 Windows 新 GUI 仍缺 App 内实际点击复核。
   复核入口：导入→设置→启动→Dashboard→移除及 input look/相对鼠标；跨窗口拖放与原生文件选择验收尚不完整。
 - **游戏标记**：内置颜色/自定义标记及按标记筛选尚未实现，当前仅有自动运行分类。
   复核入口：GUI 游戏库与 CLI `library list`；不把暂缓方案的数据格式当现行契约。
@@ -100,6 +104,6 @@
 - **宿主 ICU51 验证边界**：已准入族全部迁宿主；macOS threaded 定向受检，Android Release 仅构建与 API35 CLI 启动。当前无 Windows x64/MSVC、Linux x64 环境，这两项构建/启动仍未验证，不阻塞已授权的存量迁移收尾。ICU 上游全量测试、完整游戏交互与长时未验；NativePluralRules、NativeCollation、DateIntervalFormat、NativeIDN、AlphabeticIndex、Transliterator 未准入，BigDecimal 精确解析及具名时区显示名保持已有拒绝边界。复核入口与支持契约见 [宿主 ICU](../../src/runtime/dexvm/intrinsics/icu/MODULE.md)，证据 `.local/icu-host-b/`。
 
 - **宿主 OpenSSL 依赖**：受支持宿主必须提供对应的静态 SDK，缺失在配置期失败；Linux x64 SDK 已提供并通过 CLI 与定向 TLS 验证，其他宿主本次未回归。
-- **Linux 第一阶段**：Ubuntu 24.04 / Clang 18 / 系统 libstdc++ 的 CLI、核心测试已构建，Wayland 游戏呈现与 X11 建窗已实跑；依赖见 [BUILD-LINUX](../playbook/BUILD-LINUX.md)，无显示时使用 xvfb。系统 ICD 本机实际设备为 llvmpipe，物理 GPU 未验；GUI、guest WebView Linux 引擎、发布打包仍未接入。Zenonia 本轮 0 帧、主 MessageQueue 等待空闲超时，未确认 nb.gamevil.com 的握手完成；macOS NxGLThread 空引用属于已知游戏基线，均不在本次修复范围。
+- **Linux 第一阶段**：Ubuntu 24.04 / Clang 18 / 系统 libstdc++ 的 CLI、核心测试已构建，Wayland 游戏呈现与 X11 建窗已实跑；依赖见 [BUILD-LINUX](../playbook/BUILD-LINUX.md)，无显示时使用 xvfb。系统 ICD 本机实际设备为 llvmpipe，物理 GPU 未验；guest WebView Linux 引擎、发布打包仍未接入。Zenonia 本轮 0 帧、主 MessageQueue 等待空闲超时，未确认 nb.gamevil.com 的握手完成；macOS NxGLThread 空引用属于已知游戏基线，均不在本次修复范围。
 - **hosted CI**（状态：active；目标阶段：持续）：hosted CI（`.github/workflows/ci.yml`）已在 GitHub Actions 运行；最近 3 次 main 推送（2026-10-11、10-12）均在约 1–2 分钟内失败，原因未诊断。本地与测试机结果不替代 hosted CI 状态。
 - **doctest 配置警告**（状态：upstream；目标阶段：持续）：doctest 2.4.11 在 CMake 4.x 配置期产生上游旧 policy deprecation warning，不影响 warnings-as-errors 编译与测试。

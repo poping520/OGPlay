@@ -3,7 +3,8 @@
 ## 职责
 
 实现 Linux 宿主专属 HAL 适配，仅处理 OS 资源与跨平台 HAL 类型之间的转换。
-Android 复用本目录除 `host_paths.cpp`、`host_resolver.cpp` 外的全部实现，修改时须同时兼容 Bionic（minSdk 29）。
+Android 复用本目录的公共 POSIX 实现，修改时须同时兼容 Bionic（minSdk 29）。
+`host_paths.cpp`、`host_resolver.cpp` 和桌面启动器的入口及 WebView 文件仅供 Linux 使用。
 
 ## 依赖与边界
 
@@ -26,6 +27,18 @@ Android 复用本目录除 `host_paths.cpp`、`host_resolver.cpp` 外的全部�
 - `host_trust.cpp`：Linux 与 Android 的 `VerifyServerChainWithHostRoots`，OpenSSL 按下条载入的系统信任根校验。
 - Linux 系统信任优先读取 SSL_CERT_FILE 与 SSL_CERT_DIR（冒号分隔目录），再依次尝试 Debian、RHEL、通用 cert.pem、Fedora ca-trust、openSUSE 的证书包；成功加载总包后不再扫描两个系统 CA 目录。Android cacerts 与系统路径顺序不变。首次加载以 hal.tls.roots 记录根数量与来源。
 - 构建目录的共享库部署由 cmake/RuntimePackaging.cmake 负责，见 [Linux 构建](../../../docs/playbook/BUILD-LINUX.md)，不属于 HAL OS 接口。
+
+## 桌面启动器
+
+- `desktop_entry.cpp` 用 GtkApplication 在会话总线上按登录会话注册。再次启动恢复原窗口，
+  `--run-game`、帮助、版本和冒烟不参与单例。主窗口关闭即结束启动器，不驻留托盘。
+- 启动器在加载桌面模块前先加载系统 `libEGL.so.1`，供 WebKitGTK 的 GStreamer 使用。
+  游戏子进程不预加载系统 EGL，由 `libogplay.so` 依赖的 ANGLE 提供 EGL。
+- `webview_backend.cpp` 编译固定版本的 webview，构建目录副本从宿主 GtkWindow 取得 WebKitWebContext。
+  主窗口和辅助窗口共用库根下的 `WebKitGTK/{data,cache}`，不改进程的 XDG 环境。
+- `webview_host.cpp` 在 GTK 主线程处理导航、RPC、100 ms 轮询、异步原生选择器及截图。
+  主窗口只接受指定本地入口。辅助窗口只接受指定回环地址，按用途和实例复用，不绑定启动器 RPC。
+  退出时先停止接收 RPC，再派发已排队的回复，先销毁 WebView 再释放其借用的窗口。
 
 ## 测试
 

@@ -671,14 +671,14 @@ target_include_directories(dynarmic BEFORE PUBLIC "$<BUILD_INTERFACE:${_rp_outpu
 target_compile_definitions(dynarmic PUBLIC OGPLAY_DYNARMIC_READ_PAGES_ABI=13)
 endif()
 
-# ---- x64 precise data faults and Windows A32 data reads ----
+# ---- x64 precise data faults and Windows/Linux A32 data reads ----
 set(_dyn_x64_interface "${PROJECT_SOURCE_DIR}/third_party/dynarmic/src/dynarmic/backend/x64/a32_interface.cpp")
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64)$")
 set(_precise_output "${CMAKE_BINARY_DIR}/generated/dynarmic-precise-faults")
 set(_precise_entries
     "dynarmic/interface/A32/config.h|${_precise_config_hash}"
     "dynarmic/backend/x64/a32_interface.cpp|6e636794b5a8e64e9ee86c573edcee2c787bf5840efae14db4eef325cf84a912")
-if(WIN32)
+if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     list(APPEND _precise_entries
         "dynarmic/backend/x64/emit_x64_memory.h|7d7818e60bdca3ae24feeec12d16ae14df871221d4457dfccb2af4ecf83a7f70"
         "dynarmic/backend/x64/emit_x64_memory.cpp.inc|3e08801ea80fc0581d14c2adba4f0e34d96767d197af0c3358073f4d4d602d76")
@@ -697,7 +697,7 @@ foreach(_precise_entry IN LISTS _precise_entries)
     endif()
     if(_precise_relative MATCHES "config\\.h$")
         _precise_adapt_config()
-        if(WIN32)
+        if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
             string(REPLACE "    /// Determines if the pointer in the page_table shall be offseted locally or globally."
                 "    decltype(page_table) read_page_table = nullptr;\n    /// Determines if the pointer in the page_table shall be offseted locally or globally."
                 _source "${_source}")
@@ -759,7 +759,7 @@ endif()
 list(APPEND _precise_sources "${_dyn_x64_interface}")
 set_property(TARGET dynarmic PROPERTY SOURCES "${_precise_sources}")
 target_include_directories(dynarmic BEFORE PUBLIC "$<BUILD_INTERFACE:${_precise_output}>")
-target_compile_definitions(dynarmic PUBLIC OGPLAY_DYNARMIC_PRECISE_FAULTS_ABI=3)
+target_compile_definitions(dynarmic PUBLIC OGPLAY_DYNARMIC_PRECISE_FAULTS_ABI=4)
 endif()
 
 # ---- Windows x64 cache statistics ----

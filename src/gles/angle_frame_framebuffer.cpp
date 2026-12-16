@@ -89,7 +89,9 @@ bool AngleFrame::ConvertPresentationSource() {
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, presentation_framebuffer_);
         glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, storage);
         complete = glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
-        // The attachment keeps the storage; the name must never meet guest renderbuffer names.
+        // Deleting a renderbuffer detaches it from a bound framebuffer.
+        // Unbind first so the private attachment survives deletion of its name.
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(draw));
         glDeleteRenderbuffers(1, &storage);
         glBindRenderbuffer(GL_RENDERBUFFER, static_cast<GLuint>(renderbuffer));
         presentation_width_ = width_;

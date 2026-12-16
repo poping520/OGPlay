@@ -272,11 +272,14 @@ display 创建时通过 `EGL_ANGLE_platform_angle_d3d_luid` 传入，其他后�
 ## 宿主窗口呈现
 
 `EglDisplayMode` 由窗口上层显式注入，缺省 headless。受支持的实时可见原生窗口使用
-`window` 配合 `AngleBackend::native_platform`：Vulkan 仅在 android 原生平台选择
-`EGL_PLATFORM_ANDROID_KHR`；D3D11 仅在 win32 原生平台窗口化；Metal 保留原 display 属性。
+`window` 配合 `AngleBackend::native_platform`：Vulkan 在 Android 选择
+`EGL_PLATFORM_ANDROID_KHR`，X11 和 Wayland 分别选择 `EGL_PLATFORM_X11_KHR` 与
+`EGL_PLATFORM_WAYLAND_KHR`，传入 SDL 窗口的原生 display。
+系统 Vulkan 与显式 SwiftShader 使用相同窗口契约。Linux 未提供原生 display 时保持 headless。
+D3D11 仅在 win32 原生平台窗口化；Metal 保留原 display 属性。
 窗口 config 同时要求 WINDOW/PBUFFER_BIT。Windows Vulkan 回退自动解析为 headless，
 `WindowCapable` 与 `EglContextInfo::display_mode` 反映有效模式，不误用 Android 平台。隐藏、离屏与手动会话不改变 display。模式随 `EglContextInfo` 传递，异步读回 collector 必须继承生产者
-模式，否则跨 display 的共享 Context 会失败。
+模式和 `AngleBackend::native_display`，否则跨 display 的共享 Context 会失败。
 
 `WindowPresenter` 在调用 guest swap 的同一宿主线程使用不共享的宿主 Context；它的 program、
 shader、texture 和 buffer 与全部 guest share group 隔离，因此不用在 guest 名字空间生成对象，
@@ -285,7 +288,7 @@ shader、texture 和 buffer 与全部 guest share group 隔离，因此不用在
 
 窗口 display 上，原生 config 允许时，内部 pbuffer 存储可绑定为纹理；guest 的 surface 属性
 仍取 registry 原值。呈现前解析原有 MSAA，再把 pbuffer 直接绑定到宿主纹理，以最近邻 quad
-按 `FitDisplayRect` 绘制，无中间整帧 FBO/CPU 搬运。Android 已观察到 pbuffer 纹理的纵向
+按 `FitDisplayRect` 绘制，无中间整帧 FBO/CPU 搬运。Android、X11 和 Wayland 已观察到 pbuffer 纹理的纵向
 与原读回相反，采样显式翻转；Metal 的方向由 HAL 发布的目标事实指定。D3D11 的
 RGBA8888/RGB888/RGB565 原生 pbuffer 均直接绑纹理，实测不翻转；不引入整帧 CPU 搬运。RGB IOSurface
 在宿主内部绑定为纹理；packed RGB565 直接导入已有 EGLImage 为宿主纹理，生产者先 flush，

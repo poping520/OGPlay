@@ -1,8 +1,8 @@
 # Linux x64 构建
 
 构建基线为 Ubuntu 24.04、Clang 18 与系统 libstdc++ 13；目标 glibc ≥ 2.38。
-OGPlay 与 prebuilt 使用同一基线，不随包携带 libstdc++。本阶段提供 CLI 与核心运行时，
-桌面 GUI 与 guest WebView Linux 引擎尚未接入；WebView 继续使用离线引擎。
+OGPlay 与 prebuilt 使用同一基线，不随包携带 libstdc++。桌面启动器使用 GTK3 与 WebKitGTK 4.1。
+guest WebView 仍使用离线引擎。
 
 SDL3 从 third_party/SDL 源码构建。以下开发包覆盖 X11、Wayland/libdecor、PipeWire/ALSA、
 D-Bus 与 udev；不要求同时安装 PulseAudio 开发包：
@@ -11,17 +11,19 @@ D-Bus 与 udev；不要求同时安装 PulseAudio 开发包：
 sudo apt-get install -y clang-18 libstdc++-13-dev cmake ninja-build pkg-config \
   libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev \
   libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev wayland-protocols libdecor-0-dev \
-  libpipewire-0.3-dev libasound2-dev libdbus-1-dev libudev-dev
+  libpipewire-0.3-dev libasound2-dev libdbus-1-dev libudev-dev libgtk-3-dev libwebkit2gtk-4.1-dev
 ```
 
-先初始化仓库子模块（包括四个 prebuilt），再配置与定向构建：
+先初始化仓库子模块（包括五个 prebuilt 和 webview）。GUI 默认开启，须有 Linux 版 Web UI 制品。
+首次生成使用 Node 24 和 npm，配置时加 `-DOGPLAY_BUILD_WEBUI=ON`，后续使用现有制品可改回 OFF。
+只构建 CLI 且无需启动器时可指定 `-DOGPLAY_BUILD_GUI=OFF`。
 
 ```bash
 git submodule update --init --recursive
-CC=clang-18 CXX=clang++-18 cmake --preset dev
-cmake --build --preset dev --target ogplay_tests --parallel 2
-CC=clang-18 CXX=clang++-18 cmake --preset release
-cmake --build --preset release --target ogplay-cli --parallel 2
+CC=clang-18 CXX=clang++-18 cmake --preset release -DOGPLAY_BUILD_GUI=ON -DOGPLAY_BUILD_WEBUI=ON
+cmake --build --preset release --target ogplay ogplay-cli --parallel 2
+CC=clang-18 CXX=clang++-18 cmake --preset dev -DOGPLAY_BUILD_GUI=ON
+cmake --build --preset dev --target ogplay_tests ogplay_app_tests ogplay_desktop_integration_tests --parallel 2
 ```
 
 测试过滤与验证范围遵守 [AGENTS.md](../../AGENTS.md)。`ci` 使用相同工具链，

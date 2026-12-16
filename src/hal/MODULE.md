@@ -33,8 +33,8 @@
   无宿主线程池，不泄漏原生句柄。身份不承诺外部原地修改的内容快照。只读映射通过独立 owner 保活，供不可变归档借用。
   Linux/Android 上 `/proc/self/fd/<n>` 指本进程已持有的 fd（Android SAF 选取），复制该 fd 而不按路径重开。
 
-- `WebViewHost`：归 ogplay_desktop_webview，移出 ogplay_hal，仅桌面链接（Windows WebView2、macOS WKWebView）；仅宿主启动器使用的静态页面窗口、RPC 字符串回调、事件轮询与脚本投递；
-  不暴露 native handle，不创建 guest。macOS/Windows 均在 UI 线程派发 RPC；冒烟可记录响应并保存 PNG。
+- `WebViewHost`：归 ogplay_desktop_webview，移出 ogplay_hal，仅桌面链接（Windows WebView2、macOS WKWebView、Linux WebKitGTK）；仅宿主启动器使用的静态页面窗口、RPC 字符串回调、事件轮询与脚本投递；
+  不暴露 native handle，不创建 guest。各桌面宿主均在 UI 线程派发 RPC；冒烟可记录响应并保存 PNG。
 - 离屏网页内容接口（供 guest WebView）：与 `WebViewHost` 分开，归 ogplay_hal，core、CLI 与 `--run-game`
   均可使用；macOS 用 WKWebView，Windows 用 WebView2，Android 用宿主 WebView，Linux 报告不可用。
   不暴露 native handle，不含 Android/guest 语义；引擎调用只在宿主 UI 线程执行。具体 API 为 `WebContent`：`Load/LoadData/Script/Configure/Stop/Pointer/Focus` 提交异步命令，
@@ -59,7 +59,7 @@
   macOS 重建主菜单并保留快捷键、selector 与 windowsMenu 注册；Windows 在弹出托盘菜单时用当前文字。
   RPC 异常回退的 next_step_id（Web UI 消息 ID）同样由 WebViewHostOptions 提供。
 - `WebViewHost::OpenDashboard/CloseDashboard`：按实例复用独立 loopback 窗口，仅允许指定
-  端口 `/dash/` 导航，禁止弹窗且不绑定启动器 RPC；启动器结束（关闭按钮只隐藏主窗口；macOS 经退出菜单，Windows 经通知区域图标菜单）同时回收监控窗口。
+  端口 `/dash/` 导航，禁止弹窗且不绑定启动器 RPC；启动器结束时同时回收监控窗口。Linux 关闭主窗口即退出，macOS 和 Windows 关闭按钮只隐藏主窗口。
 - `WebViewHost::OpenKeyEditor/CloseKeyEditor`：同上规则的按键设置窗口，仅允许 `/controls/`；
   完整窗口标题由上层传入；十六进制令牌经 `webview_init` 写入页面 sessionStorage，不出现在地址中。
 - `OpenUrlInBrowser`：经 SDL 用默认浏览器打开 http(s) 地址，失败抛出。
@@ -113,7 +113,7 @@
   方向；桌面忽略该提示。`ResizeForOrientation` 在运行中接收明确的横/竖方向；桌面客户区形状不符时
   用户未手动改过尺寸时交换启动请求的未适配尺寸（启动时被工作区缩小的竖屏窗口转横屏后与横屏启动同大），
   改过后交换当前宽高、保留用户缩放比例；均复用 `FitWindowToDesktop` 的工作区/边框计算等比缩小，
-  以原客户区中心定位并夹紧到所在显示器工作区。方向形状相同（包括 180° 翻转）、正方形或 automatic
+  Wayland 由合成器放置顶层窗口，其他桌面以原客户区中心定位并夹紧到所在显示器工作区。方向形状相同（包括 180° 翻转）、正方形或 automatic
   不变；全屏/最大化不改尺寸，继续等比黑边呈现。桌面在返回前 `SDL_SyncWindow`，后续 State、
   present 和输入映射读取已完成调整的窗口尺寸；设置尺寸、位置和同步失败抛出。
   启动与旋转共用同一边框来源：macOS 的 SDL Cocoa 后端不报告边框，由 AppKit 按 NSWindow 计算标题栏/边框；
@@ -248,11 +248,17 @@ HAL 持有/释放原生对象，向上层只提供 opaque buffer。不是 guest 
 ## 原生窗口生产者交接
 
 `PresentationPlatform/PresentationWindow/ServicePresentationWindow` 显式提供宿主呈现事实。
-真实 Android、macOS Cocoa 与 Windows 的已显示 SDL 窗口分别发布 window/layer/hwnd 目标类型；
+真实 Android、macOS Cocoa、Windows、Linux X11 和 Wayland 的已显示 SDL 窗口分别发布 window/layer/hwnd/x11/wayland 目标类型。
 dummy/offscreen、隐藏窗口与其他平台不启用。SDL owner 响应 `NativeWindow::Request`，销毁帧纹理与 renderer 后，
 发布宿主句柄和 surface 代际；句柄不进入 guest。回到 CPU 的首帧准备好后，GL owner
 退役 attachment 并 `ReturnToCpu`，SDL owner 重建 renderer、确认 `Reclaimed` 后才上传。
 `CpuPresentationReady` 阻止在零尺寸、后台或尚未重建 renderer 时虚增呈现计数。
+
+Linux X11 从 SDL 借用 Display，释放 renderer 后再取 XID。Wayland 在创建 SDL 窗口时请求高像素密度与
+由 SDL 管理的 `wl_egl_window`，会话借用对应的 `wl_display`。SDL 负责调整缓冲区尺寸和缩放，
+交接使用实际像素宽高，输入仍用逻辑坐标。像素尺寸或句柄改变、隐藏和最小化均使旧目标失效。
+SDL owner 不等待 GL 线程，确认旧 attachment 已归还且窗口重新可见、像素尺寸有效才发布新代际。
+原生连接与窗口句柄的生命周期归 SDL，呈现方不得关闭连接或销毁窗口。
 
 Android Java 外壳在调用 SDL 的 surface changed/destroyed 回调前调用失效屏障：禁止发布
 和新 attachment，等待 GL owner 销毁旧 EGL window surface 并 Detach，然后才进入 SDL

@@ -11,6 +11,9 @@ void Write(FILE* stream, std::string_view text) {
     static_cast<void>(std::fflush(stream));
 }
 }
+#if defined(__linux__)
+extern "C" __attribute__((visibility("default"))) int OgplayMain(int argc, const char* const argv[]) noexcept;
+#endif
 int OgplayMain(int argc, const char* const argv[]) noexcept {
     try {
         if (argc >= 2 && std::string_view(argv[1]) == "--run-game") {

@@ -486,7 +486,8 @@ public:
         config.arch_version = Dynarmic::A32::ArchVersion::v7;
         config.always_little_endian = true;
         config.page_table = callbacks.DirectPageTable();
-#if defined(__aarch64__) || defined(_M_ARM64) || (defined(_WIN32) && defined(_M_X64))
+#if defined(__aarch64__) || defined(_M_ARM64) || (defined(_WIN32) && defined(_M_X64)) ||                               \
+    (defined(__linux__) && defined(__x86_64__) && !defined(__ANDROID__))
         config.read_page_table = callbacks.DirectReadPageTable();
 #endif
 #if defined(__aarch64__) || defined(_M_ARM64)

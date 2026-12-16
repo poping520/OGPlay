@@ -10,7 +10,7 @@
 
 namespace ogplay::hal {
 
-enum class NativeWindowPlatform { none, window, layer, hwnd };
+enum class NativeWindowPlatform { none, window, layer, hwnd, x11, wayland };
 
 // Host-only producer handoff. SDL owns publication; a GL thread owns each
 // attachment. Invalidate waits for attachments; UI owners use the nonblocking
@@ -23,6 +23,7 @@ public:
         bool prepare_on_owner{};
         bool flip_texture_y{true};
         std::uint32_t pixel_width{}, pixel_height{};
+        void* display{};
     };
 
     void Request();
@@ -31,7 +32,8 @@ public:
     void RethrowPreparationFailure() const;
     std::uint64_t SurfaceGeneration() const;
     void Publish(void* handle, std::uint64_t surface_generation, bool prepare_on_owner = false,
-                 bool flip_texture_y = true, std::uint32_t pixel_width = 0, std::uint32_t pixel_height = 0);
+                 bool flip_texture_y = true, std::uint32_t pixel_width = 0, std::uint32_t pixel_height = 0,
+                 void* display = nullptr);
     Target Attach();
     void Detach();
     bool Current(Target target) const;

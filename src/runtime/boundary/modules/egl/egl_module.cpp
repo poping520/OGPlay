@@ -359,9 +359,22 @@ bool EglModule::IsConfigLocked(const std::uint32_t handle) {
 }
 
 void EglModule::EnsureNativeDisplayLocked() {
-    if (!native_display_)
-        native_display_ = gles::EglDisplayResources::Create(
-            context_.graphics.backend, EglContextLogging(context_.graphics.logger, "guest-egl"), context_.display_mode);
+    if (native_display_) return;
+    const auto backend = context_.graphics.backend;
+    const auto trace = EglContextLogging(context_.graphics.logger, "guest-egl");
+    try {
+        native_display_ = gles::EglDisplayResources::Create(backend, trace, context_.display_mode);
+    } catch (const gles::EglLifecycleError& error) {
+        if ((backend.native_platform != gles::AngleNativePlatform::x11 &&
+             backend.native_platform != gles::AngleNativePlatform::wayland) ||
+            context_.display_mode != gles::EglDisplayMode::window)
+            throw;
+        if (context_.graphics.logger)
+            context_.graphics.logger->Write(base::LogLevel::warn, "runtime.present.display",
+                                            "Linux window EGL initialization failed, retrying headless", {},
+                                            {{"reason", error.what()}});
+        native_display_ = gles::EglDisplayResources::Create(backend, trace, gles::EglDisplayMode::headless);
+    }
 }
 
 std::uint32_t EglModule::ConfigAttributeLocked(const std::uint32_t handle, const std::uint32_t attribute) {

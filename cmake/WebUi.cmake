@@ -62,6 +62,30 @@ if(OGPLAY_BUILD_GUI)
         endif()
         add_library(ogplay_desktop_webview STATIC src/hal/windows/webview_host.cpp)
         target_link_libraries(ogplay_desktop_webview PRIVATE dwmapi)
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        find_package(PkgConfig REQUIRED)
+        find_library(OGPLAY_SYSTEM_EGL NAMES libEGL.so.1 REQUIRED)
+        pkg_check_modules(GTK3 REQUIRED IMPORTED_TARGET gtk+-3.0)
+        pkg_check_modules(WEBKITGTK REQUIRED IMPORTED_TARGET webkit2gtk-4.1)
+        # Upstream constructs the default context. Pass our library-scoped context
+        # through the supplied GtkWindow without changing the pinned submodule.
+        set(_webview_header "${PROJECT_SOURCE_DIR}/third_party/webview/core/include/webview/webview.h")
+        set(_webview_generated "${CMAKE_CURRENT_BINARY_DIR}/generated/webview")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_webview_header}")
+        file(READ "${_webview_header}" _webview_source)
+        string(FIND "${_webview_source}" "m_webview = webkit_web_view_new();" _constructor)
+        if(_constructor EQUAL -1)
+            message(FATAL_ERROR "Review the WebKitGTK context constructor for this webview version")
+        endif()
+        string(REPLACE "m_webview = webkit_web_view_new();"
+            [=[m_webview = webkit_web_view_new_with_context(WEBKIT_WEB_CONTEXT(
+                g_object_get_data(G_OBJECT(m_window), "ogplay-web-context")));]=]
+            _webview_source "${_webview_source}")
+        file(CONFIGURE OUTPUT "${_webview_generated}/webview/webview.h" CONTENT "${_webview_source}" @ONLY)
+        add_library(ogplay_webview STATIC src/hal/linux/webview_backend.cpp)
+        target_include_directories(ogplay_webview SYSTEM PUBLIC "${_webview_generated}")
+        target_link_libraries(ogplay_webview PUBLIC PkgConfig::GTK3 PkgConfig::WEBKITGTK)
+        add_library(ogplay_desktop_webview STATIC src/hal/linux/webview_host.cpp)
     else()
         # macOS uses the system WKWebView through the same pinned webview release.
         add_library(ogplay_webview STATIC src/hal/macos/webview_backend.cpp)

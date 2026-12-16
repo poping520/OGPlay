@@ -277,8 +277,24 @@ public:
             // Size and position the decorated window before its first visible frame.
             flags |= SDL_WINDOW_HIDDEN;
         }
-        window_ = SDL_CreateWindow(options.title.c_str(), static_cast<int>(options.width),
-                                   static_cast<int>(options.height), flags);
+        if (BackendName() == "wayland") {
+            // Ask SDL to own and resize the wl_egl_window even with a non-GL renderer.
+            const auto props = SDL_CreateProperties();
+            if (!props) throw SdlError("SDL_CreateProperties");
+            const bool configured =
+                SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, options.title.c_str()) &&
+                SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, options.width) &&
+                SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, options.height) &&
+                SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER,
+                                      static_cast<Sint64>(flags | SDL_WINDOW_HIGH_PIXEL_DENSITY)) &&
+                SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_WAYLAND_CREATE_EGL_WINDOW_BOOLEAN, true);
+            if (configured) window_ = SDL_CreateWindowWithProperties(props);
+            SDL_DestroyProperties(props);
+            if (!configured) throw SdlError("Wayland window properties");
+        } else {
+            window_ = SDL_CreateWindow(options.title.c_str(), static_cast<int>(options.width),
+                                       static_cast<int>(options.height), flags);
+        }
         if (window_ == nullptr) throw SdlError("SDL_CreateWindow");
         try {
             if constexpr (kWindowsHost) windows::ApplyGameWindowChrome(Win32Handle());
@@ -393,7 +409,8 @@ public:
             const auto target =
                 OrientWindowToDesktop(client, orientation, work, borders, false, false, requested_size_);
             if (!SDL_SetWindowSize(window_, target.width, target.height)) throw SdlError("SDL_SetWindowSize");
-            if (!SDL_SetWindowPosition(window_, target.x, target.y)) throw SdlError("SDL_SetWindowPosition");
+            if (BackendName() != "wayland" && !SDL_SetWindowPosition(window_, target.x, target.y))
+                throw SdlError("SDL_SetWindowPosition");
             // State() and the renderer must see the new size before any next input/present.
             if (!SDL_SyncWindow(window_)) throw SdlError("SDL_SyncWindow");
             if (requested_size_) std::swap(requested_size_->width, requested_size_->height);
@@ -538,8 +555,20 @@ public:
         return result;
     }
 
+    void* PresentationDisplay() const override {
+        const auto* property =
+            BackendName() == "wayland" ? SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER : SDL_PROP_WINDOW_X11_DISPLAY_POINTER;
+        return window_ ? SDL_GetPointerProperty(SDL_GetWindowProperties(window_), property, nullptr) : nullptr;
+    }
+
     NativeWindowPlatform PresentationPlatform() const override {
         const char* driver = SDL_GetCurrentVideoDriver();
+#if defined(__linux__) && !defined(__ANDROID__)
+        if (window_ && !(SDL_GetWindowFlags(window_) & SDL_WINDOW_HIDDEN) && PresentationDisplay()) {
+            if (BackendName() == "x11") return NativeWindowPlatform::x11;
+            if (BackendName() == "wayland") return NativeWindowPlatform::wayland;
+        }
+#endif
         if (kWindowsHost && window_ && driver && std::string_view(driver) == "windows" &&
             !(SDL_GetWindowFlags(window_) & SDL_WINDOW_HIDDEN))
             return NativeWindowPlatform::hwnd;
@@ -555,6 +584,49 @@ public:
     std::shared_ptr<NativeWindow> PresentationWindow() const override { return native_window_; }
 
     void ServicePresentationWindow() override {
+#if defined(__linux__) && !defined(__ANDROID__)
+        if (window_ && (BackendName() == "x11" || BackendName() == "wayland")) {
+            if (native_window_->Returning()) {
+                if (!renderer_) renderer_ = SDL_CreateRenderer(window_, nullptr);
+                if (!renderer_) throw SdlError("SDL_CreateRenderer after GPU presentation");
+                linux_window_ = nullptr;
+                native_window_->Reclaimed();
+            } else if (native_window_->Requested()) {
+                int width{}, height{};
+                if ((SDL_GetWindowFlags(window_) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED)) ||
+                    !SDL_GetWindowSizeInPixels(window_, &width, &height) || width <= 0 || height <= 0) {
+                    native_window_->BeginInvalidation();
+                    linux_window_ = nullptr;
+                    return;
+                }
+                if (renderer_) {
+                    DestroyFrameTexture();
+                    SDL_DestroyRenderer(std::exchange(renderer_, nullptr));
+                }
+                const auto props = SDL_GetWindowProperties(window_);
+                auto* handle = BackendName() == "wayland"
+                                   ? SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WAYLAND_EGL_WINDOW_POINTER, nullptr)
+                                   : reinterpret_cast<void*>(static_cast<std::uintptr_t>(
+                                         SDL_GetNumberProperty(props, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0)));
+                auto* display = PresentationDisplay();
+                if (!handle || !display) {
+                    native_window_->FailPreparation(std::make_exception_ptr(SdlError("Linux presentation target")));
+                    return;
+                }
+                if (linux_window_ != handle || linux_width_ != width || linux_height_ != height) {
+                    native_window_->BeginInvalidation();
+                    linux_window_ = nullptr;
+                    if (!native_window_->Detached()) return;
+                    linux_window_ = handle;
+                    linux_width_ = width;
+                    linux_height_ = height;
+                    native_window_->AllowPublication(++linux_generation_);
+                    native_window_->Publish(handle, linux_generation_, false, true, static_cast<std::uint32_t>(width),
+                                            static_cast<std::uint32_t>(height), display);
+                }
+            }
+        }
+#endif
         if constexpr (kWindowsHost) {
             if (!window_ || BackendName() != "windows") return;
             if (native_window_->Returning()) {
@@ -621,7 +693,7 @@ public:
     }
 
     bool CpuPresentationReady() const override {
-        if constexpr (kWindowsHost) {
+        if (kWindowsHost || BackendName() == "x11" || BackendName() == "wayland") {
             int width{}, height{};
             if (!window_ || !renderer_) return false;
             const auto flags = SDL_GetWindowFlags(window_);
@@ -744,7 +816,9 @@ private:
         if ((target.width != client.width || target.height != client.height) &&
             !SDL_SetWindowSize(window_, target.width, target.height))
             throw SdlError("SDL_SetWindowSize");
-        if ((client.x != target.x || client.y != target.y) && !SDL_SetWindowPosition(window_, target.x, target.y))
+        // Wayland compositors place toplevels, including after an orientation change.
+        if (BackendName() != "wayland" && (client.x != target.x || client.y != target.y) &&
+            !SDL_SetWindowPosition(window_, target.x, target.y))
             throw SdlError("SDL_SetWindowPosition");
         requested_size_ = WindowSize{client.width, client.height};
         // Best effort: an unsynced size reads as user-sized and rotation keeps the fitted scale.
@@ -1047,6 +1121,11 @@ private:
     std::shared_ptr<NativeWindow> native_window_{std::make_shared<NativeWindow>()};
     std::shared_ptr<macos::GameWindowTarget> metal_target_;
     std::shared_ptr<windows::GameWindowTarget> hwnd_target_;
+#if defined(__linux__) && !defined(__ANDROID__)
+    void* linux_window_{};
+    int linux_width_{}, linux_height_{};
+    std::uint64_t linux_generation_{};
+#endif
     SDL_Renderer* renderer_{};
 #ifdef _WIN32
     std::shared_ptr<windows::WindowIcons> win32_icons_{std::make_shared<windows::WindowIcons>()};

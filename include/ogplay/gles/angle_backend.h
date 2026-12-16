@@ -24,7 +24,7 @@ enum class AngleDevice {
     swiftshader,
 };
 
-enum class AngleNativePlatform { none, android, win32, metal_layer };
+enum class AngleNativePlatform { none, android, win32, metal_layer, x11, wayland };
 
 enum class AngleBackendPreference {
     automatic,
@@ -38,6 +38,7 @@ struct AngleBackend final {
     // Explicit host DXGI identity, fixed for all contexts/collectors in a session.
     std::optional<std::uint64_t> adapter_luid{};
     AngleNativePlatform native_platform{};
+    void* native_display{};  // Borrowed for the session, including shared-context collectors.
 
     bool operator==(const AngleBackend&) const = default;
 };

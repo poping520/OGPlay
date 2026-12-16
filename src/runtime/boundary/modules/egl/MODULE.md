@@ -61,7 +61,9 @@ guest 代码发起且成功的 window swap 在帧发布并释放全部模块锁�
 window swap 成功后经显式 native-window 身份回调通知 buffer queued；创建 surface、
 失败 swap 与 pbuffer 不发送该通知，Java EGL 与 native window 共用此路径，不获取 VM 锁。
 
-实时原生窗口会话可注入 `DirectPresentation`。swap 在既有 guest GL 线程解析 MSAA 后查询
+实时原生窗口会话可注入 `DirectPresentation`。Linux X11 和 Wayland 的窗口 display 在建立 guest 资源前若遇 EGL 初始化或配置错误，
+记录原因并用同一后端重试 headless，由原有 CPU 读回路径呈现。重试失败照常报告 EGL 错误。
+swap 在既有 guest GL 线程解析 MSAA 后查询
 合成认证，成功 GPU swap 且认证代际仍有效才跳过该层的 PBO/同步读回；成功呈现后停止并 join 旧
 collector，再次复核认证，防止旧回调改变代际；持续 CPU 路径沿用原异步管线。holder 与 standalone 共用该入口：前者按
 WindowSystem 的 EGL 图层认证，后者须唯一 EGL window、逻辑显示尺寸匹配且合成器无附加

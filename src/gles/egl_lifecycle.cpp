@@ -29,6 +29,11 @@
 namespace ogplay::gles {
 EglDisplayMode ResolveEglDisplayMode(AngleBackend backend, EglDisplayMode requested) noexcept {
     if (requested == EglDisplayMode::headless) return requested;
+    if (backend.renderer == AngleRenderer::vulkan &&
+        (backend.native_platform == AngleNativePlatform::x11 ||
+         backend.native_platform == AngleNativePlatform::wayland) &&
+        backend.native_display)
+        return requested;
     if (backend.device != AngleDevice::hardware) return EglDisplayMode::headless;
     if (backend.renderer == AngleRenderer::metal) return requested;
     if (backend.renderer == AngleRenderer::d3d11 && backend.native_platform == AngleNativePlatform::win32)
@@ -182,17 +187,26 @@ public:
         // headless Vulkan display mode so initialization does not depend on
         // xcb/wayland WSI being selected for the host.
         if (backend.renderer == AngleRenderer::vulkan) {
+            EGLint platform = EGL_PLATFORM_VULKAN_DISPLAY_MODE_HEADLESS_ANGLE;
+            void* native_display = nullptr;
+            if (mode_ == EglDisplayMode::window) {
+                if (backend.native_platform == AngleNativePlatform::android) {
+                    platform = EGL_PLATFORM_ANDROID_KHR;
+                } else {
+                    platform = backend.native_platform == AngleNativePlatform::wayland ? EGL_PLATFORM_WAYLAND_KHR
+                                                                                       : EGL_PLATFORM_X11_KHR;
+                    native_display = backend.native_display;
+                }
+            }
             const EGLint attributes[]{EGL_PLATFORM_ANGLE_TYPE_ANGLE,
                                       RendererAttribute(backend.renderer),
                                       EGL_PLATFORM_ANGLE_DEVICE_TYPE_ANGLE,
                                       DeviceAttribute(device),
                                       EGL_PLATFORM_ANGLE_NATIVE_PLATFORM_TYPE_ANGLE,
-                                      mode_ == EglDisplayMode::window ? EGL_PLATFORM_ANDROID_KHR
-                                                                      : EGL_PLATFORM_VULKAN_DISPLAY_MODE_HEADLESS_ANGLE,
+                                      platform,
                                       EGL_NONE};
             const auto display = ReinterpretHandle<EglHandle>(
-                eglGetPlatformDisplayEXT(
-                    EGL_PLATFORM_ANGLE_ANGLE, nullptr, attributes));
+                eglGetPlatformDisplayEXT(EGL_PLATFORM_ANGLE_ANGLE, native_display, attributes));
             if (display == 0) {
                 driver_environment_.reset();
             }

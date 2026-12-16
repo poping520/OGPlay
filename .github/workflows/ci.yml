@@ -25,6 +25,7 @@ jobs:
           third_party/yyjson third_party/sqlite-amalgamation
           third_party/7zip third_party/openssl-prebuilt
           third_party/ffmpeg-prebuilt third_party/skia-prebuilt
+          third_party/icu-prebuilt third_party/webview
 
       - name: Initialize ANGLE prebuilt SDK
         run: >-
@@ -35,11 +36,10 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          git submodule update --init -- third_party/webview
           ./webui/prepare-sdk.ps1
 
       - uses: actions/setup-node@v4
-        if: runner.os == 'Windows'
+        if: runner.os != 'macOS'
         with:
           node-version-file: webui/.nvmrc
           cache: npm
@@ -53,7 +53,8 @@ jobs:
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev \
             libxss-dev libxtst-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev wayland-protocols libdecor-0-dev \
-            libpipewire-0.3-dev libasound2-dev libdbus-1-dev libudev-dev xvfb
+            libpipewire-0.3-dev libasound2-dev libdbus-1-dev libudev-dev xvfb \
+            libgtk-3-dev libwebkit2gtk-4.1-dev
 
       - name: Select Linux compiler
         if: runner.os == 'Linux'
@@ -69,8 +70,12 @@ jobs:
           -DOGPLAY_ENABLE_ANGLE=ON
           -DOGPLAY_BUILD_WEBUI=ON
 
-      - name: Configure (Linux/macOS)
-        if: runner.os != 'Windows'
+      - name: Configure (Linux)
+        if: runner.os == 'Linux'
+        run: cmake --preset ci -DOGPLAY_BUILD_GUI=ON -DOGPLAY_BUILD_WEBUI=ON
+
+      - name: Configure (macOS)
+        if: runner.os == 'macOS'
         run: cmake --preset ci
 
       - name: Build (Windows)

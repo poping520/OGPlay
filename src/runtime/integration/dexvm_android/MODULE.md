@@ -448,9 +448,10 @@ heap/direct 和 primitive array 参数共享稳定 payload，不复制到临时 
 持久 client pointer 仍只允许 direct Buffer，间接 Buffer 按 targetSdk 报错/拒绝。
 GL 映射返回值经 ROM DirectByteBuffer(long,int) 构造。Bitmap native 的 copyPixels 只搬运
 当前位置之后的原始 payload，Java 按元素宽度推进 position。
-EGL10/EGL14 wrapper 对应真实 display/config/context/surface；config 可投影请求颜色位数但不换
-native handle，current/延迟销毁/pbuffer/share/扩展/error 归 registry，offset 受检、只写指定切片，
-未支持入口保留精确 EGL error。GLES30 类/常量/重载按 delta catalog，缺 handler 记账；String/sync long/
+EGL10 和 EGL14 均运行 API 19 ROM 原版类，宿主只注册 native，句柄保存在 ROM 对象字段中。
+两者共用窗口登记、生产者解绑与 swap 节拍，均不支持以 SurfaceTexture 创建 EGL 窗口。
+config 可投影请求颜色位数但不换 native handle，current/延迟销毁/pbuffer/share/扩展/error 归 registry。
+GLES30 类/常量/重载按 delta catalog，缺 handler 记账；String/sync long/
 mapped Buffer/active/uniform-block/transform-feedback/String[] 专用编组。GLES20 glGetString 支持
 SHADING_LANGUAGE_VERSION，GLUtils 按四种 Bitmap.Config 编码；GLU 用 API19 数学/GL10 虚派，不入 native 目录、失败不回写。
 

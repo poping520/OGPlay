@@ -68,6 +68,7 @@ public:
     [[nodiscard]] gles::AngleFrame* UnswappedFrameForHostThread(std::thread::id host_thread);
     void ActivateStateForHostThread(std::thread::id host_thread);
     [[nodiscard]] std::string QueryStringValue(std::uint32_t name);
+    void ReleaseThreadState(std::uint64_t tid);
     void LatchError(std::uint64_t thread_id, std::uint32_t error);
 
 #define OGPLAY_DECLARE_EGL(name, id, count, method) std::uint32_t method(const A32CallFrame& call);
@@ -164,6 +165,7 @@ private:
     template <std::uint16_t FunctionId>
     std::uint32_t ExecuteExport(const A32CallFrame& call);
 
+    void ClearError(std::uint64_t tid);
     void SetError(std::uint64_t thread_id, std::uint32_t error);
     [[nodiscard]] std::uint32_t TakeError(std::uint64_t thread_id);
     [[nodiscard]] std::uint32_t PublishQueryString(std::uint32_t name, std::uint64_t thread_id);
@@ -189,7 +191,19 @@ private:
     std::map<std::uint64_t, ThreadState> threads_;
     std::map<std::uint32_t, ContextState> contexts_;
     std::map<std::uint32_t, SurfaceState> surfaces_;
-    bool initialized_{};
+    std::uint64_t display_refs_{};
+
+    bool InitializedLocked() const { return display_refs_ != 0; }
+
+    auto LiveSurfaceLocked(std::uint32_t handle) {
+        auto it = surfaces_.find(handle);
+        return it != surfaces_.end() && it->second.destroy_pending ? surfaces_.end() : it;
+    }
+
+    auto LiveContextLocked(std::uint32_t handle) {
+        auto it = contexts_.find(handle);
+        return it != contexts_.end() && it->second.destroy_pending ? contexts_.end() : it;
+    }
     bool strings_mapped_{};
     std::uint32_t next_surface_{3U};
     std::uint32_t next_context_{4U};

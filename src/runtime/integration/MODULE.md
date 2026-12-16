@@ -312,6 +312,7 @@ Android API 的详细行为以 [dexvm_android](dexvm_android/MODULE.md)为准；
   检查 Java/native frame，拒绝签名为 `detaching thread with interp frames`。
   附加名称传入 VM Thread；非空 group 仍明确失败并记账。
   process 暴露 warnings 只读快照，run-dex ledger 保留 warn 级命中。
+- clone 在清除 child TID 前、Java 线程在释放进程线程前，均由所属宿主线程在 bridge 锁外按进程线程号释放 EGL；仅从 JavaVM 分离不释放。
 - clone 宿主异常通过显式通知启动等待取消，native 调用入口、安全点及异常出口优先上报
   保存的原始子线程错误，不让后续 teardown/退出错误覆盖首错。
 - Manifest `targetSdkVersion` 为 1..13 时，DexVM bridge 按 KitKat

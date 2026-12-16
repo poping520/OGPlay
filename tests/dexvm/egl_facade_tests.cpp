@@ -241,9 +241,15 @@ TEST_CASE("BND38 GLU project and unproject follow API19 matrix and offset semant
               .AsInt() == 0);
 }
 
+VmObjectRef Egl14Sentinel(EglVm& vm, const char* name, const char* descriptor) {
+    const auto owner = vm.linker.ResolveDescriptor("Landroid/opengl/EGL14;");
+    const auto field = vm.linker.FindFieldRecursive(owner, name, descriptor);
+    REQUIRE(field);
+    return VmObjectRef{vm.linker.Class(owner).static_storage[vm.linker.Field(*field).slot]};
+}
+
 TEST_CASE("WU-3 publishes API 19 EGL14 classes and core signatures") {
     EglVm vm;
-    vm.context->session = nullptr;
     for (const auto descriptor :
          {"Landroid/opengl/EGL14;", "Landroid/opengl/EGLConfig;", "Landroid/opengl/EGLContext;",
           "Landroid/opengl/EGLDisplay;", "Landroid/opengl/EGLSurface;", "Landroid/opengl/EGLObjectHandle;"}) {
@@ -298,17 +304,24 @@ TEST_CASE("WU-3 publishes API 19 EGL14 classes and core signatures") {
         CAPTURE(descriptor);
         CHECK(vm.linker.FindDirectMethod(egl14, name, descriptor).has_value());
     }
-    auto& linked = vm.linker.Class(egl14);
-    REQUIRE(static_cast<bool>(linked.clinit_implementation));
-    IntrinsicContext call{vm.interpreter, VmObjectRef{}, {}};
-    static_cast<void>(linked.clinit_implementation(call));
-    CHECK(vm.context->egl.egl14_no_display.IsValid());
-    CHECK(vm.context->egl.egl14_no_context.IsValid());
-    CHECK(vm.context->egl.egl14_no_surface.IsValid());
+    const auto ext = vm.linker.ResolveDescriptor("Landroid/opengl/EGLExt;");
+    CHECK(vm.linker
+              .FindDirectMethod(ext, "eglPresentationTimeANDROID",
+                                "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLSurface;J)Z")
+              .has_value());
+    REQUIRE_FALSE(vm.interpreter.EnsureClassInitialized(egl14).exception.IsValid());
+    for (const auto& [name, type] : {std::pair{"EGL_NO_CONTEXT", "Landroid/opengl/EGLContext;"},
+                                     std::pair{"EGL_NO_DISPLAY", "Landroid/opengl/EGLDisplay;"},
+                                     std::pair{"EGL_NO_SURFACE", "Landroid/opengl/EGLSurface;"}}) {
+        CAPTURE(name);
+        const auto object = Egl14Sentinel(vm, name, type);
+        REQUIRE(object.IsValid());
+        CHECK(vm.CallOn(object, "getHandle", "()I").AsInt() == 0);
+    }
 }
 
 TEST_CASE("WU-3 EGL14 arrays pbuffer and shared context use native registry") {
-    EglVm vm(InterpreterBackend::switch_dispatch, nullptr, {}, {kNativeRenderer, ogplay::gles::AngleDevice::hardware},
+    EglVm vm(InterpreterBackend::threaded, nullptr, {}, {kNativeRenderer, ogplay::gles::AngleDevice::hardware},
              ogplay::gles::CompressedTextureFamily::atc);
     auto* session = vm.context->session;
     REQUIRE(session != nullptr);
@@ -318,10 +331,14 @@ TEST_CASE("WU-3 EGL14 arrays pbuffer and shared context use native registry") {
     REQUIRE(display.IsValid());
     const auto major = vm.IntArray({-1, -1, -1});
     const auto minor = vm.IntArray({-1, -1});
-    CHECK(vm.CallStatic(
+    const auto initialize_display = [&] {
+        return vm
+            .CallStatic(
                 "Landroid/opengl/EGL14;", "eglInitialize", "(Landroid/opengl/EGLDisplay;[II[II)Z",
                 {VmValue::Ref(display), VmValue::Ref(major), VmValue::Int(1), VmValue::Ref(minor), VmValue::Int(1)})
-              .AsInt() == 1);
+            .AsInt();
+    };
+    CHECK(initialize_display() == 1);
     CHECK(vm.model.GetPrimitiveElement(major, 0) == UINT32_MAX);
     CHECK(vm.model.GetPrimitiveElement(major, 1) == 1U);
     CHECK(vm.model.GetPrimitiveElement(minor, 1) == 4U);
@@ -351,6 +368,12 @@ TEST_CASE("WU-3 EGL14 arrays pbuffer and shared context use native registry") {
     CHECK(vm.CallStatic("Landroid/opengl/EGL14;", "eglChooseConfig",
                         "(Landroid/opengl/EGLDisplay;[II[Landroid/opengl/EGLConfig;II[II)Z",
                         {VmValue::Ref(display), VmValue::Ref(attributes), VmValue::Int(1), VmValue::Ref(configs),
+                         VmValue::Int(1), VmValue::Int(0), VmValue::Ref(count), VmValue::Int(1)})
+              .AsInt() == 1);
+    CHECK(vm.model.GetPrimitiveElement(count, 1) == 0U);
+    CHECK(vm.CallStatic("Landroid/opengl/EGL14;", "eglChooseConfig",
+                        "(Landroid/opengl/EGLDisplay;[II[Landroid/opengl/EGLConfig;II[II)Z",
+                        {VmValue::Ref(display), VmValue::Ref(attributes), VmValue::Int(1), VmValue::Ref(configs),
                          VmValue::Int(1), VmValue::Int(1), VmValue::Ref(count), VmValue::Int(1)})
               .AsInt() == 1);
     const auto config = vm.model.GetObjectElement(configs, 1);
@@ -358,14 +381,17 @@ TEST_CASE("WU-3 EGL14 arrays pbuffer and shared context use native registry") {
     CHECK(vm.model.GetPrimitiveElement(count, 0) == UINT32_MAX);
     CHECK(vm.model.GetPrimitiveElement(count, 1) == 1U);
 
-    const auto pixmap =
-        vm.CallStatic("Landroid/opengl/EGL14;", "eglCreatePixmapSurface",
-                      "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLConfig;I[II)Landroid/opengl/EGLSurface;",
-                      {VmValue::Ref(display), VmValue::Ref(config), VmValue::Int(7),
-                       VmValue::Ref(vm.IntArray({0, 0x3038})), VmValue::Int(1)})
-            .ref;
-    CHECK(pixmap == vm.context->egl.egl14_no_surface);
-    CHECK(vm.CallStatic("Landroid/opengl/EGL14;", "eglGetError", "()I").AsInt() == 0x300A);
+    const auto egl14 = vm.linker.ResolveDescriptor("Landroid/opengl/EGL14;");
+    const auto pixmap = vm.linker.FindDirectMethod(
+        egl14, "eglCreatePixmapSurface",
+        "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLConfig;I[II)Landroid/opengl/EGLSurface;");
+    REQUIRE(pixmap);
+    const auto unsupported =
+        vm.interpreter.Call(*pixmap, std::vector{VmValue::Ref(display), VmValue::Ref(config), VmValue::Int(7),
+                                                 VmValue::Ref(vm.IntArray({0, 0x3038})), VmValue::Int(1)});
+    REQUIRE(unsupported.exception.IsValid());
+    CHECK(vm.linker.Class(unsupported.exception_class).descriptor == "Ljava/lang/UnsupportedOperationException;");
+    CHECK(unsupported.exception_message == "eglCreatePixmapSurface");
 
     const auto surface_attributes = vm.IntArray({0, 0x3057, 2, 0x3056, 2, 0x3038});
     const auto surface =
@@ -379,7 +405,8 @@ TEST_CASE("WU-3 EGL14 arrays pbuffer and shared context use native registry") {
         vm.CallStatic(
               "Landroid/opengl/EGL14;", "eglCreateContext",
               "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLConfig;Landroid/opengl/EGLContext;[II)Landroid/opengl/EGLContext;",
-              {VmValue::Ref(display), VmValue::Ref(config), VmValue::Ref(vm.context->egl.egl14_no_context),
+              {VmValue::Ref(display), VmValue::Ref(config),
+               VmValue::Ref(Egl14Sentinel(vm, "EGL_NO_CONTEXT", "Landroid/opengl/EGLContext;")),
                VmValue::Ref(context_attributes), VmValue::Int(1)})
             .ref;
     REQUIRE(first.IsValid());
@@ -541,6 +568,11 @@ TEST_CASE("WU-3 EGL14 arrays pbuffer and shared context use native registry") {
     vm.model.SetPrimitiveElement(names, 0, static_cast<std::uint32_t>(texture));
     vm.CallStatic("Landroid/opengl/GLES20;", "glDeleteTextures", "(I[II)V",
                   {VmValue::Int(1), VmValue::Ref(names), VmValue::Int(0)});
+    // Dropping only the extra display reference must leave the original surface usable.
+    REQUIRE(initialize_display() == 1);
+    REQUIRE(vm.CallStatic("Landroid/opengl/EGL14;", "eglTerminate", "(Landroid/opengl/EGLDisplay;)Z",
+                          {VmValue::Ref(display)})
+                .AsInt() == 1);
     const auto output = vm.IntArray({-1, -1});
     CHECK(vm.CallStatic("Landroid/opengl/EGL14;", "eglQuerySurface",
                         "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLSurface;I[II)Z",
@@ -565,10 +597,15 @@ TEST_CASE("WU-3 EGL14 arrays pbuffer and shared context use native registry") {
     CHECK(vm.CallStatic("Landroid/opengl/EGL14;", "eglTerminate", "(Landroid/opengl/EGLDisplay;)Z",
                         {VmValue::Ref(display)})
               .AsInt() == 1);
-    CHECK(vm.CallStatic("Landroid/opengl/EGL14;", "eglInitialize", "(Landroid/opengl/EGLDisplay;[II[II)Z",
-                        {VmValue::Ref(display), VmValue::Ref(VmObjectRef{}), VmValue::Int(0),
-                         VmValue::Ref(VmObjectRef{}), VmValue::Int(0)})
-              .AsInt() == 1);
+    const auto initialize = vm.linker.FindDirectMethod(egl14, "eglInitialize", "(Landroid/opengl/EGLDisplay;[II[II)Z");
+    REQUIRE(initialize);
+    const auto invalid =
+        vm.interpreter.Call(*initialize, std::vector{VmValue::Ref(display), VmValue::Ref(VmObjectRef{}),
+                                                     VmValue::Int(0), VmValue::Ref(VmObjectRef{}), VmValue::Int(0)});
+    REQUIRE(invalid.exception.IsValid());
+    CHECK(vm.linker.Class(invalid.exception_class).descriptor == "Ljava/lang/IllegalArgumentException;");
+    CHECK(invalid.exception_message == "major == null");
+    CHECK(initialize_display() == 1);
     CHECK(vm.CallStatic("Landroid/opengl/EGL14;", "eglTerminate", "(Landroid/opengl/EGLDisplay;)Z",
                         {VmValue::Ref(display)})
               .AsInt() == 1);
@@ -630,6 +667,13 @@ TEST_CASE("WU-3 EGL14 arrays pbuffer and shared context use native registry") {
               "(Ljavax/microedition/khronos/egl/EGLDisplay;Ljavax/microedition/khronos/egl/EGLSurface;Ljavax/microedition/khronos/egl/EGLSurface;Ljavax/microedition/khronos/egl/EGLContext;)Z",
               {VmValue::Ref(display10), VmValue::Ref(surface10), VmValue::Ref(surface10), VmValue::Ref(context10)})
             .AsInt() == 1);
+    const auto current14 =
+        vm.CallStatic("Landroid/opengl/EGL14;", "eglGetCurrentContext", "()Landroid/opengl/EGLContext;").ref;
+    const auto handle_field = vm.linker.FindFieldRecursive(vm.model.ObjectClass(context10), "mEGLContext", "I");
+    REQUIRE(handle_field);
+    const auto handle10 = vm.model.InstanceSlots(context10)[vm.linker.Field(*handle_field).slot].bits;
+    REQUIRE(handle10 != 0U);
+    CHECK(vm.CallOn(current14, "getHandle", "()I").cat1 == handle10);
     const auto current10 =
         vm.CallOn(egl10, "eglGetCurrentContext", "()Ljavax/microedition/khronos/egl/EGLContext;").ref;
     CHECK(vm.CallOn(current10, "equals", "(Ljava/lang/Object;)Z", {VmValue::Ref(context10)}).AsInt() == 1);

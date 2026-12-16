@@ -43,6 +43,7 @@ TEST_CASE("ARM clone starts a real host thread at the child return path") {
     ogplay::cpu::GuestThreadGroup threads{
         [&bus] { return std::make_unique<ogplay::cpu::InterpreterCpu>(bus); }};
     ogplay::runtime::BindAndroidThreadLifecycleSyscalls(dispatcher, lifecycle);
+    std::uint32_t exits{}, tid_before_clear{};
     std::atomic_uint32_t hle_calls{};
     std::uint64_t first_child = 100;
     std::uint64_t expected_child = 100;
@@ -66,6 +67,14 @@ TEST_CASE("ARM clone starts a real host thread at the child return path") {
             }
             ++hle_calls;
             return ogplay::runtime::SupervisorCallProgress::handled_idle;
+        },
+        {},
+        {},
+        {},
+        {},
+        [&](std::uint64_t) {
+            ++exits;
+            tid_before_clear = bus.Read32(tid);
         }};
 
     ogplay::cpu::InterpreterCpu parent(bus);
@@ -107,6 +116,8 @@ TEST_CASE("ARM clone starts a real host thread at the child return path") {
     CHECK(child.thread.cpu_state.ThreadId() == expected_child);
     CHECK(child.thread.cpu_state.ThreadPointer() ==
           ogplay::memory::GuestAddress{0x70000000U});
+    CHECK(exits == 1);
+    CHECK(tid_before_clear == expected_child);
     CHECK(bus.Read32(tid) == 0);
     CHECK(hle_calls.load() == 1);
 }

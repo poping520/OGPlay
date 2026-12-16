@@ -719,14 +719,6 @@ struct DexVmAndroidContext final {
     std::function<gles::ExternalTextureContext(const gles::ExternalTextureCall&)> surface_texture_graphics;
 
     struct EglFacadeState final {
-        std::uint32_t native_display{};
-        dexvm::VmObjectRef egl14_display;
-        dexvm::VmObjectRef egl14_no_display;
-        dexvm::VmObjectRef egl14_no_context;
-        dexvm::VmObjectRef egl14_no_surface;
-        std::unordered_map<std::uint32_t, std::uint32_t> egl14_contexts;
-        std::unordered_map<std::uint32_t, std::uint32_t> egl14_surfaces;
-        std::unordered_map<std::uint32_t, std::uint32_t> egl14_configs;
         // Conditional display pacing for guest-owned GLSurfaceView threads.
         // Normal swaps require a new lifecycle generation and >= 1 ms of uptime.
         // While the driver blocks, timed parks use its realtime stall budget.

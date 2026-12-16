@@ -31,6 +31,7 @@ Linux x64 第一阶段：release CLI 与 dev 单元测试可构建，HAL、WebVi
 
 | 游戏 | 平台 | 到达点 | 阻塞 / 待办 | 任务 |
 | --- | --- | --- | --- | --- |
+| BB Racing 1.2.25 (`com.vectorunit.purple.googleplay`) | macOS | Release/threaded 使用存档副本，越过封面，截图确认标题菜单有 Play 按钮，呈现 3000 帧、退出 0 | 未验证比赛、长时和跨平台。证据 `.local/egl-batch1/menu.png`、`.local/egl-batch1/run.log` | — |
 | Inotia3 1.4.5 | Linux X11 / Wayland | Release/threaded，关闭 Play、联网、不限帧，存档副本到中文条款并可滚动，分别呈现 74 / 82 帧、退出 0 | 开启 Play 时启动等待链未处理，标题和游戏流程未验。证据 `.local/linux-egl-rgb/` | — |
 | Wind-up Knight 2 1.8 (`com.robotinvader.knightmare2`) | macOS arm64 | Release/threaded 使用沙盒副本，`libmono.so+0x2cd994` 读取 `0x3079af00` 时投递 SIGSEGV，呈现 1,800 帧、退出 0 | 无新终止首错，交互、声音、长时及跨平台未验。证据 `.local/knightmare2-fix/` | — |
 | Flappy Birds Family 1.0.4 (`com.dotgears.flapfire`) | macOS | Release/threaded 使用存档副本，捕获 `DOTENGINE: Atlas=`，越过原第 2 帧 GLThread 字符串长度错误，呈现 600 帧、退出 0 | 无新终止首错；交互、长时和跨平台未验。证据 `.local/flapfire-liblog-fix/` | — |

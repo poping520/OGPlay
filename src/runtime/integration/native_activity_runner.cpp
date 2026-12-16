@@ -139,7 +139,7 @@ public:
             threads_, dispatcher_, lifecycle_, address_space_, memory_bus_, futex_table_, 2, 100000,
             [this](cpu::Cpu& cpu, const cpu::RunResult& stopped) { return HandleBoundary(cpu, stopped); },
             std::shared_ptr<debug::DiagnosticState>{}, std::function<void()>{}, std::function<bool()>{},
-            fault_context_.locate_module);
+            fault_context_.locate_module, [this](std::uint64_t tid) noexcept { boundary_.OnEglThreadExit(tid); });
         root_cpu_ = std::make_unique<cpu::DynarmicCpu>(memory_bus_, execution_context_);
         root_cpu_->SetHostCallHook(boundary_.FastHostCallHook());
         cpu::A32State root_state;

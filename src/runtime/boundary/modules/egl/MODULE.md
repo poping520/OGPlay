@@ -4,13 +4,15 @@
 share group 与 guest sync/image identity。一个 Context 只拥有一个 native Context，Surface
 独立拥有存储；deferred destroy 到最后 current 引用释放后执行。最后 share group 退役通过
 GraphicsBoundaryContext 显式回调清理 guest map/sync 记录，禁止依赖 GLES 模块内部实现。
-Display terminate 不隐式解绑任何线程；current 资源保留到后续解绑，重复 terminate 成功，
-重新 initialize 后可创建新对象。
+每次成功 initialize 增加 Display 引用，terminate 仅在最后一次释放时退役资源，计数为零时仍成功。
+销毁后句柄立即失效，current 查询和 GL 仍可使用原绑定，直到解绑时回收；Display 终止后仍允许全零解绑。
+除 eglGetError 外，EGL 入口先清除本线程旧错误；GL 图像入口不改变 EGL 错误。
+线程退出在所属宿主线程复用 eglReleaseThread 清理绑定、错误和 API 路由，只释放自己持有的 managed surface。
 解除 current 和销毁沿用 ANGLE 的提交语义。Metal 的隐式托管回退，以及存在其他 guest context 时绑定 pbuffer 的
 context，没有 swap 提交点，在 GLES 调用释放共享图形锁前以 `glFlush` 提交，使跨线程 EGL context 可继续使用
 同一 display 的命令队列。
-Java EGL10/EGL14 查询与 native 共用实际扩展字符串；wrapper 参数校验失败也写入同一
-per-thread native error 槽，禁止 Java 层返回失败却让 eglGetError 仍报告成功。
+Java EGL10/EGL14 查询与 native 共用实际扩展字符串；native EGL 错误和 EGL10 wrapper 显式报告的错误
+写入同一线程错误槽。EGL14 的 Java 参数检查失败直接抛异常，不调用 native EGL，也不改写错误槽。
 
 依赖 boundary core/services 和底层 gles。扩展必须按实际 ANGLE 能力发布，guest 指针先受检，
 禁止把 guest native-buffer 或 image 数值直接当 host 指针。测试：integration `BND34 EGL*`
@@ -21,6 +23,7 @@ per-thread native error 槽，禁止 Java 层返回失败却让 eglGetError 仍�
 RGB565 仅在真实存储探测通过后发布；Metal fallback 为 5/6/5/0，depth/stencil 经真实
 Surface 图像导入探测可为 D24S8（否则 D0/S0），GLES1 compatibility/GLES2；
 纹理 binding/mipmap 与 fallback GLES3 失败，完整驱动配置集合未发布。
+配置固定按 RGBA8888、RGB888、RGB565 排列，单采样在前，不按请求的颜色位数重排，这是有意保留的差异，原因是避免默认降到 16 位色。
 三种颜色格式各有一个 4x 多重采样配置，经真实渲染与解析探测通过才发布，排在单采样配置之后；
 只支持 GLES1/GLES2，不支持 texture binding。绘制进入 Context 私有的多重采样 FBO，swap、读取默认
 framebuffer、切换 Surface 或 Context 以及解绑前解析到单采样 Surface。采样缓冲按 Context+Surface 保存，

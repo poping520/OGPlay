@@ -298,12 +298,8 @@ std::vector<dexvm::IntrinsicClassDecl> AndroidIntrinsicCatalog(const std::shared
         Declare_android_widget_LinearLayout_Shell(context),
         Declare_android_widget_ProgressBar_Shell(context),
         Declare_android_widget_RelativeLayout_Shell(context),
-        Declare_android_opengl_EGL14_Class(context),
-        Declare_android_opengl_EGLObjectHandle_Class(context),
-        Declare_android_opengl_EGLConfig_Class(context),
-        Declare_android_opengl_EGLContext_Class(context),
-        Declare_android_opengl_EGLDisplay_Class(context),
-        Declare_android_opengl_EGLSurface_Class(context),
+        Declare_android_opengl_EGL14_Natives(context),
+        Declare_android_opengl_EGLExt_Natives(context),
         // Historical compatibility tail. DVM-61 decouples Java identity hash
         // from linker ids and object handles, so future catalog insertion no
         // longer changes Object.hashCode/default toString identity.

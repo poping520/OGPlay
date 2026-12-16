@@ -350,6 +350,15 @@ public:
         return egl_module_.QueryStringValue(parameter);
     }
 
+    void OnEglThreadExit(std::uint64_t thread_id) noexcept {
+        try {
+            egl_module_.ReleaseThreadState(thread_id);
+        } catch (const std::exception& error) {
+            if (graphics_context_.logger)
+                graphics_context_.logger->Write(base::LogLevel::error, "guest.egl", error.what(),
+                                                {.guest_thread = thread_id});
+        }
+    }
     void LatchManagedEglError(const std::uint64_t thread_id, const std::uint32_t error) {
         egl_module_.LatchError(thread_id, error);
     }
@@ -1186,6 +1195,10 @@ std::string AndroidBoundaryHle::ManagedGlString(const std::uint32_t parameter) {
 
 std::string AndroidBoundaryHle::ManagedEglString(const std::uint32_t parameter) {
     return impl_->ManagedEglString(parameter);
+}
+
+void AndroidBoundaryHle::OnEglThreadExit(std::uint64_t thread_id) noexcept {
+    impl_->OnEglThreadExit(thread_id);
 }
 
 void AndroidBoundaryHle::LatchManagedEglError(const std::uint64_t thread_id, const std::uint32_t error) {

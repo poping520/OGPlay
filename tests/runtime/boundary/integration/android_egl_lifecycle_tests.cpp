@@ -147,6 +147,10 @@ TEST_CASE("Android EGL publishes the complete EGL 1.4 core surface") {
     CHECK(fixture.Call("libEGL.so", "eglWaitNative", {0U}) == 0U);
     CHECK(fixture.Call("libEGL.so", "eglGetError") == 0x300CU);
     CHECK(fixture.Call("libEGL.so", "eglWaitNative", {0x305BU}) == 1U);
+    CHECK(fixture.Call("libEGL.so", "eglWaitGL") == 1U);
+    CHECK(fixture.Call("libEGL.so", "eglGetError") == 0x3000U);
+    CHECK(fixture.Call("libEGL.so", "eglWaitClient") == 1U);
+    CHECK(fixture.Call("libEGL.so", "eglGetError") == 0x3000U);
 
     if (!ogplay::gles::IsNativeAngleEglAvailable()) return;
     const auto attributes = fixture.output;
@@ -160,8 +164,13 @@ TEST_CASE("Android EGL publishes the complete EGL 1.4 core surface") {
     const auto context = fixture.Call("libEGL.so", "eglCreateContext", {1U, 2U, 0U, 0U});
     REQUIRE(surface != 0U);
     REQUIRE(context != 0U);
+    const auto query = fixture.output.Add(32U);
+    CHECK(fixture.Call("libEGL.so", "eglQueryContext", {1U, context, 0x3086U, query.Value()}) == 1U);
+    CHECK(fixture.bus.Read32(query, 1U) == 0x3038U);
     REQUIRE(fixture.Call("libEGL.so", "eglMakeCurrent",
                          {1U, surface, surface, context}) == 1U);
+    CHECK(fixture.Call("libEGL.so", "eglQueryContext", {1U, context, 0x3086U, query.Value()}) == 1U);
+    CHECK(fixture.bus.Read32(query, 1U) == 0x3084U);
     CHECK(fixture.Call("libEGL.so", "eglWaitGL") == 1U);
     CHECK(fixture.Call("libEGL.so", "eglWaitClient") == 1U);
     CHECK(fixture.Call("libEGL.so", "eglSurfaceAttrib",
@@ -403,6 +412,47 @@ TEST_CASE("Android EGL query strings and pbuffer attributes use guest memory") {
     CHECK(fixture.Call("libEGL.so", "eglGetError") == 0x300DU);
 }
 
+TEST_CASE("Android EGL counts display references across threads and permits unbinding after termination") {
+    BoundaryFixture f;
+    REQUIRE(f.Call("libEGL.so", "eglInitialize", {1U}) == 1U);
+    const auto surface = f.Call("libEGL.so", "eglCreateWindowSurface", {1U, 2U, 1U});
+    const auto context = f.Call("libEGL.so", "eglCreateContext", {1U, 2U});
+    REQUIRE(surface != 0U);
+    REQUIRE(context != 0U);
+    REQUIRE(f.Call("libEGL.so", "eglMakeCurrent", {1U, surface, surface, context}) == 1U);
+    auto probe = std::async(std::launch::async, [&] {
+        return FastBoundaryCall(f, "libEGL.so", "eglInitialize", {1U}, 22U) == 1U &&
+               FastBoundaryCall(f, "libEGL.so", "eglInitialize", {1U}, 22U) == 1U &&
+               FastBoundaryCall(f, "libEGL.so", "eglTerminate", {1U}, 22U) == 1U;
+    });
+    REQUIRE(probe.get());
+    CHECK(f.Call("libEGL.so", "eglSwapBuffers", {1U, surface}) == 1U);
+    REQUIRE(f.Call("libEGL.so", "eglTerminate", {1U}) == 1U);
+    CHECK(f.Call("libEGL.so", "eglSwapBuffers", {1U, surface}) == 1U);
+    REQUIRE(f.Call("libEGL.so", "eglTerminate", {1U}) == 1U);
+    CHECK(f.Call("libEGL.so", "eglSwapBuffers", {1U, surface}) == 0U);
+    CHECK(f.Call("libEGL.so", "eglGetError") == 0x3001U);
+    CHECK(f.Call("libEGL.so", "eglMakeCurrent", {1U}) == 1U);
+    CHECK(f.Call("libEGL.so", "eglGetCurrentContext") == 0U);
+}
+
+TEST_CASE("Android EGL thread exit hands off a current context without explicit release") {
+    BoundaryFixture f;
+    REQUIRE(f.Call("libEGL.so", "eglInitialize", {1U}) == 1U);
+    const auto surface = f.Call("libEGL.so", "eglCreateWindowSurface", {1U, 2U, 1U});
+    const auto context = f.Call("libEGL.so", "eglCreateContext", {1U, 2U});
+    REQUIRE(surface != 0U);
+    REQUIRE(context != 0U);
+    auto worker = std::async(std::launch::async, [&] {
+        const auto result = FastBoundaryCall(f, "libEGL.so", "eglMakeCurrent", {1U, surface, surface, context}, 22U);
+        f.boundary.OnEglThreadExit(22U);
+        return result;
+    });
+    REQUIRE(worker.get() == 1U);
+    CHECK(f.Call("libEGL.so", "eglMakeCurrent", {1U, surface, surface, context}) == 1U);
+    CHECK(f.Call("libEGL.so", "eglReleaseThread") == 1U);
+}
+
 TEST_CASE("Android EGL owns distinct objects and defers current destruction") {
     BoundaryFixture fixture;
     CHECK(fixture.Call("libEGL.so", "eglCreateContext", {1U, 2U}) == 0U);
@@ -443,8 +493,11 @@ TEST_CASE("Android EGL owns distinct objects and defers current destruction") {
     CHECK(fixture.Call("libEGL.so", "eglDestroySurface",
                        {1U, first_surface}) == 1U);
     CHECK(fixture.Call("libEGL.so", "eglQueryContext",
-                       {1U, first_context, 0x3098U,
-                        fixture.output.Add(128U).Value()}) == 1U);
+                       {1U, first_context, 0x3098U, fixture.output.Add(128U).Value()}) == 0U);
+    CHECK(fixture.Call("libEGL.so", "eglGetError") == 0x3006U);
+    CHECK(fixture.Call("libEGL.so", "eglDestroyContext", {1U, first_context}) == 0U);
+    CHECK(fixture.Call("libEGL.so", "eglGetCurrentContext") == first_context);
+    CHECK(fixture.Call("libEGL.so", "eglGetError") == 0x3000U);
     REQUIRE(fixture.Call("libEGL.so", "eglMakeCurrent", {1U, 0U, 0U, 0U}) == 1U);
     CHECK(fixture.Call("libEGL.so", "eglQueryContext",
                        {1U, first_context, 0x3098U,

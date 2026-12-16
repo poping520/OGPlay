@@ -30,7 +30,7 @@ public:
                             GuestSupervisorCallHandler hle_handler = {},
                             std::shared_ptr<debug::DiagnosticState> diagnostics = {},
                             std::function<void()> failure_notifier = {}, std::function<bool()> spawn_allowed = {},
-                            GuestModuleLocator locate_module = {});
+                            GuestModuleLocator locate_module = {}, GuestThreadExitHandler on_exit = {});
 
     void RethrowFailure() const;
     [[nodiscard]] bool OwnsThread(std::uint64_t thread_id) const;
@@ -56,6 +56,7 @@ private:
     std::function<void()> failure_notifier_;
     std::function<bool()> spawn_allowed_;
     A32GuestFaultContext fault_context_;
+    GuestThreadExitHandler on_exit_;
     mutable std::mutex failure_mutex_;
     std::exception_ptr failure_;
     mutable std::mutex outcomes_mutex_;

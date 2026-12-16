@@ -9,19 +9,18 @@
 
 namespace ogplay::runtime {
 
-GuestCloneThreadRuntime::GuestCloneThreadRuntime(cpu::GuestThreadGroup& threads, A32SyscallDispatcher& dispatcher,
-                                                 GuestThreadLifecycle& lifecycle, memory::AddressSpace& address_space,
-                                                 memory::MemoryBus& memory_bus, cpu::FutexTable& futex_table,
-                                                 const std::uint64_t first_child_thread_id,
-                                                 const std::uint64_t tick_slice, GuestSupervisorCallHandler hle_handler,
-                                                 std::shared_ptr<debug::DiagnosticState> diagnostics,
-                                                 std::function<void()> failure_notifier,
-                                                 std::function<bool()> spawn_allowed, GuestModuleLocator locate_module)
+GuestCloneThreadRuntime::GuestCloneThreadRuntime(
+    cpu::GuestThreadGroup& threads, A32SyscallDispatcher& dispatcher, GuestThreadLifecycle& lifecycle,
+    memory::AddressSpace& address_space, memory::MemoryBus& memory_bus, cpu::FutexTable& futex_table,
+    const std::uint64_t first_child_thread_id, const std::uint64_t tick_slice, GuestSupervisorCallHandler hle_handler,
+    std::shared_ptr<debug::DiagnosticState> diagnostics, std::function<void()> failure_notifier,
+    std::function<bool()> spawn_allowed, GuestModuleLocator locate_module, GuestThreadExitHandler on_exit)
     : threads_(threads), dispatcher_(dispatcher), lifecycle_(lifecycle), address_space_(address_space),
       memory_bus_(memory_bus), futex_table_(futex_table), committer_(lifecycle, address_space),
       next_thread_id_(first_child_thread_id), tick_slice_(tick_slice), hle_handler_(std::move(hle_handler)),
       diagnostics_(std::move(diagnostics)), failure_notifier_(std::move(failure_notifier)),
-      spawn_allowed_(std::move(spawn_allowed)), fault_context_{&address_space, std::move(locate_module)} {
+      spawn_allowed_(std::move(spawn_allowed)), fault_context_{&address_space, std::move(locate_module)},
+      on_exit_(std::move(on_exit)) {
     if (first_child_thread_id == 0 || tick_slice == 0) {
         throw std::invalid_argument(
             "clone runtime requires non-zero thread id and tick slice");
@@ -132,7 +131,7 @@ void GuestCloneThreadRuntime::RunChildBody(const std::uint64_t thread_id,
     for (;;) {
         try {
             outcome = RunAndroidArmGuestThread(cpu, dispatcher_, lifecycle_, memory_bus_, futex_table_, tick_slice_,
-                                               hle_handler_, fault_context_);
+                                               hle_handler_, fault_context_, on_exit_);
         } catch (const A32GuestCallCancelled& cancelled) {
             if (cancelled.ThreadId() != thread_id) throw;
             // Intentional cancellation from nested JNI must not poison the
@@ -140,6 +139,7 @@ void GuestCloneThreadRuntime::RunChildBody(const std::uint64_t thread_id,
             if (lifecycle_.State(thread_id).status == GuestThreadStatus::running)
                 lifecycle_.RequestExit(thread_id, 0);
             outcome.reason = GuestThreadRunStop::guest_exit;
+            if (on_exit_) on_exit_(thread_id);
             outcome.exit = lifecycle_.CompleteExit(thread_id, memory_bus_, futex_table_);
             break;
         }
@@ -151,6 +151,7 @@ void GuestCloneThreadRuntime::RunChildBody(const std::uint64_t thread_id,
         const auto state = lifecycle_.State(thread_id);
         if (state.status == GuestThreadStatus::exit_requested) {
             outcome.reason = GuestThreadRunStop::guest_exit;
+            if (on_exit_) on_exit_(thread_id);
             outcome.exit = lifecycle_.CompleteExit(
                 thread_id, memory_bus_, futex_table_);
             break;
@@ -165,8 +166,8 @@ void GuestCloneThreadRuntime::RunChildBody(const std::uint64_t thread_id,
         }
         // A concurrent process cancellation remains an orderly exit.
         outcome.reason = GuestThreadRunStop::guest_exit;
-        outcome.exit = lifecycle_.CompleteExit(
-            thread_id, memory_bus_, futex_table_);
+        if (on_exit_) on_exit_(thread_id);
+        outcome.exit = lifecycle_.CompleteExit(thread_id, memory_bus_, futex_table_);
     }
     std::scoped_lock lock(outcomes_mutex_);
     outcomes_.emplace(thread_id, std::move(outcome));

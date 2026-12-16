@@ -1085,9 +1085,9 @@ test = "tests/gles/egl_lifecycle_tests.cpp; tests/runtime/boundary/integration/a
 note = "批次 A 把 host-managed ANGLE currency 显式释放并按调用线程受检绑定；同线程释放后可接力，跨线程抢夺明确失败"
 
 [dexvm.egl_facade]
-status = "complete"
+status = "partial"
 test = "tests/dexvm/egl_facade_tests.cpp; tests/dexvm/vm_monitor_tests.cpp; tests/runtime/boundary/integration/android_boundary_hle_tests.cpp; tests/runtime/boundary/integration/android_boundary_liblog_tests.cpp; tests/runtime/boundary/integration/android_egl_lifecycle_tests.cpp; tests/runtime/boundary/integration/android_boundary_libc_libdl_tests.cpp; tests/runtime/boundary/integration/android_boundary_opensles_tests.cpp; tests/runtime/boundary/integration/android_gles2_shaders_tests.cpp; tests/runtime/boundary/integration/android_gles1_exports_tests.cpp; tests/runtime/boundary/integration/android_gles_shared_resources_tests.cpp; tests/runtime/boundary/integration/android_gles1_state_tests.cpp; tests/runtime/boundary/integration/android_gles1_rendering_tests.cpp; tests/runtime/boundary/integration/android_boundary_looper_tests.cpp; tests/runtime/boundary/integration/android_egl_sharing_tests.cpp; tests/runtime/boundary/integration/android_frame_presentation_tests.cpp; tests/runtime/boundary/integration/android_native_activity_io_tests.cpp; tests/runtime/boundary/integration/android_gles_texture_formats_tests.cpp; tools.scenarios_current"
-note = "Java EGL10 与 API19 EGL14 复用 Native EGL registry，共享 thread current、延迟销毁、pbuffer、shared context 与配置事实；destroy 立即退役 wrapper，terminate 后可重新 initialize；参数错误锁存 per-thread native error。pixmap、client-buffer 与 texture-pbuffer 按 native 能力明确拒绝。"
+note = "EGL10、EGL14 运行 ROM 类，以对象字段保存句柄，共享 native EGL 的线程绑定、引用计数、延迟销毁、pbuffer、共享上下文及窗口帧节拍。EGLExt 转发展示时间。SurfaceTexture 窗口未实现，返回 EGL_BAD_NATIVE_WINDOW；EGL14 的 pixmap 与 copyBuffers 按 API 19 抛异常。"
 
 [frontend.profile_gl_surface_run]
 status = "complete"

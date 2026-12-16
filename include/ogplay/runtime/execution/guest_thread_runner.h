@@ -30,6 +30,7 @@ struct GuestThreadRunOutcome final {
     std::optional<GuestThreadExitCompletion> exit;
 };
 
+using GuestThreadExitHandler = std::function<void(std::uint64_t)>;
 using GuestSupervisorCallHandler =
     std::function<SupervisorCallProgress(cpu::Cpu&, const cpu::RunResult&)>;
 using A32GuestCallSliceObserver = std::function<void(std::uint64_t)>;
@@ -130,11 +131,10 @@ InvokeA32GuestCall(cpu::Cpu& cpu, A32SyscallDispatcher& dispatcher, GuestThreadL
                    const GuestSupervisorCallHandler& hle_handler = {},
                    const A32GuestCallSliceObserver& slice_observer = {}, const GuestModuleLocator& locate_module = {});
 
-[[nodiscard]] GuestThreadRunOutcome RunAndroidArmGuestThread(cpu::Cpu& cpu, A32SyscallDispatcher& dispatcher,
-                                                             GuestThreadLifecycle& lifecycle,
-                                                             memory::MemoryBus& memory_bus,
-                                                             cpu::FutexTable& futex_table, std::uint64_t tick_budget,
-                                                             const GuestSupervisorCallHandler& hle_handler = {},
-                                                             const A32GuestFaultContext& fault_context = {});
+[[nodiscard]] GuestThreadRunOutcome
+RunAndroidArmGuestThread(cpu::Cpu& cpu, A32SyscallDispatcher& dispatcher, GuestThreadLifecycle& lifecycle,
+                         memory::MemoryBus& memory_bus, cpu::FutexTable& futex_table, std::uint64_t tick_budget,
+                         const GuestSupervisorCallHandler& hle_handler = {},
+                         const A32GuestFaultContext& fault_context = {}, const GuestThreadExitHandler& on_exit = {});
 
 }  // namespace ogplay::runtime

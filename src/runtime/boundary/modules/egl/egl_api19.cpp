@@ -14,11 +14,11 @@ BoundaryResult EglModule::SurfaceExtension(const A32CallFrame& call, const bool 
         error = 0x3008U;
         return 0U;
     }
-    if (!initialized_) {
+    if (!InitializedLocked()) {
         error = 0x3001U;
         return 0U;
     }
-    const auto surface = surfaces_.find(call.Argument(1));
+    const auto surface = LiveSurfaceLocked(call.Argument(1));
     if (surface == surfaces_.end() || surface->second.display != call.Argument(0)) {
         error = 0x300DU;
         return 0U;

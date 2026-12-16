@@ -401,6 +401,56 @@ std::uint32_t EglModule::ConfigAttributeLocked(const std::uint32_t handle, const
     return value;
 }
 
+void EglModule::ReleaseThreadState(std::uint64_t tid) {
+    {
+        std::scoped_lock lock(mutex_);
+        if (!threads_.contains(tid)) return;
+    }
+    auto& graphics = context_.graphics;
+    std::scoped_lock execution_lock(graphics.execution_mutex);
+    gles::AngleFrame* release_frame{};
+    {
+        std::scoped_lock lock(mutex_);
+        const auto found = threads_.find(tid);
+        if (found != threads_.end() && found->second.context != 0U) {
+            auto& context = contexts_.at(found->second.context);
+            release_frame = context.frame.get();
+        }
+    }
+    if (release_frame != nullptr)
+        release_frame->ReleaseCurrent();
+    else if (graphics.managed_surface && graphics.gl_owner == std::this_thread::get_id())
+        graphics.ReleaseManagedSurfaceFromCallingThread();
+    {
+        std::scoped_lock lock(mutex_);
+        const auto found = threads_.find(tid);
+        if (found != threads_.end() && found->second.context != 0U) {
+            const auto context_handle = found->second.context;
+            auto& context = contexts_.at(context_handle);
+            context.current_thread.reset();
+            context.current_host_thread.reset();
+            context.current_draw_surface = 0U;
+            context.current_bound_surface = 0U;
+            --surfaces_.at(found->second.draw_surface).current_count;
+            if (found->second.read_surface != found->second.draw_surface)
+                --surfaces_.at(found->second.read_surface).current_count;
+            if (active_shadow_context_ == context_handle) {
+                SaveActiveStateLocked();
+                active_shadow_context_ = 0U;
+                graphics.ResetGuestGraphics();
+            }
+        }
+        threads_.erase(tid);
+        CollectRetiredObjectsLocked();
+    }
+    context_.api_routing.Release(tid);
+}
+
+void EglModule::ClearError(std::uint64_t tid) {
+    std::scoped_lock lock(mutex_);
+    if (auto it = threads_.find(tid); it != threads_.end()) it->second.error = kEglSuccess;
+}
+
 void EglModule::SetError(const std::uint64_t thread_id, const std::uint32_t error) {
     std::scoped_lock lock(mutex_);
     threads_[thread_id].error = error;
@@ -544,7 +594,7 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
         if (args[1] != 0U) graphics.Write32(args[1], 1U, tid);
         if (args[2] != 0U) graphics.Write32(args[2], 4U, tid);
         std::scoped_lock lock(mutex_);
-        initialized_ = true;
+        ++display_refs_;
         context_.api_routing.Activate();
         return 1U;
     }
@@ -560,7 +610,7 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
         }
         {
             std::scoped_lock lock(mutex_);
-            if (!initialized_) {
+            if (!InitializedLocked()) {
                 threads_[tid].error = kEglNotInitialized;
                 return 0U;
             }
@@ -646,7 +696,7 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
             return 0U;
         }
         std::scoped_lock lock(mutex_);
-        if (!initialized_) {
+        if (!InitializedLocked()) {
             threads_[tid].error = kEglNotInitialized;
             return 0U;
         }
@@ -694,7 +744,7 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
             if (!terminated) return reject();
         }
         std::scoped_lock lock(mutex_);
-        if (!initialized_) {
+        if (!InitializedLocked()) {
             threads_[tid].error = kEglNotInitialized;
             return 0U;
         }
@@ -755,11 +805,11 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
             return 0U;
         }
         std::scoped_lock lock(mutex_);
-        if (!initialized_) {
+        if (!InitializedLocked()) {
             threads_[tid].error = kEglNotInitialized;
             return 0U;
         }
-        if (args[2] != 0U && !contexts_.contains(args[2])) {
+        if (args[2] != 0U && LiveContextLocked(args[2]) == contexts_.end()) {
             threads_[tid].error = kEglBadContext;
             return 0U;
         }
@@ -806,26 +856,26 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
             return 0U;
         }
         const bool release = args[1] == 0U && args[2] == 0U && args[3] == 0U;
-        if (!release && (args[1] == 0U || args[2] == 0U || args[3] == 0U)) {
-            SetError(tid, kEglBadMatch);
-            return 0U;
-        }
         {
             std::scoped_lock lock(mutex_);
-            if (!initialized_) {
+            if (!release && !InitializedLocked()) {
                 threads_[tid].error = kEglNotInitialized;
                 return 0U;
             }
+            if (release && threads_[tid].context == 0U) return 1U;
             if (!release) {
-                const auto context = contexts_.find(args[3]);
-                if (context == contexts_.end() || context->second.destroy_pending) {
+                const auto context = LiveContextLocked(args[3]);
+                if (args[3] && context == contexts_.end()) {
                     threads_[tid].error = kEglBadContext;
                     return 0U;
                 }
-                const auto draw = surfaces_.find(args[1]);
-                const auto read = surfaces_.find(args[2]);
-                if (draw == surfaces_.end() || read == surfaces_.end() || draw->second.destroy_pending ||
-                    read->second.destroy_pending) {
+                if (!args[3] || !args[1] || !args[2]) {
+                    threads_[tid].error = kEglBadMatch;
+                    return 0U;
+                }
+                const auto draw = LiveSurfaceLocked(args[1]);
+                const auto read = LiveSurfaceLocked(args[2]);
+                if (draw == surfaces_.end() || read == surfaces_.end()) {
                     threads_[tid].error = kEglBadSurface;
                     return 0U;
                 }
@@ -946,11 +996,11 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
         std::uint32_t value{};
         {
             std::scoped_lock lock(mutex_);
-            if (!initialized_) {
+            if (!InitializedLocked()) {
                 threads_[tid].error = kEglNotInitialized;
                 return 0U;
             }
-            const auto surface = surfaces_.find(args[1]);
+            const auto surface = LiveSurfaceLocked(args[1]);
             if (surface == surfaces_.end()) {
                 threads_[tid].error = kEglBadSurface;
                 return 0U;
@@ -991,12 +1041,15 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
             return 0U;
         }
         SurfaceKind kind{};
+        std::uint32_t width{}, height{};
+        std::ptrdiff_t window_count{};
+        std::shared_ptr<gles::EglSurfaceResources> draw, read;
         memory::GuestAddress queued_window;
         std::optional<AndroidSurfaceWindow> geometry;
         {
             std::scoped_lock lock(mutex_);
-            const auto found = surfaces_.find(args[1]);
-            if (!initialized_) {
+            const auto found = LiveSurfaceLocked(args[1]);
+            if (!InitializedLocked()) {
                 threads_[tid].error = kEglNotInitialized;
                 return 0U;
             }
@@ -1005,8 +1058,14 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
                 return 0U;
             }
             kind = found->second.kind;
+            width = found->second.width;
+            height = found->second.height;
+            draw = found->second.backing;
             queued_window = found->second.native_window;
             if (kind == SurfaceKind::window) {
+                window_count = std::ranges::count_if(surfaces_, [](const auto& item) {
+                    return item.second.kind == SurfaceKind::window && !item.second.destroy_pending;
+                });
                 geometry = WindowGeometry(queued_window);
                 if (!geometry) {
                     threads_[tid].error = kEglBadNativeWindow;
@@ -1017,6 +1076,7 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
                 threads_[tid].error = kEglBadSurface;
                 return 0U;
             }
+            if (kind == SurfaceKind::window) read = surfaces_.at(threads_.at(tid).read_surface).backing;
         }
         auto* frame = graphics.CurrentFrame();
         if (frame == nullptr) {
@@ -1024,12 +1084,6 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
             return 0U;
         }
         if (kind == SurfaceKind::window) {
-            std::shared_ptr<gles::EglSurfaceResources> draw, read;
-            {
-                std::scoped_lock lock(mutex_);
-                draw = surfaces_.at(args[1]).backing;
-                read = surfaces_.at(threads_.at(tid).read_surface).backing;
-            }
             const auto target = frame->ClientVersion() >= 3 ? 0x8CA8U : 0x8D40U;
             const auto binding = static_cast<std::uint32_t>(
                 frame->GetIntegers(frame->ClientVersion() >= 3 ? 0x8CAAU : 0x8CA6U, 1U).front());
@@ -1041,8 +1095,7 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
             frame->BindSurfaces(draw, draw);
             try {
                 frame->BindFramebuffer(target, 0U);
-                const auto& surface = surfaces_.at(args[1]);
-                const PresentationTarget presentation_target{queued_window, *geometry, surface.width, surface.height,
+                const PresentationTarget presentation_target{queued_window, *geometry, width, height,
                                                              graphics.layout.factor};
                 std::shared_ptr<SurfacePresentation> presentation;
                 if (!geometry->identity.IsNull() && context_.publish_surface_pixels) {
@@ -1058,16 +1111,13 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
                     RetirePresentation(std::move(presentation));
                 }
                 const auto direct = context_.direct_presentation;
-                const bool unique = !geometry->identity.IsNull() ||
-                                    (surface.width == graphics.layout.logical_width &&
-                                     surface.height == graphics.layout.logical_height &&
-                                     std::ranges::count_if(surfaces_, [](const auto& item) {
-                                         return item.second.kind == SurfaceKind::window && !item.second.destroy_pending;
-                                     }) == 1);
-                const auto scene = direct && unique && context_.certify_presentation
-                                       ? context_.certify_presentation(context_.native_window_owner, geometry->identity,
-                                                                       surface.width, surface.height)
-                                       : 0;
+                const bool unique =
+                    !geometry->identity.IsNull() || (width == graphics.layout.logical_width &&
+                                                     height == graphics.layout.logical_height && window_count == 1);
+                const auto scene =
+                    direct && unique && context_.certify_presentation
+                        ? context_.certify_presentation(context_.native_window_owner, geometry->identity, width, height)
+                        : 0;
                 const bool needs_cpu = direct && direct->NeedsCpuFrame();
                 const auto before_gpu_present = direct ? direct->Presented() : 0;
                 bool gpu_presented = direct && direct->TryPresent(native_display_, draw, scene, geometry->generation,
@@ -1079,9 +1129,8 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
                     }
                     RetirePresentation(std::move(presentation));
                 }
-                if (gpu_presented &&
-                    scene != context_.certify_presentation(context_.native_window_owner, geometry->identity,
-                                                           surface.width, surface.height)) {
+                if (gpu_presented && scene != context_.certify_presentation(context_.native_window_owner,
+                                                                            geometry->identity, width, height)) {
                     direct->InvalidateCertification();
                     gpu_presented = false;
                 }
@@ -1091,13 +1140,13 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
                 }
                 const auto sequence =
                     direct && direct->Presented() != before_gpu_present ? graphics.frames.RecordGpuPresent() : 0;
-                if (sequence) direct->FramePresented(surface.width, surface.height, sequence);
+                if (sequence) direct->FramePresented(width, height, sequence);
                 if (gpu_presented) {
                     graphics.frames.ResetReadback(true);
                     surface_readbacks_.reset();
                     if (direct->TakeReadbackRequest()) {
                         try {
-                            graphics.frames.CaptureAngleFrame(*frame, surface.width, surface.height, sequence,
+                            graphics.frames.CaptureAngleFrame(*frame, width, height, sequence,
                                                               [direct](AndroidBoundaryFrame captured) {
                                                                   direct->FrameCaptured(std::move(captured));
                                                               });
@@ -1125,13 +1174,12 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
                             auto released = std::unique_ptr<video::VideoFrame>(frame);
                             if (const auto live = pool.lock()) live->Recycle(std::move(released));
                         });
-                    pixels->width = surface.width;
-                    pixels->height = surface.height;
+                    pixels->width = width;
+                    pixels->height = height;
                     if (graphics.layout.factor == 1U) {
                         frame->ReadRgba8(pixels->rgba8);
                     } else {
-                        const auto layout =
-                            gles::MakeSupersampleLayout(surface.width, surface.height, graphics.layout.factor);
+                        const auto layout = gles::MakeSupersampleLayout(width, height, graphics.layout.factor);
                         pixels->rgba8 = gles::ResolveSupersampledRgba8(frame->ReadRgba8(), layout);
                     }
                     if (guest_graphics_retired_.load(std::memory_order_acquire) ||
@@ -1167,10 +1215,10 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
         } else
             frame->Finish();
         {
-            std::scoped_lock lock(mutex_);
             try {
+                draw->SwapBuffers();
+                std::scoped_lock lock(mutex_);
                 auto& surface = surfaces_.at(args[1]);
-                surface.backing->SwapBuffers();
                 const auto current = geometry ? WindowGeometry(queued_window) : std::nullopt;
                 if (current && current->width && current->height && current->identity == geometry->identity &&
                     current->generation == geometry->generation &&
@@ -1186,7 +1234,7 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
                     surface.height = current->height;
                 }
             } catch (const gles::EglLifecycleError& error) {
-                threads_[tid].error = error.NativeError();
+                SetError(tid, error.NativeError());
                 return 0U;
             }
         }
@@ -1201,11 +1249,11 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
             return 0U;
         }
         std::scoped_lock lock(mutex_);
-        if (!initialized_) {
+        if (!InitializedLocked()) {
             threads_[tid].error = kEglNotInitialized;
             return 0U;
         }
-        const auto found = contexts_.find(args[1]);
+        const auto found = LiveContextLocked(args[1]);
         if (found == contexts_.end()) {
             threads_[tid].error = kEglBadContext;
             return 0U;
@@ -1223,11 +1271,11 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
         std::shared_ptr<gles::EglSurfaceResources> retired;
         {
             std::scoped_lock lock(mutex_);
-            if (!initialized_) {
+            if (!InitializedLocked()) {
                 threads_[tid].error = kEglNotInitialized;
                 return 0U;
             }
-            const auto found = surfaces_.find(args[1]);
+            const auto found = LiveSurfaceLocked(args[1]);
             if (found == surfaces_.end()) {
                 threads_[tid].error = kEglBadSurface;
                 return 0U;
@@ -1252,8 +1300,8 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
             // they are subsequently released. Termination does not unbind the
             // caller, invalidate another thread's current route, or fail merely
             // because this display was already terminated.
-            if (!initialized_) return 1U;
-            initialized_ = false;
+            if (!InitializedLocked()) return 1U;
+            if (--display_refs_ != 0U) return 1U;
             RetireExtensionsLocked();
             for (auto& [handle, context] : contexts_) {
                 static_cast<void>(handle);
@@ -1283,7 +1331,7 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
         }
         {
             std::scoped_lock lock(mutex_);
-            if (!initialized_) {
+            if (!InitializedLocked()) {
                 threads_[tid].error = kEglNotInitialized;
                 return 0U;
             }
@@ -1300,7 +1348,7 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
         }
         {
             std::scoped_lock lock(mutex_);
-            if (!initialized_) {
+            if (!InitializedLocked()) {
                 threads_[tid].error = kEglNotInitialized;
                 return 0U;
             }
@@ -1355,11 +1403,11 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
         std::uint32_t value{};
         {
             std::scoped_lock lock(mutex_);
-            if (!initialized_) {
+            if (!InitializedLocked()) {
                 threads_[tid].error = kEglNotInitialized;
                 return 0U;
             }
-            const auto context = contexts_.find(args[1]);
+            const auto context = LiveContextLocked(args[1]);
             if (context == contexts_.end()) {
                 threads_[tid].error = kEglBadContext;
                 return 0U;
@@ -1370,6 +1418,8 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
                 value = kEglOpenGlEsApi;
             else if (args[2] == kEglContextClientVersion)
                 value = context->second.client_version;
+            else if (args[2] == kEglRenderBuffer)
+                value = context->second.current_thread.has_value() ? kEglBackBuffer : kEglNone;
             else {
                 threads_[tid].error = kEglBadAttribute;
                 return 0U;
@@ -1396,43 +1446,7 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
         return threads_[tid].bound_api;
     }
     if constexpr (FunctionId == 22U) {
-        std::scoped_lock execution_lock(graphics.execution_mutex);
-        gles::AngleFrame* release_frame{};
-        {
-            std::scoped_lock lock(mutex_);
-            const auto found = threads_.find(tid);
-            if (found != threads_.end() && found->second.context != 0U) {
-                auto& context = contexts_.at(found->second.context);
-                release_frame = context.frame.get();
-            }
-        }
-        if (release_frame != nullptr)
-            release_frame->ReleaseCurrent();
-        else if (graphics.managed_surface && graphics.gl_owner.has_value())
-            graphics.ReleaseManagedSurfaceFromCallingThread();
-        {
-            std::scoped_lock lock(mutex_);
-            const auto found = threads_.find(tid);
-            if (found != threads_.end() && found->second.context != 0U) {
-                const auto context_handle = found->second.context;
-                auto& context = contexts_.at(context_handle);
-                context.current_thread.reset();
-                context.current_host_thread.reset();
-                context.current_draw_surface = 0U;
-                context.current_bound_surface = 0U;
-                --surfaces_.at(found->second.draw_surface).current_count;
-                if (found->second.read_surface != found->second.draw_surface)
-                    --surfaces_.at(found->second.read_surface).current_count;
-                if (active_shadow_context_ == context_handle) {
-                    SaveActiveStateLocked();
-                    active_shadow_context_ = 0U;
-                    graphics.ResetGuestGraphics();
-                }
-            }
-            threads_.erase(tid);
-            CollectRetiredObjectsLocked();
-        }
-        context_.api_routing.Release(tid);
+        ReleaseThreadState(tid);
         return 1U;
     }
     if constexpr (FunctionId == 23U) {
@@ -1442,7 +1456,7 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
         }
         const auto interval = std::clamp(call.Scalar<std::int32_t>(1), 0, 1);
         std::scoped_lock lock(mutex_);
-        if (!initialized_) {
+        if (!InitializedLocked()) {
             threads_[tid].error = kEglNotInitialized;
             return 0U;
         }
@@ -1522,7 +1536,7 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
             return 0U;
         }
         std::scoped_lock lock(mutex_);
-        if (!initialized_) {
+        if (!InitializedLocked()) {
             threads_[tid].error = kEglNotInitialized;
             return 0U;
         }
@@ -1557,7 +1571,7 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
         }
         {
             std::scoped_lock lock(mutex_);
-            if (!initialized_) {
+            if (!InitializedLocked()) {
                 threads_[tid].error = kEglNotInitialized;
                 return 0U;
             }
@@ -1572,11 +1586,11 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
         }
         {
             std::scoped_lock lock(mutex_);
-            if (!initialized_) {
+            if (!InitializedLocked()) {
                 threads_[tid].error = kEglNotInitialized;
                 return 0U;
             }
-            if (!surfaces_.contains(args[1])) {
+            if (LiveSurfaceLocked(args[1]) == surfaces_.end()) {
                 threads_[tid].error = kEglBadSurface;
                 return 0U;
             }
@@ -1590,11 +1604,11 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
             return 0U;
         }
         std::scoped_lock lock(mutex_);
-        if (!initialized_) {
+        if (!InitializedLocked()) {
             threads_[tid].error = kEglNotInitialized;
             return 0U;
         }
-        if (!surfaces_.contains(args[1])) {
+        if (LiveSurfaceLocked(args[1]) == surfaces_.end()) {
             threads_[tid].error = kEglBadSurface;
             return 0U;
         }
@@ -1626,11 +1640,11 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
             return 0U;
         }
         std::scoped_lock lock(mutex_);
-        if (!initialized_) {
+        if (!InitializedLocked()) {
             threads_[tid].error = kEglNotInitialized;
             return 0U;
         }
-        if (!surfaces_.contains(args[1])) {
+        if (LiveSurfaceLocked(args[1]) == surfaces_.end()) {
             threads_[tid].error = kEglBadSurface;
             return 0U;
         }
@@ -1655,7 +1669,8 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
         {
             std::scoped_lock lock(mutex_);
             const auto current = threads_.find(tid);
-            if (current == threads_.end() || current->second.context == 0U || current->second.draw_surface == 0U) {
+            if (current == threads_.end() || current->second.context == 0U) return 1U;
+            if (current->second.draw_surface == 0U) {
                 threads_[tid].error = kEglBadCurrentSurface;
                 return 0U;
             }
@@ -1695,7 +1710,7 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
         }
         {
             std::scoped_lock lock(mutex_);
-            if (!initialized_) {
+            if (!InitializedLocked()) {
                 threads_[tid].error = kEglNotInitialized;
                 return 0U;
             }
@@ -1711,7 +1726,7 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
             return 0U;
         }
         std::unique_lock lock(mutex_);
-        if (!initialized_) {
+        if (!InitializedLocked()) {
             threads_[tid].error = kEglNotInitialized;
             return 0U;
         }
@@ -1728,7 +1743,7 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
                 syncs_.emplace(handle, native);
                 return handle;
             } else if constexpr (FunctionId == 39U) {
-                const auto context = contexts_.find(args[1]);
+                const auto context = LiveContextLocked(args[1]);
                 if (context == contexts_.end()) {
                     threads_[tid].error = kEglBadContext;
                     return 0U;
@@ -1832,6 +1847,7 @@ void EglModule::PaceWindowSwap(const A32CallFrame& call) {
 
 #define OGPLAY_DEFINE_EGL(name, id, count, method)                                                                     \
     std::uint32_t EglModule::method(const A32CallFrame& call) {                                                        \
+        if constexpr (id != 12U) ClearError(call.ThreadId());                                                          \
         const auto result = ExecuteExport<id>(call);                                                                   \
         if constexpr (id == 8U) {                                                                                      \
             if (result != 0U) PaceWindowSwap(call);                                                                    \
@@ -1839,7 +1855,12 @@ void EglModule::PaceWindowSwap(const A32CallFrame& call) {
         return result;                                                                                                 \
     }
 OGPLAY_EGL_BOUNDARY_EXPORTS(OGPLAY_DEFINE_EGL)
-OGPLAY_GLES_IMAGE_EXPORTS(OGPLAY_DEFINE_EGL)
+#define OGPLAY_DEFINE_IMAGE(name, id, count, method)                                                                   \
+    std::uint32_t EglModule::method(const A32CallFrame& call) {                                                        \
+        return ExecuteExport<id>(call);                                                                                \
+    }
+OGPLAY_GLES_IMAGE_EXPORTS(OGPLAY_DEFINE_IMAGE)
+#undef OGPLAY_DEFINE_IMAGE
 #undef OGPLAY_DEFINE_EGL
 #if defined(_MSC_VER)
 #pragma warning(pop)

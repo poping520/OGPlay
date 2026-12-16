@@ -986,7 +986,7 @@ public:
             threads_, dispatcher_, lifecycle_, address_space_, memory_bus_, futex_table_, 2, 100000,
             [this](cpu::Cpu& cpu, const cpu::RunResult& stopped) { return HandleBoundary(cpu, stopped); }, diagnostics_,
             [this] { BeginTeardown(); }, [this] { return !cleanup_requested_.load(std::memory_order_acquire); },
-            module_locator_);
+            module_locator_, [this](std::uint64_t tid) noexcept { boundary_.OnEglThreadExit(tid); });
         root_cpu_ = std::make_unique<cpu::DynarmicCpu>(memory_bus_, execution_context_);
         ConfigureFastHostCalls(*root_cpu_);
         cpu::A32State root_state;
@@ -2667,6 +2667,7 @@ public:
 
     std::string ManagedEglString(const std::uint32_t parameter) { return boundary_.ManagedEglString(parameter); }
 
+    void OnEglThreadExit(std::uint64_t thread_id) noexcept { boundary_.OnEglThreadExit(thread_id); }
     void LatchManagedEglError(const std::uint64_t thread_id, const std::uint32_t error) {
         boundary_.LatchManagedEglError(thread_id, error);
     }
@@ -3576,6 +3577,10 @@ std::string AndroidGuestProcess::ManagedGlString(const std::uint32_t parameter) 
 
 std::string AndroidGuestProcess::ManagedEglString(const std::uint32_t parameter) {
     return impl_->ManagedEglString(parameter);
+}
+
+void AndroidGuestProcess::OnEglThreadExit(std::uint64_t thread_id) noexcept {
+    impl_->OnEglThreadExit(thread_id);
 }
 
 void AndroidGuestProcess::LatchManagedEglError(const std::uint64_t thread_id, const std::uint32_t error) {

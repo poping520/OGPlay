@@ -34,18 +34,9 @@
 namespace ogplay::runtime::android_intrinsics {
 namespace {
 
-constexpr std::int32_t kBadConfig = 0x3005;
-constexpr std::int32_t kBadContext = 0x3006;
-constexpr std::int32_t kBadDisplay = 0x3008;
 constexpr std::int32_t kBadNativeWindow = 0x300B;
 constexpr std::int32_t kBadParameter = 0x300C;
-constexpr std::int32_t kBadSurface = 0x300D;
 constexpr std::int32_t kNone = 0x3038;
-
-const std::unordered_map<std::int32_t, std::int32_t> kConfigFacts{
-    {0x3020, 32},    {0x3021, 8},    {0x3022, 8},     {0x3023, 8}, {0x3024, 8}, {0x3025, 24},     {0x3026, 8},
-    {0x3027, kNone}, {0x3028, 1},    {0x3029, 0},     {0x302D, 0}, {0x302E, 0}, {0x302F, kNone},  {0x3031, 0},
-    {0x3032, 0},     {0x3033, 0x05}, {0x3034, kNone}, {0x303D, 0}, {0x303E, 0}, {0x303F, 0x308E}, {0x3040, 0x05}};
 
 [[nodiscard]] dx::VmValue Bool(const bool value) {
     return dx::VmValue::Int(value ? 1 : 0);
@@ -60,21 +51,6 @@ void Record(dx::IntrinsicContext& call, const std::string& id) {
 [[noreturn]] void ModelFailure(dx::IntrinsicContext& call, const std::string& detail) {
     Record(call, "dexvm.egl_facade.model");
     throw std::runtime_error("EGL facade model violation: " + detail);
-}
-
-[[nodiscard]] std::uint32_t ConfigHandle(const std::unordered_map<std::uint32_t, std::uint32_t>& configs,
-                                         const dx::VmObjectRef ref) {
-    const auto found = configs.find(ref.Value());
-    return found == configs.end() ? 0U : found->second;
-}
-
-void LatchEglError(dx::IntrinsicContext& call, const Context& context, std::uint32_t error);
-
-[[nodiscard]] bool ValidateEgl14Display(dx::IntrinsicContext& call, const Context& context,
-                                        const dx::VmObjectRef display) {
-    if (display.IsValid() && display == context->egl.egl14_display) return true;
-    LatchEglError(call, context, kBadDisplay);
-    return false;
 }
 
 [[nodiscard]] std::uint64_t EglThreadId(dx::IntrinsicContext& call, const Context& context) {
@@ -130,34 +106,6 @@ auto WithIntArray(dx::IntrinsicContext& call, const Context& context, const dx::
     static_cast<void>(context);
     static_cast<void>(copy_back);
     return static_cast<Result>(function(call.vm.Model().PrimitiveArrayAddress(array).Value()));
-}
-
-template <typename Function>
-auto WithIntArrayOffset(dx::IntrinsicContext& call, const Context& context, const dx::VmObjectRef array,
-                        const std::int32_t offset, const bool copy_back, Function&& function) {
-    using Result = std::invoke_result_t<Function, std::uint32_t>;
-    if (!array.IsValid()) {
-        if (offset != 0) {
-            throw dx::VmJavaThrow{"Ljava/lang/IllegalArgumentException;", "EGL array offset requires an array"};
-        }
-        return static_cast<Result>(function(0U));
-    }
-    const auto length = call.vm.Model().ArrayLength(array);
-    if (offset < 0 || offset > length) {
-        throw dx::VmJavaThrow{"Ljava/lang/IllegalArgumentException;", "EGL array offset is outside the array"};
-    }
-    static_cast<void>(context);
-    static_cast<void>(copy_back);
-    return static_cast<Result>(
-        function(call.vm.Model().PrimitiveArrayAddress(array).Add(static_cast<std::uint32_t>(offset) * 4U).Value()));
-}
-
-[[nodiscard]] dx::VmObjectRef FindWrapper(const std::unordered_map<std::uint32_t, std::uint32_t>& wrappers,
-                                          const std::uint32_t handle, const dx::VmObjectRef none) {
-    for (const auto& [identity, native] : wrappers) {
-        if (native == handle) return dx::VmObjectRef{identity};
-    }
-    return none;
 }
 
 }  // namespace
@@ -660,367 +608,6 @@ Decl DeclareGlesClass(const Context& context, const char* class_descriptor, cons
                              JavaGlesHandler(context, api, method.name, method.descriptor));
     }
     return std::move(builder).Build();
-}
-
-[[nodiscard]] dx::VmObjectRef EnsureEgl14Object(dx::IntrinsicContext& call, dx::VmObjectRef& object,
-                                                const char* descriptor) {
-    if (!object.IsValid()) object = call.vm.NewIntrinsicInstance(descriptor);
-    return object;
-}
-
-[[nodiscard]] dx::VmObjectRef EnsureEgl14Config(dx::IntrinsicContext& call, DexVmAndroidContext::EglFacadeState& egl,
-                                                const std::uint32_t handle) {
-    const auto wrapper = call.vm.NewIntrinsicInstance("Landroid/opengl/EGLConfig;");
-    egl.egl14_configs.emplace(wrapper.Value(), handle);
-    return wrapper;
-}
-
-dx::IntrinsicHandler Egl14SimpleHandler(const Context& context, std::string name) {
-    return [context, name = std::move(name)](dx::IntrinsicContext& call) {
-        auto& egl = context->egl;
-        if (context->session == nullptr) {
-            ModelFailure(call, "EGL14 requires the native EGL registry");
-        }
-        if (name == "eglGetError") {
-            return dx::VmValue::Int(static_cast<std::int32_t>(NativeEgl(call, context, name, {})));
-        }
-        if (name == "eglGetDisplay") {
-            if (call.arguments[0].AsInt() != 0) {
-                LatchEglError(call, context, kBadParameter);
-                return dx::VmValue::Ref(egl.egl14_no_display);
-            }
-            egl.native_display = NativeEgl(call, context, name, std::array{0U});
-            return dx::VmValue::Ref(egl.native_display == 0U
-                                        ? egl.egl14_no_display
-                                        : EnsureEgl14Object(call, egl.egl14_display, "Landroid/opengl/EGLDisplay;"));
-        }
-        if ((name == "eglInitialize" || name == "eglTerminate" || name == "eglQueryString" ||
-             name == "eglSwapInterval") &&
-            !ValidateEgl14Display(call, context, call.arguments[0].ref)) {
-            return name == "eglQueryString" ? dx::VmValue::Ref(dx::VmObjectRef{}) : Bool(false);
-        }
-        if (name == "eglInitialize") {
-            if (egl.native_display == 0U) {
-                egl.native_display = NativeEgl(call, context, "eglGetDisplay", std::array{0U});
-                if (egl.native_display == 0U) return Bool(false);
-            }
-            const auto major = WithIntArrayOffset(
-                call, context, call.arguments[1].ref, call.arguments[2].AsInt(), true,
-                [&](const std::uint32_t major_address) {
-                    return WithIntArrayOffset(call, context, call.arguments[3].ref, call.arguments[4].AsInt(), true,
-                                              [&](const std::uint32_t minor_address) {
-                                                  return NativeEgl(
-                                                      call, context, name,
-                                                      std::array{egl.native_display, major_address, minor_address});
-                                              });
-                });
-            return Bool(major != 0U);
-        }
-        if (name == "eglTerminate") {
-            const auto result = NativeEgl(call, context, name, std::array{egl.native_display});
-            if (result != 0U) {
-                egl.egl14_contexts.clear();
-                egl.egl14_surfaces.clear();
-                egl.native_display = 0U;
-                egl.egl14_configs.clear();
-            }
-            return Bool(result != 0U);
-        }
-        if (name == "eglQueryString") {
-            if (NativeEgl(call, context, name, std::array{egl.native_display, call.arguments[1].cat1}) == 0U) {
-                return dx::VmValue::Ref(dx::VmObjectRef{});
-            }
-            switch (call.arguments[1].AsInt()) {
-            case 0x3053: return MakeString(call, context->session->ManagedEglString(0x3053U));
-            case 0x3054: return MakeString(call, context->session->ManagedEglString(0x3054U));
-            case 0x3055: return MakeString(call, context->session->ManagedEglString(0x3055U));
-            case 0x308D: return MakeString(call, "OpenGL_ES");
-            default: return dx::VmValue::Ref(dx::VmObjectRef{});
-            }
-        }
-        if (name == "eglBindAPI") {
-            return Bool(NativeEgl(call, context, name, std::array{call.arguments[0].cat1}) != 0U);
-        }
-        if (name == "eglQueryAPI") {
-            return dx::VmValue::Int(static_cast<std::int32_t>(NativeEgl(call, context, name, {})));
-        }
-        if (name == "eglWaitClient" || name == "eglWaitGL" || name == "eglReleaseThread") {
-            return Bool(NativeEgl(call, context, name, {}) != 0U);
-        }
-        if (name == "eglWaitNative") {
-            return Bool(NativeEgl(call, context, name, std::array{call.arguments[0].cat1}) != 0U);
-        }
-        if (name == "eglSwapInterval") {
-            return Bool(NativeEgl(call, context, name, std::array{egl.native_display, call.arguments[1].cat1}) != 0U);
-        }
-        if (name == "eglGetCurrentDisplay") {
-            return dx::VmValue::Ref(NativeEgl(call, context, name, {}) == egl.native_display ? egl.egl14_display
-                                                                                             : egl.egl14_no_display);
-        }
-        if (name == "eglGetCurrentContext") {
-            return dx::VmValue::Ref(
-                FindWrapper(egl.egl14_contexts, NativeEgl(call, context, name, {}), egl.egl14_no_context));
-        }
-        if (name == "eglGetCurrentSurface") {
-            return dx::VmValue::Ref(FindWrapper(egl.egl14_surfaces,
-                                                NativeEgl(call, context, name, std::array{call.arguments[0].cat1}),
-                                                egl.egl14_no_surface));
-        }
-        throw std::logic_error("unsupported EGL14 simple handler: " + name);
-    };
-}
-
-dx::IntrinsicHandler Egl14CreateContextHandler(const Context& context) {
-    return [context](dx::IntrinsicContext& call) {
-        auto& egl = context->egl;
-        if (!ValidateEgl14Display(call, context, call.arguments[0].ref)) {
-            return dx::VmValue::Ref(egl.egl14_no_context);
-        }
-        if (ConfigHandle(egl.egl14_configs, call.arguments[1].ref) == 0U) {
-            LatchEglError(call, context, kBadConfig);
-            return dx::VmValue::Ref(egl.egl14_no_context);
-        }
-        const auto share = call.arguments[2].ref;
-        const auto found = egl.egl14_contexts.find(share.Value());
-        if (share != egl.egl14_no_context && found == egl.egl14_contexts.end()) {
-            LatchEglError(call, context, kBadContext);
-            return dx::VmValue::Ref(egl.egl14_no_context);
-        }
-        const auto share_handle = share == egl.egl14_no_context       ? 0U
-                                  : found == egl.egl14_contexts.end() ? 0U
-                                                                      : found->second;
-        return WithIntArrayOffset(call, context, call.arguments[3].ref, call.arguments[4].AsInt(), false,
-                                  [&](const std::uint32_t attributes) {
-                                      const auto handle =
-                                          NativeEgl(call, context, "eglCreateContext",
-                                                    std::array{egl.native_display,
-                                                               ConfigHandle(egl.egl14_configs, call.arguments[1].ref),
-                                                               share_handle, attributes});
-                                      if (handle == 0U) return dx::VmValue::Ref(egl.egl14_no_context);
-                                      const auto wrapper = call.vm.NewIntrinsicInstance("Landroid/opengl/EGLContext;");
-                                      egl.egl14_contexts.emplace(wrapper.Value(), handle);
-                                      return dx::VmValue::Ref(wrapper);
-                                  });
-    };
-}
-
-dx::IntrinsicHandler Egl14CreatePbufferHandler(const Context& context) {
-    return [context](dx::IntrinsicContext& call) {
-        auto& egl = context->egl;
-        if (!ValidateEgl14Display(call, context, call.arguments[0].ref)) {
-            return dx::VmValue::Ref(egl.egl14_no_surface);
-        }
-        if (ConfigHandle(egl.egl14_configs, call.arguments[1].ref) == 0U) {
-            LatchEglError(call, context, kBadConfig);
-            return dx::VmValue::Ref(egl.egl14_no_surface);
-        }
-        return WithIntArrayOffset(
-            call, context, call.arguments[2].ref, call.arguments[3].AsInt(), false,
-            [&](const std::uint32_t attributes) {
-                const auto handle = NativeEgl(
-                    call, context, "eglCreatePbufferSurface",
-                    std::array{egl.native_display, ConfigHandle(egl.egl14_configs, call.arguments[1].ref), attributes});
-                if (handle == 0U) return dx::VmValue::Ref(egl.egl14_no_surface);
-                const auto wrapper = call.vm.NewIntrinsicInstance("Landroid/opengl/EGLSurface;");
-                egl.egl14_surfaces.emplace(wrapper.Value(), handle);
-                return dx::VmValue::Ref(wrapper);
-            });
-    };
-}
-
-dx::IntrinsicHandler Egl14CreateWindowHandler(const Context& context) {
-    return [context](dx::IntrinsicContext& call) {
-        auto& egl = context->egl;
-        if (!ValidateEgl14Display(call, context, call.arguments[0].ref)) {
-            return dx::VmValue::Ref(egl.egl14_no_surface);
-        }
-        if (ConfigHandle(egl.egl14_configs, call.arguments[1].ref) == 0U) {
-            LatchEglError(call, context, kBadConfig);
-            return dx::VmValue::Ref(egl.egl14_no_surface);
-        }
-        auto window = call.arguments[2].ref;
-        const auto unwrap = [&](std::string_view type) {
-            return window.IsValid() && call.vm.Linker().IsAssignable(call.vm.Linker().ResolveDescriptor(type),
-                                                                     call.vm.Model().ObjectClass(window));
-        };
-        if (unwrap("Landroid/view/SurfaceView;"))
-            window = CallAndroidMethod(call.vm, window, "getHolder", "()Landroid/view/SurfaceHolder;").ref;
-        const auto root = call.vm.ProtectReferences(std::array{window});
-        if (unwrap("Landroid/view/SurfaceHolder;"))
-            window = CallAndroidMethod(call.vm, window, "getSurface", "()Landroid/view/Surface;").ref;
-        const auto surface =
-            unwrap("Landroid/view/Surface;") ? ResolveRomSurfaceWindow(call.vm, context, window) : std::nullopt;
-        if (!surface) {
-            LatchEglError(call, context, kBadNativeWindow);
-            return dx::VmValue::Ref(egl.egl14_no_surface);
-        }
-        context->session->Process().UpdateSurfaceWindow(*surface);
-        return WithIntArrayOffset(call, context, call.arguments[3].ref, call.arguments[4].AsInt(), false,
-                                  [&](const std::uint32_t attributes) {
-                                      const auto handle =
-                                          NativeEgl(call, context, "eglCreateWindowSurface",
-                                                    std::array{egl.native_display,
-                                                               ConfigHandle(egl.egl14_configs, call.arguments[1].ref),
-                                                               surface->identity.Value(), attributes});
-                                      if (handle == 0U) return dx::VmValue::Ref(egl.egl14_no_surface);
-                                      const auto wrapper = call.vm.NewIntrinsicInstance("Landroid/opengl/EGLSurface;");
-                                      egl.egl14_surfaces.emplace(wrapper.Value(), handle);
-                                      return dx::VmValue::Ref(wrapper);
-                                  });
-    };
-}
-
-dx::IntrinsicHandler Egl14ObjectHandler(const Context& context, std::string name) {
-    return [context, name = std::move(name)](dx::IntrinsicContext& call) {
-        auto& egl = context->egl;
-        if (!ValidateEgl14Display(call, context, call.arguments[0].ref)) {
-            return Bool(false);
-        }
-        if (name == "eglDestroyContext") {
-            const auto found = egl.egl14_contexts.find(call.arguments[1].ref.Value());
-            if (found == egl.egl14_contexts.end()) {
-                LatchEglError(call, context, kBadContext);
-                return Bool(false);
-            }
-            const auto result = NativeEgl(call, context, name, std::array{egl.native_display, found->second});
-            if (result != 0U) egl.egl14_contexts.erase(found);
-            return Bool(result != 0U);
-        }
-        if (name == "eglDestroySurface" || name == "eglSwapBuffers") {
-            const auto found = egl.egl14_surfaces.find(call.arguments[1].ref.Value());
-            if (found == egl.egl14_surfaces.end()) {
-                LatchEglError(call, context, kBadSurface);
-                return Bool(false);
-            }
-            const auto result = NativeEgl(call, context, name, std::array{egl.native_display, found->second});
-            if (result != 0U && name == "eglDestroySurface") {
-                egl.egl14_surfaces.erase(found);
-            }
-            return Bool(result != 0U);
-        }
-        if (name == "eglMakeCurrent") {
-            const auto handle = [](const auto& map, const dx::VmObjectRef ref, const dx::VmObjectRef none) {
-                if (ref == none) return 0U;
-                const auto found = map.find(ref.Value());
-                return found == map.end() ? 0U : found->second;
-            };
-            const auto draw = handle(egl.egl14_surfaces, call.arguments[1].ref, egl.egl14_no_surface);
-            const auto read = handle(egl.egl14_surfaces, call.arguments[2].ref, egl.egl14_no_surface);
-            const auto current = handle(egl.egl14_contexts, call.arguments[3].ref, egl.egl14_no_context);
-            if (call.arguments[1].ref != egl.egl14_no_surface && draw == 0U) {
-                LatchEglError(call, context, kBadSurface);
-                return Bool(false);
-            }
-            if (call.arguments[2].ref != egl.egl14_no_surface && read == 0U) {
-                LatchEglError(call, context, kBadSurface);
-                return Bool(false);
-            }
-            if (call.arguments[3].ref != egl.egl14_no_context && current == 0U) {
-                LatchEglError(call, context, kBadContext);
-                return Bool(false);
-            }
-            return Bool(NativeEgl(call, context, name, std::array{egl.native_display, draw, read, current}) != 0U);
-        }
-        throw std::logic_error("unsupported EGL14 object handler: " + name);
-    };
-}
-
-dx::IntrinsicHandler Egl14QueryValueHandler(const Context& context, std::string name) {
-    return [context, name = std::move(name)](dx::IntrinsicContext& call) {
-        auto& egl = context->egl;
-        if (!ValidateEgl14Display(call, context, call.arguments[0].ref)) {
-            return Bool(false);
-        }
-        std::uint32_t handle{};
-        if (name == "eglGetConfigAttrib") {
-            handle = ConfigHandle(egl.egl14_configs, call.arguments[1].ref);
-            if (handle == 0U) {
-                LatchEglError(call, context, kBadConfig);
-                return Bool(false);
-            }
-        } else if (name == "eglQueryContext") {
-            const auto found = egl.egl14_contexts.find(call.arguments[1].ref.Value());
-            if (found == egl.egl14_contexts.end()) {
-                LatchEglError(call, context, kBadContext);
-                return Bool(false);
-            }
-            handle = found->second;
-        } else if (name == "eglQuerySurface") {
-            const auto found = egl.egl14_surfaces.find(call.arguments[1].ref.Value());
-            if (found == egl.egl14_surfaces.end()) {
-                LatchEglError(call, context, kBadSurface);
-                return Bool(false);
-            }
-            handle = found->second;
-        }
-        return WithIntArrayOffset(
-            call, context, call.arguments[3].ref, call.arguments[4].AsInt(), true, [&](const std::uint32_t output) {
-                return Bool(NativeEgl(call, context, name,
-                                      std::array{egl.native_display, handle, call.arguments[2].cat1, output}) != 0U);
-            });
-    };
-}
-
-dx::IntrinsicHandler Egl14ConfigsHandler(const Context& context, const bool choose) {
-    return [context, choose](dx::IntrinsicContext& call) {
-        auto& egl = context->egl;
-        if (!ValidateEgl14Display(call, context, call.arguments[0].ref)) {
-            return Bool(false);
-        }
-        const auto configs_index = choose ? 3U : 1U;
-        const auto configs_offset_index = choose ? 4U : 2U;
-        const auto size_index = choose ? 5U : 3U;
-        const auto count_index = choose ? 6U : 4U;
-        const auto count_offset_index = choose ? 7U : 5U;
-        const auto configs = call.arguments[configs_index].ref;
-        const auto configs_offset = call.arguments[configs_offset_index].AsInt();
-        const auto size = call.arguments[size_index].AsInt();
-        if (size < 0 || configs_offset < 0 ||
-            (configs.IsValid() && configs_offset > call.vm.Model().ArrayLength(configs))) {
-            throw dx::VmJavaThrow{"Ljava/lang/IllegalArgumentException;", "EGLConfig array range is invalid"};
-        }
-        const auto invoke = [&](const std::uint32_t attributes) {
-            return WithIntArrayOffset(
-                call, context, call.arguments[count_index].ref, call.arguments[count_offset_index].AsInt(), true,
-                [&](const std::uint32_t count_address) {
-                    const auto available =
-                        configs.IsValid() ? call.vm.Model().ArrayLength(configs) - configs_offset : 0;
-                    const auto capacity = configs.IsValid() && size > 0 ? std::min<std::int32_t>(size, available) : 0;
-                    std::vector<std::byte> config_bytes(static_cast<std::size_t>(capacity) * 4U);
-                    std::vector<std::byte> output;
-                    const auto result = context->session->GuestMemory().WithTemporaryGuestMemory(
-                        config_bytes, true,
-                        [&](const memory::GuestAddress config_address) {
-                            if (choose) {
-                                return NativeEgl(call, context, "eglChooseConfig",
-                                                 std::array{egl.native_display, attributes,
-                                                            capacity > 0 ? config_address.Value() : 0U,
-                                                            static_cast<std::uint32_t>(capacity), count_address});
-                            }
-                            return NativeEgl(call, context, "eglGetConfigs",
-                                             std::array{egl.native_display, capacity > 0 ? config_address.Value() : 0U,
-                                                        static_cast<std::uint32_t>(capacity), count_address});
-                        },
-                        &output);
-                    if (result != 0U && capacity > 0) {
-                        for (std::int32_t index = 0; index < capacity; ++index) {
-                            std::uint32_t handle{};
-                            for (std::size_t byte = 0; byte < 4U; ++byte)
-                                handle |= static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(
-                                              output[static_cast<std::size_t>(index) * 4U + byte]))
-                                          << (byte * 8U);
-                            if (handle != 0U) {
-                                const auto wrapper = EnsureEgl14Config(call, egl, handle);
-                                call.vm.Model().SetObjectElement(configs, configs_offset + index, wrapper);
-                            }
-                        }
-                    }
-                    return Bool(result != 0U);
-                });
-        };
-        if (!choose) return invoke(0U);
-        return WithIntArrayOffset(call, context, call.arguments[1].ref, call.arguments[2].AsInt(), false, invoke);
-    };
 }
 
 }  // namespace
@@ -1623,333 +1210,9 @@ Decl Declare_android_opengl_GLU_Class(const Context& context) {
     return std::move(builder).Build();
 }
 
-Decl Declare_android_opengl_EGL14_Class(const Context& context) {
-    auto builder = dx::IntrinsicClassBuilder::Class("Landroid/opengl/EGL14;", "Ljava/lang/Object;");
-    constexpr std::array constants{std::pair{"EGL_DEFAULT_DISPLAY", 0},
-                                   std::pair{"EGL_FALSE", 0},
-                                   std::pair{"EGL_TRUE", 1},
-                                   std::pair{"EGL_SUCCESS", 0x3000},
-                                   std::pair{"EGL_NOT_INITIALIZED", 0x3001},
-                                   std::pair{"EGL_BAD_ACCESS", 0x3002},
-                                   std::pair{"EGL_BAD_ALLOC", 0x3003},
-                                   std::pair{"EGL_BAD_ATTRIBUTE", 0x3004},
-                                   std::pair{"EGL_BAD_CONFIG", 0x3005},
-                                   std::pair{"EGL_BAD_CONTEXT", 0x3006},
-                                   std::pair{"EGL_BAD_CURRENT_SURFACE", 0x3007},
-                                   std::pair{"EGL_BAD_DISPLAY", 0x3008},
-                                   std::pair{"EGL_BAD_MATCH", 0x3009},
-                                   std::pair{"EGL_BAD_NATIVE_PIXMAP", 0x300A},
-                                   std::pair{"EGL_BAD_NATIVE_WINDOW", 0x300B},
-                                   std::pair{"EGL_BAD_PARAMETER", 0x300C},
-                                   std::pair{"EGL_BAD_SURFACE", 0x300D},
-                                   std::pair{"EGL_CONTEXT_LOST", 0x300E},
-                                   std::pair{"EGL_BUFFER_SIZE", 0x3020},
-                                   std::pair{"EGL_ALPHA_SIZE", 0x3021},
-                                   std::pair{"EGL_BLUE_SIZE", 0x3022},
-                                   std::pair{"EGL_GREEN_SIZE", 0x3023},
-                                   std::pair{"EGL_RED_SIZE", 0x3024},
-                                   std::pair{"EGL_DEPTH_SIZE", 0x3025},
-                                   std::pair{"EGL_STENCIL_SIZE", 0x3026},
-                                   std::pair{"EGL_CONFIG_CAVEAT", 0x3027},
-                                   std::pair{"EGL_CONFIG_ID", 0x3028},
-                                   std::pair{"EGL_LEVEL", 0x3029},
-                                   std::pair{"EGL_MAX_PBUFFER_HEIGHT", 0x302A},
-                                   std::pair{"EGL_MAX_PBUFFER_PIXELS", 0x302B},
-                                   std::pair{"EGL_MAX_PBUFFER_WIDTH", 0x302C},
-                                   std::pair{"EGL_NATIVE_RENDERABLE", 0x302D},
-                                   std::pair{"EGL_NATIVE_VISUAL_ID", 0x302E},
-                                   std::pair{"EGL_NATIVE_VISUAL_TYPE", 0x302F},
-                                   std::pair{"EGL_SAMPLES", 0x3031},
-                                   std::pair{"EGL_SAMPLE_BUFFERS", 0x3032},
-                                   std::pair{"EGL_SURFACE_TYPE", 0x3033},
-                                   std::pair{"EGL_TRANSPARENT_TYPE", 0x3034},
-                                   std::pair{"EGL_TRANSPARENT_BLUE_VALUE", 0x3035},
-                                   std::pair{"EGL_TRANSPARENT_GREEN_VALUE", 0x3036},
-                                   std::pair{"EGL_TRANSPARENT_RED_VALUE", 0x3037},
-                                   std::pair{"EGL_NONE", 0x3038},
-                                   std::pair{"EGL_BIND_TO_TEXTURE_RGB", 0x3039},
-                                   std::pair{"EGL_BIND_TO_TEXTURE_RGBA", 0x303A},
-                                   std::pair{"EGL_MIN_SWAP_INTERVAL", 0x303B},
-                                   std::pair{"EGL_MAX_SWAP_INTERVAL", 0x303C},
-                                   std::pair{"EGL_LUMINANCE_SIZE", 0x303D},
-                                   std::pair{"EGL_ALPHA_MASK_SIZE", 0x303E},
-                                   std::pair{"EGL_COLOR_BUFFER_TYPE", 0x303F},
-                                   std::pair{"EGL_RENDERABLE_TYPE", 0x3040},
-                                   std::pair{"EGL_MATCH_NATIVE_PIXMAP", 0x3041},
-                                   std::pair{"EGL_CONFORMANT", 0x3042},
-                                   std::pair{"EGL_SLOW_CONFIG", 0x3050},
-                                   std::pair{"EGL_NON_CONFORMANT_CONFIG", 0x3051},
-                                   std::pair{"EGL_TRANSPARENT_RGB", 0x3052},
-                                   std::pair{"EGL_RGB_BUFFER", 0x308E},
-                                   std::pair{"EGL_LUMINANCE_BUFFER", 0x308F},
-                                   std::pair{"EGL_NO_TEXTURE", 0x305C},
-                                   std::pair{"EGL_TEXTURE_RGB", 0x305D},
-                                   std::pair{"EGL_TEXTURE_RGBA", 0x305E},
-                                   std::pair{"EGL_TEXTURE_2D", 0x305F},
-                                   std::pair{"EGL_PBUFFER_BIT", 0x0001},
-                                   std::pair{"EGL_PIXMAP_BIT", 0x0002},
-                                   std::pair{"EGL_WINDOW_BIT", 0x0004},
-                                   std::pair{"EGL_VG_COLORSPACE_LINEAR_BIT", 0x0020},
-                                   std::pair{"EGL_VG_ALPHA_FORMAT_PRE_BIT", 0x0040},
-                                   std::pair{"EGL_MULTISAMPLE_RESOLVE_BOX_BIT", 0x0200},
-                                   std::pair{"EGL_SWAP_BEHAVIOR_PRESERVED_BIT", 0x0400},
-                                   std::pair{"EGL_OPENGL_ES_BIT", 0x0001},
-                                   std::pair{"EGL_OPENVG_BIT", 0x0002},
-                                   std::pair{"EGL_OPENGL_ES2_BIT", 0x0004},
-                                   std::pair{"EGL_OPENGL_BIT", 0x0008},
-                                   std::pair{"EGL_VENDOR", 0x3053},
-                                   std::pair{"EGL_VERSION", 0x3054},
-                                   std::pair{"EGL_EXTENSIONS", 0x3055},
-                                   std::pair{"EGL_CLIENT_APIS", 0x308D},
-                                   std::pair{"EGL_HEIGHT", 0x3056},
-                                   std::pair{"EGL_WIDTH", 0x3057},
-                                   std::pair{"EGL_LARGEST_PBUFFER", 0x3058},
-                                   std::pair{"EGL_TEXTURE_FORMAT", 0x3080},
-                                   std::pair{"EGL_TEXTURE_TARGET", 0x3081},
-                                   std::pair{"EGL_MIPMAP_TEXTURE", 0x3082},
-                                   std::pair{"EGL_MIPMAP_LEVEL", 0x3083},
-                                   std::pair{"EGL_RENDER_BUFFER", 0x3086},
-                                   std::pair{"EGL_VG_COLORSPACE", 0x3087},
-                                   std::pair{"EGL_VG_ALPHA_FORMAT", 0x3088},
-                                   std::pair{"EGL_HORIZONTAL_RESOLUTION", 0x3090},
-                                   std::pair{"EGL_VERTICAL_RESOLUTION", 0x3091},
-                                   std::pair{"EGL_PIXEL_ASPECT_RATIO", 0x3092},
-                                   std::pair{"EGL_SWAP_BEHAVIOR", 0x3093},
-                                   std::pair{"EGL_MULTISAMPLE_RESOLVE", 0x3099},
-                                   std::pair{"EGL_BACK_BUFFER", 0x3084},
-                                   std::pair{"EGL_SINGLE_BUFFER", 0x3085},
-                                   std::pair{"EGL_VG_COLORSPACE_sRGB", 0x3089},
-                                   std::pair{"EGL_VG_COLORSPACE_LINEAR", 0x308A},
-                                   std::pair{"EGL_VG_ALPHA_FORMAT_NONPRE", 0x308B},
-                                   std::pair{"EGL_VG_ALPHA_FORMAT_PRE", 0x308C},
-                                   std::pair{"EGL_DISPLAY_SCALING", 10000},
-                                   std::pair{"EGL_BUFFER_PRESERVED", 0x3094},
-                                   std::pair{"EGL_BUFFER_DESTROYED", 0x3095},
-                                   std::pair{"EGL_OPENVG_IMAGE", 0x3096},
-                                   std::pair{"EGL_CONTEXT_CLIENT_TYPE", 0x3097},
-                                   std::pair{"EGL_CONTEXT_CLIENT_VERSION", 0x3098},
-                                   std::pair{"EGL_MULTISAMPLE_RESOLVE_DEFAULT", 0x309A},
-                                   std::pair{"EGL_MULTISAMPLE_RESOLVE_BOX", 0x309B},
-                                   std::pair{"EGL_OPENGL_ES_API", 0x30A0},
-                                   std::pair{"EGL_OPENVG_API", 0x30A1},
-                                   std::pair{"EGL_OPENGL_API", 0x30A2},
-                                   std::pair{"EGL_DRAW", 0x3059},
-                                   std::pair{"EGL_READ", 0x305A},
-                                   std::pair{"EGL_CORE_NATIVE_ENGINE", 0x305B}};
-    for (const auto& [name, value] : constants) {
-        builder.ConstantInt(name, "I", value);
-    }
-    builder.StaticField("EGL_NO_DISPLAY", "Landroid/opengl/EGLDisplay;")
-        .StaticField("EGL_NO_CONTEXT", "Landroid/opengl/EGLContext;")
-        .StaticField("EGL_NO_SURFACE", "Landroid/opengl/EGLSurface;");
-    builder.ClassInitializer([context](dx::IntrinsicContext& call) {
-        auto& egl = context->egl;
-        egl.egl14_no_display = call.vm.NewIntrinsicInstance("Landroid/opengl/EGLDisplay;");
-        egl.egl14_no_context = call.vm.NewIntrinsicInstance("Landroid/opengl/EGLContext;");
-        egl.egl14_no_surface = call.vm.NewIntrinsicInstance("Landroid/opengl/EGLSurface;");
-        call.vm.SetIntrinsicStaticRef("Landroid/opengl/EGL14;", "EGL_NO_DISPLAY", "Landroid/opengl/EGLDisplay;",
-                                      egl.egl14_no_display);
-        call.vm.SetIntrinsicStaticRef("Landroid/opengl/EGL14;", "EGL_NO_CONTEXT", "Landroid/opengl/EGLContext;",
-                                      egl.egl14_no_context);
-        call.vm.SetIntrinsicStaticRef("Landroid/opengl/EGL14;", "EGL_NO_SURFACE", "Landroid/opengl/EGLSurface;",
-                                      egl.egl14_no_surface);
-        return dx::VmValue::Void();
-    });
-    const auto simple = [&](const char* name, const char* descriptor) {
-        builder.StaticMethod(name, descriptor, Egl14SimpleHandler(context, name));
-    };
-    simple("eglGetError", "()I");
-    simple("eglGetDisplay", "(I)Landroid/opengl/EGLDisplay;");
-    simple("eglInitialize", "(Landroid/opengl/EGLDisplay;[II[II)Z");
-    simple("eglTerminate", "(Landroid/opengl/EGLDisplay;)Z");
-    simple("eglQueryString", "(Landroid/opengl/EGLDisplay;I)Ljava/lang/String;");
-    simple("eglBindAPI", "(I)Z");
-    simple("eglQueryAPI", "()I");
-    simple("eglWaitClient", "()Z");
-    simple("eglReleaseThread", "()Z");
-    simple("eglSwapInterval", "(Landroid/opengl/EGLDisplay;I)Z");
-    simple("eglGetCurrentContext", "()Landroid/opengl/EGLContext;");
-    simple("eglGetCurrentSurface", "(I)Landroid/opengl/EGLSurface;");
-    simple("eglGetCurrentDisplay", "()Landroid/opengl/EGLDisplay;");
-    simple("eglWaitGL", "()Z");
-    simple("eglWaitNative", "(I)Z");
-    builder.StaticMethod("eglGetConfigs", "(Landroid/opengl/EGLDisplay;[Landroid/opengl/EGLConfig;II[II)Z",
-                         Egl14ConfigsHandler(context, false));
-    builder.StaticMethod("eglChooseConfig", "(Landroid/opengl/EGLDisplay;[II[Landroid/opengl/EGLConfig;II[II)Z",
-                         Egl14ConfigsHandler(context, true));
-    builder.StaticMethod("eglGetConfigAttrib", "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLConfig;I[II)Z",
-                         Egl14QueryValueHandler(context, "eglGetConfigAttrib"));
-    builder.StaticMethod(
-        "eglCreateWindowSurface",
-        "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLConfig;Ljava/lang/Object;[II)Landroid/opengl/EGLSurface;",
-        Egl14CreateWindowHandler(context));
-    builder.StaticMethod("eglCreatePbufferSurface",
-                         "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLConfig;[II)Landroid/opengl/EGLSurface;",
-                         Egl14CreatePbufferHandler(context));
-    builder.StaticMethod(
-        "eglCreateContext",
-        "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLConfig;Landroid/opengl/EGLContext;[II)Landroid/opengl/EGLContext;",
-        Egl14CreateContextHandler(context));
-    for (
-        const auto [name, descriptor] :
-        {std::pair{"eglDestroyContext", "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLContext;)Z"},
-         std::pair{"eglDestroySurface", "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLSurface;)Z"},
-         std::pair{
-             "eglMakeCurrent",
-             "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLSurface;Landroid/opengl/EGLSurface;Landroid/opengl/EGLContext;)Z"},
-         std::pair{"eglSwapBuffers", "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLSurface;)Z"}}) {
-        builder.StaticMethod(name, descriptor, Egl14ObjectHandler(context, name));
-    }
-    builder.StaticMethod("eglQueryContext", "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLContext;I[II)Z",
-                         Egl14QueryValueHandler(context, "eglQueryContext"));
-    builder.StaticMethod("eglQuerySurface", "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLSurface;I[II)Z",
-                         Egl14QueryValueHandler(context, "eglQuerySurface"));
-    builder.StaticMethod("eglCreatePixmapSurface",
-                         "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLConfig;I[II)Landroid/opengl/EGLSurface;",
-                         [context](dx::IntrinsicContext& call) {
-                             auto& egl = context->egl;
-                             return WithIntArrayOffset(
-                                 call, context, call.arguments[3].ref, call.arguments[4].AsInt(), false,
-                                 [&](const std::uint32_t attributes) {
-                                     const auto handle =
-                                         NativeEgl(call, context, "eglCreatePixmapSurface",
-                                                   std::array{egl.native_display,
-                                                              ConfigHandle(egl.egl14_configs, call.arguments[1].ref),
-                                                              call.arguments[2].cat1, attributes});
-                                     if (handle == 0U) {
-                                         return dx::VmValue::Ref(egl.egl14_no_surface);
-                                     }
-                                     const auto wrapper = call.vm.NewIntrinsicInstance("Landroid/opengl/EGLSurface;");
-                                     egl.egl14_surfaces.emplace(wrapper.Value(), handle);
-                                     return dx::VmValue::Ref(wrapper);
-                                 });
-                         });
-    builder.StaticMethod(
-        "eglCreatePbufferFromClientBuffer",
-        "(Landroid/opengl/EGLDisplay;IILandroid/opengl/EGLConfig;[II)Landroid/opengl/EGLSurface;",
-        [context](dx::IntrinsicContext& call) {
-            auto& egl = context->egl;
-            return WithIntArrayOffset(
-                call, context, call.arguments[4].ref, call.arguments[5].AsInt(), false,
-                [&](const std::uint32_t attributes) {
-                    const auto handle =
-                        NativeEgl(call, context, "eglCreatePbufferFromClientBuffer",
-                                  std::array{egl.native_display, call.arguments[1].cat1, call.arguments[2].cat1,
-                                             ConfigHandle(egl.egl14_configs, call.arguments[3].ref), attributes});
-                    if (handle == 0U) {
-                        return dx::VmValue::Ref(egl.egl14_no_surface);
-                    }
-                    const auto wrapper = call.vm.NewIntrinsicInstance("Landroid/opengl/EGLSurface;");
-                    egl.egl14_surfaces.emplace(wrapper.Value(), handle);
-                    return dx::VmValue::Ref(wrapper);
-                });
-        });
-    for (const auto [name, descriptor] :
-         {std::pair{"eglSurfaceAttrib", "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLSurface;II)Z"},
-          std::pair{"eglBindTexImage", "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLSurface;I)Z"},
-          std::pair{"eglReleaseTexImage", "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLSurface;I)Z"},
-          std::pair{"eglCopyBuffers", "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLSurface;I)Z"}}) {
-        builder.StaticMethod(name, descriptor, [context, method = std::string{name}](dx::IntrinsicContext& call) {
-            auto& egl = context->egl;
-            const auto found = egl.egl14_surfaces.find(call.arguments[1].ref.Value());
-            const auto surface = found == egl.egl14_surfaces.end() ? 0U : found->second;
-            std::vector<std::uint32_t> arguments{egl.native_display, surface,
-                                                 static_cast<std::uint32_t>(call.arguments[2].cat1)};
-            if (method == "eglSurfaceAttrib") {
-                arguments.push_back(static_cast<std::uint32_t>(call.arguments[3].cat1));
-            }
-            return Bool(NativeEgl(call, context, method, arguments) != 0U);
-        });
-    }
-    // AOSP 4.4 ROM line 30.
-    builder.Constructor(
-        "()V",
-        [](dx::IntrinsicContext& c) {
-            const auto target =
-                c.vm.Linker().FindDirectMethod(c.vm.Linker().ResolveDescriptor("Ljava/lang/Object;"), "<init>", "()V");
-            const auto result = c.vm.Call(*target, std::vector<dx::VmValue>{dx::VmValue::Ref(c.receiver)});
-            if (result.exception.IsValid())
-                throw dx::VmJavaThrow{c.vm.Linker().Class(result.exception_class).descriptor, result.exception_message,
-                                      result.exception};
-            return result.value;
-        },
-        dx::kAccPublic);
-
-    return std::move(builder).Build();
-}
-
 Decl Declare_android_opengl_GLES30_Class(const Context& context) {
     return DeclareGlesClass(context, "Landroid/opengl/GLES30;", "Landroid/opengl/GLES20;", gles::GlesApi::gles3,
                             generated_java_gles::kGLES30Methods, generated_java_gles::kGLES30Constants);
-}
-
-[[nodiscard]] std::uint32_t Egl14WrapperHandle(const DexVmAndroidContext::EglFacadeState& egl,
-                                               const dx::VmObjectRef object) {
-    if (object == egl.egl14_no_display || object == egl.egl14_no_context || object == egl.egl14_no_surface) return 0U;
-    if (object == egl.egl14_display) return egl.native_display;
-    if (const auto found = egl.egl14_configs.find(object.Value()); found != egl.egl14_configs.end())
-        return found->second;
-    if (const auto found = egl.egl14_contexts.find(object.Value()); found != egl.egl14_contexts.end())
-        return found->second;
-    if (const auto found = egl.egl14_surfaces.find(object.Value()); found != egl.egl14_surfaces.end())
-        return found->second;
-    return 0U;
-}
-
-Decl Declare_android_opengl_EGLObjectHandle_Class(const Context& context) {
-    auto builder = dx::IntrinsicClassBuilder::Class("Landroid/opengl/EGLObjectHandle;", "Ljava/lang/Object;");
-    builder.VirtualMethod("getHandle", "()I", [context](dx::IntrinsicContext& call) {
-        return dx::VmValue::Int(static_cast<std::int32_t>(Egl14WrapperHandle(context->egl, call.receiver)));
-    });
-    builder.OverrideMethod("hashCode", "()I", [context](dx::IntrinsicContext& call) {
-        return dx::VmValue::Int(static_cast<std::int32_t>(Egl14WrapperHandle(context->egl, call.receiver)));
-    });
-    const auto wu_mHandle = builder.BoundInstanceField("mHandle", "I", dx::kAccPrivate | dx::kAccFinal);
-    // AOSP 4.4 ROM line 27.
-    builder.Constructor(
-        "(I)V",
-        [wu_mHandle](dx::IntrinsicContext& c) {
-            dx::IntrinsicCall api(c);
-            api.SetInt(wu_mHandle, c.arguments[0].AsInt());
-            return dx::VmValue::Void();
-        },
-        dx::kAccProtected);
-
-    return std::move(builder).Build();
-}
-
-dx::IntrinsicHandler Egl14EqualsHandler(const Context& context) {
-    return [context](dx::IntrinsicContext& call) {
-        const auto other = call.arguments[0].ref;
-        if (!other.IsValid() || call.vm.Model().ObjectClass(other) != call.vm.Model().ObjectClass(call.receiver)) {
-            return Bool(false);
-        }
-        return Bool(Egl14WrapperHandle(context->egl, call.receiver) == Egl14WrapperHandle(context->egl, other));
-    };
-}
-
-Decl Declare_android_opengl_EGLConfig_Class(const Context& context) {
-    auto builder = dx::IntrinsicClassBuilder::Class("Landroid/opengl/EGLConfig;", "Landroid/opengl/EGLObjectHandle;");
-    builder.OverrideMethod("equals", "(Ljava/lang/Object;)Z", Egl14EqualsHandler(context));
-    return std::move(builder).Build();
-}
-
-Decl Declare_android_opengl_EGLContext_Class(const Context& context) {
-    auto builder = dx::IntrinsicClassBuilder::Class("Landroid/opengl/EGLContext;", "Landroid/opengl/EGLObjectHandle;");
-    builder.OverrideMethod("equals", "(Ljava/lang/Object;)Z", Egl14EqualsHandler(context));
-    return std::move(builder).Build();
-}
-
-Decl Declare_android_opengl_EGLDisplay_Class(const Context& context) {
-    auto builder = dx::IntrinsicClassBuilder::Class("Landroid/opengl/EGLDisplay;", "Landroid/opengl/EGLObjectHandle;");
-    builder.OverrideMethod("equals", "(Ljava/lang/Object;)Z", Egl14EqualsHandler(context));
-    return std::move(builder).Build();
-}
-
-Decl Declare_android_opengl_EGLSurface_Class(const Context& context) {
-    auto builder = dx::IntrinsicClassBuilder::Class("Landroid/opengl/EGLSurface;", "Landroid/opengl/EGLObjectHandle;");
-    builder.OverrideMethod("equals", "(Ljava/lang/Object;)Z", Egl14EqualsHandler(context));
-    return std::move(builder).Build();
 }
 
 namespace {
@@ -1959,47 +1222,50 @@ std::uint32_t RomEglHandle(dx::IntrinsicContext& call, std::size_t index, const 
     return WindowField(call.vm, dx::IntrinsicCall(call).NonNullRef(index, field), field, "I").bits;
 }
 
-dx::IntrinsicHandler RomEglForward(const Context& context, std::string name, std::vector<const char*> fields,
-                                   bool pace = false) {
-    return [context, name = std::move(name), fields = std::move(fields), pace](dx::IntrinsicContext& call) {
+EglValue ForwardEgl(dx::IntrinsicContext& call, const Context& context, std::string_view name,
+                    std::span<const std::uint32_t> args) {
+    const auto result = NativeEgl(call, context, name, args);
+    if (result && (name == "eglMakeCurrent" || name == "eglReleaseThread")) {
+        const auto token = call.vm.CurrentContextToken();
+        const bool native_owned = context->threads && context->threads->NativeContextDaemon(token).has_value();
+        const bool window = name == "eglMakeCurrent" && args.back() && context->egl.window_surfaces.contains(args[1]);
+        const auto thread = window && token != 1U && !native_owned ? EglThreadId(call, context) : 0U;
+        {
+            std::scoped_lock lock(context->egl.pace_mutex);
+            context->egl.swap_timing.erase(std::this_thread::get_id());
+            if (thread) {
+                auto& producer = context->egl.producers[std::this_thread::get_id()];
+                producer = {false, false, thread, token, args[1]};
+            } else {
+                context->egl.producers.erase(std::this_thread::get_id());
+            }
+        }
+        context->egl.pace_changed.notify_all();
+    }
+    if (result && name == "eglDestroySurface") {
+        context->egl.window_surfaces.erase(args[1]);
+        std::scoped_lock lock(context->egl.pace_mutex);
+        std::erase_if(context->egl.producers, [&](const auto& item) { return item.second.window_surface == args[1]; });
+        context->egl.pace_changed.notify_all();
+    }
+    if (name == "eglSwapBuffers" && result && context->egl.window_surfaces.contains(args[1])) {
+        // Native-owned threads may call EGL through JNI while running a
+        // process-lifetime loop. Keep their existing one-way pacing, but
+        // do not make their loop depend on a future Clock advance.
+        const bool native_owned =
+            context->threads && context->threads->NativeContextDaemon(call.vm.CurrentContextToken()).has_value();
+        PaceEglSwap(*context, call.vm.ExecutionLock(), native_owned ? 0U : EglThreadId(call, context), args[1],
+                    call.vm.CurrentContextToken());
+    }
+    return EglValue::Int(static_cast<int>(result));
+}
+
+dx::IntrinsicHandler RomEglForward(const Context& context, std::string name, std::vector<const char*> fields) {
+    return [context, name = std::move(name), fields = std::move(fields)](dx::IntrinsicContext& call) {
         std::vector<std::uint32_t> args;
         for (std::size_t i = 0; i < fields.size(); ++i)
             args.push_back(fields[i] ? RomEglHandle(call, i, fields[i]) : call.arguments[i].cat1);
-        const auto result = NativeEgl(call, context, name, args);
-        if (result && name == "eglMakeCurrent") {
-            const auto token = call.vm.CurrentContextToken();
-            const bool native_owned = context->threads && context->threads->NativeContextDaemon(token).has_value();
-            const bool window = args.back() && context->egl.window_surfaces.contains(args[1]);
-            const auto thread = window && token != 1U && !native_owned ? EglThreadId(call, context) : 0U;
-            {
-                std::scoped_lock lock(context->egl.pace_mutex);
-                context->egl.swap_timing.erase(std::this_thread::get_id());
-                if (thread) {
-                    auto& producer = context->egl.producers[std::this_thread::get_id()];
-                    producer = {false, false, thread, token, args[1]};
-                } else {
-                    context->egl.producers.erase(std::this_thread::get_id());
-                }
-            }
-            context->egl.pace_changed.notify_all();
-        }
-        if (result && name == "eglDestroySurface") {
-            context->egl.window_surfaces.erase(args[1]);
-            std::scoped_lock lock(context->egl.pace_mutex);
-            std::erase_if(context->egl.producers,
-                          [&](const auto& item) { return item.second.window_surface == args[1]; });
-            context->egl.pace_changed.notify_all();
-        }
-        if (pace && result && context->egl.window_surfaces.contains(args[1])) {
-            // Native-owned threads may call EGL through JNI while running a
-            // process-lifetime loop. Keep their existing one-way pacing, but
-            // do not make their loop depend on a future Clock advance.
-            const bool native_owned =
-                context->threads && context->threads->NativeContextDaemon(call.vm.CurrentContextToken()).has_value();
-            PaceEglSwap(*context, call.vm.ExecutionLock(), native_owned ? 0U : EglThreadId(call, context), args[1],
-                        call.vm.CurrentContextToken());
-        }
-        return EglValue::Int(static_cast<int>(result));
+        return ForwardEgl(call, context, name, args);
     };
 }
 
@@ -2017,16 +1283,16 @@ dx::IntrinsicHandler RomEglConfigs(const Context& context, bool choose) {
         const auto length = configs.IsValid() ? static_cast<std::size_t>(capacity) : 0U;
         return WithIntArray(call, context, count, true, [&](std::uint32_t count_addr) {
             const auto execute = [&](std::uint32_t attributes) {
-                std::vector<std::byte> storage(length * sizeof(std::uint32_t)), output;
+                std::vector<std::byte> storage(std::max<std::size_t>(length, 1U) * sizeof(std::uint32_t)), output;
                 const auto result = context->session->GuestMemory().WithTemporaryGuestMemory(
                     storage, true,
                     [&](memory::GuestAddress config_addr) {
-                        const auto data = length == 0 ? 0U : config_addr.Value();
+                        const auto data = configs.IsValid() ? config_addr.Value() : 0U;
+                        const auto size = static_cast<std::uint32_t>(capacity);
                         return choose ? NativeEgl(call, context, "eglChooseConfig",
-                                                  std::array{display, attributes, data, static_cast<unsigned>(length),
-                                                             count_addr})
+                                                  std::array{display, attributes, data, size, count_addr})
                                       : NativeEgl(call, context, "eglGetConfigs",
-                                                  std::array{display, data, static_cast<unsigned>(length), count_addr});
+                                                  std::array{display, data, size, count_addr});
                     },
                     &output);
                 if (result != 0U) {
@@ -2047,7 +1313,337 @@ dx::IntrinsicHandler RomEglConfigs(const Context& context, bool choose) {
         });
     };
 }
+
+constexpr auto kEgl14 = "Landroid/opengl/EGL14;";
+
+struct EglType {
+    const char* descriptor;
+    const char* sentinel;
+};
+
+constexpr EglType kDisplay{"Landroid/opengl/EGLDisplay;", "EGL_NO_DISPLAY"};
+constexpr EglType kSurface{"Landroid/opengl/EGLSurface;", "EGL_NO_SURFACE"};
+constexpr EglType kContext{"Landroid/opengl/EGLContext;", "EGL_NO_CONTEXT"};
+
+[[noreturn]] void InvalidEglArgument(std::string message) {
+    throw dx::VmJavaThrow{"Ljava/lang/IllegalArgumentException;", std::move(message)};
+}
+
+std::uint32_t Egl14Handle(dx::IntrinsicContext& c, std::size_t i) {
+    const auto object = c.arguments[i].ref;
+    if (!object.IsValid()) InvalidEglArgument("Object is set to null.");
+    return WindowField(c.vm, object, "mHandle", "I").bits;
+}
+
+EglValue Egl14Object(dx::IntrinsicContext& c, EglType type, std::uint32_t handle) {
+    if (handle)
+        return EglValue::Ref(
+            NewPlatformObject(c.vm, type.descriptor, "(I)V", {EglValue::Int(static_cast<int>(handle))}));
+    auto& linker = c.vm.Linker();
+    const auto owner = linker.ResolveDescriptor(kEgl14);
+    const auto field = linker.FindFieldRecursive(owner, type.sentinel, type.descriptor);
+    if (!field) ModelFailure(c, type.sentinel);
+    return EglValue::Ref(dx::VmObjectRef{linker.Class(owner).static_storage[linker.Field(*field).slot]});
+}
+
+struct EglArray {
+    dx::VmObjectRef array;
+    JniSize offset;
+    JniSize remaining;
+
+    std::uint32_t Address(dx::IntrinsicContext& c) const {
+        return c.vm.Model().PrimitiveArrayAddress(array).Add(static_cast<std::uint32_t>(offset) * 4U).Value();
+    }
+};
+
+EglArray CheckEglArray(dx::IntrinsicContext& c, std::size_t i, const char* name, const char* offset_name) {
+    const auto array = c.arguments[i].ref;
+    if (!array.IsValid()) InvalidEglArgument(std::string(name) + " == null");
+    const auto offset = c.arguments[i + 1].AsInt();
+    if (offset < 0) InvalidEglArgument(std::string(offset_name) + " < 0");
+    return {array, offset, c.vm.Model().ArrayLength(array) - offset};
+}
+
+EglArray EglOutput(dx::IntrinsicContext& c, std::size_t i, const char* name = "value", const char* offset = "offset") {
+    const auto out = CheckEglArray(c, i, name, offset);
+    if (out.remaining < 1) InvalidEglArgument(std::string("length - ") + offset + " < 1 < needed");
+    return out;
+}
+
+std::uint32_t EglAttributes(dx::IntrinsicContext& c, EglArray attrs) {
+    for (JniSize i = 0; i < attrs.remaining; ++i)
+        if (c.vm.Model().GetPrimitiveElement(attrs.array, attrs.offset + i) == kNone) return attrs.Address(c);
+    InvalidEglArgument("attrib_list must contain EGL_NONE!");
+}
+
+void RejectTextureWindow(dx::IntrinsicContext& c, const Context& context) {
+    Record(c, "dexvm.egl.surface_texture_window");
+    LatchEglError(c, context, kBadNativeWindow);
+}
+
+constexpr auto kInvalidSurface = "Make sure the SurfaceView or associated SurfaceHolder has a valid Surface";
+
+std::uint32_t CreateEglWindow(dx::IntrinsicContext& c, const Context& context, std::uint32_t display,
+                              std::uint32_t config, bool egl14) {
+    // API 19 checks the array and offset before the window, then looks for EGL_NONE.
+    std::optional<EglArray> attrs;
+    if (egl14) {
+        attrs = CheckEglArray(c, 3, "attrib_list", "offset");
+        if (!c.arguments[2].ref.IsValid()) InvalidEglArgument(kInvalidSurface);
+    }
+    const auto surface = ResolveRomSurfaceWindow(c.vm, context, c.arguments[2].ref);
+    if (!surface) {
+        if (egl14) InvalidEglArgument(kInvalidSurface);
+        LatchEglError(c, context, kBadNativeWindow);
+        return 0;
+    }
+    const auto array = c.arguments[3].ref;
+    const auto address =
+        attrs ? EglAttributes(c, *attrs) : (array.IsValid() ? c.vm.Model().PrimitiveArrayAddress(array).Value() : 0U);
+    context->session->Process().UpdateSurfaceWindow(*surface);
+    const auto handle = NativeEgl(c, context, "eglCreateWindowSurface",
+                                  std::array{display, config, surface->identity.Value(), address});
+    if (handle) context->egl.window_surfaces.insert(handle);
+    return handle;
+}
+
+dx::IntrinsicHandler Egl14Configs(const Context& context, bool choose) {
+    return [context, choose](dx::IntrinsicContext& c) {
+        const auto display = Egl14Handle(c, 0);
+        const auto attrs = choose ? EglAttributes(c, CheckEglArray(c, 1, "attrib_list", "attrib_listOffset")) : 0U;
+        const auto index = choose ? 3U : 1U;
+        const auto configs = CheckEglArray(c, index, "configs", "configsOffset");
+        const auto size = c.arguments[index + 2].AsInt();
+        if (configs.remaining < std::max(size, 0)) InvalidEglArgument("length - configsOffset < config_size < needed");
+        const auto count = EglOutput(c, index + 3, "num_config", "num_configOffset");
+        const auto count_addr = count.Address(c);
+        std::vector<std::byte> storage(static_cast<std::size_t>(std::max(size, 1)) * sizeof(std::uint32_t)), output;
+        const auto result = context->session->GuestMemory().WithTemporaryGuestMemory(
+            storage, true,
+            [&](memory::GuestAddress address) {
+                const auto data = address.Value();
+                const auto capacity = static_cast<std::uint32_t>(size);
+                return choose ? NativeEgl(c, context, "eglChooseConfig",
+                                          std::array{display, attrs, data, capacity, count_addr})
+                              : NativeEgl(c, context, "eglGetConfigs", std::array{display, data, capacity, count_addr});
+            },
+            &output);
+        if (!result) return Bool(false);
+        const auto written = static_cast<JniSize>(c.vm.Model().GetPrimitiveElement(count.array, count.offset));
+        for (JniSize i = 0; i < std::min(size, written); ++i) {
+            std::uint32_t handle{};
+            for (std::size_t byte = 0; byte < sizeof(handle); ++byte)
+                handle |= std::to_integer<std::uint32_t>(output[static_cast<std::size_t>(i) * sizeof(handle) + byte])
+                          << (byte * 8U);
+            const auto wrapper = NewPlatformObject(c.vm, "Landroid/opengl/EGLConfig;", "(I)V",
+                                                   {EglValue::Int(static_cast<int>(handle))});
+            const auto root = c.vm.ProtectReferences(std::array{wrapper});
+            c.vm.Model().SetObjectElement(configs.array, configs.offset + i, wrapper);
+        }
+        return Bool(true);
+    };
+}
+
+dx::IntrinsicHandler Egl14Query(const Context& context, const char* name) {
+    return [context, name](dx::IntrinsicContext& c) {
+        const auto display = Egl14Handle(c, 0);
+        const auto resource = Egl14Handle(c, 1);
+        const auto value = EglOutput(c, 3);
+        return Bool(NativeEgl(c, context, name, std::array{display, resource, c.arguments[2].cat1, value.Address(c)}) !=
+                    0U);
+    };
+}
+
+dx::IntrinsicHandler Egl14Forward(const Context& context, const char* name, std::size_t handles) {
+    return [context, name, handles](dx::IntrinsicContext& c) {
+        std::array<std::uint32_t, 4> args{};
+        for (std::size_t i = 0; i < c.arguments.size(); ++i)
+            args[i] = i < handles ? Egl14Handle(c, i) : c.arguments[i].cat1;
+        return ForwardEgl(c, context, name, std::span(args).first(c.arguments.size()));
+    };
+}
 }  // namespace
+
+Decl Declare_android_opengl_EGL14_Natives(const Context& context) {
+    auto builder = dx::IntrinsicClassBuilder::Class("Landroid/opengl/EGL14;");
+    builder.MergesBootClass();
+    constexpr auto kPublicNative = dx::kAccPublic | dx::kAccStatic | dx::kAccNative;
+    constexpr auto kPrivateNative = dx::kAccPrivate | dx::kAccStatic | dx::kAccNative;
+    builder.StaticMethod(
+        "_nativeClassInit", "()V",
+        [](dx::IntrinsicContext& c) {
+            for (const auto type : {kContext, kDisplay, kSurface}) {
+                const auto object = NewPlatformObject(c.vm, type.descriptor, "(I)V", {EglValue::Int(0)});
+                const auto root = c.vm.ProtectReferences(std::array{object});
+                c.vm.SetIntrinsicStaticRef(kEgl14, type.sentinel, type.descriptor, object);
+            }
+            return EglValue::Void();
+        },
+        kPrivateNative);
+    builder.StaticMethod("eglGetError", "()I", Egl14Forward(context, "eglGetError", 0), kPublicNative);
+    builder.StaticMethod(
+        "eglGetDisplay", "(I)Landroid/opengl/EGLDisplay;",
+        [context](dx::IntrinsicContext& c) {
+            return Egl14Object(c, kDisplay, NativeEgl(c, context, "eglGetDisplay", std::array{c.arguments[0].cat1}));
+        },
+        kPublicNative);
+    builder.StaticMethod(
+        "eglInitialize", "(Landroid/opengl/EGLDisplay;[II[II)Z",
+        [context](dx::IntrinsicContext& c) {
+            const auto display = Egl14Handle(c, 0);
+            const auto major = EglOutput(c, 1, "major", "majorOffset");
+            const auto minor = EglOutput(c, 3, "minor", "minorOffset");
+            return Bool(
+                NativeEgl(c, context, "eglInitialize", std::array{display, major.Address(c), minor.Address(c)}) != 0U);
+        },
+        kPublicNative);
+    builder.StaticMethod("eglTerminate", "(Landroid/opengl/EGLDisplay;)Z", Egl14Forward(context, "eglTerminate", 1),
+                         kPublicNative);
+    builder.StaticMethod(
+        "eglQueryString", "(Landroid/opengl/EGLDisplay;I)Ljava/lang/String;",
+        [context](dx::IntrinsicContext& c) {
+            const auto param = c.arguments[1].cat1;
+            if (!NativeEgl(c, context, "eglQueryString", std::array{Egl14Handle(c, 0), param}))
+                return EglValue::Ref(dx::VmObjectRef{});
+            return MakeString(c, context->session->ManagedEglString(param));
+        },
+        kPublicNative);
+    builder.StaticMethod("eglGetConfigs", "(Landroid/opengl/EGLDisplay;[Landroid/opengl/EGLConfig;II[II)Z",
+                         Egl14Configs(context, false), kPublicNative);
+    builder.StaticMethod("eglChooseConfig", "(Landroid/opengl/EGLDisplay;[II[Landroid/opengl/EGLConfig;II[II)Z",
+                         Egl14Configs(context, true), kPublicNative);
+    builder.StaticMethod("eglGetConfigAttrib", "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLConfig;I[II)Z",
+                         Egl14Query(context, "eglGetConfigAttrib"), kPublicNative);
+    builder.StaticMethod(
+        "_eglCreateWindowSurface",
+        "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLConfig;Ljava/lang/Object;[II)Landroid/opengl/EGLSurface;",
+        [context](dx::IntrinsicContext& c) {
+            const auto display = Egl14Handle(c, 0);
+            const auto config = Egl14Handle(c, 1);
+            return Egl14Object(c, kSurface, CreateEglWindow(c, context, display, config, true));
+        },
+        kPrivateNative);
+    builder.StaticMethod(
+        "_eglCreateWindowSurfaceTexture",
+        "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLConfig;Ljava/lang/Object;[II)Landroid/opengl/EGLSurface;",
+        [context](dx::IntrinsicContext& c) {
+            static_cast<void>(Egl14Handle(c, 0));
+            static_cast<void>(Egl14Handle(c, 1));
+            const auto attrs = CheckEglArray(c, 3, "attrib_list", "offset");
+            if (!c.arguments[2].ref.IsValid()) InvalidEglArgument(kInvalidSurface);
+            static_cast<void>(EglAttributes(c, attrs));
+            RejectTextureWindow(c, context);
+            return Egl14Object(c, kSurface, 0);
+        },
+        kPrivateNative);
+    builder.StaticMethod(
+        "eglCreatePbufferSurface",
+        "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLConfig;[II)Landroid/opengl/EGLSurface;",
+        [context](dx::IntrinsicContext& c) {
+            const std::array args{Egl14Handle(c, 0), Egl14Handle(c, 1),
+                                  EglAttributes(c, CheckEglArray(c, 2, "attrib_list", "offset"))};
+            return Egl14Object(c, kSurface, NativeEgl(c, context, "eglCreatePbufferSurface", args));
+        },
+        kPublicNative);
+    builder.StaticMethod(
+        "eglCreatePixmapSurface",
+        "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLConfig;I[II)Landroid/opengl/EGLSurface;",
+        [](dx::IntrinsicContext&) -> EglValue {
+            throw dx::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;", "eglCreatePixmapSurface"};
+        },
+        kPublicNative);
+    builder.StaticMethod("eglDestroySurface", "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLSurface;)Z",
+                         Egl14Forward(context, "eglDestroySurface", 2), kPublicNative);
+    builder.StaticMethod("eglQuerySurface", "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLSurface;I[II)Z",
+                         Egl14Query(context, "eglQuerySurface"), kPublicNative);
+    builder.StaticMethod("eglBindAPI", "(I)Z", Egl14Forward(context, "eglBindAPI", 0), kPublicNative);
+    builder.StaticMethod("eglQueryAPI", "()I", Egl14Forward(context, "eglQueryAPI", 0), kPublicNative);
+    builder.StaticMethod("eglWaitClient", "()Z", Egl14Forward(context, "eglWaitClient", 0), kPublicNative);
+    builder.StaticMethod("eglReleaseThread", "()Z", Egl14Forward(context, "eglReleaseThread", 0), kPublicNative);
+    builder.StaticMethod(
+        "eglCreatePbufferFromClientBuffer",
+        "(Landroid/opengl/EGLDisplay;IILandroid/opengl/EGLConfig;[II)Landroid/opengl/EGLSurface;",
+        [context](dx::IntrinsicContext& c) {
+            const std::array args{Egl14Handle(c, 0), c.arguments[1].cat1, c.arguments[2].cat1, Egl14Handle(c, 3),
+                                  EglAttributes(c, CheckEglArray(c, 4, "attrib_list", "offset"))};
+            return Egl14Object(c, kSurface, NativeEgl(c, context, "eglCreatePbufferFromClientBuffer", args));
+        },
+        kPublicNative);
+    builder.StaticMethod("eglSurfaceAttrib", "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLSurface;II)Z",
+                         Egl14Forward(context, "eglSurfaceAttrib", 2), kPublicNative);
+    builder.StaticMethod("eglBindTexImage", "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLSurface;I)Z",
+                         Egl14Forward(context, "eglBindTexImage", 2), kPublicNative);
+    builder.StaticMethod("eglReleaseTexImage", "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLSurface;I)Z",
+                         Egl14Forward(context, "eglReleaseTexImage", 2), kPublicNative);
+    builder.StaticMethod("eglSwapInterval", "(Landroid/opengl/EGLDisplay;I)Z",
+                         Egl14Forward(context, "eglSwapInterval", 1), kPublicNative);
+    builder.StaticMethod(
+        "eglCreateContext",
+        "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLConfig;Landroid/opengl/EGLContext;[II)Landroid/opengl/EGLContext;",
+        [context](dx::IntrinsicContext& c) {
+            const std::array args{Egl14Handle(c, 0), Egl14Handle(c, 1), Egl14Handle(c, 2),
+                                  EglAttributes(c, CheckEglArray(c, 3, "attrib_list", "offset"))};
+            return Egl14Object(c, kContext, NativeEgl(c, context, "eglCreateContext", args));
+        },
+        kPublicNative);
+    builder.StaticMethod("eglDestroyContext", "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLContext;)Z",
+                         Egl14Forward(context, "eglDestroyContext", 2), kPublicNative);
+    builder.StaticMethod(
+        "eglMakeCurrent",
+        "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLSurface;Landroid/opengl/EGLSurface;Landroid/opengl/EGLContext;)Z",
+        Egl14Forward(context, "eglMakeCurrent", 4), kPublicNative);
+    builder.StaticMethod(
+        "eglGetCurrentContext", "()Landroid/opengl/EGLContext;",
+        [context](dx::IntrinsicContext& c) {
+            return Egl14Object(c, kContext, NativeEgl(c, context, "eglGetCurrentContext", {}));
+        },
+        kPublicNative);
+    builder.StaticMethod(
+        "eglGetCurrentSurface", "(I)Landroid/opengl/EGLSurface;",
+        [context](dx::IntrinsicContext& c) {
+            return Egl14Object(c, kSurface,
+                               NativeEgl(c, context, "eglGetCurrentSurface", std::array{c.arguments[0].cat1}));
+        },
+        kPublicNative);
+    builder.StaticMethod(
+        "eglGetCurrentDisplay", "()Landroid/opengl/EGLDisplay;",
+        [context](dx::IntrinsicContext& c) {
+            return Egl14Object(c, kDisplay, NativeEgl(c, context, "eglGetCurrentDisplay", {}));
+        },
+        kPublicNative);
+    builder.StaticMethod("eglQueryContext", "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLContext;I[II)Z",
+                         Egl14Query(context, "eglQueryContext"), kPublicNative);
+    builder.StaticMethod("eglWaitGL", "()Z", Egl14Forward(context, "eglWaitGL", 0), kPublicNative);
+    builder.StaticMethod("eglWaitNative", "(I)Z", Egl14Forward(context, "eglWaitNative", 0), kPublicNative);
+    builder.StaticMethod("eglSwapBuffers", "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLSurface;)Z",
+                         Egl14Forward(context, "eglSwapBuffers", 2), kPublicNative);
+    builder.StaticMethod(
+        "eglCopyBuffers", "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLSurface;I)Z",
+        [](dx::IntrinsicContext&) -> EglValue {
+            throw dx::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;", "eglCopyBuffers"};
+        },
+        kPublicNative);
+    return std::move(builder).Build();
+}
+
+Decl Declare_android_opengl_EGLExt_Natives(const Context& context) {
+    auto builder = dx::IntrinsicClassBuilder::Class("Landroid/opengl/EGLExt;");
+    builder.MergesBootClass();
+    constexpr auto kPublicNative = dx::kAccPublic | dx::kAccStatic | dx::kAccNative;
+    constexpr auto kPrivateNative = dx::kAccPrivate | dx::kAccStatic | dx::kAccNative;
+    builder.StaticMethod(
+        "_nativeClassInit", "()V", [](dx::IntrinsicContext&) { return EglValue::Void(); }, kPrivateNative);
+    builder.StaticMethod(
+        "eglPresentationTimeANDROID", "(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLSurface;J)Z",
+        [context](dx::IntrinsicContext& c) {
+            const auto time = c.arguments[2].wide;
+            return Bool(NativeEgl(c, context, "eglPresentationTimeANDROID",
+                                  std::array{Egl14Handle(c, 0), Egl14Handle(c, 1), static_cast<std::uint32_t>(time),
+                                             static_cast<std::uint32_t>(time >> 32U)}) != 0U);
+        },
+        kPublicNative);
+    return std::move(builder).Build();
+}
 
 Decl Declare_com_google_android_gles_jni_EGLImpl_Natives(const Context& context) {
     auto builder = dx::IntrinsicClassBuilder::Class("Lcom/google/android/gles_jni/EGLImpl;");
@@ -2137,18 +1733,15 @@ Decl Declare_com_google_android_gles_jni_EGLImpl_Natives(const Context& context)
         [context](dx::IntrinsicContext& c) {
             const auto display = RomEglHandle(c, 0, dpy);
             const auto config = RomEglHandle(c, 1, cfg);
-            const auto surface = ResolveRomSurfaceWindow(c.vm, context, c.arguments[2].ref);
-            if (!surface) {
-                LatchEglError(c, context, kBadNativeWindow);
-                return EglValue::Int(0);
-            }
-            context->session->Process().UpdateSurfaceWindow(*surface);
-            return WithIntArray(c, context, c.arguments[3].ref, false, [&](std::uint32_t address) {
-                const auto handle = NativeEgl(c, context, "eglCreateWindowSurface",
-                                              std::array{display, config, surface->identity.Value(), address});
-                if (handle) context->egl.window_surfaces.insert(handle);
-                return EglValue::Int(static_cast<int>(handle));
-            });
+            return EglValue::Int(static_cast<int>(CreateEglWindow(c, context, display, config, false)));
+        },
+        kPrivateNative);
+    builder.DirectMethod(
+        "_eglCreateWindowSurfaceTexture",
+        "(Ljavax/microedition/khronos/egl/EGLDisplay;Ljavax/microedition/khronos/egl/EGLConfig;Ljava/lang/Object;[I)I",
+        [context](dx::IntrinsicContext& c) {
+            RejectTextureWindow(c, context);
+            return EglValue::Int(0);
         },
         kPrivateNative);
 
@@ -2197,7 +1790,7 @@ Decl Declare_com_google_android_gles_jni_EGLImpl_Natives(const Context& context)
                           RomEglForward(context, "eglDestroySurface", {dpy, surf}), kPublicNative);
     builder.VirtualMethod("eglSwapBuffers",
                           "(Ljavax/microedition/khronos/egl/EGLDisplay;Ljavax/microedition/khronos/egl/EGLSurface;)Z",
-                          RomEglForward(context, "eglSwapBuffers", {dpy, surf}, true), kPublicNative);
+                          RomEglForward(context, "eglSwapBuffers", {dpy, surf}), kPublicNative);
     builder.VirtualMethod("eglTerminate", "(Ljavax/microedition/khronos/egl/EGLDisplay;)Z",
                           RomEglForward(context, "eglTerminate", {dpy}), kPublicNative);
     builder.VirtualMethod("eglGetError", "()I", RomEglForward(context, "eglGetError", {}), kPublicNative);

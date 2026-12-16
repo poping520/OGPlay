@@ -305,7 +305,8 @@ GuestThreadRunOutcome RunAndroidArmGuestThread(cpu::Cpu& cpu, A32SyscallDispatch
                                                GuestThreadLifecycle& lifecycle, memory::MemoryBus& memory_bus,
                                                cpu::FutexTable& futex_table, const std::uint64_t tick_budget,
                                                const GuestSupervisorCallHandler& hle_handler,
-                                               const A32GuestFaultContext& fault_context) {
+                                               const A32GuestFaultContext& fault_context,
+                                               const GuestThreadExitHandler& on_exit) {
     const auto initial = cpu.GetState();
     if (initial.ThreadId() == 0) {
         throw GuestThreadLifecycleError(
@@ -325,6 +326,7 @@ GuestThreadRunOutcome RunAndroidArmGuestThread(cpu::Cpu& cpu, A32SyscallDispatch
     while (consumed < tick_budget) {
         if (dispatcher.signal_binding->runtime) dispatcher.signal_binding->runtime->Deliver(cpu);
         if (lifecycle.State(initial.ThreadId()).status == GuestThreadStatus::exit_requested) {
+            if (on_exit) on_exit(initial.ThreadId());
             auto exit = lifecycle.CompleteExit(initial.ThreadId(), memory_bus, futex_table);
             return {consumed, GuestThreadRunStop::guest_exit, last, std::move(exit)};
         }
@@ -352,6 +354,7 @@ GuestThreadRunOutcome RunAndroidArmGuestThread(cpu::Cpu& cpu, A32SyscallDispatch
         updated.SetThreadPointer(state.thread_pointer);
         cpu.SetState(updated);
         if (state.status == GuestThreadStatus::exit_requested) {
+            if (on_exit) on_exit(initial.ThreadId());
             auto exit = lifecycle.CompleteExit(
                 initial.ThreadId(), memory_bus, futex_table);
             return {consumed, GuestThreadRunStop::guest_exit, last,

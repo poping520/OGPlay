@@ -84,7 +84,7 @@ TryTrace 只短锁复制有界记录，busy 不等待 graphics 线程。跨线�
 Display/config 是进程事实，Context/Surface 使用单调句柄，保存版本、share、owner、交换间隔和
 延迟销毁状态；Context 拥有 native Context，Surface 独立拥有存储，draw/read 可分别绑定。
 
-- per-thread 保存 current、bound API、sticky error；所有入口验证 display/config/type/初始化。
+- 按线程保存 current、bound API 和错误；除 eglGetError 外的 EGL 入口先清除旧错误，按操作校验 display/config/type/初始化。
   current 对象到解绑后才销毁；不同 host thread 可拥有不同 Context，跨线程抢占报 BAD_ACCESS。
   GLES fixed/client/VAO 状态按 Context 保存，纹理/VBO 内容按 share group 共享；最后 share
   退役经显式回调清理 map/sync，eglReleaseThread 不清除其他 Context 的记录。

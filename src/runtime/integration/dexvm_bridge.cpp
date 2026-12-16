@@ -222,11 +222,6 @@ void VisitAndroidSessionRoots(const DexVmAndroidContext& context, const dx::VmRo
     const auto root = [&](const dx::VmObjectRef ref) {
         if (ref.IsValid()) visit(ref);
     };
-    const auto key_root = [&](const auto& table) {
-        for (const auto& [handle, _] : table) {
-            root(dx::VmObjectRef(static_cast<std::uint32_t>(handle)));
-        }
-    };
     root(context.application);
     root(context.application_base_context);
     for (const auto& [receiver, filter] : context.local_broadcast_filters) {
@@ -358,9 +353,6 @@ void VisitAndroidSessionRoots(const DexVmAndroidContext& context, const dx::VmRo
         root(value);
     for (const auto& [_, value] : context.bitmap_lock_roots)
         root(value);
-    key_root(context.egl.egl14_configs);
-    key_root(context.egl.egl14_contexts);
-    key_root(context.egl.egl14_surfaces);
     {
         std::scoped_lock lock(context.scheduler_mutex);
         root(context.main_looper);
@@ -2600,6 +2592,9 @@ void DexVmGuestBridge::DetachThread(const std::uint64_t guest_thread_id, const s
         }
         egl.pace_changed.notify_all();
     }
+    // SignalThread returns the process identity after releasing thread_contexts_mutex.
+    if (const auto tid = impl_->SignalThread(execution_token); tid != 0U)
+        impl_->session->Process().OnEglThreadExit(tid);
     // A monitor snapshot may prepare this context from another host. Finish
     // that preparation before retiring its token and native resources.
     const std::scoped_lock preparing(impl_->native_preparation_mutex);

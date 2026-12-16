@@ -384,6 +384,7 @@ app::ConsoleResponse GuiRpcService::Request(std::string_view method, app::JsonVa
         const auto root = writer.Object();
         const auto result = writer.Object();
         if (method == "library.list") {
+            if (host_.sync_game_icons) host_.sync_game_icons(entries);
             const auto items = writer.Array();
             for (const auto& tile : tiles) {
                 const auto entry = std::find_if(entries.begin(), entries.end(),

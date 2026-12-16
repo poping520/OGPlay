@@ -8,6 +8,9 @@ ogplay_desktop_app，Android 外壳见 `frontend/android`。
 游戏库领域经 ogplay::app 外观共享，GUI 装配当前 EXE 的
 `--run-game` 子进程，不拥有 guest/runtime。Linux 使用 GTK3 和 WebKitGTK 4.1。
 
+桌面宿主需要预注册图标时，`library.list` 将可见实例的本地化名称、图标来源及两种样式的合成回调交给 HAL 同步。
+合成复用游戏库的 `ComposeRunningIcon`；注册失败只记 warn，不阻断列表加载。GUI 冒烟不写入。
+
 ## 公共 API
 
 - `GuiPlatform`：平台提供的启动器能力（按键设置、Dashboard、MCP、预检/诊断、打开目录、桌面窗口、宿主路径设置、

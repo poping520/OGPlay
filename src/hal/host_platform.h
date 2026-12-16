@@ -1,6 +1,18 @@
 #pragma once
 
+struct SDL_Window;
+
 namespace ogplay::hal {
+
+void ApplyX11WindowIdentity(SDL_Window* window);
+struct CloseConfirmation;
+[[nodiscard]] bool ShowLinuxCloseDialog(SDL_Window* owner, const CloseConfirmation& text);
+
+#if defined(__linux__) && !defined(__ANDROID__)
+inline constexpr bool kLinuxHost = true;
+#else
+inline constexpr bool kLinuxHost = false;
+#endif
 
 // Private to the HAL; frontends ask HAL interfaces about host capabilities instead. The host this build targets, as
 // constants: branches under `if constexpr` still compile on every host, and a hook declared everywhere but defined

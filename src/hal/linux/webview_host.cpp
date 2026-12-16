@@ -12,6 +12,7 @@
 #include "ogplay/app/json.h"
 #include "ogplay/app/logging.h"
 #include "ogplay/hal/webview_host.h"
+#include "game_icons.h"
 
 namespace ogplay::hal {
 namespace {
@@ -227,6 +228,8 @@ public:
     NativeWebView(WebViewHostOptions options, WebViewHostCallbacks callbacks, app::Logger& logger)
         : options_(std::move(options)), callbacks_(std::move(callbacks)), logger_(logger) {}
 
+    GameIconRegistry* GameIcons() override { return &game_icons_; }
+
     int Run() override {
         if (!std::filesystem::is_regular_file(options_.document) ||
             !std::filesystem::is_regular_file(options_.document.parent_path() / "manifest.json"))
@@ -416,6 +419,7 @@ private:
     WebViewHostOptions options_;
     WebViewHostCallbacks callbacks_;
     app::Logger& logger_;
+    LinuxGameIcons game_icons_{options_.user_data_directory, logger_};
     Object<WebKitWebContext> context_;
     Window main_;
     std::shared_ptr<Tray> tray_;

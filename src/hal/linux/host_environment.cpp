@@ -15,7 +15,11 @@
 #include <cerrno>
 
 #if !defined(__ANDROID__)
+#include "../host_platform.h"
+#include "game_identity.h"
 #include <SDL3/SDL_hints.h>
+#include <SDL3/SDL_video.h>
+#include <X11/Xutil.h>
 #endif
 
 namespace ogplay::hal {
@@ -94,6 +98,27 @@ std::optional<std::string> HostEnvironmentValue(const std::string_view name) {
     const auto* value = std::getenv(owned_name.c_str());
     return value == nullptr ? std::nullopt : std::optional<std::string>(std::string(value));
 }
+
+#if !defined(__ANDROID__)
+void SetGameApplicationIdentity(std::string_view, const std::filesystem::path& icon, std::string_view style) {
+    SetHostApplicationIdentity(GameDesktopId(icon, style));
+}
+
+void ApplyX11WindowIdentity(SDL_Window* window) {
+    const auto* id = SDL_GetHint(SDL_HINT_APP_ID);
+    if (!id || !*id) return;
+
+    // SDL leaves the executable name in WM_CLASS.res_name. GNOME matches this
+    // against the launcher's StartupWMClass before it considers res_class.
+    const auto props = SDL_GetWindowProperties(window);
+    auto* display = static_cast<Display*>(SDL_GetPointerProperty(props, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, nullptr));
+    const auto xid = static_cast<Window>(SDL_GetNumberProperty(props, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0));
+    if (!display || !xid) return;
+    std::string identity(id);
+    XClassHint names{identity.data(), identity.data()};
+    XSetClassHint(display, xid, &names);
+}
+#endif
 
 void SetHostApplicationIdentity(const std::string_view identity) {
     if (identity.empty() || identity.size() > 128 || !std::all_of(identity.begin(), identity.end(), [](const char c) {

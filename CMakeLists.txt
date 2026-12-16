@@ -156,6 +156,9 @@ ogplay_add_module(ogplay_hal Hal
     src/hal/thread.cpp
 )
 target_link_libraries(ogplay_hal PRIVATE OGPlay::Base)
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_sources(ogplay_hal PRIVATE src/hal/game_identity.cpp)
+endif()
 if(WIN32)
     target_sources(ogplay_hal PRIVATE src/hal/rgb_surface_storage.cpp)
     target_link_libraries(ogplay_hal PRIVATE bcrypt d2d1 dwmapi dwrite dxgi shell32 ws2_32)
@@ -206,11 +209,12 @@ elseif(UNIX)
             src/hal/android/launcher_task.cpp src/hal/android/host_resolver.cpp src/hal/android/native_surface.cpp)
     else()
         find_package(PkgConfig REQUIRED)
+        find_package(X11 REQUIRED)
         pkg_check_modules(GTK3 REQUIRED IMPORTED_TARGET gtk+-3.0)
         pkg_check_modules(WEBKITGTK REQUIRED IMPORTED_TARGET webkit2gtk-4.1)
         target_sources(ogplay_hal PRIVATE src/hal/linux/host_paths.cpp src/hal/linux/host_resolver.cpp
-            src/hal/linux/web_content.cpp)
-        target_link_libraries(ogplay_hal PRIVATE PkgConfig::GTK3 PkgConfig::WEBKITGTK)
+            src/hal/linux/web_content.cpp src/hal/linux/close_dialog.cpp)
+        target_link_libraries(ogplay_hal PRIVATE X11::X11 PkgConfig::GTK3 PkgConfig::WEBKITGTK)
     endif()
     target_sources(ogplay_hal PRIVATE
         src/hal/linux/file_lock.cpp

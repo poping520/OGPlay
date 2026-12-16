@@ -1,6 +1,9 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <span>
+#include <vector>
 #include <filesystem>
 #include <functional>
 #include <future>
@@ -49,10 +52,28 @@ struct WebViewHostCallbacks final {
     std::function<void()> poll;
 };
 
+// Borrowed only for the synchronous Sync call. Compose is invoked on cache misses.
+struct DesktopGameIcon final {
+    std::filesystem::path source;
+    std::string name;
+    std::string_view style;
+    std::span<const std::byte> source_png;
+    std::function<std::vector<std::byte>()> compose;
+};
+
+class GameIconRegistry {
+public:
+    virtual ~GameIconRegistry() = default;
+    virtual void Sync(std::span<const DesktopGameIcon> icons, std::span<const std::byte> branding) = 0;
+};
+
 // Main-thread-only host. Native handles never cross this interface.
 class WebViewHost {
 public:
     virtual ~WebViewHost() = default;
+
+    // Only desktops that resolve icons through pre-registered entries need this service.
+    virtual GameIconRegistry* GameIcons() { return nullptr; }
     virtual int Run() = 0;
     virtual void Evaluate(std::string_view script) = 0;
     virtual void RecordSmokeResponse() = 0;

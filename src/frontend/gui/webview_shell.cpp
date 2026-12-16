@@ -21,6 +21,7 @@
 #include "ogplay/hal/webview_host.h"
 #include "ogplay/app/profiles.h"
 #include "process_manager.h"
+#include "ogplay/app/running_icon.h"
 
 namespace ogplay::frontend {
 using namespace ogplay::app;
@@ -104,6 +105,33 @@ struct GuiOptions final {
     return {reinterpret_cast<const char*>(value.data()), value.size()};
 }
 
+void SyncGameIcons(hal::GameIconRegistry& registry, const std::vector<LibraryEntry>& entries, UiLanguage language,
+                   std::vector<std::byte>& branding) {
+    if (branding.empty()) {
+        const auto path = app::BundledDataPaths().root / "branding" / "ogplay-cartridge.png";
+        std::ifstream file(path, std::ios::binary);
+        if (!file) throw std::runtime_error("cannot read OGPlay cartridge");
+        std::vector<std::byte> bytes;
+        for (char c; file.get(c);)
+            bytes.push_back(static_cast<std::byte>(c));
+        if (!file.eof() || bytes.empty()) throw std::runtime_error("invalid OGPlay cartridge");
+        branding = std::move(bytes);
+    }
+    std::vector<hal::DesktopGameIcon> icons;
+    for (const auto& entry : entries) {
+        if (!entry.metadata || entry.icon_png.empty()) continue;
+        const auto name = LocalizedDisplayName(*entry.metadata, UiLanguageTag(language));
+        const std::span<const std::byte> source = entry.icon_png;
+        for (const auto style : {RunningIconStyle::badge, RunningIconStyle::cradle}) {
+            icons.push_back({LibraryIconPath(entry.directory), name, RunningIconStyleName(style), source,
+                             [source, style, &branding] {
+                                 return EncodeRgbaPng(ComposeRunningIcon(source, branding, style, 256));
+                             }});
+        }
+    }
+    registry.Sync(icons, branding);
+}
+
 void PrepareLog(app::Logger& logger, const std::filesystem::path& root) {
     std::filesystem::create_directories(root / "logs");
     const auto path = root / "logs" / "gui.log";
@@ -138,6 +166,17 @@ int RunGuiCommand(int argc, const char* const argv[], app::Logger& logger) {
         GuiProcessManager processes(logger);
         std::unique_ptr<hal::WebViewHost> view;
         auto host = services.Host([&] { return processes.RunningPackages(); });
+        if (!options.smoke_frames) {
+            host.sync_game_icons = [&, branding = std::vector<std::byte>{}](const auto& entries) mutable {
+                auto* registry = view->GameIcons();
+                if (!registry) return;
+                try {
+                    SyncGameIcons(*registry, entries, language, branding);
+                } catch (const std::exception& error) {
+                    logger.Write(app::LogLevel::warn, "frontend.gui.icon", error.what());
+                }
+            };
+        }
         host.launch = [&](const auto& plan) { processes.Launch(plan); };
         host.open_directory = [](const auto& path) { hal::OpenHostDirectory(path); };
         host.open_url = [](std::string_view url) {

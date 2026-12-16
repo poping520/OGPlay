@@ -301,6 +301,10 @@ public:
             if constexpr (!kAndroidHost) FitWindowToDesktop(options);
             renderer_ = SDL_CreateRenderer(window_, nullptr);
             if (renderer_ == nullptr) throw SdlError("SDL_CreateRenderer");
+            if constexpr (kLinuxHost) {
+                // Renderer creation can recreate the native X11 window.
+                if (BackendName() == "x11") ApplyX11WindowIdentity(window_);
+            }
             if constexpr (!kAndroidHost) {
                 if (!options.hidden) ShowDesktopWindow();
             }
@@ -466,9 +470,13 @@ public:
         if (window_ == nullptr) throw std::logic_error("close confirmation requires an open window");
         if constexpr (kWindowsHost) {
             return windows::ShowCloseConfirmation(Win32Handle(), text);
-        } else {
-            return ShowSdlCloseConfirmation(text);
+        } else if constexpr (kLinuxHost) {
+            if (BackendName() == "x11" || BackendName() == "wayland") {
+                modifiers_ = 0;
+                return ShowLinuxCloseDialog(window_, text);
+            }
         }
+        return ShowSdlCloseConfirmation(text);
     }
 
     WindowState State() const override {

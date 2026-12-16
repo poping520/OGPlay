@@ -23,6 +23,10 @@ Android 复用本目录的公共 POSIX 实现，修改时须同时兼容 Bionic�
   `write`，输出文件权限替换为 owner read/write。
 
 - `SetHostApplicationIdentity` 在 SDL 视频初始化前设置 SDL_HINT_APP_ID，提供 Wayland app_id 与 X11 WM_CLASS；Android 仍只校验，身份由 Java 外壳决定。
+  X11/XWayland 在首次显示前将 WM_CLASS 的实例名与类名都设为应用标识，避免 GNOME 按可执行文件名把游戏并入启动器。原生 Wayland 的窗口图标依赖合成器支持 xdg_toplevel_icon_v1。
+- 游戏关闭确认使用依附游戏窗口的透明 SDL popup（X11 override-redirect / Wayland xdg_popup），不创建独立任务栏条目。
+  Cairo/Pango 绘制遮罩、品牌图标、局部化文案和按钮，不读回游戏画面。模态期间暂停相对鼠标模式；
+  默认选中取消，Tab 或左右键切换，回车或空格选择，Esc 或再次请求关闭取消，忽略键盘自动重复。
 - `host_resolver.cpp`：glibc 的 `ResolveCancellable` 使用 getaddrinfo_a(GAI_NOWAIT)，以 10 ms 间隔检查完成和取消；gai_cancel 无法中止已执行的 NSS 查询时，完成通知持有请求并最终释放，不阻塞取消方。Bionic 无 getaddrinfo_a，由 `hal/android` 保持同步路径。
 - `host_trust.cpp`：Linux 与 Android 的 `VerifyServerChainWithHostRoots`，OpenSSL 按下条载入的系统信任根校验。
 - Linux 系统信任优先读取 SSL_CERT_FILE 与 SSL_CERT_DIR（冒号分隔目录），再依次尝试 Debian、RHEL、通用 cert.pem、Fedora ca-trust、openSUSE 的证书包；成功加载总包后不再扫描两个系统 CA 目录。Android cacerts 与系统路径顺序不变。首次加载以 hal.tls.roots 记录根数量与来源。
@@ -30,6 +34,9 @@ Android 复用本目录的公共 POSIX 实现，修改时须同时兼容 Bionic�
 
 ## 桌面启动器
 
+- 游戏进程和启动器共用 `game_identity.h`，以图标绝对路径摘要和样式生成同一 WM_CLASS / app_id。
+  `game_icons.cpp` 将合成图标放在库的 `cache/running-icons`，在 XDG 应用目录注册同名隐藏条目，无启动命令。
+  仅更新或清理带 OGPlay 运行标记的桌面条目。GNOME 缓存有延迟，首次导入后立即启动可能暂时显示默认图标。
 - `desktop_entry.cpp` 用 GtkApplication 在会话总线上按登录会话注册。再次启动恢复原窗口，
   `--run-game`、帮助、版本和冒烟不参与单例。只有主窗口关联 GtkApplication。
 - GUI 必需 Ayatana AppIndicator 3。GTK 主线程异步监听会话总线上的 StatusNotifierWatcher。

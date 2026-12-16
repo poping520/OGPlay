@@ -83,7 +83,7 @@ if(OGPLAY_BUILD_GUI)
         target_include_directories(ogplay_webview SYSTEM PUBLIC "${_webview_generated}")
         target_link_libraries(ogplay_webview PUBLIC PkgConfig::GTK3 PkgConfig::WEBKITGTK)
         pkg_check_modules(APPINDICATOR REQUIRED IMPORTED_TARGET ayatana-appindicator3-0.1)
-        add_library(ogplay_desktop_webview STATIC src/hal/linux/webview_host.cpp)
+        add_library(ogplay_desktop_webview STATIC src/hal/linux/webview_host.cpp src/hal/linux/game_icons.cpp)
         target_link_libraries(ogplay_desktop_webview PRIVATE PkgConfig::APPINDICATOR)
     else()
         # macOS uses the system WKWebView through the same pinned webview release.

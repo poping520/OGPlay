@@ -52,9 +52,10 @@ private:
 //   Linux    $XDG_DATA_HOME/OGPlay, else ~/.local/share/OGPlay
 [[nodiscard]] std::optional<std::filesystem::path> HostUserDataDirectory();
 [[nodiscard]] std::optional<std::string> HostEnvironmentValue(std::string_view name);
-// Taskbar identity of this process, set before its first window: Windows uses it as the
-// AppUserModelID, so a running game gets its own taskbar button and icon instead of joining
-// the launcher's. 1..128 characters of [A-Za-z0-9._-]; other platforms validate and ignore it.
+// Set before the first window. The raw OS identity must be 1..128 characters of [A-Za-z0-9._-].
 void SetHostApplicationIdentity(std::string_view identity);
+// The host selects the identity matching its taskbar or desktop registration scheme.
+void SetGameApplicationIdentity(std::string_view installation, const std::filesystem::path& icon,
+                                std::string_view style);
 
 }  // namespace ogplay::hal

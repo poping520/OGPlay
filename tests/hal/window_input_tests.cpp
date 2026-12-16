@@ -944,6 +944,69 @@ TEST_CASE("GPU present macOS owner preparation survives a parked producer and re
 #endif
 
 #if defined(__linux__) && !defined(__ANDROID__)
+TEST_CASE("Linux close confirmation stays a child popup and defaults to cancel") {
+    using namespace ogplay::hal;
+    if (!SDL_getenv("DISPLAY") && !SDL_getenv("WAYLAND_DISPLAY")) return;
+    SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+    auto host = CreateSdlWindowInput();
+    if (host->BackendName() != "x11" && host->BackendName() != "wayland") return;
+    host->Open({.title = "OGPlay close confirmation", .width = 540, .height = 320});
+    const std::vector<std::uint8_t> frame(16 * 16 * 4, 255);
+    host->PresentRgba8(frame, 16, 16);
+    auto* owner = SDL_GetWindowFromID(host->State().id);
+
+    struct Observation {
+        SDL_Window* parent;
+        SDL_WindowID popup{};
+    } observed{owner};
+
+    const auto watch = +[](void* data, SDL_Event* event) {
+        if (event->type == SDL_EVENT_WINDOW_SHOWN) {
+            auto& state = *static_cast<Observation*>(data);
+            auto* child = SDL_GetWindowFromID(event->window.windowID);
+            if (child && SDL_GetWindowParent(child) == state.parent &&
+                (SDL_GetWindowFlags(child) & SDL_WINDOW_POPUP_MENU))
+                state.popup = event->window.windowID;
+        }
+        return true;
+    };
+    REQUIRE(SDL_AddEventWatch(watch, &observed));
+
+    struct RemoveWatch {
+        SDL_EventFilter callback;
+        void* data;
+
+        ~RemoveWatch() { SDL_RemoveEventWatch(callback, data); }
+    } cleanup{watch, &observed};
+
+    const CloseConfirmation text{.title = "关闭游戏",
+                                 .message = "确定要关闭游戏吗？未保存的进度可能会丢失。",
+                                 .confirm_label = "关闭",
+                                 .cancel_label = "取消",
+                                 .language = "zh-CN"};
+    const auto key = [&](SDL_Keycode code, bool repeat = false) {
+        SDL_Event event{};
+        event.type = SDL_EVENT_KEY_DOWN;
+        event.key.windowID = host->State().id;
+        event.key.key = code;
+        event.key.repeat = repeat;
+        REQUIRE(SDL_PushEvent(&event));
+    };
+    key(SDLK_RIGHT, true);
+    key(SDLK_RETURN);
+    CHECK_FALSE(host->ConfirmClose(text));
+    REQUIRE(observed.popup != 0);
+    CHECK_FALSE(SDL_GetWindowFromID(observed.popup));
+    host->PresentRgba8(frame, 16, 16);
+    key(SDLK_TAB);
+    key(SDLK_ESCAPE);
+    CHECK_FALSE(host->ConfirmClose(text));
+    key(SDLK_RIGHT);
+    key(SDLK_SPACE);
+    CHECK(host->ConfirmClose(text));
+    CHECK(SDL_GetWindowFromID(host->State().id) == owner);
+}
+
 TEST_CASE("GPU present Wayland GL worker retires hidden targets and hands three generations back to SDL") {
     using namespace ogplay;
     using namespace std::chrono_literals;

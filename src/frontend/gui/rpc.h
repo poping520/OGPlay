@@ -67,6 +67,7 @@ struct GuiRpcHost final {
     // 24-hour limit of the automatic one. False when a check is already running.
     std::function<UpdateStatus()> update_status;
     std::function<bool()> check_update;
+    std::function<void(const std::vector<LibraryEntry>&)> sync_game_icons;
 };
 
 class GuiRpcService final {

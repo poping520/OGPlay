@@ -35,6 +35,7 @@
 
 - `WebViewHost`：归 ogplay_desktop_webview，移出 ogplay_hal，仅桌面链接（Windows WebView2、macOS WKWebView、Linux WebKitGTK）；仅宿主启动器使用的静态页面窗口、RPC 字符串回调、事件轮询与脚本投递；
   不暴露 native handle，不创建 guest。各桌面宿主均在 UI 线程派发 RPC；冒烟可记录响应并保存 PNG。
+  需要预注册的桌面通过 `WebViewHost::GameIcons` 提供图标注册服务。`Sync` 同步接收本库全量条目，借用的图标与合成回调仅在调用期间有效；宿主负责缓存和清理。
 - 离屏网页内容接口（供 guest WebView）：与 `WebViewHost` 分开，归 ogplay_hal，core、CLI 与 `--run-game`
   均可使用；macOS 用 WKWebView，Windows 用 WebView2，Android 用宿主 WebView，Linux 用 GTK3/WebKitGTK。
   不暴露 native handle，不含 Android/guest 语义；引擎调用只在宿主 UI 线程执行。具体 API 为 `WebContent`：`Load/LoadData/Script/Configure/Stop/Pointer/Focus` 提交异步命令，
@@ -142,6 +143,7 @@
 - `hal::WindowInput::SetIcon`：窗口打开期间以同一图标的一组尺寸（最大在前；直通 RGBA8，≤1024 边长、尺寸与像素数一致）
   设置窗口图标。SDL 以首张为主图、其余为备选：macOS 即进程 Dock 图标（各尺寸为 NSImage 表示）；Windows 另由
   hal/windows `WindowIcons` 按窗口 DPI 的小/大图标度量各取最接近且不小于的尺寸设 ICON_SMALL/ICON_BIG。失败明确传播。
+- `hal::SetGameApplicationIdentity`：由实例 ID、图标路径和样式生成宿主任务栏身份。需要预注册时须与桌面条目的标识一致。
 - `hal::SetHostApplicationIdentity`：建窗前设置进程任务栏身份，1～128 个 `[A-Za-z0-9._-]`；Windows 为
   AppUserModelID（游戏与启动器分开成组），Linux 在 SDL 视频初始化前设置 SDL_HINT_APP_ID（Wayland app_id / X11 WM_CLASS），macOS/Android 只校验。
 - `hal::InputEventType::close_requested`：用户请求关闭窗口（Android 为系统返回键/手势，不再作为按键上报），是否停止由窗口拥有者决定；`quit` 是宿主要求进程结束，不可拒绝。

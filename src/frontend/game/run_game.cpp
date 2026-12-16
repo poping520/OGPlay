@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
-#include <cctype>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -397,15 +396,10 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
     mcp_inputs = std::make_unique<agent::McpInputQueue>();
     if (mcp_port.has_value()) mcp_session = std::make_unique<agent::McpSessionControl>();
 
-    // A library launch gets its own taskbar identity before its first window, so Windows shows the
-    // game's icon on a separate button instead of folding it into the launcher's.
     if (installation_id && window_icon) {
-        std::string identity = "OGPlay.Game.";
-        for (const char c : *installation_id)
-            identity.push_back(std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' ? c : '_');
-        identity.resize(std::min<std::size_t>(identity.size(), 128));
         try {
-            hal::SetHostApplicationIdentity(identity);
+            hal::SetGameApplicationIdentity(*installation_id, *window_icon,
+                                            app::RunningIconStyleName(window_icon_style));
         } catch (const std::exception& error) {
             logger.Write(base::LogLevel::warn, "frontend.run_apk.icon", "taskbar identity unavailable", {},
                          {{"reason", std::string(error.what())}}, kUnrestrictedLog);

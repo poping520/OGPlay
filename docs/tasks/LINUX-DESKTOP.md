@@ -4,7 +4,7 @@
 依赖：[BUILD-LINUX](../playbook/BUILD-LINUX.md)、[frontend/gui](../../src/frontend/gui/MODULE.md)、[hal/linux](../../src/hal/linux/MODULE.md)、
 [gles](../../src/gles/MODULE.md)、[guest/webview](../../src/guest/webview/MODULE.md)、[GPU-PRESENT](GPU-PRESENT.md)。五个 prebuilt 均已带 linux-x64，不需要重编 SDK。
 范围：Ubuntu 24.04 基线（Clang 18、系统 libstdc++ 13、glibc ≥ 2.38），X11 与 Wayland。
-不含：版本发布、打包脚本与安装包、arm64、更低 glibc、系统托盘、应用内自动更新。
+Ubuntu 24.04 amd64 已补充 [DEB 打包和验证](../playbook/BUILD-LINUX.md#ubuntu-2404-amd64-桌面安装包)。不含版本发布、arm64、更低 glibc、应用内自动更新。
 
 ## 现状（2026-12-15，macOS 上静态核对，未在 Linux 编译）
 
@@ -39,7 +39,7 @@ L3 启动器经现有 `third_party/webview` 使用，L5 复用。选 GTK3 是因
 ## 另一台电脑的准备
 
 1. 拉取本仓库并 `git submodule update --init --recursive`，按 BUILD-LINUX 安装依赖；GUI 另需
-   `libgtk-3-dev libwebkit2gtk-4.1-dev` 与 Node 24。
+   `libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev` 与 Node 24。
 2. 从 Mac 复制 `data/android/19/framework/`（`bootdex.jar`、`framework-res.apk`）：该目录被 gitignore，拉代码得不到。
    同时使用与之配套的 `data/android/19/manifest.json`。
 3. 准备 2～3 个画面较轻的测试 APK。虚拟机尽量多分 CPU 核心与内存，安装 `mesa-vulkan-drivers` 与 `vulkan-tools`；
@@ -66,7 +66,7 @@ L3 启动器经现有 `third_party/webview` 使用，L5 复用。选 GTK3 是因
   本地入口与回环窗口的导航白名单、`rpc` 只绑主窗口、按键设置令牌经文档脚本注入、100 ms 轮询、冒烟截图、
   `GtkFileChooserNative` 选择器、打开目录、最小化。
 - `user_data_directory` 指向库根，便携模式随之生效。
-- 启动器按登录会话单例，再次打开恢复已有窗口；无托盘，关闭主窗口即退出启动器，不结束游戏。
+- 启动器按登录会话单例，再次打开恢复已有窗口；托盘可用时关闭主窗口隐藏，否则退出启动器。退出启动器不结束游戏。
 - CMake：放开 GUI 门槛；当前 `add_executable(ogplay …)` 的非 Windows 分支是 macOS bundle，需单列 Linux；
   `cmake/WebUi.cmake` 只用 `third_party/webview` 的头文件，Linux 分支需自行用 pkg-config 查找并链接 `webkit2gtk-4.1` 与 `gtk+-3.0`；
   `ogplay` 同样调用 `ogplay_stage_angle_runtime`/`ogplay_stage_ffmpeg_runtime`。
@@ -142,6 +142,11 @@ L3 已接入 Linux 启动器。Release 严格构建、安装、两项 GUI 冒烟
 Wayland 与 X11（Xvfb）均通过 GTK 自动化夹具，原生选择器导入 Sweetshop 副本、启动、重复打开恢复、
 按键设置连接并点击完成、游戏退出后收到 `ogplay-exit` 且退出码 0。独立 X11 登录会话和手工交互未验。
 证据在 `.local/linux-l3/`，包括 `wayland2.log`、`x112.log`、`final-ld/`、`entry.log` 和 `rpc-final.log`。
+
+L3 托盘补充：GNOME Wayland 经实际 AppIndicator 菜单验证隐藏、恢复、重复启动及退出。
+Sweetshop 在启动器隐藏时退出仍回报 0，托盘退出启动器后游戏能继续运行。Xvfb 隔离总线验证无宿主、
+拒绝注册、宿主消失与重新注册。Xvfb 连接 GNOME 托盘时有一次 D-Bus 连接断言、未注册图标，
+后续独立启动 6 次均通过，原因未确认。证据见 `.local/linux-tray/`。
 
 L4 X11 已接入。Xvfb + Openbox 下 `*GPU present*` 定向通过，llvmpipe 和显式 SwiftShader 均验证
 RGBA8888 源帧、上下方向、黑边、异步读回、缩放退役和三轮 SDL 回切。当前驱动未提供独立 RGB888/RGB565

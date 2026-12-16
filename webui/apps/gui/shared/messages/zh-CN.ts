@@ -403,6 +403,7 @@ export const messages: Record<string, string> = {
   "settings.update.latest": "最新版本",
   "settings.update.checkedAt": "上次检查",
   "settings.update.checking": "正在检查更新…",
+  "settings.update.linuxDeb": "安装新版 .deb 前，请先退出所有游戏，再从托盘退出 OGPlay。无需卸载旧版。",
   "settings.update.available": "发现新版本 {version}，可前往 GitHub 下载。",
   "settings.update.failed": "检查更新失败，请确认网络连接后重试。",
   "settings.update.notChecked": "尚未检查更新。OGPlay 每次启动会在后台自动检查。",

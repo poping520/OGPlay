@@ -57,7 +57,7 @@ Linux x64 第一阶段：release CLI 与 dev 单元测试可构建，HAL、WebVi
 - VFS：语义根删除返回 EBUSY、缺失自动重建（证据 `.local/sandbox-roots-{tests.log,proof.json}`）。多实例需显式
   installation-id；PackageManager 安装清单仅含当前 APK；多 ROM 未验收。
 - GUI/Dashboard（[GUI-10](KNOWN-ISSUES.md)）：C++ 外观与共享游戏库，桌面/CLI 各自拥有交互，macOS 已验证；
-  Windows Release/原生 GUI 待复验，Linux WebKitGTK 启动器已接入，见 [Linux 桌面](../tasks/LINUX-DESKTOP.md)。macOS 交付 ad-hoc 签名 OGPlay.app（[GUI-11](KNOWN-ISSUES.md)）。
+  Windows Release/原生 GUI 待复验，Linux WebKitGTK 启动器及 Ubuntu amd64 DEB 已接入，见 [Linux 桌面](../tasks/LINUX-DESKTOP.md)。macOS 交付 ad-hoc 签名 OGPlay.app（[GUI-11](KNOWN-ISSUES.md)）。
   同包导入可覆盖或另加副本；数据包默认复制入库（[GUI-12](KNOWN-ISSUES.md)）；退出后提示缺失路径挂载位置
   （[GUI-13](KNOWN-ISSUES.md)）；运行结果记 last-run.json，失败归入“待排查”（[GUI-23](KNOWN-ISSUES.md)）。
   以上 GUI 向导/App 内点击未实测；Windows 单例与托盘已实测（[GUI-21](KNOWN-ISSUES.md)）。

@@ -94,6 +94,12 @@ foreach(_data_directory IN LISTS OGPLAY_DATA_DIRECTORIES)
             "${CMAKE_CURRENT_SOURCE_DIR}/data/${_data_directory}"
             "${_ogplay_data_root}/${_data_directory}")
 endforeach()
+if(OGPLAY_BUILD_GUI AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(_ogplay_tray_icon "${CMAKE_CURRENT_SOURCE_DIR}/assets/icons/ogplay-256.png")
+    list(APPEND _ogplay_stage_data_commands
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_ogplay_tray_icon}" "${_ogplay_data_root}/branding/")
+    install(FILES "${_ogplay_tray_icon}" DESTINATION ${CMAKE_INSTALL_BINDIR}/data/branding COMPONENT Runtime)
+endif()
 add_custom_target(ogplay_stage_data ALL
     COMMAND ${CMAKE_COMMAND} -E make_directory
         "${_ogplay_data_root}"

@@ -49,7 +49,7 @@ private:
 // must report rather than guess.
 //   Windows  %APPDATA%\\OGPlay
 //   macOS    ~/Library/Application Support/OGPlay
-//   Linux    $XDG_DATA_HOME/ogplay, else ~/.local/share/ogplay
+//   Linux    $XDG_DATA_HOME/OGPlay, else ~/.local/share/OGPlay
 [[nodiscard]] std::optional<std::filesystem::path> HostUserDataDirectory();
 [[nodiscard]] std::optional<std::string> HostEnvironmentValue(std::string_view name);
 // Taskbar identity of this process, set before its first window: Windows uses it as the

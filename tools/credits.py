@@ -138,7 +138,7 @@ PROJECTS = [
 
 # Optional host restrictions, using CMAKE_SYSTEM_NAME. Unlisted projects apply to every platform.
 # webview hosts the desktop launcher and uPlot draws the desktop Dashboard; Android ships neither. SN Pro is the
-# launcher font on Windows and Android and, as a digits-only subset, the in-game FPS counter everywhere.
+# launcher font on Windows, Linux and Android and, as a digits-only subset, the in-game FPS counter everywhere.
 DESKTOP = ["Windows", "Darwin", "Linux"]
 PLATFORMS = {"webview": DESKTOP, "uplot": DESKTOP, "androidx-webkit": ["Android"]}
 

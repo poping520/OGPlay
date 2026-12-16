@@ -54,7 +54,7 @@ jobs:
             libxss-dev libxtst-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev wayland-protocols libdecor-0-dev \
             libpipewire-0.3-dev libasound2-dev libdbus-1-dev libudev-dev xvfb \
-            libgtk-3-dev libwebkit2gtk-4.1-dev
+            libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev
 
       - name: Select Linux compiler
         if: runner.os == 'Linux'

@@ -3,7 +3,7 @@
 GUI：Windows WebView2 游戏库、APK 导入、全局/实例设置、移除与独立 Dashboard 窗口。
 DASH-03：浏览器 Dashboard 顶栏、拓扑、帧采样、线程/事件与联动焦点，复用 run-apk 服务。
 支持原生文件/数据包目录选择及 APK 拖放，后台分析、确认新实例、原子入库；分包格式明确拒绝。
-Linux 暂缓；macOS WebView 宿主尚未接入，本阶段仅构建 Windows GUI。
+Linux 和 macOS 启动器分别使用 WebKitGTK 和 WKWebView。
 
 ## 构建
 
@@ -20,7 +20,7 @@ Android 启动器制品用 `npm run build:android`，只生成 `data/webui/andro
 `npm run check` 执行 TypeScript、协议、库交互及分块上传测试。
 也可配置 `-DOGPLAY_BUILD_WEBUI=ON` 后构建 `webui`，GUI 目标会先构建并校验制品。
 默认关闭该选项时，GUI 构建消费已有制品，缺失或哈希不符明确失败。
-GUI 制品按目标平台生成：仅 Windows 内嵌 SN Pro 字体，macOS 使用系统圆体；字体许可收录在全平台共用的 `data/credits.json`，仅展示时按平台筛选。
+GUI 制品按目标平台生成：Windows、Linux 与 Android 内嵌 SN Pro 字体，macOS 使用系统圆体；字体许可收录在全平台共用的 `data/credits.json`，仅展示时按平台筛选。
 `npm run build` 默认使用构建主机的平台；跨平台准备制品时设置环境变量
 `OGPLAY_WEBUI_PLATFORM=Windows|Darwin|Linux`。CMake 自动指定目标平台，并在打包前拒绝平台不匹配的 GUI 制品。
 

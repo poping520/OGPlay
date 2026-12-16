@@ -22,6 +22,7 @@ void Activate(GApplication* app, gpointer data) {
     if (launcher.running) {
         if (auto* windows = gtk_application_get_windows(GTK_APPLICATION(app))) {
             auto* window = GTK_WINDOW(windows->data);
+            gtk_widget_show(GTK_WIDGET(window));
             gtk_window_deiconify(window);
             gtk_window_present(window);
         }

@@ -176,8 +176,8 @@ NativeWindow 交给 GL owner，按 CPU 首帧交接顺序恢复 SDL；异常不�
 契约测试放在 `tests/hal/`；需要窗口的测试必须提供 headless 跳过条件。
 
 `HostUserDataDirectory()` 返回本平台的用户数据根（Windows `%APPDATA%\OGPlay`、
-macOS `~/Library/Application Support/OGPlay`、Linux `$XDG_DATA_HOME/ogplay` 或
-`~/.local/share/ogplay`）；宿主环境未声明时返回空，由调用方明确报错而不是猜测。
+macOS `~/Library/Application Support/OGPlay`、Linux `$XDG_DATA_HOME/OGPlay` 或
+`~/.local/share/OGPlay`）；宿主环境未声明时返回空，由调用方明确报错而不是猜测。
 
 FillSecureRandom 分块调用 BCryptGenRandom 的 SYSTEM_PREFERRED_RNG，链接
 bcrypt，失败抛出；Windows Release 代理/等待器定向构建与运行已验证。

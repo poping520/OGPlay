@@ -1,0 +1,20 @@
+# Standalone CPack configuration. tools/package_linux.sh stages the Runtime component
+# and the system desktop files in a private root, never in the build host's /usr.
+set(CPACK_GENERATOR DEB)
+set(CPACK_PACKAGE_NAME "ogplay")
+set(CPACK_PACKAGE_VENDOR "OGPlay contributors")
+set(CPACK_PACKAGE_CONTACT "OGPlay contributors <poping520@users.noreply.github.com>")
+set(CPACK_PACKAGE_HOMEPAGE_URL "https://github.com/poping520/OGPlay")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Desktop launcher and compatibility layer for classic Android games")
+set(CPACK_PACKAGE_DESCRIPTION "Import your APKs and game data into a per-user library and run classic Android games on Linux.")
+set(CPACK_PACKAGE_VERSION "$ENV{OGPLAY_DEB_VERSION}")
+set(CPACK_PACKAGE_FILE_NAME "ogplay_${CPACK_PACKAGE_VERSION}_amd64")
+set(CPACK_PACKAGING_INSTALL_PREFIX "/")
+set(CPACK_INSTALLED_DIRECTORIES "$ENV{OGPLAY_DEB_ROOT};/")
+set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE amd64)
+set(CPACK_DEBIAN_PACKAGE_SECTION games)
+set(CPACK_DEBIAN_PACKAGE_PRIORITY optional)
+# The GTK launcher opens system EGL dynamically before loading the private ANGLE libraries.
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "$ENV{OGPLAY_DEB_DEPENDS}, libegl1, hicolor-icon-theme")
+set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "fonts-noto-cjk, mesa-vulkan-drivers | vulkan-icd")
+set(CPACK_DEBIAN_COMPRESSION_TYPE "gzip")

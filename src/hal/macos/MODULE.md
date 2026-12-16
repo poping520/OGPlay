@@ -83,8 +83,8 @@ beforeunload 事件并等待上层回复，再允许或取消（片段导航、�
 契约测试放在 `tests/hal/`；需要窗口服务器的测试必须提供 headless 跳过条件。
 
 `HostUserDataDirectory()` 返回本平台的用户数据根（Windows `%APPDATA%\OGPlay`、
-macOS `~/Library/Application Support/OGPlay`、Linux `$XDG_DATA_HOME/ogplay` 或
-`~/.local/share/ogplay`）；宿主环境未声明时返回空，由调用方明确报错而不是猜测。
+macOS `~/Library/Application Support/OGPlay`、Linux `$XDG_DATA_HOME/OGPlay` 或
+`~/.local/share/OGPlay`）；宿主环境未声明时返回空，由调用方明确报错而不是猜测。
 
 FillSecureRandom 使用系统 arc4random_buf 产生 CSPRNG 字节。
 

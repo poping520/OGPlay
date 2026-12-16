@@ -5,10 +5,10 @@ const phone = targetPlatform === 'Android';
 
 // Classic IIFE avoids file:// ES module CORS restrictions in the system WebView.
 export default defineConfig({
-  // Windows and Android bundle SN Pro; macOS and Linux use their system faces. Android is the phone launcher: its
+  // Windows, Linux and Android bundle SN Pro; macOS uses its system face. Android is the phone launcher: its
   // own entry, and shared code drops the console side (and desktop-only features) on __OGPLAY_PHONE__.
   define: {
-    __OGPLAY_SN_PRO__: JSON.stringify(targetPlatform === 'Windows' || targetPlatform === 'Android'),
+    __OGPLAY_SN_PRO__: JSON.stringify(targetPlatform !== 'Darwin'),
     __OGPLAY_PHONE__: JSON.stringify(phone),
   },
   build: {

@@ -18,7 +18,8 @@ export function boot(Root: ComponentType) {
   });
   // The host's features decide which entries exist, so they are known before the first frame.
   void loadFeatures().then(() => {
-    if (hostPlatform() === 'Android') document.documentElement.dataset.platform = 'android';
+    const platform = hostPlatform();
+    if (platform === 'Android' || platform === 'Linux') document.documentElement.dataset.platform = platform.toLowerCase();
     document.documentElement.dataset.layout = layout();
     render(<Root />, document.getElementById('app')!);
   });

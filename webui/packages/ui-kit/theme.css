@@ -15,13 +15,14 @@
   --grain: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence baseFrequency='.9' numOctaves='2'/></filter><rect width='160' height='160' filter='url(%23n)'/></svg>");
 }
 
-/* The launcher marks Windows and Android before rendering. Put the bundled face before generic families so
-   Chromium cannot resolve ui-rounded to a system fallback and skip it. Other hosts keep their native typography.
+/* The launcher marks Windows, Linux and Android before rendering. Put the bundled face before generic families so
+   the browser cannot resolve ui-rounded to a system fallback and skip it. Other hosts keep their native typography.
    SN Pro has Latin only: CJK falls through to the language's face in --cjk. */
 :root[data-platform="windows"] {
   --font: 'SN Pro', 'Segoe UI Variable Display', 'Segoe UI', var(--cjk), sans-serif;
   --title-weight: 800;
 }
+:root[data-platform="linux"],
 :root[data-platform="android"] {
   --font: 'SN Pro', var(--cjk), sans-serif;
   --title-weight: 800;

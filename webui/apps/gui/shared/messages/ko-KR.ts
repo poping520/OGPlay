@@ -402,6 +402,7 @@ export const messages: Record<string, string> = {
   "settings.update.latest": "최신 버전",
   "settings.update.checkedAt": "마지막 확인",
   "settings.update.checking": "업데이트 확인 중…",
+  "settings.update.linuxDeb": "새 .deb를 설치하기 전에 모든 게임을 닫고 시스템 트레이에서 OGPlay를 종료하세요. 기존 버전을 삭제할 필요는 없습니다.",
   "settings.update.available": "새 버전 {version}을(를) 사용할 수 있습니다. GitHub에서 다운로드하세요.",
   "settings.update.failed": "업데이트를 확인하지 못했습니다. 네트워크 연결을 확인한 후 다시 시도하세요.",
   "settings.update.notChecked": "아직 확인하지 않았습니다. OGPlay는 시작할 때마다 백그라운드에서 확인합니다.",

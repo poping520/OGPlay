@@ -344,7 +344,13 @@ if(WIN32)
 endif()
 target_link_libraries(ogplay_desktop_integration_tests PRIVATE OGPlay::Frontend ogplay_desktop_app ogplay_desktop_webview)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND OGPLAY_BUILD_GUI)
+    target_sources(ogplay_desktop_integration_tests PRIVATE tests/frontend/gui_linux_tray_tests.cpp)
     target_link_libraries(ogplay_desktop_integration_tests PRIVATE PkgConfig::GTK3)
+    add_test(NAME frontend.gui_linux_tray
+        COMMAND dbus-run-session --config-file=${CMAKE_CURRENT_SOURCE_DIR}/tests/frontend/tray-session.conf
+            -- $<TARGET_FILE:ogplay_desktop_integration_tests> "--test-case=Linux tray*" --no-skip=true)
+    set_tests_properties(frontend.gui_linux_tray PROPERTIES LABELS "integration;frontend" TIMEOUT 30
+        ENVIRONMENT "NO_AT_BRIDGE=1;OGPLAY_TEST_TRAY_SESSION=1")
 elseif(APPLE AND OGPLAY_BUILD_GUI)
     target_sources(ogplay_desktop_integration_tests PRIVATE tests/frontend/gui_window_test_support.mm)
     target_compile_options(ogplay_desktop_integration_tests PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)

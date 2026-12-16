@@ -1,3 +1,4 @@
+import { hostPlatform } from '../shared/features';
 import { t } from '../shared/i18n';
 import { checkUpdate, openRelease, useUpdate, type UpdateStatus } from '../shared/update';
 import { Note, Paths } from './settings-ui';
@@ -29,6 +30,7 @@ export function UpdateCard({ onError }: { onError: (message: string) => void }) 
   if (status?.checked_at) rows.push([t('settings.update.checkedAt'), checkedTime(status.checked_at)]);
   return <Note icon="update" title={t('settings.update.title')}>
     <p class={status?.available ? 'update-new' : ''}>{updateSummary(status)}</p>
+    {status?.available && hostPlatform() === 'Linux' && <p>{t('settings.update.linuxDeb')}</p>}
     <Paths rows={rows} />
     <div class="acts">
       <button class={`mini${status?.available ? ' accent' : ''}`} disabled={!status || status.checking} onClick={act}>

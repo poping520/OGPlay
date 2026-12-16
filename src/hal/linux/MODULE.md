@@ -31,12 +31,16 @@ Android 复用本目录的公共 POSIX 实现，修改时须同时兼容 Bionic�
 ## 桌面启动器
 
 - `desktop_entry.cpp` 用 GtkApplication 在会话总线上按登录会话注册。再次启动恢复原窗口，
-  `--run-game`、帮助、版本和冒烟不参与单例。主窗口关闭即结束启动器，不驻留托盘。
+  `--run-game`、帮助、版本和冒烟不参与单例。只有主窗口关联 GtkApplication。
+- GUI 必需 Ayatana AppIndicator 3。GTK 主线程异步监听会话总线上的 StatusNotifierWatcher。
+  桌面有托盘宿主且图标注册成功后，关闭主窗口只隐藏，继续轮询游戏进程；菜单可恢复或退出。
+  宿主或连接消失时恢复隐藏窗口，未连接时关闭即退出。恢复不重新导航，冒烟不注册托盘。
 - 启动器在加载桌面模块前先加载系统 `libEGL.so.1`，供 WebKitGTK 的 GStreamer 使用。
   游戏子进程不预加载系统 EGL，由 `libogplay.so` 依赖的 ANGLE 提供 EGL。
 - `webview_backend.cpp` 编译固定版本的 webview，构建目录副本从宿主 GtkWindow 取得 WebKitWebContext。
   主窗口和辅助窗口共用库根下的 `WebKitGTK/{data,cache}`，不改进程的 XDG 环境。
 - `webview_host.cpp` 在 GTK 主线程处理导航、RPC、100 ms 轮询、异步原生选择器及截图。
+  GTK 窗口默认图标与托盘共用随包品牌图标，桌面入口使用稳定的 ogplay 标识。
   主窗口只接受指定本地入口。辅助窗口只接受指定回环地址，按用途和实例复用，不绑定启动器 RPC。
   退出时先停止接收 RPC，再派发已排队的回复，先销毁 WebView 再释放其借用的窗口。
 
@@ -45,8 +49,8 @@ Android 复用本目录的公共 POSIX 实现，修改时须同时兼容 Bionic�
 契约测试放在 `tests/hal/`；需要显示服务的测试必须提供 headless 跳过条件。
 
 `HostUserDataDirectory()` 返回本平台的用户数据根（Windows `%APPDATA%\OGPlay`、
-macOS `~/Library/Application Support/OGPlay`、Linux `$XDG_DATA_HOME/ogplay` 或
-`~/.local/share/ogplay`）；宿主环境未声明时返回空，由调用方明确报错而不是猜测。
+macOS `~/Library/Application Support/OGPlay`、Linux `$XDG_DATA_HOME/OGPlay` 或
+`~/.local/share/OGPlay`）；宿主环境未声明时返回空，由调用方明确报错而不是猜测。
 
 FillSecureRandom 循环调用 getrandom，处理 EINTR/短读，其余失败抛出。
 

@@ -1,6 +1,7 @@
 #define WEBVIEW_HEADER
 #include <webview/webview.h>
 #include <webkit2/webkit2.h>
+#include <libayatana-appindicator/app-indicator.h>
 
 #include <algorithm>
 #include <cctype>
@@ -31,7 +32,7 @@ struct Window final {
     std::string url;
     GtkWidget* widget{};
     webview_t view{};
-    bool closed{};
+    bool closed{}, hide_on_close{};
 
     ~Window() {
         if (view) webview_destroy(view);
@@ -70,7 +71,8 @@ struct Window final {
         // The upstream engine borrows our GtkWindow. Tear down the engine before its parent.
         g_signal_connect(widget, "delete-event",
                          G_CALLBACK(+[](GtkWidget* window, GdkEvent*, gpointer data) -> gboolean {
-                             static_cast<Window*>(data)->closed = true;
+                             auto& owner = *static_cast<Window*>(data);
+                             if (!owner.hide_on_close) owner.closed = true;
                              gtk_widget_hide(window);
                              return TRUE;
                          }),
@@ -82,6 +84,140 @@ struct Window final {
         gtk_widget_show_all(widget);
         gtk_window_present(GTK_WINDOW(widget));
     }
+};
+
+// The watcher can be running without a panel. Only hide once both the panel
+// and our own indicator registration have been confirmed.
+class Tray final {
+public:
+    explicit Tray(Window& window) : window_(window) {}
+
+    ~Tray() {
+        if (watcher_) g_signal_handlers_disconnect_by_data(watcher_.get(), this);
+        if (indicator_) {
+            g_signal_handlers_disconnect_by_data(indicator_.get(), this);
+            g_signal_handlers_disconnect_by_data(show_, this);
+            g_signal_handlers_disconnect_by_data(quit_, this);
+            app_indicator_set_status(indicator_.get(), APP_INDICATOR_STATUS_PASSIVE);
+        }
+    }
+
+    static std::shared_ptr<Tray> Start(Window& window, const WebViewShellText& text, const Path& icon) {
+        auto tray = std::make_shared<Tray>(window);
+        tray->icon_ = icon;
+        tray->SetText(text);
+        // Never block the GTK thread on another process, even during startup.
+        g_dbus_proxy_new_for_bus(G_BUS_TYPE_SESSION, G_DBUS_PROXY_FLAGS_DO_NOT_AUTO_START, nullptr,
+                                 "org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher",
+                                 "org.kde.StatusNotifierWatcher", nullptr, Ready, new std::weak_ptr<Tray>(tray));
+        return tray;
+    }
+
+    void SetText(const WebViewShellText& text) {
+        show_text_ = text.tray_show;
+        quit_text_ = text.tray_quit;
+        if (indicator_) {
+            gtk_menu_item_set_label(GTK_MENU_ITEM(show_), show_text_.c_str());
+            gtk_menu_item_set_label(GTK_MENU_ITEM(quit_), quit_text_.c_str());
+        }
+    }
+
+private:
+    static void Ready(GObject*, GAsyncResult* result, gpointer data) {
+        std::unique_ptr<std::weak_ptr<Tray>> pending(static_cast<std::weak_ptr<Tray>*>(data));
+        Object<GDBusProxy> proxy(g_dbus_proxy_new_for_bus_finish(result, nullptr));
+        auto self = pending->lock();
+        if (!self || !proxy) return;
+        self->watcher_ = std::move(proxy);
+        auto* watcher = self->watcher_.get();
+        g_signal_connect(
+            watcher, "g-properties-changed",
+            G_CALLBACK(+[](GDBusProxy*, GVariant* changes, const gchar* const* invalidated, gpointer user) {
+                // Some panels only signal host changes. An unrelated item update must not
+                // overwrite that signal with the proxy's stale cached host property.
+                constexpr auto property = "IsStatusNotifierHostRegistered";
+                gboolean present{};
+                if (g_variant_lookup(changes, property, "b", &present))
+                    static_cast<Tray*>(user)->SetHost(present);
+                else if (g_strv_contains(invalidated, property))
+                    static_cast<Tray*>(user)->SetHost(false);
+            }),
+            self.get());
+        g_signal_connect(watcher, "notify::g-name-owner", G_CALLBACK(+[](GObject*, GParamSpec*, gpointer user) {
+                             static_cast<Tray*>(user)->ReadHost();
+                         }),
+                         self.get());
+        g_signal_connect(watcher, "g-signal",
+                         G_CALLBACK(+[](GDBusProxy*, const gchar*, const gchar* signal, GVariant*, gpointer user) {
+                             auto& tray = *static_cast<Tray*>(user);
+                             if (g_str_equal(signal, "StatusNotifierHostRegistered")) tray.SetHost(true);
+                             if (g_str_equal(signal, "StatusNotifierHostUnregistered")) tray.SetHost(false);
+                         }),
+                         self.get());
+        self->ReadHost();
+    }
+
+    void ReadHost() {
+        auto* value = g_dbus_proxy_get_cached_property(watcher_.get(), "IsStatusNotifierHostRegistered");
+        SetHost(value && g_variant_is_of_type(value, G_VARIANT_TYPE_BOOLEAN) && g_variant_get_boolean(value));
+        if (value) g_variant_unref(value);
+    }
+
+    void SetHost(bool available) {
+        if (host_ == available) return;
+        host_ = available;
+        if (host_ && !indicator_) {
+            indicator_.reset(app_indicator_new("ogplay", icon_.c_str(), APP_INDICATOR_CATEGORY_APPLICATION_STATUS));
+            if (!indicator_) return;
+            auto* menu = gtk_menu_new();
+            show_ = gtk_menu_item_new_with_label(show_text_.c_str());
+            quit_ = gtk_menu_item_new_with_label(quit_text_.c_str());
+            gtk_menu_shell_append(GTK_MENU_SHELL(menu), show_);
+            gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
+            gtk_menu_shell_append(GTK_MENU_SHELL(menu), quit_);
+            gtk_widget_show_all(menu);
+            g_signal_connect(show_, "activate",
+                             G_CALLBACK(+[](GtkMenuItem*, gpointer data) { static_cast<Tray*>(data)->Restore(); }),
+                             this);
+            g_signal_connect(quit_, "activate", G_CALLBACK(+[](GtkMenuItem*, gpointer data) {
+                                 static_cast<Tray*>(data)->window_.closed = true;
+                             }),
+                             this);
+            g_signal_connect(indicator_.get(), APP_INDICATOR_SIGNAL_CONNECTION_CHANGED,
+                             G_CALLBACK(+[](AppIndicator*, gboolean connected, gpointer data) {
+                                 auto& tray = *static_cast<Tray*>(data);
+                                 tray.connected_ = connected;
+                                 tray.Update();
+                             }),
+                             this);
+            app_indicator_set_title(indicator_.get(), "OGPlay");
+            app_indicator_set_menu(indicator_.get(), GTK_MENU(menu));
+        }
+        if (indicator_)
+            app_indicator_set_status(indicator_.get(),
+                                     host_ ? APP_INDICATOR_STATUS_ACTIVE : APP_INDICATOR_STATUS_PASSIVE);
+        Update();
+    }
+
+    void Update() {
+        window_.hide_on_close = host_ && connected_;
+        if (!window_.hide_on_close && !gtk_widget_get_visible(window_.widget)) Restore();
+    }
+
+    void Restore() {
+        if (window_.closed) return;
+        gtk_widget_show(window_.widget);
+        gtk_window_deiconify(GTK_WINDOW(window_.widget));
+        gtk_window_present(GTK_WINDOW(window_.widget));
+    }
+
+    Window& window_;
+    Path icon_;
+    std::string show_text_, quit_text_;
+    Object<GDBusProxy> watcher_;
+    Object<AppIndicator> indicator_;
+    GtkWidget *show_{}, *quit_{};
+    bool host_{}, connected_{};
 };
 
 class NativeWebView final : public WebViewHost {
@@ -96,6 +232,9 @@ public:
             !std::filesystem::is_regular_file(options_.document.parent_path() / "manifest.json"))
             throw std::runtime_error("GUI Web UI is missing; build webui and stage data/webui/gui");
         if (!gtk_init_check(nullptr, nullptr)) throw std::runtime_error("Cannot initialize GTK");
+        const auto icon = std::filesystem::absolute(options_.document).parent_path().parent_path().parent_path() /
+                          "branding/ogplay-256.png";
+        gtk_window_set_default_icon_from_file(icon.c_str(), nullptr);
         const auto profile = std::filesystem::absolute(options_.user_data_directory) / "WebKitGTK";
         Object<WebKitWebsiteDataManager> manager(
             webkit_website_data_manager_new("base-data-directory", (profile / "data").c_str(), "base-cache-directory",
@@ -118,10 +257,13 @@ public:
             main_.view,
             ("window.__ogplaySmoke=" + std::to_string(options_.smoke_responses.value_or(0)) + ";").c_str()));
         main_.Show();
+        if (!options_.smoke_responses && gtk_window_get_application(GTK_WINDOW(main_.widget)))
+            tray_ = Tray::Start(main_, options_.shell_text, icon);
         const auto timer = g_timeout_add(100, Tick, this);
         while ((!main_.closed && !failure_) || capturing_)
             g_main_context_iteration(nullptr, TRUE);
         g_source_remove(timer);
+        tray_.reset();
         // Unbind before draining replies already dispatched by webview_return.
         // Their queued closures still refer to the GTK engine.
         main_.closed = true;
@@ -141,7 +283,9 @@ public:
 
     void RecordSmokeResponse() override { ++lists_; }
 
-    void SetShellText(const WebViewShellText&) override {}
+    void SetShellText(const WebViewShellText& text) override {
+        if (tray_) tray_->SetText(text);
+    }
 
     void Minimize() override { gtk_window_iconify(GTK_WINDOW(main_.widget)); }
 
@@ -274,6 +418,7 @@ private:
     app::Logger& logger_;
     Object<WebKitWebContext> context_;
     Window main_;
+    std::shared_ptr<Tray> tray_;
     Windows dashboards_, editors_;
     std::promise<Selection> selection_;
     Object<GtkFileChooserNative> picker_;

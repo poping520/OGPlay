@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=OGPlay
+Comment=Play classic Android games
+Comment[zh_CN]=运行经典安卓游戏
+Exec=@EXEC@
+Icon=@ICON@
+Terminal=false
+Categories=Game;
+StartupWMClass=ogplay
+StartupNotify=true

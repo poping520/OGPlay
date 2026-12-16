@@ -31,6 +31,7 @@ Linux x64 第一阶段：release CLI 与 dev 单元测试可构建，HAL、WebVi
 
 | 游戏 | 平台 | 到达点 | 阻塞 / 待办 | 任务 |
 | --- | --- | --- | --- | --- |
+| Inotia3 1.4.5 | Linux X11 / Wayland | Release/threaded，关闭 Play、联网、不限帧，存档副本到中文条款并可滚动，分别呈现 74 / 82 帧、退出 0 | 开启 Play 时启动等待链未处理，标题和游戏流程未验。证据 `.local/linux-egl-rgb/` | — |
 | Wind-up Knight 2 1.8 (`com.robotinvader.knightmare2`) | macOS arm64 | Release/threaded 使用沙盒副本，`libmono.so+0x2cd994` 读取 `0x3079af00` 时投递 SIGSEGV，呈现 1,800 帧、退出 0 | 无新终止首错，交互、声音、长时及跨平台未验。证据 `.local/knightmare2-fix/` | — |
 | Flappy Birds Family 1.0.4 (`com.dotgears.flapfire`) | macOS | Release/threaded 使用存档副本，捕获 `DOTENGINE: Atlas=`，越过原第 2 帧 GLThread 字符串长度错误，呈现 600 帧、退出 0 | 无新终止首错；交互、长时和跨平台未验。证据 `.local/flapfire-liblog-fix/` | — |
 | The Blockheads 1.7.6 (`com.noodlecake.blockheads`) | macOS / Android 4.4.4 参考 | 同 APK 真机正常；通用 eventfd/eventfd2、OpenSL 非整帧入队及即时预取接通。已有存档副本到 CREATE WORLD，菜单、OFFLINE/ONLINE 点击及 MCP 暂停恢复后共 16 段约 2 秒采样：消费 43,660–44,179 源帧/s，欠载帧与次数增量均为 0；最终 1,262 帧、退出 0，截图非黑且无 guestFault | 无 Enqueue 失败或关闭超时；用户听测按钮音效正常。`Failed waiting for AudioManagerService!` 为原版主线程等待所致，真机同样出现且服务随后连上（`.local/blockheads-audiofocus-20261211/`）。定向回归通过，证据 `.local/blockheads-opensl-prefetch-20261211/run-03/`；原存档未改，完整游戏、跨平台未验 | — |

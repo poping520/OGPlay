@@ -54,11 +54,11 @@ void CheckX11(gles::AngleDevice device) {
         gles::EglDisplayMode::window);
     REQUIRE(display->WindowCapable());
     auto presenter = gles::WindowPresenter::Create(display, window);
-    // X11 Vulkan may expose only RGBA pbuffers. Exercise every advertised format.
+    REQUIRE(display->SupportsRgbSurface());
     const auto rgba = gles::EglColorFormat::rgba8888;
     int round = 0;
-    for (auto format : {rgba, display->SupportsRgbSurface() ? gles::EglColorFormat::rgb888 : rgba,
-                        display->SupportsRgb565Surface() ? gles::EglColorFormat::rgb565 : rgba}) {
+    for (auto format :
+         {rgba, gles::EglColorFormat::rgb888, display->SupportsRgb565Surface() ? gles::EglColorFormat::rgb565 : rgba}) {
         ++round;
         CAPTURE(static_cast<int>(format));
         auto surface = gles::EglSurfaceResources::Create(display, 8, 4, 0x305c, false, format);
@@ -69,7 +69,13 @@ void CheckX11(gles::AngleDevice device) {
             MESSAGE("X11 Vulkan renderer: " << renderer);
             if (device == gles::AngleDevice::swiftshader) CHECK(renderer.find("SwiftShader") != std::string::npos);
         }
-        frame.ClearColor(.125F * static_cast<float>(round), .5F, .875F, 1);
+        if (format != rgba) {
+            CHECK(display->ConfigAttribute(0x3033, format) == 1);  // EGL_SURFACE_TYPE = EGL_PBUFFER_BIT
+            CHECK(display->ConfigAttribute(0x3020, format) == (format == gles::EglColorFormat::rgb888 ? 24 : 16));
+            CHECK(display->ConfigAttribute(0x3021, format) == 0);
+            CHECK(frame.GetIntegers(0x0D55, 1).at(0) == 0);  // GL_ALPHA_BITS
+        }
+        frame.ClearColor(.125F * static_cast<float>(round), .5F, .875F, format == rgba ? 1 : 0);
         frame.Clear(0x4000);
         frame.SetScissorEnabled(true);
         frame.Scissor(0, 2, 8, 2);
@@ -77,6 +83,7 @@ void CheckX11(gles::AngleDevice device) {
         frame.Clear(0x4000);
         frame.SetScissorEnabled(false);
         auto pixels = frame.ReadRgba8();
+        CHECK(pixels.at(3 * 8 * 4 + 3) == 255);
         if (round == 1) {
             std::promise<std::vector<std::uint8_t>> captured;
             auto ready = captured.get_future();

@@ -277,7 +277,10 @@ display 创建时通过 `EGL_ANGLE_platform_angle_d3d_luid` 传入，其他后�
 `EGL_PLATFORM_WAYLAND_KHR`，传入 SDL 窗口的原生 display。
 系统 Vulkan 与显式 SwiftShader 使用相同窗口契约。Linux 未提供原生 display 时保持 headless。
 D3D11 仅在 win32 原生平台窗口化；Metal 保留原 display 属性。
-窗口 config 同时要求 WINDOW/PBUFFER_BIT。Windows Vulkan 回退自动解析为 headless，
+宿主窗口输出的 config 同时要求 WINDOW/PBUFFER_BIT。Linux X11 与 Wayland 的 RGB888、RGB565
+源配置按 Vulkan 图像能力单独提供，只要求 PBUFFER_BIT，不用它们创建宿主窗口。
+只有命中真实 RGB565 配置时才在浮层混合前按 5/6/5 UNORM 舍入到 8 位，与 CPU 读回一致。
+Windows Vulkan 回退自动解析为 headless，
 `WindowCapable` 与 `EglContextInfo::display_mode` 反映有效模式，不误用 Android 平台。隐藏、离屏与手动会话不改变 display。模式随 `EglContextInfo` 传递，异步读回 collector 必须继承生产者
 模式和 `AngleBackend::native_display`，否则跨 display 的共享 Context 会失败。
 

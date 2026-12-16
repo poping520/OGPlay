@@ -42,6 +42,7 @@
 #include "ogplay/hal/audio.h"
 #include "ogplay/hal/clock.h"
 #include "ogplay/hal/host_environment.h"
+#include "ogplay/hal/web_content.h"
 #include "ogplay/hal/window_input.h"
 #include "ogplay/input/control_mapper.h"
 #include "ogplay/session/control_config.h"
@@ -676,6 +677,11 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
             break;
         case hal::NativeWindowPlatform::none: break;
         }
+        // Uncapped frames can skip WaitHostEvents entirely or only take its precise-sleep path.
+        // WebKitGTK still needs the host UI thread to dispatch queued page creation and updates.
+        const bool pump_linux_web_content = !mcp_manual_step && frame_period_ns == 0U &&
+                                            (app_request.backend.native_platform == gles::AngleNativePlatform::x11 ||
+                                             app_request.backend.native_platform == gles::AngleNativePlatform::wayland);
         app_request.filesystem = &filesystem;
         app_request.progress = runtime_progress;
         std::shared_ptr<runtime::DirectPresentation> direct_presentation;
@@ -1206,6 +1212,7 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
         outcome.loop_entered = true;
         bool host_text_input{};
         while (!quit && !guest->ExitRequested() && !(dex_context && runtime::SessionExitRequested(*dex_context))) {
+            if (pump_linux_web_content) hal::PumpWebContentEvents();
             const bool wants_text = !host_background && !failure &&
                                     mcp_lifecycle == agent::McpLifecycleState::running &&
                                     dex_context->host_ime_visible.load();

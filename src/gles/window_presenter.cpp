@@ -118,7 +118,7 @@ struct WindowPresenter::Impl {
             "void main(){vec4 c=texture2D(image,uv);"
             // Skip HUD coordinates and bounds checks for the usual plain source blit.
             "if(!hasHud&&!rgb565){gl_FragColor=c;return;}"
-            // D3D11's B5G6R5 sampling can expand bits differently from ANGLE's
+            // Packed RGB565 sampling can expand bits differently from ANGLE's
             // normalized ReadPixels conversion. Match the CPU path's 8-bit rounding.
             "if(rgb565)c.rgb=floor(floor(c.rgb*vec3(31.,63.,31.)+.5)*vec3(255./31.,255./63.,255./31.)+.5)/255.;"
             "vec2 pixel=floor(vec2(uv.x,flipped?uv.y:1.-uv.y)*sourceSize);"
@@ -322,9 +322,12 @@ bool WindowPresenter::Present(const std::shared_ptr<EglSurfaceResources>& source
             return false;
         }
         p.Initialize();
-        // Only D3D11 needs B5G6R5 normalization. On Vulkan a missing RGB565
-        // config can alias the RGBA config and would quantize normal frames.
-        if (p.display->Info().backend.renderer == AngleRenderer::d3d11 && p.format_source.lock() != source) {
+        // A missing RGB565 config aliases RGBA. Never quantize those frames.
+        const auto& backend = p.display->Info().backend;
+        const bool linux_rgb565 = (backend.native_platform == AngleNativePlatform::x11 ||
+                                   backend.native_platform == AngleNativePlatform::wayland) &&
+                                  p.display->SupportsRgb565Surface();
+        if ((backend.renderer == AngleRenderer::d3d11 || linux_rgb565) && p.format_source.lock() != source) {
             EGLint actual{}, packed{};
             p.CheckEgl(
                 eglQuerySurface(p.Display(), reinterpret_cast<EGLSurface>(source->Surface()), EGL_CONFIG_ID, &actual));

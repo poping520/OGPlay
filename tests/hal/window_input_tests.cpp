@@ -1041,11 +1041,27 @@ TEST_CASE("GPU present Wayland GL worker retires hidden targets and hands three 
             auto display = gles::EglDisplayResources::Create(
                 {gles::AngleRenderer::vulkan, device, {}, gles::AngleNativePlatform::wayland, native}, {},
                 gles::EglDisplayMode::window);
+            auto presenter = gles::WindowPresenter::Create(display, window);
+            for (const auto rgb : {gles::EglColorFormat::rgb888, gles::EglColorFormat::rgb565}) {
+                const bool packed = rgb == gles::EglColorFormat::rgb565;
+                if (packed && !display->SupportsRgb565Surface()) continue;
+                if ((!packed && !display->SupportsRgbSurface()) || display->ConfigAttribute(0x3033, rgb) != 1 ||
+                    display->ConfigAttribute(0x3020, rgb) != (packed ? 16 : 24) ||
+                    display->ConfigAttribute(0x3021, rgb) != 0)
+                    throw std::runtime_error("Wayland RGB pbuffer config missing or invalid");
+                auto source = gles::EglSurfaceResources::Create(display, 8, 4, 0x305c, false, rgb);
+                auto rgb_frame = gles::AngleFrame::CreateContext(display, 2, 0, rgb);
+                rgb_frame.BindSurfaces(source, source);
+                rgb_frame.ClearColor(.25F, .5F, .75F, 0);
+                rgb_frame.Clear(0x4000);
+                if (rgb_frame.GetIntegers(0x0D55, 1).at(0) != 0 || rgb_frame.ReadRgba8().at(3) != 255 ||
+                    !presenter->Present(source, {}))
+                    throw std::runtime_error("Wayland RGB rendering or presentation failed");
+            }
             auto surface =
                 gles::EglSurfaceResources::Create(display, 8, 4, 0x305c, false, gles::EglColorFormat::rgba8888);
             auto frame = gles::AngleFrame::CreateContext(display, 2, 0, gles::EglColorFormat::rgba8888);
             frame.BindSurfaces(surface, surface);
-            auto presenter = gles::WindowPresenter::Create(display, window);
             frame.ClearColor(.125F, .5F, .875F, 1);
             frame.Clear(0x4000);
             auto pixels = frame.ReadRgba8();

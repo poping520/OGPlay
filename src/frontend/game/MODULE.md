@@ -97,7 +97,8 @@ FPS 上限生效时，本步剩余时间内新读回的帧到达即呈现：沿�
 以最多 1 ms 的 WaitHostEvents 切片取帧，并显式服务短等待中的宿主 UI 事件；不增加固定一帧延迟，
 不改变 swap 放行或 guest Clock。取帧前仅收集已变化的 WindowSystem 像素，使经 ROM holder 发布的
 异步读回无需等下一步合成。已到截止时刻不再等待，呈现与宿主回调的耗时从剩余预算扣除。
-不限帧率与 MCP 手动步进仍只取最新帧，步进后无呈现时保留空闲睡眠；后台和暂停分支不变。
+不限帧率与 MCP 手动步进仍只取最新帧，步进后无呈现时保留空闲睡眠。
+Linux X11、Wayland 不限帧实时循环在每轮开头泵送 WebKitGTK 事件，确保没有长等待时仍能创建网页并派发更新。
 Android 后台期间空闲等待为 50 ms，每秒约 20 次唤醒，前台通知、MCP 请求和退出广播增加的轮询延迟最多为 50 ms。
 
 Android、macOS、Windows、Linux X11 和 Wayland 实时窗口按 HAL 发布的平台事实显式传入原生平台类型，并选择可窗口化 display。后台/挂起、超采样及
@@ -129,7 +130,7 @@ GPU 拥有窗口时释放空闲的 CPU 浮层合成暂存；保留最近读回�
 冻结不增加 Android lifecycle 或 guest 时间跳变；这与此前等待 CPU 首帧的可观察边界相同。
 
 支持 Android Vulkan、macOS Metal 与 Windows D3D11 的 RGBA8888/RGB888/RGB565 backing。
-Linux X11 和 Wayland 使用 SDL 的原生 display 与 Vulkan，源格式以 ANGLE 实际提供的配置为准，已验证 RGBA8888。
+Linux X11 和 Wayland 使用 SDL 的原生 display 与 Vulkan，源格式按 ANGLE 实际配置支持 RGBA8888、RGB888 和 RGB565。
 Linux 窗口 display 初始化失败时重试 headless，呈现资源失败时由原有流程交还 SDL。
 多图层 GPU 合成、独立呈现线程及 vsync 主循环仍不支持。认证来自 WindowSystem，不以游戏名或帧存储形式判定。
 性能复核采用同会话 HEAD Release 基线、MC3 同一标题/菜单、限 60 帧；macOS 取 20 秒进程 CPU

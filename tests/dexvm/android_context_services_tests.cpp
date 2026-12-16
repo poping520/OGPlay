@@ -636,12 +636,39 @@ TEST_CASE("DVM228 ActivityManager reports fresh current process facts and lifecy
     }
 }
 
+TEST_CASE("Debug ROM forwards debugger tracing allocation and HPROF queries") {
+    for (const auto backend : ogplay::test::InterpreterBackends()) {
+        AndroidValueVm f(backend);
+        constexpr auto debug = "Landroid/os/Debug;";
+        CHECK(f.Static(debug, "isDebuggerConnected", "()Z").AsInt() == 0);
+        f.Static(debug, "waitForDebugger", "()V");
+        f.Static(debug, "stopMethodTracing", "()V");
+        CHECK(f.Static(debug, "getThreadAllocCount", "()I").AsInt() == 0);
+        CHECK(f.Static(debug, "getGlobalAllocSize", "()I").AsInt() == 0);
+        CHECK(f.Static("Ldalvik/system/VMDebug;", "getAllocCount", "(I)I", {VmValue::Int(0)}).AsInt() == -1);
+        CHECK(f.Static(debug, "getLoadedClassCount", "()I").AsInt() > 0);
+        const auto dump = f.StaticOutcome(debug, "dumpHprofData", "(Ljava/lang/String;)V",
+                                          {VmValue::Ref(f.vm.NewStringUtf8("/sdcard/a.hprof"))});
+        REQUIRE(dump.exception.IsValid());
+        CHECK(f.linker.Class(dump.exception_class).descriptor == "Ljava/lang/UnsupportedOperationException;");
+    }
+}
+
 TEST_CASE("DVM-239 Debug MemoryInfo keeps original values Parcel and failure semantics") {
     for (const auto backend : ogplay::test::InterpreterBackends()) {
         AndroidValueVm f(backend);
         const auto debug = f.linker.ResolveDescriptor("Landroid/os/Debug;");
         CHECK(f.linker.Class(debug).is_boot_dex);
         REQUIRE_FALSE(f.vm.EnsureClassInitialized(debug).exception.IsValid());
+        auto* session = f.context->session;
+        f.context->session = nullptr;
+        for (const auto* name : {"getNativeHeapAllocatedSize", "getNativeHeapFreeSize", "getNativeHeapSize"}) {
+            CAPTURE(std::string_view(name));
+            const auto outcome = f.StaticOutcome("Landroid/os/Debug;", name, "()J", {});
+            REQUIRE(outcome.exception.IsValid());
+            CHECK(f.linker.Class(outcome.exception_class).descriptor == "Ljava/lang/UnsupportedOperationException;");
+        }
+        f.context->session = session;
         f.context->read_process_memory = []() -> std::optional<GuestProcessMemorySnapshot> { return std::nullopt; };
         const auto info = f.New("Landroid/os/Debug$MemoryInfo;");
         const auto root = f.vm.ProtectReferences(std::array{info});
@@ -651,6 +678,9 @@ TEST_CASE("DVM-239 Debug MemoryInfo keeps original values Parcel and failure sem
             return f.StaticOutcome("Landroid/os/Debug;", "getMemoryInfo", "(Landroid/os/Debug$MemoryInfo;)V",
                                    {VmValue::Ref(object)});
         };
+        const auto missing_pss = f.StaticOutcome("Landroid/os/Debug;", "getPss", "()J");
+        REQUIRE(missing_pss.exception.IsValid());
+        CHECK(f.linker.Class(missing_pss.exception_class).descriptor == "Ljava/lang/UnsupportedOperationException;");
         const auto absent = query(info);
         REQUIRE(absent.exception.IsValid());
         CHECK(f.linker.Class(absent.exception_class).descriptor == "Ljava/lang/UnsupportedOperationException;");
@@ -660,6 +690,7 @@ TEST_CASE("DVM-239 Debug MemoryInfo keeps original values Parcel and failure sem
         snapshot.other_stats[0] = 4;
         snapshot.other_stats[2] = 4;
         f.context->process_memory_snapshot = snapshot;
+        CHECK(f.Static("Landroid/os/Debug;", "getPss", "()J").AsLong() == 90);
         REQUIRE_FALSE(query(info).exception.IsValid());
         CHECK(f.On(info, "getTotalPss", "()I").AsInt() == 90);
         CHECK(f.On(info, "getTotalUss", "()I").AsInt() == 70);

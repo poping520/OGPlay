@@ -1,3 +1,5 @@
+#include "ogplay/gles/etc1.h"
+#include "ogplay/runtime/dexvm/nio_buffer_access.h"
 #include <future>
 #include <mutex>
 #include "../runtime/boundary/integration/android_boundary_fixture.h"
@@ -239,6 +241,182 @@ TEST_CASE("BND38 GLU project and unproject follow API19 matrix and offset semant
                          VmValue::Int(0), VmValue::Ref(projection), VmValue::Int(0), VmValue::Ref(viewport),
                          VmValue::Int(0), VmValue::Ref(object), VmValue::Int(1)})
               .AsInt() == 0);
+}
+
+TEST_CASE("Matrix native products preserve API19 offsets rotation and argument errors") {
+    EglVm vm;
+    constexpr auto matrix = "Landroid/opengl/Matrix;";
+    constexpr auto signature = "([FI[FI[FI)V";
+    const auto owner = vm.linker.ResolveDescriptor(matrix);
+    CHECK(vm.linker.Class(owner).is_boot_dex);
+    const auto translation = vm.FloatArray({-1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 6, 7, 1});
+    const auto scale = vm.FloatArray({-1, -1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 0, 0, 0, 1});
+    const auto result = vm.FloatArray(std::vector<float>(18, -9));
+    const auto read = [&](VmObjectRef array, JniSize index) {
+        return std::bit_cast<float>(static_cast<std::uint32_t>(vm.model.GetPrimitiveElement(array, index)));
+    };
+    const auto check_result = [&](VmObjectRef array, const std::vector<float>& expected) {
+        for (JniSize i = 0; i < static_cast<JniSize>(expected.size()); ++i) {
+            CAPTURE(i);
+            CHECK(read(array, i) == expected[static_cast<std::size_t>(i)]);
+        }
+    };
+    const auto invalid = [&](VmObjectRef output, int lhs_offset, int rhs_offset, const char* message) {
+        const auto outcome =
+            vm.fixture.StaticOutcome(matrix, "multiplyMM", signature,
+                                     {VmValue::Ref(output), VmValue::Int(1), VmValue::Ref(translation),
+                                      VmValue::Int(lhs_offset), VmValue::Ref(scale), VmValue::Int(rhs_offset)});
+        REQUIRE(outcome.exception.IsValid());
+        CHECK(vm.linker.Class(outcome.exception_class).descriptor == "Ljava/lang/IllegalArgumentException;");
+        CHECK(outcome.exception_message == message);
+        check_result(result, std::vector<float>(18, -9));
+    };
+    invalid(VmObjectRef{}, 1, 2, "array == null");
+    invalid(result, -1, 2, "offset < 0");
+    invalid(result, 1, 3, "length - offset < n");
+
+    vm.CallStatic(matrix, "multiplyMM", signature,
+                  {VmValue::Ref(result), VmValue::Int(1), VmValue::Ref(translation), VmValue::Int(1),
+                   VmValue::Ref(scale), VmValue::Int(2)});
+    check_result(result, {-9, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 6, 7, 1, -9});
+
+    const auto vector = vm.FloatArray({1, 2, 3, 1});
+    const auto transformed = vm.FloatArray({0, 0, 0, 0});
+    vm.CallStatic(matrix, "multiplyMV", signature,
+                  {VmValue::Ref(transformed), VmValue::Int(0), VmValue::Ref(translation), VmValue::Int(1),
+                   VmValue::Ref(vector), VmValue::Int(0)});
+    check_result(transformed, {6, 8, 10, 1});
+
+    const auto rotation = vm.FloatArray({1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1});
+    vm.CallStatic(matrix, "rotateM", "([FIFFFF)V",
+                  {VmValue::Ref(rotation), VmValue::Int(0), VmValue::Float(90), VmValue::Float(0), VmValue::Float(0),
+                   VmValue::Float(1)});
+    CHECK(read(rotation, 0) == doctest::Approx(0.0F));
+    CHECK(read(rotation, 1) == doctest::Approx(1.0F));
+    CHECK(read(rotation, 4) == doctest::Approx(-1.0F));
+    CHECK(read(rotation, 5) == doctest::Approx(0.0F));
+}
+
+TEST_CASE("ETC1 ROM natives handle direct image buffers blocks and PKM headers") {
+    EglVm vm;
+    constexpr auto owner = "Landroid/opengl/ETC1;";
+    constexpr auto decode = "(Ljava/nio/Buffer;Ljava/nio/Buffer;IIII)V";
+    constexpr auto encode = "(Ljava/nio/Buffer;IIIILjava/nio/Buffer;)V";
+    const auto buffer = [&](int size, bool direct = true) {
+        return vm
+            .CallStatic("Ljava/nio/ByteBuffer;", direct ? "allocateDirect" : "allocate", "(I)Ljava/nio/ByteBuffer;",
+                        {VmValue::Int(size)})
+            .ref;
+    };
+    auto& nio = vm.interpreter.Buffers();
+    const auto bytes = [&](VmObjectRef ref) {
+        const auto view = nio.Read(ref);
+        return nio.Bytes(view, 0, static_cast<std::uint32_t>(view.capacity), true);
+    };
+    const auto input = buffer(17);
+    const auto rgb = buffer(54);
+    const auto packed = buffer(30);
+    const auto encoded = bytes(input).subspan(1);
+    std::fill(encoded.begin(), encoded.end(), std::byte{});
+    encoded[0] = std::byte{0x39};
+    encoded[1] = std::byte{0xa4};
+    encoded[8] = std::byte{0xc6};
+    nio.StorePosition(input, 1);
+    const auto reference = ogplay::gles::DecodeEtc1Rgba8(5, 3, encoded);
+    auto output = bytes(rgb);
+    std::fill(output.begin(), output.end(), std::byte{0xcc});
+    const auto decode_image = [&](VmObjectRef in, VmObjectRef out, int pixel, int stride) {
+        return vm.fixture.StaticOutcome(owner, "decodeImage", decode,
+                                        {VmValue::Ref(in), VmValue::Ref(out), VmValue::Int(5), VmValue::Int(3),
+                                         VmValue::Int(pixel), VmValue::Int(stride)});
+    };
+    REQUIRE_FALSE(decode_image(input, rgb, 3, 18).exception.IsValid());
+    CHECK(nio.Read(input).position == 1);
+    CHECK(nio.Read(input).limit == 17);
+    for (std::size_t y = 0; y < 3; ++y) {
+        for (std::size_t x = 0; x < 15; ++x)
+            CHECK(output[18 * y + x] == reference[4 * (5 * y + x / 3) + x % 3]);
+        for (std::size_t x = 15; x < 18; ++x)
+            CHECK(output[18 * y + x] == std::byte{0xcc});
+    }
+    REQUIRE_FALSE(decode_image(input, packed, 2, 10).exception.IsValid());
+    const auto pixel = bytes(packed);
+    const int expected = ((std::to_integer<int>(reference[0]) >> 3) << 11) |
+                         ((std::to_integer<int>(reference[1]) >> 2) << 5) | (std::to_integer<int>(reference[2]) >> 3);
+    CHECK((std::to_integer<int>(pixel[0]) | (std::to_integer<int>(pixel[1]) << 8)) == expected);
+    const auto invalid = [&](const VmCallOutcome& result, const char* message) {
+        REQUIRE(result.exception.IsValid());
+        CHECK(vm.linker.Class(result.exception_class).descriptor == "Ljava/lang/IllegalArgumentException;");
+        CHECK(result.exception_message == message);
+    };
+    invalid(decode_image(buffer(16, false), rgb, 3, 18), "in");
+    invalid(decode_image(input, buffer(30), 3, 10), "out's remaining data < image size");
+    CHECK(vm.CallStatic(owner, "getEncodedDataSize", "(II)I", {VmValue::Int(5), VmValue::Int(3)}).AsInt() == 16);
+    const auto block = buffer(48);
+    std::fill(bytes(block).begin(), bytes(block).end(), std::byte{0x80});
+    vm.CallStatic(owner, "encodeImage", encode,
+                  {VmValue::Ref(block), VmValue::Int(4), VmValue::Int(4), VmValue::Int(3), VmValue::Int(12),
+                   VmValue::Ref(input)});
+    vm.CallStatic(owner, "decodeBlock", "(Ljava/nio/Buffer;Ljava/nio/Buffer;)V",
+                  {VmValue::Ref(input), VmValue::Ref(rgb)});
+    for (auto v : output.first(48))
+        CHECK(std::abs(std::to_integer<int>(v) - 128) <= 8);
+    invalid(vm.fixture.StaticOutcome(owner, "encodeBlock", "(Ljava/nio/Buffer;ILjava/nio/Buffer;)V",
+                                     {VmValue::Ref(block), VmValue::Int(16), VmValue::Ref(input)}),
+            "validPixelMask");
+    vm.CallStatic(owner, "formatHeader", "(Ljava/nio/Buffer;II)V",
+                  {VmValue::Ref(input), VmValue::Int(5), VmValue::Int(3)});
+    const auto valid = [&] {
+        return vm.CallStatic(owner, "isValid", "(Ljava/nio/Buffer;)Z", {VmValue::Ref(input)}).AsInt();
+    };
+    CHECK(valid() == 1);
+    CHECK(vm.CallStatic(owner, "getWidth", "(Ljava/nio/Buffer;)I", {VmValue::Ref(input)}).AsInt() == 5);
+    CHECK(vm.CallStatic(owner, "getHeight", "(Ljava/nio/Buffer;)I", {VmValue::Ref(input)}).AsInt() == 3);
+    bytes(input)[1] = std::byte{};
+    CHECK(valid() == 0);
+}
+
+TEST_CASE("Visibility ROM natives clip triangles cull spheres and check position ranges") {
+    EglVm vm;
+    constexpr auto owner = "Landroid/opengl/Visibility;";
+    const auto matrix = vm.FloatArray({1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1});
+    const auto indices = vm.model.NewPrimitiveArray(vm.linker.ResolveDescriptor("[C"), JniPrimitiveKind::character, 4);
+    for (JniSize i = 0; i < 4; ++i)
+        vm.model.SetPrimitiveElement(indices, i, static_cast<std::uint32_t>(i));
+    const auto test = [&](const std::vector<float>& positions) {
+        return vm
+            .CallStatic(owner, "visibilityTest", "([FI[FI[CII)I",
+                        {VmValue::Ref(matrix), VmValue::Int(0), VmValue::Ref(vm.FloatArray(positions)), VmValue::Int(0),
+                         VmValue::Ref(indices), VmValue::Int(0), VmValue::Int(4)})
+            .AsInt();
+    };
+    CHECK(test({0, 0, 0, 1, 0, 0, 0, 1, 0}) == 2);
+    CHECK(test({0, 0, 0, 2, 0, 0, 0, 1, 0}) == 1);
+    CHECK(test({2, 0, 0, 3, 0, 0, 2, 1, 0}) == 0);
+    CHECK(test({0, 0, 0, 1, 0, 0, 0, 1}) == -1);
+    const auto spheres = vm.FloatArray({3, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0, 1});
+    const auto results = vm.IntArray({99, 99});
+    CHECK(vm.CallStatic(owner, "frustumCullSpheres", "([FI[FII[III)I",
+                        {VmValue::Ref(matrix), VmValue::Int(0), VmValue::Ref(spheres), VmValue::Int(0), VmValue::Int(3),
+                         VmValue::Ref(results), VmValue::Int(0), VmValue::Int(1)})
+              .AsInt() == 2);
+    CHECK(vm.model.GetPrimitiveElement(results, 0) == 1);
+    CHECK(vm.model.GetPrimitiveElement(results, 1) == 99);
+    const auto points = vm.FloatArray({0, 0, 2, 6, 8, 2});
+    const auto sphere = vm.FloatArray({0, 0, 0, 0});
+    const auto compute = [&](int count) {
+        return vm.fixture.StaticOutcome(
+            owner, "computeBoundingSphere", "([FII[FI)V",
+            {VmValue::Ref(points), VmValue::Int(0), VmValue::Int(count), VmValue::Ref(sphere), VmValue::Int(0)});
+    };
+    REQUIRE_FALSE(compute(2).exception.IsValid());
+    constexpr float expected[]{3, 4, 2, 5};
+    for (JniSize i = 0; i < 4; ++i)
+        CHECK(std::bit_cast<float>(static_cast<std::uint32_t>(vm.model.GetPrimitiveElement(sphere, i))) == expected[i]);
+    const auto failure = compute(3);
+    REQUIRE(failure.exception.IsValid());
+    CHECK(vm.linker.Class(failure.exception_class).descriptor == "Ljava/lang/IllegalArgumentException;");
+    CHECK(failure.exception_message == "length - offset < n");
 }
 
 VmObjectRef Egl14Sentinel(EglVm& vm, const char* name, const char* descriptor) {

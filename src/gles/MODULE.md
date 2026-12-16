@@ -28,6 +28,7 @@
   `IsCurrentOnCallingThread` 查询实际 ANGLE current Context identity，不绑定 Context 或改变所有权。
   ANGLE Metal 的独立 EGL_READ drawable 由默认 framebuffer 的 ReadPixels/CopyTexImage2D/
   CopyTexSubImage2D 调用局部绑定读 Surface，成功或异常后恢复 draw/read；用户 read FBO 不切换。
+- `etc1_codec`：为 ROM ETC1 提供 API 19 块与图像编解码、PKM 头处理。非法差分颜色按 AOSP ETC1 算法截取低 5 位，独立于 GLES 上传使用的 `DecodeEtc1Rgba8`。
 - `DecodeEtc1Rgba8`：按 Khronos ETC1 64-bit block 规范解码 individual/differential、flip、
   modifier selector 与边缘部分块，输出受检 RGBA8；尺寸、压缩长度和非法 differential
   color 明确失败。

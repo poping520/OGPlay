@@ -8,6 +8,10 @@
 // Private helpers shared by the android.* per-class declaration units. This
 // is not part of the module's public surface.
 
+namespace ogplay::runtime {
+struct GuestNativeHeapStats;
+}
+
 namespace ogplay::runtime::android_intrinsics {
 
 namespace dx = dexvm;
@@ -20,6 +24,7 @@ using Context = std::shared_ptr<DexVmAndroidContext>;
 void ReportAndroidAudioDecodeFailure(dx::Interpreter& vm, std::string_view operation,
                                      const audio::AudioDecodeFailure& failure);
 dx::VmObjectRef CreateApplicationResources(dx::IntrinsicContext& call, const Context& context);
+GuestNativeHeapStats ReadGuestNativeHeap(dx::Interpreter& vm, const Context& context);
 std::optional<dx::CoreIntrinsicServices::Passwd> ReadGuestPasswd(dx::Interpreter& vm, const Context& context,
                                                                  std::int32_t uid);
 

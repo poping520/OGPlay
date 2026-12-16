@@ -1,4 +1,5 @@
 #include "icu/access.h"
+#include <bit>
 // DVM-80: API-family translation unit. Physical consolidation only.
 
 // ---- migrated from java_lang_interfaces.cpp ----
@@ -13,13 +14,47 @@ using namespace detail;
 IntrinsicClassDecl Declare_dalvik_system_VMDebug_Natives() {
     auto builder = IntrinsicClassBuilder::Class("Ldalvik/system/VMDebug;");
     builder.MergesBootClass();
+    constexpr auto flags = kAccPublic | kAccStatic | kAccNative;
+    const auto zero = [](IntrinsicContext&) { return VmValue::Int(0); };
+    const auto inactive = [](IntrinsicContext&) { return VmValue::Void(); };
+    builder.StaticMethod("isDebuggerConnected", "()Z", zero, flags);
+    // Unlike API 19 devices, OGPlay has no JDWP, so true would block waitForDebugger forever.
+    builder.StaticMethod("isDebuggingEnabled", "()Z", zero, flags);
+    builder.StaticMethod("lastDebuggerActivity", "()J", [](IntrinsicContext&) { return VmValue::Long(-1); }, flags);
+    builder.StaticMethod("getMethodTracingMode", "()I", zero, flags);
+    builder.StaticMethod("stopMethodTracing", "()V", inactive, flags);
+    builder.StaticMethod(
+        "getAllocCount", "(I)I",
+        [](IntrinsicContext& call) {
+            auto kind = static_cast<std::uint32_t>(call.arguments[0].AsInt());
+            if (kind >= (1U << 16)) kind >>= 16;
+            // Counting never starts. Only a single API 19 counter (bits 0-6 or 12-15) is valid.
+            return VmValue::Int(std::has_single_bit(kind) && (kind & 0xf07fU) != 0 ? 0 : -1);
+        },
+        flags);
+    builder.StaticMethod("resetAllocCount", "(I)V", inactive, flags);
+    builder.StaticMethod(
+        "getLoadedClassCount", "()I",
+        [](IntrinsicContext& call) {
+            return VmValue::Int(static_cast<std::int32_t>(call.vm.Linker().LinkedClassCount()));
+        },
+        flags);
+    builder.StaticMethod(
+        "dumpHprofData", "(Ljava/lang/String;Ljava/io/FileDescriptor;)V",
+        [](IntrinsicContext& call) -> VmValue {
+            if (!call.arguments[0].ref.IsValid() && !call.arguments[1].ref.IsValid())
+                throw VmJavaThrow{"Ljava/lang/NullPointerException;", "filename and fd are null"};
+            if (auto* ledger = call.vm.Ledger()) ledger->RecordUnimplemented("dexvm.debug_hprof", 0);
+            throw VmJavaThrow{"Ljava/lang/UnsupportedOperationException;", "HPROF dumps are unavailable"};
+        },
+        flags);
     builder.StaticMethod(
         "threadCpuTimeNanos", "()J",
         [](IntrinsicContext&) {
             const auto account = base::CurrentCpuTimeAccount();
             return VmValue::Long(static_cast<std::int64_t>(account ? account->Sample().run_ns : 0U));
         },
-        kAccPublic | kAccStatic | kAccNative);
+        flags);
     return std::move(builder).Build();
 }
 

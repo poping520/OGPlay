@@ -52,6 +52,14 @@ FFmpeg 预编译包随各平台目录携带许可证，清单记录上游 commit
 发行物：zstd 及其它 API 版本的 AOSP Bionic。任何游戏 APK、OBB、解包资源或设备提取的
 系统库均不得提交或再分发。
 
+## AOSP OpenGL 派生实现
+
+- ETC1 codec（`src/gles/etc1_codec.cpp` 和对应头文件）移植自 AOSP API 19
+  `frameworks/native/opengl/libs/ETC1/etc1.cpp` 与 `include/ETC1/etc1.h`，Apache-2.0。
+- `android_opengl_util.cpp` 和 `poly_clip.cpp`、`poly_clip.h` 移植自 AOSP API 19
+  `frameworks/base/core/jni/android/opengl/`，Apache-2.0。多边形裁剪基于 Paul Heckbert
+  的公有领域代码 Generic Convex Polygon Scan Conversion and Clipping（Graphics Gems，1990）。
+
 ## PowerVR Native SDK PVRTC decompression algorithm
 
 OGPlay vendors the unmodified `PVRTDecompress.cpp` and `PVRTDecompress.h`

@@ -82,6 +82,7 @@
   addressOf 不检查 non-movable 标记，基本类型数组返回 payload 的 32 位 guest 地址并零扩展为 long；
   非数组抛 IllegalArgumentException，对象数组无 guest payload，记账并抛 UnsupportedOperationException。
   SDK 重配、缓存预加载/VM 标识查询等未接通 native 明确失败。
+- VMDebug 无 JDWP，调试关闭且未连接，waitForDebugger 直接返回。已加载类数取自链接器；不启用分配计数、方法追踪或 HPROF 转储，有效计数恒为零，重置计数与停止追踪为空操作。
 - System 的 Java Properties 来自 ROM initSystemProperties，依赖 VMRuntime 的启动参数和类路径、
   Posix 的环境与 passwd、guest uname、ICU 版本及 System.specialProperties。环境读取 Bionic
   environ；无进程的调用需要显式注入事实。nanoTime 直接读统一 Clock 的纳秒值。

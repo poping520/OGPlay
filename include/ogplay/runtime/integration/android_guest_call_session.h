@@ -269,6 +269,12 @@ struct AndroidGuestApplicationLoad final {
     std::optional<memory::GuestRange> mapped_range;
 };
 
+struct GuestNativeHeapStats final {
+    std::uint64_t peak_footprint;
+    std::uint64_t allocated;
+    std::uint64_t free;
+};
+
 class AndroidGuestProcess final : public base::GpuStateProvider {
 public:
     static constexpr std::uint64_t kRootThreadId = kGuestMainThreadId;
@@ -315,6 +321,9 @@ public:
     void UnregisterAssetManager(memory::GuestAddress manager);
     [[nodiscard]] std::shared_ptr<const AndroidAssetSource> ResolveAsset(memory::GuestAddress token);
     [[nodiscard]] memory::GuestAddress FindModuleExport(std::size_t module_index, std::string_view name) const;
+    // Runs guest mallinfo on the given thread; empty when libc does not export it.
+    [[nodiscard]] std::optional<GuestNativeHeapStats> QueryNativeHeap(std::uint64_t thread_id,
+                                                                      std::uint64_t context_token);
     // Query an already-loaded library by identity; does not load missing libraries.
     [[nodiscard]] std::optional<memory::GuestAddress> FindLibraryExport(std::string_view library,
                                                                         std::string_view symbol) const;

@@ -96,6 +96,8 @@ ResourcesManager.applyConfigurationToResourcesLocked，宿主只发布显示事�
 | 内存查询 | 平台边界 |
 | --- | --- |
 | ActivityManager.MemoryInfo | ROM 值类，本地 AMS 写入注入快照；availMem=(free+cached)*1024，服务按 API19 阈值计算 lowMemory；缺内存事实 UOE，wrapper 共用 base |
+| Debug.getNativeHeap* | 每次读取 guest Bionic `mallinfo()`，Size 为历史峰值 usmblks，AllocatedSize 为已分配 uordblks，FreeSize 为空闲 fordblks，单位为字节。宿主实现的图形、位图、ICU、TLS 等内存不计入。缺会话或导出时抛 UOE。 |
+| Debug.getPss() | 与 getMemoryInfo 共用快照来源、校验和失败语义，返回当前进程 dalvik、native、other 三类 PSS 之和（KiB）。 |
 | Debug.MemoryInfo | Debug 与 MemoryInfo 整类执行 ROM；native 写入快照，原版字段/构造/汇总/Parcel；仅当前进程，注入值优先 provider，全部校验后提交；缺事实/忙 UOE，非法数据 IAE，null NPE；无 PID 查询/trace/DDMS |
 
 SystemClock 只绑定 native 时间源，sleep 执行 ROM；currentThreadTimeMillis/Micro 与 core
@@ -449,6 +451,7 @@ heap/direct 和 primitive array 参数共享稳定 payload，不复制到临时 
 GL 映射返回值经 ROM DirectByteBuffer(long,int) 构造。Bitmap native 的 copyPixels 只搬运
 当前位置之后的原始 payload，Java 按元素宽度推进 position。
 EGL10 和 EGL14 均运行 API 19 ROM 原版类，宿主只注册 native，句柄保存在 ROM 对象字段中。
+android.opengl 的 Matrix、ETC1 和 Visibility 运行 ROM 原版类，宿主只实现矩阵乘法、ETC1 编解码与 PKM 头、可见性计算的 native，并检查数组和 direct buffer 的访问范围，防止越界。
 两者共用窗口登记、生产者解绑与 swap 节拍，均不支持以 SurfaceTexture 创建 EGL 窗口。
 config 可投影请求颜色位数但不换 native handle，current/延迟销毁/pbuffer/share/扩展/error 归 registry。
 GLES30 类/常量/重载按 delta catalog，缺 handler 记账；String/sync long/

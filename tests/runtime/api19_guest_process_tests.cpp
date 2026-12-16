@@ -233,9 +233,8 @@ TEST_CASE("API 19 guest process rejects invalid identity before mapping") {
         ogplay::memory::MemoryFault);
 }
 
-TEST_CASE("Published system properties are read by the real API19 libc trie lookup") {
+static auto StartRealLibcProcess(ogplay::runtime::VirtualFileSystem& fs, std::vector<std::vector<std::byte>>& images) {
     using namespace ogplay;
-    std::vector<std::vector<std::byte>> images;
     std::vector<loader::Elf32ModuleInput> modules;
     for (const auto* name : {"libc.so", "libdl.so"}) {
         std::ifstream input(std::string(OGPLAY_SOURCE_DIR) + "/data/android/19/lib/" + name, std::ios::binary);
@@ -248,8 +247,35 @@ TEST_CASE("Published system properties are read by the real API19 libc trie look
             {name, image,
              memory::GuestAddress{0x10000000U + static_cast<std::uint32_t>(modules.size()) * 0x10000000U}});
     }
+    return runtime::AndroidGuestProcess::Start({19, modules, {}, 64, 36, 1000000, 1, &fs, {}});
+}
+
+TEST_CASE("API19 native heap tracks real libc malloc and free") {
+    using namespace ogplay;
     runtime::VirtualFileSystem fs;
-    auto process = runtime::AndroidGuestProcess::Start({19, modules, {}, 64, 36, 1000000, 1, &fs, {}});
+    std::vector<std::vector<std::byte>> images;
+    auto process = StartRealLibcProcess(fs, images);
+    const auto before = process->QueryNativeHeap(1, 0);
+    REQUIRE(before.has_value());
+    constexpr std::uint32_t size = 1U << 20;
+    const memory::GuestAddress allocation{
+        process->Invoke({process->FindModuleExport(0, "malloc"), {size}}).return_value};
+    REQUIRE_FALSE(allocation.IsNull());
+    const auto during = process->QueryNativeHeap(1, 0);
+    REQUIRE(during.has_value());
+    CHECK(during->allocated >= before->allocated + size);
+    CHECK(during->peak_footprint >= during->allocated + during->free);
+    (void)process->Invoke({process->FindModuleExport(0, "free"), {allocation.Value()}});
+    const auto after = process->QueryNativeHeap(1, 0);
+    REQUIRE(after.has_value());
+    CHECK(after->allocated < during->allocated);
+}
+
+TEST_CASE("Published system properties are read by the real API19 libc trie lookup") {
+    using namespace ogplay;
+    runtime::VirtualFileSystem fs;
+    std::vector<std::vector<std::byte>> images;
+    auto process = StartRealLibcProcess(fs, images);
     const auto call = [&](std::string_view name, std::array<std::uint32_t, 4> args) {
         return process->Invoke({process->FindModuleExport(0, name), args}).return_value;
     };

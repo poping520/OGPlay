@@ -361,6 +361,7 @@ ogplay_add_module(ogplay_gles Gles
     src/gles/angle_frame_state.cpp
     src/gles/egl_lifecycle.cpp
     src/gles/etc1.cpp
+    src/gles/etc1_codec.cpp
     src/gles/gles_call_preparation.cpp
     src/gles/gles_dispatch.cpp
     src/gles/gles_transfer_state.cpp
@@ -368,6 +369,8 @@ ogplay_add_module(ogplay_gles Gles
     src/gles/pvrtc.cpp
     src/gles/supersample.cpp
 )
+# Ported AOSP codec: keeps the original implicit integer conversions.
+ogplay_suppress_source_warnings(src/gles/etc1_codec.cpp)
 include(cmake/Codegen.cmake)
 file(GLOB OGPLAY_DEXVM_INTRINSIC_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/dexvm/intrinsics/*.cpp"

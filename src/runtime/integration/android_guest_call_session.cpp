@@ -3418,6 +3418,33 @@ std::optional<memory::GuestAddress> AndroidGuestProcess::FindLibraryExport(std::
     return impl_->FindLibraryExport(library, symbol);
 }
 
+std::optional<GuestNativeHeapStats> AndroidGuestProcess::QueryNativeHeap(std::uint64_t thread_id,
+                                                                         std::uint64_t context_token) {
+    const auto mallinfo = FindLibraryExport("libc.so", "mallinfo");
+    if (!mallinfo) return std::nullopt;
+
+    // ARM AAPCS passes the result address in r0 for Bionic's ten-word struct mallinfo.
+    std::vector<std::byte> result;
+    (void)GuestMemory().WithTemporaryGuestMemory(
+        std::array<std::byte, 40>{}, true,
+        [&](memory::GuestAddress buffer) {
+            A32GuestCallFrame frame;
+            frame.target = *mallinfo;
+            frame.registers[0] = buffer.Value();
+            frame.thread_id = thread_id;
+            frame.context_token = context_token;
+            return Invoke(frame).return_value;
+        },
+        &result);
+    const auto word = [&](std::size_t offset) {
+        std::uint32_t value{};
+        for (std::size_t i = 0; i < 4; ++i)
+            value |= std::to_integer<std::uint32_t>(result[offset + i]) << (8U * i);
+        return value;
+    };
+    return GuestNativeHeapStats{word(20), word(28), word(32)};  // usmblks, uordblks, fordblks
+}
+
 memory::GuestAddress AndroidGuestProcess::GuestEnvironment() const noexcept {
     return impl_->GuestEnvironment();
 }

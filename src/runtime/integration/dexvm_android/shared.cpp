@@ -49,23 +49,33 @@ dx::VmObjectRef NewServiceArray(dx::Interpreter& vm, const char* descriptor, Jni
 
 namespace {
 
-std::uint32_t InvokePropertySource(dx::Interpreter& vm, const Context& context, memory::GuestAddress target,
-                                   std::array<std::uint32_t, 4> args) {
-    A32GuestCallFrame frame;
-    frame.target = target;
-    frame.registers = args;
-    frame.context_token = vm.CurrentContextToken();
-    frame.thread_id = context->native_thread_for_context ? context->native_thread_for_context(frame.context_token) : 1;
+template <typename Operation>
+auto WithGuestProcess(dx::Interpreter& vm, const Context& context, Operation operation) {
+    auto& process = context->session->Process();
+    const auto token = vm.CurrentContextToken();
+    const auto thread = context->native_thread_for_context ? context->native_thread_for_context(token) : 1;
     auto& execution_lock = vm.ExecutionLock();
     const auto depth = execution_lock.ReleaseForBlocking();
     try {
-        const auto result = context->session->Process().Invoke(frame).return_value;
+        const auto result = operation(process, thread, token);
         execution_lock.ReacquireAfterBlocking(depth);
         return result;
     } catch (...) {
         execution_lock.ReacquireAfterBlocking(depth);
         throw;
     }
+}
+
+std::uint32_t InvokePropertySource(dx::Interpreter& vm, const Context& context, memory::GuestAddress target,
+                                   std::array<std::uint32_t, 4> args) {
+    return WithGuestProcess(vm, context, [target, args](AndroidGuestProcess& process, auto thread, auto token) {
+        A32GuestCallFrame frame;
+        frame.target = target;
+        frame.registers = args;
+        frame.thread_id = thread;
+        frame.context_token = token;
+        return process.Invoke(frame).return_value;
+    });
 }
 
 std::uint32_t ReadPropertyWord(const dx::GuestMemoryAccess& memory, memory::GuestAddress address) {
@@ -91,6 +101,17 @@ std::string ReadPropertyString(const dx::GuestMemoryAccess& memory, memory::Gues
 }
 
 }  // namespace
+
+GuestNativeHeapStats ReadGuestNativeHeap(dx::Interpreter& vm, const Context& context) {
+    if (context->session) {
+        const auto stats = WithGuestProcess(vm, context, [](AndroidGuestProcess& process, auto thread, auto token) {
+            return process.QueryNativeHeap(thread, token);
+        });
+        if (stats) return *stats;
+    }
+    if (auto* ledger = vm.Ledger()) ledger->RecordUnimplemented("dexvm.debug_native_heap", 0);
+    throw dx::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;", "guest mallinfo is unavailable"};
+}
 
 std::optional<dx::CoreIntrinsicServices::Passwd> ReadGuestPasswd(dx::Interpreter& vm, const Context& context,
                                                                  std::int32_t uid) {

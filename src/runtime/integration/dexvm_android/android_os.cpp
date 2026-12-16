@@ -35,38 +35,64 @@ Decl Declare_android_os_Debug_MemoryInfo_Fields(const Context&, DebugMemoryInfoF
     return std::move(builder).Build();
 }
 
+static GuestProcessMemorySnapshot ReadDebugMemorySnapshot(dx::Interpreter& vm, const Context& context) {
+    auto snapshot = context->process_memory_snapshot;
+    try {
+        if (!snapshot && context->read_process_memory) snapshot = context->read_process_memory();
+        if (snapshot) ValidateGuestProcessMemorySnapshot(*snapshot);
+    } catch (const std::exception& error) {
+        throw dx::VmJavaThrow{"Ljava/lang/IllegalArgumentException;", error.what()};
+    }
+    if (!snapshot) {
+        if (auto* ledger = vm.Ledger()) ledger->RecordUnimplemented("dexvm.debug_process_memory", 0);
+        throw dx::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;",
+                              "guest process memory facts are unavailable"};
+    }
+    return *snapshot;
+}
+
 Decl Declare_android_os_Debug_Natives(const Context& context, const DebugMemoryInfoFields& fields) {
     auto builder = dx::IntrinsicClassBuilder::Class("Landroid/os/Debug;", "Ljava/lang/Object;");
     builder.MergesBootClass();
+    const auto heap_query = [&](const char* name, std::uint64_t GuestNativeHeapStats::* field) {
+        builder.StaticMethod(
+            name, "()J",
+            [context, field](dx::IntrinsicContext& call) {
+                return dx::VmValue::Long(static_cast<std::int64_t>(ReadGuestNativeHeap(call.vm, context).*field));
+            },
+            dx::kAccPublic | dx::kAccStatic | dx::kAccNative);
+    };
+    heap_query("getNativeHeapSize", &GuestNativeHeapStats::peak_footprint);
+    heap_query("getNativeHeapAllocatedSize", &GuestNativeHeapStats::allocated);
+    heap_query("getNativeHeapFreeSize", &GuestNativeHeapStats::free);
+    builder.StaticMethod(
+        "getPss", "()J",
+        [context](dx::IntrinsicContext& call) {
+            const auto snapshot = ReadDebugMemorySnapshot(call.vm, context);
+            std::int64_t pss = 0;
+            for (const auto& heap : snapshot.heaps)
+                pss += heap[0];
+            return dx::VmValue::Long(pss);
+        },
+        dx::kAccPublic | dx::kAccStatic | dx::kAccNative);
     builder.StaticMethod(
         "getMemoryInfo", "(Landroid/os/Debug$MemoryInfo;)V",
         [context, fields](dx::IntrinsicContext& call) {
             const dx::IntrinsicCall api(call);
             const auto info = api.NonNullRef(0, "memoryInfo");
-            auto snapshot = context->process_memory_snapshot;
-            try {
-                if (!snapshot && context->read_process_memory) snapshot = context->read_process_memory();
-                if (snapshot) ValidateGuestProcessMemorySnapshot(*snapshot);
-            } catch (const std::exception& error) {
-                throw dx::VmJavaThrow{"Ljava/lang/IllegalArgumentException;", error.what()};
-            }
-            if (!snapshot) {
-                if (auto* ledger = call.vm.Ledger()) ledger->RecordUnimplemented("dexvm.debug_process_memory", 0);
-                throw dx::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;",
-                                      "guest process memory facts are unavailable"};
-            }
+            const auto snapshot = ReadDebugMemorySnapshot(call.vm, context);
             const auto other = api.GetRef(fields.back(), info);
             if (!other.IsValid() || call.vm.Model().ArrayLength(other) != 147)
                 throw dx::VmJavaThrow{"Ljava/lang/IllegalArgumentException;",
                                       "MemoryInfo.otherStats has invalid shape"};
             // All validation precedes the first write; algorithms and ownership
             // of the result/array remain in the unmodified API19 value class.
-            for (std::size_t heap = 0; heap < snapshot->heaps.size(); ++heap)
+            for (std::size_t heap = 0; heap < snapshot.heaps.size(); ++heap)
                 for (std::size_t column = 0; column < 7; ++column)
-                    api.SetInt(fields[heap * 7 + column], info, snapshot->heaps[heap][column]);
-            for (std::size_t index = 0; index < snapshot->other_stats.size(); ++index)
+                    api.SetInt(fields[heap * 7 + column], info, snapshot.heaps[heap][column]);
+            for (std::size_t index = 0; index < snapshot.other_stats.size(); ++index)
                 call.vm.Model().SetPrimitiveElement(other, static_cast<JniSize>(index),
-                                                    static_cast<std::uint32_t>(snapshot->other_stats[index]));
+                                                    static_cast<std::uint32_t>(snapshot.other_stats[index]));
             return dx::VmValue::Void();
         },
         dx::kAccPublic | dx::kAccStatic | dx::kAccNative);

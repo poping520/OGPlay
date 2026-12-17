@@ -220,7 +220,7 @@ fence 是标识 GPU 工作完成的同步对象。
 SurfaceTexture 则使用独立图像队列和 lease，在合法 current Context 上执行 update 上传或导入。
 缺 external 能力时明确失败，构造对象本身不会隐式创建 Context 或切换后端。
 
-当前实现仍未闭合 MediaPlayer/NDK 等全部 producer、context-loss 恢复与跨平台验收。
+当前实现仍未闭合 NDK 等全部 producer、context-loss 恢复与跨平台验收。
 这些属于[图形与媒体已知问题](../state/KNOWN-ISSUES.md#window-media)，
 不能由一条绘制链已接通推导完整 Android 图形支持。
 

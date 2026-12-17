@@ -976,6 +976,8 @@ void RegisterAndroidAudioTrackStateTable(dexvm::Interpreter& vm, const std::shar
     vm.RegisterIntrinsicStateTable(
         {"android.media.AudioTrack",
          [context](const dexvm::VmObjectRef owner, const dexvm::VmRootVisitor& visit) {
+             if (auto it = context->media_natives.find(owner.Value()); it != context->media_natives.end())
+                 it->second->Trace(visit);
              if (const auto found = context->audio_tracks.find(owner.Value());
                  found != context->audio_tracks.end() && found->second.jni_weak.IsValid()) {
                  visit(found->second.jni_weak);
@@ -990,6 +992,7 @@ void RegisterAndroidAudioTrackStateTable(dexvm::Interpreter& vm, const std::shar
              }
          },
          [context](const dexvm::VmObjectRef object) {
+             if (auto node = context->media_natives.extract(object.Value()); node) node.mapped()->Retire();
              const auto found = context->audio_tracks.find(object.Value());
              if (found != context->audio_tracks.end()) {
                  if (context->pcm_playback != nullptr) {
@@ -1547,6 +1550,9 @@ void ReleaseAndroidMediaResources(DexVmAndroidContext& context) {
     videos.clear();
     for (const auto& [_, state] : context.media_players)
         if (context.encoded_music && state.music) context.encoded_music->Destroy(state.music);
+    for (auto& [_, state] : context.media_natives)
+        state->Retire();
+    context.media_natives.clear();
     context.media_players.clear();
     for (const auto& [_, state] : context.sound_pools)
         if (context.encoded_audio_playback) context.encoded_audio_playback->DestroyPool(state.pool);

@@ -155,6 +155,14 @@ reset 清理旧待发事件。setDisplay/setSurface 绑定受检 ROM Surface，
 代价是组件扩充与 SDK 升级要经过独立预编译交付。
 后端自检与真正媒体解码是不同验证，具体格式和预算见 [video 契约](../../src/video/MODULE.md)。
 
+## 应用自行驱动的解码
+
+ROM MediaExtractor 经同一套自定义 AVIO 解封装，每条已选轨保留一个样本，应用从中取出
+时间戳最小的样本并送入 MediaCodec。MediaCodecList 和按名称创建解码器共用 FFmpeg 能力表。
+应用负责节奏和音画同步。解码时释放 VM 执行锁，FFmpeg 重排 B 帧，EOS 时排空延迟帧。
+应用可以读取平面 YUV420 或 PCM16，也可以在释放输出索引时选择渲染到 Surface。
+后一条路径只转换需要显示的帧，复用视频窗口图层或 SurfaceStream 生产者租约。
+
 ## 视频拉模型与预读
 
 VideoPlayer 使用拉模型：调用方传位置给 TakeFrame，ReadPcm 消费音频，

@@ -57,9 +57,9 @@
   复核入口：`rom_window_integration_tests.cpp` 的 realtime GLSurfaceView 用例与 Wild Blood 菜单帧率对照。
 - **软件图形**：文字整形/双向重排降级，WebP 编码、Parcel blob、硬件 Canvas 等能力缺失；不得把原样类加载当行为支持。
   复核入口：ROM 软件 Canvas/Paint/Bitmap 路径；Wild Blood 安装器、PvZ TermsActivity、NFS17 下载布局仍缺完整双侧画面对照。
-- **SurfaceTexture**：Metal 缺 external：ANGLE 固定版与 2026-12 上游 main 的 Metal 均未实现（扩展关闭、无 GL 2D 来源 EGLImage、
-  External 纹理与 MSL 翻译缺失），自研补丁估 4–7 工程日，经用户决定暂缓；D3D11/Vulkan 源码具备，Windows 未实测。NDK/EGL window producer 与后端切换尚未完整接入，context-loss 恢复未完成。
-  复核入口：SurfaceTexture 公共队列与 Java/SwiftShader 外部纹理采样路径，范围见图形和 Android 契约。
+- **SurfaceTexture**：Metal 外部纹理由 ANGLE SDK 的 `apple-metal-external-textures.patch` 提供，升级 ANGLE 须保留或重做；
+  macOS arm64 已验，macOS x64 与 Windows D3D11 未实测。NDK/EGL window producer 与后端切换尚未完整接入，context-loss 恢复未完成。
+  复核入口：`tests/gles/angle_frame_tests.cpp` 的 SurfaceTexture 用例与 Java/SwiftShader 外部纹理采样路径，范围见图形和 Android 契约。
 - **音频交叉验收**：raw-resource 完整加载链、手动 step 背压写入的端到端证据、媒体主时钟/影音同步及长时听测尚不完整。
   手动消费与提前帧扣回已实现；复核入口：AudioTrack/AudioOutputPump、MediaPlayer raw resource 和游戏长播。
 - **WebView 与语音**：macOS W1–W3 已收口，宿主渲染、事件唤醒、IO/JavaBridge 线程、JS 弹框与 beforeunload、

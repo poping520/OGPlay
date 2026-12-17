@@ -37,6 +37,14 @@
           ]
         },
         {
+          "path": "frameworks/av",
+          "sparse": [
+            "include",
+            "media/libmedia",
+            "media/libstagefright"
+          ]
+        },
+        {
           "path": "frameworks/native"
         },
         {
@@ -113,6 +121,10 @@
         [
           "native 图形与 EGL",
           "frameworks/native/opengl/"
+        ],
+        [
+          "MediaExtractor、MediaCodec、MediaCodecList native 后端",
+          "frameworks/av/media/libstagefright/"
         ],
         [
           "OpenSL ES",

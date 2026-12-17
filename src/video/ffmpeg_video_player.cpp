@@ -1,4 +1,5 @@
 #include "ogplay/video/ffmpeg_video_player.h"
+#include "ffmpeg_input.h"
 #include "ogplay/audio/encoded_audio_stream.h"
 
 #include <algorithm>
@@ -228,7 +229,83 @@ private:
     std::uint64_t size_{};
 };
 
-class FfmpegVideoPlayer final : public DecodedVideoPlayer, public audio::ExternalAudioStream {
+}  // namespace
+
+FfmpegInput::~FfmpegInput() {
+    // Custom IO: closing the input leaves pb to us, so the AVIO context and its
+    // (possibly reallocated) buffer are released afterwards, then the source.
+    avformat_close_input(&format_);
+    if (avio_ != nullptr) {
+        av_freep(&avio_->buffer);
+        avio_context_free(&avio_);
+    }
+}
+
+int FfmpegInput::ReadSource(void* opaque, std::uint8_t* destination, const int size) {
+    auto& self = *static_cast<FfmpegInput*>(opaque);
+    if (size <= 0) return 0;
+    try {
+        auto bytes = std::span(reinterpret_cast<std::byte*>(destination), static_cast<std::size_t>(size));
+        bytes = bytes.first(std::min<std::size_t>(bytes.size(), kAvioBufferSize));
+        const auto count = self.audio_source_
+                               ? self.audio_source_->ReadAt(self.source_offset_, bytes, self.source_stop_)
+                               : self.source_->ReadAt(self.source_offset_, bytes);
+        self.source_offset_ += count;
+        return count == 0 ? AVERROR_EOF : static_cast<int>(count);
+    } catch (...) {
+        return AVERROR(EIO);
+    }
+}
+
+std::uint64_t FfmpegInput::SourceSize() const noexcept {
+    return audio_source_ ? audio_source_->Size() : source_->Size();
+}
+
+std::int64_t FfmpegInput::SeekSource(void* opaque, const std::int64_t offset, const int whence) {
+    auto& self = *static_cast<FfmpegInput*>(opaque);
+    if ((whence & AVSEEK_SIZE) != 0) return static_cast<std::int64_t>(self.SourceSize());
+    const int origin = whence & ~AVSEEK_FORCE;
+    std::int64_t base{};
+    if (origin == SEEK_CUR)
+        base = static_cast<std::int64_t>(self.source_offset_);
+    else if (origin == SEEK_END)
+        base = static_cast<std::int64_t>(self.SourceSize());
+    else if (origin != SEEK_SET)
+        return AVERROR(EINVAL);
+    if ((offset < -base) ||
+        (offset > 0 && static_cast<std::uint64_t>(offset) > self.SourceSize() - static_cast<std::uint64_t>(base)))
+        return AVERROR(EINVAL);
+    const auto result = base + offset;
+    self.source_offset_ = static_cast<std::uint64_t>(result);
+    return result;
+}
+
+void FfmpegInput::OpenInput(const AVInputFormat* input) {
+    auto* buffer = static_cast<unsigned char*>(av_malloc(kAvioBufferSize));
+    if (buffer == nullptr) throw VideoPlayerError("ffmpeg IO buffer allocation failed");
+    avio_ = avio_alloc_context(buffer, kAvioBufferSize, 0, this, &ReadSource, nullptr, &SeekSource);
+    if (avio_ == nullptr) {
+        av_free(buffer);
+        throw VideoPlayerError("ffmpeg custom IO allocation failed");
+    }
+    format_ = avformat_alloc_context();
+    if (format_ == nullptr) throw VideoPlayerError("ffmpeg format allocation failed");
+    format_->pb = avio_;
+    format_->flags |= AVFMT_FLAG_CUSTOM_IO;
+    if (audio_source_) {
+        format_->interrupt_callback = {[](void* opaque) {
+                                           return static_cast<int>(
+                                               static_cast<FfmpegInput*>(opaque)->source_stop_.stop_requested());
+                                       },
+                                       this};
+    }
+    // avformat_open_input frees format_ and nulls it on failure.
+    if (const int rc = avformat_open_input(&format_, nullptr, input, nullptr); rc < 0)
+        throw VideoPlayerError("ffmpeg cannot open input: " + AvError(rc));
+}
+
+namespace {
+class FfmpegVideoPlayer final : private FfmpegInput, public DecodedVideoPlayer, public audio::ExternalAudioStream {
 public:
     explicit FfmpegVideoPlayer(std::shared_ptr<const VideoDataSource> source);
     FfmpegVideoPlayer(std::shared_ptr<const audio::EncodedAudioDataSource> source, std::stop_token stop);
@@ -263,9 +340,6 @@ private:
     [[nodiscard]] std::int64_t CountMp3Samples(int rate);
     [[nodiscard]] bool IsMp3Trailer(const AVPacket& packet) const;
     void RewindAudio();
-    [[nodiscard]] std::uint64_t SourceSize() const noexcept;
-    static int ReadSource(void* opaque, std::uint8_t* destination, int size);
-    static std::int64_t SeekSource(void* opaque, std::int64_t offset, int whence);
     [[nodiscard]] static const AVCodec* RequireDecoder(const AVStream* stream,
                                                        const char* kind);
     [[nodiscard]] static AVCodecContext* OpenCodec(const AVCodecParameters* params, const AVCodec* decoder,
@@ -288,12 +362,6 @@ private:
     void ClearDecodeState();
 
     VideoMetadata metadata_{};
-    AVFormatContext* format_ = nullptr;
-    std::shared_ptr<const VideoDataSource> source_;
-    std::shared_ptr<const audio::EncodedAudioDataSource> audio_source_;
-    std::stop_token source_stop_;
-    AVIOContext* avio_ = nullptr;
-    std::uint64_t source_offset_{};
     int video_stream_ = -1;
     int audio_stream_ = -1;
     AVRational video_time_base_{0, 1};
@@ -325,8 +393,7 @@ private:
     std::optional<std::int64_t> first_audio_pts_;
 };
 
-FfmpegVideoPlayer::FfmpegVideoPlayer(std::shared_ptr<const VideoDataSource> source)
-    : source_(std::move(source)) {
+FfmpegVideoPlayer::FfmpegVideoPlayer(std::shared_ptr<const VideoDataSource> source) : FfmpegInput(std::move(source)) {
     if (!source_) throw VideoPlayerError("video data source is null");
     try {
         OpenStreams();
@@ -340,7 +407,7 @@ FfmpegVideoPlayer::FfmpegVideoPlayer(std::shared_ptr<const VideoDataSource> sour
 FfmpegVideoPlayer::~FfmpegVideoPlayer() { ClearDecodeState(); }
 
 FfmpegVideoPlayer::FfmpegVideoPlayer(std::shared_ptr<const audio::EncodedAudioDataSource> source, std::stop_token stop)
-    : audio_source_(std::move(source)), source_stop_(stop) {
+    : FfmpegInput(std::move(source), stop) {
     try {
         const auto* input = FindAudioInput();
         OpenStreams(input);
@@ -361,13 +428,6 @@ void FfmpegVideoPlayer::ClearDecodeState() {
     swr_free(&swr_);
     avcodec_free_context(&video_codec_);
     avcodec_free_context(&audio_codec_);
-    // Custom IO: closing the input leaves pb to us, so the AVIO context and its
-    // (possibly reallocated) buffer are released afterwards, then the source.
-    avformat_close_input(&format_);
-    if (avio_ != nullptr) {
-        av_freep(&avio_->buffer);
-        avio_context_free(&avio_);
-    }
 }
 
 const AVCodec* FfmpegVideoPlayer::RequireDecoder(const AVStream* stream,
@@ -413,47 +473,6 @@ void FfmpegVideoPlayer::ConfigureResampler() {
     }
 }
 
-int FfmpegVideoPlayer::ReadSource(void* opaque, std::uint8_t* destination,
-                                  const int size) {
-    auto& self = *static_cast<FfmpegVideoPlayer*>(opaque);
-    if (size <= 0) return 0;
-    try {
-        auto bytes = std::span(reinterpret_cast<std::byte*>(destination),
-                               static_cast<std::size_t>(size));
-        if (self.audio_source_) bytes = bytes.first(std::min<std::size_t>(bytes.size(), kAvioBufferSize));
-        const auto count = self.audio_source_
-                               ? self.audio_source_->ReadAt(self.source_offset_, bytes, self.source_stop_)
-                               : self.source_->ReadAt(self.source_offset_, bytes);
-        self.source_offset_ += count;
-        return count == 0 ? AVERROR_EOF : static_cast<int>(count);
-    } catch (...) {
-        return AVERROR(EIO);
-    }
-}
-
-std::uint64_t FfmpegVideoPlayer::SourceSize() const noexcept {
-    return audio_source_ ? audio_source_->Size() : source_->Size();
-}
-
-std::int64_t FfmpegVideoPlayer::SeekSource(void* opaque,
-                                           const std::int64_t offset,
-                                           const int whence) {
-    auto& self = *static_cast<FfmpegVideoPlayer*>(opaque);
-    if ((whence & AVSEEK_SIZE) != 0) return static_cast<std::int64_t>(self.SourceSize());
-    const int origin = whence & ~AVSEEK_FORCE;
-    std::int64_t base{};
-    if (origin == SEEK_CUR) base = static_cast<std::int64_t>(self.source_offset_);
-    else if (origin == SEEK_END)
-        base = static_cast<std::int64_t>(self.SourceSize());
-    else if (origin != SEEK_SET) return AVERROR(EINVAL);
-    if ((offset < -base) ||
-        (offset > 0 && static_cast<std::uint64_t>(offset) > self.SourceSize() - static_cast<std::uint64_t>(base)))
-        return AVERROR(EINVAL);
-    const auto result = base + offset;
-    self.source_offset_ = static_cast<std::uint64_t>(result);
-    return result;
-}
-
 const AVInputFormat* FfmpegVideoPlayer::FindAudioInput() {
     if (!audio_source_) throw VideoPlayerError("audio data source is null");
     std::array<std::byte, audio::kMp3ProbeBytes> header;
@@ -481,28 +500,7 @@ const AVInputFormat* FfmpegVideoPlayer::FindAudioInput() {
 }
 
 void FfmpegVideoPlayer::OpenStreams(const AVInputFormat* input) {
-    auto* buffer = static_cast<unsigned char*>(av_malloc(kAvioBufferSize));
-    if (buffer == nullptr) throw VideoPlayerError("ffmpeg IO buffer allocation failed");
-    avio_ = avio_alloc_context(buffer, kAvioBufferSize, 0, this, &ReadSource, nullptr,
-                               &SeekSource);
-    if (avio_ == nullptr) {
-        av_free(buffer);
-        throw VideoPlayerError("ffmpeg custom IO allocation failed");
-    }
-    format_ = avformat_alloc_context();
-    if (format_ == nullptr) throw VideoPlayerError("ffmpeg format allocation failed");
-    format_->pb = avio_;
-    format_->flags |= AVFMT_FLAG_CUSTOM_IO;
-    if (audio_source_) {
-        format_->interrupt_callback = {[](void* opaque) {
-                                           return static_cast<int>(
-                                               static_cast<FfmpegVideoPlayer*>(opaque)->source_stop_.stop_requested());
-                                       },
-                                       this};
-    }
-    // avformat_open_input frees format_ and nulls it on failure.
-    if (const int rc = avformat_open_input(&format_, nullptr, input, nullptr); rc < 0)
-        throw VideoPlayerError("ffmpeg cannot open input: " + AvError(rc));
+    OpenInput(input);
     packet_ = av_packet_alloc();
     if (packet_ == nullptr) throw VideoPlayerError("ffmpeg packet allocation failed");
     if (audio_source_) {

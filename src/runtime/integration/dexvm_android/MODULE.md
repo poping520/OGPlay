@@ -499,6 +499,15 @@ Java 与 NDK ALooper 共用同一线程的 boundary Looper 与 wake。独立 VM 
 `CaptureDescriptorAudioWindow` 仍在 context 中登记 lease 与源元数据；OpenSL 直接持有 source，
 不访问 context 的 lease 表。
 
+ROM MediaExtractor 持有本地路径、file://、FD 区间的现有媒体窗口（64 MiB 上限）或 Java
+DataSource。每条已选轨只缓存一个样本，按最小 PTS 暴露，seek 覆盖全部已选轨。
+MediaCodecList 与 MediaCodec 共用软件解码器目录，按名称或 MIME 创建。只解码明文，
+网络来源、编码与加密接口记账并失败。start 建立 direct 缓冲区，输入和输出各四槽；
+flush 撤销索引，stop、release、GC 和退出退役状态。解码、RGBA 转换及等待释放 VM 执行锁，
+返回时校验运行代际。ByteBuffer 输出为 I420 或 PCM16，Surface 输出数组元素为 null。
+仅 render=true 的有效视频帧交付窗口图层或独占 SurfaceStream；后者沿用解码器 Y 翻转矩阵，
+时间戳取入队时的 Android 单调时钟。
+
 ROM VideoView 经 MediaPlayer.setDisplay 把有效 Surface 绑定到解码器。MediaPlayer.setSurface 同样
 使用 ROM Surface 句柄，输出目标为窗口或 SurfaceStream 的独占生产者租约。换目标、解绑、reset、
 release、GC 和实例退役均撤销租约；consumer abandon 后停止提交。连接冲突按 API19 只记警告，
@@ -542,8 +551,8 @@ producer 不入 VM；主泵只把实际 enqueue 通知投给原版 postEventFrom
 替换不重发。update 在合法 current Context 上传/import/bind 后锁存图像/PTS/矩阵；空更新保留
 图像且仍校验/bind。detach/attach 复用同一 ANGLE Context 身份，releaseTexImage 归还消费权并使用
 固定 API19 debug bitmap；遗留 queued-count、NDK/EGL window producer、Camera 与 context-loss
-恢复不在范围。默认 Metal 无 external，纹理更新记账失败；构造不触发后端切换。已排入 Java
-Handler 的消息沿原版语义，不宣称 abandon 能撤销已交付消息。MediaPlayer 可连接同一队列，Metal 外部纹理仍不支持。
+恢复不在范围。后端缺 external 能力时纹理更新记账失败；构造不触发后端切换。已排入 Java
+Handler 的消息沿原版语义，不宣称 abandon 能撤销已交付消息。MediaPlayer 可连接同一队列。
 
 Context 服务派发与 dump-surface 共用 platform_tables.h：未知名称返回 null，注册但
 未提供的服务记账并抛 UOE。DisplayManager 只查询既有 managed Display；不提供

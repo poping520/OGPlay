@@ -10,6 +10,14 @@
 
 - `VideoMetadata` / `ValidateVideoMetadata`：宽高、时长、音频采样率与声道的
   有界事实；越界在构造播放器前明确失败。
+- `MediaExtractor` 通过共享 AVIO 读取 VideoDataSource（mov、mp3、ogg）。各轨独立游标按需打开，
+  Read 保留解码顺序及微秒 PTS，Seek 以同步样本的 PTS 选择前一个、后一个或最近点。
+  最多 16 轨，单包 8 MiB、单轨初始化数据 1 MiB。AVC 使用 Annex-B，Vorbis 分离
+  identification/setup 头，样本尾带 int32 有效样本数（未知为 -1）。缺少解码器明确报错。
+- `MediaDecoders` 仅发布 SDK 实际提供的软件解码器。`MediaDecoder` 单调用方串行送包，
+  每包后 Receive 到空，Send(nullptr) 排空延迟帧。Flush 丢弃待输出帧。
+  输出为紧密 I420、交错 S16（最多 8 声道）或持有 AVFrame 引用的延迟 RGBA 转换器。
+  解码器不调度播放、不访问 VM 或 Surface。
 - `VideoPlayer`：拉模型接口。`TakeFrame(position_ms)` 返回该位置应显示且尚未
   交付的最新帧（无新帧返回空）；`ReadPcm` 从内部音频游标填充交错 S16 并返回
   帧数；`PcmEnded` 区分真实 EOF 与暂时空读，buffered 不把背压空读伪装成 EOF；

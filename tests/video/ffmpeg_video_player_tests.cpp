@@ -1,3 +1,4 @@
+#include "ogplay/video/media_codec.h"
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -23,8 +24,8 @@ namespace {
 
 class FixtureSource final : public ogplay::video::VideoDataSource {
 public:
-    FixtureSource() {
-        std::ifstream input(FixturePath(), std::ios::binary);
+    explicit FixtureSource(std::filesystem::path path = FixturePath()) {
+        std::ifstream input(path, std::ios::binary);
         const std::vector<char> raw{std::istreambuf_iterator<char>{input}, {}};
         bytes_.reserve(raw.size());
         for (const auto value : raw)
@@ -214,4 +215,73 @@ TEST_CASE("ffmpeg video without audio reports PCM ended from open") {
     CHECK_FALSE(player->Metadata().HasAudio());
     CHECK(player->PcmEnded());
     REQUIRE(player->TakeFrame(0).has_value());
+}
+
+TEST_CASE("MediaExtractor Annex B and MediaDecoder reordered AVC drain") {
+    using namespace ogplay::video;
+    MediaExtractor demux(std::make_shared<FixtureSource>(FixturePath().parent_path() / "h264-silent.mp4"));
+    REQUIRE(demux.Tracks().size() == 1);
+    const auto& f = demux.Tracks()[0];
+    REQUIRE(f.mime == "video/avc");
+    REQUIRE(f.csd.size() == 2);
+    auto nal = [](const MediaBytes& data) {
+        REQUIRE(data.size() >= 5);
+        CHECK(data[0] == 0);
+        CHECK(data[1] == 0);
+        CHECK(data[2] == 0);
+        CHECK(data[3] == 1);
+        return data[4] & 31;
+    };
+    CHECK(nal(f.csd[0]) == 7);
+    CHECK(nal(f.csd[1]) == 8);
+    MediaDecoder decoder(f);
+    std::vector<int64_t> pts;
+    int frames = 0;
+    auto receive = [&] {
+        while (auto frame = decoder.Receive()) {
+            CHECK(frame->bytes.size() == 64 * 32 * 3 / 2);
+            CHECK(frame->time_us == frames * 125000);
+            ++frames;
+        }
+    };
+    while (auto sample = demux.Read(0)) {
+        nal(sample->data);
+        pts.push_back(sample->time_us);
+        decoder.Send(&*sample);
+        receive();
+    }
+    CHECK_FALSE(std::is_sorted(pts.begin(), pts.end()));
+    CHECK(frames < 8);
+    decoder.Send(nullptr);
+    receive();
+    CHECK(frames == 8);
+    CHECK_FALSE(decoder.Receive().has_value());
+}
+
+TEST_CASE("MediaExtractor independent MPEG4 and AAC reads and sync seek") {
+    using namespace ogplay::video;
+    MediaExtractor demux(std::make_shared<FixtureSource>());
+    REQUIRE(demux.Tracks().size() == 2);
+    auto& audio = demux.Tracks()[1];
+    REQUIRE(audio.mime == "audio/mp4a-latm");
+    REQUIRE(audio.csd.size() == 1);
+    CHECK_FALSE(audio.csd.front().empty());
+    MediaDecoder decoder(audio);
+    auto first = demux.Read(0);
+    REQUIRE(first);
+    CHECK(first->sync);
+    auto packet = demux.Read(1);
+    REQUIRE(packet);
+    decoder.Send(&*packet);
+    auto frame = decoder.Receive();
+    REQUIRE(frame);
+    CHECK(frame->format.sample_rate == 8000);
+    CHECK(frame->bytes.size() == 2048);
+    REQUIRE(demux.Read(0)->time_us > first->time_us);
+    demux.Seek(0, 500000, SeekMode::previous);
+    CHECK(demux.Read(0)->time_us == first->time_us);
+    demux.Seek(1, 500000, SeekMode::next);
+    CHECK(demux.Read(1)->time_us == 512000);
+    demux.Seek(1, 500000, SeekMode::closest);
+    CHECK(demux.Read(1)->time_us == 512000);
 }

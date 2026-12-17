@@ -144,5 +144,6 @@ RGBA→EGLImage→EXTERNAL_OES 须有真实采样能力，不能以 2D target �
 
 ### 后果
 
-队列与 Java 合成帧通路已接入，MediaPlayer/NDK producer 与启动后端选择未接入；Metal
-external 不可用。各后端单独验证，不引入 SurfaceFlinger、gralloc、CameraService 或 Binder。
+队列、Java 合成帧与 MediaPlayer/MediaCodec producer 已接入，NDK producer 与启动后端选择未接入。
+Metal 的 external 采样由 ANGLE SDK 的源码补丁在后端内实现，OGPlay 不改写 shader。
+各后端单独验证，不引入 SurfaceFlinger、gralloc、CameraService 或 Binder。

@@ -128,6 +128,7 @@ void SetNativeContext(dx::IntrinsicContext& call, const std::int32_t token) {
     SetIntInstanceField(call, "mNativeContext", token);
 }
 
+}  // namespace
 [[nodiscard]] audio::EncodedAudioSource DescriptorSource(const Context& context, dx::IntrinsicContext& call,
                                                          const dx::VmObjectRef fd, const std::int64_t offset,
                                                          const std::int64_t length) {
@@ -184,6 +185,7 @@ void SetNativeContext(dx::IntrinsicContext& call, const std::int32_t token) {
     return source;
 }
 
+namespace {
 [[nodiscard]] DexVmAndroidContext::MediaPlayerState& RequireMedia(const Context& context, dx::IntrinsicContext& call) {
     const auto found = context->media_players.find(call.receiver.Value());
     if (found == context->media_players.end() || context->encoded_music == nullptr) {

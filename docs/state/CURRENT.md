@@ -73,8 +73,9 @@ Linux x64 第一阶段：release CLI 与 dev 单元测试可构建，HAL、WebVi
   以上 GUI 向导/App 内点击未实测；Windows 单例与托盘已实测（[GUI-21](KNOWN-ISSUES.md)）。
 - 图形：ROM 图形、软件 Canvas、效果、NinePatch 与 Camera 已接 Skia；整形与双向重排降级，WebP 编码、Parcel blob 有缺口。
   macOS arm64 已验证，x64 仅交叉链接，Windows/Android 未实跑；context-loss、多窗口/透明 Activity 未验收。
-  SurfaceTexture 经 SwiftShader 外部采样闭环已验；Metal 无 external，MediaPlayer/NDK producer 未接入（[APS-14](KNOWN-ISSUES.md)）。
+  SurfaceTexture 外部采样在 macOS arm64 Metal 与 SwiftShader 已验，MediaPlayer 与 MediaCodec 已接入；NDK producer 未接入（[APS-14](KNOWN-ISSUES.md)）。
 - 音视频（[DVM-189](KNOWN-ISSUES.md)）：视频用裁剪版 ogplay_ffmpeg（[VID-1](KNOWN-ISSUES.md)），macOS arm64 CG 正常，
+  ROM MediaExtractor、MediaCodec 与 MediaCodecList 已接入。Comix Zone 片头在 macOS arm64 Metal 上画面正常，可进入 AgeGateScene。
   Windows CG 未验；raw-resource 完整链、手动音频写入、媒体主时钟与影音同步未验收。
 - 输入/显示（[INP-8](KNOWN-ISSUES.md)、ADR-0142）：内置直通/Esc + 用户 input.toml；显示宽高、密度、超采样经游戏 > 全局 > 默认解析
   （[WU-PERF-17](KNOWN-ISSUES.md)）。滚轮/触控板捏合合成双指（[INP-9](KNOWN-ISSUES.md)）已手测；FPS 准星

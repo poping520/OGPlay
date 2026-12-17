@@ -1568,3 +1568,128 @@ TEST_CASE("DVM-339 EGL buffer geometry changes on swap and publishes independent
     CHECK(f.Call("libEGL.so", "eglMakeCurrent", {1, 0, 0, 0}) == 1);
     CHECK(f.Call("libEGL.so", "eglTerminate", {1}) == 1);
 }
+
+TEST_CASE("ROM MediaExtractor and MediaCodec decode to ByteBuffer and SurfaceTexture") {
+#if OGPLAY_ANGLE_HAS_SWIFTSHADER
+    using namespace ogplay;
+    using namespace ogplay::gles;
+    bool render = false;
+    SUBCASE("ByteBuffer") {}
+    SUBCASE("SurfaceTexture") {
+        render = true;
+    }
+    for (auto backend : test::InterpreterBackends()) {
+        EglVm fixture(backend);
+        auto& java = fixture.fixture;
+        auto& vm = fixture.interpreter;
+        auto& context = *fixture.context;
+        auto path = std::filesystem::path(OGPLAY_SOURCE_DIR) / "tests/fixtures/video";
+        java.runtime->owned_filesystem.MountHostDirectory("/video", path);
+        auto display = EglDisplayResources::Create({AngleRenderer::vulkan, AngleDevice::swiftshader});
+        auto target = EglSurfaceResources::Create(display, 64, 32);
+        auto graphics = AngleFrame::CreateContext(display, 2);
+        graphics.BindSurfaces(target, target);
+        context.surface_texture_graphics = [&](const ExternalTextureCall& call) {
+            return graphics.UseExternalTexture(call);
+        };
+        auto texture =
+            java.New("Landroid/graphics/SurfaceTexture;", "(I)V", {VmValue::Int(graphics.GenerateTextures(1).front())});
+        auto texture_root = vm.ProtectReferences(std::array{texture});
+        auto surface =
+            java.New("Landroid/view/Surface;", "(Landroid/graphics/SurfaceTexture;)V", {VmValue::Ref(texture)});
+        auto surface_root = vm.ProtectReferences(std::array{surface});
+        auto stream = ResolveAndroidSurfaceStream(vm, context, surface);
+        REQUIRE(stream);
+        auto extractor = java.New("Landroid/media/MediaExtractor;");
+        auto extractor_root = vm.ProtectReferences(std::array{extractor});
+        fixture.CallOn(extractor, "setDataSource", "(Ljava/lang/String;)V",
+                       {VmValue::Ref(vm.NewStringUtf8("file:///video/h264-silent.mp4"))});
+        auto format =
+            fixture.CallOn(extractor, "getTrackFormat", "(I)Landroid/media/MediaFormat;", {VmValue::Int(0)}).ref;
+        auto format_root = vm.ProtectReferences(std::array{format});
+        fixture.CallOn(extractor, "selectTrack", "(I)V", {VmValue::Int(0)});
+        auto codec = fixture
+                         .CallStatic("Landroid/media/MediaCodec;", render ? "createDecoderByType" : "createByCodecName",
+                                     "(Ljava/lang/String;)Landroid/media/MediaCodec;",
+                                     {VmValue::Ref(vm.NewStringUtf8(render ? "video/avc" : "OMX.google.h264.decoder"))})
+                         .ref;
+        auto codec_root = vm.ProtectReferences(std::array{codec});
+        fixture.CallOn(codec, "configure",
+                       "(Landroid/media/MediaFormat;Landroid/view/Surface;Landroid/media/MediaCrypto;I)V",
+                       {VmValue::Ref(format), VmValue::Ref(render ? surface : VmObjectRef{}),
+                        VmValue::Ref(VmObjectRef{}), VmValue::Int(0)});
+        fixture.CallOn(codec, "start", "()V");
+        auto inputs = fixture.CallOn(codec, "getInputBuffers", "()[Ljava/nio/ByteBuffer;").ref;
+        auto inputs_root = vm.ProtectReferences(std::array{inputs});
+        auto outputs = fixture.CallOn(codec, "getOutputBuffers", "()[Ljava/nio/ByteBuffer;").ref;
+        auto outputs_root = vm.ProtectReferences(std::array{outputs});
+        CHECK(fixture.model.GetObjectElement(outputs, 0).IsValid() == !render);
+        auto info = java.New("Landroid/media/MediaCodec$BufferInfo;");
+        auto info_root = vm.ProtectReferences(std::array{info});
+        auto field = [&](const char* name) {
+            auto id = fixture.linker.FindFieldRecursive(fixture.model.ObjectClass(info), name, "I").value();
+            return fixture.model.InstanceSlots(info)[fixture.linker.Field(id).slot].bits;
+        };
+        bool eos = false, done = false, changed = false;
+        int frames = 0;
+        fixture.CallOn(codec, "flush", "()V");
+        for (int step = 0; step < 40 && !done; ++step) {
+            if (!eos) {
+                int i = fixture.CallOn(codec, "dequeueInputBuffer", "(J)I", {VmValue::Long(0)}).AsInt();
+                if (i >= 0) {
+                    auto buffer = fixture.model.GetObjectElement(inputs, i);
+                    int n = fixture
+                                .CallOn(extractor, "readSampleData", "(Ljava/nio/ByteBuffer;I)I",
+                                        {VmValue::Ref(buffer), VmValue::Int(0)})
+                                .AsInt();
+                    auto pts = fixture.CallOn(extractor, "getSampleTime", "()J").AsLong();
+                    eos = n < 0;
+                    fixture.CallOn(codec, "queueInputBuffer", "(IIIJI)V",
+                                   {VmValue::Int(i), VmValue::Int(0), VmValue::Int(eos ? 0 : n), VmValue::Long(pts),
+                                    VmValue::Int(eos ? 4 : 0)});
+                    if (!eos) fixture.CallOn(extractor, "advance", "()Z");
+                }
+            }
+            int out = fixture
+                          .CallOn(codec, "dequeueOutputBuffer", "(Landroid/media/MediaCodec$BufferInfo;J)I",
+                                  {VmValue::Ref(info), VmValue::Long(0)})
+                          .AsInt();
+            if (out == -2) {
+                changed = true;
+                auto raw = fixture.CallOn(codec, "getOutputFormat", "()Landroid/media/MediaFormat;").ref;
+                CHECK(fixture
+                          .CallOn(raw, "getInteger", "(Ljava/lang/String;)I",
+                                  {VmValue::Ref(vm.NewStringUtf8("color-format"))})
+                          .AsInt() == 19);
+            }
+            if (out < 0) continue;
+            REQUIRE(changed);
+            done = (field("flags") & 4) != 0;
+            CHECK(field("size") == static_cast<unsigned>(done ? 0 : 3072));
+            CHECK_FALSE(stream->Pending().frame);
+            bool submit = render && frames > 0;
+            fixture.CallOn(codec, "releaseOutputBuffer", "(IZ)V", {VmValue::Int(out), VmValue::Int(submit)});
+            if (submit && !done) {
+                auto image = stream->Pending().frame;
+                REQUIRE(image);
+                CHECK(image->timestamp_ns == context.uptime_nanos.load());
+                CHECK(image->transform[5] == -1);
+                CHECK(image->rgba.size() == 64 * 32 * 4);
+                fixture.CallOn(texture, "updateTexImage", "()V");
+            } else
+                CHECK_FALSE(stream->Pending().frame);
+            if (!done) ++frames;
+        }
+        CHECK(done);
+        CHECK(frames == 8);
+        auto error = fixture.CallOnOutcome(codec, "releaseOutputBuffer", "(IZ)V", {VmValue::Int(0), VmValue::Int(0)});
+        REQUIRE(error.exception.IsValid());
+        CHECK(fixture.linker.Class(error.exception_class).descriptor == "Ljava/lang/IllegalStateException;");
+        fixture.CallOn(codec, "stop", "()V");
+        fixture.CallOn(codec, "release", "()V");
+        fixture.CallOn(extractor, "release", "()V");
+        fixture.CallOn(surface, "release", "()V");
+        fixture.CallOn(texture, "release", "()V");
+    }
+#endif
+}

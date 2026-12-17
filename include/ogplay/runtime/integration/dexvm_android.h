@@ -862,6 +862,14 @@ struct DexVmAndroidContext final {
         std::optional<ErrorEvent> error_event_pending;
     };
 
+    struct MediaNative {
+        virtual ~MediaNative() = default;
+        virtual void Trace(const dexvm::VmRootVisitor&) const = 0;
+
+        virtual void Retire() {}
+    };
+
+    std::unordered_map<std::uint32_t, std::shared_ptr<MediaNative>> media_natives;
     std::unordered_map<std::uint32_t, MediaPlayerState> media_players;
     std::uint64_t next_encoded_audio_lease{1U};
     std::unordered_map<std::uint64_t, std::shared_ptr<const audio::EncodedAudioDataSource>> encoded_audio_leases;

@@ -265,6 +265,8 @@ ogplay_add_module(ogplay_video Video
     src/video/buffered_video_player.cpp
     src/video/rgba_canvas.cpp
     src/video/ffmpeg_video_player.cpp
+    src/video/media_extractor.cpp
+    src/video/media_decoder.cpp
 )
 target_link_libraries(ogplay_video PRIVATE OGPlay::Audio OGPlay::Hal FFmpeg::FFmpeg)
 

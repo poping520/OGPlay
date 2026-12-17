@@ -989,6 +989,20 @@ AndroidManifestFacts ParseAndroidBinaryManifest(const std::span<const std::byte>
                     component.screen_orientation = target_activity->screen_orientation;
                     component.config_changes = target_activity->config_changes;
                     component.hardware_accelerated = target_activity->hardware_accelerated;
+                    component.label_res = target_activity->label_res;
+                    component.non_localized_label = target_activity->non_localized_label;
+                    // API 19 Component clears the inherited literal when an alias supplies an icon.
+                    if (const auto* icon = FindAttribute(attributes, "icon", kAndroidNamespace);
+                        icon && ReadReferenceAttribute(*icon, "activity-alias icon") != 0U)
+                        component.non_localized_label.reset();
+                }
+                if (const auto* label = FindAttribute(attributes, "label", kAndroidNamespace)) {
+                    if (label->data_type == kReferenceType) {
+                        if (label->data != 0U) component.label_res = label->data;
+                    } else if (auto literal = ReadOptionalStringAttribute(*label, strings)) {
+                        component.label_res = 0;
+                        component.non_localized_label = std::move(literal);
+                    }
                 }
                 facts.activity_components.push_back(std::move(component));
                 current_component = facts.activity_components.size() - 1U;

@@ -53,7 +53,8 @@ constexpr base::RateLimitPolicy kUnrestrictedLog{.mode = base::RateLimitMode::no
 }  // namespace
 
 std::function<std::vector<std::byte>(std::string_view)>
-MountApi19SystemPayload(runtime::VirtualFileSystem& filesystem, const std::filesystem::path& payload_root) {
+MountApi19SystemPayload(runtime::VirtualFileSystem& filesystem, const std::filesystem::path& payload_root,
+                        bool google_play) {
     const auto open = [&](std::string_view relative) {
         const auto path = payload_root / relative;
         try {
@@ -89,6 +90,7 @@ MountApi19SystemPayload(runtime::VirtualFileSystem& filesystem, const std::files
         {"icu/icudt51l.dat", "/system/usr/icu/icudt51l.dat"},
         {"zoneinfo/tzdata", "/system/usr/share/zoneinfo/tzdata"},
     };
+    if (google_play) files.push_back({"priv-app/PrebuiltGmsCore.apk", "/system/priv-app/PrebuiltGmsCore.apk"});
     constexpr std::string_view font_prefix = "/system/fonts/";
     std::map<std::string, std::shared_ptr<const hal::HostReadFile>, std::less<>> fonts;
     const auto add_fonts = [&](const base::JsonValue entries) {

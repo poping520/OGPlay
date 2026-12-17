@@ -16,6 +16,10 @@ NOTICE 映射，以及启动类路径归档的哈希和各 DEX 的来源与哈�
 `python3 tools/bootdex/build_bootdex.py build`，运行时按顺序加载归档中的 DEX。该目录不入库。
 构建要求见 [工具说明](../../tools/README.md)。
 
+`19/priv-app/PrebuiltGmsCore.apk` 是 OGPlay 自制的纯资源包，随仓库交付。更新 PlusOneButton
+资源时，设置 `ANDROID_HOME` 并使用 Android Build Tools 36.0.0，先准备上述 framework-res.apk，
+再运行 `python3 tools/build_gms_resources.py` 同步归档和清单。该包不含 DEX 或原生库。
+
 提交或发布前运行：
 
 ```text

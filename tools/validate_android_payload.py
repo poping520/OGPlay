@@ -39,6 +39,7 @@ NOTICES = {
 }
 BOOT_JAR = "framework/bootdex.jar"
 FRAMEWORK_RES = "framework/framework-res.apk"
+GMS_RES = "priv-app/PrebuiltGmsCore.apk"
 ORIGINAL_FRAMEWORK_RES_SHA256 = "5beb897ee2ede51f02e2fdf1a004ce3f12d7d5cd938b56672f70a7cba96471e3"
 BOOT_CLASSPATH_NOTICE = "notices/boot-classpath.txt"
 ICU_DATA = "icu/icudt51l.dat"
@@ -73,7 +74,7 @@ ICU_NOTICES = {
     "notices/icu4c-unicode-license.txt",
 }
 PAYLOAD_FILES = LIBRARIES | NOTICES | {
-    FRAMEWORK_RES, BOOT_JAR, *SYSTEM_FONTS, BOOT_CLASSPATH_NOTICE, *bootdex.ROM_NOTICES.values(), ICU_DATA, "manifest.json",
+    GMS_RES, FRAMEWORK_RES, BOOT_JAR, *SYSTEM_FONTS, BOOT_CLASSPATH_NOTICE, *bootdex.ROM_NOTICES.values(), ICU_DATA, "manifest.json",
     "source-manifest.xml", TZDATA, TZDATA_NOTICE, UI_PRIMARY_FONT, UI_FONT, UI_FONT_NOTICE, "fonts/README.md"} | ICU_NOTICES
 SHA256 = re.compile(r"[0-9a-f]{64}")
 
@@ -309,6 +310,19 @@ def validate(root: Path) -> None:
                 raise PayloadError("framework resources.arsc must be STORED")
     except (OSError, zipfile.BadZipFile, KeyError) as error:
         raise PayloadError(f"framework resources archive is invalid: {error}") from error
+    gms = _mapping(manifest.get("gms_resources"), "gms_resources")
+    if gms.get("path") != GMS_RES:
+        raise PayloadError("unexpected GMS resource path")
+    _validate_digest(root / GMS_RES, gms.get("size"), gms.get("sha256"), GMS_RES)
+    try:
+        with zipfile.ZipFile(root / GMS_RES) as archive:
+            entries = archive.namelist()
+            if "AndroidManifest.xml" not in entries or archive.getinfo("resources.arsc").compress_type != zipfile.ZIP_STORED \
+                    or any(name not in ("AndroidManifest.xml", "resources.arsc")
+                           and not name.startswith("res/") for name in entries):
+                raise PayloadError("GMS APK must contain only the manifest, stored resource table and resources")
+    except (OSError, zipfile.BadZipFile, KeyError) as error:
+        raise PayloadError(f"GMS resources archive is invalid: {error}") from error
     font = _mapping(manifest.get("ui_fallback_font"), "ui_fallback_font")
     fonts = font.get("fonts")
     if not isinstance(fonts, list) or len(fonts) != 2:

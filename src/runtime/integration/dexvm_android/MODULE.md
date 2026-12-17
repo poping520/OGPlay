@@ -131,6 +131,7 @@ tid 0 为调用线程、PID 对应主线程，默认 0，越界钳到 [-20,19]�
 本地 PMS 发布 session 封存的当前 APK Manifest/path/label/permission/feature，并从由 `google_play` 过滤的固定系统包表回答受支持的单包查询。
 值对象来自 BootDex，Context 保持稳定 ApplicationInfo，查询返回独立值；FLAG_INSTALLED 是已知事实。
 ApplicationInfo.theme 和 ActivityInfo.theme 发布各自的 Manifest 值，未声明为 0。alias 沿用目标快照，ActivityInfo.getThemeResource() 由 ROM 回落到应用主题。
+ActivityInfo 按组件声明发布 labelRes 和 nonLocalizedLabel，未声明时由 ROM 处理应用标签回退。
 ActivityInfo.flags 目前只发布 Manifest 已解析的 FLAG_HARDWARE_ACCELERATED（常量读取 ROM），其他位暂未解析；
 receiver 不发布该位，ApplicationInfo 不添加对应位。此标记不改变现有宿主硬件 Canvas 不可用的事实。
 meta-data 的 value 解码 ARSC 类型（含 float→Bundle.putFloat），非 RIGID 不支持类型告警忽略，
@@ -142,7 +143,7 @@ key 仍必须存在，NUL/孤立 surrogate 保留 Java code units；resource 保
 | --- | --- |
 | getInstalledPackages/getInstalledApplications | 封存当前 APK 加上当前存在的 Google Play 系统包（含停用包），通过 ROM ParceledListSlice 返回独立列表，分别复用包/应用投影；系统包按单包查询规则投影，未建模字段为 null，不中断列表。缺安装清单的应用列表查询记账失败 |
 | getInstallerPackageName/setInstallerPackageName | 当前 APK 与表内系统包的安装来源按目标包会话内保存，未设置为 null；未知 target/非空未知 installer 抛 IAE。新旧 installer 与调用 APK 证书不同时抛 SecurityException；只允许本 APK 证书来源或清除，不推测商店 |
-| getResourcesForApplication(String) | 当前包共用应用 Resources/AssetManager；未知包（含空串/system）NameNotFoundException，null NPE；无跨包/其他重载 |
+| getResourcesForApplication(String) | 当前包共用应用 Resources/AssetManager；开启 Google Play 时 GMS 使用独立资源表；未知包（含空串/system）NameNotFoundException，null NPE |
 | getPackageArchiveInfo | ROM PackageManager/PackageParser 从 guest VFS 中的 APK 解析 Manifest。缺路径或损坏归档沿 ROM 返回 null |
 | getApplicationInfo | 当前包的独立 ApplicationInfo，含按请求返回的元数据及当前应用启用设置；表内系统包返回最小 ApplicationInfo |
 | getPackageInfo/getPackagesHoldingPermissions | 当前包按请求投影 activities、receivers、services、providers、instrumentation、权限、配置及签名。组件数组保留声明顺序和 alias；仅按组件声明过滤禁用项。没有声明时数组为 null；已有声明但全部被过滤时为零长度。Instrumentation 仅发布元数据。getPackageInfo 对表内系统包按请求返回已声明的活动、服务和已登记的证书 |
@@ -179,7 +180,7 @@ reqFeatures 或 gids 时，相应字段为 null，按 `dexvm.disabled_system_pac
 getApplicationEnabledSetting 对 vending 返回 DEFAULT、对 gsf 返回 DISABLED_USER；getPackageUid 返回预留的应用 UID，isPackageAvailable 返回 true。
 这些系统包查询限 user 0，跨用户查询抛出 SecurityException；启用设置写入边界见上表。
 getPackagesForUid、getNameForUid 和 checkSignatures 的事实范围仍为当前 APK。
-系统包的 APK 与数据路径仅作元数据发布。GET_SIGNATURES 对 vending 和 GMS 返回表内登记的公开证书。
+除 GMS 只读资源 APK 外，系统包的 APK 与数据路径仅作元数据发布。GET_SIGNATURES 对 vending 和 GMS 返回表内登记的公开证书。
 gsf 未登记证书，GET_SIGNATURES 返回的 signatures 为 null，并按 `dexvm.disabled_system_packages` 记账。不伪造证书。
 
 显式查询优先使用 Intent 的 component，其次取 selector 的 component；按对应组件 getter 投影，
@@ -340,8 +341,10 @@ Play 交互经能力账本以 `google_play.` 前缀记数（`billing.<方法>=<�
 `absent_service.<action 或组件>`），运行结束由前端汇总；绑定未提供的 GMS/商店服务记 absent_service 并记日志。
 窗口服务在 addToDisplay 时把非应用窗口（对话框等）可见 TextView 文本截至 240 字节写入
 `runtime.android.window "window text"` 日志，用于定位游戏弹出的错误框。
-GMS APK 路径仅为元数据，不提供代码或资源，`createPackageContext` 经 ROM 资源加载失败抛
-NameNotFoundException。其他 GMS action、组件与 provider（含 chimera、auth.api.signin）不存在，查询为空、
+Google Play 开启时，ROM `createPackageContext` 和 `getResourcesForApplication` 从 GMS 只读 APK 加载独立资源，
+提供 PlusOneButton 的按钮与计数气泡 drawable。缺少的资源沿用 ROM 查找与异常语义。
+GMS 不声明 FLAG_HAS_CODE，不提供可执行代码。关闭后包和资源均不可见，创建包上下文抛 NameNotFoundException。
+其他 GMS action、组件与 provider（含 chimera、auth.api.signin）不存在，查询为空、
 绑定失败；GMS 推送/定位、Firebase 远程及 Dynamite 模块均不可用。无账户、真实授权、购买或推送。
 
 本包启用的同进程 provider 由 ROM ActivityThread 按 initOrder 安装，AMS 按 authority 登记。

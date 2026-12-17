@@ -119,7 +119,7 @@ Visual C++ runtime redistribution: https://learn.microsoft.com/cpp/windows/redis
     }
     foreach ($required in 'ogplay.exe', 'ogplay-cli.exe', 'ogplay.dll', '7z.dll', 'data/profiles', 'data/webui/gui/manifest.json',
         'data/android/19/framework/bootdex.jar',
-        'data/android/19/framework/framework-res.apk', 'data/credits.json') {
+        'data/android/19/framework/framework-res.apk', 'data/android/19/priv-app/PrebuiltGmsCore.apk', 'data/credits.json') {
         if (!(Test-Path (Join-Path $stage $required))) { throw "Missing runtime file: $required" }
     }
     $files = @(Get-ChildItem $stage -File -Recurse | ForEach-Object {

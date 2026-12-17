@@ -392,5 +392,10 @@
     "sha256": "90a1d76a0f64be8016f5323b8a8be48ee54ff258bf0f6f2bfada7bf247b2b501",
     "notice": "notices/boot-classpath.txt",
     "original_sha256": "5beb897ee2ede51f02e2fdf1a004ce3f12d7d5cd938b56672f70a7cba96471e3"
+  },
+  "gms_resources": {
+    "path": "priv-app/PrebuiltGmsCore.apk",
+    "size": 20724,
+    "sha256": "e9431a18f0aab84bc94ad3531b05717531a7b6cd498b2ad58ac0e792d6d36ec4"
   }
 }

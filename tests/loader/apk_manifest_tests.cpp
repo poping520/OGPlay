@@ -1301,6 +1301,30 @@ TEST_CASE("WU11 metadata uses KitKat Bundle types and overwrite precedence") {
     CHECK(facts.diagnostics.size() == 2);
 }
 
+TEST_CASE("DVM-180 Manifest preserves Activity labels and API19 alias overrides") {
+    Api19Manifest xml;
+    xml.Root();
+    xml.Start("application", {xml.Text("label", "Application")});
+    xml.Start("activity", {xml.Text("name", ".Main"), xml.Text("label", "Game")});
+    xml.End("activity");
+    xml.Start("activity-alias", {xml.Text("name", ".Inherited"), xml.Text("targetActivity", ".Main")});
+    xml.End("activity-alias");
+    xml.Start("activity-alias", {xml.Text("name", ".Other"), xml.Text("targetActivity", ".Main"),
+                                 xml.Value("icon", 1, 0x7f020001), xml.Value("label", 1, 0x7f030001)});
+    xml.End("activity-alias");
+    xml.Start("activity", {xml.Text("name", ".Unnamed")});
+    xml.End("activity");
+    xml.End("application");
+    xml.End("manifest");
+    const auto components = ogplay::loader::ParseAndroidBinaryManifest(xml.Bytes()).activity_components;
+    REQUIRE(components.size() == 4);
+    CHECK(components[0].non_localized_label == "Game");
+    CHECK(components[1].non_localized_label == "Game");
+    CHECK_FALSE(components[2].non_localized_label.has_value());
+    CHECK(components[2].label_res == 0x7f030001U);
+    CHECK_FALSE(components[3].non_localized_label.has_value());
+}
+
 TEST_CASE("WU11 Manifest resolves typed references using API19 resources") {
     using namespace ogplay::loader;
     Api19Manifest xml;

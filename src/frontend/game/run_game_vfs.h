@@ -24,7 +24,8 @@ namespace ogplay::frontend {
 // Mount API 19 system data with positioned reads. The returned Skia font source
 // shares the opened font files with the guest VFS.
 std::function<std::vector<std::byte>(std::string_view)>
-MountApi19SystemPayload(runtime::VirtualFileSystem& filesystem, const std::filesystem::path& payload_root);
+MountApi19SystemPayload(runtime::VirtualFileSystem& filesystem, const std::filesystem::path& payload_root,
+                        bool google_play = true);
 
 struct SandboxOptions final {
     // The storage directory itself; otherwise <user data>/library/<id>/storage,

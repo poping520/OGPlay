@@ -175,6 +175,8 @@ TEST_CASE("DVM-180 getPackageInfo returns current-package Activity metadata") {
         };
 
         f.context->activity_inventory_known = true;
+        f.context->activity_components.front().non_localized_label = "Game";
+        f.context->activity_components.back().label_res = 0x7f030001U;
         f.context->activity_components.front().hardware_accelerated = true;
         f.context->activity_components.back().hardware_accelerated = true;
         f.context->receiver_inventory_known = true;
@@ -241,6 +243,11 @@ TEST_CASE("DVM-180 getPackageInfo returns current-package Activity metadata") {
         const auto hidden = activity_at(activities, 1);
         const auto forced_private = activity_at(activities, 2);
         const auto alias = activity_at(activities, 3);
+        CHECK(f.vm.StringUtf8(ref_field(main, "nonLocalizedLabel", "Ljava/lang/CharSequence;")) == "Game");
+        CHECK(field(main, "labelRes", "I").bits == 0);
+        CHECK(field(alias, "labelRes", "I").bits == 0x7f030001U);
+        CHECK_FALSE(ref_field(alias, "nonLocalizedLabel", "Ljava/lang/CharSequence;").IsValid());
+        CHECK_FALSE(ref_field(hidden, "nonLocalizedLabel", "Ljava/lang/CharSequence;").IsValid());
         CHECK(field(main, "flags", "I").bits == 0x200);
         CHECK(field(alias, "flags", "I").bits == 0x200);
         CHECK(field(hidden, "flags", "I").bits == 0);
@@ -1691,23 +1698,61 @@ TEST_CASE("PMS entry points silently ignore bits outside their API19 masks") {
     }
 }
 
-TEST_CASE("Google Play GMS metadata cannot create a remote package context") {
+TEST_CASE("Google Play GMS resource context follows device settings") {
     for (const auto backend : ogplay::test::InterpreterBackends()) {
-        AndroidValueVm f(backend);
-        const auto thread = f.New("Landroid/app/ActivityThread;");
-        const auto thread_root = f.vm.ProtectReferences(std::array{thread});
-        const auto context = f.On(thread, "getSystemContext", "()Landroid/app/ContextImpl;").ref;
-        const auto context_root = f.vm.ProtectReferences(std::array{context});
         for (const bool enabled : {true, false}) {
+            AndroidValueVm f(backend);
             f.context->google_play = enabled;
-            for (const int flags : {0, 3}) {
+            if (enabled) {
+                const auto apk = ogplay::test::resources::ReadSource(std::filesystem::path(OGPLAY_SOURCE_DIR) /
+                                                                     "data/android/19/priv-app/PrebuiltGmsCore.apk");
+                f.context->vfs->PutFile("/system/priv-app/PrebuiltGmsCore.apk", apk.bytes, false);
+            }
+            const auto thread = f.New("Landroid/app/ActivityThread;");
+            const auto thread_root = f.vm.ProtectReferences(std::array{thread});
+            const auto context = f.On(thread, "getSystemContext", "()Landroid/app/ContextImpl;").ref;
+            const auto context_root = f.vm.ProtectReferences(std::array{context});
+            const auto text = [&](const char* str) { return VmValue::Ref(f.vm.NewStringUtf8(str)); };
+            for (const int flags : {4, 0, 3}) {
                 const auto outcome =
                     f.OnOutcome(context, "createPackageContext", "(Ljava/lang/String;I)Landroid/content/Context;",
-                                {VmValue::Ref(f.vm.NewStringUtf8("com.google.android.gms")), VmValue::Int(flags)});
+                                {text("com.google.android.gms"), VmValue::Int(flags)});
                 INFO(outcome.exception_message);
-                REQUIRE(outcome.exception.IsValid());
-                CHECK(f.linker.Class(outcome.exception_class).descriptor ==
-                      "Landroid/content/pm/PackageManager$NameNotFoundException;");
+                if (!enabled) {
+                    REQUIRE(outcome.exception.IsValid());
+                    CHECK(f.linker.Class(outcome.exception_class).descriptor ==
+                          "Landroid/content/pm/PackageManager$NameNotFoundException;");
+                    continue;
+                }
+                REQUIRE_FALSE(outcome.exception.IsValid());
+                REQUIRE(outcome.value.ref.IsValid());
+                if (flags != 4) continue;
+                const auto remote = outcome.value.ref;
+                const auto remote_root = f.vm.ProtectReferences(std::array{remote});
+                CHECK(f.On(remote, "isRestricted", "()Z").AsInt() == 1);
+                const auto resources = f.On(remote, "getResources", "()Landroid/content/res/Resources;").ref;
+                const auto local = f.On(context, "getResources", "()Landroid/content/res/Resources;").ref;
+                const auto lookup = [&](VmObjectRef owner, const char* name) {
+                    return f
+                        .On(owner, "getIdentifier", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I",
+                            {text(name), text("drawable"), text("com.google.android.gms")})
+                        .AsInt();
+                };
+                CHECK(lookup(local, "ic_plusone_standard") == 0);
+                CHECK(lookup(resources, "unknown_drawable") == 0);
+                for (auto prefix : {"ic_plusone_", "global_count_bubble_"}) {
+                    for (auto size : {"small", "medium", "standard", "tall"}) {
+                        const auto name = std::string(prefix) + size;
+                        INFO(name);
+                        const auto id = lookup(resources, name.c_str());
+                        REQUIRE(id != 0);
+                        const auto drawable = f.On(resources, "getDrawable", "(I)Landroid/graphics/drawable/Drawable;",
+                                                   {VmValue::Int(id)})
+                                                  .ref;
+                        REQUIRE(drawable.IsValid());
+                        CHECK(f.On(drawable, "getIntrinsicWidth", "()I").AsInt() > 0);
+                    }
+                }
             }
         }
     }

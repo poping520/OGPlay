@@ -288,6 +288,10 @@ void SetComponentMetaData(dx::IntrinsicContext& call, const Context& context, co
                                   context->application_process_name, std::nullopt, application_info);
     const auto roots = call.vm.ProtectReferences(std::array{info});
     SetPackageInfoInt(call, info, "theme", static_cast<std::int32_t>(component.theme.value_or(0U)));
+    SetPackageInfoInt(call, info, "labelRes", static_cast<std::int32_t>(component.label_res));
+    if (component.non_localized_label)
+        SetPackageInfoRef(call, info, "nonLocalizedLabel", "Ljava/lang/CharSequence;",
+                          PackageInfoString(call, *component.non_localized_label));
     SetPackageInfoInt(call, info, "launchMode", static_cast<std::int32_t>(component.launch_mode));
     SetPackageInfoInt(call, info, "screenOrientation", component.screen_orientation);
     SetPackageInfoInt(call, info, "configChanges", static_cast<int>(component.config_changes));

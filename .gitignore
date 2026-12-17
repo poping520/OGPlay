@@ -28,6 +28,7 @@ crash-*/
 /games/
 /user-data/
 
+!/data/android/19/priv-app/PrebuiltGmsCore.apk
 /data/android/19/framework/
 /data/webui/
 /webui/node_modules/

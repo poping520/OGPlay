@@ -162,6 +162,8 @@ struct AndroidManifestActivityComponent final {
     // Binary parsing resolves the application default and Activity override;
     // aliases inherit the preceding target. Synthetic inventories default false.
     bool hardware_accelerated{false};
+    std::uint32_t label_res{};
+    std::optional<std::string> non_localized_label{};
 };
 
 [[nodiscard]] inline bool AndroidManifestActivityExported(const AndroidManifestActivityComponent& component) {

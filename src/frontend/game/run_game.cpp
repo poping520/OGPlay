@@ -518,7 +518,7 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
     McpPointerDispatcher mcp_pointer;
     {
         const auto payload_root = bundled_data.root / bionic.data_directory;
-        auto system_font_source = MountApi19SystemPayload(filesystem, payload_root);
+        auto system_font_source = MountApi19SystemPayload(filesystem, payload_root, google_play);
         // Null on hosts without motion sensors; the guest then sees the static pose.
         const auto motion_sensors = hal::CreateMotionSensors(logger);
         std::shared_ptr<runtime::DexVmAndroidContext> dex_context;

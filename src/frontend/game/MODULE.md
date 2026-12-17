@@ -30,7 +30,7 @@ ABI/入口来自 APK，VM/guest call 使用默认值。OBB 原文件挂到标准
 run-game 与 run-dex 从同一 API19 payload 根目录装配 guest `/system`。统一入口将
 `bootdex.jar` 和 `framework-res.apk` 挂至 `/system/framework/`，将 manifest 中的系统和回退
 字体挂至 `/system/fonts/`，将 `icudt51l.dat` 挂至 `/system/usr/icu/`，将 `tzdata` 挂至
-`/system/usr/share/zoneinfo/`。guest 通过 VFS 对宿主文件按需发起只读随机访问，目录可枚举，
+`/system/usr/share/zoneinfo/`。Google Play 开启时另挂载 `/system/priv-app/PrebuiltGmsCore.apk`，关闭时不发布该路径。guest 通过 VFS 对宿主文件按需发起只读随机访问，目录可枚举，
 写打开返回 EROFS。缺少清单或任一文件时启动明确失败并报告路径。Skia 从同一批字体文件按需读取。
 
 输入仅内置默认 + 用户文件；用户文件位置沿用 --input-config、库条目/input.toml 或

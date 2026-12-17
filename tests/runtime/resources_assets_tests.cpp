@@ -167,6 +167,10 @@ TEST_CASE("resources core API19 system payload exposes read-only guest data and 
 
     check_file("framework/bootdex.jar", "/system/framework/bootdex.jar");
     check_file("framework/framework-res.apk", "/system/framework/framework-res.apk");
+    check_file("priv-app/PrebuiltGmsCore.apk", "/system/priv-app/PrebuiltGmsCore.apk");
+    runtime::VirtualFileSystem without_play;
+    frontend::MountApi19SystemPayload(without_play, root, false);
+    CHECK_THROWS_AS(static_cast<void>(without_play.Stat("/system/priv-app/PrebuiltGmsCore.apk")), runtime::VfsError);
     check_file("icu/icudt51l.dat", "/system/usr/icu/icudt51l.dat");
     check_file("zoneinfo/tzdata", "/system/usr/share/zoneinfo/tzdata");
 
@@ -211,7 +215,7 @@ TEST_CASE("resources core API19 system payload exposes read-only guest data and 
     check_directory("/system/fonts", guest_fonts);
     check_directory("/system/usr/icu", {"/system/usr/icu/icudt51l.dat"});
     check_directory("/system/usr/share/zoneinfo", {"/system/usr/share/zoneinfo/tzdata"});
-    CHECK(vfs.IoStatistics().backing_read_bytes == (fonts.size() + 4) * 32);
+    CHECK(vfs.IoStatistics().backing_read_bytes == (fonts.size() + 5) * 32);
     CHECK(vfs.IoStatistics().full_materialized_bytes == 0);
 }
 

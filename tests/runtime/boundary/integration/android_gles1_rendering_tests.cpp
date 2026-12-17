@@ -500,6 +500,14 @@ TEST_CASE("GLES1 normalize changes lit pixels after inverse-transpose normal tra
     fixture.boundary.OpenManagedSurface();
     CHECK(fixture.Call("libGLESv1_CM.so", "glViewport", {0U, 0U, 4U, 3U}) == 0U);
 
+    CHECK(fixture.Call("libGLESv1_CM.so", "glDrawArrays", {4U, 0U, 3U}) == 0U);
+    CHECK(fixture.Call("libGLESv1_CM.so", "glDrawElements", {4U, 3U, 0x1403U, 0U}) == 0U);
+    CHECK(fixture.Call("libGLESv1_CM.so", "glGetError") == 0U);
+    fixture.bus.Write32(fixture.stack, 0U, 1U);
+    fixture.bus.Write32(fixture.stack.Add(4U), 0U, 1U);
+    CHECK(fixture.Call("libGLESv1_CM.so", "glOrthof", {0U, 0U, 0U, 0U}) == 0U);
+    CHECK(fixture.Call("libGLESv1_CM.so", "glGetError") == 0x0501U);
+
     const auto vertices = fixture.output.Add(0x600U);
     constexpr std::array vertex_values{
         -1.0F, -1.0F, 0.0F, 1.0F, -1.0F, 0.0F, 0.0F, 1.0F, 0.0F};
@@ -553,11 +561,21 @@ TEST_CASE("GLES1 normalize changes lit pixels after inverse-transpose normal tra
         REQUIRE(frame.has_value());
         return frame->rgba8[(1U * 4U + 2U) * 4U];
     };
+    for (std::size_t i = 0; i < 16; ++i)
+        fixture.bus.Write32(value.Add(i * 4U), 0U, 1U);
+    CHECK(fixture.Call("libGLESv1_CM.so", "glLoadMatrixf", {value.Value()}) == 0U);
+    CHECK(fixture.Call("libGLESv1_CM.so", "glDrawArrays", {4U, 0U, 3U}) == 0U);
+    CHECK(fixture.Call("libGLESv1_CM.so", "glGetError") == 0U);
+    CHECK(fixture.Call("libGLESv1_CM.so", "glLoadIdentity") == 0U);
     const auto unnormalized = render_red();
     CHECK(fixture.Call("libGLESv1_CM.so", "glEnable", {0x0BA1U}) == 0U);
     const auto normalized = render_red();
     CHECK(unnormalized < 100U);
     CHECK(normalized > 200U);
+    constexpr auto one = std::bit_cast<std::uint32_t>(1.F);
+    CHECK(fixture.Call("libGLESv1_CM.so", "glScalef", {one, one, 0U}) == 0U);
+    CHECK(render_red() > 200U);
+    CHECK(fixture.Call("libGLESv1_CM.so", "glLoadIdentity") == 0U);
     CHECK(fixture.Call("libGLESv1_CM.so", "glDisable", {0x0BA1U}) == 0U);
     CHECK(fixture.Call(
               "libGLESv1_CM.so", "glScalef",

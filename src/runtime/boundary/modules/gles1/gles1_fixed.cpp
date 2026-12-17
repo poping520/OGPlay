@@ -14,6 +14,7 @@
 #include "runtime/boundary/services/gles_transfer_io.h"
 #include "gles1_draw.h"
 #include "gles1_query.h"
+#include "gles1_support.h"
 
 namespace ogplay::runtime::detail {
 namespace {
@@ -651,26 +652,10 @@ std::vector<float> TransformGles1LightParameter(const std::uint32_t pname, const
             }
         }
     } else if (pname == kSpotDirection) {
-        const float a00 = modelview[0], a01 = modelview[4], a02 = modelview[8];
-        const float a10 = modelview[1], a11 = modelview[5], a12 = modelview[9];
-        const float a20 = modelview[2], a21 = modelview[6], a22 = modelview[10];
-        const float c00 = a11 * a22 - a12 * a21;
-        const float c01 = a12 * a20 - a10 * a22;
-        const float c02 = a10 * a21 - a11 * a20;
-        const float c10 = a02 * a21 - a01 * a22;
-        const float c11 = a00 * a22 - a02 * a20;
-        const float c12 = a01 * a20 - a00 * a21;
-        const float c20 = a01 * a12 - a02 * a11;
-        const float c21 = a02 * a10 - a00 * a12;
-        const float c22 = a00 * a11 - a01 * a10;
-        const float determinant = a00 * c00 + a01 * c01 + a02 * c02;
-        if (!std::isfinite(determinant) || std::abs(determinant) < 1.0e-20F) {
-            throw std::invalid_argument("GLES1 spot direction modelview matrix is singular");
+        const auto direction = Gles1InverseTranspose<3>(modelview).matrix;
+        for (std::size_t row = 0; row < 3; ++row) {
+            result[row] = direction[row] * values[0] + direction[3 + row] * values[1] + direction[6 + row] * values[2];
         }
-        const float inverse = 1.0F / determinant;
-        result = {(c00 * values[0] + c01 * values[1] + c02 * values[2]) * inverse,
-                  (c10 * values[0] + c11 * values[1] + c12 * values[2]) * inverse,
-                  (c20 * values[0] + c21 * values[1] + c22 * values[2]) * inverse};
     }
     return result;
 }

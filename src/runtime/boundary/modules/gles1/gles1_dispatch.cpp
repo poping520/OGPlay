@@ -188,7 +188,7 @@ void AndroidBoundaryGles1MatrixState::Load(
 void AndroidBoundaryGles1MatrixState::Push() {
     auto& stack = CurrentStack();
     if (stack.size() >= (mode_ == 0x8840U ? 1U : kMaximumMatrixStackDepth)) {
-        throw std::overflow_error("GLES1 matrix stack overflow");
+        throw gles::GlesApiError("glPushMatrix", 0x0503U);
     }
     stack.push_back(stack.back());
 }
@@ -196,7 +196,7 @@ void AndroidBoundaryGles1MatrixState::Push() {
 void AndroidBoundaryGles1MatrixState::Pop() {
     auto& stack = CurrentStack();
     if (stack.size() == 1) {
-        throw std::underflow_error("GLES1 matrix stack underflow");
+        throw gles::GlesApiError("glPopMatrix", 0x0504U);
     }
     stack.pop_back();
 }

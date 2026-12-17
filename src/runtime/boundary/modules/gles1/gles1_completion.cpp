@@ -131,7 +131,7 @@ constexpr std::uint32_t kPointDistanceAttenuation = 0x8129U;
     const std::array values{left, right, bottom, top, near_value, far_value};
     RequireFiniteGles1MatrixValues(values);
     if (left == right || bottom == top || near_value == far_value) {
-        throw std::invalid_argument("GLES1 orthographic volume is degenerate");
+        throw gles::GlesApiError("GLES1 orthographic volume is degenerate", 0x0501U);
     }
     return {2.0F / (right - left),
             0.0F,
@@ -158,7 +158,7 @@ constexpr std::uint32_t kPointDistanceAttenuation = 0x8129U;
     RequireFiniteGles1MatrixValues(values);
     if (left == right || bottom == top || near_value == far_value || near_value <= 0.0F ||
         far_value <= 0.0F) {
-        throw std::invalid_argument("GLES1 frustum volume is invalid");
+        throw gles::GlesApiError("GLES1 frustum volume is invalid", 0x0501U);
     }
     return {2.0F * near_value / (right - left),
             0.0F,

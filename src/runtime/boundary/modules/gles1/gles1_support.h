@@ -36,45 +36,63 @@ inline Gles1Matrix Gles1MultiplyMatrices(
     return result;
 }
 
-inline std::array<float, 4> Gles1TransformClipPlane(
-    const Gles1Matrix& modelview,
-    const std::span<const float, 4> equation) {
-    std::array<std::array<double, 8>, 4> rows{};
-    for (std::size_t row = 0; row < 4U; ++row) {
-        for (std::size_t column = 0; column < 4U; ++column) {
-            rows[row][column] = modelview[column * 4U + row];
-        }
-        rows[row][4U + row] = 1.0;
-    }
-    for (std::size_t column = 0; column < 4U; ++column) {
-        auto pivot = column;
-        for (std::size_t row = column + 1U; row < 4U; ++row) {
-            if (std::abs(rows[row][column]) >
-                std::abs(rows[pivot][column])) {
-                pivot = row;
+template <std::size_t N>
+struct Gles1InverseTransposeResult {
+    std::array<float, N * N> matrix{};
+    bool singular{};
+};
+
+// Use the upper-left 3x3 for directions and the full 4x4 for planes.
+// Both input and cofactor matrix are column-major.
+template <std::size_t N>
+[[nodiscard]] inline Gles1InverseTransposeResult<N> Gles1InverseTranspose(const Gles1Matrix& matrix) noexcept {
+    static_assert(N == 3 || N == 4);
+    std::array<double, N * N> cofactors{};
+    double determinant{};
+    double maximum{};
+    for (std::size_t col = 0; col < N; ++col) {
+        for (std::size_t row = 0; row < N; ++row) {
+            std::array<double, (N - 1) * (N - 1)> m{};
+            std::size_t index{};
+            for (std::size_t c = 0; c < N; ++c) {
+                if (c == col) continue;
+                for (std::size_t r = 0; r < N; ++r) {
+                    if (r != row) m[index++] = matrix[c * 4 + r];
+                }
             }
-        }
-        if (std::abs(rows[pivot][column]) <=
-            std::numeric_limits<double>::epsilon()) {
-            throw std::invalid_argument(
-                "GLES1 clip-plane modelview matrix is singular");
-        }
-        if (pivot != column) std::swap(rows[pivot], rows[column]);
-        const auto divisor = rows[column][column];
-        for (auto& value : rows[column]) value /= divisor;
-        for (std::size_t row = 0; row < 4U; ++row) {
-            if (row == column) continue;
-            const auto factor = rows[row][column];
-            for (std::size_t index = 0; index < 8U; ++index) {
-                rows[row][index] -= factor * rows[column][index];
+            double minor{};
+            if constexpr (N == 3) {
+                minor = m[0] * m[3] - m[1] * m[2];
+            } else {
+                minor = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) +
+                        m[2] * (m[3] * m[7] - m[4] * m[6]);
             }
+            const double cofactor = (col + row) % 2 == 0 ? minor : -minor;
+            cofactors[col * N + row] = cofactor;
+            maximum = std::max(maximum, std::abs(cofactor));
+            if (col == 0) determinant += matrix[row] * cofactor;
         }
     }
+    Gles1InverseTransposeResult<N> result{};
+    result.singular = determinant == 0.0;
+    if (maximum == 0.0) return result;
+    const double divisor = !result.singular && maximum / std::abs(determinant) <= std::numeric_limits<float>::max()
+                               ? determinant
+                               : maximum;
+    for (std::size_t i = 0; i < cofactors.size(); ++i) {
+        result.matrix[i] = static_cast<float>(cofactors[i] / divisor);
+    }
+    return result;
+}
+
+inline std::array<float, 4> Gles1TransformClipPlane(const Gles1Matrix& modelview,
+                                                    const std::span<const float, 4> equation) {
+    const auto inverse_transpose = Gles1InverseTranspose<4>(modelview).matrix;
     std::array<float, 4> transformed{};
     for (std::size_t row = 0; row < 4U; ++row) {
         double value{};
         for (std::size_t column = 0; column < 4U; ++column) {
-            value += rows[column][4U + row] * equation[column];
+            value += static_cast<double>(inverse_transpose[column * 4 + row]) * equation[column];
         }
         transformed[row] = static_cast<float>(value);
     }
@@ -234,7 +252,10 @@ void main() {
   vec3 normal = u_normal_matrix *
       mix(u_current_normal.xyz, a_normal, u_has_normal);
   normal *= u_rescale_normal;
-  normal = mix(normal, normalize(normal), u_normalize_normal);
+  if (u_normalize_normal != 0.0) {
+    float largest = max(max(abs(normal.x), abs(normal.y)), abs(normal.z));
+    if (largest > 0.0) normal = normalize(normal / largest);
+  }
   vec4 frontLit = illuminate(normal, base, u_material_front_ambient,
       u_material_front_diffuse, u_material_front_specular,
       u_material_front_emission, u_material_front_shininess, eye.xyz);

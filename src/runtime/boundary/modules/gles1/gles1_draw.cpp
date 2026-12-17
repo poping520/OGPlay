@@ -8,6 +8,7 @@
 #include <limits>
 #include <numbers>
 #include <span>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -98,32 +99,6 @@ enum class TextureFormatClass : std::int32_t {
     const AndroidBoundaryGles1State& core, const std::uint32_t mode,
     const std::uint32_t texture = kTexture0) {
     return core.Matrices().Current(mode, texture);
-}
-[[nodiscard]] std::array<float, 9> NormalMatrix(
-    const Gles1Matrix& matrix) {
-    const float a00 = matrix[0], a01 = matrix[4], a02 = matrix[8];
-    const float a10 = matrix[1], a11 = matrix[5], a12 = matrix[9];
-    const float a20 = matrix[2], a21 = matrix[6], a22 = matrix[10];
-    const float c00 = a11 * a22 - a12 * a21;
-    const float c01 = a12 * a20 - a10 * a22;
-    const float c02 = a10 * a21 - a11 * a20;
-    const float c10 = a02 * a21 - a01 * a22;
-    const float c11 = a00 * a22 - a02 * a20;
-    const float c12 = a01 * a20 - a00 * a21;
-    const float c20 = a01 * a12 - a02 * a11;
-    const float c21 = a02 * a10 - a00 * a12;
-    const float c22 = a00 * a11 - a01 * a10;
-    const float determinant = a00 * c00 + a01 * c01 + a02 * c02;
-    if (!std::isfinite(determinant) || std::abs(determinant) < 1.0e-20F) {
-        throw std::runtime_error(
-            "GLES1 normal matrix requires an invertible modelview");
-    }
-    const float inverse_determinant = 1.0F / determinant;
-    return {c00 * inverse_determinant, c10 * inverse_determinant,
-            c20 * inverse_determinant, c01 * inverse_determinant,
-            c11 * inverse_determinant, c21 * inverse_determinant,
-            c02 * inverse_determinant, c12 * inverse_determinant,
-            c22 * inverse_determinant};
 }
 [[nodiscard]] std::uint32_t MaximumIndex(
     const std::span<const std::byte> bytes, const std::uint32_t type) {
@@ -273,6 +248,7 @@ void AndroidBoundaryGles1DrawState::Reset() noexcept {
     }
     programs_ = {};
     current_palette_matrix_ = 0U;
+    warned_singular_modelview_ = false;
     warned_incomplete_textures_.clear();
 }
 
@@ -631,7 +607,7 @@ void AndroidBoundaryGles1DrawState::PrepareArrays(
                     const auto weight = component(weights, weight_bytes, vertex, column, false);
                     const auto& matrix = core.Matrices().Palette(matrix_index);
                     if (normal) {
-                        const auto nm = NormalMatrix(matrix);
+                        const auto nm = Gles1InverseTranspose<3>(matrix).matrix;
                         for (std::size_t row = 0; row < 3; ++row)
                             for (std::size_t col = 0; col < 3; ++col)
                                 transformed[v * 4 + row] += weight * nm[col * 3 + row] * input[col];
@@ -764,9 +740,25 @@ void AndroidBoundaryGles1DrawState::ApplyUniforms(
         (draw_depth.has_value() || core.Capability(0x8840U)) ? Gles1IdentityMatrix() : MatrixFor(core, kGles1Modelview);
     auto projection = draw_depth.has_value() ? Gles1IdentityMatrix() : MatrixFor(core, kGles1Projection);
     if (draw_depth.has_value()) projection[14] = *draw_depth;
-    const auto normal = !draw_depth.has_value() && core.Capability(0x0B50U)
-                            ? NormalMatrix(modelview)
-                            : std::array<float, 9>{1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F};
+    std::array<float, 9> normal{1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F};
+    if (!draw_depth.has_value() && core.Capability(0x0B50U)) {
+        const auto transform = Gles1InverseTranspose<3>(modelview);
+        normal = transform.matrix;
+        if (transform.singular && logger_ && !warned_singular_modelview_) {
+            warned_singular_modelview_ = true;
+            std::ostringstream values;
+            values.precision(std::numeric_limits<float>::max_digits10);
+            for (std::size_t i = 0; i < modelview.size(); ++i) {
+                if (i != 0) values << ',';
+                values << modelview[i];
+            }
+            logger_->Write(
+                ogplay::base::LogLevel::warn, "runtime.gles1.singular_modelview",
+                "Using cofactors for singular normal transform", {},
+                {{"context", static_cast<std::uint64_t>(frame.NativeContext())}, {"modelview", values.str()}},
+                {.mode = ogplay::base::RateLimitMode::none});
+        }
+    }
     const auto uniform = [&program](const std::string_view name) {
         return program.uniforms.at(std::string{name});
     };
@@ -969,10 +961,8 @@ void AndroidBoundaryGles1DrawState::DrawArrays(
     if (first < 0 || count < 0) {
         throw gles::GlesApiError("glDrawArrays", 0x0501U);
     }
-    if (!Array(kGles1VertexArray, kTexture0).enabled) {
-        throw std::runtime_error("GLES1 draw requires GL_VERTEX_ARRAY");
-    }
-    if (count == 0) return;
+    if (mode > 0x0006U) throw gles::GlesApiError("glDrawArrays", 0x0500U);
+    if (count == 0 || !Array(kGles1VertexArray, kTexture0).enabled) return;
     const auto maximum = static_cast<std::uint64_t>(first) +
                          static_cast<std::uint64_t>(count) - 1U;
     if (maximum > std::numeric_limits<std::uint32_t>::max()) {
@@ -1014,13 +1004,10 @@ void AndroidBoundaryGles1DrawState::DrawElements(
     const std::int32_t count, const std::uint32_t type,
     const std::uint32_t indices, const std::uint64_t thread_id) {
     if (count < 0) throw gles::GlesApiError("glDrawElements", 0x0501U);
-    if (type != kUnsignedByte && type != kUnsignedShort) {
-        throw std::invalid_argument("GLES1 draw index type is unsupported");
+    if (mode > 0x0006U || (type != kUnsignedByte && type != kUnsignedShort)) {
+        throw gles::GlesApiError("glDrawElements", 0x0500U);
     }
-    if (!Array(kGles1VertexArray, kTexture0).enabled) {
-        throw std::runtime_error("GLES1 draw requires GL_VERTEX_ARRAY");
-    }
-    if (count == 0) return;
+    if (count == 0 || !Array(kGles1VertexArray, kTexture0).enabled) return;
     const auto texture_units = DrawTextureUnits(frame, core);
     const auto guest_element_buffer =
         core.TransferState().Snapshot().element_array_buffer;

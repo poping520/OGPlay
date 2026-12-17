@@ -6,7 +6,12 @@ VBO 内容按 share group 共享。OES map/query/unmap 使用共用 BufferMappin
 GLES2 OES/GLES3 core 保持同一身份；回写和缓存同步由 services 负责。
 
 Matrix palette 四入口、32 矩阵、最多 4 权重通过受检 RAM/VBO 数组生成位置和法线。
-关闭 lighting 时奇异 modelview 不触发 normal inverse；fog 只混合 RGB，二维纹理坐标保留
+法线、聚光灯方向与裁剪面共用逆转置。矩阵不可逆或逆转置超出 float 范围时，
+按最大绝对值归一化余子式矩阵，全零则保留零，不中断绘制或报 GL 错误。
+关闭 lighting 时跳过法线求逆，开启时每个 Context 首次遇到奇异法线变换记录 modelview。
+矩阵栈上溢、下溢分别报 0x0503、0x0504，栈保持不变。DrawArrays 与 DrawElements
+先校验参数，count 为零或未启用 GL_VERTEX_ARRAY 时不绘制。
+fog 只混合 RGB，二维纹理坐标保留
 投影 Q，双面 PRIMARY_COLOR 使用实际面颜色。DrawArrays 与 flat 展开不受 16 位索引限制。
 light position 与 spot direction 在设置时按当前 modelview 分别执行位置变换和
 inverse-transpose 方向变换；flat shading 同时覆盖三角形与 line/strip/loop。

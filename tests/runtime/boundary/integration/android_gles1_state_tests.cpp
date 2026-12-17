@@ -150,8 +150,12 @@ TEST_CASE("GLES1 matrix state composes and bounds stacks") {
     CHECK(matrices.Current()[4] == doctest::Approx(-1.0F).epsilon(0.0001));
     matrices.Pop();
     CHECK(matrices.Current()[12] == 1.0F);
-    CHECK_THROWS_WITH_AS(matrices.Pop(), "GLES1 matrix stack underflow",
-                         std::underflow_error);
+    try {
+        matrices.Pop();
+        FAIL("Expected stack underflow");
+    } catch (const ogplay::gles::GlesApiError& error) {
+        CHECK(error.Code() == 0x0504U);
+    }
     CHECK_THROWS_WITH_AS(
         matrices.SetMode(0U), "glMatrixMode mode is invalid for GLES1",
         std::invalid_argument);
@@ -166,9 +170,24 @@ TEST_CASE("GLES1 matrix state composes and bounds stacks") {
     CHECK(eye_plane[0] == doctest::Approx(1.0F));
     CHECK(eye_plane[3] == doctest::Approx(-2.0F));
     const ogplay::runtime::detail::Gles1Matrix singular{};
-    CHECK_THROWS_WITH_AS(
-        ogplay::runtime::detail::Gles1TransformClipPlane(singular, plane),
-        "GLES1 clip-plane modelview matrix is singular", std::invalid_argument);
+    const std::array<float, 4> zero_plane{};
+    CHECK(ogplay::runtime::detail::Gles1TransformClipPlane(singular, plane) == zero_plane);
+    using ogplay::runtime::detail::Gles1InverseTranspose;
+    const std::array<float, 9> zero{};
+    CHECK(Gles1InverseTranspose<3>(singular).matrix == zero);
+    auto scale = ogplay::runtime::detail::Gles1IdentityMatrix();
+    scale[0] = 2.0F;
+    scale[5] = 4.0F;
+    scale[10] = 0.5F;
+    const std::array inverse{0.5F, 0.F, 0.F, 0.F, 0.25F, 0.F, 0.F, 0.F, 2.F};
+    CHECK(Gles1InverseTranspose<3>(scale).matrix == inverse);
+    scale[0] = scale[5] = scale[10] = 1e-7F;
+    const std::array tiny_inverse{1e7F, 0.F, 0.F, 0.F, 1e7F, 0.F, 0.F, 0.F, 1e7F};
+    CHECK(Gles1InverseTranspose<3>(scale).matrix == tiny_inverse);
+    scale[0] = scale[5] = 1.F;
+    scale[10] = 0.F;
+    const std::array z_only{0.F, 0.F, 0.F, 0.F, 0.F, 0.F, 0.F, 0.F, 1.F};
+    CHECK(Gles1InverseTranspose<3>(scale).matrix == z_only);
     matrices.SetMode(ogplay::runtime::detail::kGles1Texture);
     shared.SetActiveTexture(0x84C0U);
     matrices.Translate(0.25F, 0.0F, 0.0F);
@@ -190,8 +209,12 @@ TEST_CASE("GLES1 matrix state composes and bounds stacks") {
         std::invalid_argument);
     matrices.Reset();
     for (std::size_t depth = 1; depth < 32; ++depth) matrices.Push();
-    CHECK_THROWS_WITH_AS(matrices.Push(), "GLES1 matrix stack overflow",
-                         std::overflow_error);
+    try {
+        matrices.Push();
+        FAIL("Expected stack overflow");
+    } catch (const ogplay::gles::GlesApiError& error) {
+        CHECK(error.Code() == 0x0503U);
+    }
 }
 
 TEST_CASE("GLES1 legacy fixed state validates isolates and resets") {

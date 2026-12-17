@@ -122,6 +122,7 @@ private:
     std::uint32_t current_palette_matrix_{};
     bool allow_single_stage_texcoord_fallback_{true};
     base::Logger* logger_{};
+    bool warned_singular_modelview_{};
     std::set<std::pair<std::uint32_t, std::uint32_t>> warned_incomplete_textures_;
 };
 

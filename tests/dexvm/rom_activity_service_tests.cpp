@@ -1,5 +1,8 @@
 #include <doctest/doctest.h>
 #include <algorithm>
+#include <future>
+#include <thread>
+#include "ogplay/runtime/dexvm/vm_monitors.h"
 
 #include "android_value_fixture.h"
 #include "runtime/integration/dexvm_android/rom_activity.h"
@@ -17,6 +20,7 @@ constexpr auto start_signature =
     "(Landroid/app/IApplicationThread;Ljava/lang/String;Landroid/content/Intent;Ljava/lang/String;Landroid/os/IBinder;Ljava/lang/String;IILjava/lang/String;Landroid/os/ParcelFileDescriptor;Landroid/os/Bundle;)I";
 
 struct Trace {
+    std::function<void(std::string_view)> on_schedule;
     std::vector<std::string> calls;
     // RESPONSE_CODE extra of each delivered result's data; -1 when it carries no data.
     std::vector<VmObjectRef> result_tokens;
@@ -69,6 +73,7 @@ IntrinsicClassDecl ThreadProbe(const std::shared_ptr<Trace>& trace) {
                                    : -1);
             }
             trace->calls.emplace_back(name);
+            if (trace->on_schedule) trace->on_schedule(name);
             return V::Void();
         });
     return std::move(b).Build();
@@ -137,6 +142,100 @@ struct Fixture {
     void Paused(VmObjectRef token) { f.On(am, "activityPaused", "(Landroid/os/IBinder;)V", {V::Ref(token)}); }
 };
 }  // namespace
+
+TEST_CASE("P3 AMS finish rechecks its token after reentrant stop scheduling") {
+    Fixture x;
+    x.Start();
+    x.Resumed();
+    const auto caller = x.Top();
+    x.Start();
+    x.Paused(caller);
+    const auto child = x.Top();
+    auto& stack = x.f.context->rom_activities->stack;
+    const auto capacity = stack.capacity();
+    x.trace->calls.clear();
+    bool remove = false;
+    SUBCASE("launch grows the stack") {}
+    SUBCASE("destroy removes the finishing Activity") {
+        remove = true;
+    }
+    x.trace->on_schedule = [&](std::string_view name) {
+        if (name != "scheduleStopActivity") return;
+        if (remove) {
+            x.f.On(x.am, "activityDestroyed", "(Landroid/os/IBinder;)V", {V::Ref(caller)});
+        } else {
+            x.Resumed();
+            x.Start();
+            x.Paused(child);
+        }
+    };
+    CHECK(x.f.On(x.am, "finishActivity", "(Landroid/os/IBinder;ILandroid/content/Intent;)Z",
+                 {V::Ref(caller), V::Int(0), null})
+              .AsInt() == 1);
+    CHECK(x.trace->stops == std::vector<std::pair<VmObjectRef, bool>>{{caller, false}});
+    if (remove) {
+        REQUIRE(stack.size() == 1);
+        CHECK(x.Top() == child);
+        CHECK(x.trace->calls == std::vector<std::string>{"scheduleStopActivity"});
+    } else {
+        REQUIRE(stack.size() == 3);
+        CHECK(stack.capacity() > capacity);
+        CHECK(stack[0].token == caller);
+        CHECK(stack[0].finishing);
+        CHECK(stack[0].destroying);
+        CHECK(stack[1].token == child);
+        CHECK(stack[1].paused);
+        CHECK_FALSE(stack[1].visible);
+        CHECK(x.trace->calls == std::vector<std::string>{"scheduleStopActivity", "schedulePauseActivity",
+                                                         "scheduleLaunchActivity", "scheduleDestroyActivity"});
+    }
+    CHECK(stack.back().launching);
+    CHECK(stack.back().visible);
+    CHECK_FALSE(stack.back().finishing);
+}
+
+TEST_CASE("P3 AMS concurrent service entry parks until finish releases the monitor") {
+    using namespace std::chrono_literals;
+    Fixture x;
+    x.Start();
+    x.Resumed();
+    auto& vm = x.f.vm;
+    const auto worker = vm.CreateExecutionContext();
+    const auto cls = x.f.model.ObjectClass(x.am);
+    const auto index = x.f.linker.FindVtableIndex(cls, "willActivityBeVisible", "(Landroid/os/IBinder;)Z");
+    REQUIRE(index);
+    const auto method = x.f.linker.Class(cls).vtable[*index];
+    const std::array args{V::Ref(x.am), V::Ref(x.Top())};
+    std::future<VmCallOutcome> result;
+    x.trace->on_schedule = [&](std::string_view name) {
+        if (name != "schedulePauseActivity") return;
+        const auto monitor = x.f.context->rom_activities->monitor;
+        const auto owner = vm.CurrentContextToken();
+        result = std::async(std::launch::async, [&] { return vm.Call(worker, method, args); });
+        const auto depth = vm.ExecutionLock().ReleaseForBlocking();
+        bool parked = false;
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        while (!parked && std::chrono::steady_clock::now() < deadline &&
+               result.wait_for(0s) != std::future_status::ready) {
+            if (const auto snapshot = vm.Monitors().TrySnapshotAll())
+                parked = std::ranges::any_of(*snapshot, [&](const auto& m) {
+                    return m.object == monitor.Value() && m.owner == owner &&
+                           m.entry_waiters == std::vector{worker.Token()};
+                });
+            std::this_thread::yield();
+        }
+        vm.ExecutionLock().ReacquireAfterBlocking(depth);
+        CHECK(parked);
+    };
+    x.f.On(x.am, "finishActivity", "(Landroid/os/IBinder;ILandroid/content/Intent;)Z",
+           {V::Ref(x.Top()), V::Int(0), null});
+    REQUIRE(result.valid());
+    REQUIRE(result.wait_for(5s) == std::future_status::ready);
+    const auto outcome = result.get();
+    CHECK_FALSE(outcome.exception.IsValid());
+    CHECK(outcome.value.AsInt() == 0);
+    vm.DiscardExecutionContext(worker);
+}
 
 TEST_CASE("P3 AMS launch for-result finish and return use IApplicationThread scheduling") {
     Fixture x;

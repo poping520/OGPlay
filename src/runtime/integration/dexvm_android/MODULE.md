@@ -86,6 +86,8 @@ singleInstance 发起方或 FLAG_ACTIVITY_NEW_TASK 时，在调度暂停前立�
 singleTop 按 API 19 topRunningActivity 跳过正在结束的 Activity，仅无结果请求时复用栈顶，否则新建实例并保留结果。
 singleTask 目标或 singleInstance 发起方启动非 singleInstance 目标时，拒绝目标的自定义 taskAffinity。
 NEW_TASK 只影响结果取消，不改变任务选择。忽略 CLEAR_TOP、SINGLE_TOP、CLEAR_TASK、REORDER_TO_FRONT 和 FORWARD_RESULT。
+Activity 栈的服务入口与宿主启动、挂起、恢复和关闭共用可重入的 VM monitor，竞争时让出 VM 执行锁。
+跨 Java 回调或等待时保护 token、Intent 和结果等引用，遍历先快照 token，返回后按 token 重查记录和状态。
 token、Intent 与结果由 AMS 持有至对应确认。宿主关闭复用 suspend，等整栈 stop 确认与主队列空闲后结束进程；
 guest finish 保留实例销毁与最后一个实例销毁后的退出信号。关闭截止时间按宿主稳定 Clock 计。
 启动未安装包的组件或隐式启动无匹配时抛 ActivityNotFoundException。已安装的 Google Play 系统包未建模的启动仍记账拒绝。

@@ -577,7 +577,7 @@ void Interpreter::VisitRoots(const VmRootVisitor& visitor) {
     impl_->reflection->VisitRoots(visitor);
     if (impl_->gc_integration.visit_jni_roots) {
         impl_->gc_integration.visit_jni_roots(
-            [&](const JniObjectIdentity identity) { visitor(impl_->model->FindIdentity(identity)); });
+            [&](const JniObjectIdentity identity) { visitor(impl_->model->ResolveJniRoot(identity)); });
     }
     if (impl_->threads != nullptr) impl_->threads->VisitThreadRoots(visitor);
     if (impl_->gc_integration.visit_session_roots) {
@@ -660,7 +660,7 @@ GcMarkResult Interpreter::MarkReachable(const bool clear_soft_references) {
         });
 }
 
-void Interpreter::Impl::ProcessReferences(const GcMarkResult& mark, const bool phantom, const bool finalizers) {
+void Interpreter::Impl::ProcessReferences(const GcMarkResult& mark, const ReferencePhase phase) {
     // The collector holds VmExecutionLock: publish cleared weak referents and
     // queue links without entering guest code or parking on a guest monitor.
     const auto phantom_class = linker->FindClass("Ljava/lang/ref/PhantomReference;");
@@ -673,17 +673,34 @@ void Interpreter::Impl::ProcessReferences(const GcMarkResult& mark, const bool p
         const auto next = linker->FindFieldRecursive(*reference, "queueNext", "Ljava/lang/ref/Reference;");
         const auto head = linker->FindFieldRecursive(*queue_class, "head", "Ljava/lang/ref/Reference;");
         if (referent) {
+            // Classify once per type and mark pass. Keep handle order within each
+            // group and publish ordinary references before finalizers or phantoms.
+            enum class Kind { other, ordinary, finalizer, phantom };
+            std::unordered_map<std::uint32_t, Kind> kinds;
+            std::vector<VmObjectRef> ordinary, deferred;
             for (std::size_t i = 0; i < mark.marked.size(); ++i) {
                 if (!mark.marked[i]) continue;
-                const auto reference_object = VmObjectRef(static_cast<std::uint32_t>(i + 1));
-                const auto owner_class = model->ObjectClass(reference_object);
-                if (!owner_class.IsValid() || !linker->IsAssignable(*reference, owner_class)) continue;
-                const bool is_finalizer = finalizer_class && linker->IsAssignable(*finalizer_class, owner_class);
-                const bool is_phantom = phantom_class && linker->IsAssignable(*phantom_class, owner_class);
-                if (is_finalizer != finalizers || (!finalizers && is_phantom != phantom)) continue;
+                const auto object = VmObjectRef(static_cast<std::uint32_t>(i + 1));
+                const auto type = model->ObjectClass(object);
+                if (!type.IsValid()) continue;
+                auto [it, added] = kinds.try_emplace(type.Value(), Kind::other);
+                if (added && linker->IsAssignable(*reference, type)) {
+                    if (finalizer_class && linker->IsAssignable(*finalizer_class, type))
+                        it->second = Kind::finalizer;
+                    else if (phantom_class && linker->IsAssignable(*phantom_class, type))
+                        it->second = Kind::phantom;
+                    else
+                        it->second = Kind::ordinary;
+                }
+                if (it->second == Kind::ordinary)
+                    ordinary.push_back(object);
+                else if (it->second == (phase == ReferencePhase::before_remark ? Kind::finalizer : Kind::phantom))
+                    deferred.push_back(object);
+            }
+            const auto process = [&](VmObjectRef reference_object, bool is_finalizer) {
                 auto slots = model->InstanceSlots(reference_object);
                 auto& target = slots[linker->Field(*referent).slot];
-                if (target.bits == 0 || mark.IsMarked(VmObjectRef(target.bits))) continue;
+                if (target.bits == 0 || mark.IsMarked(VmObjectRef(target.bits))) return;
                 if (is_finalizer) {
                     const auto zombie = linker->FindFieldRecursive(*finalizer_class, "zombie", "Ljava/lang/Object;");
                     if (!zombie) throw DexVmError(DexVmErrorReason::unresolved_reference, "finalizer zombie field");
@@ -692,16 +709,20 @@ void Interpreter::Impl::ProcessReferences(const GcMarkResult& mark, const bool p
                 target = {0, SlotTag::ref};
                 // Clearing an unqueued WeakReference must not depend on the
                 // lazy ReferenceQueue class having materialized its fields.
-                if (!queue || !next || !head) continue;
+                if (!queue || !next || !head) return;
                 const auto queue_ref = VmObjectRef(slots[linker->Field(*queue).slot].bits);
                 auto& next_slot = slots[linker->Field(*next).slot];
-                if (!queue_ref.IsValid() || next_slot.bits != 0) continue;
+                if (!queue_ref.IsValid() || next_slot.bits != 0) return;
                 auto& queue_head = model->InstanceSlots(queue_ref)[linker->Field(*head).slot];
                 next_slot = {queue_head.bits == 0 ? reference_object.Value() : queue_head.bits, SlotTag::ref};
                 queue_head = {reference_object.Value(), SlotTag::ref};
                 slots[linker->Field(*queue).slot] = {0, SlotTag::ref};
                 monitors->NotifyForGc(queue_ref);
-            }
+            };
+            for (auto object : ordinary)
+                process(object, false);
+            for (auto object : deferred)
+                process(object, phase == ReferencePhase::before_remark);
         }
     }
 }
@@ -709,8 +730,7 @@ void Interpreter::Impl::ProcessReferences(const GcMarkResult& mark, const bool p
 GcSweepResult Interpreter::SweepGarbage(const GcMarkResult& mark) {
     VmExecutionLockScope lock_scope(impl_->execution_lock);
     impl_->QueueFieldNativeResources(&mark);
-    impl_->ProcessReferences(mark, false, false);
-    impl_->ProcessReferences(mark, true, false);
+    impl_->ProcessReferences(mark, Impl::ReferencePhase::sweep);
     return impl_->model->Sweep(
         mark, GcSweepHooks{[this](const VmObjectRef ref, const VmObjectKind kind, const DexClassId java_class,
                                   const std::uint64_t host_state) -> bool {
@@ -853,35 +873,47 @@ void Interpreter::TrackGuestNativeResourceField(VmFieldId field_id, VmMethodId c
     }
 }
 
+template <typename Visitor>
+void Interpreter::Impl::VisitNativeResourceFields(Visitor&& visit) const {
+    if (guest_native_resource_fields.empty()) return;
+    // Match inherited fields once per concrete type. Read the current token
+    // from every owner, including unreachable aliases awaiting sweep.
+    std::unordered_map<std::uint32_t, std::vector<const GuestNativeResourceField*>> matches;
+    model->VisitLiveObjects([&](VmObjectRef owner) {
+        if (model->Kind(owner) != VmObjectKind::vm_instance) return;
+        const auto type = model->ObjectClass(owner);
+        if (!type.IsValid()) return;
+        auto [it, added] = matches.try_emplace(type.Value());
+        if (added) {
+            for (const auto& rule : guest_native_resource_fields)
+                if (linker->IsAssignable(linker->Field(rule.field).owner, type)) it->second.push_back(&rule);
+        }
+        for (const auto* rule : it->second) {
+            const auto slot = linker->Field(rule->field).slot;
+            auto slots = model->InstanceSlots(owner);
+            const auto token = std::bit_cast<std::int64_t>(std::uint64_t(slots[slot].bits) |
+                                                           (std::uint64_t(slots[slot + 1].bits) << 32U));
+            if (token != 0 && token != rule->invalid_token) visit(owner, *rule, token, slots.subspan(slot, 2));
+        }
+    });
+}
+
 void Interpreter::Impl::QueueFieldNativeResources(const GcMarkResult* mark) {
     std::map<std::pair<std::uint32_t, std::int64_t>, bool> tokens;
-    for (const auto& rule : guest_native_resource_fields) {
-        const auto& field = linker->Field(rule.field);
-        model->VisitLiveObjects([&](VmObjectRef owner) {
-            const auto type = model->ObjectClass(owner);
-            if (!type.IsValid() || model->Kind(owner) != VmObjectKind::vm_instance ||
-                !linker->IsAssignable(field.owner, type))
-                return;
-            auto slots = model->InstanceSlots(owner);
-            const auto token = std::bit_cast<std::int64_t>(std::uint64_t(slots[field.slot].bits) |
-                                                           (std::uint64_t(slots[field.slot + 1].bits) << 32U));
-            if (token == 0 || token == rule.invalid_token) return;
-            if (retired_native_tokens.contains({rule.cleanup.Value(), token})) {
-                const auto invalid = std::bit_cast<std::uint64_t>(rule.invalid_token);
-                slots[field.slot].bits = static_cast<std::uint32_t>(invalid);
-                slots[field.slot + 1].bits = static_cast<std::uint32_t>(invalid >> 32U);
-                return;
+    VisitNativeResourceFields(
+        [&](VmObjectRef owner, const GuestNativeResourceField& rule, std::int64_t token, auto slots) {
+            const auto key = std::make_pair(rule.cleanup.Value(), token);
+            if (!retired_native_tokens.contains(key)) {
+                auto& retained = tokens[key];
+                if (mark && mark->IsMarked(owner)) {
+                    retained = true;
+                    return;
+                }
             }
-            const bool live = mark && mark->IsMarked(owner);
-            auto& retained = tokens[{rule.cleanup.Value(), token}];
-            retained = retained || live;
-            if (!live) {
-                const auto invalid = std::bit_cast<std::uint64_t>(rule.invalid_token);
-                slots[field.slot].bits = static_cast<std::uint32_t>(invalid);
-                slots[field.slot + 1].bits = static_cast<std::uint32_t>(invalid >> 32U);
-            }
+            const auto invalid = std::bit_cast<std::uint64_t>(rule.invalid_token);
+            slots[0].bits = static_cast<std::uint32_t>(invalid);
+            slots[1].bits = static_cast<std::uint32_t>(invalid >> 32U);
         });
-    }
     retired_native_tokens.clear();
     for (const auto& [key, live] : tokens) {
         const auto cleanup = VmMethodId{key.first};
@@ -894,21 +926,9 @@ void Interpreter::Impl::QueueFieldNativeResources(const GcMarkResult* mark) {
 
 std::size_t Interpreter::Impl::FieldNativeResourceCount() const {
     std::set<std::pair<std::uint32_t, std::int64_t>> tokens;
-    for (const auto& rule : guest_native_resource_fields) {
-        const auto& field = linker->Field(rule.field);
-        model->VisitLiveObjects([&](VmObjectRef owner) {
-            const auto type = model->ObjectClass(owner);
-            if (!type.IsValid() || model->Kind(owner) != VmObjectKind::vm_instance ||
-                !linker->IsAssignable(field.owner, type))
-                return;
-            const auto slots = model->InstanceSlots(owner);
-            const auto token = std::bit_cast<std::int64_t>(std::uint64_t(slots[field.slot].bits) |
-                                                           (std::uint64_t(slots[field.slot + 1].bits) << 32U));
-            if (token != 0 && token != rule.invalid_token &&
-                !retired_native_tokens.contains({rule.cleanup.Value(), token}))
-                tokens.emplace(rule.cleanup.Value(), token);
-        });
-    }
+    VisitNativeResourceFields([&](VmObjectRef, const GuestNativeResourceField& rule, std::int64_t token, auto) {
+        if (!retired_native_tokens.contains({rule.cleanup.Value(), token})) tokens.emplace(rule.cleanup.Value(), token);
+    });
     return tokens.size();
 }
 
@@ -1078,8 +1098,7 @@ GcSweepResult Interpreter::CollectGarbage(const std::string_view trigger, const 
             EnsureFinalizerDaemons();
     }
     auto mark = MarkReachable(clear_soft_references);
-    impl_->ProcessReferences(mark, false, false);
-    impl_->ProcessReferences(mark, false, true);
+    impl_->ProcessReferences(mark, Impl::ReferencePhase::before_remark);
     mark = MarkReachable(clear_soft_references);
     const auto swept = SweepGarbage(mark);
     impl_->model->AdjustTargetAfterGc();

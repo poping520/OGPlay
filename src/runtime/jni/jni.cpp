@@ -494,6 +494,7 @@ public:
     void ClearWeakReferencesTo(const JniObjectIdentity object) {
         ValidateObject(object);
         std::scoped_lock lock(mutex_);
+        if (weak_count_ == 0) return;
         for (auto& [handle, entry] : entries_) {
             static_cast<void>(handle);
             if (entry.kind == JniReferenceKind::weak_global &&

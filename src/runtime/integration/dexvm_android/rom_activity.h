@@ -17,7 +17,7 @@ struct RomActivityState {
         bool suspend_stop_required{};
     };
 
-    dexvm::VmObjectRef application_thread{}, configuration{};
+    dexvm::VmObjectRef monitor{}, application_thread{}, configuration{};
     int configuration_sequence{};
     std::vector<Record> stack;
     std::deque<DexVmAndroidContext::ActivityCommand> pending;

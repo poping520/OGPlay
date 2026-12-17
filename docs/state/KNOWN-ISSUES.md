@@ -80,6 +80,9 @@
 
 <a id="title-validation"></a>
 
+- **Minecraft 改包偶发崩溃**：启动时在 `libc.so+0x2a86e` 读空地址，LR 指向 `libsupport.so+0x60c0`。
+  推测后台线程在库名初始化前使用了它，线程创建位置尚未确认。与扩展表的 `strcmp` 崩溃分开跟踪，证据见 `.local/ams-gc-es2/mc1.log`。
+
 - Activity 启动标志 CLEAR_TOP、SINGLE_TOP、CLEAR_TASK、REORDER_TO_FRONT、FORWARD_RESULT 被静默忽略，尚无已知受影响游戏。
 - `com.google.android.gsf` 未登记签名证书，GET_SIGNATURES 返回的 signatures 为 null。需用真实 APK 或真机核实后再登记。
 - **应用模拟核心差异**：My Boy! 自动 ARM test 225 和 SRAM test 004 与同 APK API25 真机一致；属于当前应用结果，不修改核心或伪造通过画面。

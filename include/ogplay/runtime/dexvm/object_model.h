@@ -132,6 +132,7 @@ public:
     // object, and intentionally independent from VmObjectRef/storage reuse.
     [[nodiscard]] std::int32_t IdentityHashCode(VmObjectRef ref) const;
     [[nodiscard]] bool IsValidRef(VmObjectRef ref) const noexcept;
+    [[nodiscard]] VmObjectRef ResolveJniRoot(JniObjectIdentity identity);
     [[nodiscard]] VmObjectRef FindIdentity(JniObjectIdentity identity) const noexcept;
     void VisitPermanentRoots(const RootVisitor& visitor) const;
     // Inspection under the VM execution lock; visitor must not allocate objects.

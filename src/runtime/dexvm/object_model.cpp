@@ -420,6 +420,13 @@ bool JavaObjectModel::IsValidRef(const VmObjectRef ref) const noexcept {
     return ref.IsValid() && ref.Value() <= impl_->records.size() && impl_->records[ref.Value() - 1U].occupied;
 }
 
+VmObjectRef JavaObjectModel::ResolveJniRoot(JniObjectIdentity identity) {
+    const auto ref = FindIdentity(identity);
+    if (!ref.IsValid() && impl_->interop.object_arrays && impl_->interop.object_arrays->Contains(identity))
+        return FromIdentity(identity);
+    return ref;
+}
+
 VmObjectRef JavaObjectModel::FindIdentity(const JniObjectIdentity identity) const noexcept {
     const auto found = impl_->by_identity.find(identity);
     return found == impl_->by_identity.end() ? VmObjectRef{} : VmObjectRef(found->second + 1U);
@@ -453,20 +460,19 @@ JavaObjectModel::MarkReachable(const std::vector<VmObjectRef>& roots,
     // element. Import those identities before sizing the mark bitmap so the
     // array edge set is complete and stable for this collection.
     if (impl_->interop.object_arrays != nullptr) {
-        const auto records_before = impl_->records.size();
-        for (std::size_t index = 0; index < records_before; ++index) {
-            const auto identity = impl_->records[index].identity;
-            const auto kind = impl_->records[index].kind;
-            const auto occupied = impl_->records[index].occupied;
-            if (!occupied || kind != VmObjectKind::object_array) {
-                continue;
-            }
+        // Import can reallocate records or reuse a slot before the scan position.
+        std::vector<JniObjectIdentity> pending;
+        for (const auto& record : impl_->records)
+            if (record.occupied && record.kind == VmObjectKind::object_array) pending.push_back(record.identity);
+        while (!pending.empty()) {
+            const auto identity = pending.back();
+            pending.pop_back();
             const auto length = impl_->interop.object_arrays->Length(identity);
             for (JniSize element = 0; element < length; ++element) {
                 const auto value = impl_->interop.object_arrays->Get(identity, element);
-                if (value.has_value()) {
-                    static_cast<void>(FromIdentity(value->object));
-                }
+                if (!value || FindIdentity(value->object).IsValid()) continue;
+                const auto child = FromIdentity(value->object);
+                if (child.IsValid() && Kind(child) == VmObjectKind::object_array) pending.push_back(value->object);
             }
         }
     }

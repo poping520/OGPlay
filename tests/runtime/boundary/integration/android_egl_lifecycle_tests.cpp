@@ -378,14 +378,14 @@ TEST_CASE("Device preset GL vendor and renderer replace ANGLE in every glGetStri
         CHECK(read(AuditGl(f, "glGetString", {0x1F01U})) == "Mali-400 MP");
         const auto gl_version = read(AuditGl(f, "glGetString", {0x1F02U}));
         CAPTURE(gl_version);
-        // The backend context version is reported as is; only the ANGLE suffix goes.
-        CHECK(gl_version.starts_with(version == 1U ? "OpenGL ES-CM 1.1" : "OpenGL ES "));
+        // Report the guest context version even when ANGLE provides a newer backend.
+        if (version == 1U) CHECK(gl_version.starts_with("OpenGL ES-CM 1.1"));
         CHECK(gl_version.find("ANGLE") == std::string::npos);
         if (version == 2U) {
             const auto shading = read(AuditGl(f, "glGetString", {0x8B8CU}));
             CAPTURE(shading);
-            CHECK(shading.starts_with("OpenGL ES GLSL ES "));
-            CHECK(shading.find("ANGLE") == std::string::npos);
+            CHECK(gl_version == "OpenGL ES 2.0");
+            CHECK(shading == "OpenGL ES GLSL ES 1.00");
         }
         REQUIRE(f.Call("libEGL.so", "eglMakeCurrent", {1U, 0U, 0U, 0U}) == 1U);
     }

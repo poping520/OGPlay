@@ -151,6 +151,10 @@ std::uint32_t QueryStringOffset(const std::uint32_t parameter) {
 std::string GuestGlString(gles::AngleFrame& frame, const std::uint32_t parameter, const GuestGlIdentity& identity) {
     if (parameter == 0x1F00U && !identity.vendor.empty()) return identity.vendor;
     if (parameter == 0x1F01U && !identity.renderer.empty()) return identity.renderer;
+    if (frame.ClientVersion() == 2) {
+        if (parameter == 0x1F02U) return "OpenGL ES 2.0";
+        if (parameter == 0x8B8CU) return "OpenGL ES GLSL ES 1.00";
+    }
     auto value = frame.GetString(parameter);
     if (parameter == 0x1F02U || parameter == 0x8B8CU) {
         if (const auto suffix = value.find(" (ANGLE"); suffix != std::string::npos) value.erase(suffix);

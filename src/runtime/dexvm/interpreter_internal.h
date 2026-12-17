@@ -175,6 +175,8 @@ public:
     std::unordered_map<std::uint32_t, std::unordered_set<std::uint32_t>> native_field_owners;
     void TrackNativeResourceOwner(VmObjectRef object);
     void ForgetNativeResourceOwner(VmObjectRef object);
+    template <typename Visitor>
+    void VisitNativeResourceFields(Visitor&& visit) const;
     void QueueFieldNativeResources(const GcMarkResult* mark);
     std::size_t FieldNativeResourceCount() const;
 
@@ -461,7 +463,8 @@ public:
     VmValue InvokeNativeWithResources(const LinkedMethod& method, VmObjectRef receiver,
                                       std::span<const VmValue> arguments);
     void RetireClosedNativeResource(VmMethodId cleanup, std::span<const VmValue> arguments);
-    void ProcessReferences(const GcMarkResult& mark, bool phantom, bool finalizers);
+    enum class ReferencePhase { before_remark, sweep };
+    void ProcessReferences(const GcMarkResult& mark, ReferencePhase phase);
     bool finalizer_daemons_started{};
     bool starting_finalizer_daemons{};
     std::unordered_map<std::uint32_t, bool> finalizable_classes;

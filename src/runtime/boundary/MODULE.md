@@ -64,7 +64,8 @@ TryTrace 只短锁复制有界记录，busy 不等待 graphics 线程。跨线�
   删除清除所有 unit/target 引用。对象名由 ANGLE 唯一生成/删除。
 - query 返回真实 ANGLE 或对应逻辑 shadow，shape 明确受检；不得泄漏超采样坐标或猜未知 pname。
   glGetString 两个库入口按调用线程 current EGL client version 选择查询实现，不能由 ELF
-  依赖顺序决定。ES1 version 表示 ES-CM 1.1，ES2/3 返回对应 ANGLE 版本并去掉 ` (ANGLE …)` 后缀
+  依赖顺序决定。ES1 version 表示 ES-CM 1.1，ES2 固定报告 OpenGL ES 2.0 和 OpenGL ES GLSL ES 1.00，
+  ES3 返回对应 ANGLE 版本并去掉 ` (ANGLE …)` 后缀
   （SHADING_LANGUAGE_VERSION 同）；VENDOR/RENDERER 取 `AndroidBoundaryOptions.gl_vendor/gl_renderer`
   （设备预设），为空才用 ANGLE 值，GLES1/2/3 与 managed 路径共用 `GuestGlString`。
   EGL_VENDOR/EGL_VERSION 固定为 Android libEGL 封装层的 `Android` / `1.4 Android META-EGL`。扩展串只发布

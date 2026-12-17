@@ -290,6 +290,55 @@ TEST_CASE("DVM-141 Java Map array elements become callable JNI receivers and GC 
     }
 }
 
+TEST_CASE("DexVM JNI array GC roots retain unimported nested arrays and release their elements") {
+    using namespace ogplay::runtime;
+    using namespace dexvm;
+    ApplicationProcess f;
+    auto& bridge = *f.bridge;
+    auto& model = bridge.Model();
+    auto& env = f.session->Environment();
+    auto& arrays = f.session->Objects().ObjectArrays();
+    const auto type = *bridge.Linker().FindClass("Lfixture/LauncherActivity;");
+    const auto cls = *bridge.RegisteredClassIdentity(type);
+    const auto object = *bridge.RegisteredClassIdentity(*bridge.Linker().FindClass("Ljava/lang/Object;"));
+    const auto array_class = f.session->Classes().ResolveFindClass(1U, "[Ljava/lang/Object;");
+    REQUIRE(array_class);
+    const auto outer = arrays.New(object, 2);
+    const auto root = env.PublishLocalObject(1U, outer);
+    const auto middle = arrays.New(object, 1);
+    const auto inner = arrays.New(object, 1);
+    arrays.Set(outer, 1, JniObjectValue{middle, *array_class});
+    arrays.Set(middle, 0, JniObjectValue{inner, *array_class});
+    const auto add = [&](JniObjectIdentity array) {
+        const auto element = model.NewInstance(type, bridge.Linker().Class(type).instance_slots);
+        const auto local = bridge.PublishLocal(element);
+        const auto id = model.ToIdentity(element);
+        arrays.Set(array, 0, JniObjectValue{id, cls});
+        env.DeleteLocalRef(1U, local);
+        return id;
+    };
+    const auto direct = add(outer);
+    const auto nested = add(inner);
+    for (auto id : {outer, middle, inner})
+        CHECK_FALSE(model.FindIdentity(id).IsValid());
+    static_cast<void>(bridge.Vm().CollectGarbage("jni-array-root"));
+    for (auto id : {outer, middle, inner})
+        REQUIRE(model.FindIdentity(id).IsValid());
+    for (auto [array, id] : {std::pair{outer, direct}, std::pair{inner, nested}}) {
+        REQUIRE(model.FindIdentity(id).IsValid());
+        const auto element = model.GetObjectElement(model.FindIdentity(array), 0);
+        CHECK(element == model.FindIdentity(id));
+        CHECK(model.Kind(element) == VmObjectKind::vm_instance);
+        CHECK(model.ObjectClass(element) == type);
+    }
+    env.DeleteLocalRef(1U, root);
+    static_cast<void>(bridge.Vm().CollectGarbage("jni-array-released"));
+    for (auto id : {outer, middle, inner, direct, nested})
+        CHECK_FALSE(model.FindIdentity(id).IsValid());
+    for (auto id : {outer, middle, inner})
+        CHECK_FALSE(arrays.Contains(id));
+}
+
 TEST_CASE("DexVM JNI classes retain intrinsic superclasses for object arrays") {
     using namespace ogplay;
     ApplicationProcess fixture;

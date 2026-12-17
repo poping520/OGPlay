@@ -131,7 +131,8 @@ Android MessageQueue 的队列等待由此在 VM 线程回收时展开。
 - BorrowByteArray 在 VM 锁内为宿主消费者借用稳定 byte[]。最后一份借用释放前，数组是
   GC 强根且 backing 不移动。消费者释放借用时丢弃所有指针和跨度，借用必须早于 VM teardown 退役。
 - GC 是分配驱动的精确 STW mark-sweep；roots 包括 frame、结果/异常、static、JNI、Thread、
-  intern/Class 与 integration roots。持 guest ref 的 intrinsic 状态用具名 state table trace/sweep；
+  intern/Class 与 integration roots。JNI 强根中的未登记对象数组及其嵌套数组在标记前按 identity 导入。
+  持 guest ref 的 intrinsic 状态用具名 state table trace/sweep；
   嵌套调用的新引用用 `RootScope`。Weak/SoftReference、JNI weak、intern 与 identity hash 遵循
   API 19；异常构造的 64 KiB 应急区按执行上下文计，用深度计数和 RAII 恢复，嵌套不补额度；
   其他上下文的普通分配一律走普通堆账本。allocation context 在 VM 执行锁内通过显式

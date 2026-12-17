@@ -13,9 +13,12 @@
 
 可依赖 boundary core、memory 及窄化 audio service。不得依赖 facade、JNI、Android media
 server、Binder 或 host filesystem；guest address 必须使用强类型并完整预检。
-用户已同意支持 ANDROIDFD + MIME → OutputMix 编码播放，提供 PLAY/显式 SEEK/VOLUME/
-AndroidConfiguration stream type。URI、FD → BufferQueue、ANDROIDBUFFERQUEUE 的 TS/ADTS、
-PREFETCHSTATUS、PLAYBACKRATE、recorder、MIDI、3D、effect 仍明确失败。
+PCM BufferQueue 和 ANDROIDFD + MIME → OutputMix 播放器提供 PLAY，可显式请求 VOLUME、
+PLAYBACKRATE、MUTESOLO、EFFECTSEND、PREFETCHSTATUS、SEEK 和 AndroidConfiguration。
+播放器查询列表与句柄槽共用接口声明。Engine 仅报告 ANDROID_SDK_LEVEL_19，长度包含终止符，
+短缓冲返回 BUFFER_INSUFFICIENT，有空间时写入以 NUL 结尾的前缀。
+URI、FD → BufferQueue、ANDROIDBUFFERQUEUE 的 TS/ADTS、录音、元数据、动态增删接口、
+混响、均衡器、3D、MIDI、LED、振动、Pitch 和可视化仍不支持。
 `OpenSlesMediaHooks` 由 integration 注入同步 FD 窗口捕获与 session 的共享 `EncodedMusicMixer`；
 捕获不取 VM 锁，不注入时创建 FD 播放器明确失败。mixer 必须比 module 长寿，session 只混音一次。
 
@@ -32,10 +35,18 @@ PREFETCHSTATUS、PLAYBACKRATE、recorder、MIDI、3D、effect 仍明确失败。
   STOPPED 暂停并回到 0；结束后再次 PLAYING 从 0 开始。未知 duration/position 为 UNKNOWN/0。
   SEEK 按 API19 保留 UNKNOWN 位置归一及 SetLoop 的 `&&` 范围判定；PCM 可选请求暴露 SEEK，
   required 请求失败，取得后的定位/循环返回 FEATURE_UNSUPPORTED。
+- PLAYBACKRATE 默认 1000‰，范围 500～2000‰、步长 0，仅支持 NOPITCHCORAUDIO，变速同时变调。
+  FD 在 prepare 前保存速率和音量参数，就绪时按解码声道数重算增益。EFFECTSEND 仅支持非正直达电平，
+  OutputMix 无辅助效果，指定辅助效果的操作返回 PARAMETER_INVALID。
+- 单声道 PCM 必需 MUTESOLO 时创建失败，可选时允许创建。已知单声道不能取得该接口；
+  FD 未就绪时可取得，GetNumChannels 返回 0。单声道或未知声道的 mute/solo 操作返回 FEATURE_UNSUPPORTED。
+- PREFETCHSTATUS 初始 UNDERFLOW/0，更新周期 100‰。FD 准备成功切到 SUFFICIENTDATA/1000‰，
+  按掩码分别通知状态和填充量。准备失败保持 UNDERFLOW/0，仅同时订阅两位时合并通知一次。
+  PCM 播放中空队列入队和真实欠载分别更新充足和欠载状态，不按预取环余量推算事件。
 - 锁顺序固定为 module → EncodedMusicMixer；mixer 不回调 module。prepare worker 在 Destroy/
   module 析构时取消并 join。FD callback 同样在 module/mixer 解锁后经 callback sink 投递；
   marker/periodic 支持掩码与 PCM 相同。捕获、解码、声部失败保持静音，结构化警告并按媒体编码记账。
-- OpenSL 返回失败时按 method/result/guest thread/LR 写结构化警告；必需接口缺失另报 IID。
+- OpenSL 返回失败时按 method/result/guest thread/LR 写结构化警告；必需接口缺失及 GetInterface 失败记录 IID 名称，未知为 unknown。
 - EGL/GLES hot path、SVC transport、JNI 与 libc override 语义不因本模块改变。
 - PCM playback 只经 facade 的窄化 additive mix 接入会话唯一 audio output。Object/Play/
   BufferQueue callback 在释放 module/mixer lock 后发布到注入的 `OpenSlesCallbackSink`；
@@ -51,7 +62,7 @@ PREFETCHSTATUS、PLAYBACKRATE、recorder、MIDI、3D、effect 仍明确失败。
   完成回调携带当前 generation，经同一有界 callback sink 在 module/mixer 解锁后投递，
   回调内再次 Enqueue 可继续补满，不等待下一轮混音。marker、update period 与 HEADATEND
   仍只在混音时依据播出位置或真实输出空洞判定，提前预取不触发 play 回调。
-  HEADATEND 每次欠载一次，
+  HEADATEND 和 HEADSTALLED 按掩码每次欠载各通知一次，HEADMOVING 只接受掩码，不发回调。
   补入缓冲后允许下一 episode；队列交还完但预取环仍有声音时不触发，不改 PLAYING 状态。
 
 ## 测试

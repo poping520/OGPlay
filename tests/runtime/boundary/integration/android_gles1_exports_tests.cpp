@@ -1062,7 +1062,8 @@ TEST_CASE("DVM271 headless EGL missing driver entries return API19 errors and wi
 TEST_CASE("DVM271 GPU ANGLE blend aliases and draw texture preserve guest state and sample crop") {
     BoundaryFixture f;
     PrepareNativeEgl(f);
-    REQUIRE(f.Call("libEGL.so", "eglMakeCurrent", {1U, 3U, 3U, 4U}) == 1U);
+    // GL_BLEND_EQUATION is queried through the ES2 core handler.
+    AuditBind(f, AuditContext(f, 2U), 3U);
     const auto gl = [&f](const std::string_view name, std::initializer_list<std::uint32_t> args) {
         const auto address = f.boundary.Symbols().Lookup("libGLESv1_CM.so", name);
         REQUIRE(address.has_value());
@@ -1076,6 +1077,8 @@ TEST_CASE("DVM271 GPU ANGLE blend aliases and draw texture preserve guest state 
     CHECK(f.bus.Read32(f.output, 1U) == 0x800AU);
     gl("glBlendFuncSeparateOES", {1U, 0U, 1U, 0U});
     gl("glBlendEquationOES", {0x8006U});
+    REQUIRE(gl("glGetError", {}) == 0U);
+    AuditBind(f, 4U, 3U);
     gl("glGenTextures", {1U, f.output.Value()});
     const auto texture = f.bus.Read32(f.output, 1U);
     gl("glBindTexture", {0x0DE1U, texture});

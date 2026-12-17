@@ -54,7 +54,26 @@ constexpr std::uint32_t kDataFormatPcm = 2U;
 constexpr std::uint32_t kByteOrderLittleEndian = 2U;
 constexpr std::size_t kObjectStride = 0x40U;
 constexpr std::size_t kMaximumObjects = 4096U;
-constexpr std::uint32_t kSupportedPlayMask = 0x7U;
+constexpr std::uint32_t kSupportedPlayMask = 0x1fU;
+constexpr std::uint32_t kNoPitchCorrection = 0x400U;
+constexpr char kSdkExtension[] = "ANDROID_SDK_LEVEL_19";
+constexpr std::size_t kPrefetchOffset = 36U;
+
+struct PlayerInterface {
+    const char* iid;
+    std::size_t offset;
+    memory::GuestAddress vtable;
+};
+
+constexpr PlayerInterface kPlayerInterfaces[]{
+    {"SL_IID_VOLUME", 12U, kOpenSlesVolumeVtable},
+    {"SL_IID_ANDROIDCONFIGURATION", 16U, kOpenSlesAndroidConfigurationVtable},
+    {"SL_IID_SEEK", 20U, kOpenSlesSeekVtable},
+    {"SL_IID_PLAYBACKRATE", 24U, kOpenSlesPlaybackRateVtable},
+    {"SL_IID_MUTESOLO", 28U, kOpenSlesMuteSoloVtable},
+    {"SL_IID_EFFECTSEND", 32U, kOpenSlesEffectSendVtable},
+    {"SL_IID_PREFETCHSTATUS", kPrefetchOffset, kOpenSlesPrefetchStatusVtable},
+};
 
 enum class PlayerBackend : std::uint8_t { pcm_queue, encoded_fd };
 enum class MediaPhase : std::uint8_t { uninitialized, preparing, ready, failed };
@@ -140,8 +159,10 @@ public:
                     position / object.update_period > object.last_position / object.update_period) {
                     AddPlayCallback(pending, object, 0x4U);
                 }
-                if ((object.play_mask & 0x1U) != 0U && std::ranges::find(starved, player) != starved.end()) {
-                    AddPlayCallback(pending, object, 0x1U);
+                if (std::ranges::find(starved, player) != starved.end()) {
+                    if (object.play_mask & 1U) AddPlayCallback(pending, object, 1U);
+                    if (object.play_mask & 0x10U) AddPlayCallback(pending, object, 0x10U);
+                    Prefetch(object, pending, false);
                 }
                 object.last_position = position;
             }
@@ -231,6 +252,18 @@ public:
         return kSuccess;
     }
 
+    void LogFailure(const A32CallFrame& call, std::string_view method, std::uint32_t result) const {
+        if (!calls_.logger) return;
+        const auto iid =
+            method == "$Object.GetInterface" ? IidName(memory::GuestAddress{call.Argument(1)}).value_or("unknown") : "";
+        calls_.logger->Write(base::LogLevel::warn, "runtime.opensles", std::string(method) + " failed",
+                             {.guest_thread = call.ThreadId()},
+                             {{"method", std::string(method)},
+                              {"result", std::uint64_t{result}},
+                              {"guest_lr", base::GuestAddress{call.LinkRegister()}},
+                              {"iid", iid}});
+    }
+
     std::uint32_t ObjectGetInterface(const A32CallFrame& call) {
         if (call.Argument(2) != 0U) Write32(call.Argument(2), 0U, call.ThreadId());
         if (call.Argument(1) == 0U || call.Argument(2) == 0U) {
@@ -247,6 +280,8 @@ public:
         if (object.state != kObjectRealized && *iid != "SL_IID_ANDROIDCONFIGURATION") {
             return kPreconditionsViolated;
         }
+        // An FD handle obtained before the channel count is known remains usable for GetNumChannels.
+        if (*iid == "SL_IID_MUTESOLO" && object.channels == 1U) return kFeatureUnsupported;
         Write32(call.Argument(2), InterfaceHandle(object, *iid).Value(), call.ThreadId());
         return kSuccess;
     }
@@ -342,6 +377,9 @@ public:
             return kParameterInvalid;
         }
         Write32(call.Argument(1), 0U, call.ThreadId());
+        if (call.Argument(4) && (!call.Argument(5) || !call.Argument(6))) return kParameterInvalid;
+        for (std::uint32_t i = 0; i < std::min(call.Argument(4), 64U); ++i)
+            if (!Read32(call.Argument(5) + i * 4U, call.ThreadId())) return kParameterInvalid;
         const auto source_locator = Read32(call.Argument(2), call.ThreadId());
         const auto source_format = Read32(call.Argument(2) + 4U, call.ThreadId());
         const auto sink_locator = Read32(call.Argument(3), call.ThreadId());
@@ -379,11 +417,7 @@ public:
             return kContentUnsupported;
         }
         const auto mix_handle = Read32(sink_locator + 4U, call.ThreadId());
-        const auto interfaces = RequestedInterfaces(call.Argument(4), call.Argument(5), call.Argument(6),
-                                                    {"SL_IID_OBJECT", "SL_IID_PLAY"}, call.ThreadId(),
-                                                    {"SL_IID_VOLUME", "SL_IID_SEEK", "SL_IID_ANDROIDCONFIGURATION",
-                                                     "SL_IID_BUFFERQUEUE", "SL_IID_ANDROIDSIMPLEBUFFERQUEUE"},
-                                                    {"SL_IID_SEEK"});
+        const auto interfaces = PlayerRequests(call, true, channels);
         if (!interfaces.has_value()) return kFeatureUnsupported;
         auto exposed = *interfaces;
         // AOSP MPH_to_AudioPlayer aliases ANDROIDSIMPLEBUFFERQUEUE to the
@@ -407,6 +441,7 @@ public:
             auto& player = Allocate(ObjectKind::audio_player, exposed, call.ThreadId());
             player.player = player_id;
             player.sample_rate = format.sample_rate;
+            player.channels = format.channels;
             player.queue_capacity = capacity;
             player.parent = mix.base.Value();
             Write32(call.Argument(1), player.base.Value(), call.ThreadId());
@@ -434,7 +469,7 @@ public:
         if (key.IsNull() || value.IsNull() || size == 0U) return kParameterInvalid;
         std::scoped_lock lock(mutex_);
         auto& object = RequirePlayer(call.Argument(0));
-        if (!IsStreamTypeKey(key, call.ThreadId())) return kParameterInvalid;
+        if (!StringEquals(key, "androidPlaybackStreamType", call.ThreadId())) return kParameterInvalid;
         if (size < sizeof(std::uint32_t)) return kBufferInsufficient;
         if (object.state != kObjectUnrealized) return kPreconditionsViolated;
         const auto stream = Read32(value.Address().Value(), call.ThreadId());
@@ -454,7 +489,7 @@ public:
         if (key.IsNull() || size.IsNull()) return kParameterInvalid;
         std::scoped_lock lock(mutex_);
         const auto& object = RequirePlayer(call.Argument(0));
-        if (!IsStreamTypeKey(key, call.ThreadId())) return kParameterInvalid;
+        if (!StringEquals(key, "androidPlaybackStreamType", call.ThreadId())) return kParameterInvalid;
         const auto capacity = Read32(size.Address().Value(), call.ThreadId());
         Write32(size.Address().Value(), sizeof(std::uint32_t), call.ThreadId());
         if (value.IsNull()) return kSuccess;
@@ -477,18 +512,43 @@ public:
         if (call.Argument(1) == 0U) return kParameterInvalid;
         std::scoped_lock lock(mutex_);
         static_cast<void>(RequireKind(call.Argument(0), ObjectKind::engine));
-        Write32(call.Argument(1), 0U, call.ThreadId());
+        Write32(call.Argument(1), 1U, call.ThreadId());
         return kSuccess;
     }
 
-    std::uint32_t EngineIsExtensionSupported(const A32CallFrame& call) {
-        if (call.Argument(1) == 0U || call.Argument(2) == 0U) {
+    std::uint32_t EngineQueryExtension(const A32CallFrame& call) {
+        if (!call.Argument(3)) return kParameterInvalid;
+        std::scoped_lock lock(mutex_);
+        RequireKind(call.Argument(0), ObjectKind::engine);
+        const memory::GuestAddress length{call.Argument(3)};
+        if (call.Argument(1) != 0U) {
+            Write16(length, 0, call.ThreadId());
             return kParameterInvalid;
         }
+        auto result = kSuccess;
+        if (call.Argument(2)) {
+            std::int16_t capacity{};
+            calls_.address_space.Read(length, std::as_writable_bytes(std::span{&capacity, 1}), call.ThreadId());
+            if (capacity < static_cast<int>(sizeof(kSdkExtension))) result = kBufferInsufficient;
+            if (capacity > 0) {
+                std::array<char, sizeof(kSdkExtension)> bytes{};
+                const auto size = std::min(static_cast<std::size_t>(capacity), bytes.size());
+                std::copy_n(kSdkExtension, size - 1, bytes.begin());
+                calls_.address_space.Write(memory::GuestAddress{call.Argument(2)},
+                                           std::as_bytes(std::span(bytes).first(size)), call.ThreadId());
+            }
+        }
+        Write16(length, sizeof(kSdkExtension), call.ThreadId());
+        return result;
+    }
+
+    std::uint32_t EngineIsExtensionSupported(const A32CallFrame& call) {
+        if (!call.Argument(2)) return kParameterInvalid;
         std::scoped_lock lock(mutex_);
-        static_cast<void>(RequireKind(call.Argument(0), ObjectKind::engine));
-        Write32(call.Argument(2), 0U, call.ThreadId());
-        return kSuccess;
+        RequireKind(call.Argument(0), ObjectKind::engine);
+        const bool supported = call.Argument(1) && StringEquals(call.CString(1), kSdkExtension, call.ThreadId());
+        Write32(call.Argument(2), supported, call.ThreadId());
+        return call.Argument(1) ? kSuccess : kParameterInvalid;
     }
 
     std::uint32_t OutputMixGetDevices(const A32CallFrame& call) {
@@ -539,7 +599,10 @@ public:
                     object.last_position = 0U;
                     object.marker_fired = false;
                 } else {
-                    if (object.phase == MediaPhase::uninitialized) BeginMediaPrepare(object, call);
+                    if (object.phase == MediaPhase::uninitialized) {
+                        BeginMediaPrepare(object, call);
+                        if (object.phase == MediaPhase::failed) Prefetch(object, pending, false, true);
+                    }
                     if (object.play_state == kPlayPaused)
                         media_.music->Pause(*object.music);
                     else if (object.phase == MediaPhase::ready)
@@ -592,10 +655,9 @@ public:
     }
 
     std::uint32_t PlaySetMask(const A32CallFrame& call) {
-        constexpr std::uint32_t kKnownMask = 0x1fU;
-        if ((call.Argument(1) & ~kKnownMask) != 0U) return kParameterInvalid;
+        if ((call.Argument(1) & ~kSupportedPlayMask) != 0U) return kParameterInvalid;
         std::scoped_lock lock(mutex_);
-        RequirePlayer(call.Argument(0)).play_mask = call.Argument(1) & kSupportedPlayMask;
+        RequirePlayer(call.Argument(0)).play_mask = call.Argument(1);
         return kSuccess;
     }
 
@@ -644,13 +706,18 @@ public:
             std::scoped_lock lock(mutex_);
             auto& object = RequirePlayer(call.Argument(0));
             if (object.state != kObjectRealized) return kPreconditionsViolated;
-            if (mixer_.QueueState(*object.player).count >= object.queue_capacity) {
+            const auto count = mixer_.QueueState(*object.player).count;
+            if (count >= object.queue_capacity) {
                 return kBufferInsufficient;
             }
             std::vector<std::byte> bytes(call.Argument(2));
             calls_.address_space.Read(memory::GuestAddress{call.Argument(1)}, bytes, call.ThreadId());
             try {
                 if (!mixer_.Enqueue(*object.player, bytes)) return kBufferInsufficient;
+                // Android IBufferQueue.Enqueue raises ATTR_BQ_ENQUEUE only on the first buffer while playing.
+                if (!count && !object.prefetched &&
+                    mixer_.PlayState(*object.player) == audio::OpenSlesPlayState::playing)
+                    Prefetch(object, pending, true);
                 TopUpQueue(object, pending);
             } catch (const std::invalid_argument&) {
                 return kParameterInvalid;
@@ -690,71 +757,216 @@ public:
     }
 
     std::uint32_t VolumeSetLevel(const A32CallFrame& call) {
-        const auto level = static_cast<std::int16_t>(call.Argument(1));
-        if (level < -9600 || level > 0) return kParameterInvalid;
+        const auto value = static_cast<std::int16_t>(call.Argument(1));
+        if (value > 0) return kParameterInvalid;
         std::scoped_lock lock(mutex_);
         auto& object = RequirePlayer(call.Argument(0));
-        object.volume = level;
-        if (object.music)
-            UpdateMediaVolume(object);
-        else
-            mixer_.SetVolume(*object.player, level);
+        object.volume.millibel = value;
+        UpdateVolume(object);
+        return kSuccess;
+    }
+
+    std::uint32_t VolumeSetMute(const A32CallFrame& call) {
+        const bool value = call.Argument(1) != 0;
+        std::scoped_lock lock(mutex_);
+        auto& object = RequirePlayer(call.Argument(0));
+        object.volume.mute = value;
+        UpdateVolume(object);
+        return kSuccess;
+    }
+
+    std::uint32_t VolumeEnableStereo(const A32CallFrame& call) {
+        const bool value = call.Argument(1) != 0;
+        std::scoped_lock lock(mutex_);
+        auto& object = RequirePlayer(call.Argument(0));
+        object.volume.stereo_enabled = value;
+        UpdateVolume(object);
+        return kSuccess;
+    }
+
+    std::uint32_t VolumeSetStereo(const A32CallFrame& call) {
+        const auto value = static_cast<std::int16_t>(call.Argument(1));
+        if (value < -1000 || value > 1000) return kParameterInvalid;
+        std::scoped_lock lock(mutex_);
+        auto& object = RequirePlayer(call.Argument(0));
+        object.volume.stereo_position = value;
+        UpdateVolume(object);
+        return kSuccess;
+    }
+
+    std::uint32_t EffectSendSetDirectLevel(const A32CallFrame& call) {
+        const auto value = static_cast<std::int16_t>(call.Argument(1));
+        if (value > 0) return kParameterInvalid;
+        std::scoped_lock lock(mutex_);
+        auto& object = RequirePlayer(call.Argument(0));
+        object.volume.direct_level = value;
+        UpdateVolume(object);
         return kSuccess;
     }
 
     std::uint32_t VolumeGetLevel(const A32CallFrame& call) {
-        return WritePlayer16(call, [](const Object& object) { return object.volume; });
+        return WritePlayer16(call, [](const Object& object) { return object.volume.millibel; });
     }
 
     std::uint32_t VolumeGetMaxLevel(const A32CallFrame& call) {
         return WritePlayer16(call, [](const Object&) { return std::int16_t{}; });
     }
 
-    std::uint32_t VolumeSetMute(const A32CallFrame& call) {
-        if (call.Argument(1) > 1U) return kParameterInvalid;
-        std::scoped_lock lock(mutex_);
-        auto& object = RequirePlayer(call.Argument(0));
-        object.mute = call.Argument(1) != 0U;
-        if (object.music)
-            UpdateMediaVolume(object);
-        else
-            mixer_.SetMute(*object.player, object.mute);
-        return kSuccess;
-    }
-
     std::uint32_t VolumeGetMute(const A32CallFrame& call) {
-        return WritePlayer32(call, [](const Object& object) { return object.mute ? 1U : 0U; });
-    }
-
-    std::uint32_t VolumeEnableStereo(const A32CallFrame& call) {
-        if (call.Argument(1) > 1U) return kParameterInvalid;
-        std::scoped_lock lock(mutex_);
-        auto& object = RequirePlayer(call.Argument(0));
-        object.stereo_enabled = call.Argument(1) != 0U;
-        if (object.music) UpdateMediaVolume(object);
-        return kSuccess;
+        return WritePlayer32(call, [](const Object& object) { return object.volume.mute; });
     }
 
     std::uint32_t VolumeIsStereoEnabled(const A32CallFrame& call) {
-        return WritePlayer32(call, [](const Object& object) { return object.stereo_enabled ? 1U : 0U; });
-    }
-
-    std::uint32_t VolumeSetStereo(const A32CallFrame& call) {
-        const auto position = static_cast<std::int16_t>(call.Argument(1));
-        if (position < -1000 || position > 1000) return kParameterInvalid;
-        std::scoped_lock lock(mutex_);
-        auto& object = RequirePlayer(call.Argument(0));
-        if (!object.stereo_enabled) return kPreconditionsViolated;
-        object.stereo_position = position;
-        if (object.music)
-            UpdateMediaVolume(object);
-        else
-            mixer_.SetStereoPosition(*object.player, position);
-        return kSuccess;
+        return WritePlayer32(call, [](const Object& object) { return object.volume.stereo_enabled; });
     }
 
     std::uint32_t VolumeGetStereo(const A32CallFrame& call) {
-        return WritePlayer16(call, [](const Object& object) { return object.stereo_position; });
+        return WritePlayer16(call, [](const Object& object) { return object.volume.stereo_position; });
+    }
+
+    std::uint32_t EffectSendGetDirectLevel(const A32CallFrame& call) {
+        return WritePlayer16(call, [](const Object& object) { return object.volume.direct_level; });
+    }
+
+    // This OutputMix exposes no auxiliary effect interface, so no effect handle is valid.
+    std::uint32_t EffectSendEnableEffectSend(const A32CallFrame&) { return kParameterInvalid; }
+
+    std::uint32_t EffectSendSetSendLevel(const A32CallFrame&) { return kParameterInvalid; }
+
+    std::uint32_t EffectSendGetSendLevel(const A32CallFrame&) { return kParameterInvalid; }
+
+    std::uint32_t EffectSendIsEnabled(const A32CallFrame& call) {
+        if (call.Argument(2)) Write32(call.Argument(2), 0U, call.ThreadId());
+        return kParameterInvalid;
+    }
+
+    std::uint32_t PlaybackRateSetRate(const A32CallFrame& call) {
+        const auto rate = static_cast<std::int16_t>(call.Argument(1));
+        if (rate < 500 || rate > 2000) return kParameterInvalid;
+        std::scoped_lock lock(mutex_);
+        auto& object = RequirePlayer(call.Argument(0));
+        object.rate = rate;
+        if (object.music)
+            media_.music->SetPlaybackRate(*object.music, rate / 1000.0);
+        else
+            mixer_.SetPlaybackRate(*object.player, rate / 1000.0F);
+        return kSuccess;
+    }
+
+    std::uint32_t PlaybackRateGetRate(const A32CallFrame& call) {
+        return WritePlayer16(call, [](const Object& object) { return object.rate; });
+    }
+
+    std::uint32_t PlaybackRateSetPropertyConstraints(const A32CallFrame& call) {
+        const auto constraints = call.Argument(1);
+        if (constraints & ~0xf00U) return kParameterInvalid;
+        if (!(constraints & kNoPitchCorrection)) return kFeatureUnsupported;
+        std::scoped_lock lock(mutex_);
+        auto& object = RequirePlayer(call.Argument(0));
+        object.rate_properties = constraints;
+        return kSuccess;
+    }
+
+    std::uint32_t PlaybackRateGetProperties(const A32CallFrame& call) {
+        return WritePlayer32(call, [](const Object& object) { return object.rate_properties; });
+    }
+
+    std::uint32_t PlaybackRateGetCapabilitiesOfRate(const A32CallFrame& call) {
+        if (!call.Argument(2)) return kParameterInvalid;
+        const auto rate = static_cast<std::int16_t>(call.Argument(1));
+        const bool valid = rate >= 500 && rate <= 2000;
+        Write32(call.Argument(2), valid ? kNoPitchCorrection : 0U, call.ThreadId());
+        return valid ? kSuccess : kParameterInvalid;
+    }
+
+    std::uint32_t PlaybackRateGetRateRange(const A32CallFrame& call) {
+        if (static_cast<std::uint8_t>(call.Argument(1)) || !call.Argument(2) || !call.Argument(3) ||
+            !call.Argument(4) || !call.Argument(5))
+            return kParameterInvalid;
+        Write16(memory::GuestAddress{call.Argument(2)}, 500, call.ThreadId());
+        Write16(memory::GuestAddress{call.Argument(3)}, 2000, call.ThreadId());
+        Write16(memory::GuestAddress{call.Argument(4)}, 0, call.ThreadId());
+        Write32(call.Argument(5), kNoPitchCorrection, call.ThreadId());
+        return kSuccess;
+    }
+
+    std::uint32_t ChannelControl(const A32CallFrame& call, bool solo, bool set) {
+        if (!set && !call.Argument(2)) return kParameterInvalid;
+        const auto channel = static_cast<std::uint8_t>(call.Argument(1));
+        std::scoped_lock lock(mutex_);
+        auto& object = RequirePlayer(call.Argument(0));
+        if (object.channels <= 1 || channel >= object.channels) {
+            if (!set) Write32(call.Argument(2), 0U, call.ThreadId());
+            return object.channels <= 1 ? kFeatureUnsupported : kParameterInvalid;
+        }
+        auto& mask = solo ? object.volume.solo_mask : object.volume.mute_mask;
+        const auto bit = 1U << channel;
+        if (set) {
+            mask = static_cast<std::uint8_t>(call.Argument(2) ? mask | bit : mask & ~bit);
+            UpdateVolume(object);
+        } else
+            Write32(call.Argument(2), (mask & bit) != 0, call.ThreadId());
+        return kSuccess;
+    }
+
+    std::uint32_t MuteSoloSetChannelMute(const A32CallFrame& call) { return ChannelControl(call, false, true); }
+
+    std::uint32_t MuteSoloGetChannelMute(const A32CallFrame& call) { return ChannelControl(call, false, false); }
+
+    std::uint32_t MuteSoloSetChannelSolo(const A32CallFrame& call) { return ChannelControl(call, true, true); }
+
+    std::uint32_t MuteSoloGetChannelSolo(const A32CallFrame& call) { return ChannelControl(call, true, false); }
+
+    std::uint32_t MuteSoloGetNumChannels(const A32CallFrame& call) {
+        if (!call.Argument(1)) return kParameterInvalid;
+        std::scoped_lock lock(mutex_);
+        auto& object = RequirePlayer(call.Argument(0));
+        calls_.address_space.Write(memory::GuestAddress{call.Argument(1)},
+                                   std::array{static_cast<std::byte>(object.channels)}, call.ThreadId());
+        return kSuccess;
+    }
+
+    std::uint32_t PrefetchStatusGetPrefetchStatus(const A32CallFrame& call) {
+        return WritePlayer32(call, [](const Object& object) { return object.prefetched ? 2U : 1U; });
+    }
+
+    std::uint32_t PrefetchStatusGetFillLevel(const A32CallFrame& call) {
+        return WritePlayer16(
+            call, [](const Object& object) { return static_cast<std::int16_t>(object.prefetched ? 1000 : 0); });
+    }
+
+    std::uint32_t PrefetchStatusRegisterCallback(const A32CallFrame& call) {
+        std::scoped_lock lock(mutex_);
+        auto& object = RequirePlayer(call.Argument(0));
+        AdvanceGeneration(object);
+        object.prefetch_callback = call.Argument(1);
+        object.prefetch_context = call.Argument(2);
+        return kSuccess;
+    }
+
+    std::uint32_t PrefetchStatusSetCallbackEventsMask(const A32CallFrame& call) {
+        if (call.Argument(1) & ~3U) return kParameterInvalid;
+        std::scoped_lock lock(mutex_);
+        auto& object = RequirePlayer(call.Argument(0));
+        object.prefetch_mask = call.Argument(1);
+        return kSuccess;
+    }
+
+    std::uint32_t PrefetchStatusGetCallbackEventsMask(const A32CallFrame& call) {
+        return WritePlayer32(call, [](const Object& object) { return object.prefetch_mask; });
+    }
+
+    std::uint32_t PrefetchStatusSetFillUpdatePeriod(const A32CallFrame& call) {
+        const auto period = static_cast<std::int16_t>(call.Argument(1));
+        if (!period) return kParameterInvalid;
+        std::scoped_lock lock(mutex_);
+        auto& object = RequirePlayer(call.Argument(0));
+        object.fill_period = period;
+        return kSuccess;
+    }
+
+    std::uint32_t PrefetchStatusGetFillUpdatePeriod(const A32CallFrame& call) {
+        return WritePlayer16(call, [](const Object& object) { return object.fill_period; });
     }
 
     std::uint32_t SeekSetPosition(const A32CallFrame& call) {
@@ -811,7 +1023,6 @@ public:
 
     std::uint32_t EngineCreateExtensionObject(const A32CallFrame& call) { return Unsupported(call); }
 
-    std::uint32_t EngineQueryExtension(const A32CallFrame& call) { return Unsupported(call); }
 
 private:
     struct Object final {
@@ -847,10 +1058,13 @@ private:
         std::uint32_t queue_context{};
         std::uint32_t mix_callback{};
         std::uint32_t mix_context{};
-        std::int16_t volume{};
-        std::int16_t stereo_position{};
-        bool mute{};
-        bool stereo_enabled{};
+        audio::OpenSlesVolume volume;
+        std::uint8_t channels{};
+        std::int16_t rate{1000};
+        std::uint32_t rate_properties{kNoPitchCorrection};
+        bool prefetched{};
+        std::int16_t fill_period{100};
+        std::uint32_t prefetch_callback{}, prefetch_context{}, prefetch_mask{};
         bool marker_fired{};
         std::uint32_t last_position{};
         std::uint32_t generation{};
@@ -869,9 +1083,7 @@ private:
         const auto mime_pointer = memory::GuestAddress{Read32(format + 4U, call.ThreadId())};
         const auto mime = mime_pointer.Value() == 0U ? std::string{} : ReadString(mime_pointer, call.ThreadId());
         const auto container = Read32(format + 8U, call.ThreadId());
-        const auto interfaces =
-            RequestedInterfaces(call.Argument(4), call.Argument(5), call.Argument(6), {"SL_IID_OBJECT", "SL_IID_PLAY"},
-                                call.ThreadId(), {"SL_IID_SEEK", "SL_IID_VOLUME", "SL_IID_ANDROIDCONFIGURATION"});
+        const auto interfaces = PlayerRequests(call, false, 0);
         if (!interfaces) return kFeatureUnsupported;
         if (!media_.music || !media_.capture_fd) {
             if (calls_.logger)
@@ -969,7 +1181,8 @@ private:
             MediaFailure(object, "encoded FD source budget exceeded");
             return;
         }
-        UpdateMediaVolume(object);
+        UpdateVolume(object);
+        media_.music->SetPlaybackRate(*object.music, object.rate / 1000.0);
         media_.music->SetLooping(*object.music, object.looping);
         if (!media_.music->BeginPrepare(*object.music)) {
             MediaFailure(object, "encoded FD prepare could not start");
@@ -997,10 +1210,30 @@ private:
             MediaLog(object, "playing");
     }
 
-    void UpdateMediaVolume(const Object& object) {
-        const auto gain =
-            audio::OpenSlesVolumeGain(object.volume, object.mute, object.stereo_enabled ? object.stereo_position : 0);
-        media_.music->SetVolume(*object.music, static_cast<float>(gain.left), static_cast<float>(gain.right));
+    void UpdateVolume(const Object& object) {
+        if (object.music) {
+            const auto gain = object.volume.Gain(object.channels);
+            media_.music->SetVolume(*object.music, static_cast<float>(gain.left), static_cast<float>(gain.right));
+        } else {
+            mixer_.SetOpenSlesVolume(*object.player, object.volume);
+        }
+    }
+
+    static void Prefetch(Object& object, std::vector<OpenSlesGuestCallback>& pending, bool sufficient,
+                         bool failed = false) {
+        if (!object.interfaces.contains("SL_IID_PREFETCHSTATUS")) return;
+        object.prefetched = sufficient;
+        if (!object.prefetch_callback) return;
+        const auto notify = [&](std::uint32_t event) {
+            pending.push_back(MakeCallback(object, object.prefetch_callback,
+                                           {object.base.Add(kPrefetchOffset).Value(), object.prefetch_context, event}));
+        };
+        if (failed) {
+            if (object.prefetch_mask == 3U) notify(3U);
+        } else {
+            if (object.prefetch_mask & 1U) notify(1U);
+            if (object.prefetch_mask & 2U) notify(2U);
+        }
     }
 
     std::uint32_t Position(const Object& object) const {
@@ -1014,8 +1247,12 @@ private:
             if (status == audio::EncodedMusicMixer::PrepareStatus::failed) {
                 const auto failure = media_.music->PrepareFailure(*object.music);
                 MediaFailure(object, failure ? failure->message : "encoded FD prepare failed");
+                Prefetch(object, pending, false, true);
             } else if (status == audio::EncodedMusicMixer::PrepareStatus::ready) {
                 object.phase = MediaPhase::ready;
+                object.channels = media_.music->Channels(*object.music);
+                UpdateVolume(object);
+                Prefetch(object, pending, true);
                 MediaLog(object, "prepared");
                 ApplyMediaSeek(object);
                 if (object.play_state == kPlayPlaying) StartMedia(object);
@@ -1025,6 +1262,7 @@ private:
         audio::AudioDecodeFailure failure;
         if (media_.music->TakeDecodeFailure(*object.music, &failure)) {
             MediaFailure(object, failure.message, failure);
+            Prefetch(object, pending, false, true);
             return;
         }
         const auto position = Position(object);
@@ -1089,15 +1327,9 @@ private:
             object.interfaces.contains("SL_IID_ANDROIDSIMPLEBUFFERQUEUE")) {
             Write32(base.Add(8U).Value(), kOpenSlesBufferQueueVtable.Value(), thread_id);
         }
-        if (object.interfaces.contains("SL_IID_VOLUME")) {
-            Write32(base.Add(12U).Value(), kOpenSlesVolumeVtable.Value(), thread_id);
-        }
-        if (object.interfaces.contains("SL_IID_ANDROIDCONFIGURATION")) {
-            Write32(base.Add(16U).Value(), kOpenSlesAndroidConfigurationVtable.Value(), thread_id);
-        }
-        if (object.interfaces.contains("SL_IID_SEEK")) {
-            Write32(base.Add(20U).Value(), kOpenSlesSeekVtable.Value(), thread_id);
-        }
+        for (const auto& entry : kPlayerInterfaces)
+            if (object.interfaces.contains(entry.iid))
+                Write32(base.Add(entry.offset).Value(), entry.vtable.Value(), thread_id);
         auto [found, inserted] = objects_.emplace(base.Value(), std::move(object));
         if (!inserted) throw std::logic_error("duplicate OpenSL object address");
         return found->second;
@@ -1134,9 +1366,8 @@ private:
         if (iid == "SL_IID_OBJECT") return object.base;
         if (iid == "SL_IID_ENGINE" || iid == "SL_IID_OUTPUTMIX" || iid == "SL_IID_PLAY") return object.base.Add(4U);
         if (iid == "SL_IID_BUFFERQUEUE" || iid == "SL_IID_ANDROIDSIMPLEBUFFERQUEUE") return object.base.Add(8U);
-        if (iid == "SL_IID_SEEK") return object.base.Add(20U);
-        if (iid == "SL_IID_VOLUME") return object.base.Add(12U);
-        if (iid == "SL_IID_ANDROIDCONFIGURATION") return object.base.Add(16U);
+        for (const auto& entry : kPlayerInterfaces)
+            if (iid == entry.iid) return object.base.Add(entry.offset);
         throw std::logic_error("OpenSL interface has no guest handle slot");
     }
 
@@ -1154,6 +1385,21 @@ private:
         return found->value_address;
     }
 
+    std::optional<std::set<std::string>> PlayerRequests(const A32CallFrame& call, bool pcm,
+                                                        std::uint32_t channels) const {
+        std::set<std::string> available, incompatible;
+        for (const auto& entry : kPlayerInterfaces)
+            available.insert(entry.iid);
+        if (pcm) {
+            available.insert("SL_IID_BUFFERQUEUE");
+            available.insert("SL_IID_ANDROIDSIMPLEBUFFERQUEUE");
+            incompatible.insert("SL_IID_SEEK");
+            if (channels == 1) incompatible.insert("SL_IID_MUTESOLO");
+        }
+        return RequestedInterfaces(call.Argument(4), call.Argument(5), call.Argument(6),
+                                   {"SL_IID_OBJECT", "SL_IID_PLAY"}, call.ThreadId(), available, incompatible);
+    }
+
     std::optional<std::set<std::string>>
     RequestedInterfaces(const std::uint32_t count, const std::uint32_t ids, const std::uint32_t required,
                         const std::set<std::string>& supported, const std::uint64_t thread_id,
@@ -1166,7 +1412,6 @@ private:
         for (std::uint32_t index = 0; index < count; ++index) {
             const auto iid_pointer = Read32(ids + index * 4U, thread_id);
             const auto required_value = Read32(required + index * 4U, thread_id);
-            if (required_value > 1U) return std::nullopt;
             const auto name = IidName(memory::GuestAddress{iid_pointer});
             const auto available = name.has_value() &&
                                    (supported.contains(*name) || explicit_interfaces.contains(*name)) &&
@@ -1187,11 +1432,13 @@ private:
         switch (object_id) {
         case kObjectIdEngine: return {"SL_IID_OBJECT", "SL_IID_ENGINE"};
         case kObjectIdOutputMix: return {"SL_IID_OBJECT", "SL_IID_OUTPUTMIX"};
-        case kObjectIdAudioPlayer:
-            return {"SL_IID_OBJECT",      "SL_IID_PLAY",
-                    "SL_IID_BUFFERQUEUE", "SL_IID_ANDROIDSIMPLEBUFFERQUEUE",
-                    "SL_IID_VOLUME",      "SL_IID_ANDROIDCONFIGURATION",
-                    "SL_IID_SEEK"};
+        case kObjectIdAudioPlayer: {
+            std::vector<std::string_view> names{"SL_IID_OBJECT", "SL_IID_PLAY", "SL_IID_BUFFERQUEUE",
+                                                "SL_IID_ANDROIDSIMPLEBUFFERQUEUE"};
+            for (const auto& entry : kPlayerInterfaces)
+                names.emplace_back(entry.iid);
+            return names;
+        }
         default: return {};
         }
     }
@@ -1206,8 +1453,7 @@ private:
         return result;
     }
 
-    bool IsStreamTypeKey(const GuestCString key, const std::uint64_t thread_id) const {
-        constexpr std::string_view expected = "androidPlaybackStreamType";
+    bool StringEquals(GuestCString key, std::string_view expected, std::uint64_t thread_id) const {
         for (std::size_t index = 0; index <= expected.size(); ++index) {
             std::array<std::byte, 1> byte{};
             calls_.address_space.Read(key.Address().Add(index), byte, thread_id);
@@ -1271,11 +1517,16 @@ private:
             callbacks_.Enqueue(callback);
     }
 
+    void Write16(memory::GuestAddress address, std::int16_t value, std::uint64_t thread) const {
+        calls_.address_space.Write(address, std::as_bytes(std::span{&value, 1}), thread);
+    }
+
     template <typename Read>
     std::uint32_t WritePlayer16(const A32CallFrame& call, Read read) {
-        return WritePlayer32(call, [&](const Object& object) {
-            return static_cast<std::uint32_t>(static_cast<std::uint16_t>(read(object)));
-        });
+        if (!call.Argument(1)) return kParameterInvalid;
+        std::scoped_lock lock(mutex_);
+        Write16(memory::GuestAddress{call.Argument(1)}, read(RequirePlayer(call.Argument(0))), call.ThreadId());
+        return kSuccess;
     }
 
     BoundaryCallServices& calls_;
@@ -1322,12 +1573,7 @@ bool OpenSlesModule::CallbackCurrent(const std::uint32_t object_key, const std::
 #define OGPLAY_DEFINE_OPENSLES(name, id, count, kind, method)                                                          \
     std::uint32_t OpenSlesModule::method(const A32CallFrame& call) {                                                   \
         const auto result = impl_->method(call);                                                                       \
-        if (result != 0U && calls_.logger)                                                                             \
-            calls_.logger->Write(base::LogLevel::warn, "runtime.opensles", std::string(name) + " failed",              \
-                                 {.guest_thread = call.ThreadId()},                                                    \
-                                 {{"method", std::string(name)},                                                       \
-                                  {"result", std::uint64_t{result}},                                                   \
-                                  {"guest_lr", base::GuestAddress{call.LinkRegister()}}});                             \
+        if (result != 0U) impl_->LogFailure(call, name, result);                                                       \
         return result;                                                                                                 \
     }
 OGPLAY_OPENSLES_BOUNDARY_EXPORTS(OGPLAY_DEFINE_OPENSLES)

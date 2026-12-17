@@ -403,13 +403,18 @@ std::uint32_t OpenSlesPcmMixer::PositionFrames(const PlayerId player) const {
     return static_cast<std::uint32_t>(frames);
 }
 
+void OpenSlesPcmMixer::SetOpenSlesVolume(PlayerId player, const OpenSlesVolume& volume) {
+    std::scoped_lock lock(mutex_);
+    Require(player).volume = volume;
+}
+
 void OpenSlesPcmMixer::SetVolume(const PlayerId player,
                                  const std::int16_t millibel) {
-    if (millibel < -9600 || millibel > 0) {
-        throw std::invalid_argument("OpenSL volume must be within -9600..0 mB");
+    if (millibel > 0) {
+        throw std::invalid_argument("OpenSL volume cannot exceed 0 mB");
     }
     std::scoped_lock lock(mutex_);
-    Require(player).millibel = millibel;
+    Require(player).volume.millibel = millibel;
 }
 
 void OpenSlesPcmMixer::SetStereoVolume(const PlayerId player, const float left,
@@ -426,7 +431,7 @@ void OpenSlesPcmMixer::SetStereoVolume(const PlayerId player, const float left,
 
 void OpenSlesPcmMixer::SetMute(const PlayerId player, const bool mute) {
     std::scoped_lock lock(mutex_);
-    Require(player).mute = mute;
+    Require(player).volume.mute = mute;
 }
 
 void OpenSlesPcmMixer::SetStereoPosition(const PlayerId player,
@@ -435,7 +440,12 @@ void OpenSlesPcmMixer::SetStereoPosition(const PlayerId player,
         throw std::invalid_argument("OpenSL stereo position must be within -1000..1000");
     }
     std::scoped_lock lock(mutex_);
-    Require(player).stereo_position = permille;
+    Require(player).volume.stereo_position = permille;
+}
+
+void OpenSlesPcmMixer::EnableStereoPosition(PlayerId player, bool enabled) {
+    std::scoped_lock lock(mutex_);
+    Require(player).volume.stereo_enabled = enabled;
 }
 
 std::int16_t OpenSlesPcmMixer::Sample(const Player& player,
@@ -565,7 +575,7 @@ std::vector<OpenSlesConsumedBuffer> OpenSlesPcmMixer::MixIntoAccumulator(const s
         const auto step = static_cast<double>(player.format.sample_rate) /
                           static_cast<double>(output_rate) *
                           static_cast<double>(player.playback_rate);
-        const auto gain = OpenSlesVolumeGain(player.millibel, player.mute, player.stereo_position);
+        const auto gain = player.volume.Gain(player.format.channels);
         const auto stream_gain = stream_gains_[static_cast<std::size_t>(player.audio_stream)];
         const auto left_gain = gain.left * player.left_volume * stream_gain;
         const auto right_gain = gain.right * player.right_volume * stream_gain;
@@ -573,7 +583,13 @@ std::vector<OpenSlesConsumedBuffer> OpenSlesPcmMixer::MixIntoAccumulator(const s
         for (; mixed_frames < output_frames; ++mixed_frames) {
             // Advancing by step must stay within pulled frames, so playback never reaches the end of a
             // buffer the guest still owns (step exceeds 1 when the source rate is above the output rate).
-            if (player.kind == OpenSlesPlayerKind::buffer_queue && prefetched < step) break;
+            if (player.kind == OpenSlesPlayerKind::buffer_queue && prefetched < step) {
+                if (player.playback_rate > 1.0F && player.released < player.queue.size()) {
+                    TopUp(player, id, consumed);
+                    prefetched = PrefetchedFrames(player);
+                }
+                if (prefetched < step) break;
+            }
             if (!MixPlayerFrame(player, id, mixed_frames, left_gain, right_gain,
                                 accumulator, consumed, step)) {
                 break;

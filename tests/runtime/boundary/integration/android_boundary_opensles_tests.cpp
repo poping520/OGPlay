@@ -902,6 +902,130 @@ private:
 
 }  // namespace
 
+TEST_CASE("OpenSL engine reports the API19 extension including its terminator") {
+    FdPlayerFixture t;
+    const auto length = t.f.output;
+    const auto name = length.Add(8);
+    CHECK(t.Value(t.engine, 12) == 1);
+    t.Write(length, 0xabcd0000);
+    REQUIRE(t.Call(t.engine, 13, {0, 0, length.Value()}) == 0U);
+    CHECK(t.Read(length) == 0xabcd0015U);
+    t.Write(length, 4);
+    CHECK(t.Call(t.engine, 13, {0, name.Value(), length.Value()}) == 7U);
+    CHECK(t.Read(length) == 21);
+    CHECK(t.Read(name) == 0x00444e41U);
+    REQUIRE(t.Call(t.engine, 13, {0, name.Value(), length.Value()}) == 0U);
+    CHECK(t.Call(t.engine, 14, {name.Value(), length.Value()}) == 0U);
+    CHECK(t.Read(length) == 1);
+}
+
+TEST_CASE("OpenSL FD exposes required seek mute solo and volume with prefetch callbacks") {
+    FdPlayerFixture t;
+    t.Requests({{"SL_IID_SEEK", true},
+                {"SL_IID_MUTESOLO", true},
+                {"SL_IID_VOLUME", true},
+                {"SL_IID_PREFETCHSTATUS", true},
+                {"SL_IID_PLAYBACKRATE", true}});
+    REQUIRE(t.Create(5) == 0U);
+    t.Realize();
+    const auto channels = t.Interface(t.player, "SL_IID_MUTESOLO");
+    const auto prefetch = t.Interface(t.player, "SL_IID_PREFETCHSTATUS");
+    const auto rate = t.Interface(t.player, "SL_IID_PLAYBACKRATE");
+    CHECK(t.Call(rate, 0, {2000}) == 0U);
+    CHECK((t.Value(channels, 4) & 0xffU) == 0U);
+    CHECK(t.Call(channels, 0, {0, 1}) == 12U);
+    CHECK(t.Value(prefetch, 0) == 1U);
+    CHECK(t.Value(prefetch, 1) == 0U);
+    CHECK(t.Value(prefetch, 6) == 100U);
+    CHECK(t.Call(prefetch, 2, {0x60000001U, 42}) == 0U);
+    CHECK(t.Call(prefetch, 3, {3}) == 0U);
+    SUBCASE("ready") {
+        REQUIRE(t.Call(t.play, 0, {3}) == 0U);
+        t.WaitPrepared();
+        CHECK(t.Value(prefetch, 0) == 2U);
+        CHECK(t.Value(prefetch, 1) == 1000U);
+        REQUIRE(t.callbacks.size() == 2U);
+        CHECK(t.callbacks[0].arguments[0] == prefetch);
+        CHECK(t.callbacks[0].arguments[1] == 42U);
+        CHECK(t.callbacks[0].arguments[2] == 1U);
+        CHECK(t.callbacks[1].arguments[2] == 2U);
+        CHECK((t.Value(channels, 4) & 0xffU) == 1U);
+        t.Pump(480);
+        CHECK(t.Value(t.play, 3) == 20U);
+    }
+    SUBCASE("prepare failure combines events only with both bits") {
+        bool both = true;
+        SUBCASE("status alone") {
+            both = false;
+            CHECK(t.Call(prefetch, 3, {1}) == 0U);
+        }
+        SUBCASE("both") {}
+        t.vfs.Close(t.fd);
+        REQUIRE(t.Call(t.play, 0, {2}) == 0U);
+        t.Pump();
+        REQUIRE(t.callbacks.size() == (both ? 1U : 0U));
+        if (both) CHECK(t.callbacks.front().arguments[2] == 3U);
+        CHECK(t.Value(prefetch, 0) == 1U);
+        CHECK(t.Value(prefetch, 1) == 0U);
+    }
+}
+
+TEST_CASE("OpenSL PCM required rate direct gain and starvation through guest vtables") {
+    FdPlayerFixture t;
+    t.Write(t.locator, 6);
+    t.Write(t.locator.Add(4), 1);
+    t.Write(t.format, 2);
+    t.Write(t.format.Add(4), 1);
+    t.Write(t.format.Add(8), 48000000);
+    t.Write(t.format.Add(12), 16);
+    t.Write(t.format.Add(16), 16);
+    t.Write(t.format.Add(20), 4);
+    t.Write(t.format.Add(24), 2);
+    t.Requests({{"SL_IID_MUTESOLO", true}});
+    CHECK(t.Create(1) == 12U);
+    CHECK(t.player == 0U);
+    t.Requests({{"SL_IID_PLAYBACKRATE", true},
+                {"SL_IID_MUTESOLO", false},
+                {"SL_IID_EFFECTSEND", true},
+                {"SL_IID_VOLUME", true},
+                {"SL_IID_PREFETCHSTATUS", true}});
+    REQUIRE(t.Create(5) == 0U);
+    REQUIRE(t.Call(t.player, 0, {0}) == 0U);
+    CHECK(t.Call(t.player, 3, {t.Iid("SL_IID_MUTESOLO"), t.f.output.Value()}) == 12U);
+    const auto rate = t.Interface(t.player, "SL_IID_PLAYBACKRATE");
+    const auto effect = t.Interface(t.player, "SL_IID_EFFECTSEND");
+    const auto volume = t.Interface(t.player, "SL_IID_VOLUME");
+    const auto play = t.Interface(t.player, "SL_IID_PLAY");
+    const auto queue = t.Interface(t.player, "SL_IID_BUFFERQUEUE");
+    const auto prefetch = t.Interface(t.player, "SL_IID_PREFETCHSTATUS");
+    t.Write(t.f.output, 0);
+    CHECK(t.Value(rate, 1) == 1000U);
+    CHECK(t.Call(rate, 0, {499}) == 2U);
+    CHECK(t.Call(rate, 0, {2001}) == 2U);
+    CHECK(t.Call(rate, 0, {2000}) == 0U);
+    CHECK(t.Value(rate, 1) == 2000U);
+    CHECK(t.Call(rate, 2, {0x800}) == 12U);
+    CHECK(t.Value(rate, 3) == 0x400U);
+    CHECK(t.Call(effect, 2, {1}) == 2U);
+    CHECK(t.Call(effect, 2, {static_cast<unsigned>(-2000)}) == 0U);
+    CHECK(static_cast<std::int16_t>(t.Value(effect, 3)) == -2000);
+    CHECK(t.Call(effect, 0, {0, 1, 0}) == 2U);
+    CHECK(t.Call(volume, 7, {1000}) == 0U);
+    CHECK(t.Call(volume, 5, {7}) == 0U);
+    CHECK(t.Call(play, 4, {0x60000001U, 42}) == 0U);
+    CHECK(t.Call(play, 5, {0x18}) == 0U);
+    CHECK(t.Call(play, 0, {3}) == 0U);
+    t.Write(t.f.output, 0x03e803e8);
+    CHECK(t.Call(queue, 0, {t.f.output.Value(), 4}) == 0U);
+    CHECK(t.Value(prefetch, 0) == 2U);
+    CHECK(t.Pump(1) == std::vector<std::int64_t>{0, 100});
+    t.Pump(2);
+    t.Pump(2);
+    CHECK(t.Value(prefetch, 0) == 1U);
+    REQUIRE(t.callbacks.size() == 1U);
+    CHECK(t.callbacks.front().arguments[2] == 0x10U);
+}
+
 TEST_CASE("OpenSL ES FD player prepares the pak window and controls encoded music") {
     FdPlayerFixture t;
     REQUIRE(t.Create() == 0U);
@@ -1005,7 +1129,7 @@ TEST_CASE("OpenSL ES FD player posts end marker and periodic callbacks outside l
 
 TEST_CASE("OpenSL ES FD source interfaces reject required queues and unsupported transports") {
     FdPlayerFixture t;
-    for (auto name : {"SL_IID_BUFFERQUEUE", "SL_IID_ANDROIDSIMPLEBUFFERQUEUE", "SL_IID_PLAYBACKRATE"}) {
+    for (auto name : {"SL_IID_BUFFERQUEUE", "SL_IID_ANDROIDSIMPLEBUFFERQUEUE"}) {
         t.Requests({{name, true}});
         CHECK(t.Create(1) == 12U);
         CHECK(t.player == 0U);

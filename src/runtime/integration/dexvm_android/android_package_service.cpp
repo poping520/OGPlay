@@ -133,22 +133,6 @@ std::int32_t GooglePlaySystemPackageEnabledSetting(dx::IntrinsicContext& call) {
     return PackageIntConstant(call, kPackageManager, "COMPONENT_ENABLED_STATE_DISABLED_USER");
 }
 
-void CheckGooglePlaySystemPackageFlags(dx::IntrinsicContext& call, const GooglePlaySystemPackage& package,
-                                       std::int32_t raw_flags, std::int32_t mask, std::string_view method) {
-    const auto effective = raw_flags & mask;
-    const auto allowed = (package.signing_certificate.empty() ? 0 : kGetSignatures) |
-                         PackageIntConstant(call, kPackageManager, "GET_DISABLED_COMPONENTS") |
-                         PackageIntConstant(call, kPackageManager, "GET_UNINSTALLED_PACKAGES") |
-                         PackageIntConstant(call, kPackageManager, "GET_DISABLED_UNTIL_USED_COMPONENTS") |
-                         PackageIntConstant(call, kPackageManager, "GET_INTENT_FILTERS") |
-                         PackageIntConstant(call, kPackageManager, "GET_META_DATA") |
-                         kGetSharedLibraryFiles;  // These metadata-only packages declare no shared libraries.
-    if (effective & ~allowed)
-        UnsupportedPackageQuery(call, "dexvm.disabled_system_packages",
-                                std::string(method) +
-                                    ": requested content is unavailable for a Google Play system package");
-}
-
 void RequireGooglePlaySystemPackageUser(dx::IntrinsicContext& call) {
     if (call.arguments[1].AsInt() != 0)
         throw dx::VmJavaThrow{"Ljava/lang/SecurityException;", "package query outside the current user"};
@@ -374,9 +358,6 @@ namespace {
         if (CallAndroidMethod(call.vm, intent, name, signature).ref.IsValid())
             unsupported("only implicit Intents without selector/data/type are supported");
     }
-    const auto package = CallAndroidMethod(call.vm, intent, "getPackage", "()Ljava/lang/String;").ref;
-    if (package.IsValid() && call.vm.StringUtf8(package) != context->package_name)
-        unsupported("external package inventory is unavailable");
     const auto action = CallAndroidMethod(call.vm, intent, "getAction", "()Ljava/lang/String;").ref;
     if (!action.IsValid() || call.vm.StringUtf8(action).empty()) unsupported("a nonempty action is required");
     const auto action_name = call.vm.StringUtf8(action);
@@ -646,25 +627,6 @@ dx::VmObjectRef MakeGooglePlaySystemApplicationInfo(dx::IntrinsicContext& call,
     return info;
 }
 
-dx::VmObjectRef MakeGooglePlaySystemPackageInfo(dx::IntrinsicContext& call, const GooglePlaySystemPackage& package,
-                                                std::int32_t flags) {
-    // The install and update times default to zero, as in the current APK projection.
-    const auto info = NewPackageQueryObject(call, "Landroid/content/pm/PackageInfo;");
-    const auto root = call.vm.ProtectReferences(std::array{info});
-    SetPackageInfoRef(call, info, "packageName", "Ljava/lang/String;", call.vm.NewStringUtf8(package.name));
-    SetPackageInfoInt(call, info, "versionCode", package.version_code);
-    SetPackageInfoRef(call, info, "versionName", "Ljava/lang/String;", call.vm.NewStringUtf8(package.version_name));
-    if (!package.shared_user_id.empty())
-        SetPackageInfoRef(call, info, "sharedUserId", "Ljava/lang/String;",
-                          call.vm.NewStringUtf8(package.shared_user_id));
-    SetPackageInfoRef(call, info, "applicationInfo", kApplicationInfo,
-                      MakeGooglePlaySystemApplicationInfo(call, package));
-    if (flags & kGetSignatures)
-        SetPackageInfoRef(call, info, "signatures", "[Landroid/content/pm/Signature;",
-                          MakeSignatureArray(call, std::array{std::as_bytes(package.signing_certificate)}));
-    return info;
-}
-
 dx::VmObjectRef MakeGooglePlayComponentInfo(dx::IntrinsicContext& call, const Context& context, std::string_view name,
                                             bool activity, std::string_view package_name = kPlayStorePackage) {
     const auto* package = FindGooglePlaySystemPackage(context, package_name);
@@ -680,6 +642,46 @@ dx::VmObjectRef MakeGooglePlayComponentInfo(dx::IntrinsicContext& call, const Co
     SetPackageInfoRef(call, info, "name", "Ljava/lang/String;", call.vm.NewStringUtf8(name));
     SetPackageInfoBoolean(call, info, "enabled", true);
     SetPackageInfoBoolean(call, info, "exported", true);
+    return info;
+}
+
+dx::VmObjectRef MakeGooglePlaySystemPackageInfo(dx::IntrinsicContext& call, const Context& context,
+                                                const GooglePlaySystemPackage& package, std::int32_t flags) {
+    // The install and update times default to zero, as in the current APK projection.
+    const auto info = NewPackageQueryObject(call, "Landroid/content/pm/PackageInfo;");
+    const auto root = call.vm.ProtectReferences(std::array{info});
+    SetPackageInfoRef(call, info, "packageName", "Ljava/lang/String;", call.vm.NewStringUtf8(package.name));
+    SetPackageInfoInt(call, info, "versionCode", package.version_code);
+    SetPackageInfoRef(call, info, "versionName", "Ljava/lang/String;", call.vm.NewStringUtf8(package.version_name));
+    if (!package.shared_user_id.empty())
+        SetPackageInfoRef(call, info, "sharedUserId", "Ljava/lang/String;",
+                          call.vm.NewStringUtf8(package.shared_user_id));
+    SetPackageInfoRef(call, info, "applicationInfo", kApplicationInfo,
+                      MakeGooglePlaySystemApplicationInfo(call, package));
+    if ((flags & kGetActivities) && package.name == kPlayStorePackage) {
+        constexpr auto type = "[Landroid/content/pm/ActivityInfo;";
+        SetPackageInfoRef(call, info, "activities", type,
+                          MakeInfoArray(call, type, std::array{kPlayStoreActivity}, [&](auto name) {
+                              return MakeGooglePlayComponentInfo(call, context, name, true);
+                          }));
+    }
+    if (flags & kGetServices) {
+        constexpr auto type = "[Landroid/content/pm/ServiceInfo;";
+        std::vector<std::string_view> names;
+        for (const auto& service : GooglePlayServices())
+            if (service.package == package.name) names.push_back(service.name);
+        SetPackageInfoRef(call, info, "services", type, MakeInfoArray(call, type, names, [&](auto name) {
+                              return MakeGooglePlayComponentInfo(call, context, name, false, package.name);
+                          }));
+    }
+    constexpr auto unmodeled =
+        kGetReceivers | kGetProviders | kGetInstrumentation | kGetPermissions | kGetConfigurations | kGetGids;
+    if ((flags & unmodeled) || ((flags & kGetSignatures) && package.signing_certificate.empty())) {
+        if (auto* ledger = call.vm.Ledger()) ledger->RecordUnimplemented("dexvm.disabled_system_packages", 0);
+    }
+    if ((flags & kGetSignatures) && !package.signing_certificate.empty())
+        SetPackageInfoRef(call, info, "signatures", "[Landroid/content/pm/Signature;",
+                          MakeSignatureArray(call, std::array{std::as_bytes(package.signing_certificate)}));
     return info;
 }
 
@@ -821,7 +823,6 @@ dx::VmValue InstalledApplications(dx::IntrinsicContext& call, const Context& con
     static_cast<void>(
         CallAndroidMethod(call.vm, list, "add", "(Ljava/lang/Object;)Z", {dx::VmValue::Ref(application)}));
     for (const auto& package : GooglePlaySystemPackages(context)) {
-        CheckGooglePlaySystemPackageFlags(call, package, flags, kApplicationFlags, "getInstalledApplications");
         const auto info = MakeGooglePlaySystemApplicationInfo(call, package);
         const auto root = call.vm.ProtectReferences(std::array{info});
         static_cast<void>(CallAndroidMethod(call.vm, list, "add", "(Ljava/lang/Object;)Z", {dx::VmValue::Ref(info)}));
@@ -838,11 +839,11 @@ dx::VmValue PackageActivityInfo(dx::IntrinsicContext& call, const Context& conte
         return dx::VmValue::Ref(name == kPlayStoreActivity ? MakeGooglePlayComponentInfo(call, context, name, true)
                                                            : dx::VmObjectRef{});
     }
+    const auto name = ReadCurrentPackageComponentName(call, context, component);
+    if (!name) return dx::VmValue::Ref(dx::VmObjectRef{});
     if (!context->activity_inventory_known)
         UnsupportedPackageQuery(call, "dexvm.activity_info",
                                 "getActivityInfo requires current-package component facts");
-    const auto name = ReadCurrentPackageComponentName(call, context, component);
-    if (!name) return dx::VmValue::Ref(dx::VmObjectRef{});
     const auto flags =
         PackageQueryFlags(call, context, raw_flags, kComponentFlags, "getActivityInfo", "dexvm.activity_info");
     const auto* found = loader::FindAndroidManifestActivityComponent(context->activity_components, *name);
@@ -892,11 +893,11 @@ dx::VmValue PackageHasSystemFeature(dx::IntrinsicContext& call, const Context& c
 
 dx::VmValue QueryReceiverInfo(dx::IntrinsicContext& call, const Context& context, const dx::VmObjectRef component,
                               const std::int32_t raw_flags) {
+    const auto class_name = ReadCurrentPackageComponentName(call, context, component);
+    if (!class_name) return dx::VmValue::Ref(dx::VmObjectRef{});
     if (!context->receiver_inventory_known)
         UnsupportedPackageQuery(call, "dexvm.receiver_info",
                                 "getReceiverInfo requires current-package component facts");
-    const auto class_name = ReadCurrentPackageComponentName(call, context, component);
-    if (!class_name) return dx::VmValue::Ref(dx::VmObjectRef{});
     const auto flags =
         PackageQueryFlags(call, context, raw_flags, kComponentFlags, "getReceiverInfo", "dexvm.receiver_info");
     const auto found = std::find_if(context->receiver_components.rbegin(), context->receiver_components.rend(),
@@ -922,10 +923,10 @@ dx::VmValue QueryServiceInfo(dx::IntrinsicContext& call, const Context& context,
             return dx::VmValue::Ref(MakeGooglePlayComponentInfo(call, context, service->name, false, service->package));
         return dx::VmValue::Ref(dx::VmObjectRef{});
     }
-    if (!context->service_inventory_known)
-        UnsupportedPackageQuery(call, "dexvm.service_info", "getServiceInfo requires current-package component facts");
     const auto class_name = ReadCurrentPackageComponentName(call, context, component);
     if (!class_name) return dx::VmValue::Ref(dx::VmObjectRef{});
+    if (!context->service_inventory_known)
+        UnsupportedPackageQuery(call, "dexvm.service_info", "getServiceInfo requires current-package component facts");
     const auto flags =
         PackageQueryFlags(call, context, raw_flags, kComponentFlags, "getServiceInfo", "dexvm.service_info");
     const auto found = std::find_if(context->service_components.rbegin(), context->service_components.rend(),
@@ -943,28 +944,28 @@ dx::VmValue QueryProviderInfo(dx::IntrinsicContext& call, const Context& context
 
 using ComponentInfoQuery = dx::VmValue (*)(dx::IntrinsicContext&, const Context&, dx::VmObjectRef, std::int32_t);
 
-// A disengaged result leaves the Intent to the caller's implicit query path.
-// An engaged null means the explicit component is absent or disabled.
-[[nodiscard]] std::optional<dx::VmObjectRef> QueryExplicitComponent(dx::IntrinsicContext& call, const Context& context,
-                                                                    const dx::VmObjectRef intent,
-                                                                    const std::int32_t flags,
-                                                                    const ComponentInfoQuery query_info,
-                                                                    const std::string_view capability) {
-    constexpr auto component_type = "()Landroid/content/ComponentName;";
-    auto component = CallAndroidMethod(call.vm, intent, "getComponent", component_type).ref;
-    if (!component.IsValid()) {
-        const auto selector = CallAndroidMethod(call.vm, intent, "getSelector", "()Landroid/content/Intent;").ref;
-        if (selector.IsValid()) component = CallAndroidMethod(call.vm, selector, "getComponent", component_type).ref;
-    }
-    if (!component.IsValid()) return std::nullopt;
-    const auto component_root = call.vm.ProtectReferences(std::array{component});
-    const auto package = CallAndroidMethod(call.vm, component, "getPackageName", "()Ljava/lang/String;").ref;
-    const auto package_name = package.IsValid() ? call.vm.StringUtf8(package) : "";
-    const bool play_service = query_info == QueryServiceInfo &&
-                              (package_name == kPlayStorePackage || package_name == kGooglePlayServicesPackage);
-    if (package.IsValid() && package_name != context->package_name && !play_service)
-        UnsupportedPackageQuery(call, capability, "external package inventory is unavailable");
+struct IntentTarget {
+    dx::VmObjectRef intent;
+    dx::VmObjectRef component;
+};
 
+IntentTarget ReadIntentTarget(dx::Interpreter& vm, dx::VmObjectRef intent) {
+    constexpr auto component_type = "()Landroid/content/ComponentName;";
+    auto component = CallAndroidMethod(vm, intent, "getComponent", component_type).ref;
+    if (!component.IsValid()) {
+        const auto selector = CallAndroidMethod(vm, intent, "getSelector", "()Landroid/content/Intent;").ref;
+        if (selector.IsValid()) {
+            intent = selector;
+            component = CallAndroidMethod(vm, intent, "getComponent", component_type).ref;
+        }
+    }
+    return {intent, component};
+}
+
+[[nodiscard]] dx::VmObjectRef QueryExplicitComponent(dx::IntrinsicContext& call, const Context& context,
+                                                     const dx::VmObjectRef component, const std::int32_t flags,
+                                                     const ComponentInfoQuery query_info) {
+    const auto component_root = call.vm.ProtectReferences(std::array{component});
     // getXxxInfo masks both query-only bits, including the overloaded 0x40 bit.
     const auto info = query_info(call, context, component, flags).ref;
     if (!info.IsValid()) return dx::VmObjectRef{};
@@ -1032,12 +1033,16 @@ namespace {
 template <typename Components>
 std::vector<IntentComponentMatch> MatchInstalledIntentComponents(dx::Interpreter& vm, const Context& context,
                                                                  const Components& components, dx::VmObjectRef intent,
-                                                                 dx::VmObjectRef resolved_type, std::int32_t flags) {
+                                                                 dx::VmObjectRef resolved_type, std::int32_t flags,
+                                                                 bool allow_empty_package = false) {
     if (const auto selector = CallAndroidMethod(vm, intent, "getSelector", "()Landroid/content/Intent;").ref;
         selector.IsValid())
         intent = selector;
     const auto package = CallAndroidMethod(vm, intent, "getPackage", "()Ljava/lang/String;").ref;
-    if (package.IsValid() && vm.StringUtf8(package) != context->package_name) return {};
+    if (package.IsValid()) {
+        const auto name = vm.StringUtf8(package);
+        if (name != context->package_name && !(allow_empty_package && name.empty())) return {};
+    }
     const auto action = CallAndroidMethod(vm, intent, "getAction", "()Ljava/lang/String;");
     const auto scheme = CallAndroidMethod(vm, intent, "getScheme", "()Ljava/lang/String;");
     const auto data = CallAndroidMethod(vm, intent, "getData", "()Landroid/net/Uri;");
@@ -1121,8 +1126,10 @@ dx::VmValue QueryInstalledIntentComponents(dx::IntrinsicContext& call, const Con
         throw dx::VmJavaThrow{"Ljava/lang/SecurityException;", "component query outside the current user"};
     auto intent = dx::IntrinsicCall(call).NonNullRef(0, "intent");
     const auto raw_flags = call.arguments[2].AsInt();
-    if (const auto result = QueryExplicitComponent(call, context, intent, raw_flags, query_info, capability))
-        return MakeComponentQueryList(call, *result);
+    const auto target = ReadIntentTarget(call.vm, intent);
+    if (target.component.IsValid())
+        return MakeComponentQueryList(call,
+                                      QueryExplicitComponent(call, context, target.component, raw_flags, query_info));
 
     if (!inventory_known)
         UnsupportedPackageQuery(call, capability, std::string(method) + ": component inventory is unavailable");
@@ -1436,6 +1443,12 @@ dx::VmValue QueryIntentActivityOptions(dx::IntrinsicContext& call) {
 }
 }  // namespace
 
+std::vector<IntentComponentMatch> MatchInstalledActivities(dx::Interpreter& vm, const Context& context,
+                                                           dx::VmObjectRef intent, dx::VmObjectRef resolved_type) {
+    return MatchInstalledIntentComponents(vm, context, context->activity_components, intent, resolved_type,
+                                          kMatchDefaultOnly, /*allow_empty_package=*/true);
+}
+
 std::vector<IntentComponentMatch> MatchInstalledServices(dx::IntrinsicContext& call, const Context& context,
                                                          dx::VmObjectRef intent, dx::VmObjectRef resolved_type,
                                                          std::int32_t raw_flags, std::string_view method) {
@@ -1455,10 +1468,8 @@ Decl Declare_local_PackageService_Class(const Context& context) {
             const auto package = PackageRequiredString(call, 0U, "packageName");
             if (package != context->package_name) {
                 if (const auto* system_package = FindGooglePlaySystemPackage(context, package)) {
-                    CheckGooglePlaySystemPackageFlags(call, *system_package, call.arguments[1].AsInt(), kPackageFlags,
-                                                      "getPackageInfo");
-                    return dx::VmValue::Ref(
-                        MakeGooglePlaySystemPackageInfo(call, *system_package, call.arguments[1].AsInt()));
+                    return dx::VmValue::Ref(MakeGooglePlaySystemPackageInfo(call, context, *system_package,
+                                                                            call.arguments[1].AsInt() & kPackageFlags));
                 }
                 return dx::VmValue::Ref(dx::VmObjectRef{});
             }
@@ -1479,8 +1490,6 @@ Decl Declare_local_PackageService_Class(const Context& context) {
             const auto package = PackageRequiredString(call, 0U, "packageName");
             if (package != context->package_name) {
                 if (const auto* system_package = FindGooglePlaySystemPackage(context, package)) {
-                    CheckGooglePlaySystemPackageFlags(call, *system_package, call.arguments[1].AsInt(),
-                                                      kApplicationFlags, "getApplicationInfo");
                     return dx::VmValue::Ref(MakeGooglePlaySystemApplicationInfo(call, *system_package));
                 }
                 return dx::VmValue::Ref(dx::VmObjectRef{});
@@ -1553,8 +1562,7 @@ Decl Declare_local_PackageService_Class(const Context& context) {
             const auto list = MakeComponentQueryList(call, info);
             const auto list_root = call.vm.ProtectReferences(std::array{list.ref});
             for (const auto& package : GooglePlaySystemPackages(context)) {
-                CheckGooglePlaySystemPackageFlags(call, package, flags, kPackageFlags, "getInstalledPackages");
-                const auto system_info = MakeGooglePlaySystemPackageInfo(call, package, flags);
+                const auto system_info = MakeGooglePlaySystemPackageInfo(call, context, package, flags);
                 const auto root = call.vm.ProtectReferences(std::array{system_info});
                 static_cast<void>(CallAndroidMethod(call.vm, list.ref, "add", "(Ljava/lang/Object;)Z",
                                                     {dx::VmValue::Ref(system_info)}));
@@ -1565,13 +1573,28 @@ Decl Declare_local_PackageService_Class(const Context& context) {
     builder.VirtualMethod(
         "queryIntentReceivers", "(Landroid/content/Intent;Ljava/lang/String;II)Ljava/util/List;",
         [context](dx::IntrinsicContext& call) {
-            if (call.arguments[3].AsInt() != 0 || call.arguments[1].ref.IsValid())
-                UnsupportedLocalService(call.vm, "receiver query requires current user and no resolved type");
+            if (call.arguments[3].AsInt() != 0)
+                UnsupportedLocalService(call.vm, "receiver query requires current user");
             const auto intent = dx::IntrinsicCall(call).NonNullRef(0, "intent");
+            const auto target = ReadIntentTarget(call.vm, intent);
+            const auto package =
+                target.component.IsValid()
+                    ? CallAndroidMethod(call.vm, target.component, "getPackageName", "()Ljava/lang/String;").ref
+                    : CallAndroidMethod(call.vm, target.intent, "getPackage", "()Ljava/lang/String;").ref;
+            if (package.IsValid()) {
+                const auto name = call.vm.StringUtf8(package);
+                if (name != context->package_name && !FindGooglePlaySystemPackage(context, name))
+                    return MakeComponentQueryList(call, dx::VmObjectRef{});
+            }
+            if (call.arguments[1].ref.IsValid())
+                UnsupportedLocalService(call.vm, "receiver query requires no resolved type");
             const auto raw_flags = call.arguments[2].AsInt();
-            if (const auto result =
-                    QueryExplicitComponent(call, context, intent, raw_flags, QueryReceiverInfo, "dexvm.receiver_query"))
-                return MakeComponentQueryList(call, *result);
+            if (target.component.IsValid())
+                return MakeComponentQueryList(
+                    call, QueryExplicitComponent(call, context, target.component, raw_flags, QueryReceiverInfo));
+            // No modeled system package declares receivers.
+            if (package.IsValid() && call.vm.StringUtf8(package) != context->package_name)
+                return MakeComponentQueryList(call, dx::VmObjectRef{});
             const auto flags = PackageQueryFlags(call, context, raw_flags, kIntentFlags, "queryIntentReceivers",
                                                  "dexvm.receiver_query");
             return dx::VmValue::Ref(QueryBroadcastReceivers(call, context, intent, flags));

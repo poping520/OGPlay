@@ -565,6 +565,7 @@ struct DexVmAndroidContext final {
         std::int32_t request_code{-1};
         std::uint32_t launch_mode{};
         bool package_affinity{true};
+        bool isolated_source{};
     };
 
     // Process-lifetime Application root and its attached package Context.

@@ -256,6 +256,18 @@ void EncodedMusicMixer::SetLooping(const std::uint32_t player,
     if (found != players_.end()) found->second.looping = looping;
 }
 
+void EncodedMusicMixer::SetPlaybackRate(std::uint32_t player, double rate) {
+    if (!(rate >= 0.5 && rate <= 2.0)) throw std::invalid_argument("music playback rate must be within 0.5..2");
+    std::scoped_lock lock(mutex_);
+    players_.at(player).playback_rate = rate;
+}
+
+std::uint8_t EncodedMusicMixer::Channels(std::uint32_t player) const {
+    std::scoped_lock lock(mutex_);
+    const auto& state = players_.at(player);
+    return state.prepared ? state.channels : 0;
+}
+
 void EncodedMusicMixer::SetVolume(const std::uint32_t player, const float left,
                                   const float right) {
     std::scoped_lock lock(mutex_);
@@ -371,8 +383,8 @@ void EncodedMusicMixer::MixIntoAccumulator(
         if (!player.playing || !player.decoder) continue;
         const auto source_frames = player.decoder->Frames();
         if (source_frames == 0U || player.sample_rate == 0U) continue;
-        const auto step = static_cast<double>(player.sample_rate) /
-                          static_cast<double>(output_rate);
+        const auto step =
+            static_cast<double>(player.sample_rate) * player.playback_rate / static_cast<double>(output_rate);
         // MediaPlayer accepts any stream ID. Use the music gain for IDs without a mixer slot.
         const auto stream = static_cast<std::size_t>(player.audio_stream);
         const auto gain = stream_gains_[stream < stream_gains_.size() ? stream : 3U];

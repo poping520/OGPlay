@@ -68,6 +68,12 @@
 
 namespace ogplay::runtime {
 namespace {
+consteval std::size_t FindCoreEntry(std::string_view name, const auto& functions) {
+    for (std::size_t i = 0; i < functions.size(); ++i)
+        if (functions[i].name == name) return i;
+    return functions.size();
+}
+
 constexpr std::size_t kMaximumShaderSourceCount = 1024;
 constexpr std::size_t kMaximumShaderSourceBytes = 4U * 1024U * 1024U;
 
@@ -774,23 +780,28 @@ private:
                                     &InvokeBoundarySlow<Module, Method>, Gpu};
     }
 
-    template <gles::GlesApi ExportApi>
-    std::uint32_t InvokeGlGetString(const A32CallFrame& call) {
-        // Both Android GLES libraries use the current thread's EGL hooks.
-        // ELF dependency order must not select the reported client API.
+    template <gles::GlesApi ExportApi, std::size_t Es1, std::size_t Es2>
+    std::uint32_t InvokeSharedGlesCore(const A32CallFrame& call) {
+        constexpr auto es1 = gles::generated::gles1::kFunctions[Es1];
+        constexpr auto es2 = gles::generated::gles2::kFunctions[Es2];
+        static_assert(es1.name == es2.name && es1.parameter_count == es2.parameter_count);
         const auto version = api_routing_.CurrentVersion(call.ThreadId());
-        if (version == 0U) return 0U;
-        const bool fixed = version.has_value() ? *version == 1U : ExportApi == gles::GlesApi::gles1;
-        if (fixed) return gles1_module_.Invoke<gles::GlesApi::gles1, 63U>(call);
-        return gles2_module_.Invoke<71U>(call);
+        if constexpr (es1.name == "glGetString") {
+            if (version == 0U) return 0U;
+        }
+        const auto current = version.value_or(0U);
+        if (current == 1U || (current == 0U && ExportApi == gles::GlesApi::gles1))
+            return gles1_module_.Invoke<gles::GlesApi::gles1, Es1>(call);
+        return gles2_module_.Invoke<Es2>(call);
     }
 
     template <std::size_t Index>
     void BindGles1CoreEntry(const BoundaryModuleDescriptor& descriptor) {
         constexpr auto function = gles::generated::gles1::kFunctions[Index];
-        if constexpr (function.name == "glGetString") {
-            BindExport<Impl, &Impl::InvokeGlGetString<gles::GlesApi::gles1>, function.parameter_count, true>(
-                descriptor, function.name, *this);
+        constexpr auto other = FindCoreEntry(function.name, gles::generated::gles2::kFunctions);
+        if constexpr (other != gles::generated::gles2::kFunctions.size()) {
+            BindExport<Impl, &Impl::InvokeSharedGlesCore<gles::GlesApi::gles1, Index, other>, function.parameter_count,
+                       true>(descriptor, function.name, *this);
         } else {
             BindExport<Gles1Module, &Gles1Module::Invoke<gles::GlesApi::gles1, Index>, function.parameter_count, true>(
                 descriptor, function.name, gles1_module_);
@@ -825,9 +836,10 @@ private:
     template <std::size_t Index>
     void BindGles2Entry(const BoundaryModuleDescriptor& descriptor) {
         constexpr auto function = gles::generated::gles2::kFunctions[Index];
-        if constexpr (function.name == "glGetString") {
-            BindExport<Impl, &Impl::InvokeGlGetString<gles::GlesApi::gles2>, function.parameter_count, true>(
-                descriptor, function.name, *this);
+        constexpr auto other = FindCoreEntry(function.name, gles::generated::gles1::kFunctions);
+        if constexpr (other != gles::generated::gles1::kFunctions.size()) {
+            BindExport<Impl, &Impl::InvokeSharedGlesCore<gles::GlesApi::gles2, other, Index>, function.parameter_count,
+                       true>(descriptor, function.name, *this);
         } else {
             BindExport<Gles2Module, &Gles2Module::Invoke<Index>, function.parameter_count, true>(
                 descriptor, function.name, gles2_module_);

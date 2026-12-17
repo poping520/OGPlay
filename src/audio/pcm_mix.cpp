@@ -3,14 +3,28 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <numbers>
 #include <stdexcept>
 
 namespace ogplay::audio {
 
-StereoGain OpenSlesVolumeGain(const std::int16_t millibel, const bool mute, const std::int16_t position) {
-    const auto gain = mute ? 0.0 : std::pow(10.0, static_cast<double>(millibel) / 2000.0);
-    const auto pan = static_cast<double>(position) / 1000.0;
-    return {gain * (pan > 0.0 ? 1.0 - pan : 1.0), gain * (pan < 0.0 ? 1.0 + pan : 1.0)};
+StereoGain OpenSlesVolume::Gain(std::uint8_t channels) const {
+    if (mute) return {};
+    const auto gain = std::pow(10.0, (millibel + direct_level) / 2000.0);
+    StereoGain result{gain, gain};
+    if (stereo_enabled) {
+        if (channels == 1) {
+            const auto theta = (1000 + stereo_position) * std::numbers::pi / 4000.0;
+            result = {gain * std::cos(theta), gain * std::sin(theta)};
+        } else if (stereo_position > 0) {
+            result.left *= (1000 - stereo_position) / 1000.0;
+        } else {
+            result.right *= (1000 + stereo_position) / 1000.0;
+        }
+    }
+    if ((mute_mask & 1U) || (solo_mask && !(solo_mask & 1U))) result.left = 0;
+    if ((mute_mask & 2U) || (solo_mask && !(solo_mask & 2U))) result.right = 0;
+    return result;
 }
 
 void SaturateStereoPcm16(const std::span<const std::int64_t> accumulator,

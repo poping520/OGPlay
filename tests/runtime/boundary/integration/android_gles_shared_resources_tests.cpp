@@ -162,8 +162,9 @@ TEST_CASE("GLES2 active texture selects the GLES1 texture matrix unit") {
 TEST_CASE("shared texture bindings preserve independent GLES2 targets") {
     if (!ogplay::gles::IsNativeAngleEglAvailable()) return;
     BoundaryFixture fixture;
-    PrepareNativeEgl(fixture);
-    CHECK(fixture.Call("libEGL.so", "eglMakeCurrent", {1, 3, 3, 4}) == 1U);
+    REQUIRE(fixture.Call("libEGL.so", "eglInitialize", {1U}) == 1U);
+    const auto surface = AuditSurface(fixture);
+    AuditBind(fixture, AuditContext(fixture, 2U), surface);
     const auto output = fixture.output;
     CHECK(fixture.Call("libGLESv2.so", "glGenTextures",
                        {3U, output.Value()}) == 0U);
@@ -236,8 +237,9 @@ TEST_CASE("shared texture bindings preserve independent GLES2 targets") {
 TEST_CASE("BND-29 GLES2 invalid capabilities latch errors without changing state") {
     REQUIRE(ogplay::gles::IsNativeAngleEglAvailable());
     BoundaryFixture fixture;
-    PrepareNativeEgl(fixture);
-    REQUIRE(fixture.Call("libEGL.so", "eglMakeCurrent", {1, 3, 3, 4}) == 1);
+    REQUIRE(fixture.Call("libEGL.so", "eglInitialize", {1U}) == 1U);
+    const auto surface = AuditSurface(fixture);
+    AuditBind(fixture, AuditContext(fixture, 2U), surface);
     CHECK(fixture.Call("libGLESv2.so", "glEnable", {0x0BE2U}) == 0);
     for (const auto name : {"glEnable", "glDisable", "glIsEnabled"}) {
         for (const auto cap : {0x0DE1U, 0xffffffffU}) {
@@ -253,6 +255,7 @@ TEST_CASE("BND-29 GLES2 invalid capabilities latch errors without changing state
     CHECK(fixture.Call("libGLESv2.so", "glGetError") == 0);
     CHECK(fixture.Call("libGLESv2.so", "glDisable", {0x0BE2U}) == 0);
     CHECK(fixture.Call("libGLESv2.so", "glIsEnabled", {0x0BE2U}) == 0);
+    AuditBind(fixture, AuditContext(fixture, 1U), surface);
     CHECK(fixture.Call("libGLESv1_CM.so", "glEnable", {0x0DE1U}) == 0);
     CHECK(fixture.Call("libGLESv1_CM.so", "glIsEnabled", {0x0DE1U}) == 1);
     CHECK(fixture.Call("libGLESv1_CM.so", "glGetError") == 0);
@@ -451,8 +454,9 @@ TEST_CASE("GLES1 OES mapbuffer uses a guest arena and never leaks host pointers"
 TEST_CASE("Android GLES boundary transfers buffer and texture resources") {
     if (!ogplay::gles::IsNativeAngleEglAvailable()) return;
     BoundaryFixture fixture;
-    PrepareNativeEgl(fixture);
-    CHECK(fixture.Call("libEGL.so", "eglMakeCurrent", {1, 3, 3, 4}) == 1);
+    REQUIRE(fixture.Call("libEGL.so", "eglInitialize", {1U}) == 1U);
+    const auto surface = AuditSurface(fixture);
+    AuditBind(fixture, AuditContext(fixture, 2U), surface);
     const auto names = fixture.output;
     const auto buffer_data = fixture.output.Add(0x100);
     const auto texture_data = fixture.output.Add(0x200);

@@ -12,7 +12,12 @@ struct StereoGain final {
     double right;
 };
 
-[[nodiscard]] StereoGain OpenSlesVolumeGain(std::int16_t millibel, bool mute, std::int16_t pan);
+struct OpenSlesVolume final {
+    std::int16_t millibel{}, direct_level{}, stereo_position{};
+    bool mute{}, stereo_enabled{};
+    std::uint8_t mute_mask{}, solo_mask{};
+    [[nodiscard]] StereoGain Gain(std::uint8_t channels) const;
+};
 
 void SaturateStereoPcm16(std::span<const std::int64_t> accumulator,
                          std::span<std::int16_t> output);

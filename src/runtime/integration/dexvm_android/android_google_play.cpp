@@ -190,6 +190,10 @@ const GooglePlaySystemPackage* FindGooglePlaySystemPackage(const Context& contex
     return nullptr;
 }
 
+std::span<const GooglePlayService> GooglePlayServices() {
+    return kServices;
+}
+
 const GooglePlayService* MatchGooglePlayService(dx::Interpreter& vm, dx::VmObjectRef intent) {
     const auto component = CallAndroidMethod(vm, intent, "getComponent", "()Landroid/content/ComponentName;").ref;
     const auto root = vm.ProtectReferences(std::array{component});

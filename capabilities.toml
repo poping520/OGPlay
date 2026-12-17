@@ -20,8 +20,8 @@ note = "按 API 过滤的 sealed BoundaryCatalog 生成完整 active-export synt
 
 [runtime.opensles_virtual_so]
 status = "complete"
-test = "tests/audio/open_sles_pcm_mixer_tests.cpp; tests/runtime/bionic_profile_tests.cpp; tests/runtime/boundary/integration/android_boundary_hle_tests.cpp; tests/runtime/boundary/integration/android_boundary_liblog_tests.cpp; tests/runtime/boundary/integration/android_egl_lifecycle_tests.cpp; tests/runtime/boundary/integration/android_boundary_libc_libdl_tests.cpp; tests/runtime/boundary/integration/android_boundary_opensles_tests.cpp; tests/runtime/boundary/integration/android_gles2_shaders_tests.cpp; tests/runtime/boundary/integration/android_gles1_exports_tests.cpp; tests/runtime/boundary/integration/android_gles_shared_resources_tests.cpp; tests/runtime/boundary/integration/android_gles1_state_tests.cpp; tests/runtime/boundary/integration/android_gles1_rendering_tests.cpp; tests/runtime/boundary/integration/android_boundary_looper_tests.cpp; tests/runtime/boundary/integration/android_egl_sharing_tests.cpp; tests/runtime/boundary/integration/android_frame_presentation_tests.cpp; tests/runtime/boundary/integration/android_native_activity_io_tests.cpp; tests/runtime/boundary/integration/android_gles_texture_formats_tests.cpp; tests/runtime/android_guest_call_session_tests.cpp"
-note = "API19 Wilhelm ABI；Engine/OutputMix、PCM8/16 queue 与 ANDROIDFD+MIME 共用混音。queue 入队/PLAYING 即预取并异步回调，接受非整帧、尾字节不拼接。支持 Play、显式 Seek/Volume/AndroidConfiguration、marker/periodic/HEADATEND 与专用 A32 回调；FD lease 延迟捕获，32 编码声部与 MediaPlayer 共享。URI、FD→BufferQueue、TS/ADTS、PrefetchStatus、PlaybackRate、录音及系统路由不支持。"
+test = "tests/audio/encoded_music_tests.cpp; tests/audio/open_sles_pcm_mixer_tests.cpp; tests/runtime/bionic_profile_tests.cpp; tests/runtime/boundary/integration/android_boundary_hle_tests.cpp; tests/runtime/boundary/integration/android_boundary_liblog_tests.cpp; tests/runtime/boundary/integration/android_egl_lifecycle_tests.cpp; tests/runtime/boundary/integration/android_boundary_libc_libdl_tests.cpp; tests/runtime/boundary/integration/android_boundary_opensles_tests.cpp; tests/runtime/boundary/integration/android_gles2_shaders_tests.cpp; tests/runtime/boundary/integration/android_gles1_exports_tests.cpp; tests/runtime/boundary/integration/android_gles_shared_resources_tests.cpp; tests/runtime/boundary/integration/android_gles1_state_tests.cpp; tests/runtime/boundary/integration/android_gles1_rendering_tests.cpp; tests/runtime/boundary/integration/android_boundary_looper_tests.cpp; tests/runtime/boundary/integration/android_egl_sharing_tests.cpp; tests/runtime/boundary/integration/android_frame_presentation_tests.cpp; tests/runtime/boundary/integration/android_native_activity_io_tests.cpp; tests/runtime/boundary/integration/android_gles_texture_formats_tests.cpp; tests/runtime/android_guest_call_session_tests.cpp"
+note = "API19 Wilhelm ABI。Engine/OutputMix、PCM8/16 队列和 ANDROIDFD+MIME 播放，Play、Seek、Volume、AndroidConfiguration、PlaybackRate（0.5～2 倍变调）、MuteSolo、EffectSend 直达电平、PrefetchStatus。队列预取交还，支持 marker、periodic、HEADATEND、欠载 HEADSTALLED 和专用 A32 回调。FD 与 MediaPlayer 共享 32 声部。不支持 URI、FD→队列、TS/ADTS、录音、混响及系统路由。"
 
 [runtime.liblog_virtual_so]
 status = "complete"
@@ -977,7 +977,7 @@ note = "M5  以受检 little-endian guest 数组把 GLES1 glGenTextures/glDelete
 [runtime.gles1_query_strings]
 status = "complete"
 test = "tests/runtime/boundary/integration/android_boundary_hle_tests.cpp; tests/runtime/boundary/integration/android_boundary_liblog_tests.cpp; tests/runtime/boundary/integration/android_egl_lifecycle_tests.cpp; tests/runtime/boundary/integration/android_boundary_libc_libdl_tests.cpp; tests/runtime/boundary/integration/android_boundary_opensles_tests.cpp; tests/runtime/boundary/integration/android_gles2_shaders_tests.cpp; tests/runtime/boundary/integration/android_gles1_exports_tests.cpp; tests/runtime/boundary/integration/android_gles_shared_resources_tests.cpp; tests/runtime/boundary/integration/android_gles1_state_tests.cpp; tests/runtime/boundary/integration/android_gles1_rendering_tests.cpp; tests/runtime/boundary/integration/android_boundary_looper_tests.cpp; tests/runtime/boundary/integration/android_egl_sharing_tests.cpp; tests/runtime/boundary/integration/android_frame_presentation_tests.cpp; tests/runtime/boundary/integration/android_native_activity_io_tests.cpp; tests/runtime/boundary/integration/android_gles_texture_formats_tests.cpp"
-note = "两个库的 glGetString 按线程 current EGL client version 路由；ES1 版本为 ES-CM 1.1，ES2/3 查询复用 ANGLE 及受检扩展集合。无 current 返回 null，隐式托管入口保持原 API。各 pname 分槽只读；ES1 固定扩展保留尾随分隔符。macOS 定向验证，Windows/Linux 未实跑。"
+note = "GLES1/2 同名核心入口（含 glGetString）按线程 current EGL client version 路由，ES1 走 GLES1，ES2/3 走 GLES2。未启用 guest EGL 或无 current 时保留导入库行为。ES1 版本为 ES-CM 1.1，ES2/3 查询复用 ANGLE 及受检扩展集合。glGetString 无 current 返回 null。各 pname 分槽只读；ES1 固定扩展保留尾随分隔符。macOS 定向验证，Windows/Linux 未实跑。"
 
 [runtime.gles1_guest_error_latch]
 status = "complete"
@@ -1562,7 +1562,7 @@ note = "当前 APK PackageInfo 按 API19 flags 投影组件、权限、配置与
 [dexvm.package_signatures]
 status = "partial"
 test = "tests/loader/apk_signatures_tests.cpp; tests/dexvm/android_package_metadata_tests.cpp#PackageManager GET_SIGNATURES"
-note = "GET_SIGNATURES 首次请求时从会话 APK 解析 v1 签名块并缓存（含失败）。支持单签名块、单 signer、单 X.509 证书的 DER PKCS#7，每次返回新 Signature。多签名块/signer/证书、BER 及缺签名记账拒绝；不校验 .SF 与 entry 摘要，不支持 v2 签名。"
+note = "GET_SIGNATURES 首次请求时从会话 APK 解析 v1 签名块并缓存（含失败）。支持单签名块、单 signer、单 X.509 证书的 DER PKCS#7，签发者按 X.500 名称语义比较，序列号按字节比较，每次返回新 Signature。多签名块/signer/证书、BER 及缺签名记账拒绝；不校验 .SF 与 entry 摘要，不支持 v2 签名。"
 
 [dexvm.package_archive_info]
 status = "partial"
@@ -1572,7 +1572,7 @@ note = "ROM PackageManager 和 PackageParser 从 guest VFS APK 读取 Manifest�
 [dexvm.installed_applications]
 status = "partial"
 test = "tests/dexvm/android_package_metadata_tests.cpp#DVM-240; tests/runtime/jni_android_platform_tests.cpp#DVM-240"
-note = "封存当前 APK 清单加上 google_play 开启时存在的系统包（含停用 gsf、启用的 gms）；getInstalledApplications 和 getInstalledPackages 分别复用 ApplicationInfo 和 PackageInfo 投影。忽略 API19 未读取的位。缺应用安装清单或无法提供的请求字段记账失败。"
+note = "封存当前 APK 清单加上 google_play 开启时存在的系统包（含停用 gsf、启用的 gms）；getInstalledApplications 和 getInstalledPackages 分别复用 ApplicationInfo 和 PackageInfo 投影。忽略 API19 未读取的位。当前 APK 缺安装清单或必需共享库不可用时记账失败。系统包单查和列表按声明返回活动、服务和已登记证书，未建模内容及 gsf 签名为 null 并记账，不中断查询。"
 
 [dexvm.context_file_stream_path]
 status = "complete"
@@ -1962,12 +1962,12 @@ note = "queryIntentServices/resolveService 支持本包显式组件（含 select
 [dexvm.receiver_query]
 status = "partial"
 test = "tests/loader/apk_manifest_tests.cpp#receiver facts; tests/dexvm/android_component_services_tests.cpp#DVM-193 receiver queries match independent filters and return BootDex results"
-note = "当前 APK 显式组件按 getReceiverInfo 投影。隐式支持非空 action、同一 filter category 子集、MATCH_DEFAULT_ONLY、GET_RESOLVED_FILTER、元数据与启用过滤，按 API19 去重排序。外部包、缺清单及待解析的 data 候选记账失败。广播投递由独立能力提供。"
+note = "显式组件按 getReceiverInfo 投影。Intent 或 selector 指向未安装包时先返回空列表。本包隐式查询支持非空 action、同一 filter category 子集、MATCH_DEFAULT_ONLY、GET_RESOLVED_FILTER、元数据与启用过滤，按 API19 去重排序。缺清单及待解析的 data 候选记账失败。广播投递独立。"
 
 [dexvm.activity_query]
 status = "partial"
 test = "tests/dexvm/android_component_services_tests.cpp#PackageManager resolves explicit components and matches local activity filters"
-note = "当前 APK 的显式组件与隐式过滤器查询，隐式使用 ROM IntentFilter 匹配 action/category、MIME、scheme、authority 和路径，按优先级、DEFAULT 与匹配分排序；resolveIntent 取首项。无其他包清单。"
+note = "显式组件缺失或包未安装时返回空列表，resolveIntent 返回 null。本包隐式查询使用 ROM IntentFilter 匹配 action/category、MIME、scheme、authority 和路径，按优先级、DEFAULT 与匹配分排序，resolveIntent 取首项。"
 
 [dexvm.receiver_info]
 status = "partial"
@@ -2152,7 +2152,7 @@ note = "ROM Application 保存生命周期监听器；ROM Activity 的 base 回�
 [dexvm.activity_result]
 status = "partial"
 test = "tests/dexvm/rom_activity_service_tests.cpp; tests/runtime/rom_window_integration_tests.cpp#ROM ActivityThread; tests/runtime/rom_window_integration_tests.cpp#P3 orientation; tests/runtime/rom_window_integration_tests.cpp#P3 handled orientation; tests/runtime/boundary/integration/android_frame_presentation_tests.cpp#composed frame recycling"
-note = "当前 APK Activity 经本地 AMS 启动，隐式解析遵守目标包；结果保留 Fragment/子 Activity 的 resultWho。ROM ActivityThread 派发结果与生命周期；透明/浮动主题按 fullscreen 保留下层可见及 stop 窗口。每个可见 Activity 按配置快照的 diff/configChanges 走保存状态的 relaunch 或 onConfigurationChanged，恢复前核对配置。帧回收允许横竖屏及在途旧帧。AMS 处理实例退出、四种 launchMode（singleTop 跳过结束中的 Activity）和任务查询。"
+note = "AMS 按目标包和 MATCH_DEFAULT_ONLY 匹配 data/MIME。缺包或无匹配抛 ActivityNotFoundException。忽略选择框或浏览器时取消结果。支持四种 launchMode、退出和任务查询。保留 resultWho。singleTask/singleInstance 目标、singleInstance 发起方或 NEW_TASK 立即取消，singleTop 带结果新建实例。ROM 派发生命周期与结果。透明/浮动主题保留下层可见及 stop 窗口。按 configChanges 重启或回调，恢复前核对配置。支持横竖屏及在途旧帧回收。"
 
 [dexvm.surface_buffer_geometry]
 status = "partial"

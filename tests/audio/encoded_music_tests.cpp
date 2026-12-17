@@ -87,6 +87,27 @@ TEST_CASE("encoded music players keep independent seek duration and mix") {
     mixer.Destroy(second);
 }
 
+TEST_CASE("encoded music rate advances and completes in source time") {
+    for (const double rate : {0.5, 2.0}) {
+        CAPTURE(rate);
+        ogplay::audio::EncodedMusicMixer mixer{ogplay::video::MakeFfmpegAudioDecoder()};
+        const auto player = mixer.Create();
+        REQUIRE(mixer.SetEncoded(player, ReadSound("short-cbr-mp3.mp3")));
+        mixer.SetPlaybackRate(player, rate);
+        REQUIRE(mixer.Prepare(player));
+        REQUIRE(mixer.DurationMs(player) == 300);
+        mixer.Start(player);
+        std::vector<std::int64_t> first(1600 * 2);
+        mixer.MixIntoAccumulator(first, 16000);
+        CHECK(mixer.PositionMs(player) == static_cast<int>(100 * rate));
+        CHECK_FALSE(mixer.Completed(player));
+        std::vector<std::int64_t> rest((static_cast<std::size_t>(4800 / rate) - 1600 + 1) * 2);
+        mixer.MixIntoAccumulator(rest, 16000);
+        CHECK(mixer.Completed(player));
+        CHECK(mixer.PositionMs(player) == 300);
+    }
+}
+
 TEST_CASE("encoded music restarts from zero after natural completion") {
     ogplay::audio::EncodedMusicMixer mixer;
     const auto player = mixer.Create();

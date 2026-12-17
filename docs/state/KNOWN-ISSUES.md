@@ -80,6 +80,8 @@
 
 <a id="title-validation"></a>
 
+- Activity 启动标志 CLEAR_TOP、SINGLE_TOP、CLEAR_TASK、REORDER_TO_FRONT、FORWARD_RESULT 被静默忽略，尚无已知受影响游戏。
+- `com.google.android.gsf` 未登记签名证书，GET_SIGNATURES 返回的 signatures 为 null。需用真实 APK 或真机核实后再登记。
 - **应用模拟核心差异**：My Boy! 自动 ARM test 225 和 SRAM test 004 与同 APK API25 真机一致；属于当前应用结果，不修改核心或伪造通过画面。
   复现：同一测试 ROM 和 APK；API19 真机、更广 ROM 与跨平台仍未验。
 - **文件 URL 与并发画面**：My Boy! 金手指配置重载仍有应用捕获的 IOException；并发压力下偶发局部/黑色半帧，根因未定位。

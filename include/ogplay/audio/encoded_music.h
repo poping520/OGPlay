@@ -44,6 +44,8 @@ public:
     void Stop(std::uint32_t player);
     void SeekMs(std::uint32_t player, std::int32_t milliseconds);
     void SetLooping(std::uint32_t player, bool looping);
+    void SetPlaybackRate(std::uint32_t player, double rate);
+    [[nodiscard]] std::uint8_t Channels(std::uint32_t player) const;
     void SetVolume(std::uint32_t player, float left, float right);
     void SetAudioStream(std::uint32_t player, std::int32_t stream);
     void SetStreamGain(std::int32_t stream, float gain);
@@ -83,6 +85,7 @@ private:
         std::uint8_t channels{1};
         std::size_t total_frames{};
         double position{};
+        double playback_rate{1.0};
         float left{1.0F};
         float right{1.0F};
         bool looping{};

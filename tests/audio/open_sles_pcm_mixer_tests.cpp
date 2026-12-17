@@ -363,6 +363,61 @@ TEST_CASE("AudioTrack stop interrupts a blocked enqueue") {
     CHECK(result.load() == ogplay::audio::OpenSlesEnqueueResult::interrupted);
 }
 
+TEST_CASE("OpenSL double speed refills across buffers within one mix") {
+    using namespace ogplay::audio;
+    OpenSlesPcmMixer mixer;
+    const auto player = mixer.CreatePlayer({48000U, 1U, 16U}, 3U);
+    mixer.SetPrefetchFrames(player, 4);
+    mixer.SetPlaybackRate(player, 2.0F);
+    for (int i = 0; i < 3; ++i)
+        REQUIRE(mixer.Enqueue(player, Pcm16({100, 200, 300, 400})));
+    mixer.SetPlayState(player, OpenSlesPlayState::playing);
+    std::array<std::int16_t, 12> output{};
+    CHECK(mixer.MixAdditiveStereoPcm16(output, 48000).size() == 3);
+    CHECK(output == std::array<std::int16_t, 12>{100, 100, 300, 300, 100, 100, 300, 300, 100, 100, 300, 300});
+    CHECK(mixer.PositionFrames(player) == 12);
+    CHECK(mixer.Snapshot(player).underrun_count == 0);
+}
+
+TEST_CASE("OpenSL channel controls and mono pan change gain without stopping playback") {
+    using namespace ogplay::audio;
+    OpenSlesPcmMixer mixer;
+    const auto sample = [&]() {
+        std::array<std::int16_t, 2> output{};
+        static_cast<void>(mixer.MixAdditiveStereoPcm16(output, 48000));
+        return output;
+    };
+    SUBCASE("mute takes precedence over solo and direct level scales both channels") {
+        const auto player = mixer.CreatePlayer({48000U, 2U, 16U}, 1U);
+        mixer.SetPrefetchFrames(player, 4);
+        REQUIRE(mixer.Enqueue(player, Pcm16({1000, 2000, 1000, 2000, 1000, 2000, 1000, 2000})));
+        mixer.SetPlayState(player, OpenSlesPlayState::playing);
+        mixer.SetOpenSlesVolume(player, {.solo_mask = 1});
+        CHECK(sample() == std::array<std::int16_t, 2>{1000, 0});
+        mixer.SetOpenSlesVolume(player, {.mute_mask = 1, .solo_mask = 1});
+        CHECK(sample() == std::array<std::int16_t, 2>{0, 0});
+        mixer.SetOpenSlesVolume(player, {.mute_mask = 1});
+        CHECK(sample() == std::array<std::int16_t, 2>{0, 2000});
+        mixer.SetOpenSlesVolume(player, {.direct_level = -2000});
+        CHECK(sample() == std::array<std::int16_t, 2>{100, 200});
+        CHECK(mixer.PositionFrames(player) == 4);
+    }
+    SUBCASE("disabled pan preserves position and enabled mono uses equal power") {
+        const auto player = mixer.CreatePlayer({48000U, 1U, 16U}, 1U);
+        mixer.SetPrefetchFrames(player, 4);
+        REQUIRE(mixer.Enqueue(player, Pcm16({1000, 1000, 1000, 1000})));
+        mixer.SetPlayState(player, OpenSlesPlayState::playing);
+        mixer.SetStereoPosition(player, 500);
+        CHECK(sample() == std::array<std::int16_t, 2>{1000, 1000});
+        mixer.EnableStereoPosition(player, true);
+        CHECK(sample() == std::array<std::int16_t, 2>{382, 923});
+        mixer.EnableStereoPosition(player, false);
+        CHECK(sample() == std::array<std::int16_t, 2>{1000, 1000});
+        mixer.EnableStereoPosition(player, true);
+        CHECK(sample() == std::array<std::int16_t, 2>{382, 923});
+    }
+}
+
 TEST_CASE("OpenSL mixer decodes PCM8 resamples and applies volume mute pan") {
     ogplay::audio::OpenSlesPcmMixer mixer;
     const auto player = mixer.CreatePlayer({24000U, 1U, 8U}, 2U);
@@ -371,6 +426,7 @@ TEST_CASE("OpenSL mixer decodes PCM8 resamples and applies volume mute pan") {
     REQUIRE(mixer.Enqueue(player, pcm));
     mixer.SetVolume(player, -602);
     mixer.SetStereoPosition(player, 1000);
+    mixer.EnableStereoPosition(player, true);
     mixer.SetPlayState(player, ogplay::audio::OpenSlesPlayState::playing);
     std::array<std::int16_t, 8> output{};
     const auto early_consumed = mixer.MixAdditiveStereoPcm16(output, 48000U);

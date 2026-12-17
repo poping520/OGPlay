@@ -73,16 +73,25 @@ API 19 有意偏离，全局开启且无游戏分支或开关。次级条目从 
 独立 run-dex 的单 DEX 边界保持不变。
 Activity、PhoneWindow、WindowManagerGlobal 和 ViewRootImpl 执行 ROM。AMS 通过 IApplicationThread
 调度启动、暂停、停止、结果、恢复及销毁。当前 APK 的封存 Manifest 提供组件身份、主题和 alias。
-同包 Activity 由封存清单解析，隐式解析遵守 Intent 的目标包；task 与实例复用遵循四种 launchMode，
+同包 Activity 由封存清单解析。隐式启动遵守目标包，与 PMS 共用 MATCH_DEFAULT_ONLY 匹配，含 data 和 resolvedType。
+唯一匹配且 alias 目标启用时启动，多匹配记账拒绝。task 与实例复用遵循四种 launchMode，
 支持本地 for-result，包含 Fragment/子 Activity 的 resultWho 路由。resultWho 以宿主字符串保存，
 交付结果时重建 guest String，由 ROM dispatchActivityResult 分发；finishSubActivity 同时匹配 caller、requestCode
 和 resultWho（双方均为 null 或值相等）。ActivityOptions 的转场动画忽略并记录 UI 降级。
 可见性按 API19 fullscreen 规则（透明/浮动主题）计算；被透明 Activity 覆盖的下层保持可见，停止时保留窗口。
 动态透明转换遵循原主题的可转换条件；TranslucentConversionListener 完成回调尚未派发。
-singleTop 按 API 19 topRunningActivity 判断栈顶，跳过正在结束的 Activity。
+发起方不在栈中或正在结束时，不登记也不回送结果。有效结果请求遇到 singleTask 或 singleInstance 目标、
+singleInstance 发起方或 FLAG_ACTIVITY_NEW_TASK 时，在调度暂停前立即回送 RESULT_CANCELED（保留 requestCode
+和 resultWho，data 为 null），再按无结果启动。发起方已暂停时也立即投递，不等待恢复。
+singleTop 按 API 19 topRunningActivity 跳过正在结束的 Activity，仅无结果请求时复用栈顶，否则新建实例并保留结果。
+singleTask 目标或 singleInstance 发起方启动非 singleInstance 目标时，拒绝目标的自定义 taskAffinity。
+NEW_TASK 只影响结果取消，不改变任务选择。忽略 CLEAR_TOP、SINGLE_TOP、CLEAR_TASK、REORDER_TO_FRONT 和 FORWARD_RESULT。
 token、Intent 与结果由 AMS 持有至对应确认。宿主关闭复用 suspend，等整栈 stop 确认与主队列空闲后结束进程；
 guest finish 保留实例销毁与最后一个实例销毁后的退出信号。关闭截止时间按宿主稳定 Clock 计。
-跨包解析、跨进程 Binder 及系统任务管理超出支持范围。
+启动未安装包的组件或隐式启动无匹配时抛 ActivityNotFoundException。已安装的 Google Play 系统包未建模的启动仍记账拒绝。
+未指定包的 ACTION_CHOOSER 优先匹配本包，否则记录日志和 UI 降级，不显示系统选择框。
+忽略选择框或显式、隐式 HTTP(S) 浏览器时，有结果请求即回送 RESULT_CANCELED；严格 WebView 模式仍拒绝浏览器。
+不启动其他应用进程，不提供跨进程 Binder 及系统任务管理。
 AMS handleApplicationCrash 记录异常类、消息与抛出位置，并经 ledger warning 记账后返回；
 不在服务内杀进程，后续退出由 ROM RuntimeInit 负责。
 
@@ -129,12 +138,12 @@ key 仍必须存在，NUL/孤立 surrogate 保留 Java code units；resource 保
 
 | 查询 | 支持与失败边界 |
 | --- | --- |
-| getInstalledPackages/getInstalledApplications | 封存当前 APK 加上当前存在的 Google Play 系统包（含停用包），通过 ROM ParceledListSlice 返回独立列表，分别复用包/应用投影；系统包不支持的有效 flags 仍记账失败。缺安装清单的应用列表查询记账失败 |
+| getInstalledPackages/getInstalledApplications | 封存当前 APK 加上当前存在的 Google Play 系统包（含停用包），通过 ROM ParceledListSlice 返回独立列表，分别复用包/应用投影；系统包按单包查询规则投影，未建模字段为 null，不中断列表。缺安装清单的应用列表查询记账失败 |
 | getInstallerPackageName/setInstallerPackageName | 当前 APK 与表内系统包的安装来源按目标包会话内保存，未设置为 null；未知 target/非空未知 installer 抛 IAE。新旧 installer 与调用 APK 证书不同时抛 SecurityException；只允许本 APK 证书来源或清除，不推测商店 |
 | getResourcesForApplication(String) | 当前包共用应用 Resources/AssetManager；未知包（含空串/system）NameNotFoundException，null NPE；无跨包/其他重载 |
 | getPackageArchiveInfo | ROM PackageManager/PackageParser 从 guest VFS 中的 APK 解析 Manifest。缺路径或损坏归档沿 ROM 返回 null |
 | getApplicationInfo | 当前包的独立 ApplicationInfo，含按请求返回的元数据及当前应用启用设置；表内系统包返回最小 ApplicationInfo |
-| getPackageInfo/getPackagesHoldingPermissions | 当前包按请求投影 activities、receivers、services、providers、instrumentation、权限、配置及签名。组件数组保留声明顺序和 alias；仅按组件声明过滤禁用项。没有声明时数组为 null；已有声明但全部被过滤时为零长度。Instrumentation 仅发布元数据。getPackageInfo 对表内系统包返回最小 PackageInfo |
+| getPackageInfo/getPackagesHoldingPermissions | 当前包按请求投影 activities、receivers、services、providers、instrumentation、权限、配置及签名。组件数组保留声明顺序和 alias；仅按组件声明过滤禁用项。没有声明时数组为 null；已有声明但全部被过滤时为零长度。Instrumentation 仅发布元数据。getPackageInfo 对表内系统包按请求返回已声明的活动、服务和已登记的证书 |
 | getActivityInfo/getReceiverInfo/getServiceInfo/getProviderInfo/resolveContentProvider/queryContentProviders | 当前包组件或 authority。组件查询与 AMS 共用应用及组件的有效启用状态；同名 Activity/receiver/service 取最后声明。Provider 可按请求发布 URI 授权模式。前三个 getter 查不到组件时，本地 PMS 返回 null，由 ROM ApplicationPackageManager 抛 NameNotFoundException |
 | getPermissionInfo/queryPermissionsByGroup | 当前 Manifest 注册的权限定义，GET_META_DATA 发布定义元数据。仅请求或授予的权限仍无定义。getPermissionInfo 查不到定义时，本地 PMS 返回 null，由 ROM ApplicationPackageManager 抛 NameNotFoundException |
 | queryIntentActivities/resolveIntent/queryIntentActivityOptions/queryIntentContentProviders | 当前 APK 显式组件及隐式过滤器。ROM IntentFilter 匹配 action/category、MIME、scheme、authority 与路径模式，按优先级、DEFAULT 与匹配分排序；resolveIntent 取首项。queryIntentActivityOptions 按 API19 将 specifics 前置，去除组件/action 重复和 caller，按 flags 保留 filter；非 user 0 返回空列表 |
@@ -161,20 +170,22 @@ GET_SIGNATURES 从 package_resource_path 对应的封存 APK 字节惰性提取�
 成功的 DER 或解析错误。每次请求创建新的 ROM Signature(byte[]) 和数组，解析失败逐次记账并抛出 UOE。
 证书提取边界见 [loader 契约](../../../loader/MODULE.md#公共-api)。
 
-Google Play 系统包的元数据查询接受空有效位和 GET_DISABLED_COMPONENTS、GET_UNINSTALLED_PACKAGES、
-GET_DISABLED_UNTIL_USED_COMPONENTS、GET_INTENT_FILTERS、GET_META_DATA 范围内的有效位；启用状态取系统包表。
-表中登记了公开签名证书的包另接受 GET_SIGNATURES。
-系统包表未声明应用级 meta-data，ApplicationInfo.metaData 为 null。
-其他有效位按 `dexvm.disabled_system_packages` 记账并抛出 UnsupportedOperationException。
+Google Play 系统包的元数据查询忽略 API19 掩码外的位，启用状态取系统包表。GET_ACTIVITIES 返回 vending 的
+商店入口，GET_SERVICES 按包筛选服务声明，与组件查询共用声明和投影。无声明的数组及应用级 meta-data 为 null。
+请求未建模的 receivers、providers、instrumentation、permissions、requestedPermissions、configPreferences、
+reqFeatures 或 gids 时，相应字段为 null，按 `dexvm.disabled_system_packages` 记账，不抛异常。
 getApplicationEnabledSetting 对 vending 返回 DEFAULT、对 gsf 返回 DISABLED_USER；getPackageUid 返回预留的应用 UID，isPackageAvailable 返回 true。
 这些系统包查询限 user 0，跨用户查询抛出 SecurityException；启用设置写入边界见上表。
 getPackagesForUid、getNameForUid 和 checkSignatures 的事实范围仍为当前 APK。
-系统包的 APK 与数据路径仅作元数据发布。vending 的 GET_SIGNATURES 返回 Google 商店的真实公开证书，
-Play 服务客户端据此继续查询缺席的 GMS；gsf 未登记证书，GET_SIGNATURES 明确失败。不伪造证书。
+系统包的 APK 与数据路径仅作元数据发布。GET_SIGNATURES 对 vending 和 GMS 返回表内登记的公开证书。
+gsf 未登记证书，GET_SIGNATURES 返回的 signatures 为 null，并按 `dexvm.disabled_system_packages` 记账。不伪造证书。
 
 显式查询优先使用 Intent 的 component，其次取 selector 的 component；按对应组件 getter 投影，
 MATCH_DEFAULT_ONLY 和 GET_RESOLVED_FILTER 在显式路径无效果。命中时 ResolveInfo 仅填对应组件；
-缺失时返回空列表（resolveService 返回 null）。隐式匹配时 GET_RESOLVED_FILTER 发布匹配过滤器。
+组件缺失或包未安装时返回空列表，resolveIntent 和 resolveService 返回 null，不记账。本包清单不可用仍记账失败。
+隐式匹配时 GET_RESOLVED_FILTER 发布匹配过滤器。
+广播查询先检查显式组件或 Intent/selector 的目标包，再检查 resolvedType 和过滤条件。setPackage 指向未安装的包时，
+API 19 返回 null；这里与 queryIntentServices 一致返回空列表，兼容直接遍历结果的应用。
 广播同名声明各自保留过滤器与配置，跨声明按组件去重，首个匹配提供结果。
 permission/exported 不限制声明查询；服务启动与绑定按各自的进程边界处理。
 独立进程/isolated 服务 start 返回 null、bind 返回 false，每次记账并限流 warn，

@@ -240,22 +240,18 @@ void Launch(dx::Interpreter& vm, const Context& context, const DexVmAndroidConte
         throw dx::VmJavaThrow{"Ljava/lang/IllegalStateException;", "Activity stack budget exhausted"};
     int task = s.stack.empty() ? 1 : s.stack.back().task;
     auto reuse = s.stack.end();
-    const bool isolated_source = !s.stack.empty() && s.stack.back().mode == 3;
-    if ((!cmd.package_affinity && (cmd.launch_mode == 2 || (isolated_source && cmd.launch_mode != 3))) ||
-        (cmd.request_code >= 0 && (cmd.launch_mode > 1 || isolated_source)))
-        throw dx::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;", "custom affinity or cross-task results"};
     if (cmd.launch_mode == 3) {
         reuse = std::ranges::find_if(s.stack,
                                      [&](const auto& r) { return !r.finishing && r.descriptor == cmd.descriptor; });
         task = reuse == s.stack.end() ? s.next_task++ : reuse->task;
-    } else if (cmd.launch_mode == 2 || (isolated_source && cmd.launch_mode != 3)) {
+    } else if (cmd.launch_mode == 2 || (cmd.isolated_source && cmd.launch_mode != 3)) {
         const auto normal = std::find_if(s.stack.rbegin(), s.stack.rend(), [](const auto& r) { return r.mode != 3; });
         task = normal == s.stack.rend() ? s.next_task++ : normal->task;
         if (cmd.launch_mode == 2)
             reuse = std::ranges::find_if(s.stack, [&](const auto& r) {
                 return !r.finishing && r.task == task && r.descriptor == cmd.descriptor;
             });
-    } else if (cmd.launch_mode == 1) {
+    } else if (cmd.launch_mode == 1 && cmd.request_code < 0) {
         if (const auto* top = TopRunning(s); top && top->descriptor == cmd.descriptor) {
             reuse = std::ranges::find_if(s.stack, [&](const auto& r) { return r.token == top->token; });
             task = reuse->task;
@@ -263,8 +259,6 @@ void Launch(dx::Interpreter& vm, const Context& context, const DexVmAndroidConte
     }
     if (reuse != s.stack.end()) {
         s.background_tasks.erase(task);
-        if (cmd.request_code >= 0)
-            throw dx::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;", "results to a reused Activity"};
         const auto token = reuse->token;
         if (cmd.launch_mode == 2) {
             for (auto i = std::next(reuse); i != s.stack.end(); ++i) {
@@ -487,8 +481,7 @@ void AddRomActivityMethods(dx::IntrinsicClassBuilder& b, const Context& context)
             if (s.host_closing || context->process_stopping)
                 throw dx::VmJavaThrow{"Ljava/lang/IllegalStateException;", "process is stopping"};
             for (const auto& [unsupported, message] :
-                 std::array{std::pair{c.arguments[3].ref.IsValid(), "Activity resolvedType is not supported"},
-                            std::pair{c.arguments[7].AsInt() != 0, "Activity startFlags are not supported"},
+                 std::array{std::pair{c.arguments[7].AsInt() != 0, "Activity startFlags are not supported"},
                             std::pair{c.arguments[8].ref.IsValid(), "Activity profileFile is not supported"},
                             std::pair{c.arguments[9].ref.IsValid(), "Activity profileFd is not supported"}}) {
                 if (!unsupported) continue;
@@ -500,25 +493,44 @@ void AddRomActivityMethods(dx::IntrinsicClassBuilder& b, const Context& context)
                 c.arguments[5].ref.IsValid() ? std::optional{c.vm.StringUtf8(c.arguments[5].ref)} : std::nullopt;
             const std::array args{c.arguments[2]};
             dx::IntrinsicContext resolve{c.vm, c.arguments[4].ref, args};
-            auto cmd = ResolveAndroidActivity(resolve, context, c.arguments[6].AsInt());
+            auto cmd = ResolveAndroidActivity(resolve, context, c.arguments[6].AsInt(), c.arguments[3].ref);
             if (cmd) {
-                cmd->owner = c.arguments[4].ref;
+                const auto intent_root = c.vm.ProtectReferences(std::array{cmd->intent});
                 cmd->result_who = result_who;
-                const bool isolated = !s.stack.empty() && s.stack.back().mode == 3;
-                const auto* top = TopRunning(s);
-                const bool top_reuse = top && top->descriptor == cmd->descriptor && cmd->launch_mode == 1;
-                if ((cmd->request_code >= 0 && (cmd->launch_mode > 1 || isolated || top_reuse)) ||
-                    (!cmd->package_affinity && (cmd->launch_mode == 2 || (isolated && cmd->launch_mode != 3)))) {
+                const auto* source = Find(s, cmd->owner);
+                cmd->isolated_source = source ? source->mode == 3 : !s.stack.empty() && s.stack.back().mode == 3;
+                if (!cmd->package_affinity &&
+                    (cmd->launch_mode == 2 || (cmd->isolated_source && cmd->launch_mode != 3))) {
                     if (auto* ledger = c.vm.Ledger()) ledger->RecordUnimplemented("dexvm.activity_result", 0);
-                    throw dx::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;",
-                                          "Activity custom affinity or reused/cross-task results"};
+                    throw dx::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;", "Activity custom affinity"};
                 }
                 if (s.pending.size() >= 32)
                     throw dx::VmJavaThrow{"Ljava/lang/IllegalStateException;", "Activity command budget exhausted"};
+                if (cmd->request_code >= 0) {
+                    constexpr int kNewTask = 0x10000000;
+                    const bool receiver = source && !source->finishing;
+                    if (!receiver || cmd->launch_mode > 1 || cmd->isolated_source ||
+                        (CallAndroidMethod(c.vm, cmd->intent, "getFlags", "()I").AsInt() & kNewTask)) {
+                        if (receiver) {
+                            Record cancel;
+                            cancel.caller = cmd->owner;
+                            cancel.request = cmd->request_code;
+                            cancel.result_who = cmd->result_who;
+                            Result(c.vm, s, cancel);
+                            if (auto* logger = c.vm.Log())
+                                logger->Write(base::LogLevel::warn, "runtime.android.activity_result",
+                                              "New task launch cancels Activity result", {},
+                                              {{"component", cmd->component},
+                                               {"requestCode", std::to_string(cmd->request_code)}});
+                        }
+                        cmd->request_code = -1;
+                        cmd->result_who.reset();
+                    }
+                }
                 s.pending.push_back(*cmd);
                 Drain(c.vm, context);
             } else if (c.arguments[6].AsInt() >= 0) {
-                // The user leaves the Play Store or Play services screen at once.
+                // No Activity was launched to deliver a later result.
                 Record store;
                 store.caller = c.arguments[4].ref;
                 store.request = c.arguments[6].AsInt();
@@ -1171,8 +1183,10 @@ void RecordSecondaryProcessService(dx::Interpreter& vm, const std::string_view a
 
 }  // namespace
 
-std::optional<DexVmAndroidContext::ActivityCommand>
-ResolveAndroidActivity(dx::IntrinsicContext& call, const Context& context, const std::int32_t request_code) {
+std::optional<DexVmAndroidContext::ActivityCommand> ResolveAndroidActivity(dx::IntrinsicContext& call,
+                                                                           const Context& context,
+                                                                           const std::int32_t request_code,
+                                                                           dx::VmObjectRef resolved_type) {
     if (context->process_stopping) throw dx::VmJavaThrow{"Ljava/lang/IllegalStateException;", "process is stopping"};
     const auto intent = call.arguments[0].ref;
     if (!intent.IsValid()) throw dx::VmJavaThrow{"Ljava/lang/NullPointerException;", "intent is null"};
@@ -1190,6 +1204,10 @@ ResolveAndroidActivity(dx::IntrinsicContext& call, const Context& context, const
                           {.mode = base::RateLimitMode::first_and_count});
         return std::nullopt;
     }
+    const auto unsupported = [&](const std::string& reason) -> void {
+        if (auto* ledger = call.vm.Ledger()) ledger->RecordUnimplemented("dexvm.activity_resolution", 0);
+        throw dx::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;", reason};
+    };
     const auto component = CallAndroidMethod(call.vm, intent, "getComponent", "()Landroid/content/ComponentName;").ref;
     const auto roots = call.vm.ProtectReferences(std::array{component});
     std::string component_name;
@@ -1204,18 +1222,18 @@ ResolveAndroidActivity(dx::IntrinsicContext& call, const Context& context, const
                 const auto uri_text =
                     call.vm.StringUtf8(CallAndroidMethod(call.vm, data, "toString", "()Ljava/lang/String;").ref);
                 const auto target = ParseDisabledWebTarget(uri_text);
-                if (target.http_or_https && !context->strict_webview_errors) {
-                    if (request_code >= 0) {
-                        if (auto* ledger = call.vm.Ledger()) ledger->RecordUnimplemented("dexvm.activity_result", 0);
+                if (target.http_or_https) {
+                    if (context->strict_webview_errors)
                         throw dx::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;",
-                                              "external Activity results are unavailable"};
-                    }
+                                              "startActivity outside this package is not supported"};
                     LogDisabledWeb(call.vm, "external_browser", target);
                     return std::nullopt;
                 }
             }
-            throw dx::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;",
-                                  "startActivity outside this package is not supported"};
+            if (!FindGooglePlaySystemPackage(context, call.vm.StringUtf8(package)))
+                throw dx::VmJavaThrow{"Landroid/content/ActivityNotFoundException;",
+                                      "No Activity found in package " + call.vm.StringUtf8(package)};
+            unsupported("unsupported Play Activity component");
         }
         component_name =
             call.vm.StringUtf8(CallAndroidMethod(call.vm, component, "getClassName", "()Ljava/lang/String;").ref);
@@ -1237,10 +1255,6 @@ ResolveAndroidActivity(dx::IntrinsicContext& call, const Context& context, const
             activity_class = declared->target_activity.value_or(declared->name);
         }
     } else {
-        const auto unsupported = [&](const std::string& reason) -> void {
-            if (auto* ledger = call.vm.Ledger()) ledger->RecordUnimplemented("dexvm.activity_resolution", 0);
-            throw dx::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;", reason};
-        };
         const auto data = CallAndroidMethod(call.vm, intent, "getData", "()Landroid/net/Uri;").ref;
         const auto type = CallAndroidMethod(call.vm, intent, "getType", "()Ljava/lang/String;").ref;
         const auto action = CallAndroidMethod(call.vm, intent, "getAction", "()Ljava/lang/String;").ref;
@@ -1260,7 +1274,7 @@ ResolveAndroidActivity(dx::IntrinsicContext& call, const Context& context, const
                                   {.mode = base::RateLimitMode::first_and_count});
                 return std::nullopt;
             }
-            if (IsGooglePlayPackage(target_package)) unsupported("unsupported Play Activity action");
+            if (FindGooglePlaySystemPackage(context, target_package)) unsupported("unsupported Play Activity action");
             throw dx::VmJavaThrow{"Landroid/content/ActivityNotFoundException;",
                                   "No Activity found in package " + target_package};
         }
@@ -1270,69 +1284,41 @@ ResolveAndroidActivity(dx::IntrinsicContext& call, const Context& context, const
             const auto target = ParseDisabledWebTarget(uri_text);
             if (target.http_or_https) {
                 if (context->strict_webview_errors) unsupported("external browser launch is disabled");
-                if (request_code >= 0) {
-                    if (auto* ledger = call.vm.Ledger()) ledger->RecordUnimplemented("dexvm.activity_result", 0);
-                    throw dx::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;",
-                                          "external Activity results are unavailable"};
-                }
                 LogDisabledWeb(call.vm, "external_browser", target);
                 return std::nullopt;
             }
         }
         if (!context->activity_inventory_known) unsupported("activity inventory is unavailable");
-        if (data.IsValid() || type.IsValid()) unsupported("data and MIME activity resolution is not supported");
-        if (!action.IsValid())
-            throw dx::VmJavaThrow{"Landroid/content/ActivityNotFoundException;",
-                                  "No Activity found for an Intent without an action"};
-        const auto action_name = call.vm.StringUtf8(action);
-        std::vector<std::string> categories;
-        const auto category_set = CallAndroidMethod(call.vm, intent, "getCategories", "()Ljava/util/Set;").ref;
-        if (category_set.IsValid()) {
-            const auto iterator = CallAndroidMethod(call.vm, category_set, "iterator", "()Ljava/util/Iterator;").ref;
-            const auto category_roots = call.vm.ProtectReferences(std::array{category_set, iterator});
-            while (CallAndroidMethod(call.vm, iterator, "hasNext", "()Z").AsInt()) {
-                const auto category = CallAndroidMethod(call.vm, iterator, "next", "()Ljava/lang/Object;").ref;
-                categories.push_back(call.vm.StringUtf8(category));
+        const auto matches =
+            MatchInstalledActivities(call.vm, context, intent, resolved_type.IsValid() ? resolved_type : type);
+        const loader::AndroidManifestActivityComponent* selected = nullptr;
+        for (const auto& match : matches) {
+            const auto& candidate = context->activity_components[match.component_index];
+            const auto* registered =
+                loader::FindAndroidManifestActivityComponent(context->activity_components, candidate.name);
+            if (!IsPackageComponentEnabled(context, registered->name, registered->enabled)) continue;
+            if (registered->target_activity) {
+                const auto* target = loader::FindAndroidManifestActivityComponent(context->activity_components,
+                                                                                  *registered->target_activity);
+                if (!target || !IsPackageComponentEnabled(context, target->name, target->enabled)) continue;
             }
+            if (selected) unsupported("multiple matching activities require chooser resolution");
+            selected = registered;
         }
-        std::vector<const loader::AndroidManifestActivityComponent*> matches;
-        if (IsPackageApplicationEnabled(context)) {
-            for (const auto& candidate : context->activity_components) {
-                const auto* registered =
-                    loader::FindAndroidManifestActivityComponent(context->activity_components, candidate.name);
-                if (!IsPackageComponentEnabled(context, candidate.name, candidate.enabled) ||
-                    !IsPackageComponentEnabled(context, registered->name, registered->enabled))
-                    continue;
-                if (registered->target_activity) {
-                    const auto* target = loader::FindAndroidManifestActivityComponent(context->activity_components,
-                                                                                      *registered->target_activity);
-                    if (target == nullptr || !IsPackageComponentEnabled(context, target->name, target->enabled))
-                        continue;
-                }
-                for (const auto& filter : candidate.intent_filters) {
-                    if (filter.has_data) continue;
-                    if (std::find(filter.actions.begin(), filter.actions.end(), action_name) == filter.actions.end())
-                        continue;
-                    if (std::find(filter.categories.begin(), filter.categories.end(),
-                                  "android.intent.category.DEFAULT") == filter.categories.end())
-                        continue;
-                    const auto categories_match = std::ranges::all_of(categories, [&](const std::string& category) {
-                        return std::find(filter.categories.begin(), filter.categories.end(), category) !=
-                               filter.categories.end();
-                    });
-                    if (!categories_match) continue;
-                    if (std::ranges::none_of(matches,
-                                             [&](const auto* match) { return match->name == registered->name; }))
-                        matches.push_back(registered);
-                    break;
-                }
+        if (!selected) {
+            const auto action_name = action.IsValid() ? call.vm.StringUtf8(action) : "";
+            if (target_package.empty() && action_name == "android.intent.action.CHOOSER") {
+                RecordUiDegraded(call.vm, "Activity chooser");
+                if (auto* logger = call.vm.Log())
+                    logger->Write(base::LogLevel::info, "runtime.android.activity", "ignored system chooser", {},
+                                  {{"action", action_name}, {"request_code", std::to_string(request_code)}},
+                                  {.mode = base::RateLimitMode::first_and_count});
+                return std::nullopt;
             }
-        }
-        if (matches.empty())
             throw dx::VmJavaThrow{"Landroid/content/ActivityNotFoundException;",
                                   "No Activity found for action " + action_name};
-        if (matches.size() != 1U) unsupported("multiple matching activities require chooser resolution");
-        const auto& resolved = *matches.front();
+        }
+        const auto& resolved = *selected;
         component_name = resolved.name;
         activity_class = resolved.target_activity.value_or(resolved.name);
         const auto package = call.vm.NewStringUtf8(context->package_name);

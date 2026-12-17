@@ -1183,13 +1183,25 @@ TEST_CASE("PackageManager exposes user-disabled system package metadata through 
             CHECK_FALSE(PackageRef(f, direct_app_info, "metaData", "Landroid/os/Bundle;").IsValid());
 
             const auto with_signatures =
-                f.OnOutcome(manager, "getPackageInfo", package_info, {VmValue::Ref(name), VmValue::Int(0xC0)});
-            if (name != package)
-                CHECK_FALSE(with_signatures.exception.IsValid());
-            else
-                CHECK(with_signatures.exception_class ==
-                      f.linker.ResolveDescriptor("Ljava/lang/UnsupportedOperationException;"));
+                f.On(manager, "getPackageInfo", package_info, {VmValue::Ref(name), VmValue::Int(0xC0)}).ref;
+            REQUIRE(with_signatures.IsValid());
+            CHECK(PackageRef(f, with_signatures, "signatures", "[Landroid/content/pm/Signature;").IsValid() ==
+                  (name != package));
         }
+        const auto with_services =
+            f.On(manager, "getPackageInfo", package_info, {VmValue::Ref(vending), VmValue::Int(0x04)}).ref;
+        const auto service_root = f.vm.ProtectReferences(std::array{with_services});
+        const auto services = PackageRef(f, with_services, "services", "[Landroid/content/pm/ServiceInfo;");
+        REQUIRE(services.IsValid());
+        int index = 0;
+        for (const auto& service : ogplay::runtime::android_intrinsics::GooglePlayServices()) {
+            if (service.package != "com.android.vending") continue;
+            REQUIRE(index < f.model.ArrayLength(services));
+            const auto item = f.model.GetObjectElement(services, index++);
+            CHECK(f.vm.StringUtf8(PackageRef(f, item, "name", "Ljava/lang/String;")) == service.name);
+            CHECK(f.vm.StringUtf8(PackageRef(f, item, "packageName", "Ljava/lang/String;")) == service.package);
+        }
+        CHECK(f.model.ArrayLength(services) == index);
         f.context->package_inventory_known = true;
         f.context->package_resource_path = "/data/app/org.example.game-1.apk";
         f.context->application_meta_data.emplace("fixture.setting", std::string("sealed"));
@@ -1222,6 +1234,14 @@ TEST_CASE("PackageManager exposes user-disabled system package metadata through 
                 }
             }
         }
+        const auto packages = f.On(manager, "getInstalledPackages", "(I)Ljava/util/List;", {VmValue::Int(0x02)}).ref;
+        const auto packages_root = f.vm.ProtectReferences(std::array{packages});
+        REQUIRE(f.On(packages, "size", "()I").AsInt() == 4);
+        for (std::size_t i = 0; i < package_names.size(); ++i) {
+            const auto item = f.On(packages, "get", "(I)Ljava/lang/Object;", {VmValue::Int(static_cast<int>(i))}).ref;
+            CHECK(f.vm.StringUtf8(PackageRef(f, item, "packageName", "Ljava/lang/String;")) == package_names[i]);
+            if (i != 0) CHECK_FALSE(PackageRef(f, item, "receivers", "[Landroid/content/pm/ActivityInfo;").IsValid());
+        }
         f.context->google_play = false;
         for (const auto name : {package, vending, gms}) {
             for (const auto* method : {"getPackageInfo", "getApplicationInfo"}) {
@@ -1241,9 +1261,10 @@ TEST_CASE("PackageManager exposes user-disabled system package metadata through 
         f.context->google_play = true;
 
         constexpr auto get_signatures = 0x40;
-        const auto signatures =
-            f.OnOutcome(manager, "getPackageInfo", package_info, {VmValue::Ref(package), VmValue::Int(get_signatures)});
-        CHECK(signatures.exception_class == f.linker.ResolveDescriptor("Ljava/lang/UnsupportedOperationException;"));
+        const auto gsf_info =
+            f.On(manager, "getPackageInfo", package_info, {VmValue::Ref(package), VmValue::Int(get_signatures)}).ref;
+        REQUIRE(gsf_info.IsValid());
+        CHECK_FALSE(PackageRef(f, gsf_info, "signatures", "[Landroid/content/pm/Signature;").IsValid());
         const auto unknown = f.OnOutcome(manager, "getPackageInfo", package_info,
                                          {VmValue::Ref(f.vm.NewStringUtf8("other.package")), VmValue::Int(0)});
         CHECK(unknown.exception_class ==

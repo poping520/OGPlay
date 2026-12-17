@@ -319,7 +319,7 @@ ogplay_add_module(ogplay_loader Loader
     src/loader/symbol_version.cpp
     src/loader/tls.cpp
 )
-target_link_libraries(ogplay_loader PUBLIC OGPlay::Memory PRIVATE OGPlay::Base)
+target_link_libraries(ogplay_loader PUBLIC OGPlay::Memory PRIVATE OGPlay::Base OpenSSL::Host)
 
 add_library(ogplay_pvrtc_vendor OBJECT
     third_party/powervr/PVRTDecompress.cpp

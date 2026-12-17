@@ -20,6 +20,8 @@
 - `EncodedMusicMixer` / `EncodedAudioStream`：音乐按 OGG/MP3/WAV/MP4（M4A）bitstream 分块读取，
   不缓存整首 PCM；SoundPool 仍用短音效全量缓存。创建音乐实例不占声部，首次 start
   申请声部，MediaPlayer 与 OpenSL FD 播放器共用 32 声部上限。pause、stop 和自然结束保留声部，reset、release、finalize 或成功重设源时释放。
+  EncodedMusicMixer 默认 1 倍速，OpenSL FD 支持 0.5～2 倍速，不校正音调。速率只改变每个输出帧
+  消耗的源帧数，位置、时长、循环和结束均按源时间计算。
   声部耗尽时 runtime 记账并异步投递 MediaPlayer error（NO_INIT, 0）。
   所持编码窗口总量 128 MiB、单窗口 64 MiB；每 decoder PCM 块 16 KiB，Vorbis codec arena 上限 2 MiB。
   元数据准备在实例拥有的 jthread 中进行；每实例最多一个任务，不 detach，reset/release/
@@ -41,6 +43,7 @@
   只计尚未交还块。OpenSL 接口在入队、进入 PLAYING 及每轮混音前后都补满预取环，
   对应 API19 AudioTrack 的连续拉取循环：整块拷入 track 即交还、回调并推进 play_index，
   不等待下一轮混音；回调内再次入队沿同一路径继续预取，直到环满。
+  加速播放在单轮混音中预取不足且仍有未拉取块时续拉，1 倍速的回调时机和预取深度不变。
   实际 position 仍按播出推进，保留跨块插值与分数相位。播放推进不得越过已拉取帧，
   尚未交还的块永不在混音中退役（源采样率高于输出时步长大于 1 仍成立）。深度必须显式设置为正数，
   由上层按模拟设备 primary output 的帧数、采样率与源采样率换算 API19 minBufCount=2。
@@ -100,6 +103,8 @@
 - mixer 控制和 render 共用内部锁；mono 复制到双声道，mono/stereo 通过有界线性重采样
   消费 position，跨 buffer 保留分数相位；多个 voice 以 64-bit accumulator 累加，
   仅在最终设备格式上饱和。
+- PCM 与 FD 共用 OpenSlesVolume 增益计算。音量和直达电平先按毫贝相加，声道静音优先于独奏。
+  声像关闭时仍保存位置并恢复居中。开启时单声道用等功率 cos/sin 分配，立体声或未知声道按左右平衡衰减。
 - OpenSL mute 只把当前 player 的输出 gain 置零，不暂停 source position、queue 消费或
   consumed-buffer callback；pause/stopped 才停止 mixer 时间推进。
 - AudioTrack/MediaPlayer 保存 stream type，SoundPool 按池保存；stream gain 与实例 gain

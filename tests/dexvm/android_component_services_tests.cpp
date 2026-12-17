@@ -54,6 +54,13 @@ void SetIntentComponent(AndroidValueVm& f, const VmObjectRef intent, const char*
          {VmValue::Ref(f.vm.NewStringUtf8(package)), VmValue::Ref(f.vm.NewStringUtf8(name))});
 }
 
+std::uint64_t UnimplementedCount(AndroidValueVm& f) {
+    std::uint64_t count = 0;
+    for (const auto& hit : f.ledger.Unimplemented())
+        count += hit.count;
+    return count;
+}
+
 int QueryListSize(AndroidValueVm& f, const VmCallOutcome& outcome) {
     REQUIRE_MESSAGE(!outcome.exception.IsValid(), outcome.exception_message);
     return f.On(outcome.value.ref, "size", "()I").AsInt();
@@ -244,11 +251,11 @@ TEST_CASE("DVM-112 resolveService matches and sorts current-package service filt
                                  "example.Disabled", true);
         f.context->service_inventory_known = false;
         fail(query_all(intent, kMatchDefaultOnly));
-        f.context->service_inventory_known = true;
         SetIntentComponent(f, intent, "external", "external.Service");
-        const auto external = query_all(intent, kMatchDefaultOnly);
-        fail(external);
-        CHECK(external.exception_message == "external package inventory is unavailable");
+        const auto before = UnimplementedCount(f);
+        CHECK(QueryListSize(f, query_all(intent, kMatchDefaultOnly)) == 0);
+        absent();
+        CHECK(UnimplementedCount(f) == before);
     }
 }
 
@@ -647,9 +654,7 @@ TEST_CASE("DVM-193 receiver queries match independent filters and return BootDex
         unsupported(query(empty_intent));
         CHECK(query(VmObjectRef{}).exception_class == f.linker.ResolveDescriptor("Ljava/lang/NullPointerException;"));
         for (const auto& [setter, signature, value] :
-             {std::tuple{"setPackage", "(Ljava/lang/String;)Landroid/content/Intent;",
-                         f.vm.NewStringUtf8("other.package")},
-              std::tuple{"setType", "(Ljava/lang/String;)Landroid/content/Intent;", f.vm.NewStringUtf8("text/plain")},
+             {std::tuple{"setType", "(Ljava/lang/String;)Landroid/content/Intent;", f.vm.NewStringUtf8("text/plain")},
               std::tuple{"setData", "(Landroid/net/Uri;)Landroid/content/Intent;",
                          f.Static("Landroid/net/Uri;", "parse", "(Ljava/lang/String;)Landroid/net/Uri;",
                                   {VmValue::Ref(f.vm.NewStringUtf8("content://example/item"))})
@@ -658,7 +663,17 @@ TEST_CASE("DVM-193 receiver queries match independent filters and return BootDex
             unsupported(query(intent));
             f.On(intent, setter, signature, {VmValue::Ref(VmObjectRef{})});
         }
+        f.On(empty_intent, "setPackage", "(Ljava/lang/String;)Landroid/content/Intent;",
+             {VmValue::Ref(f.vm.NewStringUtf8("other.package"))});
+        f.On(empty_intent, "setType", "(Ljava/lang/String;)Landroid/content/Intent;",
+             {VmValue::Ref(f.vm.NewStringUtf8("text/plain"))});
+        const auto package_hits = UnimplementedCount(f);
+        CHECK(QueryListSize(f, query(empty_intent)) == 0);
         f.On(intent, "setSelector", "(Landroid/content/Intent;)V", {VmValue::Ref(empty_intent)});
+        CHECK(QueryListSize(f, query(intent)) == 0);
+        CHECK(UnimplementedCount(f) == package_hits);
+        f.On(empty_intent, "setPackage", "(Ljava/lang/String;)Landroid/content/Intent;", {VmValue::Ref(VmObjectRef{})});
+        f.On(empty_intent, "setType", "(Ljava/lang/String;)Landroid/content/Intent;", {VmValue::Ref(VmObjectRef{})});
         unsupported(query(intent));
         SetIntentComponent(f, empty_intent, "org.example.game", "org.example.game.Default");
         CheckExplicitResolveInfo(f, OnlyQueryResult(f, query(intent, kMatchDefaultOnly)), "org.example.game.Default");
@@ -672,11 +687,11 @@ TEST_CASE("DVM-193 receiver queries match independent filters and return BootDex
                                  "org.example.game.Disabled");
         f.context->receiver_inventory_known = false;
         unsupported(query(intent, kMatchDefaultOnly));
-        f.context->receiver_inventory_known = true;
         SetIntentComponent(f, intent, "external", "external.Receiver");
-        const auto external = query(intent, kMatchDefaultOnly);
-        unsupported(external);
-        CHECK(external.exception_message == "external package inventory is unavailable");
+        const auto before = UnimplementedCount(f);
+        CHECK(QueryListSize(f, query(intent, kMatchDefaultOnly)) == 0);
+        CHECK(UnimplementedCount(f) == before);
+        f.context->receiver_inventory_known = true;
         f.On(intent, "setComponent", "(Landroid/content/ComponentName;)Landroid/content/Intent;",
              {VmValue::Ref(VmObjectRef{})});
         f.On(intent, "setSelector", "(Landroid/content/Intent;)V", {VmValue::Ref(VmObjectRef{})});
@@ -753,9 +768,10 @@ TEST_CASE("PackageManager resolves explicit components and matches local activit
         CheckExplicitResolveInfo(f, OnlyQueryResult(f, query(kMatchDefaultOnly | kGetDisabledComponents)),
                                  "fixture.Disabled");
         SetIntentComponent(f, intent, "external", "external.Activity");
-        const auto external = query();
-        unsupported(external);
-        CHECK(external.exception_message == "external package inventory is unavailable");
+        f.context->activity_inventory_known = false;
+        const auto before = UnimplementedCount(f);
+        CHECK(QueryListSize(f, query()) == 0);
+        CHECK(UnimplementedCount(f) == before);
     }
 }
 

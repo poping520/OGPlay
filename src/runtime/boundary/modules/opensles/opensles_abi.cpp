@@ -220,6 +220,27 @@ void MapOpenSlesStaticAbi(memory::AddressSpace& address_space, const BoundaryMod
     WriteVtable(address_space, module, kOpenSlesAndroidConfigurationVtable, configuration_methods);
     static constexpr std::array seek_methods{"$Seek.SetPosition", "$Seek.SetLoop", "$Seek.GetLoop"};
     WriteVtable(address_space, module, kOpenSlesSeekVtable, seek_methods);
+    static constexpr std::array playbackRateMethods{"$PlaybackRate.SetRate",
+                                                    "$PlaybackRate.GetRate",
+                                                    "$PlaybackRate.SetPropertyConstraints",
+                                                    "$PlaybackRate.GetProperties",
+                                                    "$PlaybackRate.GetCapabilitiesOfRate",
+                                                    "$PlaybackRate.GetRateRange"};
+    WriteVtable(address_space, module, kOpenSlesPlaybackRateVtable, playbackRateMethods);
+    static constexpr std::array muteSoloMethods{"$MuteSolo.SetChannelMute", "$MuteSolo.GetChannelMute",
+                                                "$MuteSolo.SetChannelSolo", "$MuteSolo.GetChannelSolo",
+                                                "$MuteSolo.GetNumChannels"};
+    WriteVtable(address_space, module, kOpenSlesMuteSoloVtable, muteSoloMethods);
+    static constexpr std::array effectSendMethods{"$EffectSend.EnableEffectSend", "$EffectSend.IsEnabled",
+                                                  "$EffectSend.SetDirectLevel",   "$EffectSend.GetDirectLevel",
+                                                  "$EffectSend.SetSendLevel",     "$EffectSend.GetSendLevel"};
+    WriteVtable(address_space, module, kOpenSlesEffectSendVtable, effectSendMethods);
+    static constexpr std::array prefetchStatusMethods{
+        "$PrefetchStatus.GetPrefetchStatus",     "$PrefetchStatus.GetFillLevel",
+        "$PrefetchStatus.RegisterCallback",      "$PrefetchStatus.SetCallbackEventsMask",
+        "$PrefetchStatus.GetCallbackEventsMask", "$PrefetchStatus.SetFillUpdatePeriod",
+        "$PrefetchStatus.GetFillUpdatePeriod"};
+    WriteVtable(address_space, module, kOpenSlesPrefetchStatusVtable, prefetchStatusMethods);
     address_space.Protect({kOpenSlesAbiBegin, kOpenSlesStaticAbiBytes}, memory::PageProtection::read);
 }
 

@@ -61,5 +61,29 @@
     X("$Volume.IsEnabledStereoPosition", 96, 2, private_callable, VolumeIsStereoEnabled)                               \
     X("$Volume.SetStereoPosition", 97, 2, private_callable, VolumeSetStereo)                                           \
     X("$Volume.GetStereoPosition", 98, 2, private_callable, VolumeGetStereo)                                           \
+    X("$PlaybackRate.SetRate", 120, 2, private_callable, PlaybackRateSetRate)                                          \
+    X("$PlaybackRate.GetRate", 121, 2, private_callable, PlaybackRateGetRate)                                          \
+    X("$PlaybackRate.SetPropertyConstraints", 122, 2, private_callable, PlaybackRateSetPropertyConstraints)            \
+    X("$PlaybackRate.GetProperties", 123, 2, private_callable, PlaybackRateGetProperties)                              \
+    X("$PlaybackRate.GetCapabilitiesOfRate", 124, 3, private_callable, PlaybackRateGetCapabilitiesOfRate)              \
+    X("$PlaybackRate.GetRateRange", 125, 6, private_callable, PlaybackRateGetRateRange)                                \
+    X("$MuteSolo.SetChannelMute", 130, 3, private_callable, MuteSoloSetChannelMute)                                    \
+    X("$MuteSolo.GetChannelMute", 131, 3, private_callable, MuteSoloGetChannelMute)                                    \
+    X("$MuteSolo.SetChannelSolo", 132, 3, private_callable, MuteSoloSetChannelSolo)                                    \
+    X("$MuteSolo.GetChannelSolo", 133, 3, private_callable, MuteSoloGetChannelSolo)                                    \
+    X("$MuteSolo.GetNumChannels", 134, 2, private_callable, MuteSoloGetNumChannels)                                    \
+    X("$EffectSend.EnableEffectSend", 140, 4, private_callable, EffectSendEnableEffectSend)                            \
+    X("$EffectSend.IsEnabled", 141, 3, private_callable, EffectSendIsEnabled)                                          \
+    X("$EffectSend.SetDirectLevel", 142, 2, private_callable, EffectSendSetDirectLevel)                                \
+    X("$EffectSend.GetDirectLevel", 143, 2, private_callable, EffectSendGetDirectLevel)                                \
+    X("$EffectSend.SetSendLevel", 144, 3, private_callable, EffectSendSetSendLevel)                                    \
+    X("$EffectSend.GetSendLevel", 145, 3, private_callable, EffectSendGetSendLevel)                                    \
+    X("$PrefetchStatus.GetPrefetchStatus", 150, 2, private_callable, PrefetchStatusGetPrefetchStatus)                  \
+    X("$PrefetchStatus.GetFillLevel", 151, 2, private_callable, PrefetchStatusGetFillLevel)                            \
+    X("$PrefetchStatus.RegisterCallback", 152, 3, private_callable, PrefetchStatusRegisterCallback)                    \
+    X("$PrefetchStatus.SetCallbackEventsMask", 153, 2, private_callable, PrefetchStatusSetCallbackEventsMask)          \
+    X("$PrefetchStatus.GetCallbackEventsMask", 154, 2, private_callable, PrefetchStatusGetCallbackEventsMask)          \
+    X("$PrefetchStatus.SetFillUpdatePeriod", 155, 2, private_callable, PrefetchStatusSetFillUpdatePeriod)              \
+    X("$PrefetchStatus.GetFillUpdatePeriod", 156, 2, private_callable, PrefetchStatusGetFillUpdatePeriod)              \
     X("$AndroidConfiguration.SetConfiguration", 100, 4, private_callable, AndroidConfigurationSet)                     \
     X("$AndroidConfiguration.GetConfiguration", 101, 4, private_callable, AndroidConfigurationGet)

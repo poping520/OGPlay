@@ -31,6 +31,13 @@ Linux x64 第一阶段：release CLI 与 dev 单元测试可构建，HAL、WebVi
 
 | 游戏 | 平台 | 到达点 | 阻塞 / 待办 | 任务 |
 | --- | --- | --- | --- | --- |
+| Hill Climb Racing (`com.fingersoft.hillclimb`) | macOS | Release/threaded 存档副本进入 COUNTRYSIDE 选关主菜单，点击 MORE → Share 后返回菜单，正常退出 | 系统分享框按 UI 降级忽略。GetJar 初始化数组越界和域名解析失败未阻塞游戏。证据 `.local/hill-intent-fix/` | — |
+| Sprinkle Islands (`com.mediocre.sprinkle2`) | macOS | Release/threaded 全新沙盒，点击第 1 关进入热带岛屿，关闭关卡提示后显示消防车和火场，退出 0 | 无 CreateAudioPlayer 失败，未验证通关和听感。证据 `.local/opensles-api19-players/sprinkle/` | — |
+| Granny Smith (`com.mediocre.grannysmith`) | macOS | Release/threaded 全新沙盒，从标题进入选关地图，退出 0 | 无 CreateAudioPlayer 失败，未验证关卡和听感。证据 `.local/opensles-api19-players/granny/` | — |
+| 泽诺尼亚 5 (`com.gamevil.zenonia5.global`) | macOS | Release/threaded 联网新沙盒，点击标题到 CREATE ID，退出 0 | 未创建账号，未触发可确认的 FD 播放器创建。证据 `.local/opensles-api19-players/zenonia/` | — |
+| PAC-MAN 256 (`eu.bandainamcoent.pacman256`) | macOS | Release/threaded 全新沙盒，Google Play 开启，越过 Logo，关闭 Google Play 服务提示后显示 PLAY 主菜单，退出 0 | 仍有服务提示，未验证关卡。证据 `.local/pac256-package-fix/pac256/play.png`、`.local/pac256-package-fix/pac256/run.log` | — |
+| PAC-MAN (`com.namcobandaigames.pacmantournaments`) | macOS | Release/threaded 全新沙盒，6 秒和 12 秒均显示中文服务条款弹窗及动态背景 | 未点击接受，未验证后续流程。日志有许可签名校验失败和网络解析错误。证据 `.local/pacman-gles-routing/` | — |
+| Sonic 1 (`com.sega.sonic1px`) | macOS | Release/threaded 联网使用存档副本，年龄页确认 20 后返回主菜单，画面持续更新，18000 帧退出 0 | 未验证关卡。证据 `.local/sonic1px-agegate-fix/` | — |
 | Sonic 2 1.2.0 (`com.sega.sonic2.runner`) | macOS | Release/threaded 联网使用存档副本，从标题点击进入主菜单，奇异 modelview 告警一次，退出 0 | 禁网停在联网提示，未验证关卡。证据 `.local/sonic2-singular/menu.png`、`.local/sonic2-singular/run.log` | — |
 | BB Racing 1.2.25 (`com.vectorunit.purple.googleplay`) | macOS | Release/threaded 使用存档副本，越过封面，截图确认标题菜单有 Play 按钮，呈现 3000 帧、退出 0 | 未验证比赛、长时和跨平台。证据 `.local/egl-batch1/menu.png`、`.local/egl-batch1/run.log` | — |
 | Inotia3 1.4.5 | Linux X11 / Wayland | Release/threaded，关闭 Play、联网、不限帧，存档副本到中文条款并可滚动，分别呈现 74 / 82 帧、退出 0 | 开启 Play 时启动等待链未处理，标题和游戏流程未验。证据 `.local/linux-egl-rgb/` | — |

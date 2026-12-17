@@ -11,6 +11,8 @@
 #include <vector>
 #include <utility>
 
+#include "ogplay/audio/pcm_mix.h"
+
 namespace ogplay::audio {
 
 enum class OpenSlesPlayState : std::uint8_t { stopped, paused, playing };
@@ -97,11 +99,13 @@ public:
     [[nodiscard]] OpenSlesPlayState PlayState(PlayerId player) const;
     [[nodiscard]] std::uint32_t PositionMillis(PlayerId player) const;
     [[nodiscard]] std::uint32_t PositionFrames(PlayerId player) const;
+    void SetOpenSlesVolume(PlayerId player, const OpenSlesVolume& volume);
     void SetVolume(PlayerId player, std::int16_t millibel);
     void SetStereoVolume(PlayerId player, float left, float right);
     void SetAudioStream(PlayerId player, std::int32_t stream);
     void SetStreamGain(std::int32_t stream, float gain);
     void SetMute(PlayerId player, bool mute);
+    void EnableStereoPosition(PlayerId player, bool enabled);
     void SetStereoPosition(PlayerId player, std::int16_t permille);
 
     [[nodiscard]] std::vector<OpenSlesConsumedBuffer> MixIntoAccumulator(std::span<std::int64_t> accumulator,
@@ -124,12 +128,10 @@ private:
         std::size_t pulled_frames{};
         bool had_data{};
         OpenSlesPlayState state{OpenSlesPlayState::stopped};
-        std::int16_t millibel{};
-        std::int16_t stereo_position{};
+        OpenSlesVolume volume;
         float left_volume{1.0F};
         float right_volume{1.0F};
         float playback_rate{1.0F};
-        bool mute{};
         std::int32_t audio_stream{3};
         std::uint32_t play_index{};
         std::uint64_t next_sequence{1U};

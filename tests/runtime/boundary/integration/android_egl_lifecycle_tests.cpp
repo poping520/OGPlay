@@ -310,6 +310,37 @@ TEST_CASE("EGL current context routes string queries across both GLES libraries"
     REQUIRE(FastBoundaryCall(f, "libEGL.so", "eglMakeCurrent", {1U, 0U, 0U, 0U}, 2U) == 1U);
 }
 
+TEST_CASE("EGL current context routes shared GLES draws and capabilities across libraries") {
+    REQUIRE(ogplay::gles::IsNativeAngleEglAvailable());
+    BoundaryFixture f;
+    REQUIRE(f.Call("libEGL.so", "eglInitialize", {1U}) == 1U);
+    const auto surface = AuditSurface(f);
+    const auto es1 = AuditContext(f, 1U);
+    const auto es2 = AuditContext(f, 2U);
+    AuditBind(f, es1, surface);
+
+    const auto vertices = f.output.Add(64U);
+    constexpr std::array rectangle{-1.0F, -1.0F, 1.0F, -1.0F, -1.0F, 1.0F, 1.0F, 1.0F};
+    f.memory.Write(vertices, std::as_bytes(std::span(rectangle)), 1U);
+    const auto indices = f.output.Add(96U);
+    f.memory.Write(indices, std::array{std::byte{0}, std::byte{1}, std::byte{2}, std::byte{3}}, 1U);
+    f.Call("libGLESv1_CM.so", "glViewport", {0U, 0U, 4U, 4U});
+    f.Call("libGLESv1_CM.so", "glVertexPointer", {2U, 0x1406U, 0U, vertices.Value()});
+    f.Call("libGLESv1_CM.so", "glEnableClientState", {0x8074U});
+    f.Call("libGLESv1_CM.so", "glColor4ub", {64U, 128U, 192U, 255U});
+    AuditGl(f, "glDrawElements", {0x0005U, 4U, 0x1401U, indices.Value()});
+    const auto pixel = f.output.Add(128U);
+    AuditGl(f, "glReadPixels", {1U, 1U, 1U, 1U, 0x1908U, 0x1401U, pixel.Value()});
+    CHECK(AuditGl(f, "glGetError") == 0U);
+    CHECK(f.bus.Read32(pixel, 1U) == 0xFFC08040U);
+
+    AuditGl(f, "glEnable", {0x0DE1U});
+    CHECK(AuditGl(f, "glGetError") == 0U);
+    AuditBind(f, es2, surface);
+    f.Call("libGLESv1_CM.so", "glEnable", {0x0DE1U});
+    CHECK(f.Call("libGLESv1_CM.so", "glGetError") == 0x0500U);
+}
+
 TEST_CASE("Android EGL errors and API binding are isolated by guest thread") {
     BoundaryFixture fixture;
     CHECK(FastBoundaryCall(fixture, "libEGL.so", "eglBindAPI",

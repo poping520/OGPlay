@@ -59,7 +59,7 @@ TryTrace 只短锁复制有界记录，busy 不等待 graphics 线程。跨线�
   托管 frame 只对 owner 线程可见，非 owner 的普通操作明确失败；无主时普通操作沿 RequireFrame 隐式绑定。
   已登记 current 与实际 ANGLE Context 不一致仍明确失败，GLES1/2 与 managed/fast/slow 共用此规则。
 - 同一 Context 的 GLES1/2 共用 buffer/texture、pack/unpack、active unit、framebuffer/
-  renderbuffer、viewport/scissor、clear 与共有 capability；library origin 只决定 API 语义。
+  renderbuffer、viewport/scissor、clear 与共有 capability。
   texture 按 object/target 保存 base format、generate-mipmap，cube face 归一为 cube target；
   删除清除所有 unit/target 引用。对象名由 ANGLE 唯一生成/删除。
 - query 返回真实 ANGLE 或对应逻辑 shadow，shape 明确受检；不得泄漏超采样坐标或猜未知 pname。
@@ -90,8 +90,9 @@ Display/config 是进程事实，Context/Surface 使用单调句柄，保存版�
   退役经显式回调清理 map/sync，eglReleaseThread 不清除其他 Context 的记录。
 - eglGetProcAddress 冷查 sealed callable，未知扩展返回 null，不改 hot table。查询无需 current；
   返回的稳定 GLES thunk 按调用线程 current client version 路由，无 current 返回零。
-  直接 ELF import 的 glGetString 同样按 current version 路由，其他入口保持 SONAME
-  对应的 API 语义。eglWaitGL/WaitClient 同步真实 ANGLE。
+  直接 ELF import 的 GLES1/2 同名核心入口按当前线程的 Context 版本分派，ES1 走 GLES1，ES2/3 走 GLES2。
+  未启用 guest EGL 或无 current 时保留导入库的行为，glGetString 无 current 时返回 null。
+  单库独有入口与扩展的绑定不变。eglWaitGL/WaitClient 同步真实 ANGLE。
 - KHR sync/image 与 OES image target 使用 guest identity；只发布后端支持的扩展。texture
   pbuffer 使用真实 native binding；swap 保存/恢复 read framebuffer，只发布 draw surface。
   pixmap、OpenVG、native-buffer/native-fence FD、presentation-time 与任意厂商扩展不在范围。

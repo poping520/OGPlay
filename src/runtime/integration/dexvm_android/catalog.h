@@ -44,6 +44,9 @@ struct IntentComponentMatch final {
     bool is_default;
 };
 
+[[nodiscard]] std::vector<IntentComponentMatch> MatchInstalledActivities(dx::Interpreter& vm, const Context& context,
+                                                                         dx::VmObjectRef intent,
+                                                                         dx::VmObjectRef resolved_type);
 [[nodiscard]] std::vector<IntentComponentMatch> MatchInstalledServices(dx::IntrinsicContext&, const Context&,
                                                                        dx::VmObjectRef intent,
                                                                        dx::VmObjectRef resolved_type,
@@ -97,7 +100,8 @@ Decl Declare_local_InputService_Class(const Context& context);
 Decl Declare_android_view_VelocityTracker_Natives(const Context& context);
 dx::VmValue MakeInputDevice(dx::IntrinsicContext& call, const Context& context);
 std::optional<DexVmAndroidContext::ActivityCommand>
-ResolveAndroidActivity(dx::IntrinsicContext& call, const Context& context, std::int32_t request_code);
+ResolveAndroidActivity(dx::IntrinsicContext& call, const Context& context, std::int32_t request_code,
+                       dx::VmObjectRef resolved_type = dx::VmObjectRef{});
 Decl Declare_local_AccountService_Class(const Context& context);
 [[nodiscard]] Decl Declare_local_ActivityService_Class(const Context& context);
 [[nodiscard]] Decl Declare_local_PackageService_Class(const Context& context);
@@ -128,7 +132,7 @@ struct GooglePlaySystemPackage final {
     std::int32_t target_sdk_version;
     std::string_view source_dir;
     bool enabled;
-    std::span<const std::uint8_t> signing_certificate{};  // Public DER; empty rejects GET_SIGNATURES.
+    std::span<const std::uint8_t> signing_certificate{};  // Public DER; empty leaves signatures null.
 };
 
 struct GooglePlayService final {
@@ -137,6 +141,7 @@ struct GooglePlayService final {
 
 [[nodiscard]] std::span<const GooglePlaySystemPackage> GooglePlaySystemPackages(const Context&);
 [[nodiscard]] const GooglePlaySystemPackage* FindGooglePlaySystemPackage(const Context&, std::string_view);
+[[nodiscard]] std::span<const GooglePlayService> GooglePlayServices();
 [[nodiscard]] const GooglePlayService* MatchGooglePlayService(dx::Interpreter&, dx::VmObjectRef);
 [[nodiscard]] dx::VmObjectRef ConstructGooglePlayBinder(dx::Interpreter&, const GooglePlayService&);
 [[nodiscard]] dx::VmObjectRef NewGooglePlayComponentName(dx::Interpreter&, const GooglePlayService&);

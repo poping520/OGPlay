@@ -21,7 +21,8 @@
   历史，向后读从头重放，读到 EOF 校验声明长度。
 - `ReadApkSignatureCertificates`：读取 META-INF 的 v1 JAR `.RSA`、`.DSA` 或 `.EC` PKCS#7
   SignedData DER。支持一个签名块、一个 issuer/serial 匹配的 signer 和一个 X.509 证书，返回
-  完整证书 DER。在此范围内与 API19 JarVerifier/JarUtils 交给 PackageParser 的证书数量和顺序一致。
+  完整证书 DER。签发者按 X.500 名称语义比较，序列号按字节精确比较。
+  在此范围内与 API19 JarVerifier/JarUtils 交给 PackageParser 的证书数量和顺序一致。
   要求对应 .SF 和 JAR manifest 存在；缺块、结构不支持、多签名块、多 signer 或多证书集合显式失败。
   仅提取证书；原版安装还会验证 .SF 签名、manifest/entry 摘要及跨 entry 证书一致性。
 - `ParseAndroidBinaryManifest` / `ReadAndroidManifest`：受检解析 binary XML chunk、UTF-8/

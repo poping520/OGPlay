@@ -2,8 +2,12 @@
 
 #include <algorithm>
 #include <array>
+#include <memory>
 #include <stdexcept>
 #include <utility>
+
+#include <openssl/err.h>
+#include <openssl/x509.h>
 
 namespace ogplay::loader {
 namespace {
@@ -15,6 +19,30 @@ struct DerValue {
 
 [[noreturn]] void InvalidDer() {
     throw std::runtime_error("malformed or unsupported APK PKCS#7 SignedData DER");
+}
+
+bool SameIssuer(std::span<const std::byte> issuer, std::span<const std::byte> signer_issuer) {
+    // Preserve any errors already on this thread's queue.
+    struct ErrorScope {
+        ErrorScope() { ERR_set_mark(); }
+
+        ~ErrorScope() { ERR_pop_to_mark(); }
+    } errors;
+
+    const auto parse = [](std::span<const std::byte> der) {
+        if (!std::in_range<long>(der.size())) InvalidDer();
+        const auto* cursor = reinterpret_cast<const unsigned char*>(der.data());
+        const auto* end = cursor + der.size();
+        std::unique_ptr<X509_NAME, decltype(&X509_NAME_free)> name(
+            d2i_X509_NAME(nullptr, &cursor, static_cast<long>(der.size())), X509_NAME_free);
+        if (!name || cursor != end) InvalidDer();
+        return name;
+    };
+    const auto certificate = parse(issuer);
+    const auto signer = parse(signer_issuer);
+    const auto comparison = X509_NAME_cmp(certificate.get(), signer.get());
+    if (comparison == -2) InvalidDer();
+    return comparison == 0;
 }
 
 bool HasTag(std::span<const std::byte> bytes, unsigned tag) {
@@ -120,8 +148,7 @@ std::vector<std::byte> ReadSignerCertificate(std::span<const std::byte> block) {
         if (HasTag(tbs, tag)) ReadDer(tbs, tag);
     RequireEnd(tbs);
     // JarUtils finds the signer by issuer and serial before building its chain.
-    // Exact DER Name equality covers the supported, unambiguous form.
-    if (serial.empty() || !std::ranges::equal(serial, signer_serial) || !std::ranges::equal(issuer, signer_issuer))
+    if (!SameIssuer(issuer, signer_issuer) || serial.empty() || !std::ranges::equal(serial, signer_serial))
         throw std::runtime_error("APK signature certificate does not match the signer issuer and serial");
     return {certificate.encoded.begin(), certificate.encoded.end()};
 }

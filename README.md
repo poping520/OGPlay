@@ -1,20 +1,18 @@
 <div align="center">
 
-<img src="assets/icons/ogplay-256.png" width="128" height="128" alt="OGPlay icon">
-
-# OGPlay
+<img src="assets/pic/logo.webp" width="640" alt="OGPlay">
 
 **Bring classic Android games back to modern devices**
 
 [![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-1f6feb)](LICENSE)
-![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Android-6e7781)
+![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-6e7781)
 ![Status](https://img.shields.io/badge/status-alpha-f0883e)
 
 [![Download the latest release](https://img.shields.io/badge/Download-Latest%20Release-2ea44f?style=for-the-badge)](https://github.com/poping520/OGPlay/releases/latest)
 
 [简体中文](README.zh-CN.md) | English
 
-[Screenshots](#screenshots) · [Getting Started](#getting-started) · [Compatibility](#compatibility) · [How It Works](#how-it-works) · [Future Plans](#future-plans) · [Acknowledgements](#acknowledgements)
+[Getting Started](#getting-started) · [Screenshots](#screenshots) · [Compatibility](#compatibility) · [Future Plans](#future-plans) · [How It Works](#how-it-works) · [Acknowledgements](#acknowledgements)
 
 </div>
 
@@ -22,8 +20,22 @@
 
 OGPlay is a compatibility layer for older Android games that lets classic titles run on modern devices again. It works much like Wine, with no need to install a full Android system.
 
-> [!NOTE]
-> The project is in **alpha**. Not every game is guaranteed to work.
+> [!IMPORTANT]
+> - Currently based on the **Android 4.4** framework; only older games are supported.
+> - The project is in **alpha**. Not every game is guaranteed to work.
+
+## Getting Started
+
+Download OGPlay from the [latest release](https://github.com/poping520/OGPlay/releases/latest). Supported platforms:
+
+- **Windows:** x64
+- **macOS:** 13.3 or later, Apple silicon and Intel
+- **Linux:** Ubuntu 24.04 x64 (DEB package)
+- **Android:** 10 or later, ARM64
+
+Click “Import game” and choose an APK or a ZIP, RAR, or 7z game archive, select its data package too if it has one, then click “Play”. Saves are stored locally. On desktop, you can also drag an APK into the window and customize key mappings.
+
+When importing a data package, check where it will be mounted: common directories such as `Android/data` and `Android/obb` can be adjusted automatically, but unusual paths still need to be set manually.
 
 ## Screenshots
 
@@ -35,17 +47,9 @@ OGPlay is a compatibility layer for older Android games that lets classic titles
 
 ![Android games running in OGPlay on macOS](assets/pic/gameplay-showcase.webp)
 
-## Getting Started
-
-OGPlay supports macOS (13.3 or later) and Windows. A Linux version will be released later. Download it from the [latest release](https://github.com/poping520/OGPlay/releases/latest).
-
-Drag an APK into the window or click “Import game” to add a game, select its data package too if it has one, then click “Play”. Key mappings can be customized, and saves are stored locally.
-
-When importing a data package, check where it will be mounted: common directories such as `Android/data` and `Android/obb` can be adjusted automatically, but unusual paths still need to be set manually.
-
 ## Compatibility
 
-Over **70 games** have been tested and found compatible so far. See the [compatibility list](https://poping520.github.io/ogplay-site/compat/) for individual games and test results.
+Over **120 games** have been tested and found compatible so far. See the [compatibility list](https://poping520.github.io/ogplay-site/compat/) for individual games and test results.
 
 Other games may work too, but have not yet been tested. Different versions of the same game may also behave differently.
 
@@ -62,27 +66,11 @@ Source code and assets: [samples/sweetshop](samples/sweetshop).
 
 Prebuilt APK: [ogplay-sweetshop.apk](samples/sweetshop/out/ogplay-sweetshop.apk).
 
-## How It Works
-
-Java bytecode in the APK is interpreted by OGPlay's own DexVM, ARM native libraries are dynamically translated by Dynarmic, and the two call each other through JNI.
-
-The Android framework reuses the original API 19 Java code wherever possible, and a compatibility layer connects the parts that need system support to the host system. Graphics are rendered through ANGLE, SDL3 handles windowing, input, and audio output, and game files and saves are managed by a virtual file system.
-
-```mermaid
-flowchart TD
-    A[APK and game data] --> B[Parse manifest, bytecode, and native libraries]
-    B --> C[DexVM interprets Java bytecode]
-    B --> D[Dynarmic translates ARM instructions]
-    C <-->|Two-way JNI calls| D
-    C --> E[Original API 19 framework and compatibility layer]
-    D --> F[Bionic, syscall, and native interface adaptation]
-    E --> G[Host graphics, audio, files, and input]
-    F --> G
-```
-
 ## Future Plans
 
-- Android and iOS platform support.
+Thank you to everyone following OGPlay! This is a spare-time project, so updates may be slow. Thanks for your understanding. Feel free to report how your games run in [Issues](https://github.com/poping520/OGPlay/issues).
+
+- iOS platform support.
 - Controller support.
 - Runtime panel.
 - Play statistics, such as playtime.
@@ -93,7 +81,32 @@ flowchart TD
 - Support for iOS games from the same era.
 - Support for more game platforms.
 
-Mobile devices, iOS games, and other game platforms are future plans. Work on them has not started, and they are not currently available features.
+The iOS platform, iOS games, and other game platforms are future plans. Work on them has not started, and they are not currently available features.
+
+## How It Works
+
+OGPlay does not emulate a whole phone. It runs only the game's own process and connects the system features it needs to your computer or phone.
+
+- **Java code:** Interpreted by OGPlay's own DexVM, reusing the original Android 4.4 framework code wherever possible.
+- **ARM native libraries:** Dynamically translated by Dynarmic into instructions for the current device. They and the Java code call each other through JNI.
+- **Graphics and video:** ANGLE renders the game's OpenGL ES graphics, Skia draws native Android interfaces, and FFmpeg decodes video.
+- **Windowing, input, and sound:** Handled by SDL3.
+- **Files and saves:** Managed by a virtual file system that keeps each game separate.
+
+```mermaid
+flowchart TD
+    A[APK and data package] --> B[Java bytecode]
+    A --> C[ARM native libraries]
+    B --> D[DexVM interpretation]
+    C --> E[Dynarmic translation]
+    D <-->|JNI| E
+    D --> F[Original Android 4.4 framework]
+    F --> G[Compatibility layer]
+    E --> G
+    G --> H[Graphics and video<br>ANGLE / Skia / FFmpeg]
+    G --> I[Windowing, input, and sound<br>SDL3]
+    G --> J[Files and saves<br>Virtual file system]
+```
 
 ## Acknowledgements
 
@@ -109,7 +122,7 @@ Thanks to the following main open-source projects and their developers for makin
 | Text and language support | [ICU](https://icu.unicode.org) |
 | Game archive import | [7-Zip](https://github.com/ip7z/7zip) |
 | Data processing | [SQLite](https://sqlite.org), [yyjson](https://github.com/ibireme/yyjson), [Boost](https://www.boost.org) |
-| Web content display | [webview](https://github.com/webview/webview), [AndroidX WebKit](https://developer.android.com/jetpack/androidx/releases/webkit) |
+| Web content display | [webview](https://github.com/webview/webview), [WebKitGTK](https://webkitgtk.org), [AndroidX WebKit](https://developer.android.com/jetpack/androidx/releases/webkit) |
 | Launcher interface and fonts | [Preact](https://preactjs.com), [three.js](https://threejs.org), [uPlot](https://github.com/leeoniya/uPlot), [SN Pro](https://github.com/supernotes/sn-pro) |
 
 See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for more third-party components and license information. Full license texts for the components shipped in the app are available on the launcher's “About” page.

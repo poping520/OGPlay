@@ -1,20 +1,18 @@
 <div align="center">
 
-<img src="assets/icons/ogplay-256.png" width="128" height="128" alt="OGPlay 图标">
-
-# OGPlay
+<img src="assets/pic/logo.webp" width="640" alt="OGPlay">
 
 **让经典 Android 游戏在现代设备上重新运行**
 
 [![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-1f6feb)](LICENSE)
-![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Android-6e7781)
+![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-6e7781)
 ![Status](https://img.shields.io/badge/status-alpha-f0883e)
 
 [![下载最新版本](https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC-2ea44f?style=for-the-badge)](https://github.com/poping520/OGPlay/releases/latest)
 
 简体中文 | [English](README.md)
 
-[效果截图](#效果截图) · [开始使用](#开始使用) · [兼容情况](#兼容情况) · [工作原理](#工作原理) · [后续计划](#后续计划) · [致谢](#致谢)
+[开始使用](#开始使用) · [效果截图](#效果截图) · [兼容情况](#兼容情况) · [后续计划](#后续计划) · [工作原理](#工作原理) · [致谢](#致谢)
 
 </div>
 
@@ -22,8 +20,22 @@
 
 OGPlay 是一个 Android 老游戏兼容层，让经典安卓游戏在现代设备上重新运行。原理类似 Wine，无需安装完整的 Android 系统。
 
-> [!NOTE]
-> 项目处于**Alpha 阶段**。无法保证支持所有游戏。
+> [!IMPORTANT]
+> - 目前基于 **Android 4.4** 框架，只支持老游戏。
+> - 项目处于 **Alpha 阶段**，无法保证支持所有游戏。
+
+## 开始使用
+
+前往[最新版本](https://github.com/poping520/OGPlay/releases/latest)下载，支持以下平台：
+
+- **Windows：** x64
+- **macOS：** 13.3 及以上，Apple 芯片和 Intel
+- **Linux：** Ubuntu 24.04 x64（DEB 安装包）
+- **Android：** 10 及以上，ARM64
+
+点击“导入游戏”，选择 APK 或 ZIP、RAR、7z 游戏压缩包，有数据包就一起选上，然后点击“开始游戏”。存档保存在本地。桌面版还可以把 APK 直接拖进窗口，并支持自定义键位。
+
+导入数据包时请留意挂载位置：`Android/data`、`Android/obb` 等常见目录可自动调整，特殊路径仍需手动设置。
 
 ## 效果截图
 
@@ -35,18 +47,9 @@ OGPlay 是一个 Android 老游戏兼容层，让经典安卓游戏在现代设�
 
 ![OGPlay 在 macOS 上运行 Android 游戏的效果截图](assets/pic/gameplay-showcase.webp)
 
-
-## 开始使用
-
-支持 macOS（13.3 及以上）和 Windows，Linux 版后续发布。前往[最新版本](https://github.com/poping520/OGPlay/releases/latest)下载。
-
-把 APK 拖进窗口，或点击“导入”按钮添加游戏，有数据包就一起选上，然后点击“开始游戏”。支持自定义键位，存档保存在本地。
-
-导入数据包时请留意挂载位置：`Android/data`、`Android/obb` 等常见目录可自动调整，特殊路径仍需手动设置。
-
 ## 兼容情况
 
-目前已测试兼容 **70 多款游戏**，具体游戏及测试结果见[兼容列表](https://poping520.github.io/ogplay-site/compat/)。
+目前已测试兼容 **120 多款游戏**，具体游戏及测试结果见[兼容列表](https://poping520.github.io/ogplay-site/compat/)。
 
 其他游戏也可能兼容，但尚未测试。同一游戏的不同版本也可能表现不同。
 
@@ -63,27 +66,11 @@ OGPlay 主要面向 2010–2016 年的安卓老游戏，当前适配范围如下
 
 编译好的 APK：[ogplay-sweetshop.apk](samples/sweetshop/out/ogplay-sweetshop.apk)。
 
-## 工作原理
-
-APK 中的 Java 字节码由自有 DexVM 解释执行，ARM 原生库由 Dynarmic 动态翻译，两者通过 JNI 互相调用。
-
-Android 框架尽量复用 API 19 的原版 Java 代码，需要系统支持的部分由兼容层接到宿主系统。图形通过 ANGLE 渲染，SDL3 负责窗口、输入和音频输出，游戏文件和存档由虚拟文件系统管理。
-
-```mermaid
-flowchart TD
-    A[APK 与游戏数据] --> B[解析清单、字节码和原生库]
-    B --> C[DexVM 解释 Java 字节码]
-    B --> D[Dynarmic 动态翻译 ARM 指令]
-    C <-->|JNI 双向调用| D
-    C --> E[API 19 原版框架与兼容层]
-    D --> F[Bionic、系统调用与原生接口适配]
-    E --> G[宿主图形、声音、文件与输入]
-    F --> G
-```
-
 ## 后续计划
 
-- 适配 Android & iOS 平台。
+感谢每一位关注 OGPlay 的朋友！这是一个业余时间开发的项目，更新可能会比较慢，还请大家理解。欢迎在 [Issues](https://github.com/poping520/OGPlay/issues) 反馈游戏的运行情况。
+
+- 适配 iOS 平台。
 - 支持手柄操作。
 - 运行时面板。
 - 游玩时长等数据统计。
@@ -94,7 +81,32 @@ flowchart TD
 - 支持同时期的 iOS 游戏。
 - 支持更多游戏平台。
 
-移动端、iOS 游戏与其他游戏平台支持均为未来计划，尚未开工，不属于当前可用功能。
+iOS 平台、iOS 游戏与其他游戏平台支持均为未来计划，尚未开工，不属于当前可用功能。
+
+## 工作原理
+
+OGPlay 不模拟整台手机，只运行游戏自身的进程，再把它需要的系统功能接到你的电脑或手机上。
+
+- **Java 代码：** 由自有的 DexVM 解释执行，并尽量复用 Android 4.4 的原版框架代码。
+- **ARM 原生库：** 由 Dynarmic 动态翻译成当前设备的指令，通过 JNI 与 Java 代码互相调用。
+- **图形与视频：** 游戏的 OpenGL ES 画面由 ANGLE 渲染，安卓原生界面由 Skia 绘制，视频由 FFmpeg 解码。
+- **窗口、输入与声音：** 由 SDL3 负责。
+- **文件与存档：** 由虚拟文件系统管理，每个游戏相互独立。
+
+```mermaid
+flowchart TD
+    A[APK 与数据包] --> B[Java 字节码]
+    A --> C[ARM 原生库]
+    B --> D[DexVM 解释执行]
+    C --> E[Dynarmic 动态翻译]
+    D <-->|JNI| E
+    D --> F[Android 4.4 原版框架]
+    F --> G[兼容层]
+    E --> G
+    G --> H[图形与视频<br>ANGLE / Skia / FFmpeg]
+    G --> I[窗口、输入与声音<br>SDL3]
+    G --> J[文件与存档<br>虚拟文件系统]
+```
 
 ## 致谢
 
@@ -110,7 +122,7 @@ flowchart TD
 | 文字与多语言处理 | [ICU](https://icu.unicode.org) |
 | 游戏压缩包导入 | [7-Zip](https://github.com/ip7z/7zip) |
 | 数据处理 | [SQLite](https://sqlite.org)、[yyjson](https://github.com/ibireme/yyjson)、[Boost](https://www.boost.org) |
-| 网页显示 | [webview](https://github.com/webview/webview)、[AndroidX WebKit](https://developer.android.com/jetpack/androidx/releases/webkit) |
+| 网页显示 | [webview](https://github.com/webview/webview)、[WebKitGTK](https://webkitgtk.org)、[AndroidX WebKit](https://developer.android.com/jetpack/androidx/releases/webkit) |
 | 启动器界面与字体 | [Preact](https://preactjs.com)、[three.js](https://threejs.org)、[uPlot](https://github.com/leeoniya/uPlot)、[SN Pro](https://github.com/supernotes/sn-pro) |
 
 更多第三方组件及许可证说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)，随包发布组件的许可证全文可在启动器的“关于”页查看。

@@ -203,8 +203,8 @@ Android API 的详细行为以 [dexvm_android](dexvm_android/MODULE.md)为准；
   app resolver 只用 selected-ABI inventory，basename 为身份，DT_SONAME 为受检别名
   （API 19 下与 Virtual SO 同名的 SONAME 不登记别名）；
   DT_NEEDED 可用二者，别名歧义、ET_DYN、依赖/重定位、constructor/JNI version 均受检。
-  API 19 动态装载时，带路径的 DT_NEEDED 在精确查询未命中后可按文件名复用进程命名空间中已装载的库。
-  静态导入审计没有进程装载历史，仍按精确依赖名解析。
+  API 19 带路径的 DT_NEEDED 在精确查询未命中后可按文件名复用已装载库，随包系统 ELF 和 Virtual SO 视为常驻。
+  静态导入审计对系统库采用同一规则；未装载的 APK 库和 DT_SONAME 别名不参与文件名回退。
   显式加载完成日志附 ELF 加载基址及映射起止，A32 故障的模块偏移从同一 linker namespace 的实际映射区间查得。
 - [ADR-0135](https://github.com/poping520/OGPlay/blob/6beee68524f76d4a90e4957c9433171f30784425/docs/adr/runtime.md#adr-0135)：共享来源快照拥有 APK/系统库字节，process
   经显式 native callback 持有；Java registry 退役不悬空其来源。Java/native 共用 namespace

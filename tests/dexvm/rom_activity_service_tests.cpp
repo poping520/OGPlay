@@ -117,6 +117,21 @@ struct Fixture {
 
     VmObjectRef Top() { return f.context->rom_activities->stack.back().token; }
 
+    void AdvanceAndDispatch(int millis) {
+        AdvanceAndroidClock(*f.context, millis * 1'000'000LL);
+        REQUIRE_FALSE(DispatchFixtureMessages(f.vm, *f.context).has_value());
+    }
+
+    void AwaitPlayResult() {
+        const auto count = trace->result_requests.size();
+        AdvanceAndDispatch(999);
+        CHECK(trace->result_requests.size() == count);
+        AdvanceAndDispatch(1);
+        REQUIRE(trace->result_requests.size() == count + 1);
+        AdvanceAndDispatch(1000);
+        CHECK(trace->result_requests.size() == count + 1);
+    }
+
     void Resumed() { f.On(am, "activityResumed", "(Landroid/os/IBinder;)V", {V::Ref(Top())}); }
 
     void Paused(VmObjectRef token) { f.On(am, "activityPaused", "(Landroid/os/IBinder;)V", {V::Ref(token)}); }
@@ -515,6 +530,10 @@ TEST_CASE("Play Store and Play services IntentSenders return a cancelled result 
     const auto options_root = x.f.vm.ProtectReferences(std::array{options});
     const auto for_result = start(pending, 9001, "android:fragment:signin", options);
     CHECK_FALSE(for_result.exception.IsValid());
+    CHECK(for_result.value.AsInt() == 0);
+    x.AwaitPlayResult();
+    CHECK(x.trace->result_requests.back() == 9001);
+    CHECK(x.trace->result_tokens.back() == caller);
     CHECK(x.Top() == caller);
     REQUIRE(x.trace->calls.size() == calls.size() + 1U);
     CHECK(x.trace->calls.back() == "scheduleSendResult");
@@ -531,6 +550,10 @@ TEST_CASE("Play Store and Play services IntentSenders return a cancelled result 
     CHECK(x.f.vm.StringUtf8(x.f.On(purchase, "getTargetPackage", "()Ljava/lang/String;").ref) == "com.android.vending");
     const auto bought = start(purchase, 10001);
     CHECK_FALSE(bought.exception.IsValid());
+    CHECK(bought.value.AsInt() == 0);
+    x.AwaitPlayResult();
+    CHECK(x.trace->result_requests.back() == 10001);
+    CHECK(x.trace->result_tokens.back() == caller);
     CHECK(x.Top() == caller);
     REQUIRE(x.trace->calls.size() == calls.size() + 2U);
     CHECK(x.trace->calls.back() == "scheduleSendResult");
@@ -629,7 +652,12 @@ TEST_CASE("Google Play direct sign-in cancels for resultWho without changing the
     x.f.context->google_play = true;
     CHECK_FALSE(start(-1).exception.IsValid());
     CHECK(x.trace->calls == calls);
-    CHECK_FALSE(start(40962).exception.IsValid());
+    const auto result = start(40962);
+    REQUIRE_FALSE(result.exception.IsValid());
+    CHECK(result.value.AsInt() == 0);
+    CHECK(x.trace->calls == calls);
+    x.AwaitPlayResult();
+    CHECK(x.trace->result_tokens.back() == caller);
     CHECK(x.f.context->rom_activities->stack.size() == 1);
     CHECK(x.Top() == caller);
     REQUIRE(x.trace->result_whos.size() == 1);
@@ -641,6 +669,15 @@ TEST_CASE("Google Play direct sign-in cancels for resultWho without changing the
     const auto warning = std::string(ogplay::base::kGooglePlayWarningPrefix) + "activity.play_services_sign_in";
     CHECK(std::ranges::any_of(x.f.ledger.Warnings(),
                               [&](const auto& hit) { return hit.id == warning && hit.count == 2; }));
+
+    REQUIRE_FALSE(start(40963).exception.IsValid());
+    x.f.On(x.am, "finishActivity", "(Landroid/os/IBinder;ILandroid/content/Intent;)Z",
+           {V::Ref(caller), V::Int(0), null});
+    x.Paused(caller);
+    x.f.On(x.am, "activityDestroyed", "(Landroid/os/IBinder;)V", {V::Ref(caller)});
+    REQUIRE(x.f.context->rom_activities->stack.empty());
+    x.AdvanceAndDispatch(1000);
+    CHECK(x.trace->result_requests == std::vector<int>{40962});
 }
 
 TEST_CASE("P3 AMS implicit Activity resolution respects the requested package") {

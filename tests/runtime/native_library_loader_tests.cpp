@@ -237,6 +237,20 @@ TEST_CASE("native library loader reuses a loaded API19 DT_NEEDED basename") {
         CHECK_THROWS_WITH_AS(static_cast<void>(libraries.LoadLibrary("other", 7U)),
                              "required ELF module is unavailable: D:/ndk/libalias.so", runtime::NativeLibraryLoadError);
     }
+    SUBCASE("a bundled system library is resident by basename before its first mapping") {
+        FixtureProcess fresh;
+        loader::ApkNativeLibraryInventory system_app{{
+            Library("libapp.so", AppElf({"libapp.so", "D:/ndk/libstdc++.so", std::nullopt})),
+        }};
+        const auto system_selected = loader::SelectApkNativeLibraries(system_app, loader::AndroidArmAbi::armeabi_v7a);
+        const auto image = AppElf({"libstdc++.so", "", std::nullopt});
+        const runtime::BionicModuleSource system[]{{"libstdc++.so", image}};
+        runtime::NativeLibraryLoader system_loader(*fresh.process, system_selected, runtime::SelectBionicProfile(19),
+                                                   system);
+        REQUIRE_FALSE(fresh.process->HasLoadedModule("libstdc++.so"));
+        const auto loaded = system_loader.LoadLibrary("app", 7U);
+        CHECK(loaded.initialized_modules == std::vector<std::string>{"libstdc++.so", "libapp.so"});
+    }
 }
 
 TEST_CASE("native library loader keeps malformed unresolved and bad JNI failures stable") {

@@ -189,6 +189,7 @@ std::vector<dexvm::IntrinsicClassDecl> AndroidIntrinsicCatalog(const std::shared
         Declare_android_graphics_SurfaceTexture_Natives(context),
         Declare_local_AccountService_Class(context),
         Declare_local_ActivityService_Class(context),
+        Declare_local_PlayActivityResult_Class(context),
         Declare_dalvik_system_DexFile_Natives(context),
         Declare_local_PackageService_Class(context),
         Declare_org_apache_harmony_dalvik_ddmc_DdmServer_Natives(),

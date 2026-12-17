@@ -391,7 +391,15 @@ public:
                         }
                         continue;
                     }
-                    const auto system = FindSystemLibrary(needed);
+                    auto system = FindSystemLibrary(needed);
+                    if (!system && boundary_api_ == AndroidApi::api19) {
+                        const auto slash = needed.rfind('/');
+                        if (slash != std::string::npos) {
+                            const auto basename = std::string_view(needed).substr(slash + 1U);
+                            if (process_ && process_->HasLoadedModule(basename)) continue;
+                            system = FindSystemLibrary(basename);
+                        }
+                    }
                     if (system && system->kind == LibraryKind::elf && selected.insert(system->module_name).second) {
                         result.push_back({system->module_name, system->canonical_path, system->image,
                                           system->diagnostic_name, system->require_soname_match});

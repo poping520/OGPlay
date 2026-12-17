@@ -101,8 +101,9 @@ Decl Declare_android_view_VelocityTracker_Natives(const Context& context);
 dx::VmValue MakeInputDevice(dx::IntrinsicContext& call, const Context& context);
 std::optional<DexVmAndroidContext::ActivityCommand>
 ResolveAndroidActivity(dx::IntrinsicContext& call, const Context& context, std::int32_t request_code,
-                       dx::VmObjectRef resolved_type = dx::VmObjectRef{});
+                       dx::VmObjectRef resolved_type = dx::VmObjectRef{}, bool* play_sign_in = nullptr);
 Decl Declare_local_AccountService_Class(const Context& context);
+[[nodiscard]] Decl Declare_local_PlayActivityResult_Class(const Context& context);
 [[nodiscard]] Decl Declare_local_ActivityService_Class(const Context& context);
 [[nodiscard]] Decl Declare_local_PackageService_Class(const Context& context);
 [[nodiscard]] Decl Declare_org_apache_harmony_dalvik_ddmc_DdmServer_Natives();

@@ -281,8 +281,8 @@ Google Services Framework（`com.google.android.gsf`）只在 `google_play` 开�
 Google Play 范围：只模拟“装有商店、预装已更新的 Play 服务，商店可用，用户取消每次购买与登录”的设备事实，由
 `google_play` 开关控制；AccountManager 仍为零账户。GMS 取 KitKat 可得的最终版本系列（23.30.x），客户端可用性
 检查得 SUCCESS，不触发更新、获取或启用 Play 服务的提示；进程内只提供广告 ID 服务，以及按用户尚未授权该 API
-拒绝连接的 Play 游戏、Plus 与 GoogleApiClient 登录服务（连接得可解析的 SIGN_IN_REQUIRED，登录界面打开即视为
-用户退出）；直接 GOOGLE_SIGN_IN 界面也按用户立即返回处理；另一项依赖登录的服务只需在服务表登记。
+拒绝连接的 Play 游戏、Plus 与 GoogleApiClient 登录服务（连接得可解析的 SIGN_IN_REQUIRED，登录界面与
+直接 GOOGLE_SIGN_IN 均模拟用户在 1 秒后取消）；另一项依赖登录的服务只需在服务表登记。
 Google 登录（auth.api.signin）的账户与授权、推送、定位、
 Firebase 远程、Dynamite 模块等其他 GMS 能力以及真实授权、购买一律不实现，缺席服务按下文绑定失败、查询为空，
 客户端得 API_UNAVAILABLE 后自行降级。
@@ -295,7 +295,7 @@ Firebase 远程、Dynamite 模块等其他 GMS 能力以及真实授权、购买
 | com.google.android.gms | 已安装、启用的系统包；UID 10003、versionCode 233013000、versionName 23.30.13 (000300-552628474)、/system/priv-app/PrebuiltGmsCore.apk；复用 vending 证书，客户端版本检查得 SUCCESS | 不存在，单包查询 NameNotFound |
 | LVL / IAB v3 / IAB v2 | queryIntentServices/resolveService 发布 vending 已声明服务，绑定本地服务；LVL 按设置回答（默认签名无效，可显式接受本地已授权响应），计费可用但购买一律取消（可按会话恢复为计费不可用） | 查询为空、绑定失败，LVL 客户端走 RETRY |
 | market: VIEW | 解析为 exported/enabled 的 LaunchUrlHandlerActivity（DEFAULT/BROWSABLE）；启动记录 kind=play_store、scheme/host 后静默成功，不切换 Activity；for-result 随即回送 RESULT_CANCELED | 解析为空，启动抛 ActivityNotFoundException |
-| Play 游戏 / Plus / 登录 | 服务可查询、可绑定；连接回调 SIGN_IN_REQUIRED，附 GMS 账号选择 PendingIntent；启动它或直接以 GOOGLE_SIGN_IN action 并 setPackage(com.google.android.gms) 启动时，记录 kind=play_services_sign_in，不入栈；for-result 随即回送 RESULT_CANCELED、null data 并保留 resultWho，不添加未经真机基线确认的 12501 errorCode | 查询为空、绑定失败；直接登录启动抛 ActivityNotFoundException |
+| Play 游戏 / Plus / 登录 | 服务可查询、可绑定；连接回调 SIGN_IN_REQUIRED，附 GMS 账号选择 PendingIntent；启动它或直接以 GOOGLE_SIGN_IN action 并 setPackage(com.google.android.gms) 启动时，记录 kind=play_services_sign_in，不入栈；for-result 延迟 1 秒回送 RESULT_CANCELED、null data 并保留 resultWho，不添加未经真机基线确认的 12501 errorCode | 查询为空、绑定失败；直接登录启动抛 ActivityNotFoundException |
 | Google 账户 / 安装来源 | 零账户 / 当前 APK 的 installer 默认 null，可按上表修改 | 同左 |
 
 商店的三个 exported/enabled 服务组件为 LicensingService、InAppBillingService 和 MarketBillingService，
@@ -315,9 +315,11 @@ GMS 另声明 `com.google.android.gms.games.service.GamesAndroidService`、`com.
 按 API 方法与 getService 46）只读取接口令牌和首个 IGmsCallbacks Binder，回包 writeNoException 后同步调用其
 onPostInitComplete（事务 1）：状态 4、无服务 Binder、Bundle 的 `pendingIntent` 为 GMS 所有的 Activity
 PendingIntent（组件 AccountPickerActivity，getTargetPackage 为 GMS，UID 10003）。该 PendingIntent 经
-startActivityIntentSender 或 send 启动均不创建 Activity：请求码 ≥0 时向调用 Activity 回送 RESULT_CANCELED，
-与商店链接一致；GameHelper 等客户端据此记为用户取消登录，不弹错误框。
-所有 Play 界面共用这一取消路径：创建者为商店或 GMS 的 PendingIntent（登录 kind=play_services_sign_in、
+startActivityIntentSender 或 send 启动均不创建 Activity：请求码 ≥0 时延迟 1 秒向调用 Activity 回送 RESULT_CANCELED；
+GameHelper 等客户端据此记为用户取消登录，不弹错误框。
+Play 登录和购买的 Activity 结果由主 Looper 的 Handler 延迟 1 秒投递，调用方已退出或正在结束、宿主关闭或进程停止时丢弃。
+商店链接仍立即回送，v2 取消广播与启动记账、日志不延迟。
+创建者为商店或 GMS 的 PendingIntent（登录 kind=play_services_sign_in、
 v3 BUY_INTENT kind=play_billing_purchase、v2 PURCHASE_INTENT kind=play_market_purchase）经
 startIntentSender 或 send 启动均不创建 Activity。v3 购买以 RESULT_CANCELED 加 RESPONSE_CODE=1 的 Intent
 回送，v2 购买广播 USER_CANCELED，登录回送无数据的 RESULT_CANCELED。

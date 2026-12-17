@@ -40,6 +40,36 @@ using namespace ogplay::test::android_value;
 using namespace ogplay::runtime;
 using namespace ogplay::runtime::dexvm;
 
+TEST_CASE("API19 Parcel short reads preserve the cursor and return defaults") {
+    AndroidValueVm f;
+    const auto parcel = f.Static("Landroid/os/Parcel;", "obtain", "()Landroid/os/Parcel;").ref;
+    const auto root = f.vm.ProtectReferences(std::array{parcel});
+    const auto position = [&] { return f.On(parcel, "dataPosition", "()I").AsInt(); };
+    CHECK(f.On(parcel, "readInt", "()I").AsInt() == 0);
+    CHECK(f.On(parcel, "readLong", "()J").AsLong() == 0);
+    CHECK(f.On(parcel, "readFloat", "()F").AsFloat() == 0);
+    CHECK(f.On(parcel, "readDouble", "()D").AsDouble() == 0);
+    CHECK_FALSE(f.On(parcel, "readString", "()Ljava/lang/String;").ref.IsValid());
+    CHECK_FALSE(f.On(parcel, "readStrongBinder", "()Landroid/os/IBinder;").ref.IsValid());
+    const auto array = f.On(parcel, "createByteArray", "()[B").ref;
+    REQUIRE(array.IsValid());
+    CHECK(f.model.ArrayLength(array) == 0);
+    CHECK(f.OnOutcome(parcel, "enforceInterface", "(Ljava/lang/String;)V", {VmValue::Ref(f.vm.NewStringUtf8("probe"))})
+              .exception_class == f.linker.ResolveDescriptor("Ljava/lang/SecurityException;"));
+    CHECK(position() == 0);
+    f.On(parcel, "writeInt", "(I)V", {VmValue::Int(7)});
+    CHECK(f.On(parcel, "readInt", "()I").AsInt() == 0);
+    CHECK(position() == 4);
+    f.On(parcel, "setDataPosition", "(I)V", {VmValue::Int(0)});
+    CHECK(f.On(parcel, "readLong", "()J").AsLong() == 0);
+    CHECK(position() == 0);
+    CHECK_FALSE(f.On(parcel, "readString", "()Ljava/lang/String;").ref.IsValid());
+    CHECK(position() == 4);
+    f.On(parcel, "setDataPosition", "(I)V", {VmValue::Int(0)});
+    CHECK_FALSE(f.On(parcel, "createByteArray", "()[B").ref.IsValid());
+    CHECK(position() == 4);
+}
+
 TEST_CASE("DVM-86 Base64 and sparse arrays preserve data semantics") {
     AndroidValueVm fixture;
     const auto input = fixture.Bytes("OGPlay");

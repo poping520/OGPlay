@@ -1037,7 +1037,7 @@ Decl Declare_android_os_Parcel_Natives(const Context& context) {
     };
     const auto read = [](Backing& parcel, const std::size_t count) {
         if (count > parcel.bytes.size() - std::min(parcel.position, parcel.bytes.size()))
-            throw dx::VmJavaThrow{"Ljava/lang/IndexOutOfBoundsException;", "Parcel underflow"};
+            return std::span<const std::byte>{};
         const auto start = parcel.position;
         parcel.position += count;
         return std::span<const std::byte>(parcel.bytes).subspan(start, count);
@@ -1049,6 +1049,7 @@ Decl Declare_android_os_Parcel_Natives(const Context& context) {
     };
     const auto read32 = [read](Backing& parcel) {
         const auto bytes = read(parcel, 4U);
+        if (bytes.empty()) return std::uint32_t{};
         return std::uint32_t(bytes[0]) | (std::uint32_t(bytes[1]) << 8U) | (std::uint32_t(bytes[2]) << 16U) |
                (std::uint32_t(bytes[3]) << 24U);
     };
@@ -1243,24 +1244,23 @@ Decl Declare_android_os_Parcel_Natives(const Context& context) {
             return dx::VmValue::Void();
         },
         native_flags);
+    const auto readString = [read32, read](Backing& p) -> std::optional<std::u16string> {
+        const auto length = read32(p);
+        if (length > kMaxParcelBytes / 2U) return std::nullopt;
+        // readString16Inplace consumes the terminator and padding in one read.
+        const auto bytes = read(p, ((length + 1U) * 2U + 3U) & ~3U);
+        if (bytes.empty()) return std::nullopt;
+        std::u16string value;
+        value.reserve(length);
+        for (std::size_t i = 0; i < length; ++i)
+            value.push_back(char16_t(std::uint16_t(bytes[2 * i]) | (std::uint16_t(bytes[2 * i + 1]) << 8U)));
+        return value;
+    };
     builder.StaticMethod(
         "nativeReadString", "(I)Ljava/lang/String;",
-        [require, read32, read](dx::IntrinsicContext& call) {
-            auto& p = require(call.arguments[0].AsInt());
-            const auto length = read32(p);
-            if (length == 0xffffffffU) return dx::VmValue::Ref(dx::VmObjectRef{});
-            if (length > (kMaxParcelBytes / 2U))
-                throw dx::VmJavaThrow{"Ljava/lang/IndexOutOfBoundsException;", "string length"};
-            std::u16string value;
-            value.reserve(length);
-            for (std::uint32_t i = 0; i < length; ++i) {
-                const auto b = read(p, 2U);
-                value.push_back(char16_t(std::uint16_t(b[0]) | (std::uint16_t(b[1]) << 8U)));
-            }
-            static_cast<void>(read(p, 2U));
-            while ((p.position & 3U) != 0U)
-                static_cast<void>(read(p, 1U));
-            return dx::VmValue::Ref(call.vm.Model().NewString(value));
+        [require, readString](dx::IntrinsicContext& call) {
+            const auto value = readString(require(call.arguments[0].AsInt()));
+            return dx::VmValue::Ref(value ? call.vm.Model().NewString(*value) : dx::VmObjectRef{});
         },
         native_flags);
     builder.StaticMethod(
@@ -1291,15 +1291,12 @@ Decl Declare_android_os_Parcel_Natives(const Context& context) {
         [require, read32, read](dx::IntrinsicContext& call) {
             auto& p = require(call.arguments[0].AsInt());
             const auto length = read32(p);
-            if (length == 0xffffffffU) return dx::VmValue::Ref(dx::VmObjectRef{});
-            if (length > kMaxParcelBytes)
-                throw dx::VmJavaThrow{"Ljava/lang/IndexOutOfBoundsException;", "array length"};
-            const auto bytes = read(p, length);
+            if (length > kMaxParcelBytes) return dx::VmValue::Ref(dx::VmObjectRef{});
+            const auto bytes = read(p, (length + 3U) & ~3U);
+            if (bytes.size() < length) return dx::VmValue::Ref(dx::VmObjectRef{});
             const auto result = call.vm.Model().NewPrimitiveArray(call.vm.Linker().ResolveDescriptor("[B"),
                                                                   JniPrimitiveKind::byte, static_cast<JniSize>(length));
-            call.vm.Model().WriteByteRegion(result, 0, bytes);
-            while ((p.position & 3U) != 0U)
-                static_cast<void>(read(p, 1U));
+            call.vm.Model().WriteByteRegion(result, 0, bytes.first(length));
             return dx::VmValue::Ref(result);
         },
         native_flags);
@@ -1319,7 +1316,7 @@ Decl Declare_android_os_Parcel_Natives(const Context& context) {
         [require, read](dx::IntrinsicContext& call) {
             auto& p = require(call.arguments[0].AsInt());
             const auto offset = p.position;
-            static_cast<void>(read(p, 16U));
+            if (read(p, 16U).empty()) return dx::VmValue::Ref(dx::VmObjectRef{});
             const auto it = std::find_if(p.binders.begin(), p.binders.end(),
                                          [offset](const auto& r) { return r.offset == offset; });
             return dx::VmValue::Ref(it == p.binders.end() ? dx::VmObjectRef{} : it->binder);
@@ -1485,23 +1482,11 @@ Decl Declare_android_os_Parcel_Natives(const Context& context) {
         native_flags);
     builder.StaticMethod(
         "nativeEnforceInterface", "(ILjava/lang/String;)V",
-        [context, require, read32, read](dx::IntrinsicContext& call) {
+        [context, require, read32, readString](dx::IntrinsicContext& call) {
             auto& p = require(call.arguments[0].AsInt());
             const auto policy = read32(p);
-            const auto length = read32(p);
-            const auto remaining = p.bytes.size() - p.position;
-            if (length > kMaxParcelBytes / 2U || (static_cast<std::size_t>(length) + 1U) * 2U > remaining)
-                throw dx::VmJavaThrow{"Ljava/lang/SecurityException;", "invalid Binder interface length"};
-            std::u16string actual;
-            actual.reserve(length);
-            for (std::uint32_t i = 0; i < length; ++i) {
-                const auto b = read(p, 2U);
-                actual.push_back(char16_t(std::uint16_t(b[0]) | (std::uint16_t(b[1]) << 8U)));
-            }
-            static_cast<void>(read(p, 2U));
-            while ((p.position & 3U) != 0U)
-                static_cast<void>(read(p, 1U));
-            if (actual != call.vm.Model().StringValue(call.arguments[1].ref))
+            const auto actual = readString(p);
+            if (!actual || *actual != call.vm.Model().StringValue(call.arguments[1].ref))
                 throw dx::VmJavaThrow{"Ljava/lang/SecurityException;", "Binder interface mismatch"};
             context->binder_threads[call.vm.CurrentContextToken()].strict_mode_policy =
                 static_cast<std::int32_t>(policy);

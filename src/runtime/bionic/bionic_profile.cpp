@@ -45,24 +45,36 @@ void DropApi19BoundarySoname(loader::Elf32LinkModule& module, const AndroidApi a
     }
 }
 
-void ReuseLoadedDependencyNames(loader::Elf32LinkModule& module, std::span<const loader::Elf32LinkModule> loaded,
+void ReuseLoadedDependencyNames(const BionicProfile& profile, loader::Elf32LinkModule& module,
+                                std::span<const loader::Elf32LinkModule> loaded,
+                                std::span<const loader::Elf32LinkModule> batch,
                                 const std::set<std::string, std::less<>>& present_names) {
+    if (profile.api != AndroidApi::api19) return;
     for (auto& needed : module.dynamic.needed) {
         const auto slash = needed.rfind('/');
         if (slash == std::string::npos || present_names.contains(needed)) continue;
         const auto basename = std::string_view(needed).substr(slash + 1U);
-        const auto existing = std::ranges::find(loaded, basename, &loader::Elf32LinkModule::name);
-        if (existing == loaded.end()) continue;
+        const auto find_file =
+            [basename](std::span<const loader::Elf32LinkModule> modules) -> const loader::Elf32LinkModule* {
+            const auto it = std::ranges::find(modules, basename, &loader::Elf32LinkModule::name);
+            return it == modules.end() ? nullptr : &*it;
+        };
+        // KitKat inherits system libraries from zygote. An APK sibling in
+        // this batch has no such loaded-file identity.
+        auto* existing = find_file(loaded);
+        if (!existing && std::ranges::find(profile.guest_libraries, basename) != profile.guest_libraries.end())
+            existing = find_file(batch);
+        if (!existing && !IsAndroidBoundaryLibrary(profile.api, basename)) continue;
 
         // Keep relocations and later constructor/handle lookups on the same dependency.
         if (module.versions) {
             for (auto& version : module.versions->symbols) {
                 if (version.kind == loader::Elf32SymbolVersionKind::requirement && version.dependency == needed) {
-                    version.dependency = CanonicalName(*existing);
+                    version.dependency = existing ? CanonicalName(*existing) : basename;
                 }
             }
         }
-        needed = existing->name;
+        needed.erase(0, slash + 1U);
     }
 }
 
@@ -349,7 +361,8 @@ loader::Elf32LinkNamespace BuildBionicLinkNamespace(
     }
 
     std::set<std::string, std::less<>> required_boundaries;
-    for (const auto& module : modules) {
+    for (auto& module : modules) {
+        ReuseLoadedDependencyNames(profile, module, {}, modules, present_names);
         for (const auto& needed : module.dynamic.needed) {
             if (!present_names.contains(needed) &&
                 IsAndroidBoundaryLibrary(profile.api, needed)) {
@@ -394,9 +407,7 @@ loader::Elf32LinkNamespaceExtension ExtendBionicLinkNamespace(
         required_boundaries.insert(std::string(root_name));
     }
     for (auto& module : modules) {
-        if (profile.api == AndroidApi::api19) {
-            ReuseLoadedDependencyNames(module, link_namespace.modules, present_names);
-        }
+        ReuseLoadedDependencyNames(profile, module, link_namespace.modules, modules, present_names);
         for (const auto& needed : module.dynamic.needed) {
             if (!present_names.contains(needed) &&
                 IsAndroidBoundaryLibrary(profile.api, needed)) {

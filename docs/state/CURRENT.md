@@ -31,6 +31,9 @@ Linux x64 第一阶段：release CLI 与 dev 单元测试可构建，HAL、WebVi
 
 | 游戏 | 平台 | 到达点 | 阻塞 / 待办 | 任务 |
 | --- | --- | --- | --- | --- |
+| Asphalt 7 (`com.gameloft.android.ANMP.GloftA7HM`) | macOS | Release/threaded 联网存档副本，未再触发 Parcel underflow，呈现 900 帧、退出 0 | 比赛与长时运行未验。证据 `.local/batch1-startup-fix/asphalt7.log` | — |
+| ME Infiltrator (`com.ea.games.meinfiltrator_gamepad`) | macOS | Release/threaded 联网存档副本，越过带路径的系统库依赖装载，呈现 600 帧、退出 0 | 关卡与长时运行未验。证据 `.local/batch1-startup-fix/me.log` | — |
+| Swing Copters (`com.dotgears.swing`) | macOS | Release/threaded 联网全新沙盒连续 10 次均触发 Play 登录，均呈现 180 帧、退出 0 | 操作与长时运行未验。证据 `.local/batch1-startup-fix/swing-01.log` 至 `swing-10.log` | — |
 | Hill Climb Racing (`com.fingersoft.hillclimb`) | macOS | Release/threaded 存档副本进入 COUNTRYSIDE 选关主菜单，点击 MORE → Share 后返回菜单，正常退出 | 系统分享框按 UI 降级忽略。GetJar 初始化数组越界和域名解析失败未阻塞游戏。证据 `.local/hill-intent-fix/` | — |
 | Sprinkle Islands (`com.mediocre.sprinkle2`) | macOS | Release/threaded 全新沙盒，点击第 1 关进入热带岛屿，关闭关卡提示后显示消防车和火场，退出 0 | 无 CreateAudioPlayer 失败，未验证通关和听感。证据 `.local/opensles-api19-players/sprinkle/` | — |
 | Granny Smith (`com.mediocre.grannysmith`) | macOS | Release/threaded 全新沙盒，从标题进入选关地图，退出 0 | 无 CreateAudioPlayer 失败，未验证关卡和听感。证据 `.local/opensles-api19-players/granny/` | — |

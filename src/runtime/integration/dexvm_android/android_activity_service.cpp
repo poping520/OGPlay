@@ -159,6 +159,26 @@ void Result(dx::Interpreter& vm, RomActivityState& s, const Record& r) {
     Send(vm, s, "scheduleSendResult", "(Landroid/os/IBinder;Ljava/util/List;)V", {V::Ref(r.caller), V::Ref(list)});
 }
 
+constexpr auto kPlayActivityResult = "Lorg/ogplay/framework/LocalPlayActivityResult;";
+constexpr auto kPlayResultConstructor = "(Landroid/os/IBinder;ILjava/lang/String;Landroid/content/Intent;)V";
+// Allow time to see and dismiss the Play screen. An immediate result can
+// pause/resume the caller before its GL thread has initialized the engine.
+constexpr std::int64_t kPlayCancelDelayMillis = 1000;
+
+void PostPlayResult(dx::IntrinsicContext& call, const Context& context, Ref data) {
+    const auto request = call.arguments[6].AsInt();
+    if (request < 0 || !Find(Activities(context), call.arguments[4].ref)) return;
+    auto& vm = call.vm;
+    const auto data_root = vm.ProtectReferences(std::array{data});
+    const auto task = NewPlatformObject(vm, kPlayActivityResult, kPlayResultConstructor,
+                                        {call.arguments[4], call.arguments[6], call.arguments[5], V::Ref(data)});
+    const auto root = vm.ProtectReferences(std::array{task});
+    const auto handler = NewPlatformObject(vm, "Landroid/os/Handler;", "(Landroid/os/Looper;)V",
+                                           {V::Ref(EnsureMainLooper(vm, context))});
+    static_cast<void>(CallAndroidMethod(vm, handler, "postDelayed", "(Ljava/lang/Runnable;J)Z",
+                                        {V::Ref(task), V::Long(kPlayCancelDelayMillis)}));
+}
+
 void Destroy(dx::Interpreter& vm, const Context& context, RomActivityState& s, Record& r) {
     if (r.destroying) return;
     Result(vm, s, r);
@@ -493,7 +513,9 @@ void AddRomActivityMethods(dx::IntrinsicClassBuilder& b, const Context& context)
                 c.arguments[5].ref.IsValid() ? std::optional{c.vm.StringUtf8(c.arguments[5].ref)} : std::nullopt;
             const std::array args{c.arguments[2]};
             dx::IntrinsicContext resolve{c.vm, c.arguments[4].ref, args};
-            auto cmd = ResolveAndroidActivity(resolve, context, c.arguments[6].AsInt(), c.arguments[3].ref);
+            bool play_sign_in = false;
+            auto cmd =
+                ResolveAndroidActivity(resolve, context, c.arguments[6].AsInt(), c.arguments[3].ref, &play_sign_in);
             if (cmd) {
                 const auto intent_root = c.vm.ProtectReferences(std::array{cmd->intent});
                 cmd->result_who = result_who;
@@ -529,6 +551,8 @@ void AddRomActivityMethods(dx::IntrinsicClassBuilder& b, const Context& context)
                 }
                 s.pending.push_back(*cmd);
                 Drain(c.vm, context);
+            } else if (play_sign_in) {
+                PostPlayResult(c, context, Ref{});
             } else if (c.arguments[6].AsInt() >= 0) {
                 // No Activity was launched to deliver a later result.
                 Record store;
@@ -553,8 +577,7 @@ void AddRomActivityMethods(dx::IntrinsicClassBuilder& b, const Context& context)
             if (found == context->pending_intents.end())
                 throw dx::VmJavaThrow{"Ljava/lang/IllegalArgumentException;", "Bad PendingIntent object"};
             if (found->second.canceled) return V::Int(-6);  // ActivityManager.START_CANCELED
-            // Only Play Store / GMS screens (purchase, account picker) are launched this way; the user backs
-            // out of them at once.
+            // Only Play Store / GMS screens (purchase, account picker) are launched this way.
             if (!IsGooglePlayPackage(found->second.creator_package)) {
                 if (auto* ledger = c.vm.Ledger()) ledger->RecordUnimplemented("dexvm.pending_intent", 0);
                 throw dx::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;",
@@ -562,13 +585,8 @@ void AddRomActivityMethods(dx::IntrinsicClassBuilder& b, const Context& context)
             }
             if (c.arguments[9].ref.IsValid()) RecordUiDegraded(c.vm, "Activity start transition animation");
             const auto record = found->second;
-            Record cancel;
-            cancel.caller = c.arguments[4].ref;
-            cancel.request = c.arguments[6].AsInt();
-            if (c.arguments[5].ref.IsValid()) cancel.result_who = c.vm.StringUtf8(c.arguments[5].ref);
-            cancel.result_data = CancelGooglePlayActivity(c.vm, context, record, cancel.request);
-            const auto data_root = c.vm.ProtectReferences(std::array{cancel.result_data});
-            Result(c.vm, s, cancel);
+            const auto data = CancelGooglePlayActivity(c.vm, context, record, c.arguments[6].AsInt());
+            PostPlayResult(c, context, data);
             return V::Int(0);
         });
     b.VirtualMethod("finishActivity", "(Landroid/os/IBinder;ILandroid/content/Intent;)Z",
@@ -1183,10 +1201,9 @@ void RecordSecondaryProcessService(dx::Interpreter& vm, const std::string_view a
 
 }  // namespace
 
-std::optional<DexVmAndroidContext::ActivityCommand> ResolveAndroidActivity(dx::IntrinsicContext& call,
-                                                                           const Context& context,
-                                                                           const std::int32_t request_code,
-                                                                           dx::VmObjectRef resolved_type) {
+std::optional<DexVmAndroidContext::ActivityCommand>
+ResolveAndroidActivity(dx::IntrinsicContext& call, const Context& context, const std::int32_t request_code,
+                       dx::VmObjectRef resolved_type, bool* play_sign_in) {
     if (context->process_stopping) throw dx::VmJavaThrow{"Ljava/lang/IllegalStateException;", "process is stopping"};
     const auto intent = call.arguments[0].ref;
     if (!intent.IsValid()) throw dx::VmJavaThrow{"Ljava/lang/NullPointerException;", "intent is null"};
@@ -1267,6 +1284,7 @@ std::optional<DexVmAndroidContext::ActivityCommand> ResolveAndroidActivity(dx::I
                 if (!context->google_play)
                     throw dx::VmJavaThrow{"Landroid/content/ActivityNotFoundException;",
                                           "Play services is not installed"};
+                if (play_sign_in) *play_sign_in = true;
                 RecordGooglePlay(call.vm, "activity.play_services_sign_in");
                 if (auto* logger = call.vm.Log())
                     logger->Write(base::LogLevel::info, "runtime.android.google_play", "user left Play activity", {},
@@ -1352,6 +1370,39 @@ std::optional<DexVmAndroidContext::ActivityCommand> ResolveAndroidActivity(dx::I
     return DexVmAndroidContext::ActivityCommand{
         call.receiver,   copy, "L" + activity_class + ";", component_name, std::nullopt, request_code, launch_mode,
         package_affinity};
+}
+
+Decl Declare_local_PlayActivityResult_Class(const Context& context) {
+    auto builder =
+        dx::IntrinsicClassBuilder::Class(kPlayActivityResult, "Ljava/lang/Object;", {"Ljava/lang/Runnable;"});
+    const auto caller = builder.BoundInstanceField("caller", "Landroid/os/IBinder;", dx::kAccPrivate);
+    const auto request = builder.BoundInstanceField("request", "I", dx::kAccPrivate);
+    const auto who = builder.BoundInstanceField("resultWho", "Ljava/lang/String;", dx::kAccPrivate);
+    const auto data = builder.BoundInstanceField("data", "Landroid/content/Intent;", dx::kAccPrivate);
+    builder.Constructor(kPlayResultConstructor, [=](dx::IntrinsicContext& call) {
+        dx::IntrinsicCall fields(call);
+        fields.SetRef(caller, call.arguments[0].ref);
+        fields.SetInt(request, call.arguments[1].AsInt());
+        fields.SetRef(who, call.arguments[2].ref);
+        fields.SetRef(data, call.arguments[3].ref);
+        return V::Void();
+    });
+    builder.VirtualMethod("run", "()V", [=](dx::IntrinsicContext& call) {
+        if (context->process_stopping || !context->rom_activities) return V::Void();
+        auto& s = *context->rom_activities;
+        dx::IntrinsicCall fields(call);
+        const auto token = fields.GetRef(caller);
+        const auto* owner = Find(s, token);
+        if (s.host_closing || !owner || owner->finishing || owner->destroying) return V::Void();
+        Record cancel;
+        cancel.caller = token;
+        cancel.request = fields.GetInt(request);
+        if (const auto name = fields.GetRef(who); name.IsValid()) cancel.result_who = call.vm.StringUtf8(name);
+        cancel.result_data = fields.GetRef(data);
+        Result(call.vm, s, cancel);
+        return V::Void();
+    });
+    return std::move(builder).Build();
 }
 
 Decl Declare_local_ActivityService_Class(const Context& context) {

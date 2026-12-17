@@ -874,14 +874,10 @@ void BindAndroidMemorySyscalls(A32SyscallDispatcher& dispatcher, memory::Address
     const auto unmap_locked = [&address_space, state](const memory::GuestRange& range) {
         address_space.RejectProtectedMutation(range, "munmap");
         auto next = state->Without(range.Start().Value(), range.EndExclusive());
-        const auto mapped = address_space.DescribeMappings();
+        const auto mapped = address_space.DescribeMappings(range);
         state->WriteBack(address_space, range.Start().Value(), range.EndExclusive());
-        for (const auto& m : mapped) {
-            const auto begin = std::max<std::uint64_t>(m.range.Start().Value(), range.Start().Value());
-            const auto end = std::min(m.range.EndExclusive(), range.EndExclusive());
-            if (begin < end)
-                address_space.Unmap({memory::GuestAddress{static_cast<std::uint32_t>(begin)}, end - begin});
-        }
+        for (const auto& m : mapped)
+            address_space.Unmap(m.range);
         state->mappings.swap(next);
         state->Unlock(range.Start().Value(), range.EndExclusive());
     };
@@ -1089,10 +1085,9 @@ void BindAndroidMemorySyscalls(A32SyscallDispatcher& dispatcher, memory::Address
             (void)thread_id;
             std::uint64_t cursor = address.Value();
             bool hole{};
-            for (const auto& mapping : address_space.DescribeMappings()) {
-                const auto begin = std::max<std::uint64_t>(mapping.range.Start().Value(), address.Value());
-                const auto end = std::min(mapping.range.EndExclusive(), range.EndExclusive());
-                if (begin >= end) continue;
+            for (const auto& mapping : address_space.DescribeMappings(range)) {
+                const std::uint64_t begin = mapping.range.Start().Value();
+                const auto end = mapping.range.EndExclusive();
                 if (begin > cursor) hole = true;
                 for (auto page = begin; page < end; page += page_size)
                     if ((flags & kMsInvalidate) && state->Locked(page)) return -16;
@@ -1288,9 +1283,12 @@ void BindAndroidMemorySyscalls(A32SyscallDispatcher& dispatcher, memory::Address
                 }
 
                 // Approximate a VMA by equal page protection and mapping identity.
-                const auto mapped = address_space.DescribeMappings();
-                auto vma = std::ranges::find_if(mapped, [&](const auto& m) { return m.range.Contains(address); });
-                if (vma == mapped.end()) return -14;
+                // Include one more page so clipping cannot make a VMA prefix look eligible for in-place growth.
+                const auto probe_end =
+                    std::min(std::uint64_t{a[0]} + old_size + page_size, memory::kGuestAddressSpaceSize);
+                const auto mapped = address_space.DescribeMappings({address, probe_end - a[0]});
+                const auto vma = mapped.begin();
+                if (vma == mapped.end() || !vma->range.Contains(address)) return -14;
                 auto vma_end = vma->range.EndExclusive();
                 const bool locked = state->Locked(a[0]);
                 // mlock splits VMAs at every change of VM_LOCKED.

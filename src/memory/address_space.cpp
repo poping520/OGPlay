@@ -654,17 +654,20 @@ public:
 
     [[nodiscard]] DirectMemoryPageTable* DirectReadPageTable() noexcept { return direct_read_page_table_.get(); }
 
-    [[nodiscard]] std::vector<MemoryMappingInfo> DescribeMappings(const std::size_t maximum_ranges) const {
+    [[nodiscard]] std::vector<MemoryMappingInfo> DescribeMappings(const GuestRange& range,
+                                                                  const std::size_t maximum_ranges) const {
+        ValidatePageRange(range);
         std::scoped_lock lock(mutex_);
         std::vector<MemoryMappingInfo> result;
-        std::size_t first = 0;
-        while (first < pages_.size()) {
+        auto first = range.Start().Value() / page_size_;
+        const auto limit = range.EndExclusive() / page_size_;
+        while (first < limit) {
             if (!mapped_[first]) {
                 ++first;
                 continue;
             }
             auto last = first + 1;
-            while (last < pages_.size() && mapped_[last] && pages_[last] == pages_[first])
+            while (last < limit && mapped_[last] && pages_[last] == pages_[first])
                 ++last;
             if (result.size() >= maximum_ranges) throw std::length_error("guest mapping metadata limit exceeded");
             result.push_back(
@@ -1140,7 +1143,12 @@ std::optional<MemoryStatistics> AddressSpace::TrySnapshot() const {
 }
 
 std::vector<MemoryMappingInfo> AddressSpace::DescribeMappings(const std::size_t maximum_ranges) const {
-    return impl_->DescribeMappings(maximum_ranges);
+    return DescribeMappings({GuestAddress{}, kGuestAddressSpaceSize}, maximum_ranges);
+}
+
+std::vector<MemoryMappingInfo> AddressSpace::DescribeMappings(const GuestRange& range,
+                                                              const std::size_t maximum_ranges) const {
+    return impl_->DescribeMappings(range, maximum_ranges);
 }
 
 MemorySnapshot AddressSpace::CaptureSnapshot() const {

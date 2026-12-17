@@ -69,6 +69,8 @@
   包含 R/RX；不得用于写入或取指。observer 禁用，两张表使用相同映射发布及恢复边界。
 - `DescribeMappings(maximum_ranges)`：同一锁内按地址合并连续同权限已映射页，仅返回
   range/protection；包含 PROT_NONE，超限明确失败，不复制 guest 内容。
+  重载 `DescribeMappings(range, maximum_ranges)` 要求起址和长度均按页对齐，否则抛出
+  `std::invalid_argument`；仅扫描区间内的页，返回的映射段裁剪到该区间。
 - `RegisterProtectedOwner/MapProtectedAnywhere/ResolveProtected/UnmapProtected`：显式 owner
   capability 管理稳定 RW payload 范围；first-fit 复用同一账本，避开全部已占页，不另设固定堆区。
   owner bootstrap 一次验证完整 RW 范围后取得内部 backing 地址，只供上层封装 typed accessor；

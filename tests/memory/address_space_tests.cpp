@@ -425,6 +425,23 @@ TEST_CASE("VFS-05 mapping metadata tracks permissions replacement and holes") {
     space.Map({GuestAddress{0xfffff000}, 0x1000}, PageProtection::execute);
     maps = space.DescribeMappings();
     CHECK(static_cast<std::uint64_t>(maps.back().range.Start().Value()) + maps.back().range.Size() == (UINT64_C(1) << 32U));
+    maps = space.DescribeMappings({GuestAddress{0xfffff000}, 0x1000});
+    REQUIRE(maps.size() == 1);
+    CHECK(maps.front().range.EndExclusive() == kGuestAddressSpaceSize);
+
+    space.Map({GuestAddress{0x14000}, 0x3000}, PageProtection::none);
+    const GuestRange query{GuestAddress{0x11000}, 0x5000};
+    maps = space.DescribeMappings(query, 2);
+    REQUIRE(maps.size() == 2);
+    CHECK(maps[0].range == GuestRange(GuestAddress{0x11000}, 0x2000));
+    CHECK(maps[0].protection == (PageProtection::read | PageProtection::write));
+    CHECK(maps[1].range == GuestRange(GuestAddress{0x14000}, 0x2000));
+    CHECK(maps[1].protection == PageProtection::none);
+    CHECK(space.DescribeMappings({GuestAddress{0x13000}, 0x1000}).empty());
+    CHECK_THROWS_AS(static_cast<void>(space.DescribeMappings(query, 1)), std::length_error);
+    CHECK_THROWS_AS(static_cast<void>(space.DescribeMappings({GuestAddress{0x11001}, 0x1000})), std::invalid_argument);
+    CHECK_THROWS_AS(static_cast<void>(space.DescribeMappings({GuestAddress{0x11000}, 0x1001})), std::invalid_argument);
+
     AddressSpace other;
     CHECK(other.DescribeMappings().empty());
 }

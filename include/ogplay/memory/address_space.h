@@ -228,6 +228,8 @@ public:
     [[nodiscard]] std::optional<MemoryStatistics> TrySnapshot() const;
     // Metadata only, bounded by maximum_ranges; never copies guest contents.
     [[nodiscard]] std::vector<MemoryMappingInfo> DescribeMappings(std::size_t maximum_ranges = 65536) const;
+    [[nodiscard]] std::vector<MemoryMappingInfo> DescribeMappings(const GuestRange& range,
+                                                                  std::size_t maximum_ranges = 65536) const;
     [[nodiscard]] MemorySnapshot CaptureSnapshot() const;
     void RestoreSnapshot(const MemorySnapshot& snapshot);
 

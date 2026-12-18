@@ -27,7 +27,12 @@ inline constexpr bool kWindowsHost = true;
 #else
 inline constexpr bool kWindowsHost = false;
 #endif
-#if defined(__APPLE__)
+#if defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)
+inline constexpr bool kIosHost = true;
+#else
+inline constexpr bool kIosHost = false;
+#endif
+#if defined(__APPLE__) && !defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)
 inline constexpr bool kMacHost = true;
 #else
 inline constexpr bool kMacHost = false;

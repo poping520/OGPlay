@@ -13,7 +13,7 @@ std::string DescribeUnhandledException(std::exception_ptr failure) {
     return detail::DescribeRuntimeFailure(failure);
 }
 
-int RunGame(GameRunOptions options, const LogConfig& config) {
+static int RunGameImpl(GameRunOptions options, const LogConfig& config, bool in_sdl) {
     ValidateGameRunOptions(options);
     std::optional<RunningLease> running;
     if (options.library_root && options.installation_id) running.emplace(*options.library_root, *options.installation_id);
@@ -38,9 +38,17 @@ int RunGame(GameRunOptions options, const LogConfig& config) {
     };
     char name[] = "ogplay";
     char* argv[]{name, nullptr};
-    const int result = SDL_RunApp(1, argv, callback, nullptr);
+    const int result = in_sdl ? callback(1, argv) : SDL_RunApp(1, argv, callback, nullptr);
     active = nullptr;
     if (invocation.error) detail::RethrowRuntimeFailure(invocation.error);
     return result;
+}
+
+int RunGameInSdl(GameRunOptions options, const LogConfig& config) {
+    return RunGameImpl(std::move(options), config, true);
+}
+
+int RunGame(GameRunOptions options, const LogConfig& config) {
+    return RunGameImpl(std::move(options), config, false);
 }
 }

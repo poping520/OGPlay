@@ -75,6 +75,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = B39A086A30D4C7560095945F /* Build configuration list for PBXNativeTarget "OGPlay" */;
 			buildPhases = (
+				B39A08AF30D4C7600095945F /* Build iOS host */,
 				B39A084E30D4C7550095945F /* Sources */,
 				B39A084F30D4C7550095945F /* Frameworks */,
 				B39A085030D4C7550095945F /* Resources */,
@@ -125,6 +126,33 @@
 			);
 		};
 /* End PBXProject section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		B39A08AF30D4C7600095945F /* Build iOS host */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Build iOS host";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(SRCROOT)/build/native/$(CONFIGURATION)/OGPlayHost.framework/OGPlayHost",
+				"$(TARGET_BUILD_DIR)/$(FRAMEWORKS_FOLDER_PATH)/OGPlayHost.framework",
+				"$(TARGET_BUILD_DIR)/$(FRAMEWORKS_FOLDER_PATH)/ogplay_ffmpeg.framework",
+				"$(TARGET_BUILD_DIR)/$(FRAMEWORKS_FOLDER_PATH)/libEGL.framework",
+				"$(TARGET_BUILD_DIR)/$(FRAMEWORKS_FOLDER_PATH)/libGLESv2.framework",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "\"$SRCROOT/scripts/build_host.sh\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXResourcesBuildPhase section */
 		B39A085030D4C7550095945F /* Resources */ = {

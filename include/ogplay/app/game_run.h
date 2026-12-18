@@ -143,6 +143,8 @@ struct SurfaceSize final {
 [[nodiscard]] OGPLAYCORE_API std::string_view OverlayCornerName(OverlayCorner corner) noexcept;
 [[nodiscard]] OGPLAYCORE_API std::optional<OverlayCorner> ParseOverlayCorner(std::string_view name) noexcept;
 OGPLAYCORE_API void ValidateGameRunOptions(const GameRunOptions& options);
+// For hosts already inside the SDL application callback.
+OGPLAYCORE_API int RunGameInSdl(GameRunOptions options, const LogConfig& logging = {});
 OGPLAYCORE_API int RunGame(GameRunOptions options, const LogConfig& logging = {});
 
 }  // namespace ogplay::app

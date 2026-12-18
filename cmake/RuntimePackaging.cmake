@@ -61,8 +61,10 @@ function(ogplay_stage_ffmpeg_runtime target)
     endif()
 endfunction()
 
-ogplay_stage_angle_runtime(ogplay_core)
-ogplay_stage_ffmpeg_runtime(ogplay_core)
+if(NOT IOS)
+    ogplay_stage_angle_runtime(ogplay_core)
+    ogplay_stage_ffmpeg_runtime(ogplay_core)
+endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ogplay_stage_angle_runtime(ogplay-cli)
     ogplay_stage_ffmpeg_runtime(ogplay-cli)
@@ -116,6 +118,10 @@ add_custom_target(ogplay_stage_data ALL
     COMMENT "Staging OGPlay runtime data"
     VERBATIM)
 
+if(IOS)
+    add_dependencies(OGPlayHost ogplay_stage_data)
+    return()
+endif()
 add_dependencies(ogplay-cli ogplay_stage_data)
 if(TARGET ogplay)
     add_dependencies(ogplay ogplay_stage_data)

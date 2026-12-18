@@ -1,6 +1,6 @@
 # 当前状态
 
-更新：2026-12-17。
+更新：2026-12-18。
 
 本文件是项目当前状态的快照：只写“现在怎样”，不写过程。修改时覆盖对应行，不追加流水；
 跨会话在办事项写入任务单，完成后的过程、验证明细及证据留在提交说明中。能力见 [capabilities.toml](../../capabilities.toml)，
@@ -87,6 +87,8 @@ Linux x64 第一阶段：release CLI 与 dev 单元测试可构建，HAL、WebVi
 - 输入/显示（[INP-8](KNOWN-ISSUES.md)、ADR-0142）：内置直通/Esc + 用户 input.toml；显示宽高、密度、超采样经游戏 > 全局 > 默认解析
   （[WU-PERF-17](KNOWN-ISSUES.md)）。滚轮/触控板捏合合成双指（[INP-9](KNOWN-ISSUES.md)）已手测；FPS 准星
   （[INP-10](KNOWN-ISSUES.md)）待实机验；Windows/Linux 未实跑。
+- iOS（[P1](../tasks/IOS-PORT.md)）：iPhone 11、iOS 16.2 经 TrollStore Open with JIT 启动《糖果铺》，
+  标题画面和触摸进入选关已验。当前固定启动 Demo，启动器未接入。
 - Android（[AND-1](KNOWN-ISSUES.md)）：一加 7 Pro 上 Demo 标题画面与触摸已验，退出、切后台、屏幕方向未验。
   启动器为 WebView 承载的 webui（[AND-LAUNCHER](../tasks/AND-LAUNCHER.md)），导入（含 ZIP/RAR）、设置、启动与退出回报已实测；
   Android 只含竖屏手机布局。游戏压缩包用 7-Zip 动态库，真机待验。

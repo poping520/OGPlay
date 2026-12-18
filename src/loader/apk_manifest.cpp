@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <bit>
 #include <charconv>
+#include "ogplay/hal/to_chars.h"
 #include <cmath>
 #include <array>
 #include <cstddef>
@@ -435,7 +436,7 @@ std::string CoerceManifestString(const AndroidManifestResourceValue& value) {
         const auto format = magnitude != 0 && (magnitude < 0.001F || magnitude >= 10000000.0F)
                                 ? std::chars_format::scientific
                                 : std::chars_format::fixed;
-        const auto result = std::to_chars(buffer.data(), buffer.data() + buffer.size(), number, format);
+        const auto result = hal::ToChars(buffer.data(), buffer.data() + buffer.size(), number, format);
         if (result.ec != std::errc{}) throw std::runtime_error("Manifest float conversion failed");
         auto text = std::string(buffer.data(), result.ptr);
         const auto exponent = text.find('e');

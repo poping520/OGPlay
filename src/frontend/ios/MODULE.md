@@ -1,0 +1,31 @@
+# 模块：frontend/ios
+
+## P1 游戏入口
+
+`main.mm` 导出 `OGPlayIosMain`，通过 SDL_RunApp 进入 UIKit。只在主线程检查当前进程
+CS_DEBUGGED 成功后调用 `app::RunGameInSdl`。未授权时保留提示页，等待从 TrollStore
+执行 Open with JIT 并回到前台，不进入 Dynarmic。每个进程只启动一次游戏。
+
+当前固定启动 Documents/ogplay-sweetshop.apk。文件不存在时从包内 data/demos 复制，不覆盖已有文件。
+沙盒、last-run.log 和 last-run.json 均放在 Documents。游戏装配、窗口与触摸沿用公共运行入口。
+生产路径使用 DualCodeBlock，写入和执行地址分离，按执行地址失效指令缓存；
+使用页表与回调访存，不注册依赖宿主异常的 fastmem。
+
+## 独立探针
+
+`OGPLAY_IOS_PROBE=ON` 构建 [P0](../../../docs/tasks/IOS-PORT.md) 探针 `probe.mm`，
+仅链接 SDL3、Dynarmic A32、ANGLE 和系统框架，无游戏会话。
+
+- `OGPlayIosMain` 通过 SDL_RunApp 进入 UIKit，主线程回调管理 SDL 窗口和 Metal 视图。
+  前台首次显示、恢复与尺寸变化时用 ANGLE 清屏、读回并交换缓冲。
+- 启动、回到前台及执行前均通过 csops 读取本进程 CS_DEBUGGED 状态。查询失败或未就绪时禁用三种模式。
+  用户点请求按钮后通过 [TrollStore 2.0.12 起提供的 URL 接口](https://github.com/opa334/TrollStore/releases/tag/2.0.12)
+  请求本应用的 JIT，需在 TrollStore 启用 URL Scheme。也可从 TrollStore 选择 Open with JIT。
+  请求发出不代表 JIT 可用，进程状态也不保证具体映射方式可用，最终以 A32 执行结果为准。
+- 每次点选 JIT 模式都在主线程创建独立 Jit，顺序单步执行不同 PC 的 A32 ADD，逐步核对退出原因、
+  PC 和 r0。只走回调，不注册 fastmem。编译计时从未命中缓存后生成 IR 开始，到 Emit 完成为止。
+- `probe_memory.h` 仅供 iOS 验证目标使用。mprotect 模式整段切换 RW/RX，双映射模式用 oaknut
+  DualCodeBlock 分开写入和执行，MAP_JIT 模式申请 RWX。生成、链接和重链接都使用同一对地址，
+  以执行地址失效指令缓存。申请或改权失败记录错误，不自动换模式。
+- 虚拟地址预留不触页。内存加压须单独确认，每次写入随机数据后同步记录进程物理占用，
+  手动停止或进入后台时释放加压分配。日志追加到 Documents/ios-P0.log，进程被终止后可取回。

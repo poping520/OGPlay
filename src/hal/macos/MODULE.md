@@ -6,30 +6,12 @@
 
 ## 依赖与边界
 
-- 文件克隆用 clonefile(CLONE_NOFOLLOW)，ENOTSUP/EXDEV 视为不支持。
-- socket 原语与等待器复用 `hal/posix`；`host_resolver.cpp` 用公开 CFHost 在调用线程 run loop 上做可取消解析；
-  `host_trust.cpp` 用 SecTrust 校验服务端链，异步求值依赖 blocks（该文件以 `-fblocks` 编译）。
-- 宿主只读文件使用 O_CLOEXEC/O_NOFOLLOW fd 与 pread；身份来自 fstat dev/inode，
-  EINTR 重试、取消及错误传播，不使用共享文件偏移。
-
+- 文件、虚拟内存、宿主环境、解析、信任与事件等待见 [hal/darwin](../darwin/MODULE.md)。
 - 可依赖公开 HAL 接口、SDL3 及 Apple 宿主框架。
 - 不得被除 HAL 装配点之外的上层模块直接包含。
 - 回调上层必须经过显式 HAL 接口，不包含 guest、游戏或 Android 语义。
-- `HostExecutableDirectory` 通过 dyld 查询并规范化；宿主环境覆盖使用 POSIX
-  `setenv`/`unsetenv` 并遵守公共 HAL 的作用域恢复契约。
-- 共享库加载使用 `dlopen`/`dlsym`(RTLD_NOW|RTLD_LOCAL),命名规则为
-  `lib<name>.<major>.dylib`。
-- 浮点 `FromChars` 使用 `strtof_l`/`strtod_l` 与 C locale，对齐 `std::from_chars`
-  的 general/hex 契约。
 - 游戏窗口边框由 `game_window.mm` 对 SDL 的 NSWindow 调用 `frameRectForContentRect:` 计算（SDL Cocoa
   后端不提供），供桌面窗口适配工作区；无 NSWindow 时按零。
-- 诊断触发使用 `SIGUSR1` 写 nonblocking self-pipe；signal handler 只执行 async-signal-safe
-  `write`，输出文件权限替换为 owner read/write。
-- `WaitHostEvents`（`host_events.mm`）仅在有存活 WebContent 且宿主主线程空闲时运行默认模式 CFRunLoop，
-  单次最多等待 4 ms，每处理一个 source 或超时后重算剩余时间，余下约 1 ms 经 SleepPreciseNs 完成；无 WebContent 或非主线程直接 sleep。
-  不调用 SDL PollEvents 或 guest，AppKit/SDL 通知仍排队至下一次 PollEvents 交付。
-  显式 pump_short_wait 的短等待先以零超时运行一次默认模式 CFRunLoop，再按剩余时长精确 sleep；默认短等待不变。
-
 - RGB 客户端表面存储使用有界尺寸的 BGRA IOSurface，创建/释放只经公共 HAL；
   BGRX/alpha 与绘制语义由 ANGLE 的 GL_RGB 导入处理。
 
@@ -43,7 +25,7 @@
 
 ## guest 离屏网页
 
-`web_content.mm` 直接使用系统 WKWebView，编入 ogplay_hal，不依赖启动器或 webview 第三方窗口外壳。
+`../darwin/web_content.mm` 直接使用系统 WKWebView，编入 ogplay_hal，不依赖启动器或 webview 第三方窗口外壳。
 主队列创建/调用/销毁 WebKit；异步命令保持次序，JS 完成回调解除后续命令的等待。
 `ogfile/ogcontent` 的 WKURLSchemeTask 只发资源请求事件，上层提供 MIME/编码/字节；取消后丢弃回复。
 导航委托异步等待上层决定；网络策略通过内容规则和导航检查限制，内置 file 协议始终阻断。

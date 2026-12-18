@@ -5,6 +5,7 @@
 
 #include <array>
 #include <charconv>
+#include "ogplay/hal/to_chars.h"
 #include <optional>
 #include <span>
 #include <system_error>
@@ -127,8 +128,7 @@ template <typename Integer>
 
 [[nodiscard]] std::string RenderFloat(const float value) {
     std::array<char, 64> buffer{};
-    const auto result = std::to_chars(buffer.data(), buffer.data() + buffer.size(),
-                                      value, std::chars_format::general);
+    const auto result = hal::ToChars(buffer.data(), buffer.data() + buffer.size(), value, std::chars_format::general);
     if (result.ec != std::errc{}) {
         throw PreferencesXmlError("cannot render a preferences float");
     }

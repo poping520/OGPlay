@@ -4,6 +4,7 @@
 #include <array>
 #include <bit>
 #include <charconv>
+#include "ogplay/hal/to_chars.h"
 #include <limits>
 #include <string>
 #include <string_view>
@@ -70,9 +71,8 @@ public:
 template <typename Value>
 [[nodiscard]] std::string FormatFloating(const Value value) {
     std::array<char, 64> buffer{};
-    const auto [end, error] = std::to_chars(
-        buffer.data(), buffer.data() + buffer.size(), value,
-        std::chars_format::general, std::numeric_limits<Value>::max_digits10);
+    const auto [end, error] = hal::ToChars(buffer.data(), buffer.data() + buffer.size(), value,
+                                           std::chars_format::general, std::numeric_limits<Value>::max_digits10);
     if (error != std::errc{}) return "<unavailable: floating format>";
     return std::string(buffer.data(), end);
 }

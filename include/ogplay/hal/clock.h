@@ -20,7 +20,12 @@ public:
     virtual ~Clock() = default;
     // Host metadata only; guest time remains instance ticks.
     [[nodiscard]] static std::string UtcTimestamp();
-    [[nodiscard]] static std::uint64_t SteadyTimestampNs();
+
+    [[nodiscard]] static std::uint64_t SteadyTimestampNs() {
+        return static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+                .count());
+    }
     // Host UTC wall time in Unix milliseconds. Read once per session to place
     // the guest's wall clock; guest time then advances with its own uptime.
     [[nodiscard]] static std::int64_t HostUnixTimeMillis();

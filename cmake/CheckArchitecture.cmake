@@ -28,6 +28,9 @@ set(_platform_modules
     "${ROOT}/src/hal/windows/MODULE.md"
     "${ROOT}/src/hal/linux/MODULE.md"
     "${ROOT}/src/hal/macos/MODULE.md"
+    "${ROOT}/src/hal/darwin/MODULE.md"
+    "${ROOT}/src/hal/ios/MODULE.md"
+    "${ROOT}/src/frontend/ios/MODULE.md"
     "${ROOT}/src/hal/android/MODULE.md"
     "${ROOT}/src/frontend/android/MODULE.md"
 )
@@ -62,7 +65,7 @@ foreach(_file IN LISTS _production_files)
     file(RELATIVE_PATH _relative "${ROOT}/src" "${_file}")
     # sdl_window_input.cpp is the SDL facade over per-platform window handles.
     # Android's native entry lives in frontend/android because JNI calls reach upward into frontend.
-    if(_relative MATCHES "^hal/(windows|linux|macos|android)/|^hal/sdl_window_input\\.cpp$|^frontend/android/")
+    if(_relative MATCHES "^hal/(windows|linux|macos|darwin|ios|android)/|^hal/sdl_window_input\\.cpp$|^frontend/(android|ios)/")
         continue()
     endif()
 

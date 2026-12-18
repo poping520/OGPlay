@@ -28,8 +28,11 @@ CLANG_CXX_LANGUAGE_STANDARD = c++20
 LD_RUNPATH_SEARCH_PATHS = $(inherited) @executable_path/Frameworks
 
 // IDE 调试用 Xcode 自动签名（个人/付费 team 均可），不带 OGPlay.entitlements：
-// dynamic-codesigning 无法进描述文件。发布包由 package_ipa.sh 用 ldid 重签。
+// 发布包由 package_ipa.sh 用 codesign 重签。
 CODE_SIGN_STYLE = Automatic
 
-// P1 起 Run Script 要调用 CMake 读写仓库目录，不能开脚本沙盒。
+// Run Script 要调用 CMake 读写仓库目录，不能开脚本沙盒。
 ENABLE_USER_SCRIPT_SANDBOXING = NO
+
+FRAMEWORK_SEARCH_PATHS = $(inherited) "$(SRCROOT)/build/native/$(CONFIGURATION)"
+OTHER_LDFLAGS = $(inherited) -framework OGPlayHost

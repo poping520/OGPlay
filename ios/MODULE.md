@@ -9,8 +9,8 @@ iOS 宿主工程（Xcode 根），只含入口、Info.plist、资源、签名与
 - 只出一个 `OGPlay-v<versionName>-ios-arm64.ipa`，TrollStore 与越狱设备共用：TrollStore 直接安装；越狱设备经
   TrollStore 或 AppSync Unified 安装。不出 `.deb`。
 - 系统 iOS 14.0 起（TrollStore 覆盖 14.0–17.0；越狱可更高），仅真机 arm64，不出模拟器切片。
-- JIT 依赖 `dynamic-codesigning`：不支持 App Store/普通侧载，也不支持靠外部调试器开启 JIT 的方案（含 iOS 26 TXM）。
-  拿不到可执行代码内存时启动即明确失败，不退回解释器。
+- 通过 TrollStore 的 Open with JIT 请求当前进程的 JIT 能力。不支持 App Store/普通侧载，也不支持靠外部调试器开启 JIT 的方案（含 iOS 26 TXM）。
+  未检测到 JIT 时保留诊断界面，禁止进入 Dynarmic，不退回解释器。
 - 单进程：iOS 不能起带界面的子进程，启动器与游戏同进程；一个进程只运行一个游戏，游戏结束后进程退出，用户重开 App
   回到启动器，不做进程内重启。
 - 功能范围同 Android：竖屏手机启动器（webui），不含 MCP、Dashboard 与按键编辑器。
@@ -25,19 +25,29 @@ iOS 宿主工程（Xcode 根），只含入口、Info.plist、资源、签名与
 - `OGPlay/Assets.xcassets/AppIcon`：由 `assets/icons/ogplay.png` 缩至 800px 居中、铺 `#FFF6E0` 底色（与 Android
   自适应图标底色一致）的 1024px 不透明图。
 - `Config/OGPlay.xcconfig`：目标级设置的唯一来源（工程文件里目标配置为空）。部署目标 14.0、仅 iphoneos/arm64、
-  关闭脚本沙盒（P1 起 Run Script 调 CMake）。
-- `Entitlements/OGPlay.entitlements`：`dynamic-codesigning`、扩展虚拟地址、提高内存上限、`get-task-allow`。
-  只由打包脚本经 ldid 写入，Xcode 自动签名不使用（描述文件无法包含 `dynamic-codesigning`）。
-- `scripts/package_ipa.sh`：Release 无签名构建 → ldid 自内向外签名（framework/dylib ad-hoc，主程序带 entitlements、签名标识取 bundle id）
-  → `Payload/` 压缩为 IPA，输出 `ios/build/outputs/`。版本号取根 `version.properties`。
+  关闭脚本沙盒（P0 起 Run Script 调 CMake）。
+- `Entitlements/OGPlay.entitlements`：扩展虚拟地址、提高内存上限、`get-task-allow`。
+  只由打包脚本经 codesign 写入，Xcode 自动签名不使用。TrollStore 包不得包含 `dynamic-codesigning`。
+- `scripts/build_host.sh`：Xcode Run Script 通过 `ios-arm64` 预设构建
+  [OGPlayHost](../src/frontend/ios/MODULE.md)。CMake 将核心、SDL3、Dynarmic、7-Zip、Skia、ICU51、
+  OpenSSL 静态链接进 OGPlayHost.framework，只向 Xcode 导出入口。Xcode 链接该 framework，
+  一并嵌入 FFmpeg、ANGLE EGL/GLESv2 三个动态 framework。IDE 构建按 Xcode 身份签名。
+  `ogplay_stage_data` 沿用根工程数据清单，脚本检查 API 19 framework 文件并同步到 `.app/data`。
+- `scripts/package_ipa.sh`：Release 无签名构建 → codesign 自内向外签名（framework/dylib ad-hoc，主程序带 entitlements、签名标识取 bundle id）
+  → `codesign --verify --deep --strict` → `Payload/` 压缩为 IPA，输出 `ios/build/outputs/`。版本号取根 `version.properties`。
 
 ## 构建约定
 
-- 依赖：Xcode（含 iOS 平台组件）、`ldid`（`brew install ldid`）。P1 起另需 CMake ≥ 3.28 与 Ninja。
-- IDE 调试：Xcode 自动签名装机，可断点、看日志，但没有 `dynamic-codesigning`，JIT 相关验证必须用 IPA 经 TrollStore 安装。
+- 依赖：Xcode（含 iOS 平台组件）。另需 CMake ≥ 3.28、Ninja、Python 3 和已初始化的子模块。
+  选择支持 iOS 14 部署目标的 Xcode（已验证 26.6，27.2 拒绝 14.0），可用 `DEVELOPER_DIR` 单次指定。
+- IDE 调试：Xcode 自动签名装机，可断点、看日志，JIT 相关验证必须用 IPA 经 TrollStore 安装。
   LLDB 附加时 fastmem/guest 访存异常会反复停下，需执行 `process handle SIGSEGV SIGBUS -n false -p true -s false`。
+- 按 [工具说明](../tools/README.md) 准备 API 19 的 bootdex.jar 和 framework-res.apk。
+  运行 `python3 tools/validate_android_payload.py --root data/android/19` 校验。
+- 单独构建核心用 `cmake --preset ios-arm64`、`cmake --build ios/build/native/Release --target OGPlayHost`。
+  P0 独立探针用另一构建目录和 `-DOGPLAY_IOS_PROBE=ON`，目标 `OGPlayProbe`。
 - 发布：`ios/scripts/package_ipa.sh`。
 
 ## 验证
 
-`package_ipa.sh` 成功生成 IPA 且主程序 `ldid -e` 含 `dynamic-codesigning`；运行行为需要 TrollStore 或越狱真机。
+`package_ipa.sh` 成功生成 IPA 并核对签名中的三项权限及禁用项；运行行为需要 TrollStore 或越狱真机。

@@ -1,7 +1,8 @@
 #include "ogplay/hal/clock.h"
 
 #include <cmath>
-#include <format>
+#include <iomanip>
+#include <sstream>
 #include <limits>
 #include <stdexcept>
 #include <thread>
@@ -15,14 +16,17 @@ std::int64_t Clock::HostUnixTimeMillis() {
         .count();
 }
 
-std::uint64_t Clock::SteadyTimestampNs() {
-    return static_cast<std::uint64_t>(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
-            .count());
-}
-
 std::string Clock::UtcTimestamp() {
-    return std::format("{:%FT%TZ}", std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()));
+    using namespace std::chrono;
+    const auto now = floor<seconds>(system_clock::now());
+    const auto date = year_month_day{floor<days>(now)};
+    const auto time = hh_mm_ss{now - floor<days>(now)};
+    std::ostringstream text;
+    text.imbue(std::locale::classic());
+    text << std::setfill('0') << std::setw(4) << int(date.year()) << '-' << std::setw(2) << unsigned(date.month())
+         << '-' << std::setw(2) << unsigned(date.day()) << 'T' << std::setw(2) << time.hours().count() << ':'
+         << std::setw(2) << time.minutes().count() << ':' << std::setw(2) << time.seconds().count() << 'Z';
+    return text.str();
 }
 
 namespace {

@@ -2,7 +2,15 @@
 #include "ogplay/hal/host_environment.h"
 #include "host_events.h"
 
+#include <TargetConditionals.h>
+#if TARGET_OS_IOS
+#include "../ios/web_view.h"
+#else
 #import <Cocoa/Cocoa.h>
+using HostWindow = NSWindow;
+using HostImage = NSImage;
+using HostColor = NSColor;
+#endif
 #import <WebKit/WebKit.h>
 #import <Network/Network.h>
 #include <SDL3/SDL.h>
@@ -60,9 +68,11 @@ struct Shared {
 @end
 @implementation OGPlayWebView
 
+#if !TARGET_OS_IOS
 - (NSView*)hitTest:(NSPoint)point {
     return nil;
 }
+#endif
 
 @end
 
@@ -72,7 +82,7 @@ struct Shared {
 @property(nonatomic) NSMutableDictionary<NSString*, OGPlayWebContent*>* children;
 @property(nonatomic) BOOL multipleWindows;
 @property(nonatomic) WKContentRuleList* rules;
-@property(nonatomic, weak) NSWindow* window;
+@property(nonatomic, weak) HostWindow* window;
 @property(nonatomic) NSMutableDictionary<NSString*, void (^)(NSString*)>* replies;
 @property(nonatomic) NSMutableDictionary<NSString*, id<WKURLSchemeTask>>* resources;
 @property(nonatomic) NSMutableDictionary<NSString*, id>* decisions;
@@ -97,7 +107,7 @@ struct Shared {
 @property(nonatomic) int pixelHeight;
 @property(nonatomic) NSString* appNavigation;
 @property(nonatomic) BOOL inlineNavigation;
-@property(nonatomic) NSPoint pointerPosition;
+@property(nonatomic) CGPoint pointerPosition;
 @property(nonatomic) BOOL dragging;
 - (void)drain;
 - (void)installScripts:(NSURL*)url entering:(BOOL)entering;
@@ -160,6 +170,13 @@ static NSString* const kPageShims =
     int count = 0;
     SDL_Window** windows = SDL_GetWindows(&count);
     for (int i = 0; i < count; ++i) {
+#if TARGET_OS_IOS
+        UIWindow* window = (__bridge UIWindow*)SDL_GetPointerProperty(SDL_GetWindowProperties(windows[i]),
+                                                                      SDL_PROP_WINDOW_UIKIT_WINDOW_POINTER, nullptr);
+        if (!window) continue;
+        self.web.userInteractionEnabled = NO;
+        [window insertSubview:self.web atIndex:0];
+#else
         NSWindow* window = (__bridge NSWindow*)SDL_GetPointerProperty(SDL_GetWindowProperties(windows[i]),
                                                                       SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr);
         if (!window) continue;
@@ -176,6 +193,7 @@ static NSString* const kPageShims =
             [container addSubview:content];
         }
         [container addSubview:self.web positioned:NSWindowBelow relativeTo:container.subviews.firstObject];
+#endif
         self.window = window;
         break;
     }
@@ -614,12 +632,14 @@ static NSString* const kPageShims =
                       Utf8([[NSString alloc] initWithData:history encoding:NSUTF8StringEncoding]));
     self.state->Event("title", {}, Utf8(web.title));
     self.state->Event("progress", "100");
-    if (web.interactionState) {
-        NSData* session = [NSKeyedArchiver archivedDataWithRootObject:web.interactionState
-                                                requiringSecureCoding:YES
-                                                                error:nil];
-        std::lock_guard lock(self.state->mutex);
-        self.state->session = Utf8([session base64EncodedStringWithOptions:0]);
+    if (@available(iOS 15.0, *)) {
+        if (web.interactionState) {
+            NSData* session = [NSKeyedArchiver archivedDataWithRootObject:web.interactionState
+                                                    requiringSecureCoding:YES
+                                                                    error:nil];
+            std::lock_guard lock(self.state->mutex);
+            self.state->session = Utf8([session base64EncodedStringWithOptions:0]);
+        }
     }
     self.state->Event("finished", {}, Utf8(web.URL.absoluteString));
     self.dirty = YES;
@@ -674,7 +694,7 @@ static NSString* const kPageShims =
     // Match guest pixels independently of the monitor backing scale.
     [self.web
         takeSnapshotWithConfiguration:config
-                    completionHandler:^(NSImage* image, NSError* error) {
+                    completionHandler:^(HostImage* image, NSError* error) {
                         self.snapshotPending = NO;
                         if (self.closed) return;
                         if (image && !error) {
@@ -694,7 +714,11 @@ static NSString* const kPageShims =
                                     kCGBitmapByteOrder32Little);
                             CGColorSpaceRelease(space);
                             if (context) {
-                                CGImageRef cg = [image CGImageForProposedRect:nullptr context:nil hints:nil];
+#if TARGET_OS_IOS
+                                CGImageRef cg = image.CGImage;
+#else
+                    CGImageRef cg = [image CGImageForProposedRect:nullptr context:nil hints:nil];
+#endif
                                 CGContextClearRect(context, CGRectMake(0, 0, frame.width, frame.height));
                                 CGContextDrawImage(context, CGRectMake(0, 0, frame.width, frame.height), cg);
                                 CGContextRelease(context);
@@ -765,7 +789,7 @@ public:
         auto state = state_;
         Main([state, directory = std::move(directory)] {
             WKWebsiteDataStore* store;
-            if (@available(macOS 14.0, *)) {
+            if (@available(macOS 14.0, iOS 17.0, *)) {
                 if (!directory.empty()) {
                     NSString* root = Text(directory).stringByStandardizingPath;
                     if (!root.isAbsolutePath)
@@ -873,7 +897,7 @@ public:
                             if (!--pending) complete("");
                         }];
             } else if (operation == "accept") {
-                if (@available(macOS 14.0, *))
+                if (@available(macOS 14.0, iOS 17.0, *))
                     [cookies setCookiePolicy:value == "true" ? WKCookiePolicyAllow : WKCookiePolicyDisallow
                            completionHandler:^{
                                complete("");
@@ -966,7 +990,9 @@ public:
         auto state = state_;
         auto data = storage_;
         Main([host, state, network, data, proxy = std::move(proxy)] {
+#if !TARGET_OS_IOS
             [NSApplication sharedApplication];
+#endif
             host.state = state;
             host.network = network;
             host.density = 1;
@@ -979,7 +1005,7 @@ public:
             host.initializedOrigins = [NSMutableSet new];
             WKWebViewConfiguration* config = [WKWebViewConfiguration new];
             config.websiteDataStore = data->Store();
-            if (@available(macOS 14.0, *)) {
+            if (@available(macOS 14.0, iOS 17.0, *)) {
                 if (proxy.port) {
                     // The configuration is shared by every view using this store.
                     if (!data->ProxyMatches(proxy.port, proxy.username)) {
@@ -1000,14 +1026,14 @@ public:
             [config.userContentController addScriptMessageHandler:host name:@"dirty"];
             [config.userContentController addScriptMessageHandler:host name:@"storage"];
             [config.userContentController addScriptMessageHandler:host name:@"interaction"];
-            host.web = [[OGPlayWebView alloc] initWithFrame:NSMakeRect(0, 0, 1, 1) configuration:config];
+            host.web = [[OGPlayWebView alloc] initWithFrame:CGRectMake(0, 0, 1, 1) configuration:config];
             [WebHosts() setObject:host forKey:host.web];
             host.web.navigationDelegate = host;
             host.web.UIDelegate = host;
             [host.web addObserver:host forKeyPath:@"title" options:0 context:nullptr];
             [host.web addObserver:host forKeyPath:@"estimatedProgress" options:0 context:nullptr];
             host.observing = YES;
-            host.web.underPageBackgroundColor = NSColor.clearColor;
+            if (@available(iOS 15.0, *)) host.web.underPageBackgroundColor = [HostColor clearColor];
             [host attach];
             NSMutableArray* rulesArray = [NSMutableArray new];
             NSArray* blocked = network ? @[ @"file" ] : @[ @"http", @"https", @"ws", @"wss", @"ftp", @"file" ];
@@ -1106,9 +1132,16 @@ public:
                                                                 MIMEType:Text(mime)
                                                    expectedContentLength:static_cast<NSInteger>(data.size())
                                                         textEncodingName:Text(encoding)];
-            [h.web loadSimulatedRequest:[NSURLRequest requestWithURL:target]
-                               response:response
-                           responseData:[NSData dataWithBytes:data.data() length:data.size()]];
+            if (@available(iOS 15.0, *)) {
+                [h.web loadSimulatedRequest:[NSURLRequest requestWithURL:target]
+                                   response:response
+                               responseData:[NSData dataWithBytes:data.data() length:data.size()]];
+            } else {
+                [h.web loadData:[NSData dataWithBytes:data.data() length:data.size()]
+                                 MIMEType:Text(mime)
+                    characterEncodingName:Text(encoding)
+                                  baseURL:target];
+            }
         });
     }
 
@@ -1145,7 +1178,7 @@ public:
             h.pixelHeight = height;
             h.density = density;
             h.visible = visible;
-            NSRect bounds = NSMakeRect(0, 0, width / density, height / density);
+            CGRect bounds = CGRectMake(0, 0, width / density, height / density);
 
             h.web.frame = bounds;
             h.web.configuration.preferences.javaScriptEnabled = javascript;
@@ -1188,18 +1221,21 @@ public:
     void RestoreSession(std::string state) override {
         Run([state = std::move(state)](OGPlayWebContent* h) {
             NSData* data = [[NSData alloc] initWithBase64EncodedString:Text(state) options:0];
-            Class sessionClass = [h.web.interactionState class];
-            id session = data && sessionClass
-                             ? [NSKeyedUnarchiver unarchivedObjectOfClass:sessionClass fromData:data error:nil]
-                             : nil;
-            if (session) {
-                h.web.interactionState = session;
-                WKBackForwardListItem* item = h.web.backForwardList.currentItem;
-                // setInteractionState starts restoration itself; issuing a second
-                // goTo(currentItem) cancels that provisional restoration.
-                if (item) h.appNavigation = item.URL.absoluteString;
+            if (@available(iOS 15.0, *)) {
+                Class sessionClass = [h.web.interactionState class];
+                id session = data && sessionClass
+                                 ? [NSKeyedUnarchiver unarchivedObjectOfClass:sessionClass fromData:data error:nil]
+                                 : nil;
+                if (session) {
+                    h.web.interactionState = session;
+                    WKBackForwardListItem* item = h.web.backForwardList.currentItem;
+                    // setInteractionState starts restoration itself; issuing a second
+                    // goTo(currentItem) cancels that provisional restoration.
+                    if (item) h.appNavigation = item.URL.absoluteString;
+                } else
+                    h.state->Event("error", "-1", {}, "Invalid WebView session state");
             } else
-                h.state->Event("error", "-1", {}, "Invalid WebView session state");
+                h.state->Event("error", "-1", {}, "WebView session restoration requires iOS 15");
         });
     }
 
@@ -1247,7 +1283,7 @@ public:
 
     void Pause(bool paused) override {
         Respond([=](OGPlayWebContent* h) {
-            [h.web setAllMediaPlaybackSuspended:paused completionHandler:nil];
+            if (@available(iOS 15.0, *)) [h.web setAllMediaPlaybackSuspended:paused completionHandler:nil];
             [h.web evaluateJavaScript:paused ? @"window.__ogplayPause&&window.__ogplayPause(true)"
                                              : @"window.__ogplayPause&&window.__ogplayPause(false)"
                     completionHandler:nil];
@@ -1287,10 +1323,18 @@ public:
     void Background(std::uint32_t argb) override {
         if ((argb >> 24U) < 255U) state_->Event("degraded", {}, "WebView.transparentSnapshot");
         Run([=](OGPlayWebContent* h) {
+#if TARGET_OS_IOS
+            h.web.backgroundColor = [UIColor colorWithRed:((argb >> 16) & 255) / 255.0
+                                                    green:((argb >> 8) & 255) / 255.0
+                                                     blue:(argb & 255) / 255.0
+                                                    alpha:(argb >> 24) / 255.0];
+            if (@available(iOS 15.0, *)) h.web.underPageBackgroundColor = h.web.backgroundColor;
+#else
             h.web.underPageBackgroundColor = [NSColor colorWithSRGBRed:((argb >> 16) & 255) / 255.0
                                                                  green:((argb >> 8) & 255) / 255.0
                                                                   blue:(argb & 255) / 255.0
                                                                  alpha:(argb >> 24) / 255.0];
+#endif
             h.dirty = YES;
             [h capture];
         });
@@ -1302,6 +1346,16 @@ public:
 
     void Pointer(int action, float x, float y) override {
         Run([=](OGPlayWebContent* h) {
+#if TARGET_OS_IOS
+            if (action == 0) {
+                h.pointerPosition = CGPointMake(x, y);
+                h.dragging = NO;
+            } else if (action == 1 && !h.dragging) {
+                NSString* script = [NSString stringWithFormat:@"document.elementFromPoint(%g,%g)?.click()",
+                                                              double(x / h.density), double(y / h.density)];
+                [h.web evaluateJavaScript:script completionHandler:nil];
+            } else if (action == 2) {
+#else
             const NSEventType type = action == 0   ? NSEventTypeLeftMouseDown
                                      : action == 1 ? NSEventTypeLeftMouseUp
                                                    : NSEventTypeLeftMouseDragged;
@@ -1316,12 +1370,13 @@ public:
                                               clickCount:1
                                                 pressure:action == 1 ? 0 : 1];
             if (action == 0) {
-                h.pointerPosition = NSMakePoint(x, y);
+                h.pointerPosition = CGPointMake(x, y);
                 h.dragging = NO;
                 [h.web mouseDown:event];
             } else if (action == 1)
                 [h.web mouseUp:event];
             else if (action == 2) {
+#endif
                 float dx = static_cast<float>(h.pointerPosition.x) - x,
                       dy = static_cast<float>(h.pointerPosition.y) - y;
                 if (h.dragging || std::abs(dx) + std::abs(dy) > 8) {
@@ -1330,9 +1385,11 @@ public:
                         [NSString stringWithFormat:@"window.scrollBy(%g,%g)", static_cast<double>(dx / h.density),
                                                    static_cast<double>(dy / h.density)];
                     [h.web evaluateJavaScript:scroll completionHandler:nil];
-                    h.pointerPosition = NSMakePoint(x, y);
+                    h.pointerPosition = CGPointMake(x, y);
                 }
+#if !TARGET_OS_IOS
                 [h.web mouseDragged:event];
+#endif
             }
             h.dirty = YES;
             [h capture];
@@ -1340,7 +1397,16 @@ public:
     }
 
     void Focus(bool focused) override {
+#if TARGET_OS_IOS
+        Run([=](OGPlayWebContent* h) {
+            if (focused)
+                [h.web becomeFirstResponder];
+            else
+                [h.web resignFirstResponder];
+        });
+#else
         Run([=](OGPlayWebContent* h) { [h.window makeFirstResponder:focused ? h.web : nil]; });
+#endif
     }
 
     void NavigationDecision(std::string id, bool allow) override {
@@ -1414,16 +1480,18 @@ std::shared_ptr<WebContentStorage> CreateWebContentStorage(std::string directory
 std::unique_ptr<WebContent> CreateWebContent(bool network_allowed, std::shared_ptr<WebContentStorage> storage,
                                              WebContentProxy proxy) {
     if (!NSClassFromString(@"WKWebView")) return {};
+#if !TARGET_OS_IOS
     CFDictionaryRef session = CGSessionCopyCurrentDictionary();
     if (!session) return {};
     CFRelease(session);
+#endif
     if (!storage) storage = CreateWebContentStorage({});
     return std::make_unique<MacWebContent>(network_allowed, std::static_pointer_cast<MacWebContentStorage>(storage),
                                            std::move(proxy));
 }
 
 bool WebContentProxySupported() {
-    if (@available(macOS 14.0, *)) return true;
+    if (@available(macOS 14.0, iOS 17.0, *)) return true;
     return false;
 }
 

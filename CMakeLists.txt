@@ -30,6 +30,17 @@ if(APPLE)
     set(CMAKE_OBJCXX_STANDARD 20)
 endif()
 
+set(_ogplay_native_kind SHARED)
+if(IOS)
+    option(OGPLAY_IOS_PROBE "Build the standalone P0 probe" OFF)
+    set(SDL_OPENGLES OFF CACHE BOOL "" FORCE)
+    if(OGPLAY_IOS_PROBE)
+        include(cmake/IosProbe.cmake)
+        return()
+    endif()
+    set(_ogplay_native_kind STATIC)
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -38,7 +49,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(OGPLAY_BUILD_TESTS "Build OGPlay unit and contract tests" ON)
 option(OGPLAY_WARNINGS_AS_ERRORS "Treat OGPlay warnings as errors" OFF)
 set(_ogplay_gui_default OFF)
-if(WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if(WIN32 OR (APPLE AND NOT IOS) OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(_ogplay_gui_default ON)
 endif()
 option(OGPLAY_BUILD_GUI "Build the desktop WebView host (Windows WebView2, macOS WKWebView, Linux WebKitGTK)" ${_ogplay_gui_default})
@@ -179,28 +190,35 @@ if(WIN32)
         src/hal/windows/virtual_memory.cpp
         src/hal/windows/window_icon.cpp)
 elseif(APPLE)
-    target_sources(ogplay_hal PRIVATE src/hal/macos/rgb_surface_storage.cpp)
-    target_sources(ogplay_hal PRIVATE src/hal/macos/packed_rgb_surface_storage.mm src/hal/macos/web_content.mm
-        src/hal/macos/game_window.mm)
-    set_source_files_properties(src/hal/macos/game_window.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-    set_source_files_properties(src/hal/macos/host_trust.cpp PROPERTIES COMPILE_OPTIONS "-fblocks")
-    set_source_files_properties(src/hal/macos/web_content.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc;-Wno-deprecated-declarations")
-    target_link_libraries(ogplay_hal PRIVATE "-framework Cocoa" "-framework WebKit" "-framework Network" "-framework CFNetwork")
+    target_sources(ogplay_hal PRIVATE src/hal/darwin/web_content.mm)
+    if(IOS)
+        target_sources(ogplay_hal PRIVATE src/hal/rgb_surface_storage.cpp src/hal/ios/to_chars.cpp)
+        target_link_libraries(ogplay_hal PRIVATE fmt "-framework UIKit")
+    else()
+        target_sources(ogplay_hal PRIVATE src/hal/macos/game_window.mm src/hal/macos/rgb_surface_storage.cpp
+            src/hal/macos/packed_rgb_surface_storage.mm)
+        target_link_libraries(ogplay_hal PRIVATE "-framework IOSurface")
+        set_source_files_properties(src/hal/macos/game_window.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        target_link_libraries(ogplay_hal PRIVATE "-framework Cocoa")
+    endif()
+    set_source_files_properties(src/hal/darwin/host_trust.cpp PROPERTIES COMPILE_OPTIONS "-fblocks")
+    set_source_files_properties(src/hal/darwin/web_content.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc;-Wno-deprecated-declarations")
+    target_link_libraries(ogplay_hal PRIVATE "-framework WebKit" "-framework Network" "-framework CFNetwork")
     target_link_libraries(ogplay_hal PRIVATE "-framework Metal" "-framework Foundation" "-framework QuartzCore")
-    target_link_libraries(ogplay_hal PRIVATE "-framework IOSurface" "-framework CoreFoundation")
+    target_link_libraries(ogplay_hal PRIVATE "-framework CoreFoundation")
     target_sources(ogplay_hal PRIVATE
-        src/hal/macos/file_lock.cpp
-        src/hal/macos/file_clone.cpp
-        src/hal/macos/diagnostic_trigger.cpp
-        src/hal/macos/from_chars.cpp
-        src/hal/macos/host_events.mm
-        src/hal/macos/host_environment.cpp
-        src/hal/macos/host_read_file.cpp
-        src/hal/macos/host_resolver.cpp
-        src/hal/macos/host_trust.cpp
+        src/hal/darwin/file_lock.cpp
+        src/hal/darwin/file_clone.cpp
+        src/hal/darwin/diagnostic_trigger.cpp
+        src/hal/darwin/from_chars.cpp
+        src/hal/darwin/host_events.mm
+        src/hal/darwin/host_environment.cpp
+        src/hal/darwin/host_read_file.cpp
+        src/hal/darwin/host_resolver.cpp
+        src/hal/darwin/host_trust.cpp
         src/hal/posix/native_socket.cpp
-        src/hal/macos/shared_library.cpp
-        src/hal/macos/virtual_memory.cpp)
+        src/hal/darwin/shared_library.cpp
+        src/hal/darwin/virtual_memory.cpp)
 elseif(UNIX)
     target_sources(ogplay_hal PRIVATE src/hal/rgb_surface_storage.cpp)
     if(ANDROID)
@@ -321,7 +339,7 @@ ogplay_add_module(ogplay_loader Loader
     src/loader/symbol_version.cpp
     src/loader/tls.cpp
 )
-target_link_libraries(ogplay_loader PUBLIC OGPlay::Memory PRIVATE OGPlay::Base OpenSSL::Host)
+target_link_libraries(ogplay_loader PUBLIC OGPlay::Memory PRIVATE OGPlay::Hal OGPlay::Base OpenSSL::Host)
 
 add_library(ogplay_pvrtc_vendor OBJECT
     third_party/powervr/PVRTDecompress.cpp
@@ -736,7 +754,7 @@ if(WIN32)
 endif()
 
 # Application facade aggregates runtime and shared library domain only.
-add_library(ogplay_core SHARED
+add_library(ogplay_core ${_ogplay_native_kind}
     src/frontend/app/json.cpp src/frontend/app/logging.cpp src/frontend/app/encoding.cpp
     src/frontend/app/dex_surface.cpp src/frontend/app/dex_run.cpp src/frontend/app/ui_text.cpp src/frontend/app/game_run.cpp src/frontend/app/services.cpp src/frontend/app/https.cpp src/frontend/game/run_options.cpp
     src/frontend/game/run_game.cpp src/frontend/game/run_report.cpp)
@@ -775,6 +793,21 @@ set_target_properties(ogplay_core PROPERTIES
     PDB_NAME ogplay_core
     CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
 ogplay_set_project_warnings(ogplay_core)
+
+if(IOS)
+    include(cmake/IosDual.cmake)
+    add_library(OGPlayHost SHARED src/frontend/ios/main.mm)
+    set_target_properties(OGPlayHost PROPERTIES FRAMEWORK TRUE
+        MACOSX_FRAMEWORK_IDENTIFIER org.poping520.ogplay.host
+        MACOSX_FRAMEWORK_BUNDLE_VERSION "${OGPLAY_VERSION_CODE}"
+        MACOSX_FRAMEWORK_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+        BUILD_WITH_INSTALL_RPATH ON INSTALL_NAME_DIR "@rpath")
+    target_compile_options(OGPlayHost PRIVATE -fobjc-arc)
+    target_link_libraries(OGPlayHost PRIVATE ogplay_core SDL3::SDL3 "-framework UIKit")
+    target_link_options(OGPlayHost PRIVATE "LINKER:-dead_strip" "LINKER:-exported_symbol,_OGPlayIosMain")
+    include(cmake/RuntimePackaging.cmake)
+    return()
+endif()
 
 add_custom_command(TARGET ogplay_core POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different

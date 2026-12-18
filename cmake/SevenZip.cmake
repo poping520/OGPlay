@@ -108,7 +108,7 @@ set_source_files_properties(
 set_source_files_properties("${_7z_root}/CPP/7zip/Crypto/MyAes.cpp"
     PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/UZ7_EXTRACT_ONLY,-UZ7_EXTRACT_ONLY>")
 
-add_library(ogplay_7z SHARED src/archive7z/archive7z.cpp src/archive7z/zip_read_only.cpp
+add_library(ogplay_7z ${_ogplay_native_kind} src/archive7z/archive7z.cpp src/archive7z/zip_read_only.cpp
     ${_7z_patched_sources} ${_7z_sources})
 target_include_directories(ogplay_7z PUBLIC "${PROJECT_SOURCE_DIR}/src/archive7z")
 target_include_directories(ogplay_7z SYSTEM PRIVATE
@@ -123,7 +123,10 @@ set_target_properties(ogplay_7z PROPERTIES
 # PpmdZip.cpp contains writer methods alongside the decoder. MSVC retains their
 # references in the ZIP handler vtable, so include the shared Ppmd8 encoder support
 # unit; no encoder is registered or exported by this library.
-if(WIN32)
+if(IOS)
+    # Keep static codec registration units in the final link.
+    target_link_options(ogplay_7z INTERFACE "LINKER:-force_load,$<TARGET_FILE:ogplay_7z>")
+elseif(WIN32)
     target_compile_options(ogplay_7z PRIVATE /Gy /Gw)
     target_link_options(ogplay_7z PRIVATE /OPT:REF)
     target_compile_definitions(ogplay_7z PRIVATE UNICODE _UNICODE NOMINMAX)

@@ -269,7 +269,7 @@ public:
 
         SDL_WindowFlags flags = options.hidden ? SDL_WINDOW_HIDDEN : 0;
         if (options.resizable) flags |= SDL_WINDOW_RESIZABLE;
-        if constexpr (kAndroidHost) {
+        if constexpr (kAndroidHost || kIosHost) {
             // A phone window always covers the display; fullscreen also hides the system bars
             // (SDL keeps them hidden with sticky immersive mode).
             flags |= SDL_WINDOW_FULLSCREEN;
@@ -298,14 +298,14 @@ public:
         if (window_ == nullptr) throw SdlError("SDL_CreateWindow");
         try {
             if constexpr (kWindowsHost) windows::ApplyGameWindowChrome(Win32Handle());
-            if constexpr (!kAndroidHost) FitWindowToDesktop(options);
+            if constexpr (!kAndroidHost && !kIosHost) FitWindowToDesktop(options);
             renderer_ = SDL_CreateRenderer(window_, nullptr);
             if (renderer_ == nullptr) throw SdlError("SDL_CreateRenderer");
             if constexpr (kLinuxHost) {
                 // Renderer creation can recreate the native X11 window.
                 if (BackendName() == "x11") ApplyX11WindowIdentity(window_);
             }
-            if constexpr (!kAndroidHost) {
+            if constexpr (!kAndroidHost && !kIosHost) {
                 if (!options.hidden) ShowDesktopWindow();
             }
         } catch (...) {
@@ -361,7 +361,7 @@ public:
 
     void Show() override {
         if (window_ == nullptr) throw std::logic_error("show requires an open window");
-        if constexpr (kAndroidHost) {
+        if constexpr (kAndroidHost || kIosHost) {
             if (!SDL_ShowWindow(window_)) throw SdlError("SDL_ShowWindow");
         } else {
             ShowDesktopWindow();
@@ -390,8 +390,9 @@ public:
         case WindowOrientation::portrait: directions = "Portrait PortraitUpsideDown"; break;
         case WindowOrientation::landscape: directions = "LandscapeLeft LandscapeRight"; break;
         }
-        if constexpr (kAndroidHost) {
+        if constexpr (kIosHost || kAndroidHost) {
             if (!SDL_SetHint(SDL_HINT_ORIENTATIONS, directions)) throw SdlError("SDL_SetHint(SDL_HINT_ORIENTATIONS)");
+            if constexpr (kIosHost) return;
             // SDL Android reapplies the hint in SetWindowResizable, not in a hint callback.
             // Toggle and restore: SDL skips the backend call when the flag does not change.
             const bool resizable = (SDL_GetWindowFlags(window_) & SDL_WINDOW_RESIZABLE) != 0;

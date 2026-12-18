@@ -1,4 +1,5 @@
 #include "ogplay/hal/host_environment.h"
+#include "../host_platform.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -125,6 +126,7 @@ void SetHostApplicationIdentity(const std::string_view identity) {
 std::optional<std::filesystem::path> HostUserDataDirectory() {
     const auto home = HostEnvironmentValue("HOME");
     if (!home.has_value() || home->empty()) return std::nullopt;
+    if constexpr (kIosHost) return std::filesystem::path(*home) / "Documents" / "OGPlay";
     return std::filesystem::path(*home) / "Library" / "Application Support" / "OGPlay";
 }
 

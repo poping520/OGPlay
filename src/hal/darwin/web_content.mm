@@ -132,6 +132,20 @@ static NSMapTable<WKWebView*, OGPlayWebContent*>* WebHosts() {
 // enter fullscreen, as in Chromium 30's media-player fullscreen.
 static NSString* const kPageShims =
     @"(()=>{const W=window;if(W.__ogplayUnload)return;"
+#if TARGET_OS_IOS
+     // Legacy fixed-size pages fit the body with CSS zoom. Mobile WebKit with text-size-adjust:none
+     // can keep glyphs at their unzoomed size. Let the page recompute its fit once the viewport settles.
+     "let fitted='';const fitBody=()=>requestAnimationFrame(()=>{"
+     "const b=document.body;if(!b||!b.style.zoom)return;"
+     "const css=getComputedStyle(b),z=parseFloat(css.zoom);"
+     "if(!(z>0&&z<1))return;"
+     "if(css.webkitTextSizeAdjust==='none')b.style.webkitTextSizeAdjust='auto';"
+     "else if(!fitted)return;"
+     "const size=innerWidth+'x'+innerHeight;if(fitted===size)return;fitted=size;"
+     "W.dispatchEvent(new Event('resize'))});"
+     "W.addEventListener('load',fitBody,{once:true});"
+     "W.visualViewport?.addEventListener('resize',fitBody);"
+#endif
      "const ET=EventTarget.prototype,add=ET.addEventListener,remove=ET.removeEventListener,list=[];"
      "let own,attr=null,skip=false;for(let o=W;o&&!own;o=Object.getPrototypeOf(o))own=Object.getOwnPropertyDescriptor(o,'onbeforeunload');"
      "const cap=o=>typeof o==='object'&&o!==null?!!o.capture:!!o,fail=x=>setTimeout(()=>{throw x});"

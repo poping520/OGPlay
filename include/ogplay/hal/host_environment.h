@@ -48,6 +48,7 @@ private:
 // when the host environment does not say where it belongs, which callers
 // must report rather than guess.
 //   Windows  %APPDATA%\\OGPlay
+//   iOS      ~/Documents/OGPlay
 //   macOS    ~/Library/Application Support/OGPlay
 //   Linux    $XDG_DATA_HOME/OGPlay, else ~/.local/share/OGPlay
 [[nodiscard]] std::optional<std::filesystem::path> HostUserDataDirectory();

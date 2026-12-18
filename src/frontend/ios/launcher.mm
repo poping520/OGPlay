@@ -2,6 +2,8 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <WebKit/WebKit.h>
 #import "SDL_uikitappdelegate.h"
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "launcher.h"
 #include "frontend/gui/launcher_services.h"
@@ -29,6 +31,27 @@ using ogplay::frontend::LaunchPlan;
 
 static __weak OGLauncher* activeLauncher;
 
+static NSURL* InboxDirectory() {
+    auto* docs =
+        [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+    return [docs URLByAppendingPathComponent:@"Inbox" isDirectory:YES];
+}
+
+// Open-in-place URLs outside Inbox belong to the sender. Never recurse into directories.
+static void RemoveInboxCopies(NSURL* inbox, NSArray<NSURL*>* used, NSArray<NSURL*>* pending) {
+    struct stat dir{};
+    if (!used.count || !inbox || lstat(inbox.fileSystemRepresentation, &dir) || !S_ISDIR(dir.st_mode)) return;
+    for (NSURL* url in used) {
+        if (!url.isFileURL || ![url.URLByDeletingLastPathComponent.URLByResolvingSymlinksInPath.path
+                                  isEqual:inbox.URLByResolvingSymlinksInPath.path])
+            continue;
+        if ([[pending valueForKey:@"lastPathComponent"] containsObject:url.lastPathComponent]) continue;
+        struct stat file{};
+        if (lstat(url.fileSystemRepresentation, &file) || !S_ISREG(file.st_mode)) continue;
+        if (unlink(url.fileSystemRepresentation) && errno != ENOENT) NSLog(@"OGPlay: Inbox cleanup failed: %d", errno);
+    }
+}
+
 // Keep the original security-scoped URL. SDL's normal drop event carries just the path.
 @interface OGSceneDelegate : SDLUIKitSceneDelegate
 @end
@@ -41,6 +64,28 @@ static __weak OGLauncher* activeLauncher;
     auto* config = [super application:app configurationForConnectingSceneSession:session options:options];
     config.delegateClass = OGSceneDelegate.class;
     return config;
+}
+
+- (void)scene:(UIScene*)scene willConnectToSession:(UISceneSession*)session options:(UISceneConnectionOptions*)options {
+    // SDL delivers the cold-start URLs later, after entering main.
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSURL* inbox = InboxDirectory();
+        NSMutableArray* opening = [NSMutableArray new];
+        for (UIOpenURLContext* context in options.URLContexts)
+            [opening addObject:context.URL];
+        auto* files = [NSFileManager.defaultManager contentsOfDirectoryAtURL:inbox
+                                                  includingPropertiesForKeys:nil
+                                                                     options:0
+                                                                       error:nil];
+        NSMutableArray* leftover = [NSMutableArray new];
+        for (NSURL* file in files) {
+            if ([@[ @"apk", @"rar", @"zip", @"7z", @"obb" ] containsObject:file.pathExtension.lowercaseString])
+                [leftover addObject:file];
+        }
+        RemoveInboxCopies(inbox, leftover, opening);
+    });
+    [super scene:scene willConnectToSession:session options:options];
 }
 
 - (void)handleURL:(NSURL*)url {
@@ -81,6 +126,7 @@ struct Library {
     std::shared_ptr<Pick> _pick;
     NSMutableArray<NSURL*>* _scoped;
     NSMutableArray<NSURL*>* _incoming;
+    NSMutableArray<NSURL*>* _importFiles;
     BOOL _loaded;
     BOOL _returning;
     NSString* _gameError;
@@ -106,6 +152,7 @@ struct Library {
             [[WKUserScript alloc]
                   initWithSource:
                       @"window.rpc=async request=>JSON.parse(await window.webkit.messageHandlers.rpc.postMessage(request));"
+                      @"window.ogplayImportClosed=()=>window.webkit.messageHandlers.rpc.postMessage({importClosed:true});"
                       @"const startupError=e=>{if(!document.querySelector('#app > *')){"
                       @"const info=e.message||String(e.reason||e.target.src||e.target.href||'Resource error');"
                       @"window.webkit.messageHandlers.rpc.postMessage({startupError:info.slice(0,512)});}};"
@@ -214,6 +261,7 @@ struct Library {
     if (!directory && _incoming.count) {
         NSURL* url = _incoming.firstObject;
         [_incoming removeObjectAtIndex:0];
+        [_importFiles addObject:url];
         promise->set_value(fs::path(url.fileSystemRepresentation));
         [self notifyIncoming];
         return;
@@ -283,6 +331,12 @@ struct Library {
         reply(@YES, nil);
         return;
     }
+    if ([message.body isKindOfClass:NSDictionary.class] && [message.body[@"importClosed"] isEqual:@YES]) {
+        RemoveInboxCopies(InboxDirectory(), _importFiles, _incoming);
+        [_importFiles removeAllObjects];
+        reply(@YES, nil);
+        return;
+    }
     if (![message.body isKindOfClass:NSString.class]) {
         reply(nil, @"Invalid launcher request");
         return;
@@ -313,6 +367,7 @@ struct Library {
     _returning = returning;
     _gameError = gameError;
     _incoming = [NSMutableArray new];
+    _importFiles = [NSMutableArray new];
     _scoped = [NSMutableArray new];
     activeLauncher = self;
     _worker = dispatch_queue_create("org.ogplay.launcher", DISPATCH_QUEUE_SERIAL);
@@ -352,6 +407,7 @@ struct Library {
     dispatch_sync(_worker, ^{
         self->_library.reset();
     });
+    RemoveInboxCopies(InboxDirectory(), _importFiles, _incoming);
     for (NSURL* url in _scoped)
         [url stopAccessingSecurityScopedResource];
     if (_failure) throw std::runtime_error(_failure.UTF8String);

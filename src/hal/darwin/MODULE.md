@@ -9,6 +9,7 @@ macOS 与 iOS 共享的 Darwin 宿主实现，只依赖公共 HAL 类型、SDL �
 - 宿主只读文件使用 O_CLOEXEC/O_NOFOLLOW fd 与 pread；身份来自 fstat dev/inode，
   EINTR 重试、取消及错误传播，不使用共享文件偏移。
 
+- `HostUserDataDirectory` 在 iOS 使用应用容器内的 `Documents/OGPlay`，macOS 使用 `~/Library/Application Support/OGPlay`。
 - `HostExecutableDirectory` 通过 dyld 查询并规范化；宿主环境覆盖使用 POSIX
   `setenv`/`unsetenv` 并遵守公共 HAL 的作用域恢复契约。
 - 共享库加载使用 `dlopen`/`dlsym`(RTLD_NOW|RTLD_LOCAL),命名规则为

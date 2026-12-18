@@ -26,7 +26,7 @@ import { BackButton, MoreIcon, NextIcon, Sheet, SheetItem } from './parts';
 import '../library/library.css';
 import './phone.css';
 
-declare global { interface Window { ogplayIncoming?: boolean; ogplayReturning?: boolean } }
+declare global { interface Window { ogplayIncoming?: boolean; ogplayReturning?: boolean; ogplayImportClosed?: () => void } }
 
 // Phone layout (Android phones, portrait, touch): the library as a grid of icons (four a row) or cartridges (three), one page per game with the
 // actions at the thumb, full-screen settings and import, bottom sheets for menus and confirmations. Pages stack;
@@ -154,7 +154,10 @@ export function PhoneApp() {
 
   const overlays = <>
     {splash && <Splash ready={startReady} onDone={() => setSplash(false)} />}
-    {importing && <ImportWizard file={pendingFile} onClose={launcher.closeImport} onImported={async id => {
+    {importing && <ImportWizard file={pendingFile} onClose={() => {
+      window.ogplayImportClosed?.(); launcher.closeImport();
+    }} onImported={async id => {
+      window.ogplayImportClosed?.();
       closeSearch(); await launcher.imported(); setStack([{ kind: 'home' }, { kind: 'game', id }]);
     }} />}
     {launcher.licenseHint && <LicenseHintDialog name={find(launcher.licenseHint)?.display_name ?? launcher.licenseHint}

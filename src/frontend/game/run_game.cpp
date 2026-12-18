@@ -945,6 +945,7 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
         };
         bool host_background = false;
         bool host_suspended_session = false;
+        bool awaiting_resume_frame = false;
         publish_session();
         const auto perf_start = base::PerfSnapshot();
         const auto perf_start_ns = hal::Clock::SteadyTimestampNs();
@@ -1069,6 +1070,11 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                 const auto count = direct_presentation->Presented();
                 const bool changed = count != observed_gpu_count;
                 presented += count - observed_gpu_count;
+                if (changed && awaiting_resume_frame) {
+                    awaiting_resume_frame = false;
+                    logger.Write(base::LogLevel::info, "frontend.lifecycle", "first Metal frame after resume", {},
+                                 {{"presented", presented}}, kUnrestrictedLog);
+                }
                 observed_gpu_count = count;
                 update_frame_rate();
                 if (direct_presentation->OwnsWindow()) {
@@ -1143,6 +1149,11 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                 }
                 ++presented;
                 did_present = true;
+                if (awaiting_resume_frame) {
+                    awaiting_resume_frame = false;
+                    logger.Write(base::LogLevel::info, "frontend.lifecycle", "first frame after resume", {},
+                                 {{"presented", presented}}, kUnrestrictedLog);
+                }
                 update_frame_rate();
                 PublishPresentedFrame(mcp_frames.get(), std::move(*frame), *guest);
                 if (direct_presentation) {
@@ -1250,10 +1261,13 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                         host_background = true;
                         if (motion_sensors) motion_sensors->Pump(false);
                         if (!failure && mcp_lifecycle == agent::McpLifecycleState::running) {
-                            static_cast<void>(driver.suspend());
+                            const auto suspended = driver.suspend();
                             if (audio_pump) audio_pump->SetSuspended(true);
                             mcp_lifecycle = agent::McpLifecycleState::suspended;
                             host_suspended_session = true;
+                            logger.Write(base::LogLevel::info, "frontend.lifecycle", "background suspended", {},
+                                         {{"guest_ticks", suspended.clock_ticks}, {"presented", presented}},
+                                         kUnrestrictedLog);
                             publish_session();
                         }
                     }
@@ -1261,10 +1275,19 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                     host_background = false;
                     if (motion_sensors) motion_sensors->Pump(true);
                     if (!failure && host_suspended_session) {
-                        static_cast<void>(driver.resume());
+                        const auto resumed = driver.resume();
+                        if (window->BackendName() == "uikit") {
+                            // Keep the last drawable while NativeActivity rebuilds its window.
+                            constexpr std::uint64_t kResumeWindowGraceNs = 500'000'000;
+                            dex_lifecycle->RecomposeFrame(hal::Clock::SteadyTimestampNs() + kResumeWindowGraceNs);
+                            awaiting_resume_frame = true;
+                        }
                         if (audio_pump) audio_pump->SetSuspended(false);
                         mcp_lifecycle = agent::McpLifecycleState::running;
                         host_suspended_session = false;
+                        logger.Write(base::LogLevel::info, "frontend.lifecycle", "foreground resumed", {},
+                                     {{"guest_ticks", resumed.clock_ticks}, {"presented", presented}},
+                                     kUnrestrictedLog);
                         publish_session();
                     }
                 } else if (event.type == Type::text_input || event.type == Type::text_editing) {

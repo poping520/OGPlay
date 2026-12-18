@@ -51,3 +51,7 @@ iOS 宿主工程（Xcode 根），只含入口、Info.plist、资源、签名与
 ## 验证
 
 `package_ipa.sh` 成功生成 IPA 并核对签名中的三项权限及禁用项；运行行为需要 TrollStore 或越狱真机。
+用 `OGPLAY_IOS_HOST_SELFTEST=ON ios/scripts/package_ipa.sh` 打包时额外编入
+[宿主自检](../tests/hal/ios_host_selftest.cpp)。Open with JIT 后先在内存中完成 TLS 握手和不受信任链拒绝，
+读取加速度计与陀螺仪并检查暂停后的重新采样，再检查离线 WKWebView 加载、快照像素、脚本与点击。
+结果写入 Documents/ios-selftest.txt，弹窗确认后进入游戏。默认包不编入自检。

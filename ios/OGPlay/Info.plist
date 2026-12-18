@@ -37,6 +37,8 @@
 	<true/>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
+	<key>NSMotionUsageDescription</key>
+	<string>使用加速度计和陀螺仪控制游戏中的方向和动作。</string>
 	<key>GCSupportsControllerUserInteraction</key>
 	<true/>
 	<key>UISupportedInterfaceOrientations</key>

@@ -11,9 +11,12 @@ API 19 ROM 的 `WebViewFactory` 通过固定类名加载 OGPlay 的 Java provide
 ## 支持边界
 
 目标是对齐 Android 4.4 系统 WebView（Chromium 30 内核）的 `android.webkit` 行为，作为通用能力，
-不按单个游戏裁剪。页面由宿主系统 WebView 引擎执行（`HostWebEngine`）：macOS WKWebView、
+不按单个游戏裁剪。页面由宿主系统 WebView 引擎执行（`HostWebEngine`）：macOS/iOS WKWebView、
 Windows WebView2、Android 宿主 WebView、Linux WebKitGTK。宿主引擎创建失败时使用 `NoWebEngine`，
 日志注明所选引擎。Android 的 private/临时沙盒按下文边界回退。
+
+iOS 的 WKWebView 位于 SDL 视图下方，使用快照和脚本点击。离线时阻断远程请求。
+iOS 14–16 只用内存存储，在线时由引擎直连，不能拦截远程请求。iOS 17 起具备与 macOS 14 相同的公开代理和标识符存储接口。
 
 Linux 使用 GTK3 离屏窗口，持久沙盒独享数据目录，临时存储使用 ephemeral context。
 加载须等待同一 context 的隐藏页面完成代理预认证。预认证失败不直连。

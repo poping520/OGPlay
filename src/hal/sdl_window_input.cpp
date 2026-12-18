@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -345,6 +346,11 @@ public:
         } else {
             native_window_->Invalidate();
         }
+        if constexpr (kIosHost) {
+            gamepads_.clear();
+            ios_published_ = false;
+            if (ios_view_) SDL_Metal_DestroyView(std::exchange(ios_view_, nullptr));
+        }
         if constexpr (kMacHost) {
             if (metal_target_) metal_target_->Release();
             metal_target_.reset();
@@ -581,7 +587,7 @@ public:
         if (kWindowsHost && window_ && driver && std::string_view(driver) == "windows" &&
             !(SDL_GetWindowFlags(window_) & SDL_WINDOW_HIDDEN))
             return NativeWindowPlatform::hwnd;
-        if (kMacHost && window_ && driver && std::string_view(driver) == "cocoa" &&
+        if (window_ && driver && ((kMacHost && BackendName() == "cocoa") || (kIosHost && BackendName() == "uikit")) &&
             !(SDL_GetWindowFlags(window_) & SDL_WINDOW_HIDDEN))
             return NativeWindowPlatform::layer;
         return kAndroidHost && window_ && driver && std::string_view(driver) == "android" &&
@@ -659,6 +665,45 @@ public:
                 }
             }
         }
+        if constexpr (kIosHost) {
+            if (!window_ || BackendName() != "uikit") return;
+            native_window_->ServiceOwnerWork();
+            {
+                std::scoped_lock lock(lifecycle_mutex_);
+                if (background_ || terminating_) return;
+            }
+            if (native_window_->Returning()) {
+                ios_published_ = false;
+                if (ios_view_) SDL_Metal_DestroyView(std::exchange(ios_view_, nullptr));
+                if (!renderer_) renderer_ = SDL_CreateRenderer(window_, nullptr);
+                if (!renderer_) throw SdlError("SDL_CreateRenderer after Metal presentation");
+                native_window_->Reclaimed();
+            } else if (native_window_->Requested() && native_window_->Detached()) {
+                // SDL keeps its renderer view on UIKit's view stack. Push an independent
+                // layer for ANGLE and pop it only after EGL has detached.
+                if (!ios_view_) {
+                    DestroyFrameTexture();
+                    if (renderer_) SDL_DestroyRenderer(std::exchange(renderer_, nullptr));
+                    ios_view_ = SDL_Metal_CreateView(window_);
+                    if (!ios_view_) {
+                        native_window_->FailPreparation(std::make_exception_ptr(SdlError("SDL_Metal_CreateView")));
+                        return;
+                    }
+                }
+                auto* layer = SDL_Metal_GetLayer(ios_view_);
+                if (!layer) {
+                    native_window_->FailPreparation(std::make_exception_ptr(SdlError("SDL_Metal_GetLayer")));
+                    return;
+                }
+                std::scoped_lock lock(lifecycle_mutex_);
+                if (!background_ && !terminating_ && !ios_published_) {
+                    const auto generation = native_window_->SurfaceGeneration() + 1;
+                    native_window_->AllowPublication(generation);
+                    native_window_->Publish(layer, generation, true, false);
+                    ios_published_ = true;
+                }
+            }
+        }
         if constexpr (kMacHost) {
             if (!window_ || BackendName() != "cocoa") return;
             if (native_window_->Returning()) {
@@ -702,6 +747,12 @@ public:
     }
 
     bool CpuPresentationReady() const override {
+        if constexpr (kIosHost) {
+            // UIKit can pump a resign-active notification inside a guest call,
+            // before the game loop gets its next PollEvents boundary.
+            std::scoped_lock lock(lifecycle_mutex_);
+            return renderer_ && !background_ && !terminating_;
+        }
         if (kWindowsHost || BackendName() == "x11" || BackendName() == "wayland") {
             int width{}, height{};
             if (!window_ || !renderer_) return false;
@@ -869,6 +920,12 @@ private:
         // here: SDL invokes watches while holding its event-watch lock.
         std::scoped_lock lock(self.lifecycle_mutex_);
         if (self.terminating_) return true;
+        if constexpr (kIosHost) {
+            if (type == SDL_EVENT_TERMINATING || (type != SDL_EVENT_DID_ENTER_FOREGROUND && !self.background_)) {
+                self.native_window_->BeginInvalidation();
+                self.ios_published_ = false;
+            }
+        }
         InputEventType normalized;
         if (type == SDL_EVENT_TERMINATING) {
             self.terminating_ = true;
@@ -1110,6 +1167,17 @@ private:
             break;
         case SDL_EVENT_GAMEPAD_ADDED:
         case SDL_EVENT_GAMEPAD_REMOVED:
+            if constexpr (kIosHost) {
+                const auto id = event.gdevice.which;
+                if (event.type == SDL_EVENT_GAMEPAD_REMOVED) {
+                    gamepads_.erase(id);
+                } else if (!gamepads_.contains(id)) {
+                    if (auto* pad = SDL_OpenGamepad(id))
+                        gamepads_.emplace(id, Gamepad(pad, SDL_CloseGamepad));
+                    else
+                        return;  // The device may have disconnected before the queue drained.
+                }
+            }
             result.push_back({
                 .type = event.type == SDL_EVENT_GAMEPAD_ADDED ? InputEventType::gamepad_added
                                                               : InputEventType::gamepad_removed,
@@ -1121,8 +1189,12 @@ private:
         }
     }
 
+    using Gamepad = std::unique_ptr<SDL_Gamepad, decltype(&SDL_CloseGamepad)>;
+    std::map<SDL_JoystickID, Gamepad> gamepads_;
+    SDL_MetalView ios_view_{};
+    std::atomic<bool> ios_published_{};
     SDL_Window* window_{};
-    std::mutex lifecycle_mutex_;
+    mutable std::mutex lifecycle_mutex_;
     std::array<InputEvent, 64> lifecycle_events_{};
     std::size_t lifecycle_count_{};
     bool background_{}, terminating_{}, lifecycle_overflow_{};

@@ -10,6 +10,9 @@ WMS 负责窗口命中，ROM View 层级决定树内分发。
 使映射只产生普通触摸与按键，而不读取游戏内存或绕过 View 调用。
 代价是用户需要维护适合自己界面的区域和参数。
 
+手柄走按键路径。左摇杆和扳机按不同的按下、释放阈值转为数字按键，避免临界位置反复触发。
+ControlMapper 按设备合并方向键和左摇杆，session 将按键标为 Android SOURCE_GAMEPAD。
+
 ## 一次触摸怎样到达 View.onTouchEvent
 
 ```text

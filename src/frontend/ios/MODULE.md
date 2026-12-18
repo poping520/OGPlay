@@ -1,15 +1,24 @@
 # 模块：frontend/ios
 
-## P1 游戏入口
+## 游戏入口
 
 `main.mm` 导出 `OGPlayIosMain`，通过 SDL_RunApp 进入 UIKit。只在主线程检查当前进程
 CS_DEBUGGED 成功后调用 `app::RunGameInSdl`。未授权时保留提示页，等待从 TrollStore
 执行 Open with JIT 并回到前台，不进入 Dynarmic。每个进程只启动一次游戏。
 
-当前固定启动 Documents/ogplay-sweetshop.apk。文件不存在时从包内 data/demos 复制，不覆盖已有文件。
+启动器接入前优先运行 Documents/ogplay-test.apk，未放入该文件时运行 Documents/ogplay-sweetshop.apk。
+仅在缺失时从包内 data/demos 复制 Demo，不覆盖已有文件。
 沙盒、last-run.log 和 last-run.json 均放在 Documents。游戏装配、窗口与触摸沿用公共运行入口。
 生产路径使用 DualCodeBlock，写入和执行地址分离，按执行地址失效指令缓存；
 使用页表与回调访存，不注册依赖宿主异常的 fastmem。
+
+## 音频与前后台
+
+在打开音频设备前指定 SDL 的 playback 类别，AVAudioSession 激活及中断后的 AudioQueue 恢复由
+SDL CoreAudio 管理。未声明后台播放。UIKit 失活后 HAL 停止向 SDL renderer 提交画面；
+公共游戏循环在下一次事件轮询时挂起 Activity、帧时钟和混音，恢复后强制重新合成一次静止画面。
+窗口重建时最多等 500 ms 再为空图层补黑，游戏提交的实际像素立即呈现。
+事件监听不等待 guest，因此不保证 UIKit 回调返回前已完成 Activity 挂起。
 
 ## 独立探针
 

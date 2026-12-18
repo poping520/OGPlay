@@ -62,7 +62,8 @@ public:
     // Host-only collection of changed window pixels; no Clock, callbacks or swap release.
     void CollectPendingFrame();
     // The next collection recomposes unchanged windows, e.g. after the GPU path returns the window.
-    void RecomposeFrame() noexcept;
+    // During surface recreation, optionally defer only the synthetic empty-layer background.
+    void RecomposeFrame(std::uint64_t defer_blank_until_ns = 0) noexcept;
     void SetRealtimeVideoClock(bool enabled) noexcept;
     void SetEglProducerWaitBudgetForTesting(std::uint64_t budget_ns) noexcept;
     // Host-shutdown budget for the ROM pause/stop/destroy callbacks.
@@ -97,6 +98,7 @@ private:
     std::uint64_t producer_budget_ns_{250'000'000}, manual_producer_budget_ns_{30'000'000'000};
     std::uint64_t shutdown_budget_ns_{10'000'000'000};  // API 19 ActivityStack.STOP_TIMEOUT
     bool surface_open_{}, suspended_{}, realtime_{true}, stop_completed_{};
+    std::uint64_t defer_blank_until_ns_{};
     bool posted_frame_{}, blank_frame_{}, reported_borrow_{};
 };
 

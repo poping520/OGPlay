@@ -175,6 +175,8 @@ static NSString* const kPageShims =
                                                                       SDL_PROP_WINDOW_UIKIT_WINDOW_POINTER, nullptr);
         if (!window) continue;
         self.web.userInteractionEnabled = NO;
+        // The guest owns the entire offscreen viewport, including its origin.
+        self.web.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
         [window insertSubview:self.web atIndex:0];
 #else
         NSWindow* window = (__bridge NSWindow*)SDL_GetPointerProperty(SDL_GetWindowProperties(windows[i]),
@@ -1351,9 +1353,20 @@ public:
                 h.pointerPosition = CGPointMake(x, y);
                 h.dragging = NO;
             } else if (action == 1 && !h.dragging) {
-                NSString* script = [NSString stringWithFormat:@"document.elementFromPoint(%g,%g)?.click()",
-                                                              double(x / h.density), double(y / h.density)];
-                [h.web evaluateJavaScript:script completionHandler:nil];
+                // elementFromPoint consumes viewport CSS coordinates, including the page's initial scale.
+                NSString* script = [NSString
+                    stringWithFormat:
+                        @"(()=>{const v=window.visualViewport;document.elementFromPoint(%g*v.width,%g*v.height)?.click()})()",
+                        double(x) / h.pixelWidth, double(y) / h.pixelHeight];
+                h.busy = YES;
+                [h.web evaluateJavaScript:script
+                        completionHandler:^(::id, NSError*) {
+                            h.dirty = YES;
+                            [h capture];
+                            h.busy = NO;
+                            [h drain];
+                        }];
+                return;
             } else if (action == 2) {
 #else
             const NSEventType type = action == 0   ? NSEventTypeLeftMouseDown

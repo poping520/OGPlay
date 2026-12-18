@@ -6,6 +6,8 @@
 
 ## 公共 API
 
+- `ControlMapper` 将标准手柄按钮、方向键、左摇杆和扳机映射为 Android 按键。
+  方向键与摇杆共用方向时，两个来源均释放才抬键。移除设备时释放该设备的按键。没有模拟轴直通。
 - `MouseTouchMapper`：把宿主鼠标主键的 down/drag/up 转为固定 pointer id 0 的单点触摸；
   只在有效内容区开始手势，拖出内容区后仍以夹紧坐标闭合 release。
 - `TouchMapper`：复用鼠标映射，并接收 HAL 原生 finger 事件，生成平台无关 TouchSnapshot。

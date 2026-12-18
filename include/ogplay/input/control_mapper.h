@@ -120,6 +120,7 @@ struct AndroidKeyOutput final {
     bool pressed{};
     std::uint32_t modifiers{};
     std::uint32_t device_id{};
+    bool gamepad{};
 };
 
 struct ControlOutput final {

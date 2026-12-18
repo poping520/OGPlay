@@ -71,6 +71,33 @@ std::vector<ControlOutput> Touches(const std::vector<ControlOutput>& outputs) {
 
 }  // namespace
 
+TEST_CASE("ControlMapper gamepad shares directions and releases keys on removal") {
+    input::ControlMapper mapper;
+    mapper.SetSurface(800, 480);
+    using Type = hal::InputEventType;
+    auto send = [&](Type type, int code, int value) {
+        mapper.Accept({.type = type, .device_id = 7, .code = code, .value = value, .pressed = value != 0}, kWindow);
+        return mapper.Flush();
+    };
+    auto check = [](const auto& events, int key, bool pressed) {
+        REQUIRE(events.size() == 1);
+        CHECK(events.front().kind == Kind::android_key);
+        CHECK(events.front().android_key.key_code == key);
+        CHECK(events.front().android_key.pressed == pressed);
+        CHECK(events.front().android_key.device_id == 7);
+        CHECK(session::MapAndroidKey(events.front().android_key).source == 0x401);
+    };
+    check(send(Type::gamepad_axis, 0, -20000), 21, true);
+    CHECK(send(Type::gamepad_axis, 0, -14000).empty());
+    CHECK(send(Type::gamepad_button, 13, 1).empty());
+    CHECK(send(Type::gamepad_axis, 0, 0).empty());
+    check(send(Type::gamepad_button, 13, 0), 21, false);
+    check(send(Type::gamepad_axis, 5, 30000), 105, true);
+    check(send(Type::gamepad_removed, 0, 0), 105, false);
+    check(send(Type::gamepad_button, 0, 1), 96, true);
+    check(send(Type::app_background, 0, 0), 96, false);
+}
+
 TEST_CASE("INP-1 zones resolve from anchors and reject boxes outside the surface") {
     input::ControlMapper mapper(ActionConfig());
     mapper.SetSurface(800, 480);

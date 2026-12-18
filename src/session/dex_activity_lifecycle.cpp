@@ -317,6 +317,7 @@ void DexActivityLifecycle::CollectPendingFrame() {
     if (frame_windows_ && context.session) {
         if (const auto frame = frame_windows_->system.ComposeIfChanged(window_revision_)) {
             if (frame->pixels) {
+                defer_blank_until_ns_ = 0;
                 context.session->PublishSharedFrame(frame->pixels);
                 if (!reported_borrow_ && frame->borrowed_egl && bindings_.logger) {
                     reported_borrow_ = true;
@@ -326,6 +327,12 @@ void DexActivityLifecycle::CollectPendingFrame() {
                 posted_frame_ = true;
                 blank_frame_ = false;
             } else if (posted_frame_ && !blank_frame_) {
+                if (defer_blank_until_ns_ && hal::Clock::SteadyTimestampNs() < defer_blank_until_ns_) {
+                    // Retry even if no layer changes before expiry. Never delay real pixels, including black.
+                    window_revision_ = std::numeric_limits<std::uint64_t>::max();
+                    return;
+                }
+                defer_blank_until_ns_ = 0;
                 context.session->PublishBlankFrame(255U);
                 blank_frame_ = true;
             }
@@ -333,7 +340,8 @@ void DexActivityLifecycle::CollectPendingFrame() {
     }
 }
 
-void DexActivityLifecycle::RecomposeFrame() noexcept {
+void DexActivityLifecycle::RecomposeFrame(std::uint64_t defer_blank_until_ns) noexcept {
+    defer_blank_until_ns_ = defer_blank_until_ns;
     // WindowSystem revisions only grow, so this never equals a live revision.
     window_revision_ = std::numeric_limits<std::uint64_t>::max();
     blank_frame_ = false;

@@ -8,17 +8,7 @@ Dynarmic JIT 正常工作。
 范围：支持范围与单进程模型见 `ios/MODULE.md`。不含模拟器、App Store/普通侧载、外部调试器 JIT（含 iOS 26 TXM）、
 `.deb`、MCP/Dashboard/按键编辑器、平板布局。
 
-## 当前状态与下一步
-
-P1 已通过，当前固定启动内置 Demo。P2 先验证音频与前后台恢复。
-暂用 TrollStore 的 Open with JIT，应用内请求跳转到系统放大器的问题暂缓。
-
 实现边界见 [iOS 前端](../../src/frontend/ios/MODULE.md) 和 [iOS HAL](../../src/hal/ios/MODULE.md)。
-
-### 后续风险
-
-- 进入后台前需要暂停 guest、Clock 和呈现，避免在后台提交 Metal 命令。
-- guest WebView 的 `WKWebsiteDataStore.proxyConfigurations` 需要 iOS 17，14–16 的联网缺口待 P2 验证。
 
 ## 剩余阶段
 
@@ -30,5 +20,5 @@ P1 已通过，当前固定启动内置 Demo。P2 先验证音频与前后台恢
 
 ## 验收边界
 
-- 尚未验证 iOS 14 真机、越狱 rootful/rootless 差异及长期运行。
+- 单台设备的结果不能覆盖 iOS 14 真机、越狱 rootful/rootless 差异及长期运行。
 - 完成后，支持范围和结构写入 `ios/MODULE.md`、`src/frontend/ios/MODULE.md`、`src/hal/ios/MODULE.md`，缺口写入 KNOWN-ISSUES，然后删除本文件。

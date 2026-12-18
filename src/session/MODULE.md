@@ -51,6 +51,7 @@ guest 主线程在独立宿主线程持续执行 ROM Looper.loop。session 提�
 - `DexActivityLifecycle` 启动或切换时等待主队列空闲，等待期间泵 HAL 网页主队列，允许同步 guest Cookie 查询在 onCreate 内完成。启动预算为 10 秒。到期时若主线程正争用 monitor 且直接持锁者在限时 Object.wait（含 park）中，允许等到新的 guest 等待期限再留 2 秒回调收尾，记录 startup_wait；同一期限不续期，总上限 30 秒。挂起、恢复和逐帧等待不续期。实时步进按宿主经过时间推进 guest uptime（单步最多追赶 100 ms），手动步进每步固定推进一帧；每步提交输入和媒体 tick，并按帧率上限排队 vsync、放行 EGL swap。手动步进等待主队列处理到期工作、软件绘制和已登记 EGL 生产者完成或阻塞后读取合成器。实时前端在 step 前用 ReadyForFrame 查询，可选等待一个有界生产者切片，切片之间继续处理宿主事件，直接调用 step 也执行同一等待；实时模式等待期间 uptime 仍跟随宿主时间推进，生产者在 native 中轮询时间不会与步进互等。等待不持有 VM 执行锁，主线程的 guest 阻塞允许 GL 继续完成生命周期握手。EGL 生产者等待超过预算（实时步进 250 ms，手动步进 30 秒）时放行步进并记录警告，生产者下一次 swap 或可观测阻塞后恢复双向同步。
 - `MapAndroidInput` 将通用 HID/SDL scancode 映射到 Android keycode，指针使用逻辑窗口坐标；WMS 拥有按键焦点、触摸目标和捕获。SDL 文本经本地 IMMS 的活跃输入连接交付。
 - `FrameService` 接收合成器的不可变 RGBA 帧。全屏不透明图层满足尺寸、裁剪和覆盖条件时复用像素 lease。空图层产生黑底，干净帧保留发布序列。
+  宿主重建窗口时可向 `RecomposeFrame` 提供单调时钟截止时间，仅延后空图层黑底，收到实际像素即结束等待。
   `CollectPendingFrame` 复用 step 的合成发布路径，允许实时限帧等待中收集晚到的窗口读回；只使用 step 在 VM 锁内取得的 WindowSystem owner，
   不重新获取 VM 锁、不推进 Clock、不派发 guest 回调或放行 swap。未变化的图层不重复发布，非运行或挂起时不收集。
 - `Stop` 区分宿主关闭、guest exit 和运行故障。健康关闭在 Clock 预算内等 AMS 确认销毁，再停止音频、Java/native worker 和图形；保留原始故障与进程退出码。

@@ -160,6 +160,7 @@ runtime::AndroidBoundaryInput MapAndroidKey(const input::AndroidKeyOutput& key) 
         .pressed = key.pressed,
         .device_id = static_cast<std::int32_t>(key.device_id),
         .meta_state = AndroidMetaState(key.modifiers),
+        .source = key.gamepad ? 0x401 : 0,  // SOURCE_GAMEPAD or default keyboard
         .pointers = {},
         .history = {},
     };

@@ -10,7 +10,7 @@
 
 ## 公共 API
 
-- `MotionSensors`：Android 专用的运动输入快照，目录选择不改变 guest 设备目录；桌面平台的 `CreateMotionSensors`
+- `MotionSensors`：Android 与 iOS 的运动输入快照，目录选择不改变 guest 设备目录；桌面平台的 `CreateMotionSensors`
   返回空（`desktop_motion_sensors.cpp`），不创建或初始化宿主传感器，调用方据此保留静态姿态。
   `SetNeeded` 只写原子需要标志，`Snapshot` 只复制 mutex 保护的值，不调用 SDL；SDL 拥有线程的 `Pump`
   查询当前相对自然方向的旋转角，并在有 guest 订阅且前台时打开传感器，零订阅或后台时关闭；恢复时重新等待首样本。
@@ -38,7 +38,7 @@
   不暴露 native handle，不创建 guest。各桌面宿主均在 UI 线程派发 RPC；冒烟可记录响应并保存 PNG。
   需要预注册的桌面通过 `WebViewHost::GameIcons` 提供图标注册服务。`Sync` 同步接收本库全量条目，借用的图标与合成回调仅在调用期间有效；宿主负责缓存和清理。
 - 离屏网页内容接口（供 guest WebView）：与 `WebViewHost` 分开，归 ogplay_hal，core、CLI 与 `--run-game`
-  均可使用；macOS 用 WKWebView，Windows 用 WebView2，Android 用宿主 WebView，Linux 用 GTK3/WebKitGTK。
+  均可使用；macOS/iOS 用 WKWebView，Windows 用 WebView2，Android 用宿主 WebView，Linux 用 GTK3/WebKitGTK。
   不暴露 native handle，不含 Android/guest 语义；引擎调用只在宿主 UI 线程执行。具体 API 为 `WebContent`：`Load/LoadData/Script/Configure/Stop/Pointer/Focus` 提交异步命令，
   `Poll` 取得值型事件，`NavigationDecision/Resource` 回应请求；`TakeFrame` 取最新拥有型帧（顶部起始、
   非预乘 ARGB32），无帧返回空。`CreateWebContent` 不可用时返回空，`PumpWebContentEvents` 仅在宿主主线程泵事件。
@@ -52,7 +52,7 @@
   接收引擎已经创建的子窗口；帧可通过 `RecycleFrame` 归还缓冲。`WebContentStorage::Command` 在宿主
   UI 队列异步完成，多个 View 可共享一个 storage；工厂的可信沙盒目录用于持久化身份，空目录为内存存储。
   接口不直接调用 guest，宿主 UI 线程不等待 guest；析构在宿主 UI 线程取消请求并释放实例。
-  `WebContentProxySupported/WebContentProxy` 提供 macOS 14+、Windows、Linux 与 Android 公开引擎代理配置入口，
+  `WebContentProxySupported/WebContentProxy` 提供 macOS 14+、iOS 17+、Windows、Linux 与 Android 公开引擎代理配置入口，
   接受回环地址/端口、随机 realm、凭据及精确批准的 DER 叶证书；不包含 HTTP 解析、请求归属或 Android 语义。
   Linux 通过可选回调完成隧道建立前的叶证书登记及丢失认证后的恢复。
   带 WebContentProxy 的存储工厂重载供环境初始化前装配代理；Windows 的环境参数不可变，
@@ -93,7 +93,7 @@
   不落盘、不接触钥匙串；服务端 ALPN 只选择 http/1.1。`HostTlsCertificateMatchesName` 校验 DNS/IP。
   OpenSSL SDK 是所有受支持宿主的必需依赖，缺失在 CMake 配置期失败。
   Shutdown 为单向关闭，生成本端 close_notify 后完成；所有操作（含失败）后仍可 PullWire 刷出 pending alert。
-- `VerifyServerChainWithHostRoots`：以宿主信任根判定服务端链（不做主机名校验）：macOS SecTrust
+- `VerifyServerChainWithHostRoots`：以宿主信任根判定服务端链（不做主机名校验）：macOS/iOS SecTrust
   （SSL 策略，默认允许 AIA；代理显式禁用，使用可取消的异步信任结果）、Windows CertGetCertificateChain + CERT_CHAIN_POLICY_SSL，
   Android/Linux 用 OpenSSL 载入系统 CA；Linux 优先 SSL_CERT_FILE/SSL_CERT_DIR，再尝试发行版证书包，无包时扫描系统目录；Android 按原顺序逐个读取 cacerts 的 old-hash PEM。首次加载记录数量与来源。
 - `TryCloneFile`：把普通文件克隆为尚不存在的目标；macOS clonefile、Linux FICLONE，Windows
@@ -104,7 +104,7 @@
 - `hal::FramePeriodNs` / `hal::FramePacer`：宿主帧率上限的纳秒周期（0 表示不限）与按生产者独立的截止时间节拍；
   早于槽位返回需等待时长，准时或落后不等待，落后不足一个周期保持节拍，超过则从当前时刻重排而不补帧。
 - `hal::SleepPreciseNs`：亚毫秒精度阻塞当前宿主线程（SDL 可用时经 SDL_DelayPrecise，否则 sleep_for）。
-- `hal::WaitHostEvents`：按统一 Clock 的宿主 steady 时间等待指定时长；Linux 主线程有存活网页对象时分段泵送 GLib。macOS/Windows 的宿主 UI 线程有存活 WebContent 时在空闲期间
+- `hal::WaitHostEvents`：按统一 Clock 的宿主 steady 时间等待指定时长；Linux 主线程有存活网页对象时分段泵送 GLib。macOS/iOS/Windows 的宿主 UI 线程有存活 WebContent 时在空闲期间
   服务宿主 run loop / 主队列或 Win32 消息，单次等待最多 4 ms，期限前留约 1 ms 用 SleepPreciseNs 补足；短等待、
   无 WebContent、非 UI 线程及其他平台直接 SleepPreciseNs。Windows 用可复用高精度 waitable timer 与入队唤醒 event，
   句柄创建或计时等待失败时退回 SleepPreciseNs。不轮询/消费 SDL 规范化输入、不推进 guest Clock；宿主回调本身可能超过期限。
@@ -252,7 +252,7 @@ HAL 持有/释放原生对象，向上层只提供 opaque buffer。不是 guest 
 ## 原生窗口生产者交接
 
 `PresentationPlatform/PresentationWindow/ServicePresentationWindow` 显式提供宿主呈现事实。
-真实 Android、macOS Cocoa、Windows、Linux X11 和 Wayland 的已显示 SDL 窗口分别发布 window/layer/hwnd/x11/wayland 目标类型。
+真实 Android、macOS Cocoa 或 iOS UIKit、Windows、Linux X11 和 Wayland 的已显示 SDL 窗口分别发布 window/layer/hwnd/x11/wayland 目标类型。
 dummy/offscreen、隐藏窗口与其他平台不启用。SDL owner 响应 `NativeWindow::Request`，销毁帧纹理与 renderer 后，
 发布宿主句柄和 surface 代际；句柄不进入 guest。回到 CPU 的首帧准备好后，GL owner
 退役 attachment 并 `ReturnToCpu`，SDL owner 重建 renderer、确认 `Reclaimed` 后才上传。
@@ -271,7 +271,7 @@ created/changed 完成后才重新允许匹配新代际的句柄发布；旧指�
 线程维护回调仅做宿主资源退役，不执行 guest；pacer/VM 等待按原条件继续，不能借维护放行
 swap 或推进 Clock。Android 窗口在 VM 声明的阻塞、native descriptor/futex/nanosleep 等待前及线程退出主动释放 attachment，避免后台挂起死锁。
 
-macOS 通过非阻塞 `BeginInvalidation/Detached` 退役发布代际；UI owner 在 attachment
+macOS 与 iOS 通过非阻塞 `BeginInvalidation/Detached` 退役发布代际；UI owner 在 attachment
 归还后才能移除原生 layer。`QueueOwnerWork/ServiceOwnerWork` 在不持 publication 锁时
 执行宿主准备任务，不调用 guest；原生句柄和准备任务均不向 guest 暴露。macOS ANGLE 的适配以实际 backing 像素尺寸
 计算，CPU renderer 保留 SDL 原有的像素密度策略。

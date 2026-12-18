@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <map>
 #include <optional>
 #include <utility>
 
@@ -343,6 +344,10 @@ struct ControlMapper::State final {
     float wheel_notches{};        // fractional wheel travel toward the next bound wheel press
     bool pointer_released{true};  // the cursor is free: look bindings pause
     std::vector<hal::InputEvent> passthrough_down;
+    // SDL button order, then left/right triggers. The left stick shares the D-pad.
+    static constexpr std::array pad_keys{96, 97, 99, 100, 109, 110, 108, 106, 107, 102, 103, 19, 20, 21, 22, 104, 105};
+    using Pad = std::array<unsigned, pad_keys.size()>;
+    std::map<std::uint32_t, Pad> pads;
     std::vector<QueuedOutput> queued;
     std::vector<Contact> contacts;
     std::vector<OwnerKey> rejected_owners;
@@ -511,6 +516,51 @@ struct ControlMapper::State final {
             std::ranges::find(sources, source) - sources.begin());
         if (!runtime[*index].held[slot]) Press(*index, slot, device);
         return true;
+    }
+
+    void PadKey(std::uint32_t device, Pad& pad, std::size_t index, unsigned source, bool pressed) {
+        const auto old = pad[index];
+        pad[index] = pressed ? old | source : old & ~source;
+        if (bool(old) == bool(pad[index])) return;
+        ControlOutput output;
+        output.kind = ControlOutput::Kind::android_key;
+        output.android_key = {pad_keys[index], pressed, 0, device, true};
+        Queue(std::move(output), frame);
+    }
+
+    void RemovePad(std::uint32_t device) {
+        const auto it = pads.find(device);
+        if (it == pads.end()) return;
+        for (std::size_t i = 0; i < pad_keys.size(); ++i)
+            PadKey(device, it->second, i, 3, false);
+        pads.erase(it);
+    }
+
+    void AcceptPad(const hal::InputEvent& event) {
+        const auto device = event.device_id;
+        auto& pad = pads[device];
+        if (event.type == hal::InputEventType::gamepad_button) {
+            if (event.code >= 0 && event.code < 15)
+                PadKey(device, pad, static_cast<std::size_t>(event.code), 1, event.pressed);
+            return;
+        }
+        const auto axis = [&](std::size_t index, int value) {
+            // Separate engage and release thresholds avoid chatter near half travel.
+            PadKey(device, pad, index, 2, value >= ((pad[index] & 2) ? 12000 : 16000));
+        };
+        const int value = std::clamp(event.value, -32768, 32767);
+        switch (event.code) {
+        case 0:
+            axis(13, -value);
+            axis(14, value);
+            break;
+        case 1:
+            axis(11, -value);
+            axis(12, value);
+            break;
+        case 4: axis(15, value); break;
+        case 5: axis(16, value); break;
+        }
     }
 
     void AcceptKey(const hal::InputEvent& event) {
@@ -743,6 +793,8 @@ struct ControlMapper::State final {
             event.repeat = false;
             Passthrough(event);
         }
+        while (!pads.empty())
+            RemovePad(pads.begin()->first);
         passthrough_down.clear();
     }
 
@@ -1059,6 +1111,9 @@ void ControlMapper::Accept(const hal::InputEvent& event, const hal::WindowState&
     using Type = hal::InputEventType;
     auto& state = *state_;
     switch (event.type) {
+    case Type::gamepad_removed: state.RemovePad(event.device_id); return;
+    case Type::gamepad_axis:
+    case Type::gamepad_button: state.AcceptPad(event); return;
     case Type::input_reset:
     case Type::app_background: state.Cancel(); return;
     case Type::key:
@@ -1129,6 +1184,7 @@ void ControlMapper::Reset() noexcept {
         rt.look_regrip = rt.look_old_held = false;
     }
     state.overlays.clear();
+    state.pads.clear();
     state.passthrough_down.clear();
     state.queued.clear();
     state.contacts.clear();

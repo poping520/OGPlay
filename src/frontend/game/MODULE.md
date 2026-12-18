@@ -101,7 +101,7 @@ FPS 上限生效时，本步剩余时间内新读回的帧到达即呈现：沿�
 Linux X11、Wayland 不限帧实时循环在每轮开头泵送 WebKitGTK 事件，确保没有长等待时仍能创建网页并派发更新。
 Android 后台期间空闲等待为 50 ms，每秒约 20 次唤醒，前台通知、MCP 请求和退出广播增加的轮询延迟最多为 50 ms。
 
-Android、macOS、Windows、Linux X11 和 Wayland 实时窗口按 HAL 发布的平台事实显式传入原生平台类型，并选择可窗口化 display。后台/挂起、超采样及
+Android、macOS、iOS、Windows、Linux X11 和 Wayland 实时窗口按 HAL 发布的平台事实显式传入原生平台类型，并选择可窗口化 display。后台/挂起、超采样及
 不符合单一全屏不透明 EGL 图层认证的合成保留 CPU 路径。MCP 会话与编辑器端口本身不要求
 像素；输入只读最新 GPU 呈现元数据，exit-after-frames 使用实际 CPU/GPU 成功呈现计数，
 诊断状态/栈快照不读取画面。这两类模式不因启用而切 CPU；目前退出参数没有保存末帧的消费者。
@@ -116,7 +116,7 @@ FrameService 帧；主循环不再 SDL present。FPS 小纹理由原 CPU 字形�
 仅文字、提示内容/模式、可见性或逻辑尺寸变化时上传。F1 不触发 CPU 路径。
 CPU 路径的原帧、MCP/editor 快照与 guest 像素不加入浮层。
 
-macOS GPU 目标在主线程异步准备；呈现仍由原 guest GL 线程完成。基于统一 Clock 的
+macOS 与 iOS 的 GPU 目标在主线程异步准备；呈现仍由原 guest GL 线程完成。基于统一 Clock 的
 `frontend.drawable_timing` 只汇总 drawable 获取次数、累计/最大时长与超过一帧预算的次数，
 用于确认驱动等待，不改变 FramePacer、PaceEglSwap 或 Choreographer 的调用顺序。
 

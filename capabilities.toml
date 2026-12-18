@@ -146,7 +146,7 @@ note = "通用 dex_activity 固定回调路由，唯一状态机执行输入、�
 [input.control_mapper]
 status = "partial"
 test = "tests/input/control_mapper_tests.cpp; tests/frontend/mcp_input_dispatch_tests.cpp; frontend.run_apk_options"
-note = "窗口输入与 MCP 手势经 ControlMapper 统一分配触点（≤16、pointerId 稳定），合成 direct/button/stick/key/mode，帧对齐、按下抬起至少隔一帧，未绑定键直通。滚轮/触控板合成捏合；look 准星相对鼠标全屏拖动、每帧限速、单指或双指交接回中，lock 键锁定，release_pointer 键（默认 Esc）放开；wheel:up/down 可绑定。按键/拖动 pinch、手柄/swipe/tilt、观察键未实现。"
+note = "窗口输入与 MCP 手势经 ControlMapper 统一分配触点（≤16、pointerId 稳定），合成 direct/button/stick/key/mode，帧对齐、按下抬起至少隔一帧，未绑定键直通。滚轮/触控板合成捏合；look 准星相对鼠标全屏拖动、每帧限速、单指或双指交接回中，lock 键锁定，release_pointer 键（默认 Esc）放开；wheel:up/down 可绑定。手柄按钮、左摇杆和扳机转 Android 键，模拟轴直通、按键/拖动 pinch、swipe/tilt、观察键未实现。"
 
 [session.input_control_config]
 status = "partial"
@@ -692,7 +692,7 @@ note = "在真实 ANGLE pbuffer 上提供 state/query/draw/readback、资源、s
 [gles.direct_presentation]
 status = "partial"
 test = "tests/gles/angle_backend_tests.cpp#GPU present; tests/dexvm/rom_window_system_tests.cpp#GPU present; tests/runtime/boundary/integration/android_frame_presentation_tests.cpp#GPU present; tests/hal/window_input_tests.cpp#GPU present; tests/hal/x11_presentation_tests.cpp#GPU present; tests/dexvm/vm_monitor_tests.cpp#GPU present; tests/gles/angle_frame_tests.cpp#GPU present; tests/frontend/key_hints_tests.cpp#GPU present; tests/agent/mcp_protocol_tests.cpp#GPU present"
-note = "Android Vulkan、macOS Metal、Windows D3D11 的可见实时窗口支持单一全屏不透明 EGL 图层、RGBA/RGB888/RGB565、浮层与按需捕获。Windows RTX 2060 已验子 HWND 交接，交互待手测；Vulkan 回退 headless，D3D11 缺 EGL fence，读回同步。Linux X11 和 Wayland 的 RGBA8888 与 SDL 交接已验 llvmpipe 和 SwiftShader。Wayland 支持跨线程提交和高像素密度。物理 GPU 未验，多图层及独立呈现线程未接入。"
+note = "Android Vulkan、macOS Metal、Windows D3D11 的可见实时窗口支持单一全屏不透明 EGL 图层、RGBA/RGB888/RGB565、浮层与按需捕获。iOS Metal 直呈待验。Windows RTX 2060 已验子 HWND 交接，交互待手测；Vulkan 回退 headless，D3D11 缺 EGL fence，读回同步。Linux X11 和 Wayland 的 RGBA8888 与 SDL 交接已验 llvmpipe 和 SwiftShader。Wayland 支持跨线程提交和高像素密度。物理 GPU 未验，多图层及独立呈现线程未接入。"
 
 [gles.angle_scalar_state]
 status = "complete"
@@ -2077,7 +2077,7 @@ note = "API19 Bionic tzdata 2014a 原版归档经来源/哈希/TZif 校验进入
 [dexvm.motion_sensors]
 status = "partial"
 test = "tools/bootdex/build_bootdex.py check; tools.android_payload_current; tests/dexvm/android_context_services_tests.cpp#DVM-220; tests/dexvm/android_context_services_tests.cpp#DVM-136; tests/runtime/jni_bridge_framework_tests.cpp#JNI framework services; tests/runtime/boundary/integration/android_boundary_sensor_tests.cpp; tests/runtime/rom_window_integration_tests.cpp#P3 orientation; tests/runtime/boundary/integration/android_motion_transform_tests.cpp"
-note = "Java/NDK 共用固定运动设备目录和 Clock 调度器。桌面保持平放朝北，Android 从 SDL 宿主快照取真实输入，按 Rh−Rg 换算到固定竖屏自然方向的 guest，旧方向类型由旋转矢量推导。缺失类型退回静态并记账；按订阅/前后台启停。AVD 已验，真机待验。"
+note = "Java/NDK 共用固定运动设备目录和 Clock 调度器。桌面保持平放朝北，Android 和 iOS 从 SDL 宿主快照取真实输入，按 Rh−Rg 换算到固定竖屏自然方向的 guest，旧方向类型由旋转矢量推导。缺失类型退回静态并记账；按订阅/前后台启停。AVD 已验，iOS 真机加速度计和陀螺仪启停自检通过。"
 
 [runtime.asset_manager]
 status = "partial"
@@ -2277,7 +2277,7 @@ test = "tests/dexvm/android_webview_network_tests.cpp; tests/dexvm/android_webvi
 [dexvm.webview_host_platforms]
 status = "partial"
 test = "tests/dexvm/android_webview_host_tests.cpp; tests/dexvm/android_webview_interaction_tests.cpp; tests/dexvm/android_webview_network_tests.cpp; tests/runtime/webview_proxy_tests.cpp; tests/runtime/guest_network_tests.cpp#NET-07; tests/runtime/guest_network_tests.cpp#NET-08; tools/android/webview_selftest.py --serial emulator-5554 --out .local/webview-host-android"
-note = "Windows WebView2/WGC 支持原生多指、取消与受设置限制的双指缩放，真实高 DPI/完整输入历史未验。Android 普通持久沙盒使用认证代理，支持多指、取消和惯性，长按选字与双指缩放未支持，private/临时沙盒回退。两端 Island/Inotia3 reached-fault 已达。Linux WebKitGTK 离屏、认证代理、沙盒存储及 X11/Wayland 定向通过，网络进程崩溃后页面需重连，直接 POST 导航与 WebArchive 未支持。"
+note = "iOS 离线 WKWebView 加载、像素、脚本和点击已验，代理需 iOS 17。Windows WebView2/WGC 支持原生多指、取消与受设置限制的双指缩放，真实高 DPI/完整输入历史未验。Android 普通持久沙盒使用认证代理，支持多指、取消和惯性，长按选字与双指缩放未支持，private/临时沙盒回退。两端 Island/Inotia3 reached-fault 已达。Linux WebKitGTK 离屏、认证代理、沙盒存储及 X11/Wayland 定向通过，网络进程崩溃后页面需重连，直接 POST 导航与 WebArchive 未支持。"
 
 [runtime.obb_mount]
 status = "partial"

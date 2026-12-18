@@ -192,7 +192,9 @@ if(WIN32)
 elseif(APPLE)
     target_sources(ogplay_hal PRIVATE src/hal/darwin/web_content.mm)
     if(IOS)
-        target_sources(ogplay_hal PRIVATE src/hal/rgb_surface_storage.cpp src/hal/ios/to_chars.cpp src/hal/ios/motion_sensors.cpp)
+        target_sources(ogplay_hal PRIVATE src/hal/rgb_surface_storage.cpp src/hal/ios/to_chars.cpp
+            src/hal/ios/motion_sensors.cpp src/hal/ios/game_window.mm)
+        set_source_files_properties(src/hal/ios/game_window.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
         target_link_libraries(ogplay_hal PRIVATE fmt "-framework UIKit")
     else()
         target_sources(ogplay_hal PRIVATE src/hal/macos/game_window.mm src/hal/macos/rgb_surface_storage.cpp
@@ -796,34 +798,7 @@ set_target_properties(ogplay_core PROPERTIES
     CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
 ogplay_set_project_warnings(ogplay_core)
 
-if(IOS)
-    include(cmake/IosDual.cmake)
-    add_library(OGPlayHost SHARED src/frontend/ios/main.mm)
-    option(OGPLAY_IOS_HOST_SELFTEST "Run iOS HAL checks before the game" OFF)
-    if(OGPLAY_IOS_HOST_SELFTEST)
-        target_sources(OGPlayHost PRIVATE tests/hal/ios_host_selftest.cpp)
-        target_compile_definitions(OGPlayHost PRIVATE OGPLAY_IOS_HOST_SELFTEST)
-    endif()
-    set_target_properties(OGPlayHost PROPERTIES FRAMEWORK TRUE
-        MACOSX_FRAMEWORK_IDENTIFIER org.poping520.ogplay.host
-        MACOSX_FRAMEWORK_BUNDLE_VERSION "${OGPLAY_VERSION_CODE}"
-        MACOSX_FRAMEWORK_SHORT_VERSION_STRING "${PROJECT_VERSION}"
-        BUILD_WITH_INSTALL_RPATH ON INSTALL_NAME_DIR "@rpath")
-    target_compile_options(OGPlayHost PRIVATE -fobjc-arc)
-    target_link_libraries(OGPlayHost PRIVATE ogplay_core SDL3::SDL3 "-framework UIKit")
-    target_link_options(OGPlayHost PRIVATE "LINKER:-dead_strip" "LINKER:-exported_symbol,_OGPlayIosMain")
-    include(cmake/RuntimePackaging.cmake)
-    return()
-endif()
-
-add_custom_command(TARGET ogplay_core POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        $<TARGET_FILE:SDL3::SDL3> $<TARGET_FILE_DIR:ogplay_core>)
-install(TARGETS SDL3-shared RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT Runtime
-    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT Runtime)
-
-include(cmake/WebUi.cmake)
-# Launcher RPC model shared by the desktop GUI and the Android launcher; no SDL or WebView.
+# Launcher RPC model shared by desktop and phone launchers; no SDL or WebView.
 add_library(ogplay_launcher_rpc STATIC EXCLUDE_FROM_ALL
     src/frontend/gui/launch.cpp src/frontend/gui/dashboard.cpp
     src/frontend/gui/rpc.cpp src/frontend/gui/rpc_import.cpp
@@ -838,6 +813,42 @@ if(WIN32)
     target_link_libraries(ogplay_launcher_rpc PRIVATE ws2_32)
 endif()
 ogplay_set_project_warnings(ogplay_launcher_rpc)
+
+if(IOS)
+    include(cmake/IosDual.cmake)
+    add_library(OGPlayHost SHARED src/frontend/ios/main.mm src/frontend/ios/launcher.mm)
+    target_include_directories(OGPlayHost PRIVATE src third_party/SDL/src/video/uikit)
+    add_custom_target(ogplay_ios_webui
+        COMMAND "${CMAKE_COMMAND}" -DWEBUI_ROOT=${PROJECT_SOURCE_DIR}/data/webui/ios/gui
+            -DWEBUI_PLATFORM=iOS -P "${PROJECT_SOURCE_DIR}/cmake/CheckWebUi.cmake"
+        COMMAND "${CMAKE_COMMAND}" -E copy_directory "${PROJECT_SOURCE_DIR}/data/webui/ios/gui"
+            "${CMAKE_CURRENT_BINARY_DIR}/data/webui/gui" VERBATIM)
+    add_dependencies(OGPlayHost ogplay_ios_webui)
+    option(OGPLAY_IOS_HOST_SELFTEST "Run iOS HAL checks before the game" OFF)
+    if(OGPLAY_IOS_HOST_SELFTEST)
+        target_sources(OGPlayHost PRIVATE tests/hal/ios_host_selftest.cpp)
+        target_compile_definitions(OGPlayHost PRIVATE OGPLAY_IOS_HOST_SELFTEST)
+    endif()
+    set_target_properties(OGPlayHost PROPERTIES FRAMEWORK TRUE
+        MACOSX_FRAMEWORK_IDENTIFIER org.poping520.ogplay.host
+        MACOSX_FRAMEWORK_BUNDLE_VERSION "${OGPLAY_VERSION_CODE}"
+        MACOSX_FRAMEWORK_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+        BUILD_WITH_INSTALL_RPATH ON INSTALL_NAME_DIR "@rpath")
+    target_compile_options(OGPlayHost PRIVATE -fobjc-arc)
+    target_link_libraries(OGPlayHost PRIVATE ogplay_launcher_rpc SDL3::SDL3 "-framework UIKit"
+        "-framework UniformTypeIdentifiers" "-framework WebKit")
+    target_link_options(OGPlayHost PRIVATE "LINKER:-dead_strip" "LINKER:-exported_symbol,_OGPlayIosMain")
+    include(cmake/RuntimePackaging.cmake)
+    return()
+endif()
+
+add_custom_command(TARGET ogplay_core POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        $<TARGET_FILE:SDL3::SDL3> $<TARGET_FILE_DIR:ogplay_core>)
+install(TARGETS SDL3-shared RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT Runtime
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT Runtime)
+
+include(cmake/WebUi.cmake)
 
 if(OGPLAY_BUILD_GUI OR OGPLAY_BUILD_TESTS)
     add_library(ogplay_desktop_app STATIC

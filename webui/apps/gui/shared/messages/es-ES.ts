@@ -96,6 +96,7 @@ export const messages: Record<string, string> = {
   "library.viewCartridge": "Ver cartucho",
   "library.viewCartridgeHint": "Gíralo y ábrelo para ver el interior",
   "library.clearDataHint": "Elimina las partidas y el progreso; conserva el juego y su paquete de datos",
+  "library.lastRun.success": "Última ejecución completada",
   "library.lastRun.failedToStart": "La última ejecución no pudo iniciarse",
   "library.lastRun.error": "La última ejecución tuvo un error",
   "library.lastRun.crashed": "La última ejecución se bloqueó",

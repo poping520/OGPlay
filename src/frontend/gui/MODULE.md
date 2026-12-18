@@ -2,9 +2,9 @@
 
 ## 职责
 
-系统 WebView 启动器（Windows WebView2、macOS WKWebView、Linux WebKitGTK、Android WebView）的 RPC 模型、导入向导与桌面子进程管理。
+系统 WebView 启动器（Windows WebView2、macOS 与 iOS WKWebView、Linux WebKitGTK、Android WebView）的 RPC 模型、导入向导与桌面子进程管理。
 平台无关部分（RPC、启动计划、共享装配 `LauncherServices`、`GuiPlatform`）编入 `ogplay_launcher_rpc`，桌面外壳与进程管理编入
-ogplay_desktop_app，Android 外壳见 `frontend/android`。
+ogplay_desktop_app，手机外壳见 `frontend/android` 和 `frontend/ios`。
 游戏库领域经 ogplay::app 外观共享，GUI 装配当前 EXE 的
 `--run-game` 子进程，不拥有 guest/runtime。Linux 使用 GTK3 和 WebKitGTK 4.1。
 
@@ -14,7 +14,7 @@ ogplay_desktop_app，Android 外壳见 `frontend/android`。
 ## 公共 API
 
 - `GuiPlatform`：平台提供的启动器能力（按键设置、Dashboard、MCP、预检/诊断、打开目录、桌面窗口、宿主路径设置、
-  拖放上传、开发者设置）及是否经独立可执行文件启动。桌面全开；Android 全关且游戏在进程内入口启动。
+  拖放上传、开发者设置）及是否经独立可执行文件启动。桌面全开；Android 和 iOS 全关。iOS 关闭启动器后在同一进程执行启动计划。
   被关能力的 RPC 方法按未知方法（-32601）拒绝，其设置不进入 fields/values、保存时按未知设置拒绝，已有覆盖值原样保留；
   `library.launch` 只接受 normal，预览只给 normal；启动计划不生成按键令牌/端口，argv 只含游戏选项。
   宿主路径能力关闭时数据包只能复制入库（`external_mode: link` 与 `data_mount.apply` 的 `external_dir` 被拒绝）。

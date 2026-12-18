@@ -87,8 +87,9 @@ Linux x64 第一阶段：release CLI 与 dev 单元测试可构建，HAL、WebVi
 - 输入/显示（[INP-8](KNOWN-ISSUES.md)、ADR-0142）：内置直通/Esc + 用户 input.toml；显示宽高、密度、超采样经游戏 > 全局 > 默认解析
   （[WU-PERF-17](KNOWN-ISSUES.md)）。滚轮/触控板捏合合成双指（[INP-9](KNOWN-ISSUES.md)）已手测；FPS 准星
   （[INP-10](KNOWN-ISSUES.md)）待实机验；Windows/Linux 未实跑。
-- iOS（[P2](../tasks/IOS-PORT.md)）：iPhone 11、iOS 16.2 经 TrollStore Open with JIT 启动《糖果铺》，
-  标题、触摸、声音和切后台恢复已验，TLS、CoreMotion、离屏 WKWebView 自检通过。支持手动放入测试 APK，启动器未接入。
+- iOS（[P4](../tasks/IOS-PORT.md)）：iPhone 11、iOS 16.2 经 TrollStore Open with JIT 启动《糖果铺》，
+  标题、触摸、声音和切后台恢复已验，TLS、CoreMotion、离屏 WKWebView 自检通过。手机启动器已真机导入并启动 Azkend 和 The Blockheads，
+  The Blockheads 平放启动可自动转为横屏，左缘右滑确认退出后返回竖屏启动器，同进程再次启动已验。详情页可见正常结束或中断记录。
 - Android（[AND-1](KNOWN-ISSUES.md)）：一加 7 Pro 上 Demo 标题画面与触摸已验，退出、切后台、屏幕方向未验。
   启动器为 WebView 承载的 webui（[AND-LAUNCHER](../tasks/AND-LAUNCHER.md)），导入（含 ZIP/RAR）、设置、启动与退出回报已实测；
   Android 只含竖屏手机布局。游戏压缩包用 7-Zip 动态库，真机待验。

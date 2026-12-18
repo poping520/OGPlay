@@ -12,6 +12,7 @@
 #include <SDL3/SDL.h>
 #include <atomic>
 #include "ogplay/hal/window_input.h"
+#include "../../src/hal/ios/game_window.h"
 #include "ogplay/gles/angle_frame.h"
 #include "ogplay/gles/window_presenter.h"
 
@@ -634,6 +635,32 @@ TEST_CASE("INP-9 SDL trackpad pinch maps windowless events to this window") {
     CHECK(update.scale == doctest::Approx(1.25F));
     CHECK(end.type == ogplay::hal::InputEventType::pinch_end);
     CHECK(end.scale == 1.0F);
+}
+
+TEST_CASE("iOS close swipe requires one uninterrupted horizontal drag from the left edge") {
+    using namespace ogplay::hal;
+    using Type = InputEventType;
+    ios::CloseSwipe swipe;
+    const auto down = InputEvent{.type = Type::touch_down, .x = 32, .y = 100, .contact_id = 1};
+    const auto up = InputEvent{.type = Type::touch_up, .x = 92, .y = 110, .contact_id = 1};
+    CHECK_FALSE(swipe.Handle(down));
+    CHECK(swipe.Handle(up));
+    CHECK_FALSE(swipe.Handle(up));
+    for (const auto type : {Type::touch_cancel, Type::input_reset, Type::app_background}) {
+        swipe.Handle(down);
+        CHECK_FALSE(swipe.Handle({.type = type, .contact_id = 1}));
+        CHECK_FALSE(swipe.Handle(up));
+    }
+    swipe.Handle(down);
+    swipe.Handle({.type = Type::touch_down, .contact_id = 2});
+    CHECK_FALSE(swipe.Handle({.type = Type::touch_up, .x = 150, .contact_id = 2}));
+    CHECK_FALSE(swipe.Handle(up));
+    swipe.Handle({.type = Type::touch_down, .x = 40, .y = 100, .contact_id = 1});
+    CHECK_FALSE(swipe.Handle({.type = Type::touch_up, .x = 200, .y = 100, .contact_id = 1}));
+    swipe.Handle(down);
+    CHECK_FALSE(swipe.Handle({.type = Type::touch_up, .x = 91, .y = 100, .contact_id = 1}));
+    swipe.Handle(down);
+    CHECK_FALSE(swipe.Handle({.type = Type::touch_up, .x = 100, .y = 180, .contact_id = 1}));
 }
 
 TEST_CASE("BND46 SDL touch input preserves identities filters synthesis and publishes cancellation") {

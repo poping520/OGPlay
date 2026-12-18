@@ -96,6 +96,7 @@ export const messages: Record<string, string> = {
   "library.viewCartridge": "檢視卡帶",
   "library.viewCartridgeHint": "轉一轉、拆開看看裡面",
   "library.clearDataHint": "刪除存檔與進度，保留遊戲和資料包",
+  "library.lastRun.success": "上次執行正常結束",
   "library.lastRun.failedToStart": "上次執行時啟動失敗",
   "library.lastRun.error": "上次執行時出錯",
   "library.lastRun.crashed": "上次執行時異常結束",

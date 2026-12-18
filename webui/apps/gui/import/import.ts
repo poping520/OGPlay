@@ -107,7 +107,7 @@ export function guestPathError(value: string): string | null {
   return null;
 }
 /** Trailing slashes are a typing habit, not a different directory. */
-export const normalizeGuestPath = (value: string) => value.trim().replace(/(?<=.)\/+$/, '');
+export const normalizeGuestPath = (value: string) => value.trim().replace(/(.)\/+$/, '$1');
 export function describeData(data: DataDirectory): string {
   const params = { files: data.files, size: formatBytes(data.bytes) };
   return data.truncated ? t('import.filesTruncated', params) : t('import.fileCount', params);

@@ -8,7 +8,7 @@ const root = resolve(webuiOutDir(app));
 copyFileSync(`apps/${app}/index.html`, resolve(root, 'index.html'));
 writeFileSync(resolve(root, 'THIRD-PARTY-LICENSES.txt'),
   'Preact\n\n' + readFileSync('node_modules/preact/LICENSE', 'utf8') +
-  (app === 'gui' ? (targetPlatform === 'Android' ? '' : '\n\nwebview\n\n' + readFileSync('../third_party/webview/LICENSE', 'utf8')) +
+  (app === 'gui' ? (['Android','iOS'].includes(targetPlatform) ? '' : '\n\nwebview\n\n' + readFileSync('../third_party/webview/LICENSE', 'utf8')) +
     '\n\nthree.js (cart3d.js)\n\n' + readFileSync('node_modules/three/LICENSE', 'utf8') +
     '\n\nDraco decoder (cart3d.js, three/examples/jsm/libs/draco/gltf/draco_decoder.js)\n\n' +
     'Copyright Google LLC. Licensed under the Apache License, Version 2.0: https://www.apache.org/licenses/LICENSE-2.0\n' :

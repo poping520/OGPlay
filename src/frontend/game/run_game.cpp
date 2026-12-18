@@ -1088,7 +1088,11 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                         } else
                             guest->RecycleFrame(std::move(*frame));
                     }
-                    if (const auto metadata = mcp_frames->LatestMetadata()) {
+                    // Direct swaps publish geometry without a CPU frame. Apply the same logical
+                    // rotation check before changing the window and its touch mapping.
+                    if (const auto metadata = mcp_frames->LatestMetadata();
+                        metadata && frame_orientation.Prepare(*window, dex_context->display_rotation_for_input.load(),
+                                                              metadata->width, metadata->height)) {
                         guest_width = metadata->width;
                         guest_height = metadata->height;
                         control_mapper.SetSurface(guest_width, guest_height);

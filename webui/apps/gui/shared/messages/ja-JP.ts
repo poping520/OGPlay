@@ -96,6 +96,7 @@ export const messages: Record<string, string> = {
   "library.viewCartridge": "カートリッジを見る",
   "library.viewCartridgeHint": "回したり、開けて中を見たり",
   "library.clearDataHint": "セーブデータと進行状況を削除し、ゲームとデータパックは残します",
+  "library.lastRun.success": "前回は正常に終了しました",
   "library.lastRun.failedToStart": "前回の起動に失敗しました",
   "library.lastRun.error": "前回の実行でエラーが発生しました",
   "library.lastRun.crashed": "前回の実行は異常終了しました",

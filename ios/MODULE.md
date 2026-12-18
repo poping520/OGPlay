@@ -11,14 +11,14 @@ iOS 宿主工程（Xcode 根），只含入口、Info.plist、资源、签名与
 - 系统 iOS 14.0 起（TrollStore 覆盖 14.0–17.0；越狱可更高），仅真机 arm64，不出模拟器切片。
 - 通过 TrollStore 的 Open with JIT 请求当前进程的 JIT 能力。不支持 App Store/普通侧载，也不支持靠外部调试器开启 JIT 的方案（含 iOS 26 TXM）。
   未检测到 JIT 时保留诊断界面，禁止进入 Dynarmic，不退回解释器。
-- 单进程：iOS 不能起带界面的子进程，启动器与游戏同进程；一个进程只运行一个游戏，游戏结束后进程退出，用户重开 App
-  回到启动器，不做进程内重启。
+- 单进程：iOS 不能起带界面的子进程，启动器与游戏同进程；一次只运行一个游戏。游戏会话结束后
+  在原进程重建启动器，可再启动同一游戏或其他游戏。
 - 功能范围同 Android：竖屏手机启动器（webui），不含 MCP、Dashboard 与按键编辑器。
 
 ## 结构
 
 - `OGPlay/main.m`：唯一的工程内源码。P0 起只调用 `src/frontend/ios` 导出的 `OGPlayIosMain(argc, argv)`，
-  由它经 `SDL_RunApp` 进入 UIKit；SDL3 自管 app delegate，工程不用 Scene、不设主 storyboard。
+  由它经 `SDL_RunApp` 进入 UIKit；复用 SDL3 的场景生命周期，由 iOS 前端接收文档 URL，不设主 storyboard。
 - `OGPlay/Info.plist`：完整手写，不用 `GENERATE_INFOPLIST_FILE`。开启 `UIFileSharingEnabled` 与
   `LSSupportsOpeningDocumentsInPlace`，Documents 在“文件”App 可见；登记 `.apk`/`.obb` 及 zip/rar/7z 文档类型供“用 OGPlay 打开”。
   方向声明竖屏与横屏，具体锁定由运行时决定（启动器竖屏，游戏按清单）。
@@ -29,7 +29,7 @@ iOS 宿主工程（Xcode 根），只含入口、Info.plist、资源、签名与
 - `Entitlements/OGPlay.entitlements`：扩展虚拟地址、提高内存上限、`get-task-allow`。
   只由打包脚本经 codesign 写入，Xcode 自动签名不使用。TrollStore 包不得包含 `dynamic-codesigning`。
 - `scripts/build_host.sh`：Xcode Run Script 通过 `ios-arm64` 预设构建
-  [OGPlayHost](../src/frontend/ios/MODULE.md)。CMake 将核心、SDL3、Dynarmic、7-Zip、Skia、ICU51、
+  [OGPlayHost](../src/frontend/ios/MODULE.md)。CMake 将启动器 RPC、核心、SDL3、Dynarmic、7-Zip、Skia、ICU51、
   OpenSSL 静态链接进 OGPlayHost.framework，只向 Xcode 导出入口。Xcode 链接该 framework，
   一并嵌入 FFmpeg、ANGLE EGL/GLESv2 三个动态 framework。IDE 构建按 Xcode 身份签名。
   `ogplay_stage_data` 沿用根工程数据清单，脚本检查 API 19 framework 文件并同步到 `.app/data`。
@@ -44,6 +44,7 @@ iOS 宿主工程（Xcode 根），只含入口、Info.plist、资源、签名与
   LLDB 附加时 fastmem/guest 访存异常会反复停下，需执行 `process handle SIGSEGV SIGBUS -n false -p true -s false`。
 - 按 [工具说明](../tools/README.md) 准备 API 19 的 bootdex.jar 和 framework-res.apk。
   运行 `python3 tools/validate_android_payload.py --root data/android/19` 校验。
+- 在 `webui/` 用 Node 24 运行 `npm ci` 和 `npm run build:ios`。宿主构建校验平台和资源哈希，打包到 `.app/data/webui/gui`。
 - 单独构建核心用 `cmake --preset ios-arm64`、`cmake --build ios/build/native/Release --target OGPlayHost`。
   P0 独立探针用另一构建目录和 `-DOGPLAY_IOS_PROBE=ON`，目标 `OGPlayProbe`。
 - 发布：`ios/scripts/package_ipa.sh`。
@@ -54,4 +55,4 @@ iOS 宿主工程（Xcode 根），只含入口、Info.plist、资源、签名与
 用 `OGPLAY_IOS_HOST_SELFTEST=ON ios/scripts/package_ipa.sh` 打包时额外编入
 [宿主自检](../tests/hal/ios_host_selftest.cpp)。Open with JIT 后先在内存中完成 TLS 握手和不受信任链拒绝，
 读取加速度计与陀螺仪并检查暂停后的重新采样，再检查离线 WKWebView 加载、快照像素、脚本与点击。
-结果写入 Documents/ios-selftest.txt，弹窗确认后进入游戏。默认包不编入自检。
+结果写入 Documents/ios-selftest.txt，弹窗确认后进入启动器。默认包不编入自检。

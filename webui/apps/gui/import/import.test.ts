@@ -46,6 +46,8 @@ describe('mount preview', () => {
       expect(guestPathError(bad)).not.toBeNull();
     expect(normalizeGuestPath(' /sdcard/games/ ')).toBe('/sdcard/games');
     expect(normalizeGuestPath('/')).toBe('/');
+    expect(normalizeGuestPath('///')).toBe('/');
+    expect(normalizeGuestPath('/sdcard/games///')).toBe('/sdcard/games');
     expect(describeData({ path: '/x', entries: [], entry_count: 0, files: 3, bytes: 2048, truncated: false })).toBe('3 个文件 · 2.0 KB');
   });
 });

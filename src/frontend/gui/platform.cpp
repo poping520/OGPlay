@@ -80,6 +80,13 @@ GuiPlatform GuiPlatform::Android() {
             .single_game = true};
 }
 
+GuiPlatform GuiPlatform::Ios() {
+    auto phone = Android();
+    phone.name = "iOS";
+    phone.single_game = false;  // The launcher cannot resume or stop a separate task.
+    return phone;
+}
+
 bool SettingAvailable(const GuiPlatform& platform, std::string_view key) noexcept {
     return Available(platform, kSettingCapabilities, key);
 }

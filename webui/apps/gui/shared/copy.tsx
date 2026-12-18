@@ -13,7 +13,7 @@ export async function copyText(text: string, source: Element) {
 }
 /** A path's text with a line break allowed after each separator and dot, so it wraps between names, not inside one. */
 export function breakablePath(text: string) {
-  return text.split(/(?<=[\/\\.])/).flatMap((part, index) => index ? [<wbr />, part] : [part]);
+  return text.split(/([\/\\.])/).flatMap((part, index, parts) => index % 2 && index < parts.length - 2 ? [part, <wbr />] : [part]);
 }
 // A path or other value that copies itself when clicked: the shown text may be shortened, the copy is always the full text.
 export function CopyPath({ text, shown = text }: { text: string; shown?: string }) {

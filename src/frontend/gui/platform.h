@@ -27,6 +27,7 @@ struct GuiPlatform final {
 
     [[nodiscard]] static GuiPlatform Desktop();
     [[nodiscard]] static GuiPlatform Android();
+    [[nodiscard]] static GuiPlatform Ios();
 };
 
 // False for a setting key that belongs to a capability this platform leaves out.

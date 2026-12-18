@@ -18,6 +18,7 @@
 
 #include "android/launcher_task.h"
 #include "host_platform.h"
+#include "ios/game_window.h"
 #include "macos/game_window.h"
 #include "windows/game_window.h"
 #include "windows/window_icon.h"
@@ -302,6 +303,7 @@ public:
             if constexpr (!kAndroidHost && !kIosHost) FitWindowToDesktop(options);
             renderer_ = SDL_CreateRenderer(window_, nullptr);
             if (renderer_ == nullptr) throw SdlError("SDL_CreateRenderer");
+            if constexpr (kIosHost) ios::ApplyWindowOrientation(window_);
             if constexpr (kLinuxHost) {
                 // Renderer creation can recreate the native X11 window.
                 if (BackendName() == "x11") ApplyX11WindowIdentity(window_);
@@ -347,6 +349,7 @@ public:
             native_window_->Invalidate();
         }
         if constexpr (kIosHost) {
+            ios_close_swipe_ = {};
             gamepads_.clear();
             ios_published_ = false;
             if (ios_view_) SDL_Metal_DestroyView(std::exchange(ios_view_, nullptr));
@@ -369,6 +372,7 @@ public:
         if (window_ == nullptr) throw std::logic_error("show requires an open window");
         if constexpr (kAndroidHost || kIosHost) {
             if (!SDL_ShowWindow(window_)) throw SdlError("SDL_ShowWindow");
+            if constexpr (kIosHost) ios::ApplyWindowOrientation(window_);
         } else {
             ShowDesktopWindow();
         }
@@ -398,7 +402,10 @@ public:
         }
         if constexpr (kIosHost || kAndroidHost) {
             if (!SDL_SetHint(SDL_HINT_ORIENTATIONS, directions)) throw SdlError("SDL_SetHint(SDL_HINT_ORIENTATIONS)");
-            if constexpr (kIosHost) return;
+            if constexpr (kIosHost) {
+                ios::ApplyWindowOrientation(window_);
+                return;
+            }
             // SDL Android reapplies the hint in SetWindowResizable, not in a hint callback.
             // Toggle and restore: SDL skips the backend call when the flag does not change.
             const bool resizable = (SDL_GetWindowFlags(window_) & SDL_WINDOW_RESIZABLE) != 0;
@@ -566,6 +573,12 @@ public:
             });
             result.insert(result.begin(), lifecycle_events_.begin(), lifecycle_events_.begin() + lifecycle_count_);
             lifecycle_count_ = 0;
+        }
+        if constexpr (kIosHost) {
+            for (auto& input : result) {
+                // The close handler cancels active guest input before showing the dialog.
+                if (ios_close_swipe_.Handle(input)) input.type = InputEventType::close_requested;
+            }
         }
         return result;
     }
@@ -1191,6 +1204,7 @@ private:
 
     using Gamepad = std::unique_ptr<SDL_Gamepad, decltype(&SDL_CloseGamepad)>;
     std::map<SDL_JoystickID, Gamepad> gamepads_;
+    ios::CloseSwipe ios_close_swipe_;
     SDL_MetalView ios_view_{};
     std::atomic<bool> ios_published_{};
     SDL_Window* window_{};

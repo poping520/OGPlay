@@ -3,7 +3,7 @@ import { Glyph } from '../../../packages/ui-kit/glyph';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { LibraryItem } from '../shared/rpc';
 import { t } from '../shared/i18n';
-import { has } from '../shared/features';
+import { has, hostPlatform } from '../shared/features';
 import { useUpdate } from '../shared/update';
 import { externalText, filters as allFilters, lastRunText, profileText, statusDetail, statusOf, visibleItems } from '../library/library';
 import { useLauncher, type Launcher } from '../library/launcher';
@@ -26,6 +26,8 @@ import { BackButton, MoreIcon, NextIcon, Sheet, SheetItem } from './parts';
 import '../library/library.css';
 import './phone.css';
 
+declare global { interface Window { ogplayIncoming?: boolean; ogplayReturning?: boolean } }
+
 // Phone layout (Android phones, portrait, touch): the library as a grid of icons (four a row) or cartridges (three), one page per game with the
 // actions at the thumb, full-screen settings and import, bottom sheets for menus and confirmations. Pages stack;
 // the back key closes the top dialog first, then the top page. State and actions are useLauncher's, as on the console.
@@ -38,10 +40,23 @@ const SWITCH_TIMEOUT_MS = 15000;
 const filters = allFilters.filter(([value]) => value !== 'launchable');
 
 export function PhoneApp() {
-  const [splash, setSplash] = useState(true);
+  const [splash, setSplash] = useState(!window.ogplayReturning);
   const launcher = useLauncher();
   const { library, items, loading, refresh, act, busy, query, setQuery, filter, setFilter, sort, setSort, view, setView, applySettings, skin, cartMode, cart3d, viewer, canView, withViewer,
     errors, importing, pendingFile, startImport, dataHint, removing, clearing, setClearing, clearData } = launcher;
+  // Files can arrive before the library loads or while a previous import is open.
+  useEffect(() => {
+    if (hostPlatform() !== 'iOS' || importing || splash || busy) return;
+    const receive = () => {
+      if (window.ogplayIncoming) {
+        window.ogplayIncoming = false;
+        startImport();
+      }
+    };
+    window.addEventListener('ogplay-incoming', receive);
+    receive();
+    return () => window.removeEventListener('ogplay-incoming', receive);
+  }, [importing, splash, busy]);
   const [stack, setStack] = useState<Page[]>([{ kind: 'home' }]);
   const [sheet, setSheet] = useState<SheetState>(null);
   const [info, setInfo] = useState('');
@@ -282,6 +297,8 @@ function GamePage({ launcher, game, icons, back, more, start, settings, view }: 
         </dl>
         {(game.running || tone !== 'ready' || detail) && <div class={`ph-state ${tone}`}><i class={`led ${tone}`} />
           <div><b>{game.running ? t('library.status.running') : status.label}</b>{detail && <small>{detail}</small>}</div></div>}
+        {hostPlatform() === 'iOS' && game.last_run && !game.running && !game.last_run.failed &&
+          <div class="ph-state"><i class="led ready" /><b>{t('library.lastRun.success')} · {new Date(game.last_run.ended_at ?? game.last_run.started_at).toLocaleString()}</b></div>}
         {lastRun && <div class="ph-state danger"><i class="led danger" />
           <div><b>{lastRun.label}</b>{lastRun.error && <small>{lastRun.error}</small>}</div></div>}
         {game.status === 'damaged' && !game.running && <button class="pill ph-fix" disabled={busy} onClick={() => launcher.requestRemoval(game)}>{t('library.deleteAndReimport')}</button>}

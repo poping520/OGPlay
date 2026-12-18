@@ -4,11 +4,13 @@
 
 `main.mm` 导出 `OGPlayIosMain`，通过 SDL_RunApp 进入 UIKit。只在主线程检查当前进程
 CS_DEBUGGED 成功后调用 `app::RunGameInSdl`。未授权时保留提示页，等待从 TrollStore
-执行 Open with JIT 并回到前台，不进入 Dynarmic。每个进程只启动一次游戏。
+执行 Open with JIT 并回到前台，不进入 Dynarmic。每次选定游戏都检查 JIT 授权。
 
-启动器接入前优先运行 Documents/ogplay-test.apk，未放入该文件时运行 Documents/ogplay-sweetshop.apk。
-仅在缺失时从包内 data/demos 复制 Demo，不覆盖已有文件。
-沙盒、last-run.log 和 last-run.json 均放在 Documents。游戏装配、窗口与触摸沿用公共运行入口。
+竖屏启动器在 SDL 的窗口场景中使用 WKWebView。`ogplay://launcher/` 只提供包内页面、脚本和样式，
+仅接受该页面主框架的 RPC。游戏库和 RPC 在串行队列上运行，使用公共库根目录与实例存储。
+系统文档选择器和“用 OGPlay 打开”提供导入来源，安全作用域保留到启动器关闭。
+选定游戏后释放启动器，使用公共启动计划和运行入口。游戏会话和运行锁释放后，在原 SDL 回调中重建竖屏启动器，
+跳过启动动画，从实例的 `run/last-run.json` 读取结果。进程被系统或用户强制结束时，下次启动显示中断。
 生产路径使用 DualCodeBlock，写入和执行地址分离，按执行地址失效指令缓存；
 使用页表与回调访存，不注册依赖宿主异常的 fastmem。
 

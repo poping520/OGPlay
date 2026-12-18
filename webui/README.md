@@ -3,7 +3,7 @@
 GUI：Windows WebView2 游戏库、APK 导入、全局/实例设置、移除与独立 Dashboard 窗口。
 DASH-03：浏览器 Dashboard 顶栏、拓扑、帧采样、线程/事件与联动焦点，复用 run-apk 服务。
 支持原生文件/数据包目录选择及 APK 拖放，后台分析、确认新实例、原子入库；分包格式明确拒绝。
-Linux 和 macOS 启动器分别使用 WebKitGTK 和 WKWebView。
+Linux 启动器使用 WebKitGTK，macOS 和 iOS 使用 WKWebView。
 
 ## 构建
 
@@ -13,14 +13,14 @@ Windows 首次在仓库根运行 `./webui/prepare-sdk.ps1`，显式下载并校�
 固定 SDK 为 1.0.1661.34：guest 离屏后端需要公开的自定义 scheme、InPrivate profile 与
 ServerCertificateErrorDetected（精确批准代理叶证书）；core/CLI 同样需要 SDK，静态链接 Loader。
 
-Android 启动器制品用 `npm run build:android`，只生成 `data/webui/android/gui/`（平台 Android），不覆盖桌面制品。
+安装依赖后用 `npm run build:android` 或 `npm run build:ios` 构建手机启动器，分别生成 `data/webui/android/gui/` 或 `data/webui/ios/gui/`，不覆盖桌面制品。
 
 在本目录运行 `npm ci`、`npm run build`；生成 `data/webui/gui/`、`data/webui/dashboard/` 和
 `data/webui/controls/`，不入库。
 `npm run check` 执行 TypeScript、协议、库交互及分块上传测试。
 也可配置 `-DOGPLAY_BUILD_WEBUI=ON` 后构建 `webui`，GUI 目标会先构建并校验制品。
 默认关闭该选项时，GUI 构建消费已有制品，缺失或哈希不符明确失败。
-GUI 制品按目标平台生成：Windows、Linux 与 Android 内嵌 SN Pro 字体，macOS 使用系统圆体；字体许可收录在全平台共用的 `data/credits.json`，仅展示时按平台筛选。
+GUI 制品按目标平台生成：Windows、Linux 与 Android 内嵌 SN Pro 字体，macOS 与 iOS 使用系统圆体；字体许可收录在全平台共用的 `data/credits.json`，仅展示时按平台筛选。
 `npm run build` 默认使用构建主机的平台；跨平台准备制品时设置环境变量
 `OGPLAY_WEBUI_PLATFORM=Windows|Darwin|Linux`。CMake 自动指定目标平台，并在打包前拒绝平台不匹配的 GUI 制品。
 

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- 由 scripts/package_ipa.sh 经 ldid 写入主程序；TrollStore 与越狱共用同一份。 -->
+	<!-- Dynarmic JIT：允许运行时生成并执行未签名代码。 -->
+	<key>dynamic-codesigning</key>
+	<true/>
+	<!-- guest 4 GiB 直接映射与各线程代码缓存需要扩展用户虚拟地址空间。 -->
+	<key>com.apple.developer.kernel.extended-virtual-addressing</key>
+	<true/>
+	<key>com.apple.developer.kernel.increased-memory-limit</key>
+	<true/>
+	<!-- 允许越狱设备上的 debugserver 附加调试。 -->
+	<key>get-task-allow</key>
+	<true/>
+</dict>
+</plist>

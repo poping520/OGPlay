@@ -1,0 +1,35 @@
+// OGPlay iOS 目标设置（Debug/Release 共用）。工程文件里不再写目标级设置，改这里。
+//
+// 版本号：IDE 构建保持 0.0.0 (0)；scripts/package_ipa.sh 从仓库根 version.properties
+// 读取 versionName/versionCode 并在 xcodebuild 命令行覆盖。
+
+PRODUCT_NAME = OGPlay
+PRODUCT_BUNDLE_IDENTIFIER = org.poping520.ogplay
+MARKETING_VERSION = 0.0.0
+CURRENT_PROJECT_VERSION = 0
+
+INFOPLIST_FILE = OGPlay/Info.plist
+GENERATE_INFOPLIST_FILE = NO
+ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon
+ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor
+
+// 只出真机 arm64：ANGLE 等预编译库只有 iphoneos 切片，JIT 也只在真机上有意义。
+SDKROOT = iphoneos
+SUPPORTED_PLATFORMS = iphoneos
+SUPPORTS_MACCATALYST = NO
+SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO
+SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO
+ARCHS = arm64
+// TrollStore 可装的最低系统；与 angle-prebuilt/ios-arm64 的最低版本一致。
+IPHONEOS_DEPLOYMENT_TARGET = 14.0
+TARGETED_DEVICE_FAMILY = 1,2
+
+CLANG_CXX_LANGUAGE_STANDARD = c++20
+LD_RUNPATH_SEARCH_PATHS = $(inherited) @executable_path/Frameworks
+
+// IDE 调试用 Xcode 自动签名（个人/付费 team 均可），不带 OGPlay.entitlements：
+// dynamic-codesigning 无法进描述文件。发布包由 package_ipa.sh 用 ldid 重签。
+CODE_SIGN_STYLE = Automatic
+
+// P1 起 Run Script 要调用 CMake 读写仓库目录，不能开脚本沙盒。
+ENABLE_USER_SCRIPT_SANDBOXING = NO

@@ -3,7 +3,8 @@
 ## 职责
 
 定义 window、gfx、audio、input、fs、video、thread、clock 的宿主接口；平台实现只能位于
-`hal/windows`、`hal/linux`、`hal/macos`、`hal/android`，以及 macOS/Linux/Android 共用的 `hal/posix`。
+`hal/windows`、`hal/linux`、`hal/macos`、`hal/android`、`hal/ios`，macOS/iOS 共用的 `hal/darwin`，
+以及 macOS/Linux/Android/iOS 共用的 `hal/posix`。`<UIKit/*>` 只能出现在 `hal/ios` 与 `frontend/ios`。
 根目录的公共实现需要按宿主分支时，经私有头（如 `native_socket.h`）声明钩子，由各平台目录定义，不在公共
 `.cpp` 里写整段平台宏分支。
 

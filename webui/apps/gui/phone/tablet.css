@@ -1,0 +1,52 @@
+/* The touch layout on a tablet held sideways (shared/wide.ts sets data-wide): the library beside the picked game's page,
+   the settings groups beside their rows, and dialogs as cards instead of full-width sheets. Everything else is the
+   phone's (phone.css), which this file only rearranges. */
+:root[data-wide] .console.phone.ph-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(380px, 38%); grid-template-rows: minmax(0, 1fr); }
+[data-wide] .ph-split > .ph-home { grid-area: 1 / 1; }
+[data-wide] .ph-split > .ph-game { grid-area: 1 / 2; border-left: 1px solid var(--line); background: rgba(0,0,0,.18); }
+[data-wide] .ph-game > .ph-scroll { padding-top: var(--safe-top); }
+[data-wide] .ph-bar { padding-inline: 24px 20px; }
+[data-wide] .ph-home .ph-chips { padding-inline: 24px; }
+[data-wide] .ph-home .ph-scroll > :not(.ph-chips) { margin-inline: 24px; }
+[data-wide] .ph-running { width: calc(100% - 48px); }
+[data-wide] .ph-search { margin-inline: 24px; }
+[data-wide] .ph-grid { grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); gap: 18px 14px; }
+[data-wide] .ph-grid.icons { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 16px 10px; }
+[data-wide] .ph-grid .ph-card { padding-inline: 8px; }
+[data-wide] .ph-card .app-icon { width: min(100%, 72px); }
+[data-wide] .ph-card .app-icon b { font-size: 32px; }
+[data-wide] .ph-grid.icons .ph-name { font-size: 12.5px; }
+[data-wide] .ph-card[aria-pressed=true] { background: var(--glass2); box-shadow: inset 0 0 0 2px var(--accent); }
+:root[data-wide] .console.phone .ph-fab { right: 24px; }
+
+/* settings: groups on the left, the open group's rows on the right with their controls beside the labels */
+:root[data-wide] .cfg.cfg-phone { display: grid; grid-template-columns: 340px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+[data-wide] .cfg-phone > .ph-bar { grid-column: 1 / -1; }
+[data-wide] .cfg-phone > .cfg-list { grid-area: 2 / 1; padding: 4px 12px calc(24px + var(--safe-bottom)) 24px; overflow: hidden auto; overscroll-behavior: none; scrollbar-width: none; }
+[data-wide] .cfg-phone > .cfg-list::-webkit-scrollbar { display: none; }
+[data-wide] .cfg-phone > .cfg-main { grid-area: 2 / 2; padding-inline: 16px 28px; }
+/* the rows change beside the tapped group, so it looks selected at once: no colour fade, and no shrinking, which Android
+   holds for a moment after the finger lifts */
+[data-wide] .cfg.cfg-phone .groups button { height: 52px; transition: none; }
+:root[data-wide] .cfg-phone .groups button:active:not(:disabled) { transform: none; }
+[data-wide] .cfg.cfg-phone .groups button:active:not(.on) { background: var(--glass2); }
+[data-wide] .cfg.cfg-phone .groups button.on { background: var(--ink); color: var(--bg); }
+[data-wide] .cfg-phone .groups .ph-next { display: none; }
+[data-wide] .cfg-acts { flex-direction: column; }
+[data-wide] .cfg-acts button { flex: none; height: 46px; }
+[data-wide] .cfg-group { padding: 4px 4px 6px; font-size: 22px; font-weight: 900; }
+[data-wide] .cfg-phone .row:not(.path-row) { grid-template-columns: auto minmax(0, 1fr) auto; }
+[data-wide] .cfg-phone .row:not(.path-row) .ctl { grid-column: auto; justify-content: flex-end; }
+[data-wide] .cfg-phone .ctl > :is(.seg, .step, .range, .txt, .pick) { flex: none; width: 300px; }
+
+/* dialogs: cards in the middle; sheets keep to the bottom edge, where they are dragged away, at a hand's width */
+:root[data-wide] dialog[open] { width: min(600px, calc(100vw - 80px)); max-height: calc(100dvh - 64px - var(--safe-top)); margin: auto; padding: 24px 26px; border-radius: 24px; }
+:root[data-wide] .ph-sheet[open] { width: 480px; margin: auto auto 0; padding: 8px 12px calc(14px + var(--safe-bottom)); border-radius: 24px 24px 0 0; }
+:root[data-wide] dialog[class="import-wizard"][open] { width: min(760px, calc(100vw - 80px)); height: auto; max-height: calc(100dvh - 64px - var(--safe-top)); padding-top: 24px; border-radius: 24px; }
+:root[data-wide] dialog[class="import-wizard"][open] .modal-actions { bottom: -24px; margin: 22px -26px -24px; padding: 14px 26px 24px; }
+
+/* cartridge viewer: title and actions on one line */
+[data-wide] .phone-viewer .top { flex-wrap: nowrap; padding-inline: 24px; }
+[data-wide] .phone-viewer .top .pill { flex: none; padding: 0 22px; }
+[data-wide] .phone-viewer .viewer-info { left: 28px; }
+[data-wide] .phone-viewer .viewer-views { right: auto; left: 50%; transform: translateX(-50%); }

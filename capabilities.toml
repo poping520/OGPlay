@@ -251,7 +251,7 @@ note = "安装包带 data/demos/ogplay-sweetshop.apk（OGPlay 糖果铺）；sho
 [frontend.android_host]
 status = "partial"
 test = "tests/frontend/gui_rpc_tests.cpp#gui_platform; webui/apps/gui/settings/settings.test.ts"
-note = "arm64 APK（minSdk 29、targetSdk 36，ANGLE Vulkan）。启动器为 WebView 承载的 webui/gui（AND-LAUNCHER）：GuiPlatform 裁掉按键设置、Dashboard、MCP、预检/诊断、目录与开发者项；手机为竖屏触屏布局、平板用游戏机布局；游戏库、SAF 直读导入 APK/压缩包与数据包目录（不先复制到 cache，仅复制入库）、设置、Demo 启动与退出回报已在真机验证。为已有游戏补选数据包、切后台恢复未接入。"
+note = "arm64 APK（minSdk 29、targetSdk 36，ANGLE Vulkan）。启动器为 WebView 承载的 webui/gui（AND-LAUNCHER）：GuiPlatform 裁掉按键设置、Dashboard、MCP、预检/诊断、目录与开发者项；触屏布局手机竖屏、平板横屏分栏（平板待真机验）；游戏库、SAF 直读导入 APK/压缩包与数据包目录（不先复制到 cache，仅复制入库）、设置、Demo 启动与退出回报已在真机验证。为已有游戏补选数据包、切后台恢复未接入。"
 
 [frontend.running_game_icon]
 status = "partial"

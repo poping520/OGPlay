@@ -61,12 +61,13 @@ public final class LauncherActivity extends Activity implements LauncherBridge.H
     private static final int PICK_FILE = 1;
     private static final int PICK_DIRECTORY = 2;
     private static final long POLL_INTERVAL_MS = 500;
+    private static final int TABLET_WIDTH_DP = 600;
     // A normal start shows only the page's splash; the status line appears when the runtime data takes longer (the
     // first start after an install or update unpacks it).
     private static final long STATUS_DELAY_MS = 800;
 
     // window.rpc for the page, resolved by deliver(); exits, the back key and the system bar insets enter the page
-    // here too. The Android web UI build is the phone layout only (portrait, touch, edge to edge).
+    // here too. The Android web UI build is the touch layout only (edge to edge).
     private static final String BRIDGE_SOURCE = String.join("\n",
             "(() => {",
             "  'use strict';",
@@ -128,8 +129,9 @@ public final class LauncherActivity extends Activity implements LauncherBridge.H
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        // The phone layout is portrait; tablets show it too until they get a layout of their own.
-        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+        // Phones stay portrait; tablets turn with the user, and the page has a landscape arrangement for them.
+        boolean tablet = getResources().getConfiguration().smallestScreenWidthDp >= TABLET_WIDTH_DP;
+        setRequestedOrientation(tablet ? ActivityInfo.SCREEN_ORIENTATION_FULL_USER : ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
         if ((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
             WebView.setWebContentsDebuggingEnabled(true);  // chrome://inspect for debug builds only
         }

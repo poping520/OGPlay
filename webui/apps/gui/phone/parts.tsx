@@ -1,6 +1,7 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
 import { t } from '../shared/i18n';
+import { dragToClose } from './sheet-gestures';
 
 // Pieces every phone screen uses: the top bar's back and icon buttons, and the bottom sheet. Sheets are modal
 // <dialog>s, so the back key closes the top one like any other dialog (phone-app.tsx).
@@ -16,10 +17,11 @@ export function NextIcon() {
   return <svg class="glyph ph-next" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7" /></svg>;
 }
 
-// Bottom sheet: slides up over the screen; the back key, a tap on the dimmed screen or a choice closes it.
+// Bottom sheet: slides up over the screen; the back key, a downward drag, a tap on the dimmed screen or a choice
+// closes it.
 export function Sheet({ title, onClose, children }: { title?: string; onClose: () => void; children: ComponentChildren }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => { const element = dialog.current!; element.showModal(); return () => element.close(); }, []);
+  useEffect(() => { const element = dialog.current!; element.showModal(); const release = dragToClose(element); return () => { release(); element.close(); }; }, []);
   return <dialog ref={dialog} class="ph-sheet" aria-label={title} onCancel={event => { event.preventDefault(); onClose(); }}>
     <i class="ph-grip" aria-hidden="true" />
     {title && <h2>{title}</h2>}

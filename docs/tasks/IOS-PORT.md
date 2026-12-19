@@ -6,7 +6,7 @@ Dynarmic JIT 正常工作。
 [memory](../../src/memory/MODULE.md)、[frontend/android](../../src/frontend/android/MODULE.md)（启动器与游戏入口的对照实现）、
 `third_party/angle-prebuilt/ios-arm64`。
 范围：支持范围与单进程模型见 `ios/MODULE.md`。不含模拟器、App Store/普通侧载、外部调试器 JIT（含 iOS 26 TXM）、
-`.deb`、MCP/Dashboard/按键编辑器、平板布局。
+`.deb`、MCP/Dashboard/按键编辑器。
 
 实现边界见 [iOS 前端](../../src/frontend/ios/MODULE.md) 和 [iOS HAL](../../src/hal/ios/MODULE.md)。
 

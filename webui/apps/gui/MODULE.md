@@ -12,7 +12,7 @@ GUI 制品在 manifest 标记目标平台；Windows、Linux 与 Android 构建�
 | 根 | `main.tsx` 启动（闪屏前语言预设、屏蔽右键菜单、按布局挂载）；`app.tsx` 游戏机布局外壳；`kit.tsx` 启动器共享片段 |
 | `shared/` | RPC、界面语言、本地偏好缓存（[MODULE](shared/MODULE.md)） |
 | `library/` | 两种布局共用的启动器状态（`launcher.ts`），游戏库主界面及其菜单、弹窗、闪屏（[MODULE](library/MODULE.md)） |
-| `phone/` | 手机竖屏布局（[MODULE](phone/MODULE.md)） |
+| `phone/` | 触屏布局：手机竖屏与平板横屏分栏（[MODULE](phone/MODULE.md)） |
 | `import/` | 导入向导、数据包挂载与运行后数据建议（[MODULE](import/MODULE.md)） |
 | `settings/` | 全局与每实例设置页（[MODULE](settings/MODULE.md)） |
 | `cartridge/` | CSS/3D 卡带、卡带展示及独立的 cart3d 包（[MODULE](cartridge/MODULE.md)） |
@@ -29,7 +29,7 @@ Android 宿主发出可取消的 `ogplay-back`：依次关闭最上层对话框�
 ## 布局
 
 两种布局，按构建目标选定，各自的产物只含自己一端：桌面构建（入口 `main.tsx`）为游戏机布局（`app.tsx`，键盘/手柄提示），
-Android 与 iOS 构建（入口 `phone/main.tsx`）为手机布局（`phone/`，竖屏触屏，平板也用）。两个入口共用 `boot.tsx` 启动流程；共用代码按
+Android 与 iOS 构建（入口 `phone/main.tsx`）为触屏布局（`phone/`，手机与平板竖屏为单页，平板横屏左右分栏）。两个入口共用 `boot.tsx` 启动流程；共用代码按
 构建常量 `__OGPLAY_PHONE__` 分支（设置页框架、选项控件、卡带展示），构建时删去另一端；手机构建中 `has()` 恒为假，桌面独有能力
 （Dashboard、按键设置等）的代码随之删去。样式同样分开：`library/console.css` 只由 `app.tsx` 引入，`phone/phone.css` 只由手机端引入，
 `library.css` 只放两端共用的部分。i18n 英文词表仍是两端共用的一份。两者的游戏库状态与操作

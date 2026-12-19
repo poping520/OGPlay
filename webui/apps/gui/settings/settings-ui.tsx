@@ -2,14 +2,16 @@ import { Fragment, type ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { createPortal } from 'preact/compat';
 import { changedKeys, choiceLabel, fieldMeta, globalOnlyInSharedGroup, stepValue, shownFields, shownGroups, type SettingField, type SettingValue } from './settings';
-import { shellStyle } from '../cartridge/cartridge';
+import { shellStyle, useBackdropArt } from '../cartridge/cartridge';
 import { t } from '../shared/i18n';
 import { scrollBehavior } from '../shared/motion';
+import { useWide } from '../shared/wide';
 import { Back, Brand, type Skin } from '../kit';
 import { Glyph } from '../../../packages/ui-kit/glyph';
 import { Key } from '../../../packages/ui-kit/key';
 import { SETTING_ICONS } from './setting-icons';
 import { BackButton, NextIcon, Sheet, SheetItem } from '../phone/parts';
+import { dragToClose } from '../phone/sheet-gestures';
 import './settings.css';
 
 // Settings pages ('setting.choice.console' layout): top bar with save state, group sidebar, field rows, gamepad legend. Edits are
@@ -391,6 +393,15 @@ export function SettingsFrame(props: FrameProps) {
   return __OGPLAY_PHONE__ ? <PhoneFrame {...props} /> : <ConsoleFrame {...props} />;
 }
 
+// The game's icon, blurred once into a small bitmap as on the library (cartridge.tsx), or the brand glow.
+function SettingsBackdrop({ icon }: { icon: string }) {
+  const art = useBackdropArt(icon);                    // null while it is being made: the plain page colour shows
+  return <div class="cfg-bg glass-sky" aria-hidden="true">
+    {art !== null && <div class={`art ${art ? '' : 'plain'}`} style={art ? { backgroundImage: `url("${art}")` } : {}} />}
+    <div class="fade" /><div class="grain" />
+  </div>;
+}
+
 function ConsoleFrame(props: FrameProps) {
   const { skin, group } = props;
   const fields = shownFields(props.fields, props.reservedVisible);
@@ -460,7 +471,7 @@ function ConsoleFrame(props: FrameProps) {
     {props.after?.[field.key]}
   </Fragment>);
   return <div class={`cfg skin-${skin}`} style={props.tint ? shellStyle(props.tint) : {}}>
-    <div class="cfg-bg glass-sky" aria-hidden="true"><div class={`art ${props.art ? '' : 'plain'}`} style={props.art ? { backgroundImage: `url("${props.art}")` } : {}} /><div class="fade" /><div class="grain" /></div>
+    <SettingsBackdrop icon={props.art ?? ''} />
     <header class="cfg-top">
       <Brand />
       <Back disabled={props.busy} onClick={props.back} />
@@ -511,6 +522,7 @@ function ConsoleFrame(props: FrameProps) {
 // confirmation are the console frame's.
 function PhoneFrame(props: FrameProps) {
   const { skin, group } = props;
+  const wide = useWide();
   const fields = shownFields(props.fields, props.reservedVisible);
   const groups = props.loaded ? shownGroups(props.groups, props.fields, fields) : [];
   const [open, setOpen] = useState(false);
@@ -527,11 +539,12 @@ function PhoneFrame(props: FrameProps) {
     props.setGroup(key); setOpen(true); main.current?.scrollTo({ top: 0 });
   };
   const back = () => {
-    if (!open) { props.back(); return; }
+    if (!open || wide) { props.back(); return; }
     setOpen(false);
     requestAnimationFrame(() => main.current?.scrollTo({ top: listScroll.current }));
   };
   useEffect(() => { if (confirm) dialog.current?.showModal(); else dialog.current?.close(); }, [confirm]);
+  useEffect(() => dragToClose(dialog.current!), []);
   // The back key arrives as Esc (phone-app.tsx); a focused field only gives up its keyboard.
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
@@ -551,29 +564,31 @@ function PhoneFrame(props: FrameProps) {
           change={value => props.change(field, value)} browse={() => props.browse(field)} restoreInherit={props.restoreInherit && (() => props.restoreInherit!(field))} />}
     {props.after?.[field.key]}
   </Fragment>);
+  const list = <>
+    {props.who}
+    <p class="cfg-idle">{props.idle}</p>
+    <nav class="groups" aria-label={props.groupsTitle}>{groups.map(([key, label]) => {
+      const count = fields.filter(field => field.group === key).length;
+      return <button key={key} class={wide && key === group ? 'on' : ''} aria-current={wide && key === group ? 'page' : undefined} onClick={() => openGroup(key)}><GroupIcon name={key} />{t(label)}{props.badges?.[key] && <i class="update-dot" aria-hidden="true" />}<span class="n">{count || ''}</span><NextIcon /></button>;
+    })}</nav>
+    <div class="cfg-acts">
+      <button disabled={props.busy || props.saving} onClick={props.reload}><Glyph name="reload" />{t('settings.reload')}</button>
+      <button class="danger" disabled={props.busy || !props.resetKeys.length} onClick={askReset}>{props.resetLabel}</button>
+    </div>
+    <div class="cfg-file">{props.fileLabel}<span dir="ltr">{props.filePath}</span></div>
+  </>;
   return <div class={`cfg cfg-phone skin-${skin}`} style={props.tint ? shellStyle(props.tint) : {}}>
-    <div class="cfg-bg glass-sky" aria-hidden="true"><div class={`art ${props.art ? '' : 'plain'}`} style={props.art ? { backgroundImage: `url("${props.art}")` } : {}} /><div class="fade" /><div class="grain" /></div>
+    <SettingsBackdrop icon={props.art ?? ''} />
     <header class="ph-bar">
       <BackButton disabled={props.busy} onClick={back} />
-      <h1>{open ? t(title) : props.groupsTitle}</h1>
+      <h1>{open && !wide ? t(title) : props.groupsTitle}</h1>
       <span class={`save-state ${props.saving ? 'on' : ''}`} role="status"><i />{props.saving ? t('settings.saving') : ''}</span>
     </header>
+    {wide && props.loaded && <aside class="cfg-list">{list}</aside>}
     <main class="cfg-main" ref={main}>
       {props.error && <Note icon="info" title={t('settings.actionFailed')} warn><pre role="alert">{props.error}</pre></Note>}
       {!props.loaded ? !props.error && <Note icon="info" title={props.busy ? t('settings.loading') : t('settings.unavailable')} /> :
-        open ? <div class="rows" key={group} aria-busy={props.busy}>{props.top}{rows}{props.end}</div> : <>
-          {props.who}
-          <p class="cfg-idle">{props.idle}</p>
-          <nav class="groups" aria-label={props.groupsTitle}>{groups.map(([key, label]) => {
-            const count = fields.filter(field => field.group === key).length;
-            return <button key={key} onClick={() => openGroup(key)}><GroupIcon name={key} />{t(label)}{props.badges?.[key] && <i class="update-dot" aria-hidden="true" />}<span class="n">{count || ''}</span><NextIcon /></button>;
-          })}</nav>
-          <div class="cfg-acts">
-            <button disabled={props.busy || props.saving} onClick={props.reload}><Glyph name="reload" />{t('settings.reload')}</button>
-            <button class="danger" disabled={props.busy || !props.resetKeys.length} onClick={askReset}>{props.resetLabel}</button>
-          </div>
-          <div class="cfg-file">{props.fileLabel}<span dir="ltr">{props.filePath}</span></div>
-        </>}
+        open || wide ? <div class="rows" key={group} aria-busy={props.busy}>{wide && <h2 class="cfg-group">{t(title)}</h2>}{props.top}{rows}{props.end}</div> : list}
     </main>
     <dialog ref={dialog} class="ph-sheet" aria-label={props.resetLabel} onCancel={event => { event.preventDefault(); setConfirm(false); }}>
       <i class="ph-grip" aria-hidden="true" />

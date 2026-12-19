@@ -10,10 +10,11 @@
 .cfg p { color: inherit; }
 .cfg .key { min-width: 26px; height: 26px; padding: 0 7px; font-size: 12px; line-height: 1; }
 
-/* backdrop: blurred game art (or the brand glow), vignette, grain */
+/* backdrop: blurred game art (or the brand glow), vignette, grain. The art arrives pre-blurred and the glow is soft by
+   itself: a CSS blur this large is drawn again by WebKit with every repaint of the page above it, so each tap stalled. */
 .cfg-bg { position: absolute; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; }
-.cfg-bg .art { position: absolute; inset: -10%; background: center / cover; filter: blur(110px) saturate(1.4); opacity: .4; }
-.cfg-bg .art.plain { background: radial-gradient(circle at 75% 20%, #2f86eb, transparent 55%), radial-gradient(circle at 20% 80%, rgba(255,194,26,.33), transparent 50%); filter: blur(40px); }
+.cfg-bg .art { position: absolute; inset: -10%; background: center / cover; opacity: .4; }
+.cfg-bg .art.plain { background: radial-gradient(circle at 75% 20%, #2f86eb, transparent 55%), radial-gradient(circle at 20% 80%, rgba(255,194,26,.33), transparent 50%); }
 .cfg-bg .fade { position: absolute; inset: 0; background: radial-gradient(80% 70% at 80% 10%, transparent, rgba(9,12,22,.75) 70%), linear-gradient(90deg, rgba(9,12,22,.85), rgba(9,12,22,.35) 40%, rgba(9,12,22,.7)); }
 .cfg-bg .grain { position: absolute; inset: 0; opacity: .08; mix-blend-mode: overlay; background-image: var(--grain); }
 

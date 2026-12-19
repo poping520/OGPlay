@@ -5,8 +5,10 @@
 .folders .place .fr-label { padding-left: 14px; position: relative; }
 .folders .place .fr-label::before { content: ''; position: absolute; left: 3px; top: -10px; bottom: 50%; width: 7px; border: solid rgba(255,255,255,.18); border-width: 0 0 1.5px 1.5px; border-bottom-left-radius: 4px; }
 .folders .fr-path { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
-/* a path copies itself on click: plain text at rest, a faint underline on hover, a short note once copied */
-.folders .copy-path, .ii-facts .copy-path { display: inline; min-width: 0; margin: 0; padding: 0; border: 0; background: none; text-align: left; color: var(--ink); font: 12.5px/1.5 var(--code); overflow-wrap: anywhere; cursor: copy; }
+/* a path copies itself on click: plain text at rest, a faint underline on hover, a short note once copied.
+   No pill from the dialog buttons: WebKit clips a button's text to its rounded corners */
+.folders .copy-path, .ii-facts .copy-path { display: inline; min-width: 0; margin: 0; padding: 0; border: 0; border-radius: 0; background: none; text-align: left; color: var(--ink); font: 12.5px/1.5 var(--code); overflow-wrap: anywhere; cursor: copy; }
+.console dialog .copy-path:hover:not(:disabled) { background: none; }
 .folders .copy-path:hover > span, .ii-facts .copy-path:hover > span { text-decoration: underline dotted rgba(255,255,255,.35); text-underline-offset: 3px; }
 .folders .copy-path em, .ii-facts .copy-path em { margin-left: 8px; color: var(--ready); font: 800 11.5px var(--font); font-style: normal; }
 .folders .copy-path.failed em, .ii-facts .copy-path.failed em { color: var(--danger); }

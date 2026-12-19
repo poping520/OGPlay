@@ -5,6 +5,7 @@ import type { LibraryItem } from '../shared/rpc';
 import { t } from '../shared/i18n';
 import { has, hostPlatform } from '../shared/features';
 import { useUpdate } from '../shared/update';
+import { useWide } from '../shared/wide';
 import { externalText, filters as allFilters, lastRunText, profileText, statusDetail, statusOf, visibleItems } from '../library/library';
 import { useLauncher, type Launcher } from '../library/launcher';
 import { sorts } from '../library/sort-menu';
@@ -23,14 +24,17 @@ import { Modal } from '../library/modal';
 import { Splash } from '../library/splash';
 import { GameIcon } from '../library/game-icon';
 import { BackButton, MoreIcon, NextIcon, Sheet, SheetItem } from './parts';
+import { closeOnDimmedTap, contextMenuOnLongPress } from './sheet-gestures';
 import '../library/library.css';
 import './phone.css';
+import './tablet.css';
 
 declare global { interface Window { ogplayIncoming?: boolean; ogplayReturning?: boolean; ogplayImportClosed?: () => void } }
 
 // Phone layout (Android phones, portrait, touch): the library as a grid of icons (four a row) or cartridges (three), one page per game with the
 // actions at the thumb, full-screen settings and import, bottom sheets for menus and confirmations. Pages stack;
 // the back key closes the top dialog first, then the top page. State and actions are useLauncher's, as on the console.
+// A wide window (shared/wide.ts: a tablet held sideways) shows the library and the picked game's page side by side.
 type Page = { kind: 'home' } | { kind: 'game'; id: string } | { kind: 'settings' } | { kind: 'game-settings'; id: string } | { kind: 'viewer'; id: string };
 type SheetState = { kind: 'actions'; id: string } | { kind: 'sort' } | { kind: 'stop'; id: string }
   | { kind: 'switch'; from: string; to: string } | null;
@@ -42,6 +46,7 @@ const filters = allFilters.filter(([value]) => value !== 'launchable');
 export function PhoneApp() {
   const [splash, setSplash] = useState(!window.ogplayReturning);
   const launcher = useLauncher();
+  const wide = useWide();
   const { library, items, loading, refresh, act, busy, query, setQuery, filter, setFilter, sort, setSort, view, setView, applySettings, skin, cartMode, cart3d, viewer, canView, withViewer,
     errors, importing, pendingFile, startImport, dataHint, removing, clearing, setClearing, clearData } = launcher;
   // Files can arrive before the library loads or while a previous import is open.
@@ -130,7 +135,7 @@ export function PhoneApp() {
       if (dialogs.length) dialogs[dialogs.length - 1].dispatchEvent(new Event('cancel', { cancelable: true }));
       else if (page.kind === 'settings' || page.kind === 'game-settings' || page.kind === 'viewer')
         window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
-      else if (page.kind === 'game') pop();
+      else if (page.kind === 'game' && !wide) pop();
       else if (searchOpen || query) closeSearch();
       else if (filter !== 'all') setFilter('all');
       else return;
@@ -139,18 +144,8 @@ export function PhoneApp() {
     window.addEventListener('ogplay-back', back);
     return () => window.removeEventListener('ogplay-back', back);
   });
-  // A tap on the dimmed screen around a dialog or sheet dismisses it, as the back key does.
-  useEffect(() => {
-    const tap = (event: MouseEvent) => {
-      const dialog = event.target;
-      if (!(dialog instanceof HTMLDialogElement) || !dialog.open) return;
-      const box = dialog.getBoundingClientRect();
-      if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom)
-        dialog.dispatchEvent(new Event('cancel', { cancelable: true }));
-    };
-    window.addEventListener('click', tap);
-    return () => window.removeEventListener('click', tap);
-  }, []);
+  useEffect(closeOnDimmedTap, []);
+  useEffect(() => hostPlatform() === 'iOS' ? contextMenuOnLongPress('.ph-card') : undefined, []);
 
   const overlays = <>
     {splash && <Splash ready={startReady} onDone={() => setSplash(false)} />}
@@ -196,12 +191,15 @@ export function PhoneApp() {
   if (viewed && viewer) return <CartViewer api={viewer} items={items.some(game => game === viewed) ? items : [viewed]} selected={viewed} skin={skin}
     select={id => setStack(current => [...current.slice(0, -1), { kind: 'viewer', id }])} onBack={pop} />;
 
-  const game = page.kind === 'game' ? find(page.id) : undefined;
-  return <div class={`console phone skin-${skin}`}>
+  // Side by side, the first game stands in until one is picked; turned upright again, only a picked one keeps its page.
+  const split = wide && library.items.length > 0;
+  const game = page.kind === 'game' ? find(page.id) : split ? items[0] : undefined;
+  const open = (id: string) => setStack([{ kind: 'home' }, { kind: 'game', id }]);
+  return <div class={`console phone skin-${skin} ${split ? 'ph-split' : ''}`}>
     <Backdrop item={game} skin={skin} still={splash} />
-    {game ? <GamePage key={game.installation_id} launcher={launcher} game={game} icons={view === 'icons'} back={pop} more={() => setSheet({ kind: 'actions', id: game.installation_id })}
-      start={launch} settings={openGameSettings} view={canView ? openViewer : undefined} /> :
-    <div class="ph-page ph-home">
+    {game && <GamePage key={game.installation_id} launcher={launcher} game={game} icons={view === 'icons'} back={split ? undefined : pop} more={() => setSheet({ kind: 'actions', id: game.installation_id })}
+      start={launch} settings={openGameSettings} view={canView ? openViewer : undefined} />}
+    {(split || !game) && <div class="ph-page ph-home">
       <header class="ph-bar">
         <Brand />
         <span class="ph-spacer" />
@@ -243,7 +241,7 @@ export function PhoneApp() {
           <div class={`ph-grid ${view}`}>{items.map(entry => {
             const status = statusOf(entry), tone = entry.running ? 'running' : status.tone;
             return <button key={entry.installation_id} class="ph-card" aria-label={t('{name}，{status}', { name: entry.display_name, status: status.label })}
-              onClick={() => push({ kind: 'game', id: entry.installation_id })}
+              aria-pressed={split ? entry === game : undefined} onClick={() => open(entry.installation_id)}
               onContextMenu={event => { event.preventDefault(); setSheet({ kind: 'actions', id: entry.installation_id }); }}>
               {view === 'carts' ? <span class="ph-cart"><TileCart api={cart3d} item={entry} tone={tone} ready={() => tileReady(entry.installation_id)} /></span> : <GameIcon game={entry} />}
               <b class="ph-name">{entry.display_name}</b>
@@ -265,9 +263,10 @@ interface GameActions {
 // One game: its cartridge, the facts the console hero shows (written out here, not left to tooltips) and the actions
 // in a bar under the thumb (settings and "⋯" beside the main button). Each fact appears once: version and data pack in the two tiles, the state only when it is
 // not plain ready (the play button says that), the folders as the library-tagged tree the settings pages use. The 3D cartridge turns under a drag; a tap opens the viewer. Picked from the icon view,
-// the page leads with the game's icon instead, as the library did; the cartridge stays one tap away in "⋯".
+// the page leads with the game's icon instead, as the library did; the cartridge stays one tap away in "⋯". Beside
+// the library there is nothing to go back to: `back` is left out.
 function GamePage({ launcher, game, icons, back, more, start, settings, view }: GameActions & {
-  launcher: Launcher; game: LibraryItem; icons: boolean; back: () => void; more: () => void;
+  launcher: Launcher; game: LibraryItem; icons: boolean; back?: () => void; more: () => void;
 }) {
   const { busy, importing, cart3d, items } = launcher;
   const status = statusOf(game), tone = game.running ? 'running' : status.tone;
@@ -275,9 +274,9 @@ function GamePage({ launcher, game, icons, back, more, start, settings, view }: 
   const pack = dataPackPlace(game);
   const position = items.findIndex(entry => entry.installation_id === game.installation_id) + 1;
   return <div class="ph-page ph-game">
-    <header class="ph-bar">
+    {back && <header class="ph-bar">
       <BackButton onClick={back} />
-    </header>
+    </header>}
     <main class="ph-scroll">
       {icons ? <div class="ph-icon-hero">
         <GameIcon game={game} />

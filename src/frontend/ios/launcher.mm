@@ -24,7 +24,7 @@ using Pick = std::promise<std::optional<fs::path>>;
 using ogplay::frontend::LaunchPlan;
 
 @interface OGLauncher : UIViewController <WKURLSchemeHandler, WKScriptMessageHandlerWithReply, WKNavigationDelegate,
-                                          UIDocumentPickerDelegate>
+                                          UIDocumentPickerDelegate, UIScrollViewDelegate>
 - (void)receiveFile:(NSURL*)url;
 - (LaunchPlan)runReturning:(BOOL)returning gameError:(NSString*)gameError;
 @end
@@ -133,8 +133,10 @@ struct Library {
     NSString* _failure;
 }
 
+// The page has a landscape arrangement for tablets only.
 - (UIInterfaceOrientationMask)supportedInterfaceOrientations {
-    return UIInterfaceOrientationMaskPortrait;
+    return UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad ? UIInterfaceOrientationMaskAll
+                                                                                : UIInterfaceOrientationMaskPortrait;
 }
 
 - (void)loadView {
@@ -164,9 +166,16 @@ struct Library {
     _web.navigationDelegate = self;
     _web.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
     _web.scrollView.bounces = NO;
+    _web.scrollView.delegate = self;
     _web.opaque = NO;
     _web.backgroundColor = UIColor.blackColor;
     self.view = _web;
+}
+
+// The launcher is an app screen of fixed size: the page's viewport forbids scaling, and a pinch WebKit still starts
+// (it may re-enable the recognizer after a layout) ends here.
+- (void)scrollViewWillBeginZooming:(UIScrollView*)scroll withView:(UIView*)view {
+    scroll.pinchGestureRecognizer.enabled = NO;
 }
 
 - (void)viewDidAppear:(BOOL)animated {

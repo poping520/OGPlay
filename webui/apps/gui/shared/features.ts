@@ -15,8 +15,8 @@ let current: HostFeatures = { platform: '', features: everything };
 // The phone build's host (Android) offers none of them, so there the answer is fixed and the build drops their code.
 export const has = (feature: Feature): boolean => !__OGPLAY_PHONE__ && current.features[feature] === true;
 
-// Which screens the page draws, fixed per build (vite.config.ts): the Android build is the phone layout (portrait,
-// touch), desktop builds the console layout. Code shared by both branches on __OGPLAY_PHONE__ so each build keeps
+// Which screens the page draws, fixed per build (vite.config.ts): the Android and iOS builds are the touch layout
+// (phone/), desktop builds the console layout. Code shared by both branches on __OGPLAY_PHONE__ so each build keeps
 // only its own side.
 export type Layout = 'console' | 'phone';
 export const layout = (): Layout => __OGPLAY_PHONE__ ? 'phone' : 'console';

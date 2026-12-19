@@ -13,7 +13,7 @@ iOS 宿主工程（Xcode 根），只含入口、Info.plist、资源、签名与
   未检测到 JIT 时保留诊断界面，禁止进入 Dynarmic，不退回解释器。
 - 单进程：iOS 不能起带界面的子进程，启动器与游戏同进程；一次只运行一个游戏。游戏会话结束后
   在原进程重建启动器，可再启动同一游戏或其他游戏。
-- 功能范围同 Android：竖屏手机启动器（webui），不含 MCP、Dashboard 与按键编辑器。
+- 功能范围同 Android：触屏启动器（webui，iPhone 锁竖屏，iPad 可旋转，横屏为分栏布局），不含 MCP、Dashboard 与按键编辑器。
 
 ## 结构
 
@@ -21,7 +21,7 @@ iOS 宿主工程（Xcode 根），只含入口、Info.plist、资源、签名与
   由它经 `SDL_RunApp` 进入 UIKit；复用 SDL3 的场景生命周期，由 iOS 前端接收文档 URL，不设主 storyboard。
 - `OGPlay/Info.plist`：完整手写，不用 `GENERATE_INFOPLIST_FILE`。开启 `UIFileSharingEnabled` 与
   `LSSupportsOpeningDocumentsInPlace`，Documents 在“文件”App 可见；登记 `.apk`/`.obb` 及 zip/rar/7z 文档类型供“用 OGPlay 打开”。
-  方向声明竖屏与横屏，具体锁定由运行时决定（启动器竖屏，游戏按清单）。
+  方向声明竖屏与横屏，具体锁定由运行时决定（启动器在 iPhone 上竖屏、iPad 上不锁，游戏按清单）。
 - `OGPlay/Assets.xcassets/AppIcon`：由 `assets/icons/ogplay.png` 缩至 800px 居中、铺 `#FFF6E0` 底色（与 Android
   自适应图标底色一致）的 1024px 不透明图。
 - `Config/OGPlay.xcconfig`：目标级设置的唯一来源（工程文件里目标配置为空）。部署目标 14.0、仅 iphoneos/arm64、

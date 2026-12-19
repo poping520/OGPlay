@@ -92,7 +92,7 @@ Linux x64 第一阶段：release CLI 与 dev 单元测试可构建，HAL、WebVi
   The Blockheads 平放启动可自动转为横屏，左缘右滑确认退出后返回竖屏启动器，同进程再次启动已验。详情页可见正常结束或中断记录。
 - Android（[AND-1](KNOWN-ISSUES.md)）：一加 7 Pro 上 Demo 标题画面与触摸已验，退出、切后台、屏幕方向未验。
   启动器为 WebView 承载的 webui（[AND-LAUNCHER](../tasks/AND-LAUNCHER.md)），导入（含 ZIP/RAR）、设置、启动与退出回报已实测；
-  Android 只含竖屏手机布局。游戏压缩包用 7-Zip 动态库，真机待验。
+  Android 只含触屏布局（手机竖屏，平板横屏分栏待真机验）。游戏压缩包用 7-Zip 动态库，真机待验。
 - 性能（基准 `tools/perf_bench.py`，计数见 Dashboard `perf`）：Wild Blood 1.1.5 主菜单 M1 Pro 720p：JNI 快速宿主调用
   101→133.7 FPS，导出解析按长名缓存 130.3→154.8，Dynarmic 直接映射表 149.5→161.1（各为单项对比）；一加 13 1080p Vulkan 读回异步化后 19.6→60.3 FPS；D3D11 仍同步读回。
   MC3 一加 13 限 60 帧：到帧即呈现后，宿主呈现 47.4–52.4→60.1 FPS，覆盖帧约 600 帧中 77–126→1，上屏 47.6→60.0 FPS（`.local/mc3-frame-pacing/after/`）。

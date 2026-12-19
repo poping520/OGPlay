@@ -12,6 +12,7 @@ MODULE.md；能力状态见 [能力账本](../../capabilities.toml)。
 | [`src/audio`](../../src/audio/MODULE.md) | audio |
 | [`src/base`](../../src/base/MODULE.md) | base |
 | [`src/cpu`](../../src/cpu/MODULE.md) | cpu |
+| [`src/fastarm`](../../src/fastarm/MODULE.md) | fastarm（独立库，未接入主构建） |
 | [`src/frontend`](../../src/frontend/MODULE.md) | frontend |
 | [`android`](../../android/MODULE.md) | Android 宿主工程 |
 | [`src/frontend/android`](../../src/frontend/android/MODULE.md) | Android 原生入口 |

@@ -1,0 +1,110 @@
+#pragma once
+
+#include "fastarm/address_space.h"
+
+#include <array>
+#include <cstdint>
+#include <memory>
+
+namespace fastarm {
+
+struct CpuState {
+    std::array<std::uint32_t, 16> regs{};  // regs[15] is the address of the next instruction
+    std::uint32_t cpsr = 0x10;             // NZCV 31:28, Q 27, GE 19:16; the remaining bits are only stored
+};
+
+enum class StopReason : std::uint8_t {
+    BudgetExhausted,
+    SupervisorCall,          // SupervisorAction::Stop; pc is after the SVC
+    MemoryFault,             // pc is the faulting instruction, registers are unchanged by it
+    FetchFault,              // pc is not mapped executable
+    Breakpoint,              // BKPT; pc is the instruction, svc_immediate its 16-bit operand
+    UnsupportedInstruction,  // pc is the instruction
+    ThumbUnsupported,        // pc keeps bit 0 set
+    HaltRequested,
+};
+
+enum class AccessType : std::uint8_t { Read, Write };
+
+struct RunResult {
+    StopReason reason = StopReason::BudgetExhausted;
+    std::uint64_t executed = 0;  // retired guest instructions, including those whose condition failed
+    GuestAddress fault_address{};
+    AccessType fault_access = AccessType::Read;
+    std::uint32_t svc_immediate = 0;
+};
+
+enum class SupervisorAction : std::uint8_t { Continue, Stop };
+
+// Optional embedder hooks. Called on the running thread, outside the fast path.
+class Host {
+public:
+    virtual ~Host() = default;
+
+    // The hook may modify the state, including pc (already advanced past the SVC).
+    virtual SupervisorAction OnSupervisorCall(CpuState& state, std::uint32_t immediate) = 0;
+
+    // Accesses with no direct page mapping; false raises MemoryFault. size is 1, 2 or 4.
+    virtual bool ReadMemory(GuestAddress, std::uint32_t /*size*/, std::uint32_t& /*value*/) { return false; }
+
+    // A store of several words asks for the words without a mapping first and writes the mapped ones only if all were
+    // accepted. What the hook did for words before a refused one is not undone.
+    virtual bool WriteMemory(GuestAddress, std::uint32_t /*size*/, std::uint32_t /*value*/) { return false; }
+};
+
+enum class Backend : std::uint8_t {
+    Reference,      // decodes and executes one instruction at a time; correctness oracle
+    ComputedGoto,   // portable C++, guest registers in memory
+    TailCall,       // portable C++, musttail handlers, guest registers in memory
+    Arm64Threaded,  // AArch64 assembly, guest registers and flags pinned to the host's
+};
+
+[[nodiscard]] bool IsBackendAvailable(Backend backend) noexcept;
+[[nodiscard]] Backend DefaultBackend() noexcept;
+[[nodiscard]] const char* BackendName(Backend backend) noexcept;
+
+struct CpuOptions {
+    Backend backend = DefaultBackend();
+    // 8 bytes per op, plus 12 bytes of cold side data; the host commits the memory as it is used.
+    std::uint32_t code_cache_ops = 1U << 20;
+};
+
+struct CpuStats {
+    std::uint64_t traces = 0;
+    std::uint64_t translated_instructions = 0;
+    std::uint64_t translated_ops = 0;
+    std::uint64_t promotions = 0;  // traces that got specialised handlers after profiling
+    std::uint64_t demotions = 0;   // of those, sent back to be profiled again
+    std::uint64_t flushes = 0;
+    std::uint64_t link_exits = 0;
+    std::uint64_t indirect_misses = 0;
+    std::uint64_t slow_executions = 0;
+};
+
+// One guest thread. Not thread safe except RequestHalt().
+class Cpu {
+public:
+    explicit Cpu(AddressSpace& memory, Host* host = nullptr, CpuOptions options = {});
+    ~Cpu();
+    Cpu(const Cpu&) = delete;
+    Cpu& operator=(const Cpu&) = delete;
+
+    [[nodiscard]] CpuState& State() noexcept;
+
+    // Executes at most `budget` instructions (exactly `budget` unless another stop reason comes first).
+    RunResult Run(std::uint64_t budget);
+
+    // The guest changed code in this range. Allowed inside Host hooks.
+    void InvalidateCode(GuestAddress start, std::size_t size);
+
+    // Any thread. The current or next Run returns HaltRequested within a bounded number of instructions.
+    void RequestHalt() noexcept;
+
+    [[nodiscard]] const CpuStats& Stats() const noexcept;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace fastarm

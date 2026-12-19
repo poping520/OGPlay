@@ -1,0 +1,150 @@
+// FASTARM_OP(name, arity): operands are a, b, c (register or condition numbers, 4 bits each) and a 32-bit imm.
+// Register number 15 is the temporary T: guest r15 never appears as an operand. Order defines the op id.
+
+// a = b op c
+FASTARM_OP(ADD, 3)
+FASTARM_OP(SUB, 3)
+FASTARM_OP(AND, 3)
+FASTARM_OP(ORR, 3)
+FASTARM_OP(EOR, 3)
+FASTARM_OP(BIC, 3)
+FASTARM_OP(ADDS, 3)
+FASTARM_OP(SUBS, 3)
+FASTARM_OP(MUL, 3)
+FASTARM_OP(MOVCC, 3)   // if (cond b) a = c
+// a <-> [b + (c << imm)]
+FASTARM_OP(LDR_R, 3)
+FASTARM_OP(LDRB_R, 3)
+FASTARM_OP(STR_R, 3)
+
+// a = b op imm
+FASTARM_OP(ADDI, 2)
+FASTARM_OP(RSBI, 2)
+FASTARM_OP(ANDI, 2)
+FASTARM_OP(ORRI, 2)
+FASTARM_OP(EORI, 2)
+FASTARM_OP(ADDSI, 2)
+FASTARM_OP(SUBSI, 2)
+FASTARM_OP(RSBSI, 2)
+FASTARM_OP(CSELI, 2)   // if (cond b) a = imm
+FASTARM_OP(MOV, 2)
+FASTARM_OP(MVN, 2)
+FASTARM_OP(LSLI, 2)    // imm 1..31
+FASTARM_OP(LSRI, 2)
+FASTARM_OP(ASRI, 2)
+FASTARM_OP(RORI, 2)
+FASTARM_OP(RRX, 2)
+// T = a shifted by the low byte of b
+FASTARM_OP(LSLR, 2)
+FASTARM_OP(LSRR, 2)
+FASTARM_OP(ASRR, 2)
+FASTARM_OP(RORR, 2)
+// a = b op T with carry
+FASTARM_OP(ADC, 2)
+FASTARM_OP(SBC, 2)
+FASTARM_OP(RSC, 2)
+FASTARM_OP(ADCS, 2)
+FASTARM_OP(SBCS, 2)
+FASTARM_OP(RSCS, 2)
+// T = a +/- (b << imm)
+FASTARM_OP(ADDSH, 2)
+FASTARM_OP(SUBSH, 2)
+FASTARM_OP(UMULL, 2)   // T (64-bit) = a * b
+FASTARM_OP(SMULL, 2)
+FASTARM_OP(SPLIT, 2)   // a = T.lo, b = T.hi
+FASTARM_OP(ACCSPLIT, 2) // b:a += T (64-bit)
+FASTARM_OP(UXTB, 2)
+FASTARM_OP(UXTH, 2)
+FASTARM_OP(SXTB, 2)
+FASTARM_OP(SXTH, 2)
+FASTARM_OP(CLZ, 2)
+FASTARM_OP(REV, 2)
+FASTARM_OP(REV16, 2)
+FASTARM_OP(REVSH, 2)
+FASTARM_OP(RBIT, 2)
+FASTARM_OP(MULXY, 2)   // T = signed half of a * signed half of b; imm = left shifts that bring each half to the top
+FASTARM_OP(ADDQ, 2)    // a = b + T, Q set on signed overflow
+FASTARM_OP(UBFX, 2)    // a = (b << imm[4:0]) >> imm[12:8]
+FASTARM_OP(SBFX, 2)
+// a <-> [b + imm]
+FASTARM_OP(LDR_I, 2)
+FASTARM_OP(LDRB_I, 2)
+FASTARM_OP(LDRH_I, 2)
+FASTARM_OP(LDRSB_I, 2)
+FASTARM_OP(LDRSH_I, 2)
+FASTARM_OP(STR_I, 2)
+FASTARM_OP(STRB_I, 2)
+FASTARM_OP(STRH_I, 2)
+// a <-> [b]; b += imm
+FASTARM_OP(LDR_POST, 2)
+FASTARM_OP(LDRB_POST, 2)
+FASTARM_OP(STR_POST, 2)
+FASTARM_OP(STRB_POST, 2)
+// b += imm; a <-> [b]
+FASTARM_OP(LDR_PRE, 2)
+FASTARM_OP(LDRB_PRE, 2)
+FASTARM_OP(STR_PRE, 2)
+FASTARM_OP(STRB_PRE, 2)
+// T (host pointer) walks a checked register group
+FASTARM_OP(LDP, 2)
+FASTARM_OP(STP, 2)
+
+FASTARM_OP(MOVI, 1)
+FASTARM_OP(NZ, 1)      // NZ from a, CV preserved
+FASTARM_OP(NZ0, 1)     // NZ from a, CV undefined (dead)
+FASTARM_OP(TSTI, 1)    // NZ from a & imm, CV preserved
+FASTARM_OP(TSTI0, 1)
+FASTARM_OP(SETC, 1)    // C = bit imm of a
+FASTARM_OP(HIGH, 1)    // a = T[63:32]
+FASTARM_OP(GROUP_R, 1) // T = host(a + sext(imm[15:0])); imm[31:16] = byte size - 4; whole range in one page
+FASTARM_OP(GROUP_W, 1)
+FASTARM_OP(LDR1, 1)
+FASTARM_OP(STR1, 1)
+FASTARM_OP(BXR, 1)     // jump to a; imm = retired count
+FASTARM_OP(GUARD, 1)   // if (a != imm) jump to a; next slot = {retired count, 0}
+FASTARM_OP(SKIP, 1)    // if (!cond a) skip imm bytes of ops
+FASTARM_OP(BCC, 1)     // if (cond a) branch; next slot = {retired count, byte distance from this op}
+
+FASTARM_OP(SETCI, 0)   // C = imm
+FASTARM_OP(JUMP, 0)    // branch; next slot as for BCC
+FASTARM_OP(SLOW, 0)    // reference interpreter
+FASTARM_OP(HELPER, 0)  // same for an instruction (imm) that touches only r0-r14 and the status register
+FASTARM_OP(LINK, 0)    // unresolved direct branch
+
+// Superinstructions: only emitted for kernels that ask for them. They replace general A32 idioms.
+#ifndef FASTARM_FUSED_OP
+#define FASTARM_FUSED_OP(name, arity)
+#endif
+// a = b op (c shifted by imm)
+FASTARM_FUSED_OP(ADD_LSL, 3)
+FASTARM_FUSED_OP(ORR_LSL, 3)
+FASTARM_FUSED_OP(ORR_LSR, 3)
+FASTARM_FUSED_OP(EOR_LSR, 3)
+FASTARM_FUSED_OP(MLA_ACC, 3)    // a += b * c
+// Flag setter and conditional branch; next slot as for BCC
+FASTARM_FUSED_OP(CMP_BCC, 3)    // compare a with b, condition c
+FASTARM_FUSED_OP(CMPI_BCC, 2)   // compare a with imm, condition b
+FASTARM_FUSED_OP(SUBSI_BCC, 2)  // a -= imm setting flags, condition b
+FASTARM_FUSED_OP(TSTI_BCC, 2)   // NZ from a & imm, condition b on N or Z only
+// Same, branching back to the start of the running trace; next slot = {retired count, 0}
+FASTARM_FUSED_OP(BCC_LOOP, 1)
+FASTARM_FUSED_OP(CMP_BCC_LOOP, 3)
+FASTARM_FUSED_OP(CMPI_BCC_LOOP, 2)
+FASTARM_FUSED_OP(SUBSI_BCC_LOOP, 2)
+FASTARM_FUSED_OP(TSTI_BCC_LOOP, 2)
+FASTARM_FUSED_OP(JUMP_LOOP, 0)
+// Compact traces: operands are data in the slots that follow, see batch.h. imm selects the handler.
+FASTARM_FUSED_OP(BATCH, 0)      // imm = shape index
+FASTARM_FUSED_OP(BLOCK, 0)      // imm = register count - 1, + FA_BLOCK_MAX for stores
+FASTARM_FUSED_OP(MOVT, 1)       // a[31:16] = imm
+FASTARM_FUSED_OP(LDR_A, 1)      // a = [imm]
+FASTARM_FUSED_OP(JUMP_TABLE, 2) // jump to [a + (b << imm[7:0])]; imm[31:8] = retired count
+// GROUP_R / GROUP_W with base writeback; imm = byte size
+FASTARM_FUSED_OP(GROUP_LDMIA, 1)
+FASTARM_FUSED_OP(GROUP_STMIA, 1)
+FASTARM_FUSED_OP(GROUP_STMDB, 1)
+FASTARM_FUSED_OP(PUSH2, 2)      // GROUP_STMDB of sp, then STP of a, b
+FASTARM_FUSED_OP(POP2, 2)       // GROUP_LDMIA of sp, then LDP of a, b
+FASTARM_FUSED_OP(LDR1_BXR, 0)   // last word of the group is the jump target; imm = retired count
+FASTARM_FUSED_OP(LDR1_GUARD, 0) // LDR1 of T, then GUARD of T
+#undef FASTARM_FUSED_OP

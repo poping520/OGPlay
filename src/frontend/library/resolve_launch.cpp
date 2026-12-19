@@ -54,7 +54,10 @@ ResolvedLaunch ResolveLaunch(const LibraryStore& store, const LibraryEntry& sour
     o.surface_width = screen.width;
     o.surface_height = screen.height;
     o.surface_adaptation = screen.adaptation;
-    o.density_dpi = std::get<std::uint32_t>(EffectiveGameSetting(settings, global, entry, "density_dpi"));
+    o.surface_resolution = screen.resolution;
+    o.density_auto = text("screen_density") == "auto";
+    if (!o.density_auto)
+        o.density_dpi = std::get<std::uint32_t>(EffectiveGameSetting(settings, global, entry, "density_dpi"));
     o.supersample_factor = std::get<std::uint32_t>(EffectiveGameSetting(settings, global, entry, "supersample"));
     if (const auto max_fps = std::get<std::string>(EffectiveGameSetting(settings, global, entry, "max_fps"));
         max_fps != "unlimited")

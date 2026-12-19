@@ -194,6 +194,9 @@ TEST_CASE("density dpi defaults to xhdpi and validates CLI and facade boundaries
         const std::vector<std::string_view> args{"game.apk", "--density-dpi", value};
         CHECK_THROWS_AS(static_cast<void>(ParseGameRunArgs(args)), std::invalid_argument);
     }
+    const std::vector<std::string_view> automatic{"game.apk", "--density-dpi", "auto"};
+    CHECK(ParseGameRunArgs(automatic).density_auto);
+    CHECK(RoundTrip(ParseGameRunArgs(automatic)) == ParseGameRunArgs(automatic));
     for (const auto [value, dpi] : {std::pair{"72", 72U}, {"160", 160U}, {"1280", 1280U}}) {
         const std::vector<std::string_view> args{"game.apk", "--density-dpi", value};
         CHECK(ParseGameRunArgs(args).density_dpi == dpi);
@@ -280,6 +283,50 @@ TEST_CASE("A surface following the display keeps its short side and takes the di
     CHECK(std::find(args.begin(), args.end(), "--surface-adapt") != args.end());
     const std::array<std::string_view, 3> bad{"game.apk", "--surface-adapt", "stretch"};
     CHECK_THROWS_AS(static_cast<void>(ParseGameRunArgs(bad)), std::invalid_argument);
+}
+
+TEST_CASE("Automatic and native resolutions take the display's size and the density follows it") {
+    constexpr auto limit = SurfaceAdaptation::limit, follow = SurfaceAdaptation::follow;
+    constexpr auto automatic = SurfaceResolution::automatic, native = SurfaceResolution::native;
+    const auto size = [](SurfaceSize surface, SurfaceSize display, auto resolution, auto mode) {
+        return AdaptSurfaceToDisplay(SurfaceSizeForDisplay(surface, display, resolution, mode), display, mode);
+    };
+    constexpr SurfaceSize wide{1280, 720}, iphone{1792, 828}, ipad{2388, 1668}, uhd{3840, 2160};
+    CHECK(size(wide, {2376, 1080}, automatic, limit) == SurfaceSize{1920, 1080});
+    CHECK(size(wide, iphone, automatic, limit) == wide);
+    CHECK(size(wide, iphone, automatic, follow) == SurfaceSize{1558, 720});
+    CHECK(size({720, 1280}, ipad, automatic, limit) == SurfaceSize{1080, 1920});
+    CHECK(size({1560, 720}, uhd, automatic, limit) == SurfaceSize{2340, 1080});  // the chosen 19.5:9 is kept
+    // Native: the display's pixels, whichever way it is turned, or the largest picture of the chosen aspect.
+    CHECK(size(wide, iphone, native, follow) == iphone);
+    CHECK(size({720, 1280}, {828, 1792}, native, follow) == SurfaceSize{828, 1792});
+    CHECK(size(wide, ipad, native, follow) == ipad);
+    CHECK(size(wide, iphone, native, limit) == SurfaceSize{1472, 828});
+    CHECK(size({1600, 720}, iphone, native, limit) == SurfaceSize{1792, 806});  // 20:9 is wider than the display
+    CHECK(size(wide, ipad, native, limit) == SurfaceSize{2386, 1342});
+    CHECK(size(wide, uhd, native, follow) == uhd);
+    CHECK(size(wide, {6016, 3384}, native, follow) == uhd);
+    CHECK(size(wide, {5120, 2160}, native, follow) == SurfaceSize{4096, 1728});
+    for (const auto resolution : {automatic, native}) {
+        CHECK(size(wide, {0, 0}, resolution, follow) == wide);
+        GameRunOptions chosen;
+        chosen.apk_path = "game.apk";
+        chosen.surface_resolution = resolution;
+        chosen.surface_adaptation = follow;
+        CHECK(RoundTrip(chosen) == chosen);
+    }
+    const std::array<std::string_view, 3> unknown{"game.apk", "--surface-resolution", "720p"};
+    CHECK_THROWS_AS(static_cast<void>(ParseGameRunArgs(unknown)), std::invalid_argument);
+    for (const auto [side, dpi] : {std::pair{480U, 240U},
+                                   {540U, 240U},
+                                   {720U, 320U},
+                                   {828U, 320U},
+                                   {1080U, 480U},
+                                   {1440U, 640U},
+                                   {2160U, 960U}}) {
+        CHECK(AutoDensityDpi({4000, side}) == dpi);
+        CHECK(AutoDensityDpi({side, 4000}) == dpi);
+    }
 }
 
 TEST_CASE("the FPS counter corner passes to the game process") {

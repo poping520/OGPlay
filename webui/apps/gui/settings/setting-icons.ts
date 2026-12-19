@@ -61,6 +61,7 @@ export const SETTING_ICONS: Record<string, string> = {
   // virtual device and its identity
   cpu_cores: '<rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 9h2v2H9zM13 9h2v2h-2zM9 13h2v2H9zM13 13h2v2h-2z"/>',
   cpu_frequency_mhz: '<path d="M3 16h3V8h4v8h4V8h4v8h3"/>',
+  screen_density: '<circle cx="12" cy="12" r="9"/><path d="M12 3v18M12 8h7.5M12 12h9M12 16h7.5"/>',
   density_dpi: '<path d="M6 6h.01M12 6h.01M18 6h.01M6 12h.01M12 12h.01M18 12h.01M6 18h.01M12 18h.01M18 18h.01"/>',
   memory_mb: '<rect x="2" y="7" width="20" height="9" rx="1"/><path d="M6 10v3M10 10v3M14 10v3M18 10v3M6 16v3M10 16v3M14 16v3M18 16v3"/>',
   brand: '<path d="M3 12V4h8l10 10-8 8z"/><path d="M7.5 8.5h.01"/>',

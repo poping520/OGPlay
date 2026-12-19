@@ -275,6 +275,9 @@ public:
             // A phone window always covers the display; fullscreen also hides the system bars
             // (SDL keeps them hidden with sticky immersive mode).
             flags |= SDL_WINDOW_FULLSCREEN;
+            // UIKit sizes the Metal layer in points (half or a third of the pixels) unless asked.
+            // Window size and touches stay in points.
+            if constexpr (kIosHost) flags |= SDL_WINDOW_HIGH_PIXEL_DENSITY;
         } else {
             // Size and position the decorated window before its first visible frame.
             flags |= SDL_WINDOW_HIDDEN;
@@ -980,7 +983,9 @@ private:
             DestroyFrameTexture();
             throw SdlError("SDL_SetTextureBlendMode");
         }
-        if (!SDL_SetTextureScaleMode(texture_, SDL_SCALEMODE_NEAREST)) {
+        // Sharp pixels with blended edges, like the GPU presenter. SDL falls back to nearest where its renderer
+        // lacks the shader functions (OpenGL ES 2).
+        if (!SDL_SetTextureScaleMode(texture_, SDL_SCALEMODE_PIXELART)) {
             DestroyFrameTexture();
             throw SdlError("SDL_SetTextureScaleMode");
         }

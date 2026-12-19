@@ -106,6 +106,34 @@ SurfaceSize AdaptSurfaceToDisplay(const SurfaceSize surface, const SurfaceSize d
     return landscape ? SurfaceSize{long_side, short_side} : SurfaceSize{short_side, long_side};
 }
 
+SurfaceSize SurfaceSizeForDisplay(const SurfaceSize surface, const SurfaceSize display,
+                                  const SurfaceResolution resolution, const SurfaceAdaptation mode) {
+    if (resolution == SurfaceResolution::fixed || display.width == 0 || display.height == 0) return surface;
+    const auto display_short = std::min(display.width, display.height);
+    const auto display_long = std::max(display.width, display.height);
+    const bool follow = mode == SurfaceAdaptation::follow;
+    const std::uint64_t aspect_long = follow ? display_long : std::max(surface.width, surface.height);
+    const std::uint64_t aspect_short = follow ? display_short : std::min(surface.width, surface.height);
+    auto short_side = display_short >= 1080 ? 1080U : 720U;
+    if (resolution == SurfaceResolution::native) {
+        // An aspect wider than the display is limited by its long side; even, like the long side.
+        const auto room = std::min<std::uint64_t>(display_long, kMaximumSurfaceDimension) * aspect_short / aspect_long;
+        short_side = std::min(display_short, 2160U);
+        if (room < short_side) short_side = std::max(2U, static_cast<std::uint32_t>(room & ~1ULL));
+    }
+    const auto long_side = SurfaceLongSide(short_side, aspect_long, aspect_short);
+    return surface.width >= surface.height ? SurfaceSize{long_side, short_side} : SurfaceSize{short_side, long_side};
+}
+
+std::uint32_t AutoDensityDpi(const SurfaceSize surface) {
+    // ldpi to xxxhdpi, then 4K at the same scale. Densities between the buckets can miss a game's dpi switch.
+    constexpr std::array<std::uint32_t, 7> kBuckets{120, 160, 240, 320, 480, 640, 960};
+    const auto exact = std::min(surface.width, surface.height) * 320U / 720U;
+    const auto distance = [&](const std::uint32_t dpi) { return dpi > exact ? dpi - exact : exact - dpi; };
+    return *std::min_element(kBuckets.begin(), kBuckets.end(),
+                             [&](const auto a, const auto b) { return distance(a) < distance(b); });
+}
+
 GameRunOptions ParseGameRunArgs(std::span<const std::string_view> args) {
     if (args.empty()) throw std::invalid_argument("run-apk requires <apk>");
     bool app_language_seen = false;
@@ -200,15 +228,27 @@ GameRunOptions ParseGameRunArgs(std::span<const std::string_view> args) {
                 options.surface_adaptation = SurfaceAdaptation::follow;
             else
                 throw std::invalid_argument("--surface-adapt requires limit or follow");
+        } else if (option == "--surface-resolution" && index + 1 < args.size()) {
+            const std::string_view resolution{args[++index]};
+            if (resolution == "auto")
+                options.surface_resolution = SurfaceResolution::automatic;
+            else if (resolution == "native")
+                options.surface_resolution = SurfaceResolution::native;
+            else
+                throw std::invalid_argument("--surface-resolution requires auto or native");
         } else if (option == "--fps-overlay" && index + 1 < args.size()) {
             options.fps_overlay = ParseOverlayCorner(args[++index]);
             if (!options.fps_overlay)
                 throw std::invalid_argument("--fps-overlay requires top-left, top-right, bottom-left or bottom-right");
+        } else if (option == "--density-dpi" && index + 1 < args.size() && args[index + 1] == "auto") {
+            ++index;
+            options.density_auto = true;
         } else if (option == "--density-dpi" && index + 1 < args.size()) {
             const auto value = ParsePositive(args[++index], option);
             if (value < kMinimumDensityDpi || value > kMaximumDensityDpi)
-                throw std::invalid_argument("--density-dpi requires an integer in 72..1280");
+                throw std::invalid_argument("--density-dpi requires auto or an integer in 72..1280");
             options.density_dpi = static_cast<std::uint32_t>(value);
+            options.density_auto = false;
         } else if (option == "--supersample" && index + 1 < args.size()) {
             options.supersample_factor = ParseSupersampleFactor(args[++index]);
         } else if (option == "--max-fps" && index + 1 < args.size()) {
@@ -446,7 +486,12 @@ std::vector<std::string> FormatGameRunArgs(const GameRunOptions& o) {
             std::to_string(o.surface_height));
     if (o.surface_adaptation != SurfaceAdaptation::none)
         add("--surface-adapt", o.surface_adaptation == SurfaceAdaptation::limit ? "limit" : "follow");
-    if (o.density_dpi != kDefaultDensityDpi) add("--density-dpi", std::to_string(o.density_dpi));
+    if (o.surface_resolution != SurfaceResolution::fixed)
+        add("--surface-resolution", o.surface_resolution == SurfaceResolution::automatic ? "auto" : "native");
+    if (o.density_auto)
+        add("--density-dpi", "auto");
+    else if (o.density_dpi != kDefaultDensityDpi)
+        add("--density-dpi", std::to_string(o.density_dpi));
     if (o.supersample_factor != 1) add("--supersample", std::to_string(o.supersample_factor));
     if (o.max_fps) add("--max-fps", std::to_string(o.max_fps));
     if (o.fps_overlay) add("--fps-overlay", std::string(OverlayCornerName(*o.fps_overlay)));

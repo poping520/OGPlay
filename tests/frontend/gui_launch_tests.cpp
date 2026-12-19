@@ -186,7 +186,7 @@ TEST_CASE("GUI LaunchPlan emits only the documented run-apk arguments") {
     std::filesystem::create_directories(external);
     const auto plan =
         ogplay::frontend::BuildLaunchPlan(cli, temporary.path, Entry(entry_dir, external), {.profiles_dir = profiles});
-    REQUIRE(plan.argv.size() == 39);
+    REQUIRE(plan.argv.size() == 43);
     CHECK(plan.argv[1] == "--run-game");
     CHECK(plan.argv[3] == "--profiles-dir");
     CHECK(plan.argv[5] == "--external-dir");
@@ -198,32 +198,36 @@ TEST_CASE("GUI LaunchPlan emits only the documented run-apk arguments") {
     CHECK(plan.argv[12] == "1000");
     CHECK(plan.argv[13] == "--surface-adapt");
     CHECK(plan.argv[14] == "limit");
-    CHECK(plan.argv[15] == "--max-fps");
-    CHECK(plan.argv[16] == "60");
-    CHECK(plan.argv[17] == "--play-license");
-    CHECK(plan.argv[18] == "licensed");
-    CHECK(plan.argv[19] == "--network");
-    CHECK(plan.argv[20] == "allow");
-    CHECK(plan.argv[21] == "--key-editor-port");
-    CHECK(plan.argv[22] == std::to_string(*plan.key_editor_port));
-    CHECK(plan.argv[23] == "--sandbox-dir");
-    CHECK(plan.argv[24] == std::filesystem::absolute(entry_dir / "storage").lexically_normal().generic_string());
-    CHECK(plan.argv[25] == "--library-root");
-    CHECK(plan.argv[26] == std::filesystem::absolute(temporary.path).generic_string());
-    CHECK(plan.argv[27] == "--installation-id");
-    CHECK(plan.argv[28] == "org.example.game");
-    CHECK(plan.argv[29] == "--input-config");
-    CHECK(plan.argv[31] == "--missing-data-report");
-    CHECK(plan.argv[32] ==
+    CHECK(plan.argv[15] == "--surface-resolution");
+    CHECK(plan.argv[16] == "auto");
+    CHECK(plan.argv[17] == "--density-dpi");
+    CHECK(plan.argv[18] == "auto");
+    CHECK(plan.argv[19] == "--max-fps");
+    CHECK(plan.argv[20] == "60");
+    CHECK(plan.argv[21] == "--play-license");
+    CHECK(plan.argv[22] == "licensed");
+    CHECK(plan.argv[23] == "--network");
+    CHECK(plan.argv[24] == "allow");
+    CHECK(plan.argv[25] == "--key-editor-port");
+    CHECK(plan.argv[26] == std::to_string(*plan.key_editor_port));
+    CHECK(plan.argv[27] == "--sandbox-dir");
+    CHECK(plan.argv[28] == std::filesystem::absolute(entry_dir / "storage").lexically_normal().generic_string());
+    CHECK(plan.argv[29] == "--library-root");
+    CHECK(plan.argv[30] == std::filesystem::absolute(temporary.path).generic_string());
+    CHECK(plan.argv[31] == "--installation-id");
+    CHECK(plan.argv[32] == "org.example.game");
+    CHECK(plan.argv[33] == "--input-config");
+    CHECK(plan.argv[35] == "--missing-data-report");
+    CHECK(plan.argv[36] ==
           std::filesystem::absolute(entry_dir / "run" / "last-run-missing.json").lexically_normal().generic_string());
-    CHECK(plan.argv[33] == "--run-report");
-    CHECK(plan.argv[34] ==
+    CHECK(plan.argv[37] == "--run-report");
+    CHECK(plan.argv[38] ==
           std::filesystem::absolute(entry_dir / "run" / "last-run.json").lexically_normal().generic_string());
     // The window caption shows the library name, not the stored base.apk.
-    CHECK(plan.argv[35] == "--ui-language");
-    CHECK(plan.argv[36] == ogplay::app::UiLanguageTag(ogplay::app::SystemUiLanguage()));
-    CHECK(plan.argv[37] == "--window-title");
-    CHECK(plan.argv[38] == "Game");
+    CHECK(plan.argv[39] == "--ui-language");
+    CHECK(plan.argv[40] == ogplay::app::UiLanguageTag(ogplay::app::SystemUiLanguage()));
+    CHECK(plan.argv[41] == "--window-title");
+    CHECK(plan.argv[42] == "Game");
     CHECK(plan.package == "org.example.game");
     CHECK(plan.log_path == std::filesystem::absolute(entry_dir / "run" / "last-run.log"));
 }
@@ -541,6 +545,8 @@ TEST_CASE("display user settings resolve game over global over defaults") {
     CHECK_FALSE(launch.options.surface_size_explicit);
     CHECK(launch.options.surface_width == 1280);
     CHECK(launch.options.surface_height == 720);
+    CHECK(launch.options.surface_resolution == SurfaceResolution::automatic);
+    CHECK(launch.options.density_auto);
     CHECK(launch.options.density_dpi == 320);
     CHECK(launch.options.supersample_factor == 1);
     CHECK(launch.options.max_fps == 60);
@@ -565,6 +571,7 @@ TEST_CASE("display user settings resolve game over global over defaults") {
                      {{{"screen_resolution", std::string("480p")}, {"screen_aspect", std::string("19.5:9")}}});
     launch = ResolveLaunch(LibraryStore(tree.path), entry, global);
     CHECK_FALSE(launch.options.surface_size_explicit);
+    CHECK(launch.options.surface_resolution == SurfaceResolution::fixed);
     CHECK(launch.options.surface_width == 1040);
     CHECK(launch.options.surface_height == 480);
     SaveGameSettings(directory,
@@ -572,12 +579,17 @@ TEST_CASE("display user settings resolve game over global over defaults") {
     launch = ResolveLaunch(LibraryStore(tree.path), entry, global);
     CHECK(launch.options.surface_adaptation == SurfaceAdaptation::follow);
     CHECK(launch.options.surface_height == 1440);
+    SaveGameSettings(directory, {{{"screen_resolution", std::string("native")}}});
+    launch = ResolveLaunch(LibraryStore(tree.path), entry, global);
+    CHECK(launch.options.surface_resolution == SurfaceResolution::native);
+    CHECK_FALSE(launch.options.surface_size_explicit);
     SaveGameSettings(directory, {});
     // A size typed in is used as set: no limit, no aspect.
     SetSetting(global, "screen_resolution", std::string("custom"));
     CHECK(ResolveLaunch(LibraryStore(tree.path), entry, global).options.surface_adaptation == SurfaceAdaptation::none);
     SetSetting(global, "screen_width", std::uint32_t{960});
     SetSetting(global, "screen_height", std::uint32_t{540});
+    SetSetting(global, "screen_density", std::string("custom"));
     SetSetting(global, "density_dpi", std::uint32_t{240});
     SetSetting(global, "supersample", std::uint32_t{2});
     SetSetting(global, "max_fps", std::string("30"));

@@ -259,9 +259,10 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
           diagnostics_enabled, supersample_factor, max_fps, surface_width, surface_height, density_dpi, cpu_config,
           mcp_manual_step, preflight, survey_gaps_output, sandbox_directory, installation_id, ephemeral_sandbox,
           input_config_path, library_root, missing_data_report, run_report, window_title, window_icon,
-          window_icon_style, ui_language, app_language, surface_size_explicit, surface_adaptation, fps_overlay,
-          google_play, play_license, play_license_compat, play_billing_available, network, device_preset] =
-        std::move(options);
+          window_icon_style, ui_language, app_language, surface_size_explicit, surface_adaptation, surface_resolution,
+          density_auto, fps_overlay, google_play, play_license, play_license_compat, play_billing_available, network,
+          device_preset] = std::move(options);
+    if (density_auto) density_dpi = app::AutoDensityDpi({surface_width, surface_height});
     const auto language = ui_language ? *ui_language : app::SystemUiLanguage();
     const auto guest_language = app_language.value_or(language);
     const auto bundled_data = HostBundledDataPaths();
@@ -425,11 +426,15 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
     // it is settled before the window and the session exist. Sizes the user typed in stay as set.
     if (surface_adaptation != app::SurfaceAdaptation::none) {
         if (const auto display = window->DisplaySize()) {
-            const auto fitted = app::AdaptSurfaceToDisplay({surface_width, surface_height},
-                                                           {display->width, display->height}, surface_adaptation);
+            const app::SurfaceSize screen{display->width, display->height};
+            app::SurfaceSize fitted{surface_width, surface_height};
+            fitted = app::SurfaceSizeForDisplay(fitted, screen, surface_resolution, surface_adaptation);
+            fitted = app::AdaptSurfaceToDisplay(fitted, screen, surface_adaptation);
+            if (density_auto) density_dpi = app::AutoDensityDpi(fitted);
             logger.Write(base::LogLevel::info, "frontend.run_apk", "surface adapted to the display", {},
                          {{"surface_width", static_cast<std::uint64_t>(fitted.width)},
                           {"surface_height", static_cast<std::uint64_t>(fitted.height)},
+                          {"density_dpi", static_cast<std::uint64_t>(density_dpi)},
                           {"display_width", static_cast<std::uint64_t>(display->width)},
                           {"display_height", static_cast<std::uint64_t>(display->height)}},
                          kUnrestrictedLog);

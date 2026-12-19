@@ -110,6 +110,31 @@ TEST_CASE("Sizes saved before the screen presets keep showing as set") {
     CHECK(settings.values.at("screen_width") == SettingValue(std::uint32_t{1280}));
 }
 
+TEST_CASE("Resolution and density saved before the automatic defaults give way to them") {
+    using namespace ogplay::app;
+    TemporaryDirectory tree;
+    const auto global = [&](const std::string& text) {
+        Write(tree.path / "config.toml", "schema = 2\n" + text);
+        const auto config = LoadLibraryConfig(tree.path);
+        return std::pair{Setting(config, "screen_resolution"), Setting(config, "screen_density")};
+    };
+    const SettingValue automatic{std::string("auto")}, custom{std::string("custom")};
+    // Every settings save wrote these defaults; the stored custom size stays unused.
+    CHECK(global("screen_resolution = \"720p\"\nscreen_width = 960\ndensity_dpi = 320\n") ==
+          std::pair{automatic, automatic});
+    CHECK(global("screen_resolution = \"1080p\"\ndensity_dpi = 240\n") ==
+          std::pair{SettingValue(std::string("1080p")), custom});
+    // Written since: 720p is the user's choice.
+    CHECK(global("screen_resolution = \"720p\"\nscreen_density = \"auto\"\ndensity_dpi = 320\n") ==
+          std::pair{SettingValue(std::string("720p")), automatic});
+    const auto game = tree.path / "game";
+    std::filesystem::create_directories(game);
+    Write(game / "settings.toml", "schema = 1\nscreen_resolution = \"720p\"\ndensity_dpi = 320\n");
+    const auto settings = LoadGameSettings(game);
+    CHECK(settings.values.at("screen_resolution") == SettingValue(std::string("720p")));
+    CHECK(settings.values.at("screen_density") == custom);
+}
+
 TEST_CASE("GUI settings validate every configured directory before save") {
     TemporaryDirectory tree;
     const auto profiles = tree.path / "profiles";

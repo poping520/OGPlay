@@ -40,20 +40,37 @@ void MigrateLegacyScreenSize(SettingValues& values, const bool global) {
     values["screen_resolution"] = std::string("custom");
 }
 
+void MigrateLegacyScreenDefaults(SettingValues& values, const bool global) {
+    if (values.contains("screen_density")) return;
+    if (const auto size = values.find("screen_resolution");
+        global && size != values.end() && size->second == SettingValue(std::string("720p")))
+        size->second = std::string("auto");
+    const auto density = values.find("density_dpi");
+    if (density == values.end()) return;
+    if (global && density->second == SettingValue(kDefaultDensityDpi))
+        values.erase(density);
+    else
+        values["screen_density"] = std::string("custom");
+}
+
 ResolvedScreenSize ResolveScreenSize(const std::string_view resolution, const std::string_view aspect,
                                      const std::uint32_t width, const std::uint32_t height) {
     if (resolution == "custom") return {width, height, SurfaceAdaptation::none};
-    const auto preset = std::find_if(kResolutions.begin(), kResolutions.end(),
-                                     [&](const auto& item) { return item.key == resolution; });
+    const auto choice = resolution == "auto"     ? SurfaceResolution::automatic
+                        : resolution == "native" ? SurfaceResolution::native
+                                                 : SurfaceResolution::fixed;
+    const auto preset = std::find_if(kResolutions.begin(), kResolutions.end(), [&](const auto& item) {
+        return item.key == (choice == SurfaceResolution::fixed ? resolution : std::string_view("720p"));
+    });
     if (preset == kResolutions.end()) throw std::invalid_argument("screen_resolution: unknown preset");
     // The display's aspect is only known to the game process: 16:9 stands in until it fits the surface.
     if (aspect == "screen")
-        return {SurfaceLongSide(preset->short_side, 16, 9), preset->short_side, SurfaceAdaptation::follow};
+        return {SurfaceLongSide(preset->short_side, 16, 9), preset->short_side, SurfaceAdaptation::follow, choice};
     const auto ratio =
         std::find_if(kAspects.begin(), kAspects.end(), [&](const auto& item) { return item.key == aspect; });
     if (ratio == kAspects.end()) throw std::invalid_argument("screen_aspect: unknown ratio");
     return {SurfaceLongSide(preset->short_side, ratio->numerator, ratio->denominator), preset->short_side,
-            SurfaceAdaptation::limit};
+            SurfaceAdaptation::limit, choice};
 }
 
 }  // namespace ogplay::app

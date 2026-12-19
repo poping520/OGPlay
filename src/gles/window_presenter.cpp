@@ -28,7 +28,7 @@ struct WindowPresenter::Impl {
     EGLSurface output{EGL_NO_SURFACE};
     EGLContext context{EGL_NO_CONTEXT};
     GLuint program{}, source_texture{}, overlay_texture{}, vertices{};
-    GLint sampler{}, source_size{}, overlay_area{}, overlay_enabled{}, source_flipped{};
+    GLint sampler{}, source_size{}, source_scale{}, overlay_area{}, overlay_enabled{}, source_flipped{};
     GLint source_rgb565{};
     bool normalize_rgb565{};
     std::weak_ptr<EglSurfaceResources> format_source;
@@ -114,17 +114,23 @@ struct WindowPresenter::Impl {
             "attribute vec2 p;attribute vec2 t;varying vec2 uv;void main(){uv=t;gl_Position=vec4(p,0.,1.);}";
         constexpr const char* fragment =
             "precision highp float;uniform sampler2D image;uniform sampler2D hud;varying vec2 uv;"
-            "uniform vec2 sourceSize;uniform vec4 hudArea;uniform bool hasHud;uniform bool flipped;uniform bool rgb565;"
-            "void main(){vec4 c=texture2D(image,uv);"
-            // Skip HUD coordinates and bounds checks for the usual plain source blit.
-            "if(!hasHud&&!rgb565){gl_FragColor=c;return;}"
+            "uniform vec2 sourceSize;uniform vec2 scale;uniform vec4 hudArea;"
+            "uniform bool hasHud;uniform bool flipped;uniform bool rgb565;"
             // Packed RGB565 sampling can expand bits differently from ANGLE's
             // normalized ReadPixels conversion. Match the CPU path's 8-bit rounding.
-            "if(rgb565)c.rgb=floor(floor(c.rgb*vec3(31.,63.,31.)+.5)*vec3(255./31.,255./63.,255./31.)+.5)/255.;"
-            "vec2 pixel=floor(vec2(uv.x,flipped?uv.y:1.-uv.y)*sourceSize);"
-            "vec2 h=pixel-hudArea.xy;"
-            "if(hasHud&&h.x>=0.&&h.y>=0.&&h.x<hudArea.z&&h.y<hudArea.w){"
-            "vec4 o=texture2D(hud,(h+vec2(.5))/hudArea.zw);c=o+c*(1.-o.a);}gl_FragColor=c;}";
+            "vec3 rgb(vec2 at){return floor(floor(texture2D(image,at/sourceSize).rgb*vec3(31.,63.,31.)+.5)"
+            "*vec3(255./31.,255./63.,255./31.)+.5)/255.;}"
+            // Sharp upscaling: a source pixel keeps its colour and blends only within the output pixel that
+            // straddles its edge. Whole-number scales sample pixel centres; below 1 this is plain bilinear.
+            "void main(){vec2 p=uv*sourceSize;vec2 cell=floor(p);vec2 f=p-cell-.5;"
+            "vec2 grow=max(scale,vec2(1.));vec2 keep=.5-.5/grow;"
+            "vec2 at=cell+.5+(f-clamp(f,-keep,keep))*grow;vec4 c;"
+            "if(rgb565){vec2 b=floor(at-.5)+.5;vec2 t=at-b;"
+            "c=vec4(mix(mix(rgb(b),rgb(b+vec2(1.,0.)),t.x),mix(rgb(b+vec2(0.,1.)),rgb(b+vec2(1.)),t.x),t.y),1.);}"
+            "else c=texture2D(image,at/sourceSize);"
+            "if(hasHud){vec2 h=vec2(at.x,flipped?at.y:sourceSize.y-at.y)-hudArea.xy;"
+            "if(h.x>=0.&&h.y>=0.&&h.x<hudArea.z&&h.y<hudArea.w){"
+            "vec4 o=texture2D(hud,h/hudArea.zw);c=o+c*(1.-o.a);}}gl_FragColor=c;}";
         const auto shader = [&](GLenum type, const char* text) {
             const GLuint name = glCreateShader(type);
             glShaderSource(name, 1, &text, nullptr);
@@ -161,6 +167,7 @@ struct WindowPresenter::Impl {
         glUniform1i(sampler, 0);
         glUniform1i(glGetUniformLocation(program, "hud"), 1);
         source_size = glGetUniformLocation(program, "sourceSize");
+        source_scale = glGetUniformLocation(program, "scale");
         overlay_area = glGetUniformLocation(program, "hudArea");
         overlay_enabled = glGetUniformLocation(program, "hasHud");
         source_flipped = glGetUniformLocation(program, "flipped");
@@ -186,8 +193,8 @@ struct WindowPresenter::Impl {
 
     void Texture(GLuint texture) {
         glBindTexture(GL_TEXTURE_2D, texture);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     }
@@ -358,6 +365,8 @@ bool WindowPresenter::Present(const std::shared_ptr<EglSurfaceResources>& source
         const auto rect = hal::FitDisplayRect(source->Width(), source->Height(), static_cast<std::uint32_t>(width),
                                               static_cast<std::uint32_t>(height));
         glUniform2f(p.source_size, static_cast<float>(source->Width()), static_cast<float>(source->Height()));
+        glUniform2f(p.source_scale, static_cast<float>(rect.width) / static_cast<float>(source->Width()),
+                    static_cast<float>(rect.height) / static_cast<float>(source->Height()));
         glUniform1i(p.source_flipped, p.target.flip_texture_y);
         glUniform1i(p.overlay_enabled, !overlay.rgba8.empty());
         glActiveTexture(GL_TEXTURE1);
@@ -373,7 +382,7 @@ bool WindowPresenter::Present(const std::shared_ptr<EglSurfaceResources>& source
                         static_cast<float>(overlay.area.width), static_cast<float>(overlay.area.height));
         }
         glActiveTexture(GL_TEXTURE0);
-        // Sample the small HUD at the same logical pixel as the source. Rounding
+        // Sample the small HUD at the same logical position as the source. Rounding
         // a separately scaled integer viewport shifts glyphs at fractional DPI.
         p.Draw(rect, height, p.target.flip_texture_y);
         if (bound) {

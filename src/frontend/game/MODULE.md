@@ -77,8 +77,10 @@ portrait/sensorPortrait/reversePortrait/userPortrait 仅对继承全局或内置
 GameRunOptions.surface_size_explicit 保存来源，--inherited-surface-width/height 用于跨进程参数往返，
 不将继承值升级为显式设置；窗口、DisplayMetrics、Surface 和触摸映射共用交换后的同一尺寸。
 surface_adaptation（`--surface-adapt limit|follow`，库启动的分辨率预设传入）在建窗前读 hal 显示器像素尺寸：
+surface_resolution（`--surface-resolution auto|native`）先由 `SurfaceSizeForDisplay` 定尺寸：auto 在显示器短边 ≥1080 时取 1080，否则 720；
+native 取显示器内该比例的最大尺寸，使画面 1:1 呈现，短边最多 2160、长边最多 4096；
 短边超过显示器短边时按原比例缩到显示器短边；follow 再按显示器比例取长边（SurfaceLongSide），方向不变；
-未知显示器保持原尺寸。命令行与 custom 的 guest 尺寸不适配。guest 帧、DisplayMetrics 与 Surface 使用同源尺寸；
+未知显示器保持原尺寸。density_auto（`--density-dpi auto`）由 `AutoDensityDpi` 按最终短边取最接近 720p=320 dpi 比例的标准档。命令行与 custom 的 guest 尺寸不适配。guest 帧、DisplayMetrics 与 Surface 使用同源尺寸；
 桌面宿主窗口另由 HAL 在首次显示前按可用工作区和边框等比缩小，保持 guest 分辨率并复用绘制/输入坐标换算。
 逻辑显示宽高及后续 Activity 配置变化由本地 AMS/WMS 更新。运行中前端只读该逻辑显示的
 `display_rotation_for_input` 原子镜像（固定竖屏自然方向，奇数为横屏），不以 Activity 请求值或单帧尺寸

@@ -291,13 +291,13 @@ shader、texture 和 buffer 与全部 guest share group 隔离，因此不用在
 错误留在原 Context。窗口 swap interval 固定为 0，不拥有 Clock 或 guest 帧节拍。
 
 窗口 display 上，原生 config 允许时，内部 pbuffer 存储可绑定为纹理；guest 的 surface 属性
-仍取 registry 原值。呈现前解析原有 MSAA，再把 pbuffer 直接绑定到宿主纹理，以最近邻 quad
-按 `FitDisplayRect` 绘制，无中间整帧 FBO/CPU 搬运。Android、X11 和 Wayland 已观察到 pbuffer 纹理的纵向
+仍取 registry 原值。呈现前解析原有 MSAA，再把 pbuffer 直接绑定到宿主纹理，以锐利缩放的 quad
+按 `FitDisplayRect` 绘制：源像素内部保持原色，只在跨越边界的一个输出像素内混合，整数倍与最近邻一致，缩小时为双线性；无中间整帧 FBO/CPU 搬运。Android、X11 和 Wayland 已观察到 pbuffer 纹理的纵向
 与原读回相反，采样显式翻转；Metal 的方向由 HAL 发布的目标事实指定。D3D11 的
 RGBA8888/RGB888/RGB565 原生 pbuffer 均直接绑纹理，实测不翻转；不引入整帧 CPU 搬运。RGB IOSurface
 在宿主内部绑定为纹理；packed RGB565 直接导入已有 EGLImage 为宿主纹理，生产者先 flush，
 不产生整帧中间拷贝，也不扩大 guest texture-binding 支持。不具备采样入口的存储回到 CPU。
-浮层只更新变化的预乘 RGBA 纹理（FPS 小块或含控制提示的整屏纹理），与源图使用同一逻辑最近邻像素，避免独立缩放矩形
+浮层只更新变化的预乘 RGBA 纹理（FPS 小块或含控制提示的整屏纹理），与源图使用同一逻辑采样位置，避免独立缩放矩形
 在非整数比例下移动字形。
 
 窗口 surface 在一次 Present 外始终不 current。维护回调只在当前 GL owner 线程运行，

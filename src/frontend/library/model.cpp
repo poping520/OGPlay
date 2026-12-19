@@ -438,6 +438,7 @@ void ValidateMetadata(const LibraryMetadata& metadata) {
             SetSetting(config, key, std::move(text));
         }
     }
+    MigrateLegacyScreenDefaults(config.values, true);
     MigrateLegacyScreenSize(config.values, true);
     return config;
 }
@@ -538,6 +539,7 @@ static GameSettings LoadGameSettingsUnlocked(const std::filesystem::path& direct
             ValidateSettingValue(*field, parsed);
             settings.values[key] = std::move(parsed);
         }
+        MigrateLegacyScreenDefaults(settings.values, false);
         MigrateLegacyScreenSize(settings.values, false);
         return settings;
     });

@@ -45,6 +45,13 @@ enum class SurfaceAdaptation : std::uint8_t {
     follow,  // limit, then the long side at the display's aspect
 };
 
+// Library resolutions whose short side depends on the display; 720p stands in until it is known.
+enum class SurfaceResolution : std::uint8_t {
+    fixed,      // the size as given
+    automatic,  // 1080p on displays at least that high, else 720p
+    native,     // the display's own pixels: the picture is shown without scaling
+};
+
 // The corner of the presented picture that shows the frame-rate counter (library setting fps_overlay_position).
 enum class OverlayCorner : std::uint8_t { top_left, top_right, bottom_left, bottom_right };
 
@@ -99,6 +106,9 @@ struct GameRunOptions final {
     bool surface_size_explicit{};
     // Applied before the window opens (a 20:9 phone following its display shows no side bars).
     SurfaceAdaptation surface_adaptation{SurfaceAdaptation::none};
+    SurfaceResolution surface_resolution{SurfaceResolution::fixed};
+    // density_dpi follows the final surface size (AutoDensityDpi).
+    bool density_auto{};
     // Frames per second drawn over the presented picture in this corner; absent shows none.
     std::optional<OverlayCorner> fps_overlay;
     // Installed Play Store and GMS for a signed-in user who cancels every purchase and sign-in; off removes
@@ -139,6 +149,13 @@ struct SurfaceSize final {
 // kept. An empty display leaves it unchanged, and follow leaves a square surface or display at limit's result.
 [[nodiscard]] OGPLAYCORE_API SurfaceSize AdaptSurfaceToDisplay(SurfaceSize surface, SurfaceSize display,
                                                                SurfaceAdaptation mode);
+// The size `resolution` gives on a display, before AdaptSurfaceToDisplay: the orientation is kept and the aspect is the
+// surface's, or the display's for follow. Native is the largest such size within the display, its short side at most
+// 2160. An empty display leaves the surface unchanged.
+[[nodiscard]] OGPLAYCORE_API SurfaceSize SurfaceSizeForDisplay(SurfaceSize surface, SurfaceSize display,
+                                                               SurfaceResolution resolution, SurfaceAdaptation mode);
+// The automatic density: the standard Android bucket nearest to the 720p phone's layout scale (320 dpi).
+[[nodiscard]] OGPLAYCORE_API std::uint32_t AutoDensityDpi(SurfaceSize surface);
 // "top-left", "top-right", "bottom-left", "bottom-right": the --fps-overlay argument and the library setting.
 [[nodiscard]] OGPLAYCORE_API std::string_view OverlayCornerName(OverlayCorner corner) noexcept;
 [[nodiscard]] OGPLAYCORE_API std::optional<OverlayCorner> ParseOverlayCorner(std::string_view name) noexcept;

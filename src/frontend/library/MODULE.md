@@ -50,12 +50,15 @@ instance.toml 原地重写（移动数据包）时原样保留未知键（`unkno
 条目即该 Demo，不论是自动放入还是手动导入。`SeedBundledDemos` 仅在全局 `show_demo_games`（常规，默认开）
 为开时，把库中尚无同包名条目的 Demo 按普通导入（无数据包、/sdcard，沿用残留存档 id）放入库，关时不动游戏库。
 
-画面尺寸（screen_settings）：screen_resolution（分辨率）取 480p/540p/720p/1080p/1440p/2160p（短边）或 custom，默认 720p；
+画面尺寸（screen_settings）：screen_resolution（分辨率）取 auto、native、480p/540p/720p/1080p/1440p/2160p（短边）或 custom，默认 auto：
+auto 和 native（本机）以 720p 加 GameRunOptions.surface_resolution 交给游戏进程，由它按显示器定尺寸（见 game 契约）；
 screen_aspect（画面比例）取 screen（跟随屏幕）/4:3/16:10/16:9/18:9/19.5:9/20:9，默认 Android 为 screen、其他平台为 16:9；
 预设按横屏给出，长边由 SurfaceLongSide 取偶数（≤4096），以 GameRunOptions.surface_adaptation=limit（screen 为 follow）交给游戏进程按
 显示器限制或跟随。custom 才使用 screen_width/screen_height（默认 1280/720，范围 1..4096），且不做任何适配。
 旧配置只有宽高时读取即迁移：游戏级宽高、全局非 1280×720 的宽高记为 custom；全局 1280×720（旧默认，保存设置时总被写入）删去，改用预设。
-density_dpi 默认 320，范围 72..1280；supersample 范围 1..4；max_fps（帧率上限）取 30/60/90/120/144/unlimited，默认 60，
+screen_density（屏幕密度）取 auto/custom，默认 auto（GameRunOptions.density_auto，由游戏进程按最终尺寸取标准档）；
+custom 才使用 density_dpi（默认 320，范围 72..1280）。没有 screen_density 的旧配置读取即迁移：过去每次保存都写入旧默认，
+所以全局 720p 和 320 dpi 改为 auto；全局其他密度和游戏级密度记为 custom，游戏级分辨率不变。supersample 范围 1..4；max_fps（帧率上限）取 30/60/90/120/144/unlimited，默认 60，
 转为 GameRunOptions.max_fps（unlimited 为 0）；fps_overlay（默认关）开启时按 fps_overlay_position（右上默认，左上、左下、右下）
 转为 GameRunOptions.fps_overlay，GUI 只在开启时显示位置行。均经 EffectiveGameSetting 解析游戏 > 全局 > 默认，GUI 编辑同一 schema；不读取 Profile。
 类型模板及 input_template 设置已删除，未知旧设置明确失败。

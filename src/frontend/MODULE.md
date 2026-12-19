@@ -181,9 +181,9 @@ ogplay 拥有桌面模式分派、GUI/RPC 和自身子进程管理，ogplay-cli 
 CLI 参数、MCP transport 和会话控制由 CTest 覆盖；真实 APK 按 playbook 使用
 `tools/run_scenario.py` 产出机器可判定证据。
 
-显示设置 screen_resolution/screen_aspect（或 custom 时的 screen_width/screen_height）/density_dpi/supersample 由
+显示设置 screen_resolution/screen_aspect（或 custom 时的 screen_width/screen_height）/screen_density（或 custom 时的 density_dpi）/supersample 由
 EffectiveGameSetting 按游戏、全局、默认解析，再经 GameRunOptions（surface_width/surface_height/surface_adaptation）与
---surface-width/--surface-height/--surface-adapt/--density-dpi/--supersample 传入。预设默认 720p、桌面 16:9、Android 跟随屏幕（见 library 契约）；
+--surface-width/--surface-height/--surface-adapt/--surface-resolution/--density-dpi/--supersample 传入。分辨率和密度默认自动、桌面 16:9、Android 跟随屏幕（见 library 契约）；
 宽高每边 1..4096；密度默认 320、72..1280，run-apk 写入 guest ui_density
 （dpi/160，scaledDensity 相同）；超采样 1..4。GUI 字段使用同一设置定义。
 预设不超过显示器、跟随屏幕取其比例（见 game 契约），不另设缩放；bundled payload 不携带 input 目录。

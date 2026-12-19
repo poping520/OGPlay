@@ -208,7 +208,8 @@
   生命周期切换批次丢弃过期输入，禁止恢复后重放旧手势。通知溢出明确失败，SDL 清队列
   不得丢失通知。这只保证通知采集；移动 OS 回调返回前的暂停/保存握手仍由移动入口负责。
 - 帧尺寸与字节数必须精确匹配；只有 renderer 上传、缩放与 present 全部成功才累计
-  present。guest 帧经流式纹理上传后由 renderer 缩放合成，不再走 CPU surface blit。
+  present。guest 帧经流式纹理上传后由 renderer 缩放合成，不再走 CPU surface blit。缩放取 SDL 的 PIXELART，
+  与 GPU 直接呈现同为锐利缩放；渲染器缺少所需着色器函数时由 SDL 退回最近邻。
 - RGBA8 guest framebuffer 作为不透明窗口内容复制，alpha 保留为像素事实但不得与预清理的
   黑色宿主 surface 混合；窗口透明合成不属于当前契约。
 - FPS 只能基于成功 present 计数，并从统一 Clock 获取时间；不得在窗口后端直接创建另一

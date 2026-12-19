@@ -1,5 +1,5 @@
 import { has, isLanguage, LANGUAGE_NAMES, t, type Language } from '../shared/i18n';
-import { followScreenLabel } from './screen-size';
+import { followScreenLabel, nativeLabel } from './screen-size';
 export type SettingValue = boolean | number | string;
 export interface SettingField {
   key: string; group: string; initial: SettingValue;
@@ -115,7 +115,8 @@ export function choiceLabel(field: SettingField, value: string): string {
   if (field.key === 'device_preset') return DEVICE_PRESETS[value] ?? value;
   if (field.key === 'clock_rate') return `${value}×`;
   if (field.key === 'max_fps' && value !== 'unlimited') return `${value} FPS`;
-  if (field.key === 'screen_resolution') return value === 'custom' ? t('settings.screen.custom') : value === '1440p' ? '1440p (2K)' : value === '2160p' ? '2160p (4K)' : value;
+  if (field.key === 'screen_resolution') return value === 'auto' ? t('setting.choice.automatic') : value === 'native' ? nativeLabel() : value === 'custom' ? t('settings.screen.custom') : value === '1440p' ? '1440p (2K)' : value === '2160p' ? '2160p (4K)' : value;
+  if (field.key === 'screen_density') return t(value === 'auto' ? 'setting.choice.automatic' : 'settings.screen.custom');
   if (field.key === 'screen_aspect') return value === 'screen' ? followScreenLabel() : value;
   if (isLanguage(value)) return LANGUAGE_NAMES[value];
   return value in labels ? t(labels[value]) : value;

@@ -11,6 +11,9 @@
 
 .console.phone { display: block; min-width: 0; height: 100%; height: 100dvh; font-size: 15px; }
 .ph-page { position: relative; z-index: 1; display: flex; flex-direction: column; height: 100%; }
+/* pages lie over each other, so one dragged away from the left edge (edge-back.ts) uncovers the one below */
+.phone:not(.ph-split) > .ph-page { position: absolute; inset: 0; }
+.ph-full { position: fixed; inset: 0; z-index: 2; box-shadow: 0 0 36px rgba(0,0,0,.5); }
 .ph-spacer { flex: 1; }
 /* Pages scroll only vertically and stop at their ends: content wider than the screen (the cartridge stage's
    margin) is clipped instead of dragging the page sideways. */
@@ -194,6 +197,7 @@
 
 /* settings (settings-ui.tsx PhoneFrame): group list, then one group's rows; wide controls go under their label */
 .cfg.cfg-phone { display: flex; flex-direction: column; min-width: 0; font-size: 15px; }
+.cfg-level { position: absolute; inset: 0; display: flex; flex-direction: column; }
 .cfg-phone .save-state { height: 30px; padding: 0 10px; }
 .cfg-phone .save-state:not(.on) { visibility: hidden; }
 .cfg-phone .cfg-main { padding: 4px 16px calc(36px + var(--safe-bottom)); overflow: hidden auto; overscroll-behavior: none; }

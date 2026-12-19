@@ -12,6 +12,7 @@ import { Key } from '../../../packages/ui-kit/key';
 import { SETTING_ICONS } from './setting-icons';
 import { BackButton, NextIcon, Sheet, SheetItem } from '../phone/parts';
 import { dragToClose } from '../phone/sheet-gestures';
+import { useEdgeBack } from '../phone/edge-back';
 import './settings.css';
 
 // Settings pages ('setting.choice.console' layout): top bar with save state, group sidebar, field rows, gamepad legend. Edits are
@@ -529,20 +530,25 @@ function PhoneFrame(props: FrameProps) {
   const [confirm, setConfirm] = useState(false);
   const main = useRef<HTMLElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
+  const listMain = useRef<HTMLElement>(null), listLevel = useRef<HTMLDivElement>(null), groupLevel = useRef<HTMLDivElement>(null);
+  const frame = useRef<HTMLDivElement>(null);
   const listScroll = useRef(0);
   const visible = fields.filter(field => field.group === group);
   const [, title] = props.groups.find(([key]) => key === group) ?? props.groups[0];
   const askReset = () => { if (!props.busy && props.loaded && props.resetKeys.length) setConfirm(true); };
   const confirmReset = () => { setConfirm(false); props.reset(); };
   const openGroup = (key: string) => {
-    listScroll.current = main.current?.scrollTop ?? 0;
+    listScroll.current = listMain.current?.scrollTop ?? 0;
     props.setGroup(key); setOpen(true); main.current?.scrollTo({ top: 0 });
   };
   const back = () => {
-    if (!open || wide) { props.back(); return; }
-    setOpen(false);
-    requestAnimationFrame(() => main.current?.scrollTo({ top: listScroll.current }));
+    if (!open || wide) props.back(); else setOpen(false);
   };
+  // A group is dragged away from the left edge to the list it came from; the list itself, with the whole page (phone-app.tsx).
+  const peek = useEdgeBack({ depth: open && !wide ? 1 : 0, ready: !props.busy, shared: true, back,
+    area: () => frame.current, top: () => groupLevel.current, under: () => listLevel.current });
+  const showGroup = open || wide, showList = !showGroup || peek;
+  useLayoutEffect(() => { if (showList) listMain.current?.scrollTo({ top: listScroll.current }); }, [showList]);
   useEffect(() => { if (confirm) dialog.current?.showModal(); else dialog.current?.close(); }, [confirm]);
   useEffect(() => dragToClose(dialog.current!), []);
   // The back key arrives as Esc (phone-app.tsx); a focused field only gives up its keyboard.
@@ -577,19 +583,26 @@ function PhoneFrame(props: FrameProps) {
     </div>
     <div class="cfg-file">{props.fileLabel}<span dir="ltr">{props.filePath}</span></div>
   </>;
-  return <div class={`cfg cfg-phone skin-${skin}`} style={props.tint ? shellStyle(props.tint) : {}}>
+  const bar = (heading: string) => <header class="ph-bar">
+    <BackButton disabled={props.busy} onClick={back} />
+    <h1>{heading}</h1>
+    <span class={`save-state ${props.saving ? 'on' : ''}`} role="status"><i />{props.saving ? t('settings.saving') : ''}</span>
+  </header>;
+  const content = (loaded: ComponentChildren) => <>
+    {props.error && <Note icon="info" title={t('settings.actionFailed')} warn><pre role="alert">{props.error}</pre></Note>}
+    {props.loaded ? loaded : !props.error && <Note icon="info" title={props.busy ? t('settings.loading') : t('settings.unavailable')} />}
+  </>;
+  return <div ref={frame} class={`cfg cfg-phone skin-${skin}`} style={props.tint ? shellStyle(props.tint) : {}}>
     <SettingsBackdrop icon={props.art ?? ''} />
-    <header class="ph-bar">
-      <BackButton disabled={props.busy} onClick={back} />
-      <h1>{open && !wide ? t(title) : props.groupsTitle}</h1>
-      <span class={`save-state ${props.saving ? 'on' : ''}`} role="status"><i />{props.saving ? t('settings.saving') : ''}</span>
-    </header>
-    {wide && props.loaded && <aside class="cfg-list">{list}</aside>}
-    <main class="cfg-main" ref={main}>
-      {props.error && <Note icon="info" title={t('settings.actionFailed')} warn><pre role="alert">{props.error}</pre></Note>}
-      {!props.loaded ? !props.error && <Note icon="info" title={props.busy ? t('settings.loading') : t('settings.unavailable')} /> :
-        open || wide ? <div class="rows" key={group} aria-busy={props.busy}>{wide && <h2 class="cfg-group">{t(title)}</h2>}{props.top}{rows}{props.end}</div> : list}
-    </main>
+    {showList && <div key="list" ref={listLevel} class="cfg-level" inert={showGroup}>
+      {bar(props.groupsTitle)}
+      <main class="cfg-main" ref={listMain}>{content(list)}</main>
+    </div>}
+    {showGroup && <div key="group" ref={groupLevel} class="cfg-level">
+      {bar(wide ? props.groupsTitle : t(title))}
+      {wide && props.loaded && <aside class="cfg-list">{list}</aside>}
+      <main class="cfg-main" ref={main}>{content(<div class="rows" key={group} aria-busy={props.busy}>{wide && <h2 class="cfg-group">{t(title)}</h2>}{props.top}{rows}{props.end}</div>)}</main>
+    </div>}
     <dialog ref={dialog} class="ph-sheet" aria-label={props.resetLabel} onCancel={event => { event.preventDefault(); setConfirm(false); }}>
       <i class="ph-grip" aria-hidden="true" />
       <h2>{props.resetTitle}</h2>

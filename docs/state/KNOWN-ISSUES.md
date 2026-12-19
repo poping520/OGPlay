@@ -11,6 +11,11 @@
   在跨页读、写回调主动设置宿主 FE_INVALID 时，VMRS 和 FPSCR 均读到 3（预期 2），页内路径通过。
   `56929b3d` 回调基线与 Linux 独立读表版本均复现，证据见 `.local/linux-l2/{baseline-fp,tests-with-fp}.log`。
 
+<a id="ios-host"></a>
+
+- **iOS 宿主（IOS-1）**：真机验证集中在 iPhone 11（iOS 16.2，TrollStore）；iOS 14 真机、越狱 rootful/rootless 差异及长期运行没有单独的验证记录，
+  Metal 直接呈现待验，guest WebView 代理需 iOS 17。UIKit 失活回调返回前不保证 Activity 已挂起。边界见 [ios](../../ios/MODULE.md)。
+
 <a id="rom-replacements"></a>
 
 - **ROM 替换与覆盖**：catalog 仍有整类替换及非 native 方法覆盖，需分阶段移除，新代码不得增加。

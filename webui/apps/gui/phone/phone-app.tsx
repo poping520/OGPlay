@@ -1,6 +1,7 @@
 import { Brand } from '../kit';
 import { Glyph } from '../../../packages/ui-kit/glyph';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import type { Ref } from 'preact';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { LibraryItem } from '../shared/rpc';
 import { t } from '../shared/i18n';
 import { has, hostPlatform } from '../shared/features';
@@ -25,6 +26,7 @@ import { Splash } from '../library/splash';
 import { GameIcon } from '../library/game-icon';
 import { BackButton, MoreIcon, NextIcon, Sheet, SheetItem } from './parts';
 import { closeOnDimmedTap, contextMenuOnLongPress } from './sheet-gestures';
+import { useEdgeBack } from './edge-back';
 import '../library/library.css';
 import './phone.css';
 import './tablet.css';
@@ -79,9 +81,10 @@ export function PhoneApp() {
   // Over the page background it is bare, like the top bar; only games scrolled under it get a backing.
   const [chipsAway, setChipsAway] = useState(false);
   const [chipsOver, setChipsOver] = useState(false);
-  const lastScroll = useRef(0);
+  const lastScroll = useRef(0), homeScroll = useRef(0);
   const scrolled = (event: Event) => {
     const top = (event.currentTarget as HTMLElement).scrollTop, delta = top - lastScroll.current;
+    homeScroll.current = top;
     setChipsOver(top > 2);
     if (top < 56) setChipsAway(false);
     else if (Math.abs(delta) > 6) setChipsAway(delta > 0);
@@ -147,6 +150,26 @@ export function PhoneApp() {
   useEffect(closeOnDimmedTap, []);
   useEffect(() => hostPlatform() === 'iOS' ? contextMenuOnLongPress('.ph-card') : undefined, []);
 
+  // Settings and the viewer take the whole window, as on the console (the back key reaches them as Esc); the page they
+  // were opened from is rendered under them only while a drag from the left edge uncovers it.
+  const viewed = page.kind === 'viewer' ? find(page.id) : undefined;
+  const full = page.kind === 'settings' || page.kind === 'game-settings' || !!(viewed && viewer);
+  const base = full ? stack[stack.length - 2] : page;
+  // Side by side, the first game stands in until one is picked; turned upright again, only a picked one keeps its page.
+  const split = wide && library.items.length > 0;
+  const game = base.kind === 'game' ? find(base.id) : split ? items[0] : undefined;
+  const open = (id: string) => setStack([{ kind: 'home' }, { kind: 'game', id }]);
+  const consoleView = useRef<HTMLDivElement>(null), homeView = useRef<HTMLDivElement>(null), gameView = useRef<HTMLDivElement>(null);
+  const fullView = useRef<HTMLDivElement>(null), homeList = useRef<HTMLElement>(null);
+  const peek = useEdgeBack({
+    depth: full || game && !split ? stack.length : 0, shared: !full,
+    top: () => full ? fullView.current : gameView.current, under: () => full ? consoleView.current : homeView.current,
+    back: () => { if (full) window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })); else pop(); },
+  });
+  const home = split || !game || !full && peek, homeUnder = home && !!game && !split;
+  // The library comes back where it was left.
+  useLayoutEffect(() => { if (home) homeList.current?.scrollTo({ top: homeScroll.current }); }, [home, full && !peek]);
+
   const overlays = <>
     {splash && <Splash ready={startReady} onDone={() => setSplash(false)} />}
     {importing && <ImportWizard file={pendingFile} onClose={() => {
@@ -182,24 +205,19 @@ export function PhoneApp() {
     {!importing && errors.length > 0 && <Modal title={errors[0].title ?? t('common.notice')} onDismiss={launcher.dismissError}><pre>{errors[0].text}</pre></Modal>}
   </>;
 
-  // Full-screen views take the whole window, as on the console; the back key reaches them as Esc.
-  if (page.kind === 'settings') return <SettingsPage onBack={() => { pop(); void refresh().catch(launcher.report); }} onSaved={applySettings} />;
-  if (page.kind === 'game-settings') return <GameSettingsPage id={page.id} item={find(page.id)} skin={skin} cart3d={cart3d} icons={view === 'icons'}
-    onBack={() => { pop(); void refresh().catch(launcher.report); }}
-    clearData={() => { const game = find(page.id); pop(); if (game) setClearing(game); }} />;
-  const viewed = page.kind === 'viewer' ? find(page.id) : undefined;
-  if (viewed && viewer) return <CartViewer api={viewer} items={items.some(game => game === viewed) ? items : [viewed]} selected={viewed} skin={skin}
-    select={id => setStack(current => [...current.slice(0, -1), { kind: 'viewer', id }])} onBack={pop} />;
+  const leaveSettings = () => { pop(); void refresh().catch(launcher.report); };
+  const fullPage = page.kind === 'settings' ? <SettingsPage onBack={leaveSettings} onSaved={applySettings} /> :
+    page.kind === 'game-settings' ? <GameSettingsPage id={page.id} item={find(page.id)} skin={skin} cart3d={cart3d} icons={view === 'icons'}
+      onBack={leaveSettings} clearData={() => { const game = find(page.id); pop(); if (game) setClearing(game); }} /> :
+    viewed && viewer && <CartViewer api={viewer} items={items.some(game => game === viewed) ? items : [viewed]} selected={viewed} skin={skin}
+      select={id => setStack(current => [...current.slice(0, -1), { kind: 'viewer', id }])} onBack={pop} />;
 
-  // Side by side, the first game stands in until one is picked; turned upright again, only a picked one keeps its page.
-  const split = wide && library.items.length > 0;
-  const game = page.kind === 'game' ? find(page.id) : split ? items[0] : undefined;
-  const open = (id: string) => setStack([{ kind: 'home' }, { kind: 'game', id }]);
-  return <div class={`console phone skin-${skin} ${split ? 'ph-split' : ''}`}>
-    <Backdrop item={game} skin={skin} still={splash} />
-    {game && <GamePage key={game.installation_id} launcher={launcher} game={game} icons={view === 'icons'} back={split ? undefined : pop} more={() => setSheet({ kind: 'actions', id: game.installation_id })}
+  return <>{(!full || peek) && <div key="library" ref={consoleView} class={`console phone skin-${skin} ${split ? 'ph-split' : ''}`} inert={full}>
+    <Backdrop item={game} skin={skin} still={splash || full} />
+    {/* The viewer holds the one 3D canvas, so a game page under it keeps its stage empty until the viewer is gone. */}
+    {game && <GamePage key={game.installation_id} page={gameView} launcher={page.kind === 'viewer' && full && cart3d ? { ...launcher, cart3d: 'waiting' } : launcher} game={game} icons={view === 'icons'} back={split ? undefined : pop} more={() => setSheet({ kind: 'actions', id: game.installation_id })}
       start={launch} settings={openGameSettings} view={canView ? openViewer : undefined} />}
-    {(split || !game) && <div class="ph-page ph-home">
+    {home && <div ref={homeView} class="ph-page ph-home" inert={homeUnder}>
       <header class="ph-bar">
         <Brand />
         <span class="ph-spacer" />
@@ -214,7 +232,7 @@ export function PhoneApp() {
           onInput={event => setQuery(event.currentTarget.value)} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} />
         <button onClick={closeSearch}>{t('common.cancel')}</button>
       </div>}
-      <main class="ph-scroll" aria-busy={loading} onScroll={scrolled}>
+      <main ref={homeList} class="ph-scroll" aria-busy={loading} onScroll={scrolled}>
         <nav class={`ph-chips ${chipsAway ? 'away' : ''} ${chipsOver ? 'over' : ''}`} aria-label={t('library.filter.label')}>
           {filters.map(([value, label]) => <button key={value} aria-pressed={filter === value} onClick={() => setFilter(value)}>
             {t(label)}<span class="count">{visibleItems(library.items, '', value, 'name').length}</span></button>)}
@@ -252,8 +270,9 @@ export function PhoneApp() {
       </main>
       {library.items.length > 0 && <button class="ph-fab pill main" disabled={importing} onClick={startImport}><b aria-hidden="true">＋</b>{t('common.importGame')}</button>}
     </div>}
-    {overlays}
-  </div>;
+    {!full && overlays}
+  </div>}
+  {full && <div key="full" ref={fullView} class="ph-full">{fullPage}</div>}</>;
 }
 
 interface GameActions {
@@ -265,15 +284,15 @@ interface GameActions {
 // not plain ready (the play button says that), the folders as the library-tagged tree the settings pages use. The 3D cartridge turns under a drag; a tap opens the viewer. Picked from the icon view,
 // the page leads with the game's icon instead, as the library did; the cartridge stays one tap away in "⋯". Beside
 // the library there is nothing to go back to: `back` is left out.
-function GamePage({ launcher, game, icons, back, more, start, settings, view }: GameActions & {
-  launcher: Launcher; game: LibraryItem; icons: boolean; back?: () => void; more: () => void;
+function GamePage({ page, launcher, game, icons, back, more, start, settings, view }: GameActions & {
+  page: Ref<HTMLDivElement>; launcher: Launcher; game: LibraryItem; icons: boolean; back?: () => void; more: () => void;
 }) {
   const { busy, importing, cart3d, items } = launcher;
   const status = statusOf(game), tone = game.running ? 'running' : status.tone;
   const detail = game.status === 'running' ? '' : statusDetail(game), profile = profileText(game), external = externalText(game), lastRun = game.running ? null : lastRunText(game);
   const pack = dataPackPlace(game);
   const position = items.findIndex(entry => entry.installation_id === game.installation_id) + 1;
-  return <div class="ph-page ph-game">
+  return <div ref={page} class="ph-page ph-game">
     {back && <header class="ph-bar">
       <BackButton onClick={back} />
     </header>}

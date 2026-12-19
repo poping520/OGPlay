@@ -1,8 +1,8 @@
 # 模块：ios
 
 iOS 宿主工程（Xcode 根），只含入口、Info.plist、资源、签名与打包配置。C++/ObjC++ 留在 `src/`，由根
-`CMakeLists.txt` 构建；Xcode 不维护第二份原生源码或数据清单。移植进度与阶段验收见
-[IOS-PORT 任务单](../docs/tasks/IOS-PORT.md)。
+`CMakeLists.txt` 构建；Xcode 不维护第二份原生源码或数据清单。未覆盖的设备与系统见
+[已知问题](../docs/state/KNOWN-ISSUES.md#ios-host)。
 
 ## 支持范围
 

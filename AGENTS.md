@@ -30,7 +30,7 @@ OGPlay 是安卓老游戏兼容层，不是 Android 模拟器：只实现游戏�
 ## 架构规则
 
 - 受支持宿主为 macOS、Windows、Android、Linux x64（Linux 基线与阶段见
-  `docs/playbook/BUILD-LINUX.md`）；iOS（TrollStore/越狱，范围见 `ios/MODULE.md`）移植中。第三方 SDK 是必需依赖，缺失即在配置期失败；不引入可用性宏、
+  `docs/playbook/BUILD-LINUX.md`）和 iOS（TrollStore/越狱，范围见 `ios/MODULE.md`，暂不发布版本）。第三方 SDK 是必需依赖，缺失即在配置期失败；不引入可用性宏、
   降级桩或“不可用时失败”分支。
 - ROM 类整类原样运行，宿主只实现 native 和服务接口；不替换 ROM 类，也不用 intrinsic 覆盖 ROM 的
   非 native 方法。现存的替换和覆盖按阶段移除，新代码不得再引入。

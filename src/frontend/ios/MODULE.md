@@ -26,7 +26,7 @@ SDL CoreAudio 管理。未声明后台播放。UIKit 失活后 HAL 停止向 SDL
 
 ## 独立探针
 
-`OGPLAY_IOS_PROBE=ON` 构建 [P0](../../../docs/tasks/IOS-PORT.md) 探针 `probe.mm`，
+`OGPLAY_IOS_PROBE=ON` 构建 P0 探针 `probe.mm`，
 仅链接 SDL3、Dynarmic A32、ANGLE 和系统框架，无游戏会话。
 
 - `OGPlayIosMain` 通过 SDL_RunApp 进入 UIKit，主线程回调管理 SDL 窗口和 Metal 视图。

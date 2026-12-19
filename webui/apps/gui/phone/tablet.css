@@ -21,10 +21,11 @@
 
 /* settings: groups on the left, the open group's rows on the right with their controls beside the labels */
 :root[data-wide] .cfg.cfg-phone { display: grid; grid-template-columns: 340px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
-[data-wide] .cfg-phone > .ph-bar { grid-column: 1 / -1; }
-[data-wide] .cfg-phone > .cfg-list { grid-area: 2 / 1; padding: 4px 12px calc(24px + var(--safe-bottom)) 24px; overflow: hidden auto; overscroll-behavior: none; scrollbar-width: none; }
-[data-wide] .cfg-phone > .cfg-list::-webkit-scrollbar { display: none; }
-[data-wide] .cfg-phone > .cfg-main { grid-area: 2 / 2; padding-inline: 16px 28px; }
+[data-wide] .cfg-level { display: contents; }
+[data-wide] .cfg-level > .ph-bar { grid-column: 1 / -1; }
+[data-wide] .cfg-level > .cfg-list { grid-area: 2 / 1; padding: 4px 12px calc(24px + var(--safe-bottom)) 24px; overflow: hidden auto; overscroll-behavior: none; scrollbar-width: none; }
+[data-wide] .cfg-level > .cfg-list::-webkit-scrollbar { display: none; }
+[data-wide] .cfg-level > .cfg-main { grid-area: 2 / 2; padding-inline: 16px 28px; }
 /* the rows change beside the tapped group, so it looks selected at once: no colour fade, and no shrinking, which Android
    holds for a moment after the finger lifts */
 [data-wide] .cfg.cfg-phone .groups button { height: 52px; transition: none; }

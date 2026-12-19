@@ -1,6 +1,6 @@
 # 当前状态
 
-更新：2026-12-18。
+更新：2026-12-19。
 
 本文件是项目当前状态的快照：只写“现在怎样”，不写过程。修改时覆盖对应行，不追加流水；
 跨会话在办事项写入任务单，完成后的过程、验证明细及证据留在提交说明中。能力见 [capabilities.toml](../../capabilities.toml)，
@@ -87,7 +87,7 @@ Linux x64 第一阶段：release CLI 与 dev 单元测试可构建，HAL、WebVi
 - 输入/显示（[INP-8](KNOWN-ISSUES.md)、ADR-0142）：内置直通/Esc + 用户 input.toml；显示宽高、密度、超采样经游戏 > 全局 > 默认解析
   （[WU-PERF-17](KNOWN-ISSUES.md)）。滚轮/触控板捏合合成双指（[INP-9](KNOWN-ISSUES.md)）已手测；FPS 准星
   （[INP-10](KNOWN-ISSUES.md)）待实机验；Windows/Linux 未实跑。
-- iOS（[P4](../tasks/IOS-PORT.md)）：iPhone 11、iOS 16.2 经 TrollStore Open with JIT 启动《糖果铺》，
+- iOS（[ios](../../ios/MODULE.md)）：移植已验收（2026-12-19），暂不发布版本，IPA 由 `ios/scripts/package_ipa.sh` 本地生成；缺口见 [IOS-1](KNOWN-ISSUES.md#ios-host)。iPhone 11、iOS 16.2 经 TrollStore Open with JIT 启动《糖果铺》，
   标题、触摸、声音和切后台恢复已验，TLS、CoreMotion、离屏 WKWebView 自检通过。手机启动器已真机导入并启动 Azkend 和 The Blockheads，
   The Blockheads 平放启动可自动转为横屏，左缘右滑确认退出后返回竖屏启动器，同进程再次启动已验。详情页可见正常结束或中断记录。
 - Android（[AND-1](KNOWN-ISSUES.md)）：一加 7 Pro 上 Demo 标题画面与触摸已验，退出、切后台、屏幕方向未验。

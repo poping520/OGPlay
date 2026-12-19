@@ -253,6 +253,11 @@ status = "partial"
 test = "tests/frontend/gui_rpc_tests.cpp#gui_platform; webui/apps/gui/settings/settings.test.ts"
 note = "arm64 APK（minSdk 29、targetSdk 36，ANGLE Vulkan）。启动器为 WebView 承载的 webui/gui（AND-LAUNCHER）：GuiPlatform 裁掉按键设置、Dashboard、MCP、预检/诊断、目录与开发者项；触屏布局手机竖屏、平板横屏分栏（平板待真机验）；游戏库、SAF 直读导入 APK/压缩包与数据包目录（不先复制到 cache，仅复制入库）、设置、Demo 启动与退出回报已在真机验证。为已有游戏补选数据包、切后台恢复未接入。"
 
+[frontend.ios_host]
+status = "partial"
+test = "tests/frontend/gui_rpc_tests.cpp#gui_platform; webui/apps/gui/settings/settings.test.ts"
+note = "arm64 IPA（iOS 14+，TrollStore/越狱，ANGLE Metal），P4 已验收，暂不发布。WKWebView 启动器与游戏同进程，一次一个游戏，退出后重建启动器；触屏布局，iPad 横屏分栏，不含按键编辑器、Dashboard、MCP。进入游戏需 JIT 授权。iPhone 11（16.2）已验导入、启动、触摸、声音、前后台和再次启动；iOS 14、越狱差异与长期运行未单独验证。"
+
 [frontend.running_game_icon]
 status = "partial"
 test = "tests/frontend/library_visuals_tests.cpp#running icon; tests/frontend/game_run_args_tests.cpp; tests/frontend/gui_launch_tests.cpp#running icon; tests/frontend/gui_rpc_tests.cpp#settings RPC; webui/apps/gui/settings/settings.test.ts"

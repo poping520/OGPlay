@@ -2,8 +2,8 @@
 
 ## 职责
 
-自研 ARMv7 A32/Thumb-2 解释器后端，面向不能 JIT 的宿主（首个目标：普通 iOS arm64）。独立库，不属于 OGPlay 主构建，
-没有生产模块依赖它。任务状态、性能数据与后续步骤见 [FASTARM](../../docs/tasks/FASTARM.md)。
+自研 ARMv7 A32/Thumb-2 解释器后端，面向不能 JIT 的宿主（首个目标：普通 iOS arm64）。可单独构建；
+OGPlay 选择 FastArm 时由 cpu 适配器链接。任务状态、性能数据与后续步骤见 [FASTARM](../../docs/tasks/FASTARM.md)。
 
 ## 边界
 
@@ -15,23 +15,29 @@
   FPSCR 的舍入、清零、默认 NaN 模式与累计异常标志。A32/T32 支持 ARMv7 NEON 整数、逻辑、移位、饱和、长短转换、
   多项式乘法、重排、表查找、标量通道、单精度运算和转换、VLD1～4/VST1～4，以及字节至双字独占访问和 CLREX。
 - CP15 只开放 TPIDRURO 读取与旧式 MCR 屏障（c7,c10,4/5 和 c7,c5,4）。DSB/DMB 在客体共享内存域执行完整屏障，
-  ISB 不代替代码失效通知。固定小端，无浮点异常陷入。SDIV/UDIV、SWP、VFPv4、其他协处理器与特权操作、
+  ISB 不代替代码失效通知。固定小端，无浮点异常陷入。
+  可通过 `CpuOptions::integer_divide` 在慢路径执行 SDIV/UDIV，默认关闭。SWP、VFPv4、其他协处理器与特权操作、
   不支持和非法编码均以 `UnsupportedInstruction` 停止。
 
 ## 公共 API（`include/fastarm/`）
 
 - `AddressSpace`：4 GiB 客体空间的读、写两张页表（4 KiB 页），表项为 `宿主页 - 客体页`，零表示不可直接访问。
-  后备内存归调用方。映射变化不得与运行中的 `Cpu` 并发。
+  后备内存归调用方。映射变化不得与正在执行客体代码的 `Cpu` 并发。
+  使用外部 `InstructionSource` 时，可在所有 CPU 停稳后用 `SetDataPage` 独立更新读写偏移。
+  该接口不推进映射代次，调用方负责失效受影响的代码、清除独占预约并保证 backing 有效。
+  取指可能是翻译期试探，只有返回 `FetchFault` 才提交故障。
 - `CpuState`：指令集由 CPSR.T 决定，`regs[15]` 的 bit 0 被忽略；ITSTATE 位于 CPSR，可在 IT 块内停止和续跑。
   宿主为各线程设置 `thread_pointer`（TPIDRURO）。
 - `VfpState`：S、D、Q 寄存器共享同一组 64 个字，`Cpu::Vfp` 直接返回执行中使用的存储，FPSCR 只在 `Run` 之外和 `Host` 回调内完整。
 - `CpuOptions::code_cache_ops` 默认为 2²⁰ 个槽。直接跳转使用 32 位有符号字节偏移，调用方配置的 op 区不能超过 2²⁸ 个 8 字节槽，构造时尚未检查上限。
 - `Cpu`：一个客体线程。`Run(budget)` 精确执行至多 `budget` 条指令；`RequestHalt` 可跨线程调用；
   `InvalidateCode` 可在 `Host` 回调内调用，只移除译自该范围的代码，回调返回后的下一条指令即生效。范围按 64 字节块保守扩大；
-  客体改写代码而没有报告时，何时看到新代码不作保证。映射变化、单次回调内超过 16 个范围仍整体清空。
-- `RunResult`：停止原因；SVC 与 BKPT 的立即数在 `svc_immediate`，BKPT 停在指令本身，不计入执行数。
+  客体改写代码而没有报告时，何时看到新代码不作保证。`Map/Unmap` 改变代次、单次回调内超过 16 个范围仍整体清空。
+- `RunResult`：停止原因及陷阱、数据故障的原始编码；SVC 与 BKPT 的立即数在 `svc_immediate`，BKPT 停在指令本身，不计入执行数。
 - `Host`：可选回调，处理 SVC 与没有直接映射的访存，只在慢路径调用，期间 FPCR 是调用 `Run` 时的值。多字写先询问全部未映射的字，都被接受后才写已映射的
   内存；回调对被拒绝之前的字所做的事由宿主负责，不会撤销。
+  `CpuOptions::register_svc` 可替代完整 SVC 回调，直接借用 16 个寄存器和只读 CPSR。
+  PC 已前进且去掉 Thumb 标记，回调内通过借用视图访问寄存器，返回时保持原指令集。
 - `Backend`：`Arm64Threaded` 为默认执行核；`ComputedGoto`、`TailCall` 为可移植对照；`Reference` 逐条译码，是语义基准。
 
 ## 共享内存与独占访问

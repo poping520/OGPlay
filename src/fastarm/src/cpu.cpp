@@ -42,9 +42,11 @@ struct KernelOwner : Context {
 struct Cpu::Impl : KernelOwner {
     Impl(AddressSpace& address_space, Host* host_hooks, CpuOptions cpu_options)
         : KernelOwner{}, memory(address_space), host(host_hooks), options(cpu_options),
-          kernel(SelectKernel(options.backend)), translator(memory, kernel, options.code_cache_ops, stats) {
+          kernel(SelectKernel(options.backend)), instructions(options.instructions ? *options.instructions : memory),
+          translator(instructions, kernel, options.code_cache_ops, stats) {
         execute_slow = [](KernelOwner* owner, std::uint64_t* op) { return static_cast<Impl*>(owner)->ExecuteSlow(op); };
         static_assert(AddressSpace::kMonitorSlots == 1 << FA_MONITOR_BITS);
+        integer_divide = options.integer_divide;
         exclusive.versions = memory.monitor_.get();
         read_table = memory.ReadTable();
         write_table = memory.WriteTable();
@@ -107,6 +109,14 @@ struct Cpu::Impl : KernelOwner {
 
     // Apart, so that Finish stays small enough to be inlined.
     [[gnu::noinline]] SupervisorAction CallSupervisor(std::uint32_t immediate) {
+        if (options.register_svc) {
+            const HookScope scope(*this, HookScope::After::Host);
+            const auto thumb = regs[15] & 1U;
+            regs[15] &= ~1U;
+            const auto action = options.register_svc(*host, regs, nzcv | (thumb * kThumbBit), immediate);
+            regs[15] = (regs[15] & ~1U) | thumb;
+            return action;
+        }
         Export();
         SupervisorAction action{};
         {
@@ -182,6 +192,7 @@ struct Cpu::Impl : KernelOwner {
                 step = ReferenceStep(*this, host, insn);
             }
             const bool retired = Finish(step, info.pc);
+            if (stopped) result.instruction = info.insn;
             // An IT instruction only gets here if the trace ends in front of its block.
             const bool leaves = info.batch ? info.tail && step.wrote_pc
                                            : step.wrote_pc || regs[15] != next || ItOf(nzcv) != next_it ||
@@ -206,12 +217,13 @@ struct Cpu::Impl : KernelOwner {
     std::uint64_t StepOnce(bool& jumped) {
         const std::uint32_t address = regs[15];
         std::uint32_t raw = 0;
-        if (!memory.Fetch(address, raw)) {
+        if (!instructions.Fetch(address, raw)) {
             Stop(StopReason::FetchFault);
             return 0;
         }
         const Decoded insn = Decode(address, raw, (address & 1) != 0 ? ItOf(nzcv) : 0);
         const std::uint64_t retired = Finish(ReferenceStep(*this, host, insn), address) ? 1 : 0;
+        if (stopped) result.instruction = raw;
         jumped = regs[15] != insn.next;
         return retired;
     }
@@ -362,6 +374,7 @@ struct Cpu::Impl : KernelOwner {
     CpuOptions options;
     CpuStats stats;
     const Kernel& kernel;
+    const InstructionSource& instructions;
     Translator translator;
     static constexpr std::uint32_t kNoResume = 2;  // never a pc that can run
     std::atomic<bool> halt{false};

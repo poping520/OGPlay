@@ -6,10 +6,12 @@ iOS 宿主工程（Xcode 根），只含入口、Info.plist、资源、签名与
 
 ## 支持范围
 
-- 只出一个 `OGPlay-v<versionName>-ios-arm64.ipa`，TrollStore 与越狱设备共用：TrollStore 直接安装；越狱设备经
+- 普通设备直接用 Xcode 自动签名，默认 `OGPLAY_CPU=fastarm`。静态解释 ARMv7，
+  不检查 JIT，不需要调试器、额外权限或预签名客体文件。暂不发布 App Store 版本。
+- 打包脚本只出一个 `OGPlay-v<versionName>-ios-arm64.ipa`，TrollStore 与越狱设备共用：TrollStore 直接安装；越狱设备经
   TrollStore 或 AppSync Unified 安装。不出 `.deb`。
 - 系统 iOS 14.0 起（TrollStore 覆盖 14.0–17.0；越狱可更高），仅真机 arm64，不出模拟器切片。
-- 通过 TrollStore 的 Open with JIT 请求当前进程的 JIT 能力。不支持 App Store/普通侧载，也不支持靠外部调试器开启 JIT 的方案（含 iOS 26 TXM）。
+- `OGPLAY_CPU=dynarmic` 通过 TrollStore 的 Open with JIT 请求当前进程的 JIT 能力，不支持靠外部调试器开启 JIT。
   未检测到 JIT 时保留诊断界面，禁止进入 Dynarmic，不退回解释器。
 - 单进程：iOS 不能起带界面的子进程，启动器与游戏同进程；一次只运行一个游戏。游戏会话结束后
   在原进程重建启动器，可再启动同一游戏或其他游戏。
@@ -28,12 +30,13 @@ iOS 宿主工程（Xcode 根），只含入口、Info.plist、资源、签名与
   关闭脚本沙盒（P0 起 Run Script 调 CMake）。
 - `Entitlements/OGPlay.entitlements`：扩展虚拟地址、提高内存上限、`get-task-allow`。
   只由打包脚本经 codesign 写入，Xcode 自动签名不使用。TrollStore 包不得包含 `dynamic-codesigning`。
-- `scripts/build_host.sh`：Xcode Run Script 通过 `ios-arm64` 预设构建
-  [OGPlayHost](../src/frontend/ios/MODULE.md)。CMake 将启动器 RPC、核心、SDL3、Dynarmic、7-Zip、Skia、ICU51、
+- `scripts/build_host.sh`：Xcode Run Script 按后端选择 `ios-fastarm` 或 `ios-arm64`，在
+  `build/native/<后端>/<配置>` 下分别构建
+  [OGPlayHost](../src/frontend/ios/MODULE.md)。CMake 将启动器 RPC、核心、SDL3、选定的 CPU 后端、7-Zip、Skia、ICU51、
   OpenSSL 静态链接进 OGPlayHost.framework，只向 Xcode 导出入口。Xcode 链接该 framework，
   一并嵌入 FFmpeg、ANGLE EGL/GLESv2 三个动态 framework。IDE 构建按 Xcode 身份签名。
   `ogplay_stage_data` 沿用根工程数据清单，脚本检查 API 19 framework 文件并同步到 `.app/data`。
-- `scripts/package_ipa.sh`：Release 无签名构建 → codesign 自内向外签名（framework/dylib ad-hoc，主程序带 entitlements、签名标识取 bundle id）
+- `scripts/package_ipa.sh`：显式选择 Dynarmic，Release 无签名构建 → codesign 自内向外签名（framework/dylib ad-hoc，主程序带 entitlements、签名标识取 bundle id）
   → `codesign --verify --deep --strict` → `Payload/` 压缩为 IPA，输出 `ios/build/outputs/`。版本号取根 `version.properties`。
 
 ## 构建约定
@@ -45,13 +48,15 @@ iOS 宿主工程（Xcode 根），只含入口、Info.plist、资源、签名与
 - 按 [工具说明](../tools/README.md) 准备 API 19 的 bootdex.jar 和 framework-res.apk。
   运行 `python3 tools/validate_android_payload.py --root data/android/19` 校验。
 - 在 `webui/` 用 Node 24 运行 `npm ci` 和 `npm run build:ios`。宿主构建校验平台和资源哈希，打包到 `.app/data/webui/gui`。
-- 单独构建核心用 `cmake --preset ios-arm64`、`cmake --build ios/build/native/Release --target OGPlayHost`。
+- 普通版核心用 `cmake --preset ios-fastarm`、`cmake --build ios/build/native/fastarm/Release --target OGPlayHost`。
+  Dynarmic 核心沿用 `cmake --preset ios-arm64`、`cmake --build ios/build/native/Release --target OGPlayHost`。
   P0 独立探针用另一构建目录和 `-DOGPLAY_IOS_PROBE=ON`，目标 `OGPlayProbe`。
 - 发布：`ios/scripts/package_ipa.sh`。
 
 ## 验证
 
-`package_ipa.sh` 成功生成 IPA 并核对签名中的三项权限及禁用项；运行行为需要 TrollStore 或越狱真机。
+普通版从主屏幕或 devicectl 无调试器启动，验证游戏交互、退出回到启动器、同进程再次启动。
+Dynarmic 版用 `package_ipa.sh` 成功生成 IPA 并核对签名中的三项权限及禁用项；运行行为需要 TrollStore 或越狱真机。
 用 `OGPLAY_IOS_HOST_SELFTEST=ON ios/scripts/package_ipa.sh` 打包时额外编入
 [宿主自检](../tests/hal/ios_host_selftest.cpp)。Open with JIT 后先在内存中完成 TLS 握手和不受信任链拒绝，
 读取加速度计与陀螺仪并检查暂停后的重新采样，再检查离线 WKWebView 加载、快照像素、脚本与点击。

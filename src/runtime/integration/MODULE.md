@@ -58,8 +58,10 @@ API19 回环 lo，联网再加 wlan0（设备 IPv4、/24、无 IPv6），发布�
 系统 `HostNetwork` 或测试注入的 `host_network`），绑定 socket syscall，并经 `Network()` 交给 DexVM；
 `BeginTeardown` 停止该栈以唤醒阻塞的 socket 操作。ROM Conscrypt TLS 固定使用宿主引擎，无 TLS 引擎配置分支。
 
-第二阶段（ADR-0081）可按配置建立一个进程共享 ExecutionBudget，所有主/clone/Java
-native/音频回调及重入 CPU 使用同一 Dynarmic context。并发上限可独立启用为配置核数，
+Android 进程、NativeActivity 和 headless Bionic runner 使用 cpu 模块编译期选择的后端。
+每进程持有一个执行 context，主线程、clone、Java native、音频回调及嵌套调用均在该 context 下
+创建独立 CPU。嵌套 CPU 按线程和深度复用，线程退出即回收。
+按 ADR-0081 可配置进程共享 ExecutionBudget。并发上限可独立启用为配置核数，
 总速率以百万 backend tick/秒指定；默认不设预算。BeginTeardown/Stop 先解除预算等待，
 再执行原有线程退出和 finalizer，不在关闭过程中重新阻塞。Java 字节码继续遵循原 VM 锁。
 
@@ -403,7 +405,9 @@ Debug 当前进程查询的默认 provider 在 bridge 装配后安装，析构�
 
 ## Runner、诊断与验证
 
-NativeActivitySession 只支持 API19 ARMv7，执行 Bionic 初始化、ANativeActivity_onCreate、
+headless runner 在独立 VFS 中准备输出路径的父目录，文件由 guest 创建。
+独立 NativeActivitySession 只接收 ELF 模块，为 NDK glue 注册无 APK 资源的 manager，使用默认配置；
+Stop 后不再发布活动渲染目标。只支持 API19 ARMv7，执行 Bionic 初始化、ANativeActivity_onCreate、
 glue child 和销毁；child 异常必须唤醒 waiter，在 root/帧/输入边界报告原始原因。
 supersample_factor 受检为 1..4，guest 保持逻辑尺寸，由 ANGLE 放大并确定性 resolve。
 DiagnosticState 只收稳定 ID/整数/执行进展；A32 slice observer 由上层注入，可限定宿主线程。
@@ -437,7 +441,7 @@ gettid/myTid 只从 [0x4000, 0x4f00) 分配身份 TID，不准备任何资源，
 clone(2) 跳过该区间与 OpenSL callback TID。实际 native context 仍为线程独占，worker 最多 255 个
 （`kDexVmThreadMaximum` 减 1），进程最后一槽保留给 OpenSL callback；槽位只决定固定 TLS/thread_info 页，
 worker 栈像 bionic pthread 一样在 mmap 区自高向低动态映射 1 MiB（底部一页 PROT_NONE 保护页），
-进程 Dynarmic processor 上限 512。满池明确失败，退出回收已分配的槽、栈与身份 TID。
+进程 processor 上限 512。满池明确失败，退出回收已分配的槽、栈与身份 TID。
 准备与退役串行，避免监视器快照从其他宿主准备 context 时把资源登记到已结束的线程。
 DexVM bridge 通过 token→guest TID 显式准备 NDK Looper，Java 主线程在 Activity/JNI 启动前
 已关联，HandlerThread.prepare 复用该 registry。线程退出释放内部引用，进程 teardown

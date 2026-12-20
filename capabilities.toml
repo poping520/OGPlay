@@ -256,7 +256,7 @@ note = "arm64 APK（minSdk 29、targetSdk 36，ANGLE Vulkan）。启动器为 We
 [frontend.ios_host]
 status = "partial"
 test = "tests/frontend/gui_rpc_tests.cpp#gui_platform; webui/apps/gui/settings/settings.test.ts"
-note = "arm64 IPA（iOS 14+，TrollStore/越狱，ANGLE Metal），P4 已验收，暂不发布。WKWebView 启动器与游戏同进程，一次一个游戏，退出后重建启动器；触屏布局，iPad 横屏分栏，不含按键编辑器、Dashboard、MCP。进入游戏需 JIT 授权。iPhone 11（16.2）已验导入、启动、触摸、声音、前后台和再次启动；iOS 14、越狱差异与长期运行未单独验证。"
+note = "arm64 iOS 14+，ANGLE Metal，暂不发布。Xcode 自动签名默认 FastArm，无 JIT 检测；TrollStore/越狱包保留 Dynarmic 和授权检查。WKWebView 启动器与游戏同进程，一次一个游戏，退出后重建启动器。iPhone 15 Pro Max（17.3.1）普通签名已验交互与再次启动；iPhone 11（16.2）TrollStore 已验导入、触摸、声音与前后台。部分游戏 EGL 选配置失败，iOS 14 与长期运行未验。"
 
 [frontend.running_game_icon]
 status = "partial"
@@ -432,6 +432,11 @@ note = "统一 A32 异常停止报告，含十六进制 PC/fault/核心寄存器
 status = "partial"
 test = "tests/cpu/interpreter_tests.cpp"
 note = "M1 参考后端覆盖裸样本与基础诊断指令族；完整 ISA 不属于 M1 出口，缺失指令明确停止"
+
+[cpu.fastarm]
+status = "partial"
+test = "tests/cpu/fastarm_tests.cpp; tests/runtime/android_guest_call_session_tests.cpp; tests/runtime/headless_bionic_runner_tests.cpp; tests/runtime/native_activity_runner_tests.cpp"
+note = "Apple arm64 静态 ARMv7 解释器，普通 iOS 默认，macOS 可选。支持 A32/Thumb-2、VFPv3、NEON、可选整数除法、TPIDRURO、共享独占监视器、直接页表与受检访存、跨线程映射及代码失效、嵌套调用和执行配额。无 SWP、VFPv4；同值普通写 ABA 不跟踪。极短调用开销仍高，真实游戏系统验收待 P8。"
 
 [cpu.dynarmic]
 status = "complete"

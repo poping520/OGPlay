@@ -8,7 +8,9 @@
 #include "ogplay/app/game_run.h"
 #include "launcher.h"
 
+#ifndef OGPLAY_USE_FASTARM
 extern "C" int csops(pid_t, unsigned int, void*, size_t);
+#endif
 
 #ifdef OGPLAY_IOS_HOST_SELFTEST
 namespace ogplay::test {
@@ -17,11 +19,14 @@ void RunIosHostSelfTest(const std::filesystem::path& docs);
 #endif
 
 namespace {
+#ifndef OGPLAY_USE_FASTARM
 bool JitReady() {
     constexpr uint32_t debugged = 0x10000000;
     uint32_t flags{};
     return csops(getpid(), 0, &flags, sizeof(flags)) == 0 && (flags & debugged);
 }
+
+#endif
 
 UIWindow* Status(NSString* message) {
     static UIWindow* window;
@@ -40,6 +45,7 @@ UIWindow* Status(NSString* message) {
 }
 
 void RunSelectedGame(const ogplay::frontend::LaunchPlan& plan) {
+#ifndef OGPLAY_USE_FASTARM
     if (!JitReady()) {
         UIWindow* status = Status(@"请在 TrollStore 中选择 OGPlay → Open with JIT");
         while (!JitReady() || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
@@ -49,6 +55,10 @@ void RunSelectedGame(const ogplay::frontend::LaunchPlan& plan) {
         }
         status.hidden = YES;
     }
+    NSLog(@"OGPlay starting game with Dynarmic");
+#else
+    NSLog(@"OGPlay starting game with FastArm");
+#endif
     const std::vector<std::string_view> args(plan.argv.begin(), plan.argv.end());
     auto options = ogplay::app::ParseGameRunArgs(args);
     std::filesystem::create_directories(plan.log_path.parent_path());
@@ -58,7 +68,6 @@ void RunSelectedGame(const ogplay::frontend::LaunchPlan& plan) {
     if (!SDL_SetHint(SDL_HINT_AUDIO_CATEGORY, "playback")) {
         throw std::runtime_error("Cannot set SDL playback audio category");
     }
-    NSLog(@"[P3] jit=READY starting game");
     const int result = ogplay::app::RunGameInSdl(std::move(options), logging);
     NSLog(@"[P3] game exit=%d", result);
 }

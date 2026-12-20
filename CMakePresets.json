@@ -17,8 +17,16 @@
         "CMAKE_OSX_SYSROOT": "iphoneos",
         "CMAKE_OSX_DEPLOYMENT_TARGET": "14.0",
         "CMAKE_BUILD_TYPE": "Release",
+        "OGPLAY_USE_FASTARM": "OFF",
+        "OGPLAY_ENABLE_DYNARMIC": "ON",
         "OGPLAY_BUILD_TESTS": "OFF"
       }
+    },
+    {
+      "name": "ios-fastarm",
+      "inherits": "ios-arm64",
+      "binaryDir": "${sourceDir}/ios/build/native/fastarm/Release",
+      "cacheVariables": { "OGPLAY_USE_FASTARM": "ON", "OGPLAY_ENABLE_DYNARMIC": "OFF" }
     },
     {
       "name": "base",

@@ -129,6 +129,7 @@ struct Context {
     std::uint32_t entry = 0;      // of the trace found by the last Enter
     bool running = false;
     bool stopped = false;
+    bool integer_divide = false;
     std::size_t range_count = 0;
 
     VfpState vfp;

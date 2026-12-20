@@ -2,9 +2,9 @@
 
 ## 游戏入口
 
-`main.mm` 导出 `OGPlayIosMain`，通过 SDL_RunApp 进入 UIKit。只在主线程检查当前进程
-CS_DEBUGGED 成功后调用 `app::RunGameInSdl`。未授权时保留提示页，等待从 TrollStore
-执行 Open with JIT 并回到前台，不进入 Dynarmic。每次选定游戏都检查 JIT 授权。
+`main.mm` 导出 `OGPlayIosMain`，通过 SDL_RunApp 进入 UIKit。主线程在选择游戏后调用 `app::RunGameInSdl`。
+普通签名的 FastArm 构建不编入 JIT 授权检查。Dynarmic 构建每次选择游戏时检查 CS_DEBUGGED，
+未授权时保留提示页，等待从 TrollStore 执行 Open with JIT 并回到前台。
 
 启动器在 SDL 的窗口场景中使用 WKWebView，iPhone 只支持竖屏，iPad 支持所有方向；页面不可缩放。`ogplay://launcher/` 只提供包内页面、脚本和样式，
 仅接受该页面主框架的 RPC。游戏库和 RPC 在串行队列上运行，使用公共库根目录与实例存储。
@@ -13,7 +13,7 @@ CS_DEBUGGED 成功后调用 `app::RunGameInSdl`。未授权时保留提示页，
 冷启动清理 Inbox 直属的 APK、RAR、ZIP、7z、OBB 残留，跳过本次打开的文件、目录和符号链接。
 选定游戏后释放启动器，使用公共启动计划和运行入口。游戏会话和运行锁释放后，在原 SDL 回调中重建启动器，
 跳过启动动画，从实例的 `run/last-run.json` 读取结果。进程被系统或用户强制结束时，下次启动显示中断。
-生产路径使用 DualCodeBlock，写入和执行地址分离，按执行地址失效指令缓存；
+仅 Dynarmic 路径使用 DualCodeBlock，写入和执行地址分离，按执行地址失效指令缓存；
 使用页表与回调访存，不注册依赖宿主异常的 fastmem。
 
 ## 音频与前后台

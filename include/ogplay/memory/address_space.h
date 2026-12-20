@@ -118,6 +118,17 @@ struct MemoryStatistics final {
 using MappingChangeSubscription = std::shared_ptr<void>;
 using MappingChangeHandler = std::function<void(GuestRange)>;
 
+// Optional direct-memory consumers. Pause must drain active accesses before the
+// ledger lock is acquired. Refresh runs after publication, before Resume, and
+// once for the entire space on registration. Never reenter mapping operations.
+class MappingBarrier {
+public:
+    virtual ~MappingBarrier() = default;
+    virtual void Pause() noexcept = 0;
+    virtual void Refresh(GuestRange range) noexcept = 0;
+    virtual void Resume() noexcept = 0;
+};
+
 class ProtectedMappingError final : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
@@ -147,6 +158,7 @@ public:
     [[nodiscard]] std::uint64_t ReservedSize() const noexcept;
     [[nodiscard]] std::uint64_t PageSize() const noexcept;
     [[nodiscard]] std::uint64_t BackingPageSize() const noexcept;
+    [[nodiscard]] MappingChangeSubscription RegisterMappingBarrier(MappingBarrier& barrier);
     [[nodiscard]] MappingChangeSubscription ObserveMappingChanges(MappingChangeHandler handler);
     // Placement policy only: no backing, mapping, generation or snapshot entry.
     // Broad first-fit searches skip windows; bounds contained by one window

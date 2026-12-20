@@ -327,6 +327,9 @@ set(OGPLAY_TEST_SOURCES
     tests/dexvm/vm_monitor_tests.cpp
     tests/dexvm/vm_thread_tests.cpp
 )
+if(OGPLAY_USE_FASTARM)
+    list(APPEND OGPLAY_TEST_SOURCES tests/cpu/fastarm_tests.cpp)
+endif()
 if(OGPLAY_ENABLE_DYNARMIC)
     list(APPEND OGPLAY_TEST_SOURCES
         tests/cpu/dynarmic_tests.cpp

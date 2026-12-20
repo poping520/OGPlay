@@ -10,20 +10,30 @@
   可快照的 guest thread pointer；完整核心/扩展寄存器组支持等尺寸批量导入，供 JIT
   状态快照避免逐槽虚调用开销。
 - `Cpu::Run(ticks) -> RunResult`：以统一预算运行，返回停止原因和已消费 tick。
-- `Cpu::InvalidateCodeRange(GuestRange)`：发布同进程代码变更。Dynarmic 向共享 context
+- `Cpu::InvalidateCodeRange(GuestRange)`：发布同进程代码变更。Dynarmic 和 FastArm 向共享 context
   中所有存活 CPU 排队范围失效并中断正在运行的 peer，由各自执行线程处理缓存；注册与
-  退役串行化。解释器直接取指，无缓存可清；其他未实现后端明确失败。内部失效的零 tick
+  退役串行化。`InterpreterCpu` 直接取指，无缓存可清；其他未实现后端明确失败。内部失效的零 tick
   中断自行续跑，不作为 guest 无进展错误；不修改 guest 寄存器或模拟 CPU 时间。
 - Dynarmic 通过 MemoryBus 映射订阅对每个实例排队范围失效，包括独立 context；映射移除、
   权限撤销、地址复用及快照恢复不能继续执行旧块。退役先解绑订阅；CPU 创建失败也释放
   processor ID。普通内容写入仍须 guest 主动 cacheflush，不推断所有写入都是代码。
 - `HostCallHook`：可选的 backend-neutral A32 SVC hook，直接借用 16 个 live core
-  registers；`handled` 继续当前 JIT run，`unhandled` 保持 supervisor stop，`fault` 形成
+  registers；`handled` 继续当前 Run，`unhandled` 保持 supervisor stop，`fault` 形成
   显式 host-call fault stop。CPU 不解释 SVC 的上层含义。
 - `CpuSnapshot`：带显式版本的可复制 CPU 状态。
 - `CpuFault`：将 memory fault 的地址、访问类型、原因和线程号保留到 CPU 边界。
 - `InterpreterCpu`：确定性逐指令后端；当前覆盖 A32/T32 标量算术、条件、控制流及
   word/byte 单次 load/store 基础集。
+- `guest_backend.h` 在编译期选定 `GuestCpu` 和 `GuestExecutionContext`，默认 Dynarmic，
+  Apple arm64 可用 `OGPLAY_USE_FASTARM=ON` 选择静态解释器。无运行时探测或后端切换。
+- `FastArmCpu` 每线程持有执行核、翻译缓存、独占预约和小型取指页缓存。状态切换导入寄存器、
+  CPSR、FPSCR、TPIDRURO，保留 FPEXC 和线程号，清除预约；仅切分预算不清除预约。
+  适配器为 Bionic 启用可选 SDIV/UDIV。每条退休指令计一个 tick。数据异常始终精确；SVC 借用 live 寄存器，允许宿主调用期间进入嵌套 CPU。
+- `FastArmExecutionContext` 绑定一个进程总线，所有 CPU 共享偏移页表、独占版本表和可选配额。
+  直接表按映射变更增量转换，未提供映射屏障的总线只走受检访问。写方先阻止进入并中断、等待活跃
+  CPU，在更新映射时清空取指页缓存并排队清除预约。cacheflush 只排队代码失效。每 CPU 最多合并
+  16 段，再多则覆盖整个地址空间。各 CPU 自行在执行前处理，包含快速宿主回调返回点。
+  执行期间无进程锁，SVC 回调期间退出访存保护，允许映射变更和等待其他线程。
 - `DynarmicCpu`：ARMv7 A32/T32 动态翻译后端；通过 `MemoryBus` 回调及其受保护数据页表
   访存，并与解释器共享状态、tick、停止、fault 及 TPIDRURO 契约。code cache 为
   64 MiB（Dynarmic 上限 128 MiB，映射惰性提交）：16 MiB 会被真实标题稳定期打满，
@@ -45,7 +55,7 @@
   FIFO 入场、取消通知、RAII 释放与未消费 tick 退款；单片不超过 50000 tick，速率突发量
   为 `max(rate/20, 1)`（50 ms），限速时每片最多使用半桶额度，以容忍宿主计时粒度。
   统计提供 active/peak/waiting/consumed/draining 快照。
-  Dynarmic context 在创建时固定预算；启用时 Run 可提前以 budget_exhausted 结束，累计
+  进程 context 在创建时固定预算；启用时 Run 可提前以 budget_exhausted 结束，累计
   watchdog 预算不变，所有 SVC 先返回 runner 释放名额再分派。此模式不启用 fast host hook。
   BeginDrain 解除限额并唤醒等待者，供上层生命周期清理；不修改线程身份或宿主亲和性。
 - `GuestThreadGroup`：每个 guest thread ID 启动一个宿主线程和独立 CPU 实例，将

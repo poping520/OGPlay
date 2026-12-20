@@ -52,6 +52,48 @@ MemoryFault::MemoryFault(const GuestAddress address, const AccessType access, co
 
 class AddressSpace::Impl final {
 public:
+    struct Barriers final {
+        std::mutex mutex;
+        std::vector<MappingBarrier*> consumers;
+    };
+
+    std::shared_ptr<Barriers> barriers = std::make_shared<Barriers>();
+
+    MappingChangeSubscription RegisterMappingBarrier(MappingBarrier& barrier) {
+        auto token = std::shared_ptr<void>(&barrier, [registry = barriers](void* value) {
+            std::scoped_lock lock(registry->mutex);
+            std::erase(registry->consumers, value);
+        });
+        std::scoped_lock lock(barriers->mutex);
+        barriers->consumers.push_back(&barrier);
+        barrier.Refresh({GuestAddress{}, kGuestAddressSpaceSize});
+        return token;
+    }
+
+    // Writers serialize with registration and retirement. A CPU in a checked
+    // access can still leave: no ledger lock is held while waiting for readers.
+    class Mutation final {
+    public:
+        explicit Mutation(Impl& owner) : registry_(*owner.barriers), lock_(registry_.mutex) {
+            for (auto* consumer : registry_.consumers)
+                consumer->Pause();
+        }
+
+        ~Mutation() {
+            for (auto* consumer : registry_.consumers)
+                consumer->Resume();
+        }
+
+    private:
+        Barriers& registry_;
+        std::unique_lock<std::mutex> lock_;
+    };
+
+    void RefreshMappings(GuestRange range) noexcept {
+        for (auto* consumer : barriers->consumers)
+            consumer->Refresh(range);
+    }
+
     struct MappingObservers final {
         std::mutex mutex;
         std::map<std::uint64_t, MappingChangeHandler> handlers;
@@ -82,6 +124,7 @@ public:
     }
 
     void PublishMappingChange(GuestRange range) {
+        RefreshMappings(range);
         // Serialize retirement with callbacks, without holding the ledger lock.
         std::scoped_lock lock(mapping_observers_->mutex);
         for (const auto& [id, handler] : mapping_observers_->handlers) {
@@ -930,17 +973,23 @@ std::uint64_t AddressSpace::BackingPageSize() const noexcept {
     return impl_->BackingPageSize();
 }
 
+MappingChangeSubscription AddressSpace::RegisterMappingBarrier(MappingBarrier& barrier) {
+    return impl_->RegisterMappingBarrier(barrier);
+}
+
 MappingChangeSubscription AddressSpace::ObserveMappingChanges(MappingChangeHandler handler) {
     return impl_->ObserveMappingChanges(std::move(handler));
 }
 
 void AddressSpace::Map(const GuestRange& range, const PageProtection protection) {
+    const Impl::Mutation mutation(*impl_);
     impl_->Map(range, protection);
     impl_->PublishMappingChange(range);
 }
 
 void AddressSpace::ReplaceAnonymous(const GuestRange& range, const PageProtection protection,
                                     const std::span<const std::byte> initial) {
+    const Impl::Mutation mutation(*impl_);
     impl_->ReplaceAnonymous(range, protection, initial);
     impl_->PublishMappingChange(range);
 }
@@ -948,6 +997,7 @@ void AddressSpace::ReplaceAnonymous(const GuestRange& range, const PageProtectio
 GuestAddress AddressSpace::MapAnywhere(const GuestRange& bounds, const std::uint64_t size,
                                        const PageProtection protection, const std::span<const std::byte> initial,
                                        const MapPlacement placement) {
+    const Impl::Mutation mutation(*impl_);
     const auto start = impl_->MapAnywhere(bounds, size, protection, initial, placement);
     impl_->PublishMappingChange({start, size});
     return start;
@@ -956,6 +1006,7 @@ GuestAddress AddressSpace::MapAnywhere(const GuestRange& bounds, const std::uint
 GuestAddress AddressSpace::RelocateAnonymous(const GuestRange& source, const GuestRange& destination,
                                              const std::uint64_t new_size, const PageProtection growth_protection,
                                              const std::optional<MapPlacement> placement) {
+    const Impl::Mutation mutation(*impl_);
     const auto address = impl_->RelocateAnonymous(source, destination, new_size, growth_protection, placement);
     impl_->PublishMappingChange(source);
     impl_->PublishMappingChange({address, new_size});
@@ -981,6 +1032,7 @@ ProtectedMappingOwner AddressSpace::RegisterProtectedOwner(std::function<void(st
 
 GuestAddress AddressSpace::MapProtectedAnywhere(const ProtectedMappingOwner& owner, const GuestRange& bounds,
                                                 std::uint64_t size) {
+    const Impl::Mutation mutation(*impl_);
     if (owner.space_ != impl_.get() || !owner.lifetime_) throw std::invalid_argument("foreign protected owner");
     const auto address = impl_->MapProtectedAnywhere(owner.id_, bounds, size);
     impl_->PublishMappingChange({address, size});
@@ -988,6 +1040,7 @@ GuestAddress AddressSpace::MapProtectedAnywhere(const ProtectedMappingOwner& own
 }
 
 void AddressSpace::UnmapProtected(const ProtectedMappingOwner& owner, const GuestRange& range) {
+    const Impl::Mutation mutation(*impl_);
     if (owner.space_ != impl_.get() || !owner.lifetime_) throw std::invalid_argument("foreign protected owner");
     impl_->UnmapProtected(owner.id_, range);
     impl_->PublishMappingChange(range);
@@ -1007,17 +1060,21 @@ void AddressSpace::RejectProtectedMutation(const GuestRange& range, std::string_
 }
 
 void AddressSpace::Protect(const GuestRange& range, const PageProtection protection) {
+    const Impl::Mutation mutation(*impl_);
     impl_->Protect(range, protection);
     impl_->PublishMappingChange(range);
 }
 
 void AddressSpace::Unmap(const GuestRange& range) {
+    const Impl::Mutation mutation(*impl_);
     impl_->Unmap(range);
     impl_->PublishMappingChange(range);
 }
 
 void AddressSpace::DiscardAnonymous(const GuestRange& range, const std::uint64_t thread_id) {
+    const Impl::Mutation mutation(*impl_);
     impl_->DiscardAnonymous(range, thread_id);
+    impl_->RefreshMappings(range);
 }
 
 void AddressSpace::ValidateMapped(const GuestRange& range, const std::uint64_t thread_id) const {
@@ -1025,6 +1082,7 @@ void AddressSpace::ValidateMapped(const GuestRange& range, const std::uint64_t t
 }
 
 void AddressSpace::WriteMapped(const GuestAddress address, const std::span<const std::byte> source) {
+    const Impl::Mutation mutation(*impl_);
     impl_->WriteMapped(address, source);
 }
 
@@ -1156,6 +1214,7 @@ MemorySnapshot AddressSpace::CaptureSnapshot() const {
 }
 
 void AddressSpace::RestoreSnapshot(const MemorySnapshot& snapshot) {
+    const Impl::Mutation mutation(*impl_);
     impl_->RestoreSnapshot(snapshot);
     impl_->PublishMappingChange({GuestAddress{0}, kGuestAddressSpaceSize});
 }

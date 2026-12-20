@@ -13,7 +13,10 @@
 
 <a id="ios-host"></a>
 
-- **iOS 宿主（IOS-1）**：真机验证集中在 iPhone 11（iOS 16.2，TrollStore）；iOS 14 真机、越狱 rootful/rootless 差异及长期运行没有单独的验证记录，
+- **iOS 宿主（IOS-1）**：普通签名 FastArm 在 iPhone 15 Pro Max（17.3.1）上运行《登山赛车》和《粘粘世界》时，
+  GLThread 首错为 `No config chosen`；《神庙逃亡 2》可进入跑酷画面，但角色显示异常，
+  Unity 反复报告 `GamePlayer.Update` 空引用，另有大量 EGL NV 时钟扩展缺失日志。
+  Dynarmic 验证集中在 iPhone 11（iOS 16.2，TrollStore）；iOS 14 真机、越狱 rootful/rootless 差异及长期运行没有单独的验证记录，
   Metal 直接呈现待验，guest WebView 代理需 iOS 17。UIKit 失活回调返回前不保证 Activity 已挂起。边界见 [ios](../../ios/MODULE.md)。
 
 <a id="rom-replacements"></a>

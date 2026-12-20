@@ -13,7 +13,7 @@
 #include <utility>
 #include <vector>
 
-#include "ogplay/cpu/dynarmic.h"
+#include "ogplay/cpu/guest_backend.h"
 #include "ogplay/hal/clock.h"
 #include "ogplay/loader/link_namespace.h"
 #include "ogplay/memory/bus.h"
@@ -279,11 +279,6 @@ void InitializeEmptyPropertyArea(
 
 HeadlessBionicRunReport RunHeadlessBionicEntry(
     const HeadlessBionicRunRequest& request) {
-#if !OGPLAY_HAS_DYNARMIC
-    static_cast<void>(request);
-    throw HeadlessBionicRunError(
-        "headless Bionic execution requires the Dynarmic backend");
-#else
     static_cast<void>(SelectBionicProfile(request.api));
     if (request.root_module.empty() || request.entry_symbol.empty() ||
         request.modules.empty() || request.vfs_path.empty() ||
@@ -328,6 +323,11 @@ HeadlessBionicRunReport RunHeadlessBionicEntry(
     hal::RealtimeClock clock;
     cpu::FutexTable futex_table;
     VirtualFileSystem vfs;
+    // The runner supplies an output path in a fresh VFS. Leave creation
+    // of the file itself (and its flags and mode) to the guest.
+    const auto output_path = vfs.CanonicalPath(request.vfs_path);
+    for (auto slash = output_path.find('/', 1); slash != std::string::npos; slash = output_path.find('/', slash + 1))
+        vfs.CreateDirectory(std::string_view(output_path).substr(0, slash));
     std::vector<GuestVmaAnnotation> vma_annotations;
     std::mutex vma_annotations_mutex;
     GuestThreadLifecycle lifecycle;
@@ -353,16 +353,13 @@ HeadlessBionicRunReport RunHeadlessBionicEntry(
             return true;
         });
 
-    auto execution_context =
-        std::make_shared<cpu::DynarmicExecutionContext>(64);
-    cpu::GuestThreadGroup threads{[&memory_bus, execution_context] {
-        return std::make_unique<cpu::DynarmicCpu>(memory_bus,
-                                                  execution_context);
-    }};
+    auto execution_context = std::make_shared<cpu::GuestExecutionContext>(64);
+    cpu::GuestThreadGroup threads{
+        [&memory_bus, execution_context] { return std::make_unique<cpu::GuestCpu>(memory_bus, execution_context); }};
     GuestCloneThreadRuntime clone_runtime{
         threads, dispatcher, lifecycle, address_space, memory_bus,
         futex_table};
-    cpu::DynarmicCpu root_cpu(memory_bus, execution_context);
+    cpu::GuestCpu root_cpu(memory_bus, execution_context);
     cpu::A32State root_state;
     root_state.SetThreadId(kRootThreadId);
     root_state.SetThreadPointer(tls.thread_pointer);
@@ -449,7 +446,6 @@ HeadlessBionicRunReport RunHeadlessBionicEntry(
     return {entry_result, ticks, child_count, ReadOutput(vfs, request.vfs_path),
             ledger.Unimplemented(), std::move(root_syscalls),
             std::move(vma_annotations)};
-#endif
 }
 
 }  // namespace ogplay::runtime

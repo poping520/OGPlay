@@ -1,4 +1,4 @@
-# FastArm: standalone ARMv7 interpreter library. Not part of the OGPlay build; configure this directory directly.
+# FastArm: standalone ARMv7 interpreter library. Configure directly for tests and benchmarks.
 cmake_minimum_required(VERSION 3.25)
 project(FastArm LANGUAGES C CXX ASM)
 

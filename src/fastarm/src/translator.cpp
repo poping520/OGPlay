@@ -243,7 +243,7 @@ FlagOrigin OriginOf(const Instruction& insn, std::uint8_t flag) {
 
 class TraceBuilder {
 public:
-    TraceBuilder(const AddressSpace& memory, const Kernel& kernel, std::uint64_t* ops, OpInfo* info,
+    TraceBuilder(const InstructionSource& memory, const Kernel& kernel, std::uint64_t* ops, OpInfo* info,
                  std::vector<FlagRecipe>& recipes, std::vector<Absorbed>& absorbed, std::uint32_t header, bool compact)
         : memory_(memory), kernel_(kernel), ops_(ops), info_(info), recipes_(recipes), absorbed_(absorbed),
           header_(header), next_(header + 1), compact_(compact) {}
@@ -2032,7 +2032,7 @@ private:
         if (pc) EmitIndirect(insn, T);
     }
 
-    const AddressSpace& memory_;
+    const InstructionSource& memory_;
     const Kernel& kernel_;
     std::uint64_t* ops_;
     OpInfo* info_;
@@ -2068,13 +2068,16 @@ private:
 
 }  // namespace
 
-Translator::Translator(const AddressSpace& memory, const Kernel& kernel, std::uint32_t capacity, CpuStats& stats)
+Translator::Translator(const InstructionSource& memory, const Kernel& kernel, std::uint32_t capacity, CpuStats& stats)
     : memory_(memory), kernel_(kernel), stats_(stats), capacity_(std::max(capacity, kMaxTraceSlots * 4)),
-      arena_(static_cast<std::uint64_t*>(std::calloc(kJumpCacheSize + capacity_, sizeof(std::uint64_t)))),
-      ops_(arena_.get() + kJumpCacheSize), info_(static_cast<OpInfo*>(std::calloc(capacity_, sizeof(OpInfo)))) {
+      // Only published slots are read. calloc can eagerly dirty the entire cache
+      // on Apple hosts, including CPUs that only run a few short callbacks.
+      arena_(static_cast<std::uint64_t*>(std::malloc((kJumpCacheSize + capacity_) * sizeof(std::uint64_t)))),
+      ops_(nullptr), info_(static_cast<OpInfo*>(std::malloc(capacity_ * sizeof(OpInfo)))) {
     static_assert(sizeof(JumpEntry) == sizeof(std::uint64_t));
     static_assert(std::is_trivially_copyable_v<OpInfo> && std::is_trivially_destructible_v<OpInfo>);
     if (arena_ == nullptr || info_ == nullptr) throw std::bad_alloc();
+    ops_ = arena_.get() + kJumpCacheSize;
 }
 
 // Makes room for one trace; returns whether that flushed the arena.

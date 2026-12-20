@@ -47,9 +47,14 @@
   以 maximum 和 4 GiB 边界为限。首页未映射或权限不足时返回 0，结果不保证后续映射稳定。
 - `ResolveNativeRange` 在一次权限/边界校验后向同步 native 返回连续 backing 地址；
   调用者必须保活 process/Java owner，并排除使用期间的映射、保护和 restore 变化。
-  不允许跨调用保存地址；protected payload 继续沿所属 owner 的稳定寿命。
+  仅受映射屏障保护的总线内部取指可跨调用保存地址；protected payload 继续沿所属 owner 的稳定寿命。
 - `MemoryFault`：携带 guest 地址、访问类型、失败原因和 guest 线程 ID。
 - `MemoryBus`：CPU 只依赖的 8/16/32/64 位小端数据访存及 16/32 位取指接口。
+- `RegisterMappingBarrier` 为直接访问提供写前屏障。首次注册同步全部页；写方与注册、退役串行，
+  在取得账本锁前调用 `Pause` 等待读者离开，映射、内容替换或丢弃成功后以变更范围 `Refresh`，
+  最后 `Resume`，失败也恢复。屏障回调不得重入映射，受保护的访存观察器也不得发起映射变更。
+  `InstructionPage` 仅供已注册且活跃的读者使用，按 execute 权限验证取指地址所在页，
+  仅在下次对应刷新前有效。observer 或无直接取指支持时仍逐次走 `Fetch16/32`。
 - `AddressSpace/MemoryBus::ObserveMappingChanges`：显式范围通知；Map、Protect、Unmap、
   匿名替换、搬移、first-fit 映射成功后发布，快照恢复发布完整地址空间。失败校验和普通 guest 写入不发布；内部 WriteMapped 刷新会发布。
   回调在账本锁外、变更返回前执行；订阅退役与正在执行的回调串行化，回调不得重入映射变更或订阅管理。

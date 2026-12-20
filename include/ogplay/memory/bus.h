@@ -63,6 +63,14 @@ public:
         std::uint64_t, std::uint64_t = 0) {
         throw std::logic_error("memory bus atomic compare/exchange is unavailable");
     }
+
+    // A mutable bus must supply this barrier for a CPU to cache direct backing pointers.
+    [[nodiscard]] virtual MappingChangeSubscription RegisterMappingBarrier(MappingBarrier&) { return {}; }
+
+    // Execute-checked 4 KiB page containing address. Only for a registered
+    // barrier reader, valid until Refresh. nullptr requires Fetch16/32.
+    [[nodiscard]] virtual const std::byte* InstructionPage(GuestAddress) { return nullptr; }
+
     // Fixed-mapping buses need no subscription. Mutable buses must forward it.
     [[nodiscard]] virtual MappingChangeSubscription ObserveMappingChanges(MappingChangeHandler) { return {}; }
 
@@ -77,6 +85,11 @@ class CheckedMemoryBus final : public MemoryBus {
 public:
     explicit CheckedMemoryBus(AddressSpace& address_space,
                               MemoryAccessObserver* observer = nullptr) noexcept;
+
+    // Check permissions without performing an access or notifying the observer.
+    void Validate(GuestRange range, AccessType access, std::uint64_t thread_id) const {
+        address_space_.Validate(range, access, thread_id);
+    }
 
     [[nodiscard]] std::uint8_t Read8(GuestAddress address,
                                      std::uint64_t thread_id = 0) override;
@@ -104,8 +117,14 @@ public:
         std::uint16_t value, std::uint64_t thread_id = 0) override;
     [[nodiscard]] bool CompareExchange32(GuestAddress address, std::uint32_t expected,
         std::uint32_t value, std::uint64_t thread_id = 0) override;
-    [[nodiscard]] bool CompareExchange64(GuestAddress address, std::uint64_t expected,
-        std::uint64_t value, std::uint64_t thread_id = 0) override;
+    [[nodiscard]] bool CompareExchange64(GuestAddress address, std::uint64_t expected, std::uint64_t value,
+                                         std::uint64_t thread_id = 0) override;
+
+    [[nodiscard]] const std::byte* InstructionPage(GuestAddress address) override;
+
+    [[nodiscard]] MappingChangeSubscription RegisterMappingBarrier(MappingBarrier& barrier) override {
+        return address_space_.RegisterMappingBarrier(barrier);
+    }
     [[nodiscard]] MappingChangeSubscription ObserveMappingChanges(MappingChangeHandler handler) override {
         return address_space_.ObserveMappingChanges(std::move(handler));
     }

@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <span>
 
 namespace fastarm {
 
@@ -40,6 +41,7 @@ struct RunResult {
     GuestAddress fault_address{};
     AccessType fault_access = AccessType::Read;
     std::uint32_t svc_immediate = 0;
+    std::uint32_t instruction = 0;  // original encoding for a trap or data fault
 };
 
 enum class SupervisorAction : std::uint8_t { Continue, Stop };
@@ -51,7 +53,7 @@ public:
     virtual ~Host() = default;
 
     // The hook may modify the state, including pc (already advanced past the SVC).
-    virtual SupervisorAction OnSupervisorCall(CpuState& state, std::uint32_t immediate) = 0;
+    virtual SupervisorAction OnSupervisorCall(CpuState&, std::uint32_t) { return SupervisorAction::Stop; }
 
     // Accesses with no direct page mapping; false raises MemoryFault. size is 1, 2 or 4.
     virtual bool ReadMemory(GuestAddress, std::uint32_t /*size*/, std::uint32_t& /*value*/) { return false; }
@@ -85,6 +87,12 @@ struct CpuOptions {
     Backend backend = DefaultBackend();
     // 8 bytes per op, plus 12 bytes of cold side data; the host commits the memory as it is used.
     std::uint32_t code_cache_ops = 1U << 20;
+    const InstructionSource* instructions = nullptr;  // defaults to the shared AddressSpace
+    bool integer_divide = false;                      // optional ARMv7 SDIV/UDIV extension
+    // Optional register-only alternative to Host::OnSupervisorCall. Use the borrowed
+    // registers (including the advanced, untagged PC) instead of Cpu::State inside it.
+    SupervisorAction (*register_svc)(Host&, std::span<std::uint32_t, 16>, std::uint32_t cpsr,
+                                     std::uint32_t immediate) = nullptr;
 };
 
 struct CpuStats {

@@ -83,7 +83,7 @@ struct Absorbed {
 // at several addresses counts once, see FA_EPOCH_INSTRUCTIONS. A small working set is predicted well by the host and gets the specialised form, the rest stays compact.
 class Translator {
 public:
-    Translator(const AddressSpace& memory, const Kernel& kernel, std::uint32_t capacity, CpuStats& stats);
+    Translator(const InstructionSource& memory, const Kernel& kernel, std::uint32_t capacity, CpuStats& stats);
 
     // Entry of the trace at `pc`, as JumpEntry::entry but from the first op, translating if needed. False when `pc` cannot be fetched.
     // May flush the arena, which invalidates every op index held by the caller; `flushed` reports that.
@@ -142,7 +142,7 @@ private:
     void Redirect(Trace& trace, std::uint32_t entry) noexcept;
     void SetDistance(std::uint32_t branch, std::uint32_t entry) noexcept;
 
-    const AddressSpace& memory_;
+    const InstructionSource& memory_;
     const Kernel& kernel_;
     CpuStats& stats_;
     std::uint32_t capacity_;

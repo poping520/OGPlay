@@ -9,7 +9,7 @@
 #include "ogplay/runtime/common/guest_memory_facts.h"
 
 #include <atomic>
-#include "ogplay/cpu/dynarmic.h"
+#include "ogplay/cpu/cpu.h"
 #include <cstdint>
 #include <cstddef>
 #include <functional>
@@ -442,7 +442,7 @@ public:
     // True while the TID names a registered guest thread that has not exited (root, DexVM, clone).
     [[nodiscard]] bool IsGuestThreadLive(std::uint64_t thread) const;
     [[nodiscard]] std::optional<memory::MemoryStatistics> TryMemorySnapshot() const;
-    [[nodiscard]] std::optional<std::vector<cpu::DynarmicCacheSnapshot>> TryCpuSnapshot() const;
+    [[nodiscard]] std::optional<std::vector<cpu::CpuCacheSnapshot>> TryCpuSnapshot() const;
     [[nodiscard]] base::GpuStats Stats() const override;
     [[nodiscard]] std::vector<base::GpuRenderTarget> RenderTargets() const override;
     [[nodiscard]] base::GpuCapabilities Capabilities() const override;

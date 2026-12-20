@@ -35,7 +35,7 @@
 #include "ogplay/audio/encoded_music.h"
 #include "ogplay/audio/java_sound_pool.h"
 #include "ogplay/audio/pcm_mix.h"
-#include "ogplay/cpu/dynarmic.h"
+#include "ogplay/cpu/guest_backend.h"
 #include "ogplay/cpu/execution_budget.h"
 #include "ogplay/hal/clock.h"
 #include "ogplay/hal/host_environment.h"
@@ -72,7 +72,7 @@ namespace ogplay::runtime {
 namespace {
 
 constexpr std::uint32_t kOpenSlesCallbackAllocationSlot = kDexVmThreadMaximum - 1U;
-// One Dynarmic processor per live guest CPU: root, every DexVM native context
+// One processor per live guest CPU: root, every DexVM native context
 // (including the OpenSL callback), clone(2) threads and nested guest calls.
 // Inline exclusives scan only up to the processors' high-water mark.
 constexpr std::size_t kGuestProcessorMaximum = 512U;
@@ -754,7 +754,7 @@ public:
         // Whole pthread-style stack mapping: the lowest page is the PROT_NONE guard.
         std::optional<memory::GuestRange> stack;
         memory::GuestAddress stack_top;
-        std::unique_ptr<cpu::DynarmicCpu> cpu;
+        std::unique_ptr<cpu::GuestCpu> cpu;
         std::recursive_mutex call_mutex;
         bool jni_attached{};
     };
@@ -768,12 +768,12 @@ public:
           invocations_(classes_), fields_(classes_), objects_(classes_),
           sound_pool_mixer_(request.sound_resource_loader, video::MakeFfmpegAudioDecoder()), java_vm_(environment_),
           threads_([this] {
-              auto result = std::make_unique<cpu::DynarmicCpu>(memory_bus_, execution_context_);
+              auto result = std::make_unique<cpu::GuestCpu>(memory_bus_, execution_context_);
               ConfigureFastHostCalls(*result);
               return result;
           }),
           nested_guest_cpus_(memory_bus_, execution_context_,
-                             [this](cpu::DynarmicCpu& cpu) { ConfigureFastHostCalls(cpu); }),
+                             [this](cpu::GuestCpu& cpu) { ConfigureFastHostCalls(cpu); }),
           monotonic_nanos_(request.monotonic_nanos), native_sleep_observer_(request.native_sleep_observer),
           filesystem_(request.filesystem), logger_(request.boundary_options.logger),
           initial_environment_(request.initial_environment
@@ -783,10 +783,6 @@ public:
           progress_(request.progress), slice_observer_(request.guest_call_slice_observer),
           slice_observer_thread_(request.guest_call_slice_observer_thread), diagnostics_(request.diagnostics),
           api_(request.api), application_module_count_(request.application_module_count) {
-#if !OGPLAY_HAS_DYNARMIC
-        static_cast<void>(request);
-        throw AndroidGuestProcessError("Android guest call session requires Dynarmic");
-#else
         if (request.api != 19 || request.root_module.empty() || request.modules.empty() || request.width == 0 ||
             request.height == 0 || request.maximum_ticks_per_call == 0 || filesystem_ == nullptr) {
             throw AndroidGuestProcessError("Android guest call session request is incomplete");
@@ -987,7 +983,7 @@ public:
             [this](cpu::Cpu& cpu, const cpu::RunResult& stopped) { return HandleBoundary(cpu, stopped); }, diagnostics_,
             [this] { BeginTeardown(); }, [this] { return !cleanup_requested_.load(std::memory_order_acquire); },
             module_locator_, [this](std::uint64_t tid) noexcept { boundary_.OnEglThreadExit(tid); });
-        root_cpu_ = std::make_unique<cpu::DynarmicCpu>(memory_bus_, execution_context_);
+        root_cpu_ = std::make_unique<cpu::GuestCpu>(memory_bus_, execution_context_);
         ConfigureFastHostCalls(*root_cpu_);
         cpu::A32State root_state;
         root_state.SetThreadId(kRootThreadId);
@@ -1011,7 +1007,6 @@ public:
         running_ = true;
         Progress("guest-initializers-complete");
         StartOpenSlesCallbackThread();
-#endif
     }
 
     ~Impl() {
@@ -1370,7 +1365,7 @@ public:
                 jni_attached = true;
                 context->jni_attached = true;
             }
-            context->cpu = std::make_unique<cpu::DynarmicCpu>(memory_bus_, execution_context_);
+            context->cpu = std::make_unique<cpu::GuestCpu>(memory_bus_, execution_context_);
             ConfigureFastHostCalls(*context->cpu);
             cpu::A32State state;
             state.SetThreadId(thread_id);
@@ -3020,7 +3015,7 @@ public:
 
     std::optional<memory::MemoryStatistics> TryMemorySnapshot() const { return address_space_.TrySnapshot(); }
 
-    std::optional<std::vector<cpu::DynarmicCacheSnapshot>> TryCpuSnapshot() const {
+    std::optional<std::vector<cpu::CpuCacheSnapshot>> TryCpuSnapshot() const {
         return execution_context_->TrySnapshot();
     }
 
@@ -3170,8 +3165,8 @@ private:
     std::vector<GuestVmaAnnotation> vma_annotations_;
     std::mutex vma_mutex_;
     std::shared_ptr<cpu::ExecutionBudget> execution_budget_ = cpu_environment_.MakeExecutionBudget();
-    std::shared_ptr<cpu::DynarmicExecutionContext> execution_context_ =
-        std::make_shared<cpu::DynarmicExecutionContext>(kGuestProcessorMaximum, execution_budget_);
+    std::shared_ptr<cpu::GuestExecutionContext> execution_context_ =
+        std::make_shared<cpu::GuestExecutionContext>(kGuestProcessorMaximum, execution_budget_);
     cpu::GuestThreadGroup threads_;
     detail::NestedGuestCpuPool nested_guest_cpus_;
     std::function<std::uint64_t()> monotonic_nanos_;
@@ -3187,7 +3182,7 @@ private:
     std::shared_ptr<const GuestProcessEnvironment> initial_environment_;
     std::unique_ptr<FrameworkDirectAssetHle> direct_assets_;
     std::unique_ptr<GuestCloneThreadRuntime> clone_runtime_;
-    std::unique_ptr<cpu::DynarmicCpu> root_cpu_;
+    std::unique_ptr<cpu::GuestCpu> root_cpu_;
     // Serializes use of the root guest executor. Same-thread JNI reentry gets
     // an isolated CPU whose stack begins below the suspended caller SP, so a
     // nested JNI_OnLoad cannot overwrite the outer register/stack frame.
@@ -4164,7 +4159,7 @@ std::optional<memory::MemoryStatistics> AndroidGuestProcess::TryMemorySnapshot()
     return impl_->TryMemorySnapshot();
 }
 
-std::optional<std::vector<cpu::DynarmicCacheSnapshot>> AndroidGuestProcess::TryCpuSnapshot() const {
+std::optional<std::vector<cpu::CpuCacheSnapshot>> AndroidGuestProcess::TryCpuSnapshot() const {
     return impl_->TryCpuSnapshot();
 }
 }  // namespace ogplay::runtime

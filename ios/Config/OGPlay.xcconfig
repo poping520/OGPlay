@@ -34,5 +34,8 @@ CODE_SIGN_STYLE = Automatic
 // Run Script 要调用 CMake 读写仓库目录，不能开脚本沙盒。
 ENABLE_USER_SCRIPT_SANDBOXING = NO
 
-FRAMEWORK_SEARCH_PATHS = $(inherited) "$(SRCROOT)/build/native/$(CONFIGURATION)"
+// Xcode 自动签名默认使用静态解释器。TrollStore 打包显式选择 dynarmic。
+OGPLAY_CPU = fastarm
+OGPLAY_NATIVE_DIR = $(SRCROOT)/build/native/$(OGPLAY_CPU)/$(CONFIGURATION)
+FRAMEWORK_SEARCH_PATHS = $(inherited) "$(OGPLAY_NATIVE_DIR)"
 OTHER_LDFLAGS = $(inherited) -framework OGPlayHost

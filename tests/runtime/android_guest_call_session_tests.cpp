@@ -298,12 +298,12 @@ constexpr std::uint32_t kLibdlGlVertexPointerOffset = 0x810U;
 
 }  // namespace
 
-TEST_CASE("nested guest CPU pool reuses JITs by thread and depth") {
+TEST_CASE("nested guest CPU pool reuses CPUs by thread and depth") {
     ogplay::memory::AddressSpace memory;
     ogplay::memory::CheckedMemoryBus bus(memory);
-    auto context = std::make_shared<ogplay::cpu::DynarmicExecutionContext>(4U);
+    auto context = std::make_shared<ogplay::cpu::GuestExecutionContext>(4U);
     std::size_t configured{};
-    ogplay::runtime::detail::NestedGuestCpuPool pool(bus, context, [&](ogplay::cpu::DynarmicCpu&) { ++configured; });
+    ogplay::runtime::detail::NestedGuestCpuPool pool(bus, context, [&](ogplay::cpu::GuestCpu&) { ++configured; });
 
     ogplay::cpu::A32State first_state;
     first_state.SetThreadId(17U);

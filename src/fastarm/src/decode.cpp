@@ -876,6 +876,11 @@ private:
         const unsigned rm = Bits(k, 3, 0);
         const std::uint32_t registers = high << 16 | low << 12 | rm << 8 | rn;
         const std::uint32_t op2 = Bits(k, 7, 4);
+        // SDIV/UDIV occupy the long multiply space with Ra fixed to 1111.
+        if ((h & 0xffd0U) == 0xfb90U && low == 15 && op2 == 15) {
+            if (rn != 15 && rm != 15 && high != 15) Set((Bit(h, 5) ? 0x07300010U : 0x07100010U) | registers);
+            return;
+        }
         if (rn == 15 || low == 15 || high == 15 || rm == 15 || low == high) return;
         switch (Bits(h, 6, 4) << 4 | op2) {
         case 0x00: Set(0x00C00090 | registers); break;  // SMULL

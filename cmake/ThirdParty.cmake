@@ -88,6 +88,9 @@ if(OGPLAY_ENABLE_DYNARMIC)
     include("${CMAKE_CURRENT_LIST_DIR}/DynarmicPatches.cmake")
     target_include_directories(dynarmic SYSTEM PRIVATE
         "${PROJECT_SOURCE_DIR}/third_party/boost-pool/include")
+elseif(IOS)
+    # iOS 14 floating-point to_chars uses the same pinned fmt independently of the JIT.
+    add_subdirectory(third_party/dynarmic/externals/fmt _deps/fmt-build EXCLUDE_FROM_ALL)
 endif()
 
 if(IOS AND OGPLAY_IOS_PROBE)

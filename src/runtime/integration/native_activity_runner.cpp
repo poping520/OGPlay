@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -13,7 +14,7 @@
 #include <utility>
 #include <vector>
 
-#include "ogplay/cpu/dynarmic.h"
+#include "ogplay/cpu/guest_backend.h"
 #include "ogplay/hal/clock.h"
 #include "ogplay/loader/lifecycle.h"
 #include "ogplay/memory/bus.h"
@@ -37,6 +38,17 @@ constexpr memory::GuestAddress kExternalPathAddress{guest_layout::kNativeActivit
 constexpr memory::GuestAddress kObbPathAddress{guest_layout::kNativeActivityPage.Add(0x280U).Value()};
 constexpr std::uint32_t kFakeNativeWindow = guest_layout::kLooperHandleBegin;
 constexpr std::uint32_t kFakeInputQueue = guest_layout::kStandaloneInputQueue;
+
+// The standalone runner receives ELF modules, no APK resource paths.
+// Native app glue still obtains its configuration through the NDK manager.
+class StandaloneAssets final : public AndroidAssetManagerSource {
+public:
+    std::shared_ptr<const AndroidAssetSource> Open(std::string_view) override { return {}; }
+
+    std::vector<AndroidAssetDirectoryEntry> ListDirectory(std::string_view) override { return {}; }
+
+    std::optional<resources::ResTable_config> Configuration() const override { return resources::ResTable_config{}; }
+};
 
 enum CallbackIndex : std::size_t {
     start = 0,
@@ -104,15 +116,11 @@ public:
                      .gl_vendor = {},
                      .gl_renderer = {}}),
           dispatcher_(CreateAndroidArmSyscallDispatcher(ledger_)), threads_([this] {
-              auto result = std::make_unique<cpu::DynarmicCpu>(memory_bus_, execution_context_);
+              auto result = std::make_unique<cpu::GuestCpu>(memory_bus_, execution_context_);
               result->SetHostCallHook(boundary_.FastHostCallHook());
               return result;
           }),
           maximum_ticks_(request.maximum_ticks_per_call), progress_(request.progress) {
-#if !OGPLAY_HAS_DYNARMIC
-        static_cast<void>(request);
-        throw NativeActivityRunError("NativeActivity execution requires Dynarmic");
-#else
         if (request.api != 19 || request.root_module.empty() || request.modules.empty() ||
             request.maximum_ticks_per_call == 0) {
             throw NativeActivityRunError("NativeActivity request requires API 19 modules and a tick budget");
@@ -140,7 +148,7 @@ public:
             [this](cpu::Cpu& cpu, const cpu::RunResult& stopped) { return HandleBoundary(cpu, stopped); },
             std::shared_ptr<debug::DiagnosticState>{}, std::function<void()>{}, std::function<bool()>{},
             fault_context_.locate_module, [this](std::uint64_t tid) noexcept { boundary_.OnEglThreadExit(tid); });
-        root_cpu_ = std::make_unique<cpu::DynarmicCpu>(memory_bus_, execution_context_);
+        root_cpu_ = std::make_unique<cpu::GuestCpu>(memory_bus_, execution_context_);
         root_cpu_->SetHostCallHook(boundary_.FastHostCallHook());
         cpu::A32State root_state;
         root_state.SetThreadId(kRootThreadId);
@@ -182,7 +190,6 @@ public:
         InvokeCallback(window_focus, {kActivityAddress.Value(), 1});
         running_ = true;
         Progress("native-activity-running");
-#endif
     }
 
     ~Impl() {
@@ -240,7 +247,12 @@ public:
 
     [[nodiscard]] base::GpuStats Stats() const { return boundary_.Stats(); }
 
-    [[nodiscard]] std::vector<base::GpuRenderTarget> RenderTargets() const { return boundary_.RenderTargets(); }
+    [[nodiscard]] std::vector<base::GpuRenderTarget> RenderTargets() const {
+        // The boundary retains the last frame for diagnostics after all
+        // guest threads and their surfaces have retired.
+        if (!running_) return {};
+        return boundary_.RenderTargets();
+    }
 
     [[nodiscard]] base::GpuCapabilities Capabilities() const { return boundary_.Capabilities(); }
 
@@ -291,7 +303,8 @@ private:
         Write32(memory_bus_, kActivityAddress.Add(16), kInternalPathAddress.Value());
         Write32(memory_bus_, kActivityAddress.Add(20), kExternalPathAddress.Value());
         Write32(memory_bus_, kActivityAddress.Add(24), api);
-        Write32(memory_bus_, kActivityAddress.Add(32), guest_layout::kStandaloneAssetManager);
+        const auto manager = boundary_.RegisterAssetManager(std::make_shared<StandaloneAssets>());
+        Write32(memory_bus_, kActivityAddress.Add(32), manager.Value());
         Write32(memory_bus_, kActivityAddress.Add(36), kObbPathAddress.Value());
         WriteString(address_space_, kInternalPathAddress, "/data/data/org.ogplay.minimal/files");
         WriteString(address_space_, kExternalPathAddress, "/sdcard/Android/data/org.ogplay.minimal/files");
@@ -399,8 +412,7 @@ private:
     std::mutex vma_mutex_;
     mutable std::mutex child_failure_mutex_;
     std::exception_ptr child_failure_;
-    std::shared_ptr<cpu::DynarmicExecutionContext> execution_context_ =
-        std::make_shared<cpu::DynarmicExecutionContext>(64);
+    std::shared_ptr<cpu::GuestExecutionContext> execution_context_ = std::make_shared<cpu::GuestExecutionContext>(64);
     loader::Elf32LoadedNamespace loaded_;
     cpu::GuestThreadGroup threads_;
     const A32GuestFaultContext fault_context_{&address_space_, [this](memory::GuestAddress address) {
@@ -408,7 +420,7 @@ private:
                                                                                             address);
                                               }};
     std::unique_ptr<GuestCloneThreadRuntime> clone_runtime_;
-    std::unique_ptr<cpu::DynarmicCpu> root_cpu_;
+    std::unique_ptr<cpu::GuestCpu> root_cpu_;
     Api19GuestProcessMemory process_memory_;
     std::vector<GuestLifecycleModule> lifecycle_modules_;
     std::vector<std::size_t> guest_load_order_;
@@ -416,7 +428,7 @@ private:
     std::uint64_t maximum_ticks_{};
     std::function<void(std::string_view)> progress_;
     std::int32_t pipe_write_descriptor_{-1};
-    bool running_{};
+    std::atomic_bool running_{};
     std::optional<GuestSignalTimerScope> signal_timer_scope_;
 };
 

@@ -111,6 +111,15 @@ std::uint64_t CheckedMemoryBus::Read64(const GuestAddress address,
                                        const std::uint64_t thread_id) {
     return ReadValue<std::uint64_t>(address_space_, observer_, address, thread_id);
 }
+
+const std::byte* CheckedMemoryBus::InstructionPage(GuestAddress address) {
+    if (observer_) return nullptr;
+    // Permissions are uniform within each guest page. Check the actual PC
+    // so a fault reports the requested instruction, including Thumb's second half.
+    return address_space_.ResolveNativeRange({address, 1}, AccessType::execute) -
+           (address.Value() & ((1U << kGuestPageBits) - 1));
+}
+
 std::uint16_t CheckedMemoryBus::Fetch16(const GuestAddress address,
                                         const std::uint64_t thread_id) {
     return FetchValue<std::uint16_t>(address_space_, observer_, address, thread_id);

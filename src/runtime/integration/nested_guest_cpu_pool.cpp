@@ -4,23 +4,18 @@
 
 namespace ogplay::runtime::detail {
 
-NestedGuestCpuPool::NestedGuestCpuPool(
-    memory::MemoryBus& memory_bus,
-    std::shared_ptr<cpu::DynarmicExecutionContext> execution_context,
-    Configure configure)
-    : memory_bus_(memory_bus),
-      execution_context_(std::move(execution_context)),
-      configure_(std::move(configure)) {}
+NestedGuestCpuPool::NestedGuestCpuPool(memory::MemoryBus& memory_bus,
+                                       std::shared_ptr<cpu::GuestExecutionContext> execution_context,
+                                       Configure configure)
+    : memory_bus_(memory_bus), execution_context_(std::move(execution_context)), configure_(std::move(configure)) {}
 
-cpu::DynarmicCpu& NestedGuestCpuPool::Acquire(
-    const std::uint64_t thread_id, const std::size_t depth,
-    const cpu::A32State& initial_state) {
+cpu::GuestCpu& NestedGuestCpuPool::Acquire(const std::uint64_t thread_id, const std::size_t depth,
+                                           const cpu::A32State& initial_state) {
     const std::scoped_lock lock(mutex_);
     auto& pool = pools_[thread_id];
     const bool reuse = depth < pool.size();
     while (pool.size() <= depth) {
-        auto instance = std::make_unique<cpu::DynarmicCpu>(
-            memory_bus_, execution_context_);
+        auto instance = std::make_unique<cpu::GuestCpu>(memory_bus_, execution_context_);
         if (configure_) configure_(*instance);
         pool.push_back(std::move(instance));
     }

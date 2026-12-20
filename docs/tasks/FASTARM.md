@@ -2,12 +2,12 @@
 
 目标：让普通 iOS arm64 设备（无 JIT 权限、普通签名）以足够性能执行 ARMv7 游戏代码。
 依赖：[fastarm 契约](../../src/fastarm/MODULE.md)；接入阶段依赖 [cpu](../../src/cpu/MODULE.md)、[memory](../../src/memory/MODULE.md)。
-范围：独立解释器库及其验证。P6 含 NEON、共享独占监视器和用户态 CP15，未接入 Runtime，不改默认执行路径。
+范围：独立解释器、Runtime 适配器与普通签名 iOS。其他宿主默认沿用 Dynarmic。
 
 ## 当前状态与下一步
 
 P6 复审通过（2026-12-20）。两台宿主已重放三款游戏的四份录制，覆盖范围及接入条件见“向量与共享内存（P6）”。
-P7 接入 Runtime 多线程与普通 iOS，保留现有 Dynarmic 路径。
+P7 已接入 Runtime 多线程和普通签名 iOS（2026-12-20），跨 4 GiB 边界访存修正后复审通过（2026-12-21）。P8 需求待调整。
 
 P5 完成（2026-12-20）。参考解释器和汇编执行核已支持 VFPv3 单双精度。浮点环境按需启用，短函数对照见“浮点执行（P5）”。
 P4 完成（2026-12-20）：`InvalidateCode` 按范围失效，公开接口、执行架构和晋升策略不变；结果见“按范围失效（P4）”。
@@ -371,6 +371,62 @@ Temple Run 每遍有 93 次按范围 cacheflush、8 次缺范围的整体失效�
 | entry-vfp | 649.0 | 653.8 | +0.7% |
 | entry-neon | 647.5 | 654.0 | +1.0% |
 
+## Runtime 多线程与普通 iOS（P7）
+
+在 `49d87cf7d` 上接入。构建选择和线程边界见 [cpu](../../src/cpu/MODULE.md)，
+映射写前屏障见 [memory](../../src/memory/MODULE.md)，安装和签名见 [ios](../../ios/MODULE.md)。
+独立库仍能单独构建。API 22 的 libc 用到 Thumb SDIV，适配器启用可选的整数除法慢路径。
+独立 runner 为 headless 输出准备父目录，为 NativeActivity 注册无资源路径的 NDK manager。
+
+### 功能验证
+
+- Apple Silicon 上 `fastarm_tests 1200` 通过。隔离的 `build/dev/p7` 启用 `OGPLAY_USE_FASTARM`，
+  定向覆盖 ARM/Thumb、TLS、VFP 状态、预算与停止、跨页和权限故障、快照恢复、独占、重映射、
+  活跃线程失效、嵌套调用、clone、信号、OpenSL 和 Dynarmic 对照。提供实际 oracle 和样本，
+  运行 API 19/22/23 headless M2、API 19 NativeActivity 渲染与输入退出用例。
+- 跨 4 GiB 边界的标量读写先校验末页权限。末页可访问时报告零地址未映射，否则报告末页首个故障地址。
+  定向回归覆盖 ARM 字、Thumb 半字、VFP、故障现场、无部分写入及宿主异常传播。
+- macOS arm64 隔离 Release（`OGPLAY_USE_FASTARM=ON`、`OGPLAY_BUILD_TESTS=OFF`）及默认
+  Dynarmic Release 分别运行《登山赛车》1.0.5，均呈现 360 帧并正常关闭。iOS 两版 framework
+  均构建成功。普通版自动签名，核验签名和符号，无 Dynarmic、csops 或测试驱动。未在越狱设备复测 JIT。
+- iPhone 15 Pro Max（17.3.1），普通签名 Release，用 devicectl 无调试器启动。
+  本地验证驱动通过启动器选游戏，向 SDL 投递触控和退出事件，核验 P_TRACED 为零、画面及两次运行报告。
+  《糖果铺》进入第一关（820、829 帧）。《神庙逃亡 2》1.11.2 在同一进程两次从 PLAY 进入跑酷画面
+  （1271、1283 帧），均返回启动器，退出码 0。真机采样整进程物理占用首次约 714 MiB，
+  第二次约 617 MiB，返回启动器后约 29、27 MiB。验证后移除驱动，重装正式构建并检查启动器。
+  《神庙逃亡 2》有角色显示异常、Unity 空引用及 EGL 扩展日志，另两款启动阻塞见
+  [IOS-1](../state/KNOWN-ISSUES.md#ios-host)。不据此认定游戏兼容。
+
+### 同负载开销
+
+同一 Release 进程交替运行独立库和 CPU 适配器，共用相同客体程序、初值与 backing，校验退休数及返回值。
+使用 50,000 tick 切片，不开限速，先预热。真机 3 次启动、每次 5 对，Mac M1 Pro 5 对。
+吞吐列分别取中位数，耗时变化取各对 `接入时间 / 独立库时间 − 1` 的中位数，正值为开销。
+此处只测 CPU 接入，排除启动器、图形和真实 Android 服务。未重新录制游戏。
+
+| 负载 | iPhone 独立 MIPS | iPhone 接入 MIPS | iPhone 耗时变化 | Mac 耗时变化 |
+| --- | ---: | ---: | ---: | ---: |
+| mixed | 1986 | 1979 | +0.26% | −0.37% |
+| game | 2006 | 1998 | +0.19% | −0.86% |
+| footprint | 381 | 381 | −0.02% | +0.11% |
+| VFP | 1944 | 1941 | +0.12% | −0.86% |
+| NEON | 1642 | 1637 | +0.16% | −1.04% |
+| exclusive | 1739 | 1738 | +0.07% | −0.19% |
+| 短函数，约 16 条指令返回 | 638 | 581 | +9.79% | −2.65% |
+| 高频 SVC，3 条指令一次寄存器递增 | 292 | 285 | +3.30% | +9.56% |
+| game 四线程合计 | 4787 | 4734 | −0.81% | −0.34% |
+
+- 预算尾部逐次校验取指会争用页账本。每 CPU 缓存已核验的执行页后，Mac 四线程初测约 11% 的开销消失。
+  真机四线程受调度影响，各次启动波动较大。常规负载满足 5% 目标。极短调用仍会放大每次进入、
+  离开访存屏障和运行计数的成本。SVC 已直接借用核心寄存器，返回时省掉无用的再次进入。
+  iPhone 短函数 25.1 → 27.5 ns，Mac 高频 SVC 11.2 → 12.3 ns，这两项仍超过目标。
+- 保留每 CPU 2²⁰ 槽及原晋升策略。仅初始化会读取的缓存槽，避免 Apple 分配器提前写满空闲 CPU 的缓存。
+  以已创建进程和共享数据为基准，依次增加 32 个 CPU、各预热 game、再各预热 2048 函数的 footprint。
+  真机 `phys_footprint` 累计增量中位数为 4.38、22.27、74.22 MiB（每 CPU 约 0.14、0.70、2.32 MiB），
+  Mac 为 4.35、22.58、74.69 MiB。测量不含额外宿主线程栈，不能当作满缓存上限。
+- 本地证据在 `.local/fastarm-p7/`，包括 `measure.cpp`、`phone-paired.log`、`macbench8.log`、
+  `phone-game.log`、`sweet-two.log` 和 `test3.log`。验证驱动、数据和录制均不入库。
+
 ## 验收边界
 
 - P0～P2：`fastarm_tests`、`fastarm_dynarmic_oracle` 通过；真机 A32 footprint ≥300 MIPS；Thumb-2 的 mixed、game 不低于 A32
@@ -378,4 +434,5 @@ Temple Run 每遍有 93 次按范围 cacheflush、8 次缺范围的整体失效�
 - P4：`fastarm_tests`、`fastarm_dynarmic_oracle` 通过；Temple Run 重放提升不低于 50%；真机通用基准无明显回退。已满足。
 - P5 的 `fastarm_tests` 和 `fastarm_dynarmic_oracle` 通过。修正后真机 A32 footprint 为 396 MIPS，mixed、game 和 game-wide 与修正前相差不到 1%。
   使用过 VFP 后的短函数额外耗时低于 3% 目标。独立的 A32 entry 中位吞吐较修正前低 3.3%，仍需留意布局波动。
-- P6 独立库通过上述定向验证。真机已重放录制，完整游戏、Runtime 多线程、其他 iOS 设备、长时间热降频和其他宿主尚未验证。
+- P6 独立库通过上述定向验证，真机已重放录制。
+- P7 已验证多线程 Runtime、普通签名 iOS 真机交互和同进程再启动。短函数与高频 SVC 的部分微基准仍超过 5% 目标。

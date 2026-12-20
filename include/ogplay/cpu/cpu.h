@@ -10,6 +10,12 @@
 
 namespace ogplay::cpu {
 
+struct CpuCacheSnapshot final {
+    std::uint64_t processor_id{}, capacity_bytes{}, used_bytes{}, flushes{}, captured_at_steady_ns{};
+};
+
+using DynarmicCacheSnapshot = CpuCacheSnapshot;
+
 struct A32HostCallContext final {
     std::span<std::uint32_t, 16> registers;
     std::uint64_t thread_id{};

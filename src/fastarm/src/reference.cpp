@@ -720,6 +720,17 @@ private:
         const std::uint32_t n = regs_[rn];
         const std::uint32_t m = regs_[rm];
         const std::int64_t accumulator = ra == 15 ? 0 : Signed(regs_[ra]);
+        if ((op1 == 0x11 || op1 == 0x13) && op2 == 0 && ra == 15 && context_.integer_divide) {
+            // ARMv7-A returns zero on divide by zero. Widen the signed
+            // dividend so INT_MIN / -1 wraps without signed overflow.
+            if (m == 0)
+                regs_[rd] = 0;
+            else if (op1 == 0x11)
+                regs_[rd] = static_cast<std::uint32_t>(std::int64_t{Signed(n)} / Signed(m));
+            else
+                regs_[rd] = n / m;
+            return true;
+        }
         if (op1 == 0x18 && op2 == 0) {  // USAD8, USADA8
             std::uint32_t sum = static_cast<std::uint32_t>(accumulator);
             for (unsigned shift = 0; shift < 32; shift += 8) {

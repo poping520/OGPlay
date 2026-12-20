@@ -38,6 +38,7 @@ xcodebuild \
     -sdk iphoneos \
     SYMROOT="$build_dir/xcode" \
     OBJROOT="$build_dir/xcode/obj" \
+    OGPLAY_CPU=dynarmic \
     CODE_SIGNING_ALLOWED=NO \
     MARKETING_VERSION="$version_name" \
     CURRENT_PROJECT_VERSION="$version_code" \

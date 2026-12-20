@@ -2,12 +2,17 @@
 set -euo pipefail
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 repo=$(dirname "$SRCROOT")
-build="$SRCROOT/build/native/$CONFIGURATION"
+build="$OGPLAY_NATIVE_DIR"
+case "$OGPLAY_CPU" in
+    fastarm) preset=ios-fastarm ;;
+    dynarmic) preset=ios-arm64 ;;
+    *) echo "error: unknown OGPLAY_CPU $OGPLAY_CPU" >&2; exit 1 ;;
+esac
 frameworks="$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH"
 resources="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
 
 cd "$repo"
-cmake --preset ios-arm64 -B "$build" -DCMAKE_OSX_SYSROOT="$SDKROOT" \
+cmake --preset "$preset" -B "$build" -DCMAKE_OSX_SYSROOT="$SDKROOT" \
     -DCMAKE_OSX_DEPLOYMENT_TARGET="$IPHONEOS_DEPLOYMENT_TARGET" \
     -DCMAKE_BUILD_TYPE="$CONFIGURATION" -DOGPLAY_IOS_PROBE=OFF \
     -DOGPLAY_IOS_HOST_SELFTEST="${OGPLAY_IOS_HOST_SELFTEST:-OFF}"

@@ -14,10 +14,6 @@ namespace ogplay::cpu {
 
 class ExecutionBudget;
 
-struct DynarmicCacheSnapshot final {
-    std::uint64_t processor_id{}, capacity_bytes{}, used_bytes{}, flushes{}, captured_at_steady_ns{};
-};
-
 class DynarmicExecutionContext final {
 public:
     explicit DynarmicExecutionContext(std::size_t maximum_processors,

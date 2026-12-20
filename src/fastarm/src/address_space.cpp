@@ -52,6 +52,14 @@ bool AddressSpace::Update(GuestAddress guest, std::uint8_t* host, std::size_t si
     return true;
 }
 
+void AddressSpace::SetDataPage(GuestAddress guest, const void* read, void* write) noexcept {
+    const auto page = Value(guest) >> kPageBits;
+    const auto base = page << kPageBits;
+    read_[page] = read ? reinterpret_cast<std::uintptr_t>(read) - base : 0;
+    write_[page] = write ? reinterpret_cast<std::uintptr_t>(write) - base : 0;
+    executable_[page] = 0;
+}
+
 bool AddressSpace::Fetch(std::uint32_t pc, std::uint32_t& instruction) const noexcept {
     const auto half = [this](std::uint32_t address, std::uint16_t& value) {
         const std::size_t page = address >> kPageBits;

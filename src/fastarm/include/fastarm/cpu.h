@@ -13,6 +13,7 @@ struct CpuState {
     // NZCV 31:28, Q 27, ITSTATE 26:25 and 15:10, GE 19:16, T 5 (Thumb); the remaining bits are only stored. ITSTATE is
     // cleared for A32 code.
     std::uint32_t cpsr = 0x10;
+    std::uint32_t thread_pointer = 0;  // TPIDRURO
 };
 
 // S, D and Q registers name the same storage: S<n> is regs[n], D<n> is regs[2n] (low half) and regs[2n + 1].
@@ -54,6 +55,15 @@ public:
 
     // Accesses with no direct page mapping; false raises MemoryFault. size is 1, 2 or 4.
     virtual bool ReadMemory(GuestAddress, std::uint32_t /*size*/, std::uint32_t& /*value*/) { return false; }
+
+    // Naturally aligned, size 1/2/4/8. Return false for an access fault. CompareExchange must be one
+    // atomic read-modify-write against ordinary direct writes too. On success, report a mismatch in exchanged.
+    virtual bool ReadExclusive(GuestAddress, std::uint32_t, std::uint64_t&) { return false; }
+
+    virtual bool CompareExchange(GuestAddress, std::uint32_t, std::uint64_t, std::uint64_t, bool& exchanged) {
+        exchanged = false;
+        return false;
+    }
 
     // A store of several words asks for the words without a mapping first and writes the mapped ones only if all were
     // accepted. What the hook did for words before a refused one is not undone.
@@ -107,6 +117,9 @@ public:
 
     // The guest changed code in this range. Allowed inside Host hooks.
     void InvalidateCode(GuestAddress start, std::size_t size);
+
+    // Discard the local reservation on a guest context switch. A budget boundary alone preserves it.
+    void ClearExclusive() noexcept;
 
     // Any thread. The current or next Run returns HaltRequested within a bounded number of instructions.
     void RequestHalt() noexcept;

@@ -116,13 +116,17 @@ def build(clang, base, thumb):
     image = bytearray(b"\0\xDF\0\xDF" if thumb else struct.pack("<I", 0xEF000000))  # svc #0: where programs return to
     entries = {}
     with tempfile.TemporaryDirectory() as directory:
-        for source in ("micro.s", "mixed.c", "game.c", "conditional.s", "vfp.c"):
+        for source in ("micro.s", "mixed.c", "game.c", "conditional.s", "vfp.c", "neon.c"):
             output = pathlib.Path(directory) / (source + ".o")
             flags = [*FLAGS, "-mthumb" if thumb else "-marm"] + (["-DTHUMB"] if thumb else [])
             if source == "vfp.c":
                 flags += VFP_FLAGS
+            if source == "neon.c":
+                flags += ["-mfpu=neon", "-mfloat-abi=softfp", "-ffp-contract=off"]
             language = ["-x", "assembler-with-cpp"] if source.endswith(".s") else []
             subprocess.run([clang, *flags, *language, "-c", str(HERE / source), "-o", str(output)], check=True)
+            if source == "neon.c":
+                image += b"\0" * (-len(image) % 16)
             start = len(image)
             text, symbols, absolute = load_text(output, base + start)
             image += text

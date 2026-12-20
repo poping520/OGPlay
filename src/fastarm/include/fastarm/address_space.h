@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -50,6 +51,12 @@ public:
     [[nodiscard]] std::uint64_t Generation() const noexcept { return generation_; }
 
 private:
+    friend class Cpu;
+    // Eight-byte reservation granules. Hash collisions can only make a store-exclusive fail spuriously.
+    static constexpr unsigned kMonitorSlots = 4096;
+    std::unique_ptr<std::atomic<std::uint64_t>[]> monitor_ =
+        std::make_unique<std::atomic<std::uint64_t>[]>(kMonitorSlots);
+
     struct Free {
         void operator()(void* pointer) const noexcept;
     };

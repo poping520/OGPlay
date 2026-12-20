@@ -143,12 +143,12 @@ int main(int argc, char** argv) {
         oracle.stopped = false;
         oracle.refused = false;
     };
-    const auto same_state = [&] {
+    const auto same_state = [&](std::uint32_t fpscr_mask = 0xF7F7009F) {
         const auto& expected = jit.Regs();
         const auto& actual = cpu.State().regs;
         return std::equal(actual.begin(), actual.end(), expected.begin()) &&
                ((jit.Cpsr() ^ cpu.State().cpsr) & 0xFE0FFC20) == 0 &&  // NZCVQ, GE, IT, T
-               jit.ExtRegs() == cpu.Vfp().regs && ((jit.Fpscr() ^ cpu.Vfp().fpscr) & 0xF7F7009F) == 0 &&
+               jit.ExtRegs() == cpu.Vfp().regs && ((jit.Fpscr() ^ cpu.Vfp().fpscr) & fpscr_mask) == 0 &&
                std::memcmp(oracle.data.data(), data, kDataSize) == 0;
     };
     const auto report_state = [&] {
@@ -354,6 +354,62 @@ int main(int argc, char** argv) {
     }
     Report("single vfp instructions: " + std::to_string(executed) + " compared, " + std::to_string(rejected) +
            " refused, " + std::to_string(mismatches) + " mismatches");
+    executed = rejected = 0;
+    std::uint64_t excluded = 0;
+    for (std::uint64_t i = 0; i < singles && mismatches < 5; ++i) {
+        test::Random random(i + 311);
+        const bool thumb = i & 1;
+        auto word = 0xF2000000 | (random.Next() & 0x1FFFFFF);
+        const bool transfer = random.Below(6) == 0;
+        if (transfer) word = 0xF4000000 | (random.Next() & 0xEFFFFF);
+        const auto raw = !thumb     ? word
+                         : transfer ? (word & 0xFFFFFF) | 0xF9000000
+                                    : ((word & 0xFFFFFF) | 0xEF000000 | ((word & 0x1000000) << 4));
+        test::Program program;
+        program.code = {std::uint16_t(thumb ? raw >> 16 : raw), std::uint16_t(thumb ? raw : raw >> 16)};
+        for (auto& r : program.registers)
+            r = kDataBase + 0x1000 + 32 * random.Below(64);
+        program.registers[15] = kCodeBase;
+        program.cpsr = thumb ? 0x30 : 0x10;
+        for (auto& v : program.vfp)
+            v = random.Below(3) ? random.Next() : InterestingValue(random);
+        program.fpscr = random.Next() & 0xF7C00000;
+        start(program, i);
+        const auto result = cpu.Run(1);
+        // Random invalid ASIMD encodings can hit a translator assertion in Dynarmic. The
+        // independent direction here checks accepted instructions. Negative cases live in fastarm_tests.
+        if (result.reason == StopReason::UnsupportedInstruction) {
+            ++rejected;
+            if (cpu.State().regs != program.registers || cpu.State().cpsr != program.cpsr ||
+                cpu.Vfp().regs != program.vfp || cpu.Vfp().fpscr != program.fpscr || result.executed != 0 ||
+                std::memcmp(oracle.data.data(), data, kDataSize) != 0) {
+                ++mismatches;
+                Report("effect on rejected NEON " + Hex(raw));
+            }
+            continue;
+        }
+        // The pinned translator lacks VQRSHL, refuses 64-bit VQADD/VQSUB and implements
+        // VRECPS/VRSQRTS with the fused A64 step instead of AArch32's two roundings.
+        if ((word & 0xFE800F10) == 0xF2000510 || (word & 0xFEB00D10) == 0xF2300010 ||
+            (word & 0xFF900F10) == 0xF2000F10) {
+            ++excluded;
+            continue;
+        }
+        jit.Step();
+        // D-form estimate on Dynarmic also divides by zero in the two unused lanes.
+        const bool estimate = (word & 0xFFBF0F50) == 0xF3BB0500;
+        const bool extra_dzc = estimate && (jit.Fpscr() & 2) && !(cpu.Vfp().fpscr & 2);
+        if (!oracle.refused && result.reason == StopReason::BudgetExhausted &&
+            same_state(extra_dzc ? 0xFFF7009D : 0xFFF7009F)) {
+            ++executed;
+            continue;
+        }
+        ++mismatches;
+        Report("MISMATCH neon " + Hex(raw) + (oracle.refused ? " dyn refused" : "") + " before " + Hex(program.fpscr));
+        if (!oracle.refused) report_state();
+    }
+    Report("single NEON instructions: " + std::to_string(executed) + " compared, " + std::to_string(rejected) +
+           " refused, " + std::to_string(excluded) + " outside oracle, " + std::to_string(mismatches) + " mismatches");
     if (argc > 3) {
         for (const auto& [form, count] : refused)
             Report("  " + form + " x" + std::to_string(count));

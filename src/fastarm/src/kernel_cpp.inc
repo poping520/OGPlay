@@ -161,7 +161,7 @@ SIMPLE(SETCI, c = OP_IMM)
         const std::uintptr_t bias = ctx->read_table[address >> AddressSpace::kPageBits];                               \
         if (bias == 0 || (address & (sizeof(type) - 1)) != 0) [[unlikely]]                                             \
             GO(SLOW);                                                                                                  \
-        const std::uint32_t value = static_cast<std::uint32_t>(*reinterpret_cast<const type*>(bias + address));        \
+        const std::uint32_t value = static_cast<std::uint32_t>(LoadAligned<type>(bias + address));                     \
         RA = value;                                                                                                    \
         writeback;                                                                                                     \
         NEXT;                                                                                                          \
@@ -172,7 +172,7 @@ SIMPLE(SETCI, c = OP_IMM)
         const std::uintptr_t bias = ctx->write_table[address >> AddressSpace::kPageBits];                              \
         if (bias == 0 || (address & (sizeof(type) - 1)) != 0) [[unlikely]]                                             \
             GO(SLOW);                                                                                                  \
-        *reinterpret_cast<type*>(bias + address) = static_cast<type>(RA);                                              \
+        StoreAligned<type>(bias + address, RA);                                                                        \
         writeback;                                                                                                     \
         NEXT;                                                                                                          \
     }
@@ -212,10 +212,10 @@ STORE(STRB_PRE, GuestByte, RB + OP_IMM, RB = address)
 
 GROUP(GROUP_R, read_table)
 GROUP(GROUP_W, write_table)
-SIMPLE(LDP, const auto* p = reinterpret_cast<const GuestWord*>(ctx->temp); RA = p[0]; RB = p[1]; ctx->temp += 8)
-SIMPLE(STP, auto* p = reinterpret_cast<GuestWord*>(ctx->temp); p[0] = RA; p[1] = RB; ctx->temp += 8)
-SIMPLE(LDR1, RA = *reinterpret_cast<const GuestWord*>(ctx->temp); ctx->temp += 4)
-SIMPLE(STR1, *reinterpret_cast<GuestWord*>(ctx->temp) = RA; ctx->temp += 4)
+SIMPLE(LDP, RA = LoadAligned<GuestWord>(ctx->temp); RB = LoadAligned<GuestWord>(ctx->temp + 4); ctx->temp += 8)
+SIMPLE(STP, StoreAligned<GuestWord>(ctx->temp, RA); StoreAligned<GuestWord>(ctx->temp + 4, RB); ctx->temp += 8)
+SIMPLE(LDR1, RA = LoadAligned<GuestWord>(ctx->temp); ctx->temp += 4)
+SIMPLE(STR1, StoreAligned<GuestWord>(ctx->temp, RA); ctx->temp += 4)
 
 #define TAKE_BRANCH                                                                                                    \
     const std::uint64_t slot = ip[1];                                                                                  \

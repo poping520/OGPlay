@@ -18,6 +18,7 @@ namespace native {
 // Clang-format would sort these: the second one relies on nothing from the first.
 #include "guest/game.c"
 #include "guest/vfp.c"
+#include "guest/neon.c"
 }  // namespace native
 
 namespace fastarm::bench {
@@ -195,6 +196,18 @@ constexpr Benchmark kBenchmarks[] = {
     {"t-particles", "", t_vfp_particles, 10, native::vfp_particles},
     {"vfp", "the last five together", k_vfp_all, 2, native::vfp_all},
     {"t-vfp", "", t_vfp_all, 2, native::vfp_all},
+    {"neon-int", "four lanes of integer multiply-add and mixing", k_neon_int, 16, native::neon_int},
+    {"t-neon-int", "", t_neon_int, 16, native::neon_int},
+    {"neon-f32", "scale and translate points, accumulate", k_neon_f32, 16, native::neon_f32},
+    {"t-neon-f32", "", t_neon_f32, 16, native::neon_f32},
+    {"neon-pairs", "interleaved coordinates", k_neon_pairs, 16, native::neon_pairs},
+    {"t-neon-pairs", "", t_neon_pairs, 16, native::neon_pairs},
+    {"neon", "all three vector workloads", k_neon_all, 8, native::neon_all},
+    {"t-neon", "", t_neon_all, 8, native::neon_all},
+    {"exclusive", "uncontended atomic increment", k_exclusive, 100, native::exclusive},
+    {"t-exclusive", "", t_exclusive, 100, native::exclusive},
+    {"entry-neon", "short integer calls after SIMD", kShortFunction, 100, nullptr, kTickBudget, true},
+    {"t-entry-neon", "", kThumbShortFunction | 1, 100, nullptr, kTickBudget, true},
     {"mixed-50k", "mixed in runs of 50000 instructions", k_mixed_all, 2, native::mixed_all, kTickBudget},
     {"t-mixed-50k", "", t_mixed_all, 2, native::mixed_all, kTickBudget},
     {"entry", "embedder calls a function of 15 instructions", kShortFunction, 100, nullptr, kTickBudget, true},
@@ -456,6 +469,11 @@ public:
 
     // Gives the Cpu the history that the benchmark asks for.
     void Prepare(const Benchmark& benchmark) {
+        if (std::string(benchmark.name).ends_with("entry-neon")) {
+            ok_ = ok_ && Execute({"", "", k_neon_all, 1, nullptr}, 1).ok;
+            ClearData();
+            return;
+        }
         if (!benchmark.after_vfp) return;
         for (const std::uint32_t entry : {std::uint32_t{k_vfp_all}, std::uint32_t{t_vfp_all}})
             ok_ = ok_ && Execute({"", "", entry, 1, nullptr}, 1).ok;

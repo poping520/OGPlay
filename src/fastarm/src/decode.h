@@ -41,6 +41,11 @@ enum class Class : std::uint8_t {
     BranchRegister,  // BX, BLX
     CompareBranch,   // CBZ; CBNZ with bit 20. rn in 19:16
     TableBranch,     // TBB; TBH with bit 20. rn in 19:16, rm in 3:0
+    Exclusive,       // A32 fields, explicit second register in 11:8, byte offset in imm
+    Barrier,         // DSB, DMB, ISB or CLREX
+    ThreadPointer,
+    NeonData,  // Advanced SIMD, top nibble replaced with the condition
+    NeonMemory,
     // VFP. `word` is the A32 encoding, which T32 shares.
     VfpData,      // VFP registers only
     VfpCompare,   // VCMP, VCMPE

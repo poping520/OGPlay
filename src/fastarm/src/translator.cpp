@@ -3,6 +3,7 @@
 #include "batch.h"
 #include "decode.h"
 #include "reference.h"
+#include "neon.h"
 #include "vfp.h"
 
 #include <algorithm>
@@ -175,7 +176,8 @@ FlagEffects EffectsOf(const Instruction& insn, std::uint8_t recoverable) {
     if (insn.cls == Class::DataProcessing) {
         const DataFields f(insn.word);
         if (f.UsesCarry() || f.Rrx()) effects.reads |= kFlagC;
-    } else if (insn.cls == Class::Slow || insn.cls == Class::Helper || insn.cls == Class::VfpControl) {
+    } else if (insn.cls == Class::Slow || insn.cls == Class::Helper ||
+               (insn.cls >= Class::Exclusive && insn.cls <= Class::NeonMemory) || insn.cls == Class::VfpControl) {
         effects.reads = kFlagAll;
     } else if (IsTransfer(insn.cls)) {
         effects.reads = stop;
@@ -919,11 +921,195 @@ private:
         Emit(OpId::BXR, reg, 0, 0, ordinal_ + 1);
     }
 
+    // Table layout follows the assembler macros. Only the translator sees register numbers,
+    // lane indices and the source encoding. No host instructions are generated here.
+    struct VectorHandlers {
+#define VECTOR(name, count, ...) std::uint32_t name[count];
+#include "neon_ops.def"
+#undef VECTOR
+    };
+
+    void Vector(unsigned offset, unsigned index, std::uint32_t payload, unsigned result = 0) {
+        const auto slot = offset / 4 + index;
+        Emit(OpId::NEON, slot & 255, slot >> 8, result, payload);
+    }
+
+    void EmitNeon(std::uint32_t word) {
+        using enum NeonOp;
+        const auto f = DecodeNeon(word);
+        const auto op = f.op;
+        const bool q = f.count * f.bits == 128;
+        if (op == Invalid) {
+            Emit(OpId::SLOW, 0, 0, 0);
+            return;
+        }
+        const unsigned shape = 2 * (std::countr_zero(f.bits) - 3) + q;
+        auto n = 8 * f.n, m = 8 * f.m;
+        if (op == Shl || op == RShl || op == QShl || op == QRShl) std::swap(n, m);
+        if (f.scalar) m += f.shift * 4;
+        const auto payload = n | (m << 8) | (f.d << 19);
+        // A SIMD handler can leave FPCR in standard mode. The next scalar op must check it.
+        if (op >= FAdd || op == QAdd || op == QSub || op == QShl || op == QRShl || op == QShrN) environment_ = false;
+#define OFFSET(name) offsetof(VectorHandlers, name)
+        // The immediate predecessor may still have the exact D or Q result in v0. A
+        // memory op never advertises one: its slow path can resume with a different v0.
+        const unsigned tag = q ? 64 : 32;
+        const unsigned result = tag + f.d;
+        const auto* prev = FusionCandidate();
+        const unsigned last = prev && prev->id == OpId::NEON ? prev->c : 0;
+        if (op == Orr && f.n == f.m) {
+            Vector(last == tag + f.n ? OFFSET(CopyLast) : OFFSET(Copy), q, payload, result);
+            return;
+        }
+        if (!f.scalar && (last == tag + f.n || last == tag + f.m) &&
+            (op == Eor || (op == Add && f.bits == 32) || op == FAdd || op == FMul)) {
+            const unsigned other = last == tag + f.n ? m : n;
+            Vector(op == Eor    ? OFFSET(XorLast)
+                   : op == Add  ? OFFSET(AddLast)
+                   : op == FAdd ? OFFSET(FAddLast)
+                                : OFFSET(FMulLast),
+                   q, other | (f.d << 19), result);
+            return;
+        }
+        if (f.scalar) {
+            if (op == FMul || op == FMla || op == FMls) {
+                Vector(op == FMul   ? OFFSET(FMulLane)
+                       : op == FMla ? OFFSET(FMlaLane)
+                                    : OFFSET(FMlsLane),
+                       q, payload, result);
+                return;
+            }
+        } else
+            switch (op) {
+#define ALU(name, variants)                                                                                            \
+    case name: Vector(OFFSET(name), shape + f.u * variants, payload, result); return
+                ALU(Trn, 0);
+                ALU(Zip, 0);
+                ALU(Uzp, 0);
+                ALU(Add, 0);
+                ALU(Sub, 0);
+                ALU(Mul, 0);
+                ALU(Mla, 0);
+                ALU(Mls, 0);
+                ALU(Eq, 0);
+                ALU(Test, 0);
+                ALU(QAdd, 8);
+                ALU(QSub, 8);
+                ALU(HAdd, 6);
+                ALU(RHAdd, 6);
+                ALU(HSub, 6);
+                ALU(Ge, 6);
+                ALU(Gt, 6);
+                ALU(Max, 6);
+                ALU(Min, 6);
+                ALU(Abd, 6);
+                ALU(Aba, 6);
+                ALU(Shl, 8);
+                ALU(RShl, 8);
+                ALU(QShl, 8);
+                ALU(QRShl, 8);
+#undef ALU
+#define SIMPLE(name)                                                                                                   \
+    case name: Vector(OFFSET(name), q, payload, result); return
+                SIMPLE(And);
+                SIMPLE(Bic);
+                SIMPLE(Orr);
+                SIMPLE(Orn);
+                SIMPLE(Eor);
+                SIMPLE(Bsl);
+                SIMPLE(BitInsert);
+                SIMPLE(Bif);
+                SIMPLE(FAdd);
+                SIMPLE(FSub);
+                SIMPLE(FMul);
+                SIMPLE(FMla);
+                SIMPLE(FMls);
+                SIMPLE(FMax);
+                SIMPLE(FMin);
+                SIMPLE(FAbd);
+                SIMPLE(FEq);
+                SIMPLE(FGe);
+                SIMPLE(FGt);
+                SIMPLE(FACge);
+                SIMPLE(FACgt);
+                SIMPLE(FAbs);
+                SIMPLE(FNeg);
+                SIMPLE(FRecpe);
+                SIMPLE(FRsqrte);
+#undef SIMPLE
+            case Sra:
+                if (f.bits == 64) break;
+                Vector(f.u ? OFFSET(USRA) : OFFSET(SSRA), 56 * q + f.bits - 8 + f.shift - 1, m | (f.d << 19));
+                return;
+            case QShrN:
+                if (f.round) break;
+                Vector(f.u ? OFFSET(UQSHRN) : OFFSET(SQSHRN), f.bits - 8 + f.shift - 1, m | (f.d << 19));
+                return;
+            case Imm:
+                if ((f.immediate & 255) || std::uint32_t(f.immediate) != (f.immediate >> 32)) break;
+                Vector(OFFSET(Imm), q, std::uint32_t(f.immediate) | (FA_CTX_VFP / 8 + f.d));
+                return;
+            default: break;
+            }
+#undef OFFSET
+        Emit(OpId::SLOW, 0, 0, 0);
+    }
+
+    void EmitExtension(const Instruction& insn) {
+        const auto w = insn.word, rn = Bits(w, 19, 16), rd = Bits(w, 15, 12), rm = w & 15;
+        switch (insn.cls) {
+        case Class::NeonData: EmitNeon(w); return;
+        case Class::NeonMemory: {
+            NeonTransfer t{};
+            if (!DecodeNeonTransfer(w, t) || t.single) break;
+            const unsigned payload = (FA_CTX_VFP / 8 + t.d) | ((t.alignment - 1) << 8);
+            if (t.structures == 1) {
+                Vector(Bit(w, 21) ? offsetof(VectorHandlers, Load) : offsetof(VectorHandlers, Store),
+                       (t.registers - 1) * 16 + rn, payload);
+            } else {
+                if (t.stride != t.registers) break;
+                Emit(OpId::MOV, T, rn, 0);
+                const auto group = t.registers == 2 ? 3 : t.structures - 2;
+                Vector(Bit(w, 21) ? offsetof(VectorHandlers, InterLoad) : offsetof(VectorHandlers, InterStore),
+                       group * 3 + Bits(w, 7, 6), payload);
+            }
+            if (rm == 13)
+                Emit(OpId::ADDI, rn, rn, 0, t.Size());
+            else if (rm != 15)
+                Emit(OpId::ADD, rn, rn, rm);
+            return;
+        }
+        case Class::ThreadPointer: Emit(OpId::TLS, rd, 0, 0); return;
+        case Class::Barrier: {
+            const auto op = Bits(w, 7, 4);
+            Emit(op == 1 ? OpId::CLREX : op == 4 ? OpId::DSB : op == 5 ? OpId::DMB : OpId::ISB, 0, 0, 0);
+            return;
+        }
+        case Class::Exclusive:
+            if (Bits(w, 22, 21) != 0) break;
+            if (Bit(w, 20))
+                Emit(OpId::LDREX, rd, rn, 0, insn.imm);
+            else {
+                Emit(OpId::STREX, rm, rn, 0, insn.imm);
+                Emit(OpId::MOV, rd, T, 0);
+            }
+            return;
+        default: break;
+        }
+        Emit(OpId::SLOW, 0, 0, 0);
+    }
+
     void EmitInstruction(const Instruction& insn) {
         current_ = &insn;
         const unsigned condition = Condition(insn);
         if (insn.cls == Class::Nop) return;
-        if (insn.cls == Class::Slow) {
+        if (insn.cls >= Class::Exclusive && insn.cls <= Class::NeonMemory && kernel_.fused) {
+            const auto skip = condition < 14 ? BeginSkip(condition) : 0;
+            EmitExtension(insn);
+            if (condition < 14) EndSkip(skip);
+            return;
+        }
+        if (insn.cls == Class::Slow || (insn.cls >= Class::Exclusive && insn.cls <= Class::NeonMemory)) {
             Emit(OpId::SLOW, 0, 0, 0);
             return;
         }

@@ -1,6 +1,7 @@
 #pragma once
 
 // Layout shared by the C++ and assembly kernels. Offsets are checked by static_assert below.
+#define FA_MONITOR_BITS 12
 #define FA_CTX_REGS 0
 #define FA_CTX_BATCH_TEMP 64
 #define FA_CTX_BATCH_ONES 68
@@ -17,6 +18,12 @@
 #define FA_CTX_FPSCR_NZCV 144
 #define FA_CTX_LITERAL_BASE 148
 #define FA_CTX_VFP_ACTIVE 152
+#define FA_CTX_THREAD_POINTER 228
+#define FA_CTX_MONITOR 608
+#define FA_CTX_VERSION 616
+#define FA_CTX_EXPECTED 624
+#define FA_CTX_ADDRESS 632
+#define FA_CTX_SIZE 636
 #define FA_CTX_VFP 304
 #define FA_CTX_FPSCR (FA_CTX_VFP + 256)
 #define FA_CTX_VFP_ZERO (FA_CTX_VFP + 272)
@@ -65,6 +72,7 @@
 
 #include "fastarm/cpu.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 
@@ -83,6 +91,14 @@ constexpr std::uint32_t JumpSlot(std::uint32_t pc) {
     return ((pc ^ (pc >> FA_JUMP_CACHE_FOLD)) >> 1) & ((1U << FA_JUMP_CACHE_BITS) - 1);
 }
 
+struct Reservation {
+    std::atomic<std::uint64_t>* versions = nullptr;
+    std::uint64_t version = 0;
+    std::uint64_t value = 0;
+    GuestAddress address{};
+    std::uint32_t size = 0;  // zero means no reservation
+};
+
 struct Context {
     std::uint32_t regs[16];  // [15] is valid only outside the kernels and has the format of Decoded::pc
     std::uint32_t batch_temp;
@@ -100,7 +116,7 @@ struct Context {
     std::int32_t fresh = FA_EPOCH_INSTRUCTIONS;
     std::uint32_t fpscr_nzcv = 0;  // these bits of VfpState::fpscr are only up to date where the embedder can see them
     std::uint32_t literal_base = 0;  // base address of pc-relative VFP loads
-    std::uint32_t vfp_active = 0;    // the assembly kernel runs and FPCR and FPSR are those of the guest, see HookScope
+    std::uint64_t vfp_active = 0;    // the assembly kernel runs and FPCR and FPSR are those of the guest, see HookScope
 
     // Of Cpu::Impl, which uses them in every Run: in front of the register file they are in reach of short offsets. The
     // registers are copied by vector instructions, which makes a short Run 6% slower if they are not aligned.
@@ -120,8 +136,15 @@ struct Context {
     std::uint64_t host_fpcr = 0;  // while vfp_active
     std::uint64_t host_fpsr = 0;
     std::uint32_t vfp_result[2] = {};  // register of the last VLDR or VSTR in the reference interpreter
+    Reservation exclusive;
 };
 
+static_assert(offsetof(Context, state) + offsetof(CpuState, thread_pointer) == FA_CTX_THREAD_POINTER);
+static_assert(offsetof(Context, exclusive) + offsetof(Reservation, versions) == FA_CTX_MONITOR);
+static_assert(offsetof(Context, exclusive) + offsetof(Reservation, version) == FA_CTX_VERSION);
+static_assert(offsetof(Context, exclusive) + offsetof(Reservation, value) == FA_CTX_EXPECTED);
+static_assert(offsetof(Context, exclusive) + offsetof(Reservation, address) == FA_CTX_ADDRESS);
+static_assert(offsetof(Context, exclusive) + offsetof(Reservation, size) == FA_CTX_SIZE);
 static_assert(offsetof(Context, regs) == FA_CTX_REGS);
 static_assert(offsetof(Context, batch_temp) == FA_CTX_BATCH_TEMP);
 static_assert(offsetof(Context, batch_ones) == FA_CTX_BATCH_ONES);

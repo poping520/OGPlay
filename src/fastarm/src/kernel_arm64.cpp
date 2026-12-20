@@ -6,6 +6,7 @@ extern "C" const std::uint32_t fastarm_arm64_blocks[];
 extern "C" const std::uint32_t fastarm_arm64_vfp_s[];
 extern "C" const std::uint32_t fastarm_arm64_vfp_d[];
 extern "C" const std::uint32_t fastarm_arm64_vfp_blocks[];
+extern "C" const std::uint32_t fastarm_arm64_neon[];
 extern "C" void fastarm_arm64_run(fastarm::Context* context);
 
 namespace fastarm {
@@ -17,6 +18,7 @@ std::uint64_t Encode(const MicroOp& op) noexcept {
     if (op.id == OpId::BLOCK) return fastarm_arm64_blocks[op.imm];
     const std::uint32_t check = op.prepared ? 4 : 0;  // skips that of VFP_ENVIRONMENT
     const auto with_imm = [&](std::uint32_t handler) { return (handler + check) | std::uint64_t{op.imm} << 32; };
+    if (op.id == OpId::NEON) return with_imm(fastarm_arm64_neon[op.a | op.b << 8]);
     if (op.id == OpId::VGROUP_S) return with_imm(fastarm_arm64_vfp_s[op.a | op.b << 8]);
     if (op.id == OpId::VGROUP_D) return with_imm(fastarm_arm64_vfp_d[op.a | op.b << 8]);
     if (op.id >= OpId::VBLOCK_LD && op.id <= OpId::VBLOCK_STD) {

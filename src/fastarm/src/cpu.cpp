@@ -44,6 +44,8 @@ struct Cpu::Impl : KernelOwner {
         : KernelOwner{}, memory(address_space), host(host_hooks), options(cpu_options),
           kernel(SelectKernel(options.backend)), translator(memory, kernel, options.code_cache_ops, stats) {
         execute_slow = [](KernelOwner* owner, std::uint64_t* op) { return static_cast<Impl*>(owner)->ExecuteSlow(op); };
+        static_assert(AddressSpace::kMonitorSlots == 1 << FA_MONITOR_BITS);
+        exclusive.versions = memory.monitor_.get();
         read_table = memory.ReadTable();
         write_table = memory.WriteTable();
         jump_cache = translator.JumpCache();
@@ -68,6 +70,7 @@ struct Cpu::Impl : KernelOwner {
 
     void ApplyCodeChanges() {
         if (range_count > ranges.size() || generation != memory.Generation()) {
+            if (generation != memory.Generation()) exclusive.size = 0;
             translator.Flush();
             ClearJumpCache();
             generation = memory.Generation();
@@ -419,6 +422,10 @@ void Cpu::InvalidateCode(GuestAddress start, std::size_t size) {
     constexpr std::uint64_t kEnd = std::uint64_t{1} << 32;
     const std::uint64_t first = Value(start);
     impl_->Invalidate(first, first + std::min<std::uint64_t>(size, kEnd - first));
+}
+
+void Cpu::ClearExclusive() noexcept {
+    impl_->exclusive.size = 0;
 }
 
 void Cpu::RequestHalt() noexcept {

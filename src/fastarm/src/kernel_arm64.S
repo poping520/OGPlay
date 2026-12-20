@@ -10,9 +10,9 @@
 //   x19      current op            x20  handler base        x21  remaining budget
 //   x22/x23  read / write table    x24  jump cache, ops     x25  Context
 //   x26/x30  scratch               x27  Context::vfp_active x28  header of the running trace
-//   v0-v3    scratch; the guest's VFP registers stay in Context. v0 also keeps the result of a VFP op for the next one.
+//   v0-v5    scratch; the guest's VFP registers stay in Context. v0 also keeps the result of a VFP op for the next one.
 //   FPCR     the guest's modes, FPSR its cumulative flags since fa_vfp_start, both only if x27 is not zero. A handler that
-//            depends on them starts with VFP_ENVIRONMENT, all others leave them alone.
+//            depends on them starts with VFP_ENVIRONMENT or SIMD_ENV, all others leave them alone.
 //   x18      reserved by the platform
 //
 // Guest registers always have zero upper halves.
@@ -905,7 +905,7 @@ fa_\name\()_end:
     .rept   FA_VFP_PADDING / 4
     nop
     .endr
-    cbz     x27, fa_vfp_start
+    cbz     w27, fa_vfp_start
 .endm
 
 // x16 = n, x26 = m, x17 = d
@@ -1124,7 +1124,7 @@ fa_\name\()_end:
     .endr
     .if calculates
     TABLE_ENTRY FA_VFP_PADDING
-    cbz     x27, fa_vfp_start
+    cbz     w27, fa_vfp_start
     .else
     TABLE_ENTRY
     .endif
@@ -1352,7 +1352,7 @@ fa_\name\()_end:
     mov     w16, #0
     cbz     x27, 1f
     mrs     x16, fpsr
-1:  mov     w17, #0x9f
+1:  ldr     w17, fa_fpsr_mask
     ldr     w26, [x25, #FA_CTX_FPSCR]
     and     w16, w16, w17
     ldr     w17, [x25, #FA_CTX_FPSCR_NZCV]
@@ -1450,7 +1450,7 @@ fa_\name\()_end:
     and     w16, w16, #0xf0000000
     msr     nzcv, x16
     ldr     x21, [x25, #FA_CTX_BUDGET]
-    ldr     w27, [x25, #FA_CTX_VFP_ACTIVE]
+    ldr     x27, [x25, #FA_CTX_VFP_ACTIVE]
     RELOAD_GUEST
 .endm
 
@@ -1508,7 +1508,7 @@ fa_slow_stored:
     ldr     d0, [x25, #FA_CTX_VFP_RESULT]
     LOAD_GUEST
     NEXT
-1:  ldr     w27, [x25, #FA_CTX_VFP_ACTIVE]
+1:  ldr     x27, [x25, #FA_CTX_VFP_ACTIVE]
     mov     w16, #FA_EXIT_STOP
     b       fa_return
 
@@ -1577,8 +1577,9 @@ fa_vfp_left:
     .p2align 4
 fa_vfp_leave:
     mrs     x16, fpsr
-    str     wzr, [x25, #FA_CTX_VFP_ACTIVE]
+    str     xzr, [x25, #FA_CTX_VFP_ACTIVE]
     mov     w17, #0x9f
+    movk    w17, #0x0800, lsl #16
     ldr     w26, [x25, #FA_CTX_FPSCR]
     and     w17, w17, w16
     orr     w26, w26, w17
@@ -1603,6 +1604,8 @@ fa_vmsr:                                    // w17 = new FPSCR
     str     w26, [x25, #FA_CTX_FPSCR]
     and     w26, w26, #0x07c00000
     cbz     x27, 1f
+    mov     w27, #1
+    str     x27, [x25, #FA_CTX_VFP_ACTIVE]
     mrs     x16, fpcr
     msr     fpsr, xzr
     eor     x16, x16, x26
@@ -1953,11 +1956,12 @@ fa_vfp_fault0:
 // See VFP_ENVIRONMENT; v0 may hold the result of the last op. The modes of the guest are the same bits as those of the
 // host. Reading FPSR is slow and writing either register slower, so they are only written if that makes a difference.
 fa_vfp_start:
+    cbnz    x27, fa_scalar_mode
     mrs     x16, fpcr
     ldr     w17, [x25, #FA_CTX_FPSCR]
     mov     w27, #1
     str     x16, [x25, #FA_CTX_HOST_FPCR]
-    str     w27, [x25, #FA_CTX_VFP_ACTIVE]
+    str     x27, [x25, #FA_CTX_VFP_ACTIVE]
     and     w26, w17, #0x07c00000
     eor     x16, x16, x26
     cbz     x16, 1f
@@ -1971,6 +1975,8 @@ fa_vfp_start:
     add     x16, x20, x16
     br      x16
     VFP_SHAPES fastarm_arm64_vfp_s, FA_VFP_DEPTH_S, s, 2
+
+#include "kernel_neon.inc"
 
 #if defined(__ELF__)
     .section .note.GNU-stack, "", %progbits

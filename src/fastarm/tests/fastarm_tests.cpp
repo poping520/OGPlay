@@ -1,8 +1,10 @@
 #include "fastarm/cpu.h"
 #include "kernels.h"
+#include "neon.h"
 #include "random_program.h"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cfenv>
 #include <cstdio>
@@ -434,7 +436,320 @@ void VfpEncodingTests(Backend backend) {
     }
 }
 
+// These forms include legal operations that the pinned Dynarmic cannot serve as an oracle for.
+void NeonTests(Backend backend) {
+    const std::string name = std::string(BackendName(backend)) + " NEON ";
+    Machine m(backend);
+    auto& r = m.cpu.State().regs;
+    auto& fp = m.cpu.Vfp();
+    const auto run = [&](std::initializer_list<std::uint32_t> code) {
+        m.Load(code);
+        r[15] = kCodeBase;
+        m.cpu.State().cpsr = 0xA0000010;
+        return m.cpu.Run(1000);
+    };
+    fp.regs[2] = 0x80017F03;
+    fp.regs[4] = 0x010101FF;
+    auto result = run({0xF2020511, 0xEEF13A10, 0xEF000000});  // vqrshl.s8; vmrs
+    Check(result.executed == 3 && fp.regs[0] == 0x80027F02 && r[3] == 0x08000000 && fp.fpscr == r[3],
+          name + "round and saturate");
+    fp.regs[2] = ~0U;
+    fp.regs[3] = 0x7FFFFFFF;
+    fp.regs[4] = 1;
+    fp.fpscr = 0;
+    result = run({0xF2310012, 0xEEF13A10, 0xEEE14A10, 0xEF000000});  // vqadd.s64; vmrs; vmsr
+    Check(result.executed == 4 && fp.regs[0] == ~0U && fp.regs[1] == 0x7FFFFFFF && r[3] == 0x08000000 && !fp.fpscr,
+          name + "QC clear");
+    fp = {};
+    fp.regs[2] = fp.regs[3] = fp.regs[4] = fp.regs[5] = 0x3F800001;
+    run({0xF2010F12, 0xEF000000});  // vrecps, the multiply rounds before subtraction
+    Check(fp.regs[0] == 0x3F7FFFFC && fp.fpscr == 16, name + "reciprocal step");
+    run({0xF2210F12, 0xEF000000});
+    Check(fp.regs[0] == 0x3F7FFFFE && fp.fpscr == 16, name + "reciprocal square root step");
+    fp.fpscr = 0;
+    run({0xF3BB0501, 0xEF000000});
+    Check(fp.regs[0] == 0x3F7F8000 && !fp.fpscr, name + "estimate uses only D lanes");
+    r[0] = 0x92;
+    run({0xEEE00B10, 0xEE711B70, 0xEF000000});
+    Check(r[1] == 0xFFFFFF92 && fp.regs[3] == 0x92929292, name + "core duplication and signed extraction");
+
+    fp = {};
+    fp.regs[4] = 0x3F800000;
+    fp.regs[8] = 0x33800000;  // 1 + half an ulp
+    fp.regs[5] = 1;
+    fp.regs[6] = 0x7F800001;
+    fp.fpscr = 0x00400000;  // VFP rounds up
+#if FASTARM_HAS_ARM64_KERNEL
+    std::uint64_t host_before, host_after;
+    asm volatile("mrs %0, fpsr" : "=r"(host_before));
+    asm volatile("msr fpsr, %0" ::"r"(std::uint64_t{0x08000000}));
+#endif
+    std::fenv_t saved;
+    std::fegetenv(&saved);
+    std::fesetround(FE_DOWNWARD);
+    std::feclearexcept(FE_ALL_EXCEPT);
+    result = run({0xEE320A04, 0xF2020D44, 0xEEF13A10, 0xEE321A04, 0xEF000000});
+    const bool restored = std::fegetround() == FE_DOWNWARD && !std::fetestexcept(FE_ALL_EXCEPT);
+#if FASTARM_HAS_ARM64_KERNEL
+    asm volatile("mrs %0, fpsr" : "=r"(host_after));
+#endif
+    std::fesetenv(&saved);
+#if FASTARM_HAS_ARM64_KERNEL
+    asm volatile("msr fpsr, %0" ::"r"(host_before));
+    Check(host_after == 0x08000000, name + "restore host QC");
+#endif
+    Check(result.executed == 5 && restored && fp.regs[0] == 0x3F800000 && fp.regs[1] == 0 && fp.regs[2] == 0x3F800001 &&
+              r[3] == 0x00400091 && fp.fpscr == r[3],
+          name + "standard mode and host restoration");
+
+    for (unsigned i = 0; i < 24; i++)
+        m.low.data[i] = i + 1;
+    r[0] = kDataBase;
+    r[1] = kDataBase + 64;
+    result = run({0xF420044D, 0xF401044D, 0xEF000000});
+    Check(result.executed == 3 && r[0] == kDataBase + 24 && r[1] == kDataBase + 88 && fp.regs[0] == 0x08070201 &&
+              !std::memcmp(m.low.data, m.low.data + 64, 24),
+          name + "interleaved writeback");
+    r[2] = kDataBase + kDataSize / 2 - 7;
+    result = run({0xF4020A8D, 0xEF000000});
+    Check(result.executed == 2 && r[2] == kDataBase + kDataSize / 2 + 9 && m.high.data[0] == 20,
+          name + "cross-page store");
+    for (unsigned w : {0xF4220A8DU, 0xF4020A8DU, 0xF42208ADU}) {
+        const auto before = fp;
+        const auto addr = kDataBase + kDataSize - 8;
+        r[2] = addr;
+        result = run({w, 0xE3A02000, 0xEF000000});
+        Check(result.reason == StopReason::MemoryFault && result.executed == 0 && r[15] == kCodeBase &&
+                  Value(result.fault_address) == (w == 0xF42208AD ? addr : addr + 8) && r[2] == addr &&
+                  fp.regs == before.regs && m.high.data[m.high.size - 8] == 0,
+              name + "precise transfer " + Hex(w));
+    }
+    for (unsigned w : {0xF2021D44U, 0xF2020C54U, 0xF3BA040AU, 0xF4200B8FU, 0xF4A00CCFU, 0xF46FFA8FU, 0xF3B20342U}) {
+        const auto before = fp;
+        result = run({w, 0xEF000000});
+        Check(result.reason == StopReason::UnsupportedInstruction && !result.executed && r[15] == kCodeBase &&
+                  fp.regs == before.regs && fp.fpscr == before.fpscr,
+              name + "illegal " + Hex(w));
+    }
+    m.LoadThumb({0xBF08, 0xEF02, 0x0D44, 0xDF00});
+    fp.regs[0] = 9;
+    Check(m.cpu.Run(1000).executed == 3 && fp.regs[0] == 9, name + "failed IT condition");
+}
+
+// Compare a full threaded trace with the portable lane semantics, including aliases and
+// all register widths. Invalid encodings have their own negative tests above.
+void NeonDifferential(std::uint64_t programs) {
+    Machine ref(Backend::Reference), fast(DefaultBackend());
+    test::Random random(99);
+    std::uint64_t total = 0;
+    for (std::uint64_t i = 0; i < programs; i++) {
+        const bool thumb = i & 1;
+        std::vector<std::uint32_t> code;
+        while (code.size() < 48) {
+            auto w = 0xF2000000U | (random.Next() & 0x1FFFFFF);
+            if (DecodeNeon(w).op == NeonOp::Invalid) continue;
+            if (thumb) w = std::rotl(0xEF000000U | (w & 0xFFFFFF) | ((w & 0x1000000) << 4), 16);
+            code.push_back(w);
+        }
+        code.push_back(thumb ? 0xDF00 : 0xEF000000);
+        for (auto& v : ref.cpu.Vfp().regs)
+            v = random.Below(2) ? test::InterestingValue(random) : random.Next();
+        ref.cpu.Vfp().fpscr = random.Next() & 0xF7C00000;
+        fast.cpu.Vfp() = ref.cpu.Vfp();
+        for (Machine* m : {&ref, &fast}) {
+            m->Load(code);
+            m->cpu.State().regs[15] = kCodeBase;
+            m->cpu.State().cpsr = thumb ? 0x30 : 0x10;
+        }
+        const auto a = ref.cpu.Run(1000), b = fast.cpu.Run(1000);
+        total += a.executed;
+        if (!SameResult(a, b) || a.executed != 49 || ref.cpu.Vfp().regs != fast.cpu.Vfp().regs ||
+            ref.cpu.Vfp().fpscr != fast.cpu.Vfp().fpscr || ref.cpu.State().cpsr != fast.cpu.State().cpsr) {
+            Check(false, "NEON differential " + std::to_string(i) + " FPSCR " + Hex(ref.cpu.Vfp().fpscr) + "/" +
+                             Hex(fast.cpu.Vfp().fpscr));
+            return;
+        }
+    }
+    Report("NEON differential: " + std::to_string(total) + " instructions");
+}
+
+void ExclusiveTests(Backend backend) {
+    const std::string name = std::string(BackendName(backend)) + " exclusive ";
+    Machine m(backend);
+    auto& s = m.cpu.State();
+    s.thread_pointer = 0x12345678;
+    for (bool thumb : {false, true}) {
+        for (unsigned i = 0; i < 4; i++) {
+            const unsigned bytes = 1U << i;
+            constexpr unsigned a32[] = {0xE1C01F92, 0xE1E01F92, 0xE1801F92, 0xE1A01F92};
+            constexpr unsigned loads[] = {0xE8D02F4F, 0xE8D02F5F, 0xE8502F02, 0xE8D0247F};
+            constexpr unsigned stores[] = {0xE8C02F41, 0xE8C02F51, 0xE8402102, 0xE8C02471};
+            if (thumb)
+                m.LoadThumb({std::uint16_t(loads[i] >> 16), std::uint16_t(loads[i]), 0x3201,
+                             std::uint16_t(stores[i] >> 16), std::uint16_t(stores[i]), 0xEE1D, 0x3F70, 0xDF00});
+            else
+                m.Load({(a32[i] & 0xFFFF0FF0) | 0x0010200F, 0xE2822001, a32[i], 0xEE1D3F70, 0xEF000000});
+            std::memset(m.low.data, 0x11, 16);
+            s.regs[15] = kCodeBase;
+            s.regs[0] = kDataBase;
+            const auto result = m.cpu.Run(1000);
+            const auto at = thumb && bytes == 4 ? 8 : 0;
+            Check(result.executed == 5 && s.regs[1] == 0 && s.regs[3] == s.thread_pointer && m.low.data[at] == 0x12 &&
+                      s.regs[2] == (bytes == 1   ? 0x12U
+                                    : bytes == 2 ? 0x1112U
+                                                 : 0x11111112U) &&
+                      m.low.data[at + bytes] == 0x11 && (bytes != 8 || m.low.data[7] == 0x11),
+                  name + "width " + std::to_string(bytes));
+        }
+    }
+    m.Load({0xE1902F9F, 0xE1801F92, 0xEF000000, 0xF57FF01F, 0xE1801F92, 0xEF000000});
+    Cpu other(m.memory, nullptr, {.backend = backend});
+    auto reset = [&](Cpu& c) {
+        c.State() = {};
+        c.State().regs[0] = kDataBase;
+        c.State().regs[15] = kCodeBase;
+    };
+    for (int mode = 0; mode < 5; mode++) {
+        reset(m.cpu);
+        reset(other);
+        m.cpu.Run(1);
+        if (mode == 0) other.Run(1000);  // same-value peer STREX still invalidates
+        if (mode == 1) ++m.low.data[0];  // ordinary write, checked by the real CAS
+        if (mode == 2) s.regs[15] = kCodeBase + 12;
+        if (mode == 3) m.cpu.ClearExclusive();
+        const auto result = m.cpu.Run(1000);
+        Check(result.reason == StopReason::SupervisorCall && s.regs[1] == unsigned(mode != 4),
+              name + "reservation " + std::to_string(mode));
+    }
+    for (auto w : {0xE1901F9EU, 0xE1800F91U, 0xE1B01F9FU, 0xEE1D3F50U, 0xFE1D3F70U}) {
+        m.Load({w, 0xEF000000});
+        reset(m.cpu);
+        Check(m.cpu.Run(1000).reason == StopReason::UnsupportedInstruction, name + "illegal " + Hex(w));
+    }
+    m.Load({0xE1902F9F, 0xEF000000});
+    reset(m.cpu);
+    s.regs[0]++;
+    Check(m.cpu.Run(1000).reason == StopReason::MemoryFault && s.regs[15] == kCodeBase, name + "unaligned");
+
+    // An exclusive access cannot use the ordinary split read/write hooks as a CAS.
+    struct Device final : Host {
+        std::atomic<std::uint32_t> value{8};
+        bool deny = false;
+
+        SupervisorAction OnSupervisorCall(CpuState&, std::uint32_t) override { return SupervisorAction::Stop; }
+
+        bool ReadExclusive(GuestAddress address, std::uint32_t size, std::uint64_t& out) override {
+            out = value.load();
+            return size == 4 && Value(address) == 0x40000000;
+        }
+
+        bool CompareExchange(GuestAddress address, std::uint32_t size, std::uint64_t before, std::uint64_t after,
+                             bool& exchanged) override {
+            if (deny || size != 4 || Value(address) != 0x40000000) return false;
+            auto expected = static_cast<std::uint32_t>(before);
+            exchanged = value.compare_exchange_strong(expected, static_cast<std::uint32_t>(after));
+            return true;
+        }
+    } device;
+
+    Machine hooked(backend, &device);
+    hooked.Load({0xE1902F9F, 0xE2822001, 0xE1801F92, 0xEF000000});
+    auto& regs = hooked.cpu.State().regs;
+    regs[0] = 0x40000000;
+    regs[1] = 42;
+    device.deny = true;
+    auto denied = hooked.cpu.Run(1000);
+    Check(denied.reason == StopReason::MemoryFault && denied.fault_access == AccessType::Write &&
+              Value(denied.fault_address) == regs[0] && regs[1] == 42 && regs[15] == kCodeBase + 8 && device.value == 8,
+          name + "CAS fault");
+    device.deny = false;
+    regs[15] = kCodeBase;
+    Check(hooked.cpu.Run(1000).executed == 4 && device.value == 9 && regs[1] == 0, name + "CAS hook");
+
+    m.LoadThumb({0xE850, 0x2F00, 0xF3BF, 0x8F2F, 0xE840, 0x2100, 0xDF00});
+    s.regs[0] = kDataBase;
+    Check(m.cpu.Run(1000).executed == 4 && s.regs[1] == 1, name + "Thumb CLREX");
+    // STREXD may copy the same input to both halves. LDREXD still needs distinct outputs.
+    std::uint64_t pair = 0x1234567889ABCDEFULL;
+    std::memcpy(m.low.data, &pair, sizeof(pair));
+    m.LoadThumb({0xE8D0, 0x237F, 0xE8C0, 0x2271, 0xDF00});
+    auto stored = m.cpu.Run(1000);
+    std::memcpy(&pair, m.low.data, sizeof(pair));
+    Check(stored.reason == StopReason::SupervisorCall && stored.executed == 3 && !s.regs[1] &&
+              pair == 0x89ABCDEF89ABCDEFULL,
+          name + "Thumb STREXD repeated source");
+    m.LoadThumb({0xE8D0, 0x227F, 0xDF00});
+    Check(m.cpu.Run(1000).reason == StopReason::UnsupportedInstruction && s.regs[15] == kCodeBase,
+          name + "Thumb LDREXD repeated destination");
+    m.LoadThumb({0xBF08, 0xEE1D, 0x3F70, 0xDF00});
+    s.regs[3] = 9;
+    Check(m.cpu.Run(1000).executed == 3 && s.regs[3] == 9, name + "conditional TLS");
+    s.cpsr = 0x10;
+    m.Load({0xEE070FBA, 0xEE070F9A, 0xEE070F95, 0xEF000000});
+    reset(m.cpu);
+    Check(m.cpu.Run(1000).executed == 4, name + "legacy CP15 barriers");
+}
+
+// Exercise both directions of the race. Force ordinary accesses through the reference
+// interpreter, which also handles the last few instructions of a threaded Run.
+void ConcurrentAlignedAccessTest(bool exclusive_writer) {
+    Machine m(Backend::Reference);
+    Cpu peer(m.memory);
+    Cpu& writer = exclusive_writer ? peer : m.cpu;
+    Cpu& reader = exclusive_writer ? m.cpu : peer;
+    // Toggle a word between 0 and ~0. The reader traps if (value + 1) > 1.
+    m.Load({0xE5801000, 0xE5802000, 0xEAFFFFFC,              // STR, STR, B
+            0xE1903F9F, 0xE1E03003, 0xE1804F93, 0xEAFFFFFB,  // LDREX, MVN, STREX, B
+            exclusive_writer ? 0xE5903000U : 0xE1903F9FU, 0xE2834001, 0xE3540001, 0x9AFFFFFB, 0xEF000000});
+    writer.State().regs[0] = reader.State().regs[0] = kDataBase;
+    writer.State().regs[2] = ~0U;
+    writer.State().regs[15] = kCodeBase + (exclusive_writer ? 12 : 0);
+    reader.State().regs[15] = kCodeBase + 28;
+    std::atomic<bool> started{}, done{};
+    bool writing = true;
+    std::thread worker([&] {
+        do {
+            writing = writer.Run(4096).reason == StopReason::BudgetExhausted;
+            started.store(true);
+        } while (writing && !done.load());
+    });
+    while (!started.load())
+        std::this_thread::yield();
+    const auto result = reader.Run(1000000);
+    done.store(true);
+    worker.join();
+    Check(writing && result.reason == StopReason::BudgetExhausted,
+          std::string(exclusive_writer ? "STREX/LDR" : "STR/LDREX") + " concurrent word " +
+              Hex(reader.State().regs[3]));
+}
+
+void ConcurrentExclusiveTest() {
+    Machine m(DefaultBackend());
+    m.Load({0xE1902F9F, 0xE2822001, 0xE1801F92, 0xE3510000, 0x1AFFFFFA, 0xE2533001, 0x1AFFFFF8, 0xEF000000});
+    constexpr unsigned count = 20000;
+    std::thread workers[4];
+    bool ok[4]{};
+    for (unsigned i = 0; i < 4; i++) {
+        workers[i] = std::thread([&, i] {
+            Cpu cpu(m.memory, nullptr, {.backend = i == 0 ? Backend::Reference : DefaultBackend()});
+            auto& r = cpu.State().regs;
+            r[0] = kDataBase;
+            r[3] = count;
+            r[15] = kCodeBase;
+            ok[i] = cpu.Run(10000000).reason == StopReason::SupervisorCall;
+        });
+    }
+    for (auto& t : workers)
+        t.join();
+    std::uint32_t value;
+    std::memcpy(&value, m.low.data, 4);
+    Check(ok[0] && ok[1] && ok[2] && ok[3] && value == 4 * count,
+          "shared monitor atomic increments " + std::to_string(value));
+}
+
 void ContractTests(Backend backend) {
+    NeonTests(backend);
+    ExclusiveTests(backend);
     const std::string name = BackendName(backend);
     {  // hooks, device memory, code patching from a hook
         RecordingHost host;
@@ -561,8 +876,8 @@ void ContractTests(Backend backend) {
              0xFFFFFFFE},
             {"sdiv: the virtual CPU has no divider", {0xE710F110}, StopReason::UnsupportedInstruction, 0, 0, 0},
             {"swp", {0xE1020091}, StopReason::UnsupportedInstruction, 0, 0, 0},
-            {"ldrex", {0xE19D0F9F}, StopReason::UnsupportedInstruction, 0, 0, 0},
-            {"mrc", {0xEE1D0F70}, StopReason::UnsupportedInstruction, 0, 0, 0},
+            {"ldrex", {0xE19D0F9F, 0xEF000000}, StopReason::SupervisorCall, 8, 0, 0},
+            {"mrc", {0xEE1D0F70, 0xEF000000}, StopReason::SupervisorCall, 8, 0, 0},
             {"subs pc, lr", {0xE25EF004}, StopReason::UnsupportedInstruction, 0, 0, 0},
             // Thumb, two halves per word, the first one in the lower bits.
             {"t hints, barriers, preloads",
@@ -577,8 +892,8 @@ void ContractTests(Backend backend) {
             {"t udf", {0xDE00}, StopReason::UnsupportedInstruction, 0, 0, 0, 0x30},
             {"t udf.w", {0xA000F7F0}, StopReason::UnsupportedInstruction, 0, 0, 0, 0x30},
             {"t sdiv", {0xF0F1FB90}, StopReason::UnsupportedInstruction, 0, 0, 0, 0x30},
-            {"t ldrex", {0x0F00E85D}, StopReason::UnsupportedInstruction, 0, 0, 0, 0x30},
-            {"t mrc", {0x0F70EE1D}, StopReason::UnsupportedInstruction, 0, 0, 0, 0x30},
+            {"t ldrex", {0x0F00E85D, 0xDF00}, StopReason::SupervisorCall, 6, 0, 0, 0x30},
+            {"t mrc", {0x0F70EE1D, 0xDF00}, StopReason::SupervisorCall, 6, 0, 0, 0x30},
             {"t bx pc", {0xBF004778, 0xE28F0000, 0xEF000000}, StopReason::SupervisorCall, 12, 0, kCodeBase + 12, 0x30},
             {"t add pc, r0", {0x44872004, 0, 0xDF000000}, StopReason::SupervisorCall, 12, 0, 4, 0x30},
             {"t bxj", {0xF3C0A001, 0x8F00, 0xEF000000}, StopReason::SupervisorCall, 12, 0, kCodeBase + 8, 0x30},
@@ -1092,6 +1407,9 @@ void InvalidationTests(Backend backend) {
 
 int main(int argc, char** argv) {
     FamilyTest();
+    ConcurrentAlignedAccessTest(false);
+    ConcurrentAlignedAccessTest(true);
+    ConcurrentExclusiveTest();
     ContractTests(Backend::Reference);
     VfpContractTests(Backend::Reference);
     VfpEncodingTests(Backend::Reference);
@@ -1104,6 +1422,7 @@ int main(int argc, char** argv) {
         InvalidationTests(backend);
     }
     const std::uint64_t programs = argc > 1 ? std::strtoull(argv[1], nullptr, 10) : 3000;
+    NeonDifferential(programs);
     for (const bool vfp : {false, true}) {
         for (const bool thumb : {false, true}) {
             DifferentialTest(programs, thumb, vfp);

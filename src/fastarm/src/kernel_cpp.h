@@ -1,5 +1,6 @@
 #pragma once
 
+#include "direct_memory.h"
 #include "fastarm/address_space.h"
 #include "kernels.h"
 

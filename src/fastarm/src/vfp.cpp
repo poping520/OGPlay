@@ -1,6 +1,7 @@
 #include "vfp.h"
 
 #include "decode.h"
+#include "neon.h"
 
 #include <bit>
 
@@ -379,6 +380,125 @@ unsigned NextInBank(unsigned word, unsigned words) {
 }
 
 }  // namespace
+
+namespace {
+// The estimate is the rounded reciprocal (square root) at the midpoint of the input bin.
+unsigned Estimate(unsigned input, bool sqrt) {
+    if (!sqrt) return ((1U << 19) / (2 * input + 1) + 1) / 2;
+    const unsigned a = input < 256 ? 2 * input + 1 : 2 * (input | 1);
+    unsigned result = 256;
+    for (unsigned bit = 128; bit; bit >>= 1) {
+        const unsigned trial = 2 * (result + bit) - 1;
+        if (a * trial * trial < (1U << 28)) result += bit;
+    }
+    return result;
+}
+
+std::uint32_t FloatEstimate(std::uint32_t y, bool sqrt, std::uint32_t& flags) {
+    const unsigned exp = Bits(y, 30, 23), sign = y & 0x80000000;
+    if (exp == 0) {
+        flags |= kDivideByZero;
+        if (y & 0x7FFFFF) flags |= kInputDenormal;
+        return sign | 0x7F800000;
+    }
+    if (exp == 255 && (y & 0x7FFFFF)) {
+        if (!Bit(y, 22)) flags |= kInvalid;
+        return 0x7FC00000;
+    }
+    if (sqrt && sign) {
+        flags |= kInvalid;
+        return 0x7FC00000;
+    }
+    if (exp == 255) return sign;
+    if (!sqrt && exp >= 253) {
+        flags |= kUnderflow;
+        return sign;
+    }
+    const unsigned input = (256 + Bits(y, 22, 15)) >> (sqrt && (exp & 1));
+    const unsigned exponent = sqrt ? (380 - exp) / 2 : 253 - exp;
+    return sign | (exponent << 23) | ((Estimate(input, sqrt) & 255) << 15);
+}
+}  // namespace
+
+std::uint32_t NeonFloat(const NeonFields& f, std::uint32_t x, std::uint32_t y, std::uint32_t acc,
+                        std::uint32_t& fpscr) {
+    using enum NeonOp;
+    Calculator calc(0x03000000 | (fpscr & 0x04000000));  // StandardFPSCRValue, retaining AHP
+    const auto flush = [&](std::uint32_t a) {
+        if ((a & 0x7FFFFFFF) >= 0x800000 || !(a & 0x7FFFFFFF)) return a;
+        fpscr |= kInputDenormal;
+        return a & 0x80000000;
+    };
+    const auto run = [&]() -> std::uint32_t {
+        switch (f.op) {
+        case Recpe:
+        case Rsqrte:
+            if (y < (f.op == Recpe ? 0x80000000U : 0x40000000U)) return ~0U;
+            return Estimate(y >> 23, f.op == Rsqrte) << 23;
+        case FRecpe:
+        case FRsqrte: return FloatEstimate(y, f.op == FRsqrte, fpscr);
+        case FAdd:
+        case FPAdd: return calc.Add(x, y, kSingle);
+        case FSub: return calc.Add(x, y, kSingle, true);
+        case FAbd: return calc.Add(x, y, kSingle, true) & 0x7FFFFFFF;
+        case FMla:
+        case FMls: return calc.Add(acc, calc.Multiply(x, y, kSingle), kSingle, f.op == FMls);
+        case FMul: return calc.Multiply(x, y, kSingle);
+        case Recps:
+        case Rsqrts: {
+            x = flush(x);
+            y = flush(y);
+            const bool root = f.op == Rsqrts;
+            if (((x << 1) == 0 && (y << 1) == 0xFF000000) || ((y << 1) == 0 && (x << 1) == 0xFF000000))
+                return root ? 0x3FC00000 : 0x40000000;
+            const auto diff = calc.Add(root ? 0x40400000 : 0x40000000, calc.Multiply(x, y, kSingle), kSingle, true);
+            return root ? calc.Multiply(diff, 0x3F000000, kSingle) : diff;
+        }
+        case FAbs: return y & 0x7FFFFFFF;
+        case FNeg: return y ^ 0x80000000;
+        case FromHalf: return calc.Convert(y & 65535, kHalf, kSingle);
+        case ToHalf: return calc.Convert(y, kSingle, kHalf);
+        case ToFixed: return calc.ToFixed(y, kSingle, f.shift, 32, !f.u, Rounding::Zero);
+        case FromFixed:
+            return calc.FromFixed(f.u ? std::int64_t(y) : std::int32_t(y), f.shift, kSingle, Rounding::Nearest);
+        case FMax:
+        case FMin:
+        case FPMax:
+        case FPMin: {
+            const auto order = calc.Compare(x, y, kSingle, false) >> 28;
+            if (order == 3) return 0x7FC00000;
+            x = flush(x);
+            y = flush(y);
+            const bool max = f.op == FMax || f.op == FPMax;
+            if (order == 6) return max ? x & y : x | y;
+            return (order == 2) == max ? x : y;
+        }
+        default: break;
+        }
+        if (f.op >= FGtZ) {
+            x = y;
+            y = 0;
+        }
+        if (f.op == FACge || f.op == FACgt) {
+            x &= 0x7FFFFFFF;
+            y &= 0x7FFFFFFF;
+        }
+        const auto order = calc.Compare(x, y, kSingle, f.op != FEq && f.op != FEqZ) >> 28;
+        switch (f.op) {
+        case FEq:
+        case FEqZ: return -(order == 6);
+        case FGe:
+        case FACge:
+        case FGeZ: return -(order == 2 || order == 6);
+        case FLeZ: return -(order == 8 || order == 6);
+        case FLtZ: return -(order == 8);
+        default: return -(order == 2);
+        }
+    };
+    const auto result = run();
+    fpscr |= calc.Exceptions();
+    return result;
+}
 
 VfpFields DecodeVfpData(std::uint32_t word) noexcept {
     const bool wide = Bit(word, 8);

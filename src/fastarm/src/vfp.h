@@ -72,7 +72,7 @@ constexpr std::uint8_t VfpMoveWord(std::uint32_t word) {
 inline constexpr std::uint32_t kFpscrLength = 7U << 16;
 // Bits that exist: no trapped exceptions.
 inline constexpr std::uint32_t kFpscrMask = 0xFFF7009F;
-inline constexpr std::uint32_t kFpscrFlags = 0x9F;          // cumulative exceptions
+inline constexpr std::uint32_t kFpscrFlags = 0x0800009F;    // cumulative exceptions
 inline constexpr std::uint32_t kFpscrControl = 0x07C00000;  // AHP, DN, FZ, RMode: the same bits of the host's FPCR
 
 }  // namespace fastarm

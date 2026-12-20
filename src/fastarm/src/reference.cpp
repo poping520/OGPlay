@@ -1,8 +1,11 @@
 #include "reference.h"
+#include "neon.h"
 
+#include "direct_memory.h"
 #include "hook_scope.h"
 #include "vfp.h"
 
+#include <algorithm>
 #include <atomic>
 #include <bit>
 #include <cstring>
@@ -83,6 +86,31 @@ public:
         const std::uint32_t condition = insn_ >> 28;
         if (condition == 15) return Unconditional() ? Commit() : Unsupported();
         if (!ConditionPassed(condition, nzcv_)) return Commit();
+        if (d_.cls == Class::ThreadPointer) {
+            regs_[Bits(insn_, 15, 12)] = context_.state.thread_pointer;
+            return Commit();
+        }
+        if (d_.cls == Class::Barrier) {
+            if (Bits(insn_, 7, 4) == 1)
+                context_.exclusive.size = 0;
+            else
+                std::atomic_thread_fence(std::memory_order_seq_cst);
+            return Commit();
+        }
+        if (d_.cls == Class::Exclusive) {
+            switch (Bits(insn_, 22, 21)) {
+            case 0: Exclusive<std::uint32_t>(); break;
+            case 1: Exclusive<std::uint64_t>(); break;
+            case 2: Exclusive<std::uint8_t>(); break;
+            case 3: Exclusive<std::uint16_t>(); break;
+            }
+            return result_.status == StepStatus::Ok ? Commit() : result_;
+        }
+        if (d_.cls == Class::NeonData) return ExecuteNeon(context_, insn_) ? Commit() : Unsupported();
+        if (d_.cls == Class::NeonMemory) {
+            if (!TransferNeon()) return Unsupported();
+            return result_.status == StepStatus::Ok ? Commit() : result_;
+        }
         if (d_.cls == Class::CompareBranch) {
             if ((regs_[Bits(insn_, 19, 16)] != 0) == Bit(insn_, 20)) Jump(d_.imm);
             return Commit();
@@ -138,11 +166,6 @@ private:
         if ((insn_ & 0x0D30F000) == 0x0510F000 || (insn_ & 0x0D70F000) == 0x0450F000) {  // PLD, PLDW, PLI
             return !Bit(insn_, 25) || !Bit(insn_, 4);
         }
-        if ((insn_ & 0xFFFFFFC0) == 0xF57FF040) {  // DSB, DMB, ISB; CLREX belongs to the exclusive monitor
-            const unsigned op = Bits(insn_, 5, 4);
-            if (op == 0 || op == 1) std::atomic_thread_fence(std::memory_order_seq_cst);
-            return op <= 2;
-        }
         return insn_ == 0xF1010000;  // SETEND LE
     }
 
@@ -175,13 +198,21 @@ private:
     }
 
     bool Read(std::uint32_t address, std::uint32_t size, std::uint32_t& value) {
+        const auto page = context_.read_table[address >> AddressSpace::kPageBits];
+        if (page && (address & (size - 1)) == 0) {
+            const auto host = page + address;
+            value = size == 4   ? LoadAligned<std::uint32_t>(host)
+                    : size == 2 ? LoadAligned<std::uint16_t>(host)
+                                : LoadAligned<std::uint8_t>(host);
+            return true;
+        }
         std::uint8_t bytes[4] = {};
         std::uint32_t i = 0;
         for (; i < size; ++i) {
             const std::uint32_t at = address + i;
             const std::uintptr_t bias = context_.read_table[at >> AddressSpace::kPageBits];
             if (bias == 0) break;
-            bytes[i] = *reinterpret_cast<const std::uint8_t*>(bias + at);
+            bytes[i] = LoadAligned<std::uint8_t>(bias + at);
         }
         if (i == size) {
             std::memcpy(&value, bytes, sizeof(value));
@@ -192,17 +223,28 @@ private:
     }
 
     bool Write(std::uint32_t address, std::uint32_t size, std::uint32_t value) {
-        std::uint8_t* targets[4];
+        const auto page = context_.write_table[address >> AddressSpace::kPageBits];
+        if (page && (address & (size - 1)) == 0) {
+            const auto host = page + address;
+            if (size == 4)
+                StoreAligned<std::uint32_t>(host, value);
+            else if (size == 2)
+                StoreAligned<std::uint16_t>(host, value);
+            else
+                StoreAligned<std::uint8_t>(host, value);
+            return true;
+        }
+        std::uintptr_t targets[4];
         std::uint32_t i = 0;
         for (; i < size; ++i) {
             const std::uint32_t at = address + i;
             const std::uintptr_t bias = context_.write_table[at >> AddressSpace::kPageBits];
             if (bias == 0) break;
-            targets[i] = reinterpret_cast<std::uint8_t*>(bias + at);
+            targets[i] = bias + at;
         }
         if (i == size) {
             for (i = 0; i < size; ++i)
-                *targets[i] = static_cast<std::uint8_t>(value >> (8 * i));
+                StoreAligned<std::uint8_t>(targets[i], value >> (8 * i));
             return true;
         }
         if (host_ != nullptr && WriteHook(address, size, value)) return true;
@@ -219,20 +261,21 @@ private:
         return host_->WriteMemory(GuestAddress{address}, size, value);
     }
 
-    // A store of several words. Mapped memory is written last, when nothing can refuse the store any more.
-    bool WriteWords(std::uint32_t address, const std::uint32_t* values, unsigned count) {
-        const auto mapped = [this](std::uint32_t at) {
-            return context_.write_table[at >> AddressSpace::kPageBits] != 0 &&
-                   context_.write_table[(at + 3) >> AddressSpace::kPageBits] != 0;
-        };
+    // Write mapped units only after every hook has accepted the transfer.
+    bool WriteWords(std::uint32_t address, const std::uint32_t* values, unsigned count, unsigned unit = 4) {
         std::uint32_t done = 0;
-        for (unsigned i = 0; i < count; ++i) {
-            if (mapped(address + 4 * i)) continue;
-            if (!Write(address + 4 * i, 4, values[i])) return false;
-            done |= 1U << i;
-        }
-        for (unsigned i = 0; i < count; ++i) {
-            if (!Bit(done, i) && !Write(address + 4 * i, 4, values[i])) return false;
+        for (unsigned pass = 0; pass < 2; pass++) {
+            for (unsigned i = 0; i < count; i++) {
+                const auto at = address + i * unit;
+                if (pass == 0) {
+                    if (context_.write_table[at >> 12] && context_.write_table[(at + unit - 1) >> 12]) continue;
+                    done |= 1U << i;
+                } else if (Bit(done, i))
+                    continue;
+                std::uint32_t value = 0;
+                std::memcpy(&value, reinterpret_cast<const std::uint8_t*>(values) + i * unit, unit);
+                if (!Write(at, unit, value)) return false;
+            }
         }
         return true;
     }
@@ -789,6 +832,110 @@ private:
         return true;
     }
 
+    // An even version identifies a generation of one monitor slot. Only its owner may attempt
+    // the data CAS while odd. No peer scan, locks on ordinary stores or retained host addresses.
+    template <class T>
+    bool Exclusive() {
+        const bool load = Bit(insn_, 20);
+        const unsigned rd = Bits(insn_, 15, 12), rt2 = Bits(insn_, 11, 8);
+        const auto address = GuestAddress{regs_[Bits(insn_, 19, 16)] + d_.imm};
+        const auto a = Value(address);
+        auto& r = context_.exclusive;
+        if (a & (sizeof(T) - 1)) return Fault(a, load ? AccessType::Read : AccessType::Write);
+        auto& version = r.versions[(a >> 3) & ((1U << FA_MONITOR_BITS) - 1)];
+        const auto read = context_.read_table[a >> 12];
+        const auto write = context_.write_table[a >> 12];
+        if (load) {
+            const auto before = version.load(std::memory_order_acquire);
+            std::uint64_t value = 0;
+            if (read) {
+                value = LoadAligned<T>(read + a);
+            } else {
+                const HookScope scope(context_, HookScope::After::Guest);
+                if (!host_ || !host_->ReadExclusive(address, sizeof(T), value)) return Fault(a, AccessType::Read);
+            }
+            // A racing writer changes the version, so the eventual claim will fail.
+            r.version = before;
+            r.address = address;
+            r.size = (before & 1) ? 0 : sizeof(T);
+            r.value = static_cast<T>(value);
+            regs_[rd] = static_cast<std::uint32_t>(r.value);
+            if constexpr (sizeof(T) == 8) regs_[rt2] = value >> 32;
+            return true;
+        }
+        regs_[rd] = 1;
+        const bool match = r.address == address && r.size == sizeof(T);
+        r.size = 0;
+        if (!match || (r.version & 1)) return true;
+        auto expected = r.version;
+        if (!version.compare_exchange_strong(expected, r.version + 1, std::memory_order_acq_rel)) return true;
+
+        struct Release {
+            std::atomic<std::uint64_t>& slot;
+            std::uint64_t next;
+
+            ~Release() { slot.store(next, std::memory_order_release); }
+        } release{version, expected + 2};
+
+        std::uint64_t value = regs_[insn_ & 15];
+        if constexpr (sizeof(T) == 8) value |= std::uint64_t{regs_[rt2]} << 32;
+        bool exchanged = false;
+        if (write && read == write) {
+            T old = static_cast<T>(r.value);
+            exchanged = DirectAtomic<T>(write + a).compare_exchange_strong(old, static_cast<T>(value));
+        } else {
+            const HookScope scope(context_, HookScope::After::Guest);
+            if (!host_ || !host_->CompareExchange(address, sizeof(T), r.value, static_cast<T>(value), exchanged)) {
+                return Fault(a, AccessType::Write);
+            }
+        }
+        regs_[rd] = !exchanged;
+        return true;
+    }
+
+    bool TransferNeon() {
+        NeonTransfer t{};
+        if (!DecodeNeonTransfer(insn_, t)) return false;
+        const auto rn = Bits(insn_, 19, 16), rm = insn_ & 15;
+        const bool load = Bit(insn_, 21);
+        const auto base = regs_[rn];
+        if (base & (t.alignment - 1)) {
+            Fault(base, load ? AccessType::Read : AccessType::Write);
+            return true;
+        }
+        std::uint32_t buffer[8]{};
+        auto* data = reinterpret_cast<std::uint8_t*>(buffer);
+        auto* file = reinterpret_cast<std::uint8_t*>(context_.vfp.regs.data());
+        const auto size = t.Size();
+        const unsigned unit = std::min(4U, t.bytes);
+        if (load) {
+            for (unsigned i = 0; i < size; i += unit) {
+                std::uint32_t value;
+                if (!Read(base + i, unit, value)) return true;
+                std::memcpy(data + i, &value, unit);
+            }
+        }
+        unsigned at = 0;
+        for (unsigned r = 0; r < (t.single ? 1 : t.registers); r++) {
+            for (unsigned e = 0; e < (t.single ? 1 : 8 / t.bytes); e++) {
+                for (unsigned i = 0; i < t.structures; i++, at += t.bytes) {
+                    auto* reg = file + 8 * (t.d + i * t.stride + r);
+                    auto* lane = reg + (t.lane + e) * t.bytes;
+                    if (t.replicate) {
+                        for (unsigned b = 0; b < 8 * t.registers; b += t.bytes)
+                            std::memcpy(reg + b, data + at, t.bytes);
+                    } else if (load)
+                        std::memcpy(lane, data + at, t.bytes);
+                    else
+                        std::memcpy(data + at, lane, t.bytes);
+                }
+            }
+        }
+        if (!load && !WriteWords(base, buffer, size / unit, unit)) return true;
+        if (rm != 15) regs_[rn] += rm == 13 ? size : regs_[rm];
+        return true;
+    }
+
     // Nothing can fail after the first change of a VFP register, so they are written directly.
     bool Vfp() {
         std::uint32_t* const file = context_.vfp.regs.data();
@@ -797,6 +944,7 @@ private:
         const bool load = Bit(insn_, 20);
         const bool wide = Bit(insn_, 8);
         const unsigned d = VfpWord(rt, Bit(insn_, 22), wide);
+        if ((insn_ & 0x0F000F1F) == 0x0E000B10 && rt != 15) return NeonMove(context_.vfp, insn_, regs_[rt]);
         switch (Classify(d_)) {
         case Class::VfpData:
         case Class::VfpCompare: return ExecuteVfpData(context_, insn_);

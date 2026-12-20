@@ -210,8 +210,61 @@ constexpr std::uint32_t SignExtend(std::uint32_t value, unsigned bits) {
 
 enum Opcode : std::uint32_t { AND, EOR, SUB, RSB, ADD, ADC, SBC, RSC, TST, TEQ, CMP, CMN, ORR, MOV, BIC, MVN };
 
+// The monitor uses one set of register fields for both instruction sets. In A32 the register
+// pair is implicit, while Thumb allows independent registers and a scaled immediate for words.
+void Exclusive(Decoded& d, unsigned cond, unsigned rn, unsigned rt, unsigned rt2, unsigned status, unsigned kind,
+               bool load, unsigned offset) {
+    const auto bad = [&](unsigned r) { return r == 15 || (d.Thumb() && r == 13); };
+    if (rn == 15 || bad(rt) || (kind == 1 && (bad(rt2) || (load && rt == rt2)))) return;
+    if (!load && (bad(status) || status == rt || status == rn || (kind == 1 && status == rt2))) return;
+    d.cls = Class::Exclusive;
+    d.imm = offset;
+    d.word = cond | 0x01800090 | kind << 21 | unsigned(load) << 20 | rn << 16 | (load ? rt : status) << 12 | rt2 << 8 |
+             (load ? 15 : rt);
+}
+
+bool Coprocessor(Decoded& d, std::uint32_t word) {
+    if ((word & 0x0FFF0FFF) == 0x0E1D0F70 && Bits(word, 15, 12) != 15) {
+        d.cls = Class::ThreadPointer;
+        d.word = word;
+        return true;
+    }
+    unsigned op;
+    switch (word & 0x0FFF0FFF) {
+    case 0x0E070F9A: op = 4; break;
+    case 0x0E070FBA: op = 5; break;
+    case 0x0E070F95: op = 6; break;
+    default: return false;
+    }
+    d.cls = Class::Barrier;
+    d.word = (word & 0xF0000000) | 0x057FF00F | op << 4;
+    return true;
+}
+
 Decoded DecodeArm(std::uint32_t pc, std::uint32_t word) {
     Decoded d{.pc = pc, .next = pc + 4, .word = word, .pc_operand = pc + 8};
+    if ((word >> 25) == 0x79 || (word & 0xFF100000) == 0xF4000000) {
+        d.cls = Bit(word, 26) ? Class::NeonMemory : Class::NeonData;
+        d.word &= ~0x10000000U;
+        return d;
+    }
+    if (word == 0xF57FF01F || (word >> 4 >= 0xF57FF04 && word >> 4 <= 0xF57FF06)) {
+        d.cls = Class::Barrier;
+        d.word &= ~0x10000000U;
+        return d;
+    }
+    if ((word >> 28) != 15) {
+        if ((word & 0x0F800FF0) == 0x01800F90) {
+            const bool load = Bit(word, 20);
+            const unsigned rt = load ? Bits(word, 15, 12) : word & 15;
+            const unsigned kind = Bits(word, 22, 21);
+            d.word = (kUndefined & 0x0FFFFFFF) | (word & 0xF0000000);
+            if ((!load || (word & 15) == 15) && (kind != 1 || !(rt & 1)))
+                Exclusive(d, word & 0xF0000000, Bits(word, 19, 16), rt, rt + 1, Bits(word, 15, 12), kind, load, 0);
+            return d;
+        }
+        if (Bits(word, 27, 24) == 14 && Coprocessor(d, word)) return d;
+    }
     const std::uint32_t branch = pc + 8 + (SignExtend(word, 24) << 2);
     if (word >> 25 == 0x7D) {  // BLX <label>
         d.word = kAlways | 0x0A000000 | kLink;
@@ -470,13 +523,21 @@ private:
     }
 
     void Wide(std::uint32_t h, std::uint32_t k) {
+        if ((h & 0xEF00) == 0xEF00) {
+            Set(0x02000000 | Bits(h, 12, 12) << 24 | (h & 255) << 16 | k, Class::NeonData);
+            return;
+        }
+        if ((h & 0xFF10) == 0xF900) {
+            Set(0x04000000 | (h & 255) << 16 | k, Class::NeonMemory);
+            return;
+        }
         switch (Bits(h, 12, 9)) {
         case 4: Bit(h, 6) ? DualOrTable(h, k) : Multiple(h, k); break;
         case 5: ShiftedRegister(h, k); break;
         case 6:
         case 7: {
             const std::uint32_t word = (h & 0xFFF) << 16 | k;
-            if (!IsVfpEncoding(word)) break;
+            if (Coprocessor(d_, condition_ | word) || !IsVfpEncoding(word)) break;
             // Only A32 can store relative to pc, or load more than one register from there.
             if (!Bit(h, 9) && Bits(h, 3, 0) == 15 && !(Bit(h, 8) && !Bit(h, 5) && Bit(h, 4))) break;
             AlignPc();
@@ -506,7 +567,7 @@ private:
                 Multiply(h, k);
             }
             break;
-        default: break;  // coprocessor, NEON
+        default: break;  // other coprocessors
         }
     }
 
@@ -531,8 +592,18 @@ private:
                 const unsigned rm = Bits(k, 3, 0);
                 if (rn == 13 || rm == 13 || rm == 15) return;
                 Set((Bit(k, 4) ? kS : 0) | rn << 16 | rm, Class::TableBranch);
+            } else {
+                const unsigned rt = k >> 12;
+                const unsigned second = Bits(k, 11, 8);
+                if (!Bit(h, 7)) {
+                    if (!load || second == 15) Exclusive(d_, condition_, rn, rt, 15, second, 0, load, 4 * (k & 255));
+                } else if (!load || (k & 15) == 15) {
+                    const unsigned op = Bits(k, 7, 4);
+                    if (op == 7 || ((op == 4 || op == 5) && second == 15))
+                        Exclusive(d_, condition_, rn, rt, second, k & 15, op == 7 ? 1 : op - 2, load, 0);
+                }
             }
-            return;  // the rest are exclusive accesses
+            return;
         }
         const unsigned rt = Bits(k, 15, 12);
         const unsigned rt2 = Bits(k, 11, 8);
@@ -671,7 +742,8 @@ private:
             if (Bits(k, 10, 8) == 0) d_.word = kNop;
             break;
         case 0x3B:
-            if (Bits(k, 7, 4) >= 4 && Bits(k, 7, 4) <= 6) d_.word = 0xF57FF000 | Bits(k, 7, 0);
+            if (h == 0xF3BF && (k == 0x8F2F || (k >= 0x8F40 && k <= 0x8F6F)))
+                Set(k == 0x8F2F ? 0x057FF01F : 0x057FF000 | Bits(k, 7, 0), Class::Barrier);
             break;
         case 0x3C:  // BXJ
             if (rn != 15) Set(0x012FFF20 | rn);
@@ -868,11 +940,16 @@ std::uint16_t MayWrite(std::uint32_t word, Class cls) {
     constexpr std::uint16_t kAll = 0x7FFF;
     constexpr std::uint16_t kLr = 1U << 14;
     switch (cls) {
+    case Class::Exclusive: return static_cast<std::uint16_t>(bit(12) | (Bits(word, 22, 20) == 3 ? bit(8) : 0));
+    case Class::ThreadPointer: return bit(12);
+    case Class::NeonMemory: return (word & 15) == 15 ? 0 : bit(16);
     case Class::Nop:
     case Class::CompareBranch:
     case Class::VfpData:
     case Class::VfpCompare:
     case Class::VfpFlags:
+    case Class::NeonData:
+    case Class::Barrier:
     case Class::VfpSingle:
     case Class::TableBranch: return 0;
     case Class::VfpMove:

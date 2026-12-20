@@ -52,10 +52,26 @@ bool AddressSpace::Update(GuestAddress guest, std::uint8_t* host, std::size_t si
     return true;
 }
 
-bool AddressSpace::FetchWord(std::uint32_t address, std::uint32_t& word) const noexcept {
-    const std::size_t page = address >> kPageBits;
-    if ((address & 3) != 0 || executable_[page] == 0) return false;
-    std::memcpy(&word, reinterpret_cast<const void*>(read_[page] + address), sizeof(word));
+bool AddressSpace::Fetch(std::uint32_t pc, std::uint32_t& instruction) const noexcept {
+    const auto half = [this](std::uint32_t address, std::uint16_t& value) {
+        const std::size_t page = address >> kPageBits;
+        if (executable_[page] == 0) return false;
+        std::memcpy(&value, reinterpret_cast<const void*>(read_[page] + address), sizeof(value));
+        return true;
+    };
+    std::uint16_t first = 0;
+    std::uint16_t second = 0;
+    if ((pc & 1) == 0) {
+        if ((pc & 2) != 0 || !half(pc, first) || !half(pc + 2, second)) return false;
+        instruction = first | std::uint32_t{second} << 16;
+        return true;
+    }
+    const std::uint32_t address = pc - 1;
+    if (!half(address, first)) return false;
+    instruction = first;
+    if (first < 0xE800) return true;
+    if (!half(address + 2, second)) return false;
+    instruction = std::uint32_t{first} << 16 | second;
     return true;
 }
 

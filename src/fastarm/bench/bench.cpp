@@ -38,6 +38,12 @@ constexpr std::uint64_t kTickBudget = 50000;  // what an embedder may run at a t
 constexpr std::uint32_t kWideBase = 0x01000000;
 constexpr std::uint32_t kWideCopies = 16;
 constexpr std::uint32_t kCopyStride = 0x10000;
+// The same for Thumb. Bit 0 of an entry selects the instruction set.
+constexpr std::uint32_t kThumbFootprintBase = 0x00300000;
+constexpr std::uint32_t kThumbSmallFootprintBase = 0x00380000;
+constexpr std::uint32_t kThumbRepeatedFootprintBase = 0x00400000;
+constexpr std::uint32_t kThumbShortFunction = 0x00480000;
+constexpr std::uint32_t kThumbWideBase = 0x02000000;
 
 // ---- C++ twins of guest/micro.s --------------------------------------------------------------------------------
 
@@ -129,26 +135,50 @@ struct Benchmark {
     bool one_call = false;                     // an iteration is a Run from `entry`, and not a loop in the guest
 };
 
+// Every program exists for A32 and, named t-*, for Thumb with the same result: time per iteration compares the two.
 constexpr Benchmark kBenchmarks[] = {
     {"int_loop", "simple integer loop", k_micro_int_loop, 1000, NativeIntLoop},
+    {"t-int_loop", "", t_micro_int_loop, 1000, NativeIntLoop},
     {"branch", "conditional branches, half unpredictable", k_micro_branch, 5000, NativeBranch},
+    {"t-branch", "", t_micro_branch, 5000, NativeBranch},
     {"mem_seq", "sequential load/store", k_micro_mem_seq, 3, NativeMemSeq},
+    {"t-mem_seq", "", t_micro_mem_seq, 3, NativeMemSeq},
     {"mem_rand", "random load/store in 1 MiB", k_micro_mem_rand, 5000, NativeMemRand},
+    {"t-mem_rand", "", t_micro_mem_rand, 5000, NativeMemRand},
     {"call", "direct, framed and indirect calls", k_micro_call, 1000, NativeCall},
+    {"t-call", "", t_micro_call, 1000, NativeCall},
     {"fib", "recursion", k_mixed_fib, 3, native::mixed_fib},
+    {"t-fib", "", t_mixed_fib, 3, native::mixed_fib},
     {"crc32", "table lookup", k_mixed_crc32, 3, native::mixed_crc32},
+    {"t-crc32", "", t_mixed_crc32, 3, native::mixed_crc32},
     {"sort", "quicksort", k_mixed_sort, 3, native::mixed_sort},
+    {"t-sort", "", t_mixed_sort, 3, native::mixed_sort},
     {"matmul", "integer matrix product", k_mixed_matmul, 2, native::mixed_matmul},
+    {"t-matmul", "", t_mixed_matmul, 2, native::mixed_matmul},
     {"sha1", "hash block function", k_mixed_sha1, 20, native::mixed_sha1},
+    {"t-sha1", "", t_mixed_sha1, 20, native::mixed_sha1},
     {"switch", "byte-code loop with jump table", k_mixed_switch, 5000, native::mixed_switch},
+    {"t-switch", "", t_mixed_switch, 5000, native::mixed_switch},
     {"mixed", "all of the compiled programs above", k_mixed_all, 2, native::mixed_all},
+    {"t-mixed", "", t_mixed_all, 2, native::mixed_all},
     {"game", "compiled game frame, 2.5k instructions", k_game_frames, 3, native::game_frames},
+    {"t-game", "", t_game_frames, 3, native::game_frames},
     {"game-wide", "entity updates of 16 copies of the game, 40k instructions", kWideBase, 2, nullptr},
+    {"t-game-wide", "", kThumbWideBase, 2, nullptr},
     {"footprint", "2048 distinct functions, 35k instructions", kFootprintBase, 2, nullptr},
+    {"t-footprint", "", kThumbFootprintBase | 1, 2, nullptr},
     {"footprint-s", "128 distinct functions, 2k instructions", kSmallFootprintBase, 20, nullptr},
+    {"t-footprint-s", "", kThumbSmallFootprintBase | 1, 20, nullptr},
     {"footprint-r", "footprint with every function 16 times in a row", kRepeatedFootprintBase, 3, nullptr},
+    {"t-footprint-r", "", kThumbRepeatedFootprintBase | 1, 3, nullptr},
+    {"it", "short conditional sequences without branches", k_micro_it, 1000, nullptr},
+    {"t-it", "", t_micro_it, 1000, nullptr},
+    {"interwork", "calls into the other instruction set", k_micro_interwork, 1000, nullptr},
+    {"t-interwork", "", t_micro_interwork, 1000, nullptr},
     {"mixed-50k", "mixed in runs of 50000 instructions", k_mixed_all, 2, native::mixed_all, kTickBudget},
+    {"t-mixed-50k", "", t_mixed_all, 2, native::mixed_all, kTickBudget},
     {"entry", "embedder calls a function of 15 instructions", kShortFunction, 100, nullptr, kTickBudget, true},
+    {"t-entry", "", kThumbShortFunction | 1, 100, nullptr, kTickBudget, true},
 };
 
 // ---- Guest machine ---------------------------------------------------------------------------------------------
@@ -218,26 +248,125 @@ std::vector<std::uint32_t> BuildFootprint(std::uint32_t functions, std::uint32_t
     return words;
 }
 
+// A footprint instruction for Thumb, in 16 bits where a compiler would use them: those set the flags, which nothing reads.
+void AppendThumb(std::uint32_t word, std::vector<std::uint16_t>& code) {
+    const std::uint32_t rn = (word >> 16) & 15;
+    const std::uint32_t rd = (word >> 12) & 15;
+    const std::uint32_t rm = word & 15;
+    const std::uint32_t amount = (word >> 7) & 31;
+    const std::uint32_t type = (word >> 5) & 3;
+    const bool low = rn < 8 && rd < 8;
+    const auto narrow = [&code](std::uint32_t half) { code.push_back(static_cast<std::uint16_t>(half)); };
+    const auto wide = [&](std::uint32_t value) {
+        narrow(value >> 16);
+        narrow(value & 0xFFFF);
+    };
+    if ((word & 0x0E000000) == 0x04000000) {  // ldr, str
+        const std::uint32_t offset = word & 0xFFF;
+        const std::uint32_t load = (word >> 20) & 1;
+        if (low && offset < 128) return narrow(0x6000 | load << 11 | offset << 4 | rn << 3 | rd);
+        return wide(0xF8C00000 | load << 20 | rn << 16 | rd << 12 | offset);
+    }
+    if ((word & 0x02000000) != 0) {  // add immediate, one byte
+        if (low && rd == rn) return narrow(0x3000 | rd << 8 | (word & 0xFF));
+        return wide(0xF1000000 | rn << 16 | rd << 8 | (word & 0xFF));
+    }
+    const std::uint32_t shift = (amount >> 2) << 12 | (amount & 3) << 6 | type << 4;
+    const std::uint32_t registers = rd << 8 | shift | rm;
+    switch ((word >> 21) & 15) {
+    case 0:
+        if (low && rm < 8 && rd == rn) return narrow(0x4000 | rm << 3 | rd);
+        return wide(0xEA000000 | rn << 16 | registers);
+    case 1:
+        if (low && rm < 8 && rd == rn) return narrow(0x4040 | rm << 3 | rd);
+        return wide(0xEA800000 | rn << 16 | registers);
+    case 2:
+        if (low && rm < 8) return narrow(0x1A00 | rm << 6 | rn << 3 | rd);
+        return wide(0xEBA00000 | rn << 16 | registers);
+    case 4:
+        if (low && rm < 8 && amount == 0) return narrow(0x1800 | rm << 6 | rn << 3 | rd);
+        return wide(0xEB000000 | rn << 16 | registers);
+    case 12:
+        if (low && rm < 8 && rd == rn) return narrow(0x4300 | rm << 3 | rd);
+        return wide(0xEA400000 | rn << 16 | registers);
+    case 13:
+        if (rd < 8 && rm < 8 && type != 3) return narrow(type << 11 | amount << 6 | rm << 3 | rd);
+        return wide(0xEA4F0000 | registers);
+    default:
+        if (low && rm < 8 && rd == rn) return narrow(0x4380 | rm << 3 | rd);
+        return wide(0xEA200000 | rn << 16 | registers);
+    }
+}
+
+// The same functions as BuildFootprint.
+std::vector<std::uint16_t> BuildThumbFootprint(std::uint32_t functions, std::uint32_t repeats = 1) {
+    const std::vector<std::uint32_t> words = BuildFootprint(functions, repeats);
+    const std::size_t main_size = 5 + std::size_t{functions};
+    std::vector<std::uint16_t> bodies;
+    std::vector<std::size_t> starts;
+    for (std::uint32_t i = 0; i < functions; ++i) {
+        starts.push_back(bodies.size());
+        for (std::uint32_t j = 0; j < kFootprintBody; ++j)
+            AppendThumb(words[main_size + std::size_t{i} * (kFootprintBody + 1) + j], bodies);
+        bodies.push_back(0x4770);  // bx lr
+    }
+    std::vector<std::uint16_t> code{0xB500, 0x4684};  // push {lr}; mov r12, r0
+    const std::size_t total = 2 + std::size_t{functions} * 2 + 5;
+    for (std::uint32_t i = 0; i < functions; ++i) {  // bl, forward
+        const auto offset = static_cast<std::uint32_t>((total + starts[i] - code.size() - 2) * 2);
+        code.push_back(static_cast<std::uint16_t>(0xF000 | ((offset >> 12) & 0x3FF)));
+        code.push_back(static_cast<std::uint16_t>(0xF800 | ((offset >> 1) & 0x7FF)));
+    }
+    code.push_back(0xF1BC);  // subs.w r12, r12, #1
+    code.push_back(0x0C01);
+    const auto back = static_cast<std::uint32_t>(-static_cast<std::int32_t>(functions * 2 + 2 + 2) * 2);
+    code.push_back(static_cast<std::uint16_t>(0xF440 | ((back >> 12) & 0x3F)));  // bne.w
+    code.push_back(static_cast<std::uint16_t>(0xA800 | ((back >> 1) & 0x7FF)));
+    code.push_back(0xBD00);  // pop {pc}
+    code.insert(code.end(), bodies.begin(), bodies.end());
+    return code;
+}
+
 // The game at kWideBase + 64 KiB * (1 + copy), moved there by hand, and a driver that gives every copy its own world
 // and then updates one entity of each in turn: compiled code with a large working set.
-std::vector<std::uint32_t> BuildWideGame() {
+// For Thumb the driver stays A32.
+std::vector<std::uint32_t> BuildWideGame(bool thumb) {
     constexpr std::uint32_t kWorldSize = 0x8000;
     constexpr std::uint32_t kEntityCount = 96;
     constexpr std::size_t kStride = kCopyStride / 4;
+    const std::uint32_t base = thumb ? kThumbWideBase : kWideBase;
+    const std::uint32_t original = thumb ? kThumbBase : kGuestBase;
     std::vector<std::uint32_t> words(kStride * (1 + kWideCopies));
     for (std::uint32_t copy = 0; copy < kWideCopies; ++copy) {
         std::uint32_t* const image = words.data() + kStride * (1 + copy);
-        std::copy(std::begin(kGuestImage), std::end(kGuestImage), image);
-        const std::uint32_t delta = kWideBase + kCopyStride * (1 + copy) - kGuestBase;
-        for (const std::uint32_t index : kGameAbsoluteWords) {
-            std::uint32_t& word = image[index];
-            const bool movt = (word & 0x0FF00000) == 0x03400000;
-            if (movt) {
+        const std::uint32_t delta = base + kCopyStride * (1 + copy) - original;
+        if (thumb) {
+            std::copy(std::begin(kThumbImage), std::end(kThumbImage), image);
+        } else {
+            std::copy(std::begin(kGuestImage), std::end(kGuestImage), image);
+        }
+        const auto move = [&](std::uint32_t offset) {
+            auto* const place = reinterpret_cast<std::uint8_t*>(image) + offset;
+            std::uint32_t word = 0;
+            std::memcpy(&word, place, 4);
+            if (!thumb && (word & 0x0FF00000) == 0x03400000) {
                 const std::uint32_t high = (((word >> 4) & 0xF000) | (word & 0xFFF)) + (delta >> 16);
                 word = (word & 0xFFF0F000) | ((high & 0xF000) << 4) | (high & 0xFFF);
+            } else if (thumb && (word & 0xFBF0) == 0xF2C0) {  // the first half is the lower one
+                const std::uint32_t high =
+                    ((word & 15) << 12 | (word >> 10 & 1) << 11 | (word >> 28 & 7) << 8 | (word >> 16 & 0xFF)) +
+                    (delta >> 16);
+                word = (word & 0x8F00FBF0) | high >> 12 | (high >> 11 & 1) << 10 | (high >> 8 & 7) << 28 |
+                       (high & 0xFF) << 16;
             } else {
                 word += delta;
             }
+            std::memcpy(place, &word, 4);
+        };
+        if (thumb) {
+            std::for_each(std::begin(kThumbGameAbsolute), std::end(kThumbGameAbsolute), move);
+        } else {
+            std::for_each(std::begin(kGuestGameAbsolute), std::end(kGuestGameAbsolute), move);
         }
     }
     std::uint32_t next = 0;
@@ -246,18 +375,19 @@ std::vector<std::uint32_t> BuildWideGame() {
         for (std::uint32_t copy = 0; copy < kWideCopies; ++copy) {
             emit(set_argument);
             emit(0xE2851000 | (copy * kWorldSize >> 12) | 10 << 8);  // add r1, r5, #(copy * 32 KiB)
-            const std::uint32_t target = kWideBase + kCopyStride * (1 + copy) + (function - kGuestBase);
-            emit(0xEB000000 | (((target - (kWideBase + 4 * next) - 8) >> 2) & 0xFFFFFF));
+            const std::uint32_t target = base + kCopyStride * (1 + copy) + (function - original);
+            const std::uint32_t offset = target - (base + 4 * next) - 8;
+            emit((thumb ? 0xFA000000 | (offset & 2) << 23 : 0xEB000000) | ((offset >> 2) & 0xFFFFFF));
         }
     };
     emit(0xE92D4070);                  // push {r4, r5, r6, lr}
     emit(0xE1A04000);                  // mov r4, r0
     emit(0xE1A05001);                  // mov r5, r1
-    calls(0xE3A00000, k_game_frames);  // mov r0, #0: no frames, only the setup
+    calls(0xE3A00000, thumb ? t_game_frames : k_game_frames);  // mov r0, #0: no frames, only the setup
     const std::uint32_t frame = next;
     emit(0xE3A06000);  // mov r6, #0
     const std::uint32_t entity = next;
-    calls(0xE1A00006, k_game_entity);  // mov r0, r6
+    calls(0xE1A00006, thumb ? t_game_entity : k_game_entity);  // mov r0, r6
     const auto branch = [&](std::uint32_t opcode, std::uint32_t target) {
         emit(opcode | ((target - next - 2) & 0xFFFFFF));
     };
@@ -272,27 +402,24 @@ std::vector<std::uint32_t> BuildWideGame() {
 
 class Machine {
 public:
-    explicit Machine(Backend backend)
-        : code_(AllocatePages(kCodeSize)), footprint_(AllocatePages(kFootprintSize)),
-          small_footprint_(AllocatePages(kFootprintSize)), repeated_(AllocatePages(kFootprintSize)),
-          wide_(AllocatePages(kWideSize)), data_(AllocatePages(kDataSize)),
-          cpu_(memory_, nullptr, {.backend = backend}) {
-        std::memcpy(code_.get(), kGuestImage, sizeof(kGuestImage));
-        std::vector<std::uint32_t> words = BuildFootprint(kFootprintFunctions);
-        std::memcpy(footprint_.get(), words.data(), words.size() * 4);
-        words = BuildFootprint(kSmallFootprintFunctions);
-        std::memcpy(small_footprint_.get(), words.data(), words.size() * 4);
-        words = BuildFootprint(kFootprintFunctions, kRepeats);
-        std::memcpy(repeated_.get(), words.data(), words.size() * 4);
-        words = BuildWideGame();
-        std::memcpy(wide_.get(), words.data(), words.size() * 4);
-        const Permission code = Permission::Read | Permission::Execute;
-        ok_ = memory_.Map(GuestAddress{kGuestBase}, code_.get(), kCodeSize, code) &&
-              memory_.Map(GuestAddress{kFootprintBase}, footprint_.get(), kFootprintSize, code) &&
-              memory_.Map(GuestAddress{kSmallFootprintBase}, small_footprint_.get(), kFootprintSize, code) &&
-              memory_.Map(GuestAddress{kRepeatedFootprintBase}, repeated_.get(), kFootprintSize, code) &&
-              memory_.Map(GuestAddress{kWideBase}, wide_.get(), kWideSize, code) &&
-              memory_.Map(GuestAddress{kDataBase}, data_.get(), kDataSize, Permission::Read | Permission::Write);
+    explicit Machine(Backend backend) : data_(AllocatePages(kDataSize)), cpu_(memory_, nullptr, {.backend = backend}) {
+        ok_ = memory_.Map(GuestAddress{kDataBase}, data_.get(), kDataSize, Permission::Read | Permission::Write);
+        AddCode(kGuestBase, std::vector(std::begin(kGuestImage), std::end(kGuestImage)));
+        AddCode(kFootprintBase, BuildFootprint(kFootprintFunctions));
+        AddCode(kSmallFootprintBase, BuildFootprint(kSmallFootprintFunctions));
+        AddCode(kRepeatedFootprintBase, BuildFootprint(kFootprintFunctions, kRepeats));
+        AddCode(kWideBase, BuildWideGame(false));
+        AddCode(kThumbBase, std::vector(std::begin(kThumbImage), std::end(kThumbImage)));
+        AddCode(kThumbFootprintBase, BuildThumbFootprint(kFootprintFunctions));
+        AddCode(kThumbSmallFootprintBase, BuildThumbFootprint(kSmallFootprintFunctions));
+        AddCode(kThumbRepeatedFootprintBase, BuildThumbFootprint(kFootprintFunctions, kRepeats));
+        AddCode(kThumbWideBase, BuildWideGame(true));
+        std::vector<std::uint16_t> function;
+        for (std::uint32_t i = 0; i < kFootprintBody; ++i)
+            AppendThumb(BuildFootprint(kSmallFootprintFunctions)[(kShortFunction - kSmallFootprintBase) / 4 + i],
+                        function);
+        function.push_back(0x4770);
+        AddCode(kThumbShortFunction, function);
     }
 
     struct Outcome {
@@ -310,14 +437,18 @@ public:
         state.regs[0] = iterations;
         state.regs[1] = kDataBase;
         state.regs[13] = kStackTop;
-        state.regs[14] = kGuestBase;  // svc #0
-        state.regs[15] = benchmark.entry;
+        const bool thumb = (benchmark.entry & 1) != 0;
+        const std::uint32_t exit = thumb ? kThumbBase | 1 : kGuestBase;  // svc #0
+        const auto enter = [&] {
+            state.regs[14] = exit;
+            state.regs[15] = benchmark.entry;
+            state.cpsr = thumb ? 0x30 : 0x10;
+        };
         const auto start = std::chrono::steady_clock::now();
         RunResult result;
         std::uint64_t executed = 0;
         for (std::uint32_t call = benchmark.one_call ? iterations : 1; call != 0; --call) {
-            state.regs[14] = kGuestBase;
-            state.regs[15] = benchmark.entry;
+            enter();
             do {
                 result = cpu_.Run(benchmark.budget);
                 executed += result.executed;
@@ -332,16 +463,16 @@ public:
     [[nodiscard]] const CpuStats& Stats() const { return cpu_.Stats(); }
 
 private:
-    static constexpr std::size_t kCodeSize = 0x8000;
-    static constexpr std::size_t kFootprintSize = 0x30000;
-    static constexpr std::size_t kWideSize = std::size_t{kCopyStride} * (1 + kWideCopies);
+    template <typename Unit>
+    void AddCode(std::uint32_t base, const std::vector<Unit>& code) {
+        const std::size_t size = (code.size() * sizeof(Unit) + 0x3FFF) & ~std::size_t{0x3FFF};
+        PageBuffer& pages = code_.emplace_back(AllocatePages(size));
+        std::memcpy(pages.get(), code.data(), code.size() * sizeof(Unit));
+        ok_ = ok_ && memory_.Map(GuestAddress{base}, pages.get(), size, Permission::Read | Permission::Execute);
+    }
 
     AddressSpace memory_;
-    PageBuffer code_;
-    PageBuffer footprint_;
-    PageBuffer small_footprint_;
-    PageBuffer repeated_;
-    PageBuffer wide_;
+    std::vector<PageBuffer> code_;
     PageBuffer data_;
     Cpu cpu_;
     bool ok_ = false;
@@ -374,6 +505,12 @@ std::string Format(const char* format, Arguments... arguments) {
     char buffer[256];
     std::snprintf(buffer, sizeof(buffer), format, arguments...);
     return buffer;
+}
+
+// `filter`: part of a name, or exact names separated by commas (a trailing comma selects a single one).
+bool Selected(const std::string& name, const std::string& filter) {
+    if (filter.find(',') == std::string::npos) return name.find(filter) != std::string::npos;
+    return ("," + filter + ",").find("," + name + ",") != std::string::npos;
 }
 
 double Median(std::vector<double> values) {
@@ -414,15 +551,17 @@ bool Run(const Options& options, const std::function<void(const std::string&)>& 
 
     print(Format("host clock %.2f GHz; median of %d runs of %.2f s; MIPS = retired guest instructions / us",
                  MeasureClock(), options.repeats, options.seconds));
-    std::string header = Format("%-12s", "benchmark");
+    std::string header = Format("%-14s", "benchmark");
     for (const Backend backend : backends)
         header += Format(" %10s", BackendName(backend));
-    print(header + "   best  cyc/insn  x native");
+    print(header + "   best  cyc/insn  x native   ns/iteration  speed vs a32");
+    double arm_time = 0;  // per iteration of the last A32 program
 
     for (const Benchmark& benchmark : kBenchmarks) {
-        if (std::string(benchmark.name).find(options.filter) == std::string::npos) continue;
-        std::string line = Format("%-12s", benchmark.name);
+        if (!Selected(benchmark.name, options.filter)) continue;
+        std::string line = Format("%-14s", benchmark.name);
         std::string details;
+        if (!std::string(benchmark.name).starts_with("t-")) arm_time = 0;
         bool first = true;
         for (const Backend backend : backends) {
             Machine machine(backend);
@@ -462,8 +601,16 @@ bool Run(const Options& options, const std::function<void(const std::string&)>& 
                     ok = ok && expected == outcome.value;
                     ratio = static_cast<double>(outcome.instructions) / median / 1e6 / elapsed.count();
                 }
-                details = Format(" %6.0f  %8.2f  %8.1f", *std::max_element(rates.begin(), rates.end()),
-                                 clock * 1000 / median, ratio);
+                const double time =
+                    static_cast<double>(outcome.instructions) / median * 1000 / static_cast<double>(iterations);
+                details = Format(" %6.0f  %8.2f  %8.1f  %13.1f", *std::max_element(rates.begin(), rates.end()),
+                                 clock * 1000 / median, ratio, time);
+                const std::string name = benchmark.name;
+                if (!name.starts_with("t-")) {
+                    arm_time = time;
+                } else if (arm_time != 0) {
+                    details += Format("  %11.0f%%", arm_time / time * 100);
+                }
                 first = false;
             }
             if (!ok) {

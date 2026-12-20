@@ -1,11 +1,18 @@
 @ Micro benchmarks: r0 = iterations, r1 = data base, result in r0. bench.cpp holds a C++ twin of each one.
+@ Assembled for A32, and with THUMB defined for Thumb, where the same source has IT instructions as well.
     .syntax unified
-    .arm
     .text
+#ifdef THUMB
+    .thumb
+#define FUNCTION(name) .thumb_func; name
+#else
+    .arm
+#define FUNCTION(name) name
+#endif
 
 @ 10 instructions per iteration, no memory.
     .globl micro_int_loop
-micro_int_loop:
+FUNCTION(micro_int_loop):
     mov     r2, #1
     movw    r3, #0x1234
     movt    r3, #0x5678
@@ -25,13 +32,14 @@ micro_int_loop:
 
 @ Data-dependent branches driven by an LFSR (unpredictable) mixed with counter branches (predictable).
     .globl micro_branch
-micro_branch:
+FUNCTION(micro_branch):
     push    {r4, r5, r6, lr}
     movw    r2, #0xACE1
     movw    r3, #0xB400
     mov     r4, #0
     mov     r5, #0
 1:  lsrs    r2, r2, #1
+    it      cs
     eorcs   r2, r2, r3
     tst     r0, #3
     beq     2f
@@ -54,7 +62,7 @@ micro_branch:
 
 @ Copies 16 KiB word by word, then sums it with indexed loads.
     .globl micro_mem_seq
-micro_mem_seq:
+FUNCTION(micro_mem_seq):
     push    {r4, r5, r6, r7, lr}
     mov     r6, #0
     mov     r4, #0
@@ -85,7 +93,7 @@ micro_mem_seq:
 
 @ Read-modify-write at LCG-selected words of a 1 MiB table.
     .globl micro_mem_rand
-micro_mem_rand:
+FUNCTION(micro_mem_rand):
     push    {r4, r5, r6, r7, lr}
     movw    r3, #0x660D
     movt    r3, #0x0019
@@ -105,7 +113,12 @@ micro_mem_rand:
     eor     r7, r7, r6
     add     r6, r6, r7
     str     r6, [r1, r5, lsl #2]
+#ifdef THUMB
+    lsr     r5, r2, #12
+    ldrb    r5, [r1, r5]
+#else
     ldrb    r5, [r1, r2, lsr #12]
+#endif
     add     r7, r7, r5
     subs    r0, r0, #1
     bne     2b
@@ -114,29 +127,34 @@ micro_mem_rand:
 
 @ Leaf calls, framed calls and an indirect call per iteration.
     .globl micro_call
-micro_call:
+FUNCTION(micro_call):
     push    {r4, r5, r6, r7, lr}
     mov     r4, r0
     mov     r0, #0
     adr     r5, leaf_add
     adr     r6, leaf_xor
+#ifdef THUMB
+    adds    r5, r5, #1
+    adds    r6, r6, #1
+#endif
 1:  mov     r1, r4
     bl      leaf_add
     bl      framed
     tst     r4, #1
+    ite     eq
     moveq   r7, r5
     movne   r7, r6
     blx     r7
     subs    r4, r4, #1
     bne     1b
     pop     {r4, r5, r6, r7, pc}
-leaf_add:
+FUNCTION(leaf_add):
     add     r0, r0, r1
     bx      lr
-leaf_xor:
+FUNCTION(leaf_xor):
     eor     r0, r0, r1, lsl #2
     bx      lr
-framed:
+FUNCTION(framed):
     push    {r4, r5, r6, lr}
     add     r4, r0, #1
     mov     r5, r1

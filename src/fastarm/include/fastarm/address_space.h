@@ -42,7 +42,9 @@ public:
 
     [[nodiscard]] const std::uintptr_t* WriteTable() const noexcept { return write_.get(); }
 
-    [[nodiscard]] bool FetchWord(std::uint32_t address, std::uint32_t& word) const noexcept;
+    // The instruction at an address whose bit 0 selects Thumb. A 16-bit instruction is returned as it is, a 32-bit Thumb
+    // instruction with its first half in the upper bits. False when a part of it is not executable or it is misaligned.
+    [[nodiscard]] bool Fetch(std::uint32_t pc, std::uint32_t& instruction) const noexcept;
 
     // Incremented by every mapping change; each Cpu drops its translations when it sees a new value.
     [[nodiscard]] std::uint64_t Generation() const noexcept { return generation_; }

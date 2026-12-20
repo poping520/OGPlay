@@ -2,7 +2,10 @@
 
 #include <cstdint>
 
-// A32 decoding shared by the translator parts. Semantics live in reference.cpp.
+// Decoding of A32, T16 and T32 into one form. Semantics live in reference.cpp.
+//
+// Inside the library a code address ("pc") carries the instruction set in bit 0: set for Thumb, as in BX. Nothing behind
+// the decoder asks for the instruction set again; a trace may even contain both.
 namespace fastarm {
 
 constexpr std::uint32_t Bits(std::uint32_t value, unsigned high, unsigned low) {
@@ -14,26 +17,68 @@ constexpr bool Bit(std::uint32_t value, unsigned bit) {
 }
 
 enum class Class : std::uint8_t {
-    Slow,    // reference interpreter
-    Helper,  // reference semantics without leaving the kernel: register and status effects only
+    Unknown,  // Classify has not been asked
+    Slow,     // reference interpreter
+    Helper,   // reference semantics without leaving the kernel: register and status effects only
     Nop,
     DataProcessing,
     MoveWide,
     Multiply,
     MultiplyLong,
     Extend,
-    HalfMultiply,  // SMULxy, SMLAxy
+    HalfMultiply,  // SMULxy, SMLAxy, SMULWy, SMLAWy
     HighMultiply,  // SMMUL
     Unary,         // CLZ, REV, REV16, REVSH, RBIT
+    Saturate,      // SSAT, USAT
+    Pack,          // PKHBT, PKHTB
     ExtractField,
     InsertField,
     Single,       // LDR/STR/LDRB/STRB
     SingleExtra,  // halfword and signed transfers
     Dual,
     Multiple,
-    Branch,
-    BranchRegister,
+    Branch,          // B, BL, BLX <label>
+    BranchRegister,  // BX, BLX
+    CompareBranch,   // CBZ; CBNZ with bit 20. rn in 19:16
+    TableBranch,     // TBB; TBH with bit 20. rn in 19:16, rm in 3:0
 };
+
+// An instruction of any set. `word` is the A32 instruction with the same effect, including the condition from an IT
+// block. What A32 cannot express is in the other fields, and where they apply they win over the fields of `word`:
+// - immediate operands, offsets and branch targets are in `imm`; for an immediate operand, word[11:8] only tells
+//   whether a logical instruction takes the carry from imm[31];
+// - LDRD and STRD have their second register in word[11:8];
+// - halfword and signed transfers with a register offset have its left shift in word[11:8];
+// - the last two classes have no A32 equivalent.
+struct Decoded {
+    std::uint32_t pc = 0;    // of the instruction
+    std::uint32_t next = 0;  // of the one behind it, which is what a call puts into lr
+    std::uint32_t word = 0;
+    std::uint32_t imm = 0;
+    std::uint32_t pc_operand = 0;  // value of r15 as an operand
+    Class cls{};                   // decided by Decode only where `word` does not tell
+    std::uint8_t it = 0;           // ITSTATE for the instruction behind it
+    bool inverted = false;         // ORR takes the complement of operand 2: ORN
+
+    [[nodiscard]] bool Thumb() const { return (pc & 1) != 0; }
+};
+
+// `raw` as returned by AddressSpace::Fetch. `it` is the ITSTATE of the instruction, zero outside IT blocks.
+[[nodiscard]] Decoded Decode(std::uint32_t pc, std::uint32_t raw, std::uint32_t it = 0);
+
+// How to translate an instruction.
+[[nodiscard]] Class Classify(const Decoded& instruction);
+
+// ITSTATE is scattered over CPSR[15:10] and CPSR[26:25].
+inline constexpr std::uint32_t kItMask = 0x0600FC00;
+
+constexpr std::uint32_t ItOf(std::uint32_t cpsr) {
+    return (cpsr >> 8 & 0xFC) | (cpsr >> 25 & 3);
+}
+
+constexpr std::uint32_t WithIt(std::uint32_t cpsr, std::uint32_t it) {
+    return (cpsr & ~kItMask) | (it & 0xFC) << 8 | (it & 3) << 25;
+}
 
 struct DataFields {
     explicit DataFields(std::uint32_t word)
@@ -66,8 +111,6 @@ struct DataFields {
     unsigned shift_amount;
 };
 
-[[nodiscard]] Class Classify(std::uint32_t word);
-
 // The instruction without its immediate values: equal forms run the same specialised handlers.
 [[nodiscard]] std::uint32_t FormOf(std::uint32_t word, Class cls);
 
@@ -80,6 +123,9 @@ struct RegisterUse {
 };
 
 [[nodiscard]] RegisterUse UseOf(std::uint32_t word, Class cls);
+
+// Registers r0-r14 that an instruction may change, whether or not its condition passes.
+[[nodiscard]] std::uint16_t MayWrite(std::uint32_t word, Class cls);
 
 // Reads and writes of a data processing instruction, flag setting or not.
 [[nodiscard]] RegisterUse DataUse(std::uint32_t word);

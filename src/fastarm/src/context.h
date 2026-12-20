@@ -21,6 +21,10 @@
 #define FA_EXIT_INDIRECT 2
 #define FA_EXIT_STOP 3
 #define FA_EXIT_PROMOTE 4
+#define FA_EXIT_GUARD 5  // as FA_EXIT_INDIRECT, but flags have to be recovered first
+
+// Bit in the upper half of a guard's count slot: the trace dropped flags that matter if the guard fails.
+#define FA_GUARD_STALE 1
 
 #define FA_JUMP_CACHE_BITS 14
 // Distance at which high pc bits are mixed into the index, so that code at aligned addresses does not collide.
@@ -48,20 +52,20 @@ namespace fastarm {
 
 // Direct-mapped pc -> trace entry. A tag that does not belong to its slot marks an empty entry.
 struct JumpEntry {
-    std::uint32_t pc;
+    std::uint32_t pc;     // as in Decoded::pc, so A32 and Thumb code at the same place are different targets
     std::uint32_t entry;  // byte offset of the header slot from the op arena, bit 0 set for compact traces
 };
 
 // The assembly kernel has its own copy.
 constexpr std::uint32_t JumpSlot(std::uint32_t pc) {
-    return ((pc ^ (pc >> FA_JUMP_CACHE_FOLD)) >> 2) & ((1U << FA_JUMP_CACHE_BITS) - 1);
+    return ((pc ^ (pc >> FA_JUMP_CACHE_FOLD)) >> 1) & ((1U << FA_JUMP_CACHE_BITS) - 1);
 }
 
 struct Context {
-    std::uint32_t regs[16];  // [15] is valid only outside the kernels
+    std::uint32_t regs[16];  // [15] is valid only outside the kernels and has the format of Decoded::pc
     std::uint32_t batch_temp;
     std::uint32_t batch_ones = ~0U;
-    std::uint32_t nzcv;   // full CPSR; kernels only touch bits 31:28
+    std::uint32_t nzcv;   // full CPSR except T; ITSTATE is zero inside the kernels, which only touch bits 31:28
     std::uint32_t exit;   // set by the kernel; on entry, whether the trace at ip is in compact form
     std::int64_t budget;  // remaining instructions; a trace may overshoot by at most its length
     const std::uintptr_t* read_table;

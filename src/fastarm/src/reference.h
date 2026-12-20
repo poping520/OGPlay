@@ -1,6 +1,7 @@
 #pragma once
 
 #include "context.h"
+#include "decode.h"
 #include "fastarm/cpu.h"
 
 namespace fastarm {
@@ -19,7 +20,8 @@ struct StepResult {
 // ARM condition test; nzcv uses CPSR bit positions.
 [[nodiscard]] bool ConditionPassed(std::uint32_t condition, std::uint32_t nzcv) noexcept;
 
-// Straightforward A32 semantics for one instruction at `pc`. On any status but Ok/Supervisor no register changes.
-[[nodiscard]] StepResult ReferenceStep(Context& context, Host* host, std::uint32_t pc, std::uint32_t insn);
+// Straightforward semantics of one instruction. Addresses have the format of Decoded::pc. Context::nzcv holds the ITSTATE,
+// which must be the one the instruction was decoded with. On any status but Ok/Supervisor no register changes.
+[[nodiscard]] StepResult ReferenceStep(Context& context, Host* host, const Decoded& instruction);
 
 }  // namespace fastarm

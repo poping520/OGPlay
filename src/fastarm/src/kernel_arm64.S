@@ -285,8 +285,9 @@ fa_\name\()_end:
 9:  b       fa_slow
 .endm
 
+// The upper half of the index is zero, so a 64-bit rotation shifts it either way.
 .macro MEM_R a, b, c, insn, pair
-    lsl     w17, w\c, w17
+    ror     x17, x\c, x17
     add     w17, w\b, w17
     \pair
     \insn   w\a, [x16, x17]
@@ -317,6 +318,12 @@ fa_\name\()_end:
 
 .macro READ_WORD
     TRANSLATE w17, x22, 3
+.endm
+.macro READ_HALF
+    TRANSLATE w17, x22, 1
+.endm
+.macro WRITE_HALF
+    TRANSLATE w17, x23, 1
 .endm
 .macro READ_BYTE
     TRANSLATE w17, x22, 0
@@ -363,7 +370,7 @@ fa_\name\()_end:
 // Jump to the guest address in x15 after charging x17 instructions.
 .macro INDIRECT
     eor     w16, w15, w15, lsr #FA_JUMP_CACHE_FOLD
-    ubfx    x16, x16, #2, #FA_JUMP_CACHE_BITS
+    ubfx    x16, x16, #1, #FA_JUMP_CACHE_BITS
     sub     x21, x21, x17
     ldr     x16, [x24, x16, lsl #3]
     eor     w26, w16, w15
@@ -387,8 +394,7 @@ fa_\name\()_end:
     cbnz    w16, 1f
     NEXT_AFTER_SLOT
 1:  mov     w15, w\a
-    ldr     w17, [x19, #8]
-    b       fa_indirect
+    b       fa_guard_failed
 .endm
 
 .macro SKIP_BODY cc
@@ -407,6 +413,12 @@ fa_\name\()_end:
     tbnz    x26, #63, 9f
     NEXT
 9:  b       fa_enter_slow
+.endm
+
+.macro CBZ_BODY a, insn, u0
+    \insn   w\a, 1f
+    NEXT_AFTER_SLOT
+1:  TAKE_BRANCH
 .endm
 
 .macro BCC_BODY cc
@@ -522,8 +534,7 @@ fa_\name\()_end:
     eor     w16, w15, w17
     cbnz    w16, 1f
     NEXT_AFTER_SLOT
-1:  ldr     w17, [x19, #8]
-    b       fa_indirect
+1:  b       fa_guard_failed
 .endm
 
 .macro MOVT_BODY a, u0, u1
@@ -538,12 +549,27 @@ fa_\name\()_end:
 .endm
 
 .macro JUMP_TABLE_BODY a, b, u0, u1, u2, u3
-    lsl     w17, w\b, w17
+    ror     x17, x\b, x17
     add     w17, w\a, w17
     TRANSLATE w17, x22, 3
     ldr     w15, [x16, x17]
     ldr     w17, [x19, #4]
     lsr     w17, w17, #8
+    b       fa_indirect
+9:  b       fa_slow
+.endm
+
+// The handler has the table address as a constant and may therefore assume a Thumb target.
+.macro TABLE_BRANCH_BODY a, insn, shift
+    mov     w26, w17
+    add     w17, w17, w\a, lsl #\shift
+    lsr     w16, w17, #12
+    ldr     x16, [x22, x16, lsl #3]
+    cbz     x16, 9f
+    \insn   w15, [x16, x17]
+    ldr     w17, [x19, #8]
+    add     w15, w26, w15, lsl #1
+    orr     w15, w15, #1
     b       fa_indirect
 9:  b       fa_slow
 .endm
@@ -628,10 +654,11 @@ fa_\name\()_end:
     mrs     x13, nzcv
     str     w6, [x25, x9, lsl #2]
     and     w12, w12, w11
+    and     w14, w11, w13, lsr #26      // Z of the result for CBZ, zero for everything else
     bic     w13, w13, w11
     orr     w12, w12, w13
     msr     nzcv, x12
-    lsr     w12, w12, #28
+    orr     w12, w14, w12, lsr #28
     lsr     w26, w10, w12
     add     x19, x19, #(24 + 16 * (\i))
 .endm
@@ -783,6 +810,70 @@ fa_\name\()_end:
 1:  ldr     w17, [x25, #FA_CTX_NZCV]
     orr     w17, w17, #0x08000000
     str     w17, [x25, #FA_CTX_NZCV]
+    NEXT
+.endm
+
+.macro MULWY_BODY a, b, u0, u1, u2, u3
+    lsl     w17, w\b, w17
+    asr     w17, w17, #16
+    smull   x15, w\a, w17
+    ubfx    x15, x15, #16, #32
+    NEXT
+.endm
+
+.macro SAT_BODY a, b, signed, u0, u1, u2
+    asr     w16, w\b, w17
+    lsr     w17, w17, #8
+    mov     w26, #-1
+    lsl     w26, w26, w17               // bits that the result cannot have
+    .if \signed
+    eor     w15, w16, w16, asr #31
+    and     w15, w15, w26
+    eon     w17, w26, w16, asr #31
+    .else
+    and     w15, w16, w26
+    mvn     w17, w26
+    bic     w17, w17, w16, asr #31
+    .endif
+    neg     w26, w15
+    orr     w15, w15, w26               // bit 31: out of range
+    eor     w17, w17, w16
+    and     w17, w17, w15, asr #31
+    ldr     w26, [x25, #FA_CTX_NZCV]
+    lsr     w15, w15, #31
+    eor     w\a, w16, w17
+    orr     w26, w26, w15, lsl #27
+    str     w26, [x25, #FA_CTX_NZCV]
+    NEXT
+.endm
+
+.macro LSLSI_BODY a, b, u0, u1, u2, u3
+    mrs     x16, nzcv
+    lsl     x26, x\b, x17
+    mov     w\a, w26
+    tst     w26, w26
+    and     w16, w16, #0x10000000
+    mrs     x17, nzcv
+    lsr     x26, x26, #32
+    orr     w16, w16, w17
+    bfi     w16, w26, #29, #1
+    msr     nzcv, x16
+    NEXT
+.endm
+
+.macro RIGHTSI_BODY a, b, insn, u0, u1, u2
+    mrs     x16, nzcv
+    lsl     x26, x\b, #32
+    \insn   x26, x26, x17               // result above, carry in bit 31
+    lsr     x17, x26, #32
+    mov     w\a, w17
+    tst     w17, w17
+    and     w16, w16, #0x10000000
+    mrs     x17, nzcv
+    lsr     w26, w26, #31
+    orr     w16, w16, w17
+    bfi     w16, w26, #29, #1
+    msr     nzcv, x16
     NEXT
 .endm
 
@@ -943,8 +1034,15 @@ fa_return:
     ret
 
     .p2align 4
+fa_guard_failed:                            // target in x15
+    ldr     x17, [x19, #8]
+    tbnz    x17, #32, 1f
 fa_indirect:
     INDIRECT
+1:  sub     x21, x21, w17, uxtw
+    mov     w16, #FA_EXIT_GUARD
+    str     x15, [x25, #FA_CTX_TEMP]
+    b       fa_leave
 
 // ---- Handlers ------------------------------------------------------------------------------------------------
 
@@ -958,6 +1056,8 @@ fa_base:
     FAMILY0 JUMP, TAKE_BRANCH
     FAMILY0 SETCI, SETCI_BODY
     FAMILY_CC BCC, BCC_BODY
+    FAMILY1 CBZ, CBZ_BODY, cbz
+    FAMILY1 CBNZ, CBZ_BODY, cbnz
     FAMILY_CC SKIP, SKIP_BODY
     FAMILY1 BXR, BXR_BODY
     FAMILY1 GUARD, GUARD_BODY
@@ -1035,6 +1135,9 @@ SYMBOL(fastarm_arm64_batches):
     FAMILY2 REVSH, REVSH_BODY
     FAMILY2 RBIT, UNARY, rbit
     FAMILY2 MULXY, MULXY_BODY
+    FAMILY2 MULWY, MULWY_BODY
+    FAMILY2 SSAT, SAT_BODY, 1
+    FAMILY2 USAT, SAT_BODY, 0
     FAMILY2 ADDQ, ADDQ_BODY
     FAMILY2 UBFX, FIELD, lsr
     FAMILY2 SBFX, FIELD, asr
@@ -1084,8 +1187,13 @@ fa_MOVCC_end:
 
     FAMILY0 LDR1_BXR, LDR1_BXR_BODY
     FAMILY0 LDR1_GUARD, LDR1_GUARD_BODY
+    FAMILY2 LSLSI, LSLSI_BODY
+    FAMILY2 LSRSI, RIGHTSI_BODY, lsr
+    FAMILY2 ASRSI, RIGHTSI_BODY, asr
     FAMILY1 MOVT, MOVT_BODY
     FAMILY1 LDR_A, LDR_A_BODY
+    FAMILY1 TBB, TABLE_BRANCH_BODY, ldrb, 0
+    FAMILY1 TBH, TABLE_BRANCH_BODY, ldrh, 1
     FAMILY2 JUMP_TABLE, JUMP_TABLE_BODY
     FAMILY2 PUSH2, SP_PAIR_BODY, x23, stp, 1
     FAMILY2 POP2, SP_PAIR_BODY, x22, ldp, 0
@@ -1120,6 +1228,7 @@ fa_MOVCC_end:
     FAMILY3 LDR_R, MEM_R, ldr, READ_WORD
     FAMILY3 LDRB_R, MEM_R, ldrb, READ_BYTE
     FAMILY3 STR_R, MEM_R, str, WRITE_WORD
+    FAMILY3 LDRH_R, MEM_R, ldrh, READ_HALF
 
 #if defined(__ELF__)
     .section .note.GNU-stack, "", %progbits

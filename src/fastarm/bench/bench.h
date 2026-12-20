@@ -9,7 +9,7 @@ struct Options {
     bool compare_backends = true;  // false: default backend only
     double seconds = 0.25;         // per timed run
     int repeats = 5;
-    std::string filter;  // substring of the benchmark name
+    std::string filter;  // substring of the benchmark name, or exact names separated by commas
 };
 
 // [--quick] [--seconds S] [--repeats N] [name filter]; unknown dash options are ignored.

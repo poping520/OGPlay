@@ -16,6 +16,7 @@ constexpr std::uint64_t kSliceInstructions = 1U << 18;
 constexpr std::uint64_t kReviewInterval = 1U << 22;
 // The slice before a review ends after a varying number of instructions below this, to pick a random trace.
 constexpr std::uint32_t kReviewSpread = 1024;
+constexpr std::uint32_t kThumbBit = 1U << 5;  // of the CPSR
 constexpr std::size_t kJumpCacheSize = std::size_t{1} << FA_JUMP_CACHE_BITS;
 
 const Kernel& SelectKernel(Backend backend) {
@@ -65,12 +66,15 @@ struct Cpu::Impl : KernelOwner {
 
     void Export() {
         std::memcpy(state.regs.data(), regs, sizeof(regs));
-        state.cpsr = nzcv;
+        state.regs[15] &= ~1U;
+        state.cpsr = nzcv | ((regs[15] & 1) != 0 ? kThumbBit : 0);
     }
 
     void Import() {
         std::memcpy(regs, state.regs.data(), sizeof(regs));
-        nzcv = state.cpsr;
+        const bool thumb = (state.cpsr & kThumbBit) != 0;
+        regs[15] = (regs[15] & ~1U) | (thumb ? 1 : 0);
+        nzcv = state.cpsr & ~(thumb ? kThumbBit : kThumbBit | kItMask);
     }
 
     void Stop(StopReason reason) {
@@ -117,18 +121,47 @@ struct Cpu::Impl : KernelOwner {
         auto index = static_cast<std::uint32_t>(op - ops);
         while (true) {
             const OpInfo& info = translator.Info(index);
-            if (info.tail && info.insn == 0) {  // end of the trace; folded jumps may lie before it
+            if (info.end) {  // end of the trace; folded jumps may lie before it
                 regs[15] = info.pc;
                 budget -= info.ordinal;
                 return nullptr;
             }
-            const StepResult step = ReferenceStep(*this, host, info.pc, info.insn);
+            if (info.absorbs) {
+                const Decoded earlier = translator.AbsorbedBy(index);
+                nzcv = WithIt(nzcv, info.it);
+                (void)ReferenceStep(*this, host, earlier);  // registers only, it cannot stop
+            }
+            std::uint32_t before[15];
+            StepResult step;
+            std::uint32_t next = 0;
+            std::uint32_t next_it = 0;
+            if (const bool thumb = (info.pc & 1) != 0;
+                thumb ? info.insn >> 8 == 0xDF && info.it == 0 : info.insn >> 24 == 0xEF) {
+                // An unconditional SVC, which is how the guest calls the embedder: worth a shortcut.
+                next = info.pc + (thumb ? 2 : 4);
+                step.status = StepStatus::Supervisor;
+                step.next_pc = next;
+                step.svc_immediate = info.insn & (thumb ? 0xFFU : 0xFFFFFFU);
+            } else {
+                const Decoded insn = Decode(info.pc, info.insn, info.it);
+                next = insn.next;
+                next_it = insn.it;
+                if (info.stale) std::memcpy(before, regs, sizeof(before));
+                nzcv = WithIt(nzcv, info.it);
+                step = ReferenceStep(*this, host, insn);
+            }
             const bool retired = Finish(step, info.pc);
-            const bool leaves = info.batch ? info.tail && step.wrote_pc : step.wrote_pc || regs[15] != info.pc + 4;
+            // An IT instruction only gets here if the trace ends in front of its block.
+            const bool leaves = info.batch ? info.tail && step.wrote_pc
+                                           : step.wrote_pc || regs[15] != next || ItOf(nzcv) != next_it ||
+                                                 (info.it == 0 && next_it != 0);
             if (stopped || leaves || flush_pending || generation != memory.Generation()) {
+                // Registers and flags change together only in hooks, where no flags are missing.
+                if (info.stale) translator.RecoverFlags(index, before, nzcv);
                 budget -= info.ordinal + (retired ? 1 : 0);
                 return nullptr;
             }
+            nzcv = WithIt(nzcv, 0);
             // After a fault inside a batch its remaining instructions run here as well. Their order in the trace may
             // differ from program order, but never across an instruction that can stop.
             while (!translator.Info(index).last && translator.Info(index + 1).ordinal == info.ordinal)
@@ -138,26 +171,32 @@ struct Cpu::Impl : KernelOwner {
         }
     }
 
-    // Executes one instruction at regs[15] without the code cache.
-    std::uint64_t StepOnce() {
+    // Executes one instruction at regs[15] without the code cache. `jumped`: the next one is not the one behind it.
+    std::uint64_t StepOnce(bool& jumped) {
         const std::uint32_t address = regs[15];
-        std::uint32_t word = 0;
-        if (!memory.FetchWord(address, word)) {
+        std::uint32_t raw = 0;
+        if (!memory.Fetch(address, raw)) {
             Stop(StopReason::FetchFault);
             return 0;
         }
-        return Finish(ReferenceStep(*this, host, address, word), address) ? 1 : 0;
+        const Decoded insn = Decode(address, raw, (address & 1) != 0 ? ItOf(nzcv) : 0);
+        const std::uint64_t retired = Finish(ReferenceStep(*this, host, insn), address) ? 1 : 0;
+        jumped = regs[15] != insn.next;
+        return retired;
     }
+
+    // Traces start outside of IT blocks.
+    [[nodiscard]] bool InItBlock() const { return (nzcv & kItMask) != 0; }
 
     // A budget can end anywhere. Resuming there must not translate a trace per resume address, so step to the next
     // taken branch, where a trace is likely to exist or worth having. Only for such a resume: any other address the
     // embedder runs from is worth a trace.
     std::uint64_t StepToTrace() {
         std::uint64_t executed = 0;
-        while (executed < kMaxTraceInstructions && !stopped && (regs[15] & 1) == 0 && !translator.Contains(regs[15])) {
-            const std::uint32_t address = regs[15];
-            executed += StepOnce();
-            if (regs[15] != address + 4) break;
+        bool jumped = false;
+        while (executed < kMaxTraceInstructions && !stopped && !jumped &&
+               (InItBlock() || !translator.Contains(regs[15]))) {
+            executed += StepOnce(jumped);
         }
         return executed;
     }
@@ -221,6 +260,7 @@ struct Cpu::Impl : KernelOwner {
                 UpdateJumpEntry(address, entry);
                 SetEntry();
             } else {
+                if (exit == FA_EXIT_GUARD) translator.RecoverFlags(index, regs, nzcv);
                 ++stats.indirect_misses;
                 const auto target = static_cast<std::uint32_t>(temp);
                 if (!Enter(target)) break;
@@ -248,6 +288,7 @@ struct Cpu::Impl : KernelOwner {
         result = {};
         stopped = false;
         bool resuming = regs[15] == resume_pc;
+        bool jumped = false;
         resume_pc = kNoResume;
         while (!stopped) {
             FlushIfRequested();
@@ -256,14 +297,12 @@ struct Cpu::Impl : KernelOwner {
                 Stop(StopReason::HaltRequested);
             } else if (remaining == 0) {
                 Stop(StopReason::BudgetExhausted);
-            } else if ((regs[15] & 1) != 0) {
-                Stop(StopReason::ThumbUnsupported);
-            } else if (remaining <= kMaxTraceInstructions) {
-                result.executed += StepOnce();
+            } else if (remaining <= kMaxTraceInstructions || InItBlock()) {
+                result.executed += StepOnce(jumped);
             } else if (options.backend == Backend::Reference) {
                 // Batch the single steps so this baseline is not dominated by the loop above.
-                for (unsigned i = 0; i < kMaxTraceInstructions && !stopped && (regs[15] & 1) == 0; ++i) {
-                    result.executed += StepOnce();
+                for (unsigned i = 0; i < kMaxTraceInstructions && !stopped; ++i) {
+                    result.executed += StepOnce(jumped);
                 }
             } else if (resuming) {
                 resuming = false;
@@ -289,7 +328,7 @@ struct Cpu::Impl : KernelOwner {
     std::uint64_t generation = 0;
     std::uint64_t since_review = 0;  // instructions run by the kernel
     std::uint32_t reviews = 0;
-    static constexpr std::uint32_t kNoResume = 1;  // never a pc that can run
+    static constexpr std::uint32_t kNoResume = 2;  // never a pc that can run
     std::uint32_t resume_pc = kNoResume;           // where the last budget ended
     std::uint32_t entry = 0;                       // of the trace found by the last Enter
     std::atomic<bool> halt{false};
@@ -351,7 +390,7 @@ const CpuStats& Cpu::Stats() const noexcept {
 }  // namespace fastarm
 
 extern "C" bool fastarm_helper_exec(fastarm::Context* context, std::uint32_t insn) {
-    return fastarm::ReferenceStep(*context, nullptr, 0, insn).status == fastarm::StepStatus::Ok;
+    return fastarm::ReferenceStep(*context, nullptr, fastarm::Decode(0, insn)).status == fastarm::StepStatus::Ok;
 }
 
 extern "C" std::uint64_t* fastarm_slow_exec(fastarm::Context* context, std::uint64_t* op) {

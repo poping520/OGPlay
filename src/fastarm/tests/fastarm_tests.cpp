@@ -70,9 +70,18 @@ struct Machine {
         cpu.State().regs[15] = kCodeBase;
     }
 
-    void Load(const std::vector<std::uint32_t>& words) {
-        std::memcpy(code.data, words.data(), words.size() * 4);
+    template <typename Unit>
+    void Load(const std::vector<Unit>& units) {
+        std::memcpy(code.data, units.data(), units.size() * sizeof(Unit));
         cpu.InvalidateCode(GuestAddress{kCodeBase}, code.size);
+    }
+
+    void Load(std::initializer_list<std::uint32_t> words) { Load(std::vector<std::uint32_t>(words)); }
+
+    void LoadThumb(std::initializer_list<std::uint16_t> halves) {
+        Load(std::vector<std::uint16_t>(halves));
+        cpu.State().regs[15] = kCodeBase;
+        cpu.State().cpsr = 0x30;
     }
 
     AddressSpace memory;
@@ -91,24 +100,25 @@ bool SameResult(const RunResult& a, const RunResult& b) {
 
 // Every kernel must match the reference interpreter in registers, flags, memory, stop and retired count,
 // including when the budget splits the program at arbitrary points.
-void DifferentialTest(std::uint64_t programs) {
+void DifferentialTest(std::uint64_t programs, bool thumb) {
     Machine reference(Backend::Reference);
     std::uint64_t executed = 0;
     std::uint64_t faults = 0;
+    std::uint64_t promotions = 0;
     for (const Backend backend : kKernels) {
         if (!IsBackendAvailable(backend)) continue;
         Machine kernel(backend);
         for (std::uint64_t seed = 1; seed <= programs && failures < 5; ++seed) {
-            const test::RandomProgram program(seed);
+            const test::Program program = test::MakeProgram(seed, thumb);
             test::Random random(seed + 77);
             for (Machine* machine : {&reference, &kernel}) {
-                machine->Load(program.Words());
+                machine->Load(program.code);
                 for (std::size_t i = 0; i < machine->low.size; ++i) {
                     machine->low.data[i] = static_cast<std::uint8_t>(i * 7 + seed);
                     machine->high.data[i] = static_cast<std::uint8_t>(i * 13 + seed);
                 }
                 machine->cpu.State().regs = program.registers;
-                machine->cpu.State().cpsr = program.flags | 0x10;
+                machine->cpu.State().cpsr = program.cpsr;
             }
             for (int round = 0; round < 40; ++round) {
                 const std::uint64_t budget = random.Below(4) == 0 ? 1 + random.Below(200) : 100000;
@@ -120,6 +130,7 @@ void DifferentialTest(std::uint64_t programs) {
                 const bool same = SameResult(expected, actual) && a.regs == b.regs && a.cpsr == b.cpsr &&
                                   std::memcmp(reference.low.data, kernel.low.data, kernel.low.size) == 0 &&
                                   std::memcmp(reference.high.data, kernel.high.data, kernel.high.size) == 0;
+
                 if (!same) {
                     Check(false, std::string(BackendName(backend)) + " seed " + std::to_string(seed) + " executed " +
                                      std::to_string(expected.executed) + "/" + std::to_string(actual.executed) +
@@ -131,9 +142,8 @@ void DifferentialTest(std::uint64_t programs) {
                             Report("  r" + std::to_string(i) + " " + Hex(a.regs[i]) + " / " + Hex(b.regs[i]));
                         }
                     }
-                    for (std::size_t i = 0; i < program.Words().size(); ++i) {
-                        Report("  " + Hex(kCodeBase + static_cast<std::uint32_t>(i) * 4) + " " +
-                               Hex(program.Words()[i]));
+                    for (std::size_t i = 0; i < program.code.size(); ++i) {
+                        Report("  " + Hex(kCodeBase + static_cast<std::uint32_t>(i) * 2) + " " + Hex(program.code[i]));
                     }
                     break;
                 }
@@ -143,8 +153,11 @@ void DifferentialTest(std::uint64_t programs) {
                 }
             }
         }
+        promotions += kernel.cpu.Stats().promotions;
     }
-    Report("differential: " + std::to_string(executed) + " instructions, " + std::to_string(faults) + " faults");
+    Check(promotions != 0 || !IsBackendAvailable(Backend::Arm64Threaded), "differential test without promotions");
+    Report(std::string("differential ") + (thumb ? "thumb: " : "a32: ") + std::to_string(executed) + " instructions, " +
+           std::to_string(faults) + " faults, " + std::to_string(promotions) + " promotions");
 }
 
 class RecordingHost : public Host {
@@ -227,7 +240,10 @@ void ContractTests(Backend backend) {
         machine.Load({0xE3A00003, 0xE12FFF10});  // mov r0, #3; bx r0
         machine.cpu.State().regs[15] = kCodeBase;
         result = machine.cpu.Run(1000);
-        Check(result.reason == StopReason::ThumbUnsupported && machine.cpu.State().regs[15] == 3, name + " thumb");
+        Check(result.reason == StopReason::FetchFault && machine.cpu.State().regs[15] == 2 &&
+                  machine.cpu.State().cpsr == 0x30,
+              name + " bx to unmapped thumb");
+        machine.cpu.State().cpsr = 0x10;
         machine.Load({0xE3A00101, 0xE12FFF10});  // bx to unmapped
         machine.cpu.State().regs[15] = kCodeBase;
         result = machine.cpu.Run(1000);
@@ -250,6 +266,7 @@ void ContractTests(Backend backend) {
             std::uint32_t pc;  // offset of the final pc
             unsigned reg;
             std::uint32_t value;
+            std::uint32_t cpsr = 0x10;  // before
         };
 
         const Case cases[] = {
@@ -271,8 +288,33 @@ void ContractTests(Backend backend) {
             {"setend be", {0xF1010200}, StopReason::UnsupportedInstruction, 0, 0, 0},
             {"bkpt", {0xE3A00001, 0xE1212374}, StopReason::Breakpoint, 4, 0, 1},
             {"udf", {0xE7F000F0}, StopReason::UnsupportedInstruction, 0, 0, 0},
-            {"blx label", {0xFA000001}, StopReason::ThumbUnsupported, 13, 14, kCodeBase + 4},
-            {"blx label, halfword", {0xFB000001}, StopReason::ThumbUnsupported, 15, 14, kCodeBase + 4},
+            {"blx label", {0xFA000001, 0, 0, 0xDF00DF00}, StopReason::SupervisorCall, 14, 14, kCodeBase + 4},
+            {"blx label, halfword", {0xFB000001, 0, 0, 0xDF00DF00}, StopReason::SupervisorCall, 16, 14, kCodeBase + 4},
+            {"blx label, mov pc lr",
+             {0xFA000002, 0xEF00DF2A, 0, 0, 0x46F7},
+             StopReason::SupervisorCall,
+             6,
+             14,
+             kCodeBase + 4},
+            {"blx label, bx lr",
+             {0xFA000002, 0xEF00DF2A, 0, 0, 0x4770},
+             StopReason::SupervisorCall,
+             8,
+             14,
+             kCodeBase + 4},
+            {"blx label, guarded mov pc lr",  // mov r3, lr; mov lr, r3; mov pc, lr
+             {0xFA000002, 0xEF00DF2A, 0, 0, 0x469E4673, 0x46F7},
+             StopReason::SupervisorCall,
+             6,
+             14,
+             kCodeBase + 4},
+            // mov r1, #0xA0000000; mov r2, #0; cmp r0, #0; ldr r3, [r1, r2, rrx]; cmp r0, #1; svc
+            {"carry into the address",
+             {0xE3A0120A, 0xE3A02000, 0xE3500000, 0xE7913062, 0xE3500001, 0xEF000000},
+             StopReason::SupervisorCall,
+             24,
+             1,
+             kDataBase + 0x80000000},
             {"bxj", {0xE28F0000, 0xE12FFF20, 0xEF000000}, StopReason::SupervisorCall, 12, 0, kCodeBase + 8},
             {"str pc", {0xE58DF000, 0xE59D1000, 0xEF000000}, StopReason::SupervisorCall, 12, 1, kCodeBase + 8},
             {"stm with pc", {0xE92D8001, 0xE59D1004, 0xEF000000}, StopReason::SupervisorCall, 12, 1, kCodeBase + 8},
@@ -293,16 +335,148 @@ void ContractTests(Backend backend) {
             {"ldrex", {0xE19D0F9F}, StopReason::UnsupportedInstruction, 0, 0, 0},
             {"mrc", {0xEE1D0F70}, StopReason::UnsupportedInstruction, 0, 0, 0},
             {"subs pc, lr", {0xE25EF004}, StopReason::UnsupportedInstruction, 0, 0, 0},
+            // Thumb, two halves per word, the first one in the lower bits.
+            {"t hints, barriers, preloads",
+             {0xBF00BF10, 0x8F5FF3BF, 0x8F4FF3BF, 0x8F6FF3BF, 0xF010F891, 0xF002F811, 0x8000F3AF, 0x2009B650, 0xDF00},
+             StopReason::SupervisorCall,
+             34,
+             0,
+             9,
+             0x30},
+            {"t setend be", {0xB658}, StopReason::UnsupportedInstruction, 0, 0, 0, 0x30},
+            {"t bkpt", {0xBE122012}, StopReason::Breakpoint, 2, 0, 0x12, 0x30},
+            {"t udf", {0xDE00}, StopReason::UnsupportedInstruction, 0, 0, 0, 0x30},
+            {"t udf.w", {0xA000F7F0}, StopReason::UnsupportedInstruction, 0, 0, 0, 0x30},
+            {"t sdiv", {0xF0F1FB90}, StopReason::UnsupportedInstruction, 0, 0, 0, 0x30},
+            {"t ldrex", {0x0F00E85D}, StopReason::UnsupportedInstruction, 0, 0, 0, 0x30},
+            {"t mrc", {0x0F70EE1D}, StopReason::UnsupportedInstruction, 0, 0, 0, 0x30},
+            {"t bx pc", {0xBF004778, 0xE28F0000, 0xEF000000}, StopReason::SupervisorCall, 12, 0, kCodeBase + 12, 0x30},
+            {"t add pc, r0", {0x44872004, 0, 0xDF000000}, StopReason::SupervisorCall, 12, 0, 4, 0x30},
+            {"t bxj", {0xF3C0A001, 0x8F00, 0xEF000000}, StopReason::SupervisorCall, 12, 0, kCodeBase + 8, 0x30},
+            {"t mov pc, even address",
+             {0xA001BF00, 0x4687, 0xDF00},
+             StopReason::SupervisorCall,
+             10,
+             0,
+             kCodeBase + 8,
+             0x30},
         };
         for (const Case& test : cases) {
             Machine machine(backend);
             machine.Load(test.words);
+            machine.cpu.State().cpsr = test.cpsr;
             const RunResult result = machine.cpu.Run(1000);
             Check(result.reason == test.reason && machine.cpu.State().regs[15] == kCodeBase + test.pc &&
                       machine.cpu.State().regs[test.reg] == test.value,
                   name + " " + test.what + ": reason " + std::to_string(static_cast<int>(result.reason)) + " pc " +
                       Hex(machine.cpu.State().regs[15]) + " r" + std::to_string(test.reg) + " " +
                       Hex(machine.cpu.State().regs[test.reg]));
+        }
+    }
+    {  // stops inside an IT block: the state has to say where in the block, and the rest must still be conditional
+        constexpr std::uint32_t kIt = 0x0600FC00;
+        Machine machine(backend);
+        auto& state = machine.cpu.State();
+        // cmp r0, #0; ittee eq; svceq #1; moveq r1, #1; movne r1, #2; movne r2, #3; svc #0
+        machine.LoadThumb({0x2800, 0xBF07, 0xDF01, 0x2101, 0x2102, 0x2203, 0xDF00});
+        state.regs[0] = state.regs[1] = state.regs[2] = 0;
+        RunResult result = machine.cpu.Run(1000);
+        Check(result.reason == StopReason::SupervisorCall && result.svc_immediate == 1 && result.executed == 3 &&
+                  state.regs[15] == kCodeBase + 6 && (state.cpsr & kIt) == (0x0CU << 8 | 2U << 25),
+              name + " svc in IT block " + Hex(state.cpsr));
+        result = machine.cpu.Run(1000);
+        Check(result.executed == 4 && result.svc_immediate == 0 && state.regs[1] == 1 && state.regs[2] == 0 &&
+                  (state.cpsr & kIt) == 0,
+              name + " resume in IT block");
+        // movs r3, #0; itt eq; ldreq r1, [r2]; moveq r1, #1; svc #0
+        machine.LoadThumb({0x2300, 0xBF04, 0x6811, 0x2101, 0xDF00});
+        state.regs[1] = 7;
+        state.regs[2] = 0x40000000;
+        result = machine.cpu.Run(1000);
+        Check(result.reason == StopReason::MemoryFault && result.executed == 2 && state.regs[1] == 7 &&
+                  state.regs[15] == kCodeBase + 4 && (state.cpsr & kIt) == (0x04U << 8) &&
+                  Value(result.fault_address) == 0x40000000,
+              name + " fault in IT block " + Hex(state.cpsr));
+        state.regs[2] = kDataBase;
+        result = machine.cpu.Run(1000);
+        Check(result.reason == StopReason::SupervisorCall && result.executed == 3 && state.regs[1] == 1,
+              name + " retry in IT block");
+        for (std::uint64_t budget = 1; budget < 9; ++budget) {  // every split of the first program
+            machine.LoadThumb({0x2800, 0xBF07, 0xBF00, 0x2101, 0x2102, 0x2203, 0x2104, 0xDF00});
+            state.regs[0] = 1;
+            state.regs[1] = state.regs[2] = 0;
+            std::uint64_t executed = 0;
+            for (int i = 0; i < 100; ++i) {
+                result = machine.cpu.Run(budget);
+                executed += result.executed;
+                if (result.reason != StopReason::BudgetExhausted) break;
+            }
+            Check(result.reason == StopReason::SupervisorCall && executed == 8 && state.regs[1] == 4 &&
+                      state.regs[2] == 3,
+                  name + " budget " + std::to_string(budget) + " in IT block");
+        }
+    }
+    {  // a 32-bit instruction over a page boundary, with and without its second half
+        Machine machine(backend);
+        auto& state = machine.cpu.State();
+        Pages pages(0x2000);
+        constexpr std::uint32_t kPage = 0x30000000;
+        const std::uint16_t code[] = {0x2101, 0xBF08, 0xF04F, 0x0205, 0xDF00};  // movs; it eq; mov.w r2, #5; svc
+        std::memcpy(pages.data + 0x1000 - 6, code, sizeof(code));
+        for (const bool mapped : {false, true}) {
+            Check(machine.memory.Map(GuestAddress{kPage}, pages.data, mapped ? 0x2000 : 0x1000,
+                                     Permission::Read | Permission::Execute),
+                  "map code over page boundary");
+            state.regs[2] = 0;
+            state.regs[15] = kPage + 0x1000 - 6;
+            state.cpsr = 0x40000030;
+            const RunResult result = machine.cpu.Run(1000);
+            Check(mapped ? result.reason == StopReason::SupervisorCall && result.executed == 4 && state.regs[2] == 0
+                         : result.reason == StopReason::FetchFault && result.executed == 2 &&
+                               state.regs[15] == kPage + 0x1000 - 2 && (state.cpsr & 0x0600FC00) == 0x08U << 8,
+                  name + " instruction over page boundary " + Hex(state.cpsr));
+        }
+    }
+    {  // flags that a trace never computes still show up in a fault
+        Machine machine(backend);
+        auto& state = machine.cpu.State();
+        // adds r0, r0, r1; ldr r3, [r2]; cmp r0, #0; svc
+        machine.LoadThumb({0x1840, 0x6813, 0x2800, 0xDF00});
+        state.regs[0] = 0x80000000;
+        state.regs[1] = 0x80000000;
+        state.regs[2] = 0x40000000;
+        const RunResult result = machine.cpu.Run(1000);
+        Check(result.reason == StopReason::MemoryFault && state.cpsr == 0x70000030 && state.regs[0] == 0,
+              name + " flags at fault " + Hex(state.cpsr));
+    }
+    {  // a load that faults shows the shift before it, whose result it would have replaced
+
+        struct Case {
+            std::uint16_t shift;
+            std::uint16_t load;
+            std::uint32_t step;   // of r2, for every byte of the data
+            std::uint32_t first;  // r2
+            std::uint32_t cpsr;
+        };
+
+        // lsrs r3, r2, #2 or lsls r3, r2, #4; ldrb r3, [r1, r3] or [r3, r1]
+        for (const Case& test : {Case{0x0893, 0x5CCB, 4, 0, 0x30}, Case{0x0893, 0x5C5B, 4, 2, 0x20000030},
+                                 Case{0x0113, 0x5CCB, 1, 0, 0x30}}) {
+            Machine machine(backend);
+            auto& state = machine.cpu.State();
+            // loop: adds r2, r2, r4; shift; load; cmp r0, #0; bne loop
+            machine.LoadThumb({0x1912, test.shift, test.load, 0x2800, 0xD1FA});
+            state.regs[0] = 1;
+            state.regs[1] = kDataBase;
+            state.regs[2] = test.first;
+            state.regs[4] = test.step;
+            const std::uint32_t rounds = test.step == 4 ? kDataSize : kDataSize / 16;
+            const RunResult result = machine.cpu.Run(10'000'000);
+            Check(result.reason == StopReason::MemoryFault && result.executed == (rounds - 1) * 5 + 2 &&
+                      state.regs[3] == kDataSize && state.regs[15] == kCodeBase + 4 && state.cpsr == test.cpsr &&
+                      Value(result.fault_address) == kDataBase + kDataSize &&
+                      (backend != Backend::Arm64Threaded || machine.cpu.Stats().promotions != 0),
+                  name + " shift before a fault: r3 " + Hex(state.regs[3]) + " cpsr " + Hex(state.cpsr));
         }
     }
     {  // a store over a page boundary is all or nothing, whatever the hooks do with the unmapped part
@@ -444,7 +618,9 @@ int main(int argc, char** argv) {
     for (const Backend backend : kKernels) {
         if (IsBackendAvailable(backend)) ContractTests(backend);
     }
-    DifferentialTest(argc > 1 ? std::strtoull(argv[1], nullptr, 10) : 3000);
+    const std::uint64_t programs = argc > 1 ? std::strtoull(argv[1], nullptr, 10) : 3000;
+    DifferentialTest(programs, false);
+    DifferentialTest(programs, true);
     Report(failures == 0 ? "ok" : "FAILED");
     return failures == 0 ? 0 : 1;
 }

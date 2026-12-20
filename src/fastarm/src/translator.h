@@ -2,11 +2,13 @@
 
 #include "fastarm/address_space.h"
 #include "fastarm/cpu.h"
+#include "decode.h"
 #include "kernels.h"
 
 #include <cstdlib>
 #include <memory>
 #include <unordered_map>
+#include <vector>
 
 namespace fastarm {
 
@@ -17,19 +19,59 @@ inline constexpr std::uint32_t kMaxTraceInstructions = 64;
 struct OpInfo {
     std::uint32_t pc = 0;       // guest instruction; trace start for header slots; target for LINK slots, which
                                 // after linking are never run and hold the next stub of the target's list
-    std::uint32_t insn = 0;     // instruction word; index of the branch op for LINK slots
-    std::uint16_t ordinal = 0;  // instructions retired in this trace before this one
+    std::uint32_t insn = 0;     // as fetched; index of the branch op for LINK slots
+    std::uint8_t ordinal = 0;   // instructions retired in this trace before this one
+    std::uint8_t it = 0;        // its ITSTATE
     bool last : 1 = false;      // last slot of its guest instruction, or of the batch
     bool link : 1 = false;
     bool batch : 1 = false;  // element of a batch
-    bool tail : 1 = false;  // branch element of a batch, or its count slot; insn is zero if no instruction is behind it
+    bool tail : 1 = false;   // branch element of a batch, or its count slot
+    bool end : 1 = false;    // tail without an instruction: the trace goes on at pc
+    bool stale : 1 = false;  // some flags are not held here, see FlagRecipe
+    bool absorbs : 1 = false;  // also does an earlier instruction, see Absorbed
+};
+
+static_assert(sizeof(OpInfo) == 12 && kMaxTraceInstructions < 256);
+
+// An instruction whose flags can be computed from registers it left behind.
+struct FlagSource {
+    enum class Restore : std::uint8_t {
+        None,    // execute it again
+        First,   // same, after computing the first operand from the result that replaced it
+        Second,  // same for the second operand
+        Result,  // N and Z of the result
+    };
+
+    std::uint32_t word = 0;
+    std::uint32_t imm = 0;
+    std::uint8_t flags = 0;  // those wanted, as FlagMask
+    Class cls{};
+    bool inverted = false;
+    Restore restore = Restore::None;
+};
+
+// Where a trace may stop, flags that will be overwritten unread are not worth holding. This tells how to get them back.
+struct FlagRecipe {
+    std::uint32_t header = 0;
+    std::uint32_t ordinal = 0;
+    std::array<FlagSource, 3> sources;  // for N and Z, C, V
+};
+
+// A shift done by the op of the load that replaces its result. It has to run on its own if the load cannot complete.
+struct Absorbed {
+    std::uint32_t op = 0;
+    std::uint32_t pc = 0;
+    std::uint32_t insn = 0;
+    std::uint8_t it = 0;
 };
 
 // Translates guest code into traces of micro-ops and owns the op arena.
 //
-// A trace starts at one pc and follows straight-line code through not-taken conditional branches, direct
-// unconditional branches and calls; taken conditional branches leave it. Slot layout: header, ops, LINK stubs.
-// Flags are only dropped when no op that can leave the kernel sits between the writer and the overwriting one.
+// All pcs have the format of Decoded::pc. A trace starts at one pc outside of IT blocks and follows straight-line code
+// through not-taken conditional branches, direct unconditional branches and calls; taken conditional branches leave it.
+// Slot layout: header, ops, LINK stubs.
+// Flags are dropped when they are overwritten before anything reads them and, if the trace can end in between, the state
+// at that point is enough to compute them.
 //
 // Kernels with superinstructions get two forms of a trace. Every trace starts in compact form: runs of simple
 // instructions become batches, which cost few dispatches and so few mispredictions, but more work per instruction.
@@ -53,6 +95,13 @@ public:
 
     // Switches it back, because the working set may have changed. Returns the new entry, or zero if nothing changed.
     std::uint32_t Demote(std::uint32_t pc) noexcept;
+
+    // The guest is about to see its state at `op`. Completes the flags in `nzcv`. `registers` are those before the
+    // instruction, or after it for a failed guard.
+    void RecoverFlags(std::uint32_t op, const std::uint32_t* registers, std::uint32_t& nzcv) const;
+
+    // The earlier instruction that `op` does as well; only if Info(op).absorbs.
+    [[nodiscard]] Decoded AbsorbedBy(std::uint32_t op) const;
 
     void Flush() noexcept;
 
@@ -88,6 +137,8 @@ private:
     // Allocated without touching the memory.
     std::unique_ptr<std::uint64_t[], Free> ops_;
     std::unique_ptr<OpInfo[], Free> info_;
+    std::vector<FlagRecipe> recipes_;  // by header, then ordinal
+    std::vector<Absorbed> absorbed_;   // by op
     std::unordered_map<std::uint32_t, Trace> traces_;
     std::unordered_map<std::uint64_t, std::uint32_t> records_;  // record slots by TraceBuilder::Signature
 };

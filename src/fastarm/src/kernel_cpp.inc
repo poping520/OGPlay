@@ -130,6 +130,20 @@ SIMPLE(REVSH, RA = static_cast<std::uint32_t>(static_cast<std::int32_t>(__builti
 SIMPLE(RBIT, RA = __builtin_bitreverse32(RB))
 SIMPLE(MULXY, RT = static_cast<std::uint32_t>((static_cast<std::int32_t>(RA << (OP_IMM & 31)) >> 16) *
                                               (static_cast<std::int32_t>(RB << (OP_IMM >> 8)) >> 16)))
+SIMPLE(MULWY, RT = static_cast<std::uint32_t>((std::int64_t{static_cast<std::int32_t>(RA)} *
+                                               (static_cast<std::int32_t>(RB << OP_IMM) >> 16)) >>
+                                              16))
+#define SATURATE(name, low, high)                                                                                      \
+    HANDLER(name) {                                                                                                    \
+        const std::int32_t x = static_cast<std::int32_t>(RB) >> (OP_IMM & 31);                                         \
+        const auto limit = static_cast<std::int32_t>((1U << (OP_IMM >> 8)) - 1);                                       \
+        const std::int32_t r = x > (high) ? (high) : x < (low) ? (low) : x;                                            \
+        if (r != x) ctx->nzcv |= 1U << 27;                                                                             \
+        RA = static_cast<std::uint32_t>(r);                                                                            \
+        NEXT;                                                                                                          \
+    }
+SATURATE(SSAT, ~limit, limit)
+SATURATE(USAT, 0, limit)
 SIMPLE(ADDQ, const std::uint32_t x = RB; const std::uint32_t y = RT; const std::uint32_t r = x + y;
        if (((~(x ^ y) & (x ^ r)) >> 31) != 0) ctx->nzcv |= 1U << 27; RA = r)
 SIMPLE(HIGH, RA = static_cast<std::uint32_t>(ctx->temp >> 32))
@@ -163,9 +177,10 @@ SIMPLE(SETCI, c = OP_IMM)
         NEXT;                                                                                                          \
     }
 
-LOAD(LDR_R, GuestWord, RB + (RC << OP_IMM), )
-LOAD(LDRB_R, GuestByte, RB + (RC << OP_IMM), )
-STORE(STR_R, GuestWord, RB + (RC << OP_IMM), )
+#define INDEX static_cast<std::uint32_t>(std::rotr(std::uint64_t{RC}, static_cast<int>(OP_IMM)))
+LOAD(LDR_R, GuestWord, RB + INDEX, )
+LOAD(LDRB_R, GuestByte, RB + INDEX, )
+STORE(STR_R, GuestWord, RB + INDEX, )
 LOAD(LDR_I, GuestWord, RB + OP_IMM, )
 LOAD(LDRB_I, GuestByte, RB + OP_IMM, )
 LOAD(LDRH_I, GuestHalf, RB + OP_IMM, )
@@ -230,6 +245,11 @@ HANDLER(BXR) {
 HANDLER(GUARD) {
     if (RA == OP_IMM) [[likely]]
         NEXT_AFTER_SLOT;
+    if ((ip[1] >> 32) != 0) [[unlikely]] {
+        budget -= static_cast<std::uint32_t>(ip[1]);
+        ctx->temp = RA;
+        LEAVE(FA_EXIT_GUARD);
+    }
     INDIRECT(RA, ip[1]);
 }
 
@@ -249,6 +269,8 @@ HANDLER(JUMP) {
         TAKE_BRANCH;                                                                                                   \
     }
 
+BRANCH_IF(CBZ, RA == 0)
+BRANCH_IF(CBNZ, RA != 0)
 BRANCH_IF(BCC_0, z == 0)
 BRANCH_IF(BCC_1, z != 0)
 BRANCH_IF(BCC_2, c != 0)

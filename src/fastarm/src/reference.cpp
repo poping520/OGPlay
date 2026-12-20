@@ -23,14 +23,6 @@ constexpr std::int32_t Half(std::uint32_t value, bool top) {
     return static_cast<std::int16_t>(top ? value >> 16 : value);
 }
 
-constexpr std::uint32_t Bits(std::uint32_t value, unsigned high, unsigned low) {
-    return (value >> low) & ((std::uint64_t{1} << (high - low + 1)) - 1);
-}
-
-constexpr bool Bit(std::uint32_t value, unsigned bit) {
-    return ((value >> bit) & 1) != 0;
-}
-
 struct Shifted {
     std::uint32_t value;
     bool carry;
@@ -77,17 +69,30 @@ Shifted ShiftRegister(std::uint32_t value, unsigned type, unsigned amount, bool 
 // Works on a copy of the registers and commits only on success, so every fault is precise.
 class Stepper {
 public:
-    Stepper(Context& context, Host* host, std::uint32_t pc, std::uint32_t insn)
-        : context_(context), host_(host), pc_(pc), insn_(insn), nzcv_(context.nzcv) {
+    Stepper(Context& context, Host* host, const Decoded& instruction)
+        : context_(context), host_(host), d_(instruction), insn_(instruction.word), nzcv_(context.nzcv) {
         std::memcpy(regs_, context.regs, sizeof(regs_));
-        regs_[15] = pc + 8;
-        result_.next_pc = pc + 4;
+        regs_[15] = d_.pc_operand;
+        result_.next_pc = d_.next;
     }
 
     StepResult Run() {
         const std::uint32_t condition = insn_ >> 28;
         if (condition == 15) return Unconditional() ? Commit() : Unsupported();
         if (!ConditionPassed(condition, nzcv_)) return Commit();
+        if (d_.cls == Class::CompareBranch) {
+            if ((regs_[Bits(insn_, 19, 16)] != 0) == Bit(insn_, 20)) Jump(d_.imm);
+            return Commit();
+        }
+        if (d_.cls == Class::TableBranch) {
+            const unsigned shift = Bit(insn_, 20) ? 1 : 0;
+            std::uint32_t value = 0;
+            if (!Read(regs_[Bits(insn_, 19, 16)] + (regs_[Bits(insn_, 3, 0)] << shift), 1U << shift, value)) {
+                return result_;
+            }
+            Jump((d_.pc_operand + 2 * value) | 1);
+            return Commit();
+        }
         bool known = false;
         switch (Bits(insn_, 27, 25)) {
         case 0: known = Group0(); break;
@@ -100,6 +105,7 @@ public:
             if (!Bit(insn_, 24)) return Unsupported();
             result_.svc_immediate = Bits(insn_, 23, 0);
             result_.status = StepStatus::Supervisor;
+            context_.nzcv = WithIt(nzcv_, d_.it);
             return result_;
         default: break;
         }
@@ -111,25 +117,19 @@ public:
 private:
     StepResult Commit() {
         std::memcpy(context_.regs, regs_, sizeof(std::uint32_t) * 15);
-        context_.nzcv = nzcv_;
+        context_.nzcv = WithIt(nzcv_, d_.it);
         return result_;
     }
 
     StepResult Unsupported() {
         result_.status = StepStatus::Unsupported;
-        result_.next_pc = pc_;
+        result_.next_pc = d_.pc;
         return result_;
     }
 
     bool Unconditional() {
         if ((insn_ & 0x0D30F000) == 0x0510F000 || (insn_ & 0x0D70F000) == 0x0450F000) {  // PLD, PLDW, PLI
             return !Bit(insn_, 25) || !Bit(insn_, 4);
-        }
-        if (insn_ >> 25 == 0x7D) {  // BLX <label>: the target is Thumb code
-            const std::uint32_t offset = static_cast<std::uint32_t>(Signed(insn_ << 8) >> 6) | (Bit(insn_, 24) ? 2 : 0);
-            regs_[14] = pc_ + 4;
-            Jump((pc_ + 8 + offset) | 1);
-            return true;
         }
         if ((insn_ & 0xFFFFFFC0) == 0xF57FF040) {  // DSB, DMB, ISB; CLREX belongs to the exclusive monitor
             const unsigned op = Bits(insn_, 5, 4);
@@ -222,7 +222,7 @@ private:
 
     bool Fault(std::uint32_t address, AccessType access) {
         result_.status = StepStatus::MemoryFault;
-        result_.next_pc = pc_;
+        result_.next_pc = d_.pc;
         result_.fault_address = address;
         result_.fault_access = access;
         return false;
@@ -230,6 +230,7 @@ private:
 
     bool DataProcessing(Shifted operand) {
         const unsigned opcode = Bits(insn_, 24, 21);
+        if (d_.inverted) operand.value = ~operand.value;
         const bool s = Bit(insn_, 20);
         const unsigned rd = Bits(insn_, 15, 12);
         const std::uint32_t n = regs_[Bits(insn_, 19, 16)];
@@ -280,7 +281,8 @@ private:
             SetNz(value);
             SetCarry(operand.carry);
         }
-        if (!compare) WriteRegister(rd, value);
+        // Only A32 data processing can change the instruction set.
+        if (!compare) WriteRegister(rd, rd == 15 && d_.Thumb() ? value | 1 : value);
         return true;
     }
 
@@ -377,13 +379,13 @@ private:
         if (op == 1 && op2 == 7) {  // BKPT
             if (insn_ >> 28 != 14) return false;
             result_.status = StepStatus::Breakpoint;
-            result_.next_pc = pc_;
+            result_.next_pc = d_.pc;
             result_.svc_immediate = (Bits(insn_, 19, 8) << 4) | rm;
             return true;
         }
         if (op == 1 && op2 >= 1 && op2 <= 3 && rm != 15) {  // BX, BXJ (no Jazelle: the same), BLX
             Jump(regs_[rm]);
-            if (op2 == 3) regs_[14] = pc_ + 4;
+            if (op2 == 3) regs_[14] = d_.next;
             return true;
         }
         if (op == 3 && op2 == 1 && rm != 15 && rd != 15) {  // CLZ
@@ -449,14 +451,13 @@ private:
             regs_[rd] = op == 0x10 ? imm16 : (regs_[rd] & 0xFFFF) | (imm16 << 16);
             return true;
         }
-        const unsigned rotate = Bits(insn_, 11, 8) * 2;
-        const std::uint32_t value = std::rotr(Bits(insn_, 7, 0), static_cast<int>(rotate));
+        const std::uint32_t value = d_.imm;
         if (op == 0x12) {  // NOP-compatible hints, MSR immediate
             if ((insn_ & 0x0FFFFF00) == 0x0320F000) return true;
             return rd == 15 && Bits(insn_, 19, 16) != 0 && WriteStatus(value);
         }
         if (op == 0x16) return false;
-        return DataProcessing({value, rotate == 0 ? (nzcv_ & kC) != 0 : Bit(value, 31)});
+        return DataProcessing({value, Bits(insn_, 11, 8) == 0 ? (nzcv_ & kC) != 0 : Bit(value, 31)});
     }
 
     // Common addressing for single transfers. `transfer` performs the access.
@@ -469,7 +470,7 @@ private:
         const unsigned rt = Bits(insn_, 15, 12);
         if (!p && w && rt_count == 2) return false;
         const bool writeback = !p || w;  // P = 0, W = 1 is an unprivileged access, the same thing in user mode
-        if (writeback && (rn == 15 || rn == rt || (rt_count == 2 && rn == rt + 1))) return false;
+        if (writeback && (rn == 15 || rn == rt || (rt_count == 2 && rn == Bits(insn_, 11, 8)))) return false;
         const std::uint32_t base = rn == 15 ? (regs_[15] & ~3U) : regs_[rn];
         const std::uint32_t moved = u ? base + offset : base - offset;
         if (!transfer(p ? moved : base, rt)) return result_.status != StepStatus::Ok;
@@ -480,7 +481,7 @@ private:
     bool LoadStoreWord(bool register_offset) {
         const bool byte = Bit(insn_, 22);
         const bool load = Bit(insn_, 20);
-        std::uint32_t offset = Bits(insn_, 11, 0);
+        std::uint32_t offset = d_.imm;
         if (register_offset) {
             if (Bits(insn_, 3, 0) == 15) return false;
             offset = ShiftImmediate(regs_[Bits(insn_, 3, 0)], Bits(insn_, 6, 5), Bits(insn_, 11, 7), (nzcv_ & kC) != 0)
@@ -500,25 +501,26 @@ private:
     bool LoadStoreExtra() {
         const unsigned op = Bits(insn_, 6, 5);
         const bool load = Bit(insn_, 20);
-        std::uint32_t offset = (Bits(insn_, 11, 8) << 4) | Bits(insn_, 3, 0);
+        const bool dual = !load && op != 1;
+        std::uint32_t offset = d_.imm;
         if (!Bit(insn_, 22)) {
             if (Bits(insn_, 3, 0) == 15) return false;
-            offset = regs_[Bits(insn_, 3, 0)];
+            offset = regs_[Bits(insn_, 3, 0)] << (dual ? 0 : Bits(insn_, 11, 8));
         }
-        const bool dual = !load && op != 1;
         return Single(offset, dual ? 2 : 1, [&](std::uint32_t address, unsigned rt) {
             if (rt == 15) return false;
             std::uint32_t value = 0;
             if (dual) {
-                if ((rt & 1) != 0 || rt == 14) return false;
+                const unsigned second = Bits(insn_, 11, 8);
                 std::uint32_t high = 0;
                 if (op == 2) {  // LDRD
                     if (!Read(address, 4, value) || !Read(address + 4, 4, high)) return false;
                     regs_[rt] = value;
-                    regs_[rt + 1] = high;
+                    regs_[second] = high;
                     return true;
                 }
-                return WriteWords(address, regs_ + rt, 2);
+                const std::uint32_t values[] = {regs_[rt], regs_[second]};
+                return WriteWords(address, values, 2);
             }
             if (!load) return Write(address, 2, regs_[rt]);
             if (!Read(address, op == 2 ? 1 : 2, value)) return false;
@@ -771,16 +773,15 @@ private:
     }
 
     bool Branch() {
-        const std::int32_t offset = static_cast<std::int32_t>(insn_ << 8) >> 6;
-        if (Bit(insn_, 24)) regs_[14] = pc_ + 4;
-        Jump(pc_ + 8 + static_cast<std::uint32_t>(offset));
+        if (Bit(insn_, 24)) regs_[14] = d_.next;
+        Jump(d_.imm);
         return true;
     }
 
     Context& context_;
     Host* host_;
-    std::uint32_t pc_;
-    std::uint32_t insn_;
+    const Decoded& d_;
+    std::uint32_t insn_;  // d_.word
     std::uint32_t nzcv_;
     std::uint32_t regs_[16];
     StepResult result_;
@@ -807,8 +808,8 @@ bool ConditionPassed(std::uint32_t condition, std::uint32_t nzcv) noexcept {
     return (condition & 1) != 0 ? !result : result;
 }
 
-StepResult ReferenceStep(Context& context, Host* host, std::uint32_t pc, std::uint32_t insn) {
-    return Stepper(context, host, pc, insn).Run();
+StepResult ReferenceStep(Context& context, Host* host, const Decoded& instruction) {
+    return Stepper(context, host, instruction).Run();
 }
 
 }  // namespace fastarm

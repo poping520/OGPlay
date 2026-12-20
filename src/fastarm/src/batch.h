@@ -18,7 +18,8 @@ enum class ElementType : std::uint8_t {
     Load,    // {control, addend, mask, sign}: d = ((mem[n + (m << shift) + addend] & mask) ^ sign) - sign
     Store,   // {control, addend}
     Branch,  // {control, mask, invert, addend, taken, keep}: sets the flags of d = n - y except those in keep, then
-             //   branches if the bit of `taken` selected by NZCV is set. Ends the batch; a count slot follows.
+             //   branches if the bit of `taken` selected by NZCV is set. With keep[4], bit 16 above that one is used if
+             //   d is zero. Ends the batch; a count slot follows.
 };
 
 struct Element {
@@ -40,20 +41,29 @@ struct ElementList {
 
 // Translates an unconditional instruction that neither sets observable flags nor touches pc.
 // Returns false when it has no element form.
-[[nodiscard]] bool EncodeElements(std::uint32_t pc, std::uint32_t word, Class cls, ElementList& list);
+[[nodiscard]] bool EncodeElements(const Decoded& insn, ElementList& list);
 
 // The flag effect of a comparison, SUBS or immediate/shifted logical instruction as a branch element that is never
 // taken. `carry_live`: the shifter carry-out matters. Returns false when it has no such form.
-[[nodiscard]] bool EncodeFlags(std::uint32_t word, Class cls, bool carry_live, Element& element);
+[[nodiscard]] bool EncodeFlags(const Decoded& insn, bool carry_live, Element& element);
 
 // A branch element that keeps every flag; `condition` 14 is always taken.
 [[nodiscard]] Element EncodeBranch(unsigned condition) noexcept;
 
+// A branch element for CBZ or CBNZ.
+[[nodiscard]] Element EncodeCompareBranch(std::uint32_t word) noexcept;
+
 // For Element::words[4]: NZCV values that pass a condition.
 [[nodiscard]] std::uint32_t ConditionMask(unsigned condition) noexcept;
 
-// Operand slots of BLOCK for an LDM or STM.
-[[nodiscard]] std::array<std::uint64_t, 3> EncodeBlock(std::uint32_t word) noexcept;
+// Operands of BLOCK for an LDM, STM, or LDRD or STRD with an immediate offset.
+struct Block {
+    unsigned count;
+    bool load;
+    std::array<std::uint64_t, 3> slots;
+};
+
+[[nodiscard]] Block EncodeBlock(const Decoded& insn) noexcept;
 
 // Index of a shape in the handler table, which lists the shapes in preorder: a prefix comes before its extensions.
 [[nodiscard]] std::uint32_t ShapeIndex(const Element* elements, unsigned count) noexcept;

@@ -9,18 +9,19 @@
 namespace fastarm {
 
 struct CpuState {
-    std::array<std::uint32_t, 16> regs{};  // regs[15] is the address of the next instruction
-    std::uint32_t cpsr = 0x10;             // NZCV 31:28, Q 27, GE 19:16; the remaining bits are only stored
+    std::array<std::uint32_t, 16> regs{};  // regs[15] is the address of the next instruction; bit 0 is ignored
+    // NZCV 31:28, Q 27, ITSTATE 26:25 and 15:10, GE 19:16, T 5 (Thumb); the remaining bits are only stored. ITSTATE is
+    // cleared for A32 code.
+    std::uint32_t cpsr = 0x10;
 };
 
 enum class StopReason : std::uint8_t {
     BudgetExhausted,
     SupervisorCall,          // SupervisorAction::Stop; pc is after the SVC
     MemoryFault,             // pc is the faulting instruction, registers are unchanged by it
-    FetchFault,              // pc is not mapped executable
+    FetchFault,              // the instruction at pc is not entirely mapped executable, or misaligned
     Breakpoint,              // BKPT; pc is the instruction, svc_immediate its 16-bit operand
     UnsupportedInstruction,  // pc is the instruction
-    ThumbUnsupported,        // pc keeps bit 0 set
     HaltRequested,
 };
 
@@ -28,7 +29,7 @@ enum class AccessType : std::uint8_t { Read, Write };
 
 struct RunResult {
     StopReason reason = StopReason::BudgetExhausted;
-    std::uint64_t executed = 0;  // retired guest instructions, including those whose condition failed
+    std::uint64_t executed = 0;  // retired guest instructions, including IT and those whose condition failed
     GuestAddress fault_address{};
     AccessType fault_access = AccessType::Read;
     std::uint32_t svc_immediate = 0;

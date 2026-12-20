@@ -2,6 +2,7 @@
 
 #include "batch.h"
 #include "decode.h"
+#include "reference.h"
 
 #include <algorithm>
 #include <bit>
@@ -31,14 +32,14 @@ enum class Flow : std::uint8_t {
     Indirect,     // indirect jump; ends the trace unless conditional
 };
 
-struct Instruction {
-    std::uint32_t pc;
-    std::uint32_t word;
-    std::uint32_t target;
-    Class cls;
-    Flow flow;
-    std::uint8_t live_flags;  // flags observable after this instruction
-    bool dead_link = false;   // a call whose return address is overwritten before anything can see it
+struct Instruction : Decoded {
+    std::uint32_t raw = 0;
+    std::uint32_t target = 0;
+    Flow flow = Flow::Next;
+    std::uint8_t it_state = 0;           // its own ITSTATE
+    std::uint8_t live_flags = kFlagAll;  // flags the host has to hold after this instruction
+    std::uint8_t stale_flags = 0;        // flags the host does not hold where it may stop here; a recipe has them
+    bool dead_link = false;              // a call whose return address is overwritten before anything can see it
 };
 
 constexpr std::uint8_t ConditionReads(unsigned condition) {
@@ -54,59 +55,49 @@ constexpr std::uint8_t ConditionReads(unsigned condition) {
     }
 }
 
-// Conservative: may the instruction change `reg`?
-bool MayWrite(std::uint32_t word, Class cls, unsigned reg) {
-    const unsigned rd = Bits(word, 15, 12);
-    const unsigned rn = Bits(word, 19, 16);
-    switch (cls) {
-    case Class::Nop: return false;
-    case Class::DataProcessing: return !DataFields(word).Compare() && rd == reg;
-    case Class::Multiple: return (Bit(word, 20) && Bit(word, reg)) || (Bit(word, 21) && rn == reg);
-    case Class::Branch: return false;  // calls are tracked by the caller
-    case Class::Slow: return true;
-    case Class::Dual: return rd == reg || rd + 1 == reg || rn == reg;
-    default: return rd == reg || rn == reg;
-    }
+// Accesses memory, so it may fault or run a hook that ends the trace.
+constexpr bool IsTransfer(Class cls) {
+    return cls == Class::Single || cls == Class::SingleExtra || cls == Class::Dual || cls == Class::Multiple ||
+           cls == Class::TableBranch;
+}
+
+// Flags an instruction writes if its condition passes. The carry of a shift by register is missing: the amount decides.
+std::uint8_t FlagWrites(const Decoded& insn) {
+    if (insn.cls == Class::Multiply) return Bit(insn.word, 20) ? kFlagNZ : 0;
+    if (insn.cls != Class::DataProcessing) return 0;
+    const DataFields f(insn.word);
+    if (!f.s) return 0;
+    if (!f.Logical()) return kFlagAll;
+    const bool shifter_carry = f.immediate ? Bits(insn.word, 11, 8) != 0 : !f.register_shift && !f.PlainRegister();
+    return shifter_carry ? kFlagNZ | kFlagC : kFlagNZ;
 }
 
 struct FlagEffects {
     std::uint8_t reads = 0;
     std::uint8_t writes = 0;
-    bool observes_all = false;  // can leave the kernel with flags visible
 };
 
-FlagEffects EffectsOf(const Instruction& insn) {
-    FlagEffects effects;
+// `recoverable`: flags that need not be held for the case that the trace ends here, see FlagRecipe.
+FlagEffects EffectsOf(const Instruction& insn, std::uint8_t recoverable) {
+    FlagEffects effects{.writes = FlagWrites(insn)};
     const unsigned condition = insn.word >> 28;
-    switch (insn.cls) {
-    case Class::DataProcessing: {
+    const auto stop = static_cast<std::uint8_t>(kFlagAll & ~recoverable);
+    if (insn.cls == Class::DataProcessing) {
         const DataFields f(insn.word);
         if (f.UsesCarry() || f.Rrx()) effects.reads |= kFlagC;
-        if (f.s) {
-            effects.writes = kFlagNZ;
-            const bool shifter_carry = f.immediate ? Bits(insn.word, 11, 8) != 0 : !f.PlainRegister();
-            if (!f.Logical()) effects.writes = kFlagAll;
-            if (f.Logical() && shifter_carry) effects.writes |= kFlagC;
-        }
-        break;
+    } else if (insn.cls == Class::Slow || insn.cls == Class::Helper) {
+        effects.reads = kFlagAll;
+    } else if (IsTransfer(insn.cls)) {
+        effects.reads = stop;
+        const bool indexed = insn.cls == Class::Single && Bit(insn.word, 25);
+        if (indexed && Bits(insn.word, 6, 5) == 3 && Bits(insn.word, 11, 7) == 0) effects.reads |= kFlagC;  // RRX
     }
-    case Class::Multiply:
-        if (Bit(insn.word, 20)) effects.writes = kFlagNZ;
-        break;
-    case Class::Nop:
-    case Class::MoveWide:
-    case Class::MultiplyLong:
-    case Class::Extend:
-    case Class::HalfMultiply:
-    case Class::HighMultiply:
-    case Class::Unary:
-    case Class::ExtractField:
-    case Class::InsertField:
-    case Class::Branch: break;
-    default: effects.observes_all = true; break;
-    }
-    if (insn.flow != Flow::Next && insn.flow != Flow::Follow && insn.flow != Flow::KnownReturn) {
-        effects.observes_all = true;
+    switch (insn.flow) {
+    case Flow::Next:
+    case Flow::Follow:
+    case Flow::KnownReturn: break;
+    case Flow::Return: effects.reads |= stop; break;
+    default: effects.reads = kFlagAll; break;
     }
     if (condition < 14) {
         effects.writes = 0;
@@ -115,12 +106,55 @@ FlagEffects EffectsOf(const Instruction& insn) {
     return effects;
 }
 
+// How a flag could be computed again from the registers behind the instruction that set it.
+struct FlagOrigin {
+    FlagSource source;
+    std::uint32_t needs = 0;  // registers that must not change; bit 31: impossible
+};
+
+constexpr std::uint32_t kImpossible = 1U << 31;
+
+FlagOrigin OriginOf(const Instruction& insn, std::uint8_t flag) {
+    FlagOrigin origin{
+        {.word = insn.word | 14U << 28, .imm = insn.imm, .flags = flag, .cls = insn.cls, .inverted = insn.inverted},
+        kImpossible};
+    if (insn.word >> 28 < 14) return origin;
+    const std::uint32_t written = MayWrite(insn.word, insn.cls);
+    if (insn.cls == Class::DataProcessing) {
+        const DataFields f(insn.word);
+        const RegisterUse use = DataUse(insn.word);
+        const std::uint32_t reads = use.reads;
+        if (!f.UsesCarry() && !f.Rrx() && (reads >> 15) == 0) {
+            if ((reads & written) == 0) {
+                origin.needs = reads;
+                return origin;
+            }
+            // The overwritten operand follows from the result.
+            const bool first = f.rn == f.rd && (f.immediate || f.rm != f.rd);
+            const bool second = f.rm == f.rd && f.rn != f.rd && !f.immediate;
+            const bool simple = f.immediate || f.PlainRegister();
+            const bool add = f.opcode == 4;
+            const bool subtract = f.opcode == 2;
+            if (simple && (first || second) && (add || subtract || (f.opcode == 3 && f.immediate))) {
+                origin.source.restore = first ? FlagSource::Restore::First : FlagSource::Restore::Second;
+                origin.needs = reads | written;
+                return origin;
+            }
+        }
+    }
+    if (flag == kFlagNZ && written != 0) {
+        origin.source.restore = FlagSource::Restore::Result;
+        origin.needs = written;
+    }
+    return origin;
+}
+
 class TraceBuilder {
 public:
     TraceBuilder(const AddressSpace& memory, const Kernel& kernel, std::uint64_t* ops, OpInfo* info,
-                 std::uint32_t header, bool compact)
-        : memory_(memory), kernel_(kernel), ops_(ops), info_(info), header_(header), next_(header + 1),
-          compact_(compact) {}
+                 std::vector<FlagRecipe>& recipes, std::vector<Absorbed>& absorbed, std::uint32_t header, bool compact)
+        : memory_(memory), kernel_(kernel), ops_(ops), info_(info), recipes_(recipes), absorbed_(absorbed),
+          header_(header), next_(header + 1), compact_(compact) {}
 
     // Returns the number of guest instructions, zero when the first one cannot be fetched.
     std::uint32_t Build(std::uint32_t pc) {
@@ -130,13 +164,8 @@ public:
         AnalyzeFlags();
         info_[header_] = {.pc = pc};
         ops_[header_] = 0;
-        if (compact_) {
-            while (ordinal_ < count_)
-                EmitRun();
-        } else {
-            for (; ordinal_ < count_; ++ordinal_)
-                EmitSpecialised();
-        }
+        while (ordinal_ < count_)
+            EmitNext();
         if (fall_through_) {
             ordinal_ = count_ - 1;
             EmitJump(resume_pc_);
@@ -158,8 +187,9 @@ public:
         std::uint64_t hash = count_;
         for (std::uint32_t i = 0; i < count_; ++i) {
             const Instruction& insn = instructions_[i];
-            hash = (hash ^ FormOf(insn.word, insn.cls) ^ (std::uint64_t{static_cast<std::uint8_t>(insn.flow)} << 32)) *
-                   0x9E3779B97F4A7C15U;
+            const std::uint64_t kind = static_cast<std::uint64_t>(insn.flow) |
+                                       static_cast<std::uint64_t>(insn.cls) << 8 | (insn.inverted ? 1U : 0U) << 16;
+            hash = (hash ^ FormOf(insn.word, insn.cls) ^ kind << 32) * 0x9E3779B97F4A7C15U;
             hash ^= hash >> 29;
         }
         return hash;
@@ -203,31 +233,54 @@ private:
         case Class::DataProcessing: return !DataFields(word).Compare() && Bits(word, 15, 12) == 15;
         case Class::Single: return Bits(word, 15, 12) == 15;
         case Class::Multiple: return Bit(word, 20) && Bit(word, 15);
+        case Class::TableBranch: return true;
         default: return false;
         }
     }
 
+    // Can the trace take the whole IT block behind the IT instruction at `pc`? Traces start and end outside of blocks.
+    bool FitsItBlock(const Decoded& insn) const {
+        const std::uint32_t size = 4 - static_cast<std::uint32_t>(std::countr_zero(insn.it & 15U));
+        if (count_ + 1 + size > kMaxTraceInstructions) return false;
+        std::uint32_t pc = insn.next;
+        for (std::uint32_t i = 0; i < size; ++i) {
+            std::uint32_t raw = 0;
+            if (!memory_.Fetch(pc, raw)) return false;
+            pc += raw >> 16 != 0 ? 4 : 2;
+        }
+        return true;
+    }
+
     bool Collect(std::uint32_t pc) {
-        std::uint32_t word = 0;
+        std::uint32_t raw = 0;
+        std::uint32_t it = 0;
         bool lr_known = false;
+        std::uint32_t lr_value = 0;
         std::uint32_t returns[kMaxTraceInstructions];
         std::uint32_t return_count = 0;
+        const auto stop_at = [this](std::uint32_t address) {
+            fall_through_ = true;
+            resume_pc_ = address;
+        };
         while (true) {
-            if (count_ == kMaxTraceInstructions || !memory_.FetchWord(pc, word)) {
-                if (count_ == 0) return false;
-                fall_through_ = true;
-                resume_pc_ = pc;
-                return true;
+            if (count_ == kMaxTraceInstructions || !memory_.Fetch(pc, raw)) {
+                stop_at(pc);
+                return count_ != 0;
             }
-            Instruction insn{
-                .pc = pc, .word = word, .target = 0, .cls = Classify(word), .flow = Flow::Next, .live_flags = kFlagAll};
-            const bool always = (word >> 28) == 14;
-            std::uint32_t following = pc + 4;
+            Instruction insn{Decode(pc, raw, it)};
+            insn.cls = Classify(insn);
+            insn.raw = raw;
+            insn.it_state = static_cast<std::uint8_t>(it);
+            const bool always = insn.word >> 28 == 14;
+            std::uint32_t following = insn.next;
             bool ends = false;
-            if (insn.cls == Class::Branch) {
-                const std::int32_t offset = static_cast<std::int32_t>(word << 8) >> 6;
-                insn.target = pc + 8 + static_cast<std::uint32_t>(offset);
-                const bool call = Bit(word, 24);
+            if (it == 0 && insn.it != 0 && !FitsItBlock(insn)) {
+                stop_at(count_ != 0 ? pc : insn.next);
+                if (count_ != 0) return true;
+                insn.cls = Class::Slow;  // leaves the kernel with the ITSTATE set
+                ends = true;
+            } else if (insn.cls == Class::Branch) {
+                insn.target = insn.imm;
                 if (!always) {
                     insn.flow = Flow::SideExit;
                 } else if (insn.target == pc || InTrace(insn.target)) {
@@ -236,31 +289,35 @@ private:
                 } else {
                     insn.flow = Flow::Follow;
                     following = insn.target;
-                    if (call) {
-                        returns[return_count++] = pc + 4;
-                        lr_known = true;
-                    }
                 }
-            } else if (WritesPc(word, insn.cls)) {
+            } else if (insn.cls == Class::CompareBranch) {
+                insn.target = insn.imm;
+                insn.flow = Flow::SideExit;
+            } else if (WritesPc(insn.word, insn.cls)) {
                 insn.flow = Flow::Indirect;
                 ends = always;
-                if (always && return_count != 0 && IsReturn(word, insn.cls)) {
-                    insn.target = returns[--return_count];
+                if (always && return_count != 0 && IsReturn(insn.word, insn.cls)) {
+                    // MOV PC, LR stays in Thumb state even if an A32 call left the address.
+                    const std::uint32_t state = insn.cls == Class::DataProcessing && insn.Thumb() ? 1 : 0;
+                    insn.target = returns[--return_count] | state;
                     const bool reads_lr = insn.cls == Class::BranchRegister || insn.cls == Class::DataProcessing;
-                    insn.flow = reads_lr && lr_known && lr_value_ == insn.target ? Flow::KnownReturn : Flow::Return;
+                    const bool known = reads_lr && lr_known && (lr_value | state) == insn.target;
+                    insn.flow = known ? Flow::KnownReturn : Flow::Return;
                     following = insn.target;
                     ends = false;
                 }
-            } else if (insn.cls == Class::Slow && always && Bits(word, 27, 20) == 0x7F) {
+            } else if (insn.cls == Class::Slow && always && Bits(insn.word, 27, 20) == 0x7F) {
                 ends = true;  // UDF and neighbours; whatever follows is not code
-                fall_through_ = true;
-                resume_pc_ = pc + 4;
+                stop_at(insn.next);
             }
-            if (insn.cls == Class::Branch && Bit(word, 24) && always) {
-                lr_value_ = pc + 4;
-            } else if (MayWrite(word, insn.cls, 14)) {
+            if (insn.flow == Flow::Follow && Bit(insn.word, 24)) {
+                returns[return_count++] = insn.next;
+                lr_known = true;
+                lr_value = insn.next;
+            } else if (Bit(MayWrite(insn.word, insn.cls), 14)) {
                 lr_known = false;
             }
+            it = insn.it;
             instructions_[count_++] = insn;
             if (ends) return true;
             pc = following;
@@ -313,16 +370,72 @@ private:
         }
     }
 
+    // Finds the flags the host must hold after each instruction. Most flags that Thumb code sets are overwritten unread,
+    // but a load or store between may fault and show them. If they can be computed from the registers as they are
+    // there, the fault does so and the code in the trace does not have to.
     void AnalyzeFlags() {
+        constexpr std::uint8_t kFlags[] = {kFlagNZ, kFlagC, kFlagV};
+        std::uint8_t recoverable[kMaxTraceInstructions];
+        std::uint8_t setters[kMaxTraceInstructions][3];
+        std::uint32_t needs[] = {kImpossible, kImpossible, kImpossible};
+        std::uint8_t setter[3] = {};
+        for (std::uint32_t i = 0; i < count_; ++i) {
+            const Instruction& insn = instructions_[i];
+            const auto valid = [&needs] {
+                unsigned mask = 0;
+                for (unsigned f = 0; f < 3; ++f)
+                    mask |= needs[f] < kImpossible ? kFlags[f] : 0U;
+                return static_cast<std::uint8_t>(mask);
+            };
+            recoverable[i] = valid();
+            std::copy(std::begin(setter), std::end(setter), setters[i]);
+            const std::uint32_t written = MayWrite(insn.word, insn.cls);
+            for (std::uint32_t& registers : needs)
+                registers = (registers & written) != 0 ? kImpossible : registers;
+            // A failed guard shows the registers as they are after the instruction.
+            if (insn.flow == Flow::Return) recoverable[i] = valid();
+            const std::uint8_t flags = FlagWrites(insn);
+            const bool unknown = insn.cls == Class::Slow || insn.cls == Class::Helper;
+            const bool shift = insn.cls == Class::DataProcessing && DataFields(insn.word).register_shift;
+            for (unsigned f = 0; f < 3; ++f) {
+                if ((flags & kFlags[f]) != 0) {
+                    needs[f] = OriginOf(insn, kFlags[f]).needs;
+                    setter[f] = static_cast<std::uint8_t>(i);
+                } else if (unknown || (flags != 0 && shift && kFlags[f] == kFlagC)) {
+                    needs[f] = kImpossible;
+                }
+            }
+        }
         std::uint8_t live = kFlagAll;
         for (std::uint32_t i = count_; i-- > 0;) {
-            instructions_[i].live_flags = live;
-            const FlagEffects effects = EffectsOf(instructions_[i]);
-            if (effects.observes_all) {
-                live = kFlagAll;
-            } else {
-                live = static_cast<std::uint8_t>((live & ~effects.writes) | effects.reads);
+            Instruction& insn = instructions_[i];
+            insn.live_flags = live;
+            const FlagEffects effects = EffectsOf(insn, recoverable[i]);
+            live = static_cast<std::uint8_t>((live & ~effects.writes) | effects.reads);
+            if (IsTransfer(insn.cls) || insn.flow == Flow::Return) {
+                insn.stale_flags = static_cast<std::uint8_t>(kFlagAll & ~live);
             }
+        }
+        for (std::uint32_t i = 0; i < count_; ++i) {
+            const std::uint8_t stale = instructions_[i].stale_flags;
+            if (stale == 0) continue;
+            FlagRecipe recipe{.header = header_, .ordinal = i};
+            for (unsigned f = 0; f < 3; ++f) {
+                if ((stale & kFlags[f]) != 0)
+                    recipe.sources[f] = OriginOf(instructions_[setters[i][f]], kFlags[f]).source;
+            }
+            recipes_.push_back(recipe);
+        }
+    }
+
+    // Emits at least one instruction.
+    void EmitNext() {
+        if (EmitConditionalGroup()) return;
+        if (compact_) {
+            EmitRun(count_);
+        } else {
+            EmitSpecialised();
+            ++ordinal_;
         }
     }
 
@@ -332,20 +445,58 @@ private:
         if (next_ != first) info_[next_ - 1].last = true;
     }
 
+    // Several instructions under one condition, as in an IT block, share a branch if one of them needs it anyway.
+    bool EmitConditionalGroup() {
+        const unsigned condition = instructions_[ordinal_].word >> 28;
+        if (condition >= 14) return false;
+        std::uint32_t end = ordinal_;
+        bool branches = false;
+        while (end < count_) {
+            const Instruction& insn = instructions_[end];
+            if (insn.word >> 28 != condition || insn.cls == Class::Helper || insn.cls == Class::Slow ||
+                insn.flow != Flow::Next) {
+                break;
+            }
+            ++end;
+            if (IsTransfer(insn.cls)) branches = true;
+            if (FlagWrites(insn) != 0) break;
+        }
+        if (!branches || end - ordinal_ < 2) return false;
+        current_ = &instructions_[ordinal_];
+        const std::uint32_t skip = Emit(OpId::SKIP, condition, 0, 0);
+        info_[skip].last = true;
+        merge_barrier_ = next_;
+        group_condition_ = condition;
+        while (ordinal_ < end) {
+            if (compact_) {
+                EmitRun(end);
+            } else {
+                EmitSpecialised();
+                ++ordinal_;
+            }
+        }
+        group_condition_ = 14;
+        EndSkip(skip);
+        return true;
+    }
+
     // Elements of an instruction that may join a batch.
-    static bool Simple(const Instruction& insn, ElementList& list) {
-        if (insn.word >> 28 != 14 && insn.cls != Class::Nop) return false;
+    bool Simple(const Instruction& insn, ElementList& list) const {
+        if (Condition(insn) != 14 && insn.cls != Class::Nop) return false;
         if (insn.flow == Flow::KnownReturn) {
             return insn.cls == Class::BranchRegister || insn.cls == Class::DataProcessing;
         }
         if (insn.flow != Flow::Next && insn.flow != Flow::Follow) return false;
         if (insn.dead_link) return true;
-        if (insn.cls == Class::DataProcessing && Bit(insn.word, 20) && insn.live_flags != 0) return false;
-        return EncodeElements(insn.pc, insn.word, insn.cls, list);
+        if (insn.cls == Class::DataProcessing && Bit(insn.word, 20)) {
+            if (insn.live_flags != 0) return false;
+            if (DataFields(insn.word).Compare()) return true;
+        }
+        return EncodeElements(insn, list);
     }
 
-    // Emits the next instruction, or the longest run of simple ones as batches.
-    void EmitRun() {
+    // Emits the next instruction, or the longest run of simple ones before `limit` as batches.
+    void EmitRun(std::uint32_t limit) {
         struct Batch {
             std::uint32_t first;
             std::uint32_t end;
@@ -360,12 +511,12 @@ private:
         std::uint32_t batch_count = 0;
         std::uint32_t replaced = 0;  // instructions that would need at least one op of their own
         std::uint32_t end = start;
-        if (const Instruction& insn = instructions_[start]; insn.cls == Class::Multiple && insn.word >> 28 == 14) {
+        if (const Instruction& insn = instructions_[start]; Condition(insn) == 14 && IsBlock(insn)) {
             EmitBlock(insn);
             ++ordinal_;
             return;
         }
-        for (; end < count_; ++end) {
+        for (; end < limit; ++end) {
             ElementList list;
             if (!Simple(instructions_[end], list)) break;
             counts[end] = static_cast<std::uint8_t>(list.count);
@@ -381,7 +532,7 @@ private:
         }
         std::uint32_t target = 0;
         const std::uint32_t batch_tail = end;
-        const bool branch = batch_count != 0 && batches[batch_count - 1].elements < FA_BATCH_MAX &&
+        const bool branch = batch_count != 0 && batches[batch_count - 1].elements < FA_BATCH_MAX && limit == count_ &&
                             EncodeTail(end, elements[total], target);
         if (branch) {
             batches[batch_count - 1].elements += 1;
@@ -403,12 +554,13 @@ private:
             Emit(OpId::BATCH, 0, 0, 0, ShapeIndex(element, batch.elements));
             for (; ordinal_ < batch.end; ++ordinal_) {
                 for (unsigned i = 0; i < counts[ordinal_]; ++i, ++element)
-                    EmitElement(*element, InstructionInfo(ordinal_));
+                    EmitElement(*element, BatchInfo(ordinal_));
             }
             if (tail) {
                 // Nothing in between has elements. Without an instruction the tail only leads to the next trace.
-                OpInfo info = end == batch_tail ? OpInfo{.pc = resume_pc_, .ordinal = static_cast<std::uint16_t>(end)}
-                                                : InstructionInfo(batch_tail);
+                OpInfo info = end == batch_tail
+                                  ? OpInfo{.pc = resume_pc_, .ordinal = static_cast<std::uint8_t>(end), .end = true}
+                                  : InstructionInfo(batch_tail);
                 info.batch = info.tail = true;
                 EmitElement(*element, info);
                 ordinal_ = end - 1;
@@ -428,7 +580,23 @@ private:
 
     OpInfo InstructionInfo(std::uint32_t ordinal) const {
         const Instruction& insn = instructions_[ordinal];
-        return {.pc = insn.pc, .insn = insn.word, .ordinal = static_cast<std::uint16_t>(ordinal), .batch = true};
+        return {.pc = insn.pc,
+                .insn = insn.raw,
+                .ordinal = static_cast<std::uint8_t>(ordinal),
+                .it = insn.it_state,
+                .stale = insn.stale_flags != 0};
+    }
+
+    OpInfo BatchInfo(std::uint32_t ordinal) const {
+        OpInfo info = InstructionInfo(ordinal);
+        info.batch = true;
+        return info;
+    }
+
+    // The condition left to test.
+    unsigned Condition(const Instruction& insn) const {
+        const unsigned condition = insn.word >> 28;
+        return condition == group_condition_ ? 14 : condition;
     }
 
     void EmitElement(const Element& element, const OpInfo& info) {
@@ -452,6 +620,12 @@ private:
                    (insn.flow == Flow::SideExit || insn.flow == Flow::Leave);
         };
         const Instruction& first = instructions_[end];
+        if (first.cls == Class::CompareBranch) {
+            element = EncodeCompareBranch(first.word);
+            target = first.target;
+            ++end;
+            return true;
+        }
         if (direct(first)) {
             element = EncodeBranch(first.word >> 28);
             target = first.target;
@@ -459,7 +633,7 @@ private:
             return true;
         }
         if (first.word >> 28 != 14 || first.flow != Flow::Next ||
-            !EncodeFlags(first.word, first.cls, (first.live_flags & kFlagC) != 0, element)) {
+            !EncodeFlags(first, (first.live_flags & kFlagC) != 0, element)) {
             return false;
         }
         ++end;
@@ -471,19 +645,22 @@ private:
         return true;
     }
 
+    static bool IsBlock(const Instruction& insn) {
+        return insn.cls == Class::Multiple || (insn.cls == Class::Dual && Bit(insn.word, 22));
+    }
+
     void EmitBlock(const Instruction& insn) {
         has_batches_ = true;
         current_ = &insn;
-        const bool load = Bit(insn.word, 20);
-        const auto registers = static_cast<std::uint32_t>(std::popcount(Bits(insn.word, 15, 0)));
-        Emit(OpId::BLOCK, 0, 0, 0, registers - 1 + (load ? 0 : FA_BLOCK_MAX));
-        for (const std::uint64_t slot : EncodeBlock(insn.word)) {
+        const Block block = EncodeBlock(insn);
+        Emit(OpId::BLOCK, 0, 0, 0, block.count - 1 + (block.load ? 0 : FA_BLOCK_MAX));
+        for (const std::uint64_t slot : block.slots) {
             ops_[next_] = slot;
             info_[next_] = info_[next_ - 1];
             ++next_;
         }
         merge_barrier_ = next_;
-        if (load && Bit(insn.word, 15)) EmitIndirect(insn, T);
+        if (WritesPc(insn.word, insn.cls)) EmitIndirect(insn, T);
         info_[next_ - 1].last = true;
     }
 
@@ -492,7 +669,7 @@ private:
         assert(index < header_ + kMaxTraceSlots);
         ops_[index] = kernel_.encode(op);
         last_op_ = op;
-        info_[index] = {.pc = current_->pc, .insn = current_->word, .ordinal = static_cast<std::uint16_t>(ordinal_)};
+        info_[index] = InstructionInfo(ordinal_);
         return index;
     }
 
@@ -578,6 +755,7 @@ private:
             if (popped) --next_;
             Emit(popped ? OpId::LDR1_GUARD : OpId::GUARD, popped ? 0 : reg, 0, 0, insn.target);
             EmitCountSlot();
+            if (insn.stale_flags != 0) ops_[next_ - 1] |= std::uint64_t{FA_GUARD_STALE} << 32;
             return;
         }
         if (LastLoadsTarget(reg)) {
@@ -595,7 +773,7 @@ private:
 
     void EmitInstruction(const Instruction& insn) {
         current_ = &insn;
-        const unsigned condition = insn.word >> 28;
+        const unsigned condition = Condition(insn);
         if (insn.cls == Class::Nop) return;
         if (insn.cls == Class::Slow) {
             Emit(OpId::SLOW, 0, 0, 0);
@@ -613,9 +791,15 @@ private:
                 return;
             }
             const std::uint32_t skip = conditional ? Emit(OpId::SKIP, condition, 0, 0) : 0;
-            if (call && !insn.dead_link) Emit(OpId::MOVI, 14, 0, 0, insn.pc + 4);
+            if (call && !insn.dead_link) Emit(OpId::MOVI, 14, 0, 0, insn.next);
             if (conditional || insn.flow == Flow::Leave) EmitJump(insn.target);
             if (conditional) EndSkip(skip);
+            return;
+        }
+        if (insn.cls == Class::CompareBranch) {
+            const std::uint32_t op = Emit(Bit(insn.word, 20) ? OpId::CBNZ : OpId::CBZ, Bits(insn.word, 19, 16), 0, 0);
+            EmitCountSlot();
+            pending_[pending_count_++] = {op, insn.target};
             return;
         }
         if (conditional && insn.cls == Class::DataProcessing) {
@@ -643,8 +827,12 @@ private:
         switch (insn.cls) {
         case Class::DataProcessing: {
             const DataFields f(word);
+            if ((f.Compare() && insn.live_flags == 0) || insn.flow == Flow::KnownReturn) break;
             EmitData(insn, f, f.Compare() || f.rd == 15 ? T : f.rd);
-            if (f.rd == 15 && !f.Compare()) EmitIndirect(insn, T);
+            if (f.rd == 15 && !f.Compare()) {
+                if (insn.Thumb()) Emit(OpId::ORRI, T, T, 0, 1);  // it cannot change the instruction set
+                EmitIndirect(insn, T);
+            }
             break;
         }
         case Class::MoveWide: {
@@ -654,8 +842,8 @@ private:
             } else if (next_ - 1 > header_ && next_ != merge_barrier_ && last_movw_ == next_ - 1 &&
                        last_movw_register_ == rd) {
                 SetImmediate(last_movw_, last_movw_value_ | (imm << 16));
-                info_[last_movw_] = {
-                    .pc = insn.pc, .insn = word, .ordinal = static_cast<std::uint16_t>(ordinal_), .last = true};
+                info_[last_movw_] = InstructionInfo(ordinal_);
+                info_[last_movw_].last = true;
                 return;
             } else if (kernel_.fused) {
                 Emit(OpId::MOVT, rd, 0, 0, imm);
@@ -704,9 +892,14 @@ private:
             break;
         }
         case Class::HalfMultiply: {
-            const std::uint32_t shifts = (Bit(word, 5) ? 0U : 16U) | (Bit(word, 6) ? 0U : 16U << 8);
-            Emit(OpId::MULXY, rm, Bits(word, 11, 8), 0, shifts);
-            if (Bits(word, 22, 21) == 0) {
+            const unsigned op = Bits(word, 22, 21);
+            const std::uint32_t second = Bit(word, 6) ? 0U : 16U;
+            if (op == 1) {
+                Emit(OpId::MULWY, rm, Bits(word, 11, 8), 0, second);
+            } else {
+                Emit(OpId::MULXY, rm, Bits(word, 11, 8), 0, (Bit(word, 5) ? 0U : 16U) | second << 8);
+            }
+            if (op == 0 || (op == 1 && !Bit(word, 5))) {
                 Emit(OpId::ADDQ, rn, rd, 0);
             } else {
                 Emit(OpId::MOV, rn, T, 0);
@@ -717,6 +910,26 @@ private:
             Emit(OpId::SMULL, rm, Bits(word, 11, 8), 0);
             Emit(OpId::HIGH, rn, 0, 0);
             break;
+        case Class::Saturate: {
+            const unsigned amount = Bits(word, 11, 7);
+            const bool right = Bit(word, 6);
+            const unsigned source = right ? rm : EmitShift(T, rm, 0, amount);
+            const std::uint32_t shift = !right ? 0 : amount == 0 ? 31 : amount;
+            Emit(Bit(word, 22) ? OpId::USAT : OpId::SSAT, rd, source, 0, shift | Bits(word, 20, 16) << 8);
+            break;
+        }
+        case Class::Pack: {
+            const unsigned amount = Bits(word, 11, 7);
+            if (!Bit(word, 6)) {  // low half of rn, high half of the shifted rm
+                Emit(OpId::ANDI, T, EmitShift(T, rm, 0, amount), 0, 0xFFFF0000);
+                Emit(OpId::UXTH, rd, rn, 0);
+            } else {
+                Emit(OpId::UXTH, T, EmitShift(T, rm, 2, amount), 0);
+                Emit(OpId::ANDI, rd, rn, 0, 0xFFFF0000);
+            }
+            Emit(OpId::ORR, rd, rd, T);
+            break;
+        }
         case Class::Unary: {
             const unsigned op1 = Bits(word, 24, 20);
             const bool first = Bits(word, 7, 5) == 1;
@@ -744,25 +957,26 @@ private:
         case Class::Single: EmitSingle(insn); break;
         case Class::SingleExtra: EmitExtra(insn); break;
         case Class::Dual: {
-            const std::uint32_t imm = (Bits(word, 11, 8) << 4) | rm;
-            const std::uint32_t offset = Bit(word, 23) ? imm : 0U - imm;
+            const std::uint32_t offset = Bit(word, 23) ? insn.imm : 0U - insn.imm;
+            const unsigned second = Bits(word, 11, 8);
             const bool load = Bits(word, 6, 5) == 2;
             const bool indexed = Bit(word, 24);
             const bool writeback = !indexed || Bit(word, 21);
             const OpId group = load ? OpId::GROUP_R : OpId::GROUP_W;
             if (Bit(word, 22)) {
+                if (rn == 15) Emit(OpId::MOVI, T, 0, 0, insn.pc_operand);
                 Emit(group, rn, 0, 0, (indexed ? offset & 0xFFFF : 0) | (4U << 16));
-                Emit(load ? OpId::LDP : OpId::STP, rd, rd + 1, 0);
+                Emit(load ? OpId::LDP : OpId::STP, rd, second, 0);
                 if (writeback) Emit(OpId::ADDI, rn, rn, 0, offset);
                 break;
             }
-            if (writeback && (rm == rd || rm == rd + 1)) {  // the writeback would read a loaded register
+            if (writeback && (rm == rd || rm == second)) {  // the writeback would read a loaded register
                 Emit(OpId::SLOW, 0, 0, 0);
                 break;
             }
             if (indexed) Emit(Bit(word, 23) ? OpId::ADD : OpId::SUB, T, rn, rm);
             Emit(group, indexed ? T : rn, 0, 0, 4U << 16);
-            Emit(load ? OpId::LDP : OpId::STP, rd, rd + 1, 0);
+            Emit(load ? OpId::LDP : OpId::STP, rd, second, 0);
             if (writeback) Emit(Bit(word, 23) ? OpId::ADD : OpId::SUB, rn, rn, rm);
             break;
         }
@@ -770,12 +984,31 @@ private:
         case Class::BranchRegister:
             if (Bits(word, 7, 4) == 3) {
                 if (rm == 14) Emit(OpId::MOV, T, rm, 0);
-                Emit(OpId::MOVI, 14, 0, 0, insn.pc + 4);
+                Emit(OpId::MOVI, 14, 0, 0, insn.next);
                 EmitIndirect(insn, rm == 14 ? T : rm);
             } else {
                 EmitIndirect(insn, rm);
             }
             break;
+        case Class::TableBranch: {
+            const bool half = Bit(word, 20);
+            if (rn == 15 && kernel_.fused) {
+                Emit(half ? OpId::TBH : OpId::TBB, rm, 0, 0, insn.pc_operand);
+                EmitCountSlot();
+                break;
+            }
+            unsigned base = rn;
+            if (rn == 15) {
+                Emit(OpId::MOVI, T, 0, 0, insn.pc_operand);
+                base = T;
+            }
+            Emit(OpId::ADDSH, base, rm, 0, half ? 1 : 0);
+            Emit(half ? OpId::LDRH_I : OpId::LDRB_I, T, T, 0);
+            Emit(OpId::LSLI, T, T, 0, 1);
+            Emit(OpId::ADDI, T, T, 0, insn.pc_operand | 1);
+            EmitIndirect(insn, T);
+            break;
+        }
         default: assert(false); break;
         }
     }
@@ -807,30 +1040,27 @@ private:
     }
 
     Operand EmitOperand(const Instruction& insn, const DataFields& f, unsigned shift_dest) {
-        if (f.immediate) {
-            const int rotate = static_cast<int>(Bits(insn.word, 11, 8) * 2);
-            return {true, std::rotr(Bits(insn.word, 7, 0), rotate)};
-        }
+        if (f.immediate) return {true, insn.inverted ? ~insn.imm : insn.imm};
         if (f.register_shift) {
             constexpr OpId kShifts[] = {OpId::LSLR, OpId::LSRR, OpId::ASRR, OpId::RORR};
             Emit(kShifts[f.shift_type], f.rm, Bits(insn.word, 11, 8), 0);
             return {false, T};
         }
-        if (f.rm == 15) return {true, insn.pc + 8};
-        return {false, EmitShift(shift_dest, f.rm, f.shift_type, f.shift_amount)};
+        if (f.rm == 15) return {true, insn.pc_operand};
+        const unsigned shifted = EmitShift(shift_dest, f.rm, f.shift_type, f.shift_amount);
+        if (!insn.inverted) return {false, shifted};
+        Emit(OpId::MVN, T, shifted, 0);
+        return {false, T};
     }
 
     // C = shifter carry-out, emitted before the operands are overwritten.
     void EmitShifterCarry(const Instruction& insn, const DataFields& f) {
         if ((insn.live_flags & kFlagC) == 0) return;
         if (f.immediate) {
-            const unsigned rotate = Bits(insn.word, 11, 8) * 2;
-            if (rotate == 0) return;
-            const std::uint32_t value = std::rotr(Bits(insn.word, 7, 0), static_cast<int>(rotate));
-            Emit(OpId::SETCI, 0, 0, 0, value >> 31);
+            if (Bits(insn.word, 11, 8) != 0) Emit(OpId::SETCI, 0, 0, 0, insn.imm >> 31);
             return;
         }
-        if (f.PlainRegister()) return;
+        if (f.PlainRegister() || f.register_shift) return;
         const unsigned amount = f.shift_amount == 0 ? 32 : f.shift_amount;
         Emit(OpId::SETC, f.rm, 0, 0, f.shift_type == 0 ? 32 - amount : amount - 1);
     }
@@ -852,8 +1082,10 @@ private:
     }
 
     // rd = rn op (rm shifted by a constant) as one op, for the shapes compilers emit most.
-    bool EmitFusedShift(const DataFields& f, unsigned dest) {
-        if (!kernel_.fused || f.s || f.immediate || f.register_shift || f.shift_amount == 0 || f.rn == 15) return false;
+    bool EmitFusedShift(const Instruction& insn, const DataFields& f, unsigned dest) {
+        if (!kernel_.fused || insn.inverted || f.s || f.immediate || f.register_shift || f.shift_amount == 0 ||
+            f.rn == 15)
+            return false;
         OpId id;
         if (f.opcode == 4 && f.shift_type == 0) {
             id = OpId::ADD_LSL;
@@ -871,14 +1103,24 @@ private:
     }
 
     void EmitData(const Instruction& insn, const DataFields& f, unsigned dest) {
-        if (EmitFusedShift(f, dest)) return;
+        if (EmitFusedShift(insn, f, dest)) return;
         const bool logical_flags = f.s && f.Logical();
+        if (kernel_.fused && logical_flags && f.opcode == 13 && !f.immediate && !f.register_shift &&
+            f.shift_type != 3 && !f.PlainRegister() && (insn.live_flags & kFlagC) != 0) {
+            constexpr OpId kShifts[] = {OpId::LSLSI, OpId::LSRSI, OpId::ASRSI};
+            Emit(kShifts[f.shift_type], dest, f.rm, 0, f.shift_amount == 0 ? 32 : f.shift_amount);
+            return;
+        }
+        if (logical_flags && f.register_shift && (insn.live_flags & kFlagC) != 0) {
+            Emit(OpId::HELPER, 0, 0, 0, insn.word);  // the carry depends on the amount
+            return;
+        }
         if (logical_flags) EmitShifterCarry(insn, f);
         const Operand m = EmitOperand(insn, f, f.opcode == 13 ? dest : T);
         const std::uint32_t v = m.value;
         const unsigned n = f.rn;
         if (f.UsesRn() && n == 15) {
-            const std::uint32_t base = insn.pc + 8;
+            const std::uint32_t base = insn.pc_operand;
             if (m.immediate) {
                 Emit(OpId::MOVI, dest, 0, 0, f.opcode == 4 ? base + v : base - v);
             } else {
@@ -964,6 +1206,29 @@ private:
         Emit(OpId::MOVCC, f.rd, condition, T);
     }
 
+    // LSL or LSR of an index by an immediate, as the 64-bit rotation that the indexed transfers apply.
+    static constexpr std::uint32_t IndexRotation(unsigned type, unsigned amount) {
+        return type == 0 ? (64 - amount) & 63 : amount == 0 ? 32 : amount;
+    }
+
+    // rt <-> [rn + (rm rotated)]. A load that replaces its index also does the shift that made the index, which Thumb
+    // code needs an instruction for. Should the load not complete, the slow path catches up on the shift.
+    void EmitIndexed(OpId id, unsigned rt, unsigned rn, unsigned rm, std::uint32_t rotation) {
+        const MicroOp* const p = FusionCandidate();
+        if (p != nullptr && id != OpId::STR_R && rt != T && rotation == 0 && p->a == rt && p->b != T && rn != rm &&
+            (rn == rt || rm == rt) && (p->id == OpId::LSLI || p->id == OpId::LSRI)) {
+            --next_;
+            const OpInfo& shift = info_[next_];
+            absorbed_.push_back({.op = next_, .pc = shift.pc, .insn = shift.insn, .it = shift.it});
+            const std::uint32_t op =
+                Emit(id, rt, rn == rt ? rm : rn, p->b, IndexRotation(p->id == OpId::LSLI ? 0 : 1, p->imm));
+            info_[op].absorbs = true;
+            info_[op].last = true;
+            return;
+        }
+        Emit(id, rt, rn, rm, rotation);
+    }
+
     void EmitSingle(const Instruction& insn) {
         const std::uint32_t word = insn.word;
         const bool p = Bit(word, 24);
@@ -979,12 +1244,11 @@ private:
         constexpr OpId kPost[] = {OpId::LDR_POST, OpId::LDRB_POST, OpId::STR_POST, OpId::STRB_POST};
         constexpr OpId kPre[] = {OpId::LDR_PRE, OpId::LDRB_PRE, OpId::STR_PRE, OpId::STRB_PRE};
         if (!Bit(word, 25)) {
-            const std::uint32_t imm = Bits(word, 11, 0);
-            const std::uint32_t offset = u ? imm : 0U - imm;
+            const std::uint32_t offset = u ? insn.imm : 0U - insn.imm;
             if (rn == 15 && kernel_.fused && kind == 0) {
-                Emit(OpId::LDR_A, rt, 0, 0, insn.pc + 8 + offset);
+                Emit(OpId::LDR_A, rt, 0, 0, insn.pc_operand + offset);
             } else if (rn == 15) {
-                Emit(OpId::MOVI, T, 0, 0, insn.pc + 8 + offset);
+                Emit(OpId::MOVI, T, 0, 0, insn.pc_operand + offset);
                 Emit(kImmediate[kind], rt, T, 0);
             } else {
                 Emit((!p ? kPost : w ? kPre : kImmediate)[kind], rt, rn, 0, offset);
@@ -995,11 +1259,11 @@ private:
             const unsigned amount = Bits(word, 11, 7);
             if (rn == 15) {
                 const unsigned index = EmitShift(T, rm, type, amount);
-                Emit(OpId::ADDI, T, index, 0, insn.pc + 8);
+                Emit(OpId::ADDI, T, index, 0, insn.pc_operand);
                 Emit(kImmediate[kind], rt, T, 0);
             } else if (p && !w && u && kind != 3) {
-                if (type == 0) {
-                    Emit(kRegister[kind], rt, rn, rm, amount);
+                if (type <= 1) {
+                    EmitIndexed(kRegister[kind], rt, rn, rm, IndexRotation(type, amount));
                 } else {
                     EmitShift(T, rm, type, amount);
                     Emit(kRegister[kind], rt, rn, T, 0);
@@ -1055,17 +1319,20 @@ private:
                                              : OpId::LDRSH_I;
         if (!Bit(word, 22)) {
             if (rn == 15) {
-                Emit(OpId::ADDI, T, rm, 0, insn.pc + 8);
+                Emit(OpId::ADDI, T, rm, 0, insn.pc_operand);
                 Emit(transfer, rt, T, 0);
                 return;
             }
-            EmitGeneralAddress(p, u, w, rn, rm, 0, 0, transfer, rt);
+            if (kernel_.fused && p && u && !w && transfer == OpId::LDRH_I) {
+                EmitIndexed(OpId::LDRH_R, rt, rn, rm, IndexRotation(0, Bits(word, 11, 8)));
+                return;
+            }
+            EmitGeneralAddress(p, u, w, rn, rm, 0, Bits(word, 11, 8), transfer, rt);
             return;
         }
-        const std::uint32_t imm = (Bits(word, 11, 8) << 4) | rm;
-        const std::uint32_t offset = u ? imm : 0U - imm;
+        const std::uint32_t offset = u ? insn.imm : 0U - insn.imm;
         if (rn == 15) {
-            Emit(OpId::MOVI, T, 0, 0, insn.pc + 8 + offset);
+            Emit(OpId::MOVI, T, 0, 0, insn.pc_operand + offset);
             Emit(transfer, rt, T, 0);
             return;
         }
@@ -1124,6 +1391,8 @@ private:
     const Kernel& kernel_;
     std::uint64_t* ops_;
     OpInfo* info_;
+    std::vector<FlagRecipe>& recipes_;
+    std::vector<Absorbed>& absorbed_;
     std::uint32_t header_;
     std::uint32_t next_;
     const Instruction* current_ = nullptr;
@@ -1132,7 +1401,7 @@ private:
     bool has_batches_ = false;
     std::uint32_t ordinal_ = 0;
     std::uint32_t count_ = 0;
-    std::uint32_t lr_value_ = 0;
+    unsigned group_condition_ = 14;  // already tested by a SKIP around the current instruction
     bool fall_through_ = false;
     std::uint32_t resume_pc_ = 0;
     std::uint32_t merge_barrier_ = 0;
@@ -1163,10 +1432,16 @@ bool Translator::Reserve() {
 
 // Builds one form of a trace whose first instruction is known to be fetchable and returns its header.
 std::uint32_t Translator::Build(std::uint32_t pc, bool compact, bool& has_batches) {
-    TraceBuilder builder(memory_, kernel_, ops_.get(), info_.get(), used_, compact);
+    TraceBuilder builder(memory_, kernel_, ops_.get(), info_.get(), recipes_, absorbed_, used_, compact);
+    const std::size_t recipes = recipes_.size();
+    const std::size_t absorbed = absorbed_.size();
     const std::uint32_t count = builder.Build(pc);
     has_batches = builder.HasBatches();
-    if (compact && !has_batches) return 0;
+    if (compact && !has_batches) {
+        recipes_.resize(recipes);
+        absorbed_.resize(absorbed);
+        return 0;
+    }
     const std::uint32_t header = used_;
     stats_.traces += 1;
     stats_.translated_instructions += count;
@@ -1191,7 +1466,7 @@ bool Translator::FindOrTranslate(std::uint32_t pc, std::uint32_t& entry, bool& f
         entry = found->second.entry;
         return true;
     }
-    if (std::uint32_t word = 0; !memory_.FetchWord(pc, word)) return false;
+    if (std::uint32_t raw = 0; !memory_.Fetch(pc, raw)) return false;
     flushed = Reserve();
     Trace trace;
     bool has_batches = false;
@@ -1255,8 +1530,53 @@ std::uint32_t Translator::Demote(std::uint32_t pc) noexcept {
     return found->second.entry;
 }
 
+Decoded Translator::AbsorbedBy(std::uint32_t op) const {
+    const auto found = std::lower_bound(absorbed_.begin(), absorbed_.end(), op,
+                                        [](const Absorbed& a, std::uint32_t value) { return a.op < value; });
+    return Decode(found->pc, found->insn, found->it);
+}
+
+void Translator::RecoverFlags(std::uint32_t op, const std::uint32_t* registers, std::uint32_t& nzcv) const {
+    const OpInfo& info = info_[op];
+    if (!info.stale) return;
+    auto recipe = std::upper_bound(recipes_.begin(), recipes_.end(), op,
+                                   [](std::uint32_t value, const FlagRecipe& r) { return value < r.header; });
+    do {
+        --recipe;
+    } while (recipe->ordinal != info.ordinal);
+    for (const FlagSource& source : recipe->sources) {
+        if (source.flags == 0) continue;
+        Context context{};
+        std::copy(registers, registers + 15, context.regs);
+        const DataFields f(source.word);
+        const std::uint32_t mask = (source.flags & kFlagNZ ? 3U << 30 : 0) | (source.flags & kFlagC ? 1U << 29 : 0) |
+                                   (source.flags & kFlagV ? 1U << 28 : 0);
+        if (source.restore == FlagSource::Restore::Result) {
+            const unsigned rd = source.cls == Class::Multiply ? f.rn : f.rd;
+            const std::uint32_t value = registers[rd];
+            context.nzcv = (value & 1U << 31) | (value == 0 ? 1U << 30 : 0);
+        } else {
+            const std::uint32_t result = registers[f.rd];
+            const std::uint32_t second = f.immediate ? source.imm : registers[f.rm];
+            if (source.restore == FlagSource::Restore::First) {
+                context.regs[f.rn] = f.opcode == 4   ? result - second
+                                     : f.opcode == 2 ? result + second
+                                                     : second - result;
+            } else if (source.restore == FlagSource::Restore::Second) {
+                context.regs[f.rm] = f.opcode == 4 ? result - registers[f.rn] : registers[f.rn] - result;
+            }
+            (void)ReferenceStep(
+                context, nullptr,
+                {.word = source.word, .imm = source.imm, .cls = source.cls, .inverted = source.inverted});
+        }
+        nzcv = (nzcv & ~mask) | (context.nzcv & mask);
+    }
+}
+
 void Translator::Flush() noexcept {
     used_ = 0;
+    recipes_.clear();
+    absorbed_.clear();
     traces_.clear();
     records_.clear();
     ++stats_.flushes;

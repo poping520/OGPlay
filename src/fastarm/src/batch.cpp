@@ -12,6 +12,7 @@ constexpr unsigned kTemp = 16;  // Context::batch_temp
 constexpr unsigned kOnes = 17;  // Context::batch_ones
 constexpr std::uint32_t kKeepAll = 0xF0000000;
 constexpr std::uint32_t kKeepCarryOverflow = 0x30000000;
+constexpr std::uint32_t kTestZero = 0x10;  // in `keep`: the upper half of `taken` applies if the result is zero
 constexpr std::uint32_t kPlain = 32U;  // logic shift that cancels the n & y term
 constexpr std::uint32_t kNarrow = 1U << 23;
 constexpr std::uint32_t kByte = 1U << 24;
@@ -92,14 +93,14 @@ Element Transfer(bool load, Width width, unsigned d, unsigned n, unsigned m, uns
     return {ElementType::Load, {control, addend, mask, width.is_signed ? (mask >> 1) + 1 : 0}};
 }
 
-bool EncodeData(std::uint32_t pc, std::uint32_t word, ElementList& list) {
-    const DataFields f(word);
+bool EncodeData(const Decoded& insn, ElementList& list) {
+    const DataFields f(insn.word);
     if (f.Compare() || f.rd == 15 || f.register_shift || f.UsesCarry() || f.Rrx()) return false;
     Operand y;
     if (f.immediate) {
-        y = Operand::Constant(std::rotr(Bits(word, 7, 0), static_cast<int>(Bits(word, 11, 8) * 2)));
+        y = Operand::Constant(insn.imm);
     } else if (f.rm == 15) {
-        y = Operand::Constant(pc + 8);
+        y = Operand::Constant(insn.pc_operand);
     } else {
         y = Operand::Shifted(f.rm, f.shift_type, f.shift_amount);
     }
@@ -108,11 +109,12 @@ bool EncodeData(std::uint32_t pc, std::uint32_t word, ElementList& list) {
     if (f.UsesRn() && n == 15) {
         if (f.opcode != 4 && f.opcode != 2) return false;
         if (f.opcode == 2) y = y.Negated();
-        y.addend += pc + 8;
+        y.addend += insn.pc_operand;
         list.Add(Move(d, y));
         return true;
     }
-    const bool constant = y.mask == 0;
+    const bool constant = y.mask == 0;  // also a register shifted out entirely
+    if (constant && insn.inverted) y.addend = ~y.addend;
     switch (f.opcode) {
     case 2: list.Add(Add(d, n, y.Negated())); return true;
     case 3:
@@ -149,6 +151,7 @@ bool EncodeData(std::uint32_t pc, std::uint32_t word, ElementList& list) {
         list.Add(Move(kTemp, y));
         y = Operand::Register(kTemp);
     }
+    if (insn.inverted) y = y.Not();
     if (f.opcode == 12 || f.opcode == 1) {
         list.Add(Combine(d, n, y, f.opcode == 1));
         return true;
@@ -161,14 +164,8 @@ bool EncodeData(std::uint32_t pc, std::uint32_t word, ElementList& list) {
     return true;
 }
 
-struct Address {
-    unsigned n;
-    unsigned m = kZero;
-    unsigned shift = 0;
-    std::uint32_t addend = 0;
-};
-
-bool EncodeTransfer(std::uint32_t pc, std::uint32_t word, bool extra, ElementList& list) {
+bool EncodeTransfer(const Decoded& insn, bool extra, ElementList& list) {
+    const std::uint32_t word = insn.word;
     const bool p = Bit(word, 24);
     const bool up = Bit(word, 23);
     const bool load = Bit(word, 20);
@@ -184,10 +181,9 @@ bool EncodeTransfer(std::uint32_t pc, std::uint32_t word, bool extra, ElementLis
         width = {kind == 2 ? 1U : 2U, kind != 1};
     }
     if (extra ? Bit(word, 22) : !Bit(word, 25)) {
-        const std::uint32_t imm = extra ? (Bits(word, 11, 8) << 4) | Bits(word, 3, 0) : Bits(word, 11, 0);
-        const std::uint32_t offset = up ? imm : 0U - imm;
+        const std::uint32_t offset = up ? insn.imm : 0U - insn.imm;
         if (n == 15) {
-            list.Add(Transfer(load, width, d, kZero, kZero, 0, pc + 8 + offset));
+            list.Add(Transfer(load, width, d, kZero, kZero, 0, insn.pc_operand + offset));
             return true;
         }
         list.Add(Transfer(load, width, d, n, kZero, 0, p ? offset : 0));
@@ -196,7 +192,7 @@ bool EncodeTransfer(std::uint32_t pc, std::uint32_t word, bool extra, ElementLis
     }
     const unsigned m = Bits(word, 3, 0);
     const unsigned type = extra ? 0 : Bits(word, 6, 5);
-    const unsigned amount = extra ? 0 : Bits(word, 11, 7);
+    const unsigned amount = extra ? Bits(word, 11, 8) : Bits(word, 11, 7);
     if (n == 15 || (type == 3 && amount == 0)) return false;
     if (p && up && !writeback && type == 0) {
         list.Add(Transfer(load, width, d, n, m, amount, 0));
@@ -212,13 +208,14 @@ bool EncodeTransfer(std::uint32_t pc, std::uint32_t word, bool extra, ElementLis
 
 }  // namespace
 
-bool EncodeElements(std::uint32_t pc, std::uint32_t word, Class cls, ElementList& list) {
+bool EncodeElements(const Decoded& insn, ElementList& list) {
+    const std::uint32_t word = insn.word;
     const unsigned rd = Bits(word, 15, 12);
     const unsigned rn = Bits(word, 19, 16);
     const unsigned rm = Bits(word, 3, 0);
-    switch (cls) {
+    switch (insn.cls) {
     case Class::Nop: return true;
-    case Class::DataProcessing: return EncodeData(pc, word, list);
+    case Class::DataProcessing: return EncodeData(insn, list);
     case Class::MoveWide: {
         const std::uint32_t imm = (rn << 12) | Bits(word, 11, 0);
         Operand value = Operand::Constant(imm);
@@ -251,21 +248,21 @@ bool EncodeElements(std::uint32_t pc, std::uint32_t word, Class cls, ElementList
         list.Add(Add(rd, kTemp, {.m = rm, .shift = (32 - lsb) & 31, .mask = mask}));
         return true;
     }
-    case Class::Single: return EncodeTransfer(pc, word, false, list);
-    case Class::SingleExtra: return EncodeTransfer(pc, word, true, list);
+    case Class::Single: return EncodeTransfer(insn, false, list);
+    case Class::SingleExtra: return EncodeTransfer(insn, true, list);
     case Class::Branch:  // followed by the trace
-        if (Bit(word, 24)) list.Add(Move(14, Operand::Constant(pc + 4)));
+        if (Bit(word, 24)) list.Add(Move(14, Operand::Constant(insn.next)));
         return true;
     default: return false;
     }
 }
 
-bool EncodeFlags(std::uint32_t word, Class cls, bool carry_live, Element& element) {
-    if (cls != Class::DataProcessing) return false;
+bool EncodeFlags(const Decoded& insn, bool carry_live, Element& element) {
+    const std::uint32_t word = insn.word;
+    if (insn.cls != Class::DataProcessing) return false;
     const DataFields f(word);
     if (!f.s || f.register_shift || f.Rrx() || (f.UsesRn() && f.rn == 15) || (!f.immediate && f.rm == 15)) return false;
-    Operand y = f.immediate ? Operand::Constant(std::rotr(Bits(word, 7, 0), static_cast<int>(Bits(word, 11, 8) * 2)))
-                            : Operand::Shifted(f.rm, f.shift_type, f.shift_amount);
+    Operand y = f.immediate ? Operand::Constant(insn.imm) : Operand::Shifted(f.rm, f.shift_type, f.shift_amount);
     const unsigned d = f.Compare() ? kTemp : f.rd;
     const auto make = [&](unsigned n, const Operand& operand, std::uint32_t keep) {
         element = {ElementType::Branch,
@@ -297,7 +294,26 @@ Element EncodeBranch(unsigned condition) noexcept {
     return {ElementType::Branch, {Registers(kTemp, kZero, kZero), 0, 0, 0, ConditionMask(condition), kKeepAll}};
 }
 
-std::array<std::uint64_t, 3> EncodeBlock(std::uint32_t word) noexcept {
+Element EncodeCompareBranch(std::uint32_t word) noexcept {
+    const std::uint32_t taken = Bit(word, 20) ? 0x0000FFFF : 0xFFFF0000;
+    return {ElementType::Branch, {Registers(kTemp, Bits(word, 19, 16), kZero), 0, 0, 0, taken, kKeepAll | kTestZero}};
+}
+
+Block EncodeBlock(const Decoded& insn) noexcept {
+    const std::uint32_t word = insn.word;
+    if (insn.cls == Class::Dual) {
+        const unsigned rn = Bits(word, 19, 16);
+        const std::uint32_t offset = Bit(word, 23) ? insn.imm : 0U - insn.imm;
+        const bool indexed = Bit(word, 24);
+        const bool writeback = !indexed || Bit(word, 21);
+        const bool literal = rn == 15;
+        const std::uint32_t lowest = (indexed ? offset : 0) + (literal ? insn.pc_operand : 0);
+        const unsigned base = writeback ? rn : kTemp;
+        return {2,
+                !Bit(word, 5),
+                {((literal ? kZero : rn) | (base << 8)) | (std::uint64_t{lowest} << 32),
+                 Bits(word, 15, 12) | Bits(word, 11, 8) << 4, writeback ? offset : 0}};
+    }
     const bool p = Bit(word, 24);
     const bool u = Bit(word, 23);
     const unsigned rn = Bits(word, 19, 16);
@@ -310,7 +326,8 @@ std::array<std::uint64_t, 3> EncodeBlock(std::uint32_t word) noexcept {
         if (Bit(list, i)) registers |= std::uint64_t{i} << (4 * count++);
     }
     const unsigned base = Bit(word, 21) ? rn : kTemp;
-    return {(rn | (base << 8)) | (std::uint64_t{offset} << 32), registers, u ? size : 0U - size};
+    return {
+        count, Bit(word, 20), {(rn | (base << 8)) | (std::uint64_t{offset} << 32), registers, u ? size : 0U - size}};
 }
 
 std::uint32_t ShapeIndex(const Element* elements, unsigned count) noexcept {

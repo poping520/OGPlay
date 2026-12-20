@@ -12,7 +12,7 @@ FASTARM_OP(ADDS, 3)
 FASTARM_OP(SUBS, 3)
 FASTARM_OP(MUL, 3)
 FASTARM_OP(MOVCC, 3)   // if (cond b) a = c
-// a <-> [b + (c << imm)]
+// a <-> [b + low half of (c rotated right by imm as a 64-bit value)]: c << (64 - imm) or c >> imm
 FASTARM_OP(LDR_R, 3)
 FASTARM_OP(LDRB_R, 3)
 FASTARM_OP(STR_R, 3)
@@ -63,6 +63,10 @@ FASTARM_OP(REV16, 2)
 FASTARM_OP(REVSH, 2)
 FASTARM_OP(RBIT, 2)
 FASTARM_OP(MULXY, 2)   // T = signed half of a * signed half of b; imm = left shifts that bring each half to the top
+FASTARM_OP(MULWY, 2)   // T = (signed a * signed half of b) >> 16; imm = left shift that brings the half to the top
+// a = b >> imm[4:0] (signed), limited to imm[12:8] bits, with the sign in front for SSAT; Q set if that changes it
+FASTARM_OP(SSAT, 2)
+FASTARM_OP(USAT, 2)
 FASTARM_OP(ADDQ, 2)    // a = b + T, Q set on signed overflow
 FASTARM_OP(UBFX, 2)    // a = (b << imm[4:0]) >> imm[12:8]
 FASTARM_OP(SBFX, 2)
@@ -101,9 +105,11 @@ FASTARM_OP(GROUP_W, 1)
 FASTARM_OP(LDR1, 1)
 FASTARM_OP(STR1, 1)
 FASTARM_OP(BXR, 1)     // jump to a; imm = retired count
-FASTARM_OP(GUARD, 1)   // if (a != imm) jump to a; next slot = {retired count, 0}
+FASTARM_OP(GUARD, 1)   // if (a != imm) jump to a; next slot = {retired count, 0 or FA_GUARD_STALE}
 FASTARM_OP(SKIP, 1)    // if (!cond a) skip imm bytes of ops
 FASTARM_OP(BCC, 1)     // if (cond a) branch; next slot = {retired count, byte distance from this op}
+FASTARM_OP(CBZ, 1)     // if (a == 0) branch; next slot as for BCC
+FASTARM_OP(CBNZ, 1)
 
 FASTARM_OP(SETCI, 0)   // C = imm
 FASTARM_OP(JUMP, 0)    // branch; next slot as for BCC
@@ -136,9 +142,16 @@ FASTARM_FUSED_OP(JUMP_LOOP, 0)
 // Compact traces: operands are data in the slots that follow, see batch.h. imm selects the handler.
 FASTARM_FUSED_OP(BATCH, 0)      // imm = shape index
 FASTARM_FUSED_OP(BLOCK, 0)      // imm = register count - 1, + FA_BLOCK_MAX for stores
+FASTARM_FUSED_OP(LSLSI, 2)      // a = b shifted by imm, 1..31 for LSL and 1..32 for the others, setting N, Z and C
+FASTARM_FUSED_OP(LSRSI, 2)
+FASTARM_FUSED_OP(ASRSI, 2)
+// as LDR_R
+FASTARM_FUSED_OP(LDRH_R, 3)
 FASTARM_FUSED_OP(MOVT, 1)       // a[31:16] = imm
 FASTARM_FUSED_OP(LDR_A, 1)      // a = [imm]
-FASTARM_FUSED_OP(JUMP_TABLE, 2) // jump to [a + (b << imm[7:0])]; imm[31:8] = retired count
+FASTARM_FUSED_OP(TBB, 1)        // jump to (imm + 2 * byte at [imm + a]) | 1; next slot = {retired count, 0}
+FASTARM_FUSED_OP(TBH, 1)        // same with the halfword at [imm + 2 * a]
+FASTARM_FUSED_OP(JUMP_TABLE, 2) // jump to [a + b rotated by imm[7:0] as in LDR_R]; imm[31:8] = retired count
 // GROUP_R / GROUP_W with base writeback; imm = byte size
 FASTARM_FUSED_OP(GROUP_LDMIA, 1)
 FASTARM_FUSED_OP(GROUP_STMIA, 1)

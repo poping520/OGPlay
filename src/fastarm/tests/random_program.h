@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <vector>
 
-// Random A32 programs for differential testing. Registers: r0-r8 free, r9-r11 and sp pointers into the data
+// Random programs for differential testing. Registers: r0-r8 free, r9-r11 and sp pointers into the data
 // area, r12 loop counter, lr used by calls.
 namespace fastarm::test {
 
@@ -27,6 +27,18 @@ public:
 
 private:
     std::uint64_t state_;
+};
+
+inline std::uint32_t InterestingValue(Random& random) {
+    constexpr std::uint32_t kValues[] = {0, 1, 2, 31, 32, 33, 0x7FFFFFFF, 0x80000000, 0x80000001, 0xFFFFFFFF, 0xFF};
+    return random.Below(2) == 0 ? kValues[random.Below(11)] : random.Next();
+}
+
+// A program as the tests load it.
+struct Program {
+    std::vector<std::uint16_t> code;
+    std::array<std::uint32_t, 16> registers{};
+    std::uint32_t cpsr = 0x10;
 };
 
 class RandomProgram {
@@ -66,7 +78,7 @@ public:
             words_[call] = (condition << 28) | 0x0B000000 | BranchOffset(call, random_.Below(2) == 0 ? leaf : framed);
         }
         for (std::size_t i = 0; i < registers.size(); ++i)
-            registers[i] = Interesting();
+            registers[i] = InterestingValue(random_);
         for (unsigned i : {9U, 10U, 11U, 13U})
             registers[i] = kDataBase + 0x1000 * (1 + random_.Below(6)) + 4 * Small();
         registers[15] = kCodeBase;
@@ -95,11 +107,6 @@ private:
     std::uint32_t Pointer() { return random_.Below(4) == 3 ? 13 : 9 + random_.Below(3); }
 
     std::uint32_t Condition() { return (random_.Below(4) == 0 ? random_.Below(14) : 14U) << 28; }
-
-    std::uint32_t Interesting() {
-        constexpr std::uint32_t kValues[] = {0, 1, 2, 31, 32, 33, 0x7FFFFFFF, 0x80000000, 0x80000001, 0xFFFFFFFF, 0xFF};
-        return random_.Below(2) == 0 ? kValues[random_.Below(11)] : random_.Next();
-    }
 
     void DataProcessing() {
         const std::uint32_t opcode = random_.Below(16);
@@ -254,8 +261,10 @@ private:
         case 1: {
             const std::uint32_t index = (rt + 1) % 9;
             Emit(0xE2000000 | (Free() << 16) | (index << 12) | (unaligned ? 0x1F : 0x1C));  // and index, x, #mask
-            Emit(Condition() | 0x06000000 | (random_.Below(2) << 22) | common | (random_.Below(4) << 7) |
-                 (random_.Below(4) == 0 ? 1U << 5 : 0) | index);
+            const std::uint32_t shift = random_.Below(8) == 0
+                                            ? 3U << 5  // RRX
+                                            : random_.Below(4) << 7 | (random_.Below(4) == 0 ? 1U << 5 : 0);
+            Emit(Condition() | 0x06000000 | (random_.Below(2) << 22) | common | shift | index);
             break;
         }
         case 2:
@@ -308,5 +317,484 @@ private:
     std::vector<std::uint32_t> words_;
     std::uint32_t pad_ = 0;
 };
+
+// Random Thumb program of 16- and 32-bit instructions with IT blocks, table branches and calls into A32 code and back.
+// Same register conventions; low registers become pointers right before the 16-bit transfers that need one.
+class RandomThumbProgram {
+public:
+    explicit RandomThumbProgram(std::uint64_t seed) : random_(seed ^ 0x5EED0000) {
+        if (random_.Below(2) == 0) Narrow(0xBF00);
+        const std::uint32_t body = 8 + random_.Below(60);
+        // mov.w r12, #n; enough rounds to get traces promoted for some of the programs.
+        Wide(0xF04F0C00 | (random_.Below(3) == 0 ? 20 + random_.Below(60) : 1 + random_.Below(5)));
+        const std::size_t loop = code_.size();
+        for (std::uint32_t i = 0; i < body; ++i) {
+            starts_.push_back(code_.size());
+            Item();
+        }
+        const std::size_t end = code_.size();
+        Wide(0xF1BC0C01);  // subs.w r12, r12, #1
+        Wide(ConditionalBranch(1, code_.size(), loop));
+        Narrow(0xDF00);  // svc #0
+        const std::size_t leaf = code_.size();
+        for (std::uint32_t i = random_.Below(4); i > 0; --i)
+            Plain();
+        Narrow(random_.Below(8) == 0 ? 0x46F7 : 0x4770);  // mov pc, lr; bx lr. The former does not get back to A32
+        const std::size_t framed = code_.size();
+        Narrow(0xB530);  // push {r4, r5, lr}
+        for (std::uint32_t i = random_.Below(4); i > 0; --i)
+            Plain();
+        Wide(LongBranch(0xF000D000, code_.size(), leaf));
+        if (random_.Below(2) == 0) {
+            Narrow(0xBD30);  // pop {r4, r5, pc}
+        } else {
+            Wide(0xE8BD4030);  // pop.w {r4, r5, lr}
+            Narrow(random_.Below(2) == 0 ? 0x46F7 : 0x4770);
+        }
+        if (code_.size() % 2 != 0) Narrow(0xBF00);
+        const std::size_t arm = code_.size();
+        Arm(0xE0910000 | random_.Below(2) << 20);  // add(s) r0, r1, r0
+        Arm(0xE12FFF1E);                           // bx lr
+        const std::size_t arm_framed = code_.size();
+        Arm(0xE92D4008);  // push {r3, lr}
+        Arm(0xFA000000 | (static_cast<std::uint32_t>(leaf - code_.size() - 4) >> 1 & 0xFFFFFF) |
+            (leaf % 2 != 0 ? 1U << 24 : 0));  // blx leaf
+        Arm(0xE8BD8008);                      // pop {r3, pc}
+        for (const std::size_t call : calls_) {
+            constexpr std::uint32_t kLink = 0xF000D000;
+            constexpr std::uint32_t kLinkExchange = 0xF000C000;
+            switch (random_.Below(4)) {
+            case 0: Patch(call, LongBranch(kLink, call, leaf)); break;
+            case 1: Patch(call, LongBranch(kLink, call, framed)); break;
+            case 2: Patch(call, LongBranch(kLinkExchange, call & ~std::size_t{1}, arm)); break;
+            default: Patch(call, LongBranch(kLinkExchange, call & ~std::size_t{1}, arm_framed)); break;
+            }
+        }
+        starts_.push_back(end);
+        for (const Jump& jump : jumps_)
+            Resolve(jump);
+        for (std::size_t i = 0; i < registers.size(); ++i)
+            registers[i] = InterestingValue(random_);
+        for (unsigned i : {9U, 10U, 11U, 13U})
+            registers[i] = kDataBase + 0x1000 * (1 + random_.Below(6)) + 4 * random_.Below(8);
+        // Near the end of the data, where transfers fault sooner or later.
+        if (random_.Below(4) == 0)
+            registers[9 + random_.Below(3)] = kDataBase + kDataSize - 4 * (1 + random_.Below(24));
+        registers[15] = kCodeBase;
+        flags = random_.Next() & 0xF80F0000;
+    }
+
+    [[nodiscard]] const std::vector<std::uint16_t>& Code() const { return code_; }
+
+    std::array<std::uint32_t, 16> registers{};
+    std::uint32_t flags = 0;
+
+private:
+    enum class Form : std::uint8_t { Short, Medium, Long, Compare, TableByte, TableHalf };
+
+    struct Jump {
+        std::size_t place;
+        std::size_t item;    // counted from the items after this one
+        std::size_t origin;  // start of the table for table entries
+        Form form;
+    };
+
+    void Narrow(std::uint32_t half) { code_.push_back(static_cast<std::uint16_t>(half)); }
+
+    void Wide(std::uint32_t word) {
+        Narrow(word >> 16);
+        Narrow(word & 0xFFFF);
+    }
+
+    void Arm(std::uint32_t word) {
+        Narrow(word & 0xFFFF);
+        Narrow(word >> 16);
+    }
+
+    void Patch(std::size_t place, std::uint32_t word) {
+        code_[place] = static_cast<std::uint16_t>(word >> 16);
+        code_[place + 1] = static_cast<std::uint16_t>(word);
+    }
+
+    // In bytes from the pc operand of an instruction.
+    static std::uint32_t Offset(std::size_t from, std::size_t to) {
+        return static_cast<std::uint32_t>(static_cast<std::int64_t>(to) - static_cast<std::int64_t>(from) - 2) * 2;
+    }
+
+    static std::uint32_t LongBranch(std::uint32_t opcode, std::size_t from, std::size_t to) {
+        const std::uint32_t offset = Offset(from, to);
+        const std::uint32_t s = offset >> 24 & 1;
+        const std::uint32_t j1 = (offset >> 23 & 1) ^ s ^ 1;
+        const std::uint32_t j2 = (offset >> 22 & 1) ^ s ^ 1;
+        return opcode | s << 26 | (offset >> 12 & 0x3FF) << 16 | j1 << 13 | j2 << 11 | (offset >> 1 & 0x7FF);
+    }
+
+    static std::uint32_t ConditionalBranch(std::uint32_t condition, std::size_t from, std::size_t to) {
+        const std::uint32_t offset = Offset(from, to);
+        return 0xF0008000 | (offset >> 20 & 1) << 26 | condition << 22 | (offset >> 12 & 0x3F) << 16 |
+               (offset >> 18 & 1) << 13 | (offset >> 19 & 1) << 11 | (offset >> 1 & 0x7FF);
+    }
+
+    void AddJump(Form form, std::uint32_t reach, std::size_t origin = 0) {
+        jumps_.push_back({code_.size(), starts_.size() + random_.Below(reach), origin, form});
+    }
+
+    void Resolve(const Jump& jump) {
+        const std::size_t target = starts_[jump.item < starts_.size() ? jump.item : starts_.size() - 1];
+        const std::uint32_t offset = Offset(jump.place, target);
+        std::uint16_t& half = code_[jump.place];
+        switch (jump.form) {
+        case Form::Short: half = static_cast<std::uint16_t>(half | (offset >> 1 & 0xFF)); break;
+        case Form::Medium: half = static_cast<std::uint16_t>(half | (offset >> 1 & 0x7FF)); break;
+        case Form::Long: Patch(jump.place, LongBranch(0xF0009000, jump.place, target)); break;
+        case Form::Compare:
+            half = offset > 126 ? 0xBF00
+                                : static_cast<std::uint16_t>(half | (offset >> 6) << 9 | (offset >> 1 & 0x1F) << 3);
+            break;
+        case Form::TableByte: {  // two entries per halfword, the second jumps to the same place
+            const std::size_t distance = target - jump.origin;
+            half = static_cast<std::uint16_t>(distance * 0x101);
+            break;
+        }
+        case Form::TableHalf: half = static_cast<std::uint16_t>(target - jump.origin); break;
+        }
+    }
+
+    std::uint32_t Low() { return random_.Below(8); }
+
+    std::uint32_t Free() { return random_.Below(9); }
+
+    std::uint32_t Any() { return random_.Below(10) == 0 ? 9 + random_.Below(6) : Free(); }
+
+    // Any register that may be an operand of a 32-bit instruction.
+    std::uint32_t AnyButSp() {
+        const std::uint32_t r = Any();
+        return r == 13 ? 12 : r;
+    }
+
+    std::uint32_t Pointer() { return random_.Below(4) == 3 ? 13 : 9 + random_.Below(3); }
+
+    std::uint32_t Scatter12(std::uint32_t value) {
+        return (value >> 11 & 1) << 26 | (value >> 8 & 7) << 12 | (value & 0xFF);
+    }
+
+    void NarrowAlu() {
+        switch (random_.Below(9)) {
+        case 0: Narrow(random_.Below(0x1800)); break;          // shift by immediate
+        case 1: Narrow(0x1800 | random_.Below(0x800)); break;  // three operands
+        case 2:
+        case 3: Narrow(0x2000 | random_.Below(0x2000)); break;  // immediate
+        case 4:
+        case 5: Narrow(0x4000 | random_.Below(0x400)); break;  // two registers
+        case 6: {                                              // high registers
+            const std::uint32_t rd = Free();
+            const std::uint32_t op = random_.Below(3);
+            const std::uint32_t rm = op == 1 ? 8 + random_.Below(6) : Any();  // CMP needs one of r8-r14
+            Narrow(0x4400 | op << 8 | (rd >> 3) << 7 | rm << 3 | (rd & 7));
+            break;
+        }
+        case 7: Narrow(0xB200 | random_.Below(0x100)); break;  // extensions
+        default: {
+            constexpr std::uint32_t kReverse[] = {0xBA00, 0xBA40, 0xBAC0};
+            Narrow(kReverse[random_.Below(3)] | random_.Below(64));
+            break;
+        }
+        }
+    }
+
+    void WideData() {
+        constexpr std::uint32_t kOps[] = {0, 1, 2, 3, 4, 8, 10, 11, 13, 14};
+        const std::uint32_t op = kOps[random_.Below(10)];
+        std::uint32_t rd = Free();
+        std::uint32_t rn = AnyButSp();
+        std::uint32_t s = random_.Below(2);
+        if ((op == 0 || op == 4 || op == 8 || op == 13) && random_.Below(4) == 0) {
+            rd = 15;
+            s = 1;
+        } else if ((op == 2 || op == 3) && random_.Below(2) == 0) {
+            rn = 15;
+        }
+        const std::uint32_t common = op << 21 | s << 20 | rn << 16 | rd << 8;
+        if (random_.Below(2) == 0) {
+            Wide(0xF0000000 | common | Scatter12(random_.Below(4096)));
+        } else {
+            const std::uint32_t shift = random_.Below(2) == 0 ? 0 : random_.Below(8) << 12 | random_.Below(16) << 4;
+            Wide(0xEA000000 | common | shift | AnyButSp());
+        }
+    }
+
+    void WideOther() {
+        const std::uint32_t rd = Free() << 8;
+        const std::uint32_t rn = Free() << 16;
+        const std::uint32_t rm = Free();
+        const std::uint32_t ra = (random_.Below(2) == 0 ? 15 : Free()) << 12;
+        const std::uint32_t low = random_.Below(4);
+        const std::uint32_t high = 4 + random_.Below(4);
+        switch (random_.Below(16)) {
+        case 0: Wide(0xF2000000 | rn | rd | Scatter12(random_.Below(4096))); break;                       // addw
+        case 1: Wide(0xF2A00000 | rn | rd | Scatter12(random_.Below(4096))); break;                       // subw
+        case 2: Wide(0xF2400000 | random_.Below(16) << 16 | rd | Scatter12(random_.Below(4096))); break;  // movw
+        case 3: Wide(0xF2C00000 | random_.Below(16) << 16 | rd | Scatter12(random_.Below(4096))); break;  // movt
+        case 4: {                                                                                         // bit fields
+            const std::uint32_t lsb = random_.Below(32);
+            const std::uint32_t width = random_.Below(32 - lsb);
+            const std::uint32_t place = (lsb >> 2) << 12 | (lsb & 3) << 6;
+            if (random_.Below(2) == 0) {
+                Wide((random_.Below(2) == 0 ? 0xF3400000U : 0xF3C00000U) | rn | rd | place | width);
+            } else {
+                Wide(0xF3600000 | (random_.Below(3) == 0 ? 15U << 16 : rn) | rd | place | (lsb + width));
+            }
+            break;
+        }
+        case 5:  // ssat, usat and the pairs
+            Wide((random_.Below(2) == 0 ? 0xF3000000U : 0xF3800000U) | random_.Below(2) << 21 | rn | rd |
+                 random_.Below(8) << 12 | random_.Below(4) << 6 | random_.Below(16));
+            break;
+        case 6:
+        case 7: Wide(0xFA00F000 | random_.Below(8) << 20 | rn | rd | rm); break;  // shifts by register
+        case 8:
+            Wide(0xFA00F080 | random_.Below(6) << 20 | (random_.Below(2) == 0 ? 15U << 16 : rn) | rd |
+                 random_.Below(4) << 4 | rm);
+            break;
+        case 9: {
+            constexpr std::uint32_t kShapes[] = {0, 1, 2, 4, 5, 6};
+            constexpr std::uint32_t kKinds[] = {0, 1, 2, 4, 5, 6};
+            Wide(0xFA80F000 | kShapes[random_.Below(6)] << 20 | rn | rd | kKinds[random_.Below(6)] << 4 | rm);
+            if (random_.Below(2) == 0) Wide(0xFAA0F080 | rn | rd | rm);  // sel
+            break;
+        }
+        case 10:
+            if (random_.Below(2) == 0) {
+                Wide(0xFA80F080 | rn | rd | random_.Below(4) << 4 | rm);  // qadd, qsub, qdadd, qdsub
+            } else {
+                constexpr std::uint32_t kUnary[] = {0xFA90F080, 0xFA90F090, 0xFA90F0A0, 0xFA90F0B0, 0xFAB0F080};
+                Wide(kUnary[random_.Below(5)] | rm << 16 | rd | rm);
+            }
+            break;
+        case 11: {  // mul, mla, mls
+            const bool subtract = random_.Below(3) == 0;
+            Wide(0xFB000000 | rn | (subtract ? Free() << 12 : ra) | rd | (subtract ? 0x10 : 0) | rm);
+            break;
+        }
+        case 12: {  // smla and relatives
+            const std::uint32_t op = 1 + random_.Below(7);
+            const std::uint32_t variant = op == 1 ? random_.Below(4) : op == 7 ? 0 : random_.Below(2);
+            Wide(0xFB000000 | op << 20 | rn | (op == 6 ? Free() << 12 : ra) | rd | variant << 4 | rm);
+            break;
+        }
+        case 13:
+        case 14: {
+            constexpr std::uint32_t kLong[] = {0xFB800000, 0xFBA00000, 0xFBC00000, 0xFBE00000, 0xFBE00060, 0xFBC00080,
+                                               0xFBC00090, 0xFBC000A0, 0xFBC000B0, 0xFBC000C0, 0xFBC000D0, 0xFBD000C0};
+            Wide(kLong[random_.Below(12)] | rn | low << 12 | high << 8 | rm);
+            break;
+        }
+        default:
+            if (random_.Below(2) == 0) {
+                Wide(0xEAC00000 | rn | rd | random_.Below(8) << 12 | random_.Below(8) << 5 | rm);  // pkh
+            } else if (random_.Below(2) == 0) {
+                Wide(0xF3EF8000 | rd);            // mrs
+                Wide(0xF0200020 | rd << 8 | rd);  // bic rd, rd, #0x20: Dynarmic shows T, which reads as zero
+            } else {
+                Wide(0xF3808000 | rn | (1 + random_.Below(3)) << 10);  // msr
+            }
+            break;
+        }
+    }
+
+    // Register operations only.
+    void Plain() {
+        const std::uint32_t kind = random_.Below(10);
+        if (kind < 5) {
+            NarrowAlu();
+        } else if (kind < 8) {
+            WideData();
+        } else {
+            WideOther();
+        }
+    }
+
+    void Memory() {
+        const bool unaligned = random_.Below(12) == 0;
+        const std::uint32_t offset = unaligned ? random_.Below(64) : 4 * random_.Below(16);
+        const std::uint32_t pointer = Pointer();
+        const std::uint32_t rt = Free();
+        // strb, ldrb, strh, ldrh, str, ldr, ldrsb, ldrsh
+        constexpr std::uint32_t kWide[] = {0xF8000000, 0xF8100000, 0xF8200000, 0xF8300000,
+                                           0xF8400000, 0xF8500000, 0xF9100000, 0xF9300000};
+        const std::uint32_t transfer = kWide[random_.Below(8)] | pointer << 16 | rt << 12;
+        switch (random_.Below(9)) {
+        case 0: {  // 16-bit, register pointer
+            const std::uint32_t base = Low();
+            Narrow(0x4600 | pointer << 3 | base);  // mov base, pointer
+            if (random_.Below(2) == 0) {
+                constexpr std::uint32_t kOps[] = {0x6000, 0x6800, 0x7000, 0x7800, 0x8000, 0x8800};
+                Narrow(kOps[random_.Below(6)] | random_.Below(16) << 6 | base << 3 | Low());
+            } else {
+                const std::uint32_t index = (base + 1) % 8;
+                Narrow(0x2000 | index << 8 | (unaligned ? offset : offset & ~3U));
+                Narrow(0x5000 | random_.Below(8) << 9 | index << 6 | base << 3 | Low());
+            }
+            break;
+        }
+        case 1: Narrow(0x9000 | random_.Below(2) << 11 | Low() << 8 | random_.Below(32)); break;
+        case 2: Wide(transfer | 1U << 23 | offset); break;
+        case 3: {
+            constexpr std::uint32_t kModes[] = {0xC00, 0xD00, 0xF00, 0x900, 0xB00, 0xE00};
+            Wide(transfer | kModes[random_.Below(6)] | offset);
+            break;
+        }
+        case 4: {
+            const std::uint32_t index = (rt + 1) % 8;
+            Narrow(0x2000 | index << 8 | offset);
+            if (random_.Below(2) == 0) {  // index and result in the same register
+                Narrow(random_.Below(2) << 11 | (1 + random_.Below(3)) << 6 | index << 3 | index);  // lsls, lsrs
+                Wide((transfer & ~(15U << 12)) | index << 12 | index);
+            } else {
+                Wide(transfer | random_.Below(4) << 4 | index);
+            }
+            break;
+        }
+        case 5: {  // ldrd, strd
+            constexpr std::uint32_t kModes[] = {0x01800000, 0x01000000, 0x01A00000, 0x01200000, 0x00A00000, 0x00200000};
+            const std::uint32_t load = random_.Below(2) << 20;
+            const std::uint32_t second = (rt + 1 + random_.Below(8)) % 9;
+            Wide(0xE8400000 | kModes[random_.Below(6)] | load | pointer << 16 | rt << 12 | second << 8 |
+                 random_.Below(16));
+            break;
+        }
+        case 6: {  // push, pop, stm, ldm
+            const std::uint32_t list = 1 + random_.Below(255);
+            if (random_.Below(2) == 0) {
+                Narrow((random_.Below(2) == 0 ? 0xB400U : 0xBC00U) | list);
+            } else {
+                const std::uint32_t base = Low();
+                Narrow(0x4600 | pointer << 3 | base);
+                Narrow(0xC000 | random_.Below(2) << 11 | base << 8 | list);
+            }
+            break;
+        }
+        default: {
+            const std::uint32_t list = random_.Below(0x200) | 3;
+            Wide((random_.Below(2) == 0 ? 0xE8800000U : 0xE9000000U) | random_.Below(2) << 21 | random_.Below(2) << 20 |
+                 pointer << 16 | list);
+            break;
+        }
+        }
+    }
+
+    void ItBlock() {
+        const std::uint32_t condition = random_.Below(8) == 0 ? 14 : random_.Below(14);
+        const std::uint32_t size = 1 + random_.Below(4);
+        std::uint32_t mask = 8U >> (size - 1);
+        for (std::uint32_t i = 1; i < size; ++i) {
+            const std::uint32_t other = condition == 14 ? 0 : random_.Below(2);
+            mask |= ((condition & 1) ^ other) << (4 - i);
+        }
+        Narrow(0xBF00 | condition << 4 | mask);
+        for (std::uint32_t i = 0; i < size; ++i) {
+            const std::uint32_t kind = random_.Below(12);
+            const std::size_t before = code_.size();
+            if (i + 1 == size && kind == 0) {
+                AddJump(random_.Below(2) == 0 ? Form::Medium : Form::Long, 6);
+                if (jumps_.back().form == Form::Medium) {
+                    Narrow(0xE000);
+                } else {
+                    Wide(0);
+                }
+            } else if (i + 1 == size && kind == 1) {
+                calls_.push_back(code_.size());
+                Wide(0);
+            } else if (kind < 5) {
+                const std::uint32_t rt = Free();
+                Wide((random_.Below(2) == 0 ? 0xF8C00000U : 0xF8D00000U) | Pointer() << 16 | rt << 12 |
+                     4 * random_.Below(16));
+            } else {
+                do {  // one instruction exactly
+                    code_.resize(before);
+                    Plain();
+                } while (code_.size() - before != (code_[before] >= 0xE800 ? 2U : 1U));
+            }
+        }
+    }
+
+    void TableBranch() {
+        const bool half = random_.Below(2) == 0;
+        const std::uint32_t index = Low();
+        const std::uint32_t entries = half ? 4 : 8;
+        Wide(0xF0000000 | (index + 1) % 8 << 16 | index << 8 | (entries - 1));  // and.w index, x, #mask
+        Wide(0xE8DFF000 | (half ? 0x10 : 0) | index);
+        const std::size_t origin = code_.size();
+        for (std::uint32_t i = 0; i < 4; ++i) {
+            AddJump(half ? Form::TableHalf : Form::TableByte, 5, origin);
+            Narrow(0);
+        }
+    }
+
+    void Item() {
+        switch (random_.Below(16)) {
+        case 0:
+        case 1: Memory(); break;
+        case 2: Memory(); break;
+        case 3:
+            AddJump(Form::Short, 5);
+            Narrow(0xD000 | random_.Below(14) << 8);
+            break;
+        case 4:
+            AddJump(Form::Compare, 3);
+            Narrow(0xB100 | random_.Below(2) << 11 | Low());
+            break;
+        case 5:
+        case 6: ItBlock(); break;
+        case 7:
+            if (random_.Below(3) == 0) {
+                TableBranch();
+            } else if (random_.Below(3) == 0) {
+                AddJump(Form::Medium, 4);
+                Narrow(0xE000);
+            } else {
+                calls_.push_back(code_.size());
+                Wide(0);
+            }
+            break;
+        case 8:  // pc-relative
+            switch (random_.Below(4)) {
+            case 0: Narrow(0x4800 | Low() << 8 | random_.Below(8)); break;
+            case 1: Narrow(0xA000 | random_.Below(0x1000)); break;
+            case 2: Wide(0xF85F0000 | random_.Below(2) << 23 | Free() << 12 | 4 * random_.Below(4)); break;
+            default: Wide(0xE95F0000 | random_.Below(2) << 23 | 0x2300 | random_.Below(2)); break;  // ldrd r2, r3
+            }
+            break;
+        case 9: {  // what compilers emit around branches
+            const std::uint32_t rd = Low();
+            Narrow(0x0000 | (16 + random_.Below(16)) << 6 | Low() << 3 | rd);  // lsls rd, rm, #n
+            AddJump(Form::Short, 5);
+            Narrow(0xD000 | random_.Below(6) << 8);
+            break;
+        }
+        default: Plain(); break;
+        }
+    }
+
+    Random random_;
+    std::vector<std::uint16_t> code_;
+    std::vector<std::size_t> starts_;
+    std::vector<std::size_t> calls_;
+    std::vector<Jump> jumps_;
+};
+
+inline Program MakeProgram(std::uint64_t seed, bool thumb) {
+    if (thumb) {
+        const RandomThumbProgram random(seed);
+        return {random.Code(), random.registers, random.flags | 0x30};
+    }
+    const RandomProgram random(seed);
+    Program program{{}, random.registers, random.flags | 0x10};
+    for (const std::uint32_t word : random.Words()) {
+        program.code.push_back(static_cast<std::uint16_t>(word));
+        program.code.push_back(static_cast<std::uint16_t>(word >> 16));
+    }
+    return program;
+}
 
 }  // namespace fastarm::test

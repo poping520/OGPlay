@@ -15,6 +15,12 @@ struct CpuState {
     std::uint32_t cpsr = 0x10;
 };
 
+// S, D and Q registers name the same storage: S<n> is regs[n], D<n> is regs[2n] (low half) and regs[2n + 1].
+struct VfpState {
+    alignas(16) std::array<std::uint32_t, 64> regs{};
+    std::uint32_t fpscr = 0;  // exception traps do not exist, their bits are ignored
+};
+
 enum class StopReason : std::uint8_t {
     BudgetExhausted,
     SupervisorCall,          // SupervisorAction::Stop; pc is after the SVC
@@ -37,7 +43,8 @@ struct RunResult {
 
 enum class SupervisorAction : std::uint8_t { Continue, Stop };
 
-// Optional embedder hooks. Called on the running thread, outside the fast path.
+// Optional embedder hooks. Called on the running thread, outside the fast path, with the floating-point control register
+// the embedder called Run with.
 class Host {
 public:
     virtual ~Host() = default;
@@ -91,6 +98,9 @@ public:
     Cpu& operator=(const Cpu&) = delete;
 
     [[nodiscard]] CpuState& State() noexcept;
+
+    // The live registers, not a copy. Valid outside of Run and inside Host hooks, which may change them.
+    [[nodiscard]] VfpState& Vfp() noexcept;
 
     // Executes at most `budget` instructions (exactly `budget` unless another stop reason comes first).
     RunResult Run(std::uint64_t budget);

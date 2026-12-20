@@ -22,6 +22,15 @@ inline constexpr std::array<std::uint8_t, static_cast<std::size_t>(OpId::Count)>
 #undef FASTARM_OP
 };
 
+// Does the handler depend on the floating-point environment? For groups that depends on the shape.
+inline constexpr std::array<bool, static_cast<std::size_t>(OpId::Count)> kFloatOp = {
+#define FASTARM_OP(name, arity) false,
+#define FASTARM_FUSED_OP(name, arity) false,
+#define FASTARM_FLOAT_OP(name, arity) true,
+#include "micro_ops.def"
+#undef FASTARM_OP
+};
+
 inline constexpr unsigned kTempRegister = 15;
 
 // An encoded op is one 64-bit word: handler selection in the low half, imm in the high half.
@@ -31,6 +40,7 @@ struct MicroOp {
     std::uint8_t b = 0;
     std::uint8_t c = 0;
     std::uint32_t imm = 0;
+    bool prepared = false;  // the environment is known to be set up: a float op enters its handler behind the check
 };
 
 struct Kernel {

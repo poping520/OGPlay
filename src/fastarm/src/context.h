@@ -12,9 +12,17 @@
 #define FA_CTX_READ_TABLE 88
 #define FA_CTX_WRITE_TABLE 96
 #define FA_CTX_JUMP_CACHE 104
-#define FA_CTX_OPS 112
 #define FA_CTX_IP 120
 #define FA_CTX_TEMP 128
+#define FA_CTX_FPSCR_NZCV 144
+#define FA_CTX_LITERAL_BASE 148
+#define FA_CTX_VFP_ACTIVE 152
+#define FA_CTX_VFP 304
+#define FA_CTX_FPSCR (FA_CTX_VFP + 256)
+#define FA_CTX_VFP_ZERO (FA_CTX_VFP + 272)
+#define FA_CTX_HOST_FPCR (FA_CTX_VFP + 280)
+#define FA_CTX_HOST_FPSR (FA_CTX_VFP + 288)
+#define FA_CTX_VFP_RESULT (FA_CTX_VFP + 296)
 
 #define FA_EXIT_BUDGET 0
 #define FA_EXIT_LINK 1
@@ -43,7 +51,19 @@
 #define FA_EPOCH_INSTRUCTIONS 8192
 #define FA_VISIT_BITS 3
 
+// Operands of VFP ops are indices from the start of the context in units of their size. Most elements in a VFP group,
+// see VFP_TREE in kernel_arm64.S. Three instead of two in single precision cost 900 KB for 1-3%.
+#define FA_VFP_DEPTH_S 2
+#define FA_VFP_DEPTH_D 2
+// Most words in a VFP block transfer.
+#define FA_VFP_BLOCK_MAX 32
+
+// Bytes in front of the check in VFP_ENVIRONMENT, see kernel_arm64.S. The check has 4 more.
+#define FA_VFP_PADDING 12
+
 #ifndef __ASSEMBLER__
+
+#include "fastarm/cpu.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -53,8 +73,10 @@ namespace fastarm {
 // Direct-mapped pc -> trace entry. A tag that does not belong to its slot marks an empty entry.
 struct JumpEntry {
     std::uint32_t pc;     // as in Decoded::pc, so A32 and Thumb code at the same place are different targets
-    std::uint32_t entry;  // byte offset of the header slot from the op arena, bit 0 set for compact traces
+    std::uint32_t entry;  // byte offset of the header slot from the jump cache, bit 0 set for compact traces
 };
+
+inline constexpr std::uint32_t kJumpCacheSize = 1U << FA_JUMP_CACHE_BITS;
 
 // The assembly kernel has its own copy.
 constexpr std::uint32_t JumpSlot(std::uint32_t pc) {
@@ -71,11 +93,33 @@ struct Context {
     const std::uintptr_t* read_table;
     const std::uintptr_t* write_table;
     JumpEntry* jump_cache;
-    std::uint64_t* ops;
+    std::uint64_t* ops;       // behind the jump cache in the same block
     std::uint64_t* ip;        // the op *before* the next one to execute
     std::uint64_t temp;       // unresolved target for FA_EXIT_INDIRECT
     std::uint32_t epoch = 2;  // see FA_EPOCH_INSTRUCTIONS; record slots start with epoch 0
     std::int32_t fresh = FA_EPOCH_INSTRUCTIONS;
+    std::uint32_t fpscr_nzcv = 0;  // these bits of VfpState::fpscr are only up to date where the embedder can see them
+    std::uint32_t literal_base = 0;  // base address of pc-relative VFP loads
+    std::uint32_t vfp_active = 0;    // the assembly kernel runs and FPCR and FPSR are those of the guest, see HookScope
+
+    // Of Cpu::Impl, which uses them in every Run: in front of the register file they are in reach of short offsets. The
+    // registers are copied by vector instructions, which makes a short Run 6% slower if they are not aligned.
+    alignas(16) CpuState state{};
+    RunResult result{};
+    std::uint64_t generation = 0;
+    std::uint64_t since_review = 0;  // instructions run by the kernel
+    std::uint32_t reviews = 0;
+    std::uint32_t resume_pc = 0;  // where the last budget ended
+    std::uint32_t entry = 0;      // of the trace found by the last Enter
+    bool running = false;
+    bool stopped = false;
+    std::size_t range_count = 0;
+
+    VfpState vfp;
+    double vfp_zero = 0;
+    std::uint64_t host_fpcr = 0;  // while vfp_active
+    std::uint64_t host_fpsr = 0;
+    std::uint32_t vfp_result[2] = {};  // register of the last VLDR or VSTR in the reference interpreter
 };
 
 static_assert(offsetof(Context, regs) == FA_CTX_REGS);
@@ -89,9 +133,17 @@ static_assert(offsetof(Context, budget) == FA_CTX_BUDGET);
 static_assert(offsetof(Context, read_table) == FA_CTX_READ_TABLE);
 static_assert(offsetof(Context, write_table) == FA_CTX_WRITE_TABLE);
 static_assert(offsetof(Context, jump_cache) == FA_CTX_JUMP_CACHE);
-static_assert(offsetof(Context, ops) == FA_CTX_OPS);
 static_assert(offsetof(Context, ip) == FA_CTX_IP);
 static_assert(offsetof(Context, temp) == FA_CTX_TEMP);
+static_assert(offsetof(Context, fpscr_nzcv) == FA_CTX_FPSCR_NZCV);
+static_assert(offsetof(Context, literal_base) == FA_CTX_LITERAL_BASE);
+static_assert(offsetof(Context, vfp) + offsetof(VfpState, regs) == FA_CTX_VFP);
+static_assert(offsetof(Context, vfp) + offsetof(VfpState, fpscr) == FA_CTX_FPSCR);
+static_assert(offsetof(Context, vfp_zero) == FA_CTX_VFP_ZERO);
+static_assert(offsetof(Context, host_fpcr) == FA_CTX_HOST_FPCR);
+static_assert(offsetof(Context, host_fpsr) == FA_CTX_HOST_FPSR);
+static_assert(offsetof(Context, vfp_result) == FA_CTX_VFP_RESULT);
+static_assert(offsetof(Context, vfp_active) == FA_CTX_VFP_ACTIVE);
 
 }  // namespace fastarm
 

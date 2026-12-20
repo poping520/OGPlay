@@ -41,7 +41,20 @@ enum class Class : std::uint8_t {
     BranchRegister,  // BX, BLX
     CompareBranch,   // CBZ; CBNZ with bit 20. rn in 19:16
     TableBranch,     // TBB; TBH with bit 20. rn in 19:16, rm in 3:0
+    // VFP. `word` is the A32 encoding, which T32 shares.
+    VfpData,      // VFP registers only
+    VfpCompare,   // VCMP, VCMPE
+    VfpMove,      // VMOV between a core register and 32 bits of the file
+    VfpMovePair,  // VMOV between two core registers and 64 bits of the file
+    VfpFlags,     // VMRS APSR_nzcv, FPSCR
+    VfpControl,   // other VMRS, VMSR
+    VfpSingle,    // VLDR, VSTR
+    VfpMultiple,  // VLDM, VSTM, VPUSH, VPOP
 };
+
+constexpr bool IsVfp(Class cls) {
+    return cls >= Class::VfpData;
+}
 
 // An instruction of any set. `word` is the A32 instruction with the same effect, including the condition from an IT
 // block. What A32 cannot express is in the other fields, and where they apply they win over the fields of `word`:
@@ -49,7 +62,7 @@ enum class Class : std::uint8_t {
 //   whether a logical instruction takes the carry from imm[31];
 // - LDRD and STRD have their second register in word[11:8];
 // - halfword and signed transfers with a register offset have its left shift in word[11:8];
-// - the last two classes have no A32 equivalent.
+// - CompareBranch and TableBranch have no A32 equivalent.
 struct Decoded {
     std::uint32_t pc = 0;    // of the instruction
     std::uint32_t next = 0;  // of the one behind it, which is what a call puts into lr

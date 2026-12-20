@@ -2,6 +2,9 @@
 #include "kernels.h"
 #include "random_program.h"
 
+#include <algorithm>
+#include <bit>
+#include <cfenv>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -57,7 +60,8 @@ struct Pages {
 };
 
 struct Machine {
-    explicit Machine(Backend backend, Host* host = nullptr) : cpu(memory, host, {.backend = backend}) {
+    explicit Machine(Backend backend, Host* host = nullptr, std::uint32_t code_cache_ops = 1U << 20)
+        : cpu(memory, host, {.backend = backend, .code_cache_ops = code_cache_ops}) {
         Check(memory.Map(GuestAddress{kCodeBase}, code.data, code.size,
                          Permission::Read | Permission::Write | Permission::Execute),
               "map code");
@@ -73,6 +77,7 @@ struct Machine {
     template <typename Unit>
     void Load(const std::vector<Unit>& units) {
         std::memcpy(code.data, units.data(), units.size() * sizeof(Unit));
+        std::memset(code.data + units.size() * sizeof(Unit), 0, code.size - units.size() * sizeof(Unit));
         cpu.InvalidateCode(GuestAddress{kCodeBase}, code.size);
     }
 
@@ -82,6 +87,13 @@ struct Machine {
         Load(std::vector<std::uint16_t>(halves));
         cpu.State().regs[15] = kCodeBase;
         cpu.State().cpsr = 0x30;
+    }
+
+    // Changes one unit of code and reports exactly that.
+    template <typename Unit>
+    void Patch(std::uint32_t offset, Unit unit) {
+        std::memcpy(code.data + offset, &unit, sizeof(unit));
+        cpu.InvalidateCode(GuestAddress{kCodeBase + offset}, sizeof(unit));
     }
 
     AddressSpace memory;
@@ -98,9 +110,25 @@ bool SameResult(const RunResult& a, const RunResult& b) {
            a.svc_immediate == b.svc_immediate;
 }
 
+void SetState(Cpu& cpu, const test::Program& program) {
+    cpu.State().regs = program.registers;
+    cpu.State().cpsr = program.cpsr;
+    cpu.Vfp().regs = program.vfp;
+    cpu.Vfp().fpscr = program.fpscr;
+}
+
+bool SameState(Cpu& a, Cpu& b) {
+    return a.State().regs == b.State().regs && a.State().cpsr == b.State().cpsr && a.Vfp().regs == b.Vfp().regs &&
+           a.Vfp().fpscr == b.Vfp().fpscr;
+}
+
+const char* ProgramName(bool thumb, bool vfp) {
+    return thumb ? (vfp ? "thumb vfp" : "thumb") : (vfp ? "a32 vfp" : "a32");
+}
+
 // Every kernel must match the reference interpreter in registers, flags, memory, stop and retired count,
 // including when the budget splits the program at arbitrary points.
-void DifferentialTest(std::uint64_t programs, bool thumb) {
+void DifferentialTest(std::uint64_t programs, bool thumb, bool vfp) {
     Machine reference(Backend::Reference);
     std::uint64_t executed = 0;
     std::uint64_t faults = 0;
@@ -109,7 +137,7 @@ void DifferentialTest(std::uint64_t programs, bool thumb) {
         if (!IsBackendAvailable(backend)) continue;
         Machine kernel(backend);
         for (std::uint64_t seed = 1; seed <= programs && failures < 5; ++seed) {
-            const test::Program program = test::MakeProgram(seed, thumb);
+            const test::Program program = test::MakeProgram(seed, thumb, vfp);
             test::Random random(seed + 77);
             for (Machine* machine : {&reference, &kernel}) {
                 machine->Load(program.code);
@@ -117,8 +145,7 @@ void DifferentialTest(std::uint64_t programs, bool thumb) {
                     machine->low.data[i] = static_cast<std::uint8_t>(i * 7 + seed);
                     machine->high.data[i] = static_cast<std::uint8_t>(i * 13 + seed);
                 }
-                machine->cpu.State().regs = program.registers;
-                machine->cpu.State().cpsr = program.cpsr;
+                SetState(machine->cpu, program);
             }
             for (int round = 0; round < 40; ++round) {
                 const std::uint64_t budget = random.Below(4) == 0 ? 1 + random.Below(200) : 100000;
@@ -127,16 +154,23 @@ void DifferentialTest(std::uint64_t programs, bool thumb) {
                 executed += actual.executed;
                 const CpuState& a = reference.cpu.State();
                 const CpuState& b = kernel.cpu.State();
-                const bool same = SameResult(expected, actual) && a.regs == b.regs && a.cpsr == b.cpsr &&
+                const bool same = SameResult(expected, actual) && SameState(reference.cpu, kernel.cpu) &&
                                   std::memcmp(reference.low.data, kernel.low.data, kernel.low.size) == 0 &&
                                   std::memcmp(reference.high.data, kernel.high.data, kernel.high.size) == 0;
 
                 if (!same) {
-                    Check(false, std::string(BackendName(backend)) + " seed " + std::to_string(seed) + " executed " +
-                                     std::to_string(expected.executed) + "/" + std::to_string(actual.executed) +
-                                     " reason " + std::to_string(static_cast<int>(expected.reason)) + "/" +
+                    Check(false, std::string(BackendName(backend)) + " " + ProgramName(thumb, vfp) + " seed " +
+                                     std::to_string(seed) + " executed " + std::to_string(expected.executed) + "/" +
+                                     std::to_string(actual.executed) + " reason " +
+                                     std::to_string(static_cast<int>(expected.reason)) + "/" +
                                      std::to_string(static_cast<int>(actual.reason)) + " cpsr " + Hex(a.cpsr) + "/" +
-                                     Hex(b.cpsr));
+                                     Hex(b.cpsr) + " fpscr " + Hex(reference.cpu.Vfp().fpscr) + "/" +
+                                     Hex(kernel.cpu.Vfp().fpscr));
+                    for (unsigned i = 0; i < 64; ++i) {
+                        const std::uint32_t x = reference.cpu.Vfp().regs[i];
+                        const std::uint32_t y = kernel.cpu.Vfp().regs[i];
+                        if (x != y) Report("  s" + std::to_string(i) + " " + Hex(x) + " / " + Hex(y));
+                    }
                     for (unsigned i = 0; i < 16; ++i) {
                         if (a.regs[i] != b.regs[i]) {
                             Report("  r" + std::to_string(i) + " " + Hex(a.regs[i]) + " / " + Hex(b.regs[i]));
@@ -156,8 +190,8 @@ void DifferentialTest(std::uint64_t programs, bool thumb) {
         promotions += kernel.cpu.Stats().promotions;
     }
     Check(promotions != 0 || !IsBackendAvailable(Backend::Arm64Threaded), "differential test without promotions");
-    Report(std::string("differential ") + (thumb ? "thumb: " : "a32: ") + std::to_string(executed) + " instructions, " +
-           std::to_string(faults) + " faults, " + std::to_string(promotions) + " promotions");
+    Report(std::string("differential ") + ProgramName(thumb, vfp) + ": " + std::to_string(executed) +
+           " instructions, " + std::to_string(faults) + " faults, " + std::to_string(promotions) + " promotions");
 }
 
 class RecordingHost : public Host {
@@ -203,6 +237,201 @@ void FamilyTest() {
         Check(size != 0 && size % (16U << (4 * kOpArity[id])) == 0, "handler family " + std::to_string(id));
     }
 #endif
+}
+
+// Looks at the floating-point state from inside of a trace, and serves a device page with it.
+class VfpHost : public Host {
+public:
+    SupervisorAction OnSupervisorCall(CpuState&, std::uint32_t immediate) override {
+        if (immediate == 0) return SupervisorAction::Stop;
+        Look();
+        cpu->Vfp().regs[0] = std::bit_cast<std::uint32_t>(5.0F);
+        cpu->Vfp().fpscr = 0x60C00000;  // round towards zero, Z and C, no exceptions
+        return SupervisorAction::Continue;
+    }
+
+    bool ReadMemory(GuestAddress address, std::uint32_t, std::uint32_t& value) override {
+        Look();
+        value = std::bit_cast<std::uint32_t>(3.0F) + (Value(address) & 4);
+        return (Value(address) >> 12) == 0x40000;
+    }
+
+    bool WriteMemory(GuestAddress address, std::uint32_t, std::uint32_t value) override {
+        Look();
+        written = value;
+        return (Value(address) >> 12) == 0x40000;
+    }
+
+    void Look() {
+        fpscr = cpu->Vfp().fpscr;
+        rounding = std::fegetround();
+        volatile float zero = 0.0F;
+        host = 1.0F / zero;  // leaves a flag that is not the guest's
+    }
+
+    Cpu* cpu = nullptr;
+    std::uint32_t fpscr = 0;
+    std::uint32_t written = 0;
+    int rounding = 0;
+    volatile float host = 0;
+};
+
+void VfpContractTests(Backend backend) {
+    const std::string name = std::string(BackendName(backend)) + " vfp ";
+    constexpr std::uint32_t kInexact = 1U << 4;
+    const auto bits = [](float value) { return std::bit_cast<std::uint32_t>(value); };
+    VfpHost host;
+    Machine machine(backend, &host);
+    host.cpu = &machine.cpu;
+    auto& vfp = machine.cpu.Vfp();
+    const auto run = [&](std::initializer_list<std::uint32_t> words) {
+        machine.Load(words);
+        machine.cpu.State().regs[15] = kCodeBase;
+        return machine.cpu.Run(1000);
+    };
+    std::fesetround(FE_UPWARD);
+    std::feclearexcept(FE_ALL_EXCEPT);
+    {  // a hook in the middle sees complete state, changes it, and runs in the environment of the embedder
+        vfp = {};
+        vfp.regs[0] = bits(1.0F);
+        vfp.regs[1] = bits(3.0F);
+        const RunResult result = run({
+            0xEE801A20,  // vdiv s2, s0, s1
+            0xEEB40A60,  // vcmp s0, s1
+            0xEF000001,  // svc #1
+            0xEE802A20,  // vdiv s4, s0, s1
+            0xEEF1FA10,  // vmrs APSR_nzcv, fpscr
+            0xEF000000,
+        });
+        Check(result.reason == StopReason::SupervisorCall && result.executed == 6, name + "stop");
+        Check(host.fpscr == (0x80000000 | kInexact) && host.rounding == FE_UPWARD, name + "state in a hook");
+        Check(vfp.regs[2] == 0x3EAAAAAB && vfp.regs[4] == 0x3FD55555, name + "rounding modes");
+        Check(vfp.fpscr == (0x60C00000 | kInexact) && machine.cpu.State().cpsr >> 28 == 6, name + "flags after a hook");
+        Check(std::fegetround() == FE_UPWARD, name + "host rounding mode");
+    }
+    {  // values from and to a device, used by the instruction behind
+        vfp = {};
+        vfp.regs[8] = bits(1.0F);
+        machine.cpu.State().regs[2] = 0x40000000;
+        const RunResult result = run({
+            0xED920A00,  // vldr s0, [r2]
+            0xEE700A04,  // vadd s1, s0, s8
+            0xEDC20A00,  // vstr s1, [r2]
+            0xEE201AA0,  // vmul s2, s1, s1
+            0xED923B00,  // vldr d3, [r2]
+            0xEE334B03,  // vadd d4, d3, d3
+            0xEF000000,
+        });
+        Check(result.reason == StopReason::SupervisorCall && result.executed == 7, name + "device stop");
+        Check(vfp.regs[1] == bits(4.0F) && host.written == bits(4.0F) && vfp.regs[2] == bits(16.0F), name + "device");
+        const double d3 = std::bit_cast<double>(std::uint64_t{bits(3.0F) + 4} << 32 | bits(3.0F));
+        Check((std::uint64_t{vfp.regs[9]} << 32 | vfp.regs[8]) == std::bit_cast<std::uint64_t>(d3 * 2),
+              name + "device d");
+        Check(std::fegetround() == FE_UPWARD, name + "host rounding mode after a device access");
+    }
+    {  // the modes of the guest are back after hooks for memory and for a conditional SVC, those of the host for a Run
+        vfp = {};
+        vfp.fpscr = 0x00C00000;  // round towards zero
+        vfp.regs[0] = bits(1.0F);
+        vfp.regs[2] = bits(3.0F);
+        machine.cpu.State().regs[2] = 0x40000000;
+        const RunResult result = run({
+            0xEE801A01,  // vdiv s2, s0, s2
+            0xEDD21A00,  // vldr s3, [r2]
+            0xEE802A21,  // vdiv s4, s0, s3
+            0xE3520000,  // cmp r2, #0
+            0x1F000001,  // svcne #1, which sets s0 to 5
+            0xEE803A21,  // vdiv s6, s0, s3
+            0xEF000000,
+        });
+        Check(result.executed == 7 && vfp.regs[2] == 0x3EAAAAAA && vfp.regs[4] == 0x3EAAAAAA &&
+                  vfp.regs[6] == 0x3FD55555 && host.fpscr == (0x00C00000 | kInexact) && host.rounding == FE_UPWARD,
+              name + "modes after hooks");
+        std::feclearexcept(FE_ALL_EXCEPT);
+        machine.Load({0xE2800001, 0xEF000000});  // add r0, r0, #1
+        machine.cpu.State().regs[15] = kCodeBase;
+        Check(machine.cpu.Run(1000).executed == 2 && vfp.fpscr == (0x60C00000 | kInexact) &&
+                  !std::fetestexcept(FE_ALL_EXCEPT) && std::fegetround() == FE_UPWARD,
+              name + "integer code afterwards");
+    }
+    {  // a doubleword across host pages that are apart, and one that ends at a page without a mapping
+        vfp = {};
+        vfp.regs[20] = bits(-1.0F);
+        vfp.regs[0] = 0x11111111;
+        vfp.regs[1] = 0x22222222;
+        machine.cpu.State().regs[2] = kDataBase + kDataSize / 2 - 4;
+        machine.cpu.State().regs[3] = kDataBase + kDataSize - 4;
+        const RunResult result = run({
+            0xEEF1AACA,  // vsqrt s21, s20
+            0xED820B00,  // vstr d0, [r2]
+            0xED921B00,  // vldr d1, [r2]
+            0xEEB02B41,  // vmov d2, d1
+            0xED831B00,  // vstr d1, [r3]
+        });
+        Check(vfp.regs[2] == 0x11111111 && vfp.regs[5] == 0x22222222, name + "doubleword across pages");
+        Check(result.reason == StopReason::MemoryFault && result.executed == 4 &&
+                  Value(result.fault_address) == kDataBase + kDataSize && machine.high.data[machine.high.size - 4] == 0,
+              name + "doubleword fault");
+    }
+    Check((vfp.fpscr & 1) != 0 && !std::fetestexcept(FE_INVALID), name + "exceptions of the guest alone");
+    std::fesetround(FE_TONEAREST);
+}
+
+// Neighbours of valid VFP instructions must be refused without any effect. The oracle looks at far more of them.
+void VfpEncodingTests(Backend backend) {
+    Machine machine(backend);
+    constexpr std::uint32_t kMove = 0xEEB01A40;  // vmov s2, s0
+    for (const bool thumb : {false, true}) {
+        const auto check = [&](std::uint32_t word, bool valid, bool it) {
+            std::vector<std::uint32_t> words{kMove, word, thumb ? 0xDF00DF00 : 0xEF000000};
+            if (thumb) {
+                for (std::uint32_t i = 0; i < 2; ++i)
+                    words[i] = words[i] << 16 | words[i] >> 16;
+                if (it) words[0] = 0xBF00 | 0xBF080000;  // nop; it eq
+            }
+            machine.Load(words);
+            CpuState before;
+            for (std::uint32_t i = 0; i < 15; ++i)
+                before.regs[i] = kDataBase + 64 * i;
+            before.regs[15] = kCodeBase;
+            before.cpsr = thumb ? 0x40000030 : 0x40000010;
+            VfpState vfp{};
+            for (std::uint32_t i = 0; i < 64; ++i)
+                vfp.regs[i] = 0x40000000 + i;
+            vfp.fpscr = 0x80C00010;
+            machine.cpu.State() = before;
+            machine.cpu.Vfp() = vfp;
+            const RunResult result = machine.cpu.Run(1000);
+            const std::string name = std::string(BackendName(backend)) + (thumb ? " thumb " : " a32 ") +
+                                     std::to_string(word) + (it ? " in IT" : "");
+            if (valid) {
+                Check(result.reason == StopReason::SupervisorCall, name + " is valid");
+                return;
+            }
+            before.regs[15] += 4;
+            if (it) {
+                before.cpsr |= 0x800;
+            } else {
+                vfp.regs[2] = vfp.regs[0];
+            }
+            const CpuState& state = machine.cpu.State();
+            Check(result.reason == StopReason::UnsupportedInstruction && result.executed == (it ? 2 : 1) &&
+                      state.regs == before.regs && state.cpsr == before.cpsr && machine.cpu.Vfp().regs == vfp.regs &&
+                      machine.cpu.Vfp().fpscr == vfp.fpscr,
+                  name + " is refused");
+        };
+        for (const bool it : {false, true}) {
+            if (it && !thumb) continue;
+            for (const std::uint32_t word : {0xEEB70A00, 0xEEB70B00, 0xEEB50A40, 0xEEB50BC0})  // vmov, vcmp, vcmpe
+                check(word, true, it);
+            for (const std::uint32_t word : {0xEEB70A20, 0xEEB70A80, 0xEEB70BA0, 0xEEB50A41, 0xEEB50A60, 0xEEB50BC8,
+                                             0xEEA00A00, 0xEEB60A40, 0xEEE00A10, 0xEE000A30, 0xEE00FA10, 0xECF20B42}) {
+                check(word, false, it);
+            }
+            check(0xEC9F2B02, !thumb, it);            // vldm pc, {d2}
+            if (thumb) check(0xED8F2A00, false, it);  // vstr s4, [pc]
+        }
+    }
 }
 
 void ContractTests(Backend backend) {
@@ -610,17 +839,277 @@ void ContractTests(Backend backend) {
     }
 }
 
+// Random programs whose code changes in small pieces, of which only the changed bytes are reported. Must behave like a
+// kernel that translates everything again before every run, because its memory has been mapped anew.
+void PatchedDifferentialTest(std::uint64_t programs, bool thumb, bool vfp) {
+    constexpr std::uint32_t kCacheSizes[] = {1U << 20, 1};  // the small one also runs full
+    std::uint64_t patches = 0;
+    std::uint64_t reused = 0;
+    for (const Backend backend : kKernels) {
+        if (!IsBackendAvailable(backend)) continue;
+        for (const std::uint32_t cache : kCacheSizes) {
+            Machine fresh(backend);
+            Machine kernel(backend, nullptr, cache);
+            // The guest must not change its code itself, because it would not report that.
+            const auto map = [](Machine& machine) {
+                (void)machine.memory.Map(GuestAddress{kCodeBase}, machine.code.data, machine.code.size,
+                                         Permission::Read | Permission::Execute);
+            };
+            map(kernel);
+            for (std::uint64_t seed = 1; seed <= programs && failures < 5; ++seed) {
+                const test::Program program = test::MakeProgram(seed, thumb, vfp);
+                const test::Program donor = test::MakeProgram(seed + 1'000'000, thumb, vfp);
+                test::Random random(seed + 99);
+                const auto size = static_cast<std::uint32_t>(std::min(program.code.size(), donor.code.size())) & ~1U;
+                fresh.Load(program.code);
+                kernel.Load(program.code);
+                for (int step = 0; step < 24; ++step) {
+                    if (step % 3 == 2) {
+                        // A32 code changes by words, Thumb code by halfwords, which may split instructions.
+                        const std::uint32_t unit = thumb ? 1 : 2;
+                        const std::uint32_t first = random.Below(size / unit) * unit;
+                        const std::uint32_t count = std::min((1 + random.Below(3)) * unit, size - first);
+                        const auto& from = random.Below(3) == 0 ? program.code : donor.code;
+                        for (Machine* machine : {&fresh, &kernel}) {
+                            std::memcpy(machine->code.data + first * 2, from.data() + first, count * 2);
+                            machine->cpu.InvalidateCode(GuestAddress{kCodeBase + first * 2}, count * 2);
+                        }
+                        ++patches;
+                    }
+                    map(fresh);
+                    RunResult results[2];
+                    for (Machine* machine : {&fresh, &kernel}) {
+                        for (Pages* pages : {&machine->low, &machine->high})
+                            std::memset(pages->data, static_cast<int>(seed), pages->size);
+                        SetState(machine->cpu, program);
+                        results[machine == &kernel ? 1 : 0] = machine->cpu.Run(3000);
+                    }
+                    const bool same = SameResult(results[0], results[1]) && SameState(fresh.cpu, kernel.cpu) &&
+                                      std::memcmp(fresh.low.data, kernel.low.data, kernel.low.size) == 0 &&
+                                      std::memcmp(fresh.high.data, kernel.high.data, kernel.high.size) == 0;
+                    if (same) continue;
+                    Check(false, std::string(BackendName(backend)) + " patched seed " + std::to_string(seed) +
+                                     " step " + std::to_string(step) + " " + ProgramName(thumb, vfp));
+                    break;
+                }
+            }
+            reused += fresh.cpu.Stats().traces - std::min(kernel.cpu.Stats().traces, fresh.cpu.Stats().traces);
+        }
+    }
+    Report(std::string("patched ") + ProgramName(thumb, vfp) + ": " + std::to_string(patches) + " patches, " +
+           std::to_string(reused) + " traces not translated again");
+}
+
+// Changes code the guest is about to run, from a system call or from a device read.
+class PatchingHost : public Host {
+public:
+    SupervisorAction OnSupervisorCall(CpuState&, std::uint32_t immediate) override {
+        if (immediate != 1) return SupervisorAction::Stop;
+        Publish();
+        return stops ? SupervisorAction::Stop : SupervisorAction::Continue;
+    }
+
+    bool ReadMemory(GuestAddress, std::uint32_t, std::uint32_t& value) override {
+        value = 0;
+        Publish();
+        return true;
+    }
+
+    void Publish() {
+        added = (added + 1) & 0x7F;
+        expected += added;
+        for (int i = 0; i < extra_ranges; ++i)
+            machine->cpu.InvalidateCode(GuestAddress{kCodeBase + 0x3000 + static_cast<std::uint32_t>(i) * 256}, 4);
+        machine->Patch(target, 0xE2800000U | added);  // add r0, r0, #added
+    }
+
+    Machine* machine = nullptr;
+    std::uint32_t target = 0;
+    std::uint32_t added = 0;
+    std::uint32_t expected = 0;
+    int extra_ranges = 0;
+    bool stops = false;  // after each change, so that it takes effect in the next Run
+};
+
+void InvalidationTests(Backend backend) {
+    const std::string name = BackendName(backend);
+    const bool translates = backend != Backend::Reference;
+    {  // traces that inline two functions, next to unrelated code that has to stay translated
+        Machine machine(backend);
+        const std::uint32_t f = 0x400;
+        const std::uint32_t other = 0x1400;
+        // r4 = 2000; loop: bl f; add r1, r1, #1; subs r4, r4, #1; bne loop; svc
+        machine.Load({0xE3A04E7D, 0xEB0000FD, 0xE2811001, 0xE2544001, 0x1AFFFFFB, 0xEF000000});
+        machine.Patch(f, 0xE2800001U);  // add r0, r0, #1; add r2, r2, #1; bx lr
+        machine.Patch(f + 4, 0xE2822001U);
+        machine.Patch(f + 8, 0xE12FFF1EU);
+        machine.Patch(other, 0xE2800003U);  // add r0, r0, #3; add r2, r2, #3; svc
+        machine.Patch(other + 4, 0xE2822003U);
+        machine.Patch(other + 8, 0xEF000000U);
+        const auto run = [&](std::uint32_t offset) {
+            machine.cpu.State() = {};
+            machine.cpu.State().regs[15] = kCodeBase + offset;
+            return machine.cpu.Run(1'000'000).reason == StopReason::SupervisorCall;
+        };
+        const auto& regs = machine.cpu.State().regs;
+        bool ok = run(other) && run(0) && regs[0] == 2000 && regs[1] == 2000;
+        const CpuStats& stats = machine.cpu.Stats();
+        const std::uint64_t flushes = stats.flushes;
+        for (const std::uint32_t added : {2U, 5U, 9U}) {
+            machine.Patch(f, 0xE2800000U | added);
+            ok = ok && run(0) && regs[0] == 2000 * added && regs[1] == 2000 && regs[2] == 2000;
+        }
+        Check(ok, name + " patched callee");
+        std::uint64_t traces = stats.traces;
+        ok = run(other) && regs[0] == 3;
+        Check(ok && stats.traces == traces && stats.flushes == flushes, name + " unrelated trace survives");
+        machine.Patch(0x3000, 0xE1A00000U);  // not translated
+        machine.cpu.InvalidateCode(GuestAddress{kCodeBase}, 0);
+        machine.cpu.InvalidateCode(GuestAddress{0xFFFFFFFF}, ~std::size_t{0});
+        traces = stats.traces;
+        ok = run(0) && run(other);
+        Check(ok && stats.traces == traces, name + " ranges without code");
+        const std::uint32_t word = 0xE2800007;
+        std::memcpy(machine.code.data + f, &word, 4);
+        std::memcpy(machine.code.data + other, &word, 4);
+        machine.cpu.InvalidateCode(GuestAddress{0}, ~std::size_t{0});
+        ok = run(0) && regs[0] == 14000 && run(other) && regs[0] == 7;
+        Check(ok && (!translates || stats.traces > traces), name + " whole address space");
+    }
+    {  // a 32-bit instruction across a page boundary, of which only the half behind it changes
+        Machine machine(backend);
+        machine.LoadThumb({});
+        machine.Patch(0xFFC, std::uint16_t{0xBF00});  // nop; movw r0, #n; svc
+        machine.Patch(0xFFE, std::uint16_t{0xF240});
+        machine.Patch(0x1002, std::uint16_t{0xDF00});
+        bool ok = true;
+        for (std::uint16_t value = 1; value < 20; ++value) {
+            machine.Patch(0x1000, value);
+            machine.cpu.State().regs[15] = kCodeBase + 0xFFC;
+            ok = ok && machine.cpu.Run(1000).reason == StopReason::SupervisorCall &&
+                 machine.cpu.State().regs[0] == value;
+        }
+        Check(ok, name + " instruction across pages");
+        // Same for a jump, whose trace has nothing else on the second page: b.w to one of several movs r0, #n; svc
+        machine.Patch(0xFFE, std::uint16_t{0xF000});
+        for (std::uint16_t i = 0; i < 8; ++i) {
+            machine.Patch(0x1400 + i * 4U, static_cast<std::uint16_t>(0x2000 + i));
+            machine.Patch(0x1402 + i * 4U, std::uint16_t{0xDF00});
+        }
+        for (std::uint16_t i = 0; i < 8; ++i) {
+            machine.Patch(0x1000, static_cast<std::uint16_t>(0xB800 + (0x1400 - 0x1002) / 2 + i * 2));
+            machine.cpu.State().regs[15] = kCodeBase + 0xFFC;
+            ok = ok && machine.cpu.Run(1000).reason == StopReason::SupervisorCall && machine.cpu.State().regs[0] == i;
+        }
+        Check(ok, name + " jump across pages");
+    }
+    for (const std::uint32_t cache : {1U << 20, 1U}) {  // links and jump cache entries of traces that come and go
+        Machine machine(backend, nullptr, cache);
+        constexpr std::uint32_t kSources = 6;
+        constexpr std::uint32_t kTarget = 0x1000;
+        std::uint32_t source_value[kSources];
+        std::uint32_t target_value = 1;
+        const auto source = [](std::uint32_t i) { return 0x100 + i * 0x100; };
+        machine.Load({0xE12FFF17});  // bx r7
+        for (std::uint32_t i = 0; i < kSources; ++i) {
+            source_value[i] = 1;
+            const std::uint32_t at = source(i);
+            machine.Patch(at, 0xE3A01001U);                                   // mov r1, #value
+            machine.Patch(at + 4, 0xE2822001U);                               // add r2, r2, #1
+            machine.Patch(at + 8, 0xE3550000U);                               // cmp r5, #0
+            machine.Patch(at + 12, 0x1A000000U | ((kTarget - at - 20) / 4));  // bne target
+            machine.Patch(at + 16, 0xEF000002U);
+        }
+        machine.Patch(kTarget, 0xE3A00001U);       // mov r0, #value
+        machine.Patch(kTarget + 4, 0xE2822001U);   // add r2, r2, #1
+        machine.Patch(kTarget + 8, 0xE2566001U);   // subs r6, r6, #1
+        machine.Patch(kTarget + 12, 0x112FFF17U);  // bxne r7
+        machine.Patch(kTarget + 16, 0xEF000001U);
+        test::Random random(5);
+        bool ok = true;
+        std::uint64_t flushes = machine.cpu.Stats().flushes;
+        for (int step = 0; step < 20000 && ok; ++step) {
+            const std::uint32_t changed = random.Below(kSources + 4);
+            const std::uint32_t value = random.Below(256);
+            if (changed < kSources) {
+                source_value[changed] = value;
+                machine.Patch(source(changed), 0xE3A01000U | value);
+            } else if (changed == kSources) {
+                target_value = value;
+                machine.Patch(kTarget, 0xE3A00000U | value);
+            }
+            const std::uint32_t used = random.Below(kSources);
+            auto& state = machine.cpu.State();
+            state = {};
+            state.regs[5] = 1;
+            state.regs[6] = 1 + random.Below(40);
+            state.regs[7] = kCodeBase + source(used);
+            state.regs[15] = random.Below(2) == 0 ? kCodeBase : kCodeBase + source(used);
+            const std::uint32_t rounds = state.regs[6];
+            const RunResult result = machine.cpu.Run(100000);
+            ok = result.reason == StopReason::SupervisorCall && result.svc_immediate == 1 &&
+                 state.regs[0] == target_value && state.regs[1] == source_value[used] && state.regs[2] == rounds * 2;
+        }
+        flushes = machine.cpu.Stats().flushes - flushes;
+        Check(ok, name + " links of patched traces, cache " + std::to_string(cache));
+        // While there are only a few traces, removing them can leave none, which counts as a flush.
+        Check(!translates || (cache == 1 ? flushes > 10 : flushes < 10), name + " flushes " + std::to_string(flushes));
+    }
+    for (const int mode : {0, 1, 2}) {  // a hook changes the running trace, just ahead of the pc
+        const bool device = mode == 1;
+        for (const int extra : {0, 40}) {
+            PatchingHost host;
+            Machine machine(backend, &host);
+            host.machine = &machine;
+            host.target = 12;
+            host.extra_ranges = extra;
+            host.stops = mode == 2;
+            // loop: svc #1 or ldr r3, [r2]; add r1, r1, #1; mov r5, r1; add r0, r0, #n; subs r4, r4, #1; bne loop; svc #2
+            machine.Load({device ? 0xE5923000 : 0xEF000001, 0xE2811001, 0xE1A05001, 0xE2800000, 0xE2544001, 0x1AFFFFF9,
+                          0xEF000002});
+            auto& state = machine.cpu.State();
+            state.regs[2] = 0x40000000;
+            state.regs[4] = 1000;
+            RunResult result;
+            std::uint64_t executed = 0;
+            do {
+                result = machine.cpu.Run(100000);
+                executed += result.executed;
+            } while (result.reason == StopReason::SupervisorCall && result.svc_immediate == 1);
+            Check(result.reason == StopReason::SupervisorCall && result.svc_immediate == 2 && executed == 6001 &&
+                      state.regs[0] == host.expected && state.regs[1] == 1000,
+                  name +
+                      (device      ? " device"
+                       : mode == 2 ? " stopping svc"
+                                   : " svc") +
+                      " hook patches the running trace, ranges " + std::to_string(extra) + ": " +
+                      std::to_string(state.regs[0]));
+        }
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     FamilyTest();
     ContractTests(Backend::Reference);
+    VfpContractTests(Backend::Reference);
+    VfpEncodingTests(Backend::Reference);
+    InvalidationTests(Backend::Reference);
     for (const Backend backend : kKernels) {
-        if (IsBackendAvailable(backend)) ContractTests(backend);
+        if (!IsBackendAvailable(backend)) continue;
+        ContractTests(backend);
+        VfpContractTests(backend);
+        VfpEncodingTests(backend);
+        InvalidationTests(backend);
     }
     const std::uint64_t programs = argc > 1 ? std::strtoull(argv[1], nullptr, 10) : 3000;
-    DifferentialTest(programs, false);
-    DifferentialTest(programs, true);
+    for (const bool vfp : {false, true}) {
+        for (const bool thumb : {false, true}) {
+            DifferentialTest(programs, thumb, vfp);
+            PatchedDifferentialTest(programs / 6, thumb, vfp);
+        }
+    }
     Report(failures == 0 ? "ok" : "FAILED");
     return failures == 0 ? 0 : 1;
 }

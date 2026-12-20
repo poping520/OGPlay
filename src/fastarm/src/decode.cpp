@@ -1,5 +1,7 @@
 #include "decode.h"
 
+#include "vfp.h"
+
 #include <bit>
 
 namespace fastarm {
@@ -54,6 +56,45 @@ bool IsRegisterOnly(std::uint32_t word) {
     const DataFields f(word);
     if (!f.Compare() && f.rd == 15) return false;
     return !(f.UsesRn() && f.rn == 15) && (f.immediate || f.rm != 15);
+}
+
+// Coprocessors 10 and 11. Encodings that the virtual Cortex-A9 does not have, or that are unpredictable, are refused.
+Class ClassifyVfp(std::uint32_t word) {
+    const unsigned rn = Bits(word, 19, 16);
+    const unsigned rt = Bits(word, 15, 12);
+    const bool load = Bit(word, 20);
+    const bool wide = Bit(word, 8);
+    const unsigned d = VfpWord(rt, Bit(word, 22), wide);
+    if (!Bit(word, 25)) {
+        const bool p = Bit(word, 24);
+        const bool u = Bit(word, 23);
+        const bool w = Bit(word, 21);
+        if (p && !w) return Class::VfpSingle;
+        if (!p && !u && !w) {
+            if (Bits(word, 22, 21) != 2 || (word & 0xD0) != 0x10 || rt == 15 || rn == 15) return Class::Slow;
+            if ((load && rt == rn) || (!wide && VfpWord(Bits(word, 3, 0), Bit(word, 5), false) == 31))
+                return Class::Slow;
+            return Class::VfpMovePair;
+        }
+        const unsigned count = Bits(word, 7, 0) & (wide ? ~1U : ~0U);
+        if (p == u || count == 0 || count > 32 || d + count > (wide ? 64U : 32U) || (rn == 15 && w)) return Class::Slow;
+        return Class::VfpMultiple;
+    }
+    if (!Bit(word, 4)) {
+        const VfpOp op = DecodeVfpData(word).op;
+        if (op == VfpOp::Unsupported) return Class::Slow;
+        return op == VfpOp::Compare || op == VfpOp::CompareZero ? Class::VfpCompare : Class::VfpData;
+    }
+    if (Bits(word, 23, 21) == 7 && !wide) {
+        if (rn != 1 || (word & 0xEF) != 0 || (rt == 15 && !load)) return Class::Slow;
+        return rt == 15 ? Class::VfpFlags : Class::VfpControl;
+    }
+    const bool word_sized = Bits(word, 23, 22) == 0 && (wide || !Bit(word, 21));
+    return word_sized && (word & 0x6F) == 0 && rt != 15 ? Class::VfpMove : Class::Slow;
+}
+
+constexpr bool IsVfpEncoding(std::uint32_t word) {
+    return (word & 0x0C000E00) == 0x0C000A00 && Bits(word, 25, 24) != 3;
 }
 
 Class ClassifyCommon(std::uint32_t word) {
@@ -139,7 +180,7 @@ Class ClassifyCommon(std::uint32_t word) {
         return Class::Multiple;
     }
     case 5: return Class::Branch;
-    default: return Class::Slow;
+    default: return IsVfpEncoding(word) ? ClassifyVfp(word) : Class::Slow;
     }
 }
 
@@ -195,7 +236,7 @@ Decoded DecodeArm(std::uint32_t pc, std::uint32_t word) {
     case 1: d.imm = std::rotr(Bits(word, 7, 0), static_cast<int>(Bits(word, 11, 8) * 2)); break;
     case 2: d.imm = Bits(word, 11, 0); break;
     case 5: d.imm = branch; break;
-    default: break;
+    default: d.imm = Bits(word, 7, 0) * 4; break;  // VFP transfers
     }
     return d;
 }
@@ -432,6 +473,17 @@ private:
         switch (Bits(h, 12, 9)) {
         case 4: Bit(h, 6) ? DualOrTable(h, k) : Multiple(h, k); break;
         case 5: ShiftedRegister(h, k); break;
+        case 6:
+        case 7: {
+            const std::uint32_t word = (h & 0xFFF) << 16 | k;
+            if (!IsVfpEncoding(word)) break;
+            // Only A32 can store relative to pc, or load more than one register from there.
+            if (!Bit(h, 9) && Bits(h, 3, 0) == 15 && !(Bit(h, 8) && !Bit(h, 5) && Bit(h, 4))) break;
+            AlignPc();
+            Set(word);
+            d_.imm = Bits(k, 7, 0) * 4;
+            break;
+        }
         case 8:
         case 9:
         case 10:
@@ -454,7 +506,7 @@ private:
                 Multiply(h, k);
             }
             break;
-        default: break;  // coprocessor, VFP, NEON
+        default: break;  // coprocessor, NEON
         }
     }
 
@@ -801,6 +853,10 @@ std::uint32_t FormOf(std::uint32_t word, Class cls) {
     case Class::MoveWide: return word & ~0xF0FFFU;
     case Class::Single: return Bit(word, 25) ? word : word & ~0xFFFU;
     case Class::Branch: return word & ~0xFFFFFFU;
+    // The registers of the VFP are operands of generic handlers.
+    case Class::VfpSingle: return word & ~0x0040F0FFU;
+    case Class::VfpCompare: return word & ~0x0040F02FU;
+    case Class::VfpData: return word & ~((word & 0x00B00000) == 0x00B00000 ? 0x0040F02FU : 0x004FF0AFU);
     default: return word;
     }
 }
@@ -814,7 +870,15 @@ std::uint16_t MayWrite(std::uint32_t word, Class cls) {
     switch (cls) {
     case Class::Nop:
     case Class::CompareBranch:
+    case Class::VfpData:
+    case Class::VfpCompare:
+    case Class::VfpFlags:
+    case Class::VfpSingle:
     case Class::TableBranch: return 0;
+    case Class::VfpMove:
+    case Class::VfpControl: return Bit(word, 20) ? bit(12) : std::uint16_t{0};
+    case Class::VfpMovePair: return static_cast<std::uint16_t>(Bit(word, 20) ? bit(12) | bit(16) : 0);
+    case Class::VfpMultiple: return Bit(word, 21) ? bit(16) : std::uint16_t{0};
     case Class::Slow:
     case Class::Helper: return kAll;
     case Class::DataProcessing: return DataFields(word).Compare() ? std::uint16_t{0} : bit(12);
@@ -860,6 +924,13 @@ RegisterUse UseOf(std::uint32_t word, Class cls) {
     case Class::Unary:
     case Class::ExtractField: return {true, bit(0), bit(12)};
     case Class::InsertField: return {true, static_cast<std::uint16_t>(bit(0) | bit(12)), bit(12)};
+    case Class::VfpData:
+    case Class::VfpCompare: return {.pure = true};
+    case Class::VfpMove:
+    case Class::VfpMovePair: {
+        const auto registers = static_cast<std::uint16_t>(bit(12) | (cls == Class::VfpMovePair ? bit(16) : 0));
+        return Bit(word, 20) ? RegisterUse{true, 0, registers} : RegisterUse{true, registers, 0};
+    }
     default: return {};
     }
 }

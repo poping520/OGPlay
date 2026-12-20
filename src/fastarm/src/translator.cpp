@@ -3,6 +3,7 @@
 #include "batch.h"
 #include "decode.h"
 #include "reference.h"
+#include "vfp.h"
 
 #include <algorithm>
 #include <bit>
@@ -58,18 +59,107 @@ constexpr std::uint8_t ConditionReads(unsigned condition) {
 // Accesses memory, so it may fault or run a hook that ends the trace.
 constexpr bool IsTransfer(Class cls) {
     return cls == Class::Single || cls == Class::SingleExtra || cls == Class::Dual || cls == Class::Multiple ||
-           cls == Class::TableBranch;
+           cls == Class::TableBranch || cls == Class::VfpSingle || cls == Class::VfpMultiple;
 }
 
 // Flags an instruction writes if its condition passes. The carry of a shift by register is missing: the amount decides.
 std::uint8_t FlagWrites(const Decoded& insn) {
     if (insn.cls == Class::Multiply) return Bit(insn.word, 20) ? kFlagNZ : 0;
+    if (insn.cls == Class::VfpFlags) return kFlagAll;
     if (insn.cls != Class::DataProcessing) return 0;
     const DataFields f(insn.word);
     if (!f.s) return 0;
     if (!f.Logical()) return kFlagAll;
     const bool shifter_carry = f.immediate ? Bits(insn.word, 11, 8) != 0 : !f.register_shift && !f.PlainRegister();
     return shifter_carry ? kFlagNZ | kFlagC : kFlagNZ;
+}
+
+// Words of the VFP register file, as a set.
+std::uint64_t VfpWords(unsigned first, bool wide) {
+    return std::uint64_t{wide ? 3U : 1U} << first;
+}
+
+// Words that an instruction of registers only writes.
+std::uint64_t VfpWrites(const Decoded& insn) {
+    if (insn.cls == Class::VfpMove) return Bit(insn.word, 20) ? 0 : VfpWords(VfpMoveWord(insn.word), false);
+    if (insn.cls == Class::VfpMovePair) {
+        const unsigned m = VfpWord(Bits(insn.word, 3, 0), Bit(insn.word, 5), Bit(insn.word, 8));
+        return Bit(insn.word, 20) ? 0 : VfpWords(m, true);
+    }
+    if (insn.cls != Class::VfpData) return 0;
+    const VfpFields f = DecodeVfpData(insn.word);
+    const bool wide = f.op == VfpOp::ToDouble || (f.wide && f.op != VfpOp::ToSingle && f.op != VfpOp::ToInt);
+    return VfpWords(f.d, wide);
+}
+
+// Index of a VFP register in payloads, see FA_VFP_DEPTH_S.
+constexpr std::uint32_t VfpIndex(unsigned word, bool wide) {
+    return wide ? FA_CTX_VFP / 8 + word / 2 : FA_CTX_VFP / 4 + word;
+}
+
+// Part of a VFP group handler, in the order of the trees.
+// The second row uses the result of the op before, which is still in a host register, for the operand in the name.
+enum class VfpType : std::uint8_t {
+    Load,
+    Store,
+    Add,
+    Sub,
+    Mul,
+    Mla,
+    Mls,
+    StoreD,
+    AddN,
+    AddM,
+    SubN,
+    SubM,
+    MulN,
+    MulM,
+    MlaN,
+    MlaM,
+    MlaD,
+    MlsN,
+    MlsM,
+    MlsD,
+    Count
+};
+
+struct VfpElement {
+    static constexpr std::uint8_t kNoBase = 16;
+
+    VfpType type{};
+    bool wide = false;
+    std::uint8_t base = kNoBase;  // of a transfer; 15: literal
+    std::uint32_t payload = 0;    // without the address of a literal
+    std::uint32_t address = 0;    // of a literal
+};
+
+// `depth` is that of the tree.
+std::uint32_t VfpShapeIndex(const VfpType* types, unsigned count, unsigned depth) {
+    constexpr auto kTypes = static_cast<std::uint32_t>(VfpType::Count);
+    std::uint32_t index = 0;
+    for (unsigned k = 0; k < count; ++k) {
+        std::uint32_t subtree = 1;  // shapes that start with the same k + 1 elements
+        for (unsigned level = k + 1; level < depth; ++level)
+            subtree = 1 + kTypes * subtree;
+        index += 1 + static_cast<std::uint32_t>(types[k]) * subtree;
+    }
+    return index;
+}
+
+// The variant of a data processing or store element behind an op that left register `result` in the host register.
+VfpType Forwarded(VfpType type, std::uint32_t payload, std::uint32_t result) {
+    const bool n = (payload & 0xFF) == result;
+    const bool m = (payload >> 8 & 0xFF) == result;
+    const bool d = payload >> 24 == result;
+    switch (type) {
+    case VfpType::Store: return d ? VfpType::StoreD : type;
+    case VfpType::Add: return n ? VfpType::AddN : m ? VfpType::AddM : type;
+    case VfpType::Sub: return n ? VfpType::SubN : m ? VfpType::SubM : type;
+    case VfpType::Mul: return n ? VfpType::MulN : m ? VfpType::MulM : type;
+    case VfpType::Mla: return n ? VfpType::MlaN : m ? VfpType::MlaM : d ? VfpType::MlaD : type;
+    case VfpType::Mls: return n ? VfpType::MlsN : m ? VfpType::MlsM : d ? VfpType::MlsD : type;
+    default: return type;
+    }
 }
 
 struct FlagEffects {
@@ -85,7 +175,7 @@ FlagEffects EffectsOf(const Instruction& insn, std::uint8_t recoverable) {
     if (insn.cls == Class::DataProcessing) {
         const DataFields f(insn.word);
         if (f.UsesCarry() || f.Rrx()) effects.reads |= kFlagC;
-    } else if (insn.cls == Class::Slow || insn.cls == Class::Helper) {
+    } else if (insn.cls == Class::Slow || insn.cls == Class::Helper || insn.cls == Class::VfpControl) {
         effects.reads = kFlagAll;
     } else if (IsTransfer(insn.cls)) {
         effects.reads = stop;
@@ -160,6 +250,7 @@ public:
     std::uint32_t Build(std::uint32_t pc) {
         if (!Collect(pc)) return 0;
         SinkFlags();
+        SinkCompares();
         FindDeadLinks();
         AnalyzeFlags();
         info_[header_] = {.pc = pc};
@@ -197,7 +288,23 @@ public:
 
     [[nodiscard]] bool HasBatches() const noexcept { return has_batches_; }
 
+    // Enters all guest code this form depends on, including instructions that left no op.
+    void AddTo(CodeIndex& index) const {
+        std::uint32_t previous = ~0U;  // neighbours mostly share a granule
+        for (std::uint32_t i = 0; i < count_; ++i) {
+            const std::uint32_t first = instructions_[i].pc >> CodeIndex::kGranuleBits;
+            const std::uint32_t last = ((instructions_[i].next & ~1U) - 1) >> CodeIndex::kGranuleBits;
+            if (first != previous) index.Add(first, header_);
+            if (last != first) index.Add(last, header_);
+            previous = last;
+        }
+    }
+
 private:
+    static constexpr std::uint32_t kAllPublished = 0x7FFF;
+    static constexpr std::uint32_t kNoLiteral = ~0U;  // not aligned
+    static constexpr std::uint32_t kNoResult = ~0U;
+
     struct Pending {
         std::uint32_t op;
         std::uint32_t target;
@@ -332,9 +439,15 @@ private:
             if (instructions_[branch].cls != Class::Branch || instructions_[branch].flow != Flow::SideExit) continue;
             std::uint32_t reads = 0;
             std::uint32_t writes = 0;
+            bool compares = false;
             for (std::uint32_t i = branch; i-- > 0 && branch - i <= kReach + 1;) {
                 const Instruction insn = instructions_[i];
                 if (insn.flow != Flow::Next) break;
+                if (insn.cls == Class::VfpFlags && insn.word >> 28 == 14 && !compares) {
+                    MoveDown(i, branch - 1);
+                    break;
+                }
+                compares = compares || insn.cls == Class::VfpCompare;
                 const RegisterUse use = UseOf(insn.word, insn.cls);
                 if (use.pure) {
                     reads |= use.reads;
@@ -344,8 +457,29 @@ private:
                 if (insn.cls != Class::DataProcessing || insn.word >> 28 != 14 || !Bit(insn.word, 20)) break;
                 const RegisterUse setter = DataUse(insn.word);
                 if ((setter.writes & (reads | writes)) != 0 || (setter.reads & writes) != 0) break;
-                std::move(instructions_ + i + 1, instructions_ + branch, instructions_ + i);
-                instructions_[branch - 1] = insn;
+                MoveDown(i, branch - 1);
+                break;
+            }
+        }
+    }
+
+    void MoveDown(std::uint32_t from, std::uint32_t to) {
+        std::rotate(instructions_ + from, instructions_ + from + 1, instructions_ + to + 1);
+    }
+
+    // Moves a VFP comparison down to the instruction that fetches its result, for the same reason.
+    void SinkCompares() {
+        constexpr std::uint32_t kReach = 4;
+        for (std::uint32_t flags = 1; flags < count_; ++flags) {
+            if (instructions_[flags].cls != Class::VfpFlags) continue;
+            std::uint64_t writes = 0;
+            for (std::uint32_t i = flags; i-- > 0 && flags - i <= kReach + 1;) {
+                const Instruction& insn = instructions_[i];
+                if (insn.flow != Flow::Next || !UseOf(insn.word, insn.cls).pure) break;
+                writes |= VfpWrites(insn);
+                if (insn.cls != Class::VfpCompare) continue;
+                const VfpFields f = DecodeVfpData(insn.word);
+                if (((VfpWords(f.d, f.wide) | VfpWords(f.m, f.wide)) & writes) == 0) MoveDown(i, flags - 1);
                 break;
             }
         }
@@ -430,9 +564,15 @@ private:
 
     // Emits at least one instruction.
     void EmitNext() {
-        if (EmitConditionalGroup()) return;
-        if (compact_) {
-            EmitRun(count_);
+        if (!EmitConditionalGroup()) EmitSome(count_);
+    }
+
+    // Emits at least one instruction before `limit`.
+    void EmitSome(std::uint32_t limit) {
+        if (StartsVfp(limit)) {
+            EmitVfpRun(limit);
+        } else if (compact_) {
+            EmitRun(limit);
         } else {
             EmitSpecialised();
             ++ordinal_;
@@ -441,7 +581,10 @@ private:
 
     void EmitSpecialised() {
         const std::uint32_t first = next_;
-        EmitInstruction(instructions_[ordinal_]);
+        const Instruction& insn = instructions_[ordinal_];
+        EmitInstruction(insn);
+        published_ &= ~std::uint32_t{MayWrite(insn.word, insn.cls)};
+        if (!UseOf(insn.word, insn.cls).pure) vfp_result_ = kNoResult;  // the slow path does not preserve it
         if (next_ != first) info_[next_ - 1].last = true;
     }
 
@@ -458,23 +601,17 @@ private:
                 break;
             }
             ++end;
-            if (IsTransfer(insn.cls)) branches = true;
+            if (IsTransfer(insn.cls) || (kernel_.fused && IsVfp(insn.cls))) branches = true;
             if (FlagWrites(insn) != 0) break;
         }
         if (!branches || end - ordinal_ < 2) return false;
         current_ = &instructions_[ordinal_];
-        const std::uint32_t skip = Emit(OpId::SKIP, condition, 0, 0);
+        const std::uint32_t skip = BeginSkip(condition);
         info_[skip].last = true;
         merge_barrier_ = next_;
         group_condition_ = condition;
-        while (ordinal_ < end) {
-            if (compact_) {
-                EmitRun(end);
-            } else {
-                EmitSpecialised();
-                ++ordinal_;
-            }
-        }
+        while (ordinal_ < end)
+            EmitSome(end);
         group_condition_ = 14;
         EndSkip(skip);
         return true;
@@ -574,6 +711,8 @@ private:
             }
             info_[next_ - 1].last = true;
         }
+        published_ = kAllPublished;
+        vfp_result_ = kNoResult;
         merge_barrier_ = next_;  // the last slot is not an op
         ordinal_ = end;
     }
@@ -660,11 +799,15 @@ private:
             ++next_;
         }
         merge_barrier_ = next_;
+        published_ = kAllPublished;
+        vfp_result_ = kNoResult;
         if (WritesPc(insn.word, insn.cls)) EmitIndirect(insn, T);
         info_[next_ - 1].last = true;
     }
 
-    std::uint32_t Emit(const MicroOp& op) {
+    std::uint32_t Emit(MicroOp op) {
+        if (kFloatOp[static_cast<std::size_t>(op.id)]) op.prepared = std::exchange(environment_, true);
+        if (op.id == OpId::SLOW) environment_ = false;  // SVC, see HookScope
         const std::uint32_t index = next_++;
         assert(index < header_ + kMaxTraceSlots);
         ops_[index] = kernel_.encode(op);
@@ -725,12 +868,17 @@ private:
                     op = {.id = OpId::TSTI_BCC, .a = p.a, .b = cc, .imm = p.id == OpId::NZ ? ~0U : p.imm};
                 }
                 break;
-            default: break;
+            default:
+                if (p.id < OpId::VCMPF_S || p.id > OpId::VCMPFE_D_M) break;
+                op = {.id = Plus(OpId::VCMPB_S, p.id, OpId::VCMPF_S), .a = cc, .imm = p.imm};
+                environment_ = p.prepared;
+                break;
             }
         }
         if (op.id != OpId::BCC) --next_;
         if (loop) {
-            op.id = op.id == OpId::BCC         ? OpId::BCC_LOOP
+            op.id = op.id >= OpId::VCMPB_S     ? Plus(OpId::VCMPB_S_LOOP, op.id, OpId::VCMPB_S)
+                    : op.id == OpId::BCC       ? OpId::BCC_LOOP
                     : op.id == OpId::CMP_BCC   ? OpId::CMP_BCC_LOOP
                     : op.id == OpId::CMPI_BCC  ? OpId::CMPI_BCC_LOOP
                     : op.id == OpId::SUBSI_BCC ? OpId::SUBSI_BCC_LOOP
@@ -779,18 +927,32 @@ private:
             Emit(OpId::SLOW, 0, 0, 0);
             return;
         }
+        if (IsVfp(insn.cls) && !kernel_.fused) {
+            const bool memory = IsTransfer(insn.cls) || insn.cls == Class::VfpControl;
+            Emit(memory ? OpId::SLOW : OpId::HELPER, 0, 0, 0, memory ? 0 : insn.word);
+            return;
+        }
         if (insn.cls == Class::Helper) {  // tests its own condition
             Emit(OpId::HELPER, 0, 0, 0, insn.word);
             return;
         }
         const bool conditional = condition < 14;
+        if (IsVfp(insn.cls)) {  // unconditional ones never get here
+            const std::uint32_t skip = BeginSkip(condition);
+            group_condition_ = condition;
+            EmitVfpRun(ordinal_ + 1);
+            --ordinal_;
+            group_condition_ = 14;
+            EndSkip(skip);
+            return;
+        }
         if (insn.cls == Class::Branch) {
             const bool call = Bit(insn.word, 24);
             if (conditional && !call) {
                 EmitConditionalBranch(condition, insn.target);
                 return;
             }
-            const std::uint32_t skip = conditional ? Emit(OpId::SKIP, condition, 0, 0) : 0;
+            const std::uint32_t skip = conditional ? BeginSkip(condition) : 0;
             if (call && !insn.dead_link) Emit(OpId::MOVI, 14, 0, 0, insn.next);
             if (conditional || insn.flow == Flow::Leave) EmitJump(insn.target);
             if (conditional) EndSkip(skip);
@@ -809,14 +971,311 @@ private:
                 return;
             }
         }
-        const std::uint32_t skip = conditional ? Emit(OpId::SKIP, condition, 0, 0) : 0;
+        const std::uint32_t skip = conditional ? BeginSkip(condition) : 0;
         EmitBody(insn);
         if (conditional) EndSkip(skip);
+    }
+
+    std::uint32_t BeginSkip(unsigned condition) {
+        skip_published_ = published_;
+        skip_literal_ = literal_base_;
+        skip_environment_ = environment_;
+        return Emit(OpId::SKIP, condition, 0, 0);
     }
 
     void EndSkip(std::uint32_t skip) {
         SetImmediate(skip, (next_ - skip - 1) * 8);
         merge_barrier_ = next_;
+        published_ &= skip_published_;
+        if (literal_base_ != skip_literal_) literal_base_ = kNoLiteral;
+        environment_ = environment_ && skip_environment_;
+        vfp_result_ = kNoResult;
+    }
+
+    static constexpr OpId Plus(OpId base, OpId id, OpId from) {
+        return Plus(base, static_cast<unsigned>(id) - static_cast<unsigned>(from));
+    }
+
+    static constexpr OpId Plus(OpId base, unsigned distance) {
+        return static_cast<OpId>(static_cast<unsigned>(base) + distance);
+    }
+
+    bool StartsVfp(std::uint32_t limit) const {
+        return ordinal_ < limit && kernel_.fused && IsVfp(instructions_[ordinal_].cls) &&
+               Condition(instructions_[ordinal_]) == 14;
+    }
+
+    // Emits all VFP instructions up to the first other one.
+    void EmitVfpRun(std::uint32_t limit) {
+        while (StartsVfp(limit)) {
+            const Instruction& insn = instructions_[ordinal_];
+            current_ = &insn;
+            VfpElement element;
+            if (EncodeVfp(insn, element)) {
+                EmitVfpGroups(limit);
+                continue;
+            }
+            const Class cls = insn.cls;
+            const std::uint32_t word = insn.word;
+            const std::uint32_t first = ordinal_;
+            const bool load = Bit(word, 20);
+            const unsigned rt = Bits(word, 15, 12);
+            if (cls != Class::VfpData && cls != Class::VfpCompare && cls != Class::VfpFlags) vfp_result_ = kNoResult;
+            switch (cls) {
+            case Class::VfpData: EmitVfpData(word); break;
+            case Class::VfpCompare: EmitVfpCompare(word, limit); break;
+            case Class::VfpMove: EmitVfpMove(word, limit); break;
+            case Class::VfpMovePair: {
+                const std::uint32_t m = VfpIndex(VfpWord(Bits(word, 3, 0), Bit(word, 5), Bit(word, 8)), false);
+                Emit(load ? OpId::VGET2 : OpId::VPUT2, rt, Bits(word, 19, 16), 0, m | (m + 1) << 8);
+                break;
+            }
+            case Class::VfpFlags: Emit(OpId::VFLAGS, 0, 0, 0); break;
+            case Class::VfpControl: Emit(load ? OpId::VMRS : OpId::VMSR, rt, 0, 0); break;
+            case Class::VfpMultiple: EmitVfpMultiple(insn); break;
+            default: Emit(OpId::SLOW, 0, 0, 0); break;
+            }
+            info_[next_ - 1].last = true;
+            ++ordinal_;
+            for (std::uint32_t i = first; i < ordinal_; ++i)
+                published_ &= ~std::uint32_t{MayWrite(instructions_[i].word, instructions_[i].cls)};
+        }
+    }
+
+    static bool EncodeVfp(const Instruction& insn, VfpElement& element) {
+        const std::uint32_t word = insn.word;
+        element = {.wide = Bit(word, 8)};
+        if (insn.cls == Class::VfpSingle) {
+            const std::uint32_t offset = Bit(word, 23) ? insn.imm : 0U - insn.imm;
+            element.type = Bit(word, 20) ? VfpType::Load : VfpType::Store;
+            element.base = static_cast<std::uint8_t>(Bits(word, 19, 16));
+            if (element.base == 15 && element.type == VfpType::Store) return false;
+            element.address = insn.pc_operand + offset;
+            const unsigned d = VfpWord(Bits(word, 15, 12), Bit(word, 22), element.wide);
+            element.payload = VfpIndex(d, element.wide) << 24 |
+                              (element.base == 15 ? FA_CTX_LITERAL_BASE / 4U << 16
+                                                  : std::uint32_t{element.base} << 16 | (offset & 0xFFFF));
+            return true;
+        }
+        if (insn.cls != Class::VfpData) return false;
+        const VfpFields f = DecodeVfpData(word);
+        switch (f.op) {
+        case VfpOp::Add: element.type = VfpType::Add; break;
+        case VfpOp::Sub: element.type = VfpType::Sub; break;
+        case VfpOp::Mul: element.type = VfpType::Mul; break;
+        case VfpOp::Mla: element.type = VfpType::Mla; break;
+        case VfpOp::Mls: element.type = VfpType::Mls; break;
+        default: return false;
+        }
+        element.payload = VfpPayload(VfpIndex(f.d, f.wide), VfpIndex(f.n, f.wide), VfpIndex(f.m, f.wide));
+        return true;
+    }
+
+    static constexpr std::uint32_t VfpPayload(std::uint32_t d, std::uint32_t n, std::uint32_t m) {
+        return n | m << 8 | d << 24;
+    }
+
+    bool LiteralReaches(std::uint32_t address) const {
+        const auto distance = static_cast<std::int64_t>(static_cast<std::int32_t>(address - literal_base_));
+        return literal_base_ != kNoLiteral && distance >= -0x8000 && distance < 0x8000;
+    }
+
+    // Can a group handler do it without further preparation?
+    bool VfpReady(const VfpElement& element) const {
+        return element.base == VfpElement::kNoBase ||
+               (element.base == 15 ? LiteralReaches(element.address) : Bit(published_, element.base));
+    }
+
+    void EmitVfpGroups(std::uint32_t limit) {
+        VfpElement elements[kMaxTraceInstructions];
+        unsigned total = 0;
+        const std::uint32_t start = ordinal_;
+        while (StartsVfp(limit) && EncodeVfp(instructions_[ordinal_], elements[total]) &&
+               elements[total].wide == elements[0].wide) {
+            ++total;
+            ++ordinal_;
+        }
+        const bool wide = elements[0].wide;
+        const unsigned depth = wide ? FA_VFP_DEPTH_D : FA_VFP_DEPTH_S;
+        ordinal_ = start;
+        for (unsigned i = 0; i < total;) {
+            const VfpElement& first = elements[i];
+            if (first.base == 15 && !LiteralReaches(first.address)) {
+                literal_base_ = first.address;
+                Emit(wide ? OpId::VLITERAL_D : OpId::VLITERAL_S, 0, 0, 0, literal_base_);
+                EmitVfpGroup(elements + i++, 1, depth);
+                continue;
+            }
+            if (first.base < 15 && !VfpReady(first)) {
+                EmitVfpTransfer(first);
+                ++i;
+                continue;
+            }
+            // A transfer whose base is not published could be done on its own and publish it, but in the middle of a
+            // group it is better to do that before.
+            unsigned count = std::min(depth, total - i);
+            std::uint8_t bases[2];
+            unsigned base_count = 0;
+            for (unsigned k = 1; k < count; ++k) {
+                const VfpElement& element = elements[i + k];
+                if (VfpReady(element)) continue;
+                if (element.base == 15 || base_count == 2 || k + 1 == count) {
+                    count = k;
+                    break;
+                }
+                bases[base_count++] = element.base;
+                published_ |= 1U << element.base;
+            }
+            if (base_count == 1) Emit(OpId::PUBLISH, bases[0], 0, 0);
+            if (base_count == 2) Emit(OpId::PUBLISH2, bases[0], bases[1], 0);
+            if (count == 1 && first.base < 15) {
+                EmitVfpTransfer(first);
+            } else {
+                EmitVfpGroup(elements + i, count, depth);
+            }
+            i += count;
+        }
+        ordinal_ = start + total;
+    }
+
+    static constexpr std::uint32_t VfpResult(std::uint32_t index, bool wide) { return index | (wide ? 1U << 8 : 0); }
+
+    // With the core register itself.
+    void EmitVfpTransfer(const VfpElement& element) {
+        const OpId id = element.type == VfpType::Load ? OpId::VLD_S : OpId::VST_S;
+        Emit(Plus(id, element.wide ? 1 : 0), element.base, 0, 0, element.payload);
+        info_[next_ - 1].last = true;
+        published_ |= 1U << element.base;
+        vfp_result_ = VfpResult(element.payload >> 24, element.wide);
+        ++ordinal_;
+    }
+
+    // Every op does the rest of the group, for the case that the one before it faults.
+    void EmitVfpGroup(const VfpElement* elements, unsigned count, unsigned depth) {
+        VfpType types[FA_VFP_DEPTH_S + FA_VFP_DEPTH_D];
+        for (unsigned i = 0; i < count; ++i) {
+            const VfpElement& element = elements[i];
+            const bool same = vfp_result_ != kNoResult && (vfp_result_ >> 8 != 0) == element.wide;
+            types[i] = same ? Forwarded(element.type, element.payload, vfp_result_ & 0xFF) : element.type;
+            vfp_result_ = VfpResult(element.payload >> 24, element.wide);
+        }
+        const bool prepared = environment_;
+        for (unsigned i = 0; i < count; ++i) {
+            const VfpElement& element = elements[i];
+            std::uint32_t payload = element.payload;
+            if (element.base == 15) payload |= (element.address - literal_base_) & 0xFFFF;
+            const std::uint32_t shape = VfpShapeIndex(types + i, count - i, depth);
+            const bool calculates = std::any_of(elements + i, elements + count, [](const VfpElement& rest) {
+                return rest.type != VfpType::Load && rest.type != VfpType::Store;
+            });
+            Emit(MicroOp{.id = element.wide ? OpId::VGROUP_D : OpId::VGROUP_S,
+                         .a = static_cast<std::uint8_t>(shape),
+                         .b = static_cast<std::uint8_t>(shape >> 8),
+                         .imm = payload,
+                         .prepared = prepared && calculates});
+            environment_ = environment_ || calculates;
+            info_[next_ - 1].last = true;
+            ++ordinal_;
+        }
+    }
+
+    void EmitVfpData(std::uint32_t word) {
+        const std::uint32_t result = std::exchange(vfp_result_, kNoResult);
+        const VfpFields f = DecodeVfpData(word);
+        const bool wide = f.wide;
+        const auto same = [&](OpId id) {  // all operands have the size of the operation
+            Emit(Plus(id, wide ? 1 : 0), 0, 0, 0,
+                 VfpPayload(VfpIndex(f.d, wide), VfpIndex(f.n, wide), VfpIndex(f.m, wide)));
+            vfp_result_ = VfpResult(VfpIndex(f.d, wide), wide);
+        };
+        const auto unary = [&](OpId id, bool to_wide, bool from_wide) {
+            if (id >= OpId::VSQRT_S && result == VfpResult(VfpIndex(f.m, from_wide), from_wide)) {
+                id = Plus(OpId::VSQRT_S_0, id, OpId::VSQRT_S);
+            }
+            Emit(id, 0, 0, 0, VfpPayload(VfpIndex(f.d, to_wide), 0, VfpIndex(f.m, from_wide)));
+            const bool to_core = f.op == VfpOp::ToInt && from_wide;  // converted in a core register
+            if (!to_core) vfp_result_ = VfpResult(VfpIndex(f.d, to_wide), to_wide);
+        };
+        const unsigned kind = (wide ? 2 : 0) + (f.is_signed ? 0 : 1);
+        switch (f.op) {
+        case VfpOp::Nmul: same(OpId::VNMUL_S); return;
+        case VfpOp::Nmla: same(OpId::VNMLA_S); return;
+        case VfpOp::Nmls: same(OpId::VNMLS_S); return;
+        case VfpOp::Div: same(OpId::VDIV_S); return;
+        case VfpOp::Sqrt: unary(Plus(OpId::VSQRT_S, wide ? 1 : 0), wide, wide); return;
+        case VfpOp::Move: unary(Plus(OpId::VMOV_S, wide ? 1 : 0), wide, wide); return;
+        case VfpOp::Abs: unary(Plus(OpId::VABS_S, wide ? 1 : 0), wide, wide); return;
+        case VfpOp::Neg: unary(Plus(OpId::VNEG_S, wide ? 1 : 0), wide, wide); return;
+        case VfpOp::Immediate:
+            Emit(wide ? OpId::VIMM_D : OpId::VIMM_S, 0, 0, 0, f.immediate | VfpIndex(f.d, wide));
+            return;
+        case VfpOp::ToDouble: unary(OpId::VCVT_DS, true, false); return;
+        case VfpOp::ToSingle: unary(OpId::VCVT_SD, false, true); return;
+        case VfpOp::FromInt: unary(Plus(OpId::VCVT_S_S32, kind), wide, false); return;
+        case VfpOp::ToInt:
+            if (!f.option) break;
+            unary(Plus(OpId::VCVT_S32_S, kind), false, wide);
+            return;
+        default: break;
+        }
+        Emit(OpId::HELPER, 0, 0, 0, word);
+    }
+
+    void EmitVfpCompare(std::uint32_t word, std::uint32_t limit) {
+        const VfpFields f = DecodeVfpData(word);
+        const std::uint32_t zero = FA_CTX_VFP_ZERO / (f.wide ? 8U : 4U);
+        const std::uint32_t m = f.op == VfpOp::CompareZero ? zero : VfpIndex(f.m, f.wide);
+        const unsigned variant = (f.wide ? 2U : 0U) + (f.option ? 1U : 0U);
+        const std::uint32_t next = ordinal_ + 1;
+        const bool fetched =
+            next < limit && instructions_[next].cls == Class::VfpFlags && Condition(instructions_[next]) == 14;
+        const std::uint32_t n = VfpIndex(f.d, f.wide);
+        unsigned in_v0 = 0;  // the first operand, or the second
+        if (fetched) in_v0 = vfp_result_ == VfpResult(n, f.wide) ? 1 : vfp_result_ == VfpResult(m, f.wide) ? 2 : 0;
+        Emit(Plus(fetched ? OpId::VCMPF_S : OpId::VCMP_S, variant + 4 * in_v0), 0, 0, 0, VfpPayload(0, n, m));
+        if (fetched) ++ordinal_;
+    }
+
+    // Two in a row share an op.
+    void EmitVfpMove(std::uint32_t word, std::uint32_t limit) {
+        const bool load = Bit(word, 20);
+        const unsigned rt = Bits(word, 15, 12);
+        const std::uint32_t index = VfpIndex(VfpMoveWord(word), false);
+        if (const std::uint32_t next = ordinal_ + 1; next < limit) {
+            const Instruction& second = instructions_[next];
+            const unsigned other = Bits(second.word, 15, 12);
+            if (second.cls == Class::VfpMove && Condition(second) == 14 && Bit(second.word, 20) == load) {
+                const std::uint32_t both = index | VfpIndex(VfpMoveWord(second.word), false) << 8;
+                Emit(load ? OpId::VGET2 : OpId::VPUT2, rt, other, 0, both);
+                ++ordinal_;
+                return;
+            }
+        }
+        Emit(load ? OpId::VGET : OpId::VPUT, rt, 0, 0, index);
+    }
+
+    void EmitVfpMultiple(const Instruction& insn) {
+        const std::uint32_t word = insn.word;
+        const bool up = Bit(word, 23);
+        const bool load = Bit(word, 20);
+        const bool wide = Bit(word, 8);
+        const bool writeback = Bit(word, 21);
+        const unsigned rn = Bits(word, 19, 16);
+        const unsigned count = Bits(word, 7, 0) & (wide ? ~1U : ~0U);
+        const std::uint32_t size = insn.imm;  // FLDMX and FSTMX skip a word
+        if (rn == 15 || count == 0) {
+            Emit(OpId::SLOW, 0, 0, 0);
+            return;
+        }
+        const bool commit = writeback && !(load && !up);  // nothing after the check can fault
+        if (commit) {
+            Emit(load ? OpId::GROUP_LDMIA : up ? OpId::GROUP_STMIA : OpId::GROUP_STMDB, rn, 0, 0, size);
+        } else {
+            Emit(load ? OpId::GROUP_R : OpId::GROUP_W, rn, 0, 0, ((up ? 0 : 0U - size) & 0xFFFF) | (size - 4) << 16);
+        }
+        const unsigned d = VfpWord(Bits(word, 15, 12), Bit(word, 22), wide);
+        Emit(load ? OpId::VBLOCK_LD : wide ? OpId::VBLOCK_STD : OpId::VBLOCK_ST, count - 1, 0, 0, VfpIndex(d, false));
+        if (writeback && !commit) Emit(OpId::ADDI, rn, rn, 0, 0U - size);
     }
 
     void EmitBody(const Instruction& insn) {
@@ -1395,6 +1854,14 @@ private:
     std::vector<Absorbed>& absorbed_;
     std::uint32_t header_;
     std::uint32_t next_;
+    // Both hold at the current op on every path to it.
+    std::uint32_t published_ = 0;  // core registers whose value is in Context as well
+    std::uint32_t literal_base_ = kNoLiteral;
+    std::uint32_t skip_published_ = 0;  // at the last BeginSkip
+    std::uint32_t skip_literal_ = kNoLiteral;
+    bool skip_environment_ = false;
+    bool environment_ = false;              // an op on every path here has made sure of the floating-point environment
+    std::uint32_t vfp_result_ = kNoResult;  // VfpResult of the register that v0 has the value of
     const Instruction* current_ = nullptr;
     MicroOp last_op_{};
     bool compact_;
@@ -1417,22 +1884,25 @@ private:
 
 Translator::Translator(const AddressSpace& memory, const Kernel& kernel, std::uint32_t capacity, CpuStats& stats)
     : memory_(memory), kernel_(kernel), stats_(stats), capacity_(std::max(capacity, kMaxTraceSlots * 4)),
-      ops_(static_cast<std::uint64_t*>(std::calloc(capacity_, sizeof(std::uint64_t)))),
-      info_(static_cast<OpInfo*>(std::calloc(capacity_, sizeof(OpInfo)))) {
+      arena_(static_cast<std::uint64_t*>(std::calloc(kJumpCacheSize + capacity_, sizeof(std::uint64_t)))),
+      ops_(arena_.get() + kJumpCacheSize), info_(static_cast<OpInfo*>(std::calloc(capacity_, sizeof(OpInfo)))) {
+    static_assert(sizeof(JumpEntry) == sizeof(std::uint64_t));
     static_assert(std::is_trivially_copyable_v<OpInfo> && std::is_trivially_destructible_v<OpInfo>);
-    if (ops_ == nullptr || info_ == nullptr) throw std::bad_alloc();
+    if (arena_ == nullptr || info_ == nullptr) throw std::bad_alloc();
 }
 
 // Makes room for one trace; returns whether that flushed the arena.
 bool Translator::Reserve() {
-    if (capacity_ - used_ > kMaxTraceSlots) return false;  // a trace and its record slot
+    constexpr std::uint32_t kMaxNodes = kMaxTraceInstructions * 2;
+    const bool index_full = index_.Size() + kMaxNodes > capacity_;        // only for code that jumps all over the place
+    if (capacity_ - used_ > kMaxTraceSlots && !index_full) return false;  // a trace and its record slot
     Flush();
     return true;
 }
 
-// Builds one form of a trace whose first instruction is known to be fetchable and returns its header.
-std::uint32_t Translator::Build(std::uint32_t pc, bool compact, bool& has_batches) {
-    TraceBuilder builder(memory_, kernel_, ops_.get(), info_.get(), recipes_, absorbed_, used_, compact);
+// Builds one form of a trace whose first instruction is known to be fetchable.
+Translator::Form Translator::Build(std::uint32_t pc, bool compact, bool& has_batches) {
+    TraceBuilder builder(memory_, kernel_, ops_, info_.get(), recipes_, absorbed_, used_, compact);
     const std::size_t recipes = recipes_.size();
     const std::size_t absorbed = absorbed_.size();
     const std::uint32_t count = builder.Build(pc);
@@ -1440,13 +1910,14 @@ std::uint32_t Translator::Build(std::uint32_t pc, bool compact, bool& has_batche
     if (compact && !has_batches) {
         recipes_.resize(recipes);
         absorbed_.resize(absorbed);
-        return 0;
+        return {};
     }
-    const std::uint32_t header = used_;
+    const Form form{.header = used_, .end = builder.End()};
+    builder.AddTo(index_);
     stats_.traces += 1;
     stats_.translated_instructions += count;
-    stats_.translated_ops += builder.End() - used_ - 1;
-    used_ = builder.End();
+    stats_.translated_ops += form.end - form.header - 1;
+    used_ = form.end;
     if (compact) {
         const auto [record, added] = records_.try_emplace(builder.Signature(), used_);
         if (added) {
@@ -1454,10 +1925,10 @@ std::uint32_t Translator::Build(std::uint32_t pc, bool compact, bool& has_batche
             ops_[used_++] = 0;
         }
         // The distance wraps around for records of earlier traces; the kernel sign-extends it.
-        const std::uint32_t distance = (record->second - header) * 8;
-        ops_[header] = std::uint64_t{count} << 48 | distance;
+        const std::uint32_t distance = (record->second - form.header) * 8;
+        ops_[form.header] = std::uint64_t{count} << 48 | distance;
     }
-    return header;
+    return form;
 }
 
 bool Translator::FindOrTranslate(std::uint32_t pc, std::uint32_t& entry, bool& flushed) {
@@ -1472,11 +1943,10 @@ bool Translator::FindOrTranslate(std::uint32_t pc, std::uint32_t& entry, bool& f
     bool has_batches = false;
     if (kernel_.fused) trace.compact = Build(pc, true, has_batches);
     if (has_batches) {
-        trace.entry = trace.compact * 8 | 1;
+        trace.entry = trace.compact.header * 8 | 1;
     } else {
-        trace.compact = kNone;
         trace.specialised = Build(pc, false, has_batches);
-        trace.entry = trace.specialised * 8;
+        trace.entry = trace.specialised.header * 8;
     }
     entry = trace.entry;
     traces_.emplace(pc, trace);
@@ -1489,11 +1959,59 @@ void Translator::SetDistance(std::uint32_t branch, std::uint32_t entry) noexcept
     slot = (slot & 0xFFFFFFFFU) | (std::uint64_t{distance} << 32);
 }
 
+// A linked stub never runs, so its op slot is free for the rest of the list: the previous stub below, the target above.
 void Translator::Link(std::uint32_t stub) noexcept {
-    Trace& trace = traces_.find(info_[stub].pc)->second;
+    const std::uint32_t target = info_[stub].pc;
+    Trace& trace = traces_.find(target)->second;
+    if (trace.incoming != kNone) ops_[trace.incoming] = (ops_[trace.incoming] & ~std::uint64_t{kNone}) | stub;
     info_[stub].pc = trace.incoming;
+    info_[stub].linked = true;
+    ops_[stub] = std::uint64_t{target} << 32 | kNone;
     trace.incoming = stub;
     SetDistance(info_[stub].insn, trace.entry);
+}
+
+// Takes the branch of a trace that will not run again out of its target's list.
+void Translator::Unlink(std::uint32_t stub) noexcept {
+    const auto previous = static_cast<std::uint32_t>(ops_[stub]);
+    const std::uint32_t next = info_[stub].pc;
+    if (previous != kNone) {
+        info_[previous].pc = next;
+    } else {
+        traces_.find(static_cast<std::uint32_t>(ops_[stub] >> 32))->second.incoming = next;
+    }
+    if (next != kNone) ops_[next] = (ops_[next] & ~std::uint64_t{kNone}) | previous;
+}
+
+void Translator::Remove(std::unordered_map<std::uint32_t, Trace>::iterator position) {
+    Trace& trace = position->second;
+    for (const Form& form : {trace.compact, trace.specialised}) {
+        if (form.header == kNone) continue;
+        for (std::uint32_t stub = form.end - 1; info_[stub].link; --stub) {
+            if (info_[stub].linked) Unlink(stub);
+        }
+    }
+    for (std::uint32_t stub = trace.incoming; stub != kNone;) {
+        OpInfo& info = info_[stub];
+        SetDistance(info.insn, (stub - 1) * 8);
+        ops_[stub] = kernel_.encode({.id = OpId::LINK});
+        info.linked = false;
+        stub = std::exchange(info.pc, position->first);
+    }
+    removed_.push_back(position->first);
+    traces_.erase(position);
+}
+
+const std::vector<std::uint32_t>& Translator::Invalidate(std::uint64_t start, std::uint64_t end) {
+    removed_.clear();
+    index_.Take(start, end, [this](std::uint32_t header) {
+        const auto found = traces_.find(info_[header].pc);
+        if (found == traces_.end()) return;
+        // The trace may have been removed and translated again since.
+        if (found->second.compact.header == header || found->second.specialised.header == header) Remove(found);
+    });
+    if (!removed_.empty() && traces_.empty()) Flush();  // nothing to lose
+    return removed_;
 }
 
 void Translator::Redirect(Trace& trace, std::uint32_t entry) noexcept {
@@ -1505,7 +2023,7 @@ void Translator::Redirect(Trace& trace, std::uint32_t entry) noexcept {
 bool Translator::Promote(std::uint32_t pc, std::uint32_t& entry, bool& flushed) {
     flushed = false;
     Trace& trace = traces_.find(pc)->second;
-    if (trace.specialised == kNone) {
+    if (trace.specialised.header == kNone) {
         flushed = Reserve();
         if (flushed) {
             bool again = false;
@@ -1515,15 +2033,15 @@ bool Translator::Promote(std::uint32_t pc, std::uint32_t& entry, bool& flushed) 
         trace.specialised = Build(pc, false, has_batches);
         stats_.promotions += 1;
     }
-    Redirect(trace, trace.specialised * 8);
+    Redirect(trace, trace.specialised.header * 8);
     entry = trace.entry;
     return true;
 }
 
 std::uint32_t Translator::Demote(std::uint32_t pc) noexcept {
     const auto found = traces_.find(pc);
-    if (found == traces_.end() || found->second.compact == kNone || (found->second.entry & 1) != 0) return 0;
-    const std::uint32_t header = found->second.compact;
+    if (found == traces_.end() || found->second.compact.header == kNone || (found->second.entry & 1) != 0) return 0;
+    const std::uint32_t header = found->second.compact.header;
     ops_[header] &= ~(std::uint64_t{0xFFFF} << 32);
     stats_.demotions += 1;
     Redirect(found->second, header * 8 | 1);
@@ -1579,6 +2097,7 @@ void Translator::Flush() noexcept {
     absorbed_.clear();
     traces_.clear();
     records_.clear();
+    index_.Clear();
     ++stats_.flushes;
 }
 

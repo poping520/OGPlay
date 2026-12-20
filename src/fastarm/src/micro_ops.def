@@ -121,6 +121,10 @@ FASTARM_OP(LINK, 0)    // unresolved direct branch
 #ifndef FASTARM_FUSED_OP
 #define FASTARM_FUSED_OP(name, arity)
 #endif
+// The same for handlers that start with VFP_ENVIRONMENT, see kernel_arm64.S.
+#ifndef FASTARM_FLOAT_OP
+#define FASTARM_FLOAT_OP(name, arity) FASTARM_FUSED_OP(name, arity)
+#endif
 // a = b op (c shifted by imm)
 FASTARM_FUSED_OP(ADD_LSL, 3)
 FASTARM_FUSED_OP(ORR_LSL, 3)
@@ -160,4 +164,116 @@ FASTARM_FUSED_OP(PUSH2, 2)      // GROUP_STMDB of sp, then STP of a, b
 FASTARM_FUSED_OP(POP2, 2)       // GROUP_LDMIA of sp, then LDP of a, b
 FASTARM_FUSED_OP(LDR1_BXR, 0)   // last word of the group is the jump target; imm = retired count
 FASTARM_FUSED_OP(LDR1_GUARD, 0) // LDR1 of T, then GUARD of T
+// VFP. Registers are data: a data imm is {n, m, 0, d} from the low byte up, a transfer imm {offset, base, 0, register}
+// with 16 and 6 bits in front. All are indices from the start of the context, see FA_VFP_DEPTH_S; the base is a published
+// core register or the literal base. Every guest instruction keeps an op of its own that can run alone, but a group
+// handler also does the ops behind it.
+FASTARM_FUSED_OP(VGROUP_S, 0)   // a, b = low and high byte of the shape index
+FASTARM_FUSED_OP(VGROUP_D, 0)
+FASTARM_FUSED_OP(VLD_S, 1)      // transfer with the core register a as base, which it publishes
+FASTARM_FUSED_OP(VLD_D, 1)
+FASTARM_FUSED_OP(VST_S, 1)
+FASTARM_FUSED_OP(VST_D, 1)
+FASTARM_FUSED_OP(PUBLISH, 1)    // Context::regs[a] = a
+FASTARM_FUSED_OP(PUBLISH2, 2)
+FASTARM_FUSED_OP(VLITERAL_S, 0) // Context::literal_base = imm, and the load in the next slot
+FASTARM_FUSED_OP(VLITERAL_D, 0)
+FASTARM_FLOAT_OP(VNMUL_S, 0)
+FASTARM_FLOAT_OP(VNMUL_D, 0)
+FASTARM_FLOAT_OP(VNMLA_S, 0)
+FASTARM_FLOAT_OP(VNMLA_D, 0)
+FASTARM_FLOAT_OP(VNMLS_S, 0)
+FASTARM_FLOAT_OP(VNMLS_D, 0)
+FASTARM_FLOAT_OP(VDIV_S, 0)
+FASTARM_FLOAT_OP(VDIV_D, 0)
+FASTARM_FUSED_OP(VIMM_S, 0)     // imm = value | d; the low bits of the value are zero
+FASTARM_FUSED_OP(VIMM_D, 0)     // same with the upper half
+FASTARM_FLOAT_OP(VCVT_S_S32, 0) // to single from signed
+FASTARM_FLOAT_OP(VCVT_S_U32, 0)
+FASTARM_FLOAT_OP(VCVT_D_S32, 0)
+FASTARM_FLOAT_OP(VCVT_D_U32, 0)
+// One operand, m
+FASTARM_FLOAT_OP(VSQRT_S, 0)
+FASTARM_FLOAT_OP(VSQRT_D, 0)
+FASTARM_FUSED_OP(VMOV_S, 0)
+FASTARM_FUSED_OP(VMOV_D, 0)
+FASTARM_FUSED_OP(VABS_S, 0)
+FASTARM_FUSED_OP(VABS_D, 0)
+FASTARM_FUSED_OP(VNEG_S, 0)
+FASTARM_FUSED_OP(VNEG_D, 0)
+FASTARM_FLOAT_OP(VCVT_DS, 0) // d = double(m)
+FASTARM_FLOAT_OP(VCVT_SD, 0)
+FASTARM_FLOAT_OP(VCVT_S32_S, 0) // to signed from single, towards zero
+FASTARM_FLOAT_OP(VCVT_U32_S, 0)
+FASTARM_FLOAT_OP(VCVT_S32_D, 0)
+FASTARM_FLOAT_OP(VCVT_U32_D, 0)
+// The same with m in v0
+FASTARM_FLOAT_OP(VSQRT_S_0, 0)
+FASTARM_FLOAT_OP(VSQRT_D_0, 0)
+FASTARM_FUSED_OP(VMOV_S_0, 0)
+FASTARM_FUSED_OP(VMOV_D_0, 0)
+FASTARM_FUSED_OP(VABS_S_0, 0)
+FASTARM_FUSED_OP(VABS_D_0, 0)
+FASTARM_FUSED_OP(VNEG_S_0, 0)
+FASTARM_FUSED_OP(VNEG_D_0, 0)
+FASTARM_FLOAT_OP(VCVT_DS_0, 0)
+FASTARM_FLOAT_OP(VCVT_SD_0, 0)
+FASTARM_FLOAT_OP(VCVT_S32_S_0, 0)
+FASTARM_FLOAT_OP(VCVT_U32_S_0, 0)
+FASTARM_FLOAT_OP(VCVT_S32_D_0, 0)
+FASTARM_FLOAT_OP(VCVT_U32_D_0, 0)
+FASTARM_FUSED_OP(VPUT, 1)       // word imm = a
+FASTARM_FUSED_OP(VGET, 1)
+FASTARM_FUSED_OP(VPUT2, 2)      // words imm[7:0] and imm[15:8] = a, b
+FASTARM_FUSED_OP(VGET2, 2)
+FASTARM_FUSED_OP(VBLOCK_LD, 0)  // a + 1 words from word imm on, from T
+FASTARM_FUSED_OP(VBLOCK_ST, 0)  // in pairs of words
+FASTARM_FUSED_OP(VBLOCK_STD, 0) // in pairs of doublewords
+FASTARM_FUSED_OP(VFLAGS, 0)     // NZCV = FPSCR.NZCV
+FASTARM_FUSED_OP(VMRS, 1)       // a = FPSCR
+FASTARM_FUSED_OP(VMSR, 1)
+// Comparisons in four variants: single, signalling single, double, signalling double.
+FASTARM_FLOAT_OP(VCMP_S, 0)
+FASTARM_FLOAT_OP(VCMPE_S, 0)
+FASTARM_FLOAT_OP(VCMP_D, 0)
+FASTARM_FLOAT_OP(VCMPE_D, 0)
+// Together with VFLAGS. Then the same with the first operand in v0, and with the second.
+FASTARM_FLOAT_OP(VCMPF_S, 0)
+FASTARM_FLOAT_OP(VCMPFE_S, 0)
+FASTARM_FLOAT_OP(VCMPF_D, 0)
+FASTARM_FLOAT_OP(VCMPFE_D, 0)
+FASTARM_FLOAT_OP(VCMPF_S_N, 0)
+FASTARM_FLOAT_OP(VCMPFE_S_N, 0)
+FASTARM_FLOAT_OP(VCMPF_D_N, 0)
+FASTARM_FLOAT_OP(VCMPFE_D_N, 0)
+FASTARM_FLOAT_OP(VCMPF_S_M, 0)
+FASTARM_FLOAT_OP(VCMPFE_S_M, 0)
+FASTARM_FLOAT_OP(VCMPF_D_M, 0)
+FASTARM_FLOAT_OP(VCMPFE_D_M, 0)
+// Together with VFLAGS and BCC, a = condition
+FASTARM_FLOAT_OP(VCMPB_S, 1)
+FASTARM_FLOAT_OP(VCMPBE_S, 1)
+FASTARM_FLOAT_OP(VCMPB_D, 1)
+FASTARM_FLOAT_OP(VCMPBE_D, 1)
+FASTARM_FLOAT_OP(VCMPB_S_N, 1)
+FASTARM_FLOAT_OP(VCMPBE_S_N, 1)
+FASTARM_FLOAT_OP(VCMPB_D_N, 1)
+FASTARM_FLOAT_OP(VCMPBE_D_N, 1)
+FASTARM_FLOAT_OP(VCMPB_S_M, 1)
+FASTARM_FLOAT_OP(VCMPBE_S_M, 1)
+FASTARM_FLOAT_OP(VCMPB_D_M, 1)
+FASTARM_FLOAT_OP(VCMPBE_D_M, 1)
+FASTARM_FLOAT_OP(VCMPB_S_LOOP, 1)
+FASTARM_FLOAT_OP(VCMPBE_S_LOOP, 1)
+FASTARM_FLOAT_OP(VCMPB_D_LOOP, 1)
+FASTARM_FLOAT_OP(VCMPBE_D_LOOP, 1)
+FASTARM_FLOAT_OP(VCMPB_S_N_LOOP, 1)
+FASTARM_FLOAT_OP(VCMPBE_S_N_LOOP, 1)
+FASTARM_FLOAT_OP(VCMPB_D_N_LOOP, 1)
+FASTARM_FLOAT_OP(VCMPBE_D_N_LOOP, 1)
+FASTARM_FLOAT_OP(VCMPB_S_M_LOOP, 1)
+FASTARM_FLOAT_OP(VCMPBE_S_M_LOOP, 1)
+FASTARM_FLOAT_OP(VCMPB_D_M_LOOP, 1)
+FASTARM_FLOAT_OP(VCMPBE_D_M_LOOP, 1)
 #undef FASTARM_FUSED_OP
+#undef FASTARM_FLOAT_OP

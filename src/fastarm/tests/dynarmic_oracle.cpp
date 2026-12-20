@@ -99,6 +99,11 @@ void Report(const std::string& message) {
     std::fflush(stdout);
 }
 
+bool IsVfp(std::uint32_t word, bool thumb) {
+    return (word & 0x0C000E00) == 0x0C000A00 && (word >> 24 & 3) != 3 &&
+           (thumb ? word >> 28 == 0xE : word >> 28 != 0xF);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -127,7 +132,11 @@ int main(int argc, char** argv) {
         cpu.InvalidateCode(GuestAddress{kCodeBase}, kCodeSize);
         cpu.State().regs = program.registers;
         cpu.State().cpsr = program.cpsr;
+        cpu.Vfp().regs = program.vfp;
+        cpu.Vfp().fpscr = program.fpscr;
         jit.ClearCache();
+        jit.ExtRegs() = program.vfp;
+        jit.SetFpscr(program.fpscr);
         jit.Regs() = program.registers;
         jit.SetCpsr(program.cpsr);
         oracle.ticks = 200000;
@@ -139,6 +148,7 @@ int main(int argc, char** argv) {
         const auto& actual = cpu.State().regs;
         return std::equal(actual.begin(), actual.end(), expected.begin()) &&
                ((jit.Cpsr() ^ cpu.State().cpsr) & 0xFE0FFC20) == 0 &&  // NZCVQ, GE, IT, T
+               jit.ExtRegs() == cpu.Vfp().regs && ((jit.Fpscr() ^ cpu.Vfp().fpscr) & 0xF7F7009F) == 0 &&
                std::memcmp(oracle.data.data(), data, kDataSize) == 0;
     };
     const auto report_state = [&] {
@@ -147,16 +157,58 @@ int main(int argc, char** argv) {
             if (jit.Regs()[i] != cpu.State().regs[i])
                 Report("  r" + std::to_string(i) + " " + Hex(jit.Regs()[i]) + " / " + Hex(cpu.State().regs[i]));
         }
+        Report("  fpscr " + Hex(jit.Fpscr()) + " / " + Hex(cpu.Vfp().fpscr));
+        for (unsigned i = 0; i < 64; ++i) {
+            if (jit.ExtRegs()[i] != cpu.Vfp().regs[i])
+                Report("  s" + std::to_string(i) + " " + Hex(jit.ExtRegs()[i]) + " / " + Hex(cpu.Vfp().regs[i]));
+        }
     };
 
     int mismatches = 0;
-    for (const bool thumb : {false, true}) {
+    for (const int mode : {0, 1, 2, 3}) {
+        const bool thumb = (mode & 1) != 0;
+        const bool vfp = mode >= 2;
         std::uint64_t compared = 0;
         std::uint64_t instructions = 0;
         std::uint64_t unpredictable = 0;
         for (std::uint64_t seed = 1; seed <= programs && mismatches < 5; ++seed) {
-            const test::Program program = test::MakeProgram(seed, thumb);
+            const test::Program program = test::MakeProgram(seed, thumb, vfp);
             start(program, seed);
+            if (vfp) {
+                // In step all the way: Dynarmic does not follow a change of the rounding mode through linked blocks.
+                ++compared;
+                for (int step = 0; step < 300; ++step) {
+                    const std::uint32_t pc = cpu.State().regs[15];
+                    const std::uint32_t before = cpu.Vfp().fpscr;
+                    if (cpu.Run(1).reason != StopReason::BudgetExhausted) break;
+                    (void)jit.Step();
+                    std::uint32_t raw = 0;
+                    std::memcpy(&raw, code + (pc - kCodeBase), 4);
+                    if (thumb) raw = raw << 16 | raw >> 16;
+                    if (oracle.refused) {
+                        // Short vectors are unpredictable for some registers, and two values of Stride always are.
+                        if (!IsVfp(raw, thumb) || (before & 0x00370000) != 0) break;
+                        ++mismatches;
+                        Report("MISMATCH " + Hex(raw) + " is executed, but refused by Dynarmic, fpscr before " +
+                               Hex(before));
+                        break;
+                    }
+                    ++instructions;
+                    // Dynarmic converts to 16-bit fixed point by way of 32 bits, with other exceptions.
+                    if ((raw & 0x0FBE0ED0) == 0x0EBE0A40) jit.SetFpscr(cpu.Vfp().fpscr);
+                    if (thumb && (raw & 0xFFFFF0FF) == 0xF3EF8000) {  // MRS, see RandomThumbProgram
+                        jit.Regs()[raw >> 8 & 15] = cpu.State().regs[raw >> 8 & 15];
+                    }
+                    if (same_state()) continue;
+                    ++mismatches;
+                    Report("MISMATCH seed " + std::to_string(seed) + " step " + std::to_string(step) + " at " +
+                           Hex(pc) + ", next word " + Hex(raw) + ", fpscr before " + Hex(before));
+                    report_state();
+                    break;
+                }
+                unpredictable += oracle.refused ? 1 : 0;
+                continue;
+            }
             const RunResult result = cpu.Run(100000);
             if (result.reason != StopReason::SupervisorCall) continue;
             while (!oracle.stopped && oracle.ticks > 0)
@@ -191,8 +243,8 @@ int main(int argc, char** argv) {
             }
             report_state();
         }
-        Report(std::string(thumb ? "thumb" : "a32") + ": compared " + std::to_string(compared) + " of " +
-               std::to_string(programs) + " programs (" + std::to_string(unpredictable) + " unpredictable), " +
+        Report(std::string(thumb ? "thumb" : "a32") + (vfp ? " vfp" : "") + ": compared " + std::to_string(compared) +
+               " of " + std::to_string(programs) + " programs (" + std::to_string(unpredictable) + " unpredictable), " +
                std::to_string(instructions) + " instructions, " + std::to_string(mismatches) + " mismatches");
         if (compared == 0) ++mismatches;
     }
@@ -250,6 +302,58 @@ int main(int argc, char** argv) {
     }
     Report("single thumb instructions: " + std::to_string(accepted) + " compared, " + std::to_string(mismatches) +
            " mismatches");
+
+    // VFP instructions of random bits, for the encodings that must be refused: executing one that Dynarmic refuses is a
+    // mismatch, and refusing must leave everything as it was.
+    std::uint64_t executed = 0;
+    std::uint64_t rejected = 0;
+    for (std::uint64_t i = 0; i < 2 * singles && mismatches < 5; ++i) {
+        test::Random random(i + 1);
+        const bool thumb = (i & 1) != 0;
+        std::uint32_t raw = 0xEC000A00 | (random.Next() & 0x03FFF1FF);
+        if (random.Below(2) == 0) raw = (raw & ~0x01000010U) | 0x02B00040;  // more of the forms with one operand
+        if (random.Below(2) == 0) raw |= 0x02000000;
+        if ((raw & 0x03000000) == 0x03000000) raw &= ~0x01000000U;
+        test::Program program;
+        program.code = {static_cast<std::uint16_t>(thumb ? raw >> 16 : raw),
+                        static_cast<std::uint16_t>(thumb ? raw : raw >> 16)};
+        for (std::uint32_t& value : program.registers)
+            value = kDataBase + 0x1000 + 4 * random.Below(0x1000);
+        program.registers[15] = kCodeBase;
+        for (std::uint32_t& value : program.vfp)
+            value = random.Below(2) == 0 ? InterestingValue(random) : random.Next();
+        program.fpscr = random.Next() & 0xF7C0009F;
+        program.cpsr = (random.Next() & 0xF80F0000) | (thumb ? 0x30 : 0x10);
+        if (thumb && random.Below(4) == 0) program.cpsr |= 0xE800;  // last one of an IT block, always
+        start(program, i);
+        const StopReason reason = cpu.Run(1).reason;
+        (void)jit.Step();
+        const bool unsupported = reason == StopReason::UnsupportedInstruction;
+        if (unsupported != oracle.refused) {
+            ++refused[std::string(thumb ? "thumb" : "a32") +
+                      (unsupported ? " vfp, fastarm refuses " : " vfp, dynarmic refuses ") + Hex(raw & 0xFFFF0FF0)];
+        }
+        if (unsupported) {
+            ++rejected;
+            if (cpu.State().regs == program.registers && cpu.State().cpsr == program.cpsr &&
+                cpu.Vfp().regs == program.vfp && cpu.Vfp().fpscr == program.fpscr) {
+                continue;
+            }
+        } else if (!oracle.refused) {
+            ++executed;
+            if ((raw & 0x0FBE0ED0) == 0x0EBE0A40) jit.SetFpscr(cpu.Vfp().fpscr);  // as above
+            if (reason == StopReason::MemoryFault || same_state()) continue;
+        }
+        ++mismatches;
+        Report("MISMATCH vfp instruction " + Hex(raw) + (thumb ? " thumb" : " a32") +
+               (unsupported      ? ", refused but not without effect"
+                : oracle.refused ? ", refused by Dynarmic"
+                                 : "") +
+               ", fpscr before " + Hex(program.fpscr));
+        if (!unsupported && !oracle.refused) report_state();
+    }
+    Report("single vfp instructions: " + std::to_string(executed) + " compared, " + std::to_string(rejected) +
+           " refused, " + std::to_string(mismatches) + " mismatches");
     if (argc > 3) {
         for (const auto& [form, count] : refused)
             Report("  " + form + " x" + std::to_string(count));

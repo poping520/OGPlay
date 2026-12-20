@@ -39,11 +39,159 @@ struct Program {
     std::vector<std::uint16_t> code;
     std::array<std::uint32_t, 16> registers{};
     std::uint32_t cpsr = 0x10;
+    std::array<std::uint32_t, 64> vfp{};
+    std::uint32_t fpscr = 0;
 };
+
+// Bit patterns around the borders of the formats, and ordinary numbers of similar size, which cancel and round.
+inline std::uint32_t InterestingSingle(Random& random) {
+    constexpr std::uint32_t kValues[] = {0,          1,          0x007FFFFF, 0x00800000, 0x00800001, 0x3F800000,
+                                         0x3F800001, 0x3F7FFFFF, 0x7F7FFFFF, 0x7F800000, 0x7FC00000, 0x7FC12345,
+                                         0x7F800001, 0x7FA00000, 0x4F000000, 0x4EFFFFFF, 0x4F800000, 0x34000000,
+                                         0x3F000000, 0x477FE000, 0x477FF000, 0x33800000, 0x38800000, 0x387FC000};
+    const std::uint32_t sign = random.Below(2) << 31;
+    switch (random.Below(4)) {
+    case 0: return sign | kValues[random.Below(24)];
+    case 1: return random.Next();
+    case 2: return sign | (random.Next() & 0x00FFFFFF);  // small and denormal
+    default: return sign | (0x3C000000 + (random.Next() & 0x07FFFFFF));
+    }
+}
+
+inline std::uint64_t InterestingDouble(Random& random) {
+    constexpr std::uint64_t kValues[] = {
+        0,
+        1,
+        0x000FFFFFFFFFFFFF,
+        0x0010000000000000,
+        0x3FF0000000000000,
+        0x3FF0000000000001,
+        0x7FEFFFFFFFFFFFFF,
+        0x7FF0000000000000,
+        0x7FF8000000000000,
+        0x7FF8000012345678,
+        0x7FF0000000000001,
+        0x41DFFFFFFFC00000,  // 2^31 - 1
+        0x41E0000000000000,
+        0x41DFFFFFFFE00000,  // 2^31 - 0.5
+        0x41EFFFFFFFE00000,
+        0x41F0000000000000,
+        0x3810000000000000,  // smallest normal single
+        0x380FFFFFE0000000,
+        0x36A0000000000000,  // smallest single
+        0x3690000000000000,
+        0x47EFFFFFE0000000,  // greatest single
+        0x47EFFFFFF0000000,
+        0x3FE0000000000000,
+        0x3FF8000000000000,
+    };
+    const std::uint64_t sign = std::uint64_t{random.Below(2)} << 63;
+    const std::uint64_t bits = std::uint64_t{random.Next()} << 32 | random.Next();
+    switch (random.Below(4)) {
+    case 0: return sign | kValues[random.Below(24)];
+    case 1: return bits;
+    case 2: return sign | ((0x3800000000000000 + (bits & 0x01FFFFFFFFFFFFFF)));  // around the range of singles
+    default: return sign | (0x3F80000000000000 + (bits & 0x00FFFFFFFFFFFFFF));
+    }
+}
+
+inline std::array<std::uint32_t, 64> RandomVfpRegisters(Random& random) {
+    std::array<std::uint32_t, 64> registers{};
+    for (unsigned i = 0; i < 64; i += 2) {
+        if (random.Below(2) == 0) {
+            registers[i] = InterestingSingle(random);
+            registers[i + 1] = InterestingSingle(random);
+        } else {
+            const std::uint64_t value = InterestingDouble(random);
+            registers[i] = static_cast<std::uint32_t>(value);
+            registers[i + 1] = static_cast<std::uint32_t>(value >> 32);
+        }
+    }
+    return registers;
+}
+
+// An unconditional VFP instruction; the encoding is the same for A32 and T32. Registers are taken from a few neighbours
+// so that results get used, in either precision.
+// `vectors`: short vectors may be enabled. Half-precision conversions are left out then: they stay scalar, but Dynarmic
+// repeats them.
+inline std::uint32_t RandomVfp(Random& random, std::uint32_t pointer, bool vectors) {
+    constexpr std::uint32_t kBase = 0xEE000A00;
+    const std::uint32_t wide = random.Below(3) == 0 ? 1U << 8 : 0;
+    const auto field = [&random](unsigned low, unsigned extra, bool is_wide) {
+        std::uint32_t number = random.Below(3) == 0 ? random.Below(32) : random.Below(is_wide ? 5 : 10);
+        if (is_wide && random.Below(8) == 0) number |= 16;
+        return is_wide ? (number & 15) << low | (number >> 4) << extra : (number >> 1) << low | (number & 1) << extra;
+    };
+    const bool is_wide = wide != 0;
+    const std::uint32_t d = field(12, 22, is_wide);
+    const std::uint32_t n = field(16, 7, is_wide);
+    const std::uint32_t m = field(0, 5, is_wide);
+    const std::uint32_t core = random.Below(9);
+    const std::uint32_t kind = random.Below(32);
+    if (kind < 12) {
+        constexpr std::uint32_t kOps[] = {0x00300000, 0x00300040, 0x00200000, 0x00000000, 0x00000040, 0x00200040,
+                                          0x00100000, 0x00100040, 0x00800000, 0x00300000, 0x00200000, 0x00000000};
+        return kBase | wide | kOps[kind] | d | n | m;
+    }
+    switch (kind) {
+    case 12: return kBase | wide | 0x00B00040 | random.Below(2) << 7 | random.Below(2) << 16 | d | m;
+    case 13: return kBase | wide | 0x00B00000 | random.Below(16) << 16 | random.Below(16) | d;
+    case 14: {  // between the precisions
+        return kBase | wide | 0x00B700C0 | field(12, 22, !is_wide) | m;
+    }
+    case 15:
+        if (vectors) return 0xEEF1FA10;
+        return kBase | 0x00B20040 | random.Below(2) << 16 | random.Below(2) << 7 | field(12, 22, false) |
+               field(0, 5, false);
+    case 16: return kBase | wide | 0x00B80040 | random.Below(2) << 7 | d | field(0, 5, false);
+    case 17: return kBase | wide | 0x00BC0040 | random.Below(2) << 16 | random.Below(2) << 7 | field(12, 22, false) | m;
+    case 18: {
+        const std::uint32_t word_sized = random.Below(2);
+        const std::uint32_t imm = random.Below(word_sized != 0 ? 32 : 17);
+        return kBase | wide | 0x00BA0040 | random.Below(2) << 18 | random.Below(2) << 16 | word_sized << 7 | d |
+               imm >> 1 | (imm & 1) << 5;
+    }
+    case 19: return kBase | wide | 0x00B40040 | random.Below(2) << 7 | (random.Below(3) == 0 ? d | 1U << 16 : d | m);
+    case 20: return 0xEEF1FA10;  // vmrs APSR_nzcv, fpscr
+    case 21:
+        switch (random.Below(5)) {
+        case 0: return 0xEE000A10 | random.Below(2) << 20 | field(16, 7, false) | core << 12;
+        case 1: return 0xEE000B10 | random.Below(2) << 20 | random.Below(2) << 21 | field(16, 7, true) | core << 12;
+        case 2: return 0xEC400B10 | random.Below(2) << 20 | field(0, 5, true) | core << 12 | (core + 1) % 9 << 16;
+        case 3: {
+            const std::uint32_t pair = random.Below(31);
+            return 0xEC400A10 | random.Below(2) << 20 | pair >> 1 | (pair & 1) << 5 | core << 12 | (core + 1) % 9 << 16;
+        }
+        default: return 0xEEF10A10 | core << 12;  // vmrs
+        }
+    default: break;
+    }
+    const std::uint32_t load = random.Below(2) << 20;
+    if (kind < 30) {
+        const std::uint32_t literal = random.Below(16) == 0 ? 15 : pointer;
+        return 0xED000A00 | wide | (literal == 15 ? 1U << 20 | 1U << 23 : load | random.Below(2) << 23) |
+               literal << 16 | d | random.Below(random.Below(8) == 0 ? 256 : 12);
+    }
+    const std::uint32_t first = random.Below(is_wide ? 20 : 24);
+    const std::uint32_t count = 1 + random.Below(8);
+    constexpr std::uint32_t kModes[] = {1U << 23, 1U << 23 | 1U << 21, 1U << 24 | 1U << 21};
+    const std::uint32_t registers =
+        is_wide ? (first & 15) << 12 | (first >> 4) << 22 : (first >> 1) << 12 | (first & 1) << 22;
+    const std::uint32_t words = is_wide ? count * 2 + (random.Below(8) == 0 ? 1 : 0) : count;
+    return 0xEC000A00 | wide | kModes[random.Below(3)] | load | pointer << 16 | registers | words;
+}
+
+// Value of FPSCR without flags: any rounding mode, flushing and NaN handling.
+inline std::uint32_t RandomFpscr(Random& random, bool vectors) {
+    std::uint32_t value = random.Below(2) == 0 ? 0 : random.Below(32) << 22;
+    if (vectors && random.Below(2) == 0) value |= (1 + random.Below(3)) << 16;
+    return value;
+}
 
 class RandomProgram {
 public:
-    explicit RandomProgram(std::uint64_t seed) : random_(seed) {
+    explicit RandomProgram(std::uint64_t seed, bool vfp = false)
+        : random_(seed), vfp_(vfp), vectors_(vfp && seed % 16 == 0) {
         const std::uint32_t body = 8 + random_.Below(60);
         Emit(0xE3A0C000 | (1 + random_.Below(5)));  // mov r12, #n
         const std::size_t loop = words_.size();
@@ -285,7 +433,22 @@ private:
         }
     }
 
+    void Vfp() {
+        if (random_.Below(24) == 0) {
+            const std::uint32_t fpscr = RandomFpscr(random_, vectors_);
+            const std::uint32_t rd = Free() << 12;
+            Emit(0xE3000000 | rd | (random_.Below(4) == 0 ? random_.Below(256) : 0));  // movw
+            Emit(0xE3400000 | rd | (fpscr >> 28) << 16 | (fpscr >> 16 & 0xFFF));       // movt
+            Emit(0xEEE10A10 | rd);                                                     // vmsr
+            return;
+        }
+        for (std::uint32_t i = 1 + random_.Below(10); i > 0; --i)
+            Emit((RandomVfp(random_, Pointer(), vectors_) & 0x0FFFFFFF) |
+                 (random_.Below(16) == 0 ? random_.Below(14) << 28 : 14U << 28));
+    }
+
     void Instruction(std::uint32_t remaining) {
+        if (vfp_ && random_.Below(3) == 0) return Vfp();
         switch (random_.Below(13)) {
         case 12: Dsp(); break;
         case 0:
@@ -314,6 +477,8 @@ private:
     }
 
     Random random_;
+    bool vfp_;
+    bool vectors_;
     std::vector<std::uint32_t> words_;
     std::uint32_t pad_ = 0;
 };
@@ -322,7 +487,8 @@ private:
 // Same register conventions; low registers become pointers right before the 16-bit transfers that need one.
 class RandomThumbProgram {
 public:
-    explicit RandomThumbProgram(std::uint64_t seed) : random_(seed ^ 0x5EED0000) {
+    explicit RandomThumbProgram(std::uint64_t seed, bool vfp = false)
+        : random_(seed ^ 0x5EED0000), vfp_(vfp), vectors_(vfp && seed % 16 == 0) {
         if (random_.Below(2) == 0) Narrow(0xBF00);
         const std::uint32_t body = 8 + random_.Below(60);
         // mov.w r12, #n; enough rounds to get traces promoted for some of the programs.
@@ -705,6 +871,8 @@ private:
             } else if (i + 1 == size && kind == 1) {
                 calls_.push_back(code_.size());
                 Wide(0);
+            } else if (vfp_ && kind > 7) {
+                Wide(RandomVfp(random_, Pointer(), vectors_));
             } else if (kind < 5) {
                 const std::uint32_t rt = Free();
                 Wide((random_.Below(2) == 0 ? 0xF8C00000U : 0xF8D00000U) | Pointer() << 16 | rt << 12 |
@@ -731,7 +899,22 @@ private:
         }
     }
 
+    void Vfp() {
+        if (random_.Below(24) == 0) {
+            const std::uint32_t fpscr = RandomFpscr(random_, vectors_);
+            const std::uint32_t rd = Free();
+            Wide(0xF2400000 | rd << 8 | (random_.Below(4) == 0 ? random_.Below(256) : 0));  // movw, movt, vmsr
+            Wide(0xF2C00000 | rd << 8 | (fpscr >> 28) << 16 | (fpscr >> 27 & 1) << 26 | (fpscr >> 24 & 7) << 12 |
+                 (fpscr >> 16 & 0xFF));
+            Wide(0xEEE10A10 | rd << 12);
+            return;
+        }
+        for (std::uint32_t i = 1 + random_.Below(10); i > 0; --i)
+            Wide(RandomVfp(random_, Pointer(), vectors_));
+    }
+
     void Item() {
+        if (vfp_ && random_.Below(3) == 0) return Vfp();
         switch (random_.Below(16)) {
         case 0:
         case 1: Memory(); break;
@@ -777,22 +960,31 @@ private:
     }
 
     Random random_;
+    bool vfp_;
+    bool vectors_;
     std::vector<std::uint16_t> code_;
     std::vector<std::size_t> starts_;
     std::vector<std::size_t> calls_;
     std::vector<Jump> jumps_;
 };
 
-inline Program MakeProgram(std::uint64_t seed, bool thumb) {
+inline Program MakeProgram(std::uint64_t seed, bool thumb, bool vfp = false) {
+    Program program;
     if (thumb) {
-        const RandomThumbProgram random(seed);
-        return {random.Code(), random.registers, random.flags | 0x30};
+        const RandomThumbProgram random(seed, vfp);
+        program = {random.Code(), random.registers, random.flags | 0x30};
+    } else {
+        const RandomProgram random(seed, vfp);
+        program = {{}, random.registers, random.flags | 0x10};
+        for (const std::uint32_t word : random.Words()) {
+            program.code.push_back(static_cast<std::uint16_t>(word));
+            program.code.push_back(static_cast<std::uint16_t>(word >> 16));
+        }
     }
-    const RandomProgram random(seed);
-    Program program{{}, random.registers, random.flags | 0x10};
-    for (const std::uint32_t word : random.Words()) {
-        program.code.push_back(static_cast<std::uint16_t>(word));
-        program.code.push_back(static_cast<std::uint16_t>(word >> 16));
+    if (vfp) {
+        Random random(seed + 0x1234567);
+        program.vfp = RandomVfpRegisters(random);
+        program.fpscr = RandomFpscr(random, seed % 16 == 0) | (random.Next() & 0xF000009F);
     }
     return program;
 }

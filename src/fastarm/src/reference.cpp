@@ -1,5 +1,8 @@
 #include "reference.h"
 
+#include "hook_scope.h"
+#include "vfp.h"
+
 #include <atomic>
 #include <bit>
 #include <cstring>
@@ -101,8 +104,12 @@ public:
         case 3: known = Bit(insn_, 4) ? Media() : LoadStoreWord(true); break;
         case 4: known = LoadStoreMultiple(); break;
         case 5: known = Branch(); break;
+        case 6: known = Vfp(); break;
         case 7:
-            if (!Bit(insn_, 24)) return Unsupported();
+            if (!Bit(insn_, 24)) {
+                known = Vfp();
+                break;
+            }
             result_.svc_immediate = Bits(insn_, 23, 0);
             result_.status = StepStatus::Supervisor;
             context_.nzcv = WithIt(nzcv_, d_.it);
@@ -180,7 +187,7 @@ private:
             std::memcpy(&value, bytes, sizeof(value));
             return true;
         }
-        if (host_ != nullptr && host_->ReadMemory(GuestAddress{address}, size, value)) return true;
+        if (host_ != nullptr && ReadHook(address, size, value)) return true;
         return Fault(address + i, AccessType::Read);
     }
 
@@ -198,8 +205,18 @@ private:
                 *targets[i] = static_cast<std::uint8_t>(value >> (8 * i));
             return true;
         }
-        if (host_ != nullptr && host_->WriteMemory(GuestAddress{address}, size, value)) return true;
+        if (host_ != nullptr && WriteHook(address, size, value)) return true;
         return Fault(address + i, AccessType::Write);
+    }
+
+    bool ReadHook(std::uint32_t address, std::uint32_t size, std::uint32_t& value) {
+        const HookScope scope(context_, HookScope::After::Guest);
+        return host_->ReadMemory(GuestAddress{address}, size, value);
+    }
+
+    bool WriteHook(std::uint32_t address, std::uint32_t size, std::uint32_t value) {
+        const HookScope scope(context_, HookScope::After::Guest);
+        return host_->WriteMemory(GuestAddress{address}, size, value);
     }
 
     // A store of several words. Mapped memory is written last, when nothing can refuse the store any more.
@@ -769,6 +786,73 @@ private:
         }
         if (!load && !WriteWords(address, values, count)) return true;
         if (w) regs_[rn] = u ? base + size : base - size;
+        return true;
+    }
+
+    // Nothing can fail after the first change of a VFP register, so they are written directly.
+    bool Vfp() {
+        std::uint32_t* const file = context_.vfp.regs.data();
+        const unsigned rt = Bits(insn_, 15, 12);
+        const unsigned rn = Bits(insn_, 19, 16);
+        const bool load = Bit(insn_, 20);
+        const bool wide = Bit(insn_, 8);
+        const unsigned d = VfpWord(rt, Bit(insn_, 22), wide);
+        switch (Classify(d_)) {
+        case Class::VfpData:
+        case Class::VfpCompare: return ExecuteVfpData(context_, insn_);
+        case Class::VfpMove: {
+            std::uint32_t& word = file[VfpMoveWord(insn_)];
+            (load ? regs_[rt] : word) = load ? word : regs_[rt];
+            return true;
+        }
+        case Class::VfpMovePair: {
+            std::uint32_t* const words = file + VfpWord(Bits(insn_, 3, 0), Bit(insn_, 5), wide);
+            if (load) {
+                regs_[rt] = words[0];
+                regs_[rn] = words[1];
+            } else {
+                words[0] = regs_[rt];
+                words[1] = regs_[rn];
+            }
+            return true;
+        }
+        case Class::VfpFlags: nzcv_ = (nzcv_ & 0x0FFFFFFF) | context_.fpscr_nzcv; return true;
+        case Class::VfpControl:
+            HookScope::RestoreHost(context_);
+            if (load) {
+                regs_[rt] = context_.vfp.fpscr | context_.fpscr_nzcv;
+            } else {
+                context_.vfp.fpscr = regs_[rt] & kFpscrMask & 0x0FFFFFFF;
+                context_.fpscr_nzcv = regs_[rt] & 0xF0000000;
+            }
+            return true;
+        case Class::VfpSingle: {
+            const std::uint32_t address = regs_[rn] + (Bit(insn_, 23) ? d_.imm : 0U - d_.imm);
+            VfpTransfer(address, file + d, wide ? 2 : 1, load);
+            context_.vfp_result[0] = file[d];
+            context_.vfp_result[1] = wide ? file[d + 1] : 0;
+            return true;
+        }
+        case Class::VfpMultiple: {
+            const bool up = Bit(insn_, 23);
+            const std::uint32_t base = regs_[rn];
+            const unsigned count = Bits(insn_, 7, 0) & (wide ? ~1U : ~0U);
+            if (VfpTransfer(up ? base : base - d_.imm, file + d, count, load) && Bit(insn_, 21)) {
+                regs_[rn] = up ? base + d_.imm : base - d_.imm;
+            }
+            return true;
+        }
+        default: return false;
+        }
+    }
+
+    bool VfpTransfer(std::uint32_t address, std::uint32_t* words, unsigned count, bool load) {
+        if (!load) return WriteWords(address, words, count);
+        std::uint32_t values[32];
+        for (unsigned i = 0; i < count; ++i) {
+            if (!Read(address + 4 * i, 4, values[i])) return false;
+        }
+        std::memcpy(words, values, count * 4);
         return true;
     }
 

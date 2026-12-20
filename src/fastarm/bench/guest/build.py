@@ -19,6 +19,8 @@ R_ARM_THM_CALL, R_ARM_THM_JUMP24, R_ARM_THM_JUMP11, R_ARM_THM_JUMP8, R_ARM_THM_J
 R_ARM_THM_MOVW_ABS_NC, R_ARM_THM_MOVT_ABS = 47, 48
 FLAGS = ["--target=armv7a-none-eabi", "-O2", "-mfloat-abi=soft", "-ffreestanding", "-fno-builtin",
          "-fno-vectorize", "-fno-slp-vectorize", "-fno-exceptions", "-fno-unwind-tables", "-fomit-frame-pointer"]
+# As Android builds for armeabi-v7a.
+VFP_FLAGS = ["-mfpu=vfpv3-d16", "-mfloat-abi=softfp", "-ffp-contract=off", "-fno-math-errno"]
 
 
 def thumb_branch_offset(high, low):
@@ -114,9 +116,11 @@ def build(clang, base, thumb):
     image = bytearray(b"\0\xDF\0\xDF" if thumb else struct.pack("<I", 0xEF000000))  # svc #0: where programs return to
     entries = {}
     with tempfile.TemporaryDirectory() as directory:
-        for source in ("micro.s", "mixed.c", "game.c", "conditional.s"):
+        for source in ("micro.s", "mixed.c", "game.c", "conditional.s", "vfp.c"):
             output = pathlib.Path(directory) / (source + ".o")
             flags = [*FLAGS, "-mthumb" if thumb else "-marm"] + (["-DTHUMB"] if thumb else [])
+            if source == "vfp.c":
+                flags += VFP_FLAGS
             language = ["-x", "assembler-with-cpp"] if source.endswith(".s") else []
             subprocess.run([clang, *flags, *language, "-c", str(HERE / source), "-o", str(output)], check=True)
             start = len(image)

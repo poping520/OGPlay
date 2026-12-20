@@ -8,8 +8,11 @@
 //   NZCV     guest flags: no handler may clobber them, hence eor/cbnz instead of cmp
 //   w16/w17  entry: handler offset / imm of the current op; scratch afterwards
 //   x19      current op            x20  handler base        x21  remaining budget
-//   x22/x23  read / write table    x24  jump cache          x25  Context
-//   x26      scratch               x27  op arena            x28  header of the running trace
+//   x22/x23  read / write table    x24  jump cache, ops     x25  Context
+//   x26/x30  scratch               x27  Context::vfp_active x28  header of the running trace
+//   v0-v3    scratch; the guest's VFP registers stay in Context. v0 also keeps the result of a VFP op for the next one.
+//   FPCR     the guest's modes, FPSR its cumulative flags since fa_vfp_start, both only if x27 is not zero. A handler that
+//            depends on them starts with VFP_ENVIRONMENT, all others leave them alone.
 //   x18      reserved by the platform
 //
 // Guest registers always have zero upper halves.
@@ -375,7 +378,7 @@ fa_\name\()_end:
     ldr     x16, [x24, x16, lsl #3]
     eor     w26, w16, w15
     cbnz    w26, 8f
-    add     x19, x27, x16, lsr #32
+    add     x19, x24, x16, lsr #32
     orr     x26, x21, x19, lsl #63
     mov     x28, x19
     tbnz    x26, #63, 9f
@@ -684,8 +687,11 @@ fa_\name\()_end:
 .endm
 
 // Opens a handler whose address goes to a table.
-.macro TABLE_ENTRY
+.macro TABLE_ENTRY padding=0
     .p2align 4
+    .rept   \padding / 4
+    nop
+    .endr
 77: CONST_SECTION
     .long   77b - fa_base
     .popsection
@@ -887,6 +893,534 @@ fa_\name\()_end:
     b       fa_leave
 .endm
 
+// ---- VFP -----------------------------------------------------------------------------------------------------
+//
+// `r` is s or d, `sh` the scale of its indices.
+
+// Sets up the floating-point environment of the guest when the first instruction since the kernel was entered, or since
+// the last SVC, needs it. Comes first in a handler, which starts again afterwards. Where an earlier op of the trace has
+// done the check the translator lets ops enter the handler behind it. That is the entry that matters, so it is the one
+// that is aligned. Encode adds the padding to the address of a handler, the tables of VFP groups contain it.
+.macro VFP_ENVIRONMENT
+    .rept   FA_VFP_PADDING / 4
+    nop
+    .endr
+    cbz     x27, fa_vfp_start
+.endm
+
+// x16 = n, x26 = m, x17 = d
+.macro VFP_FIELDS
+    and     x16, x17, #0xff
+    ubfx    x26, x17, #8, #8
+    lsr     w17, w17, #24
+.endm
+
+.macro VFP_LOAD_NM r, sh
+    VFP_FIELDS
+    ldr     \r\()0, [x25, x16, lsl #\sh]
+    ldr     \r\()1, [x25, x26, lsl #\sh]
+.endm
+
+.macro VFP_STORE_D r, sh
+    str     \r\()0, [x25, x17, lsl #\sh]
+.endm
+
+.macro VFP_BRANCH_FAULT i, insn, reg
+    .if (\i) == 0
+    \insn   \reg, fa_vfp_fault0
+    .elseif (\i) == 1
+    \insn   \reg, fa_vfp_fault1
+    .elseif (\i) == 2
+    \insn   \reg, fa_vfp_fault2
+    .elseif (\i) == 3
+    \insn   \reg, fa_vfp_fault3
+    .elseif (\i) == 4
+    \insn   \reg, fa_vfp_fault4
+    .else
+    \insn   \reg, fa_vfp_fault5
+    .endif
+.endm
+
+// w26 = address. Leaves the page bias in x16 and the register index in x17. A doubleword only needs the alignment of a
+// word and must not cross a page.
+.macro VFP_TRANSLATE i, r, table
+    lsr     w16, w26, #12
+    lsr     w17, w17, #24
+    .ifc \r, d
+    add     w30, w26, #4
+    eor     w30, w30, w26
+    bfi     w30, w26, #0, #2
+    ldr     x16, [\table, x16, lsl #3]
+    and     w30, w30, #0xfffff003
+    .else
+    ldr     x16, [\table, x16, lsl #3]
+    and     w30, w26, #3
+    .endif
+    VFP_BRANCH_FAULT \i, cbz, x16
+    VFP_BRANCH_FAULT \i, cbnz, w30
+.endm
+
+.macro VFP_ADDRESS
+    ubfx    x16, x17, #16, #6
+    ldr     w26, [x25, x16, lsl #2]
+    add     w26, w26, w17, sxth
+.endm
+
+.macro VFP_ELEMENT_L i, r, sh
+    VFP_ADDRESS
+    VFP_TRANSLATE \i, \r, x22
+    ldr     \r\()0, [x16, x26]
+    VFP_STORE_D \r, \sh
+.endm
+
+.macro VFP_ELEMENT_S i, r, sh
+    VFP_ADDRESS
+    VFP_TRANSLATE \i, \r, x23
+    ldr     \r\()0, [x25, x17, lsl #\sh]
+    str     \r\()0, [x16, x26]
+.endm
+
+.macro VFP_ELEMENT_SP i, r, sh
+    VFP_ADDRESS
+    VFP_TRANSLATE \i, \r, x23
+    str     \r\()0, [x16, x26]
+.endm
+
+// n or m is the value in v0: only the other operand is left to load, into v1.
+.macro VFP_LOAD_OTHER r, sh, other
+    .ifc \other, m
+    ubfx    x16, x17, #8, #8
+    .else
+    and     x16, x17, #0xff
+    .endif
+    lsr     w17, w17, #24
+    ldr     \r\()1, [x25, x16, lsl #\sh]
+.endm
+
+.macro VFP_ARITHMETIC r, sh, insn
+    VFP_LOAD_NM \r, \sh
+    \insn   \r\()0, \r\()0, \r\()1
+    VFP_STORE_D \r, \sh
+.endm
+
+.macro VFP_ARITHMETIC_N r, sh, insn
+    VFP_LOAD_OTHER \r, \sh, m
+    \insn   \r\()0, \r\()0, \r\()1
+    VFP_STORE_D \r, \sh
+.endm
+
+.macro VFP_ARITHMETIC_M r, sh, insn
+    VFP_LOAD_OTHER \r, \sh, n
+    \insn   \r\()0, \r\()1, \r\()0
+    VFP_STORE_D \r, \sh
+.endm
+
+// Rounded twice. Negating the product with FNMUL instead of subtracting it keeps the sign of NaNs right.
+.macro VFP_ACCUMULATE r, sh, insn
+    VFP_LOAD_NM \r, \sh
+    ldr     \r\()2, [x25, x17, lsl #\sh]
+    \insn   \r\()0, \r\()0, \r\()1
+    fadd    \r\()0, \r\()2, \r\()0
+    VFP_STORE_D \r, \sh
+.endm
+
+.macro VFP_ACCUMULATE_N r, sh, insn
+    VFP_LOAD_OTHER \r, \sh, m
+    ldr     \r\()2, [x25, x17, lsl #\sh]
+    \insn   \r\()0, \r\()0, \r\()1
+    fadd    \r\()0, \r\()2, \r\()0
+    VFP_STORE_D \r, \sh
+.endm
+
+.macro VFP_ACCUMULATE_M r, sh, insn
+    VFP_LOAD_OTHER \r, \sh, n
+    ldr     \r\()2, [x25, x17, lsl #\sh]
+    \insn   \r\()0, \r\()1, \r\()0
+    fadd    \r\()0, \r\()2, \r\()0
+    VFP_STORE_D \r, \sh
+.endm
+
+.macro VFP_ACCUMULATE_D r, sh, insn
+    VFP_FIELDS
+    ldr     \r\()1, [x25, x16, lsl #\sh]
+    ldr     \r\()2, [x25, x26, lsl #\sh]
+    \insn   \r\()1, \r\()1, \r\()2
+    fadd    \r\()0, \r\()0, \r\()1
+    VFP_STORE_D \r, \sh
+.endm
+
+.macro VFP_ELEMENT_A i, r, sh
+    VFP_ARITHMETIC \r, \sh, fadd
+.endm
+.macro VFP_ELEMENT_AN i, r, sh
+    VFP_ARITHMETIC_N \r, \sh, fadd
+.endm
+.macro VFP_ELEMENT_AM i, r, sh
+    VFP_ARITHMETIC_M \r, \sh, fadd
+.endm
+.macro VFP_ELEMENT_B i, r, sh
+    VFP_ARITHMETIC \r, \sh, fsub
+.endm
+.macro VFP_ELEMENT_BN i, r, sh
+    VFP_ARITHMETIC_N \r, \sh, fsub
+.endm
+.macro VFP_ELEMENT_BM i, r, sh
+    VFP_ARITHMETIC_M \r, \sh, fsub
+.endm
+.macro VFP_ELEMENT_M i, r, sh
+    VFP_ARITHMETIC \r, \sh, fmul
+.endm
+.macro VFP_ELEMENT_MN i, r, sh
+    VFP_ARITHMETIC_N \r, \sh, fmul
+.endm
+.macro VFP_ELEMENT_MM i, r, sh
+    VFP_ARITHMETIC_M \r, \sh, fmul
+.endm
+.macro VFP_ELEMENT_F i, r, sh
+    VFP_ACCUMULATE \r, \sh, fmul
+.endm
+.macro VFP_ELEMENT_FN i, r, sh
+    VFP_ACCUMULATE_N \r, \sh, fmul
+.endm
+.macro VFP_ELEMENT_FM i, r, sh
+    VFP_ACCUMULATE_M \r, \sh, fmul
+.endm
+.macro VFP_ELEMENT_FD i, r, sh
+    VFP_ACCUMULATE_D \r, \sh, fmul
+.endm
+.macro VFP_ELEMENT_X i, r, sh
+    VFP_ACCUMULATE \r, \sh, fnmul
+.endm
+.macro VFP_ELEMENT_XN i, r, sh
+    VFP_ACCUMULATE_N \r, \sh, fnmul
+.endm
+.macro VFP_ELEMENT_XM i, r, sh
+    VFP_ACCUMULATE_M \r, \sh, fnmul
+.endm
+.macro VFP_ELEMENT_XD i, r, sh
+    VFP_ACCUMULATE_D \r, \sh, fnmul
+.endm
+
+.macro VFP_ELEMENTS r, sh, i, type, rest:vararg
+    .if (\i) > 0
+    ldr     w17, [x19, #(8 * (\i) + 4)]
+    .endif
+    VFP_ELEMENT_\type \i, \r, \sh
+    .ifnb \rest
+    VFP_ELEMENTS \r, \sh, "(\i + 1)", \rest
+    .endif
+.endm
+
+.macro VFP_HANDLER r, sh, count, types:vararg
+    .set    calculates, 0
+    .irp type, \types
+    .ifnc \type, L
+    .ifnc \type, S
+    .ifnc \type, SP
+    .set    calculates, 1
+    .endif
+    .endif
+    .endif
+    .endr
+    .if calculates
+    TABLE_ENTRY FA_VFP_PADDING
+    cbz     x27, fa_vfp_start
+    .else
+    TABLE_ENTRY
+    .endif
+    VFP_ELEMENTS \r, \sh, 0, \types
+    ldp     w16, w17, [x19, #(8 * (\count))]!
+    add     x16, x20, x16
+    br      x16
+.endm
+
+// The shape `types` followed by every longer shape that starts with it; VfpShapeIndex relies on the order.
+.macro VFP_TREE depth, r, sh, count, types:vararg
+    VFP_HANDLER \r, \sh, (\count), \types
+    .if (\count) < \depth
+    VFP_TREE \depth, \r, \sh, "(\count + 1)", \types, L
+    VFP_TREE \depth, \r, \sh, "(\count + 1)", \types, S
+    VFP_TREE \depth, \r, \sh, "(\count + 1)", \types, A
+    VFP_TREE \depth, \r, \sh, "(\count + 1)", \types, B
+    VFP_TREE \depth, \r, \sh, "(\count + 1)", \types, M
+    VFP_TREE \depth, \r, \sh, "(\count + 1)", \types, F
+    VFP_TREE \depth, \r, \sh, "(\count + 1)", \types, X
+    VFP_TREE \depth, \r, \sh, "(\count + 1)", \types, SP
+    VFP_TREE \depth, \r, \sh, "(\count + 1)", \types, AN
+    VFP_TREE \depth, \r, \sh, "(\count + 1)", \types, AM
+    VFP_TREE \depth, \r, \sh, "(\count + 1)", \types, BN
+    VFP_TREE \depth, \r, \sh, "(\count + 1)", \types, BM
+    VFP_TREE \depth, \r, \sh, "(\count + 1)", \types, MN
+    VFP_TREE \depth, \r, \sh, "(\count + 1)", \types, MM
+    VFP_TREE \depth, \r, \sh, "(\count + 1)", \types, FN
+    VFP_TREE \depth, \r, \sh, "(\count + 1)", \types, FM
+    VFP_TREE \depth, \r, \sh, "(\count + 1)", \types, FD
+    VFP_TREE \depth, \r, \sh, "(\count + 1)", \types, XN
+    VFP_TREE \depth, \r, \sh, "(\count + 1)", \types, XM
+    VFP_TREE \depth, \r, \sh, "(\count + 1)", \types, XD
+    .endif
+.endm
+
+.macro VFP_LOAD_BODY a, r, sh
+    str     w\a, [x25, #(4 * \a)]
+    add     w26, w\a, w17, sxth
+    VFP_TRANSLATE 0, \r, x22
+    ldr     \r\()0, [x16, x26]
+    VFP_STORE_D \r, \sh
+    NEXT
+.endm
+
+.macro VFP_STORE_BODY a, r, sh
+    str     w\a, [x25, #(4 * \a)]
+    add     w26, w\a, w17, sxth
+    VFP_TRANSLATE 0, \r, x23
+    ldr     \r\()0, [x25, x17, lsl #\sh]
+    str     \r\()0, [x16, x26]
+    NEXT
+.endm
+
+.macro PUBLISH_BODY a, u0, u1
+    str     w\a, [x25, #(4 * \a)]
+    NEXT
+.endm
+
+.macro PUBLISH2_BODY a, b, u0, u1, u2, u3
+    str     w\a, [x25, #(4 * \a)]
+    str     w\b, [x25, #(4 * \b)]
+    NEXT
+.endm
+
+.macro VLITERAL_BODY r, sh
+    mov     w26, w17
+    str     w17, [x25, #FA_CTX_LITERAL_BASE]
+    ldr     w17, [x19, #12]
+    VFP_TRANSLATE 1, \r, x22
+    ldr     \r\()0, [x16, x26]
+    VFP_STORE_D \r, \sh
+    NEXT_AFTER_SLOT
+.endm
+
+.macro VFP_FAMILY name, body, args:vararg
+    .p2align 4
+fa_\name:
+    \body   \args
+    .p2align 4
+fa_\name\()_end:
+.endm
+
+.macro VFP_BINARY r, sh, insn
+    VFP_ENVIRONMENT
+    VFP_LOAD_NM \r, \sh
+    \insn   \r\()0, \r\()0, \r\()1
+    VFP_STORE_D \r, \sh
+    NEXT
+.endm
+
+.macro VFP_NEGATED_SUM r, sh, multiply
+    VFP_ENVIRONMENT
+    VFP_LOAD_NM \r, \sh
+    ldr     \r\()2, [x25, x17, lsl #\sh]
+    \multiply \r\()0, \r\()0, \r\()1
+    fneg    \r\()2, \r\()2
+    fadd    \r\()0, \r\()2, \r\()0
+    VFP_STORE_D \r, \sh
+    NEXT
+.endm
+
+// One operand, in m. `from` and `to` are the registers to load and store, with up to two instructions between.
+.macro VFP_UNARY from, from_sh, to, to_sh, first, second
+    ubfx    x26, x17, #8, #8
+    lsr     w17, w17, #24
+    ldr     \from, [x25, x26, lsl #\from_sh]
+    \first
+    \second
+    str     \to, [x25, x17, lsl #\to_sh]
+    NEXT
+.endm
+
+// The operand is in v0.
+.macro VFP_UNARY_0 from, from_sh, to, to_sh, first, second
+    lsr     w17, w17, #24
+    \first
+    \second
+    str     \to, [x25, x17, lsl #\to_sh]
+    NEXT
+.endm
+
+.macro VFP_CONVERT args:vararg
+    VFP_ENVIRONMENT
+    VFP_UNARY \args
+.endm
+
+.macro VFP_CONVERT_0 args:vararg
+    VFP_ENVIRONMENT
+    VFP_UNARY_0 \args
+.endm
+
+.macro VIMM_S_BODY
+    and     x16, x17, #0xff
+    and     w17, w17, #0xfff80000
+    str     w17, [x25, x16, lsl #2]
+    NEXT
+.endm
+
+.macro VIMM_D_BODY
+    and     x16, x17, #0xff
+    and     x17, x17, #0xffff0000
+    lsl     x17, x17, #32
+    str     x17, [x25, x16, lsl #3]
+    NEXT
+.endm
+
+.macro VPUT_BODY a, u0, u1
+    str     w\a, [x25, x17, lsl #2]
+    NEXT
+.endm
+
+.macro VGET_BODY a, u0, u1
+    ldr     w\a, [x25, x17, lsl #2]
+    NEXT
+.endm
+
+.macro VPUT2_BODY a, b, u0, u1, u2, u3
+    and     x16, x17, #0xff
+    lsr     w17, w17, #8
+    str     w\a, [x25, x16, lsl #2]
+    str     w\b, [x25, x17, lsl #2]
+    NEXT
+.endm
+
+.macro VGET2_BODY a, b, u0, u1, u2, u3
+    and     x16, x17, #0xff
+    lsr     w17, w17, #8
+    ldr     w\a, [x25, x16, lsl #2]
+    ldr     w\b, [x25, x17, lsl #2]
+    NEXT
+.endm
+
+// x15 = host address. Values are read from the file in the size they were probably written in.
+.macro VBLOCK_HANDLER count, load, r
+    TABLE_ENTRY
+    add     x16, x25, x17, lsl #2
+    .set    at, 0
+    .ifc \r, d
+    .rept   \count / 4
+    .if \load
+    ldp     d0, d1, [x15, #at]
+    stp     d0, d1, [x16, #at]
+    .else
+    ldp     d0, d1, [x16, #at]
+    stp     d0, d1, [x15, #at]
+    .endif
+    .set    at, at + 16
+    .endr
+    .endif
+    .rept   (\count - at / 4) / 2
+    .if \load
+    ldr     d0, [x15, #at]
+    str     d0, [x16, #at]
+    .else
+    .ifc \r, d
+    ldr     d0, [x16, #at]
+    str     d0, [x15, #at]
+    .else
+    ldp     s0, s1, [x16, #at]
+    stp     s0, s1, [x15, #at]
+    .endif
+    .endif
+    .set    at, at + 8
+    .endr
+    .if \count & 1
+    .if \load
+    ldr     s0, [x15, #at]
+    str     s0, [x16, #at]
+    .else
+    ldr     s0, [x16, #at]
+    str     s0, [x15, #at]
+    .endif
+    .endif
+    NEXT
+.endm
+
+.macro VFLAGS_BODY
+    ldr     w16, [x25, #FA_CTX_FPSCR_NZCV]
+    msr     nzcv, x16
+    NEXT
+.endm
+
+.macro VMRS_BODY a, u0, u1
+    mov     w16, #0
+    cbz     x27, 1f
+    mrs     x16, fpsr
+1:  mov     w17, #0x9f
+    ldr     w26, [x25, #FA_CTX_FPSCR]
+    and     w16, w16, w17
+    ldr     w17, [x25, #FA_CTX_FPSCR_NZCV]
+    orr     w16, w16, w26
+    orr     w\a, w16, w17
+    NEXT
+.endm
+
+// Short vectors are for the reference interpreter.
+.macro VMSR_BODY a, u0, u1
+    and     w16, w\a, #(7 << 16)
+    mov     w17, w\a
+    cbnz    w16, 9f
+    b       fa_vmsr
+9:  b       fa_slow
+.endm
+
+// Compares the operands; `in_v0` is the one that is there: none, n or m.
+.macro VCMP_OPERANDS r, sh, insn, in_v0=none
+    .ifc \in_v0, n
+    ubfx    x26, x17, #8, #8
+    ldr     \r\()3, [x25, x26, lsl #\sh]
+    \insn   \r\()0, \r\()3
+    .else
+    and     x16, x17, #0xff
+    ldr     \r\()2, [x25, x16, lsl #\sh]
+    .ifc \in_v0, m
+    \insn   \r\()2, \r\()0
+    .else
+    ubfx    x26, x17, #8, #8
+    ldr     \r\()3, [x25, x26, lsl #\sh]
+    \insn   \r\()2, \r\()3
+    .endif
+    .endif
+.endm
+
+.macro VCMP_BODY r, sh, insn
+    VFP_ENVIRONMENT
+    mrs     x15, nzcv
+    VCMP_OPERANDS \r, \sh, \insn
+    mrs     x16, nzcv
+    msr     nzcv, x15
+    str     w16, [x25, #FA_CTX_FPSCR_NZCV]
+    NEXT
+.endm
+
+.macro VCMPF_BODY r, sh, insn, in_v0
+    VFP_ENVIRONMENT
+    VCMP_OPERANDS \r, \sh, \insn, \in_v0
+    mrs     x16, nzcv
+    str     w16, [x25, #FA_CTX_FPSCR_NZCV]
+    NEXT
+.endm
+
+.macro VCMPB_FAMILY name, r, sh, insn, in_v0, branch
+    .p2align 4
+fa_\name:
+    .irp cc, eq,ne,cs,cc,mi,pl,vs,vc,hi,ls,ge,lt,gt,le,al,nv
+    VFP_ENVIRONMENT
+    VCMP_OPERANDS \r, \sh, \insn, \in_v0
+    mrs     x16, nzcv
+    str     w16, [x25, #FA_CTX_FPSCR_NZCV]
+    \branch \cc
+    .p2align 4
+    .endr
+fa_\name\()_end:
+.endm
+
 // ---- Entry, exits, slow path ---------------------------------------------------------------------------------
 
 .macro RELOAD_GUEST
@@ -916,6 +1450,7 @@ fa_\name\()_end:
     and     w16, w16, #0xf0000000
     msr     nzcv, x16
     ldr     x21, [x25, #FA_CTX_BUDGET]
+    ldr     w27, [x25, #FA_CTX_VFP_ACTIVE]
     RELOAD_GUEST
 .endm
 
@@ -934,7 +1469,9 @@ fa_\name\()_end:
     SPILL_GUEST
 .endm
 
-    .p2align 6
+// The host's branch prediction depends on the low bits of the addresses of the handlers: an unlucky position made one
+// loop 25% slower. With this alignment they do not change with the rest of the program, nor with the load address.
+    .p2align 14
     .globl SYMBOL(fastarm_arm64_run)
 SYMBOL(fastarm_arm64_run):
     stp     x29, x30, [sp, #-96]!
@@ -947,7 +1484,7 @@ SYMBOL(fastarm_arm64_run):
     mov     x25, x0
     adr     x20, fa_base
     ldp     x22, x23, [x25, #FA_CTX_READ_TABLE]
-    ldp     x24, x27, [x25, #FA_CTX_JUMP_CACHE]
+    ldr     x24, [x25, #FA_CTX_JUMP_CACHE]
     ldr     x19, [x25, #FA_CTX_IP]      // always a trace header
     mov     x28, x19
     LOAD_GUEST
@@ -968,9 +1505,11 @@ fa_slow_stored:
     bl      SYMBOL(fastarm_slow_exec)
     cbz     x0, 1f
     mov     x19, x0
+    ldr     d0, [x25, #FA_CTX_VFP_RESULT]
     LOAD_GUEST
     NEXT
-1:  mov     w16, #FA_EXIT_STOP
+1:  ldr     w27, [x25, #FA_CTX_VFP_ACTIVE]
+    mov     w16, #FA_EXIT_STOP
     b       fa_return
 
 fa_helper:
@@ -1025,6 +1564,8 @@ fa_leave:
     STORE_GUEST
 fa_return:
     str     w16, [x25, #FA_CTX_EXIT]
+    cbnz    x27, fa_vfp_leave
+fa_vfp_left:
     ldp     x19, x20, [sp, #16]
     ldp     x21, x22, [sp, #32]
     ldp     x23, x24, [sp, #48]
@@ -1032,6 +1573,42 @@ fa_return:
     ldp     x27, x28, [sp, #80]
     ldp     x29, x30, [sp], #96
     ret
+
+    .p2align 4
+fa_vfp_leave:
+    mrs     x16, fpsr
+    str     wzr, [x25, #FA_CTX_VFP_ACTIVE]
+    mov     w17, #0x9f
+    ldr     w26, [x25, #FA_CTX_FPSCR]
+    and     w17, w17, w16
+    orr     w26, w26, w17
+    ldr     x17, [x25, #FA_CTX_HOST_FPSR]
+    str     w26, [x25, #FA_CTX_FPSCR]
+    eor     x16, x16, x17
+    cbz     x16, 1f
+    msr     fpsr, x17
+1:  mrs     x16, fpcr
+    ldr     x17, [x25, #FA_CTX_HOST_FPCR]
+    eor     x16, x16, x17
+    cbz     x16, fa_vfp_left
+    msr     fpcr, x17
+    b       fa_vfp_left
+
+fa_vmsr:                                    // w17 = new FPSCR
+    mov     w26, #0x009f
+    and     w16, w17, #0xf0000000
+    movk    w26, #0x0ff7, lsl #16
+    str     w16, [x25, #FA_CTX_FPSCR_NZCV]
+    and     w26, w26, w17
+    str     w26, [x25, #FA_CTX_FPSCR]
+    and     w26, w26, #0x07c00000
+    cbz     x27, 1f
+    mrs     x16, fpcr
+    msr     fpsr, xzr
+    eor     x16, x16, x26
+    cbz     x16, 1f
+    msr     fpcr, x26
+1:  NEXT
 
     .p2align 4
 fa_guard_failed:                            // target in x15
@@ -1229,6 +1806,171 @@ fa_MOVCC_end:
     FAMILY3 LDRB_R, MEM_R, ldrb, READ_BYTE
     FAMILY3 STR_R, MEM_R, str, WRITE_WORD
     FAMILY3 LDRH_R, MEM_R, ldrh, READ_HALF
+
+    FAMILY0 VGROUP_S, TABLE_BODY
+    FAMILY0 VGROUP_D, TABLE_BODY
+    FAMILY0 VBLOCK_LD, TABLE_BODY
+    FAMILY0 VBLOCK_ST, TABLE_BODY
+    FAMILY0 VBLOCK_STD, TABLE_BODY
+    FAMILY1 VLD_S, VFP_LOAD_BODY, s, 2
+    FAMILY1 VLD_D, VFP_LOAD_BODY, d, 3
+    FAMILY1 VST_S, VFP_STORE_BODY, s, 2
+    FAMILY1 VST_D, VFP_STORE_BODY, d, 3
+    FAMILY1 PUBLISH, PUBLISH_BODY
+    FAMILY2 PUBLISH2, PUBLISH2_BODY
+    VFP_FAMILY VLITERAL_S, VLITERAL_BODY, s, 2
+    VFP_FAMILY VLITERAL_D, VLITERAL_BODY, d, 3
+    VFP_FAMILY VNMUL_S, VFP_BINARY, s, 2, fnmul
+    VFP_FAMILY VNMUL_D, VFP_BINARY, d, 3, fnmul
+    VFP_FAMILY VNMLA_S, VFP_NEGATED_SUM, s, 2, fnmul
+    VFP_FAMILY VNMLA_D, VFP_NEGATED_SUM, d, 3, fnmul
+    VFP_FAMILY VNMLS_S, VFP_NEGATED_SUM, s, 2, fmul
+    VFP_FAMILY VNMLS_D, VFP_NEGATED_SUM, d, 3, fmul
+    VFP_FAMILY VDIV_S, VFP_BINARY, s, 2, fdiv
+    VFP_FAMILY VDIV_D, VFP_BINARY, d, 3, fdiv
+    VFP_FAMILY VSQRT_S, VFP_CONVERT, s0, 2, s0, 2, "fsqrt s0, s0"
+    VFP_FAMILY VSQRT_S_0, VFP_CONVERT_0, s0, 2, s0, 2, "fsqrt s0, s0"
+    VFP_FAMILY VSQRT_D, VFP_CONVERT, d0, 3, d0, 3, "fsqrt d0, d0"
+    VFP_FAMILY VSQRT_D_0, VFP_CONVERT_0, d0, 3, d0, 3, "fsqrt d0, d0"
+    VFP_FAMILY VMOV_S, VFP_UNARY, s0, 2, s0, 2
+    VFP_FAMILY VMOV_S_0, VFP_UNARY_0, s0, 2, s0, 2
+    VFP_FAMILY VMOV_D, VFP_UNARY, d0, 3, d0, 3
+    VFP_FAMILY VMOV_D_0, VFP_UNARY_0, d0, 3, d0, 3
+    VFP_FAMILY VABS_S, VFP_UNARY, s0, 2, s0, 2, "fabs s0, s0"
+    VFP_FAMILY VABS_S_0, VFP_UNARY_0, s0, 2, s0, 2, "fabs s0, s0"
+    VFP_FAMILY VABS_D, VFP_UNARY, d0, 3, d0, 3, "fabs d0, d0"
+    VFP_FAMILY VABS_D_0, VFP_UNARY_0, d0, 3, d0, 3, "fabs d0, d0"
+    VFP_FAMILY VNEG_S, VFP_UNARY, s0, 2, s0, 2, "fneg s0, s0"
+    VFP_FAMILY VNEG_S_0, VFP_UNARY_0, s0, 2, s0, 2, "fneg s0, s0"
+    VFP_FAMILY VNEG_D, VFP_UNARY, d0, 3, d0, 3, "fneg d0, d0"
+    VFP_FAMILY VNEG_D_0, VFP_UNARY_0, d0, 3, d0, 3, "fneg d0, d0"
+    FAMILY0 VIMM_S, VIMM_S_BODY
+    FAMILY0 VIMM_D, VIMM_D_BODY
+    VFP_FAMILY VCVT_DS, VFP_CONVERT, s0, 2, d0, 3, "fcvt d0, s0"
+    VFP_FAMILY VCVT_DS_0, VFP_CONVERT_0, s0, 2, d0, 3, "fcvt d0, s0"
+    VFP_FAMILY VCVT_SD, VFP_CONVERT, d0, 3, s0, 2, "fcvt s0, d0"
+    VFP_FAMILY VCVT_SD_0, VFP_CONVERT_0, d0, 3, s0, 2, "fcvt s0, d0"
+    VFP_FAMILY VCVT_S_S32, VFP_CONVERT, s0, 2, s0, 2, "scvtf s0, s0"
+    VFP_FAMILY VCVT_S_U32, VFP_CONVERT, s0, 2, s0, 2, "ucvtf s0, s0"
+    VFP_FAMILY VCVT_D_S32, VFP_CONVERT, s0, 2, d0, 3, "sshll v0.2d, v0.2s, #0", "scvtf d0, d0"
+    VFP_FAMILY VCVT_D_U32, VFP_CONVERT, s0, 2, d0, 3, "ucvtf d0, d0"
+    VFP_FAMILY VCVT_S32_S, VFP_CONVERT, s0, 2, s0, 2, "fcvtzs s0, s0"
+    VFP_FAMILY VCVT_S32_S_0, VFP_CONVERT_0, s0, 2, s0, 2, "fcvtzs s0, s0"
+    VFP_FAMILY VCVT_U32_S, VFP_CONVERT, s0, 2, s0, 2, "fcvtzu s0, s0"
+    VFP_FAMILY VCVT_U32_S_0, VFP_CONVERT_0, s0, 2, s0, 2, "fcvtzu s0, s0"
+    VFP_FAMILY VCVT_S32_D, VFP_CONVERT, d0, 3, w16, 2, "fcvtzs w16, d0"
+    VFP_FAMILY VCVT_S32_D_0, VFP_CONVERT_0, d0, 3, w16, 2, "fcvtzs w16, d0"
+    VFP_FAMILY VCVT_U32_D, VFP_CONVERT, d0, 3, w16, 2, "fcvtzu w16, d0"
+    VFP_FAMILY VCVT_U32_D_0, VFP_CONVERT_0, d0, 3, w16, 2, "fcvtzu w16, d0"
+    FAMILY1 VPUT, VPUT_BODY
+    FAMILY1 VGET, VGET_BODY
+    FAMILY2 VPUT2, VPUT2_BODY
+    FAMILY2 VGET2, VGET2_BODY
+    FAMILY0 VFLAGS, VFLAGS_BODY
+    FAMILY1 VMRS, VMRS_BODY
+    FAMILY1 VMSR, VMSR_BODY
+    VFP_FAMILY VCMP_S, VCMP_BODY, s, 2, fcmp
+    VFP_FAMILY VCMPE_S, VCMP_BODY, s, 2, fcmpe
+    VFP_FAMILY VCMP_D, VCMP_BODY, d, 3, fcmp
+    VFP_FAMILY VCMPE_D, VCMP_BODY, d, 3, fcmpe
+    VFP_FAMILY VCMPF_S, VCMPF_BODY, s, 2, fcmp, none
+    VFP_FAMILY VCMPFE_S, VCMPF_BODY, s, 2, fcmpe, none
+    VFP_FAMILY VCMPF_D, VCMPF_BODY, d, 3, fcmp, none
+    VFP_FAMILY VCMPFE_D, VCMPF_BODY, d, 3, fcmpe, none
+    VFP_FAMILY VCMPF_S_N, VCMPF_BODY, s, 2, fcmp, n
+    VFP_FAMILY VCMPFE_S_N, VCMPF_BODY, s, 2, fcmpe, n
+    VFP_FAMILY VCMPF_D_N, VCMPF_BODY, d, 3, fcmp, n
+    VFP_FAMILY VCMPFE_D_N, VCMPF_BODY, d, 3, fcmpe, n
+    VFP_FAMILY VCMPF_S_M, VCMPF_BODY, s, 2, fcmp, m
+    VFP_FAMILY VCMPFE_S_M, VCMPF_BODY, s, 2, fcmpe, m
+    VFP_FAMILY VCMPF_D_M, VCMPF_BODY, d, 3, fcmp, m
+    VFP_FAMILY VCMPFE_D_M, VCMPF_BODY, d, 3, fcmpe, m
+    VCMPB_FAMILY VCMPB_S, s, 2, fcmp, none, BCC_BODY
+    VCMPB_FAMILY VCMPBE_S, s, 2, fcmpe, none, BCC_BODY
+    VCMPB_FAMILY VCMPB_D, d, 3, fcmp, none, BCC_BODY
+    VCMPB_FAMILY VCMPBE_D, d, 3, fcmpe, none, BCC_BODY
+    VCMPB_FAMILY VCMPB_S_N, s, 2, fcmp, n, BCC_BODY
+    VCMPB_FAMILY VCMPBE_S_N, s, 2, fcmpe, n, BCC_BODY
+    VCMPB_FAMILY VCMPB_D_N, d, 3, fcmp, n, BCC_BODY
+    VCMPB_FAMILY VCMPBE_D_N, d, 3, fcmpe, n, BCC_BODY
+    VCMPB_FAMILY VCMPB_S_M, s, 2, fcmp, m, BCC_BODY
+    VCMPB_FAMILY VCMPBE_S_M, s, 2, fcmpe, m, BCC_BODY
+    VCMPB_FAMILY VCMPB_D_M, d, 3, fcmp, m, BCC_BODY
+    VCMPB_FAMILY VCMPBE_D_M, d, 3, fcmpe, m, BCC_BODY
+    VCMPB_FAMILY VCMPB_S_LOOP, s, 2, fcmp, none, LOOP_BODY
+    VCMPB_FAMILY VCMPBE_S_LOOP, s, 2, fcmpe, none, LOOP_BODY
+    VCMPB_FAMILY VCMPB_D_LOOP, d, 3, fcmp, none, LOOP_BODY
+    VCMPB_FAMILY VCMPBE_D_LOOP, d, 3, fcmpe, none, LOOP_BODY
+    VCMPB_FAMILY VCMPB_S_N_LOOP, s, 2, fcmp, n, LOOP_BODY
+    VCMPB_FAMILY VCMPBE_S_N_LOOP, s, 2, fcmpe, n, LOOP_BODY
+    VCMPB_FAMILY VCMPB_D_N_LOOP, d, 3, fcmp, n, LOOP_BODY
+    VCMPB_FAMILY VCMPBE_D_N_LOOP, d, 3, fcmpe, n, LOOP_BODY
+    VCMPB_FAMILY VCMPB_S_M_LOOP, s, 2, fcmp, m, LOOP_BODY
+    VCMPB_FAMILY VCMPBE_S_M_LOOP, s, 2, fcmpe, m, LOOP_BODY
+    VCMPB_FAMILY VCMPB_D_M_LOOP, d, 3, fcmp, m, LOOP_BODY
+    VCMPB_FAMILY VCMPBE_D_M_LOOP, d, 3, fcmpe, m, LOOP_BODY
+
+    .globl SYMBOL(fastarm_arm64_vfp_blocks)
+    CONST_SECTION
+    .p2align 2
+SYMBOL(fastarm_arm64_vfp_blocks):
+    .popsection
+.macro VBLOCK_HANDLERS load, r
+    .irp    n, 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32
+    VBLOCK_HANDLER \n, \load, \r
+    .endr
+.endm
+    VBLOCK_HANDLERS 1, d
+    VBLOCK_HANDLERS 0, s
+    VBLOCK_HANDLERS 0, d
+
+.macro VFP_SHAPES name, depth, r, sh
+    .globl SYMBOL(\name)
+    CONST_SECTION
+    .p2align 2
+SYMBOL(\name):
+    .long   0                           // the empty shape
+    .popsection
+    .irp type, L,S,A,B,M,F,X,SP,AN,AM,BN,BM,MN,MM,FN,FM,FD,XN,XM,XD
+    VFP_TREE \depth, \r, \sh, 1, \type
+    .endr
+.endm
+    VFP_SHAPES fastarm_arm64_vfp_d, FA_VFP_DEPTH_D, d, 3
+    .p2align 4
+fa_vfp_fault5:
+    add     x19, x19, #8
+fa_vfp_fault4:
+    add     x19, x19, #8
+fa_vfp_fault3:
+    add     x19, x19, #8
+fa_vfp_fault2:
+    add     x19, x19, #8
+fa_vfp_fault1:
+    add     x19, x19, #8
+fa_vfp_fault0:
+    b       fa_slow
+
+// See VFP_ENVIRONMENT; v0 may hold the result of the last op. The modes of the guest are the same bits as those of the
+// host. Reading FPSR is slow and writing either register slower, so they are only written if that makes a difference.
+fa_vfp_start:
+    mrs     x16, fpcr
+    ldr     w17, [x25, #FA_CTX_FPSCR]
+    mov     w27, #1
+    str     x16, [x25, #FA_CTX_HOST_FPCR]
+    str     w27, [x25, #FA_CTX_VFP_ACTIVE]
+    and     w26, w17, #0x07c00000
+    eor     x16, x16, x26
+    cbz     x16, 1f
+    msr     fpcr, x26
+1:  mrs     x16, fpsr
+    str     x16, [x25, #FA_CTX_HOST_FPSR]
+    bic     w16, w16, w17               // flags the guest does not have
+    cbz     w16, 2f
+    msr     fpsr, xzr
+2:  ldp     w16, w17, [x19]
+    add     x16, x20, x16
+    br      x16
+    VFP_SHAPES fastarm_arm64_vfp_s, FA_VFP_DEPTH_S, s, 2
 
 #if defined(__ELF__)
     .section .note.GNU-stack, "", %progbits

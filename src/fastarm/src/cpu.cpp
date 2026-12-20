@@ -1,9 +1,11 @@
 #include "fastarm/cpu.h"
 
+#include "hook_scope.h"
 #include "reference.h"
 #include "translator.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstring>
 
@@ -17,7 +19,8 @@ constexpr std::uint64_t kReviewInterval = 1U << 22;
 // The slice before a review ends after a varying number of instructions below this, to pick a random trace.
 constexpr std::uint32_t kReviewSpread = 1024;
 constexpr std::uint32_t kThumbBit = 1U << 5;  // of the CPSR
-constexpr std::size_t kJumpCacheSize = std::size_t{1} << FA_JUMP_CACHE_BITS;
+// What an entry in the jump cache has on top of one from the translator.
+constexpr std::uint32_t kJumpCacheBytes = kJumpCacheSize * sizeof(JumpEntry);
 
 const Kernel& SelectKernel(Backend backend) {
     switch (backend) {
@@ -39,30 +42,47 @@ struct KernelOwner : Context {
 struct Cpu::Impl : KernelOwner {
     Impl(AddressSpace& address_space, Host* host_hooks, CpuOptions cpu_options)
         : KernelOwner{}, memory(address_space), host(host_hooks), options(cpu_options),
-          kernel(SelectKernel(options.backend)), translator(memory, kernel, options.code_cache_ops, stats),
-          jump_entries(new JumpEntry[kJumpCacheSize]) {
+          kernel(SelectKernel(options.backend)), translator(memory, kernel, options.code_cache_ops, stats) {
         execute_slow = [](KernelOwner* owner, std::uint64_t* op) { return static_cast<Impl*>(owner)->ExecuteSlow(op); };
         read_table = memory.ReadTable();
         write_table = memory.WriteTable();
-        jump_cache = jump_entries.get();
+        jump_cache = translator.JumpCache();
         ops = translator.Ops();
         generation = memory.Generation();
+        resume_pc = kNoResume;
         ClearJumpCache();
     }
 
     void ClearJumpCache() {
         // A tag whose index bits name another slot can never match.
         for (std::size_t i = 0; i < kJumpCacheSize; ++i)
-            jump_entries[i] = {i == 0 ? 4U : 0U, 0};
+            jump_cache[i] = {i == 0 ? 4U : 0U, 0};
     }
 
-    void FlushIfRequested() {
-        if (!flush_pending && generation == memory.Generation()) return;
-        translator.Flush();
-        ClearJumpCache();
-        flush_pending = false;
-        generation = memory.Generation();
+    // Hooks run in the middle of a trace, so there the range has to wait until the kernel has been left.
+    void Invalidate(std::uint64_t start, std::uint64_t end) {
+        if (range_count < ranges.size()) ranges[range_count] = {start, end};
+        ++range_count;
+        if (!running) ApplyCodeChanges();  // what a hook left behind at the end of Run is still in the list
     }
+
+    void ApplyCodeChanges() {
+        if (range_count > ranges.size() || generation != memory.Generation()) {
+            translator.Flush();
+            ClearJumpCache();
+            generation = memory.Generation();
+        } else {
+            for (std::size_t i = 0; i < range_count; ++i) {
+                for (const std::uint32_t pc : translator.Invalidate(ranges[i].start, ranges[i].end)) {
+                    const std::uint32_t index = JumpSlot(pc);
+                    if (jump_cache[index].pc == pc) jump_cache[index] = {index == 0 ? 4U : 0U, 0};
+                }
+            }
+        }
+        range_count = 0;
+    }
+
+    [[nodiscard]] bool CodeChanged() const { return range_count != 0 || generation != memory.Generation(); }
 
     void Export() {
         std::memcpy(state.regs.data(), regs, sizeof(regs));
@@ -82,6 +102,18 @@ struct Cpu::Impl : KernelOwner {
         result.reason = reason;
     }
 
+    // Apart, so that Finish stays small enough to be inlined.
+    [[gnu::noinline]] SupervisorAction CallSupervisor(std::uint32_t immediate) {
+        Export();
+        SupervisorAction action{};
+        {
+            const HookScope scope(*this, HookScope::After::Host);
+            action = host->OnSupervisorCall(state, immediate);
+        }
+        Import();
+        return action;
+    }
+
     // Finishes an instruction executed by the reference interpreter. regs[15] becomes the next pc.
     // Returns whether the instruction retired.
     bool Finish(const StepResult& step, std::uint32_t address) {
@@ -89,12 +121,8 @@ struct Cpu::Impl : KernelOwner {
         switch (step.status) {
         case StepStatus::Ok: return true;
         case StepStatus::Supervisor: {
-            SupervisorAction action = SupervisorAction::Stop;
-            if (host != nullptr) {
-                Export();
-                action = host->OnSupervisorCall(state, step.svc_immediate);
-                Import();
-            }
+            const SupervisorAction action =
+                host != nullptr ? CallSupervisor(step.svc_immediate) : SupervisorAction::Stop;
             if (action == SupervisorAction::Stop) {
                 result.svc_immediate = step.svc_immediate;
                 Stop(StopReason::SupervisorCall);
@@ -155,7 +183,7 @@ struct Cpu::Impl : KernelOwner {
             const bool leaves = info.batch ? info.tail && step.wrote_pc
                                            : step.wrote_pc || regs[15] != next || ItOf(nzcv) != next_it ||
                                                  (info.it == 0 && next_it != 0);
-            if (stopped || leaves || flush_pending || generation != memory.Generation()) {
+            if (stopped || leaves || CodeChanged() || VectorMode()) {
                 // Registers and flags change together only in hooks, where no flags are missing.
                 if (info.stale) translator.RecoverFlags(index, before, nzcv);
                 budget -= info.ordinal + (retired ? 1 : 0);
@@ -185,6 +213,9 @@ struct Cpu::Impl : KernelOwner {
         return retired;
     }
 
+    // Traces assume that VFP instructions are scalar.
+    [[nodiscard]] bool VectorMode() const { return (vfp.fpscr & kFpscrLength) != 0; }
+
     // Traces start outside of IT blocks.
     [[nodiscard]] bool InItBlock() const { return (nzcv & kItMask) != 0; }
 
@@ -202,13 +233,13 @@ struct Cpu::Impl : KernelOwner {
     }
 
     void SetEntry() {
-        ip = ops + entry / 8;
+        ip = reinterpret_cast<std::uint64_t*>(jump_cache) + entry / 8;
         exit = entry & 1;
     }
 
     bool Enter(std::uint32_t address) {
         regs[15] = address;
-        JumpEntry& slot = jump_entries[JumpSlot(address)];
+        JumpEntry& slot = jump_cache[JumpSlot(address)];
         if (slot.pc == address) {
             entry = slot.entry;
         } else {
@@ -216,15 +247,16 @@ struct Cpu::Impl : KernelOwner {
             const bool found = translator.FindOrTranslate(address, entry, flushed);
             if (flushed) ClearJumpCache();
             if (!found) return false;
+            entry += kJumpCacheBytes;
             slot = {address, entry};
         }
         SetEntry();
         return true;
     }
 
-    void UpdateJumpEntry(std::uint32_t target, std::uint32_t entry) {
-        JumpEntry& slot = jump_entries[JumpSlot(target)];
-        if (slot.pc == target) slot.entry = entry;
+    void UpdateJumpEntry(std::uint32_t target, std::uint32_t changed) {
+        JumpEntry& slot = jump_cache[JumpSlot(target)];
+        if (slot.pc == target) slot.entry = changed;
     }
 
     // Runs traces until the budget is used up or the kernel stops; regs[15] is the resulting pc.
@@ -257,6 +289,7 @@ struct Cpu::Impl : KernelOwner {
                     break;
                 }
                 if (flushed) ClearJumpCache();
+                entry += kJumpCacheBytes;
                 UpdateJumpEntry(address, entry);
                 SetEntry();
             } else {
@@ -280,24 +313,27 @@ struct Cpu::Impl : KernelOwner {
         since_review = 0;
         // A slice that used up its budget ends at the header of a trace.
         const std::uint32_t address = stopped ? start : regs[15];
-        if (const std::uint32_t demoted = translator.Demote(address); demoted != 0) UpdateJumpEntry(address, demoted);
+        if (const std::uint32_t demoted = translator.Demote(address); demoted != 0)
+            UpdateJumpEntry(address, demoted + kJumpCacheBytes);
     }
 
     RunResult Run(std::uint64_t limit) {
         Import();
+        if ((vfp.fpscr | fpscr_nzcv) != 0) HookScope::Split(*this);
         result = {};
         stopped = false;
         bool resuming = regs[15] == resume_pc;
         bool jumped = false;
         resume_pc = kNoResume;
+        running = true;
         while (!stopped) {
-            FlushIfRequested();
+            if (CodeChanged()) ApplyCodeChanges();
             const std::uint64_t remaining = limit - result.executed;
             if (halt.load(std::memory_order_relaxed) && halt.exchange(false, std::memory_order_acquire)) {
                 Stop(StopReason::HaltRequested);
             } else if (remaining == 0) {
                 Stop(StopReason::BudgetExhausted);
-            } else if (remaining <= kMaxTraceInstructions || InItBlock()) {
+            } else if (remaining <= kMaxTraceInstructions || InItBlock() || VectorMode()) {
                 result.executed += StepOnce(jumped);
             } else if (options.backend == Backend::Reference) {
                 // Batch the single steps so this baseline is not dominated by the loop above.
@@ -311,8 +347,10 @@ struct Cpu::Impl : KernelOwner {
                 RunSlice(std::min(remaining, kSliceInstructions) - kMaxTraceInstructions);
             }
         }
+        running = false;
         if (result.reason == StopReason::BudgetExhausted) resume_pc = regs[15];
         Export();
+        if (fpscr_nzcv != 0) vfp.fpscr |= fpscr_nzcv;
         return result;
     }
 
@@ -322,18 +360,15 @@ struct Cpu::Impl : KernelOwner {
     CpuStats stats;
     const Kernel& kernel;
     Translator translator;
-    std::unique_ptr<JumpEntry[]> jump_entries;
-    CpuState state;
-    RunResult result;
-    std::uint64_t generation = 0;
-    std::uint64_t since_review = 0;  // instructions run by the kernel
-    std::uint32_t reviews = 0;
     static constexpr std::uint32_t kNoResume = 2;  // never a pc that can run
-    std::uint32_t resume_pc = kNoResume;           // where the last budget ended
-    std::uint32_t entry = 0;                       // of the trace found by the last Enter
     std::atomic<bool> halt{false};
-    bool flush_pending = false;
-    bool stopped = false;
+
+    struct Range {
+        std::uint64_t start;
+        std::uint64_t end;
+    };
+
+    std::array<Range, 16> ranges;  // changed while running; more than that flush everything
 };
 
 bool IsBackendAvailable(Backend backend) noexcept {
@@ -371,12 +406,19 @@ CpuState& Cpu::State() noexcept {
     return impl_->state;
 }
 
+VfpState& Cpu::Vfp() noexcept {
+    return impl_->vfp;
+}
+
 RunResult Cpu::Run(std::uint64_t budget) {
     return impl_->Run(budget);
 }
 
-void Cpu::InvalidateCode(GuestAddress, std::size_t size) {
-    if (size != 0) impl_->flush_pending = true;
+void Cpu::InvalidateCode(GuestAddress start, std::size_t size) {
+    if (size == 0) return;
+    constexpr std::uint64_t kEnd = std::uint64_t{1} << 32;
+    const std::uint64_t first = Value(start);
+    impl_->Invalidate(first, first + std::min<std::uint64_t>(size, kEnd - first));
 }
 
 void Cpu::RequestHalt() noexcept {

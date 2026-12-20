@@ -27,7 +27,8 @@ add_library(fastarm STATIC
     src/kernel_goto.cpp
     src/kernel_tail.cpp
     src/reference.cpp
-    src/translator.cpp)
+    src/translator.cpp
+    src/vfp.cpp)
 if(_fastarm_arm64)
     target_sources(fastarm PRIVATE src/kernel_arm64.S src/kernel_arm64.cpp)
     set_source_files_properties(src/kernel_arm64.S PROPERTIES OBJECT_DEPENDS

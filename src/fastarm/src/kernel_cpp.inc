@@ -233,7 +233,7 @@ SIMPLE(STR1, *reinterpret_cast<GuestWord*>(ctx->temp) = RA; ctx->temp += 4)
         ctx->temp = target;                                                                                            \
         LEAVE(FA_EXIT_INDIRECT);                                                                                       \
     }                                                                                                                  \
-    ip = ctx->ops + entry.entry / 8;                                                                                   \
+    ip = reinterpret_cast<std::uint64_t*>(ctx->jump_cache) + entry.entry / 8;                                          \
     if (budget < 0) [[unlikely]]                                                                                       \
         LEAVE(FA_EXIT_BUDGET);                                                                                         \
     NEXT

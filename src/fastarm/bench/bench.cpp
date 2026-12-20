@@ -11,11 +11,13 @@
 #include <memory>
 #include <vector>
 
+#pragma STDC FP_CONTRACT OFF
 namespace native {
 #define GUEST(name) name
 #include "guest/mixed.c"
 // Clang-format would sort these: the second one relies on nothing from the first.
 #include "guest/game.c"
+#include "guest/vfp.c"
 }  // namespace native
 
 namespace fastarm::bench {
@@ -133,6 +135,8 @@ struct Benchmark {
     NativeFunction native;                     // null: the reference interpreter is the oracle
     std::uint64_t budget = ~std::uint64_t{0};  // of each Run
     bool one_call = false;                     // an iteration is a Run from `entry`, and not a loop in the guest
+    bool after_vfp = false;                    // the Cpu has run VFP code before
+    std::uint32_t fpscr = 0;                   // modes left behind by that
 };
 
 // Every program exists for A32 and, named t-*, for Thumb with the same result: time per iteration compares the two.
@@ -175,10 +179,31 @@ constexpr Benchmark kBenchmarks[] = {
     {"t-it", "", t_micro_it, 1000, nullptr},
     {"interwork", "calls into the other instruction set", k_micro_interwork, 1000, nullptr},
     {"t-interwork", "", t_micro_interwork, 1000, nullptr},
+    {"f32_chain", "dependent single-precision arithmetic", k_vfp_chain32, 20, native::vfp_chain32},
+    {"t-f32_chain", "", t_vfp_chain32, 20, native::vfp_chain32},
+    {"f64_chain", "the same in double precision", k_vfp_chain64, 20, native::vfp_chain64},
+    {"t-f64_chain", "", t_vfp_chain64, 20, native::vfp_chain64},
+    {"f32_arrays", "blend of two arrays", k_vfp_arrays, 10, native::vfp_arrays},
+    {"t-f32_arrays", "", t_vfp_arrays, 10, native::vfp_arrays},
+    {"f32_matrix", "bone matrices and transformed points", k_vfp_matrix, 10, native::vfp_matrix},
+    {"t-f32_matrix", "", t_vfp_matrix, 10, native::vfp_matrix},
+    {"f32_vector", "cross products and normalisation", k_vfp_vector, 20, native::vfp_vector},
+    {"t-f32_vector", "", t_vfp_vector, 20, native::vfp_vector},
+    {"f32_compare", "distances against limits", k_vfp_compare, 10, native::vfp_compare},
+    {"t-f32_compare", "", t_vfp_compare, 10, native::vfp_compare},
+    {"particles", "structures with integers, floats and doubles", k_vfp_particles, 10, native::vfp_particles},
+    {"t-particles", "", t_vfp_particles, 10, native::vfp_particles},
+    {"vfp", "the last five together", k_vfp_all, 2, native::vfp_all},
+    {"t-vfp", "", t_vfp_all, 2, native::vfp_all},
     {"mixed-50k", "mixed in runs of 50000 instructions", k_mixed_all, 2, native::mixed_all, kTickBudget},
     {"t-mixed-50k", "", t_mixed_all, 2, native::mixed_all, kTickBudget},
     {"entry", "embedder calls a function of 15 instructions", kShortFunction, 100, nullptr, kTickBudget, true},
     {"t-entry", "", kThumbShortFunction | 1, 100, nullptr, kTickBudget, true},
+    {"entry-vfp", "the same on a Cpu that has run VFP code", kShortFunction, 100, nullptr, kTickBudget, true, true},
+    {"t-entry-vfp", "", kThumbShortFunction | 1, 100, nullptr, kTickBudget, true, true},
+    {"entry-fz", "the same with flush-to-zero and default NaN", kShortFunction, 100, nullptr, kTickBudget, true, true,
+     0x03000000},
+    {"t-entry-fz", "", kThumbShortFunction | 1, 100, nullptr, kTickBudget, true, true, 0x03000000},
 };
 
 // ---- Guest machine ---------------------------------------------------------------------------------------------
@@ -429,6 +454,15 @@ public:
         double seconds;
     };
 
+    // Gives the Cpu the history that the benchmark asks for.
+    void Prepare(const Benchmark& benchmark) {
+        if (!benchmark.after_vfp) return;
+        for (const std::uint32_t entry : {std::uint32_t{k_vfp_all}, std::uint32_t{t_vfp_all}})
+            ok_ = ok_ && Execute({"", "", entry, 1, nullptr}, 1).ok;
+        cpu_.Vfp().fpscr = benchmark.fpscr;
+        ClearData();
+    }
+
     void ClearData() { std::memset(data_.get(), 0, kDataSize); }
 
     Outcome Execute(const Benchmark& benchmark, std::uint32_t iterations) {
@@ -555,16 +589,17 @@ bool Run(const Options& options, const std::function<void(const std::string&)>& 
     for (const Backend backend : backends)
         header += Format(" %10s", BackendName(backend));
     print(header + "   best  cyc/insn  x native   ns/iteration  speed vs a32");
-    double arm_time = 0;  // per iteration of the last A32 program
+    double arm_time = 0;  // per iteration of the last A32 program, which is called `arm_name`
+    std::string arm_name;
 
     for (const Benchmark& benchmark : kBenchmarks) {
         if (!Selected(benchmark.name, options.filter)) continue;
         std::string line = Format("%-14s", benchmark.name);
         std::string details;
-        if (!std::string(benchmark.name).starts_with("t-")) arm_time = 0;
         bool first = true;
         for (const Backend backend : backends) {
             Machine machine(backend);
+            machine.Prepare(benchmark);
             // Correctness at a small size, against the oracle of this benchmark.
             const std::uint32_t check = benchmark.check_iterations;
             oracle.ClearData();
@@ -608,7 +643,8 @@ bool Run(const Options& options, const std::function<void(const std::string&)>& 
                 const std::string name = benchmark.name;
                 if (!name.starts_with("t-")) {
                     arm_time = time;
-                } else if (arm_time != 0) {
+                    arm_name = name;
+                } else if (name.substr(2) == arm_name) {
                     details += Format("  %11.0f%%", arm_time / time * 100);
                 }
                 first = false;

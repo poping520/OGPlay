@@ -2,6 +2,7 @@
 
 #include "fastarm/address_space.h"
 #include "fastarm/cpu.h"
+#include "code_index.h"
 #include "decode.h"
 #include "kernels.h"
 
@@ -17,8 +18,8 @@ inline constexpr std::uint32_t kMaxTraceInstructions = 64;
 
 // Cold data for each op slot.
 struct OpInfo {
-    std::uint32_t pc = 0;       // guest instruction; trace start for header slots; target for LINK slots, which
-                                // after linking are never run and hold the next stub of the target's list
+    std::uint32_t pc = 0;       // guest instruction; trace start for header slots; target for LINK slots, or the
+                                // next stub in the target's list once they are linked
     std::uint32_t insn = 0;     // as fetched; index of the branch op for LINK slots
     std::uint8_t ordinal = 0;   // instructions retired in this trace before this one
     std::uint8_t it = 0;        // its ITSTATE
@@ -29,6 +30,7 @@ struct OpInfo {
     bool end : 1 = false;    // tail without an instruction: the trace goes on at pc
     bool stale : 1 = false;  // some flags are not held here, see FlagRecipe
     bool absorbs : 1 = false;  // also does an earlier instruction, see Absorbed
+    bool linked : 1 = false;   // LINK slot whose branch goes to a trace, see Translator::Link
 };
 
 static_assert(sizeof(OpInfo) == 12 && kMaxTraceInstructions < 256);
@@ -70,6 +72,8 @@ struct Absorbed {
 // All pcs have the format of Decoded::pc. A trace starts at one pc outside of IT blocks and follows straight-line code
 // through not-taken conditional branches, direct unconditional branches and calls; taken conditional branches leave it.
 // Slot layout: header, ops, LINK stubs.
+// Invalidating guest code removes the traces made from it. Their slots stay unused until the arena is full and flushed
+// as a whole, which also bounds everything else that grows with the number of translations.
 // Flags are dropped when they are overwritten before anything reads them and, if the trace can end in between, the state
 // at that point is enough to compute them.
 //
@@ -81,11 +85,15 @@ class Translator {
 public:
     Translator(const AddressSpace& memory, const Kernel& kernel, std::uint32_t capacity, CpuStats& stats);
 
-    // Entry of the trace at `pc` in the format of JumpEntry::entry, translating if needed. False when `pc` cannot be fetched.
+    // Entry of the trace at `pc`, as JumpEntry::entry but from the first op, translating if needed. False when `pc` cannot be fetched.
     // May flush the arena, which invalidates every op index held by the caller; `flushed` reports that.
     bool FindOrTranslate(std::uint32_t pc, std::uint32_t& entry, bool& flushed);
 
     [[nodiscard]] bool Contains(std::uint32_t pc) const { return traces_.contains(pc); }
+
+    // Removes every trace that contains guest code in [start, end), at least; no trace may be running. Direct branches to
+    // them become unresolved again. Returns the pcs where they started, which must not stay in the jump cache.
+    const std::vector<std::uint32_t>& Invalidate(std::uint64_t start, std::uint64_t end);
 
     // Points the direct branch that owns `stub` at the trace of its target, which must have been translated.
     void Link(std::uint32_t stub) noexcept;
@@ -105,22 +113,32 @@ public:
 
     void Flush() noexcept;
 
-    [[nodiscard]] std::uint64_t* Ops() noexcept { return ops_.get(); }
+    [[nodiscard]] std::uint64_t* Ops() noexcept { return ops_; }
+
+    // In front of the ops, so that the kernel reaches both from one register. Only the owner of the translator uses it.
+    [[nodiscard]] JumpEntry* JumpCache() noexcept { return reinterpret_cast<JumpEntry*>(arena_.get()); }
 
     [[nodiscard]] const OpInfo& Info(std::uint32_t index) const noexcept { return info_[index]; }
 
 private:
     static constexpr std::uint32_t kNone = ~0U;
 
-    struct Trace {
-        std::uint32_t entry = 0;        // where branches go, as JumpEntry::entry
-        std::uint32_t compact = kNone;  // header of the compact form, if there is one
-        std::uint32_t specialised = kNone;
-        std::uint32_t incoming = kNone;  // list of the stubs of linked branches, through their OpInfo::pc
+    struct Form {
+        std::uint32_t header = kNone;
+        std::uint32_t end = 0;  // behind its last slot
     };
 
-    std::uint32_t Build(std::uint32_t pc, bool compact, bool& has_batches);
+    struct Trace {
+        std::uint32_t entry = 0;  // where branches go, as from FindOrTranslate
+        Form compact;             // if there is one
+        Form specialised;
+        std::uint32_t incoming = kNone;  // list of the stubs of linked branches, doubly linked; see Link
+    };
+
+    Form Build(std::uint32_t pc, bool compact, bool& has_batches);
     bool Reserve();
+    void Remove(std::unordered_map<std::uint32_t, Trace>::iterator position);
+    void Unlink(std::uint32_t stub) noexcept;
     void Redirect(Trace& trace, std::uint32_t entry) noexcept;
     void SetDistance(std::uint32_t branch, std::uint32_t entry) noexcept;
 
@@ -135,11 +153,14 @@ private:
     };
 
     // Allocated without touching the memory.
-    std::unique_ptr<std::uint64_t[], Free> ops_;
+    std::unique_ptr<std::uint64_t[], Free> arena_;
+    std::uint64_t* ops_;
     std::unique_ptr<OpInfo[], Free> info_;
     std::vector<FlagRecipe> recipes_;  // by header, then ordinal
     std::vector<Absorbed> absorbed_;   // by op
     std::unordered_map<std::uint32_t, Trace> traces_;
+    CodeIndex index_;
+    std::vector<std::uint32_t> removed_;                        // result of Invalidate
     std::unordered_map<std::uint64_t, std::uint32_t> records_;  // record slots by TraceBuilder::Signature
 };
 

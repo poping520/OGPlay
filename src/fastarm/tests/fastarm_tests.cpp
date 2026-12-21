@@ -2,6 +2,7 @@
 #include "kernels.h"
 #include "neon.h"
 #include "random_program.h"
+#include "translator.h"
 
 #include <algorithm>
 #include <atomic>
@@ -11,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <stdexcept>
 #include <string>
 #include <thread>
 
@@ -63,7 +65,7 @@ struct Pages {
 
 struct Machine {
     explicit Machine(Backend backend, Host* host = nullptr, std::uint32_t code_cache_ops = 1U << 20)
-        : cpu(memory, host, {.backend = backend, .code_cache_ops = code_cache_ops}) {
+        : cpu(memory, host, {.backend = backend, .code_cache_ops = code_cache_ops, .profile_interval = 20}) {
         Check(memory.Map(GuestAddress{kCodeBase}, code.data, code.size,
                          Permission::Read | Permission::Write | Permission::Execute),
               "map code");
@@ -234,10 +236,39 @@ public:
 // The encoder computes handler addresses, which only works when all handlers of a family have the same size.
 void FamilyTest() {
 #if FASTARM_HAS_ARM64_KERNEL
-    for (std::size_t id = 0; id < kOpArity.size(); ++id) {
+    for (std::size_t id = 0; id < static_cast<std::size_t>(OpId::CALL); ++id) {
         const std::uint32_t size = fastarm_arm64_families[id][1];
         Check(size != 0 && size % (16U << (4 * kOpArity[id])) == 0, "handler family " + std::to_string(id));
     }
+#endif
+}
+
+void ReturnMetadataTest() {
+#if FASTARM_HAS_ARM64_KERNEL
+    Machine machine(Backend::Arm64Threaded);
+    std::vector<std::uint32_t> words(kMaxTraceInstructions);
+    for (unsigned i = 0; i < words.size(); ++i)
+        words[i] = 0xE2800001U + i;  // add r0, r0, #i+1
+    words[0] = 0xF57FF04F;           // DSB
+    words[1] = 0xF57FF05F;           // DMB ends the first call
+    words[2] = 0xF57FF04F;           // DSB starts a call spanning the rest of the trace
+    words.back() = 0xF2020D44;       // vadd.f32 q0, q1, q2
+    machine.Load(words);
+
+    CpuStats stats{};
+    Translator translator(machine.memory, Arm64Kernel(), 4096, stats);
+    std::uint32_t entry;
+    bool flushed;
+    Check(translator.FindOrTranslate(kCodeBase, entry, flushed), "translate full compact trace");
+    unsigned returns = 0;
+    for (unsigned i = 1; i <= stats.translated_ops; ++i) {
+        if (translator.Ops()[i] != Arm64Kernel().encode({OpId::RETURN})) continue;
+        const unsigned last = returns++ == 0 ? 0 : kMaxTraceInstructions - 1;
+        const auto& info = translator.Info(i);
+        Check(info.ordinal == last && info.pc == kCodeBase + 4 * last && info.insn == words[last] && info.last,
+              "RETURN metadata belongs to the last instruction of the call");
+    }
+    Check(returns == 2, "interior and trace-final RETURN");
 #endif
 }
 
@@ -747,6 +778,43 @@ void ConcurrentExclusiveTest() {
           "shared monitor atomic increments " + std::to_string(value));
 }
 
+void SamplingTests() {
+    AddressSpace memory;
+    try {
+        Cpu cpu(memory, nullptr, {.profile_interval = 0});
+        Check(false, "zero profile interval accepted");
+    } catch (const std::invalid_argument&) {
+    }
+    if (!IsBackendAvailable(Backend::Arm64Threaded)) return;
+
+    struct Hooks final : Host, InstructionSource {
+        bool stopped = false;
+        mutable bool late_fetch = false;
+
+        bool Fetch(std::uint32_t pc, std::uint32_t& word) const noexcept override {
+            if (stopped) late_fetch = true;
+            if (pc != kCodeBase && pc != kCodeBase + 4) return false;
+            word = pc == kCodeBase ? 0xE2800001 : 0xEF000000;  // add r0, #1; svc
+            return true;
+        }
+
+        SupervisorAction OnSupervisorCall(CpuState&, std::uint32_t) override {
+            stopped = true;
+            return SupervisorAction::Stop;
+        }
+    } hooks;
+
+    Cpu cpu(memory, &hooks, {.backend = Backend::Arm64Threaded, .profile_interval = 1, .instructions = &hooks});
+    for (unsigned i = 0; i < 32; ++i) {
+        hooks.stopped = false;
+        cpu.State().regs[15] = kCodeBase;
+        const auto result = cpu.Run(1000);
+        Check(hooks.stopped && result.reason == StopReason::SupervisorCall && result.executed == 2,
+              "short function stops at SVC");
+    }
+    Check(!hooks.late_fetch && cpu.Stats().promotions != 0, "promote short functions only under mapping protection");
+}
+
 void ContractTests(Backend backend) {
     NeonTests(backend);
     ExclusiveTests(backend);
@@ -1069,15 +1137,18 @@ void ContractTests(Backend backend) {
         }
         const CpuStats& stats = machine.cpu.Stats();
         const bool adaptive = backend == Backend::Arm64Threaded;
-        Check(ok && stats.traces == (adaptive ? 3 : 2) && stats.promotions == (adaptive ? 1 : 0),
+        Check(ok && stats.traces <= (adaptive ? 4 : 2) && (stats.promotions != 0) == adaptive,
               name + " repeated entry: traces " + std::to_string(stats.traces));
-        // Short budgets must neither translate every address they stop at nor starve the review of promoted traces.
-        machine.Load({0xE2800001, 0xE2811001, 0xE2822001, 0xE2833001, 0xE2844001, 0xEAFFFFF9});  // adds; b start
-        machine.cpu.State().regs[15] = kCodeBase;
+        // Short budgets must neither translate every address they stop at nor starve the profile. The first of the two
+        // loops is not worth specialised handlers any more when the second one runs. adds; b start
+        machine.Load({0xE2800001, 0xE2811001, 0xE2822001, 0xE2833001, 0xE2844001, 0xEAFFFFF9, 0xE2811001, 0xEAFFFFFD});
         const std::uint64_t before = stats.traces;
-        for (int i = 0; i < 400; ++i)
-            ok = ok && machine.cpu.Run(50001).reason == StopReason::BudgetExhausted;
-        Check(ok && stats.traces - before <= 2 && (!adaptive || stats.demotions >= 2),
+        for (const std::uint32_t start : {0U, 24U}) {
+            machine.cpu.State().regs[15] = kCodeBase + start;
+            for (int i = 0; i < 200; ++i)
+                ok = ok && machine.cpu.Run(50001).reason == StopReason::BudgetExhausted;
+        }
+        Check(ok && stats.traces - before <= 5 && (!adaptive || stats.demotions >= 1),
               name + " short budgets: traces " + std::to_string(stats.traces - before) + " demotions " +
                   std::to_string(stats.demotions));
     }
@@ -1249,6 +1320,20 @@ public:
 void InvalidationTests(Backend backend) {
     const std::string name = BackendName(backend);
     const bool translates = backend != Backend::Reference;
+    if (backend == Backend::Arm64Threaded) {
+        Machine machine(backend);
+        machine.Load({0xE2800001, 0xE2811001, 0xE2822001, 0xE2833001, 0xE2844001, 0xEAFFFFF9});
+        machine.Patch(0x1000, 0xEF000000U);  // keep the arena alive across local invalidation
+        auto& regs = machine.cpu.State().regs;
+        regs[15] = kCodeBase + 0x1000;
+        Check(machine.cpu.Run(1000).reason == StopReason::SupervisorCall, "unrelated SVC");
+        regs[15] = kCodeBase;
+        Check(machine.cpu.Run(6000).executed == 6000 && machine.cpu.Stats().promotions != 0,
+              "promote before invalidation");
+        machine.cpu.InvalidateCode(GuestAddress{kCodeBase}, 4);
+        Check(machine.cpu.Run(60000).executed == 60000 && regs[0] == 11000 && machine.cpu.Stats().demotions == 0,
+              "retired promotion does not demote the replacement at the same pc");
+    }
     {  // traces that inline two functions, next to unrelated code that has to stay translated
         Machine machine(backend);
         const std::uint32_t f = 0x400;
@@ -1407,6 +1492,8 @@ void InvalidationTests(Backend backend) {
 
 int main(int argc, char** argv) {
     FamilyTest();
+    ReturnMetadataTest();
+    SamplingTests();
     ConcurrentAlignedAccessTest(false);
     ConcurrentAlignedAccessTest(true);
     ConcurrentExclusiveTest();

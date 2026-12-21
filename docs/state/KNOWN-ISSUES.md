@@ -11,6 +11,12 @@
   在跨页读、写回调主动设置宿主 FE_INVALID 时，VMRS 和 FPSCR 均读到 3（预期 2），页内路径通过。
   `56929b3d` 回调基线与 Linux 独立读表版本均复现，证据见 `.local/linux-l2/{baseline-fp,tests-with-fp}.log`。
 
+<a id="fastarm-performance"></a>
+
+- **FastArm 性能**：M1 Pro 上，P8 相对 P7 的《Wild Blood》国王村和 MC3 第一关帧率分别提高 18.6% 和 5.0%，
+  均未达到 20% 的目标。两款游戏每版各测一个约 20 秒的窗口。Probe 3D 帧率基本持平。
+  `game-wide` 固定工作量下短、长两组吞吐分别下降 6.5% 和 6.3%。P8 在 iPhone 上的性能、持续运行降频和代码页占用尚未验证。
+
 <a id="ios-host"></a>
 
 - **iOS 宿主（IOS-1）**：普通签名 FastArm 在 iPhone 15 Pro Max（17.3.1）上运行《登山赛车》和《粘粘世界》时，

@@ -21,7 +21,7 @@ endif()
 
 add_library(fastarm STATIC
     src/address_space.cpp
-    src/batch.cpp
+    src/compact.cpp
     src/cpu.cpp
     src/decode.cpp
     src/neon.cpp
@@ -33,7 +33,7 @@ add_library(fastarm STATIC
 if(_fastarm_arm64)
     target_sources(fastarm PRIVATE src/kernel_arm64.S src/kernel_arm64.cpp)
     set_source_files_properties(src/kernel_arm64.S PROPERTIES OBJECT_DEPENDS
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/micro_ops.def;${CMAKE_CURRENT_SOURCE_DIR}/src/kernel_neon.inc;${CMAKE_CURRENT_SOURCE_DIR}/src/neon_ops.def;${CMAKE_CURRENT_SOURCE_DIR}/src/context.h")
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/micro_ops.def;${CMAKE_CURRENT_SOURCE_DIR}/src/kernel_neon.inc;${CMAKE_CURRENT_SOURCE_DIR}/src/kernel_compact.inc;${CMAKE_CURRENT_SOURCE_DIR}/src/compact_shapes.def;${CMAKE_CURRENT_SOURCE_DIR}/src/neon_ops.def;${CMAKE_CURRENT_SOURCE_DIR}/src/context.h")
 endif()
 target_include_directories(fastarm PUBLIC include PRIVATE src)
 target_compile_definitions(fastarm PRIVATE FASTARM_HAS_ARM64_KERNEL=${_fastarm_arm64})

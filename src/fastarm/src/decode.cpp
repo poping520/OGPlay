@@ -920,24 +920,6 @@ Decoded Decode(std::uint32_t pc, std::uint32_t raw, std::uint32_t it) {
     return ThumbDecoder(pc, it).Decode(raw);
 }
 
-std::uint32_t FormOf(std::uint32_t word, Class cls) {
-    switch (cls) {
-    case Class::DataProcessing: {
-        const DataFields f(word);
-        if (f.immediate) return word & ~0xFFFU;
-        return f.register_shift || f.PlainRegister() ? word : (word & ~0xF80U) | 0x80;
-    }
-    case Class::MoveWide: return word & ~0xF0FFFU;
-    case Class::Single: return Bit(word, 25) ? word : word & ~0xFFFU;
-    case Class::Branch: return word & ~0xFFFFFFU;
-    // The registers of the VFP are operands of generic handlers.
-    case Class::VfpSingle: return word & ~0x0040F0FFU;
-    case Class::VfpCompare: return word & ~0x0040F02FU;
-    case Class::VfpData: return word & ~((word & 0x00B00000) == 0x00B00000 ? 0x0040F02FU : 0x004FF0AFU);
-    default: return word;
-    }
-}
-
 std::uint16_t MayWrite(std::uint32_t word, Class cls) {
     const auto bit = [word](unsigned low) {
         return static_cast<std::uint16_t>(1U << Bits(word, low + 3, low) & 0x7FFF);

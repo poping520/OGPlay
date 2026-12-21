@@ -2,16 +2,10 @@
 // environment. Switching guest modes keeps cumulative FPSR (including QC) live.
 fa_fpsr_mask:
     .long 0x0800009f
-fa_scalar_mode:
-    ldr     w16, [x25, #FA_CTX_FPSCR]
-    and     w16, w16, #0x07c00000
-    mov     w27, #1
-    b       fa_switch_mode
 fa_neon_start:
     cbz     x27, fa_vfp_start
     mov     w16, #0x03000000
     mov     x27, #(1 << 32)
-fa_switch_mode:
     str     x27, [x25, #FA_CTX_VFP_ACTIVE]
     msr     fpcr, x16
     ldp     w16, w17, [x19]
@@ -73,7 +67,8 @@ fa_switch_mode:
     b       fa_store_exclusive
 .endm
 
-fa_store_exclusive:
+// Label 9 is for accesses that need the slow path.
+.macro STORE_EXCLUSIVE
     and     w16, w15, #3
     cbnz    w16, 9f
     ldr     x16, [x25, #FA_CTX_ADDRESS]
@@ -134,6 +129,9 @@ fa_store_exclusive:
     cbz     w15, 8f
 7:  mov     w15, #1
 8:  str     wzr, [x25, #FA_CTX_SIZE]
+.endm
+fa_store_exclusive:
+    STORE_EXCLUSIVE
     SLOW_TAIL
 
     FAMILY0 NEON, TABLE_BODY

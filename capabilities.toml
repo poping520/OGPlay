@@ -436,7 +436,7 @@ note = "M1 参考后端覆盖裸样本与基础诊断指令族；完整 ISA 不�
 [cpu.fastarm]
 status = "partial"
 test = "tests/cpu/fastarm_tests.cpp; tests/runtime/android_guest_call_session_tests.cpp; tests/runtime/headless_bionic_runner_tests.cpp; tests/runtime/native_activity_runner_tests.cpp"
-note = "Apple arm64 静态 ARMv7 解释器，普通 iOS 默认，macOS 可选。支持 A32/Thumb-2、VFPv3、NEON、可选整数除法、TPIDRURO、共享独占监视器、直接页表与受检访存、跨线程映射及代码失效、嵌套调用和执行配额。无 SWP、VFPv4；同值普通写 ABA 不跟踪。极短调用开销仍高，真实游戏系统验收待 P8。"
+note = "Apple arm64 静态 ARMv7 解释器，普通 iOS 默认，macOS 可选。支持 A32/Thumb-2、VFPv3、NEON、可选整数除法、TPIDRURO、共享独占监视器、直接页表与受检访存、跨线程映射及代码失效、嵌套调用和执行配额。无 SWP、VFPv4；同值普通写 ABA 不跟踪。极短调用开销仍高。五款游戏已在 macOS 与 Dynarmic 对比，iPhone 性能待测。"
 
 [cpu.dynarmic]
 status = "complete"

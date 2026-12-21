@@ -3,9 +3,11 @@
 #include "fastarm/address_space.h"
 #include "fastarm/cpu.h"
 #include "code_index.h"
+#include "compact.h"
 #include "decode.h"
 #include "kernels.h"
 
+#include <array>
 #include <cstdlib>
 #include <memory>
 #include <unordered_map>
@@ -23,11 +25,8 @@ struct OpInfo {
     std::uint32_t insn = 0;     // as fetched; index of the branch op for LINK slots
     std::uint8_t ordinal = 0;   // instructions retired in this trace before this one
     std::uint8_t it = 0;        // its ITSTATE
-    bool last : 1 = false;      // last slot of its guest instruction, or of the batch
+    bool last : 1 = false;      // last slot of its guest instruction
     bool link : 1 = false;
-    bool batch : 1 = false;  // element of a batch
-    bool tail : 1 = false;   // branch element of a batch, or its count slot
-    bool end : 1 = false;    // tail without an instruction: the trace goes on at pc
     bool stale : 1 = false;  // some flags are not held here, see FlagRecipe
     bool absorbs : 1 = false;  // also does an earlier instruction, see Absorbed
     bool linked : 1 = false;   // LINK slot whose branch goes to a trace, see Translator::Link
@@ -77,10 +76,10 @@ struct Absorbed {
 // Flags are dropped when they are overwritten before anything reads them and, if the trace can end in between, the state
 // at that point is enough to compute them.
 //
-// Kernels with superinstructions get two forms of a trace. Every trace starts in compact form: runs of simple
-// instructions become batches, which cost few dispatches and so few mispredictions, but more work per instruction.
-// The kernel measures how much other code runs before the trace runs again, see FA_EPOCH_INSTRUCTIONS. Equal code
-// at several addresses counts once, see FA_EPOCH_INSTRUCTIONS. A small working set is predicted well by the host and gets the specialised form, the rest stays compact.
+// Kernels with superinstructions get two forms of a trace. Most traces start in compact form: its handlers do several
+// ops each, which costs few dispatches and so few mispredictions, but more work per op because the operands are data.
+// The host predicts a small loop well, so traces that make up a large share of the execution get the specialised form,
+// with a handler for every combination of registers. The rest stays compact.
 class Translator {
 public:
     Translator(const InstructionSource& memory, const Kernel& kernel, std::uint32_t capacity, CpuStats& stats);
@@ -98,11 +97,13 @@ public:
     // Points the direct branch that owns `stub` at the trace of its target, which must have been translated.
     void Link(std::uint32_t stub) noexcept;
 
-    // Switches the trace at `pc` to specialised handlers; every linked branch follows.
-    bool Promote(std::uint32_t pc, std::uint32_t& entry, bool& flushed);
+    // The owner tells every CpuOptions::profile_interval instructions or so which trace runs. Those with a large share of the execution
+    // switch to specialised handlers, and back when that is over; every linked branch follows. Returns the new entry of
+    // the trace, or zero if nothing changed. A flush changes nothing.
+    std::uint32_t Sample(std::uint32_t pc, bool& flushed);
 
-    // Switches it back, because the working set may have changed. Returns the new entry, or zero if nothing changed.
-    std::uint32_t Demote(std::uint32_t pc) noexcept;
+    // The pcs of traces that are compact again, until the owner has taken them out of the jump cache and cleared this.
+    [[nodiscard]] std::vector<std::uint32_t>& Demoted() noexcept { return demoted_; }
 
     // The guest is about to see its state at `op`. Completes the flags in `nzcv`. `registers` are those before the
     // instruction, or after it for a failed guard.
@@ -122,24 +123,38 @@ public:
 
 private:
     static constexpr std::uint32_t kNone = ~0U;
+    static constexpr std::uint32_t kSampleWindow = 256;
+    static constexpr std::uint32_t kSmallWorkingSet = 3072;  // sampled op slots per window, ignoring duplicates
+    static constexpr std::uint32_t kSample = 1024;           // as a share; also see PromotionShare
 
     struct Form {
         std::uint32_t header = kNone;
         std::uint32_t end = 0;  // behind its last slot
     };
 
+    // Of all traces that would run the same specialised handlers, because to the host's branch prediction they are one.
+    struct Profile {
+        std::uint32_t share = 0;    // kSample for each hit, halved every kSampleWindow; as of `sampled`
+        std::uint32_t sampled = 0;  // value of samples_
+    };
+
     struct Trace {
         std::uint32_t entry = 0;  // where branches go, as from FindOrTranslate
         Form compact;             // if there is one
         Form specialised;
+        Profile* profile = nullptr;      // once it is needed
         std::uint32_t incoming = kNone;  // list of the stubs of linked branches, doubly linked; see Link
     };
 
-    Form Build(std::uint32_t pc, bool compact, bool& has_batches);
+    void Build(std::uint32_t pc, Trace& trace, bool compact);
     bool Reserve();
     void Remove(std::unordered_map<std::uint32_t, Trace>::iterator position);
     void Unlink(std::uint32_t stub) noexcept;
     void Redirect(Trace& trace, std::uint32_t entry) noexcept;
+    [[nodiscard]] std::uint64_t Signature(const Form& compact) const noexcept;
+    [[nodiscard]] std::uint32_t Share(const Profile& profile) const noexcept;
+    [[nodiscard]] std::uint32_t PromotionShare() const noexcept;
+    void Review();
     void SetDistance(std::uint32_t branch, std::uint32_t entry) noexcept;
 
     const InstructionSource& memory_;
@@ -158,10 +173,17 @@ private:
     std::unique_ptr<OpInfo[], Free> info_;
     std::vector<FlagRecipe> recipes_;  // by header, then ordinal
     std::vector<Absorbed> absorbed_;   // by op
+    std::vector<CompactOp> packs_;     // of the trace being built
     std::unordered_map<std::uint32_t, Trace> traces_;
     CodeIndex index_;
-    std::vector<std::uint32_t> removed_;                        // result of Invalidate
-    std::unordered_map<std::uint64_t, std::uint32_t> records_;  // record slots by TraceBuilder::Signature
+    std::vector<std::uint32_t> removed_;  // result of Invalidate
+    std::uint32_t samples_ = 0;
+    std::uint32_t distinct_ = 0;                      // ops of the traces seen in this window, once for each profile
+    std::uint32_t working_set_ = ~0U;                 // smoothed over preceding windows
+    std::array<std::uint32_t, 1024> recent_forms_{};  // translation hints only, never code or links
+    std::unordered_map<std::uint64_t, Profile> profiles_;  // by signature
+    std::vector<std::uint32_t> promoted_;                  // specialised headers of promoted traces, some removed since
+    std::vector<std::uint32_t> demoted_;
 };
 
 }  // namespace fastarm

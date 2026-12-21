@@ -7,9 +7,10 @@
 
 namespace fastarm {
 
-enum class OpId : std::uint8_t {
+enum class OpId : std::uint16_t {
 #define FASTARM_OP(name, arity) name,
 #define FASTARM_FUSED_OP(name, arity) name,
+#define FASTARM_COMPACT_OP(name) name,
 #include "micro_ops.def"
 #undef FASTARM_OP
     Count
@@ -44,8 +45,10 @@ struct MicroOp {
 };
 
 struct Kernel {
-    bool fused;  // accepts FASTARM_FUSED_OP
+    bool fused;  // accepts FASTARM_FUSED_OP, and has handlers for compact traces
     std::uint64_t (*encode)(const MicroOp& op) noexcept;
+    // For compact traces, `shape` from ChooseShapes.
+    std::uint64_t (*encode_compact)(const MicroOp& op, std::uint32_t shape) noexcept;
     void (*run)(Context* context);
 };
 

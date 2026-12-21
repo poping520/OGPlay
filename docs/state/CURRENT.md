@@ -87,7 +87,9 @@ Linux x64 第一阶段：release CLI 与 dev 单元测试可构建，HAL、WebVi
 - 输入/显示（[INP-8](KNOWN-ISSUES.md)、ADR-0142）：内置直通/Esc + 用户 input.toml；显示宽高、密度、超采样经游戏 > 全局 > 默认解析
   （[WU-PERF-17](KNOWN-ISSUES.md)）。滚轮/触控板捏合合成双指（[INP-9](KNOWN-ISSUES.md)）已手测；FPS 准星
   （[INP-10](KNOWN-ISSUES.md)）待实机验；Windows/Linux 未实跑。
-- iOS（[ios](../../ios/MODULE.md)）：普通签名默认使用 [FastArm](../tasks/FASTARM.md)，iPhone 15 Pro Max（17.3.1）无调试器实测《糖果铺》和《神庙逃亡 2》交互、退出与同进程再启动。
+- [FastArm](../../src/fastarm/MODULE.md) P8 已完成 macOS arm64 复审。M1 Pro 上，《Wild Blood》国王村教学、MC3 第一关屋顶和 Probe 3D 的帧率分别达到 Dynarmic 的 84.9%、79.0% 和 63.3%。
+  完整测量记录见提交 `ae6228ec6` 中的 `docs/tasks/FASTARM.md`，验证边界见[已知问题](KNOWN-ISSUES.md#fastarm-performance)。
+- iOS（[ios](../../ios/MODULE.md)）：普通签名默认使用 [FastArm](../../src/fastarm/MODULE.md)，iPhone 15 Pro Max（17.3.1）无调试器实测《糖果铺》和《神庙逃亡 2》交互、退出与同进程再启动。
   TrollStore/越狱 Dynarmic 移植已验收（2026-12-19），暂不发布版本，IPA 由 `ios/scripts/package_ipa.sh` 本地生成；缺口见 [IOS-1](KNOWN-ISSUES.md#ios-host)。iPhone 11、iOS 16.2 经 TrollStore Open with JIT 启动《糖果铺》，
   标题、触摸、声音和切后台恢复已验，TLS、CoreMotion、离屏 WKWebView 自检通过。手机启动器已真机导入并启动 Azkend 和 The Blockheads，
   The Blockheads 平放启动可自动转为横屏，左缘右滑确认退出后返回竖屏启动器，同进程再次启动已验。详情页可见正常结束或中断记录。

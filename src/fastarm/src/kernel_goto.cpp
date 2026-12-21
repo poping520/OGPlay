@@ -49,7 +49,7 @@ void RunGoto(Context* ctx) {
 }  // namespace
 
 const Kernel& GotoKernel() noexcept {
-    static constexpr Kernel kKernel{false, Encode, RunGoto};
+    static constexpr Kernel kKernel{false, Encode, nullptr, RunGoto};
     return kKernel;
 }
 

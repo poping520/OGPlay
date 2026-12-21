@@ -1,8 +1,7 @@
 #include "kernels.h"
 
 extern "C" const std::uint32_t fastarm_arm64_families[][2];
-extern "C" const std::uint32_t fastarm_arm64_batches[];
-extern "C" const std::uint32_t fastarm_arm64_blocks[];
+extern "C" const std::uint32_t fastarm_arm64_compact[];
 extern "C" const std::uint32_t fastarm_arm64_vfp_s[];
 extern "C" const std::uint32_t fastarm_arm64_vfp_d[];
 extern "C" const std::uint32_t fastarm_arm64_vfp_blocks[];
@@ -14,8 +13,6 @@ namespace {
 
 // Word layout: handler offset from fa_base, imm32.
 std::uint64_t Encode(const MicroOp& op) noexcept {
-    if (op.id == OpId::BATCH) return fastarm_arm64_batches[op.imm];
-    if (op.id == OpId::BLOCK) return fastarm_arm64_blocks[op.imm];
     const std::uint32_t check = op.prepared ? 4 : 0;  // skips that of VFP_ENVIRONMENT
     const auto with_imm = [&](std::uint32_t handler) { return (handler + check) | std::uint64_t{op.imm} << 32; };
     if (op.id == OpId::NEON) return with_imm(fastarm_arm64_neon[op.a | op.b << 8]);
@@ -37,10 +34,16 @@ std::uint64_t Encode(const MicroOp& op) noexcept {
     return with_imm(offset + index * stride + (kFloatOp[id] ? FA_VFP_PADDING : 0));
 }
 
+// See kernel_compact.inc.
+std::uint64_t EncodeCompact(const MicroOp& op, std::uint32_t shape) noexcept {
+    const std::uint32_t handler = fastarm_arm64_compact[shape] >> 4;
+    return op.c | op.b << 4 | op.a << 8 | handler << 12 | std::uint64_t{op.imm} << 32;
+}
+
 }  // namespace
 
 const Kernel& Arm64Kernel() noexcept {
-    static constexpr Kernel kKernel{true, Encode, fastarm_arm64_run};
+    static constexpr Kernel kKernel{true, Encode, EncodeCompact, fastarm_arm64_run};
     return kKernel;
 }
 

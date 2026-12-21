@@ -1,5 +1,6 @@
 #include "fastarm/cpu.h"
 
+#include "compact.h"
 #include "hook_scope.h"
 #include "reference.h"
 #include "translator.h"
@@ -8,16 +9,13 @@
 #include <array>
 #include <atomic>
 #include <cstring>
+#include <stdexcept>
 
 namespace fastarm {
 namespace {
 
 // Instructions between two checks of the halt flag.
 constexpr std::uint64_t kSliceInstructions = 1U << 18;
-// Instructions between two reviews of the form of the trace that happens to run, see Translator::Demote.
-constexpr std::uint64_t kReviewInterval = 1U << 22;
-// The slice before a review ends after a varying number of instructions below this, to pick a random trace.
-constexpr std::uint32_t kReviewSpread = 1024;
 constexpr std::uint32_t kThumbBit = 1U << 5;  // of the CPSR
 // What an entry in the jump cache has on top of one from the translator.
 constexpr std::uint32_t kJumpCacheBytes = kJumpCacheSize * sizeof(JumpEntry);
@@ -54,6 +52,8 @@ struct Cpu::Impl : KernelOwner {
         ops = translator.Ops();
         generation = memory.Generation();
         resume_pc = kNoResume;
+        for (unsigned condition = 0; condition < 16; ++condition)
+            conditions[condition] = static_cast<std::uint16_t>(ConditionMask(condition));
         ClearJumpCache();
     }
 
@@ -61,6 +61,11 @@ struct Cpu::Impl : KernelOwner {
         // A tag whose index bits name another slot can never match.
         for (std::size_t i = 0; i < kJumpCacheSize; ++i)
             jump_cache[i] = {i == 0 ? 4U : 0U, 0};
+    }
+
+    void ForgetJump(std::uint32_t pc) {
+        const std::uint32_t index = JumpSlot(pc);
+        if (jump_cache[index].pc == pc) jump_cache[index] = {index == 0 ? 4U : 0U, 0};
     }
 
     // Hooks run in the middle of a trace, so there the range has to wait until the kernel has been left.
@@ -79,8 +84,7 @@ struct Cpu::Impl : KernelOwner {
         } else {
             for (std::size_t i = 0; i < range_count; ++i) {
                 for (const std::uint32_t pc : translator.Invalidate(ranges[i].start, ranges[i].end)) {
-                    const std::uint32_t index = JumpSlot(pc);
-                    if (jump_cache[index].pc == pc) jump_cache[index] = {index == 0 ? 4U : 0U, 0};
+                    ForgetJump(pc);
                 }
             }
         }
@@ -160,57 +164,46 @@ struct Cpu::Impl : KernelOwner {
     std::uint64_t* ExecuteSlow(std::uint64_t* op) {
         ++stats.slow_executions;
         auto index = static_cast<std::uint32_t>(op - ops);
-        while (true) {
-            const OpInfo& info = translator.Info(index);
-            if (info.end) {  // end of the trace; folded jumps may lie before it
-                regs[15] = info.pc;
-                budget -= info.ordinal;
-                return nullptr;
-            }
-            if (info.absorbs) {
-                const Decoded earlier = translator.AbsorbedBy(index);
-                nzcv = WithIt(nzcv, info.it);
-                (void)ReferenceStep(*this, host, earlier);  // registers only, it cannot stop
-            }
-            std::uint32_t before[15];
-            StepResult step;
-            std::uint32_t next = 0;
-            std::uint32_t next_it = 0;
-            if (const bool thumb = (info.pc & 1) != 0;
-                thumb ? info.insn >> 8 == 0xDF && info.it == 0 : info.insn >> 24 == 0xEF) {
-                // An unconditional SVC, which is how the guest calls the embedder: worth a shortcut.
-                next = info.pc + (thumb ? 2 : 4);
-                step.status = StepStatus::Supervisor;
-                step.next_pc = next;
-                step.svc_immediate = info.insn & (thumb ? 0xFFU : 0xFFFFFFU);
-            } else {
-                const Decoded insn = Decode(info.pc, info.insn, info.it);
-                next = insn.next;
-                next_it = insn.it;
-                if (info.stale) std::memcpy(before, regs, sizeof(before));
-                nzcv = WithIt(nzcv, info.it);
-                step = ReferenceStep(*this, host, insn);
-            }
-            const bool retired = Finish(step, info.pc);
-            if (stopped) result.instruction = info.insn;
-            // An IT instruction only gets here if the trace ends in front of its block.
-            const bool leaves = info.batch ? info.tail && step.wrote_pc
-                                           : step.wrote_pc || regs[15] != next || ItOf(nzcv) != next_it ||
-                                                 (info.it == 0 && next_it != 0);
-            if (stopped || leaves || CodeChanged() || VectorMode()) {
-                // Registers and flags change together only in hooks, where no flags are missing.
-                if (info.stale) translator.RecoverFlags(index, before, nzcv);
-                budget -= info.ordinal + (retired ? 1 : 0);
-                return nullptr;
-            }
-            nzcv = WithIt(nzcv, 0);
-            // After a fault inside a batch its remaining instructions run here as well. Their order in the trace may
-            // differ from program order, but never across an instruction that can stop.
-            while (!translator.Info(index).last && translator.Info(index + 1).ordinal == info.ordinal)
-                ++index;
-            if (translator.Info(index).last) return ops + index;
-            ++index;
+        const OpInfo& info = translator.Info(index);
+        if (info.absorbs) {
+            const Decoded earlier = translator.AbsorbedBy(index);
+            nzcv = WithIt(nzcv, info.it);
+            (void)ReferenceStep(*this, host, earlier);  // registers only, it cannot stop
         }
+        std::uint32_t before[15];
+        StepResult step;
+        std::uint32_t next = 0;
+        std::uint32_t next_it = 0;
+        if (const bool thumb = (info.pc & 1) != 0;
+            thumb ? info.insn >> 8 == 0xDF && info.it == 0 : info.insn >> 24 == 0xEF) {
+            // An unconditional SVC, which is how the guest calls the embedder: worth a shortcut.
+            next = info.pc + (thumb ? 2 : 4);
+            step.status = StepStatus::Supervisor;
+            step.next_pc = next;
+            step.svc_immediate = info.insn & (thumb ? 0xFFU : 0xFFFFFFU);
+        } else {
+            const Decoded insn = Decode(info.pc, info.insn, info.it);
+            next = insn.next;
+            next_it = insn.it;
+            if (info.stale) std::memcpy(before, regs, sizeof(before));
+            nzcv = WithIt(nzcv, info.it);
+            step = ReferenceStep(*this, host, insn);
+        }
+        const bool retired = Finish(step, info.pc);
+        if (stopped) result.instruction = info.insn;
+        // An IT instruction only gets here if the trace ends in front of its block.
+        const bool leaves =
+            step.wrote_pc || regs[15] != next || ItOf(nzcv) != next_it || (info.it == 0 && next_it != 0);
+        if (stopped || leaves || CodeChanged() || VectorMode()) {
+            // Registers and flags change together only in hooks, where no flags are missing.
+            if (info.stale) translator.RecoverFlags(index, before, nzcv);
+            budget -= info.ordinal + (retired ? 1 : 0);
+            return nullptr;
+        }
+        nzcv = WithIt(nzcv, 0);
+        while (!translator.Info(index).last)
+            ++index;
+        return ops + index;
     }
 
     // Executes one instruction at regs[15] without the code cache. `jumped`: the next one is not the one behind it.
@@ -296,17 +289,6 @@ struct Cpu::Impl : KernelOwner {
                 const std::uint64_t flushes = stats.flushes;
                 if (!Enter(translator.Info(index).pc)) break;
                 if (stats.flushes == flushes) translator.Link(index);
-            } else if (exit == FA_EXIT_PROMOTE) {
-                const std::uint32_t address = translator.Info(index).pc;
-                bool flushed = false;
-                if (!translator.Promote(address, entry, flushed)) {
-                    regs[15] = address;
-                    break;
-                }
-                if (flushed) ClearJumpCache();
-                entry += kJumpCacheBytes;
-                UpdateJumpEntry(address, entry);
-                SetEntry();
             } else {
                 if (exit == FA_EXIT_GUARD) translator.RecoverFlags(index, regs, nzcv);
                 ++stats.indirect_misses;
@@ -318,18 +300,32 @@ struct Cpu::Impl : KernelOwner {
     }
 
     void RunSlice(std::uint64_t limit) {
-        const bool review = since_review >= kReviewInterval;
-        if (review) limit = std::min<std::uint64_t>(limit, (++reviews * 0x9E3779B1U >> 16) % kReviewSpread);
         const std::uint32_t start = regs[15];
+        if (kernel.fused) {
+            // Promotion can fetch instructions. A stopping SVC may have left the mapping barrier.
+            // Consume the sample only on re-entry, after Run has applied pending code changes.
+            if (until_sample <= 0) Sample(sample_pc);
+            limit = std::min(limit, static_cast<std::uint64_t>(until_sample));
+        }
         const std::uint64_t executed = RunKernel(static_cast<std::int64_t>(limit));
         result.executed += executed;
-        since_review += executed;
-        if (!review) return;
-        since_review = 0;
+        if (!kernel.fused) return;
+        until_sample -= static_cast<std::int64_t>(executed);
         // A slice that used up its budget ends at the header of a trace.
-        const std::uint32_t address = stopped ? start : regs[15];
-        if (const std::uint32_t demoted = translator.Demote(address); demoted != 0)
-            UpdateJumpEntry(address, demoted + kJumpCacheBytes);
+        if (until_sample <= 0) sample_pc = stopped ? start : regs[15];
+    }
+
+    void Sample(std::uint32_t address) {
+        // Not always the same distance, which could be in step with a loop.
+        const std::uint32_t interval = options.profile_interval;
+        until_sample = interval / 2 + (++samples * 0x9E3779B1U >> 16) % interval + 1;
+        bool flushed = false;
+        const std::uint32_t changed = translator.Sample(address, flushed);
+        if (flushed) ClearJumpCache();
+        if (changed != 0) UpdateJumpEntry(address, changed + kJumpCacheBytes);
+        for (const std::uint32_t pc : translator.Demoted())
+            ForgetJump(pc);
+        translator.Demoted().clear();
     }
 
     RunResult Run(std::uint64_t limit) {
@@ -414,7 +410,10 @@ const char* BackendName(Backend backend) noexcept {
     return "unknown";
 }
 
-Cpu::Cpu(AddressSpace& memory, Host* host, CpuOptions options) : impl_(std::make_unique<Impl>(memory, host, options)) {}
+Cpu::Cpu(AddressSpace& memory, Host* host, CpuOptions options) {
+    if (options.profile_interval == 0) throw std::invalid_argument("profile_interval must be positive");
+    impl_ = std::make_unique<Impl>(memory, host, options);
+}
 
 Cpu::~Cpu() = default;
 

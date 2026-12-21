@@ -52,8 +52,17 @@ SYMBOL(fastarm_arm64_families):
 
 // ---- Operand loops -------------------------------------------------------------------------------------------
 
+// Families have power-of-two sizes. Without padding equal registers in different families would mean equal low address
+// bits, which the host's branch prediction confuses: a tight loop lost 10%. The exact amount does not matter.
+    .set    family_count, 0
+.macro FAMILY_PADDING
+    .set    family_count, family_count + 1
+    .space  (family_count * 0x590) & 0xff0
+.endm
+
 .macro FAMILY3 name, body, x, y
     .p2align 4
+    FAMILY_PADDING
 fa_\name:
     .irp a, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
     .irp b, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
@@ -68,6 +77,7 @@ fa_\name\()_end:
 
 .macro FAMILY2 name, body, x, y, z, u
     .p2align 4
+    FAMILY_PADDING
 fa_\name:
     .irp a, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
     .irp b, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
@@ -80,6 +90,7 @@ fa_\name\()_end:
 
 .macro FAMILY1 name, body, x, y
     .p2align 4
+    FAMILY_PADDING
 fa_\name:
     .irp a, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
     \body \a, \x, \y
@@ -100,6 +111,7 @@ fa_\name\()_end:
 
 .macro FAMILY0 name, body
     .p2align 4
+    FAMILY_PADDING
 fa_\name:
     \body
     .p2align 4
@@ -588,104 +600,6 @@ fa_\name\()_end:
     SLOW_TAIL
 .endm
 
-// ---- Batches -------------------------------------------------------------------------------------------------
-
-// The guest registers are in Context::regs while a batch runs, so w0-w14 are scratch. Element i occupies the 16
-// bytes at x19 + 8 + 16 * i; batch.h defines the fields.
-.macro ELEMENT_REGISTERS i
-    ldp     w0, w1, [x19, #(8 + 16 * (\i))]
-    ldp     w2, w3, [x19, #(16 + 16 * (\i))]
-    ubfx    x4, x0, #8, #5
-    ubfx    x5, x0, #13, #5
-    ldr     w4, [x25, x4, lsl #2]       // m
-    ldr     w5, [x25, x5, lsl #2]       // n
-.endm
-
-.macro ELEMENT_A i
-    ELEMENT_REGISTERS \i
-    ror     w4, w4, w0
-    add     w6, w5, w3
-    and     w4, w4, w1
-    lsr     w8, w0, #26
-    eor     w4, w4, w2
-    ubfx    x9, x0, #18, #5
-    and     w7, w5, w4
-    add     w6, w6, w4
-    lsl     x7, x7, x8
-    sub     w6, w6, w7
-    str     w6, [x25, x9, lsl #2]
-.endm
-
-// Leaves the address in w6 and the page bias in x7; w17 tells fa_batch_fault which slot failed.
-.macro ELEMENT_TRANSLATE i, table
-    ELEMENT_REGISTERS \i
-    mov     w17, #(1 + 2 * (\i))
-    lsl     w4, w4, w0
-    add     w5, w5, w1
-    add     w6, w5, w4
-    ubfx    x9, x0, #18, #5
-    lsr     w7, w6, #12
-    and     w8, w6, w0, lsr #30
-    ldr     x7, [\table, x7, lsl #3]
-    cbnz    w8, fa_batch_fault
-    cbz     x7, fa_batch_fault
-.endm
-
-.macro ELEMENT_L i
-    ELEMENT_TRANSLATE \i, x22
-    and     x8, x6, #0xfffffffc
-    lsl     w6, w6, #3
-    ldr     w8, [x7, x8]
-    lsr     w8, w8, w6
-    and     w8, w8, w2
-    eor     w8, w8, w3
-    sub     w8, w8, w3
-    str     w8, [x25, x9, lsl #2]
-.endm
-
-// Last element. Leaves the flags in NZCV, the branch decision in bit 0 of w26 and x19 before the count slot.
-.macro ELEMENT_B i
-    ELEMENT_REGISTERS \i
-    ldp     w10, w11, [x19, #(24 + 16 * (\i))]   // taken per NZCV value, preserved flags
-    ror     w4, w4, w0
-    ubfx    x9, x0, #18, #5
-    and     w4, w4, w1
-    eor     w4, w4, w2
-    add     w4, w4, w3
-    mrs     x12, nzcv
-    subs    w6, w5, w4
-    mrs     x13, nzcv
-    str     w6, [x25, x9, lsl #2]
-    and     w12, w12, w11
-    and     w14, w11, w13, lsr #26      // Z of the result for CBZ, zero for everything else
-    bic     w13, w13, w11
-    orr     w12, w12, w13
-    msr     nzcv, x12
-    orr     w12, w14, w12, lsr #28
-    lsr     w26, w10, w12
-    add     x19, x19, #(24 + 16 * (\i))
-.endm
-
-.macro ELEMENT_S i
-    ELEMENT_TRANSLATE \i, x23
-    ldr     w8, [x25, x9, lsl #2]
-    tbz     w0, #23, 2f
-    tbz     w0, #24, 1f
-    strb    w8, [x7, x6]
-    b       3f
-1:  strh    w8, [x7, x6]
-    b       3f
-2:  str     w8, [x7, x6]
-3:
-.endm
-
-.macro BATCH_ELEMENTS i, type, rest:vararg
-    ELEMENT_\type \i
-    .ifnb \rest
-    BATCH_ELEMENTS "(\i + 1)", \rest
-    .endif
-.endm
-
 // Opens a handler whose address goes to a table.
 .macro TABLE_ENTRY padding=0
     .p2align 4
@@ -695,91 +609,6 @@ fa_\name\()_end:
 77: CONST_SECTION
     .long   77b - fa_base
     .popsection
-.endm
-
-.macro BATCH_HANDLER count, types:vararg
-    TABLE_ENTRY
-    SPILL_GUEST
-    BATCH_ELEMENTS 0, \types
-    RELOAD_GUEST
-    ldp     w16, w17, [x19, #(8 + 16 * (\count))]!
-    add     x16, x20, x16
-    br      x16
-.endm
-
-.macro BATCH_BRANCH_HANDLER count, types:vararg
-    TABLE_ENTRY
-    SPILL_GUEST
-    BATCH_ELEMENTS 0, \types
-    ELEMENT_B (\count)
-    RELOAD_GUEST
-    tbnz    w26, #0, 1f
-    NEXT_AFTER_SLOT
-1:  TAKE_BRANCH
-.endm
-
-// The shape `types` followed by every longer shape that starts with it.
-.macro BATCH_TREE count, types:vararg
-    BATCH_HANDLER (\count), \types
-    .if (\count) < FA_BATCH_MAX
-    BATCH_TREE "(\count + 1)", \types, A
-    BATCH_TREE "(\count + 1)", \types, L
-    BATCH_TREE "(\count + 1)", \types, S
-    BATCH_BRANCH_HANDLER (\count), \types
-    .endif
-.endm
-
-// LDM / STM. Slots: {base register | (base after the transfer) << 8, offset}, {4 bits per register}, writeback amount
-// in the third. Loading pc leaves it in T.
-.macro BLOCK_HANDLER load, count
-    TABLE_ENTRY
-    SPILL_GUEST
-    ldp     w0, w1, [x19, #8]           // registers, offset of the lowest address
-    ldr     x2, [x19, #16]              // register list
-    ldr     w3, [x19, #24]              // writeback amount
-    ubfx    x4, x0, #0, #5
-    ubfx    x5, x0, #8, #5
-    ldr     w4, [x25, x4, lsl #2]
-    mov     w17, #1
-    add     w6, w4, w1
-    add     w3, w4, w3
-    add     w8, w6, #(4 * \count - 4)
-    lsr     w7, w6, #12
-    eor     w8, w8, w6
-    and     w9, w6, #3
-    .if \load
-    ldr     x7, [x22, x7, lsl #3]
-    .else
-    ldr     x7, [x23, x7, lsl #3]
-    .endif
-    orr     w9, w9, w8, lsr #12
-    cbz     x7, fa_batch_fault
-    cbnz    w9, fa_batch_fault
-    add     x7, x7, x6
-    .if \load
-    str     w3, [x25, x5, lsl #2]
-    .endif
-    .set    i, 0
-    .rept   \count
-    ubfx    x8, x2, #(4 * i), #4
-    .if \load
-    ldr     w9, [x7, #(4 * i)]
-    str     w9, [x25, x8, lsl #2]
-    .else
-    ldr     w9, [x25, x8, lsl #2]
-    str     w9, [x7, #(4 * i)]
-    .endif
-    .set    i, i + 1
-    .endr
-    .if \load
-    ldr     w15, [x25, #60]
-    .else
-    str     w3, [x25, x5, lsl #2]
-    .endif
-    RELOAD_GUEST
-    ldp     w16, w17, [x19, #32]!
-    add     x16, x20, x16
-    br      x16
 .endm
 
 // Reached only through the tables.
@@ -1208,42 +1037,54 @@ fa_\name:
 fa_\name\()_end:
 .endm
 
-.macro VFP_BINARY r, sh, insn
-    VFP_ENVIRONMENT
+.macro VFP_BINARY_OP r, sh, insn
     VFP_LOAD_NM \r, \sh
     \insn   \r\()0, \r\()0, \r\()1
     VFP_STORE_D \r, \sh
+.endm
+.macro VFP_BINARY r, sh, insn
+    VFP_ENVIRONMENT
+    VFP_BINARY_OP \r, \sh, \insn
     NEXT
 .endm
 
-.macro VFP_NEGATED_SUM r, sh, multiply
-    VFP_ENVIRONMENT
+.macro VFP_NEGATED_SUM_OP r, sh, multiply
     VFP_LOAD_NM \r, \sh
     ldr     \r\()2, [x25, x17, lsl #\sh]
     \multiply \r\()0, \r\()0, \r\()1
     fneg    \r\()2, \r\()2
     fadd    \r\()0, \r\()2, \r\()0
     VFP_STORE_D \r, \sh
+.endm
+.macro VFP_NEGATED_SUM r, sh, multiply
+    VFP_ENVIRONMENT
+    VFP_NEGATED_SUM_OP \r, \sh, \multiply
     NEXT
 .endm
 
 // One operand, in m. `from` and `to` are the registers to load and store, with up to two instructions between.
-.macro VFP_UNARY from, from_sh, to, to_sh, first, second
+.macro VFP_UNARY_OP from, from_sh, to, to_sh, first, second
     ubfx    x26, x17, #8, #8
     lsr     w17, w17, #24
     ldr     \from, [x25, x26, lsl #\from_sh]
     \first
     \second
     str     \to, [x25, x17, lsl #\to_sh]
+.endm
+.macro VFP_UNARY from, from_sh, to, to_sh, first, second
+    VFP_UNARY_OP \from, \from_sh, \to, \to_sh, "\first", "\second"
     NEXT
 .endm
 
 // The operand is in v0.
-.macro VFP_UNARY_0 from, from_sh, to, to_sh, first, second
+.macro VFP_UNARY_0_OP from, from_sh, to, to_sh, first, second
     lsr     w17, w17, #24
     \first
     \second
     str     \to, [x25, x17, lsl #\to_sh]
+.endm
+.macro VFP_UNARY_0 from, from_sh, to, to_sh, first, second
+    VFP_UNARY_0_OP \from, \from_sh, \to, \to_sh, "\first", "\second"
     NEXT
 .endm
 
@@ -1257,18 +1098,24 @@ fa_\name\()_end:
     VFP_UNARY_0 \args
 .endm
 
-.macro VIMM_S_BODY
+.macro VIMM_S_OP
     and     x16, x17, #0xff
     and     w17, w17, #0xfff80000
     str     w17, [x25, x16, lsl #2]
+.endm
+.macro VIMM_S_BODY
+    VIMM_S_OP
     NEXT
 .endm
 
-.macro VIMM_D_BODY
+.macro VIMM_D_OP
     and     x16, x17, #0xff
     and     x17, x17, #0xffff0000
     lsl     x17, x17, #32
     str     x17, [x25, x16, lsl #3]
+.endm
+.macro VIMM_D_BODY
+    VIMM_D_OP
     NEXT
 .endm
 
@@ -1342,9 +1189,12 @@ fa_\name\()_end:
     NEXT
 .endm
 
-.macro VFLAGS_BODY
+.macro VFLAGS_OP
     ldr     w16, [x25, #FA_CTX_FPSCR_NZCV]
     msr     nzcv, x16
+.endm
+.macro VFLAGS_BODY
+    VFLAGS_OP
     NEXT
 .endm
 
@@ -1469,6 +1319,55 @@ fa_\name\()_end:
     SPILL_GUEST
 .endm
 
+// FPSCR = w17.
+.macro SET_FPSCR
+    mov     w26, #0x009f
+    and     w16, w17, #0xf0000000
+    movk    w26, #0x0ff7, lsl #16
+    str     w16, [x25, #FA_CTX_FPSCR_NZCV]
+    and     w26, w26, w17
+    str     w26, [x25, #FA_CTX_FPSCR]
+    and     w26, w26, #0x07c00000
+    cbz     x27, 1f
+    mov     w27, #1
+    str     x27, [x25, #FA_CTX_VFP_ACTIVE]
+    mrs     x16, fpcr
+    msr     fpsr, xzr
+    eor     x16, x16, x26
+    cbz     x16, 1f
+    msr     fpcr, x26
+1:
+.endm
+
+// Enables the floating-point environment for scalar VFP, see VFP_ENVIRONMENT; v0 may hold the result of the last op. The
+// modes of the guest are the same bits as those of the host. Reading FPSR is slow and writing either register slower, so
+// they are only written if that makes a difference.
+.macro START_VFP
+    cbz     x27, 3f
+    ldr     w16, [x25, #FA_CTX_FPSCR]
+    and     w16, w16, #0x07c00000
+    mov     w27, #1
+    str     x27, [x25, #FA_CTX_VFP_ACTIVE]
+    msr     fpcr, x16
+    b       2f
+3:
+    mrs     x16, fpcr
+    ldr     w17, [x25, #FA_CTX_FPSCR]
+    mov     w27, #1
+    str     x16, [x25, #FA_CTX_HOST_FPCR]
+    str     x27, [x25, #FA_CTX_VFP_ACTIVE]
+    and     w26, w17, #0x07c00000
+    eor     x16, x16, x26
+    cbz     x16, 1f
+    msr     fpcr, x26
+1:  mrs     x16, fpsr
+    str     x16, [x25, #FA_CTX_HOST_FPSR]
+    bic     w16, w16, w17               // flags the guest does not have
+    cbz     w16, 2f
+    msr     fpsr, xzr
+2:
+.endm
+
 // The host's branch prediction depends on the low bits of the addresses of the handlers: an unlucky position made one
 // loop 25% slower. With this alignment they do not change with the rest of the program, nor with the load address.
     .p2align 14
@@ -1486,20 +1385,16 @@ SYMBOL(fastarm_arm64_run):
     ldp     x22, x23, [x25, #FA_CTX_READ_TABLE]
     ldr     x24, [x25, #FA_CTX_JUMP_CACHE]
     ldr     x19, [x25, #FA_CTX_IP]      // always a trace header
-    mov     x28, x19
-    LOAD_GUEST
     ldr     w16, [x25, #FA_CTX_EXIT]    // is it in compact form?
-    cbnz    w16, fa_enter_slow
+    cbz     w16, 1f
+    b       fa_c_start
+1:  mov     x28, x19
+    LOAD_GUEST
     NEXT
 
     .p2align 4
-fa_batch_fault:                             // w17 = slot of the failing element, the registers are in Context
-    add     x19, x19, x17, lsl #3
-    STORE_STATUS
-    b       fa_slow_stored
 fa_slow:
     STORE_GUEST
-fa_slow_stored:
     mov     x0, x25
     mov     x1, x19
     bl      SYMBOL(fastarm_slow_exec)
@@ -1533,30 +1428,8 @@ fa_enter_slow:
     and     x19, x19, #-2
     mov     x28, x19
     tbnz    x21, #63, fa_exit_budget
-// The header slot holds {distance to the record slot, recent near visits | instructions << 16}.
-    ldp     w17, w26, [x19]
-    ldr     w16, [x19, w17, sxtw]
-    ldp     w15, w30, [x25, #FA_CTX_EPOCH]
-    sub     w16, w15, w16
-    cbz     w16, 2f
-    sub     w30, w30, w26, lsr #16
-    str     w15, [x19, w17, sxtw]
-    tbz     w30, #31, 1f
-    add     w15, w15, #1
-    mov     w30, #FA_EPOCH_INSTRUCTIONS
-1:  stp     w15, w30, [x25, #FA_CTX_EPOCH]
-    sub     w16, w16, #1
-    cbz     w16, 2f
-    ubfx    w17, w26, #1, #8            // a far visit
-    bfi     w26, w17, #0, #16
-    str     w26, [x19, #4]
-    NEXT
-2:  add     w26, w26, #1
-    str     w26, [x19, #4]
-    tbnz    w26, #FA_VISIT_BITS, 3f
-    NEXT
-3:  mov     w16, #FA_EXIT_PROMOTE
-    b       fa_leave
+    SPILL_GUEST
+    b       fa_c_trace
 
 fa_exit_budget:
     mov     w16, #FA_EXIT_BUDGET
@@ -1595,23 +1468,9 @@ fa_vfp_leave:
     msr     fpcr, x17
     b       fa_vfp_left
 
-fa_vmsr:                                    // w17 = new FPSCR
-    mov     w26, #0x009f
-    and     w16, w17, #0xf0000000
-    movk    w26, #0x0ff7, lsl #16
-    str     w16, [x25, #FA_CTX_FPSCR_NZCV]
-    and     w26, w26, w17
-    str     w26, [x25, #FA_CTX_FPSCR]
-    and     w26, w26, #0x07c00000
-    cbz     x27, 1f
-    mov     w27, #1
-    str     x27, [x25, #FA_CTX_VFP_ACTIVE]
-    mrs     x16, fpcr
-    msr     fpsr, xzr
-    eor     x16, x16, x26
-    cbz     x16, 1f
-    msr     fpcr, x26
-1:  NEXT
+fa_vmsr:
+    SET_FPSCR
+    NEXT
 
     .p2align 4
 fa_guard_failed:                            // target in x15
@@ -1631,8 +1490,6 @@ fa_base:
     FAMILY0 SLOW, SLOW_BODY
     FAMILY0 HELPER, HELPER_BODY
     FAMILY0 LINK, LINK_BODY
-    FAMILY0 BATCH, TABLE_BODY
-    FAMILY0 BLOCK, TABLE_BODY
     FAMILY0 JUMP, TAKE_BRANCH
     FAMILY0 SETCI, SETCI_BODY
     FAMILY_CC BCC, BCC_BODY
@@ -1652,27 +1509,6 @@ fa_base:
     FAMILY1 GROUP_W, GROUP_BODY, x23
     FAMILY1 LDR1, ONE, ldr
     FAMILY1 STR1, ONE, str
-
-    .globl SYMBOL(fastarm_arm64_blocks)
-    CONST_SECTION
-    .p2align 2
-SYMBOL(fastarm_arm64_blocks):
-    .popsection
-    .irp    n, 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16
-    BLOCK_HANDLER 1, \n
-    .endr
-    .irp    n, 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16
-    BLOCK_HANDLER 0, \n
-    .endr
-    .globl SYMBOL(fastarm_arm64_batches)
-    CONST_SECTION
-    .p2align 2
-SYMBOL(fastarm_arm64_batches):
-    .long   0                           // the empty shape
-    .popsection
-    BATCH_TREE 1, A
-    BATCH_TREE 1, L
-    BATCH_TREE 1, S
 
     FAMILY2 ADDI, ALUI, add
     FAMILY2 RSBI, ALUI_REVERSED, sub
@@ -1953,30 +1789,15 @@ fa_vfp_fault1:
 fa_vfp_fault0:
     b       fa_slow
 
-// See VFP_ENVIRONMENT; v0 may hold the result of the last op. The modes of the guest are the same bits as those of the
-// host. Reading FPSR is slow and writing either register slower, so they are only written if that makes a difference.
 fa_vfp_start:
-    cbnz    x27, fa_scalar_mode
-    mrs     x16, fpcr
-    ldr     w17, [x25, #FA_CTX_FPSCR]
-    mov     w27, #1
-    str     x16, [x25, #FA_CTX_HOST_FPCR]
-    str     x27, [x25, #FA_CTX_VFP_ACTIVE]
-    and     w26, w17, #0x07c00000
-    eor     x16, x16, x26
-    cbz     x16, 1f
-    msr     fpcr, x26
-1:  mrs     x16, fpsr
-    str     x16, [x25, #FA_CTX_HOST_FPSR]
-    bic     w16, w16, w17               // flags the guest does not have
-    cbz     w16, 2f
-    msr     fpsr, xzr
-2:  ldp     w16, w17, [x19]
+    START_VFP
+    ldp     w16, w17, [x19]
     add     x16, x20, x16
     br      x16
     VFP_SHAPES fastarm_arm64_vfp_s, FA_VFP_DEPTH_S, s, 2
 
 #include "kernel_neon.inc"
+#include "kernel_compact.inc"
 
 #if defined(__ELF__)
     .section .note.GNU-stack, "", %progbits

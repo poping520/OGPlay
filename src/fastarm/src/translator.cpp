@@ -1,6 +1,6 @@
 #include "translator.h"
 
-#include "batch.h"
+#include "compact.h"
 #include "decode.h"
 #include "reference.h"
 #include "neon.h"
@@ -11,6 +11,7 @@
 #include <cassert>
 #include <cstdlib>
 #include <new>
+#include <span>
 #include <type_traits>
 
 namespace fastarm {
@@ -244,18 +245,25 @@ FlagOrigin OriginOf(const Instruction& insn, std::uint8_t flag) {
 class TraceBuilder {
 public:
     TraceBuilder(const InstructionSource& memory, const Kernel& kernel, std::uint64_t* ops, OpInfo* info,
-                 std::vector<FlagRecipe>& recipes, std::vector<Absorbed>& absorbed, std::uint32_t header, bool compact)
+                 std::vector<FlagRecipe>& recipes, std::vector<Absorbed>& absorbed, std::vector<CompactOp>& packs,
+                 std::uint32_t header, bool compact)
         : memory_(memory), kernel_(kernel), ops_(ops), info_(info), recipes_(recipes), absorbed_(absorbed),
-          header_(header), next_(header + 1), compact_(compact) {}
+          packs_(packs), header_(header), next_(header + 1), published_(compact ? kAllPublished : 0),
+          compact_(compact) {}
 
     // Returns the number of guest instructions, zero when the first one cannot be fetched.
-    std::uint32_t Build(std::uint32_t pc) {
+    std::uint32_t Build(std::uint32_t pc, std::span<std::uint32_t> recent_forms) {
         if (!Collect(pc)) return 0;
+        if (compact_ && RepeatedBody(recent_forms)) {
+            compact_ = false;
+            published_ = 0;
+        }
         SinkFlags();
         SinkCompares();
         FindDeadLinks();
         AnalyzeFlags();
         info_[header_] = {.pc = pc};
+        packs_.clear();
         ops_[header_] = 0;
         while (ordinal_ < count_)
             EmitNext();
@@ -270,25 +278,13 @@ public:
             ops_[next_] = kernel_.encode({.id = OpId::LINK});
             ++next_;
         }
+        if (compact_) EncodeCompact();
         return count_;
     }
 
     [[nodiscard]] std::uint32_t End() const noexcept { return next_; }
 
-    // Equal for traces that run the same specialised handlers.
-    [[nodiscard]] std::uint64_t Signature() const {
-        std::uint64_t hash = count_;
-        for (std::uint32_t i = 0; i < count_; ++i) {
-            const Instruction& insn = instructions_[i];
-            const std::uint64_t kind = static_cast<std::uint64_t>(insn.flow) |
-                                       static_cast<std::uint64_t>(insn.cls) << 8 | (insn.inverted ? 1U : 0U) << 16;
-            hash = (hash ^ FormOf(insn.word, insn.cls) ^ kind << 32) * 0x9E3779B97F4A7C15U;
-            hash ^= hash >> 29;
-        }
-        return hash;
-    }
-
-    [[nodiscard]] bool HasBatches() const noexcept { return has_batches_; }
+    [[nodiscard]] bool Compact() const noexcept { return compact_; }
 
     // Enters all guest code this form depends on, including instructions that left no op.
     void AddTo(CodeIndex& index) const {
@@ -316,6 +312,37 @@ private:
         bool immediate;
         std::uint32_t value;  // immediate, or register number
     };
+
+    // Clones and unrolled code can reuse handlers many times before even one sample.
+    // A collision only affects the choice of form. Each trace still gets its own
+    // operands, links and invalidation records.
+    bool RepeatedBody(std::span<std::uint32_t> recent_forms) const noexcept {
+        if (count_ < 6) return false;
+        std::uint32_t signature = count_;
+        for (std::uint32_t i = 0; i < count_; ++i) {
+            const auto& insn = instructions_[i];
+            // The tail after a trap or side exit might never run (including padding).
+            // Leave these traces to the execution samples.
+            if (insn.cls == Class::Slow || insn.flow == Flow::SideExit) return false;
+            const auto word = insn.cls == Class::Branch ? insn.word & 0xFF000000U : insn.word;
+            signature = (signature ^ word) * 0x9E3779B1U;
+        }
+        auto& slot = recent_forms[(std::uint64_t{signature} * recent_forms.size()) >> 32];
+        if (std::exchange(slot, signature) == signature) return true;
+
+        // Estimate the number of distinct adjacent instruction pairs within the trace.
+        if (count_ < 24) return false;
+        std::array<std::uint64_t, 4> seen{};
+        for (std::uint32_t i = 1; i < count_; ++i) {
+            const auto pair = std::uint64_t{instructions_[i - 1].raw} << 32 | instructions_[i].raw;
+            const auto bit = pair * 0x9E3779B97F4A7C15ULL >> 56;
+            seen[bit / 64] |= std::uint64_t{1} << (bit % 64);
+        }
+        unsigned distinct = 0;
+        for (auto bits : seen)
+            distinct += std::popcount(bits);
+        return distinct * 2 <= count_;
+    }
 
     bool InTrace(std::uint32_t pc) const {
         for (std::uint32_t i = 0; i < count_; ++i) {
@@ -573,19 +600,24 @@ private:
     void EmitSome(std::uint32_t limit) {
         if (StartsVfp(limit)) {
             EmitVfpRun(limit);
-        } else if (compact_) {
-            EmitRun(limit);
+        } else if (const std::uint32_t end = CallEnd(limit); end != ordinal_) {
+            BeginCall();
+            for (; ordinal_ < end; ++ordinal_) {
+                EmitNonVfp();
+                // RETURN belongs to the last instruction in the call, even at the end of a trace.
+                if (ordinal_ + 1 == end) EndCall();
+            }
         } else {
-            EmitSpecialised();
+            EmitNonVfp();
             ++ordinal_;
         }
     }
 
-    void EmitSpecialised() {
+    void EmitNonVfp() {
         const std::uint32_t first = next_;
         const Instruction& insn = instructions_[ordinal_];
         EmitInstruction(insn);
-        published_ &= ~std::uint32_t{MayWrite(insn.word, insn.cls)};
+        Unpublish(insn);
         if (!UseOf(insn.word, insn.cls).pure) vfp_result_ = kNoResult;  // the slow path does not preserve it
         if (next_ != first) info_[next_ - 1].last = true;
     }
@@ -607,7 +639,6 @@ private:
             if (FlagWrites(insn) != 0) break;
         }
         if (!branches || end - ordinal_ < 2) return false;
-        current_ = &instructions_[ordinal_];
         const std::uint32_t skip = BeginSkip(condition);
         info_[skip].last = true;
         merge_barrier_ = next_;
@@ -619,107 +650,13 @@ private:
         return true;
     }
 
-    // Elements of an instruction that may join a batch.
-    bool Simple(const Instruction& insn, ElementList& list) const {
-        if (Condition(insn) != 14 && insn.cls != Class::Nop) return false;
-        if (insn.flow == Flow::KnownReturn) {
-            return insn.cls == Class::BranchRegister || insn.cls == Class::DataProcessing;
-        }
-        if (insn.flow != Flow::Next && insn.flow != Flow::Follow) return false;
-        if (insn.dead_link) return true;
-        if (insn.cls == Class::DataProcessing && Bit(insn.word, 20)) {
-            if (insn.live_flags != 0) return false;
-            if (DataFields(insn.word).Compare()) return true;
-        }
-        return EncodeElements(insn, list);
-    }
-
-    // Emits the next instruction, or the longest run of simple ones before `limit` as batches.
-    void EmitRun(std::uint32_t limit) {
-        struct Batch {
-            std::uint32_t first;
-            std::uint32_t end;
-            std::uint32_t elements;
-        };
-
-        Element elements[kMaxTraceInstructions * ElementList::kMax];
-        std::uint8_t counts[kMaxTraceInstructions];
-        Batch batches[kMaxTraceInstructions];
-        const std::uint32_t start = ordinal_;
-        std::uint32_t total = 0;
-        std::uint32_t batch_count = 0;
-        std::uint32_t replaced = 0;  // instructions that would need at least one op of their own
-        std::uint32_t end = start;
-        if (const Instruction& insn = instructions_[start]; Condition(insn) == 14 && IsBlock(insn)) {
-            EmitBlock(insn);
-            ++ordinal_;
-            return;
-        }
-        for (; end < limit; ++end) {
-            ElementList list;
-            if (!Simple(instructions_[end], list)) break;
-            counts[end] = static_cast<std::uint8_t>(list.count);
-            if (list.count == 0) continue;
-            if (batch_count == 0 || batches[batch_count - 1].elements + list.count > FA_BATCH_MAX) {
-                batches[batch_count++] = {end, end, 0};
-            }
-            batches[batch_count - 1].end = end + 1;
-            batches[batch_count - 1].elements += list.count;
-            for (unsigned i = 0; i < list.count; ++i)
-                elements[total++] = list.items[i];
-            ++replaced;
-        }
-        std::uint32_t target = 0;
-        const std::uint32_t batch_tail = end;
-        const bool branch = batch_count != 0 && batches[batch_count - 1].elements < FA_BATCH_MAX && limit == count_ &&
-                            EncodeTail(end, elements[total], target);
-        if (branch) {
-            batches[batch_count - 1].elements += 1;
-            ++replaced;
-        }
-        if (replaced <= batch_count) {
-            const std::uint32_t stop = std::max(end, start + 1);
-            for (; ordinal_ < stop; ++ordinal_)
-                EmitSpecialised();
-            return;
-        }
-        has_batches_ = true;
-        const Element* element = elements;
-        for (std::uint32_t b = 0; b < batch_count; ++b) {
-            const Batch& batch = batches[b];
-            const bool tail = branch && b + 1 == batch_count;
-            ordinal_ = batch.first;
-            current_ = &instructions_[ordinal_];
-            Emit(OpId::BATCH, 0, 0, 0, ShapeIndex(element, batch.elements));
-            for (; ordinal_ < batch.end; ++ordinal_) {
-                for (unsigned i = 0; i < counts[ordinal_]; ++i, ++element)
-                    EmitElement(*element, BatchInfo(ordinal_));
-            }
-            if (tail) {
-                // Nothing in between has elements. Without an instruction the tail only leads to the next trace.
-                OpInfo info = end == batch_tail
-                                  ? OpInfo{.pc = resume_pc_, .ordinal = static_cast<std::uint8_t>(end), .end = true}
-                                  : InstructionInfo(batch_tail);
-                info.batch = info.tail = true;
-                EmitElement(*element, info);
-                ordinal_ = end - 1;
-                EmitCountSlot();
-                if (end != batch_tail) {
-                    info = InstructionInfo(ordinal_);
-                    info.batch = info.tail = true;
-                    info_[next_ - 1] = info;
-                }
-                if (element->words[4] != 0) pending_[pending_count_++] = {next_ - 2, target};
-            }
-            info_[next_ - 1].last = true;
-        }
-        published_ = kAllPublished;
-        vfp_result_ = kNoResult;
-        merge_barrier_ = next_;  // the last slot is not an op
-        ordinal_ = end;
+    // In compact traces registers are always up to date in Context.
+    void Unpublish(const Instruction& insn) {
+        if (!compact_) published_ &= ~std::uint32_t{MayWrite(insn.word, insn.cls)};
     }
 
     OpInfo InstructionInfo(std::uint32_t ordinal) const {
+        assert(ordinal < count_);
         const Instruction& insn = instructions_[ordinal];
         return {.pc = insn.pc,
                 .insn = insn.raw,
@@ -728,83 +665,102 @@ private:
                 .stale = insn.stale_flags != 0};
     }
 
-    OpInfo BatchInfo(std::uint32_t ordinal) const {
-        OpInfo info = InstructionInfo(ordinal);
-        info.batch = true;
-        return info;
-    }
-
     // The condition left to test.
     unsigned Condition(const Instruction& insn) const {
         const unsigned condition = insn.word >> 28;
         return condition == group_condition_ ? 14 : condition;
     }
 
-    void EmitElement(const Element& element, const OpInfo& info) {
-        for (unsigned i = 0; i < element.Slots(); ++i) {
-            ops_[next_] = element.words[i * 2] | (std::uint64_t{element.words[i * 2 + 1]} << 32);
-            info_[next_++] = info;
+    // Chooses the handlers of a compact trace.
+    void EncodeCompact() {
+        ChooseShapes(packs_);
+        for (const CompactOp& pack : packs_) {
+            const std::uint32_t slot = pack.slot;
+            MicroOp op = pack.op;
+            const unsigned condition = ConditionOf(op);
+            op.imm = static_cast<std::uint32_t>(ops_[slot] >> 32);
+            if (const std::uint32_t alu = AluParameters(op); alu != 0) {
+                op.imm = alu;
+                if (kOpArity[static_cast<std::size_t>(op.id)] == 2) op.c = op.b;  // the operand of a move is m
+            }
+            switch (op.id) {
+            case OpId::MOVCC: op.imm = ConditionMask(op.b); break;
+            case OpId::SKIP: op.imm |= ConditionMask(op.a) << 16; break;
+            case OpId::VBLOCK_LD:
+            case OpId::VBLOCK_ST:
+            case OpId::VBLOCK_STD:
+            case OpId::S_LOAD_A:
+            case OpId::D_LOAD_A:
+                op.b = op.a & 15;
+                op.a >>= 4;
+                break;
+            default: break;
+            }
+            ops_[slot] = kernel_.encode_compact(op, pack.shape);
+            if (HasCountSlot(op.id)) {
+                const std::uint32_t mask = condition < 16 ? ConditionMask(condition) : 0;
+                const auto retired = static_cast<std::uint32_t>(ops_[slot + 1]);
+                ops_[slot + 1] = (ops_[slot + 1] & ~std::uint64_t{0xFFFFFFFF}) | retired << 16 | mask;
+            }
         }
     }
 
-    // Encodes what follows a run of simple instructions as a branch element: flags and the conditional branch on them,
-    // either of the two alone, or a jump. Advances `end` past it.
-    bool EncodeTail(std::uint32_t& end, Element& element, std::uint32_t& target) const {
-        if (end == count_) {
-            if (!fall_through_) return false;
-            element = EncodeBranch(14);
-            target = resume_pc_;
-            return true;
-        }
-        const auto direct = [](const Instruction& insn) {
-            return insn.cls == Class::Branch && !Bit(insn.word, 24) &&
-                   (insn.flow == Flow::SideExit || insn.flow == Flow::Leave);
-        };
-        const Instruction& first = instructions_[end];
-        if (first.cls == Class::CompareBranch) {
-            element = EncodeCompareBranch(first.word);
-            target = first.target;
-            ++end;
-            return true;
-        }
-        if (direct(first)) {
-            element = EncodeBranch(first.word >> 28);
-            target = first.target;
-            ++end;
-            return true;
-        }
-        if (first.word >> 28 != 14 || first.flow != Flow::Next ||
-            !EncodeFlags(first, (first.live_flags & kFlagC) != 0, element)) {
-            return false;
-        }
-        ++end;
-        if (end < count_ && direct(instructions_[end])) {
-            element.words[4] = ConditionMask(instructions_[end].word >> 28);
-            target = instructions_[end].target;
-            ++end;
-        }
-        return true;
+    // Takes the last op back, for one that does its work as well.
+    void Retract() {
+        --next_;
+        if (compact_ && !in_call_) packs_.pop_back();
     }
 
-    static bool IsBlock(const Instruction& insn) {
-        return insn.cls == Class::Multiple || (insn.cls == Class::Dual && Bit(insn.word, 22));
+    static bool HasCountSlot(OpId id) {
+        switch (id) {
+        case OpId::BCC:
+        case OpId::CBZ:
+        case OpId::CBNZ:
+        case OpId::JUMP:
+        case OpId::GUARD:
+        case OpId::CMP_BCC:
+        case OpId::CMPI_BCC:
+        case OpId::SUBSI_BCC:
+        case OpId::TSTI_BCC:
+        case OpId::LDR1_GUARD:
+        case OpId::TBB:
+        case OpId::TBH: return true;
+        default: return id >= OpId::VCMPB_S && id <= OpId::VCMPBE_D_M;
+        }
     }
 
-    void EmitBlock(const Instruction& insn) {
-        has_batches_ = true;
-        current_ = &insn;
-        const Block block = EncodeBlock(insn);
-        Emit(OpId::BLOCK, 0, 0, 0, block.count - 1 + (block.load ? 0 : FA_BLOCK_MAX));
-        for (const std::uint64_t slot : block.slots) {
-            ops_[next_] = slot;
-            info_[next_] = info_[next_ - 1];
-            ++next_;
+    // Can only be done in the format of specialised traces.
+    bool NeedsCall(const Instruction& insn) const {
+        if (insn.cls == Class::Barrier) return Bits(insn.word, 7, 4) != 5;
+        return insn.cls == Class::NeonData || insn.cls == Class::NeonMemory || insn.cls == Class::Saturate;
+    }
+
+    // Where a sequence of ops in that format ends that starts here. It goes on over simple instructions to the next one
+    // that needs it, because changing the format costs more.
+    std::uint32_t CallEnd(std::uint32_t limit) const {
+        std::uint32_t end = ordinal_;
+        if (!compact_ || !NeedsCall(instructions_[ordinal_])) return end;
+        for (std::uint32_t i = ordinal_; i < limit; ++i) {
+            const Instruction& insn = instructions_[i];
+            if (NeedsCall(insn)) {
+                end = i + 1;
+            } else if (insn.flow != Flow::Next || (insn.cls != Class::DataProcessing && insn.cls != Class::Single &&
+                                                   insn.cls != Class::MoveWide && insn.cls != Class::Nop)) {
+                break;
+            }
         }
-        merge_barrier_ = next_;
-        published_ = kAllPublished;
-        vfp_result_ = kNoResult;
-        if (WritesPc(insn.word, insn.cls)) EmitIndirect(insn, T);
+        return end;
+    }
+
+    void BeginCall() {
+        Emit(OpId::CALL, 0, 0, 0);
+        in_call_ = true;
+    }
+
+    void EndCall() {
+        Emit(OpId::RETURN, 0, 0, 0);
         info_[next_ - 1].last = true;
+        in_call_ = false;
     }
 
     std::uint32_t Emit(MicroOp op) {
@@ -812,7 +768,15 @@ private:
         if (op.id == OpId::SLOW) environment_ = false;  // SVC, see HookScope
         const std::uint32_t index = next_++;
         assert(index < header_ + kMaxTraceSlots);
-        ops_[index] = kernel_.encode(op);
+        if (compact_ && !in_call_) {
+            const CompactOp* const previous = packs_.empty() ? nullptr : &packs_.back();
+            const bool follows =
+                previous != nullptr && previous->slot + (HasCountSlot(previous->op.id) ? 2 : 1) == index;
+            packs_.push_back({op, index, follows, 0});
+            ops_[index] = std::uint64_t{op.imm} << 32;
+        } else {
+            ops_[index] = kernel_.encode(op);
+        }
         last_op_ = op;
         info_[index] = InstructionInfo(ordinal_);
         return index;
@@ -877,7 +841,7 @@ private:
                 break;
             }
         }
-        if (op.id != OpId::BCC) --next_;
+        if (op.id != OpId::BCC) Retract();
         if (loop) {
             op.id = op.id >= OpId::VCMPB_S     ? Plus(OpId::VCMPB_S_LOOP, op.id, OpId::VCMPB_S)
                     : op.id == OpId::BCC       ? OpId::BCC_LOOP
@@ -902,19 +866,19 @@ private:
         if (insn.flow == Flow::KnownReturn) return;
         if (insn.flow == Flow::Return) {
             const bool popped = LastLoadsTarget(reg);
-            if (popped) --next_;
+            if (popped) Retract();
             Emit(popped ? OpId::LDR1_GUARD : OpId::GUARD, popped ? 0 : reg, 0, 0, insn.target);
             EmitCountSlot();
             if (insn.stale_flags != 0) ops_[next_ - 1] |= std::uint64_t{FA_GUARD_STALE} << 32;
             return;
         }
         if (LastLoadsTarget(reg)) {
-            --next_;
+            Retract();
             Emit(OpId::LDR1_BXR, 0, 0, 0, ordinal_ + 1);
             return;
         }
         if (const MicroOp* const p = FusionCandidate(); reg == T && p != nullptr && p->id == OpId::LDR_R && p->a == T) {
-            --next_;
+            Retract();
             Emit(OpId::JUMP_TABLE, p->b, p->c, 0, p->imm | ((ordinal_ + 1) << 8));
             return;
         }
@@ -1100,7 +1064,6 @@ private:
     }
 
     void EmitInstruction(const Instruction& insn) {
-        current_ = &insn;
         const unsigned condition = Condition(insn);
         if (insn.cls == Class::Nop) return;
         if (insn.cls >= Class::Exclusive && insn.cls <= Class::NeonMemory && kernel_.fused) {
@@ -1195,7 +1158,6 @@ private:
     void EmitVfpRun(std::uint32_t limit) {
         while (StartsVfp(limit)) {
             const Instruction& insn = instructions_[ordinal_];
-            current_ = &insn;
             VfpElement element;
             if (EncodeVfp(insn, element)) {
                 EmitVfpGroups(limit);
@@ -1224,7 +1186,7 @@ private:
             info_[next_ - 1].last = true;
             ++ordinal_;
             for (std::uint32_t i = first; i < ordinal_; ++i)
-                published_ &= ~std::uint32_t{MayWrite(instructions_[i].word, instructions_[i].cls)};
+                Unpublish(instructions_[i]);
         }
     }
 
@@ -1272,7 +1234,30 @@ private:
                (element.base == 15 ? LiteralReaches(element.address) : Bit(published_, element.base));
     }
 
+    // Compact traces have an op for every element.
+    void EmitVfpElements(std::uint32_t limit) {
+        VfpElement element;
+        while (StartsVfp(limit) && EncodeVfp(instructions_[ordinal_], element)) {
+            const std::uint32_t d = element.payload >> 24;
+            if (element.base == 15) {
+                Emit(element.wide ? OpId::D_LOAD_A : OpId::S_LOAD_A, d, 0, 0, element.address);
+            } else {
+                const bool same = vfp_result_ != kNoResult && (vfp_result_ >> 8 != 0) == element.wide;
+                const VfpType type = same ? Forwarded(element.type, element.payload, vfp_result_ & 0xFF) : element.type;
+                Emit(Plus(element.wide ? OpId::D_LOAD : OpId::S_LOAD, static_cast<unsigned>(type)), 0, 0, 0,
+                     element.payload);
+            }
+            info_[next_ - 1].last = true;
+            vfp_result_ = VfpResult(d, element.wide);
+            ++ordinal_;
+        }
+    }
+
     void EmitVfpGroups(std::uint32_t limit) {
+        if (compact_) {
+            EmitVfpElements(limit);
+            return;
+        }
         VfpElement elements[kMaxTraceInstructions];
         unsigned total = 0;
         const std::uint32_t start = ordinal_;
@@ -1472,7 +1457,8 @@ private:
         switch (insn.cls) {
         case Class::DataProcessing: {
             const DataFields f(word);
-            if ((f.Compare() && insn.live_flags == 0) || insn.flow == Flow::KnownReturn) break;
+            const std::uint32_t wanted = f.register_shift ? insn.live_flags : insn.live_flags & FlagWrites(insn);
+            if ((f.Compare() && wanted == 0) || insn.flow == Flow::KnownReturn) break;
             EmitData(insn, f, f.Compare() || f.rd == 15 ? T : f.rd);
             if (f.rd == 15 && !f.Compare()) {
                 if (insn.Thumb()) Emit(OpId::ORRI, T, T, 0, 1);  // it cannot change the instruction set
@@ -1711,11 +1697,8 @@ private:
     }
 
     void EmitNz(const Instruction& insn, unsigned reg) {
-        if ((insn.live_flags & (kFlagC | kFlagV)) != 0) {
-            Emit(OpId::NZ, reg, 0, 0);
-        } else if ((insn.live_flags & kFlagNZ) != 0) {
-            Emit(OpId::NZ0, reg, 0, 0);
-        }
+        if ((insn.live_flags & kFlagNZ) == 0) return;
+        Emit((insn.live_flags & (kFlagC | kFlagV)) != 0 ? OpId::NZ : OpId::NZ0, reg, 0, 0);
     }
 
     void EmitMove(unsigned dest, const Operand& operand) {
@@ -1862,7 +1845,7 @@ private:
         const MicroOp* const p = FusionCandidate();
         if (p != nullptr && id != OpId::STR_R && rt != T && rotation == 0 && p->a == rt && p->b != T && rn != rm &&
             (rn == rt || rm == rt) && (p->id == OpId::LSLI || p->id == OpId::LSRI)) {
-            --next_;
+            Retract();
             const OpInfo& shift = info_[next_];
             absorbed_.push_back({.op = next_, .pc = shift.pc, .insn = shift.insn, .it = shift.it});
             const std::uint32_t op =
@@ -2038,20 +2021,20 @@ private:
     OpInfo* info_;
     std::vector<FlagRecipe>& recipes_;
     std::vector<Absorbed>& absorbed_;
+    std::vector<CompactOp>& packs_;  // the ops of a compact trace
     std::uint32_t header_;
     std::uint32_t next_;
     // Both hold at the current op on every path to it.
-    std::uint32_t published_ = 0;  // core registers whose value is in Context as well
+    std::uint32_t published_;  // core registers whose value is in Context as well
     std::uint32_t literal_base_ = kNoLiteral;
     std::uint32_t skip_published_ = 0;  // at the last BeginSkip
     std::uint32_t skip_literal_ = kNoLiteral;
     bool skip_environment_ = false;
     bool environment_ = false;              // an op on every path here has made sure of the floating-point environment
     std::uint32_t vfp_result_ = kNoResult;  // VfpResult of the register that v0 has the value of
-    const Instruction* current_ = nullptr;
+    bool in_call_ = false;                  // between CALL and RETURN
     MicroOp last_op_{};
     bool compact_;
-    bool has_batches_ = false;
     std::uint32_t ordinal_ = 0;
     std::uint32_t count_ = 0;
     unsigned group_condition_ = 14;  // already tested by a SKIP around the current instruction
@@ -2090,34 +2073,19 @@ bool Translator::Reserve() {
 }
 
 // Builds one form of a trace whose first instruction is known to be fetchable.
-Translator::Form Translator::Build(std::uint32_t pc, bool compact, bool& has_batches) {
-    TraceBuilder builder(memory_, kernel_, ops_, info_.get(), recipes_, absorbed_, used_, compact);
-    const std::size_t recipes = recipes_.size();
-    const std::size_t absorbed = absorbed_.size();
-    const std::uint32_t count = builder.Build(pc);
-    has_batches = builder.HasBatches();
-    if (compact && !has_batches) {
-        recipes_.resize(recipes);
-        absorbed_.resize(absorbed);
-        return {};
-    }
+void Translator::Build(std::uint32_t pc, Trace& trace, bool compact) {
+    TraceBuilder builder(memory_, kernel_, ops_, info_.get(), recipes_, absorbed_, packs_, used_, compact);
+    const std::uint32_t count = builder.Build(pc, recent_forms_);
     const Form form{.header = used_, .end = builder.End()};
     builder.AddTo(index_);
     stats_.traces += 1;
     stats_.translated_instructions += count;
     stats_.translated_ops += form.end - form.header - 1;
     used_ = form.end;
-    if (compact) {
-        const auto [record, added] = records_.try_emplace(builder.Signature(), used_);
-        if (added) {
-            info_[used_] = {};
-            ops_[used_++] = 0;
-        }
-        // The distance wraps around for records of earlier traces; the kernel sign-extends it.
-        const std::uint32_t distance = (record->second - form.header) * 8;
-        ops_[form.header] = std::uint64_t{count} << 48 | distance;
-    }
-    return form;
+    if (builder.Compact())
+        trace.compact = form;
+    else
+        trace.specialised = form;
 }
 
 bool Translator::FindOrTranslate(std::uint32_t pc, std::uint32_t& entry, bool& flushed) {
@@ -2129,14 +2097,8 @@ bool Translator::FindOrTranslate(std::uint32_t pc, std::uint32_t& entry, bool& f
     if (std::uint32_t raw = 0; !memory_.Fetch(pc, raw)) return false;
     flushed = Reserve();
     Trace trace;
-    bool has_batches = false;
-    if (kernel_.fused) trace.compact = Build(pc, true, has_batches);
-    if (has_batches) {
-        trace.entry = trace.compact.header * 8 | 1;
-    } else {
-        trace.specialised = Build(pc, false, has_batches);
-        trace.entry = trace.specialised.header * 8;
-    }
+    Build(pc, trace, kernel_.fused);
+    trace.entry = trace.compact.header == kNone ? trace.specialised.header * 8 : trace.compact.header * 8 | 1;
     entry = trace.entry;
     traces_.emplace(pc, trace);
     return true;
@@ -2209,32 +2171,73 @@ void Translator::Redirect(Trace& trace, std::uint32_t entry) noexcept {
         SetDistance(info_[stub].insn, entry);
 }
 
-bool Translator::Promote(std::uint32_t pc, std::uint32_t& entry, bool& flushed) {
+std::uint32_t Translator::Sample(std::uint32_t pc, bool& flushed) {
     flushed = false;
-    Trace& trace = traces_.find(pc)->second;
+    ++samples_;
+    if (samples_ % kSampleWindow == 0) Review();
+    const auto found = traces_.find(pc);
+    if (found == traces_.end()) return 0;
+    Trace& trace = found->second;
+    if (trace.compact.header == kNone) return 0;
+    if (trace.profile == nullptr) trace.profile = &profiles_[Signature(trace.compact)];
+    Profile& profile = *trace.profile;
+    if (profile.sampled == 0 || profile.sampled / kSampleWindow != samples_ / kSampleWindow)
+        distinct_ += trace.compact.end - trace.compact.header;
+    profile.share = Share(profile) + kSample;
+    profile.sampled = samples_;
+    if ((trace.entry & 1) == 0 || profile.share < PromotionShare()) return 0;
     if (trace.specialised.header == kNone) {
         flushed = Reserve();
-        if (flushed) {
-            bool again = false;
-            return FindOrTranslate(pc, entry, again);
-        }
-        bool has_batches = false;
-        trace.specialised = Build(pc, false, has_batches);
-        stats_.promotions += 1;
+        if (flushed) return 0;
+        Build(pc, trace, false);
     }
+    stats_.promotions += 1;
+    promoted_.push_back(trace.specialised.header);
     Redirect(trace, trace.specialised.header * 8);
-    entry = trace.entry;
-    return true;
+    return trace.entry;
 }
 
-std::uint32_t Translator::Demote(std::uint32_t pc) noexcept {
-    const auto found = traces_.find(pc);
-    if (found == traces_.end() || found->second.compact.header == kNone || (found->second.entry & 1) != 0) return 0;
-    const std::uint32_t header = found->second.compact.header;
-    ops_[header] &= ~(std::uint64_t{0xFFFF} << 32);
-    stats_.demotions += 1;
-    Redirect(found->second, header * 8 | 1);
-    return found->second.entry;
+// The share for a specialised form. The larger the working set, the less of it fits the host's branch prediction.
+std::uint32_t Translator::PromotionShare() const noexcept {
+    if (std::max(working_set_, distinct_) <= kSmallWorkingSet) return kSample;
+    return kSample + std::min(std::max(working_set_, distinct_), 8 * kSample);
+}
+
+// The ops without their data, up to the stubs, which change when they are linked.
+std::uint64_t Translator::Signature(const Form& compact) const noexcept {
+    std::uint64_t hash = 0;
+    for (std::uint32_t i = compact.header + 1; i < compact.end && !info_[i].link; ++i) {
+        hash = (hash ^ (ops_[i] & 0xFFFFFFFFU)) * 0x9E3779B97F4A7C15U;
+        hash ^= hash >> 29;
+    }
+    return hash;
+}
+
+std::uint32_t Translator::Share(const Profile& profile) const noexcept {
+    const std::uint32_t age = samples_ - profile.sampled;
+    const std::uint32_t share = profile.share >> std::min(age / kSampleWindow, 31U);
+    return share - share * (age % kSampleWindow) / (kSampleWindow * 2);
+}
+
+void Translator::Review() {
+    const auto recent = std::exchange(distinct_, 0U);
+    working_set_ = working_set_ == ~0U ? recent : (working_set_ + recent) / 2;
+    const std::uint32_t demotion = PromotionShare() / 4;
+    std::erase_if(promoted_, [this, demotion](std::uint32_t header) {
+        // Invalidation can replace the trace at this pc with one that has no compact form.
+        const auto pc = info_[header].pc;
+        const auto found = traces_.find(pc);
+        if (found == traces_.end() || found->second.specialised.header != header) return true;
+        Trace& trace = found->second;
+        // In a small working set even rarely visited paths benefit from keeping
+        // registers live across branches. Age out the whole profile together.
+        if (working_set_ <= kSmallWorkingSet && samples_ - trace.profile->sampled < 64 * kSampleWindow) return false;
+        if (Share(*trace.profile) >= demotion) return false;
+        stats_.demotions += 1;
+        Redirect(trace, trace.compact.header * 8 | 1);
+        demoted_.push_back(pc);
+        return true;
+    });
 }
 
 Decoded Translator::AbsorbedBy(std::uint32_t op) const {
@@ -2285,7 +2288,9 @@ void Translator::Flush() noexcept {
     recipes_.clear();
     absorbed_.clear();
     traces_.clear();
-    records_.clear();
+    profiles_.clear();
+    recent_forms_.fill(0);
+    promoted_.clear();
     index_.Clear();
     ++stats_.flushes;
 }

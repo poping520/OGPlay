@@ -129,9 +129,6 @@ struct DataFields {
     unsigned shift_amount;
 };
 
-// The instruction without its immediate values: equal forms run the same specialised handlers.
-[[nodiscard]] std::uint32_t FormOf(std::uint32_t word, Class cls);
-
 // Registers of an unconditional instruction whose only effects are register results: it cannot fault, leave the trace
 // or touch the flags. `pure` is false for everything else.
 struct RegisterUse {

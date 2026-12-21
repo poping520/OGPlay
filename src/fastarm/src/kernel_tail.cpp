@@ -75,7 +75,7 @@ void RunTail(Context* ctx) {
 }  // namespace
 
 const Kernel& TailCallKernel() noexcept {
-    static constexpr Kernel kKernel{false, Encode, RunTail};
+    static constexpr Kernel kKernel{false, Encode, nullptr, RunTail};
     return kKernel;
 }
 

@@ -3,12 +3,8 @@
 // Layout shared by the C++ and assembly kernels. Offsets are checked by static_assert below.
 #define FA_MONITOR_BITS 12
 #define FA_CTX_REGS 0
-#define FA_CTX_BATCH_TEMP 64
-#define FA_CTX_BATCH_ONES 68
 #define FA_CTX_NZCV 72
 #define FA_CTX_EXIT 76
-#define FA_CTX_EPOCH 136
-#define FA_CTX_FRESH 140
 #define FA_CTX_BUDGET 80
 #define FA_CTX_READ_TABLE 88
 #define FA_CTX_WRITE_TABLE 96
@@ -24,6 +20,7 @@
 #define FA_CTX_EXPECTED 624
 #define FA_CTX_ADDRESS 632
 #define FA_CTX_SIZE 636
+#define FA_CTX_CONDITIONS 640
 #define FA_CTX_VFP 304
 #define FA_CTX_FPSCR (FA_CTX_VFP + 256)
 #define FA_CTX_VFP_ZERO (FA_CTX_VFP + 272)
@@ -35,8 +32,7 @@
 #define FA_EXIT_LINK 1
 #define FA_EXIT_INDIRECT 2
 #define FA_EXIT_STOP 3
-#define FA_EXIT_PROMOTE 4
-#define FA_EXIT_GUARD 5  // as FA_EXIT_INDIRECT, but flags have to be recovered first
+#define FA_EXIT_GUARD 4  // as FA_EXIT_INDIRECT, but flags have to be recovered first
 
 // Bit in the upper half of a guard's count slot: the trace dropped flags that matter if the guard fails.
 #define FA_GUARD_STALE 1
@@ -45,18 +41,7 @@
 // Distance at which high pc bits are mixed into the index, so that code at aligned addresses does not collide.
 #define FA_JUMP_CACHE_FOLD 6
 
-// Most elements in a batch; a branch element may follow if there are fewer.
-#define FA_BATCH_MAX 5
-// Most registers in a block transfer.
-#define FA_BLOCK_MAX 16
-
-// Bit 0 of a branch distance or JumpEntry::entry: the target is in compact form, whose visits are counted.
-// The epoch advances after FA_EPOCH_INSTRUCTIONS of compact code that had not run in it yet, so it measures the
-// working set. Traces that would use the same sequence of specialised handlers count as the same code, because that is
-// what they are to the host's branch prediction; they share a record slot that holds the epoch of the last visit. A
-// trace whose record was visited in the same or the previous epoch 2^FA_VISIT_BITS times is promoted.
-#define FA_EPOCH_INSTRUCTIONS 8192
-#define FA_VISIT_BITS 3
+// Bit 0 of a branch distance or JumpEntry::entry: the target is in compact form.
 
 // Operands of VFP ops are indices from the start of the context in units of their size. Most elements in a VFP group,
 // see VFP_TREE in kernel_arm64.S. Three instead of two in single precision cost 900 KB for 1-3%.
@@ -100,9 +85,8 @@ struct Reservation {
 };
 
 struct Context {
-    std::uint32_t regs[16];  // [15] is valid only outside the kernels and has the format of Decoded::pc
-    std::uint32_t batch_temp;
-    std::uint32_t batch_ones = ~0U;
+    std::uint32_t regs[16];  // [15] has the format of Decoded::pc; in compact traces it is T
+    std::uint32_t reserved[2];
     std::uint32_t nzcv;   // full CPSR except T; ITSTATE is zero inside the kernels, which only touch bits 31:28
     std::uint32_t exit;   // set by the kernel; on entry, whether the trace at ip is in compact form
     std::int64_t budget;  // remaining instructions; a trace may overshoot by at most its length
@@ -112,8 +96,7 @@ struct Context {
     std::uint64_t* ops;       // behind the jump cache in the same block
     std::uint64_t* ip;        // the op *before* the next one to execute
     std::uint64_t temp;       // unresolved target for FA_EXIT_INDIRECT
-    std::uint32_t epoch = 2;  // see FA_EPOCH_INSTRUCTIONS; record slots start with epoch 0
-    std::int32_t fresh = FA_EPOCH_INSTRUCTIONS;
+    std::int64_t until_sample = 1;  // instructions, see Translator::Sample; `samples` counts them
     std::uint32_t fpscr_nzcv = 0;  // these bits of VfpState::fpscr are only up to date where the embedder can see them
     std::uint32_t literal_base = 0;  // base address of pc-relative VFP loads
     std::uint64_t vfp_active = 0;    // the assembly kernel runs and FPCR and FPSR are those of the guest, see HookScope
@@ -123,10 +106,10 @@ struct Context {
     alignas(16) CpuState state{};
     RunResult result{};
     std::uint64_t generation = 0;
-    std::uint64_t since_review = 0;  // instructions run by the kernel
-    std::uint32_t reviews = 0;
     std::uint32_t resume_pc = 0;  // where the last budget ended
     std::uint32_t entry = 0;      // of the trace found by the last Enter
+    std::uint32_t samples = 0;
+    std::uint32_t sample_pc = 0;  // pending when until_sample <= 0
     bool running = false;
     bool stopped = false;
     bool integer_divide = false;
@@ -138,6 +121,7 @@ struct Context {
     std::uint64_t host_fpsr = 0;
     std::uint32_t vfp_result[2] = {};  // register of the last VLDR or VSTR in the reference interpreter
     Reservation exclusive;
+    std::uint16_t conditions[16] = {};  // by condition, the set of NZCV values that pass it
 };
 
 static_assert(offsetof(Context, state) + offsetof(CpuState, thread_pointer) == FA_CTX_THREAD_POINTER);
@@ -147,10 +131,7 @@ static_assert(offsetof(Context, exclusive) + offsetof(Reservation, value) == FA_
 static_assert(offsetof(Context, exclusive) + offsetof(Reservation, address) == FA_CTX_ADDRESS);
 static_assert(offsetof(Context, exclusive) + offsetof(Reservation, size) == FA_CTX_SIZE);
 static_assert(offsetof(Context, regs) == FA_CTX_REGS);
-static_assert(offsetof(Context, batch_temp) == FA_CTX_BATCH_TEMP);
-static_assert(offsetof(Context, batch_ones) == FA_CTX_BATCH_ONES);
-static_assert(offsetof(Context, epoch) == FA_CTX_EPOCH);
-static_assert(offsetof(Context, fresh) == FA_CTX_FRESH);
+static_assert(offsetof(Context, conditions) == FA_CTX_CONDITIONS);
 static_assert(offsetof(Context, nzcv) == FA_CTX_NZCV);
 static_assert(offsetof(Context, exit) == FA_CTX_EXIT);
 static_assert(offsetof(Context, budget) == FA_CTX_BUDGET);

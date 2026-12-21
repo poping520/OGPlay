@@ -87,6 +87,8 @@ struct CpuOptions {
     Backend backend = DefaultBackend();
     // 8 bytes per op, plus 12 bytes of cold side data; the host commits the memory as it is used.
     std::uint32_t code_cache_ops = 1U << 20;
+    // Approximate instructions between samples for choosing a trace form. Zero throws std::invalid_argument.
+    std::uint32_t profile_interval = 8192;
     const InstructionSource* instructions = nullptr;  // defaults to the shared AddressSpace
     bool integer_divide = false;                      // optional ARMv7 SDIV/UDIV extension
     // Optional register-only alternative to Host::OnSupervisorCall. Use the borrowed
@@ -99,8 +101,8 @@ struct CpuStats {
     std::uint64_t traces = 0;
     std::uint64_t translated_instructions = 0;
     std::uint64_t translated_ops = 0;
-    std::uint64_t promotions = 0;  // traces that got specialised handlers after profiling
-    std::uint64_t demotions = 0;   // of those, sent back to be profiled again
+    std::uint64_t promotions = 0;  // traces that got specialised handlers because they run often
+    std::uint64_t demotions = 0;   // of those, back in compact form
     std::uint64_t flushes = 0;
     std::uint64_t link_exits = 0;
     std::uint64_t indirect_misses = 0;

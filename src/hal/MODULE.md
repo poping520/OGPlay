@@ -189,7 +189,7 @@
   macOS 15 的 libc++ 未导出浮点 `from_chars` 符号，因此 macOS HAL 走 `strtof_l`/
   `strtod_l`，Windows/Linux 调用 `std::from_chars`。
 - `hal::HostFileSystem` / `CreateStandardHostFileSystem`：宿主文件状态、建目录及二进制读写。
-- `RgbSurfaceStorage`：拥有型宿主客户端像素存储；macOS 提供 IOSurface，其余宿主明确不可用。
+- `RgbSurfaceStorage`：拥有型宿主客户端像素存储；macOS 与 iOS 通过 [Darwin](darwin/MODULE.md) 提供 IOSurface 和 Metal 纹理。
   仅向 ANGLE 装配接口提供 opaque host buffer，不承担 EGL/GLES 或 guest 语义。
 - video 接口按媒体能力需求在后续里程碑定义。
 
@@ -236,7 +236,7 @@ host_environment.h 的 FillSecureRandom(span<byte>) 提供 OS CSPRNG。
 macOS 使用 arc4random_buf；Linux getrandom 处理 EINTR/短读；Windows BCryptGenRandom。
 失败抛出，不使用 PRNG fallback；该边界不执行 Cipher 算法。
 
-macOS packed storage：仅从 gles 已验证的 native Metal device 创建 B5G6R5 或独立
+Darwin packed storage：仅从 gles 已验证的 native Metal device 创建 B5G6R5 或独立
 Depth32Float_Stencil8 纹理；逻辑格式/导入/位数探测归 gles，
 HAL 持有/释放原生对象，向上层只提供 opaque buffer。不是 guest 指针；不执行 GLES、
 配置选择或呈现。其他宿主返回不可用，由原生 EGL 路径或明确失败处理。

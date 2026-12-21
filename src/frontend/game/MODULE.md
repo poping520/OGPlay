@@ -132,7 +132,7 @@ GPU 拥有窗口时释放空闲的 CPU 浮层合成暂存；保留最近读回�
 失败走同一临时 CPU 首帧回退；2 秒未交付对 control.frame 明确报超时，其他 editor 请求可继续处理。
 冻结不增加 Android lifecycle 或 guest 时间跳变；这与此前等待 CPU 首帧的可观察边界相同。
 
-支持 Android Vulkan、macOS Metal 与 Windows D3D11 的 RGBA8888/RGB888/RGB565 backing。
+支持 Android Vulkan、macOS 和 iOS Metal 与 Windows D3D11 的 RGBA8888/RGB888/RGB565 backing，格式按 ANGLE 探测结果提供。
 Linux X11 和 Wayland 使用 SDL 的原生 display 与 Vulkan，源格式按 ANGLE 实际配置支持 RGBA8888、RGB888 和 RGB565。
 Linux 窗口 display 初始化失败时重试 headless，呈现资源失败时由原有流程交还 SDL。
 多图层 GPU 合成、独立呈现线程及 vsync 主循环仍不支持。认证来自 WindowSystem，不以游戏名或帧存储形式判定。

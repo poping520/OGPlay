@@ -12,8 +12,6 @@
 - 回调上层必须经过显式 HAL 接口，不包含 guest、游戏或 Android 语义。
 - 游戏窗口边框由 `game_window.mm` 对 SDL 的 NSWindow 调用 `frameRectForContentRect:` 计算（SDL Cocoa
   后端不提供），供桌面窗口适配工作区；无 NSWindow 时按零。
-- RGB 客户端表面存储使用有界尺寸的 BGRA IOSurface，创建/释放只经公共 HAL；
-  BGRX/alpha 与绘制语义由 ANGLE 的 GL_RGB 导入处理。
 
 - `WebViewHost`（`webview_host.mm`）与 webview Cocoa 后端编入仅桌面链接的 ogplay_desktop_webview，
   不属于 ogplay_hal；guest WebView 的 WKWebView 离屏后端属于 ogplay_hal，与之分开。主窗口以限于 GUI 目录的读权限加载本地页面，精确地址导航委托取消其他导航，
@@ -69,9 +67,6 @@ macOS `~/Library/Application Support/OGPlay`、Linux `$XDG_DATA_HOME/OGPlay` 或
 `~/.local/share/OGPlay`）；宿主环境未声明时返回空，由调用方明确报错而不是猜测。
 
 FillSecureRandom 使用系统 arc4random_buf 产生 CSPRNG 字节。
-
-Packed storage 拥有 native Metal B5G6R5 或 Depth32Float_Stencil8 纹理；dimensions/device 受检，
-仅允许 upper gles 的 host device。无 guest 地址解引用或 GLES/ANGLE 逻辑。
 
 `HostExecutablePath` 返回宿主完整可执行路径，`HostExecutableDirectory` 由其父目录派生；共享库不作为宿主路径锚点。
 

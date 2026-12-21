@@ -205,14 +205,12 @@ if(WIN32)
 elseif(APPLE)
     target_sources(ogplay_hal PRIVATE src/hal/darwin/web_content.mm)
     if(IOS)
-        target_sources(ogplay_hal PRIVATE src/hal/rgb_surface_storage.cpp src/hal/ios/to_chars.cpp
+        target_sources(ogplay_hal PRIVATE src/hal/ios/to_chars.cpp
             src/hal/ios/motion_sensors.cpp src/hal/ios/game_window.mm)
         set_source_files_properties(src/hal/ios/game_window.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
         target_link_libraries(ogplay_hal PRIVATE fmt "-framework UIKit")
     else()
-        target_sources(ogplay_hal PRIVATE src/hal/macos/game_window.mm src/hal/macos/rgb_surface_storage.cpp
-            src/hal/macos/packed_rgb_surface_storage.mm)
-        target_link_libraries(ogplay_hal PRIVATE "-framework IOSurface")
+        target_sources(ogplay_hal PRIVATE src/hal/macos/game_window.mm)
         set_source_files_properties(src/hal/macos/game_window.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
         target_link_libraries(ogplay_hal PRIVATE "-framework Cocoa")
     endif()
@@ -220,7 +218,7 @@ elseif(APPLE)
     set_source_files_properties(src/hal/darwin/web_content.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc;-Wno-deprecated-declarations")
     target_link_libraries(ogplay_hal PRIVATE "-framework WebKit" "-framework Network" "-framework CFNetwork")
     target_link_libraries(ogplay_hal PRIVATE "-framework Metal" "-framework Foundation" "-framework QuartzCore")
-    target_link_libraries(ogplay_hal PRIVATE "-framework CoreFoundation")
+    target_link_libraries(ogplay_hal PRIVATE "-framework CoreFoundation" "-framework IOSurface")
     target_sources(ogplay_hal PRIVATE
         src/hal/darwin/file_lock.cpp
         src/hal/darwin/file_clone.cpp
@@ -231,6 +229,8 @@ elseif(APPLE)
         src/hal/darwin/host_read_file.cpp
         src/hal/darwin/host_resolver.cpp
         src/hal/darwin/host_trust.cpp
+        src/hal/darwin/packed_rgb_surface_storage.mm
+        src/hal/darwin/rgb_surface_storage.cpp
         src/hal/posix/native_socket.cpp
         src/hal/darwin/shared_library.cpp
         src/hal/darwin/virtual_memory.cpp)

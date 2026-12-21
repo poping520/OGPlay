@@ -1,6 +1,6 @@
 # 当前状态
 
-更新：2026-12-19。
+更新：2026-12-21。
 
 本文件是项目当前状态的快照：只写“现在怎样”，不写过程。修改时覆盖对应行，不追加流水；
 跨会话在办事项写入任务单，完成后的过程、验证明细及证据留在提交说明中。能力见 [capabilities.toml](../../capabilities.toml)，
@@ -90,6 +90,7 @@ Linux x64 第一阶段：release CLI 与 dev 单元测试可构建，HAL、WebVi
 - [FastArm](../../src/fastarm/MODULE.md) P8 已完成 macOS arm64 复审。M1 Pro 上，《Wild Blood》国王村教学、MC3 第一关屋顶和 Probe 3D 的帧率分别达到 Dynarmic 的 84.9%、79.0% 和 63.3%。
   完整测量记录见提交 `ae6228ec6` 中的 `docs/tasks/FASTARM.md`，验证边界见[已知问题](KNOWN-ISSUES.md#fastarm-performance)。
 - iOS（[ios](../../ios/MODULE.md)）：普通签名默认使用 [FastArm](../../src/fastarm/MODULE.md)，iPhone 15 Pro Max（17.3.1）无调试器实测《糖果铺》和《神庙逃亡 2》交互、退出与同进程再启动。
+  同机 FastArm Release 运行 MC3，越过 EGL 选配置错误，显示 Gameloft 片头，600 帧后按测试设置退出，退出码 0；菜单与关卡未验（`.local/ios-mc3-fix/mc3.log`）。
   TrollStore/越狱 Dynarmic 移植已验收（2026-12-19），暂不发布版本，IPA 由 `ios/scripts/package_ipa.sh` 本地生成；缺口见 [IOS-1](KNOWN-ISSUES.md#ios-host)。iPhone 11、iOS 16.2 经 TrollStore Open with JIT 启动《糖果铺》，
   标题、触摸、声音和切后台恢复已验，TLS、CoreMotion、离屏 WKWebView 自检通过。手机启动器已真机导入并启动 Azkend 和 The Blockheads，
   The Blockheads 平放启动可自动转为横屏，左缘右滑确认退出后返回竖屏启动器，同进程再次启动已验。详情页可见正常结束或中断记录。

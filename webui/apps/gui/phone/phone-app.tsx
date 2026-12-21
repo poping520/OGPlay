@@ -8,7 +8,7 @@ import { has, hostPlatform } from '../shared/features';
 import { useUpdate } from '../shared/update';
 import { useWide } from '../shared/wide';
 import { externalText, filters as allFilters, lastRunText, profileText, statusDetail, statusOf, visibleItems } from '../library/library';
-import { useLauncher, type Launcher } from '../library/launcher';
+import { useLauncher, type GameExit, type Launcher } from '../library/launcher';
 import { sorts } from '../library/sort-menu';
 import { SettingsPage } from '../settings/settings-page';
 import { GameSettingsPage } from '../settings/game-settings-page';
@@ -31,7 +31,14 @@ import '../library/library.css';
 import './phone.css';
 import './tablet.css';
 
-declare global { interface Window { ogplayIncoming?: boolean; ogplayReturning?: boolean; ogplayImportClosed?: () => void } }
+declare global {
+  interface Window {
+    ogplayIncoming?: boolean;
+    ogplayReturning?: boolean;
+    ogplayImportClosed?: () => void;
+    ogplayTakeExit?: () => Promise<GameExit | null>;
+  }
+}
 
 // Phone layout (Android phones, portrait, touch): the library as a grid of icons (four a row) or cartridges (three), one page per game with the
 // actions at the thumb, full-screen settings and import, bottom sheets for menus and confirmations. Pages stack;
@@ -73,7 +80,17 @@ export function PhoneApp() {
   const readyTiles = useRef(new Set<string>());
   const [, setReadyTileCount] = useState(0);
   const tileReady = (id: string) => { if (!readyTiles.current.has(id)) { readyTiles.current.add(id); setReadyTileCount(readyTiles.current.size); } };
-  const startReady = !loading && cartMode !== 'pending' && (view !== 'carts' || library.items.length === 0 ||
+  const libraryReady = !loading && cartMode !== 'pending';
+  // iOS rebuilds the page after each game. Wait for the exit listener, library and settings before delivery.
+  useEffect(() => {
+    if (!libraryReady || !window.ogplayTakeExit) return;
+    const takeExit = window.ogplayTakeExit;
+    delete window.ogplayTakeExit;
+    void takeExit().then(detail => {
+      if (detail) window.dispatchEvent(new CustomEvent<GameExit>('ogplay-exit', { detail }));
+    }).catch(launcher.report);
+  }, [libraryReady]);
+  const startReady = libraryReady && (view !== 'carts' || library.items.length === 0 ||
     cart3d !== 'waiting' && (cart3d === null || items.slice(0, 12).every(game => readyTiles.current.has(game.installation_id))));
   const update = useUpdate();
   useEffect(() => { if (!filters.some(([value]) => value === filter)) setFilter('all'); }, [filter]);

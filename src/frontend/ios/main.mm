@@ -44,7 +44,7 @@ UIWindow* Status(NSString* message) {
     return window;
 }
 
-void RunSelectedGame(const ogplay::frontend::LaunchPlan& plan) {
+int RunSelectedGame(const ogplay::frontend::LaunchPlan& plan) {
 #ifndef OGPLAY_USE_FASTARM
     if (!JitReady()) {
         UIWindow* status = Status(@"请在 TrollStore 中选择 OGPlay → Open with JIT");
@@ -70,6 +70,7 @@ void RunSelectedGame(const ogplay::frontend::LaunchPlan& plan) {
     }
     const int result = ogplay::app::RunGameInSdl(std::move(options), logging);
     NSLog(@"[P3] game exit=%d", result);
+    return result;
 }
 
 int Main(int, char**) {
@@ -83,21 +84,22 @@ int Main(int, char**) {
             const fs::path docs(url.fileSystemRepresentation);
             ogplay::test::RunIosHostSelfTest(docs);
 #endif
-            bool returning = false;
+            std::optional<ogplay::frontend::GameExit> previous;
             NSString* gameError = nil;
             for (;;) {
                 // Drain UIKit and WebKit temporaries before the next game allocates its address space.
                 @autoreleasepool {
-                    const auto plan = ogplay::frontend::RunIosLauncher(returning, gameError);
+                    const auto plan = ogplay::frontend::RunIosLauncher(previous, gameError);
+                    previous.reset();
                     gameError = nil;
                     try {
-                        RunSelectedGame(plan);
+                        const int code = RunSelectedGame(plan);
+                        previous = ogplay::frontend::GameExit{plan.package, code, plan.log_path};
                     } catch (const std::exception& error) {
                         gameError = [NSString stringWithUTF8String:error.what()] ?: @"OGPlay 启动失败";
                         NSLog(@"[P3] game error: %@", gameError);
                     }
                     SDL_ResetHint(SDL_HINT_ORIENTATIONS);
-                    returning = true;
                 }
             }
         } catch (const std::exception& error) {

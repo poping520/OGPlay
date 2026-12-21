@@ -16,6 +16,7 @@ import { useCart3D, type CartMode } from '../cartridge/cartridge3d';
 // removal and clear-data flows with their errors. Each layout keeps only how it shows them.
 // One queued notice: a failed action or host message (titled 操作提示 by the layouts), or a game that crashed.
 export interface Notice { title?: string; text: string }
+export interface GameExit { installation_id: string; exit_code: number; log_tail: string }
 // The library shows game cartridges or app icons (the simple view). The choice belongs to this device, remembered
 // across launches; both layouts start with icons.
 export type LibraryView = 'carts' | 'icons';
@@ -100,7 +101,7 @@ export function useLauncher() {
     void rpc<Settings>('settings.get').then(value => { if (!disposed) applySettings(value); })
       .catch(reason => { if (!disposed) setSettingsFailed(true); report(reason); });
     const exited = (event: Event) => {
-      const detail = (event as CustomEvent<{ installation_id: string; exit_code: number; log_tail: string }>).detail;
+      const detail = (event as CustomEvent<GameExit>).detail;
       setDashboards(current => current.filter(instance => instance.installation_id !== detail.installation_id));
       const showExitLog = () => {
         if (detail.exit_code === 0 || settingsRef.current?.values.show_exit_log === false) return;

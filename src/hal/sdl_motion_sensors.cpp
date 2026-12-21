@@ -3,6 +3,7 @@
 
 #include <SDL3/SDL.h>
 #include "host_platform.h"
+#include "ios/game_window.h"
 #include "sdl_motion_sensors.h"
 #include <algorithm>
 #include <atomic>
@@ -12,6 +13,23 @@
 
 namespace ogplay::hal {
 namespace {
+int CurrentMotionRotation(int previous) {
+    if constexpr (kIosHost) return ios::MotionRotation(previous);
+    const auto display = SDL_GetPrimaryDisplay();
+    // SDL_android.c maps Surface rotations to P/L/P_FLIPPED/L_FLIPPED, adding 90
+    // for a landscape-natural host. Subtract that natural-orientation offset here.
+    const auto current = SDL_GetCurrentDisplayOrientation(display);
+    const auto natural = SDL_GetNaturalDisplayOrientation(display);
+    int physical{};
+    switch (current) {
+    case SDL_ORIENTATION_LANDSCAPE: physical = 1; break;
+    case SDL_ORIENTATION_PORTRAIT_FLIPPED: physical = 2; break;
+    case SDL_ORIENTATION_LANDSCAPE_FLIPPED: physical = 3; break;
+    default: break;
+    }
+    return (physical - (natural == SDL_ORIENTATION_LANDSCAPE ? 1 : 0) + 4) % 4;
+}
+
 class SdlMotionSensors final : public MotionSensors {
 public:
     explicit SdlMotionSensors(base::Logger& logger) : logger_(logger) {
@@ -50,20 +68,7 @@ public:
     }
 
     void Pump(bool foreground) override {
-        const auto display = SDL_GetPrimaryDisplay();
-        // SDL_android.c maps Surface rotations to P/L/P_FLIPPED/L_FLIPPED, adding 90
-        // for a landscape-natural host. Subtract that natural-orientation offset here.
-        const auto current = SDL_GetCurrentDisplayOrientation(display);
-        // UIKit reports the launch orientation as natural. CoreMotion axes are always portrait.
-        const auto natural = kIosHost ? SDL_ORIENTATION_PORTRAIT : SDL_GetNaturalDisplayOrientation(display);
-        int physical{};
-        switch (current) {
-        case SDL_ORIENTATION_LANDSCAPE: physical = 1; break;
-        case SDL_ORIENTATION_PORTRAIT_FLIPPED: physical = 2; break;
-        case SDL_ORIENTATION_LANDSCAPE_FLIPPED: physical = 3; break;
-        default: break;
-        }
-        const auto rotation = (physical - (natural == SDL_ORIENTATION_LANDSCAPE ? 1 : 0) + 4) % 4;
+        const auto rotation = CurrentMotionRotation(std::max(last_rotation_, 0));
         {
             const std::lock_guard lock(mutex_);
             snapshot_.rotation = rotation;

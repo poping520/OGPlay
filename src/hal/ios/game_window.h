@@ -7,6 +7,7 @@ struct SDL_Window;
 
 namespace ogplay::hal::ios {
 void ApplyWindowOrientation(SDL_Window* window);
+[[nodiscard]] int MotionRotation(int previous);
 
 class CloseSwipe {
 public:

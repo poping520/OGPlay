@@ -5,5 +5,5 @@
 
 namespace ogplay::frontend {
 [[nodiscard]] UIWindow* CreateIosWindow();
-[[nodiscard]] LaunchPlan RunIosLauncher(bool returning, NSString* gameError);
+[[nodiscard]] LaunchPlan RunIosLauncher(const std::optional<GameExit>& previous, NSString* gameError);
 }  // namespace ogplay::frontend

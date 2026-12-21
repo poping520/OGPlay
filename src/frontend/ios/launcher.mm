@@ -21,12 +21,13 @@ UIWindow* ogplay::frontend::CreateIosWindow() {
 
 namespace fs = std::filesystem;
 using Pick = std::promise<std::optional<fs::path>>;
+using ogplay::frontend::GameExit;
 using ogplay::frontend::LaunchPlan;
 
 @interface OGLauncher : UIViewController <WKURLSchemeHandler, WKScriptMessageHandlerWithReply, WKNavigationDelegate,
                                           UIDocumentPickerDelegate, UIScrollViewDelegate>
 - (void)receiveFile:(NSURL*)url;
-- (LaunchPlan)runReturning:(BOOL)returning gameError:(NSString*)gameError;
+- (LaunchPlan)runAfterGame:(const std::optional<GameExit>&)previous gameError:(NSString*)gameError;
 @end
 
 static __weak OGLauncher* activeLauncher;
@@ -128,7 +129,7 @@ struct Library {
     NSMutableArray<NSURL*>* _incoming;
     NSMutableArray<NSURL*>* _importFiles;
     BOOL _loaded;
-    BOOL _returning;
+    NSDictionary* _pendingExit;
     NSString* _gameError;
     NSString* _failure;
 }
@@ -143,10 +144,15 @@ struct Library {
     auto* config = [WKWebViewConfiguration new];
     [config setURLSchemeHandler:self forURLScheme:@"ogplay"];
     auto* controller = config.userContentController;
-    if (_returning) {
-        [controller addUserScript:[[WKUserScript alloc] initWithSource:@"window.ogplayReturning=true;"
-                                                         injectionTime:WKUserScriptInjectionTimeAtDocumentStart
-                                                      forMainFrameOnly:YES]];
+    if (_pendingExit || _gameError) {
+        [controller
+            addUserScript:
+                [[WKUserScript alloc]
+                      initWithSource:
+                          @"window.ogplayReturning=true;"
+                          @"window.ogplayTakeExit=()=>window.webkit.messageHandlers.rpc.postMessage({takeExit:true});"
+                       injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                    forMainFrameOnly:YES]];
     }
     [controller addScriptMessageHandlerWithReply:self contentWorld:WKContentWorld.pageWorld name:@"rpc"];
     [controller
@@ -346,6 +352,13 @@ struct Library {
         reply(@YES, nil);
         return;
     }
+    if ([message.body isKindOfClass:NSDictionary.class] && [message.body[@"takeExit"] isEqual:@YES]) {
+        // Keep the result outside the document so a WebKit reload cannot replay it.
+        id detail = _pendingExit;
+        _pendingExit = nil;
+        reply(detail ?: [NSNull null], nil);
+        return;
+    }
     if (![message.body isKindOfClass:NSString.class]) {
         reply(nil, @"Invalid launcher request");
         return;
@@ -372,8 +385,16 @@ struct Library {
     });
 }
 
-- (LaunchPlan)runReturning:(BOOL)returning gameError:(NSString*)gameError {
-    _returning = returning;
+- (LaunchPlan)runAfterGame:(const std::optional<GameExit>&)previous gameError:(NSString*)gameError {
+    if (previous) {
+        const auto tail = previous->exit_code == 0 ? std::string{} : ogplay::frontend::ReadLogTail(previous->log_path);
+        _pendingExit = @{
+            @"installation_id" : [NSString stringWithUTF8String:previous->package.c_str()],
+            @"exit_code" : @(previous->exit_code),
+            @"log_tail" : [[NSString alloc] initWithBytes:tail.data() length:tail.size() encoding:NSUTF8StringEncoding]
+                ?: @""
+        };
+    }
     _gameError = gameError;
     _incoming = [NSMutableArray new];
     _importFiles = [NSMutableArray new];
@@ -425,8 +446,9 @@ struct Library {
 
 @end
 
-ogplay::frontend::LaunchPlan ogplay::frontend::RunIosLauncher(bool returning, NSString* gameError) {
+ogplay::frontend::LaunchPlan ogplay::frontend::RunIosLauncher(const std::optional<GameExit>& previous,
+                                                              NSString* gameError) {
     @autoreleasepool {
-        return [[OGLauncher new] runReturning:returning gameError:gameError];
+        return [[OGLauncher new] runAfterGame:previous gameError:gameError];
     }
 }

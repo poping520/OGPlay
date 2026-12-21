@@ -12,6 +12,10 @@
 - 回调上层必须经过显式 HAL 接口，不包含 guest、游戏或 Android 语义。
 - 游戏窗口边框由 `game_window.mm` 对 SDL 的 NSWindow 调用 `frameRectForContentRect:` 计算（SDL Cocoa
   后端不提供），供桌面窗口适配工作区；无 NSWindow 时按零。
+- 关闭确认框由 `close_dialog.mm` 按启动器 console 皮肤（配色见 `../close_dialog_style.h`）自绘：
+  遮罩是游戏 contentView 的子视图，卡片是依附游戏窗口的子窗口，卡片光色取自当前应用图标。默认焦点为取消，Esc 恒为取消，
+  方向键/Tab 切换焦点，Enter/空格执行焦点项，忽略按住重复的按键。窗口过小时整卡缩小。
+  模态循环自行取事件而不用 `runModalForWindow`（后者会抬高窗口层级，盖住其他应用），运行在公共 run-loop 模式，不阻断呈现 timer。
 
 - `WebViewHost`（`webview_host.mm`）与 webview Cocoa 后端编入仅桌面链接的 ogplay_desktop_webview，
   不属于 ogplay_hal；guest WebView 的 WKWebView 离屏后端属于 ogplay_hal，与之分开。主窗口以限于 GUI 目录的读权限加载本地页面，精确地址导航委托取消其他导航，

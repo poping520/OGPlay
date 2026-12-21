@@ -1,14 +1,13 @@
 package org.poping520.ogplay.game;
 
-import android.app.AlertDialog;
 import android.content.BroadcastReceiver;
 import android.content.Context;
-import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.content.res.Configuration;
+import android.graphics.Bitmap;
 import android.os.Build;
 import android.os.Bundle;
+import android.util.Log;
 import android.view.SurfaceHolder;
 import android.hardware.Sensor;
 import android.hardware.display.DisplayManager;
@@ -18,13 +17,14 @@ import org.poping520.ogplay.runtime.RuntimeData;
 import org.libsdl.app.SDLActivity;
 import org.libsdl.app.SDLSurface;
 
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CountDownLatch;
+
 /** Runs one game in the :game process; the native runtime starts from SDL_main. */
 public final class GameActivity extends SDLActivity {
     private static final String EXTRA_ARGUMENTS = "org.poping520.ogplay.extra.ARGUMENTS";
     private static final String ACTION_RESUME = "org.poping520.ogplay.action.RESUME_GAME";
     private static final String ACTION_QUIT = "org.poping520.ogplay.action.QUIT_GAME";
-    // SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT in SDL_messagebox.h.
-    private static final int ESCAPE_DEFAULT = 0x2;
 
     /** The launcher's launch plan: the run-apk options exactly as the native side formatted them. */
     public static Intent intent(Context context, String[] arguments) {
@@ -47,6 +47,7 @@ public final class GameActivity extends SDLActivity {
         @Override
         public void onReceive(Context context, Intent intent) {
             SDLActivity.nativeSendQuit();
+            dismissCloseDialog();
         }
     };
 
@@ -124,53 +125,49 @@ public final class GameActivity extends SDLActivity {
     }
 
     /**
-     * SDL's message boxes (the close confirmation among them) as a system-styled dialog that follows the dark
-     * setting. The escape-default button sits on the cancel side and is what the back key or a tap outside
-     * answers; boxes with more buttons than a dialog holds keep SDL's own layout.
+     * The native close confirmation (hal/android/close_dialog.cpp), called on the SDL thread, which waits for the
+     * player. texts holds UTF-8: title, game name, message, close, cancel, library, language tag; icon is a square
+     * ARGB picture or empty. Returns a CloseDialog answer, or -1 when the dialog could not be shown.
      */
-    @Override
-    protected void messageboxCreateAndShow(Bundle args) {
-        final int[] flags = args.getIntArray("buttonFlags");
-        final int[] ids = args.getIntArray("buttonIds");
-        final String[] texts = args.getStringArray("buttonTexts");
-        if (flags == null || ids == null || texts == null || texts.length > 3) {
-            super.messageboxCreateAndShow(args);
-            return;
-        }
-        boolean night = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
-                == Configuration.UI_MODE_NIGHT_YES;
-        AlertDialog.Builder builder = new AlertDialog.Builder(this,
-                night ? android.R.style.Theme_DeviceDefault_Dialog_Alert
-                      : android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
-                .setIcon(getApplicationInfo().icon)
-                .setTitle(args.getString("title"))
-                .setMessage(args.getString("message"));
-        int escape = -1;
-        boolean positive = false;
-        for (int i = 0; i < texts.length; ++i) {
-            final int id = ids[i];
-            DialogInterface.OnClickListener click = (dialog, which) -> messageboxSelection[0] = id;
-            if (escape < 0 && (flags[i] & ESCAPE_DEFAULT) != 0) {
-                escape = id;
-                builder.setNegativeButton(texts[i], click);
-            } else if (!positive) {
-                positive = true;
-                builder.setPositiveButton(texts[i], click);
-            } else {
-                builder.setNeutralButton(texts[i], click);
-            }
-        }
-        final int cancel = escape;
-        builder.setCancelable(cancel >= 0);
-        builder.setOnCancelListener(dialog -> messageboxSelection[0] = cancel);
-        builder.setOnDismissListener(dialog -> {
-            synchronized (messageboxSelection) {
-                messageboxSelection.notify();
+    @SuppressWarnings("unused")
+    public int confirmClose(byte[][] texts, int[] icon, int iconSize, int glow) throws InterruptedException {
+        CloseDialog.Content content = new CloseDialog.Content();
+        content.title = new String(texts[0], StandardCharsets.UTF_8);
+        content.game = new String(texts[1], StandardCharsets.UTF_8);
+        content.message = new String(texts[2], StandardCharsets.UTF_8);
+        content.confirm = new String(texts[3], StandardCharsets.UTF_8);
+        content.cancel = new String(texts[4], StandardCharsets.UTF_8);
+        content.library = new String(texts[5], StandardCharsets.UTF_8);
+        content.language = new String(texts[6], StandardCharsets.UTF_8);
+        content.icon = icon.length > 0
+                ? Bitmap.createBitmap(icon, iconSize, iconSize, Bitmap.Config.ARGB_8888) : null;
+        content.glow = glow;
+        int[] answer = {-1};
+        CountDownLatch answered = new CountDownLatch(1);
+        runOnUiThread(() -> {
+            try {
+                CloseDialog dialog = new CloseDialog(this, content);
+                dialog.setOnDismissListener(closed -> {
+                    closeDialog = null;
+                    answer[0] = dialog.answer();
+                    answered.countDown();
+                });
+                dialog.show();
+                closeDialog = dialog;
+            } catch (RuntimeException error) { // the activity is going away
+                Log.w("OGPlay", "close dialog unavailable", error);
+                answered.countDown();
             }
         });
-        AlertDialog dialog = builder.create();
-        dialog.setCanceledOnTouchOutside(cancel >= 0);
-        dialog.show();
+        answered.await();
+        return answer[0];
+    }
+
+    private CloseDialog closeDialog; // while one is up; UI thread
+
+    // The SDL thread waits for the dialog; leaving the game any other way must not wait for the player.
+    private void dismissCloseDialog() {
+        if (closeDialog != null) closeDialog.dismiss();
     }
 
     /**
@@ -201,6 +198,7 @@ public final class GameActivity extends SDLActivity {
 
     @Override
     protected void onDestroy() {
+        dismissCloseDialog();
         if (displays != null) displays.unregisterDisplayListener(displayListener);
         HostWebContent.closeAll();
         if (quitRegistered) unregisterReceiver(quitReceiver);

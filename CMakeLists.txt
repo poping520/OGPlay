@@ -190,6 +190,7 @@ if(WIN32)
         src/hal/windows/file_lock.cpp
         src/hal/windows/file_clone.cpp
         src/hal/windows/diagnostic_trigger.cpp
+        src/hal/windows/close_dialog.cpp
         src/hal/windows/game_window.cpp
         src/hal/windows/gpu_adapter.cpp
         src/hal/from_chars.cpp
@@ -206,12 +207,12 @@ elseif(APPLE)
     target_sources(ogplay_hal PRIVATE src/hal/darwin/web_content.mm)
     if(IOS)
         target_sources(ogplay_hal PRIVATE src/hal/ios/to_chars.cpp
-            src/hal/ios/motion_sensors.cpp src/hal/ios/game_window.mm)
-        set_source_files_properties(src/hal/ios/game_window.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+            src/hal/ios/motion_sensors.cpp src/hal/ios/close_dialog.mm src/hal/ios/game_window.mm)
+        set_source_files_properties(src/hal/ios/close_dialog.mm src/hal/ios/game_window.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
         target_link_libraries(ogplay_hal PRIVATE fmt "-framework UIKit")
     else()
-        target_sources(ogplay_hal PRIVATE src/hal/macos/game_window.mm)
-        set_source_files_properties(src/hal/macos/game_window.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        target_sources(ogplay_hal PRIVATE src/hal/macos/close_dialog.mm src/hal/macos/game_window.mm)
+        set_source_files_properties(src/hal/macos/close_dialog.mm src/hal/macos/game_window.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
         target_link_libraries(ogplay_hal PRIVATE "-framework Cocoa")
     endif()
     set_source_files_properties(src/hal/darwin/host_trust.cpp PROPERTIES COMPILE_OPTIONS "-fblocks")
@@ -239,15 +240,16 @@ elseif(UNIX)
     if(ANDROID)
         target_link_libraries(ogplay_hal PRIVATE android)
         target_sources(ogplay_hal PRIVATE src/hal/android/host_paths.cpp src/hal/android/web_content.cpp src/hal/android/motion_sensors.cpp
-            src/hal/android/launcher_task.cpp src/hal/android/host_resolver.cpp src/hal/android/native_surface.cpp)
+            src/hal/android/close_dialog.cpp src/hal/android/launcher_task.cpp src/hal/android/host_resolver.cpp src/hal/android/native_surface.cpp)
     else()
         find_package(PkgConfig REQUIRED)
         find_package(X11 REQUIRED)
         pkg_check_modules(GTK3 REQUIRED IMPORTED_TARGET gtk+-3.0)
+        pkg_check_modules(FONTCONFIG REQUIRED IMPORTED_TARGET fontconfig)
         pkg_check_modules(WEBKITGTK REQUIRED IMPORTED_TARGET webkit2gtk-4.1)
         target_sources(ogplay_hal PRIVATE src/hal/linux/host_paths.cpp src/hal/linux/host_resolver.cpp
             src/hal/linux/web_content.cpp src/hal/linux/close_dialog.cpp)
-        target_link_libraries(ogplay_hal PRIVATE X11::X11 PkgConfig::GTK3 PkgConfig::WEBKITGTK)
+        target_link_libraries(ogplay_hal PRIVATE X11::X11 PkgConfig::GTK3 PkgConfig::FONTCONFIG PkgConfig::WEBKITGTK)
     endif()
     target_sources(ogplay_hal PRIVATE
         src/hal/linux/file_lock.cpp

@@ -8,6 +8,9 @@ struct SDL_Window;
 namespace ogplay::hal::ios {
 void ApplyWindowOrientation(SDL_Window* window);
 [[nodiscard]] int MotionRotation(int previous);
+// Launcher-styled close confirmation over the dimmed game window. Blocks the UIKit owner in its run loop; true only
+// when the player chose to close.
+[[nodiscard]] bool ShowCloseDialog(SDL_Window* window, const CloseConfirmation& text);
 
 class CloseSwipe {
 public:

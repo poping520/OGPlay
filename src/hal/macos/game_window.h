@@ -9,6 +9,10 @@ namespace ogplay::hal::macos {
 // `nswindow` is SDL's Cocoa window pointer, null when the backend has none (borders are then zero).
 [[nodiscard]] WindowBorders GameWindowBorders(void* nswindow) noexcept;
 
+// Launcher-styled close confirmation over the dimmed game window. Blocks the AppKit owner; true only when the
+// user chose to close. Throws without a window.
+[[nodiscard]] bool ShowCloseDialog(void* nswindow, const CloseConfirmation& text);
+
 }  // namespace ogplay::hal::macos
 
 namespace ogplay::hal::macos {

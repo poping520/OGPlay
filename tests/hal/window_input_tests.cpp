@@ -1,4 +1,5 @@
 #include <future>
+#include <initializer_list>
 #include <thread>
 #include <chrono>
 #include <doctest/doctest.h>
@@ -12,6 +13,7 @@
 #include <SDL3/SDL.h>
 #include <atomic>
 #include "ogplay/hal/window_input.h"
+#include "../../src/hal/close_dialog_style.h"
 #include "../../src/hal/ios/game_window.h"
 #include "ogplay/gles/angle_frame.h"
 #include "ogplay/gles/window_presenter.h"
@@ -870,6 +872,32 @@ TEST_CASE("GPU present HiDPI layout centers the same content in backing pixels")
     CHECK((FitDisplayRect(1280, 720, 2560, 1600) == DisplayRect{0, 80, 2560, 1440}));
     CHECK((FitDisplayRect(720, 1280, 2560, 1600) == DisplayRect{830, 0, 900, 1600}));
     CHECK((FitDisplayRect(1280, 720, 1280, 800) == DisplayRect{0, 40, 1280, 720}));
+}
+
+TEST_CASE("Close dialog light takes the icon's dominant hue") {
+    using namespace ogplay::hal::close_dialog;
+    const auto icon = [](std::initializer_list<std::array<std::uint8_t, 4>> pixels) {
+        std::vector<std::uint8_t> rgba;
+        for (const auto& pixel : pixels)
+            rgba.insert(rgba.end(), pixel.begin(), pixel.end());
+        return GlowColor(rgba);
+    };
+    // Yellow beside blue stays blue; their average would be green. The result is at full brightness.
+    CHECK(icon({{0, 0, 128, 255}, {0, 0, 128, 255}, {200, 200, 0, 255}}) == 0x0000ff);
+    CHECK(icon({{255, 0, 0, 255}, {0, 255, 0, 0}, {0, 255, 0, 0}}) == 0xff0000);  // transparent green is not seen
+    CHECK(icon({{90, 90, 90, 255}, {250, 250, 250, 255}}) == kNeutralGlow);
+    CHECK(icon({}) == kNeutralGlow);
+}
+
+TEST_CASE("Close dialog icon is averaged into premultiplied BGRA") {
+    using namespace ogplay::hal::close_dialog;
+    using Pixels = std::vector<std::uint8_t>;
+    // Red beside transparent green: the green must not tint the edge.
+    const Pixels pair{200, 100, 50, 255, 0, 255, 0, 0};
+    CHECK(PremultipliedBgra(pair, 2, 1, 1) == Pixels{25, 50, 100, 128});
+    CHECK(PremultipliedBgra(Pixels{200, 100, 50, 255}, 1, 1, 2) ==
+          Pixels{50, 100, 200, 255, 50, 100, 200, 255, 50, 100, 200, 255, 50, 100, 200, 255});
+    CHECK(PremultipliedBgra({}, 0, 0, 1) == Pixels(4));
 }
 
 #if defined(__APPLE__)

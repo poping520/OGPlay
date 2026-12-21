@@ -102,6 +102,16 @@ if(OGPLAY_BUILD_GUI AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_ogplay_tray_icon}" "${_ogplay_data_root}/branding/")
     install(FILES "${_ogplay_tray_icon}" DESTINATION ${CMAKE_INSTALL_BINDIR}/data/branding COMPONENT Runtime)
 endif()
+# The launcher's Latin face, for the close dialog a running game shows (Apple hosts have a rounded system face).
+if(NOT APPLE)
+    set(_ogplay_dialog_font "${CMAKE_CURRENT_SOURCE_DIR}/webui/apps/gui/assets/fonts/sn-pro-wght.ttf")
+    list(APPEND _ogplay_stage_data_commands
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${_ogplay_data_root}/fonts"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_ogplay_dialog_font}" "${_ogplay_data_root}/fonts")
+    if(NOT ANDROID)
+        install(FILES "${_ogplay_dialog_font}" DESTINATION ${CMAKE_INSTALL_BINDIR}/data/fonts COMPONENT Runtime)
+    endif()
+endif()
 add_custom_target(ogplay_stage_data ALL
     COMMAND ${CMAKE_COMMAND} -E make_directory
         "${_ogplay_data_root}"

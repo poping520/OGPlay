@@ -16,6 +16,7 @@
 
 #include <SDL3/SDL.h>
 
+#include "android/close_dialog.h"
 #include "android/launcher_task.h"
 #include "host_platform.h"
 #include "ios/game_window.h"
@@ -492,6 +493,12 @@ public:
                 modifiers_ = 0;
                 return ShowLinuxCloseDialog(window_, text);
             }
+        } else if constexpr (kMacHost) {
+            if (BackendName() == "cocoa") return ShowMacCloseDialog(text);
+        } else if constexpr (kIosHost) {
+            return ShowIosCloseDialog(text);
+        } else if constexpr (kAndroidHost) {
+            return ShowAndroidCloseDialog(text);
         }
         return ShowSdlCloseConfirmation(text);
     }
@@ -830,38 +837,69 @@ public:
     }
 
 private:
-    // SDL message box where the host has no native dialog. Enter and Escape keep the game running, so keys still
-    // pressed in play cannot close it. On Android the game's task sits beside the launcher's: a third choice
-    // switches to the launcher, game still running.
+    // The dialog needs a free, visible cursor; a game that keeps running gets its own cursor state back.
+    bool ShowMacCloseDialog(const CloseConfirmation& text) {
+        const bool relative = SDL_GetWindowRelativeMouseMode(window_);
+        const bool cursor = SDL_CursorVisible();
+        if (relative) SDL_SetWindowRelativeMouseMode(window_, false);
+        if (!cursor) SDL_ShowCursor();
+        ResetKeys();
+        const bool confirmed = macos::ShowCloseDialog(
+            SDL_GetPointerProperty(SDL_GetWindowProperties(window_), SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr),
+            text);
+        if (!cursor) SDL_HideCursor();
+        if (relative) SDL_SetWindowRelativeMouseMode(window_, true);
+        return confirmed;
+    }
+
+    // The soft keyboard would cover the dialog's buttons.
+    bool ShowIosCloseDialog(const CloseConfirmation& text) {
+        const bool typing = SDL_TextInputActive(window_);
+        if (typing) SDL_StopTextInput(window_);
+        ResetKeys();
+        const bool confirmed = ios::ShowCloseDialog(window_, text);
+        if (typing && !confirmed) SDL_StartTextInput(window_);
+        return confirmed;
+    }
+
+    // The game's task sits beside the launcher's: a third answer switches to the launcher, game still running.
+    bool ShowAndroidCloseDialog(const CloseConfirmation& text) {
+        ResetKeys();
+        const auto answer = android::ShowCloseDialog(text);
+        if (answer == android::CloseAnswer::library) android::ShowLauncherTask();
+        return answer == android::CloseAnswer::confirm;
+    }
+
+    void ResetKeys() {
+        SDL_ResetKeyboard();
+        modifiers_ = 0;
+    }
+
+    // SDL message box for video drivers without a dialog of their own. Enter and Escape keep the game running, so
+    // keys still pressed in play cannot close it.
     bool ShowSdlCloseConfirmation(const CloseConfirmation& text) {
         constexpr int kCancel = 0;
         constexpr int kConfirm = 1;
-        constexpr int kLibrary = 2;
         const std::string title{text.title};
-        const std::string message{kAndroidHost && !text.library_message.empty() ? text.library_message : text.message};
+        const std::string message{text.message};
         const std::string confirm{text.confirm_label};
         const std::string cancel{text.cancel_label};
-        const std::string library{text.library_label};
-        const std::array<SDL_MessageBoxButtonData, 3> buttons{{
+        const std::array<SDL_MessageBoxButtonData, 2> buttons{{
             {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, kCancel,
              cancel.c_str()},
             {0, kConfirm, confirm.c_str()},
-            {0, kLibrary, library.c_str()},
         }};
         const SDL_MessageBoxData dialog{
             .flags = SDL_MESSAGEBOX_WARNING,
             .window = window_,
             .title = title.c_str(),
             .message = message.c_str(),
-            .numbuttons = kAndroidHost ? 3 : 2,
+            .numbuttons = static_cast<int>(buttons.size()),
             .buttons = buttons.data(),
             .colorScheme = nullptr,
         };
         int clicked = kCancel;
         if (!SDL_ShowMessageBox(&dialog, &clicked)) throw SdlError("SDL_ShowMessageBox");
-        if constexpr (kAndroidHost) {
-            if (clicked == kLibrary) android::ShowLauncherTask();
-        }
         return clicked == kConfirm;
     }
 

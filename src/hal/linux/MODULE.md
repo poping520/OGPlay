@@ -25,7 +25,8 @@ Android 复用本目录的公共 POSIX 实现，修改时须同时兼容 Bionic�
 - `SetHostApplicationIdentity` 在 SDL 视频初始化前设置 SDL_HINT_APP_ID，提供 Wayland app_id 与 X11 WM_CLASS；Android 仍只校验，身份由 Java 外壳决定。
   X11/XWayland 在首次显示前将 WM_CLASS 的实例名与类名都设为应用标识，避免 GNOME 按可执行文件名把游戏并入启动器。原生 Wayland 的窗口图标依赖合成器支持 xdg_toplevel_icon_v1。
 - 游戏关闭确认使用依附游戏窗口的透明 SDL popup（X11 override-redirect / Wayland xdg_popup），不创建独立任务栏条目。
-  Cairo/Pango 绘制遮罩、品牌图标、局部化文案和按钮，不读回游戏画面。模态期间暂停相对鼠标模式；
+  Cairo/Pango 按 `../close_dialog_style.h` 绘制遮罩与卡片，不读回游戏画面；拉丁字体用 `data/fonts` 的 SN Pro，经 fontconfig 加入本进程，
+  缺失时为系统无衬线体。模态期间暂停相对鼠标模式；
   默认选中取消，Tab 或左右键切换，回车或空格选择，Esc 或再次请求关闭取消，忽略键盘自动重复。
 - `host_resolver.cpp`：glibc 的 `ResolveCancellable` 使用 getaddrinfo_a(GAI_NOWAIT)，以 10 ms 间隔检查完成和取消；gai_cancel 无法中止已执行的 NSS 查询时，完成通知持有请求并最终释放，不阻塞取消方。Bionic 无 getaddrinfo_a，由 `hal/android` 保持同步路径。
 - `host_trust.cpp`：Linux 与 Android 的 `VerifyServerChainWithHostRoots`，OpenSSL 按下条载入的系统信任根校验。

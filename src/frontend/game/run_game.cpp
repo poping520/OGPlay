@@ -1209,6 +1209,7 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
             driver.cancel_input();
             if (audio_pump) audio_pump->SetSuspended(true);
             bool confirmed = true;
+            const auto icon = std::ranges::find(icons, 256U, &app::RgbaImage::width);
             try {
                 confirmed = window->ConfirmClose({
                     .title = app::Text(language, app::UiText::close_game_title),
@@ -1218,6 +1219,9 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                     .library_label = app::Text(language, app::UiText::close_game_library),
                     .library_message = app::Text(language, app::UiText::close_game_library_message),
                     .language = app::UiLanguageTag(language),
+                    .game_name = window_title ? std::string_view(*window_title) : std::string_view{},
+                    .icon = icon != icons.end() ? hal::IconImage{icon->pixels, icon->width, icon->height}
+                                                : hal::IconImage{},
                 });
             } catch (const std::exception& error) {
                 logger.Write(base::LogLevel::warn, "frontend.run_apk.close_confirmation",

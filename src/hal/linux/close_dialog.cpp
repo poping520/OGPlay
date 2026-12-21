@@ -1,25 +1,46 @@
+#include "../close_dialog_style.h"
 #include "../host_platform.h"
+#include "ogplay/hal/clock.h"
 #include "ogplay/hal/host_environment.h"
 #include "ogplay/hal/window_input.h"
 
 #include <SDL3/SDL.h>
+#include <fontconfig/fontconfig.h>
 #include <pango/pangocairo.h>
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <memory>
 #include <numbers>
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 namespace ogplay::hal {
 namespace {
+using namespace close_dialog;
+using namespace close_dialog::desktop;
 
 void Check(bool success) {
     if (!success) throw std::runtime_error(std::string("Linux close dialog: ") + SDL_GetError());
 }
 
-void Color(cairo_t* cr, unsigned rgb, double alpha = 1) {
-    cairo_set_source_rgba(cr, ((rgb >> 16) & 255) / 255., ((rgb >> 8) & 255) / 255., (rgb & 255) / 255., alpha);
+struct Rgb {
+    double red, green, blue;
+
+    explicit Rgb(std::uint32_t hex)
+        : red(((hex >> 16) & 255) / 255.), green(((hex >> 8) & 255) / 255.), blue((hex & 255) / 255.) {}
+};
+
+void Color(cairo_t* cr, std::uint32_t hex, double alpha = 1) {
+    const Rgb color(hex);
+    cairo_set_source_rgba(cr, color.red, color.green, color.blue, alpha);
+}
+
+void Stop(cairo_pattern_t* pattern, double at, std::uint32_t hex, double alpha = 1) {
+    const Rgb color(hex);
+    cairo_pattern_add_color_stop_rgba(pattern, at, color.red, color.green, color.blue, alpha);
 }
 
 void Rounded(cairo_t* cr, double x, double y, double w, double h, double r) {
@@ -32,42 +53,100 @@ void Rounded(cairo_t* cr, double x, double y, double w, double h, double r) {
     cairo_close_path(cr);
 }
 
-struct Label {
-    std::unique_ptr<PangoLayout, decltype(&g_object_unref)> layout;
-    int width{}, height{};
+template <auto Release>
+struct Releaser {
+    void operator()(auto* object) const { Release(object); }
+};
 
-    Label(cairo_t* cr, std::string_view value, int size, bool bold, PangoLanguage* language, int wrap = 0)
-        : layout(pango_cairo_create_layout(cr), g_object_unref) {
-        pango_context_set_language(pango_layout_get_context(layout.get()), language);
-        auto* font = pango_font_description_from_string("Sans");
-        pango_font_description_set_absolute_size(font, size * PANGO_SCALE);
-        if (bold) pango_font_description_set_weight(font, PANGO_WEIGHT_BOLD);
-        pango_layout_set_font_description(layout.get(), font);
-        pango_font_description_free(font);
-        pango_layout_set_text(layout.get(), value.data(), static_cast<int>(value.size()));
-        if (wrap) {
-            pango_layout_set_width(layout.get(), wrap * PANGO_SCALE);
-            pango_layout_set_wrap(layout.get(), PANGO_WRAP_WORD_CHAR);
-        }
-        pango_layout_get_pixel_size(layout.get(), &width, &height);
+using Surface = std::unique_ptr<cairo_surface_t, Releaser<cairo_surface_destroy>>;
+using Context = std::unique_ptr<cairo_t, Releaser<cairo_destroy>>;
+using Pattern = std::unique_ptr<cairo_pattern_t, Releaser<cairo_pattern_destroy>>;
+using Font = std::unique_ptr<PangoFontDescription, Releaser<pango_font_description_free>>;
+using FontOptions = std::unique_ptr<cairo_font_options_t, Releaser<cairo_font_options_destroy>>;
+using Attributes = std::unique_ptr<PangoAttrList, Releaser<pango_attr_list_unref>>;
+using Texture = std::unique_ptr<SDL_Texture, Releaser<SDL_DestroyTexture>>;
+using Cursor = std::unique_ptr<SDL_Cursor, Releaser<SDL_DestroyCursor>>;
+template <typename T>
+using Object = std::unique_ptr<T, Releaser<g_object_unref>>;
+
+// Pango over a font map of its own: the map reads the fonts once, and the launcher's Latin face (staged with the
+// runtime data) must be among them. Without it, and for other scripts, the system's sans serif is used; the language
+// picks the CJK glyph forms.
+class Typesetter {
+public:
+    explicit Typesetter(std::string_view language) {
+        [[maybe_unused]] static const auto added = FcConfigAppFontAddFile(
+            FcConfigGetCurrent(),
+            reinterpret_cast<const FcChar8*>((HostExecutableDirectory() / "data/fonts/sn-pro-wght.ttf").c_str()));
+        map_.reset(pango_cairo_font_map_new());
+        context_.reset(pango_font_map_create_context(map_.get()));
+        pango_context_set_language(context_.get(), pango_language_from_string(std::string(language).c_str()));
+        // Grey antialiasing: the popup is transparent. Unhinted, so text keeps its width at every scale.
+        const FontOptions options(cairo_font_options_create());
+        cairo_font_options_set_antialias(options.get(), CAIRO_ANTIALIAS_GRAY);
+        cairo_font_options_set_hint_style(options.get(), CAIRO_HINT_STYLE_NONE);
+        cairo_font_options_set_hint_metrics(options.get(), CAIRO_HINT_METRICS_OFF);
+        pango_cairo_context_set_font_options(context_.get(), options.get());
+        pango_context_set_round_glyph_positions(context_.get(), FALSE);
     }
 
-    void Draw(cairo_t* cr, double x, double y, unsigned color) const {
+    void Target(cairo_t* cr) const { pango_cairo_update_context(cr, context_.get()); }
+
+    [[nodiscard]] PangoContext* Get() const { return context_.get(); }
+
+private:
+    Object<PangoFontMap> map_;
+    Object<PangoContext> context_;
+};
+
+struct Label {
+    Object<PangoLayout> layout;
+    double width{}, height{};
+
+    // One line, cut with an ellipsis at `room`; with `line` set, wrapped at `room` in lines of that height.
+    Label(const Typesetter& type, std::string_view value, float size, PangoWeight weight, double room, float line = 0)
+        : layout(pango_layout_new(type.Get())) {
+        const Font font(pango_font_description_from_string("SN Pro, Sans"));
+        pango_font_description_set_absolute_size(font.get(), static_cast<double>(size) * PANGO_SCALE);
+        pango_font_description_set_weight(font.get(), weight);
+        pango_layout_set_font_description(layout.get(), font.get());
+        pango_layout_set_text(layout.get(), value.data(), static_cast<int>(value.size()));
+        pango_layout_set_width(layout.get(), static_cast<int>(std::ceil(room * PANGO_SCALE)));
+        if (line > 0) {
+            pango_layout_set_wrap(layout.get(), PANGO_WRAP_WORD_CHAR);
+            const Attributes attributes(pango_attr_list_new());
+            pango_attr_list_insert(attributes.get(),
+                                   pango_attr_line_height_new_absolute(static_cast<int>(line * PANGO_SCALE)));
+            pango_layout_set_attributes(layout.get(), attributes.get());
+        } else {
+            pango_layout_set_ellipsize(layout.get(), PANGO_ELLIPSIZE_END);
+        }
+        PangoRectangle extents;
+        pango_layout_get_extents(layout.get(), nullptr, &extents);
+        width = static_cast<double>(extents.width) / PANGO_SCALE;
+        height = static_cast<double>(extents.height) / PANGO_SCALE;
+    }
+
+    void Draw(cairo_t* cr, double x, double y, std::uint32_t color) const {
         Color(cr, color);
         cairo_move_to(cr, x, y);
         pango_cairo_show_layout(cr, layout.get());
     }
 };
 
-using Surface = std::unique_ptr<cairo_surface_t, decltype(&cairo_surface_destroy)>;
+constexpr double kUnbounded = 10000;
+constexpr int kCancel = 0, kConfirm = 1;
 
 struct Dialog {
     const CloseConfirmation& text;
-    Surface icon{
-        cairo_image_surface_create_from_png((HostExecutableDirectory() / "data/branding/ogplay-cartridge.png").c_str()),
-        cairo_surface_destroy};
-    std::array<SDL_FRect, 2> buttons{};
-    int focus{}, hover{-1}, pressed{-1};
+    Typesetter type{text.language};
+    std::uint32_t glow{text.icon.rgba.empty() ? kBrandGlow : GlowColor(text.icon.rgba)};
+    std::vector<std::uint8_t> icon_pixels;
+    Surface icon;
+    std::array<SDL_FRect, 2> buttons{};  // in window units
+    Texture picture;
+    int focus{kCancel}, hover{-1}, pressed{-1};
+    bool ringed{};  // the focus ring appears with the first key that moves it
 
     int Hit(float x, float y) const {
         const SDL_FPoint point{x, y};
@@ -76,67 +155,167 @@ struct Dialog {
         return -1;
     }
 
+    // `pixels` is device pixels per point.
+    void DrawIcon(cairo_t* cr, double pixels) {
+        if (!icon && !text.icon.rgba.empty()) {
+            const auto side = static_cast<int>(std::lround(kIconSize * pixels));
+            icon_pixels =
+                PremultipliedBgra(text.icon.rgba, text.icon.width, text.icon.height, static_cast<std::size_t>(side));
+            icon.reset(
+                cairo_image_surface_create_for_data(icon_pixels.data(), CAIRO_FORMAT_ARGB32, side, side, side * 4));
+        } else if (!icon) {
+            icon.reset(cairo_image_surface_create_from_png(
+                (HostExecutableDirectory() / "data/branding/ogplay-cartridge.png").c_str()));
+        }
+        if (cairo_surface_status(icon.get()) != CAIRO_STATUS_SUCCESS) return;
+        // The brand mark has no margin of its own.
+        const double inset = text.icon.rgba.empty() ? 0 : kIconInset;
+        const double size = kHeader + inset * 2;
+        cairo_save(cr);
+        cairo_translate(cr, kPadding - inset, kPadding - inset);
+        cairo_scale(cr, size / cairo_image_surface_get_width(icon.get()),
+                    size / cairo_image_surface_get_height(icon.get()));
+        cairo_set_source_surface(cr, icon.get(), 0, 0);
+        cairo_paint(cr);
+        cairo_restore(cr);
+    }
+
+    void DrawCard(cairo_t* cr, double w, double h) {
+        for (const auto& step : ShadowSteps()) {
+            const double spread = step.spread;
+            Rounded(cr, -spread, kShadowOffset - spread, w + spread * 2, h + spread * 2, kCardRadius + spread);
+            Color(cr, 0, step.alpha);
+            cairo_fill(cr);
+        }
+        const Pattern night(cairo_pattern_create_linear(0, 0, 0, h));
+        Stop(night.get(), 0, kCardTop);
+        Stop(night.get(), 1, kCardBottom);
+        const double center = kPadding + kHeader / 2;
+        const Pattern light(cairo_pattern_create_radial(center, center, 0, center, center, w * kGlowRadius));
+        Stop(light.get(), 0, glow, kGlowAlpha);
+        Stop(light.get(), .5, glow, kGlowMidAlpha);
+        Stop(light.get(), 1, glow, 0);
+        Rounded(cr, 0, 0, w, h, kCardRadius);
+        cairo_set_source(cr, night.get());
+        cairo_fill_preserve(cr);
+        cairo_set_source(cr, light.get());
+        cairo_fill(cr);
+        Rounded(cr, .5, .5, w - 1, h - 1, kCardRadius - .5);
+        Color(cr, 0xffffff, kEdgeAlpha);
+        cairo_set_line_width(cr, 1);
+        cairo_stroke(cr);
+    }
+
+    // A launcher pill at x, y: key badge at the left where it fits, label centred in the pill.
+    void DrawPill(cairo_t* cr, int index, const Label& label, double x, double y, double w, bool keyed) const {
+        const bool danger = index == kConfirm, down = pressed == index && hover == index;
+        const bool lit = hover == index;
+        const auto ink = danger ? (lit ? kDangerInk : kInk) : kYellowInk;
+        const auto key = danger ? (lit ? kDangerInk : kKey) : kYellowInk;
+        const auto key_ink = danger ? (lit ? kDanger : kKeyInk) : kYellow;
+        const double middle = y + kPillHeight / 2;
+        Rounded(cr, x, y, w, kPillHeight, kPillHeight / 2);
+        if (danger && !lit)
+            Color(cr, 0xffffff, kGlassAlpha);
+        else
+            Color(cr, danger ? kDanger : (lit ? kYellowLit : kYellow));
+        cairo_fill_preserve(cr);
+        Color(cr, 0, down ? .14 : 0);
+        cairo_fill(cr);
+        if (ringed && focus == index) {
+            const double gap = kFocusGap + 1;
+            Rounded(cr, x - gap, y - gap, w + gap * 2, kPillHeight + gap * 2, kPillHeight / 2 + gap);
+            Color(cr, kYellow);
+            cairo_set_line_width(cr, 2);
+            cairo_stroke(cr);
+        }
+        double start = x + kLabelInset;
+        if (keyed) {
+            const double wide = danger ? kKeyHeight : kEscKeyWidth;
+            const double center = x + kKeyInset + wide / 2;
+            Rounded(cr, x + kKeyInset, middle - kKeyHeight / 2, wide, kKeyHeight, kKeyHeight / 2);
+            Color(cr, key);
+            cairo_fill(cr);
+            if (danger) {  // power sign
+                cairo_new_sub_path(cr);
+                cairo_arc(cr, center, middle + .5, 6, -55 * std::numbers::pi / 180, 235 * std::numbers::pi / 180);
+                cairo_move_to(cr, center, middle - 7);
+                cairo_line_to(cr, center, middle - .5);
+                Color(cr, key_ink);
+                cairo_set_line_width(cr, 2.2);
+                cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+                cairo_stroke(cr);
+            } else {
+                const Label esc(type, "esc", kEscSize, PANGO_WEIGHT_ULTRABOLD, kUnbounded);
+                esc.Draw(cr, center - esc.width / 2, middle - esc.height / 2 - .5, key_ink);
+            }
+            start = x + kKeyInset + wide + kKeyGap;
+        }
+        label.Draw(cr, std::max(start, x + (w - label.width) / 2), middle - label.height / 2, ink);
+    }
+
+    // Draws the dialog for a window of this size into `picture`; `scale` is window units per point.
     void Paint(SDL_Renderer* renderer, int width, int height, double scale) {
         int pw{}, ph{};
         Check(SDL_GetRenderOutputSize(renderer, &pw, &ph));
-        Surface image(cairo_image_surface_create(CAIRO_FORMAT_ARGB32, pw, ph), cairo_surface_destroy);
-        std::unique_ptr<cairo_t, decltype(&cairo_destroy)> context(cairo_create(image.get()), cairo_destroy);
+        const Surface image(cairo_image_surface_create(CAIRO_FORMAT_ARGB32, pw, ph));
+        const Context context(cairo_create(image.get()));
         auto* cr = context.get();
-        Color(cr, 0, 140. / 255);
+        Color(cr, kScrim, kScrimAlpha);
         cairo_paint(cr);
-        // Keep the panel inside small portrait windows. Event coordinates are in window units.
-        scale = std::min({scale, width / 520., height / 280.});
+
+        const auto window_width = static_cast<float>(width / scale), window_height = static_cast<float>(height / scale);
+        const double w = CardWidth(window_width);
+        type.Target(cr);
+        const Label message(type, text.message, kMessageSize, PANGO_WEIGHT_SEMIBOLD, w - kPadding * 2, kMessageLine);
+        const double h = std::ceil(CardHeight(static_cast<float>(message.height)));
+        scale *= CardScale(window_width, window_height, static_cast<float>(w), static_cast<float>(h));
+        const double left = (width / scale - w) / 2, top = (height / scale - h) / 2;
         cairo_scale(cr, scale * pw / width, scale * ph / height);
-        auto* language = pango_language_from_string(std::string(text.language).c_str());
-        Label title(cr, text.title, 20, true, language, 360), message(cr, text.message, 15, false, language, 360);
-        const int content = std::max(64, title.height + 8 + message.height);
-        const int h = 28 + content + 26 + 42 + 26;
-        const double left = (width / scale - 500) / 2, top = (height / scale - h) / 2;
         cairo_translate(cr, left, top);
-        Rounded(cr, .5, .5, 499, h - 1, 9);
-        Color(cr, 0x141a2a);
-        cairo_fill_preserve(cr);
-        Color(cr, 0x262f45);
-        cairo_set_line_width(cr, 1);
-        cairo_stroke(cr);
-        if (cairo_surface_status(icon.get()) == CAIRO_STATUS_SUCCESS) {
-            cairo_save(cr);
-            cairo_translate(cr, 28, 28);
-            cairo_scale(cr, 64. / cairo_image_surface_get_width(icon.get()),
-                        64. / cairo_image_surface_get_height(icon.get()));
-            cairo_set_source_surface(cr, icon.get(), 0, 0);
-            cairo_paint(cr);
-            cairo_restore(cr);
+        type.Target(cr);
+        DrawCard(cr, w, h);
+        DrawIcon(cr, scale * pw / width);
+
+        const double text_left = kPadding + kHeader + kTextGap, room = w - kPadding - text_left;
+        const Label title(type, text.title, kTitleSize, PANGO_WEIGHT_ULTRABOLD, room);
+        const Label name(type, text.game_name, kNameSize, PANGO_WEIGHT_BOLD, room);
+        const double name_height = text.game_name.empty() ? 0 : name.height + kNameGap;
+        const double text_top = kPadding + (kHeader - title.height - name_height) / 2;
+        title.Draw(cr, text_left, text_top, kInk);
+        if (name_height > 0) name.Draw(cr, text_left, text_top + title.height + kNameGap, kMuted);
+        message.Draw(cr, kPadding, kPadding + kHeader + kHeaderGap, kSoft);
+
+        const double pill = (w - kPadding * 2 - kPillGap) / 2, y = h - kPadding - kPillHeight;
+        const std::array words{text.cancel_label, text.confirm_label};
+        const std::array key_widths{kEscKeyWidth, kKeyHeight};
+        bool keyed = true;
+        for (std::size_t i = 0; i < words.size(); ++i) {
+            const Label label(type, words[i], kLabelSize, PANGO_WEIGHT_ULTRABOLD, kUnbounded);
+            keyed = keyed && kKeyInset + key_widths[i] + kKeyGap + label.width + kLabelInset <= pill;
         }
-        const double y = 28 + (content - title.height - 8 - message.height) / 2.;
-        title.Draw(cr, 112, y, 0xf2f4fa);
-        message.Draw(cr, 112, y + title.height + 8, 0xc4cadb);
-        int right = 472;
-        for (int i : {1, 0}) {
-            Label label(cr, i ? text.confirm_label : text.cancel_label, 15, true, language);
-            const int w = std::max(112, label.width + 48), x = right - w, by = h - 68;
-            buttons[static_cast<std::size_t>(i)] = {static_cast<float>((left + x) * scale),
-                                                    static_cast<float>((top + by) * scale),
-                                                    static_cast<float>(w * scale), static_cast<float>(42 * scale)};
-            Rounded(cr, x, by, w, 42, 21);
-            if (focus == i)
-                Color(cr, hover == i && pressed != i ? 0xffd04d : 0xffc21a);
-            else
-                Color(cr, 0xffffff, hover == i ? (pressed == i ? .05 : .14) : .08);
-            cairo_fill(cr);
-            label.Draw(cr, x + (w - label.width) / 2., by + (42 - label.height) / 2., focus == i ? 0x2a2000 : 0xf2f4fa);
-            right = x - 12;
+        for (std::size_t i = 0; i < words.size(); ++i) {
+            const double x = kPadding + static_cast<double>(i) * (pill + kPillGap);
+            const double taken = keyed ? kKeyInset + key_widths[i] + kKeyGap + kLabelInset : kLabelInset * 2;
+            const Label label(type, words[i], kLabelSize, PANGO_WEIGHT_ULTRABOLD, pill - taken);
+            DrawPill(cr, static_cast<int>(i), label, x, y, pill, keyed);
+            buttons[i] = {static_cast<float>((left + x) * scale), static_cast<float>((top + y) * scale),
+                          static_cast<float>(pill * scale), static_cast<float>(kPillHeight * scale)};
         }
         if (cairo_status(cr) != CAIRO_STATUS_SUCCESS)
             throw std::runtime_error(cairo_status_to_string(cairo_status(cr)));
         cairo_surface_flush(image.get());
-        std::unique_ptr<SDL_Texture, decltype(&SDL_DestroyTexture)> texture(
-            SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, pw, ph),
-            SDL_DestroyTexture);
-        Check(texture && SDL_SetTextureBlendMode(texture.get(), SDL_BLENDMODE_NONE) &&
-              SDL_UpdateTexture(texture.get(), nullptr, cairo_image_surface_get_data(image.get()),
-                                cairo_image_surface_get_stride(image.get())) &&
-              SDL_RenderTexture(renderer, texture.get(), nullptr, nullptr) && SDL_RenderPresent(renderer));
+        picture.reset(SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, pw, ph));
+        Check(picture && SDL_SetTextureBlendMode(picture.get(), SDL_BLENDMODE_NONE) &&
+              SDL_UpdateTexture(picture.get(), nullptr, cairo_image_surface_get_data(image.get()),
+                                cairo_image_surface_get_stride(image.get())));
+    }
+
+    // The picture is premultiplied, so fading scales its colour and alpha alike.
+    void Present(SDL_Renderer* renderer, float opacity) const {
+        Check(SDL_SetTextureColorModFloat(picture.get(), opacity, opacity, opacity) &&
+              SDL_SetTextureAlphaModFloat(picture.get(), opacity) &&
+              SDL_RenderTexture(renderer, picture.get(), nullptr, nullptr) && SDL_RenderPresent(renderer));
     }
 };
 }  // namespace
@@ -148,8 +327,10 @@ bool ShowLinuxCloseDialog(SDL_Window* owner, const CloseConfirmation& text) {
     struct RestorePointer {
         SDL_Window* owner;
         bool relative;
+        Cursor hand{SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_POINTER)};
 
         ~RestorePointer() {
+            SDL_SetCursor(SDL_GetDefaultCursor());
             if (relative) SDL_SetWindowRelativeMouseMode(owner, true);
         }
     } pointer{owner, SDL_GetWindowRelativeMouseMode(owner)};
@@ -157,26 +338,36 @@ bool ShowLinuxCloseDialog(SDL_Window* owner, const CloseConfirmation& text) {
     if (pointer.relative) SDL_SetWindowRelativeMouseMode(owner, false);
     // An SDL popup is an X11 override-redirect window or a Wayland xdg_popup.
     // It follows the game without registering another top-level application.
-    std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> popup(
-        SDL_CreatePopupWindow(owner, 0, 0, width, height,
-                              SDL_WINDOW_POPUP_MENU | SDL_WINDOW_TRANSPARENT | SDL_WINDOW_HIDDEN |
-                                  SDL_WINDOW_HIGH_PIXEL_DENSITY),
-        SDL_DestroyWindow);
+    std::unique_ptr<SDL_Window, Releaser<SDL_DestroyWindow>> popup(SDL_CreatePopupWindow(
+        owner, 0, 0, width, height,
+        SDL_WINDOW_POPUP_MENU | SDL_WINDOW_TRANSPARENT | SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY));
     Check(popup != nullptr);
-    std::unique_ptr<SDL_Renderer, decltype(&SDL_DestroyRenderer)> renderer(SDL_CreateRenderer(popup.get(), nullptr),
-                                                                           SDL_DestroyRenderer);
+    std::unique_ptr<SDL_Renderer, Releaser<SDL_DestroyRenderer>> renderer(SDL_CreateRenderer(popup.get(), nullptr));
     Check(renderer && SDL_ShowWindow(popup.get()));
-    Dialog dialog{text};
+    Dialog dialog{.text = text, .icon_pixels = {}, .icon = {}, .picture = {}};
     const auto id = SDL_GetWindowID(popup.get()), parent = SDL_GetWindowID(owner);
-    bool dirty = true;
+    const auto shown = Clock::SteadyTimestampNs();
+    const auto hover = [&](int hit) {
+        if (hit == dialog.hover) return;
+        dialog.hover = hit;
+        SDL_SetCursor(hit != -1 && pointer.hand ? pointer.hand.get() : SDL_GetDefaultCursor());
+    };
+    bool dirty = true, settled = false;
     for (;;) {
-        if (dirty) {
+        const double elapsed = static_cast<double>(Clock::SteadyTimestampNs() - shown) / 1e9;
+        const bool fading = elapsed < static_cast<double>(kFadeSeconds);
+        if (dirty)
             dialog.Paint(renderer.get(), width, height,
                          SDL_GetWindowDisplayScale(owner) / SDL_GetWindowPixelDensity(owner));
-            dirty = false;
-        }
+        if (dirty || !settled) dialog.Present(renderer.get(), fading ? static_cast<float>(elapsed) / kFadeSeconds : 1);
+        dirty = false;
+        settled = !fading;  // the first frame after the fade is fully opaque
         SDL_Event event;
-        Check(SDL_WaitEvent(&event));
+        if (fading) {
+            if (!SDL_WaitEventTimeout(&event, 10)) continue;
+        } else {
+            Check(SDL_WaitEvent(&event));
+        }
         switch (event.type) {
         case SDL_EVENT_QUIT: return true;
         case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
@@ -197,7 +388,10 @@ bool ShowLinuxCloseDialog(SDL_Window* owner, const CloseConfirmation& text) {
             break;
         case SDL_EVENT_WINDOW_EXPOSED:
         case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
-            if (event.window.windowID == id) dirty = true;
+            if (event.window.windowID == id) {
+                dialog.icon.reset();  // the pixel density may have changed
+                dirty = true;
+            }
             break;
         case SDL_EVENT_KEY_DOWN:
             if (event.key.repeat) break;
@@ -206,37 +400,39 @@ bool ShowLinuxCloseDialog(SDL_Window* owner, const CloseConfirmation& text) {
             case SDLK_TAB:
             case SDLK_LEFT:
             case SDLK_RIGHT:
-                dialog.focus ^= 1;
+                dialog.focus = event.key.key == SDLK_TAB    ? dialog.focus ^ 1
+                               : event.key.key == SDLK_LEFT ? kCancel
+                                                            : kConfirm;
+                dialog.ringed = true;
                 dirty = true;
                 break;
             case SDLK_RETURN:
             case SDLK_KP_ENTER:
-            case SDLK_SPACE: return dialog.focus == 1;
+            case SDLK_SPACE: return dialog.focus == kConfirm;
             default: break;
             }
             break;
         case SDL_EVENT_WINDOW_MOUSE_LEAVE:
             if (event.window.windowID == id) {
-                dialog.hover = -1;
+                hover(-1);
                 dirty = true;
             }
             break;
         case SDL_EVENT_MOUSE_MOTION:
             if (event.motion.windowID == id) {
                 const int hit = dialog.Hit(event.motion.x, event.motion.y);
-                if (hit != dialog.hover) {
-                    dialog.hover = hit;
-                    dirty = true;
-                }
+                dirty = dirty || hit != dialog.hover;
+                hover(hit);
             }
             break;
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
         case SDL_EVENT_MOUSE_BUTTON_UP:
             if (event.button.windowID == id && event.button.button == SDL_BUTTON_LEFT) {
                 const int hit = dialog.Hit(event.button.x, event.button.y);
-                if (event.type == SDL_EVENT_MOUSE_BUTTON_UP && hit != -1 && hit == dialog.pressed) return hit == 1;
+                if (event.type == SDL_EVENT_MOUSE_BUTTON_UP && hit != -1 && hit == dialog.pressed)
+                    return hit == kConfirm;
                 dialog.pressed = event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ? hit : -1;
-                dialog.hover = hit;
+                hover(hit);
                 dirty = true;
             }
             break;

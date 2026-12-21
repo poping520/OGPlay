@@ -190,6 +190,8 @@ struct CloseConfirmation {
     std::string_view library_label;
     std::string_view library_message;  // replaces message where library_label is offered, explaining both choices
     std::string_view language;         // BCP 47 tag of the wording, for hosts that pick glyphs by locale
+    std::string_view game_name;        // may be empty
+    IconImage icon{};                  // the running icon, about 256 pixels; empty: the host's own icon or none
 };
 
 class WindowInput {

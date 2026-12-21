@@ -47,8 +47,9 @@ SDL block-on-pause 关闭，暂停 guest/Clock 和按需资源由既有前端生
 - 声明 `appCategory=game`，在大屏上保留游戏的方向约束；`enableOnBackInvokedCallback=false`
   并让 SDL 捕获返回键（官方称该退出方案是临时的）。系统返回键/手势不交给 guest，由 hal 转为关闭请求，
   与桌面关窗一样弹出关闭确认。
-- `GameActivity` 以随系统深浅色的 DeviceDefault 对话框显示 SDL 消息框（≤3 个按钮）：Esc 默认按钮放在
-  取消位，返回键或点外部即选它。关闭确认另有“回到游戏库”（中性按钮）：`showLibrary` 以启动器的 launch intent 把其任务带到前台，游戏留在后台运行。
+- `CloseDialog` 按启动器样式自绘关闭确认（配色与 `src/hal/close_dialog_style.h` 一致，拉丁字体用随运行数据打包的 SN Pro），
+  保持游戏的全屏状态。返回键或点卡片外部即取消，接键盘或手柄时默认焦点也是取消。启动器请求退出或 Activity 销毁时
+  直接收起对话框，不让 SDL 线程继续等待。“回到游戏库”经 `showLibrary` 以启动器的 launch intent 把其任务带到前台，游戏留在后台运行。
 - 仅宿主 WebView 是调用 Android framework 运行 guest 内容的例外，限于 HAL 离屏网页接口；其他 guest 能力仍不走宿主 framework，guest 仍只看到 API 19。
 
 明文 HTTP 因 guest 旧网页需要而对整个应用开放（usesCleartextTraffic=true）。公开 network security config

@@ -16,7 +16,8 @@ CoreMotion 经 SDL 提供加速度与角速度，原始坐标以竖屏为基准�
 
 满足直接呈现条件时，SDL owner 在 UIKit 视图栈上为 ANGLE 创建独立 Metal view，发布 CAMetalLayer。
 主线程准备 EGL 窗口，guest GL 线程呈现。失活时立即使发布代际失效，不等待 GL 线程。
-前台重新发布须等旧 attachment 退役。回到 CPU 时先弹出 Metal view，再重建 SDL renderer。
+SDL renderer 的旧视图保留最后画面，盖在新 view 上且不接收触摸，GPU 首帧上屏后才移除，交接期间不出现空画面。
+前台重新发布须等旧 attachment 退役。回到 CPU 时先取下旧视图并弹出 Metal view，再重建 SDL renderer。
 
 iOS 16.3 之前 libc++ 不提供浮点 to_chars，使用随 Dynarmic 引入的 fmt 实现清单与偏好设置
 所需的 float 短表示以及诊断用的指定精度 general 格式。其他宿主仍使用 std::to_chars。

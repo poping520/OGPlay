@@ -25,6 +25,9 @@ public:
     virtual bool Release() = 0;
 };
 
-void RemoveGameMetalView(void* nswindow, std::int64_t tag);
-std::shared_ptr<GameWindowTarget> CreateGameWindowTarget(void* nswindow, std::shared_ptr<NativeWindow> window);
+// `sdl_view_tag` names the Metal view a destroyed SDL renderer left behind, 0 for none. It keeps the last CPU
+// picture above the new layer until that layer shows its first frame. A target released earlier leaves it for
+// the next SDL renderer to reuse.
+std::shared_ptr<GameWindowTarget> CreateGameWindowTarget(void* nswindow, std::shared_ptr<NativeWindow> window,
+                                                         std::int64_t sdl_view_tag);
 }  // namespace ogplay::hal::macos

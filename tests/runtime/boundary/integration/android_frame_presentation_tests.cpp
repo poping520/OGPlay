@@ -387,16 +387,120 @@ TEST_CASE("API19 NDK window CPU lock publishes packed pixels and excludes EGL") 
     CHECK_THROWS(post());
 }
 
+namespace {
+// Tests of the ownership states hand over on the first certified swap.
+const ogplay::runtime::DirectPresentation::Handoff kImmediateHandoff{.steady_swaps = 1};
+}  // namespace
+
+TEST_CASE("GPU present keeps a lone splash on the CPU path until the producer swaps steadily") {
+    using namespace ogplay;
+    auto window = std::make_shared<hal::NativeWindow>();
+    base::Logger logger;
+    std::uint64_t now = 1'000'000'000;
+    unsigned calls{};
+    runtime::DirectPresentation direct(window, logger,
+                                       [&](const auto&, const auto&, const auto&) {
+                                           ++calls;
+                                           return true;
+                                       },
+                                       {}, {.now = [&] { return now; }});
+    const auto swap = [&](std::uint64_t scene, std::uint64_t gap_ms) {
+        now += gap_ms * 1'000'000;
+        return direct.TryPresent({}, {}, scene, 1, 1);
+    };
+    // The splash, then the first frames after a long load.
+    CHECK_FALSE(swap(1, 0));
+    now += 6'000'000'000;
+    CHECK_FALSE(direct.ReclaimStalledHandoff());
+    CHECK_FALSE(direct.OwnsWindow());
+    CHECK_FALSE(swap(1, 0));
+    CHECK_FALSE(swap(1, 100));
+    // A changed scene, an uncertified composition and a slow producer start over.
+    CHECK_FALSE(swap(2, 16));
+    CHECK_FALSE(swap(2, 16));
+    CHECK_FALSE(swap(0, 16));
+    CHECK_FALSE(swap(2, 16));
+    CHECK_FALSE(swap(2, 16));
+    CHECK_FALSE(swap(2, 101));
+    CHECK_FALSE(swap(2, 16));
+    CHECK_FALSE(window->Requested());
+    CHECK(calls == 0);
+    CHECK(swap(2, 16));
+    CHECK(calls == 1);
+    // A stall after the first GPU frame leaves that picture on the window.
+    now += 6'000'000'000;
+    CHECK_FALSE(direct.ReclaimStalledHandoff());
+    CHECK(direct.OwnsWindow());
+}
+
+TEST_CASE("GPU present returns the window when the producer stalls before its first GPU frame") {
+    using namespace ogplay;
+    auto window = std::make_shared<hal::NativeWindow>();
+    base::Logger logger;
+    std::uint64_t now = 1'000'000'000;
+    bool ready = false;
+    unsigned retired{};
+    runtime::DirectPresentation direct(
+        window, logger, [&](const auto&, const auto&, const auto&) { return ready; }, [&] { ++retired; },
+        {.now = [&] { return now; }});
+    const auto swaps = [&](unsigned count) {
+        bool presented = false;
+        while (count--) {
+            now += 16'000'000;
+            presented = direct.TryPresent({}, {}, 1, 1, 1);
+        }
+        return presented;
+    };
+    CHECK_FALSE(swaps(3));
+    REQUIRE(window->Requested());
+    now += 250'000'000;
+    CHECK_FALSE(direct.ReclaimStalledHandoff());
+    // A slow native target alone is not a stall: the producer is still swapping.
+    CHECK_FALSE(swaps(20));
+    CHECK_FALSE(direct.ReclaimStalledHandoff());
+    now += 251'000'000;
+    CHECK(direct.ReclaimStalledHandoff());
+    CHECK(retired == 1);
+    CHECK_FALSE(window->Requested());
+    CHECK(direct.OwnsWindow());
+    CHECK_FALSE(direct.NeedsCpuFrame());
+    CHECK_FALSE(direct.ReclaimStalledHandoff());
+    window->Reclaimed();
+    CHECK_FALSE(direct.OwnsWindow());
+    // The next attempt needs a longer run; a GPU frame restores the normal one.
+    ready = true;
+    CHECK_FALSE(swaps(11));
+    CHECK(swaps(1));
+    CHECK_FALSE(direct.TryPresent({}, {}, 0, 1, 1));
+    direct.CpuFrameReady();
+    window->Reclaimed();
+    CHECK_FALSE(swaps(2));
+    ready = false;
+    CHECK_FALSE(swaps(1));
+    REQUIRE(window->Requested());
+    // A CPU consumer that arrives mid-handoff waits for a frame a stalled producer never sends.
+    direct.SetConsumer("background_or_suspended");
+    REQUIRE(direct.NeedsCpuFrame());
+    now += 251'000'000;
+    CHECK(direct.ReclaimStalledHandoff());
+    CHECK(retired == 3);
+    window->Reclaimed();
+    CHECK_FALSE(direct.OwnsWindow());
+}
+
 TEST_CASE("GPU present switches only after success and a fresh CPU frame") {
     using namespace ogplay;
     auto window = std::make_shared<hal::NativeWindow>();
     base::Logger logger;
     bool success = false;
     unsigned calls{};
-    runtime::DirectPresentation direct(window, logger, [&](const auto&, const auto&, const auto&) {
-        ++calls;
-        return success;
-    });
+    runtime::DirectPresentation direct(
+        window, logger,
+        [&](const auto&, const auto&, const auto&) {
+            ++calls;
+            return success;
+        },
+        {}, kImmediateHandoff);
     CHECK_FALSE(direct.TryPresent({}, {}, 0, 1, 1));
     CHECK_FALSE(window->Requested());
     CHECK_FALSE(direct.TryPresent({}, {}, 1, 1, 2));
@@ -436,7 +540,8 @@ TEST_CASE("GPU present returns the window when its EGL producer retires without 
     bool ready = false;
     unsigned retired{};
     runtime::DirectPresentation direct(
-        window, logger, [&](const auto&, const auto&, const auto&) { return ready; }, [&] { ++retired; });
+        window, logger, [&](const auto&, const auto&, const auto&) { return ready; }, [&] { ++retired; },
+        kImmediateHandoff);
     auto display = gles::EglDisplayResources::Create({kNativeRenderer, gles::AngleDevice::hardware});
     auto producer = gles::EglSurfaceResources::Create(display, 4, 2);
     auto other = gles::EglSurfaceResources::Create(display, 4, 2);
@@ -469,7 +574,8 @@ TEST_CASE("GPU present UI preparation failure waits for a CPU frame and latches 
     auto window = std::make_shared<hal::NativeWindow>();
     base::Logger logger;
     bool ready = false;
-    runtime::DirectPresentation direct(window, logger, [&](const auto&, const auto&, const auto&) { return ready; });
+    runtime::DirectPresentation direct(
+        window, logger, [&](const auto&, const auto&, const auto&) { return ready; }, {}, kImmediateHandoff);
     CHECK_FALSE(direct.TryPresent({}, {}, 1, 1, 1));
     REQUIRE(window->Requested());
     window->FailPreparation(std::make_exception_ptr(std::runtime_error("HWND setup failed")));
@@ -502,7 +608,8 @@ TEST_CASE("GPU present UI can query and update consumers during GL retirement") 
             // Model a synchronous DXGI message, with a timeout so a lock regression fails instead of hanging.
             retiring.set_value();
             responsive = reply.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
-        });
+        },
+        kImmediateHandoff);
     REQUIRE(direct.TryPresent({}, {}, 1, 1, 1));
     direct.SetConsumer("capture");
     auto gl = std::async(std::launch::async, [&] { direct.CpuFrameReady(); });
@@ -524,10 +631,13 @@ TEST_CASE("GPU present stale consumer generation never suppresses readback") {
     auto window = std::make_shared<hal::NativeWindow>();
     base::Logger logger;
     runtime::DirectPresentation* owner{};
-    runtime::DirectPresentation direct(window, logger, [&](const auto&, const auto&, const auto&) {
-        owner->SetConsumer("diagnostic_frames");
-        return true;
-    });
+    runtime::DirectPresentation direct(
+        window, logger,
+        [&](const auto&, const auto&, const auto&) {
+            owner->SetConsumer("diagnostic_frames");
+            return true;
+        },
+        {}, kImmediateHandoff);
     owner = &direct;
     CHECK_FALSE(direct.TryPresent({}, {}, 1, 1, 1));
     CHECK(direct.Presented() == 1);
@@ -565,7 +675,8 @@ TEST_CASE("GPU present one-shot requests capture only the next swap without beco
     using namespace ogplay;
     base::Logger logger;
     auto direct = std::make_shared<runtime::DirectPresentation>(
-        std::make_shared<hal::NativeWindow>(), logger, [](const auto&, const auto&, const auto&) { return true; });
+        std::make_shared<hal::NativeWindow>(), logger, [](const auto&, const auto&, const auto&) { return true; },
+        std::function<void()>{}, kImmediateHandoff);
     std::uint64_t metadata{};
     std::atomic<std::uint64_t> delivered{};
     direct->SetCaptureHandler([&](runtime::AndroidBoundaryFrame frame) {

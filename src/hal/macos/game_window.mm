@@ -4,6 +4,7 @@
 #import <AppKit/AppKit.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 
 namespace ogplay::hal::macos {
@@ -56,6 +57,9 @@ WindowBorders GameWindowBorders(void* nswindow) noexcept {
 @interface OGPlayMetalLayer : CAMetalLayer {
 @public
     std::weak_ptr<ogplay::hal::NativeWindow> timingWindow;
+    // Set until a picture of this layer is on screen.
+    std::shared_ptr<std::atomic<bool>> firstShown;
+    unsigned acquired;
 }
 @end
 @implementation OGPlayMetalLayer
@@ -64,6 +68,16 @@ WindowBorders GameWindowBorders(void* nswindow) noexcept {
     const auto begin = ogplay::hal::Clock::SteadyTimestampNs();
     id<CAMetalDrawable> drawable = [super nextDrawable];
     if (auto window = timingWindow.lock()) window->RecordDrawableWait(ogplay::hal::Clock::SteadyTimestampNs() - begin);
+    if (firstShown && drawable) {
+        // With two drawables the third acquisition also proves the first was displayed,
+        // should the system drop its presented callback.
+        if (++acquired >= 3) {
+            firstShown->store(true);
+            firstShown.reset();
+        } else if (acquired == 1) {
+            [drawable addPresentedHandler:[shown = firstShown](id<MTLDrawable>) { shown->store(true); }];
+        }
+    }
     return drawable;
 }
 
@@ -75,14 +89,34 @@ WindowBorders GameWindowBorders(void* nswindow) noexcept {
 
 namespace ogplay::hal::macos {
 namespace {
+void RemoveSdlMetalView(NSWindow* host, NSInteger tag) {
+    @autoreleasepool {
+        for (NSView* child in [host.contentView.subviews copy]) {
+            if (child.tag == tag) {
+                // DestroyRenderer intentionally keeps this view reusable. Release
+                // its drawable pool before discarding it; only ANGLE owns output now.
+                if ([child.layer isKindOfClass:CAMetalLayer.class]) {
+                    CAMetalLayer* layer = (CAMetalLayer*)child.layer;
+                    layer.device = nil;
+                    layer.drawableSize = CGSizeMake(1, 1);
+                }
+                [child removeFromSuperview];
+            }
+        }
+    }
+}
+
 class MetalWindowTarget final : public GameWindowTarget, public std::enable_shared_from_this<MetalWindowTarget> {
 public:
-    MetalWindowTarget(NSWindow* host, std::shared_ptr<NativeWindow> window) : host_(host), window_(std::move(window)) {
+    MetalWindowTarget(NSWindow* host, std::shared_ptr<NativeWindow> window, NSInteger sdl_view_tag)
+        : host_(host), sdl_view_tag_(sdl_view_tag), window_(std::move(window)) {
         view_ = [[OGPlayMetalHostView alloc] initWithFrame:host.contentView.bounds];
         // The view hosts the Metal layer itself, without a bitmap-backed
         // container layer. Keep its geometry fixed while a generation is attached.
         view_.autoresizingMask = NSViewNotSizable;
-        [host.contentView addSubview:view_];
+        NSView* sdl_view = sdl_view_tag_ ? [host.contentView viewWithTag:sdl_view_tag_] : nil;
+        [host.contentView addSubview:view_ positioned:sdl_view ? NSWindowBelow : NSWindowAbove relativeTo:sdl_view];
+        if (!sdl_view) sdl_view_tag_ = 0;
     }
 
     void Start() {
@@ -116,6 +150,7 @@ public:
 
     void Service() override {
         @autoreleasepool {
+            if (sdl_view_tag_ && shown_->load()) RemoveSdlMetalView(host_, std::exchange(sdl_view_tag_, 0));
             if (window_->Returning() || !window_->Requested()) {
                 Release();
                 return;
@@ -137,6 +172,7 @@ public:
             if (!layer_) {
                 layer_ = [OGPlayMetalLayer layer];
                 layer_->timingWindow = window_;
+                if (sdl_view_tag_) layer_->firstShown = shown_;
                 layer_.frame = NSMakeRect(0, 0, size.width, size.height);
                 layer_.contentsScale = scale;
                 layer_.drawableSize = CGSizeMake(size.width * scale, size.height * scale);
@@ -166,33 +202,17 @@ private:
     NSTimer* timer_;
     NSSize size_{};
     CGFloat scale_{};
+    NSInteger sdl_view_tag_{};
+    std::shared_ptr<std::atomic<bool>> shown_{std::make_shared<std::atomic<bool>>(false)};
     std::uint64_t generation_{};
     std::shared_ptr<NativeWindow> window_;
 };
 }  // namespace
 
-void RemoveGameMetalView(void* nswindow, std::int64_t tag) {
-    if (!nswindow || !tag) return;
-    @autoreleasepool {
-        NSWindow* host = (__bridge NSWindow*)nswindow;
-        for (NSView* child in [host.contentView.subviews copy]) {
-            if (child.tag == tag) {
-                // DestroyRenderer intentionally keeps this view reusable. Release
-                // its drawable pool before discarding it; only ANGLE owns output now.
-                if ([child.layer isKindOfClass:CAMetalLayer.class]) {
-                    CAMetalLayer* layer = (CAMetalLayer*)child.layer;
-                    layer.device = nil;
-                    layer.drawableSize = CGSizeMake(1, 1);
-                }
-                [child removeFromSuperview];
-            }
-        }
-    }
-}
-
-std::shared_ptr<GameWindowTarget> CreateGameWindowTarget(void* nswindow, std::shared_ptr<NativeWindow> window) {
+std::shared_ptr<GameWindowTarget> CreateGameWindowTarget(void* nswindow, std::shared_ptr<NativeWindow> window,
+                                                         std::int64_t sdl_view_tag) {
     if (![NSThread isMainThread] || !nswindow) throw std::logic_error("Metal window requires the AppKit owner");
-    auto target = std::make_shared<MetalWindowTarget>((__bridge NSWindow*)nswindow, std::move(window));
+    auto target = std::make_shared<MetalWindowTarget>((__bridge NSWindow*)nswindow, std::move(window), sdl_view_tag);
     target->Start();
     return target;
 }

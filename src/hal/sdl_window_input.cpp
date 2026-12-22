@@ -356,7 +356,7 @@ public:
             ios_close_swipe_ = {};
             gamepads_.clear();
             ios_published_ = false;
-            if (ios_view_) SDL_Metal_DestroyView(std::exchange(ios_view_, nullptr));
+            if (ios_view_) ios::DestroyMetalView(std::exchange(ios_view_, nullptr));
         }
         if constexpr (kMacHost) {
             if (metal_target_) metal_target_->Release();
@@ -697,7 +697,7 @@ public:
             }
             if (native_window_->Returning()) {
                 ios_published_ = false;
-                if (ios_view_) SDL_Metal_DestroyView(std::exchange(ios_view_, nullptr));
+                if (ios_view_) ios::DestroyMetalView(std::exchange(ios_view_, nullptr));
                 if (!renderer_) renderer_ = SDL_CreateRenderer(window_, nullptr);
                 if (!renderer_) throw SdlError("SDL_CreateRenderer after Metal presentation");
                 native_window_->Reclaimed();
@@ -707,7 +707,7 @@ public:
                 if (!ios_view_) {
                     DestroyFrameTexture();
                     if (renderer_) SDL_DestroyRenderer(std::exchange(renderer_, nullptr));
-                    ios_view_ = SDL_Metal_CreateView(window_);
+                    ios_view_ = ios::CreateMetalView(window_);
                     if (!ios_view_) {
                         native_window_->FailPreparation(std::make_exception_ptr(SdlError("SDL_Metal_CreateView")));
                         return;
@@ -743,9 +743,9 @@ public:
                     if (renderer_) SDL_DestroyRenderer(std::exchange(renderer_, nullptr));
                     const auto properties = SDL_GetWindowProperties(window_);
                     auto* host = SDL_GetPointerProperty(properties, SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr);
-                    macos::RemoveGameMetalView(
-                        host, SDL_GetNumberProperty(properties, SDL_PROP_WINDOW_COCOA_METAL_VIEW_TAG_NUMBER, 0));
-                    metal_target_ = macos::CreateGameWindowTarget(host, native_window_);
+                    metal_target_ = macos::CreateGameWindowTarget(
+                        host, native_window_,
+                        SDL_GetNumberProperty(properties, SDL_PROP_WINDOW_COCOA_METAL_VIEW_TAG_NUMBER, 0));
                 }
                 metal_target_->Service();
             }

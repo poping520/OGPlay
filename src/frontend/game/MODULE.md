@@ -110,7 +110,8 @@ Android、macOS、iOS、Windows、Linux X11 和 Wayland 实时窗口按 HAL 发�
 诊断状态/栈快照不读取画面。这两类模式不因启用而切 CPU；目前退出参数没有保存末帧的消费者。
 MCP 与 control.frame 在 HTTP worker 请求像素，按 agent 的 500 + 1,500 ms 规则等待/回退。
 CPU 首帧成功呈现或一次性像素交付后解除 capture_timeout，重新认证 GPU。
-GPU 持有窗口期间合成的 CPU 帧被回收；窗口交还后强制重新合成一次，使无 swap 交还（生产者退役）
+申请 GPU 到首次 GPU 呈现之间，前端保留最新一幅 CPU 帧，GPU 首次呈现后回收，窗口未经 GPU 呈现即交还时补呈现。
+此后 GPU 持有窗口期间合成的 CPU 帧被回收；窗口交还后强制重新合成一次，使无 swap 交还（生产者退役）
 时静止的软件 UI 也能上屏。
 
 GPU 路径累加实际成功的 EGL window swap 数，更新同一 FrameRateSampler，并回收残留

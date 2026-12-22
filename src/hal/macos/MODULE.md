@@ -77,8 +77,10 @@ FillSecureRandom 使用系统 arc4random_buf 产生 CSPRNG 字节。
 ## 游戏 GPU 目标
 
 `game_window.mm` 在 AppKit 主线程承载独立 NSView/CAMetalLayer。SDL Metal renderer
-销毁后仍保留带 tag 的 Metal view，交接时在局部 autorelease pool 内撤掉其 drawable pool 并移除，
-不让枚举产生的临时 NSArray 延长旧 view 的会话内生命周期。ANGLE 使用新的 CAMetalLayer，
+销毁后仍保留带 tag 的 Metal view，交接时留在新 view 之上显示最后一幅 CPU 画面，新 layer 首帧上屏后
+才在局部 autorelease pool 内撤掉其 drawable pool 并移除，
+不让枚举产生的临时 NSArray 延长旧 view 的会话内生命周期。首帧前收回窗口时由 SDL renderer 复用该 view。
+ANGLE 使用新的 CAMetalLayer，
 CPU 首帧准备好且 EGL attachment 已退役后才撤下该 view 并重建 SDL renderer。
 view 不截取输入。主线程设置 layer 的 frame、contentsScale、drawableSize、maximumDrawableCount=2、
 displaySyncEnabled=false 与超时策略，也执行 EGL surface 初始化。发布后 layer 几何冻结，

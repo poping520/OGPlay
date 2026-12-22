@@ -1019,6 +1019,11 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
         FrameOrientation frame_orientation{surface_width, surface_height};
         std::uint64_t observed_gpu_count{}, overlay_generation{};
         bool gpu_owned_window{};
+        // Newest CPU frame of a handoff with no GPU frame yet; the producer may never swap again.
+        std::optional<runtime::AndroidBoundaryFrame> handoff_frame;
+        const auto drop_handoff_frame = [&] {
+            if (handoff_frame) guest->RecycleFrame(std::move(*std::exchange(handoff_frame, std::nullopt)));
+        };
         std::string overlay_text;
         std::uint32_t overlay_width{}, overlay_height{};
         bool overlay_hints{};
@@ -1071,6 +1076,7 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
         const auto present_latest = [&] {
             sync_direct_presentation();
             if (direct_presentation) {
+                static_cast<void>(direct_presentation->ReclaimStalledHandoff());
                 window->ServicePresentationWindow();
                 const auto count = direct_presentation->Presented();
                 const bool changed = count != observed_gpu_count;
@@ -1082,16 +1088,23 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                 }
                 observed_gpu_count = count;
                 update_frame_rate();
-                if (direct_presentation->OwnsWindow()) {
+                if (changed) {
                     gpu_owned_window = true;
+                    drop_handoff_frame();
+                }
+                if (direct_presentation->OwnsWindow()) {
                     // CPU overlay composition resumes from a fresh fallback frame.
                     std::vector<std::uint8_t>{}.swap(hint_frame);
                     if (auto frame = guest->TakeLatestFrame()) {
                         if (frame->consumer_only) {
                             PublishPresentedFrame(mcp_frames.get(), std::move(*frame), *guest);
                             direct_presentation->CaptureReady();
-                        } else
+                        } else if (gpu_owned_window) {
                             guest->RecycleFrame(std::move(*frame));
+                        } else {
+                            drop_handoff_frame();
+                            handoff_frame = std::move(frame);
+                        }
                     }
                     // Direct swaps publish geometry without a CPU frame. Apply the same logical
                     // rotation check before changing the window and its touch mapping.
@@ -1109,18 +1122,21 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                     return changed;
                 }
                 window->ServicePresentationWindow();
-                // Frames composed while the GPU owned the window were recycled. A window returned
+                // Frames composed after the first GPU present were recycled. A window returned
                 // without a swap (retired producer) may show a still UI, so recompose it once.
                 if (std::exchange(gpu_owned_window, false)) dex_lifecycle->RecomposeFrame();
                 dex_lifecycle->CollectPendingFrame();
             }
             if (!window->CpuPresentationReady()) return false;
             bool did_present = false;
-            if (auto frame = guest->TakeLatestFrame(); frame.has_value()) {
+            auto frame = guest->TakeLatestFrame();
+            if (!frame) frame = std::exchange(handoff_frame, std::nullopt);
+            if (frame.has_value()) {
                 if (frame->consumer_only) {
                     PublishPresentedFrame(mcp_frames.get(), std::move(*frame), *guest);
                     return false;
                 }
+                drop_handoff_frame();
                 // This atomic mirrors the current logical display under the VM lock; Activity
                 // requests and in-flight frame sizes alone are not authoritative.
                 if (!frame_orientation.Prepare(*window, dex_context->display_rotation_for_input.load(), frame->width,

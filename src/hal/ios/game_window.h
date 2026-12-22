@@ -8,6 +8,10 @@ struct SDL_Window;
 namespace ogplay::hal::ios {
 void ApplyWindowOrientation(SDL_Window* window);
 [[nodiscard]] int MotionRotation(int previous);
+// Pushes a Metal view for ANGLE onto SDL's view stack and returns its SDL_MetalView, null on failure. SDL's renderer
+// view keeps its last picture on top until the first drawable of the new view is on screen. UIKit owner only.
+[[nodiscard]] void* CreateMetalView(SDL_Window* window);
+void DestroyMetalView(void* view);
 // Launcher-styled close confirmation over the dimmed game window. Blocks the UIKit owner in its run loop; true only
 // when the player chose to close.
 [[nodiscard]] bool ShowCloseDialog(SDL_Window* window, const CloseConfirmation& text);

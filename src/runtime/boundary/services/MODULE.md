@@ -68,6 +68,11 @@ GPU、GPU、等待 CPU 首帧；认证包括合成、holder 与消费者代际�
 无 drawable 的初始化 swap 不计呈现，首次真实 GPU 成功后才停止读回。
 原生窗口准备失败与呈现器失败共用回退和重试规则。CPU 首帧就绪后，GL owner 在状态锁外
 退役呈现器，期间保持等待 CPU 首帧状态，允许 UI 查询和更新消费者；退役完成才交还窗口。
+窗口同时只能有一个生产者，交接期间没有画面，因此同一 EGL 生产者、场景与 holder 须以不超过 100 ms 的间隔连续
+swap 3 次才申请；单独一帧（长时间加载前的封面）留在 CPU 路径。申请后尚无 GPU 成功呈现而生产者停止 swap 超过
+250 ms 时，SDL owner 以 `ReclaimStalledHandoff` 非阻塞收回窗口，由前端呈现其保留的最新 CPU 帧；下次申请所需
+次数按 4 倍递增（上限 192），GPU 成功呈现后复原。GL 线程正在使用呈现器时不收回；仅原生目标尚未就绪而生产者
+仍在 swap 不算停顿。
 申请或持有窗口的 EGL 生产者被 guest 销毁时不会再有 swap，销毁线程按同一顺序退役并交还窗口，
 不等待 CPU 首帧；其他 surface 的销毁不影响状态。
 实际 WindowPresenter 还要求 display 的有效模式可窗口化；Windows Vulkan 回退 display 保持

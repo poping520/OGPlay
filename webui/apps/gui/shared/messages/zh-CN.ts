@@ -522,7 +522,7 @@ export const messages: Record<string, string> = {
   "host.error.mcpPortTaken": "MCP 端口已被其他运行中的游戏使用，请在游戏设置中选择其他端口。",
   "host.error.gameExited": "游戏已退出，请重新启动。",
   "host.error.mcpManualNeedsMcp": "MCP 手动步进需要启用 MCP。",
-  "host.error.apkSize": "APK 必须非空且不超过 1 GB。",
+  "host.error.apkSize": "APK 必须非空且小于 2 GiB。",
   "host.error.dataEmpty": "数据包目录里没有文件。",
   "host.error.isApk": "这是 APK，请选择数据包压缩包。",
   "host.error.chooseDataArchive": "请选择 ZIP/RAR/7z 格式的数据包压缩包。",

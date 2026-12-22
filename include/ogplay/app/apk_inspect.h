@@ -15,6 +15,11 @@
 
 namespace ogplay::app {
 
+// Keep APK lengths and offsets representable by signed 32-bit guest file APIs.
+[[nodiscard]] constexpr bool IsValidApkImportSize(std::uint64_t bytes) noexcept {
+    return bytes > 0 && bytes < (1ULL << 31);
+}
+
 struct ApkImportAnalysis final {
     std::filesystem::path source_apk;
     ManifestSummary manifest;

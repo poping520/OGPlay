@@ -521,7 +521,7 @@ export const messages: Record<string, string> = {
   "host.error.mcpPortTaken": "MCP 連接埠已被其他執行中的遊戲使用，請在遊戲設定中選擇其他連接埠。",
   "host.error.gameExited": "遊戲已結束，請重新啟動。",
   "host.error.mcpManualNeedsMcp": "MCP 手動步進需要啟用 MCP。",
-  "host.error.apkSize": "APK 不得為空，且不得超過 1 GB。",
+  "host.error.apkSize": "APK 不得為空，且必須小於 2 GiB。",
   "host.error.dataEmpty": "資料包資料夾裡沒有檔案。",
   "host.error.isApk": "這是 APK，請選擇資料包壓縮檔。",
   "host.error.chooseDataArchive": "請選擇 ZIP/RAR/7z 格式的資料包壓縮檔。",

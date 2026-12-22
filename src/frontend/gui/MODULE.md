@@ -31,7 +31,7 @@ ogplay_desktop_app，手机外壳见 `frontend/android` 和 `frontend/ios`。
   `library.list`、`library.launch`、`library.open_dir`、`library.remove`、`library.clear_data`、`library.storage`、`library.apk_info`，以及导入任务与对话框 RPC。
   宿主上下文、进程、目录打开、分析、选择器与 UTC 时间通过显式回调注入。
 - `library.analyze {path, apk?}` / `library.upload.begin/chunk/finish`：原生路径或拖放字节进入独立快照，
-  单体 APK 上限 1 GiB；分块 base64 最大 256 KiB，严格顺序/总长度检查（拖放只收 APK）。`analyze` 按文件头区分 APK 与
+  单体和压缩包内的 APK 均按游戏库大小限制预检；分块 base64 最大 256 KiB，严格顺序/总长度检查（拖放只收 APK）。`analyze` 按文件头区分 APK 与
   游戏压缩包（ZIP/RAR/7z，`ogplay/app/archive_import.h`）：压缩包取首选或 `apk` 指定的 APK 解出分析，摘要多一个
   `archive {apks, apk, data{guest_dir, path, entries…, sdcard{…}} | null, extras[{name, files, bytes}]}`，APK 为 `archive: null`。
   摘要 `existing` 列出同包名实例的 installation_id、名称（含 localized_names）与版本，供明确选择覆盖目标。

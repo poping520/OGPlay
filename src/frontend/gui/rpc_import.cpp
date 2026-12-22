@@ -11,8 +11,6 @@
 
 namespace ogplay::frontend {
 namespace {
-constexpr std::uint64_t maximum_bytes = 1024ULL * 1024 * 1024;
-
 std::string Text(const std::filesystem::path& path) {
     const auto value = path.generic_u8string();
     return {reinterpret_cast<const char*>(value.data()), value.size()};
@@ -501,8 +499,7 @@ app::ConsoleResponse GuiRpcService::ImportRequest(std::string_view method, app::
                 if (kind == ImportSourceKind::unknown) throw GuiArgumentError({"host.error.chooseApkOrArchive"});
                 if (kind == ImportSourceKind::apk) {
                     if (inner) throw std::invalid_argument("apk applies to an archive");
-                    const auto size = ImportFileSize(source);
-                    if (size == 0 || size > maximum_bytes) throw GuiArgumentError({"host.error.apkSize"});
+                    if (!IsValidApkImportSize(ImportFileSize(source))) throw GuiArgumentError({"host.error.apkSize"});
                     CopyImportFile(source, snapshot);
                     result.analysis = analyze(snapshot);
                     return result;
@@ -518,6 +515,7 @@ app::ConsoleResponse GuiRpcService::ImportRequest(std::string_view method, app::
                     if (found == first.apks.end()) throw GuiArgumentError({"host.error.archiveApkMissing"});
                     result.apk = *found;
                 }
+                if (!IsValidApkImportSize(files[result.apk].size)) throw GuiArgumentError({"host.error.apkSize"});
                 const ImportExtraction extraction{result.apk, snapshot};
                 archive->Extract(std::span(&extraction, 1), nullptr);
                 result.analysis = analyze(snapshot);
@@ -530,7 +528,7 @@ app::ConsoleResponse GuiRpcService::ImportRequest(std::string_view method, app::
             const auto source = String(params, "name");
             ApkName(source);
             const auto size = Number(params, "size");
-            if (size == 0 || size > maximum_bytes) throw GuiArgumentError({"host.error.apkSize"});
+            if (!IsValidApkImportSize(size)) throw GuiArgumentError({"host.error.apkSize"});
             job.Reserve(store_.Root());
             const auto snapshot = job.directory / "source.apk";
             {

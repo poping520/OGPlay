@@ -2,6 +2,8 @@
 
 游戏库领域，编入 ogplay_library 并由 ogplay_core 的 app C++ 外观导出。拥有 APK 检视、图标提取、Profile 外观、原子导入、全局/实例 schema 与继承、ResolveLaunch。
 公开头只含 std 与 app 类型；内核 Profile、Manifest、沙盒及文件锁只在实现内使用。
+导入的 APK 必须非空且小于 2 GiB，以适配 guest 有符号 32 位文件偏移。限制只针对 APK 本身，不含外层压缩包和数据包。
+检视、图标刷新及安装信息查询借用 HAL 只读文件映射，解析期间由调用方持有映射。
 
 库根 library/.lock：导入、移除、配置写入及运行租约获取持排他锁；读全局/实例设置与运行探测持共享锁。两者有界等待约 2 秒，超时报 busy 并提示重试；List 只非阻塞尝试清理锁，冲突时跳过残留，busy 不得记为条目损坏。配置读取不改写文件，主文件缺失时只读 `.bak`，下次保存重新发布。运行租约在排他库锁内获取实例 run/.running.lock，保持至 RunGame 返回/异常；移除与单实例检查用同一 OS 锁。锁文件不得主动 unlink。
 每个实例一个目录 `library/<id>/`：`instance.toml`（导入事实）、`settings.toml`、`input.toml`；`app/`（base.apk、icon.png）；

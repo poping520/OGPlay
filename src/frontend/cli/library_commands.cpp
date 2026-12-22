@@ -372,6 +372,8 @@ int RunLibraryCommand(std::span<const char* const> raw_args) {
                         throw std::invalid_argument("no such APK in the archive: " + *inner_apk);
                     apk = *found;
                 }
+                if (!IsValidApkImportSize(files[apk].size))
+                    throw std::invalid_argument("APK must be non-empty and smaller than 2 GiB");
                 const ImportWorkDirectory work(store.Root());
                 const ImportExtraction extraction{apk, work.Path() / "source.apk"};
                 archive->Extract(std::span(&extraction, 1), nullptr);

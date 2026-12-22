@@ -850,10 +850,12 @@ TEST_CASE("GUI import overwrites an instance in place, keeping saves and setting
 TEST_CASE("GUI import rejects malformed upload and cancelled jobs without publishing") {
     Fixture fixture;
     for (const auto params : {R"({"name":"x.xapk","size":1})", R"({"name":"x.apk","size":0})",
-                              R"({"name":"x.apk","size":1073741825})", R"({"name":"x.apk","size":7,"extra":true})"})
+                              R"({"name":"x.apk","size":2147483648})", R"({"name":"x.apk","size":7,"extra":true})"})
         CHECK(Decode(ImportCall(fixture, "library.upload.begin", params)).Root().Member("error"));
-    REQUIRE(
-        Decode(ImportCall(fixture, "library.upload.begin", R"({"name":"x.apk","size":7})")).Root().Member("result"));
+    // Start the largest permitted upload without allocating or transferring its contents.
+    REQUIRE(Decode(ImportCall(fixture, "library.upload.begin", R"({"name":"x.apk","size":2147483647})"))
+                .Root()
+                .Member("result"));
     CHECK(Decode(ImportCall(fixture, "library.upload.chunk", R"({"job":"1","offset":1,"data":"YQ=="})"))
               .Root()
               .Member("error"));

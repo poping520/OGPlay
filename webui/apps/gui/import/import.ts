@@ -80,7 +80,7 @@ export async function pickPath(kind: 'file' | 'directory', call: Call = rpc): Pr
 }
 export async function upload(file: File, onJob: (job: string) => void, progress: (value: number) => void, call: Call = rpc): Promise<ImportJob> {
   if (!/\.apk$/i.test(file.name)) throw new Error(t('import.splitNotImplemented'));
-  if (!file.size || file.size > 1024 ** 3) throw new Error(t('host.error.apkSize'));
+  if (!file.size || file.size >= 2 ** 31) throw new Error(t('host.error.apkSize'));
   const result = await call<ImportJob>('library.upload.begin', { name: file.name, size: file.size });
   onJob(result.job);
   for (let offset = 0; offset < file.size; offset += 192 * 1024) {

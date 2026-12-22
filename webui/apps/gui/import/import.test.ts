@@ -3,8 +3,13 @@ import { archivePreview, describeData, formatBytes, guestPathError, importingSta
 describe('APK transfer', () => {
   it('rejects unsupported, empty and oversized files before contacting the host', async () => {
     const call: Call = async () => { throw new Error('unexpected RPC'); };
-    for (const file of [{name: 'x.xapk', size: 10}, {name: 'x.apk', size: 0}, {name: 'x.apk', size: 1024 ** 3 + 1}])
+    for (const file of [{name: 'x.xapk', size: 10}, {name: 'x.apk', size: 0}, {name: 'x.apk', size: 2 ** 31}])
       await expect(upload(file as File, () => {}, () => {}, call)).rejects.not.toThrow('unexpected RPC');
+  });
+  it('starts uploads up to the signed 32-bit size limit', async () => {
+    const call: Call = async method => { throw new Error(method); };
+    const file = { name: 'large.apk', size: 2 ** 31 - 1 } as File;
+    await expect(upload(file, () => {}, () => {}, call)).rejects.toThrow('library.upload.begin');
   });
   it('sends ordered bounded chunks and finishes only after every acknowledged write', async () => {
     const bytes = new Uint8Array(192 * 1024 + 13).map((_, i) => i % 256);

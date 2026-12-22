@@ -521,7 +521,7 @@ export const messages: Record<string, string> = {
   "host.error.mcpPortTaken": "MCP ポートは実行中の別のゲームが使用しています。ゲーム設定で別のポートを選んでください。",
   "host.error.gameExited": "ゲームは終了しました。もう一度起動してください。",
   "host.error.mcpManualNeedsMcp": "MCP の手動ステップには MCP を有効にする必要があります。",
-  "host.error.apkSize": "APK は空でなく、1 GB 以下である必要があります。",
+  "host.error.apkSize": "APK は空でなく、2 GiB 未満である必要があります。",
   "host.error.dataEmpty": "データパックのフォルダにファイルがありません。",
   "host.error.isApk": "これは APK です。データパックのアーカイブを選択してください。",
   "host.error.chooseDataArchive": "ZIP/RAR/7z 形式のデータパックのアーカイブを選択してください。",

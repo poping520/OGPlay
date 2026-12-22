@@ -8,6 +8,7 @@
 #include <system_error>
 #include <utility>
 
+#include "ogplay/hal/fs.h"
 #include "ogplay/loader/apk.h"
 #include "ogplay/loader/apk_manifest.h"
 #include "ogplay/loader/apk_native.h"
@@ -17,23 +18,19 @@
 namespace ogplay::app {
 namespace {
 
-[[nodiscard]] std::vector<std::byte> ReadApkBytes(const std::filesystem::path& path) {
-    constexpr std::uintmax_t maximum_apk_bytes = 1024ULL * 1024ULL * 1024ULL;
-    std::error_code error;
-    const auto size = std::filesystem::file_size(path, error);
-    if (error || size == 0 || size > maximum_apk_bytes) {
-        throw LibraryError(LibraryErrorCode::not_found, "selected APK is unavailable or outside the size limit", path);
+[[nodiscard]] hal::HostReadMapping MapApk(const std::filesystem::path& path) {
+    try {
+        const auto file = hal::OpenHostReadFile(path);
+        if (!IsValidApkImportSize(file->Info().size)) {
+            throw LibraryError(LibraryErrorCode::invalid_argument, "APK must be non-empty and smaller than 2 GiB",
+                               UiMessage{"host.error.apkSize"}, path);
+        }
+        return file->Map();
+    } catch (const std::system_error& error) {
+        const auto code = error.code() == std::errc::no_such_file_or_directory ? LibraryErrorCode::not_found
+                                                                               : LibraryErrorCode::io_error;
+        throw LibraryError(code, "cannot open or map the selected APK", UiMessage{"host.error.openFile"}, path);
     }
-    std::ifstream stream(path, std::ios::binary);
-    if (!stream) {
-        throw LibraryError(LibraryErrorCode::io_error, "selected APK cannot be opened", path);
-    }
-    std::vector<std::byte> bytes(static_cast<std::size_t>(size));
-    stream.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-    if (!stream) {
-        throw LibraryError(LibraryErrorCode::io_error, "selected APK could not be read completely", path);
-    }
-    return bytes;
 }
 
 // ABI directories under lib/ that hold at least one .so, sorted.
@@ -63,7 +60,8 @@ std::vector<std::string> LibraryStore::RefreshIcons() {
         const auto directory = iterator->path();
         std::vector<std::byte> icon;
         try {
-            icon = ExtractApkApplicationVisuals(ReadApkBytes(LibraryApkPath(directory))).icon_png;
+            const auto apk = MapApk(LibraryApkPath(directory));
+            icon = ExtractApkApplicationVisuals(apk.bytes).icon_png;
         } catch (const std::exception&) {
             continue;  // damaged entries are reported by LoadEntries, not here
         }
@@ -71,6 +69,7 @@ std::vector<std::string> LibraryStore::RefreshIcons() {
         const auto target = LibraryIconPath(directory);
         std::ifstream current(target, std::ios::binary);
         const std::vector<char> existing{std::istreambuf_iterator<char>(current), {}};
+        current.close();  // Windows requires the old icon's read handle to be closed before replacement.
         if (existing.size() == icon.size() &&
             std::equal(existing.begin(), existing.end(), icon.begin(),
                        [](const char left, const std::byte right) { return static_cast<std::byte>(left) == right; }))
@@ -123,8 +122,8 @@ ApkImportAnalysis AnalyzeApkImport(const std::span<const std::byte> apk_bytes, c
 }
 
 ApkImportAnalysis AnalyzeApkImportFile(const std::filesystem::path& source_apk, const ProfileCatalog& profiles) {
-    const auto bytes = ReadApkBytes(source_apk);
-    return AnalyzeApkImport(bytes, source_apk, profiles);
+    const auto apk = MapApk(source_apk);
+    return AnalyzeApkImport(apk.bytes, source_apk, profiles);
 }
 
 LibraryImport BuildLibraryImport(const ApkImportAnalysis& analysis, std::optional<std::filesystem::path> external_dir,
@@ -159,9 +158,9 @@ LibraryImport BuildLibraryImport(const ApkImportAnalysis& analysis, std::optiona
 }
 
 ApkTargets ReadApkTargets(const std::filesystem::path& apk) {
-    const auto bytes = ReadApkBytes(apk);
-    const auto archive = loader::ParseApkArchive(bytes);
-    const auto manifest = loader::ReadAndroidManifest(bytes, archive);
+    const auto mapping = MapApk(apk);
+    const auto archive = loader::ParseApkArchive(mapping.bytes);
+    const auto manifest = loader::ReadAndroidManifest(mapping.bytes, archive);
     return {manifest.min_sdk, manifest.target_sdk, NativeAbis(archive)};
 }
 

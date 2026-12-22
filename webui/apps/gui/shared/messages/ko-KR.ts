@@ -521,7 +521,7 @@ export const messages: Record<string, string> = {
   "host.error.mcpPortTaken": "실행 중인 다른 게임이 MCP 포트를 사용하고 있습니다. 게임 설정에서 다른 포트를 선택하세요.",
   "host.error.gameExited": "게임이 종료되었습니다. 다시 실행하세요.",
   "host.error.mcpManualNeedsMcp": "MCP 수동 스텝을 쓰려면 MCP를 켜야 합니다.",
-  "host.error.apkSize": "APK는 비어 있지 않아야 하며 1GB 이하여야 합니다.",
+  "host.error.apkSize": "APK는 비어 있지 않아야 하며 크기가 2 GiB 미만이어야 합니다.",
   "host.error.dataEmpty": "데이터 팩 폴더에 파일이 없습니다.",
   "host.error.isApk": "이 파일은 APK입니다. 데이터 팩 압축 파일을 선택하세요.",
   "host.error.chooseDataArchive": "ZIP/RAR/7z 형식의 데이터 팩 압축 파일을 선택하세요.",

@@ -365,6 +365,17 @@ dx::IntrinsicHandler PlatformSystemLoadHandlerImpl(const Context& context, const
                 load(*context->native_libraries, argument, context->application_class_loader_token, thread_id);
         } catch (const NativeLibraryLoadError& error) {
             execution_lock.ReacquireAfterBlocking(depth);
+            // Transfer the original throwable once. Cached failures carry no JNI identity.
+            if (const auto expected = error.PendingThrowable(); expected && context->session) {
+                auto& environment = context->session->Environment();
+                const auto pending = environment.PendingExceptionMetadata(thread_id);
+                if (pending && pending->throwable == *expected) {
+                    const auto object = call.vm.Model().FromIdentity(*expected);
+                    const auto type = call.vm.Model().ObjectClass(object);
+                    environment.ExceptionClear(thread_id);
+                    throw dx::VmJavaThrow{call.vm.Linker().Class(type).descriptor, {}, object};
+                }
+            }
             throw dx::VmJavaThrow{"Ljava/lang/UnsatisfiedLinkError;", error.what()};
         } catch (...) {
             execution_lock.ReacquireAfterBlocking(depth);

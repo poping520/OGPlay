@@ -245,8 +245,10 @@ Android API 的详细行为以 [dexvm_android](dexvm_android/MODULE.md)为准；
   call。只有显式 root 执行 JNI_OnLoad，不把 dependency 算作 Java load；module 持有至 Stop，
   按实际完成 constructor 的逆序 finalize，成功 load 记录 sequence/soname。
 - System 和 Runtime 的公开加载方法汇入 Runtime 两个接受 ClassLoader 的包内方法，
-  复用同一 loader 和 application ClassLoader token。Java 边界
-  为 NPE/UnsatisfiedLinkError，宿主保留 typed cause；legacy InitializeJniLibrary 只能在
+  复用同一 loader 和 application ClassLoader token。JNI_OnLoad 在调用线程新留下的异常
+  优先于返回值，加载失败，恢复 VM 执行锁后向 Java 交接原 Throwable 一次。失败缓存只保留
+  原因和消息，不向重试者或等待线程重放异常对象。空参数抛 NPE，其他加载失败抛
+  UnsatisfiedLinkError，宿主保留 typed cause。legacy InitializeJniLibrary 只能在
   运行中、constructors 和类登记完成后调用一次，成功或无 OnLoad 才发布 ready。
 - `NativeLibraryLoader::PublishSystemLibraries` 由 AndroidAppProcess 与 dex_run 在构造 DexVmGuestBridge
   之前显式调用，保证 ROM 首次创建 ClassLoader 时 `/system/lib` 已可查。仅发布注入的随包系统 ELF

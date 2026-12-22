@@ -79,6 +79,8 @@ Guest heap free hook 由 integration 经 `JniGuestHeapHooks` 注入。
 - guest `RegisterNatives` 校验 class 并读入完整 ARM32 12-byte method 数组，再逐条读取字符串、
   查找和提交到唯一 `JniNativeRegistry`；同键覆盖，批内后者生效，失败前的条目保留，Thumb bit 不变。
   畸形描述符或方法缺失挂起 `NoSuchMethodError` 并返回 `JNI_ERR`；null target 返回 `JNI_ERR`，不挂异常；
+  查找使用原始字节。构造查找异常时保留合法 Modified UTF-8 字段，非法字段改用有界的 ASCII 转义预览。
+  注册项失败的结构化日志记录索引、原因及类、方法、描述符预览，每个预览最多取原始 96 字节。
   负数 count 不读数组并返回 `JNI_OK`。非法类、指针/范围、超限 count 与 fast JNI `!` 注册仍明确失败。
   注册查找仍沿父类且未校验 native 标志，fast JNI 调用约定未实现。不同目标的覆盖写 debug 结构化日志。
   `ResolveJniRegisteredNativeCall` 把 mapping 交给通用 A32 executor；`UnregisterNatives` 只清除指定 class，
@@ -170,6 +172,7 @@ Guest heap free hook 由 integration 经 `JniGuestHeapHooks` 注入。
 - guest JNI library lifecycle 只从显式 root module 自身选择唯一 exported/defined
   function `JNI_OnLoad`,不误调用 ELF 依赖的同名导出;调用帧固定为统一 guest JavaVM、
   null reserved,保留 ARM/Thumb symbol state,返回只接受 JNI 1.1/1.2/1.4/1.6。
+  调用新挂起的异常优先于返回值。无新异常时，JNI_ERR 表示初始化失败，其他非法返回值表示版本不支持。
 
 ## 测试
 

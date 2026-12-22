@@ -261,6 +261,7 @@ TEST_CASE("native library loader keeps malformed unresolved and bad JNI failures
         Library("libbad.so", std::move(malformed)),
         Library("libmissing.so", AppElf({"libmissing.so", "libabsent.so", std::nullopt})),
         Library("libversion.so", AppElf({"libversion.so", "", 0x00090009U})),
+        Library("liberr.so", AppElf({"liberr.so", "", 0xffffffffU})),
         Library("libalias.so", AppElf({"libother.so", "", std::nullopt})),
     }};
     const auto selected = loader::SelectApkNativeLibraries(inventory, loader::AndroidArmAbi::armeabi_v7a);
@@ -292,12 +293,97 @@ TEST_CASE("native library loader keeps malformed unresolved and bad JNI failures
     } catch (const runtime::NativeLibraryLoadError& error) {
         CHECK(error.Reason() == runtime::NativeLibraryLoadErrorReason::invalid_jni_version);
     }
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        try {
+            static_cast<void>(libraries.LoadLibrary("err", 3U));
+            FAIL("JNI_ERR unexpectedly succeeded");
+        } catch (const runtime::NativeLibraryLoadError& error) {
+            CHECK(error.Reason() == runtime::NativeLibraryLoadErrorReason::jni_on_load_failure);
+            CHECK_FALSE(error.PendingThrowable());
+            CHECK(std::string_view(error.what()).find("JNI_ERR") != std::string_view::npos);
+        }
+    }
     const auto alias = libraries.LoadLibrary("alias", 3U);
     CHECK(alias.initialized_modules == std::vector<std::string>{"libalias.so"});
     CHECK(fixture.process->HasLoadedModule("libalias.so"));
     CHECK(fixture.process->HasLoadedModule("libother.so"));
     CHECK_THROWS_AS(static_cast<void>(libraries.LoadPath("C:/host/libbad.so", 3U)), runtime::NativeLibraryLoadError);
-    CHECK(libraries.Records().size() == 4U);
+    CHECK(libraries.Records().size() == 5U);
+}
+
+TEST_CASE("JNI_OnLoad transfers a pending throwable once before Java continues") {
+    using namespace ogplay;
+    using namespace runtime;
+    using namespace runtime::dexvm;
+    ApplicationProcess fixture(InterpreterBackend::threaded, std::nullopt, "aps5.dex");
+    auto& vm = fixture.bridge->Vm();
+    auto& env = fixture.session->Environment();
+    const auto owner = vm.Linker().ResolveDescriptor("Lfixture/Aps5;");
+    const auto method = vm.Linker().FindDirectMethod(owner, "catchOnLoad", "(Ljava/lang/String;)Ljava/lang/Throwable;");
+    REQUIRE(method);
+    const auto original = vm.MakeThrowable("Ljava/lang/NoSuchMethodError;", "missing native method");
+    const auto throwable = env.NewGlobalRef(1, fixture.bridge->PublishLocal(original));
+    REQUIRE_FALSE(throwable.IsNull());
+    const auto load = [&](const std::string& path) {
+        return vm.Call(*method, std::array{VmValue::Ref(vm.NewStringUtf8(path))});
+    };
+
+    const std::string plain = "/data/data/fixture/files/libplainerr.so";
+    fixture.filesystem.PutFile(plain, AppElf({"libplainerr.so", "", 0xffffffffU}), false);
+    const auto no_pending = load(plain);
+    REQUIRE(no_pending.exception.IsValid());
+    CHECK(vm.Linker().Class(no_pending.exception_class).descriptor == "Ljava/lang/UnsatisfiedLinkError;");
+    CHECK_FALSE(env.ExceptionCheck(1));
+
+    for (const auto result : {0xffffffffU, 0x00010006U, 0x00090009U}) {
+        const auto name = "libpending" + std::to_string(result) + ".so";
+        const auto path = "/data/data/fixture/files/" + name;
+        auto image = AppElf({.soname = name, .dependency = {}, .jni_version = result, .constructor = false});
+        // Root-thread JNI_OnLoad calls JNIEnv::Throw(global) and returns the supplied bits.
+        const std::array code{
+            0xe92d4010U,
+            0xe59f0010U,
+            0xe59f1010U,
+            0xe59fc010U,
+            0xe12fff3cU,
+            0xe59f000cU,
+            0xe8bd8010U,
+            fixture.session->GuestEnvironment().Value(),
+            throwable.Value(),
+            EnvironmentThunk("Throw"),
+            result,
+        };
+        for (std::size_t i = 0; i < code.size(); ++i)
+            Put32(image, 0x1000U + 4U * i, code[i]);
+        fixture.filesystem.PutFile(path, image, false);
+        const auto caught = load(path);
+        REQUIRE_MESSAGE(!caught.exception.IsValid(), caught.exception_message);
+        CHECK(caught.value.ref == original);
+        CHECK_FALSE(env.ExceptionCheck(1));
+        const auto records = fixture.libraries->Records();
+        const auto failed = std::ranges::find(records, name, &NativeLibraryRecord::soname);
+        REQUIRE(failed != records.end());
+        CHECK(failed->state == NativeLibraryLoadState::failed);
+        const auto retry = load(path);
+        REQUIRE(retry.exception.IsValid());
+        CHECK(vm.Linker().Class(retry.exception_class).descriptor == "Ljava/lang/UnsatisfiedLinkError;");
+        CHECK_FALSE(env.ExceptionCheck(1));
+    }
+    // A failed load must not claim an exception that predates JNI_OnLoad.
+    const std::string prior = "/data/data/fixture/files/libprior.so";
+    fixture.filesystem.PutFile(prior, AppElf({"libprior.so", "", 0xffffffffU}), false);
+    env.Throw(1, throwable);
+    try {
+        static_cast<void>(fixture.libraries->LoadPath(prior, fixture.context->application_class_loader_token));
+        FAIL("JNI_ERR unexpectedly succeeded");
+    } catch (const NativeLibraryLoadError& error) {
+        CHECK(error.Reason() == NativeLibraryLoadErrorReason::jni_on_load_failure);
+        CHECK_FALSE(error.PendingThrowable());
+    }
+    REQUIRE(env.PendingExceptionMetadata(1));
+    CHECK(env.PendingExceptionMetadata(1)->throwable == vm.Model().ToIdentity(original));
+    env.ExceptionClear(1);
+    env.DeleteGlobalRef(1, throwable);
 }
 
 TEST_CASE("DexVM System load APIs support nested JNI OnLoad Java reentry") {

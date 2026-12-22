@@ -9,6 +9,8 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -19,6 +21,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -51,6 +54,59 @@
 using namespace ogplay::test::file_vfs;
 using namespace ogplay::runtime;
 using namespace ogplay::runtime::dexvm;
+
+TEST_CASE("ROM FileObserver retries missing directories, dispatches VFS events and stops while idle") {
+    using Event = std::pair<int, std::optional<std::string>>;
+    std::vector<Event> events;
+    std::mutex mutex;
+    std::condition_variable changed;
+    auto observer = IntrinsicClassBuilder::Class("Ltest/Observer;", "Landroid/os/FileObserver;");
+    observer.OverrideMethod("onEvent", "(ILjava/lang/String;)V", [&](IntrinsicContext& call) {
+        const auto path = call.arguments[1].ref;
+        std::optional<std::string> name;
+        if (path.IsValid()) name = call.vm.StringUtf8(path);
+        {
+            std::scoped_lock lock(mutex);
+            events.emplace_back(call.arguments[0].AsInt(), std::move(name));
+        }
+        changed.notify_all();
+        return VmValue::Void();
+    });
+    const std::array catalog{std::move(observer).Build()};
+    FileVm f(nullptr, true, {}, catalog);
+    auto& vm = f.interpreter;
+    VmObjectRef watch{};
+    const auto create = 0x100, moved_from = 0x40, moved_to = 0x80, ignored = 0x8000;
+    {
+        VmExecutionLockScope lock(vm.ExecutionLock());
+        watch = vm.NewIntrinsicInstance("Ltest/Observer;");
+    }
+    const auto root = vm.ProtectReferences(std::array{watch});
+    {
+        VmExecutionLockScope lock(vm.ExecutionLock());
+        const auto type = f.linker.ResolveDescriptor("Landroid/os/FileObserver;");
+        const auto init = f.linker.FindDirectMethod(type, "<init>", "(Ljava/lang/String;I)V");
+        REQUIRE(init);
+        const auto result = vm.Call(*init, std::array{VmValue::Ref(watch), VmValue::Ref(vm.NewStringUtf8("/watched")),
+                                                      VmValue::Int(create | moved_from | moved_to)});
+        REQUIRE_MESSAGE(!result.exception.IsValid(), result.exception_message);
+        f.CallOn(watch, "startWatching", "()V");
+        f.vfs.CreateDirectory("/watched");
+        f.CallOn(watch, "startWatching", "()V");
+        f.vfs.PutFile("/watched/save", {}, true);
+        f.vfs.Rename("/watched/save", "/watched/存档");
+        f.CallOn(watch, "stopWatching", "()V");
+        f.vfs.PutFile("/watched/after-stop", {}, true);
+    }
+    const std::vector<Event> expected{
+        {create, "save"}, {moved_from, "save"}, {moved_to, "存档"}, {ignored, std::nullopt}};
+    {
+        std::unique_lock lock(mutex);
+        CHECK(changed.wait_for(lock, std::chrono::seconds(5), [&] { return events.size() >= expected.size(); }));
+    }
+    vm.Threads().Shutdown();
+    CHECK(events == expected);
+}
 
 TEST_CASE("ROM FileChannel maps an unaligned read-only VFS slice in the native mapping ledger") {
     FileVm f;

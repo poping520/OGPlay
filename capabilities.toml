@@ -545,8 +545,8 @@ note = "poll/ppoll、_newselect 与 epoll 共用等待，覆盖 VFS pipe、socke
 
 [runtime.syscall_file_metadata]
 status = "partial"
-test = "tests/runtime/syscall_file_metadata_tests.cpp; tests/runtime/vfs_inotify_tests.cpp; tests/runtime/syscall_inotify_tests.cpp; tests/runtime/android_guest_call_session_tests.cpp#inotify; tests/runtime/vfs_descriptor_table_tests.cpp; tests/dexvm/file_vfs_tests.cpp#ROM Posix umask"
-note = "stat64/getdents64/Java Posix 共用 VFS 元数据/cwd；umask=0077。readlink 支持 proc self/exe/cwd/fd，普通别名 EINVAL 记账。utimes/utimensat 写毫秒 mtime，NOW 同会话墙钟。flock 支持 SH/EX/UN、等待、中断与最终关闭释放。缺 LOCK_MAND、Java Posix.flock、atime、fd 重开、S_IFLNK、Java readlink、xattr/FileObserver；openat AT_FDCWD 按 cwd 解析，其他 dirfd 相对路径 ENOTSUP。"
+test = "tests/runtime/syscall_file_metadata_tests.cpp; tests/runtime/vfs_sandbox_tests.cpp; tests/runtime/vfs_inotify_tests.cpp; tests/runtime/syscall_inotify_tests.cpp; tests/runtime/android_guest_call_session_tests.cpp#inotify; tests/runtime/vfs_descriptor_table_tests.cpp; tests/dexvm/file_vfs_tests.cpp#ROM Posix umask; tests/dexvm/file_vfs_tests.cpp#ROM FileObserver"
+note = "stat64/getdents64/Posix 同源，umask=0077。私有目录和本包 Android/{data,obb} 属应用 UID。readlink 支持 proc self/exe/cwd/fd，普通别名 EINVAL。utimes/utimensat 写毫秒 mtime。flock 支持共享/排他、解锁、等待与中断。ROM FileObserver 限 VFS inotify。缺 LOCK_MAND、Java flock/readlink、atime、fd 重开、S_IFLNK、xattr。openat 相对路径仅 AT_FDCWD，其余 ENOTSUP。"
 
 [runtime.vfs_directory_ops]
 status = "complete"
@@ -842,7 +842,7 @@ note = "M5  将 16 个 JNIEnv 引用/异常基础 slot 与 4 个 JavaVM slot 绑
 [runtime.jni_guest_native_registration]
 status = "complete"
 test = "tests/runtime/jni_native_registry_tests.cpp; tools/conformance/jni_tests.py --backend threaded --group registration"
-note = "ARM32 RegisterNatives 逐条提交、重绑覆盖、批内后者生效，失败保留前序条目；查找失败为 NoSuchMethodError + JNI_ERR，null 目标为 JNI_ERR，负数 count 为 JNI_OK。保留 Thumb bit；UnregisterNatives 按类清除并返回 JNI_OK。注册查找未限定本类 native 方法；fast JNI 未实现。"
+note = "ARM32 RegisterNatives 逐条提交、重绑覆盖、批内后者生效，失败保留前序条目；查找失败为 NoSuchMethodError + JNI_ERR，异常消息中非法 MUTF-8 字段有界转义。null 目标为 JNI_ERR，负数 count 为 JNI_OK。保留 Thumb bit；UnregisterNatives 按类清除并返回 JNI_OK。注册查找未限定本类 native 方法；fast JNI 未实现。"
 
 [runtime.jni_guest_instance_fields]
 status = "complete"
@@ -942,7 +942,7 @@ note = "ROM Settings 与 NameValueCache 经本地 provider 读取沙盒 ANDROID_
 [runtime.jni_guest_library_load_plan]
 status = "complete"
 test = "tests/runtime/jni_guest_library_lifecycle_tests.cpp"
-note = "冻结 root-only JNI_OnLoad exported function 选择、JavaVM/null A32 调用帧与 JNI 1.1/1.2/1.4/1.6 返回校验"
+note = "root-only JNI_OnLoad exported function 选择、JavaVM/null A32 调用帧与 JNI 1.1/1.2/1.4/1.6 返回校验。新挂起的异常优先，JNI_ERR 和不支持的版本分别分类。"
 
 [runtime.jni_guest_library_lifecycle]
 status = "complete"

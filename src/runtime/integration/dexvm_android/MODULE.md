@@ -111,6 +111,11 @@ ResourcesManager.applyConfigurationToResourcesLocked，宿主只发布显示事�
 | Debug.getPss() | 与 getMemoryInfo 共用快照来源、校验和失败语义，返回当前进程 dalvik、native、other 三类 PSS 之和（KiB）。 |
 | Debug.MemoryInfo | Debug 与 MemoryInfo 整类执行 ROM；native 写入快照，原版字段/构造/汇总/Parcel；仅当前进程，注入值优先 provider，全部校验后提交；缺事实/忙 UOE，非法数据 IAE，null NPE；无 PID 查询/trace/DDMS |
 
+FileObserver 的线程、弱引用与监听器分发由 ROM 管理。ObserverThread 的四个 native 共用
+[VFS inotify](../../vfs/MODULE.md#进程内-inotify)，只观察进程内事件。创建实例或添加监听失败返回 -1，
+撤销忽略已失效的 watch。阻塞读取时释放 VM 执行锁，恢复后按记录顺序回调原线程的 onEvent，
+无名称时路径为 null。普通信号中断后继续读取，进程退出时结束等待并释放描述符。
+
 SystemClock 只绑定 native 时间源，sleep 执行 ROM；currentThreadTimeMillis/Micro 与 core
 VMDebug.threadCpuTimeNanos 读取当前 guest 线程共享 CPU 账户的 run_ns，分别截成毫秒/微秒/纳秒，
 与 CLOCK_THREAD_CPUTIME_ID 同源，阻塞不累计，不再用 uptime 代替 CPU 时间。ROM

@@ -2630,6 +2630,21 @@ public:
         return std::nullopt;
     }
 
+    std::uint32_t InvokeJniOnLoad(const A32GuestCallFrame& call) {
+        const auto pending = [&]() -> std::optional<JniObjectIdentity> {
+            if (environment_.IsThreadAttached(call.thread_id)) {
+                if (const auto metadata = environment_.PendingExceptionMetadata(call.thread_id))
+                    return metadata->throwable;
+            }
+            return std::nullopt;
+        };
+        const auto before = pending();
+        const auto result = Invoke(call).return_value;
+        const auto after = pending();
+        ValidateJniGuestLibraryOnLoadResult(result, after != before ? after : std::nullopt);
+        return result;
+    }
+
     void InitializeJniLibrary() {
         if (!running_) {
             throw AndroidGuestProcessError("guest JNI library cannot initialize in a stopped session");
@@ -2640,8 +2655,7 @@ public:
         const auto on_load = BuildJniGuestLibraryOnLoad(loaded_.link_namespace, root_module_, guest_jni_.JavaVm());
         if (on_load.has_value()) {
             Progress("guest-jni-onload");
-            const auto result = Invoke(on_load->call);
-            ValidateJniGuestLibraryOnLoadResult(result.return_value);
+            InvokeJniOnLoad(on_load->call);
         }
         jni_library_initialized_ = true;
         Progress("guest-jni-library-ready");
@@ -2983,9 +2997,7 @@ public:
         }
         if (!on_load.has_value()) return std::nullopt;
         on_load->call.thread_id = thread_id;
-        const auto result = Invoke(on_load->call).return_value;
-        ValidateJniGuestLibraryOnLoadResult(result);
-        return result;
+        return InvokeJniOnLoad(on_load->call);
     }
 
     std::optional<AndroidGuestMovieRequest> LatestMovieRequest() const { return movie_state_.Latest(); }
@@ -3737,6 +3749,8 @@ std::optional<std::uint32_t> AndroidGuestProcess::InitializeExplicitJniLibrary(c
                                                                                const std::uint64_t thread_id) {
     try {
         return impl_->InitializeExplicitJniLibrary(root_module, thread_id);
+    } catch (const JniGuestOnLoadError&) {
+        throw;
     } catch (const A32GuestCallCancelled&) {
         throw;
     } catch (const A32GuestCallExit&) {

@@ -263,6 +263,7 @@ std::vector<dexvm::IntrinsicClassDecl> AndroidIntrinsicCatalog(const std::shared
         Declare_com_android_internal_os_BinderInternal_Natives(context),
         Declare_local_ServiceManager_Class(context),
         Declare_local_MountService_Class(context),
+        Declare_android_os_FileObserver_ObserverThread_Natives(context),
         Declare_android_os_MessageQueue_Natives(context),
         Declare_android_os_SystemClock_Natives(context),
         Declare_android_os_Parcel_Natives(context),

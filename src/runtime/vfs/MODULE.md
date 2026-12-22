@@ -169,9 +169,13 @@ st_dev 与上述统计共用唯一规范路径卷分类，按 rootfs/data/sdcard
 
 ## 生成的只读文件
 
-stat 与 fstat 通过同一 VFS 元数据报告属主、权限位和修改时间。应用私有目录以会话注入的
-UID 作为 uid/gid，系统、APK 和共享存储使用确定性的 guest 属主。chmod/fchmod 及文件时间
-设置仅更新已存在的可写节点，随进程结束丢弃。mode 用于报告，I/O 准入继续遵循 VFS 写域，
+stat 与 fstat 通过同一 VFS 元数据报告属主、权限位和修改时间。SetApplicationOwner 绑定
+`/data/data/<包名>` 时，同步将 `/sdcard/Android/data/<包名>` 和 `/sdcard/Android/obb/<包名>`
+及其子树的默认 uid/gid 派生为会话应用 UID。其他形式的私有根只绑定自身子树。按别名解析后的
+规范路径逐段匹配，独立只读卷的属主优先，其余共享存储沿用 AID_MEDIA_RW。绑定和改名时
+同步存活文件、目录 FD，已解除链接的节点保留原属主。重新挂载后按当前会话派生。
+chmod/fchmod 及文件时间设置仅更新已存在的可写节点，随进程结束丢弃。mode 用于报告，
+I/O 准入继续遵循 VFS 写域，
 宿主权限和持久化格式不参与。`/system` 的显式和隐式目录均只读，写打开、创建、
 删除、文件重命名和 chmod 返回 EROFS。其他只读节点 chmod 返回 EPERM。
 
@@ -251,7 +255,7 @@ poll/select/epoll、dup/fork/cloexec/O_NONBLOCK 均复用描述符对象路径�
 中枢不回调 VFS，read/poll 只取叶子锁。readiness 通知延迟到释放 VFS 锁之后。
 无 watch 时变更事件入口只检查原子标志，不获取中枢锁。不产生共享 mmap 写回、生成文件、
 /proc 文件及字符设备 IO 事件；不监控 OGPlay 进程外对沙盒的修改，不调用宿主目录监控。
-ROM FileObserver native 尚未接入；`/proc/self/fd/N` 已提供 readlink 魔法链接，重新打开与 stat 链接类型仍未接入。
+`/proc/self/fd/N` 已提供 readlink 魔法链接，重新打开与 stat 链接类型仍未接入。
 
 ## 安装实例存储
 

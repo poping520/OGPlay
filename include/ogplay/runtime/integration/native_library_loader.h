@@ -44,12 +44,16 @@ enum class NativeLibraryLoadErrorReason : std::uint8_t {
 
 class NativeLibraryLoadError final : public std::runtime_error {
 public:
-    NativeLibraryLoadError(NativeLibraryLoadErrorReason reason,
-                           std::string message);
+    NativeLibraryLoadError(NativeLibraryLoadErrorReason reason, std::string message,
+                           std::optional<JniObjectIdentity> pending = std::nullopt);
     [[nodiscard]] NativeLibraryLoadErrorReason Reason() const noexcept;
+
+    // Only the initiating Java call can consume this thread-local exception.
+    [[nodiscard]] std::optional<JniObjectIdentity> PendingThrowable() const noexcept { return pending_; }
 
 private:
     NativeLibraryLoadErrorReason reason_;
+    std::optional<JniObjectIdentity> pending_;
 };
 
 struct NativeLibraryLoadResult final {

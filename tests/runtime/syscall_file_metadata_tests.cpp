@@ -831,6 +831,45 @@ TEST_CASE("ARM utimes and utimensat update VFS mtime through paths and unlinked 
     CHECK(f.Call(269, {0x20000, 0}) == -2);
 }
 
+TEST_CASE("ARM utimes and utimensat recognize package external storage through aliases") {
+    MetadataSyscallFixture f;
+    const auto uid = f.dispatcher.identity.user_id;
+    f.vfs.SetApplicationOwner("/data/data/Com.Example.Game", uid);
+    f.vfs.AddPathAlias("/storage/emulated/0", "/sdcard");
+    f.vfs.AddPathAlias("/mnt/sdcard", "/sdcard");
+    ogplay::hal::FixedStepClock clock{1, 1000};
+    ogplay::runtime::BindAndroidTimeSyscalls(f.dispatcher, clock, f.memory, {}, [] { return 1'234'000'000ULL; });
+    const std::array<std::int32_t, 4> times{0, 0, 42, 500000000};
+    f.memory.Write(GuestAddress{0x20100}, std::as_bytes(std::span{times}));
+    for (const std::string area : {"data", "obb"}) {
+        const auto base = "/Android/" + area + "/com.example.game/files/";
+        f.vfs.PutFile("/sdcard" + base + "seed", {}, true);
+        f.WriteString(0x20000, "/storage/emulated/0" + base + "db.json");
+        // O_LARGEFILE | O_APPEND | O_CREAT | O_WRONLY followed by utimes(path, NULL).
+        const auto fd = f.Call(5, {0x20000, 0x20441, 0666});
+        REQUIRE(fd >= 3);
+        const auto descriptor = static_cast<std::uint32_t>(fd);
+        REQUIRE(f.Call(197, {descriptor, 0x20200}) == 0);
+        CHECK(f.ReadField(0x20200, 16, 4) == 0100600U);
+        CHECK(f.ReadField(0x20200, 24, 4) == uid);
+        CHECK(f.ReadField(0x20200, 28, 4) == uid);
+        f.WriteString(0x20000, "/mnt/sdcard" + base + "DB.JSON");
+        CHECK(f.Call(269, {0x20000, 0}) == 0);
+        CHECK(f.vfs.DescriptorInfo(fd).metadata.modified_millis == ogplay::runtime::kAndroidWallEpochMillis + 1234);
+        CHECK(f.Call(348, {descriptor, 0, 0x20100, 0}) == 0);
+        CHECK(f.vfs.Stat("/sdcard" + base + "db.json").metadata.modified_millis == 42500);
+        CHECK(f.Call(6, {descriptor}) == 0);
+    }
+    for (const auto path : {"/sdcard/Android/data/com.example.game2/db", "/sdcard/Android/obb/other/db",
+                            "/sdcard/Android/media/com.example.game/db", "/sdcard/shared/db"}) {
+        f.vfs.PutFile(path, {}, true);
+        f.WriteString(0x20000, path);
+        CHECK(f.vfs.Stat(path).uid == 1023);
+        CHECK(f.Call(269, {0x20000, 0}) == -13);
+        CHECK(f.Call(348, {0xffffff9c, 0x20000, 0x20100, 0}) == -1);
+    }
+}
+
 TEST_CASE("ARM chown32 family uses Bionic numbers and ordinary application credentials") {
     MetadataSyscallFixture f;
     const auto uid = f.dispatcher.identity.user_id;

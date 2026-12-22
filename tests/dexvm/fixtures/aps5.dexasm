@@ -52,3 +52,17 @@
 
 .method static public native fail()V
 .end method
+
+.method static public catchOnLoad(Ljava/lang/String;)Ljava/lang/Throwable;
+.registers 2
+    :try_start
+    invoke-static {v1}, Ljava/lang/System;->load(Ljava/lang/String;)V
+    :try_end
+    const/4 v0, 0
+    return-object v0
+    :caught
+    move-exception v0
+    invoke-static {}, Lfixture/Aps5;->start()V
+    return-object v0
+    .catch Ljava/lang/NoSuchMethodError; :try_start :try_end :caught
+.end method

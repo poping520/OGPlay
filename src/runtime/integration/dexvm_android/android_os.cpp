@@ -4,7 +4,9 @@
 #include "ogplay/runtime/integration/android_guest_call_session.h"
 // DVM-80: API-family translation unit. Physical consolidation only.
 
+#include "ogplay/base/byte_order.h"
 #include "ogplay/runtime/dexvm/io_runtime.h"
+#include "ogplay/runtime/vfs/vfs.h"
 #include "ogplay/runtime/integration/native_activity_runtime.h"
 
 // ---- migrated from android_os_AsyncTask.cpp ----
@@ -1742,6 +1744,128 @@ void RegisterAndroidValueStateTables(dexvm::Interpreter& vm, const std::shared_p
 }  // namespace ogplay::runtime
 
 namespace ogplay::runtime::android_intrinsics {
+namespace {
+// API 19 android_util_FileObserver.cpp. Only the ROM ObserverThread dispatches
+// events. Never hold a VFS lock across a callback or the VM lock while parked.
+void DispatchFileEvents(dx::IntrinsicContext& call, std::span<const std::byte> records) {
+    constexpr std::size_t header = 16;
+    while (records.size() >= header) {
+        const auto wd = std::bit_cast<std::int32_t>(base::ReadLittleEndian<std::uint32_t>(records, 0));
+        const auto mask = std::bit_cast<std::int32_t>(base::ReadLittleEndian<std::uint32_t>(records, 4));
+        const auto length = base::ReadLittleEndian<std::uint32_t>(records, 12);
+        if (length > records.size() - header) break;
+        const auto name = records.subspan(header, length);
+        records = records.subspan(header + length);
+        try {
+            dx::VmObjectRef path{};
+            if (!name.empty()) {
+                const auto end = std::find(name.begin(), name.end(), std::byte{});
+                const std::string_view text(reinterpret_cast<const char*>(name.data()),
+                                            static_cast<std::size_t>(end - name.begin()));
+                path = call.vm.NewStringUtf8(text);
+            }
+            static_cast<void>(
+                CallAndroidMethod(call.vm, call.receiver, "onEvent", "(IILjava/lang/String;)V",
+                                  {dx::VmValue::Int(wd), dx::VmValue::Int(mask), dx::VmValue::Ref(path)}));
+        } catch (const dx::VmJavaThrow& error) {
+            GuestLog(call, base::LogLevel::error, "FileObserver callback: " + error.descriptor + " " + error.message);
+        }
+    }
+    if (!records.empty()) GuestLog(call, base::LogLevel::error, "FileObserver: short inotify record");
+}
+
+void ObserveFiles(dx::IntrinsicContext& call, const Context& context, std::int32_t fd) {
+    if (fd < 0 || !context->vfs) return;
+    auto& vfs = *context->vfs;
+    auto& vm = call.vm;
+    auto& execution = vm.ExecutionLock();
+    const auto token = vm.CurrentContextToken();
+    const auto signal_thread = vm.NativeSignalThread(token);
+    const auto stopping = [&] {
+        if (vm.Threads().ShuttingDown() || context->process_stopping) return true;
+        std::scoped_lock lock(context->scheduler_mutex);
+        return context->scheduler_shutdown;
+    };
+    std::array<std::byte, 512> buffer;
+    while (!stopping()) {
+        std::size_t count{};
+        const auto depth = execution.ReleaseForBlocking();
+        try {
+            VfsThreadBinding binding(vfs, vfs.CurrentDescriptorTable(),
+                                     [&] { return stopping() || vm.NativeSignalDeliverable(signal_thread); });
+            count = vfs.Read(fd, buffer);
+        } catch (const VfsError& error) {
+            execution.ReacquireAfterBlocking(depth);
+            if (error.ErrorNumber() != 4) {
+                GuestLog(call, base::LogLevel::error, std::string("FileObserver read: ") + error.what());
+                return;
+            }
+            if (!stopping()) vm.DeliverNativeSignals(token);
+            continue;
+        } catch (...) {
+            execution.ReacquireAfterBlocking(depth);
+            throw;
+        }
+        execution.ReacquireAfterBlocking(depth);
+        if (stopping()) break;
+        if (count == 0) return;
+        DispatchFileEvents(call, std::span(buffer).first(count));
+    }
+    // The ROM owns a single process-lifetime descriptor, with no Java close method.
+    vfs.Close(fd);
+}
+}  // namespace
+
+Decl Declare_android_os_FileObserver_ObserverThread_Natives(const Context& context) {
+    auto builder = dx::IntrinsicClassBuilder::Class("Landroid/os/FileObserver$ObserverThread;");
+    builder.MergesBootClass();
+    constexpr auto flags = dx::kAccPrivate | dx::kAccNative;
+    builder.DirectMethod(
+        "init", "()I",
+        [context](dx::IntrinsicContext&) {
+            try {
+                return dx::VmValue::Int(context->vfs ? context->vfs->OpenInotify(false, false) : -1);
+            } catch (const VfsError&) {
+                return dx::VmValue::Int(-1);
+            }
+        },
+        flags);
+    builder.DirectMethod(
+        "startWatching", "(ILjava/lang/String;I)I",
+        [context](dx::IntrinsicContext& call) {
+            const auto fd = call.arguments[0].AsInt();
+            if (fd < 0 || !context->vfs) return dx::VmValue::Int(-1);
+            const auto path = call.vm.StringUtf8(call.arguments[1].ref);
+            try {
+                return dx::VmValue::Int(
+                    context->vfs->AddInotifyWatch(fd, path, static_cast<std::uint32_t>(call.arguments[2].AsInt())));
+            } catch (const VfsError&) {
+                return dx::VmValue::Int(-1);
+            }
+        },
+        flags);
+    builder.DirectMethod(
+        "stopWatching", "(II)V",
+        [context](dx::IntrinsicContext& call) {
+            try {
+                if (context->vfs)
+                    context->vfs->RemoveInotifyWatch(call.arguments[0].AsInt(), call.arguments[1].AsInt());
+            } catch (const VfsError&) {
+                // An already removed watch is harmless. The ROM ignores the result.
+            }
+            return dx::VmValue::Void();
+        },
+        flags);
+    builder.DirectMethod(
+        "observe", "(I)V",
+        [context](dx::IntrinsicContext& call) {
+            ObserveFiles(call, context, call.arguments[0].AsInt());
+            return dx::VmValue::Void();
+        },
+        flags);
+    return std::move(builder).Build();
+}
+
 Decl Declare_android_os_MessageQueue_Natives(const Context& context) {
     auto builder = dx::IntrinsicClassBuilder::Class("Landroid/os/MessageQueue;");
     builder.MergesBootClass();

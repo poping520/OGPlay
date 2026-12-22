@@ -105,6 +105,36 @@ namespace {
            std::string(cause);
 }
 
+// Registration metadata can contain arbitrary bytes, including malformed MUTF-8.
+[[nodiscard]] std::string RegistrationPreview(std::string_view bytes) {
+    constexpr std::size_t limit = 96;
+    constexpr std::string_view hex = "0123456789abcdef";
+    std::string text;
+    for (char ch : bytes.substr(0, limit)) {
+        const auto byte = static_cast<unsigned char>(ch);
+        if (byte >= 0x20 && byte <= 0x7e && ch != '\\' && ch != '"') {
+            text += ch;
+        } else {
+            text += "\\x";
+            text += hex[byte >> 4];
+            text += hex[byte & 15];
+        }
+    }
+    if (bytes.size() > limit) text += "...";
+    return text;
+}
+
+// ThrowNew consumes MUTF-8. Preserve valid fields (including surrogate code
+// units), but don't let an invalid lookup key prevent NoSuchMethodError.
+[[nodiscard]] std::string RegistrationErrorField(const std::string& field) {
+    try {
+        static_cast<void>(DecodeJniModifiedUtf8({reinterpret_cast<const std::uint8_t*>(field.data()), field.size()}));
+        return field;
+    } catch (const JniModifiedUtf8Error&) {
+        return RegistrationPreview(field);
+    }
+}
+
 // FatalError is already terminal: retain every readable byte without letting a
 // bad pointer or encoding replace the original fatal diagnostic.
 [[nodiscard]] std::string FatalErrorDiagnostic(memory::AddressSpace& space, const JniGuestCallFrame& frame) {
@@ -546,10 +576,22 @@ void BindJniGuestNativeRegistrationSlots(JniGuestCallDispatcher& dispatcher, Jni
             const auto descriptor = ReadGuestCString(address_space, memory::GuestAddress{word(offset + 4U)},
                                                      frame.thread_id, "native method descriptor");
             const auto target = memory::GuestAddress{word(offset + 8U)};
+            const auto report = [&](const char* reason) {
+                if (logger)
+                    logger->Write(base::LogLevel::warn, "runtime.jni.registration", "RegisterNatives failed",
+                                  {.guest_thread = frame.thread_id},
+                                  {{"index", static_cast<std::uint64_t>(index)},
+                                   {"reason", std::string(reason)},
+                                   {"class", RegistrationPreview(class_descriptor)},
+                                   {"name", RegistrationPreview(name)},
+                                   {"descriptor", RegistrationPreview(descriptor)}});
+            };
             if (target.IsNull()) {
+                report("null_target");
                 return Int(static_cast<JniInt>(JniStatus::error));
             }
             if (descriptor.starts_with('!')) {
+                report("unsupported_fast_jni");
                 throw JniGuestBindingError("fast JNI '!' registration is unsupported: " + class_descriptor + "." +
                                            name + descriptor);
             }
@@ -563,9 +605,11 @@ void BindJniGuestNativeRegistrationSlots(JniGuestCallDispatcher& dispatcher, Jni
                 if (error.Reason() != JniClassRegistryErrorReason::invalid_member) throw;
             }
             if (!declared) {
-                jni_guest_detail::ThrowLookupError(environment, classes, frame.thread_id, "java/lang/NoSuchMethodError",
-                                                   "no static or non-static method \"" + class_descriptor + "." + name +
-                                                       descriptor + "\"");
+                report("method_lookup");
+                jni_guest_detail::ThrowLookupError(
+                    environment, classes, frame.thread_id, "java/lang/NoSuchMethodError",
+                    "no static or non-static method \"" + RegistrationErrorField(class_descriptor) + "." +
+                        RegistrationErrorField(name) + RegistrationErrorField(descriptor) + "\"");
                 return Int(static_cast<JniInt>(JniStatus::error));
             }
             const auto previous = natives.RegisterNative(*java_class, {name, descriptor, target});

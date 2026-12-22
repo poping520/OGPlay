@@ -1,4 +1,5 @@
 #include "ogplay/runtime/integration/native_library_loader.h"
+#include "ogplay/runtime/jni_guest/jni_guest_library_lifecycle.h"
 
 #include "runtime/boundary/modules/module_catalog.h"
 
@@ -208,8 +209,9 @@ constexpr std::string_view kSyntheticLibraryRoot = "/data/app-lib/";
 
 }  // namespace
 
-NativeLibraryLoadError::NativeLibraryLoadError(const NativeLibraryLoadErrorReason reason, std::string message)
-    : std::runtime_error(std::move(message)), reason_(reason) {}
+NativeLibraryLoadError::NativeLibraryLoadError(const NativeLibraryLoadErrorReason reason, std::string message,
+                                               const std::optional<JniObjectIdentity> pending)
+    : std::runtime_error(std::move(message)), reason_(reason), pending_(pending) {}
 
 NativeLibraryLoadErrorReason NativeLibraryLoadError::Reason() const noexcept {
     return reason_;
@@ -784,12 +786,13 @@ private:
             try {
                 if (mode == NativeLibraryEntry::java)
                     jni_version = process_->InitializeExplicitJniLibrary(library.module_name, thread_id);
-            } catch (const std::exception& error) {
-                const auto message = std::string_view(error.what());
-                const auto reason = message.find("unsupported JNI version") != std::string_view::npos
+            } catch (const JniGuestOnLoadError& error) {
+                const auto reason = error.reason == JniGuestOnLoadError::Reason::unsupported_version
                                         ? NativeLibraryLoadErrorReason::invalid_jni_version
                                         : NativeLibraryLoadErrorReason::jni_on_load_failure;
-                throw NativeLibraryLoadError(reason, error.what());
+                throw NativeLibraryLoadError(reason, error.what(), error.pending);
+            } catch (const std::exception& error) {
+                throw NativeLibraryLoadError(NativeLibraryLoadErrorReason::jni_on_load_failure, error.what());
             }
 
             std::scoped_lock lock(mutex_);

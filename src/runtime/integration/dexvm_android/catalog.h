@@ -226,6 +226,7 @@ void RegisterSkiaStateTables(dx::Interpreter& vm, const Context& context);
 [[nodiscard]] Decl Declare_com_android_internal_os_BinderInternal_Natives(const Context& context);
 [[nodiscard]] Decl Declare_local_ServiceManager_Class(const Context& context);
 [[nodiscard]] Decl Declare_local_MountService_Class(const Context& context);
+[[nodiscard]] Decl Declare_android_os_FileObserver_ObserverThread_Natives(const Context& context);
 [[nodiscard]] Decl Declare_android_os_MessageQueue_Natives(const Context& context);
 [[nodiscard]] Decl Declare_android_os_SystemClock_Natives(const Context& context);
 [[nodiscard]] Decl Declare_android_os_Parcel_Natives(const Context& context);

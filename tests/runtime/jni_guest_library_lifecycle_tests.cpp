@@ -73,10 +73,10 @@ TEST_CASE("guest JNI library lifecycle preserves absence and rejects bad ABI") {
     CHECK_NOTHROW(runtime::ValidateJniGuestLibraryOnLoadResult(0x00010004U));
     CHECK_NOTHROW(runtime::ValidateJniGuestLibraryOnLoadResult(
         static_cast<std::uint32_t>(runtime::kJniVersion1_6)));
-    CHECK_THROWS_WITH_AS(
-        runtime::ValidateJniGuestLibraryOnLoadResult(0xffffffffU),
-        "guest JNI_OnLoad returned an unsupported JNI version: 4294967295",
-        std::runtime_error);
+    CHECK_THROWS_WITH_AS(runtime::ValidateJniGuestLibraryOnLoadResult(0xffffffffU), "guest JNI_OnLoad returned JNI_ERR",
+                         runtime::JniGuestOnLoadError);
+    CHECK_THROWS_WITH_AS(runtime::ValidateJniGuestLibraryOnLoadResult(0U),
+                         "guest JNI_OnLoad returned an unsupported JNI version: 0", runtime::JniGuestOnLoadError);
 
     CHECK_THROWS_WITH_AS(
         static_cast<void>(runtime::BuildJniGuestLibraryOnLoad(

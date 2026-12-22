@@ -458,7 +458,7 @@ public:
     [[nodiscard]] VfsFileInfo FileInfoLocked(const File& file, std::uint32_t owner) const;
     [[nodiscard]] VfsFileMetadata& PathMetadataLocked(const std::string& path, const VfsFileInfo& info);
     void UpdateDirectoryMetadataLocked(std::string_view path, const VfsFileMetadata& metadata);
-    std::string application_data_root_;
+    std::vector<std::string> application_owner_roots_;
     std::uint32_t application_uid_{};
     std::map<std::string, VfsFileMetadata, std::less<>> directory_metadata_;
     // Identity alone never establishes directory existence; const stat/list

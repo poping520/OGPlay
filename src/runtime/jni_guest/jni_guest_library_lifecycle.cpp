@@ -66,7 +66,19 @@ std::optional<JniGuestLibraryOnLoad> BuildJniGuestLibraryOnLoad(
         A32GuestCallFrame{*target, {java_vm.Value(), 0U, 0U, 0U}, {}}};
 }
 
-void ValidateJniGuestLibraryOnLoadResult(const std::uint32_t result) {
+void ValidateJniGuestLibraryOnLoadResult(const std::uint32_t result,
+                                         const std::optional<JniObjectIdentity> new_pending) {
+    using Reason = JniGuestOnLoadError::Reason;
+    constexpr auto kJniErr = static_cast<std::uint32_t>(-1);
+    if (new_pending) {
+        throw JniGuestOnLoadError(Reason::pending_exception,
+                                  result == kJniErr ? "guest JNI_OnLoad returned JNI_ERR with a pending exception"
+                                                    : "guest JNI_OnLoad left a pending exception",
+                                  new_pending);
+    }
+    if (result == kJniErr) {
+        throw JniGuestOnLoadError(Reason::jni_err, "guest JNI_OnLoad returned JNI_ERR");
+    }
     constexpr std::uint32_t kJniVersion1_1 = 0x00010001U;
     constexpr std::uint32_t kJniVersion1_2 = 0x00010002U;
     constexpr std::uint32_t kJniVersion1_4 = 0x00010004U;
@@ -74,9 +86,8 @@ void ValidateJniGuestLibraryOnLoadResult(const std::uint32_t result) {
         static_cast<std::uint32_t>(kJniVersion1_6);
     if (result != kJniVersion1_1 && result != kJniVersion1_2 &&
         result != kJniVersion1_4 && result != kJniVersion1_6Bits) {
-        throw std::runtime_error(
-            "guest JNI_OnLoad returned an unsupported JNI version: " +
-            std::to_string(result));
+        throw JniGuestOnLoadError(Reason::unsupported_version,
+                                  "guest JNI_OnLoad returned an unsupported JNI version: " + std::to_string(result));
     }
 }
 

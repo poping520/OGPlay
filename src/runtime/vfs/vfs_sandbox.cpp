@@ -107,9 +107,30 @@ std::uint32_t VirtualFileSystem::Impl::AllocateNodeIdLocked() const {
 }
 
 void VirtualFileSystem::Impl::SetApplicationOwner(std::string_view data_root, std::uint32_t uid) {
+    auto root = NormalizePath(data_root);
+    std::vector<std::string> roots{root};
+    // Only the standard private root identifies an Android package. Other
+    // callers may bind a single arbitrary data directory.
+    constexpr std::string_view prefix = "/data/data/";
+    if (root.starts_with(prefix) && root.size() > prefix.size() && root.find('/', prefix.size()) == std::string::npos) {
+        const auto package = root.substr(prefix.size());
+        roots.push_back("/sdcard/android/data/" + package);
+        roots.push_back("/sdcard/android/obb/" + package);
+    }
     std::scoped_lock lock(mutex_);
-    application_data_root_ = NormalizePath(data_root);
+    application_owner_roots_ = std::move(roots);
     application_uid_ = uid;
+    // Storage can already be mounted and open when the session binds its UID.
+    // Detached nodes retain their last owner, as they do across rename.
+    ForEachOpenLocked([&](std::int32_t, const std::shared_ptr<OpenFile>& open) {
+        if (open->directory && !open->directory->unlinked) {
+            auto& info = open->directory->info;
+            info.uid = OwnerLocked(open->directory->path);
+            info.gid = info.metadata.group_id.value_or(info.uid);
+        } else if (open->file && !open->file->unlinked && !open->file->canonical_path.empty()) {
+            open->owner_id = OwnerLocked(open->file->canonical_path);
+        }
+    });
 }
 
 std::uint32_t VirtualFileSystem::Impl::OwnerLocked(std::string_view path) const {
@@ -117,7 +138,7 @@ std::uint32_t VirtualFileSystem::Impl::OwnerLocked(std::string_view path) const 
         return path == root || (path.starts_with(root) && path.size() > root.size() && path[root.size()] == '/');
     };
     if (const auto* volume = ReadOnlyVolumeLocked(path)) return volume->uid;
-    if (!application_data_root_.empty() && under(application_data_root_)) return application_uid_;
+    if (std::ranges::any_of(application_owner_roots_, under)) return application_uid_;
     if (under("/data")) return 1000;                         // AID_SYSTEM
     if (under("/sdcard") || under("/storage")) return 1023;  // AID_MEDIA_RW
     return 0;

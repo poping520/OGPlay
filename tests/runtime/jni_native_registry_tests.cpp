@@ -6,6 +6,7 @@
 
 #include <doctest/doctest.h>
 
+#include "ogplay/base/logger.h"
 #include "ogplay/cpu/interpreter.h"
 #include "ogplay/memory/address_space.h"
 #include "ogplay/memory/bus.h"
@@ -16,12 +17,13 @@
 #include "ogplay/runtime/jni/jni_environment.h"
 #include "ogplay/runtime/jni/jni_native_registry.h"
 #include "ogplay/runtime/jni/jni_object.h"
+#include "ogplay/runtime/jni/jni_utf.h"
 
 namespace {
 
 class GuestNativeFixture final {
 public:
-    GuestNativeFixture()
+    explicit GuestNativeFixture(ogplay::base::Logger* logger = nullptr)
         : bus(memory), cpu(bus), abi(memory), dispatcher(ledger) {
         memory.Map({data, memory.PageSize()},
                    ogplay::memory::PageProtection::read |
@@ -36,8 +38,7 @@ public:
         memory.Protect({code, memory.PageSize()},
                        ogplay::memory::PageProtection::read |
                            ogplay::memory::PageProtection::execute);
-        ogplay::runtime::BindJniGuestNativeRegistrationSlots(
-            dispatcher, environment, classes, natives, memory);
+        ogplay::runtime::BindJniGuestNativeRegistrationSlots(dispatcher, environment, classes, natives, memory, logger);
         dispatcher.Seal();
         environment.AttachThread(thread_id, 32U);
     }
@@ -260,7 +261,15 @@ TEST_CASE("guest RegisterNatives drives a real Thumb native and unregisters by c
 
 TEST_CASE("guest RegisterNatives commits entries before a registration failure") {
     using namespace ogplay;
-    GuestNativeFixture fixture;
+    base::Logger logger;
+    GuestNativeFixture fixture(&logger);
+    // Enforce the same decoding as DexVM's ThrowableFactory.
+    fixture.environment.SetThrowableFactory(
+        [&](std::uint64_t thread, runtime::JniObjectIdentity, const std::string& message) {
+            const std::vector<std::uint8_t> encoded(message.begin(), message.end());
+            static_cast<void>(runtime::DecodeJniModifiedUtf8(encoded));
+            return fixture.environment.PublishLocalObject(thread, runtime::AllocateJniHostObjectIdentity());
+        });
     const auto java_class = fixture.classes.RegisterClass({"example/Batch",
                                                            std::nullopt,
                                                            {{"first", "()V", "native.batch.first", true},
@@ -290,12 +299,33 @@ TEST_CASE("guest RegisterNatives commits entries before a registration failure")
         fixture.WriteString(0x140U, "");
         expected_member = "()V";
     }
+    SUBCASE("bad MUTF-8 in descriptor preserves the valid method name") {
+        fixture.WriteString(0x140U, "保存");
+        fixture.WriteString(0x160U, "\xd8+\x1a");
+        expected_member = "保存\\xd8+\\x1a";
+    }
+    SUBCASE("bad MUTF-8 in name is escaped and bounded") {
+        fixture.WriteString(0x300U, "\xff" + std::string(120, 'x'));
+        fixture.WriteMethod(0x20cU, 0x300U, 0x160U, fixture.code.Value() | 1U);
+        expected_member = "\\xff" + std::string(95, 'x') + "...()V";
+    }
+    SUBCASE("valid MUTF-8 surrogate pair is preserved") {
+        fixture.WriteString(0x140U, "\xed\xa0\xbd\xed\xb8\x80");
+        expected_member = "\xed\xa0\xbd\xed\xb8\x80()V";
+    }
     SUBCASE("null target") {
         fixture.WriteMethod(0x20cU, 0x140U, 0x160U, 0U);
         expects_exception = false;
     }
     CHECK(fixture.Call("RegisterNatives", class_ref.Value(), fixture.data.Add(0x200U).Value(), 3U) == 0xffffffffU);
     CHECK(fixture.environment.ExceptionCheck(fixture.thread_id) == expects_exception);
+    const auto diagnostics = logger.Snapshot(base::LogLevel::warn, "runtime.jni.registration");
+    REQUIRE(diagnostics.size() == 1);
+    const auto text = logger.RenderText(diagnostics.front());
+    CHECK(text.find("index=1") != std::string::npos);
+    CHECK(text.find("class=Lexample/Batch;") != std::string::npos);
+    CHECK(text.find('\xff') == std::string::npos);
+    CHECK(text.find(std::string(96, 'x')) == std::string::npos);
     if (expects_exception) {
         const auto pending = fixture.environment.PendingExceptionMetadata(fixture.thread_id);
         REQUIRE(pending);
@@ -303,6 +333,7 @@ TEST_CASE("guest RegisterNatives commits entries before a registration failure")
         CHECK(pending->modified_utf8_message ==
               "no static or non-static method \"Lexample/Batch;." + expected_member + "\"");
         fixture.environment.ExceptionClear(fixture.thread_id);
+        CHECK_FALSE(fixture.environment.ExceptionCheck(fixture.thread_id));
     }
     CHECK(fixture.natives.Resolve(java_class, "first", "()V") == memory::GuestAddress{fixture.code.Value() | 1U});
     CHECK_FALSE(fixture.natives.Resolve(java_class, "second", "()V"));

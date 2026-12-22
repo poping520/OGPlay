@@ -153,6 +153,59 @@ TEST_CASE("VFS sandbox preinstalls semantic roots for obb mkdirs and preserves t
     CHECK(ReadAll(vfs, "/sdcard/root.sav") == "root");
 }
 
+TEST_CASE("VFS sandbox derives external storage owners across binding rename and reload") {
+    const TemporaryRoot root("external-owner");
+    constexpr auto data = "/sdcard/Android/data/com.example.game";
+    constexpr auto obb = "/sdcard/Android/obb/com.example.game";
+    const auto path = std::string(data) + "/save";
+    {
+        auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
+        VirtualFileSystem vfs;
+        vfs.AttachSandbox(*store, kWritableRoots);
+        WriteThrough(vfs, path, "save");
+        const auto fd = vfs.Open(path, {.read = true});
+        const auto dir = vfs.OpenDirectory(obb);
+        CHECK(vfs.DescriptorInfo(fd).uid == 1023);
+        vfs.SetApplicationOwner("/data/data/com.example.game", 10042);
+        CHECK(vfs.Stat(data).uid == 10042);
+        CHECK(vfs.Stat(obb).uid == 10042);
+        CHECK(vfs.Stat("/sdcard/Android/data").uid == 1023);
+        CHECK(vfs.DescriptorInfo(dir).uid == 10042);
+        CHECK(vfs.DescriptorInfo(dir).gid == 10042);
+        CHECK(vfs.DescriptorInfo(fd).uid == 10042);
+        vfs.Rename(path, "/sdcard/shared");
+        CHECK(vfs.DescriptorInfo(fd).uid == 1023);
+        vfs.Rename("/sdcard/shared", path);
+        CHECK(vfs.DescriptorInfo(fd).uid == 10042);
+        vfs.Close(fd);
+        vfs.Close(dir);
+    }
+    auto store = SandboxStore::Open(root.path / kPackage, kPackage, kPackage);
+    VirtualFileSystem vfs;
+    vfs.SetApplicationOwner("/data/data/com.example.game", 10077);
+    vfs.AttachSandbox(*store, kWritableRoots);
+    CHECK(ReadAll(vfs, path) == "save");
+    CHECK(vfs.Stat(path).uid == 10077);
+    const auto fd = vfs.Open(path, {.read = true});
+    vfs.RemoveFile(path);
+    vfs.SetApplicationOwner("/data/app", 10001);
+    CHECK(vfs.Stat(data).uid == 1023);
+    CHECK(vfs.DescriptorInfo(fd).uid == 10077);
+    vfs.Close(fd);
+}
+
+TEST_CASE("VFS application ownership preserves mounted volume credentials") {
+    VirtualFileSystem vfs;
+    constexpr auto mount = "/sdcard/Android/obb/com.example.game/volume";
+    const std::array entries{VfsLazyMountEntry{.path = "nested", .directory = true}};
+    vfs.MountLazyReadOnly(VfsSource::obb, mount, entries, VfsReadOnlyVolume{.uid = 1000, .gid = 1015});
+    vfs.SetApplicationOwner("/data/data/com.example.game", 10042);
+    const auto info = vfs.Stat(std::string(mount) + "/nested");
+    CHECK(info.uid == 1000);
+    CHECK(info.gid == 1015);
+    CHECK_FALSE(info.writable);
+}
+
 TEST_CASE("DVM-243 sandbox statvfs shares alias identity and dirty quota facts") {
     const TemporaryRoot root("statvfs");
     constexpr std::uint64_t quota = 8 * 4096;

@@ -37,6 +37,9 @@ framework、execution 或 integration。
   first-fit 映射，新映射通常紧贴已有映射下沿；该区耗尽后回退为 `[0x60000000,4 GiB)` 自底向上。
   依据真实账本避开已占区（包括 TLS/栈/PROT_NONE）及 owner 注入的保留窗口；无单调游标或独立空闲表，
   munmap 后空洞自动可复用，失败不消耗地址。brk 状态用独立锁串行化。
+  上述为默认 `GuestMmapLayout::top_down`。进程选择 `legacy` 时对应 Linux 3.3 之前 ARM 唯一的布局：在
+  `[0x40000000,0xbf000000)` 内自底向上 first-fit，耗尽返回 ENOMEM，不再回退。布局由绑定时传入、进程内不变，
+  mmap2 与 mremap 共用 `PlaceGuestMmap`。
   非固定 hint 仍为可忽略建议；匿名私有 MAP_FIXED 调用 `ReplaceAnonymous` 原子替换，
   长度向上对齐到 4 KiB，成功返回请求地址；未对齐/非法参数返回 EINVAL，低地址 guard
   返回 EPERM，范围溢出或 backing 失败返回 ENOMEM。文件映射沿用相同选址/替换原语。
@@ -95,7 +98,7 @@ framework、execution 或 integration。
   记录。扩大/搬移的源地址未映射或旧长度越过该 VMA 返回 EFAULT；FIXED 缩小时仅校验保留前缀。
   文件 pgoff 加扩大后页数回绕返回 EINVAL。只有原区延伸至 VMA 尾部且增长区空闲、不越界、
   不碰保留窗口时原地 Map，补零并继承 VMA 保护；否则无 MAYMOVE 返回 ENOMEM，带 MAYMOVE
-  复用 mmap2 的高端选址及低端 fallback，通过 memory 原子搬移；只移动 VMA 中指定的源片段。
+  复用 mmap2 的进程布局选址，通过 memory 原子搬移；只移动 VMA 中指定的源片段。
   FIXED 目标低地址 guard 返回 EPERM，保留窗口返回 ENOMEM 并记 memory.map_fixed_reserved_window。
   文件与 shmem 的非 FIXED 缩小/等长沿用 munmap，包含记录拆分、SHARED RW 写回与读保护释放；
   扩大或搬移 ENOSYS，分别记 syscall.mremap.file / syscall.mremap.shmem；old_len 为零的复制

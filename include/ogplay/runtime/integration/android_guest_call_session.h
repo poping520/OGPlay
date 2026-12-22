@@ -7,6 +7,7 @@
 
 #include "ogplay/runtime/common/guest_cpu_config.h"
 #include "ogplay/runtime/common/guest_memory_facts.h"
+#include "ogplay/runtime/common/guest_mmap_layout.h"
 
 #include <atomic>
 #include "ogplay/cpu/cpu.h"
@@ -249,6 +250,8 @@ struct AndroidGuestProcessRequest final {
     // Called on the waiting host thread after a native nanosleep (time slept) or a futex
     // wait that reached its timeout (the timeout).
     std::function<void(std::chrono::nanoseconds)> native_sleep_observer{};
+    // Placement of non-fixed mappings, including worker stacks; fixed for the process lifetime.
+    GuestMmapLayout mmap_layout{GuestMmapLayout::top_down};
 };
 
 class AndroidGuestProcessError final : public std::runtime_error {

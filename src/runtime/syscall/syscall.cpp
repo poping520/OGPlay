@@ -645,7 +645,8 @@ void BindAndroidTimeSyscalls(A32SyscallDispatcher& dispatcher, hal::Clock& clock
         });
 }
 
-void BindAndroidMemorySyscalls(A32SyscallDispatcher& dispatcher, memory::AddressSpace& address_space) {
+void BindAndroidMemorySyscalls(A32SyscallDispatcher& dispatcher, memory::AddressSpace& address_space,
+                               const GuestMmapLayout mmap_layout) {
     constexpr std::int32_t kEperm = 1;
     constexpr std::int32_t kEnomem = 12;
     constexpr std::int32_t kEinval = 22;
@@ -863,13 +864,7 @@ void BindAndroidMemorySyscalls(A32SyscallDispatcher& dispatcher, memory::Address
 
     // Keep mmap2 and mremap on the same ARM placement policy. Each operation
     // selects and commits under the AddressSpace ledger lock.
-    const auto place_mmap = [](const auto& allocate) {
-        try {
-            return allocate(guest_layout::kMmapArea, memory::MapPlacement::highest);
-        } catch (const std::bad_alloc&) {
-            return allocate(guest_layout::kMmapFallback, memory::MapPlacement::lowest);
-        }
-    };
+    const auto place_mmap = [mmap_layout](const auto& allocate) { return PlaceGuestMmap(mmap_layout, allocate); };
     // Caller owns mapping_mutex. Like Linux munmap, holes are harmless.
     const auto unmap_locked = [&address_space, state](const memory::GuestRange& range) {
         address_space.RejectProtectedMutation(range, "munmap");

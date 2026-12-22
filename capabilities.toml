@@ -521,7 +521,7 @@ note = "ROM SharedPreferencesImpl/EditorImpl 使用同一沙盒 VFS 存储 XML�
 [runtime.syscall_anonymous_mapping]
 status = "partial"
 test = "tests/memory/address_space_tests.cpp; tests/runtime/syscall_memory_tests.cpp; tests/runtime/syscall_file_mapping_tests.cpp; tests/dexvm/file_vfs_tests.cpp#ROM FileChannel maps"
-note = "mmap2 原子选址/固定替换，Java/native 共用文件账本；文件 NONE/R/W/RW、共享回写与 fd 变更刷新、EOF 门控及 mprotect 恢复、msync 空洞/锁页校验、fd /dev/zero shmem。mremap 支持匿名私有增长/搬移，文件/shmem 仅缩小或等长；mlock 族维护锁页。缺文件执行/重叠可写别名、文件/shmem mremap 增长/搬移、文件 DONTNEED、SIGBUS 投递、跨进程共享、MCL_FUTURE/MAP_LOCKED 和零旧长度复制。"
+note = "mmap2 原子选址/固定替换，targetSdk 1～13 用自底向上旧布局；Java/native 共用文件账本；文件 NONE/R/W/RW、共享回写与 fd 变更刷新、EOF 门控及 mprotect 恢复、msync 空洞/锁页校验、fd /dev/zero shmem。mremap 支持匿名私有增长/搬移，文件/shmem 仅缩小或等长；mlock 族维护锁页。缺文件执行/重叠可写别名、文件/shmem mremap 增长/搬移、文件 DONTNEED、SIGBUS 投递、跨进程共享、MCL_FUTURE/MAP_LOCKED 和零旧长度复制。"
 
 [runtime.syscall_large_file_io]
 status = "complete"

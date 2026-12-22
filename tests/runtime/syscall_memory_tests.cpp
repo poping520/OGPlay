@@ -84,6 +84,43 @@ TEST_CASE("Android mmap avoids occupied regions and reuses released space") {
     CHECK(std::bit_cast<std::uint32_t>(dispatcher.Dispatch(frame)) == 0xb6ffb000U);
 }
 
+TEST_CASE("legacy mmap layout places mappings bottom-up from TASK_UNMAPPED_BASE") {
+    using namespace ogplay::memory;
+    using ogplay::runtime::GuestMmapLayout;
+    using ogplay::runtime::SelectGuestMmapLayout;
+    CHECK(SelectGuestMmapLayout(0) == GuestMmapLayout::top_down);
+    CHECK(SelectGuestMmapLayout(1) == GuestMmapLayout::legacy);
+    CHECK(SelectGuestMmapLayout(13) == GuestMmapLayout::legacy);
+    CHECK(SelectGuestMmapLayout(14) == GuestMmapLayout::top_down);
+
+    ogplay::base::CapabilityLedger ledger;
+    auto dispatcher = ogplay::runtime::CreateAndroidArmSyscallDispatcher(ledger);
+    AddressSpace memory;
+    for (const auto& window : ogplay::runtime::guest_layout::kReservedWindows)
+        memory.ReserveWindow(window);
+    ogplay::runtime::BindAndroidMemorySyscalls(dispatcher, memory, GuestMmapLayout::legacy);
+    ogplay::runtime::A32SyscallFrame frame{};
+    const auto call = [&](const std::uint32_t number, const std::array<std::uint32_t, 6>& arguments) {
+        frame.number = number;
+        std::ranges::copy(arguments, frame.arguments.begin());
+        return dispatcher.Dispatch(frame);
+    };
+    const auto map = [&](const std::uint32_t size) { return call(192, {0, size, 3, 0x22, UINT32_MAX, 0}); };
+    CHECK(map(5000) == 0x40000000);
+    CHECK(map(4096) == 0x40002000);
+    CHECK(call(91, {0x40000000, 8192, 0, 0, 0, 0}) == 0);
+    CHECK(map(4096) == 0x40000000);
+    // Growth blocked by the brk window relocates to the lowest hole that fits.
+    CHECK(call(192, {0x4ffff000, 4096, 3, 0x32, UINT32_MAX, 0}) == 0x4ffff000);
+    memory.Write32(GuestAddress{0x4ffff000}, 42);
+    CHECK(call(163, {0x4ffff000, 4096, 8192, 1, 0, 0}) == 0x40003000);
+    CHECK(memory.Read32(GuestAddress{0x40003000}) == 42);
+    // Sizes no hole below 2 GiB can hold continue above the host window; there is no 4 GiB fallback.
+    CHECK(std::bit_cast<std::uint32_t>(map(0x20000000)) == 0x7f000000U);
+    CHECK(map(0x40000000) == -12);
+    CHECK(ledger.Unimplemented().empty());
+}
+
 TEST_CASE("Android anonymous private mmap2 ignores page offset after overflow checking") {
     using namespace ogplay::memory;
     ogplay::base::CapabilityLedger ledger;

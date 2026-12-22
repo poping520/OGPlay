@@ -76,6 +76,8 @@ inline constexpr std::array kReservedWindows{kBrkWindow, kHostWindow};
 inline constexpr memory::GuestRange kMmapArea{memory::GuestAddress{0x60000000U}, 0xb7000000U - 0x60000000U};
 inline constexpr memory::GuestRange kMmapFallback{memory::GuestAddress{0x60000000U},
                                                   UINT64_C(0x100000000) - 0x60000000U};
+// Pre-3.3 ARM kernels search upward from TASK_UNMAPPED_BASE (PAGE_OFFSET / 3) to TASK_SIZE.
+inline constexpr memory::GuestRange kLegacyMmapArea{memory::GuestAddress{0x40000000U}, 0xbf000000U - 0x40000000U};
 inline constexpr memory::GuestRange kOpaqueHandles{memory::GuestAddress{0x6e000000U}, 0x01000000U};
 inline constexpr std::uint32_t kConfigurationHandleBegin = 0x6e003000U;
 inline constexpr std::uint32_t kLogFormatHandleBegin = 0x6e004000U;

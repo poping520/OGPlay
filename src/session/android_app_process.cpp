@@ -290,6 +290,12 @@ public:
                                    {"declared_extensions", declarations}},
                                   {base::RateLimitMode::none});
         }
+        const auto mmap_layout = runtime::SelectGuestMmapLayout(manifest.target_sdk.value_or(0U));
+        if (request.logger != nullptr && mmap_layout == runtime::GuestMmapLayout::legacy) {
+            request.logger->Write(base::LogLevel::info, "session.app_process", "legacy bottom-up mmap layout selected",
+                                  {}, {{"target_sdk", static_cast<std::uint64_t>(*manifest.target_sdk)}},
+                                  {base::RateLimitMode::none});
+        }
         request.boundary_options.logger = request.logger;
         request.boundary_options.open_sles_pcm_device = {context->native_output_buffer_frames,
                                                          context->native_output_sample_rate};
@@ -328,7 +334,8 @@ public:
                          [context = context](const std::chrono::nanoseconds slept) {
                              if (std::this_thread::get_id() == context->clock_driver)
                                  runtime::AdvanceAndroidClockForDriverSleep(*context, slept.count());
-                         }});
+                         },
+                         mmap_layout});
                     session = runtime::AndroidGuestCallSession::AdoptProcess(std::move(native_process));
                     state = AndroidAppProcessState::native_process_ready;
 

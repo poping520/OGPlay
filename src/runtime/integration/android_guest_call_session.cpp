@@ -644,6 +644,7 @@ struct AndroidGuestProcessStartup final {
     std::optional<std::thread::id> guest_call_slice_observer_thread;
     std::function<std::uint64_t()> monotonic_nanos{};
     std::function<void(std::chrono::nanoseconds)> native_sleep_observer{};
+    GuestMmapLayout mmap_layout{GuestMmapLayout::top_down};
 };
 
 [[nodiscard]] AndroidGuestProcessStartup RootlessStartup(const AndroidGuestProcessRequest& request) {
@@ -671,7 +672,8 @@ struct AndroidGuestProcessStartup final {
             request.initial_environment,
             request.guest_call_slice_observer_thread,
             request.monotonic_nanos,
-            request.native_sleep_observer};
+            request.native_sleep_observer,
+            request.mmap_layout};
 }
 
 [[nodiscard]] AndroidGuestProcessStartup LegacyStartup(const AndroidGuestCallSessionRequest& request) {
@@ -775,7 +777,7 @@ public:
           nested_guest_cpus_(memory_bus_, execution_context_,
                              [this](cpu::GuestCpu& cpu) { ConfigureFastHostCalls(cpu); }),
           monotonic_nanos_(request.monotonic_nanos), native_sleep_observer_(request.native_sleep_observer),
-          filesystem_(request.filesystem), logger_(request.boundary_options.logger),
+          mmap_layout_(request.mmap_layout), filesystem_(request.filesystem), logger_(request.boundary_options.logger),
           initial_environment_(request.initial_environment
                                    ? request.initial_environment
                                    : std::make_shared<const GuestProcessEnvironment>(GuestProcessEnvironment::Api19())),
@@ -1328,17 +1330,12 @@ public:
                 address_space_.Map(*mapping, rw);
                 context->stack = mapping;
             } else {
-                mapping = guest_layout::kMmapArea;
-                try {
-                    context->stack =
-                        memory::GuestRange{address_space_.MapAnywhere(guest_layout::kMmapArea, kDexVmStackSize, rw, {},
-                                                                      memory::MapPlacement::highest),
-                                           kDexVmStackSize};
-                } catch (const std::bad_alloc&) {
-                    mapping = guest_layout::kMmapFallback;
-                    context->stack = memory::GuestRange{
-                        address_space_.MapAnywhere(guest_layout::kMmapFallback, kDexVmStackSize, rw), kDexVmStackSize};
-                }
+                context->stack = PlaceGuestMmap(mmap_layout_, [&](const memory::GuestRange& bounds,
+                                                                  const memory::MapPlacement placement) {
+                    mapping = bounds;
+                    return memory::GuestRange{address_space_.MapAnywhere(bounds, kDexVmStackSize, rw, {}, placement),
+                                              kDexVmStackSize};
+                });
             }
             mapping = context->stack;
             address_space_.Protect({context->stack->Start(), page_size}, memory::PageProtection::none);
@@ -2275,7 +2272,7 @@ public:
             wall_epoch_millis_);
         *dispatcher_.cpu_count_binding = cpu_environment_.Config().cores;
         *dispatcher_.memory_facts_binding = memory_snapshot_;
-        BindAndroidMemorySyscalls(dispatcher_, address_space_);
+        BindAndroidMemorySyscalls(dispatcher_, address_space_, mmap_layout_);
         const auto cleanup_wait_limit = [this](std::uint64_t thread) -> std::optional<std::chrono::nanoseconds> {
             if (thread != kRootThreadId || std::this_thread::get_id() != owner_thread_ || cleanup_depth_ == 0U)
                 return std::nullopt;
@@ -3171,6 +3168,7 @@ private:
     detail::NestedGuestCpuPool nested_guest_cpus_;
     std::function<std::uint64_t()> monotonic_nanos_;
     std::function<void(std::chrono::nanoseconds)> native_sleep_observer_;
+    const GuestMmapLayout mmap_layout_;
     VirtualFileSystem* filesystem_{};
     std::shared_ptr<obb::ObbMountManager> obb_mounts_;
     // The guest socket stack and, online, its host egress. Sockets are VFS

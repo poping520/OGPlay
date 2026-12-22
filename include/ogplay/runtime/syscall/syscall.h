@@ -3,6 +3,7 @@
 #include "ogplay/runtime/common/api19_identity.h"
 #include "ogplay/runtime/common/guest_memory_facts.h"
 #include "ogplay/runtime/common/guest_memory_mappings.h"
+#include "ogplay/runtime/common/guest_mmap_layout.h"
 
 #include <array>
 #include <chrono>
@@ -228,7 +229,8 @@ void BindAndroidTimeSyscalls(A32SyscallDispatcher& dispatcher, hal::Clock& clock
                              std::function<std::uint64_t()> monotonic_nanos = {},
                              std::function<void(std::uint64_t, std::chrono::nanoseconds)> account_sleep = {},
                              std::int64_t wall_epoch_millis = kAndroidWallEpochMillis);
-void BindAndroidMemorySyscalls(A32SyscallDispatcher& dispatcher, memory::AddressSpace& address_space);
+void BindAndroidMemorySyscalls(A32SyscallDispatcher& dispatcher, memory::AddressSpace& address_space,
+                               GuestMmapLayout mmap_layout = GuestMmapLayout::top_down);
 void BindAndroidThreadSyscalls(A32SyscallDispatcher& dispatcher, cpu::FutexTable& futex_table,
                                memory::MemoryBus& memory_bus,
                                std::function<std::optional<std::chrono::nanoseconds>(std::uint64_t)> wait_limit = {},

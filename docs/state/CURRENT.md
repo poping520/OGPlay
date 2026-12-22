@@ -1,6 +1,6 @@
 # 当前状态
 
-更新：2026-12-21。
+更新：2026-12-22。
 
 本文件是项目当前状态的快照：只写“现在怎样”，不写过程。修改时覆盖对应行，不追加流水；
 跨会话在办事项写入任务单，完成后的过程、验证明细及证据留在提交说明中。能力见 [capabilities.toml](../../capabilities.toml)，
@@ -31,6 +31,7 @@ Linux x64 第一阶段：release CLI 与 dev 单元测试可构建，HAL、WebVi
 
 | 游戏 | 平台 | 到达点 | 阻塞 / 待办 | 任务 |
 | --- | --- | --- | --- | --- |
+| Biofrenzy (`com.zozogame.biofrenz`) | macOS | Release/threaded 原 APK 加载引擎库并停在标题 “TAP SCREEN TO CONTINUE”，约 45 秒后正常退出（`.local/biofrenz-mmap-20261222/`） | 未点击进入，玩法与 Play 许可检查未验 | — |
 | Minecraft (`com.mojang.minecraftpe`) | macOS | Release/threaded 存档副本 3 次均未见 `libminecraftpe.so+0x997c24` 调用 strcmp 崩溃，1 次呈现 600 帧、退出 0（`.local/ams-gc-es2/mc*.log`） | 另 2 次命中 [libsupport.so 偶发崩溃](KNOWN-ISSUES.md#title-validation)，玩法未验 | — |
 | Looney (`com.zynga.looney`) | macOS | Release/threaded 存档副本，12～50 秒抓帧序号从 63 增至 76，57 秒仍为 76，60 秒超时结束（`.local/ams-gc-es2/summary.log`） | 未满 300 帧，章节地图尚待手动验证 | — |
 | NFS Shift (`com.eamobile.nfsshift_row_wf`) | macOS | Release/threaded 存档副本 5 次均呈现 600 帧、退出 0，无卡死（`.local/ams-gc-es2/nfs*.log`） | 比赛与长时运行未验 | — |

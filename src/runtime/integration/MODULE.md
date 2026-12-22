@@ -91,6 +91,9 @@ Android API 的详细行为以 [dexvm_android](dexvm_android/MODULE.md)为准；
   仍可使用；无窗口装配的 headless 等独立 runner 保留自有布局与行为。
   PrepareDexVmThread 映射失败先按既有流程回滚，再报告 guest TID、槽位、失败目标区间与
   原因（动态栈报告所搜索的 mmap 区间），槽位可重试；栈大小、CPU fault 隔离与文件身份不变。
+- `AndroidGuestProcessRequest::mmap_layout` 在任何 guest 映射前确定全进程非固定映射布局，覆盖 guest mmap/mremap、
+  Java mmap 与 DexVM worker 栈。APK 会话按 `SelectGuestMmapLayout(targetSdk)` 选择：1～13 用自底向上旧布局，
+  其余及未知用自顶向下。真机由内核决定布局；这里是对把 mmap 地址当有符号数的旧应用的兼容策略，不按包名特判。
 
 - FindLibraryExport 按库身份查询完整的已加载命名空间；缺库或导出返回 optional，
   不隐式加载。
@@ -440,7 +443,7 @@ DexVM bridge 的 Java worker 先登记 execution token，首次 native 操作才
 gettid/myTid 只从 [0x4000, 0x4f00) 分配身份 TID，不准备任何资源，之后准备 native context 沿用同一 TID；
 clone(2) 跳过该区间与 OpenSL callback TID。实际 native context 仍为线程独占，worker 最多 255 个
 （`kDexVmThreadMaximum` 减 1），进程最后一槽保留给 OpenSL callback；槽位只决定固定 TLS/thread_info 页，
-worker 栈像 bionic pthread 一样在 mmap 区自高向低动态映射 1 MiB（底部一页 PROT_NONE 保护页），
+worker 栈像 bionic pthread 一样按进程 mmap 布局动态映射 1 MiB（底部一页 PROT_NONE 保护页），
 进程 processor 上限 512。满池明确失败，退出回收已分配的槽、栈与身份 TID。
 准备与退役串行，避免监视器快照从其他宿主准备 context 时把资源登记到已结束的线程。
 DexVM bridge 通过 token→guest TID 显式准备 NDK Looper，Java 主线程在 Activity/JNI 启动前

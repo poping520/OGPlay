@@ -7,6 +7,7 @@
 #include <windows.h>
 #include <wrl/client.h>
 #include <d3d11.h>
+#include <dwmapi.h>
 #include <SDL3/SDL.h>
 
 #include "window_chrome.h"
@@ -47,6 +48,21 @@ HWND CreatePresentationChild(HWND parent, int width, int height) {
     return child;
 }
 
+void PaintPicture(HWND child, const SDL_Surface& picture, int width, int height) {
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(info.bmiHeader);
+    info.bmiHeader.biWidth = picture.pitch / 4;
+    info.bmiHeader.biHeight = -picture.h;  // top-down
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    const HDC dc = GetDC(child);
+    if (!dc) return;
+    StretchDIBits(dc, 0, 0, width, height, 0, 0, picture.w, picture.h, picture.pixels, &info, DIB_RGB_COLORS, SRCCOPY);
+    ReleaseDC(child, dc);
+    GdiFlush();
+}
+
 class HwndTarget final : public GameWindowTarget, public std::enable_shared_from_this<HwndTarget> {
 public:
     HwndTarget(HWND hwnd, std::shared_ptr<NativeWindow> window) : hwnd_(hwnd), window_(std::move(window)) {
@@ -80,14 +96,19 @@ public:
         if (child_) DestroyWindow(child_);
     }
 
+    // A new child has no picture until ANGLE's first swap, so it starts with the last CPU frame. DWM shows these GDI
+    // pixels until that swap replaces them.
+    void Cover(const SDL_Surface& picture) {
+        if (!MeasureClient()) return;
+        DwmFlush();  // Start right after a composition: the next one must not see the child half painted.
+        child_ = CreatePresentationChild(hwnd_, width_, height_);
+        PaintPicture(child_, picture, width_, height_);
+        covered_ = true;
+    }
+
     bool Release() override {
-        // Invalidation persists across ticks even if the parent returns to its old size.
-        published_ = false;
-        window_->BeginInvalidation();
-        window_->ServiceOwnerWork();
-        if (!window_->Detached()) return false;
-        if (child_) DestroyWindow(std::exchange(child_, nullptr));
-        return true;
+        covered_ = false;
+        return Retire();
     }
 
     void CloseWhenDetached(std::function<void()> cleanup) override {
@@ -120,19 +141,17 @@ public:
             Release();
             return;
         }
-        RECT rect{};
-        const bool visible = IsWindowVisible(hwnd_) && !IsIconic(hwnd_) && GetClientRect(hwnd_, &rect) &&
-                             rect.right > 0 && rect.bottom > 0;
-        const auto dpi = GetDpiForWindow(hwnd_);
-        if (!published_ || !visible || rect.right != width_ || rect.bottom != height_ || dpi != dpi_) {
-            if (!Release() || !visible) return;
-            width_ = rect.right;
-            height_ = rect.bottom;
-            dpi_ = dpi;
+        const auto width = width_, height = height_;
+        const auto dpi = dpi_;
+        const bool visible = MeasureClient();
+        const bool current = visible && width == width_ && height == height_ && dpi == dpi_;
+        if (!published_ || !current) {
+            covered_ = covered_ && current;
+            if (!Retire() || !visible) return;
             // A presented SDL flip chain can leave the parent in flip mode even
             // after its final COM reference is gone. ANGLE's bitblt chain gets a
-            // fresh child that has never hosted a flip chain.
-            child_ = CreatePresentationChild(hwnd_, width_, height_);
+            // fresh child that has never hosted a flip chain; the covering child is one.
+            if (!std::exchange(covered_, false)) child_ = CreatePresentationChild(hwnd_, width_, height_);
             const auto generation = window_->SurfaceGeneration() + 1;
             window_->AllowPublication(generation);
             // D3D11's pbuffer texture origin is checked by the presentation regression.
@@ -144,20 +163,46 @@ public:
     }
 
 private:
+    // Keeps only a covering child, which no surface has used yet.
+    bool Retire() {
+        // Invalidation persists across ticks even if the parent returns to its old size.
+        published_ = false;
+        window_->BeginInvalidation();
+        window_->ServiceOwnerWork();
+        if (!window_->Detached()) return false;
+        if (child_ && !covered_) DestroyWindow(std::exchange(child_, nullptr));
+        return true;
+    }
+
+    // False without a drawable client area; the recorded geometry is then kept.
+    bool MeasureClient() {
+        RECT rect{};
+        if (!IsWindowVisible(hwnd_) || IsIconic(hwnd_) || !GetClientRect(hwnd_, &rect) || rect.right <= 0 ||
+            rect.bottom <= 0)
+            return false;
+        width_ = rect.right;
+        height_ = rect.bottom;
+        dpi_ = GetDpiForWindow(hwnd_);
+        return true;
+    }
+
     HWND hwnd_{};
     HWND child_{};
     UINT_PTR timer_{};
     LONG width_{}, height_{};
     UINT dpi_{};
-    bool published_{}, servicing_{};
+    bool published_{}, covered_{}, servicing_{};
     std::shared_ptr<NativeWindow> window_;
     std::function<void()> cleanup_;
     std::shared_ptr<HwndTarget> keepalive_;
 };
 }  // namespace
 
-std::shared_ptr<GameWindowTarget> CreateGameWindowTarget(void* hwnd, std::shared_ptr<NativeWindow> window) {
-    return std::make_shared<HwndTarget>(static_cast<HWND>(hwnd), std::move(window));
+std::shared_ptr<GameWindowTarget> CreateGameWindowTarget(void* hwnd, std::shared_ptr<NativeWindow> window,
+                                                         const SDL_Surface* picture) {
+    auto target = std::make_shared<HwndTarget>(static_cast<HWND>(hwnd), std::move(window));
+    if (picture) target->Cover(*picture);
+    return target;
 }
 
 void DestroyGameRenderer(void* opaque) {

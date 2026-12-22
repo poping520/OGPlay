@@ -89,19 +89,26 @@ WindowBorders GameWindowBorders(void* nswindow) noexcept {
 
 namespace ogplay::hal::macos {
 namespace {
-void RemoveSdlMetalView(NSWindow* host, NSInteger tag) {
+// The web content host moves SDL's content view into a container, so the views may be nested, and SDL then adds
+// the next renderer's view beside the one it no longer finds.
+void CollectSdlMetalViews(NSView* parent, NSInteger tag, NSMutableArray<NSView*>* found) {
+    for (NSView* child in parent.subviews) {
+        if (child.tag == tag) [found addObject:child];
+        CollectSdlMetalViews(child, tag, found);
+    }
+}
+
+void RemoveSdlMetalViews(NSArray<NSView*>* views) {
     @autoreleasepool {
-        for (NSView* child in [host.contentView.subviews copy]) {
-            if (child.tag == tag) {
-                // DestroyRenderer intentionally keeps this view reusable. Release
-                // its drawable pool before discarding it; only ANGLE owns output now.
-                if ([child.layer isKindOfClass:CAMetalLayer.class]) {
-                    CAMetalLayer* layer = (CAMetalLayer*)child.layer;
-                    layer.device = nil;
-                    layer.drawableSize = CGSizeMake(1, 1);
-                }
-                [child removeFromSuperview];
+        for (NSView* view in views) {
+            // DestroyRenderer intentionally keeps this view reusable. Release
+            // its drawable pool before discarding it; only ANGLE owns output now.
+            if ([view.layer isKindOfClass:CAMetalLayer.class]) {
+                CAMetalLayer* layer = (CAMetalLayer*)view.layer;
+                layer.device = nil;
+                layer.drawableSize = CGSizeMake(1, 1);
             }
+            [view removeFromSuperview];
         }
     }
 }
@@ -109,14 +116,22 @@ void RemoveSdlMetalView(NSWindow* host, NSInteger tag) {
 class MetalWindowTarget final : public GameWindowTarget, public std::enable_shared_from_this<MetalWindowTarget> {
 public:
     MetalWindowTarget(NSWindow* host, std::shared_ptr<NativeWindow> window, NSInteger sdl_view_tag)
-        : host_(host), sdl_view_tag_(sdl_view_tag), window_(std::move(window)) {
+        : host_(host), window_(std::move(window)) {
         view_ = [[OGPlayMetalHostView alloc] initWithFrame:host.contentView.bounds];
         // The view hosts the Metal layer itself, without a bitmap-backed
         // container layer. Keep its geometry fixed while a generation is attached.
         view_.autoresizingMask = NSViewNotSizable;
-        NSView* sdl_view = sdl_view_tag_ ? [host.contentView viewWithTag:sdl_view_tag_] : nil;
-        [host.contentView addSubview:view_ positioned:sdl_view ? NSWindowBelow : NSWindowAbove relativeTo:sdl_view];
-        if (!sdl_view) sdl_view_tag_ = 0;
+        @autoreleasepool {
+            auto* found = [NSMutableArray<NSView*> new];
+            if (sdl_view_tag) CollectSdlMetalViews(host.contentView, sdl_view_tag, found);
+            // Join the SDL view's own parent: SDL's content view paints an opaque background over anything below it.
+            if (NSView* sdl_view = found.firstObject) {
+                sdl_views_ = found;
+                [sdl_view.superview addSubview:view_ positioned:NSWindowBelow relativeTo:sdl_view];
+            } else {
+                [host.contentView addSubview:view_ positioned:NSWindowAbove relativeTo:nil];
+            }
+        }
     }
 
     void Start() {
@@ -150,7 +165,10 @@ public:
 
     void Service() override {
         @autoreleasepool {
-            if (sdl_view_tag_ && shown_->load()) RemoveSdlMetalView(host_, std::exchange(sdl_view_tag_, 0));
+            if (sdl_views_ && shown_->load()) {
+                RemoveSdlMetalViews(sdl_views_);
+                sdl_views_ = nil;
+            }
             if (window_->Returning() || !window_->Requested()) {
                 Release();
                 return;
@@ -172,7 +190,7 @@ public:
             if (!layer_) {
                 layer_ = [OGPlayMetalLayer layer];
                 layer_->timingWindow = window_;
-                if (sdl_view_tag_) layer_->firstShown = shown_;
+                if (sdl_views_) layer_->firstShown = shown_;
                 layer_.frame = NSMakeRect(0, 0, size.width, size.height);
                 layer_.contentsScale = scale;
                 layer_.drawableSize = CGSizeMake(size.width * scale, size.height * scale);
@@ -202,7 +220,7 @@ private:
     NSTimer* timer_;
     NSSize size_{};
     CGFloat scale_{};
-    NSInteger sdl_view_tag_{};
+    NSArray<NSView*>* sdl_views_;  // cover the new layer until its first frame is on screen
     std::shared_ptr<std::atomic<bool>> shown_{std::make_shared<std::atomic<bool>>(false)};
     std::uint64_t generation_{};
     std::shared_ptr<NativeWindow> window_;

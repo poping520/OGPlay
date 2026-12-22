@@ -148,6 +148,52 @@ TEST_CASE("GPU present Windows HWND handoff freezes dimensions and reclaims SDL 
     CHECK_FALSE(IsWindow(static_cast<HWND>(closing.handle)));
 }
 
+TEST_CASE("GPU present Windows handoff keeps the last CPU frame on screen until the first swap") {
+    using namespace ogplay::hal;
+    SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+    auto host = CreateSdlWindowInput();
+    if (host->BackendName() != "windows") return;
+    host->Open({.title = "OGPlay HWND cover", .width = 160, .height = 100});
+    std::vector<std::uint8_t> frame(160 * 100 * 4, 255);
+    for (std::size_t pixel = 0; pixel < frame.size(); pixel += 4) {
+        const bool top = pixel < frame.size() / 2;
+        frame[pixel] = top ? 255 : 0;
+        frame[pixel + 1] = 0;
+        frame[pixel + 2] = top ? 0 : 255;
+    }
+    host->PresentRgba8(frame, 160, 100);
+    const auto window = host->PresentationWindow();
+    window->Request();
+    host->ServicePresentationWindow();
+    auto* sdl = SDL_GetWindowFromID(host->State().id);
+    CHECK(SDL_GetRenderer(sdl) == nullptr);
+    const auto target = window->Attach();
+    REQUIRE(target.handle);
+    // Nothing swaps here: the published child itself must show the frame.
+    const auto dc = GetDC(static_cast<HWND>(target.handle));
+    REQUIRE(dc);
+    CHECK(GetPixel(dc, 80, 20) == RGB(255, 0, 0));
+    CHECK(GetPixel(dc, 80, 80) == RGB(0, 0, 255));
+    ReleaseDC(static_cast<HWND>(target.handle), dc);
+    POINT origin{};
+    REQUIRE(ClientToScreen(static_cast<HWND>(target.handle), &origin));
+    const auto screen = GetDC(nullptr);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    while (GetPixel(screen, origin.x + 80, origin.y + 20) != RGB(255, 0, 0) &&
+           std::chrono::steady_clock::now() < deadline) {
+        host->PumpEvents();
+        DwmFlush();
+    }
+    CHECK(GetPixel(screen, origin.x + 80, origin.y + 20) == RGB(255, 0, 0));
+    CHECK(GetPixel(screen, origin.x + 80, origin.y + 80) == RGB(0, 0, 255));
+    ReleaseDC(nullptr, screen);
+    window->Detach();
+    window->ReturnToCpu();
+    host->ServicePresentationWindow();
+    CHECK(host->CpuPresentationReady());
+    host->Close();
+}
+
 TEST_CASE("GPU present Windows D3D11 presents all source formats with matching orientation and letterbox") {
     using namespace ogplay;
     SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);

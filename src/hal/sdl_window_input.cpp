@@ -678,9 +678,10 @@ public:
             } else if (native_window_->Requested()) {
                 try {
                     if (!hwnd_target_) {
+                        const auto picture = CaptureShownFrame();
+                        hwnd_target_ = windows::CreateGameWindowTarget(Win32Handle(), native_window_, picture.get());
                         DestroyFrameTexture();
                         if (renderer_) windows::DestroyGameRenderer(std::exchange(renderer_, nullptr));
-                        hwnd_target_ = windows::CreateGameWindowTarget(Win32Handle(), native_window_);
                     }
                     hwnd_target_->Service();
                 } catch (...) {
@@ -813,6 +814,13 @@ public:
         }
         base::PerfAdd(base::PerfCounter::present_uploads);
         base::PerfAdd(base::PerfCounter::present_upload_ns, Clock::SteadyTimestampNs() - upload_start);
+        DrawFrameTexture();
+        if (!SDL_RenderPresent(renderer_)) throw SdlError("SDL_RenderPresent");
+        ++present_count_;
+    }
+
+private:
+    void DrawFrameTexture() {
         int output_width{};
         int output_height{};
         if (!SDL_GetCurrentRenderOutputSize(renderer_, &output_width, &output_height)) {
@@ -821,7 +829,7 @@ public:
         if (output_width <= 0 || output_height <= 0) {
             throw std::runtime_error("SDL render output dimensions are invalid");
         }
-        const auto layout = FitDisplayRect(width, height, static_cast<std::uint32_t>(output_width),
+        const auto layout = FitDisplayRect(texture_width_, texture_height_, static_cast<std::uint32_t>(output_width),
                                            static_cast<std::uint32_t>(output_height));
         const SDL_FRect destination{static_cast<float>(layout.x), static_cast<float>(layout.y),
                                     static_cast<float>(layout.width), static_cast<float>(layout.height)};
@@ -832,11 +840,23 @@ public:
         if (!SDL_RenderTexture(renderer_, texture_, nullptr, &destination)) {
             throw SdlError("SDL_RenderTexture");
         }
-        if (!SDL_RenderPresent(renderer_)) throw SdlError("SDL_RenderPresent");
-        ++present_count_;
     }
 
-private:
+    // The picture last presented, redrawn because a flip chain's back buffer is undefined after a present.
+    // Null before the first frame, or when the renderer cannot supply it: the handoff only loses its cover then.
+    std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> CaptureShownFrame() {
+        std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> picture{nullptr, SDL_DestroySurface};
+        if (!renderer_ || !texture_ || render_device_reset_.load(std::memory_order_relaxed)) return picture;
+        try {
+            DrawFrameTexture();
+        } catch (const std::runtime_error&) {
+            return picture;
+        }
+        picture.reset(SDL_RenderReadPixels(renderer_, nullptr));
+        if (picture) picture.reset(SDL_ConvertSurface(picture.get(), SDL_PIXELFORMAT_XRGB8888));
+        return picture;
+    }
+
     // The dialog needs a free, visible cursor; a game that keeps running gets its own cursor state back.
     bool ShowMacCloseDialog(const CloseConfirmation& text) {
         const bool relative = SDL_GetWindowRelativeMouseMode(window_);

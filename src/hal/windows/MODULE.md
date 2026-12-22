@@ -155,6 +155,9 @@ native beforeunload 事件不重复运行已捕获的监听器。主框架 video
 
 ## 游戏呈现 HWND
 
+子 HWND 在 ANGLE 首次 swap 前没有内容。SDL owner 因此先读回当前画面，用 GDI 画到新建的子 HWND 上，
+再销毁 SDL renderer，最后才发布；DWM 显示这份 GDI 像素直到首次 swap 替换，交接期间不出现空画面。
+只在每次交接时读回一次；没有 CPU 帧或读回失败时不画，交接照常进行。
 SDL owner 在发布 HWND 前销毁帧纹理及 renderer。D3D11 路径临时持有 renderer 的真实交换链和
 device，销毁后 ClearState/Flush 并释放临时引用，最后一次交换链 Release 必须为零；失败明确报错，
 不发布仍被 SDL 占用的目标。ANGLE 使用全客户区宿主子 HWND：SDL 的 flip 交换链实际呈现后，

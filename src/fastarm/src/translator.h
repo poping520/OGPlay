@@ -88,7 +88,6 @@ public:
     // May flush the arena, which invalidates every op index held by the caller; `flushed` reports that.
     bool FindOrTranslate(std::uint32_t pc, std::uint32_t& entry, bool& flushed);
 
-    [[nodiscard]] bool Contains(std::uint32_t pc) const { return traces_.contains(pc); }
 
     // Removes every trace that contains guest code in [start, end), at least; no trace may be running. Direct branches to
     // them become unresolved again. Returns the pcs where they started, which must not stay in the jump cache.

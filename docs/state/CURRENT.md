@@ -90,7 +90,7 @@ Linux x64 第一阶段：release CLI 与 dev 单元测试可构建，HAL、WebVi
 - [FastArm](../../src/fastarm/MODULE.md) P8 已完成 macOS arm64 复审。M1 Pro 上，《Wild Blood》国王村教学、MC3 第一关屋顶的帧率分别达到 Dynarmic 的 84.9% 和 79.0%。
   完整测量记录见提交 `ae6228ec6` 中的 `docs/tasks/FASTARM.md`，验证边界见[已知问题](KNOWN-ISSUES.md#fastarm-performance)。
 - [Probe 3D](../../samples/probe/README.md#3d-性能测试) 已重做为接近真实 3D 游戏的负载（`workload=2`，与旧成绩不可比）。M1 Pro 基线：
-  Dynarmic 约 105 FPS，FastArm P8 约 66 FPS。
+  Dynarmic 约 105 FPS，FastArm 约 78 FPS。
 - iOS（[ios](../../ios/MODULE.md)）：普通签名默认使用 [FastArm](../../src/fastarm/MODULE.md)，iPhone 15 Pro Max（17.3.1）无调试器实测《糖果铺》和《神庙逃亡 2》交互、退出与同进程再启动。
   同机 FastArm Release 运行 MC3，越过 EGL 选配置错误，显示 Gameloft 片头，600 帧后按测试设置退出，退出码 0；菜单与关卡未验（`.local/ios-mc3-fix/mc3.log`）。
   TrollStore/越狱 Dynarmic 移植已验收（2026-12-19），暂不发布版本，IPA 由 `ios/scripts/package_ipa.sh` 本地生成；缺口见 [IOS-1](KNOWN-ISSUES.md#ios-host)。iPhone 11、iOS 16.2 经 TrollStore Open with JIT 启动《糖果铺》，

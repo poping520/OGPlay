@@ -88,7 +88,7 @@ struct CpuOptions {
     // 8 bytes per op, plus 12 bytes of cold side data; the host commits the memory as it is used.
     std::uint32_t code_cache_ops = 1U << 20;
     // Approximate instructions between samples for choosing a trace form. Zero throws std::invalid_argument.
-    std::uint32_t profile_interval = 8192;
+    std::uint32_t profile_interval = 16384;
     const InstructionSource* instructions = nullptr;  // defaults to the shared AddressSpace
     bool integer_divide = false;                      // optional ARMv7 SDIV/UDIV extension
     // Optional register-only alternative to Host::OnSupervisorCall. Use the borrowed

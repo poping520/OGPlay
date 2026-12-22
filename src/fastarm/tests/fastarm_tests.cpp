@@ -604,6 +604,107 @@ void NeonDifferential(std::uint64_t programs) {
     Report("NEON differential: " + std::to_string(total) + " instructions");
 }
 
+// VDUP from a core register, transfers of one 32-bit lane and Thumb's STRD of one register twice.
+void DuplicateAndLaneDifferential() {
+    Machine ref(Backend::Reference), fast(DefaultBackend());
+    test::Random random(11);
+    const auto run = [&](std::uint32_t word, bool thumb, std::uint32_t address) {
+        for (auto& v : ref.cpu.Vfp().regs)
+            v = random.Next();
+        fast.cpu.Vfp() = ref.cpu.Vfp();
+        std::array<std::uint32_t, 15> registers{};
+        for (auto& v : registers)
+            v = random.Next();
+        registers[2] = address;
+        registers[3] = 12;
+        StopReason reasons[2]{};
+        for (Machine* m : {&ref, &fast}) {
+            for (unsigned i = 0; i < 64; ++i)
+                m->low.data[i] = static_cast<std::uint8_t>(i * 7 + 1);
+            if (thumb)
+                m->LoadThumb({std::uint16_t(word >> 16), std::uint16_t(word), 0xDF00});
+            else
+                m->Load({word, 0xEF000000});
+            std::copy(registers.begin(), registers.end(), m->cpu.State().regs.begin());
+            m->cpu.State().regs[15] = kCodeBase;
+            m->cpu.State().cpsr = thumb ? 0x30 : 0x10;
+            reasons[m == &fast] = m->cpu.Run(1000).reason;
+        }
+        Check(reasons[0] == reasons[1] && ref.cpu.State().regs == fast.cpu.State().regs &&
+                  ref.cpu.Vfp().regs == fast.cpu.Vfp().regs && std::memcmp(ref.low.data, fast.low.data, 64) == 0,
+              "duplicate or lane " + Hex(word) + " at " + Hex(address));
+    };
+    for (std::uint32_t size : {0x00400000U, 0x00000020U, 0U}) {
+        for (std::uint32_t q : {0U, 0x00200000U}) {
+            for (std::uint32_t rt = 0; rt < 15; ++rt)
+                run(0xEE800B10 | size | q | random.Below(8) << 17 | random.Below(2) << 7 | rt << 12, false, kDataBase);
+        }
+    }
+    for (std::uint32_t address : {kDataBase + 16, kDataBase + 18, 0xFFFF0000U}) {
+        for (std::uint32_t lane : {0U, 1U}) {
+            for (std::uint32_t load : {0U, 1U}) {
+                for (std::uint32_t rm : {15U, 13U, 3U}) {
+                    run(0xF4820800 | load << 21 | random.Below(2) << 22 | random.Below(16) << 12 | lane << 7 | rm,
+                        false, address);
+                }
+            }
+        }
+        for (std::uint32_t rt : {0U, 1U, 7U, 14U}) {
+            run(0xE9C20001 | rt << 12 | rt << 8, true, address);  // offset
+            run(0xE9620001 | rt << 12 | rt << 8, true, address);  // decrement before
+            run(0xE8E20001 | rt << 12 | rt << 8, true, address);  // increment after
+        }
+    }
+}
+
+// Advanced SIMD between scalar VFP, where the kernel only switches the modes of the host if the operands call for it. The
+// elements are close to the limits of that decision.
+void NeonInScalarModes(std::uint64_t programs) {
+    constexpr std::uint32_t kExponents[] = {0,   1,   24,  51,  75,  76,  77,  101, 102,
+                                            126, 127, 128, 178, 251, 252, 253, 254, 255};
+    constexpr std::uint32_t kFractions[] = {0, 1, 0x3FFFFF, 0x400000, 0x7FFFFF};
+    Machine ref(Backend::Reference), fast(DefaultBackend());
+    test::Random random(7);
+    std::uint64_t total = 0;
+    for (std::uint64_t i = 0; i < programs; i++) {
+        const std::uint32_t narrow = random.Below(12);  // most programs stay clear of NaN and denormal numbers
+        std::vector<std::uint32_t> code;
+        while (code.size() < 12) {
+            code.push_back(0xEE300A20U | random.Below(8) << 12 | random.Below(8) << 16 | random.Below(8));  // VADD.F32
+            auto w = 0xF2000000U | (random.Next() & 0x1FFFFFF);
+            while (DecodeNeon(w).op < NeonOp::Recpe)
+                w = 0xF2000000U | (random.Next() & 0x1FFFFFF);
+            code.push_back(w);
+        }
+        code.push_back(0xEF000000);
+        for (auto& v : ref.cpu.Vfp().regs) {
+            const std::uint32_t exponent =
+                narrow != 0 ? 76 + random.Below(177) : kExponents[random.Below(std::size(kExponents))];
+            const std::uint32_t fraction =
+                random.Below(2) != 0 ? random.Next() & 0x7FFFFF : kFractions[random.Below(std::size(kFractions))];
+            v = random.Below(8) == 0 ? 0 : exponent << 23 | fraction;
+            v |= random.Next() & 0x80000000;
+        }
+        if (narrow == 1) ref.cpu.Vfp().regs[random.Below(64)] = random.Next();
+        ref.cpu.Vfp().fpscr = random.Next() & (random.Below(4) != 0 ? 0x03000000 : 0x07C00000);
+        fast.cpu.Vfp() = ref.cpu.Vfp();
+        for (Machine* m : {&ref, &fast}) {
+            m->Load(code);
+            m->cpu.State().regs[15] = kCodeBase;
+            m->cpu.State().cpsr = 0x10;
+        }
+        const auto a = ref.cpu.Run(1000), b = fast.cpu.Run(1000);
+        total += a.executed;
+        if (!SameResult(a, b) || a.executed != code.size() || ref.cpu.Vfp().regs != fast.cpu.Vfp().regs ||
+            ref.cpu.Vfp().fpscr != fast.cpu.Vfp().fpscr) {
+            Check(false, "NEON in scalar modes " + std::to_string(i) + " FPSCR " + Hex(ref.cpu.Vfp().fpscr) + "/" +
+                             Hex(fast.cpu.Vfp().fpscr));
+            return;
+        }
+    }
+    Report("NEON in scalar modes: " + std::to_string(total) + " instructions");
+}
+
 void ExclusiveTests(Backend backend) {
     const std::string name = std::string(BackendName(backend)) + " exclusive ";
     Machine m(backend);
@@ -1510,6 +1611,8 @@ int main(int argc, char** argv) {
     }
     const std::uint64_t programs = argc > 1 ? std::strtoull(argv[1], nullptr, 10) : 3000;
     NeonDifferential(programs);
+    DuplicateAndLaneDifferential();
+    NeonInScalarModes(programs);
     for (const bool vfp : {false, true}) {
         for (const bool thumb : {false, true}) {
             DifferentialTest(programs, thumb, vfp);

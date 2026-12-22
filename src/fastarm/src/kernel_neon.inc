@@ -1,9 +1,8 @@
-// x27: 0 host, 1 VFP, bit 32 Advanced SIMD. Only the first transition saves the caller's
-// environment. Switching guest modes keeps cumulative FPSR (including QC) live.
+// x27: 0 host, bit 32 Advanced SIMD, otherwise scalar VFP and the lower half is a count, see COUNT_VISITS. Only the first
+// transition saves the caller's environment. Switching guest modes keeps cumulative FPSR (including QC) live.
 fa_fpsr_mask:
     .long 0x0800009f
 fa_neon_start:
-    cbz     x27, fa_vfp_start
     mov     w16, #0x03000000
     mov     x27, #(1 << 32)
     str     x27, [x25, #FA_CTX_VFP_ACTIVE]
@@ -12,10 +11,70 @@ fa_neon_start:
     add     x16, x20, x16
     br      x16
 
+// Saturation only needs the guest's FPSR.
+.macro SIMD_FLAGS
+    cbz     x27, fa_vfp_start
+.endm
+
+// Advanced SIMD flushes denormal numbers and has a default NaN, scalar VFP does what FPSCR says. Where the two alternate,
+// as in most vectorised code, writing FPCR each time costs more than all the rest. So as long as x27 allows it, an
+// operation runs in the modes of scalar VFP if it can be seen from its operands that this makes no difference.
+// SIMD_ENV is in front of the body and SIMD_VISIT behind it; the body starts again if the modes have to be switched.
 .macro SIMD_ENV
-    tbnz    x27, #32, 98f
-    b       fa_neon_start
+    tbz     x27, #32, 97f
 98:
+.endm
+
+// `loads` fetches the operands, `count` registers from v4 on.
+.macro SIMD_VISIT count, loads:vararg
+97: cbz     w27, 96f
+    sub     w27, w27, #1
+    cbz     w27, 95f
+    add     x15, x25, #FA_CTX_VFP
+    \loads
+    SIMD_CHECK \count
+    cbz     w16, 98b
+95: b       fa_neon_start
+96: b       fa_vfp_start
+.endm
+
+// w16 = 0 if each element of the first `count` registers from v4 on is zero or has a magnitude from 2^-51 to below
+// 2^126. Then no result, not even the product in VMLA or its sum with the third operand, is tiny, no estimate is, and
+// there is no NaN to pass on. Without the sign, 2^-51 is 76 << 24, and subtracting that makes zero the largest value but
+// for those below 2^-51. Uses v3 to v7.
+.macro SIMD_CHECK count
+    add     v4.4s, v4.4s, v4.4s
+    .if \count > 1
+    add     v5.4s, v5.4s, v5.4s
+    .endif
+    .if \count > 2
+    add     v6.4s, v6.4s, v6.4s
+    .endif
+    movi    v3.4s, #76, lsl #24
+    .if \count > 1
+    umax    v7.4s, v4.4s, v5.4s
+    .else
+    mov     v7.16b, v4.16b
+    .endif
+    .if \count > 2
+    umax    v7.4s, v7.4s, v6.4s
+    sub     v6.4s, v6.4s, v3.4s
+    .endif
+    sub     v4.4s, v4.4s, v3.4s
+    .if \count > 1
+    sub     v5.4s, v5.4s, v3.4s
+    umax    v4.4s, v4.4s, v5.4s
+    .endif
+    .if \count > 2
+    umax    v4.4s, v4.4s, v6.4s
+    .endif
+    movi    v3.4s, #180, lsl #24
+    movi    v5.4s, #253, lsl #24
+    cmhi    v4.4s, v4.4s, v3.4s
+    cmhs    v7.4s, v7.4s, v5.4s
+    orr     v4.16b, v4.16b, v7.16b
+    umaxv   s4, v4.4s
+    fmov    w16, s4
 .endm
 
 .macro TLS_BODY a, x, y
@@ -143,6 +202,32 @@ fa_store_exclusive:
     FAMILY2 LDREX, LDREX_BODY
     FAMILY2 STREX, STREX_BODY
 
+// Those of VECTOR_BODY.
+.macro SIMD_OPERANDS r, mode, shape, lane
+    ubfx    w26, w17, #8, #8
+    and     w16, w17, #255
+    .ifc \mode,unary
+    ldr     \r\()4, [x15,x26]
+    .else
+    ldr     \r\()4, [x15,x16]
+    .if \lane
+    add     x26, x15, x26
+    ld1r    {v5.\shape}, [x26]
+    .else
+    ldr     \r\()5, [x15,x26]
+    .endif
+    .endif
+    .ifc \mode,mac
+    lsr     w16, w17, #16
+    ldr     \r\()6, [x15,x16]
+    .endif
+.endm
+.macro SIMD_LAST_OPERANDS r
+    and     w16, w17, #255
+    mov     v4.16b, v0.16b
+    ldr     \r\()5, [x15,x16]
+.endm
+
 // The payload contains byte offsets relative to the VFP file. A separate table is
 // generated at assembly time, so the threaded kernel never decodes an instruction.
 .macro VECTOR_BODY insn, mode, r, shape, fp=0, lane=0
@@ -151,7 +236,7 @@ fa_store_exclusive:
     SIMD_ENV
     .endif
     .ifc \mode,sat
-    SIMD_ENV
+    SIMD_FLAGS
     .endif
     add     x15, x25, #FA_CTX_VFP
     ubfx    w26, w17, #8, #8
@@ -181,6 +266,17 @@ fa_store_exclusive:
     .endif
     str     \r\()0, [x15,x17]
     NEXT
+    .if \fp
+    .ifc \mode,unary
+    SIMD_VISIT 1, SIMD_OPERANDS \r, \mode, \shape, \lane
+    .else
+    .ifc \mode,mac
+    SIMD_VISIT 3, SIMD_OPERANDS \r, \mode, \shape, \lane
+    .else
+    SIMD_VISIT 2, SIMD_OPERANDS \r, \mode, \shape, \lane
+    .endif
+    .endif
+    .endif
 .endm
 .macro BYTES insn, mode
     VECTOR_BODY \insn, \mode, d, 8b
@@ -205,12 +301,16 @@ fa_store_exclusive:
     VECTOR_BODY \insn, \mode, d, 2s, 1, \lane
     VECTOR_BODY \insn, \mode, q, 4s, 1, \lane
 .endm
+.macro SIGNS insn                       // the same in all modes
+    VECTOR_BODY \insn, unary, d, 2s
+    VECTOR_BODY \insn, unary, q, 4s
+.endm
 .macro SHIFT_RANGE insn, r, dest, src, bits, narrow
     .set amount, 1
     .rept \bits
     TABLE_ENTRY
     .if \narrow
-    SIMD_ENV
+    SIMD_FLAGS
     .endif
     add     x15, x25, #FA_CTX_VFP
     and     w16, w17, #255
@@ -315,6 +415,30 @@ fa_store_exclusive:
     .endr
 .endm
 
+// One lane of 32 bits. The payload is its offset in Context.
+.macro WORD load
+    .irp a, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
+    TABLE_ENTRY
+    lsr     w16, w\a, #12
+    and     w26, w\a, #3
+    .if \load
+    ldr     x16, [x22,x16,lsl #3]
+    .else
+    ldr     x16, [x23,x16,lsl #3]
+    .endif
+    cbnz    w26, 9f
+    cbz     x16, 9f
+    .if \load
+    ldr     s0, [x16,x\a]
+    str     s0, [x25,x17]
+    .else
+    ldr     s0, [x25,x17]
+    str     s0, [x16,x\a]
+    .endif
+    SLOW_TAIL
+    .endr
+.endm
+
 // Interleaved structures with unit register stride. x15 is the base, published by MOV.
 // Whole structures use one host load/store, with both sides staged before writeback.
 .macro INTERLEAVE load, count, shape, bytes, r
@@ -396,6 +520,42 @@ fa_store_exclusive:
     SHUFFLE \first, \second, q, 4s
 .endm
 
+// A lane at a byte offset.
+.macro DUPLICATE_TO reg, shape
+    TABLE_ENTRY
+    add     x15, x25, #FA_CTX_VFP
+    and     w16, w17, #255
+    lsr     w17, w17, #16
+    add     x16, x15, x16
+    ld1r    {v0.\shape}, [x16]
+    str     \reg, [x15,x17]
+    NEXT
+.endm
+.macro DUPLICATE ignored
+    DUPLICATE_TO d0, 8b
+    DUPLICATE_TO q0, 16b
+    DUPLICATE_TO d0, 4h
+    DUPLICATE_TO q0, 8h
+    DUPLICATE_TO d0, 2s
+    DUPLICATE_TO q0, 4s
+.endm
+.macro DUPLICATE_CORE_TO reg, shape
+    .irp a, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
+    TABLE_ENTRY
+    dup     v0.\shape, w\a
+    str     \reg, [x25,x17]
+    NEXT
+    .endr
+.endm
+.macro DUPLICATES_OF_CORE ignored
+    DUPLICATE_CORE_TO d0, 8b
+    DUPLICATE_CORE_TO q0, 16b
+    DUPLICATE_CORE_TO d0, 4h
+    DUPLICATE_CORE_TO q0, 8h
+    DUPLICATE_CORE_TO d0, 2s
+    DUPLICATE_CORE_TO q0, 4s
+.endm
+
 .macro COPY last
     .irp reg, d0,q0
     TABLE_ENTRY
@@ -421,6 +581,9 @@ fa_store_exclusive:
     \insn   v0.\shape,v0.\shape,v1.\shape
     str     \reg\()0, [x15,x17]
     NEXT
+    .if \fp
+    SIMD_VISIT 2, SIMD_LAST_OPERANDS \reg
+    .endif
 .endm
 .macro FORWARD insn, narrow, wide, fp
     LAST_RESULT \insn, \narrow, d, \fp

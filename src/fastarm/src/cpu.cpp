@@ -234,7 +234,7 @@ struct Cpu::Impl : KernelOwner {
         std::uint64_t executed = 0;
         bool jumped = false;
         while (executed < kMaxTraceInstructions && !stopped && !jumped &&
-               (InItBlock() || !translator.Contains(regs[15]))) {
+               (InItBlock() || jump_cache[JumpSlot(regs[15])].pc != regs[15])) {
             executed += StepOnce(jumped);
         }
         return executed;
@@ -299,6 +299,14 @@ struct Cpu::Impl : KernelOwner {
         return static_cast<std::uint64_t>(limit - budget);
     }
 
+    // For the end of a budget: is there a trace at regs[15] that cannot exceed what is left?
+    [[nodiscard]] bool TraceFits(std::uint64_t remaining) const {
+        const JumpEntry& slot = jump_cache[JumpSlot(regs[15])];
+        if (slot.pc != regs[15]) return false;
+        const auto header = static_cast<std::uint32_t>((slot.entry - kJumpCacheBytes) / 8);
+        return translator.Info(header).ordinal <= remaining;
+    }
+
     void RunSlice(std::uint64_t limit) {
         const std::uint32_t start = regs[15];
         if (kernel.fused) {
@@ -344,8 +352,14 @@ struct Cpu::Impl : KernelOwner {
                 Stop(StopReason::HaltRequested);
             } else if (remaining == 0) {
                 Stop(StopReason::BudgetExhausted);
-            } else if (remaining <= kMaxTraceInstructions || InItBlock() || VectorMode()) {
+            } else if (InItBlock() || VectorMode()) {
                 result.executed += StepOnce(jumped);
+            } else if (remaining <= kMaxTraceInstructions) {
+                if (options.backend != Backend::Reference && TraceFits(remaining)) {
+                    result.executed += RunKernel(0);
+                } else {
+                    result.executed += StepOnce(jumped);
+                }
             } else if (options.backend == Backend::Reference) {
                 // Batch the single steps so this baseline is not dominated by the loop above.
                 for (unsigned i = 0; i < kMaxTraceInstructions && !stopped; ++i) {

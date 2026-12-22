@@ -1319,6 +1319,17 @@ fa_\name\()_end:
     SPILL_GUEST
 .endm
 
+// x27 for scalar VFP in the modes `modes` of FPSCR: one more than the Advanced SIMD operations that may run in them, see
+// SIMD_ENV. None if these round in another way or use another format of half precision.
+.macro COUNT_VISITS modes
+    ubfx    w30, \modes, #22, #2
+    orr     w30, w30, \modes, lsr #26
+    mov     w27, #1
+    cbnz    w30, 94f
+    mov     w27, #(FA_NEON_VISITS + 1)
+94:
+.endm
+
 // FPSCR = w17.
 .macro SET_FPSCR
     mov     w26, #0x009f
@@ -1329,7 +1340,7 @@ fa_\name\()_end:
     str     w26, [x25, #FA_CTX_FPSCR]
     and     w26, w26, #0x07c00000
     cbz     x27, 1f
-    mov     w27, #1
+    COUNT_VISITS w26
     str     x27, [x25, #FA_CTX_VFP_ACTIVE]
     mrs     x16, fpcr
     msr     fpsr, xzr
@@ -1346,17 +1357,17 @@ fa_\name\()_end:
     cbz     x27, 3f
     ldr     w16, [x25, #FA_CTX_FPSCR]
     and     w16, w16, #0x07c00000
-    mov     w27, #1
+    COUNT_VISITS w16
     str     x27, [x25, #FA_CTX_VFP_ACTIVE]
     msr     fpcr, x16
     b       2f
 3:
     mrs     x16, fpcr
     ldr     w17, [x25, #FA_CTX_FPSCR]
-    mov     w27, #1
     str     x16, [x25, #FA_CTX_HOST_FPCR]
-    str     x27, [x25, #FA_CTX_VFP_ACTIVE]
     and     w26, w17, #0x07c00000
+    COUNT_VISITS w26
+    str     x27, [x25, #FA_CTX_VFP_ACTIVE]
     eor     x16, x16, x26
     cbz     x16, 1f
     msr     fpcr, x26

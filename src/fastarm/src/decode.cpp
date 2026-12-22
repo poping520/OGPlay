@@ -89,6 +89,11 @@ Class ClassifyVfp(std::uint32_t word) {
         if (rn != 1 || (word & 0xEF) != 0 || (rt == 15 && !load)) return Class::Slow;
         return rt == 15 ? Class::VfpFlags : Class::VfpControl;
     }
+    if ((word & 0x0F90005F) == 0x0E800010 && wide && rt != 15) {
+        const bool b = Bit(word, 22);
+        const bool h = Bit(word, 5);
+        return (b && h) || (Bit(word, 21) && Bit(rn, 0)) ? Class::Slow : Class::NeonDuplicate;
+    }
     const bool word_sized = Bits(word, 23, 22) == 0 && (wide || !Bit(word, 21));
     return word_sized && (word & 0x6F) == 0 && rt != 15 ? Class::VfpMove : Class::Slow;
 }
@@ -615,7 +620,7 @@ private:
         // As in A32: W is set only together with P.
         Set(0x004000D0 | (pre ? kPre : 0) | (Bit(h, 7) ? kUp : 0) | (pre && writeback ? kWriteback : 0) |
                 (load ? 0U : 1U) << 5 | rn << 16 | rt << 12 | rt2 << 8,
-            rt == rt2 ? Class::Slow : Class::Dual);  // the paired store takes different registers
+            Class::Dual);
     }
 
     // Data processing shared by both T32 operand kinds. `operand` as for DataImmediate and Data.
@@ -936,6 +941,7 @@ std::uint16_t MayWrite(std::uint32_t word, Class cls) {
     case Class::VfpCompare:
     case Class::VfpFlags:
     case Class::NeonData:
+    case Class::NeonDuplicate:
     case Class::Barrier:
     case Class::VfpSingle:
     case Class::TableBranch: return 0;

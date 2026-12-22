@@ -50,6 +50,9 @@
 // Most words in a VFP block transfer.
 #define FA_VFP_BLOCK_MAX 32
 
+// How many Advanced SIMD operations may run in the modes of scalar VFP before the host's are switched, see SIMD_ENV.
+#define FA_NEON_VISITS 64
+
 // Bytes in front of the check in VFP_ENVIRONMENT, see kernel_arm64.S. The check has 4 more.
 #define FA_VFP_PADDING 12
 

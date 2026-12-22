@@ -262,7 +262,7 @@ public:
         SinkCompares();
         FindDeadLinks();
         AnalyzeFlags();
-        info_[header_] = {.pc = pc};
+        info_[header_] = {.pc = pc, .ordinal = static_cast<std::uint8_t>(count_)};
         packs_.clear();
         ops_[header_] = 0;
         while (ordinal_ < count_)
@@ -732,7 +732,7 @@ private:
     // Can only be done in the format of specialised traces.
     bool NeedsCall(const Instruction& insn) const {
         if (insn.cls == Class::Barrier) return Bits(insn.word, 7, 4) != 5;
-        return insn.cls == Class::NeonData || insn.cls == Class::NeonMemory || insn.cls == Class::Saturate;
+        return (insn.cls >= Class::NeonData && insn.cls <= Class::NeonMemory) || insn.cls == Class::Saturate;
     }
 
     // Where a sequence of ops in that format ends that starts here. It goes on over simple instructions to the next one
@@ -913,7 +913,7 @@ private:
         if (f.scalar) m += f.shift * 4;
         const auto payload = n | (m << 8) | (f.d << 19);
         // A SIMD handler can leave FPCR in standard mode. The next scalar op must check it.
-        if (op >= FAdd || op == QAdd || op == QSub || op == QShl || op == QRShl || op == QShrN) environment_ = false;
+        if (op >= FAdd) environment_ = false;
 #define OFFSET(name) offsetof(VectorHandlers, name)
         // The immediate predecessor may still have the exact D or Q result in v0. A
         // memory op never advertises one: its slow path can resume with a different v0.
@@ -1009,6 +1009,7 @@ private:
                 if (f.round) break;
                 Vector(f.u ? OFFSET(UQSHRN) : OFFSET(SQSHRN), f.bits - 8 + f.shift - 1, m | (f.d << 19));
                 return;
+            case Dup: Vector(OFFSET(Dup), shape, (m + f.shift * f.bits / 8) | (f.d << 19), result); return;
             case Imm:
                 if ((f.immediate & 255) || std::uint32_t(f.immediate) != (f.immediate >> 32)) break;
                 Vector(OFFSET(Imm), q, std::uint32_t(f.immediate) | (FA_CTX_VFP / 8 + f.d));
@@ -1023,11 +1024,22 @@ private:
         const auto w = insn.word, rn = Bits(w, 19, 16), rd = Bits(w, 15, 12), rm = w & 15;
         switch (insn.cls) {
         case Class::NeonData: EmitNeon(w); return;
+        case Class::NeonDuplicate: {
+            const bool q = Bit(w, 21);
+            const unsigned d = rn + 16 * Bit(w, 7);
+            const unsigned size = Bit(w, 22) ? 0 : Bit(w, 5) ? 1 : 2;
+            Vector(offsetof(VectorHandlers, DupCore), (2 * size + q) * 16 + rd, FA_CTX_VFP + 8 * d, (q ? 64 : 32) + d);
+            return;
+        }
         case Class::NeonMemory: {
             NeonTransfer t{};
-            if (!DecodeNeonTransfer(w, t) || t.single) break;
+            if (!DecodeNeonTransfer(w, t)) break;
             const unsigned payload = (FA_CTX_VFP / 8 + t.d) | ((t.alignment - 1) << 8);
-            if (t.structures == 1) {
+            if (t.single) {
+                if (t.structures != 1 || t.replicate || t.bytes != 4) break;
+                Vector(Bit(w, 21) ? offsetof(VectorHandlers, LoadWord) : offsetof(VectorHandlers, StoreWord), rn,
+                       FA_CTX_VFP + 8 * t.d + 4 * t.lane);
+            } else if (t.structures == 1) {
                 Vector(Bit(w, 21) ? offsetof(VectorHandlers, Load) : offsetof(VectorHandlers, Store),
                        (t.registers - 1) * 16 + rn, payload);
             } else {
@@ -1597,7 +1609,12 @@ private:
             if (Bit(word, 22)) {
                 if (rn == 15) Emit(OpId::MOVI, T, 0, 0, insn.pc_operand);
                 Emit(group, rn, 0, 0, (indexed ? offset & 0xFFFF : 0) | (4U << 16));
-                Emit(load ? OpId::LDP : OpId::STP, rd, second, 0);
+                if (rd == second) {  // only Thumb has that, only for stores, and STP takes different registers
+                    Emit(OpId::STR1, rd, 0, 0);
+                    Emit(OpId::STR1, rd, 0, 0);
+                } else {
+                    Emit(load ? OpId::LDP : OpId::STP, rd, second, 0);
+                }
                 if (writeback) Emit(OpId::ADDI, rn, rn, 0, offset);
                 break;
             }

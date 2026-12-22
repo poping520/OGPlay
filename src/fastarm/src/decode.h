@@ -44,7 +44,8 @@ enum class Class : std::uint8_t {
     Exclusive,       // A32 fields, explicit second register in 11:8, byte offset in imm
     Barrier,         // DSB, DMB, ISB or CLREX
     ThreadPointer,
-    NeonData,  // Advanced SIMD, top nibble replaced with the condition
+    NeonData,       // Advanced SIMD, top nibble replaced with the condition
+    NeonDuplicate,  // VDUP from a core register
     NeonMemory,
     // VFP. `word` is the A32 encoding, which T32 shares.
     VfpData,      // VFP registers only

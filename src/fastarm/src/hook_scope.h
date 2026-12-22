@@ -53,8 +53,8 @@ private:
         std::uint64_t value = 0;
         __asm__ volatile("mrs %0, fpcr" : "=r"(context.host_fpcr));
         __asm__ volatile("mrs %0, fpsr" : "=r"(context.host_fpsr));
-        context.vfp_active = 1;
         value = context.vfp.fpscr & kFpscrControl;
+        context.vfp_active = (value & kFpscrRounding) == 0 ? FA_NEON_VISITS + 1 : 1;
         if (value != context.host_fpcr) __asm__ volatile("msr fpcr, %0" : : "r"(value));
         if ((context.host_fpsr & ~std::uint64_t{context.vfp.fpscr}) != 0) __asm__ volatile("msr fpsr, xzr");
 #endif

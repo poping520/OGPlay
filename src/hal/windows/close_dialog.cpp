@@ -499,7 +499,7 @@ private:
         }
 
         const auto middle = (box.top + box.bottom) / 2.0F;
-        auto start = box.left + kLabelInset;
+        auto edge = box.left, start = edge + kLabelInset;
         if (keyed_) {
             const auto wide = danger ? kKeyHeight : kEscKeyWidth;
             const auto left = box.left + kKeyInset;
@@ -514,10 +514,13 @@ private:
             } else {
                 Write(escape_, left + (wide - escape_.width) / 2.0F, middle - escape_.height / 2.0F - 0.5F, key_ink);
             }
-            start = left + wide + kKeyGap;
+            edge = left + wide;
+            start = edge + kKeyGap;
         }
-        const auto centred = (box.left + box.right - button.label.width) / 2.0F;
-        Write(button.label, (std::max)(start, centred), middle - button.label.height / 2.0F, ink);
+        // Halfway between the pill's centre and that of the room beside the badge.
+        const auto center = ((box.left + box.right) / 2.0F + (edge + box.right) / 2.0F) / 2.0F;
+        Write(button.label, (std::max)(start, center - button.label.width / 2.0F), middle - button.label.height / 2.0F,
+              ink);
     }
 
     // Draws the card into the canvas.

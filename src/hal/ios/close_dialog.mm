@@ -104,7 +104,8 @@ UIImage* IconPicture(const ogplay::hal::IconImage& icon) {
 }
 }  // namespace
 
-// A launcher pill: key badge at the left, label centred in the pill.
+// A launcher pill: key badge at the left, label halfway between the pill's centre and that of the room
+// beside the badge.
 @interface OGPlayDialogPill : UIControl
 @property(nonatomic, copy) NSString* label;
 @property(nonatomic) UIFont* font;
@@ -152,7 +153,7 @@ UIImage* IconPicture(const ogplay::hal::IconImage& icon) {
     [fill setFill];
     [Rounded(pill, CGRectGetHeight(pill) / 2) fill];
 
-    CGFloat start = kLabelInset;
+    CGFloat edge = 0, start = kLabelInset;
     if (self.showsKey) {
         const CGRect badge = CGRectMake(kKeyInset, CGRectGetMidY(pill) - kKeySize / 2, kKeySize, kKeySize);
         [key setFill];
@@ -179,13 +180,15 @@ UIImage* IconPicture(const ogplay::hal::IconImage& icon) {
             [glyph fill];
         }
         [glyph stroke];
-        start = CGRectGetMaxX(badge) + kKeyGap;
+        edge = CGRectGetMaxX(badge);
+        start = edge + kKeyGap;
     }
 
     NSAttributedString* text = Styled(self.label, self.font, ink);
     const CGSize size = text.size;
     const CGFloat width = std::min(std::ceil(size.width), CGRectGetMaxX(pill) - kLabelInset - start);
-    const CGFloat left = std::max(start, CGRectGetMidX(pill) - width / 2);
+    const CGFloat center = (CGRectGetMidX(pill) + (edge + CGRectGetMaxX(pill)) / 2) / 2;
+    const CGFloat left = std::max(start, center - width / 2);
     [text drawInRect:CGRectMake(left, CGRectGetMidY(pill) - size.height / 2, width, std::ceil(size.height))];
 }
 

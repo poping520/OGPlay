@@ -22,7 +22,7 @@
 
 `close_dialog.cpp` 在 SDL 线程经 JNI 调用 `GameActivity.confirmClose` 并等待回答，对话框无法显示时抛错。
 `launcher_task.cpp` 经 JNI 调用 `GameActivity.showLibrary`，供关闭确认框的“回到游戏库”选项把启动器任务带到前台；
-游戏继续运行，失败时留在游戏内。SDL 窗口代码只包含它的平台无关声明，`<jni.h>` 不出现在 hal 根目录。
+游戏随后按切到后台处理而暂停，失败时留在游戏内。SDL 窗口代码只包含它的平台无关声明，`<jni.h>` 不出现在 hal 根目录。
 
 ## 运动输入
 

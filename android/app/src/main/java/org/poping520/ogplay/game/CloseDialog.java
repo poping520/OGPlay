@@ -375,7 +375,10 @@ final class CloseDialog extends Dialog {
         }
     }
 
-    /** A launcher pill: key badge at the left, label centred in the pill. */
+    /**
+     * A launcher pill: key badge at the left, label halfway between the pill's centre and that of the room beside the
+     * badge.
+     */
     private final class Pill extends View {
         private final String label;
         private final int value;
@@ -444,6 +447,7 @@ final class CloseDialog extends Dialog {
                 shape.setColor(YELLOW);
                 canvas.drawRoundRect(-4, -4, width + 4, PILL_HEIGHT + 4, radius + 4, radius + 4, shape);
             }
+            float edge = 0;
             float start = LABEL_INSET;
             if (keyed) {
                 float x = KEY_INSET + KEY_SIZE / 2;
@@ -452,11 +456,13 @@ final class CloseDialog extends Dialog {
                 canvas.drawCircle(x, radius, KEY_SIZE / 2, shape);
                 shape.setColor(keyInk);
                 drawGlyph(canvas, x, radius);
-                start = KEY_INSET + KEY_SIZE + KEY_GAP;
+                edge = KEY_INSET + KEY_SIZE;
+                start = edge + KEY_GAP;
             }
             text.setColor(ink);
             float wide = Math.min(text.measureText(label), width - LABEL_INSET - start);
-            line(canvas, label, Math.max(start, (width - wide) / 2), radius - height(text) / 2, wide + .5f, text);
+            float center = (width / 2 + (edge + width) / 2) / 2;
+            line(canvas, label, Math.max(start, center - wide / 2), radius - height(text) / 2, wide + .5f, text);
         }
 
         private void drawGlyph(Canvas canvas, float x, float y) {

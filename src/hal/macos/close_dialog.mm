@@ -86,7 +86,8 @@ NSColor* IconGlow(NSImage* icon) {
 }
 }  // namespace
 
-// A launcher pill: key badge at the left, label centred in the pill.
+// A launcher pill: key badge at the left, label halfway between the pill's centre and that of the room
+// beside the badge.
 @interface OGPlayDialogPill : NSView
 @property(nonatomic, copy) NSString* label;
 @property(nonatomic, copy) NSString* language;
@@ -209,7 +210,7 @@ NSColor* IconGlow(NSImage* icon) {
         [outline stroke];
     }
 
-    CGFloat start = NSMinX(pill) + kLabelInset;
+    CGFloat edge = NSMinX(pill), start = edge + kLabelInset;
     if (self.showsKey) {
         const NSRect badge =
             NSMakeRect(NSMinX(pill) + kKeyInset, NSMidY(pill) - kKeyHeight / 2, [self keyWidth], kKeyHeight);
@@ -231,12 +232,14 @@ NSColor* IconGlow(NSImage* icon) {
             const NSSize size = esc.size;
             [esc drawAtPoint:NSMakePoint(NSMidX(badge) - size.width / 2, NSMidY(badge) - size.height / 2 + .5)];
         }
-        start = NSMaxX(badge) + kKeyGap;
+        edge = NSMaxX(badge);
+        start = edge + kKeyGap;
     }
 
     NSAttributedString* text = [self labelInColor:ink];
     const CGFloat width = std::min(std::ceil(text.size.width), NSMaxX(pill) - kLabelInset - start);
-    const CGFloat left = std::max(start, NSMidX(pill) - width / 2);
+    const CGFloat center = (NSMidX(pill) + (edge + NSMaxX(pill)) / 2) / 2;
+    const CGFloat left = std::max(start, center - width / 2);
     [text drawInRect:NSMakeRect(left, NSMidY(pill) - text.size.height / 2, width, text.size.height)];
 }
 

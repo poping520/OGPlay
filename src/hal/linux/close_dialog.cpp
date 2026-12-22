@@ -206,7 +206,8 @@ struct Dialog {
         cairo_stroke(cr);
     }
 
-    // A launcher pill at x, y: key badge at the left where it fits, label centred in the pill.
+    // A launcher pill at x, y: key badge at the left where it fits, label halfway between the pill's centre and
+    // that of the room beside the badge.
     void DrawPill(cairo_t* cr, int index, const Label& label, double x, double y, double w, bool keyed) const {
         const bool danger = index == kConfirm, down = pressed == index && hover == index;
         const bool lit = hover == index;
@@ -229,7 +230,7 @@ struct Dialog {
             cairo_set_line_width(cr, 2);
             cairo_stroke(cr);
         }
-        double start = x + kLabelInset;
+        double edge = x, start = edge + kLabelInset;
         if (keyed) {
             const double wide = danger ? kKeyHeight : kEscKeyWidth;
             const double center = x + kKeyInset + wide / 2;
@@ -249,9 +250,11 @@ struct Dialog {
                 const Label esc(type, "esc", kEscSize, PANGO_WEIGHT_ULTRABOLD, kUnbounded);
                 esc.Draw(cr, center - esc.width / 2, middle - esc.height / 2 - .5, key_ink);
             }
-            start = x + kKeyInset + wide + kKeyGap;
+            edge = x + kKeyInset + wide;
+            start = edge + kKeyGap;
         }
-        label.Draw(cr, std::max(start, x + (w - label.width) / 2), middle - label.height / 2, ink);
+        const double center = (x + w / 2 + (edge + x + w) / 2) / 2;
+        label.Draw(cr, std::max(start, center - label.width / 2), middle - label.height / 2, ink);
     }
 
     // Draws the dialog for a window of this size into `picture`; `scale` is window units per point.

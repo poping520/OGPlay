@@ -172,7 +172,7 @@ public final class GameActivity extends SDLActivity {
 
     /**
      * Called by the native close confirmation ("回到游戏库"): the launcher's task comes forward as from its home screen
-     * icon, and this game keeps running in its own task.
+     * icon, and this game stays paused in its own task.
      */
     @SuppressWarnings("unused")
     public void showLibrary() {

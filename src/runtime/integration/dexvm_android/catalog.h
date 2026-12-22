@@ -125,6 +125,8 @@ Decl Declare_local_PlayBillingService_Class(const Context&);
 Decl Declare_local_MarketBillingService_Class(const Context&);
 Decl Declare_local_AdvertisingIdService_Class(const Context&);
 Decl Declare_local_GmsServiceBroker_Class(const Context&);
+Decl Declare_local_GmsLocationBroker_Class(const Context&);
+Decl Declare_local_GmsLocationService_Class(const Context&);
 
 struct GooglePlaySystemPackage final {
     std::string_view name;

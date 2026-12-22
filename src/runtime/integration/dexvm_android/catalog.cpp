@@ -211,6 +211,8 @@ std::vector<dexvm::IntrinsicClassDecl> AndroidIntrinsicCatalog(const std::shared
         Declare_local_MarketBillingService_Class(context),
         Declare_local_AdvertisingIdService_Class(context),
         Declare_local_GmsServiceBroker_Class(context),
+        Declare_local_GmsLocationBroker_Class(context),
+        Declare_local_GmsLocationService_Class(context),
         Declare_android_content_res_AssetManager_Natives(context),
         Declare_android_database_CursorWindow_Natives(context),
         Declare_android_database_sqlite_SQLiteConnection_Natives(context),

@@ -32,6 +32,8 @@ Linux x64 第一阶段：release CLI 与 dev 单元测试可构建，HAL、WebVi
 | 游戏 | 平台 | 到达点 | 阻塞 / 待办 | 任务 |
 | --- | --- | --- | --- | --- |
 | 青璃 1.0.11 (`com.netease.qingli`) | Windows | Release/threaded 离线存档副本已写入 TinyDB，进入欢迎页并触发登录。关闭网络提示后达到 1550 帧上限，退出码 0 | 离线时 MPay 报访问网络出错，关闭后仍在欢迎页。后段约 3 帧/秒，PhysX 报布料模拟超时。在线登录、主菜单和玩法未验。证据 `.local/qingli-owner-20261222/dialog/` | — |
+| Red Ball 4 1.0.75 (`com.FDGEntertainment.redball4.gp`) | macOS | Release/threaded 联网全新沙盒，开启 Google Play，未再触发 GMS 定位连接失败引起的 NPE，呈现 900 帧、退出 0 | 画面、关卡与长时运行未验。证据 `.local/gms-location/redball4.log` | — |
+| Stick Hero 1.5 (`com.ketchapp.stickhero`) | macOS | Release/threaded，内购可用，未再触发商品详情为空引起的 NPE，呈现 600 帧、退出 0 | 画面、关卡、商店与长时运行未验。证据 `.local/play-sku-details/sku-com.ketchapp.stickhero.log` | — |
 | Biofrenzy (`com.zozogame.biofrenz`) | macOS | Release/threaded 原 APK 加载引擎库并停在标题 “TAP SCREEN TO CONTINUE”，约 45 秒后正常退出（`.local/biofrenz-mmap-20261222/`） | 未点击进入，玩法与 Play 许可检查未验 | — |
 | Minecraft (`com.mojang.minecraftpe`) | macOS | Release/threaded 存档副本 3 次均未见 `libminecraftpe.so+0x997c24` 调用 strcmp 崩溃，1 次呈现 600 帧、退出 0（`.local/ams-gc-es2/mc*.log`） | 另 2 次命中 [libsupport.so 偶发崩溃](KNOWN-ISSUES.md#title-validation)，玩法未验 | — |
 | Looney (`com.zynga.looney`) | macOS | Release/threaded 存档副本，12～50 秒抓帧序号从 63 增至 76，57 秒仍为 76，60 秒超时结束（`.local/ams-gc-es2/summary.log`） | 未满 300 帧，章节地图尚待手动验证 | — |

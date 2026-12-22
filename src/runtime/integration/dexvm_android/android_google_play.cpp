@@ -24,6 +24,9 @@ constexpr auto kPlayLicensingService = "Lorg/ogplay/framework/LocalPlayLicensing
 constexpr auto kPlayLicensingResponse = "Lorg/ogplay/framework/LocalPlayLicensingResponse;";
 constexpr auto kGmsServiceBroker = "Lorg/ogplay/framework/LocalGmsServiceBroker;";
 constexpr auto kGmsServiceBrokerDescriptor = "com.google.android.gms.common.internal.IGmsServiceBroker";
+constexpr auto kGmsLocationBroker = "Lorg/ogplay/framework/LocalGmsLocationBroker;";
+constexpr auto kGmsLocationService = "Lorg/ogplay/framework/LocalGmsLocationService;";
+constexpr auto kGmsLocationDescriptor = "com.google.android.gms.location.internal.IGoogleLocationManagerService";
 constexpr auto kGmsCallbacksDescriptor = "com.google.android.gms.common.internal.IGmsCallbacks";
 constexpr GooglePlaySystemPackage kSystemPackages[]{
     {"com.google.android.gsf", 10001, 19, "4.4.4", "com.google.uid.shared", 19,
@@ -60,10 +63,20 @@ constexpr GooglePlayService kServices[]{
      "com.google.android.gms.plus.service.START", kGmsServiceBroker, kGmsServiceBrokerDescriptor},
     {kGooglePlayServicesPackage, "com.google.android.gms.signin.service.SignInService",
      "com.google.android.gms.signin.service.START", kGmsServiceBroker, kGmsServiceBrokerDescriptor},
+    {kGooglePlayServicesPackage, "com.google.android.gms.drive.api.ApiService",
+     "com.google.android.gms.drive.ApiService.START", kGmsServiceBroker, kGmsServiceBrokerDescriptor},
+    {kGooglePlayServicesPackage, "com.google.android.gms.appstate.service.AppStateAndroidService",
+     "com.google.android.gms.appstate.service.START", kGmsServiceBroker, kGmsServiceBrokerDescriptor},
+    // Location needs no account: the connection succeeds. Clients only expect it to fail on a device without
+    // Play services, which they check before connecting.
+    {kGooglePlayServicesPackage, "com.google.android.location.internal.GoogleLocationManagerService",
+     "com.google.android.location.internal.GoogleLocationManagerService.START", kGmsLocationBroker,
+     kGmsServiceBrokerDescriptor},
 };
 constexpr auto kAdvertisingIdDescriptor = "com.google.android.gms.ads.identifier.internal.IAdvertisingIdService";
 constexpr auto kPlayLicensingAction = "com.android.vending.licensing.ILicensingService";
 constexpr auto kPlayLicensingListener = "com.android.vending.licensing.ILicenseResultListener";
+constexpr std::int32_t kLastCallTransaction = 0x00ffffff;  // IBinder.LAST_CALL_TRANSACTION
 constexpr auto kBinderTransactSignature = "(ILandroid/os/Parcel;Landroid/os/Parcel;I)Z";
 // LVL SDK LicenseValidator.java server response codes (distinct from Policy.*):
 //   0x000 (0): LICENSED; 0x001 (1): NOT_LICENSED; 0x002 (2): LICENSED_OLD_KEY.
@@ -346,8 +359,10 @@ Decl Declare_local_PlayLicensingResponse_Class(const Context& context) {
     return std::move(builder).Build();
 }
 
-dx::VmObjectRef ConstructGooglePlayBinder(dx::Interpreter& vm, const GooglePlayService& service) {
-    const auto binder = vm.NewIntrinsicInstance(service.binder_type);
+namespace {
+
+dx::VmObjectRef ConstructLocalBinder(dx::Interpreter& vm, std::string_view type, std::string_view descriptor) {
+    const auto binder = vm.NewIntrinsicInstance(type);
     const auto root = vm.ProtectReferences(std::array{binder});
     const auto parent = vm.Linker().ResolveDescriptor("Landroid/os/Binder;");
     const auto init = vm.Linker().FindDirectMethod(parent, "<init>", "()V");
@@ -359,10 +374,16 @@ dx::VmObjectRef ConstructGooglePlayBinder(dx::Interpreter& vm, const GooglePlayS
     // API19 Binder.queryLocalInterface assumes mDescriptor is non-null. Attach
     // no local interface so the guest's generated proxy sends the transaction
     // to onTransact below instead of casting a local object.
-    static_cast<void>(CallAndroidMethod(
-        vm, binder, "attachInterface", "(Landroid/os/IInterface;Ljava/lang/String;)V",
-        {dx::VmValue::Ref(dx::VmObjectRef{}), dx::VmValue::Ref(vm.NewStringUtf8(service.descriptor))}));
+    static_cast<void>(
+        CallAndroidMethod(vm, binder, "attachInterface", "(Landroid/os/IInterface;Ljava/lang/String;)V",
+                          {dx::VmValue::Ref(dx::VmObjectRef{}), dx::VmValue::Ref(vm.NewStringUtf8(descriptor))}));
     return binder;
+}
+
+}  // namespace
+
+dx::VmObjectRef ConstructGooglePlayBinder(dx::Interpreter& vm, const GooglePlayService& service) {
+    return ConstructLocalBinder(vm, service.binder_type, service.descriptor);
 }
 
 dx::VmObjectRef NewGooglePlayComponentName(dx::Interpreter& vm, const GooglePlayService& target) {
@@ -409,9 +430,12 @@ void PutBundleParcelable(dx::Interpreter& vm, dx::VmObjectRef bundle, const char
            {dx::VmValue::Ref(vm.NewStringUtf8(key)), dx::VmValue::Ref(value)});
 }
 
-void PutEmptyStringList(dx::Interpreter& vm, dx::VmObjectRef bundle, const char* key) {
+void PutStringList(dx::Interpreter& vm, dx::VmObjectRef bundle, const char* key,
+                   std::span<const std::string> values = {}) {
     const auto list = NewPlatformObject(vm, "Ljava/util/ArrayList;", "()V", {});
     const auto root = vm.ProtectReferences(std::array{list});
+    for (const auto& value : values)
+        Invoke(vm, list, "add", "(Ljava/lang/Object;)Z", {dx::VmValue::Ref(vm.NewStringUtf8(value))});
     Invoke(vm, bundle, "putStringArrayList", "(Ljava/lang/String;Ljava/util/ArrayList;)V",
            {dx::VmValue::Ref(vm.NewStringUtf8(key)), dx::VmValue::Ref(list)});
 }
@@ -457,8 +481,66 @@ void SendMarketBillingResponse(dx::Interpreter& vm, const Context& context, std:
             dx::VmValue::Int(-1), dx::VmValue::Int(0), dx::VmValue::Int(0), dx::VmValue::Int(0)});
 }
 
-// IInAppBillingService v3: a signed-in account with no owned items, an empty catalogue (these titles are
-// long delisted) and a buy screen the user always leaves. Purchases never succeed.
+// ITEM_ID_LIST of a getSkuDetails request, without duplicates and in request order.
+std::vector<std::string> ReadRequestedSkus(dx::Interpreter& vm, dx::VmObjectRef data) {
+    std::vector<std::string> skus;
+    if (CallAndroidMethod(vm, data, "readInt", "()I").AsInt() == 0) return skus;
+    const auto request = CallAndroidMethod(vm, data, "readBundle", "()Landroid/os/Bundle;").ref;
+    if (!request.IsValid()) return skus;
+    const auto request_root = vm.ProtectReferences(std::array{request});
+    const auto list = CallAndroidMethod(vm, request, "getStringArrayList", "(Ljava/lang/String;)Ljava/util/ArrayList;",
+                                        {dx::VmValue::Ref(vm.NewStringUtf8("ITEM_ID_LIST"))})
+                          .ref;
+    if (!list.IsValid()) return skus;
+    const auto list_root = vm.ProtectReferences(std::array{list});
+    const auto count = CallAndroidMethod(vm, list, "size", "()I").AsInt();
+    for (std::int32_t index = 0; index < count; ++index) {
+        auto sku = StringOrEmpty(
+            vm, CallAndroidMethod(vm, list, "get", "(I)Ljava/lang/Object;", {dx::VmValue::Int(index)}).ref);
+        if (!sku.empty() && std::ranges::find(skus, sku) == skus.end()) skus.push_back(std::move(sku));
+    }
+    return skus;
+}
+
+std::string JsonQuote(std::string_view text) {
+    constexpr auto kHex = "0123456789abcdef";
+    std::string out = "\"";
+    for (const auto c : text) {
+        if (static_cast<unsigned char>(c) < 0x20) {
+            out += "\\u00";
+            out += kHex[c >> 4];
+            out += kHex[c & 15];
+            continue;
+        }
+        if (c == '"' || c == '\\') out += '\\';
+        out += c;
+    }
+    return out + '"';
+}
+
+// The catalogue lists whatever the title asks for, at a placeholder price: the real one is gone, but
+// getBuyIntent opens a buy screen for every SKU and titles assume that a queried product exists. Every
+// field is present because client libraries differ in which ones they require. As IabHelper queries one
+// SKU list as inapp and then as subs, keeping the last answer, a SKU has a single type.
+std::vector<std::string> DescribeSkus(const Context& context, std::span<const std::string> skus,
+                                      std::string_view type) {
+    std::vector<std::string> details;
+    for (const auto& sku : skus) {
+        const bool subscription = type == "subs";
+        if (subscription && context->play_inapp_skus.contains(sku)) continue;
+        if (!subscription) context->play_inapp_skus.insert(sku);
+        const auto id = JsonQuote(sku);
+        auto json = "{\"productId\":" + id + ",\"type\":\"" + std::string(type) +
+                    "\",\"price\":\"$0.99\",\"price_amount_micros\":990000,\"price_currency_code\":\"USD\"" +
+                    ",\"title\":" + id + ",\"description\":" + id;
+        if (subscription) json += ",\"subscriptionPeriod\":\"P1M\"";
+        details.push_back(std::move(json) + "}");
+    }
+    return details;
+}
+
+// IInAppBillingService v3: a signed-in account with no owned items, a catalogue with every requested
+// product and a buy screen the user always leaves. Purchases never succeed.
 dx::VmValue AnswerBillingV3(dx::IntrinsicContext& call, const Context& context, const GooglePlayService& service) {
     auto& vm = call.vm;
     const auto transaction = call.arguments[0].AsInt();
@@ -474,6 +556,7 @@ dx::VmValue AnswerBillingV3(dx::IntrinsicContext& call, const Context& context, 
     std::string type;
     if (transaction == 3) static_cast<void>(read_string());  // sku precedes type
     if (transaction != 5) type = read_string();
+    const auto skus = transaction == 2 ? ReadRequestedSkus(vm, data) : std::vector<std::string>{};
     auto code = kBillingOk;
     if (!context->play_billing_available)
         code = kBillingUnavailable;
@@ -483,7 +566,7 @@ dx::VmValue AnswerBillingV3(dx::IntrinsicContext& call, const Context& context, 
         code = kBillingUnavailable;
     else if (transaction == 5)
         code = kBillingItemNotOwned;
-    else if (type != "inapp" && type != "subs")
+    else if ((type != "inapp" && type != "subs") || (transaction == 2 && skus.empty()))
         code = kBillingDeveloperError;
     Invoke(vm, reply, "writeNoException", "()V");
     if (transaction == 1 || transaction == 5) {
@@ -492,11 +575,12 @@ dx::VmValue AnswerBillingV3(dx::IntrinsicContext& call, const Context& context, 
         const auto bundle = NewPlatformObject(vm, "Landroid/os/Bundle;", "()V", {});
         const auto root = vm.ProtectReferences(std::array{bundle});
         PutBundleInt(vm, bundle, "RESPONSE_CODE", code);
-        if (code == kBillingOk && transaction == 2) PutEmptyStringList(vm, bundle, "DETAILS_LIST");
+        if (code == kBillingOk && transaction == 2)
+            PutStringList(vm, bundle, "DETAILS_LIST", DescribeSkus(context, skus, type));
         if (code == kBillingOk && transaction == 4)
             for (const auto* key :
                  {"INAPP_PURCHASE_ITEM_LIST", "INAPP_PURCHASE_DATA_LIST", "INAPP_DATA_SIGNATURE_LIST"})
-                PutEmptyStringList(vm, bundle, key);
+                PutStringList(vm, bundle, key);
         if (code == kBillingOk && transaction == 3) {
             const auto buy = NewGooglePlayActivityIntent(vm, context, kPlayStorePackage, kPlayStoreBillingActivity,
                                                          kPlayBillingPurchase);
@@ -661,56 +745,258 @@ Decl Declare_local_AdvertisingIdService_Class(const Context&) {
     return std::move(builder).Build();
 }
 
-Decl Declare_local_GmsServiceBroker_Class(const Context& context) {
-    auto builder = dx::IntrinsicClassBuilder::Class(kGmsServiceBroker, "Landroid/os/Binder;");
-    builder.VirtualMethod("onTransact", kBinderTransactSignature, [context](dx::IntrinsicContext& call) {
+namespace {
+
+using GmsConnectionAnswer = void (*)(dx::Interpreter&, const Context&, dx::VmObjectRef parcel);
+
+// Sends one transaction to a Binder of the client library, which implements a Google Play services callback AIDL.
+template <typename WriteArguments>
+void CallGmsCallback(dx::Interpreter& vm, dx::VmObjectRef callback, const char* descriptor, std::int32_t transaction,
+                     WriteArguments&& write_arguments) {
+    const auto request = ObtainParcel(vm);
+    const auto request_root = vm.ProtectReferences(std::array{request});
+    const auto response = ObtainParcel(vm);
+    const auto response_root = vm.ProtectReferences(std::array{response});
+    Invoke(vm, request, "writeInterfaceToken", "(Ljava/lang/String;)V",
+           {dx::VmValue::Ref(vm.NewStringUtf8(descriptor))});
+    write_arguments(request);
+    Invoke(vm, callback, "transact", kBinderTransactSignature,
+           {dx::VmValue::Int(transaction), dx::VmValue::Ref(request), dx::VmValue::Ref(response), dx::VmValue::Int(0)});
+    Invoke(vm, request, "recycle", "()V");
+    Invoke(vm, response, "recycle", "()V");
+}
+
+void WriteInt(dx::Interpreter& vm, dx::VmObjectRef parcel, std::int32_t value) {
+    Invoke(vm, parcel, "writeInt", "(I)V", {dx::VmValue::Int(value)});
+}
+
+void WriteBinder(dx::Interpreter& vm, dx::VmObjectRef parcel, dx::VmObjectRef binder) {
+    Invoke(vm, parcel, "writeStrongBinder", "(Landroid/os/IBinder;)V", {dx::VmValue::Ref(binder)});
+}
+
+std::int32_t ReadInt(dx::Interpreter& vm, dx::VmObjectRef parcel) {
+    return CallAndroidMethod(vm, parcel, "readInt", "()I").AsInt();
+}
+
+dx::VmObjectRef ReadBinder(dx::Interpreter& vm, dx::VmObjectRef parcel) {
+    return CallAndroidMethod(vm, parcel, "readStrongBinder", "()Landroid/os/IBinder;").ref;
+}
+
+void AnswerSignInRequired(dx::Interpreter& vm, const Context& context, dx::VmObjectRef parcel) {
+    constexpr std::int32_t kSignInRequired = 4;
+    const auto pending = NewGooglePlayActivityIntent(vm, context, kGooglePlayServicesPackage,
+                                                     kGooglePlayServicesSignInActivity, kPlayServicesSignIn);
+    const auto pending_root = vm.ProtectReferences(std::array{pending});
+    const auto bundle = NewPlatformObject(vm, "Landroid/os/Bundle;", "()V", {});
+    const auto bundle_root = vm.ProtectReferences(std::array{bundle});
+    PutBundleParcelable(vm, bundle, "pendingIntent", pending);
+    WriteInt(vm, parcel, kSignInRequired);
+    WriteBinder(vm, parcel, dx::VmObjectRef{});
+    WriteBundleReply(vm, parcel, bundle);
+    RecordGooglePlay(vm, "gms.sign_in_required");
+    if (auto* logger = vm.Log())
+        logger->Write(base::LogLevel::info, "runtime.android.google_play", "Play services sign-in required", {},
+                      {{"status", "SIGN_IN_REQUIRED"}}, {.mode = base::RateLimitMode::first_and_count});
+}
+
+void AnswerLocationConnected(dx::Interpreter& vm, const Context&, dx::VmObjectRef parcel) {
+    constexpr std::int32_t kSuccess = 0;
+    const auto service = ConstructLocalBinder(vm, kGmsLocationService, kGmsLocationDescriptor);
+    const auto service_root = vm.ProtectReferences(std::array{service});
+    WriteInt(vm, parcel, kSuccess);
+    WriteBinder(vm, parcel, service);
+    WriteInt(vm, parcel, 0);  // no resolution Bundle
+    RecordGooglePlay(vm, "gms.location_connected");
+}
+
+Decl DeclareGmsServiceBroker(const Context& context, const char* type, GmsConnectionAnswer answer) {
+    auto builder = dx::IntrinsicClassBuilder::Class(type, "Landroid/os/Binder;");
+    builder.VirtualMethod("onTransact", kBinderTransactSignature, [context, answer](dx::IntrinsicContext& call) {
         // Every broker method, from the per-API calls of 2014 clients to getService (46), starts with the
-        // IGmsCallbacks binder; the remaining request arguments are not needed to refuse the connection.
-        constexpr std::int32_t kLastCallTransaction = 0x00ffffff;
+        // IGmsCallbacks binder; the remaining request arguments do not change the answer.
         const auto transaction = call.arguments[0].AsInt();
         if (transaction < 1 || transaction > kLastCallTransaction) return CallBinderOnTransact(call);
         auto& vm = call.vm;
         const auto data = dx::IntrinsicCall(call).NonNullRef(1, "data");
         const auto reply = dx::IntrinsicCall(call).NonNullRef(2, "reply");
-        static_cast<void>(CallAndroidMethod(vm, data, "enforceInterface", "(Ljava/lang/String;)V",
-                                            {dx::VmValue::Ref(vm.NewStringUtf8(kGmsServiceBrokerDescriptor))}));
-        const auto callbacks = CallAndroidMethod(vm, data, "readStrongBinder", "()Landroid/os/IBinder;").ref;
+        Invoke(vm, data, "enforceInterface", "(Ljava/lang/String;)V",
+               {dx::VmValue::Ref(vm.NewStringUtf8(kGmsServiceBrokerDescriptor))});
+        const auto callbacks = ReadBinder(vm, data);
         if (!callbacks.IsValid()) throw dx::VmJavaThrow{"Ljava/lang/NullPointerException;", "callbacks == null"};
         const auto callbacks_root = vm.ProtectReferences(std::array{callbacks});
-        static_cast<void>(CallAndroidMethod(vm, reply, "writeNoException", "()V"));
-
+        Invoke(vm, reply, "writeNoException", "()V");
         // IGmsCallbacks.onPostInitComplete(int statusCode, IBinder service, Bundle resolution).
-        constexpr std::int32_t kSignInRequired = 4;
-        const auto pending = NewGooglePlayActivityIntent(vm, context, kGooglePlayServicesPackage,
-                                                         kGooglePlayServicesSignInActivity, kPlayServicesSignIn);
-        const auto pending_root = vm.ProtectReferences(std::array{pending});
-        const auto bundle = NewPlatformObject(vm, "Landroid/os/Bundle;", "()V", {});
-        const auto bundle_root = vm.ProtectReferences(std::array{bundle});
-        static_cast<void>(
-            CallAndroidMethod(vm, bundle, "putParcelable", "(Ljava/lang/String;Landroid/os/Parcelable;)V",
-                              {dx::VmValue::Ref(vm.NewStringUtf8("pendingIntent")), dx::VmValue::Ref(pending)}));
-        const auto request = ObtainParcel(vm);
-        const auto request_root = vm.ProtectReferences(std::array{request});
-        const auto response = ObtainParcel(vm);
-        const auto response_root = vm.ProtectReferences(std::array{response});
-        static_cast<void>(CallAndroidMethod(vm, request, "writeInterfaceToken", "(Ljava/lang/String;)V",
-                                            {dx::VmValue::Ref(vm.NewStringUtf8(kGmsCallbacksDescriptor))}));
-        static_cast<void>(CallAndroidMethod(vm, request, "writeInt", "(I)V", {dx::VmValue::Int(kSignInRequired)}));
-        static_cast<void>(CallAndroidMethod(vm, request, "writeStrongBinder", "(Landroid/os/IBinder;)V",
-                                            {dx::VmValue::Ref(dx::VmObjectRef{})}));
-        static_cast<void>(CallAndroidMethod(vm, request, "writeInt", "(I)V", {dx::VmValue::Int(1)}));
-        static_cast<void>(CallAndroidMethod(vm, bundle, "writeToParcel", "(Landroid/os/Parcel;I)V",
-                                            {dx::VmValue::Ref(request), dx::VmValue::Int(0)}));
-        static_cast<void>(CallAndroidMethod(
-            vm, callbacks, "transact", kBinderTransactSignature,
-            {dx::VmValue::Int(1), dx::VmValue::Ref(request), dx::VmValue::Ref(response), dx::VmValue::Int(0)}));
-        static_cast<void>(CallAndroidMethod(vm, request, "recycle", "()V"));
-        static_cast<void>(CallAndroidMethod(vm, response, "recycle", "()V"));
-        RecordGooglePlay(vm, "gms.sign_in_required");
-        if (auto* logger = vm.Log())
-            logger->Write(base::LogLevel::info, "runtime.android.google_play", "Play services sign-in required", {},
-                          {{"transaction", std::to_string(transaction)}, {"status", "SIGN_IN_REQUIRED"}},
-                          {.mode = base::RateLimitMode::first_and_count});
+        CallGmsCallback(vm, callbacks, kGmsCallbacksDescriptor, 1,
+                        [&](dx::VmObjectRef parcel) { answer(vm, context, parcel); });
+        return dx::VmValue::Int(1);
+    });
+    return std::move(builder).Build();
+}
+
+// SafeParcelable wire format: every object and field starts with id | size << 16, or with id | 0xffff0000
+// followed by the size when it needs 32 bits. An object is a field with the id kSafeParcelObject.
+constexpr std::int32_t kSafeParcelObject = 0x4f45;
+
+struct SafeParcelField final {
+    std::int32_t id, begin, end;
+};
+
+SafeParcelField ReadSafeParcelField(dx::Interpreter& vm, dx::VmObjectRef parcel) {
+    const auto header = static_cast<std::uint32_t>(ReadInt(vm, parcel));
+    const auto size = (header >> 16U) == 0xffffU ? ReadInt(vm, parcel) : static_cast<std::int32_t>(header >> 16U);
+    const auto begin = CallAndroidMethod(vm, parcel, "dataPosition", "()I").AsInt();
+    const auto available = CallAndroidMethod(vm, parcel, "dataAvail", "()I").AsInt();
+    if (size < 0 || size > available)
+        throw dx::VmJavaThrow{"Ljava/lang/IllegalArgumentException;", "malformed SafeParcelable"};
+    return {static_cast<std::int32_t>(header & 0xffffU), begin, begin + size};
+}
+
+void SetPosition(dx::Interpreter& vm, dx::VmObjectRef parcel, std::int32_t position) {
+    Invoke(vm, parcel, "setDataPosition", "(I)V", {dx::VmValue::Int(position)});
+}
+
+// Reads a nullable SafeParcelable argument and returns its Binder field `id`, or null; id 0 only skips it.
+dx::VmObjectRef ReadSafeParcelBinder(dx::Interpreter& vm, dx::VmObjectRef parcel, std::int32_t id) {
+    dx::VmObjectRef binder;
+    if (ReadInt(vm, parcel) == 0) return binder;
+    const auto object = ReadSafeParcelField(vm, parcel);
+    if (object.id != kSafeParcelObject)
+        throw dx::VmJavaThrow{"Ljava/lang/IllegalArgumentException;", "malformed SafeParcelable"};
+    for (auto position = object.begin; id != 0 && position < object.end;) {
+        const auto field = ReadSafeParcelField(vm, parcel);
+        if (field.id == id && field.end > field.begin) binder = ReadBinder(vm, parcel);
+        position = field.end;
+        SetPosition(vm, parcel, position);
+    }
+    SetPosition(vm, parcel, object.end);
+    return binder;
+}
+
+// A nullable PendingIntent argument is a flag followed by its IIntentSender Binder.
+dx::VmObjectRef ReadPendingIntentBinder(dx::Interpreter& vm, dx::VmObjectRef parcel) {
+    return ReadInt(vm, parcel) != 0 ? ReadBinder(vm, parcel) : dx::VmObjectRef{};
+}
+
+// IFusedLocationProviderCallback.onFusedLocationProviderResult(FusedLocationProviderResult{1: Status}).
+void AnswerFusedCallback(dx::Interpreter& vm, dx::VmObjectRef callback) {
+    if (!callback.IsValid()) return;
+    const auto root = vm.ProtectReferences(std::array{callback});
+    CallGmsCallback(vm, callback, "com.google.android.gms.location.internal.IFusedLocationProviderCallback", 1,
+                    [&](dx::VmObjectRef parcel) {
+                        constexpr std::int32_t kIntField = 4 << 16;
+                        constexpr std::int32_t kStatusBytes = 16, kHeaderBytes = 4;
+                        // Status{1: statusCode SUCCESS, 1000: versionCode 1}
+                        for (const auto word :
+                             {1, kSafeParcelObject | (kStatusBytes + 2 * kHeaderBytes) << 16,
+                              1 | (kStatusBytes + kHeaderBytes) << 16, kSafeParcelObject | kStatusBytes << 16,
+                              1 | kIntField, 0, 1000 | kIntField, 1})
+                            WriteInt(vm, parcel, word);
+                    });
+}
+
+// IGeofencerCallbacks: 1 onAddGeofencesResult and 2 onRemoveGeofencesByRequestIdsResult take (int, String[]),
+// 3 onRemoveGeofencesByPendingIntentResult takes (int, PendingIntent).
+void AnswerGeofencesUnavailable(dx::Interpreter& vm, dx::VmObjectRef callback, std::int32_t transaction,
+                                dx::VmObjectRef sender) {
+    if (!callback.IsValid()) return;
+    constexpr std::int32_t kGeofenceNotAvailable = 1000;  // LocationStatusCodes
+    const auto roots = vm.ProtectReferences(std::array{callback, sender});
+    CallGmsCallback(vm, callback, "com.google.android.gms.location.internal.IGeofencerCallbacks", transaction,
+                    [&](dx::VmObjectRef parcel) {
+                        WriteInt(vm, parcel, kGeofenceNotAvailable);
+                        // No request id was added or removed: an empty String[], or the caller's PendingIntent.
+                        WriteInt(vm, parcel, sender.IsValid() ? 1 : 0);
+                        if (sender.IsValid()) WriteBinder(vm, parcel, sender);
+                    });
+}
+
+}  // namespace
+
+Decl Declare_local_GmsServiceBroker_Class(const Context& context) {
+    return DeclareGmsServiceBroker(context, kGmsServiceBroker, AnswerSignInRequired);
+}
+
+Decl Declare_local_GmsLocationBroker_Class(const Context& context) {
+    return DeclareGmsServiceBroker(context, kGmsLocationBroker, AnswerLocationConnected);
+}
+
+// Play services with location turned off: requests are accepted, but no location, activity or geofence event
+// ever follows, so nothing is retained. Transaction numbers are the same in client libraries from 2013 to 2020.
+Decl Declare_local_GmsLocationService_Class(const Context&) {
+    auto builder = dx::IntrinsicClassBuilder::Class(kGmsLocationService, "Landroid/os/Binder;");
+    builder.VirtualMethod("onTransact", kBinderTransactSignature, [](dx::IntrinsicContext& call) {
+        const auto transaction = call.arguments[0].AsInt();
+        if (transaction < 1 || transaction > kLastCallTransaction) return CallBinderOnTransact(call);
+        auto& vm = call.vm;
+        const auto data = dx::IntrinsicCall(call).NonNullRef(1, "data");
+        const auto reply = dx::IntrinsicCall(call).NonNullRef(2, "reply");
+        Invoke(vm, data, "enforceInterface", "(Ljava/lang/String;)V",
+               {dx::VmValue::Ref(vm.NewStringUtf8(kGmsLocationDescriptor))});
+        const auto accept = [&] { Invoke(vm, reply, "writeNoException", "()V"); };
+        switch (transaction) {
+        case 1:     // addGeofences(List<ParcelableGeofence>, PendingIntent, IGeofencerCallbacks, String)
+        case 57: {  // addGeofences(GeofencingRequest, PendingIntent, IGeofencerCallbacks)
+            const auto count = transaction == 1 ? ReadInt(vm, data) : 1;
+            for (std::int32_t index = 0; index < count; ++index)
+                static_cast<void>(ReadSafeParcelBinder(vm, data, 0));
+            static_cast<void>(ReadPendingIntentBinder(vm, data));
+            const auto callback = ReadBinder(vm, data);
+            accept();
+            AnswerGeofencesUnavailable(vm, callback, 1, dx::VmObjectRef{});
+            break;
+        }
+        case 2: {  // removeGeofences(PendingIntent, IGeofencerCallbacks, String)
+            const auto sender = ReadPendingIntentBinder(vm, data);
+            const auto sender_root = vm.ProtectReferences(std::array{sender});
+            const auto callback = ReadBinder(vm, data);
+            accept();
+            AnswerGeofencesUnavailable(vm, callback, 3, sender);
+            break;
+        }
+        case 3: {  // removeGeofences(String[], IGeofencerCallbacks, String)
+            Invoke(vm, data, "createStringArray", "()[Ljava/lang/String;");
+            const auto callback = ReadBinder(vm, data);
+            accept();
+            AnswerGeofencesUnavailable(vm, callback, 2, dx::VmObjectRef{});
+            break;
+        }
+        case 5:   // requestActivityUpdates
+        case 6:   // removeActivityUpdates
+        case 8:   // requestLocationUpdates: 8, 20 and 52 with a listener, 9 and 53 with a PendingIntent
+        case 9:   //
+        case 20:  //
+        case 52:  //
+        case 53:  //
+        case 10:  // removeLocationUpdates(ILocationListener)
+        case 11:  // removeLocationUpdates(PendingIntent)
+            accept();
+            break;
+        case 7:   // getLastLocation()
+        case 21:  // getLastLocation(String)
+        case 34:  // getLocationAvailability(String)
+        case 64:  // getLastActivity(String)
+            accept();
+            WriteInt(vm, reply, 0);
+            break;
+        case 59: {  // updateLocationRequest(LocationRequestUpdateData{6: IFusedLocationProviderCallback})
+            const auto callback = ReadSafeParcelBinder(vm, data, 6);
+            accept();
+            AnswerFusedCallback(vm, callback);
+            break;
+        }
+        case 67: {  // flushLocations(IFusedLocationProviderCallback)
+            const auto callback = ReadBinder(vm, data);
+            accept();
+            AnswerFusedCallback(vm, callback);
+            break;
+        }
+        default:
+            if (auto* ledger = vm.Ledger())
+                ledger->RecordUnimplemented("google_play.location." + std::to_string(transaction), 0);
+            throw dx::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;",
+                                  "unsupported Play services location transaction " + std::to_string(transaction)};
+        }
+        RecordGooglePlay(vm, "location." + std::to_string(transaction));
         return dx::VmValue::Int(1);
     });
     return std::move(builder).Build();

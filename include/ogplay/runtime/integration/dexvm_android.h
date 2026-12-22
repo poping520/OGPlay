@@ -445,6 +445,8 @@ struct DexVmAndroidContext final {
     // In-app billing answers as a working store (no owned items, every purchase cancelled); false
     // restores the BILLING_UNAVAILABLE answer for titles that need it.
     bool play_billing_available{true};
+    // SKUs getSkuDetails described as in-app products this session; a later subs query omits them.
+    std::set<std::string> play_inapp_skus;
     // Last IAB v2 REQUEST_ID handed out by MarketBillingService.
     std::int64_t play_market_request_id{};
 

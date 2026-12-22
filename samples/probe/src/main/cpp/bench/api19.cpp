@@ -2,6 +2,7 @@
 // libc++ and Lua 5.1 import: rand/srand were header inlines over lrand48/srand48 there, and the
 // float/long-double/wide conversions arrived in API 21. These hidden definitions resolve the
 // imports inside libogbench.so with the same behavior API 19 headers and libc give.
+// The wide ones are weak because some NDKs link their own copies from libandroid_support.
 // <stdlib.h> is left out: at API 19 the NDK headers define some of these names as inlines.
 #include <dlfcn.h>
 #include <stddef.h>
@@ -55,19 +56,19 @@ __attribute__((visibility("hidden"))) long double strtold(const char* text, char
     return strtod(text, end);
 }
 
-__attribute__((visibility("hidden"))) float wcstof(const wchar_t* text, wchar_t** end) {
+__attribute__((weak, visibility("hidden"))) float wcstof(const wchar_t* text, wchar_t** end) {
     return Wide<float>(text, end, [](const char* s, char** e) { return static_cast<float>(strtod(s, e)); });
 }
 
-__attribute__((visibility("hidden"))) long double wcstold(const wchar_t* text, wchar_t** end) {
+__attribute__((weak, visibility("hidden"))) long double wcstold(const wchar_t* text, wchar_t** end) {
     return Wide<long double>(text, end, [](const char* s, char** e) { return static_cast<long double>(strtod(s, e)); });
 }
 
-__attribute__((visibility("hidden"))) long long wcstoll(const wchar_t* text, wchar_t** end, int base) {
+__attribute__((weak, visibility("hidden"))) long long wcstoll(const wchar_t* text, wchar_t** end, int base) {
     return Wide<long long>(text, end, [base](const char* s, char** e) { return strtoll(s, e, base); });
 }
 
-__attribute__((visibility("hidden"))) unsigned long long wcstoull(const wchar_t* text, wchar_t** end, int base) {
+__attribute__((weak, visibility("hidden"))) unsigned long long wcstoull(const wchar_t* text, wchar_t** end, int base) {
     return Wide<unsigned long long>(text, end, [base](const char* s, char** e) { return strtoull(s, e, base); });
 }
 

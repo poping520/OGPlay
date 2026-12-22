@@ -1,5 +1,5 @@
 // Data shared between the game thread (which simulates a frame) and the GL thread (which draws it):
-// the static city and the per-frame render packet.
+// the static world and the per-frame render packet. Metres, Y up, the cloud deck at y = 0.
 #pragma once
 
 #include <GLES2/gl2.h>
@@ -13,19 +13,33 @@
 
 namespace bench {
 
-enum Material : uint8_t { kMatPalette = 0, kMatFacade0 = 1, kMatCount = 5 };
+enum Material : uint8_t { kMatPalette, kMatWhite, kMatGlass, kMatDeck, kMatHull, kMatGreen, kMatCount };
 
 int MaterialFromName(const std::string& name);
+void LogError(const char* message);
 
-struct Light {
-    Vec3 pos;
-    float radius;
-    Vec3 color;
-    float intensity;
+// The three stages of tools/bench_assets/layout.py; only one is on screen at a time.
+enum SetMask : uint32_t { kSetCity = 1, kSetDescent = 2, kSetBridge = 4 };
+
+const Vec3 kPlazaCenter = {-40, 340, 1180};
+const Vec3 kTerraceCenter = {0, 600, 140};
+const Vec3 kElevatorBase = {180, 0, -700};
+const Vec3 kBridgeStart = {-640, 660, -420};
+constexpr float kBridgeHeading = 0.13159f;  // atan2(18, 136)
+constexpr float kBridgeLength = 1360.0f;
+
+// A landmark or prop drawn on its own, with a far level of detail where the pack has one.
+struct Instance {
+    const Mesh* near_mesh;
+    const Mesh* far_mesh;
+    uint32_t sets;
+    Mat4 model;
+    Vec3 center, lo, hi;
+    float radius, seed;
 };
 
-// Towers, slabs, skyways and street props merged per chunk and material, like engine static batching.
-struct StaticBatch {
+// Fillers of one map cell and material merged at the far level of detail.
+struct Batch {
     int material = 0;
     Vec3 lo, hi;
     std::vector<Vertex> vertices;
@@ -33,93 +47,60 @@ struct StaticBatch {
     GLuint vbo = 0, ibo = 0;
 };
 
-struct Tower {
-    const Mesh* mesh;
-    Mat4 model;
-    Vec3 lo, hi;  // World bounds, also used for collisions.
+// A map cell of filler towers: drawn per instance when close, as merged batches when far.
+struct Cell {
+    uint32_t sets;
+    Vec3 lo, hi;
+    std::vector<int> instances;  // Into World::fillers.
+    std::vector<int> batches;
 };
 
 struct Lane {
+    uint32_t sets = 0;
     std::vector<Vec3> points;  // Closed polyline.
     std::vector<float> lengths;
     float total = 0;
     Vec3 Eval(float s, Vec3* tangent) const;
 };
 
-struct GroundRange {
-    uint32_t first, count;
-    Vec3 lo, hi;
-    bool pavement;
-};
-
-struct Placement {
-    Vec3 pos;
-    float yaw;
-    int kind;
-};
-
 class World {
 public:
-    void Build(const class Pack& pack);
-    std::vector<Tower> towers;
-    std::vector<StaticBatch> batches;
+    bool Build(const Pack& pack, std::string& error);
+    std::vector<Instance> landmarks, fillers;
+    std::vector<Cell> cells;
+    std::vector<Batch> batches;
     std::vector<Lane> lanes;
-    std::vector<Light> lights;            // Base colours; intensity comes from the sign scripts.
-    std::vector<Placement> holograms;     // Hologram quads (kind: 0 plaza frame, 1 building wall).
-    std::vector<Placement> vents;         // Steam emitters.
-    std::vector<Placement> lamps;         // Light cones.
-    std::vector<Placement> sparks;        // Welding spark emitters high on towers.
-    std::vector<Vertex> ground_vertices;  // Street level (asphalt) and raised slabs (pavement).
-    std::vector<uint16_t> ground_indices;
-    std::vector<GroundRange> ground_ranges;  // Street tiles and per-chunk pavement slabs.
-    Vec3 spire_pos, plaza_center;
-    // Uniform grid over tower bounds for debris collisions.
-    static constexpr int kGrid = 32;
-    static constexpr float kCell = 1600.0f / kGrid;
-    std::vector<int> grid[kGrid * kGrid];
-    void Overlapping(Vec3 lo, Vec3 hi, std::vector<int>& out) const;
-
-private:
-    void AddToBatch(int chunk, int material, const Mesh& mesh, const Submesh& sub, const Mat4& model, uint8_t seed);
-    std::vector<int> batch_index_;  // chunk * kMatCount + material -> current batch
 };
 
-enum ItemKind : uint8_t { kItemMesh, kItemBatch, kItemSkinned, kItemHero, kItemDebris, kItemDrones, kItemGround };
+enum ItemKind : uint8_t { kItemMesh, kItemBatch, kItemSkinned, kItemMech, kItemBanners };
 
 struct DrawItem {
-    uint8_t kind;
-    uint8_t material;
+    uint8_t kind, material;
     uint16_t submesh;
-    uint8_t lights[kLightsPerDraw];
     const Mesh* mesh;
-    int batch;  // Static batch or ground range index.
+    int batch;  // Static batch index.
     int bones;  // Offset of the 3x4 palette in Packet::bones, or -1.
     float depth;
     Mat4 model;
-    float tint[4];    // rgb instance tint, a unused
-    float params[4];  // x emissive gain, y gloss
+    float tint[4];    // rgb instance tint, a emission gain
+    float params[2];  // seed, fog scale
 };
 
-struct HoloItem {
-    Mat4 model;
-    float frame[4];  // atlas offset and scale
-    float tint[4];   // rgb, a intensity
-    bool video;
-    float depth;
-};
-
-struct ConeItem {
-    Mat4 model;
-    float tint[4];
-    float depth;
-};
-
-struct PVertex {
+// Billboards relit from the cloud atlas: lit and shade are square-root encoded, HDR up to 6.
+struct SpriteVertex {
     float x, y, z, u, v;
-    uint8_t r, g, b, a;
+    uint8_t lit[4];    // rgb, a coverage
+    uint8_t shade[4];  // rgb, a fog amount
 };
 
-static_assert(sizeof(PVertex) == 24, "particle vertex");
+static_assert(sizeof(SpriteVertex) == 28, "sprite vertex");
+
+struct GlowVertex {
+    float x, y, z, u, v;
+    uint8_t r, g, b, a;  // a scales the colour up to HDR 6.
+};
+
+static_assert(sizeof(GlowVertex) == 24, "glow vertex");
 
 struct CameraState {
     Vec3 eye, target;
@@ -127,59 +108,65 @@ struct CameraState {
     Mat4 view, proj, viewproj;
 };
 
-struct Lighting {
-    Vec3 fog, sky, ground, moon_dir, moon_color, lamp_tint, ad_tint;
+// Sun, sky and haze of a shot; director.lua blends them around each cut.
+struct Look {
+    Vec3 sun, sun_color, warm, cool, zenith, cloud_lit, cloud_shade;
+    float sun_power, ambient, density, height_fog, height_scale, glow;
 };
 
 enum PostIndex {
     kExposure,
     kBloom,
-    kFocus,
-    kFocusRange,
+    kBloomThreshold,
+    kShafts,
     kMotionBlur,
-    kLetterbox,
+    kSaturation,
+    kContrast,
+    kVignette,
+    kGrain,
     kFade,
     kFlash,
-    kGrain,
-    kVignette,
-    kAberration,
-    kSaturation,
-    kDof,
     kTitle,
-    kRain,
-    kSkyFlash,
-    kFogDensity,
-    kFogHeight,
-    kBloomThreshold,
     kPostCount
 };
 
-enum Stage { kStageLua, kStageSim, kStageAnim, kStageParticles, kStageCull, kStageCount };
+enum Stage { kStageLua, kStagePhysics, kStageAi, kStageAnim, kStageParticles, kStageCull, kStageCount };
+
+struct PointLight {
+    Vec3 pos;
+    float radius;
+    Vec3 color;
+};
 
 struct Packet {
     int frame = 0, loop_frame = 0, shot = 0, subtitle = 0;
+    uint32_t set = kSetCity;
     float time = 0;
-    CameraState cam, reflect_cam;
+    CameraState cam;
     Mat4 prev_viewproj;
-    Vec3 spot_pos, spot_dir, spot_color;
-    float spot_cos_outer, spot_cos_inner, spot_falloff;
-    Mat4 shadow_viewproj;
-    Light lights[kLights];
-    std::vector<DrawItem> opaque, reflect, shadow;
-    std::vector<HoloItem> holos;
-    std::vector<ConeItem> cones;
+    Look look;
+    Mat4 static_shadow, dynamic_shadow;
+    bool static_shadow_dirty = true;
+    float dynamic_shadow_radius = 100;
+    PointLight lights[2];
+    float ship_shade[4];  // Centre x, z and half extents of the dusk under the mothership.
+    float ship_shade_strength = 0;
+    float shield[4];  // Dome centre and radius.
+    float shield_level = 0;
+    Vec3 shield_hit;
+    std::vector<DrawItem> opaque, static_casters, dynamic_casters;
     std::vector<float> bones;
-    std::vector<Vertex> hero_vertices, debris_vertices, drone_vertices;
-    std::vector<PVertex> particles_add, particles_alpha, streaks;
-    std::vector<uint32_t> video;
-    Lighting lighting = {};
+    std::vector<Vertex> mech_vertices, banner_vertices;
+    int mech_count = 0;
+    std::vector<SpriteVertex> sprites;  // Sorted back to front.
+    std::vector<GlowVertex> glows;
     float post[kPostCount];
-    float targets[4 * 12];  // Screen x, y (0..1), distance, id for the HUD.
+    float targets[4 * 12] = {};  // Screen x, y (0..1), distance, id for the HUD.
     // Minimap for the Java HUD: camera x, z, yaw, entity count, then x, z, kind per entity.
     std::vector<float> map;
     int target_count = 0;
     float stage_ms[kStageCount];
-    int lua_kb = 0, vehicles_near = 0, particles = 0;
+    int lua_kb = 0, particles = 0, bodies = 0, patches = 0;
 };
 
 }  // namespace bench

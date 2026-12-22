@@ -15,40 +15,38 @@ struct Counters {
 enum Attrib { kPos = 0, kNormal = 1, kUv = 2, kColor = 3, kBones = 4, kWeights = 5, kExtra = 6 };
 
 enum Uniform {
-    uMvp,
-    uModel,
     uViewProj,
+    uModel,
     uEye,
+    uSunDir,
+    uSunColor,
+    uCool,
+    uWarm,
+    uZenith,
+    uFog,
+    uEncode,
     uTint,
     uParams,
+    uEmit,
+    uShipShade,
+    uShipDusk,
+    uLightPos,
+    uLightColor,
     uTex,
     uTex2,
     uTex3,
-    uShadowTex,
+    uShadow,
+    uShadow2,
     uShadowMat,
-    uSpotPos,
-    uSpotDir,
-    uSpotColor,
-    uLightPos,
-    uLightColor,
-    uMoonDir,
-    uMoonColor,
-    uAmbSky,
-    uAmbGround,
-    uFogColor,
-    uFog,
+    uShadowMat2,
     uBones,
-    uTime,
+    uCorner,
+    uPlanet,
     uScreen,
-    uView,
-    uPrevViewProj,
-    uInvViewProj,
+    uReproject,
     uPost0,
     uPost1,
     uPost2,
-    uPost3,
-    uCamRight,
-    uCamUp,
     uUniformCount
 };
 
@@ -57,7 +55,7 @@ struct Program {
     GLint u[uUniformCount];
 };
 
-enum class Blend { kNone, kAlpha, kAdd, kPremultiplied, kAddKeepAlpha, kAlphaKeepAlpha };
+enum class Blend { kNone, kAddKeepAlpha, kAlphaKeepAlpha };
 
 class Gfx {
 public:
@@ -78,6 +76,7 @@ public:
     void U1i(const Program& p, Uniform u, int v);
     void U1f(const Program& p, Uniform u, float v);
     void U3f(const Program& p, Uniform u, float x, float y, float z);
+    void U3fv(const Program& p, Uniform u, int count, const float* v);
     void U4f(const Program& p, Uniform u, float x, float y, float z, float w);
     void U4fv(const Program& p, Uniform u, int count, const float* v);
     void UMat4(const Program& p, Uniform u, const float* m);
@@ -86,7 +85,6 @@ public:
     void DrawArrays(GLenum mode, int first, int count);
     void BufferData(GLenum target, size_t size, const void* data, GLenum usage);
     void BufferSubData(GLenum target, size_t offset, size_t size, const void* data);
-    void TexSubImage(int width, int height, const void* pixels);
     void Clear(GLbitfield mask);
 
 private:
@@ -105,9 +103,8 @@ struct Target {
     int width = 0, height = 0;
 };
 
-bool CreateTarget(Target& target, int width, int height, bool depth, bool linear);
+// depth_format is 0 for no depth buffer.
+bool CreateTarget(Target& target, int width, int height, GLenum depth_format, bool linear);
 void DestroyTarget(Target& target);
-
-GLuint CreateTexture(int width, int height, GLenum format, const void* pixels, bool repeat, bool mipmaps);
 
 }  // namespace bench

@@ -74,7 +74,7 @@ BENCH_ASSETS = ROOT / "assets/bench"
 
 
 def bench_assets() -> dict[str, Path]:
-    """Local Probe 3D assets, checked against the manifest written by tools/bench_assets.py."""
+    """Committed Probe 3D assets, checked against the manifest written by tools/bench_assets.py."""
     manifest = json.loads((BENCH_ASSETS / "manifest.json").read_text(encoding="utf-8"))
     files = {}
     for name, entry in manifest["files"].items():

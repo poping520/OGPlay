@@ -8,4 +8,6 @@
 *.so binary
 *.dll binary
 *.dylib binary
+*.ogpak binary
+*.ogtx binary
 data/android/*/notices/*.txt binary

@@ -1,5 +1,5 @@
-// Lua 5.1 bindings: the game scripts in assets/bench/scripts drive the director, traffic AI, the
-// crowd and the neon signs through the `bench` table, as script-heavy mobile games did.
+// Lua 5.1 bindings: the game scripts in assets/bench/scripts drive the director, traffic, pedestrian
+// goals and the battle through the `bench` table, as script-heavy mobile games did. Indices are 1-based.
 #include <locale.h>
 #include <string.h>
 
@@ -17,6 +17,7 @@ struct lconv* ogbench_localeconv() {
 }
 }
 
+#include "audio.h"
 #include "sim.h"
 
 namespace bench {
@@ -31,170 +32,305 @@ float Num(lua_State* L, int i) {
     return (float)luaL_checknumber(L, i);
 }
 
-int LuaCamera(lua_State* L) {
-    Simulation* s = Sim(L);
-    s->camera.eye = V3(Num(L, 1), Num(L, 2), Num(L, 3));
-    s->camera.target = V3(Num(L, 4), Num(L, 5), Num(L, 6));
-    s->camera.fov = Num(L, 7) * (kPi / 180.0f);
-    s->camera.roll = (float)luaL_optnumber(L, 8, 0.0);
-    return 0;
+Vec3 Vector(lua_State* L, int i) {
+    return V3(Num(L, i), Num(L, i + 1), Num(L, i + 2));
 }
 
-Vec3 PostVector(lua_State* L, const char* field) {
-    lua_getfield(L, 1, field);
-    luaL_checktype(L, -1, LUA_TTABLE);
-    lua_rawgeti(L, -1, 1);
-    lua_rawgeti(L, -2, 2);
-    lua_rawgeti(L, -3, 3);
-    Vec3 value = V3(Num(L, -3), Num(L, -2), Num(L, -1));
-    lua_pop(L, 4);
+int Index(lua_State* L, int i, int count) {
+    int value = luaL_checkint(L, i) - 1;
+    luaL_argcheck(L, value >= 0 && value < count, i, "index out of range");
     return value;
 }
 
-int LuaPost(lua_State* L) {
-    static const char* const kNames[kPostCount] = {
-        "exposure", "bloom",     "focus",       "focus_range", "motion_blur",    "letterbox", "fade",
-        "flash",    "grain",     "vignette",    "aberration",  "saturation",     "dof",       "title",
-        "rain",     "sky_flash", "fog_density", "fog_height",  "bloom_threshold"};
-    Simulation* s = Sim(L);
-    luaL_checktype(L, 1, LUA_TTABLE);
-    s->lighting = {PostVector(L, "fog"),        PostVector(L, "sky"),
-                   PostVector(L, "ground"),     Normalize(PostVector(L, "moon_dir")),
-                   PostVector(L, "moon_color"), PostVector(L, "lamp_tint"),
-                   PostVector(L, "ad_tint")};
-    for (int i = 0; i < kPostCount; ++i) {
-        lua_getfield(L, 1, kNames[i]);
-        if (lua_isnumber(L, -1)) s->post[i] = (float)lua_tonumber(L, -1);
+void Push(lua_State* L, Vec3 v) {
+    lua_pushnumber(L, v.x), lua_pushnumber(L, v.y), lua_pushnumber(L, v.z);
+}
+
+float Field(lua_State* L, const char* name, float fallback) {
+    lua_getfield(L, 1, name);
+    float value = lua_isnumber(L, -1) ? (float)lua_tonumber(L, -1) : fallback;
+    lua_pop(L, 1);
+    return value;
+}
+
+Vec3 VectorField(lua_State* L, const char* name) {
+    lua_getfield(L, 1, name);
+    luaL_checktype(L, -1, LUA_TTABLE);
+    Vec3 out;
+    float* at = &out.x;
+    for (int k = 0; k < 3; ++k) {
+        lua_rawgeti(L, -1, k + 1);
+        at[k] = (float)luaL_checknumber(L, -1);
         lua_pop(L, 1);
     }
+    lua_pop(L, 1);
+    return out;
+}
+
+// camera(eye, target, vertical fov in degrees, roll, near, far)
+int LuaCamera(lua_State* L) {
+    CameraState& c = Sim(L)->camera;
+    c.eye = Vector(L, 1), c.target = Vector(L, 4);
+    c.fov = Num(L, 7) * (kPi / 180);
+    c.roll = (float)luaL_optnumber(L, 8, 0);
+    c.near_z = (float)luaL_optnumber(L, 9, 2);
+    c.far_z = (float)luaL_optnumber(L, 10, 90000);
     return 0;
 }
 
+int LuaLook(lua_State* L) {
+    luaL_checktype(L, 1, LUA_TTABLE);
+    Look& l = Sim(L)->look;
+    l.sun = Normalize(VectorField(L, "sun"));
+    l.sun_color = VectorField(L, "sun_color"), l.warm = VectorField(L, "warm"), l.cool = VectorField(L, "cool");
+    l.zenith = VectorField(L, "zenith");
+    l.cloud_lit = VectorField(L, "cloud_lit"), l.cloud_shade = VectorField(L, "cloud_shade");
+    l.sun_power = Field(L, "sun_power", 12), l.ambient = Field(L, "ambient", 0.6f);
+    l.density = Field(L, "density", 5e-5f), l.height_fog = Field(L, "height_fog", 2.6f);
+    l.height_scale = Field(L, "height_scale", 110), l.glow = Field(L, "glow", 1);
+    return 0;
+}
+
+int LuaPost(lua_State* L) {
+    static const char* const kNames[kPostCount] = {"exposure",    "bloom",      "bloom_threshold", "shafts",
+                                                   "motion_blur", "saturation", "contrast",        "vignette",
+                                                   "grain",       "fade",       "flash",           "title"};
+    luaL_checktype(L, 1, LUA_TTABLE);
+    Simulation* s = Sim(L);
+    for (int i = 0; i < kPostCount; ++i)
+        s->post[i] = Field(L, kNames[i], s->post[i]);
+    return 0;
+}
+
+// shot(index, subtitle, set, cloud level)
 int LuaShot(lua_State* L) {
     Simulation* s = Sim(L);
     s->shot = luaL_checkint(L, 1);
-    s->subtitle = luaL_optint(L, 2, 0);
-    s->time_scale = (float)luaL_optnumber(L, 3, 1.0);
+    s->subtitle = luaL_checkint(L, 2);
+    s->set = (uint32_t)luaL_checkint(L, 3);
+    s->cloud_level = Num(L, 4);
+    return 0;
+}
+
+// shadow(centre, radius, focus, focus radius): the per-shot map and the per-frame map of moving things
+int LuaShadow(lua_State* L) {
+    Simulation* s = Sim(L);
+    s->shadow_center = Vector(L, 1), s->shadow_radius = Num(L, 4);
+    s->focus = Vector(L, 5), s->focus_radius = Num(L, 8);
+    return 0;
+}
+
+int LuaShip(lua_State* L) {
+    Simulation* s = Sim(L);
+    s->ship_pos = Vector(L, 1);
+    s->ship_yaw = Num(L, 4), s->ship_pitch = Num(L, 5), s->ship_scale = Num(L, 6);
+    return 0;
+}
+
+int LuaBeam(lua_State* L) {
+    Simulation* s = Sim(L);
+    s->beam = {Vector(L, 1), Vector(L, 4), Num(L, 7), Num(L, 8)};
+    return 0;
+}
+
+int LuaShield(lua_State* L) {
+    Simulation* s = Sim(L);
+    for (int i = 0; i < 4; ++i)
+        s->shield[i] = Num(L, i + 1);
+    s->shield_level = Num(L, 5);
+    s->shield_hit = Vector(L, 6);
     return 0;
 }
 
 int LuaEvent(lua_State* L) {
-    Simulation* s = Sim(L);
     const char* name = luaL_checkstring(L, 1);
-    int kind = strcmp(name, "lightning") == 0 ? 0 : (strcmp(name, "explosion") == 0 ? 1 : 2);
-    s->events.push_back({kind, V3(Num(L, 2), Num(L, 3), Num(L, 4)), (float)luaL_optnumber(L, 5, 1.0)});
+    int kind = strcmp(name, "explosion") == 0 ? 0 : (strcmp(name, "sparks") == 0 ? 1 : 2);
+    Sim(L)->events.push_back({kind, Vector(L, 2), (float)luaL_optnumber(L, 5, 1)});
     return 0;
 }
 
-int LuaLight(lua_State* L) {
-    Simulation* s = Sim(L);
-    int i = luaL_checkint(L, 1) - 1;
-    if (i >= 0 && i < kLights) s->light_level[i] = Num(L, 2);
+int LuaSound(lua_State* L) {
+    static const char* const kNames[kSoundCount] = {"explosion", "pass", "sparks", "missile",
+                                                    "charge",    "horn", "laser"};
+    const char* name = luaL_checkstring(L, 1);
+    for (int i = 0; i < kSoundCount; ++i)
+        if (strcmp(name, kNames[i]) == 0)
+            Sim(L)->events.push_back(
+                {3, V3((float)i, (float)luaL_optnumber(L, 3, 1), (float)luaL_optnumber(L, 4, 0)), Num(L, 2)});
     return 0;
 }
 
+int LuaBlast(lua_State* L) {
+    Sim(L)->physics.Blast(Vector(L, 1), Num(L, 4), Num(L, 5));
+    return 0;
+}
+
+int LuaWind(lua_State* L) {
+    Sim(L)->physics.Wind(Vector(L, 1));
+    return 0;
+}
+
+int LuaCrate(lua_State* L) {
+    Sim(L)->physics.DropCrate(Index(L, 1, kCrates), Vector(L, 2));
+    return 0;
+}
+
+// lane(i, s) -> position, tangent, length
 int LuaLane(lua_State* L) {
     Simulation* s = Sim(L);
-    int lane = luaL_checkint(L, 1) - 1;
-    if (lane < 0 || lane >= (int)s->world->lanes.size()) return luaL_error(L, "bad lane");
-    Vec3 t;
-    Vec3 p = s->world->lanes[lane].Eval(Num(L, 2), &t);
-    lua_pushnumber(L, p.x), lua_pushnumber(L, p.y), lua_pushnumber(L, p.z);
-    lua_pushnumber(L, t.x), lua_pushnumber(L, t.y), lua_pushnumber(L, t.z);
-    lua_pushnumber(L, s->world->lanes[lane].total);
+    const Lane& lane = s->world->lanes[(size_t)Index(L, 1, (int)s->world->lanes.size())];
+    Vec3 tangent, p = lane.Eval(Num(L, 2), &tangent);
+    Push(L, p), Push(L, tangent);
+    lua_pushnumber(L, lane.total);
     return 7;
 }
 
-// car(i) -> lane, sublane, s, speed, lane length, gap to the car ahead, its speed
+// car(i) -> lane, sublane, s, speed, lane length, gap to the car ahead, its speed, position, forward
 int LuaCar(lua_State* L) {
     Simulation* s = Sim(L);
-    int i = luaL_checkint(L, 1) - 1;
+    int i = Index(L, 1, kCars);
     const Vehicle& v = s->vehicles[(size_t)i];
-    const bench::Lane& lane = s->world->lanes[(size_t)v.lane];
-    // The simulation sorts each lane every frame and records the vehicle ahead.
+    const Lane& lane = s->world->lanes[(size_t)v.lane];
     float gap = 1e4f, lead_speed = v.speed;
     if (v.leader >= 0 && v.leader != i) {
         const Vehicle& l = s->vehicles[(size_t)v.leader];
-        gap = fmodf(l.s - v.s + lane.total, lane.total) - 6.0f;
+        gap = fmodf(l.s - v.s + lane.total, lane.total) - 20;
         lead_speed = l.speed;
     }
-    lua_pushinteger(L, v.lane + 1);
-    lua_pushinteger(L, v.sublane);
-    lua_pushnumber(L, v.s);
-    lua_pushnumber(L, v.speed);
-    lua_pushnumber(L, lane.total);
-    lua_pushnumber(L, gap);
-    lua_pushnumber(L, lead_speed);
-    return 7;
+    lua_pushinteger(L, v.lane + 1), lua_pushinteger(L, v.sublane);
+    lua_pushnumber(L, v.s), lua_pushnumber(L, v.speed), lua_pushnumber(L, lane.total);
+    lua_pushnumber(L, gap), lua_pushnumber(L, lead_speed);
+    Push(L, v.pos), Push(L, v.forward);
+    return 13;
 }
 
 int LuaDrive(lua_State* L) {
-    Simulation* s = Sim(L);
-    Vehicle& v = s->vehicles[(size_t)(luaL_checkint(L, 1) - 1)];
+    Vehicle& v = Sim(L)->vehicles[(size_t)Index(L, 1, kCars)];
     v.accel = Num(L, 2);
     v.sublane = luaL_optint(L, 3, v.sublane);
     return 0;
 }
 
-int LuaAgent(lua_State* L) {
-    Simulation* s = Sim(L);
-    const bench::Agent& a = s->agents[(size_t)(luaL_checkint(L, 1) - 1)];
-    lua_pushnumber(L, a.pos.x), lua_pushnumber(L, a.pos.z);
-    lua_pushnumber(L, a.target.x), lua_pushnumber(L, a.target.z);
-    lua_pushinteger(L, a.state);
-    return 5;
+int LuaCitizen(lua_State* L) {
+    const Citizen& c = Sim(L)->citizens[(size_t)Index(L, 1, kCitizens)];
+    lua_pushnumber(L, c.pos.x), lua_pushnumber(L, c.pos.z), lua_pushnumber(L, c.speed);
+    return 3;
 }
 
 int LuaWalk(lua_State* L) {
     Simulation* s = Sim(L);
-    bench::Agent& a = s->agents[(size_t)(luaL_checkint(L, 1) - 1)];
-    a.target = V3(Num(L, 2), 0.3f, Num(L, 3));
-    a.speed_target = Num(L, 4);
-    a.state = luaL_optint(L, 5, a.state);
+    int i = Index(L, 1, kCitizens);
+    s->citizens[(size_t)i].face = -1e9f;
+    s->citizens[(size_t)i].gesture = 0;
+    if (i < kPlazaCrowd)
+        s->plaza.Walk(i, Num(L, 2), Num(L, 3), Num(L, 4));
+    else
+        s->terrace.Walk(i - kPlazaCrowd, Num(L, 2), Num(L, 3), Num(L, 4));
     return 0;
 }
 
-int LuaDropship(lua_State* L) {
+// watch(i, x, z, gesture): stop, turn to a point and look up (1) or point (2)
+int LuaWatch(lua_State* L) {
     Simulation* s = Sim(L);
-    s->dropship_pos = V3(Num(L, 1), Num(L, 2), Num(L, 3));
-    s->dropship_aim = V3(Num(L, 4), Num(L, 5), Num(L, 6));
+    int i = Index(L, 1, kCitizens);
+    Citizen& c = s->citizens[(size_t)i];
+    c.face = atan2f(Num(L, 2) - c.pos.x, Num(L, 3) - c.pos.z);
+    c.gesture = luaL_checkint(L, 4);
+    if (i < kPlazaCrowd)
+        s->plaza.Walk(i, 0, 0, 0);
+    else
+        s->terrace.Walk(i - kPlazaCrowd, 0, 0, 0);
     return 0;
 }
 
-int LuaHero(lua_State* L) {
+// fighter(i) -> position, velocity, health, target
+int LuaFighter(lua_State* L) {
+    const Fighter& f = Sim(L)->fighters[(size_t)Index(L, 1, kFighters)];
+    Push(L, f.pos), Push(L, f.vel);
+    lua_pushnumber(L, f.health);
+    lua_pushinteger(L, f.target + 1);
+    return 8;
+}
+
+int BehaviourName(lua_State* L, int i) {
+    static const char* const kNames[] = {"seek", "pursue", "orbit", "weave", "evade", "brake", nullptr};
+    return luaL_checkoption(L, i, nullptr, kNames);
+}
+
+// steer(i, behaviour, speed, gain, phase, target): behaviour changes patch the pilot's code stub
+int LuaSteer(lua_State* L) {
     Simulation* s = Sim(L);
-    s->hero_gesture = Num(L, 1);
+    int i = Index(L, 1, kFighters);
+    Fighter& f = s->fighters[(size_t)i];
+    s->codegen.SetBehaviour(i, (Behaviour)BehaviourName(L, 2));
+    f.speed = Num(L, 3);
+    s->codegen.SetGain(i, Num(L, 4));
+    f.phase = Num(L, 5);
+    f.target = luaL_optint(L, 6, 0) - 1;
+    if (f.target >= kFighters) f.target = -1;
+    f.lead = 0.35f;
     return 0;
 }
 
-// track(name) -> position and forward of a scene entity for camera rigs.
-int LuaTrack(lua_State* L) {
+// aim(i, goal, axis)
+int LuaAim(lua_State* L) {
+    Fighter& f = Sim(L)->fighters[(size_t)Index(L, 1, kFighters)];
+    f.goal = Vector(L, 2);
+    if (lua_gettop(L) >= 7) f.axis = Normalize(Vector(L, 5));
+    return 0;
+}
+
+int LuaFire(lua_State* L) {
+    Sim(L)->Fire(Index(L, 1, kFighters));
+    return 0;
+}
+
+int LuaLaunch(lua_State* L) {
+    lua_pushboolean(L, Sim(L)->Launch(Index(L, 1, kFighters), Index(L, 2, kFighters)));
+    return 1;
+}
+
+int LuaSpawn(lua_State* L) {
+    Sim(L)->Spawn(Index(L, 1, kFighters), Vector(L, 2), Vector(L, 5));
+    return 0;
+}
+
+// swarm(i, behaviour, goal, speed, gain, phase)
+int LuaSwarm(lua_State* L) {
     Simulation* s = Sim(L);
-    const char* name = luaL_checkstring(L, 1);
-    Vec3 p = {}, f = {0, 0, 1};
-    if (strcmp(name, "herocar") == 0) {
-        const Vehicle& v = s->vehicles[(size_t)s->hero_car];
-        p = v.pos, f = v.forward;
-    } else if (strcmp(name, "hero") == 0) {
-        p = s->hero_pos, f = s->hero_facing;
-    } else if (strcmp(name, "dropship") == 0) {
-        p = s->dropship_pos, f = s->dropship_forward;
-    } else if (strcmp(name, "spire") == 0) {
-        p = s->world->spire_pos;
-    }
-    lua_pushnumber(L, p.x), lua_pushnumber(L, p.y), lua_pushnumber(L, p.z);
-    lua_pushnumber(L, f.x), lua_pushnumber(L, f.y), lua_pushnumber(L, f.z);
+    int i = Index(L, 1, kDrones);
+    s->codegen.SetBehaviour(kFighters + i, (Behaviour)BehaviourName(L, 2));
+    Swarm& w = s->swarm[(size_t)i];
+    w.goal = Vector(L, 3);
+    w.speed = Num(L, 6);
+    s->codegen.SetGain(kFighters + i, Num(L, 7));
+    w.phase = Num(L, 8);
+    Vec3 out = s->physics.drones[(size_t)i].pos - w.goal;
+    w.axis = Normalize(V3(-out.z, 0.05f, out.x));
+    return 0;
+}
+
+int LuaDrone(lua_State* L) {
+    const Body& b = Sim(L)->physics.drones[(size_t)Index(L, 1, kDrones)];
+    Push(L, b.pos), Push(L, b.vel);
     return 6;
 }
 
+// mech(i, position, yaw, pitch, clip, clip time, thrust)
+int LuaMech(lua_State* L) {
+    static const char* const kNames[] = {"kneel", "launch", "fly", nullptr};
+    Mech& m = Sim(L)->mechs[Index(L, 1, kMechs)];
+    m.pos = Vector(L, 2);
+    m.yaw = Num(L, 5), m.pitch = Num(L, 6);
+    m.clip = luaL_checkoption(L, 7, nullptr, kNames);
+    m.clip_time = Num(L, 8), m.thrust = Num(L, 9);
+    return 0;
+}
+
 int LuaCounts(lua_State* L) {
-    Simulation* s = Sim(L);
-    lua_pushinteger(L, (lua_Integer)s->vehicles.size());
-    lua_pushinteger(L, (lua_Integer)s->agents.size());
-    lua_pushinteger(L, kLights);
-    lua_pushinteger(L, (lua_Integer)s->world->lanes.size());
-    lua_pushinteger(L, s->hero_car + 1);
-    return 5;
+    lua_pushinteger(L, kCars), lua_pushinteger(L, kPlazaCrowd), lua_pushinteger(L, kTerraceCrowd);
+    lua_pushinteger(L, kFighters), lua_pushinteger(L, kDrones), lua_pushinteger(L, kMechs), lua_pushinteger(L, kCrates);
+    return 7;
 }
 
 }  // namespace
@@ -203,9 +339,14 @@ lua_State* CreateLua(Simulation* sim) {
     lua_State* L = luaL_newstate();
     luaL_openlibs(L);
     static const luaL_Reg kFunctions[] = {
-        {"camera", LuaCamera},     {"post", LuaPost}, {"shot", LuaShot},   {"event", LuaEvent},   {"light", LuaLight},
-        {"lane", LuaLane},         {"car", LuaCar},   {"drive", LuaDrive}, {"agent", LuaAgent},   {"walk", LuaWalk},
-        {"dropship", LuaDropship}, {"hero", LuaHero}, {"track", LuaTrack}, {"counts", LuaCounts}, {nullptr, nullptr}};
+        {"camera", LuaCamera},   {"look", LuaLook},   {"post", LuaPost},   {"shot", LuaShot},
+        {"shadow", LuaShadow},   {"ship", LuaShip},   {"beam", LuaBeam},   {"shield", LuaShield},
+        {"event", LuaEvent},     {"sound", LuaSound}, {"blast", LuaBlast}, {"wind", LuaWind},
+        {"crate", LuaCrate},     {"lane", LuaLane},   {"car", LuaCar},     {"drive", LuaDrive},
+        {"citizen", LuaCitizen}, {"walk", LuaWalk},   {"watch", LuaWatch}, {"fighter", LuaFighter},
+        {"steer", LuaSteer},     {"aim", LuaAim},     {"fire", LuaFire},   {"launch", LuaLaunch},
+        {"spawn", LuaSpawn},     {"swarm", LuaSwarm}, {"drone", LuaDrone}, {"mech", LuaMech},
+        {"counts", LuaCounts},   {nullptr, nullptr}};
     lua_newtable(L);
     for (const luaL_Reg* r = kFunctions; r->name; ++r) {
         lua_pushlightuserdata(L, sim);
@@ -240,10 +381,6 @@ bool CallGlobal(lua_State* L, const char* function, int argument, std::string& e
 
 int LuaKilobytes(lua_State* L) {
     return lua_gc(L, LUA_GCCOUNT, 0);
-}
-
-void CloseLua(lua_State* L) {
-    lua_close(L);
 }
 
 }  // namespace bench

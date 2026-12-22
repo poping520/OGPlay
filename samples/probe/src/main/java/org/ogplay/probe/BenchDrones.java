@@ -1,12 +1,12 @@
 package org.ogplay.probe;
 
 /**
- * Drone swarm around the spire, simulated in Java the way Java-engine games run their game logic:
+ * Drone swarm around the space elevator, simulated in Java the way Java-engine games run their game logic:
  * boids separation, alignment and cohesion plus an orbit goal. Deterministic per loop.
  */
 final class BenchDrones {
     static final int COUNT = 32;
-    private static final float CX = 195f, CY = 340f, CZ = -195f;
+    private static final float CX = 180f, CY = 1050f, CZ = -700f;
     private static final float DT = 1f / 60f;
 
     private final float[] px = new float[COUNT], py = new float[COUNT], pz = new float[COUNT];
@@ -24,8 +24,8 @@ final class BenchDrones {
             seed = seed * 1103515245 + 12345;
             float b = ((seed >>> 8) & 0xffff) / 65535f;
             float angle = i * 6.2831853f / COUNT;
-            radius[i] = 110f + 90f * a;
-            height[i] = -80f + 200f * b;
+            radius[i] = 360f + 160f * a;
+            height[i] = -160f + 420f * b;
             speed[i] = (0.12f + 0.1f * a) * ((i & 3) == 0 ? -1 : 1);
             px[i] = CX + (float) Math.cos(angle) * radius[i];
             py[i] = CY + height[i];
@@ -50,7 +50,7 @@ final class BenchDrones {
                 if (j == i) continue;
                 float dx = px[i] - px[j], dy = py[i] - py[j], dz = pz[i] - pz[j];
                 float d2 = dx * dx + dy * dy + dz * dz;
-                if (d2 > 900f) continue;
+                if (d2 > 8100f) continue;
                 neighbours++;
                 if (d2 < 100f && d2 > 1e-3f) {
                     float k = 40f / d2;
@@ -78,8 +78,8 @@ final class BenchDrones {
         for (int i = 0; i < COUNT; i++) {
             float nx = vx[i] + ax[i] * DT, ny = vy[i] + ay[i] * DT, nz = vz[i] + az[i] * DT;
             float v2 = nx * nx + ny * ny + nz * nz;
-            if (v2 > 900f) {
-                float k = 30f / (float) Math.sqrt(v2);
+            if (v2 > 6400f) {
+                float k = 80f / (float) Math.sqrt(v2);
                 nx *= k;
                 ny *= k;
                 nz *= k;

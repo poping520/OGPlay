@@ -5,11 +5,10 @@
 namespace bench {
 
 static const char* const kUniformNames[uUniformCount] = {
-    "u_mvp",      "u_model",      "u_viewproj", "u_eye",       "u_tint",     "u_params",       "u_tex",
-    "u_tex2",     "u_tex3",       "u_shadow",   "u_shadowmat", "u_spotpos",  "u_spotdir",      "u_spotcolor",
-    "u_lightpos", "u_lightcolor", "u_moondir",  "u_mooncolor", "u_ambsky",   "u_ambground",    "u_fogcolor",
-    "u_fog",      "u_bones",      "u_time",     "u_screen",    "u_view",     "u_prevviewproj", "u_invviewproj",
-    "u_post0",    "u_post1",      "u_post2",    "u_post3",     "u_camright", "u_camup",
+    "u_viewproj",   "u_model",  "u_eye",    "u_sundir", "u_suncolor",  "u_cool",      "u_warm",      "u_zenith",
+    "u_fog",        "u_encode", "u_tint",   "u_params", "u_emit",      "u_shipshade", "u_shipdusk",  "u_lightpos",
+    "u_lightcolor", "u_tex",    "u_tex2",   "u_tex3",   "u_shadow",    "u_shadow2",   "u_shadowmat", "u_shadowmat2",
+    "u_bones",      "u_corner", "u_planet", "u_screen", "u_reproject", "u_post0",     "u_post1",     "u_post2",
 };
 
 void Gfx::Invalidate() {
@@ -87,9 +86,6 @@ void Gfx::SetBlend(Blend mode) {
     if (!was_on) ++c.gl_calls, glEnable(GL_BLEND);
     ++c.gl_calls;
     switch (mode) {
-    case Blend::kAlpha: glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); break;
-    case Blend::kAdd: glBlendFunc(GL_ONE, GL_ONE); break;
-    case Blend::kPremultiplied: glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA); break;
     // Transparent passes keep the encoded depth in the scene target's alpha channel.
     case Blend::kAddKeepAlpha: glBlendFuncSeparate(GL_ONE, GL_ONE, GL_ZERO, GL_ONE); break;
     case Blend::kAlphaKeepAlpha: glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE); break;
@@ -145,6 +141,12 @@ void Gfx::U3f(const Program& p, Uniform u, float x, float y, float z) {
     glUniform3f(p.u[u], x, y, z);
 }
 
+void Gfx::U3fv(const Program& p, Uniform u, int count, const float* v) {
+    if (p.u[u] < 0) return;
+    ++c.gl_calls;
+    glUniform3fv(p.u[u], count, v);
+}
+
 void Gfx::U4f(const Program& p, Uniform u, float x, float y, float z, float w) {
     if (p.u[u] < 0) return;
     ++c.gl_calls;
@@ -188,12 +190,6 @@ void Gfx::BufferSubData(GLenum target, size_t offset, size_t size, const void* d
     glBufferSubData(target, (GLintptr)offset, (GLsizeiptr)size, data);
 }
 
-void Gfx::TexSubImage(int width, int height, const void* pixels) {
-    ++c.gl_calls;
-    c.upload_bytes += (uint32_t)(width * height * 4);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
-}
-
 void Gfx::Clear(GLbitfield mask) {
     ++c.gl_calls;
     glClear(mask);
@@ -203,7 +199,7 @@ static GLuint Compile(GLenum type, const char* defines, const char* source, std:
     GLuint shader = glCreateShader(type);
     const char* sources[3] = {"precision highp float;\n", defines, source};
     if (type == GL_FRAGMENT_SHADER) {
-        // World positions reach ~1.5 km, so fragment shaders need highp where the GPU has it.
+        // World positions reach tens of kilometres, so fragment shaders need highp where the GPU has it.
         sources[0] =
             "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n";
     }
@@ -252,27 +248,13 @@ bool LinkProgram(Program& program, const char* defines, const char* vertex, cons
     for (int i = 0; i < uUniformCount; ++i)
         program.u[i] = glGetUniformLocation(id, kUniformNames[i]);
     // Fixed sampler units.
-    if (program.u[uTex] >= 0) glUniform1i(program.u[uTex], 0);
-    if (program.u[uTex2] >= 0) glUniform1i(program.u[uTex2], 1);
-    if (program.u[uTex3] >= 0) glUniform1i(program.u[uTex3], 2);
-    if (program.u[uShadowTex] >= 0) glUniform1i(program.u[uShadowTex], 3);
+    const Uniform samplers[] = {uTex, uTex2, uTex3, uShadow, uShadow2};
+    for (int unit = 0; unit < 5; ++unit)
+        if (program.u[samplers[unit]] >= 0) glUniform1i(program.u[samplers[unit]], unit);
     return true;
 }
 
-GLuint CreateTexture(int width, int height, GLenum format, const void* pixels, bool repeat, bool mipmaps) {
-    GLuint texture = 0;
-    glGenTextures(1, &texture);
-    glBindTexture(GL_TEXTURE_2D, texture);
-    glTexImage2D(GL_TEXTURE_2D, 0, format, width, height, 0, format, GL_UNSIGNED_BYTE, pixels);
-    if (mipmaps) glGenerateMipmap(GL_TEXTURE_2D);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, mipmaps ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, repeat ? GL_REPEAT : GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, repeat ? GL_REPEAT : GL_CLAMP_TO_EDGE);
-    return texture;
-}
-
-bool CreateTarget(Target& target, int width, int height, bool depth, bool linear) {
+bool CreateTarget(Target& target, int width, int height, GLenum depth_format, bool linear) {
     target.width = width;
     target.height = height;
     glGenTextures(1, &target.color);
@@ -285,10 +267,10 @@ bool CreateTarget(Target& target, int width, int height, bool depth, bool linear
     glGenFramebuffers(1, &target.fbo);
     glBindFramebuffer(GL_FRAMEBUFFER, target.fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target.color, 0);
-    if (depth) {
+    if (depth_format) {
         glGenRenderbuffers(1, &target.depth);
         glBindRenderbuffer(GL_RENDERBUFFER, target.depth);
-        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, width, height);
+        glRenderbufferStorage(GL_RENDERBUFFER, depth_format, width, height);
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, target.depth);
     }
     bool ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;

@@ -1,0 +1,93 @@
+{
+  "schema": "ogplay.bench.assets/1",
+  "files": {
+    "cloud_alpha.ogtx": {
+      "size": 699216,
+      "sha256": "e0edd558160710378218ed412e2b66316f179d0c75cff8f1929284086661df39"
+    },
+    "cloud_light.ogtx": {
+      "size": 699216,
+      "sha256": "6dd84d0c65b7e496ef5d72d2505d95a4b5e3a82428a149f575b41cfec4de670a"
+    },
+    "deck.ogtx": {
+      "size": 174916,
+      "sha256": "be06349532557d2563ca4fc2fadcb149415c80ecccdf32bedcc1e842a3277451"
+    },
+    "deck_mask.ogtx": {
+      "size": 43832,
+      "sha256": "3687b09feb71acdcfab6080d1c83da280d0c095ff2b9dfb4bc34e63097f50004"
+    },
+    "glass.ogtx": {
+      "size": 174916,
+      "sha256": "2c4874689fbede763ca27890dd620c3d8db3e6b5bd0e83c2c373ac001357d1c1"
+    },
+    "glass_mask.ogtx": {
+      "size": 43832,
+      "sha256": "bfd5626593f2f9ee8fc2f6f595b8cf222230dcd235bf851b23469745cb7b531b"
+    },
+    "green.ogtx": {
+      "size": 43832,
+      "sha256": "00205a43bc38cd99b0d36904646e3a29a7cfd74cc77601e9c3ebf663c0377823"
+    },
+    "green_mask.ogtx": {
+      "size": 11052,
+      "sha256": "fa717ad5dfd4867c42a4e843e6fb8e7732566111a5edfd8972961fedae4a2422"
+    },
+    "hull.ogtx": {
+      "size": 699216,
+      "sha256": "2bd00f7b1f0da29d4aef6fe075acee80649d3de6be5e1e848c7efe5aab994b17"
+    },
+    "hull_mask.ogtx": {
+      "size": 174916,
+      "sha256": "704168a7c6d6c8f7c6819def299f101b26dd9a0fa0294cbe89c78e31913cfbcc"
+    },
+    "noise.ogtx": {
+      "size": 174916,
+      "sha256": "308ffcf9e2c3b4003e58ec148f55c0cd189a7c049b5a9bb92cc0db2f9fcb9eac"
+    },
+    "palette.ogtx": {
+      "size": 32800,
+      "sha256": "296b8787772d1af58e8ae9a4c5258eba576ed997e4d45bba9bab25a6f8529b92"
+    },
+    "palette_mask.ogtx": {
+      "size": 32800,
+      "sha256": "6e7674b15c7476e57698e01f636829faddfa695c19674087cda71ae8e44b9484"
+    },
+    "planet.ogtx": {
+      "size": 174916,
+      "sha256": "aa0a1f8b556dc5671f91df7728bba3a43802e9504229016d87d356e49fa1c02a"
+    },
+    "scene.ogpak": {
+      "size": 13659016,
+      "sha256": "4d0c4423518c455913672b07fce5d3ecd2f56525f11f97cd2ea9888f667e82cb"
+    },
+    "scripts/battle.lua": {
+      "size": 5221,
+      "sha256": "6e896b49c19ad9a897e942986c9d7cfd2cb5d987485e2e34a4708f9c75403020"
+    },
+    "scripts/crowd.lua": {
+      "size": 3029,
+      "sha256": "61558d66506acb4f7d67ff1d541bf251731388ec889582a832d218acec6caf09"
+    },
+    "scripts/director.lua": {
+      "size": 14754,
+      "sha256": "953d1ab7a21310b8a85f64224fd93cb8ea4bcc5358d4be1f0bc6542f58e2bf6a"
+    },
+    "scripts/main.lua": {
+      "size": 437,
+      "sha256": "fd78ff0cfe31f40f13e45093b9c1c2e7415060a8e8dafd2ef8c24121a5ea1e40"
+    },
+    "scripts/traffic.lua": {
+      "size": 1436,
+      "sha256": "866faddf0a2175d3902a679f1ced0f2c322519ba2b6c56d4f400a20929eb0463"
+    },
+    "white.ogtx": {
+      "size": 174916,
+      "sha256": "2392cec9577bc4a0840104e3ad03c51c7eac13f1f445e9469828b1a92c0b12f7"
+    },
+    "white_mask.ogtx": {
+      "size": 43832,
+      "sha256": "1ab225e7e3ba9fd1da4a7dcc4a30137d59bbe6087066f54ca6e563449c79f042"
+    }
+  }
+}

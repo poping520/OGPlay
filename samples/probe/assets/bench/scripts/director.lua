@@ -1,14 +1,14 @@
--- Cinematic director: eight shots over a 1800-frame loop. Each shot drives the camera rig, depth
--- of field, motion blur and grading; the timeline fires lightning, the skyway explosion and the
--- police dropship's searchlight.
+-- Cinematic director: eight shots of 300 frames. Each shot drives the camera rig, grading and the
+-- actors it is about; the timeline fires the events between them. Metres, Y up, clouds at y = 0.
 Director = {}
 
-local LOG_RANGE = math.log(4000)  -- far / near of the scene camera
+local CITY, DESCENT, BRIDGE = 1, 2, 4
+local LENGTH = 300
 
 local function clamp(v, lo, hi) return math.max(lo, math.min(hi, v)) end
 local function smooth(t) t = clamp(t, 0, 1) return t * t * (3 - 2 * t) end
 local function mix(a, b, t) return a + (b - a) * t end
-local function focus_of(distance) return math.log(math.max(distance, 0.5) / 0.5) / LOG_RANGE end
+local function ramp(t, from, to) return smooth((t - from) / (to - from)) end
 
 -- Catmull-Rom through a list of {x, y, z} keys, t in [0, 1].
 local function spline(keys, t)
@@ -16,10 +16,7 @@ local function spline(keys, t)
   local f = clamp(t, 0, 1) * (n - 1)
   local i = math.min(math.floor(f), n - 2)
   local u = f - i
-  local p0 = keys[math.max(i, 1)]
-  local p1 = keys[i + 1]
-  local p2 = keys[i + 2]
-  local p3 = keys[math.min(i + 3, n)]
+  local p0, p1, p2, p3 = keys[math.max(i, 1)], keys[i + 1], keys[i + 2], keys[math.min(i + 3, n)]
   local u2, u3 = u * u, u * u * u
   local out = {}
   for c = 1, 3 do
@@ -29,255 +26,291 @@ local function spline(keys, t)
   return out
 end
 
-local function length(x, y, z) return math.sqrt(x * x + y * y + z * z) end
+-- Three skies: morning over the city, the low sun behind the ship, and the battle's afternoon.
+local MORNING = {
+  sun = { 0.93, 0.27, -0.10 }, sun_color = { 1, 0.70, 0.40 }, sun_power = 14.5,
+  warm = { 1.25, 0.74, 0.40 }, cool = { 0.36, 0.56, 0.92 }, zenith = { 0.03, 0.115, 0.36 },
+  cloud_lit = { 1.45, 1.02, 0.80 }, cloud_shade = { 0.36, 0.35, 0.44 },
+  ambient = 0.62, density = 4.6e-5, height_fog = 2.6, height_scale = 110, glow = 1,
+}
+local EVENING = {
+  sun = { 0.30, 0.085, -0.95 }, sun_color = { 1, 0.55, 0.26 }, sun_power = 15,
+  warm = { 1.55, 0.62, 0.24 }, cool = { 0.26, 0.34, 0.52 }, zenith = { 0.03, 0.06, 0.16 },
+  cloud_lit = { 1.30, 0.74, 0.50 }, cloud_shade = { 0.34, 0.24, 0.24 },
+  ambient = 0.55, density = 5.8e-5, height_fog = 2.2, height_scale = 140, glow = 1.5,
+}
+local BATTLE = {
+  sun = { 0.88, 0.26, -0.38 }, sun_color = { 1, 0.70, 0.42 }, sun_power = 12,
+  warm = { 1.15, 0.66, 0.38 }, cool = { 0.30, 0.48, 0.86 }, zenith = { 0.03, 0.10, 0.32 },
+  cloud_lit = { 1.35, 0.96, 0.76 }, cloud_shade = { 0.34, 0.33, 0.41 },
+  ambient = 0.5, density = 5e-5, height_fog = 2.2, height_scale = 110, glow = 1,
+}
 
-local EXPLOSION = { 390, 35, 20 }
-local post = {}
-local dropship = {}
-local chase = {}
+-- The last shot looks towards the sun, which the retreating ship uncovers.
+local VICTORY = {}
+for key, value in pairs(MORNING) do VICTORY[key] = value end
+VICTORY.sun, VICTORY.glow, VICTORY.ambient = { 0.60, 0.24, -0.76 }, 1.0, 0.72
+VICTORY.density = 3.2e-5
 
-local function base_post()
-  post.focus = 0.6
-  post.focus_range = 0
-  post.dof = 0
-  post.motion_blur = 0
-  post.letterbox = 1
-  post.fade = 0
-  post.flash = 0
-  post.title = 0
-  post.rain = 1
-  post.sky_flash = 0
+local function grade(exposure, bloom, shafts, contrast, saturation, blur)
+  return { exposure = exposure, bloom = bloom, bloom_threshold = 1.4, shafts = shafts, contrast = contrast,
+    saturation = saturation, motion_blur = blur, vignette = 0.22, grain = 0.012, fade = 0, flash = 0, title = 0 }
 end
 
 local shots = {
-  { first = 0, frames = 240, subtitle = 1 },     -- 1 descent through the rain
-  { first = 240, frames = 240, subtitle = 2 },   -- 2 skyway dolly through traffic
-  { first = 480, frames = 240, subtitle = 3 },   -- 3 low plaza, crowd and reflections
-  { first = 720, frames = 240, subtitle = 4 },   -- 4 hero close-up with rack focus
-  { first = 960, frames = 300, subtitle = 5 },   -- 5 chase through the canyon
-  { first = 1260, frames = 240, subtitle = 6 },  -- 6 orbit of the spire and drone swarm
-  { first = 1500, frames = 180, subtitle = 7 },  -- 7 skyway explosion in slow motion
-  { first = 1680, frames = 120, subtitle = 8 },  -- 8 reveal of the skyline and title
+  { set = CITY, clouds = 20, look = MORNING, post = grade(1.02, 0.07, 0.30, 1.16, 1.22, 0.35) },     -- 1 breaking the clouds
+  { set = CITY, clouds = 20, look = MORNING, post = grade(1.02, 0.08, 0.25, 1.16, 1.22, 0.75) },     -- 2 through the city
+  { set = CITY, clouds = 20, look = MORNING, post = grade(1.00, 0.08, 0.30, 1.14, 1.18, 0.25) },     -- 3 the sky plaza
+  { set = DESCENT, clouds = 0, look = EVENING, post = grade(0.80, 0.09, 0.50, 1.14, 1.15, 0.20) },   -- 4 the descent
+  { set = CITY, clouds = 20, look = BATTLE, post = grade(0.95, 0.09, 0.30, 1.16, 1.18, 0.35) },      -- 5 lift-off
+  { set = CITY, clouds = 20, look = BATTLE, post = grade(0.95, 0.09, 0.30, 1.18, 1.20, 0.70) },      -- 6 dogfight
+  { set = BRIDGE, clouds = -40, look = BATTLE, post = grade(0.90, 0.085, 0.22, 1.18, 1.20, 0.30) },  -- 7 the skyway falls
+  { set = CITY, clouds = 20, look = VICTORY, post = grade(0.92, 0.09, 0.50, 1.16, 1.20, 0.20) },        -- 8 the shield holds
 }
 
--- Linear scene colours. Fog density and vertical falloff are in inverse metres.
-local defaults = {
-  fog_density = 0.00145, fog_height = 0.006, moon_dir = { -0.48, 0.62, -0.62 },
-  lamp_tint = { 1.25, 0.90, 0.62 }, ad_tint = { 0.95, 1.0, 1.0 },
-  grain = 0.0225, vignette = 0.45, aberration = 0.006, saturation = 1.10,
-}
-local look = {
-  { -- Descent: cobalt roofs against the pink light over the city.
-    fog = { 0.43, 0.035, 0.19 }, sky = { 0.055, 0.155, 0.43 }, ground = { 0.045, 0.032, 0.096 },
-    moon_color = { 0.15, 0.34, 0.67 }, fog_density = 0.00155, fog_height = 0.0045,
-    exposure = 1.12, bloom_threshold = 0.53, bloom = 0.45,
-  },
-  { -- Skyway: ice-blue glass and a coral vanishing point.
-    fog = { 0.46, 0.105, 0.065 }, sky = { 0.045, 0.18, 0.35 }, ground = { 0.055, 0.046, 0.11 },
-    moon_dir = { 0.62, 0.68, -0.42 }, moon_color = { 0.19, 0.42, 0.65 },
-    exposure = 1.12, bloom_threshold = 0.48, bloom = 0.42,
-  },
-  { -- Market: amber pools of street light and cyan signs.
-    fog = { 0.35, 0.11, 0.042 }, sky = { 0.038, 0.19, 0.31 }, ground = { 0.21, 0.072, 0.024 },
-    lamp_tint = { 2.6, 0.92, 0.26 }, ad_tint = { 0.095, 2.25, 1.65 },
-    moon_color = { 0.085, 0.32, 0.48 }, fog_density = 0.0018, fog_height = 0.009,
-    exposure = 1.18, bloom_threshold = 0.44, bloom = 0.49, saturation = 1.15,
-  },
-  { -- Courier: cool key and magenta bounce.
-    fog = { 0.37, 0.038, 0.21 }, sky = { 0.065, 0.21, 0.38 }, ground = { 0.22, 0.035, 0.092 },
-    moon_dir = { -0.68, 0.56, 0.47 }, moon_color = { 0.21, 0.49, 0.71 },
-    exposure = 1.22, bloom_threshold = 0.58, bloom = 0.36, vignette = 0.60,
-  },
-  { -- Chase: warm horizon behind cool road decks.
-    fog = { 0.49, 0.075, 0.055 }, sky = { 0.046, 0.14, 0.38 }, ground = { 0.065, 0.04, 0.105 },
-    moon_dir = { 0.44, 0.69, 0.57 }, moon_color = { 0.15, 0.31, 0.57 },
-    exposure = 1.06, bloom_threshold = 0.56, bloom = 0.41, aberration = 0.010,
-  },
-  { -- Spire: violet haze and a silver-blue key.
-    fog = { 0.25, 0.065, 0.39 }, sky = { 0.066, 0.16, 0.47 }, ground = { 0.10, 0.035, 0.12 },
-    moon_dir = { 0.81, 0.55, -0.18 }, moon_color = { 0.25, 0.44, 0.72 }, fog_height = 0.0035,
-    exposure = 1.08, bloom_threshold = 0.54, bloom = 0.52,
-  },
-  { -- Blast: ember-red fill, retaining a cold edge opposite the fire.
-    fog = { 0.68, 0.092, 0.021 }, sky = { 0.095, 0.13, 0.27 }, ground = { 0.55, 0.075, 0.016 },
-    moon_dir = { -0.56, 0.48, 0.65 }, moon_color = { 0.15, 0.26, 0.48 },
-    exposure = 0.98, bloom_threshold = 0.58, bloom = 0.55, saturation = 1.16,
-  },
-  { -- Reveal: violet horizon falling into midnight blue.
-    fog = { 0.24, 0.055, 0.45 }, sky = { 0.048, 0.128, 0.46 }, ground = { 0.075, 0.034, 0.102 },
-    moon_color = { 0.16, 0.31, 0.64 }, fog_density = 0.00115, fog_height = 0.005,
-    exposure = 1.10, bloom_threshold = 0.52, bloom = 0.46,
-  },
-}
+local post, chase = {}, {}
 
--- Blend around each cut, including the loop boundary. Reuse the vector tables in bench.post.
-for _, preset in ipairs(look) do
-  for key, value in pairs(defaults) do
-    if preset[key] == nil then preset[key] = value end
-  end
-end
-local function apply_look(index, offset)
-  local a, b, t = index, index, 0
-  local left = shots[index].frames - offset
-  if offset < 12 then
-    a, t = (index - 2) % #look + 1, smooth((offset + 12) / 24)
-  elseif left < 12 then
-    b, t = index % #look + 1, smooth((12 - left) / 24)
-  end
-  for key, value in pairs(look[a]) do
-    local target = look[b][key]
-    if type(value) == "table" then
-      local out = post[key] or {}
-      for i = 1, 3 do out[i] = mix(value[i], target[i], t) end
-      post[key] = out
-    else
-      post[key] = mix(value, target, t)
-    end
-  end
+local function no_ship() bench.ship(0, 0, 0, 0, 0, 0) end
+
+local function no_beam() bench.beam(0, 0, 0, 0, 1, 0, 1, 0) end
+
+-- Mechs wait on their pads along the plaza rim unless a shot flies them.
+local function park_mechs(frame)
+  for i = 1, 3 do bench.mech(i, -40 + (i - 2) * 92, 340, 1634, 0, 0, "kneel", frame / 60 + i * 0.4, 0) end
 end
 
 local rigs = {}
 
-rigs[1] = function(t)
-  -- Clear the roof line before diving along the central avenue.
+rigs[1] = function(frame, t)
   local u = smooth(t)
-  local eye = spline({ { -540, 940, 820 }, { -320, 685, 620 }, { -24, 360, 375 }, { 0, 73, 104 } }, u)
-  local at = spline({ { 125, 180, -160 }, { 95, 230, -165 }, { 60, 165, -115 }, { 0, 12, 0 } }, u)
-  bench.camera(eye[1], eye[2], eye[3], at[1], at[2], at[3], mix(62, 48, t), mix(-0.055, 0.025, u))
-  post.fade = 1 - smooth(t * 5)
-  post.motion_blur = 0.35
-end
-
-rigs[2] = function(t)
-  -- Run between the two traffic levels, just above the deck's luminous rails.
-  local z = mix(296, 65, t)
-  bench.camera(mix(386, 393, smooth(t)), mix(40.5, 38.5, t), z, 390, 37, z - 84, 55, 0.035 * math.cos(t * math.pi))
-  post.motion_blur = 0.62
-  post.focus = focus_of(30)
-end
-
-rigs[3] = function(t)
-  -- Skim the puddles with the nearest stall and a distant hologram on opposite sides.
-  local u = smooth(t)
-  bench.camera(mix(1, 10, u), 1.16, mix(6, 12, u), 24, 3.05, 38, 44, 0)
-  post.dof = 0.4
-  post.focus = focus_of(20)
-  post.focus_range = 3.0
-end
-
-rigs[4] = function(t)
-  local hx, hy, hz = bench.track("hero")
-  local u = smooth(t)
-  local angle = mix(1.04, 0.67, u)
-  local dx, dz = math.sin(angle), math.cos(angle)
-  local distance = mix(1.95, 1.54, u)
-  local ex, ey, ez = hx + dx * distance, hy + 0.96, hz + dz * distance
-  bench.camera(ex, ey, ez, hx - dz * 0.075, hy + 1.53, hz + dx * 0.075, 34, 0)
-  -- Pull focus onto the visor before the courier raises a hand.
-  local focus_distance = mix(0.95, length(ex - hx, ey - hy - 1.69, ez - hz) - 0.10, smooth(t * 4))
-  post.dof = 1
-  post.focus = focus_of(focus_distance)
-  post.focus_range = 10
-  bench.hero(clamp((t - 0.25) / 0.7, 0, 1))
-end
-
-rigs[5] = function(t)
-  local x, y, z, fx, fy, fz = bench.track("herocar")
-  local side = 2.8 * math.cos(t * math.pi * 1.6)
-  local lag = chase.x and 0.48 or 1
-  chase.x = mix(chase.x or x, x - fx * 7.4 - fz * side, lag)
-  chase.y = mix(chase.y or y, y + 2.65, lag)
-  chase.z = mix(chase.z or z, z - fz * 7.4 + fx * side, lag)
-  bench.camera(chase.x, chase.y, chase.z, x + fx * 2, y + 0.68, z + fz * 2, 46, -0.02 * side)
-  post.motion_blur = 0.56
-  post.focus = focus_of(9)
-end
-
-rigs[6] = function(t)
-  local sx, sy, sz = bench.track("spire")
-  local u = smooth(t)
-  bench.camera(mix(-65, 42, u), mix(245, 296, u), mix(-32, 55, u), sx - 42, 449, sz - 38, 67, mix(-0.04, 0.02, u))
-  post.motion_blur = 0.25
-end
-
-rigs[7] = function(t)
-  -- Stay inside the skyway corridor for the entire slow-motion pullback.
-  local x, y, z = EXPLOSION[1], EXPLOSION[2], EXPLOSION[3]
-  local u = smooth(t)
-  local distance = mix(21, 36, u)
-  bench.camera(x + mix(-5, 4, u), y + mix(5, 9, u), z + distance, x, y + mix(1, 4, u), z, 49, 0.025)
-  post.focus = focus_of(distance)
-  post.dof = 0.42
-  post.focus_range = 2.5
-end
-
-rigs[8] = function(t)
-  local u = smooth(t)
-  local eye = spline({ { -80, 335, 395 }, { -295, 390, 675 }, { -495, 445, 875 }, { -635, 510, 1080 } }, u)
-  bench.camera(eye[1], eye[2], eye[3], mix(-45, -265, u), 324, -125, mix(66, 56, u), 0)
-  post.title = smooth((t - 0.15) * 3) * (1 - smooth((t - 0.8) * 6))
-  post.fade = smooth((t - 0.8) * 5)
-end
-
-local function current_shot(frame)
-  for i = #shots, 1, -1 do
-    if frame >= shots[i].first then return i end
+  local eye = spline({ { -760, -45, 4700 }, { -690, 40, 4330 }, { -600, 330, 3850 }, { -520, 580, 3500 }, { -470, 640, 3330 } }, u)
+  local at = spline({ { -260, 420, 1200 }, { -120, 700, 700 }, { 0, 900, 200 }, { 20, 920, 0 }, { 30, 950, -100 } }, u)
+  bench.camera(eye[1], eye[2], eye[3], at[1], at[2], at[3], mix(46, 40, u), mix(-0.05, 0.0, u), 2, 90000)
+  bench.shadow(0, 500, 700, 2700, 0, 340, 1180, 260)
+  post.fade = 1 - smooth(t * 6)
+  if frame == 120 then
+    Battle.arena(0, 900, 600, 2200, false)
+    for k = 0, 2 do
+      local side = k == 0 and 0 or (k == 1 and 1 or -1)
+      bench.spawn(k * 2 + 1, -560 + side * 34, 470 + k * 8, 4200 + math.abs(side) * 40, 40, 34, -250)
+      Battle.script(k * 2 + 1, "seek", 260, 1.4, 0, 0)
+      bench.aim(k * 2 + 1, 300 + side * 80, 1100, 200)
+    end
+    bench.sound("pass", 0.9, 0.9, 0.2)
   end
-  return 1
 end
 
-local function fly_dropship(frame, index, t)
-  local target = {}
-  if index <= 2 or index >= 6 then
-    local a = frame * 0.004
-    target.x, target.y, target.z = math.cos(a) * 240, 125, math.sin(a) * 200
-    target.ax, target.ay, target.az = math.cos(a + 0.5) * 140, 0, math.sin(a + 0.5) * 120
-  elseif index <= 4 then
-    target.x, target.y, target.z = 46, 62, -24
-    target.ax = 10 + math.sin(frame * 0.017) * 40
-    target.ay = 0.3
-    target.az = 20 + math.cos(frame * 0.013) * 34
+rigs[2] = function(frame, t)
+  -- Behind the hero car, swinging from one side of its wake to the other.
+  local _, _, _, speed, _, _, _, x, y, z, fx, fy, fz = bench.car(1)
+  local side = 9 * math.cos(t * math.pi * 1.4)
+  local back = mix(46, 30, smooth(t * 1.6))
+  local lag = chase.x and 0.22 or 1
+  local ex, ey, ez = x - fx * back - fz * side, y + mix(16, 7.5, smooth(t * 1.4)), z - fz * back + fx * side
+  chase.x, chase.y, chase.z = mix(chase.x or ex, ex, lag), mix(chase.y or ey, ey, lag), mix(chase.z or ez, ez, lag)
+  -- The lag trails a fast car by a constant distance, so close it again along the heading.
+  local fix = speed / 60 * (1 - lag) / lag * math.min(1, t * 10)
+  bench.camera(chase.x + fx * fix, chase.y, chase.z + fz * fix, x + fx * 40, y + 3, z + fz * 40, 56, -0.012 * side, 1.5, 80000)
+  bench.shadow(180, 500, -700, 1900, x, y, z, 160)
+  if frame % 47 == 12 then bench.sound("pass", 0.4, 1.1, (frame % 3 - 1) * 0.7) end
+end
+
+rigs[3] = function(frame, t)
+  -- Down the avenue towards the dome, at head height and rising.
+  local u = smooth(t)
+  local r = mix(392, 306, u)
+  local cx, cz = -0.5, 0.866
+  local eye_y = 340 + mix(1.75, 7.5, u * u)
+  bench.camera(-40 + cx * r, eye_y, 1180 + cz * r, -40 + cx * 60 + 14, 340 + mix(28, 64, u), 1180 + cz * 60, mix(50, 56, u), 0, 0.5, 60000)
+  bench.shadow(-200, 360, 1430, 420, -40 + cx * (r - 45), 342, 1180 + cz * (r - 45), 62)
+  bench.wind(9, 0, 5)
+  if frame == 170 then Crowd.alarm("plaza", 180, -4000, 0.12) end
+  if frame == 175 then bench.sound("horn", 0.8, 0.8, 0) end
+end
+
+-- The ship slides over the terrace until its cannon stands above the elevator.
+rigs[4] = function(frame, t)
+  local u = smooth(t)
+  local rest = 1 - ramp(t, 0, 0.85)
+  bench.ship(60, 2620 + 900 * rest, -5600 - 3400 * rest, 3.0892, -0.0384, 1.75)
+  local charge = ramp(t, 0.55, 1)
+  bench.camera(mix(-5, 3, u), 603 + mix(-0.9, 0.9, u), mix(-14, -19, u), 12, mix(790, 826, u), -1000, mix(43, 46, u), 0, 0.5, 60000)
+  bench.shadow(0, 600, -60, 150, 0, 601, -46, 34)
+  bench.wind(4, 0, 9)
+  post.exposure = 0.80 + 0.08 * charge
+  if frame == 0 then
+    Crowd.alarm("terrace", 60, -4000, 0)
+    Battle.arena(100, 1250, -2200, 1300, false)
+    for i = 1, 20 do
+      bench.spawn(i, -900 + (i * 397 % 1900), 880 + (i * 211 % 620), -1200 - (i * 173 % 1800), 120 - (i * 61 % 240), 0, -140)
+    end
+    bench.sound("horn", 1, 0.55, 0)
+  end
+  if frame == 170 then bench.sound("charge", 0.9, 0.8, 0) end
+  if frame == 205 then Crowd.alarm("terrace", 60, -4000, 0.35) end
+end
+
+local function far_ship(t) bench.ship(900, 3150 - 60 * t, -7600 + 500 * t, 3.05, -0.05, 1.45) end
+
+rigs[5] = function(frame, t)
+  far_ship(0)
+  local seconds = frame / 60
+  local lead
+  for i = 1, 3 do
+    -- Kneel, spring up and burn; the middle one goes first.
+    local start = i == 2 and 1.25 or (i == 1 and 1.65 or 1.95)
+    local x, y, z, yaw, pitch, thrust = -40 + (i - 2) * 92, 340, 1634, 0, 0, 0
+    local clip, time = "kneel", seconds + i * 0.4
+    if seconds >= start then clip, time = "launch", seconds - start end
+    if seconds >= start + 1.2 then
+      local f = seconds - start - 1.2
+      clip, time = "fly", f
+      y = y + 24 * f + 22 * f * f
+      z = z + 6 * f * f
+      x = x + (i - 2) * 6 * f * f
+      yaw, pitch, thrust = (i - 2) * 0.2 * smooth(f), 0.28 * smooth(f), 1
+    elseif seconds >= start + 0.55 then
+      thrust = smooth((seconds - start - 0.55) / 0.5)
+    end
+    bench.mech(i, x, y, z, yaw, pitch, clip, time, thrust)
+    if i == 2 then lead = { x, y, z } end
+    if math.abs(seconds - start - 0.6) < 0.0084 then bench.sound("missile", 1, 0.5, (i - 2) * 0.5) end
+  end
+  -- Low on the deck, craning up as they leave.
+  local u = smooth(t)
+  local rise = ramp(t, 0.45, 1)
+  local ex, ey, ez = mix(-100, 8, u), 340 + mix(9, 14, u) + 46 * rise * rise, mix(1752, 1768, u)
+  bench.camera(ex, ey, ez, mix(-52, lead[1], u), mix(360, lead[2] + 16, ramp(t, 0.1, 0.8)), lead[3], mix(46, 54, rise),
+    0.04 * math.sin(t * 5), 0.8, 60000)
+  bench.shadow(-40, 360, 1600, 420, -40, 356, 1640, 105)
+  if frame == 0 then
+    Battle.arena(100, 1500, 300, 1700, true)
+    for i = 1, 20 do
+      bench.spawn(i, -1100 + (i * 397 % 2300), 1150 + (i * 211 % 700), -200 - (i * 173 % 1500), 150 - (i * 61 % 300), 10, 110)
+    end
+    bench.sound("horn", 0.7, 1, 0)
+  end
+  if frame >= 20 and frame <= 230 and frame % 14 == 6 then
+    local k = (frame - 6) / 14
+    bench.crate(16 + k % 16 + 1, -190 + (k * 53 % 300), 380 + (k * 17 % 40), 1566 + (k * 29 % 26))
+  end
+end
+
+rigs[6] = function(frame, t)
+  far_ship(0.4)
+  if frame == 0 then
+    chase = {}
+    Battle.arena(180, 1050, -500, 1900, true)
+    for i = 3, 20 do
+      local a = i * 2.4
+      bench.spawn(i, 180 + math.cos(a) * (700 + i * 40), 700 + (i * 211 % 900), -700 + math.sin(a) * (700 + i * 40),
+        -math.sin(a) * 160, 0, math.cos(a) * 160)
+    end
+    bench.spawn(2, 1180, 760, 260, -90, 12, -190)
+    bench.spawn(1, 1290, 735, 520, -90, 12, -190)
+    Battle.script(2, "seek", 205, 1.8, 0, 0)
+    Battle.script(1, "pursue", 212, 2.2, 0, 2)
+  end
+  -- The raider flees around the elevator, jinking; the interceptor stays on it.
+  local a = 0.72 + t * 3.4
+  bench.aim(2, 180 + math.cos(a) * 1060, 800 + 170 * math.sin(t * 9), -700 - math.sin(a) * 950, 0, 1, 0)
+  local x, y, z, vx, vy, vz = bench.fighter(1)
+  local tx, ty, tz = bench.fighter(2)
+  local speed = math.sqrt(vx * vx + vy * vy + vz * vz) + 1e-3
+  local fx, fy, fz = vx / speed, vy / speed, vz / speed
+  chase.fx, chase.fy, chase.fz = mix(chase.fx or fx, fx, 0.08), mix(chase.fy or fy, fy, 0.08), mix(chase.fz or fz, fz, 0.08)
+  local side = 13 * math.sin(t * 5 + 0.6)
+  bench.camera(x - chase.fx * 44 - chase.fz * side, y - chase.fy * 44 + 11, z - chase.fz * 44 + chase.fx * side,
+    mix(x, tx, 0.35), mix(y, ty, 0.35) + 2, mix(z, tz, 0.35), 54, clamp((chase.fx * fz - chase.fz * fx) * 1.5, -0.4, 0.4), 1.5, 80000)
+  bench.shadow(180, 700, -600, 2300, x, y, z, 70)
+  if frame > 60 and frame % 40 < 18 and frame % 3 == 0 then
+    bench.fire(1)
+    if frame % 9 == 0 then bench.sound("laser", 0.35, 1, 0.1) end
+  end
+  if frame == 110 or frame == 215 then bench.launch(1, 2) end
+  if frame % 60 == 35 then
+    bench.event("explosion", x + chase.fx * 500 + (frame * 7 % 300) - 150, y + (frame * 5 % 160), z + chase.fz * 500, 0.35)
+  end
+end
+
+local HIT = { 40, 720, -510 }
+
+rigs[7] = function(frame, t)
+  bench.ship(1500, 2680, -8800, 2.7925, -0.0524, 1.45)
+  local u = smooth(t)
+  local STRIKE = 42
+  local held = frame >= STRIKE and 1 - ramp(frame, STRIKE + 70, STRIKE + 100) or 0
+  if held > 0 then
+    bench.beam(1320, 2050, -8000, HIT[1] + (frame - STRIKE) * 0.5, HIT[2] - 6, HIT[3], 13, held)
   else
-    local x, y, z, fx, fy, fz = bench.track("herocar")
-    target.x, target.y, target.z = x - fx * 55, y + 26, z - fz * 55
-    target.ax, target.ay, target.az = x, y, z
+    no_beam()
   end
-  local k = dropship.x and 0.025 or 1
-  for _, key in ipairs({ "x", "y", "z", "ax", "ay", "az" }) do
-    dropship[key] = mix(dropship[key] or target[key], target[key], k)
+  bench.camera(mix(305, 235, u), mix(790, 815, u), mix(690, 780, u), mix(10, 24, u), mix(700, 664, u), -520, 41.5,
+    mix(0.0, 0.05, u), 2, 90000)
+  bench.shadow(40, 650, -420, 1000, HIT[1], HIT[2] - 60, HIT[3], 330)
+  if frame == 0 then
+    bench.sound("charge", 1, 1.4, 0)
+    Battle.arena(40, 900, 0, 900, true)
+    for i = 1, 20 do
+      bench.spawn(i, -700 + (i * 397 % 1500), 760 + (i * 211 % 420), 100 - (i * 173 % 1300), 170 - (i * 61 % 340), 0, 90)
+    end
+    bench.spawn(1, 120, 600, 620, -40, 14, -170)
+    Battle.script(1, "seek", 180, 1.2, 0, 0)
+    bench.aim(1, -400, 900, -900)
   end
-  bench.dropship(dropship.x, dropship.y, dropship.z, dropship.ax, dropship.ay, dropship.az)
+  if frame == STRIKE then bench.event("collapse", HIT[1], HIT[2], HIT[3], 2.7) end
+  local since = frame - STRIKE
+  if since == 9 or since == 22 or since == 38 or since == 61 or since == 90 then
+    local k = since * 0.7
+    bench.event("explosion", HIT[1] + 110 * math.sin(k), HIT[2] - 20 + 40 * math.cos(k * 2), HIT[3] + 50 * math.cos(k), 1.5)
+  end
+  if since > 0 and since % 26 == 0 then bench.event("sparks", HIT[1] - 150 + since, HIT[2], HIT[3], 3) end
+  if since >= 0 and since < 26 then post.flash = 0.35 * (1 - since / 26) ^ 2 end
 end
 
-function Director.reset()
-  dropship = {}
-  chase = {}
+rigs[8] = function(frame, t)
+  local u = smooth(t)
+  if frame == 0 then
+    Battle.arena(200, 1700, 300, 2600, true)
+    bench.sound("charge", 1, 0.7, 0)
+  end
+  -- The second salvo breaks on the shield; then the ship climbs away from the sun.
+  local leave = ramp(t, 0.42, 1)
+  bench.ship(1100 + 900 * leave, 4350 + 2300 * leave, -2600 - 4200 * leave, 2.9, -0.05 + 0.14 * leave, 1.5)
+  local level = ramp(t, 0.08, 0.13) * (1 - ramp(t, 0.42, 0.50))
+  local hx, hy, hz = 420, 2625, 60
+  if level > 0 then
+    bench.beam(1100 - 430 + 900 * leave, 3650 + 2300 * leave, -2600 + 1780 - 4200 * leave, hx, hy, hz, 34, level)
+  else
+    no_beam()
+  end
+  bench.shield(180, 100, -300, 2560, (0.12 + 0.9 * ramp(t, 0.06, 0.12)) * (1 - ramp(t, 0.55, 0.85)), hx, hy, hz)
+  if frame >= 30 and frame < 140 and frame % 22 == 8 then bench.event("explosion", hx, hy + 20, hz + 40, 0.9) end
+  local eye = spline({ { -2700, 900, 4700 }, { -3300, 1050, 5400 }, { -4000, 1180, 6100 } }, u)
+  bench.camera(eye[1], eye[2], eye[3], mix(420, 100, u), mix(2250, 1700, u), -900, mix(47, 42, u), 0, 4, 90000)
+  bench.shadow(0, 500, 300, 2900, 0, 340, 1180, 260)
+  post.title = ramp(t, 0.52, 0.68) * (1 - ramp(t, 0.92, 0.99))
+  post.exposure = 0.98 - 0.16 * level
+  post.fade = ramp(t, 0.92, 1)
 end
+
+function Director.reset() chase = {} end
 
 function Director.update(frame)
-  local index = current_shot(frame)
+  local index = math.floor(frame / LENGTH) + 1
+  local at = frame % LENGTH
   local shot = shots[index]
-  local t = (frame - shot.first) / shot.frames
-  base_post()
-  apply_look(index, frame - shot.first)
-  local scale = 1
-  if index == 7 then
-    scale = mix(1, 0.25, smooth((frame - 1518) / 14)) * 1 + mix(0, 0.75, smooth((frame - 1640) / 30))
+  for key, value in pairs(shot.post) do post[key] = value end
+  bench.shot(index - 1, index, shot.set, shot.clouds)
+  if at == 0 then
+    chase = {}
+    bench.shield(0, 0, 0, 1, 0, 0, 0, 0)
+    bench.wind(6, 0, 2)
+    no_beam()
+    if index < 4 then no_ship() end
   end
-  bench.shot(index - 1, shot.subtitle, scale)
-  if index ~= 4 then bench.hero(0) end
-  rigs[index](t)
-  fly_dropship(frame, index, t)
-
-  if frame == 70 then bench.event("lightning", -420, 620, -900, 1.0) Signs.surge(1.2) end
-  if frame == 610 then bench.event("lightning", 520, 640, -760, 0.8) Signs.surge(0.9) end
-  if frame == 1330 then bench.event("lightning", -200, 700, 800, 1.0) Signs.surge(1.2) end
-  if frame == 1520 then
-    bench.event("explosion", EXPLOSION[1], EXPLOSION[2], EXPLOSION[3], 1.0)
-    Crowd.panic(260)
-  end
-  if frame % 150 == 75 then bench.event("sparks", 390, 36, -200 + (frame % 600), 0.6) end
-  local since = frame - 1520
-  if since >= 0 and since < 40 then post.flash = 0.5 * (1 - since / 40) end
+  if index ~= 5 then park_mechs(frame) end
+  rigs[index](at, at / LENGTH)
+  bench.look(shot.look)
   bench.post(post)
 end

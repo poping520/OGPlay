@@ -1,4 +1,4 @@
-// OpenSL ES output with a software synthesizer: a sequenced soundtrack, rain and city beds, and
+// OpenSL ES output with a software synthesizer: a sequenced soundtrack, wind and beam beds, and
 // one-shot effects triggered by the game thread through a lock-free queue.
 #pragma once
 
@@ -9,7 +9,16 @@
 
 namespace bench {
 
-enum Sound { kSoundThunder, kSoundExplosion, kSoundPassBy, kSoundSparks, kSoundCount };
+enum Sound {
+    kSoundExplosion,
+    kSoundPassBy,
+    kSoundSparks,
+    kSoundMissile,
+    kSoundCharge,
+    kSoundHorn,
+    kSoundLaser,
+    kSoundCount
+};
 
 class Audio {
 public:
@@ -18,7 +27,7 @@ public:
     void Pause(bool paused);
     // Game thread only.
     void Trigger(Sound sound, float gain, float pitch, float pan);
-    void SetBeds(float rain, float city);
+    void SetBeds(float wind, float beam);
 
     uint32_t Underruns() const { return underruns_.load(); }
 
@@ -37,7 +46,7 @@ private:
     static constexpr int kQueue = 64;
     Command queue_[kQueue];
     std::atomic<uint32_t> head_{0}, tail_{0};
-    std::atomic<float> rain_{0.8f}, city_{0.6f};
+    std::atomic<float> wind_{0.4f}, beam_{0.0f};
     std::atomic<uint32_t> underruns_{0}, callbacks_{0};
     void* state_ = nullptr;
 };

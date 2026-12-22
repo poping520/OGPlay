@@ -16,9 +16,9 @@ ROOT = PROBE.parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from run_scenario import McpClient, _free_port
 
-# Zero-based loop frames. Avoid the opening/closing fades, lightning and initial blast flash.
-SHOTS = [(96, "Descent"), (360, "Skyway"), (585, "Plaza"), (870, "Close-up"),
-         (1110, "Chase"), (1390, "Spire"), (1560, "Blast"), (1740, "Reveal")]
+# Zero-based loop frames that match the approved key frames where there is one.
+SHOTS = [(200, "Clouds"), (450, "City"), (750, "Plaza"), (1130, "Descent"),
+         (1390, "Lift-off"), (1640, "Dogfight"), (1880, "Skyway"), (2170, "Shield")]
 
 
 def wait_for_frame(process, client, log, frame, previous):
@@ -66,7 +66,13 @@ def capture(cli, out, temp, frames, hud):
                 shot = wait_for_frame(process, client, log, frame, previous)
                 if len(frames) > 1 and shot != index + 1:
                     raise RuntimeError(f"Frame {frame} belongs to shot {shot}, expected {index + 1}")
-                info, png = client.capture_png()
+                # The log line can precede the first presented frame of the landscape surface.
+                for _ in range(50):
+                    info, png = client.capture_png()
+                    if info["sequence"] > previous and info["width"] > info["height"]:
+                        break
+                    client.structured("step", {"frames": 1})
+                    time.sleep(0.1)
                 if info["sequence"] <= previous or info["width"] <= info["height"]:
                     raise RuntimeError(f"Unexpected capture at frame {frame}: {info}")
                 previous = info["sequence"]
@@ -91,12 +97,12 @@ def capture(cli, out, temp, frames, hud):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hud", choices=["off", "compact", "full"], default="compact")
-    parser.add_argument("--frame", type=int, help="single loop frame (0..1799)")
+    parser.add_argument("--frame", type=int, help="single loop frame (0..2399)")
     parser.add_argument("--cli", type=Path, default=ROOT / (
         "build/windows-msvc/Release/ogplay-cli.exe" if os.name == "nt" else "build/release/ogplay-cli"))
     args = parser.parse_args()
-    if args.frame is not None and not 0 <= args.frame < 1800:
-        parser.error("--frame must be in 0..1799")
+    if args.frame is not None and not 0 <= args.frame < 2400:
+        parser.error("--frame must be in 0..2399")
     frames = [args.frame] if args.frame is not None else [frame for frame, _ in SHOTS]
     base = ROOT / ".local/bench"
     base.mkdir(parents=True, exist_ok=True)

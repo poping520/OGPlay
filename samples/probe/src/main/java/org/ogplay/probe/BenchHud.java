@@ -3,10 +3,7 @@ package org.ogplay.probe;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.LinearGradient;
 import android.graphics.Paint;
-import android.graphics.RadialGradient;
-import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.opengl.GLES20;
 import android.opengl.GLUtils;
@@ -122,49 +119,6 @@ final class BenchHud {
         Paint solid = new Paint();
         solid.setColor(Color.WHITE);
         canvas.drawRect(ATLAS_W - CELL_W + 4, ATLAS_H - CELL_H + 4, ATLAS_W - 4, ATLAS_H - 4, solid);
-        return bitmap;
-    }
-
-    /** Eight fictional advertisements, 256x256 each, for the hologram atlas. */
-    static Bitmap adsAtlas() {
-        Bitmap bitmap = Bitmap.createBitmap(1024, 512, Bitmap.Config.ARGB_8888);
-        Canvas canvas = new Canvas(bitmap);
-        String[][] ads = {{"NOODLE", "24H", "#ff2a9a", "#2a0a40"}, {"VOLT 7", "ENERGY", "#20e8ff", "#041a30"},
-            {"SYNTH", "OPTICS", "#ffb020", "#301000"}, {"KAIJU", "CAFE", "#7dff6a", "#062010"},
-            {"AERO", "TAXI", "#ffd84a", "#201608"}, {"BLUE", "LOTUS", "#5aa0ff", "#060c2a"},
-            {"NEURAL", "INK", "#ff4a4a", "#200608"}, {"ORBIT", "LINE", "#c070ff", "#14062a"}};
-        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        Typeface face = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD);
-        for (int i = 0; i < ads.length; i++) {
-            float x = (i % 4) * 256, y = (i / 4) * 256;
-            int fg = Color.parseColor(ads[i][2]), bg = Color.parseColor(ads[i][3]);
-            paint.setShader(new LinearGradient(x, y, x, y + 256, bg, Color.BLACK, Shader.TileMode.CLAMP));
-            canvas.drawRect(x, y, x + 256, y + 256, paint);
-            paint.setShader(new RadialGradient(x + 128, y + 96, 90, fg, Color.TRANSPARENT, Shader.TileMode.CLAMP));
-            paint.setAlpha(140);
-            canvas.drawCircle(x + 128, y + 96, 90, paint);
-            paint.setShader(null);
-            paint.setAlpha(255);
-            paint.setColor(fg);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(6);
-            canvas.drawCircle(x + 128, y + 96, 52 + (i % 3) * 8, paint);
-            canvas.drawRect(x + 10, y + 10, x + 246, y + 246, paint);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setTypeface(face);
-            paint.setTextAlign(Paint.Align.CENTER);
-            paint.setTextSize(44);
-            canvas.drawText(ads[i][0], x + 128, y + 196, paint);
-            paint.setTextSize(26);
-            paint.setColor(Color.WHITE);
-            canvas.drawText(ads[i][1], x + 128, y + 232, paint);
-            for (int k = 0; k < 6; k++) {
-                paint.setColor(fg);
-                paint.setAlpha(60 + 30 * k);
-                canvas.drawRect(x + 30 + k * 34, y + 150, x + 54 + k * 34, y + 158, paint);
-            }
-            paint.setAlpha(255);
-        }
         return bitmap;
     }
 

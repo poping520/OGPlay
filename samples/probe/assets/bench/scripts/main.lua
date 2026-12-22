@@ -3,16 +3,16 @@
 
 function reset()
   math.randomseed(2087)
-  Signs.reset()
   Traffic.reset()
   Crowd.reset()
+  Battle.reset()
   Director.reset()
   collectgarbage("collect")
 end
 
 function update(frame)
   Director.update(frame)
-  Signs.update(frame)
   Traffic.update(frame)
   Crowd.update(frame)
+  Battle.update(frame)
 end

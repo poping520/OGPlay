@@ -14,6 +14,11 @@
 #include "sim.h"
 
 namespace bench {
+
+void LogError(const char* message) {
+    __android_log_write(ANDROID_LOG_ERROR, "OGBench", message);
+}
+
 namespace {
 
 enum StatIndex {
@@ -21,26 +26,18 @@ enum StatIndex {
     kStatLoopFrame,
     kStatShot,
     kStatSubtitle,
-    kStatLua,
-    kStatSim,
-    kStatAnim,
-    kStatParticles,
-    kStatCull,
-    kStatWait,
-    kStatUpload,
-    kStatShadow,
-    kStatReflect,
-    kStatMain,
-    kStatPost,
-    kStatDraws,
+    kStatStages,  // Six simulation stages in Stage order.
+    kStatWait = kStatStages + kStageCount,
+    kStatPasses,  // Five GL passes in PassTime order.
+    kStatDraws = kStatPasses + kPassCount,
     kStatGlCalls,
     kStatTriangles,
     kStatUploadBytes,
     kStatLuaKb,
-    kStatVehicles,
     kStatParticleCount,
+    kStatBodies,
+    kStatPatches,
     kStatTitle,
-    kStatLetterbox,
     kStatFade,
     kStatUnderruns,
     kStatTargets,
@@ -71,13 +68,13 @@ struct Engine {
     pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
     int requested = -1, done = -1;
     bool quit = false;
-    float drones[kMaxDrones * 6];
+    float drones[kJavaDrones * 6];
     int drone_count = 0;
     float aspect = 16.0f / 9.0f;
 
     static void* Main(void* raw) {
         Engine* e = static_cast<Engine*>(raw);
-        float drones_copy[kMaxDrones * 6];
+        float drones_copy[kJavaDrones * 6];
         pthread_mutex_lock(&e->mutex);
         for (;;) {
             while (!e->quit && e->requested == e->done)
@@ -99,7 +96,7 @@ struct Engine {
 
     void Request(int frame, const float* input, int count) {
         pthread_mutex_lock(&mutex);
-        drone_count = count < 0 ? 0 : (count > kMaxDrones ? kMaxDrones : count);
+        drone_count = count < 0 ? 0 : (count > kJavaDrones ? kJavaDrones : count);
         if (input) memcpy(drones, input, sizeof(float) * 6 * (size_t)drone_count);
         aspect = (float)width / (float)height;
         requested = frame;
@@ -122,14 +119,13 @@ Engine* g_engine = nullptr;
 
 using bench::Engine;
 
-extern "C" JNIEXPORT jstring JNICALL Java_org_ogplay_probe_BenchNative_init(JNIEnv* env, jclass, jobject assets,
-                                                                            jint ads_texture) {
+extern "C" JNIEXPORT jstring JNICALL Java_org_ogplay_probe_BenchNative_init(JNIEnv* env, jclass, jobject assets) {
     if (!bench::g_engine) bench::g_engine = new Engine();
     Engine* e = bench::g_engine;
     AAssetManager* manager = AAssetManager_fromJava(env, assets);
     if (!e->loaded) {
         if (!e->pack.Load(manager, e->error)) return env->NewStringUTF(e->error.c_str());
-        e->world.Build(e->pack);
+        if (!e->world.Build(e->pack, e->error)) return env->NewStringUTF(e->error.c_str());
         std::string audio_error;
         e->audio_ok = e->audio.Start(audio_error);
         if (!e->audio_ok) __android_log_print(ANDROID_LOG_WARN, "OGBench", "%s", audio_error.c_str());
@@ -138,7 +134,7 @@ extern "C" JNIEXPORT jstring JNICALL Java_org_ogplay_probe_BenchNative_init(JNIE
         pthread_create(&e->thread, nullptr, &Engine::Main, e);
         e->loaded = true;
     }
-    if (!e->renderer.Init(manager, &e->pack, &e->world, (GLuint)ads_texture, e->error)) {
+    if (!e->renderer.Init(manager, &e->pack, &e->world, e->error)) {
         __android_log_print(ANDROID_LOG_ERROR, "OGBench", "%s", e->error.c_str());
         return env->NewStringUTF(e->error.c_str());
     }
@@ -160,8 +156,8 @@ extern "C" JNIEXPORT void JNICALL Java_org_ogplay_probe_BenchNative_frame(JNIEnv
     using namespace bench;
     Engine* e = g_engine;
     if (!e || !e->gl_ready) return;
-    float input[kMaxDrones * 6];
-    int count = drone_count < 0 ? 0 : (drone_count > kMaxDrones ? kMaxDrones : drone_count);
+    float input[kJavaDrones * 6];
+    int count = drone_count < 0 ? 0 : (drone_count > kJavaDrones ? kJavaDrones : drone_count);
     env->GetFloatArrayRegion(drones, 0, count * 6, input);
     if (env->ExceptionCheck()) return;
     // The game thread simulates this frame while the GL thread waits, so every layer adds to the
@@ -179,26 +175,20 @@ extern "C" JNIEXPORT void JNICALL Java_org_ogplay_probe_BenchNative_frame(JNIEnv
     out[kStatLoopFrame] = (float)packet.loop_frame;
     out[kStatShot] = (float)packet.shot;
     out[kStatSubtitle] = (float)packet.subtitle;
-    out[kStatLua] = packet.stage_ms[kStageLua];
-    out[kStatSim] = packet.stage_ms[kStageSim];
-    out[kStatAnim] = packet.stage_ms[kStageAnim];
-    out[kStatParticles] = packet.stage_ms[kStageParticles];
-    out[kStatCull] = packet.stage_ms[kStageCull];
+    for (int i = 0; i < kStageCount; ++i)
+        out[kStatStages + i] = packet.stage_ms[i];
     out[kStatWait] = (float)wait_ms;
-    out[kStatUpload] = e->renderer.pass_ms[kPassUpload];
-    out[kStatShadow] = e->renderer.pass_ms[kPassShadow];
-    out[kStatReflect] = e->renderer.pass_ms[kPassReflect];
-    out[kStatMain] = e->renderer.pass_ms[kPassMain];
-    out[kStatPost] = e->renderer.pass_ms[kPassPost];
+    for (int i = 0; i < kPassCount; ++i)
+        out[kStatPasses + i] = e->renderer.pass_ms[i];
     out[kStatDraws] = (float)e->renderer.counters.draws;
     out[kStatGlCalls] = (float)e->renderer.counters.gl_calls;
     out[kStatTriangles] = (float)e->renderer.counters.triangles;
     out[kStatUploadBytes] = (float)e->renderer.counters.upload_bytes;
     out[kStatLuaKb] = (float)packet.lua_kb;
-    out[kStatVehicles] = (float)packet.vehicles_near;
     out[kStatParticleCount] = (float)packet.particles;
+    out[kStatBodies] = (float)packet.bodies;
+    out[kStatPatches] = (float)packet.patches;
     out[kStatTitle] = packet.post[kTitle];
-    out[kStatLetterbox] = packet.post[kLetterbox];
     out[kStatFade] = packet.post[kFade];
     out[kStatUnderruns] = e->audio_ok ? (float)e->audio.Underruns() : -1.0f;
     out[kStatTargets] = (float)packet.target_count;
@@ -214,4 +204,11 @@ extern "C" JNIEXPORT void JNICALL Java_org_ogplay_probe_BenchNative_pause(JNIEnv
     Engine* e = bench::g_engine;
     if (e && e->audio_ok) e->audio.Pause(paused == JNI_TRUE);
     if (e && paused == JNI_TRUE) e->gl_ready = false;
+}
+
+// Runs one subsystem alone and returns its milliseconds. The game thread is idle between frames, so the
+// caller's thread may use the simulation; the loop restarts afterwards.
+extern "C" JNIEXPORT jdouble JNICALL Java_org_ogplay_probe_BenchNative_suite(JNIEnv*, jclass, jint index) {
+    Engine* e = bench::g_engine;
+    return e && e->loaded ? e->sim.RunSuite(index) : -1;
 }

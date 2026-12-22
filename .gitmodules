@@ -45,6 +45,7 @@
 	path = third_party/icu-prebuilt
 	url = https://github.com/poping520/OGPlay-icu-prebuilt.git
 	shallow = true
-[submodule "samples/probe/third_party/lua"]
-	path = samples/probe/third_party/lua
-	url = https://github.com/LuaDist/lua.git
+[submodule "probe-deps"]
+	path = samples/probe/third_party
+	url = https://github.com/poping520/OGPlay-probe-deps.git
+	shallow = true

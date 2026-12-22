@@ -67,12 +67,13 @@ bool Pack::Load(AAssetManager* assets, std::string& error) {
     }
     Reader r{blob_.data(), blob_.size()};
     const uint8_t* magic = r.Take(4);
-    if (!magic || memcmp(magic, "OGPK", 4) != 0 || r.U32() != 1) {
+    if (!magic || memcmp(magic, "OGPK", 4) != 0 || r.U32() != 2) {
         error = "bad scene pack header";
         return false;
     }
     uint32_t mesh_count = r.U32(), skeleton_count = r.U32(), clip_count = r.U32();
-    r.Take(12);
+    uint32_t placement_count = r.U32();
+    r.Take(8);
     meshes_.resize(mesh_count);
     for (Mesh& mesh : meshes_) {
         mesh.name = r.Name(32);
@@ -87,6 +88,7 @@ bool Pack::Load(AAssetManager* assets, std::string& error) {
         for (uint32_t i = 0; i < submeshes; ++i) {
             Submesh sub;
             sub.material = r.Name(24);
+            sub.base = r.U32();
             sub.first = r.U32();
             sub.count = r.U32();
             mesh.submeshes.push_back(sub);
@@ -96,27 +98,40 @@ bool Pack::Load(AAssetManager* assets, std::string& error) {
         mesh.indices = reinterpret_cast<const uint16_t*>(r.Take((size_t)mesh.index_count * 2));
         r.Align();
     }
-    for (uint32_t s = 0; s < skeleton_count; ++s) {
-        r.Name(32);
+    skeletons_.resize(skeleton_count);
+    for (Skeleton& skeleton : skeletons_) {
+        skeleton.name = r.Name(32);
         uint32_t count = r.U32();
-        for (uint32_t i = 0; i < count; ++i) {
+        for (uint32_t i = 0; i < count && r.ok; ++i) {
             Bone bone;
             bone.name = r.Name(24);
             bone.parent = (int)r.U32();
             bone.head = V3(r.F32(), r.F32(), r.F32());
-            if (s == 0) bones_.push_back(bone);
+            skeleton.bones.push_back(bone);
         }
     }
     clips_.resize(clip_count);
     for (Clip& clip : clips_) {
         clip.name = r.Name(32);
-        r.U32();
+        clip.skeleton = (int)r.U32();
         clip.frames = (int)r.U32();
         clip.fps = r.F32();
         r.U32();
-        size_t floats = (size_t)clip.frames * bones_.size() * 7;
+        if (clip.skeleton < 0 || clip.skeleton >= (int)skeletons_.size()) {
+            error = "bad clip skeleton";
+            return false;
+        }
+        clip.bones = (int)skeletons_[(size_t)clip.skeleton].bones.size();
+        size_t floats = (size_t)clip.frames * clip.bones * 7;
         const uint8_t* p = r.Take(floats * 4);
         if (p) clip.data.assign(reinterpret_cast<const float*>(p), reinterpret_cast<const float*>(p) + floats);
+    }
+    const uint8_t* placements = r.Take((size_t)placement_count * sizeof(Placement));
+    if (placements) {
+        placements_.resize(placement_count);
+        memcpy(placements_.data(), placements, (size_t)placement_count * sizeof(Placement));
+        for (const Placement& p : placements_)
+            if (p.mesh >= mesh_count) r.ok = false;
     }
     if (!r.ok || r.at != blob_.size()) {
         error = "truncated scene pack";
@@ -139,6 +154,12 @@ void Pack::Upload() {
 const Mesh* Pack::FindMesh(const char* name) const {
     for (const Mesh& mesh : meshes_)
         if (mesh.name == name) return &mesh;
+    return nullptr;
+}
+
+const Skeleton* Pack::FindSkeleton(const char* name) const {
+    for (const Skeleton& skeleton : skeletons_)
+        if (skeleton.name == name) return &skeleton;
     return nullptr;
 }
 

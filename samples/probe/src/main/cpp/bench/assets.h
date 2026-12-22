@@ -31,7 +31,7 @@ static_assert(sizeof(SkinVertex) == 36, "skinned vertex layout");
 
 struct Submesh {
     std::string material;
-    uint32_t first, count;
+    uint32_t base, first, count;  // 16-bit indices count from the base vertex.
 };
 
 struct Mesh {
@@ -58,8 +58,22 @@ struct Bone {
     Vec3 head;
 };
 
+struct Skeleton {
+    std::string name;
+    std::vector<Bone> bones;
+};
+
+// One instance of a mesh in the static world, laid out by tools/bench_assets/layout.py.
+struct Placement {
+    uint32_t mesh, sets, kind;
+    Vec3 pos;
+    Quat rot;
+    Vec3 scale;
+};
+
 struct Clip {
     std::string name;
+    int skeleton = 0, bones = 0;
     int frames = 0;
     float fps = 30;
     std::vector<float> data;  // frames x bones x (quat xyzw, translation xyz)
@@ -84,15 +98,18 @@ public:
     const Mesh* FindMesh(const char* name) const;
     const Clip* FindClip(const char* name) const;
 
-    const std::vector<Bone>& Bones() const { return bones_; }
+    const Skeleton* FindSkeleton(const char* name) const;
 
-    std::vector<Mesh>& Meshes() { return meshes_; }
+    const std::vector<Mesh>& Meshes() const { return meshes_; }
+
+    const std::vector<Placement>& Placements() const { return placements_; }
 
 private:
     std::vector<uint8_t> blob_;
     std::vector<Mesh> meshes_;
-    std::vector<Bone> bones_;
+    std::vector<Skeleton> skeletons_;
     std::vector<Clip> clips_;
+    std::vector<Placement> placements_;
 };
 
 bool ReadAsset(AAssetManager* assets, const char* path, std::vector<uint8_t>& out);

@@ -1,4 +1,4 @@
-"""Skinned humanoids: a crowd body and the hero with hood, visor and long coat.
+"""Skinned citizens: a jacket, a long coat and a robe body on one skeleton.
 
 Parts are modelled from primitives, fused by voxel remeshing, decimated, and coloured by the
 nearest source part. Skin weights come from distance to the bone segments; clips are posed
@@ -57,8 +57,8 @@ COAT_BONES = {"hips": 1.0, "spine": 1.0, "chest": 1.0, "thigh_l": 0.35, "thigh_r
 
 
 def weights(co: Vector, uv=None):
-    coat = uv is not None and abs(uv[0] - swatch_uv("coat_outer")[0]) < 1e-4 and \
-        abs(uv[1] - swatch_uv("coat_outer")[1]) < 1e-4
+    coat = uv is not None and co.z < 1.05 and any(abs(uv[0] - swatch_uv(n)[0]) + abs(uv[1] - swatch_uv(n)[1]) < 1e-4
+                                                  for n in ("cloth", "jacket")) and abs(co.x) < 0.33
     scored = []
     for i, (a, b) in enumerate(SEGMENTS):
         name = BONES[i][0]
@@ -81,27 +81,30 @@ def weights(co: Vector, uv=None):
     return result
 
 
-def _body(b: Builder, hero: bool):
-    jacket = "coat" if hero else "jacket"
-    b.sphere((0, 0, 1.22), 0.25, scale=(0.72, 0.5, 1.0), swatch=jacket, tint=not hero)
-    b.sphere((0, 0, 1.36), 0.2, scale=(1.0, 0.62, 0.62), swatch=jacket, tint=not hero)
-    b.sphere((0, 0, 0.98), 0.17, scale=(1.0, 0.72, 0.62), swatch="pants")
-    b.capsule((0, 0, 1.44), (0, 0, 1.58), 0.055, swatch="skin")
-    b.sphere((0, -0.012, 1.68), 0.11, scale=(0.85, 0.95, 1.05), swatch="skin")
-    if not hero:
-        b.sphere((0, 0.035, 1.735), 0.108, scale=(0.9, 0.9, 0.85), swatch="hair")
+def _body(b: Builder, style: int):
+    top = "jacket"
+    b.sphere((0, 0, 1.22), 0.25, scale=(0.70, 0.48, 1.0), swatch=top)
+    b.sphere((0, 0, 1.37), 0.2, scale=(1.0, 0.6, 0.55), swatch=top)
+    b.sphere((0, 0, 0.98), 0.17, scale=(0.98, 0.72, 0.62), swatch="pants" if style != 2 else top)
+    b.capsule((0, 0, 1.44), (0, 0, 1.58), 0.052, swatch="skin")
+    b.sphere((0, -0.012, 1.68), 0.108, scale=(0.80, 0.93, 1.08), swatch="skin")
+    b.sphere((0, 0.03, 1.735), 0.108, scale=(0.88, 0.95, 0.85), swatch="hair")
+    if style == 1:
+        b.sphere((0, 0.05, 1.62), 0.1, scale=(0.95, 0.7, 1.3), swatch="hair")
+        b.sphere((0, 0.0, 1.47), 0.12, scale=(1.05, 0.95, 0.4), swatch="accent")
+    if style == 2:
+        b.sphere((0, 0.1, 1.77), 0.055, swatch="hair")
+        b.sphere((0, 0.0, 1.03), 0.172, scale=(1.0, 0.76, 0.22), swatch="gold")
+    if style == 0:
+        b.box((0, 0.17, 1.28), (0.26, 0.13, 0.36), swatch="accent")
+        b.box((0, 0.24, 1.22), (0.18, 0.05, 0.2), swatch="dark")
     for side in (-1, 1):
-        sx = side
-        b.capsule((sx * 0.17, 0, 1.44), (sx * 0.3, 0, 1.19), 0.058, 0.05, swatch=jacket, tint=not hero)
-        b.capsule((sx * 0.3, 0, 1.19), (sx * 0.37, 0, 0.97), 0.048, 0.04, swatch=jacket, tint=not hero)
-        b.sphere((sx * 0.385, -0.005, 0.91), 0.05, scale=(0.6, 0.9, 1.25), swatch="boots" if hero else "skin")
-        b.capsule((sx * 0.1, 0, 0.95), (sx * 0.105, 0, 0.52), 0.088, 0.06, swatch="pants")
-        b.capsule((sx * 0.105, 0, 0.52), (sx * 0.11, 0, 0.11), 0.058, 0.045, swatch="pants")
-        b.capsule((sx * 0.11, 0.02, 0.065), (sx * 0.11, -0.16, 0.045), 0.052, 0.045, swatch="boots")
-    if hero:
-        b.sphere((0, 0.02, 1.7), 0.135, scale=(0.95, 1.0, 1.05), swatch="coat")  # hood
-        for side in (-1, 1):
-            b.sphere((side * 0.2, 0.0, 1.47), 0.09, scale=(1.2, 1.0, 0.6), swatch="black_metal")
+        b.capsule((side * 0.17, 0, 1.43), (side * 0.3, 0, 1.19), 0.056, 0.048, swatch=top)
+        b.capsule((side * 0.3, 0, 1.19), (side * 0.37, 0, 0.97), 0.046, 0.036, swatch=top)
+        b.sphere((side * 0.385, -0.005, 0.91), 0.048, scale=(0.55, 0.9, 1.25), swatch="skin")
+        b.capsule((side * 0.1, 0, 0.95), (side * 0.105, 0, 0.52), 0.086, 0.058, swatch="pants")
+        b.capsule((side * 0.105, 0, 0.52), (side * 0.11, 0, 0.11), 0.056, 0.042, swatch="pants")
+        b.capsule((side * 0.11, 0.02, 0.065), (side * 0.11, -0.16, 0.045), 0.052, 0.045, swatch="boots")
 
 
 def _lookup_table(builder: Builder):
@@ -111,9 +114,9 @@ def _lookup_table(builder: Builder):
     return BVHTree.FromBMesh(bm), table
 
 
-def _fused(name: str, hero: bool, voxel: float, target_tris: int) -> bpy.types.Mesh:
+def _fused(name: str, style: int, voxel: float, target_tris: int) -> bpy.types.Mesh:
     b = Builder(name + "_parts")
-    _body(b, hero)
+    _body(b, style)
     tree, table = _lookup_table(b)
     obj = b.to_object([("REMESH", {"mode": "VOXEL", "voxel_size": voxel})])
     probe = evaluated_mesh(obj)
@@ -137,7 +140,7 @@ def _paint(mesh: bpy.types.Mesh, tree: BVHTree, table) -> None:
     for polygon in mesh.polygons:
         polygon.use_smooth = True
         _, _, index, _ = tree.find_nearest(polygon.center)
-        swatch, tinted = table[index] if index is not None else (SWATCH["mid_gray"], 0)
+        swatch, tinted = table[index] if index is not None else (SWATCH["dark"], 0)
         u, v = swatch_uv(names[swatch])
         for loop_index in polygon.loop_indices:
             uv.data[loop_index].uv = (u, v)
@@ -146,42 +149,27 @@ def _paint(mesh: bpy.types.Mesh, tree: BVHTree, table) -> None:
         mesh.materials.append(bpy.data.materials.get("palette") or bpy.data.materials.new("palette"))
 
 
-def _coat() -> bpy.types.Mesh:
-    """Long open-front coat from the collar to below the knees."""
-    b = Builder("coat")
-    bm = b.bm
-    rings, sides = 14, 24
+def _skirt(style: int, fine: bool) -> bpy.types.Mesh:
+    """Coat tails open at the front, or a closed robe."""
+    b = Builder("skirt")
+    rings, sides = (8, 20) if fine else (3, 10)
     rows = []
     for r in range(rings + 1):
         t = r / rings
-        z = 1.47 - t * 1.0
-        half_w = 0.205 + 0.13 * t * t + (0.03 if t < 0.1 else 0)
-        half_d = 0.145 + 0.12 * t * t
+        z = 1.12 - t * (0.62 if style == 1 else 0.98)
+        half_w, half_d = 0.165 + 0.10 * t, 0.115 + 0.10 * t
+        gap = 0.10 + 0.45 * t if style == 1 else 0.0
         row = []
         for s in range(sides + 1):
-            # Leave a front opening that widens toward the hem.
-            gap = 0.12 + 0.55 * max(0.0, t - 0.35)
             angle = -math.pi / 2 + gap + (2 * math.pi - 2 * gap) * s / sides
-            row.append(bm.verts.new((math.cos(angle) * half_w, math.sin(angle) * half_d, z)))
+            fold = 1 + 0.05 * t * math.sin(angle * 7)
+            row.append(b.bm.verts.new((math.cos(angle) * half_w * fold, math.sin(angle) * half_d * fold, z)))
         rows.append(row)
     for r in range(rings):
         for s in range(sides):
-            face = bm.faces.new((rows[r][s], rows[r + 1][s], rows[r + 1][s + 1], rows[r][s + 1]))
-            face.smooth = True
-    b._tag(list(bm.faces), "coat_outer", "palette", False)
-    obj = b.to_object([("SOLIDIFY", {"thickness": 0.018, "offset": 1.0})])
-    mesh = evaluated_mesh(obj)
-    bpy.data.objects.remove(obj, do_unlink=True)
-    return mesh
-
-
-def _visor() -> bpy.types.Mesh:
-    b = Builder("visor")
-    for k in range(9):
-        angle = -math.pi / 2 + (k - 4) * 0.17
-        x, y = math.cos(angle) * 0.1, math.sin(angle) * 0.1 - 0.012
-        b.box((x, y, 1.695), (0.04, 0.012, 0.028), swatch="visor")
-    obj = b.to_object()
+            b.bm.faces.new((rows[r][s], rows[r + 1][s], rows[r + 1][s + 1], rows[r][s + 1])).smooth = True
+    b._tag(list(b.bm.faces), "jacket" if style == 1 else "cloth", "palette", False)
+    obj = b.to_object([("SOLIDIFY", {"thickness": 0.014, "offset": 1.0})])
     mesh = evaluated_mesh(obj)
     bpy.data.objects.remove(obj, do_unlink=True)
     return mesh
@@ -200,13 +188,13 @@ def _merge(name: str, meshes) -> bpy.types.Mesh:
     return out
 
 
-def crowd_mesh() -> bpy.types.Mesh:
-    return _fused("crowd", False, 0.022, 1500)
+STYLES = 3
 
 
-def hero_mesh() -> bpy.types.Mesh:
-    body = _fused("hero_body", True, 0.012, 4200)
-    return _merge("hero", [body, _coat(), _visor()])
+def citizen(style: int, fine: bool) -> bpy.types.Mesh:
+    name = f"citizen{style}_{0 if fine else 1}"
+    body = _fused(name, style, 0.018 if fine else 0.026, 1900 if fine else 420)
+    return _merge(name, [body] if style == 0 else [body, _skirt(style, fine)])
 
 
 def skeleton():
@@ -281,21 +269,40 @@ def idle_clip(frames=90):
     return out
 
 
-def gesture_clip(frames=120):
-    """Hero looks up and raises a hand to the visor, then lowers it."""
+def look_up_clip(frames=120):
+    """Head back, staring at the sky, one arm shielding the eyes and lowered again."""
     out = []
     for f in range(frames):
         t = f / frames
-        raise_amount = math.sin(math.pi * min(1.0, max(0.0, (t - 0.1) / 0.7))) ** 2
-        look = math.sin(math.pi * t) ** 2
+        shield = math.sin(math.pi * min(1.0, max(0.0, (t - 0.15) / 0.6))) ** 2
+        sway = math.sin(2 * math.pi * t)
         rot = {}
-        _arms_rest(rot, 0.02, 0.0, 0.18)
-        rot["upperarm_r"] = [("y", -0.22 + 0.5 * raise_amount), ("x", -1.25 * raise_amount)]
-        rot["forearm_r"] = [("x", -0.18 - 1.85 * raise_amount), ("z", -0.4 * raise_amount)]
-        rot["head"] = [("x", -0.28 * look), ("z", -0.25 * look)]
-        rot["chest"] = [("z", -0.12 * look), ("x", -0.05 * look)]
-        rot["thigh_r"] = [("y", 0.05)]
-        out.append(_pose(rot))
+        _arms_rest(rot, 0.05, -0.03 * sway, 0.22)
+        rot["upperarm_r"] = [("y", -0.22 + 0.5 * shield), ("x", -1.25 * shield)]
+        rot["forearm_r"] = [("x", -0.22 - 1.85 * shield), ("z", -0.4 * shield)]
+        rot["spine"] = [("x", -0.05)]
+        rot["chest"] = [("x", -0.08), ("z", 0.05 * sway)]
+        rot["neck"] = [("x", -0.16)]
+        rot["head"] = [("x", -0.36), ("z", 0.10 * sway)]
+        rot["thigh_r"] = [("y", 0.05), ("x", 0.06)]
+        out.append(_pose(rot, (0.01 * sway, 0, -0.004)))
+    return out
+
+
+def point_clip(frames=90):
+    """Arm outstretched at the ship, turning to a neighbour."""
+    out = []
+    for f in range(frames):
+        t = f / frames
+        sway = math.sin(2 * math.pi * t)
+        rot = {}
+        _arms_rest(rot, 0.08, 0.0, 0.3)
+        rot["upperarm_l"] = [("y", 0.10), ("x", -2.15 + 0.06 * sway)]
+        rot["forearm_l"] = [("x", -0.16)]
+        rot["chest"] = [("x", -0.06), ("z", 0.10)]
+        rot["head"] = [("x", -0.20), ("z", -0.35 * max(0.0, sway))]
+        rot["thigh_l"] = [("x", -0.08)]
+        out.append(_pose(rot, (0.012 * sway, 0, -0.004)))
     return out
 
 
@@ -304,5 +311,6 @@ def clips():
         {"name": "walk", "skeleton": 0, "fps": 30.0, "loop": True, "frames": walk_clip(30)},
         {"name": "run", "skeleton": 0, "fps": 30.0, "loop": True, "frames": walk_clip(21, run=True)},
         {"name": "idle", "skeleton": 0, "fps": 30.0, "loop": True, "frames": idle_clip(90)},
-        {"name": "gesture", "skeleton": 0, "fps": 30.0, "loop": True, "frames": gesture_clip(120)},
+        {"name": "look_up", "skeleton": 0, "fps": 30.0, "loop": True, "frames": look_up_clip(120)},
+        {"name": "point", "skeleton": 0, "fps": 30.0, "loop": True, "frames": point_clip(90)},
     ]

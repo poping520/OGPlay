@@ -1,233 +1,147 @@
-"""Procedural textures. Arrays are HxWx3 floats; row 0 maps to texture coordinate t = 0."""
+"""Procedural textures. Arrays are HxWx3 floats; row 0 maps to texture coordinate t = 0.
+
+Tile textures return (linear albedo, mask) with mask = gloss, emission, metalness."""
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
+from common import linear
 
-def value_noise(height: int, width: int, cells_y: int, cells_x: int, rng: np.random.Generator) -> np.ndarray:
+
+def value_noise(size: int, cells: int, rng: np.random.Generator) -> np.ndarray:
     """Tileable smooth value noise."""
-    lattice = rng.random((cells_y, cells_x))
-    y = np.arange(height) * cells_y / height
-    x = np.arange(width) * cells_x / width
-    yi, xi = np.floor(y).astype(int), np.floor(x).astype(int)
-    fy, fx = y - yi, x - xi
-    fy, fx = fy * fy * (3 - 2 * fy), fx * fx * (3 - 2 * fx)
-    y0, y1 = yi % cells_y, (yi + 1) % cells_y
-    x0, x1 = xi % cells_x, (xi + 1) % cells_x
-    a = lattice[np.ix_(y0, x0)]
-    b = lattice[np.ix_(y0, x1)]
-    c = lattice[np.ix_(y1, x0)]
-    d = lattice[np.ix_(y1, x1)]
-    fx, fy = fx[None, :], fy[:, None]
-    return (a + (b - a) * fx) * (1 - fy) + (c + (d - c) * fx) * fy
+    lattice = rng.random((cells, cells))
+    t = np.arange(size) * cells / size
+    i = np.floor(t).astype(int)
+    f = t - i
+    f = f * f * (3 - 2 * f)
+    j = (i + 1) % cells
+    a = lattice[np.ix_(i, i)] * (1 - f) + lattice[np.ix_(i, j)] * f
+    b = lattice[np.ix_(j, i)] * (1 - f) + lattice[np.ix_(j, j)] * f
+    return a * (1 - f[:, None]) + b * f[:, None]
 
 
-def fbm(height: int, width: int, cells: int, octaves: int, rng: np.random.Generator, aspect: int = 1) -> np.ndarray:
-    total = np.zeros((height, width))
-    amplitude, norm = 0.5, 0.0
+def fbm(size: int, cells: int, octaves: int, rng: np.random.Generator) -> np.ndarray:
+    total, norm = np.zeros((size, size)), 0.0
     for octave in range(octaves):
-        c = cells * (2 ** octave)
-        total += value_noise(height, width, c, c * aspect, rng) * amplitude
-        norm += amplitude
-        amplitude *= 0.5
+        total += value_noise(size, cells << octave, rng) * 0.5 ** octave
+        norm += 0.5 ** octave
     return total / norm
 
 
-def _cells(height: int, width: int, cell_h: int, cell_w: int):
-    rows = np.arange(height) // cell_h
-    cols = np.arange(width) // cell_w
-    local_y = (np.arange(height) % cell_h)[:, None].repeat(width, 1)
-    local_x = (np.arange(width) % cell_w)[None, :].repeat(height, 0)
-    return rows[:, None].repeat(width, 1), cols[None, :].repeat(height, 0), local_y, local_x
+def _pick(condition, a, b):
+    return np.where(condition[..., None], a, b)
 
 
-# Eight vertical marquees in the unused emissive rows of the existing palette. Leave row 8
-# for the individual swatches. Keep the glyphs bold enough to survive ETC1 blocks.
-SIGNS = [
-    ("NOVA", (1.0, 0.012, 0.19)), ("LUX", (0.008, 0.86, 1.0)),
-    ("24H", (1.0, 0.34, 0.012)), ("ECHO", (0.32, 0.035, 1.0)),
-    ("BAR", (1.0, 0.035, 0.006)), ("SKY", (0.008, 0.48, 1.0)),
-    ("AXIS", (1.0, 0.018, 0.62)), ("INN", (0.006, 1.0, 0.44)),
-]
-# Five bits per row, top to bottom.
-GLYPHS = {
-    "2": (30, 1, 1, 14, 16, 16, 31), "4": (18, 18, 18, 31, 2, 2, 2),
-    "A": (14, 17, 17, 31, 17, 17, 17), "B": (30, 17, 17, 30, 17, 17, 30),
-    "C": (15, 16, 16, 16, 16, 16, 15), "E": (31, 16, 16, 30, 16, 16, 31),
-    "H": (17, 17, 17, 31, 17, 17, 17), "I": (31, 4, 4, 4, 4, 4, 31),
-    "K": (17, 18, 20, 24, 20, 18, 17), "L": (16, 16, 16, 16, 16, 16, 31),
-    "N": (17, 25, 25, 21, 19, 19, 17), "O": (14, 17, 17, 17, 17, 17, 14),
-    "R": (30, 17, 17, 30, 20, 18, 17), "S": (15, 16, 16, 14, 1, 1, 30),
-    "U": (17, 17, 17, 17, 17, 17, 14), "V": (17, 17, 17, 17, 17, 10, 4),
-    "X": (17, 17, 10, 4, 10, 17, 17), "Y": (17, 17, 10, 4, 4, 4, 4),
-}
+def _mask(gloss, emission=0.0, metal=0.0):
+    shape = np.broadcast(gloss, emission, metal).shape
+    return np.dstack([np.broadcast_to(v, shape) for v in (gloss, emission, metal)]).astype(np.float32)
 
 
-def sign_uv(index, u, v):
-    return ((index % len(SIGNS)) * 32 + 0.5 + u * 31) / 256, (144.5 + v * 111) / 256
+def white(rng, n=512):
+    """Ceramic cladding, 64 m tile with 16 floors."""
+    y, x = np.mgrid[0:n, 0:n]
+    floor, fy = y // 32, (y % 32) / 32
+    color = np.ones((n, n, 3)) * linear("faf6ee") * (rng.random((16, 8))[floor, x // 64] * 0.10 + 0.93)[..., None]
+    color *= (fbm(n, 4, 5, rng) * 0.14 + 0.92)[..., None]
+    blank = np.isin(floor, [5, 12])
+    window = (fy > 0.38) & (fy < 0.80) & ~blank & ((x % 16) >= 2)
+    pane = rng.random((16, 32))[floor, x // 16]
+    color = _pick(window, np.array(linear("6f909c")) * (0.85 + 0.3 * pane)[..., None], color)
+    joint = ((x % 64) < 2) | ((y % 32) < 2)
+    color = _pick(joint & ~window, color * 0.55, color)
+    color = _pick(blank & (fy > 0.42) & (fy < 0.55), np.array(linear("c9994c")), color)
+    return color, _mask(np.where(window, 0.9, 0.35), np.where(window & (pane > 0.95), 0.5, 0), np.where(window, 0.5, 0))
 
 
-def sign_atlas(palette):
-    for index, (word, color) in enumerate(SIGNS):
-        tile = palette[144:, index * 32:(index + 1) * 32]
-        neon = np.array(color)
-        tile[:] = neon * 0.018
-        tile[:, :4] = neon * 0.52
-        tile[:, -3:] = neon * 0.34
-        tile[2:6] = tile[-6:-2] = neon
-        for i, letter in enumerate(word):
-            y = (112 - len(word) * 24) // 2 + i * 24 + 1
-            mask = (np.array(GLYPHS[letter])[:, None] >> np.arange(4, -1, -1)) & 1
-            tile[y:y + 21, 6:26][mask.repeat(3, 0).repeat(4, 1).astype(bool)] = neon
-        if len(word) == 3:
-            tile[10:14, 10:22] = tile[-14:-10, 10:22] = (0.70, 0.86, 1.0)
-    return palette
+def glass(rng, n=512):
+    y, x = np.mgrid[0:n, 0:n]
+    pane = rng.random((16, 16))[y // 32, x // 32]
+    color = np.array(linear("2a5f70")) * (0.85 + 0.3 * pane)[..., None]
+    mullion = ((x % 32) < 2) | ((y % 32) < 3)
+    band = (y % 256) < 14
+    color = _pick(mullion, np.array(linear("b9b4a8")), color)
+    color = _pick(band, np.array(linear("e6e1d6")), color)
+    solid = mullion | band
+    return color, _mask(np.where(solid, 0.4, 1.0), 0.0, np.where(solid, 0, 0.55))
 
 
-def _window_light(rng, count):
-    # Store neutral room brightness. The shader assigns colour per building and floor.
-    return rng.uniform(0.38, 0.94, (count, 1))
+def deck(rng, n=512):
+    y, x = np.mgrid[0:n, 0:n]
+    slab = rng.random((8, 8))[y // 64, x // 64]
+    color = np.ones((n, n, 3)) * linear("cfcac0") * (0.85 + 0.2 * slab)[..., None]
+    color *= (fbm(n, 8, 4, rng) * 0.2 + 0.88)[..., None]
+    joint = ((x % 64) < 2) | ((y % 64) < 2)
+    color = _pick(joint, color * 0.6, color)
+    color = _pick((x % 256) < 5, np.array(linear("c9994c")), color)
+    return color, _mask(np.where(joint, 0.1, 0.35 + 0.3 * slab))
 
 
-def facade(style: int, seed: int, size: int = 512) -> tuple[np.ndarray, np.ndarray]:
-    """One tile is 4 bays (4 m each) by 8 floors (4 m each)."""
-    rng = np.random.default_rng(seed)
-    h = w = size
-    grime = fbm(h, w, 4, 5, rng)
-    streaks = fbm(h, w, 2, 3, rng, aspect=8)  # vertical rain streaks
-    albedo = np.zeros((h, w, 3))
-    emissive = np.zeros((h, w, 3))
-    floor_h, bay_w = h // 8, w // 4
-
-    if style == 0:  # Glass curtain wall, two panes per bay.
-        rows, cols, ly, lx = _cells(h, w, floor_h, bay_w // 2)
-        pane = (lx >= 3) & (lx < bay_w // 2 - 3) & (ly >= 10) & (ly < floor_h - 3)
-        glass = np.array((0.035, 0.05, 0.075)) + (ly / floor_h)[..., None] * np.array((0.03, 0.04, 0.06))
-        albedo[:] = np.array((0.11, 0.115, 0.125))
-        albedo[pane] = glass[pane]
-        lit = _window_light(rng, 8 * 8)
-        on = rng.random(8 * 8) < 0.62
-        cell = rows * 8 + cols
-        blind = (ly % 6 < 2) & (rng.random((8 * 8))[cell] < 0.3)
-        glow = (0.55 + 0.45 * (ly / floor_h)) * np.where(blind, 0.55, 1.0)
-        mask = pane & on[cell]
-        emissive[mask] = (lit[cell] * glow[..., None])[mask]
-        ceiling = pane & (ly > floor_h - 7) & on[cell]
-        emissive[ceiling] = np.minimum(emissive[ceiling] * 1.5, 1.0)
-    elif style == 1:  # Concrete bands with ribbon windows.
-        rows, cols, ly, lx = _cells(h, w, floor_h, w // 16)
-        band = (ly >= 22) & (ly < floor_h - 8)
-        mullion = lx < 3
-        albedo[:] = np.array((0.27, 0.265, 0.255))
-        win = band & ~mullion
-        albedo[win] = np.array((0.04, 0.05, 0.065))
-        on = rng.random(8 * 16) < 0.58
-        lit = _window_light(rng, 8 * 16)
-        cell = rows * 16 + cols
-        mask = win & on[cell]
-        emissive[mask] = (lit[cell] * (0.6 + 0.4 * ((ly - 22) / (floor_h - 30)))[..., None])[mask]
-        ledge = ly < 4
-        albedo[ledge] = np.array((0.16, 0.16, 0.16))
-    elif style == 2:  # Panel grid, small windows with AC units.
-        rows, cols, ly, lx = _cells(h, w, floor_h, bay_w // 2)
-        cw = bay_w // 2
-        albedo[:] = np.array((0.2, 0.205, 0.215))
-        seam = (lx < 2) | (ly < 2)
-        albedo[seam] = np.array((0.08, 0.08, 0.085))
-        win = (lx > cw * 0.22) & (lx < cw * 0.78) & (ly > floor_h * 0.35) & (ly < floor_h * 0.85)
-        albedo[win] = np.array((0.04, 0.045, 0.06))
-        ac = (lx > cw * 0.3) & (lx < cw * 0.6) & (ly > floor_h * 0.1) & (ly < floor_h * 0.28)
-        unit = rng.random(8 * 8) < 0.45
-        cell = rows * 8 + cols
-        albedo[ac & unit[cell]] = np.array((0.42, 0.42, 0.4))
-        on = rng.random(8 * 8) < 0.69
-        lit = _window_light(rng, 8 * 8)
-        mask = win & on[cell]
-        emissive[mask] = lit[cell][mask] * 0.9
-    else:  # Dark tech panels with LED strips and slit windows.
-        rows, cols, ly, lx = _cells(h, w, floor_h, bay_w)
-        albedo[:] = np.array((0.05, 0.052, 0.06))
-        panel = (lx % 32 < 1) | (ly % 32 < 1)
-        albedo[panel] = np.array((0.1, 0.1, 0.11))
-        strip = (lx >= 4) & (lx < 12)
-        bay_color = np.where((cols % 2 == 0)[..., None], np.array((0.01, 0.65, 1.0)), np.array((1.0, 0.02, 0.46)))
-        pulse = 0.5 + 0.5 * np.cos((ly / floor_h) * np.pi * 2)
-        emissive[strip] = (bay_color * (0.55 + 0.45 * pulse)[..., None])[strip]
-        albedo[strip] = np.array((0.15, 0.15, 0.16))
-        slit = (lx > 30) & (lx < bay_w - 14) & (ly > floor_h * 0.45) & (ly < floor_h * 0.6)
-        albedo[slit] = np.array((0.03, 0.035, 0.045))
-        on = rng.random(8 * 4) < 0.73
-        lit = _window_light(rng, 8 * 4)
-        cell = rows * 4 + cols
-        emissive[slit & on[cell]] = lit[cell][slit & on[cell]] * 0.85
-
-    albedo *= (0.75 + 0.5 * grime)[..., None]
-    albedo *= (0.85 + 0.25 * streaks)[..., None]
-    return np.clip(albedo, 0, 1), np.clip(emissive, 0, 1)
+def hull(rng, n=1024):
+    """Recursive armour plates with vents and running lights."""
+    tone, edge, glow = np.zeros((n, n)), np.zeros((n, n), bool), np.zeros((n, n))
+    stack = [(0, 0, n, n)]
+    while stack:
+        x, y, w, h = stack.pop()
+        if max(w, h) > 40 and (max(w, h) > 220 or rng.random() < 0.86):
+            if w > h * (0.7 + 0.6 * rng.random()):
+                k = int(w * (0.3 + 0.4 * rng.random())) // 4 * 4
+                stack += [(x, y, k, h), (x + k, y, w - k, h)]
+            else:
+                k = int(h * (0.3 + 0.4 * rng.random())) // 4 * 4
+                stack += [(x, y, w, k), (x, y + k, w, h - k)]
+            continue
+        tone[y:y + h, x:x + w] = rng.random()
+        t = 2 if max(w, h) < 90 else 4
+        edge[y:y + t, x:x + w] = edge[y:y + h, x:x + t] = True
+        if rng.random() < 0.2 and w > 14 and h > 14:
+            tone[y + 6:y + h - 6:4, x + 6:x + w - 6] = -0.6
+        if rng.random() < 0.10:
+            glow[y + h // 2:y + h // 2 + 2, x + 8:x + w - 8:6] = 1
+    color = np.ones((n, n, 3)) * linear("2c2f38") * (0.62 + 0.6 * tone)[..., None] * (fbm(n, 6, 6, rng) * 0.7 + 0.62)[..., None]
+    return _pick(edge, color * 0.3, color), _mask(np.where(edge, 0.1, 0.55), glow, 0.35)
 
 
-def sky(width: int = 1024, height: int = 512, seed: int = 7) -> np.ndarray:
-    """Dome texture: u = azimuth, v = elevation from horizon (0) to zenith (1)."""
-    rng = np.random.default_rng(seed)
-    v = (np.arange(height) / (height - 1))[:, None]
-    clouds = fbm(height, width, 4, 6, rng, aspect=2)
-    detail = fbm(height, width, 8, 4, rng, aspect=2)
-    horizon_glow = np.exp(-v * 7.0)
-    base = np.array((0.018, 0.02, 0.05)) * (1 - v)[..., None] + np.array((0.006, 0.008, 0.02)) * v[..., None]
-    glow_color = np.array((0.55, 0.16, 0.38)) * 0.6 + np.array((0.9, 0.45, 0.15)) * 0.25
-    density = np.clip((clouds - 0.38) * 2.6, 0, 1) * (0.7 + 0.3 * detail)
-    lit = np.clip(horizon_glow * 1.5 + 0.12, 0, 1)
-    image = base[..., :] + horizon_glow[..., None] * glow_color * 0.55
-    cloud_color = np.array((0.16, 0.1, 0.2)) * lit[..., None] + np.array((0.5, 0.2, 0.35)) * (horizon_glow ** 2)[..., None]
-    image = image * (1 - density[..., None] * 0.8) + cloud_color * density[..., None]
-    azimuth = np.arange(width) / width * np.pi * 2
-    beacon = np.exp(-((v - 0.0) / 0.05) ** 2) * (0.5 + 0.5 * np.cos(azimuth * 3))[None, :] * 0.15
-    image += beacon[..., None] * np.array((0.9, 0.3, 0.7))
-    return np.clip(image, 0, 1)
+def green(rng, n=256):
+    f = fbm(n, 8, 5, rng)
+    f = ((f - f.min()) / (f.max() - f.min()))[..., None]
+    return np.array(linear("27401d")) * (1 - f) + np.array(linear("7f9a45")) * f, _mask(np.full((n, n), 0.05))
 
 
-def asphalt(size: int = 512, seed: int = 11) -> np.ndarray:
-    rng = np.random.default_rng(seed)
-    coarse = fbm(size, size, 4, 5, rng)
-    grain = rng.random((size, size))
-    cracks = np.abs(fbm(size, size, 6, 3, rng) - 0.5) < 0.012
-    image = 0.045 + 0.05 * coarse[..., None] + 0.03 * grain[..., None]
-    image = image * np.array((1.0, 1.0, 1.08))
-    image[cracks] *= 0.4
-    return np.clip(image, 0, 1)
+def noise(rng, n=512):
+    """R: high cirrus, G: cloud-floor billows, B: fine dust. Tileable."""
+    layers = [fbm(n, 4, 7, rng), 1 - np.abs(fbm(n, 5, 6, rng) * 2 - 1), fbm(n, 24, 4, rng)]
+    return np.dstack([np.clip((v - v.min()) / (v.max() - v.min()), 0, 1) for v in layers])
 
 
-def pavement(size: int = 512, seed: int = 13) -> np.ndarray:
-    """Plaza tiles, 8x8 per texture."""
-    rng = np.random.default_rng(seed)
-    tile = size // 8
-    y, x = np.mgrid[0:size, 0:size]
-    grout = (x % tile < 3) | (y % tile < 3)
-    shade = rng.uniform(0.8, 1.15, (8, 8))[y // tile, x // tile]
-    noise = fbm(size, size, 8, 4, rng)
-    image = (np.array((0.16, 0.16, 0.17)) * (shade * (0.8 + 0.4 * noise))[..., None])
-    image[grout] = np.array((0.05, 0.05, 0.055))
-    return np.clip(image, 0, 1)
+def planet(rng, n=512):
+    """Ringed giant on black, added over the sky. Light comes from the lower right."""
+    y, x = np.mgrid[0:n, 0:n]
+    x, y = (x + 0.5) / n * 2 - 1, 1 - (y + 0.5) / n * 2
+    radius = 0.44
+    r2 = (x * x + y * y) / radius ** 2
+    normal = np.dstack([x / radius, y / radius, np.sqrt(np.clip(1 - r2, 0, 1))])
+    light = np.clip(normal @ np.array([0.72, -0.24, 0.65]), 0, 1) ** 0.8
+    cloud = fbm(n, 3, 7, rng)
+    bands = 0.5 + 0.5 * np.sin((y + x * 0.35) / radius * 9 + cloud * 7)
+    color = np.array([0.78, 0.80, 0.88]) * ((0.62 + 0.38 * bands) * (0.75 + 0.5 * cloud) * light)[..., None]
+    color *= np.clip((1 - np.sqrt(r2)) * n * radius / 3, 0, 1)[..., None]
+    ca, sa = math.cos(-0.42), math.sin(-0.42)
+    u, v = x * ca - y * sa, (x * sa + y * ca) / 0.20
+    q = np.hypot(u, v)
+    ring = np.clip(1 - np.abs(q - 0.80) / 0.17, 0, 1) ** 0.3
+    ring *= 0.45 + 0.55 * np.interp(q, np.linspace(0.6, 1, 90), rng.random(90))
+    ring = np.where((v < 0) | (r2 > 1), ring * 0.62, 0)
+    return color * (1 - ring)[..., None] + np.array([0.95, 0.90, 0.86]) * 0.8 * ring[..., None]
 
 
-def wet_mask(size: int = 512, seed: int = 17) -> np.ndarray:
-    """R: puddle coverage, G: surface darkening, B: fine ripple height."""
-    rng = np.random.default_rng(seed)
-    puddles = np.clip((fbm(size, size, 3, 5, rng) - 0.5) * 5.0, 0, 1)
-    dark = fbm(size, size, 6, 4, rng)
-    fine = fbm(size, size, 16, 3, rng)
-    return np.stack([puddles, dark, fine], axis=-1)
-
-
-def mips(image: np.ndarray) -> list[np.ndarray]:
+def mips(image: np.ndarray, smallest: int = 4) -> list[np.ndarray]:
+    """Box-filtered chain in linear space."""
     levels = [image]
-    while levels[-1].shape[0] > 1 or levels[-1].shape[1] > 1:
-        top = levels[-1]
-        h, w = max(top.shape[0] // 2, 1), max(top.shape[1] // 2, 1)
-        if top.shape[0] == 1:
-            top = np.concatenate([top, top], 0)
-        if top.shape[1] == 1:
-            top = np.concatenate([top, top], 1)
-        levels.append(top.reshape(h, 2, w, 2, 3).mean(axis=(1, 3)))
+    while min(levels[-1].shape[:2]) > smallest:
+        a = levels[-1]
+        levels.append((a[0::2, 0::2] + a[1::2, 0::2] + a[0::2, 1::2] + a[1::2, 1::2]) * 0.25)
     return levels

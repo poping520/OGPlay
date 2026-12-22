@@ -2,7 +2,7 @@
 """Regenerates the Probe 3D benchmark assets in samples/probe/assets/bench.
 
 Needs Blender (BLENDER or /Applications/Blender.app) and the SDK etc1tool (ANDROID_SDK_ROOT or
-ANDROID_HOME). The probe build itself only packs the local output and checks manifest.json.
+ANDROID_HOME). The probe build itself only packs the committed output and checks manifest.json.
 """
 
 from __future__ import annotations
@@ -16,12 +16,14 @@ import struct
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = Path(__file__).resolve().parent / "bench_assets"
 OUTPUT = ROOT / "assets/bench"
 GENERATED = ("scene.ogpak",)
+PARTS = 4
 
 
 def blender_path() -> Path:
@@ -46,7 +48,7 @@ def etc1tool_path() -> Path:
 def encode_texture(etc1tool: Path, png_dir: Path, name: str, out: Path) -> None:
     """Packs every mip level as ETC1 into an OGTX file: 'OGTX', format 1, w, h, levels, then per
     level w, h, byte count and the raw blocks."""
-    levels = sorted(png_dir.glob(f"{name}_m*.png"), key=lambda p: int(p.stem.rsplit("_m", 1)[1]))
+    levels = sorted(png_dir.glob(f"{name}_m[0-9]*.png"), key=lambda p: int(p.stem.rsplit("_m", 1)[1]))
     body = b""
     first = None
     for png in levels:
@@ -62,7 +64,12 @@ def encode_texture(etc1tool: Path, png_dir: Path, name: str, out: Path) -> None:
             raise RuntimeError(f"unexpected ETC1 size in {pkm}")
         first = first or (width, height)
         body += struct.pack("<3I", width, height, len(blocks)) + blocks
-    out.write_bytes(b"OGTX" + struct.pack("<4I", 1, first[0], first[1], len(levels)) + body)
+    # Mipmapped textures need the chain down to 1x1; below one block it repeats the 4x4 level.
+    count = len(levels)
+    while count > 1 and max(width, height) > 1:
+        width, height, count = max(width // 2, 1), max(height // 2, 1), count + 1
+        body += struct.pack("<3I", width, height, 8) + blocks[-8:]
+    out.write_bytes(b"OGTX" + struct.pack("<4I", 1, first[0], first[1], count) + body)
 
 
 def write_manifest() -> None:
@@ -80,7 +87,8 @@ def write_manifest() -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--keep", type=Path, help="keep Blender output in this directory")
+    parser.add_argument("--keep", type=Path,
+                        help="keep Blender output in this directory and reuse the meshes and sprites in its cache/")
     parser.add_argument("--manifest-only", action="store_true",
                         help="only rewrite manifest.json, e.g. after editing the Lua scripts")
     args = parser.parse_args()
@@ -90,15 +98,21 @@ def main() -> int:
     blender, etc1tool = blender_path(), etc1tool_path()
     work = Path(tempfile.mkdtemp(prefix="ogbench-assets-")) if not args.keep else args.keep
     work.mkdir(parents=True, exist_ok=True)
-    subprocess.run([str(blender), "--background", "--factory-startup", "--python", str(SCRIPTS / "build.py"),
-                    "--", str(work)], check=True)
+
+    def bake(*share: str) -> None:
+        subprocess.run([str(blender), "--background", "--factory-startup", "--python-exit-code", "1", "--python",
+                        str(SCRIPTS / "build.py"), "--", str(work), *share], check=True)
+
+    with ThreadPoolExecutor(PARTS) as pool:
+        list(pool.map(lambda k: bake(f"{k}/{PARTS}"), range(PARTS)))
+    bake()
     OUTPUT.mkdir(parents=True, exist_ok=True)
     for old in OUTPUT.glob("*.ogtx"):
         old.unlink()
     shutil.copyfile(work / "scene.ogpak", OUTPUT / "scene.ogpak")
     names = sorted({p.stem.rsplit("_m", 1)[0] for p in (work / "png").glob("*_m0.png")})
-    for name in names:
-        encode_texture(etc1tool, work / "png", name, OUTPUT / f"{name}.ogtx")
+    with ThreadPoolExecutor() as pool:
+        list(pool.map(lambda name: encode_texture(etc1tool, work / "png", name, OUTPUT / f"{name}.ogtx"), names))
     write_manifest()
     if not args.keep:
         shutil.rmtree(work)

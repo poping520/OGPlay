@@ -37,6 +37,7 @@ void* Jobs::Main(void* raw) {
             pthread_cond_wait(&self->wake_, &self->mutex_);
         if (self->quit_) break;
         seen = self->generation_;
+        if (!self->fn_) continue;  // Woke after the range was finished; the next one may be set up at any time.
         ++self->busy_;
         pthread_mutex_unlock(&self->mutex_);
         self->Drain();
@@ -63,8 +64,8 @@ void Jobs::ParallelFor(int count, int grain, const std::function<void(int, int)>
     pthread_mutex_unlock(&mutex_);
     Drain();
     pthread_mutex_lock(&mutex_);
-    // Workers that woke for this generation hold busy_; a worker that has not woken yet will find
-    // no work left, so waiting for busy_ to drop to zero after the range is exhausted is enough.
+    // Workers that woke for this generation hold busy_; one that has not woken yet will find fn_ cleared
+    // and go back to sleep, so waiting for busy_ to drop to zero after the range is exhausted is enough.
     while (busy_ > 0)
         pthread_cond_wait(&done_, &mutex_);
     fn_ = nullptr;

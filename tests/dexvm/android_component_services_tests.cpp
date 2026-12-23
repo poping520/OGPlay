@@ -314,6 +314,8 @@ TEST_CASE("Play licensing bind answers the configured LVL response in SDK format
         int disconnected = 0;
         VmObjectRef delivered_binder;
         int listener_code = -1;
+        bool version2 = false;
+        VmObjectRef payload;  // checkLicenseV2 Bundle; read before anything can collect it.
         std::string signed_data, signature;
         auto connection_decl = IntrinsicClassBuilder::Class("Ltest/PlayLicensingConnection;", "Ljava/lang/Object;",
                                                             {"Landroid/content/ServiceConnection;"});
@@ -337,9 +339,18 @@ TEST_CASE("Play licensing bind answers the configured LVL response in SDK format
                 const auto data = call.arguments[1].ref;
                 static_cast<void>(ogplay::runtime::android_intrinsics::CallAndroidMethod(
                     call.vm, data, "enforceInterface", "(Ljava/lang/String;)V",
-                    {VmValue::Ref(call.vm.NewStringUtf8("com.android.vending.licensing.ILicenseResultListener"))}));
+                    {VmValue::Ref(
+                        call.vm.NewStringUtf8(version2 ? "com.android.vending.licensing.ILicenseV2ResultListener"
+                                                       : "com.android.vending.licensing.ILicenseResultListener"))}));
                 listener_code =
                     ogplay::runtime::android_intrinsics::CallAndroidMethod(call.vm, data, "readInt", "()I").AsInt();
+                if (version2) {
+                    if (ogplay::runtime::android_intrinsics::CallAndroidMethod(call.vm, data, "readInt", "()I")
+                            .AsInt() == 1)
+                        payload = ogplay::runtime::android_intrinsics::NewPlatformObject(
+                            call.vm, "Landroid/os/Bundle;", "(Landroid/os/Parcel;)V", {VmValue::Ref(data)});
+                    return VmValue::Int(1);
+                }
                 const auto first = ogplay::runtime::android_intrinsics::CallAndroidMethod(call.vm, data, "readString",
                                                                                           "()Ljava/lang/String;")
                                        .ref;
@@ -437,9 +448,16 @@ TEST_CASE("Play licensing bind answers the configured LVL response in SDK format
                       VmValue::Int(0)})
                     .AsInt() == 1);
         CHECK(f.vm.StringUtf8(f.On(parcel, "readString", "()Ljava/lang/String;").ref) == action);
+        // Calls the service does not know are refused and recorded; Binder's own transactions are not.
         CHECK(f.On(delivered_binder, "transact", transact_signature,
-                   {VmValue::Int(2), VmValue::Ref(VmObjectRef{}), VmValue::Ref(VmObjectRef{}), VmValue::Int(0)})
+                   {VmValue::Int(3), VmValue::Ref(VmObjectRef{}), VmValue::Ref(VmObjectRef{}), VmValue::Int(1)})
                   .AsInt() == 0);
+        const auto refused = f.ledger.Unimplemented();
+        CHECK(std::ranges::count_if(
+                  refused, [](const auto& hit) { return hit.id.starts_with("google_play.transaction."); }) == 1);
+        CHECK(std::ranges::any_of(refused, [&](const auto& hit) {
+            return hit.id == std::string("google_play.transaction.") + action + ".3" && hit.count == 1;
+        }));
         f.context->package_version_code = 42;
         const auto check_license = [&](std::int64_t nonce) {
             listener_code = -1;
@@ -503,6 +521,65 @@ TEST_CASE("Play licensing bind answers the configured LVL response in SDK format
         CHECK(listener_code == 0x101);  // SDK ERROR_CONTACTING_SERVER; no signed response is required.
         CHECK(signed_data.empty());
         CHECK(signature.empty());
+
+        // checkLicenseV2 answers the same setting with a Bundle that is never null.
+        version2 = true;
+        const auto check_license_v2 = [&](int response) {
+            f.context->play_license_response = response;
+            listener_code = -1;
+            payload = VmObjectRef{};
+            f.On(parcel, "setDataPosition", "(I)V", {VmValue::Int(0)});
+            f.On(parcel, "writeInterfaceToken", "(Ljava/lang/String;)V", {VmValue::Ref(f.vm.NewStringUtf8(action))});
+            f.On(parcel, "writeString", "(Ljava/lang/String;)V",
+                 {VmValue::Ref(f.vm.NewStringUtf8("org.example.game"))});
+            f.On(parcel, "writeStrongBinder", "(Landroid/os/IBinder;)V", {VmValue::Ref(listener)});
+            f.On(parcel, "writeInt", "(I)V", {VmValue::Int(0)});
+            REQUIRE(f.On(delivered_binder, "transact", transact_signature,
+                         {VmValue::Int(2), VmValue::Ref(parcel), VmValue::Ref(VmObjectRef{}), VmValue::Int(1)})
+                        .AsInt() == 1);
+            CHECK(listener_code == -1);
+            drain();
+            REQUIRE(payload.IsValid());
+        };
+        check_license_v2(0);
+        CHECK(listener_code == 0);
+        {
+            const auto payload_root = f.vm.ProtectReferences(std::array{payload});
+            const auto jws = f.vm.StringUtf8(f.On(payload, "getString", "(Ljava/lang/String;)Ljava/lang/String;",
+                                                  {VmValue::Ref(f.vm.NewStringUtf8("LICENSE_DATA"))})
+                                                 .ref);
+            const auto first = jws.find('.');
+            const auto second = jws.find('.', first + 1);
+            REQUIRE(second != std::string::npos);
+            const auto decode = [](std::string text) {
+                std::ranges::replace(text, '-', '+');
+                std::ranges::replace(text, '_', '/');
+                text.append((4 - text.size() % 4) % 4, '=');
+                const auto bytes = ogplay::base::DecodeBase64(text);
+                REQUIRE(bytes.has_value());
+                return std::string(reinterpret_cast<const char*>(bytes->data()), bytes->size());
+            };
+            CHECK(jws.find_first_of("+/=") == std::string::npos);
+            CHECK(decode(jws.substr(0, first)) == R"({"alg":"RS256","typ":"JWT"})");
+            CHECK(decode(jws.substr(first + 1, second - first - 1))
+                      .starts_with(R"({"packageName":"org.example.game","versionCode":42,)"));
+            CHECK(decode(jws.substr(second + 1)).size() == 256);
+        }
+        check_license_v2(1);
+        CHECK(listener_code == 2);
+        {
+            const auto payload_root = f.vm.ProtectReferences(std::array{payload});
+            const auto paywall = f.On(payload, "getParcelable", "(Ljava/lang/String;)Landroid/os/Parcelable;",
+                                      {VmValue::Ref(f.vm.NewStringUtf8("PAYWALL_INTENT"))})
+                                     .ref;
+            REQUIRE(paywall.IsValid());
+            const auto paywall_root = f.vm.ProtectReferences(std::array{paywall});
+            CHECK(f.vm.StringUtf8(f.On(paywall, "getTargetPackage", "()Ljava/lang/String;").ref) ==
+                  "com.android.vending");
+        }
+        check_license_v2(0x101);
+        CHECK(listener_code == 0x101);
+        CHECK(f.On(payload, "isEmpty", "()Z").AsInt() == 1);
         unbind();
         CHECK(f.context->google_play_bindings.empty());
     }
@@ -1810,6 +1887,9 @@ TEST_CASE("Google Play advertising ID resolves binds and answers ROM Parcel tran
             f.On(data, "recycle", "()V");
             f.On(reply, "recycle", "()V");
         }
+        CHECK(std::ranges::count_if(f.ledger.Unimplemented(), [](const auto& hit) {
+                  return hit.id.starts_with("google_play.transaction.");
+              }) == 1);
         f.On(base, "unbindService", "(Landroid/content/ServiceConnection;)V", {VmValue::Ref(connection)});
         f.On(intent, "setClassName", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",
              {VmValue::Ref(f.vm.NewStringUtf8(package_name)), VmValue::Ref(f.vm.NewStringUtf8(service_name))});

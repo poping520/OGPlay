@@ -243,7 +243,7 @@ calling identity 固定为进程 UID/PID，StrictMode mask 按执行上下文隔
 | WifiLock/MulticastLock | ROM WifiManager 计数、held 和每 manager 50 锁上限；本地 IWifiManager 校验锁模式及 WAKE_LOCK/CHANGE_WIFI_MULTICAST_STATE 权限，不改变连接、网卡或组播。 |
 | Sensor/Telephony/Keyguard | ROM SystemSensorManager 与 NDK 共用会话注入的不可变设备目录和可替换数据源，独立订阅经同一 Looper fd 路径投递。桌面数据源发布静止朝北的运动传感器；Android 宿主用真实运动输入，按宿主当前方向与 guest 旋转角换算。LegacySensorManager 经 IWindowManager 查询当前旋转角并接收 rotation watcher 通知；Keyguard 查询沿进程 provider，缺席表示桌面无锁屏。ITelephony 报告 PHONE_TYPE_GSM，SIM 为 ABSENT，运营商为空，无订阅时 subscriberId=null；身份经 IPhoneSubInfo 与 SystemProperties 读取。ITelephonyRegistry 按掩码推送当前状态，注销时释放回调。 |
 | AccountManager | 本地 IAccountManager 表示零账户、零 authenticator。查询保留 API19 权限检查并返回空数组，令牌失效为空操作。空 feature 查询通过 onResult 返回空数组，需 authenticator 的会话以 onError 报 bind failure。账户权限变更、跨用户与共享账户写入受限。 |
-| Google Play 环境 | `google_play` 默认开启，模拟商店与 Play 服务工作正常、用户对每次购买和登录都选择取消的设备。`android_google_play.cpp` 集中拥有包事实、组件声明与本地 Binder 工厂；PMS 查询及 AMS 绑定共用声明。三个服务分别持有共享 Binder/连接，支持纯 action（包名为空或 vending）及显式组件绑定；BIND_AUTO_CREATE、支持 flags、重复连接合并、禁止跨组件复用、最后解绑释放及 session GC/关闭清理共用一条路由。LVL 经主 Looper 异步回传会话注入的响应码（`play_license_response`，默认 NOT_LICENSED 1，可选 LICENSED 0 或 ERROR_CONTACTING_SERVER 257）：0/1 按 SDK `ResponseData` 格式回传 `code|nonce|packageName|versionCode|userId|timestamp`（nonce 与包名取自请求，versionCode 取当前 APK，时间取统一 Clock，LICENSED 另带 VT/GT/GR extras），默认签名为 344 字符 Base64 的 256 字节伪随机值，验签失败，标准 SDK 调用 dontAllow(NOT_LICENSED)；可显式开启下述本地授权辅助；257 两个字段为空串，客户端交由 RETRY 策略决定访问；IAB v3 仅事务 1–5：isBillingSupported 得 0；getPurchases 得 0 及空 ITEM_ID/PURCHASE_DATA/SIGNATURE 列表；getSkuDetails 得 0，并为 ITEM_ID_LIST 中每个商品按请求顺序返回一份占位详情（去重，字段见下文），列表缺失或为空得 DEVELOPER_ERROR 5；getBuyIntent 得 0 及商店所有的 BUY_INTENT；consumePurchase 得 ITEM_NOT_OWNED 8。包名不符或类型非 inapp/subs 得 DEVELOPER_ERROR 5，API 非 3 得 3。v2 仅 sendBillingRequest：CHECK_BILLING_SUPPORTED 得 0；其他已知请求同步得 0 与递增 REQUEST_ID，并向本应用广播 `com.android.vending.billing.RESPONSE_CODE`（REQUEST_PURCHASE 另附 PURCHASE_INTENT，其响应码在购买界面取消时广播 USER_CANCELED 1，其余请求立即广播 0）。会话 `play_billing_available=false`（CLI `--play-billing unavailable`）恢复为一律同步回传计费不可用 3、只含 RESPONSE_CODE、不发广播。从不授予购买，不生成真实 Google 签名。其他事务交 Binder.onTransact，v3 新增事务不实现。 |
+| Google Play 环境 | `google_play` 默认开启，模拟商店与 Play 服务工作正常、用户对每次购买和登录都选择取消的设备。`android_google_play.cpp` 集中拥有包事实、组件声明与本地 Binder 工厂；PMS 查询及 AMS 绑定共用声明。三个服务分别持有共享 Binder/连接，支持纯 action（包名为空或 vending）及显式组件绑定；BIND_AUTO_CREATE、支持 flags、重复连接合并、禁止跨组件复用、最后解绑释放及 session GC/关闭清理共用一条路由。LVL 经主 Looper 异步回传会话注入的响应码（`play_license_response`，默认 NOT_LICENSED 1，可选 LICENSED 0 或 ERROR_CONTACTING_SERVER 257）：0/1 按 SDK `ResponseData` 格式回传 `code|nonce|packageName|versionCode|userId|timestamp`（nonce 与包名取自请求，versionCode 取当前 APK，时间取统一 Clock，LICENSED 另带 VT/GT/GR extras），默认签名为 344 字符 Base64 的 256 字节伪随机值，验签失败，标准 SDK 调用 dontAllow(NOT_LICENSED)；可显式开启下述本地授权辅助；257 两个字段为空串，客户端交由 RETRY 策略决定访问；checkLicenseV2 见下文；IAB v3 仅事务 1–5：isBillingSupported 得 0；getPurchases 得 0 及空 ITEM_ID/PURCHASE_DATA/SIGNATURE 列表；getSkuDetails 得 0，并为 ITEM_ID_LIST 中每个商品按请求顺序返回一份占位详情（去重，字段见下文），列表缺失或为空得 DEVELOPER_ERROR 5；getBuyIntent 得 0 及商店所有的 BUY_INTENT；consumePurchase 得 ITEM_NOT_OWNED 8。包名不符或类型非 inapp/subs 得 DEVELOPER_ERROR 5，API 非 3 得 3。v2 仅 sendBillingRequest：CHECK_BILLING_SUPPORTED 得 0；其他已知请求同步得 0 与递增 REQUEST_ID，并向本应用广播 `com.android.vending.billing.RESPONSE_CODE`（REQUEST_PURCHASE 另附 PURCHASE_INTENT，其响应码在购买界面取消时广播 USER_CANCELED 1，其余请求立即广播 0）。会话 `play_billing_available=false`（CLI `--play-billing unavailable`）恢复为一律同步回传计费不可用 3、只含 RESPONSE_CODE、不发广播。从不授予购买，不生成真实 Google 签名。v3 新增事务不实现；LVL、计费与广告 ID 服务的未知应用事务（1 至 LAST_CALL_TRANSACTION）记 `google_play.transaction.<接口描述符>.<事务号>` 未实现并告警后交 Binder.onTransact。 |
 | AudioSystem/AudioManager | AudioSystem 发布内置扬声器和未静音麦克风。主输出采样率和缓冲帧数取会话 PCM 输出配置。AudioSystem 的设备、路由、音量、静音和低内存策略 setter 返回错误并逐方法记账。setParameters 接受参数并按键限流告警，getParameters 返回空串。输出延迟根据 PCM 缓冲与目标排队帧数计算，输出参数缺席时返回 -1。IAudioService 用同一份别名流索引、按 token 计数的静音和铃声模式派生线性混音增益。音频模式和强制路由状态只在进程内维护。媒体键经本地 PendingIntent 投递给栈顶接收器，RCC 仅登记。oneway 方法不向调用方抛 Java 异常。显示端及不支持的系统专用操作记账，系统 UI 音效播放走 UI 降级。 |
 | Vibrator | ROM SystemVibrator 经本地 IVibratorService 查询硬件缺席；单次请求及取消更新进程事实，模式请求检查权限和 UID，不驱动宿主硬件。 |
 
@@ -320,7 +320,7 @@ action 为 `com.google.android.gms.ads.identifier.service.START`；与商店服�
 本地 Binder 不提供 local interface，客户端通过 ROM Parcel 使用
 `com.google.android.gms.ads.identifier.internal.IAdvertisingIdService`：事务 1 返回全零 UUID，
 事务 2 消费 boolean 并返回 true（限制广告跟踪），事务 6 返回 false；回包均先 writeNoException，
-其他事务交 ROM Binder.onTransact。不读取宿主标识，不保存额外状态。
+其他事务记账后交 ROM Binder.onTransact。不读取宿主标识，不保存额外状态。
 GMS 另声明 `com.google.android.gms.games.service.GamesAndroidService`、`com.google.android.gms.plus.service.PlusService`
 和 `com.google.android.gms.signin.service.SignInService`，action 分别为 games/plus/signin 的 `service.START`，以及
 Drive（`com.google.android.gms.drive.ApiService.START`）和 AppState（`com.google.android.gms.appstate.service.START`）；
@@ -354,13 +354,19 @@ startIntentSender 或 send 启动均不创建 Activity。v3 购买以 RESULT_CAN
 辅助关闭则记 `google_play.license.local_rejected` 并走真实验签，游戏可见行为不变。其他输入正常验签。
 nonce、包名、版本、有效期与最终策略继续由游戏的原版 LVL 检查。
 
+LVL 事务 2（checkLicenseV2）按同一设置经主 Looper 异步回答 `ILicenseV2ResultListener`，Bundle 始终非 null：
+oneway 客户端没有超时，不回答会一直等待。LICENSED 回 0 与 `LICENSE_DATA`（RS256 紧凑 JWS，签名无效）；
+NOT_LICENSED 回 2（不同于 V1 的 1）与商店所有的 `PAYWALL_INTENT`（kind=play_license_paywall，启动即按取消处理）；
+ERROR_CONTACTING_SERVER 回 257 与空 Bundle，真机的 V2 取值未知，客户端按未知错误处理。JWS 载荷字段没有公开资料，
+只含包名、版本和时间。`play_license_compat` 只覆盖 V1：JWS 不登记，SHA-256 验签照常失败。
+
 商品占位详情含 `productId`、`type`、`title`、`description`（后两项为商品 ID）、`price` `$0.99`、整数
 `price_amount_micros` 990000 和 `price_currency_code` USD，订阅另有 `subscriptionPeriod` P1M。真实目录已不可得，价格不代表原价；
 商店可用时 getBuyIntent 接受任何商品，因此详情也不得缺项。同一会话内按 inapp 回答过的商品不再按 subs 返回，
 避免客户端用同一列表先后查询两种类型时被覆盖为订阅。已购列表仍为空，购买仍一律取消。
 
 Play 交互经能力账本以 `google_play.` 前缀记数（`billing.<方法>=<码>`、`activity.<kind>`、`gms.sign_in_required`、
-`gms.location_connected`、`location.<事务号>`、`absent_service.<action 或组件>`），运行结束由前端汇总；绑定未提供的 GMS/商店服务记 absent_service 并记日志。
+`gms.location_connected`、`location.<事务号>`、`transaction.<描述符>.<事务号>`、`absent_service.<action 或组件>`），运行结束由前端汇总；绑定未提供的 GMS/商店服务记 absent_service 并记日志。
 窗口服务在 addToDisplay 时把非应用窗口（对话框等）可见 TextView 文本截至 240 字节写入
 `runtime.android.window "window text"` 日志，用于定位游戏弹出的错误框。
 Google Play 开启时，ROM `createPackageContext` 和 `getResourcesForApplication` 从 GMS 只读 APK 加载独立资源，

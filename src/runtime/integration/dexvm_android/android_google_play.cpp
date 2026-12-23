@@ -2,6 +2,7 @@
 #include "google_play_certificate.h"
 #include "rom_activity.h"
 #include "ogplay/base/encoding.h"
+#include "ogplay/base/json.h"
 #include "ogplay/hal/host_environment.h"
 
 #include <openssl/evp.h>
@@ -76,6 +77,9 @@ constexpr GooglePlayService kServices[]{
 constexpr auto kAdvertisingIdDescriptor = "com.google.android.gms.ads.identifier.internal.IAdvertisingIdService";
 constexpr auto kPlayLicensingAction = "com.android.vending.licensing.ILicensingService";
 constexpr auto kPlayLicensingListener = "com.android.vending.licensing.ILicenseResultListener";
+constexpr auto kPlayLicensingV2Listener = "com.android.vending.licensing.ILicenseV2ResultListener";
+constexpr std::int32_t kCheckLicenseTransaction = 1;
+constexpr std::int32_t kCheckLicenseV2Transaction = 2;
 constexpr std::int32_t kLastCallTransaction = 0x00ffffff;  // IBinder.LAST_CALL_TRANSACTION
 constexpr auto kBinderTransactSignature = "(ILandroid/os/Parcel;Landroid/os/Parcel;I)Z";
 // LVL SDK LicenseValidator.java server response codes (distinct from Policy.*):
@@ -90,7 +94,11 @@ constexpr auto kBinderTransactSignature = "(ILandroid/os/Parcel;Landroid/os/Parc
 // both signed answers to dontAllow(Policy.NOT_LICENSED) unless the session
 // explicitly accepts its own LICENSED response through the host crypto seam.
 constexpr std::int32_t kPlayLicensingLicensed = 0x000;
+constexpr std::int32_t kPlayLicensingNotLicensed = 0x001;
 constexpr std::int32_t kPlayLicensingErrorContactingServer = 0x101;
+// checkLicenseV2 codes read by Google's LicensingServiceHelper: 0 LICENSED with a LICENSE_DATA JWS,
+// 1 LICENSED_WITH_NONCE (unsupported there), 2 NOT_LICENSED with a PAYWALL_INTENT to launch.
+constexpr std::int32_t kPlayLicensingV2NotLicensed = 2;
 // SHA1withRSA under a 2048-bit Play licensing key.
 constexpr std::size_t kPlayLicensingSignatureBytes = 256;
 // User ids in server responses are Base64 of 25 bytes.
@@ -165,6 +173,30 @@ PlayLicensingAnswer MakePlayLicensingAnswer(const Context& context, std::int32_t
     return {std::move(signed_data), base::EncodeBase64(token)};
 }
 
+std::string Base64Url(std::string text) {
+    std::ranges::replace(text, '+', '-');
+    std::ranges::replace(text, '/', '_');
+    text.erase(text.find_last_not_of('=') + 1);
+    return text;
+}
+
+// A well-formed RS256 compact JWS whose signature never verifies. Google does not publish the payload
+// schema, so it carries only the facts the V1 answer also states.
+std::string MakePlayLicensingJws(const Context& context, std::string_view package) {
+    const auto seconds = context->WallTimeMillis() / 1000;
+    base::JsonWriter payload;
+    const auto root = payload.Object();
+    payload.AddString(root, "packageName", package);
+    payload.AddInteger(root, "versionCode", static_cast<std::int32_t>(context->package_version_code));
+    payload.AddInteger(root, "iat", seconds);
+    payload.AddInteger(root, "exp", seconds + kMillisPerDay / 1000);
+    const auto encode = [](std::string_view text) {
+        return Base64Url(base::EncodeBase64(std::as_bytes(std::span(text))));
+    };
+    const auto content = encode(R"({"alg":"RS256","typ":"JWT"})") + "." + encode(payload.Serialize(root));
+    return content + "." + Base64Url(PseudoRandomBase64(Fnv1a64(content), kPlayLicensingSignatureBytes));
+}
+
 dx::VmValue CallBinderOnTransact(dx::IntrinsicContext& call) {
     auto& vm = call.vm;
     const auto binder = vm.Linker().ResolveDescriptor("Landroid/os/Binder;");
@@ -179,6 +211,23 @@ dx::VmValue CallBinderOnTransact(dx::IntrinsicContext& call) {
     return outcome.value;
 }
 
+// A call the local service does not implement. Oneway callers never see the refusal and may wait for an
+// answer forever, so every app-defined transaction is recorded; Binder still answers its own ones.
+dx::VmValue RefuseTransaction(dx::IntrinsicContext& call, std::string_view descriptor) {
+    const auto transaction = call.arguments[0].AsInt();
+    if (transaction >= 1 && transaction <= kLastCallTransaction) {
+        if (auto* ledger = call.vm.Ledger())
+            ledger->RecordUnimplemented(std::string(base::kGooglePlayWarningPrefix) + "transaction." +
+                                            std::string(descriptor) + "." + std::to_string(transaction),
+                                        0);
+        if (auto* logger = call.vm.Log())
+            logger->Write(base::LogLevel::warn, "runtime.android.google_play", "Play service call not implemented", {},
+                          {{"interface", std::string(descriptor)}, {"transaction", std::to_string(transaction)}},
+                          {.mode = base::RateLimitMode::first_and_count});
+    }
+    return CallBinderOnTransact(call);
+}
+
 dx::VmObjectRef ObtainParcel(dx::Interpreter& vm) {
     const auto method = vm.Linker().FindDirectMethod(vm.Linker().ResolveDescriptor("Landroid/os/Parcel;"), "obtain",
                                                      "()Landroid/os/Parcel;");
@@ -188,6 +237,31 @@ dx::VmObjectRef ObtainParcel(dx::Interpreter& vm) {
         throw dx::VmJavaThrow{vm.Linker().Class(outcome.exception_class).descriptor, outcome.exception_message,
                               outcome.exception};
     return outcome.value.ref;
+}
+
+// checkLicenseV2 always answers with a Bundle, empty when the server is unreachable: clients read it
+// unconditionally and have no timeout of their own.
+void WritePlayLicensingV2Payload(dx::Interpreter& vm, const Context& context, dx::VmObjectRef parcel, std::int32_t code,
+                                 std::string_view package) {
+    const auto bundle = NewPlatformObject(vm, "Landroid/os/Bundle;", "()V", {});
+    const auto bundle_root = vm.ProtectReferences(std::array{bundle});
+    if (code == kPlayLicensingLicensed) {
+        const auto key = vm.NewStringUtf8("LICENSE_DATA");
+        const auto key_root = vm.ProtectReferences(std::array{key});
+        const auto jws = vm.NewStringUtf8(MakePlayLicensingJws(context, package));
+        static_cast<void>(CallAndroidMethod(vm, bundle, "putString", "(Ljava/lang/String;Ljava/lang/String;)V",
+                                            {dx::VmValue::Ref(key), dx::VmValue::Ref(jws)}));
+    } else if (code == kPlayLicensingV2NotLicensed) {
+        const auto paywall =
+            NewGooglePlayActivityIntent(vm, context, kPlayStorePackage, kPlayStoreActivity, kPlayLicensePaywall);
+        const auto paywall_root = vm.ProtectReferences(std::array{paywall});
+        static_cast<void>(
+            CallAndroidMethod(vm, bundle, "putParcelable", "(Ljava/lang/String;Landroid/os/Parcelable;)V",
+                              {dx::VmValue::Ref(vm.NewStringUtf8("PAYWALL_INTENT")), dx::VmValue::Ref(paywall)}));
+    }
+    static_cast<void>(CallAndroidMethod(vm, parcel, "writeInt", "(I)V", {dx::VmValue::Int(1)}));
+    static_cast<void>(CallAndroidMethod(vm, bundle, "writeToParcel", "(Landroid/os/Parcel;I)V",
+                                        {dx::VmValue::Ref(parcel), dx::VmValue::Int(0)}));
 }
 
 }  // namespace
@@ -273,22 +347,28 @@ Decl Declare_local_PlayLicensingService_Class(const Context& context) {
     auto builder = dx::IntrinsicClassBuilder::Class(kPlayLicensingService, "Landroid/os/Binder;");
     builder.VirtualMethod("onTransact", kBinderTransactSignature, [context](dx::IntrinsicContext& call) {
         auto& vm = call.vm;
-        // TRANSACTION_checkLicense: the generated Stub.Proxy writes the nonce,
-        // packageName and the result listener after the interface token.
-        if (call.arguments[0].AsInt() != 1) return CallBinderOnTransact(call);
+        // After the interface token the generated Stub.Proxy writes nonce, packageName and listener for
+        // checkLicense; packageName, listener and an extraParams Bundle for checkLicenseV2. The Bundle does
+        // not change the answer.
+        const auto transaction = call.arguments[0].AsInt();
+        if (transaction != kCheckLicenseTransaction && transaction != kCheckLicenseV2Transaction)
+            return RefuseTransaction(call, kPlayLicensingAction);
+        const bool v2 = transaction == kCheckLicenseV2Transaction;
         const auto data = dx::IntrinsicCall(call).NonNullRef(1, "data");
         const auto token = vm.NewStringUtf8(kPlayLicensingAction);
         static_cast<void>(
             CallAndroidMethod(vm, data, "enforceInterface", "(Ljava/lang/String;)V", {dx::VmValue::Ref(token)}));
-        const auto nonce = CallAndroidMethod(vm, data, "readLong", "()J");
+        const auto nonce = v2 ? dx::VmValue::Long(0) : CallAndroidMethod(vm, data, "readLong", "()J");
         const auto package = CallAndroidMethod(vm, data, "readString", "()Ljava/lang/String;").ref;
         const auto package_root = vm.ProtectReferences(std::array{package});
         const auto listener = CallAndroidMethod(vm, data, "readStrongBinder", "()Landroid/os/IBinder;").ref;
         if (!listener.IsValid()) return dx::VmValue::Int(1);
         const auto listener_root = vm.ProtectReferences(std::array{listener});
         const auto response =
-            NewPlatformObject(vm, kPlayLicensingResponse, "(Landroid/os/IBinder;JLjava/lang/String;)V",
-                              {dx::VmValue::Ref(listener), nonce, dx::VmValue::Ref(package)});
+            v2 ? NewPlatformObject(vm, kPlayLicensingResponse, "(Landroid/os/IBinder;Ljava/lang/String;)V",
+                                   {dx::VmValue::Ref(listener), dx::VmValue::Ref(package)})
+               : NewPlatformObject(vm, kPlayLicensingResponse, "(Landroid/os/IBinder;JLjava/lang/String;)V",
+                                   {dx::VmValue::Ref(listener), nonce, dx::VmValue::Ref(package)});
         const auto root = vm.ProtectReferences(std::array{response});
         auto& handler = context->singletons["play_licensing_handler"];
         if (!handler.IsValid()) {
@@ -307,6 +387,7 @@ Decl Declare_local_PlayLicensingResponse_Class(const Context& context) {
     const auto listener = builder.BoundInstanceField("listener", "Landroid/os/IBinder;", dx::kAccPrivate);
     const auto nonce = builder.BoundInstanceField("nonce", "J", dx::kAccPrivate);
     const auto package = builder.BoundInstanceField("packageName", "Ljava/lang/String;", dx::kAccPrivate);
+    const auto version = builder.BoundInstanceField("version", "I", dx::kAccPrivate);
     builder.Constructor("(Landroid/os/IBinder;JLjava/lang/String;)V", [=](dx::IntrinsicContext& call) {
         dx::IntrinsicCall fields(call);
         fields.SetRef(listener, call.arguments[0].ref);
@@ -314,37 +395,52 @@ Decl Declare_local_PlayLicensingResponse_Class(const Context& context) {
         fields.SetRef(package, call.arguments[2].ref);
         return dx::VmValue::Void();
     });
+    builder.Constructor("(Landroid/os/IBinder;Ljava/lang/String;)V", [=](dx::IntrinsicContext& call) {
+        dx::IntrinsicCall fields(call);
+        fields.SetRef(listener, call.arguments[0].ref);
+        fields.SetRef(package, call.arguments[1].ref);
+        fields.SetInt(version, 2);
+        return dx::VmValue::Void();
+    });
     builder.VirtualMethod("run", "()V", [=](dx::IntrinsicContext& call) {
         auto& vm = call.vm;
         dx::IntrinsicCall fields(call);
         const auto target = fields.GetRef(listener);
         if (!target.IsValid()) return dx::VmValue::Void();
-        const auto package_name = fields.GetRef(package);
-        const auto code = context->play_license_response;
-        const auto answer = MakePlayLicensingAnswer(context, code, fields.GetLong(nonce),
-                                                    package_name.IsValid() ? vm.StringUtf8(package_name) : "");
+        const auto package_ref = fields.GetRef(package);
+        const auto package_name = package_ref.IsValid() ? vm.StringUtf8(package_ref) : std::string{};
+        const bool v2 = fields.GetInt(version) == 2;
+        const auto code = v2 && context->play_license_response == kPlayLicensingNotLicensed
+                              ? kPlayLicensingV2NotLicensed
+                              : context->play_license_response;
         const auto parcel = ObtainParcel(vm);
         const auto roots = vm.ProtectReferences(std::array{target, parcel});
         const auto recycle = [&] { static_cast<void>(CallAndroidMethod(vm, parcel, "recycle", "()V")); };
         try {
-            const auto token = vm.NewStringUtf8(kPlayLicensingListener);
+            const auto token = vm.NewStringUtf8(v2 ? kPlayLicensingV2Listener : kPlayLicensingListener);
             static_cast<void>(CallAndroidMethod(vm, parcel, "writeInterfaceToken", "(Ljava/lang/String;)V",
                                                 {dx::VmValue::Ref(token)}));
             static_cast<void>(CallAndroidMethod(vm, parcel, "writeInt", "(I)V", {dx::VmValue::Int(code)}));
-            for (const auto& text : {answer.signed_data, answer.signature}) {
-                const auto value = vm.NewStringUtf8(text);
-                const auto value_root = vm.ProtectReferences(std::array{value});
-                static_cast<void>(
-                    CallAndroidMethod(vm, parcel, "writeString", "(Ljava/lang/String;)V", {dx::VmValue::Ref(value)}));
+            if (v2) {
+                WritePlayLicensingV2Payload(vm, context, parcel, code, package_name);
+            } else {
+                const auto answer = MakePlayLicensingAnswer(context, code, fields.GetLong(nonce), package_name);
+                for (const auto& text : {answer.signed_data, answer.signature}) {
+                    const auto value = vm.NewStringUtf8(text);
+                    const auto value_root = vm.ProtectReferences(std::array{value});
+                    static_cast<void>(CallAndroidMethod(vm, parcel, "writeString", "(Ljava/lang/String;)V",
+                                                        {dx::VmValue::Ref(value)}));
+                }
             }
             const auto delivered = CallAndroidMethod(vm, target, "transact", kBinderTransactSignature,
                                                      {dx::VmValue::Int(1), dx::VmValue::Ref(parcel),
                                                       dx::VmValue::Ref(dx::VmObjectRef{}), dx::VmValue::Int(1)});
             if (auto* logger = vm.Log()) {
-                logger->Write(
-                    delivered.AsInt() ? base::LogLevel::info : base::LogLevel::warn, "runtime.android.play_licensing",
-                    delivered.AsInt() ? "delivered LVL response" : "LVL listener declined response", {},
-                    {{"response_code", std::to_string(code)}}, {.mode = base::RateLimitMode::first_and_count});
+                logger->Write(delivered.AsInt() ? base::LogLevel::info : base::LogLevel::warn,
+                              "runtime.android.play_licensing",
+                              delivered.AsInt() ? "delivered LVL response" : "LVL listener declined response", {},
+                              {{"response_code", std::to_string(code)}, {"version", v2 ? "2" : "1"}},
+                              {.mode = base::RateLimitMode::first_and_count});
             }
         } catch (const dx::VmJavaThrow& error) {
             if (auto* logger = vm.Log())
@@ -655,7 +751,7 @@ Decl DeclareBillingService(const Context& context, const GooglePlayService& serv
     builder.VirtualMethod(
         "onTransact", kBinderTransactSignature, [context, service, legacy](dx::IntrinsicContext& call) {
             const auto transaction = call.arguments[0].AsInt();
-            if (transaction < 1 || transaction > (legacy ? 1 : 5)) return CallBinderOnTransact(call);
+            if (transaction < 1 || transaction > (legacy ? 1 : 5)) return RefuseTransaction(call, service.descriptor);
             return legacy ? AnswerMarketBilling(call, context, service) : AnswerBillingV3(call, context, service);
         });
     return std::move(builder).Build();
@@ -724,7 +820,8 @@ Decl Declare_local_AdvertisingIdService_Class(const Context&) {
         dx::IntrinsicClassBuilder::Class("Lorg/ogplay/framework/LocalAdvertisingIdService;", "Landroid/os/Binder;");
     builder.VirtualMethod("onTransact", kBinderTransactSignature, [](dx::IntrinsicContext& call) {
         const auto transaction = call.arguments[0].AsInt();
-        if (transaction != 1 && transaction != 2 && transaction != 6) return CallBinderOnTransact(call);
+        if (transaction != 1 && transaction != 2 && transaction != 6)
+            return RefuseTransaction(call, kAdvertisingIdDescriptor);
         auto& vm = call.vm;
         const auto data = dx::IntrinsicCall(call).NonNullRef(1, "data");
         const auto reply = dx::IntrinsicCall(call).NonNullRef(2, "reply");

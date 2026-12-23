@@ -157,6 +157,7 @@ inline constexpr auto kPlayStoreBillingActivity = "com.google.android.finsky.bil
 inline constexpr auto kPlayServicesSignIn = "play_services_sign_in";
 inline constexpr auto kPlayBillingPurchase = "play_billing_purchase";
 inline constexpr auto kPlayMarketPurchase = "play_market_purchase";
+inline constexpr auto kPlayLicensePaywall = "play_license_paywall";
 [[nodiscard]] bool IsGooglePlayPackage(std::string_view package) noexcept;
 // Activity PendingIntent created by the Play Store or GMS `package`. `request_id` is the IAB v2 request
 // its cancellation answers.

@@ -302,14 +302,16 @@ void BindAndroidFileMetadataSyscalls(A32SyscallDispatcher& dispatcher, VirtualFi
     // stat64 / lstat64: no symbolic links exist in this filesystem, so the
     // two are the same answer rather than a pretend distinction.
     const auto stat_path = guarded([&vfs, read_path, write_stat](const A32SyscallFrame& frame) {
-        const auto info = vfs.Stat(read_path(frame.arguments[0]));
-        return write_stat(info, frame.arguments[1], frame.thread_id);
+        const auto info = vfs.TryStat(read_path(frame.arguments[0]));
+        if (!info) return -kEnoent;
+        return write_stat(*info, frame.arguments[1], frame.thread_id);
     });
     dispatcher.Implement(195, stat_path);
     dispatcher.Implement(196, stat_path);
     dispatcher.Implement(327, guarded([&vfs, absolute_at, write_stat](const A32SyscallFrame& frame) {
-                             const auto info = vfs.Stat(absolute_at(frame.arguments[0], frame.arguments[1]));
-                             return write_stat(info, frame.arguments[2], frame.thread_id);
+                             const auto info = vfs.TryStat(absolute_at(frame.arguments[0], frame.arguments[1]));
+                             if (!info) return -kEnoent;
+                             return write_stat(*info, frame.arguments[2], frame.thread_id);
                          }));
     dispatcher.Implement(197, guarded([&vfs, write_stat](const A32SyscallFrame& frame) {
                              const auto descriptor = std::bit_cast<std::int32_t>(frame.arguments[0]);
@@ -338,9 +340,10 @@ void BindAndroidFileMetadataSyscalls(A32SyscallDispatcher& dispatcher, VirtualFi
     const auto access_check = [&vfs](const std::string& path, const std::uint32_t mode) {
         constexpr std::uint32_t kWriteOk = 2;
         constexpr std::uint32_t kExecuteOk = 1;
-        const auto info = vfs.Stat(path);
-        if ((mode & kWriteOk) != 0 && !info.writable) return -kEacces;
-        if ((mode & kExecuteOk) != 0 && !info.is_directory) return -kEacces;
+        const auto info = vfs.TryStat(path);
+        if (!info) return -kEnoent;
+        if ((mode & kWriteOk) != 0 && !info->writable) return -kEacces;
+        if ((mode & kExecuteOk) != 0 && !info->is_directory) return -kEacces;
         return 0;
     };
     dispatcher.Implement(33, guarded([read_path, access_check](const A32SyscallFrame& frame) {

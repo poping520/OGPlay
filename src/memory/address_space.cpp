@@ -141,6 +141,7 @@ public:
         page_size_ = kGuestPageSize;
         pages_.resize(static_cast<std::size_t>(kGuestAddressSpaceSize / page_size_), PageProtection::none);
         mapped_.resize(pages_.size(), false);
+        mapped_blocks_.resize(pages_.size() / kMappedBlockPages, 0);
         host_committed_.resize(static_cast<std::size_t>(kGuestAddressSpaceSize / host_page_size_), false);
         // Large calloc allocations retain demand-zero backing until entries
         // are used. All supported hosts represent null pointers as zero bits.
@@ -255,10 +256,10 @@ public:
         const auto copied_pages = static_cast<PageIterator>(copied / page_size_);
         std::copy_n(pages_.begin() + source_first, copied_pages, pages_.begin() + first);
         std::fill(pages_.begin() + first + copied_pages, pages_.begin() + last, growth_protection);
-        std::fill(mapped_.begin() + first, mapped_.begin() + last, true);
+        SetMappedLocked(first, last, true);
         std::memset(reservation_->Base() + source.Start().Value(), 0, static_cast<std::size_t>(source.Size()));
         std::fill(pages_.begin() + source_first, pages_.begin() + source_last, PageProtection::none);
-        std::fill(mapped_.begin() + source_first, mapped_.begin() + source_last, false);
+        SetMappedLocked(source_first, source_last, false);
         UpdateDirectPages(first, last);
         UpdateDirectPages(source_first, source_last);
         ++mapping_generation_;
@@ -278,6 +279,11 @@ public:
         auto window = reserved_windows_.rbegin();
         for (auto page = last; page > first;) {
             --page;
+            if (page % kMappedBlockPages == kMappedBlockPages - 1 && BlockMappedLocked(page)) {
+                page = std::max(page - (kMappedBlockPages - 1), first);
+                run = 0;
+                continue;
+            }
             while (window != reserved_windows_.rend() &&
                    (page < PageIndexes(*window).first || window->Contains(bounds)))
                 ++window;
@@ -322,6 +328,13 @@ public:
                 page = excluded_end - 1;
                 run = 0;
                 next_window();
+                continue;
+            }
+            // Landing past an excluded start is fine: the check above then
+            // resumes at that window's end.
+            if (page % kMappedBlockPages == 0 && BlockMappedLocked(page)) {
+                page += kMappedBlockPages - 1;
+                run = 0;
                 continue;
             }
             if (mapped_[static_cast<std::size_t>(page)] ||
@@ -447,7 +460,7 @@ public:
         }
         if (!initial.empty()) std::memcpy(reservation_->Base() + range.Start().Value(), initial.data(), initial.size());
         std::fill(pages_.begin() + first, pages_.begin() + last, protection);
-        std::fill(mapped_.begin() + first, mapped_.begin() + last, true);
+        SetMappedLocked(first, last, true);
         UpdateDirectPages(first, last);
         ++mapping_generation_;
     }
@@ -477,7 +490,7 @@ public:
         // Unmapped bytes are inaccessible to checked/native resolution and are
         // cleared on reuse if neighboring guest pages keep the host page alive.
         std::fill(pages_.begin() + first, pages_.begin() + last, PageProtection::none);
-        std::fill(mapped_.begin() + first, mapped_.begin() + last, false);
+        SetMappedLocked(first, last, false);
         UpdateDirectPages(first, last);
         ReleaseUnusedHostBacking(range);
         ++mapping_generation_;
@@ -764,6 +777,7 @@ public:
         }
         std::vector<PageProtection> replacement_pages(pages_.size(), PageProtection::none);
         std::vector<bool> replacement_mapped(pages_.size(), false);
+        std::vector<std::uint16_t> replacement_blocks(mapped_blocks_.size(), 0);
         std::vector<bool> replacement_host_committed(host_committed_.size(), false);
 
         for (const auto& mapping : snapshot.mappings) {
@@ -786,12 +800,17 @@ public:
             std::fill(replacement_mapped.begin() + static_cast<std::vector<bool>::difference_type>(first),
                       replacement_mapped.begin() + static_cast<std::vector<bool>::difference_type>(last), true);
         }
+        for (std::size_t block = 0; block < replacement_blocks.size(); ++block) {
+            const auto begin = replacement_mapped.begin() + static_cast<PageIterator>(block) * kMappedBlockPages;
+            replacement_blocks[block] = static_cast<std::uint16_t>(std::count(begin, begin + kMappedBlockPages, true));
+        }
 
         std::scoped_lock lock(mutex_);
         RejectRestoreLocked();
         reservation_.swap(replacement);
         pages_.swap(replacement_pages);
         mapped_.swap(replacement_mapped);
+        mapped_blocks_.swap(replacement_blocks);
         host_committed_.swap(replacement_host_committed);
         UpdateDirectPages(0, static_cast<PageIterator>(pages_.size()));
         ++mapping_generation_;
@@ -799,6 +818,25 @@ public:
 
 private:
     using PageIterator = std::vector<PageProtection>::difference_type;
+
+    static constexpr PageIterator kMappedBlockPages = 256;
+
+    // Free-range searches skip whole mapped blocks instead of visiting each page.
+    void SetMappedLocked(const PageIterator first, const PageIterator last, const bool value) {
+        for (auto begin = first; begin < last;) {
+            const auto block = begin / kMappedBlockPages;
+            const auto end = std::min(last, (block + 1) * kMappedBlockPages);
+            const auto changed = std::count(mapped_.begin() + begin, mapped_.begin() + end, !value);
+            auto& count = mapped_blocks_[static_cast<std::size_t>(block)];
+            count = static_cast<std::uint16_t>(value ? count + changed : count - changed);
+            begin = end;
+        }
+        std::fill(mapped_.begin() + first, mapped_.begin() + last, value);
+    }
+
+    [[nodiscard]] bool BlockMappedLocked(const PageIterator page) const {
+        return mapped_blocks_[static_cast<std::size_t>(page / kMappedBlockPages)] == kMappedBlockPages;
+    }
 
     void ValidatePageRange(const GuestRange& range) const {
         if (!range.IsAligned(page_size_)) {
@@ -934,6 +972,7 @@ private:
     std::uint64_t host_page_size_{};
     std::vector<PageProtection> pages_;
     std::vector<bool> mapped_;
+    std::vector<std::uint16_t> mapped_blocks_;  // mapped pages per kMappedBlockPages
     std::vector<bool> host_committed_;
     std::vector<GuestRange> reserved_windows_;
     std::unique_ptr<DirectMemoryPageTable, decltype(&std::free)> direct_page_table_{nullptr, &std::free};

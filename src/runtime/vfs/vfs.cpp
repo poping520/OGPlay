@@ -2102,6 +2102,18 @@ VfsFileInfo VirtualFileSystem::Stat(const std::string_view path) const {
     return ObserveLookup(*impl_, path, [&] { return impl_->Stat(path); });
 }
 
+std::optional<VfsFileInfo> VirtualFileSystem::TryStat(const std::string_view path) const {
+    std::optional<VfsFileInfo> info;
+    try {
+        info = impl_->TryStat(path);
+    } catch (const VfsError& error) {
+        // Resolving '..' through an absent directory still throws.
+        if (error.ErrorNumber() != kEnoent) throw;
+    }
+    impl_->NotifyLookup(path, info.has_value());
+    return info;
+}
+
 GuestFileSystemStats VirtualFileSystem::StatVfs(std::string_view path) const {
     return impl_->StatVfs(path);
 }

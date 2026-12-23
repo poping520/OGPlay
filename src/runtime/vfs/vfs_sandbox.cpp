@@ -409,19 +409,27 @@ VfsFileInfo VirtualFileSystem::Impl::Stat(const std::string_view path) const {
     return StatLocked(normalized);
 }
 
+std::optional<VfsFileInfo> VirtualFileSystem::Impl::TryStat(const std::string_view path) const {
+    std::scoped_lock lock(mutex_);
+    return TryStatLocked(ResolveDataPathLocked(path));
+}
+
 VfsFileInfo VirtualFileSystem::Impl::StatLocked(const std::string& normalized) const {
+    if (auto info = TryStatLocked(normalized)) return std::move(*info);
+    throw VfsError(kEnoent, "VFS file not found");
+}
+
+std::optional<VfsFileInfo> VirtualFileSystem::Impl::TryStatLocked(const std::string& normalized) const {
     const auto found = files_.find(normalized);
     if (found != files_.end()) {
-        if (found->second->generated && !found->second->generated->active)
-            throw VfsError(kEnoent, "VFS generated file provider retired");
-        if (found->second->character_device && !found->second->character_device->active)
-            throw VfsError(kEnoent, "VFS character device retired");
-        return FileInfoLocked(*found->second, OwnerLocked(normalized));
+        const auto& file = *found->second;
+        // Retired generated files and character devices no longer exist.
+        if ((file.generated && !file.generated->active) || (file.character_device && !file.character_device->active))
+            return std::nullopt;
+        return FileInfoLocked(file, OwnerLocked(normalized));
     }
-    if (IsDirectoryLocked(normalized)) {
-        return DirectoryInfoLocked(normalized);
-    }
-    throw VfsError(kEnoent, "VFS file not found");
+    if (IsDirectoryLocked(normalized)) return DirectoryInfoLocked(normalized);
+    return std::nullopt;
 }
 
 GuestFileSystemStats VirtualFileSystem::Impl::StatVfs(std::string_view path) const {

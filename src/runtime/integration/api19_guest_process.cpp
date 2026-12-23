@@ -301,9 +301,13 @@ Api19GuestProcessMemory InitializeApi19GuestProcess(
         export_written = true;
         // map_prop_area() normally sets these after mapping the area; lookups
         // past pa_data_size fail, so publish the mapped extent as well.
+        // pthread_create() normally sets __isthreaded, but Java threads enter
+        // guest code on host-created threads; without it __cxa_atexit and stdio
+        // skip their locks.
         for (const auto& [name, value] :
              {std::pair{"pa_size", kApi19GuestPropertyAreaSize},
-              std::pair{"pa_data_size", kApi19GuestPropertyAreaSize - kPropertyAreaHeaderBytes}}) {
+              std::pair{"pa_data_size", kApi19GuestPropertyAreaSize - kPropertyAreaHeaderBytes},
+              std::pair{"__isthreaded", decltype(kApi19GuestPropertyAreaSize){1}}}) {
             try {
                 const auto symbol = loader::LookupElf32Symbol(link_namespace, name);
                 Write32(memory_bus, symbol.address, value, request.root_thread_id);

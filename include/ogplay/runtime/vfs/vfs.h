@@ -474,6 +474,9 @@ public:
     void Chmod(std::string_view path, std::uint32_t mode);
     void Fchmod(std::int32_t fd, std::uint32_t mode);
     [[nodiscard]] VfsFileInfo Stat(std::string_view path) const;
+    // Stat for callers that expect misses: an absent path is nullopt instead of a
+    // thrown ENOENT. Other path errors still throw.
+    [[nodiscard]] std::optional<VfsFileInfo> TryStat(std::string_view path) const;
     [[nodiscard]] GuestFileSystemStats StatVfs(std::string_view path) const;
     [[nodiscard]] GuestFileSystemStats StatVfs(std::int32_t descriptor) const;
     // Immediate children (sorted, deduplicated) of a directory path; empty

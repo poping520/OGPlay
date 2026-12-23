@@ -3,6 +3,7 @@
 #include <array>
 #include <functional>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -362,4 +363,77 @@ TEST_CASE("Google Play location connects and answers like a device with location
         CHECK(recorded);
         f.On(base, "unbindService", "(Landroid/content/ServiceConnection;)V", {VmValue::Ref(connection)});
     }
+}
+
+TEST_CASE("Google Play binding survives another thread releasing the service's last connection") {
+    GmsClientState state;
+    AndroidValueVm f(InterpreterBackend::threaded, GmsClientClasses(state));
+    f.context->service_inventory_known = true;
+    f.context->google_play = true;
+    const auto base = f.New("Landroid/content/Context;");
+    const std::array connections{f.New("Ltest/GmsConnection;"), f.New("Ltest/GmsConnection;")};
+    const auto roots = f.vm.ProtectReferences(std::array{base, connections[0], connections[1]});
+    constexpr auto kAction = "com.google.android.location.internal.GoogleLocationManagerService.START";
+    auto& bindings = f.context->google_play_bindings;
+    std::array<VmObjectRef, 2> dispatchers;
+    for (std::size_t i = 0; i < connections.size(); ++i) {
+        static_cast<void>(ConnectBroker(f, state, base, connections[i], kAction));
+        REQUIRE(bindings.size() == 1);
+        dispatchers[i] = bindings.begin()->second.connections.back();
+    }
+    const auto dispatcher_roots = f.vm.ProtectReferences(dispatchers);
+    const auto intent =
+        f.New("Landroid/content/Intent;", "(Ljava/lang/String;)V", {VmValue::Ref(f.vm.NewStringUtf8(kAction))});
+    const auto intent_root = f.vm.ProtectReferences(std::array{intent});
+    f.On(intent, "setPackage", "(Ljava/lang/String;)Landroid/content/Intent;",
+         {VmValue::Ref(f.vm.NewStringUtf8(kGmsPackage))});
+    const auto manager =
+        f.Static("Landroid/app/ActivityManagerNative;", "getDefault", "()Landroid/app/IActivityManager;").ref;
+    const auto manager_root = f.vm.ProtectReferences(std::array{manager});
+    const auto bind = [&](const VmObjectRef dispatcher) {
+        return f
+            .On(manager, "bindService",
+                "(Landroid/app/IApplicationThread;Landroid/os/IBinder;Landroid/content/Intent;Ljava/lang/String;"
+                "Landroid/app/IServiceConnection;II)I",
+                {VmValue::Ref(VmObjectRef{}), VmValue::Ref(VmObjectRef{}), VmValue::Ref(intent),
+                 VmValue::Ref(VmObjectRef{}), VmValue::Ref(dispatcher), VmValue::Int(1), VmValue::Int(0)})
+            .AsInt();
+    };
+    const auto unbind = [&](const VmObjectRef dispatcher) {
+        return f.On(manager, "unbindService", "(Landroid/app/IServiceConnection;)Z", {VmValue::Ref(dispatcher)})
+            .AsInt();
+    };
+    REQUIRE(unbind(dispatchers[1]) == 1);
+
+    // The binding thread hands the VM lock over while it constructs Java objects. Release the other
+    // connection at the first, second, ... handoff so every point of the bind is covered.
+    auto& lock = f.vm.ExecutionLock();
+    const auto worker_context = f.vm.CreateExecutionContext();
+    for (int round = 0; round < 64; ++round) {
+        CAPTURE(round);
+        int released{};
+        std::thread worker;
+        int bound{};
+        {
+            const VmExecutionLockScope held(lock);
+            worker = std::thread([&] {
+                for (int skipped = 0; skipped < round % 16; ++skipped)
+                    const VmExecutionLockScope handoff(lock);
+                f.vm.RunInExecutionContext(worker_context, [&] { released = unbind(dispatchers[0]); });
+            });
+            while (!lock.HasWaiters())
+                std::this_thread::yield();
+            bound = bind(dispatchers[1]);
+        }
+        worker.join();
+        CHECK(released == 1);
+        CHECK(bound == 1);
+        REQUIRE(bindings.size() == 1);
+        CHECK(bindings.begin()->second.binder.IsValid());
+        REQUIRE(bindings.begin()->second.connections == std::vector{dispatchers[1]});
+        REQUIRE(bind(dispatchers[0]) == 1);
+        REQUIRE(unbind(dispatchers[1]) == 1);
+    }
+    CHECK(unbind(dispatchers[0]) == 1);
+    CHECK(bindings.empty());
 }

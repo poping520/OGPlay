@@ -401,6 +401,7 @@ public:
     void Chmod(std::string_view path, std::uint32_t mode);
     void Fchmod(std::int32_t fd, std::uint32_t mode);
     [[nodiscard]] VfsFileInfo Stat(std::string_view path) const;
+    [[nodiscard]] std::optional<VfsFileInfo> TryStat(std::string_view path) const;
     [[nodiscard]] GuestFileSystemStats StatVfs(std::string_view path) const;
     [[nodiscard]] GuestFileSystemStats StatVfs(std::int32_t descriptor) const;
     [[nodiscard]] GuestFileSystemStats VolumeStatsLocked(std::string_view path) const;
@@ -410,6 +411,7 @@ public:
     void RegisterMountDirectoriesLocked(std::string_view canonical, std::string_view spelling);
     [[nodiscard]] std::string NewPathSpellingLocked(std::string_view canonical, std::string_view path) const;
     [[nodiscard]] VfsFileInfo StatLocked(const std::string& normalized) const;
+    [[nodiscard]] std::optional<VfsFileInfo> TryStatLocked(const std::string& normalized) const;
     [[nodiscard]] std::vector<VfsDirectoryEntry> ListDirectory(std::string_view path) const;
     void CreateDirectory(std::string_view path, std::optional<std::uint32_t> mode);
     void RemoveFile(std::string_view path);

@@ -4,9 +4,9 @@
 // 4096 bytes from the guest address space and fails with ENAMETOOLONG when no
 // NUL terminator is found, so every binder reports the identical errno.
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string>
 
 #include "ogplay/memory/address_space.h"
@@ -17,16 +17,15 @@ namespace ogplay::runtime::syscall_detail {
 [[nodiscard]] inline std::string ReadGuestPath(
     memory::AddressSpace& address_space, const std::uint32_t raw_address) {
     constexpr std::int32_t kEnametoolong = 36;
-    std::string path;
-    path.reserve(128);
-    auto address = memory::GuestAddress{raw_address};
-    for (std::size_t index = 0; index < 4096; ++index) {
-        std::array<std::byte, 1> byte{};
-        address_space.Read(address, byte);
-        const auto value = std::to_integer<std::uint8_t>(byte[0]);
-        if (value == 0) return path;
-        path.push_back(static_cast<char>(value));
-        address = address.Add(1);
+    constexpr std::size_t kMaximumBytes = 4096;
+    const memory::GuestAddress address{raw_address};
+    const auto length = address_space.BoundedCStringLength(address, kMaximumBytes);
+    if (length < kMaximumBytes) {
+        std::string path(length, '\0');
+        address_space.Read(address, std::as_writable_bytes(std::span{path}));
+        // Another guest thread may have shortened the string since the scan.
+        if (const auto end = path.find('\0'); end != std::string::npos) path.resize(end);
+        return path;
     }
     throw VfsError(kEnametoolong, "guest path is not null-terminated");
 }

@@ -48,6 +48,7 @@ struct SignalBridge final : NativeMethodBridge {
     static constexpr std::uint64_t kThreadOffset = 100;
     VmExecutionLock* lock{};
     std::atomic<std::uint64_t> pending_thread{};
+    mutable std::atomic<int> pending_checks{};
     std::atomic<std::thread::id> handler_host{};
     std::atomic<int> delivered{};
     std::atomic<bool> held_lock{};
@@ -55,7 +56,10 @@ struct SignalBridge final : NativeMethodBridge {
 
     VmValue Invoke(const LinkedMethod&, VmObjectRef, std::span<const VmValue>) override { return VmValue::Void(); }
 
-    bool AnySignalPending() const noexcept override { return pending_thread.load() != 0; }
+    bool AnySignalPending() const noexcept override {
+        ++pending_checks;
+        return pending_thread.load() != 0;
+    }
 
     std::uint64_t SignalThread(const std::uint64_t token) const override { return token + kThreadOffset; }
 
@@ -926,6 +930,49 @@ TEST_CASE("dexvm monitor hands off to a queued entrant before the releaser can r
 
     REQUIRE(queued);
     CHECK(reentries == 1);
+}
+
+TEST_CASE("dexvm uncontended monitor traffic leaves unrelated waiters parked") {
+    SignalBridge bridge;
+    MonitorVm vm(false, InterpreterBackend::threaded, &bridge);
+    bridge.lock = &vm.interpreter.ExecutionLock();
+    const auto waited = vm.Lock();
+    const auto unrelated = vm.NewThreadObject();
+    auto& monitors = vm.interpreter.Monitors();
+    auto& execution_lock = vm.interpreter.ExecutionLock();
+
+    auto outcome = VmWaitOutcome::shut_down;
+    std::thread waiter([&] {
+        const VmExecutionLockScope execution(execution_lock);
+        monitors.Enter(waited, 2U);
+        outcome = monitors.Wait(waited, 2U, 0);
+        monitors.Exit(waited, 2U);
+    });
+    const bool parked = WaitFor([&] { return monitors.WaitingCount(waited) == 1U; });
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
+    // A parked waiter polls the bridge once per wakeup.
+    const auto before = bridge.pending_checks.load();
+    for (int pass = 0; pass < 200; ++pass) {
+        const VmExecutionLockScope execution(execution_lock);
+        monitors.Enter(unrelated, 1U);
+        monitors.NotifyAll(unrelated, 1U);
+        monitors.Exit(unrelated, 1U);
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+    }
+    const auto wakeups = bridge.pending_checks.load() - before;
+    {
+        const VmExecutionLockScope execution(execution_lock);
+        monitors.Enter(waited, 1U);
+        monitors.Notify(waited, 1U);
+        monitors.Exit(waited, 1U);
+    }
+    waiter.join();
+
+    REQUIRE(parked);
+    // The host may wake a condition variable spuriously, but not once per pass.
+    CHECK(wakeups < 20);
+    CHECK(outcome == VmWaitOutcome::notified);
 }
 
 // The root lifecycle context parks on the very host thread that pumps a

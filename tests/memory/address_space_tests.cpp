@@ -9,6 +9,7 @@
 #include <thread>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "ogplay/memory/address_space.h"
@@ -586,6 +587,72 @@ TEST_CASE("guest highest placement abuts existing mappings and skips reserved wi
     // Bounds contained by one window may allocate within it.
     CHECK(highest({GuestAddress{0x14000}, 0x2000}, 0x1000) == 0x15000);
     CHECK(highest({GuestAddress{0xfffff000}, 4096}, 4096) == 0xfffff000);
+}
+
+TEST_CASE("guest placement matches a page by page search across fully mapped blocks") {
+    using namespace ogplay::memory;
+    constexpr std::uint32_t kPage = 4096;
+    constexpr std::uint32_t kFirst = 0x10000 / kPage;
+    constexpr std::uint32_t kLast = kFirst + 1500;
+    constexpr std::array windows{std::pair{300U, 420U}, std::pair{1000U, 1040U}};
+    AddressSpace space;
+    for (const auto& [begin, end] : windows)
+        space.ReserveWindow({GuestAddress{begin * kPage}, std::uint64_t{end - begin} * kPage});
+    std::vector<bool> mapped(kLast, false);
+    const auto usable = [&](const std::uint32_t page) {
+        return !mapped[page] && std::ranges::none_of(windows, [&](const auto& window) {
+            return page >= window.first && page < window.second;
+        });
+    };
+    const auto expected = [&](const std::uint32_t first, const std::uint32_t last, const std::uint32_t count,
+                              const bool highest) {
+        std::uint32_t found{};
+        for (std::uint32_t page = first; page + count <= last; ++page) {
+            bool fits = true;
+            for (std::uint32_t i = 0; fits && i < count; ++i)
+                fits = usable(page + i);
+            if (!fits) continue;
+            found = page * kPage;
+            if (!highest) break;
+        }
+        return found;
+    };
+    std::uint32_t seed = 1;
+    const auto next = [&](const std::uint32_t limit) {
+        seed = seed * 1664525U + 1013904223U;
+        return (seed >> 8U) % limit;
+    };
+    int placed{};
+    for (int step = 0; step < 3000; ++step) {
+        if (step % 1000 == 999) space.RestoreSnapshot(space.CaptureSnapshot());
+        if (next(3) == 0) {
+            const auto page = kFirst + next(kLast - kFirst);
+            auto end = page;
+            const auto limit = std::min(kLast, page + 1 + next(300));
+            while (end < limit && mapped[end])
+                mapped[end++] = false;
+            if (end != page) space.Unmap({GuestAddress{page * kPage}, std::uint64_t{end - page} * kPage});
+            continue;
+        }
+        const auto first = kFirst + next(200);
+        const auto last = kLast - next(200);
+        const auto count = 1 + next(next(4) == 0 ? 300 : 8);
+        const auto placement = next(2) == 0 ? MapPlacement::highest : MapPlacement::lowest;
+        const auto want = expected(first, last, count, placement == MapPlacement::highest);
+        std::uint32_t got{};
+        try {
+            got = space
+                      .MapAnywhere({GuestAddress{first * kPage}, std::uint64_t{last - first} * kPage},
+                                   std::uint64_t{count} * kPage, PageProtection::none, {}, placement)
+                      .Value();
+        } catch (const std::bad_alloc&) {
+        }
+        REQUIRE(got == want);
+        if (got == 0) continue;
+        ++placed;
+        std::fill_n(mapped.begin() + got / kPage, count, true);
+    }
+    CHECK(placed > 500);
 }
 
 TEST_CASE("protected payload placement honors reserved windows and contained bounds") {

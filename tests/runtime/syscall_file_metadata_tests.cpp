@@ -316,6 +316,31 @@ TEST_CASE("Android fstat64 preserves the live file descriptor offset") {
     CHECK(fixture.Call(6, {static_cast<std::uint32_t>(descriptor), 0, 0, 0, 0, 0}) == 0);
 }
 
+TEST_CASE("Android path syscalls report missing files and invalid path pointers") {
+    MetadataSyscallFixture fixture;
+    constexpr std::uint32_t kAtFdcwd = 0xffffff9cU;
+    const auto check = [&](const std::uint32_t path, const std::int32_t result) {
+        CAPTURE(path);
+        CHECK(fixture.Call(195, {path, 0x20200, 0, 0, 0, 0}) == result);
+        CHECK(fixture.Call(196, {path, 0x20200, 0, 0, 0, 0}) == result);
+        CHECK(fixture.Call(327, {kAtFdcwd, path, 0x20200, 0, 0, 0}) == result);
+        CHECK(fixture.Call(33, {path, 0, 0, 0, 0, 0}) == result);
+        CHECK(fixture.Call(334, {kAtFdcwd, path, 0, 0, 0, 0}) == result);
+    };
+    using ogplay::memory::PageProtection;
+    constexpr std::uint32_t kArea = 0x50000;
+    fixture.memory.Map({GuestAddress{kArea}, 0x3000}, PageProtection::read | PageProtection::write);
+    const std::vector<std::byte> filler(0x3000, std::byte{'a'});
+    fixture.memory.Write(GuestAddress{kArea}, filler);
+    fixture.WriteString(kArea + 0xffa, "/absent.bin");  // spans two pages
+    check(kArea + 0xffa, -2);
+    fixture.vfs.PutFile("/absent.bin", std::array{std::byte{1}}, true);
+    check(kArea + 0xffa, 0);
+    check(kArea + 0x1100, -36);  // 4096 bytes without a terminator
+    check(kArea + 0x2ff0, -14);  // runs into the unmapped page
+    check(kArea + 0x3000, -14);
+}
+
 TEST_CASE("Android access, rename and positional IO keep their contracts") {
     MetadataSyscallFixture fixture;
     fixture.vfs.CreateDirectory("/sdcard");

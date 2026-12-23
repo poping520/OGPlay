@@ -1806,6 +1806,8 @@ TEST_CASE("ADR-0146 VFS reports read lookups that find or miss, never creates") 
     CHECK_THROWS_AS(static_cast<void>(vfs.Open("/sdcard/b.bin", {.read = true})), ogplay::runtime::VfsError);
     CHECK_THROWS_AS(static_cast<void>(vfs.OpenDirectory("/sdcard/dir")), ogplay::runtime::VfsError);
     static_cast<void>(vfs.Stat("/mnt/sdcard/present.bin"));
+    CHECK_FALSE(vfs.TryStat("/mnt/sdcard/e.bin").has_value());
+    CHECK(vfs.TryStat("/mnt/sdcard/present.bin").value().size == 1);
     vfs.Close(vfs.Open("/sdcard/present.bin", {.read = true}));
     vfs.Close(vfs.Open("/sdcard/created.bin", {.write = true, .create = true}));
     // An absent directory lists as empty, so a listing proves nothing either way.
@@ -1817,8 +1819,10 @@ TEST_CASE("ADR-0146 VFS reports read lookups that find or miss, never creates") 
     CHECK(vfs.Stat("/sdcard/present.bin").size == 1);
     vfs.SetLookupObserver({});
     CHECK_THROWS_AS(static_cast<void>(vfs.Stat("/sdcard/d.bin")), ogplay::runtime::VfsError);
+    CHECK_FALSE(vfs.TryStat("/sdcard/absent/../f.bin").has_value());
+    CHECK_THROWS_AS(static_cast<void>(vfs.TryStat("/sdcard/present.bin/../f.bin")), ogplay::runtime::VfsError);
     CHECK(seen == std::vector<std::string>{"-/sdcard/a.bin", "-/sdcard/b.bin", "-/sdcard/dir", "+/sdcard/present.bin",
-                                           "+/sdcard/present.bin"});
+                                           "-/sdcard/e.bin", "+/sdcard/present.bin", "+/sdcard/present.bin"});
 }
 
 TEST_CASE("VFS file spelling resolves aliases case and parent components without changing identity") {

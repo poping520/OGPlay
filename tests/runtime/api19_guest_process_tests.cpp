@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstring>
 #include <fstream>
+#include <future>
 #include <iterator>
 #include <ostream>
 #include <span>
@@ -248,6 +249,35 @@ static auto StartRealLibcProcess(ogplay::runtime::VirtualFileSystem& fs, std::ve
              memory::GuestAddress{0x10000000U + static_cast<std::uint32_t>(modules.size()) * 0x10000000U}});
     }
     return runtime::AndroidGuestProcess::Start({19, modules, {}, 64, 36, 1000000, 1, &fs, {}});
+}
+
+TEST_CASE("API19 libc serializes __cxa_atexit between host-created threads") {
+    using namespace ogplay;
+    runtime::VirtualFileSystem fs;
+    std::vector<std::vector<std::byte>> images;
+    auto process = StartRealLibcProcess(fs, images);
+    const auto exported = process->FindModuleExport(0, "__isthreaded");
+    std::array<std::uint32_t, 1> threaded{};
+    process->GuestMemoryAccess().read(exported, std::as_writable_bytes(std::span{threaded}));
+    CHECK(threaded[0] == 1U);
+    // No guest pthread_create runs here, as for Java threads. An unlocked
+    // registration faults on the page the other thread just made read-only.
+    const auto target = process->FindModuleExport(0, "__cxa_atexit");
+    const auto handler = process->FindModuleExport(0, "free");
+    const auto worker = [&](const std::uint64_t thread) {
+        process->PrepareDexVmThread(thread, static_cast<std::uint32_t>(thread - 2U));
+        std::uint32_t failures{};
+        for (int call = 0; call < 2000; ++call)
+            failures +=
+                process->Invoke({.target = target, .registers = {handler.Value()}, .thread_id = thread}).return_value !=
+                0;
+        process->ReleaseDexVmThread(thread);
+        return failures;
+    };
+    auto first = std::async(std::launch::async, worker, 2U);
+    auto second = std::async(std::launch::async, worker, 3U);
+    CHECK(first.get() == 0U);
+    CHECK(second.get() == 0U);
 }
 
 TEST_CASE("API19 native heap tracks real libc malloc and free") {

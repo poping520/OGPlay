@@ -2960,14 +2960,28 @@ void AddLocalActivityBindingMethods(dx::IntrinsicClassBuilder& builder, const Co
                         return std::ranges::find(local, connection, &RomService::Connection::dispatcher) != local.end();
                     }))
                     UnsupportedLocalService(vm, "one connection cannot bind multiple components");
-                auto& binding = context->google_play_bindings[std::string(target->name)];
-                auto& connections = binding.connections;
-                if (std::ranges::find(connections, connection) != connections.end()) return dx::VmValue::Int(1);
+                auto& bindings = context->google_play_bindings;
+                const auto bound = [&] {
+                    const auto found = bindings.find(target->name);
+                    return found != bindings.end() &&
+                           std::ranges::find(found->second.connections, connection) != found->second.connections.end();
+                };
+                if (bound()) return dx::VmValue::Int(1);
+                // Constructing Java objects can hand the VM lock to a thread that binds or
+                // unbinds this service, so no binding reference is held across it.
                 const auto name = NewGooglePlayComponentName(vm, *target);
                 const auto name_root = vm.ProtectReferences(std::array{name});
-                auto& binder = binding.binder;
+                const auto current = bindings.find(target->name);
+                auto binder = current == bindings.end() ? dx::VmObjectRef{} : current->second.binder;
                 if (!binder.IsValid()) binder = ConstructGooglePlayBinder(vm, *target);
-                connections.push_back(connection);
+                if (bound()) return dx::VmValue::Int(1);
+                auto& binding = bindings[std::string(target->name)];
+                if (binding.binder.IsValid())
+                    binder = binding.binder;
+                else
+                    binding.binder = binder;
+                binding.connections.push_back(connection);
+                const auto binder_root = vm.ProtectReferences(std::array{binder});
                 NotifyRomServiceConnection(vm, connection, name, binder);
                 if (auto* logger = vm.Log())
                     logger->Write(base::LogLevel::info, "runtime.android.google_play", "bound local Play service", {},

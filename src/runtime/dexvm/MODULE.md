@@ -203,7 +203,8 @@ Android MessageQueue 的队列等待由此在 VM 线程回收时展开。
 - monitor owner 是 context token；wait 完全释放并恢复 recursion，notify/interrupt/shutdown/
   Clock 唤醒。Java 时间查询可读取纳秒值，等待仍使用从同一读数派生的毫秒。非 owner 操作抛 IllegalMonitorStateException。deadline 只用注入 Clock；无 Clock
   明确失败，禁止读取宿主墙钟。
-  存在 entry waiter 时，guest monitor 按 FIFO 交接，释放者不能插队。
+  存在 entry waiter 时，guest monitor 按 FIFO 交接，释放者不能插队。全部停靠线程共用一个条件变量，
+  释放 monitor 仅在仍有 entry waiter 时广播，notifyAll 仅在等待集非空时广播。
   `BlockingOwnerDeadlineMillis` 仅在直接持锁者处于限时等待集时返回其 guest uptime 截止值，不代替等待或派发回调。
   ADR-0171：生命周期停摆时 root/worker 的限时等待每轮仅补至起点 uptime 加注入的
   真实流逝时间，并受自身截止时间约束；并发收敛，恢复后不补时、不回拨。

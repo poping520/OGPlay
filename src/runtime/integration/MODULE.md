@@ -127,7 +127,8 @@ Android API 的详细行为以 [dexvm_android](dexvm_android/MODULE.md)为准；
   检查映射/重定位；不创建 boundary runtime、ANGLE 或 surface，缺导入明确失败。
 - InitializeApi19GuestProcess 事务建立 TLS/thread-info/preinit、独立环境页、4 MiB 栈、
   SVC #1 返回 trap 与空 property area（16 KiB），只写受检 libc 导出槽（含 libc 导出时的
-  `pa_size`/`pa_data_size`，等同 map_prop_area 的结果）；冲突/非法名称/写失败回滚。
+  `pa_size`/`pa_data_size`，等同 map_prop_area 的结果；以及 `__isthreaded`=1，因为 Java 线程由宿主
+  创建、不经 pthread_create，缺它时 `__cxa_atexit` 与 stdio 不加锁）；冲突/非法名称/写失败回滚。
   `PublishApi19SystemProperties` 按 API19 bionic trie 格式整体重写该区，ROM libc 的
   `__system_property_get/find` 原样读取；名称 1..31 字节、值至多 91 字节，超限、重复或放不下时
   不写入并失败。

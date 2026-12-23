@@ -105,8 +105,11 @@ public:
         }
     }
 
+    // Every parked thread shares `changed`, so releasing a monitor broadcasts
+    // only when a queued entrant could now own it. Entrants queue and recheck
+    // CanAcquire under mutex, so skipping the broadcast cannot lose a wakeup.
     void RemoveEntryWaiter(Monitor& monitor, const std::uint64_t owner) {
-        if (std::erase(monitor.entry_waiters, owner) != 0) changed.notify_all();
+        if (std::erase(monitor.entry_waiters, owner) != 0 && !monitor.entry_waiters.empty()) changed.notify_all();
     }
 
     // Takes ownership of the monitor in entry order, parking behind earlier waiters.
@@ -278,6 +281,7 @@ void VmMonitorTable::Exit(const VmObjectRef object, const std::uint64_t owner) {
         }
         if (--monitor.recursion > 0) return;
         monitor.owner = 0;
+        if (monitor.entry_waiters.empty()) return;
     }
     impl_->changed.notify_all();
 }
@@ -361,6 +365,7 @@ VmWaitOutcome VmMonitorTable::Wait(const VmObjectRef object, const std::uint64_t
     }
 
     const std::int64_t deadline = timed ? clock() + timeout_millis : 0;
+    bool has_entrant = false;
     // Join the wait set and release the monitor completely, keeping the
     // AOSP ordering: append first, then clear count and owner.
     {
@@ -370,8 +375,9 @@ VmWaitOutcome VmMonitorTable::Wait(const VmObjectRef object, const std::uint64_t
         monitor.recursion = 0;
         monitor.owner = 0;
         impl_->woken.erase(owner);
+        has_entrant = !monitor.entry_waiters.empty();
     }
-    impl_->changed.notify_all();
+    if (has_entrant) impl_->changed.notify_all();
 
     auto outcome = VmWaitOutcome::notified;
     const auto signal_thread = impl_->vm->NativeSignalThread(owner);
@@ -499,6 +505,7 @@ void VmMonitorTable::NotifyAll(const VmObjectRef object, const std::uint64_t own
         if (monitor.recursion == 0 || monitor.owner != owner) {
             throw Impl::NotOwner("notifyAll()");
         }
+        if (monitor.wait_set.empty()) return;
         for (const auto waiter : monitor.wait_set) {
             impl_->woken.insert(waiter.token);
         }
@@ -511,6 +518,7 @@ void VmMonitorTable::NotifyForGc(const VmObjectRef object) {
     {
         const std::lock_guard guard(impl_->mutex);
         auto& monitor = impl_->MonitorFor(object);
+        if (monitor.wait_set.empty()) return;
         for (const auto waiter : monitor.wait_set)
             impl_->woken.insert(waiter.token);
         monitor.wait_set.clear();

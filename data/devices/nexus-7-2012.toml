@@ -1,6 +1,6 @@
 schema = 1
 id = "nexus-7-2012"
-label = "Google Nexus 7 (2012)"
+label = "Nexus 7 2012 (Tegra 3)"
 description = "Nexus 7 · Tegra 3 · ULP GeForce"
 
 [product]

@@ -7,6 +7,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "ogplay/app/library.h"
@@ -30,7 +31,14 @@ struct ApkImportAnalysis final {
     std::vector<std::string> abis;
     std::vector<std::string> profile_notes;
     std::map<std::string, std::string> localized_names;
+    // Device presets that suit the APK, the recommended one first; empty for most games.
+    std::vector<std::string> device_presets;
 };
+
+// The preset to suggest for a game that would otherwise run with current; none when nothing suits the APK in
+// particular or current already does.
+[[nodiscard]] OGPLAYCORE_API std::optional<std::string>
+RecommendedDevicePreset(std::span<const std::string> device_presets, std::string_view current);
 
 [[nodiscard]] OGPLAYCORE_API ApkImportAnalysis AnalyzeApkImport(
     std::span<const std::byte> apk_bytes,
@@ -41,10 +49,11 @@ struct ApkImportAnalysis final {
     const std::filesystem::path& source_apk,
     const ProfileCatalog& profiles);
 
-// An installed APK's SDK range and the ABIs of its lib/ native libraries, read on request (install info).
+// An installed APK's SDK range, the ABIs of its lib/ native libraries and the device presets that suit it, read on
+// request (install info, the game settings page).
 struct ApkTargets final {
     std::optional<std::uint32_t> min_sdk, target_sdk;
-    std::vector<std::string> abis;
+    std::vector<std::string> abis, device_presets;
 };
 
 [[nodiscard]] OGPLAYCORE_API ApkTargets ReadApkTargets(const std::filesystem::path& apk);

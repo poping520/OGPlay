@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { changedKeys, displayValue, factRows, fieldMeta, globalOnlyInSharedGroup, groups, isDirty, isLauncherGroup, overlayFields, playFieldDisabled, settingsError, shownFields, shownGroups, stepValue, type SettingField } from './settings';
+import { changedKeys, displayValue, factRows, fieldMeta, globalOnlyInSharedGroup, groups, isDirty, isLauncherGroup, overlayFields, playFieldDisabled, settingsError, shownFields, shownGroups, stepValue, suggestedPreset, type SettingField } from './settings';
 import { gameGroups } from './game-settings';
 import { SETTING_ICONS, SHARED_ICONS } from './setting-icons';
 import { creditSummary, creditTree, type CreditProject } from './credits';
@@ -163,11 +163,16 @@ describe('play license and billing rows', () => {
   });
 });
 describe('device preset row', () => {
-  it('names each preset by the phone it models', () => {
-    const preset = field('device_preset', 'gt-i9300', ['gt-i9100', 'gt-i9300', 'gt-i9500', 'gt-i9505', 'sm-g900f', 'nexus-7-2012']);
-    expect(displayValue(preset, 'nexus-7-2012')).toBe('Nexus 7 2012 (Tegra 3)');
+  it('shows the names the host sends, and the id for an unnamed preset', () => {
+    const preset = { ...field('device_preset', 'gt-i9300', ['gt-i9300', 'nexus-7-2012']), choice_labels: { 'gt-i9300': 'Galaxy S3 (GT-I9300)' } };
     expect(displayValue(preset, 'gt-i9300')).toBe('Galaxy S3 (GT-I9300)');
-    expect(displayValue(preset, 'gt-i9505')).toBe('Galaxy S4 (GT-I9505)');
+    expect(displayValue(preset, 'nexus-7-2012')).toBe('nexus-7-2012');
+  });
+  it('suggests the first suitable preset unless a suitable one is in use', () => {
+    const tegra = ['tegranote-p1640', 'nexus-7-2012'];
+    expect(suggestedPreset(tegra, 'gt-i9300')).toBe('tegranote-p1640');
+    expect(suggestedPreset(tegra, 'nexus-7-2012')).toBeNull();
+    expect(suggestedPreset([], 'gt-i9300')).toBeNull();
   });
 });
 describe('setting sections', () => {

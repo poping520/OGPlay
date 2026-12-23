@@ -45,6 +45,9 @@ guest 主线程在独立宿主线程持续执行 ROM Looper.loop。session 提�
 - `LoadDevicePreset(directory, id)` / `LoadDevicePresetText`：读取 data/devices schema 1 设备预设，
   严格校验键、类型、范围，fingerprint 必须与 brand/name/device/build id/incremental 一致（与 tools/validate_devices.py 相同），未知字段失败；
   Build 身份、cpuinfo 身份、内核选项、GL 字符串与纹理族供运行时使用，核数、display、memory 仅校验并保留。
+- `SuitableDevicePresets(manifest)`：只按 Manifest 返回适合该 APK 的机型预设，首个为推荐值，其余 APK 为空。声明必需的
+  `com.nvidia.nvsi.*` 特性，或 supports-gl-texture 非空且全部为 S3TC 声明，即视为面向 Tegra；伴有 ETC1 或其他族的是
+  多 GPU 版本，不推荐。不识别包名，不扫描资源、DEX 或 SO；只是建议，运行时不据此改机型。
 - `TitleProfileCatalog::LoadDirectory`：稳定加载目录，校验非法及交叠身份；已删除旧的
   单根库 exact adapter，前端只投影 profile id。
   `LoadOptionalDirectory` 在目录缺失时返回空 catalog，已有目录使用相同校验。

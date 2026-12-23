@@ -36,7 +36,7 @@ struct Fixture {
     bool fail_template_launch{};
     std::optional<frontend::LaunchPlan> plan;
     std::filesystem::path opened;
-    std::vector<std::string> demo_packages;
+    std::vector<std::string> demo_packages, device_presets;
     unsigned demo_seeds{};
     std::vector<UiLanguage> language_changes;
     std::string resumed, stopped, opened_url;
@@ -59,8 +59,9 @@ struct Fixture {
              ++opens;
              opened = path;
          },
-         [](const auto& path) {
+         [this](const auto& path) {
              ogplay::app::ApkImportAnalysis result;
+             result.device_presets = device_presets;
              result.source_apk = path;
              result.display_name = "导入游戏";
              result.manifest.package = "org.example.game";
@@ -632,6 +633,7 @@ TEST_CASE("GUI RPC reads the installed APK's SDK range and ABIs on request") {
     CHECK(result->Member("min_sdk")->IsNull());
     CHECK(result->Member("target_sdk")->IsNull());
     CHECK(result->Member("abis")->Size() == 0);
+    CHECK(result->Member("device_presets")->Size() == 0);
 }
 
 TEST_CASE("GUI RPC hides demo games with the setting, and removing one turns demos off") {
@@ -746,6 +748,65 @@ TEST_CASE("GUI import snapshot creates a distinct instance and rejects repeated 
     CHECK(fixture.store.LoadEntries().size() == 2);
     CHECK_FALSE(std::filesystem::exists(fixture.root / ".gui-import-1"));
     CHECK(std::filesystem::file_size(fixture.root / "library/org.example.game-2/app/base.apk") == 7);
+}
+
+TEST_CASE("GUI settings name every device preset from its data file") {
+    Fixture fixture;
+    const auto settings = Decode(fixture.rpc.Handle(R"({"jsonrpc":"2.0","id":1,"method":"settings.get"})"));
+    const auto fields = settings.Root().Member("result")->Member("fields");
+    std::set<std::string> labels;
+    for (std::size_t index = 0; index < fields->Size(); ++index) {
+        const auto field = fields->Element(index);
+        if (field->Member("key")->String() != "device_preset") {
+            CHECK_FALSE(field->Member("choice_labels").has_value());
+            continue;
+        }
+        const auto choices = field->Member("choices");
+        for (std::size_t choice = 0; choice < choices->Size(); ++choice) {
+            const std::string id(*choices->Element(choice)->String());
+            const std::string label(*field->Member("choice_labels")->Member(id)->String());
+            CHECK_MESSAGE(label != id, id);
+            CHECK_MESSAGE(labels.insert(label).second, label);  // told apart in the list
+        }
+    }
+    CHECK(labels.contains("Galaxy S4 (GT-I9500)"));
+    CHECK(ogplay::app::DevicePresetLabel("no-such-preset") == "no-such-preset");
+}
+
+TEST_CASE("GUI import suggests a device preset and writes it only when asked") {
+    Fixture fixture;
+    fixture.device_presets = {"tegranote-p1640", "nexus-7-2012"};
+    const auto entry = fixture.root / "library/org.example.game";
+    ogplay::app::SaveGameSettings(entry, {{{"device_preset", std::string("gt-i9505")}}});
+    UploadFixture(fixture);
+    const auto suggested = [&] {
+        const auto poll = Decode(PollImport(fixture));
+        const auto summary = poll.Root().Member("result")->Member("summary");
+        REQUIRE(summary);
+        CHECK(summary->Member("existing")->Element(0)->Member("own_device_preset")->Bool() == true);
+        const auto preset = summary->Member("recommended_device_preset");
+        if (preset->IsNull()) return std::string();
+        CHECK(preset->Member("label")->String() == "Tegra Note 7 (Tegra 4)");
+        return std::string(*preset->Member("id")->String());
+    };
+    CHECK(suggested() == "tegranote-p1640");
+    // A global preset that already suits the game leaves nothing to suggest.
+    auto config = ogplay::app::LoadLibraryConfig(fixture.root);
+    ogplay::app::SetSetting(config, "device_preset", std::string("nexus-7-2012"));
+    ogplay::app::SaveLibraryConfig(fixture.root, config);
+    CHECK(suggested().empty());
+
+    CHECK(Decode(ImportCall(fixture, "library.import", R"({"job":"1","new_instance":true,"device_preset":"gt-i9500"})"))
+              .Root()
+              .Member("error"));
+    REQUIRE(Decode(ImportCall(fixture, "library.import",
+                              R"({"job":"1","new_instance":true,"device_preset":"tegranote-p1640"})"))
+                .Root()
+                .Member("result"));
+    const auto completed = Decode(PollImport(fixture));
+    REQUIRE(completed.Root().Member("result")->Member("state")->String() == "imported");
+    const auto settings = ogplay::app::LoadGameSettings(fixture.root / "library/org.example.game-2");
+    CHECK(std::get<std::string>(settings.values.at("device_preset")) == "tegranote-p1640");
 }
 
 TEST_CASE("GUI import overwrites an instance in place, keeping saves and settings") {

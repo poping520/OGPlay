@@ -493,6 +493,10 @@ app::ConsoleResponse GuiRpcService::Request(std::string_view method, app::JsonVa
                 for (const auto& abi : targets.abis)
                     writer.Append(abis, writer.String(abi));
                 writer.Add(result, "abis", abis);
+                const auto presets = writer.Array();
+                for (const auto& preset : targets.device_presets)
+                    writer.Append(presets, writer.String(preset));
+                writer.Add(result, "device_presets", presets);
             } else if (method == "library.resume" || method == "library.stop") {
                 const auto tile =
                     std::find_if(tiles.begin(), tiles.end(), [&](const auto& item) { return item.key == key; });

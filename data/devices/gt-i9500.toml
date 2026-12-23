@@ -1,6 +1,6 @@
 schema = 1
 id = "gt-i9500"
-label = "Samsung Galaxy S4"
+label = "Galaxy S4 (GT-I9500)"
 description = "GT-I9500 · Exynos 5410 · PowerVR SGX 544MP"
 
 [product]

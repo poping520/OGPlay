@@ -123,6 +123,8 @@ struct LibraryImport final {
     std::optional<std::filesystem::path> external_dir;
     ExternalDataMode external_mode{ExternalDataMode::copy};
     std::string external_guest_dir{"/sdcard"};
+    // Written to the game's settings.toml; an overwritten instance that set its own preset keeps it.
+    std::optional<std::string> device_preset{};
 };
 
 // Shared with a polling caller; cancellation is honored until publication.
@@ -183,6 +185,8 @@ struct SettingDefinition {
 };
 
 [[nodiscard]] OGPLAYCORE_API const std::vector<SettingDefinition>& SettingDefinitions();
+// The launcher's name for a device preset, from the label of its bundled data/devices file; the id when unreadable.
+[[nodiscard]] OGPLAYCORE_API std::string DevicePresetLabel(std::string_view id);
 [[nodiscard]] OGPLAYCORE_API const SettingDefinition& FindSetting(std::string_view key);
 [[nodiscard]] OGPLAYCORE_API SettingValue Setting(const LibraryConfig& config, std::string_view key);
 OGPLAYCORE_API void SetSetting(LibraryConfig& config, std::string_view key, SettingValue value);

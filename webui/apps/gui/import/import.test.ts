@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { archivePreview, describeData, formatBytes, guestPathError, importingStage, normalizeGuestPath, upload, type ArchiveSummary, type Call } from './import';
+import { archivePreview, describeData, formatBytes, guestPathError, importingStage, importPreset, normalizeGuestPath, upload, type ArchiveSummary, type Call } from './import';
 describe('APK transfer', () => {
   it('rejects unsupported, empty and oversized files before contacting the host', async () => {
     const call: Call = async () => { throw new Error('unexpected RPC'); };
@@ -29,6 +29,17 @@ describe('APK transfer', () => {
     expect(job).toBe('7'); expect(new Uint8Array(received)).toEqual(bytes);
     expect(methods).toEqual(['library.upload.begin', 'library.upload.chunk', 'library.upload.chunk', 'library.upload.finish']);
     expect(progress.at(-1)).toBe(100);
+  });
+});
+describe('recommended device preset', () => {
+  it('is offered for a new copy and for an instance without its own preset', () => {
+    const instance = (installation_id: string, own_device_preset: boolean) =>
+      ({ installation_id, own_device_preset, display_name: '', localized_names: {}, version_name: '', version_code: 1 });
+    const summary = { recommended_device_preset: { id: 'tegranote-p1640', label: 'Tegra Note 7' }, existing: [instance('own', true), instance('inherits', false)] };
+    expect(importPreset(summary, null)?.id).toBe('tegranote-p1640');
+    expect(importPreset(summary, 'inherits')?.id).toBe('tegranote-p1640');
+    expect(importPreset(summary, 'own')).toBeNull();
+    expect(importPreset({ ...summary, recommended_device_preset: null }, null)).toBeNull();
   });
 });
 describe('import progress', () => {

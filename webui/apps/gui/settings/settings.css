@@ -97,12 +97,6 @@
 .row.override::before { content: ''; position: absolute; left: 0; top: 14px; bottom: 14px; width: 3px; border-radius: 0 3px 3px 0; background: var(--running); }
 
 /* controls */
-.cfg .switch { position: relative; flex: none; width: 56px; height: 32px; border-radius: 999px; background: rgba(255,255,255,.14); transition: background .15s; }
-.cfg .switch::after { content: ''; position: absolute; top: 4px; left: 4px; width: 24px; height: 24px; border-radius: 50%; background: #dfe3ee; box-shadow: 0 2px 6px rgba(0,0,0,.35); transition: transform .18s cubic-bezier(.3,1.4,.5,1); }
-.cfg .switch.on { background: var(--yellow); }
-.cfg .switch.on::after { transform: translateX(24px); background: #2a2000; }
-/* existing behaviour: the track loses its fill while hovered */
-@media (hover: hover) { .cfg .switch:hover:not(:disabled) { background: none; } }
 .step, .txt { display: inline-flex; align-items: center; height: 40px; border-radius: 999px; background: var(--field); }
 .cfg .step button { flex: none; width: 40px; height: 40px; border-radius: 50%; font-size: 18px; font-weight: 900; line-height: 1; color: var(--muted); }
 .cfg .step button:hover:not(:disabled) { color: var(--yellow); }
@@ -183,6 +177,7 @@
 /* content belonging to the row above it, indented to that row's label column (padding + chip + gap) */
 .row-extra { padding: 2px 18px 8px 70px; }
 .skin-glass .row-extra { padding-left: 76px; }
+.device-hint { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
 .row-extra > p { color: var(--muted); font-size: 12px; font-weight: 700; }
 .icon-preview { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 10px; }
 .icon-preview button { display: flex; flex-direction: column; align-items: center; gap: 4px; width: 200px; padding: 14px 12px 12px; border-radius: 16px;
@@ -325,10 +320,6 @@ details.credit details.credit { background: rgba(255,255,255,.04); }
 .cfg.skin-glass .tag.only { color: #e6ebf7; background: rgba(200,210,235,.18); box-shadow: none; }
 .skin-glass .legend .l-inh { background: var(--mint2); }
 /* controls */
-.cfg.skin-glass .switch { background: rgba(255,255,255,.18); box-shadow: inset 0 1px 2px rgba(0,0,0,.25); }
-.cfg.skin-glass .switch.on { background: linear-gradient(90deg, #4fe3d0, var(--mint)); }
-.cfg.skin-glass .switch::after, .cfg.skin-glass .switch.on::after { background: #fff; }
-.cfg.skin-glass .switch.on::after { box-shadow: 0 2px 8px rgba(0,60,60,.4); }
 .skin-glass :is(.seg, .sel, .step, .txt, .path-field) { border-radius: 14px; box-shadow: inset 0 1px 2px rgba(0,0,0,.2), 0 1px 0 rgba(255,255,255,.08); }
 .skin-glass .seg { border-radius: 16px; }
 .cfg.skin-glass .seg button { border-radius: 12px; color: var(--soft); }

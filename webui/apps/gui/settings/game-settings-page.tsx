@@ -1,8 +1,8 @@
 import { Fragment, type ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { rpc, type LibraryItem } from '../shared/rpc';
+import { rpc, type LibraryApkInfo, type LibraryItem } from '../shared/rpc';
 import { pickPath } from '../import/import';
-import { displayValue, overlayFields, playFieldDisabled, shownFields } from './settings';
+import { choiceLabel, displayValue, overlayFields, playFieldDisabled, shownFields, suggestedPreset } from './settings';
 import { gameGroups, gameSettingsError, inheritAllSettings, inheritSetting, isInstanceOnlySetting, type GameSettings } from './game-settings';
 import { statuses, versionLabel } from '../library/library';
 import { useIconColor } from '../cartridge/cartridge';
@@ -49,6 +49,15 @@ export function GameSettingsPage({ id, item, skin, cart3d, icons, onBack, clearD
     finally { lock.current = false; setBusy(false); }
   };
   useEffect(() => { void run(store.load); }, [id]);
+  // Read from the installed APK each time, so games imported before the hint existed get it too; unreadable means no hint.
+  const [presets, setPresets] = useState<string[]>([]);
+  useEffect(() => {
+    let current = true;
+    setPresets([]);
+    rpc<LibraryApkInfo>('library.apk_info', { installation_id: id })
+      .then(info => { if (current) setPresets(info.device_presets); }, () => {});
+    return () => { current = false; };
+  }, [id]);
   const open = (kind: string) => void run(async () => { await rpc('library.open_dir', { installation_id: id, kind }); });
   const name = item?.display_name ?? saved?.display_name ?? id;
   const tone = item?.running ? 'running' : statuses[item?.status ?? '']?.tone ?? 'warning';
@@ -93,6 +102,8 @@ export function GameSettingsPage({ id, item, skin, cart3d, icons, onBack, clearD
   // This game's values over the global ones: what decides which screen rows show and the size they give.
   const effective = { ...saved?.inherited, ...draft }, display = deviceDisplay();
   const shown = new Set(shownFields(saved?.fields ?? [], reservedVisible).map(field => field.key));
+  const presetField = saved?.fields.find(field => field.key === 'device_preset');
+  const preset = suggestedPreset(presets, effective.device_preset);
   const resetKeys = Object.keys(draft).filter(key => shown.has(key) && !isInstanceOnlySetting(key));
   return <SettingsFrame skin={skin} art={item?.icon} tint={item ? color : undefined}
     crumb={<>{t('common.gameSettings')} · <b>{name}</b></>} idle={t('common.appliesNextLaunch')} resetLabel={t('settings.inheritAll')}
@@ -106,7 +117,10 @@ export function GameSettingsPage({ id, item, skin, cart3d, icons, onBack, clearD
     </div>}
     groupsTitle={t('common.gameSettings')} groups={gameGroups.filter(([key]) => groupAvailable(key))} group={group} setGroup={setGroup} fields={overlayFields(screenFields(saved?.fields ?? [], effective, display), effective)} reservedVisible={reservedVisible}
     sectionBefore={{ brand: t('settings.game.identityReserved') }}
-    after={saved ? { screen_resolution: <ScreenSizeNote values={effective} display={display} /> } : undefined}
+    after={saved ? { screen_resolution: <ScreenSizeNote values={effective} display={display} />,
+      device_preset: preset && presetField && <div class="row-extra device-hint"><p><b>{t('devicePreset.madeForTegra')}</b></p>
+        <button class="mini" disabled={busy} onClick={() => store.edit(current => ({ ...current, device_preset: preset }))}>
+          {t('settings.useDevicePreset', { name: choiceLabel(presetField, preset) })}</button></div> } : undefined}
     model={field => {
       const overridden = Object.hasOwn(draft, field.key);
       const copied = field.key === 'external_dir' && copiedPack && !overridden;

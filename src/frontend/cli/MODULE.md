@@ -7,6 +7,7 @@ ogplay-cli 拥有子命令语法、usage、帮助、error [ogplay] 错误块、�
 结构化结果默认输出单行 JSON（机器格式优先）；library 与 diag snapshot 的 `--human`/`-h` 改为两空格缩进的同一文档。
 diag snapshot 只确认请求已投递，输出 pid、trigger、diag_dir、requested；快照由游戏进程异步写出。
 library list/show/inspect/import/remove/settings/run 失败 stderr 明确错误且非零退出。import 同包要求 --new-instance，remove 要求 --yes 并保留存档。
+inspect（APK）与 import 结果带 `recommended_device_preset`（无推荐或全局机型已适合时为 null），只提示，不改设置。
 show、settings、data-hint、run 接受 installation_id 或包名：先精确匹配 installation_id，否则包名须恰好匹配一个实例，多实例报歧义；
 remove 删除数据，只接受 installation_id。
 list 可选 `--filter all|attention|launchable`：attention = 条目损坏/缺数据包或上次运行失败，launchable = 无条目问题且未运行；

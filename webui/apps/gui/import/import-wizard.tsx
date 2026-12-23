@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { rpc } from '../shared/rpc';
-import { apkTargetTags, archivePreview, formatBytes, guestPathError, importingStage, normalizeGuestPath, pause, pickSource, upload, type ArchiveData, type DataPack, type ExternalMode, type ImportJob } from './import';
+import { apkTargetTags, archivePreview, formatBytes, guestPathError, importingStage, importPreset, normalizeGuestPath, pause, pickSource, upload, type ArchiveData, type DataPack, type ExternalMode, type ImportJob } from './import';
 import { MountPreview } from './mount-preview';
 import { gameName, t, uiText } from '../shared/i18n';
 import { has } from '../shared/features';
+import { Switch } from '../../../packages/ui-kit/switch';
 
 // The target choice for another copy; installation ids never start with a space.
 const NEW_INSTANCE = ' new';
@@ -39,6 +40,7 @@ export function ImportWizard({ file, defaultExternal = '', onClose, onImported }
   // A data pack picked apart from the APK (directory or archive), as the host planned it; its data and extras stand
   // in for the APK archive's.
   const [dataPack, setDataPack] = useState<(DataPack & { label: string }) | null>(null);
+  const [usePreset, setUsePreset] = useState(true);
   const summary = job?.summary;
   const archive = summary?.archive ?? null;
   // The data pack comes out of the APK's archive (recognized, or extras chosen); otherwise one may be picked.
@@ -80,7 +82,7 @@ export function ImportWizard({ file, defaultExternal = '', onClose, onImported }
       if (!dialog.current?.open) dialog.current?.showModal();
       if (activeJob.current) await rpc('library.job.cancel', { job: activeJob.current });
       activeJob.current = ''; setJob(null); setTarget(null); setExternalGuest('/sdcard'); setGuestEdited(false); setExternalMode('copy');
-      setExtras([]); setDataPack(null);
+      setExtras([]); setDataPack(null); setUsePreset(true);
       let initial: ImportJob;
       if (dropped) {
         setStage(t('import.readingDropped'));
@@ -104,7 +106,7 @@ export function ImportWizard({ file, defaultExternal = '', onClose, onImported }
   async function chooseApk(apk: string) {
     await run(async () => {
       if (activeJob.current) await rpc('library.job.cancel', { job: activeJob.current });
-      activeJob.current = ''; setJob(null); setTarget(null); setExtras([]); setDataPack(null); setGuestEdited(false);
+      activeJob.current = ''; setJob(null); setTarget(null); setExtras([]); setDataPack(null); setGuestEdited(false); setUsePreset(true);
       setStage(t('import.analyzingPackage'));
       const initial = await rpc<ImportJob>('library.analyze', { path: source, apk });
       activeJob.current = initial.job;
@@ -159,6 +161,7 @@ export function ImportWizard({ file, defaultExternal = '', onClose, onImported }
   const existing = summary?.existing ?? [];
   const target = targetOverride ?? existing[0]?.installation_id ?? NEW_INSTANCE;
   const replacing = existing.length > 0 && target !== NEW_INSTANCE;
+  const preset = summary ? importPreset(summary, replacing ? target : null) : null;
   const replacementNote = t(withData ? 'import.replaceWithData' : 'import.replaceKeepsData');
   const canImport = summary && job?.state === 'ready' && !guestError &&
     (!dataPack || !!dataPack.data || extras.length > 0);
@@ -268,6 +271,11 @@ export function ImportWizard({ file, defaultExternal = '', onClose, onImported }
             onClick={() => setTarget(NEW_INSTANCE)}><span><b>{t('import.addAnother')}</b><small class="iw-target-note" title={t('import.addAnotherHint')}>{t('import.addAnotherHint')}</small></span></button>
         </div>
       </section>}
+      {preset && <section class="iw-data iw-preset">
+        <div class="iw-title"><b>{t('setting.device_preset.label')}</b><small>{t('devicePreset.madeForTegra')}</small></div>
+        <label class="iw-switch"><span><b>{preset.label}</b><small>{t('import.useDevicePreset')}</small></span>
+          <Switch on={usePreset} disabled={busy} onChange={setUsePreset} /></label>
+      </section>}
     </>}
     {error && <pre role="alert">{error}</pre>}
     <div class="modal-actions">
@@ -282,7 +290,8 @@ export function ImportWizard({ file, defaultExternal = '', onClose, onImported }
           const params = withData ? { extras: linking ? [] : extras, ...(guestEdited ? { external_guest_dir: guest } : {}), ...(linking ? { external_mode: 'link' } : {}) }
             : replacing ? {} : { external_guest_dir: '/sdcard' };
           const unpacking = archiveData || dataPack?.kind === 'archive';
-          const initial = await rpc<ImportJob>('library.import', { job: activeJob.current, ...(replacing ? { replace: target } : { new_instance: true }), ...params });
+          const initial = await rpc<ImportJob>('library.import', { job: activeJob.current, ...(replacing ? { replace: target } : { new_instance: true }),
+            ...(preset && usePreset ? { device_preset: preset.id } : {}), ...params });
           const result = await poll(initial, value => setStage(importingStage(value, unpacking))); setJob(result);
           if (result.state === 'cancelled') { activeJob.current = ''; setStage(t('import.cancelled')); return; }
           if (result.state !== 'imported' || !result.installation_id) throw new Error(t('import.noResult'));

@@ -133,7 +133,17 @@ Value ArchiveJson(JsonWriter& writer, const std::vector<ImportFile>& files, cons
     return result;
 }
 
-Value InspectJson(JsonWriter& writer, const ApkInspection& inspection) {
+// The preset to set for the game, null when the global one serves it; importing never sets it by itself.
+void AddRecommendedPreset(JsonWriter& writer, const Value result, const ApkInspection& inspection,
+                          const LibraryConfig& config) {
+    const auto current = std::get<std::string>(Setting(config, "device_preset"));
+    if (const auto preset = RecommendedDevicePreset(inspection.device_presets, current))
+        writer.AddString(result, "recommended_device_preset", *preset);
+    else
+        writer.AddNull(result, "recommended_device_preset");
+}
+
+Value InspectJson(JsonWriter& writer, const ApkInspection& inspection, const LibraryConfig& config) {
     const auto result = writer.Object();
     writer.AddString(result, "path", Text(inspection.source_apk));
     writer.AddString(result, "package", inspection.manifest.package);
@@ -163,6 +173,7 @@ Value InspectJson(JsonWriter& writer, const ApkInspection& inspection) {
         writer.AddString(result, "profile_id", inspection.profile->profile_id);
     else
         writer.AddNull(result, "profile_id");
+    AddRecommendedPreset(writer, result, inspection, config);
     return result;
 }
 
@@ -387,6 +398,7 @@ int RunLibraryCommand(std::span<const char* const> raw_args) {
                 result = writer.Object();
                 writer.AddString(result, "installation_id", id);
                 writer.AddString(result, "package", inspection.manifest.package);
+                AddRecommendedPreset(writer, result, inspection, config);
                 writer.AddString(result, "apk", files[apk].path);
                 if (mount.empty())
                     writer.AddNull(result, "external_guest_dir");
@@ -397,7 +409,7 @@ int RunLibraryCommand(std::span<const char* const> raw_args) {
             if (inner_apk || !extras.empty()) throw std::invalid_argument("--apk and --include apply to an archive");
             const auto inspection = InspectApk(source, profiles);
             if (command == "inspect")
-                result = InspectJson(writer, inspection);
+                result = InspectJson(writer, inspection, config);
             else {
                 if (link_external && !external) throw std::invalid_argument("--link-external requires --external-dir");
                 const auto request =
@@ -407,6 +419,7 @@ int RunLibraryCommand(std::span<const char* const> raw_args) {
                 result = writer.Object();
                 writer.AddString(result, "installation_id", id);
                 writer.AddString(result, "package", inspection.manifest.package);
+                AddRecommendedPreset(writer, result, inspection, config);
             }
         }
     } else if (command == "remove") {

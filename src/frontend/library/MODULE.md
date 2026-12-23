@@ -26,6 +26,8 @@ SettingDefinition 的 label/pending 为英文（CLI、日志），界面文案�
 （数据包目录、挂载位置、临时沙盒、MCP 手动步进）；`general`/`diagnostics` 组全部为 `global_only`。用户可见的库错误（压缩包、数据目录、写入空间）
 除英文 what() 外携带 `UiMessage`。
 验证：ogplay_app_tests 的库、锁与参数主题；真实 APK 有界复跑。
+机型推荐：导入分析与 `ReadApkTargets` 给出 `device_presets`（`session::SuitableDevicePresets`），`RecommendedDevicePreset`
+在当前机型已适合时返回空。`LibraryImport::device_preset` 随导入原子写入该游戏的 settings.toml；`Replace` 时实例已单独设过的机型保持不变。
 
 Profile 摘要只含 id，不提供显示名或 required external。显示名称来自
 APK；数据目录由实例设置/导入选项提供，目录有效性独立于 Profile。

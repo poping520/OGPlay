@@ -1,5 +1,7 @@
 #include "ogplay/session/device_preset.h"
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <fstream>
 #include <initializer_list>
@@ -232,6 +234,21 @@ DevicePreset LoadDevicePreset(const std::filesystem::path& directory, const std:
     } catch (const std::exception& error) {  // exact-key failures from the shared TOML helper
         throw DevicePresetError(std::string(id) + ".toml: " + error.what());
     }
+}
+
+std::span<const std::string_view> SuitableDevicePresets(const loader::AndroidManifestFacts& manifest) {
+    static constexpr std::array<std::string_view, 2> kTegra{"tegranote-p1640", "nexus-7-2012"};
+    // NVIDIA's system information features exist on Tegra devices only.
+    const bool nvidia_feature = std::ranges::any_of(manifest.required_features, [](const auto& feature) {
+        return feature.required && feature.name && feature.name->starts_with("com.nvidia.nvsi.");
+    });
+    // S3TC beside ETC1 or another family is a build for several GPUs, not a Tegra one.
+    const auto& textures = manifest.supported_gl_textures;
+    const bool only_s3tc = !textures.empty() && std::ranges::all_of(textures, [](const auto& extension) {
+        return gles::IsS3tcDeclaration(extension);
+    });
+    if (nvidia_feature || only_s3tc) return kTegra;
+    return {};
 }
 
 }  // namespace ogplay::session

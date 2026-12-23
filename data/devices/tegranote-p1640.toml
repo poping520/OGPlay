@@ -1,6 +1,6 @@
 schema = 1
 id = "tegranote-p1640"
-label = "NVIDIA Tegra Note 7"
+label = "Tegra Note 7 (Tegra 4)"
 description = "TegraNote-P1640 · Tegra 4 · ULP GeForce"
 
 [product]

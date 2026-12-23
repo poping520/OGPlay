@@ -1,6 +1,7 @@
 #include "ogplay/app/library.h"
 #include "ogplay/app/host.h"
 #include "ogplay/base/text.h"
+#include "ogplay/session/device_preset.h"
 #include <algorithm>
 #include <stdexcept>
 
@@ -764,6 +765,14 @@ const std::vector<SettingDefinition>& SettingDefinitions() {
          true},
     };
     return fields;
+}
+
+std::string DevicePresetLabel(const std::string_view id) {
+    try {
+        return session::LoadDevicePreset(BundledDataPaths().root / "devices", id).label;
+    } catch (const session::DevicePresetError&) {
+        return std::string(id);  // the launch reports the broken file
+    }
 }
 
 const SettingDefinition& FindSetting(std::string_view key) {

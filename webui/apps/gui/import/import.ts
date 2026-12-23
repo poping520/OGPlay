@@ -4,6 +4,8 @@ export interface ImportSummary {
   display_name: string; localized_names: Record<string, string>; package: string; version_name: string; version_code: number;
   min_sdk: number | null; target_sdk: number | null; abis: string[]; icon: string;
   profile: string | null;
+  /** The device preset made for this APK's hardware; null when none is, or the global preset already suits it. */
+  recommended_device_preset: { id: string; label: string } | null;
   /** Instances of the same package already in the library: the targets an overwrite can take. */
   existing: ExistingInstance[];
   /** A game archive's contents; null for a plain APK. */
@@ -11,6 +13,8 @@ export interface ImportSummary {
 }
 export interface ExistingInstance {
   installation_id: string; display_name: string; localized_names: Record<string, string>; version_name: string; version_code: number;
+  /** The instance set its own device preset, which an overwrite keeps. */
+  own_device_preset: boolean;
 }
 /** What the host found in a game archive: its APKs (the analyzed one is `apk`), the data pack it recognized with
  *  the mount it planned (and the /sdcard top level, used once extras are chosen), and the parts of no known use. */
@@ -36,6 +40,10 @@ const units = ['B', 'KB', 'MB', 'GB', 'TB'];
 export function apkTargetTags(value: { min_sdk: number | null; target_sdk: number | null; abis: string[] }): [string, string] {
   return [`API ${value.min_sdk ?? '?'}${value.target_sdk ? ` → ${value.target_sdk}` : ''}`,
     value.abis.join(' / ') || t('import.noNativeLibraries')];
+}
+/** The preset the wizard offers for its target: an existing instance to overwrite, or null for a new copy. */
+export function importPreset(summary: Pick<ImportSummary, 'recommended_device_preset' | 'existing'>, replacing: string | null) {
+  return summary.existing.some(item => item.installation_id === replacing && item.own_device_preset) ? null : summary.recommended_device_preset;
 }
 export function formatBytes(value: number): string {
   let unit = 0;

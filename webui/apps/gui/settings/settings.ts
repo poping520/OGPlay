@@ -3,6 +3,7 @@ import { followScreenLabel, nativeLabel } from './screen-size';
 export type SettingValue = boolean | number | string;
 export interface SettingField {
   key: string; group: string; initial: SettingValue;
+  choice_labels?: Record<string, string>;        // names from host data (device presets), never translated
   choices: string[]; min: number; max: number; directory: boolean;
   unit: string;                                  // setting.unit.<unit>, empty for none
   reserved: string;                              // setting.reserved.<reserved> when saved only, else empty
@@ -106,14 +107,12 @@ export function shownFields(fields: SettingField[], reservedVisible: boolean): S
 export function shownGroups<G extends readonly [string, ...string[]]>(groups: readonly G[], fields: SettingField[], shown: SettingField[]): G[] {
   return groups.filter(([key]) => shown.some(field => field.group === key) || !fields.some(field => field.group === key));
 }
-// Device preset ids (data/devices) shown as the phone they model; names are not translated.
-const DEVICE_PRESETS: Record<string, string> = {
-  'gt-i9100': 'Galaxy S2 (GT-I9100)', 'gt-i9300': 'Galaxy S3 (GT-I9300)', 'gt-i9500': 'Galaxy S4 (GT-I9500)',
-  'gt-i9505': 'Galaxy S4 (GT-I9505)', 'sm-g900f': 'Galaxy S5 (SM-G900F)',
-  'nexus-7-2012': 'Nexus 7 2012 (Tegra 3)', 'tegranote-p1640': 'Tegra Note 7 (Tegra 4)',
-};
+/** The preset to suggest for a game: the first that suits its APK, unless the current one is among them. */
+export function suggestedPreset(suitable: string[], current: SettingValue | undefined): string | null {
+  return suitable.length && !suitable.includes(String(current)) ? suitable[0] : null;
+}
 export function choiceLabel(field: SettingField, value: string): string {
-  if (field.key === 'device_preset') return DEVICE_PRESETS[value] ?? value;
+  if (field.choice_labels) return field.choice_labels[value] ?? value;
   if (field.key === 'clock_rate') return `${value}×`;
   if (field.key === 'max_fps' && value !== 'unlimited') return `${value} FPS`;
   if (field.key === 'screen_resolution') return value === 'auto' ? t('setting.choice.automatic') : value === 'native' ? nativeLabel() : value === 'custom' ? t('settings.screen.custom') : value === '1440p' ? '1440p (2K)' : value === '2160p' ? '2160p (4K)' : value;

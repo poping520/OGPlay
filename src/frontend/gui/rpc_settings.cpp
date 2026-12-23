@@ -93,6 +93,12 @@ app::JsonWriter::Value FieldList(app::JsonWriter& writer, const std::vector<Sett
         for (const auto& choice : field.choices)
             writer.Append(choices, writer.String(choice));
         writer.Add(item, "choices", choices);
+        if (field.key == "device_preset") {
+            const auto labels = writer.Object();
+            for (const auto& choice : field.choices)
+                writer.AddString(labels, choice, DevicePresetLabel(choice));
+            writer.Add(item, "choice_labels", labels);
+        }
         writer.Append(fields, item);
     }
     return fields;

@@ -37,6 +37,8 @@ Esc 放弃；写入串行，进行中的改动合并为下一次写入；本地�
 密度为“自动”时附上对应 dpi，密度值行只在“自定义”时显示；均按宿主同一规则（SurfaceLongSide/SurfaceSizeForDisplay/
 AdaptSurfaceToDisplay/AutoDensityDpi，两端用例一致）计算，不经宿主往返；该值为 guest 分辨率，
 桌面窗口可独立等比缩小以完整显示于可用桌面，页面说明不把窗口像素尺寸与 guest 分辨率混用。
+游戏页打开时经 `library.apk_info` 读适合该 APK 的机型；生效机型不在其中时，“机型预设”行下方提示并可一键改用推荐机型（`suggestedPreset`），
+不保存状态，已入库的游戏同样适用，读取失败则不提示。
 “FPS 位置”行只在“显示 FPS”开启时出现（`overlayFields`，游戏页同样按生效值判断）。
 
 “Google 服务”组收纳全部 Play 选项，页顶说明卡写明共同前提（不连接 Google 帐号、购买和 Play 游戏登录自动取消、

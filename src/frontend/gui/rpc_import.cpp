@@ -383,8 +383,8 @@ app::ConsoleResponse GuiRpcService::ImportRequest(std::string_view method, app::
     else if (method == "library.upload.chunk")
         Fields(params, {"job", "offset", "data"});
     else if (method == "library.import")
-        Fields(params,
-               {"job", "external_dir", "external_guest_dir", "external_mode", "new_instance", "replace", "extras"});
+        Fields(params, {"job", "external_dir", "external_guest_dir", "external_mode", "new_instance", "replace",
+                        "extras", "device_preset"});
     else if (method == "library.job.poll" || method == "library.job.cancel" || method == "library.upload.finish")
         Fields(params, {"job"});
     else
@@ -595,6 +595,14 @@ app::ConsoleResponse GuiRpcService::ImportRequest(std::string_view method, app::
                         throw LibraryError(LibraryErrorCode::running, "instance_running: game is running",
                                            app::UiMessage{"host.error.gameRunning"});
                 }
+                // Only a preset the analysis found suitable: any other choice belongs to the settings page.
+                std::optional<std::string> device_preset;
+                if (params.Member("device_preset")) {
+                    device_preset = String(params, "device_preset");
+                    if (std::ranges::find(job.analysis->device_presets, *device_preset) ==
+                        job.analysis->device_presets.end())
+                        throw std::invalid_argument("device_preset does not suit this APK");
+                }
                 std::vector<std::string> extras;
                 if (const auto list = params.Member("extras")) {
                     if (!list->IsArray()) throw std::invalid_argument("extras requires an array of names");
@@ -655,9 +663,10 @@ app::ConsoleResponse GuiRpcService::ImportRequest(std::string_view method, app::
                 job.committing =
                     std::async(std::launch::async, [store, ready, analysis = *job.analysis, external, mode, guest,
                                                     archive = archive_data ? data_source : nullptr, plan = data_plan,
-                                                    extras, tree, replace, data = job.directory / "data",
+                                                    extras, tree, replace, device_preset, data = job.directory / "data",
                                                     timestamp = host_.timestamp(), progress = job.progress]() mutable {
-                        const auto commit = [&](const LibraryImport& request) {
+                        const auto commit = [&](LibraryImport request) {
+                            request.device_preset = device_preset;
                             if (!replace) return store.Import(request, true, progress.get());
                             store.Replace(*replace, request, progress.get());
                             return *replace;
@@ -736,6 +745,16 @@ app::ConsoleResponse GuiRpcService::ImportRequest(std::string_view method, app::
                 writer.AddString(summary, "profile", analysis.profile->profile_id);
             else
                 writer.AddNull(summary, "profile");
+            const auto global_preset =
+                std::get<std::string>(Setting(LoadLibraryConfig(store_.Root()), "device_preset"));
+            if (const auto preset = RecommendedDevicePreset(analysis.device_presets, global_preset)) {
+                const auto item = writer.Object();
+                writer.AddString(item, "id", *preset);
+                writer.AddString(item, "label", DevicePresetLabel(*preset));
+                writer.Add(summary, "recommended_device_preset", item);
+            } else {
+                writer.AddNull(summary, "recommended_device_preset");
+            }
             // Instances of the same package: what an overwrite can target.
             const auto existing = writer.Array();
             for (const auto& entry : store_.LoadEntries()) {
@@ -749,6 +768,13 @@ app::ConsoleResponse GuiRpcService::ImportRequest(std::string_view method, app::
                 writer.Add(item, "localized_names", localized);
                 writer.AddString(item, "version_name", entry.metadata->version_name);
                 writer.AddUnsignedInteger(item, "version_code", entry.metadata->version_code);
+                // Its own preset outlives an overwrite, so none is suggested; neither is one over unreadable settings.
+                bool own_preset = true;
+                try {
+                    own_preset = LoadGameSettings(entry.directory).values.contains("device_preset");
+                } catch (const LibraryError&) {
+                }
+                writer.AddBool(item, "own_device_preset", own_preset);
                 writer.Append(existing, item);
             }
             writer.Add(summary, "existing", existing);

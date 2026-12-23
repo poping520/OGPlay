@@ -430,6 +430,35 @@ TEST_CASE("library replacement updates only the selected copy and preserves its 
     CHECK(store.Import(initial, true) == "org.example.game-3");
 }
 
+TEST_CASE("library import records a device preset and replacement keeps the instance's own") {
+    using namespace ogplay::app;
+    TemporaryDirectory tree;
+    LibraryStore store(tree.path / "root");
+    const auto source = tree.path / "source.apk";
+    Write(source, "apk");
+    LibraryImport request{.source_apk = source, .metadata = Metadata()};
+    const auto plain = store.EntriesRoot() / store.Import(request, true);
+    request.device_preset = "tegranote-p1640";
+    const auto tegra = store.EntriesRoot() / store.Import(request, true);
+    const GameSettings expected{{{"device_preset", std::string("tegranote-p1640")}}};
+    CHECK(LoadGameSettings(plain) == GameSettings{});
+    CHECK(LoadGameSettings(tegra) == expected);
+
+    SaveGameSettings(plain, {{{"density_dpi", std::uint32_t{240}}}});
+    store.Replace(plain.filename().string(), request);
+    const auto replaced = LoadGameSettings(plain).values;
+    CHECK(std::get<std::uint32_t>(replaced.at("density_dpi")) == 240);
+    CHECK(std::get<std::string>(replaced.at("device_preset")) == "tegranote-p1640");
+    const GameSettings own{{{"device_preset", std::string("nexus-7-2012")}}};
+    SaveGameSettings(tegra, own);
+    store.Replace(tegra.filename().string(), request);
+    CHECK(LoadGameSettings(tegra) == own);
+
+    request.device_preset = "unknown";
+    CHECK_THROWS(static_cast<void>(store.Import(request, true)));
+    CHECK(store.LoadEntries().size() == 2);
+}
+
 TEST_CASE("library replacement replaces a chosen data pack in copy link and move modes") {
     using namespace ogplay::app;
     TemporaryDirectory tree;

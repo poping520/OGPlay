@@ -9,6 +9,7 @@ import { useWide } from '../shared/wide';
 import { Back, Brand, type Skin } from '../kit';
 import { Glyph } from '../../../packages/ui-kit/glyph';
 import { Key } from '../../../packages/ui-kit/key';
+import { Switch } from '../../../packages/ui-kit/switch';
 import { SETTING_ICONS } from './setting-icons';
 import { BackButton, NextIcon, Sheet, SheetItem } from '../phone/parts';
 import { dragToClose } from '../phone/sheet-gestures';
@@ -77,7 +78,7 @@ function Control({ field, value, disabled, change, browse }: {
   const meta = fieldMeta(field);
   const typed = useTyped(String(value), text => change(typeof field.initial === 'number' ? (text.trim() ? Number(text) : NaN) : text));
   if (typeof field.initial === 'boolean')
-    return <button class={`switch ${value === true ? 'on' : ''}`} role="switch" aria-checked={value === true} aria-label={meta.label} disabled={disabled} onClick={() => change(value !== true)} />;
+    return <Switch on={value === true} label={meta.label} disabled={disabled} onChange={change} />;
   if (field.choices.length && field.choices.length <= 3 && field.choices.every(choice => textWidth(choiceLabel(field, choice)) <= 14))
     return <div class="seg" role="radiogroup" aria-label={meta.label}>{field.choices.map(choice =>
       <button key={choice} role="radio" aria-checked={choice === value} class={choice === value ? 'on' : ''} disabled={disabled} onClick={() => change(choice)}>{choiceLabel(field, choice)}</button>)}</div>;

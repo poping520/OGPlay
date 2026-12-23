@@ -886,6 +886,8 @@ std::string LibraryStore::Import(const LibraryImport& request, bool new_instance
         if (request.external_guest_dir != "/sdcard")
             initial_settings.values["external_guest_dir"] = request.external_guest_dir;
     }
+    if (request.device_preset) initial_settings.values["device_preset"] = *request.device_preset;
+    ValidateGameSettings(initial_settings);
     auto metadata = request.metadata;
     metadata.data_dir.reset();
     if (owned_data) metadata.data_dir = request.external_guest_dir;
@@ -1019,8 +1021,13 @@ void LibraryStore::Replace(const std::string_view key, const LibraryImport& requ
     metadata.data_dir = replace_data ? std::nullopt : previous.data_dir;
     if (owned_data) metadata.data_dir = request.external_guest_dir;
     GameSettings settings;
+    const bool replace_settings = replace_data || request.device_preset.has_value();
+    if (replace_settings) settings = LoadGameSettingsUnlocked(target);
+    if (request.device_preset) {
+        settings.values.try_emplace("device_preset", *request.device_preset);
+        ValidateGameSettings(settings);
+    }
     if (replace_data) {
-        settings = LoadGameSettingsUnlocked(target);
         settings.values.erase("external_dir");
         settings.values.erase("external_guest_dir");
         if (request.external_mode == ExternalDataMode::link) {
@@ -1052,7 +1059,7 @@ void LibraryStore::Replace(const std::string_view key, const LibraryImport& requ
     };
 
     std::vector<Swap> swaps{{"app"}, {"instance.toml"}};
-    if (replace_data) {
+    if (replace_settings) {
         swaps.push_back({"settings.toml"});
         swaps.push_back({"settings.toml.bak"});
     }
@@ -1067,7 +1074,7 @@ void LibraryStore::Replace(const std::string_view key, const LibraryImport& requ
             std::filesystem::rename(*request.external_dir, pack);
         if (owned_data) EscapeTree(pack);
         WriteText(temporary / kInstanceFile, EncodeMetadata(metadata));
-        if (replace_data) SaveGameSettingsUnlocked(temporary, settings);
+        if (replace_settings) SaveGameSettingsUnlocked(temporary, settings);
         // Last point where a cancel request leaves the instance untouched.
         ThrowIfImportCancelled(progress);
         if (!std::filesystem::create_directory(backup))

@@ -32,7 +32,7 @@ python tools/validate_devices.py --devices data/devices
 | 表 | 字段 | 系统属性 / 约束 |
 | --- | --- | --- |
 | 根 | `schema` | 固定整数 1 |
-| 根 | `id`, `label`, `description` | ID 64、显示名 128、说明 512 bytes |
+| 根 | `id`, `label`, `description` | ID 64、显示名 128、说明 512 bytes；`label` 即启动器显示的机型名，不翻译，各模板须能区分 |
 | `product` | `manufacturer`, `brand`, `name`, `model`, `device`, `board` | `ro.product.<字段>`；属性文本 |
 | `product` | `cpu_abi` | `ro.product.cpu.abi`；固定 `"armeabi-v7a"` |
 | `build` | `product` | `ro.build.product`；属性文本 |
@@ -65,7 +65,7 @@ python tools/validate_devices.py --devices data/devices
 | `nexus-7-2012` | Nexus 7 (2012) | Tegra 3 / ULP GeForce | grouper / A9 r2p9 | 800×1280 / 213 | 1024 MiB / 4 |
 | `tegranote-p1640` | Tegra Note 7 | Tegra 4 / ULP GeForce | tegratab / A15 r2p2 | 800×1280 / 213 | 1024 MiB / 4 |
 
-两款 Tegra 模板用于只认 NVIDIA 设备的 THD 游戏，默认模板不变。cpuinfo、GL 字符串及 ETC1/DXT1/S3TC
+两款 Tegra 模板用于只认 NVIDIA 设备的 THD 游戏，默认模板不变；清单表明面向 Tegra 的 APK 在导入和游戏设置页推荐 `tegranote-p1640`。cpuinfo、GL 字符串及 ETC1/DXT1/S3TC
 （无 PVRTC、ATC）取自[公开的真机记录](https://dench.flatlib.jp/opengl/cpugpu)；Tegra 4 真机的 GL_RENDERER 就是
 `NVIDIA Tegra`，不带代号。与真机的差异：
 
@@ -82,4 +82,4 @@ build id），incremental 采用该机型的固件命名风格，不对应真实
 在 ARM/Thumb2 下都执行 SDIV/UDIV，因此一致。
 
 新增模板：复制现有文件，改 ID/文件名并填写完整数据后运行校验；GUI 选项列表
-（`src/frontend/library/settings.cpp` 与 `webui/apps/gui/settings/settings.ts` 的显示名）需同步加入新 ID。
+（`src/frontend/library/settings.cpp`）需同步加入新 ID，显示名取自 `label`，前端不写死。

@@ -34,7 +34,8 @@ ogplay_desktop_app，手机外壳见 `frontend/android` 和 `frontend/ios`。
   单体和压缩包内的 APK 均按游戏库大小限制预检；分块 base64 最大 256 KiB，严格顺序/总长度检查（拖放只收 APK）。`analyze` 按文件头区分 APK 与
   游戏压缩包（ZIP/RAR/7z，`ogplay/app/archive_import.h`）：压缩包取首选或 `apk` 指定的 APK 解出分析，摘要多一个
   `archive {apks, apk, data{guest_dir, path, entries…, sdcard{…}} | null, extras[{name, files, bytes}]}`，APK 为 `archive: null`。
-  摘要 `existing` 列出同包名实例的 installation_id、名称（含 localized_names）与版本，供明确选择覆盖目标。
+  摘要 `existing` 列出同包名实例的 installation_id、名称（含 localized_names）与版本，供明确选择覆盖目标；`own_device_preset` 表示已单独设过机型（设置读不出也算）。
+  摘要 `recommended_device_preset` 为推荐机型 `{id, label}`，无推荐或全局机型已适合时为 null，各平台一致。
   任务快照与解出的数据放在库根 `import-staging/work-N`（持锁，下次导入清理无持有者的残留及旧版 `.gui-import-*`）。
 - `library.data_pack {job, path?}`：为 ready 任务另选数据包，按分析出的包名规划，返回 `{kind: directory|archive,
   package, data, extras}`（data/extras 与 `archive` 同形）；不带 path 解除，重新分析即丢弃。目录（宿主目录或 `open_tree`
@@ -44,8 +45,9 @@ ogplay_desktop_app，手机外壳见 `frontend/android` 和 `frontend/ios`。
   `external_mode: link` 只对宿主目录有效且不接受 extras：引用规划挂载点对应的宿主目录（挂载点在所选目录之上时取其祖先），
   未给 external_guest_dir 时挂到规划位置。摘要的挂载预览条目在挂载点高于 Android/<类>/<包> 时展开到该包名目录。
 - `library.job.poll/cancel {job}`：每服务仅一个活动导入任务；后台只读分析，失败可查询。
-  `library.import {job, new_instance?:true, replace?:installation_id, external_dir?, external_guest_dir?, external_mode?:copy|link, extras?}`
+  `library.import {job, new_instance?:true, replace?:installation_id, external_dir?, external_guest_dir?, external_mode?:copy|link, extras?, device_preset?}`
   只消费 ready 快照，异步发布，默认复制数据包入库；new_instance:true 与 replace 二选一，重复提交拒绝，结果返回真实 installation id。
+  device_preset 只接受分析认为适合该 APK 的机型，写入该游戏设置；未给则不写。
   replace 必须指向同包名实例，宿主在请求及提交时检查，运行中拒绝；不校验版本和签名。无新数据包时保留原数据包与挂载，
   此时不接受单独的 external_guest_dir；有新数据包时替换数据包和挂载，存档及其他游戏设置保留。压缩包带数据时
   不能另给 external_dir：识别的数据与勾选的 extras 解到任务目录后整体移入条目（`ExternalDataMode::move`），未给
@@ -70,6 +72,7 @@ ogplay_desktop_app，手机外壳见 `frontend/android` 和 `frontend/ios`。
   启动时读配置确定外壳语言，配置不可读时用系统语言；保存后实际语言改变才经
   `GuiRpcHost::language_changed` 在 WebView UI 线程更新外壳菜单。选择器标题在使用时取当前语言；按键窗口标题取该游戏启动时固定的语言，与页面一致。
   ResolveLaunch 把解析后的语言写入游戏进程参数和 LocalizedDisplayName；不影响 guest Locale。
+- 两个设置页的 `device_preset` 字段带 `choice_labels`（ID → 显示名），取自 data/devices 各文件的 `label`，读不出时用 ID。
 - `settings.get`/`game_settings.get` 带 `reserved_visible`：`NDEBUG` 构建为 false，前端据此隐藏预留项；字段列表仍完整。
   每个字段带 `hidden`：`rpc_settings.cpp` 的 `kHiddenSettings` 列出暂不展示的设置（全局与游戏设置页共用），任何构建都不显示，
   值、校验与启动解析不变。
@@ -144,7 +147,7 @@ ogplay_desktop_app，手机外壳见 `frontend/android` 和 `frontend/ios`。
   删除 Demo 时同时关闭该项并返回 `demo_hidden`；`settings.set` 把它由关改开时立即补入。
 - `library.storage` 只在请求时（安装信息弹窗）统计 APK、数据包目录与 storage/data（游戏数据，`data_bytes`）的普通文件字节数，
   不跟随链接，尚不存在为 null；storage/sdcard 内游戏写的文件不计入游戏数据；有数据包时同时返回生效的 guest 挂载位置。`library.list` 不做目录统计。
-- `library.apk_info` 只在请求时（安装信息弹窗）读库内 APK 清单，返回 `{min_sdk, target_sdk, abis}`（与导入摘要同形），库元数据不记录这些字段。
+- `library.apk_info` 只在请求时（安装信息弹窗、游戏设置页）读库内 APK 清单，返回 `{min_sdk, target_sdk, abis, device_presets}`（前三项与导入摘要同形），库元数据不记录这些字段。
 - GUI 日志覆盖写入 `<library-root>/logs/gui.log`，桌面入口同时保留 stderr sink。
   `frontend.user_data` 记录有效根与便携模式状态，便携启动时若标准根存在则附记其路径。
 - Linux WebKitGTK 共享库根下的 `WebKitGTK/` 数据与缓存，便携模式随库根切换。

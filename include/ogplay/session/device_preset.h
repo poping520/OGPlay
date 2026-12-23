@@ -2,12 +2,14 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "ogplay/gles/compressed_texture_capabilities.h"
+#include "ogplay/loader/apk_manifest.h"
 #include "ogplay/runtime/integration/dexvm_android.h"
 
 namespace ogplay::session {
@@ -51,5 +53,9 @@ inline constexpr std::string_view kDefaultDevicePresetId = "gt-i9300";
 [[nodiscard]] DevicePreset LoadDevicePresetText(std::string_view text, std::string_view expected_id);
 // Reads <directory>/<id>.toml; the id must be lowercase kebab-case.
 [[nodiscard]] DevicePreset LoadDevicePreset(const std::filesystem::path& directory, std::string_view id);
+
+// Presets that suit an APK written for one vendor's devices, the recommended one first; empty for every other APK.
+// Decided by the manifest alone: a required com.nvidia.nvsi.* feature, or supports-gl-texture naming only S3TC.
+[[nodiscard]] std::span<const std::string_view> SuitableDevicePresets(const loader::AndroidManifestFacts& manifest);
 
 }  // namespace ogplay::session

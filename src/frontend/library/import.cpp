@@ -12,6 +12,7 @@
 #include "ogplay/loader/apk.h"
 #include "ogplay/loader/apk_manifest.h"
 #include "ogplay/loader/apk_native.h"
+#include "ogplay/session/device_preset.h"
 #include "locks.h"
 #include "profiles_private.h"
 
@@ -42,6 +43,11 @@ namespace {
         if (end != std::string::npos) abis.insert(entry.name.substr(4, end - 4));
     }
     return {abis.begin(), abis.end()};
+}
+
+[[nodiscard]] std::vector<std::string> DevicePresets(const loader::AndroidManifestFacts& manifest) {
+    const auto presets = session::SuitableDevicePresets(manifest);
+    return {presets.begin(), presets.end()};
 }
 
 }  // namespace
@@ -100,8 +106,8 @@ ApkImportAnalysis AnalyzeApkImport(const std::span<const std::byte> apk_bytes, c
     auto visuals = ExtractApkApplicationVisuals(apk_bytes);
     const auto archive = loader::ParseApkArchive(apk_bytes);
     const auto libraries = loader::ReadApkArmNativeLibraries(apk_bytes, archive);
-    const auto selection = session::SelectApkCompatibilityProfile(loader::ReadAndroidManifest(apk_bytes, archive),
-                                                                  libraries, ProfileAccess::Get(profiles));
+    const auto manifest = loader::ReadAndroidManifest(apk_bytes, archive);
+    const auto selection = session::SelectApkCompatibilityProfile(manifest, libraries, ProfileAccess::Get(profiles));
     ApkImportAnalysis result{
         .source_apk = std::filesystem::absolute(source_apk).lexically_normal(),
         .manifest = std::move(visuals.manifest),
@@ -112,6 +118,7 @@ ApkImportAnalysis AnalyzeApkImport(const std::span<const std::byte> apk_bytes, c
         .abis = {},
         .profile_notes = {},
         .localized_names = std::move(visuals.localized_names),
+        .device_presets = DevicePresets(manifest),
     };
     result.profile_notes = selection.applicability_notes;
     result.abis = NativeAbis(archive);
@@ -119,6 +126,13 @@ ApkImportAnalysis AnalyzeApkImport(const std::span<const std::byte> apk_bytes, c
         result.profile = ProfileAccess::Summary(*selection.profile);
     }
     return result;
+}
+
+std::optional<std::string> RecommendedDevicePreset(const std::span<const std::string> device_presets,
+                                                   const std::string_view current) {
+    if (device_presets.empty() || std::ranges::find(device_presets, current) != device_presets.end())
+        return std::nullopt;
+    return device_presets.front();
 }
 
 ApkImportAnalysis AnalyzeApkImportFile(const std::filesystem::path& source_apk, const ProfileCatalog& profiles) {
@@ -153,15 +167,20 @@ LibraryImport BuildLibraryImport(const ApkImportAnalysis& analysis, std::optiona
         .localized_names = analysis.localized_names,
         .unknown_values = {},
     };
-    return {analysis.source_apk,     std::move(metadata), analysis.icon_png,
-            std::move(external_dir), external_mode,       std::move(external_guest_dir)};
+    return {analysis.source_apk,
+            std::move(metadata),
+            analysis.icon_png,
+            std::move(external_dir),
+            external_mode,
+            std::move(external_guest_dir),
+            {}};
 }
 
 ApkTargets ReadApkTargets(const std::filesystem::path& apk) {
     const auto mapping = MapApk(apk);
     const auto archive = loader::ParseApkArchive(mapping.bytes);
     const auto manifest = loader::ReadAndroidManifest(mapping.bytes, archive);
-    return {manifest.min_sdk, manifest.target_sdk, NativeAbis(archive)};
+    return {manifest.min_sdk, manifest.target_sdk, NativeAbis(archive), DevicePresets(manifest)};
 }
 
 ApkInspection InspectApk(const std::filesystem::path& path, const ProfileCatalog& profiles) {

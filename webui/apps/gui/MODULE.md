@@ -57,9 +57,9 @@ V 查看卡带、Q/E 切换分类、⌘K 或 / 搜索、⌘O 导入（Windows �
 GUI 各视图必须复用同一套令牌、控件与组件，禁止复制后改写：
 - 颜色、字体、颗粒纹理等令牌只在 ui-kit `:root` 定义；页面只引用 `var(--*)`，取值不同时在自身作用域覆盖令牌
   （如设置页 `--line`/`--panel`、玻璃紫皮肤），不复制整组令牌。
-- 两个及以上视图使用的控件（`.pill`、`.seg`、`.key`、`.led`、`.kicker`、`.brand`、`.back`/`.crumb`）只在 ui-kit 定义一次，
+- 两个及以上视图使用的控件（`.pill`、`.seg`、`.switch`、`.key`、`.led`、`.kicker`、`.brand`、`.back`/`.crumb`）只在 ui-kit 定义一次，
   页面样式只补尺寸、间距等上下文差异。页面专用控件留在本页样式；第二个视图要用时先移入 ui-kit 再复用。
-- 无资源依赖的组件（线性图标 `Glyph`（禁用字体符号作图标）、键位徽标 `Key`）在 ui-kit；依赖 logo/多语言的启动器片段在 `kit.tsx`
+- 无资源依赖的组件（线性图标 `Glyph`（禁用字体符号作图标）、键位徽标 `Key`、开关 `Switch`）在 ui-kit；依赖 logo/多语言的启动器片段在 `kit.tsx`
   （`Brand`、`Back`、皮肤 `skinOf`，并负责最先加载 ui-kit 主题，`app.tsx` 首个导入它）；背景 `Backdrop` 在 cartridge/cartridge.tsx；
   库条目对话框共用 library/game-dialogs.tsx 的游戏卡与弹窗逻辑，以及 library/library.css 中 `.import-wizard` 的头部、卡片、字段和按钮样式；
   不在多个文件里各写同名组件。

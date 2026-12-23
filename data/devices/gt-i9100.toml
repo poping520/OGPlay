@@ -1,6 +1,6 @@
 schema = 1
 id = "gt-i9100"
-label = "Samsung Galaxy S2"
+label = "Galaxy S2 (GT-I9100)"
 description = "GT-I9100 · Exynos 4210 · Mali-400 MP"
 
 [product]

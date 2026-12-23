@@ -48,13 +48,14 @@ struct AndroidTestRuntime final {
     std::unique_ptr<NativeLibraryLoader> libraries;
     std::unique_ptr<DexVmGuestBridge> bridge;
 
-    AndroidTestRuntime(
-        const std::shared_ptr<DexVmAndroidContext>& context, ogplay::base::CapabilityLedger& ledger,
-        ogplay::base::Logger& logger, std::vector<IntrinsicClassDecl> catalog, std::vector<std::uint8_t> dex,
-        InterpreterConfig config = {}, VirtualFileSystem* filesystem = nullptr,
-        std::vector<ogplay::loader::ApkNativeLibrary> apk_libraries = {}, ogplay::gles::AngleBackend graphics = {},
-        ogplay::gles::CompressedTextureFamily texture_family = ogplay::gles::CompressedTextureFamily::all,
-        std::vector<std::vector<std::uint8_t>> secondary_dex_bytes = {});
+    AndroidTestRuntime(const std::shared_ptr<DexVmAndroidContext>& context, ogplay::base::CapabilityLedger& ledger,
+                       ogplay::base::Logger& logger, std::vector<IntrinsicClassDecl> catalog,
+                       std::vector<std::uint8_t> dex, InterpreterConfig config = {},
+                       VirtualFileSystem* filesystem = nullptr,
+                       std::vector<ogplay::loader::ApkNativeLibrary> apk_libraries = {},
+                       ogplay::gles::AngleBackend graphics = {},
+                       ogplay::gles::CompressedTexturePolicy texture_policy = {},
+                       std::vector<std::vector<std::uint8_t>> secondary_dex_bytes = {});
     ~AndroidTestRuntime();
 };
 }  // namespace ogplay::test::container_traversal

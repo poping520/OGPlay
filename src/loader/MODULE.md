@@ -86,8 +86,8 @@
   application 的 uses-library 保留必需和可选名称；安装路径由上层 ROM 库注册表决定。
   receiver 同样逐个保存 intent-filter，不合并 action/category；共用过滤器事实还保留
   signed priority、label/icon，供上层查询返回与排序。
-  Manifest 顶层 supports-gl-texture 按 ADR-0128 保留 android:name 原始声明，按声明序去重，
-  包括未知扩展，供上层压缩纹理策略使用；缺名、空名或名称取值失败跳过该条并记诊断，不拒包。
+  Manifest 顶层 supports-gl-texture 保留 android:name 原始声明，按声明序去重，
+  包括未知扩展，供上层选择[压缩纹理格式族](../gles/MODULE.md#压缩纹理格式族)；缺名、空名或名称取值失败跳过该条并记诊断，不拒包。
 - ParseCompiledXmlDocument：拥有输入 bytes 的不可变编译 XML 事实，保留原 string pool
   索引/受检按需 WTF-8 转换、resource map、namespace/line/comment、完整 typed/raw 值、
   id/class/style 原始一基索引、namespace/标签 start/end 与 parent node 关联。

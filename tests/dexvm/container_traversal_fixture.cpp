@@ -97,7 +97,7 @@ AndroidTestRuntime::AndroidTestRuntime(const std::shared_ptr<DexVmAndroidContext
                                        InterpreterConfig config, VirtualFileSystem* filesystem,
                                        std::vector<ogplay::loader::ApkNativeLibrary> apk_libraries,
                                        ogplay::gles::AngleBackend graphics,
-                                       ogplay::gles::CompressedTextureFamily texture_family,
+                                       ogplay::gles::CompressedTexturePolicy texture_policy,
                                        std::vector<std::vector<std::uint8_t>> secondary_dex_bytes)
     : inventory(std::move(apk_libraries)), selected(inventory, ogplay::loader::AndroidArmAbi::armeabi_v7a) {
     using namespace ogplay::test::native_library;
@@ -128,7 +128,7 @@ AndroidTestRuntime::AndroidTestRuntime(const std::shared_ptr<DexVmAndroidContext
          .height = context->surface_height ? context->surface_height : 480,
          .maximum_ticks_per_call = UINT64_C(100000000),
          .filesystem = &fs,
-         .boundary_options = {.logger = &logger, .compressed_texture_family = texture_family},
+         .boundary_options = {.logger = &logger, .compressed_texture_policy = texture_policy},
          .monotonic_nanos = [context] { return context->uptime_nanos.load(); }});
     session = AndroidGuestCallSession::AdoptProcess(std::move(process));
     libraries =

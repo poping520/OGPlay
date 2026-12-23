@@ -233,18 +233,22 @@ std::unordered_set<std::string> ResolveAndroidAppPermissions(const loader::Andro
     }
 }
 
-gles::CompressedTextureFamily ResolveManifestCompressedTextureFamily(const loader::AndroidManifestFacts& manifest) {
+gles::CompressedTexturePolicy ResolveManifestCompressedTexturePolicy(const loader::AndroidManifestFacts& manifest) {
     using Family = gles::CompressedTextureFamily;
-    auto selected = Family::all;
+    gles::CompressedTexturePolicy policy;
+    bool atc{}, pvrtc{}, unknown{};
     for (const auto& extension : manifest.supported_gl_textures) {
-        if (extension == "GL_OES_compressed_ETC1_RGB8_texture") continue;
-        const auto family = extension == "GL_AMD_compressed_ATC_texture"      ? Family::atc
-                            : extension == "GL_IMG_texture_compression_pvrtc" ? Family::pvrtc
-                                                                              : Family::all;
-        if (family == Family::all || (selected != Family::all && selected != family)) return Family::all;
-        selected = family;
+        if (extension == gles::kAstcLdrExtension || extension == gles::kAstcHdrExtension)
+            policy.astc = true;
+        else if (extension == gles::kAtcExtension)
+            atc = true;
+        else if (extension == gles::kPvrtcExtension)
+            pvrtc = true;
+        else if (extension != gles::kEtc1Extension)
+            unknown = true;
     }
-    return selected;
+    if (!unknown && atc != pvrtc) policy.family = atc ? Family::atc : Family::pvrtc;
+    return policy;
 }
 
 class AndroidAppProcess::Impl final {
@@ -276,19 +280,31 @@ public:
         const auto play_license_response = request.platform.play_license_response;
         const auto play_license_compat = request.platform.play_license_compat;
         const auto play_billing_available = request.platform.play_billing_available;
-        request.boundary_options.compressed_texture_family = ResolveManifestCompressedTextureFamily(manifest);
+        request.boundary_options.compressed_texture_policy = ResolveManifestCompressedTexturePolicy(manifest);
         if (request.logger != nullptr) {
-            std::string declarations;
+            std::string declarations, unknown;
+            const auto append = [](std::string& list, const std::string& extension) {
+                if (!list.empty()) list.push_back(' ');
+                list += extension;
+            };
             for (const auto& extension : manifest.supported_gl_textures) {
-                if (!declarations.empty()) declarations.push_back(' ');
-                declarations += extension;
+                append(declarations, extension);
+                if (extension != gles::kEtc1Extension && extension != gles::kAtcExtension &&
+                    extension != gles::kPvrtcExtension && extension != gles::kAstcLdrExtension &&
+                    extension != gles::kAstcHdrExtension)
+                    append(unknown, extension);
             }
-            const auto family = request.boundary_options.compressed_texture_family;
+            const auto [family, astc] = request.boundary_options.compressed_texture_policy;
             request.logger->Write(base::LogLevel::info, "session.app_process", "compressed texture policy", {},
                                   {{"family", std::string(gles::CompressedTextureFamilyName(family))},
                                    {"source", family != gles::CompressedTextureFamily::all ? "manifest" : "default"},
+                                   {"astc_declared", astc},
                                    {"declared_extensions", declarations}},
                                   {base::RateLimitMode::none});
+            if (!unknown.empty())
+                request.logger->Write(base::LogLevel::warn, "session.app_process",
+                                      "declared texture extensions are never announced", {}, {{"extensions", unknown}},
+                                      {base::RateLimitMode::none});
         }
         const auto mmap_layout = runtime::SelectGuestMmapLayout(manifest.target_sdk.value_or(0U));
         if (request.logger != nullptr && mmap_layout == runtime::GuestMmapLayout::legacy) {

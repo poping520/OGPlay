@@ -26,13 +26,10 @@ class Logger;
 
 namespace ogplay::runtime {
 
-inline constexpr std::array<std::string_view, 4> kGuestGlesExtensions{
-    "GL_OES_compressed_ETC1_RGB8_texture",
-    "GL_IMG_texture_compression_pvrtc",
-    "GL_OES_rgb8_rgba8",
-    "GL_AMD_compressed_ATC_texture"};
-
+// The context's complete list: compressed texture extensions come from its
+// frozen capabilities, the others from the native extension string below.
 [[nodiscard]] std::vector<std::string_view> GuestGlesExtensions(gles::AngleFrame& frame);
+// Only the extensions that depend on the native extension string.
 [[nodiscard]] std::vector<std::string_view> GuestGlesExtensions(std::string_view native_extensions);
 void LogCompressedTextureCapabilities(gles::AngleFrame& frame, base::Logger* logger);
 [[nodiscard]] gles::EglContextTrace EglContextLogging(base::Logger* logger, std::string_view purpose) noexcept;

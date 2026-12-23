@@ -772,7 +772,7 @@ note = "API19 Manifest：声明 header/size 与根结束边界，惰性 UTF8/UTF
 [loader.apk_startup_manifest]
 status = "complete"
 test = "tests/loader/apk_manifest_tests.cpp"
-note = "API19 Application/Activity/alias/enabled/intent-filter 事实和确定性 launcher；组件同名声明独立保留，按名取后项。launchMode 保存原整数；hardwareAccelerated 按应用解析时 SDK 默认、应用/Activity 覆盖及 alias 目标继承。permission 保留声明并标注首个已知 group 的注册事实；uses-permission 忽略 null、保留空串并过滤 maxSdkVersion。supports-gl-texture 按 ADR-0128 保序去重保留原始声明，非法名称跳过并记诊断。"
+note = "API19 Application/Activity/alias/enabled/intent-filter 事实和确定性 launcher；组件同名声明独立保留，按名取后项。launchMode 保存原整数；hardwareAccelerated 按应用解析时 SDK 默认、应用/Activity 覆盖及 alias 目标继承。permission 保留声明并标注首个已知 group 的注册事实；uses-permission 忽略 null、保留空串并过滤 maxSdkVersion。supports-gl-texture 保序去重保留原始声明，非法名称跳过并记诊断。"
 
 [loader.apk_arm_native_catalog]
 status = "complete"
@@ -1032,7 +1032,7 @@ note = "固定上游 RGB block decoder 与 alpha 适配层，覆盖 ATC RGB/显�
 [runtime.gles_compressed_texture_policy]
 status = "partial"
 test = "tests/runtime/boundary/integration/android_gles_texture_formats_tests.cpp#BND54; tests/gles/angle_frame_tests.cpp#BND54; tests/dexvm/egl_facade_tests.cpp#WU-3 EGL14; tests/loader/apk_manifest_tests.cpp#supports-gl-texture; tests/runtime/application_startup_tests.cpp#BND54; tools.title_profiles_current"
-note = "ADR-0128：进程创建前固定 all/atc/pvrtc 策略，Context 首次 current 时冻结；GLES1/2/3 与 Java 的字符串、格式枚举与上传校验共用策略，隐藏格式返回 GL_INVALID_ENUM；始终保留 ETC1 与 GLES3 核心 ETC2/EAC。通用 APK 顶层 supports-gl-texture 保序去重保留原名（含未知扩展），缺名/空名/取值失败跳过并记诊断；明确单族才收窄，否则 all。Profile 不覆盖。Windows/Linux 未验收。"
+note = "进程创建前固定 all/atc/pvrtc 策略，Context 首次 current 时冻结；GLES1/2/3 与 Java 的字符串、格式枚举与上传校验共用策略，隐藏格式返回 GL_INVALID_ENUM；始终保留 ETC1 与 GLES3 核心 ETC2/EAC。清单明确单族才收窄，否则 all；声明 ASTC 且宿主原生支持时另发布 astc_ldr，无软件解码，缺失记 warn。Profile 不覆盖。Windows/Linux 未验收。"
 
 [gles.pvrtc1_decode_fallback]
 status = "complete"

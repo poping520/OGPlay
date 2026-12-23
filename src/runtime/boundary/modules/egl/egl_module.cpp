@@ -839,7 +839,7 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
             const auto share_native = args[2] == 0U ? 0U : contexts_.at(args[2]).frame->NativeContext();
             state.frame = std::make_unique<gles::AngleFrame>(gles::AngleFrame::CreateContext(
                 native_display_, static_cast<int>(version == 1U ? 2U : version), share_native, ColorFormat(args[1]),
-                graphics.compressed_texture_family,
+                graphics.compressed_texture_policy,
                 IsMultisample(args[1]) ? native_display_->MultisampleCount(ColorFormat(args[1])) : 0U));
         } catch (const gles::EglLifecycleError& error) {
             threads_[tid].error = error.NativeError();

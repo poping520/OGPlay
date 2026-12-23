@@ -206,7 +206,7 @@ struct AndroidBoundaryOptions final {
     bool async_present_readback{};
     gles::EglDisplayMode display_mode{gles::EglDisplayMode::headless};
     std::shared_ptr<DirectPresentation> direct_presentation{};
-    gles::CompressedTextureFamily compressed_texture_family{gles::CompressedTextureFamily::all};
+    gles::CompressedTexturePolicy compressed_texture_policy{};
     // Host frame-rate cap: guest-code eglSwapBuffers on a window surface returns no sooner than
     // one period after that surface's previous release. 0 leaves swaps unpaced.
     std::uint64_t frame_period_ns{};

@@ -1229,7 +1229,7 @@ AndroidManifestFacts ParseAndroidBinaryManifest(const std::span<const std::byte>
                 facts.defined_permissions.push_back(std::move(definition));
                 current_permission = facts.defined_permissions.size() - 1U;
             } else if (elements.size() == 1 && name == "supports-gl-texture") {
-                // ADR-0128 consumes this raw APK fact independently of PackageParser.
+                // The compressed texture policy consumes this raw APK fact independently of PackageParser.
                 const auto* texture_name = FindAttribute(attributes, "name", kAndroidNamespace);
                 const auto* texture =
                     texture_name && texture_name->data_type == kStringType ? strings.Get(texture_name->data) : nullptr;

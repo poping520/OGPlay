@@ -7,6 +7,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <span>
@@ -163,20 +164,17 @@ std::string GuestGlString(gles::AngleFrame& frame, const std::uint32_t parameter
 }
 
 std::vector<std::string_view> GuestGlesExtensions(gles::AngleFrame& frame) {
-    auto values = GuestGlesExtensions(frame.GetString(0x1F03U));
-    const auto& compressed = frame.TextureCapabilities();
-    std::erase_if(values, [&compressed](const std::string_view value) {
-        const bool compression = value == "GL_OES_compressed_ETC1_RGB8_texture" ||
-            value == "GL_IMG_texture_compression_pvrtc" || value == "GL_AMD_compressed_ATC_texture";
-        return compression && std::find(compressed.extensions.begin(), compressed.extensions.end(), value) == compressed.extensions.end();
-    });
+    auto values = frame.TextureCapabilities().extensions;
+    // Applications may scan the list in order, so this token keeps its place before ATC.
+    values.insert(std::ranges::find(values, gles::kAtcExtension), "GL_OES_rgb8_rgba8");
+    std::ranges::copy(GuestGlesExtensions(frame.GetString(0x1F03U)), std::back_inserter(values));
     if (frame.ClientVersion() >= 3 && std::ranges::find(values, "GL_OES_mapbuffer") == values.end())
         values.push_back("GL_OES_mapbuffer");
     return values;
 }
 
 std::vector<std::string_view> GuestGlesExtensions(const std::string_view native_extensions) {
-    std::vector<std::string_view> values(kGuestGlesExtensions.begin(), kGuestGlesExtensions.end());
+    std::vector<std::string_view> values;
     const auto supports = [native_extensions](const std::string_view extension) {
         std::size_t begin = 0;
         while ((begin = native_extensions.find_first_not_of(" \t\r\n", begin)) != std::string_view::npos) {
@@ -258,13 +256,21 @@ void LogCompressedTextureCapabilities(gles::AngleFrame& frame, base::Logger* log
     }
     logger->Write(base::LogLevel::info, "runtime.gles.capabilities", "compressed texture snapshot", {},
                   {{"context", static_cast<std::uint64_t>(frame.NativeContext())},
-                   {"family", std::string(gles::CompressedTextureFamilyName(capabilities.family))},
+                   {"family", std::string(gles::CompressedTextureFamilyName(capabilities.policy.family))},
+                   {"astc_declared", capabilities.policy.astc},
                    {"native_formats", list(capabilities.native_formats)},
                    {"software_formats", list(capabilities.software_formats)},
                    {"available_formats", list(capabilities.available_formats)},
                    {"published_formats", list(capabilities.formats)},
                    {"masked_formats", list(masked)}},
                   {base::RateLimitMode::none});
+    if (capabilities.policy.astc &&
+        std::ranges::find(capabilities.extensions, gles::kAstcLdrExtension) == capabilities.extensions.end())
+        logger->Write(base::LogLevel::warn, "runtime.gles.capabilities",
+                      "application declares ASTC textures but the host cannot provide them", {},
+                      {{"context", static_cast<std::uint64_t>(frame.NativeContext())},
+                       {"extension", std::string(gles::kAstcLdrExtension)}},
+                      {base::RateLimitMode::none});
 }
 
 class AndroidBoundaryGles::Impl final {

@@ -35,7 +35,7 @@
 - `DecodeAtcRgba8`：以固定版本、原样 vendor 的可移植 RGB block decoder 与 alpha 适配层
   解码三种 ATC 格式为 RGBA8；块布局/字节序/精确长度/溢出受检，输出受 64 MiB 搬运预算
   约束。ANGLE 上传共用紧密 unpack scope，PBO 经有界回读，失败恢复绑定；禁止的 ATC 子图
-  操作保留 GL_INVALID_OPERATION。扩展与压缩格式数组/计数/查询长度同时发布，见 ADR-0091。
+  操作保留 GL_INVALID_OPERATION。扩展与压缩格式数组/计数/查询长度同时发布，见“压缩纹理格式族”。
 - `DecodePvrtc1Rgba8`：以薄适配层调用固定 commit、原样 vendor 的 PowerVR Native SDK
   `PVRTDecompressPVRTC`，解码 PVRTC1 2bpp/4bpp RGB/RGBA；适配层验证二次幂尺寸、最小
   编码面、精确压缩长度、输入对齐和所有大小溢出，并输出受检 RGBA8。
@@ -248,17 +248,40 @@ compatibility/GLES2，不支持 GLES3、texture binding/mipmap；见 ADR-0130。
 Surface；FBO 名称隔离与 RGB565 fallback 共用。`ResolveMultisample` 不受 scissor 影响并恢复绑定，
 读像素与 copy tex 自动解析，调用方在切换到其他 Context 前显式解析。仅 ES2 native Context。
 
-压缩纹理以 AngleFrame 首次 current 查询冻结的 CompressedTextureCapabilities 为事实：
-原生枚举与已实现软件解码形成 available，进程传入的 all/atc/pvrtc 策略只能收窄 published。
-格式数组、数量、动态输出长度与 CPU/PBO 的 2D/3D 上传及存储校验共用 published；
-隐藏格式返回 GL_INVALID_ENUM。选择厂商族时保留 ETC1 与实际支持的 GLES3 核心 ETC2/EAC。
-策略创建时固定，无 setter；共享/重建 Context 由上层传入同一策略，不读取 Profile。
-原生解码路径不受其他 Context 策略影响。见 ADR-0128。
-
 `AngleFrame::UseExternalTexture` 在实际 current Context 上校验 expected display/context，提供
 query/bind、紧密 RGBA→EGLImage→EXTERNAL_OES 上传及 detach 删除。图像尺寸/长度受检，
 内部 2D texture/EGLImage 仅作存储导入，绑定后由 external sibling 保有存储；恢复 2D binding 和
 unpack PBO/行状态。无 current、失配与缺 external 能力分别明确失败，不新建 Context 或改写 shader。
+
+## 压缩纹理格式族
+
+以 AngleFrame 首次 current 查询冻结的 CompressedTextureCapabilities 为事实：原生枚举与已实现的软件解码
+形成 available，进程传入的 CompressedTexturePolicy 只能把它收窄为 published。策略由格式族与 astc 标志组成，
+由 [session](../session/MODULE.md) 按 APK Manifest 的 `supports-gl-texture` 选定：
+
+| 格式族 | 选中条件 | 发布的厂商扩展 | published 格式 |
+| --- | --- | --- | --- |
+| `all`（默认） | 没有声明、只声明 ETC1、同时声明 ATC 与 PVRTC，或含未知扩展 | ETC1、PVRTC、ATC | 全部 available |
+| `atc` | 只声明 ATC，可伴 ETC1、ASTC | ETC1、ATC | ETC1、ATC、GLES3 核心 ETC2/EAC |
+| `pvrtc` | 只声明 PVRTC，可伴 ETC1、ASTC | ETC1、PVRTC | ETC1、PVRTC1、GLES3 核心 ETC2/EAC |
+
+ASTC 跨厂商，不是格式族：声明 LDR 或 HDR 即置 astc 标志，使 ASTC LDR 与任一族并存。各格式的来源：
+
+| 格式 | 扩展 | 解码 |
+| --- | --- | --- |
+| ETC1 | `GL_OES_compressed_ETC1_RGB8_texture` | 原生，其次 ANGLE lossy decode，再次软件 |
+| PVRTC1 | `GL_IMG_texture_compression_pvrtc` | 原生，其次软件 |
+| ATC | `GL_AMD_compressed_ATC_texture` | 始终软件 |
+| ASTC LDR | `GL_KHR_texture_compression_astc_ldr` | 仅原生；缺失时不发布 |
+| ETC2/EAC | GLES3 核心，无扩展 | 仅原生 |
+| S3TC、ASTC HDR | 不发布 | S3TC 仅原生 |
+
+- 扩展名、选中条件、软件解码与格式集合由同一张表给出，扩展只在其全部格式都属于 published 时发布。
+  反向不成立：`all` 接受宿主原生的 S3TC、ASTC 等格式，但未声明 ASTC 时不发布其扩展，S3TC 始终不发布。
+- 格式数组、数量、动态输出长度与 CPU/PBO 的 2D/3D 上传及存储校验共用 published；隐藏格式返回
+  GL_INVALID_ENUM。
+- 策略创建时固定，无 setter；共享/重建 Context 由上层传入同一策略，不读取 Profile。原生解码路径不受
+  其他 Context 策略影响。
 
 ## 显式宿主适配器
 

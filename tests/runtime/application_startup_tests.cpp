@@ -454,19 +454,34 @@ TEST_CASE("BND54 CPU texture declarations resolve vendor family without a Profil
     using namespace ogplay;
     using Family = gles::CompressedTextureFamily;
     loader::AndroidManifestFacts facts;
-    CHECK(session::ResolveManifestCompressedTextureFamily(facts) == Family::all);
+    CHECK(session::ResolveManifestCompressedTexturePolicy(facts) == Family::all);
     facts.supported_gl_textures = {"GL_AMD_compressed_ATC_texture"};
-    CHECK(session::ResolveManifestCompressedTextureFamily(facts) == Family::atc);
+    CHECK(session::ResolveManifestCompressedTexturePolicy(facts) == Family::atc);
     facts.supported_gl_textures.push_back("GL_OES_compressed_ETC1_RGB8_texture");
-    CHECK(session::ResolveManifestCompressedTextureFamily(facts) == Family::atc);
+    CHECK(session::ResolveManifestCompressedTexturePolicy(facts) == Family::atc);
     facts.supported_gl_textures.push_back("GL_IMG_texture_compression_pvrtc");
-    CHECK(session::ResolveManifestCompressedTextureFamily(facts) == Family::all);
+    CHECK(session::ResolveManifestCompressedTexturePolicy(facts) == Family::all);
     facts.supported_gl_textures = {"GL_IMG_texture_compression_pvrtc"};
-    CHECK(session::ResolveManifestCompressedTextureFamily(facts) == Family::pvrtc);
+    CHECK(session::ResolveManifestCompressedTexturePolicy(facts) == Family::pvrtc);
     facts.supported_gl_textures.push_back("GL_UNKNOWN_texture_compression");
-    CHECK(session::ResolveManifestCompressedTextureFamily(facts) == Family::all);
+    CHECK(session::ResolveManifestCompressedTexturePolicy(facts) == Family::all);
     facts.supported_gl_textures = {"GL_OES_compressed_ETC1_RGB8_texture"};
-    CHECK(session::ResolveManifestCompressedTextureFamily(facts) == Family::all);
+    CHECK(session::ResolveManifestCompressedTexturePolicy(facts) == Family::all);
+
+    // ASTC requests its announcement without taking part in the family choice.
+    using Policy = gles::CompressedTexturePolicy;
+    facts.supported_gl_textures = {"GL_KHR_texture_compression_astc_hdr"};
+    CHECK(session::ResolveManifestCompressedTexturePolicy(facts) == Policy{Family::all, true});
+    facts.supported_gl_textures.push_back("GL_KHR_texture_compression_astc_ldr");
+    CHECK(session::ResolveManifestCompressedTexturePolicy(facts) == Policy{Family::all, true});
+    facts.supported_gl_textures.push_back("GL_AMD_compressed_ATC_texture");
+    CHECK(session::ResolveManifestCompressedTexturePolicy(facts) == Policy{Family::atc, true});
+    facts.supported_gl_textures.push_back("GL_IMG_texture_compression_pvrtc");
+    CHECK(session::ResolveManifestCompressedTexturePolicy(facts) == Policy{Family::all, true});
+    facts.supported_gl_textures = {"GL_KHR_texture_compression_astc_ldr", "GL_IMG_texture_compression_pvrtc"};
+    CHECK(session::ResolveManifestCompressedTexturePolicy(facts) == Policy{Family::pvrtc, true});
+    facts.supported_gl_textures.push_back("GL_UNKNOWN_texture_compression");
+    CHECK(session::ResolveManifestCompressedTexturePolicy(facts) == Policy{Family::all, true});
 }
 
 TEST_CASE("BND54 APK texture declarations choose a vendor family without a Profile") {
@@ -490,6 +505,37 @@ TEST_CASE("BND54 APK texture declarations choose a vendor family without a Profi
     const auto records = fixture.logger.Snapshot(base::LogLevel::info, "session.app_process");
     REQUIRE(records.size() == 1U);
     CHECK(fixture.logger.RenderText(records.front()).find("source=manifest") != std::string::npos);
+    fixture.context->session->CloseManagedSurface();
+    static_cast<void>(fixture.app->Stop());
+}
+
+TEST_CASE("BND54 APK declaring ASTC sees it announced and unknown declarations are reported") {
+    using namespace ogplay;
+    OrchestratedApp fixture{"fixture.MainActivity",
+                            true,
+                            false,
+                            {},
+                            {},
+                            true,
+                            runtime::dexvm::InterpreterBackend::threaded,
+                            "android.app.Application",
+                            {},
+                            {64, 36},
+                            {"GL_KHR_texture_compression_astc_ldr", "GL_UNKNOWN_texture_compression"}};
+    REQUIRE(fixture.context->session != nullptr);
+    fixture.context->session->OpenManagedSurface();
+    const auto extensions = fixture.context->session->ManagedGlString(0x1F03);
+    const auto announced = extensions.find("GL_KHR_texture_compression_astc_ldr") != extensions.npos;
+    // A host without ASTC says so instead of leaving the application to skip its textures silently.
+    CHECK(fixture.logger.Snapshot(base::LogLevel::warn, "runtime.gles.capabilities").empty() == announced);
+#if defined(__APPLE__) && defined(__aarch64__)
+    CHECK(announced);
+#endif
+    CHECK(extensions.find("GL_AMD_compressed_ATC_texture") != extensions.npos);
+    CHECK(extensions.find("GL_IMG_texture_compression_pvrtc") != extensions.npos);
+    const auto unknown = fixture.logger.Snapshot(base::LogLevel::warn, "session.app_process");
+    REQUIRE(unknown.size() == 1U);
+    CHECK(fixture.logger.RenderText(unknown.front()).find("GL_UNKNOWN_texture_compression") != std::string::npos);
     fixture.context->session->CloseManagedSurface();
     static_cast<void>(fixture.app->Stop());
 }

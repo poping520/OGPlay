@@ -169,25 +169,25 @@ ExternalTextureContext AngleFrame::UseExternalTexture(const ExternalTextureCall&
 
 AngleFrame AngleFrame::CreatePbuffer(const AngleBackend backend, const std::uint32_t width, const std::uint32_t height,
                                      const int client_version, const EglHandle share_context,
-                                     const CompressedTextureFamily family, EglContextTrace trace,
+                                     const CompressedTexturePolicy textures, EglContextTrace trace,
                                      EglDisplayMode display_mode) {
     auto api = CreateNativeAngleEglApi(trace, display_mode);
     auto lifecycle = EglLifecycle::CreatePbuffer(
         *api, backend, width, height, client_version, share_context);
-    return AngleFrame(std::move(api), std::move(lifecycle), width, height, family);
+    return AngleFrame(std::move(api), std::move(lifecycle), width, height, textures);
 }
 
-AngleFrame AngleFrame::CreateContext(std::shared_ptr<EglDisplayResources> display,
-    const int client_version, const EglHandle share_context, const bool rgb,
-    const CompressedTextureFamily family) {
+AngleFrame AngleFrame::CreateContext(std::shared_ptr<EglDisplayResources> display, const int client_version,
+                                     const EglHandle share_context, const bool rgb,
+                                     const CompressedTexturePolicy textures) {
     auto lifecycle = EglLifecycle::CreateContext(std::move(display), client_version,
                                                  share_context, rgb);
-    return AngleFrame(nullptr, std::move(lifecycle), 0U, 0U, family);
+    return AngleFrame(nullptr, std::move(lifecycle), 0U, 0U, textures);
 }
 
 AngleFrame AngleFrame::CreateContext(std::shared_ptr<EglDisplayResources> display, const int client_version,
                                      const EglHandle share_context, const EglColorFormat format,
-                                     const CompressedTextureFamily family, const std::uint32_t samples) {
+                                     const CompressedTexturePolicy textures, const std::uint32_t samples) {
     const bool packed=format==EglColorFormat::rgb565 && display->UsesPackedRgbFramebuffer();
     if (samples != 0U && (client_version > 2 || display->MultisampleCount(format) != samples))
         throw EglLifecycleError(EglOperation::create_context, 0x3009U);  // EGL_BAD_MATCH
@@ -197,7 +197,7 @@ AngleFrame AngleFrame::CreateContext(std::shared_ptr<EglDisplayResources> displa
         stencil = display->ConfigAttribute(0x3026U, format);
     }
     auto lifecycle=EglLifecycle::CreateContext(std::move(display),client_version,share_context,format);
-    AngleFrame result(nullptr, std::move(lifecycle), 0, 0, family);
+    AngleFrame result(nullptr, std::move(lifecycle), 0, 0, textures);
     result.packed_default_ = packed;
     result.private_default_ = packed || samples != 0U;
     result.multisample_samples_ = samples;
@@ -234,12 +234,10 @@ void AngleFrame::BindSurfaces(std::shared_ptr<EglSurfaceResources> draw,
     width_ = width; height_ = height;
 }
 
-AngleFrame::AngleFrame(std::unique_ptr<EglApi> api, EglLifecycle lifecycle,
-                       const std::uint32_t width,
-                       const std::uint32_t height,
-                       const CompressedTextureFamily family) noexcept
-    : api_(std::move(api)), lifecycle_(std::move(lifecycle)),
-      texture_family_(family), width_(width), height_(height) {}
+AngleFrame::AngleFrame(std::unique_ptr<EglApi> api, EglLifecycle lifecycle, const std::uint32_t width,
+                       const std::uint32_t height, const CompressedTexturePolicy textures) noexcept
+    : api_(std::move(api)), lifecycle_(std::move(lifecycle)), texture_policy_(textures), width_(width),
+      height_(height) {}
 
 AngleFrame::~AngleFrame() = default;
 AngleFrame::AngleFrame(AngleFrame&&) noexcept = default;

@@ -83,9 +83,10 @@ public:
                                                                            runtime::VirtualFileSystem& filesystem);
 
 // A sole known vendor family in APK declarations narrows automatic exposure.
-// Absent, ambiguous or unknown facts keep all.
-[[nodiscard]] gles::CompressedTextureFamily
-ResolveManifestCompressedTextureFamily(const loader::AndroidManifestFacts& manifest);
+// Absent, ambiguous or unknown facts keep all. An ASTC declaration does not take
+// part in the family choice; it only requests the ASTC announcement.
+[[nodiscard]] gles::CompressedTexturePolicy
+ResolveManifestCompressedTexturePolicy(const loader::AndroidManifestFacts& manifest);
 
 // Owns the complete generic APK startup chain. Create prepares the rootless
 // native shell, dynamic loader and DexVM; Java execution remains explicit.

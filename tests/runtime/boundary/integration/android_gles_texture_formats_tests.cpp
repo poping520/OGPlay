@@ -768,3 +768,49 @@ TEST_CASE("BND54 texture family queries uploads and context lifetimes agree") {
         REQUIRE(f.Call("libEGL.so", "eglDestroySurface", {1, surface}) == 1U);
     }
 }
+
+TEST_CASE("BND54 declared ASTC agrees across extension strings formats and uploads") {
+    if (!ogplay::gles::IsNativeAngleEglAvailable()) return;
+    using Family = ogplay::gles::CompressedTextureFamily;
+    constexpr std::uint32_t astc_8x8 = 0x93b7U;
+    for (const auto policy :
+         {ogplay::gles::CompressedTexturePolicy{Family::atc}, ogplay::gles::CompressedTexturePolicy{Family::atc, true},
+          ogplay::gles::CompressedTexturePolicy{Family::all, true}}) {
+        BoundaryFixture f(1, nullptr, {}, true, {}, false, policy);
+        REQUIRE(f.Call("libEGL.so", "eglInitialize", {1}) == 1U);
+        const auto surface = AuditSurface(f);
+        for (const auto version : {1U, 2U, 3U}) {
+            CAPTURE(version);
+            CAPTURE(policy.astc);
+            const auto context = AuditContext(f, version);
+            AuditBind(f, context, surface);
+            const auto log = f.logger.Snapshot(ogplay::base::LogLevel::info, "runtime.gles.capabilities");
+            REQUIRE_FALSE(log.empty());
+            const auto text = f.logger.RenderText(log.back());
+            const auto native = text.substr(text.find("native_formats="),
+                                            text.find("software_formats=") - text.find("native_formats="));
+            const bool usable = policy.astc && native.find(std::to_string(astc_8x8)) != native.npos;
+            const ogplay::memory::GuestAddress address{AuditGl(f, "glGetString", {0x1F03})};
+            std::string extensions(f.memory.CStringLength(address, 4096, 1), '\0');
+            f.memory.Read(address, std::as_writable_bytes(std::span(extensions)), 1);
+            // GLES1 contexts never announce an extension of GLES2 and later.
+            CHECK((extensions.find("GL_KHR_texture_compression_astc_ldr") != extensions.npos) ==
+                  (usable && version >= 2U));
+            CHECK(extensions.find("GL_KHR_texture_compression_astc_hdr") == extensions.npos);
+            AuditGl(f, "glGenTextures", {1, f.output.Value()});
+            AuditGl(f, "glBindTexture", {0x0DE1, f.bus.Read32(f.output, 1)});
+            // Void-extent block: opaque white over the whole 8x8 footprint.
+            std::array<std::byte, 16> block;
+            block.fill(std::byte{0xff});
+            block[0] = std::byte{0xfc};
+            block[1] = std::byte{0xfd};
+            const auto bytes = f.output.Add(1024);
+            f.memory.Write(bytes, block, 1);
+            AuditGl(f, "glCompressedTexImage2D", {0x0DE1, 0, astc_8x8, 8, 8, 0, 16, bytes.Value()});
+            CHECK(AuditGl(f, "glGetError") == (usable ? 0U : 0x0500U));
+            REQUIRE(f.Call("libEGL.so", "eglMakeCurrent", {1, 0, 0, 0}) == 1U);
+            REQUIRE(f.Call("libEGL.so", "eglDestroyContext", {1, context}) == 1U);
+        }
+        REQUIRE(f.Call("libEGL.so", "eglDestroySurface", {1, surface}) == 1U);
+    }
+}

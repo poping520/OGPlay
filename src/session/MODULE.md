@@ -166,7 +166,9 @@ exit/exit_group 的真实退出码与展开规则保持。Stop 失败仍 join、
 
 AndroidAppProcess 在 native 创建前由封存 Manifest 的 supports-gl-texture 决定默认厂商
 压缩族：明确的单一已支持 ATC/PVRTC 声明（可伴 ETC1）收窄发布，无/未知/多厂商声明
-保持 all。记录声明及策略来源，Profile 不提供纹理格式覆盖，不按名称猜资源。
+保持 all。ASTC（LDR/HDR）声明不参与选族，只请求发布 ASTC LDR；未声明的应用不发布。
+记录声明及策略来源，不会发布的未知声明记 warn；Profile 不提供纹理格式覆盖，不按名称猜资源。
+各族的发布内容见[压缩纹理格式族](../gles/MODULE.md#压缩纹理格式族)。
 
 AndroidAppProcessRequest 的原生单次调用默认预算引用 runtime/common 的统一看门狗常量
 （100 亿 tick），与 AndroidGuestProcessRequest/AndroidGuestCallSessionRequest 一致；

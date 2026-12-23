@@ -1,6 +1,7 @@
 #include "ogplay/gles/angle_frame.h"
 #include "ogplay/gles/atc.h"
 #include <algorithm>
+#include <array>
 
 #include <limits>
 #include <stdexcept>
@@ -334,19 +335,53 @@ std::size_t AngleFrame::StateQueryCount(const std::uint32_t pname) {
 }
 
 CompressedTextureCapabilities BuildCompressedTextureCapabilities(const std::span<const std::int32_t> native_formats,
-                                                                 const CompressedTextureFamily family,
+                                                                 const CompressedTexturePolicy policy,
                                                                  const int client_version) {
-    if (family != CompressedTextureFamily::all && family != CompressedTextureFamily::atc &&
-        family != CompressedTextureFamily::pvrtc)
+    using Family = CompressedTextureFamily;
+    if (policy.family != Family::all && policy.family != Family::atc && policy.family != Family::pvrtc)
         throw std::invalid_argument("invalid compressed texture family");
+
+    struct FormatRange final {
+        std::int32_t first, last;
+    };
+
+    // One row per announceable extension: whether the policy selects it, whether a
+    // software decoder backs every format, and the formats the extension promises.
+    struct ExtensionRow final {
+        std::string_view extension;
+        bool selected, decoded;
+        std::array<FormatRange, 2> formats;
+
+        [[nodiscard]] bool Contains(const std::int32_t format) const {
+            return std::ranges::any_of(
+                formats, [format](const auto& range) { return format >= range.first && format <= range.last; });
+        }
+    };
+
+    constexpr std::int32_t etc1 = 0x8d64;
+    const std::array rows{
+        ExtensionRow{kEtc1Extension, true, true, {{{etc1, etc1}, {etc1, etc1}}}},
+        ExtensionRow{kPvrtcExtension, policy.family != Family::atc, true, {{{0x8c00, 0x8c03}, {0x8c00, 0x8c03}}}},
+        ExtensionRow{kAtcExtension,
+                     policy.family != Family::pvrtc,
+                     true,
+                     {{{kAtcRgb, kAtcRgbaExplicit}, {kAtcRgbaInterpolated, kAtcRgbaInterpolated}}}},
+        // 14 block sizes, linear and sRGB; native only.
+        ExtensionRow{kAstcLdrExtension, policy.astc, false, {{{0x93b0, 0x93bd}, {0x93d0, 0x93dd}}}},
+    };
+
     CompressedTextureCapabilities result;
-    result.family = family;
+    result.policy = policy;
     result.native_formats.assign(native_formats.begin(), native_formats.end());
+    for (const auto& row : rows) {
+        if (!row.decoded) continue;
+        for (const auto& range : row.formats)
+            for (auto format = range.first; format <= range.last; ++format)
+                result.software_formats.push_back(format);
+    }
     result.available_formats = result.native_formats;
-    constexpr std::array<std::int32_t, 8> decoded{0x8d64, 0x8c00,  0x8c01,           0x8c02,
-                                                  0x8c03, kAtcRgb, kAtcRgbaExplicit, kAtcRgbaInterpolated};
-    result.software_formats.assign(decoded.begin(), decoded.end());
-    result.available_formats.insert(result.available_formats.end(), decoded.begin(), decoded.end());
+    result.available_formats.insert(result.available_formats.end(), result.software_formats.begin(),
+                                    result.software_formats.end());
     const auto unique = [](auto& formats) {
         std::sort(formats.begin(), formats.end());
         formats.erase(std::unique(formats.begin(), formats.end()), formats.end());
@@ -355,15 +390,20 @@ CompressedTextureCapabilities BuildCompressedTextureCapabilities(const std::span
     unique(result.software_formats);
     unique(result.available_formats);
     for (const auto format : result.available_formats) {
-        const bool common = format == 0x8d64 || (client_version >= 3 && format >= 0x9270 && format <= 0x9279);
-        const bool selected = (family == CompressedTextureFamily::atc &&
-                               (format == kAtcRgb || format == kAtcRgbaExplicit || format == kAtcRgbaInterpolated)) ||
-                              (family == CompressedTextureFamily::pvrtc && format >= 0x8c00 && format <= 0x8c03);
-        if (family == CompressedTextureFamily::all || common || selected) result.formats.push_back(format);
+        const bool core = client_version >= 3 && format >= 0x9270 && format <= 0x9279;
+        const bool selected = std::ranges::any_of(
+            rows, [format](const ExtensionRow& row) { return row.selected && row.Contains(format); });
+        if (policy.family == Family::all || core || selected) result.formats.push_back(format);
     }
-    result.extensions.push_back("GL_OES_compressed_ETC1_RGB8_texture");
-    if (family != CompressedTextureFamily::atc) result.extensions.push_back("GL_IMG_texture_compression_pvrtc");
-    if (family != CompressedTextureFamily::pvrtc) result.extensions.push_back("GL_AMD_compressed_ATC_texture");
+    for (const auto& row : rows) {
+        if (!row.selected) continue;
+        const bool complete = std::ranges::all_of(row.formats, [&](const FormatRange& range) {
+            for (auto format = range.first; format <= range.last; ++format)
+                if (!std::ranges::binary_search(result.formats, format)) return false;
+            return true;
+        });
+        if (complete) result.extensions.push_back(row.extension);
+    }
     return result;
 }
 
@@ -379,7 +419,7 @@ const CompressedTextureCapabilities& AngleFrame::TextureCapabilities() {
             glGetIntegerv(GL_COMPRESSED_TEXTURE_FORMATS, formats.data());
             RequireNoError("glGetIntegerv compressed formats");
         }
-        texture_capabilities_ = BuildCompressedTextureCapabilities(formats, texture_family_, ClientVersion());
+        texture_capabilities_ = BuildCompressedTextureCapabilities(formats, texture_policy_, ClientVersion());
     }
     return *texture_capabilities_;
 #else
@@ -487,7 +527,7 @@ std::string AngleFrame::GetString(const std::uint32_t parameter) {
     auto result = std::string(reinterpret_cast<const char*>(value));
     if (parameter == 0x1f03U) {
         const auto& capabilities = TextureCapabilities();
-        if (capabilities.family != CompressedTextureFamily::all) {
+        if (capabilities.policy.family != CompressedTextureFamily::all) {
             std::string filtered;
             std::size_t begin = 0;
             while ((begin = result.find_first_not_of(" \t\r\n", begin)) != std::string::npos) {

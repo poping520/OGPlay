@@ -915,6 +915,40 @@ TEST_CASE("BND54 compressed policy preserves reported GLES3 core formats") {
     CHECK(std::count(all.formats.begin(), all.formats.end(), 0x8c00) == 1);
 }
 
+TEST_CASE("BND54 ASTC is announced only when declared and completely backed") {
+    using namespace ogplay::gles;
+    using Family = CompressedTextureFamily;
+    std::vector<std::int32_t> native{0x83f0};
+    for (std::int32_t index = 0; index < 14; ++index) {
+        native.push_back(0x93b0 + index);
+        native.push_back(0x93d0 + index);
+    }
+    const auto announced = [](const CompressedTextureCapabilities& value, const std::string_view extension) {
+        return std::ranges::count(value.extensions, extension) == 1;
+    };
+    const auto astc_formats = [](const CompressedTextureCapabilities& value) {
+        return std::ranges::count_if(value.formats, [](const auto format) {
+            return (format >= 0x93b0 && format <= 0x93bd) || (format >= 0x93d0 && format <= 0x93dd);
+        });
+    };
+    for (const auto family : {Family::all, Family::atc, Family::pvrtc}) {
+        CAPTURE(CompressedTextureFamilyName(family));
+        const auto plain = BuildCompressedTextureCapabilities(native, family, 2);
+        const auto declared = BuildCompressedTextureCapabilities(native, {family, true}, 2);
+        CHECK_FALSE(announced(plain, kAstcLdrExtension));
+        CHECK(astc_formats(plain) == (family == Family::all ? 28 : 0));
+        CHECK(announced(declared, kAstcLdrExtension));
+        CHECK(astc_formats(declared) == 28);
+        // The declaration leaves the vendor families alone.
+        for (const auto extension : {kEtc1Extension, kAtcExtension, kPvrtcExtension})
+            CHECK(announced(declared, extension) == announced(plain, extension));
+        CHECK(std::ranges::count(declared.formats, 0x83f0) == (family == Family::all ? 1 : 0));
+    }
+    native.pop_back();
+    CHECK_FALSE(announced(BuildCompressedTextureCapabilities(native, {Family::all, true}, 2), kAstcLdrExtension));
+    CHECK_FALSE(announced(BuildCompressedTextureCapabilities({}, {Family::all, true}, 3), kAstcLdrExtension));
+}
+
 TEST_CASE("ANGLE private buffers reserve high names and recycle after deletion") {
     using namespace ogplay::gles;
     if (!IsNativeAngleEglAvailable()) {

@@ -163,7 +163,7 @@ public:
                                                        options.open_sles_media, options.open_sles_pcm_device),
           zlib_module_(call_services_, options.zlib), libc_override_module_(call_services_),
           libdl_override_module_(call_services_, options.dynamic_link) {
-        graphics_context_.compressed_texture_family = options.compressed_texture_family;
+        graphics_context_.compressed_texture_policy = options.compressed_texture_policy;
         graphics_context_.logger = options.logger;
         gl_identity_ = {options.gl_vendor, options.gl_renderer};
         gles_dispatch_.SetGuestGlIdentity(gl_identity_);
@@ -200,6 +200,8 @@ public:
                                               "GL_OES_framebuffer_object "
                                               "GL_OES_rgb8_rgba8 "};
                     for (const auto extension : RequireFrame("glGetString").TextureCapabilities().extensions) {
+                        // KHR ASTC extends GLES2 and later; guest GLES1 contexts sit on a native ES2 one.
+                        if (extension == gles::kAstcLdrExtension) continue;
                         result.append(extension);
                         result.push_back(' ');
                     }
@@ -308,7 +310,7 @@ public:
             throw std::logic_error("Android boundary already has a current ANGLE frame");
         }
         angle_frame_.emplace(gles::AngleFrame::CreatePbuffer(
-            backend_, layout_.render_width, layout_.render_height, 2, 0, graphics_context_.compressed_texture_family,
+            backend_, layout_.render_width, layout_.render_height, 2, 0, graphics_context_.compressed_texture_policy,
             EglContextLogging(graphics_context_.logger, "managed-surface")));
         LogCompressedTextureCapabilities(*angle_frame_, graphics_context_.logger);
         gl_owner_ = std::this_thread::get_id();

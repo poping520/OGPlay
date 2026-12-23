@@ -166,7 +166,8 @@ API19 桩库要求的 GLES ELF 入口始终可解析；缺后端能力时按 4.4
 Looper 另见 `tests/runtime/guest_looper_tests.cpp`。运行证据、未闭合验收以 CURRENT、任务单及 capabilities 为准。
 
 AndroidBoundaryOptions 可在创建前注入压缩纹理格式族策略；所有 Context 继承且只收窄真实
-能力。native/managed 扩展查询与上传遵守同一发布集合，详见 services 契约与 ADR-0128。
+能力。native/managed 扩展查询与上传遵守同一发布集合，详见 services 契约与
+[压缩纹理格式族](../../gles/MODULE.md#压缩纹理格式族)。
 
 SurfaceTexture 冷入口只访问实际 current frame，缺 Context/失配明确失败，不隐式 bind 或借用
 其他线程；图像载荷来自上层拥有型 lease，不含 JNI。成功 external bind/delete 同步唯一 shared

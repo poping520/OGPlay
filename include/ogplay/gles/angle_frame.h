@@ -72,14 +72,12 @@ public:
                              std::span<const std::uint32_t> arguments);
     ExternalTextureContext UseExternalTexture(const ExternalTextureCall& call);
     void BindEglImage(std::uint32_t target, std::uintptr_t image, bool renderbuffer);
-    static AngleFrame CreateContext(std::shared_ptr<EglDisplayResources> display,
-                                   int client_version, EglHandle share_context = 0,
-                                   bool rgb = false,
-                                   CompressedTextureFamily family = CompressedTextureFamily::all);
+    static AngleFrame CreateContext(std::shared_ptr<EglDisplayResources> display, int client_version,
+                                    EglHandle share_context = 0, bool rgb = false,
+                                    CompressedTexturePolicy textures = {});
     static AngleFrame CreateContext(std::shared_ptr<EglDisplayResources> display, int client_version,
                                     EglHandle share_context, EglColorFormat format,
-                                    CompressedTextureFamily family = CompressedTextureFamily::all,
-                                    std::uint32_t samples = 0);
+                                    CompressedTexturePolicy textures = {}, std::uint32_t samples = 0);
     // Publishes the multisampled default framebuffer to the single-sample
     // draw surface. No-op for ordinary contexts or when not current.
     void ResolveMultisample();
@@ -87,8 +85,8 @@ public:
                       std::shared_ptr<EglSurfaceResources> read);
     static AngleFrame CreatePbuffer(AngleBackend backend, std::uint32_t width, std::uint32_t height,
                                     int client_version = 2, EglHandle share_context = 0,
-                                    CompressedTextureFamily family = CompressedTextureFamily::all,
-                                    EglContextTrace trace = {}, EglDisplayMode display_mode = EglDisplayMode::headless);
+                                    CompressedTexturePolicy textures = {}, EglContextTrace trace = {},
+                                    EglDisplayMode display_mode = EglDisplayMode::headless);
 
     ~AngleFrame();
     AngleFrame(const AngleFrame&) = delete;
@@ -414,9 +412,8 @@ public:
     [[nodiscard]] AngleFrameInfo Info() const noexcept;
 
 private:
-    AngleFrame(std::unique_ptr<EglApi> api, EglLifecycle lifecycle,
-               std::uint32_t width, std::uint32_t height,
-               CompressedTextureFamily family) noexcept;
+    AngleFrame(std::unique_ptr<EglApi> api, EglLifecycle lifecycle, std::uint32_t width, std::uint32_t height,
+               CompressedTexturePolicy textures) noexcept;
     void ValidateCompressedTextureFormat(std::uint32_t format);
     void RequireNoError(const char* operation) const;
     void BindPackedDefault(EglHandle draw_image, EglHandle read_image, EglHandle draw_depth, EglHandle read_depth);
@@ -426,7 +423,7 @@ private:
 
     std::unique_ptr<EglApi> api_;
     EglLifecycle lifecycle_;
-    CompressedTextureFamily texture_family_;
+    CompressedTexturePolicy texture_policy_;
     std::optional<CompressedTextureCapabilities> texture_capabilities_;
     std::uint32_t width_{};
     std::uint32_t height_{};

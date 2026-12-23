@@ -55,16 +55,16 @@ std::uint32_t AuditPixel(BoundaryFixture& f);
 
 class BoundaryFixture final {
 public:
-    explicit BoundaryFixture(
-        const std::uint32_t supersample_factor = 1,
-        std::vector<ogplay::runtime::OpenSlesGuestCallback>* callbacks = nullptr,
-        const ogplay::runtime::BionicDynamicLinkHooks dynamic_link = {},
-        const bool allow_single_stage_texcoord_fallback = true, ogplay::runtime::AndroidLooperHooks loopers = {},
-        const bool async_readback = false,
-        const ogplay::gles::CompressedTextureFamily texture_family = ogplay::gles::CompressedTextureFamily::all,
-        const std::uint64_t frame_period_ns = 0, std::string gl_vendor = {}, std::string gl_renderer = {},
-        ogplay::runtime::ZlibBoundaryHooks zlib = {}, ogplay::runtime::OpenSlesMediaHooks open_sles_media = {},
-        std::shared_ptr<ogplay::runtime::DirectPresentation> direct = {});
+    explicit BoundaryFixture(const std::uint32_t supersample_factor = 1,
+                             std::vector<ogplay::runtime::OpenSlesGuestCallback>* callbacks = nullptr,
+                             const ogplay::runtime::BionicDynamicLinkHooks dynamic_link = {},
+                             const bool allow_single_stage_texcoord_fallback = true,
+                             ogplay::runtime::AndroidLooperHooks loopers = {}, const bool async_readback = false,
+                             const ogplay::gles::CompressedTexturePolicy texture_policy = {},
+                             const std::uint64_t frame_period_ns = 0, std::string gl_vendor = {},
+                             std::string gl_renderer = {}, ogplay::runtime::ZlibBoundaryHooks zlib = {},
+                             ogplay::runtime::OpenSlesMediaHooks open_sles_media = {},
+                             std::shared_ptr<ogplay::runtime::DirectPresentation> direct = {});
 
     ogplay::runtime::SupervisorCallProgress CallProgress(const std::string_view library, const std::string_view symbol,
                                                          const std::array<std::uint32_t, 4> arguments = {});

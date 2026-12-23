@@ -175,8 +175,7 @@ private:
 #if OGPLAY_HAS_ANGLE
         std::optional<AngleFrame> collector;
         try {
-            collector.emplace(AngleFrame::CreatePbuffer(backend_, 1, 1, version_, context_,
-                                                        CompressedTextureFamily::all, trace_, display_mode_));
+            collector.emplace(AngleFrame::CreatePbuffer(backend_, 1, 1, version_, context_, {}, trace_, display_mode_));
             if (collector->NativeDisplay() != display_) throw std::runtime_error("presentation collector display differs");
             for (auto& slot : slots_) {
                 slot.buffer = collector->GeneratePrivateBuffers(1, 0x88EBU).front();

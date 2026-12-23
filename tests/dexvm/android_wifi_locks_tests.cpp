@@ -13,6 +13,7 @@
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -30,8 +31,10 @@
 #include "ogplay/runtime/dexvm/vm_threads.h"
 #include "ogplay/runtime/integration/dexvm_android.h"
 #include "ogplay/runtime/integration/android_guest_call_session.h"
+#include "ogplay/runtime/net/guest_network.h"
 #include "ogplay/runtime/vfs/vfs.h"
 #include "../fixtures/bitmap_decode_data.h"
+#include "../runtime/host_network_fixture.h"
 
 #include "android_value_fixture.h"
 #include "interpreter_backends.h"
@@ -87,6 +90,57 @@ TEST_CASE("Offline WifiInfo requires ACCESS_WIFI_STATE and reports no connection
         const auto missing = f.OnOutcome(manager, "getConnectionInfo", signature);
         REQUIRE(missing.exception.IsValid());
         CHECK(f.linker.Class(missing.exception_class).descriptor == "Ljava/lang/UnsupportedOperationException;");
+    }
+}
+
+TEST_CASE("DhcpInfo and TrafficStats follow the connected Wi-Fi network") {
+    using ogplay::test::host_network::HostTcpServer;
+    for (const auto backend : ogplay::test::InterpreterBackends()) {
+        AndroidValueVm f(backend);
+        f.context->granted_permissions.insert("android.permission.ACCESS_WIFI_STATE");
+        const auto manager = NewWifiManager(f);
+        const auto manager_root = f.vm.ProtectReferences(std::array{manager});
+        const auto lease = [&] {
+            const auto info = f.On(manager, "getDhcpInfo", "()Landroid/net/DhcpInfo;").ref;
+            REQUIRE(info.IsValid());
+            return f.vm.StringUtf8(f.On(info, "toString", "()Ljava/lang/String;").ref);
+        };
+        const auto uid = VmValue::Int(static_cast<std::int32_t>(f.context->application_uid));
+        const auto uid_bytes = [&](const char* name, const VmValue& owner) {
+            return f.Static("Landroid/net/TrafficStats;", name, "(I)J", {owner}).AsLong();
+        };
+        const auto total = [&](const char* name) {
+            return f.Static("Landroid/net/TrafficStats;", name, "()J").AsLong();
+        };
+        CHECK(lease() == "ipaddr 0.0.0.0 gateway 0.0.0.0 netmask 0.0.0.0 dns1 0.0.0.0 dns2 0.0.0.0 "
+                         "DHCP server 0.0.0.0 lease 0 seconds");
+        CHECK(uid_bytes("getUidRxBytes", uid) == 0);
+
+        HostTcpServer server([](const std::intptr_t socket) {
+            HostTcpServer::SendAll(socket, "echo:" + HostTcpServer::ReceiveSome(socket));
+        });
+        ogplay::test::host_network::RedirectHostNetwork host({"game.test"});
+        VirtualFileSystem vfs;
+        net::GuestNetworkStack stack(vfs, {.mode = net::NetworkMode::online, .host = &host});
+        f.context->network = &stack;
+        CHECK(lease() == "ipaddr 192.168.1.100 gateway 192.168.1.1 netmask 255.255.255.0 dns1 192.168.1.1 dns2 0.0.0.0 "
+                         "DHCP server 192.168.1.1 lease 86400 seconds");
+
+        const auto socket = stack.Socket(net::kAfInet, net::kSockStream, 0);
+        const auto address =
+            net::GuestSocketAddress::Inet4(ogplay::test::host_network::kRedirectAddress, server.Port());
+        REQUIRE(stack.Connect(socket, address) == 0);
+        const std::string ping = "ping";
+        REQUIRE(stack.Send(socket, std::as_bytes(std::span{ping}), 0, nullptr) == 4);
+        std::array<std::byte, 9> reply{};
+        REQUIRE(stack.Receive(socket, reply, net::kMsgWaitAll, nullptr) == 9);
+        CHECK(uid_bytes("getUidTxBytes", uid) == 4);
+        CHECK(uid_bytes("getUidRxBytes", uid) == 9);
+        CHECK(uid_bytes("getUidRxBytes", VmValue::Int(1000)) == 0);
+        CHECK(total("getTotalTxBytes") == 4);
+        CHECK(total("getTotalRxBytes") == 9);
+        CHECK(total("getTotalRxPackets") == -1);
+        f.context->network = nullptr;
     }
 }
 
@@ -332,5 +386,134 @@ TEST_CASE("DVM-209 WifiLock and MulticastLock share quota and retain other owner
         CHECK(f.On(other, "isHeld", "()Z").AsInt());
         f.vm.SetGcIntegration({});
         static_cast<void>(f.vm.CollectGarbage("last multicast lease"));
+    }
+}
+
+TEST_CASE("Wi-Fi Direct service answers every request as an unsupported device") {
+    constexpr auto manager_type = "Landroid/net/wifi/p2p/WifiP2pManager;";
+    constexpr auto initialize =
+        "(Landroid/content/Context;Landroid/os/Looper;Landroid/net/wifi/p2p/WifiP2pManager$ChannelListener;)"
+        "Landroid/net/wifi/p2p/WifiP2pManager$Channel;";
+    const auto listener_signature = [](const char* listener) {
+        return std::string("(Landroid/net/wifi/p2p/WifiP2pManager$Channel;Landroid/net/wifi/p2p/WifiP2pManager$") +
+               listener + ";)V";
+    };
+    for (const auto backend : ogplay::test::InterpreterBackends()) {
+        std::vector<std::int32_t> failures;
+        int peers = 0, connections = 0, groups = 0, persistent_groups = 0;
+        auto listener_decl =
+            IntrinsicClassBuilder::Class("Ltest/WifiP2pListener;", "Ljava/lang/Object;",
+                                         {"Landroid/net/wifi/p2p/WifiP2pManager$ActionListener;",
+                                          "Landroid/net/wifi/p2p/WifiP2pManager$PeerListListener;",
+                                          "Landroid/net/wifi/p2p/WifiP2pManager$ConnectionInfoListener;",
+                                          "Landroid/net/wifi/p2p/WifiP2pManager$GroupInfoListener;",
+                                          "Landroid/net/wifi/p2p/WifiP2pManager$PersistentGroupInfoListener;"});
+        listener_decl.Constructor("()V", [](IntrinsicContext&) { return VmValue::Void(); });
+        listener_decl.VirtualMethod("onSuccess", "()V", [&](IntrinsicContext&) {
+            failures.push_back(-1);
+            return VmValue::Void();
+        });
+        listener_decl.VirtualMethod("onFailure", "(I)V", [&](IntrinsicContext& call) {
+            failures.push_back(call.arguments[0].AsInt());
+            return VmValue::Void();
+        });
+        const auto count_valid = [&listener_decl](const char* name, const char* signature, int& count, bool valid) {
+            listener_decl.VirtualMethod(name, signature, [&count, valid](IntrinsicContext& call) {
+                CHECK(call.arguments[0].ref.IsValid() == valid);
+                ++count;
+                return VmValue::Void();
+            });
+        };
+        count_valid("onPeersAvailable", "(Landroid/net/wifi/p2p/WifiP2pDeviceList;)V", peers, true);
+        count_valid("onConnectionInfoAvailable", "(Landroid/net/wifi/p2p/WifiP2pInfo;)V", connections, true);
+        count_valid("onGroupInfoAvailable", "(Landroid/net/wifi/p2p/WifiP2pGroup;)V", groups, false);
+        count_valid("onPersistentGroupInfoAvailable", "(Landroid/net/wifi/p2p/WifiP2pGroupList;)V", persistent_groups,
+                    true);
+
+        AndroidValueVm f(backend, {std::move(listener_decl).Build()});
+        const auto binder =
+            f.Static("Landroid/os/ServiceManager;", "getService", "(Ljava/lang/String;)Landroid/os/IBinder;",
+                     {VmValue::Ref(f.vm.NewStringUtf8("wifip2p"))})
+                .ref;
+        REQUIRE(binder.IsValid());
+        const auto service =
+            f.Static("Landroid/net/wifi/p2p/IWifiP2pManager$Stub;", "asInterface",
+                     "(Landroid/os/IBinder;)Landroid/net/wifi/p2p/IWifiP2pManager;", {VmValue::Ref(binder)})
+                .ref;
+        const auto manager = f.New(manager_type, "(Landroid/net/wifi/p2p/IWifiP2pManager;)V", {VmValue::Ref(service)});
+        const auto application = f.New("Landroid/content/Context;");
+        const auto listener = f.New("Ltest/WifiP2pListener;");
+        const auto roots = f.vm.ProtectReferences(std::array{service, manager, application, listener});
+        const auto looper = f.Static("Landroid/os/Looper;", "getMainLooper", "()Landroid/os/Looper;");
+        const std::vector arguments{VmValue::Ref(application), looper, VmValue::Ref(VmObjectRef{})};
+
+        for (const auto permission : {"android.permission.ACCESS_WIFI_STATE", "android.permission.CHANGE_WIFI_STATE"}) {
+            const auto denied = f.OnOutcome(manager, "initialize", initialize, arguments);
+            REQUIRE(denied.exception.IsValid());
+            CHECK(f.linker.Class(denied.exception_class).descriptor == "Ljava/lang/SecurityException;");
+            CHECK(denied.exception_message.find(permission) != std::string::npos);
+            f.context->granted_permissions.insert(permission);
+        }
+        const auto miracast = f.OnOutcome(manager, "setMiracastMode", "(I)V", {VmValue::Int(1)});
+        REQUIRE(miracast.exception.IsValid());
+        CHECK(f.linker.Class(miracast.exception_class).descriptor == "Ljava/lang/SecurityException;");
+
+        const auto channel = f.On(manager, "initialize", initialize, arguments).ref;
+        REQUIRE(channel.IsValid());
+        const auto channel_root = f.vm.ProtectReferences(std::array{channel});
+        const auto request = [&](const char* name, const char* type) {
+            f.On(manager, name, listener_signature(type).c_str(), {VmValue::Ref(channel), VmValue::Ref(listener)});
+        };
+        constexpr std::array actions{"discoverPeers", "stopPeerDiscovery",  "cancelConnect",    "createGroup",
+                                     "removeGroup",   "clearLocalServices", "discoverServices", "clearServiceRequests"};
+        for (const auto action : actions)
+            request(action, "ActionListener");
+        request("requestPeers", "PeerListListener");
+        request("requestConnectionInfo", "ConnectionInfoListener");
+        request("requestGroupInfo", "GroupInfoListener");
+        request("requestPersistentGroupInfo", "PersistentGroupInfoListener");
+        CHECK(failures.empty());  // Replies arrive through the Looper, never inline.
+
+        // The remaining actions carry payloads the unsupported state never reads.
+        const auto async = f.linker.FindFieldRecursive(f.model.ObjectClass(channel), "mAsyncChannel",
+                                                       "Lcom/android/internal/util/AsyncChannel;");
+        REQUIRE(async.has_value());
+        const VmObjectRef async_channel{f.model.InstanceSlots(channel)[f.linker.Field(*async).slot].bits};
+        const auto put_listener =
+            f.linker.FindDirectMethod(f.model.ObjectClass(channel), "putListener", "(Ljava/lang/Object;)I");
+        REQUIRE(put_listener.has_value());
+        constexpr std::array payload_actions{"CONNECT",
+                                             "ADD_LOCAL_SERVICE",
+                                             "REMOVE_LOCAL_SERVICE",
+                                             "ADD_SERVICE_REQUEST",
+                                             "REMOVE_SERVICE_REQUEST",
+                                             "SET_DEVICE_NAME",
+                                             "SET_WFD_INFO",
+                                             "START_WPS",
+                                             "START_LISTEN",
+                                             "STOP_LISTEN",
+                                             "DELETE_PERSISTENT_GROUP",
+                                             "SET_CHANNEL"};
+        for (const auto action : payload_actions) {
+            const auto type = f.linker.ResolveDescriptor(manager_type);
+            REQUIRE_FALSE(f.vm.EnsureClassInitialized(type).exception.IsValid());
+            const auto field = f.linker.FindFieldRecursive(type, action, "I");
+            REQUIRE(field.has_value());
+            const auto code = f.linker.Class(type).static_storage[f.linker.Field(*field).slot];
+            const auto key = f.vm.Call(*put_listener, std::array{VmValue::Ref(channel), VmValue::Ref(listener)});
+            REQUIRE_FALSE(key.exception.IsValid());
+            f.On(async_channel, "sendMessage", "(III)V",
+                 {VmValue::Int(static_cast<std::int32_t>(code)), VmValue::Int(0), key.value});
+        }
+        for (int round = 0; round < 2; ++round)
+            REQUIRE_FALSE(ogplay::test::android_value::DispatchFixtureMessages(f.vm, *f.context).has_value());
+
+        // API 19 answers DELETE_PERSISTENT_GROUP with its request code and SET_CHANNEL not at all.
+        CHECK(failures == std::vector<std::int32_t>(actions.size() + payload_actions.size() - 2, 1));
+        CHECK(peers == 1);
+        CHECK(connections == 1);
+        CHECK(groups == 1);
+        CHECK(persistent_groups == 1);
+        CHECK(f.ledger.Unimplemented().empty());
     }
 }

@@ -107,6 +107,12 @@ struct GuestNetworkConfig final {
     base::Logger* logger{};
 };
 
+// Payload bytes exchanged with non-loopback peers since the stack was created.
+struct EgressTraffic final {
+    std::uint64_t received_bytes{};
+    std::uint64_t sent_bytes{};
+};
+
 // Outbound stream of an in-process host service (the WebView proxy upstream).
 // It never enters the guest descriptor table, so the guest cannot see, close or
 // inherit it, and it uses no descriptor number. Every call is nonblocking and
@@ -166,6 +172,9 @@ public:
     // in-process peer changes or the stack stops; it must only signal.
     [[nodiscard]] std::unique_ptr<ServiceStream> OpenServiceStream(const GuestSocketAddress& address,
                                                                    std::function<void()> wake, int* error);
+
+    // Guest sockets and in-process service streams together; peeked bytes are not counted.
+    [[nodiscard]] EgressTraffic Traffic() const;
 
     // Fails every blocked or later operation; used by session teardown.
     void Stop();

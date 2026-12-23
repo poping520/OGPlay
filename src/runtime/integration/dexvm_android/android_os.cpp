@@ -568,6 +568,8 @@ constexpr std::array kLocalServices{
     LocalService{"user", "Lorg/ogplay/framework/LocalUserManagerService;", "Landroid/os/IUserManager$Stub;"},
     LocalService{"vibrator", "Lorg/ogplay/framework/LocalVibratorService;", "Landroid/os/IVibratorService$Stub;"},
     LocalService{"wifi", "Lorg/ogplay/framework/LocalWifiService;", "Landroid/net/wifi/IWifiManager$Stub;"},
+    LocalService{"wifip2p", "Lorg/ogplay/framework/LocalWifiP2pService;",
+                 "Landroid/net/wifi/p2p/IWifiP2pManager$Stub;"},
     LocalService{"window", "Lorg/ogplay/framework/LocalWindowService;", "Landroid/view/IWindowManager$Stub;"},
 };
 

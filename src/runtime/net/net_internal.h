@@ -136,6 +136,8 @@ struct GuestNetworkStack::Core final {
     std::mutex mutex;
     std::condition_variable changed;
     std::atomic<bool> stopped{};
+    std::atomic<std::uint64_t> egress_received{};
+    std::atomic<std::uint64_t> egress_sent{};
     // Bound AF_UNIX names ("p" + path or "a" + abstract name).
     std::map<std::string, std::weak_ptr<SocketState>> unix_names;
     // Bound inet ports by (socket type, port); IPv4 and IPv6 share them.
@@ -143,6 +145,17 @@ struct GuestNetworkStack::Core final {
     std::uint16_t next_ephemeral{32768};
     // Wake signals of open service streams (OpenServiceStream); each only signals.
     std::vector<std::weak_ptr<std::function<void()>>> service_wakes;
+
+    // Account one host socket result and pass it on; errors carry no payload.
+    std::int64_t CountSent(const std::int64_t result) {
+        if (result > 0) egress_sent += static_cast<std::uint64_t>(result);
+        return result;
+    }
+
+    std::int64_t CountReceived(const std::int64_t result, const bool peek = false) {
+        if (result > 0 && !peek) egress_received += static_cast<std::uint64_t>(result);
+        return result;
+    }
 
     // After Stop the VFS may already be retiring the descriptors; only
     // stack waiters are woken then.

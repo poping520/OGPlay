@@ -343,6 +343,8 @@ TEST_CASE("P3 input_method transports commit composing hide and SDL activation")
     auto& f = *fixture;
     auto service = Service(f, "input_method"), ic = f.New("Lprobe/InputContext;"), cl = f.New("Lprobe/ImeClient;");
     const auto roots = f.vm.ProtectReferences(std::array{service, ic, cl});
+    CHECK_FALSE(
+        f.On(service, "getCurrentInputMethodSubtype", "()Landroid/view/inputmethod/InputMethodSubtype;").ref.IsValid());
     f.On(service, "addClient",
          "(Lcom/android/internal/view/IInputMethodClient;Lcom/android/internal/view/IInputContext;II)V",
          {V::Ref(cl), V::Ref(ic), V::Int(10000), V::Int(1)});

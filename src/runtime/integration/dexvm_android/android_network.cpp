@@ -541,8 +541,31 @@ Decl Declare_local_WifiService_Class(const Context& context) {
             return dx::VmValue::Int(11);
         });
     }
+    // API19 WifiService.getDhcpInfo never answers null: without a lease every field is zero.
+    builder.VirtualMethod("getDhcpInfo", "()Landroid/net/DhcpInfo;", [context](dx::IntrinsicContext& call) {
+        RequireServicePermission(context, "ACCESS_WIFI_STATE");
+        auto& vm = call.vm;
+        const auto info = NewPlatformObject(vm, "Landroid/net/DhcpInfo;", "()V", {});
+        if (!IsSimulatedWifiConnected(context)) return dx::VmValue::Ref(info);
+        const auto set = [&](const char* name, const std::uint32_t value) {
+            const auto field = vm.Linker().FindFieldRecursive(vm.Model().ObjectClass(info), name, "I");
+            if (!field) throw dx::DexVmError(dx::DexVmErrorReason::internal_invariant, "DhcpInfo field is missing");
+            vm.Model().InstanceSlots(info)[vm.Linker().Field(*field).slot] = {value, dx::SlotTag::cat1};
+        };
+        // NetworkUtils.inetAddressToInt: the first octet is the low byte. The simulated
+        // /24 router is the .1 host and serves DHCP and DNS.
+        const auto& device = context->network->Config().device_ipv4;
+        const auto address = [&](const std::uint32_t host) {
+            return device[0] | std::uint32_t{device[1]} << 8U | std::uint32_t{device[2]} << 16U | host << 24U;
+        };
+        set("ipAddress", address(device[3]));
+        for (const auto* name : {"gateway", "dns1", "serverAddress"})
+            set(name, address(1));
+        set("netmask", 0x00FFFFFFU);
+        set("leaseDuration", 86400);
+        return dx::VmValue::Ref(info);
+    });
     for (const auto& [name, descriptor] : std::array{
-             std::pair{"getDhcpInfo", "()Landroid/net/DhcpInfo;"},
              std::pair{"getWifiApConfiguration", "()Landroid/net/wifi/WifiConfiguration;"},
              std::pair{"getConfigFile", "()Ljava/lang/String;"},
          }) {
@@ -639,6 +662,162 @@ Decl Declare_local_WifiService_Class(const Context& context) {
         RequireServicePermission(context, "ACCESS_WIFI_STATE");
         return dx::VmValue::Int(!context->device_state.network.multicast_locks.empty());
     });
+    return std::move(builder).Build();
+}
+
+namespace {
+constexpr auto kWifiP2pHandler = "Lorg/ogplay/framework/LocalWifiP2pHandler;";
+
+// WifiP2pManager message codes relative to Protocol.BASE_WIFI_P2P_MANAGER.
+constexpr std::int32_t kWifiP2pBase = 0x22000;
+constexpr std::int32_t kWifiP2pUnsupported = 1;
+
+struct WifiP2pReply {
+    std::int32_t request;
+    std::int32_t reply;
+};
+
+// P2pNotSupportedState: every action fails with P2P_UNSUPPORTED.
+constexpr std::array kWifiP2pFailures{
+    WifiP2pReply{1, 2},    // DISCOVER_PEERS
+    WifiP2pReply{4, 5},    // STOP_DISCOVERY
+    WifiP2pReply{7, 8},    // CONNECT
+    WifiP2pReply{10, 11},  // CANCEL_CONNECT
+    WifiP2pReply{13, 14},  // CREATE_GROUP
+    WifiP2pReply{16, 17},  // REMOVE_GROUP
+    WifiP2pReply{28, 29},  // ADD_LOCAL_SERVICE
+    WifiP2pReply{31, 32},  // REMOVE_LOCAL_SERVICE
+    WifiP2pReply{34, 35},  // CLEAR_LOCAL_SERVICES
+    WifiP2pReply{37, 38},  // ADD_SERVICE_REQUEST
+    WifiP2pReply{40, 41},  // REMOVE_SERVICE_REQUEST
+    WifiP2pReply{43, 44},  // CLEAR_SERVICE_REQUESTS
+    WifiP2pReply{46, 47},  // DISCOVER_SERVICES
+    WifiP2pReply{51, 52},  // SET_DEVICE_NAME
+    WifiP2pReply{54, 54},  // DELETE_PERSISTENT_GROUP: API 19 echoes the request code.
+    WifiP2pReply{59, 60},  // SET_WFD_INFO
+    WifiP2pReply{62, 63},  // START_WPS
+    WifiP2pReply{65, 66},  // START_LISTEN
+    WifiP2pReply{68, 69},  // STOP_LISTEN
+};
+
+dx::VmValue HandleWifiP2pMessage(dx::IntrinsicContext& call) {
+    auto& vm = call.vm;
+    const auto message = dx::IntrinsicCall(call).NonNullRef(0, "message");
+    const auto field = [&](const char* name, const char* descriptor) {
+        const auto id = vm.Linker().FindFieldRecursive(vm.Model().ObjectClass(message), name, descriptor);
+        if (!id) throw dx::DexVmError(dx::DexVmErrorReason::unresolved_reference, name);
+        return vm.Model().InstanceSlots(message)[vm.Linker().Field(*id).slot].bits;
+    };
+    const auto code = static_cast<std::int32_t>(field("what", "I"));
+    const auto listener_key = static_cast<std::int32_t>(field("arg2", "I"));
+    const dx::VmObjectRef target{field("replyTo", "Landroid/os/Messenger;")};
+    const auto target_root = vm.ProtectReferences(std::array{target});
+    const auto reply = [&](std::int32_t what, std::int32_t reason, dx::VmObjectRef payload) {
+        if (!target.IsValid()) return;
+        const auto payload_root = vm.ProtectReferences(std::array{payload});
+        const auto answer =
+            CallAndroidStatic(vm, "Landroid/os/Message;", "obtain",
+                              "(Landroid/os/Handler;IIILjava/lang/Object;)Landroid/os/Message;",
+                              {dx::VmValue::Ref(dx::VmObjectRef{}), dx::VmValue::Int(kWifiP2pBase + what),
+                               dx::VmValue::Int(reason), dx::VmValue::Int(listener_key), dx::VmValue::Ref(payload)})
+                .ref;
+        const auto answer_root = vm.ProtectReferences(std::array{answer});
+        static_cast<void>(CallAndroidMethod(vm, target, "send", "(Landroid/os/Message;)V", {dx::VmValue::Ref(answer)}));
+    };
+
+    const auto request = code - kWifiP2pBase;
+    for (const auto& failure : kWifiP2pFailures) {
+        if (failure.request != request) continue;
+        reply(failure.reply, kWifiP2pUnsupported, dx::VmObjectRef{});
+        return dx::VmValue::Void();
+    }
+    // DefaultState answers queries from its initial, empty state.
+    switch (request) {
+    case 19:  // REQUEST_PEERS
+        reply(20, 0, NewPlatformObject(vm, "Landroid/net/wifi/p2p/WifiP2pDeviceList;", "()V", {}));
+        break;
+    case 21:  // REQUEST_CONNECTION_INFO
+        reply(22, 0, NewPlatformObject(vm, "Landroid/net/wifi/p2p/WifiP2pInfo;", "()V", {}));
+        break;
+    case 23:  // REQUEST_GROUP_INFO
+        reply(24, 0, dx::VmObjectRef{});
+        break;
+    case 57:  // REQUEST_PERSISTENT_GROUP_INFO
+        reply(58, 0, NewPlatformObject(vm, "Landroid/net/wifi/p2p/WifiP2pGroupList;", "()V", {}));
+        break;
+    case 49:    // PING
+    case 71:    // SET_CHANNEL
+        break;  // API 19 sends no reply in this state.
+    default:
+        if (auto* ledger = vm.Ledger())
+            ledger->RecordUnimplemented("dexvm.wifi_p2p.message." + std::to_string(code), 0);
+        break;
+    }
+    return dx::VmValue::Void();
+}
+}  // namespace
+
+// API19 core/jni/android_net_TrafficStats.cpp over the session socket stack, the
+// process's only traffic. Host sockets expose no packet counts: those types answer
+// UNSUPPORTED (-1), as the original does without the kernel's qtaguid files.
+Decl Declare_android_net_TrafficStats_Natives(const Context& context) {
+    constexpr auto flags = dx::kAccPrivate | dx::kAccStatic | dx::kAccNative;
+    constexpr std::int64_t kUnsupported = -1;
+    const auto stat = [context](const bool counted, const std::int32_t type) {
+        if (type != 0 && type != 2) return dx::VmValue::Long(kUnsupported);  // RX_BYTES, TX_BYTES
+        if (!counted || context->network == nullptr) return dx::VmValue::Long(0);
+        const auto traffic = context->network->Traffic();
+        return dx::VmValue::Long(static_cast<std::int64_t>(type == 0 ? traffic.received_bytes : traffic.sent_bytes));
+    };
+    auto builder = dx::IntrinsicClassBuilder::Class("Landroid/net/TrafficStats;", "Ljava/lang/Object;");
+    builder.MergesBootClass();
+    builder.StaticMethod(
+        "nativeGetTotalStat", "(I)J",
+        [stat](dx::IntrinsicContext& call) { return stat(true, call.arguments[0].AsInt()); }, flags);
+    builder.StaticMethod(
+        "nativeGetIfaceStat", "(Ljava/lang/String;I)J",
+        [stat](dx::IntrinsicContext& call) {
+            const auto interface = call.vm.StringUtf8(dx::IntrinsicCall(call).NonNullRef(0, "iface"));
+            if (interface == "lo") return dx::VmValue::Long(kUnsupported);  // Loopback is not counted.
+            return stat(interface == "wlan0", call.arguments[1].AsInt());
+        },
+        flags);
+    builder.StaticMethod(
+        "nativeGetUidStat", "(II)J",
+        [stat, context](dx::IntrinsicContext& call) {
+            return stat(call.arguments[0].AsInt() == static_cast<std::int32_t>(context->application_uid),
+                        call.arguments[1].AsInt());
+        },
+        flags);
+    return std::move(builder).Build();
+}
+
+Decl Declare_local_WifiP2pHandler_Class(const Context&) {
+    auto builder = dx::IntrinsicClassBuilder::Class(kWifiP2pHandler, "Landroid/os/Handler;");
+    builder.Constructor("(Landroid/os/Looper;)V", [](dx::IntrinsicContext& call) {
+        return CallAndroidStatic(call.vm, "Landroid/os/Handler;", "<init>", "(Landroid/os/Looper;)V",
+                                 {dx::VmValue::Ref(call.receiver), call.arguments[0]});
+    });
+    builder.VirtualMethod("handleMessage", "(Landroid/os/Message;)V", HandleWifiP2pMessage);
+    return std::move(builder).Build();
+}
+
+// The simulated phone has no android.hardware.wifi.direct feature, so the service
+// stays in API 19's P2pNotSupportedState and never broadcasts P2P state changes.
+Decl Declare_local_WifiP2pService_Class(const Context& context) {
+    auto builder = dx::IntrinsicClassBuilder::Class("Lorg/ogplay/framework/LocalWifiP2pService;",
+                                                    "Landroid/net/wifi/p2p/IWifiP2pManager$Stub;");
+    builder.VirtualMethod("getMessenger", "()Landroid/os/Messenger;", [context](dx::IntrinsicContext& call) {
+        RequireServicePermission(context, "ACCESS_WIFI_STATE");
+        RequireServicePermission(context, "CHANGE_WIFI_STATE");
+        auto& handler = context->singletons["wifi_p2p_handler"];
+        if (!handler.IsValid())
+            handler = NewPlatformObject(call.vm, kWifiP2pHandler, "(Landroid/os/Looper;)V",
+                                        {dx::VmValue::Ref(EnsureMainLooper(call.vm, context))});
+        return dx::VmValue::Ref(NewPlatformObject(call.vm, "Landroid/os/Messenger;", "(Landroid/os/Handler;)V",
+                                                  {dx::VmValue::Ref(handler)}));
+    });
+    DenyServiceMethod(builder, "setMiracastMode", "(I)V", "CONNECTIVITY_INTERNAL");
     return std::move(builder).Build();
 }
 

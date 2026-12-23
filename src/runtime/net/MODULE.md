@@ -27,6 +27,8 @@ socket 对象与描述符号；AF_UNIX 与回环在进程内实现，其他目�
   与 Connect 同一网络策略和 `runtime.net` 出口日志：回环连到进程内监听者，其他地址须联网模式。
   进程内对端变化或 Stop 时调用 `wake`（任意线程、可能持栈锁，只能发信号）；联网时宿主 socket 只暴露
   给就绪等待。Stop 后全部调用 EBADF。
+- `Traffic()`：创建以来与非回环对端收发的载荷字节数，含 guest socket 与服务流；窥视、回环和 AF_UNIX 不计，
+  宿主 socket 不提供包数与协议头开销。
 - `NetworkMode`：`disabled`（`network_policy=disabled`，CLI 默认；启动器设置默认 allow）、`loopback`、`online`（`allow`）。
 
 ## 不变量

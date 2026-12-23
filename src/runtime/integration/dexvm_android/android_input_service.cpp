@@ -602,8 +602,9 @@ Decl Declare_local_InputMethodService_Class(const Context& context) {
         b.VirtualMethod(name, "()Ljava/util/List;", [](dx::IntrinsicContext& c) {
             return V::Ref(NewPlatformObject(c.vm, "Ljava/util/ArrayList;", "()V", {}));
         });
-    RejectUnsupportedServiceMethod(b, "com.android.internal.view.IInputMethodManager", "getCurrentInputMethodSubtype",
-                                   "()Landroid/view/inputmethod/InputMethodSubtype;");
+    // No input method is installed, so the service has no current method id to take a subtype from.
+    b.VirtualMethod("getCurrentInputMethodSubtype", "()Landroid/view/inputmethod/InputMethodSubtype;",
+                    [](dx::IntrinsicContext&) { return V::Ref(dx::VmObjectRef{}); });
     RejectUnsupportedServiceMethod(b, "com.android.internal.view.IInputMethodManager",
                                    "getEnabledInputMethodSubtypeList", "(Ljava/lang/String;Z)Ljava/util/List;");
     RejectUnsupportedServiceMethod(b, "com.android.internal.view.IInputMethodManager", "getLastInputMethodSubtype",

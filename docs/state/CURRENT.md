@@ -1,6 +1,6 @@
 # 当前状态
 
-更新：2026-12-22。
+更新：2026-12-23。
 
 本文件是项目当前状态的快照：只写“现在怎样”，不写过程。修改时覆盖对应行，不追加流水；
 跨会话在办事项写入任务单，完成后的过程、验证明细及证据留在提交说明中。能力见 [capabilities.toml](../../capabilities.toml)，
@@ -31,6 +31,7 @@ Linux x64 第一阶段：release CLI 与 dev 单元测试可构建，HAL、WebVi
 
 | 游戏 | 平台 | 到达点 | 阻塞 / 待办 | 任务 |
 | --- | --- | --- | --- | --- |
+| 英雄城堡 1.00.14.4 (`com.foursakenmedia.heroesandcastles`) | macOS | Release/threaded 存档副本，未再触发 `wifip2p` 服务缺失引起的 NPE，呈现 900 帧、退出 0 | 画面、关卡与长时运行未验，本地无线联机不支持。证据 `.local/wifip2p-heroes/run.log` | — |
 | 青璃 1.0.11 (`com.netease.qingli`) | Windows | Release/threaded 离线存档副本已写入 TinyDB，进入欢迎页并触发登录。关闭网络提示后达到 1550 帧上限，退出码 0 | 离线时 MPay 报访问网络出错，关闭后仍在欢迎页。后段约 3 帧/秒，PhysX 报布料模拟超时。在线登录、主菜单和玩法未验。证据 `.local/qingli-owner-20261222/dialog/` | — |
 | Red Ball 4 1.0.75 (`com.FDGEntertainment.redball4.gp`) | macOS | Release/threaded 联网全新沙盒，开启 Google Play，未再触发 GMS 定位连接失败引起的 NPE，呈现 900 帧、退出 0 | 画面、关卡与长时运行未验。证据 `.local/gms-location/redball4.log` | — |
 | Stick Hero 1.5 (`com.ketchapp.stickhero`) | macOS | Release/threaded，内购可用，未再触发商品详情为空引起的 NPE，呈现 600 帧、退出 0 | 画面、关卡、商店与长时运行未验。证据 `.local/play-sku-details/sku-com.ketchapp.stickhero.log` | — |

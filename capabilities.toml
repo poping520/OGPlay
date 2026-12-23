@@ -1711,8 +1711,13 @@ note = "ROM Socket/ServerSocket/DatagramSocket/SocketFactory（PlainSocketImpl�
 
 [dexvm.connectivity_offline]
 status = "partial"
-test = "tools/bootdex/build_bootdex.py check; tools.android_payload_current; tests/dexvm/android_context_services_tests.cpp#DVM-241; tests/dexvm/android_value_tests.cpp#DVM-98; tests/dexvm/android_wifi_locks_tests.cpp#Offline WifiInfo; tests/runtime/jni_android_platform_tests.cpp#DVM-241; tests/dexvm/network_sqlite_tests.cpp#DVM-343"
-note = "ROM ConnectivityManager 查询 framework-res 的 Wi-Fi 与 GSM 移动系列。离线：无 SIM、移动数据关闭、Wi-Fi 开启未连接、活动网络 null、断开粘性快照。联网模式（socket 栈 online 且 Wi-Fi 开启）：活动网络为已连接 Wi-Fi（SSID OGPlay、设备 IPv4、wlan0），粘性广播同为已连接，关闭 Wi-Fi 即断开。"
+test = "tools/bootdex/build_bootdex.py check; tools.android_payload_current; tests/dexvm/android_context_services_tests.cpp#DVM-241; tests/dexvm/android_value_tests.cpp#DVM-98; tests/dexvm/android_wifi_locks_tests.cpp#Offline WifiInfo; tests/dexvm/android_wifi_locks_tests.cpp#Wi-Fi Direct; tests/dexvm/android_wifi_locks_tests.cpp#DhcpInfo; tests/runtime/jni_android_platform_tests.cpp#DVM-241; tests/dexvm/network_sqlite_tests.cpp#DVM-343"
+note = "ROM ConnectivityManager 查询 framework-res 的 Wi-Fi 与 GSM 移动系列。离线：无 SIM、移动数据关闭、Wi-Fi 开启未连接、活动网络 null、断开粘性快照。联网模式（socket 栈 online 且 Wi-Fi 开启）：活动网络为已连接 Wi-Fi（SSID OGPlay、设备 IPv4、wlan0），粘性广播同为已连接，关闭 Wi-Fi 即断开。Wi-Fi Direct 按不支持的设备应答。DhcpInfo 与 TrafficStats 字节数同源，包数和移动流量不支持。"
+
+[dexvm.capture_absent_facade]
+status = "partial"
+test = "tests/dexvm/android_capture_tests.cpp"
+note = "ROM Camera、CamcorderProfile、AudioRecord 与 MediaRecorder 按无摄像头、麦克风无法打开的设备应答：摄像头数量 0，AudioRecord 停在未初始化，MediaRecorder 接受配置但 start 失败。不采集宿主画面或声音。"
 
 [dexvm.apache_http_bootdex]
 status = "partial"

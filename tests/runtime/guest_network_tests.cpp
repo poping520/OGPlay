@@ -285,7 +285,11 @@ TEST_CASE("NET-05 online sockets use the host egress with the device address") {
     CHECK(std::to_integer<int>(error[0]) == 0);
     f.vfs.SetNonBlocking(socket, false);
     CHECK(f.Send(socket, "ping") == 4);
+    CHECK(f.Receive(socket, nullptr, net::kMsgPeek) == "echo:ping");
+    CHECK(f.stack.Traffic().received_bytes == 0);
     CHECK(f.Receive(socket) == "echo:ping");
+    CHECK(f.stack.Traffic().sent_bytes == 4);
+    CHECK(f.stack.Traffic().received_bytes == 9);
     net::GuestSocketAddress local;
     REQUIRE(f.stack.LocalName(socket, local) == 0);
     CHECK(net::FormatNumericAddress(local) == "192.168.1.100");
@@ -458,6 +462,8 @@ TEST_CASE("NET-08 online service streams use the host egress and expose readines
     }
     REQUIRE(count == 9);
     CHECK(std::string(reinterpret_cast<const char*>(buffer.data()), 9) == "echo:ping");
+    CHECK(f.stack.Traffic().sent_bytes == 4);
+    CHECK(f.stack.Traffic().received_bytes == 9);
     CHECK(f.stack.Socket(net::kAfInet, net::kSockStream, 0) == probe);
     CHECK(server.Accepted() == 1);
 }

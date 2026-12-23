@@ -261,6 +261,7 @@ set(OGPLAY_TEST_SOURCES
     tests/dexvm/fast_code_tests.cpp
     tests/dexvm/egl_facade_tests.cpp
     tests/dexvm/audio_track_tests.cpp
+    tests/dexvm/android_capture_tests.cpp
     tests/dexvm/scheduler_tests.cpp
     tests/dexvm/android_context_services_tests.cpp
     tests/dexvm/android_intent_uri_tests.cpp

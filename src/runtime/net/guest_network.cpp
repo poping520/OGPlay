@@ -712,7 +712,7 @@ std::int64_t GuestSocket::SendStream(const std::span<const std::byte> bytes, con
     while (written < bytes.size()) {
         if (const auto host = state.host) {
             lock.unlock();
-            const auto sent = host->Send(bytes.subspan(written));
+            const auto sent = core.CountSent(host->Send(bytes.subspan(written)));
             lock.lock();
             if (sent >= 0) {
                 written += static_cast<std::size_t>(sent);
@@ -755,7 +755,7 @@ std::int64_t GuestSocket::ReceiveStream(const std::span<std::byte> bytes, const 
         if (state.shut_read) return static_cast<std::int64_t>(read);
         if (const auto host = state.host) {
             lock.unlock();
-            const auto received = host->Receive(bytes.subspan(read), peek);
+            const auto received = core.CountReceived(host->Receive(bytes.subspan(read), peek), peek);
             lock.lock();
             if (received == 0) return static_cast<std::int64_t>(read);
             if (received > 0) {
@@ -856,7 +856,7 @@ std::int64_t GuestSocket::SendDatagram(const std::span<const std::byte> bytes, c
     }
     const auto host = state.host;
     lock.unlock();
-    return host->SendTo(bytes, ToHost(target));
+    return core.CountSent(host->SendTo(bytes, ToHost(target)));
 }
 
 std::int64_t GuestSocket::ReceiveDatagram(const std::span<std::byte> bytes, const int flags, GuestSocketAddress* source,
@@ -885,7 +885,7 @@ std::int64_t GuestSocket::ReceiveDatagram(const std::span<std::byte> bytes, cons
         if (const auto host = state.host) {
             lock.unlock();
             hal::HostSocketAddress from;
-            const auto received = host->ReceiveFrom(bytes, peek, from);
+            const auto received = core.CountReceived(host->ReceiveFrom(bytes, peek, from), peek);
             lock.lock();
             if (received >= 0) {
                 if (source != nullptr) *source = FromHost(from, state.domain);
@@ -1033,7 +1033,7 @@ public:
         if (!state_->connected) return state_->connecting ? -kEagain : -kEnotconn;
         if (host_) {
             lock.unlock();
-            return host_->Send(bytes);
+            return core_->CountSent(host_->Send(bytes));
         }
         if (!state_->tx || state_->tx->read_closed) return -kEpipe;
         const auto room = kLocalQueueCapacity - std::min(kLocalQueueCapacity, state_->tx->data.size());
@@ -1050,7 +1050,7 @@ public:
         if (!state_->connected) return state_->connecting ? -kEagain : -kEnotconn;
         if (host_) {
             lock.unlock();
-            return host_->Receive(bytes, false);
+            return core_->CountReceived(host_->Receive(bytes, false));
         }
         if (!state_->rx) return -kEnotconn;
         auto& channel = *state_->rx;
@@ -1678,6 +1678,10 @@ bool GuestNetworkStack::IsSocket(const int descriptor) const {
 
 GuestResolveResult GuestNetworkStack::Resolve(const std::string_view name, const std::function<bool()>& cancelled) {
     return ResolveName(*core_, name, cancelled);
+}
+
+EgressTraffic GuestNetworkStack::Traffic() const {
+    return {core_->egress_received.load(), core_->egress_sent.load()};
 }
 
 std::optional<std::string> GuestNetworkStack::ReverseLookup(const GuestSocketAddress& address) {

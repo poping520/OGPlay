@@ -44,7 +44,7 @@ guest 主线程在独立宿主线程持续执行 ROM Looper.loop。session 提�
   无匹配或纯 Java APK 可走 generic startup，ABI 只由 APK inventory resolver 决定。
 - `LoadDevicePreset(directory, id)` / `LoadDevicePresetText`：读取 data/devices schema 1 设备预设，
   严格校验键、类型、范围，fingerprint 必须与 brand/name/device/build id/incremental 一致（与 tools/validate_devices.py 相同），未知字段失败；
-  当前只有 Build 身份供运行时使用，cpu/gpu/display/memory 表仅校验并保留。
+  Build 身份、cpuinfo 身份、内核选项、GL 字符串与纹理族供运行时使用，核数、display、memory 仅校验并保留。
 - `TitleProfileCatalog::LoadDirectory`：稳定加载目录，校验非法及交叠身份；已删除旧的
   单根库 exact adapter，前端只投影 profile id。
   `LoadOptionalDirectory` 在目录缺失时返回空 catalog，已有目录使用相同校验。
@@ -165,8 +165,8 @@ exit/exit_group 的真实退出码与展开规则保持。Stop 失败仍 join、
 取消不冒充卸载，native finalization 失败仍报告。
 
 AndroidAppProcess 在 native 创建前由封存 Manifest 的 supports-gl-texture 决定默认厂商
-压缩族：明确的单一已支持 ATC/PVRTC 声明（可伴 ETC1）收窄发布，无/未知/多厂商声明
-保持 all。ASTC（LDR/HDR）声明不参与选族，只请求发布 ASTC LDR；未声明的应用不发布。
+压缩族：明确的单一已支持 ATC/PVRTC/S3TC 声明（可伴 ETC1）收窄发布，无/未知/多厂商声明
+采用请求中设备预设的格式族，预设未指定时为 all。ASTC（LDR/HDR）声明不参与选族，只请求发布 ASTC LDR；未声明的应用不发布。
 记录声明及策略来源，不会发布的未知声明记 warn；Profile 不提供纹理格式覆盖，不按名称猜资源。
 各族的发布内容见[压缩纹理格式族](../gles/MODULE.md#压缩纹理格式族)。
 

@@ -1,0 +1,48 @@
+schema = 1
+id = "tegranote-p1640"
+label = "NVIDIA Tegra Note 7"
+description = "TegraNote-P1640 · Tegra 4 · ULP GeForce"
+
+[product]
+manufacturer = "NVIDIA"
+brand = "nvidia"
+name = "tn7_114gp"
+model = "TegraNote-P1640"
+device = "tegranote"
+board = "tegranote"
+cpu_abi = "armeabi-v7a"
+
+[build]
+product = "tegranote"
+id = "KTU84Q"
+version_incremental = "19090_427.9267"
+display_id = "KTU84Q"
+fingerprint = "nvidia/tn7_114gp/tegranote:4.4.4/KTU84Q/19090_427.9267:user/release-keys"
+version_release = "4.4.4"
+version_sdk = 19
+
+[cpu]
+name = "Tegra 4 T114"
+cpuinfo_hardware = "tegratab"
+midr = "0x412fc0f2"
+cores = 4
+
+[board]
+hardware = "tegratab"
+platform = "tegra4"
+
+[kernel]
+config = ["CONFIG_ARM=y", "CONFIG_IKCONFIG=y", "CONFIG_IKCONFIG_PROC=y", "CONFIG_ARCH_TEGRA=y", "CONFIG_ARCH_TEGRA_11x_SOC=y", "CONFIG_SMP=y", "CONFIG_VFP=y", "CONFIG_VFPv3=y", "CONFIG_NEON=y"]
+
+[gpu]
+vendor = "NVIDIA Corporation"
+renderer = "NVIDIA Tegra"
+compressed_textures = "s3tc"
+
+[display]
+width = 800
+height = 1280
+density_dpi = 213
+
+[memory]
+ram_mb = 1024

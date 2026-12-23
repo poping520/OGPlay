@@ -339,8 +339,12 @@ CompressedTextureCapabilities BuildCompressedTextureCapabilities(const std::span
                                                                  const CompressedTexturePolicy policy,
                                                                  const int client_version) {
     using Family = CompressedTextureFamily;
-    if (policy.family != Family::all && policy.family != Family::atc && policy.family != Family::pvrtc)
+    if (policy.family != Family::all && policy.family != Family::atc && policy.family != Family::pvrtc &&
+        policy.family != Family::s3tc)
         throw std::invalid_argument("invalid compressed texture family");
+    const auto serves = [&policy](const Family vendor) {
+        return policy.family == Family::all || policy.family == vendor;
+    };
 
     struct FormatRange final {
         std::int32_t first, last;
@@ -366,16 +370,25 @@ CompressedTextureCapabilities BuildCompressedTextureCapabilities(const std::span
     constexpr std::int32_t etc1 = 0x8d64;
     const std::array rows{
         ExtensionRow{kEtc1Extension, true, true, Announced::all, {{{etc1, etc1}, {etc1, etc1}}}},
-        ExtensionRow{kPvrtcExtension,
-                     policy.family != Family::atc,
-                     true,
-                     Announced::all,
-                     {{{0x8c00, 0x8c03}, {0x8c00, 0x8c03}}}},
+        ExtensionRow{
+            kPvrtcExtension, serves(Family::pvrtc), true, Announced::all, {{{0x8c00, 0x8c03}, {0x8c00, 0x8c03}}}},
         ExtensionRow{kAtcExtension,
-                     policy.family != Family::pvrtc,
+                     serves(Family::atc),
                      true,
                      Announced::all,
                      {{{kAtcRgb, kAtcRgbaExplicit}, {kAtcRgbaInterpolated, kAtcRgbaInterpolated}}}},
+        // Native only, and announced only for the family itself: `all` keeps applications that
+        // probe S3TC first on the formats every host decodes.
+        ExtensionRow{kDxt1Extension,
+                     policy.family == Family::s3tc,
+                     false,
+                     Announced::all,
+                     {{{0x83f0, 0x83f1}, {0x83f0, 0x83f1}}}},
+        ExtensionRow{kS3tcExtension,
+                     policy.family == Family::s3tc,
+                     false,
+                     Announced::all,
+                     {{{0x83f0, 0x83f3}, {0x83f0, 0x83f3}}}},
         // 14 block sizes, linear and sRGB; native only. KHR ASTC extends GLES2 and later.
         ExtensionRow{kAstcLdrExtension, policy.astc, false, Announced::gles2, {{{0x93b0, 0x93bd}, {0x93d0, 0x93dd}}}},
         // Core in GLES 1.1 and independent of the vendor families; optional and rarely announced later.

@@ -107,6 +107,39 @@ void Expect(const std::string& value, const std::string_view expected, const std
     return value;
 }
 
+[[nodiscard]] gles::CompressedTextureFamily ParseTextureFamily(const std::string_view text) {
+    using Family = gles::CompressedTextureFamily;
+    for (const auto family : {Family::all, Family::atc, Family::pvrtc, Family::s3tc})
+        if (text == gles::CompressedTextureFamilyName(family)) return family;
+    Fail("gpu.compressed_textures", "must be all, atc, pvrtc or s3tc");
+}
+
+// CONFIG_<NAME>=<value>; at most 64 unique lines of 128 printable bytes without spaces.
+[[nodiscard]] std::vector<std::string> KernelConfig(const Table& table) {
+    constexpr std::string_view field = "kernel.config", prefix = "CONFIG_";
+    const auto* values = std::get_if<detail::TomlValue::Array>(&Require(table, "config", field).value);
+    if (values == nullptr || values->size() > 64) Fail(field, "must be an array of at most 64 strings");
+    std::vector<std::string> result;
+    for (const auto& value : *values) {
+        const auto* line = std::get_if<std::string>(&value.value);
+        const auto equals = line == nullptr ? std::string::npos : line->find('=');
+        bool valid = equals != std::string::npos && line->size() <= 128 && line->starts_with(prefix) &&
+                     equals > prefix.size() && equals + 1U < line->size() && Printable(*line, true) &&
+                     line->find(' ') == std::string::npos;
+        for (std::size_t index = prefix.size(); valid && index < equals; ++index) {
+            const auto character = (*line)[index];
+            valid = (character >= 'A' && character <= 'Z') || (character >= 'a' && character <= 'z') ||
+                    (character >= '0' && character <= '9') || character == '_';
+        }
+        if (!valid) Fail(field, "entries must be CONFIG_<NAME>=<value>");
+        for (const auto& previous : result)
+            if (std::string_view(previous).substr(0, equals + 1U) == std::string_view(*line).substr(0, equals + 1U))
+                Fail(field, "repeats an option");
+        result.push_back(*line);
+    }
+    return result;
+}
+
 // The fingerprint restates the other fields, as Android's build system composes it:
 // <brand>/<name>/<device>:4.4.4/<build.id>/<build.version_incremental>:user/release-keys
 void ValidateFingerprint(const runtime::SimulatedDeviceState::BuildIdentity& build) {
@@ -128,10 +161,11 @@ DevicePreset LoadDevicePresetText(const std::string_view text, const std::string
     } catch (const std::exception& error) {
         Fail("file", error.what());
     }
-    detail::ValidateExactTableKeys(
-        root, "device preset",
-        {"schema", "id", "label", "description", "product", "build", "cpu", "board", "gpu", "display", "memory"},
-        {"schema", "id", "label", "description", "product", "build", "cpu", "board", "gpu", "display", "memory"});
+    detail::ValidateExactTableKeys(root, "device preset",
+                                   {"schema", "id", "label", "description", "product", "build", "cpu", "board",
+                                    "kernel", "gpu", "display", "memory"},
+                                   {"schema", "id", "label", "description", "product", "build", "cpu", "board",
+                                    "kernel", "gpu", "display", "memory"});
     static_cast<void>(Integer(root, "schema", "schema", 1, 1));
     DevicePreset preset;
     preset.id = Text(root, "id", "id", 64);
@@ -170,8 +204,10 @@ DevicePreset LoadDevicePresetText(const std::string_view text, const std::string
     const auto& board = Section(root, "board", {"hardware", "platform"});
     build.hardware = Text(board, "hardware", "board.hardware", kPropertyBytes, true);
     build.board_platform = Text(board, "platform", "board.platform", kPropertyBytes, true);
-    const auto& gpu = Section(root, "gpu", {"vendor", "renderer"});
-    preset.gpu = {Text(gpu, "vendor", "gpu.vendor", 128, true), Text(gpu, "renderer", "gpu.renderer", 128, true)};
+    const auto& gpu = Section(root, "gpu", {"vendor", "renderer", "compressed_textures"});
+    preset.gpu = {Text(gpu, "vendor", "gpu.vendor", 128, true), Text(gpu, "renderer", "gpu.renderer", 128, true),
+                  ParseTextureFamily(Text(gpu, "compressed_textures", "gpu.compressed_textures", 16, true))};
+    preset.kernel_config = KernelConfig(Section(root, "kernel", {"config"}));
     const auto& display = Section(root, "display", {"width", "height", "density_dpi"});
     preset.display = {Integer(display, "width", "display.width", 240, 4096),
                       Integer(display, "height", "display.height", 240, 4096),

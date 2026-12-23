@@ -647,6 +647,7 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
             cpu_config.frequency_mhz,
             {cpu_config.execution.limit_parallelism, cpu_config.execution.max_mticks_per_second},
             {device.cpu.cpuinfo_hardware, device.cpu.midr}};
+        app_request.proc_facts.kernel_config = device.kernel_config;
         app_request.manifest = manifest;
         app_request.native_libraries = libraries;
         app_request.system_libraries = system_sources;
@@ -708,6 +709,7 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                                         .display_mode = direct_presentation ? gles::EglDisplayMode::window
                                                                             : gles::EglDisplayMode::headless,
                                         .direct_presentation = direct_presentation,
+                                        .compressed_texture_policy = device.gpu.compressed_textures,
                                         .frame_period_ns = frame_period_ns,
                                         .gl_vendor = device.gpu.vendor,
                                         .gl_renderer = device.gpu.renderer};

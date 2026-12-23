@@ -110,6 +110,7 @@ export function shownGroups<G extends readonly [string, ...string[]]>(groups: re
 const DEVICE_PRESETS: Record<string, string> = {
   'gt-i9100': 'Galaxy S2 (GT-I9100)', 'gt-i9300': 'Galaxy S3 (GT-I9300)', 'gt-i9500': 'Galaxy S4 (GT-I9500)',
   'gt-i9505': 'Galaxy S4 (GT-I9505)', 'sm-g900f': 'Galaxy S5 (SM-G900F)',
+  'nexus-7-2012': 'Nexus 7 2012 (Tegra 3)', 'tegranote-p1640': 'Tegra Note 7 (Tegra 4)',
 };
 export function choiceLabel(field: SettingField, value: string): string {
   if (field.key === 'device_preset') return DEVICE_PRESETS[value] ?? value;

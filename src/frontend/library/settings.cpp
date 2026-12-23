@@ -404,7 +404,7 @@ const std::vector<SettingDefinition>& SettingDefinitions() {
          "device",
          "Device preset",
          std::string("gt-i9300"),
-         {"gt-i9100", "gt-i9300", "gt-i9500", "gt-i9505", "sm-g900f"},
+         {"gt-i9100", "gt-i9300", "gt-i9500", "gt-i9505", "sm-g900f", "nexus-7-2012", "tegranote-p1640"},
          0,
          0,
          "Phone the game sees: Build model, manufacturer and fingerprint (ro.product.* / ro.build.*); applied on next launch",

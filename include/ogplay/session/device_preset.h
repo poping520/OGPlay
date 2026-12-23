@@ -5,7 +5,9 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
+#include "ogplay/gles/compressed_texture_capabilities.h"
 #include "ogplay/runtime/integration/dexvm_android.h"
 
 namespace ogplay::session {
@@ -17,7 +19,7 @@ public:
 
 // One data/devices/<id>.toml (schema 1; tools/validate_devices.py is the
 // executable schema). The runtime consumes the Build identity (including
-// [board]), the cpuinfo identity and the GL strings; cpu name/cores, display
+// [board]), the cpuinfo identity, the kernel options and the GL identity; cpu name/cores, display
 // and memory are validated and kept for display or later consumers.
 struct DevicePreset final {
     std::string id, label, description;
@@ -32,6 +34,8 @@ struct DevicePreset final {
 
     struct Gpu final {
         std::string vendor, renderer;  // GL_VENDOR / GL_RENDERER
+        // Vendor texture family for applications that declare none.
+        gles::CompressedTextureFamily compressed_textures{gles::CompressedTextureFamily::all};
     } gpu;
 
     struct Display final {
@@ -39,6 +43,7 @@ struct DevicePreset final {
     } display;
 
     std::uint32_t ram_mb{};
+    std::vector<std::string> kernel_config;  // /proc/config.gz lines; empty: the file does not exist
 };
 
 inline constexpr std::string_view kDefaultDevicePresetId = "gt-i9300";

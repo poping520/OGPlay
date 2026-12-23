@@ -66,6 +66,7 @@
 #include "runtime/integration/api19_linker_view.h"
 #include "runtime/boundary/modules/module_catalog.h"
 #include "runtime/integration/guest_cpu_environment.h"
+#include "runtime/integration/guest_kernel_config.h"
 #include "runtime/syscall/guest_path_reader.h"
 
 namespace ogplay::runtime {
@@ -808,6 +809,12 @@ public:
                                                      [](std::span<std::byte>) -> std::size_t { return 0; },
                                                      {.discard_writes = true, .seek_returns_zero = true});
         cpu_environment_.Publish(*filesystem_);
+        if (const auto& options = request.proc_facts.kernel_config; !options.empty()) {
+            auto contents = CompressKernelConfig(options);
+            const auto size = contents.size();
+            proc_kernel_config_ = filesystem_->RegisterGeneratedReadOnly(
+                "/proc/config.gz", size, [contents = std::move(contents)] { return contents; });
+        }
         proc_maps_ =
             filesystem_->RegisterGeneratedReadOnly("/proc/self/maps", 1024U * 1024U, [this] { return ProcMaps(); });
         // Linux 3.4 proc_pid_cmdline returns at most one page.
@@ -3118,6 +3125,7 @@ private:
     memory::AddressSpace address_space_;
     // Declared after address_space_: provider revocation precedes memory teardown,
     // including constructor failure. Callback captures only the address space.
+    std::unique_ptr<VfsGeneratedFileRegistration> proc_kernel_config_;
     std::unique_ptr<VfsGeneratedFileRegistration> proc_maps_;
     std::unique_ptr<VfsGeneratedFileRegistration> proc_cmdline_;
     std::unique_ptr<VfsGeneratedFileRegistration> proc_limits_;

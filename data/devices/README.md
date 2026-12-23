@@ -4,9 +4,9 @@
 游戏通过 `android.os.Build`、`SystemProperties` 和 native `__system_property_get` 读到同一份身份。
 GUI 的 `device_preset` 设置与 CLI `run-apk --device-preset <id>` 选择模板，默认 `gt-i9300`。
 
-运行时消费 `[product]`、`[build]`、`[board]`、`[cpu]` 的 cpuinfo 身份和 `[gpu]`：游戏经 Build/getprop/
+运行时消费 `[product]`、`[build]`、`[board]`、`[cpu]` 的 cpuinfo 身份、`[kernel]` 和 `[gpu]`：游戏经 Build/getprop/
 `__system_property_get` 读到机型，经 `/proc/cpuinfo` 读到 Hardware 与 MIDR，经 `glGetString` 读到
-GL_VENDOR/GL_RENDERER。`cpu.name`、`cpu.cores`、`[display]`、`[memory]` 只做校验，不改变核数、屏幕或内存
+GL_VENDOR/GL_RENDERER，经 `/proc/config.gz` 读到内核选项；`gpu.compressed_textures` 决定未声明纹理格式的应用看到哪一族厂商扩展。`cpu.name`、`cpu.cores`、`[display]`、`[memory]` 只做校验，不改变核数、屏幕或内存
 （核数与主频仍由各自设置控制）。cpuinfo 的 `Features` 固定为 Dynarmic 实际执行能力，不随模板变化。
 
 ## 校验
@@ -44,7 +44,9 @@ python tools/validate_devices.py --devices data/devices
 | `cpu` | `cpuinfo_hardware` | `/proc/cpuinfo` 的 `Hardware` 行；1..64 bytes 可打印 ASCII |
 | `cpu` | `midr` | cpuinfo 的 implementer/variant/part/revision；`0x` + 8 位小写十六进制，architecture 位（19:16）须为 `f` |
 | `board` | `hardware`, `platform` | `ro.hardware`（`Build.HARDWARE`）、`ro.board.platform`；属性文本 |
+| `kernel` | `config` | `/proc/config.gz` 的内容，每项一行 `CONFIG_<名称>=<值>`（无空格，至多 128 bytes，不重复，最多 64 项）；空数组表示内核未开放该文件 |
 | `gpu` | `vendor`, `renderer` | `GL_VENDOR`、`GL_RENDERER`；1..128 bytes 可打印 ASCII |
+| `gpu` | `compressed_textures` | `all`、`atc`、`pvrtc`、`s3tc`；APK 清单明确声明的单一格式族优先，见[压缩纹理格式族](../../src/gles/MODULE.md#压缩纹理格式族) |
 | `display` | `width`, `height`, `density_dpi` | 竖屏逻辑像素 240..4096；密度 72..960（尚未消费） |
 | `memory` | `ram_mb` | 128..8192 MiB（尚未消费） |
 
@@ -60,6 +62,17 @@ python tools/validate_devices.py --devices data/devices
 | `gt-i9500` | Galaxy S4 | Exynos 5410 / PowerVR SGX 544MP | UNIVERSAL5410 / A15 r2p3 | 1080×1920 / 480 | 2048 MiB / 4 |
 | `gt-i9505` | Galaxy S4 | Snapdragon 600 / Adreno 320 | SAMSUNG JF / Krait r1p0 | 1080×1920 / 480 | 2048 MiB / 4 |
 | `sm-g900f` | Galaxy S5 | Snapdragon 801 / Adreno 330 | Qualcomm MSM8974PRO-AC / Krait r2p1 | 1080×1920 / 480 | 2048 MiB / 4 |
+| `nexus-7-2012` | Nexus 7 (2012) | Tegra 3 / ULP GeForce | grouper / A9 r2p9 | 800×1280 / 213 | 1024 MiB / 4 |
+| `tegranote-p1640` | Tegra Note 7 | Tegra 4 / ULP GeForce | tegratab / A15 r2p2 | 800×1280 / 213 | 1024 MiB / 4 |
+
+两款 Tegra 模板用于只认 NVIDIA 设备的 THD 游戏，默认模板不变。cpuinfo、GL 字符串及 ETC1/DXT1/S3TC
+（无 PVRTC、ATC）取自[公开的真机记录](https://dench.flatlib.jp/opengl/cpugpu)；Tegra 4 真机的 GL_RENDERER 就是
+`NVIDIA Tegra`，不带代号。与真机的差异：
+
+- Nexus 7 的 4.1/4.2 内核开放 `/proc/config.gz`，4.4 内核关闭了它（`CONFIG_IKCONFIG_PROC=n`）；部分 THD 游戏靠该文件
+  识别 Tegra，模板按开放的版本提供，且只列出代表性选项。
+- `GL_NV_*` 扩展未实现，不公布。
+- Tegra Note 7 的 `ro.board.platform` 未找到原厂固件记录，按平台名填写。
 
 `ro.product.*` 与 `ro.build.product` 取自各机型国际版的真实值。运行时固定为 4.4.4，而这些机型都没有
 官方 4.4.4 固件，因此 fingerprint 按真实格式合成：版本段统一为 4.4.4/KTU84Q（本仓库 ROM 的

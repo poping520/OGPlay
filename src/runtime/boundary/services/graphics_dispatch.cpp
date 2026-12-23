@@ -283,6 +283,13 @@ void LogCompressedTextureCapabilities(gles::AngleFrame& frame, base::Logger* log
                       {{"context", static_cast<std::uint64_t>(frame.NativeContext())},
                        {"extension", std::string(gles::kAstcLdrExtension)}},
                       {base::RateLimitMode::none});
+    if (capabilities.policy.family == gles::CompressedTextureFamily::s3tc &&
+        std::ranges::find(capabilities.extensions, gles::kS3tcExtension) == capabilities.extensions.end())
+        logger->Write(base::LogLevel::warn, "runtime.gles.capabilities",
+                      "S3TC textures are selected but the host cannot provide them", {},
+                      {{"context", static_cast<std::uint64_t>(frame.NativeContext())},
+                       {"extension", std::string(gles::kS3tcExtension)}},
+                      {base::RateLimitMode::none});
 }
 
 class AndroidBoundaryGles::Impl final {

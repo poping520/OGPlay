@@ -31,9 +31,13 @@ cores = 2
 hardware = "smdk4210"
 platform = "exynos4"
 
+[kernel]
+config = []
+
 [gpu]
 vendor = "ARM"
 renderer = "Mali-400 MP"
+compressed_textures = "all"
 
 [display]
 width = 480

@@ -31,7 +31,7 @@ class DevicePresetTests(unittest.TestCase):
                     if mode == "missing":
                         del table[key]
                     else:
-                        table[key] = []
+                        table[key] = None
                     with self.subTest(path=path, key=key, mode=mode), self.assertRaises(PresetError):
                         validate_fields(value, SCHEMA)
                 if isinstance(rule, dict):
@@ -59,6 +59,17 @@ class DevicePresetTests(unittest.TestCase):
                     value = copy.deepcopy(self.good)
                     (value if group is None else value[group])[key] = number
                     validate_fields(value, SCHEMA)
+
+    def test_kernel_config(self):
+        value = copy.deepcopy(self.good)
+        for config in [[], ["CONFIG_ARCH_TEGRA=y", "CONFIG_HZ=100"]]:
+            value["kernel"]["config"] = config
+            validate_fields(value, SCHEMA)
+        for config in [["ARCH=y"], ["CONFIG_A"], ["CONFIG_A=b c"], [1], ["CONFIG_A=y", "CONFIG_A=n"],
+                       [f"CONFIG_{i}=y" for i in range(65)]]:
+            value["kernel"]["config"] = config
+            with self.subTest(config=config[:2]), self.assertRaises(PresetError):
+                validate_fields(value, SCHEMA)
 
     def test_text_boundaries(self):
         for text in ["", " ", " padded", "a\n", "a\x7f", "中" * 43]:

@@ -7,6 +7,8 @@
 #include <string>
 #include <cstring>
 
+#include "zlib.h"
+
 #include "ogplay/cpu/dynarmic.h"
 #include "ogplay/memory/bus.h"
 #include "ogplay/runtime/dexvm/guest_memory.h"
@@ -26,6 +28,20 @@ std::string ReadCpuFile(runtime::VirtualFileSystem& fs, const std::string& path)
         text.append(reinterpret_cast<const char*>(buffer.data()), size);
     }
     fs.Close(fd);
+    return text;
+}
+
+std::string GunzipText(std::string bytes) {
+    z_stream stream{};
+    stream.next_in = reinterpret_cast<Bytef*>(bytes.data());
+    stream.avail_in = static_cast<uInt>(bytes.size());
+    REQUIRE(inflateInit2(&stream, 15 + 16) == Z_OK);
+    std::string text(4096, '\0');
+    stream.next_out = reinterpret_cast<Bytef*>(text.data());
+    stream.avail_out = static_cast<uInt>(text.size());
+    CHECK(inflate(&stream, Z_FINISH) == Z_STREAM_END);
+    text.resize(stream.total_out);
+    inflateEnd(&stream);
     return text;
 }
 }  // namespace
@@ -223,6 +239,7 @@ TEST_CASE("BND-42 real API19 Bionic sysconf shares process CPU facts and retains
     runtime::VirtualFileSystem fs;
     runtime::AndroidGuestProcessRequest request{19, modules, {}, 64, 36, 1000000, 1, &fs, {}};
     request.proc_facts.cpu = {4, 1500};
+    request.proc_facts.kernel_config = {"CONFIG_ARCH_TEGRA=y", "CONFIG_NEON=y"};
     SUBCASE("unrestricted") {}
     SUBCASE("BND-43 execution limits") {
         request.proc_facts.cpu.execution = {true, 1};
@@ -234,6 +251,9 @@ TEST_CASE("BND-42 real API19 Bionic sysconf shares process CPU facts and retains
     CHECK(process->Invoke({function, {39}}).return_value == 4096);
     CHECK(process->Invoke({function, {0xffffffffU}}).return_value == 0xffffffffU);
     CHECK(ReadCpuFile(fs, "/sys/devices/system/cpu/online") == "0-3\n");
+    const auto config = GunzipText(ReadCpuFile(fs, "/proc/config.gz"));
+    CHECK(config.starts_with("#\n"));
+    CHECK(config.ends_with("\nCONFIG_ARCH_TEGRA=y\nCONFIG_NEON=y\n"));
     process->Stop();
 }
 

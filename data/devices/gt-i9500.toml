@@ -31,9 +31,13 @@ cores = 4
 hardware = "universal5410"
 platform = "exynos5"
 
+[kernel]
+config = []
+
 [gpu]
 vendor = "Imagination Technologies"
 renderer = "PowerVR SGX 544MP"
+compressed_textures = "all"
 
 [display]
 width = 1080

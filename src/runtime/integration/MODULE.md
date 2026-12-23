@@ -47,6 +47,8 @@ Revision/Serial 为无板级信息时的零值，不采样宿主。API19 `syscon
 不修改原 ELF 指令。DexVM bridge 从该进程取得核数，禁止另用宿主硬件事实。
 同一 Cortex-A9 模型向信号 binding 注入 PL0 UNDEFINED 分类，仅对非法编码、PL0 不可访问的
 CP15 和不存在的协处理器启用同步 SIGILL，见 ADR-0079。
+`GuestProcFacts::kernel_config` 非空时以 gzip 文本发布只读 `/proc/config.gz`；为空则该文件不存在，等同未启用
+`CONFIG_IKCONFIG_PROC` 的内核。内容只来自设备预设，不读取宿主内核。
 不支持统计负载、热插拔、调频控制或周期精确模拟，见 ADR-0080。
 
 `GuestNetworkEnvironment` 从会话 offline_connectivity 与 socket 栈模式派生不可变接口表：离线只有

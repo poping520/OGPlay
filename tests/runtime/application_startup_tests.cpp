@@ -483,6 +483,19 @@ TEST_CASE("BND54 CPU texture declarations resolve vendor family without a Profil
     facts.supported_gl_textures = {"GL_OES_compressed_ETC1_RGB8_texture"};
     CHECK(session::ResolveManifestCompressedTexturePolicy(facts) == Family::all);
 
+    // Every S3TC spelling names one family; the device's family fills in when the APK names none.
+    facts.supported_gl_textures = {"GL_EXT_texture_compression_dxt1", "GL_EXT_texture_compression_dxt5",
+                                   "GL_EXT_texture_compression_s3tc"};
+    CHECK(session::ResolveManifestCompressedTexturePolicy(facts) == Family::s3tc);
+    CHECK(session::ResolveManifestCompressedTexturePolicy(facts, Family::pvrtc) == Family::s3tc);
+    facts.supported_gl_textures.push_back("GL_IMG_texture_compression_pvrtc");
+    CHECK(session::ResolveManifestCompressedTexturePolicy(facts) == Family::all);
+    CHECK(session::ResolveManifestCompressedTexturePolicy(facts, Family::s3tc) == Family::s3tc);
+    facts.supported_gl_textures = {"GL_AMD_compressed_ATC_texture"};
+    CHECK(session::ResolveManifestCompressedTexturePolicy(facts, Family::s3tc) == Family::atc);
+    facts.supported_gl_textures.clear();
+    CHECK(session::ResolveManifestCompressedTexturePolicy(facts, Family::s3tc) == Family::s3tc);
+
     // ASTC requests its announcement without taking part in the family choice.
     using Policy = gles::CompressedTexturePolicy;
     facts.supported_gl_textures = {"GL_KHR_texture_compression_astc_hdr"};

@@ -31,9 +31,13 @@ cores = 4
 hardware = "qcom"
 platform = "msm8974"
 
+[kernel]
+config = []
+
 [gpu]
 vendor = "Qualcomm"
 renderer = "Adreno (TM) 330"
+compressed_textures = "all"
 
 [display]
 width = 1080

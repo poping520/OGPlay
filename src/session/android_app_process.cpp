@@ -233,10 +233,11 @@ std::unordered_set<std::string> ResolveAndroidAppPermissions(const loader::Andro
     }
 }
 
-gles::CompressedTexturePolicy ResolveManifestCompressedTexturePolicy(const loader::AndroidManifestFacts& manifest) {
+gles::CompressedTexturePolicy ResolveManifestCompressedTexturePolicy(const loader::AndroidManifestFacts& manifest,
+                                                                     const gles::CompressedTextureFamily device) {
     using Family = gles::CompressedTextureFamily;
-    gles::CompressedTexturePolicy policy;
-    bool atc{}, pvrtc{}, unknown{};
+    gles::CompressedTexturePolicy policy{device};
+    bool atc{}, pvrtc{}, s3tc{}, unknown{};
     for (const auto& extension : manifest.supported_gl_textures) {
         if (extension == gles::kAstcLdrExtension || extension == gles::kAstcHdrExtension)
             policy.astc = true;
@@ -244,10 +245,13 @@ gles::CompressedTexturePolicy ResolveManifestCompressedTexturePolicy(const loade
             atc = true;
         else if (extension == gles::kPvrtcExtension)
             pvrtc = true;
+        else if (gles::IsS3tcDeclaration(extension))
+            s3tc = true;
         else if (extension != gles::kEtc1Extension)
             unknown = true;
     }
-    if (!unknown && atc != pvrtc) policy.family = atc ? Family::atc : Family::pvrtc;
+    if (!unknown && int{atc} + int{pvrtc} + int{s3tc} == 1)
+        policy.family = atc ? Family::atc : pvrtc ? Family::pvrtc : Family::s3tc;
     return policy;
 }
 
@@ -280,7 +284,9 @@ public:
         const auto play_license_response = request.platform.play_license_response;
         const auto play_license_compat = request.platform.play_license_compat;
         const auto play_billing_available = request.platform.play_billing_available;
-        request.boundary_options.compressed_texture_policy = ResolveManifestCompressedTexturePolicy(manifest);
+        const auto device_family = request.boundary_options.compressed_texture_policy.family;
+        request.boundary_options.compressed_texture_policy =
+            ResolveManifestCompressedTexturePolicy(manifest, device_family);
         if (request.logger != nullptr) {
             std::string declarations, unknown;
             const auto append = [](std::string& list, const std::string& extension) {
@@ -291,13 +297,17 @@ public:
                 append(declarations, extension);
                 if (extension != gles::kEtc1Extension && extension != gles::kAtcExtension &&
                     extension != gles::kPvrtcExtension && extension != gles::kAstcLdrExtension &&
-                    extension != gles::kAstcHdrExtension)
+                    extension != gles::kAstcHdrExtension && !gles::IsS3tcDeclaration(extension))
                     append(unknown, extension);
             }
             const auto [family, astc] = request.boundary_options.compressed_texture_policy;
+            using Family = gles::CompressedTextureFamily;
+            const auto* source = ResolveManifestCompressedTexturePolicy(manifest).family != Family::all ? "manifest"
+                                 : device_family != Family::all                                         ? "device"
+                                                                                                        : "default";
             request.logger->Write(base::LogLevel::info, "session.app_process", "compressed texture policy", {},
                                   {{"family", std::string(gles::CompressedTextureFamilyName(family))},
-                                   {"source", family != gles::CompressedTextureFamily::all ? "manifest" : "default"},
+                                   {"source", source},
                                    {"astc_declared", astc},
                                    {"declared_extensions", declarations}},
                                   {base::RateLimitMode::none});

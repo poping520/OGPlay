@@ -4,6 +4,7 @@
 #include <array>
 #include <optional>
 #include <string>
+#include <vector>
 #include "ogplay/runtime/common/guest_cpu_config.h"
 
 namespace ogplay::runtime {
@@ -23,6 +24,9 @@ struct GuestProcFacts final {
     std::optional<std::uint32_t> memory_cached_kb;
     std::uint32_t memory_buffers_kb{};
     GuestMemoryPressurePolicy memory_pressure;
+    // CONFIG_NAME=value lines of the simulated kernel, published gzip-compressed as
+    // /proc/config.gz. Empty models a kernel built without CONFIG_IKCONFIG_PROC.
+    std::vector<std::string> kernel_config;
 };
 
 struct GuestMemorySnapshot final {

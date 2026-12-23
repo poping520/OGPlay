@@ -164,7 +164,8 @@ describe('play license and billing rows', () => {
 });
 describe('device preset row', () => {
   it('names each preset by the phone it models', () => {
-    const preset = field('device_preset', 'gt-i9300', ['gt-i9100', 'gt-i9300', 'gt-i9500', 'gt-i9505', 'sm-g900f']);
+    const preset = field('device_preset', 'gt-i9300', ['gt-i9100', 'gt-i9300', 'gt-i9500', 'gt-i9505', 'sm-g900f', 'nexus-7-2012']);
+    expect(displayValue(preset, 'nexus-7-2012')).toBe('Nexus 7 2012 (Tegra 3)');
     expect(displayValue(preset, 'gt-i9300')).toBe('Galaxy S3 (GT-I9300)');
     expect(displayValue(preset, 'gt-i9505')).toBe('Galaxy S4 (GT-I9505)');
   });

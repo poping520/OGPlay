@@ -16,7 +16,10 @@ PROPERTY = 91
 # ARMv7 MIDR as 0x + 8 lowercase hex digits; bits 19:16 must be 0xf (CPUID scheme).
 MIDR = re.compile(r"0x[0-9a-f]{8}")
 BUILD_TOKEN = re.compile(r"[A-Za-z0-9._-]+")
+# One .config line: CONFIG_<NAME>=<value>, at most 128 bytes.
+KERNEL_OPTION = re.compile(r"(?=.{1,128}\Z)CONFIG_[A-Za-z0-9_]+=[!-~]+")
 # Exact keys and scalar rules are the executable schema 1 definition.
+# ("lines", n, pattern) is an array of at most n strings that fully match pattern.
 # Integers use inclusive bounds; strings use UTF-8 byte limits or finite choices.
 # ("prop", n) strings are guest-visible ASCII (system properties, cpuinfo, GL strings): printable, at most n bytes.
 SCHEMA = {
@@ -35,7 +38,9 @@ SCHEMA = {
     },
     "cpu": {"name": (str, 128), "cpuinfo_hardware": ("prop", 64), "midr": ("prop", 10), "cores": (int, 1, 32)},
     "board": {"hardware": ("prop", PROPERTY), "platform": ("prop", PROPERTY)},
-    "gpu": {"vendor": ("prop", 128), "renderer": ("prop", 128)},
+    "kernel": {"config": ("lines", 64, KERNEL_OPTION)},
+    "gpu": {"vendor": ("prop", 128), "renderer": ("prop", 128),
+            "compressed_textures": (str, {"all", "atc", "pvrtc", "s3tc"})},
     "display": {"width": (int, 240, 4096), "height": (int, 240, 4096),
                 "density_dpi": (int, 72, 960)},
     "memory": {"ram_mb": (int, 128, 8192)},
@@ -61,6 +66,13 @@ def validate_fields(value: object, schema: dict, prefix: str = "") -> None:
             if type(item) is not str or not item or item != item.strip() or len(item) > rule[1] \
                     or any(not 32 <= ord(c) <= 126 for c in item):
                 raise PresetError(f"{field}: expected 1..{rule[1]} printable ASCII bytes without padding")
+            continue
+        if rule[0] == "lines":
+            if type(item) is not list or len(item) > rule[1] \
+                    or any(type(line) is not str or not rule[2].fullmatch(line) for line in item):
+                raise PresetError(f"{field}: expected at most {rule[1]} CONFIG_<NAME>=<value> strings")
+            if len({line.split("=", 1)[0] for line in item}) != len(item):
+                raise PresetError(f"{field}: repeats an option")
             continue
         if type(item) is not rule[0]:  # bool must not pass as an integer.
             raise PresetError(f"{field}: expected {rule[0].__name__}")

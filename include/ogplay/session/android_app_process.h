@@ -59,6 +59,8 @@ struct AndroidAppProcessRequest final {
     // Caller mounts system data before creating the process.
     runtime::VirtualFileSystem* filesystem{};
     std::function<void(std::string_view)> progress;
+    // compressed_texture_policy.family names the simulated device's family; the APK
+    // declarations take precedence over it and decide the rest of the policy.
     runtime::AndroidBoundaryOptions boundary_options;
     audio::JavaSoundPoolMixer::EncodedResourceLoader sound_resource_loader;
     runtime::A32GuestCallSliceObserver guest_call_slice_observer;
@@ -83,10 +85,12 @@ public:
                                                                            runtime::VirtualFileSystem& filesystem);
 
 // A sole known vendor family in APK declarations narrows automatic exposure.
-// Absent, ambiguous or unknown facts keep all. An ASTC declaration does not take
-// part in the family choice; it only requests the ASTC announcement.
+// Absent, ambiguous or unknown facts keep the simulated device's family. An ASTC
+// declaration does not take part in the family choice; it only requests the ASTC
+// announcement.
 [[nodiscard]] gles::CompressedTexturePolicy
-ResolveManifestCompressedTexturePolicy(const loader::AndroidManifestFacts& manifest);
+ResolveManifestCompressedTexturePolicy(const loader::AndroidManifestFacts& manifest,
+                                       gles::CompressedTextureFamily device = gles::CompressedTextureFamily::all);
 
 // Owns the complete generic APK startup chain. Create prepares the rootless
 // native shell, dynamic loader and DexVM; Java execution remains explicit.

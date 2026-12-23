@@ -247,6 +247,7 @@ set(OGPLAY_TEST_SOURCES
     tests/session/profile_apk_tests.cpp
     tests/session/profile_entry_scope_tests.cpp
     tests/session/session_tests.cpp
+    tests/session/device_preset_tests.cpp
     tests/session/title_profile_tests.cpp
     tests/dexvm/class_loader_tests.cpp
     tests/dexvm/class_name_codec_tests.cpp
@@ -392,7 +393,7 @@ add_dependencies(ogplay_app_tests ogplay_stage_data ogplay_dexvm_fixtures)
 
 ogplay_add_test_executable(ogplay_tests ${OGPLAY_TEST_SOURCES})
 target_link_libraries(ogplay_tests PRIVATE
-    OGPlay::Frontend OGPlay::Cpu OGPlay::Gles OGPlay::Loader OGPlay::Runtime OGPlay::Resources OGPlay::Video Skia::Skia
+    OGPlay::Frontend OGPlay::Cpu OGPlay::Gles OGPlay::Loader OGPlay::Runtime OGPlay::Resources OGPlay::Video Skia::Skia ogplay_zlib
 )
 target_include_directories(ogplay_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/samples/m1_guest/include

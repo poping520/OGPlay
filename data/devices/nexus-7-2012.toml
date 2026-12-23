@@ -1,0 +1,48 @@
+schema = 1
+id = "nexus-7-2012"
+label = "Google Nexus 7 (2012)"
+description = "Nexus 7 · Tegra 3 · ULP GeForce"
+
+[product]
+manufacturer = "asus"
+brand = "google"
+name = "nakasi"
+model = "Nexus 7"
+device = "grouper"
+board = "grouper"
+cpu_abi = "armeabi-v7a"
+
+[build]
+product = "grouper"
+id = "KTU84Q"
+version_incremental = "1227136"
+display_id = "KTU84Q"
+fingerprint = "google/nakasi/grouper:4.4.4/KTU84Q/1227136:user/release-keys"
+version_release = "4.4.4"
+version_sdk = 19
+
+[cpu]
+name = "Tegra 3 T30L"
+cpuinfo_hardware = "grouper"
+midr = "0x412fc099"
+cores = 4
+
+[board]
+hardware = "grouper"
+platform = "tegra3"
+
+[kernel]
+config = ["CONFIG_ARM=y", "CONFIG_IKCONFIG=y", "CONFIG_IKCONFIG_PROC=y", "CONFIG_ARCH_TEGRA=y", "CONFIG_ARCH_TEGRA_3x_SOC=y", "CONFIG_SMP=y", "CONFIG_VFP=y", "CONFIG_VFPv3=y", "CONFIG_NEON=y"]
+
+[gpu]
+vendor = "NVIDIA Corporation"
+renderer = "NVIDIA Tegra 3"
+compressed_textures = "s3tc"
+
+[display]
+width = 800
+height = 1280
+density_dpi = 213
+
+[memory]
+ram_mb = 1024

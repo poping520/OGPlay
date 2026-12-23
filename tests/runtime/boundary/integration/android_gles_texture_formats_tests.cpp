@@ -1,3 +1,6 @@
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -765,6 +768,42 @@ TEST_CASE("BND54 texture family queries uploads and context lifetimes agree") {
         REQUIRE(f.Call("libEGL.so", "eglDestroyContext", {1, previous}) == 1U);
         REQUIRE(f.Call("libEGL.so", "eglDestroySurface", {1, surface}) == 1U);
     }
+}
+
+TEST_CASE("S3TC family agrees across extension strings and uploads in every context version") {
+    if (!ogplay::gles::IsNativeAngleEglAvailable()) return;
+    BoundaryFixture f(1, nullptr, {}, true, {}, false, ogplay::gles::CompressedTextureFamily::s3tc);
+    REQUIRE(f.Call("libEGL.so", "eglInitialize", {1}) == 1U);
+    const auto surface = AuditSurface(f);
+    for (const auto version : {1U, 2U, 3U}) {
+        CAPTURE(version);
+        const auto context = AuditContext(f, version);
+        AuditBind(f, context, surface);
+        const ogplay::memory::GuestAddress address{AuditGl(f, "glGetString", {0x1F03})};
+        std::string extensions(f.memory.CStringLength(address, 4096, 1), '\0');
+        f.memory.Read(address, std::as_writable_bytes(std::span(extensions)), 1);
+        const auto has = [&](const std::string_view name) { return extensions.find(name) != extensions.npos; };
+        const bool usable = has("GL_EXT_texture_compression_s3tc");
+        // A host without S3TC says so instead of leaving the application without textures silently.
+        CHECK(f.logger.Snapshot(ogplay::base::LogLevel::warn, "runtime.gles.capabilities").empty() == usable);
+#if defined(__APPLE__) && TARGET_OS_OSX
+        CHECK(usable);
+#endif
+        CHECK_FALSE(has("GL_IMG_texture_compression_pvrtc"));
+        CHECK_FALSE(has("GL_AMD_compressed_ATC_texture"));
+        AuditGl(f, "glGenTextures", {1, f.output.Value()});
+        AuditGl(f, "glBindTexture", {0x0DE1, f.bus.Read32(f.output, 1)});
+        const auto bytes = f.output.Add(1024);
+        const std::array<std::byte, 16> block{};
+        f.memory.Write(bytes, block, 1);
+        AuditGl(f, "glCompressedTexImage2D", {0x0DE1, 0, 0x83f3, 4, 4, 0, 16, bytes.Value()});
+        CHECK(AuditGl(f, "glGetError") == (usable ? 0U : 0x0500U));
+        AuditGl(f, "glCompressedTexImage2D", {0x0DE1, 0, 0x8c93, 4, 4, 0, 16, bytes.Value()});
+        CHECK(AuditGl(f, "glGetError") == 0x0500U);
+        REQUIRE(f.Call("libEGL.so", "eglMakeCurrent", {1, 0, 0, 0}) == 1U);
+        REQUIRE(f.Call("libEGL.so", "eglDestroyContext", {1, context}) == 1U);
+    }
+    REQUIRE(f.Call("libEGL.so", "eglDestroySurface", {1, surface}) == 1U);
 }
 
 TEST_CASE("BND54 declared ASTC agrees across extension strings formats and uploads") {

@@ -915,6 +915,35 @@ TEST_CASE("BND54 compressed policy preserves reported GLES3 core formats") {
     CHECK(std::count(all.formats.begin(), all.formats.end(), 0x8c00) == 1);
 }
 
+TEST_CASE("S3TC family announces DXT names to every context only when the host decodes them") {
+    using namespace ogplay::gles;
+    using Family = CompressedTextureFamily;
+    const std::array<std::int32_t, 6> native{0x83f0, 0x83f1, 0x83f2, 0x83f3, 0x8c00, 0x9278};
+    const auto has = [](const auto& extensions, const std::string_view extension) {
+        return std::ranges::count(extensions, extension) == 1;
+    };
+    const auto s3tc = BuildCompressedTextureCapabilities(native, Family::s3tc, 2);
+    for (const auto* extensions : {&s3tc.extensions, &s3tc.gles1_extensions}) {
+        CHECK(has(*extensions, kEtc1Extension));
+        CHECK(has(*extensions, kDxt1Extension));
+        CHECK(has(*extensions, kS3tcExtension));
+        CHECK_FALSE(has(*extensions, kPvrtcExtension));
+        CHECK_FALSE(has(*extensions, kAtcExtension));
+    }
+    for (const auto format : {0x83f0, 0x83f1, 0x83f2, 0x83f3})
+        CHECK(std::ranges::count(s3tc.formats, format) == 1);
+    for (const auto format : {0x8c00, 0x8c92, 0x9278})
+        CHECK(std::ranges::count(s3tc.formats, format) == 0);
+    // The other families keep S3TC out of their announcements.
+    for (const auto family : {Family::all, Family::atc, Family::pvrtc})
+        CHECK_FALSE(has(BuildCompressedTextureCapabilities(native, family, 2).extensions, kS3tcExtension));
+    // Without DXT3/5 only the DXT1 promise holds; without any native format neither does.
+    const auto partial = BuildCompressedTextureCapabilities(std::span(native).first(2), Family::s3tc, 2);
+    CHECK(has(partial.extensions, kDxt1Extension));
+    CHECK_FALSE(has(partial.extensions, kS3tcExtension));
+    CHECK_FALSE(has(BuildCompressedTextureCapabilities({}, Family::s3tc, 2).extensions, kDxt1Extension));
+}
+
 TEST_CASE("BND54 ASTC is announced only when declared and completely backed") {
     using namespace ogplay::gles;
     using Family = CompressedTextureFamily;

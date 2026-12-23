@@ -165,6 +165,9 @@ public:
           libdl_override_module_(call_services_, options.dynamic_link) {
         graphics_context_.compressed_texture_policy = options.compressed_texture_policy;
         graphics_context_.logger = options.logger;
+        // EGL_NV_system_time ships with the Tegra driver.
+        if (options.gl_vendor == "NVIDIA Corporation" && options.gl_renderer.starts_with("NVIDIA Tegra"))
+            egl_context_.nv_system_time_ns = std::move(options.monotonic_nanos);
         gl_identity_ = {options.gl_vendor, options.gl_renderer};
         gles_dispatch_.SetGuestGlIdentity(gl_identity_);
         graphics_context_.submit_unswapped_work = &ServiceSubmitUnswappedWork;

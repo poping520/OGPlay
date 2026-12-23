@@ -245,6 +245,7 @@ std::vector<dexvm::IntrinsicClassDecl> AndroidIntrinsicCatalog(const std::shared
         Declare_local_AudioService_Class(context),
         Declare_local_MediaRouterService_Class(context),
         Declare_android_media_AudioTrack_Natives(context),
+        Declare_android_media_ToneGenerator_Natives(context),
         Declare_android_hardware_Camera_Natives(context),
         Declare_android_media_AudioRecord_Natives(context),
         Declare_android_media_CamcorderProfile_Natives(context),

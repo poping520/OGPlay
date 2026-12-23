@@ -264,6 +264,7 @@ std::string EglModule::GuestExtensionsLocked() {
             result += ' ';
         }
     }
+    if (context_.nv_system_time_ns) result += "EGL_NV_system_time ";
     return result;
 }
 

@@ -217,6 +217,8 @@ struct AndroidBoundaryOptions final {
     // GL_VENDOR / GL_RENDERER from the device preset; empty keeps ANGLE's strings.
     std::string gl_vendor;
     std::string gl_renderer;
+    // The guest's CLOCK_MONOTONIC. EGL_NV_system_time reads it when the GPU identity is NVIDIA Tegra.
+    std::function<std::uint64_t()> monotonic_nanos{};
 };
 
 struct FrameReadbackFilter final {

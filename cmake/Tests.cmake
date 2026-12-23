@@ -239,6 +239,7 @@ set(OGPLAY_TEST_SOURCES
     tests/audio/encoded_music_tests.cpp
     tests/audio/java_sound_pool_mixer_tests.cpp
     tests/audio/open_sles_pcm_mixer_tests.cpp
+    tests/audio/tone_generator_tests.cpp
     tests/session/audio_output_pump_tests.cpp
     tests/video/video_player_tests.cpp
     tests/video/ffmpeg_video_player_tests.cpp

@@ -1617,6 +1617,7 @@ public:
             return owner->Invoke(frame).return_value;
         };
         options.ledger = &owner->ledger_;
+        options.monotonic_nanos = [owner] { return (*owner->dispatcher_.uptime_nanos_binding)(); };
         options.loopers.create_pipe = [owner]() -> std::optional<std::array<std::int32_t, 2>> {
             try {
                 const auto pipe = owner->filesystem_->CreatePipe();

@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -54,6 +55,8 @@ struct EglBoundaryContext final {
     gles::EglDisplayMode display_mode{gles::EglDisplayMode::headless};
     std::shared_ptr<DirectPresentation> direct_presentation;
     std::uint64_t (*certify_presentation)(void*, memory::GuestAddress, std::uint32_t, std::uint32_t){};
+    // Set only when the simulated driver has EGL_NV_system_time.
+    std::function<std::uint64_t()> nv_system_time_ns{};
 };
 
 class EglModule final {
@@ -109,7 +112,7 @@ private:
 
     void PublishPresentation(const PresentationTarget& target, std::vector<std::uint8_t> rgba8) noexcept;
     static void RetirePresentation(std::shared_ptr<SurfacePresentation> presentation);
-    BoundaryResult UnsupportedClock(const A32CallFrame& call);
+    BoundaryResult SystemClock(const A32CallFrame& call, bool frequency);
 
     struct ThreadState final {
         std::uint32_t error{0x3000U};

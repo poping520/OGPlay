@@ -209,6 +209,7 @@ void RegisterSkiaStateTables(dx::Interpreter& vm, const Context& context);
 [[nodiscard]] Decl Declare_local_AudioService_Class(const Context& context);
 [[nodiscard]] Decl Declare_local_MediaRouterService_Class(const Context& context);
 [[nodiscard]] Decl Declare_android_media_AudioTrack_Natives(const Context& context);
+[[nodiscard]] Decl Declare_android_media_ToneGenerator_Natives(const Context& context);
 [[nodiscard]] Decl Declare_android_hardware_Camera_Natives(const Context& context);
 [[nodiscard]] Decl Declare_android_media_AudioRecord_Natives(const Context& context);
 [[nodiscard]] Decl Declare_android_media_CamcorderProfile_Natives(const Context& context);

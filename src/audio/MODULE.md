@@ -58,6 +58,9 @@
   即使预取环已满也推进 play_index、产生完成回调并更新 GetState，不推进播放位置。
   Clear 丢弃它且不回调，STOPPED 保留未交还块，PAUSED 不拉取。诊断队列字节包含尚保留的
   尾部字节，随整块退役一起移除；零帧块在交还时移除全部字节，消费帧统计只计实际播放的整帧。
+- `ToneGeneratorMixer`：按 API19 `ToneGenerator.cpp` 的音调表、分段时长和定点振荡器合成单声道音调，
+  混入输出累加器；每个实例独立音量，`Start` 替换当前音调，`Stop` 按原版在一个块内淡出，两者都不等待音频回调。
+  设备无运营商国家码，区域音调只用 CEPT 变体。
 - `DecodeWav`：解码有界 RIFF/WAVE PCM8/16 mono/stereo，拒绝压缩 WAVE。
 - `ExternalAudioDecoder`：生产由集成层注入 FFmpeg，用于 MP3 和 MP4/M4A AAC。读取有界的交错 S16
   PCM 块并支持回到流首，audio 模块无需链接 video。MP3 支持 ID3v1/ID3v2，允许 ID3v1 前的无帧尾部填充，

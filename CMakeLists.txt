@@ -287,6 +287,7 @@ ogplay_add_module(ogplay_audio Audio
     src/audio/open_sles_pcm_mixer.cpp
     src/audio/ogg_vorbis.cpp
     src/audio/pcm_mix.cpp
+    src/audio/tone_generator.cpp
     src/audio/wav.cpp
     src/audio/encoded_audio.cpp
     src/audio/encoded_music.cpp

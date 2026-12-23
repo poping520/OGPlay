@@ -36,6 +36,7 @@
 
 #include "ogplay/audio/java_sound_pool_mixer.h"
 #include "ogplay/audio/open_sles_pcm_mixer.h"
+#include "ogplay/audio/tone_generator.h"
 #include "ogplay/loader/apk.h"
 #include "ogplay/loader/apk_manifest.h"
 #include "ogplay/loader/binary_xml.h"
@@ -871,6 +872,7 @@ struct DexVmAndroidContext final {
         virtual void Retire() {}
     };
 
+    audio::ToneGeneratorMixer tones;
     std::unordered_map<std::uint32_t, std::shared_ptr<MediaNative>> media_natives;
     std::unordered_map<std::uint32_t, MediaPlayerState> media_players;
     std::uint64_t next_encoded_audio_lease{1U};
@@ -1152,6 +1154,9 @@ void SyncAudioStreamGains(DexVmAndroidContext& context);
 [[nodiscard]] std::size_t MixVideoPcmIntoAccumulator(DexVmAndroidContext& context,
                                                      std::span<std::int64_t> interleaved_stereo,
                                                      std::uint32_t output_rate);
+// Mixes android.media.ToneGenerator voices with their stream volume.
+void MixAndroidTonesIntoAccumulator(DexVmAndroidContext& context, std::span<std::int64_t> interleaved_stereo,
+                                    std::uint32_t output_rate);
 // Reads a bounded encoded-audio window from resid, APK stored/deflate, VFS, or
 // a captured FD lease. UINT64_MAX/0 length means the remainder of the source.
 [[nodiscard]] audio::JavaSoundPoolMixer::EncodedResource

@@ -54,23 +54,23 @@ BoundaryResult EglModule::PresentationTime(const A32CallFrame& call) {
     return SurfaceExtension(call, true);
 }
 
-BoundaryResult EglModule::UnsupportedClock(const A32CallFrame& call) {
-    // ANGLE does not provide the NV clock extension. Match the absent-driver
-    // branch of eglGetSystemTime{Frequency,}NV, never substitute host wall time.
+BoundaryResult EglModule::SystemClock(const A32CallFrame& call, const bool frequency) {
+    if (context_.nv_system_time_ns) {
+        SetError(call.ThreadId(), 0x3000U);
+        return BoundaryResult::Wide(frequency ? UINT64_C(1000000000) : context_.nv_system_time_ns());
+    }
+    // As in 4.4, a driver without the extension quietly returns 0/BAD_DISPLAY;
+    // engines probe this on every device and fall back to the system clock.
     SetError(call.ThreadId(), 0x3008U);
-    if (context_.ledger) context_.ledger->RecordUnimplemented("runtime.egl_api19_exports", call.LinkRegister());
-    if (calls_.logger)
-        calls_.logger->Write(base::LogLevel::error, "guest.egl", "EGL NV system clock driver entry is unavailable",
-                             {.guest_thread = call.ThreadId()});
     return BoundaryResult::Wide(0U);
 }
 
 BoundaryResult EglModule::GetSystemTimeFrequency(const A32CallFrame& call) {
-    return UnsupportedClock(call);
+    return SystemClock(call, true);
 }
 
 BoundaryResult EglModule::GetSystemTime(const A32CallFrame& call) {
-    return UnsupportedClock(call);
+    return SystemClock(call, false);
 }
 
 }  // namespace ogplay::runtime

@@ -71,7 +71,7 @@ python tools/validate_devices.py --devices data/devices
 
 - Nexus 7 的 4.1/4.2 内核开放 `/proc/config.gz`，4.4 内核关闭了它（`CONFIG_IKCONFIG_PROC=n`）；部分 THD 游戏靠该文件
   识别 Tegra，模板按开放的版本提供，且只列出代表性选项。
-- `GL_NV_*` 扩展未实现，不公布。
+- `GL_NV_*` 扩展未实现，不公布；EGL 侧只提供 `EGL_NV_system_time`，由 `gpu.vendor`/`gpu.renderer` 判断，不设单独字段。
 - Tegra Note 7 的 `ro.board.platform` 未找到原厂固件记录，按平台名填写。
 
 `ro.product.*` 与 `ro.build.product` 取自各机型国际版的真实值。运行时固定为 4.4.4，而这些机型都没有

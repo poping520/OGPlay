@@ -1017,6 +1017,32 @@ TEST_CASE("MediaPlayer accepts its current stream after prepare and changes stre
     CHECK(std::ranges::any_of(pcm, [](std::int64_t sample) { return sample != 0; }));
 }
 
+TEST_CASE("ToneGenerator ROM class plays through the session mix until release") {
+    AudioTrackVm fixture;
+    const auto klass = fixture.linker.ResolveDescriptor("Landroid/media/ToneGenerator;");
+    const auto constructor = fixture.linker.FindDirectMethod(klass, "<init>", "(II)V");
+    REQUIRE(constructor.has_value());
+    const auto tone = fixture.vm.NewIntrinsicInstance("Landroid/media/ToneGenerator;");
+    const auto roots = fixture.vm.ProtectReferences(std::array{tone});
+    const auto setup = [&](const std::int32_t stream) {
+        return fixture.vm.Call(*constructor, std::vector{VmValue::Ref(tone), VmValue::Int(stream), VmValue::Int(100)});
+    };
+    CHECK(setup(10).exception.IsValid());
+    REQUIRE_FALSE(setup(3).exception.IsValid());
+    const auto audible = [&fixture] {
+        std::vector<std::int64_t> pcm(960U * 2U);
+        MixAndroidTonesIntoAccumulator(*fixture.context, pcm, 48000U);
+        return std::ranges::any_of(pcm, [](const auto sample) { return sample != 0; });
+    };
+    CHECK_FALSE(audible());
+    CHECK(fixture.CallOn(tone, "startTone", "(I)Z", {VmValue::Int(16)}).AsInt() == 1);
+    CHECK(fixture.CallOn(tone, "startTone", "(II)Z", {VmValue::Int(99), VmValue::Int(-1)}).AsInt() == 0);
+    CHECK(audible());
+    static_cast<void>(fixture.CallOn(tone, "release", "()V"));
+    CHECK_FALSE(audible());
+    CHECK(fixture.CallOnOutcome(tone, "startTone", "(II)Z", {VmValue::Int(16), VmValue::Int(-1)}).exception.IsValid());
+}
+
 TEST_CASE("AudioManager applies stream volume to AudioTrack PCM without cross muting") {
     AudioTrackVm fixture;
     const auto a = fixture.NewTrack(8000, 4, 2, 16, 0, 3);

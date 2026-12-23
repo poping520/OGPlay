@@ -400,6 +400,7 @@ public:
                     session->SetAuxiliaryAudioMix(
                         [android_context](const std::span<std::int64_t> accumulator, const std::uint32_t rate) {
                             static_cast<void>(runtime::MixVideoPcmIntoAccumulator(*android_context, accumulator, rate));
+                            runtime::MixAndroidTonesIntoAccumulator(*android_context, accumulator, rate);
                         });
                     context->native_libraries = native_libraries.get();
                     context->package_name = manifest.package;

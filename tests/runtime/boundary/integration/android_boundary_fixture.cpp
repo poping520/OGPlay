@@ -157,7 +157,8 @@ BoundaryFixture::BoundaryFixture(
     ogplay::runtime::AndroidLooperHooks loopers, const bool async_readback,
     const ogplay::gles::CompressedTexturePolicy texture_policy, const std::uint64_t frame_period_ns,
     std::string gl_vendor, std::string gl_renderer, ogplay::runtime::ZlibBoundaryHooks zlib,
-    ogplay::runtime::OpenSlesMediaHooks open_sles_media, std::shared_ptr<ogplay::runtime::DirectPresentation> direct)
+    ogplay::runtime::OpenSlesMediaHooks open_sles_media, std::shared_ptr<ogplay::runtime::DirectPresentation> direct,
+    std::function<std::uint64_t()> monotonic_nanos)
     : bus(memory), cpu(bus),
       boundary(memory, {kNativeRenderer, ogplay::gles::AngleDevice::hardware}, 4, 3, supersample_factor,
                {.allow_gles1_single_stage_texcoord_fallback = allow_single_stage_texcoord_fallback,
@@ -190,7 +191,8 @@ BoundaryFixture::BoundaryFixture(
                 .open_sles_media = std::move(open_sles_media),
                 .open_sles_pcm_device = {1024U, 48000U},
                 .gl_vendor = std::move(gl_vendor),
-                .gl_renderer = std::move(gl_renderer)}) {
+                .gl_renderer = std::move(gl_renderer),
+                .monotonic_nanos = std::move(monotonic_nanos)}) {
     memory.Map({stack, memory.PageSize()},
                ogplay::memory::PageProtection::read | ogplay::memory::PageProtection::write);
     memory.Map({output, memory.PageSize()},

@@ -35,8 +35,9 @@ framebuffer、切换 Surface 或 Context 以及解绑前解析到单采样 Surfa
 窗口表面属性最多读取 64 words，仅支持 EGL_RENDER_BUFFER=EGL_BACK_BUFFER；NULL/空表沿用默认双缓冲，single buffer、其他属性/值或未终止表返回 EGL_BAD_ATTRIBUTE 并记账。
 
 API19 lock/unlock surface 校验 display、初始化和 surface；无 ANGLE lock backing 时
-返回 FALSE/EGL_BAD_DISPLAY 并记账，不读取属性指针。NV system-time 两入口无驱动
-支持时按 4.4 返回 64 位零并设置 EGL_BAD_DISPLAY，不用宿主时间伪装 NV 时钟。
+返回 FALSE/EGL_BAD_DISPLAY 并记账，不读取属性指针。NV system-time 两入口按
+GPU 身份决定：vendor 为 NVIDIA Corporation 且 renderer 以 NVIDIA Tegra 开头时公布 EGL_NV_system_time，频率固定为 1 GHz，时间取注入的统一 Clock 单调纳秒；
+其他 GPU 按 4.4 无驱动入口的行为安静返回 64 位零并设置 EGL_BAD_DISPLAY，不记日志、不记账。
 presentation-time 校验后保存 surface 的有符号 64 位生产者时间戳并返回 TRUE，
 与 4.4 wrapper 忽略 native-window setter 返回码一致；不改变时钟/调度，未发布该扩展。
 这些入口不适用 GL gl_unimplemented 的错误模型。

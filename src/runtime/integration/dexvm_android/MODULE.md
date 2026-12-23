@@ -278,7 +278,7 @@ provider 保留最新请求；已登记的回调和请求由会话强持有。�
 
 电话初始无 SIM、无服务、无可用信号、空闲且数据断开。网络保持离线，Wifi 和移动数据开关
 是会话状态。电源记录活跃 WakeLock Binder token，屏幕常亮。音频策略维护 API19 流音量、
-铃声模式、焦点栈和路由观察者，实际播放沿已有 AudioTrack/混音链。无障碍与拼写检查关闭，
+铃声模式、焦点栈和路由观察者，实际播放沿已有 AudioTrack/混音链；ToneGenerator 为 ROM 类，native 接 audio 的音调合成并进入同一混音。无障碍与拼写检查关闭，
 外部存储沿 VFS 事实。OBB 状态由会话唯一 ObbMountManager 保存，Java IMountService 与 NDK
 查询同源；rawPath 为键，成功后返回只读 `/mnt/obb/<md5(canonicalPath)>`。footer/归属/重复/key/FAT
 依序返回 20/25/24/21/1，卸载返回 23/2/22（未挂载/成功/忙）。rawPath、canonicalPath、token 的

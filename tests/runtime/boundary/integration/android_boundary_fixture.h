@@ -64,7 +64,8 @@ public:
                              const std::uint64_t frame_period_ns = 0, std::string gl_vendor = {},
                              std::string gl_renderer = {}, ogplay::runtime::ZlibBoundaryHooks zlib = {},
                              ogplay::runtime::OpenSlesMediaHooks open_sles_media = {},
-                             std::shared_ptr<ogplay::runtime::DirectPresentation> direct = {});
+                             std::shared_ptr<ogplay::runtime::DirectPresentation> direct = {},
+                             std::function<std::uint64_t()> monotonic_nanos = {});
 
     ogplay::runtime::SupervisorCallProgress CallProgress(const std::string_view library, const std::string_view symbol,
                                                          const std::array<std::uint32_t, 4> arguments = {});

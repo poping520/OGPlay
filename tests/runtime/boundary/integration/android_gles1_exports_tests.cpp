@@ -1059,6 +1059,32 @@ TEST_CASE("DVM271 headless EGL missing driver entries return API19 errors and wi
     }
 }
 
+TEST_CASE("EGL_NV_system_time follows the guest clock and is published only for a Tegra GPU") {
+    std::uint64_t now = 0x1'2345'6789ULL;
+    const auto clock = [&now] { return now; };
+    BoundaryFixture f{1U, nullptr, {}, true, {}, false, {}, 0U, "NVIDIA Corporation", "NVIDIA Tegra 3",
+                      {}, {},      {}, clock};
+    const auto wide = [&f](const std::string_view name) {
+        const auto address = f.boundary.Symbols().Lookup("libEGL.so", name);
+        REQUIRE(address.has_value());
+        std::array<std::uint32_t, 16> registers{};
+        registers[13] = f.stack.Value();
+        ogplay::cpu::A32HostCallContext context{registers, 1U,
+                                                ogplay::memory::GuestAddress{address->Value() & ~UINT32_C(1)}};
+        const auto hook = f.boundary.FastHostCallHook();
+        REQUIRE(hook.invoke(hook.userdata, 2U, context) == ogplay::cpu::HostCallResult::handled);
+        return static_cast<std::uint64_t>(registers[1]) << 32U | registers[0];
+    };
+    CHECK(wide("eglGetSystemTimeFrequencyNV") == 1'000'000'000U);
+    CHECK(wide("eglGetSystemTimeNV") == now);
+    now += 16'000'000U;
+    CHECK(wide("eglGetSystemTimeNV") == now);
+    CHECK(f.Call("libEGL.so", "eglGetError") == 0x3000U);
+    CHECK(f.boundary.ManagedEglString(0x3055U).find("EGL_NV_system_time") != std::string::npos);
+    BoundaryFixture mali{1U, nullptr, {}, true, {}, false, {}, 0U, "ARM", "Mali-400 MP", {}, {}, {}, clock};
+    CHECK(mali.boundary.ManagedEglString(0x3055U).find("EGL_NV_system_time") == std::string::npos);
+}
+
 TEST_CASE("DVM271 GPU ANGLE blend aliases and draw texture preserve guest state and sample crop") {
     BoundaryFixture f;
     PrepareNativeEgl(f);

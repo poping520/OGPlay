@@ -99,11 +99,15 @@
   推测后台线程在库名初始化前使用了它，线程创建位置尚未确认。与扩展表的 `strcmp` 崩溃分开跟踪，证据见 `.local/ams-gc-es2/mc1.log`。
 
 - **NVIDIA THD 游戏**：需选 Tegra 设备预设，S3TC 仅由宿主原生支持时公布，无原生 DXT 的 Android/iOS 设备尚不可用。
-  RenaissanceBlood 过设备检测后因 `ToneGenerator.native_setup` 未实现退出；Puddle 停在拇指玩渠道启动图。
-- **Shiny THD 资源偶发读坏**：Unity 报 `Mismatched serialization in the builtin class 'Texture2D'`，标题文字可能花屏；
-  与设备预设无关，macOS 上约三分之一的启动出现，根因未定位。另见一次 `nativeRender` 耗尽 tick 预算，是否同源未知。
-- **Banana Kong 启动偶发崩溃**：`UnityPlayer.nativeActivityIndicatorStyle` 在 `libunity.so+0x3df814` 读 `0x78`，约第 105 帧退出。
-  新沙盒 4 路并发运行时约 9/24 次出现，发生在接触 Google Play 服务之前，根因未定位。证据 `.local/gms-location/bananakong-base-crash.log`。
+  Puddle 停在拇指玩渠道启动图：渠道 SDK 绑定声明在 `:helper` 进程的 `LogService` 后一直等连接回调，按 ADR-0170 绑定返回 false。
+  临时允许该服务在本进程托管后可进入主菜单，是否放宽范围待定。
+- **Unity 4 启动竞态（Shiny THD、Banana Kong）**：每个线程各有 JIT 代码缓存，首次执行的路径要现场翻译，
+  原本微秒级的步骤被拉长到 0.4～1.2 ms，游戏自身的竞态因此暴露。Shiny 在 macOS 上约三分之一的启动出错。
+  - 资源读坏（`Unknown compression method`、`Mismatched serialization`）：Unity 读线程标记完成后先释放队列节点再 `pthread_cond_signal`，
+    主线程此时已销毁流对象并复用其内存存放 ZIP 头，迟到的信号把压缩方式 8 改成 6。同类越界写可能还表现为 mono 元数据断言和 `length_error`，未逐一证实。
+  - 空指针退出：UI 线程执行 `nativeActivityIndicatorStyle` 时，UnityMain 正在重建管理器表，PlayerSettings 为空
+    （Shiny `libunity.so+0x3d01e4` 读 `0x74`）。Banana Kong 在 `+0x3df814` 读 `0x78`，函数和时机相同，按同因处理，未单独取证。
+    新沙盒 4 路并发时约 9/24 次，证据 `.local/gms-location/bananakong-base-crash.log`。
 
 - Activity 启动标志 CLEAR_TOP、SINGLE_TOP、CLEAR_TASK、REORDER_TO_FRONT、FORWARD_RESULT 被静默忽略，尚无已知受影响游戏。
 - `com.google.android.gsf` 未登记签名证书，GET_SIGNATURES 返回的 signatures 为 null。需用真实 APK 或真机核实后再登记。

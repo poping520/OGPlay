@@ -49,6 +49,9 @@ struct SharedGlState final {
     [[nodiscard]] std::optional<std::uint32_t> TextureBaseFormat(
         std::uint32_t texture_unit, std::uint32_t target) const;
     void SetTextureSize(std::uint32_t target, std::int32_t width, std::int32_t height);
+    // Records what a successful glCompressedTexImage2D defined at level zero.
+    void SetCompressedImage(std::uint32_t target, std::int32_t level, std::uint32_t internal_format, std::int32_t width,
+                            std::int32_t height);
     [[nodiscard]] std::array<std::int32_t, 2> TextureSize(std::uint32_t unit) const;
     void SetTextureCrop(std::uint32_t target, std::array<std::int32_t, 4> crop);
     [[nodiscard]] std::array<std::int32_t, 4> TextureCrop(std::uint32_t unit) const;

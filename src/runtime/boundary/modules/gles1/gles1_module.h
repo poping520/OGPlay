@@ -67,6 +67,8 @@ private:
         const auto symbol = gles::DescribeGlesFunction(Api, Id).name;
         try {
             if (symbol == "glBindBuffer") GuardGuestBufferBinding(calls_, call, symbol, call.Argument(1));
+            if (symbol == "glCompressedTexImage2D")
+                WarnUnpublishedCompressedTexture(graphics_.RequireFrame(symbol), call.Argument(2), graphics_.logger);
             if constexpr (Api == gles::GlesApi::gles1 && Id == 51U)
                 return InvokeBufferParameter(call, graphics_, calls_);
             if constexpr (Api == gles::GlesApi::gles1 && Id == 63U) {

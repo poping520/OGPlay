@@ -32,6 +32,7 @@ Linux x64 第一阶段：release CLI 与 dev 单元测试可构建，HAL、WebVi
 | 游戏 | 平台 | 到达点 | 阻塞 / 待办 | 任务 |
 | --- | --- | --- | --- | --- |
 | 英雄城堡 1.00.14.4 (`com.foursakenmedia.heroesandcastles`) | macOS | Release/threaded 存档副本，按清单声明公布 ASTC 后主菜单贴图恢复，进入战役选人，呈现 732 帧、退出 0 | 只带 ASTC 贴图，宿主无原生 ASTC 时仍缺贴图并记 warn，Windows/Linux 未测。关卡与长时运行未验，本地无线联机不支持。证据 `.local/heroes-astc-phase1/` | — |
+| Raging Thunder 1.2.2 (`com.polarbit.rthunderlite`) | macOS | Release/threaded 全新沙盒，调色板贴图上传恢复，主菜单文字、标题与背景车辆正常，呈现 3164 帧、退出 0 | 比赛与长时运行未验，Windows/Linux 未测。证据 `.local/rthunderlite-text/fixed/` | — |
 | 青璃 1.0.11 (`com.netease.qingli`) | Windows | Release/threaded 离线存档副本已写入 TinyDB，进入欢迎页并触发登录。关闭网络提示后达到 1550 帧上限，退出码 0 | 离线时 MPay 报访问网络出错，关闭后仍在欢迎页。后段约 3 帧/秒，PhysX 报布料模拟超时。在线登录、主菜单和玩法未验。证据 `.local/qingli-owner-20261222/dialog/` | — |
 | Red Ball 4 1.0.75 (`com.FDGEntertainment.redball4.gp`) | macOS | Release/threaded 联网全新沙盒，开启 Google Play，未再触发 GMS 定位连接失败引起的 NPE，呈现 900 帧、退出 0 | 画面、关卡与长时运行未验。证据 `.local/gms-location/redball4.log` | — |
 | Stick Hero 1.5 (`com.ketchapp.stickhero`) | macOS | Release/threaded，内购可用，未再触发商品详情为空引起的 NPE，呈现 600 帧、退出 0 | 画面、关卡、商店与长时运行未验。证据 `.local/play-sku-details/sku-com.ketchapp.stickhero.log` | — |

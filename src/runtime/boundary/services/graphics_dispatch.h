@@ -32,6 +32,8 @@ namespace ogplay::runtime {
 // Only the extensions that depend on the native extension string.
 [[nodiscard]] std::vector<std::string_view> GuestGlesExtensions(std::string_view native_extensions);
 void LogCompressedTextureCapabilities(gles::AngleFrame& frame, base::Logger* logger);
+// The guest only sees GL_INVALID_ENUM; name the rejected format once per context.
+void WarnUnpublishedCompressedTexture(gles::AngleFrame& frame, std::uint32_t format, base::Logger* logger);
 [[nodiscard]] gles::EglContextTrace EglContextLogging(base::Logger* logger, std::string_view purpose) noexcept;
 
 // GL_VENDOR / GL_RENDERER the guest reads (device preset); empty keeps ANGLE's value.

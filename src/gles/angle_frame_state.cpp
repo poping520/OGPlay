@@ -1,5 +1,6 @@
 #include "ogplay/gles/angle_frame.h"
 #include "ogplay/gles/atc.h"
+#include "ogplay/gles/paletted.h"
 #include <algorithm>
 #include <array>
 
@@ -345,11 +346,15 @@ CompressedTextureCapabilities BuildCompressedTextureCapabilities(const std::span
         std::int32_t first, last;
     };
 
+    enum class Announced { all, gles1, gles2 };
+
     // One row per announceable extension: whether the policy selects it, whether a
-    // software decoder backs every format, and the formats the extension promises.
+    // software decoder backs every format, which guest contexts (GLES1, or GLES2 and
+    // later) read its name, and the formats the extension promises.
     struct ExtensionRow final {
         std::string_view extension;
         bool selected, decoded;
+        Announced announced;
         std::array<FormatRange, 2> formats;
 
         [[nodiscard]] bool Contains(const std::int32_t format) const {
@@ -360,14 +365,25 @@ CompressedTextureCapabilities BuildCompressedTextureCapabilities(const std::span
 
     constexpr std::int32_t etc1 = 0x8d64;
     const std::array rows{
-        ExtensionRow{kEtc1Extension, true, true, {{{etc1, etc1}, {etc1, etc1}}}},
-        ExtensionRow{kPvrtcExtension, policy.family != Family::atc, true, {{{0x8c00, 0x8c03}, {0x8c00, 0x8c03}}}},
+        ExtensionRow{kEtc1Extension, true, true, Announced::all, {{{etc1, etc1}, {etc1, etc1}}}},
+        ExtensionRow{kPvrtcExtension,
+                     policy.family != Family::atc,
+                     true,
+                     Announced::all,
+                     {{{0x8c00, 0x8c03}, {0x8c00, 0x8c03}}}},
         ExtensionRow{kAtcExtension,
                      policy.family != Family::pvrtc,
                      true,
+                     Announced::all,
                      {{{kAtcRgb, kAtcRgbaExplicit}, {kAtcRgbaInterpolated, kAtcRgbaInterpolated}}}},
-        // 14 block sizes, linear and sRGB; native only.
-        ExtensionRow{kAstcLdrExtension, policy.astc, false, {{{0x93b0, 0x93bd}, {0x93d0, 0x93dd}}}},
+        // 14 block sizes, linear and sRGB; native only. KHR ASTC extends GLES2 and later.
+        ExtensionRow{kAstcLdrExtension, policy.astc, false, Announced::gles2, {{{0x93b0, 0x93bd}, {0x93d0, 0x93dd}}}},
+        // Core in GLES 1.1 and independent of the vendor families; optional and rarely announced later.
+        ExtensionRow{kPalettedExtension,
+                     true,
+                     true,
+                     Announced::gles1,
+                     {{{kPalette4Rgb8, kPalette8Rgb5A1}, {kPalette4Rgb8, kPalette8Rgb5A1}}}},
     };
 
     CompressedTextureCapabilities result;
@@ -402,7 +418,9 @@ CompressedTextureCapabilities BuildCompressedTextureCapabilities(const std::span
                 if (!std::ranges::binary_search(result.formats, format)) return false;
             return true;
         });
-        if (complete) result.extensions.push_back(row.extension);
+        if (!complete) continue;
+        if (row.announced != Announced::gles1) result.extensions.push_back(row.extension);
+        if (row.announced != Announced::gles2) result.gles1_extensions.push_back(row.extension);
     }
     return result;
 }

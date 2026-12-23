@@ -73,6 +73,7 @@ set(OGPLAY_TEST_SOURCES
     tests/gles/gles_dispatch_tests.cpp
     tests/gles/gles_transfer_state_tests.cpp
     tests/gles/guest_transfer_tests.cpp
+    tests/gles/paletted_tests.cpp
     tests/gles/supersample_tests.cpp
     tests/hal/clock_tests.cpp
     tests/hal/from_chars_tests.cpp

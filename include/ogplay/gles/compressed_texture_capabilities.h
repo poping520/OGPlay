@@ -23,6 +23,7 @@ inline constexpr std::string_view kEtc1Extension{"GL_OES_compressed_ETC1_RGB8_te
 inline constexpr std::string_view kPvrtcExtension{"GL_IMG_texture_compression_pvrtc"};
 inline constexpr std::string_view kAtcExtension{"GL_AMD_compressed_ATC_texture"};
 inline constexpr std::string_view kAstcLdrExtension{"GL_KHR_texture_compression_astc_ldr"};
+inline constexpr std::string_view kPalettedExtension{"GL_OES_compressed_paletted_texture"};
 inline constexpr std::string_view kAstcHdrExtension{"GL_KHR_texture_compression_astc_hdr"};
 
 // The vendor family is exclusive; ASTC is cross-vendor, so it is announced next to
@@ -45,8 +46,9 @@ struct CompressedTextureCapabilities final {
     std::vector<std::int32_t> software_formats;
     std::vector<std::int32_t> available_formats;
     std::vector<std::int32_t> formats;
+    // What GLES2 and later contexts announce, and what GLES1 contexts announce.
     // Every format of an extension listed here is in `formats`.
-    std::vector<std::string_view> extensions;
+    std::vector<std::string_view> extensions, gles1_extensions;
 };
 
 [[nodiscard]] CompressedTextureCapabilities

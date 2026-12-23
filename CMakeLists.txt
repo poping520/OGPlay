@@ -411,6 +411,7 @@ ogplay_add_module(ogplay_gles Gles
     src/gles/gles_dispatch.cpp
     src/gles/gles_transfer_state.cpp
     src/gles/guest_transfer.cpp
+    src/gles/paletted.cpp
     src/gles/pvrtc.cpp
     src/gles/supersample.cpp
 )

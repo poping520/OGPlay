@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <stdexcept>
 
+#include "ogplay/gles/paletted.h"
+
 namespace ogplay::runtime {
 
 namespace {
@@ -130,6 +132,16 @@ std::optional<std::uint32_t> SharedGlState::TextureBaseFormat(
 void SharedGlState::SetTextureSize(const std::uint32_t target, const std::int32_t width, const std::int32_t height) {
     const auto binding = TextureBindingTargetForMetadata(target);
     objects_->texture_sizes[{BoundTexture(binding), binding}] = {width, height};
+}
+
+void SharedGlState::SetCompressedImage(const std::uint32_t target, const std::int32_t level,
+                                       const std::uint32_t internal_format, const std::int32_t width,
+                                       const std::int32_t height) {
+    // A paletted upload always defines level zero, and stores the expanded palette entries.
+    const bool paletted = gles::IsPalettedFormat(internal_format);
+    if (level != 0 && !paletted) return;
+    SetTextureBaseFormat(target, paletted ? gles::DescribePalettedFormat(internal_format).format : internal_format);
+    SetTextureSize(target, width, height);
 }
 
 std::array<std::int32_t, 2> SharedGlState::TextureSize(const std::uint32_t unit) const {

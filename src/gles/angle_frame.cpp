@@ -5,10 +5,12 @@
 
 #include "ogplay/gles/etc1.h"
 #include "ogplay/gles/atc.h"
+#include "ogplay/gles/paletted.h"
 #include "ogplay/gles/pvrtc.h"
 #include "ogplay/gles/guest_transfer.h"
 
 #include <algorithm>
+#include <bit>
 #include <cstring>
 #include <limits>
 #include <span>
@@ -943,6 +945,28 @@ void AngleFrame::CompressedTextureImage2D(
         RequireNoError("glTexImage2D decoded ATC");
         return;
     }
+    if (IsPalettedFormat(internal_format)) {
+        if (target != GL_TEXTURE_2D) throw GlesApiError("paletted image target", GL_INVALID_ENUM);
+        const auto base_width = static_cast<std::uint32_t>(width), base_height = static_cast<std::uint32_t>(height);
+        // Zero and negative values only: one call defines |level| + 1 levels.
+        if (width < 0 || height < 0 || border != 0 || level > 0 ||
+            -static_cast<std::int64_t>(level) >= std::max(std::bit_width(std::max(base_width, base_height)), 1))
+            throw GlesApiError("paletted image dimensions", GL_INVALID_VALUE);
+        const auto levels = static_cast<std::uint32_t>(1 - level);
+        if (data.size() < PalettedImageBytes(base_width, base_height, levels, internal_format))
+            throw GlesApiError("paletted image size", GL_INVALID_VALUE);
+        // One portable path: native ANGLE support is backend specific and lacks multiple levels.
+        const auto layout = DescribePalettedFormat(internal_format);
+        const ScopedTightUnpack unpack(lifecycle_.Info().client_version >= 3);
+        for (std::uint32_t index = 0; index < levels; ++index) {
+            const auto pixels = DecodePalettedLevel(base_width, base_height, index, internal_format, data);
+            const auto extent = [index](const GLsizei base) { return base == 0 ? 0 : std::max(base >> index, 1); };
+            glTexImage2D(target, static_cast<GLint>(index), static_cast<GLint>(layout.format), extent(width),
+                         extent(height), 0, layout.format, layout.type, pixels.empty() ? nullptr : pixels.data());
+            RequireNoError("glTexImage2D decoded palette");
+        }
+        return;
+    }
     constexpr std::uint32_t kPvrtcRgb4 = 0x8c00U;
     constexpr std::uint32_t kPvrtcRgb2 = 0x8c01U;
     constexpr std::uint32_t kPvrtcRgba2 = 0x8c03U;
@@ -1066,6 +1090,7 @@ void AngleFrame::CompressedTextureSubImage2D(
     ValidateCompressedTextureFormat(format);
     if (IsAtcFormat(format))
         throw GlesApiError("ATC compressed sub-image", GL_INVALID_OPERATION);
+    if (IsPalettedFormat(format)) throw GlesApiError("paletted compressed sub-image", GL_INVALID_OPERATION);
     constexpr std::uint32_t kPvrtcRgb4 = 0x8c00U;
     constexpr std::uint32_t kPvrtcRgb2 = 0x8c01U;
     constexpr std::uint32_t kPvrtcRgba2 = 0x8c03U;

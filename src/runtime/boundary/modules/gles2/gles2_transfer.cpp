@@ -80,13 +80,12 @@ std::uint32_t Gles2Module::BufferSubData(const A32CallFrame& call) {
 
 std::uint32_t Gles2Module::CompressedTexImage2D(const A32CallFrame& call) {
     const auto arguments = call.Arguments();
+    WarnUnpublishedCompressedTexture(graphics_.RequireFrame("glCompressedTexImage2D"), arguments[2], graphics_.logger);
     if (graphics_.gl_context.Shared().transfer.BoundBuffer(0x88ECU) != 0U) {
         graphics_.RequireFrame("glCompressedTexImage2D").TransferPixelBuffer(
             gles::AngleFrame::PixelBufferOperation::compressed2d, arguments);
-        if (Signed(arguments[1]) == 0) {
-            graphics_.gl_context.Shared().SetTextureBaseFormat(arguments[0], arguments[2]);
-            graphics_.gl_context.Shared().SetTextureSize(arguments[0], Signed(arguments[3]), Signed(arguments[4]));
-        }
+        graphics_.gl_context.Shared().SetCompressedImage(arguments[0], Signed(arguments[1]), arguments[2],
+                                                         Signed(arguments[3]), Signed(arguments[4]));
         return 0U;
     }
     auto prepared = Prepare(calls_, graphics_, 21U, call);
@@ -99,10 +98,8 @@ std::uint32_t Gles2Module::CompressedTexImage2D(const A32CallFrame& call) {
     else
         frame.CompressedTextureImage2D(arguments[0], Signed(arguments[1]), arguments[2], Signed(arguments[3]),
                                        Signed(arguments[4]), Signed(arguments[5]), data.Bytes());
-    if (Signed(arguments[1]) == 0) {
-        graphics_.gl_context.Shared().SetTextureBaseFormat(arguments[0], arguments[2]);
-        graphics_.gl_context.Shared().SetTextureSize(arguments[0], Signed(arguments[3]), Signed(arguments[4]));
-    }
+    graphics_.gl_context.Shared().SetCompressedImage(arguments[0], Signed(arguments[1]), arguments[2],
+                                                     Signed(arguments[3]), Signed(arguments[4]));
     return 0U;
 }
 

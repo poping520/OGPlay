@@ -262,8 +262,8 @@ unpack PBO/行状态。无 current、失配与缺 external 能力分别明确失
 | 格式族 | 选中条件 | 发布的厂商扩展 | published 格式 |
 | --- | --- | --- | --- |
 | `all`（默认） | 没有声明、只声明 ETC1、同时声明 ATC 与 PVRTC，或含未知扩展 | ETC1、PVRTC、ATC | 全部 available |
-| `atc` | 只声明 ATC，可伴 ETC1、ASTC | ETC1、ATC | ETC1、ATC、GLES3 核心 ETC2/EAC |
-| `pvrtc` | 只声明 PVRTC，可伴 ETC1、ASTC | ETC1、PVRTC | ETC1、PVRTC1、GLES3 核心 ETC2/EAC |
+| `atc` | 只声明 ATC，可伴 ETC1、ASTC | ETC1、ATC | ETC1、ATC、调色板、GLES3 核心 ETC2/EAC |
+| `pvrtc` | 只声明 PVRTC，可伴 ETC1、ASTC | ETC1、PVRTC | ETC1、PVRTC1、调色板、GLES3 核心 ETC2/EAC |
 
 ASTC 跨厂商，不是格式族：声明 LDR 或 HDR 即置 astc 标志，使 ASTC LDR 与任一族并存。各格式的来源：
 
@@ -272,12 +272,17 @@ ASTC 跨厂商，不是格式族：声明 LDR 或 HDR 即置 astc 标志，使 A
 | ETC1 | `GL_OES_compressed_ETC1_RGB8_texture` | 原生，其次 ANGLE lossy decode，再次软件 |
 | PVRTC1 | `GL_IMG_texture_compression_pvrtc` | 原生，其次软件 |
 | ATC | `GL_AMD_compressed_ATC_texture` | 始终软件 |
-| ASTC LDR | `GL_KHR_texture_compression_astc_ldr` | 仅原生；缺失时不发布 |
+| ASTC LDR | `GL_KHR_texture_compression_astc_ldr` | 仅原生；缺失时不发布；GLES1 不公布 |
+| 调色板 | `GL_OES_compressed_paletted_texture` | 始终软件；扩展只向 GLES1 公布 |
 | ETC2/EAC | GLES3 核心，无扩展 | 仅原生 |
 | S3TC、ASTC HDR | 不发布 | S3TC 仅原生 |
 
-- 扩展名、选中条件、软件解码与格式集合由同一张表给出，扩展只在其全部格式都属于 published 时发布。
+- 扩展名、选中条件、软件解码、公布对象（GLES1 或 GLES2 起）与格式集合由同一张表给出，扩展只在其全部格式都属于 published 时发布。
   反向不成立：`all` 接受宿主原生的 S3TC、ASTC 等格式，但未声明 ASTC 时不发布其扩展，S3TC 始终不发布。
+- 调色板纹理是 GLES 1.1 核心能力，不属于厂商族，任一策略都接受上传。按 Khronos 规范一次定义 `|level|+1` 级，
+  索引按行补齐到字节；调色板项按自身的 RGB8/RGBA8/565/4444/5551 无损展开，guest 元数据记录展开后的
+  GL_RGB/GL_RGBA。正 level、过短的 imageSize 与非零 border 返回 GL_INVALID_VALUE，较长的 imageSize 接受，
+  非 2D target 返回 GL_INVALID_ENUM，压缩子图更新返回 GL_INVALID_OPERATION。
 - 格式数组、数量、动态输出长度与 CPU/PBO 的 2D/3D 上传及存储校验共用 published；隐藏格式返回
   GL_INVALID_ENUM。
 - 策略创建时固定，无 setter；共享/重建 Context 由上层传入同一策略，不读取 Profile。原生解码路径不受

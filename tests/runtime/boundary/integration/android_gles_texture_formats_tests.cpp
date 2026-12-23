@@ -27,6 +27,7 @@
 #include "ogplay/gles/egl_lifecycle.h"
 #include "ogplay/gles/gles_dispatch.h"
 #include "ogplay/gles/gles_transfer_state.h"
+#include "ogplay/gles/paletted.h"
 #include "ogplay/memory/bus.h"
 #include "ogplay/loader/link_namespace.h"
 #include "ogplay/runtime/boundary/android_boundary_hle.h"
@@ -812,5 +813,137 @@ TEST_CASE("BND54 declared ASTC agrees across extension strings formats and uploa
             REQUIRE(f.Call("libEGL.so", "eglDestroyContext", {1, context}) == 1U);
         }
         REQUIRE(f.Call("libEGL.so", "eglDestroySurface", {1, surface}) == 1U);
+    }
+}
+
+TEST_CASE("Paletted textures draw in GLES1 with their base format and explicit mip levels") {
+    if (!ogplay::gles::IsNativeAngleEglAvailable()) return;
+    BoundaryFixture f;
+    REQUIRE(f.Call("libEGL.so", "eglInitialize", {1}) == 1U);
+    const auto context = AuditContext(f, 1U), surface = AuditSurface(f);
+    AuditBind(f, context, surface);
+    const auto gl = [&](const std::string_view name, const std::initializer_list<std::uint32_t> args = {}) {
+        const auto entry = f.boundary.Symbols().Lookup("libGLESv1_CM.so", name);
+        REQUIRE(entry.has_value());
+        return BoundaryCallAddress(f, entry->Value(), {args.begin(), args.size()});
+    };
+    const auto vertices = f.output.Add(0x200U), coordinates = f.output.Add(0x240U), data = f.output.Add(0x280U);
+    constexpr std::array rectangle{-1.0F, -1.0F, 1.0F, -1.0F, -1.0F, 1.0F, 1.0F, 1.0F};
+    for (std::uint32_t index = 0; index < rectangle.size(); ++index) {
+        f.bus.Write32(vertices.Add(index * 4U), std::bit_cast<std::uint32_t>(rectangle[index]), 1U);
+        f.bus.Write32(coordinates.Add(index * 4U), std::bit_cast<std::uint32_t>(rectangle[index] > 0 ? 1.0F : 0.0F),
+                      1U);
+    }
+    gl("glVertexPointer", {2U, 0x1406U, 0U, vertices.Value()});
+    gl("glTexCoordPointer", {2U, 0x1406U, 0U, coordinates.Value()});
+    gl("glEnableClientState", {0x8074U});
+    gl("glEnableClientState", {0x8078U});
+    gl("glEnable", {0x0DE1U});
+    gl("glTexEnvi", {0x2300U, 0x2200U, 0x1E01U});  // GL_REPLACE
+    gl("glColor4ub", {10U, 20U, 30U, 51U});
+    const auto bind = [&](const std::uint32_t min_filter) {
+        gl("glBindTexture", {0x0DE1U, AuditName(f, "glGenTextures")});
+        gl("glTexParameteri", {0x0DE1U, 0x2801U, min_filter});
+        gl("glTexParameteri", {0x0DE1U, 0x2800U, 0x2600U});
+    };
+    const auto draw = [&](const std::uint32_t extent) {
+        gl("glViewport", {0U, 0U, extent, extent});
+        gl("glDrawArrays", {5U, 0U, 4U});
+        CHECK(gl("glGetError") == 0U);
+        return AuditPixel(f);
+    };
+    // Entries 1..3 are red, green and blue; 5551 keeps green transparent.
+    const auto palette = [](const std::size_t entries, const std::uint16_t red, const std::uint16_t green,
+                            const std::uint16_t blue) {
+        std::vector<std::byte> bytes(entries * 2U);
+        std::size_t offset = 2U;
+        for (const auto entry : {red, green, blue}) {
+            bytes[offset++] = static_cast<std::byte>(entry & 255U);
+            bytes[offset++] = static_cast<std::byte>(entry >> 8U);
+        }
+        return bytes;
+    };
+
+    bind(0x2600U);
+    auto alpha = palette(256U, 0xf801U, 0x07c0U, 0x003fU);
+    alpha.resize(alpha.size() + 4U, std::byte{2});
+    f.memory.Write(data, alpha, 1U);
+    const auto alpha_bytes = static_cast<std::uint32_t>(alpha.size());
+    gl("glCompressedTexImage2D", {0x0DE1U, 0U, 0x8B99U, 2U, 2U, 0U, alpha_bytes, data.Value()});
+    CHECK(gl("glGetError") == 0U);
+    CHECK(draw(4U) == 0x0000ff00U);
+
+    // An RGB base format leaves alpha to the fragment. Levels 0, 1 and 2 are red, green and blue.
+    bind(0x2700U);  // GL_NEAREST_MIPMAP_NEAREST
+    auto opaque = palette(16U, 0xf800U, 0x07e0U, 0x001fU);
+    opaque.resize(opaque.size() + 8U, std::byte{0x11});
+    opaque.insert(opaque.end(), {std::byte{0x22}, std::byte{0x22}, std::byte{0x30}});
+    f.memory.Write(data, opaque, 1U);
+    const auto opaque_bytes = static_cast<std::uint32_t>(opaque.size());
+    const auto upload = [&](const std::int32_t level, const std::uint32_t bytes, const std::uint32_t target = 0x0DE1U) {
+        gl("glCompressedTexImage2D",
+           {target, std::bit_cast<std::uint32_t>(level), 0x8B92U, 4U, 4U, 0U, bytes, data.Value()});
+        return gl("glGetError");
+    };
+    CHECK(upload(-2, opaque_bytes) == 0U);
+    CHECK(draw(4U) == 0x330000ffU);
+    CHECK(draw(2U) == 0x3300ff00U);
+    CHECK(draw(1U) == 0x33ff0000U);
+    CHECK(f.logger.Snapshot(std::nullopt, "runtime.gles1.incomplete_texture").empty());
+
+    CHECK(upload(-2, opaque_bytes - 1U) == 0x0501U);
+    CHECK(upload(-3, opaque_bytes) == 0x0501U);
+    CHECK(upload(1, opaque_bytes) == 0x0501U);
+    CHECK(upload(0, opaque_bytes, 0x8515U) == 0x0500U);
+    gl("glCompressedTexSubImage2D", {0x0DE1U, 0U, 0U, 0U, 4U, 4U, 0x8B92U, opaque_bytes, data.Value()});
+    CHECK(gl("glGetError") == 0x0502U);
+}
+
+TEST_CASE("Paletted extension is a GLES1 announcement while every context accepts uploads") {
+    if (!ogplay::gles::IsNativeAngleEglAvailable()) return;
+    using ogplay::gles::CompressedTextureFamily;
+    BoundaryFixture f(1, nullptr, {}, true, {}, false, CompressedTextureFamily::atc);
+    REQUIRE(f.Call("libEGL.so", "eglInitialize", {1}) == 1U);
+    const auto surface = AuditSurface(f);
+    for (const auto version : {1U, 2U, 3U}) {
+        CAPTURE(version);
+        const auto context = AuditContext(f, version);
+        AuditBind(f, context, surface);
+        const ogplay::memory::GuestAddress address{AuditGl(f, "glGetString", {0x1F03U})};
+        std::string extensions(f.memory.CStringLength(address, 4096, 1), '\0');
+        f.memory.Read(address, std::as_writable_bytes(std::span(extensions)), 1);
+        CHECK((extensions.find("GL_OES_compressed_paletted_texture") != extensions.npos) == (version == 1U));
+
+        const auto count = AuditInteger(f, 0x86A2U);
+        REQUIRE(count < 128U);
+        const auto output = f.output.Add(0x200U);
+        AuditGl(f, "glGetIntegerv", {0x86A3U, output.Value()});
+        std::uint32_t paletted{};
+        for (std::uint32_t index = 0; index < count; ++index)
+            paletted += ogplay::gles::IsPalettedFormat(f.bus.Read32(output.Add(index * 4U), 1U)) ? 1U : 0U;
+        CHECK(paletted == 10U);
+
+        AuditGl(f, "glBindTexture", {0x0DE1U, AuditName(f, "glGenTextures")});
+        // One 4x4 level of PALETTE4_RGBA8 without data: 64 palette and 8 index bytes.
+        AuditGl(f, "glCompressedTexImage2D", {0x0DE1U, 0U, 0x8B91U, 4U, 4U, 0U, 72U, 0U});
+        CHECK(AuditGl(f, "glGetError") == 0U);
+        if (version == 3U) {
+            AuditGl(f, "glBindBuffer", {0x88ECU, AuditName(f, "glGenBuffers")});
+            AuditGl(f, "glBufferData", {0x88ECU, 80U, 0U, 0x88E4U});
+            AuditGl(f, "glCompressedTexImage2D", {0x0DE1U, 0U, 0x8B91U, 4U, 4U, 0U, 72U, 8U});
+            CHECK(AuditGl(f, "glGetError") == 0U);
+            AuditGl(f, "glBindBuffer", {0x88ECU, 0U});
+        }
+        // A hidden vendor format is reported once per context, however often it is retried.
+        const auto rejected = [&] {
+            return f.logger.Snapshot(std::nullopt, "runtime.gles.compressed_texture_rejected").size();
+        };
+        const auto before = rejected();
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            AuditGl(f, "glCompressedTexImage2D", {0x0DE1U, 0U, 0x8C02U, 8U, 8U, 0U, 32U, 0U});
+            CHECK(AuditGl(f, "glGetError") == 0x0500U);
+        }
+        CHECK(rejected() == before + 1U);
+        REQUIRE(f.Call("libEGL.so", "eglMakeCurrent", {1, 0, 0, 0}) == 1U);
     }
 }

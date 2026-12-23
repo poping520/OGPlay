@@ -202,6 +202,18 @@ std::vector<std::string_view> GuestGlesExtensions(const std::string_view native_
     return values;
 }
 
+void WarnUnpublishedCompressedTexture(gles::AngleFrame& frame, const std::uint32_t format, base::Logger* logger) {
+    if (logger == nullptr) return;
+    if (std::ranges::binary_search(frame.TextureCapabilities().formats, static_cast<std::int32_t>(format))) return;
+    const auto context = static_cast<std::uint64_t>(frame.NativeContext());
+    // The logger limits by message, so the message carries both the context and the format.
+    logger->Write(base::LogLevel::warn, "runtime.gles.compressed_texture_rejected",
+                  "Rejecting unpublished compressed texture format " + std::to_string(format) + " in context " +
+                      std::to_string(context),
+                  {}, {{"context", context}, {"format", static_cast<std::uint64_t>(format)}},
+                  {.mode = base::RateLimitMode::first_and_count});
+}
+
 gles::EglContextTrace EglContextLogging(base::Logger* logger, std::string_view purpose) noexcept {
     if (!logger) return {};
     return {

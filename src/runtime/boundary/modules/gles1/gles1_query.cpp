@@ -784,11 +784,8 @@ void BindAndroidBoundaryGles1Textures(
                                                SignedTextureValue(arguments[5]), data.Bytes());
             GenerateAutomaticMipmap(state, frame, arguments[0],
                                     SignedTextureValue(arguments[1]));
-            if (SignedTextureValue(arguments[1]) == 0) {
-                state.SetTextureBaseFormat(arguments[0], arguments[2]);
-                state.Shared().SetTextureSize(arguments[0], SignedTextureValue(arguments[3]),
-                                              SignedTextureValue(arguments[4]));
-            }
+            state.Shared().SetCompressedImage(arguments[0], SignedTextureValue(arguments[1]), arguments[2],
+                                              SignedTextureValue(arguments[3]), SignedTextureValue(arguments[4]));
             return 0U;
         });
     dispatch.Bind(

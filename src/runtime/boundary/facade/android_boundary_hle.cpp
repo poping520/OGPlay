@@ -194,24 +194,7 @@ public:
                 // implements.
                 switch (parameter) {
                 case 0x1F02U: return std::string{"OpenGL ES-CM 1.1"};
-                case 0x1F03U: {
-                    auto result = std::string{"GL_OES_texture_cube_map "
-                                              "GL_OES_matrix_palette "
-                                              "GL_OES_framebuffer_object "
-                                              "GL_OES_rgb8_rgba8 "};
-                    for (const auto extension : RequireFrame("glGetString").TextureCapabilities().extensions) {
-                        // KHR ASTC extends GLES2 and later; guest GLES1 contexts sit on a native ES2 one.
-                        if (extension == gles::kAstcLdrExtension) continue;
-                        result.append(extension);
-                        result.push_back(' ');
-                    }
-                    const auto extensions = GuestGlesExtensions(RequireFrame("glGetString"));
-                    if (std::ranges::find(extensions, "GL_OES_mapbuffer") != extensions.end())
-                        result += "GL_OES_mapbuffer ";
-                    if (std::ranges::find(extensions, "GL_OES_EGL_image") != extensions.end())
-                        result += "GL_OES_EGL_image ";
-                    return result;
-                }
+                case 0x1F03U: return Gles1ExtensionString(RequireFrame("glGetString"));
                 default: return GuestGlString(RequireFrame("glGetString"), parameter, gl_identity_);
                 }
             });
@@ -340,6 +323,25 @@ public:
     }
 
     [[nodiscard]] bool ManagedSurfaceIsOpen() const noexcept { return managed_surface_ && angle_frame_.has_value(); }
+
+    // The fixed-function profile's own extensions, then the backed ones it shares with GLES2.
+    [[nodiscard]] static std::string Gles1ExtensionString(gles::AngleFrame& frame) {
+        auto result = std::string{"GL_OES_texture_cube_map "
+                                  "GL_OES_matrix_palette "
+                                  "GL_OES_framebuffer_object "
+                                  "GL_OES_rgb8_rgba8 "};
+        for (const auto extension : frame.TextureCapabilities().gles1_extensions) {
+            result.append(extension);
+            result.push_back(' ');
+        }
+        const auto extensions = GuestGlesExtensions(frame);
+        for (const std::string_view shared : {"GL_OES_mapbuffer", "GL_OES_EGL_image"}) {
+            if (std::ranges::find(extensions, shared) == extensions.end()) continue;
+            result.append(shared);
+            result.push_back(' ');
+        }
+        return result;
+    }
 
     [[nodiscard]] std::string ManagedGlString(const std::uint32_t parameter) {
         auto& frame = RequireFrame("managed glGetString");

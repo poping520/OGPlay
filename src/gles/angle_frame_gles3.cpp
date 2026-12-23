@@ -49,7 +49,7 @@ void AngleFrame::TransferPixelBuffer(const PixelBufferOperation operation, const
         const bool sub = operation == PixelBufferOperation::compressed_sub2d;
         const auto format = a[sub ? 6 : 2];
         if (sub && IsAtcFormat(format)) throw GlesApiError("ATC compressed PBO sub-image", GL_INVALID_OPERATION);
-        if (IsAtcFormat(format) || format == 0x8D64U || (format >= 0x8C00U && format <= 0x8C03U)) {
+        if (std::ranges::binary_search(TextureCapabilities().software_formats, static_cast<std::int32_t>(format))) {
             const auto length = i(a[sub ? 7 : 6]);
             if (length < 0) throw GlesApiError("compressed PBO size", GL_INVALID_VALUE);
             const auto buffer = BoundBuffer(GL_PIXEL_UNPACK_BUFFER);

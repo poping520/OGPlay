@@ -877,6 +877,97 @@ TEST_CASE("WU-3 EGL14 arrays pbuffer and shared context use native registry") {
     session->Stop();
 }
 
+TEST_CASE("Java glGetString follows the current context like the native entry") {
+    if (!ogplay::gles::IsNativeAngleEglAvailable()) return;
+    EglVm vm(InterpreterBackend::threaded, nullptr, {}, {kNativeRenderer, ogplay::gles::AngleDevice::hardware});
+    auto* session = vm.context->session;
+    REQUIRE(session != nullptr);
+#define EGL10_TYPE(name) "Ljavax/microedition/khronos/egl/" name ";"
+    const auto null = VmValue::Ref(VmObjectRef{});
+    const auto egl = vm.CallStatic(EGL10_TYPE("EGLContext"), "getEGL", "()" EGL10_TYPE("EGL")).ref;
+    const auto constant = [&](const char* name, const char* type) {
+        const auto field = vm.linker.FindFieldRecursive(vm.linker.ResolveDescriptor(EGL10_TYPE("EGL10")), name, type);
+        REQUIRE(field);
+        const auto& resolved = vm.linker.Field(*field);
+        REQUIRE_FALSE(vm.interpreter.EnsureClassInitialized(resolved.owner).exception.IsValid());
+        return VmValue::Ref(VmObjectRef{vm.linker.Class(resolved.owner).static_storage[resolved.slot]});
+    };
+    const auto no_context = constant("EGL_NO_CONTEXT", EGL10_TYPE("EGLContext"));
+    const auto no_surface = constant("EGL_NO_SURFACE", EGL10_TYPE("EGLSurface"));
+    const auto display = vm.CallOn(egl, "eglGetDisplay", "(Ljava/lang/Object;)" EGL10_TYPE("EGLDisplay"), {null});
+    REQUIRE(vm.CallOn(egl, "eglInitialize", "(" EGL10_TYPE("EGLDisplay") "[I)Z", {display, null}).AsInt() == 1);
+    const auto configs = vm.model.NewObjectArray(vm.linker.ResolveDescriptor("[" EGL10_TYPE("EGLConfig")),
+                                                 vm.linker.ResolveDescriptor(EGL10_TYPE("EGLConfig")), 1);
+    REQUIRE(vm.CallOn(egl, "eglGetConfigs", "(" EGL10_TYPE("EGLDisplay") "[" EGL10_TYPE("EGLConfig") "I[I)Z",
+                      {display, VmValue::Ref(configs), VmValue::Int(1), VmValue::Ref(vm.IntArray({0}))})
+                .AsInt() == 1);
+    const auto config = VmValue::Ref(vm.model.GetObjectElement(configs, 0));
+    const auto surface = vm.CallOn(egl, "eglCreatePbufferSurface",
+                                   "(" EGL10_TYPE("EGLDisplay") EGL10_TYPE("EGLConfig") "[I)" EGL10_TYPE("EGLSurface"),
+                                   {display, config, VmValue::Ref(vm.IntArray({0x3057, 2, 0x3056, 2, 0x3038}))});
+    REQUIRE(surface.ref.IsValid());
+    const auto make_current = [&](const VmValue target, const VmValue context) {
+        REQUIRE(vm.CallOn(egl, "eglMakeCurrent",
+                          "(" EGL10_TYPE("EGLDisplay") EGL10_TYPE("EGLSurface") EGL10_TYPE("EGLSurface")
+                              EGL10_TYPE("EGLContext") ")Z",
+                          {display, target, target, context})
+                    .AsInt() == 1);
+    };
+    const auto thread_id = vm.context->native_thread_for_context(vm.interpreter.CurrentContextToken());
+    const auto native = [&](const std::uint32_t name) {
+        const ogplay::memory::GuestAddress address{
+            session->InvokeManagedGles(ogplay::gles::GlesApi::gles1, "glGetString", std::array{name}, thread_id)};
+        REQUIRE(address.Value() != 0U);
+        std::string text;
+        for (std::uint32_t offset = 0;; ++offset) {
+            const auto* byte = session->GuestMemory().Resolve(address.Add(offset), 1U, false);
+            REQUIRE(byte != nullptr);
+            if (*byte == std::byte{}) return text;
+            text.push_back(std::to_integer<char>(*byte));
+        }
+    };
+    VmObjectRef gl;
+    // All Java entries share one implementation, whatever API their class is named after.
+    const auto query = [&](const std::int32_t name) {
+        return std::array{
+            vm.CallOn(gl, "glGetString", "(I)Ljava/lang/String;", {VmValue::Int(name)}).ref,
+            vm.CallStatic("Landroid/opengl/GLES10;", "glGetString", "(I)Ljava/lang/String;", {VmValue::Int(name)}).ref,
+            vm.CallStatic("Landroid/opengl/GLES20;", "glGetString", "(I)Ljava/lang/String;", {VmValue::Int(name)}).ref};
+    };
+    // A null attribute list asks for the EGL default, GLES 1.
+    for (const auto version : {1, 2}) {
+        CAPTURE(version);
+        const auto attributes = version == 1 ? null : VmValue::Ref(vm.IntArray({0x3098, version, 0x3038}));
+        const auto context = vm.CallOn(egl, "eglCreateContext",
+                                       "(" EGL10_TYPE("EGLDisplay") EGL10_TYPE("EGLConfig")
+                                           EGL10_TYPE("EGLContext") "[I)" EGL10_TYPE("EGLContext"),
+                                       {display, config, no_context, attributes});
+        REQUIRE(context.ref.IsValid());
+        make_current(surface, context);
+        gl = vm.CallOn(context.ref, "getGL", "()Ljavax/microedition/khronos/opengles/GL;").ref;
+        REQUIRE(gl.IsValid());
+        for (const auto name : {0x1F00, 0x1F01, 0x1F02, 0x1F03}) {
+            CAPTURE(name);
+            const auto expected = native(static_cast<std::uint32_t>(name));
+            for (const auto value : query(name)) {
+                REQUIRE(value.IsValid());
+                CHECK(vm.interpreter.StringUtf8(value) == expected);
+            }
+        }
+        CHECK(native(0x1F02U) == (version == 1 ? "OpenGL ES-CM 1.1" : "OpenGL ES 2.0"));
+        // An unknown name is a GL error and a null string, not a Java exception.
+        for (const auto value : query(0x1234))
+            CHECK_FALSE(value.IsValid());
+        CHECK(vm.CallOn(gl, "glGetError", "()I").AsInt() == 0x0500);
+        CHECK(vm.CallOn(gl, "glGetError", "()I").AsInt() == 0);
+        make_current(no_surface, no_context);
+        for (const auto value : query(0x1F02))
+            CHECK_FALSE(value.IsValid());
+    }
+#undef EGL10_TYPE
+    session->Stop();
+}
+
 TEST_CASE("DVM-83 publishes the API 19 Java GLES link surface") {
     EglVm vm;
     vm.context->session = nullptr;

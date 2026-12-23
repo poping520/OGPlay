@@ -343,19 +343,6 @@ public:
         return result;
     }
 
-    [[nodiscard]] std::string ManagedGlString(const std::uint32_t parameter) {
-        auto& frame = RequireFrame("managed glGetString");
-        if (parameter == 0x1F03U) {
-            std::string value;
-            for (const auto extension : GuestGlesExtensions(frame)) {
-                value.append(extension);
-                value.push_back(' ');
-            }
-            return value;
-        }
-        return GuestGlString(frame, parameter, gl_identity_);
-    }
-
     [[nodiscard]] std::string ManagedEglString(const std::uint32_t parameter) {
         return egl_module_.QueryStringValue(parameter);
     }
@@ -1203,10 +1190,6 @@ void AndroidBoundaryHle::ReleaseManagedSurfaceFromCallingThread() {
 
 bool AndroidBoundaryHle::ManagedSurfaceIsOpen() const noexcept {
     return impl_->ManagedSurfaceIsOpen();
-}
-
-std::string AndroidBoundaryHle::ManagedGlString(const std::uint32_t parameter) {
-    return impl_->ManagedGlString(parameter);
 }
 
 std::string AndroidBoundaryHle::ManagedEglString(const std::uint32_t parameter) {

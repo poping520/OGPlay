@@ -495,8 +495,8 @@ android.opengl 的 Matrix、ETC1 和 Visibility 运行 ROM 原版类，宿主只
 两者共用窗口登记、生产者解绑与 swap 节拍，均不支持以 SurfaceTexture 创建 EGL 窗口。
 config 可投影请求颜色位数但不换 native handle，current/延迟销毁/pbuffer/share/扩展/error 归 registry。
 GLES30 类/常量/重载按 delta catalog，缺 handler 记账；String/sync long/
-mapped Buffer/active/uniform-block/transform-feedback/String[] 专用编组。GLES20 glGetString 支持
-SHADING_LANGUAGE_VERSION，GLUtils 按四种 Bitmap.Config 编码；GLU 用 API19 数学/GL10 虚派，不入 native 目录、失败不回写。
+mapped Buffer/active/uniform-block/transform-feedback/String[] 专用编组。各 Java 类的 glGetString/glGetStringi
+调用 native 同名入口并读回 guest 字符串，按 current Context 版本应答，返回 0 时为 Java null；GLUtils 按四种 Bitmap.Config 编码；GLU 用 API19 数学/GL10 虚派，不入 native 目录、失败不回写。
 
 GLSurfaceView 使用 ROM GLThread、EGLContext 和 EGLImpl。Surface 与 SurfaceHolder 解析出对应
 窗口端点，EGL window surface 使用现有 ANGLE Context、swap 节流和资源退役。

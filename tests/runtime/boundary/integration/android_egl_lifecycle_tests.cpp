@@ -362,13 +362,14 @@ TEST_CASE("Device preset GL vendor and renderer replace ANGLE in every glGetStri
     BoundaryFixture f(1, nullptr, {}, true, {}, false, ogplay::gles::CompressedTextureFamily::all, 0, "ARM",
                       "Mali-400 MP");
     REQUIRE(f.Call("libEGL.so", "eglInitialize", {1U}) == 1U);
-    const auto read = [&f](const std::uint32_t pointer) {
+    const auto read_from = [](BoundaryFixture& f, const std::uint32_t pointer) {
         REQUIRE(pointer != 0U);
         const ogplay::memory::GuestAddress address{pointer};
         std::string text(f.memory.CStringLength(address, 4096U, 1U), '\0');
         f.memory.Read(address, std::as_writable_bytes(std::span(text)), 1U);
         return text;
     };
+    const auto read = [&](const std::uint32_t pointer) { return read_from(f, pointer); };
     // Version 2 goes through the GLES2/3 dispatch, version 1 through the fixed-function strings.
     for (const auto version : {2U, 1U}) {
         CAPTURE(version);
@@ -389,10 +390,17 @@ TEST_CASE("Device preset GL vendor and renderer replace ANGLE in every glGetStri
         }
         REQUIRE(f.Call("libEGL.so", "eglMakeCurrent", {1U, 0U, 0U, 0U}) == 1U);
     }
-    f.boundary.OpenManagedSurface();  // Java GL10/GLES20 glGetString
-    CHECK(f.boundary.ManagedGlString(0x1F00U) == "ARM");
-    CHECK(f.boundary.ManagedGlString(0x1F01U) == "Mali-400 MP");
-    CHECK(f.boundary.ManagedGlString(0x1F02U).find("ANGLE") == std::string::npos);
+    // A managed surface without guest EGL
+    BoundaryFixture g(1, nullptr, {}, true, {}, false, ogplay::gles::CompressedTextureFamily::all, 0, "ARM",
+                      "Mali-400 MP");
+    g.boundary.OpenManagedSurface();
+    const auto managed = [&](const std::uint32_t name) {
+        return read_from(
+            g, g.boundary.InvokeManagedGles(ogplay::gles::GlesApi::gles2, "glGetString", std::array{name}, 1U));
+    };
+    CHECK(managed(0x1F00U) == "ARM");
+    CHECK(managed(0x1F01U) == "Mali-400 MP");
+    CHECK(managed(0x1F02U).find("ANGLE") == std::string::npos);
 }
 
 TEST_CASE("Android EGL query strings and pbuffer attributes use guest memory") {

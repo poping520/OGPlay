@@ -450,6 +450,21 @@ TEST_CASE("DVM-112 AndroidAppProcess installs sealed service discovery facts") {
     }
 }
 
+namespace {
+std::string GlExtensions(ogplay::runtime::AndroidGuestCallSession& session) {
+    const ogplay::memory::GuestAddress address{
+        session.InvokeManagedGles(ogplay::gles::GlesApi::gles2, "glGetString", std::array{0x1F03U}, 1U)};
+    REQUIRE(address.Value() != 0U);
+    std::string text;
+    for (std::uint32_t offset = 0;; ++offset) {
+        const auto* byte = session.GuestMemory().Resolve(address.Add(offset), 1U, false);
+        REQUIRE(byte != nullptr);
+        if (*byte == std::byte{}) return text;
+        text.push_back(std::to_integer<char>(*byte));
+    }
+}
+}  // namespace
+
 TEST_CASE("BND54 CPU texture declarations resolve vendor family without a Profile") {
     using namespace ogplay;
     using Family = gles::CompressedTextureFamily;
@@ -499,7 +514,7 @@ TEST_CASE("BND54 APK texture declarations choose a vendor family without a Profi
                             {"GL_AMD_compressed_ATC_texture"}};
     REQUIRE(fixture.context->session != nullptr);
     fixture.context->session->OpenManagedSurface();
-    const auto extensions = fixture.context->session->ManagedGlString(0x1F03);
+    const auto extensions = GlExtensions(*fixture.context->session);
     CHECK(extensions.find("GL_AMD_compressed_ATC_texture") != extensions.npos);
     CHECK(extensions.find("GL_IMG_texture_compression_pvrtc") == extensions.npos);
     const auto records = fixture.logger.Snapshot(base::LogLevel::info, "session.app_process");
@@ -524,7 +539,7 @@ TEST_CASE("BND54 APK declaring ASTC sees it announced and unknown declarations a
                             {"GL_KHR_texture_compression_astc_ldr", "GL_UNKNOWN_texture_compression"}};
     REQUIRE(fixture.context->session != nullptr);
     fixture.context->session->OpenManagedSurface();
-    const auto extensions = fixture.context->session->ManagedGlString(0x1F03);
+    const auto extensions = GlExtensions(*fixture.context->session);
     const auto announced = extensions.find("GL_KHR_texture_compression_astc_ldr") != extensions.npos;
     // A host without ASTC says so instead of leaving the application to skip its textures silently.
     CHECK(fixture.logger.Snapshot(base::LogLevel::warn, "runtime.gles.capabilities").empty() == announced);

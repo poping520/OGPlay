@@ -112,17 +112,20 @@ auto WithIntArray(dx::IntrinsicContext& call, const Context& context, const dx::
 
 namespace {
 
-dx::IntrinsicHandler GlGetStringHandler(const Context& context) {
-    return [context](dx::IntrinsicContext& call) {
-        const auto parameter = static_cast<std::uint32_t>(call.arguments[0].AsInt());
-        if (parameter != 0x1F00 && parameter != 0x1F01 && parameter != 0x1F02 && parameter != 0x1F03 &&
-            parameter != 0x8B8C) {
-            Record(call, "dexvm.gl10.glGetString." + std::to_string(parameter));
-            throw std::runtime_error("GL10.glGetString parameter is unsupported");
-        }
-        if (context->session == nullptr) ModelFailure(call, "guest session is absent");
-        return MakeString(call, context->session->ManagedGlString(parameter));
-    };
+// Like the API 19 JNI: the native entry decides by the calling thread's current context, and a
+// NULL result (no context, or a name latched as GL_INVALID_ENUM) stays a Java null.
+[[nodiscard]] dx::VmValue NativeGlesString(dx::IntrinsicContext& call, const Context& context, const gles::GlesApi api,
+                                           const std::string_view name, const std::span<const std::uint32_t> args) {
+    const memory::GuestAddress address{NativeGles(call, context, api, name, args)};
+    if (address.Value() == 0U) return dx::VmValue::Ref(dx::VmObjectRef{});
+    std::string value;
+    for (std::uint32_t offset = 0;; ++offset) {
+        const auto* byte = context->session->GuestMemory().Resolve(address.Add(offset), 1U, false);
+        if (byte == nullptr) ModelFailure(call, "GLES string is outside guest memory");
+        if (*byte == std::byte{}) break;
+        value.push_back(std::to_integer<char>(*byte));
+    }
+    return MakeString(call, value);
 }
 
 [[nodiscard]] std::vector<std::string> GlParameterTypes(const std::string_view descriptor) {
@@ -229,20 +232,12 @@ memory::GuestAddress JavaIntOutputAddress(dx::IntrinsicContext& call, dx::VmObje
 dx::IntrinsicHandler JavaGlesHandler(const Context& context, const gles::GlesApi api, std::string name,
                                      std::string descriptor) {
     return [context, api, name = std::move(name), descriptor = std::move(descriptor)](dx::IntrinsicContext& call) {
-        if (name == "glGetString") return GlGetStringHandler(context)(call);
         if (context->session == nullptr) ModelFailure(call, "guest session is absent");
-        if (name == "glGetStringi" && descriptor == "(II)Ljava/lang/String;") {
-            const std::array args{call.arguments[0].cat1, call.arguments[1].cat1};
-            if (NativeGles(call, context, api, name, args) == 0U) return dx::VmValue::Ref(dx::VmObjectRef{});
-            std::istringstream stream(context->session->ManagedGlString(0x1F03U));
-            std::string extension;
-            for (std::int32_t index = 0; index <= call.arguments[1].AsInt(); ++index) {
-                if (!(stream >> extension)) {
-                    return dx::VmValue::Ref(dx::VmObjectRef{});
-                }
-            }
-            return MakeString(call, extension);
-        }
+        if (name == "glGetString")
+            return NativeGlesString(call, context, api, name, std::array{call.arguments[0].cat1});
+        if (name == "glGetStringi")
+            return NativeGlesString(call, context, api, name,
+                                    std::array{call.arguments[0].cat1, call.arguments[1].cat1});
         if (name == "glFenceSync" && descriptor == "(II)J") {
             const std::array args{call.arguments[0].cat1, call.arguments[1].cat1};
             return dx::VmValue::Long(NativeGles(call, context, api, name, args));

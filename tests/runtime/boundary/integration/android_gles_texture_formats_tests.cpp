@@ -698,15 +698,12 @@ TEST_CASE("BND54 texture family queries uploads and context lifetimes agree") {
                 CHECK((extensions.find("GL_IMG_texture_compression_pvrtc") != extensions.npos) == (family == CompressedTextureFamily::pvrtc));
                 CHECK(extensions.find("GL_OES_compressed_ETC1_RGB8_texture") != extensions.npos);
                 // Both ELF glGetString entries follow the current guest EGL client version.
-                // ManagedGlString exposes the programmable API's extension set.
                 if (std::string_view(library) == "libGLESv1_CM.so") {
                     gles1_entry_extensions = extensions;
                 } else {
                     CHECK(extensions == gles1_entry_extensions);
                     if (version == 1U)
                         CHECK(extensions.find("GL_OES_matrix_palette") != extensions.npos);
-                    else
-                        CHECK(f.boundary.ManagedGlString(0x1F03) == extensions);
                 }
                 gl(library, "glGetIntegerv", {0x86A2, f.output.Value()});
                 const auto count = f.bus.Read32(f.output, 1); REQUIRE(count > 0U); REQUIRE(count < 128U);

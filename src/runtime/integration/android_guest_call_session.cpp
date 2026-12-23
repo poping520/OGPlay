@@ -2669,8 +2669,6 @@ public:
 
     bool ManagedSurfaceIsOpen() const noexcept { return boundary_.ManagedSurfaceIsOpen(); }
 
-    std::string ManagedGlString(const std::uint32_t parameter) { return boundary_.ManagedGlString(parameter); }
-
     std::string ManagedEglString(const std::uint32_t parameter) { return boundary_.ManagedEglString(parameter); }
 
     void OnEglThreadExit(std::uint64_t thread_id) noexcept { boundary_.OnEglThreadExit(thread_id); }
@@ -3603,10 +3601,6 @@ bool AndroidGuestProcess::ManagedSurfaceIsOpen() const noexcept {
     return impl_->ManagedSurfaceIsOpen();
 }
 
-std::string AndroidGuestProcess::ManagedGlString(const std::uint32_t parameter) {
-    return impl_->ManagedGlString(parameter);
-}
-
 std::string AndroidGuestProcess::ManagedEglString(const std::uint32_t parameter) {
     return impl_->ManagedEglString(parameter);
 }
@@ -4022,10 +4016,6 @@ void AndroidGuestCallSession::ReleaseManagedSurfaceFromCallingThread() {
 
 bool AndroidGuestCallSession::ManagedSurfaceIsOpen() const noexcept {
     return process_->ManagedSurfaceIsOpen();
-}
-
-std::string AndroidGuestCallSession::ManagedGlString(std::uint32_t parameter) {
-    return process_->ManagedGlString(parameter);
 }
 
 std::string AndroidGuestCallSession::ManagedEglString(std::uint32_t parameter) {

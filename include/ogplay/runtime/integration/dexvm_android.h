@@ -435,7 +435,7 @@ struct DexVmAndroidContext final {
 
     struct LocalPlayLicense final {
         std::string signature;  // Decoded binary token, not Base64.
-        std::array<std::byte, 20> sha1;
+        std::vector<std::byte> digest;  // SHA-1 of a checkLicense answer, SHA-256 of a checkLicenseV2 one.
         // Fixed at issue: only secure random tokens issued with the helper on, while it is still on, are accepted.
         bool accepted{};
     };

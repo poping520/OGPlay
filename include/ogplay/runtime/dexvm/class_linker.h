@@ -74,9 +74,9 @@ struct CoreIntrinsicServices final {
     // Pinned ROM common data, mapped by integration from the payload.
     std::function<IcuCommonData()> icu_common_data;
     // Session-local simulated license responses only. Called under the VM lock,
-    // at RSA/SHA-1 verify final; an unknown signature keeps normal verification.
+    // at RSA/SHA-1 or RSA/SHA-256 verify final; an unknown signature keeps normal verification.
     struct LocalLicense final {
-        std::array<std::byte, 20> sha1;
+        std::vector<std::byte> digest;  // Its size tells SHA-1 (20) from SHA-256 (32).
         bool accepted{};
     };
 

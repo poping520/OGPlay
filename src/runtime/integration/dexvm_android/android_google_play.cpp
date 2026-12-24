@@ -133,6 +133,32 @@ std::string PseudoRandomBase64(std::uint64_t seed, std::size_t size) {
     return base::EncodeBase64(bytes);
 }
 
+// Signs a LICENSED answer and registers it by the digest its client verifies, so a rejected one can be
+// reported. With the helper off the signature keeps its deterministic bytes and is never accepted, even if
+// the helper is turned on later.
+std::array<std::byte, kPlayLicensingSignatureBytes> SignLicensedAnswer(const Context& context, std::string_view text,
+                                                                       const EVP_MD* digest) {
+    std::array<std::byte, kPlayLicensingSignatureBytes> token{};
+    const bool accepted = context->google_play && context->play_license_compat;
+    if (accepted)
+        hal::FillSecureRandom(token);
+    else
+        FillPseudoRandom(Fnv1a64(text), token);
+    if (!context->google_play) return token;
+    DexVmAndroidContext::LocalPlayLicense response;
+    response.accepted = accepted;
+    response.signature.assign(reinterpret_cast<const char*>(token.data()), token.size());
+    response.digest.resize(static_cast<std::size_t>(EVP_MD_get_size(digest)));
+    unsigned size{};
+    if (EVP_Digest(text.data(), text.size(), reinterpret_cast<unsigned char*>(response.digest.data()), &size, digest,
+                   nullptr) != 1 ||
+        size != response.digest.size())
+        throw std::runtime_error("local Play license digest failed");
+    context->local_play_licenses.push_back(std::move(response));
+    if (context->local_play_licenses.size() > 64) context->local_play_licenses.pop_front();
+    return token;
+}
+
 struct PlayLicensingAnswer final {
     std::string signed_data, signature;
 };
@@ -147,30 +173,12 @@ PlayLicensingAnswer MakePlayLicensingAnswer(const Context& context, std::int32_t
                        std::to_string(static_cast<std::int32_t>(context->package_version_code)) + "|" +
                        PseudoRandomBase64(Fnv1a64(package), kPlayLicensingUserIdBytes) + "|" +
                        std::to_string(timestamp);
-    if (code == kPlayLicensingLicensed)
-        signed_data += ":VT=" + std::to_string(timestamp + kMillisPerDay) +
-                       "&GT=" + std::to_string(timestamp + 7 * kMillisPerDay) + "&GR=10";
-    if (!context->google_play || code != kPlayLicensingLicensed)
+    if (code != kPlayLicensingLicensed)
         return {signed_data, PseudoRandomBase64(Fnv1a64(signed_data), kPlayLicensingSignatureBytes)};
-    // Every LICENSED response is registered so a rejected one can be reported. With the helper off the
-    // signature keeps its deterministic bytes and is never accepted, even if the helper is turned on later.
-    std::array<std::byte, kPlayLicensingSignatureBytes> token{};
-    const bool accepted = context->play_license_compat;
-    if (accepted)
-        hal::FillSecureRandom(token);
-    else
-        FillPseudoRandom(Fnv1a64(signed_data), token);
-    DexVmAndroidContext::LocalPlayLicense response;
-    response.accepted = accepted;
-    response.signature.assign(reinterpret_cast<const char*>(token.data()), token.size());
-    unsigned size{};
-    if (EVP_Digest(signed_data.data(), signed_data.size(), reinterpret_cast<unsigned char*>(response.sha1.data()),
-                   &size, EVP_sha1(), nullptr) != 1 ||
-        size != response.sha1.size())
-        throw std::runtime_error("local Play license digest failed");
-    context->local_play_licenses.push_back(std::move(response));
-    if (context->local_play_licenses.size() > 64) context->local_play_licenses.pop_front();
-    return {std::move(signed_data), base::EncodeBase64(token)};
+    signed_data += ":VT=" + std::to_string(timestamp + kMillisPerDay) +
+                   "&GT=" + std::to_string(timestamp + 7 * kMillisPerDay) + "&GR=10";
+    const auto signature = SignLicensedAnswer(context, signed_data, EVP_sha1());
+    return {std::move(signed_data), base::EncodeBase64(signature)};
 }
 
 std::string Base64Url(std::string text) {
@@ -180,8 +188,9 @@ std::string Base64Url(std::string text) {
     return text;
 }
 
-// A well-formed RS256 compact JWS whose signature never verifies. Google does not publish the payload
-// schema, so it carries only the facts the V1 answer also states.
+// A well-formed RS256 compact JWS. Its signature never verifies unless the session accepts its own
+// answers. Google does not publish the payload schema, so it carries only the facts the V1 answer also
+// states.
 std::string MakePlayLicensingJws(const Context& context, std::string_view package) {
     const auto seconds = context->WallTimeMillis() / 1000;
     base::JsonWriter payload;
@@ -194,7 +203,7 @@ std::string MakePlayLicensingJws(const Context& context, std::string_view packag
         return Base64Url(base::EncodeBase64(std::as_bytes(std::span(text))));
     };
     const auto content = encode(R"({"alg":"RS256","typ":"JWT"})") + "." + encode(payload.Serialize(root));
-    return content + "." + Base64Url(PseudoRandomBase64(Fnv1a64(content), kPlayLicensingSignatureBytes));
+    return content + "." + Base64Url(base::EncodeBase64(SignLicensedAnswer(context, content, EVP_sha256())));
 }
 
 dx::VmValue CallBinderOnTransact(dx::IntrinsicContext& call) {

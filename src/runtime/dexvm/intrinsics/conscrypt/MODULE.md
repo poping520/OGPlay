@@ -55,8 +55,8 @@ ASN1_TIME 是证书的受检借用，随证书释放失效。阻塞调用持共�
 验证归 crypto RSA/BKS/证书、tls_trust、bootdex_security、network_sqlite 与资源回收主题。
 
 模拟授权的显式例外：`CoreIntrinsicServices.local_license` 按签名字节查询本会话已签发的
-本地授权响应，返回 `{sha1, accepted}`；只在签名为 256 字节、RSA/SHA-1 的 `EVP_VerifyFinal` 查询。
-未知签名继续正常验签；命中后复制已累计的摘要上下文并收尾，与登记 SHA-1 一致才记账：
+本地授权响应，返回 `{digest, accepted}`；只在签名为 256 字节、RSA/SHA-1 或 RSA/SHA-256 的 `EVP_VerifyFinal` 查询。
+未知签名继续正常验签；命中后复制已累计的摘要上下文并收尾，与登记摘要的长度和内容一致才记账：
 允许接受时返回成功并记 `google_play.license.local_verified`，不要求令牌长度等于公钥模数长度；
 不接受时记 `google_play.license.local_rejected` 并继续原有真实验签，游戏可见结果不变。
 Conscrypt 不读取辅助开关；`Signature.update` 不增加数据缓冲、额外摘要或登记查询；重复验签

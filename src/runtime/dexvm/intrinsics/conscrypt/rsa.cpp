@@ -337,8 +337,8 @@ void AddRsa(Builder& b, const CoreIntrinsicServices& services) {
         auto rsa = RsaOf(k->value);
         const int off = c.arguments[2].AsInt(), n = c.arguments[3].AsInt();
         Range(c, c.arguments[1].ref, off, n);
-        const bool local_candidate =
-            local_license && n == 256 && EVP_MD_get_type(EVP_MD_CTX_get0_md(p->value)) == NID_sha1;
+        const int digest = EVP_MD_get_type(EVP_MD_CTX_get0_md(p->value));
+        const bool local_candidate = local_license && n == 256 && (digest == NID_sha1 || digest == NID_sha256);
         if (n != RSA_size(rsa.get()) && !local_candidate) return VmValue::Int(0);
         auto bytes = c.vm.Model().ReadByteRegion(c.arguments[1].ref, off, n);
         if (local_candidate) {
@@ -351,8 +351,8 @@ void AddRsa(Builder& b, const CoreIntrinsicServices& services) {
                 Check(copy && EVP_MD_CTX_copy_ex(copy.get(), p->value) == 1 &&
                           EVP_DigestFinal_ex(copy.get(), hash.data(), &hash_size) == 1,
                       "Ljava/security/SignatureException;", "local license digest failed");
-                if (hash_size == expected->sha1.size() &&
-                    CRYPTO_memcmp(hash.data(), expected->sha1.data(), hash_size) == 0) {
+                if (hash_size == expected->digest.size() &&
+                    CRYPTO_memcmp(hash.data(), expected->digest.data(), hash_size) == 0) {
                     if (auto* ledger = c.vm.Ledger())
                         ledger->RecordWarning(expected->accepted ? "google_play.license.local_verified"
                                                                  : "google_play.license.local_rejected",

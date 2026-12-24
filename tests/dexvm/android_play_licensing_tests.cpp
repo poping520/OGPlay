@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include <algorithm>
 #include <array>
 #include <memory>
 #include <span>
@@ -16,13 +17,32 @@ using ogplay::test::android_value::AndroidValueVm;
 TEST_CASE("Local Play license verification accepts only this session's licensed responses") {
     for (const auto backend : ogplay::test::InterpreterBackends()) {
         int listener_code = -1;
-        std::string signed_data, signature;
+        std::string signed_data, signature, jws;
+        bool version2 = false;
         auto listener_decl = IntrinsicClassBuilder::Class("Ltest/LocalPlayLicenseListener;", "Landroid/os/Binder;");
         listener_decl.Constructor("()V", [](IntrinsicContext&) { return VmValue::Void(); });
         listener_decl.VirtualMethod(
             "onTransact", "(ILandroid/os/Parcel;Landroid/os/Parcel;I)Z", [&](IntrinsicContext& call) {
                 if (call.arguments[0].AsInt() != 1) return VmValue::Int(1);
                 const auto data = call.arguments[1].ref;
+                if (version2) {
+                    const auto on = [&](VmObjectRef target, const char* name, const char* signature_text,
+                                        std::vector<VmValue> arguments = {}) {
+                        return ogplay::runtime::android_intrinsics::CallAndroidMethod(call.vm, target, name,
+                                                                                      signature_text, arguments);
+                    };
+                    on(data, "enforceInterface", "(Ljava/lang/String;)V",
+                       {VmValue::Ref(call.vm.NewStringUtf8("com.android.vending.licensing.ILicenseV2ResultListener"))});
+                    listener_code = on(data, "readInt", "()I").AsInt();
+                    REQUIRE(on(data, "readInt", "()I").AsInt() == 1);
+                    const auto payload = on(data, "readBundle", "()Landroid/os/Bundle;").ref;
+                    const auto payload_root = call.vm.ProtectReferences(std::array{payload});
+                    const auto value = on(payload, "getString", "(Ljava/lang/String;)Ljava/lang/String;",
+                                          {VmValue::Ref(call.vm.NewStringUtf8("LICENSE_DATA"))})
+                                           .ref;
+                    jws = value.IsValid() ? call.vm.StringUtf8(value) : std::string{};
+                    return VmValue::Int(1);
+                }
                 static_cast<void>(ogplay::runtime::android_intrinsics::CallAndroidMethod(
                     call.vm, data, "enforceInterface", "(Ljava/lang/String;)V",
                     {VmValue::Ref(call.vm.NewStringUtf8("com.android.vending.licensing.ILicenseResultListener"))}));
@@ -43,6 +63,23 @@ TEST_CASE("Local Play license verification accepts only this session's licensed 
         f.context->package_version_code = 42;
         const auto listener = f.New("Ltest/LocalPlayLicenseListener;");
         const auto listener_root = f.vm.ProtectReferences(std::array{listener});
+        // Splits a checkLicenseV2 JWS into its signed content and a plain Base64 signature.
+        const auto check_license_v2 = [&] {
+            version2 = true;
+            const auto response =
+                f.New("Lorg/ogplay/framework/LocalPlayLicensingResponse;", "(Landroid/os/IBinder;Ljava/lang/String;)V",
+                      {VmValue::Ref(listener), VmValue::Ref(f.vm.NewStringUtf8("org.example.game"))});
+            const auto response_root = f.vm.ProtectReferences(std::array{response});
+            f.On(response, "run", "()V");
+            version2 = false;
+            const auto split = jws.rfind('.');
+            if (split == std::string::npos) return std::pair<std::string, std::string>{};
+            auto encoded = jws.substr(split + 1);
+            std::ranges::replace(encoded, '-', '+');
+            std::ranges::replace(encoded, '_', '/');
+            encoded.append((4 - encoded.size() % 4) % 4, '=');
+            return std::pair{jws.substr(0, split), encoded};
+        };
         const auto check_license = [&](std::int64_t nonce) {
             listener_code = -1;
             const auto response = f.New(
@@ -170,6 +207,36 @@ TEST_CASE("Local Play license verification accepts only this session's licensed 
         CHECK(verify(local_data, bad_signature) == 0);
         CHECK(verified() == accepted_before_unknown);
         CHECK(rejected() == rejected_before_unknown);
+        {
+            // checkLicenseV2 answers share the registry under SHA-256.
+            constexpr auto kRs256 = "SHA256withRSA";
+            f.context->play_license_compat = false;
+            const auto [refused_content, refused_signature] = check_license_v2();
+            REQUIRE(listener_code == 0);
+            auto rejected_count = rejected();
+            CHECK(verify(refused_content, refused_signature, kRs256) == 0);
+            CHECK(rejected() == ++rejected_count);
+            f.context->play_license_compat = true;
+            CHECK(verify(refused_content, refused_signature, kRs256) == 0);
+            CHECK(rejected() == ++rejected_count);
+            const auto [content, content_signature] = check_license_v2();
+            const auto verified_count = verified();
+            CHECK(verify(content, content_signature, kRs256) == 1);
+            CHECK(verified() == verified_count + 1);
+            CHECK(verify(content + "x", content_signature, kRs256) == 0);
+            CHECK(verify(content, content_signature) == 0);
+            CHECK(verify(content, content_signature, "SHA512withRSA") == 0);
+            CHECK(verify(content, local_signature, kRs256) == 0);
+            CHECK(verified() == verified_count + 1);
+            CHECK(rejected() == rejected_count);
+            f.context->play_license_response = 1;
+            CHECK(check_license_v2().first.empty());
+            CHECK(listener_code == 2);
+            CHECK(verify(content, content_signature, kRs256) == 0);
+            f.context->play_license_response = 0;
+            REQUIRE(f.context->local_play_licenses.size() == 4);
+            f.context->local_play_licenses.resize(2);
+        }
         check_license(12345);
         CHECK(verify(signed_data, signature) == 1);
         CHECK(verify(local_data, local_signature) == 1);  // Multiple outstanding requests stay independent.

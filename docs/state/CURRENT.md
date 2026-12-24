@@ -32,7 +32,7 @@ Linux x64 第一阶段：release CLI 与 dev 单元测试可构建，HAL、WebVi
 | 游戏 | 平台 | 到达点 | 阻塞 / 待办 | 任务 |
 | --- | --- | --- | --- | --- |
 | Fruit Ninja THD 1.2.0、Backbreaker THD 1.1.0 | Android | Pixel 8 Pro，Tegra 4，独立测试入口加载 Release 原生库，DXT 软解恢复前者菜单、计时模式切水果与得分，后者进入球场，两者退出 0 | 未验完整关卡和长时运行。证据 `.local/dxt/` | — |
-| The Escapists 2 1.10 (`com.team17.escapists2`) | macOS | Release/threaded 存档副本，回答 checkLicenseV2 后越过许可等待黑屏，进入标题，点击开始后显示云存档需登录的提示，呈现 2922 帧、退出 0 | 所用 APK 为重签改版，不检查授权结果和签名，原版 V2 授权未验；关卡与长时运行未验。证据 `.local/escapists2-license-v2/` | — |
+| The Escapists 2 1.10 (`com.team17.escapists2`) | macOS | Release/threaded 存档副本，回答 checkLicenseV2 后越过许可等待黑屏，进入标题，点击开始后显示云存档需登录的提示，呈现 2922 帧、退出 0 | 恢复 V2 验签的重签 APK：关闭授权辅助时验签失败停在许可检查并生成开启建议，开启后本地验签命中 1 次、进入标题；原版签名 APK、关卡与长时运行未验。证据 `.local/escapists2-license-v2/`、`.local/escapists2-license-v2-compat/` | — |
 | 英雄城堡 1.00.14.4 (`com.foursakenmedia.heroesandcastles`) | Windows | Release/threaded 存档副本，显式 Vulkan 恢复 ASTC 贴图，进入战役首关并触发攻击，呈现 2350 帧，其中 GPU 直呈 2347 帧，退出 0 | 默认自动选择 Vulkan，菜单贴图正常（`.local/winvk/auto-hc.png`），手动 D3D11 仍缺贴图，未验通关及长时运行。证据 `.local/winvk/field.log`、`stage5.png` | — |
 | 英雄城堡 1.00.14.4 (`com.foursakenmedia.heroesandcastles`) | macOS | Release/threaded 存档副本，按清单声明公布 ASTC 后主菜单贴图恢复，进入战役选人，呈现 732 帧、退出 0 | 只带 ASTC 贴图，Linux 未测。macOS 关卡与长时运行未验，本地无线联机不支持。证据 `.local/heroes-astc-phase1/` | — |
 | Raging Thunder 1.2.2 (`com.polarbit.rthunderlite`) | macOS | Release/threaded 全新沙盒，调色板贴图上传恢复，主菜单文字、标题与背景车辆正常，呈现 3164 帧、退出 0 | 比赛与长时运行未验，Windows/Linux 未测。证据 `.local/rthunderlite-text/fixed/` | — |

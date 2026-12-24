@@ -27,7 +27,7 @@ dexvm::CoreIntrinsicServices AndroidCoreIntrinsicServices(const std::shared_ptr<
         const std::string_view token(reinterpret_cast<const char*>(signature.data()), signature.size());
         for (const auto& response : context->local_play_licenses)
             if (response.signature == token)
-                return dexvm::CoreIntrinsicServices::LocalLicense{response.sha1,
+                return dexvm::CoreIntrinsicServices::LocalLicense{response.digest,
                                                                   response.accepted && context->play_license_compat};
         return std::nullopt;
     };

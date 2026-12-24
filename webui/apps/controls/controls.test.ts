@@ -2,8 +2,8 @@ import { setLanguage } from './i18n';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { captureKey, captureMouse, captureWheel, joinStickSources, keyCaption, keyName, replaceStickSource, sourceLabel, splitSources } from './keys';
 import {
-  addControl, baseBindings, buildLayer, chooseAnchor, clampBox, conflicts, crosshairTooLeft, freeStickPreset, hasLook, loadDraft, lockBinding, lookRange, newLook,
-  newStick, placeZone, setLock, withLock,
+  addControl, baseBindings, buildLayer, chooseAnchor, clampBox, conflicts, crosshairTooLeft, dragSwipe, freeStickPreset, hasLook, keylessSwipes, loadDraft, lockBinding, lookRange, newLook,
+  newStick, newSwipe, placeSwipe, resizeSwipe, setSwipe, setSwipeKey, setSwipeTwoWay, swipeAngle, swipePoints, swipeTo, placeZone, setLock, withLock,
   removeControl, resolveZone, setZoneBinding, toGuest, type Binding, type Session,
 } from './model';
 import { createRpc, takeToken, RpcError, Unauthorized } from './rpc';
@@ -229,5 +229,68 @@ describe('key editor transport', () => {
     expect((fetcher.mock.calls[0][1].headers as Record<string, string>).Authorization).toBe('Bearer 0123456789abcdef');
     await expect(rpc('control.apply', { layer: {} })).rejects.toBeInstanceOf(RpcError);
     await expect(rpc('control.get')).rejects.toBeInstanceOf(Unauthorized);
+  });
+});
+
+describe('key editor swipes', () => {
+  const button = (): ReturnType<typeof loadDraft> => ({
+    zones: [placeZone('button_1', { cx: 850, cy: 97, hw: 38, hh: 38, circle: true }, surface)],
+    bindings: [escape, { source: 'key:r', action: 'button', zone: 'button_1', press: 'tap' }],
+  });
+  const across = (draft: ReturnType<typeof loadDraft>) => {
+    const swipe = newSwipe(draft, surface);
+    return placeSwipe({ ...swipe, binding: { ...swipe.binding, source: 'key:q' } }, { x: 900, y: 97 }, { x: 800, y: 97 }, surface);
+  };
+  it('is a control of its own beside the button', () => {
+    let draft = button();
+    const swipe = across(draft);
+    expect(swipe.binding).toEqual({ source: 'key:q', action: 'swipe', zone: 'swipe_1', dx: -100, dy: 0, duration_ms: 200 });
+    draft = setSwipe(draft, swipe);
+    draft = setSwipe(draft, { ...swipe, binding: { ...swipe.binding, duration_ms: 300 } });
+    expect(draft.zones.map(zone => zone.name)).toEqual(['button_1', 'swipe_1']);
+    expect(draft.bindings.map(binding => binding.source)).toEqual(['key:escape', 'key:r', 'key:q']);
+    // Removing it takes its start point along.
+    expect(removeControl(draft, 'swipe_1')).toEqual(button());
+  });
+  it('turns two-way with a second key of its own and back to one-way', () => {
+    const swipe = across(button()), twoWay = setSwipeTwoWay(swipe.binding, true);
+    let draft = setSwipe(button(), { ...swipe, binding: twoWay });
+    // Without the second key it is saved as the one-way swipe it still is.
+    expect(buildLayer(draft, []).binding.at(-1)).toEqual(swipe.binding);
+    expect(setSwipeKey(twoWay, true, 'key:q')).toBeUndefined();
+    const both = setSwipeKey(twoWay, true, 'key:r')!;
+    draft = setSwipe(draft, { ...swipe, binding: both });
+    expect(buildLayer(draft, []).binding.at(-1)).toEqual({ ...swipe.binding, reverse_source: 'key:r' });
+    // The second key collides like any other, and once removed its saved binding is lifted.
+    expect([...conflicts(draft.bindings)]).toEqual([1, 2]);
+    expect(setSwipeTwoWay(both, false)).toEqual(swipe.binding);
+    expect(buildLayer({ zones: [], bindings: [] }, [both]).binding.map(binding => binding.source)).toEqual(['key:q', 'key:r']);
+  });
+  it('stays in the editor without a key and is saved only once it has one', () => {
+    let draft = setSwipe(button(), newSwipe(button(), surface));
+    const swipe = newSwipe(draft, surface);
+    draft = setSwipe(draft, swipe);
+    expect(conflicts(draft.bindings).size).toBe(0);
+    expect(keylessSwipes(draft).map(({ zone }) => zone.name)).toEqual(['swipe_1', 'swipe_2']);
+    expect(buildLayer(draft, [])).toEqual({ zone: button().zones, binding: button().bindings });
+    draft = setSwipe(draft, { ...swipe, binding: { ...swipe.binding, source: 'key:q' } });
+    expect(buildLayer(draft, []).zone.map(zone => zone.name)).toEqual(['button_1', 'swipe_2']);
+  });
+  it('drags either end or the whole arrow, snaps near 45 degree steps and stays on the surface', () => {
+    const swipe = across(button()), points = swipePoints(swipe, surface);
+    expect(swipePoints(dragSwipe(swipe, 'end', points, { x: 790, y: 100 }, surface), surface)).toEqual({ start: { x: 900, y: 97 }, end: { x: 790, y: 97 } });
+    expect(swipePoints(dragSwipe(swipe, 'start', points, { x: 950, y: 147 }, surface), surface)).toEqual({ start: { x: 950, y: 147 }, end: { x: 800, y: 97 } });
+    const moved = dragSwipe(swipe, 'all', points, { x: 400, y: -400 }, surface);
+    expect(moved.binding).toEqual(swipe.binding);
+    const { start, end } = swipePoints(moved, surface);
+    expect(start.x - end.x).toBe(100);
+    expect(start.x).toBeLessThan(surface.width);
+    expect(start.y).toBe(end.y);
+    expect(end.y).toBeGreaterThanOrEqual(0);
+    expect(swipePoints(dragSwipe(swipe, 'end', points, { x: 900, y: -300 }, surface), surface).end).toEqual({ x: 900, y: 0 });
+  });
+  it('reads a typed angle back and keeps the direction when only the distance changes', () => {
+    for (const angle of [0, 37, 90, 180, 271, 359]) expect(swipeAngle(swipeTo(angle, 120))).toBe(angle);
+    expect(resizeSwipe({ dx: -30, dy: 40 }, 100)).toEqual({ dx: -60, dy: 80 });
   });
 });

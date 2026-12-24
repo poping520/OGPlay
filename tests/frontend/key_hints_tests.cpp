@@ -125,6 +125,31 @@ TEST_CASE("INP-4 hint overlay draws zones and labels only on the given copy") {
     CHECK(pixel(150, 100) == 10);   // outside every zone and label stays untouched
     CHECK(std::ranges::count_if(copy, [](const std::uint8_t value) { return value == 255; }) > 50);  // label text
     CHECK(std::ranges::all_of(guest, [](const std::uint8_t value) { return value == 10; }));
+    // A swipe draws an arrow from its start zone and its key past the arrowhead.
+    input::ControlHint swipe{
+        .zone = {.name = "swipe", .center_x = 200, .center_y = 60, .half_width = 6, .half_height = 6, .circle = true},
+        .sources = {input::ParseInputSource("key:q")},
+        .swipe = true,
+        .swipe_x = -90,
+        .swipe_y = 0};
+    copy = guest;
+    frontend::DrawControlHints(copy, width, height, std::vector{button, stick, swipe}, "map");
+    CHECK(pixel(150, 60) > 150);  // on the line, outside every zone
+    CHECK(pixel(150, 80) == 10);
+    // Two-way adds an arrowhead at the start and the second key past it.
+    const auto one_way = copy;
+    swipe.sources.push_back(input::ParseInputSource("key:e"));
+    copy = guest;
+    frontend::DrawControlHints(copy, width, height, std::vector{button, stick, swipe}, "map");
+    CHECK(pixel(150, 60) > 150);
+    const auto past_start = [&](const std::vector<std::uint8_t>& image) {
+        std::size_t changed = 0;
+        for (std::uint32_t x = 208; x < 230; ++x)
+            changed += image[(60U * width + x) * 4U + 2U] != 10;
+        return changed;
+    };
+    CHECK(past_start(one_way) == 0);
+    CHECK(past_start(copy) > 0);
     // A short buffer is ignored rather than overrun.
     std::vector<std::uint8_t> small(16, 10);
     frontend::DrawControlHints(small, width, height, hints, "default");

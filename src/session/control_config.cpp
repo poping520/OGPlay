@@ -228,6 +228,15 @@ constexpr std::array kAndroidKeyNames{
             binding.look_handoff = true;
         else if (regrip != "single")
             throw ControlConfigError(Field(field, "regrip") + " must be single or handoff");
+    } else if (action == "swipe") {
+        ExactKeys(table, field, unknown,
+                  {"source", "reverse_source", "action", "mode", "zone", "dx", "dy", "duration_ms"});
+        binding.action = input::ActionKind::swipe;
+        binding.zone = String(table, "zone", field);
+        binding.swipe_dx = OptionalNumber(table, "dx", field).value_or(0);
+        binding.swipe_dy = OptionalNumber(table, "dy", field).value_or(0);
+        if (const auto duration = OptionalNumber(table, "duration_ms", field))
+            binding.swipe_ms = WholeNumber(*duration, Field(field, "duration_ms"));
     } else if (action == "lock") {
         ExactKeys(table, field, unknown, {"source", "action", "mode"});
         binding.action = input::ActionKind::lock;
@@ -251,6 +260,10 @@ constexpr std::array kAndroidKeyNames{
     }
     if (binding.action != input::ActionKind::stick && !entry.unbind && binding.sources.size() != 1)
         throw ControlConfigError(Field(field, "source") + " must name one key or button");
+    if (binding.action == input::ActionKind::swipe) {
+        if (const auto reverse = OptionalString(table, "reverse_source", field))
+            binding.sources.push_back(input::ParseInputSource(*reverse));
+    }
     return entry;
 }
 
@@ -387,7 +400,8 @@ using Fields = std::vector<std::pair<std::string, FieldValue>>;
 }
 
 [[nodiscard]] std::string SourceText(const input::Binding& binding) {
-    if (binding.sources.size() == 1) return input::FormatInputSource(binding.sources[0]);
+    if (binding.sources.size() == 1 || binding.action == input::ActionKind::swipe)
+        return input::FormatInputSource(binding.sources[0]);
     std::string text = "keys:";
     for (std::size_t i = 0; i < binding.sources.size(); ++i) {
         const auto name = input::FormatInputSource(binding.sources[i]);
@@ -455,6 +469,15 @@ using Fields = std::vector<std::pair<std::string, FieldValue>>;
         fields.emplace_back("max_offset_x", Number(binding.look_max_offset_x));
         fields.emplace_back("max_offset_y", Number(binding.look_max_offset_y));
         fields.emplace_back("regrip", std::string(binding.look_handoff ? "handoff" : "single"));
+        break;
+    case input::ActionKind::swipe:
+        if (binding.sources.size() == 2)
+            fields.emplace_back("reverse_source", input::FormatInputSource(binding.sources[1]));
+        fields.emplace_back("action", std::string("swipe"));
+        fields.emplace_back("zone", binding.zone);
+        fields.emplace_back("dx", Number(binding.swipe_dx));
+        fields.emplace_back("dy", Number(binding.swipe_dy));
+        fields.emplace_back("duration_ms", static_cast<std::int64_t>(binding.swipe_ms));
         break;
     case input::ActionKind::lock: fields.emplace_back("action", std::string("lock")); break;
     case input::ActionKind::mode:

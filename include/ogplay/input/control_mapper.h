@@ -43,7 +43,7 @@ struct InputSource final {
     bool operator==(const InputSource&) const = default;
 };
 
-enum class ActionKind : std::uint8_t { button, stick, key, mode, look, lock };
+enum class ActionKind : std::uint8_t { button, stick, key, mode, look, lock, swipe };
 enum class PressMode : std::uint8_t { tap, hold, repeat };
 enum class ModeSwitch : std::uint8_t { toggle, hold };
 
@@ -53,9 +53,10 @@ inline constexpr std::string_view kEveryMode = "*";
 struct Binding final {
     std::string mode{kDefaultMode};
     ActionKind action{ActionKind::button};
-    // stick: up, left, down, right; every other action: exactly one source.
+    // stick: up, left, down, right; swipe: one, or two when the second swipes the line backwards;
+    // every other action: exactly one source.
     std::vector<InputSource> sources;
-    std::string zone;                  // button, stick
+    std::string zone;                  // button, stick, look, swipe
     PressMode press{PressMode::hold};  // button
     std::uint32_t repeat_frames{};     // button repeat interval in frames, at least 2
     float stick_radius{0.7F};          // stick travel as a fraction of the zone half extent
@@ -77,6 +78,13 @@ struct Binding final {
     // Regrip by lifting and pressing in one frame (false), or by pressing the new finger first and
     // lifting the old one a frame later so a finger is always down (true).
     bool look_handoff{};
+    // swipe: one press drags a finger in a straight line from the zone center, the start point, by
+    // this offset (guest pixels) in swipe_ms of guest time, and always finishes, however short the
+    // press. A travel that would leave the surface is shortened along its direction. A second source
+    // makes the swipe two-way: it presses at the end and lifts at the start point.
+    float swipe_dx{};
+    float swipe_dy{};
+    std::uint32_t swipe_ms{200};
     // button, key: pressing also frees a locked pointer (for map, bag and menu keys).
     bool release_pointer{};
     std::int32_t android_key_code{};   // key
@@ -108,11 +116,14 @@ struct ResolvedZoneView final {
 };
 
 // Key hint for a zone under the active modes (ADR-0134 F1 overlay). A stick lists its four
-// sources as up, left, down, right; a zone may carry several button sources.
+// sources as up, left, down, right; a zone may carry several button sources. Each swipe is a hint of
+// its own with the offset its finger travels from the zone center; a second source travels back.
 struct ControlHint final {
     ResolvedZoneView zone;
     bool stick{};
     std::vector<InputSource> sources;
+    bool swipe{};
+    float swipe_x{}, swipe_y{};
 };
 
 struct AndroidKeyOutput final {
@@ -150,7 +161,8 @@ public:
     // External contacts use guest coordinates; ids belong to the caller.
     void SetExternalContact(std::uint64_t id, float x, float y);
     void ClearExternalContact(std::uint64_t id);
-    [[nodiscard]] std::vector<ControlOutput> Flush();
+    // elapsed_ns: guest time since the previous Flush; it paces swipes.
+    [[nodiscard]] std::vector<ControlOutput> Flush(std::uint64_t elapsed_ns = 1'000'000'000 / 60);
     // Cancels contacts and bindings; the next Flush() reports CANCEL for any active contact.
     void Cancel();
     // Drops all state silently when the host already cancelled the guest input stream.

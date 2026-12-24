@@ -49,6 +49,20 @@ p.canvas-note { padding: 8px 16px; }
 .zone text.name { fill: var(--soft); font-weight: 700; }
 .zone .handle { fill: #fff; stroke: var(--accent); stroke-width: 2; cursor: nwse-resize; }
 .zone .travel-handle { fill: var(--running); stroke: #fff; cursor: ew-resize; }
+/* swipe: an arrow from where the finger presses (the ring) to where it lifts, or a double arrow when two-way; both ends drag when selected */
+.zone.swipe .grab { stroke: transparent; stroke-width: 26; stroke-linecap: round; }
+.zone.swipe path { fill: none; stroke: var(--accent); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; pointer-events: none;
+  filter: drop-shadow(0 0 2px rgba(0,0,0,.9)); vector-effect: non-scaling-stroke; }
+.zone.swipe.unbound path { stroke-dasharray: 7 6; }
+.zone.swipe.selected path { stroke: #fff; }
+.zone.swipe.conflict path { stroke: var(--danger); }
+.zone.swipe circle.handle { cursor: grab; }
+.zone.swipe circle.swipe-start { fill: #fff; stroke: var(--accent); stroke-width: 3; }
+.zone.swipe circle.swipe-end { fill: var(--running); stroke: #fff; }
+/* the inspector's keys of a swipe, each with its direction */
+.swipe-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.swipe-key { display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 14px; border-radius: 17px; background: rgba(255,255,255,.08); vertical-align: middle; font-size: 15px; }
+.swipe-key path { fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
 /* crosshair: a ringed cross; when selected, a dashed box shows where its finger may travel */
 .zone.crosshair line { stroke: rgba(255,194,26,.95); stroke-width: 2; vector-effect: non-scaling-stroke; }
 .zone.crosshair.selected line { stroke: #fff; }
@@ -62,6 +76,7 @@ aside p { color: var(--soft); font-size: 13px; }
 .inspector > * + * { margin-top: 12px; }
 .row { display: flex; flex-wrap: wrap; gap: 8px; }
 .inspector .seg { display: flex; width: max-content; }
+.inspector .seg button:disabled { opacity: .38; }
 .field { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--soft); font-size: 13px; font-weight: 700; }
 .field input, .token input { height: 36px; padding: 0 14px; border: 0; border-radius: 999px; background: var(--field); color: var(--ink); font-weight: 800; }
 .field input { width: 92px; text-align: right; }

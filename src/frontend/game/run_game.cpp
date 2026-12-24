@@ -981,6 +981,7 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
         std::exception_ptr failure;
         std::uint64_t permitted_steps{};
         std::uint64_t last_audio_ticks = driver.state().clock_ticks;
+        std::uint64_t last_input_ticks = last_audio_ticks;
         const auto publish_session = [&] {
             if (!mcp_session) return;
             const auto state = driver.state();
@@ -1106,7 +1107,8 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                     hint_key += ":" + hint.zone.name + ":" + std::to_string(hint.zone.center_x) + ":" +
                                 std::to_string(hint.zone.center_y) + ":" + std::to_string(hint.zone.half_width) + ":" +
                                 std::to_string(hint.zone.half_height) + ":" + std::to_string(hint.zone.circle) + ":" +
-                                std::to_string(hint.stick);
+                                std::to_string(hint.stick) + ":" + std::to_string(hint.swipe) + ":" +
+                                std::to_string(hint.swipe_x) + ":" + std::to_string(hint.swipe_y);
                     for (const auto& source : hint.sources)
                         hint_key += ":" + input::FormatInputSource(source);
                 }
@@ -1541,7 +1543,13 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                     step_deadline_ns += frame_period_ns;
                 }
                 mcp_pointer.Pump(mcp_inputs.get(), control_mapper);
-                for (const auto& output : control_mapper.Flush()) {
+                // Swipes are paced in the guest time that passed since the last input frame.
+                const auto input_ticks = driver.state().clock_ticks;
+                const auto input_elapsed_ns =
+                    static_cast<std::uint64_t>(static_cast<double>(input_ticks - last_input_ticks) * 1e9 /
+                                               static_cast<double>(dex_lifecycle->TicksPerSecond()));
+                last_input_ticks = input_ticks;
+                for (const auto& output : control_mapper.Flush(input_elapsed_ns)) {
                     if (const auto input = session::MapControlOutput(output)) driver.queue_input(*input);
                 }
                 active_frame = driver.state().frame + 1U;

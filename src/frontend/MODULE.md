@@ -136,6 +136,7 @@ ogplay 拥有桌面模式分派、GUI/RPC 和自身子进程管理，ogplay-cli 
   无组字、不带 Ctrl/Alt/Meta 的回车与小键盘 Enter 每次按下为一次软键盘 Enter；两者的重复与抬起
   都留在宿主，文本输入结束后也一样。其他键照常交给按键映射。
   F1 切换提示叠加层：`DrawControlHints` 在呈现副本上绘制 `ControlMapper::Hints` 的区域与键名，
+  滑动按实际方向画箭头、键名在箭头末端，
   有准星时第二行由 `PointerHintLine` 给出锁定键（如 `~ LOCK MOUSE`、`~ FREE MOUSE`，无锁定键时 `NO MOUSE LOCK KEY`）
   （内置 5×7 ASCII 字形），guest 帧、MCP 截图与 `control.frame` 不含叠加层；切换在下一帧生效。
 - FPS 计数（`--fps-overlay top-left|top-right|bottom-left|bottom-right`，省略不显示）：`DrawFrameRate` 在呈现画面一角的

@@ -146,7 +146,7 @@ note = "通用 dex_activity 固定回调路由，唯一状态机执行输入、�
 [input.control_mapper]
 status = "partial"
 test = "tests/input/control_mapper_tests.cpp; tests/frontend/mcp_input_dispatch_tests.cpp; frontend.run_apk_options"
-note = "窗口输入与 MCP 手势经 ControlMapper 统一分配触点（≤16、pointerId 稳定），合成 direct/button/stick/key/mode，帧对齐、按下抬起至少隔一帧，未绑定键直通。滚轮/触控板合成捏合；look 准星相对鼠标全屏拖动、每帧限速、单指或双指交接回中，lock 键锁定，release_pointer 键（默认 Esc）放开；wheel:up/down 可绑定。手柄按钮、左摇杆和扳机转 Android 键，模拟轴直通、按键/拖动 pinch、swipe/tilt、观察键未实现。"
+note = "窗口输入与 MCP 手势经 ControlMapper 统一分配触点（≤16、pointerId 稳定），合成 direct/button/stick/key/mode/swipe（任意起点与方向的直线，按 guest 时间推进），帧对齐、按下抬起至少隔一帧，未绑定键直通。滚轮/触控板合成捏合；look 准星相对鼠标全屏拖动、每帧限速、单指或双指交接回中，lock 键锁定，release_pointer 键（默认 Esc）放开；wheel:up/down 可绑定。手柄按钮、左摇杆和扳机转 Android 键，模拟轴直通、按键/拖动 pinch、tilt、观察键未实现。"
 
 [session.input_control_config]
 status = "partial"

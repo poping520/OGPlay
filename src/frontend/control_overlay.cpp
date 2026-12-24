@@ -6,6 +6,7 @@
 #include <cstring>
 #include <optional>
 #include <utility>
+#include <vector>
 
 #define STB_TRUETYPE_STATIC
 #define STB_TRUETYPE_IMPLEMENTATION
@@ -222,6 +223,49 @@ void Zone(const Canvas& canvas, const input::ResolvedZoneView& zone, const std::
     }
 }
 
+// A swipe from its start zone's center to where its finger lifts, with an arrowhead at that end, or
+// at both ends when it is two-way.
+void Arrow(const Canvas& canvas, const float x0, const float y0, const float x1, const float y1, const float stroke,
+           const bool two_way) {
+    const float length = std::hypot(x1 - x0, y1 - y0);
+    if (length <= 0) return;
+    const float ux = (x1 - x0) / length, uy = (y1 - y0) / length;
+    const float head = std::min(length, stroke * 5.0F), wing = head * 0.6F;
+    using Segment = std::array<float, 4>;
+    std::vector<Segment> segments{{x0, y0, x1, y1}};
+    const auto tip = [&](const float x, const float y, const float back) {
+        const float base_x = x + ux * back, base_y = y + uy * back;
+        segments.push_back({base_x - uy * wing, base_y + ux * wing, x, y});
+        segments.push_back({base_x + uy * wing, base_y - ux * wing, x, y});
+    };
+    tip(x1, y1, -head);
+    if (two_way) tip(x0, y0, head);
+    const auto distance = [](const Segment& s, const float x, const float y) {
+        const float dx = s[2] - s[0], dy = s[3] - s[1];
+        const float along = std::clamp(((x - s[0]) * dx + (y - s[1]) * dy) / (dx * dx + dy * dy), 0.0F, 1.0F);
+        return std::hypot(x - s[0] - along * dx, y - s[1] - along * dy);
+    };
+    const float half = stroke / 2.0F, edge = half + 1.0F, reach = edge + wing + 1.0F;
+    const auto low = [&](const float a, const float b) {
+        return std::max<std::int64_t>(0, static_cast<std::int64_t>(std::floor(std::min(a, b) - reach)));
+    };
+    const auto high = [&](const float a, const float b, const std::uint32_t extent) {
+        return std::min<std::int64_t>(extent, static_cast<std::int64_t>(std::ceil(std::max(a, b) + reach)));
+    };
+    for (auto y = low(y0, y1); y < high(y0, y1, canvas.height); ++y) {
+        for (auto x = low(x0, x1); x < high(x0, x1, canvas.width); ++x) {
+            const float px = static_cast<float>(x) + 0.5F, py = static_cast<float>(y) + 0.5F;
+            float nearest = edge + 1.0F;
+            for (const auto& segment : segments)
+                nearest = std::min(nearest, distance(segment, px, py));
+            if (nearest <= half)
+                canvas.Blend(x, y, kZone, 235);
+            else if (nearest <= edge)
+                canvas.Blend(x, y, kShade, 150);
+        }
+    }
+}
+
 }  // namespace
 
 std::string HintLabel(const input::InputSource& source) {
@@ -264,13 +308,37 @@ std::string PointerHintLine(const input::ControlMapper& mapper) {
     return keys + (mapper.WantsRelativePointer() ? " FREE MOUSE" : " LOCK MOUSE");
 }
 
-static void PaintControlHints(const Canvas& canvas, const std::uint32_t height,
+static void PaintControlHints(const Canvas& canvas, const std::uint32_t width, const std::uint32_t height,
                               const std::span<const input::ControlHint> hints, const std::string_view mode,
                               const std::string_view pointer_line, const std::uint32_t top) {
     const std::int64_t scale = std::max<std::int64_t>(1, static_cast<std::int64_t>(height) / 280);
     for (const auto& hint : hints) Zone(canvas, hint.zone, scale + 1);
     for (const auto& hint : hints) {
+        if (hint.swipe)
+            Arrow(canvas, hint.zone.center_x, hint.zone.center_y, hint.zone.center_x + hint.swipe_x,
+                  hint.zone.center_y + hint.swipe_y, static_cast<float>(scale + 1), hint.sources.size() == 2);
+    }
+    for (const auto& hint : hints) {
         const auto& zone = hint.zone;
+        if (hint.swipe) {
+            // Each key sits just past the arrowhead it swipes to, kept inside the frame.
+            const float length = std::hypot(hint.swipe_x, hint.swipe_y);
+            const float unit = static_cast<float>(scale);
+            for (std::size_t i = 0; i < hint.sources.size(); ++i) {
+                const auto text = HintLabel(hint.sources[i]);
+                const float half_width = static_cast<float>(TextWidth(text, scale)) / 2.0F + 2.0F * unit;
+                const float half_height = 5.5F * unit;
+                const auto place = [&](const float center, const float offset, const float half,
+                                       const std::uint32_t extent) {
+                    const float past = length > 0 ? offset / length * (half + 3.0F * unit) : 0.0F;
+                    const float wanted = i == 0 ? center + offset + past : center - past;
+                    return std::clamp(wanted, half, std::max(half, static_cast<float>(extent) - half));
+                };
+                Label(canvas, text, place(zone.center_x, hint.swipe_x, half_width, width),
+                      place(zone.center_y, hint.swipe_y, half_height, height), scale);
+            }
+            continue;
+        }
         if (hint.stick && hint.sources.size() == 4) {
             constexpr std::array<std::pair<float, float>, 4> kDirections{{{0.0F, -1.0F}, {-1.0F, 0.0F}, {0.0F, 1.0F}, {1.0F, 0.0F}}};
             for (std::size_t i = 0; i < 4; ++i)
@@ -295,7 +363,7 @@ void DrawControlHints(const std::span<std::uint8_t> rgba8, const std::uint32_t w
                       const std::span<const input::ControlHint> hints, const std::string_view mode,
                       const std::string_view pointer_line, const std::uint32_t top) {
     if (rgba8.size() < static_cast<std::size_t>(width) * height * 4U) return;
-    PaintControlHints({rgba8, width, height}, height, hints, mode, pointer_line, top);
+    PaintControlHints({rgba8, width, height}, width, height, hints, mode, pointer_line, top);
 }
 
 std::string FrameRateText(const std::optional<double> fps) {
@@ -395,7 +463,7 @@ gles::PresentationOverlay ControlHintsTexture(std::uint32_t width, std::uint32_t
             top = area.y + area.height;
         }
     }
-    PaintControlHints(canvas, height, hints, mode, pointer_line, top);
+    PaintControlHints(canvas, width, height, hints, mode, pointer_line, top);
     return result;
 }
 

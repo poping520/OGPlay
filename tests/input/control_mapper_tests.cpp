@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string>
+#include <tuple>
+#include <vector>
 
 #include "ogplay/input/control_mapper.h"
 #include "ogplay/session/android_input_mapping.h"
@@ -1263,4 +1266,209 @@ TEST_CASE("INP-10 the built-in Escape goes Back and frees a locked pointer") {
     plain.Accept(Key("escape", true), kWindow);
     static_cast<void>(plain.Flush());
     CHECK_FALSE(plain.PointerReleased());
+}
+
+namespace {
+
+// The weapon control of a shooter: a tap reloads, swipes across it switch weapons.
+input::ControlConfig WeaponConfig(const input::PressMode press = input::PressMode::tap) {
+    input::ControlConfig config = input::DefaultControlConfig();
+    config.zones = {{.name = "weapon", .anchor = input::Anchor::top_right, .x = -160, .y = 60, .radius = 40},
+                    {.name = "previous", .anchor = input::Anchor::top_right, .x = -130, .y = 90, .radius = 10},
+                    {.name = "next", .anchor = input::Anchor::top_right, .x = -250, .y = 75, .radius = 10}};
+    config.bindings.push_back(Button("key:r", "weapon", press));
+    for (const auto& [source, zone, dx, dy] :
+         {std::tuple{"key:q", "previous", -120.0F, 0.0F}, std::tuple{"key:e", "next", 120.0F, 30.0F}}) {
+        input::Binding swipe;
+        swipe.action = input::ActionKind::swipe;
+        swipe.sources = {input::ParseInputSource(source)};
+        swipe.zone = zone;
+        swipe.swipe_dx = dx;
+        swipe.swipe_dy = dy;
+        swipe.swipe_ms = 50;
+        config.bindings.push_back(swipe);
+    }
+    return config;
+}
+
+void Strike(input::ControlMapper& mapper, const char* key) {
+    mapper.Accept(Key(key, true), kWindow);
+    mapper.Accept(Key(key, false), kWindow);
+}
+
+// One line per frame: phase and changed finger's position; every frame must hold at most one finger.
+std::vector<std::string> Trace(const std::vector<std::vector<ControlOutput>>& frames) {
+    std::vector<std::string> lines;
+    for (const auto& frame : frames) {
+        CHECK(frame.size() <= 1);
+        if (frame.empty()) {
+            lines.push_back("-");
+            continue;
+        }
+        const auto& touch = frame[0].touch;
+        CHECK(touch.points.size() == 1);
+        const char* phase = touch.phase == TouchPhase::down   ? "down "
+                            : touch.phase == TouchPhase::move ? "move "
+                            : touch.phase == TouchPhase::up   ? "up "
+                                                              : "cancel ";
+        lines.push_back(phase + std::to_string(std::lround(touch.points[0].x)) + "," +
+                        std::to_string(std::lround(touch.points[0].y)));
+    }
+    return lines;
+}
+
+using Lines = std::vector<std::string>;
+
+}  // namespace
+
+TEST_CASE("INP-11 one short press swipes from its start point to the end in any direction") {
+    input::ControlMapper mapper(WeaponConfig());
+    mapper.SetSurface(800, 480);
+    Strike(mapper, "q");
+    // Down, one frame of rest, an even pace, one frame of rest at the end, up.
+    CHECK(Trace(RunUntilIdle(mapper)) ==
+          Lines{"down 660,100", "-", "move 620,100", "move 580,100", "move 540,100", "-", "up 540,100"});
+    Strike(mapper, "e");
+    CHECK(Trace(RunUntilIdle(mapper)) ==
+          Lines{"down 540,85", "-", "move 580,95", "move 620,105", "move 660,115", "-", "up 660,115"});
+    // Holding the key neither stretches nor repeats the swipe.
+    mapper.Accept(Key("q", true), kWindow);
+    for (int i = 0; i < 20; ++i)
+        static_cast<void>(mapper.Flush());
+    CHECK(Touches(mapper.Flush()).empty());
+    mapper.Accept(Key("q", false), kWindow);
+    CHECK(Touches(mapper.Flush()).empty());
+}
+
+TEST_CASE("INP-11 a two-way swipe runs back along the same line from its second key") {
+    auto config = WeaponConfig();
+    config.bindings[2].sources.push_back(input::ParseInputSource("wheel:down"));
+    input::ControlMapper mapper(config);
+    mapper.SetSurface(800, 480);
+    mapper.Accept(Wheel(400, 300, -1), kWindow);
+    CHECK(Trace(RunUntilIdle(mapper)) ==
+          Lines{"down 540,100", "-", "move 580,100", "move 620,100", "move 660,100", "-", "up 660,100"});
+    // The way back pressed during the way there waits for it, and keeps its own direction.
+    Strike(mapper, "q");
+    std::vector<std::vector<ControlOutput>> frames{Touches(mapper.Flush())};
+    mapper.Accept(Wheel(400, 300, -1), kWindow);
+    const auto rest = RunUntilIdle(mapper);
+    frames.insert(frames.end(), rest.begin(), rest.end());
+    CHECK(Trace(frames) == Lines{"down 660,100", "-", "move 620,100", "move 580,100", "move 540,100", "-", "up 540,100",
+                                 "down 540,100", "-", "move 580,100", "move 620,100", "move 660,100", "-",
+                                 "up 660,100"});
+}
+
+TEST_CASE("INP-11 a swipe takes the same guest time at any frame rate") {
+    auto config = WeaponConfig();
+    config.bindings[2].swipe_ms = 200;
+    // The moves of a swipe at one frame length; very slow frames still show a drag.
+    for (const auto& [frame_ms, moves] : {std::pair{10, 20}, std::pair{25, 8}, std::pair{250, 3}}) {
+        input::ControlMapper mapper(config);
+        mapper.SetSurface(800, 480);
+        Strike(mapper, "q");
+        int seen = 0;
+        for (int i = 0; i < 100; ++i) {
+            for (const auto& output : Touches(mapper.Flush(static_cast<std::uint64_t>(frame_ms) * 1'000'000)))
+                seen += output.touch.phase == TouchPhase::move;
+        }
+        CHECK(seen == moves);
+        CHECK_FALSE(mapper.Active());
+    }
+}
+
+TEST_CASE("INP-11 swipes run one at a time and never overlap a button on their path") {
+    input::ControlMapper mapper(WeaponConfig());
+    mapper.SetSurface(800, 480);
+    Strike(mapper, "q");
+    std::vector<std::vector<ControlOutput>> frames{Touches(mapper.Flush())};
+    // Pressed during the swipe: the tap goes first, then only the latest swipe.
+    Strike(mapper, "q");
+    Strike(mapper, "r");
+    Strike(mapper, "q");
+    Strike(mapper, "e");
+    const auto rest = RunUntilIdle(mapper);
+    frames.insert(frames.end(), rest.begin(), rest.end());
+    CHECK(Trace(frames) == Lines{"down 660,100", "-", "move 620,100", "move 580,100", "move 540,100", "-", "up 540,100",
+                                 "down 600,100", "up 600,100", "down 540,85", "-", "move 580,95", "move 620,105",
+                                 "move 660,115", "-", "up 660,115"});
+
+    // A swipe pressed while a button on its path is held is dropped, not fired later.
+    input::ControlMapper held(WeaponConfig(input::PressMode::hold));
+    held.SetSurface(800, 480);
+    held.Accept(Key("r", true), kWindow);
+    static_cast<void>(held.Flush());
+    Strike(held, "q");
+    static_cast<void>(held.Flush());
+    held.Accept(Key("r", false), kWindow);
+    CHECK(Trace(RunUntilIdle(held)) == Lines{"up 600,100"});
+}
+
+TEST_CASE("INP-11 a button off the swipe's path keeps working during it") {
+    // Rectangles from (560, 80): the path at y 100 enters the tall one and passes above the other.
+    for (const auto& [y, waits] : {std::pair{80.0F, true}, std::pair{105.0F, false}}) {
+        auto config = WeaponConfig(input::PressMode::hold);
+        config.zones[0] = {.name = "weapon", .x = 560, .y = y, .width = 60, .height = 60};
+        input::ControlMapper mapper(config);
+        mapper.SetSurface(800, 480);
+        Strike(mapper, "q");
+        static_cast<void>(mapper.Flush());
+        mapper.Accept(Key("r", true), kWindow);
+        CHECK(Touches(mapper.Flush()).empty() == waits);
+        mapper.Accept(Key("r", false), kWindow);
+        static_cast<void>(RunUntilIdle(mapper));
+    }
+}
+
+TEST_CASE("INP-11 cancel and mode changes stop a swipe at once") {
+    auto config = WeaponConfig();
+    input::Binding mode;
+    mode.action = input::ActionKind::mode;
+    mode.mode = std::string(input::kEveryMode);
+    mode.sources = {input::ParseInputSource("key:tab")};
+    mode.target_mode = "menu";
+    config.bindings.push_back(mode);
+    input::ControlMapper mapper(config);
+    mapper.SetSurface(800, 480);
+    for (const bool background : {true, false}) {
+        Strike(mapper, "q");
+        for (int i = 0; i < 3; ++i)
+            static_cast<void>(mapper.Flush());
+        Strike(mapper, "q");  // the waiting swipe goes too
+        if (background)
+            mapper.Accept({.type = hal::InputEventType::app_background}, kWindow);
+        else
+            mapper.Accept(Key("tab", true), kWindow);
+        CHECK(Trace({Touches(mapper.Flush())}) == Lines{background ? "cancel 620,100" : "up 620,100"});
+        for (int i = 0; i < 10; ++i)
+            CHECK(Touches(mapper.Flush()).empty());
+    }
+}
+
+TEST_CASE("INP-11 swipes validate, stay on the surface and list their own hints") {
+    auto config = WeaponConfig();
+    config.bindings[2].swipe_dx = -900;
+    config.bindings[2].swipe_dy = 90;
+    input::ControlMapper mapper(config);
+    mapper.SetSurface(800, 480);
+    const auto hints = mapper.Hints();
+    REQUIRE(hints.size() == 3);
+    CHECK_FALSE(hints[0].swipe);
+    CHECK(hints[0].sources == std::vector{input::ParseInputSource("key:r")});
+    CHECK(hints[1].swipe);
+    // Shortened in the same direction: 660 px of room to the left.
+    CHECK(hints[1].swipe_x == doctest::Approx(-660));
+    CHECK(hints[1].swipe_y == doctest::Approx(66));
+    CHECK(hints[2].swipe_x == doctest::Approx(120));
+
+    const auto rejects = [](const auto change) {
+        auto bad = WeaponConfig();
+        change(bad.bindings[2]);
+        CHECK_THROWS_AS(input::ControlMapper{bad}, input::ControlConfigError);
+    };
+    rejects([](auto& swipe) { swipe.swipe_dx = swipe.swipe_dy = 0; });
+    rejects([](auto& swipe) { swipe.swipe_ms = 0; });
+    rejects([](auto& swipe) { swipe.swipe_dx = NAN; });
+    rejects([](auto& swipe) { swipe.zone = "missing"; });
+    rejects([](auto& swipe) { swipe.sources.push_back(swipe.sources[0]); });
 }

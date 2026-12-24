@@ -97,6 +97,10 @@ constexpr std::uint64_t kPinchLingerFrames = 3;  // still frames before lifting
 constexpr float kLookEdgeMargin = 0.03F;
 constexpr float kLookMaxStepPerFrame = 0.35F;
 constexpr float kLookBacklogSteps = 2.0F;
+// A swipe finger rests one frame at its start after DOWN and one at its end before UP. However slow
+// the frames, its travel takes at least this many moves so the guest sees a drag.
+constexpr float kSwipeMinMoves = 3.0F;
+constexpr float kMaxSwipeOffset = 4096.0F;
 
 // A wheel- or trackpad-driven two-finger pinch. pending_log is the not yet applied log span
 // ratio; a span limit lifts the fingers and the remainder continues from a fresh grip at the
@@ -141,7 +145,13 @@ struct BindingRuntime final {
     std::uint64_t start_frame{};
     bool key_down{};
     std::uint64_t key_down_frame{};
-    // stick and look: finger down, its press frame and offset from the zone center.
+    // swipe: a press waiting to start. The finger itself uses the stick fields below.
+    bool swipe_pending{};
+    bool swipe_pending_back{};  // the waiting press came from the second source
+    bool swipe_back{};          // the running swipe travels from the end to the start point
+    float swipe_share{};        // part of the travel done
+    bool swipe_rested{};
+    // stick, look and swipe: finger down, its press frame and offset from the zone center.
     bool stick_active{};
     std::uint64_t stick_down_frame{};
     float offset_x{}, offset_y{};
@@ -197,7 +207,8 @@ void ValidateConfig(const ControlConfig& config) {
                 throw ControlConfigError("a stick cannot use the wheel");
         }
         const auto expected = binding.action == ActionKind::stick ? 4U : 1U;
-        if (binding.sources.size() != expected)
+        const bool two_way = binding.action == ActionKind::swipe && binding.sources.size() == 2;
+        if (binding.sources.size() != expected && !two_way)
             throw ControlConfigError(binding.action == ActionKind::stick
                 ? "stick binding needs up, left, down and right sources"
                 : "binding needs exactly one source");
@@ -238,6 +249,17 @@ void ValidateConfig(const ControlConfig& config) {
             }
             break;
         case ActionKind::lock: break;
+        case ActionKind::swipe:
+            if (!has_zone(binding.zone)) throw ControlConfigError("unknown zone: " + binding.zone);
+            for (const float offset : {binding.swipe_dx, binding.swipe_dy}) {
+                if (!Finite(offset) || std::abs(offset) > kMaxSwipeOffset)
+                    throw ControlConfigError("swipe offsets must be within 4096 guest pixels");
+            }
+            if (binding.swipe_dx == 0 && binding.swipe_dy == 0)
+                throw ControlConfigError("a swipe needs a dx or dy offset");
+            if (binding.swipe_ms < 20 || binding.swipe_ms > 2000)
+                throw ControlConfigError("swipe duration must be 20..2000 ms");
+            break;
         }
         if (binding.release_pointer && binding.action != ActionKind::button && binding.action != ActionKind::key)
             throw ControlConfigError("only buttons and keys can free the pointer");
@@ -330,7 +352,7 @@ std::string_view AnchorName(const Anchor anchor) {
 
 struct ControlMapper::State final {
     ControlConfig config;
-    std::vector<std::size_t> binding_zone;  // zone index per binding (button/stick)
+    std::vector<std::size_t> binding_zone;  // zone index per binding with a zone
     std::vector<ResolvedZone> zones;
     std::uint32_t width{}, height{};
     std::vector<BindingRuntime> runtime;
@@ -435,7 +457,7 @@ struct ControlMapper::State final {
         auto& rt = runtime[index];
         std::fill(rt.held.begin(), rt.held.end(), false);
         std::fill(rt.latched.begin(), rt.latched.end(), false);
-        rt.tap_pending = false;
+        rt.tap_pending = rt.swipe_pending = false;
         rt.stick_active = false;
         rt.offset_x = rt.offset_y = 0;
         rt.look_dx = rt.look_dy = 0;
@@ -453,7 +475,8 @@ struct ControlMapper::State final {
                 const auto& rt = runtime[i];
                 const bool engaged = std::find(rt.held.begin(), rt.held.end(), true) != rt.held.end() ||
                                      std::find(rt.latched.begin(), rt.latched.end(), true) != rt.latched.end() ||
-                                     rt.tap_pending || rt.key_down;
+                                     rt.tap_pending || rt.key_down || rt.swipe_pending ||
+                                     (config.bindings[i].action == ActionKind::swipe && rt.stick_active);
                 if (engaged && !IsActive(config.bindings[i])) {
                     const auto before = overlays.size();
                     Deactivate(i);
@@ -477,6 +500,13 @@ struct ControlMapper::State final {
         case ActionKind::stick:
         case ActionKind::look: break;
         case ActionKind::lock: static_cast<void>(TogglePointerLock()); break;
+        case ActionKind::swipe:
+            // At most one swipe waits; the latest press wins.
+            for (auto& other : runtime)
+                other.swipe_pending = false;
+            rt.swipe_pending = true;
+            rt.swipe_pending_back = source == 1;
+            break;
         case ActionKind::key: QueueAndroidKey(rt, binding, true, device); break;
         case ActionKind::mode:
             if (binding.mode_switch == ModeSwitch::toggle) {
@@ -807,13 +837,14 @@ struct ControlMapper::State final {
         const auto& binding = config.bindings[index];
         const auto& rt = runtime[index];
         if (binding.action != ActionKind::button && binding.action != ActionKind::stick &&
-            binding.action != ActionKind::look)
+            binding.action != ActionKind::look && binding.action != ActionKind::swipe)
             return;
         if (!SurfaceReady()) return;
         const auto& zone = zones[binding_zone[index]];
         const OwnerKey owner{OwnerKey::Kind::binding, index, binding.action == ActionKind::look ? rt.look_slot : 0};
         const auto on = [&](const std::size_t s) { return rt.held[s] || rt.latched[s]; };
         if (binding.action == ActionKind::button) {
+            if (BlockedBySwipe(index)) return;
             bool wanted = false;
             switch (binding.press) {
             case PressMode::tap: wanted = rt.tap_pending; break;
@@ -875,6 +906,121 @@ struct ControlMapper::State final {
                 rt.offset_x += rest_x / distance * step;
                 rt.offset_y += rest_y / distance * step;
             }
+        }
+    }
+
+    [[nodiscard]] bool HasContact(const std::size_t index) const {
+        return FindContact({OwnerKey::Kind::binding, index, 0}) != nullptr;
+    }
+
+    // The swipe's path touches the button's zone. Their fingers never overlap then, because the guest
+    // would see two fingers on one control (a weapon switch across a reload button).
+    [[nodiscard]] bool Crosses(const std::size_t swipe, const std::size_t button) const {
+        const auto& start = zones[binding_zone[swipe]];
+        const auto& zone = zones[binding_zone[button]];
+        const auto [dx, dy] = SwipeTravel(swipe);
+        const float x = start.center_x - zone.center_x, y = start.center_y - zone.center_y;
+        if (config.zones[binding_zone[button]].radius > 0) {
+            const float length = dx * dx + dy * dy;
+            const float along = length > 0 ? std::clamp(-(x * dx + y * dy) / length, 0.0F, 1.0F) : 0.0F;
+            return std::hypot(x + along * dx, y + along * dy) <= zone.half_width;
+        }
+        // Clip the path to the rectangle, one axis after the other.
+        float first = 0, last = 1;
+        for (const auto& [from, offset, half] :
+             {std::array{x, dx, zone.half_width}, std::array{y, dy, zone.half_height}}) {
+            if (offset == 0) {
+                if (std::abs(from) > half) return false;
+                continue;
+            }
+            const float a = (-half - from) / offset, b = (half - from) / offset;
+            first = std::max(first, std::min(a, b));
+            last = std::min(last, std::max(a, b));
+        }
+        return first <= last;
+    }
+
+    // A swipe across the button is down, or lifts this frame: the button waits, so the guest sees a
+    // frame without a finger in between.
+    [[nodiscard]] bool BlockedBySwipe(const std::size_t button) const {
+        for (std::size_t i = 0; i < config.bindings.size(); ++i) {
+            if (config.bindings[i].action == ActionKind::swipe && (runtime[i].stick_active || HasContact(i)) &&
+                Crosses(i, button))
+                return true;
+        }
+        return false;
+    }
+
+    // The part of the swipe's travel that stays on the surface, keeping its direction.
+    [[nodiscard]] std::pair<float, float> SwipeTravel(const std::size_t index) const {
+        const auto& binding = config.bindings[index];
+        const auto& zone = zones[binding_zone[index]];
+        float share = 1.0F;
+        const auto fit = [&](const float center, const float offset, const std::uint32_t extent) {
+            const float target = center + offset;
+            const float wanted = Clamp(target, extent);
+            if (wanted != target) share = std::min(share, (wanted - center) / offset);
+        };
+        fit(zone.center_x, binding.swipe_dx, width);
+        fit(zone.center_y, binding.swipe_dy, height);
+        return {binding.swipe_dx * share, binding.swipe_dy * share};
+    }
+
+    void PlaceSwipe(const std::size_t index) {
+        auto& rt = runtime[index];
+        const float along = rt.swipe_back ? 1.0F - rt.swipe_share : rt.swipe_share;
+        const auto [dx, dy] = SwipeTravel(index);
+        rt.offset_x = dx * along;
+        rt.offset_y = dy * along;
+    }
+
+    // Advances the swipes one frame: press at the zone center (or the end, going back), rest, travel at an even pace for
+    // swipe_ms, rest, lift. Only one swipe runs at a time. A waiting one starts once no swipe and no
+    // button on its path is down; pressed while such a button is held it is dropped instead of firing
+    // late.
+    void UpdateSwipes(const std::uint64_t elapsed_ns) {
+        for (std::size_t index = 0; index < config.bindings.size(); ++index) {
+            const auto& binding = config.bindings[index];
+            if (binding.action != ActionKind::swipe) continue;
+            auto& rt = runtime[index];
+            if (!SurfaceReady()) {
+                rt.swipe_pending = false;
+                continue;
+            }
+            if (rt.stick_active) {
+                // Without a contact the budget rejected this swipe; it does not press halfway.
+                if (!HasContact(index) || rt.swipe_rested) {
+                    rt.stick_active = false;
+                    rt.offset_x = rt.offset_y = 0;
+                } else if (rt.swipe_share >= 1) {
+                    rt.swipe_rested = true;
+                } else if (frame - rt.stick_down_frame > 1) {
+                    const float step = static_cast<float>(static_cast<double>(elapsed_ns) / 1e6 / binding.swipe_ms);
+                    rt.swipe_share += std::min(step, 1.0F / kSwipeMinMoves);
+                    if (rt.swipe_share > 0.999F) rt.swipe_share = 1;
+                    PlaceSwipe(index);
+                }
+                continue;
+            }
+            if (!rt.swipe_pending) continue;
+            bool busy = false;
+            for (std::size_t other = 0; other < config.bindings.size(); ++other) {
+                const auto& peer = config.bindings[other];
+                const auto& state = runtime[other];
+                if (peer.action == ActionKind::swipe) {
+                    busy = busy || state.stick_active || HasContact(other);
+                } else if (peer.action == ActionKind::button && Crosses(index, other)) {
+                    if (peer.press != PressMode::tap && state.held[0]) rt.swipe_pending = false;
+                    busy = busy || HasContact(other) || state.tap_pending || state.latched[0];
+                }
+            }
+            if (!rt.swipe_pending || busy) continue;
+            rt.swipe_pending = rt.swipe_rested = false;
+            rt.stick_active = true;
+            rt.stick_down_frame = frame;
+            rt.swipe_back = rt.swipe_pending_back;
+            rt.swipe_share = 0;
+            PlaceSwipe(index);
         }
     }
 
@@ -993,7 +1139,7 @@ struct ControlMapper::State final {
         outputs.push_back(std::move(output));
     }
 
-    [[nodiscard]] std::vector<ControlOutput> Flush() {
+    [[nodiscard]] std::vector<ControlOutput> Flush(const std::uint64_t elapsed_ns) {
         std::vector<ControlOutput> outputs;
         if (pending_cancel) {
             if (!contacts.empty()) EmitTouch(outputs, Snapshot(TouchPhase::cancel, 0));
@@ -1008,9 +1154,14 @@ struct ControlMapper::State final {
         queued = std::move(later);
 
         UpdateSticks();
+        UpdateSwipes(elapsed_ns);
         UpdateLooks();
         UpdatePinch();
         const auto requests = Requests();
+        // Button presses a swipe holds back stay latched until its finger has lifted.
+        std::vector<bool> blocked(config.bindings.size());
+        for (std::size_t i = 0; i < blocked.size(); ++i)
+            blocked[i] = config.bindings[i].action == ActionKind::button && BlockedBySwipe(i);
         const auto requested = [&](const OwnerKey& owner) {
             return std::ranges::find_if(requests, [&](const auto& r) { return r.owner == owner; });
         };
@@ -1057,9 +1208,10 @@ struct ControlMapper::State final {
         std::erase_if(touches, [](const auto& t) { return !t.second.held; });
         for (auto& entry : externals) entry.second.latched = false;
         std::erase_if(externals, [](const auto& e) { return !e.second.held; });
-        for (auto& rt : runtime) {
-            std::fill(rt.latched.begin(), rt.latched.end(), false);
-            rt.tap_pending = false;
+        for (std::size_t i = 0; i < runtime.size(); ++i) {
+            if (blocked[i]) continue;
+            std::fill(runtime[i].latched.begin(), runtime[i].latched.end(), false);
+            runtime[i].tap_pending = false;
         }
         ++frame;
         return outputs;
@@ -1074,7 +1226,7 @@ ControlMapper::ControlMapper(ControlConfig config) : state_(std::make_unique<Sta
         state_->runtime.push_back({std::vector<bool>(binding.sources.size()),
                                    std::vector<bool>(binding.sources.size())});
         if (binding.action == ActionKind::button || binding.action == ActionKind::stick ||
-            binding.action == ActionKind::look) {
+            binding.action == ActionKind::look || binding.action == ActionKind::swipe) {
             state_->binding_zone[i] = static_cast<std::size_t>(std::ranges::find_if(
                 config.zones, [&](const auto& z) { return z.name == binding.zone; }) - config.zones.begin());
         }
@@ -1162,7 +1314,9 @@ void ControlMapper::ClearExternalContact(const std::uint64_t id) {
     if (found != externals.end()) found->second.held = false;
 }
 
-std::vector<ControlOutput> ControlMapper::Flush() { return state_->Flush(); }
+std::vector<ControlOutput> ControlMapper::Flush(const std::uint64_t elapsed_ns) {
+    return state_->Flush(elapsed_ns);
+}
 
 void ControlMapper::Cancel() { state_->Cancel(); }
 
@@ -1176,7 +1330,7 @@ void ControlMapper::Reset() noexcept {
     for (auto& rt : state.runtime) {
         std::fill(rt.held.begin(), rt.held.end(), false);
         std::fill(rt.latched.begin(), rt.latched.end(), false);
-        rt.tap_pending = false;
+        rt.tap_pending = rt.swipe_pending = false;
         rt.key_down = false;
         rt.stick_active = false;
         rt.offset_x = rt.offset_y = 0;
@@ -1196,7 +1350,7 @@ std::vector<ControlOutput> ControlMapper::Reconfigure(ControlConfig config) {
     ControlMapper next(std::move(config));
     if (state_->SurfaceReady()) next.SetSurface(state_->width, state_->height);
     state_->Cancel();
-    auto outputs = state_->Flush();
+    auto outputs = state_->Flush(0);
     next.state_->frame = state_->frame;
     next.state_->pointer_released = state_->pointer_released;  // the lock survives a key edit
     std::swap(state_, next.state_);
@@ -1230,10 +1384,14 @@ std::vector<ControlHint> ControlMapper::Hints() const {
             std::ranges::none_of(binding.sources, [](const auto& source) { return source.kind == SourceKind::key; }))
             continue;
         const auto& zone = layout[state.binding_zone[i]];
+        if (binding.action == ActionKind::swipe) {
+            const auto [dx, dy] = state.SwipeTravel(i);
+            hints.push_back({zone, false, binding.sources, true, dx, dy});
+            continue;
+        }
         const bool stick = binding.action == ActionKind::stick;
-        auto found = std::ranges::find_if(hints, [&](const auto& hint) {
-            return hint.zone.name == zone.name && hint.stick == stick;
-        });
+        auto found = std::ranges::find_if(
+            hints, [&](const auto& hint) { return hint.zone.name == zone.name && hint.stick == stick && !hint.swipe; });
         if (found == hints.end() || stick) {
             hints.push_back({zone, stick, binding.sources});
         } else {
@@ -1249,8 +1407,8 @@ bool ControlMapper::Active() const noexcept {
         state.pinch.active || state.pinch.held || state.pinch.pending_log != 0)
         return true;
     return std::ranges::any_of(state.runtime, [](const auto& rt) {
-        return std::find(rt.held.begin(), rt.held.end(), true) != rt.held.end() || rt.stick_active || rt.look_dx != 0 ||
-               rt.look_dy != 0;
+        return std::find(rt.held.begin(), rt.held.end(), true) != rt.held.end() || rt.stick_active || rt.tap_pending ||
+               rt.swipe_pending || rt.look_dx != 0 || rt.look_dy != 0;
     });
 }
 

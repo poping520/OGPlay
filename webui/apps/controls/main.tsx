@@ -5,16 +5,19 @@ import '../../packages/ui-kit/theme.css';
 import './style.css';
 import { captureKey, captureMouse, captureWheel, joinStickSources, keyCaption, replaceStickSource, sourceLabel, splitSources } from './keys';
 import {
-  addControl, backBinding, baseBindings, buildLayer, clampBox, conflicts, crosshairTooLeft, freeStickPreset, hasLook, loadDraft, lockBinding, lookRange, newLook, newStick,
-  placeZone, removeControl, resolveZone, setLock, setZoneBinding, toGuest, withLock, type Binding, type Box, type Draft, type Session, type Zone,
+  addControl, backBinding, baseBindings, buildLayer, clampBox, conflicts, crosshairTooLeft, defaultSwipeMs, dragSwipe, freeStickPreset, hasLook, keylessSwipes, loadDraft, lockBinding, lookRange, minSwipe, newLook, newStick, newSwipe,
+  placeZone, removeControl, resizeSwipe, resolveZone, setLock, setSwipe, setSwipeKey, setSwipeTwoWay, setZoneBinding, swipeAngle, swipeLength, swipePoints, swipeTo, swipeVector, toGuest, withLock,
+  type Binding, type Box, type Draft, type Point, type Session, type Swipe, type Zone,
 } from './model';
 import { createRpc, rememberToken, resumeOnUnload, RpcError, takeToken, Unauthorized, type Rpc } from './rpc';
 
 interface Frame { url: string; sequence: number }
 interface Status { kind: 'info' | 'ok' | 'error'; text: string }
-// direction: rebind only that stick direction instead of collecting all four.
-interface Capture { zone: string; kind: 'button' | 'stick' | 'lock'; collected: string[]; template: Binding; direction?: number }
-type Drag = { kind: 'move' | 'size' | 'travel'; zone: string; start: { x: number; y: number }; box: Box; pointer: number };
+// direction: rebind only that stick direction instead of collecting all four, or 1 for the way back
+// of a two-way swipe.
+interface Capture { zone: string; kind: 'button' | 'stick' | 'lock' | 'swipe'; collected: string[]; template: Binding; direction?: number }
+type SwipePart = 'start' | 'end' | 'all';
+type Drag = { kind: 'move' | 'size' | 'travel' | 'swipe'; part?: SwipePart; points?: { start: Point; end: Point }; zone: string; start: { x: number; y: number }; box: Box; pointer: number };
 
 const stickSteps = () => [t('controls.direction.up'), t('controls.direction.left'), t('controls.direction.down'), t('controls.direction.right')];
 const pressNames = () => ({ tap: t('controls.action.tap'), hold: t('controls.action.hold'), repeat: t('controls.action.repeat') } as const);
@@ -42,6 +45,11 @@ function bindingText(binding: Binding): string {
   if (binding.action === 'look') return t('controls.crosshair.name');
   return sourceLabel(binding.source);
 }
+// The keys of a swipe: toward its end and, when two-way, back.
+function swipeKeys(binding: Binding): string[] {
+  return [binding.source, ...(binding.reverse_source === undefined ? [] : [binding.reverse_source])];
+}
+const swipeKeyText = (source: string) => source ? sourceLabel(source) : t('controls.unbound');
 
 // A key drawn as a keycap, with a spoken caption when the cap is only a symbol ("~ 波浪键").
 function Keycap({ source, text }: { source?: string; text?: string }) {
@@ -64,20 +72,47 @@ function ShortcutBar({ draft }: { draft: Draft }) {
   </div>;
 }
 
-function Stage({ session, draft, frame, selected, conflicted, onSelect, onZone, onBinding, onMenu }: {
+function zoneSwipe(draft: Draft, zone: Zone): Swipe | undefined {
+  const binding = draft.bindings.find(item => item.zone === zone.name && item.action === 'swipe');
+  return binding && { zone, binding };
+}
+
+// The arrow's line with a head where a key swipes to (both ends when two-way) and the spot for each
+// key just past its head, or beside it at the picture's edge. Keys are as large as on a new button.
+function arrowShape({ start, end }: { start: Point; end: Point }, texts: string[], surface: { width: number; height: number }) {
+  const font = Math.max(12, Math.min(28, Math.min(surface.width, surface.height) * 0.036));
+  const length = Math.hypot(end.x - start.x, end.y - start.y) || 1;
+  const head = Math.min(18, length * 0.4), wing = head * 0.6;
+  const tip = (at: Point, ux: number, uy: number, text: string) => {
+    const back = { x: at.x - ux * head, y: at.y - uy * head };
+    // Half the label's box, plus room for the end handle.
+    const halfWidth = [...text].reduce((sum, letter) => sum + (letter > '\u2e80' ? 1 : 0.65), 0) * font / 2, halfHeight = font * 0.6, gap = 14;
+    const past = { x: at.x + ux * (halfWidth + gap), y: at.y + uy * (halfHeight + gap) };
+    const inside = past.x >= halfWidth && past.x <= surface.width - halfWidth && past.y >= halfHeight && past.y <= surface.height - halfHeight;
+    const side = halfHeight + gap;
+    return { path: `M${back.x - uy * wing} ${back.y + ux * wing}L${at.x} ${at.y}L${back.x + uy * wing} ${back.y - ux * wing}`,
+             label: { text, ...(inside ? past : { x: Math.min(Math.max(at.x, halfWidth), surface.width - halfWidth), y: at.y + (at.y > surface.height / 2 ? -side : side) }) } };
+  };
+  const ux = (end.x - start.x) / length, uy = (end.y - start.y) / length;
+  const tips = texts.map((text, index) => index === 0 ? tip(end, ux, uy, text) : tip(start, -ux, -uy, text));
+  return { path: `M${start.x} ${start.y}L${end.x} ${end.y}${tips.map(item => item.path).join('')}`, font, labels: tips.map(item => item.label) };
+}
+
+function Stage({ session, draft, frame, selected, conflicted, onSelect, onZone, onBinding, onSwipe, onMenu }: {
   session: Session; draft: Draft; frame: Frame | null; selected: string | null; conflicted: Set<string>;
   onSelect: (zone: string | null) => void; onZone: (zone: Zone) => void; onBinding: (zone: string, binding: Binding) => void;
-  onMenu: (zone: string, x: number, y: number) => void;
+  onSwipe: (swipe: Swipe) => void; onMenu: (zone: string, x: number, y: number) => void;
 }) {
   const { width, height } = session.surface;
   const svg = useRef<SVGSVGElement>(null);
   const drag = useRef<Drag | null>(null);
   const point = (event: PointerEvent) => toGuest(event.clientX, event.clientY, svg.current!.getBoundingClientRect(), session.surface);
-  const begin = (event: PointerEvent, kind: Drag['kind'], zone: Zone) => {
+  const begin = (event: PointerEvent, kind: Drag['kind'], zone: Zone, part?: SwipePart) => {
     event.stopPropagation(); event.preventDefault();
     if (event.button !== 0) { onSelect(zone.name); return; }  // right click opens the menu, never drags
     svg.current!.setPointerCapture(event.pointerId);
-    drag.current = { kind, zone: zone.name, start: point(event), box: resolveZone(zone, session.surface), pointer: event.pointerId };
+    const swipe = part && zoneSwipe(draft, zone);
+    drag.current = { kind, part, points: swipe && swipePoints(swipe, session.surface), zone: zone.name, start: point(event), box: resolveZone(zone, session.surface), pointer: event.pointerId };
     onSelect(zone.name);
   };
   const move = (event: PointerEvent) => {
@@ -90,6 +125,13 @@ function Stage({ session, draft, frame, selected, conflicted, onSelect, onZone, 
       const hw = Math.abs(now.x - box.cx), hh = Math.abs(now.y - box.cy);
       const next = box.circle ? { ...box, hw: Math.hypot(hw, hh), hh: Math.hypot(hw, hh) } : { ...box, hw, hh };
       onZone(placeZone(active.zone, clampBox(next, session.surface), session.surface));
+    } else if (active.kind === 'swipe') {
+      const zone = draft.zones.find(item => item.name === active.zone), swipe = zone && zoneSwipe(draft, zone);
+      if (!swipe || !active.points) return;
+      // An end follows the pointer from where it was grabbed; the whole arrow moves by the same distance.
+      const moved = { x: now.x - active.start.x, y: now.y - active.start.y };
+      const origin = active.part === 'start' ? active.points.start : active.part === 'end' ? active.points.end : { x: 0, y: 0 };
+      onSwipe(dragSwipe(swipe, active.part!, active.points, { x: origin.x + moved.x, y: origin.y + moved.y }, session.surface));
     } else {
       const stick = zoneBindings(draft, active.zone).find(binding => binding.action === 'stick');
       // The handle sits on the diagonal, so the travel is the pointer's distance from the centre.
@@ -99,12 +141,25 @@ function Stage({ session, draft, frame, selected, conflicted, onSelect, onZone, 
   };
   const end = (event: PointerEvent) => { if (drag.current?.pointer === event.pointerId) drag.current = null; };
   const menu = (event: MouseEvent, zone: Zone) => { event.preventDefault(); event.stopPropagation(); onSelect(zone.name); onMenu(zone.name, event.clientX, event.clientY); };
+  const swipes = draft.zones.flatMap(zone => { const swipe = zoneSwipe(draft, zone); return swipe ? [{ swipe, points: swipePoints(swipe, session.surface) }] : []; });
+  const handles = swipes.find(({ swipe }) => swipe.zone.name === selected);
   return <svg ref={svg} class="stage" viewBox={`0 0 ${width} ${height}`} style={{ aspectRatio: `${width} / ${height}` }}
               onPointerDown={() => onSelect(null)} onPointerMove={move} onPointerUp={end} onPointerCancel={end}
               onContextMenu={event => event.preventDefault()}>
     {frame ? <image href={frame.url} x="0" y="0" width={width} height={height} preserveAspectRatio="none" />
            : <rect class="placeholder" width={width} height={height} />}
-    {draft.zones.map(zone => {
+    {/* Swipes lie under the buttons they cross; the selected one's two ends are drawn last, on top. */}
+    {swipes.map(({ swipe: { zone, binding }, points }) => {
+      const arrow = arrowShape(points, swipeKeys(binding).map(swipeKeyText), session.surface);
+      return <g key={zone.name} class={`zone swipe ${zone.name === selected ? 'selected' : ''} ${conflicted.has(zone.name) ? 'conflict' : ''} ${binding.source ? '' : 'unbound'}`}
+                onPointerDown={event => begin(event as PointerEvent, 'swipe', zone, 'all')} onContextMenu={event => menu(event as MouseEvent, zone)}>
+        <line class="grab" x1={points.start.x} y1={points.start.y} x2={points.end.x} y2={points.end.y} />
+        <path d={arrow.path} />
+        {binding.reverse_source === undefined && <circle cx={points.start.x} cy={points.start.y} r="8" />}
+        {arrow.labels.map((label, index) => <text key={index} x={label.x} y={label.y} font-size={arrow.font}>{label.text}</text>)}
+      </g>;
+    })}
+    {draft.zones.filter(zone => !zoneSwipe(draft, zone)).map(zone => {
       const box = resolveZone(zone, session.surface);
       const bindings = zoneBindings(draft, zone.name);
       const stick = bindings.find(binding => binding.action === 'stick');
@@ -147,6 +202,11 @@ function Stage({ session, draft, frame, selected, conflicted, onSelect, onZone, 
         </>}
       </g>;
     })}
+    {handles && <g class="zone swipe selected">
+      {(['start', 'end'] as const).map(part => <circle key={part} class={`handle swipe-${handles.swipe.binding.reverse_source === undefined ? part : 'end'}`} cx={handles.points[part].x} cy={handles.points[part].y} r="9"
+        onPointerDown={event => begin(event as PointerEvent, 'swipe', handles.swipe.zone, part)}
+        onContextMenu={event => menu(event as MouseEvent, handles.swipe.zone)} />)}
+    </g>}
   </svg>;
 }
 
@@ -157,11 +217,11 @@ function NumberField({ label, value, min, max, step = 1, onChange }: { label: st
   </label>;
 }
 
-function Inspector({ session, draft, zone, conflictedBindings, capturing, onZone, onBinding, onCapture, onStick, onLook, onRemove }: {
+function Inspector({ session, draft, zone, conflictedBindings, capturing, onZone, onBinding, onCapture, onStick, onLook, onSwipe, onRemove }: {
   session: Session; draft: Draft; zone: Zone; conflictedBindings: Set<number>; capturing?: number;
   onZone: (zone: Zone) => void; onBinding: (zone: string, binding: Binding) => void;
-  onCapture: (zone: string, kind: 'button' | 'stick' | 'lock', direction?: number) => void; onStick: (zone: string) => void;
-  onLook: (zone: string) => void; onRemove: (zone: string) => void;
+  onCapture: (zone: string, kind: Capture['kind'], direction?: number) => void; onStick: (zone: string) => void;
+  onLook: (zone: string) => void; onSwipe: (swipe: Swipe) => void; onRemove: (zone: string) => void;
 }) {
   const box = resolveZone(zone, session.surface);
   const bindings = zoneBindings(draft, zone.name);
@@ -172,7 +232,7 @@ function Inspector({ session, draft, zone, conflictedBindings, capturing, onZone
   };
   return <section class="inspector">
     <h2>{zone.name}</h2>
-    {binding?.action !== 'look' && <div class="seg">
+    {binding?.action !== 'look' && binding?.action !== 'swipe' && <div class="seg">
       <button class={box.circle ? 'on' : ''} aria-pressed={box.circle} onClick={() => reshape(true)}>{t('controls.shape.circle')}</button>
       <button class={box.circle ? '' : 'on'} aria-pressed={!box.circle} onClick={() => reshape(false)}>{t('controls.shape.rectangle')}</button>
     </div>}
@@ -196,6 +256,36 @@ function Inspector({ session, draft, zone, conflictedBindings, capturing, onZone
         <span>{t('controls.lock.freeOnPress')}<small>{t('controls.lock.freeOnPressHint')}</small></span>
       </label>}
     </>}
+    {binding?.action === 'swipe' && (() => {
+      const vector = swipeVector(binding);
+      const change = (next: Partial<Binding>) => onSwipe({ zone, binding: { ...binding, ...next } });
+      const twoWay = binding.reverse_source !== undefined;
+      const setTwoWay = (next: boolean) => {
+        if (next === twoWay) return;
+        onSwipe({ zone, binding: setSwipeTwoWay(binding, next) });
+        if (next) onCapture(zone.name, 'swipe', 1);
+      };
+      return <>
+        <div class="seg">
+          <button class={twoWay ? '' : 'on'} onClick={() => setTwoWay(false)}>{t('controls.swipe.oneWay')}</button>
+          {/* The second key follows the first. */}
+          <button class={twoWay ? 'on' : ''} disabled={!binding.source} onClick={() => setTwoWay(true)}>{t('controls.swipe.twoWay')}</button>
+        </div>
+        {/* The small arrows turn with the direction while it is dragged or typed. */}
+        {swipeKeys(binding).map((source, index) => <div key={index} class={`swipe-row ${conflictedBindings.has(draft.bindings.indexOf(binding)) ? 'conflict-text' : ''}`}>
+          <span class="swipe-key">
+            <svg viewBox="-10 -10 20 20" width="20" height="20" aria-hidden="true"><path transform={`rotate(${index * 180 - swipeAngle(vector)})`} d="M-7 0H7M2 -5L7 0L2 5" /></svg>
+            <b>{swipeKeyText(source)}</b>
+          </span>
+          <button class="pill" onClick={() => onCapture(zone.name, 'swipe', index)}>{t(source ? 'controls.rebind' : 'controls.setKey')}</button>
+        </div>)}
+        <NumberField label={t('controls.swipe.angle')} value={swipeAngle(vector)} min={0} max={360} onChange={value => change(swipeTo(value, swipeLength(vector)))} />
+        <NumberField label={t('controls.swipe.distance')} value={Math.round(swipeLength(vector))} min={minSwipe} max={Math.ceil(Math.hypot(session.surface.width, session.surface.height))}
+          onChange={value => change(resizeSwipe(vector, value))} />
+        <NumberField label={t('controls.swipe.duration')} value={binding.duration_ms ?? defaultSwipeMs} min={20} max={2000} step={10} onChange={value => change({ duration_ms: Math.round(value) })} />
+        <small>{t(twoWay ? 'controls.swipe.twoWayHint' : 'controls.swipe.hint')}</small>
+      </>;
+    })()}
     {binding?.action === 'stick' && <>
       <div class={`directions ${conflictedBindings.has(draft.bindings.indexOf(binding)) ? 'conflict-text' : ''}`}>
         {splitSources(binding.source).map((source, index) =>
@@ -284,12 +374,13 @@ function CaptureBanner({ capture, onMouse, onWheel, onCancel }: {
   capture: Capture; onMouse: (button: number) => void; onWheel: (deltaY: number) => void; onCancel: () => void;
 }) {
   const prompt = capture.kind === 'lock' ? t('controls.capture.lockKey')
+    : capture.kind === 'swipe' ? t('controls.capture.swipe')
     : capture.kind === 'button' ? t('controls.capture.zone', { zone: capture.zone })
     : capture.direction !== undefined ? t('controls.capture.stickNew', { direction: stickSteps()[capture.direction] })
     : t('controls.capture.stickStep', { direction: stickSteps()[capture.collected.length], step: capture.collected.length + 1 });
   return <div class="capture" role="dialog" aria-live="polite">
     <b>{prompt}</b><span>{t('controls.capture.escHint')}</span>
-    {capture.kind === 'button' && <div class="mouse-pad" onMouseDown={event => { event.preventDefault(); onMouse(event.button); }}
+    {(capture.kind === 'button' || capture.kind === 'swipe') && <div class="mouse-pad" onMouseDown={event => { event.preventDefault(); onMouse(event.button); }}
                                        onWheel={event => { event.preventDefault(); onWheel(event.deltaY); }}
                                        onContextMenu={event => event.preventDefault()}>{t('controls.mouse.capturePrompt')}</div>}
     <button class="pill" onClick={onCancel}>{t('controls.cancel')}</button>
@@ -358,13 +449,16 @@ function Editor({ rpc, onUnauthorized }: { rpc: Rpc; onUnauthorized: () => void 
   const update = (next: Draft) => { replaceDraft(next); setDirty(true); };
   const onZone = (zone: Zone) => { const current = draftRef.current; if (current) update({ ...current, zones: current.zones.map(item => item.name === zone.name ? zone : item) }); };
   const onBinding = (zone: string, binding: Binding) => { const current = draftRef.current; if (current) update(setZoneBinding(current, zone, binding)); };
-  const startCapture = (zone: string, kind: 'button' | 'stick' | 'lock', direction?: number) => {
+  const startCapture = (zone: string, kind: Capture['kind'], direction?: number) => {
     const existing = draftRef.current && (kind === 'lock' ? lockBinding(draftRef.current) : zoneBindings(draftRef.current, zone).find(binding => binding.action === kind));
     const template: Binding = existing ?? (kind === 'stick' ? newStick(zone, '') : kind === 'lock' ? { source: '', action: 'lock', mode: '*' } : { source: '', action: 'button', zone, press: 'tap' });
     // A focused button would be activated again by the key's keyup (Space/Enter).
     (document.activeElement as HTMLElement | null)?.blur?.();
     setSelected(zone); changeCapture({ zone, kind, collected: [], template, direction });
   };
+  const onSwipe = (swipe: Swipe) => { const current = draftRef.current; if (current) update(setSwipe(current, swipe)); };
+  // The arrow appears at once, like a new button, and then asks for its key.
+  const addSwipe = (swipe: Swipe) => { onSwipe(swipe); startCapture(swipe.zone.name, 'swipe'); };
   // A new stick takes the first free preset (WASD, then the arrows); only when both are taken does it ask for four keys.
   const makeStick = (current: Draft, zone: string) => {
     const preset = freeStickPreset(current);
@@ -388,6 +482,14 @@ function Editor({ rpc, onUnauthorized }: { rpc: Rpc; onUnauthorized: () => void 
     if (active.kind === 'lock') {
       if (!source.startsWith('key:')) { setStatus({ kind: 'error', text: t('controls.lock.needsKeyboard') }); return; }
       update(setLock(current, source)); changeCapture(null); return;
+    }
+    if (active.kind === 'swipe') {
+      // The arrow may have been dragged meanwhile, so take it from the draft.
+      const zone = current.zones.find(item => item.name === active.zone), swipe = zone && zoneSwipe(current, zone);
+      const binding = swipe && setSwipeKey(swipe.binding, active.direction === 1, source);
+      if (swipe && !binding) { setStatus({ kind: 'error', text: t('controls.swipe.distinct') }); return; }
+      if (swipe && binding) onSwipe({ zone: swipe.zone, binding });
+      changeCapture(null); return;
     }
     if (active.kind === 'button') {
       // A new mouse button usually fires or aims, which games read as held; keys stay taps.
@@ -441,7 +543,9 @@ function Editor({ rpc, onUnauthorized }: { rpc: Rpc; onUnauthorized: () => void 
     if (!dirty) return '';
     if (conflictedBindings.size) throw new Error(t('controls.status.conflicts'));
     const result = await rpc<{ saved: boolean; config_path: string | null }>('control.apply', { layer: buildLayer(draft, base) });
+    const keyless = keylessSwipes(draft);
     await load();
+    replaceDraft(keyless.reduce(setSwipe, draftRef.current!));
     return result.saved ? t('controls.saved') : t('controls.ephemeralNotSaved');
   };
   const tryOut = () => run(async () => {
@@ -464,6 +568,7 @@ function Editor({ rpc, onUnauthorized }: { rpc: Rpc; onUnauthorized: () => void 
       {editing && <>
         <button class="pill" onClick={() => { const added = addControl(draft, 'button', session.surface); update(added.draft); startCapture(added.zone, 'button'); }}>{t('controls.addButton')}</button>
         <button class="pill" onClick={() => { const added = addControl(draft, 'stick', session.surface); makeStick(added.draft, added.zone); }}>{t('controls.addStick')}</button>
+        <button class="pill" onClick={() => addSwipe(newSwipe(draft, session.surface))}>{t('controls.addSwipe')}</button>
         <button class="pill" disabled={hasLook(draft)} title={hasLook(draft) ? t('controls.crosshair.exists') : t('controls.crosshair.addHint')}
                 onClick={() => { const added = addControl(draft, 'look', session.surface); makeLook(added.draft, added.zone); }}>{t('controls.crosshair.add')}</button>
       </>}
@@ -488,7 +593,7 @@ function Editor({ rpc, onUnauthorized }: { rpc: Rpc; onUnauthorized: () => void 
       onWheel={deltaY => { const result = captureWheel(deltaY); if ('error' in result) setStatus({ kind: 'error', text: result.error }); else finishSource(result.source); }} />}
     <div class={`workspace ${editing ? '' : 'locked'}`} inert={!editing}>
       <div class="canvas"><Stage session={session} draft={draft} frame={frame} selected={selected} conflicted={conflictedZones}
-        onSelect={setSelected} onZone={onZone} onBinding={onBinding} onMenu={(zone, x, y) => setMenu({ zone, x, y })} />
+        onSelect={setSelected} onZone={onZone} onBinding={onBinding} onSwipe={onSwipe} onMenu={(zone, x, y) => setMenu({ zone, x, y })} />
         {!editing && <p class="canvas-note">{t('controls.frame.tryingCaption')}</p>}
         {editing && !frame && <div class="canvas-note">{t('controls.frame.none')}<button class="pill" disabled={busy} onClick={() => void run(refreshFrame)}>{t('controls.frame.refresh')}</button></div>}
       </div>
@@ -497,6 +602,7 @@ function Editor({ rpc, onUnauthorized }: { rpc: Rpc; onUnauthorized: () => void 
             capturing={capture?.zone === selectedZone.name ? capture.direction : undefined}
             onZone={onZone} onBinding={onBinding} onCapture={startCapture} onStick={zone => { if (draftRef.current) makeStick(draftRef.current, zone); }}
             onLook={zone => { if (draftRef.current) makeLook(draftRef.current, zone); }}
+            onSwipe={onSwipe}
             onRemove={zone => { update(removeControl(draft, zone)); setSelected(null); }} />
           : <section class="inspector"><p>{t('controls.canvasHint')}</p></section>}
         <OtherBindings draft={draft} conflictedBindings={conflictedBindings}

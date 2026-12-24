@@ -205,3 +205,33 @@ mode = "*"
                         "source = \"mouse:motion\"\naction = \"look\"\nzone = \"v\"\ninvert_y = 1\n")),
                     input::ControlConfigError);
 }
+
+TEST_CASE("INP-11 swipes round-trip through TOML and JSON") {
+    const std::string head = "schema = 1\n[[zone]]\nname = \"swipe_1\"\nanchor = \"center\"\nr = 18\n"
+                             "[[binding]]\nsource = \"wheel:up\"\naction = \"swipe\"\nzone = \"swipe_1\"\n";
+    const auto layer = session::LoadControlOverrideText(head + "dx = -95.84\ndy = 72.22\nduration_ms = 250\n");
+    REQUIRE(layer.bindings.size() == 1);
+    const auto& swipe = layer.bindings[0].binding;
+    CHECK(swipe.action == input::ActionKind::swipe);
+    CHECK(swipe.swipe_dx == doctest::Approx(-95.84F));
+    CHECK(swipe.swipe_dy == doctest::Approx(72.22F));
+    CHECK(swipe.swipe_ms == 250);
+    const auto text = session::FormatControlLayer(layer);
+    CHECK(text.find("dx = -95.84\ndy = 72.22\nduration_ms = 250\n") != std::string::npos);
+    CHECK(session::FormatControlLayer(session::LoadControlOverrideText(text)) == text);
+    base::JsonWriter writer;
+    const auto json = writer.Serialize(session::WriteControlLayerJson(writer, layer));
+    base::JsonParseError error;
+    const auto document = base::JsonDocument::ParseStrict(json, error);
+    REQUIRE(document.has_value());
+    CHECK(session::FormatControlLayer(session::DecodeControlLayerJson(document->Root())) == text);
+    CHECK_NOTHROW(input::ControlMapper{session::BuildControlConfig(layer)});
+    const auto two_way = session::LoadControlOverrideText(head + "dx = 5\nreverse_source = \"key:e\"\n");
+    CHECK(two_way.bindings[0].binding.sources ==
+          std::vector{input::ParseInputSource("wheel:up"), input::ParseInputSource("key:e")});
+    const auto two_way_text = session::FormatControlLayer(two_way);
+    CHECK(two_way_text.find("source = \"wheel:up\"\nreverse_source = \"key:e\"\n") != std::string::npos);
+    CHECK(session::FormatControlLayer(session::LoadControlOverrideText(two_way_text)) == two_way_text);
+    CHECK_THROWS_AS(static_cast<void>(session::LoadControlOverrideText(head + "dx = 5\nduration_ms = 1.5\n")),
+                    input::ControlConfigError);
+}

@@ -20,10 +20,10 @@
   空闲值且存续期间稳定，溢出拒绝并计数。`Accept` 记录 HAL 事件，`Flush` 每 guest 帧
   调用一次，按“按键输出 → MOVE → UP → DOWN”顺序返回本帧输出；同帧多次移动合并为一次
   MOVE。原语为 `direct`、`button`（tap/hold/repeat）、`stick`（四键组、固定原点、8 向）、
-  `key`（Android keycode）、`mode`（toggle/hold）、`look`（准星：`mouse:motion` 拖动视角）与
-  `lock`（键盘键切换指针锁定）。
+  `key`（Android keycode）、`mode`（toggle/hold）、`look`（准星：`mouse:motion` 拖动视角）、
+  `lock`（键盘键切换指针锁定）与 `swipe`（一次按下沿直线滑动）。
   输入源另有 `mouse:motion`（仅 look）与 `wheel:up|down`（每满一格按下并抬起一次，可用于
-  button/key/mode，不可用于 stick）。`ControlConfig` 为已解析的数据；
+  button/key/mode/swipe，不可用于 stick）。`ControlConfig` 为已解析的数据；
   `DefaultControlConfig` 为内置默认（鼠标/触摸直通、Esc→`KEYCODE_BACK` 且放开锁定的指针）；
   `ParseInputSource`/`ParseAnchor` 解析物理键名、鼠标键名与九宫格锚点，`FormatInputSource`/
   `AnchorName` 为其逆。`Reconfigure` 先以新配置构造并按当前 surface 校验，成功后才取消旧
@@ -43,6 +43,13 @@
   引擎合并成跳回）；`look_handoff`（双指交接）下一帧以另一触点身份在准星先按下新指，旧指再
   多按一帧，随新指首次 MOVE 抬起。锁定期间鼠标静止也不抬指，放开或切到无
   look 的模式时抬起。`release_pointer` 的 button/key 按下时（有激活 look）放开指针。
+- `swipe`：独立控件，区域中心即起点。一次按下在起点按下、停一帧、按 guest 时间用 `swipe_ms`（20..2000，
+  默认 200）匀速移到 `(swipe_dx, swipe_dy)`（guest 像素，任意方向）、停一帧后抬起；可带第二个输入源作双向滑动，
+  它从终点按下、沿同一线滑回起点；`Flush(elapsed_ns)`
+  提供经过的 guest 时间，帧再慢也至少分三次移动。提前松键也滑完，按住不重复，终点越出 surface 时按原方向
+  缩短。同一时间只执行一条滑动，最多一条等待、后按的取代先按的。滑动路径经过某个 button 区域时两者触点
+  不重叠且至少隔一帧：滑动期间的 button 按下等滑动结束后再触发，hold/repeat button 按住时按下的 swipe
+  丢弃；路径外的操作不受影响。取消与模式切换立即终止滑动及等待。`Hints` 为每条 swipe 单列位移，双向时含两个源。
 - 指针默认放开：`lock` 绑定（`TogglePointerLock`）在有激活 look 时锁定，已锁定时放开；
   `release_pointer` 绑定按下时放开，内置 Esc→Back 默认带此标记；锁定状态跨 `Reconfigure` 保留。
   `WantsRelativePointer` = 未放开且有激活 look，宿主据此锁定指针；`LookActive`、`LockSources`

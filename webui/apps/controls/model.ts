@@ -5,11 +5,13 @@ import type { Language } from '../../packages/ui-kit/i18n';
 export type Anchor = 'top_left' | 'top' | 'top_right' | 'left' | 'center' | 'right' | 'bottom_left' | 'bottom' | 'bottom_right';
 export interface Zone { name: string; anchor: Anchor; x: number; y: number; r?: number; w?: number; h?: number }
 export interface Binding {
-  source: string; action: 'button' | 'stick' | 'key' | 'mode' | 'look' | 'lock' | 'none'; mode?: string; zone?: string;
+  source: string; action: 'button' | 'stick' | 'key' | 'mode' | 'look' | 'lock' | 'swipe' | 'none'; mode?: string; zone?: string;
   press?: 'tap' | 'hold' | 'repeat'; repeat_frames?: number;
   radius?: number; settle_frames?: number; ramp_frames?: number;
   sensitivity?: number; sensitivity_y?: number; invert_y?: boolean; max_offset_x?: number; max_offset_y?: number;
   regrip?: 'single' | 'handoff'; release_pointer?: boolean;
+  // swipe: with reverse_source the swipe is two-way; '' is a second key still to be chosen.
+  dx?: number; dy?: number; duration_ms?: number; reverse_source?: string;
   key?: string | number; target?: string; switch?: 'toggle' | 'hold';
 }
 export interface Layer { zone: Zone[]; binding: Binding[] }
@@ -77,13 +79,18 @@ export function toGuest(clientX: number, clientY: number, rect: { left: number; 
   return { x: (clientX - rect.left) / rect.width * surface.width, y: (clientY - rect.top) / rect.height * surface.height };
 }
 
+// Every key of a binding; a swipe or its second direction may still lack one.
+function bindingSources(binding: Binding): string[] {
+  return [...splitSources(binding.source), binding.reverse_source ?? ''].filter(Boolean);
+}
+
 // Same rule as session::BuildControlConfig: two bindings collide when they share a source in the
 // same mode or either lives in every mode "*".
 function collide(left: Binding, right: Binding): boolean {
   const lm = left.mode ?? 'default', rm = right.mode ?? 'default';
   if (lm !== rm && lm !== '*' && rm !== '*') return false;
-  const sources = splitSources(left.source);
-  return splitSources(right.source).some(source => sources.includes(source));
+  const sources = bindingSources(left);
+  return bindingSources(right).some(source => sources.includes(source));
 }
 // Indexes of bindings that collide with another binding.
 export function conflicts(bindings: Binding[]): Set<number> {
@@ -113,14 +120,17 @@ export function buildLayer(draft: Draft, base: Binding[]): Layer {
   const unbinds: Binding[] = [];
   const seen = new Set<string>();
   for (const binding of base) {
-    for (const source of splitSources(binding.source)) {
+    for (const source of bindingSources(binding)) {
       const single: Binding = { source, action: 'none', ...(binding.mode && binding.mode !== 'default' ? { mode: binding.mode } : {}) };
       const key = `${single.mode ?? 'default'}|${source}`;
       if (seen.has(key) || draft.bindings.some(item => collide(item, single))) continue;
       seen.add(key); unbinds.push(single);
     }
   }
-  return { zone: draft.zones, binding: [...unbinds, ...draft.bindings] };
+  const keyless = new Set(keylessSwipes(draft).map(({ zone }) => zone.name));
+  return { zone: draft.zones.filter(zone => !keyless.has(zone.name)),
+           binding: [...unbinds, ...draft.bindings.filter(binding => !keyless.has(binding.zone ?? '')).map(({ reverse_source, ...binding }) =>
+             reverse_source ? { ...binding, reverse_source } : binding)] };
 }
 
 export function uniqueName(prefix: string, zones: Zone[]): string {
@@ -209,6 +219,99 @@ export function lookRange(box: Box, binding: Binding, surface: Surface) {
 // screen risks every regrip press landing in it.
 export function crosshairTooLeft(box: Box, surface: Surface): boolean {
   return box.cx < surface.width * 0.55;
+}
+
+// A swipe is a control of its own: its zone is a small circle around the point where the finger
+// presses, and the binding's (dx, dy) guest pixels lead to where it lifts.
+export interface Point { x: number; y: number }
+export interface Vector { dx: number; dy: number }
+export const minSwipe = 10, defaultSwipeMs = 200;
+const cents = (value: number) => Math.round(value * 100) / 100 || 0;
+const round = ({ x, y }: Point): Point => ({ x: Math.round(x), y: Math.round(y) });
+export function swipeVector(binding: Binding): Vector { return { dx: binding.dx ?? 0, dy: binding.dy ?? 0 }; }
+export function swipeLength({ dx, dy }: Vector): number { return Math.hypot(dx, dy); }
+// Whole degrees, 0 right and 90 up.
+export function swipeAngle({ dx, dy }: Vector): number { return (Math.round(Math.atan2(-dy, dx) * 180 / Math.PI) + 360) % 360; }
+// Two decimals, as input.toml stores them, so a typed angle reads back unchanged.
+export function swipeTo(angle: number, length: number): Vector {
+  const radians = angle * Math.PI / 180;
+  return { dx: cents(Math.cos(radians) * length), dy: cents(-Math.sin(radians) * length) };
+}
+// A new length in the exact old direction.
+export function resizeSwipe({ dx, dy }: Vector, length: number): Vector {
+  const scale = length / (Math.hypot(dx, dy) || 1);
+  return { dx: cents(dx * scale), dy: cents(dy * scale) };
+}
+const swipeRadius = (surface: Surface) => Math.max(kMinimumHalf, Math.round(Math.min(surface.width, surface.height) * 0.025));
+// The part of the travel that stays on the surface, keeping its direction (ControlMapper does the same).
+export function fitSwipe(start: Point, { dx, dy }: Vector, surface: Surface): Vector {
+  const share = (from: number, offset: number, extent: number) =>
+    offset === 0 ? 1 : Math.min(1, ((offset > 0 ? extent - 1 : 0) - from) / offset);
+  const fit = Math.max(0, Math.min(share(start.x, dx, surface.width), share(start.y, dy, surface.height)));
+  return fit === 1 ? { dx, dy } : { dx: cents(dx * fit), dy: cents(dy * fit) };
+}
+// The start circle fits the surface whole; the end may touch the edge.
+function startZone(name: string, start: Point, surface: Surface): { zone: Zone; start: Point } {
+  const r = swipeRadius(surface);
+  const zone = placeZone(name, { cx: start.x, cy: start.y, hw: r, hh: r, circle: true }, surface);
+  const box = resolveZone(zone, surface);
+  return { zone, start: { x: box.cx, y: box.cy } };
+}
+export interface Swipe { zone: Zone; binding: Binding }
+export function placeSwipe(swipe: Swipe, from: Point, to: Point, surface: Surface): Swipe {
+  const { zone, start } = startZone(swipe.zone.name, from, surface);
+  const vector = fitSwipe(start, { dx: cents(to.x - start.x), dy: cents(to.y - start.y) }, surface);
+  return swipeLength(vector) < 1 ? swipe : { zone, binding: { ...swipe.binding, ...vector } };
+}
+export function swipePoints({ zone, binding }: Swipe, surface: Surface): { start: Point; end: Point } {
+  const box = resolveZone(zone, surface), start = { x: box.cx, y: box.cy };
+  const { dx, dy } = fitSwipe(start, swipeVector(binding), surface);
+  return { start, end: { x: start.x + dx, y: start.y + dy } };
+}
+// Near a multiple of 45 degrees around the fixed point the dragged one snaps to it.
+function snap(fixed: Point, moved: Point): Point {
+  const dx = moved.x - fixed.x, dy = moved.y - fixed.y;
+  const degrees = dx === 0 && dy === 0 ? 0 : Math.atan2(-dy, dx) * 180 / Math.PI, nearest = Math.round(degrees / 45) * 45;
+  const vector = swipeTo(Math.abs(degrees - nearest) <= 6 ? nearest : degrees, Math.max(minSwipe, Math.hypot(dx, dy)));
+  return round({ x: fixed.x + vector.dx, y: fixed.y + vector.dy });
+}
+// Drags one end, or the whole arrow by (dx, dy) from where it was; length and direction then stay.
+export function dragSwipe(swipe: Swipe, part: 'start' | 'end' | 'all', origin: { start: Point; end: Point }, to: Point, surface: Surface): Swipe {
+  const { start, end } = origin;
+  if (part === 'start') return placeSwipe(swipe, snap(end, to), end, surface);
+  if (part === 'end') return placeSwipe(swipe, start, snap(start, to), surface);
+  const r = swipeRadius(surface);
+  const shift = (offset: number, a: number, b: number, extent: number) =>
+    Math.round(Math.min(Math.max(offset, r - a, -b), extent - r - a, extent - 1 - b));
+  const dx = shift(to.x, start.x, end.x, surface.width), dy = shift(to.y, start.y, end.y, surface.height);
+  return { zone: startZone(swipe.zone.name, { x: start.x + dx, y: start.y + dy }, surface).zone, binding: swipe.binding };
+}
+// Swipes still waiting for a key. input.toml cannot hold them, so saving leaves them out and the
+// editor keeps them until it closes.
+export function keylessSwipes(draft: Draft): Swipe[] {
+  return draft.bindings.filter(binding => binding.action === 'swipe' && !binding.source)
+    .flatMap(binding => draft.zones.filter(zone => zone.name === binding.zone).map(zone => ({ zone, binding })));
+}
+// A new arrow points left across the middle of the picture, without a key yet.
+export function newSwipe(draft: Draft, surface: Surface): Swipe {
+  const name = uniqueName('swipe', draft.zones), half = Math.round(Math.min(surface.width, surface.height) * 0.085);
+  const x = Math.round(surface.width / 2), y = Math.round(surface.height / 2) - draft.zones.length * 4;
+  return placeSwipe({ zone: { name, anchor: 'center', x: 0, y: 0 }, binding: { source: '', action: 'swipe', zone: name, duration_ms: defaultSwipeMs } },
+                    { x: x + half, y }, { x: x - half, y }, surface);
+}
+// Gives one direction of a swipe its key; undefined when the other direction already has it.
+export function setSwipeKey(binding: Binding, back: boolean, source: string): Binding | undefined {
+  if (source === (back ? binding.source : binding.reverse_source)) return undefined;
+  return back ? { ...binding, reverse_source: source } : { ...binding, source };
+}
+// Two-way starts without a second key; back to one-way keeps the first key and its direction.
+export function setSwipeTwoWay({ reverse_source, ...binding }: Binding, twoWay: boolean): Binding {
+  return twoWay ? { ...binding, reverse_source: reverse_source ?? '' } : binding;
+}
+export function setSwipe(draft: Draft, swipe: Swipe): Draft {
+  const known = draft.zones.some(zone => zone.name === swipe.zone.name);
+  const zones = known ? draft.zones.map(zone => zone.name === swipe.zone.name ? swipe.zone : zone) : [...draft.zones, swipe.zone];
+  return setZoneBinding({ ...draft, zones }, swipe.zone.name, swipe.binding);
 }
 
 export function removeControl(draft: Draft, name: string): Draft {

@@ -5,6 +5,8 @@
 #include "ogplay/app/host.h"
 #include "ogplay/agent/json_rpc.h"
 #include "ogplay/hal/clock.h"
+#include "ogplay/hal/gpu_adapter.h"
+#include <algorithm>
 #include "ogplay/hal/host_environment.h"
 #include "ogplay/frontend/data_directory.h"
 #include "ogplay/frontend/user_data_dir.h"
@@ -52,6 +54,19 @@ DataPaths BundledDataPaths() {
 
 std::filesystem::path ExecutablePath() {
     return hal::HostExecutablePath();
+}
+
+std::vector<std::pair<std::string, std::string>> GraphicsCardChoices() {
+    std::vector<std::pair<std::string, std::string>> choices;
+    const auto adapters = hal::EnumerateHostGpuAdapters(hal::GpuPreference::high_performance);
+    for (const auto& adapter : adapters) {
+        if (adapter.instance_id.empty()) continue;
+        auto name = adapter.name;
+        if (std::ranges::count(adapters, name, &hal::GpuAdapterInfo::name) > 1)
+            name += " (" + adapter.instance_id.substr(adapter.instance_id.rfind('/') + 1) + ")";
+        choices.emplace_back(adapter.instance_id, std::move(name));
+    }
+    return choices;
 }
 
 std::string HostPlatformName() {

@@ -208,6 +208,7 @@ const std::vector<SettingDefinition>& SettingDefinitions() {
          "",
          "",
          false},
+        {"gpu_adapter", "display", "Graphics card", std::string("automatic"), {}, 0, 0, "", false, "", "", false},
         {"max_fps",
          "display",
          "Frame rate cap",
@@ -804,6 +805,9 @@ void ValidateSettingValue(const SettingDefinition& field, const SettingValue& va
         if (text->size() > 32768 || !base::IsValidUtf8(*text) ||
             std::any_of(text->begin(), text->end(), [](unsigned char c) { return c < 0x20; }))
             throw std::invalid_argument(field.key + ": invalid text");
+        if (field.key == "gpu_adapter" && *text != "automatic" &&
+            (!text->starts_with("pnp/") || text->size() <= 4 || text->size() > 512))
+            throw std::invalid_argument("gpu_adapter: expected automatic or Windows PnP instance ID");
         if (!field.choices.empty() &&
             std::find(field.choices.begin(), field.choices.end(), *text) == field.choices.end())
             throw std::invalid_argument(field.key + ": unknown choice");

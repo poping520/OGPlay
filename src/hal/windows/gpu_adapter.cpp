@@ -2,6 +2,7 @@
 
 #include "ogplay/hal/host_environment.h"
 #include "ogplay/hal/shared_library.h"
+#include <algorithm>
 #include <bit>
 #include <memory>
 #define VK_NO_PROTOTYPES
@@ -10,6 +11,7 @@
 #include <utility>
 #include <d3d11.h>
 #include <dxgi1_6.h>
+#include <d3dkmthk.h>
 #include <wrl/client.h>
 
 namespace ogplay::hal {
@@ -18,6 +20,53 @@ using Microsoft::WRL::ComPtr;
 
 void Check(HRESULT result, const char* operation) {
     if (FAILED(result)) throw std::runtime_error(std::string(operation) + " failed: " + std::to_string(result));
+}
+
+// Indirect displays can report the same PnP key and name as the physical GPU.
+std::optional<std::string> HardwareInstance(LUID luid, std::int32_t& type_query_error) {
+    D3DKMT_OPENADAPTERFROMLUID open{};
+    open.AdapterLuid = luid;
+    const auto opened = D3DKMTOpenAdapterFromLuid(&open);
+    if (opened < 0) {
+        type_query_error = opened;
+        return std::string{};
+    }
+    D3DKMT_ADAPTERTYPE type{};
+    D3DKMT_QUERYADAPTERINFO query{open.hAdapter, KMTQAITYPE_ADAPTERTYPE, &type, sizeof(type)};
+    const auto status = D3DKMTQueryAdapterInfo(&query);
+    D3DKMT_CLOSEADAPTER close{open.hAdapter};
+    if (status < 0) {
+        D3DKMTCloseAdapter(&close);
+        type_query_error = status;
+        return std::string{};
+    }
+    if (!type.RenderSupported || type.SoftwareDevice || type.IndirectDisplayDevice || type.Paravirtualized) {
+        D3DKMTCloseAdapter(&close);
+        return std::nullopt;
+    }
+    wchar_t path[512]{};
+    UINT size = std::size(path);
+    D3DKMT_QUERY_PHYSICAL_ADAPTER_PNP_KEY key{};
+    key.PnPKeyType = D3DKMT_PNP_KEY_HARDWARE;
+    key.pDest = path;
+    key.pCchDest = &size;
+    query.Type = KMTQAITYPE_PHYSICALADAPTERPNPKEY;
+    query.pPrivateDriverData = &key;
+    query.PrivateDriverDataSize = sizeof(key);
+    const auto result = D3DKMTQueryAdapterInfo(&query);
+    D3DKMTCloseAdapter(&close);
+    // Keep render hardware without a persistent key available for automatic selection.
+    if (result < 0) return std::string{};
+    std::wstring_view registry(path);
+    const auto start = registry.find(L"\\Enum\\");
+    const auto end = registry.rfind(L'\\');
+    if (start == registry.npos || end <= start + 6) return std::string{};
+    std::string id = "pnp/";
+    for (const auto c : registry.substr(start + 6, end - start - 6)) {
+        if (c <= 0x20 || c > 0x7e) return std::string{};
+        id += c == L'\\' ? '/' : static_cast<char>(c >= L'a' && c <= L'z' ? c - 32 : c);
+    }
+    return id;
 }
 
 GpuAdapterInfo Describe(IDXGIAdapter1* adapter) {
@@ -59,9 +108,18 @@ std::vector<GpuAdapterInfo> EnumerateHostGpuAdapters(GpuPreference preference) {
         Check(status, "EnumAdapterByGpuPreference");
         DXGI_ADAPTER_DESC1 desc{};
         Check(adapter->GetDesc1(&desc), "IDXGIAdapter1::GetDesc1");
-        if (!(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) result.push_back(Describe(adapter.Get()));
+        if (desc.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE | DXGI_ADAPTER_FLAG_REMOTE)) continue;
+        std::int32_t type_query_error{};
+        if (auto id = HardwareInstance(desc.AdapterLuid, type_query_error)) {
+            result.push_back(Describe(adapter.Get()));
+            result.back().instance_id = std::move(*id);
+            result.back().type_query_error = type_query_error;
+        }
     }
     if (result.empty()) throw std::runtime_error("no hardware GPU adapter is available");
+    // Preserve DXGI preference within both groups, including hardware without a PnP key.
+    std::stable_partition(result.begin(), result.end(),
+                          [](const auto& adapter) { return adapter.type_query_error == 0; });
     return result;
 }
 

@@ -254,8 +254,8 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
     }
     auto [apk_path, external_directory, external_guest_directory, obb_path, profiles_directory, exit_after_frames,
           mcp_port, key_editor_port, dexvm_interpreter, diagnostic_directory, diagnostic_teardown_timeout,
-          diagnostics_enabled, angle_backend, supersample_factor, max_fps, surface_width, surface_height, density_dpi,
-          cpu_config, mcp_manual_step, preflight, survey_gaps_output, sandbox_directory, installation_id,
+          diagnostics_enabled, angle_backend, requested_gpu, supersample_factor, max_fps, surface_width, surface_height,
+          density_dpi, cpu_config, mcp_manual_step, preflight, survey_gaps_output, sandbox_directory, installation_id,
           ephemeral_sandbox, input_config_path, library_root, missing_data_report, run_report, window_title,
           window_icon, window_icon_style, ui_language, app_language, surface_size_explicit, surface_adaptation,
           surface_resolution, density_auto, fps_overlay, google_play, play_license, play_license_compat,
@@ -446,14 +446,30 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
     const auto base_title = "OGPlay · " + window_title.value_or(PathUtf8(apk_path.filename()));
     std::optional<hal::GpuAdapterInfo> gpu_adapter;
 #if defined(_WIN32)
-    const auto select_vulkan = []() -> hal::GpuAdapterInfo {
-        // DXGI can include indirect displays with no corresponding Vulkan device.
-        for (auto& adapter : hal::EnumerateHostGpuAdapters(hal::GpuPreference::high_performance))
-            if (hal::HostVulkanAdapterId(adapter.luid)) return std::move(adapter);
-        throw std::runtime_error("no hardware Vulkan adapter with a matching DXGI LUID");
+    const auto adapters = hal::EnumerateHostGpuAdapters(hal::GpuPreference::high_performance);
+    for (const auto& adapter : adapters) {
+        if (adapter.type_query_error)
+            logger.Write(base::LogLevel::warn, "frontend.gpu.enumeration",
+                         "D3DKMT adapter type unavailable, keeping DXGI adapter as last resort", {},
+                         {{"name", adapter.name},
+                          {"luid", adapter.luid},
+                          {"ntstatus", static_cast<std::int64_t>(adapter.type_query_error)}},
+                         kUnrestrictedLog);
+    }
+    const auto select_gpu = [&](bool vulkan) {
+        return SelectWindowsGpu(
+            adapters, requested_gpu,
+            [&](const auto& adapter) { return !vulkan || hal::HostVulkanAdapterId(adapter.luid).has_value(); },
+            [&](const char* reason) {
+                logger.Write(
+                    base::LogLevel::warn, "frontend.gpu.fallback",
+                    "requested GPU unavailable, using automatic selection", {},
+                    {{"requested", *requested_gpu}, {"backend", vulkan ? "vulkan" : "d3d11"}, {"reason", reason}},
+                    kUnrestrictedLog);
+            });
     };
     const auto selection = SelectWindowsBackend(angle_backend, manifest.supported_gl_textures, [&] {
-        auto adapter = select_vulkan();
+        auto adapter = select_gpu(true);
         auto backend = NativeBackend("vulkan", adapter);
         backend.native_platform = gles::AngleNativePlatform::win32;
         const auto mode = mcp_manual_step || hal::HostEnvironmentValue("OGPLAY_VULKAN_READBACK") == "1"
@@ -474,20 +490,20 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                   {"failure", selection.failure}},
                  kUnrestrictedLog);
     angle_backend = selection.renderer;
-    if (angle_backend == "vulkan") {
-        if (!gpu_adapter) gpu_adapter = select_vulkan();
-    } else
+    if (!gpu_adapter) gpu_adapter = select_gpu(angle_backend == "vulkan");
+#else
+    gpu_adapter = hal::SelectHostGpuAdapter(hal::GpuPreference::high_performance);
 #endif
-        gpu_adapter = hal::SelectHostGpuAdapter(hal::GpuPreference::high_performance);
     if (gpu_adapter) {
-        logger.Write(base::LogLevel::info, "frontend.gpu.selection", "game GPU selected", {},
-                     {{"policy", std::string(hal::GpuPreferenceName(hal::GpuPreference::high_performance))},
-                      {"name", gpu_adapter->name},
-                      {"luid", gpu_adapter->luid},
-                      {"driver", gpu_adapter->driver},
-                      {"vendor_id", static_cast<std::uint64_t>(gpu_adapter->vendor_id)},
-                      {"device_id", static_cast<std::uint64_t>(gpu_adapter->device_id)}},
-                     kUnrestrictedLog);
+        logger.Write(
+            base::LogLevel::info, "frontend.gpu.selection", "game GPU selected", {},
+            {{"policy", requested_gpu && *requested_gpu == gpu_adapter->instance_id ? "manual" : "high-performance"},
+             {"name", gpu_adapter->name},
+             {"luid", gpu_adapter->luid},
+             {"driver", gpu_adapter->driver},
+             {"vendor_id", static_cast<std::uint64_t>(gpu_adapter->vendor_id)},
+             {"device_id", static_cast<std::uint64_t>(gpu_adapter->device_id)}},
+            kUnrestrictedLog);
     }
     window->Open({.title = base_title,
                   .width = surface_width,

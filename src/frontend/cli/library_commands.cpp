@@ -46,11 +46,11 @@ Value SettingJson(JsonWriter& writer, const SettingValue& value) {
 }
 
 bool CliSettingAvailable(std::string_view key) {
-    return key != "angle_backend" || HostPlatformName() == "Windows";
+    return (key != "angle_backend" && key != "gpu_adapter") || HostPlatformName() == "Windows";
 }
 
 const SettingDefinition& CliGameSetting(std::string_view key) {
-    if (!CliSettingAvailable(key)) throw std::invalid_argument("angle_backend is only supported on Windows");
+    if (!CliSettingAvailable(key)) throw std::invalid_argument(std::string(key) + " is only supported on Windows");
     return FindGameSetting(key);
 }
 

@@ -46,6 +46,7 @@ ResolvedLaunch ResolveLaunch(const LibraryStore& store, const LibraryEntry& sour
     };
 #if defined(_WIN32)
     if (const auto backend = text("angle_backend"); backend != "automatic") o.angle_backend = backend;
+    if (const auto gpu = text("gpu_adapter"); gpu != "automatic") o.gpu_adapter = gpu;
 #endif
     const auto screen =
         ResolveScreenSize(text("screen_resolution"), text("screen_aspect"),

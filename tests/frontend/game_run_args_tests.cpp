@@ -102,10 +102,35 @@ TEST_CASE("Windows ANGLE automatic selection probes only ASTC-only games and fal
     CHECK(failed.failure == "EGL failed");
 }
 
+TEST_CASE("Windows ANGLE GPU matches stable identities and falls back in preference order") {
+    using ogplay::hal::GpuAdapterInfo;
+    std::array<GpuAdapterInfo, 2> devices{{{21, "same", "", 1, 2, "pnp/A"}, {42, "same", "", 1, 2, "pnp/B"}}};
+    std::string reason;
+    const auto choose = [&](std::optional<std::string> id, std::uint64_t unavailable = 0) {
+        reason.clear();
+        return ogplay::frontend::SelectWindowsGpu(
+                   devices, id, [&](const auto& gpu) { return gpu.luid != unavailable; },
+                   [&](auto failure) { reason = failure; })
+            .luid;
+    };
+    CHECK(choose({}) == 21);
+    CHECK(choose("pnp/B") == 42);
+    devices[1].luid = 64;
+    CHECK(choose("pnp/B") == 64);
+    CHECK(reason.empty());
+    CHECK(choose("pnp/missing") == 21);
+    CHECK(reason == "adapter_not_found");
+    CHECK(choose("pnp/A", 21) == 64);
+    CHECK(reason == "no_matching_vulkan_luid");
+    CHECK(choose({}, 21) == 64);
+    CHECK(reason.empty());
+}
+
 TEST_CASE("Game run args validate the Windows ANGLE backend override") {
     GameRunOptions o;
     o.apk_path = "game.apk";
     CHECK_FALSE(RoundTrip(o).angle_backend);
+    o.gpu_adapter = "pnp/PCI/VEN_1234&DEV_5678/ABC";
     for (const auto value : {"vulkan", "d3d11"}) {
         o.angle_backend = value;
 #if defined(_WIN32)

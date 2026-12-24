@@ -148,7 +148,10 @@ native beforeunload 事件不重复运行已捕获的监听器。主框架 video
 ## GPU 适配器
 
 `gpu_adapter.cpp` 使用 `IDXGIFactory6::EnumAdapterByGpuPreference` 的高性能、省电或默认排序，
-过滤 `DXGI_ADAPTER_FLAG_SOFTWARE`，不按厂商、设备名称、显存或固定序号推测性能。
+过滤 DXGI 软件和远程设备，再经 D3DKMT 排除无渲染能力、软件、间接显示和半虚拟化设备。
+打开适配器或查询类型失败时保留 DXGI 候选，仅在已确认硬件之后按原顺序参与自动选择，游戏启动时记录警告。
+从硬件注册表键提取 PnP 实例路径作为跨重启标识（去除 ControlSet 前缀和设备参数后缀），无稳定标识时仅参与自动选择。
+不按厂商、设备名称、显存或固定序号推测性能。
 无硬件适配器或 DXGI 查询失败明确报错；要求 Windows 10 1803+ 的 DXGI 1.6（既有 WebView
 窗口路径要求更高版本）。实际 D3D11 设备经 `IDXGIDevice::GetAdapter` 查询 LUID、名称及厂商/设备 ID；
 驱动版本查询不可用时为空，不生成猜测值。不修改系统设置或第三方实现。

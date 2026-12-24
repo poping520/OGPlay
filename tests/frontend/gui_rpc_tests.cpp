@@ -1424,6 +1424,7 @@ TEST_CASE("gui_platform Windows ANGLE settings persist, inherit and drive launch
             const auto result = page.Root().Member("result");
             REQUIRE(result);
             CHECK(HasField(*result->Member("fields"), "angle_backend") == windows);
+            CHECK(HasField(*result->Member("fields"), "gpu_adapter") == windows);
             app::JsonWriter writer;
             const auto request = writer.Object(), params = writer.Object();
             writer.AddString(request, "jsonrpc", "2.0");
@@ -1435,17 +1436,31 @@ TEST_CASE("gui_platform Windows ANGLE settings persist, inherit and drive launch
             writer.Add(request, "params", params);
             return Decode(fixture.rpc.Handle(writer.Serialize(request)));
         };
-        const auto preview = [&]() -> std::string {
+        const auto preview = [&](std::string_view flag = "--angle-backend") -> std::string {
             const auto page = read(true);
             const auto argv = page.Root().Member("result")->Member("previews")->Member("normal")->Member("argv");
             REQUIRE(argv);
             REQUIRE(argv->Size() > 0);
             for (std::size_t i = 1; i < argv->Size(); ++i)
-                if (argv->Element(i - 1)->String() == "--angle-backend")
-                    return std::string(*argv->Element(i)->String());
+                if (argv->Element(i - 1)->String() == flag) return std::string(*argv->Element(i)->String());
             return {};
         };
         CHECK(preview().empty());
+        CHECK(preview("--gpu-adapter").empty());
+        CHECK(save(false, R"({"gpu_adapter":"pnp/A"})").Root().Member("result").has_value() == windows);
+#if defined(_WIN32)
+        if (windows) {
+            CHECK(preview("--gpu-adapter") == "pnp/A");
+            REQUIRE(save(true, R"({"gpu_adapter":"automatic"})").Root().Member("result"));
+            CHECK(preview("--gpu-adapter").empty());
+            REQUIRE(save(true, R"({"gpu_adapter":"pnp/B"})").Root().Member("result"));
+            CHECK(preview("--gpu-adapter") == "pnp/B");
+            REQUIRE(save(true, "{}").Root().Member("result"));
+            CHECK(preview("--gpu-adapter") == "pnp/A");
+            REQUIRE(save(false, R"({"gpu_adapter":"automatic"})").Root().Member("result"));
+            CHECK(preview("--gpu-adapter").empty());
+        }
+#endif
         CHECK(save(false, R"({"angle_backend":"vulkan"})").Root().Member("result").has_value() == windows);
         if (!windows) {
             CHECK(save(true, R"({"angle_backend":"d3d11"})").Root().Member("error"));

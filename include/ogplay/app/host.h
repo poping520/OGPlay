@@ -4,6 +4,8 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace ogplay::app {
 struct DataPaths final {
@@ -24,6 +26,8 @@ struct LibraryRootLocation final {
 OGPLAYCORE_API LibraryRootLocation DefaultLibraryLocation();
 // The host OS as CMAKE_SYSTEM_NAME spells it: Windows, Darwin, Linux or Android.
 OGPLAYCORE_API std::string HostPlatformName();
+// Stable setting values and display names in DXGI preference order.
+OGPLAYCORE_API std::vector<std::pair<std::string, std::string>> GraphicsCardChoices();
 OGPLAYCORE_API std::string UtcTimestamp();
 // Host UTC wall time in Unix milliseconds, for launcher metadata (never guest time).
 OGPLAYCORE_API std::int64_t UnixTimeMillis();

@@ -69,6 +69,7 @@ struct GameRunOptions final {
     std::optional<std::chrono::milliseconds> diagnostic_teardown_timeout;
     bool diagnostics_enabled{};
     std::optional<std::string> angle_backend;
+    std::optional<std::string> gpu_adapter;
     std::uint32_t supersample_factor{1};
     // Host frame-rate cap in frames per second; 0 leaves frames unpaced.
     std::uint32_t max_fps{};

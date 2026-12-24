@@ -31,6 +31,7 @@ export const SETTING_ICONS: Record<string, string> = {
   data_mount_hint: '<path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.8.8 1 1.5 1 2.5h6c0-1 .2-1.7 1-2.5A6 6 0 0 0 12 3z"/>',
   log_retention: '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10h14V9M10 13h4"/>',
   // graphics and display
+  gpu_adapter: '<rect x="3" y="5" width="18" height="13" rx="2"/><circle cx="14" cy="11.5" r="4"/><path d="M6 9h1m-1 3h1m0 6v2h9v-2"/>',
   angle_backend: '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>',
   screen_width: WIDTH,
   screen_height: HEIGHT,

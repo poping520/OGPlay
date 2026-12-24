@@ -37,6 +37,7 @@ LaunchPlan BuildLaunchPlan(const std::filesystem::path& game_executable, const s
                            "instance_running: game is already running; close it before launching again");
     auto resolved = ResolveLaunch(LibraryStore(library_root), entry, config, mode);
     if (!SettingAvailable(platform, "angle_backend")) resolved.options.angle_backend.reset();
+    if (!SettingAvailable(platform, "gpu_adapter")) resolved.options.gpu_adapter.reset();
     LaunchPlan plan;
     plan.package = entry.key;
     plan.mcp_port = resolved.mcp_port;

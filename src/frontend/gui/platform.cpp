@@ -13,7 +13,7 @@ namespace {
 using Capability = bool GuiPlatform::*;
 
 // Settings owned by one capability; every other key is available everywhere.
-constexpr std::array<std::pair<std::string_view, Capability>, 22> kSettingCapabilities{{
+constexpr std::array<std::pair<std::string_view, Capability>, 23> kSettingCapabilities{{
     {"keymap", &GuiPlatform::key_editor},
     {"gamepad_deadzone", &GuiPlatform::key_editor},
     {"dashboard_auto_open", &GuiPlatform::dashboard},
@@ -24,6 +24,7 @@ constexpr std::array<std::pair<std::string_view, Capability>, 22> kSettingCapabi
     {"minimize_on_launch", &GuiPlatform::desktop_window},
     {"running_icon", &GuiPlatform::desktop_window},
     {"supersample", &GuiPlatform::desktop_window},
+    {"gpu_adapter", &GuiPlatform::desktop_window},
     {"angle_backend", &GuiPlatform::desktop_window},
     {"profiles_dir", &GuiPlatform::path_settings},
     {"default_external_dir", &GuiPlatform::path_settings},
@@ -88,7 +89,7 @@ GuiPlatform GuiPlatform::Ios() {
 }
 
 bool SettingAvailable(const GuiPlatform& platform, std::string_view key) noexcept {
-    if (key == "angle_backend" && platform.name != "Windows") return false;
+    if ((key == "angle_backend" || key == "gpu_adapter") && platform.name != "Windows") return false;
     return Available(platform, kSettingCapabilities, key);
 }
 

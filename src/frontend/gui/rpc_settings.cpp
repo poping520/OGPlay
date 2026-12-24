@@ -92,6 +92,19 @@ app::JsonWriter::Value FieldList(app::JsonWriter& writer, const std::vector<Sett
         writer.AddUnsignedInteger(item, "max", field.maximum);
         for (const auto& choice : field.choices)
             writer.Append(choices, writer.String(choice));
+        if (field.key == "gpu_adapter") {
+            const auto labels = writer.Object();
+            writer.Append(choices, writer.String("automatic"));
+            try {
+                for (const auto& [id, name] : GraphicsCardChoices()) {
+                    writer.Append(choices, writer.String(id));
+                    writer.AddString(labels, id, name);
+                }
+            } catch (const std::runtime_error&) {
+                // Keep settings and reset accessible even if DXGI is unavailable.
+            }
+            writer.Add(item, "choice_labels", labels);
+        }
         writer.Add(item, "choices", choices);
         if (field.key == "device_preset") {
             const auto labels = writer.Object();

@@ -9,12 +9,14 @@
 `--app-language <ui|标签>` 独立选择模拟 Android 的语言，缺省或 ui 跟随本次解析的界面语言；
 在 VM/资源创建前按标签的 语言-地区 注入同源的 locale_language/locale_region，供 Java Locale、资源与 NDK 配置及只读语言属性使用。应用没有对应翻译时按 Android 资源回退规则处理。
 用户关闭请求经 HAL 确认后才停止，确认框文案来自 app 文案表；取消恢复输入/音频推进。
-Windows GUI 游戏模式与 CLI 共用 HAL 高性能选卡，建会话前确定 LUID 并传给所有 ANGLE 上下文；
+Windows GUI 游戏模式与 CLI 共用 HAL 选卡，默认按高性能排序。`--gpu-adapter` 指定 PnP 实例，
+找不到设备或 Vulkan 无对应物理设备时记录 `frontend.gpu.fallback` 并按自动顺序选卡。
+建会话前确定 LUID 并传给所有 ANGLE 上下文；
 不修改 Windows 或用户配置。Windows 默认自动选择，仅当 Manifest 的 supports-gl-texture 非空且全为 ASTC LDR/HDR 时，
 按实际显示模式试建 Vulkan EGL 上下文并检查 ANGLE 的 ASTC LDR 格式是否完整，选卡、初始化失败或格式不全时回退 D3D11，其他声明直接选 D3D11。
 `frontend.gpu.backend` 记录模式、最终后端、选择原因与回退错误。会话启动后不切换。游戏运行参数 `--angle-backend d3d11|vulkan`
 仅覆盖本次会话，拒绝重复选择、未知值和其他平台。Vulkan 先按高性能顺序排除没有匹配物理设备的 DXGI 适配器，
-显式选择后不自动换后端或设备。`frontend.gpu.selection` 记录选择策略、身份与驱动，
+手动后端不切换，确定会话设备后仍核验实际 LUID。`frontend.gpu.selection` 记录选择策略、身份与驱动，
 `frontend.gpu.sdl` 单独记录 SDL renderer 的实际设备及是否跨适配器。SDL D3D11 仍自行选择设备，
 其 CPU 帧上传与主 guest GPU 可不同，不声称已实现统一的 SDL 设备绑定。
 `runtime.gpu.device` 使用真实 ANGLE context 的设备身份和未改写的 GL_RENDERER 记日志，

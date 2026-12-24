@@ -252,6 +252,9 @@ GameRunOptions ParseGameRunArgs(std::span<const std::string_view> args) {
         } else if (option == "--angle-backend" && index + 1 < args.size()) {
             if (options.angle_backend) throw std::invalid_argument("run-apk accepts --angle-backend only once");
             options.angle_backend = args[++index];
+        } else if (option == "--gpu-adapter" && index + 1 < args.size()) {
+            if (options.gpu_adapter) throw std::invalid_argument("run-apk accepts --gpu-adapter only once");
+            options.gpu_adapter = args[++index];
         } else if (option == "--supersample" && index + 1 < args.size()) {
             options.supersample_factor = ParseSupersampleFactor(args[++index]);
         } else if (option == "--max-fps" && index + 1 < args.size()) {
@@ -414,6 +417,9 @@ void ValidateGameRunOptions(const GameRunOptions& o) {
         throw std::invalid_argument("surface dimensions must be in 1..4096");
     if (o.density_dpi < kMinimumDensityDpi || o.density_dpi > kMaximumDensityDpi)
         throw std::invalid_argument("--density-dpi requires 72..1280");
+    if (o.gpu_adapter &&
+        (std::string_view{OGPLAY_NATIVE_ANGLE_RENDERER} != "d3d11" || !o.gpu_adapter->starts_with("pnp/")))
+        throw std::invalid_argument("--gpu-adapter requires a Windows PnP instance ID");
     if (o.angle_backend) {
         if (std::string_view{OGPLAY_NATIVE_ANGLE_RENDERER} != "d3d11")
             throw std::invalid_argument("--angle-backend is only supported on Windows");
@@ -501,6 +507,7 @@ std::vector<std::string> FormatGameRunArgs(const GameRunOptions& o) {
         add("--density-dpi", "auto");
     else if (o.density_dpi != kDefaultDensityDpi)
         add("--density-dpi", std::to_string(o.density_dpi));
+    if (o.gpu_adapter) add("--gpu-adapter", *o.gpu_adapter);
     if (o.angle_backend) add("--angle-backend", *o.angle_backend);
     if (o.supersample_factor != 1) add("--supersample", std::to_string(o.supersample_factor));
     if (o.max_fps) add("--max-fps", std::to_string(o.max_fps));

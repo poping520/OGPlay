@@ -7,6 +7,11 @@ const field = (key: string, initial: string | number | boolean, choices: string[
   ({ key, initial, choices, min: 1, max: 4, group: 'general', unit: '', reserved: '', scope: 'shared', directory: false, hidden: false });
 describe('settings drafts', () => {
   it('labels the Windows graphics choices', () => {
+    const gpu = { ...field('gpu_adapter', 'automatic', ['automatic', 'pnp/A']), choice_labels: { 'pnp/A': 'GPU A' } };
+    expect(displayValue(gpu, 'automatic')).toBe('自动（优先高性能）');
+    expect(displayValue(gpu, 'pnp/A')).toBe('GPU A');
+    expect(displayValue(gpu, 'pnp/B')).toBe('不可用（自动选择）');
+    expect(settingsError([gpu], { gpu_adapter: 'pnp/B' })).toBeNull();
     const backend = field('angle_backend', 'automatic', ['automatic', 'd3d11', 'vulkan']);
     expect(fieldMeta(backend).hint).toBe('自动模式根据游戏的贴图格式选择后端，通常使用 D3D11，仅声明 ASTC 的游戏优先使用 Vulkan。画面异常时可手动切换。');
     expect(backend.choices.map(value => displayValue(backend, value))).toEqual(['自动', 'D3D11', 'Vulkan']);

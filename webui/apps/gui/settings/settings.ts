@@ -54,7 +54,8 @@ export function settingsError(fields: SettingField[], values: Record<string, Set
     if (typeof value !== typeof field.initial) return t('settings.error.type', { label });
     if (typeof value === 'number' && (!Number.isInteger(value) || value < field.min || value > field.max))
       return t('settings.error.range', { label, min: field.min, max: field.max });
-    if (typeof value === 'string' && field.choices.length && !field.choices.includes(value)) return t('settings.error.choice', { label });
+    if (typeof value === 'string' && field.choices.length && !field.choices.includes(value) &&
+        !(field.key === 'gpu_adapter' && value.startsWith('pnp/'))) return t('settings.error.choice', { label });
   }
   return null;
 }
@@ -112,6 +113,8 @@ export function suggestedPreset(suitable: string[], current: SettingValue | unde
   return suitable.length && !suitable.includes(String(current)) ? suitable[0] : null;
 }
 export function choiceLabel(field: SettingField, value: string): string {
+  if (field.key === 'gpu_adapter') return value === 'automatic' ? t('setting.gpu_adapter.auto') :
+    field.choice_labels?.[value] ?? t('setting.gpu_adapter.missing');
   if (field.choice_labels) return field.choice_labels[value] ?? value;
   if (field.key === 'clock_rate') return `${value}×`;
   if (field.key === 'max_fps' && value !== 'unlimited') return `${value} FPS`;

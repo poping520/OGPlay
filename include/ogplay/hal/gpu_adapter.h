@@ -16,11 +16,13 @@ struct GpuAdapterInfo final {
     std::string name;
     std::string driver;
     std::uint32_t vendor_id{}, device_id{};
+    std::string instance_id{};        // Windows PnP identity, independent of the session LUID.
+    std::int32_t type_query_error{};  // D3DKMT NTSTATUS for automatic-only fallback candidates.
     bool operator==(const GpuAdapterInfo&) const = default;
 };
 
 std::string_view GpuPreferenceName(GpuPreference preference);
-// Windows DXGI preference order, excluding software adapters. Other platforms
+// Windows DXGI preference order, with unverified adapter types last. Other platforms
 // keep their existing selection and return no DXGI identities.
 std::vector<GpuAdapterInfo> EnumerateHostGpuAdapters(GpuPreference preference);
 std::optional<GpuAdapterInfo> SelectHostGpuAdapter(GpuPreference preference);

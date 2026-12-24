@@ -1032,7 +1032,12 @@ note = "固定上游 RGB block decoder 与 alpha 适配层，覆盖 ATC RGB/显�
 [runtime.gles_compressed_texture_policy]
 status = "partial"
 test = "tests/runtime/boundary/integration/android_gles_texture_formats_tests.cpp#BND54; tests/gles/angle_frame_tests.cpp#BND54; tests/dexvm/egl_facade_tests.cpp#WU-3 EGL14; tests/loader/apk_manifest_tests.cpp#supports-gl-texture; tests/runtime/application_startup_tests.cpp#BND54; tools.title_profiles_current"
-note = "进程创建前固定 all/atc/pvrtc 策略，Context 首次 current 时冻结；GLES1/2/3 与 Java 的字符串、格式枚举与上传校验共用策略，隐藏格式返回 GL_INVALID_ENUM；始终保留 ETC1 与 GLES3 核心 ETC2/EAC。清单明确单族才收窄，否则 all；声明 ASTC 且宿主原生支持时另发布 astc_ldr，无软件解码，缺失记 warn。Profile 不覆盖。Windows/Linux 未验收。"
+note = "进程创建前按清单明确单族、设备预设、all 的顺序选择，Context 首次 current 冻结；GLES1/2/3 与 Java 的扩展、格式查询和上传共用策略，隐藏格式返回 GL_INVALID_ENUM。仅 s3tc 族公布 DXT1/S3TC 名称，all 接受上传。ASTC 需清单声明且宿主原生支持。Linux 未验收。"
+
+[gles.dxt_decode_fallback]
+status = "partial"
+test = "tests/gles/dxt_tests.cpp; tests/gles/angle_frame_tests.cpp#DXT; tests/runtime/boundary/integration/android_gles_texture_formats_tests.cpp#S3TC; tests/runtime/boundary/integration/android_gles_texture_formats_tests.cpp#DXT"
+note = "DXT1 RGB/RGBA、DXT3、DXT5 按格式优先原生，无原生能力时展开为 RGBA8。支持 2D、立方体面、显式 mip 级、子图、PBO 和 GLES3 二维数组与不可变存储。Android Mali 实测软解，Windows RTX 实测原生；D3D11 原生 DXT1 RGB 三色模式索引 3 的 alpha 有差异。不提供编码或体纹理。"
 
 [gles.paletted_texture_decode]
 status = "complete"

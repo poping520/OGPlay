@@ -19,6 +19,7 @@
 #include "ogplay/cpu/cpu.h"
 #include "ogplay/base/logger.h"
 #include "ogplay/gles/angle_frame.h"
+#include "ogplay/gles/dxt.h"
 #include "ogplay/hal/diagnostic_trigger.h"
 #include "ogplay/gles/atc.h"
 #include "ogplay/gles/gles_call_preparation.h"
@@ -283,13 +284,6 @@ void LogCompressedTextureCapabilities(gles::AngleFrame& frame, base::Logger* log
                       {{"context", static_cast<std::uint64_t>(frame.NativeContext())},
                        {"extension", std::string(gles::kAstcLdrExtension)}},
                       {base::RateLimitMode::none});
-    if (capabilities.policy.family == gles::CompressedTextureFamily::s3tc &&
-        std::ranges::find(capabilities.extensions, gles::kS3tcExtension) == capabilities.extensions.end())
-        logger->Write(base::LogLevel::warn, "runtime.gles.capabilities",
-                      "S3TC textures are selected but the host cannot provide them", {},
-                      {{"context", static_cast<std::uint64_t>(frame.NativeContext())},
-                       {"extension", std::string(gles::kS3tcExtension)}},
-                      {base::RateLimitMode::none});
 }
 
 class AndroidBoundaryGles::Impl final {
@@ -415,7 +409,10 @@ public:
             return 0;
         }
         if (function_id == Id(Gles2Function::generate_mipmap)) {
-            RequireFrame(frame, symbol).GenerateMipmap(args[0]);
+            auto& current = RequireFrame(frame, symbol);
+            const auto base = current.ClientVersion() >= 3 ? current.GetTextureParameterInteger(args[0], 0x813cU) : 0;
+            context_.Shared().RejectDxtUpdate(args[0], static_cast<std::uint32_t>(base));
+            current.GenerateMipmap(args[0]);
             return 0;
         }
         if (function_id == Id(Gles2Function::pixel_store_i)) {
@@ -437,11 +434,13 @@ public:
             for (std::size_t index = 4; index < all.size(); ++index) {
                 all[index] = a32_call.Argument(index);
             }
-            if (gles::IsAtcFormat(all[2]) || gles::IsAtcFormat(all[6]))
+            if (gles::IsDxtFormat(all[2]) || gles::IsDxtFormat(all[6]) || gles::IsAtcFormat(all[2]) ||
+                gles::IsAtcFormat(all[6]))
                 throw gles::GlesApiError(symbol, 0x0502U);
             if (context_.Shared().transfer.BoundBuffer(0x88ECU) != 0U) {
                 RequireFrame(frame, symbol).TransferPixelBuffer(
                     gles::AngleFrame::PixelBufferOperation::image2d, all);
+                context_.Shared().ForgetDxtLevel(all[0], all[1]);
                 if (std::bit_cast<std::int32_t>(all[1]) == 0) {
                     context_.Shared().SetTextureBaseFormat(all[0], all[2]);
                     context_.Shared().SetTextureSize(all[0], std::bit_cast<std::int32_t>(all[3]),
@@ -458,6 +457,7 @@ public:
                 std::bit_cast<std::int32_t>(all[4]),
                 std::bit_cast<std::int32_t>(all[5]), all[6], all[7],
                 OptionalBytes(pixels));
+            context_.Shared().ForgetDxtLevel(all[0], all[1]);
             if (std::bit_cast<std::int32_t>(all[1]) == 0) {
                 context_.Shared().SetTextureBaseFormat(all[0], all[2]);
                 context_.Shared().SetTextureSize(all[0], std::bit_cast<std::int32_t>(all[3]),
@@ -470,8 +470,9 @@ public:
             for (std::size_t index = 4; index < all.size(); ++index) {
                 all[index] = a32_call.Argument(index);
             }
-            if (gles::IsAtcFormat(all[6]) || gles::IsAtcFormat(
-                    context_.Shared().TextureBaseFormat(all[0]).value_or(0U)))
+            context_.Shared().RejectDxtUpdate(all[0], all[1]);
+            if (gles::IsDxtFormat(all[6]) || gles::IsAtcFormat(all[6]) ||
+                gles::IsAtcFormat(context_.Shared().TextureBaseFormat(all[0]).value_or(0U)))
                 throw gles::GlesApiError(symbol, 0x0502U);
             if (context_.Shared().transfer.BoundBuffer(0x88ECU) != 0U) {
                 RequireFrame(frame, symbol).TransferPixelBuffer(

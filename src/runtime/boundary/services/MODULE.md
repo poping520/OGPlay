@@ -49,6 +49,8 @@ context/surface/尺寸变更、软件帧、覆盖及关闭退役旧读回代际�
 
 压缩纹理的扩展发布取自 AngleFrame 压缩能力快照，native、Java 及 GLES1/2/3 的
 扩展/格式查询共用策略结果；GLES1 的其他固定功能扩展保持独立支持边界，压缩扩展取快照的 GLES1 列表。
+DXT 由共享纹理对象按面、mip 级保留原压缩格式、尺寸及数组层数，供 GLES1/2/3 共用。
+压缩子图搬运前校验目标、格式、范围、块边界和字节数。仅在定义成功后提交，普通重定义和删除清除对应记录。
 策略声明了 ASTC 而宿主不能提供时，首次绑定的 Context 记 warn，不静默。
 `glCompressedTexImage2D` 的格式未发布时，除 GL_INVALID_ENUM 外按 Context 与格式记一次 warn。
 GraphicsBoundaryContext 承接创建前固定的强类型厂商格式策略与 Logger，不读取 Profile。

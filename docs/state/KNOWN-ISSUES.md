@@ -98,7 +98,10 @@
 - **Minecraft 改包偶发崩溃**：启动时在 `libc.so+0x2a86e` 读空地址，LR 指向 `libsupport.so+0x60c0`。
   推测后台线程在库名初始化前使用了它，线程创建位置尚未确认。与扩展表的 `strcmp` 崩溃分开跟踪，证据见 `.local/ams-gc-es2/mc1.log`。
 
-- **NVIDIA THD 游戏**：需选 Tegra 设备预设，S3TC 仅由宿主原生支持时公布，无原生 DXT 的 Android/iOS 设备尚不可用。
+- **NVIDIA THD 游戏**：检查 GPU 厂商的游戏需选 Tegra 预设。无原生 DXT 时走软件解码，Pixel 8 Pro 已验证
+  Fruit Ninja THD 计时模式和 Backbreaker THD 球场画面。iOS 与长时内存占用未验。
+  Windows RTX 4060 Ti 上 ANGLE D3D11 原生 DXT1 RGB 三色模式的索引 3 采样为透明黑，Vulkan 原生和软件路径均为不透明黑。
+  保留原生上传，依赖该 alpha 的游戏可能存在差异。复核见 `angle_frame_tests.cpp` 的 DXT 采样用例。
   Puddle 停在拇指玩渠道启动图：渠道 SDK 绑定声明在 `:helper` 进程的 `LogService` 后一直等连接回调，按 ADR-0170 绑定返回 false。
   临时允许该服务在本进程托管后可进入主菜单，是否放宽范围待定。
 - **Unity 4 启动竞态（Shiny THD、Banana Kong）**：每个线程各有 JIT 代码缓存，首次执行的路径要现场翻译，

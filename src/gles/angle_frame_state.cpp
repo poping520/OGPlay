@@ -1,4 +1,5 @@
 #include "ogplay/gles/angle_frame.h"
+#include "ogplay/gles/dxt.h"
 #include "ogplay/gles/atc.h"
 #include "ogplay/gles/paletted.h"
 #include <algorithm>
@@ -377,18 +378,17 @@ CompressedTextureCapabilities BuildCompressedTextureCapabilities(const std::span
                      true,
                      Announced::all,
                      {{{kAtcRgb, kAtcRgbaExplicit}, {kAtcRgbaInterpolated, kAtcRgbaInterpolated}}}},
-        // Native only, and announced only for the family itself: `all` keeps applications that
-        // probe S3TC first on the formats every host decodes.
+        // Keep the extension names exclusive to the selected family, even with software decoding.
         ExtensionRow{kDxt1Extension,
                      policy.family == Family::s3tc,
-                     false,
+                     true,
                      Announced::all,
-                     {{{0x83f0, 0x83f1}, {0x83f0, 0x83f1}}}},
+                     {{{kDxt1Rgb, kDxt1Rgba}, {kDxt1Rgb, kDxt1Rgba}}}},
         ExtensionRow{kS3tcExtension,
                      policy.family == Family::s3tc,
-                     false,
+                     true,
                      Announced::all,
-                     {{{0x83f0, 0x83f3}, {0x83f0, 0x83f3}}}},
+                     {{{kDxt1Rgb, kDxt5}, {kDxt1Rgb, kDxt5}}}},
         // 14 block sizes, linear and sRGB; native only. KHR ASTC extends GLES2 and later.
         ExtensionRow{kAstcLdrExtension, policy.astc, false, Announced::gles2, {{{0x93b0, 0x93bd}, {0x93d0, 0x93dd}}}},
         // Core in GLES 1.1 and independent of the vendor families; optional and rarely announced later.

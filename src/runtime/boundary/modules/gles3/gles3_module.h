@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "ogplay/gles/angle_frame.h"
+#include "ogplay/gles/dxt.h"
 #include "ogplay/gles/gles_dispatch.h"
 #include "ogplay/gles/generated/gles1_extensions_catalog.h"
 #include "ogplay/gles/generated/gles2_extensions_catalog.h"
@@ -100,7 +101,11 @@ public:
             if constexpr (FunctionId == 2U || FunctionId == 3U)
                 GuardGuestBufferBinding(calls_, call, symbol, call.Argument(2));
             auto& frame = graphics_.RequireFrame(symbol);
+            if constexpr (FunctionId == 16U)
+                graphics_.gl_context.Shared().RejectDxtUpdate(call.Argument(0), call.Argument(1));
             const auto result = frame.InvokeGles3Scalar(FunctionId, call.Arguments());
+            if constexpr (FunctionId == 77U || FunctionId == 78U)
+                graphics_.gl_context.Shared().SetDxtStorage(call.Arguments());
             if constexpr (FunctionId == 6U) {
                 graphics_.gl_context.Programmable().BindVertexArray(call.Argument(0));
                 graphics_.gl_context.Shared().transfer.BindBuffer(0x8893U, frame.BoundBuffer(0x8893U));
@@ -334,36 +339,33 @@ private:
     template <gles::GlesThunkId FunctionId>
     std::uint32_t InvokeBytes(const A32CallFrame& call,
                               const std::string_view symbol) {
-        if constexpr (FunctionId == 13U || FunctionId == 14U) {
-            if (graphics_.gl_context.Shared().transfer.BoundBuffer(0x88ECU) != 0U) {
-                try {
-                    graphics_.RequireFrame(symbol).TransferPixelBuffer(FunctionId == 13U ?
-                        gles::AngleFrame::PixelBufferOperation::compressed3d :
-                        gles::AngleFrame::PixelBufferOperation::compressed_sub3d, call.Arguments());
-                } catch (const gles::GlesApiError& error) {
-                    graphics_.SetGuestError(call, error.Code());
-                }
-                return 0U;
-            }
-        }
-        constexpr std::size_t pointer_index = FunctionId == 13U ? 8U :
-                                              FunctionId == 14U ? 10U : 2U;
-        constexpr std::size_t length_index = FunctionId == 13U ? 7U :
-                                             FunctionId == 14U ? 9U : 3U;
-        const auto length = call.Scalar<std::int32_t>(length_index);
-        if (length < 0) {
-            graphics_.SetGuestError(call, 0x0501U);
-            return 0U;
-        }
-        std::vector<std::byte> storage;
-        const auto bytes = gles::PrepareGuestInput(
-            calls_.address_space,
-            memory::GuestAddress{call.Argument(pointer_index)},
-            static_cast<std::uint32_t>(length), length == 0, storage,
-            call.ThreadId());
+        constexpr std::size_t pointer_index = FunctionId == 13U ? 8U : FunctionId == 14U ? 10U : 2U;
+        constexpr std::size_t length_index = FunctionId == 13U ? 7U : FunctionId == 14U ? 9U : 3U;
         try {
-            graphics_.RequireFrame(symbol).InvokeGles3Bytes(
-                FunctionId, call.Arguments(), bytes);
+            auto& frame = graphics_.RequireFrame(symbol);
+            auto& shared = graphics_.gl_context.Shared();
+            const auto a = call.Arguments();
+            const auto length = call.Scalar<std::int32_t>(length_index);
+            if (length < 0) throw gles::GlesApiError(symbol, 0x0501U);
+            bool pbo = false;
+            if constexpr (FunctionId != 67U) {
+                shared.ValidateDxt(frame, a, FunctionId == 14U, true);
+                pbo = shared.transfer.BoundBuffer(0x88ECU) != 0;
+            }
+            if (pbo) {
+                frame.TransferPixelBuffer(FunctionId == 13U ? gles::AngleFrame::PixelBufferOperation::compressed3d
+                                                            : gles::AngleFrame::PixelBufferOperation::compressed_sub3d,
+                                          a);
+            } else {
+                std::vector<std::byte> storage;
+                const auto bytes =
+                    gles::PrepareGuestInput(calls_.address_space, memory::GuestAddress{a[pointer_index]},
+                                            static_cast<std::uint32_t>(length), length == 0, storage, call.ThreadId());
+                frame.InvokeGles3Bytes(FunctionId, a, bytes);
+            }
+            if constexpr (FunctionId == 13U)
+                shared.SetCompressedImage(a[0], call.Scalar<std::int32_t>(1), a[2], call.Scalar<std::int32_t>(3),
+                                          call.Scalar<std::int32_t>(4), call.Scalar<std::int32_t>(5));
         } catch (const gles::GlesApiError& error) {
             graphics_.SetGuestError(call, error.Code());
         }
@@ -584,14 +586,21 @@ private:
     template <gles::GlesThunkId FunctionId>
     std::uint32_t InvokeTexture3D(const A32CallFrame& call,
                                   const std::string_view symbol) {
-        if (graphics_.gl_context.Shared().transfer.BoundBuffer(0x88ECU) != 0U) {
-            try {
+        auto& shared = graphics_.gl_context.Shared();
+        try {
+            if constexpr (FunctionId != 76U) shared.RejectDxtUpdate(call.Argument(0), call.Argument(1));
+            if (gles::IsDxtFormat(call.Argument(FunctionId == 76U ? 7U : 8U)) ||
+                (FunctionId == 76U && gles::IsDxtFormat(call.Argument(2))))
+                throw gles::GlesApiError(symbol, 0x0502U);
+            if (shared.transfer.BoundBuffer(0x88ECU) != 0U) {
                 graphics_.RequireFrame(symbol).TransferPixelBuffer(FunctionId == 76U ?
                     gles::AngleFrame::PixelBufferOperation::image3d :
                     gles::AngleFrame::PixelBufferOperation::sub3d, call.Arguments());
-            } catch (const gles::GlesApiError& error) {
-                graphics_.SetGuestError(call, error.Code());
+                if constexpr (FunctionId == 76U) shared.ForgetDxtLevel(call.Argument(0), call.Argument(1));
+                return 0U;
             }
+        } catch (const gles::GlesApiError& error) {
+            graphics_.SetGuestError(call, error.Code());
             return 0U;
         }
         constexpr std::size_t width = FunctionId == 76U ? 3U : 5U;
@@ -609,6 +618,7 @@ private:
             graphics_.RequireFrame(symbol).TextureImage3D(FunctionId, call.Arguments(),
                 input.IsNull() ? std::nullopt
                                : std::optional<std::span<const std::byte>>(input.Bytes()));
+            if constexpr (FunctionId == 76U) shared.ForgetDxtLevel(call.Argument(0), call.Argument(1));
         } catch (const gles::GlesApiError& error) {
             graphics_.SetGuestError(call, error.Code());
         }

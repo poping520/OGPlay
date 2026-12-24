@@ -14,6 +14,9 @@
 #include <thread>
 
 #include "ogplay/gles/angle_frame.h"
+#include "ogplay/base/perf_counters.h"
+#include "ogplay/gles/dxt.h"
+#include <random>
 #include "ogplay/gles/private_buffers.h"
 #include "ogplay/gles/angle_readback.h"
 #include "ogplay/gles/egl_lifecycle.h"
@@ -479,6 +482,100 @@ TEST_CASE("ANGLE pbuffer contexts share resources but keep framebuffer content")
     }
 }
 
+TEST_CASE("DXT sampled RGBA agrees with the CPU decoder and keeps supported uploads native") {
+    using namespace ogplay::gles;
+    if (!IsNativeAngleEglAvailable()) return;
+    constexpr unsigned side = 256;
+    auto frame = AngleFrame::CreatePbuffer({kNativeRenderer, AngleDevice::hardware}, side, side, 3);
+    MESSAGE("DXT renderer " << frame.GetString(0x1f01));
+    const auto vs = frame.CreateShader(0x8b31), fs = frame.CreateShader(0x8b30);
+    const std::string vertex =
+        "#version 300 es\nvoid main(){gl_Position=vec4(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.,0.,1.);}";
+    const std::string fragment =
+        "#version 300 es\nprecision highp float;uniform highp sampler2D t;out vec4 c;void main(){c=texelFetch(t,ivec2(gl_FragCoord.xy),0);}";
+    frame.ShaderSource(vs, {&vertex, 1});
+    frame.ShaderSource(fs, {&fragment, 1});
+    frame.CompileShader(vs);
+    frame.CompileShader(fs);
+    const auto program = frame.CreateProgram();
+    frame.AttachShader(program, vs);
+    frame.AttachShader(program, fs);
+    frame.LinkProgram(program);
+    REQUIRE(frame.GetProgramParameter(program, 0x8b82) == 1);
+    frame.UseProgram(program);
+    frame.Viewport(0, 0, side, side);
+    frame.BindTexture(0x0de1, frame.GenerateTextures(1).front());
+    frame.TextureParameter(0x0de1, 0x2801, 0x2600);
+    std::mt19937 random(19507);
+    for (const auto format : {kDxt1Rgb, kDxt1Rgba, kDxt3, kDxt5}) {
+        CAPTURE(format);
+        const bool native =
+            std::ranges::binary_search(frame.TextureCapabilities().native_formats, static_cast<std::int32_t>(format));
+        std::vector<std::byte> blocks(DxtImageBytes(side, side, format));
+        for (auto& b : blocks)
+            b = static_cast<std::byte>(random());
+        std::vector<std::uint32_t> decoded(side * side);
+        DecodeDxtRgba8(side, side, format, blocks, decoded);
+        constexpr auto counter = static_cast<std::size_t>(ogplay::base::PerfCounter::dxt_decodes);
+        const auto start = ogplay::base::PerfSnapshot()[counter];
+        frame.CompressedTextureImage2D(0x0de1, 0, format, side, side, 0, blocks);
+        frame.DrawArrays(4, 0, 3);
+        const auto pixels = frame.ReadRgba8();
+        REQUIRE(pixels.size() == side * side * 4);
+        CHECK(ogplay::base::PerfSnapshot()[counter] - start == (native ? 0U : 1U));
+        int rgb = 0, alpha = 0;
+        unsigned mismatches = 0, bc1Black = 0;
+        const unsigned step = format <= kDxt1Rgba ? 8U : 16U;
+        for (unsigned j = 0; j < side * side; ++j) {
+            const auto x = j % side, y = side - 1 - j / side;
+            const auto color = decoded[y * side + x];
+            const auto* block = blocks.data() + ((y / 4) * (side / 4) + x / 4) * step;
+            const auto* colors = block + step - 8;
+            const auto byte = [](std::byte b) { return std::to_integer<unsigned>(b); };
+            const unsigned a = byte(colors[0]) + 256 * byte(colors[1]), b = byte(colors[2]) + 256 * byte(colors[3]);
+            const auto code = (byte(colors[4 + y % 4]) >> (2 * (x % 4))) & 3U;
+            for (unsigned c = 0; c < 4; ++c) {
+                const int actual = pixels[4 * j + c];
+                const int expected = static_cast<int>((color >> (8 * c)) & 255);
+                const int delta = std::abs(expected - actual);
+                if (!delta) continue;
+                // D3D11 has one BC1 format. Its fourth three-color code can return
+                // transparent black even for RGB. Check this separately from rounding.
+                if (native && kNativeRenderer == AngleRenderer::d3d11 && format == kDxt1Rgb && a <= b && code == 3 &&
+                    c == 3 && actual == 0 && expected == 255) {
+                    ++bc1Black;
+                    continue;
+                }
+                auto& worst = c == 3 ? alpha : rgb;
+                worst = std::max(worst, delta);
+                // D3D11.3 19.5.2: absolute error plus 3% of the channel endpoint
+                // separation. Allow UNORM8 quantization on readback. No tolerance
+                // for explicit alpha, BC1 transparency, or a decoded RGBA8 upload.
+                int tolerance = 0;
+                if (native && c < 3 && !(format <= kDxt1Rgba && a <= b && code == 3)) {
+                    const unsigned shift = c == 0 ? 11U : c == 1 ? 5U : 0U;
+                    const unsigned mask = c == 1 ? 63U : 31U;
+                    const auto component = [&](unsigned endpoint) {
+                        return static_cast<int>(((endpoint >> shift) & mask) * 255 / mask);
+                    };
+                    tolerance = 1;
+                    if (code >= 2) tolerance += (3 * std::abs(component(a) - component(b)) + 99) / 100;
+                }
+                if (native && c == 3 && format == kDxt5) {
+                    const int u = static_cast<int>(byte(block[0])), v = static_cast<int>(byte(block[1]));
+                    const auto bit = 3 * (4 * (y % 4) + x % 4);
+                    const auto index = ((byte(block[2 + bit / 8]) | (byte(block[3 + bit / 8]) << 8)) >> (bit % 8)) & 7U;
+                    if (index >= 2 && (u > v || index < 6)) tolerance = 1 + (3 * std::abs(u - v) + 99) / 100;
+                }
+                if (delta > tolerance) ++mismatches;
+            }
+        }
+        MESSAGE("format=" << format << " native=" << native << " max RGB=" << rgb << " max alpha=" << alpha
+                          << " BC1 RGB black alpha differences=" << bc1Black);
+        CHECK(mismatches == 0);
+    }
+}
+
 TEST_CASE("ATC fallback samples real textures and preserves PBO and unpack state") {
     if (!ogplay::gles::IsNativeAngleEglAvailable()) return;
     for (const int version : {2, 3}) {
@@ -915,7 +1012,7 @@ TEST_CASE("BND54 compressed policy preserves reported GLES3 core formats") {
     CHECK(std::count(all.formats.begin(), all.formats.end(), 0x8c00) == 1);
 }
 
-TEST_CASE("S3TC family announces DXT names to every context only when the host decodes them") {
+TEST_CASE("S3TC family announces DXT names to every context with native or software decoding") {
     using namespace ogplay::gles;
     using Family = CompressedTextureFamily;
     const std::array<std::int32_t, 6> native{0x83f0, 0x83f1, 0x83f2, 0x83f3, 0x8c00, 0x9278};
@@ -937,11 +1034,19 @@ TEST_CASE("S3TC family announces DXT names to every context only when the host d
     // The other families keep S3TC out of their announcements.
     for (const auto family : {Family::all, Family::atc, Family::pvrtc})
         CHECK_FALSE(has(BuildCompressedTextureCapabilities(native, family, 2).extensions, kS3tcExtension));
-    // Without DXT3/5 only the DXT1 promise holds; without any native format neither does.
+    // Missing formats are filled independently, leaving the native set intact.
     const auto partial = BuildCompressedTextureCapabilities(std::span(native).first(2), Family::s3tc, 2);
     CHECK(has(partial.extensions, kDxt1Extension));
-    CHECK_FALSE(has(partial.extensions, kS3tcExtension));
-    CHECK_FALSE(has(BuildCompressedTextureCapabilities({}, Family::s3tc, 2).extensions, kDxt1Extension));
+    CHECK(has(partial.extensions, kS3tcExtension));
+    CHECK(partial.native_formats.size() == 2);
+    const auto software = BuildCompressedTextureCapabilities({}, Family::s3tc, 3);
+    CHECK(software.native_formats.empty());
+    CHECK(has(software.extensions, kDxt1Extension));
+    CHECK(has(software.extensions, kS3tcExtension));
+    for (const auto format : {0x83f0, 0x83f1, 0x83f2, 0x83f3}) {
+        CHECK(std::ranges::count(software.software_formats, format) == 1);
+        CHECK(std::ranges::count(software.formats, format) == 1);
+    }
 }
 
 TEST_CASE("BND54 ASTC is announced only when declared and completely backed") {

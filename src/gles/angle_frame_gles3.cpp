@@ -1,4 +1,5 @@
 #include "ogplay/gles/angle_frame.h"
+#include "ogplay/gles/dxt.h"
 #include "ogplay/gles/atc.h"
 
 #include <algorithm>
@@ -45,11 +46,30 @@ void AngleFrame::TransferPixelBuffer(const PixelBufferOperation operation, const
         return reinterpret_cast<void*>(static_cast<std::uintptr_t>(offset));
     };
     const auto i = [](const std::uint32_t value) { return std::bit_cast<GLint>(value); };
+    const bool array =
+        operation == PixelBufferOperation::compressed3d || operation == PixelBufferOperation::compressed_sub3d;
+    if (array || operation == PixelBufferOperation::compressed2d ||
+        operation == PixelBufferOperation::compressed_sub2d) {
+        const bool sub =
+            operation == PixelBufferOperation::compressed_sub2d || operation == PixelBufferOperation::compressed_sub3d;
+        const auto format = a[sub ? (array ? 8 : 6) : 2];
+        if (NeedsDxtDecode(format)) {
+            const auto size = sub ? (array ? 9U : 7U) : (array ? 7U : 6U);
+            if (i(a[size]) < 0) throw GlesApiError("DXT PBO size", GL_INVALID_VALUE);
+            // ScopedTightUnpack detaches the buffer only while uploading the decoded pixels.
+            const auto bytes = ReadBufferRange(GL_PIXEL_UNPACK_BUFFER, a[size + 1], a[size]);
+            if (array) return InvokeGles3Bytes(sub ? 14 : 13, a, bytes);
+            if (sub)
+                return CompressedTextureSubImage2D(a[0], i(a[1]), i(a[2]), i(a[3]), i(a[4]), i(a[5]), format, bytes);
+            return CompressedTextureImage2D(a[0], i(a[1]), format, i(a[3]), i(a[4]), i(a[5]), bytes);
+        }
+    }
     if (operation == PixelBufferOperation::compressed2d || operation == PixelBufferOperation::compressed_sub2d) {
         const bool sub = operation == PixelBufferOperation::compressed_sub2d;
         const auto format = a[sub ? 6 : 2];
         if (sub && IsAtcFormat(format)) throw GlesApiError("ATC compressed PBO sub-image", GL_INVALID_OPERATION);
-        if (std::ranges::binary_search(TextureCapabilities().software_formats, static_cast<std::int32_t>(format))) {
+        if (!IsDxtFormat(format) &&
+            std::ranges::binary_search(TextureCapabilities().software_formats, static_cast<std::int32_t>(format))) {
             const auto length = i(a[sub ? 7 : 6]);
             if (length < 0) throw GlesApiError("compressed PBO size", GL_INVALID_VALUE);
             const auto buffer = BoundBuffer(GL_PIXEL_UNPACK_BUFFER);
@@ -144,13 +164,14 @@ std::uint32_t AngleFrame::InvokeGles3Scalar(const std::uint16_t id, const std::s
         if (const auto& available = TextureCapabilities().available_formats;
             std::find(available.begin(), available.end(), static_cast<std::int32_t>(a[2])) != available.end())
             ValidateCompressedTextureFormat(a[2]);
-        glTexStorage2D(a[0], i(a[1]), a[2], i(a[3]), i(a[4]));
+        glTexStorage2D(a[0], i(a[1]), NeedsDxtDecode(a[2]) ? GL_RGBA8 : a[2], i(a[3]), i(a[4]));
         break;
     case 78:
         if (const auto& available = TextureCapabilities().available_formats;
             std::find(available.begin(), available.end(), static_cast<std::int32_t>(a[2])) != available.end())
             ValidateCompressedTextureFormat(a[2]);
-        glTexStorage3D(a[0], i(a[1]), a[2], i(a[3]), i(a[4]), i(a[5]));
+        if (IsDxtFormat(a[2]) && a[0] == GL_TEXTURE_3D) throw GlesApiError("DXT volume", GL_INVALID_OPERATION);
+        glTexStorage3D(a[0], i(a[1]), NeedsDxtDecode(a[2]) ? GL_RGBA8 : a[2], i(a[3]), i(a[4]), i(a[5]));
         break;
     case 81: glUniform1ui(i(a[0]), a[1]); break;
     case 83: glUniform2ui(i(a[0]), a[1], a[2]); break;
@@ -264,15 +285,26 @@ std::vector<std::int64_t> AngleFrame::GetGles3Integer64(const std::uint16_t id, 
 
 void AngleFrame::InvokeGles3Bytes(const std::uint16_t id, const std::span<const std::uint32_t> a,
                                   const std::span<const std::byte> bytes) {
+    if (id == 13 || id == 14) {
+        const bool sub = id == 14;
+        const auto format = a[sub ? 8 : 2];
+        ValidateCompressedTextureFormat(format);
+        if (NeedsDxtDecode(format)) {
+            if (a[0] != GL_TEXTURE_2D_ARRAY)
+                throw GlesApiError("DXT array target", a[0] == GL_TEXTURE_3D ? GL_INVALID_OPERATION : GL_INVALID_ENUM);
+            const auto i = [&](std::size_t n) { return std::bit_cast<GLint>(a[n]); };
+            const auto w = sub ? 5U : 3U;
+            return UploadDxt(a[0], i(1), format, i(w), i(w + 1), i(w + 2), sub ? 0 : i(6), bytes, sub, sub ? i(2) : 0,
+                             sub ? i(3) : 0, sub ? i(4) : 0);
+        }
+    }
     switch (id) {
     case 13:
-        ValidateCompressedTextureFormat(a[2]);
         glCompressedTexImage3D(a[0], static_cast<GLint>(a[1]), a[2], static_cast<GLsizei>(a[3]),
                                static_cast<GLsizei>(a[4]), static_cast<GLsizei>(a[5]), static_cast<GLint>(a[6]),
                                static_cast<GLsizei>(a[7]), bytes.data());
         break;
     case 14:
-        ValidateCompressedTextureFormat(a[8]);
         glCompressedTexSubImage3D(a[0], static_cast<GLint>(a[1]), static_cast<GLint>(a[2]), static_cast<GLint>(a[3]),
                                   static_cast<GLint>(a[4]), static_cast<GLsizei>(a[5]), static_cast<GLsizei>(a[6]),
                                   static_cast<GLsizei>(a[7]), a[8], static_cast<GLsizei>(a[9]), bytes.data());

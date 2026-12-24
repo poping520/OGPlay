@@ -36,6 +36,9 @@
   解码三种 ATC 格式为 RGBA8；块布局/字节序/精确长度/溢出受检，输出受 64 MiB 搬运预算
   约束。ANGLE 上传共用紧密 unpack scope，PBO 经有界回读，失败恢复绑定；禁止的 ATC 子图
   操作保留 GL_INVALID_OPERATION。扩展与压缩格式数组/计数/查询长度同时发布，见“压缩纹理格式族”。
+- `DecodeDxtRgba8` 按 [EXT_texture_compression_s3tc](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_texture_compression_s3tc.txt)
+  将 DXT1 RGB/RGBA、DXT3、DXT5 解码到调用方提供的紧密 RGBA8 缓冲。按层独立计算块数，精确校验输入输出长度，
+  仅裁剪边缘块。DXT1 三色模式索引 3 的 RGB 结果为不透明黑，RGBA 结果为透明黑。
 - `DecodePvrtc1Rgba8`：以薄适配层调用固定 commit、原样 vendor 的 PowerVR Native SDK
   `PVRTDecompressPVRTC`，解码 PVRTC1 2bpp/4bpp RGB/RGBA；适配层验证二次幂尺寸、最小
   编码面、精确压缩长度、输入对齐和所有大小溢出，并输出受检 RGBA8。
@@ -277,11 +280,15 @@ ASTC 跨厂商，不是格式族：声明 LDR 或 HDR 即置 astc 标志，使 A
 | ASTC LDR | `GL_KHR_texture_compression_astc_ldr` | 仅原生；缺失时不发布；GLES1 不公布 |
 | 调色板 | `GL_OES_compressed_paletted_texture` | 始终软件；扩展只向 GLES1 公布 |
 | ETC2/EAC | GLES3 核心，无扩展 | 仅原生 |
-| S3TC | `GL_EXT_texture_compression_dxt1`、`GL_EXT_texture_compression_s3tc` | 仅原生；只由 `s3tc` 族公布，缺失时不公布并记 warn |
+| S3TC | `GL_EXT_texture_compression_dxt1`、`GL_EXT_texture_compression_s3tc` | 逐格式优先原生，其次软件；扩展名仅由 `s3tc` 族公布 |
 | ASTC HDR | 不发布 | 无 |
 
 - 扩展名、选中条件、软件解码、公布对象（GLES1 或 GLES2 起）与格式集合由同一张表给出，扩展只在其全部格式都属于 published 时发布。
-  反向不成立：`all` 接受宿主原生的 S3TC、ASTC 等格式，但未声明 ASTC 时不发布其扩展，也不公布 S3TC，以免优先探测 S3TC 的应用改变选择。
+  反向不成立：`all` 接受 S3TC 和宿主原生的 ASTC 等格式，但未声明 ASTC 时不发布其扩展，也不公布 S3TC，以免优先探测 S3TC 的应用改变选择。
+- DXT 支持 2D、立方体各面、显式 mip 级和 GLES3 二维数组。原生格式的 PBO 偏移直接转交 ANGLE；
+  软件路径仅上传或更新时解码，单次展开受 64 MiB 搬运预算限制，恢复 unpack 与 PBO 状态。
+  GLES3 不可变存储在软件路径使用 RGBA8。压缩子图起点须按 4×4 对齐，只有贴右边或下边时对应尺寸可不足整块。
+  不支持体纹理、自动压缩或从压缩级生成 mipmap。
 - 调色板纹理是 GLES 1.1 核心能力，不属于厂商族，任一策略都接受上传。按 Khronos 规范一次定义 `|level|+1` 级，
   索引按行补齐到字节；调色板项按自身的 RGB8/RGBA8/565/4444/5551 无损展开，guest 元数据记录展开后的
   GL_RGB/GL_RGBA。正 level、过短的 imageSize 与非零 border 返回 GL_INVALID_VALUE，较长的 imageSize 接受，

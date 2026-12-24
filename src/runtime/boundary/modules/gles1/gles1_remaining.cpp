@@ -202,8 +202,8 @@ void BindAndroidBoundaryGles1Remaining(gles::GlesDispatchTable& dispatch,
     if (!require_frame) {
         throw std::invalid_argument("GLES1 remaining frame resolver is missing");
     }
-    dispatch.Bind("glCompressedTexSubImage2D", [&core, &address_space, require_frame](const auto a,
-                                                                               const auto thread) {
+    dispatch.Bind("glCompressedTexSubImage2D", [&core, &address_space, require_frame](const auto a, const auto thread) {
+        core.Shared().ValidateDxt(require_frame("glCompressedTexSubImage2D"), a, true);
         if (gles::IsAtcFormat(a[6]) || gles::IsAtcFormat(core.TextureBaseFormat(a[0]).value_or(0U)))
             throw gles::GlesApiError("ATC compressed sub-image", 0x0502U);
         const auto size = Signed(a[7]);
@@ -218,6 +218,7 @@ void BindAndroidBoundaryGles1Remaining(gles::GlesDispatchTable& dispatch,
         return 0U;
     });
     dispatch.Bind("glCopyTexSubImage2D", [&core, require_frame](const auto a, const auto) {
+        core.Shared().RejectDxtUpdate(a[0], a[1]);
         if (gles::IsAtcFormat(core.TextureBaseFormat(a[0]).value_or(0U)))
             throw gles::GlesApiError("ATC copy sub-image", 0x0502U);
         require_frame("glCopyTexSubImage2D")

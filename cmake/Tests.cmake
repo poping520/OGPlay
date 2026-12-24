@@ -68,6 +68,7 @@ set(OGPLAY_TEST_SOURCES
     tests/runtime/surface_stream_tests.cpp
     tests/gles/egl_lifecycle_tests.cpp
     tests/gles/atc_tests.cpp
+    tests/gles/dxt_tests.cpp
     tests/gles/etc1_tests.cpp
     tests/gles/gles_call_preparation_tests.cpp
     tests/gles/gles_dispatch_tests.cpp

@@ -1,4 +1,5 @@
 #include "ogplay/gles/angle_frame.h"
+#include "ogplay/gles/dxt.h"
 #include "ogplay/gles/private_buffers.h"
 #include "ogplay/base/perf_counters.h"
 #include "ogplay/hal/clock.h"
@@ -13,6 +14,7 @@
 #include <bit>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -21,7 +23,7 @@
 #if OGPLAY_HAS_ANGLE
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
-#include <GLES2/gl2.h>
+#include <GLES3/gl3.h>
 #define GL_GLEXT_PROTOTYPES
 #include <GLES2/gl2ext.h>
 #undef GL_GLEXT_PROTOTYPES
@@ -920,6 +922,45 @@ void AngleFrame::TextureImage2D(
 #endif
 }
 
+bool AngleFrame::NeedsDxtDecode(const std::uint32_t format) {
+    return IsDxtFormat(format) &&
+           !std::ranges::binary_search(TextureCapabilities().native_formats, static_cast<std::int32_t>(format));
+}
+
+void AngleFrame::UploadDxt(const std::uint32_t target, const std::int32_t level, const std::uint32_t format,
+                           const std::int32_t width, const std::int32_t height, const std::int32_t layers,
+                           const std::int32_t border, const std::span<const std::byte> bytes, const bool sub,
+                           const std::int32_t x, const std::int32_t y, const std::int32_t z) {
+    if (level < 0 || width < 0 || height < 0 || layers < 0 || border || x < 0 || y < 0 || z < 0)
+        throw GlesApiError("DXT dimensions", GL_INVALID_VALUE);
+    const auto w = static_cast<std::uint32_t>(width), h = static_cast<std::uint32_t>(height),
+               d = static_cast<std::uint32_t>(layers);
+    const auto pixels = static_cast<std::uint64_t>(w) * h;
+    if (d && pixels > kDefaultGuestTransferLimit / 4 / d)
+        throw GuestTransferError("decoded DXT exceeds transfer budget");
+    if (bytes.size() != DxtImageBytes(w, h, format, d)) throw GlesApiError("DXT imageSize", GL_INVALID_VALUE);
+    const auto count = static_cast<std::size_t>(pixels * d);
+    auto rgba = std::make_unique_for_overwrite<std::uint32_t[]>(count);
+    const auto start = hal::Clock::SteadyTimestampNs();
+    DecodeDxtRgba8(w, h, format, bytes, {rgba.get(), count}, d);
+    base::PerfAdd(base::PerfCounter::dxt_decode_ns, hal::Clock::SteadyTimestampNs() - start);
+    base::PerfAdd(base::PerfCounter::dxt_pixels, count);
+    base::PerfAdd(base::PerfCounter::dxt_decodes);
+    const ScopedTightUnpack unpack(ClientVersion() >= 3);
+    if (target == GL_TEXTURE_2D_ARRAY) {
+        if (sub)
+            glTexSubImage3D(target, level, x, y, z, width, height, layers, GL_RGBA, GL_UNSIGNED_BYTE, rgba.get());
+        else
+            glTexImage3D(target, level, GL_RGBA8, width, height, layers, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.get());
+    } else {
+        if (sub)
+            glTexSubImage2D(target, level, x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgba.get());
+        else
+            glTexImage2D(target, level, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.get());
+    }
+    RequireNoError("decoded DXT upload");
+}
+
 void AngleFrame::CompressedTextureImage2D(
     const std::uint32_t target, const std::int32_t level,
     const std::uint32_t internal_format, const std::int32_t width,
@@ -927,6 +968,12 @@ void AngleFrame::CompressedTextureImage2D(
     const std::span<const std::byte> data) {
 #if OGPLAY_HAS_ANGLE
     ValidateCompressedTextureFormat(internal_format);
+    if (NeedsDxtDecode(internal_format)) {
+        if (target != GL_TEXTURE_2D &&
+            (target < GL_TEXTURE_CUBE_MAP_POSITIVE_X || target > GL_TEXTURE_CUBE_MAP_NEGATIVE_Z))
+            throw GlesApiError("DXT 2D target", GL_INVALID_ENUM);
+        return UploadDxt(target, level, internal_format, width, height, 1, border, data, false);
+    }
     if (IsAtcFormat(internal_format)) {
         if (width < 0 || height < 0 || level < 0 || border != 0)
             throw GlesApiError("ATC image dimensions", GL_INVALID_VALUE);
@@ -1088,6 +1135,12 @@ void AngleFrame::CompressedTextureSubImage2D(
     const std::uint32_t format, const std::span<const std::byte> data) {
 #if OGPLAY_HAS_ANGLE
     ValidateCompressedTextureFormat(format);
+    if (NeedsDxtDecode(format)) {
+        if (target != GL_TEXTURE_2D &&
+            (target < GL_TEXTURE_CUBE_MAP_POSITIVE_X || target > GL_TEXTURE_CUBE_MAP_NEGATIVE_Z))
+            throw GlesApiError("DXT 2D target", GL_INVALID_ENUM);
+        return UploadDxt(target, level, format, width, height, 1, 0, data, true, x_offset, y_offset);
+    }
     if (IsAtcFormat(format))
         throw GlesApiError("ATC compressed sub-image", GL_INVALID_OPERATION);
     if (IsPalettedFormat(format)) throw GlesApiError("paletted compressed sub-image", GL_INVALID_OPERATION);

@@ -310,6 +310,7 @@ public:
                                   std::uint32_t depth_fail,
                                   std::uint32_t depth_pass);
     void Flush();
+    void ValidateCompressedTextureFormat(std::uint32_t format);
     [[nodiscard]] const CompressedTextureCapabilities& TextureCapabilities();
     [[nodiscard]] std::vector<std::int32_t> CompressedTextureFormats();
     [[nodiscard]] std::vector<std::int32_t> GetIntegers(
@@ -414,7 +415,10 @@ public:
 private:
     AngleFrame(std::unique_ptr<EglApi> api, EglLifecycle lifecycle, std::uint32_t width, std::uint32_t height,
                CompressedTexturePolicy textures) noexcept;
-    void ValidateCompressedTextureFormat(std::uint32_t format);
+    [[nodiscard]] bool NeedsDxtDecode(std::uint32_t format);
+    void UploadDxt(std::uint32_t target, std::int32_t level, std::uint32_t format, std::int32_t width,
+                   std::int32_t height, std::int32_t layers, std::int32_t border, std::span<const std::byte> bytes,
+                   bool sub, std::int32_t x = 0, std::int32_t y = 0, std::int32_t z = 0);
     void RequireNoError(const char* operation) const;
     void BindPackedDefault(EglHandle draw_image, EglHandle read_image, EglHandle draw_depth, EglHandle read_depth);
     std::uint32_t ResolveFramebuffer(std::uint32_t target, std::uint32_t guest, bool create);

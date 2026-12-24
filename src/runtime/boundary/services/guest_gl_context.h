@@ -11,6 +11,10 @@
 
 #include "ogplay/gles/gles_transfer_state.h"
 
+namespace ogplay::gles {
+class AngleFrame;
+}
+
 namespace ogplay::runtime {
 
 using GuestGlContextId = std::uint32_t;
@@ -49,9 +53,14 @@ struct SharedGlState final {
     [[nodiscard]] std::optional<std::uint32_t> TextureBaseFormat(
         std::uint32_t texture_unit, std::uint32_t target) const;
     void SetTextureSize(std::uint32_t target, std::int32_t width, std::int32_t height);
-    // Records what a successful glCompressedTexImage2D defined at level zero.
+    // Validate the compressed call before interpreting its last word as a guest pointer or PBO offset.
+    void ValidateDxt(gles::AngleFrame& frame, std::span<const std::uint32_t> args, bool sub, bool array = false) const;
+    void RejectDxtUpdate(std::uint32_t target, std::uint32_t level) const;
+    void ForgetDxtLevel(std::uint32_t target, std::uint32_t level);
+    void SetDxtStorage(std::span<const std::uint32_t> args);
+    // Store the guest format even when the host texture contains decoded RGBA8.
     void SetCompressedImage(std::uint32_t target, std::int32_t level, std::uint32_t internal_format, std::int32_t width,
-                            std::int32_t height);
+                            std::int32_t height, std::int32_t layers = 1);
     [[nodiscard]] std::array<std::int32_t, 2> TextureSize(std::uint32_t unit) const;
     void SetTextureCrop(std::uint32_t target, std::array<std::int32_t, 4> crop);
     [[nodiscard]] std::array<std::int32_t, 4> TextureCrop(std::uint32_t unit) const;
@@ -92,7 +101,19 @@ struct SharedGlState final {
 
 private:
     std::map<TextureBindingKey, std::uint32_t> bound_textures_;
+
+    struct LevelKey {
+        std::uint32_t texture, target, level;
+        auto operator<=>(const LevelKey&) const = default;
+    };
+
+    struct DxtLevel {
+        std::uint32_t format, width, height, layers;
+    };
+
+    [[nodiscard]] LevelKey ImageKey(std::uint32_t target, std::uint32_t level) const;
     struct ObjectMetadata {
+        std::map<LevelKey, DxtLevel> dxt_levels;
         std::map<TextureObjectKey, std::uint32_t> texture_base_formats;
         std::map<TextureObjectKey, bool> generate_mipmap;
         std::map<TextureObjectKey, std::array<std::int32_t, 2>> texture_sizes;

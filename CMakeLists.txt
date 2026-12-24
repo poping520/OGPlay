@@ -398,6 +398,7 @@ ogplay_add_module(ogplay_gles Gles
     src/gles/angle_readback.cpp
     $<TARGET_OBJECTS:ogplay_atc_vendor>
     src/gles/atc.cpp
+    src/gles/dxt.cpp
     $<TARGET_OBJECTS:ogplay_pvrtc_vendor>
     src/gles/angle_backend.cpp
     src/gles/angle_frame.cpp
@@ -684,6 +685,11 @@ ogplay_add_module(ogplay_runtime Runtime
     src/runtime/vfs/vfs_sandbox.cpp
     ${OGPLAY_BOOST_URL_CODEC_SOURCES}
 )
+# Instantiating the boundary dispatch and shared texture metadata exceeds the
+# standard COFF section limit in MSVC debug builds.
+if(MSVC)
+    set_property(SOURCE src/runtime/boundary/facade/android_boundary_hle.cpp APPEND PROPERTY COMPILE_OPTIONS /bigobj)
+endif()
 target_link_libraries(ogplay_runtime PUBLIC
     OGPlay::Audio OGPlay::Base OGPlay::Cpu OGPlay::Hal OGPlay::Loader OGPlay::Memory
     OGPlay::Video

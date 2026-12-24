@@ -80,7 +80,9 @@ std::uint32_t Gles2Module::BufferSubData(const A32CallFrame& call) {
 
 std::uint32_t Gles2Module::CompressedTexImage2D(const A32CallFrame& call) {
     const auto arguments = call.Arguments();
-    WarnUnpublishedCompressedTexture(graphics_.RequireFrame("glCompressedTexImage2D"), arguments[2], graphics_.logger);
+    auto& frame = graphics_.RequireFrame("glCompressedTexImage2D");
+    WarnUnpublishedCompressedTexture(frame, arguments[2], graphics_.logger);
+    graphics_.gl_context.Shared().ValidateDxt(frame, arguments, false);
     if (graphics_.gl_context.Shared().transfer.BoundBuffer(0x88ECU) != 0U) {
         graphics_.RequireFrame("glCompressedTexImage2D").TransferPixelBuffer(
             gles::AngleFrame::PixelBufferOperation::compressed2d, arguments);
@@ -90,7 +92,6 @@ std::uint32_t Gles2Module::CompressedTexImage2D(const A32CallFrame& call) {
     }
     auto prepared = Prepare(calls_, graphics_, 21U, call);
     const auto& data = OnlyPointer(prepared);
-    auto& frame = graphics_.RequireFrame("glCompressedTexImage2D");
     if (data.IsNull())
         frame.AllocateCompressedTextureImage2D(arguments[0], Signed(arguments[1]), arguments[2], Signed(arguments[3]),
                                                Signed(arguments[4]), Signed(arguments[5]),
@@ -105,6 +106,7 @@ std::uint32_t Gles2Module::CompressedTexImage2D(const A32CallFrame& call) {
 
 std::uint32_t Gles2Module::CompressedTexSubImage2D(const A32CallFrame& call) {
     const auto arguments = call.Arguments();
+    graphics_.gl_context.Shared().ValidateDxt(graphics_.RequireFrame("glCompressedTexSubImage2D"), arguments, true);
     if (gles::IsAtcFormat(arguments[6]) || gles::IsAtcFormat(
             graphics_.gl_context.Shared().TextureBaseFormat(arguments[0]).value_or(0U)))
         throw gles::GlesApiError("ATC compressed sub-image", 0x0502U);
@@ -128,6 +130,7 @@ std::uint32_t Gles2Module::CopyTexImage2D(const A32CallFrame& call) {
         .CopyTextureImage2D(arguments[0], Signed(arguments[1]), arguments[2], Signed(arguments[3]),
                             Signed(arguments[4]), Signed(arguments[5]), Signed(arguments[6]),
                             Signed(arguments[7]));
+    graphics_.gl_context.Shared().ForgetDxtLevel(arguments[0], arguments[1]);
     if (Signed(arguments[1]) == 0) {
         graphics_.gl_context.Shared().SetTextureBaseFormat(arguments[0], arguments[2]);
         graphics_.gl_context.Shared().SetTextureSize(arguments[0], Signed(arguments[5]), Signed(arguments[6]));
@@ -137,6 +140,7 @@ std::uint32_t Gles2Module::CopyTexImage2D(const A32CallFrame& call) {
 
 std::uint32_t Gles2Module::CopyTexSubImage2D(const A32CallFrame& call) {
     const auto arguments = call.Arguments();
+    graphics_.gl_context.Shared().RejectDxtUpdate(arguments[0], arguments[1]);
     if (gles::IsAtcFormat(graphics_.gl_context.Shared().TextureBaseFormat(arguments[0]).value_or(0U)))
         throw gles::GlesApiError("ATC copy sub-image", 0x0502U);
     graphics_.RequireFrame("glCopyTexSubImage2D")

@@ -4,6 +4,8 @@
 #include <stdexcept>
 
 #include "ogplay/gles/paletted.h"
+#include "ogplay/gles/dxt.h"
+#include "ogplay/gles/angle_frame.h"
 
 namespace ogplay::runtime {
 
@@ -96,6 +98,7 @@ void SharedGlState::DeleteTextures(
         std::erase_if(objects_->generate_mipmap, [texture](const auto& entry) {
             return entry.first.texture == texture;
         });
+        std::erase_if(objects_->dxt_levels, [texture](const auto& entry) { return entry.first.texture == texture; });
         std::erase_if(objects_->texture_base_formats, [texture](const auto& entry) {
             return entry.first.texture == texture;
         });
@@ -134,9 +137,90 @@ void SharedGlState::SetTextureSize(const std::uint32_t target, const std::int32_
     objects_->texture_sizes[{BoundTexture(binding), binding}] = {width, height};
 }
 
+SharedGlState::LevelKey SharedGlState::ImageKey(const std::uint32_t target, const std::uint32_t level) const {
+    return {BoundTexture(TextureBindingTargetForMetadata(target)), target, level};
+}
+
+void SharedGlState::ForgetDxtLevel(const std::uint32_t target, const std::uint32_t level) {
+    if (!objects_->dxt_levels.empty()) objects_->dxt_levels.erase(ImageKey(target, level));
+}
+
+void SharedGlState::RejectDxtUpdate(const std::uint32_t target, const std::uint32_t level) const {
+    if (objects_->dxt_levels.empty()) return;
+    if (target == kTextureCubeMap) {
+        for (auto face = 0x8515U; face <= 0x851AU; ++face)
+            RejectDxtUpdate(face, level);
+    } else if ((target == kTexture2d || target == kTexture2dArray || (target >= 0x8515U && target <= 0x851AU)) &&
+               objects_->dxt_levels.contains(ImageKey(target, level))) {
+        throw gles::GlesApiError("operation on compressed DXT level", 0x0502U);
+    }
+}
+
+void SharedGlState::ValidateDxt(gles::AngleFrame& frame, const std::span<const std::uint32_t> a, const bool sub,
+                                const bool array) const {
+    constexpr auto invalid_enum = 0x0500U, invalid_value = 0x0501U, invalid_operation = 0x0502U;
+    const auto format = a[sub ? (array ? 8 : 6) : 2];
+    if (!gles::IsDxtFormat(format)) {
+        if (sub && !objects_->dxt_levels.empty()) {
+            frame.ValidateCompressedTextureFormat(format);
+            RejectDxtUpdate(a[0], a[1]);
+        }
+        return;
+    }
+    frame.ValidateCompressedTextureFormat(format);
+    const bool face = a[0] >= 0x8515U && a[0] <= 0x851AU;
+    if (array && a[0] == kTexture3d) throw gles::GlesApiError("DXT volume", invalid_operation);
+    if (array ? a[0] != kTexture2dArray : a[0] != kTexture2d && !face)
+        throw gles::GlesApiError("DXT target", invalid_enum);
+    const auto extent = sub ? (array ? 5U : 4U) : 3U;
+    const auto w = a[extent], h = a[extent + 1], d = array ? a[extent + 2] : 1U;
+    const auto size = a[extent + (array ? 4 : 3)];
+    if (a[1] > 30 || w > INT32_MAX || h > INT32_MAX || d > INT32_MAX || size > INT32_MAX ||
+        (!sub && (a[extent + (array ? 3 : 2)] != 0 || (face && w != h))))
+        throw gles::GlesApiError("DXT dimensions", invalid_value);
+    const auto slice = gles::DxtImageBytes(w, h, format);
+    if ((d && slice > size / d) || slice * d != size) throw gles::GlesApiError("DXT imageSize", invalid_value);
+    if (!sub) return;
+    const auto found = objects_->dxt_levels.find(ImageKey(a[0], a[1]));
+    if (found == objects_->dxt_levels.end() || found->second.format != format)
+        throw gles::GlesApiError("DXT sub-image level or format", invalid_operation);
+    const auto& level = found->second;
+    const auto x = a[2], y = a[3], z = array ? a[4] : 0U;
+    if (x > level.width || w > level.width - x || y > level.height || h > level.height - y || z > level.layers ||
+        d > level.layers - z)
+        throw gles::GlesApiError("DXT sub-image bounds", invalid_value);
+    if (x % 4 || y % 4 || (w % 4 && x + w != level.width) || (h % 4 && y + h != level.height))
+        throw gles::GlesApiError("DXT block alignment", invalid_operation);
+}
+
+void SharedGlState::SetDxtStorage(const std::span<const std::uint32_t> a) {
+    if (!gles::IsDxtFormat(a[2])) return;
+    const auto first = a[0] == kTextureCubeMap ? 0x8515U : a[0];
+    const auto last = a[0] == kTextureCubeMap ? 0x851AU : a[0];
+    const auto layers = a[0] == kTexture2dArray ? static_cast<std::int32_t>(a[5]) : 1;
+    for (auto face = first; face <= last; ++face) {
+        auto w = static_cast<std::int32_t>(a[3]), h = static_cast<std::int32_t>(a[4]);
+        for (std::uint32_t level = 0; level < a[1]; ++level) {
+            SetCompressedImage(face, static_cast<std::int32_t>(level), a[2], w, h, layers);
+            w = std::max(1, w / 2);
+            h = std::max(1, h / 2);
+        }
+    }
+}
+
 void SharedGlState::SetCompressedImage(const std::uint32_t target, const std::int32_t level,
                                        const std::uint32_t internal_format, const std::int32_t width,
-                                       const std::int32_t height) {
+                                       const std::int32_t height, const std::int32_t layers) {
+    if (gles::IsDxtFormat(internal_format)) {
+        objects_->dxt_levels[ImageKey(target, static_cast<std::uint32_t>(level))] = {
+            internal_format, static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height),
+            static_cast<std::uint32_t>(layers)};
+    } else if (gles::IsPalettedFormat(internal_format)) {
+        for (auto l = 0; l <= -level; ++l)
+            ForgetDxtLevel(target, static_cast<std::uint32_t>(l));
+    } else {
+        ForgetDxtLevel(target, static_cast<std::uint32_t>(level));
+    }
     // A paletted upload always defines level zero, and stores the expanded palette entries.
     const bool paletted = gles::IsPalettedFormat(internal_format);
     if (level != 0 && !paletted) return;

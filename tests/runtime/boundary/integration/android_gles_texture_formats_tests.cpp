@@ -783,26 +783,117 @@ TEST_CASE("S3TC family agrees across extension strings and uploads in every cont
         std::string extensions(f.memory.CStringLength(address, 4096, 1), '\0');
         f.memory.Read(address, std::as_writable_bytes(std::span(extensions)), 1);
         const auto has = [&](const std::string_view name) { return extensions.find(name) != extensions.npos; };
-        const bool usable = has("GL_EXT_texture_compression_s3tc");
-        // A host without S3TC says so instead of leaving the application without textures silently.
-        CHECK(f.logger.Snapshot(ogplay::base::LogLevel::warn, "runtime.gles.capabilities").empty() == usable);
-#if defined(__APPLE__) && TARGET_OS_OSX
-        CHECK(usable);
-#endif
+        CHECK(has("GL_EXT_texture_compression_s3tc"));
+        CHECK(has("GL_EXT_texture_compression_dxt1"));
+        const auto count = AuditInteger(f, 0x86a2);
+        REQUIRE(count < 256);
+        AuditGl(f, "glGetIntegerv", {0x86a3, f.output.Value()});
+        std::vector<std::uint32_t> formats;
+        for (std::uint32_t n = 0; n < count; ++n)
+            formats.push_back(f.bus.Read32(f.output.Add(4 * n), 1));
+        for (auto format = 0x83f0U; format <= 0x83f3U; ++format)
+            CHECK(std::ranges::count(formats, format) == 1);
         CHECK_FALSE(has("GL_IMG_texture_compression_pvrtc"));
         CHECK_FALSE(has("GL_AMD_compressed_ATC_texture"));
-        AuditGl(f, "glGenTextures", {1, f.output.Value()});
-        AuditGl(f, "glBindTexture", {0x0DE1, f.bus.Read32(f.output, 1)});
+        const auto gl = [&](std::string_view name, std::initializer_list<std::uint32_t> args = {}) {
+            const auto entry = f.boundary.Symbols().Lookup(version == 1 ? "libGLESv1_CM.so" : "libGLESv2.so", name);
+            REQUIRE(entry.has_value());
+            return BoundaryCallAddress(f, entry->Value(), {args.begin(), args.size()});
+        };
+        gl("glGenTextures", {1, f.output.Value()});
+        gl("glBindTexture", {0x0de1, f.bus.Read32(f.output, 1)});
         const auto bytes = f.output.Add(1024);
-        const std::array<std::byte, 16> block{};
-        f.memory.Write(bytes, block, 1);
-        AuditGl(f, "glCompressedTexImage2D", {0x0DE1, 0, 0x83f3, 4, 4, 0, 16, bytes.Value()});
-        CHECK(AuditGl(f, "glGetError") == (usable ? 0U : 0x0500U));
-        AuditGl(f, "glCompressedTexImage2D", {0x0DE1, 0, 0x8c93, 4, 4, 0, 16, bytes.Value()});
-        CHECK(AuditGl(f, "glGetError") == 0x0500U);
+        const std::array<std::byte, 64> blocks{};
+        f.memory.Write(bytes, blocks, 1);
+        for (auto format = 0x83f0U; format <= 0x83f3U; ++format) {
+            CAPTURE(format);
+            const auto size = format <= 0x83f1U ? 8U : 16U;
+            gl("glCompressedTexImage2D", {0x0de1, 0, format, 8, 8, 0, 4 * size, bytes.Value()});
+            REQUIRE(gl("glGetError") == 0U);
+            gl("glCompressedTexImage2D", {0x0de1, 2, format, 2, 2, 0, size, 0});
+            REQUIRE(gl("glGetError") == 0U);
+            gl("glCompressedTexSubImage2D", {0x0de1, 2, 0, 0, 2, 2, format, size, bytes.Value()});
+            CHECK(gl("glGetError") == 0U);
+            gl("glCompressedTexSubImage2D", {0x0de1, 0, 4, 0, 4, 4, format, size, bytes.Value()});
+            CHECK(gl("glGetError") == 0U);
+        }
+        gl("glCompressedTexImage2D", {0x0de1, 0, 0x8c93, 4, 4, 0, 16, bytes.Value()});
+        CHECK(gl("glGetError") == 0x0500U);
+        gl("glCompressedTexImage2D", {0x0de1, 0, 0x83f2, 4, 4, 0, 15, 1});
+        CHECK(gl("glGetError") == 0x0501U);
+        gl("glCompressedTexImage2D", {0x0de1, 0, 0x83f2, 4, 4, 1, 16, 1});
+        CHECK(gl("glGetError") == 0x0501U);
+        gl("glCompressedTexSubImage2D", {0x0de1, 0, 2, 0, 4, 4, 0x83f3, 16, 1});
+        CHECK(gl("glGetError") == 0x0502U);
+        gl("glCompressedTexSubImage2D", {0x0de1, 0, 0, 0, 3, 4, 0x83f3, 16, 1});
+        CHECK(gl("glGetError") == 0x0502U);
+        gl("glCompressedTexSubImage2D", {0x0de1, 0, 8, 0, 4, 4, 0x83f3, 16, 1});
+        CHECK(gl("glGetError") == 0x0501U);
+        gl("glCompressedTexSubImage2D", {0x0de1, 0, 0, 0, 4, 4, 0x83f2, 16, 1});
+        CHECK(gl("glGetError") == 0x0502U);
+        gl("glTexSubImage2D", {0x0de1, 2, 0, 0, 2, 2, 0x1908, 0x1401, bytes.Value()});
+        CHECK(gl("glGetError") == 0x0502U);
+        gl("glCompressedTexSubImage2D", {0x0de1, 0, 4, 4, 4, 4, 0x83f3, 16, bytes.Value()});
+        CHECK(gl("glGetError") == 0U);
+        gl("glTexImage2D", {0x0de1, 2, 0x1908, 2, 2, 0, 0x1908, 0x1401, 0});
+        REQUIRE(gl("glGetError") == 0U);
+        gl("glCompressedTexSubImage2D", {0x0de1, 2, 0, 0, 2, 2, 0x83f3, 16, bytes.Value()});
+        CHECK(gl("glGetError") == 0x0502U);
         REQUIRE(f.Call("libEGL.so", "eglMakeCurrent", {1, 0, 0, 0}) == 1U);
         REQUIRE(f.Call("libEGL.so", "eglDestroyContext", {1, context}) == 1U);
     }
+    REQUIRE(f.Call("libEGL.so", "eglDestroySurface", {1, surface}) == 1U);
+}
+
+TEST_CASE("DXT PBO uploads, immutable mip levels and array layers share texture metadata") {
+    if (!ogplay::gles::IsNativeAngleEglAvailable()) return;
+    BoundaryFixture f(1, nullptr, {}, true, {}, false, ogplay::gles::CompressedTextureFamily::s3tc);
+    REQUIRE(f.Call("libEGL.so", "eglInitialize", {1}) == 1U);
+    const auto surface = AuditSurface(f), first = AuditContext(f, 3), second = AuditContext(f, 3, first);
+    AuditBind(f, first, surface);
+    const auto texture = AuditName(f, "glGenTextures");
+    AuditGl(f, "glBindTexture", {0xde1, texture});
+    AuditGl(f, "glTexStorage2D", {0xde1, 3, 0x83f3, 8, 8});
+    REQUIRE(AuditGl(f, "glGetError") == 0U);
+    AuditBind(f, second, surface);
+    AuditGl(f, "glBindTexture", {0xde1, texture});
+    const auto pbo = AuditName(f, "glGenBuffers");
+    AuditGl(f, "glBindBuffer", {0x88ec, pbo});
+    AuditGl(f, "glBufferData", {0x88ec, 64, 0, 0x88e4});
+    AuditGl(f, "glPixelStorei", {0x0cf5, 8});
+    AuditGl(f, "glPixelStorei", {0x0cf2, 11});
+    AuditGl(f, "glPixelStorei", {0x0cf4, 2});
+    AuditGl(f, "glCompressedTexSubImage2D", {0xde1, 2, 0, 0, 2, 2, 0x83f3, 16, 16});
+    CHECK(AuditGl(f, "glGetError") == 0U);
+    AuditGl(f, "glCompressedTexSubImage2D", {0xde1, 2, 0, 0, 2, 2, 0x83f3, 16, 56});
+    CHECK(AuditGl(f, "glGetError") == 0x0502U);
+    AuditGl(f, "glCompressedTexImage2D", {0xde1, 0, 0x83f1, 4, 4, 0, 8, 0});
+    CHECK(AuditGl(f, "glGetError") == 0x0502U);
+    AuditGl(f, "glBindTexture", {0xde1, AuditName(f, "glGenTextures")});
+    AuditGl(f, "glCompressedTexImage2D", {0xde1, 0, 0x83f1, 4, 4, 0, 8, 0});
+    CHECK(AuditGl(f, "glGetError") == 0U);
+    AuditGl(f, "glBindTexture", {0x8c1a, AuditName(f, "glGenTextures")});
+    AuditGl(f, "glCompressedTexImage3D", {0x8c1a, 0, 0x83f3, 4, 4, 2, 0, 32, 16});
+    CHECK(AuditGl(f, "glGetError") == 0U);
+    AuditGl(f, "glCompressedTexSubImage3D", {0x8c1a, 0, 0, 0, 1, 4, 4, 1, 0x83f3, 16, 0});
+    CHECK(AuditGl(f, "glGetError") == 0U);
+    AuditGl(f, "glCompressedTexSubImage3D", {0x8c1a, 0, 0, 0, 2, 4, 4, 1, 0x83f3, 16, 0});
+    CHECK(AuditGl(f, "glGetError") == 0x0501U);
+    AuditGl(f, "glCompressedTexImage3D", {0x806f, 0, 0x83f3, 4, 4, 2, 0, 32, 16});
+    CHECK(AuditGl(f, "glGetError") == 0x0502U);
+    CHECK(AuditInteger(f, 0x88ef) == pbo);
+    CHECK(AuditInteger(f, 0x0cf5) == 8U);
+    CHECK(AuditInteger(f, 0x0cf2) == 11U);
+    CHECK(AuditInteger(f, 0x0cf4) == 2U);
+    AuditGl(f, "glBindBuffer", {0x88ec, 0});
+    AuditGl(f, "glBindTexture", {0x8c1a, AuditName(f, "glGenTextures")});
+    AuditGl(f, "glTexStorage3D", {0x8c1a, 3, 0x83f2, 4, 4, 2});
+    REQUIRE(AuditGl(f, "glGetError") == 0U);
+    AuditGl(f, "glCompressedTexSubImage3D", {0x8c1a, 2, 0, 0, 1, 1, 1, 1, 0x83f2, 16, f.output.Value()});
+    CHECK(AuditGl(f, "glGetError") == 0U);
+    REQUIRE(f.Call("libEGL.so", "eglMakeCurrent", {1, 0, 0, 0}) == 1U);
+    for (auto context : {second, first})
+        REQUIRE(f.Call("libEGL.so", "eglDestroyContext", {1, context}) == 1U);
     REQUIRE(f.Call("libEGL.so", "eglDestroySurface", {1, surface}) == 1U);
 }
 
@@ -822,10 +913,14 @@ TEST_CASE("BND54 declared ASTC agrees across extension strings formats and uploa
             const auto context = AuditContext(f, version);
             AuditBind(f, context, surface);
             const auto log = f.logger.Snapshot(ogplay::base::LogLevel::info, "runtime.gles.capabilities");
-            REQUIRE_FALSE(log.empty());
-            const auto text = f.logger.RenderText(log.back());
-            const auto native = text.substr(text.find("native_formats="),
-                                            text.find("software_formats=") - text.find("native_formats="));
+            // A missing ASTC capability emits a warning after the snapshot.
+            const auto snapshot = std::find_if(log.rbegin(), log.rend(), [](const auto& entry) {
+                return entry.message == "compressed texture snapshot";
+            });
+            REQUIRE(snapshot != log.rend());
+            const auto field = std::ranges::find(snapshot->fields, "native_formats", &ogplay::base::LogField::key);
+            REQUIRE(field != snapshot->fields.end());
+            const auto& native = std::get<std::string>(field->value);
             const bool usable = policy.astc && native.find(std::to_string(astc_8x8)) != native.npos;
             const ogplay::memory::GuestAddress address{AuditGl(f, "glGetString", {0x1F03})};
             std::string extensions(f.memory.CStringLength(address, 4096, 1), '\0');

@@ -1,5 +1,6 @@
 #include "ogplay/gles/private_buffers.h"
 #include "ogplay/gles/atc.h"
+#include "ogplay/gles/dxt.h"
 #include "gles1_query.h"
 #include "gles1_fixed.h"
 
@@ -318,8 +319,10 @@ void BindAndroidBoundaryGles1FramebufferObject(
         require_frame("glFramebufferTexture2DOES").FramebufferTexture2D(
             a[0], a[1], a[2], a[3], std::bit_cast<std::int32_t>(a[4])); return 0U;
     });
-    extensions.Bind("glGenerateMipmapOES", [require_frame](const auto a, const auto) {
-        require_frame("glGenerateMipmapOES").GenerateMipmap(a[0]); return 0U;
+    extensions.Bind("glGenerateMipmapOES", [require_frame, &core](const auto a, const auto) {
+        core.Shared().RejectDxtUpdate(a[0], 0);
+        require_frame("glGenerateMipmapOES").GenerateMipmap(a[0]);
+        return 0U;
     });
     auto bind_query = [&address_space, require_frame](const char* name, bool framebuffer) {
         return [&address_space, require_frame, name, framebuffer](const auto a,
@@ -761,10 +764,10 @@ void BindAndroidBoundaryGles1Textures(
         return 0U;
     });
     dispatch.Bind(
-        "glCompressedTexImage2D",
-        [&state, &address_space, require_frame](
-            const std::span<const std::uint32_t> arguments,
-            const std::uint64_t thread_id) {
+        "glCompressedTexImage2D", [&state, &address_space, require_frame](
+                                      const std::span<const std::uint32_t> arguments, const std::uint64_t thread_id) {
+            auto& frame = require_frame("glCompressedTexImage2D");
+            state.Shared().ValidateDxt(frame, arguments, false);
             const auto image_size = SignedTextureValue(arguments[6]);
             if (image_size < 0) {
                 throw gles::GlesApiError("glCompressedTexImage2D", 0x0501U);
@@ -772,7 +775,6 @@ void BindAndroidBoundaryGles1Textures(
             auto data = gles::GuestBuffer::Prepare(address_space, memory::GuestAddress{arguments[7]},
                                                    static_cast<std::uint32_t>(image_size),
                                                    gles::GuestTransferDirection::input, true, thread_id);
-            auto& frame = require_frame("glCompressedTexImage2D");
             if (data.IsNull())
                 frame.AllocateCompressedTextureImage2D(
                     arguments[0], SignedTextureValue(arguments[1]), arguments[2], SignedTextureValue(arguments[3]),
@@ -782,8 +784,8 @@ void BindAndroidBoundaryGles1Textures(
                 frame.CompressedTextureImage2D(arguments[0], SignedTextureValue(arguments[1]), arguments[2],
                                                SignedTextureValue(arguments[3]), SignedTextureValue(arguments[4]),
                                                SignedTextureValue(arguments[5]), data.Bytes());
-            GenerateAutomaticMipmap(state, frame, arguments[0],
-                                    SignedTextureValue(arguments[1]));
+            if (!gles::IsDxtFormat(arguments[2]))
+                GenerateAutomaticMipmap(state, frame, arguments[0], SignedTextureValue(arguments[1]));
             state.Shared().SetCompressedImage(arguments[0], SignedTextureValue(arguments[1]), arguments[2],
                                               SignedTextureValue(arguments[3]), SignedTextureValue(arguments[4]));
             return 0U;
@@ -801,6 +803,7 @@ void BindAndroidBoundaryGles1Textures(
                 SignedTextureValue(arguments[7]));
             GenerateAutomaticMipmap(state, frame, arguments[0],
                                     SignedTextureValue(arguments[1]));
+            state.Shared().ForgetDxtLevel(arguments[0], arguments[1]);
             if (SignedTextureValue(arguments[1]) == 0) {
                 state.SetTextureBaseFormat(arguments[0], arguments[2]);
                 state.Shared().SetTextureSize(arguments[0], SignedTextureValue(arguments[5]),
@@ -809,11 +812,10 @@ void BindAndroidBoundaryGles1Textures(
             return 0U;
         });
     dispatch.Bind(
-        "glTexImage2D",
-        [&state, &address_space, require_frame](
-            const std::span<const std::uint32_t> arguments,
-            const std::uint64_t thread_id) {
-            if (gles::IsAtcFormat(arguments[2]) || gles::IsAtcFormat(arguments[6]))
+        "glTexImage2D", [&state, &address_space, require_frame](const std::span<const std::uint32_t> arguments,
+                                                                const std::uint64_t thread_id) {
+            if (gles::IsDxtFormat(arguments[2]) || gles::IsDxtFormat(arguments[6]) || gles::IsAtcFormat(arguments[2]) ||
+                gles::IsAtcFormat(arguments[6]))
                 throw gles::GlesApiError("glTexImage2D", 0x0502U);
             auto pixels = PrepareTexturePixels(
                 address_space, state, "glTexImage2D", arguments, 8U, true,
@@ -829,6 +831,7 @@ void BindAndroidBoundaryGles1Textures(
                     : std::optional<std::span<const std::byte>>(pixels.Bytes()));
             GenerateAutomaticMipmap(state, frame, arguments[0],
                                     SignedTextureValue(arguments[1]));
+            state.Shared().ForgetDxtLevel(arguments[0], arguments[1]);
             if (SignedTextureValue(arguments[1]) == 0) {
                 state.SetTextureBaseFormat(
                     arguments[0], static_cast<std::uint32_t>(
@@ -839,11 +842,11 @@ void BindAndroidBoundaryGles1Textures(
             return 0U;
         });
     dispatch.Bind(
-        "glTexSubImage2D",
-        [&state, &address_space, require_frame](
-            const std::span<const std::uint32_t> arguments,
-            const std::uint64_t thread_id) {
-            if (gles::IsAtcFormat(arguments[6]) || gles::IsAtcFormat(state.TextureBaseFormat(arguments[0]).value_or(0U)))
+        "glTexSubImage2D", [&state, &address_space, require_frame](const std::span<const std::uint32_t> arguments,
+                                                                   const std::uint64_t thread_id) {
+            state.Shared().RejectDxtUpdate(arguments[0], arguments[1]);
+            if (gles::IsDxtFormat(arguments[6]) || gles::IsAtcFormat(arguments[6]) ||
+                gles::IsAtcFormat(state.TextureBaseFormat(arguments[0]).value_or(0U)))
                 throw gles::GlesApiError("glTexSubImage2D", 0x0502U);
             auto pixels = PrepareTexturePixels(
                 address_space, state, "glTexSubImage2D", arguments, 8U, false,

@@ -53,7 +53,23 @@ struct AngleUniformValueCount final {
 };
 
 class AngleFrame final {
+    struct Dxt1Swizzles;
+
 public:
+    // Keep per-texture sampling state in the same share group as the native objects.
+    struct ShareContext final {
+        ShareContext(std::nullptr_t = nullptr) noexcept {}
+
+        explicit ShareContext(const AngleFrame& frame) noexcept
+            : handle(frame.NativeContext()), swizzles(frame.dxt1_swizzles_) {}
+
+        [[nodiscard]] EglHandle Handle() const noexcept { return handle; }
+
+    private:
+        friend class AngleFrame;
+        EglHandle handle{};
+        std::shared_ptr<Dxt1Swizzles> swizzles;
+    };
     [[nodiscard]] int ClientVersion() const noexcept { return lifecycle_.Info().client_version; }
 
     [[nodiscard]] EglDisplayMode DisplayMode() const noexcept { return lifecycle_.Info().display_mode; }
@@ -73,10 +89,10 @@ public:
     ExternalTextureContext UseExternalTexture(const ExternalTextureCall& call);
     void BindEglImage(std::uint32_t target, std::uintptr_t image, bool renderbuffer);
     static AngleFrame CreateContext(std::shared_ptr<EglDisplayResources> display, int client_version,
-                                    EglHandle share_context = 0, bool rgb = false,
+                                    ShareContext share_context = {}, bool rgb = false,
                                     CompressedTexturePolicy textures = {});
     static AngleFrame CreateContext(std::shared_ptr<EglDisplayResources> display, int client_version,
-                                    EglHandle share_context, EglColorFormat format,
+                                    ShareContext share_context, EglColorFormat format,
                                     CompressedTexturePolicy textures = {}, std::uint32_t samples = 0);
     // Publishes the multisampled default framebuffer to the single-sample
     // draw surface. No-op for ordinary contexts or when not current.
@@ -84,7 +100,7 @@ public:
     void BindSurfaces(std::shared_ptr<EglSurfaceResources> draw,
                       std::shared_ptr<EglSurfaceResources> read);
     static AngleFrame CreatePbuffer(AngleBackend backend, std::uint32_t width, std::uint32_t height,
-                                    int client_version = 2, EglHandle share_context = 0,
+                                    int client_version = 2, ShareContext share_context = {},
                                     CompressedTexturePolicy textures = {}, EglContextTrace trace = {},
                                     EglDisplayMode display_mode = EglDisplayMode::headless);
 
@@ -414,8 +430,43 @@ public:
 
 private:
     AngleFrame(std::unique_ptr<EglApi> api, EglLifecycle lifecycle, std::uint32_t width, std::uint32_t height,
-               CompressedTexturePolicy textures) noexcept;
-    [[nodiscard]] bool NeedsDxtDecode(std::uint32_t format);
+               CompressedTexturePolicy textures, const ShareContext& share);
+    void DefineDxt1Level(std::uint32_t target, std::int32_t level, std::uint32_t format, bool storage = false);
+    void UpdateTextureSwizzle(std::uint32_t target, std::uint32_t parameter, std::int32_t level = 0,
+                              std::uint32_t format = 0, bool storage = false);
+    [[nodiscard]] bool ReplacesAlpha(std::uint32_t target, std::uint32_t parameter) const;
+    std::shared_ptr<Dxt1Swizzles> dxt1_swizzles_;
+
+    struct Dxt1Levels {
+        std::uint32_t rgb{}, rgba{};
+    };
+
+    struct Dxt1Texture {
+        Dxt1Levels levels;
+        std::unique_ptr<std::array<Dxt1Levels, 6>> faces;
+        bool mixed{}, mixed_faces{};
+        std::uint8_t alpha_mask{};
+    };
+
+    struct Dxt1DrawScope {
+        struct Binding {
+            std::uint32_t unit, target, name;
+        };
+
+        std::vector<Binding> bindings;
+        std::uint32_t active{};
+        std::array<std::uint32_t, 3> empty{};
+        ~Dxt1DrawScope();
+    };
+
+    [[nodiscard]] std::unique_ptr<Dxt1DrawScope> CheckDxt1Samplers() const;
+    void InitDxt1Swizzles(const ShareContext& share);
+    void DeleteDxt1Levels(std::span<const std::uint32_t> names);
+    std::array<Dxt1Texture, 3> default_dxt1_{};
+    std::uint32_t highest_texture_unit_{};
+    bool vulkan_bc1_rgba_{};
+    [[nodiscard]] std::uint32_t NativeCompressedFormat(std::uint32_t format) const;
+    [[nodiscard]] bool NeedsDxtDecode(std::uint32_t target, std::uint32_t format);
     void UploadDxt(std::uint32_t target, std::int32_t level, std::uint32_t format, std::int32_t width,
                    std::int32_t height, std::int32_t layers, std::int32_t border, std::span<const std::byte> bytes,
                    bool sub, std::int32_t x = 0, std::int32_t y = 0, std::int32_t z = 0);

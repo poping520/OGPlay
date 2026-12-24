@@ -32,6 +32,7 @@ void AngleFrame::BindEglImage(const std::uint32_t target, const std::uintptr_t i
         call(target, reinterpret_cast<GLeglImageOES>(image));
     }
     RequireNoError("glEGLImageTarget");
+    if (!renderbuffer) DefineDxt1Level(target, 0, 0, true);
 }
 
 void AngleFrame::TransferPixelBuffer(const PixelBufferOperation operation, const std::span<const std::uint32_t> a) {
@@ -53,7 +54,7 @@ void AngleFrame::TransferPixelBuffer(const PixelBufferOperation operation, const
         const bool sub =
             operation == PixelBufferOperation::compressed_sub2d || operation == PixelBufferOperation::compressed_sub3d;
         const auto format = a[sub ? (array ? 8 : 6) : 2];
-        if (NeedsDxtDecode(format)) {
+        if (NeedsDxtDecode(a[0], format)) {
             const auto size = sub ? (array ? 9U : 7U) : (array ? 7U : 6U);
             if (i(a[size]) < 0) throw GlesApiError("DXT PBO size", GL_INVALID_VALUE);
             // ScopedTightUnpack detaches the buffer only while uploading the decoded pixels.
@@ -105,20 +106,26 @@ void AngleFrame::TransferPixelBuffer(const PixelBufferOperation operation, const
         break;
     case PixelBufferOperation::read: glReadPixels(i(a[0]), i(a[1]), i(a[2]), i(a[3]), a[4], a[5], pointer(a[6])); break;
     case PixelBufferOperation::compressed2d:
-        glCompressedTexImage2D(a[0], i(a[1]), a[2], i(a[3]), i(a[4]), i(a[5]), i(a[6]), pointer(a[7]));
+        glCompressedTexImage2D(a[0], i(a[1]), NativeCompressedFormat(a[2]), i(a[3]), i(a[4]), i(a[5]), i(a[6]),
+                               pointer(a[7]));
         break;
     case PixelBufferOperation::compressed_sub2d:
-        glCompressedTexSubImage2D(a[0], i(a[1]), i(a[2]), i(a[3]), i(a[4]), i(a[5]), a[6], i(a[7]), pointer(a[8]));
+        glCompressedTexSubImage2D(a[0], i(a[1]), i(a[2]), i(a[3]), i(a[4]), i(a[5]), NativeCompressedFormat(a[6]),
+                                  i(a[7]), pointer(a[8]));
         break;
     case PixelBufferOperation::compressed3d:
-        glCompressedTexImage3D(a[0], i(a[1]), a[2], i(a[3]), i(a[4]), i(a[5]), i(a[6]), i(a[7]), pointer(a[8]));
+        glCompressedTexImage3D(a[0], i(a[1]), NativeCompressedFormat(a[2]), i(a[3]), i(a[4]), i(a[5]), i(a[6]), i(a[7]),
+                               pointer(a[8]));
         break;
     case PixelBufferOperation::compressed_sub3d:
-        glCompressedTexSubImage3D(a[0], i(a[1]), i(a[2]), i(a[3]), i(a[4]), i(a[5]), i(a[6]), i(a[7]), a[8], i(a[9]),
-                                  pointer(a[10]));
+        glCompressedTexSubImage3D(a[0], i(a[1]), i(a[2]), i(a[3]), i(a[4]), i(a[5]), i(a[6]), i(a[7]),
+                                  NativeCompressedFormat(a[8]), i(a[9]), pointer(a[10]));
         break;
     }
     RequireNoError("GLES pixel buffer transfer");
+    if (operation == PixelBufferOperation::image2d || operation == PixelBufferOperation::image3d ||
+        operation == PixelBufferOperation::compressed2d || operation == PixelBufferOperation::compressed3d)
+        DefineDxt1Level(a[0], i(a[1]), a[2]);
 }
 
 std::uint32_t AngleFrame::InvokeGles3Scalar(const std::uint16_t id, const std::span<const std::uint32_t> a) {
@@ -144,7 +151,11 @@ std::uint32_t AngleFrame::InvokeGles3Scalar(const std::uint16_t id, const std::s
                             static_cast<GLsizeiptr>(i(a[4])));
         break;
     case 16: glCopyTexSubImage3D(a[0], i(a[1]), i(a[2]), i(a[3]), i(a[4]), i(a[5]), i(a[6]), i(a[7]), i(a[8])); break;
-    case 22: glDrawArraysInstanced(a[0], i(a[1]), i(a[2]), i(a[3])); break;
+    case 22: {
+        const auto mip_scope = CheckDxt1Samplers();
+        glDrawArraysInstanced(a[0], i(a[1]), i(a[2]), i(a[3]));
+        break;
+    }
     case 26: glEndQuery(a[0]); break;
     case 27: glEndTransformFeedback(); break;
     case 29: glFlushMappedBufferRange(a[0], static_cast<GLintptr>(i(a[1])), static_cast<GLsizeiptr>(i(a[2]))); break;
@@ -161,18 +172,22 @@ std::uint32_t AngleFrame::InvokeGles3Scalar(const std::uint16_t id, const std::s
     case 72: glSamplerParameterf(a[0], a[1], f(a[2])); break;
     case 74: glSamplerParameteri(a[0], a[1], i(a[2])); break;
     case 77:
+    case 78: {
         if (const auto& available = TextureCapabilities().available_formats;
             std::find(available.begin(), available.end(), static_cast<std::int32_t>(a[2])) != available.end())
             ValidateCompressedTextureFormat(a[2]);
-        glTexStorage2D(a[0], i(a[1]), NeedsDxtDecode(a[2]) ? GL_RGBA8 : a[2], i(a[3]), i(a[4]));
-        break;
-    case 78:
-        if (const auto& available = TextureCapabilities().available_formats;
-            std::find(available.begin(), available.end(), static_cast<std::int32_t>(a[2])) != available.end())
-            ValidateCompressedTextureFormat(a[2]);
-        if (IsDxtFormat(a[2]) && a[0] == GL_TEXTURE_3D) throw GlesApiError("DXT volume", GL_INVALID_OPERATION);
-        glTexStorage3D(a[0], i(a[1]), NeedsDxtDecode(a[2]) ? GL_RGBA8 : a[2], i(a[3]), i(a[4]), i(a[5]));
-        break;
+        if (id == 78 && IsDxtFormat(a[2]) && a[0] == GL_TEXTURE_3D)
+            throw GlesApiError("DXT volume", GL_INVALID_OPERATION);
+        const bool decoded = NeedsDxtDecode(a[0], a[2]);
+        const auto format = decoded ? GL_RGBA8 : NativeCompressedFormat(a[2]);
+        if (id == 77)
+            glTexStorage2D(a[0], i(a[1]), format, i(a[3]), i(a[4]));
+        else
+            glTexStorage3D(a[0], i(a[1]), format, i(a[3]), i(a[4]), i(a[5]));
+        RequireNoError("GLES3 texture storage");
+        DefineDxt1Level(a[0], 0, decoded ? 0 : a[2], true);
+        return 0;
+    }
     case 81: glUniform1ui(i(a[0]), a[1]); break;
     case 83: glUniform2ui(i(a[0]), a[1], a[2]); break;
     case 85: glUniform3ui(i(a[0]), a[1], a[2], a[3]); break;
@@ -289,7 +304,7 @@ void AngleFrame::InvokeGles3Bytes(const std::uint16_t id, const std::span<const 
         const bool sub = id == 14;
         const auto format = a[sub ? 8 : 2];
         ValidateCompressedTextureFormat(format);
-        if (NeedsDxtDecode(format)) {
+        if (NeedsDxtDecode(a[0], format)) {
             if (a[0] != GL_TEXTURE_2D_ARRAY)
                 throw GlesApiError("DXT array target", a[0] == GL_TEXTURE_3D ? GL_INVALID_OPERATION : GL_INVALID_ENUM);
             const auto i = [&](std::size_t n) { return std::bit_cast<GLint>(a[n]); };
@@ -300,19 +315,21 @@ void AngleFrame::InvokeGles3Bytes(const std::uint16_t id, const std::span<const 
     }
     switch (id) {
     case 13:
-        glCompressedTexImage3D(a[0], static_cast<GLint>(a[1]), a[2], static_cast<GLsizei>(a[3]),
+        glCompressedTexImage3D(a[0], static_cast<GLint>(a[1]), NativeCompressedFormat(a[2]), static_cast<GLsizei>(a[3]),
                                static_cast<GLsizei>(a[4]), static_cast<GLsizei>(a[5]), static_cast<GLint>(a[6]),
                                static_cast<GLsizei>(a[7]), bytes.data());
         break;
     case 14:
         glCompressedTexSubImage3D(a[0], static_cast<GLint>(a[1]), static_cast<GLint>(a[2]), static_cast<GLint>(a[3]),
                                   static_cast<GLint>(a[4]), static_cast<GLsizei>(a[5]), static_cast<GLsizei>(a[6]),
-                                  static_cast<GLsizei>(a[7]), a[8], static_cast<GLsizei>(a[9]), bytes.data());
+                                  static_cast<GLsizei>(a[7]), NativeCompressedFormat(a[8]), static_cast<GLsizei>(a[9]),
+                                  bytes.data());
         break;
     case 67: glProgramBinary(a[0], a[1], bytes.data(), static_cast<GLsizei>(a[3])); break;
     default: throw std::logic_error("GLES3 byte dispatch id is unsupported");
     }
     RequireNoError("GLES3 byte call");
+    if (id == 13) DefineDxt1Level(a[0], static_cast<GLint>(a[1]), a[2]);
 }
 
 std::uintptr_t AngleFrame::FenceSync(const std::uint32_t condition, const std::uint32_t flags) {
@@ -356,6 +373,7 @@ std::vector<std::int32_t> AngleFrame::GetSyncValues(const std::uintptr_t sync, c
 }
 
 void AngleFrame::InvokeGles3Offset(const std::uint16_t id, const std::span<const std::uint32_t> a) {
+    const auto mip_scope = id == 24 || id == 25 ? CheckDxt1Samplers() : nullptr;
     switch (id) {
     case 24:
         glDrawElementsInstanced(a[0], static_cast<GLsizei>(a[1]), a[2],
@@ -461,6 +479,7 @@ void AngleFrame::TextureImage3D(const std::uint16_t id, const std::span<const st
                         static_cast<GLsizei>(a[7]), a[8], a[9], data);
     }
     RequireNoError(id == 76U ? "glTexImage3D" : "glTexSubImage3D");
+    if (id == 76U) DefineDxt1Level(a[0], static_cast<GLint>(a[1]), 0);
 }
 
 std::byte* AngleFrame::MapBufferRange(const std::uint32_t target, const std::int32_t offset, const std::int32_t length,

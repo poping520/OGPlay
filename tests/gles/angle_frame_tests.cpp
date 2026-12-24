@@ -209,8 +209,9 @@ TEST_CASE("ANGLE bounded buffer read observes updates and preserves mappings and
         REQUIRE(frame.UnmapBufferOes(0x8893U));
         CHECK(frame.ReadBufferRange(0x8893U, 5, 4)[2] == std::byte{8});
         frame.ReleaseCurrent();
-        auto shared = ogplay::gles::AngleFrame::CreatePbuffer(
-            {kNativeRenderer, ogplay::gles::AngleDevice::hardware}, 4, 4, version, frame.NativeContext());
+        auto shared =
+            ogplay::gles::AngleFrame::CreatePbuffer({kNativeRenderer, ogplay::gles::AngleDevice::hardware}, 4, 4,
+                                                    version, ogplay::gles::AngleFrame::ShareContext(frame));
         shared.BindBuffer(0x8893U, buffers[1]);
         bytes[2] = std::byte{6};
         shared.BufferSubData(0x8893U, 5, bytes);
@@ -460,8 +461,8 @@ TEST_CASE("ANGLE pbuffer contexts share resources but keep framebuffer content")
     first.Clear(0x00004000U);
     first.ReleaseCurrent();
 
-    auto second = ogplay::gles::AngleFrame::CreatePbuffer(
-        backend, 2, 2, 2, first.NativeContext());
+    auto second =
+        ogplay::gles::AngleFrame::CreatePbuffer(backend, 2, 2, 2, ogplay::gles::AngleFrame::ShareContext(first));
     CHECK(second.IsTexture(textures.front()));
     second.ClearColor(0.0F, 1.0F, 0.0F, 1.0F);
     second.Clear(0x00004000U);
@@ -524,7 +525,7 @@ TEST_CASE("DXT sampled RGBA agrees with the CPU decoder and keeps supported uplo
         REQUIRE(pixels.size() == side * side * 4);
         CHECK(ogplay::base::PerfSnapshot()[counter] - start == (native ? 0U : 1U));
         int rgb = 0, alpha = 0;
-        unsigned mismatches = 0, bc1Black = 0;
+        unsigned mismatches = 0;
         const unsigned step = format <= kDxt1Rgba ? 8U : 16U;
         for (unsigned j = 0; j < side * side; ++j) {
             const auto x = j % side, y = side - 1 - j / side;
@@ -539,13 +540,6 @@ TEST_CASE("DXT sampled RGBA agrees with the CPU decoder and keeps supported uplo
                 const int expected = static_cast<int>((color >> (8 * c)) & 255);
                 const int delta = std::abs(expected - actual);
                 if (!delta) continue;
-                // D3D11 has one BC1 format. Its fourth three-color code can return
-                // transparent black even for RGB. Check this separately from rounding.
-                if (native && kNativeRenderer == AngleRenderer::d3d11 && format == kDxt1Rgb && a <= b && code == 3 &&
-                    c == 3 && actual == 0 && expected == 255) {
-                    ++bc1Black;
-                    continue;
-                }
                 auto& worst = c == 3 ? alpha : rgb;
                 worst = std::max(worst, delta);
                 // D3D11.3 19.5.2: absolute error plus 3% of the channel endpoint
@@ -571,10 +565,198 @@ TEST_CASE("DXT sampled RGBA agrees with the CPU decoder and keeps supported uplo
             }
         }
         MESSAGE("format=" << format << " native=" << native << " max RGB=" << rgb << " max alpha=" << alpha
-                          << " BC1 RGB black alpha differences=" << bc1Black);
+                          << " out of tolerance=" << mismatches);
         CHECK(mismatches == 0);
     }
 }
+
+namespace {
+void CheckDxt1Sampling(const ogplay::gles::AngleBackend backend) {
+    using namespace ogplay::gles;
+    constexpr unsigned tex = 0xde1, swizzleR = 0x8e42, swizzleA = 0x8e45, alpha = 0x1906, red = 0x1903;
+    // Alternate red and selector 3. A linear sample across the center sees half of each.
+    const std::array<std::uint8_t, 8> pattern{0, 0, 0, 0xf8, 0xdd, 0xdd, 0xdd, 0xdd};
+    const auto block = std::as_bytes(std::span(pattern));
+    auto first = AngleFrame::CreatePbuffer(backend, 1, 1, 2);
+    const auto name = first.GenerateTextures(1).front();
+    first.BindTexture(tex, name);
+    first.TextureParameter(tex, 0x2801, 0x2601);
+    first.CompressedTextureImage2D(tex, 0, kDxt1Rgb, 4, 4, 0, block);
+    first.ReleaseCurrent();
+    auto frame = AngleFrame::CreatePbuffer(backend, 1, 1, 3, AngleFrame::ShareContext(first));
+    frame.BindTexture(tex, name);
+    const auto sampler = [&](const std::string& type, const std::string& coord) {
+        const auto vs = frame.CreateShader(0x8b31), fs = frame.CreateShader(0x8b30);
+        const std::string vertex =
+            "#version 300 es\nvoid main(){gl_Position=vec4(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.,0.,1.);}";
+        const std::string fragment = "#version 300 es\nprecision highp float;uniform highp sampler" + type +
+                                     " t;out vec4 c;void main(){c=texture(t," + coord + ");}";
+        frame.ShaderSource(vs, {&vertex, 1});
+        frame.ShaderSource(fs, {&fragment, 1});
+        frame.CompileShader(vs);
+        frame.CompileShader(fs);
+        const auto program = frame.CreateProgram();
+        frame.AttachShader(program, vs);
+        frame.AttachShader(program, fs);
+        frame.LinkProgram(program);
+        REQUIRE(frame.GetProgramParameter(program, 0x8b82) == 1);
+        frame.UseProgram(program);
+    };
+    const auto sample = [&](int r, int a, int g = 0) {
+        frame.DrawArrays(4, 0, 3);
+        const auto pixel = frame.ReadRgba8();
+        REQUIRE(pixel.size() == 4);
+        CHECK(std::abs(pixel[0] - r) <= (r == 128 ? 1 : 0));
+        CHECK(std::abs(pixel[1] - g) <= (g == 128 ? 1 : 0));
+        CHECK(std::abs(pixel[3] - a) <= (a == 128 ? 1 : 0));
+    };
+    sampler("2D", "vec2(.5)");
+    CHECK(frame.GetTextureParameterInteger(tex, swizzleA) == alpha);
+    sample(128, 255);
+    frame.TextureParameterFloat(tex, swizzleR, alpha);
+    frame.TextureParameter(tex, swizzleA, red);
+    CHECK(frame.GetTextureParameterFloat(tex, swizzleR) == alpha);
+    sample(255, 128);
+    frame.TextureParameter(tex, swizzleA, alpha);
+    frame.TextureParameter(tex, swizzleA, 1);  // Explicit ONE must outlive the implicit override.
+    frame.CompressedTextureImage2D(tex, 0, kDxt1Rgba, 4, 4, 0, block);
+    sample(128, 255);
+    frame.TextureParameter(tex, swizzleR, red);
+    frame.TextureParameter(tex, swizzleA, alpha);
+    sample(128, 128);
+    const std::array<std::uint8_t, 8> green{0, 0, 0xe0, 7, 0xdd, 0xdd, 0xdd, 0xdd};
+    const auto other = std::as_bytes(std::span(green));
+    const auto& formats = frame.TextureCapabilities().native_formats;
+    const bool native = std::ranges::binary_search(formats, static_cast<int>(kDxt1Rgb)) &&
+                        std::ranges::binary_search(formats, static_cast<int>(kDxt1Rgba));
+    MESSAGE("DXT1 mip renderer " << frame.GetString(0x1f01) << " native=" << native);
+    constexpr auto counter = static_cast<std::size_t>(ogplay::base::PerfCounter::dxt_decodes);
+    const auto before = ogplay::base::PerfSnapshot()[counter];
+    // With a non-mipmapped filter the base can be sampled independently.
+    for (auto low : {kDxt1Rgb, kDxt1Rgba}) {
+        for (auto high : {kDxt1Rgb, kDxt1Rgba}) {
+            CAPTURE(low);
+            CAPTURE(high);
+            frame.CompressedTextureImage2D(tex, 0, low, 4, 4, 0, block);
+            frame.CompressedTextureImage2D(tex, 1, high, 2, 2, 0, other);
+            for (int base : {0, 1, 0, 1, 0}) {
+                CAPTURE(base);
+                frame.TextureParameter(tex, 0x813c, base);
+                sample(base ? 0 : 128, (base ? high : low) == kDxt1Rgb ? 255 : 128, base ? 128 : 0);
+                CHECK(frame.GetTextureParameterInteger(tex, swizzleA) == alpha);
+            }
+            if (native && low != high) {
+                // A sampler requiring a full chain must still see an incomplete texture.
+                std::array<std::uint32_t, 1> id{};
+                frame.InvokeGles3Names(32, id);
+                frame.TextureParameter(tex, 0x813d, 1);
+                static_cast<void>(frame.InvokeGles3Scalar(4, std::array<unsigned, 2>{0, id[0]}));
+                frame.ActiveTexture(0x84c1);
+                sample(0, 255);
+                CHECK(frame.GetIntegers(0x84e0, 1)[0] == 0x84c1);
+                frame.ActiveTexture(0x84c0);
+                CHECK(frame.GetIntegers(0x8069, 1)[0] == static_cast<int>(name));
+                frame.TextureParameter(tex, 0x813d, 0);
+                sample(128, low == kDxt1Rgb ? 255 : 128);
+                frame.TextureParameter(tex, 0x813d, 1000);
+                frame.InvokeGles3Names(18, id);
+                sample(128, low == kDxt1Rgb ? 255 : 128);
+            }
+        }
+    }
+    if (native) CHECK(ogplay::base::PerfSnapshot()[counter] == before);
+
+    const auto pbo = frame.GenerateBuffers(1).front();
+    frame.BindBuffer(0x88ec, pbo);
+    std::array<std::byte, 16> data{};
+    std::copy(block.begin(), block.end(), data.begin() + 8);
+    frame.BufferData(0x88ec, 16, std::span<const std::byte>(data), 0x88e4);
+    using Op = AngleFrame::PixelBufferOperation;
+    frame.TransferPixelBuffer(Op::compressed2d, std::array<unsigned, 8>{tex, 0, kDxt1Rgb, 4, 4, 0, 8, 8});
+    sample(128, 255);
+    CHECK_THROWS_AS(frame.TextureParameter(tex, swizzleA, 0xdead), GlesApiError);
+    CHECK(frame.GetTextureParameterInteger(tex, swizzleA) == alpha);
+    sample(128, 255);
+    frame.TransferPixelBuffer(Op::compressed_sub2d, std::array<unsigned, 9>{tex, 0, 0, 0, 4, 4, kDxt1Rgb, 8, 0});
+    sample(0, 255);
+    CHECK(frame.BoundBuffer(0x88ec) == pbo);
+    frame.BindBuffer(0x88ec, 0);
+    const std::array<std::byte, 4> clear{};
+    frame.TextureImage2D(tex, 0, 0x1908, 1, 1, 0, 0x1908, 0x1401, clear);
+    sample(0, 0);
+
+    frame.BindTexture(tex, frame.GenerateTextures(1).front());
+    frame.TextureParameter(tex, 0x2801, 0x2601);
+    static_cast<void>(frame.InvokeGles3Scalar(77, std::array<unsigned, 5>{tex, 2, kDxt1Rgb, 4, 4}));
+    frame.CompressedTextureSubImage2D(tex, 1, 0, 0, 2, 2, kDxt1Rgb, block);
+    frame.TextureParameter(tex, 0x813c, 1);
+    sample(128, 255);
+
+    constexpr unsigned array = 0x8c1a, cube = 0x8513;
+    frame.BindTexture(array, frame.GenerateTextures(1).front());
+    frame.TextureParameter(array, 0x2801, 0x2601);
+    static_cast<void>(frame.InvokeGles3Scalar(78, std::array<unsigned, 6>{array, 2, kDxt1Rgb, 4, 4, 2}));
+    frame.InvokeGles3Bytes(14, std::array<unsigned, 11>{array, 0, 0, 0, 1, 4, 4, 1, kDxt1Rgb, 8, 0}, block);
+    sampler("2DArray", "vec3(.5,.5,1.)");
+    sample(128, 255);
+    frame.BindBuffer(0x88ec, pbo);
+    frame.TransferPixelBuffer(Op::compressed_sub3d,
+                              std::array<unsigned, 11>{array, 1, 0, 0, 1, 2, 2, 1, kDxt1Rgb, 8, 8});
+    CHECK(frame.BoundBuffer(0x88ec) == pbo);
+    frame.BindBuffer(0x88ec, 0);
+    frame.TextureParameter(array, 0x813c, 1);
+    sample(128, 255);
+    frame.BindTexture(cube, frame.GenerateTextures(1).front());
+    frame.TextureParameter(cube, 0x2801, 0x2601);
+    for (unsigned face = 0x8515; face <= 0x851a; ++face)
+        frame.CompressedTextureImage2D(face, 0, kDxt1Rgb, 4, 4, 0, block);
+    sampler("Cube", "vec3(0.,0.,-1.)");
+    sample(128, 255);
+    if (backend.renderer == AngleRenderer::vulkan && native) {
+        frame.CompressedTextureImage2D(0x851a, 0, kDxt1Rgba, 4, 4, 0, other);
+        sample(0, 255);
+        for (unsigned face = 0x8515; face <= 0x851a; ++face)
+            frame.CompressedTextureImage2D(face, 1, kDxt1Rgba, 2, 2, 0, other);
+        frame.CompressedTextureImage2D(0x851a, 0, kDxt1Rgb, 4, 4, 0, block);
+        frame.TextureParameterFloat(cube, 0x813c, 1);
+        sample(0, 128, 128);
+        frame.TextureParameterFloat(cube, 0x813c, 0);
+        sample(128, 255);
+        frame.BindTexture(array, frame.GenerateTextures(1).front());
+        frame.TextureParameter(array, 0x2801, 0x2601);
+        frame.InvokeGles3Bytes(13, std::array<unsigned, 9>{array, 0, kDxt1Rgba, 4, 4, 1, 0, 8, 0}, other);
+        frame.BindBuffer(0x88ec, pbo);
+        frame.TransferPixelBuffer(Op::compressed3d, std::array<unsigned, 9>{array, 1, kDxt1Rgb, 2, 2, 1, 0, 8, 8});
+        frame.BindBuffer(0x88ec, 0);
+        sampler("2DArray", "vec3(.5,.5,0.)");
+        sample(0, 128, 128);
+        frame.TextureParameter(array, 0x813c, 1);
+        sample(128, 255);
+        frame.TextureParameter(array, 0x813c, 0);
+        sample(0, 128, 128);
+        CHECK(ogplay::base::PerfSnapshot()[counter] == before);
+    }
+    CHECK(frame.GetError() == 0);
+}
+}  // namespace
+
+TEST_CASE("DXT1 RGB stays opaque with filtering, guest swizzles, shared redefinition and PBO updates") {
+    if (ogplay::gles::IsNativeAngleEglAvailable())
+        CheckDxt1Sampling({kNativeRenderer, ogplay::gles::AngleDevice::hardware});
+}
+
+#if defined(_WIN32)
+TEST_CASE("DXT1 Vulkan preserves RGB and RGBA mips across base level switches") {
+    using namespace ogplay::gles;
+    if (!IsNativeAngleEglAvailable()) return;
+    try {
+        CheckDxt1Sampling({AngleRenderer::vulkan, AngleDevice::hardware});
+    } catch (const EglLifecycleError& e) {
+        if (e.Operation() != EglOperation::initialize && e.Operation() != EglOperation::get_platform_display) throw;
+        MESSAGE("Hardware Vulkan display unavailable, EGL error " << e.NativeError());
+    }
+}
+#endif
 
 TEST_CASE("ATC fallback samples real textures and preserves PBO and unpack state") {
     if (!ogplay::gles::IsNativeAngleEglAvailable()) return;

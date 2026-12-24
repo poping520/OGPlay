@@ -837,7 +837,8 @@ std::uint32_t EglModule::ExecuteExport(const A32CallFrame& call) {
         state.gles1_draw.Reset();
         try {
             EnsureNativeDisplayLocked();
-            const auto share_native = args[2] == 0U ? 0U : contexts_.at(args[2]).frame->NativeContext();
+            const auto share_native = args[2] == 0U ? gles::AngleFrame::ShareContext{}
+                                                    : gles::AngleFrame::ShareContext(*contexts_.at(args[2]).frame);
             state.frame = std::make_unique<gles::AngleFrame>(gles::AngleFrame::CreateContext(
                 native_display_, static_cast<int>(version == 1U ? 2U : version), share_native, ColorFormat(args[1]),
                 graphics.compressed_texture_policy,

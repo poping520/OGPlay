@@ -402,6 +402,7 @@ ogplay_add_module(ogplay_gles Gles
     $<TARGET_OBJECTS:ogplay_pvrtc_vendor>
     src/gles/angle_backend.cpp
     src/gles/angle_frame.cpp
+    src/gles/angle_frame_dxt1.cpp
     src/gles/angle_frame_framebuffer.cpp
     src/gles/angle_frame_gles3.cpp
     src/gles/angle_frame_shader.cpp

@@ -193,7 +193,7 @@ TEST_CASE("GPU selection Windows policies preserve actual adapter identity acros
         CHECK(rgba[1] == 255);
         // Collector-style shared context creation must retain the same display/device.
         auto shared = std::async(std::launch::async, [&] {
-            auto collector = AngleFrame::CreatePbuffer(backend, 1, 1, 2, frame.NativeContext());
+            auto collector = AngleFrame::CreatePbuffer(backend, 1, 1, 2, ogplay::gles::AngleFrame::ShareContext(frame));
             if (collector.NativeDisplay() != frame.NativeDisplay() || !collector.HostDevice() ||
                 collector.HostDevice()->luid != adapter.luid)
                 throw std::runtime_error("collector selected a different GPU");

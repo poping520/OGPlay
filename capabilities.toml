@@ -1037,7 +1037,7 @@ note = "进程创建前按清单明确单族、设备预设、all 的顺序选�
 [gles.dxt_decode_fallback]
 status = "partial"
 test = "tests/gles/dxt_tests.cpp; tests/gles/angle_frame_tests.cpp#DXT; tests/runtime/boundary/integration/android_gles_texture_formats_tests.cpp#S3TC; tests/runtime/boundary/integration/android_gles_texture_formats_tests.cpp#DXT"
-note = "DXT1 RGB/RGBA、DXT3、DXT5 按格式优先原生，无原生能力时展开为 RGBA8。支持 2D、立方体面、显式 mip 级、子图、PBO 和 GLES3 二维数组与不可变存储。Android Mali 实测软解，Windows RTX 实测原生；D3D11 原生 DXT1 RGB 三色模式索引 3 的 alpha 有差异。不提供编码或体纹理。"
+note = "DXT1 RGB/RGBA、DXT3、DXT5 按格式优先原生，无原生能力时展开为 RGBA8。支持 2D、立方体面、显式 mip 级、子图、PBO 和 GLES3 二维数组与不可变存储。Android Mali 实测软解，Windows RTX 实测原生。D3D11 用 ES3 通道映射保持原生 DXT1 RGB 二维纹理不透明，立方体、数组或宿主仅 ES2 时该格式走软件。Vulkan 原生 DXT1 RGB/RGBA 共用 BC1 RGBA 存储，保留各 mip 的 alpha 和采样完整性。不提供编码或体纹理。"
 
 [gles.paletted_texture_decode]
 status = "complete"

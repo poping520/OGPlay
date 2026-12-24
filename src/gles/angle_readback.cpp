@@ -79,7 +79,7 @@ class AsyncAngleReadback::Impl final {
 public:
     Impl(const AngleFrame& source, Publish publish, EglContextTrace trace)
         : info_(source.Info()), backend_(source.Backend()), version_(source.ClientVersion()),
-          display_mode_(source.DisplayMode()), context_(source.NativeContext()), surface_(source.NativeSurface()),
+          display_mode_(source.DisplayMode()), context_(source), surface_(source.NativeSurface()),
           display_(source.NativeDisplay()), publish_(std::move(publish)), trace_(trace) {
 #if OGPLAY_HAS_ANGLE
         reverse_ = HasToken(reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS)),
@@ -101,7 +101,7 @@ public:
     ~Impl() { Stop(); }
     bool Matches(const AngleFrame& source) const noexcept {
         const auto info = source.Info();
-        return source.NativeContext() == context_ && source.NativeSurface() == surface_ &&
+        return source.NativeContext() == context_.Handle() && source.NativeSurface() == surface_ &&
                source.NativeDisplay() == display_ && info.width == info_.width && info.height == info_.height;
     }
 
@@ -118,7 +118,7 @@ public:
             });
             if (failure_) std::rethrow_exception(failure_);
             if (stopping_) return false;
-            if (reinterpret_cast<EglHandle>(eglGetCurrentContext()) != context_ ||
+            if (reinterpret_cast<EglHandle>(eglGetCurrentContext()) != context_.Handle() ||
                 reinterpret_cast<EglHandle>(eglGetCurrentSurface(EGL_DRAW)) != surface_) {
                 throw std::logic_error("presentation producer context/surface is not current");
             }
@@ -282,7 +282,8 @@ private:
     AngleBackend backend_;
     int version_;
     EglDisplayMode display_mode_;
-    EglHandle context_, surface_, display_;
+    AngleFrame::ShareContext context_;
+    EglHandle surface_, display_;
     Publish publish_;
     EglContextTrace trace_;
     mutable std::mutex mutex_;

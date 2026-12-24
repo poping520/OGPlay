@@ -450,6 +450,16 @@ const CompressedTextureCapabilities& AngleFrame::TextureCapabilities() {
             glGetIntegerv(GL_COMPRESSED_TEXTURE_FORMATS, formats.data());
             RequireNoError("glGetIntegerv compressed formats");
         }
+        // ES2 guests normally run on ANGLE ES3. A true ES2 D3D11 context
+        // has no texture swizzle to make native BC1 RGB opaque.
+        if (Backend().renderer == AngleRenderer::d3d11 && !GetString(GL_VERSION).starts_with("OpenGL ES 3"))
+            std::erase(formats, static_cast<std::int32_t>(kDxt1Rgb));
+        // Only alias native Vulkan BC1 when both variants and channel swizzles exist.
+        vulkan_bc1_rgba_ = Backend().renderer == AngleRenderer::vulkan &&
+                           std::ranges::find(formats, static_cast<GLint>(kDxt1Rgb)) != formats.end() &&
+                           std::ranges::find(formats, static_cast<GLint>(kDxt1Rgba)) != formats.end() &&
+                           GetString(GL_VERSION).starts_with("OpenGL ES 3");
+        if (Backend().renderer == AngleRenderer::vulkan && !vulkan_bc1_rgba_) dxt1_swizzles_.reset();
         texture_capabilities_ = BuildCompressedTextureCapabilities(formats, texture_policy_, ClientVersion());
     }
     return *texture_capabilities_;

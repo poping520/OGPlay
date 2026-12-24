@@ -172,25 +172,23 @@ ExternalTextureContext AngleFrame::UseExternalTexture(const ExternalTextureCall&
 }
 
 AngleFrame AngleFrame::CreatePbuffer(const AngleBackend backend, const std::uint32_t width, const std::uint32_t height,
-                                     const int client_version, const EglHandle share_context,
+                                     const int client_version, const ShareContext share_context,
                                      const CompressedTexturePolicy textures, EglContextTrace trace,
                                      EglDisplayMode display_mode) {
     auto api = CreateNativeAngleEglApi(trace, display_mode);
-    auto lifecycle = EglLifecycle::CreatePbuffer(
-        *api, backend, width, height, client_version, share_context);
-    return AngleFrame(std::move(api), std::move(lifecycle), width, height, textures);
+    auto lifecycle = EglLifecycle::CreatePbuffer(*api, backend, width, height, client_version, share_context.handle);
+    return AngleFrame(std::move(api), std::move(lifecycle), width, height, textures, share_context);
 }
 
 AngleFrame AngleFrame::CreateContext(std::shared_ptr<EglDisplayResources> display, const int client_version,
-                                     const EglHandle share_context, const bool rgb,
+                                     const ShareContext share_context, const bool rgb,
                                      const CompressedTexturePolicy textures) {
-    auto lifecycle = EglLifecycle::CreateContext(std::move(display), client_version,
-                                                 share_context, rgb);
-    return AngleFrame(nullptr, std::move(lifecycle), 0U, 0U, textures);
+    auto lifecycle = EglLifecycle::CreateContext(std::move(display), client_version, share_context.handle, rgb);
+    return AngleFrame(nullptr, std::move(lifecycle), 0U, 0U, textures, share_context);
 }
 
 AngleFrame AngleFrame::CreateContext(std::shared_ptr<EglDisplayResources> display, const int client_version,
-                                     const EglHandle share_context, const EglColorFormat format,
+                                     const ShareContext share_context, const EglColorFormat format,
                                      const CompressedTexturePolicy textures, const std::uint32_t samples) {
     const bool packed=format==EglColorFormat::rgb565 && display->UsesPackedRgbFramebuffer();
     if (samples != 0U && (client_version > 2 || display->MultisampleCount(format) != samples))
@@ -200,8 +198,8 @@ AngleFrame AngleFrame::CreateContext(std::shared_ptr<EglDisplayResources> displa
         depth = display->ConfigAttribute(0x3025U, format);
         stencil = display->ConfigAttribute(0x3026U, format);
     }
-    auto lifecycle=EglLifecycle::CreateContext(std::move(display),client_version,share_context,format);
-    AngleFrame result(nullptr, std::move(lifecycle), 0, 0, textures);
+    auto lifecycle = EglLifecycle::CreateContext(std::move(display), client_version, share_context.handle, format);
+    AngleFrame result(nullptr, std::move(lifecycle), 0, 0, textures, share_context);
     result.packed_default_ = packed;
     result.private_default_ = packed || samples != 0U;
     result.multisample_samples_ = samples;
@@ -239,9 +237,11 @@ void AngleFrame::BindSurfaces(std::shared_ptr<EglSurfaceResources> draw,
 }
 
 AngleFrame::AngleFrame(std::unique_ptr<EglApi> api, EglLifecycle lifecycle, const std::uint32_t width,
-                       const std::uint32_t height, const CompressedTexturePolicy textures) noexcept
+                       const std::uint32_t height, const CompressedTexturePolicy textures, const ShareContext& share)
     : api_(std::move(api)), lifecycle_(std::move(lifecycle)), texture_policy_(textures), width_(width),
-      height_(height) {}
+      height_(height) {
+    InitDxt1Swizzles(share);
+}
 
 AngleFrame::~AngleFrame() = default;
 AngleFrame::AngleFrame(AngleFrame&&) noexcept = default;
@@ -805,6 +805,7 @@ void AngleFrame::DeleteTextures(const std::span<const std::uint32_t> textures) {
 #if OGPLAY_HAS_ANGLE
     glDeleteTextures(static_cast<GLsizei>(textures.size()), textures.data());
     RequireNoError("glDeleteTextures");
+    DeleteDxt1Levels(textures);
 #else
     throw EglLifecycleError(EglOperation::unavailable, 0);
 #endif
@@ -813,6 +814,7 @@ void AngleFrame::DeleteTextures(const std::span<const std::uint32_t> textures) {
 void AngleFrame::ActiveTexture(const std::uint32_t texture) {
 #if OGPLAY_HAS_ANGLE
     glActiveTexture(texture); RequireNoError("glActiveTexture");
+    highest_texture_unit_ = std::max(highest_texture_unit_, texture - GL_TEXTURE0);
 #else
     static_cast<void>(texture); throw EglLifecycleError(EglOperation::unavailable, 0);
 #endif
@@ -842,6 +844,7 @@ void AngleFrame::TextureParameter(const std::uint32_t target,
 #if OGPLAY_HAS_ANGLE
     glTexParameteri(target, parameter, value);
     RequireNoError("glTexParameteri");
+    UpdateTextureSwizzle(target, parameter);
 #else
     static_cast<void>(target); static_cast<void>(parameter); static_cast<void>(value);
     throw EglLifecycleError(EglOperation::unavailable, 0);
@@ -854,6 +857,7 @@ void AngleFrame::TextureParameterFloat(const std::uint32_t target,
 #if OGPLAY_HAS_ANGLE
     glTexParameterf(target, parameter, value);
     RequireNoError("glTexParameterf");
+    UpdateTextureSwizzle(target, parameter);
 #else
     static_cast<void>(target);
     static_cast<void>(parameter);
@@ -870,7 +874,7 @@ std::int32_t AngleFrame::GetTextureParameterInteger(
     GLint value{};
     glGetTexParameteriv(target, parameter, &value);
     RequireNoError("glGetTexParameteriv");
-    return value;
+    return ReplacesAlpha(target, parameter) ? GL_ALPHA : value;
 #else
     static_cast<void>(target); static_cast<void>(parameter);
     throw EglLifecycleError(EglOperation::unavailable, 0);
@@ -885,7 +889,7 @@ float AngleFrame::GetTextureParameterFloat(
     GLfloat value{};
     glGetTexParameterfv(target, parameter, &value);
     RequireNoError("glGetTexParameterfv");
-    return value;
+    return ReplacesAlpha(target, parameter) ? GL_ALPHA : value;
 #else
     static_cast<void>(target); static_cast<void>(parameter);
     throw EglLifecycleError(EglOperation::unavailable, 0);
@@ -913,6 +917,7 @@ void AngleFrame::TextureImage2D(
     glTexImage2D(target, level, internal_format, width, height, border, format, type,
                  pixels.has_value() ? pixels->data() : nullptr);
     RequireNoError("glTexImage2D");
+    DefineDxt1Level(target, level, 0);
 #else
     static_cast<void>(target); static_cast<void>(level); static_cast<void>(internal_format);
     static_cast<void>(width); static_cast<void>(height); static_cast<void>(border);
@@ -922,7 +927,10 @@ void AngleFrame::TextureImage2D(
 #endif
 }
 
-bool AngleFrame::NeedsDxtDecode(const std::uint32_t format) {
+bool AngleFrame::NeedsDxtDecode(const std::uint32_t target, const std::uint32_t format) {
+    // The pinned D3D11 swizzle blit does not cover all cube faces or all layers
+    // of array mips. Keep the backing format stable across storage and updates.
+    if (format == kDxt1Rgb && Backend().renderer == AngleRenderer::d3d11 && target != GL_TEXTURE_2D) return true;
     return IsDxtFormat(format) &&
            !std::ranges::binary_search(TextureCapabilities().native_formats, static_cast<std::int32_t>(format));
 }
@@ -959,6 +967,7 @@ void AngleFrame::UploadDxt(const std::uint32_t target, const std::int32_t level,
             glTexImage2D(target, level, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.get());
     }
     RequireNoError("decoded DXT upload");
+    if (!sub) DefineDxt1Level(target, level, 0);
 }
 
 void AngleFrame::CompressedTextureImage2D(
@@ -968,7 +977,7 @@ void AngleFrame::CompressedTextureImage2D(
     const std::span<const std::byte> data) {
 #if OGPLAY_HAS_ANGLE
     ValidateCompressedTextureFormat(internal_format);
-    if (NeedsDxtDecode(internal_format)) {
+    if (NeedsDxtDecode(target, internal_format)) {
         if (target != GL_TEXTURE_2D &&
             (target < GL_TEXTURE_CUBE_MAP_POSITIVE_X || target > GL_TEXTURE_CUBE_MAP_NEGATIVE_Z))
             throw GlesApiError("DXT 2D target", GL_INVALID_ENUM);
@@ -990,6 +999,7 @@ void AngleFrame::CompressedTextureImage2D(
         glTexImage2D(target, level, GL_RGBA, width, height, border,
                      GL_RGBA, GL_UNSIGNED_BYTE, rgba.empty() ? nullptr : rgba.data());
         RequireNoError("glTexImage2D decoded ATC");
+        DefineDxt1Level(target, level, 0);
         return;
     }
     if (IsPalettedFormat(internal_format)) {
@@ -1011,6 +1021,7 @@ void AngleFrame::CompressedTextureImage2D(
             glTexImage2D(target, static_cast<GLint>(index), static_cast<GLint>(layout.format), extent(width),
                          extent(height), 0, layout.format, layout.type, pixels.empty() ? nullptr : pixels.data());
             RequireNoError("glTexImage2D decoded palette");
+            DefineDxt1Level(target, static_cast<GLint>(index), 0);
         }
         return;
     }
@@ -1042,10 +1053,11 @@ void AngleFrame::CompressedTextureImage2D(
             glTexImage2D(target, level, GL_RGBA, width, height, border,
                          GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
             RequireNoError("glTexImage2D decoded PVRTC");
+            DefineDxt1Level(target, level, 0);
             return;
         }
     }
-    auto host_format = internal_format;
+    auto host_format = NativeCompressedFormat(internal_format);
     if (internal_format == kEtc1Rgb8Oes) {
         const auto* extensions = reinterpret_cast<const char*>(
             glGetString(GL_EXTENSIONS));
@@ -1064,6 +1076,7 @@ void AngleFrame::CompressedTextureImage2D(
             glTexImage2D(target, level, GL_RGBA, width, height, border,
                              GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
                 RequireNoError("glTexImage2D decoded ETC1");
+                DefineDxt1Level(target, level, 0);
                 return;
             }
             host_format = kEtc1Rgb8LossyDecodeAngle;
@@ -1072,6 +1085,7 @@ void AngleFrame::CompressedTextureImage2D(
     glCompressedTexImage2D(target, level, host_format, width, height, border,
                            static_cast<GLsizei>(data.size()), data.data());
     RequireNoError("glCompressedTexImage2D");
+    DefineDxt1Level(target, level, internal_format);
 #else
     static_cast<void>(target); static_cast<void>(level); static_cast<void>(internal_format);
     static_cast<void>(width); static_cast<void>(height); static_cast<void>(border);
@@ -1101,6 +1115,7 @@ void AngleFrame::CopyTextureImage2D(
     WithDefaultReadSurface(lifecycle_, multisample_samples_ != 0U, [&] {
         glCopyTexImage2D(target, level, internal_format, x, y, width, height, border);
         RequireNoError("glCopyTexImage2D");
+        DefineDxt1Level(target, level, 0);
     });
 #else
     static_cast<void>(target); static_cast<void>(level); static_cast<void>(internal_format);
@@ -1135,7 +1150,7 @@ void AngleFrame::CompressedTextureSubImage2D(
     const std::uint32_t format, const std::span<const std::byte> data) {
 #if OGPLAY_HAS_ANGLE
     ValidateCompressedTextureFormat(format);
-    if (NeedsDxtDecode(format)) {
+    if (NeedsDxtDecode(target, format)) {
         if (target != GL_TEXTURE_2D &&
             (target < GL_TEXTURE_CUBE_MAP_POSITIVE_X || target > GL_TEXTURE_CUBE_MAP_NEGATIVE_Z))
             throw GlesApiError("DXT 2D target", GL_INVALID_ENUM);
@@ -1170,7 +1185,7 @@ void AngleFrame::CompressedTextureSubImage2D(
         RequireNoError("glTexSubImage2D decoded PVRTC");
         return;
     }
-    auto host_format = format;
+    auto host_format = NativeCompressedFormat(format);
     if (format == kEtc1Rgb8Oes &&
         !HasExtension(extensions, "GL_OES_compressed_ETC1_RGB8_texture")) {
         if (!HasExtension(extensions, "GL_ANGLE_lossy_etc_decode")) {
@@ -1307,6 +1322,7 @@ void AngleFrame::UniformMatrix3(const std::int32_t location,
 void AngleFrame::DrawArrays(const std::uint32_t mode, const std::int32_t first,
                             const std::int32_t count) {
 #if OGPLAY_HAS_ANGLE
+    const auto mip_scope = CheckDxt1Samplers();
     glDrawArrays(mode, first, count);
     RequireNoError("glDrawArrays");
 #else
@@ -1320,6 +1336,7 @@ void AngleFrame::DrawElements(const std::uint32_t mode,
                               const std::uint32_t type,
                               const std::uint32_t offset) {
 #if OGPLAY_HAS_ANGLE
+    const auto mip_scope = CheckDxt1Samplers();
     glDrawElements(mode, count, type, reinterpret_cast<const void*>(
                                          static_cast<std::uintptr_t>(offset)));
     RequireNoError("glDrawElements");

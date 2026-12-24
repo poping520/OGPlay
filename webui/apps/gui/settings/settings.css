@@ -225,10 +225,13 @@ details.credit details.credit { background: rgba(255,255,255,.04); }
 .cfg-foot kbd { padding: 1px 5px; border-radius: 5px; background: rgba(255,255,255,.08); color: var(--dim); font: 10px var(--code); }
 .note-text { margin-left: auto; color: var(--dim); white-space: nowrap; }
 
-/* toast + unsaved dialog */
-.toast { position: fixed; left: 50%; bottom: 66px; z-index: 20; display: flex; align-items: center; gap: 10px; padding: 10px 18px; border-radius: 999px; transform: translateX(-50%);
-  background: rgba(20,26,42,.95); box-shadow: 0 14px 40px rgba(0,0,0,.45), inset 0 0 0 1px var(--line); font-weight: 800; font-size: 13px; animation: cfg-toast .25s cubic-bezier(.2,.8,.2,1); }
-.toast i { width: 8px; height: 8px; border-radius: 50%; background: var(--ready); box-shadow: 0 0 8px var(--ready); }
+/* toast: a white card floating over the page, centred in the window; + unsaved dialog */
+.toast { position: fixed; left: 50%; top: 80px; z-index: 20; display: flex; align-items: center; gap: 12px; box-sizing: border-box; width: max-content; max-width: min(560px, calc(100vw - 32px)); padding: 12px 22px 12px 12px; border-radius: 22px; transform: translateX(-50%);
+  background: linear-gradient(#fff 55%, #eef1f8); box-shadow: 0 2px 4px rgba(0,0,0,.3), 0 14px 28px rgba(0,0,0,.5), 0 36px 80px 8px rgba(0,0,0,.7), inset 0 -2px 0 rgba(20,26,42,.1);
+  color: #171c2b; font-weight: 800; font-size: 15px; animation: cfg-toast .42s cubic-bezier(.2,1.4,.4,1); }
+.toast i { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: 11px; background: #1fb866; color: #fff; font-size: 18px; }
+.toast span { min-width: 0; line-height: 1.5; white-space: pre-line; overflow-wrap: anywhere; }
+.toast.failed i { background: var(--yellow); color: #2a2000; }
 .cfg dialog { width: min(460px, calc(100vw - 48px)); padding: 26px 28px 22px; border: 0; border-radius: 26px; background: var(--panel); color: var(--ink); font-family: var(--font);
   box-shadow: 0 30px 80px rgba(0,0,0,.55), inset 0 0 0 1px var(--line); }
 .cfg dialog[open] { animation: cfg-rise .25s cubic-bezier(.2,.8,.2,1); }
@@ -240,7 +243,7 @@ details.credit details.credit { background: rgba(255,255,255,.04); }
 .cfg dialog li { padding: 4px 10px; border-radius: 8px; background: var(--glass); font-size: 12px; font-weight: 800; color: var(--soft); }
 .cfg dialog .acts { display: flex; justify-content: flex-end; gap: 10px; margin-top: 22px; }
 @keyframes cfg-rise { from { transform: translateY(12px); opacity: 0; } }
-@keyframes cfg-toast { from { transform: translate(-50%, 12px); opacity: 0; } }
+@keyframes cfg-toast { from { transform: translate(-50%, -28px) scale(.94); opacity: 0; } }
 @media (max-width: 1240px) {
   .cfg { grid-template-columns: 250px minmax(0, 1fr); } .cfg .brand { width: 186px; } .legend { display: none; }
   .row { grid-template-columns: auto minmax(0, 1fr) minmax(250px, max-content); } .sel, .step, .range { width: 196px; }
@@ -352,8 +355,9 @@ details.credit details.credit { background: rgba(255,255,255,.04); }
 .skin-glass .term .p { color: var(--mint); } .skin-glass .term .f { color: #ffb8f0; }
 /* footer, toast, dialog */
 .skin-glass .cfg-foot { border-top-color: rgba(255,255,255,.1); }
-.skin-glass .toast { background: rgba(255,255,255,.95); color: #3a1290; border-radius: 16px; }
-.skin-glass .toast i { background: #19c7a8; box-shadow: none; }
+.skin-glass .toast { box-shadow: 0 2px 4px rgba(20,4,60,.25), 0 14px 28px rgba(20,4,60,.4), 0 36px 80px 8px rgba(20,4,60,.6), inset 0 -2px 0 rgba(58,18,144,.1); color: #3a1290; }
+.skin-glass .toast i { background: #19c7a8; }
+.skin-glass .toast.failed i { background: #ff7a2d; color: #fff; }
 .cfg.skin-glass dialog { border-radius: 30px; }
 .cfg.skin-glass dialog .kicker { color: #ffd65c; }
 .cfg.skin-glass dialog li { background: rgba(255,255,255,.12); }

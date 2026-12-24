@@ -60,7 +60,8 @@ export function Paths({ rows }: { rows: [string, string][] }) {
 // Display width in Latin-letter units: wide (CJK) characters count twice, so both languages pick the same control.
 const textWidth = (text: string) => [...text].reduce((width, char) => width + (/[\u2e80-\u9fff\uff00-\uffef]/.test(char) ? 2 : 1), 0);
 // Typed text, numbers and slider drags are written once the edit ends (Enter, leaving the field or releasing the
-// slider), not on every keystroke; Esc drops the edit.
+// slider), not on every keystroke; Esc drops the edit. The commit is onChangeCapture because preact/compat (loaded for
+// createPortal) turns a plain onChange on these inputs into an input listener, which would run on every keystroke.
 function useTyped(value: string, commit: (text: string) => void) {
   const [text, setText] = useState<string | null>(null);
   const edit = useRef<string | null>(null);
@@ -68,7 +69,7 @@ function useTyped(value: string, commit: (text: string) => void) {
   return { shown: text ?? value, events: {
     onInput: (event: Event) => set((event.currentTarget as HTMLInputElement).value),
     onKeyDown: (event: KeyboardEvent) => { if (event.key === 'Escape') set(null); },
-    onChange: () => { const typed = edit.current; set(null); if (typed !== null) commit(typed); },
+    onChangeCapture: () => { const typed = edit.current; set(null); if (typed !== null) commit(typed); },
     onBlur: () => set(null),
   } };
 }
@@ -288,22 +289,32 @@ function ConfirmedPathRow({ field, model, saving, focused, focus, change, browse
 }
 
 // ---------------------------------------------------------------- toast
-export function useToast(): [string, (text: string) => void] {
-  const [toast, setToast] = useState('');
-  const timer = useRef(0);
+// Results and failures alike pass by under the top bar; a failure is amber and stays longer.
+export interface ToastMessage { id: number; text: string; failed: boolean }   // id: the same text again is a new toast
+export type Say = (text: string, failed?: boolean) => void;
+export function useToast(): [ToastMessage | null, Say] {
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+  const timer = useRef(0), id = useRef(0);
   useEffect(() => () => window.clearTimeout(timer.current), []);
-  return [toast, text => { setToast(text); window.clearTimeout(timer.current); timer.current = window.setTimeout(() => setToast(''), 2400); }];
+  return [toast, (text, failed = false) => {
+    setToast({ id: ++id.current, text, failed });
+    window.clearTimeout(timer.current); timer.current = window.setTimeout(() => setToast(null), failed ? 5000 : 2400);
+  }];
+}
+function Toast({ toast }: { toast: ToastMessage | null }) {
+  return toast && <div key={toast.id} class={`toast ${toast.failed ? 'failed' : ''}`} role={toast.failed ? 'alert' : 'status'}><i><Glyph name={toast.failed ? 'alert' : 'check'} /></i><span>{toast.text}</span></div>;
 }
 
 // ---------------------------------------------------------------- auto save
 // Each edit is checked, then written straight away: one request at a time, edits made meanwhile go out together in
 // the next one against the new revision. A rejected write (host validation, a revision changed elsewhere) reloads
-// the host's values and reports the error; nothing is left half-saved in the page.
+// the host's values and reports the error; nothing is left half-saved in the page. Failures go to the toast, except that
+// a page without settings to show keeps the reason in place (error).
 export interface SavedSettings { revision: string; values: Record<string, SettingValue> }
 type Values = Record<string, SettingValue>;
-export function useAutoSave<T extends SavedSettings>({ load, write, check, accepted }: {
+export function useAutoSave<T extends SavedSettings>({ load, write, check, accepted, say }: {
   load: () => Promise<T>; write: (saved: T, values: Values) => Promise<T>;
-  check: (saved: T, values: Values) => string | null; accepted?: (value: T) => void;
+  check: (saved: T, values: Values) => string | null; accepted?: (value: T) => void; say: Say;
 }) {
   const [saved, setSaved] = useState<T | null>(null);
   const [draft, setDraft] = useState<Values>({});
@@ -311,6 +322,10 @@ export function useAutoSave<T extends SavedSettings>({ load, write, check, accep
   const [error, setError] = useState('');
   const savedRef = useRef<T | null>(null), draftRef = useRef<Values>({});
   const writing = useRef(false), settled = useRef<(() => void)[]>([]);
+  const fail = (reason: unknown) => {
+    const text = reason instanceof Error ? reason.message : String(reason);
+    if (savedRef.current) say(text, true); else setError(text);
+  };
   const show = (values: Values) => { draftRef.current = values; setDraft(values); };
   const accept = (value: T) => { savedRef.current = value; setSaved(value); show({ ...value.values }); accepted?.(value); };
   const flush = async () => {
@@ -324,7 +339,7 @@ export function useAutoSave<T extends SavedSettings>({ load, write, check, accep
         savedRef.current = next; setSaved(next); accepted?.(next);
         if (draftRef.current === values) show({ ...next.values });
       } catch (reason) {
-        ok = false; setError(reason instanceof Error ? reason.message : String(reason));
+        ok = false; fail(reason);
         try { accept(await load()); } catch { show({ ...base.values }); }
         break;
       }
@@ -333,15 +348,15 @@ export function useAutoSave<T extends SavedSettings>({ load, write, check, accep
     for (const callback of settled.current.splice(0)) if (ok) callback();
   };
   return {
-    saved, draft, saving, error, setError,
+    saved, draft, saving, error, fail,
     latest: () => savedRef.current,
-    load: async () => accept(await load()),
+    load: async () => { setError(''); accept(await load()); },
     edit: (update: (current: Values) => Values) => {
       const base = savedRef.current;
       if (!base) return;
       const next = update(draftRef.current), invalid = check(base, next);
-      if (invalid) { setError(invalid); return; }
-      setError(''); show(next); void flush();
+      if (invalid) { fail(invalid); return; }
+      show(next); void flush();
     },
     // Runs once the pending writes succeed; dropped if one fails, so the error stays in view.
     afterSave: (callback: () => void) => { if (writing.current) settled.current.push(callback); else callback(); },
@@ -382,8 +397,8 @@ export interface FrameProps {
   note: string;
   top?: ComponentChildren;
   end?: ComponentChildren;
-  error: string;
-  toast: string;
+  error: string;                                 // why the settings could not be loaded
+  toast: ToastMessage | null;
   back: () => void;
   reload: () => void;
   reset: () => void;                             // after confirmation
@@ -515,7 +530,7 @@ function ConsoleFrame(props: FrameProps) {
       <div class="acts"><button class="pill" autoFocus onClick={() => setConfirm(false)}><Key>B</Key>{t('common.cancel')}</button>
         <button class="pill danger" onClick={confirmReset}><Key>A</Key>{props.resetLabel}</button></div>
     </dialog>
-    {props.toast && <div class="toast" role="status"><i />{props.toast}</div>}
+    <Toast toast={props.toast} />
   </div>;
 }
 
@@ -612,6 +627,6 @@ function PhoneFrame(props: FrameProps) {
       <div class="modal-actions"><button onClick={() => setConfirm(false)}>{t('common.cancel')}</button>
         <button class="danger" onClick={confirmReset}>{props.resetLabel}</button></div>
     </dialog>
-    {props.toast && <div class="toast" role="status"><i />{props.toast}</div>}
+    <Toast toast={props.toast} />
   </div>;
 }

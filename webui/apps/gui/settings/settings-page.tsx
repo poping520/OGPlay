@@ -25,13 +25,13 @@ export function SettingsPage({ onBack, onSaved }: { onBack: () => void; onSaved:
     load: () => rpc<Settings>('settings.get'),
     write: (saved, values) => rpc<Settings>('settings.set', { revision: saved.revision, values }),
     check: (saved, values) => settingsError(saved.fields, values),
-    accepted: onSaved,
+    accepted: onSaved, say,
   });
-  const { saved, draft, setError } = store;
+  const { saved, draft, fail } = store;
   const run = async (action: () => Promise<void>) => {
     if (lock.current) return;
-    lock.current = true; setBusy(true); setError('');
-    try { await action(); } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    lock.current = true; setBusy(true);
+    try { await action(); } catch (reason) { fail(reason); }
     finally { lock.current = false; setBusy(false); }
   };
   useEffect(() => { void run(store.load); }, []);
@@ -53,10 +53,10 @@ export function SettingsPage({ onBack, onSaved }: { onBack: () => void; onSaved:
         places={[{ label: t('settings.global.config'), name: relativePath(saved.library_root, saved.config_path), path: saved.config_path }]} /></Note>,
     device: <Note icon="device" title="Android 4.4.4 · API 19"><p>{t('settings.game.deviceNote')}{saved.reserved_visible && t('settings.game.presetNote')}</p></Note>,
     google: <Note icon="google" title={t('settings.googleTitle')}><p>{t('settings.googleNote')}</p></Note>,
-    about: <><StarCard onError={setError} /><Note icon="about" title="OGPlay"><p>{t('settings.global.about')}</p>
+    about: <><StarCard onError={fail} /><Note icon="about" title="OGPlay"><p>{t('settings.global.about')}</p>
       {factRows(facts).map(([label, value]) => <details key={label} class="fact"><summary>{label}</summary><pre>{value}</pre></details>)}
       {actions(<button class="mini" disabled>{t('settings.global.exportDiagnostics')}<em>{t('settings.notAvailableYet')}</em></button>)}</Note>
-      <UpdateCard onError={setError} />
+      <UpdateCard onError={fail} />
       <Credits /></>,
   } : {};
   const end: Record<string, ComponentChildren> = {

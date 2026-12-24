@@ -2,6 +2,7 @@
 // A font symbol would take each system font's size and weight instead.
 const GLYPHS = {
   check: '<path d="M5 12.5l4.5 4.5L19 7"/>',
+  alert: '<path d="M12 5.5v8M12 18v.01"/>',
   down: '<path d="M6 9l6 6 6-6"/>',
   search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 20 20"/>',
   // library views: game icons in a grid, game cartridges

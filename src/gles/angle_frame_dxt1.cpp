@@ -21,6 +21,13 @@ bool IsSwizzle(GLenum pname) {
     return pname >= GL_TEXTURE_SWIZZLE_R && pname <= GL_TEXTURE_SWIZZLE_A;
 }
 
+// Object names and enums come back from glGetIntegerv as signed values.
+GLuint QueryUnsigned(GLenum pname) {
+    GLint value{};
+    glGetIntegerv(pname, &value);
+    return static_cast<GLuint>(value);
+}
+
 }  // namespace
 
 // D3D11 uses BC1_UNORM for both variants. On Vulkan, changing the actual
@@ -71,8 +78,7 @@ void AngleFrame::UpdateTextureSwizzle(std::uint32_t target, std::uint32_t parame
     std::scoped_lock lock(dxt1_swizzles_->mutex);
     auto& textures = dxt1_swizzles_->textures;
     if (!rgb && !rgba && textures.empty() && !local.levels.rgb && !local.levels.rgba) return;
-    GLint name{};
-    glGetIntegerv(kDxtBindings[index], &name);
+    const auto name = QueryUnsigned(kDxtBindings[index]);
     RequireNoError("DXT1 texture binding");
     if (name && !rgb && !rgba && !textures.contains(name)) return;
     auto& state = name ? textures[name] : local;
@@ -159,13 +165,12 @@ bool AngleFrame::ReplacesAlpha(std::uint32_t target, std::uint32_t parameter) co
     const auto it = std::ranges::find(kDxtTargets, target);
     if (it == kDxtTargets.end()) return false;
     const auto index = static_cast<std::size_t>(it - kDxtTargets.begin());
-    GLint name{};
-    glGetIntegerv(kDxtBindings[index], &name);
+    const auto name = QueryUnsigned(kDxtBindings[index]);
     RequireNoError("DXT1 texture binding");
     std::scoped_lock lock(dxt1_swizzles_->mutex);
     const auto& textures = dxt1_swizzles_->textures;
     const auto found = textures.find(name);
-    const auto mask = !name ? default_dxt1_[index].alpha_mask : found != textures.end() ? found->second.alpha_mask : 0;
+    const auto mask = !name ? default_dxt1_[index].alpha_mask : found != textures.end() ? found->second.alpha_mask : 0U;
     return (mask & (1U << (parameter - GL_TEXTURE_SWIZZLE_R))) != 0;
 }
 
@@ -187,24 +192,22 @@ std::unique_ptr<AngleFrame::Dxt1DrawScope> AngleFrame::CheckDxt1Samplers() const
     // the filter independently on each unit, so use the actual bindings.
     std::scoped_lock lock(dxt1_swizzles_->mutex);
     const auto& textures = dxt1_swizzles_->textures;
-    GLint active{}, units = static_cast<GLint>(highest_texture_unit_) + 1;
-    glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+    const auto active = QueryUnsigned(GL_ACTIVE_TEXTURE);
+    GLint units = static_cast<GLint>(highest_texture_unit_) + 1;
     if (mixed_default) glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &units);
     std::unique_ptr<Dxt1DrawScope> scope;
     for (GLint unit = 0; unit < units; ++unit) {
         const auto selector = GL_TEXTURE0 + static_cast<GLenum>(unit);
         if (units > 1) glActiveTexture(selector);
         for (std::size_t i = 0; i < kDxtTargets.size(); ++i) {
-            GLint name{};
-            glGetIntegerv(kDxtBindings[i], &name);
+            const auto name = QueryUnsigned(kDxtBindings[i]);
             const auto it = textures.find(name);
             if (name && it == textures.end()) continue;
             const auto& state = name ? it->second : default_dxt1_[i];
             if (!state.mixed) continue;
             if (!state.mixed_faces) {
-                GLint sampler{}, filter{};
-                glGetIntegerv(GL_SAMPLER_BINDING, &sampler);
-                if (sampler)
+                GLint filter{};
+                if (const auto sampler = QueryUnsigned(GL_SAMPLER_BINDING))
                     glGetSamplerParameteriv(sampler, GL_TEXTURE_MIN_FILTER, &filter);
                 else
                     glGetTexParameteriv(kDxtTargets[i], GL_TEXTURE_MIN_FILTER, &filter);
@@ -219,7 +222,7 @@ std::unique_ptr<AngleFrame::Dxt1DrawScope> AngleFrame::CheckDxt1Samplers() const
                 glActiveTexture(selector);
             }
             if (!scope->empty[i]) glGenTextures(1, &scope->empty[i]);
-            scope->bindings.push_back({selector, kDxtTargets[i], static_cast<GLuint>(name)});
+            scope->bindings.push_back({selector, kDxtTargets[i], name});
             glBindTexture(kDxtTargets[i], scope->empty[i]);
         }
     }

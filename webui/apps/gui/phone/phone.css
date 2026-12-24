@@ -256,7 +256,7 @@
 .cfg-phone .launch-h .seg { margin-left: 0; }
 .cfg-phone .launch-f { flex-direction: column; align-items: stretch; }
 .cfg.cfg-phone .launch-f .pill { margin-left: 0; height: 48px; justify-content: center; }
-.cfg-phone .toast { bottom: calc(24px + var(--safe-bottom)); max-width: calc(100vw - 32px); }
+.cfg-phone .toast { top: calc(64px + var(--safe-top)); max-width: min(560px, calc(100vw - 24px)); padding-right: 16px; font-size: 14px; }
 
 /* cartridge viewer: back and title on top, the three actions under them, view presets along the bottom */
 .console.viewer.phone-viewer { min-width: 0; grid-template-rows: auto minmax(0, 1fr) auto; }

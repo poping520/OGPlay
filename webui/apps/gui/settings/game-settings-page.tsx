@@ -39,13 +39,13 @@ export function GameSettingsPage({ id, item, skin, cart3d, icons, onBack, clearD
   const store = useAutoSave<GameSettings>({
     load: () => rpc<GameSettings>('game_settings.get', { installation_id: id }),
     write: (saved, values) => rpc<GameSettings>('game_settings.set', { installation_id: id, revision: saved.revision, values }),
-    check: gameSettingsError,
+    check: gameSettingsError, say,
   });
-  const { saved, draft, saving, setError } = store;
+  const { saved, draft, saving, fail } = store;
   const run = async (action: () => Promise<void>) => {
     if (lock.current) return;
-    lock.current = true; setBusy(true); setError('');
-    try { await action(); } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    lock.current = true; setBusy(true);
+    try { await action(); } catch (reason) { fail(reason); }
     finally { lock.current = false; setBusy(false); }
   };
   useEffect(() => { void run(store.load); }, [id]);

@@ -631,7 +631,7 @@ note = "M3 DEX L1 已完成受检只读解析，并输出应用类/方法/native
 [gles.backend_selection]
 status = "complete"
 test = "tests/gles/angle_backend_tests.cpp"
-note = "三平台 ANGLE renderer/device 候选顺序与硬件/SwiftShader 偏好保持显式。Windows 游戏由 HAL 按 DXGI 高性能顺序选硬件 GPU，LUID 传入 D3D11 display 并核验真实设备，失配明确失败；上下文及 collector 继承同一身份。SDL 设备单独记录，尚未统一绑定；省电/系统策略提供 HAL 入口，不修改系统设置。"
+note = "三平台 ANGLE renderer/device 候选顺序与硬件/SwiftShader 偏好保持显式。Windows 游戏由 HAL 按 DXGI 高性能顺序选硬件 GPU，默认 D3D11，--angle-backend vulkan 显式选择 Vulkan。D3D11 传入 LUID，Vulkan 按有效 LUID 匹配设备与驱动 UUID，均核验 ANGLE 实际设备，失配明确失败；上下文及 collector 继承同一身份。SDL 设备单独记录，尚未统一绑定；省电/系统策略提供 HAL 入口，不修改系统设置。"
 
 [gles.angle_dependency]
 status = "complete"
@@ -702,7 +702,7 @@ note = "在真实 ANGLE pbuffer 上提供 state/query/draw/readback、资源、s
 [gles.direct_presentation]
 status = "partial"
 test = "tests/gles/angle_backend_tests.cpp#GPU present; tests/dexvm/rom_window_system_tests.cpp#GPU present; tests/runtime/boundary/integration/android_frame_presentation_tests.cpp#GPU present; tests/hal/window_input_tests.cpp#GPU present; tests/hal/x11_presentation_tests.cpp#GPU present; tests/dexvm/vm_monitor_tests.cpp#GPU present; tests/gles/angle_frame_tests.cpp#GPU present; tests/frontend/key_hints_tests.cpp#GPU present; tests/agent/mcp_protocol_tests.cpp#GPU present"
-note = "Android Vulkan、macOS Metal、Windows D3D11 的可见实时窗口支持单一全屏不透明 EGL 图层、RGBA/RGB888/RGB565、浮层与按需捕获。iOS Metal 仅验 MC3 片头直呈。Windows RTX 2060 已验子 HWND 交接，交互待手测；Vulkan 回退 headless，D3D11 缺 EGL fence，读回同步。Linux X11/Wayland 已验 llvmpipe、SwiftShader 的 RGBA8888 与 SDL 交接。Wayland 支持跨线程提交和高像素密度。物理 GPU 未验，多图层及独立呈现线程未接入。"
+note = "Android Vulkan、macOS Metal、Windows D3D11/Vulkan 支持单一不透明全屏 EGL 图层、RGBA/RGB888/RGB565、浮层和按需截图。Windows Vulkan 已验子 HWND 重建、全屏及 SDL 回切，跨 DPI 未验。D3D11 读回同步。iOS Metal 仅验 MC3 片头。Linux X11/Wayland 已验 llvmpipe 和 SwiftShader，物理 GPU 未验。暂不支持多图层直呈或独立呈现线程。"
 
 [gles.angle_scalar_state]
 status = "complete"
@@ -1032,7 +1032,7 @@ note = "固定上游 RGB block decoder 与 alpha 适配层，覆盖 ATC RGB/显�
 [runtime.gles_compressed_texture_policy]
 status = "partial"
 test = "tests/runtime/boundary/integration/android_gles_texture_formats_tests.cpp#BND54; tests/gles/angle_frame_tests.cpp#BND54; tests/dexvm/egl_facade_tests.cpp#WU-3 EGL14; tests/loader/apk_manifest_tests.cpp#supports-gl-texture; tests/runtime/application_startup_tests.cpp#BND54; tools.title_profiles_current"
-note = "进程创建前按清单明确单族、设备预设、all 的顺序选择，Context 首次 current 冻结；GLES1/2/3 与 Java 的扩展、格式查询和上传共用策略，隐藏格式返回 GL_INVALID_ENUM。仅 s3tc 族公布 DXT1/S3TC 名称，all 接受上传。ASTC 需清单声明且宿主原生支持。Linux 未验收。"
+note = "进程创建前按清单明确单族、设备预设、all 的顺序选择，Context 首次 current 冻结；GLES1/2/3 与 Java 的扩展、格式查询和上传共用策略，隐藏格式返回 GL_INVALID_ENUM。仅 s3tc 族公布 DXT1/S3TC 名称，all 接受上传。ASTC 需清单声明且宿主 ANGLE 提供格式，Windows Vulkan 可由 ANGLE 内置软解支持。Linux 未验收。"
 
 [gles.dxt_decode_fallback]
 status = "partial"

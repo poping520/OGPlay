@@ -166,9 +166,10 @@
   失败按已完成阶段逆序回滚，成功析构按 unbind→surface→context→terminate 清理。
 - host-managed pbuffer 的默认 framebuffer 必须明确请求 RGBA8、24-bit depth 与 8-bit
   stencil；不得让已启用的 depth/stencil test 因缺失 attachment 静默失效。
-- ANGLE backend 选择经 `EGL_EXT_platform_base` 的 `eglGetPlatformDisplayEXT` 与 `EGLint`
+- ANGLE backend 选择一般经 `EGL_EXT_platform_base` 的 `eglGetPlatformDisplayEXT` 与 `EGLint`
   属性表进入，使用空 `void*` 表达默认 native display；不依赖部分平台包未实现的 EGL 1.5
-  core 同名入口，也不把平台相关的 `EGLNativeDisplayType` 泄漏给扩展入口。Vulkan
+  core 同名入口，也不把平台相关的 `EGLNativeDisplayType` 泄漏给扩展入口。唯一例外是下述显式 DXGI Vulkan 设备，
+  UUID 地址必须通过指针宽度的属性传递。Vulkan
   缺省声明 `EGL_PLATFORM_VULKAN_DISPLAY_MODE_HEADLESS_ANGLE`，显式可窗口化模式按下文选择。Linux SDK 随包
   交付 Vulkan loader；SwiftShader 请求在 display 初始化临界区以清单限定 loader 并使用
   hardware device attribute，临界区结束后必须恢复调用方环境，且真实 renderer 与
@@ -277,14 +278,14 @@ ASTC 跨厂商，不是格式族：声明 LDR 或 HDR 即置 astc 标志，使 A
 | ETC1 | `GL_OES_compressed_ETC1_RGB8_texture` | 原生，其次 ANGLE lossy decode，再次软件 |
 | PVRTC1 | `GL_IMG_texture_compression_pvrtc` | 原生，其次软件 |
 | ATC | `GL_AMD_compressed_ATC_texture` | 始终软件 |
-| ASTC LDR | `GL_KHR_texture_compression_astc_ldr` | 仅原生；缺失时不发布；GLES1 不公布 |
+| ASTC LDR | `GL_KHR_texture_compression_astc_ldr` | 由宿主 ANGLE 提供（含 Vulkan 内置软解），缺失时不发布，GLES1 不公布 |
 | 调色板 | `GL_OES_compressed_paletted_texture` | 始终软件；扩展只向 GLES1 公布 |
 | ETC2/EAC | GLES3 核心，无扩展 | 仅原生 |
 | S3TC | `GL_EXT_texture_compression_dxt1`、`GL_EXT_texture_compression_s3tc` | 逐格式优先原生，其次软件；扩展名仅由 `s3tc` 族公布 |
 | ASTC HDR | 不发布 | 无 |
 
 - 扩展名、选中条件、软件解码、公布对象（GLES1 或 GLES2 起）与格式集合由同一张表给出，扩展只在其全部格式都属于 published 时发布。
-  反向不成立：`all` 接受 S3TC 和宿主原生的 ASTC 等格式，但未声明 ASTC 时不发布其扩展，也不公布 S3TC，以免优先探测 S3TC 的应用改变选择。
+  反向不成立：`all` 接受 S3TC 和宿主 ANGLE 提供的 ASTC 等格式，但未声明 ASTC 时不发布其扩展，也不公布 S3TC，以免优先探测 S3TC 的应用改变选择。
 - DXT 支持 2D、立方体各面、显式 mip 级和 GLES3 二维数组。原生上传的 PBO 偏移直接转交 ANGLE；
   软件路径仅上传或更新时解码，单次展开受 64 MiB 搬运预算限制，恢复 unpack 与 PBO 状态。
   GLES3 不可变存储在软件路径使用 RGBA8。压缩子图起点须按 4×4 对齐，只有贴右边或下边时对应尺寸可不足整块。
@@ -310,9 +311,11 @@ ASTC 跨厂商，不是格式族：声明 LDR 或 HDR 即置 astc 标志，使 A
 
 ## 显式宿主适配器
 
-`AngleBackend::adapter_luid` 可携带上层选定的非零 DXGI LUID，仅允许 hardware D3D11。
-display 创建时通过 `EGL_ANGLE_platform_angle_d3d_luid` 传入，其他后端不得携带此身份。
-初始化后通过 EGL device query 取得真实 D3D11 device，再经 HAL 查询实际适配器；
+`AngleBackend::adapter_luid` 可携带上层选定的非零 DXGI LUID，仅允许硬件 D3D11 或 Vulkan。
+D3D11 display 通过 `EGL_ANGLE_platform_angle_d3d_luid` 指定。Windows Vulkan 通过 HAL 匹配设备和驱动 UUID，
+经 `eglGetPlatformDisplay` 的 EGLAttrib 表传入 UUID 指针，并以 LUID 区分 ANGLE 的 display 缓存。
+初始化后通过 EGL device query 取得真实 D3D11 device 或 Vulkan instance、物理设备与函数入口，
+再经 HAL 查询实际适配器；
 `EglContextInfo::host_device/AngleFrame::HostDevice` 保存独立于 guest GPU 字符串的宿主事实。
 显式 LUID 与真实设备不符时清理 display 并明确失败，不能接受 ANGLE 默认设备回退。
 同会话的 managed/guest display、呈现器及异步读回 collector 继承同一 backend 身份；
@@ -329,7 +332,7 @@ D3D11 仅在 win32 原生平台窗口化；Metal 保留原 display 属性。
 宿主窗口输出的 config 同时要求 WINDOW/PBUFFER_BIT。Linux X11 与 Wayland 的 RGB888、RGB565
 源配置按 Vulkan 图像能力单独提供，只要求 PBUFFER_BIT，不用它们创建宿主窗口。
 只有命中真实 RGB565 配置时才在浮层混合前按 5/6/5 UNORM 舍入到 8 位，与 CPU 读回一致。
-Windows Vulkan 回退自动解析为 headless，
+Windows 硬件 Vulkan 窗口使用 ANGLE 默认 Win32 WSI，省略 native platform 属性。仅需 pbuffer 的会话仍显式选择 headless。
 `WindowCapable` 与 `EglContextInfo::display_mode` 反映有效模式，不误用 Android 平台。隐藏、离屏与手动会话不改变 display。模式随 `EglContextInfo` 传递，异步读回 collector 必须继承生产者
 模式和 `AngleBackend::native_display`，否则跨 display 的共享 Context 会失败。
 
@@ -340,7 +343,7 @@ shader、texture 和 buffer 与全部 guest share group 隔离，因此不用在
 
 窗口 display 上，原生 config 允许时，内部 pbuffer 存储可绑定为纹理；guest 的 surface 属性
 仍取 registry 原值。呈现前解析原有 MSAA，再把 pbuffer 直接绑定到宿主纹理，以锐利缩放的 quad
-按 `FitDisplayRect` 绘制：源像素内部保持原色，只在跨越边界的一个输出像素内混合，整数倍与最近邻一致，缩小时为双线性；无中间整帧 FBO/CPU 搬运。Android、X11 和 Wayland 已观察到 pbuffer 纹理的纵向
+按 `FitDisplayRect` 绘制：源像素内部保持原色，只在跨越边界的一个输出像素内混合，整数倍与最近邻一致，缩小时为双线性；无中间整帧 FBO/CPU 搬运。Android、Windows Vulkan、X11 和 Wayland 已观察到 pbuffer 纹理的纵向
 与原读回相反，采样显式翻转；Metal 的方向由 HAL 发布的目标事实指定。D3D11 的
 RGBA8888/RGB888/RGB565 原生 pbuffer 均直接绑纹理，实测不翻转；不引入整帧 CPU 搬运。RGB IOSurface
 在宿主内部绑定为纹理；packed RGB565 直接导入已有 EGLImage 为宿主纹理，生产者先 flush，
@@ -360,11 +363,13 @@ Metal 目标显式要求在 owner 上准备：GL 线程排入异步任务后继�
 呈现。准备完成后由 GL 线程使用，主线程从不等待 guest。已发布 layer 的 bounds/scale 不变，
 尺寸变化先失效并退役 surface 再发布下一代，因此 ANGLE 的尺寸检查不在 GL 线程修改 layer。
 
-Windows HWND 目标携带每代固定像素尺寸，以 `EGL_FIXED_SIZE_ANGLE`、EGL_WIDTH/HEIGHT
-创建仅颜色附件的 window surface，按 FitDisplayRect 留黑边。全部 EGL 操作在 GL owner，
+Windows HWND 目标携带每代固定像素尺寸，D3D11 以 `EGL_FIXED_SIZE_ANGLE`、EGL_WIDTH/HEIGHT
+指定尺寸，Vulkan 直接取不可变子 HWND 的客户区大小。二者均创建仅颜色附件的 window surface，按 FitDisplayRect 留黑边。全部 EGL 操作在 GL owner，
 UI 不切换此 display 的 Context；UI 只发布/失效 HWND，不能等待 GL。有效固定目标在普通
 guest 等待时保留，失效后由 GL 安全点销毁并 Detach，随后 UI 才可重建 SDL 或销毁 HWND。
-Windows 原生 RGB565 pbuffer 的采样值在浮层混合前按 5/6/5 UNORM 舍入到 8 位，匹配
+Win32 Vulkan 的 RGB888 配置若仅公布 RGBA 纹理绑定能力，内部采样按 RGBA 绑定，guest 配置和显式纹理请求不变。
+Vulkan 子 HWND 上 RGB565 使用原生采样转换，保持与读回 blit 的位扩展一致。
+Windows D3D11 原生 RGB565 pbuffer 的采样值在浮层混合前按 5/6/5 UNORM 舍入到 8 位，匹配
 同步 ReadPixels 的输出，避免 D3D11 位复制扩展造成部分分量相差 1；不读取或复制整帧 CPU 像素。
 D3D11 仍排除异步读回：固定 SDK 在 RTX 2060 的 ES2/ES3 提供 PBO/map，但未发布
 `EGL_KHR_fence_sync`，不满足既有 collector 的同步契约；CPU 路径与按需捕获保持同步。

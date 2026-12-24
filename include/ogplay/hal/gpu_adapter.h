@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -25,5 +26,14 @@ std::vector<GpuAdapterInfo> EnumerateHostGpuAdapters(GpuPreference preference);
 std::optional<GpuAdapterInfo> SelectHostGpuAdapter(GpuPreference preference);
 // Borrowed host ID3D11Device only; no ownership transfer or guest pointers.
 GpuAdapterInfo DescribeHostD3d11Device(void* device);
+
+// Resolve a session DXGI adapter to the UUID pair expected by ANGLE. Inspect
+// the actual device through the owning Vulkan instance, never by renderer text.
+struct VulkanAdapterId final {
+    std::array<std::uint8_t, 16> device, driver;
+};
+
+std::optional<VulkanAdapterId> HostVulkanAdapterId(std::uint64_t luid);
+GpuAdapterInfo DescribeHostVulkanDevice(void* instance, void* physical_device, void* get_instance_proc_addr);
 
 }  // namespace ogplay::hal

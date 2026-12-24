@@ -194,23 +194,38 @@ TEST_CASE("GPU present Windows handoff keeps the last CPU frame on screen until 
     host->Close();
 }
 
-TEST_CASE("GPU present Windows D3D11 presents all source formats with matching orientation and letterbox") {
+TEST_CASE("GPU present Windows ANGLE presents all source formats with matching orientation and letterbox") {
     using namespace ogplay;
     SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
     auto host = hal::CreateSdlWindowInput();
     if (host->BackendName() != "windows") return;
-    host->Open({.title = "OGPlay D3D11 format presentation", .width = 160, .height = 100});
-    const auto adapter = hal::SelectHostGpuAdapter(hal::GpuPreference::high_performance);
-    REQUIRE(adapter);
+    auto renderer = gles::AngleRenderer::d3d11;
+    SUBCASE("D3D11") {}
+    SUBCASE("Vulkan") {
+        renderer = gles::AngleRenderer::vulkan;
+    }
+    host->Open({.title = "OGPlay ANGLE format presentation", .width = 160, .height = 100});
+    // GetPixel samples the desktop. Keep the test target above other applications,
+    // including when the fullscreen round trip returns focus to another window.
+    REQUIRE(SDL_SetWindowAlwaysOnTop(SDL_GetWindowFromID(host->State().id), true));
+    auto adapters = hal::EnumerateHostGpuAdapters(hal::GpuPreference::high_performance);
+    if (renderer == gles::AngleRenderer::vulkan)
+        std::erase_if(adapters, [](const auto& adapter) { return !hal::HostVulkanAdapterId(adapter.luid); });
+    REQUIRE_FALSE(adapters.empty());
+    const auto& adapter = adapters.front();
     auto window = host->PresentationWindow();
     window->Request();
     host->ServicePresentationWindow();
     std::atomic<int> ready{-1}, advance{-1}, cpu_ready{-1}, cpu_advance{-1};
+    std::atomic<std::uint64_t> swapped_generation{};
     std::array<COLORREF, 2> colors{};
     auto producer = std::async(std::launch::async, [&] {
         auto display = gles::EglDisplayResources::Create(
-            {gles::AngleRenderer::d3d11, gles::AngleDevice::hardware, adapter->luid, gles::AngleNativePlatform::win32},
-            {}, gles::EglDisplayMode::window);
+            {renderer, gles::AngleDevice::hardware, adapter.luid, gles::AngleNativePlatform::win32}, {},
+            gles::EglDisplayMode::window);
+        if (!display->WindowCapable() || !display->Info().host_device ||
+            display->Info().host_device->luid != adapter.luid)
+            throw std::runtime_error("unexpected window display or adapter");
         auto presenter = gles::WindowPresenter::Create(display, window);
         int index = 0;
         for (auto format :
@@ -232,11 +247,11 @@ TEST_CASE("GPU present Windows D3D11 presents all source formats with matching o
             bool presented = false;
             while (!(presented = presenter->Present(surface, {})) && std::chrono::steady_clock::now() < deadline)
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            if (!presented) throw std::runtime_error("D3D11 presentation did not acquire HWND");
+            if (!presented) throw std::runtime_error("ANGLE presentation did not acquire HWND");
             ready = index;
             while (advance.load() < index && std::chrono::steady_clock::now() < deadline) {
                 hal::ServiceThreadWindowMaintenance();
-                presenter->Present(surface, {});
+                if (presenter->Present(surface, {})) swapped_generation = window->SurfaceGeneration();
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
             if (frame.ReadRgba8() != pixels) throw std::runtime_error("presenter altered guest pixels");
@@ -272,10 +287,27 @@ TEST_CASE("GPU present Windows D3D11 presents all source formats with matching o
                 host->ServicePresentationWindow();
                 DwmFlush();
             }
+            INFO("source format index " << ready.load());
             CHECK(GetPixel(dc, origin.x + 80, origin.y + 20) == colors[0]);
             CHECK(GetPixel(dc, origin.x + 80, origin.y + 80) == colors[1]);
             CHECK(GetPixel(dc, origin.x + 80, origin.y + 2) == RGB(0, 0, 0));
             ReleaseDC(nullptr, dc);
+            if (renderer == gles::AngleRenderer::vulkan && ready == 0) {
+                // Exercise the real WSI with a live producer. Publishing an HWND alone
+                // does not prove a replacement swapchain can present to it.
+                for (bool fullscreen : {true, false}) {
+                    const auto generation = window->SurfaceGeneration();
+                    REQUIRE(SDL_SetWindowFullscreen(sdl, fullscreen));
+                    REQUIRE(SDL_SyncWindow(sdl));
+                    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+                    while (swapped_generation <= generation && std::chrono::steady_clock::now() < limit) {
+                        host->PumpEvents();
+                        host->ServicePresentationWindow();
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    }
+                    CHECK(swapped_generation > generation);
+                }
+            }
             checked = ready.load();
             advance = checked;
         }

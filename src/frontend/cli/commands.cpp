@@ -105,6 +105,9 @@ constexpr std::string_view kRunApkHelp =
     "    --surface-width <1..4096>  Logical width (default 1280)\n"
     "    --surface-height <1..4096> Logical height (default 720)\n"
     "    --density-dpi <72..1280|auto> Guest display density (default 320)\n"
+#if defined(_WIN32)
+    "    --angle-backend <d3d11|vulkan>  Windows ANGLE renderer (default d3d11)\n"
+#endif
     "    --supersample <1..4>        Render scale factor (default 1)\n"
     "    --max-fps <1..1000>         Cap presented frames per second (default no cap)\n"
     "    --fps-overlay <corner>      Show frames per second in top-left, top-right,\n"

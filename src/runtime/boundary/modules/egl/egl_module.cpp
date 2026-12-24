@@ -367,12 +367,14 @@ void EglModule::EnsureNativeDisplayLocked() {
         native_display_ = gles::EglDisplayResources::Create(backend, trace, context_.display_mode);
     } catch (const gles::EglLifecycleError& error) {
         if ((backend.native_platform != gles::AngleNativePlatform::x11 &&
-             backend.native_platform != gles::AngleNativePlatform::wayland) ||
+             backend.native_platform != gles::AngleNativePlatform::wayland &&
+             !(backend.native_platform == gles::AngleNativePlatform::win32 &&
+               backend.renderer == gles::AngleRenderer::vulkan)) ||
             context_.display_mode != gles::EglDisplayMode::window)
             throw;
         if (context_.graphics.logger)
             context_.graphics.logger->Write(base::LogLevel::warn, "runtime.present.display",
-                                            "Linux window EGL initialization failed, retrying headless", {},
+                                            "Window EGL initialization failed, retrying headless", {},
                                             {{"reason", error.what()}});
         native_display_ = gles::EglDisplayResources::Create(backend, trace, gles::EglDisplayMode::headless);
     }

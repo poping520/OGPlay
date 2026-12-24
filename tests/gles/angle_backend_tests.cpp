@@ -117,7 +117,7 @@ TEST_CASE("ANGLE invalid policy inputs fail explicitly") {
 
 TEST_CASE("GPU selection rejects DXGI identities for incompatible backends") {
     using namespace ogplay::gles;
-    CHECK_THROWS_AS(static_cast<void>(AngleBackendName({AngleRenderer::vulkan, AngleDevice::hardware, 1})),
+    CHECK_THROWS_AS(static_cast<void>(AngleBackendName({AngleRenderer::vulkan, AngleDevice::swiftshader, 1})),
                     std::invalid_argument);
     CHECK_THROWS_AS(static_cast<void>(AngleBackendName({AngleRenderer::metal, AngleDevice::hardware, 1})),
                     std::invalid_argument);
@@ -143,9 +143,12 @@ TEST_CASE("GPU present Linux Vulkan requires the session display and honors head
     }
 }
 
-TEST_CASE("GPU present native platform injection keeps Windows Vulkan fallback headless") {
+TEST_CASE("GPU present native platform injection enables Windows Vulkan only for hardware windows") {
     using namespace ogplay::gles;
-    CHECK(ResolveEglDisplayMode({AngleRenderer::vulkan, AngleDevice::hardware, {}, AngleNativePlatform::win32},
+    const AngleBackend vulkan{AngleRenderer::vulkan, AngleDevice::hardware, 1, AngleNativePlatform::win32};
+    CHECK(ResolveEglDisplayMode(vulkan, EglDisplayMode::window) == EglDisplayMode::window);
+    CHECK(ResolveEglDisplayMode(vulkan, EglDisplayMode::headless) == EglDisplayMode::headless);
+    CHECK(ResolveEglDisplayMode({AngleRenderer::vulkan, AngleDevice::swiftshader, {}, AngleNativePlatform::win32},
                                 EglDisplayMode::window) == EglDisplayMode::headless);
     CHECK(ResolveEglDisplayMode({AngleRenderer::d3d11, AngleDevice::hardware, {}, AngleNativePlatform::win32},
                                 EglDisplayMode::window) == EglDisplayMode::window);
@@ -172,11 +175,23 @@ TEST_CASE("GPU selection Windows policies preserve actual adapter identity acros
         INFO(selected->name);
         CHECK(selected->luid != 0);
     }
+    auto renderer = AngleRenderer::d3d11;
+    SUBCASE("D3D11") {}
+    SUBCASE("Vulkan") {
+        renderer = AngleRenderer::vulkan;
+    }
+    bool verified = false;
     for (const auto& adapter : high) {
         INFO(adapter.name);
         INFO(adapter.luid);
-        const AngleBackend backend{AngleRenderer::d3d11, AngleDevice::hardware, adapter.luid};
+        const AngleBackend backend{renderer, AngleDevice::hardware, adapter.luid, AngleNativePlatform::win32};
+        if (renderer == AngleRenderer::vulkan && !HostVulkanAdapterId(adapter.luid)) {
+            CHECK_THROWS_WITH_AS(EglDisplayResources::Create(backend), doctest::Contains("adapter mismatch"),
+                                 std::runtime_error);
+            continue;
+        }
         auto display = EglDisplayResources::Create(backend);
+        verified = true;
         REQUIRE(display->Info().host_device);
         CHECK(display->Info().host_device->luid == adapter.luid);
         CHECK(display->Info().host_device->name == adapter.name);
@@ -200,13 +215,18 @@ TEST_CASE("GPU selection Windows policies preserve actual adapter identity acros
         });
         CHECK_NOTHROW(shared.get());
     }
+    CHECK(verified);
 }
 
 TEST_CASE("GPU selection Windows refuses ANGLE silent fallback for an absent adapter") {
     using namespace ogplay::gles;
     // ANGLE accepts a nonexistent LUID and selects its default device; OGPlay
     // must detect that mismatch and retire the initialized display.
-    const AngleBackend missing{AngleRenderer::d3d11, AngleDevice::hardware, ~std::uint64_t{0}};
+    AngleBackend missing{AngleRenderer::d3d11, AngleDevice::hardware, ~std::uint64_t{0}};
+    SUBCASE("D3D11") {}
+    SUBCASE("Vulkan") {
+        missing.renderer = AngleRenderer::vulkan;
+    }
     CHECK_THROWS_WITH_AS(EglDisplayResources::Create(missing), doctest::Contains("adapter mismatch"),
                          std::runtime_error);
 }

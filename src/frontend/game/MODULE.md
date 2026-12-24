@@ -10,7 +10,9 @@
 在 VM/资源创建前按标签的 语言-地区 注入同源的 locale_language/locale_region，供 Java Locale、资源与 NDK 配置及只读语言属性使用。应用没有对应翻译时按 Android 资源回退规则处理。
 用户关闭请求经 HAL 确认后才停止，确认框文案来自 app 文案表；取消恢复输入/音频推进。
 Windows GUI 游戏模式与 CLI 共用 HAL 高性能选卡，建会话前确定 LUID 并传给所有 ANGLE 上下文；
-不修改 Windows 或用户配置。`frontend.gpu.selection` 记录选择策略、身份与驱动，
+不修改 Windows 或用户配置。Windows 默认 D3D11，游戏运行参数 `--angle-backend d3d11|vulkan`
+仅覆盖本次会话，拒绝重复选择、未知值和其他平台。Vulkan 先按高性能顺序排除没有匹配物理设备的 DXGI 适配器，
+显式选择后不自动换后端或设备。`frontend.gpu.selection` 记录选择策略、身份与驱动，
 `frontend.gpu.sdl` 单独记录 SDL renderer 的实际设备及是否跨适配器。SDL D3D11 仍自行选择设备，
 其 CPU 帧上传与主 guest GPU 可不同，不声称已实现统一的 SDL 设备绑定。
 `runtime.gpu.device` 使用真实 ANGLE context 的设备身份和未改写的 GL_RENDERER 记日志，
@@ -129,20 +131,23 @@ GPU 拥有窗口时释放空闲的 CPU 浮层合成暂存；保留最近读回�
 编辑器已有与最新呈现同序号的像素时直接冻结；否则挂起短期读回租约，覆盖边界内已经在途的 swap。沿用首帧就绪前允许推进的
 边界，正常路径最多再完成一个 guest step，元数据到达后立即停止推进。collector 直接更新截图仓库，
 像素序号必须追平最新呈现序号才完成取帧；期间继续服务宿主事件、暂缓 editor RPC。
-恢复或编辑器断连自动恢复时结束租约；没有租约/请求的普通 GPU 帧不读回。
+像素追平或编辑结束即解除取帧租约，独立 GL 线程的后续 swap 不重新触发旧请求超时；没有租约/请求的普通 GPU 帧不读回。
 失败走同一临时 CPU 首帧回退；2 秒未交付对 control.frame 明确报超时，其他 editor 请求可继续处理。
 冻结不增加 Android lifecycle 或 guest 时间跳变；这与此前等待 CPU 首帧的可观察边界相同。
 
-支持 Android Vulkan、macOS 和 iOS Metal 与 Windows D3D11 的 RGBA8888/RGB888/RGB565 backing，格式按 ANGLE 探测结果提供。
+支持 Android Vulkan、macOS 和 iOS Metal 与 Windows D3D11/Vulkan 的 RGBA8888/RGB888/RGB565 backing，格式按 ANGLE 探测结果提供。
 Linux X11 和 Wayland 使用 SDL 的原生 display 与 Vulkan，源格式按 ANGLE 实际配置支持 RGBA8888、RGB888 和 RGB565。
-Linux 窗口 display 初始化失败时重试 headless，呈现资源失败时由原有流程交还 SDL。
+Linux 与 Windows Vulkan 窗口 display 初始化失败时重试 headless，呈现资源失败时由原有流程交还 SDL。
 多图层 GPU 合成、独立呈现线程及 vsync 主循环仍不支持。认证来自 WindowSystem，不以游戏名或帧存储形式判定。
 性能复核采用同会话 HEAD Release 基线、MC3 同一标题/菜单、限 60 帧；macOS 取 20 秒进程 CPU
 时间与 sample/top、上屏间隔和 footprint；非性能步骤允许噪声但超过 5% 必须先调查。
 Android 首阶段 MC3 门槛为至少 4 对独立启动、每次 3×20 s，按启动配对的 instructions 降幅
 95% CI 下界 ≥20%、task-clock 下界 ≥10%；未锁频 cycles 仅辅助。后续功能步骤要求不回退。
 macOS 缩放、全屏、最小化、换屏、关闭确认、F1、F2 的实际窗口交互由用户验收。
-Windows 使用同一认证、浮层及按需捕获管线。`OGPLAY_FRAME_BENCHMARK=1` 时，结束日志
+Windows 使用同一认证、浮层及按需捕获管线。诊断开关 `OGPLAY_VULKAN_READBACK=1` 仅令 Windows Vulkan
+窗口使用 headless 读回，供同一游戏对照。性能总计的 gpu_presents 是实际成功 swap 次数。
+`OGPLAY_FRAME_BENCHMARK=1` 每约 5 秒记录一次 `frontend.present_sample`，按相邻快照差值统计
+统一 Clock 经过时间、上屏、GPU swap 及源帧读回。`OGPLAY_FRAME_BENCHMARK=1` 时，结束日志
 `frontend.present_timing` 导出最近 4096 个 HWND、X11 或 Wayland EGL swap 完成时间点、耗时及 p50/p95/max；
 由统一 Clock 计时，不改变 guest swap、帧节拍或时间源。Windows 性能按启动配对计算
 3×20 秒进程 CPU、实际 Present 间隔及内存，95% CI 的 CPU 降幅下界要求至少 10%。

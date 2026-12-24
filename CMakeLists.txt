@@ -185,6 +185,8 @@ if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 if(WIN32)
     target_sources(ogplay_hal PRIVATE src/hal/rgb_surface_storage.cpp)
+    # Khronos declarations from the pinned SDL checkout. ANGLE ships the Windows Vulkan loader.
+    target_include_directories(ogplay_hal SYSTEM PRIVATE third_party/SDL/src/video/khronos)
     target_link_libraries(ogplay_hal PRIVATE bcrypt d2d1 dwmapi dwrite dxgi shell32 ws2_32)
     target_sources(ogplay_hal PRIVATE
         src/hal/windows/file_lock.cpp

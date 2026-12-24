@@ -29,6 +29,14 @@ std::vector<GpuAdapterInfo> EnumerateHostGpuAdapters(GpuPreference preference) {
 GpuAdapterInfo DescribeHostD3d11Device(void*) {
     throw std::logic_error("D3D11 device inspection requires Windows");
 }
+
+std::optional<VulkanAdapterId> HostVulkanAdapterId(std::uint64_t) {
+    throw std::logic_error("DXGI adapter selection requires Windows");
+}
+
+GpuAdapterInfo DescribeHostVulkanDevice(void*, void*, void*) {
+    throw std::logic_error("DXGI device inspection requires Windows");
+}
 #endif
 
 }  // namespace ogplay::hal

@@ -38,7 +38,8 @@ EglDisplayMode ResolveEglDisplayMode(AngleBackend backend, EglDisplayMode reques
     if (backend.renderer == AngleRenderer::metal) return requested;
     if (backend.renderer == AngleRenderer::d3d11 && backend.native_platform == AngleNativePlatform::win32)
         return requested;
-    if (backend.renderer == AngleRenderer::vulkan && backend.native_platform == AngleNativePlatform::android)
+    if (backend.renderer == AngleRenderer::vulkan && (backend.native_platform == AngleNativePlatform::android ||
+                                                      backend.native_platform == AngleNativePlatform::win32))
         return requested;
     return EglDisplayMode::headless;
 }
@@ -89,11 +90,12 @@ std::map<EglHandle, DisplayReference> native_display_references;
 }
 
 std::optional<hal::GpuAdapterInfo> QueryHostDevice(EglApi& api, EglHandle display, AngleBackend backend) {
-    if (backend.renderer != AngleRenderer::d3d11 || backend.device != AngleDevice::hardware) return std::nullopt;
-    auto info = api.DeviceInfo(display);
+    if (backend.device != AngleDevice::hardware || (backend.renderer != AngleRenderer::d3d11 && !backend.adapter_luid))
+        return std::nullopt;
+    auto info = api.DeviceInfo(display, backend.renderer);
     if (backend.adapter_luid && (!info || info->luid != *backend.adapter_luid))
-        throw std::runtime_error("ANGLE D3D11 adapter mismatch: requested " + std::to_string(*backend.adapter_luid) +
-                                 ", actual " +
+        throw std::runtime_error(std::string(AngleBackendName(backend)) + " adapter mismatch: requested " +
+                                 std::to_string(*backend.adapter_luid) + ", actual " +
                                  (info ? std::to_string(info->luid) + " (" + info->name + ")" : "unavailable"));
     return info;
 }
@@ -140,17 +142,26 @@ public:
 
     EglDisplayMode DisplayMode() const noexcept override { return mode_; }
 
-    std::optional<hal::GpuAdapterInfo> DeviceInfo(EglHandle display) const override {
+    std::optional<hal::GpuAdapterInfo> DeviceInfo(EglHandle display, AngleRenderer renderer) const override {
         const auto query_display =
             reinterpret_cast<PFNEGLQUERYDISPLAYATTRIBEXTPROC>(eglGetProcAddress("eglQueryDisplayAttribEXT"));
         const auto query_device =
             reinterpret_cast<PFNEGLQUERYDEVICEATTRIBEXTPROC>(eglGetProcAddress("eglQueryDeviceAttribEXT"));
-        EGLAttrib device{}, native{};
+        EGLAttrib device{};
         if (!query_display || !query_device ||
-            !query_display(ReinterpretHandle<EGLDisplay>(display), EGL_DEVICE_EXT, &device) ||
-            !query_device(reinterpret_cast<EGLDeviceEXT>(device), EGL_D3D11_DEVICE_ANGLE, &native) || !native)
-            throw std::runtime_error("ANGLE D3D11 actual adapter query failed");
-        return hal::DescribeHostD3d11Device(reinterpret_cast<void*>(native));
+            !query_display(ReinterpretHandle<EGLDisplay>(display), EGL_DEVICE_EXT, &device) || !device)
+            throw std::runtime_error("ANGLE display device query failed");
+        const auto attribute = [&](EGLint key) {
+            EGLAttrib value{};
+            if (!query_device(reinterpret_cast<EGLDeviceEXT>(device), key, &value) || !value)
+                throw std::runtime_error("ANGLE device attribute query failed: " + std::to_string(key));
+            return reinterpret_cast<void*>(value);
+        };
+        if (renderer == AngleRenderer::vulkan)
+            return hal::DescribeHostVulkanDevice(attribute(EGL_VULKAN_INSTANCE_ANGLE),
+                                                 attribute(EGL_VULKAN_PHYSICAL_DEVICE_ANGLE),
+                                                 attribute(EGL_VULKAN_GET_INSTANCE_PROC_ADDR));
+        return hal::DescribeHostD3d11Device(attribute(EGL_D3D11_DEVICE_ANGLE));
     }
     EglHandle GetPlatformDisplay(const AngleBackend backend) override {
         static_cast<void>(AngleBackendName(backend));
@@ -187,6 +198,38 @@ public:
         // headless Vulkan display mode so initialization does not depend on
         // xcb/wayland WSI being selected for the host.
         if (backend.renderer == AngleRenderer::vulkan) {
+            if (backend.adapter_luid) {
+                // The UUIDs are pointers. The EGLint attributes of EXT_platform_base truncate them on x64.
+                // Win32 is ANGLE's default WSI. An explicit display key separates adapters in ANGLE's cache.
+                vulkan_id_ = hal::HostVulkanAdapterId(*backend.adapter_luid);
+                if (!vulkan_id_)
+                    throw std::runtime_error("Vulkan adapter mismatch: no physical device for LUID " +
+                                             std::to_string(*backend.adapter_luid));
+                const auto get_display =
+                    reinterpret_cast<PFNEGLGETPLATFORMDISPLAYPROC>(eglGetProcAddress("eglGetPlatformDisplay"));
+                if (!get_display) throw std::runtime_error("ANGLE Vulkan requires pointer-sized display attributes");
+                std::vector<EGLAttrib> attributes{EGL_PLATFORM_ANGLE_TYPE_ANGLE,
+                                                  EGL_PLATFORM_ANGLE_TYPE_VULKAN_ANGLE,
+                                                  EGL_PLATFORM_ANGLE_DEVICE_TYPE_ANGLE,
+                                                  DeviceAttribute(device),
+                                                  EGL_PLATFORM_ANGLE_DISPLAY_KEY_ANGLE,
+                                                  static_cast<EGLAttrib>(*backend.adapter_luid),
+                                                  EGL_PLATFORM_ANGLE_VULKAN_DEVICE_UUID_ANGLE,
+                                                  reinterpret_cast<EGLAttrib>(vulkan_id_->device.data()),
+                                                  EGL_PLATFORM_ANGLE_VULKAN_DRIVER_UUID_ANGLE,
+                                                  reinterpret_cast<EGLAttrib>(vulkan_id_->driver.data())};
+                if (mode_ == EglDisplayMode::headless)
+                    attributes.insert(attributes.end(), {EGL_PLATFORM_ANGLE_NATIVE_PLATFORM_TYPE_ANGLE,
+                                                         EGL_PLATFORM_VULKAN_DISPLAY_MODE_HEADLESS_ANGLE});
+                attributes.push_back(EGL_NONE);
+                return ReinterpretHandle<EglHandle>(get_display(EGL_PLATFORM_ANGLE_ANGLE, nullptr, attributes.data()));
+            }
+            if (mode_ == EglDisplayMode::window && backend.native_platform == AngleNativePlatform::win32) {
+                const EGLint attributes[]{EGL_PLATFORM_ANGLE_TYPE_ANGLE, EGL_PLATFORM_ANGLE_TYPE_VULKAN_ANGLE,
+                                          EGL_NONE};
+                return ReinterpretHandle<EglHandle>(
+                    eglGetPlatformDisplayEXT(EGL_PLATFORM_ANGLE_ANGLE, nullptr, attributes));
+            }
             EGLint platform = EGL_PLATFORM_VULKAN_DISPLAY_MODE_HEADLESS_ANGLE;
             void* native_display = nullptr;
             if (mode_ == EglDisplayMode::window) {
@@ -365,6 +408,7 @@ private:
     EglContextTrace trace_;
     EglDisplayMode mode_;
     std::optional<hal::ScopedHostEnvironment> driver_environment_;
+    std::optional<hal::VulkanAdapterId> vulkan_id_;
 };
 
 #endif
@@ -529,7 +573,14 @@ std::shared_ptr<EglSurfaceResources> EglSurfaceResources::Create(
         if (result->display_->WindowCapable() && texture_format == EGL_NO_TEXTURE)
             eglGetConfigAttrib(native_display, config, rgba ? EGL_BIND_TO_TEXTURE_RGBA : EGL_BIND_TO_TEXTURE_RGB,
                                &bindable);
-        const auto storage_texture_format = bindable ? (rgba ? EGL_TEXTURE_RGBA : EGL_TEXTURE_RGB) : texture_format;
+        auto storage_texture_format = bindable ? (rgba ? EGL_TEXTURE_RGBA : EGL_TEXTURE_RGB) : texture_format;
+        // Win32 Vulkan may back an alpha-less RGB888 config with an RGBA texture.
+        // Only change our private sampling attachment, never a guest texture request.
+        const auto& backend = result->display_->Info().backend;
+        if (rgb && !bindable && result->display_->WindowCapable() && texture_format == EGL_NO_TEXTURE &&
+            backend.native_platform == AngleNativePlatform::win32 && backend.renderer == AngleRenderer::vulkan &&
+            eglGetConfigAttrib(native_display, config, EGL_BIND_TO_TEXTURE_RGBA, &bindable) && bindable)
+            storage_texture_format = EGL_TEXTURE_RGBA;
         result->texture_bindable_ = storage_texture_format != EGL_NO_TEXTURE;
         const EGLint attributes[]{EGL_WIDTH,
                                   static_cast<EGLint>(width),

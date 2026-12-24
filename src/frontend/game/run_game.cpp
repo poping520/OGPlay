@@ -117,17 +117,13 @@ std::vector<OwnedSystemLibrary> ReadSystemLibraries(const std::filesystem::path&
     return result;
 }
 
-gles::AngleBackend NativeBackend(const std::optional<hal::GpuAdapterInfo>& adapter) {
-    constexpr std::string_view renderer{OGPLAY_NATIVE_ANGLE_RENDERER};
-    if (renderer == "d3d11") {
-        return {gles::AngleRenderer::d3d11, gles::AngleDevice::hardware,
-                adapter ? std::optional(adapter->luid) : std::nullopt};
+gles::AngleBackend NativeBackend(std::string_view renderer, const std::optional<hal::GpuAdapterInfo>& adapter) {
+    if (renderer == "d3d11" || renderer == "vulkan") {
+        return {renderer == "vulkan" ? gles::AngleRenderer::vulkan : gles::AngleRenderer::d3d11,
+                gles::AngleDevice::hardware, adapter ? std::optional(adapter->luid) : std::nullopt};
     }
     if (renderer == "metal") {
         return {gles::AngleRenderer::metal, gles::AngleDevice::hardware};
-    }
-    if (renderer == "vulkan") {
-        return {gles::AngleRenderer::vulkan, gles::AngleDevice::hardware};
     }
     throw std::logic_error("unknown configured ANGLE renderer");
 }
@@ -256,12 +252,12 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
     }
     auto [apk_path, external_directory, external_guest_directory, obb_path, profiles_directory, exit_after_frames,
           mcp_port, key_editor_port, dexvm_interpreter, diagnostic_directory, diagnostic_teardown_timeout,
-          diagnostics_enabled, supersample_factor, max_fps, surface_width, surface_height, density_dpi, cpu_config,
-          mcp_manual_step, preflight, survey_gaps_output, sandbox_directory, installation_id, ephemeral_sandbox,
-          input_config_path, library_root, missing_data_report, run_report, window_title, window_icon,
-          window_icon_style, ui_language, app_language, surface_size_explicit, surface_adaptation, surface_resolution,
-          density_auto, fps_overlay, google_play, play_license, play_license_compat, play_billing_available, network,
-          device_preset] = std::move(options);
+          diagnostics_enabled, angle_backend, supersample_factor, max_fps, surface_width, surface_height, density_dpi,
+          cpu_config, mcp_manual_step, preflight, survey_gaps_output, sandbox_directory, installation_id,
+          ephemeral_sandbox, input_config_path, library_root, missing_data_report, run_report, window_title,
+          window_icon, window_icon_style, ui_language, app_language, surface_size_explicit, surface_adaptation,
+          surface_resolution, density_auto, fps_overlay, google_play, play_license, play_license_compat,
+          play_billing_available, network, device_preset] = std::move(options);
     if (density_auto) density_dpi = app::AutoDensityDpi({surface_width, surface_height});
     const auto language = ui_language ? *ui_language : app::SystemUiLanguage();
     const auto guest_language = app_language.value_or(language);
@@ -446,7 +442,13 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
         }
     }
     const auto base_title = "OGPlay · " + window_title.value_or(PathUtf8(apk_path.filename()));
-    const auto gpu_adapter = hal::SelectHostGpuAdapter(hal::GpuPreference::high_performance);
+    const auto gpu_adapter = [&]() -> std::optional<hal::GpuAdapterInfo> {
+        if (angle_backend != "vulkan") return hal::SelectHostGpuAdapter(hal::GpuPreference::high_performance);
+        // DXGI can include indirect displays with no corresponding Vulkan device.
+        for (auto& adapter : hal::EnumerateHostGpuAdapters(hal::GpuPreference::high_performance))
+            if (hal::HostVulkanAdapterId(adapter.luid)) return std::move(adapter);
+        throw std::runtime_error("no hardware Vulkan adapter with a matching DXGI LUID");
+    }();
     if (gpu_adapter) {
         logger.Write(base::LogLevel::info, "frontend.gpu.selection", "game GPU selected", {},
                      {{"policy", std::string(hal::GpuPreferenceName(hal::GpuPreference::high_performance))},
@@ -662,7 +664,7 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
         app_request.surface_width = surface_width;
         app_request.surface_height = surface_height;
         app_request.supersample_factor = supersample_factor;
-        app_request.backend = NativeBackend(gpu_adapter);
+        app_request.backend = NativeBackend(angle_backend.value_or(OGPLAY_NATIVE_ANGLE_RENDERER), gpu_adapter);
         switch (window->PresentationPlatform()) {
         case hal::NativeWindowPlatform::window:
             app_request.backend.native_platform = gles::AngleNativePlatform::android;
@@ -705,9 +707,13 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                 if (const auto direct = weak.lock()) direct->RequestReadback(fallback);
             });
         }
+        const bool force_readback = app_request.backend.native_platform == gles::AngleNativePlatform::win32 &&
+                                    app_request.backend.renderer == gles::AngleRenderer::vulkan &&
+                                    hal::HostEnvironmentValue("OGPLAY_VULKAN_READBACK") == "1";
         app_request.boundary_options = {.async_present_readback = !mcp_manual_step,
-                                        .display_mode = direct_presentation ? gles::EglDisplayMode::window
-                                                                            : gles::EglDisplayMode::headless,
+                                        .display_mode = direct_presentation && !force_readback
+                                                            ? gles::EglDisplayMode::window
+                                                            : gles::EglDisplayMode::headless,
                                         .direct_presentation = direct_presentation,
                                         .compressed_texture_policy = device.gpu.compressed_textures,
                                         .frame_period_ns = frame_period_ns,
@@ -960,7 +966,8 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
             const auto end = base::PerfSnapshot();
             std::vector<base::LogField> fields{
                 {"seconds", static_cast<double>(hal::Clock::SteadyTimestampNs() - perf_start_ns) / 1e9},
-                {"presented", presented}};
+                {"presented", presented},
+                {"gpu_presents", direct_presentation ? direct_presentation->Presented() : 0U}};
             for (std::size_t index = 0; index < end.size(); ++index)
                 fields.push_back({std::string(base::ToString(static_cast<base::PerfCounter>(index))),
                                   end[index] - perf_start[index]});
@@ -1200,11 +1207,25 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
         std::uint64_t active_step_ns{}, active_present_ns{};
         std::size_t frame_sample_count{};
         std::uint64_t active_frame_ns{};
+        auto last_sample_ns = perf_start_ns;
         const auto present_measured = [&] {
             const auto started_ns = measure_frames ? hal::Clock::SteadyTimestampNs() : 0;
             const bool did_present = present_latest();
             if (measure_frames) {
-                const auto elapsed_ns = hal::Clock::SteadyTimestampNs() - started_ns;
+                const auto now = hal::Clock::SteadyTimestampNs();
+                const auto elapsed_ns = now - started_ns;
+                if (now - last_sample_ns >= 5000000000ULL) {
+                    last_sample_ns = now;
+                    const auto counters = base::PerfSnapshot();
+                    const auto readbacks = static_cast<std::size_t>(base::PerfCounter::present_readbacks);
+                    logger.Write(base::LogLevel::info, "frontend.present_sample", "cumulative presentation counters",
+                                 {},
+                                 {{"elapsed_ns", now - perf_start_ns},
+                                  {"presented", presented},
+                                  {"gpu_presents", direct_presentation ? direct_presentation->Presented() : 0U},
+                                  {"readbacks", counters[readbacks] - perf_start[readbacks]}},
+                                 kUnrestrictedLog);
+                }
                 active_present_ns += elapsed_ns;
                 active_frame_ns += elapsed_ns;
                 if (did_present) {
@@ -1406,12 +1427,12 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                              "key editor stopped responding; resuming the game", {}, {}, kUnrestrictedLog);
             }
             sync_pointer();
-            if (!control_frozen && freeze_sequence) {
-                if (direct_presentation) direct_presentation->SetFreezeCapture(false);
-                freeze_sequence.reset();
-            } else if (freeze_sequence && direct_presentation && !freeze_capture_pending()) {
-                // One capture per freeze: a GL thread still swapping while frozen must not read back every frame.
+            if (freeze_sequence && !freeze_capture_pending()) {
+                // Close the lease on resume or once pixels catch up. An independent GL producer
+                // may still swap while guest steps are frozen. Later metadata must not rearm
+                // the expired timeout and repeatedly force an otherwise healthy window to CPU.
                 direct_presentation->SetFreezeCapture(false);
+                freeze_sequence.reset();
             }
             bool frame_presented = false;
             try {

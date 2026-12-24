@@ -59,7 +59,7 @@ public:
 
     virtual EglDisplayMode DisplayMode() const noexcept { return EglDisplayMode::headless; }
 
-    virtual std::optional<hal::GpuAdapterInfo> DeviceInfo(EglHandle) const { return std::nullopt; }
+    virtual std::optional<hal::GpuAdapterInfo> DeviceInfo(EglHandle, AngleRenderer) const { return std::nullopt; }
 
     [[nodiscard]] virtual EglHandle GetPlatformDisplay(
         AngleBackend backend) = 0;

@@ -1,6 +1,11 @@
 #include "ogplay/hal/gpu_adapter.h"
 
+#include "ogplay/hal/host_environment.h"
+#include "ogplay/hal/shared_library.h"
 #include <bit>
+#include <memory>
+#define VK_NO_PROTOTYPES
+#include <vulkan/vulkan_core.h>
 #include <stdexcept>
 #include <utility>
 #include <d3d11.h>
@@ -69,5 +74,67 @@ GpuAdapterInfo DescribeHostD3d11Device(void* device) {
     ComPtr<IDXGIAdapter1> adapter1;
     Check(adapter.As(&adapter1), "IDXGIAdapter1 QueryInterface");
     return Describe(adapter1.Get());
+}
+
+namespace {
+VkPhysicalDeviceIDProperties DeviceIds(PFN_vkGetPhysicalDeviceProperties2 query, VkPhysicalDevice device) {
+    VkPhysicalDeviceIDProperties ids{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
+    VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &ids};
+    query(device, &properties);
+    return ids;
+}
+
+template <class T>
+T VulkanProc(PFN_vkGetInstanceProcAddr get, VkInstance instance, const char* name) {
+    auto proc = get(instance, name);
+    if (!proc) throw std::runtime_error(std::string("missing Vulkan entry point: ") + name);
+    return std::bit_cast<T>(proc);
+}
+}  // namespace
+
+std::optional<VulkanAdapterId> HostVulkanAdapterId(std::uint64_t luid) {
+    static const auto loader = OpenSharedLibrary(HostExecutableDirectory() / "vulkan-1.dll");
+    static const auto get =
+        loader
+            ? reinterpret_cast<PFN_vkGetInstanceProcAddr>(ResolveSharedLibrarySymbol(loader, "vkGetInstanceProcAddr"))
+            : nullptr;
+    if (!get) throw std::runtime_error("cannot load ANGLE Vulkan loader");
+    const auto create = VulkanProc<PFN_vkCreateInstance>(get, nullptr, "vkCreateInstance");
+    VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+    app.apiVersion = VK_API_VERSION_1_1;
+    VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    info.pApplicationInfo = &app;
+    VkInstance instance{};
+    if (create(&info, nullptr, &instance) != VK_SUCCESS)
+        throw std::runtime_error("cannot create Vulkan adapter query instance");
+    const auto destroy = VulkanProc<PFN_vkDestroyInstance>(get, instance, "vkDestroyInstance");
+    const auto release = [destroy](VkInstance handle) { destroy(handle, nullptr); };
+    const std::unique_ptr<VkInstance_T, decltype(release)> owner(instance, release);
+    const auto enumerate = VulkanProc<PFN_vkEnumeratePhysicalDevices>(get, instance, "vkEnumeratePhysicalDevices");
+    const auto query = VulkanProc<PFN_vkGetPhysicalDeviceProperties2>(get, instance, "vkGetPhysicalDeviceProperties2");
+    std::uint32_t count{};
+    if (enumerate(instance, &count, nullptr) != VK_SUCCESS) throw std::runtime_error("cannot count Vulkan adapters");
+    std::vector<VkPhysicalDevice> devices(count);
+    if (enumerate(instance, &count, devices.data()) != VK_SUCCESS)
+        throw std::runtime_error("cannot enumerate Vulkan adapters");
+    devices.resize(count);
+    for (const auto device : devices) {
+        const auto ids = DeviceIds(query, device);
+        if (ids.deviceLUIDValid && std::bit_cast<std::uint64_t>(ids.deviceLUID) == luid)
+            return VulkanAdapterId{std::to_array(ids.deviceUUID), std::to_array(ids.driverUUID)};
+    }
+    return std::nullopt;
+}
+
+GpuAdapterInfo DescribeHostVulkanDevice(void* instance, void* physical_device, void* get_instance_proc_addr) {
+    const auto query = VulkanProc<PFN_vkGetPhysicalDeviceProperties2>(
+        reinterpret_cast<PFN_vkGetInstanceProcAddr>(get_instance_proc_addr), static_cast<VkInstance>(instance),
+        "vkGetPhysicalDeviceProperties2");
+    const auto ids = DeviceIds(query, static_cast<VkPhysicalDevice>(physical_device));
+    if (!ids.deviceLUIDValid) throw std::runtime_error("ANGLE Vulkan device has no valid LUID");
+    const auto luid = std::bit_cast<std::uint64_t>(ids.deviceLUID);
+    for (auto& adapter : EnumerateHostGpuAdapters(GpuPreference::system_default))
+        if (adapter.luid == luid) return std::move(adapter);
+    throw std::runtime_error("ANGLE Vulkan device has no hardware DXGI adapter");
 }
 }  // namespace ogplay::hal

@@ -76,9 +76,10 @@ std::optional<AngleBackend> SelectAngleBackend(
 }
 
 std::string_view AngleBackendName(const AngleBackend backend) {
-    if (backend.adapter_luid && (backend.renderer != AngleRenderer::d3d11 || backend.device != AngleDevice::hardware ||
-                                 *backend.adapter_luid == 0))
-        throw std::invalid_argument("explicit DXGI adapter requires hardware D3D11 and a nonzero LUID");
+    if (backend.adapter_luid &&
+        ((backend.renderer != AngleRenderer::d3d11 && backend.renderer != AngleRenderer::vulkan) ||
+         backend.device != AngleDevice::hardware || *backend.adapter_luid == 0))
+        throw std::invalid_argument("explicit DXGI adapter requires hardware D3D11 or Vulkan and a nonzero LUID");
     switch (backend.device) {
     case AngleDevice::swiftshader:
         if (backend.renderer != AngleRenderer::vulkan) {

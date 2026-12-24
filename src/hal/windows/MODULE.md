@@ -152,6 +152,9 @@ native beforeunload 事件不重复运行已捕获的监听器。主框架 video
 无硬件适配器或 DXGI 查询失败明确报错；要求 Windows 10 1803+ 的 DXGI 1.6（既有 WebView
 窗口路径要求更高版本）。实际 D3D11 设备经 `IDXGIDevice::GetAdapter` 查询 LUID、名称及厂商/设备 ID；
 驱动版本查询不可用时为空，不生成猜测值。不修改系统设置或第三方实现。
+Vulkan 使用 SDL 所附 Khronos 头和 ANGLE 随包的 Vulkan loader。临时 Vulkan 1.1 实例仅枚举物理设备，
+按有效的 deviceLUID 匹配 DXGI，交付设备与驱动 UUID。实际设备以 ANGLE 提供的 instance、physical device
+及函数查询入口为准，按返回的有效 LUID 反查 DXGI 硬件身份。
 
 ## 游戏呈现 HWND
 
@@ -162,7 +165,7 @@ SDL owner 在发布 HWND 前销毁帧纹理及 renderer。D3D11 路径临时持�
 device，销毁后 ClearState/Flush 并释放临时引用，最后一次交换链 Release 必须为零；失败明确报错，
 不发布仍被 SDL 占用的目标。ANGLE 使用全客户区宿主子 HWND：SDL 的 flip 交换链实际呈现后，
 父 HWND 的 bitblt 输出可能继续显示旧 flip 内容，不能仅凭成功 swap 判定交接完成。
-子窗口每代新建，始终只承载 ANGLE bitblt；命中测试穿透给父窗口，不获取焦点或改变 SDL 输入。
+子窗口每代新建，只承载 ANGLE D3D11 或 Vulkan 的窗口交换链；命中测试穿透给父窗口，不获取焦点或改变 SDL 输入。
 回 CPU 时须先收到 ANGLE surface 的 Detach、销毁子 HWND，再重建父窗口的 SDL renderer。
 
 `GameWindowTarget` 仅在 HWND 所在线程维护，读取 GetClientRect、GetDpiForWindow 和可见/最小化状态；

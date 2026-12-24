@@ -249,6 +249,9 @@ GameRunOptions ParseGameRunArgs(std::span<const std::string_view> args) {
                 throw std::invalid_argument("--density-dpi requires auto or an integer in 72..1280");
             options.density_dpi = static_cast<std::uint32_t>(value);
             options.density_auto = false;
+        } else if (option == "--angle-backend" && index + 1 < args.size()) {
+            if (options.angle_backend) throw std::invalid_argument("run-apk accepts --angle-backend only once");
+            options.angle_backend = args[++index];
         } else if (option == "--supersample" && index + 1 < args.size()) {
             options.supersample_factor = ParseSupersampleFactor(args[++index]);
         } else if (option == "--max-fps" && index + 1 < args.size()) {
@@ -411,6 +414,12 @@ void ValidateGameRunOptions(const GameRunOptions& o) {
         throw std::invalid_argument("surface dimensions must be in 1..4096");
     if (o.density_dpi < kMinimumDensityDpi || o.density_dpi > kMaximumDensityDpi)
         throw std::invalid_argument("--density-dpi requires 72..1280");
+    if (o.angle_backend) {
+        if (std::string_view{OGPLAY_NATIVE_ANGLE_RENDERER} != "d3d11")
+            throw std::invalid_argument("--angle-backend is only supported on Windows");
+        if (*o.angle_backend != "vulkan" && *o.angle_backend != "d3d11")
+            throw std::invalid_argument("--angle-backend requires d3d11 or vulkan");
+    }
     if (o.supersample_factor < 1 || o.supersample_factor > 4)
         throw std::invalid_argument("--supersample requires 1..4");
     if (o.max_fps > kMaximumFrameRateCap) throw std::invalid_argument("--max-fps requires 1..1000");
@@ -492,6 +501,7 @@ std::vector<std::string> FormatGameRunArgs(const GameRunOptions& o) {
         add("--density-dpi", "auto");
     else if (o.density_dpi != kDefaultDensityDpi)
         add("--density-dpi", std::to_string(o.density_dpi));
+    if (o.angle_backend) add("--angle-backend", *o.angle_backend);
     if (o.supersample_factor != 1) add("--supersample", std::to_string(o.supersample_factor));
     if (o.max_fps) add("--max-fps", std::to_string(o.max_fps));
     if (o.fps_overlay) add("--fps-overlay", std::string(OverlayCornerName(*o.fps_overlay)));

@@ -78,8 +78,14 @@ struct WindowPresenter::Impl {
                              EGL_HEIGHT,
                              static_cast<EGLint>(target.pixel_height),
                              EGL_NONE};
-        output = eglCreateWindowSurface(Display(), config, reinterpret_cast<EGLNativeWindowType>(target.handle),
-                                        !target.display && target.pixel_width && target.pixel_height ? fixed : nullptr);
+        // Win32 Vulkan uses the immutable child HWND extent directly. The fixed-size
+        // extension belongs to the D3D11 path and is absent on this Vulkan display.
+        const auto& backend = display->Info().backend;
+        const bool win32_vulkan =
+            backend.native_platform == AngleNativePlatform::win32 && backend.renderer == AngleRenderer::vulkan;
+        output = eglCreateWindowSurface(
+            Display(), config, reinterpret_cast<EGLNativeWindowType>(target.handle),
+            !win32_vulkan && !target.display && target.pixel_width && target.pixel_height ? fixed : nullptr);
         CheckEgl(output != EGL_NO_SURFACE);
         if (context == EGL_NO_CONTEXT) {
             constexpr EGLint attributes[]{EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
@@ -331,6 +337,8 @@ bool WindowPresenter::Present(const std::shared_ptr<EglSurfaceResources>& source
         p.Initialize();
         // A missing RGB565 config aliases RGBA. Never quantize those frames.
         const auto& backend = p.display->Info().backend;
+        // Win32 Vulkan samples RGB565 with the same conversion as the readback blit.
+        // Applying the D3D11 normalization here changes 8-bit components by one.
         const bool linux_rgb565 = (backend.native_platform == AngleNativePlatform::x11 ||
                                    backend.native_platform == AngleNativePlatform::wayland) &&
                                   p.display->SupportsRgb565Surface();
@@ -367,7 +375,9 @@ bool WindowPresenter::Present(const std::shared_ptr<EglSurfaceResources>& source
         glUniform2f(p.source_size, static_cast<float>(source->Width()), static_cast<float>(source->Height()));
         glUniform2f(p.source_scale, static_cast<float>(rect.width) / static_cast<float>(source->Width()),
                     static_cast<float>(rect.height) / static_cast<float>(source->Height()));
-        glUniform1i(p.source_flipped, p.target.flip_texture_y);
+        const bool flip = p.target.flip_texture_y || (backend.native_platform == AngleNativePlatform::win32 &&
+                                                      backend.renderer == AngleRenderer::vulkan);
+        glUniform1i(p.source_flipped, flip);
         glUniform1i(p.overlay_enabled, !overlay.rgba8.empty());
         glActiveTexture(GL_TEXTURE1);
         p.Texture(p.overlay_texture);
@@ -384,7 +394,7 @@ bool WindowPresenter::Present(const std::shared_ptr<EglSurfaceResources>& source
         glActiveTexture(GL_TEXTURE0);
         // Sample the small HUD at the same logical position as the source. Rounding
         // a separately scaled integer viewport shifts glyphs at fractional DPI.
-        p.Draw(rect, height, p.target.flip_texture_y);
+        p.Draw(rect, height, flip);
         if (bound) {
             p.CheckEgl(
                 eglReleaseTexImage(p.Display(), reinterpret_cast<EGLSurface>(source->Surface()), EGL_BACK_BUFFER));

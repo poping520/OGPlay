@@ -246,7 +246,8 @@ HAL 持有/释放原生对象，向上层只提供 opaque buffer。不是 guest 
 `EnumerateHostGpuAdapters/SelectHostGpuAdapter` 在 Windows 依据 DXGI 的高性能、省电或系统默认顺序
 返回硬件适配器，排除软件设备；LUID 只用于本次会话，不持久化，不更改系统图形设置。
 其他平台保持既有选卡行为，不产生 DXGI 身份。`DescribeHostD3d11Device` 从借用的宿主设备查询
-实际适配器与驱动，公共类型不包含 Windows SDK 类型，不接受 guest 句柄。
+实际适配器与驱动。Windows 的 HostVulkanAdapterId 按 LUID 匹配设备及驱动 UUID，找不到时返回空；
+DescribeHostVulkanDevice 从 ANGLE 借用的物理设备反查适配器。公共类型不包含平台 SDK 类型，不接受 guest 句柄。
 `WindowInput::RendererName/RendererAdapter` 独立报告 SDL 渲染器及可查询的实际设备；
 未知设备保持未提供状态，不把游戏所选 GPU 冒充 SDL 的设备。
 

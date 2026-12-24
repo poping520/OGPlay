@@ -68,6 +68,25 @@ TEST_CASE("Game run args round trip every value and optional field") {
     CHECK(RoundTrip(o) == o);
 }
 
+TEST_CASE("Game run args validate the Windows ANGLE backend override") {
+    GameRunOptions o;
+    o.apk_path = "game.apk";
+    CHECK_FALSE(RoundTrip(o).angle_backend);
+    for (const auto value : {"vulkan", "d3d11"}) {
+        o.angle_backend = value;
+#if defined(_WIN32)
+        CHECK(RoundTrip(o) == o);
+#else
+        CHECK_THROWS_AS(RoundTrip(o), std::invalid_argument);
+#endif
+    }
+    o.angle_backend = "metal";
+    CHECK_THROWS_AS(RoundTrip(o), std::invalid_argument);
+    const std::array<std::string_view, 5> duplicate{"game.apk", "--angle-backend", "vulkan", "--angle-backend",
+                                                    "d3d11"};
+    CHECK_THROWS_AS(static_cast<void>(ParseGameRunArgs(duplicate)), std::invalid_argument);
+}
+
 TEST_CASE("Game run args take the window icon style only with an icon") {
     const std::array<std::string_view, 3> lone{"game.apk", "--window-icon-style", "badge"};
     CHECK_THROWS_AS(static_cast<void>(ParseGameRunArgs(lone)), std::invalid_argument);

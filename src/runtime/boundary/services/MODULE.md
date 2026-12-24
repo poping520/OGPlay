@@ -80,8 +80,7 @@ swap 3 次才申请；单独一帧（长时间加载前的封面）留在 CPU �
 仍在 swap 不算停顿。
 申请或持有窗口的 EGL 生产者被 guest 销毁时不会再有 swap，销毁线程按同一顺序退役并交还窗口，
 不等待 CPU 首帧；其他 surface 的销毁不影响状态。
-实际 WindowPresenter 还要求 display 的有效模式可窗口化；Windows Vulkan 回退 display 保持
-headless，以 `backend_not_window_capable` 明确保留 CPU 路径，不尝试创建 HWND surface。
+实际 WindowPresenter 还要求 display 的有效模式可窗口化；显式或回退的 headless display 以 `backend_not_window_capable` 明确保留 CPU 路径，不尝试创建 HWND surface。
 
 GPU 每次成功呈现也从 FrameService 的同一序号源分配帧号，通过显式 handler 发布尺寸/序号。
 元数据与像素 handler 在启动生产者前配置，运行中不改写；可分别从 GL/collector 线程调用，

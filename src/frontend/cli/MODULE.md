@@ -15,7 +15,8 @@ list 可选 `--filter all|attention|launchable`：attention = 条目损坏/缺�
 （ready|running|damaged|data_missing|last_run_failed，按此优先级取第一项）；show <installation-id|package>
 给单个条目全部字段：另含 directory、damaged/damage_reason、localized_names、version_code、running、data_missing、
 launchable、attention、status、log 及与 GUI 同源的 last_run。
-settings set 经库内原子 patch 合并/撤销覆盖，校验和预留字段语义与 GUI 共用。library run 当前进程内 ResolveLaunch → RunGame，状态行写 stderr、结果 JSON 写 stdout，运行锁由共享服务持有。
+settings set 经库内原子 patch 合并/撤销覆盖，校验和预留字段语义与 GUI 共用。仅 Windows 的 library settings 展示和允许修改或重置 angle_backend，其他平台保留已有值。Windows 的 library run 接受与 run-apk 相同的 `--angle-backend d3d11|vulkan`，仅本次覆盖库设置。
+library run 当前进程内 ResolveLaunch → RunGame，状态行写 stderr、结果 JSON 写 stdout，运行锁由共享服务持有。
 验证：ogplay_app_tests 的 cli_library_tests、frontend.app_entrypoints、frontend.run_apk_options 与真实 APK 有界复跑。
 
 dexvm dump-surface [--framework <dir>] 输出单份 JSON；缺省使用 bundled 启动类路径，显式目录

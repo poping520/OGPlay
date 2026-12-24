@@ -45,6 +45,8 @@ tag 是 BCP 47 子集 `语言[-文字][-地区]`（2–3 位小写语言、首�
 新增可选键不升 schema：读取跳过未知键；
 instance.toml 原地重写（移动数据包）时原样保留未知键（`unknown_values`），导入与替换按新 APK 重写。
 只有旧版本无法正确读写的改动才升 schema，发布后升 schema 必须附带迁移。
+Windows 的 angle_backend 全局默认 automatic，实例缺省继承，显式 automatic 清除本次启动的手动选择。
+ResolveLaunch 只在 Windows 将 d3d11/vulkan 写入启动选项。读取旧预留值 hardware-only/software-only 时忽略该项。
 解释器设置用 `default` 选择通用默认值，`switch/threaded` 为用户显式覆盖。
 应用语言复用 locale 设置：全局默认 ui（跟随本次启动的界面语言），也可选择界面语言的任一标签；
 实例值 > 全局值 > 默认，经 ResolveLaunch/FormatGameRunArgs 传递 --app-language。恢复全局删除实例覆盖；

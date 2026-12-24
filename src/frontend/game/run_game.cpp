@@ -1,6 +1,8 @@
 #include "ogplay/runtime/boundary/direct_presentation.h"
 #include "ogplay/hal/motion_sensors.h"
 #include "run_game.h"
+#include "windows_backend.h"
+#include "ogplay/gles/angle_frame.h"
 #include "run_game_vfs.h"
 #include "frame_orientation.h"
 #include <algorithm>
@@ -442,13 +444,41 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
         }
     }
     const auto base_title = "OGPlay · " + window_title.value_or(PathUtf8(apk_path.filename()));
-    const auto gpu_adapter = [&]() -> std::optional<hal::GpuAdapterInfo> {
-        if (angle_backend != "vulkan") return hal::SelectHostGpuAdapter(hal::GpuPreference::high_performance);
+    std::optional<hal::GpuAdapterInfo> gpu_adapter;
+#if defined(_WIN32)
+    const auto select_vulkan = []() -> hal::GpuAdapterInfo {
         // DXGI can include indirect displays with no corresponding Vulkan device.
         for (auto& adapter : hal::EnumerateHostGpuAdapters(hal::GpuPreference::high_performance))
             if (hal::HostVulkanAdapterId(adapter.luid)) return std::move(adapter);
         throw std::runtime_error("no hardware Vulkan adapter with a matching DXGI LUID");
-    }();
+    };
+    const auto selection = SelectWindowsBackend(angle_backend, manifest.supported_gl_textures, [&] {
+        auto adapter = select_vulkan();
+        auto backend = NativeBackend("vulkan", adapter);
+        backend.native_platform = gles::AngleNativePlatform::win32;
+        const auto mode = mcp_manual_step || hal::HostEnvironmentValue("OGPLAY_VULKAN_READBACK") == "1"
+                              ? gles::EglDisplayMode::headless
+                              : gles::EglDisplayMode::window;
+        auto trial =
+            gles::AngleFrame::CreatePbuffer(backend, 1, 1, 2, {}, {gles::CompressedTextureFamily::all, true}, {}, mode);
+        const auto& extensions = trial.TextureCapabilities().extensions;
+        if (std::ranges::find(extensions, gles::kAstcLdrExtension) == extensions.end()) return false;
+        gpu_adapter = std::move(adapter);
+        return true;
+    });
+    logger.Write(selection.failure.empty() ? base::LogLevel::info : base::LogLevel::warn, "frontend.gpu.backend",
+                 "ANGLE backend selected", {},
+                 {{"mode", angle_backend ? "manual" : "automatic"},
+                  {"backend", selection.renderer},
+                  {"reason", selection.reason},
+                  {"failure", selection.failure}},
+                 kUnrestrictedLog);
+    angle_backend = selection.renderer;
+    if (angle_backend == "vulkan") {
+        if (!gpu_adapter) gpu_adapter = select_vulkan();
+    } else
+#endif
+        gpu_adapter = hal::SelectHostGpuAdapter(hal::GpuPreference::high_performance);
     if (gpu_adapter) {
         logger.Write(base::LogLevel::info, "frontend.gpu.selection", "game GPU selected", {},
                      {{"policy", std::string(hal::GpuPreferenceName(hal::GpuPreference::high_performance))},

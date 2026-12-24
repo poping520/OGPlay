@@ -160,7 +160,8 @@ ogplay_desktop_app，手机外壳见 `frontend/android` 和 `frontend/ios`。
   日志尾部经前端队列呈现；不据此推断兼容性。
 - 子进程使用宿主绝对 EXE 路径和 `--run-game`，不查找 CLI，stdin 关闭、stdout 继承、stderr 覆盖 run/last-run.log；显式传递
   `--sandbox-dir <实例>/storage`、`--library-root` 与 `--installation-id`；单实例/移除由 OS 运行锁判定，进程表仅补充。
-- 全局设置仅将超采样、解释器和 MCP 端口转为已支持的 CLI 参数；预留选项只保存，
+- 仅 Windows 在全局和游戏显示设置提供图形后端，使用共享继承和重置机制，下次启动生效。
+  其他平台不显示、不传递该项。预留选项只保存，
   不改变运行时行为。启动成功后通过宿主回调最小化；GUI 配置不覆盖正在运行的进程。
 - ResolveLaunch 在共享库内从实例配置合并全局值，支持 Profile/数据目录、逻辑宽高、超采样、解释器、MCP
   开关/端口/手动步进、临时沙盒。预检移除全部 MCP 参数；临时沙盒不传 `--sandbox-dir`。

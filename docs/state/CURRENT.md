@@ -33,7 +33,7 @@ Linux x64 第一阶段：release CLI 与 dev 单元测试可构建，HAL、WebVi
 | --- | --- | --- | --- | --- |
 | Fruit Ninja THD 1.2.0、Backbreaker THD 1.1.0 | Android | Pixel 8 Pro，Tegra 4，独立测试入口加载 Release 原生库，DXT 软解恢复前者菜单、计时模式切水果与得分，后者进入球场，两者退出 0 | 未验完整关卡和长时运行。证据 `.local/dxt/` | — |
 | The Escapists 2 1.10 (`com.team17.escapists2`) | macOS | Release/threaded 存档副本，回答 checkLicenseV2 后越过许可等待黑屏，进入标题，点击开始后显示云存档需登录的提示，呈现 2922 帧、退出 0 | 所用 APK 为重签改版，不检查授权结果和签名，原版 V2 授权未验；关卡与长时运行未验。证据 `.local/escapists2-license-v2/` | — |
-| 英雄城堡 1.00.14.4 (`com.foursakenmedia.heroesandcastles`) | Windows | Release/threaded 存档副本，显式 Vulkan 恢复 ASTC 贴图，进入战役首关并触发攻击，呈现 2350 帧，其中 GPU 直呈 2347 帧，退出 0 | 默认 D3D11 仍缺贴图，未验通关及长时运行。证据 `.local/winvk/field.log`、`stage5.png` | — |
+| 英雄城堡 1.00.14.4 (`com.foursakenmedia.heroesandcastles`) | Windows | Release/threaded 存档副本，显式 Vulkan 恢复 ASTC 贴图，进入战役首关并触发攻击，呈现 2350 帧，其中 GPU 直呈 2347 帧，退出 0 | 默认自动选择 Vulkan，菜单贴图正常（`.local/winvk/auto-hc.png`），手动 D3D11 仍缺贴图，未验通关及长时运行。证据 `.local/winvk/field.log`、`stage5.png` | — |
 | 英雄城堡 1.00.14.4 (`com.foursakenmedia.heroesandcastles`) | macOS | Release/threaded 存档副本，按清单声明公布 ASTC 后主菜单贴图恢复，进入战役选人，呈现 732 帧、退出 0 | 只带 ASTC 贴图，Linux 未测。macOS 关卡与长时运行未验，本地无线联机不支持。证据 `.local/heroes-astc-phase1/` | — |
 | Raging Thunder 1.2.2 (`com.polarbit.rthunderlite`) | macOS | Release/threaded 全新沙盒，调色板贴图上传恢复，主菜单文字、标题与背景车辆正常，呈现 3164 帧、退出 0 | 比赛与长时运行未验，Windows/Linux 未测。证据 `.local/rthunderlite-text/fixed/` | — |
 | 青璃 1.0.11 (`com.netease.qingli`) | Windows | Release/threaded 离线存档副本已写入 TinyDB，进入欢迎页并触发登录。关闭网络提示后达到 1550 帧上限，退出码 0 | 离线时 MPay 报访问网络出错，关闭后仍在欢迎页。后段约 3 帧/秒，PhysX 报布料模拟超时。在线登录、主菜单和玩法未验。证据 `.local/qingli-owner-20261222/dialog/` | — |
@@ -115,7 +115,7 @@ Linux x64 第一阶段：release CLI 与 dev 单元测试可构建，HAL、WebVi
   MC3 限 60 帧：一加 13 instructions 降 21.31%、task-clock 降 19.92%（配对 95% CI 下界 20.93%/12.51%）；
   macOS 标题页 20 秒 CPU 时间 6.57→5.00 s（降 23.9%）。按需读回本步与同会话 HEAD 配对 4.85→4.93 s（+1.65%，小于 5% 阈值）；
   macOS 窗口交互已手测；Windows 已接高性能选卡与 D3D11 子 HWND 直接呈现，MC3 确认 RTX 2060；4 对启动 CPU 降 55.9%（95% CI 51.7%–60.1%），46.6→60 fps、内存下降；缺 EGL fence 的 CPU 回退/捕获保留同步，窗口交互待手测，SDK 缓存缺陷未修复（见 [任务](../tasks/GPU-PRESENT.md)）。
-  Windows 可用 `--angle-backend vulkan` 显式选择 Vulkan 子 HWND 直呈，默认仍为 D3D11。RTX 4060 Ti 上 MC3 标题页限 60 FPS，两对启动的稳定段共直呈 7200 帧、零读回，进程 CPU 相比 Vulkan 读回平均下降 68.2%。已验缩放、全屏和最小化恢复，跨 DPI 未验。证据 `.local/winvk/REPORT.md`。
+  Windows 默认仅对纯 ASTC 声明尝试 Vulkan，其余用 D3D11，GUI 和 CLI 可指定后端。RTX 4060 Ti 上 MC3 标题页限 60 FPS，两对启动的稳定段共直呈 7200 帧、零读回，进程 CPU 相比 Vulkan 读回平均下降 68.2%。已验缩放、全屏和最小化恢复，跨 DPI 未验。证据 `.local/winvk/REPORT.md`。
   Linux X11 与 Wayland 已接入 Vulkan 直接呈现，Xvfb 和 Sway 下验证 llvmpipe、SwiftShader 和 SDL 回切。物理 GPU 未验，多图层与独立呈现线程尚未接入，见 [GPU 呈现](../../src/frontend/game/MODULE.md)。
   APK native 库映像共享，footprint 约 1170→950 MB。`UObject::execLetBool` 读 0x64 为游戏自身竞争
   （[应用差异](KNOWN-ISSUES.md#title-validation)），未修。

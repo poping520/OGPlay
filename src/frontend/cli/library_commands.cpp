@@ -45,13 +45,23 @@ Value SettingJson(JsonWriter& writer, const SettingValue& value) {
         value);
 }
 
+bool CliSettingAvailable(std::string_view key) {
+    return key != "angle_backend" || HostPlatformName() == "Windows";
+}
+
+const SettingDefinition& CliGameSetting(std::string_view key) {
+    if (!CliSettingAvailable(key)) throw std::invalid_argument("angle_backend is only supported on Windows");
+    return FindGameSetting(key);
+}
+
 Value SettingsJson(JsonWriter& writer, const GameSettings& saved, const LibraryConfig& config,
                    const LibraryEntry& entry) {
     const auto result = writer.Object(), values = writer.Object(), effective = writer.Object(),
                definitions = writer.Array();
     for (const auto& [key, value] : saved.values)
-        writer.Add(values, key, SettingJson(writer, value));
+        if (CliSettingAvailable(key)) writer.Add(values, key, SettingJson(writer, value));
     for (const auto& field : GameSettingDefinitions()) {
+        if (!CliSettingAvailable(field.key)) continue;
         writer.Add(effective, field.key, SettingJson(writer, EffectiveGameSetting(saved, config, entry, field.key)));
         const auto item = writer.Object();
         writer.AddString(item, "key", field.key);
@@ -75,7 +85,7 @@ Value SettingsJson(JsonWriter& writer, const GameSettings& saved, const LibraryC
 }
 
 SettingValue ParseValue(std::string_view key, std::string_view text) {
-    const auto& field = FindGameSetting(key);
+    const auto& field = CliGameSetting(key);
     if (std::holds_alternative<bool>(field.initial)) {
         if (text != "true" && text != "false")
             throw std::invalid_argument(std::string(key) + ": expected true or false");
@@ -496,7 +506,7 @@ int RunLibraryCommand(std::span<const char* const> raw_args) {
                 const auto text = require();
                 if (text == "--unset") {
                     const std::string key(require());
-                    static_cast<void>(FindGameSetting(key));
+                    static_cast<void>(CliGameSetting(key));
                     if (!touched.insert(key).second) throw std::invalid_argument("duplicate settings key: " + key);
                     unset.push_back(key);
                 } else {
@@ -521,9 +531,17 @@ int RunLibraryCommand(std::span<const char* const> raw_args) {
     } else if (command == "run") {
         const auto id = ResolveEntry(store, require()).key;
         LaunchMode mode = LaunchMode::normal;
-        if (index < args.size()) {
-            if (require() != "--mode")
-                throw std::invalid_argument("library run accepts --mode normal|preflight|diagnostic");
+        std::optional<std::string> backend;
+        bool mode_set = false;
+        while (index < args.size()) {
+            const auto option = require();
+            if (option == "--angle-backend" && !backend) {
+                backend = require();
+                continue;
+            }
+            if (option != "--mode" || mode_set)
+                throw std::invalid_argument("unknown or repeated library run option: " + std::string(option));
+            mode_set = true;
             const auto value = require();
             if (value == "preflight")
                 mode = LaunchMode::preflight;
@@ -534,6 +552,7 @@ int RunLibraryCommand(std::span<const char* const> raw_args) {
         }
         end();
         auto resolved = ResolveLaunch(store, id, mode);
+        if (backend) resolved.options.angle_backend = std::move(backend);
         LogConfig logging;
         logging.status_to_stderr = true;
         logging.file = resolved.options.apk_path.parent_path().parent_path() / "run" / "last-run.log";

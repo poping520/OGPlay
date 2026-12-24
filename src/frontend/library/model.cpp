@@ -179,6 +179,11 @@ void WriteText(const std::filesystem::path& path, const std::string_view text) {
     return item->second;
 }
 
+// The reserved ANGLE preferences never affected launches. Keep the default or inherit.
+bool IsLegacyBackend(std::string_view key, const std::string& value) {
+    return key == "angle_backend" && (value == "hardware-only" || value == "software-only");
+}
+
 // Loaders skip keys they do not know instead of rejecting the whole file.
 [[nodiscard]] const SettingDefinition* KnownSetting(const std::vector<SettingDefinition>& fields,
                                                     const std::string_view key) {
@@ -433,6 +438,7 @@ void ValidateMetadata(const LibraryMetadata& metadata) {
             SetSetting(config, key, ParseUint32(value, key));
         else {
             auto text = ParseTomlString(value);
+            if (IsLegacyBackend(key, text)) continue;
             // The former reserved device_preset row stored an empty string.
             if (key == "device_preset" && text.empty()) continue;
             SetSetting(config, key, std::move(text));
@@ -532,8 +538,11 @@ static GameSettings LoadGameSettingsUnlocked(const std::filesystem::path& direct
                 parsed = value == "true";
             } else if (std::holds_alternative<std::uint32_t>(field->initial))
                 parsed = ParseUint32(value, key);
-            else
-                parsed = ParseTomlString(value);
+            else {
+                auto text = ParseTomlString(value);
+                if (IsLegacyBackend(key, text)) continue;
+                parsed = std::move(text);
+            }
             // The former reserved locale/device_preset rows used an empty string for no override.
             if ((key == "locale" || key == "device_preset") && parsed == SettingValue{std::string()}) continue;
             ValidateSettingValue(*field, parsed);

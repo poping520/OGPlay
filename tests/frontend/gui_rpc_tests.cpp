@@ -154,7 +154,8 @@ TEST_CASE("GUI settings RPC applies validated patches and rejects stale writes")
 #else
     CHECK(result->Member("reserved_visible")->Bool() == std::optional<bool>{true});
 #endif
-    CHECK(result->Member("fields")->Size() == ogplay::app::SettingDefinitions().size());
+    CHECK(result->Member("fields")->Size() ==
+          ogplay::app::SettingDefinitions().size() - (fixture.platform.name == "Windows" ? 0U : 1U));
     // Unpolished settings stay in the list, flagged hidden, so their values still validate and save.
     std::vector<std::string> hidden;
     for (std::size_t index = 0; index < result->Member("fields")->Size(); ++index) {
@@ -1404,6 +1405,69 @@ std::optional<std::int64_t> ErrorCode(Fixture& fixture, const std::string& reque
     return error ? error->Member("code")->Integer() : std::nullopt;
 }
 }  // namespace
+
+TEST_CASE("gui_platform Windows ANGLE settings persist, inherit and drive launch previews") {
+    for (const auto* name : {"Windows", "Darwin", "Linux"}) {
+        auto platform = frontend::GuiPlatform::Desktop();
+        platform.name = name;
+        Fixture fixture(platform);
+        const bool windows = platform.name == "Windows";
+        const auto game = fixture.root / "library/org.example.game";
+        const auto read = [&](bool instance) {
+            return Decode(fixture.rpc.Handle(
+                instance
+                    ? R"({"jsonrpc":"2.0","id":1,"method":"game_settings.get","params":{"installation_id":"org.example.game"}})"
+                    : R"({"jsonrpc":"2.0","id":1,"method":"settings.get"})"));
+        };
+        const auto save = [&](bool instance, std::string values) {
+            const auto page = read(instance);
+            const auto result = page.Root().Member("result");
+            REQUIRE(result);
+            CHECK(HasField(*result->Member("fields"), "angle_backend") == windows);
+            app::JsonWriter writer;
+            const auto request = writer.Object(), params = writer.Object();
+            writer.AddString(request, "jsonrpc", "2.0");
+            writer.AddUnsignedInteger(request, "id", 2);
+            writer.AddString(request, "method", instance ? "game_settings.set" : "settings.set");
+            if (instance) writer.AddString(params, "installation_id", "org.example.game");
+            writer.AddString(params, "revision", *result->Member("revision")->String());
+            writer.Add(params, "values", writer.Copy(Decode(values).Root()));
+            writer.Add(request, "params", params);
+            return Decode(fixture.rpc.Handle(writer.Serialize(request)));
+        };
+        const auto preview = [&]() -> std::string {
+            const auto page = read(true);
+            const auto argv = page.Root().Member("result")->Member("previews")->Member("normal")->Member("argv");
+            REQUIRE(argv);
+            REQUIRE(argv->Size() > 0);
+            for (std::size_t i = 1; i < argv->Size(); ++i)
+                if (argv->Element(i - 1)->String() == "--angle-backend")
+                    return std::string(*argv->Element(i)->String());
+            return {};
+        };
+        CHECK(preview().empty());
+        CHECK(save(false, R"({"angle_backend":"vulkan"})").Root().Member("result").has_value() == windows);
+        if (!windows) {
+            CHECK(save(true, R"({"angle_backend":"d3d11"})").Root().Member("error"));
+            app::SaveGameSettings(game, {{{"angle_backend", std::string("vulkan")}}});
+            CHECK(preview().empty());
+            continue;
+        }
+#if defined(_WIN32)
+        CHECK(preview() == "vulkan");
+        REQUIRE(save(true, R"({"angle_backend":"automatic"})").Root().Member("result"));
+        CHECK(preview().empty());
+        REQUIRE(save(true, R"({"angle_backend":"d3d11"})").Root().Member("result"));
+        CHECK(preview() == "d3d11");
+        REQUIRE(save(true, "{}").Root().Member("result"));
+        CHECK(preview() == "vulkan");
+        std::ofstream(game / "settings.toml") << "schema = 1\nangle_backend = \"software-only\"\n";
+        CHECK(preview() == "vulkan");
+        std::ofstream(fixture.root / "config.toml") << "schema = 2\nangle_backend = \"hardware-only\"\n";
+        CHECK(preview().empty());
+#endif
+    }
+}
 
 TEST_CASE("gui_platform android returns to the one running game and starts no second one beside it") {
     Fixture fixture(frontend::GuiPlatform::Android());

@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <string_view>
 #include "ogplay/app/game_run.h"
+#include "frontend/game/windows_backend.h"
 using namespace ogplay::app;
 
 namespace {
@@ -66,6 +67,39 @@ TEST_CASE("Game run args round trip every value and optional field") {
     o.key_editor_port.reset();
     o.preflight = true;
     CHECK(RoundTrip(o) == o);
+}
+
+TEST_CASE("Windows ANGLE automatic selection probes only ASTC-only games and falls back before startup") {
+    using ogplay::frontend::SelectWindowsBackend;
+    using namespace ogplay::gles;
+    const std::string ldr(kAstcLdrExtension), hdr(kAstcHdrExtension), etc(kEtc1Extension);
+    int probes = 0;
+    const auto choose = [&](std::vector<std::string> formats, std::optional<std::string> manual = {}) {
+        return SelectWindowsBackend(manual, formats,
+                                    [&] {
+                                        ++probes;
+                                        return true;
+                                    })
+            .renderer;
+    };
+    CHECK(choose({}) == "d3d11");
+    CHECK(choose({etc}) == "d3d11");
+    CHECK(choose({ldr, etc}) == "d3d11");
+    CHECK(choose({hdr, "unknown"}) == "d3d11");
+    CHECK(choose({ldr}, "d3d11") == "d3d11");
+    CHECK(choose({etc}, "vulkan") == "vulkan");
+    CHECK(probes == 0);
+    CHECK(choose({ldr}) == "vulkan");
+    CHECK(choose({hdr}) == "vulkan");
+    CHECK(choose({ldr, hdr}) == "vulkan");
+    CHECK(probes == 3);
+    const auto missing = SelectWindowsBackend({}, std::array{ldr}, [] { return false; });
+    CHECK(missing.renderer == "d3d11");
+    CHECK(missing.reason == "vulkan_astc_unavailable");
+    const auto failed =
+        SelectWindowsBackend({}, std::array{ldr}, []() -> bool { throw std::runtime_error("EGL failed"); });
+    CHECK(failed.renderer == "d3d11");
+    CHECK(failed.failure == "EGL failed");
 }
 
 TEST_CASE("Game run args validate the Windows ANGLE backend override") {

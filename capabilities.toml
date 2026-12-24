@@ -630,8 +630,8 @@ note = "M3 DEX L1 已完成受检只读解析，并输出应用类/方法/native
 
 [gles.backend_selection]
 status = "complete"
-test = "tests/gles/angle_backend_tests.cpp"
-note = "三平台 ANGLE renderer/device 候选顺序与硬件/SwiftShader 偏好保持显式。Windows 游戏由 HAL 按 DXGI 高性能顺序选硬件 GPU，默认 D3D11，--angle-backend vulkan 显式选择 Vulkan。D3D11 传入 LUID，Vulkan 按有效 LUID 匹配设备与驱动 UUID，均核验 ANGLE 实际设备，失配明确失败；上下文及 collector 继承同一身份。SDL 设备单独记录，尚未统一绑定；省电/系统策略提供 HAL 入口，不修改系统设置。"
+test = "tests/gles/angle_backend_tests.cpp; tests/frontend/game_run_args_tests.cpp#Windows ANGLE; tests/frontend/gui_rpc_tests.cpp#Windows ANGLE; tests/frontend/cli_library_tests.cpp#Windows ANGLE; webui/apps/gui/settings/settings.test.ts"
+note = "三平台 ANGLE renderer/device 候选顺序与硬件/SwiftShader 偏好保持显式。Windows 游戏由 HAL 按 DXGI 高性能顺序选硬件 GPU，默认仅对纯 ASTC 声明尝试 Vulkan，预检失败、ASTC LDR 格式不全或其他声明用 D3D11。CLI > 游戏 > 全局，手动不换后端。D3D11 传入 LUID，Vulkan 按有效 LUID 匹配设备与驱动 UUID，均核验 ANGLE 实际设备，失配明确失败；上下文及 collector 继承同一身份。SDL 设备单独记录，尚未统一绑定；省电/系统策略提供 HAL 入口，不修改系统设置。"
 
 [gles.angle_dependency]
 status = "complete"

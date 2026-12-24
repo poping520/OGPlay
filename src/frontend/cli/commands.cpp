@@ -75,7 +75,11 @@ constexpr std::string_view kLibraryHelp =
     "                                Suggest a data mount from the last run\n"
     "  settings get <installation>\n"
     "  settings set <installation> <key>=<value>... [--unset <key>]...\n"
-    "  run <installation> [--mode normal|preflight|diagnostic]\n";
+    "  run <installation> [--mode normal|preflight|diagnostic]"
+#if defined(_WIN32)
+    " [--angle-backend d3d11|vulkan]"
+#endif
+    "\n";
 
 constexpr std::string_view kRunApkHelp =
     "run-apk <apk> [options]:\n"
@@ -106,7 +110,7 @@ constexpr std::string_view kRunApkHelp =
     "    --surface-height <1..4096> Logical height (default 720)\n"
     "    --density-dpi <72..1280|auto> Guest display density (default 320)\n"
 #if defined(_WIN32)
-    "    --angle-backend <d3d11|vulkan>  Windows ANGLE renderer (default d3d11)\n"
+    "    --angle-backend <d3d11|vulkan>  Windows ANGLE renderer (default automatic)\n"
 #endif
     "    --supersample <1..4>        Render scale factor (default 1)\n"
     "    --max-fps <1..1000>         Cap presented frames per second (default no cap)\n"

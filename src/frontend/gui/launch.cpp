@@ -36,6 +36,7 @@ LaunchPlan BuildLaunchPlan(const std::filesystem::path& game_executable, const s
         throw LibraryError(LibraryErrorCode::running,
                            "instance_running: game is already running; close it before launching again");
     auto resolved = ResolveLaunch(LibraryStore(library_root), entry, config, mode);
+    if (!SettingAvailable(platform, "angle_backend")) resolved.options.angle_backend.reset();
     LaunchPlan plan;
     plan.package = entry.key;
     plan.mcp_port = resolved.mcp_port;

@@ -288,6 +288,38 @@ TEST_CASE("CLI library settings reuse strict schema inheritance and reserved val
     JsonSuccess(f.Run({"settings", "set", "org.example.game", "cpu_cores=4"}));
 }
 
+TEST_CASE("CLI library Windows ANGLE override takes precedence without changing settings") {
+    Fixture f;
+    JsonSuccess(f.Run({"import", f.Text("sample.apk")}));
+#if defined(_WIN32)
+    JsonSuccess(f.Run({"settings", "set", "org.example.game", "angle_backend=d3d11"}));
+    const auto settings = f.Run({"settings", "get", "org.example.game"});
+    JsonSuccess(settings);
+    CHECK(settings.out.find("angle_backend") != std::string::npos);
+    JsonSuccess(f.Run({"settings", "set", "org.example.game", "--unset", "angle_backend"}));
+    JsonSuccess(f.Run({"settings", "set", "org.example.game", "angle_backend=d3d11"}));
+#else
+    ogplay::app::SaveGameSettings(f.root / "library/org.example.game", {{{"angle_backend", std::string("d3d11")}}});
+    const auto settings = f.Run({"settings", "get", "org.example.game"});
+    JsonSuccess(settings);
+    CHECK(settings.out.find("angle_backend") == std::string::npos);
+    CHECK(f.Run({"settings", "set", "org.example.game", "angle_backend=vulkan"}).code == 1);
+    CHECK(f.Run({"settings", "set", "org.example.game", "--unset", "angle_backend"}).code == 1);
+#endif
+    ogplay::app::RunningLease active(f.root, "org.example.game");
+    // Validation of the override precedes the running lock. No game needs to start.
+    const auto invalid = f.Run({"run", "org.example.game", "--angle-backend", "unknown"});
+    CHECK(invalid.error.find("--angle-backend") != std::string::npos);
+    const auto run = f.Run({"run", "org.example.game", "--angle-backend", "vulkan", "--mode", "preflight"});
+#if defined(_WIN32)
+    CHECK(run.error.find("instance_running") != std::string::npos);
+#else
+    CHECK(run.error.find("only supported on Windows") != std::string::npos);
+#endif
+    const auto saved = ogplay::app::LoadGameSettings(f.root / "library/org.example.game");
+    CHECK(std::get<std::string>(saved.values.at("angle_backend")) == "d3d11");
+}
+
 TEST_CASE("CLI library running lock and malformed options fail explicitly") {
     Fixture f;
     JsonSuccess(f.Run({"import", f.Text("sample.apk")}));

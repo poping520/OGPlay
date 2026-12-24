@@ -88,6 +88,7 @@ GuiPlatform GuiPlatform::Ios() {
 }
 
 bool SettingAvailable(const GuiPlatform& platform, std::string_view key) noexcept {
+    if (key == "angle_backend" && platform.name != "Windows") return false;
     return Available(platform, kSettingCapabilities, key);
 }
 

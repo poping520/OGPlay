@@ -44,6 +44,9 @@ ResolvedLaunch ResolveLaunch(const LibraryStore& store, const LibraryEntry& sour
     const auto text = [&](std::string_view key) {
         return std::get<std::string>(EffectiveGameSetting(settings, global, entry, key));
     };
+#if defined(_WIN32)
+    if (const auto backend = text("angle_backend"); backend != "automatic") o.angle_backend = backend;
+#endif
     const auto screen =
         ResolveScreenSize(text("screen_resolution"), text("screen_aspect"),
                           std::get<std::uint32_t>(EffectiveGameSetting(settings, global, entry, "screen_width")),

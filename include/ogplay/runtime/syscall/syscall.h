@@ -134,6 +134,8 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+enum class SyscallRestart : std::uint8_t { never, if_sa_restart };
+
 struct A32SyscallOutcome final {
     std::optional<cpu::A32State> restored_state;
     std::int32_t return_value{};
@@ -143,6 +145,16 @@ struct A32SyscallOutcome final {
     // Must reference static storage; an empty id lets ENOSYS use the syscall name.
     std::string_view unimplemented_id;
     SupervisorCallProgress progress{SupervisorCallProgress::handled_idle};
+
+    SyscallRestart restart{SyscallRestart::never};
+
+    // Keep Linux's internal ERESTARTSYS distinction out of guest r0 and diagnostics.
+    [[nodiscard]] static A32SyscallOutcome
+    Interrupted(SyscallRestart policy, SupervisorCallProgress progress = SupervisorCallProgress::handled_idle) {
+        A32SyscallOutcome outcome{-4, progress};  // EINTR until the selected handler requests a restart.
+        outcome.restart = policy;
+        return outcome;
+    }
 
     A32SyscallOutcome() = default;
 

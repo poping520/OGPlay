@@ -149,8 +149,8 @@ framework、execution 或 integration。
   前 8 字节小端 u64；普通读取出全部并清零，SEMAPHORE 读返回 1 并减 1。写累加，UINT64_MAX
   返回 EINVAL，不能使计数超过 UINT64_MAX-1；写 0 合法。空读/溢出写非阻塞 EAGAIN，
   否则先取 VFS 就绪代数再检查条件、按至多 10ms 片等待同一代数变化并复查中断。
-  阻塞 IO 对未屏蔽 pending 信号/线程退出返回 EINTR，沿用 pipe 约定；内核为 ERESTARTSYS，
-  此处不按 SA_RESTART 重启。读写成功及最后关闭均通知就绪；不引入关闭后的特殊 IO 语义。
+  阻塞 IO 的信号中断沿用 pipe 的 SA_RESTART 规则，线程退出仍返回 EINTR。
+  读写成功及最后关闭均通知就绪；不引入关闭后的特殊 IO 语义。
   count>0 可读，count<UINT64_MAX-1 可写，保留 count==UINT64_MAX 的错误位供现有 poll/select/epoll
   映射。fstat64 mode=0600（无 S_IFMT），proc fd 链接为 anon_inode:[eventfd]；无 fdinfo count。
   Available 保持 nullopt，公共 FIONREAD 返回 ENOTTY；lseek 沿用 VFS 对象路径。
@@ -193,8 +193,13 @@ framework、execution 或 integration。
   [ADR-0079](../../../docs/adr/runtime.md#adr-0079)。SIGABRT 与 SIGALRM 默认终止整个线程组，
   exit_request 的 signal_source 区分 thread/kill/itimer，原 origin 仍为 signal_termination。
   kill 的 RT siginfo 为 SI_USER、guest pid/uid；定时器 SEND_SIG_PRIV 为 SI_KERNEL、pid/uid=0。
-  已支持标准信号沿原默认忽略（17/23/28）或终止行为，不模拟 core dump；实时队列、作业控制
-  （18..22）仍 ENOSYS，不实现 rt_sigqueueinfo 或自动 SIGCHLD 投递。
+  已支持标准信号沿原默认忽略（17/23/28）或终止行为，不模拟 core dump；实时队列和应用自身的作业控制
+  （18..22）仍 ENOSYS，未实现 rt_sigqueueinfo。
+- 应用的直接虚拟子进程经共享 pending 投递 SIGCHLD，标准信号合并保留首次事件。
+  RT siginfo 含 CLD_EXITED/KILLED/STOPPED/CONTINUED、子 pid/uid 和解码后的退出码或信号号，CPU 时间为零。
+  退出时 SIG_DFL 保留 wait 状态，显式 SIG_IGN 自动回收且不发通知。SA_NOCLDWAIT 自动回收并保留
+  通知语义。默认处置下主线程已屏蔽的 SIGCHLD 可留待解除屏蔽，重新设置 SIG_DFL 或 SIG_IGN 清除 pending。
+  SA_NOCLDSTOP 仅抑制停止和继续通知，不影响终止、回收或唤醒等待者。
 - Java handler 投递沿既有 bridge 边界：已准备 native 上下文的线程可在执行/等待安全边界运行
   handler；只有生命周期 TID、尚无 native 上下文的 Java-only 线程可持有共享 pending，但 handler
   延后到 native 上下文可用。本次不扩展其惰性上下文准备协议；默认组终止不依赖 native 上下文。
@@ -207,20 +212,29 @@ framework、execution 或 integration。
   此后不撤销；从未安装 handler 的进程不承担该开销，其故障诊断中的寄存器可能滞后。
 - signal return 通过 syscall outcome 显式恢复整个 CPU 状态，bridge 不再覆盖其 r0。
   返回无宿主活动帧依赖，从当前 8 字节对齐 SP（RT 为 SP+128）读取 guest ucontext/VFP 和掩码，
-  TLS、线程身份沿用 syscall 入口。坏帧明确失败。是否在备用栈只看 SP，siglongjmp 可直接离开。
+  TLS、线程身份沿用 syscall 入口。坏帧明确失败。备用栈按 ARM 的 `base < SP <= base + size` 判定，
+  siglongjmp 可直接离开。rt_sigreturn 按恢复后的 SP 应用 uc_stack，配置被拒时保留原栈并继续返回，
+  读取 uc_stack 失败仍按坏帧处理。
   嵌套由可写栈空间限制，栈溢出报告信号、线程和地址。clone mask 继承与线程退役由上层通知。
 - 进程保留最近 8 次成功同步投递的 CPU 停止现场，线程退役不清除。按线程和 ucontext 地址
   标记已观察到的 sigreturn，仅供诊断。有 logger 时前 8 次逐条记录，此后只记录累计数为 2 的幂的投递。
 - ARM `sigaction` 与 `rt_sigaction` 按 Linux 3.4 原样保存并回读全部 `sa_flags`，未知位不导致注册失败。
-  投递仅按已实现的标志位处理。SA_NOCLDSTOP 对非 SIGCHLD 无效果，不扩展子进程/作业控制支持面。
-- 信号通知不制造 futex WAKE token；目标 wait 的谓词检查 pending/退出，SA_RESTART 仅
-  重启无超时 futex WAIT，有超时等待中断为 EINTR。sigsuspend 退出请求可取消。
+  SIGKILL/SIGSTOP 只允许查询。SA_RESETHAND 仅重置 handler；SA_RESTORER 将自定义地址原样写入 LR，
+  执行权限由实际取指检查。
+  SA_NOCLDSTOP 与 SA_NOCLDWAIT 仅作用于 SIGCHLD。
+- 信号通知不制造 futex WAKE token。系统调用通过 A32SyscallOutcome 声明重启策略，默认不重启。
+  wait4（不论 rusage）和未传超时的 futex WAIT 允许重启。仅当有 CPU 现场且投递的处理器设置了
+  SA_RESTART 时，在信号帧中恢复 SVC 地址与原参数。信号在投递前被丢弃时直接重试可重启的调用。
+  带 guest 超时的 WAIT 和普通中断保留 EINTR。
+  sigsuspend 退出请求可取消。
 - fd 0/1/2 与 `/dev/log/*` 是装入 VFS FD 表的流端点（按 kind 识别本层端点），随 dup、dup2、close
   与虚拟进程继承；stdin 是 EOF 端点，stdout/stderr 的 `write`/`writev` 先受检搬运 guest bytes，再以
   写入线程交给上层 sink；经 VFS 写入（内置命令）的端点字节以线程 0 进入同一 sink。单次 payload
   上限 1 MiB，iovec 上限 64；close 后返回 EBADF，不提供端点的 fstat/终端 ioctl，lseek 为 ESPIPE。
 - 每次 file/poll 组分派都按 `descriptor_table_binding` 为调用线程绑定 VFS FD 表（vfork 子进程用其
-  子表），阻塞管道 IO 以 signal runtime 的 Pending 作为中断谓词返回 EINTR。
+  子表），阻塞管道 IO 以 signal runtime 的 Pending 作为中断谓词。read/write、writev、sendfile(64)
+  仅在管道或 eventfd 报告可重启中断且累计传输为零时允许 SA_RESTART，已有进度则返回短计数。
+  不通过 fd 号重查对象类型。inotify、socket 的普通 EINTR 保持原样。
 - `BindAndroidProcessSpawnSyscalls`：vfork(190) 与 fork(2) 都在调用线程上进入子进程模式：保存父
   A32 状态与信号掩码，分配虚拟 pid 并复制 FD 表，返回 0；子进程与父进程共享同一 guest 内存。fork
   另按 TLS 槽 1 指向的 API19 `pthread_internal_t.attr` 栈基址/大小保存调用线程 `[sp, 栈顶)`（上限 8 MiB），
@@ -231,8 +245,8 @@ framework、execution 或 integration。
   相对路径按 VFS cwd 解析；未注册命令等失败返回 -errno 且子进程继续执行；成功后关闭 cloexec、启动
   内置命令并以 `restored_state` 恢复父状态，r0 为子 pid。子进程模式下 exit/exit_group 结束子进程并
   同样恢复父进程，不终止父线程。非子进程调用 execve 返回 ENOSYS。wait4(114) 阻塞等待子进程（WNOHANG、
-  EINTR、ECHILD），回写状态并清零 rusage；kill(37) 发给本进程时进入 signal runtime 的共享 pending；发给虚拟子
-  进程走协作终止，init 为 EPERM，pid ≤ -1 为 EPERM/ESRCH。SIGCHLD 不投递；clone 的 CLONE_VFORK 未接入。
+  EINTR、ECHILD），仅收集到子进程时回写状态并清零 rusage；kill(37) 发给本进程时进入 signal runtime 的共享 pending；发给虚拟子
+  进程走内置命令的协作停续或终止，init 为 EPERM，pid ≤ -1 为 EPERM/ESRCH。clone 的 CLONE_VFORK 未接入。
 
 ## 调度、线程属性与 prctl
 

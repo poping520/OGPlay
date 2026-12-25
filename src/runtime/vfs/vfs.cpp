@@ -245,6 +245,12 @@ std::string ResolvePath(const std::string_view path, const std::optional<std::st
 VfsError::VfsError(const std::int32_t error_number, std::string message)
     : std::runtime_error(std::move(message)), error_number_(error_number) {}
 
+VfsError VfsError::RestartableInterrupt(std::string message) {
+    VfsError error(kEintr, std::move(message));
+    error.restartable_ = true;
+    return error;
+}
+
 VfsGeneratedFileRegistration::~VfsGeneratedFileRegistration() {
     std::scoped_lock lock(state_->mutex);
     state_->active = false;
@@ -1842,9 +1848,11 @@ DescriptorTable& VirtualFileSystem::Impl::CurrentTableLocked() const {
 void VirtualFileSystem::Impl::WaitPipeInterruptible(const std::uint64_t observed) const {
     const auto* binding = FindThreadBinding(this);
     const auto* interrupted = binding == nullptr ? nullptr : binding->interrupted;
-    if (interrupted != nullptr && *interrupted && (*interrupted)()) throw VfsError(kEintr, "VFS pipe wait interrupted");
+    if (interrupted != nullptr && *interrupted && (*interrupted)())
+        throw VfsError::RestartableInterrupt("VFS pipe wait interrupted");
     WaitPipeReadiness(observed, std::chrono::milliseconds(10));
-    if (interrupted != nullptr && *interrupted && (*interrupted)()) throw VfsError(kEintr, "VFS pipe wait interrupted");
+    if (interrupted != nullptr && *interrupted && (*interrupted)())
+        throw VfsError::RestartableInterrupt("VFS pipe wait interrupted");
 }
 
 std::function<bool()> VirtualFileSystem::Impl::ThreadInterrupt() const {

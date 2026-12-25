@@ -395,11 +395,16 @@ private:
 class VfsError final : public std::runtime_error {
 public:
     VfsError(std::int32_t error_number, std::string message);
+    // Still EINTR for direct VFS users. Only the interrupted operation knows whether retry is safe.
+    [[nodiscard]] static VfsError RestartableInterrupt(std::string message);
+
+    [[nodiscard]] bool IsRestartableInterrupt() const noexcept { return restartable_; }
 
     [[nodiscard]] std::int32_t ErrorNumber() const noexcept { return error_number_; }
 
 private:
     std::int32_t error_number_{};
+    bool restartable_{};
 };
 
 // Diagnostics only (ADR-0146): receives the canonical guest path of a read

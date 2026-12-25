@@ -31,7 +31,7 @@ public:
                 }
                 if (context.non_blocking) throw VfsError(11, "eventfd counter is empty");
             }
-            if (context.Interrupted()) throw VfsError(4, "eventfd read interrupted");
+            if (context.Interrupted()) throw VfsError::RestartableInterrupt("eventfd read interrupted");
             vfs_.WaitPipeReadiness(generation, std::chrono::milliseconds(10));
         }
     }
@@ -54,7 +54,7 @@ public:
                 }
                 if (context.non_blocking) throw VfsError(11, "eventfd counter is full");
             }
-            if (context.Interrupted()) throw VfsError(4, "eventfd write interrupted");
+            if (context.Interrupted()) throw VfsError::RestartableInterrupt("eventfd write interrupted");
             vfs_.WaitPipeReadiness(generation, std::chrono::milliseconds(10));
         }
     }

@@ -392,7 +392,7 @@ public:
         }
         if (background) context_.Kernel().RecordUnsupported("process.sh.background");
         for (const auto& item : items) {
-            if (context_.StopToken().stop_requested()) break;
+            if (!context_.Checkpoint()) break;
             if (item.connector == Connector::on_success && status_ != 0) continue;
             if (item.connector == Connector::on_failure && status_ == 0) continue;
             status_ = RunPipeline(item.pipeline);

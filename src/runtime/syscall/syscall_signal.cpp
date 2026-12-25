@@ -5,6 +5,7 @@
 #include "itimer.h"
 #include "ogplay/runtime/common/guest_address_layout.h"
 #include "ogplay/runtime/syscall/syscall.h"
+#include "ogplay/runtime/process/virtual_process.h"
 
 #include <array>
 #include <algorithm>
@@ -35,6 +36,9 @@ constexpr std::uint32_t kSigSetmask = 2;
 constexpr std::uint32_t kSigill = 4;
 constexpr std::uint32_t kIllIllopc = 1;
 constexpr std::uint32_t kSigsegv = 11;
+constexpr std::uint32_t kSigchld = 17;
+constexpr std::uint32_t kSaNoCldStop = 1;
+constexpr std::uint32_t kSaNoCldWait = 2;
 constexpr std::uint32_t kSegvMaperr = 1;
 constexpr std::uint32_t kSegvAccerr = 2;
 // ARM data abort reported by Linux: trap number, page-level DFSR status, write flag.
@@ -45,10 +49,18 @@ constexpr std::uint32_t kArmWriteFault = 1U << 11U;
 constexpr std::uint64_t kUnblockableSignals =
     (UINT64_C(1) << (9U - 1U)) | (UINT64_C(1) << (19U - 1U));
 
+constexpr std::uint32_t kSsOnStack = 1;
+constexpr std::uint32_t kSsDisable = 2;
+
 struct AlternateStack final {
-    std::uint32_t pointer{};
-    std::uint32_t flags{2};
+    memory::GuestAddress pointer{0};
     std::uint32_t size{};
+
+    [[nodiscard]] std::uint32_t Flags(std::uint32_t sp) const {
+        if (!size) return kSsDisable;
+        // ARM stacks grow downwards, so the initial top is on-stack and the base is not.
+        return sp > pointer.Value() && sp - pointer.Value() <= size ? kSsOnStack : 0U;
+    }
 };
 
 struct SignalAction final {
@@ -76,6 +88,7 @@ struct SignalDiagnostic final {
 struct ProcessSignalInfo final {
     A32SyscallFrame sender;
     bool privileged{};
+    std::optional<VirtualChildEvent> child;
 };
 struct SignalData {
     std::mutex mutex;
@@ -92,7 +105,7 @@ struct SignalData {
     std::array<std::optional<SignalDiagnostic>, 8> recent;
     std::uint64_t deliveries{};
     std::unordered_map<std::uint64_t, std::uint64_t> suspend_masks;
-    std::unordered_map<std::uint64_t, A32SyscallFrame> restart;
+    std::unordered_map<std::uint64_t, cpu::A32State> restart;
     std::condition_variable changed;
     std::atomic_bool any_pending{};
     std::atomic_bool catches_data_faults{};
@@ -109,6 +122,24 @@ struct SignalData {
                   << static_cast<unsigned>(index * 8U);
     }
     return result;
+}
+
+// Linux 3.4 do_sigaltstack. Memory faults propagate separately from configuration errors.
+[[nodiscard]] std::int32_t SetAlternateStack(AlternateStack& stack, memory::AddressSpace& memory,
+                                             memory::GuestAddress input, std::uint64_t id, std::uint32_t sp) {
+    std::array<std::byte, 12> bytes{};
+    memory.Read(input, bytes, id);
+    if (stack.Flags(sp) == kSsOnStack) return -1;  // EPERM
+    const auto flags = DecodeWord(std::span{bytes}.subspan<4, 4>());
+    if (flags == kSsDisable) {
+        stack = {};
+        return 0;
+    }
+    if (flags != 0 && flags != kSsOnStack) return -kEinval;
+    const auto size = DecodeWord(std::span{bytes}.last<4>());
+    if (size < 2048U) return -kEnomem;
+    stack = {memory::GuestAddress{DecodeWord(std::span{bytes}.first<4>())}, size};
+    return 0;
 }
 
 [[nodiscard]] std::array<std::byte, 4> EncodeWord(
@@ -220,7 +251,14 @@ public:
             const auto bit = UINT64_C(1) << index;
             auto& target = shared_targets[index + 1];
             if (target == 0 || !Wants(target, index + 1)) target = SelectTarget(index + 1);
-            if (target == id) ready |= bit;
+            if (target == id) {
+                // A blocked SIGCHLD may still have its default disposition when
+                // a thread can finally take it. It must not interrupt a wait.
+                if (index + 1 == kSigchld && actions[kSigchld].handler.IsNull())
+                    ClearSharedPending(kSigchld);
+                else
+                    ready |= bit;
+            }
             bits &= ~bit;
         }
         return ready;
@@ -229,6 +267,22 @@ public:
     bool Ready(std::uint64_t id) { return ((pending[id] & ~masks[id]) | SharedReady(id)) != 0; }
 
     std::int32_t SendProcess(const A32SyscallFrame&, std::uint32_t signal, bool privileged);
+
+    // Standard signals coalesce, retaining the first sender and its siginfo.
+    std::uint64_t QueueShared(std::uint32_t signal, const ProcessSignalInfo& info) {
+        const auto bit = UINT64_C(1) << (signal - 1);
+        auto& target = shared_targets[signal];
+        if (!(shared_pending & bit)) {
+            shared_senders[signal] = info;
+            shared_senders[signal].sender.cpu_state.reset();
+            target = SelectTarget(signal);
+            shared_pending |= bit;
+        } else if (!target || !Wants(target, signal)) {
+            target = SelectTarget(signal);
+        }
+        RefreshAnyPending();
+        return target;
+    }
 
     void ExitForSignal(std::uint64_t target, std::uint32_t signal, const A32SyscallFrame& sender,
                        GuestSignalSource source) {
@@ -253,6 +307,12 @@ public:
 
     void ClearPending(const std::uint64_t id, const std::uint64_t bit) {
         pending[id] &= ~bit;
+        RefreshAnyPending();
+    }
+
+    void ClearSharedPending(const std::uint32_t signal) {
+        shared_pending &= ~(UINT64_C(1) << (signal - 1));
+        shared_targets[signal] = 0;
         RefreshAnyPending();
     }
 
@@ -395,61 +455,19 @@ void GuestSignalRuntime::Bind(A32SyscallDispatcher& dispatcher) {
             try {
                 const auto input = memory::GuestAddress{frame.arguments[0]};
                 const auto output = memory::GuestAddress{frame.arguments[1]};
-                if (input.Value() != 0) {
-                    address_space.Validate({input, 12},
-                                           memory::AccessType::read,
-                                           frame.thread_id);
-                }
-                if (output.Value() != 0) {
-                    address_space.Validate({output, 12},
-                                           memory::AccessType::write,
-                                           frame.thread_id);
-                }
-                AlternateStack requested;
-                if (input.Value() != 0) {
-                    std::array<std::byte, 12> bytes{};
-                    address_space.Read(input, bytes, frame.thread_id);
-                    requested.pointer = DecodeWord(
-                        std::span<const std::byte, 4>{bytes.data(), 4});
-                    requested.flags = DecodeWord(
-                        std::span<const std::byte, 4>{bytes.data() + 4, 4});
-                    requested.size = DecodeWord(
-                        std::span<const std::byte, 4>{bytes.data() + 8, 4});
-                    if (requested.flags != 0 && requested.flags != 2) {
-                        return -kEinval;
-                    }
-                    if (requested.flags == 0 &&
-                        (requested.pointer == 0 || requested.size < 2048U)) {
-                        return -kEnomem;
-                    }
-                }
+                const auto sp = frame.cpu_state ? frame.cpu_state->Register(cpu::CoreRegister::sp) : 0U;
                 std::scoped_lock lock(state->mutex);
-                auto previous = state->alternate_stacks.contains(
-                                          frame.thread_id)
-                                          ? state->alternate_stacks.at(
-                                                frame.thread_id)
-                                          : AlternateStack{};
-                if (frame.cpu_state && previous.flags != 2) {
-                    const auto sp = frame.cpu_state->Register(cpu::CoreRegister::sp);
-                    if (sp >= previous.pointer && static_cast<std::uint64_t>(sp) <
-                            static_cast<std::uint64_t>(previous.pointer) + previous.size) {
-                        if (input.Value() != 0) return -1; // EPERM while on alternate stack
-                        previous.flags = 1;
-                    }
+                auto& stack = state->alternate_stacks[frame.thread_id];
+                const auto previous = stack;
+                if (!input.IsNull()) {
+                    const auto result = SetAlternateStack(stack, address_space, input, frame.thread_id, sp);
+                    if (result != 0) return result;
                 }
-                if (output.Value() != 0) {
-                    const std::array encoded{
-                        EncodeWord(previous.pointer),
-                        EncodeWord(previous.flags),
-                        EncodeWord(previous.size)};
-                    address_space.Write(output, encoded[0], frame.thread_id);
-                    address_space.Write(output.Add(4), encoded[1],
-                                        frame.thread_id);
-                    address_space.Write(output.Add(8), encoded[2],
-                                        frame.thread_id);
-                }
-                if (input.Value() != 0) {
-                    state->alternate_stacks[frame.thread_id] = requested;
+                if (!output.IsNull()) {
+                    address_space.Validate({output, 12}, memory::AccessType::write, frame.thread_id);
+                    address_space.Write32(output, previous.pointer.Value(), frame.thread_id);
+                    address_space.Write32(output.Add(4), previous.Flags(sp), frame.thread_id);
+                    address_space.Write32(output.Add(8), previous.size, frame.thread_id);
                 }
                 return 0;
             } catch (const memory::MemoryFault&) {
@@ -502,7 +520,7 @@ void GuestSignalRuntime::Bind(A32SyscallDispatcher& dispatcher) {
 
 A32SyscallOutcome GuestSignalRuntime::Impl::Action(const A32SyscallFrame& frame) {
     const auto signal = frame.arguments[0];
-    if (signal == 0 || signal > 64 || signal == 9 || signal == 19) return -kEinval;
+    if (signal == 0 || signal > 64) return -kEinval;
     const bool rt = frame.number == 174;
     if (rt && frame.arguments[3] != 8) return -kEinval;
     const auto size = rt ? 20U : 16U;
@@ -511,6 +529,7 @@ A32SyscallOutcome GuestSignalRuntime::Impl::Action(const A32SyscallFrame& frame)
         SignalAction requested;
         if (!input.IsNull()) {
             memory.Validate({input, size}, memory::AccessType::read, frame.thread_id);
+            if (signal == 9 || signal == 19) return -kEinval;
             requested.handler = memory::GuestAddress{memory.Read32(input, frame.thread_id)};
             // Linux 3.4 do_sigaction stores sa_flags verbatim. Delivery tests individual bits.
             requested.flags = memory.Read32(input.Add(rt ? 4 : 8), frame.thread_id);
@@ -530,11 +549,10 @@ A32SyscallOutcome GuestSignalRuntime::Impl::Action(const A32SyscallFrame& frame)
             actions[signal] = requested;
             if (signal == kSigsegv && requested.handler.Value() > 1)
                 catches_data_faults.store(true, std::memory_order_release);
-            if (requested.handler.Value() == 1) {
+            if (requested.handler.Value() == 1 || (signal == kSigchld && requested.handler.IsNull())) {
                 const auto bit = UINT64_C(1) << (signal - 1);
                 for (auto& item : pending) item.second &= ~bit;
-                shared_pending &= ~bit;
-                RefreshAnyPending();
+                ClearSharedPending(signal);
             }
         }
         return 0;
@@ -596,22 +614,30 @@ std::int32_t GuestSignalRuntime::Impl::SendProcess(const A32SyscallFrame& frame,
     const auto action = actions[signal];
     if (action.handler.Value() == 1 || (action.handler.IsNull() && (signal == 17 || signal == 23 || signal == 28)))
         return 0;
-    const auto bit = UINT64_C(1) << (signal - 1);
-    if ((shared_pending & bit) == 0) {
-        shared_senders[signal] = {frame, privileged};
-        shared_senders[signal].sender.cpu_state.reset();
-        shared_targets[signal] = SelectTarget(signal);
-        shared_pending |= bit;
-    }
-    auto& target = shared_targets[signal];
-    if (target == 0 || !Wants(target, signal)) target = SelectTarget(signal);
+    const auto target = QueueShared(signal, {frame, privileged, std::nullopt});
     if (action.handler.IsNull() && target != 0) {
         const auto& info = shared_senders[signal];
         ExitForSignal(target, signal, info.sender,
                       info.privileged ? GuestSignalSource::itimer : GuestSignalSource::kill);
     }
-    RefreshAnyPending();
     return 0;
+}
+
+VirtualChildDisposition GuestSignalRuntime::QueueChildEvent(const VirtualChildEvent& event) {
+    std::scoped_lock lock(impl_->mutex);
+    const auto& action = impl_->actions[kSigchld];
+    const bool exiting = event.code == VirtualChildCode::exited || event.code == VirtualChildCode::killed;
+    const bool ignored = action.handler.Value() == 1;
+    VirtualChildDisposition result;
+    // Linux 3.4 do_notify_parent still sends SIGCHLD with SA_NOCLDWAIT. Only
+    // do_notify_parent_cldstop consults SA_NOCLDSTOP, for both stop and continue.
+    result.auto_reap = exiting && (ignored || (action.flags & kSaNoCldWait));
+    if (ignored || (!exiting && (action.flags & kSaNoCldStop))) return result;
+    // A blocked default signal may acquire a handler before it is unblocked.
+    if (action.handler.IsNull() && !(impl_->masks[kGuestMainThreadId] & (UINT64_C(1) << (kSigchld - 1)))) return result;
+    impl_->QueueShared(kSigchld, {{}, false, event});
+    result.wake = [state = impl_] { state->NotifySent(); };
+    return result;
 }
 
 bool GuestSignalRuntime::Pending(const std::uint64_t id) const {
@@ -710,11 +736,13 @@ void GuestSignalRuntime::Retire(const std::uint64_t id) {
     lock.unlock();
     impl_->NotifyMaskChange();
 }
-void GuestSignalRuntime::InterruptedWait(const A32SyscallFrame& frame) {
+
+void GuestSignalRuntime::RecordRestartableWait(const A32SyscallFrame& frame) {
+    if (!frame.cpu_state) return;
     std::scoped_lock lock(impl_->mutex);
-    if (impl_->Ready(frame.thread_id) && frame.cpu_state && frame.arguments[3] == 0) {
-        impl_->restart[frame.thread_id] = frame;
-    }
+    auto& retry = impl_->restart[frame.thread_id];
+    retry = *frame.cpu_state;
+    retry.SetRegister(cpu::CoreRegister::pc, frame.program_counter);
 }
 
 A32SyscallOutcome GuestSignalRuntime::Impl::Suspend(const A32SyscallFrame& frame) {
@@ -754,8 +782,14 @@ void GuestSignalRuntime::Deliver(cpu::Cpu& cpu) {
         }
     } alarm{timer_};
     std::scoped_lock lock(s.mutex);
+    // ARM do_signal leaves ERESTARTSYS rewound if no handler takes the signal.
+    const auto restart = s.restart.extract(id);
+    const auto retry_without_handler = [&] {
+        if (restart && (!s.lifecycle || s.lifecycle->State(id).status == GuestThreadStatus::running))
+            cpu.SetState(restart.mapped());
+    };
     if (!s.Ready(id)) {
-        s.restart.erase(id);
+        retry_without_handler();
         if (const auto found = s.suspend_masks.find(id); found != s.suspend_masks.end()) {
             s.masks[id] = found->second;
             s.suspend_masks.erase(found);
@@ -773,20 +807,19 @@ void GuestSignalRuntime::Deliver(cpu::Cpu& cpu) {
     const auto sender = shared ? process_info->sender : s.senders[id][signal];
     const auto clear = [&] {
         if (shared) {
-            s.shared_pending &= ~bit;
-            s.shared_targets[signal] = 0;
-            s.RefreshAnyPending();
+            s.ClearSharedPending(signal);
             alarm.consumed = signal == 14;
         } else
             s.ClearPending(id, bit);
     };
-    if (action.handler.Value() == 1) {
+    if (action.handler.Value() == 1 ||
+        (action.handler.IsNull() && (signal == kSigchld || signal == 23 || signal == 28))) {
         clear();
+        retry_without_handler();
         return;
     }
     if (action.handler.IsNull()) {
         clear();
-        if (signal == 17 || signal == 23 || signal == 28) return;
         if (!s.lifecycle) throw SyscallError("signal default termination requires lifecycle");
         s.lifecycle->RequestExitGroup(
             id, 128 + static_cast<std::int32_t>(signal),
@@ -801,13 +834,7 @@ void GuestSignalRuntime::Deliver(cpu::Cpu& cpu) {
                                      : GuestSignalSource::thread});
         return;
     }
-    if (const auto found = s.restart.find(id); found != s.restart.end()) {
-        if ((action.flags & 0x10000000U) != 0) {
-            saved = *found->second.cpu_state;
-            saved.SetRegister(cpu::CoreRegister::pc, found->second.program_counter);
-        }
-        s.restart.erase(found);
-    }
+    if (restart && (action.flags & 0x10000000U) != 0) saved = restart.mapped();
     const auto old_mask = s.suspend_masks.contains(id) ? s.suspend_masks.at(id) : s.masks[id];
     s.DeliverHandler(cpu, saved, signal, action, old_mask, std::nullopt, process_info ? &*process_info : nullptr);
     s.suspend_masks.erase(id);
@@ -877,9 +904,9 @@ memory::GuestAddress GuestSignalRuntime::Impl::DeliverHandler(cpu::Cpu& cpu, con
     const auto bit = UINT64_C(1) << (signal - 1);
     const auto alt = alternate_stacks.contains(id) ? alternate_stacks.at(id) : AlternateStack{};
     const auto sp = saved.Register(cpu::CoreRegister::sp);
-    const bool on_alt = alt.flags != 2 && sp >= alt.pointer && static_cast<std::uint64_t>(sp) < static_cast<std::uint64_t>(alt.pointer) + alt.size;
-    const auto top = ((action.flags & 0x08000000U) && alt.flags != 2 && !on_alt)
-        ? static_cast<std::uint64_t>(alt.pointer) + alt.size : sp;
+    const auto alt_flags = alt.Flags(sp);
+    const bool switch_stack = (action.flags & 0x08000000U) && alt_flags == 0;
+    const auto top = switch_stack ? static_cast<std::uint64_t>(alt.pointer.Value()) + alt.size : sp;
     const bool rt = (action.flags & 4) != 0;
     constexpr std::uint32_t context_size = 744;
     const auto prefix = rt ? 128U : 0U;
@@ -892,8 +919,7 @@ memory::GuestAddress GuestSignalRuntime::Impl::DeliverHandler(cpu::Cpu& cpu, con
     };
     if (top < size || top > UINT32_MAX) throw overflow(top);
     const memory::GuestAddress stack{static_cast<std::uint32_t>((top - size) & ~UINT64_C(7))};
-    if (((action.flags & 0x08000000U) || on_alt) && alt.flags != 2 && stack.Value() < alt.pointer)
-        throw overflow(stack.Value());
+    if ((switch_stack || alt_flags == kSsOnStack) && stack < alt.pointer) throw overflow(stack.Value());
     const auto context = stack.Add(prefix);
     std::vector<std::byte> bytes(size);
     auto word = [&](std::uint32_t offset, std::uint32_t value) {
@@ -905,13 +931,21 @@ memory::GuestAddress GuestSignalRuntime::Impl::DeliverHandler(cpu::Cpu& cpu, con
         if (fault) {
             word(8, fault->code);
             word(12, fault->address);
+        } else if (process && process->child) {
+            const auto& child = *process->child;
+            word(8, static_cast<std::uint32_t>(child.code));
+            word(12, static_cast<std::uint32_t>(child.pid));
+            word(16, child.uid);
+            word(20, child.status);
         } else {
             word(8, process ? (process->privileged ? 128U : 0U) : static_cast<std::uint32_t>(-6));
             word(12, process && process->privileged ? 0U : process_id);
             word(16, process && process->privileged ? 0U : user_id);
         }
     }
-    word(prefix + 8, alt.pointer); word(prefix + 12, on_alt ? 1U : alt.flags); word(prefix + 16, alt.size);
+    word(prefix + 8, alt.pointer.Value());
+    word(prefix + 12, alt_flags);
+    word(prefix + 16, alt.size);
     if (fault) {
         word(prefix + 20, fault->trap_number);
         word(prefix + 24, fault->error_code);
@@ -934,9 +968,11 @@ memory::GuestAddress GuestSignalRuntime::Impl::DeliverHandler(cpu::Cpu& cpu, con
         memory.Write32(trampoline.Add(12), 0xef000000);
         memory.Protect({trampoline, memory.PageSize()}, memory::PageProtection::read | memory::PageProtection::execute);
     }
-    const auto restorer = (action.flags & 0x04000000U) ? action.restorer : trampoline.Add(rt ? 8 : 0);
+    const bool custom_restorer = (action.flags & 0x04000000U) != 0;
+    const auto restorer = custom_restorer ? action.restorer : trampoline.Add(rt ? 8 : 0);
     memory.Validate({memory::GuestAddress{action.handler.Value() & ~1U}, 2}, memory::AccessType::execute, id);
-    memory.Validate({memory::GuestAddress{restorer.Value() & ~1U}, 2}, memory::AccessType::execute, id);
+    // A custom restorer is just LR until the handler returns. siglongjmp may never use it.
+    if (!custom_restorer) memory.Validate({restorer, 2}, memory::AccessType::execute, id);
     try {
         memory.Write(stack, bytes, id);
     } catch (const memory::MemoryFault&) {
@@ -946,7 +982,7 @@ memory::GuestAddress GuestSignalRuntime::Impl::DeliverHandler(cpu::Cpu& cpu, con
         if (entry && entry->context == context && entry->delivery.registers.ThreadId() == id) entry->context.reset();
     }
     masks[id] = (masks[id] | action.mask | ((action.flags & 0x40000000U) ? 0 : bit)) & ~kUnblockableSignals;
-    if (action.flags & 0x80000000U) actions[signal] = {};
+    if (action.flags & 0x80000000U) actions[signal].handler = memory::GuestAddress{0};
     auto next = saved;
     next.SetRegister(cpu::CoreRegister::r0, signal);
     if (rt) { next.SetRegister(cpu::CoreRegister::r1, stack.Value()); next.SetRegister(cpu::CoreRegister::r2, context.Value()); }
@@ -985,13 +1021,9 @@ A32SyscallOutcome GuestSignalRuntime::Impl::Return(const A32SyscallFrame& frame)
     restored.SetFpexc(memory.Read32(context.Add(504), frame.thread_id));
     const auto mask = ReadMask(memory, context.Add(104), 8, frame.thread_id);
     if (realtime) {
-        const auto pointer = memory.Read32(context.Add(8), frame.thread_id);
-        const auto flags = memory.Read32(context.Add(12), frame.thread_id);
-        const auto size = memory.Read32(context.Add(16), frame.thread_id);
-        if (flags > 2 || (flags != 2 && (pointer == 0 || size < 2048 ||
-            static_cast<std::uint64_t>(pointer) + size > UINT32_MAX)))
-            throw SyscallError("sigreturn invalid alternate stack");
-        alternate_stacks[frame.thread_id] = {pointer, flags == 2 ? 2U : 0U, size};
+        // ARM sys_rt_sigreturn uses the restored SP and only treats EFAULT as a bad uc_stack.
+        static_cast<void>(SetAlternateStack(alternate_stacks[frame.thread_id], memory, context.Add(8), frame.thread_id,
+                                            restored.Register(cpu::CoreRegister::sp)));
     }
     masks[frame.thread_id] = mask & ~kUnblockableSignals;
     for (auto& entry : recent) {

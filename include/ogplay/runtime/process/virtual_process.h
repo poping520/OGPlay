@@ -31,6 +31,8 @@ inline constexpr std::int32_t kVirtualInitProcessId = 1;
 inline constexpr std::int32_t kVirtualSigkill = 9;
 inline constexpr std::int32_t kVirtualSigpipe = 13;
 inline constexpr std::int32_t kVirtualSigterm = 15;
+inline constexpr std::int32_t kVirtualSigcont = 18;
+inline constexpr std::int32_t kVirtualSigstop = 19;
 // PATH an Android 4.4 shell starts with.
 inline constexpr std::string_view kVirtualDefaultPath = "/sbin:/vendor/bin:/system/sbin:/system/bin:/system/xbin";
 
@@ -50,6 +52,8 @@ enum class VirtualProcessPhase : std::uint8_t {
     forked,
     // Runs a built-in command on its own host thread.
     running,
+    // A built-in command parked at a cooperative checkpoint.
+    stopped,
     // Exited, status not collected yet.
     zombie,
 };
@@ -69,6 +73,21 @@ struct VirtualProcessInfo final {
 struct VirtualProcessMemory final {
     std::uint64_t virtual_size_bytes{};
     std::uint64_t resident_size_bytes{};
+};
+
+// Linux CLD_* values and decoded si_status, independent of the wait4 status word.
+enum class VirtualChildCode : std::uint32_t { exited = 1, killed = 2, stopped = 5, continued = 6 };
+
+struct VirtualChildEvent final {
+    VirtualChildCode code;
+    std::int32_t pid;
+    std::uint32_t uid;
+    std::uint32_t status;
+};
+
+struct VirtualChildDisposition final {
+    bool auto_reap{};
+    std::function<void()> wake;
 };
 
 struct VirtualProcessWaitResult final {
@@ -101,6 +120,9 @@ public:
     [[nodiscard]] const std::string& WorkingDirectory() const noexcept { return working_directory_; }
 
     [[nodiscard]] std::stop_token StopToken() const noexcept { return stop_; }
+
+    // Parks on SIGSTOP until SIGCONT or termination. False means the command should exit.
+    [[nodiscard]] bool Checkpoint() const;
 
     [[nodiscard]] std::optional<std::string> Variable(std::string_view name) const;
     // Absolute form of `path` against the working directory.
@@ -147,6 +169,11 @@ public:
     VirtualProcessKernel& operator=(const VirtualProcessKernel&) = delete;
 
     [[nodiscard]] std::int32_t ApplicationPid() const noexcept;
+    // Queue under the process lock so wait4 cannot observe an intermediate zombie.
+    // The handler must not call back into the kernel. Wake runs after unlocking.
+    using ChildHandler = std::function<VirtualChildDisposition(const VirtualChildEvent&)>;
+    void SetApplicationChildHandler(ChildHandler handler);
+
     // ps NAME of the application, normally its package (process) name.
     void SetApplicationName(std::string name);
     [[nodiscard]] std::string ApplicationName() const;
@@ -204,6 +231,7 @@ public:
     [[nodiscard]] std::vector<VirtualProcessInfo> Processes() const;
 
 private:
+    friend class VirtualCommandContext;
     class Impl;
     std::unique_ptr<Impl> impl_;
 };

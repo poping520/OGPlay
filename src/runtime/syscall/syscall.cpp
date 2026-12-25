@@ -293,6 +293,8 @@ A32SyscallOutcome A32SyscallDispatcher::DispatchOutcome(const A32SyscallFrame& f
             });
         }
         outcome = found->second.handler(frame);
+        if (outcome.restart == SyscallRestart::if_sa_restart && signal_binding->runtime)
+            signal_binding->runtime->RecordRestartableWait(frame);
         if (!outcome.force_success && (outcome.return_value == -kLinuxEnosys || !outcome.unimplemented_id.empty())) {
             ledger_.RecordUnimplemented(outcome.unimplemented_id.empty() ? "syscall." + found->second.name
                                                                          : std::string(outcome.unimplemented_id),
@@ -1471,7 +1473,6 @@ void BindAndroidThreadSyscalls(A32SyscallDispatcher& dispatcher, cpu::FutexTable
                                std::function<void(std::uint64_t, std::chrono::nanoseconds)> account_timeout) {
     dispatcher.signal_binding->waiters = &futex_table;
     constexpr std::int32_t kEagain = 11;
-    constexpr std::int32_t kEintr = 4;
     constexpr std::int32_t kEfault = 14;
     constexpr std::int32_t kEinval = 22;
     constexpr std::int32_t kEnotsup = 95;
@@ -1492,8 +1493,8 @@ void BindAndroidThreadSyscalls(A32SyscallDispatcher& dispatcher, cpu::FutexTable
             try {
                 if (command == kFutexWait) {
                     std::optional<std::chrono::nanoseconds> timeout;
-                    if (frame.arguments[3] != 0) {
-                        const memory::GuestAddress timeout_address{frame.arguments[3]};
+                    const memory::GuestAddress timeout_address{frame.arguments[3]};
+                    if (!timeout_address.IsNull()) {
                         const auto seconds =
                             std::bit_cast<std::int32_t>(memory_bus.Read32(timeout_address, frame.thread_id));
                         const auto nanoseconds =
@@ -1509,13 +1510,21 @@ void BindAndroidThreadSyscalls(A32SyscallDispatcher& dispatcher, cpu::FutexTable
                     }
                     if (memory_bus.Read32(address, frame.thread_id) == frame.arguments[2])
                         hal::ServiceThreadWindowMaintenance(true);
-                    const auto result = futex_table.Wait(
-                        memory_bus, address, frame.arguments[2], frame.thread_id, timeout,
-                        [binding, &frame] { return binding->runtime && binding->runtime->Pending(frame.thread_id); });
+                    // Remember a signal across the waiter's final predicate check.
+                    // Host InterruptAll cleanup alone must never replay the SVC.
+                    bool signal_interrupted{};
+                    const auto result =
+                        futex_table.Wait(memory_bus, address, frame.arguments[2], frame.thread_id, timeout, [&] {
+                            if (binding->runtime && binding->runtime->Pending(frame.thread_id))
+                                signal_interrupted = true;
+                            return signal_interrupted;
+                        });
                     const auto parked =
                         result == cpu::FutexWaitResult::awoken ||
                         result == cpu::FutexWaitResult::interrupted_after_wait ||
                         (result == cpu::FutexWaitResult::timed_out && timeout.has_value() && timeout->count() > 0);
+                    const auto progress =
+                        parked ? SupervisorCallProgress::handled_advanced : SupervisorCallProgress::handled_idle;
                     std::int32_t value{-kEagain};
                     if (result == cpu::FutexWaitResult::awoken) {
                         value = 0;
@@ -1528,11 +1537,14 @@ void BindAndroidThreadSyscalls(A32SyscallDispatcher& dispatcher, cpu::FutexTable
                         }
                     } else if (result == cpu::FutexWaitResult::interrupted ||
                                result == cpu::FutexWaitResult::interrupted_after_wait) {
-                        value = -kEintr;
-                        if (binding->runtime) binding->runtime->InterruptedWait(frame);
+                        // A guest timeout uses ERESTART_RESTARTBLOCK. A handler must see EINTR,
+                        // never a fresh relative timeout. An owner wait limit is not a guest timeout.
+                        return A32SyscallOutcome::Interrupted(signal_interrupted && timeout_address.IsNull()
+                                                                  ? SyscallRestart::if_sa_restart
+                                                                  : SyscallRestart::never,
+                                                              progress);
                     }
-                    return {value,
-                            parked ? SupervisorCallProgress::handled_advanced : SupervisorCallProgress::handled_idle};
+                    return {value, progress};
                 }
                 if (command == kFutexWake) {
                     const auto count = futex_table.Wake(address, frame.arguments[2]);
@@ -1687,7 +1699,7 @@ void BindAndroidFileSyscalls(A32SyscallDispatcher& dispatcher, VirtualFileSystem
     dispatcher.Implement(322, [open](const A32SyscallFrame& frame) {
         return open(frame.arguments[1], frame.arguments[2], frame.arguments[3], frame.arguments[0]);
     });
-    dispatcher.Implement(3, [&vfs, &address_space, diagnostic](const A32SyscallFrame& frame) {
+    dispatcher.Implement(3, [&vfs, &address_space, diagnostic](const A32SyscallFrame& frame) -> A32SyscallOutcome {
         if (const auto found = diagnostic(std::bit_cast<std::int32_t>(frame.arguments[0]))) {
             // stdin has no host input. Reads of Android log devices are
             // still unsupported even if opened with read permission.
@@ -1863,14 +1875,14 @@ void BindAndroidFileSyscalls(A32SyscallDispatcher& dispatcher, VirtualFileSystem
             return -kEfault;
         }
     };
-    dispatcher.Implement(4, [&vfs, &address_space, emit](const A32SyscallFrame& frame) {
+    dispatcher.Implement(4, [&vfs, &address_space, emit](const A32SyscallFrame& frame) -> A32SyscallOutcome {
         const auto fd = std::bit_cast<std::int32_t>(frame.arguments[0]);
         if (const auto captured = emit(frame, fd, memory::GuestAddress{frame.arguments[1]}, frame.arguments[2])) {
             return *captured;
         }
         return syscall_detail::TransferFile(vfs, address_space, frame, true);
     });
-    dispatcher.Implement(146, [&vfs, &address_space, io_sink, diagnostic](const A32SyscallFrame& frame) {
+    const auto writev = [&vfs, &address_space, io_sink, diagnostic](const A32SyscallFrame& frame) -> A32SyscallOutcome {
         constexpr std::size_t kMaximumVectors = 64U;
         const auto count = static_cast<std::size_t>(frame.arguments[2]);
         if (count > kMaximumVectors) return -kEinval;
@@ -1934,11 +1946,12 @@ void BindAndroidFileSyscalls(A32SyscallDispatcher& dispatcher, VirtualFileSystem
         } catch (const std::overflow_error&) {
             return -kEfault;
         } catch (const VfsError& error) {
-            return -error.ErrorNumber();
+            return syscall_detail::TransferError(error);
         } catch (const std::bad_alloc&) {
             return -12;
         }
-    });
+    };
+    dispatcher.Implement(146, writev);
     // pipe(42) and pipe2(359); pipe2 accepts O_CLOEXEC and O_NONBLOCK.
     const auto create_pipe = [&vfs, &address_space](const A32SyscallFrame& frame) {
         constexpr std::uint32_t kCloseOnExec = 0x80000;

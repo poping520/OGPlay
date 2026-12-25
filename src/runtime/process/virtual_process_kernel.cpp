@@ -39,9 +39,8 @@ constexpr VirtualProcessMemory kCommandMemory{1252U * 1024U, 484U * 1024U};
 }
 
 [[nodiscard]] bool IgnoredByDefault(const std::int32_t signal) {
-    // SIGCHLD, SIGCONT, SIGURG, SIGWINCH are ignored; job-control stops are
-    // outside the supported surface and are ignored too.
-    return signal == 17 || signal == 18 || signal == 23 || signal == 28 || (signal >= 19 && signal <= 22);
+    // No terminal or process group for SIGTSTP, SIGTTIN and SIGTTOU.
+    return signal == 17 || signal == 23 || signal == 28 || (signal >= 20 && signal <= 22);
 }
 
 [[nodiscard]] std::string BaseName(const std::string_view path) {
@@ -74,6 +73,7 @@ public:
         std::optional<VfsDescriptorTableId> table;
         std::int32_t status{};
         std::int32_t kill_signal{};
+        bool pause_requested{};
         std::stop_source stop;
         std::thread thread;
     };
@@ -120,13 +120,18 @@ public:
     std::int32_t Fork(const std::int32_t parent, const VfsDescriptorTableId parent_table) {
         std::uint32_t uid{};
         std::string name;
+        std::vector<std::thread> retired;
         {
             std::scoped_lock lock(mutex);
             const auto& owner = FindLocked(parent);
             if (owner.phase == VirtualProcessPhase::zombie) throw VirtualProcessError(kEsrch, "parent has exited");
             uid = owner.uid;
             name = owner.name;
+            // Reap host handles on the next fork, never join a worker in its own exit callback.
+            if (!exit_callbacks) retired.swap(finished_threads);
         }
+        for (auto& thread : retired)
+            thread.join();
         const auto table = config.vfs->ForkDescriptorTable(parent_table);
         std::scoped_lock lock(mutex);
         Process child;
@@ -146,11 +151,52 @@ public:
         return pid;
     }
 
+    VirtualChildDisposition NotifyParentLocked(const Process& process, VirtualChildCode code, std::uint32_t status) {
+        if (process.parent != config.application_pid || !child_handler) return {};
+        return child_handler({code, process.pid, process.uid, status});
+    }
+
+    // The worker acknowledges SIGSTOP only at a cooperative boundary. The
+    // process stays in the table until this worker itself calls Finish.
+    void ParkLocked(Process& process, std::unique_lock<std::mutex>& lock) {
+        while (process.pause_requested && !process.stop.stop_requested()) {
+            if (process.phase != VirtualProcessPhase::stopped) {
+                process.phase = VirtualProcessPhase::stopped;
+                auto notification = NotifyParentLocked(process, VirtualChildCode::stopped, kVirtualSigstop);
+                lock.unlock();
+                changed.notify_all();
+                if (notification.wake) notification.wake();
+                lock.lock();
+                continue;
+            }
+            base::OffCpuWait([&] { changed.wait(lock); });
+        }
+    }
+
+    bool Checkpoint(std::int32_t pid) {
+        std::unique_lock lock(mutex);
+        auto& process = FindLocked(pid);
+        ParkLocked(process, lock);
+        return !process.stop.stop_requested();
+    }
+
+    // A failed spawn never published a child to its caller. Do not report a
+    // synthetic exit or let auto-reaping turn the original failure into ECHILD.
+    void DiscardSpawn(std::int32_t pid) {
+        std::optional<VfsDescriptorTableId> table;
+        {
+            std::scoped_lock lock(mutex);
+            table = FindLocked(pid).table;
+            processes.erase(pid);
+        }
+        if (table) config.vfs->ReleaseDescriptorTable(*table);
+        changed.notify_all();
+    }
+
     void Start(const std::int32_t pid, VirtualCommand command, std::string name, std::vector<std::string> arguments,
                std::vector<std::string> environment, std::string working_directory) {
         std::scoped_lock lock(mutex);
         auto& process = FindLocked(pid);
-        process.phase = VirtualProcessPhase::running;
         process.name = std::move(name);
         const auto table = *process.table;
         process.thread = std::thread([this, pid, table, command = std::move(command), stop = process.stop.get_token(),
@@ -158,11 +204,11 @@ public:
                                       working_directory = std::move(working_directory)]() mutable {
             std::int32_t status{};
             {
-                VfsThreadBinding binding(*config.vfs, table, [stop] { return stop.stop_requested(); });
+                VfsThreadBinding binding(*config.vfs, table, [this, pid] { return !Checkpoint(pid); });
                 VirtualCommandContext context(*owner, *config.vfs, pid, std::move(arguments), std::move(environment),
                                               std::move(working_directory), stop);
                 try {
-                    status = ExitStatus(command(context));
+                    if (context.Checkpoint()) status = ExitStatus(command(context));
                 } catch (const VfsError& error) {
                     status = error.ErrorNumber() == kEpipe ? kVirtualSigpipe : ExitStatus(1);
                 } catch (...) {
@@ -171,50 +217,63 @@ public:
             }
             Finish(pid, status);
         });
+        process.phase = VirtualProcessPhase::running;
     }
 
-    // Moves `pid` to zombie with `status`, releasing its descriptor table
-    // first so readers of its pipes see EOF before the parent's wait returns.
+    // Release descriptors before making either a wait status or ECHILD observable.
     void Finish(const std::int32_t pid, std::int32_t status) {
         std::optional<VfsDescriptorTableId> table;
         {
-            std::scoped_lock lock(mutex);
+            std::unique_lock lock(mutex);
             auto& process = FindLocked(pid);
+            ParkLocked(process, lock);
             table = std::exchange(process.table, std::nullopt);
         }
         if (table) config.vfs->ReleaseDescriptorTable(*table);
-        std::int32_t parent{};
+        VirtualChildDisposition notification;
+        bool observe_exit{};
         {
             std::scoped_lock lock(mutex);
             auto& process = FindLocked(pid);
             if (process.kill_signal != 0) status = process.kill_signal;
             process.status = status;
             process.phase = VirtualProcessPhase::zombie;
-            parent = process.parent;
+            const auto signal = static_cast<std::uint32_t>(status & 0x7f);
+            notification = NotifyParentLocked(process, signal ? VirtualChildCode::killed : VirtualChildCode::exited,
+                                              signal ? signal : static_cast<std::uint32_t>(status >> 8));
+            observe_exit = process.parent == config.application_pid && config.application_child_exited;
+            if (notification.wake || observe_exit) ++exit_callbacks;
             for (auto& [child_pid, child] : processes) {
                 static_cast<void>(child_pid);
                 if (child.parent == pid) child.parent = kVirtualInitProcessId;
             }
-            // init reaps its children immediately.
-            std::vector<std::int32_t> orphans;
-            for (auto& [child_pid, child] : processes)
-                if (child.parent == kVirtualInitProcessId && child.phase == VirtualProcessPhase::zombie &&
-                    !child.init && !child.application)
-                    orphans.push_back(child_pid);
-            // A command thread cannot join itself; the destructor joins these.
-            for (const auto orphan : orphans) {
-                auto node = processes.extract(orphan);
-                if (node.mapped().thread.joinable()) finished_threads.push_back(std::move(node.mapped().thread));
+            // No transient waitable zombie for SIG_IGN, SA_NOCLDWAIT or init.
+            for (auto it = processes.begin(); it != processes.end();) {
+                auto& child = it->second;
+                if (child.phase == VirtualProcessPhase::zombie &&
+                    (child.parent == kVirtualInitProcessId || (it->first == pid && notification.auto_reap))) {
+                    if (child.thread.joinable()) finished_threads.push_back(std::move(child.thread));
+                    it = processes.erase(it);
+                } else {
+                    ++it;
+                }
             }
         }
         changed.notify_all();
-        if (parent == config.application_pid && config.application_child_exited) config.application_child_exited(pid);
+        if (notification.wake || observe_exit) {
+            if (notification.wake) notification.wake();
+            if (observe_exit) config.application_child_exited(pid);
+            std::scoped_lock lock(mutex);
+            --exit_callbacks;
+        }
     }
 
     VirtualProcessWaitResult Wait(const std::int32_t caller, const std::int32_t selector, const bool no_hang,
                                   const std::function<bool()>& interrupted) {
         std::unique_lock lock(mutex);
         for (;;) {
+            if (const auto parent = processes.find(caller); parent != processes.end() && parent->second.pause_requested)
+                ParkLocked(parent->second, lock);
             bool matched{};
             for (auto it = processes.begin(); it != processes.end(); ++it) {
                 auto& process = it->second;
@@ -222,6 +281,9 @@ public:
                 matched = true;
                 if (process.phase != VirtualProcessPhase::zombie) continue;
                 const VirtualProcessWaitResult result{process.pid, process.status};
+                // A post-exit observer may collect its own child's status on the worker.
+                if (process.thread.get_id() == std::this_thread::get_id())
+                    finished_threads.push_back(std::move(process.thread));
                 auto thread = std::move(process.thread);
                 processes.erase(it);
                 lock.unlock();
@@ -241,6 +303,8 @@ public:
     std::condition_variable changed;
     std::map<std::int32_t, Process> processes;
     std::map<std::string, VirtualCommand, std::less<>> commands;
+    ChildHandler child_handler;
+    std::size_t exit_callbacks{};
     std::vector<std::thread> finished_threads;
     // Held while the source runs, so replacing it waits for calls in flight.
     mutable std::mutex property_mutex;
@@ -255,6 +319,10 @@ VirtualCommandContext::VirtualCommandContext(VirtualProcessKernel& kernel, Virtu
     : kernel_(kernel), vfs_(vfs), pid_(pid), arguments_(std::move(arguments)), environment_(std::move(environment)),
       working_directory_(std::move(working_directory)), stop_(std::move(stop)) {
     if (working_directory_.empty()) working_directory_ = "/";
+}
+
+bool VirtualCommandContext::Checkpoint() const {
+    return kernel_.impl_->Checkpoint(pid_);
 }
 
 std::optional<std::string> VirtualCommandContext::Variable(const std::string_view name) const {
@@ -274,6 +342,7 @@ bool VirtualCommandContext::Write(const std::int32_t descriptor, const std::stri
     auto remaining = std::as_bytes(std::span{text.data(), text.size()});
     try {
         while (!remaining.empty()) {
+            if (!Checkpoint()) return false;
             const auto written = vfs_.Write(descriptor, remaining);
             if (written == 0) return false;
             remaining = remaining.subspan(written);
@@ -288,6 +357,7 @@ bool VirtualCommandContext::Write(const std::int32_t descriptor, const std::stri
 
 std::size_t VirtualCommandContext::Read(const std::int32_t descriptor, const std::span<std::byte> destination) {
     try {
+        if (!Checkpoint()) return 0;
         return vfs_.Read(descriptor, destination);
     } catch (const VfsError&) {
         return 0;
@@ -303,14 +373,16 @@ VirtualProcessKernel::~VirtualProcessKernel() {
     std::vector<std::thread> threads;
     {
         std::scoped_lock lock(impl_->mutex);
+        impl_->child_handler = {};
         for (auto& [pid, process] : impl_->processes) {
             static_cast<void>(pid);
-            if (process.phase == VirtualProcessPhase::running && !process.application) {
+            if (process.thread.joinable()) {
                 if (process.kill_signal == 0) process.kill_signal = kVirtualSigkill;
                 process.stop.request_stop();
             }
         }
     }
+    impl_->changed.notify_all();
     // Command threads finish through Finish(), which needs the kernel alive.
     for (;;) {
         {
@@ -346,6 +418,11 @@ VirtualProcessKernel::~VirtualProcessKernel() {
 
 std::int32_t VirtualProcessKernel::ApplicationPid() const noexcept {
     return impl_->config.application_pid;
+}
+
+void VirtualProcessKernel::SetApplicationChildHandler(ChildHandler handler) {
+    std::scoped_lock lock(impl_->mutex);
+    impl_->child_handler = std::move(handler);
 }
 
 std::string VirtualProcessKernel::ApplicationName() const {
@@ -471,8 +548,7 @@ std::int32_t VirtualProcessKernel::Spawn(const std::int32_t parent, const VfsDes
         }
         Exec(pid, path, std::move(arguments), std::move(environment), std::move(working_directory));
     } catch (...) {
-        Exit(pid, 127);
-        static_cast<void>(Wait(parent, pid, false));
+        impl_->DiscardSpawn(pid);
         throw;
     }
     return pid;
@@ -490,14 +566,13 @@ std::int32_t VirtualProcessKernel::SpawnCommand(const std::int32_t parent, const
         VfsThreadBinding binding(*impl_->config.vfs, table);
         if (arrange) arrange();
         impl_->config.vfs->CloseOnExecDescriptors();
+        auto name = arguments.empty() ? std::string("sh") : arguments.front();
+        impl_->Start(pid, std::move(command), std::move(name), std::move(arguments), std::move(environment),
+                     std::move(working_directory));
     } catch (...) {
-        Exit(pid, 127);
-        static_cast<void>(Wait(parent, pid, false));
+        impl_->DiscardSpawn(pid);
         throw;
     }
-    auto name = arguments.empty() ? std::string("sh") : arguments.front();
-    impl_->Start(pid, std::move(command), std::move(name), std::move(arguments), std::move(environment),
-                 std::move(working_directory));
     return pid;
 }
 
@@ -508,19 +583,32 @@ VirtualProcessWaitResult VirtualProcessKernel::Wait(const std::int32_t caller, c
 
 void VirtualProcessKernel::Kill(const std::int32_t pid, const std::int32_t signal) {
     if (signal < 0 || signal > 64) throw VirtualProcessError(kEinval, "invalid signal");
-    std::scoped_lock lock(impl_->mutex);
+    std::unique_lock lock(impl_->mutex);
     auto& process = impl_->FindLocked(pid);
     if (process.init) throw VirtualProcessError(kEperm, "init cannot be signalled");
     if (process.application) throw VirtualProcessError(kEperm, "the application handles its own signals");
-    if (signal == 0 || process.phase == VirtualProcessPhase::zombie || IgnoredByDefault(signal)) return;
+    if (signal == 0 || !process.table || IgnoredByDefault(signal)) return;
     if (process.phase == VirtualProcessPhase::forked) {
-        // A vfork child runs guest code on its parent's thread; it cannot be
-        // stopped from here. Exec or _exit still completes it.
-        impl_->Record("process.kill.forked_child");
+        if (signal != kVirtualSigcont) impl_->Record("process.kill.forked_child");
         return;
     }
-    if (process.kill_signal == 0) process.kill_signal = signal;
-    process.stop.request_stop();
+    VirtualChildDisposition notification;
+    if (signal == kVirtualSigstop) {
+        if (!process.stop.stop_requested()) process.pause_requested = true;
+    } else if (signal == kVirtualSigcont) {
+        process.pause_requested = false;
+        if (process.phase == VirtualProcessPhase::stopped) {
+            process.phase = VirtualProcessPhase::running;
+            notification = impl_->NotifyParentLocked(process, VirtualChildCode::continued, kVirtualSigcont);
+            if (process.kill_signal) process.stop.request_stop();
+        }
+    } else {
+        if (!process.kill_signal || signal == kVirtualSigkill) process.kill_signal = signal;
+        if (process.phase != VirtualProcessPhase::stopped || signal == kVirtualSigkill) process.stop.request_stop();
+    }
+    lock.unlock();
+    impl_->changed.notify_all();
+    if (notification.wake) notification.wake();
 }
 
 bool VirtualProcessKernel::Exists(const std::int32_t pid) const {

@@ -4,6 +4,7 @@
 #include <chrono>
 #include <future>
 #include <thread>
+#include <vector>
 #include "ogplay/base/logger.h"
 #include "ogplay/cpu/interpreter.h"
 #include "ogplay/cpu/dynarmic.h"
@@ -100,7 +101,7 @@ TEST_CASE("ARM sigaltstack stores enabled and disabled thread state") {
                    ogplay::memory::PageProtection::write);
     ogplay::runtime::BindAndroidSignalSyscalls(dispatcher, memory);
     Write32(memory, page, 0x60000000U);
-    Write32(memory, page.Add(4), 0);
+    Write32(memory, page.Add(4), 1);  // SS_ONSTACK is accepted as input, status follows the current SP.
     Write32(memory, page.Add(8), 8192);
 
     ogplay::runtime::A32SyscallFrame frame;
@@ -115,6 +116,14 @@ TEST_CASE("ARM sigaltstack stores enabled and disabled thread state") {
     CHECK(Read32(memory, page.Add(20)) == 0);
     CHECK(Read32(memory, page.Add(24)) == 8192);
 
+    frame.cpu_state.emplace();
+    frame.cpu_state->SetRegister(ogplay::cpu::CoreRegister::sp, 0x60002000U);
+    REQUIRE(dispatcher.Dispatch(frame) == 0);
+    CHECK(Read32(memory, page.Add(20)) == 1);
+    frame.cpu_state->SetRegister(ogplay::cpu::CoreRegister::sp, 0x60000000U);
+    REQUIRE(dispatcher.Dispatch(frame) == 0);
+    CHECK(Read32(memory, page.Add(20)) == 0);
+
     Write32(memory, page.Add(4), 2);
     frame.arguments[0] = page.Value();
     frame.arguments[1] = 0;
@@ -122,7 +131,9 @@ TEST_CASE("ARM sigaltstack stores enabled and disabled thread state") {
     frame.arguments[0] = 0;
     frame.arguments[1] = page.Add(32).Value();
     CHECK(dispatcher.Dispatch(frame) == 0);
+    CHECK(Read32(memory, page.Add(32)) == 0);
     CHECK(Read32(memory, page.Add(36)) == 2);
+    CHECK(Read32(memory, page.Add(40)) == 0);
     frame.arguments[0] = 0x20000U;
     CHECK(dispatcher.Dispatch(frame) == -14);
 }
@@ -232,8 +243,13 @@ TEST_CASE("ARM signal action ABI validates inputs and preserves old disposition"
     CHECK(f.memory.Read32(GuestAddress{0x20044}) == 0x10000000);
     CHECK(f.memory.Read64(GuestAddress{0x2004c}) == 0x80000000);
     CHECK(f.Call(174, {30, 0, 0x20040, 4}) == -22);
-    CHECK(f.Call(67, {9, 0x20000}) == -22);
-    CHECK(f.Call(67, {19, 0x20000}) == -22);
+    for (auto signal : {9U, 19U}) {
+        for (auto number : {67U, 174U}) {
+            CHECK(f.Call(number, {signal, 0x20000, 0, 8}) == -22);
+            REQUIRE(f.Call(number, {signal, 0, 0x20040, 8}) == 0);
+            CHECK(f.memory.Read32(GuestAddress{0x20040}) == 0);
+        }
+    }
     CHECK(f.Call(67, {30, 0x30000}) == -14);
     CHECK(f.Call(67, {30, 0x20000, 0x30000}) == -14);
     CHECK(f.Call(268, {999, 2, 30}) == -3);
@@ -264,6 +280,29 @@ TEST_CASE("ARM signal action preserves raw flags across legacy and RT replacemen
     CHECK(f.memory.Read32(GuestAddress{0x20084}) == 1);
     CHECK(f.memory.Read32(GuestAddress{0x20088}) == flags);
     CHECK(f.memory.Read32(GuestAddress{0x2008c}) == 0x4f47504c);
+}
+
+TEST_CASE("ARM signal one-shot SIGSEGV preserves the action and defers custom restorer faults") {
+    SignalFixture<cpu::InterpreterCpu> f;
+    constexpr std::uint32_t flags = 0x84000004U;  // SA_RESETHAND | SA_RESTORER | SA_SIGINFO
+    constexpr std::uint32_t restorer = 0x4f47504c;
+    f.Code(0x20000, {0x10100, 8, flags, restorer});
+    REQUIRE(f.Call(67, {11, 0x20000}) == 0);
+    f.Code(0x10000, {0xe5901000});  // ldr r1, [r0] with r0 == 0
+    f.Code(0x10100, {0xe12fff1e});  // bx lr
+    const auto stop = f.cpu.Run(8);
+    REQUIRE(runtime::TryDeliverSynchronousCpuSignal(f.cpu, stop, f.dispatcher));
+    CHECK(f.cpu.GetState().Register(CoreRegister::pc) == 0x10100);
+    CHECK(f.cpu.GetState().Register(CoreRegister::lr) == restorer);
+    REQUIRE(f.Call(174, {11, 0, 0x20040, 8}) == 0);
+    CHECK(f.memory.Read32(GuestAddress{0x20040}) == 0);
+    CHECK(f.memory.Read32(GuestAddress{0x20044}) == flags);
+    CHECK(f.memory.Read32(GuestAddress{0x20048}) == restorer);
+    CHECK(f.memory.Read64(GuestAddress{0x2004c}) == 8);
+    const auto returned = f.cpu.Run(8);
+    REQUIRE(returned.fault.has_value());
+    CHECK(returned.fault->access == memory::AccessType::execute);
+    CHECK(returned.fault->address.Value() == restorer);
 }
 
 TEST_CASE_TEMPLATE("ARM SIGSEGV retains NOCLDSTOP and unknown flags without changing SIGINFO delivery", Cpu,
@@ -760,11 +799,16 @@ TEST_CASE("ARM signal alternate stack nesting and guest context edits are honore
     REQUIRE(f.Send(30) == 0);
     f.dispatcher.signal_binding->runtime->Deliver(f.cpu);
     CHECK(f.cpu.GetState().Register(CoreRegister::sp) < first.Register(CoreRegister::sp));
+    // The restored outer SP is still on the alternate stack. Disabling it must be ignored.
+    const GuestAddress nested{f.cpu.GetState().Register(CoreRegister::r2)};
+    CHECK(f.memory.Read32(nested.Add(12)) == 1);
+    f.memory.Write32(nested.Add(12), 2);
     auto stopped = f.cpu.Run(20);
     REQUIRE(runtime::ConsumeAndroidArmSupervisorCall(f.cpu, stopped, f.dispatcher) != runtime::SupervisorCallProgress::not_handled);
     CHECK(f.cpu.GetState() == first);
     // SA_SIGINFO consumers may intentionally edit the saved machine context.
     const GuestAddress context{first.Register(CoreRegister::r2)};
+    f.memory.Write32(context.Add(12), 3);  // EINVAL from uc_stack must not prevent rt_sigreturn.
     f.memory.Write32(context.Add(32), 88);
     f.memory.Write32(context.Add(240), 0x76543210);
     stopped = f.cpu.Run(20);
@@ -772,6 +816,9 @@ TEST_CASE("ARM signal alternate stack nesting and guest context edits are honore
     CHECK(f.cpu.GetState().Register(CoreRegister::r0) == 88);
     CHECK(f.cpu.GetState().ExtendedRegisters()[0] == 0x76543210);
     CHECK(f.cpu.GetState().Register(CoreRegister::sp) == 0x24000);
+    REQUIRE(f.Call(186, {0, 0x200a0}) == 0);
+    CHECK(f.memory.Read32(GuestAddress{0x200a0}) == 0x21000);
+    CHECK(f.memory.Read32(GuestAddress{0x200a4}) == 0);
 }
 
 TEST_CASE("ARM signal nonrestart wait returns EINTR and default abort cancels waiters") {
@@ -1015,8 +1062,188 @@ struct GroupSignalFixture final : SignalFixture<cpu::InterpreterCpu> {
         REQUIRE(returned.restored_state);
         cpu.SetState(*returned.restored_state);
     }
+
+    void CheckChildSignal(std::int32_t pid, std::uint32_t code, std::uint32_t status) {
+        REQUIRE(Signals().Deliverable(1));
+        DeliverTo(1);
+        REQUIRE(cpu.GetState().Register(CoreRegister::r0) == 17);
+        const GuestAddress info{cpu.GetState().Register(CoreRegister::r1)};
+        CHECK(memory.Read32(info.Add(8)) == code);
+        CHECK(memory.Read32(info.Add(12)) == static_cast<std::uint32_t>(pid));
+        CHECK(memory.Read32(info.Add(16)) == 10000);
+        CHECK(memory.Read32(info.Add(20)) == status);
+        const auto stop = cpu.Run(16);
+        REQUIRE(runtime::ConsumeAndroidArmSupervisorCall(cpu, stop, dispatcher) !=
+                runtime::SupervisorCallProgress::not_handled);
+        CHECK_FALSE(Signals().AnyPending());
+    }
+
+    // Queue the signal at SVC entry so the blocking path is deterministic without a helper thread.
+    void EnterSyscallWithSignal(std::uint32_t number, std::array<std::uint32_t, 4> args, std::uint32_t flags) {
+        Action(30, 0x10100, flags);
+        Code(0x10000, {0xef000000});  // svc #0
+        auto state = cpu.GetState();
+        state.SetRegister(CoreRegister::pc, 0x10000);
+        state.SetRegister(CoreRegister::r7, number);
+        for (unsigned i = 0; i < args.size(); ++i)
+            state.SetRegister(static_cast<CoreRegister>(i), args[i]);
+        cpu.SetState(state);
+        const auto stop = cpu.Run(8);
+        REQUIRE(Send(30) == 0);
+        REQUIRE(runtime::ConsumeAndroidArmSupervisorCall(cpu, stop, dispatcher) !=
+                runtime::SupervisorCallProgress::not_handled);
+    }
+
+    void InterruptSyscall(std::uint32_t number, std::array<std::uint32_t, 4> args, bool restart,
+                          std::uint32_t flags = 0x10000000U, std::uint32_t result = 0xfffffffcU) {
+        EnterSyscallWithSignal(number, args, flags);
+        CHECK(cpu.GetState().Register(CoreRegister::r0) == result);
+        Signals().Deliver(cpu);
+        REQUIRE(cpu.GetState().Register(CoreRegister::pc) == 0x10100);
+        ReturnHandler();
+        CHECK(cpu.GetState().Register(CoreRegister::pc) == (restart ? 0x10000U : 0x10004U));
+        CHECK(cpu.GetState().Register(CoreRegister::r0) == (restart ? args[0] : result));
+    }
 };
+
 }  // namespace
+
+TEST_CASE("ARM SA_RESTART retries wait4 independently of rusage and leaves timed futex interrupted") {
+    GroupSignalFixture f;
+    const auto child = f.kernel.Fork(1000, f.vfs.CurrentDescriptorTable());
+    const auto pid = static_cast<std::uint32_t>(child);
+    f.InterruptSyscall(114, {pid, 0x20100, 0, 0x20200}, false, 0);
+    f.InterruptSyscall(114, {pid, 0x20100, 0, 0}, true);
+    f.EnterSyscallWithSignal(114, {pid}, 0);
+    f.Action(30, 1);  // Discard before delivery: no handler can veto the restart.
+    f.Signals().Deliver(f.cpu);
+    CHECK(f.cpu.GetState().Register(CoreRegister::pc) == 0x10000);
+    CHECK(f.cpu.GetState().Register(CoreRegister::r0) == pid);
+    f.memory.Write32(GuestAddress{0x20200}, 123);
+    CHECK(f.Call(114, {pid, 0x20100, 1, 0x20200}) == 0);
+    CHECK(f.memory.Read32(GuestAddress{0x20200}) == 123);
+    f.InterruptSyscall(114, {pid, 0x20100, 0, 0x20200}, true);
+    CHECK(f.memory.Read32(GuestAddress{0x20200}) == 123);
+    f.kernel.Exit(child, 7);
+    const auto retry = f.cpu.Run(8);
+    REQUIRE(runtime::ConsumeAndroidArmSupervisorCall(f.cpu, retry, f.dispatcher) !=
+            runtime::SupervisorCallProgress::not_handled);
+    CHECK(f.cpu.GetState().Register(CoreRegister::r0) == pid);
+    CHECK(f.memory.Read32(GuestAddress{0x20100}) == (7U << 8));
+    CHECK(f.memory.Read32(GuestAddress{0x20200}) == 0);
+
+    f.Code(0x20200, {1, 0});
+    f.InterruptSyscall(240, {0x20100, 128, 7U << 8, 0x20200}, false);
+}
+
+TEST_CASE("ARM SA_RESTART distinguishes blocked IO from short transfers and plain EINTR") {
+    GroupSignalFixture f;
+    runtime::BindAndroidFileSyscalls(f.dispatcher, f.vfs, f.memory);
+    const auto pipe = f.vfs.CreatePipe();
+    const auto writer = static_cast<std::uint32_t>(pipe.write_descriptor);
+    f.InterruptSyscall(3, {static_cast<std::uint32_t>(pipe.read_descriptor), 0x20100, 8, 123}, true);
+    const std::vector<std::byte> fill(runtime::kVfsPipeCapacity - 1);
+    REQUIRE(f.vfs.Write(pipe.write_descriptor, fill) == fill.size());
+    f.InterruptSyscall(4, {writer, 0x20100, 4097}, false, 0x10000000U, 1);
+    f.Code(0x20200, {0x20100, 1});
+    f.InterruptSyscall(146, {writer, 0x20200, 1}, true);
+    const auto event = f.Call(351, {0});
+    const auto watch = f.Call(316, {});
+    REQUIRE(event >= 0);
+    REQUIRE(watch >= 0);
+    f.InterruptSyscall(3, {static_cast<std::uint32_t>(event), 0x20100, 8}, true);
+    f.InterruptSyscall(3, {static_cast<std::uint32_t>(watch), 0x20100, 16}, false);
+}
+
+TEST_CASE("ARM SIGCHLD coalesces blocked child exits while both wait statuses remain available") {
+    GroupSignalFixture f;
+    constexpr auto mask = UINT64_C(1) << 16;
+    f.Signals().SetMask(1, mask);
+    f.Signals().SetMask(2, mask);
+    const auto first = f.kernel.Fork(1000, f.vfs.CurrentDescriptorTable());
+    f.kernel.Exit(first, 0x107);  // SIG_DFL while blocked: retain for a handler installed before unblocking.
+    f.Action(17, 0x10100, 4);
+    const auto second = f.kernel.Fork(1000, f.vfs.CurrentDescriptorTable());
+    f.kernel.Exit(second, 8);
+    REQUIRE(f.Call(176, {0x20100, 8}) == 0);
+    CHECK(f.memory.Read64(GuestAddress{0x20100}) == mask);
+    CHECK(f.Call(114, {static_cast<std::uint32_t>(first), 0x20110, 1}) == first);
+    CHECK(f.memory.Read32(GuestAddress{0x20110}) == (7U << 8));
+    CHECK(f.Call(114, {static_cast<std::uint32_t>(second), 0, 1}) == second);
+    f.Signals().SetMask(1, 0);
+    f.CheckChildSignal(first, 1, 7);  // CLD_EXITED carries the decoded status, even after wait4.
+}
+
+TEST_CASE("ARM SIGCHLD distinguishes SIG_DFL, SIG_IGN and SA_NOCLDWAIT at exit") {
+    GroupSignalFixture f;
+    const auto fork_child = [&] { return f.kernel.Fork(1000, f.vfs.CurrentDescriptorTable()); };
+    const auto ordinary = fork_child();
+    f.kernel.Exit(ordinary, 1);
+    CHECK_FALSE(f.Signals().AnyPending());
+    f.Signals().SetMask(1, UINT64_C(1) << 16);
+    const auto masked = fork_child();
+    f.kernel.Exit(masked, 1);
+    CHECK_FALSE(f.Signals().Pending(2));  // SIG_DFL must not interrupt another thread's wait.
+    f.Signals().SetMask(1, 0);
+    CHECK(f.Call(114, {static_cast<std::uint32_t>(masked), 0, 1}) == masked);
+    const auto ignored = fork_child();
+    f.Action(17, 1);
+    f.kernel.Exit(ignored, 2);
+    CHECK_FALSE(f.kernel.Exists(ignored));
+    CHECK_FALSE(f.Signals().AnyPending());
+    CHECK(f.Call(114, {static_cast<std::uint32_t>(ignored), 0, 1}) == -10);
+    CHECK(f.Call(114, {0xffffffffU, 0, 1}) == ordinary);  // No retroactive reaping.
+
+    f.Action(17, 0x10100, 4 | 2 | 1);  // SA_SIGINFO | SA_NOCLDWAIT | SA_NOCLDSTOP
+    const auto child = fork_child();
+    auto waiter = std::async(std::launch::async, [&] { return f.Call(114, {static_cast<std::uint32_t>(child)}); });
+    CHECK(waiter.wait_for(std::chrono::milliseconds(10)) == std::future_status::timeout);
+    f.kernel.Exit(child, 9);
+    CHECK(waiter.get() == -10);
+    CHECK_FALSE(f.kernel.Exists(child));
+    f.CheckChildSignal(child, 1, 9);
+}
+
+TEST_CASE("ARM SIGCHLD SA_NOCLDSTOP filters cooperative stops and continues but not termination") {
+    GroupSignalFixture f;
+    f.Action(17, 0x10100, 4 | 2);  // SA_NOCLDWAIT applies only on exit.
+    const auto pipe = f.vfs.CreatePipe();
+    const auto child = f.kernel.SpawnCommand(
+        1000, f.vfs.CurrentDescriptorTable(),
+        [pipe](runtime::VirtualCommandContext& ctx) {
+            std::array<std::byte, 1> byte{};
+            static_cast<void>(ctx.Read(pipe.read_descriptor, byte));
+            return 0;
+        },
+        {"reader"}, {}, "/");
+    const auto pid = static_cast<std::uint32_t>(child);
+    const auto stopped = [&] {
+        for (const auto& process : f.kernel.Processes())
+            if (process.pid == child) return process.phase == runtime::VirtualProcessPhase::stopped;
+        return false;
+    };
+    REQUIRE(f.Call(37, {pid, 19}) == 0);
+    REQUIRE(Await(stopped));
+    f.CheckChildSignal(child, 5, 19);  // CLD_STOPPED
+    CHECK(f.Call(114, {pid, 0, 1}) == 0);
+    REQUIRE(f.Call(37, {pid, 18}) == 0);
+    f.CheckChildSignal(child, 6, 18);  // CLD_CONTINUED
+    REQUIRE(f.Call(37, {pid, 18}) == 0);
+    CHECK_FALSE(f.Signals().AnyPending());
+
+    f.Action(17, 0x10100, 4 | 2 | 1);
+    REQUIRE(f.Call(37, {pid, 19}) == 0);
+    REQUIRE(Await(stopped));
+    CHECK_FALSE(f.Signals().AnyPending());
+    REQUIRE(f.Call(37, {pid, 18}) == 0);
+    CHECK_FALSE(stopped());
+    CHECK_FALSE(f.Signals().AnyPending());
+    REQUIRE(f.Call(37, {pid, 19}) == 0);
+    REQUIRE(Await(stopped));
+    REQUIRE(f.Call(37, {pid, 9}) == 0);
+    REQUIRE(Await([&] { return !f.kernel.Exists(child); }));
+    f.CheckChildSignal(child, 2, 9);  // CLD_KILLED
+}
 
 TEST_CASE("ARM kill self prefers the main thread and keeps kill provenance") {
     GroupSignalFixture f;

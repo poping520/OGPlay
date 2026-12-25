@@ -490,8 +490,8 @@ note = "M2 三平台完成 ELF32/ARM 多模块事务装载、TLS/版本/exidx、
 
 [runtime.virtual_process]
 status = "partial"
-test = "tests/runtime/virtual_process_tests.cpp; tests/runtime/vfs_descriptor_table_tests.cpp; tests/dexvm/intrinsics_p1_tests.cpp#Runtime.exec; tools/conformance/probe_tests.py run --config a --filter runtime.process"
-note = "进程内虚拟进程：vfork/fork（共享内存，fork 保存父线程栈）/execve/exit/wait4/kill 与 Java ProcessManager/waitpid/kill 共用一个内核，只运行内置 sh（-c/文件/stdin 子集）、ps、getprop（与 SystemProperties 同源）与 toolbox，不启动宿主进程。每进程 FD 表、64 KiB 阻塞管道。缺口：SIGCHLD、CLONE_VFORK、/proc/<pid>、/system/bin 文件节点、其他命令。"
+test = "tests/runtime/virtual_process_tests.cpp; tests/runtime/syscall_signal_tests.cpp; tests/runtime/vfs_descriptor_table_tests.cpp; tests/dexvm/intrinsics_p1_tests.cpp#Runtime.exec; tools/conformance/probe_tests.py run --config a --filter runtime.process"
+note = "进程内虚拟进程：vfork/fork（共享内存，fork 保存父线程栈）/execve/exit/wait4/kill 与 Java ProcessManager/waitpid/kill 共用一个内核，只运行内置 sh（-c/文件/stdin 子集）、ps、getprop（与 SystemProperties 同源）与 toolbox，不启动宿主进程。每进程 FD 表、64 KiB 管道。直接子进程 SIGCHLD、自动回收、内置命令协作停续。缺口：CLONE_VFORK、/proc/<pid>、/system/bin 文件节点、其他命令。"
 
 [runtime.syscall]
 status = "complete"
@@ -541,7 +541,7 @@ note = "ROM DownloadManager 经当前包本地 downloads provider；会话内表
 [runtime.syscall_poll]
 status = "partial"
 test = "tests/runtime/syscall_poll_tests.cpp; tests/runtime/syscall_eventfd_tests.cpp; tests/runtime/guest_network_tests.cpp#NET-06"
-note = "poll/ppoll、_newselect 与 epoll 共用等待，覆盖 VFS pipe、socket 等对象、其他 fd（DEFAULT_POLLMASK）及 stdio/日志；写入/关闭即时唤醒，宿主 socket 与信号按 10ms 片复查。eventfd(351)/eventfd2(356) 支持 u64 计数器、SEMAPHORE、NONBLOCK/CLOEXEC、阻塞 IO 与 EINTR（无 SA_RESTART）。ppoll/epoll_pwait 临时 sigmask 返回 ENOSYS 记账；EPOLLET 按电平上报；pipe 挂断时读端同报 POLLIN。"
+note = "poll/ppoll、_newselect 与 epoll 共用等待，覆盖 VFS pipe、socket 等对象、其他 fd（DEFAULT_POLLMASK）及 stdio/日志；写入/关闭即时唤醒，宿主 socket 与信号按 10ms 片复查。eventfd(351)/eventfd2(356) 支持 u64 计数器、SEMAPHORE、NONBLOCK/CLOEXEC、阻塞 IO 与 SA_RESTART。ppoll/epoll_pwait 临时 sigmask 返回 ENOSYS 记账；EPOLLET 按电平上报；pipe 挂断时读端同报 POLLIN。"
 
 [runtime.syscall_file_metadata]
 status = "partial"
@@ -2072,7 +2072,7 @@ note = "按打开冻结的 cmdline 与 ps/setArgV0 共用应用名；maps 报告
 [runtime.guest_signals]
 status = "partial"
 test = "tests/runtime/syscall_signal_tests.cpp; tests/runtime/guest_thread_runner_tests.cpp; tests/runtime/guest_clone_thread_runtime_tests.cpp; tests/cpu/futex_tests.cpp; tests/runtime/guest_cpu_environment_tests.cpp#BND-57; tests/dexvm/vm_monitor_tests.cpp; tests/runtime/android_guest_call_session_tests.cpp; tools/conformance/probe_tests.py run --config a --filter native.xhook.strlen"
-note = "ARM legacy/RT 原样回读 sa_flags，支持备用栈、嵌套、ucontext。tkill/tgkill 私有、kill 进程共享 pending，主线程优先否则轮转，私有优先。ITIMER_REAL 经 Clock 和辅助线程发 SI_KERNEL SIGALRM，保留退出来源；VIRTUAL/PROF 返回 ENOSYS。SA_RESTART 仅无超时 futex。同步 SIGILL、数据故障 SIGSEGV 仅投未屏蔽用户处理器，sigreturn 从 SP 恢复；实时队列、作业控制、rt_sigqueueinfo、自动 SIGCHLD、外部进程信号未实现。"
+note = "ARM legacy/RT 回读 sa_flags，备用栈、嵌套、ucontext。tkill/tgkill 私有、kill 共享 pending，主线程优先否则轮转，私有优先。ITIMER_REAL 发 SI_KERNEL SIGALRM，保留退出来源，VIRTUAL/PROF 为 ENOSYS。SA_RESTART 支持 wait4、无超时 futex、零进度管道及 eventfd I/O。同步 SIGILL、数据 SIGSEGV 仅投未屏蔽用户处理器，sigreturn 从 SP 恢复。虚拟子进程自动 SIGCHLD。缺实时队列、终端作业控制、rt_sigqueueinfo、外部信号。"
 
 [runtime.guest_cpu_facts]
 status = "partial"

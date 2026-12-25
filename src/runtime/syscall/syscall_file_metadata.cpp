@@ -385,7 +385,7 @@ void BindAndroidFileMetadataSyscalls(A32SyscallDispatcher& dispatcher, VirtualFi
     dispatcher.Implement(148, flush);  // fdatasync
 
     // True positioned IO is atomic with respect to the descriptor cursor.
-    const auto positional = [&vfs, &address_space](const A32SyscallFrame& frame, bool write) {
+    const auto positional = [&vfs, &address_space](const A32SyscallFrame& frame, bool write) -> A32SyscallOutcome {
         const auto offset =
             static_cast<std::uint64_t>(frame.arguments[4]) | (static_cast<std::uint64_t>(frame.arguments[5]) << 32U);
         if (offset > static_cast<std::uint64_t>(INT64_MAX)) return -kEinval;

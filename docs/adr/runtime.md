@@ -183,7 +183,12 @@ clone 仅继承 mask；发送方只登记 pending，不改写目标 CPU。目标
 建立 ARM EABI guest 帧、执行 handler，并从受检 sigreturn 恢复上下文。
 旧与 RT 入口独立编组；信号帧使用 ucontext/siginfo/VFP，返回桥使用 RX guest 页。
 进程内 tkill/tgkill 校验真实 TID/PID；标准信号合并，支持屏蔽、嵌套、备用栈及已实现 flags。
-futex 通知不制造 WAKE token；SA_RESTART 只重启无超时 WAIT，其余中断按既有 errno 返回。
+futex 通知不制造 WAKE token。由系统调用实现按 Linux 3.4 语义声明中断是否允许重启，
+信号运行时在投递时检查所选处理器的 SA_RESTART。允许重启的调用在信号帧中保存原参数和 SVC 地址，
+经 sigreturn 恢复后重新执行。若信号在投递前被丢弃，可重启的调用直接重试。
+未重启的中断向 guest 返回 EINTR。
+wait4 的 rusage 不影响重启，无 guest 超时的 futex WAIT 可重启。有相对超时的 WAIT 遇处理器返回 EINTR，
+避免重置超时。管道、eventfd 阻塞传输仅在尚未传输字节时允许重启，已有进度时返回实际字节数。
 integration 从虚拟 Cortex-A9 PL0 模型注入分类策略。非法/不可预测编码、PL0 不可访问的 CP15
 和不存在的协处理器在原 CPU 停止点同步投递 SIGILL。仅向未屏蔽该信号的用户 handler 投递，
 RT siginfo 使用 ILL_ILLOPC 和故障 PC，ucontext 保存故障 PC 及原 CPSR。默认、忽略或屏蔽时
@@ -191,8 +196,9 @@ RT siginfo 使用 ILL_ILLOPC 和故障 PC，ucontext 保存故障 PC 及原 CPSR
 
 ### 后果
 
-不安装宿主 OS handler；不实现实时信号队列、作业控制或外部进程信号。进程内 kill 与 ITIMER_REAL
-经共享 pending 投递，定时器及剩余边界见 runtime/syscall/MODULE.md；VIRTUAL/PROF 仍未实现。
+不安装宿主 OS handler。进程内 kill、ITIMER_REAL 和直接虚拟子进程的 SIGCHLD 经共享 pending 投递。
+仅内置命令支持协作式 SIGSTOP/SIGCONT，未实现终端作业控制、进程组、实时信号队列或外部进程信号。
+定时器及剩余边界见 runtime/syscall/MODULE.md，VIRTUAL/PROF 仍未实现。
 TPIDRURW、CP14、VFP/NEON 等后端缺口继续明确失败，避免伪装成硬件不支持。
 坏帧、坏栈明确失败。
 

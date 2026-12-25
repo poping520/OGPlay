@@ -19,10 +19,16 @@ namespace ogplay::runtime::syscall_detail {
 inline constexpr std::size_t kFileTransferChunk = 64U * 1024U;
 inline constexpr std::uint32_t kMaxRwCount = 0x7ffff000U;
 
+inline A32SyscallOutcome TransferError(const VfsError& error, std::uint32_t completed = 0) {
+    if (completed) return static_cast<std::int32_t>(completed);
+    if (error.IsRestartableInterrupt()) return A32SyscallOutcome::Interrupted(SyscallRestart::if_sa_restart);
+    return -error.ErrorNumber();
+}
+
 // ReadAt stages without consuming input. Only bytes accepted by the output
 // advance pos, so a short socket/pipe write cannot drop the staged remainder.
-inline std::int32_t SendFile(VirtualFileSystem& vfs, std::int32_t out_fd, std::int32_t in_fd, std::int64_t& pos,
-                             bool explicit_offset, std::uint32_t requested, std::int64_t max) {
+inline A32SyscallOutcome SendFile(VirtualFileSystem& vfs, std::int32_t out_fd, std::int32_t in_fd, std::int64_t& pos,
+                                  bool explicit_offset, std::uint32_t requested, std::int64_t max) {
     std::uint32_t completed{};
     try {
         if (!vfs.DescriptorStatus(in_fd).read) return -9;
@@ -57,7 +63,7 @@ inline std::int32_t SendFile(VirtualFileSystem& vfs, std::int32_t out_fd, std::i
             if (sent < got || got < bytes.size()) break;
         }
     } catch (const VfsError& error) {
-        return completed ? static_cast<std::int32_t>(completed) : -error.ErrorNumber();
+        return TransferError(error, completed);
     } catch (const std::bad_alloc&) {
         return completed ? static_cast<std::int32_t>(completed) : -12;
     }
@@ -66,11 +72,9 @@ inline std::int32_t SendFile(VirtualFileSystem& vfs, std::int32_t out_fd, std::i
 
 // Bound host scratch, not the guest request. Stop on short IO and preserve
 // completed bytes if a subsequent transfer fails.
-inline std::int32_t TransferFile(VirtualFileSystem& vfs,
-                                 memory::AddressSpace& memory,
-                                 const A32SyscallFrame& frame, bool write,
-                                 const std::optional<std::uint64_t> offset =
-                                     std::nullopt) {
+inline A32SyscallOutcome TransferFile(VirtualFileSystem& vfs, memory::AddressSpace& memory,
+                                      const A32SyscallFrame& frame, bool write,
+                                      const std::optional<std::uint64_t> offset = std::nullopt) {
     const auto count = std::min(frame.arguments[2], kMaxRwCount);
     std::array<std::byte, kFileTransferChunk> scratch;
     std::uint32_t completed{};
@@ -126,7 +130,7 @@ inline std::int32_t TransferFile(VirtualFileSystem& vfs,
     } catch (const std::overflow_error&) {
         return completed != 0U ? static_cast<std::int32_t>(completed) : -14;
     } catch (const VfsError& error) {
-        return completed != 0U ? static_cast<std::int32_t>(completed) : -error.ErrorNumber();
+        return TransferError(error, completed);
     } catch (const std::bad_alloc&) {
         return completed != 0U ? static_cast<std::int32_t>(completed) : -12;
     }

@@ -21,6 +21,7 @@ namespace {
 
 constexpr std::int32_t kEperm = 1;
 constexpr std::int32_t kEsrch = 3;
+constexpr std::int32_t kEintr = 4;
 constexpr std::int32_t kEfault = 14;
 constexpr std::int32_t kEinval = 22;
 constexpr std::int32_t kE2big = 7;
@@ -152,6 +153,11 @@ void BindAndroidProcessSpawnSyscalls(A32SyscallDispatcher& dispatcher, memory::A
     const auto state = std::make_shared<SpawnState>(kernel);
     const auto signals = dispatcher.signal_binding;
     const auto filesystem = dispatcher.filesystem_binding;
+    kernel.SetApplicationChildHandler([weak = std::weak_ptr{signals}](const VirtualChildEvent& event) {
+        const auto binding = weak.lock();
+        if (binding && binding->runtime) return binding->runtime->QueueChildEvent(event);
+        return VirtualChildDisposition{};
+    });
 
     *dispatcher.descriptor_table_binding = [state](const std::uint64_t thread) {
         const auto child = state->Child(thread);
@@ -278,7 +284,7 @@ void BindAndroidProcessSpawnSyscalls(A32SyscallDispatcher& dispatcher, memory::A
                 return signals->runtime && signals->runtime->Pending(thread);
             });
         } catch (const VirtualProcessError& error) {
-            if (error.ErrorNumber() == 4 && signals->runtime) signals->runtime->InterruptedWait(frame);
+            if (error.ErrorNumber() == kEintr) return A32SyscallOutcome::Interrupted(SyscallRestart::if_sa_restart);
             return A32SyscallOutcome{-error.ErrorNumber()};
         }
         try {
@@ -289,7 +295,8 @@ void BindAndroidProcessSpawnSyscalls(A32SyscallDispatcher& dispatcher, memory::A
                     static_cast<std::byte>((status >> 16U) & 0xffU), static_cast<std::byte>((status >> 24U) & 0xffU)};
                 address_space.Write(memory::GuestAddress{frame.arguments[1]}, bytes, frame.thread_id);
             }
-            if (frame.arguments[3] != 0) WriteZeroes(address_space, frame.arguments[3], kRusageBytes, frame.thread_id);
+            if (result.pid != 0 && frame.arguments[3] != 0)
+                WriteZeroes(address_space, frame.arguments[3], kRusageBytes, frame.thread_id);
         } catch (const memory::MemoryFault&) {
             return A32SyscallOutcome{-kEfault};
         }

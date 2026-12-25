@@ -14,6 +14,8 @@ class GuestThreadLifecycle;
 class GuestRealTimer;
 struct A32SyscallFrame;
 struct A32SyscallOutcome;
+struct VirtualChildEvent;
+struct VirtualChildDisposition;
 
 struct GuestItimerValue final {
     std::uint64_t interval_ns{}, value_ns{};
@@ -35,6 +37,8 @@ public:
     void Bind(A32SyscallDispatcher&);
     // Process-directed standard signal; privileged is SEND_SIG_PRIV (timer).
     [[nodiscard]] std::int32_t SendProcess(const A32SyscallFrame&, std::uint32_t signal, bool privileged = false);
+    // Disposition and shared SIGCHLD enqueue use a single signal-lock snapshot.
+    [[nodiscard]] VirtualChildDisposition QueueChildEvent(const VirtualChildEvent&);
     [[nodiscard]] GuestItimerValue SetRealTimer(GuestItimerValue, const A32SyscallFrame&);
     [[nodiscard]] GuestItimerValue GetRealTimer() const;
     void NotifyClockChanged();
@@ -62,7 +66,7 @@ public:
     [[nodiscard]] std::uint64_t Mask(std::uint64_t thread_id) const;
     void SetMask(std::uint64_t thread_id, std::uint64_t mask);
     void Retire(std::uint64_t thread_id);
-    void InterruptedWait(const A32SyscallFrame&);
+    void RecordRestartableWait(const A32SyscallFrame&);
     struct SleepResult final {
         std::chrono::nanoseconds remaining;
         bool interrupted;

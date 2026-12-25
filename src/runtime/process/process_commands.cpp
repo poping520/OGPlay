@@ -26,6 +26,7 @@ namespace {
 
 [[nodiscard]] char StateOf(const VirtualProcessInfo& process, const std::int32_t self) {
     if (process.phase == VirtualProcessPhase::zombie) return 'Z';
+    if (process.phase == VirtualProcessPhase::stopped) return 'T';
     return process.pid == self ? 'R' : 'S';
 }
 

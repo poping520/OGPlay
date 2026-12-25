@@ -22,9 +22,10 @@ integration 经 `CoreIntrinsicServices` 接入，两者共用同一个 `VirtualP
   - `Wait(caller, selector, no_hang, interrupted)`：selector > 0 等指定子进程，其余等任意子进程；
     无匹配子进程 ECHILD，`interrupted` 以 10 ms 片检查并返回 EINTR。状态按 Linux 编码：
     退出为 `(code & 0xff) << 8`，信号终止为信号号。
-  - `Kill`：信号 0 只检查存在；init 与应用进程 EPERM（应用信号由调用方处理）；默认忽略的信号
-    （SIGCHLD/SIGCONT/SIGURG/SIGWINCH 及作业控制）无效果；其余经停止令牌协作终止命令，状态记为
-    该信号。`forked` 子进程在父线程上运行 guest 代码，不能从外部终止，记账 `process.kill.forked_child`。
+  - `Kill` 的信号 0 只检查存在，init 与应用进程返回 EPERM（应用信号由调用方处理）。
+    内置命令在 Checkpoint、管道等待、等待子进程和退出边界响应 SIGSTOP，SIGCONT 恢复或撤销未生效的停止。
+    仅实际状态变化通知父进程。SIGKILL 和内核析构可唤醒已停止的命令。SIGCHLD、SIGURG、SIGWINCH 和
+    终端停止信号无效果，其余经停止令牌协作终止。`forked` 子进程在父线程上运行 guest 代码，不能从外部终止，记账 `process.kill.forked_child`。
   - `ResolveExecutable` 按 execvp 规则解析：含 `/` 视为路径，否则沿 PATH 查注册命令。
 - `SetApplicationName`/`ApplicationName` 在进程表锁内更新/读取唯一应用名；初始为 integration
   发布的包名，ROM native setArgV0 可更新。ps 与 /proc/self/cmdline 共用此来源。
@@ -42,11 +43,13 @@ integration 经 `CoreIntrinsicServices` 接入，两者共用同一个 `VirtualP
 
 - 进程表固定含 init(1, uid 0, `/init`) 与应用进程（配置的 pid/ppid/uid，名称由 integration 设为包名）；
   虚拟 pid 取 2000..32767 中未用且未被 `reserved_id` 占用的号。命令退出时先释放 FD 表（管道读端随即见到
-  EOF），再置 zombie 并唤醒等待者；父进程先退出的子进程转给 init 并立即回收。
-- 命令线程绑定自己的 FD 表，中断谓词为停止令牌；写入无读端的管道使命令以 SIGPIPE 状态结束。
+  EOF），再按处置保留 zombie 或自动回收，均唤醒等待者。孤儿转给 init，退出后自动回收。
+- `SetApplicationChildHandler` 只接收应用的直接子进程事件。进程表锁内由上层登记信号并返回回收决定，
+  回调不得重入进程表。锁外执行唤醒。未绑定时默认保留退出状态。失败的 Spawn 清理子表，不产生退出事件。
+- 命令线程绑定自己的 FD 表，阻塞管道检查暂停与终止请求。写入无读端的管道使命令以 SIGPIPE 状态结束。
 - ps 输出 Android 4.4 toolbox 表头与 `%-9s %-5d %-5d %-6d %-5d %08x %08x %c %s` 行格式，只列进程表中的进程；
   USER 为 root/system/u0_aN，VSIZE/RSS 以 KiB 计（应用来自注入的地址空间统计，其余为固定值），
-  WCHAN/PC 为 0，状态为 R（ps 自身）/S/Z。数字参数按 pid、其他参数按名称前缀过滤，`-` 选项接受但
+  WCHAN/PC 为 0，状态为 R（ps 自身）/S/T（暂停）/Z。数字参数按 pid、其他参数按名称前缀过滤，`-` 选项接受但
   不生效并记账 `process.ps.option`。
 - getprop 按 Android 4.4 toolbox 行为：无参数按键序输出全部 `[key]: [value]`；`getprop KEY [DEFAULT]`
   输出该值，属性未定义或为空时输出 DEFAULT（缺省为空行），退出码 0。
@@ -61,4 +64,4 @@ integration 经 `CoreIntrinsicServices` 接入，两者共用同一个 `VirtualP
 - 只运行注册命令；未注册的可执行文件（含 su 等）与未 root 手机一样返回 ENOENT。getprop 只读，
   不提供 setprop/watchprops；native `__system_property_*` 读取 integration 在 VM 建立时写入的同源快照。
   `/system/bin` 下不发布对应的 VFS 文件节点，`/proc/<pid>` 不列出虚拟进程。
-- SIGCHLD 不投递给应用；作业控制、进程组与会话不建模。
+- 仅内置命令支持协作式停续，不抢占宿主代码。wait4 仅报告终止状态，未实现 WUNTRACED、WCONTINUED、终端作业控制、进程组与会话。

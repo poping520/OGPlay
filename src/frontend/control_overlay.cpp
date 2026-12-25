@@ -1,4 +1,5 @@
 #include "ogplay/frontend/control_overlay.h"
+#include "ogplay/frontend/host_shortcuts.h"
 
 #include <algorithm>
 #include <array>
@@ -352,11 +353,25 @@ static void PaintControlHints(const Canvas& canvas, const std::uint32_t width, c
     }
     std::string banner = "F1 HIDE KEYS  F2 EDIT KEYS";
     if (mode != input::kDefaultMode) banner += "  MODE " + std::string(mode);
-    Label(canvas, banner, static_cast<float>(TextWidth(banner, scale)) / 2.0F + 6.0F * static_cast<float>(scale),
-          static_cast<float>(top) + 8.0F * static_cast<float>(scale), scale);
-    Label(canvas, pointer_line,
-          static_cast<float>(TextWidth(pointer_line, scale)) / 2.0F + 6.0F * static_cast<float>(scale),
-          static_cast<float>(top) + 20.0F * static_cast<float>(scale), scale);
+    float line_y = static_cast<float>(top) + 8.0F * static_cast<float>(scale);
+    const auto line = [&](std::string_view text) {
+        Label(canvas, text, static_cast<float>(TextWidth(text, scale)) / 2.0F + 6.0F * static_cast<float>(scale),
+              line_y, scale);
+        line_y += 12.0F * static_cast<float>(scale);
+    };
+    if (const auto shortcut = GameFullscreenShortcut(); shortcut != FullscreenShortcut::none) {
+        const std::string_view fullscreen =
+            shortcut == FullscreenShortcut::f11 ? "F11 FULLSCREEN" : "CTRL+CMD+F FULLSCREEN";
+        const auto first_line = banner.size();
+        banner += "  ";
+        banner += fullscreen;
+        if (TextWidth(banner, scale) + 8 * scale > width) {
+            line(std::string_view(banner).substr(0, first_line));
+            banner = fullscreen;
+        }
+    }
+    line(banner);
+    line(pointer_line);
 }
 
 void DrawControlHints(const std::span<std::uint8_t> rgba8, const std::uint32_t width, const std::uint32_t height,

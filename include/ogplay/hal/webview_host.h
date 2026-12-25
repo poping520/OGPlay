@@ -33,6 +33,7 @@ struct WebViewShellText final {
     std::string menu_window;
     std::string menu_minimize;
     std::string menu_close;
+    std::string menu_toggle_fullscreen;
     std::string tray_show;
     std::string tray_quit;
 };

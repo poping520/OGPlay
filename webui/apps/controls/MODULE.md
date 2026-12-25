@@ -13,7 +13,8 @@ ADR-0134 的 Web 按键编辑器，由 run-apk 的 loopback 服务以 `/controls
 - 坐标一律为 guest 像素：`resolveZone` 与 `ControlMapper::SetSurface` 同一锚点规则；编辑时
   区域取整像素并限制在 surface 内，锚点按两侧剩余空间比例自动选择（`chooseAnchor`）。
 - 键码：`KeyboardEvent.code` 映射到 `input::ParseInputSource` 的物理键名；F1、F2 与
-  Cmd/Ctrl 组合键保留给宿主，拒绝绑定；捕获状态存于 ref，按键不依赖下一次渲染。
+  Cmd/Ctrl 组合键保留给宿主，拒绝绑定。快捷键栏与按键捕获按游戏进程 `control.get` 返回的
+  `fullscreen_shortcut` 区分平台，只有全屏键为 F11 时才保留 F11。捕获状态存于 ref，按键不依赖下一次渲染。
 - 冲突规则与 `session::BuildControlConfig` 相同（同模式或任一为 `*` 且共享源）；存在冲突时
   不允许应用。
 - 首次打开没有官方区域；只有内置鼠标/触摸直通和 Esc→Back。用户点击添加按钮/摇杆、

@@ -40,6 +40,7 @@ constexpr auto kText = std::to_array<Entry>({
     {UiText::menu_window, {"窗口", "Window", "視窗", "ウインドウ", "윈도우", "Окно", "Ventana", "Janela", "Fenêtre"}},
     {UiText::menu_minimize, {"最小化", "Minimize", "縮到最小", "しまう", "최소화", "Свернуть", "Minimizar", "Minimizar", "Réduire"}},
     {UiText::menu_close, {"关闭", "Close", "關閉", "閉じる", "닫기", "Закрыть", "Cerrar", "Fechar", "Fermer"}},
+    {UiText::menu_toggle_fullscreen, {"切换全屏", "Toggle Full Screen", "切換全螢幕", "フルスクリーンを切り替える", "전체 화면 전환", "Переключить полноэкранный режим", "Alternar pantalla completa", "Alternar tela cheia", "Basculer en plein écran"}},
     {UiText::tray_show, {"显示 OGPlay", "Show OGPlay", "顯示 OGPlay", "OGPlay を表示", "OGPlay 보기", "Показать OGPlay", "Mostrar OGPlay", "Mostrar OGPlay", "Afficher OGPlay"}},
     {UiText::tray_quit, {"退出 OGPlay", "Quit OGPlay", "結束 OGPlay", "OGPlay を終了", "OGPlay 종료", "Завершить OGPlay", "Salir de OGPlay", "Encerrar OGPlay", "Quitter OGPlay"}},
     {UiText::pick_data_dir, {"选择游戏数据包目录", "Choose Game Data Folder", "選擇遊戲資料包資料夾", "ゲームデータフォルダを選択", "게임 데이터 폴더 선택", "Выберите папку с данными игры", "Elige la carpeta de datos del juego", "Escolha a pasta de dados do jogo", "Choisir le dossier de données du jeu"}},

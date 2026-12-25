@@ -1,4 +1,5 @@
 #include "ogplay/frontend/host_shortcuts.h"
+#include "ogplay/hal/host_environment.h"
 
 #include <algorithm>
 
@@ -6,7 +7,7 @@ namespace ogplay::frontend {
 namespace {
 
 // USB HID usage ids (SDL scancodes).
-constexpr std::int32_t kF1 = 58, kF2 = 59;
+constexpr std::int32_t kF1 = 58, kF2 = 59, kF11 = 68;
 constexpr std::int32_t kLeftCtrl = 224, kLeftMeta = 227, kRightCtrl = 228, kRightMeta = 231;
 constexpr std::int32_t kReturn = 40, kKeypadEnter = 88;
 // Ctrl, Alt and Meta turn Return into a shortcut rather than the soft keyboard's Enter.
@@ -21,6 +22,11 @@ constexpr auto kCommandModifiers =
 }
 
 }  // namespace
+
+FullscreenShortcut GameFullscreenShortcut() noexcept {
+    if (!hal::WindowInput::SupportsFullscreenToggle()) return FullscreenShortcut::none;
+    return hal::HostPlatformName() == "Darwin" ? FullscreenShortcut::control_command_f : FullscreenShortcut::f11;
+}
 
 HostKeyDecision HostShortcutFilter::Filter(const hal::InputEvent& event) {
     if (event.type != hal::InputEventType::key) return {};
@@ -38,11 +44,13 @@ HostKeyDecision HostShortcutFilter::Filter(const hal::InputEvent& event) {
     const bool chord = code != kLeftCtrl && code != kRightCtrl &&
         (Has(modifiers, Modifier::left_control) || Has(modifiers, Modifier::right_control) ||
          Has(modifiers, Modifier::left_meta) || Has(modifiers, Modifier::right_meta));
-    if (!chord && code != kF1 && code != kF2 && code != kLeftMeta && code != kRightMeta) return {};
+    const bool fullscreen = code == kF11 && GameFullscreenShortcut() == FullscreenShortcut::f11;
+    if (!chord && code != kF1 && code != kF2 && !fullscreen && code != kLeftMeta && code != kRightMeta) return {};
     held_.push_back(code);
     if (chord) return {true, HostShortcut::none};
     if (code == kF1) return {true, HostShortcut::toggle_hints};
     if (code == kF2) return {true, HostShortcut::open_key_editor};
+    if (fullscreen) return {true, HostShortcut::toggle_fullscreen};
     return {true, HostShortcut::none};
 }
 

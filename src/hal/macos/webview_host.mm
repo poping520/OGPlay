@@ -280,6 +280,10 @@ private:
         NSMenu* window_menu = [[NSMenu alloc] initWithTitle:Text(options_.shell_text.menu_window)];
         [window_menu addItem:Item(Text(options_.shell_text.menu_minimize), @selector(performMiniaturize:), @"m")];
         [window_menu addItem:Item(Text(options_.shell_text.menu_close), @selector(performClose:), @"w")];
+        NSMenuItem* fullscreen =
+            Item(Text(options_.shell_text.menu_toggle_fullscreen), @selector(toggleFullScreen:), @"f");
+        fullscreen.keyEquivalentModifierMask = NSEventModifierFlagControl | NSEventModifierFlagCommand;
+        [window_menu addItem:fullscreen];
         window_item.submenu = window_menu;
         [bar addItem:window_item];
         NSApp.mainMenu = bar;

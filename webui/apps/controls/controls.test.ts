@@ -1,6 +1,6 @@
 import { setLanguage } from './i18n';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { captureKey, captureMouse, captureWheel, joinStickSources, keyCaption, keyName, replaceStickSource, sourceLabel, splitSources } from './keys';
+import { captureHint, captureKey, captureMouse, captureWheel, joinStickSources, keyCaption, keyName, replaceStickSource, reservedKeys, sourceLabel, splitSources } from './keys';
 import {
   addControl, baseBindings, buildLayer, chooseAnchor, clampBox, conflicts, crosshairTooLeft, dragSwipe, freeStickPreset, hasLook, keylessSwipes, loadDraft, lockBinding, lookRange, newLook,
   newStick, newSwipe, placeSwipe, resizeSwipe, setSwipe, setSwipeKey, setSwipeTwoWay, swipeAngle, swipePoints, swipeTo, placeZone, setLock, withLock,
@@ -19,7 +19,7 @@ const escape: Binding = { source: 'key:escape', action: 'key', mode: '*', key: '
 function session(): Session {
   const zones = [{ name: 'move', anchor: 'bottom_left' as const, x: 30, y: -115, r: 85 },
                  { name: 'primary', anchor: 'bottom_right' as const, x: -40, y: -40, r: 50 }];
-  return { language: 'zh-CN', surface, frozen: true, mode: 'default', config_path: '/tmp/input.toml', persistent: true,
+  return { language: 'zh-CN', fullscreen_shortcut: 'f11', surface, frozen: true, mode: 'default', config_path: '/tmp/input.toml', persistent: true,
            user: { zone: zones, binding: [] },
            effective: { zone: zones, binding: [escape, ...userBindings] } };
 }
@@ -69,17 +69,30 @@ describe('key editor key mapping', () => {
     expect(keyName('F13')).toBeUndefined();
   });
   it('refuses keys reserved for the host', () => {
+    const reserved = reservedKeys(session().fullscreen_shortcut);
     const key = (code: string, modifiers: Partial<{ ctrlKey: boolean; metaKey: boolean }> = {}) =>
-      captureKey({ code, ctrlKey: false, metaKey: false, ...modifiers });
+      captureKey({ code, ctrlKey: false, metaKey: false, ...modifiers }, reserved);
     expect(key('KeyJ')).toEqual({ source: 'key:j' });
     expect(key('ControlLeft', { ctrlKey: true })).toEqual({ source: 'key:left_ctrl' });
     expect(key('F1')).toHaveProperty('error');
     expect(key('F2')).toHaveProperty('error');
+    expect(key('F11')).toHaveProperty('error');
+    expect(captureHint(reserved)).toContain('F1、F2、F11');
+    expect(key('F12')).toEqual({ source: 'key:f12' });
     expect(key('F3')).toEqual({ source: 'key:f3' });
     expect(key('KeyS', { ctrlKey: true })).toHaveProperty('error');
     expect(key('KeyS', { metaKey: true })).toHaveProperty('error');
     expect(key('MetaLeft', { metaKey: true })).toHaveProperty('error');
     expect(key('IntlRo')).toHaveProperty('error');
+  });
+  it('allows F11 and omits it from the capture hint for a macOS game', () => {
+    const reserved = reservedKeys('control_command_f');
+    const key = (code: string) => captureKey({ code, ctrlKey: false, metaKey: false }, reserved);
+    expect(key('F11')).toEqual({ source: 'key:f11' });
+    expect(key('F1')).toHaveProperty('error');
+    expect(key('F2')).toHaveProperty('error');
+    expect(captureHint(reserved)).toContain('F1、F2');
+    expect(captureHint(reserved)).not.toContain('F11');
   });
   it('maps mouse buttons and stick groups', () => {
     expect(captureMouse(2)).toEqual({ source: 'mouse:right' });

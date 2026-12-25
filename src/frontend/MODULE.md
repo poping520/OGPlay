@@ -115,7 +115,8 @@ ogplay 拥有桌面模式分派、GUI/RPC 和自身子进程管理，ogplay-cli 
   `control.get/freeze/resume/frame/apply/status`（`resume {close:true}` 表示编辑完成，计入 `close_requests`），要求 `Authorization: Bearer <token>` 且 Host 为
   loopback；令牌取 `OGPLAY_CONTROL_TOKEN` 环境变量（由启动方提供，不进 argv），缺省时生成
   128 位随机令牌并打印。请求经 `ControlEditorChannel` 在主循环执行（`HandleControlRequest`）。
-  `control.get` 额外返回 `language`（界面语言标签）；`ControlRequestContext::ui_language` 由游戏进程
+  `control.get` 额外返回 `language`（界面语言标签）和 `fullscreen_shortcut`（游戏窗口全屏键，Windows/Linux 为
+  `f11`，macOS 为 `control_command_f`，移动端为 null）。`ControlRequestContext::ui_language` 由游戏进程
   传入启动时固定的宿主界面语言，不读取启动器配置。guest Locale 由独立的应用语言选项决定，默认跟随启动时解析的界面语言。
   冻结只停止 guest 推进与窗口输入投递并取消现有触点，不触发 Android 生命周期；`apply`
   校验失败返回 -32010 且运行布局不变，成功后热应用并原子写回用户键位文件。run-apk 的
@@ -129,15 +130,17 @@ ogplay 拥有桌面模式分派、GUI/RPC 和自身子进程管理，ogplay-cli 
   都没有时游戏内首次 F2 在空闲端口懒启动。帧快照存储在每个窗口会话中存在，供 `control.frame`。
   control.frame 在 HTTP worker 先按需获取像素，500 ms 后仅可复用与最新呈现同序号的缓存；
   否则临时请求 CPU 首帧并再等 1,500 ms，再将编辑器请求交给主循环。窗口/UI 线程不阻塞等待读回。
-- 宿主快捷键（`HostShortcutFilter`）：F1、F2、Cmd/Win 及 Ctrl/Cmd 按住时按下的键由宿主截留，
+- 宿主快捷键（`HostShortcutFilter`）：F1、F2、Windows/Linux 的 F11、Cmd/Win 及 Ctrl/Cmd 按住时按下的键由宿主截留，
   同一按键的重复与抬起跟随按下的归属（先松修饰键也不漏给 guest）；Ctrl 单独按下仍是普通键。
+  Windows/Linux 的 F11 长按不重复切换全屏。macOS 由 SDL Cocoa 菜单处理 ⌃⌘F，F11 可映射给游戏。
+  F1 提示栏按游戏宿主显示全屏键，移动端不显示。
 - 宿主文本输入按键（`HostTextKeyFilter`）：guest 开启宿主文本输入时宿主键盘充当软键盘。同一批事件中
   紧跟宿主文本的按键（SDL 在文本前送出产生它的原始按键，输入法组字吃掉的键不送）只以文本交付；
   无组字、不带 Ctrl/Alt/Meta 的回车与小键盘 Enter 每次按下为一次软键盘 Enter；两者的重复与抬起
   都留在宿主，文本输入结束后也一样。其他键照常交给按键映射。
   F1 切换提示叠加层：`DrawControlHints` 在呈现副本上绘制 `ControlMapper::Hints` 的区域与键名，
   滑动按实际方向画箭头、键名在箭头末端，
-  有准星时第二行由 `PointerHintLine` 给出锁定键（如 `~ LOCK MOUSE`、`~ FREE MOUSE`，无锁定键时 `NO MOUSE LOCK KEY`）
+  有准星时快捷键下方由 `PointerHintLine` 给出锁定键（如 `~ LOCK MOUSE`、`~ FREE MOUSE`，无锁定键时 `NO MOUSE LOCK KEY`）
   （内置 5×7 ASCII 字形），guest 帧、MCP 截图与 `control.frame` 不含叠加层；切换在下一帧生效。
 - FPS 计数（`--fps-overlay top-left|top-right|bottom-left|bottom-right`，省略不显示）：`DrawFrameRate` 在呈现画面一角的
   深色半透明圆角底板上只画数字（与窗口标题同一测量，0.5 秒更新，测得前为 `--`）。字体是内嵌的 SN Pro SemiBold

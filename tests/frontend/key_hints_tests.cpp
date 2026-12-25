@@ -6,6 +6,7 @@
 
 #include "ogplay/frontend/control_overlay.h"
 #include "ogplay/frontend/host_shortcuts.h"
+#include "ogplay/hal/host_environment.h"
 
 namespace {
 
@@ -44,6 +45,26 @@ TEST_CASE("INP-4 F1 and F2 are host shortcuts and never reach the guest") {
     CHECK_FALSE(filter.Filter(Key(kW, true)).consumed);
     CHECK_FALSE(filter.Filter(Key(kW, false)).consumed);
     CHECK_FALSE(filter.Filter({.type = hal::InputEventType::pointer_button, .code = 0, .pressed = true}).consumed);
+}
+
+TEST_CASE("game fullscreen shortcuts reserve F11 only on Windows and Linux") {
+    constexpr std::int32_t kF11 = 68;
+    frontend::HostShortcutFilter filter;
+    const bool reserve = hal::HostPlatformName() == "Windows" || hal::HostPlatformName() == "Linux";
+    CHECK((frontend::GameFullscreenShortcut() == frontend::FullscreenShortcut::f11) == reserve);
+    for (int press = 0; press < 2; ++press) {
+        const auto down = filter.Filter(Key(kF11, true));
+        CHECK(down.consumed == reserve);
+        CHECK(down.shortcut == (reserve ? HostShortcut::toggle_fullscreen : HostShortcut::none));
+        const auto repeat = filter.Filter(Key(kF11, true, 0, true));
+        CHECK(repeat.consumed == reserve);
+        CHECK(repeat.shortcut == HostShortcut::none);
+        const auto up = filter.Filter(Key(kF11, false));
+        CHECK(up.consumed == reserve);
+        CHECK(up.shortcut == HostShortcut::none);
+    }
+    CHECK(filter.Filter(Key(kF11, true, kCtrl)).shortcut == HostShortcut::none);
+    CHECK(filter.Filter(Key(kF11, false)).consumed);
 }
 
 TEST_CASE("INP-4 Ctrl and Cmd chords stay on the host whatever the release order") {
@@ -154,6 +175,19 @@ TEST_CASE("INP-4 hint overlay draws zones and labels only on the given copy") {
     std::vector<std::uint8_t> small(16, 10);
     frontend::DrawControlHints(small, width, height, hints, "default");
     CHECK(std::ranges::all_of(small, [](const std::uint8_t value) { return value == 10; }));
+}
+
+TEST_CASE("the fullscreen hint wraps above the pointer hint on narrow game frames") {
+    constexpr std::uint32_t width = 200, height = 320;
+    std::vector<std::uint8_t> pixels(width * height * 4, 0);
+    frontend::DrawControlHints(pixels, width, height, {}, "default", "MOUSE");
+    const auto has_text = [&](std::size_t y) {
+        const auto row = std::span(pixels).subspan(y * width * 4, width * 4);
+        return std::ranges::find(row, 255) != row.end();
+    };
+    CHECK(has_text(8));
+    CHECK(has_text(20));
+    CHECK(has_text(32));
 }
 
 TEST_CASE("the FPS counter sits in its corner of the presented copy and the frame can be put back") {

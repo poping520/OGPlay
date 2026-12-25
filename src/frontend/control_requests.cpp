@@ -6,6 +6,7 @@
 #include "ogplay/agent/control_editor.h"
 #include "ogplay/agent/mcp_protocol.h"
 #include "ogplay/base/encoding.h"
+#include "ogplay/frontend/host_shortcuts.h"
 
 namespace ogplay::frontend {
 namespace {
@@ -35,6 +36,13 @@ void RequireParams(const base::JsonValue params, const std::initializer_list<std
     writer.AddUnsignedInteger(surface, "height", context.surface_height);
     writer.Add(root, "surface", surface);
     writer.AddString(root, "language", context.ui_language);
+    switch (GameFullscreenShortcut()) {
+    case FullscreenShortcut::f11: writer.AddString(root, "fullscreen_shortcut", "f11"); break;
+    case FullscreenShortcut::control_command_f:
+        writer.AddString(root, "fullscreen_shortcut", "control_command_f");
+        break;
+    case FullscreenShortcut::none: writer.AddNull(root, "fullscreen_shortcut"); break;
+    }
     writer.AddBool(root, "frozen", context.frozen);
     writer.AddString(root, "mode", context.mapper.Mode());
     if (context.config_path)

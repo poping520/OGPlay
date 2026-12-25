@@ -17,7 +17,7 @@ namespace ogplay::frontend {
 
 // F1 key hints (ADR-0134), drawn on a host-side copy of the presented guest frame: zones,
 // their keys, and a banner with the host shortcuts and any non-default mode; pointer_line, when
-// not empty, goes on a second line (the mouse lock keys). Coordinates are guest frame pixels.
+// not empty, goes below the shortcuts (the mouse lock keys). Coordinates are guest frame pixels.
 // The guest frame and MCP captures never carry the overlay. top moves the banner lines down by that
 // many pixels (below a frame-rate counter in the same corner).
 void DrawControlHints(std::span<std::uint8_t> rgba8, std::uint32_t width, std::uint32_t height,

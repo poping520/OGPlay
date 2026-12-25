@@ -155,8 +155,8 @@ note = "ADR-0142：仅内置直通/Esc 默认与用户 input.toml 两层，用�
 
 [frontend.key_hints]
 status = "partial"
-test = "tests/frontend/key_hints_tests.cpp; tests/input/control_mapper_tests.cpp#INP-4"
-note = "ADR-0134：F1 在呈现副本上绘制当前模式有效区域与键名（内置 5×7 ASCII 字形），guest 帧、MCP 与编辑器截图不含叠加层；F1、F2、Cmd/Win 及 Ctrl/Cmd 组合键由宿主截留，按下与抬起归属一致。切换在下一帧生效；游戏窗口内实按未在本机自动化验证。"
+test = "tests/frontend/key_hints_tests.cpp; tests/input/control_mapper_tests.cpp#INP-4; tests/hal/window_input_tests.cpp#SDL desktop fullscreen; tests/frontend/control_requests_tests.cpp#control.get; webui/apps/controls/controls.test.ts"
+note = "F1 在呈现副本上绘制当前模式有效区域与键名，下一帧生效，guest 帧、MCP 与编辑器截图不含叠加层。宿主截留 F1、F2、Cmd/Win 及 Ctrl/Cmd 组合键，按下与抬起归属一致。游戏全屏键与编辑器按平台区分，macOS 使用 ⌃⌘F，F11 可绑定，已实测。Windows/Linux 保留 F11 切换全屏，未实测。移动端不显示全屏键。"
 
 [frontend.key_editor_session]
 status = "partial"
@@ -356,7 +356,7 @@ note = "M4 为运行时资源提供可执行目录定位及串行、嵌套、异
 [hal.window_input]
 status = "complete"
 test = "tests/hal/window_input_tests.cpp"
-note = "M1 SDL3 窗口与输入；M5  增加 FPS 标题及规范鼠标按钮；增加不消费输入队列的宿主 event pump；SDL 类型和值不泄漏"
+note = "SDL3 窗口与输入，桌面按当前窗口状态请求切换全屏。支持 FPS 标题、规范鼠标按钮与不消费输入队列的宿主 event pump；SDL 类型和值不泄漏"
 
 [hal.rgba_present]
 status = "complete"

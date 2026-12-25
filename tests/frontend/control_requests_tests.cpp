@@ -8,6 +8,8 @@
 #include "ogplay/agent/control_editor.h"
 #include "ogplay/agent/mcp_protocol.h"
 #include "ogplay/frontend/control_requests.h"
+#include "ogplay/hal/host_environment.h"
+#include "ogplay/hal/window_input.h"
 
 namespace {
 
@@ -160,7 +162,7 @@ TEST_CASE("INP-7 control.resume with close resumes and asks the launcher to clos
     CHECK(harness.close_requests == 1);
 }
 
-TEST_CASE("control_requests control.get reports the game's fixed UI language") {
+TEST_CASE("control_requests control.get reports the game's UI language and fullscreen shortcut") {
     Harness harness;
     for (const auto language : {"zh-CN", "en-US"}) {
         harness.ui_language = language;
@@ -170,5 +172,11 @@ TEST_CASE("control_requests control.get reports the game's fixed UI language") {
         const auto document = base::JsonDocument::ParseStrict(response.json, error);
         REQUIRE(document);
         CHECK(document->Root().Member("result")->Member("language")->String() == language);
+        const auto shortcut = document->Root().Member("result")->Member("fullscreen_shortcut");
+        REQUIRE(shortcut);
+        if (!hal::WindowInput::SupportsFullscreenToggle())
+            CHECK(shortcut->IsNull());
+        else
+            CHECK(shortcut->String() == (hal::HostPlatformName() == "Darwin" ? "control_command_f" : "f11"));
     }
 }

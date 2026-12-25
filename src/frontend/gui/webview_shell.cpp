@@ -47,6 +47,7 @@ hal::WebViewShellText ShellText(UiLanguage language) {
         .menu_window = std::string(Text(language, UiText::menu_window)),
         .menu_minimize = std::string(Text(language, UiText::menu_minimize)),
         .menu_close = std::string(Text(language, UiText::menu_close)),
+        .menu_toggle_fullscreen = std::string(Text(language, UiText::menu_toggle_fullscreen)),
         .tray_show = std::string(Text(language, UiText::tray_show)),
         .tray_quit = std::string(Text(language, UiText::tray_quit)),
     };

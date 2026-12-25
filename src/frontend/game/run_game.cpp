@@ -1407,6 +1407,9 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                                      {{"visible", hints_visible}}, kUnrestrictedLog);
                     } else if (decision.shortcut == HostShortcut::open_key_editor) {
                         open_key_editor();
+                    } else if (decision.shortcut == HostShortcut::toggle_fullscreen && !window->ToggleFullscreen()) {
+                        logger.Write(base::LogLevel::warn, "frontend.run_apk.fullscreen",
+                                     "host refused to toggle fullscreen", {}, {}, kUnrestrictedLog);
                     }
                 } else if (mcp_lifecycle == agent::McpLifecycleState::suspended || failure || control_frozen) {
                     continue;

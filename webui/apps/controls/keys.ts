@@ -1,4 +1,4 @@
-import { t } from './i18n';
+import { language, t } from './i18n';
 // Physical key names shared with input::ParseInputSource; KeyboardEvent.code is layout independent.
 const named: Record<string, string> = {
   Enter: 'enter', Escape: 'escape', Backspace: 'backspace', Tab: 'tab', Space: 'space',
@@ -10,8 +10,18 @@ const named: Record<string, string> = {
   ControlLeft: 'left_ctrl', ShiftLeft: 'left_shift', AltLeft: 'left_alt',
   ControlRight: 'right_ctrl', ShiftRight: 'right_shift', AltRight: 'right_alt',
 };
-// F1/F2 and Cmd/Ctrl combinations belong to the host (ADR-0134).
-const reserved = new Set(['f1', 'f2']);
+export type FullscreenShortcut = 'control_command_f' | 'f11' | null;
+const commonKeys = ['F1', 'F2'] as const;
+const withF11 = [...commonKeys, 'F11'] as const;
+
+export function reservedKeys(shortcut: FullscreenShortcut): readonly string[] {
+  return shortcut === 'f11' ? withF11 : commonKeys;
+}
+
+export function captureHint(reserved: readonly string[]): string {
+  const separator = /^(zh|ja)-/.test(language()) ? '、' : ', ';
+  return t('controls.capture.escHint', { keys: reserved.join(separator) });
+}
 
 export type Captured = { source: string } | { error: string };
 
@@ -25,12 +35,12 @@ export function keyName(code: string): string | undefined {
   return named[code];
 }
 
-export function captureKey(event: { code: string; ctrlKey: boolean; metaKey: boolean }): Captured {
+export function captureKey(event: { code: string; ctrlKey: boolean; metaKey: boolean }, reserved: readonly string[]): Captured {
   if (event.metaKey || event.code.startsWith('Meta')) return { error: t('controls.key.reservedMeta') };
   if (event.ctrlKey && !event.code.startsWith('Control')) return { error: t('controls.key.reservedCtrl') };
   const name = keyName(event.code);
   if (!name) return { error: t('controls.key.unsupported', { key: event.code || t('controls.key.unknown') }) };
-  if (reserved.has(name)) return { error: t('controls.key.reserved', { key: name.toUpperCase() }) };
+  if (reserved.includes(event.code)) return { error: t('controls.key.reserved', { key: event.code }) };
   return { source: `key:${name}` };
 }
 

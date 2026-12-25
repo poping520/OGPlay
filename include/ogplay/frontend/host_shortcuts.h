@@ -7,14 +7,18 @@
 
 namespace ogplay::frontend {
 
-enum class HostShortcut : std::uint8_t { none, toggle_hints, open_key_editor };
+// SDL's Cocoa menu handles Control-Command-F directly. Only F11 needs event dispatch.
+enum class FullscreenShortcut : std::uint8_t { none, f11, control_command_f };
+[[nodiscard]] FullscreenShortcut GameFullscreenShortcut() noexcept;
+
+enum class HostShortcut : std::uint8_t { none, toggle_hints, open_key_editor, toggle_fullscreen };
 
 struct HostKeyDecision final {
     bool consumed{};
     HostShortcut shortcut{HostShortcut::none};
 };
 
-// Keys reserved for the host (ADR-0134): F1, F2, Cmd/Win and any key pressed while Ctrl or
+// Keys reserved for the host: F1, F2, Windows/Linux F11, Cmd/Win and any key pressed while Ctrl or
 // Cmd/Win is held. A reserved press keeps its repeats and release on the host even when the
 // modifier is let go first; keys that reached the guest keep their release there.
 class HostShortcutFilter final {

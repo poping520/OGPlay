@@ -385,6 +385,12 @@ public:
 
     bool Hide() noexcept override { return window_ != nullptr && SDL_HideWindow(window_); }
 
+    bool ToggleFullscreen() override {
+        if (!window_ || !SupportsFullscreenToggle()) return false;
+        const bool fullscreen = (SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN) != 0;
+        return SDL_SetWindowFullscreen(window_, !fullscreen);
+    }
+
     bool SetRelativePointer(const bool enabled) override {
         if (window_ == nullptr) throw std::logic_error("relative pointer requires an open window");
         return SDL_SetWindowRelativeMouseMode(window_, enabled);
@@ -1307,6 +1313,10 @@ void OpenUrlInBrowser(const std::string_view url) {
         throw std::invalid_argument("only http(s) URLs open in the browser");
     const std::string text(url);
     if (!SDL_OpenURL(text.c_str())) throw std::runtime_error(std::string("SDL_OpenURL failed: ") + SDL_GetError());
+}
+
+bool WindowInput::SupportsFullscreenToggle() noexcept {
+    return !kAndroidHost && !kIosHost;
 }
 
 std::unique_ptr<WindowInput> CreateSdlWindowInput(const VideoBackend backend) {

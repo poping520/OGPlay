@@ -33,6 +33,7 @@ enum class UiText : std::uint16_t {
     menu_window,
     menu_minimize,
     menu_close,
+    menu_toggle_fullscreen,
     tray_show,
     tray_quit,
     pick_data_dir,

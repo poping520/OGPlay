@@ -3,7 +3,7 @@ import { render } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import '../../packages/ui-kit/theme.css';
 import './style.css';
-import { captureKey, captureMouse, captureWheel, joinStickSources, keyCaption, replaceStickSource, sourceLabel, splitSources } from './keys';
+import { captureHint, captureKey, captureMouse, captureWheel, joinStickSources, keyCaption, replaceStickSource, reservedKeys, sourceLabel, splitSources } from './keys';
 import {
   addControl, backBinding, baseBindings, buildLayer, clampBox, conflicts, crosshairTooLeft, defaultSwipeMs, dragSwipe, freeStickPreset, hasLook, keylessSwipes, loadDraft, lockBinding, lookRange, minSwipe, newLook, newStick, newSwipe,
   placeZone, removeControl, resizeSwipe, resolveZone, setLock, setSwipe, setSwipeKey, setSwipeTwoWay, setZoneBinding, swipeAngle, swipeLength, swipePoints, swipeTo, swipeVector, toGuest, withLock,
@@ -58,7 +58,7 @@ function Keycap({ source, text }: { source?: string; text?: string }) {
 }
 
 // The shortcuts that work inside the game window; the mouse lock ones appear once there is a crosshair.
-function ShortcutBar({ draft }: { draft: Draft }) {
+function ShortcutBar({ draft, fullscreen }: { draft: Draft; fullscreen: Session['fullscreen_shortcut'] }) {
   const lock = lockBinding(draft), back = backBinding(draft), look = hasLook(draft);
   return <div class="shortcuts" role="note">
     <b>{t('controls.shortcuts.title')}</b>
@@ -69,6 +69,8 @@ function ShortcutBar({ draft }: { draft: Draft }) {
       <span>{look && back.release_pointer ? t('controls.androidBackFree') : t('controls.androidBack')}</span></span>}
     <span class="shortcut"><Keycap text="F1" /><span>{t('controls.shortcuts.keyHints')}</span></span>
     <span class="shortcut"><Keycap text="F2" /><span>{t('controls.shortcuts.keySettings')}</span></span>
+    {fullscreen && <span class="shortcut"><Keycap text={fullscreen === 'f11' ? 'F11' : '⌃⌘F'} />
+      <span>{t('controls.shortcuts.fullscreen')}</span></span>}
   </div>;
 }
 
@@ -370,7 +372,8 @@ function OtherBindings({ draft, conflictedBindings, onRemove, onChange }: {
   </section>;
 }
 
-function CaptureBanner({ capture, onMouse, onWheel, onCancel }: {
+function CaptureBanner({ capture, reserved, onMouse, onWheel, onCancel }: {
+  reserved: readonly string[];
   capture: Capture; onMouse: (button: number) => void; onWheel: (deltaY: number) => void; onCancel: () => void;
 }) {
   const prompt = capture.kind === 'lock' ? t('controls.capture.lockKey')
@@ -379,7 +382,7 @@ function CaptureBanner({ capture, onMouse, onWheel, onCancel }: {
     : capture.direction !== undefined ? t('controls.capture.stickNew', { direction: stickSteps()[capture.direction] })
     : t('controls.capture.stickStep', { direction: stickSteps()[capture.collected.length], step: capture.collected.length + 1 });
   return <div class="capture" role="dialog" aria-live="polite">
-    <b>{prompt}</b><span>{t('controls.capture.escHint')}</span>
+    <b>{prompt}</b><span>{captureHint(reserved)}</span>
     {(capture.kind === 'button' || capture.kind === 'swipe') && <div class="mouse-pad" onMouseDown={event => { event.preventDefault(); onMouse(event.button); }}
                                        onWheel={event => { event.preventDefault(); onWheel(event.deltaY); }}
                                        onContextMenu={event => event.preventDefault()}>{t('controls.mouse.capturePrompt')}</div>}
@@ -509,13 +512,14 @@ function Editor({ rpc, onUnauthorized }: { rpc: Rpc; onUnauthorized: () => void 
   };
   const finishRef = useRef(finishSource);
   finishRef.current = finishSource;
+  const reserved = reservedKeys(session?.fullscreen_shortcut ?? null);
   useEffect(() => {
     const listener = (event: KeyboardEvent) => {
       if (!captureRef.current) return;
       event.preventDefault(); event.stopPropagation();
       if (event.repeat) return;
       if (event.code === 'Escape') { changeCapture(null); return; }
-      const result = captureKey(event);
+      const result = captureKey(event, reserved);
       if ('error' in result) setStatus({ kind: 'error', text: result.error }); else finishRef.current(result.source);
     };
     // A key that finished a capture must not activate a focused button on keyup.
@@ -523,7 +527,7 @@ function Editor({ rpc, onUnauthorized }: { rpc: Rpc; onUnauthorized: () => void 
     window.addEventListener('keydown', listener, true);
     window.addEventListener('keyup', swallow, true);
     return () => { window.removeEventListener('keydown', listener, true); window.removeEventListener('keyup', swallow, true); };
-  }, []);
+  }, [reserved]);
 
   const conflictedBindings = useMemo(() => draft ? conflicts(draft.bindings) : new Set<number>(), [draft]);
   const conflictedZones = useMemo(() => new Set([...conflictedBindings].map(index => draft?.bindings[index]?.zone).filter((zone): zone is string => !!zone)), [conflictedBindings]);
@@ -580,7 +584,7 @@ function Editor({ rpc, onUnauthorized }: { rpc: Rpc; onUnauthorized: () => void 
       </> : <button class="pill" disabled={busy} title={t('controls.edit.hint')} onClick={() => void freeze()}>{t('controls.edit.button')}</button>}
       <button class="pill main" disabled={busy || conflictedBindings.size > 0} title={t('controls.done.hint')} onClick={() => void finish()}>{t('controls.done.button')}</button>
     </header>
-    <ShortcutBar draft={draft} />
+    <ShortcutBar draft={draft} fullscreen={session.fullscreen_shortcut} />
     {menu && editing && <div class="context-menu" role="menu" style={{ left: `${menu.x}px`, top: `${menu.y}px` }}
                               onPointerDown={event => event.stopPropagation()}>
       <span class="context-title">{menu.zone}</span>
@@ -588,7 +592,7 @@ function Editor({ rpc, onUnauthorized }: { rpc: Rpc; onUnauthorized: () => void 
       <button role="menuitem" onClick={() => setMenu(null)}>{t('controls.cancel')}</button>
     </div>}
     <p class={`status ${status.kind}`} role="status">{status.text}</p>
-    {capture && <CaptureBanner capture={capture} onCancel={() => changeCapture(null)}
+    {capture && <CaptureBanner capture={capture} reserved={reserved} onCancel={() => changeCapture(null)}
       onMouse={button => { const result = captureMouse(button); if ('error' in result) setStatus({ kind: 'error', text: result.error }); else finishSource(result.source); }}
       onWheel={deltaY => { const result = captureWheel(deltaY); if ('error' in result) setStatus({ kind: 'error', text: result.error }); else finishSource(result.source); }} />}
     <div class={`workspace ${editing ? '' : 'locked'}`} inert={!editing}>

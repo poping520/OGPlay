@@ -467,6 +467,18 @@ TEST_CASE("SDL dummy window has an explicit lifecycle") {
     host->Close();
 }
 
+TEST_CASE("SDL desktop fullscreen toggle follows the current window flags") {
+    auto host = OpenDummyWindow();
+    host->Show();
+    auto* window = SDL_GetWindowFromID(host->State().id);
+    REQUIRE(window != nullptr);
+    for (bool fullscreen : {true, false}) {
+        REQUIRE(host->ToggleFullscreen());
+        REQUIRE(SDL_SyncWindow(window));
+        CHECK(((SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0) == fullscreen);
+    }
+}
+
 TEST_CASE("SDL dummy window orientation updates State before presentation or input mapping") {
     using namespace ogplay::hal;
     auto host = OpenDummyWindow();

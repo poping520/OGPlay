@@ -4,7 +4,7 @@
 
 准备 Python 3.11+、JDK 17、Android SDK 的 API 19 平台、Build Tools、SDK CMake 和支持 API 19 的 NDK（如 r21、r23）。设置 `ANDROID_SDK_ROOT`、`ANDROID_NDK_ROOT` 后在仓库根目录执行以下命令。
 
-首次构建前需要初始化 `samples/probe/third_party` 子模块（Lua、Bullet 和 Recast/Detour，只供 3D 性能测试使用）。3D 场景包、纹理和 manifest 随仓库保存，构建不需要 Blender。
+首次构建前需要初始化 `samples/probe/third_party` 子模块，其中包含 3D 性能测试依赖和 xHook 源码。3D 场景包、纹理和 manifest 随仓库保存，构建不需要 Blender。
 旧克隆若残留独立的 Lua 子模块，初始化报目录非空时先删除 `samples/probe/third_party` 再执行。
 
 ```sh
@@ -17,6 +17,19 @@ python3 tools/conformance/probe_tests.py selftest
 签名 APK 在 `samples/probe/out/ogplay-probe.apk`。runner 会打印汇总 `report.json` 路径。同目录的 `summary.md` 有通过率、首个异常或观测差异、关联 ledger 和启动结局。参数、差分、基线和续跑判读见 [Probe 操作手册](../../docs/playbook/PROBE.md)。
 
 “传感器实时”页显示 Java/NDK 加速度、重力、旋转矢量和方向值，以及两种换轴写法的小球；可切换 Activity 请求方向、停用订阅并通过 OGMotion 日志核对运动输入。旧游戏写死的横屏换轴在 reverseLandscape（270°）会与规范写法反向，页面忠实展示并注明这一差异。
+
+## xHook 测试
+
+在首页点 **xHook**，页面并排显示测试阶段和 `strlen("Hello")` 的实测返回值。
+字符串始终是 5 个字节。Hook 只拦截中间一次调用，把原函数的返回值乘以 2。
+预期依次显示 **5 → 10 → 5**。点“展开技术详情”查看回调次数和返回码，点“重新测试”在同一进程再次运行。
+
+默认模式注册成功但同步刷新失败时，页面保留失败码和三次读数，另列关闭 SIGSEGV 保护后的对照结果。
+对照成功仍记默认测试失败。命令行可用以下过滤条件单独验证。
+
+```sh
+python3 tools/conformance/probe_tests.py run --config a --filter native.xhook.strlen
+```
 
 ## 3D 性能测试
 

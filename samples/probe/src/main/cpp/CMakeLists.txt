@@ -7,16 +7,33 @@ target_compile_options(ogprobe PRIVATE -Wall -Wextra -Werror -fvisibility=hidden
 # The NDK may link against API 21 stubs. ARMv7 API 19 has no GNU hash loader support.
 target_link_options(ogprobe PRIVATE -Wl,--hash-style=sysv -Wl,--wrap=android_set_abort_message)
 
-# Probe 3D benchmark, kept out of the probe library so probes never see its GLES dependency.
-# LuaDist ships the stock Lua 5.1.5 configuration as luaconf.h.orig.
 get_filename_component(PROBE_DEPS "${CMAKE_CURRENT_SOURCE_DIR}/../../../third_party" ABSOLUTE)
-set(LUA_SRC "${PROBE_DEPS}/lua/src")
 foreach(input IN ITEMS lua/src/luaconf.h.orig bullet3/src/btBulletDynamicsCommon.h
-        recastnavigation/Detour/Include/DetourNavMesh.h)
+        recastnavigation/Detour/Include/DetourNavMesh.h xhook/libxhook/jni/xhook.h)
     if(NOT EXISTS "${PROBE_DEPS}/${input}")
         message(FATAL_ERROR "Missing ${PROBE_DEPS}/${input}. From the repository root run: git submodule update --init -- samples/probe/third_party")
     endif()
 endforeach()
+
+# Only the strlen probe loads xHook. It calls the C API directly.
+set(XHOOK_SRC "${PROBE_DEPS}/xhook/libxhook/jni")
+add_library(xhook SHARED)
+foreach(unit IN ITEMS xhook xh_core xh_elf xh_log xh_util xh_version)
+    target_sources(xhook PRIVATE "${XHOOK_SRC}/${unit}.c")
+endforeach()
+target_include_directories(xhook PUBLIC "${XHOOK_SRC}")
+target_compile_options(xhook PRIVATE -std=c11 -fvisibility=hidden)
+target_link_libraries(xhook PRIVATE log)
+target_link_options(xhook PRIVATE -Wl,--hash-style=sysv)
+
+add_library(ogstrlen SHARED xhook_strlen.c)
+target_compile_options(ogstrlen PRIVATE -Wall -Wextra -Werror -fvisibility=hidden -fno-builtin-strlen)
+target_link_libraries(ogstrlen PRIVATE xhook)
+target_link_options(ogstrlen PRIVATE -Wl,--hash-style=sysv)
+
+# Probe 3D benchmark, kept out of the probe library so probes never see its GLES dependency.
+# LuaDist ships the stock Lua 5.1.5 configuration as luaconf.h.orig.
+set(LUA_SRC "${PROBE_DEPS}/lua/src")
 configure_file("${LUA_SRC}/luaconf.h.orig" "${CMAKE_CURRENT_BINARY_DIR}/lua/luaconf.h" COPYONLY)
 # Build only the VM and standard libraries, excluding LuaDist's alternate loader and CLI tools.
 set(LUA_SOURCES)

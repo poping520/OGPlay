@@ -211,7 +211,8 @@ framework、execution 或 integration。
   嵌套由可写栈空间限制，栈溢出报告信号、线程和地址。clone mask 继承与线程退役由上层通知。
 - 进程保留最近 8 次成功同步投递的 CPU 停止现场，线程退役不清除。按线程和 ucontext 地址
   标记已观察到的 sigreturn，仅供诊断。有 logger 时前 8 次逐条记录，此后只记录累计数为 2 的幂的投递。
-- action 保留 SA_NOCLDSTOP 供查询；对非 SIGCHLD 无效果，不扩展子进程/作业控制支持面。
+- ARM `sigaction` 与 `rt_sigaction` 按 Linux 3.4 原样保存并回读全部 `sa_flags`，未知位不导致注册失败。
+  投递仅按已实现的标志位处理。SA_NOCLDSTOP 对非 SIGCHLD 无效果，不扩展子进程/作业控制支持面。
 - 信号通知不制造 futex WAKE token；目标 wait 的谓词检查 pending/退出，SA_RESTART 仅
   重启无超时 futex WAIT，有超时等待中断为 EINTR。sigsuspend 退出请求可取消。
 - fd 0/1/2 与 `/dev/log/*` 是装入 VFS FD 表的流端点（按 kind 识别本层端点），随 dup、dup2、close

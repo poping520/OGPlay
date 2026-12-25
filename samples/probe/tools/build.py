@@ -157,16 +157,22 @@ def build(sdk: Path, ndk: Path, tools_version: str | None) -> Path:
         f"-DANDROID_ABI={ABI}", "-DANDROID_PLATFORM=android-19",
         "-DANDROID_STL=c++_static", "-DCMAKE_BUILD_TYPE=Release")
     run(cmake, "--build", native)
-    library, bench = work / "libogprobe.so", work / "libogbench.so"
-    for path, entry in ((library, "Java_org_ogplay_probe_NativeProbe_ping"),
-                        (bench, "Java_org_ogplay_probe_BenchNative_frame")):
+    libraries = {"libogprobe.so": "Java_org_ogplay_probe_NativeProbe_ping",
+                 "libogbench.so": "Java_org_ogplay_probe_BenchNative_frame",
+                 "libxhook.so": "xhook_register",
+                 "libogstrlen.so": "Java_org_ogplay_probe_XHookProbe_measure"}
+    for name, entry in libraries.items():
+        path = work / name
         run(strip, "--strip-unneeded", native / path.name, "-o", path)
         header = run(readelf, "-h", path)
         symbols = run(readelf, "--dyn-syms", "--wide", path)
         dynamic = run(readelf, "-d", path)
         if ("ELF32" not in header or "ARM" not in header or entry not in symbols or
                 "(GNU_HASH)" in dynamic or "libc++_shared.so" in dynamic):
-            raise RuntimeError(f"invalid ARMv7 JNI library {path.name}")
+            raise RuntimeError(f"invalid ARMv7 library {path.name}")
+    relocations = run(readelf, "--relocs", "--wide", work / "libogstrlen.so")
+    if not re.search(r"R_ARM_JUMP_SLOT\s+\S+\s+strlen\b", relocations):
+        raise RuntimeError("xHook probe requires a strlen PLT import")
 
     generated = work / "generated"
     generated.mkdir()
@@ -205,8 +211,8 @@ def build(sdk: Path, ndk: Path, tools_version: str | None) -> Path:
             archive.write(path, path.relative_to(classes).as_posix())
     run(d8, "--release", "--min-api", "9", "--lib", platform, "--output", dex,
         class_jar)
-    members = {"classes.dex": dex / "classes.dex", f"lib/{ABI}/{library.name}": library,
-               f"lib/{ABI}/{bench.name}": bench}
+    members = {"classes.dex": dex / "classes.dex", "assets/licenses/xhook.txt": ROOT / "third_party/xhook/LICENSE"}
+    members.update({f"lib/{ABI}/{name}": work / name for name in libraries})
     bench = bench_assets()
     packed = work / "packed.apk"
     with zipfile.ZipFile(unsigned) as linked, zipfile.ZipFile(packed, "w") as apk:

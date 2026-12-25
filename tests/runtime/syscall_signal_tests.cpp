@@ -243,32 +243,55 @@ TEST_CASE("ARM signal action ABI validates inputs and preserves old disposition"
     CHECK(f.Send(0) == -3);
 }
 
-TEST_CASE_TEMPLATE("ARM SIGSEGV retains NOCLDSTOP without changing SIGINFO delivery", Cpu,
+TEST_CASE("ARM signal action preserves raw flags across legacy and RT replacement and restore") {
+    SignalFixture<cpu::InterpreterCpu> f;
+    // Linux 3.4 do_sigaction keeps all flag bits but drops SIGKILL and SIGSTOP from the mask.
+    constexpr std::uint32_t flags = 0x500000d8U;  // Observed during xHook SIGSEGV registration.
+    f.Code(0x20000, {0x10100, 0x40101, flags, 0x4f47504c});
+    REQUIRE(f.Call(67, {11, 0x20000}) == 0);
+
+    // Replace through the RT ABI and use its oldact as the restore input.
+    f.Code(0x20020, {0x10200, 0x20000005, 0, 0, 0});
+    REQUIRE(f.Call(174, {11, 0x20020, 0x20040, 8}) == 0);
+    CHECK(f.memory.Read32(GuestAddress{0x20040}) == 0x10100);
+    CHECK(f.memory.Read32(GuestAddress{0x20044}) == flags);
+    CHECK(f.memory.Read32(GuestAddress{0x20048}) == 0x4f47504c);
+    CHECK(f.memory.Read64(GuestAddress{0x2004c}) == 1);
+    REQUIRE(f.Call(174, {11, 0x20040, 0x20060, 8}) == 0);
+    CHECK(f.memory.Read32(GuestAddress{0x20064}) == 0x20000005);
+    REQUIRE(f.Call(67, {11, 0, 0x20080}) == 0);
+    CHECK(f.memory.Read32(GuestAddress{0x20080}) == 0x10100);
+    CHECK(f.memory.Read32(GuestAddress{0x20084}) == 1);
+    CHECK(f.memory.Read32(GuestAddress{0x20088}) == flags);
+    CHECK(f.memory.Read32(GuestAddress{0x2008c}) == 0x4f47504c);
+}
+
+TEST_CASE_TEMPLATE("ARM SIGSEGV retains NOCLDSTOP and unknown flags without changing SIGINFO delivery", Cpu,
                    cpu::InterpreterCpu, cpu::DynarmicCpu) {
     SignalFixture<Cpu> f;
     bool realtime = false;
     SUBCASE("legacy action") {}
     SUBCASE("RT action") { realtime = true; }
     f.Code(0x10100, {0xe12fff1e}); // bx lr
+    constexpr std::uint32_t flags = 0x20000005U;  // Unknown bit | SA_SIGINFO | SA_NOCLDSTOP.
     if (realtime) {
         f.memory.Write32(GuestAddress{0x20000}, 0x10100);
-        f.memory.Write32(GuestAddress{0x20004}, 5);
+        f.memory.Write32(GuestAddress{0x20004}, flags);
         f.memory.Write32(GuestAddress{0x20008}, 0);
         f.memory.Write64(GuestAddress{0x2000c}, 0);
         REQUIRE(f.Call(174, {11, 0x20000, 0, 8}) == 0);
     } else {
-        f.Action(11, 0x10100, 5);
+        f.Action(11, 0x10100, flags);
     }
     REQUIRE(f.Call(67, {11, 0, 0x20040}) == 0);
     CHECK(f.memory.Read32(GuestAddress{0x20040}) == 0x10100);
-    CHECK(f.memory.Read32(GuestAddress{0x20048}) == 5);
+    CHECK(f.memory.Read32(GuestAddress{0x20048}) == flags);
     REQUIRE(f.Call(174, {11, 0, 0x20060, 8}) == 0);
-    CHECK(f.memory.Read32(GuestAddress{0x20064}) == 5);
+    CHECK(f.memory.Read32(GuestAddress{0x20064}) == flags);
     // A failed replacement must leave the accepted disposition intact.
-    f.memory.Write32(GuestAddress{realtime ? 0x20004U : 0x20008U}, 0x20000005);
-    CHECK(f.Call(realtime ? 174U : 67U, {11, 0x20000, 0, 8}) == -95);
+    CHECK(f.Call(realtime ? 174U : 67U, {11, 0x30000, 0, 8}) == -14);
     REQUIRE(f.Call(67, {11, 0, 0x20040}) == 0);
-    CHECK(f.memory.Read32(GuestAddress{0x20048}) == 5);
+    CHECK(f.memory.Read32(GuestAddress{0x20048}) == flags);
     const auto initial = f.cpu.GetState();
     REQUIRE(f.Send(11) == 0);
     f.dispatcher.signal_binding->runtime->Deliver(f.cpu);

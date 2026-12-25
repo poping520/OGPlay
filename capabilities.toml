@@ -2071,8 +2071,8 @@ note = "按打开冻结的 cmdline 与 ps/setArgV0 共用应用名；maps 报告
 
 [runtime.guest_signals]
 status = "partial"
-test = "tests/runtime/syscall_signal_tests.cpp; tests/runtime/guest_thread_runner_tests.cpp; tests/runtime/guest_clone_thread_runtime_tests.cpp; tests/cpu/futex_tests.cpp; tests/runtime/guest_cpu_environment_tests.cpp#BND-57; tests/dexvm/vm_monitor_tests.cpp; tests/runtime/android_guest_call_session_tests.cpp"
-note = "ARM legacy/RT 帧支持备用栈、嵌套、ucontext。tkill/tgkill 私有 pending；kill 本进程共享 pending，主线程优先、否则轮转，私有先出队。ITIMER_REAL 用统一 Clock 和进程辅助线程发 SI_KERNEL SIGALRM，默认组退出保留来源；VIRTUAL/PROF 子键 ENOSYS。SA_RESTART 仅无超时 futex。同步 SIGILL、任意代码数据故障 SIGSEGV 仅投未屏蔽用户处理器，sigreturn 从 SP 恢复；实时队列、作业控制、rt_sigqueueinfo、自动 SIGCHLD、外部进程信号未实现。"
+test = "tests/runtime/syscall_signal_tests.cpp; tests/runtime/guest_thread_runner_tests.cpp; tests/runtime/guest_clone_thread_runtime_tests.cpp; tests/cpu/futex_tests.cpp; tests/runtime/guest_cpu_environment_tests.cpp#BND-57; tests/dexvm/vm_monitor_tests.cpp; tests/runtime/android_guest_call_session_tests.cpp; tools/conformance/probe_tests.py run --config a --filter native.xhook.strlen"
+note = "ARM legacy/RT 原样回读 sa_flags，支持备用栈、嵌套、ucontext。tkill/tgkill 私有、kill 进程共享 pending，主线程优先否则轮转，私有优先。ITIMER_REAL 经 Clock 和辅助线程发 SI_KERNEL SIGALRM，保留退出来源；VIRTUAL/PROF 返回 ENOSYS。SA_RESTART 仅无超时 futex。同步 SIGILL、数据故障 SIGSEGV 仅投未屏蔽用户处理器，sigreturn 从 SP 恢复；实时队列、作业控制、rt_sigqueueinfo、自动 SIGCHLD、外部进程信号未实现。"
 
 [runtime.guest_cpu_facts]
 status = "partial"

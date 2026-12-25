@@ -15,6 +15,7 @@ import static org.ogplay.probe.Probe.obj;
 final class NativeProbes {
     static void register(Map<String, Probe> probes) {
         basics(probes);
+        add(probes, new XHookProbe());
         interop(probes);
         ndk(probes);
     }

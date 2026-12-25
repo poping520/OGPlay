@@ -39,6 +39,7 @@ public final class ProbeActivity extends Activity {
     private TextView progress;
     private ListView list;
     private ScrollView reader;
+    private LinearLayout hookSummary;
     private TextView detail;
     private Rows adapter;
     private ProbeSession session;
@@ -103,7 +104,10 @@ public final class ProbeActivity extends Activity {
             @Override public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
                 Row row = adapter.rows.get(position);
                 if (category == null) category = row.key;
-                else selected = row.key;
+                else {
+                    selected = row.key;
+                    reader.scrollTo(0, 0);
+                }
                 render();
             }
         });
@@ -112,7 +116,14 @@ public final class ProbeActivity extends Activity {
         detail = text(14, INK);
         detail.setPadding(dp(6), dp(8), dp(6), dp(8));
         detail.setTextIsSelectable(false);
-        reader.addView(detail);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        hookSummary = new LinearLayout(this);
+        hookSummary.setOrientation(LinearLayout.VERTICAL);
+        hookSummary.setPadding(0, dp(6), 0, 0);
+        content.addView(hookSummary);
+        content.addView(detail);
+        reader.addView(content);
         body.addView(reader, new LinearLayout.LayoutParams(-1, -1));
         devicePage = new DeviceInfoPage(this);
         body.addView(devicePage, new LinearLayout.LayoutParams(-1, -1));
@@ -160,7 +171,8 @@ public final class ProbeActivity extends Activity {
     private void render() {
         boolean home = category == null && selected == null && !devices;
         boolean reading = selected != null;
-        heading.setText(devices ? getString(R.string.device_info) : selected != null ? selected
+        boolean hook = XHookProbe.ID.equals(selected);
+        heading.setText(devices ? getString(R.string.device_info) : hook ? getString(R.string.xhook_test) : reading ? selected
                 : category != null ? categoryName(category) : getString(R.string.app_name));
         counts.setVisibility(home ? View.VISIBLE : View.GONE);
         if (home) {
@@ -185,11 +197,18 @@ public final class ProbeActivity extends Activity {
                 : getString(done ? R.string.finished : R.string.not_run);
         if (lastCrash.length() > 0) statusLine += "\n" + getString(R.string.last_crash, lastCrash);
         progress.setText(statusLine);
+        progress.setVisibility(hook && !active && error == null && interrupted == null && lastCrash.length() == 0
+                ? View.GONE : View.VISIBLE);
         list.setVisibility(reading || devices ? View.GONE : View.VISIBLE);
         reader.setVisibility(reading ? View.VISIBLE : View.GONE);
         if (devicePage != null) devicePage.setVisibility(devices ? View.VISIBLE : View.GONE);
-        if (reading) detail.setText(describeResult(find(selected)));
-        else if (!devices) {
+        if (reading) {
+            JSONObject result = find(selected);
+            hookSummary.setVisibility(hook && !active ? View.VISIBLE : View.GONE);
+            detail.setVisibility(hook ? View.GONE : View.VISIBLE);
+            if (hook && !active) showHookResult(result);
+            else if (!hook) detail.setText(describeResult(result));
+        } else if (!devices) {
             adapter.rows.clear();
             if (home) categoryRows();
             else resultRows();
@@ -216,6 +235,12 @@ public final class ProbeActivity extends Activity {
             action(R.string.bench_title, true, new Runnable() {
                 public void run() { startActivity(new Intent(ProbeActivity.this, BenchActivity.class)); }
             });
+            if (interrupted == null) action(R.string.xhook_title, ready && !active, new Runnable() {
+                public void run() {
+                    selected = XHookProbe.ID;
+                    beginAgain(selected);
+                }
+            });
             actionRow = new LinearLayout(this);
             actionRow.setBaselineAligned(false);
             actions.addView(actionRow, new LinearLayout.LayoutParams(-1, -2));
@@ -232,13 +257,15 @@ public final class ProbeActivity extends Activity {
             action(R.string.back, true, new Runnable() {
                 public void run() { goBack(); }
             });
-            if (selected != null) action(R.string.run_one, ready && !active && interrupted == null && find(selected).has("status"), new Runnable() {
+            if (selected != null) action(hook ? R.string.xhook_retry : R.string.run_one,
+                    ready && !active && interrupted == null && find(selected).has("status"), new Runnable() {
                 public void run() { beginAgain(selected); }
             });
         }
     }
 
     private void beginAgain(String choice) {
+        reader.scrollTo(0, 0);
         done = false;
         active = true;
         interrupted = null;
@@ -284,6 +311,83 @@ public final class ProbeActivity extends Activity {
             if (row != null && id.equals(row.optString("id"))) return row;
         }
         return new JSONObject();
+    }
+
+    private void showHookResult(final JSONObject result) {
+        hookSummary.removeAllViews();
+        if (!result.has("status")) return;
+        String status = result.optString("status");
+        JSONObject observed = result.optJSONObject("observed");
+        if (observed != null) {
+            hookText(getString(R.string.xhook_rule), 15, INK);
+            hookCall(R.string.xhook_before, observed.optInt("before"), INK);
+            hookCall(R.string.xhook_hooked, observed.optInt("hooked"), color(status));
+            hookCall(R.string.xhook_restored, observed.optInt("restored"), INK);
+            hookText(getString("pass".equals(status) ? R.string.xhook_pass : R.string.xhook_fail), 19, color(status));
+            if ("pass".equals(status)) {
+                hookText(getString(R.string.xhook_checks, observed.optInt("original"), observed.optInt("hooked")), 15, INK);
+            } else {
+                showHookFailure(observed);
+            }
+        } else {
+            hookText(label(status) + " · " + result.optString("message"), 16, color(status));
+        }
+        final TextView toggle = hookText(getString(R.string.xhook_expand), 15, ACCENT);
+        toggle.setGravity(Gravity.CENTER_VERTICAL);
+        toggle.setMinHeight(dp(48));
+        toggle.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View view) {
+                boolean expand = detail.getVisibility() == View.GONE;
+                if (expand) detail.setText(describeResult(result));
+                detail.setVisibility(expand ? View.VISIBLE : View.GONE);
+                toggle.setText(expand ? R.string.xhook_collapse : R.string.xhook_expand);
+            }
+        });
+    }
+
+    private void showHookFailure(JSONObject observed) {
+        JSONObject diagnostic = observed.optJSONObject("without_sigsegv_protection");
+        if (diagnostic == null) {
+            hookText(getString(R.string.xhook_mismatch), 14, INK);
+            return;
+        }
+        hookText(getString(R.string.xhook_init_failed, observed.optInt("refresh")), 14, INK);
+        hookText(getString(R.string.xhook_diagnostic), 14, MUTED);
+        JSONArray failures = diagnostic.optJSONArray("failed_checks");
+        boolean passed = failures != null && failures.length() == 0;
+        hookText(getString(R.string.xhook_comparison, diagnostic.optInt("before"), diagnostic.optInt("hooked"),
+                diagnostic.optInt("restored"), getString(passed ? R.string.pass : R.string.fail)),
+                17, color(passed ? "pass" : "fail"));
+    }
+
+    private TextView hookText(String value, int size, int tint) {
+        TextView line = text(size, tint);
+        line.setText(value);
+        line.setPadding(0, dp(6), 0, dp(6));
+        hookSummary.addView(line);
+        return line;
+    }
+
+    private void hookCall(int label, int value, int tint) {
+        View divider = new View(this);
+        divider.setBackgroundColor(0xff344453);
+        hookSummary.addView(divider, new LinearLayout.LayoutParams(-1, dp(1)));
+        LinearLayout row = new LinearLayout(this);
+        row.setBaselineAligned(false);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(54));
+        TextView name = text(15, MUTED);
+        name.setText(label);
+        row.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView call = text(18, INK);
+        call.setText("strlen(\"Hello\") =");
+        row.addView(call, new LinearLayout.LayoutParams(-2, -2));
+        TextView number = text(28, tint);
+        number.setGravity(Gravity.RIGHT);
+        number.setText(String.valueOf(value));
+        number.setMinWidth(dp(44));
+        row.addView(number, new LinearLayout.LayoutParams(-2, -2));
+        hookSummary.addView(row);
     }
 
     private String describeResult(JSONObject row) {

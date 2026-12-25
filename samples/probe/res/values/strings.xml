@@ -126,6 +126,22 @@
     <string name="category_crypto" translatable="false">Crypto</string>
     <string name="motion_live">Live sensors</string>
     <string name="bench_title">3D benchmark</string>
+    <string name="xhook_title" translatable="false">xHook</string>
+    <string name="xhook_test">xHook test</string>
+    <string name="xhook_rule">strlen() counts bytes. \"Hello\" has 5 bytes.\nThe hook should double the result to 10.</string>
+    <string name="xhook_before">Before</string>
+    <string name="xhook_hooked">Hooked</string>
+    <string name="xhook_restored">Restored</string>
+    <string name="xhook_pass">Test passed</string>
+    <string name="xhook_fail">Test failed</string>
+    <string name="xhook_checks">✓ Intercepted one call to strlen()\n✓ The original function returned %1$d\n✓ Changed the return value to %2$d\n✓ Restored the original function</string>
+    <string name="xhook_mismatch">Expected 5 → 10 → 5 with only the middle call intercepted. See technical details for failed checks.</string>
+    <string name="xhook_init_failed">xhook_refresh() returned %1$d. The hook did not take effect.</string>
+    <string name="xhook_diagnostic">Diagnostic · SIGSEGV protection off</string>
+    <string name="xhook_comparison">%1$d → %2$d → %3$d　Diagnostic · %4$s</string>
+    <string name="xhook_expand">Show technical details</string>
+    <string name="xhook_collapse">Hide technical details</string>
+    <string name="xhook_retry">Test again</string>
     <string name="motion_portrait">portrait</string>
     <string name="motion_landscape">landscape</string>
     <string name="motion_reverse_landscape">reverseLandscape</string>

@@ -16,6 +16,14 @@
 传感器实时页为独立 MotionActivity，供 AVD/真机交互检查 Java/NDK 同源运动输入和方向换轴；
 约 2 Hz 的 OGMotion JSON 日志是观测通道，不新增探针 ID 或修改报告/基线。页面暂停或手动停用时释放 Java/NDK 订阅。
 
+### xHook
+
+`native.xhook.strlen` 按需加载由 `third_party/xhook` 中的 [上游 C 源码](https://github.com/iqiyi/xHook) 构建的 `libxhook.so` 和独立的
+`libogstrlen.so`。只替换后者的 `strlen` 导入，构建时验证 ARM PLT 重定位。同步刷新后，回调调用保存的原函数并将返回值加倍，
+再显式注册原函数并刷新以恢复调用。`xhook_clear()` 只用于清理注册和缓存。首页入口复用单项执行与报告。
+默认保护下注册成功但刷新失败时，`observed.without_sigsegv_protection` 记录关闭保护的对照，不改变主判定。
+此项只覆盖同步 PLT 替换、原函数回调和恢复，不触发真实的 SIGSEGV。
+
 ### 3D 性能测试
 
 独立横屏 `BenchActivity` 不占用探针 ID，不写入兼容性报告与基线。它的用途是给 CPU 后端、宿主调用和图形路径的

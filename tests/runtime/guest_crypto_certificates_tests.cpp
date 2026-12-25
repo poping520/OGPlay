@@ -154,6 +154,24 @@ TEST_CASE("DVM-106 Certificate parses DER PEM and verifies RSA EC through host O
                                         {VmValue::Ref(vm.NewStringUtf8("X.509"))})
                                      .ref;
             const auto factory_root = vm.ProtectReferences(std::array{factory});
+            const auto providerName = [&](VmObjectRef f) {
+                auto provider = invoke(f, "getProvider", "()Ljava/security/Provider;", {}).ref;
+                return vm.StringUtf8(invoke(provider, "getName", "()Ljava/lang/String;", {}).ref);
+            };
+            const auto explicitFactory = [&](const char* name) {
+                return direct("Ljava/security/cert/CertificateFactory;", "getInstance",
+                              "(Ljava/lang/String;Ljava/lang/String;)Ljava/security/cert/CertificateFactory;",
+                              {VmValue::Ref(vm.NewStringUtf8("X.509")), VmValue::Ref(vm.NewStringUtf8(name))})
+                    .ref;
+            };
+            CHECK(providerName(factory) == "AndroidOpenSSL");
+            CHECK(providerName(direct("Ljava/security/cert/CertificateFactory;", "getInstance",
+                                      "(Ljava/lang/String;)Ljava/security/cert/CertificateFactory;",
+                                      {VmValue::Ref(vm.NewStringUtf8("X509"))})
+                                   .ref) == "AndroidOpenSSL");
+            CHECK(providerName(explicitFactory("AndroidOpenSSL")) == "AndroidOpenSSL");
+            auto harmony = explicitFactory("DRLCertFactory");
+            auto harmonyRoot = vm.ProtectReferences(std::array{harmony});
             const auto stream = [&](const std::vector<std::byte>& data) {
                 const auto bytes = array(data);
                 const auto bytes_root = vm.ProtectReferences(std::array{bytes});
@@ -172,7 +190,10 @@ TEST_CASE("DVM-106 Certificate parses DER PEM and verifies RSA EC through host O
             for (const auto stem : {"rsa", "ec"}) {
                 CAPTURE(stem);
                 const auto der = file((std::string(stem) + ".der").c_str());
-                const auto cert = parse(der);
+                const auto cert =
+                    invoke(harmony, "generateCertificate", "(Ljava/io/InputStream;)Ljava/security/cert/Certificate;",
+                           {VmValue::Ref(stream(der))})
+                        .ref;
                 const auto cert_root = vm.ProtectReferences(std::array{cert});
                 const auto native_cert =
                     direct("Lcom/android/org/conscrypt/OpenSSLX509Certificate;", "fromX509Der",
@@ -375,11 +396,62 @@ TEST_CASE("DVM-106 Certificate parses DER PEM and verifies RSA EC through host O
                     CHECK(invoke(list, "contains", "(Ljava/lang/Object;)Z", {VmValue::Ref(issuer_cert)}).AsInt() == 1);
                 }
             }
+            invoke(chain, "clear", "()V", {});
+            auto emptyPath = invoke(factory, "generateCertPath", "(Ljava/util/List;)Ljava/security/cert/CertPath;",
+                                    {VmValue::Ref(chain)})
+                                 .ref;
+            auto emptyRoot = vm.ProtectReferences(std::array{emptyPath});
+            for (auto encoding : {"PkiPath", "PKCS7"}) {
+                auto format = vm.NewStringUtf8(encoding);
+                auto keepFormat = vm.ProtectReferences(std::array{format});
+                auto data = read(invoke(emptyPath, "getEncoded", "(Ljava/lang/String;)[B", {VmValue::Ref(format)}).ref);
+                auto decoded = invoke(factory, "generateCertPath",
+                                      "(Ljava/io/InputStream;Ljava/lang/String;)Ljava/security/cert/CertPath;",
+                                      {VmValue::Ref(stream(data)), VmValue::Ref(format)})
+                                   .ref;
+                auto list = invoke(decoded, "getCertificates", "()Ljava/util/List;", {}).ref;
+                CHECK(invoke(list, "size", "()I", {}).AsInt() == 0);
+            }
+            const auto crlDer = file("empty-crl.der");
+            for (auto f : {harmony, factory}) {
+                auto crl = invoke(f, "generateCRL", "(Ljava/io/InputStream;)Ljava/security/cert/CRL;",
+                                  {VmValue::Ref(stream(crlDer))})
+                               .ref;
+                CHECK(read(invoke(crl, "getEncoded", "()[B", {}).ref) == crlDer);
+            }
             const auto bundle_der = file("chain.p7b");
+            CHECK(read(invoke(parse(bundle_der), "getEncoded", "()[B", {}).ref) == file("leaf.der"));
+            {
+                const auto wrapper = vm.NewIntrinsicInstance("Lcom/android/org/conscrypt/OpenSSLBIOInputStream;");
+                direct("Lcom/android/org/conscrypt/OpenSSLBIOInputStream;", "<init>", "(Ljava/io/InputStream;)V",
+                       {VmValue::Ref(wrapper), VmValue::Ref(stream({std::byte{42}}))});
+                auto token = invoke(wrapper, "getBioContext", "()J", {});
+                static_cast<void>(vm.CollectGarbage("input BIO strong root"));
+                REQUIRE(vm.Model().IsValidRef(wrapper));
+                auto buffer = array({std::byte{}, std::byte{}});
+                auto keep = vm.ProtectReferences(std::array{buffer});
+                constexpr auto native = "Lcom/android/org/conscrypt/NativeCrypto;";
+                CHECK(direct(native, "BIO_read", "(J[B)I", {token, VmValue::Ref(buffer)}).AsInt() == 1);
+                CHECK(read(buffer)[0] == std::byte{42});
+                auto method = *linker.FindDirectMethod(linker.ResolveDescriptor(native), "BIO_read", "(J[B)I");
+                auto eof = vm.Call(method, std::array{token, VmValue::Ref(buffer)});
+                REQUIRE(eof.exception.IsValid());
+                CHECK(linker.Class(eof.exception_class).descriptor == "Ljava/io/IOException;");
+                direct(native, "BIO_free", "(J)V", {token});
+                static_cast<void>(vm.CollectGarbage("released input BIO"));
+                CHECK_FALSE(vm.Model().IsValidRef(wrapper));
+            }
             const auto pkcs7 = invoke(factory, "generateCertificates", "(Ljava/io/InputStream;)Ljava/util/Collection;",
                                       {VmValue::Ref(stream(bundle_der))})
                                    .ref;
             CHECK(invoke(pkcs7, "size", "()I", {}).AsInt() == 2);
+            const std::string armored = "-----BEGIN PKCS7-----\n" +
+                                        base::EncodeBase64(bundle_der, {.line_length = 64}) + "\n-----END PKCS7-----\n";
+            auto pemBytes = std::as_bytes(std::span(armored));
+            const auto pemBag = invoke(factory, "generateCertificates", "(Ljava/io/InputStream;)Ljava/util/Collection;",
+                                       {VmValue::Ref(stream({pemBytes.begin(), pemBytes.end()}))})
+                                    .ref;
+            CHECK(invoke(pemBag, "size", "()I", {}).AsInt() == 2);
             std::ifstream vectors(std::string(OGPLAY_SOURCE_DIR) + "/tests/fixtures/certificates/signatures.txt");
             REQUIRE(vectors.good());
             const std::string message = "OGPlay certificate signature fixture\n";
@@ -469,11 +541,14 @@ TEST_CASE("DVM-106 Certificate parses DER PEM and verifies RSA EC through host O
             for (const auto& malformed :
                  {std::vector<std::byte>{}, std::vector<std::byte>{std::byte{0x30}, std::byte{0x80}},
                   std::vector<std::byte>{std::byte{1}, std::byte{2}}}) {
+                auto input = stream(malformed);
                 const auto result =
                     raw(factory, "generateCertificate", "(Ljava/io/InputStream;)Ljava/security/cert/Certificate;",
-                        {VmValue::Ref(stream(malformed))});
+                        {VmValue::Ref(input)});
                 REQUIRE(result.exception.IsValid());
                 CHECK(linker.Class(result.exception_class).descriptor == "Ljava/security/cert/CertificateException;");
+                static_cast<void>(vm.CollectGarbage("failed certificate parse releases input BIO"));
+                CHECK_FALSE(vm.Model().IsValidRef(input));
             }
         });
     }

@@ -1832,7 +1832,7 @@ note = "Context/PMS/AMS 与服务只查会话授予集合；从 framework-res �
 [dexvm.certificate_x509]
 status = "complete"
 test = "tests/runtime/application_startup_tests.cpp; tests/runtime/native_library_loader_tests.cpp; tests/runtime/jni_bridge_framework_tests.cpp; tests/runtime/jni_bridge_objects_tests.cpp; tests/runtime/jni_bridge_threads_tests.cpp; tests/runtime/jni_android_platform_tests.cpp; tests/runtime/guest_native_values_tests.cpp; tests/runtime/java_zip_native_tests.cpp; tests/runtime/guest_crypto_bks_tests.cpp; tests/runtime/guest_crypto_certificates_tests.cpp; tests/runtime/application_exit_tests.cpp; tests/runtime/native_activity_process_tests.cpp; tests/runtime/native_dlopen_tests.cpp; tests/dexvm/bootdex_concurrency_tests.cpp; tests/dexvm/bootdex_library_tests.cpp; tests/dexvm/bootdex_datetime_tests.cpp; tests/dexvm/bootdex_security_tests.cpp; tests/dexvm/bootdex_collections_io_tests.cpp; tests/dexvm/bootdex_shutdown_tests.cpp; tests/runtime/jni_object_array_tests.cpp; tools.android_payload_current"
-note = "Harmony DER/PEM、集合、PkiPath/PKCS7 解析保留；新增原版 OpenSSLX509Certificate 的宿主 DER native，名称、SAN、时间、序列号、编码与 RSA 公钥等价回归通过。RSA/EC 验签经宿主 OpenSSL，SHA224withRSA/ECDSA 单消息上限 1 MiB。EC 公钥走 ROM 编码兜底；证书打印使用宿主 BIO 输出 token；Conscrypt CRL/PKCS7/PEM/BIO 输入、撤销和通用 PKIX 不支持。"
+note = "AndroidOpenSSL 默认提供 X509/X.509，保留显式 Harmony。流式 DER/PEM、DER-PKCS7 首证书、DER/PEM-PKCS7 集合及 PkiPath/PKCS7 路径经宿主 OpenSSL；单证书 PEM-PKCS7 受 ROM 返回逻辑限制。CRL 支持工厂解析和 DER 编码；撤销和通用 PKIX 未支持。RSA/EC 验签、EC 编码公钥兜底保留，SHA224withRSA/ECDSA 单消息上限 1 MiB。"
 
 [dexvm.framework_value_bootdex]
 status = "complete"

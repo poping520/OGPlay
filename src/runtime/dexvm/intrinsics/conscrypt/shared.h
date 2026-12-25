@@ -127,6 +127,16 @@ void Bind(Builder& b, const char* name, const char* signature, F handler) {
 void AddEvp(Builder&);
 void AddRsa(Builder&, const CoreIntrinsicServices&);
 void AddRand(Builder&);
+
+struct StreamBio : ConscryptRuntime::Resource {
+    VmObjectRef stream;
+
+    explicit StreamBio(VmObjectRef value) : stream(value) {}
+
+    void VisitRoots(const VmRootVisitor& visitor) const override { visitor(stream); }
+};
+
+void AddX509Io(Builder&);
 void AddX509(Builder&);
 void AddSsl(Builder&);
 VmValue Verify(Call&);

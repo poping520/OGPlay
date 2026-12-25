@@ -267,7 +267,7 @@ Posix.mmap/munmap/msync 经 CoreIntrinsicServices 接入进程的 syscall 映射
   目标/约束位数上界×limb 立方×64（safe 时 128），上限为 2^33。准入覆盖 4096 位 RSA 模幂/判素和 2048 位生成。
   素数接口回调为 NULL，RAND 来自宿主；3.5 提高判素轮数下限，与 API19 的 OpenSSL 1.0.1 有预期差异。
   宿主 OpenSSL SDK 是受支持宿主的必需依赖；缺失在配置期失败，Linux 恢复构建须提供对应 SDK。
-- 未登记能力明确失败：NativeCrypto 的 ENGINE/EC/CRL/PKCS7/PEM/BIO 长尾、PSS、MD2withRSA、
+- 未登记能力明确失败：NativeCrypto 的 ENGINE/EC、CRL 查询及通用 BIO 操作、PSS、MD2withRSA、
   DSA/EC KeyFactory/KeyPairGenerator/签名生成、AndroidKeyStore、GCM、其他 Cipher transformation、
   HmacSHA1 之外的 Mac、SHA3、通用 CertPathValidator.PKIX 和撤销检查。BigDecimal 精确解析、
   具名时区历史、privileged executor、完整 ThreadGroup/反射长尾仍不在范围。

@@ -976,6 +976,7 @@ Interpreter::Interpreter(DexClassLinker& linker, JavaObjectModel& model, NativeM
     track_native_field("Lcom/android/org/conscrypt/AbstractSessionContext;", "sslCtxNativePointer", "SSL_CTX_free");
     track_native_field("Lcom/android/org/conscrypt/OpenSSLSocketImpl;", "sslNativePointer", "SSL_free");
     track_native_field("Lcom/android/org/conscrypt/OpenSSLSessionImpl;", "sslSessionNativePointer", "SSL_SESSION_free");
+    track_native_field("Lcom/android/org/conscrypt/OpenSSLX509CRL;", "mContext", "X509_CRL_free");
     track_native_field("Lcom/android/org/conscrypt/OpenSSLX509Certificate;", "mContext", "X509_free");
     for (const auto owner : {"Ljava/util/zip/Deflater;", "Ljava/util/zip/Inflater;"}) {
         const auto type = linker.FindClass(owner);

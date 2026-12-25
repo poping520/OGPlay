@@ -39,7 +39,7 @@
   复核入口：水果忍者的位置订阅路径，当前启动首错另见 CURRENT。
 - **网络与 TLS**：`network_policy=allow` 才经宿主出口（启动器默认 allow，CLI 默认离线）；
   ROM Conscrypt native 固定使用宿主 OpenSSL 3.5 与宿主信任根，guest TLS 引擎和 tls_mode 已退役。
-  CRL、PKCS7、PEM、BIO 输入流及通用流操作未绑定；证书打印支持受检 BIO 输出 token。
+  CRL 仅支持工厂解析和 DER 编码；通用 BIO 操作、撤销检查未绑定。
   默认协议升级得到的 TLS 1.2/1.3 会话不在 Java 默认 enabled 集合中，ROM 缓存检查不复用它们；
   显式启用 TLSv1.2 可复用 TLS 1.2 会话，保留 ROM 策略。
   X509 非 RSA 公钥走 ROM 的 KeyFactory/OID→编码公钥兜底；通用 PKIX、撤销查询、SSLEngine、

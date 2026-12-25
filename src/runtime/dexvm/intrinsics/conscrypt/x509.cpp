@@ -52,12 +52,8 @@ struct Time final : ConscryptRuntime::Resource {
     Time(std::shared_ptr<Certificate> p, bool a) : cert(std::move(p)), after(a) {}
 };
 
-struct OutputBio final : ConscryptRuntime::Resource {
-    VmObjectRef stream;
-
-    explicit OutputBio(VmObjectRef value) : stream(value) {}
-
-    void VisitRoots(const VmRootVisitor& visitor) const override { visitor(stream); }
+struct OutputBio final : StreamBio {
+    using StreamBio::StreamBio;
 };
 
 VmValue AltNames(Call& c) {
@@ -122,6 +118,7 @@ VmValue AltNames(Call& c) {
 }  // namespace
 
 void AddX509(Builder& b) {
+    AddX509Io(b);
     (void)b;
     Bind(b, "d2i_X509", "([B)J", [](Call& c) {
         auto bytes = Encoding(c, c.arguments[0].ref, kCertError);
@@ -298,7 +295,7 @@ void AddX509(Builder& b) {
         return VmValue::Long(c.vm.Conscrypt().Add(std::make_shared<OutputBio>(stream)));
     });
     Bind(b, "BIO_free", "(J)V", [](Call& c) {
-        c.vm.Conscrypt().Free<OutputBio>(c.arguments[0].AsLong(), "bio == null");
+        c.vm.Conscrypt().Free<StreamBio>(c.arguments[0].AsLong(), "bio == null");
         return VmValue::Void();
     });
     Bind(b, "X509_print_ex", "(JJJJ)V", [](Call& c) {

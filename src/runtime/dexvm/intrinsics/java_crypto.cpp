@@ -106,6 +106,8 @@ IntrinsicClassDecl Declare_com_android_org_conscrypt_OpenSSLProvider_Overrides()
                 VmValue::Ref(vm.NewStringUtf8("OGPlay API 19 host OpenSSL crypto and TLS"))});
         for (const auto* protocol : {"SSL", "SSLv3", "TLS", "TLSv1", "TLSv1.1", "TLSv1.2"})
             Put(vm, c.receiver, std::string("SSLContext.") + protocol, "com.android.org.conscrypt.OpenSSLContextImpl");
+        Put(vm, c.receiver, "CertificateFactory.X509", "com.android.org.conscrypt.OpenSSLX509CertificateFactory");
+        Put(vm, c.receiver, "Alg.Alias.CertificateFactory.X.509", "X509");
         Put(vm, c.receiver, "SSLContext.Default", "com.android.org.conscrypt.DefaultSSLContextImpl");
         for (const auto mode : {"ECB", "CBC", "CTR"}) {
             for (const auto padding : {"NoPadding", "PKCS5Padding"}) {
@@ -295,8 +297,16 @@ bool SetInstanceRefField(Interpreter& vm, VmObjectRef object, const char* name, 
 // Harmony X509CertImpl.getEncoded clones a cached DER. Nested invokevirtual of that
 // clone returns a different array than a top-level Call; copy the ASN.1 encoding
 // field through the object model instead.
-[[nodiscard]] VmObjectRef CopyHarmonyCertEncoding(Interpreter& vm, VmObjectRef cert) {
+[[nodiscard]] VmObjectRef CopyCertEncoding(Interpreter& vm, VmObjectRef cert) {
     const auto pinned = vm.ProtectReferences(std::array{cert});
+    if (vm.Linker().Class(vm.Model().ObjectClass(cert)).descriptor !=
+        "Lorg/apache/harmony/security/provider/cert/X509CertImpl;") {
+        auto encoding = InvokeGuest(vm, cert, "getEncoded", "()[B").ref;
+        auto keep = vm.ProtectReferences(std::array{encoding});
+        if (!encoding.IsValid())
+            throw VmJavaThrow{"Ljava/security/cert/CertificateException;", "certificate encoding is missing"};
+        return CopyByteArray(vm, encoding);
+    }
     auto encoding = InstanceRefField(vm, cert, "encoding", "[B");
     if (!encoding.IsValid()) {
         const auto inner = InstanceRefField(vm, cert, "certificate", "Lorg/apache/harmony/security/x509/Certificate;");
@@ -315,7 +325,7 @@ bool SetInstanceRefField(Interpreter& vm, VmObjectRef object, const char* name, 
     // certificate-owned snapshot on first boundary crossing so later decodes
     // cannot change the DER observed by TrustManager.
     static_cast<void>(SetInstanceRefField(vm, cert, "encoding", "[B", copy));
-    return copy;
+    return CopyByteArray(vm, copy);
 }
 
 IntrinsicClassDecl Declare_org_ogplay_security_NativeTrust_Overrides() {
@@ -328,7 +338,7 @@ IntrinsicClassDecl Declare_org_ogplay_security_NativeTrust_Overrides() {
         "verifyPath", "([B[B[BLjava/lang/String;)Z",
         [](IntrinsicContext& c) { return conscrypt::Trust(c, "verifyPath"); }, kAccStatic | kAccNative);
     b.StaticMethod("encodedCopy", "(Ljava/security/cert/X509Certificate;)[B", [](IntrinsicContext& c) {
-        return VmValue::Ref(CopyHarmonyCertEncoding(c.vm, IntrinsicCall(c).NonNullRef(0, "certificate")));
+        return VmValue::Ref(CopyCertEncoding(c.vm, IntrinsicCall(c).NonNullRef(0, "certificate")));
     });
     return std::move(b).Build();
 }

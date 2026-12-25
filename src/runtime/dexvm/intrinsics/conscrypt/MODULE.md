@@ -32,9 +32,12 @@ ASN1_TIME 是证书的受检借用，随证书释放失效。阻塞调用持共�
   保留 API19 的 BadPaddingException。无公开指数的私钥关闭盲化，签名使用低层 RSA 接口。
 - X509：DER、名称/序列号/时间/扩展/SAN/签名/公钥及比较。RSA 公钥返回原版 Conscrypt key；
   非 RSA 公钥记账并抛 NoSuchAlgorithmException，由 ROM 保留编码公钥兜底。
-  BIO 输出 token 强引用 guest OutputStream；X509_print_ex 在宿主内存 BIO 中按原 flags
-  生成文本，一次 write([B) 回 guest。BIO_free 释放 token 和强引用；不实现通用流式 BIO。
-  CRL、PKCS7、PEM、BIO 输入流与其他流操作不绑定。
+  AndroidOpenSSL 登记原版 X509 证书工厂（别名 X.509）。格式识别、集合选择和 CertPath 顺序归 ROM；
+  宿主 OpenSSL 负责 DER/PEM 证书与 PKCS7 容器解析、PkiPath 和 PKCS7 编解码。
+  原版工厂的 PEM-PKCS7 单证书分支取首项后漏返回，集合接口可读取该格式。
+  输入 BIO 在解码器请求时读取 guest InputStream，异常穿过 native 边界时保留原 guest 异常。
+  输入和输出 BIO token 在 BIO_free 前强引用各自的流。X509_print_ex 经内存 BIO 一次写回。
+  CRL 范围限于工厂解析（含证书袋内的 CRL）、DER 编码和资源释放。
 - TLS：ROM SSL_CTX/SSL/SSL_SESSION 生命周期、内存 BIO 客户端握手、guest FD 收发、SNI、
   单向 shutdown 只生成并刷出本端 close_notify，不等对端，忽略关闭中的 IO 错误。
   套件筛选和 DER session 缓存。缓存行为由 ROM 决定：API19 setSessionCacheSize(0) 会清空缓存，

@@ -87,7 +87,7 @@ over, close OGPlay and copy the contents of %APPDATA%\OGPlay into userdata\.
 This is an early release. Compatibility depends on the game and APK version.
 Licenses: LICENSE, data/credits.json (also shown in About),
 data/android/19/notices/, WINDOWS-SDK-LICENSE.rtf,
-data/webui/gui/WEBVIEW2-SDK-LICENSE.txt.
+data/webview2/LICENSE.txt and data/webview2/NOTICE.txt.
 FFmpeg source and build instructions: https://github.com/poping520/OGPlay-ffmpeg-prebuilt
 Visual C++ runtime redistribution: https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files
 '@, [Text.UTF8Encoding]::new($false))
@@ -118,7 +118,7 @@ Visual C++ runtime redistribution: https://learn.microsoft.com/cpp/windows/redis
         }
     }
     foreach ($required in 'ogplay.exe', 'ogplay-cli.exe', 'ogplay.dll', '7z.dll', 'data/profiles', 'data/webui/gui/manifest.json',
-        'data/android/19/framework/bootdex.jar',
+        'data/webview2/LICENSE.txt', 'data/webview2/NOTICE.txt', 'data/android/19/framework/bootdex.jar',
         'data/android/19/framework/framework-res.apk', 'data/android/19/priv-app/PrebuiltGmsCore.apk', 'data/credits.json') {
         if (!(Test-Path (Join-Path $stage $required))) { throw "Missing runtime file: $required" }
     }

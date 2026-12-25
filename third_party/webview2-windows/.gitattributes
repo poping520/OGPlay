@@ -1,0 +1,4 @@
+# Preserve the exact NuGet payload for the manifest hashes.
+include/*.h -text -whitespace
+*.txt -text -whitespace
+*.lib binary

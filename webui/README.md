@@ -8,8 +8,8 @@ Linux 启动器使用 WebKitGTK，macOS 和 iOS 使用 WKWebView。
 ## 构建
 
 需要 Node 24.x（`.nvmrc`）、npm、已初始化的 `third_party/webview` 子模块。
-Windows 首次在仓库根运行 `./webui/prepare-sdk.ps1`，显式下载并校验固定 WebView2 SDK；
-安装后的 WebView2 Runtime 由系统提供，不打包浏览器。CMake 配置期不访问网络。
+Windows x64 所需的 [WebView2 SDK](../third_party/webview2-windows/) 随主仓库提供，CMake 配置时离线校验。
+WebView2 Runtime 由系统提供，不打包浏览器。
 固定 SDK 为 1.0.1661.34：guest 离屏后端需要公开的自定义 scheme、InPrivate profile 与
 ServerCertificateErrorDetected（精确批准代理叶证书）；core/CLI 同样需要 SDK，静态链接 Loader。
 
@@ -81,14 +81,13 @@ GUI 页面依赖原生宿主 RPC，不能直接双击 `index.html` 作为完整�
 | 依赖 | 版本 | 许可 |
 | --- | --- | --- |
 | webview | 0.12.0 | MIT，原文见 [LICENSE](../third_party/webview/LICENSE)，源码由子模块固定提交 |
-| Microsoft.Web.WebView2 SDK | 1.0.1661.34 | Microsoft WebView2 SDK 许可，原文随 NuGet 包保存在 `.local/gui-v2/webview2/LICENSE.txt` |
+| Microsoft.Web.WebView2 SDK | 1.0.1661.34 | [许可](../third_party/webview2-windows/LICENSE.txt)与[第三方声明](../third_party/webview2-windows/NOTICE.txt) |
 | Preact | 10.29.8 | MIT |
 | uPlot | 1.6.32 | MIT |
 | Vite | 8.3.0 | MIT |
 | TypeScript | 5.9.3 | Apache-2.0 |
 | Vitest | 4.1.0 | MIT |
 
-WebView2 是预编译 SDK/header 包，由 [prepare-sdk.ps1](prepare-sdk.ps1) 显式下载并校验
-固定 SHA-256，不打包浏览器。npm 直接及传递依赖的版本、完整性哈希和许可元数据见
+npm 直接及传递依赖的版本、完整性哈希和许可元数据见
 [package-lock.json](package-lock.json)，许可原文保留在安装后的 `node_modules` 中。
 Node 仅用于构建。

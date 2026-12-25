@@ -35,6 +35,29 @@ function(ogplay_verify_manifest_files manifest root label)
     endforeach()
 endfunction()
 
+if(WIN32)
+    set(_webview2_sdk "${PROJECT_SOURCE_DIR}/third_party/webview2-windows")
+    set(_webview2_cpu "${CMAKE_SYSTEM_PROCESSOR}")
+    if(CMAKE_VS_PLATFORM_NAME)
+        set(_webview2_cpu "${CMAKE_VS_PLATFORM_NAME}")
+    endif()
+    string(TOLOWER "${_webview2_cpu}" _webview2_cpu)
+    if(NOT _webview2_cpu MATCHES "^(x64|amd64|x86_64)$" OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+        message(FATAL_ERROR "The bundled WebView2 SDK requires Windows x64")
+    endif()
+    file(READ "${_webview2_sdk}/manifest.json" _webview2_manifest)
+    ogplay_verify_manifest_files("${_webview2_manifest}" "${_webview2_sdk}" "WebView2 SDK")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${_webview2_sdk}/manifest.json"
+        "${_webview2_sdk}/include/WebView2.h" "${_webview2_sdk}/include/WebView2EnvironmentOptions.h"
+        "${_webview2_sdk}/lib/x64/WebView2LoaderStatic.lib"
+        "${_webview2_sdk}/LICENSE.txt" "${_webview2_sdk}/NOTICE.txt")
+    add_library(WebView2::Loader STATIC IMPORTED)
+    set_target_properties(WebView2::Loader PROPERTIES
+        IMPORTED_LOCATION "${_webview2_sdk}/lib/x64/WebView2LoaderStatic.lib"
+        INTERFACE_INCLUDE_DIRECTORIES "${_webview2_sdk}/include")
+endif()
+
 ogplay_require_submodule("third_party/SDL" "SDL3")
 ogplay_require_submodule("third_party/dynarmic" "Dynarmic")
 ogplay_require_submodule("third_party/yyjson" "yyjson")

@@ -1,6 +1,4 @@
 option(OGPLAY_BUILD_WEBUI "Build static Web UI with pinned npm dependencies" OFF)
-set(OGPLAY_WEBVIEW2_SDK "${PROJECT_SOURCE_DIR}/.local/gui-v2/webview2" CACHE PATH
-    "Extracted Microsoft.Web.WebView2 1.0.1661.34 SDK (see webui/README.md)")
 
 if(OGPLAY_BUILD_WEBUI)
     find_program(OGPLAY_NPM NAMES npm.cmd npm REQUIRED)
@@ -14,13 +12,8 @@ endif()
 
 # Guest WebView is a core capability and needs the SDK even with the GUI disabled.
 if(WIN32)
-    if(NOT EXISTS "${OGPLAY_WEBVIEW2_SDK}/build/native/include/WebView2.h")
-        message(FATAL_ERROR "WebView2 SDK missing; run webui/prepare-sdk.ps1")
-    endif()
     target_sources(ogplay_hal PRIVATE src/hal/windows/web_content.cpp src/hal/windows/web_content_capture.cpp)
-    target_include_directories(ogplay_hal SYSTEM PRIVATE "${OGPLAY_WEBVIEW2_SDK}/build/native/include")
-    target_link_libraries(ogplay_hal PRIVATE
-        "${OGPLAY_WEBVIEW2_SDK}/build/native/x64/WebView2LoaderStatic.lib"
+    target_link_libraries(ogplay_hal PRIVATE WebView2::Loader
         ole32 shlwapi version user32 d3d11 CoreMessaging windowsapp winhttp)
 endif()
 
@@ -30,9 +23,6 @@ if(OGPLAY_BUILD_GUI)
         message(FATAL_ERROR "Initialize the third_party/webview submodule")
     endif()
     if(WIN32)
-        if(NOT EXISTS "${OGPLAY_WEBVIEW2_SDK}/build/native/include/WebView2.h")
-            message(FATAL_ERROR "WebView2 SDK missing; run webui/prepare-sdk.ps1")
-        endif()
         # Add an explicit data-directory constructor to a build-tree copy; keep the submodule pristine.
         find_package(Git REQUIRED)
         set(_webview_patch "${PROJECT_SOURCE_DIR}/src/hal/windows/webview-data-directory.patch")
@@ -55,7 +45,7 @@ if(OGPLAY_BUILD_GUI)
         add_library(ogplay_webview STATIC src/hal/windows/webview_backend.cpp)
         target_include_directories(ogplay_webview SYSTEM PUBLIC
             "${_webview_generated}"
-            "${OGPLAY_WEBVIEW2_SDK}/build/native/include")
+            "${_webview2_sdk}/include")
         target_link_libraries(ogplay_webview PUBLIC advapi32 ole32 shell32 shlwapi user32 version)
         if(MSVC)
             target_compile_options(ogplay_webview PRIVATE /w)

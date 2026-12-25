@@ -137,6 +137,12 @@ if(TARGET ogplay)
     add_dependencies(ogplay ogplay_stage_data)
 endif()
 
+if(WIN32)
+    # The core links the static loader even in CLI-only builds.
+    install(FILES "${_webview2_sdk}/LICENSE.txt" "${_webview2_sdk}/NOTICE.txt"
+        DESTINATION ${CMAKE_INSTALL_BINDIR}/data/webview2 COMPONENT Runtime)
+endif()
+
 # CLI MCP/controls pages remain available when the desktop host is disabled.
 if(OGPLAY_BUILD_GUI OR
    (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/data/webui/dashboard/manifest.json" AND
@@ -159,11 +165,6 @@ if(OGPLAY_BUILD_GUI OR
     if(OGPLAY_BUILD_GUI)
         add_dependencies(ogplay_stage_webui ogplay_check_webui)
         add_dependencies(ogplay ogplay_stage_webui)
-        if(WIN32)
-            install(FILES "${OGPLAY_WEBVIEW2_SDK}/LICENSE.txt"
-                DESTINATION ${CMAKE_INSTALL_BINDIR}/data/webui/gui RENAME WEBVIEW2-SDK-LICENSE.txt
-                COMPONENT Runtime)
-        endif()
     endif()
 endif()
 if(TARGET ogplay AND APPLE)

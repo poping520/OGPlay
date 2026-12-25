@@ -30,7 +30,7 @@
 | Compressonator（ATC 解码文件） | `f4b53d79ec5abbb50924f58aebb7bf2793200b94` | https://github.com/GPUOpen-Tools/compressonator | MIT | ATC 纹理软件解码 |
 | PowerVR Native SDK | `2b1bf2f14d3365d0bb801e2a6a131a319d3a2e48` | https://github.com/powervr-graphics/Native_SDK | MIT | 原样引入 `PVRTDecompress.cpp/.h` 实现 PVRTC1 软件解码 |
 | webview | `3ab4b5d722438fc8a13e6ca830c5e2372d19a01d` | https://github.com/webview/webview | MIT | 启动器 WebView 宿主 |
-| Microsoft WebView2 SDK（仅 Windows） | 构建机 `OGPLAY_WEBVIEW2_SDK` | https://developer.microsoft.com/microsoft-edge/webview2 | Microsoft WebView2 SDK 许可 | Windows 启动器 WebView；许可证安装为 `data/webui/gui/WEBVIEW2-SDK-LICENSE.txt` |
+| Microsoft WebView2 SDK（仅 Windows） | [third_party/webview2-windows](third_party/webview2-windows/) | [NuGet](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.1661.34) | [许可](third_party/webview2-windows/LICENSE.txt)与[声明](third_party/webview2-windows/NOTICE.txt) | Windows 启动器与游戏内 WebView，许可和声明安装至 `data/webview2/` |
 | Preact | 10.29.8 | https://preactjs.com | MIT | 启动器、Dashboard 与按键设置 Web UI |
 | three.js | 0.169.0 | https://threejs.org | MIT | 启动器 3D 卡带（cart3d.js） |
 | Draco decoder | 随 three.js 0.169.0 | https://github.com/google/draco | Apache-2.0 | cart3d.js 模型解码 |

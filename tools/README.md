@@ -2,7 +2,7 @@
 
 ## Windows 发布包
 
-在 Windows PowerShell 中执行（需 CMake、Node/npm、Visual Studio C++ 工具及已准备的 WebView2 SDK）：
+在 Windows PowerShell 中执行（需 CMake、Node/npm 和 Visual Studio C++ 工具，WebView2 SDK 随主仓库提供）：
 
 ```powershell
 ./tools/package_windows.ps1

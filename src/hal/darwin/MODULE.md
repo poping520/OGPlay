@@ -10,6 +10,7 @@ macOS 与 iOS 共享的 Darwin 宿主实现，只依赖公共 HAL 类型、SDL �
   EINTR 重试、取消及错误传播，不使用共享文件偏移。
 - RGB888 使用有界尺寸的 BGRA IOSurface，由 ANGLE 按 GL_RGB 导入。RGB565 和深度模板存储
   在 gles 提供的 Metal 设备上创建 B5G6R5 和 Depth32Float_Stencil8 纹理。
+  新建的 B5G6R5 纹理在交给 ANGLE 导入前完成一次全幅清黑，失败则不交付。
   HAL 管理存储生命周期，配置是否可用由 gles 实际导入、绘制与读回探测决定。
 
 - `HostUserDataDirectory` 在 iOS 使用应用容器内的 `Documents/OGPlay`，macOS 使用 `~/Library/Application Support/OGPlay`。

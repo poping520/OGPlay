@@ -13,6 +13,24 @@ public:
 private:
     id<MTLTexture> texture_;
 };
+
+void ClearPackedColor(id<MTLTexture> texture) {
+    // ANGLE imports the private texture on a different queue and may present it before any guest draw.
+    auto queue = [[texture.device newCommandQueue] autorelease];
+    auto buffer = [queue commandBuffer];
+    auto pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    auto color = pass.colorAttachments[0];
+    color.texture = texture;
+    color.loadAction = MTLLoadActionClear;
+    color.storeAction = MTLStoreActionStore;
+    color.clearColor = MTLClearColorMake(0, 0, 0, 1);
+    auto encoder = [buffer renderCommandEncoderWithDescriptor:pass];
+    if (!encoder) throw std::runtime_error("Metal RGB565 clear encoder creation failed");
+    [encoder endEncoding];
+    [buffer commit];
+    [buffer waitUntilCompleted];
+    if (buffer.status != MTLCommandBufferStatusCompleted) throw std::runtime_error("Metal RGB565 clear failed");
+}
 }
 bool HasPackedRgbSurfaceStorage() noexcept { return true; }
 static std::unique_ptr<RgbSurfaceStorage> CreatePackedTextureStorage(void* native_device,
@@ -26,8 +44,13 @@ static std::unique_ptr<RgbSurfaceStorage> CreatePackedTextureStorage(void* nativ
         descriptor.storageMode = MTLStorageModePrivate;
         auto texture = [(__bridge id<MTLDevice>)native_device newTextureWithDescriptor:descriptor];
         if (!texture) throw std::runtime_error("Metal packed RGB storage allocation failed");
-        try { return std::make_unique<PackedStorage>(texture); }
-        catch (...) { [texture release]; throw; }
+        try {
+            if (format == MTLPixelFormatB5G6R5Unorm) ClearPackedColor(texture);
+            return std::make_unique<PackedStorage>(texture);
+        } catch (...) {
+            [texture release];
+            throw;
+        }
     }
 }
 std::unique_ptr<RgbSurfaceStorage> CreatePackedRgbSurfaceStorage(void* device, std::uint32_t w, std::uint32_t h) {

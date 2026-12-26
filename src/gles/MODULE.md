@@ -249,7 +249,9 @@ compatibility/GLES2，不支持 GLES3、texture binding/mipmap；见 ADR-0130。
 
 `MultisampleCount(format)` 是 ANGLE_framebuffer_multisample/blit 的实际渲染、解析与读回探测结果。
 `CreateContext(samples)` 使 guest framebuffer 0 的 draw 落在同格式多重采样 FBO（含 D24S8），read 仍为单采样
-Surface；FBO 名称隔离与 RGB565 fallback 共用。`ResolveMultisample` 不受 scissor 影响并恢复绑定，
+Surface；FBO 名称隔离与 RGB565 fallback 共用。Metal RGB565 fallback 的多采样颜色附件
+在新建时清黑一次，避免空解析覆盖已初始化的 Surface；保留 guest 清屏色、写掩码和裁剪状态。
+`ResolveMultisample` 不受 scissor 影响并恢复绑定，
 读像素与 copy tex 自动解析，调用方在切换到其他 Context 前显式解析。仅 ES2 native Context。
 
 `AngleFrame::UseExternalTexture` 在实际 current Context 上校验 expected display/context，提供

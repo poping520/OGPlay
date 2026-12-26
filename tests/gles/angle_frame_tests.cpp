@@ -1005,6 +1005,64 @@ TEST_CASE("RGB565 D24S8 surface preserves depth and stencil across unshared cont
     first.ReleaseCurrent(); second.ReleaseCurrent();
 }
 
+#if defined(__APPLE__)
+TEST_CASE("Metal packed RGB565 starts black on empty swaps and preserves partial draws") {
+    using namespace ogplay::gles;
+    if (!IsNativeAngleEglAvailable()) return;
+    auto display = EglDisplayResources::Create({AngleRenderer::metal, AngleDevice::hardware});
+    REQUIRE(display->UsesPackedRgbFramebuffer());
+    constexpr auto format = EglColorFormat::rgb565;
+    const auto new_surface = [&] { return EglSurfaceResources::Create(display, 3, 3, 0x305CU, false, format); };
+    std::vector<std::uint8_t> black(3 * 3 * 4);
+    for (std::size_t i = 3; i < black.size(); i += 4)
+        black[i] = 255;
+    auto partial = black;
+    partial[4 * 4] = 255;  // Red center pixel.
+
+    REQUIRE(display->MultisampleCount(format) == 4U);
+    for (const auto samples : {0U, 4U}) {
+        CAPTURE(samples);
+        auto frame = AngleFrame::CreateContext(display, 2, {}, format, {}, samples);
+        auto surface = new_surface();
+        frame.BindSurfaces(surface, surface);
+        for (int i = 0; i < 2; ++i) {
+            frame.ResolveMultisample();
+            surface->SwapBuffers();
+            CHECK(frame.ReadRgba8() == black);
+        }
+
+        frame.SetScissorEnabled(true);
+        frame.Scissor(1, 1, 1, 1);
+        frame.ClearColor(1, 0, 0, 1);
+        frame.Clear(0x4000U);
+        frame.ResolveMultisample();
+        surface->SwapBuffers();
+        CHECK(frame.ReadRgba8() == partial);
+        frame.ReleaseCurrent();
+
+        // A separate context imports the resolved image without reinitializing it.
+        auto reader = AngleFrame::CreateContext(display, 2, {}, format);
+        reader.BindSurfaces(surface, surface);
+        CHECK(reader.ReadRgba8() == partial);
+        reader.ReleaseCurrent();
+        frame.BindSurfaces(surface, surface);
+        CHECK(frame.ReadRgba8() == partial);
+
+        // Fresh storage must be fully cleared even with guest scissor and write masks active.
+        frame.ColorMask(false, true, false, true);
+        auto replacement = new_surface();
+        frame.BindSurfaces(replacement, replacement);
+        CHECK(frame.ReadRgba8() == black);
+        CHECK(frame.GetIntegers(0x0C11U, 1).front() == 1);
+        CHECK(frame.GetBooleans(0x0C23U, 4) == std::vector<std::uint8_t>{0, 1, 0, 1});
+        CHECK(frame.GetFloats(0x0C22U, 4) == std::vector<float>{1, 0, 0, 1});
+        frame.BindSurfaces(surface, surface);
+        CHECK(frame.ReadRgba8() == partial);
+        frame.ReleaseCurrent();
+    }
+}
+#endif
+
 TEST_CASE("BND53 RGB565 uses real storage across contexts and isolates framebuffer names") {
     using namespace ogplay::gles;
     if (!IsNativeAngleEglAvailable()) return;

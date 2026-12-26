@@ -24,6 +24,22 @@ void ValidateCount(const std::size_t count, const char* resource) {
 }
 
 #if OGPLAY_HAS_ANGLE
+// An empty resolve would overwrite the initialized Metal texture with undefined samples.
+void ClearPackedMultisampleColor() {
+    GLfloat color[4]{};
+    GLboolean mask[4]{};
+    glGetFloatv(GL_COLOR_CLEAR_VALUE, color);
+    glGetBooleanv(GL_COLOR_WRITEMASK, mask);
+    const bool scissor = glIsEnabled(GL_SCISSOR_TEST) == GL_TRUE;
+    if (scissor) glDisable(GL_SCISSOR_TEST);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glClearColor(color[0], color[1], color[2], color[3]);
+    glColorMask(mask[0], mask[1], mask[2], mask[3]);
+    if (scissor) glEnable(GL_SCISSOR_TEST);
+}
+
 bool HasExtensionToken(const char* const extensions, const std::string_view token) {
     if (extensions == nullptr) return false;
     const std::string_view list(extensions);
@@ -191,14 +207,22 @@ void AngleFrame::BindMultisampleDefault(const std::shared_ptr<EglSurfaceResource
         try {
             multisample_framebuffer_ = CreateMultisampleFramebuffer(
                 color_format_, depth_bits_, stencil_bits_, multisample_samples_, draw->Width(), draw->Height());
+            if (packed_default_) {
+                ClearPackedMultisampleColor();
+                RequireNoError("packed multisample color initialization");
+            }
+            multisample_targets_.push_back({draw, multisample_framebuffer_});
         } catch (...) {
+            if (multisample_framebuffer_) {
+                glDeleteFramebuffers(1, &multisample_framebuffer_);
+                multisample_framebuffer_ = 0U;
+            }
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER,
                               ResolveFramebuffer(GL_DRAW_FRAMEBUFFER, guest_framebuffer_bindings_[0], false));
             glBindFramebuffer(GL_READ_FRAMEBUFFER,
                               ResolveFramebuffer(GL_READ_FRAMEBUFFER, guest_framebuffer_bindings_[1], false));
             throw;
         }
-        multisample_targets_.push_back({draw, multisample_framebuffer_});
     }
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER,
                       ResolveFramebuffer(GL_DRAW_FRAMEBUFFER, guest_framebuffer_bindings_[0], false));

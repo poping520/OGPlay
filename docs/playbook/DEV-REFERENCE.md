@@ -52,9 +52,9 @@ ServiceManager 查到的系统服务、系统 ELF 与设备资源处落到 OGPla
 
 ### 实现路线与扩展条件
 
-ROM 类整类原样运行，宿主只实现 native 和服务接口；不替换 ROM 类，也不用 intrinsic 覆盖
-ROM 的非 native 方法。ogplay.jar 中现存的同名替换类及非 native 覆盖按阶段计划移除，
-新代码不得增加。服务可以是本进程 Binder/Stub 对象，但不能借此另建 ROM 已有的
+ROM 类整类原样运行，宿主实现 native 和服务接口。存量整类替换和非 native 覆盖按阶段移除，
+禁止新增整类替换，非 native 方法仅允许符合 [AGENTS.md](../../AGENTS.md) 的宿主加速。
+服务可以是本进程 Binder/Stub 对象，但不能借此另建 ROM 已有的
 普通 Java 算法、状态或资源所有权，也不为有限需求补齐进程外系统。
 
 扩展范围的依据是新的真实依赖：区分 ROM 类可链接、实际调用到宿主接缝，以及影响后续流程的

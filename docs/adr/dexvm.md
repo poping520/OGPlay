@@ -27,8 +27,8 @@
 
 应用与 API19 ROM Java 方法在同一 DexVM 中解释执行，启动类路径为包含 OGPlay 与原样 ROM DEX 的 `bootdex.jar`。
 ROM ActivityThread、主 Looper、ViewRootImpl 执行应用启动、生命周期与软件绘制；宿主提供 native
-和进程内服务接口，不启动 system_server、Zygote 或 Binder IPC。新代码不得替换 ROM 类或覆盖
-ROM 非 native 方法；现存替换和覆盖按阶段移除，查询方法见 [平台边界](../design/dexvm.md)。
+和进程内服务接口，不启动 system_server、Zygote 或 Binder IPC。禁止新增整类替换，非 native 方法仅允许
+符合 [AGENTS.md](../../AGENTS.md) 的宿主加速。存量替换和覆盖按阶段移除，查询方法见 [平台边界](../design/dexvm.md)。
 只提供稳定 application/boot loader 与封存类路径，不开放动态 classpath、自定义加载权限、
 完整 verifier、DEX JIT/AOT、odex/quickened、JDWP 或 instrumentation。
 JNI 与 Java 共用对象身份、字段、数组/String payload 及 GC；不能复制一套宿主 Java 状态。
@@ -94,8 +94,8 @@ SNI、链验证、HTTPS 主机名验证与 network_policy 分别生效。会话�
 自有 OGPlayJSSE 仅保留 PKIX TrustManagerFactory、PKIX KeyManagerFactory、只读 AndroidCAStore
 及必要 SPI 胶水。guest TLS 引擎与 tls_mode/--tls 已退役。
 
-OGPlayKeyStore 的 BKS 条目、格式与 SPI 状态留在 Java 对象图，持久化只经调用方流/VFS。
-这是必须向 JCA 返回 guest SPI 对象的适配边界，不引入宿主条目影子表或 BouncyCastle 运行时。
+BootDex 中的 API 19 原版 BouncyCastle Provider 提供 BKS、PBE、PBKDF2、ECDSA 等服务。
+BKS 条目和 SPI 状态留在 Java 对象图，持久化只经调用方流/VFS，宿主不维护条目副本。
 密码 native 的资源为 per-VM 类型化逻辑 token，接入 GC/teardown；guest 不持宿主指针或 FD。
 统一 libogplay_jni.so 只包含 ZIP 桥，JNI_OnLoad 归 ZIP 侧；它不链接 ICU 或 libcrypto/libssl。
 可追溯的原版 ARM libcrypto/libssl 仍在 payload 中供游戏 native 库自行加载。

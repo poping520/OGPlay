@@ -56,7 +56,7 @@
 
 using namespace ogplay::test::native_library;
 
-TEST_CASE("DVM-106 Certificate parses DER PEM and verifies RSA EC through host OpenSSL") {
+TEST_CASE("DVM-106 Certificate parses DER PEM and verifies RSA and EC through JCA") {
     using namespace ogplay;
     using namespace runtime::dexvm;
     for (const auto backend : ogplay::test::InterpreterBackends()) {
@@ -261,8 +261,9 @@ TEST_CASE("DVM-106 Certificate parses DER PEM and verifies RSA EC through host O
                 CHECK(read(invoke(native_key, "getEncoded", "()[B", {}).ref) ==
                       read(invoke(harmony_key, "getEncoded", "()[B", {}).ref));
                 CHECK(linker.Class(vm.Model().ObjectClass(native_key)).descriptor ==
-                      (std::string_view(stem) == "rsa" ? "Lcom/android/org/conscrypt/OpenSSLRSAPublicKey;"
-                                                       : "Lcom/android/org/conscrypt/X509PublicKey;"));
+                      (std::string_view(stem) == "rsa"
+                           ? "Lcom/android/org/conscrypt/OpenSSLRSAPublicKey;"
+                           : "Lcom/android/org/bouncycastle/jcajce/provider/asymmetric/ec/BCECPublicKey;"));
                 auto native_san = invoke(native_cert, "getSubjectAlternativeNames", "()Ljava/util/Collection;", {}).ref;
                 const auto san_keep = vm.ProtectReferences(std::array{native_san});
                 auto harmony_san = invoke(cert, "getSubjectAlternativeNames", "()Ljava/util/Collection;", {}).ref;
@@ -299,7 +300,7 @@ TEST_CASE("DVM-106 Certificate parses DER PEM and verifies RSA EC through host O
                     invoke(cert, "getSubjectX500Principal", "()Ljavax/security/auth/x500/X500Principal;", {}).ref;
                 CHECK(invoke(issuer, "equals", "(Ljava/lang/Object;)Z", {VmValue::Ref(subject)}).AsInt() == 1);
                 CHECK(vm.StringUtf8(invoke(cert, "getSigAlgName", "()Ljava/lang/String;", {}).ref) ==
-                      (std::string(stem) == "rsa" ? "SHA256WithRSA" : "SHA256withECDSA"));
+                      (std::string(stem) == "rsa" ? "SHA256WithRSA" : "SHA256WITHECDSA"));
                 const auto pub = invoke(cert, "getPublicKey", "()Ljava/security/PublicKey;", {}).ref;
                 const auto pub_root = vm.ProtectReferences(std::array{pub});
                 if (std::string_view(stem) == "rsa") {
@@ -309,7 +310,8 @@ TEST_CASE("DVM-106 Certificate parses DER PEM and verifies RSA EC through host O
                 CHECK(vm.StringUtf8(invoke(pub, "getFormat", "()Ljava/lang/String;", {}).ref) == "X.509");
                 invoke(cert, "verify", "(Ljava/security/PublicKey;)V", {VmValue::Ref(pub)});
                 invoke(cert, "verify", "(Ljava/security/PublicKey;Ljava/lang/String;)V",
-                       {VmValue::Ref(pub), VmValue::Ref(vm.NewStringUtf8("AndroidOpenSSL"))});
+                       {VmValue::Ref(pub),
+                        VmValue::Ref(vm.NewStringUtf8(std::string_view(stem) == "rsa" ? "AndroidOpenSSL" : "BC"))});
                 const auto bad_provider = raw(cert, "verify", "(Ljava/security/PublicKey;Ljava/lang/String;)V",
                                               {VmValue::Ref(pub), VmValue::Ref(vm.NewStringUtf8("missing"))});
                 REQUIRE(bad_provider.exception.IsValid());
@@ -494,7 +496,7 @@ TEST_CASE("DVM-106 Certificate parses DER PEM and verifies RSA EC through host O
                 CHECK(invoke(verifier, "verify", "([B)Z", {VmValue::Ref(array(sig))}).AsInt() ==
                       1);  // Reset after mismatch.
             }
-            CHECK(vector_count == 10);
+            CHECK(vector_count == 8);
             const auto verifier =
                 direct("Ljava/security/Signature;", "getInstance", "(Ljava/lang/String;)Ljava/security/Signature;",
                        {VmValue::Ref(vm.NewStringUtf8("SHA256withRSA"))})
@@ -508,16 +510,6 @@ TEST_CASE("DVM-106 Certificate parses DER PEM and verifies RSA EC through host O
                 raw(verifier, "initVerify", "(Ljava/security/PublicKey;)V", {VmValue::Ref(invalid_key)});
             REQUIRE(key_failure.exception.IsValid());
             CHECK(linker.Class(key_failure.exception_class).descriptor == "Ljava/security/InvalidKeyException;");
-            const auto bounded_verifier =
-                direct("Ljava/security/Signature;", "getInstance", "(Ljava/lang/String;)Ljava/security/Signature;",
-                       {VmValue::Ref(vm.NewStringUtf8("SHA224withRSA"))})
-                    .ref;
-            const auto bounded_root = vm.ProtectReferences(std::array{bounded_verifier});
-            invoke(bounded_verifier, "initVerify", "(Ljava/security/PublicKey;)V", {VmValue::Ref(issuer_key)});
-            invoke(bounded_verifier, "update", "([B)V", {VmValue::Ref(array(std::vector<std::byte>(1048576)))});
-            const auto limit_failure = raw(bounded_verifier, "update", "(B)V", {VmValue::Int(1)});
-            REQUIRE(limit_failure.exception.IsValid());
-            CHECK(linker.Class(limit_failure.exception_class).descriptor == "Ljava/security/SignatureException;");
             const auto signature_type = linker.ResolveDescriptor("Ljava/security/Signature;");
             const auto get_signature =
                 linker.FindDirectMethod(signature_type, "getInstance", "(Ljava/lang/String;)Ljava/security/Signature;");

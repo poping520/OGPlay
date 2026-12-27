@@ -2,7 +2,8 @@
 
 API 19 `com.android.org.conscrypt.NativeCrypto` 的整类与普通方法由 ROM BootDex 提供。
 本目录只实现 native 接缝；`java_crypto.cpp` 中唯一 Declare 显式汇聚 rand、EVP、RSA、
-X509、SSL 各族。私有验签、软件 KeyStore 原语与 TrustManager native 共用这些宿主资源。
+X509、SSL 各族。API 19 原版 BC 通过 NativeCrypto 使用摘要及分组长度查询，
+OpenSSLDigest.ctx 与 Conscrypt 摘要共用 token 回收机制。私有信任验证入口由 trust.cpp 实现。
 不准入 NativeCrypto 到 guest JNI，不增加 ROM 类替换或非 native 方法覆盖。
 
 算法来自必需的 `OpenSSL::Host` 静态 SDK，缺失在配置期失败；Linux x64 SDK 已随 prebuilt 提供。
@@ -31,7 +32,8 @@ ASN1_TIME 是证书的受检借用，随证书释放失效。阻塞调用持共�
   CBC 重初始化恢复原 IV，CTR 延续计数器；RSA PKCS#1 解密关闭 OpenSSL 3 隐式拒绝，
   保留 API19 的 BadPaddingException。无公开指数的私钥关闭盲化，签名使用低层 RSA 接口。
 - X509：DER、名称/序列号/时间/扩展/SAN/签名/公钥及比较。RSA 公钥返回原版 Conscrypt key；
-  非 RSA 公钥记账并抛 NoSuchAlgorithmException，由 ROM 保留编码公钥兜底。
+  非 RSA 公钥记账并抛 NoSuchAlgorithmException，由 ROM 经 KeyFactory/OID 解析（EC 使用 BC），
+  无匹配时保留编码公钥。
   AndroidOpenSSL 登记原版 X509 证书工厂（别名 X.509）。格式识别、集合选择和 CertPath 顺序归 ROM；
   宿主 OpenSSL 负责 DER/PEM 证书与 PKCS7 容器解析、PkiPath 和 PKCS7 编解码。
   原版工厂的 PEM-PKCS7 单证书分支取首项后漏返回，集合接口可读取该格式。

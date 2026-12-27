@@ -1802,17 +1802,17 @@ note = "API19 NativeBN 全部 native 由宿主 OpenSSL 3.5 BIGNUM 实现，覆�
 [dexvm.cipher_aes]
 status = "complete"
 test = "tests/runtime/application_startup_tests.cpp; tests/runtime/native_library_loader_tests.cpp; tests/runtime/jni_bridge_framework_tests.cpp; tests/runtime/jni_bridge_objects_tests.cpp; tests/runtime/jni_bridge_threads_tests.cpp; tests/runtime/jni_android_platform_tests.cpp; tests/runtime/guest_native_values_tests.cpp; tests/runtime/java_zip_native_tests.cpp; tests/runtime/guest_crypto_bks_tests.cpp; tests/runtime/guest_crypto_certificates_tests.cpp; tests/runtime/application_exit_tests.cpp; tests/runtime/native_activity_process_tests.cpp; tests/runtime/native_dlopen_tests.cpp; tests/dexvm/intrinsic_contract_tests.cpp; tests/dexvm/core_catalog_tests.cpp; tests/dexvm/throwable_contract_tests.cpp; tests/dexvm/interpreter_tests.cpp; tests/dexvm/interpreter_backend_tests.cpp; tests/dexvm/interpreter_diagnostics_tests.cpp; tests/runtime/jni_environment_tests.cpp; tools.android_payload_current"
-note = "AES-128/192/256 ECB/CBC NoPadding/PKCS5Padding、CBC/ZeroBytePadding、CTR/NoPadding；原版 Conscrypt native 调宿主 OpenSSL 3.5，CBC 恢复 IV、CTR 延续计数器。OGPlayCrypto 提供 AES IV DER/RAW 与 IvParameterSpec 互转。AES wrap/unwrap 与完整 JCA 未验收。"
+note = "AndroidOpenSSL 经宿主 OpenSSL 3.5 提供 AES-128/192/256 ECB/CBC NoPadding/PKCS5Padding、CTR/NoPadding，CBC 恢复 IV、CTR 延续计数器。原版 BC 提供裸 AES、CBC/ZeroBytePadding 及 IV DER/RAW 与 IvParameterSpec 互转。流模式加 PKCS5Padding 有差异。"
 
 [dexvm.rsa]
 status = "complete"
 test = "tests/runtime/guest_crypto_rsa_tests.cpp; tests/runtime/guest_crypto_certificates_tests.cpp; tests/runtime/guest_crypto_bks_tests.cpp; tests/runtime/tls_trust_tests.cpp; tests/dexvm/bootdex_security_tests.cpp"
-note = "原版 Conscrypt RSA KeyFactory/KeyPairGenerator、NoPadding/PKCS1 Cipher 与 MD5/SHA-1/256/384/512/NONE 签名由宿主 OpenSSL 3.5 实现；per-VM 受检 token、GC/teardown 回收，PKCS1 保留显式 padding 失败。OGPlayCrypto 的 OAEP 与 BKS RSA 路径保留。PSS、MD2withRSA、ENGINE、AndroidKeyStore、DSA/EC 签名生成及服务端 TLS 不支持。"
+note = "原版 Conscrypt RSA KeyFactory/KeyPairGenerator、NoPadding/PKCS1 Cipher 与 MD5/SHA-1/256/384/512/NONE 签名由宿主 OpenSSL 3.5 实现，受检 token 由 GC/teardown 回收。裸 RSA、OAEP 和 BKS RSA 密钥由原版 BC 提供。SHA-224、PSS、MD2withRSA 未支持，RSA 异常类型有差异。"
 
 [dexvm.jca_random_keygen]
 status = "complete"
 test = "tests/dexvm/bootdex_security_tests.cpp#DVM-208; tests/runtime/guest_crypto_bks_tests.cpp#DVM-105; tools/bootdex/build_bootdex.py check"
-note = "默认 AndroidOpenSSL/SHA1PRNG 调宿主 CSPRNG；RAND_load_file 仍经 guest VFS 读取。Crypto Provider 的 Harmony SHA1PRNG 保留原版可复现显式播种与 VFS 熵路径。OGPlayCrypto AES KeyGenerator 默认 192 位，按 API19 BC 处理 init；其他 PRNG/KeyGenerator 与序列化未验收。"
+note = "默认 AndroidOpenSSL/SHA1PRNG 调宿主 CSPRNG，RAND_load_file 经 guest VFS 读取。Crypto Provider 的 Harmony SHA1PRNG 保留原版可复现显式播种与 VFS 熵路径。原版 BC 的 AES KeyGenerator 默认 192 位。其他 PRNG 与序列化未验收。"
 
 [dexvm.android_log]
 status = "complete"
@@ -1832,7 +1832,7 @@ note = "Context/PMS/AMS 与服务只查会话授予集合；从 framework-res �
 [dexvm.certificate_x509]
 status = "complete"
 test = "tests/runtime/application_startup_tests.cpp; tests/runtime/native_library_loader_tests.cpp; tests/runtime/jni_bridge_framework_tests.cpp; tests/runtime/jni_bridge_objects_tests.cpp; tests/runtime/jni_bridge_threads_tests.cpp; tests/runtime/jni_android_platform_tests.cpp; tests/runtime/guest_native_values_tests.cpp; tests/runtime/java_zip_native_tests.cpp; tests/runtime/guest_crypto_bks_tests.cpp; tests/runtime/guest_crypto_certificates_tests.cpp; tests/runtime/application_exit_tests.cpp; tests/runtime/native_activity_process_tests.cpp; tests/runtime/native_dlopen_tests.cpp; tests/dexvm/bootdex_concurrency_tests.cpp; tests/dexvm/bootdex_library_tests.cpp; tests/dexvm/bootdex_datetime_tests.cpp; tests/dexvm/bootdex_security_tests.cpp; tests/dexvm/bootdex_collections_io_tests.cpp; tests/dexvm/bootdex_shutdown_tests.cpp; tests/runtime/jni_object_array_tests.cpp; tools.android_payload_current"
-note = "AndroidOpenSSL 默认提供 X509/X.509，保留显式 Harmony。流式 DER/PEM、DER-PKCS7 首证书、DER/PEM-PKCS7 集合及 PkiPath/PKCS7 路径经宿主 OpenSSL；单证书 PEM-PKCS7 受 ROM 返回逻辑限制。CRL 支持工厂解析和 DER 编码；撤销和通用 PKIX 未支持。RSA/EC 验签、EC 编码公钥兜底保留，SHA224withRSA/ECDSA 单消息上限 1 MiB。"
+note = "AndroidOpenSSL 默认提供 X509/X.509，保留显式 Harmony。流式 DER/PEM、DER-PKCS7 首证书、DER/PEM-PKCS7 集合及 PkiPath/PKCS7 路径经宿主 OpenSSL。单证书 PEM-PKCS7 受 ROM 返回逻辑限制。CRL 支持工厂解析和 DER 编码。RSA 验签默认用 AndroidOpenSSL，EC 公钥和 ECDSA 验签由原版 BC 提供。通用 PKIX 和撤销检查未验收。"
 
 [dexvm.framework_value_bootdex]
 status = "complete"
@@ -1852,32 +1852,32 @@ note = "ADR-0039：原版 UUID 在 BootDex，无 overlay；randomUUID 使用 OS 
 [dexvm.message_digest]
 status = "complete"
 test = "tests/runtime/application_startup_tests.cpp; tests/runtime/native_library_loader_tests.cpp; tests/runtime/jni_bridge_framework_tests.cpp; tests/runtime/jni_bridge_objects_tests.cpp; tests/runtime/jni_bridge_threads_tests.cpp; tests/runtime/jni_android_platform_tests.cpp; tests/runtime/guest_native_values_tests.cpp; tests/runtime/java_zip_native_tests.cpp; tests/runtime/guest_crypto_bks_tests.cpp; tests/runtime/guest_crypto_certificates_tests.cpp; tests/runtime/application_exit_tests.cpp; tests/runtime/native_activity_process_tests.cpp; tests/runtime/native_dlopen_tests.cpp; tests/dexvm/gc_tests.cpp; tests/dexvm/bootdex_concurrency_tests.cpp; tests/dexvm/bootdex_library_tests.cpp; tests/dexvm/bootdex_datetime_tests.cpp; tests/dexvm/bootdex_security_tests.cpp; tests/dexvm/bootdex_collections_io_tests.cpp; tests/dexvm/bootdex_shutdown_tests.cpp; tools.android_payload_current"
-note = "原版 MessageDigest 与 Conscrypt MD5/SHA-1/224/256/384/512 普通方法在 BootDex，native 调宿主 OpenSSL；增量、reset、clone、ByteBuffer 保留，update 按 64 KiB 分块而不限制累计长度。上下文由 per-VM token 与 GC/teardown 管理。SHA3 与完整 JCA 不支持。"
+note = "原版 MessageDigest 与 Conscrypt MD5/SHA-1/256/384/512 在 BootDex，native 调宿主 OpenSSL。增量、reset、clone、ByteBuffer 保留，update 按 64 KiB 分块。BC OpenSSLDigest 共用 NativeCrypto 摘要与块大小查询，上下文由 per-VM token 与 GC/teardown 管理。JCA 不提供 SHA-224 和 SHA3。"
 
 [dexvm.hmac_sha1]
 status = "complete"
 test = "tests/runtime/application_startup_tests.cpp; tests/runtime/native_library_loader_tests.cpp; tests/runtime/jni_bridge_framework_tests.cpp; tests/runtime/jni_bridge_objects_tests.cpp; tests/runtime/jni_bridge_threads_tests.cpp; tests/runtime/jni_android_platform_tests.cpp; tests/runtime/guest_native_values_tests.cpp; tests/runtime/java_zip_native_tests.cpp; tests/runtime/guest_crypto_bks_tests.cpp; tests/runtime/guest_crypto_certificates_tests.cpp; tests/runtime/application_exit_tests.cpp; tests/runtime/native_activity_process_tests.cpp; tests/runtime/native_dlopen_tests.cpp; tools/bootdex/build_bootdex.py check"
-note = "原版 Mac/MacSpi/OpenSSLMac HmacSHA1 在 BootDex；NativeCrypto 的已支持密码 native 全部迁宿主 OpenSSL 3.5，类型化 token 由 VM 独占。未绑定长尾明确失败。其他 Mac 算法和 BouncyCastle 不支持；TLS 见 dexvm.conscrypt_tls。"
+note = "默认 HmacSHA1 使用 AndroidOpenSSL 的 OpenSSLMac，长密钥计算结果错误。显式 BC 使用原版 HMac 和 Java SHA1Digest。PBKDF2 内部 HMac 的 OpenSSLDigest 上下文由 VM 回收。其他 Mac 按 API 19 BC 注册，完整算法集未验收。"
 
 [dexvm.secret_key_factory]
 status = "complete"
 test = "tests/runtime/guest_crypto_bks_tests.cpp#DVM-105; tools/bootdex/build_bootdex.py check; tests/runtime/guest_crypto_bks_tests.cpp#DVM-105/169/175-180"
-note = "原版 SecretKeyFactory、PBEKey/PBEKeySpec、DES/DESedeKeySpec 与参数规格在 BootDex；OGPlayCrypto 仅注册 PBEWITHSHAAND256BITAES-CBC-BC（PKCS12 SHA-1 KDF，固定 256 位）及别名。密码最多 65536 单元、盐最多 64 KiB、迭代最多 100 万，超限失败。不含 BC Provider、PBE Cipher、PBKDF2 与其他算法。"
+note = "BootDex 原版 BC 提供 PBKDF2WithHmacSHA1、PBEWITHSHAAND256BITAES-CBC-BC（PKCS12 SHA-1 KDF，固定 256 位）及别名等服务。口令、盐、迭代次数和密钥转换行为由 ROM 实现决定。"
 
 [dexvm.keystore_api]
 status = "complete"
 test = "tools/bootdex/build_bootdex.py check; tests/dexvm/bootdex_security_tests.cpp#DVM-173/174 KeyStore; tests/runtime/guest_crypto_bks_tests.cpp#DVM-105/169/175-180"
-note = "原版 KeyStore/KeyStoreSpi 公开闭包与自有 Provider 在 BootDex，条目与 Entry/ProtectionParameter/Builder 状态在 guest 对象图；OGPlayKeyStore 注册 KeyStore.BKS，keystore.type=BKS，支持 getEntry、Builder 与默认 CallbackHandler。不承诺复合调用原子性；不含 AndroidKeyStore、PKIX、系统 CA 与 TLS。"
+note = "原版 KeyStore/KeyStoreSpi 及 BC Provider 在 BootDex，条目与 Entry/ProtectionParameter/Builder 状态在 guest 对象图。默认类型 BKS，支持 getEntry、Builder 与默认 CallbackHandler。不承诺复合调用原子性，不包含 AndroidKeyStore。"
 
 [dexvm.bks_store]
 status = "complete"
 test = "tools/bootdex/build_bootdex.py check; tests/runtime/guest_crypto_bks_tests.cpp#DVM-105/169/175-180"
-note = "Java 实现 PKCS#12 SHA-1 KDF、HMAC-SHA1、BKS v2 写出与 v0/v1/v2 读取；null/空密码跳过 store MAC 仍严格解析。上限：读写 16 MiB、blob 1 MiB、4096 条目、证书链 64、迭代 100 万。库文件经 VFS 写入沙盒并可跨进程重载，不同应用沙盒隔离。"
+note = "原版 BC 提供 BKS v2 写出与 v0/v1/v2 读取。null/空密码跳过 store MAC。库文件经 VFS 写入沙盒，可跨会话重载，不同应用沙盒隔离。"
 
 [dexvm.bks_key_protection]
 status = "complete"
 test = "tests/runtime/guest_crypto_bks_tests.cpp#DVM-105/169/175-180"
-note = "标准/历史 3DES PBE 原语改为宿主 OpenSSL；支持 AES RAW 与 RSA/EC PKCS#8、证书链和两种 setKeyEntry。RSA 私钥经原版 Conscrypt，EC 保留独立宿主 EVP token；GC/teardown 回收。DSA、X.509 public-key entry 和其他算法明确失败。"
+note = "原版 BC 处理 BKS 的 3DES PBE、AES RAW、RSA/EC PKCS#8 与证书链，支持两种 setKeyEntry。BC 1.46 Old/Broken PBE 样本可加载，但 API 19 BC 未注册相应的历史密钥保护算法。"
 
 [dexvm.trust_manager_factory]
 status = "complete"

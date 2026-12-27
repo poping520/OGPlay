@@ -37,6 +37,9 @@
   复核入口：CPU/GC/线程主题与现有游戏关闭路径；Windows 的稳定 payload 路径尚未实跑。
 - **位置服务**：位置更新订阅仍缺能力。
   复核入口：水果忍者的位置订阅路径，当前启动首错另见 CURRENT。
+- **API 19 JCA**：crypto Probe 仍有 9 项差异。**优先修复 HmacSHA1 长密钥计算结果错误**。
+  另有流模式搭配 PKCS5Padding 的 5 项、ARC4 复用、EC 默认位数和 RSA 异常类型。
+  ECDSA 由 BC 提供，显式指定 AndroidOpenSSL 不可用。复核见 [Probe](../playbook/PROBE.md) 的 `--filter crypto.`。
 - **网络与 TLS**：`network_policy=allow` 才经宿主出口（启动器默认 allow，CLI 默认离线）；
   ROM Conscrypt native 固定使用宿主 OpenSSL 3.5 与宿主信任根，guest TLS 引擎和 tls_mode 已退役。
   CRL 仅支持工厂解析和 DER 编码；通用 BIO 操作、撤销检查未绑定。

@@ -10,7 +10,6 @@ final class NativeTrust {
 
     static native int subjectHashOld(byte[] der) throws CertificateException;
 
-    /** Same JNI shape as NativeVerification.verify: three byte[] plus a string. */
     static native boolean verifyPath(byte[] leaf, byte[] packedExtras, byte[] packedAnchors,
                                      String purpose) throws CertificateException;
 

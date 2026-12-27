@@ -961,18 +961,8 @@ Interpreter::Interpreter(DexClassLinker& linker, JavaObjectModel& model, NativeM
     track_native_field("Lcom/android/org/conscrypt/OpenSSLMessageDigestJDK;", "ctx", "EVP_MD_CTX_destroy", true);
     track_native_field("Lcom/android/org/conscrypt/OpenSSLDigestContext;", "context", "EVP_MD_CTX_destroy");
     track_native_field("Lcom/android/org/conscrypt/OpenSSLSignature;", "ctx", "EVP_MD_CTX_destroy");
-    track_native_field("Lorg/ogplay/security/Sha224Digest;", "ctx", "EVP_MD_CTX_destroy", true);
+    track_native_field("Lcom/android/org/bouncycastle/crypto/digests/OpenSSLDigest;", "ctx", "EVP_MD_CTX_destroy");
     track_native_field("Lcom/android/org/conscrypt/OpenSSLKey;", "ctx", "EVP_PKEY_free");
-    if (const auto type = linker.FindClass("Lorg/ogplay/security/BksPrivateKey;"); type.has_value()) {
-        const auto native = linker.FindClass("Lorg/ogplay/security/NativeKeyStoreCrypto;");
-        linker.EnsureClassLinked(*type);
-        linker.EnsureClassLinked(*native);
-        const auto field = linker.FindFieldRecursive(*type, "token", "J");
-        const auto cleanup = linker.FindDirectMethod(*native, "freePrivateKey", "(J)V");
-        if (!field || !cleanup)
-            throw DexVmError(DexVmErrorReason::unresolved_reference, "BKS private-key resource metadata");
-        TrackGuestNativeResourceField(*field, *cleanup);
-    }
     track_native_field("Lcom/android/org/conscrypt/AbstractSessionContext;", "sslCtxNativePointer", "SSL_CTX_free");
     track_native_field("Lcom/android/org/conscrypt/OpenSSLSocketImpl;", "sslNativePointer", "SSL_free");
     track_native_field("Lcom/android/org/conscrypt/OpenSSLSessionImpl;", "sslSessionNativePointer", "SSL_SESSION_free");

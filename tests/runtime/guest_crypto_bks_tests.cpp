@@ -184,7 +184,7 @@ TEST_CASE("DVM-105/169/175-180 crypto and BKS use BootDex and host libcrypto") {
                             .ref;
                     const auto factory_root = vm.ProtectReferences(std::array{factory});
                     const auto provider = invoke(factory, "getProvider", "()Ljava/security/Provider;", {}).ref;
-                    CHECK(vm.StringUtf8(invoke(provider, "getName", "()Ljava/lang/String;", {}).ref) == "OGPlayCrypto");
+                    CHECK(vm.StringUtf8(invoke(provider, "getName", "()Ljava/lang/String;", {}).ref) == "BC");
                     const std::array<std::u16string, 3> passwords{
                         u"password", u"", std::u16string{u'\u5bc6', u'\u7801', u'\0', 0xd83d, 0xde00}};
                     const std::array<const char*, 6> vectors{
@@ -273,15 +273,6 @@ TEST_CASE("DVM-105/169/175-180 crypto and BKS use BootDex and host libcrypto") {
                     REQUIRE(invalid.exception.IsValid());
                     CHECK(linker.Class(invalid.exception_class).descriptor ==
                           "Ljava/security/spec/InvalidKeySpecException;");
-                    direct(spec_type, "<init>", "([C[BII)V",
-                           {VmValue::Ref(unsalted), VmValue::Ref(chars("p")), VmValue::Ref(bytes("01")),
-                            VmValue::Int(1000001), VmValue::Int(256)});
-                    const auto over_limit = invoke_result(factory, "generateSecret",
-                                                          "(Ljava/security/spec/KeySpec;)Ljavax/crypto/SecretKey;",
-                                                          {VmValue::Ref(unsalted)});
-                    REQUIRE(over_limit.exception.IsValid());
-                    CHECK(linker.Class(over_limit.exception_class).descriptor ==
-                          "Ljava/security/spec/InvalidKeySpecException;");
                     for (const auto* alias : {"PBEWITHSHA1AND256BITAES-CBC-BC", "pbewithsha-1and256bitaes-cbc-bc"}) {
                         const auto other =
                             direct(factory_type, "getInstance",
@@ -291,8 +282,7 @@ TEST_CASE("DVM-105/169/175-180 crypto and BKS use BootDex and host libcrypto") {
                         CHECK(other.IsValid());
                         CHECK(direct(factory_type, "getInstance",
                                      "(Ljava/lang/String;Ljava/lang/String;)Ljavax/crypto/SecretKeyFactory;",
-                                     {VmValue::Ref(vm.NewStringUtf8(alias)),
-                                      VmValue::Ref(vm.NewStringUtf8("OGPlayCrypto"))})
+                                     {VmValue::Ref(vm.NewStringUtf8(alias)), VmValue::Ref(vm.NewStringUtf8("BC"))})
                                   .ref.IsValid());
                     }
                     const auto wrong_key = vm.NewIntrinsicInstance("Ljavax/crypto/spec/SecretKeySpec;");
@@ -308,35 +298,13 @@ TEST_CASE("DVM-105/169/175-180 crypto and BKS use BootDex and host libcrypto") {
                         CHECK(linker.Class(rejected.exception_class).descriptor ==
                               "Ljava/security/InvalidKeyException;");
                     }
-                    const auto huge_password = vm.Model().NewPrimitiveArray(
-                        linker.ResolveDescriptor("[C"), runtime::JniPrimitiveKind::character, 65537);
-                    direct(spec_type, "<init>", "([C)V", {VmValue::Ref(unsalted), VmValue::Ref(huge_password)});
-                    CHECK(invoke_result(factory, "generateSecret",
-                                        "(Ljava/security/spec/KeySpec;)Ljavax/crypto/SecretKey;",
-                                        {VmValue::Ref(unsalted)})
-                              .exception.IsValid());
-                    const auto factory_class = linker.FindClass(factory_type);
-                    const auto get_instance = linker.FindDirectMethod(
-                        *factory_class, "getInstance", "(Ljava/lang/String;)Ljavax/crypto/SecretKeyFactory;");
-                    const auto unsupported =
-                        vm.Call(*get_instance, std::array{VmValue::Ref(vm.NewStringUtf8("PBKDF2WithHmacSHA1"))});
-                    REQUIRE(unsupported.exception.IsValid());
-                    CHECK(linker.Class(unsupported.exception_class).descriptor ==
-                          "Ljava/security/NoSuchAlgorithmException;");
                 }
-                const auto kdf_password = vm.Model().NewPrimitiveArray(linker.ResolveDescriptor("[C"),
-                                                                       runtime::JniPrimitiveKind::character, 8);
-                constexpr std::string_view password_text = "password";
-                for (std::size_t index = 0; index < password_text.size(); ++index) {
-                    vm.Model().SetPrimitiveElement(kdf_password, static_cast<runtime::JniSize>(index),
-                                                   static_cast<std::uint16_t>(password_text[index]));
-                }
-                const auto derived = direct("Lorg/ogplay/security/Pkcs12Kdf;", "derive", "([C[BIII)[B",
-                                            {VmValue::Ref(kdf_password), VmValue::Ref(bytes("0102030405060708")),
-                                             VmValue::Int(2048), VmValue::Int(3), VmValue::Int(20)})
-                                         .ref;
-                CHECK(vm.Model().ReadByteRegion(derived, 0, 20) ==
-                      vm.Model().ReadByteRegion(bytes("e41bf25c2ea77685923a7b4bb231021e7e045ee4"), 0, 20));
+                const auto new_store = [&] {
+                    return direct("Ljava/security/KeyStore;", "getInstance",
+                                  "(Ljava/lang/String;)Ljava/security/KeyStore;",
+                                  {VmValue::Ref(vm.NewStringUtf8("BKS"))})
+                        .ref;
+                };
                 const auto oracle_path =
                     std::filesystem::path(OGPLAY_SOURCE_DIR) / "tests/fixtures/keystore/mixed-api19.bks.b64";
                 REQUIRE(std::filesystem::is_regular_file(oracle_path));
@@ -352,26 +320,22 @@ TEST_CASE("DVM-105/169/175-180 crypto and BKS use BootDex and host libcrypto") {
                 const auto public_input = vm.NewIntrinsicInstance("Ljava/io/ByteArrayInputStream;");
                 direct("Ljava/io/ByteArrayInputStream;", "<init>", "([B)V",
                        {VmValue::Ref(public_input), VmValue::Ref(oracle_array)});
-                const auto public_store =
-                    direct("Ljava/security/KeyStore;", "getInstance", "(Ljava/lang/String;)Ljava/security/KeyStore;",
-                           {VmValue::Ref(vm.NewStringUtf8("BKS"))})
-                        .ref;
-                const auto public_password = chars("storepass");
-                const auto public_key_password = chars("keypass");
+                const auto store = new_store();
+                const auto store_password = chars("storepass");
+                const auto key_password = chars("keypass");
                 const auto public_roots =
-                    vm.ProtectReferences(std::array{public_input, public_store, public_password, public_key_password});
-                invoke(public_store, "load", "(Ljava/io/InputStream;[C)V",
-                       {VmValue::Ref(public_input), VmValue::Ref(public_password)});
-                CHECK(invoke(public_store, "size", "()I", {}).AsInt() == 4);
-                CHECK(invoke(public_store, "isKeyEntry", "(Ljava/lang/String;)Z",
-                             {VmValue::Ref(vm.NewStringUtf8("secret"))})
+                    vm.ProtectReferences(std::array{public_input, store, store_password, key_password});
+                invoke(store, "load", "(Ljava/io/InputStream;[C)V",
+                       {VmValue::Ref(public_input), VmValue::Ref(store_password)});
+                CHECK(invoke(store, "size", "()I", {}).AsInt() == 4);
+                CHECK(invoke(store, "isKeyEntry", "(Ljava/lang/String;)Z", {VmValue::Ref(vm.NewStringUtf8("secret"))})
                           .AsInt() != 0);
                 const auto password_protection = vm.NewIntrinsicInstance("Ljava/security/KeyStore$PasswordProtection;");
                 direct("Ljava/security/KeyStore$PasswordProtection;", "<init>", "([C)V",
-                       {VmValue::Ref(password_protection), VmValue::Ref(public_key_password)});
+                       {VmValue::Ref(password_protection), VmValue::Ref(key_password)});
                 const auto public_entry =
                     invoke(
-                        public_store, "getEntry",
+                        store, "getEntry",
                         "(Ljava/lang/String;Ljava/security/KeyStore$ProtectionParameter;)Ljava/security/KeyStore$Entry;",
                         {VmValue::Ref(vm.NewStringUtf8("secret")), VmValue::Ref(password_protection)})
                         .ref;
@@ -381,10 +345,10 @@ TEST_CASE("DVM-105/169/175-180 crypto and BKS use BootDex and host libcrypto") {
                     direct(
                         "Ljava/security/KeyStore$Builder;", "newInstance",
                         "(Ljava/security/KeyStore;Ljava/security/KeyStore$ProtectionParameter;)Ljava/security/KeyStore$Builder;",
-                        {VmValue::Ref(public_store), VmValue::Ref(password_protection)})
+                        {VmValue::Ref(store), VmValue::Ref(password_protection)})
                         .ref;
                 const auto builder_roots = vm.ProtectReferences(std::array{password_protection, public_entry, builder});
-                CHECK(invoke(builder, "getKeyStore", "()Ljava/security/KeyStore;", {}).ref == public_store);
+                CHECK(invoke(builder, "getKeyStore", "()Ljava/security/KeyStore;", {}).ref == store);
                 CHECK(invoke(builder, "getProtectionParameter",
                              "(Ljava/lang/String;)Ljava/security/KeyStore$ProtectionParameter;",
                              {VmValue::Ref(vm.NewStringUtf8("secret"))})
@@ -402,7 +366,7 @@ TEST_CASE("DVM-105/169/175-180 crypto and BKS use BootDex and host libcrypto") {
                        {VmValue::Ref(protection), VmValue::Ref(handler)});
                 const auto callback_entry =
                     invoke(
-                        public_store, "getEntry",
+                        store, "getEntry",
                         "(Ljava/lang/String;Ljava/security/KeyStore$ProtectionParameter;)Ljava/security/KeyStore$Entry;",
                         {VmValue::Ref(vm.NewStringUtf8("secret")), VmValue::Ref(protection)})
                         .ref;
@@ -411,29 +375,17 @@ TEST_CASE("DVM-105/169/175-180 crypto and BKS use BootDex and host libcrypto") {
                 CHECK(vm.Model().ReadByteRegion(invoke(callback_key, "getEncoded", "()[B", {}).ref, 0, 16) ==
                       vm.Model().ReadByteRegion(bytes("000102030405060708090a0b0c0d0e0f"), 0, 16));
                 CHECK(direct("Lfixture/KeyStoreWorkers;", "exercise", "(Ljava/security/KeyStore;)I",
-                             {VmValue::Ref(public_store)})
+                             {VmValue::Ref(store)})
                           .AsInt() == 40);
-                CHECK(invoke(public_store, "size", "()I", {}).AsInt() == 4);
+                CHECK(invoke(store, "size", "()I", {}).AsInt() == 4);
                 const auto session_output = vm.NewIntrinsicInstance("Ljava/io/FileOutputStream;");
                 direct("Ljava/io/FileOutputStream;", "<init>", "(Ljava/lang/String;)V",
                        {VmValue::Ref(session_output),
                         VmValue::Ref(vm.NewStringUtf8("/data/data/fixture/keystore-session.bks"))});
                 const auto session_output_roots = vm.ProtectReferences(std::array{session_output});
-                invoke(public_store, "store", "(Ljava/io/OutputStream;[C)V",
-                       {VmValue::Ref(session_output), VmValue::Ref(public_password)});
+                invoke(store, "store", "(Ljava/io/OutputStream;[C)V",
+                       {VmValue::Ref(session_output), VmValue::Ref(store_password)});
                 invoke(session_output, "close", "()V", {});
-                const auto oracle_input = vm.NewIntrinsicInstance("Ljava/io/ByteArrayInputStream;");
-                direct("Ljava/io/ByteArrayInputStream;", "<init>", "([B)V",
-                       {VmValue::Ref(oracle_input), VmValue::Ref(oracle_array)});
-                const auto store = vm.NewIntrinsicInstance("Lorg/ogplay/security/BksKeyStoreSpi;");
-                direct("Lorg/ogplay/security/BksKeyStoreSpi;", "<init>", "()V", {VmValue::Ref(store)});
-                const auto store_password = chars("storepass");
-                const auto key_password = chars("keypass");
-                const auto store_roots =
-                    vm.ProtectReferences(std::array{oracle_array, oracle_input, store, store_password, key_password});
-                invoke(store, "engineLoad", "(Ljava/io/InputStream;[C)V",
-                       {VmValue::Ref(oracle_input), VmValue::Ref(store_password)});
-                CHECK(invoke(store, "engineSize", "()I", {}).AsInt() == 4);
                 const auto rejected_load = [&](std::vector<std::byte> candidate, VmObjectRef password) {
                     const auto encoded =
                         vm.Model().NewPrimitiveArray(linker.ResolveDescriptor("[B"), runtime::JniPrimitiveKind::byte,
@@ -442,13 +394,14 @@ TEST_CASE("DVM-105/169/175-180 crypto and BKS use BootDex and host libcrypto") {
                     const auto input = vm.NewIntrinsicInstance("Ljava/io/ByteArrayInputStream;");
                     direct("Ljava/io/ByteArrayInputStream;", "<init>", "([B)V",
                            {VmValue::Ref(input), VmValue::Ref(encoded)});
-                    const auto target = vm.NewIntrinsicInstance("Lorg/ogplay/security/BksKeyStoreSpi;");
-                    direct("Lorg/ogplay/security/BksKeyStoreSpi;", "<init>", "()V", {VmValue::Ref(target)});
+                    const auto target = new_store();
                     const auto roots = vm.ProtectReferences(std::array{encoded, input, target});
-                    const auto result = invoke_result(target, "engineLoad", "(Ljava/io/InputStream;[C)V",
+                    const auto result = invoke_result(target, "load", "(Ljava/io/InputStream;[C)V",
                                                       {VmValue::Ref(input), VmValue::Ref(password)});
                     CHECK(result.exception.IsValid());
-                    CHECK(invoke(target, "engineSize", "()I", {}).AsInt() == 0);
+                    const auto size = invoke_result(target, "size", "()I", {});
+                    REQUIRE(size.exception.IsValid());
+                    CHECK(linker.Class(size.exception_class).descriptor == "Ljava/security/KeyStoreException;");
                 };
                 rejected_load(oracle_bytes, chars("wrong"));
                 auto tampered = oracle_bytes;
@@ -465,14 +418,13 @@ TEST_CASE("DVM-105/169/175-180 crypto and BKS use BootDex and host libcrypto") {
                     const auto input = vm.NewIntrinsicInstance("Ljava/io/ByteArrayInputStream;");
                     direct("Ljava/io/ByteArrayInputStream;", "<init>", "([B)V",
                            {VmValue::Ref(input), VmValue::Ref(encoded)});
-                    const auto unauthenticated = vm.NewIntrinsicInstance("Lorg/ogplay/security/BksKeyStoreSpi;");
-                    direct("Lorg/ogplay/security/BksKeyStoreSpi;", "<init>", "()V", {VmValue::Ref(unauthenticated)});
+                    const auto unauthenticated = new_store();
                     const auto roots = vm.ProtectReferences(std::array{encoded, input, unauthenticated, no_password});
-                    invoke(unauthenticated, "engineLoad", "(Ljava/io/InputStream;[C)V",
+                    invoke(unauthenticated, "load", "(Ljava/io/InputStream;[C)V",
                            {VmValue::Ref(input), VmValue::Ref(no_password)});
-                    CHECK(invoke(unauthenticated, "engineSize", "()I", {}).AsInt() == 4);
+                    CHECK(invoke(unauthenticated, "size", "()I", {}).AsInt() == 4);
                     const auto protected_key =
-                        invoke_result(unauthenticated, "engineGetKey", "(Ljava/lang/String;[C)Ljava/security/Key;",
+                        invoke_result(unauthenticated, "getKey", "(Ljava/lang/String;[C)Ljava/security/Key;",
                                       {VmValue::Ref(vm.NewStringUtf8("secret")), VmValue::Ref(chars("wrong"))});
                     CHECK(protected_key.exception.IsValid());
 
@@ -485,16 +437,15 @@ TEST_CASE("DVM-105/169/175-180 crypto and BKS use BootDex and host libcrypto") {
                     const auto tampered_input = vm.NewIntrinsicInstance("Ljava/io/ByteArrayInputStream;");
                     direct("Ljava/io/ByteArrayInputStream;", "<init>", "([B)V",
                            {VmValue::Ref(tampered_input), VmValue::Ref(tampered_array)});
-                    const auto tampered_store = vm.NewIntrinsicInstance("Lorg/ogplay/security/BksKeyStoreSpi;");
-                    direct("Lorg/ogplay/security/BksKeyStoreSpi;", "<init>", "()V", {VmValue::Ref(tampered_store)});
+                    const auto tampered_store = new_store();
                     const auto tampered_roots =
                         vm.ProtectReferences(std::array{tampered_array, tampered_input, tampered_store});
-                    invoke(tampered_store, "engineLoad", "(Ljava/io/InputStream;[C)V",
+                    invoke(tampered_store, "load", "(Ljava/io/InputStream;[C)V",
                            {VmValue::Ref(tampered_input), VmValue::Ref(no_password)});
-                    CHECK(invoke(tampered_store, "engineSize", "()I", {}).AsInt() == 4);
+                    CHECK(invoke(tampered_store, "size", "()I", {}).AsInt() == 4);
                 }
                 const auto wrong_key =
-                    invoke_result(store, "engineGetKey", "(Ljava/lang/String;[C)Ljava/security/Key;",
+                    invoke_result(store, "getKey", "(Ljava/lang/String;[C)Ljava/security/Key;",
                                   {VmValue::Ref(vm.NewStringUtf8("secret")), VmValue::Ref(chars("wrong"))});
                 CHECK(wrong_key.exception.IsValid());
                 const auto legacy_path =
@@ -513,16 +464,15 @@ TEST_CASE("DVM-105/169/175-180 crypto and BKS use BootDex and host libcrypto") {
                 const auto legacy_input = vm.NewIntrinsicInstance("Ljava/io/ByteArrayInputStream;");
                 direct("Ljava/io/ByteArrayInputStream;", "<init>", "([B)V",
                        {VmValue::Ref(legacy_input), VmValue::Ref(legacy_array)});
-                const auto legacy_store = vm.NewIntrinsicInstance("Lorg/ogplay/security/BksKeyStoreSpi;");
-                direct("Lorg/ogplay/security/BksKeyStoreSpi;", "<init>", "()V", {VmValue::Ref(legacy_store)});
+                const auto legacy_store = new_store();
                 const auto legacy_password = chars("password");
                 const auto legacy_roots =
                     vm.ProtectReferences(std::array{legacy_array, legacy_input, legacy_store, legacy_password});
-                invoke(legacy_store, "engineLoad", "(Ljava/io/InputStream;[C)V",
+                invoke(legacy_store, "load", "(Ljava/io/InputStream;[C)V",
                        {VmValue::Ref(legacy_input), VmValue::Ref(legacy_password)});
-                CHECK(invoke(legacy_store, "engineSize", "()I", {}).AsInt() == 1);
+                CHECK(invoke(legacy_store, "size", "()I", {}).AsInt() == 1);
                 const auto legacy_key =
-                    invoke(legacy_store, "engineGetKey", "(Ljava/lang/String;[C)Ljava/security/Key;",
+                    invoke(legacy_store, "getKey", "(Ljava/lang/String;[C)Ljava/security/Key;",
                            {VmValue::Ref(vm.NewStringUtf8("ssl_test_store")), VmValue::Ref(legacy_password)})
                         .ref;
                 CHECK(vm.StringUtf8(invoke(legacy_key, "getAlgorithm", "()Ljava/lang/String;", {}).ref) == "RSA");
@@ -540,15 +490,14 @@ TEST_CASE("DVM-105/169/175-180 crypto and BKS use BootDex and host libcrypto") {
                 const auto v0_input = vm.NewIntrinsicInstance("Ljava/io/ByteArrayInputStream;");
                 direct("Ljava/io/ByteArrayInputStream;", "<init>", "([B)V",
                        {VmValue::Ref(v0_input), VmValue::Ref(v0_array)});
-                const auto v0_store = vm.NewIntrinsicInstance("Lorg/ogplay/security/BksKeyStoreSpi;");
-                direct("Lorg/ogplay/security/BksKeyStoreSpi;", "<init>", "()V", {VmValue::Ref(v0_store)});
+                const auto v0_store = new_store();
                 const auto v0_roots = vm.ProtectReferences(std::array{v0_array, v0_input, v0_store});
-                invoke(v0_store, "engineLoad", "(Ljava/io/InputStream;[C)V",
+                invoke(v0_store, "load", "(Ljava/io/InputStream;[C)V",
                        {VmValue::Ref(v0_input), VmValue::Ref(legacy_password)});
-                CHECK(invoke(v0_store, "engineSize", "()I", {}).AsInt() == 1);
-                CHECK(invoke(v0_store, "engineContainsAlias", "(Ljava/lang/String;)Z",
-                             {VmValue::Ref(vm.NewStringUtf8("cert"))})
-                          .AsInt() != 0);
+                CHECK(invoke(v0_store, "size", "()I", {}).AsInt() == 1);
+                CHECK(
+                    invoke(v0_store, "containsAlias", "(Ljava/lang/String;)Z", {VmValue::Ref(vm.NewStringUtf8("cert"))})
+                        .AsInt() != 0);
                 const auto unicode_path =
                     std::filesystem::path(OGPLAY_SOURCE_DIR) / "tests/fixtures/keystore/unicode-api19.bks.b64";
                 std::ifstream unicode_stream(unicode_path);
@@ -563,8 +512,7 @@ TEST_CASE("DVM-105/169/175-180 crypto and BKS use BootDex and host libcrypto") {
                 const auto unicode_input = vm.NewIntrinsicInstance("Ljava/io/ByteArrayInputStream;");
                 direct("Ljava/io/ByteArrayInputStream;", "<init>", "([B)V",
                        {VmValue::Ref(unicode_input), VmValue::Ref(unicode_array)});
-                const auto unicode_store = vm.NewIntrinsicInstance("Lorg/ogplay/security/BksKeyStoreSpi;");
-                direct("Lorg/ogplay/security/BksKeyStoreSpi;", "<init>", "()V", {VmValue::Ref(unicode_store)});
+                const auto unicode_store = new_store();
                 const auto unicode_password = vm.Model().NewPrimitiveArray(linker.ResolveDescriptor("[C"),
                                                                            runtime::JniPrimitiveKind::character, 4);
                 for (std::size_t i = 0; i < 4; ++i)
@@ -572,73 +520,50 @@ TEST_CASE("DVM-105/169/175-180 crypto and BKS use BootDex and host libcrypto") {
                                                    std::array<std::uint16_t, 4>{0x5bc6, 0x7801, 0xd83d, 0xdd11}[i]);
                 const auto unicode_roots =
                     vm.ProtectReferences(std::array{unicode_array, unicode_input, unicode_store, unicode_password});
-                invoke(unicode_store, "engineLoad", "(Ljava/io/InputStream;[C)V",
+                invoke(unicode_store, "load", "(Ljava/io/InputStream;[C)V",
                        {VmValue::Ref(unicode_input), VmValue::Ref(unicode_password)});
-                CHECK(invoke(unicode_store, "engineSize", "()I", {}).AsInt() == 1);
-                const auto opaque_store = vm.NewIntrinsicInstance("Lorg/ogplay/security/BksKeyStoreSpi;");
-                direct("Lorg/ogplay/security/BksKeyStoreSpi;", "<init>", "()V", {VmValue::Ref(opaque_store)});
-                invoke(opaque_store, "engineLoad", "(Ljava/io/InputStream;[C)V",
+                CHECK(invoke(unicode_store, "size", "()I", {}).AsInt() == 1);
+                const auto opaque_store = new_store();
+                invoke(opaque_store, "load", "(Ljava/io/InputStream;[C)V",
                        {VmValue::Ref(VmObjectRef{}), VmValue::Ref(VmObjectRef{})});
                 const auto opaque_bytes = bytes("010203");
                 const auto opaque_roots = vm.ProtectReferences(std::array{opaque_store, opaque_bytes});
-                invoke(opaque_store, "engineSetKeyEntry", "(Ljava/lang/String;[B[Ljava/security/cert/Certificate;)V",
+                invoke(opaque_store, "setKeyEntry", "(Ljava/lang/String;[B[Ljava/security/cert/Certificate;)V",
                        {VmValue::Ref(vm.NewStringUtf8("opaque")), VmValue::Ref(opaque_bytes),
                         VmValue::Ref(VmObjectRef{})});
-                CHECK(invoke(opaque_store, "engineIsKeyEntry", "(Ljava/lang/String;)Z",
+                CHECK(invoke(opaque_store, "isKeyEntry", "(Ljava/lang/String;)Z",
                              {VmValue::Ref(vm.NewStringUtf8("opaque"))})
                           .AsInt() != 0);
                 const auto opaque_get =
-                    invoke_result(opaque_store, "engineGetKey", "(Ljava/lang/String;[C)Ljava/security/Key;",
+                    invoke_result(opaque_store, "getKey", "(Ljava/lang/String;[C)Ljava/security/Key;",
                                   {VmValue::Ref(vm.NewStringUtf8("opaque")), VmValue::Ref(key_password)});
                 CHECK(opaque_get.exception.IsValid());
                 CHECK(linker.Class(opaque_get.exception_class).descriptor == "Ljava/lang/RuntimeException;");
                 const auto opaque_output = vm.NewIntrinsicInstance("Ljava/io/ByteArrayOutputStream;");
                 direct("Ljava/io/ByteArrayOutputStream;", "<init>", "()V", {VmValue::Ref(opaque_output)});
-                invoke(opaque_store, "engineStore", "(Ljava/io/OutputStream;[C)V",
+                invoke(opaque_store, "store", "(Ljava/io/OutputStream;[C)V",
                        {VmValue::Ref(opaque_output), VmValue::Ref(store_password)});
                 const auto opaque_encoded = invoke(opaque_output, "toByteArray", "()[B", {}).ref;
                 CHECK(vm.Model().ReadByteRegion(opaque_encoded, 32, 1)[0] == std::byte{3});
                 const auto opaque_input = vm.NewIntrinsicInstance("Ljava/io/ByteArrayInputStream;");
                 direct("Ljava/io/ByteArrayInputStream;", "<init>", "([B)V",
                        {VmValue::Ref(opaque_input), VmValue::Ref(opaque_encoded)});
-                const auto opaque_reloaded = vm.NewIntrinsicInstance("Lorg/ogplay/security/BksKeyStoreSpi;");
-                direct("Lorg/ogplay/security/BksKeyStoreSpi;", "<init>", "()V", {VmValue::Ref(opaque_reloaded)});
+                const auto opaque_reloaded = new_store();
                 const auto opaque_reload_roots =
                     vm.ProtectReferences(std::array{opaque_output, opaque_encoded, opaque_input, opaque_reloaded});
-                invoke(opaque_reloaded, "engineLoad", "(Ljava/io/InputStream;[C)V",
+                invoke(opaque_reloaded, "load", "(Ljava/io/InputStream;[C)V",
                        {VmValue::Ref(opaque_input), VmValue::Ref(store_password)});
-                CHECK(invoke(opaque_reloaded, "engineIsKeyEntry", "(Ljava/lang/String;)Z",
+                CHECK(invoke(opaque_reloaded, "isKeyEntry", "(Ljava/lang/String;)Z",
                              {VmValue::Ref(vm.NewStringUtf8("opaque"))})
                           .AsInt() != 0);
                 const auto failing_output = vm.NewIntrinsicInstance("Lfixture/FailingOutputStream;");
                 direct("Lfixture/FailingOutputStream;", "<init>", "(I)V",
                        {VmValue::Ref(failing_output), VmValue::Int(8)});
                 const auto failing_roots = vm.ProtectReferences(std::array{failing_output});
-                const auto failed_write = invoke_result(opaque_store, "engineStore", "(Ljava/io/OutputStream;[C)V",
+                const auto failed_write = invoke_result(opaque_store, "store", "(Ljava/io/OutputStream;[C)V",
                                                         {VmValue::Ref(failing_output), VmValue::Ref(store_password)});
                 CHECK(failed_write.exception.IsValid());
                 CHECK(linker.Class(failed_write.exception_class).descriptor == "Ljava/io/IOException;");
-                const auto oversized_store = vm.NewIntrinsicInstance("Lorg/ogplay/security/BksKeyStoreSpi;");
-                direct("Lorg/ogplay/security/BksKeyStoreSpi;", "<init>", "()V", {VmValue::Ref(oversized_store)});
-                invoke(oversized_store, "engineLoad", "(Ljava/io/InputStream;[C)V",
-                       {VmValue::Ref(VmObjectRef{}), VmValue::Ref(VmObjectRef{})});
-                const auto one_megabyte = vm.Model().NewPrimitiveArray(linker.ResolveDescriptor("[B"),
-                                                                       runtime::JniPrimitiveKind::byte, 1024 * 1024);
-                const auto oversized_roots = vm.ProtectReferences(std::array{oversized_store, one_megabyte});
-                for (int index = 0; index < 17; ++index) {
-                    invoke(oversized_store, "engineSetKeyEntry",
-                           "(Ljava/lang/String;[B[Ljava/security/cert/Certificate;)V",
-                           {VmValue::Ref(vm.NewStringUtf8("blob" + std::to_string(index))), VmValue::Ref(one_megabyte),
-                            VmValue::Ref(VmObjectRef{})});
-                }
-                const auto oversized_output = vm.NewIntrinsicInstance("Ljava/io/ByteArrayOutputStream;");
-                direct("Ljava/io/ByteArrayOutputStream;", "<init>", "()V", {VmValue::Ref(oversized_output)});
-                const auto oversized_result =
-                    invoke_result(oversized_store, "engineStore", "(Ljava/io/OutputStream;[C)V",
-                                  {VmValue::Ref(oversized_output), VmValue::Ref(store_password)});
-                CHECK(oversized_result.exception.IsValid());
-                CHECK(linker.Class(oversized_result.exception_class).descriptor == "Ljava/io/IOException;");
-                CHECK(vm.Model().ArrayLength(invoke(oversized_output, "toByteArray", "()[B", {}).ref) == 0);
                 const auto load_fixture = [&](const char* relative_path, VmObjectRef password) {
                     std::ifstream stream(std::filesystem::path(OGPLAY_SOURCE_DIR) / relative_path);
                     REQUIRE(stream.good());
@@ -652,10 +577,8 @@ TEST_CASE("DVM-105/169/175-180 crypto and BKS use BootDex and host libcrypto") {
                     const auto input = vm.NewIntrinsicInstance("Ljava/io/ByteArrayInputStream;");
                     direct("Ljava/io/ByteArrayInputStream;", "<init>", "([B)V",
                            {VmValue::Ref(input), VmValue::Ref(encoded)});
-                    const auto loaded = vm.NewIntrinsicInstance("Lorg/ogplay/security/BksKeyStoreSpi;");
-                    direct("Lorg/ogplay/security/BksKeyStoreSpi;", "<init>", "()V", {VmValue::Ref(loaded)});
-                    invoke(loaded, "engineLoad", "(Ljava/io/InputStream;[C)V",
-                           {VmValue::Ref(input), VmValue::Ref(password)});
+                    const auto loaded = new_store();
+                    invoke(loaded, "load", "(Ljava/io/InputStream;[C)V", {VmValue::Ref(input), VmValue::Ref(password)});
                     return loaded;
                 };
                 for (const auto* historical : {"tests/fixtures/keystore/old-pbe-bc146.bks.b64",
@@ -663,49 +586,47 @@ TEST_CASE("DVM-105/169/175-180 crypto and BKS use BootDex and host libcrypto") {
                     CAPTURE(historical);
                     const auto historical_store = load_fixture(historical, store_password);
                     const auto historical_roots = vm.ProtectReferences(std::array{historical_store});
+                    // API 19 BC can load the store but does not register the old/broken PBE variants.
                     const auto historical_key =
-                        invoke(historical_store, "engineGetKey", "(Ljava/lang/String;[C)Ljava/security/Key;",
-                               {VmValue::Ref(vm.NewStringUtf8("secret")), VmValue::Ref(key_password)})
-                            .ref;
-                    CHECK(vm.StringUtf8(invoke(historical_key, "getAlgorithm", "()Ljava/lang/String;", {}).ref) ==
-                          "AES");
-                    CHECK(vm.Model().ArrayLength(invoke(historical_key, "getEncoded", "()[B", {}).ref) == 16);
+                        invoke_result(historical_store, "getKey", "(Ljava/lang/String;[C)Ljava/security/Key;",
+                                      {VmValue::Ref(vm.NewStringUtf8("secret")), VmValue::Ref(key_password)});
+                    REQUIRE(historical_key.exception.IsValid());
+                    CHECK(linker.Class(historical_key.exception_class).descriptor ==
+                          "Ljava/security/UnrecoverableKeyException;");
                 }
-                const auto rebuilt_store = vm.NewIntrinsicInstance("Lorg/ogplay/security/BksKeyStoreSpi;");
-                direct("Lorg/ogplay/security/BksKeyStoreSpi;", "<init>", "()V", {VmValue::Ref(rebuilt_store)});
-                invoke(rebuilt_store, "engineLoad", "(Ljava/io/InputStream;[C)V",
+                const auto rebuilt_store = new_store();
+                invoke(rebuilt_store, "load", "(Ljava/io/InputStream;[C)V",
                        {VmValue::Ref(VmObjectRef{}), VmValue::Ref(VmObjectRef{})});
                 const auto rebuilt_roots = vm.ProtectReferences(std::array{rebuilt_store});
                 for (const auto& expected_key :
                      std::array{std::pair{"secret", "AES"}, std::pair{"rsa", "RSA"}, std::pair{"ec", "EC"}}) {
                     const auto restored =
-                        invoke(store, "engineGetKey", "(Ljava/lang/String;[C)Ljava/security/Key;",
+                        invoke(store, "getKey", "(Ljava/lang/String;[C)Ljava/security/Key;",
                                {VmValue::Ref(vm.NewStringUtf8(expected_key.first)), VmValue::Ref(key_password)})
                             .ref;
                     const auto restored_roots = vm.ProtectReferences(std::array{restored});
                     CHECK(vm.StringUtf8(invoke(restored, "getAlgorithm", "()Ljava/lang/String;", {}).ref) ==
                           expected_key.second);
                     CHECK(invoke(restored, "getEncoded", "()[B", {}).ref.IsValid());
-                    const auto chain = invoke(store, "engineGetCertificateChain",
-                                              "(Ljava/lang/String;)[Ljava/security/cert/Certificate;",
-                                              {VmValue::Ref(vm.NewStringUtf8(expected_key.first))})
-                                           .ref;
-                    invoke(rebuilt_store, "engineSetKeyEntry",
+                    const auto chain =
+                        invoke(store, "getCertificateChain", "(Ljava/lang/String;)[Ljava/security/cert/Certificate;",
+                               {VmValue::Ref(vm.NewStringUtf8(expected_key.first))})
+                            .ref;
+                    invoke(rebuilt_store, "setKeyEntry",
                            "(Ljava/lang/String;Ljava/security/Key;[C[Ljava/security/cert/Certificate;)V",
                            {VmValue::Ref(vm.NewStringUtf8(expected_key.first)), VmValue::Ref(restored),
                             VmValue::Ref(key_password), VmValue::Ref(chain)});
                 }
                 const auto trusted =
-                    invoke(store, "engineGetCertificate", "(Ljava/lang/String;)Ljava/security/cert/Certificate;",
+                    invoke(store, "getCertificate", "(Ljava/lang/String;)Ljava/security/cert/Certificate;",
                            {VmValue::Ref(vm.NewStringUtf8("cert"))})
                         .ref;
-                invoke(rebuilt_store, "engineSetCertificateEntry",
-                       "(Ljava/lang/String;Ljava/security/cert/Certificate;)V",
+                invoke(rebuilt_store, "setCertificateEntry", "(Ljava/lang/String;Ljava/security/cert/Certificate;)V",
                        {VmValue::Ref(vm.NewStringUtf8("cert")), VmValue::Ref(trusted)});
                 const auto bks_output = vm.NewIntrinsicInstance("Ljava/io/ByteArrayOutputStream;");
                 direct("Ljava/io/ByteArrayOutputStream;", "<init>", "()V", {VmValue::Ref(bks_output)});
                 const auto bks_output_roots = vm.ProtectReferences(std::array{bks_output});
-                invoke(rebuilt_store, "engineStore", "(Ljava/io/OutputStream;[C)V",
+                invoke(rebuilt_store, "store", "(Ljava/io/OutputStream;[C)V",
                        {VmValue::Ref(bks_output), VmValue::Ref(store_password)});
                 const auto ogplay_store = invoke(bks_output, "toByteArray", "()[B", {}).ref;
                 const auto encoded_store =
@@ -949,13 +870,17 @@ TEST_CASE("DVM-105/169/175-180 crypto and BKS use BootDex and host libcrypto") {
                     initialize(2);
                     CHECK(read(invoke(zero, "doFinal", "([B)[B", {VmValue::Ref(zero_expected)}).ref) == read(input));
                     initialize(1);
-                    CHECK(read(invoke(zero, "doFinal", "()[B", {}).ref).empty());
+                    const auto empty_block = invoke(zero, "doFinal", "()[B", {}).ref;
+                    const auto empty_root = vm.ProtectReferences(std::array{empty_block});
+                    CHECK(vm.Model().ArrayLength(empty_block) == 16);
                     initialize(2);
-                    CHECK(read(invoke(zero, "doFinal", "()[B", {}).ref).empty());
+                    CHECK(read(invoke(zero, "doFinal", "([B)[B", {VmValue::Ref(empty_block)}).ref).empty());
                     initialize(1);
-                    CHECK(read(invoke(zero, "doFinal", "([B)[B",
-                                      {VmValue::Ref(bytes("6bc1bee22e409f96e93d7e117393172a"))})
-                                   .ref) == read(bytes("7649abac8119b246cee98e9b12e9197d")));
+                    const auto aligned =
+                        invoke(zero, "doFinal", "([B)[B", {VmValue::Ref(bytes("6bc1bee22e409f96e93d7e117393172a"))})
+                            .ref;
+                    REQUIRE(vm.Model().ArrayLength(aligned) == 32);
+                    CHECK(vm.Model().ReadByteRegion(aligned, 0, 16) == read(bytes("7649abac8119b246cee98e9b12e9197d")));
                     initialize(1);
                     expect_exception(
                         raw_invoke(zero, "doFinal", "([BII[BI)I",
@@ -994,13 +919,11 @@ TEST_CASE("DVM-105/169/175-180 crypto and BKS use BootDex and host libcrypto") {
                                             "(ILjava/security/Key;Ljava/security/spec/AlgorithmParameterSpec;)V",
                                             {VmValue::Int(1), VmValue::Ref(key), VmValue::Ref(make_iv("00"))}),
                                  "Ljava/security/InvalidAlgorithmParameterException;");
-                const auto cipher_type = *linker.FindClass("Ljavax/crypto/Cipher;");
-                const auto factory =
-                    *linker.FindDirectMethod(cipher_type, "getInstance", "(Ljava/lang/String;)Ljavax/crypto/Cipher;");
                 for (const auto name : {"AES/GCM/NoPadding", "AES/CTR/PKCS5Padding", "DES/ECB/NoPadding"}) {
                     CAPTURE(std::string(name));
-                    expect_exception(vm.Call(factory, std::array{VmValue::Ref(vm.NewStringUtf8(name))}),
-                                     "Ljava/security/NoSuchAlgorithmException;");
+                    const auto provider =
+                        invoke(make_cipher(name), "getProvider", "()Ljava/security/Provider;", {}).ref;
+                    CHECK(vm.StringUtf8(invoke(provider, "getName", "()Ljava/lang/String;", {}).ref) == "BC");
                 }
                 const auto alias = make_cipher("AES");
                 const auto alias_roots = vm.ProtectReferences(std::array{alias});

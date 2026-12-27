@@ -225,28 +225,24 @@ Posix.mmap/munmap/msync 经 CoreIntrinsicServices 接入进程的 syscall 映射
   native 经 宿主 ICU51，String 正则委托同一路径。
   Charset.availableCharsets 读取宿主 ICU 名称表，返回不区分大小写的不可变 SortedMap；
   Charset/Encoder/Decoder 原样运行 ROM，NativeConverter 使用宿主 ICU，不再保留内置 Charset 替换类。
-- crypto family 只管 provider、JNI 和资源 owner。AES ECB/CBC 的 NoPadding/PKCS5Padding、
-  CBC/ZeroBytePadding 及 CTR/NoPadding 已登记；ZeroBytePadding
-  由 guest Java 适配到 CBC/NoPadding，Cipher 普通方法无 overlay。
-  AndroidOpenSSL 登记 API 19 RSA KeyFactory、KeyPairGenerator、ECB/None 的 NoPadding/PKCS1Padding、
-  NONEwithRSA 和 MD5/SHA1/SHA256/SHA384/SHA512 PKCS#1 v1.5 签名与验签及原版别名。
-  裸 RSA 和 OAEP 由 OGPlayCrypto 的 guest CipherSpi 提供，精确匹配继续由 AndroidOpenSSL 处理。
-  OGPlayCrypto 的 AES KeyGenerator 和 IV AlgorithmParameters、SecretKeyFactory、PBE 规格与
-  PKCS12 SHA-1/AES-256 SPI 同样执行 guest Java。默认 SecureRandom 为 AndroidOpenSSL/SHA1PRNG，
-  与 RSA/TLS 共用宿主 CSPRNG；RAND_load_file 仍经 guest VFS 读取并返回实际字节数。
+- JCA 按 AndroidOpenSSL、DRLCertFactory、BC、Crypto、OGPlayJSSE 的顺序查找服务。
+  AndroidOpenSSL 登记 AES ECB/CBC 的 NoPadding/PKCS5Padding、CTR/NoPadding、HmacSHA1、
+  RSA KeyFactory/KeyPairGenerator、ECB/None 的 NoPadding/PKCS1Padding、NONEwithRSA
+  和 MD5/SHA1/SHA256/SHA384/SHA512 PKCS#1 v1.5 签名与验签及原版别名。
+  BootDex 原版 BC 提供裸 AES、CBC/ZeroBytePadding、AES 密钥生成与 IV 参数、裸 RSA、
+  OAEP、ECDSA、PBE、PBKDF2 和 BKS 等服务。算法和 SPI 状态归 ROM，不覆盖 BC 方法。
+  默认 SecureRandom 为 AndroidOpenSSL/SHA1PRNG，与 RSA/TLS 共用宿主 CSPRNG。
+  RAND_load_file 仍经 guest VFS 读取并返回实际字节数。
   Crypto Provider 仅发布 API19 Harmony SHA1PRNG，注册构造为平台配置边界；算法及播种/
   counter/输出缓存执行原版 BootDex，状态只在 guest 字段/数组。首次显式 seed 可复现字节流；
-  未播种与 generateSeed 通过既有 VFS /dev/urandom 获取熵，失败保真。默认 Provider 顺序不变；
+  未播种与 generateSeed 通过既有 VFS /dev/urandom 获取熵，失败保真。
   不发布 Harmony DSA/完整 Provider，不将 Crypto 别名到 AndroidOpenSSL。
 - API19 原版 NativeCrypto 是 BootDex 唯一定义；宿主只绑定 native，唯一 Declare 显式汇聚
   conscrypt 子目录的能力族。EVP/MD/PKEY/X509/SSL 使用 per-VM 类型化 token 与 owner 字段的
   GC/teardown 清理，已释放字段同步退役；javacrypto 仅平台库身份，不加载 ELF。
-  私有 NativeVerification/NativeKeyStoreCrypto/NativeTrust 同样为宿主 handler。
+  BC OpenSSLDigest 的 ctx 同样由 GC/teardown 释放。私有 NativeTrust 调用宿主信任验证。
 - Certificate/ASN.1/X.509/PKCS7/CertPath、UUID、MessageDigest 普通协议归 BootDex。
-  证书 verify 执行原版方法。RSA 公钥由 KeyFactory 返回含数学参数的 Conscrypt 对象，EC 保留编码公钥。
-  VerifySHA224withRSA 和五种 ECDSA Verify* 仍使用 guest 字段缓存公钥与最多 1 MiB 消息，
-  其他已登记 RSA 签名使用 Conscrypt 的宿主增量 EVP 上下文。
-  SHA-224 摘要由 OGPlayCrypto 复用原版 NativeCrypto 摘要 ABI。
+  证书 verify 执行原版方法。RSA 公钥与签名默认由 Conscrypt 提供，EC 公钥与 ECDSA 由 BC 提供。
 - NativeBN 的 API19 native 由宿主静态 OpenSSL 3.5 BIGNUM 实现；用户确认它属于 libjavacore
   的 java.math，不在 ADR-0066 密码操作范围内。NativeCrypto、RSA、证书与 TLS 的宿主接缝同样使用受检 token。
   `BigIntRuntime` 以 per-VM 受检 token 独占 BIGNUM，GC 的 `native-bignums` 表和 teardown 释放；
@@ -267,18 +263,16 @@ Posix.mmap/munmap/msync 经 CoreIntrinsicServices 接入进程的 syscall 映射
   目标/约束位数上界×limb 立方×64（safe 时 128），上限为 2^33。准入覆盖 4096 位 RSA 模幂/判素和 2048 位生成。
   素数接口回调为 NULL，RAND 来自宿主；3.5 提高判素轮数下限，与 API19 的 OpenSSL 1.0.1 有预期差异。
   宿主 OpenSSL SDK 是受支持宿主的必需依赖；缺失在配置期失败，Linux 恢复构建须提供对应 SDK。
-- 未登记能力明确失败：NativeCrypto 的 ENGINE/EC、CRL 查询及通用 BIO 操作、PSS、MD2withRSA、
-  DSA/EC KeyFactory/KeyPairGenerator/签名生成、AndroidKeyStore、GCM、其他 Cipher transformation、
-  HmacSHA1 之外的 Mac、SHA3、通用 CertPathValidator.PKIX 和撤销检查。BigDecimal 精确解析、
-  具名时区历史、privileged executor、完整 ThreadGroup/反射长尾仍不在范围。
+- Conscrypt 未绑定 ENGINE/EC、CRL 查询及通用 BIO 操作，AndroidOpenSSL 未登记 ECDSA。
+  JCA 不提供 SHA-224、PSS、MD2withRSA、AndroidKeyStore 或 SHA3，BC 注册了 PKIX 服务，通用路径验证与撤销检查未验收。
+  BigDecimal 精确解析、具名时区历史、privileged executor、完整 ThreadGroup/反射长尾仍不在范围。
   TrustManager 路径验证与只读 AndroidCAStore 由 OGPlayJSSE 提供，loopback 客户端 TLS/HTTPS
   已闭合，SSLEngine/server TLS 明确失败。
-- KeyStore/KeyStoreSpi 及公开嵌套类已进入 BootDex；自有 `OGPlayKeyStore` 已注册 BKS 并设为
-  默认类型，BKS v0/v1/v2、标准/历史 key PBE、AES RAW、RSA/EC PKCS#8 与 API19 双向互操作
-  已受检。CallbackHandler 实际取密码、同 store 双线程、磁盘跨 session 重载及应用沙盒隔离
-  已受检；complete 仅指  约定的软件 KeyStore/BKS 与算法集合。提供
-  OGPlayJSSE：PKIX TrustManagerFactory、真实路径验证与只读 AndroidCAStore；`SSLContext`/Socket/Session
-  归原版 Conscrypt，密码及 TLS native 固定宿主 OpenSSL 3.5，默认信任为宿主根；无 guest 引擎。
+- KeyStore 默认类型为 BKS，由原版 BC 处理文件格式、条目及密钥保护。API 19 样本覆盖 v0/v1/v2、
+  AES RAW、RSA/EC PKCS#8 和证书链。旧版 BC 1.46 的 Old/Broken PBE 密钥保护不在支持范围内。
+  持久化经调用方流和 VFS，按应用沙盒隔离。OGPlayJSSE 提供 PKIX TrustManagerFactory、
+  KeyManagerFactory 和只读 AndroidCAStore。SSLContext/Socket/Session 归原版 Conscrypt，
+  TLS native 使用宿主 OpenSSL 3.5，默认信任为宿主根。
 
 ## 验证入口
 

@@ -227,10 +227,9 @@ classpath stream 读取已封存的资源归档，平台库加载仍由现有后
 
 ## 存量 intrinsic 与支持边界
 
-ROM 普通方法应执行原样 Java，宿主实现 native 和进程内服务。
-当前 catalog 仍存在整类定义和普通方法 handler 覆盖，
-链接器的先登记及 merge 路径决定它们如何生效。
-这些是待移除的存量，不能据此增加新的 ROM 替换。
+ROM 普通方法默认执行原样 Java，宿主实现 native 和进程内服务。
+catalog 现存整类替换和普通方法覆盖由链接器先登记及 merge 路径生效，按阶段移除。
+禁止新增整类替换，非 native 方法仅允许符合 [AGENTS.md](../../AGENTS.md) 的宿主加速。
 
 核查入口是 CLI 的 `dexvm dump-surface`，导出实际绑定后对照 ROM class_def、
 own method flags 与 catalog，区分 native、abstract 声明和真正覆盖的方法体。

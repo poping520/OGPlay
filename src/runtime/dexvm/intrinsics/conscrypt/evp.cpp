@@ -235,6 +235,8 @@ void AddEvp(Builder& b) {
     });
     Bind(b, "EVP_MD_size", "(J)I",
          [](Call& c) { return VmValue::Int(EVP_MD_get_size(Md(c, c.arguments[0].AsLong()))); });
+    Bind(b, "EVP_MD_block_size", "(J)I",
+         [](Call& c) { return VmValue::Int(EVP_MD_get_block_size(Md(c, c.arguments[0].AsLong()))); });
     Bind(b, "EVP_DigestInit", "(J)J", [](Call& c) {
         auto p = std::make_shared<Digest>();
         Check(p->value != nullptr, "Ljava/lang/OutOfMemoryError;", "EVP digest context");

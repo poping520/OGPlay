@@ -968,10 +968,18 @@ void HandshakeMutualTls(TlsApp& app, std::uint16_t port, const char* algorithm, 
                             {VmValue::Ref(app.Vm().NewStringUtf8("BKS"))})
                      .ref;
     app.Invoke(store, "load", "(Ljava/io/InputStream;[C)V", {VmValue::Ref(VmObjectRef{}), VmValue::Ref(VmObjectRef{})});
-    auto key = app.Vm().NewIntrinsicInstance("Lorg/ogplay/security/BksPrivateKey;");
-    app.Direct("Lorg/ogplay/security/BksPrivateKey;", "<init>", "(Ljava/lang/String;[B)V",
-               {VmValue::Ref(key), VmValue::Ref(app.Vm().NewStringUtf8(algorithm)),
-                VmValue::Ref(app.Bytes(ReadTlsFixture(pkcs8)))});
+    auto key_factory =
+        app.Direct("Ljava/security/KeyFactory;", "getInstance", "(Ljava/lang/String;)Ljava/security/KeyFactory;",
+                   {VmValue::Ref(app.Vm().NewStringUtf8(algorithm))})
+            .ref;
+    constexpr auto spec_type = "Ljava/security/spec/PKCS8EncodedKeySpec;";
+    auto spec = app.Vm().NewIntrinsicInstance(spec_type);
+    const auto roots = app.Vm().ProtectReferences(std::array{store, key_factory, spec});
+    app.Direct(spec_type, "<init>", "([B)V", {VmValue::Ref(spec), VmValue::Ref(app.Bytes(ReadTlsFixture(pkcs8)))});
+    auto key = app.Invoke(key_factory, "generatePrivate", "(Ljava/security/spec/KeySpec;)Ljava/security/PrivateKey;",
+                          {VmValue::Ref(spec)})
+                   .ref;
+    const auto key_root = app.Vm().ProtectReferences(std::array{key});
     auto chain = app.Vm().Model().NewObjectArray(app.Linker().ResolveDescriptor("[Ljava/security/cert/Certificate;"),
                                                  app.Linker().ResolveDescriptor("Ljava/security/cert/Certificate;"), 1);
     app.Vm().Model().SetObjectElement(chain, 0, app.Certificate(der));

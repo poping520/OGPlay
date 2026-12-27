@@ -369,6 +369,71 @@ TEST_CASE("TLS-01 TrustManagerFactory and AndroidCAStore use the injected pack")
     }
 }
 
+TEST_CASE("API19 BC provides PBKDF2, AES and GC-owned HMAC digests") {
+    for (auto backend : ogplay::test::InterpreterBackends()) {
+        CryptoPrngVm f(backend);
+        const auto providers = f.Static("Ljava/security/Security;", "getProviders", "()[Ljava/security/Provider;");
+        f.RequireOk(providers);
+        const auto list = f.Keep(providers.value.ref);
+        constexpr std::array names{"AndroidOpenSSL", "DRLCertFactory", "BC", "Crypto", "OGPlayJSSE"};
+        REQUIRE(f.model.ArrayLength(list) == static_cast<JniSize>(names.size()));
+        for (std::size_t i = 0; i < names.size(); ++i) {
+            const auto provider = f.model.GetObjectElement(list, static_cast<JniSize>(i));
+            CHECK(f.vm.StringUtf8(f.Invoke(provider, "getName", "()Ljava/lang/String;").ref) == names[i]);
+        }
+
+        const auto bc = VmValue::Ref(f.Keep(f.vm.NewStringUtf8("BC")));
+        const auto get_instance = [&](const char* type, const char* algorithm) {
+            const auto result =
+                f.Static(type, "getInstance", std::string("(Ljava/lang/String;Ljava/lang/String;)") + type,
+                         {VmValue::Ref(f.vm.NewStringUtf8(algorithm)), bc});
+            f.RequireOk(result);
+            return result.value.ref;
+        };
+        const auto read = [&](VmObjectRef array) {
+            return f.model.ReadByteRegion(array, 0, f.model.ArrayLength(array));
+        };
+        const auto baseline = f.vm.GuestNativeResourceCount();
+        const auto factory = f.Keep(get_instance("Ljavax/crypto/SecretKeyFactory;", "PBKDF2WithHmacSHA1"));
+        const auto password =
+            f.Keep(f.Invoke(f.vm.NewStringUtf8("com.kiragames.unblockmefree"), "toCharArray", "()[C").ref);
+        const auto salt = f.Keep(f.Invoke(f.vm.NewStringUtf8("unknown"), "getBytes", "()[B").ref);
+        constexpr auto spec_type = "Ljavax/crypto/spec/PBEKeySpec;";
+        const auto spec = f.Keep(f.vm.NewIntrinsicInstance(spec_type));
+        f.base.Construct(spec, spec_type, "([C[BII)V",
+                         {VmValue::Ref(password), VmValue::Ref(salt), VmValue::Int(2000), VmValue::Int(256)});
+        const auto secret =
+            f.Keep(f.Invoke(factory, "generateSecret", "(Ljava/security/spec/KeySpec;)Ljavax/crypto/SecretKey;",
+                            {VmValue::Ref(spec)})
+                       .ref);
+        const auto encoded = f.Keep(f.Invoke(secret, "getEncoded", "()[B").ref);
+        CHECK(read(encoded) == f.Decode("41ffb8b1980506a66d436ee777d5d1bc6ffa1145b3e3068fdda39ca937377af0"));
+
+        // PBKDF2 drops its HMac after derivation. Its OpenSSLDigest still owns the
+        // context prepared for the next message after the last doFinal.
+        CHECK(f.vm.GuestNativeResourceCount() == baseline + 1);
+        const auto deadline = ogplay::hal::Clock::SteadyTimestampNs() + UINT64_C(5000000000);
+        do {
+            static_cast<void>(f.vm.CollectGarbage("BC HMAC owner dropped"));
+            std::this_thread::yield();
+        } while (f.vm.GuestNativeResourceCount() > baseline && ogplay::hal::Clock::SteadyTimestampNs() < deadline);
+        CHECK(f.vm.GuestNativeResourceCount() == baseline);
+
+        constexpr auto key_type = "Ljavax/crypto/spec/SecretKeySpec;";
+        const auto key = f.Keep(f.vm.NewIntrinsicInstance(key_type));
+        f.base.Construct(key, key_type, "([BLjava/lang/String;)V",
+                         {VmValue::Ref(encoded), VmValue::Ref(f.vm.NewStringUtf8("AES"))});
+        const auto cipher = f.Keep(get_instance("Ljavax/crypto/Cipher;", "AES"));
+        const auto crypt = [&](int mode, VmObjectRef input) {
+            f.Invoke(cipher, "init", "(ILjava/security/Key;)V", {VmValue::Int(mode), VmValue::Ref(key)});
+            return f.Invoke(cipher, "doFinal", "([B)[B", {VmValue::Ref(input)}).ref;
+        };
+        const auto encrypted = f.Keep(crypt(1, salt));
+        CHECK(f.model.ArrayLength(encrypted) == 16);
+        CHECK(read(crypt(2, encrypted)) == read(salt));
+    }
+}
+
 TEST_CASE("DVM-173/174 KeyStore Java closure keeps state in the guest object graph") {
     for (const auto backend : ogplay::test::InterpreterBackends()) {
         Dvm87Vm f(backend);
@@ -383,25 +448,21 @@ TEST_CASE("DVM-173/174 KeyStore Java closure keeps state in the guest object gra
         f.RequireOk(provider);
         const auto provider_name = f.Virtual(provider.value.ref, "getName", "()Ljava/lang/String;");
         f.RequireOk(provider_name);
-        CHECK(f.vm.StringUtf8(provider_name.value.ref) == "OGPlayKeyStore");
+        CHECK(f.vm.StringUtf8(provider_name.value.ref) == "BC");
         f.RequireOk(f.Virtual(public_store.value.ref, "load", "(Ljava/io/InputStream;[C)V",
                               {VmValue::Ref(VmObjectRef{}), VmValue::Ref(VmObjectRef{})}));
-        const auto store = f.vm.NewIntrinsicInstance("Lorg/ogplay/security/BksKeyStoreSpi;");
-        f.Construct(store, "Lorg/ogplay/security/BksKeyStoreSpi;", "()V");
-        f.RequireOk(f.Virtual(store, "engineLoad", "(Ljava/io/InputStream;[C)V",
-                              {VmValue::Ref(VmObjectRef{}), VmValue::Ref(VmObjectRef{})}));
-        auto size = f.Virtual(store, "engineSize", "()I");
+        auto size = f.Virtual(public_store.value.ref, "size", "()I");
         f.RequireOk(size);
         CHECK(size.value.AsInt() == 0);
 
         const auto empty = f.model.NewPrimitiveArray(f.linker.ResolveDescriptor("[B"), JniPrimitiveKind::byte, 0);
         const auto input = f.vm.NewIntrinsicInstance("Ljava/io/ByteArrayInputStream;");
         f.Construct(input, "Ljava/io/ByteArrayInputStream;", "([B)V", {VmValue::Ref(empty)});
-        const auto failed_load = f.Virtual(store, "engineLoad", "(Ljava/io/InputStream;[C)V",
+        const auto failed_load = f.Virtual(public_store.value.ref, "load", "(Ljava/io/InputStream;[C)V",
                                            {VmValue::Ref(input), VmValue::Ref(VmObjectRef{})});
         REQUIRE(failed_load.exception.IsValid());
-        CHECK(f.linker.Class(failed_load.exception_class).descriptor == "Ljava/io/IOException;");
-        size = f.Virtual(store, "engineSize", "()I");
+        CHECK(f.linker.Class(failed_load.exception_class).descriptor == "Ljava/io/EOFException;");
+        size = f.Virtual(public_store.value.ref, "size", "()I");
         f.RequireOk(size);
         CHECK(size.value.AsInt() == 0);
     }
@@ -563,7 +624,7 @@ TEST_CASE("DVM-208 Crypto SHA1PRNG preserves API19 seeded streams and Provider i
         f.RequireOk(generator_result);
         const auto generator = f.Keep(generator_result.value.ref);
         const auto generator_provider = f.Keep(f.Invoke(generator, "getProvider", "()Ljava/security/Provider;").ref);
-        CHECK(f.vm.StringUtf8(f.Invoke(generator_provider, "getName", "()Ljava/lang/String;").ref) == "OGPlayCrypto");
+        CHECK(f.vm.StringUtf8(f.Invoke(generator_provider, "getName", "()Ljava/lang/String;").ref) == "BC");
         for (int i = 0; i < 2; ++i) {
             const auto random = f.NewRandom();
             f.Seed(random, "0001020304050607");

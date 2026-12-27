@@ -7,21 +7,8 @@ namespace ogplay::runtime::dexvm::intrinsics {
 namespace {
 using namespace detail;
 constexpr auto kNative = "Lcom/android/org/conscrypt/NativeCrypto;";
-constexpr auto kVerificationNative = "Lorg/ogplay/security/NativeVerification;";
-constexpr auto kKeyStoreNative = "Lorg/ogplay/security/NativeKeyStoreCrypto;";
 constexpr auto kTrustNative = "Lorg/ogplay/security/NativeTrust;";
 constexpr auto kProvider = "Lcom/android/org/conscrypt/OpenSSLProvider;";
-
-struct SignatureAlgorithm {
-    const char* algorithm;
-    const char* oid;
-};
-
-constexpr SignatureAlgorithm kVerificationSignatures[] = {
-    {"SHA224withRSA", "1.2.840.113549.1.1.14"}, {"SHA1withECDSA", "1.2.840.10045.4.1"},
-    {"SHA224withECDSA", "1.2.840.10045.4.3.1"}, {"SHA256withECDSA", "1.2.840.10045.4.3.2"},
-    {"SHA384withECDSA", "1.2.840.10045.4.3.3"}, {"SHA512withECDSA", "1.2.840.10045.4.3.4"},
-};
 
 VmValue Direct(Interpreter& vm, const char* owner, const char* name, const char* signature, std::vector<VmValue> args) {
     const auto type = vm.Linker().FindClass(owner);
@@ -58,10 +45,9 @@ IntrinsicClassDecl Declare_java_security_Security_Overrides() {
         vm.SetIntrinsicStaticRef("Ljava/security/Security;", "secprops", "Ljava/util/Properties;", props);
         Put(vm, props, "security.provider.1", "com.android.org.conscrypt.OpenSSLProvider");
         Put(vm, props, "security.provider.2", "org.apache.harmony.security.provider.cert.DRLCertFactory");
-        Put(vm, props, "security.provider.3", "org.ogplay.security.OgPlayKeyStoreProvider");
-        Put(vm, props, "security.provider.4", "org.ogplay.security.OgPlayJsseProvider");
-        Put(vm, props, "security.provider.5", "org.ogplay.security.OgPlayCryptoProvider");
-        Put(vm, props, "security.provider.6", "org.apache.harmony.security.provider.crypto.CryptoProvider");
+        Put(vm, props, "security.provider.3", "com.android.org.bouncycastle.jce.provider.BouncyCastleProvider");
+        Put(vm, props, "security.provider.4", "org.apache.harmony.security.provider.crypto.CryptoProvider");
+        Put(vm, props, "security.provider.5", "org.ogplay.security.OgPlayJsseProvider");
         Put(vm, props, "keystore.type", "BKS");
         Put(vm, props, "ssl.TrustManagerFactory.algorithm", "PKIX");
         Put(vm, props, "ssl.KeyManagerFactory.algorithm", "PKIX");
@@ -116,8 +102,6 @@ IntrinsicClassDecl Declare_com_android_org_conscrypt_OpenSSLProvider_Overrides()
                     std::string("com.android.org.conscrypt.OpenSSLCipher$AES$") + mode + "$" + padding);
             }
         }
-        Put(vm, c.receiver, "Cipher.AES/CBC/ZeroBytePadding", "org.ogplay.security.AesCbcZeroBytePadding");
-        Put(vm, c.receiver, "Cipher.AES", "org.ogplay.security.DefaultAes");
         Put(vm, c.receiver, "SecureRandom.SHA1PRNG", "com.android.org.conscrypt.OpenSSLRandom");
         Put(vm, c.receiver, "SecureRandom.SHA1PRNG ImplementedIn", "Software");
         Put(vm, c.receiver, "Mac.HmacSHA1", "com.android.org.conscrypt.OpenSSLMac$HmacSHA1");
@@ -180,35 +164,8 @@ IntrinsicClassDecl Declare_com_android_org_conscrypt_OpenSSLProvider_Overrides()
         };
         for (const auto& [key, value] : rsa_services)
             Put(vm, c.receiver, key, value);
-        for (const auto& entry : kVerificationSignatures) {
-            Put(vm, c.receiver, std::string("Signature.") + entry.algorithm,
-                std::string("org.ogplay.security.Verify") + entry.algorithm);
-            Put(vm, c.receiver, std::string("Alg.Alias.Signature.") + entry.oid, entry.algorithm);
-            Put(vm, c.receiver, std::string("Alg.Alias.Signature.OID.") + entry.oid, entry.algorithm);
-        }
         return VmValue::Void();
     });
-    return std::move(b).Build();
-}
-
-// The bare AES service must not let JCA's fallback silently widen the
-// configured transformation set via engineSetMode on the generic AES SPI.
-IntrinsicClassDecl Declare_org_ogplay_security_DefaultAes_Class() {
-    constexpr auto parent = "Lcom/android/org/conscrypt/OpenSSLCipher$AES$ECB$PKCS5Padding;";
-    auto b = IntrinsicClassBuilder::Class("Lorg/ogplay/security/DefaultAes;", parent);
-    b.Constructor("()V", [](IntrinsicContext& c) {
-        Direct(c.vm, parent, "<init>", "()V", {VmValue::Ref(c.receiver)});
-        return VmValue::Void();
-    });
-    b.OverrideMethod(
-        "checkSupportedMode", "(Lcom/android/org/conscrypt/OpenSSLCipher$Mode;)V",
-        [](IntrinsicContext& c) {
-            const auto mode = InvokeGuest(c.vm, IntrinsicCall(c).NonNullRef(0, "mode"), "name", "()Ljava/lang/String;");
-            if (c.vm.StringUtf8(mode.ref) != "ECB")
-                throw VmJavaThrow{"Ljava/security/NoSuchAlgorithmException;", "AES default service only supports ECB"};
-            return VmValue::Void();
-        },
-        kAccProtected);
     return std::move(b).Build();
 }
 
@@ -229,33 +186,6 @@ IntrinsicClassDecl Declare_com_android_org_conscrypt_OpenSSLCipherContext_Overri
             return VmValue::Void();
         },
         0);
-    return std::move(b).Build();
-}
-
-IntrinsicClassDecl Declare_org_ogplay_security_NativeVerification_Class() {
-    auto b = IntrinsicClassBuilder::Class(kVerificationNative);
-    b.StaticMethod("verify", "([B[B[BLjava/lang/String;)Z", conscrypt::Verify, kAccStatic | kAccNative);
-    return std::move(b).Build();
-}
-
-IntrinsicClassDecl Declare_org_ogplay_security_NativeKeyStoreCrypto_Natives() {
-    auto b = IntrinsicClassBuilder::Class(kKeyStoreNative);
-    b.MergesBootClass();
-    b.StaticMethod(
-        "desEdeCbc", "(Z[B[B[B)[B", [](IntrinsicContext& c) { return conscrypt::KeyStore(c, "desEdeCbc"); },
-        kAccStatic | kAccNative);
-    b.StaticMethod(
-        "decodePrivateKey", "([B)J", [](IntrinsicContext& c) { return conscrypt::KeyStore(c, "decodePrivateKey"); },
-        kAccStatic | kAccNative);
-    b.StaticMethod(
-        "encodePrivateKey", "(J)[B", [](IntrinsicContext& c) { return conscrypt::KeyStore(c, "encodePrivateKey"); },
-        kAccStatic | kAccNative);
-    b.StaticMethod(
-        "privateKeyType", "(J)I", [](IntrinsicContext& c) { return conscrypt::KeyStore(c, "privateKeyType"); },
-        kAccStatic | kAccNative);
-    b.StaticMethod(
-        "freePrivateKey", "(J)V", [](IntrinsicContext& c) { return conscrypt::KeyStore(c, "freePrivateKey"); },
-        kAccStatic | kAccNative);
     return std::move(b).Build();
 }
 
@@ -362,81 +292,15 @@ IntrinsicClassDecl Declare_org_ogplay_security_HostX509TrustManager_Natives() {
         kAccStatic | kAccNative);
     return std::move(b).Build();
 }
-
-IntrinsicClassDecl DeclareVerificationSpiClass(const std::string& algorithm) {
-    auto b =
-        IntrinsicClassBuilder::Class("Lorg/ogplay/security/Verify" + algorithm + ";", "Ljava/security/SignatureSpi;");
-    const auto key = b.BoundInstanceField("encodedKey", "[B", kAccPrivate);
-    const auto buffer = b.BoundInstanceField("message", "Ljava/io/ByteArrayOutputStream;", kAccPrivate);
-    b.Constructor("()V", [](IntrinsicContext&) { return VmValue::Void(); });
-    b.VirtualMethod(
-        "engineInitVerify", "(Ljava/security/PublicKey;)V",
-        [key, buffer, algorithm](IntrinsicContext& c) {
-            IntrinsicCall call(c);
-            const auto pub = call.NonNullRef(0, "public key");
-            const auto data = InvokeGuest(c.vm, pub, "getEncoded", "()[B").ref;
-            if (!data.IsValid()) throw VmJavaThrow{"Ljava/security/InvalidKeyException;", "public key has no encoding"};
-            const auto roots = c.vm.ProtectReferences(std::array{data});
-            Direct(c.vm, kVerificationNative, "verify", "([B[B[BLjava/lang/String;)Z",
-                   {VmValue::Ref(data), VmValue::Ref(VmObjectRef{}), VmValue::Ref(VmObjectRef{}),
-                    VmValue::Ref(c.vm.NewStringUtf8(algorithm))});
-            call.SetRef(key, c.vm.Model().CloneObject(data));
-            call.SetRef(buffer, Construct(c.vm, "Ljava/io/ByteArrayOutputStream;"));
-            return VmValue::Void();
-        },
-        kAccProtected);
-    const auto update = [buffer](IntrinsicContext& c) {
-        IntrinsicCall call(c);
-        const auto stream = call.GetRef(buffer);
-        if (!stream.IsValid()) throw VmJavaThrow{"Ljava/security/SignatureException;", "signature is not initialized"};
-        const auto size = InvokeGuest(c.vm, stream, "size", "()I").AsInt();
-        const auto count = c.arguments.size() == 1 ? 1 : call.Int(2);
-        if (count > 1048576 - size)
-            throw VmJavaThrow{"Ljava/security/SignatureException;", "signature input exceeds 1 MiB limit"};
-        if (c.arguments.size() == 1)
-            InvokeGuest(c.vm, stream, "write", "(I)V", {VmValue::Int(call.Int(0))});
-        else
-            InvokeGuest(c.vm, stream, "write", "([BII)V", {c.arguments[0], c.arguments[1], c.arguments[2]});
-        return VmValue::Void();
-    };
-    b.VirtualMethod("engineUpdate", "(B)V", update, kAccProtected);
-    b.VirtualMethod("engineUpdate", "([BII)V", update, kAccProtected);
-    b.VirtualMethod(
-        "engineVerify", "([B)Z",
-        [key, buffer, algorithm](IntrinsicContext& c) {
-            IntrinsicCall call(c);
-            const auto signature = call.NonNullRef(0, "signature");
-            const auto stream = call.GetRef(buffer);
-            if (!stream.IsValid())
-                throw VmJavaThrow{"Ljava/security/SignatureException;", "signature is not initialized"};
-            const auto bytes = InvokeGuest(c.vm, stream, "toByteArray", "()[B").ref;
-            const auto roots = c.vm.ProtectReferences(std::array{bytes});
-            InvokeGuest(c.vm, stream, "reset", "()V");
-            return Direct(c.vm, kVerificationNative, "verify", "([B[B[BLjava/lang/String;)Z",
-                          {VmValue::Ref(call.GetRef(key)), VmValue::Ref(bytes), VmValue::Ref(signature),
-                           VmValue::Ref(c.vm.NewStringUtf8(algorithm))});
-        },
-        kAccProtected);
-    b.UnimplementedVirtual("engineInitSign", "(Ljava/security/PrivateKey;)V", kAccProtected);
-    b.UnimplementedVirtual("engineSign", "()[B", kAccProtected);
-    b.UnimplementedVirtual("engineSetParameter", "(Ljava/lang/String;Ljava/lang/Object;)V", kAccProtected);
-    b.UnimplementedVirtual("engineGetParameter", "(Ljava/lang/String;)Ljava/lang/Object;", kAccProtected);
-    return std::move(b).Build();
-}
 }  // namespace
 
 void AppendJavaCrypto(std::vector<IntrinsicClassDecl>& catalog, const CoreIntrinsicServices& services) {
     catalog.push_back(Declare_java_security_Security_Overrides());
     catalog.push_back(Declare_com_android_org_conscrypt_OpenSSLProvider_Overrides());
     catalog.push_back(Declare_org_apache_harmony_security_provider_crypto_CryptoProvider_Class());
-    catalog.push_back(Declare_org_ogplay_security_DefaultAes_Class());
     catalog.push_back(Declare_com_android_org_conscrypt_NativeCrypto_Natives(services));
-    catalog.push_back(Declare_org_ogplay_security_NativeVerification_Class());
-    catalog.push_back(Declare_org_ogplay_security_NativeKeyStoreCrypto_Natives());
     catalog.push_back(Declare_org_ogplay_security_NativeTrust_Overrides());
     catalog.push_back(Declare_org_ogplay_security_HostX509TrustManager_Natives());
     catalog.push_back(Declare_com_android_org_conscrypt_OpenSSLCipherContext_Overrides());
-    for (const auto& entry : kVerificationSignatures)
-        catalog.push_back(DeclareVerificationSpiClass(entry.algorithm));
 }
 }  // namespace ogplay::runtime::dexvm::intrinsics

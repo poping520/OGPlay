@@ -251,8 +251,9 @@ Android MessageQueue 的队列等待由此在 VM 线程回收时展开。
   默认被调 handler 保留原有 C++ 行为，应用覆写与 super 调用分别进入覆写和原 handler。
 - 集合、并发、IO/对象流、日期、framework 值类、Throwable、Uri、UUID/JCA、Cipher/证书等普通
   Java 逻辑归 BootDex；字段/数组是唯一状态。native 仅保留受审边界，不得恢复重复 C++ 算法。
-- ROM Java 拥有字段和普通方法，宿主只扩展 native 与进程内服务；现存整类替换和非 native
-  覆盖按阶段移除，新代码不得增加。ROM Looper/Handler 管理消息协议，宿主只提供 native poll/wake。
+- ROM Java 拥有字段和普通方法，宿主实现 native 与进程内服务。存量替换和覆盖按阶段移除，
+  禁止新增整类替换，非 native 方法仅允许符合 [AGENTS.md](../../../AGENTS.md) 的宿主加速。
+  ROM Looper/Handler 管理消息协议，宿主只提供 native poll/wake。
   DatagramPacket 与 DatagramSocket 状态归 ROM（PlainDatagramSocketImpl 经 Posix 收发）。InputSource 的值状态和 Appendable 接口归 ROM；SAX 使用 [BootDex 文本流适配器](../../guest/xml/MODULE.md)。
 - `IoRuntime` 只持文件资源、本地接口查询描述符与增量解码状态，文件仅走注入 `IoFileSystem`；API 19
   File/FIS/FOS/RAF/FileChannelImpl 普通算法来自 BootDex，Posix 文件 native 是唯一入口。

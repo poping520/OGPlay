@@ -139,7 +139,5 @@ struct StreamBio : ConscryptRuntime::Resource {
 void AddX509Io(Builder&);
 void AddX509(Builder&);
 void AddSsl(Builder&);
-VmValue Verify(Call&);
-VmValue KeyStore(Call&, std::string_view);
 VmValue Trust(Call&, std::string_view);
 }  // namespace ogplay::runtime::dexvm::intrinsics::conscrypt

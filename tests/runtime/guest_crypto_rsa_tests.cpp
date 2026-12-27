@@ -147,12 +147,6 @@ constexpr std::string_view kOaepSHA1 =
     "ccbc54bbbd70ab94bd60625de0e3d699fb709165975faf5a42db5d5575f15f0f3b20703c3588be6211b957cfa07671eaafdfc7daa065"
     "e13f57deb4b52bd5c8f07146e033e2178d18a4649d7939189d07d2bdee36ccc97b41b30c822c7c4f70c4f25366667480b93bdc721baa"
     "ab302715dd1685c4815f3e4d4d6d6e03c26d9dad4aead0cae3bc969cc7567d6a0661620de8419cf5";
-constexpr std::string_view kOaepSHA224 =
-    "1a4ae66107c92575b70cc29b4644b99b7ac6a39082cabcf946c87ad1a0ae59cae8a20677641c6f32282a5f0f9d78386d1809d7c985e2"
-    "a50180242d0ce7218a895473319a8e431224aed92bd66400d1b2d1649d2352490a84df09f5e014a9be83ee73f0d7a127e95b39011dbf"
-    "3a18b5368b69aec0405316372590182a1a6e76200ba3d1f925ecf9b9324ec64a463055fdcdb609f0ad9050b26bda26d777fd36571126"
-    "9b9079df9080ee98915f42b80d6a5551d4a9011d99eefbf75de076798711c2272a09770cf202ac9e92b97450fbaf2de14c183105b847"
-    "f4941fd72b634c84073c880a2338af9d518bf142737d17c24426169c5592102dc809e7688e8a4858";
 constexpr std::string_view kOaepSHA256 =
     "6eb444a6e6ad9a63d78419195986f53b109a09ca1fc2bc72c600f0a75be402c65dc05664726298a5dc0fb31b85e7123b8c788abf7f7d"
     "7c09c5d2d42355d3ebb97b605ad2f3bb0e44bd73f90a78345b69b1a73f2803cf1ca68c2a0438a27cb8acf3f9d210521991a656ee750e"
@@ -543,7 +537,7 @@ TEST_CASE("API19 RSA Cipher dispatches exact spellings and handles raw and PKCS1
             }
 
             auto bare = f.Cipher("RSA");
-            CHECK(f.Provider(bare) == "OGPlayCrypto");
+            CHECK(f.Provider(bare) == "BC");
             f.CipherInit(bare, 1, public_key);
             CHECK(f.Call(bare, "getBlockSize", "()I").AsInt() == 255);
             CHECK(f.Read(f.Final(bare, message)) == Hex(kRaw));
@@ -579,8 +573,8 @@ TEST_CASE("API19 RSA OAEP matches OpenSSL vectors and supports independent MGF1 
     constexpr auto spec_init = "(ILjava/security/Key;Ljava/security/spec/AlgorithmParameterSpec;)V";
     constexpr auto params_init = "(ILjava/security/Key;Ljava/security/AlgorithmParameters;)V";
     constexpr std::pair<std::string_view, std::string_view> vectors[] = {
-        {"MD5", kOaepMD5},        {"SHA-1", kOaepSHA1},     {"SHA-224", kOaepSHA224},
-        {"SHA-256", kOaepSHA256}, {"SHA-384", kOaepSHA384}, {"SHA-512", kOaepSHA512},
+        {"MD5", kOaepMD5},        {"SHA-1", kOaepSHA1},     {"SHA-256", kOaepSHA256},
+        {"SHA-384", kOaepSHA384}, {"SHA-512", kOaepSHA512},
     };
     for (auto backend : kBackends) {
         CAPTURE(std::string_view(backend == InterpreterBackend::threaded ? "threaded" : "switch"));
@@ -593,7 +587,7 @@ TEST_CASE("API19 RSA OAEP matches OpenSSL vectors and supports independent MGF1 
             for (const auto& [hash, ciphertext] : vectors) {
                 CAPTURE(hash);
                 auto cipher = f.Cipher(std::string("RSA/ECB/OAEPWith") + std::string(hash) + "AndMGF1Padding");
-                CHECK(f.Provider(cipher) == "OGPlayCrypto");
+                CHECK(f.Provider(cipher) == "BC");
                 f.CipherInit(cipher, 2, priv);
                 CHECK(f.Read(f.Final(cipher, f.Bytes(ciphertext))) == Hex(kMessage));
                 f.CipherInit(cipher, 1, pub);
@@ -622,6 +616,7 @@ TEST_CASE("API19 RSA OAEP matches OpenSSL vectors and supports independent MGF1 
             f.Call(md5_restored, "init", "([B)V", {md5_der});
             f.Call(cipher, "init", params_init, {VmValue::Int(2), priv, md5_restored});
             CHECK(f.Read(f.Final(cipher, f.Bytes(kOaepMD5))) == Hex(kMessage));
+            cipher = f.Cipher("RSA/None/OAEPPadding");
             auto mgf =
                 f.Construct("Ljava/security/spec/MGF1ParameterSpec;", "(Ljava/lang/String;)V", {f.String("SHA-1")});
             auto label = f.Construct(source_type, "([B)V", {f.Bytes("6c6162656c")});
@@ -640,11 +635,11 @@ TEST_CASE("API19 RSA OAEP matches OpenSSL vectors and supports independent MGF1 
                 f.Construct(spec_type, spec_ctor, {f.String("SHA-256"), f.String("unknown"), mgf, label});
             f.Exception(f.TryVirtual(cipher, "init", spec_init, {VmValue::Int(2), priv, unknown_mgf}),
                         "Ljava/security/InvalidAlgorithmParameterException;");
+            cipher = f.Cipher("RSA/None/OAEPPadding");
             f.CipherInit(cipher, 2, priv);
             for (auto malformed : {kOaepLabel, kRaw, std::string_view("01")}) {
                 auto error = f.TryVirtual(cipher, "doFinal", "([B)[B", {f.Bytes(malformed)});
                 f.Exception(error, "Ljavax/crypto/BadPaddingException;");
-                CHECK(error.exception_message == "OAEP decoding error");
             }
             CHECK(f.Read(f.Final(cipher, f.Bytes(kOaepSHA1))) == Hex(kMessage));
         });
@@ -799,7 +794,7 @@ TEST_CASE("API19 RSA private keys restored from BKS sign and decrypt with their 
             auto pub = f.Call(cert, "getPublicKey", "()Ljava/security/PublicKey;");
             auto priv = f.Call(store, "getKey", "(Ljava/lang/String;[C)Ljava/security/Key;", {alias, password});
             CHECK(f.Class(pub) == kRsaPublic);
-            CHECK(f.Class(priv) == kRsaPrivate);
+            CHECK(f.Class(priv) == "Lcom/android/org/bouncycastle/jcajce/provider/asymmetric/rsa/BCRSAPrivateCrtKey;");
             CHECK(f.Read(f.Call(priv, "getEncoded", "()[B")) == test::ReadTlsFixture("client.pkcs8"));
             auto message = f.Bytes(kMessage);
             auto sig = f.Signature("SHA256WithRSA");

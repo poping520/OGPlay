@@ -32,8 +32,10 @@ OGPlay 是安卓老游戏兼容层，不是 Android 模拟器：只实现游戏�
 - 受支持宿主为 macOS、Windows、Android、Linux x64（Linux 基线与阶段见
   `docs/playbook/BUILD-LINUX.md`）和 iOS（普通签名 FastArm、TrollStore/越狱 Dynarmic，范围见 `ios/MODULE.md`，暂不发布版本）。第三方 SDK 是必需依赖，缺失即在配置期失败；不引入可用性宏、
   降级桩或“不可用时失败”分支。
-- ROM 类整类原样运行，宿主只实现 native 和服务接口；不替换 ROM 类，也不用 intrinsic 覆盖 ROM 的
-  非 native 方法。现存的替换和覆盖按阶段移除，新代码不得再引入。
+- ROM 类整类原样运行，宿主只实现 native 和服务接口；不替换 ROM 类。现存的整类替换和非 native
+  覆盖按阶段移除，新代码不得再引入。唯一例外是对 ROM 非 native 方法的宿主加速，须同时满足：
+  有性能数据证明是热点；只做纯计算，不回调 guest，不涉及锁和生命周期；状态只存于 ROM 字段，
+  宿主不留副本；遇到异常或无法判定时执行原版方法；可单独关闭并与原版结果对照，switch 后端始终执行原版。
 - guest 层做薄，能力下沉宿主（guest 代码经解释或翻译执行，越厚越慢）：OGPlay 自有实现默认写在宿主，
   ROM Java 与原版 native/服务之间的接缝由宿主 C++ 直接实现，算法交给宿主库，不为宿主 native 再包一层 guest Java。只有接缝本身必须是 guest 对象时（如 Provider/SPI 注册、
   ROM 无 native 接缝的 Java 适配）才写 `src/guest` 薄胶水，并在 MODULE 写明不能下沉的原因。

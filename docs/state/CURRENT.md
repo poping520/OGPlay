@@ -1,6 +1,6 @@
 # 当前状态
 
-更新：2026-12-24。
+更新：2026-12-27。
 
 本文件是项目当前状态的快照：只写“现在怎样”，不写过程。修改时覆盖对应行，不追加流水；
 跨会话在办事项写入任务单，完成后的过程、验证明细及证据留在提交说明中。能力见 [capabilities.toml](../../capabilities.toml)，
@@ -31,6 +31,8 @@ Linux x64 第一阶段：release CLI 与 dev 单元测试可构建，HAL、WebVi
 
 | 游戏 | 平台 | 到达点 | 阻塞 / 待办 | 任务 |
 | --- | --- | --- | --- | --- |
+| Sandstorm 3.1.1 (`com.gameloft.android.GAND.GloftMCHP`) | macOS | Release/threaded 沙盒副本，片头后到达“TOUCH THE SCREEN TO CONTINUE”标题页，呈现 1,637 帧，退出 0 | 主菜单、关卡内贴图与光照、跨平台未验。证据 `.local/gloftmchp-texcoord/` | 无 |
+| Machinarium (`air.net.machinarium.Machinarium.GP`) | macOS | Release/threaded 全新沙盒触发 Play 登录后进入标题页，8～14 秒呈现计数从 793 增至 1,941，退出 0 | 关卡和跨平台未验。证据 `.local/machinarium-black/after-fix/` | — |
 | Fruit Ninja THD 1.2.0、Backbreaker THD 1.1.0 | Android | Pixel 8 Pro，Tegra 4，独立测试入口加载 Release 原生库，DXT 软解恢复前者菜单、计时模式切水果与得分，后者进入球场，两者退出 0 | 未验完整关卡和长时运行。证据 `.local/dxt/` | — |
 | The Escapists 2 1.10 (`com.team17.escapists2`) | macOS | Release/threaded 存档副本，回答 checkLicenseV2 后越过许可等待黑屏，进入标题，点击开始后显示云存档需登录的提示，呈现 2922 帧、退出 0 | 恢复 V2 验签的重签 APK：关闭授权辅助时验签失败停在许可检查并生成开启建议，开启后本地验签命中 1 次、进入标题；原版签名 APK、关卡与长时运行未验。证据 `.local/escapists2-license-v2/`、`.local/escapists2-license-v2-compat/` | — |
 | 英雄城堡 1.00.14.4 (`com.foursakenmedia.heroesandcastles`) | Windows | Release/threaded 存档副本，显式 Vulkan 恢复 ASTC 贴图，进入战役首关并触发攻击，呈现 2350 帧，其中 GPU 直呈 2347 帧，退出 0 | 默认自动选择 Vulkan，菜单贴图正常（`.local/winvk/auto-hc.png`），手动 D3D11 仍缺贴图，未验通关及长时运行。证据 `.local/winvk/field.log`、`stage5.png` | — |

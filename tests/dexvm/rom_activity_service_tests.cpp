@@ -79,9 +79,19 @@ IntrinsicClassDecl ThreadProbe(const std::shared_ptr<Trace>& trace) {
     return std::move(b).Build();
 }
 
+IntrinsicClassDecl FocusProbe(const std::shared_ptr<Trace>& trace) {
+    auto b = IntrinsicClassBuilder::Class("Lprobe/FocusWindow;", "Landroid/view/IWindow$Stub;");
+    b.Constructor("()V", [](IntrinsicContext&) { return V::Void(); });
+    b.VirtualMethod("windowFocusChanged", "(ZZ)V", [trace](IntrinsicContext& c) {
+        trace->calls.emplace_back(c.arguments[0].AsInt() ? "focusGained" : "focusLost");
+        return V::Void();
+    });
+    return std::move(b).Build();
+}
+
 struct Fixture {
     std::shared_ptr<Trace> trace = std::make_shared<Trace>();
-    AndroidValueVm f{InterpreterBackend::threaded, {ThreadProbe(trace)}, false, nullptr};
+    AndroidValueVm f{InterpreterBackend::threaded, {ThreadProbe(trace), FocusProbe(trace)}, false, nullptr};
     VmObjectRef am{}, thread{};
 
     Fixture() {
@@ -127,14 +137,34 @@ struct Fixture {
         REQUIRE_FALSE(DispatchFixtureMessages(f.vm, *f.context).has_value());
     }
 
-    void AwaitPlayResult() {
+    void AwaitExternalResult() {
         const auto count = trace->result_requests.size();
         AdvanceAndDispatch(999);
         CHECK(trace->result_requests.size() == count);
         AdvanceAndDispatch(1);
+        REQUIRE(f.context->rom_activities->external_cover);
+        Paused(Top());
+        AdvanceAndDispatch(499);
+        CHECK(trace->result_requests.size() == count);
+        AdvanceAndDispatch(1);
         REQUIRE(trace->result_requests.size() == count + 1);
-        AdvanceAndDispatch(1000);
-        CHECK(trace->result_requests.size() == count + 1);
+        CHECK_FALSE(f.context->rom_activities->external_cover);
+        Resumed();
+    }
+
+    WindowId AddFocusedWindow(VmObjectRef token) {
+        const auto binder = f.New("Lprobe/FocusWindow;");
+        const auto root = f.vm.ProtectReferences(std::array{binder});
+        auto& windows = RomWindows(f.context);
+        const auto id = windows.system.Add({.application_token = token.Value()}, true);
+        windows.clients.emplace(binder.Value(), RomWindowState::Client{.window = id, .binder = binder});
+        return id;
+    }
+
+    void Stopped(VmObjectRef token) {
+        f.On(am, "activityStopped",
+             "(Landroid/os/IBinder;Landroid/os/Bundle;Landroid/graphics/Bitmap;Ljava/lang/CharSequence;)V",
+             {V::Ref(token), null, null, null});
     }
 
     void Resumed() { f.On(am, "activityResumed", "(Landroid/os/IBinder;)V", {V::Ref(Top())}); }
@@ -585,8 +615,8 @@ TEST_CASE("Google Play market links resolve and launch without changing the Acti
     const auto for_result = start(7, "android:fragment:store");
     CHECK_FALSE(for_result.exception.IsValid());
     CHECK(x.Top() == caller);
-    REQUIRE(x.trace->calls.size() == calls.size() + 1U);
-    CHECK(x.trace->calls.back() == "scheduleSendResult");
+    CHECK(x.trace->calls == calls);
+    x.AwaitExternalResult();
     CHECK(x.trace->result_whos.back() == std::optional<std::string>{"android:fragment:store"});
     CHECK(x.trace->result_codes.back() == 0);
     CHECK_FALSE(x.trace->result_has_data.back());
@@ -603,7 +633,7 @@ TEST_CASE("Play Store and Play services IntentSenders return a cancelled result 
     const auto caller = x.Top();
     const auto calls = x.trace->calls;
     const auto start = [&](VmObjectRef pending, int request, std::optional<std::string> who = std::nullopt,
-                           VmObjectRef options = VmObjectRef{}, int flags = 0) {
+                           VmObjectRef options = VmObjectRef{}) {
         const auto sender = x.f.On(pending, "getIntentSender", "()Landroid/content/IntentSender;").ref;
         const auto sender_root = x.f.vm.ProtectReferences(std::array{sender});
         return x.f.OnOutcome(x.am, "startActivityIntentSender", intent_sender_signature,
@@ -630,18 +660,9 @@ TEST_CASE("Play Store and Play services IntentSenders return a cancelled result 
     const auto for_result = start(pending, 9001, "android:fragment:signin", options);
     CHECK_FALSE(for_result.exception.IsValid());
     CHECK(for_result.value.AsInt() == 0);
-    x.AwaitPlayResult();
-    CHECK(x.trace->result_requests.back() == 9001);
-    CHECK(x.trace->result_tokens.back() == caller);
-    CHECK(x.Top() == caller);
-    REQUIRE(x.trace->calls.size() == calls.size() + 1U);
-    CHECK(x.trace->calls.back() == "scheduleSendResult");
-    CHECK(x.trace->result_response_codes.back() == -1);
-    CHECK(x.trace->result_whos.back() == std::optional<std::string>{"android:fragment:signin"});
-    CHECK(x.trace->result_codes.back() == 0);
-    CHECK_FALSE(x.trace->result_has_data.back());
     const auto warning = std::string(ogplay::base::kUiDegradedWarningPrefix) + "Activity start transition animation";
     CHECK(std::ranges::any_of(x.f.ledger.Warnings(), [&](const auto& hit) { return hit.id == warning; }));
+    x.AdvanceAndDispatch(200);
     // IabHelper starts BUY_INTENT for a result; Play finishes it with RESULT_CANCELED and RESPONSE_CODE 1.
     const auto purchase = ai::NewGooglePlayActivityIntent(x.f.vm, x.f.context, ai::kPlayStorePackage,
                                                           ai::kPlayStoreBillingActivity, ai::kPlayBillingPurchase);
@@ -650,15 +671,22 @@ TEST_CASE("Play Store and Play services IntentSenders return a cancelled result 
     const auto bought = start(purchase, 10001);
     CHECK_FALSE(bought.exception.IsValid());
     CHECK(bought.value.AsInt() == 0);
-    x.AwaitPlayResult();
-    CHECK(x.trace->result_requests.back() == 10001);
-    CHECK(x.trace->result_tokens.back() == caller);
+    x.AdvanceAndDispatch(800);
+    x.Paused(caller);
+    x.AdvanceAndDispatch(200);
+    CHECK(x.trace->result_requests.empty());
+    x.AdvanceAndDispatch(300);
+    CHECK(x.trace->result_requests == std::vector<int>{9001, 10001});
+    CHECK(x.trace->result_tokens == std::vector<VmObjectRef>{caller, caller});
     CHECK(x.Top() == caller);
-    REQUIRE(x.trace->calls.size() == calls.size() + 2U);
-    CHECK(x.trace->calls.back() == "scheduleSendResult");
-    CHECK(x.trace->result_response_codes.back() == 1);
-    CHECK_FALSE(x.trace->result_whos.back().has_value());
-    CHECK(x.trace->result_codes.back() == 0);
+    auto expected = calls;
+    expected.insert(expected.end(),
+                    {"schedulePauseActivity", "scheduleSendResult", "scheduleSendResult", "scheduleResumeActivity"});
+    CHECK(x.trace->calls == expected);
+    CHECK(x.trace->result_response_codes == std::vector<int>{-1, 1});
+    CHECK(x.trace->result_whos == std::vector<std::optional<std::string>>{"android:fragment:signin", std::nullopt});
+    CHECK(x.trace->result_codes == std::vector<int>{0, 0});
+    CHECK(x.trace->result_has_data == std::vector<bool>{false, true});
 }
 
 TEST_CASE("P3 AMS finishSubActivity matches caller request and resultWho by value") {
@@ -712,6 +740,8 @@ TEST_CASE("Google Play direct sign-in cancels for resultWho without changing the
     x.Start();
     x.Resumed();
     const auto caller = x.Top();
+    const auto window = x.AddFocusedWindow(caller);
+    const auto& windows = RomWindows(x.f.context).system;
     const auto calls = x.trace->calls;
     const auto intent = x.f.New("Landroid/content/Intent;", "(Ljava/lang/String;)V",
                                 {V::Ref(x.f.vm.NewStringUtf8("com.google.android.gms.auth.GOOGLE_SIGN_IN"))});
@@ -755,7 +785,26 @@ TEST_CASE("Google Play direct sign-in cancels for resultWho without changing the
     REQUIRE_FALSE(result.exception.IsValid());
     CHECK(result.value.AsInt() == 0);
     CHECK(x.trace->calls == calls);
-    x.AwaitPlayResult();
+    x.AdvanceAndDispatch(999);
+    CHECK(x.trace->calls == calls);
+    CHECK(windows.Focus() == window);
+    x.AdvanceAndDispatch(1);
+    REQUIRE(x.trace->calls.size() == calls.size() + 2);
+    CHECK_FALSE(windows.Focus().value);
+    x.AdvanceAndDispatch(500);
+    CHECK(x.trace->result_requests.empty());
+    x.Paused(caller);
+    x.AdvanceAndDispatch(499);
+    CHECK(x.trace->result_requests.empty());
+    x.AdvanceAndDispatch(1);
+    REQUIRE(x.trace->result_requests.size() == 1);
+    CHECK(windows.Focus() == window);
+    auto expected = calls;
+    expected.insert(expected.end(), {"schedulePauseActivity", "focusLost", "scheduleSendResult",
+                                     "scheduleResumeActivity", "focusGained"});
+    CHECK(x.trace->calls == expected);
+    CHECK(x.trace->stops.empty());
+    x.Resumed();
     CHECK(x.trace->result_tokens.back() == caller);
     CHECK(x.f.context->rom_activities->stack.size() == 1);
     CHECK(x.Top() == caller);
@@ -764,19 +813,110 @@ TEST_CASE("Google Play direct sign-in cancels for resultWho without changing the
     CHECK(x.trace->result_codes.back() == 0);
     CHECK(x.trace->result_requests.back() == 40962);
     CHECK_FALSE(x.trace->result_has_data.back());
-    CHECK(x.trace->calls.back() == "scheduleSendResult");
     const auto warning = std::string(ogplay::base::kGooglePlayWarningPrefix) + "activity.play_services_sign_in";
     CHECK(std::ranges::any_of(x.f.ledger.Warnings(),
                               [&](const auto& hit) { return hit.id == warning && hit.count == 2; }));
 
     REQUIRE_FALSE(start(40963).exception.IsValid());
+    x.AdvanceAndDispatch(1000);
+    x.Paused(caller);
+    CHECK(x.f.context->rom_activities->external_cover);
     x.f.On(x.am, "finishActivity", "(Landroid/os/IBinder;ILandroid/content/Intent;)Z",
            {V::Ref(caller), V::Int(0), null});
-    x.Paused(caller);
+    x.AdvanceAndDispatch(500);
+    CHECK_FALSE(x.f.context->rom_activities->external_cover);
+    CHECK(x.trace->result_requests == std::vector<int>{40962});
     x.f.On(x.am, "activityDestroyed", "(Landroid/os/IBinder;)V", {V::Ref(caller)});
     REQUIRE(x.f.context->rom_activities->stack.empty());
+}
+
+TEST_CASE("P3 AMS external new task launches cancel before covering the caller") {
+    Fixture x;
+    int mode = 0, flags = 0;
+    SUBCASE("singleInstance caller") {
+        mode = 3;
+    }
+    SUBCASE("NEW_TASK intent") {
+        flags = 0x10000000;
+    }
+    x.Start(mode);
+    x.Resumed();
+    const auto caller = x.Top();
+    const auto window = x.AddFocusedWindow(caller);
+    const auto intent = x.f.New("Landroid/content/Intent;", "(Ljava/lang/String;)V",
+                                {V::Ref(x.f.vm.NewStringUtf8("com.google.android.gms.auth.GOOGLE_SIGN_IN"))});
+    const auto root = x.f.vm.ProtectReferences(std::array{intent});
+    x.f.On(intent, "setPackage", "(Ljava/lang/String;)Landroid/content/Intent;",
+           {V::Ref(x.f.vm.NewStringUtf8("com.google.android.gms"))});
+    x.f.On(intent, "addFlags", "(I)Landroid/content/Intent;", {V::Int(flags)});
+    x.f.context->google_play = true;
+    x.trace->calls.clear();
+    x.f.On(x.am, "startActivity", start_signature,
+           {V::Ref(x.thread), V::Ref(x.f.vm.NewStringUtf8(x.f.context->package_name)), V::Ref(intent), null,
+            V::Ref(caller), null, V::Int(12), V::Int(0), null, null, null});
+    x.AdvanceAndDispatch(999);
+    CHECK(x.trace->calls.empty());
+    x.AdvanceAndDispatch(1);
+    CHECK(x.trace->calls == std::vector<std::string>{"scheduleSendResult", "schedulePauseActivity", "focusLost"});
+    x.Paused(caller);
+    x.AdvanceAndDispatch(500);
+    CHECK(x.trace->calls == std::vector<std::string>{"scheduleSendResult", "schedulePauseActivity", "focusLost",
+                                                     "scheduleResumeActivity", "focusGained"});
+    CHECK(RomWindows(x.f.context).system.Focus() == window);
+    CHECK(x.trace->result_requests == std::vector<int>{12});
+    CHECK(x.trace->result_codes == std::vector<int>{0});
+    CHECK_FALSE(x.trace->result_has_data.back());
+    CHECK(x.trace->stops.empty());
+}
+
+TEST_CASE("P3 AMS host suspend and shutdown during an external Activity cover") {
+    Fixture x;
+    x.Start();
+    x.Resumed();
+    const auto caller = x.Top();
+    const auto intent = x.f.New("Landroid/content/Intent;", "(Ljava/lang/String;)V",
+                                {V::Ref(x.f.vm.NewStringUtf8("com.google.android.gms.auth.GOOGLE_SIGN_IN"))});
+    const auto root = x.f.vm.ProtectReferences(std::array{intent});
+    x.f.On(intent, "setPackage", "(Ljava/lang/String;)Landroid/content/Intent;",
+           {V::Ref(x.f.vm.NewStringUtf8("com.google.android.gms"))});
+    x.f.context->google_play = true;
+    x.f.On(x.am, "startActivity", start_signature,
+           {V::Ref(x.thread), V::Ref(x.f.vm.NewStringUtf8(x.f.context->package_name)), V::Ref(intent), null,
+            V::Ref(caller), null, V::Int(12), V::Int(0), null, null, null});
+    x.trace->calls.clear();
     x.AdvanceAndDispatch(1000);
-    CHECK(x.trace->result_requests == std::vector<int>{40962});
+    REQUIRE(x.f.context->rom_activities->external_cover);
+    x.Paused(caller);
+
+    SUBCASE("suspend delivers once and waits for host resume") {
+        RequestRomActivitySuspend(x.f.vm, x.f.context, true);
+        x.Stopped(caller);
+        x.AdvanceAndDispatch(500);
+        CHECK_FALSE(x.f.context->rom_activities->external_cover);
+        CHECK(x.trace->result_requests == std::vector<int>{12});
+        CHECK(x.trace->calls ==
+              std::vector<std::string>{"schedulePauseActivity", "scheduleStopActivity", "scheduleSendResult"});
+        RequestRomActivitySuspend(x.f.vm, x.f.context, false);
+        CHECK(x.trace->calls.back() == "scheduleResumeActivity");
+        x.Resumed();
+        x.AdvanceAndDispatch(1000);
+        CHECK(x.trace->result_requests == std::vector<int>{12});
+        CHECK(x.f.context->rom_activities->stack.back().resumed);
+    }
+    SUBCASE("shutdown clears the queue and awaits stop confirmation") {
+        using Kind = DexVmAndroidContext::HostActivityRequest::Kind;
+        QueueAndroidActivityRequest(*x.f.context, {Kind::shutdown, {}, {}});
+        PumpAndroidHostRequests(x.f.vm, x.f.context);
+        CHECK_FALSE(x.f.context->rom_activities->external_cover);
+        CHECK(x.f.context->rom_activities->external_results.empty());
+        CHECK_FALSE(x.f.context->activities_stopped_for_shutdown);
+        x.Stopped(caller);
+        PumpAndroidHostRequests(x.f.vm, x.f.context);
+        CHECK(x.f.context->activities_stopped_for_shutdown);
+        x.AdvanceAndDispatch(500);
+        CHECK(x.trace->result_requests.empty());
+        CHECK(x.trace->calls == std::vector<std::string>{"schedulePauseActivity", "scheduleStopActivity"});
+    }
 }
 
 TEST_CASE("P3 AMS implicit Activity resolution respects the requested package") {
@@ -885,6 +1025,7 @@ TEST_CASE("P3 AMS resolves local MIME filters and distinguishes missing targets 
         }
         const auto outcome = start(action);
         REQUIRE_MESSAGE(!outcome.exception.IsValid(), outcome.exception_message);
+        x.AwaitExternalResult();
         CHECK(x.trace->result_tokens == std::vector<VmObjectRef>{caller});
         CHECK(x.trace->result_requests == std::vector<int>{7});
         CHECK(x.trace->result_codes == std::vector<int>{0});

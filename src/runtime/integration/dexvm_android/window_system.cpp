@@ -403,6 +403,7 @@ WindowComposition WindowSystem::Compose(std::vector<WindowLayer> layers, WindowR
 }
 
 WindowId WindowSystem::FocusLocked() const {
+    if (application_covered_) return {};
     auto ordered = Ordered();
     for (const auto id : std::views::reverse(ordered)) {
         const auto& w = Require(id);
@@ -414,6 +415,12 @@ WindowId WindowSystem::FocusLocked() const {
 WindowId WindowSystem::Focus() const {
     std::scoped_lock lock(mutex_);
     return FocusLocked();
+}
+
+std::vector<WindowInputDelivery> WindowSystem::SetApplicationCovered(bool covered) {
+    std::scoped_lock lock(mutex_);
+    application_covered_ = covered;
+    return covered ? CancelTouchLocked() : std::vector<WindowInputDelivery>{};
 }
 
 bool WindowSystem::InTouchMode() const {
@@ -477,6 +484,7 @@ std::vector<WindowInputDelivery> WindowSystem::Dispatch(const AndroidBoundaryInp
     auto event = NormalizeAndroidInput(input);
     std::scoped_lock lock(mutex_);
     std::vector<WindowInputDelivery> deliveries;
+    if (application_covered_) return deliveries;
     if (event.type == AndroidBoundaryInputType::key) {
         const auto focus = FocusLocked();
         if (focus.value) deliveries.push_back(Deliver(focus, event));

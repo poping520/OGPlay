@@ -17,13 +17,22 @@ struct RomActivityState {
         bool suspend_stop_required{};
     };
 
+    struct ExternalResult {
+        std::int64_t ready_at;
+        bool cancel_before_cover;
+        Record result;
+    };
+
     dexvm::VmObjectRef monitor{}, application_thread{}, configuration{};
     int configuration_sequence{};
     std::vector<Record> stack;
     std::deque<DexVmAndroidContext::ActivityCommand> pending;
+    std::deque<ExternalResult> external_results;
+    std::optional<std::int64_t> external_cover_deadline;
     int next_task{2};
     std::set<int> background_tasks;
     bool suspended{}, host_closing{}, exit_requested{};
+    bool external_cover{};
 };
 
 namespace android_intrinsics {

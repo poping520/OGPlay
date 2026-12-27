@@ -109,6 +109,7 @@ public:
     void SetInTouchMode(bool value);
     void UpdateSurfaces(std::span<const SurfaceUpdate> updates);
     void SetApplicationVisible(std::uint32_t token, bool visible);
+    std::vector<WindowInputDelivery> SetApplicationCovered(bool covered);
 
 private:
     struct Window {
@@ -142,6 +143,7 @@ private:
     std::uint32_t next_window_{1};
     std::uint64_t revision_{}, composition_generation_{};
     bool in_touch_mode_{true};
+    bool application_covered_{};
     WindowId touch_target_{};
     std::optional<AndroidBoundaryInput> last_touch_;
     bool drop_touch_tail_{};

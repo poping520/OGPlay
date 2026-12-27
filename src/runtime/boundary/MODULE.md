@@ -118,7 +118,7 @@ API19 桩库要求的 GLES ELF 入口始终可解析；缺后端能力时按 4.4
   alpha-test 与 texture environment 必须被 shader 消费，不能只缓存状态。
 - fixed renderer 支持最多两个启用纹理 stage，独立 coordinate/sampler/matrix/base format，
   支持 MODULATE/REPLACE/ADD/BLEND/DECAL/COMBINE，PREVIOUS 为上一 stage 输出。
-  优先 stage 自有 array；仅单 stage 且全局唯一有效 array 可通用回退，多 stage 不借用坐标。
+  优先使用自有坐标数组，多 stage 不借用坐标。缺少自有数组时，仅单 stage 且全局唯一有效数组可回退借用，否则使用该单元的当前坐标。
   超范围明确失败。light0..7、双面材质、spot/衰减、normalize/rescale-normal 保留实际语义。
 - flat 展开以 primitive 最后顶点提供 provoking 属性；DrawArrays/展开不引入 16 位索引上限。
   point-size array 与 distance attenuation/min/max 由 shader 消费。matrix palette 支持受检

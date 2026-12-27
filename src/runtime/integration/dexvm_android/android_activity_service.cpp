@@ -11,11 +11,6 @@
 #include "catalog.h"
 
 namespace ogplay::runtime::android_intrinsics {
-[[noreturn]] void StopLocalApplication(dx::Interpreter& vm, const Context& context) {
-    context->exit_requested = true;
-    vm.Exit(0);
-}
-
 namespace {
 using V = dx::VmValue;
 using Ref = dx::VmObjectRef;
@@ -196,10 +191,11 @@ void Append(dx::Interpreter& vm, Ref list, Ref item) {
     static_cast<void>(CallAndroidMethod(vm, list, "add", "(Ljava/lang/Object;)Z", {V::Ref(item)}));
 }
 
-void Result(dx::Interpreter& vm, RomActivityState& s, Record r) {
+void Result(dx::Interpreter& vm, RomActivityState& s, Record r, bool external = false) {
     const auto valid = [&] {
         const auto* caller = Find(s, r.caller);
-        return caller && !caller->finishing && !caller->destroying && (!r.token.IsValid() || Find(s, r.token));
+        return caller && !caller->finishing && !caller->destroying && (!r.token.IsValid() || Find(s, r.token)) &&
+               (!external || (s.external_cover && !s.host_closing));
     };
     if (r.request < 0 || !valid()) return;
     const auto refs = vm.ProtectReferences(std::array{r.token, r.caller, r.result_data});
@@ -216,24 +212,62 @@ void Result(dx::Interpreter& vm, RomActivityState& s, Record r) {
     Send(vm, s, "scheduleSendResult", "(Landroid/os/IBinder;Ljava/util/List;)V", {V::Ref(r.caller), V::Ref(list)});
 }
 
-constexpr auto kPlayActivityResult = "Lorg/ogplay/framework/LocalPlayActivityResult;";
-constexpr auto kPlayResultConstructor = "(Landroid/os/IBinder;ILjava/lang/String;Landroid/content/Intent;)V";
-// Allow time to see and dismiss the Play screen. An immediate result can
-// pause/resume the caller before its GL thread has initialized the engine.
-constexpr std::int64_t kPlayCancelDelayMillis = 1000;
+constexpr auto kExternalActivityTimer = "Lorg/ogplay/framework/LocalExternalActivityTimer;";
+constexpr int kNewTask = 0x10000000;
+// Let the caller's GL thread initialize before the external UI takes focus.
+constexpr std::int64_t kExternalOpenDelayMillis = 1000;
+constexpr std::int64_t kExternalCloseDelayMillis = 500;
 
-void PostPlayResult(dx::IntrinsicContext& call, const Context& context, Ref data) {
-    const auto request = call.arguments[6].AsInt();
-    if (request < 0 || !Find(Activities(context), call.arguments[4].ref)) return;
-    auto& vm = call.vm;
-    const auto data_root = vm.ProtectReferences(std::array{data});
-    const auto task = NewPlatformObject(vm, kPlayActivityResult, kPlayResultConstructor,
-                                        {call.arguments[4], call.arguments[6], call.arguments[5], V::Ref(data)});
+void PostExternalActivityTimer(dx::Interpreter& vm, const Context& context, std::int64_t deadline) {
+    const auto task = NewPlatformObject(vm, kExternalActivityTimer, "()V", {});
     const auto root = vm.ProtectReferences(std::array{task});
     const auto handler = NewPlatformObject(vm, "Landroid/os/Handler;", "(Landroid/os/Looper;)V",
                                            {V::Ref(EnsureMainLooper(vm, context))});
-    static_cast<void>(CallAndroidMethod(vm, handler, "postDelayed", "(Ljava/lang/Runnable;J)Z",
-                                        {V::Ref(task), V::Long(kPlayCancelDelayMillis)}));
+    static_cast<void>(
+        CallAndroidMethod(vm, handler, "postAtTime", "(Ljava/lang/Runnable;J)Z", {V::Ref(task), V::Long(deadline)}));
+}
+
+void PostExternalActivityResult(dx::IntrinsicContext& call, const Context& context, Ref data, int flags) {
+    const auto request = call.arguments[6].AsInt();
+    auto& s = Activities(context);
+    const auto caller = call.arguments[4].ref;
+    const auto* owner = Find(s, caller);
+    if (request < 0 || s.host_closing || context->process_stopping || !owner || owner->finishing || owner->destroying)
+        return;
+    Record result;
+    result.caller = caller;
+    result.request = request;
+    result.result_data = data;
+    if (const auto who = call.arguments[5].ref; who.IsValid()) result.result_who = call.vm.StringUtf8(who);
+    // API19 cancels a new-task result before the external UI covers the caller.
+    const bool cancel_before_cover = (flags & kNewTask) || owner->mode == 3;
+    if (cancel_before_cover) result.result_data = Ref{};
+    const auto deadline = context->UptimeMillis() + kExternalOpenDelayMillis;
+    s.external_results.push_back({deadline, cancel_before_cover, std::move(result)});
+    PostExternalActivityTimer(call.vm, context, deadline);
+}
+
+void ClearExternalActivity(RomActivityState& s) {
+    s.external_cover = false;
+    s.external_cover_deadline.reset();
+    s.external_results.clear();
+}
+
+bool ExternalCoverCanClose(const RomActivityState& s) {
+    return s.stack.empty() || (!s.stack.back().launching && !s.stack.back().pausing && !s.stack.back().resumed);
+}
+
+void AdvanceExternalCover(dx::Interpreter& vm, const Context& context, RomActivityState& s) {
+    if (!s.external_cover || s.host_closing || context->process_stopping) return;
+    if (!s.stack.empty() && s.stack.back().resumed) {
+        s.external_cover_deadline.reset();
+        Pause(vm, s, s.stack.back().token);
+        return;
+    }
+    if (s.external_cover_deadline || !ExternalCoverCanClose(s)) return;
+    const auto deadline = context->UptimeMillis() + kExternalCloseDelayMillis;
+    s.external_cover_deadline = deadline;
+    PostExternalActivityTimer(vm, context, deadline);
 }
 
 void Destroy(dx::Interpreter& vm, const Context& context, RomActivityState& s, Ref token) {
@@ -320,13 +354,14 @@ void EnsureConfiguration(dx::Interpreter& vm, RomActivityState& s, Ref token) {
 
 void Resume(dx::Interpreter& vm, const Context& context, RomActivityState& s) {
     EnsureVisibility(vm, context, s);
-    if (s.stack.empty()) return;
+    if (s.stack.empty() || s.external_cover) return;
     const auto token = s.stack.back().token;
     const auto root = vm.ProtectReferences(std::array{token});
     const auto ready = [&] {
         const auto* r = Find(s, token);
-        return r && r == &s.stack.back() && !s.suspended && !s.host_closing && !s.background_tasks.contains(r->task) &&
-               r->visible && !r->finishing && !r->destroying && !r->resumed && !r->launching && !r->pausing;
+        return r && r == &s.stack.back() && !s.suspended && !s.host_closing && !s.external_cover &&
+               !s.background_tasks.contains(r->task) && r->visible && !r->finishing && !r->destroying && !r->resumed &&
+               !r->launching && !r->pausing;
     };
     if (!ready()) return;
     context->requested_activity_orientation.store(s.stack.back().orientation);
@@ -534,7 +569,7 @@ void ApplyOrientation(dx::Interpreter& vm, const Context& context) {
 
 void Drain(dx::Interpreter& vm, const Context& context) {
     auto& s = Activities(context);
-    if (s.pending.empty() || s.host_closing) return;
+    if (s.pending.empty() || s.host_closing || s.suspended || s.external_cover) return;
     if (!s.stack.empty() && (s.stack.back().launching || s.stack.back().pausing)) return;
     if (!s.stack.empty() && s.stack.back().resumed) {
         Pause(vm, s, s.stack.back().token);
@@ -544,7 +579,55 @@ void Drain(dx::Interpreter& vm, const Context& context) {
     s.pending.pop_front();
     Launch(vm, context, cmd);
 }
+
+void DeliverExternalResults(dx::Interpreter& vm, RomActivityState& s, std::int64_t now, bool before_cover) {
+    while (s.external_cover && !s.external_results.empty()) {
+        const auto& next = s.external_results.front();
+        if (next.ready_at > now || (before_cover && !next.cancel_before_cover)) return;
+        auto result = std::move(s.external_results.front().result);
+        s.external_results.pop_front();
+        Result(vm, s, std::move(result), true);
+    }
+}
+
+void RunExternalActivityTimer(dx::Interpreter& vm, const Context& context, RomActivityState& s) {
+    if (s.host_closing || context->process_stopping) return;
+    const auto now = context->UptimeMillis();
+    if (!s.external_cover) {
+        if (s.external_results.empty() || s.external_results.front().ready_at > now) return;
+        s.external_cover = true;
+        DeliverExternalResults(vm, s, now, true);
+        AdvanceExternalCover(vm, context, s);
+        if (s.external_cover) SetRomApplicationCovered(vm, context, true);
+        return;
+    }
+    if (!s.external_cover_deadline || *s.external_cover_deadline > now) return;
+    if (!ExternalCoverCanClose(s)) {
+        s.external_cover_deadline.reset();
+        AdvanceExternalCover(vm, context, s);
+        return;
+    }
+    DeliverExternalResults(vm, s, now, false);
+    if (!s.external_cover) return;
+    s.external_cover_deadline.reset();
+    s.external_cover = false;
+    if (!s.suspended) {
+        if (s.pending.empty())
+            Resume(vm, context, s);
+        else
+            Drain(vm, context);
+    }
+    SetRomApplicationCovered(vm, context, false);
+}
 }  // namespace
+
+[[noreturn]] void StopLocalApplication(dx::Interpreter& vm, const Context& context) {
+    auto& s = Activities(context);
+    const ActivityLock lock(vm, s);
+    ClearExternalActivity(s);
+    context->exit_requested = true;
+    vm.Exit(0);
+}
 
 void SetRomApplicationThread(const Context& context, Ref thread) {
     Activities(context).application_thread = thread;
@@ -565,6 +648,10 @@ void VisitRomActivityRoots(const DexVmAndroidContext& context, const dx::VmRootV
     for (const auto& cmd : s.pending) {
         root(cmd.owner);
         root(cmd.intent);
+    }
+    for (const auto& item : s.external_results) {
+        root(item.result.caller);
+        root(item.result.result_data);
     }
 }
 
@@ -618,8 +705,10 @@ void RequestRomActivitySuspend(dx::Interpreter& vm, const Context& context, bool
                 Stop(vm, context, s, token);
             }
         }
-    } else {
+    } else if (s.external_cover || s.pending.empty()) {
         Resume(vm, context, s);
+    } else {
+        Drain(vm, context);
     }
 }
 
@@ -641,16 +730,12 @@ void AddRomActivityMethods(dx::IntrinsicClassBuilder& b, const Context& context)
                 throw dx::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;", message};
             }
             if (c.arguments[10].ref.IsValid()) RecordUiDegraded(c.vm, "Activity start transition animation");
-            const auto result_who =
-                c.arguments[5].ref.IsValid() ? std::optional{c.vm.StringUtf8(c.arguments[5].ref)} : std::nullopt;
             const std::array args{c.arguments[2]};
             dx::IntrinsicContext resolve{c.vm, c.arguments[4].ref, args};
-            bool play_sign_in = false;
-            auto cmd =
-                ResolveAndroidActivity(resolve, context, c.arguments[6].AsInt(), c.arguments[3].ref, &play_sign_in);
+            auto cmd = ResolveAndroidActivity(resolve, context, c.arguments[6].AsInt(), c.arguments[3].ref);
             if (cmd) {
                 const auto intent_root = c.vm.ProtectReferences(std::array{cmd->intent});
-                cmd->result_who = result_who;
+                if (const auto who = c.arguments[5].ref; who.IsValid()) cmd->result_who = c.vm.StringUtf8(who);
                 const auto flags =
                     cmd->request_code >= 0 ? CallAndroidMethod(c.vm, cmd->intent, "getFlags", "()I").AsInt() : 0;
                 const auto* source = Find(s, cmd->owner);
@@ -661,7 +746,6 @@ void AddRomActivityMethods(dx::IntrinsicClassBuilder& b, const Context& context)
                     throw dx::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;", "Activity custom affinity"};
                 }
                 if (cmd->request_code >= 0) {
-                    constexpr int kNewTask = 0x10000000;
                     const bool receiver = source && !source->finishing;
                     if (!receiver || cmd->launch_mode > 1 || cmd->isolated_source || (flags & kNewTask)) {
                         if (receiver) {
@@ -685,15 +769,9 @@ void AddRomActivityMethods(dx::IntrinsicClassBuilder& b, const Context& context)
                     throw dx::VmJavaThrow{"Ljava/lang/IllegalStateException;", "Activity command budget exhausted"};
                 s.pending.push_back(*cmd);
                 Drain(c.vm, context);
-            } else if (play_sign_in) {
-                PostPlayResult(c, context, Ref{});
             } else if (c.arguments[6].AsInt() >= 0) {
-                // No Activity was launched to deliver a later result.
-                Record store;
-                store.caller = c.arguments[4].ref;
-                store.request = c.arguments[6].AsInt();
-                store.result_who = result_who;
-                Result(c.vm, s, store);
+                const auto flags = CallAndroidMethod(c.vm, c.arguments[2].ref, "getFlags", "()I").AsInt();
+                PostExternalActivityResult(c, context, Ref{}, flags);
             }
             return V::Int(0);
         });
@@ -720,8 +798,12 @@ void AddRomActivityMethods(dx::IntrinsicClassBuilder& b, const Context& context)
             }
             if (c.arguments[9].ref.IsValid()) RecordUiDegraded(c.vm, "Activity start transition animation");
             const auto record = found->second;
+            const auto intent_root = c.vm.ProtectReferences(std::array{record.intent});
+            const auto flags =
+                c.arguments[6].AsInt() >= 0 ? CallAndroidMethod(c.vm, record.intent, "getFlags", "()I").AsInt() : 0;
             const auto data = CancelGooglePlayActivity(c.vm, context, record, c.arguments[6].AsInt());
-            PostPlayResult(c, context, data);
+            const auto mask = c.arguments[7].AsInt();
+            PostExternalActivityResult(c, context, data, (flags & ~mask) | (c.arguments[8].AsInt() & mask));
             return V::Int(0);
         });
     b.VirtualMethod("finishActivity", "(Landroid/os/IBinder;ILandroid/content/Intent;)Z",
@@ -749,11 +831,13 @@ void AddRomActivityMethods(dx::IntrinsicClassBuilder& b, const Context& context)
         } else
             return V::Void();
         EnsureVisibility(c.vm, context, s);
-        StopPaused(c.vm, context, s, c.arguments[0].ref);
+        if (!s.external_cover) StopPaused(c.vm, context, s, c.arguments[0].ref);
         if (auto* r = Find(s, c.arguments[0].ref);
             r && r->resumed &&
-            (r->finishing || s.suspended || !s.pending.empty() || s.background_tasks.contains(r->task)))
+            (r->finishing || s.suspended || (!s.external_cover && !s.pending.empty()) ||
+             s.background_tasks.contains(r->task)))
             Pause(c.vm, s, c.arguments[0].ref);
+        AdvanceExternalCover(c.vm, context, s);
         UpdateForeground(c.vm, context, s);
         return V::Void();
     });
@@ -775,6 +859,7 @@ void AddRomActivityMethods(dx::IntrinsicClassBuilder& b, const Context& context)
                 }
             }
         }
+        AdvanceExternalCover(c.vm, context, s);
         Drain(c.vm, context);
         if (s.pending.empty()) Resume(c.vm, context, s);
         return V::Void();
@@ -811,7 +896,8 @@ void AddRomActivityMethods(dx::IntrinsicClassBuilder& b, const Context& context)
                                     Stop(c.vm, context, s, c.arguments[0].ref);
                             }
                         }
-                        StopPaused(c.vm, context, s, c.arguments[0].ref);
+                        if (!s.external_cover) StopPaused(c.vm, context, s, c.arguments[0].ref);
+                        AdvanceExternalCover(c.vm, context, s);
                         Drain(c.vm, context);
                         UpdateForeground(c.vm, context, s);
                         return V::Void();
@@ -822,12 +908,15 @@ void AddRomActivityMethods(dx::IntrinsicClassBuilder& b, const Context& context)
         if (!std::erase_if(s.stack, [&](const auto& r) { return r.token == c.arguments[0].ref; })) return V::Void();
         EnsureVisibility(c.vm, context, s);
         if (s.stack.empty() && s.pending.empty()) {
+            ClearExternalActivity(s);
+            SetRomApplicationCovered(c.vm, context, false);
             s.exit_requested = true;
             context->exit_requested.store(true);
         } else if (!s.stack.empty()) {
             context->requested_activity_orientation.store(s.stack.back().orientation);
             Resume(c.vm, context, s);
         }
+        AdvanceExternalCover(c.vm, context, s);
         Drain(c.vm, context);
         UpdateForeground(c.vm, context, s);
         return V::Void();
@@ -1144,6 +1233,8 @@ void PumpAndroidHostRequests(dx::Interpreter& vm, const Context& context) {
             state.host_closing = true;
             state.pending.clear();
             RequestRomActivitySuspend(vm, context, true);
+            ClearExternalActivity(state);
+            SetRomApplicationCovered(vm, context, false);
             break;
         }
         }
@@ -1395,9 +1486,10 @@ void RecordSecondaryProcessService(dx::Interpreter& vm, const std::string_view a
 
 }  // namespace
 
-std::optional<DexVmAndroidContext::ActivityCommand>
-ResolveAndroidActivity(dx::IntrinsicContext& call, const Context& context, const std::int32_t request_code,
-                       dx::VmObjectRef resolved_type, bool* play_sign_in) {
+std::optional<DexVmAndroidContext::ActivityCommand> ResolveAndroidActivity(dx::IntrinsicContext& call,
+                                                                           const Context& context,
+                                                                           const std::int32_t request_code,
+                                                                           dx::VmObjectRef resolved_type) {
     if (context->process_stopping) throw dx::VmJavaThrow{"Ljava/lang/IllegalStateException;", "process is stopping"};
     const auto intent = call.arguments[0].ref;
     if (!intent.IsValid()) throw dx::VmJavaThrow{"Ljava/lang/NullPointerException;", "intent is null"};
@@ -1478,7 +1570,6 @@ ResolveAndroidActivity(dx::IntrinsicContext& call, const Context& context, const
                 if (!context->google_play)
                     throw dx::VmJavaThrow{"Landroid/content/ActivityNotFoundException;",
                                           "Play services is not installed"};
-                if (play_sign_in) *play_sign_in = true;
                 RecordGooglePlay(call.vm, "activity.play_services_sign_in");
                 if (auto* logger = call.vm.Log())
                     logger->Write(base::LogLevel::info, "runtime.android.google_play", "user left Play activity", {},
@@ -1566,35 +1657,14 @@ ResolveAndroidActivity(dx::IntrinsicContext& call, const Context& context, const
         package_affinity};
 }
 
-Decl Declare_local_PlayActivityResult_Class(const Context& context) {
+Decl Declare_local_ExternalActivityTimer_Class(const Context& context) {
     auto builder =
-        dx::IntrinsicClassBuilder::Class(kPlayActivityResult, "Ljava/lang/Object;", {"Ljava/lang/Runnable;"});
-    const auto caller = builder.BoundInstanceField("caller", "Landroid/os/IBinder;", dx::kAccPrivate);
-    const auto request = builder.BoundInstanceField("request", "I", dx::kAccPrivate);
-    const auto who = builder.BoundInstanceField("resultWho", "Ljava/lang/String;", dx::kAccPrivate);
-    const auto data = builder.BoundInstanceField("data", "Landroid/content/Intent;", dx::kAccPrivate);
-    builder.Constructor(kPlayResultConstructor, [=](dx::IntrinsicContext& call) {
-        dx::IntrinsicCall fields(call);
-        fields.SetRef(caller, call.arguments[0].ref);
-        fields.SetInt(request, call.arguments[1].AsInt());
-        fields.SetRef(who, call.arguments[2].ref);
-        fields.SetRef(data, call.arguments[3].ref);
-        return V::Void();
-    });
-    builder.VirtualMethod("run", "()V", [=](dx::IntrinsicContext& call) {
-        const ActivityLock lock(call.vm, Activities(context));
-        if (context->process_stopping) return V::Void();
-        auto& s = *context->rom_activities;
-        dx::IntrinsicCall fields(call);
-        const auto token = fields.GetRef(caller);
-        const auto* owner = Find(s, token);
-        if (s.host_closing || !owner || owner->finishing || owner->destroying) return V::Void();
-        Record cancel;
-        cancel.caller = token;
-        cancel.request = fields.GetInt(request);
-        if (const auto name = fields.GetRef(who); name.IsValid()) cancel.result_who = call.vm.StringUtf8(name);
-        cancel.result_data = fields.GetRef(data);
-        Result(call.vm, s, cancel);
+        dx::IntrinsicClassBuilder::Class(kExternalActivityTimer, "Ljava/lang/Object;", {"Ljava/lang/Runnable;"});
+    builder.Constructor("()V", [](dx::IntrinsicContext&) { return V::Void(); });
+    builder.VirtualMethod("run", "()V", [context](dx::IntrinsicContext& call) {
+        auto& s = Activities(context);
+        const ActivityLock lock(call.vm, s);
+        RunExternalActivityTimer(call.vm, context, s);
         return V::Void();
     });
     return std::move(builder).Build();
@@ -1865,15 +1935,15 @@ Decl Declare_local_ActivityService_Class(const Context& context) {
          }) {
         builder.VirtualMethod(name, descriptor, [](dx::IntrinsicContext&) { return dx::VmValue::Void(); });
     }
-    for (const auto& [name, descriptor] : std::array{
-             std::pair{"killAllBackgroundProcesses", "()V"},
-             std::pair{"killBackgroundProcesses", "(Ljava/lang/String;I)V"},
-         }) {
-        builder.VirtualMethod(name, descriptor, [context](dx::IntrinsicContext&) {
+    builder.VirtualMethod("killAllBackgroundProcesses", "()V", [context](dx::IntrinsicContext&) {
+        RequireServicePermission(context, "KILL_BACKGROUND_PROCESSES");
+        return dx::VmValue::Void();
+    });
+    builder.VirtualMethod("killBackgroundProcesses", "(Ljava/lang/String;I)V", [context](dx::IntrinsicContext&) {
+        if (!HoldsPermission(context, "android.permission.RESTART_PACKAGES"))
             RequireServicePermission(context, "KILL_BACKGROUND_PROCESSES");
-            return dx::VmValue::Void();
-        });
-    }
+        return dx::VmValue::Void();
+    });
     for (
         const auto& [name, descriptor] : std::array{
 

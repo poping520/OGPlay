@@ -345,13 +345,11 @@ TEST_CASE("GLES1 single-stage texture coordinate fallback is unique and optional
     CHECK(compatible.ResolveTextureCoordinateUnits(
               std::array<std::uint32_t, 1>{0x84DFU}) ==
           std::array<std::uint32_t, 2>{0x84DFU, 0U});
+    CHECK(compatible.ResolveTextureCoordinateUnits(std::array<std::uint32_t, 1>{0x84C1U}) ==
+          std::array<std::uint32_t, 2>{0x84C1U, 0U});
     compatible.SetEnabled(kGles1TextureCoordArray, 0x84DFU, false);
-    CHECK_THROWS_WITH_AS(
-        static_cast<void>(compatible.ResolveTextureCoordinateUnits(
-            std::array<std::uint32_t, 2>{0x84C1U, 0x84DFU})),
-        "GLES1 multi-stage draw has no texture coordinate array for one "
-        "sampled unit; coordinate arrays cannot be shared",
-        std::runtime_error);
+    CHECK(compatible.ResolveTextureCoordinateUnits(std::array<std::uint32_t, 2>{0x84C1U, 0x84DFU}) ==
+          std::array<std::uint32_t, 2>{0x84C1U, 0x84DFU});
 
     AndroidBoundaryGles1DrawState strict(false);
     strict.SetEnabled(kGles1TextureCoordArray, 0x84C0U, true);

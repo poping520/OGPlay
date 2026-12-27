@@ -393,19 +393,10 @@ AndroidBoundaryGles1DrawState::ResolveTextureCoordinateUnits(
             }
             unique_enabled = candidate;
         }
-        if (!unique_enabled.has_value()) {
+        // GLES 1.1 uses the unit's own current coordinate when its array is disabled.
+        if (texture_units.size() != 1U || !unique_enabled.has_value() || ambiguous) {
             resolved[stage] = texture;
             continue;
-        }
-        if (texture_units.size() != 1U) {
-            throw std::runtime_error(
-                "GLES1 multi-stage draw has no texture coordinate array for "
-                "one sampled unit; coordinate arrays cannot be shared");
-        }
-        if (ambiguous) {
-            throw std::runtime_error(
-                "GLES1 single-stage texture coordinate array fallback is "
-                "ambiguous");
         }
         if (!allow_single_stage_texcoord_fallback_) {
             throw std::runtime_error(

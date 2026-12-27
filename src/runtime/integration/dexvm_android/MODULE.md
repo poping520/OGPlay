@@ -92,7 +92,13 @@ token、Intent 与结果由 AMS 持有至对应确认。宿主关闭复用 suspe
 guest finish 保留实例销毁与最后一个实例销毁后的退出信号。关闭截止时间按宿主稳定 Clock 计。
 启动未安装包的组件或隐式启动无匹配时抛 ActivityNotFoundException。已安装的 Google Play 系统包未建模的启动仍记账拒绝。
 未指定包的 ACTION_CHOOSER 优先匹配本包，否则记录日志和 UI 降级，不显示系统选择框。
-忽略选择框或显式、隐式 HTTP(S) 浏览器时，有结果请求即回送 RESULT_CANCELED；严格 WebView 模式仍拒绝浏览器。
+忽略选择框或显式、隐式 HTTP(S) 浏览器时，有结果请求通过外部界面覆盖回送 RESULT_CANCELED；严格 WebView 模式仍拒绝浏览器。
+覆盖不创建 guest Activity 或栈记录，按半透明界面处理：暂停栈顶并阻断窗口焦点和输入，保留窗口与 Surface。
+API19 立即暂停调用方，本地覆盖通过主 Looper Handler 和统一 Clock 先等 1 秒再暂停，为 Swing Copters 等调用方的 GL 线程留出初始化时间。
+发起方为 singleInstance 或带 FLAG_ACTIVITY_NEW_TASK 时，按 API19 在打开覆盖时先回送取消（data 为 null），再暂停和失焦；
+若届时已有覆盖，则随该次覆盖关闭时派发。
+若栈顶正在启动，等它恢复后再暂停。确认暂停后等 500 ms，将到期的结果按启动顺序派发，再处理待启动项或恢复栈顶，最后归还焦点。
+宿主挂起时仍可结束覆盖并回送结果，栈顶等宿主恢复。调用方已结束或正在结束时丢弃其结果，宿主关闭或进程停止时清空覆盖及结果队列。
 不启动其他应用进程，不提供跨进程 Binder 及系统任务管理。
 AMS handleApplicationCrash 记录异常类、消息与抛出位置，并经 ledger warning 记账后返回；
 不在服务内杀进程，后续退出由 ROM RuntimeInit 负责。
@@ -305,8 +311,8 @@ Firebase 远程、Dynamite 模块等其他 GMS 能力以及真实授权、购买
 | com.google.android.gsf | 已安装、用户停用 | 不存在，单包查询 NameNotFound |
 | com.google.android.gms | 已安装、启用的系统包；UID 10003、versionCode 233013000、versionName 23.30.13 (000300-552628474)、/system/priv-app/PrebuiltGmsCore.apk；复用 vending 证书，客户端版本检查得 SUCCESS | 不存在，单包查询 NameNotFound |
 | LVL / IAB v3 / IAB v2 | queryIntentServices/resolveService 发布 vending 已声明服务，绑定本地服务；LVL 按设置回答（默认签名无效，可显式接受本地已授权响应），计费可用但购买一律取消（可按会话恢复为计费不可用） | 查询为空、绑定失败，LVL 客户端走 RETRY |
-| market: VIEW | 解析为 exported/enabled 的 LaunchUrlHandlerActivity（DEFAULT/BROWSABLE）；启动记录 kind=play_store、scheme/host 后静默成功，不切换 Activity；for-result 随即回送 RESULT_CANCELED | 解析为空，启动抛 ActivityNotFoundException |
-| Play 游戏 / Plus / 登录 | 服务可查询、可绑定；连接回调 SIGN_IN_REQUIRED，附 GMS 账号选择 PendingIntent；启动它或直接以 GOOGLE_SIGN_IN action 并 setPackage(com.google.android.gms) 启动时，记录 kind=play_services_sign_in，不入栈；for-result 延迟 1 秒回送 RESULT_CANCELED、null data 并保留 resultWho，不添加未经真机基线确认的 12501 errorCode | 查询为空、绑定失败；直接登录启动抛 ActivityNotFoundException |
+| market: VIEW | 解析为 exported/enabled 的 LaunchUrlHandlerActivity（DEFAULT/BROWSABLE）；启动记录 kind=play_store、scheme/host 后静默成功；for-result 经外部界面覆盖回送 RESULT_CANCELED | 解析为空，启动抛 ActivityNotFoundException |
+| Play 游戏 / Plus / 登录 | 服务可查询、可绑定；连接回调 SIGN_IN_REQUIRED，附 GMS 账号选择 PendingIntent；启动它或直接以 GOOGLE_SIGN_IN action 并 setPackage(com.google.android.gms) 启动时，记录 kind=play_services_sign_in；for-result 经外部界面覆盖回送 RESULT_CANCELED、null data 并保留 resultWho，不添加未经真机基线确认的 12501 errorCode | 查询为空、绑定失败；直接登录启动抛 ActivityNotFoundException |
 | Drive / AppState | 与 Play 游戏相同，未登录，连接回调 SIGN_IN_REQUIRED | 查询为空、绑定失败 |
 | GMS 定位 | 服务可查询、可绑定，无需登录即连接成功；按定位关闭回答，永不产生位置、活动识别或围栏事件 | 查询为空、绑定失败 |
 | Google 账户 / 安装来源 | 零账户 / 当前 APK 的 installer 默认 null，可按上表修改 | 同左 |
@@ -329,7 +335,7 @@ Drive（`com.google.android.gms.drive.ApiService.START`）和 AppState（`com.go
 按 API 方法与 getService 46）只读取接口令牌和首个 IGmsCallbacks Binder，回包 writeNoException 后同步调用其
 onPostInitComplete（事务 1）：状态 4、无服务 Binder、Bundle 的 `pendingIntent` 为 GMS 所有的 Activity
 PendingIntent（组件 AccountPickerActivity，getTargetPackage 为 GMS，UID 10003）。该 PendingIntent 经
-startActivityIntentSender 或 send 启动均不创建 Activity：请求码 ≥0 时延迟 1 秒向调用 Activity 回送 RESULT_CANCELED；
+startActivityIntentSender 或 send 启动均不创建 Activity。请求码 ≥0 时经外部界面覆盖向调用 Activity 回送 RESULT_CANCELED。
 GameHelper 等客户端据此记为用户取消登录，不弹错误框。
 GMS 定位（`com.google.android.location.internal.GoogleLocationManagerService`，action 加 `.START`）使用同一 broker 协议，
 但回状态 0、`IGoogleLocationManagerService` 本地 Binder 和 null Bundle。GMS 可用时定位连接不得失败：真机客户端只在
@@ -337,8 +343,8 @@ GMS 缺席时失败，而且会先检查可用性，部分 SDK 的失败监听�
 最近位置（7、21）、可用性（34）和最近活动（64）返回 null；位置更新和活动识别的登记、取消（5、6、8～11、20、52、53）
 直接成功；59 和 67 经 IFusedLocationProviderCallback 回 SUCCESS；围栏增删（1、2、3、57）经 IGeofencerCallbacks
 回 GEOFENCE_NOT_AVAILABLE（1000）。其他事务记 `google_play.location.<事务号>` 未实现并抛 UnsupportedOperationException。
-Play 登录和购买的 Activity 结果由主 Looper 的 Handler 延迟 1 秒投递，调用方已退出或正在结束、宿主关闭或进程停止时丢弃。
-商店链接仍立即回送，v2 取消广播与启动记账、日志不延迟。
+请求码 ≥0 的 Play 登录、购买、付费墙和商店链接按 Activity 栈的外部界面覆盖流程处理。
+请求码 <0 时不触发覆盖或焦点变化。v2 取消广播与启动记账、日志在启动时发出。
 创建者为商店或 GMS 的 PendingIntent（登录 kind=play_services_sign_in、
 v3 BUY_INTENT kind=play_billing_purchase、v2 PURCHASE_INTENT kind=play_market_purchase）经
 startIntentSender 或 send 启动均不创建 Activity。v3 购买以 RESULT_CANCELED 加 RESPONSE_CODE=1 的 Intent
@@ -452,6 +458,8 @@ DownloadProvider 进程、DownloadService、系统通知栏 UI、跨应用下载
 ## UI、Surface 与输入
 
 WMS 在单逻辑显示上管理应用窗口、子窗口及 Toast 的 frame、层级、焦点、可见性和输入通道。
+外部界面覆盖期间没有应用窗口获得焦点（对应 API19 WMS 的 mFocusedApp 语义）。打开时取消正在进行的触摸，
+期间丢弃新输入，关闭后触摸从下一次 DOWN 恢复。焦点变化走现有 WMS 回调。
 同 app token 的 base application 放在既有 Dialog 之下，子窗口沿所属根窗口排序。
 本地服务前台通知按 token 和 ComponentName 验证，非零 id 配 null 通知抛 IAE；通知展示调用 RecordUiDegraded。
 AMS 结束 Activity 时先隐藏其 app token，再调度 pause、stop 和 destroy。宿主关闭沿 suspend 隐藏

@@ -182,6 +182,72 @@ TEST_CASE("GLES1 high sampled unit uses the unique unit-zero coordinate array") 
     fixture.boundary.CloseManagedSurface();
 }
 
+TEST_CASE("GLES1 multi-stage draw uses the current coordinate of a unit without an array") {
+    if (!ogplay::gles::IsNativeAngleEglAvailable()) return;
+    using namespace ogplay::runtime::detail;
+    BoundaryFixture fixture;
+    fixture.boundary.OpenManagedSurface();
+    constexpr auto gles1 = "libGLESv1_CM.so";
+    CHECK(fixture.Call(gles1, "glViewport", {0U, 0U, 4U, 3U}) == 0U);
+
+    const auto names = fixture.output.Add(0x300U);
+    CHECK(fixture.Call(gles1, "glGenTextures", {2U, names.Value()}) == 0U);
+    const auto pixels = fixture.output.Add(0x320U);
+    for (std::uint32_t unit = 0; unit < 2U; ++unit) {
+        const auto texture = fixture.bus.Read32(names.Add(unit * 4U), 1U);
+        REQUIRE(texture != 0U);
+        CHECK(fixture.Call("libGLESv2.so", "glActiveTexture", {0x84C0U + unit}) == 0U);
+        CHECK(fixture.Call(gles1, "glBindTexture", {0x0DE1U, texture}) == 0U);
+        CHECK(fixture.Call(gles1, "glTexParameteri", {0x0DE1U, 0x2800U, 0x2600U}) == 0U);
+        CHECK(fixture.Call(gles1, "glTexParameteri", {0x0DE1U, 0x2801U, 0x2600U}) == 0U);
+        // RGBA8: white on unit 0, green then red on unit 1.
+        fixture.bus.Write32(pixels, unit == 0U ? 0xFFFFFFFFU : 0xFF00FF00U, 1U);
+        fixture.bus.Write32(pixels.Add(4U), unit == 0U ? 0xFFFFFFFFU : 0xFF0000FFU, 1U);
+        fixture.bus.Write32(fixture.stack, 1U, 1U);
+        fixture.bus.Write32(fixture.stack.Add(4U), 0U, 1U);
+        fixture.bus.Write32(fixture.stack.Add(8U), 0x1908U, 1U);
+        fixture.bus.Write32(fixture.stack.Add(12U), 0x1401U, 1U);
+        fixture.bus.Write32(fixture.stack.Add(16U), pixels.Value(), 1U);
+        CHECK(fixture.Call(gles1, "glTexImage2D", {0x0DE1U, 0U, 0x1908U, 2U}) == 0U);
+        CHECK(fixture.Call(gles1, "glEnable", {0x0DE1U}) == 0U);
+    }
+    CHECK(fixture.Call(gles1, "glTexEnvi", {kGles1TextureEnvironment, kGles1TextureEnvironmentMode, 0x1E01U}) == 0U);
+    fixture.bus.Write32(fixture.stack, std::bit_cast<std::uint32_t>(1.0F), 1U);
+    CHECK(fixture.Call(gles1, "glMultiTexCoord4f", {0x84C1U, std::bit_cast<std::uint32_t>(0.75F), 0U, 0U}) == 0U);
+
+    const auto vertices = fixture.output.Add(0x380U);
+    constexpr std::array vertex_values{-1.0F, -1.0F, 1.0F, -1.0F, 0.0F, 1.0F};
+    fixture.memory.Write(vertices, std::as_bytes(std::span{vertex_values}), 1U);
+    const auto texcoords = fixture.output.Add(0x3C0U);
+    constexpr std::array coordinate_values{0.25F, 0.0F, 0.25F, 0.0F, 0.25F, 0.0F};
+    fixture.memory.Write(texcoords, std::as_bytes(std::span{coordinate_values}), 1U);
+    const auto indices = fixture.output.Add(0x3E0U);
+    constexpr std::array index_values{std::byte{0}, std::byte{1}, std::byte{2}};
+    fixture.memory.Write(indices, index_values, 1U);
+    CHECK(fixture.Call(gles1, "glVertexPointer", {2U, 0x1406U, 0U, vertices.Value()}) == 0U);
+    CHECK(fixture.Call(gles1, "glEnableClientState", {kGles1VertexArray}) == 0U);
+    CHECK(fixture.Call(gles1, "glClientActiveTexture", {0x84C0U}) == 0U);
+    CHECK(fixture.Call(gles1, "glTexCoordPointer", {2U, 0x1406U, 0U, texcoords.Value()}) == 0U);
+    CHECK(fixture.Call(gles1, "glEnableClientState", {kGles1TextureCoordArray}) == 0U);
+    CHECK(fixture.Call(gles1, "glClear", {0x00004000U}) == 0U);
+    CHECK(fixture.Call(gles1, "glDrawElements", {0x0004U, 3U, 0x1401U, indices.Value()}) == 0U);
+    fixture.boundary.PresentManagedSurface();
+    const auto frame = fixture.boundary.TakeLatestFrame();
+    REQUIRE(frame.has_value());
+    bool found_red_pixel{};
+    bool found_green_pixel{};
+    for (std::size_t pixel = 0; pixel < frame->rgba8.size(); pixel += 4U) {
+        const auto red = frame->rgba8[pixel];
+        const auto green = frame->rgba8[pixel + 1U];
+        const auto blue = frame->rgba8[pixel + 2U];
+        found_red_pixel |= red > 200U && green < 20U && blue < 20U;
+        found_green_pixel |= green > 200U && red < 20U && blue < 20U;
+    }
+    CHECK(found_red_pixel);
+    CHECK_FALSE(found_green_pixel);
+    fixture.boundary.CloseManagedSurface();
+}
+
 TEST_CASE("GLES1 cube map textures bind upload and sample the fixed pipeline") {
     BoundaryFixture fixture;
     if (!ogplay::gles::IsNativeAngleEglAvailable()) return;

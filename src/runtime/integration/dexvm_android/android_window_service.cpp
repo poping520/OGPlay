@@ -61,9 +61,11 @@ void FocusChanged(dx::Interpreter& vm, const Context& context, RomWindowState& s
 RomWindowState& RomWindows(const Context& context) {
     if (!context->rom_windows) {
         context->rom_windows = std::make_shared<RomWindowState>(context->surface_width, context->surface_height);
-        if (context->rom_activities)
+        if (context->rom_activities) {
             for (const auto& r : context->rom_activities->stack)
                 context->rom_windows->system.SetApplicationVisible(r.token.Value(), r.visible);
+            context->rom_windows->system.SetApplicationCovered(context->rom_activities->external_cover);
+        }
     }
     return *context->rom_windows;
 }
@@ -91,6 +93,14 @@ void SetRomApplicationVisibility(dx::Interpreter& vm, const Context& context, dx
     const auto focus = s.system.Focus();
     if (!visible) QueueRomWindowInput(vm, context, s.system.CancelApplicationTouch(token.Value()));
     s.system.SetApplicationVisible(token.Value(), visible);
+    FocusChanged(vm, context, s, focus);
+}
+
+void SetRomApplicationCovered(dx::Interpreter& vm, const Context& context, bool covered) {
+    if (!context->rom_windows) return;
+    auto& s = *context->rom_windows;
+    const auto focus = s.system.Focus();
+    QueueRomWindowInput(vm, context, s.system.SetApplicationCovered(covered));
     FocusChanged(vm, context, s, focus);
 }
 

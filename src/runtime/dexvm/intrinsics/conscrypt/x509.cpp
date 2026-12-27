@@ -215,8 +215,9 @@ void AddX509(Builder& b) {
     });
     Bind(b, "X509_get_pubkey", "(J)J", [](Call& c) {
         Owned<EVP_PKEY, EVP_PKEY_free> key(X509_get_pubkey(Cert(c)->value), EVP_PKEY_free);
-        if (!key || EVP_PKEY_base_id(key.get()) != EVP_PKEY_RSA) {
-            if (c.vm.Ledger()) c.vm.Ledger()->RecordUnimplemented("dexvm.conscrypt.x509.non_rsa_pubkey", 0);
+        const int type = key ? EVP_PKEY_base_id(key.get()) : EVP_PKEY_NONE;
+        if (type != EVP_PKEY_RSA && type != EVP_PKEY_EC && type != EVP_PKEY_DSA) {
+            if (c.vm.Ledger()) c.vm.Ledger()->RecordUnimplemented("dexvm.conscrypt.x509.unsupported_pubkey", 0);
             Fail("Ljava/security/NoSuchAlgorithmException;", "unsupported X509 public key type");
         }
         return VmValue::Long(PublishKey(c, key.release()));

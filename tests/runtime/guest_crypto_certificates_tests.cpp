@@ -258,12 +258,20 @@ TEST_CASE("DVM-106 Certificate parses DER PEM and verifies RSA and EC through JC
                 auto native_key = invoke(native_cert, "getPublicKey", "()Ljava/security/PublicKey;", {}).ref;
                 const auto key_keep = vm.ProtectReferences(std::array{native_key});
                 auto harmony_key = invoke(cert, "getPublicKey", "()Ljava/security/PublicKey;", {}).ref;
-                CHECK(read(invoke(native_key, "getEncoded", "()[B", {}).ref) ==
-                      read(invoke(harmony_key, "getEncoded", "()[B", {}).ref));
+                if (std::string_view(stem) == "ec") {
+                    // Conscrypt and BC may encode the same explicit EC parameters differently.
+                    const auto point = invoke(native_key, "getW", "()Ljava/security/spec/ECPoint;", {}).ref;
+                    const auto point_root = vm.ProtectReferences(std::array{point});
+                    const auto other = invoke(harmony_key, "getW", "()Ljava/security/spec/ECPoint;", {}).ref;
+                    CHECK(invoke(point, "equals", "(Ljava/lang/Object;)Z", {VmValue::Ref(other)}).AsInt() == 1);
+                    invoke(cert, "verify", "(Ljava/security/PublicKey;)V", {VmValue::Ref(native_key)});
+                } else {
+                    CHECK(read(invoke(native_key, "getEncoded", "()[B", {}).ref) ==
+                          read(invoke(harmony_key, "getEncoded", "()[B", {}).ref));
+                }
                 CHECK(linker.Class(vm.Model().ObjectClass(native_key)).descriptor ==
-                      (std::string_view(stem) == "rsa"
-                           ? "Lcom/android/org/conscrypt/OpenSSLRSAPublicKey;"
-                           : "Lcom/android/org/bouncycastle/jcajce/provider/asymmetric/ec/BCECPublicKey;"));
+                      (std::string_view(stem) == "rsa" ? "Lcom/android/org/conscrypt/OpenSSLRSAPublicKey;"
+                                                       : "Lcom/android/org/conscrypt/OpenSSLECPublicKey;"));
                 auto native_san = invoke(native_cert, "getSubjectAlternativeNames", "()Ljava/util/Collection;", {}).ref;
                 const auto san_keep = vm.ProtectReferences(std::array{native_san});
                 auto harmony_san = invoke(cert, "getSubjectAlternativeNames", "()Ljava/util/Collection;", {}).ref;
@@ -300,7 +308,7 @@ TEST_CASE("DVM-106 Certificate parses DER PEM and verifies RSA and EC through JC
                     invoke(cert, "getSubjectX500Principal", "()Ljavax/security/auth/x500/X500Principal;", {}).ref;
                 CHECK(invoke(issuer, "equals", "(Ljava/lang/Object;)Z", {VmValue::Ref(subject)}).AsInt() == 1);
                 CHECK(vm.StringUtf8(invoke(cert, "getSigAlgName", "()Ljava/lang/String;", {}).ref) ==
-                      (std::string(stem) == "rsa" ? "SHA256WithRSA" : "SHA256WITHECDSA"));
+                      (std::string(stem) == "rsa" ? "SHA256WithRSA" : "SHA256withECDSA"));
                 const auto pub = invoke(cert, "getPublicKey", "()Ljava/security/PublicKey;", {}).ref;
                 const auto pub_root = vm.ProtectReferences(std::array{pub});
                 if (std::string_view(stem) == "rsa") {
@@ -310,8 +318,7 @@ TEST_CASE("DVM-106 Certificate parses DER PEM and verifies RSA and EC through JC
                 CHECK(vm.StringUtf8(invoke(pub, "getFormat", "()Ljava/lang/String;", {}).ref) == "X.509");
                 invoke(cert, "verify", "(Ljava/security/PublicKey;)V", {VmValue::Ref(pub)});
                 invoke(cert, "verify", "(Ljava/security/PublicKey;Ljava/lang/String;)V",
-                       {VmValue::Ref(pub),
-                        VmValue::Ref(vm.NewStringUtf8(std::string_view(stem) == "rsa" ? "AndroidOpenSSL" : "BC"))});
+                       {VmValue::Ref(pub), VmValue::Ref(vm.NewStringUtf8("AndroidOpenSSL"))});
                 const auto bad_provider = raw(cert, "verify", "(Ljava/security/PublicKey;Ljava/lang/String;)V",
                                               {VmValue::Ref(pub), VmValue::Ref(vm.NewStringUtf8("missing"))});
                 REQUIRE(bad_provider.exception.IsValid());

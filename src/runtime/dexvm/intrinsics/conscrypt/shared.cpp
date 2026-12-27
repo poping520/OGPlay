@@ -35,6 +35,35 @@ VmObjectRef ByteArrays(Call& c, const std::vector<std::vector<std::byte>>& array
     return a;
 }
 
+Bn ReadBn(Call& c, VmObjectRef a) {
+    auto bytes = Encoding(c, a, "Ljava/lang/IllegalArgumentException;");
+    if (bytes.front() & 0x80) Fail("Ljava/lang/IllegalArgumentException;", "negative BigInteger");
+    Bn bn(BN_bin2bn(bytes.data(), static_cast<int>(bytes.size()), nullptr), BN_clear_free);
+    OPENSSL_cleanse(bytes.data(), bytes.size());
+    Check(bn != nullptr, "Ljava/lang/RuntimeException;", "Conversion to BIGNUM failed");
+    return bn;
+}
+
+VmObjectRef BnBytes(Call& c, const BIGNUM* value) {
+    if (!value) return VmObjectRef{};
+    // API 19 reserves a leading sign byte even if the high bit is clear.
+    std::vector<unsigned char> bytes(static_cast<std::size_t>(BN_num_bytes(value)) + 1);
+    BN_bn2bin(value, bytes.data() + 1);
+    auto result = ByteArray(c, bytes);
+    OPENSSL_cleanse(bytes.data(), bytes.size());
+    return result;
+}
+
+VmValue BnParams(Call& c, std::span<const BIGNUM* const> fields) {
+    const int count = static_cast<int>(fields.size());
+    auto array = c.vm.Model().NewObjectArray(c.vm.Linker().ResolveDescriptor("[[B"),
+                                             c.vm.Linker().ResolveDescriptor("[B"), count);
+    const auto roots = c.vm.ProtectReferences(std::array{array});
+    for (int i = 0; i < count; ++i)
+        c.vm.Model().SetObjectElement(array, i, BnBytes(c, fields[static_cast<std::size_t>(i)]));
+    return VmValue::Ref(array);
+}
+
 void Range(Call& c, VmObjectRef a, int offset, int count) {
     if (!a.IsValid()) Fail("Ljava/lang/NullPointerException;", "array == null");
     const int size = c.vm.Model().ArrayLength(a);

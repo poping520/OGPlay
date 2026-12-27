@@ -1,15 +1,16 @@
 #include "shared.h"
 #include <cctype>
 #include <algorithm>
-#include <cstring>
+#include <openssl/provider.h>
 
 namespace ogplay::runtime::dexvm::intrinsics::conscrypt {
 namespace {
 struct Cipher final : ConscryptRuntime::Resource {
     EVP_CIPHER_CTX* value{EVP_CIPHER_CTX_new()};
-    int algorithm{}, buffered{};
-    bool padding{true};
-    std::array<unsigned char, 16> original_iv{};
+    const EVP_CIPHER* algorithm{};
+    int buffered{};
+    bool keyed{};
+    std::array<unsigned char, EVP_MAX_IV_LENGTH> original_iv{};
 
     ~Cipher() override {
         EVP_CIPHER_CTX_free(value);
@@ -18,10 +19,25 @@ struct Cipher final : ConscryptRuntime::Resource {
 };
 
 struct CipherAlgorithm final : ConscryptRuntime::Resource {
-    int id;
+    const EVP_CIPHER* value;
 
-    explicit CipherAlgorithm(int n) : id(n) {}
+    explicit CipherAlgorithm(const EVP_CIPHER* cipher) : value(cipher) {}
 };
+
+// Keep legacy algorithms out of the default library context used by TLS.
+const EVP_CIPHER* Rc4() {
+    struct LegacyRc4 {
+        Owned<OSSL_LIB_CTX, OSSL_LIB_CTX_free> context{OSSL_LIB_CTX_new(), OSSL_LIB_CTX_free};
+        Owned<OSSL_PROVIDER, OSSL_PROVIDER_unload> provider{
+            context ? OSSL_PROVIDER_load(context.get(), "legacy") : nullptr, OSSL_PROVIDER_unload};
+        Owned<EVP_CIPHER, EVP_CIPHER_free> cipher{
+            provider ? EVP_CIPHER_fetch(context.get(), "RC4", "provider=legacy") : nullptr, EVP_CIPHER_free};
+    };
+
+    static const LegacyRc4 rc4;
+    Check(rc4.cipher != nullptr, "Ljava/security/ProviderException;", "RC4 initialization failed");
+    return rc4.cipher.get();
+}
 
 struct DigestAlgorithm final : ConscryptRuntime::Resource {
     int id;
@@ -29,26 +45,8 @@ struct DigestAlgorithm final : ConscryptRuntime::Resource {
     explicit DigestAlgorithm(int n) : id(n) {}
 };
 
-const EVP_CIPHER* AlgorithmById(std::int64_t token) {
-    switch (token) {
-#define C(id, bits, mode)                                                                                              \
-    case id: return EVP_aes_##bits##_##mode();
-        C(1, 128, ecb)
-        C(2, 192, ecb)
-        C(3, 256, ecb)
-        C(4, 128, cbc)
-        C(5, 192, cbc)
-        C(6, 256, cbc)
-        C(7, 128, ctr)
-        C(8, 192, ctr)
-        C(9, 256, ctr)
-#undef C
-    default: return nullptr;
-    }
-}
-
 const EVP_CIPHER* Algorithm(Call& c, std::int64_t token) {
-    return AlgorithmById(c.vm.Conscrypt().Get<CipherAlgorithm>(token, "invalid cipher algorithm token")->id);
+    return c.vm.Conscrypt().Get<CipherAlgorithm>(token, "invalid cipher algorithm token")->value;
 }
 
 const EVP_MD* Md(Call& c, std::int64_t token) {
@@ -77,7 +75,7 @@ std::shared_ptr<Digest> DigestContext(Call& c) {
 void DigestUpdate(Call& c, Digest& p, VmObjectRef input, int offset, int count) {
     Range(c, input, offset, count);
     if (p.kind == Digest::Kind::mac && !p.initialized)
-        Fail("Ljava/lang/IllegalStateException;", "HmacSHA1 is not initialized");
+        Fail("Ljava/lang/IllegalStateException;", "HMAC is not initialized");
     while (count) {
         const int n = std::min(count, 65536);
         auto bytes = c.vm.Model().ReadByteRegion(input, offset, n);
@@ -92,16 +90,17 @@ void DigestUpdate(Call& c, Digest& p, VmObjectRef input, int offset, int count) 
 }  // namespace
 
 void AddEvp(Builder& b) {
-    (void)b;
     Bind(b, "EVP_get_cipherbyname", "(Ljava/lang/String;)J", [](Call& c) {
         const auto name = Text(c, c.arguments[0].ref, "cipher name == null");
-        constexpr std::array names{"aes-128-ecb", "aes-192-ecb", "aes-256-ecb", "aes-128-cbc", "aes-192-cbc",
-                                   "aes-256-cbc", "aes-128-ctr", "aes-192-ctr", "aes-256-ctr"};
-        for (std::size_t i = 0; i < names.size(); ++i)
-            if (name == names[i])
-                return VmValue::Long(c.vm.Conscrypt().Intern(
-                    "cipher:" + name, std::make_shared<CipherAlgorithm>(static_cast<int>(i + 1))));
-        return VmValue::Long(0);
+        constexpr std::array names{"aes-128-ecb",  "aes-192-ecb",  "aes-256-ecb",  "aes-128-cbc", "aes-192-cbc",
+                                   "aes-256-cbc",  "aes-128-ctr",  "aes-192-ctr",  "aes-256-ctr", "aes-128-cfb",
+                                   "aes-192-cfb",  "aes-256-cfb",  "aes-128-ofb",  "aes-192-ofb", "aes-256-ofb",
+                                   "des-ede",      "des-ede-cbc",  "des-ede-cfb",  "des-ede-ofb", "des-ede3",
+                                   "des-ede3-cbc", "des-ede3-cfb", "des-ede3-ofb", "rc4"};
+        if (std::find(names.begin(), names.end(), name) == names.end()) return VmValue::Long(0);
+        const auto* cipher = name == "rc4" ? Rc4() : EVP_get_cipherbyname(name.c_str());
+        Check(cipher != nullptr, "Ljava/security/ProviderException;", "EVP cipher lookup failed");
+        return VmValue::Long(c.vm.Conscrypt().Intern("cipher:" + name, std::make_shared<CipherAlgorithm>(cipher)));
     });
     Bind(b, "EVP_CIPHER_CTX_new", "()J", [](Call& c) {
         auto p = std::make_shared<Cipher>();
@@ -116,38 +115,48 @@ void AddEvp(Builder& b) {
         auto p = CipherContext(c);
         const auto algorithm = c.arguments[1].AsLong();
         const auto* cipher = algorithm ? Algorithm(c, algorithm) : nullptr;
-        if (algorithm && !cipher)
-            Fail("Ljava/security/InvalidAlgorithmParameterException;", "unsupported cipher token");
-        const auto selected =
-            algorithm ? c.vm.Conscrypt().Get<CipherAlgorithm>(algorithm, "invalid cipher algorithm token")->id
-                      : p->algorithm;
+        const auto* selected = cipher ? cipher : p->algorithm;
         if (!selected) Fail("Ljava/lang/IllegalStateException;", "cipher context is not initialized");
         const auto key = c.arguments[2].ref, iv = c.arguments[3].ref;
-        if (algorithm && (!key.IsValid() || (selected > 3 && !iv.IsValid())))
-            Fail("Ljava/security/InvalidAlgorithmParameterException;", "initial AES key and IV are required");
+        const int iv_length = EVP_CIPHER_get_iv_length(selected);
+        const bool rc4 = EVP_CIPHER_get_nid(selected) == NID_rc4;
+        if (cipher && ((!key.IsValid() && !rc4) || (iv_length && !iv.IsValid())))
+            Fail("Ljava/security/InvalidAlgorithmParameterException;", "initial cipher key or IV is missing");
+        if (!cipher && !key.IsValid() && !iv.IsValid() && rc4 && p->keyed)
+            return VmValue::Void();  // API 19 continues the RC4 keystream across doFinal.
         auto k = key.IsValid() ? Bytes(c, key) : std::vector<unsigned char>{};
         auto v = iv.IsValid() ? Bytes(c, iv) : std::vector<unsigned char>{};
         struct Wipe {
             std::vector<unsigned char>& v;
             ~Wipe() { OPENSSL_cleanse(v.data(), v.size()); }
         } wipe{k};
-        if (key.IsValid() && k.size() != static_cast<std::size_t>(16 + ((selected - 1) % 3) * 8))
-            Fail("Ljava/security/InvalidKeyException;", "AES key length");
-        if (iv.IsValid() && v.size() != 16) Fail("Ljava/security/InvalidAlgorithmParameterException;", "AES IV length");
-        if (iv.IsValid()) std::copy(v.begin(), v.end(), p->original_iv.begin());
-        // 1.0.1 resets CBC to its initial IV but leaves CTR's advanced counter.
-        std::array<unsigned char, 16> advanced{};
+        const int key_length = cipher ? EVP_CIPHER_get_key_length(cipher) : EVP_CIPHER_CTX_get_key_length(p->value);
+        if (key.IsValid() && (key_length <= 0 || k.size() != static_cast<std::size_t>(key_length)))
+            Fail("Ljava/security/InvalidKeyException;", "invalid cipher key length");
+        if (iv_length < 0 || iv_length > EVP_MAX_IV_LENGTH ||
+            (iv.IsValid() && v.size() != static_cast<std::size_t>(iv_length)))
+            Fail("Ljava/security/InvalidAlgorithmParameterException;", "invalid cipher IV length");
+        std::array<unsigned char, EVP_MAX_IV_LENGTH> advanced{};
         const unsigned char* init_iv = iv.IsValid() ? v.data() : nullptr;
-        if (!iv.IsValid() && !algorithm && selected >= 7) {
-            Check(EVP_CIPHER_CTX_get_updated_iv(p->value, advanced.data(), advanced.size()) == 1,
-                  "Ljava/security/InvalidKeyException;", "AES IV state");
-            init_iv = advanced.data();
-        } else if (!iv.IsValid() && !algorithm && selected > 3)
-            init_iv = p->original_iv.data();
+        if (!iv.IsValid() && !cipher && iv_length) {
+            // CBC, CFB and OFB restart with their original IV. CTR advances.
+            if (EVP_CIPHER_get_mode(selected) == EVP_CIPH_CTR_MODE) {
+                Check(EVP_CIPHER_CTX_get_updated_iv(p->value, advanced.data(), static_cast<std::size_t>(iv_length)) ==
+                          1,
+                      "Ljava/security/InvalidKeyException;", "CTR IV state");
+                init_iv = advanced.data();
+            } else {
+                init_iv = p->original_iv.data();
+            }
+        }
+        const bool keyed = key.IsValid() || (!cipher && p->keyed);
+        p->keyed = false;
         Check(EVP_CipherInit_ex(p->value, cipher, nullptr, key.IsValid() ? k.data() : nullptr, init_iv,
                                 c.arguments[4].AsInt() != 0) == 1,
               "Ljava/security/InvalidKeyException;", "EVP cipher initialization failed");
+        if (iv.IsValid()) std::copy(v.begin(), v.end(), p->original_iv.begin());
         p->algorithm = selected;
+        p->keyed = keyed;
         p->buffered = 0;
         return VmValue::Void();
     });
@@ -162,26 +171,27 @@ void AddEvp(Builder& b) {
          [](Call& c) { return VmValue::Int(CipherContext(c, true)->buffered); });
     Bind(b, "EVP_CIPHER_CTX_set_padding", "(JZ)V", [](Call& c) {
         auto p = CipherContext(c);
-        p->padding = c.arguments[1].AsInt() != 0;
-        EVP_CIPHER_CTX_set_padding(p->value, p->padding);
+        Check(EVP_CIPHER_CTX_set_padding(p->value, c.arguments[1].AsInt() != 0) == 1,
+              "Ljava/security/ProviderException;", "EVP cipher padding failed");
         return VmValue::Void();
     });
     Bind(b, "EVP_CIPHER_CTX_set_key_length", "(JI)V", [](Call& c) {
         auto p = CipherContext(c, true);
         int n = c.arguments[1].AsInt();
-        Check(n == 16 + ((p->algorithm - 1) % 3) * 8 && EVP_CIPHER_CTX_set_key_length(p->value, n) == 1,
-              "Ljava/security/InvalidKeyException;", "AES key length");
+        Check(n > 0 && EVP_CIPHER_CTX_set_key_length(p->value, n) == 1, "Ljava/security/InvalidKeyException;",
+              "invalid cipher key length");
         return VmValue::Void();
     });
     Bind(b, "EVP_CipherUpdate", "(J[BI[BII)I", [](Call& c) {
         auto p = CipherContext(c, true);
+        Check(p->keyed, "Ljava/lang/IllegalStateException;", "cipher key is missing");
         auto out = c.arguments[1].ref, in = c.arguments[3].ref;
         const int off = c.arguments[2].AsInt(), inoff = c.arguments[4].AsInt(), n = c.arguments[5].AsInt();
         Range(c, in, inoff, n);
         Range(c, out, off, 0);
         if (n > 0x3fffffff) Fail("Ljava/lang/OutOfMemoryError;", "cipher input too large");
         auto input = c.vm.Model().ReadByteRegion(in, inoff, n);
-        std::vector<unsigned char> output(static_cast<std::size_t>(n) + 32);
+        std::vector<unsigned char> output(static_cast<std::size_t>(n) + EVP_MAX_BLOCK_LENGTH);
         int written{};
         const bool ok = EVP_CipherUpdate(p->value, output.data(), &written,
                                          reinterpret_cast<const unsigned char*>(input.data()), n) == 1;
@@ -196,15 +206,17 @@ void AddEvp(Builder& b) {
         }
         Write(c, out, off, std::span(output).first(static_cast<std::size_t>(written)));
         OPENSSL_cleanse(output.data(), output.size());
-        p->buffered = (p->buffered + n % 16) % 16;
+        const auto block_size = EVP_CIPHER_CTX_get_block_size(p->value);
+        p->buffered = (p->buffered + n % block_size) % block_size;
         return VmValue::Int(written);
     });
     Bind(b, "EVP_CipherFinal_ex", "(J[BI)I", [](Call& c) {
         auto p = CipherContext(c, true);
+        Check(p->keyed, "Ljava/lang/IllegalStateException;", "cipher key is missing");
         auto out = c.arguments[1].ref;
         int off = c.arguments[2].AsInt();
         Range(c, out, off, 0);
-        std::array<unsigned char, 32> bytes{};
+        std::array<unsigned char, EVP_MAX_BLOCK_LENGTH> bytes{};
         int n{};
         const int ok = EVP_CipherFinal_ex(p->value, bytes.data(), &n);
         if (!ok) {
@@ -246,7 +258,7 @@ void AddEvp(Builder& b) {
     });
     Bind(b, "EVP_DigestUpdate", "(J[BII)V", [](Call& c) {
         auto p = DigestContext(c);
-        Check(p->kind != Digest::Kind::signature, "Ljava/lang/IllegalStateException;", "invalid HmacSHA1 token");
+        Check(p->kind != Digest::Kind::signature, "Ljava/lang/IllegalStateException;", "invalid HMAC token");
         DigestUpdate(c, *p, c.arguments[1].ref, c.arguments[2].AsInt(), c.arguments[3].AsInt());
         return VmValue::Void();
     });
@@ -277,20 +289,15 @@ void AddEvp(Builder& b) {
     });
     Bind(b, "EVP_MD_CTX_create", "()J", [](Call& c) {
         auto p = std::make_shared<Digest>();
-        Check(p->value != nullptr, "Ljava/lang/OutOfMemoryError;", "HmacSHA1 context");
+        Check(p->value != nullptr, "Ljava/lang/OutOfMemoryError;", "HMAC context");
         p->kind = Digest::Kind::mac;
         return VmValue::Long(c.vm.Conscrypt().Add(p));
     });
     Bind(b, "EVP_MD_CTX_init", "(J)V", [](Call& c) {
         auto p = DigestContext(c);
-        Check(p->kind == Digest::Kind::mac, "Ljava/lang/IllegalStateException;", "invalid HmacSHA1 token");
-        if (p->initialized) {
-            auto* key = EVP_PKEY_CTX_get0_pkey(EVP_MD_CTX_get_pkey_ctx(p->value));
-            EVP_PKEY_up_ref(key);
-            auto ok = EVP_DigestSignInit(p->value, nullptr, EVP_sha1(), nullptr, key);
-            EVP_PKEY_free(key);
-            Check(ok == 1, "Ljava/security/ProviderException;", "HmacSHA1 reset failed");
-        }
+        Check(p->kind == Digest::Kind::mac, "Ljava/lang/IllegalStateException;", "invalid HMAC token");
+        p->initialized = false;
+        Check(EVP_MD_CTX_reset(p->value) == 1, "Ljava/security/ProviderException;", "HMAC reset failed");
         return VmValue::Void();
     });
     Bind(b, "EVP_PKEY_new_mac_key", "(I[B)J", [](Call& c) {
@@ -301,31 +308,29 @@ void AddEvp(Builder& b) {
         return VmValue::Long(PublishKey(c, key));
     });
     Bind(b, "EVP_DigestSignInit", "(JJJ)V", [](Call& c) {
-        if (EVP_MD_get_type(Md(c, c.arguments[1].AsLong())) != NID_sha1)
-            Fail("Ljava/security/InvalidAlgorithmParameterException;", "only HmacSHA1 is supported");
+        const auto* md = Md(c, c.arguments[1].AsLong());
+        if (md == EVP_sha224()) Fail("Ljava/security/InvalidAlgorithmParameterException;", "unsupported HMAC digest");
         auto p = DigestContext(c);
-        Check(p->kind == Digest::Kind::mac, "Ljava/lang/IllegalStateException;", "invalid HmacSHA1 token");
+        Check(p->kind == Digest::Kind::mac, "Ljava/lang/IllegalStateException;", "invalid HMAC token");
         auto k = c.vm.Conscrypt().Get<Key>(c.arguments[2].AsLong(), "invalid EVP_PKEY token");
         Check(EVP_PKEY_is_a(k->value, "HMAC") == 1, "Ljava/security/InvalidKeyException;", "invalid MAC key token");
-        Check(EVP_DigestSignInit(p->value, nullptr, EVP_sha1(), nullptr, k->value) == 1,
-              "Ljava/security/ProviderException;", "HmacSHA1 initialization failed");
-        p->kind = Digest::Kind::mac;
+        // OpenSSL 3 can retain the old MAC key when reinitializing a live context.
+        p->initialized = false;
+        Check(EVP_MD_CTX_reset(p->value) == 1 && EVP_DigestSignInit(p->value, nullptr, md, nullptr, k->value) == 1,
+              "Ljava/security/ProviderException;", "HMAC initialization failed");
         p->initialized = true;
         return VmValue::Void();
     });
     Bind(b, "EVP_DigestSignFinal", "(J)[B", [](Call& c) {
         auto p = DigestContext(c);
-        Check(p->initialized, "Ljava/lang/IllegalStateException;", "HmacSHA1 is not initialized");
-        std::array<unsigned char, 20> bytes{};
+        Check(p->kind == Digest::Kind::mac && p->initialized, "Ljava/lang/IllegalStateException;",
+              "HMAC is not initialized");
+        std::array<unsigned char, EVP_MAX_MD_SIZE> bytes{};
         std::size_t n = bytes.size();
         Check(EVP_DigestSignFinal(p->value, bytes.data(), &n) == 1, "Ljava/security/ProviderException;",
-              "HmacSHA1 final failed");
-        auto key = EVP_PKEY_CTX_get0_pkey(EVP_MD_CTX_get_pkey_ctx(p->value));
-        EVP_PKEY_up_ref(key);
-        const auto ok = EVP_DigestSignInit(p->value, nullptr, EVP_sha1(), nullptr, key);
-        EVP_PKEY_free(key);
-        Check(ok == 1, "Ljava/security/ProviderException;", "HmacSHA1 reset failed");
-        auto result = ByteArray(c, bytes);
+              "HMAC final failed");
+        // OpenSSLMac.engineDoFinal calls reset() with the current key and digest.
+        auto result = ByteArray(c, std::span(bytes).first(n));
         OPENSSL_cleanse(bytes.data(), bytes.size());
         return VmValue::Ref(result);
     });

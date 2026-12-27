@@ -8,7 +8,6 @@ namespace {
 using namespace detail;
 constexpr auto kNative = "Lcom/android/org/conscrypt/NativeCrypto;";
 constexpr auto kTrustNative = "Lorg/ogplay/security/NativeTrust;";
-constexpr auto kProvider = "Lcom/android/org/conscrypt/OpenSSLProvider;";
 
 VmValue Direct(Interpreter& vm, const char* owner, const char* name, const char* signature, std::vector<VmValue> args) {
     const auto type = vm.Linker().FindClass(owner);
@@ -75,95 +74,6 @@ IntrinsicClassDecl Declare_org_apache_harmony_security_provider_crypto_CryptoPro
         Put(vm, c.receiver, "SecureRandom.SHA1PRNG",
             "org.apache.harmony.security.provider.crypto.SHA1PRNG_SecureRandomImpl");
         Put(vm, c.receiver, "SecureRandom.SHA1PRNG ImplementedIn", "Software");
-        return VmValue::Void();
-    });
-    return std::move(b).Build();
-}
-
-IntrinsicClassDecl Declare_com_android_org_conscrypt_OpenSSLProvider_Overrides() {
-    auto b = IntrinsicClassBuilder::Class(kProvider, "Ljava/security/Provider;");
-    b.MergesBootClass();
-    b.Constructor("()V", [](IntrinsicContext& c) {
-        auto& vm = c.vm;
-        const auto name = vm.NewStringUtf8("AndroidOpenSSL");
-        const auto roots = vm.ProtectReferences(std::array{name});
-        Direct(vm, "Ljava/security/Provider;", "<init>", "(Ljava/lang/String;DLjava/lang/String;)V",
-               {VmValue::Ref(c.receiver), VmValue::Ref(name), VmValue::Double(1.0),
-                VmValue::Ref(vm.NewStringUtf8("OGPlay API 19 host OpenSSL crypto and TLS"))});
-        for (const auto* protocol : {"SSL", "SSLv3", "TLS", "TLSv1", "TLSv1.1", "TLSv1.2"})
-            Put(vm, c.receiver, std::string("SSLContext.") + protocol, "com.android.org.conscrypt.OpenSSLContextImpl");
-        Put(vm, c.receiver, "CertificateFactory.X509", "com.android.org.conscrypt.OpenSSLX509CertificateFactory");
-        Put(vm, c.receiver, "Alg.Alias.CertificateFactory.X.509", "X509");
-        Put(vm, c.receiver, "SSLContext.Default", "com.android.org.conscrypt.DefaultSSLContextImpl");
-        for (const auto mode : {"ECB", "CBC", "CTR"}) {
-            for (const auto padding : {"NoPadding", "PKCS5Padding"}) {
-                if (std::string_view(mode) == "CTR" && std::string_view(padding) != "NoPadding") continue;
-                Put(vm, c.receiver, std::string("Cipher.AES/") + mode + "/" + padding,
-                    std::string("com.android.org.conscrypt.OpenSSLCipher$AES$") + mode + "$" + padding);
-            }
-        }
-        Put(vm, c.receiver, "SecureRandom.SHA1PRNG", "com.android.org.conscrypt.OpenSSLRandom");
-        Put(vm, c.receiver, "SecureRandom.SHA1PRNG ImplementedIn", "Software");
-        Put(vm, c.receiver, "Mac.HmacSHA1", "com.android.org.conscrypt.OpenSSLMac$HmacSHA1");
-        Put(vm, c.receiver, "Alg.Alias.Mac.1.2.840.113549.2.7", "HmacSHA1");
-        Put(vm, c.receiver, "Alg.Alias.Mac.HMAC-SHA1", "HmacSHA1");
-        Put(vm, c.receiver, "Alg.Alias.Mac.HMAC/SHA1", "HmacSHA1");
-        // Match API 19 OpenSSLProvider names, aliases and OIDs.
-        for (const auto& entry :
-             std::array{std::array{"MD5", "MD5", "1.2.840.113549.2.5"}, std::array{"SHA-1", "SHA1", "1.3.14.3.2.26"},
-                        std::array{"SHA-256", "SHA256", "2.16.840.1.101.3.4.2.1"},
-                        std::array{"SHA-384", "SHA384", "2.16.840.1.101.3.4.2.2"},
-                        std::array{"SHA-512", "SHA512", "2.16.840.1.101.3.4.2.3"}}) {
-            Put(vm, c.receiver, std::string("MessageDigest.") + entry[0],
-                std::string("com.android.org.conscrypt.OpenSSLMessageDigestJDK$") + entry[1]);
-            if (std::string_view(entry[0]) != entry[1])
-                Put(vm, c.receiver, std::string("Alg.Alias.MessageDigest.") + entry[1], entry[0]);
-            Put(vm, c.receiver, std::string("Alg.Alias.MessageDigest.") + entry[2], entry[0]);
-        }
-        Put(vm, c.receiver, "Alg.Alias.MessageDigest.SHA", "SHA-1");
-        constexpr std::pair<const char*, const char*> rsa_services[] = {
-            {"KeyPairGenerator.RSA", "com.android.org.conscrypt.OpenSSLRSAKeyPairGenerator"},
-            {"Alg.Alias.KeyPairGenerator.1.2.840.113549.1.1.1", "RSA"},
-            {"KeyFactory.RSA", "com.android.org.conscrypt.OpenSSLRSAKeyFactory"},
-            {"Alg.Alias.KeyFactory.1.2.840.113549.1.1.1", "RSA"},
-            {"Signature.MD5WithRSA", "com.android.org.conscrypt.OpenSSLSignature$MD5RSA"},
-            {"Alg.Alias.Signature.MD5WithRSAEncryption", "MD5WithRSA"},
-            {"Alg.Alias.Signature.MD5/RSA", "MD5WithRSA"},
-            {"Alg.Alias.Signature.1.2.840.113549.1.1.4", "MD5WithRSA"},
-            {"Alg.Alias.Signature.1.2.840.113549.2.5with1.2.840.113549.1.1.1", "MD5WithRSA"},
-            {"Signature.SHA1WithRSA", "com.android.org.conscrypt.OpenSSLSignature$SHA1RSA"},
-            {"Alg.Alias.Signature.SHA1WithRSAEncryption", "SHA1WithRSA"},
-            {"Alg.Alias.Signature.SHA1/RSA", "SHA1WithRSA"},
-            {"Alg.Alias.Signature.SHA-1/RSA", "SHA1WithRSA"},
-            {"Alg.Alias.Signature.1.2.840.113549.1.1.5", "SHA1WithRSA"},
-            {"Alg.Alias.Signature.1.3.14.3.2.26with1.2.840.113549.1.1.1", "SHA1WithRSA"},
-            {"Alg.Alias.Signature.1.3.14.3.2.26with1.2.840.113549.1.1.5", "SHA1WithRSA"},
-            {"Alg.Alias.Signature.1.3.14.3.2.29", "SHA1WithRSA"},
-            {"Signature.SHA256WithRSA", "com.android.org.conscrypt.OpenSSLSignature$SHA256RSA"},
-            {"Alg.Alias.Signature.SHA256WithRSAEncryption", "SHA256WithRSA"},
-            {"Alg.Alias.Signature.1.2.840.113549.1.1.11", "SHA256WithRSA"},
-            {"Alg.Alias.Signature.2.16.840.1.101.3.4.2.1with1.2.840.113549.1.1.1", "SHA256WithRSA"},
-            {"Alg.Alias.Signature.2.16.840.1.101.3.4.2.1with1.2.840.113549.1.1.11", "SHA256WithRSA"},
-            {"Signature.SHA384WithRSA", "com.android.org.conscrypt.OpenSSLSignature$SHA384RSA"},
-            {"Alg.Alias.Signature.SHA384WithRSAEncryption", "SHA384WithRSA"},
-            {"Alg.Alias.Signature.1.2.840.113549.1.1.12", "SHA384WithRSA"},
-            {"Alg.Alias.Signature.2.16.840.1.101.3.4.2.2with1.2.840.113549.1.1.1", "SHA384WithRSA"},
-            {"Signature.SHA512WithRSA", "com.android.org.conscrypt.OpenSSLSignature$SHA512RSA"},
-            {"Alg.Alias.Signature.SHA512WithRSAEncryption", "SHA512WithRSA"},
-            {"Alg.Alias.Signature.1.2.840.113549.1.1.13", "SHA512WithRSA"},
-            {"Alg.Alias.Signature.2.16.840.1.101.3.4.2.3with1.2.840.113549.1.1.1", "SHA512WithRSA"},
-            {"Signature.NONEwithRSA", "com.android.org.conscrypt.OpenSSLSignatureRawRSA"},
-            {"Cipher.RSA/ECB/NoPadding", "com.android.org.conscrypt.OpenSSLCipherRSA$Raw"},
-            {"Alg.Alias.Cipher.RSA/None/NoPadding", "RSA/ECB/NoPadding"},
-            {"Cipher.RSA/ECB/PKCS1Padding", "com.android.org.conscrypt.OpenSSLCipherRSA$PKCS1"},
-            {"Alg.Alias.Cipher.RSA/None/PKCS1Padding", "RSA/ECB/PKCS1Padding"},
-            {"Alg.Alias.Signature.OID.1.2.840.113549.1.1.5", "SHA1WithRSA"},
-            {"Alg.Alias.Signature.OID.1.2.840.113549.1.1.11", "SHA256WithRSA"},
-            {"Alg.Alias.Signature.OID.1.2.840.113549.1.1.12", "SHA384WithRSA"},
-            {"Alg.Alias.Signature.OID.1.2.840.113549.1.1.13", "SHA512WithRSA"},
-        };
-        for (const auto& [key, value] : rsa_services)
-            Put(vm, c.receiver, key, value);
         return VmValue::Void();
     });
     return std::move(b).Build();
@@ -279,6 +189,7 @@ IntrinsicClassDecl Declare_com_android_org_conscrypt_NativeCrypto_Natives(const 
     conscrypt::AddRand(b);
     conscrypt::AddEvp(b);
     conscrypt::AddRsa(b, services);
+    conscrypt::AddEcDsa(b);
     conscrypt::AddX509(b);
     conscrypt::AddSsl(b);
     return std::move(b).Build();
@@ -296,7 +207,6 @@ IntrinsicClassDecl Declare_org_ogplay_security_HostX509TrustManager_Natives() {
 
 void AppendJavaCrypto(std::vector<IntrinsicClassDecl>& catalog, const CoreIntrinsicServices& services) {
     catalog.push_back(Declare_java_security_Security_Overrides());
-    catalog.push_back(Declare_com_android_org_conscrypt_OpenSSLProvider_Overrides());
     catalog.push_back(Declare_org_apache_harmony_security_provider_crypto_CryptoProvider_Class());
     catalog.push_back(Declare_com_android_org_conscrypt_NativeCrypto_Natives(services));
     catalog.push_back(Declare_org_ogplay_security_NativeTrust_Overrides());

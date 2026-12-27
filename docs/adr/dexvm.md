@@ -94,7 +94,8 @@ SNI、链验证、HTTPS 主机名验证与 network_policy 分别生效。会话�
 自有 OGPlayJSSE 仅保留 PKIX TrustManagerFactory、PKIX KeyManagerFactory、只读 AndroidCAStore
 及必要 SPI 胶水。guest TLS 引擎与 tls_mode/--tls 已退役。
 
-BootDex 中的 API 19 原版 BouncyCastle Provider 提供 BKS、PBE、PBKDF2、ECDSA 等服务。
+BootDex 中的 API 19 原版 BouncyCastle Provider 提供 BKS、PBE、PBKDF2 等服务。
+ECDSA 和 ECDH 默认使用 ROM 原版 OpenSSLProvider 注册的 Conscrypt 实现。
 BKS 条目和 SPI 状态留在 Java 对象图，持久化只经调用方流/VFS，宿主不维护条目副本。
 密码 native 的资源为 per-VM 类型化逻辑 token，接入 GC/teardown；guest 不持宿主指针或 FD。
 统一 libogplay_jni.so 只包含 ZIP 桥，JNI_OnLoad 归 ZIP 侧；它不链接 ICU 或 libcrypto/libssl。

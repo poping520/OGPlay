@@ -5,28 +5,16 @@
 namespace ogplay::runtime::dexvm::intrinsics::conscrypt {
 namespace {
 using Rsa = Owned<RSA, RSA_free>;
-using Bn = Owned<BIGNUM, BN_clear_free>;
 constexpr int kRsaMaxBits = 16384;
 
 std::shared_ptr<Key> KeyAt(Call& c, std::size_t index = 0) {
-    auto k = c.vm.Conscrypt().Get<Key>(c.arguments[index].AsLong(), "invalid EVP_PKEY token");
-    Check(!k->private_store, "Ljava/lang/IllegalStateException;", "invalid EVP_PKEY token");
-    return k;
+    return c.vm.Conscrypt().Get<Key>(c.arguments[index].AsLong(), "invalid EVP_PKEY token");
 }
 
 Rsa RsaOf(EVP_PKEY* key) {
     Rsa rsa(EVP_PKEY_get1_RSA(key), RSA_free);
     Check(rsa != nullptr, "Ljava/security/InvalidKeyException;", "Need RSA private or public key");
     return rsa;
-}
-
-Bn ReadBn(Call& c, VmObjectRef a) {
-    auto bytes = Encoding(c, a, "Ljava/lang/IllegalArgumentException;");
-    if (bytes.front() & 0x80) Fail("Ljava/lang/IllegalArgumentException;", "negative RSA BigInteger");
-    Bn bn(BN_bin2bn(bytes.data(), static_cast<int>(bytes.size()), nullptr), BN_clear_free);
-    OPENSSL_cleanse(bytes.data(), bytes.size());
-    Check(bn != nullptr, "Ljava/lang/RuntimeException;", "Conversion to BIGNUM failed");
-    return bn;
 }
 
 void Validate(RSA* rsa) {
@@ -131,19 +119,7 @@ VmValue Params(Call& c, bool private_key) {
     RSA_get0_factors(rsa.get(), &fields[3], &fields[4]);
     RSA_get0_crt_params(rsa.get(), &fields[5], &fields[6], &fields[7]);
     if (!private_key && (!fields[1] || BN_is_zero(fields[1]))) Fail("Ljava/lang/NullPointerException;", "e");
-    int n = private_key ? 8 : 2;
-    auto a =
-        c.vm.Model().NewObjectArray(c.vm.Linker().ResolveDescriptor("[[B"), c.vm.Linker().ResolveDescriptor("[B"), n);
-    const auto roots = c.vm.ProtectReferences(std::array{a});
-    for (int i = 0; i < n; ++i)
-        if (fields[static_cast<std::size_t>(i)]) {
-            auto* bn = fields[static_cast<std::size_t>(i)];
-            std::vector<unsigned char> bytes(static_cast<std::size_t>(BN_num_bytes(bn)) + 1);
-            BN_bn2bin(bn, bytes.data() + 1);
-            c.vm.Model().SetObjectElement(a, i, ByteArray(c, bytes));
-            OPENSSL_cleanse(bytes.data(), bytes.size());
-        }
-    return VmValue::Ref(a);
+    return BnParams(c, std::span(fields).first(private_key ? 8U : 2U));
 }
 
 using RsaOp = int(int, const unsigned char*, unsigned char*, RSA*, int);
@@ -171,6 +147,8 @@ VmValue Crypt(Call& c, RsaOp* operation, bool private_key) {
     if (result < 0) {
         const auto reason = ERR_GET_REASON(ERR_peek_last_error());
         OPENSSL_cleanse(output.data(), output.size());
+        if (reason == RSA_R_DATA_TOO_LARGE_FOR_KEY_SIZE)
+            Fail("Ljava/lang/RuntimeException;", "RSA_crypt_operation failed");
         Fail(reason == RSA_R_BLOCK_TYPE_IS_NOT_01 || reason == RSA_R_BLOCK_TYPE_IS_NOT_02 ||
                      reason == RSA_R_PADDING_CHECK_FAILED
                  ? "Ljavax/crypto/BadPaddingException;"
@@ -184,7 +162,7 @@ VmValue Crypt(Call& c, RsaOp* operation, bool private_key) {
 
 VmValue SignatureInit(Call& c) {
     auto name = Text(c, c.arguments[0].ref, "algorithm == null");
-    const auto* md = EVP_get_digestbyname(name.c_str());
+    const auto* md = name == "DSA-SHA1" ? EVP_sha1() : EVP_get_digestbyname(name.c_str());
     Check(md != nullptr, "Ljava/security/NoSuchAlgorithmException;", "Hash algorithm not found");
     auto p = std::make_shared<Digest>();
     Check(p->value != nullptr, "Ljava/lang/OutOfMemoryError;", "Unable to allocate EVP_MD_CTX");
@@ -217,9 +195,9 @@ VmValue SignatureUpdate(Call& c) {
 }
 }  // namespace
 
-std::int64_t PublishKey(Call& c, EVP_PKEY* key, bool private_store) {
+std::int64_t PublishKey(Call& c, EVP_PKEY* key) {
     Check(key != nullptr, "Ljava/lang/OutOfMemoryError;", "EVP key");
-    return c.vm.Conscrypt().Add(std::make_shared<Key>(key, private_store));
+    return c.vm.Conscrypt().Add(std::make_shared<Key>(key));
 }
 
 std::vector<unsigned char> EncodeKey(EVP_PKEY* key, bool private_key) {
@@ -310,6 +288,18 @@ void AddRsa(Builder& b, const CoreIntrinsicServices& services) {
     Bind(b, "EVP_SignFinal", "(J[BIJ)I", [](Call& c) {
         auto p = Signature(c);
         auto k = KeyAt(c, 3);
+        const int type = EVP_PKEY_base_id(k->value);
+        if (type == EVP_PKEY_EC || type == EVP_PKEY_DSA) {
+            const int size = EVP_PKEY_get_size(k->value);
+            Check(size > 0, "Ljava/security/InvalidKeyException;", "invalid signature size");
+            Range(c, c.arguments[1].ref, c.arguments[2].AsInt(), size);
+            std::vector<unsigned char> bytes(static_cast<std::size_t>(size));
+            unsigned n{};
+            Check(EVP_SignFinal(p->value, bytes.data(), &n, k->value) == 1, "Ljava/security/SignatureException;",
+                  "EVP_SignFinal failed");
+            Write(c, c.arguments[1].ref, c.arguments[2].AsInt(), std::span(bytes).first(n));
+            return VmValue::Int(static_cast<int>(n));
+        }
         auto rsa = RsaOf(k->value);
         const BIGNUM* d{};
         RSA_get0_key(rsa.get(), nullptr, nullptr, &d);
@@ -334,9 +324,17 @@ void AddRsa(Builder& b, const CoreIntrinsicServices& services) {
     Bind(b, "EVP_VerifyFinal", "(J[BIIJ)I", [local_license = services.local_license](Call& c) {
         auto p = Signature(c);
         auto k = KeyAt(c, 4);
-        auto rsa = RsaOf(k->value);
         const int off = c.arguments[2].AsInt(), n = c.arguments[3].AsInt();
         Range(c, c.arguments[1].ref, off, n);
+        const int type = EVP_PKEY_base_id(k->value);
+        if (type == EVP_PKEY_EC || type == EVP_PKEY_DSA) {
+            auto bytes = c.vm.Model().ReadByteRegion(c.arguments[1].ref, off, n);
+            const int result = EVP_VerifyFinal(p->value, reinterpret_cast<const unsigned char*>(bytes.data()),
+                                               static_cast<unsigned>(n), k->value);
+            Check(result >= 0, "Ljava/security/SignatureException;", "EVP_VerifyFinal failed");
+            return VmValue::Int(result);
+        }
+        auto rsa = RsaOf(k->value);
         const int digest = EVP_MD_get_type(EVP_MD_CTX_get0_md(p->value));
         const bool local_candidate = local_license && n == 256 && (digest == NID_sha1 || digest == NID_sha256);
         if (n != RSA_size(rsa.get()) && !local_candidate) return VmValue::Int(0);

@@ -1,8 +1,8 @@
 # 子模块：宿主 Conscrypt native
 
-API 19 `com.android.org.conscrypt.NativeCrypto` 的整类与普通方法由 ROM BootDex 提供。
+API 19 的 OpenSSLProvider（含构造与 Platform.setup）和 NativeCrypto 均来自 ROM BootDex。
 本目录只实现 native 接缝；`java_crypto.cpp` 中唯一 Declare 显式汇聚 rand、EVP、RSA、
-X509、SSL 各族。API 19 原版 BC 通过 NativeCrypto 使用摘要及分组长度查询，
+EC、DSA、X509、SSL 各族。API 19 原版 BC 通过 NativeCrypto 使用摘要及分组长度查询，
 OpenSSLDigest.ctx 与 Conscrypt 摘要共用 token 回收机制。私有信任验证入口由 trust.cpp 实现。
 不准入 NativeCrypto 到 guest JNI，不增加 ROM 类替换或非 native 方法覆盖。
 
@@ -17,6 +17,9 @@ OpenSSLDigest.ctx 与 Conscrypt 摘要共用 token 回收机制。私有信任�
 下一次 GC 跳过并清零残留 owner 字段，再移除标记；free 不扫描堆，避免 ROM final long 字段二次回收。
 仍使用可复用地址的 guest JNI 通过登记的 owner 候选索引即时清零、保活与失败恢复，也不扫描全堆。
 GC 与 teardown 经同一 native 释放入口；VM 析构回收尚未附到 owner 的资源。
+OpenSSLECGroupContext.groupCtx 和 OpenSSLECPointContext.pointCtx 分别持有独立的曲线和点。
+EC_KEY_get0_group 只借用所属 EVP_PKEY 的 token，读曲线和复制曲线时可用，不能修改或单独释放。
+密钥释放后借用失效。EC_GROUP_dup、获取生成元和获取公钥点均返回独立副本。
 ASN1_TIME 是证书的受检借用，随证书释放失效。阻塞调用持共享租约，释放 token 不销毁正在使用的 peer。
 
 纯密码操作持 VM 执行锁；SSL 密文搬运与等待释放 VM 锁。每个 SSL 的锁串行保护引擎和
@@ -27,13 +30,17 @@ ASN1_TIME 是证书的受检借用，随证书释放失效。阻塞调用持共�
 
 ## 支持范围
 
-- EVP：AES ECB/CBC/CTR、MD5/SHA-1/224/256/384/512、HmacSHA1、RSA 与 SPKI/PKCS#8。
-  编码最多 1 MiB，RSA 模数最多 16384 位；增量摘要按 64 KiB 搬运而不限制累计消息。
-  CBC 重初始化恢复原 IV，CTR 延续计数器；RSA PKCS#1 解密关闭 OpenSSL 3 隐式拒绝，
-  保留 API19 的 BadPaddingException。无公开指数的私钥关闭盲化，签名使用低层 RSA 接口。
-- X509：DER、名称/序列号/时间/扩展/SAN/签名/公钥及比较。RSA 公钥返回原版 Conscrypt key；
-  非 RSA 公钥记账并抛 NoSuchAlgorithmException，由 ROM 经 KeyFactory/OID 解析（EC 使用 BC），
-  无匹配时保留编码公钥。
+- 对称算法支持 AES ECB/CBC/CFB/CTR/OFB、双密钥和三密钥 DESede ECB/CBC/CFB/OFB、ARC4。
+  空密钥和空 IV 重置时，CBC/CFB/OFB 恢复原 IV，CTR 延续计数器，ARC4 延续密钥流。
+  RC4 仅在独立 OSSL_LIB_CTX 内加载内置 legacy provider，不改变 TLS 的默认上下文。
+- 摘要与 HMAC 支持 MD5、SHA-1/256/384/512。增量摘要按 64 KiB 搬运，累计消息长度不限。
+  HMAC 每次初始化先清空 EVP_MD_CTX，避免换密钥时沿用旧状态。摘要和密钥由 ROM 在 reset 时传回。
+- RSA、EC、DSA 支持 SPKI/PKCS#8、公私钥参数及签名验签。编码最多 1 MiB，RSA 模数最多 16384 位。
+  RSA PKCS#1 解密关闭 OpenSSL 3 隐式拒绝，填充失败抛 BadPaddingException。无公开指数的
+  私钥关闭盲化，签名使用低层 RSA 接口。EC 支持命名和显式参数曲线（GFp、GF2m）、ECDH 和 ECDSA。
+  SHA1withDSA 的 DSA-SHA1 映射为 SHA-1。算法名与 OID 查询由宿主 OpenSSL 对象表提供。
+- X509：DER、名称/序列号/时间/扩展/SAN/签名/公钥及比较。RSA、EC 和 DSA 返回 Conscrypt 公钥。
+  其他公钥记账并抛 NoSuchAlgorithmException，由 ROM 经 KeyFactory/OID 解析，无匹配时保留编码公钥。
   AndroidOpenSSL 登记原版 X509 证书工厂（别名 X.509）。格式识别、集合选择和 CertPath 顺序归 ROM；
   宿主 OpenSSL 负责 DER/PEM 证书与 PKCS7 容器解析、PkiPath 和 PKCS7 编解码。
   原版工厂的 PEM-PKCS7 单证书分支取首项后漏返回，集合接口可读取该格式。

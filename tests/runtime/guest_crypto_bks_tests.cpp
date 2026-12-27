@@ -923,7 +923,8 @@ TEST_CASE("DVM-105/169/175-180 crypto and BKS use BootDex and host libcrypto") {
                     CAPTURE(std::string(name));
                     const auto provider =
                         invoke(make_cipher(name), "getProvider", "()Ljava/security/Provider;", {}).ref;
-                    CHECK(vm.StringUtf8(invoke(provider, "getName", "()Ljava/lang/String;", {}).ref) == "BC");
+                    CHECK(vm.StringUtf8(invoke(provider, "getName", "()Ljava/lang/String;", {}).ref) ==
+                          (std::string_view(name) == "AES/CTR/PKCS5Padding" ? "AndroidOpenSSL" : "BC"));
                 }
                 const auto alias = make_cipher("AES");
                 const auto alias_roots = vm.ProtectReferences(std::array{alias});
@@ -1169,6 +1170,18 @@ TEST_CASE("DVM-105/169/175-180 crypto and BKS use BootDex and host libcrypto") {
                 invoke(mac, "update", "([B)V", {VmValue::Ref(hi_there)});
                 invoke(mac, "reset", "()V", {});
                 CHECK(read(invoke(mac, "doFinal", "([B)[B", {VmValue::Ref(hi_there)}).ref) == read(hmac));
+                const auto rekey = [&](const char* key_hex, const char* expected_hex) {
+                    const auto next_key = vm.NewIntrinsicInstance("Ljavax/crypto/spec/SecretKeySpec;");
+                    const auto root = vm.ProtectReferences(std::array{next_key});
+                    direct("Ljavax/crypto/spec/SecretKeySpec;", "<init>", "([BLjava/lang/String;)V",
+                           {VmValue::Ref(next_key), VmValue::Ref(bytes(key_hex)),
+                            VmValue::Ref(vm.NewStringUtf8("HmacSHA1"))});
+                    invoke(mac, "init", "(Ljava/security/Key;)V", {VmValue::Ref(next_key)});
+                    const auto digest = invoke(mac, "doFinal", "([B)[B", {VmValue::Ref(bytes("68656c6c6f"))}).ref;
+                    CHECK(base::EncodeHex(read(digest), base::HexCase::lower) == expected_hex);
+                };
+                rekey("0101010101010101010101010101010101010101", "88a3d4f06a6ca75aefe11fc75eaf58749ccd3b8a");
+                rekey("0202020202020202020202020202020202020202", "3dc585efe2b41de0c7b62f49469c6363200b0c6f");
                 const auto mac_provider = invoke(mac, "getProvider", "()Ljava/security/Provider;", {}).ref;
                 CHECK(vm.StringUtf8(invoke(mac_provider, "getName", "()Ljava/lang/String;", {}).ref) ==
                       "AndroidOpenSSL");

@@ -226,11 +226,10 @@ Posix.mmap/munmap/msync 经 CoreIntrinsicServices 接入进程的 syscall 映射
   Charset.availableCharsets 读取宿主 ICU 名称表，返回不区分大小写的不可变 SortedMap；
   Charset/Encoder/Decoder 原样运行 ROM，NativeConverter 使用宿主 ICU，不再保留内置 Charset 替换类。
 - JCA 按 AndroidOpenSSL、DRLCertFactory、BC、Crypto、OGPlayJSSE 的顺序查找服务。
-  AndroidOpenSSL 登记 AES ECB/CBC 的 NoPadding/PKCS5Padding、CTR/NoPadding、HmacSHA1、
-  RSA KeyFactory/KeyPairGenerator、ECB/None 的 NoPadding/PKCS1Padding、NONEwithRSA
-  和 MD5/SHA1/SHA256/SHA384/SHA512 PKCS#1 v1.5 签名与验签及原版别名。
+  AndroidOpenSSL 执行 ROM 原版 OpenSSLProvider 构造函数。AES、DESede、ARC4、HMAC、
+  RSA、EC 和 DSA 按原版注册项分派到 Conscrypt，具体模式与资源边界见 [宿主 native](conscrypt/MODULE.md)。
   BootDex 原版 BC 提供裸 AES、CBC/ZeroBytePadding、AES 密钥生成与 IV 参数、裸 RSA、
-  OAEP、ECDSA、PBE、PBKDF2 和 BKS 等服务。算法和 SPI 状态归 ROM，不覆盖 BC 方法。
+  OAEP、NONEwithECDSA、PBE、PBKDF2 和 BKS 等服务。算法和 SPI 状态归 ROM，不覆盖 BC 方法。
   默认 SecureRandom 为 AndroidOpenSSL/SHA1PRNG，与 RSA/TLS 共用宿主 CSPRNG。
   RAND_load_file 仍经 guest VFS 读取并返回实际字节数。
   Crypto Provider 仅发布 API19 Harmony SHA1PRNG，注册构造为平台配置边界；算法及播种/
@@ -242,7 +241,7 @@ Posix.mmap/munmap/msync 经 CoreIntrinsicServices 接入进程的 syscall 映射
   GC/teardown 清理，已释放字段同步退役；javacrypto 仅平台库身份，不加载 ELF。
   BC OpenSSLDigest 的 ctx 同样由 GC/teardown 释放。私有 NativeTrust 调用宿主信任验证。
 - Certificate/ASN.1/X.509/PKCS7/CertPath、UUID、MessageDigest 普通协议归 BootDex。
-  证书 verify 执行原版方法。RSA 公钥与签名默认由 Conscrypt 提供，EC 公钥与 ECDSA 由 BC 提供。
+  证书 verify 执行原版方法。RSA、EC 和 DSA 公钥默认由 Conscrypt 提供，ECDSA 和 ECDH 默认使用 AndroidOpenSSL。
 - NativeBN 的 API19 native 由宿主静态 OpenSSL 3.5 BIGNUM 实现；用户确认它属于 libjavacore
   的 java.math，不在 ADR-0066 密码操作范围内。NativeCrypto、RSA、证书与 TLS 的宿主接缝同样使用受检 token。
   `BigIntRuntime` 以 per-VM 受检 token 独占 BIGNUM，GC 的 `native-bignums` 表和 teardown 释放；
@@ -263,7 +262,7 @@ Posix.mmap/munmap/msync 经 CoreIntrinsicServices 接入进程的 syscall 映射
   目标/约束位数上界×limb 立方×64（safe 时 128），上限为 2^33。准入覆盖 4096 位 RSA 模幂/判素和 2048 位生成。
   素数接口回调为 NULL，RAND 来自宿主；3.5 提高判素轮数下限，与 API19 的 OpenSSL 1.0.1 有预期差异。
   宿主 OpenSSL SDK 是受支持宿主的必需依赖；缺失在配置期失败，Linux 恢复构建须提供对应 SDK。
-- Conscrypt 未绑定 ENGINE/EC、CRL 查询及通用 BIO 操作，AndroidOpenSSL 未登记 ECDSA。
+- Conscrypt 未绑定 ENGINE、CRL 查询及通用 BIO 操作，不提供 GCM 或 PSS。
   JCA 不提供 SHA-224、PSS、MD2withRSA、AndroidKeyStore 或 SHA3，BC 注册了 PKIX 服务，通用路径验证与撤销检查未验收。
   BigDecimal 精确解析、具名时区历史、privileged executor、完整 ThreadGroup/反射长尾仍不在范围。
   TrustManager 路径验证与只读 AndroidCAStore 由 OGPlayJSSE 提供，loopback 客户端 TLS/HTTPS

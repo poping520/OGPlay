@@ -1802,12 +1802,12 @@ note = "API19 NativeBN 全部 native 由宿主 OpenSSL 3.5 BIGNUM 实现，覆�
 [dexvm.cipher_aes]
 status = "complete"
 test = "tests/runtime/application_startup_tests.cpp; tests/runtime/native_library_loader_tests.cpp; tests/runtime/jni_bridge_framework_tests.cpp; tests/runtime/jni_bridge_objects_tests.cpp; tests/runtime/jni_bridge_threads_tests.cpp; tests/runtime/jni_android_platform_tests.cpp; tests/runtime/guest_native_values_tests.cpp; tests/runtime/java_zip_native_tests.cpp; tests/runtime/guest_crypto_bks_tests.cpp; tests/runtime/guest_crypto_certificates_tests.cpp; tests/runtime/application_exit_tests.cpp; tests/runtime/native_activity_process_tests.cpp; tests/runtime/native_dlopen_tests.cpp; tests/dexvm/intrinsic_contract_tests.cpp; tests/dexvm/core_catalog_tests.cpp; tests/dexvm/throwable_contract_tests.cpp; tests/dexvm/interpreter_tests.cpp; tests/dexvm/interpreter_backend_tests.cpp; tests/dexvm/interpreter_diagnostics_tests.cpp; tests/runtime/jni_environment_tests.cpp; tools.android_payload_current"
-note = "AndroidOpenSSL 经宿主 OpenSSL 3.5 提供 AES-128/192/256 ECB/CBC NoPadding/PKCS5Padding、CTR/NoPadding，CBC 恢复 IV、CTR 延续计数器。原版 BC 提供裸 AES、CBC/ZeroBytePadding 及 IV DER/RAW 与 IvParameterSpec 互转。流模式加 PKCS5Padding 有差异。"
+note = "原版 AndroidOpenSSL 提供 AES-128/192/256 ECB/CBC/CFB/CTR/OFB 与 DESede ECB/CBC/CFB/OFB 的 NoPadding、PKCS5Padding，以及 ARC4。CBC/CFB/OFB 重置恢复初始 IV，CTR 延续计数器，ARC4 延续密钥流。BC 提供裸 AES、CBC/ZeroBytePadding 与 AES IV 参数。"
 
 [dexvm.rsa]
 status = "complete"
 test = "tests/runtime/guest_crypto_rsa_tests.cpp; tests/runtime/guest_crypto_certificates_tests.cpp; tests/runtime/guest_crypto_bks_tests.cpp; tests/runtime/tls_trust_tests.cpp; tests/dexvm/bootdex_security_tests.cpp"
-note = "原版 Conscrypt RSA KeyFactory/KeyPairGenerator、NoPadding/PKCS1 Cipher 与 MD5/SHA-1/256/384/512/NONE 签名由宿主 OpenSSL 3.5 实现，受检 token 由 GC/teardown 回收。裸 RSA、OAEP 和 BKS RSA 密钥由原版 BC 提供。SHA-224、PSS、MD2withRSA 未支持，RSA 异常类型有差异。"
+note = "原版 Conscrypt RSA KeyFactory/KeyPairGenerator、NoPadding/PKCS1 Cipher 与 MD5/SHA-1/256/384/512/NONE 签名使用宿主 OpenSSL 3.5。PKCS1 明文超过填充上限时 RSA_R_DATA_TOO_LARGE_FOR_KEY_SIZE 映射为 RuntimeException，解密保留显式填充失败。裸 RSA、OAEP 和 BKS RSA 密钥由 BC 提供。SHA-224、PSS、MD2withRSA 未支持。"
 
 [dexvm.jca_random_keygen]
 status = "complete"
@@ -1832,7 +1832,7 @@ note = "Context/PMS/AMS 与服务只查会话授予集合；从 framework-res �
 [dexvm.certificate_x509]
 status = "complete"
 test = "tests/runtime/application_startup_tests.cpp; tests/runtime/native_library_loader_tests.cpp; tests/runtime/jni_bridge_framework_tests.cpp; tests/runtime/jni_bridge_objects_tests.cpp; tests/runtime/jni_bridge_threads_tests.cpp; tests/runtime/jni_android_platform_tests.cpp; tests/runtime/guest_native_values_tests.cpp; tests/runtime/java_zip_native_tests.cpp; tests/runtime/guest_crypto_bks_tests.cpp; tests/runtime/guest_crypto_certificates_tests.cpp; tests/runtime/application_exit_tests.cpp; tests/runtime/native_activity_process_tests.cpp; tests/runtime/native_dlopen_tests.cpp; tests/dexvm/bootdex_concurrency_tests.cpp; tests/dexvm/bootdex_library_tests.cpp; tests/dexvm/bootdex_datetime_tests.cpp; tests/dexvm/bootdex_security_tests.cpp; tests/dexvm/bootdex_collections_io_tests.cpp; tests/dexvm/bootdex_shutdown_tests.cpp; tests/runtime/jni_object_array_tests.cpp; tools.android_payload_current"
-note = "AndroidOpenSSL 默认提供 X509/X.509，保留显式 Harmony。流式 DER/PEM、DER-PKCS7 首证书、DER/PEM-PKCS7 集合及 PkiPath/PKCS7 路径经宿主 OpenSSL。单证书 PEM-PKCS7 受 ROM 返回逻辑限制。CRL 支持工厂解析和 DER 编码。RSA 验签默认用 AndroidOpenSSL，EC 公钥和 ECDSA 验签由原版 BC 提供。通用 PKIX 和撤销检查未验收。"
+note = "AndroidOpenSSL 默认提供 X509/X.509，保留显式 Harmony。流式 DER/PEM、DER-PKCS7 首证书、DER/PEM-PKCS7 集合及 PkiPath/PKCS7 路径经宿主 OpenSSL。单证书 PEM-PKCS7 受 ROM 返回逻辑限制。CRL 支持工厂解析和 DER 编码。RSA、EC、DSA 公钥和 ECDSA 验签由 Conscrypt 提供。通用 PKIX 和撤销检查未验收。"
 
 [dexvm.framework_value_bootdex]
 status = "complete"
@@ -1857,7 +1857,7 @@ note = "原版 MessageDigest 与 Conscrypt MD5/SHA-1/256/384/512 在 BootDex，n
 [dexvm.hmac_sha1]
 status = "complete"
 test = "tests/runtime/application_startup_tests.cpp; tests/runtime/native_library_loader_tests.cpp; tests/runtime/jni_bridge_framework_tests.cpp; tests/runtime/jni_bridge_objects_tests.cpp; tests/runtime/jni_bridge_threads_tests.cpp; tests/runtime/jni_android_platform_tests.cpp; tests/runtime/guest_native_values_tests.cpp; tests/runtime/java_zip_native_tests.cpp; tests/runtime/guest_crypto_bks_tests.cpp; tests/runtime/guest_crypto_certificates_tests.cpp; tests/runtime/application_exit_tests.cpp; tests/runtime/native_activity_process_tests.cpp; tests/runtime/native_dlopen_tests.cpp; tools/bootdex/build_bootdex.py check"
-note = "默认 HmacSHA1 使用 AndroidOpenSSL 的 OpenSSLMac，长密钥计算结果错误。显式 BC 使用原版 HMac 和 Java SHA1Digest。PBKDF2 内部 HMac 的 OpenSSLDigest 上下文由 VM 回收。其他 Mac 按 API 19 BC 注册，完整算法集未验收。"
+note = "原版 AndroidOpenSSL 提供 HmacMD5 和 HmacSHA1/256/384/512。每次 DigestSignInit 重置上下文，同一 Mac 更换密钥后使用新密钥。显式 BC 使用原版 HMac，PBKDF2 内部 OpenSSLDigest 上下文由 VM 回收。"
 
 [dexvm.secret_key_factory]
 status = "complete"

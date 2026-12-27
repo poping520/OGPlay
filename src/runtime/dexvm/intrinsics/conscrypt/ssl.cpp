@@ -462,7 +462,6 @@ void AddSsl(Builder& b) {
     Bind(b, "SSL_use_PrivateKey", "(JJ)V", [](Call& c) {
         auto p = SslAt(c);
         auto key = c.vm.Conscrypt().Get<Key>(c.arguments[1].AsLong(), "invalid EVP_PKEY token");
-        Check(!key->private_store, "Ljava/lang/IllegalStateException;", "invalid EVP_PKEY token");
         auto bytes = EncodeKey(key->value, true);
         std::scoped_lock lock(p->mutex);
         OPENSSL_cleanse(p->private_key.data(), p->private_key.size());

@@ -47,9 +47,8 @@ using Owned = std::unique_ptr<T, decltype(Destroy)>;
 
 struct Key final : ConscryptRuntime::Resource {
     EVP_PKEY* value{};
-    bool private_store{};
 
-    explicit Key(EVP_PKEY* p, bool store = false) : value(p), private_store(store) {}
+    explicit Key(EVP_PKEY* p) : value(p) {}
 
     ~Key() override { EVP_PKEY_free(value); }
 };
@@ -57,12 +56,10 @@ struct Key final : ConscryptRuntime::Resource {
 struct Digest final : ConscryptRuntime::Resource {
     EVP_MD_CTX* value{EVP_MD_CTX_new()};
     enum class Kind { digest, signature, mac } kind{Kind::digest};
-    std::vector<unsigned char> mac_key;
     bool initialized{};
 
     ~Digest() override {
         EVP_MD_CTX_free(value);
-        OPENSSL_cleanse(mac_key.data(), mac_key.size());
     }
 };
 
@@ -89,7 +86,11 @@ inline void ClearPkcs8(PKCS8_PRIV_KEY_INFO* info) {
 }
 
 std::vector<unsigned char> EncodeKey(EVP_PKEY*, bool private_key);
-std::int64_t PublishKey(Call&, EVP_PKEY*, bool private_store = false);
+std::int64_t PublishKey(Call&, EVP_PKEY*);
+using Bn = Owned<BIGNUM, BN_clear_free>;
+Bn ReadBn(Call&, VmObjectRef);
+VmObjectRef BnBytes(Call&, const BIGNUM*);
+VmValue BnParams(Call&, std::span<const BIGNUM* const>);
 std::vector<unsigned char> Bytes(Call&, VmObjectRef);
 std::vector<unsigned char> Encoding(Call&, VmObjectRef, const char*, bool empty = false);
 VmObjectRef ByteArray(Call&, std::span<const unsigned char>);
@@ -125,6 +126,7 @@ void Bind(Builder& b, const char* name, const char* signature, F handler) {
 }
 
 void AddEvp(Builder&);
+void AddEcDsa(Builder&);
 void AddRsa(Builder&, const CoreIntrinsicServices&);
 void AddRand(Builder&);
 

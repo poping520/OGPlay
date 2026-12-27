@@ -963,6 +963,8 @@ Interpreter::Interpreter(DexClassLinker& linker, JavaObjectModel& model, NativeM
     track_native_field("Lcom/android/org/conscrypt/OpenSSLSignature;", "ctx", "EVP_MD_CTX_destroy");
     track_native_field("Lcom/android/org/bouncycastle/crypto/digests/OpenSSLDigest;", "ctx", "EVP_MD_CTX_destroy");
     track_native_field("Lcom/android/org/conscrypt/OpenSSLKey;", "ctx", "EVP_PKEY_free");
+    track_native_field("Lcom/android/org/conscrypt/OpenSSLECGroupContext;", "groupCtx", "EC_GROUP_clear_free");
+    track_native_field("Lcom/android/org/conscrypt/OpenSSLECPointContext;", "pointCtx", "EC_POINT_clear_free");
     track_native_field("Lcom/android/org/conscrypt/AbstractSessionContext;", "sslCtxNativePointer", "SSL_CTX_free");
     track_native_field("Lcom/android/org/conscrypt/OpenSSLSocketImpl;", "sslNativePointer", "SSL_free");
     track_native_field("Lcom/android/org/conscrypt/OpenSSLSessionImpl;", "sslSessionNativePointer", "SSL_SESSION_free");

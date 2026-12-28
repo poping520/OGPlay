@@ -7,11 +7,7 @@ root=$PWD
 revision=${OGPLAY_DEB_REVISION:-1}
 [[ $revision =~ ^[1-9][0-9]*$ ]] || { echo "Invalid OGPLAY_DEB_REVISION" >&2; exit 1; }
 [[ $(dpkg --print-architecture) == amd64 ]] || { echo "Expected amd64" >&2; exit 1; }
-version=$(sed -n 's/^versionName=//p' version.properties)
-[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-export OGPLAY_DEB_VERSION="$version-$revision"
 out=$root/out/releases
-name=ogplay_${OGPLAY_DEB_VERSION}_amd64.deb
 if [[ $# == 0 ]]; then
     CC=${CC:-clang-18} CXX=${CXX:-clang++-18} cmake --preset release -DOGPLAY_BUILD_GUI=ON -DOGPLAY_BUILD_WEBUI=ON
     cmake --build --preset release --target ogplay ogplay-cli --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-2}"
@@ -19,6 +15,12 @@ elif [[ $# != 1 || $1 != --skip-build ]]; then
     echo "Usage: $0 [--skip-build]" >&2
     exit 2
 fi
+# Release "0.7.0" or test build "0.7.0-dev.57+b5b82aa5f"; the binaries below must report the same.
+version=$(cmake -DROOT="$root" -P cmake/BuildVersion.cmake)
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-dev\.[0-9]+\+[0-9a-f]+(\.dirty)?)?$ ]]
+# dpkg sorts "~" before the end of the version, so 0.7.0 upgrades 0.7.0~dev.
+export OGPLAY_DEB_VERSION="$(tr - "~" <<<"$version")-$revision"
+name=ogplay_${OGPLAY_DEB_VERSION}_amd64.deb
 grep -qx 'CMAKE_BUILD_TYPE:STRING=Release' build/release/CMakeCache.txt
 cmake -DWEBUI_ROOT="$root/data/webui/gui" -DWEBUI_PLATFORM=Linux -P cmake/CheckWebUi.cmake
 for part in dashboard controls; do

@@ -13,6 +13,7 @@
 #include "ogplay/app/dex_run.h"
 
 #include "ogplay/app/game_run.h"
+#include "ogplay/base/version.h"
 #include "library_commands.h"
 #include "output.h"
 #include "commands.h"
@@ -182,7 +183,7 @@ int ogplay::cli::ReportCliFailure(std::exception_ptr failure) {
 
 int ogplay::cli::RunCli(const int argc, const char* const argv[]) {
     if (argc == 2 && std::string_view(argv[1]) == "--version") {
-        Write(stdout, "OGPlay " OGPLAY_VERSION "\n");
+        Write(stdout, "OGPlay " + std::string(ogplay::base::Version()) + "\n");
         return 0;
     }
     if (argc == 2 && (std::string_view(argv[1]) == "--help" || std::string_view(argv[1]) == "-h")) return Help();

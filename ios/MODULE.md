@@ -8,7 +8,7 @@ iOS 宿主工程（Xcode 根），只含入口、Info.plist、资源、签名与
 
 - 普通设备直接用 Xcode 自动签名，默认 `OGPLAY_CPU=fastarm`。静态解释 ARMv7，
   不检查 JIT，不需要调试器、额外权限或预签名客体文件。暂不发布 App Store 版本。
-- 打包脚本只出一个 `OGPlay-v<versionName>-ios-arm64.ipa`，TrollStore 与越狱设备共用：TrollStore 直接安装；越狱设备经
+- 打包脚本只出一个 `OGPlay-v<构建版本>-ios-arm64.ipa`，TrollStore 与越狱设备共用：TrollStore 直接安装；越狱设备经
   TrollStore 或 AppSync Unified 安装。不出 `.deb`。
 - 系统 iOS 14.0 起（TrollStore 覆盖 14.0–17.0；越狱可更高），仅真机 arm64，不出模拟器切片。
 - `OGPLAY_CPU=dynarmic` 通过 TrollStore 的 Open with JIT 请求当前进程的 JIT 能力，不支持靠外部调试器开启 JIT。
@@ -37,7 +37,8 @@ iOS 宿主工程（Xcode 根），只含入口、Info.plist、资源、签名与
   一并嵌入 FFmpeg、ANGLE EGL/GLESv2 三个动态 framework。IDE 构建按 Xcode 身份签名。
   `ogplay_stage_data` 沿用根工程数据清单，脚本检查 API 19 framework 文件并同步到 `.app/data`。
 - `scripts/package_ipa.sh`：显式选择 Dynarmic，Release 无签名构建 → codesign 自内向外签名（framework/dylib ad-hoc，主程序带 entitlements、签名标识取 bundle id）
-  → `codesign --verify --deep --strict` → `Payload/` 压缩为 IPA，输出 `ios/build/outputs/`。版本号取根 `version.properties`。
+  → `codesign --verify --deep --strict` → `Payload/` 压缩为 IPA，输出 `ios/build/outputs/`。文件名用
+  `cmake/BuildVersion.cmake` 的构建版本，Info.plist 只写根 `version.properties` 的纯数字版本。
 
 ## 构建约定
 

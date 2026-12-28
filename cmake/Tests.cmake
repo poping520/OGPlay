@@ -452,6 +452,15 @@ add_test(
 set_tests_properties(architecture.source_rules PROPERTIES LABELS architecture)
 
 add_test(
+    NAME tools.build_version
+    COMMAND ${CMAKE_COMMAND}
+        -DROOT=${CMAKE_CURRENT_SOURCE_DIR}
+        -DWORK=${CMAKE_CURRENT_BINARY_DIR}/build-version-test
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckBuildVersion.cmake
+)
+set_tests_properties(tools.build_version PROPERTIES LABELS tools)
+
+add_test(
     NAME frontend.run_apk_options
     COMMAND ${CMAKE_COMMAND}
         -DOGPLAY_CLI=$<TARGET_FILE:ogplay-cli>

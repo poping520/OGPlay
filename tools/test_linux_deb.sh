@@ -43,7 +43,7 @@ for size in 48 128 256 512; do
 done
 for exe in ogplay ogplay-cli; do
     [[ $(realpath "$root/usr/bin/$exe") == "$root/opt/OGPlay/bin/$exe" ]]
-    [[ $("$root/usr/bin/$exe" --version) == "OGPlay ${version%-*}" ]]
+    [[ $("$root/usr/bin/$exe" --version) == "OGPlay $(tr "~" - <<<"${version%-*}")" ]]
 done
 timeout 30 "$root/usr/bin/ogplay" --library-root "$work/smoke" --smoke-frames 3
 test -s "$work/smoke/gui-smoke.png"

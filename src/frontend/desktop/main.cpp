@@ -1,8 +1,10 @@
 #include "ogplay/app/game_run.h"
 #include "ogplay/app/logging.h"
+#include "ogplay/base/version.h"
 #include "frontend/gui/shell.h"
 #include <cstdio>
 #include <exception>
+#include <string>
 #include <string_view>
 #include <vector>
 namespace {
@@ -20,7 +22,10 @@ int OgplayMain(int argc, const char* const argv[]) noexcept {
             const std::vector<std::string_view> args(argv + 2, argv + argc);
             return ogplay::app::RunGame(ogplay::app::ParseGameRunArgs(args));
         }
-        if (argc == 2 && std::string_view(argv[1]) == "--version") { Write(stdout, "OGPlay " OGPLAY_VERSION "\n"); return 0; }
+        if (argc == 2 && std::string_view(argv[1]) == "--version") {
+            Write(stdout, "OGPlay " + std::string(ogplay::base::Version()) + "\n");
+            return 0;
+        }
         if (argc == 2 && std::string_view(argv[1]) == "--help") {
             Write(stdout, "usage: ogplay [--library-root <dir>] [--smoke-frames <count>]\n"
                 "       ogplay --run-game <apk> [run-apk options; see ogplay-cli --help]\n");

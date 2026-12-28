@@ -15,6 +15,8 @@
 #include <string_view>
 #include <vector>
 
+#include "ogplay/base/version.h"
+
 namespace ogplay::agent {
 
 class McpSessionControl;
@@ -106,10 +108,11 @@ private:
 
 class McpProtocolAdapter final {
 public:
-    explicit McpProtocolAdapter(FrameSnapshotStore& frames, std::string server_version = "0.6.0");
-    McpProtocolAdapter(FrameSnapshotStore& frames, McpInputQueue& inputs, std::string server_version = "0.6.0");
+    explicit McpProtocolAdapter(FrameSnapshotStore& frames, std::string server_version = std::string(base::Version()));
+    McpProtocolAdapter(FrameSnapshotStore& frames, McpInputQueue& inputs,
+                       std::string server_version = std::string(base::Version()));
     McpProtocolAdapter(FrameSnapshotStore& frames, McpInputQueue& inputs, McpSessionControl& session_control,
-                       std::string server_version = "0.6.0");
+                       std::string server_version = std::string(base::Version()));
 
     // Notifications return nullopt. Requests always return one JSON-RPC response.
     [[nodiscard]] std::optional<std::string> Handle(std::string_view request) const;

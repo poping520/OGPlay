@@ -10,7 +10,12 @@ val versionPropertiesFile = repositoryRoot.resolve("version.properties")
 val versionProperties = Properties().apply {
     versionPropertiesFile.reader(Charsets.UTF_8).use(::load)
 }
-val projectVersion = versionProperties.getProperty("versionName")
+// "0.7.0" for a release, "0.7.0-dev.57+b5b82aa5f" for a test build; the native code computes the same value.
+val cmakeVersion = "4.1.2"
+val projectVersion = providers.exec {
+    val cmake = androidComponents.sdkComponents.sdkDirectory.get().file("cmake/$cmakeVersion/bin/cmake").asFile
+    commandLine(cmake.path, "-DROOT=$repositoryRoot", "-P", repositoryRoot.resolve("cmake/BuildVersion.cmake").path)
+}.standardOutput.asText.get().trim()
 val projectVersionCode = versionProperties.getProperty("versionCode").toInt()
 
 val stagedAssets = layout.buildDirectory.dir("generated/ogplay-assets").get().asFile
@@ -62,7 +67,7 @@ android {
     externalNativeBuild {
         cmake {
             path = rootCMakeLists
-            version = "4.1.2"
+            version = cmakeVersion
         }
     }
 

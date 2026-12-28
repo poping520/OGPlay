@@ -66,6 +66,11 @@ TEST_CASE("Update check compares dotted release versions") {
     CHECK_FALSE(frontend::IsNewerVersion("0.1.0", "0.1.0"));
     CHECK_FALSE(frontend::IsNewerVersion("v0.1", "0.1.0"));
     CHECK_FALSE(frontend::IsNewerVersion("0.1.0", "0.2.0"));
+    // Test builds are offered the release they lead to, not the one before it.
+    CHECK(frontend::IsNewerVersion("0.7.0", "0.7.0-dev.57+b5b82aa5f"));
+    CHECK_FALSE(frontend::IsNewerVersion("0.6.0", "0.7.0-dev.57+b5b82aa5f.dirty"));
+    CHECK_FALSE(frontend::IsNewerVersion("0.7.0-beta", "0.7.0-dev.57+b5b82aa5f"));
+    CHECK_FALSE(frontend::IsNewerVersion("0.7.0-beta", "0.7.0"));
     CHECK_FALSE(frontend::IsNewerVersion("nightly", "0.1.0"));
     CHECK_FALSE(frontend::IsNewerVersion("0..1", "0.1.0"));
 }

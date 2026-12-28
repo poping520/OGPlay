@@ -104,7 +104,7 @@ ogplay_desktop_app，手机外壳见 `frontend/android` 和 `frontend/ios`。
 - `update.status {}` / `update.check {}` / `update.open_release {}`：OGPlay 新版本检查（`UpdateChecker`，`LauncherServices` 持有）。
   返回 `{current, latest|null, checked_at|null（Unix ms）, checking, failed, available}`，check 另带 `started`。
   后台线程经 `app::HttpsGet` 读 GitHub `releases/latest` 的 `tag_name`（404 视为尚无发布），数字点分版本比较（忽略前缀 v
-  与 -/+ 后缀，不可解析不算新版）。自动检查（桌面非冒烟启动、Android 启动器创建时各一次）受 24 小时节流：
+  与 -/+ 后缀，但正式版算作同号 `-dev` 等预发布版的新版，不可解析不算新版）。自动检查（桌面非冒烟启动、Android 启动器创建时各一次）受 24 小时节流：
   上次成功检查不足 24 小时（时钟回拨不阻止）不联网，沿用保存结果；`update.check` 为手动检查，不受节流（仅检查进行中时
   `started:false`），成功后同样计入节流。只有成功才计入并原子写入 `<library-root>/cache/update-check.json`，失败仅置 `failed`。
   宿主析构取消并 join 检查线程。

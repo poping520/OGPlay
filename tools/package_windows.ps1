@@ -10,9 +10,9 @@ Set-StrictMode -Version Latest
 $root = Split-Path $PSScriptRoot -Parent
 if (!$OutputDirectory) { $OutputDirectory = Join-Path $root 'out/releases' }
 $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
-$projectVersion = (Get-Content (Join-Path $root 'version.properties') -Raw -Encoding UTF8 |
-    ConvertFrom-StringData).versionName
-if (!$projectVersion) { throw 'Cannot read project version' }
+# Release "0.7.0" or test build "0.7.0-dev.57+b5b82aa5f"; the packaged CLI below must report the same.
+$projectVersion = & $CMake "-DROOT=$root" -P (Join-Path $root 'cmake/BuildVersion.cmake')
+if ($LASTEXITCODE -or !$projectVersion) { throw 'Cannot read project version' }
 $name = 'OGPlay-v' + $projectVersion + '-windows-x64'
 $stage = Join-Path $OutputDirectory $name
 $archive = "$stage.zip"
@@ -46,6 +46,9 @@ try {
     $crt = @(Get-ChildItem (Join-Path $redist.FullName 'x64') -Directory -Filter 'Microsoft.VC*.CRT')
     if ($crt.Count -ne 1) { throw 'Expected one x64 release CRT directory' }
     Copy-Item (Join-Path $crt[0].FullName '*.dll') $stage
+
+    $builtVersion = & (Join-Path $stage 'ogplay-cli.exe') --version
+    if ($builtVersion -ne "OGPlay $projectVersion") { throw "Stale ogplay-cli.exe: $builtVersion" }
 
     Copy-Item 'LICENSE' $stage
     # Native/Web UI license texts already live in credits.json. This SDK license

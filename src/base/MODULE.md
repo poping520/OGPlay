@@ -31,6 +31,9 @@
   `std::atomic<std::shared_ptr>` 时使用它，否则（libc++）退回 `std::atomic_load/store`。
 - `perf_counters.h`：进程级单调性能计数器 `PerfAdd/PerfSnapshot`，每项独占缓存行、relaxed 原子累加，
   只供诊断读取差值，不参与行为判断；耗时由调用方用 hal Clock 计量后累加纳秒。
+- `version.h`：`Version()` 返回构建版本，是界面、`--version`、更新检查与 MCP 的唯一来源。`versionName` 尚无同名 git 标签或
+  当前提交未越过该标签时为纯版本号（正式版），越过后为下一次版本的预发布号，如 0.6.0 之后的 `0.7.0-dev.<提交数>+<哈希>[.dirty]`（测试版）；缺少 git 信息时
+  构建告警并退回纯版本号。规则只在 `cmake/BuildVersion.cmake`，打包脚本也调用它；实现在独立静态库 `ogplay_version`。
 - `encoding.h`：标准/URL-safe Base64（padding/wrap/newline 可配置）与大小写可选 hex；
   Android flags 仍由 runtime adapter 解释。
 

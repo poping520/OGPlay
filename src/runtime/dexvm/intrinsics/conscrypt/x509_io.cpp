@@ -99,11 +99,11 @@ VmValue PublishArray(Call& c, int count, Get get) {
     auto result =
         c.vm.Model().NewPrimitiveArray(c.vm.Linker().ResolveDescriptor("[J"), JniPrimitiveKind::long_integer, count);
     std::vector<std::int64_t> tokens;
-    tokens.reserve(count);
+    tokens.reserve(static_cast<std::size_t>(count));
     try {
         for (int i = 0; i < count; ++i) {
             tokens.push_back(Publish<Resource>(c, get(i)));
-            c.vm.Model().SetPrimitiveElement(result, i, tokens.back());
+            c.vm.Model().SetPrimitiveElement(result, i, static_cast<std::uint64_t>(tokens.back()));
         }
     } catch (...) {
         for (auto token : tokens)
@@ -158,7 +158,8 @@ template <class F>
 void EachCert(Call& c, F append) {
     auto refs = IntrinsicCall(c).NonNullRef(0, "certificates");
     for (int i = 0; i < c.vm.Model().ArrayLength(refs); ++i) {
-        auto cert = c.vm.Conscrypt().Get<Certificate>(c.vm.Model().GetPrimitiveElement(refs, i), "invalid certificate");
+        const auto token = static_cast<std::int64_t>(c.vm.Model().GetPrimitiveElement(refs, i));
+        auto cert = c.vm.Conscrypt().Get<Certificate>(token, "invalid certificate");
         Check(append(cert->value) > 0, kMemory, "could not append certificate");
     }
 }

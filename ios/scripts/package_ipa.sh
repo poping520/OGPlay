@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 构建 Release 并打出 TrollStore 与越狱共用的 OGPlay-v<versionName>-ios-arm64.ipa。
+# 构建 Release 并打出 TrollStore 与越狱共用的 OGPlay-v<版本>-ios-arm64.ipa，
+# 测试版的 <版本> 形如 0.7.0-dev.57+b5b82aa5f（见 cmake/BuildVersion.cmake），Info.plist 始终只写纯数字 versionName。
 #
 # xcodebuild 不签名，随后用 codesign 自内向外签名：嵌入的 framework/dylib 只做 ad-hoc 签名，
 # 主程序写入 Entitlements/OGPlay.entitlements。依赖：Xcode。
@@ -18,7 +19,8 @@ fail() {
     exit 1
 }
 
-for tool in xcodebuild codesign zip ditto plutil; do
+export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+for tool in cmake xcodebuild codesign zip ditto plutil; do
     command -v "$tool" >/dev/null || fail "缺少 $tool"
 done
 
@@ -30,6 +32,7 @@ read_property() {
 }
 version_name=$(read_property versionName)
 version_code=$(read_property versionCode)
+build_version=$(cmake -DROOT="$repo_dir" -P "$repo_dir/cmake/BuildVersion.cmake")
 
 xcodebuild \
     -project "$ios_dir/OGPlay.xcodeproj" \
@@ -72,7 +75,7 @@ for key in get-task-allow com.apple.developer.kernel.extended-virtual-addressing
 done
 
 mkdir -p "$out_dir"
-ipa="$out_dir/OGPlay-v$version_name-ios-arm64.ipa"
+ipa="$out_dir/OGPlay-v$build_version-ios-arm64.ipa"
 rm -f "$ipa"
 (cd "$stage" && zip -qry -X "$ipa" Payload)
 echo "$ipa"

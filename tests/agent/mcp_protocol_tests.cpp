@@ -197,12 +197,16 @@ TEST_CASE("MCP gesture queue interpolates bounded swipe motion phases") {
 TEST_CASE("MCP protocol negotiates lifecycle and lists screenshot tool") {
     ogplay::agent::FrameSnapshotStore frames;
     ogplay::agent::McpProtocolAdapter mcp{frames, "test"};
-    const auto initialized = mcp.Handle(
-        R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}})");
+    constexpr std::string_view initialize =
+        R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}})";
+    const auto initialized = mcp.Handle(initialize);
     REQUIRE(initialized.has_value());
     CHECK(initialized->find("\"protocolVersion\":\"2025-11-25\"") !=
           std::string::npos);
     CHECK(initialized->find("\"name\":\"ogplay\"") != std::string::npos);
+    const auto unnamed = ogplay::agent::McpProtocolAdapter{frames}.Handle(initialize);
+    REQUIRE(unnamed.has_value());
+    CHECK(unnamed->find("\"version\":\"" + std::string(ogplay::base::Version()) + "\"") != std::string::npos);
     CHECK_FALSE(mcp.Handle(
         R"({"jsonrpc":"2.0","method":"notifications/initialized"})")
                     .has_value());

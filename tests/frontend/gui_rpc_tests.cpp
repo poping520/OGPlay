@@ -154,8 +154,9 @@ TEST_CASE("GUI settings RPC applies validated patches and rejects stale writes")
 #else
     CHECK(result->Member("reserved_visible")->Bool() == std::optional<bool>{true});
 #endif
+    // angle_backend and gpu_adapter are listed on Windows only.
     CHECK(result->Member("fields")->Size() ==
-          ogplay::app::SettingDefinitions().size() - (fixture.platform.name == "Windows" ? 0U : 1U));
+          ogplay::app::SettingDefinitions().size() - (fixture.platform.name == "Windows" ? 0U : 2U));
     // Unpolished settings stay in the list, flagged hidden, so their values still validate and save.
     std::vector<std::string> hidden;
     for (std::size_t index = 0; index < result->Member("fields")->Size(); ++index) {

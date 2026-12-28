@@ -29,7 +29,8 @@ struct UpdateStatus final {
 };
 
 // True when latest names a newer release than current. Both are dotted numbers with an optional leading v;
-// a -suffix or +suffix is ignored. Anything unparsable is never newer.
+// a -suffix or +suffix is ignored, except that a release is newer than its own -pre-release.
+// Anything unparsable is never newer.
 [[nodiscard]] bool IsNewerVersion(std::string_view latest, std::string_view current);
 
 // Asks GitHub for OGPlay's latest release (api.github.com, host sockets and TLS). Returns its version, none

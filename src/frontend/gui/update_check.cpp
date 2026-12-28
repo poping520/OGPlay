@@ -12,6 +12,7 @@
 #include "ogplay/app/https.h"
 #include "ogplay/app/json.h"
 #include "ogplay/app/logging.h"
+#include "ogplay/base/version.h"
 
 namespace ogplay::frontend {
 namespace {
@@ -37,6 +38,10 @@ std::optional<std::vector<std::uint64_t>> VersionParts(std::string_view text) {
     }
 }
 
+bool IsPrerelease(std::string_view text) {
+    return text.substr(0, text.find('+')).find('-') != std::string_view::npos;
+}
+
 }  // namespace
 
 bool IsNewerVersion(std::string_view latest, std::string_view current) {
@@ -45,6 +50,7 @@ bool IsNewerVersion(std::string_view latest, std::string_view current) {
     const auto size = std::max(newer->size(), installed->size());
     newer->resize(size);
     installed->resize(size);
+    if (*newer == *installed) return IsPrerelease(current) && !IsPrerelease(latest);
     return *newer > *installed;
 }
 
@@ -52,7 +58,7 @@ std::optional<std::string> FetchLatestOgplayRelease(const std::function<bool()>&
     app::HttpsRequest request;
     request.host = "api.github.com";
     request.target = "/repos/poping520/OGPlay/releases/latest";
-    request.headers = {{"User-Agent", "OGPlay/" OGPLAY_VERSION},
+    request.headers = {{"User-Agent", "OGPlay/" + std::string(base::Version())},
                        {"Accept", "application/vnd.github+json"},
                        {"X-GitHub-Api-Version", "2022-11-28"}};
     request.cancelled = cancelled;

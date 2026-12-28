@@ -53,8 +53,8 @@ tools/package_linux.sh
 tools/package_linux.sh --skip-build
 ```
 
-CPack DEB 生成 `out/releases/ogplay_<versionName>-<修订号>_amd64.deb` 和同名 `.sha256`。
-版本来自 `version.properties`。同一版本重发须递增修订号，例如 `OGPLAY_DEB_REVISION=2 tools/package_linux.sh`。
+CPack DEB 生成 `out/releases/ogplay_<构建版本>-<修订号>_amd64.deb` 和同名 `.sha256`。
+构建版本来自 `version.properties` 与 git 标签，测试版形如 `0.7.0-dev.57+b5b82aa5f`（见 `cmake/BuildVersion.cmake`），DEB 中写作 `0.7.0~dev…`，使正式版能升级它，打包机须有完整仓库和标签。同一版本重发须递增修订号，例如 `OGPLAY_DEB_REVISION=2 tools/package_linux.sh`。
 打包脚本校验 Web UI 清单、主要 Android 运行文件哈希和许可路径。发布前另用
 `python3 tools/validate_android_payload.py --root data/android/19` 核验 ROM 来源，不能用打包成功代替。
 

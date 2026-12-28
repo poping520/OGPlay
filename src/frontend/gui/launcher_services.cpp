@@ -12,6 +12,7 @@
 #include "ogplay/app/library.h"
 #include "ogplay/app/logging.h"
 #include "ogplay/app/profiles.h"
+#include "ogplay/base/version.h"
 
 namespace ogplay::frontend {
 using namespace ogplay::app;
@@ -68,7 +69,7 @@ LibraryViewContext BuildContext(const LibraryStore& store, std::vector<std::stri
 
 LauncherServices::LauncherServices(LibraryStore& store, app::Logger& logger)
     : store_(store), logger_(logger), updates_(std::make_unique<UpdateChecker>(
-                                          store.Root() / "cache" / "update-check.json", OGPLAY_VERSION,
+                                          store.Root() / "cache" / "update-check.json", std::string(base::Version()),
                                           FetchLatestOgplayRelease, [] { return UnixTimeMillis(); }, &logger)) {
     // Bundled demos are read once; a broken one is logged and leaves the launcher without demos.
     try {
@@ -111,7 +112,7 @@ GuiRpcHost LauncherServices::Host(std::function<std::vector<std::string>()> runn
     host.timestamp = [] { return UtcTimestamp(); };
     host.settings_facts = [] {
         std::map<std::string, std::optional<std::string>> facts;
-        facts["ogplay_version"] = OGPLAY_VERSION;
+        facts["ogplay_version"] = std::string(base::Version());
         const auto root = BundledDataPaths().root;
         // Web UI licenses are part of the open-source acknowledgements (about.credits).
         for (const auto& [key, path] :

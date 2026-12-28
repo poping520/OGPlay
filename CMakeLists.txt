@@ -152,6 +152,15 @@ function(ogplay_add_module target alias)
     ogplay_set_project_warnings(${target})
 endfunction()
 
+# Regenerated on every build, so it stays a library of its own: a new commit recompiles one file.
+add_custom_target(ogplay_version_source
+    COMMAND "${CMAKE_COMMAND}" "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}" "-DOUTPUT=${OGPLAY_GENERATED_DIR}/version.cpp"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/BuildVersion.cmake"
+    BYPRODUCTS "${OGPLAY_GENERATED_DIR}/version.cpp"
+    VERBATIM)
+ogplay_add_module(ogplay_version Version "${OGPLAY_GENERATED_DIR}/version.cpp")
+add_dependencies(ogplay_version ogplay_version_source)
+
 ogplay_add_module(ogplay_base Base
     src/base/sha256.cpp
     third_party/yyjson/src/yyjson.c
@@ -741,7 +750,7 @@ ogplay_add_module(ogplay_agent Agent
     src/agent/mcp_session_control.cpp
     src/agent/stb_image_write.cpp
 )
-target_link_libraries(ogplay_agent PUBLIC OGPlay::Base OGPlay::Session)
+target_link_libraries(ogplay_agent PUBLIC OGPlay::Base OGPlay::Session OGPlay::Version)
 target_include_directories(ogplay_agent SYSTEM PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb)
 ogplay_suppress_source_warnings(src/agent/stb_image_write.cpp)
@@ -787,7 +796,6 @@ target_include_directories(ogplay_frontend SYSTEM PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/ext-boost
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb)
 target_compile_definitions(ogplay_frontend PRIVATE
-    OGPLAY_VERSION="${PROJECT_VERSION}"
     "$<$<NOT:$<CONFIG:Release>>:OGPLAY_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\">")
 if(WIN32)
     target_link_libraries(ogplay_frontend PRIVATE ws2_32)
@@ -800,8 +808,6 @@ add_library(ogplay_core ${_ogplay_native_kind}
     src/frontend/game/run_game.cpp src/frontend/game/run_report.cpp)
 target_link_libraries(ogplay_core PRIVATE
     OGPlay::Frontend "$<LINK_LIBRARY:WHOLE_ARCHIVE,ogplay_library>" OGPlay::Hal OGPlay::Loader OGPlay::Runtime)
-target_compile_definitions(ogplay_core PRIVATE
-    OGPLAY_VERSION="${PROJECT_VERSION}")
 target_link_libraries(ogplay_core PRIVATE SDL3::SDL3)
 if(WIN32)
     set(OGPLAY_NATIVE_ANGLE_RENDERER d3d11)
@@ -841,10 +847,9 @@ add_library(ogplay_launcher_rpc STATIC EXCLUDE_FROM_ALL
     src/frontend/gui/rpc_settings.cpp src/frontend/gui/rpc_data_hint.cpp src/frontend/gui/view_model.cpp
     src/frontend/gui/credits.cpp src/frontend/gui/platform.cpp src/frontend/gui/launcher_services.cpp
     src/frontend/gui/update_check.cpp)
-target_link_libraries(ogplay_launcher_rpc PUBLIC ogplay_core)
+target_link_libraries(ogplay_launcher_rpc PUBLIC ogplay_core PRIVATE OGPlay::Version)
 target_include_directories(ogplay_launcher_rpc PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_include_directories(ogplay_launcher_rpc SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ext-boost")
-target_compile_definitions(ogplay_launcher_rpc PRIVATE OGPLAY_VERSION="${PROJECT_VERSION}")
 if(WIN32)
     target_link_libraries(ogplay_launcher_rpc PRIVATE ws2_32)
 endif()
@@ -897,7 +902,6 @@ if(OGPLAY_BUILD_GUI OR OGPLAY_BUILD_TESTS)
     target_include_directories(ogplay_desktop_app PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_include_directories(ogplay_desktop_app SYSTEM PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ext-boost")
-    target_compile_definitions(ogplay_desktop_app PRIVATE OGPLAY_VERSION="${PROJECT_VERSION}")
     if(WIN32)
         target_link_libraries(ogplay_desktop_app PRIVATE ws2_32)
     endif()
@@ -908,8 +912,7 @@ if(OGPLAY_BUILD_GUI OR OGPLAY_BUILD_TESTS)
 endif()
 
 add_library(ogplay_cli_app STATIC src/frontend/cli/commands.cpp src/frontend/cli/library_commands.cpp)
-target_link_libraries(ogplay_cli_app PUBLIC ogplay_core)
-target_compile_definitions(ogplay_cli_app PRIVATE OGPLAY_VERSION="${PROJECT_VERSION}")
+target_link_libraries(ogplay_cli_app PUBLIC ogplay_core PRIVATE OGPlay::Version)
 ogplay_set_project_warnings(ogplay_cli_app)
 
 if(WIN32)
@@ -952,9 +955,9 @@ if(OGPLAY_BUILD_GUI)
             BUILD_WITH_INSTALL_RPATH ON
             INSTALL_RPATH "@executable_path/../Frameworks")
     endif()
-    target_link_libraries(${_desktop_target} PRIVATE ogplay_desktop_app ogplay_core)
+    target_link_libraries(${_desktop_target} PRIVATE ogplay_desktop_app ogplay_core OGPlay::Version)
     target_include_directories(${_desktop_target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-    target_compile_definitions(${_desktop_target} PRIVATE OGPLAY_VERSION="${PROJECT_VERSION}"
+    target_compile_definitions(${_desktop_target} PRIVATE
         OGPLAY_NATIVE_ENTRY_ADAPTER=$<OR:$<BOOL:${WIN32}>,$<PLATFORM_ID:Linux>>)
     ogplay_set_project_warnings(${_desktop_target})
     set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT ogplay)

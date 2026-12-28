@@ -304,6 +304,11 @@
 .ii-usage b { display: block; margin-top: 4px; color: var(--ink); font: 800 17px var(--code); font-variant-numeric: tabular-nums; }
 .ii-usage[aria-busy="true"] b { color: var(--muted); }
 /* directories: a card like the facts, labels in the facts' column and type; a clicked path wraps, unlike the dialog's buttons */
+.console .diagnostics .dg-lead { margin: 14px 0 10px; color: var(--soft); font-size: 13px; line-height: 1.6; }
+.console .diagnostics .dg-text { max-height: min(46vh, 460px); min-height: 120px; margin: 0; padding: 12px 14px; overflow: auto; border-radius: 14px; background: var(--glass);
+  font: 11.5px/1.6 var(--code); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.console .diagnostics .dg-note { min-height: 20px; margin: 10px 0 0; font-size: 12.5px; line-height: 20px; }
+.console .diagnostics .modal-actions { margin-top: 10px; }
 .install-info .folders { gap: 4px; margin-top: 10px; padding: 8px 16px; border-radius: 14px; background: var(--glass); }
 .install-info .folders .fr { grid-template-columns: 84px minmax(0, 1fr) auto; gap: 14px; }
 .install-info .folders .fr-label { color: var(--soft); font-size: 13px; font-weight: 600; }

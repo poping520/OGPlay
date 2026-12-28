@@ -3,6 +3,7 @@
 #include "ogplay/app/apk_inspect.h"
 #include "ogplay/app/archive_import.h"
 #include "ogplay/app/data_hint.h"
+#include "ogplay/app/diagnostic_report.h"
 #include "ogplay/app/game_run.h"
 #include "ogplay/app/host.h"
 #include "ogplay/app/json.h"
@@ -493,6 +494,17 @@ int RunLibraryCommand(std::span<const char* const> raw_args) {
         writer.Add(result, "candidates", candidates);
         writer.AddString(result, "search_root", hint.search_root);
         writer.Add(result, "examples", strings(hint.examples));
+    } else if (command == "report") {
+        const auto target = require();
+        end();
+        const auto report = BuildDiagnosticReport(store, ResolveEntry(store, target).key);
+        if (human) {
+            Write(stdout, report.markdown);
+            return 0;
+        }
+        result = writer.Object();
+        writer.AddString(result, "title", report.title);
+        writer.AddString(result, "markdown", report.markdown);
     } else if (command == "settings") {
         const auto action = require(), target = require();
         if (action != "get" && action != "set") throw std::invalid_argument("settings requires get or set");
@@ -556,6 +568,11 @@ int RunLibraryCommand(std::span<const char* const> raw_args) {
         LogConfig logging;
         logging.status_to_stderr = true;
         logging.file = resolved.options.apk_path.parent_path().parent_path() / "run" / "last-run.log";
+        // A game that runs already holds these files; RunGame refuses it below.
+        if (resolved.options.run_report && !store.IsRunning(id) &&
+            !RotateRunLogs(logging.file->parent_path(),
+                           std::get<std::uint32_t>(Setting(LoadLibraryConfig(store.Root()), "log_retention"))))
+            Write(stderr, "warning: earlier run logs could not be kept\n");
         const auto code = RunGame(std::move(resolved.options), logging);
         if (code != 0) throw std::runtime_error("library run failed; inspect the runtime log");
         result = writer.Object();

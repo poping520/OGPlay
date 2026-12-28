@@ -28,6 +28,7 @@
 #include "frontend/gui/rpc.h"
 #include "frontend/gui/rpc_error.h"
 #include "ogplay/app/archive_import.h"
+#include "ogplay/app/diagnostic_report.h"
 #include "ogplay/app/host.h"
 #include "ogplay/app/json.h"
 #include "ogplay/app/library.h"
@@ -338,6 +339,9 @@ private:
             env->DeleteLocalRef(value);
         }
         const auto report_path = plan.log_path.parent_path() / "last-run.json";
+        if (!app::RotateRunLogs(plan.log_path.parent_path(), plan.kept_runs))
+            logger_.Write(app::LogLevel::warn, "frontend.android.launcher", "earlier run logs could not be kept", {},
+                          {{"installation_id", plan.package}});
         Tracked game{plan.package, plan.log_path, report_path, app::LoadLastRunReport(report_path),
                      std::chrono::steady_clock::now()};
         env->CallVoidMethod(bridge_, launch_method_, argv);

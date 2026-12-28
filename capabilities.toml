@@ -238,6 +238,11 @@ status = "complete"
 test = "tests/frontend/gui_launch_tests.cpp; tests/frontend/gui_dashboard_window_tests.cpp; frontend.gui_smoke; frontend.gui_library_smoke"
 note = "spawn 前校验并装配当前 ogplay EXE 的 --run-game 参数；与 ogplay-cli 共用运行服务，显式传递 sandbox 根与 --installation-id；子进程 stderr 重定向，100ms 计时器回收退出码并按 UTF-8 边界展示日志尾。合并全局与实例设置，支持正常/预检/诊断模式；预检不传 MCP，临时沙盒不传持久根，预留字段不转发。"
 
+[frontend.diagnostic_report]
+status = "partial"
+test = "tests/frontend/cli_library_tests.cpp#report; tests/frontend/gui_launch_tests.cpp#run log; tests/frontend/gui_launch_tests.cpp#diagnostic report; tests/frontend/gui_rpc_tests.cpp#diagnostic report; webui/apps/gui/shared/i18n.test.ts"
+note = "启动器与 ogplay-cli library report 生成供 GitHub issue 粘贴的 Markdown：构建、宿主、游戏、APK 哈希、非默认设置、最近运行与日志摘录，用户目录隐去，不自动上传。日志按 log_retention 轮换，默认 3 次。OGPlay 自身闪退不捕获；Windows、Linux、Android、iOS 未实测。"
+
 [frontend.frame_rate_cap]
 status = "partial"
 test = "tests/hal/clock_tests.cpp#frame pacer; tests/runtime/boundary/integration/android_frame_presentation_tests.cpp#frame-rate cap; tests/runtime/choreographer_frame_source_tests.cpp#frame-rate cap; tests/frontend/game_run_args_tests.cpp; tests/frontend/gui_launch_tests.cpp; webui/apps/gui/settings/settings.test.ts"

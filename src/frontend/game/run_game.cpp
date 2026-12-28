@@ -33,6 +33,7 @@
 #include "ogplay/base/encoding.h"
 #include "ogplay/base/logger.h"
 #include "ogplay/base/text.h"
+#include "ogplay/base/version.h"
 #include "ogplay/frontend/control_requests.h"
 #include "ogplay/frontend/mcp_http_server.h"
 #include "ogplay/frontend/control_overlay.h"
@@ -44,6 +45,7 @@
 #include "ogplay/hal/audio.h"
 #include "ogplay/hal/clock.h"
 #include "ogplay/hal/host_environment.h"
+#include "ogplay/hal/host_system.h"
 #include "ogplay/hal/web_content.h"
 #include "ogplay/hal/window_input.h"
 #include "ogplay/input/control_mapper.h"
@@ -193,6 +195,34 @@ void WriteRunReport(base::Logger& logger, const std::filesystem::path& file, con
     }
 }
 
+// The first records of every run, so a log that reaches us alone says which build, machine and settings made it.
+void LogSessionStart(base::Logger& logger, const app::GameRunOptions& options, const std::string& started_at) {
+    try {
+        logger.Write(base::LogLevel::info, "frontend.session", "OGPlay session started", {},
+                     {{"version", std::string(base::Version())}, {"started_at", started_at}}, kUnrestrictedLog);
+        const auto host = hal::DescribeHostSystem();
+        const auto known = [](const std::string& text) { return text.empty() ? std::string("unknown") : text; };
+        logger.Write(base::LogLevel::info, "frontend.session", "host system", {},
+                     {{"os", known(host.os)},
+                      {"device", known(host.device)},
+                      {"cpu", known(host.cpu)},
+                      {"architecture", known(host.architecture)},
+                      {"logical_cores", static_cast<std::uint64_t>(host.logical_cores)},
+                      {"memory_mib", host.memory_mib}},
+                     kUnrestrictedLog);
+        std::string arguments;
+        for (const auto& argument : app::FormatGameRunArgs(options)) {
+            if (!arguments.empty()) arguments += ' ';
+            arguments += argument.find(' ') == std::string::npos ? argument : '"' + argument + '"';
+        }
+        logger.Write(base::LogLevel::info, "frontend.session", "run options", {}, {{"arguments", arguments}},
+                     kUnrestrictedLog);
+    } catch (const std::exception& error) {
+        logger.Write(base::LogLevel::warn, "frontend.session", "session facts incomplete", {},
+                     {{"reason", std::string(error.what())}}, kUnrestrictedLog);
+    }
+}
+
 // The guest's sensor stream: live host motion input when the host has sensors, otherwise the static pose.
 std::shared_ptr<runtime::AndroidSensorSource>
 MakeGuestSensorSource(const std::shared_ptr<hal::MotionSensors>& motion_sensors,
@@ -246,6 +276,14 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
     if (apk_bytes.empty()) throw std::runtime_error("APK is empty: " + PathUtf8(options.apk_path));
     const auto archive = loader::ParseApkArchive(apk_bytes);
     const auto manifest = loader::ReadAndroidManifest(apk_bytes, archive);
+    logger.Write(base::LogLevel::info, "frontend.session", "game package", {},
+                 {{"package", manifest.package},
+                  {"version_name", manifest.version_name.value_or("none")},
+                  {"version_code", static_cast<std::uint64_t>(manifest.version_code)},
+                  {"min_sdk", static_cast<std::uint64_t>(manifest.min_sdk.value_or(0))},
+                  {"target_sdk", static_cast<std::uint64_t>(manifest.target_sdk.value_or(0))},
+                  {"apk_bytes", static_cast<std::uint64_t>(apk_bytes.size())}},
+                 kUnrestrictedLog);
     if (manifest.launcher_activity) {
         const auto launcher = loader::ResolveLauncherComponent(manifest);
         if (const auto* activity =
@@ -339,6 +377,7 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
     logger.Write(base::LogLevel::info, "frontend.run_apk", "APK startup facts selected", {},
                  {{"package", manifest.package},
                   {"profile", selected_profile != nullptr ? profile.identity.package : "none"},
+                  {"abi", process_abi ? std::string(loader::ToString(*process_abi)) : "none"},
                   {"api_level", static_cast<std::uint64_t>(api_level)},
                   {"lifecycle", std::string("dex_activity")},
                   {"surface_width", static_cast<std::uint64_t>(surface_width)},
@@ -1813,7 +1852,9 @@ int RunGame(GameRunOptions options, base::Logger& logger, bool status_to_stderr)
     // GUI-23: an unfinished report first, so a process that dies mid-run still leaves one.
     const auto report_path = options.preflight ? std::nullopt : options.run_report;
     app::LastRunReport report;
+    report.version = std::string(base::Version());
     report.started_at = hal::Clock::UtcTimestamp();
+    LogSessionStart(logger, options, report.started_at);
     if (report_path) WriteRunReport(logger, *report_path, report);
     const auto finish = [&](const std::optional<int> code, const std::exception_ptr& failure) {
         if (!report_path) return;

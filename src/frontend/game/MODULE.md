@@ -19,11 +19,13 @@ Windows GUI 游戏模式与 CLI 共用 HAL 选卡，默认按高性能排序。`
 手动后端不切换，确定会话设备后仍核验实际 LUID。`frontend.gpu.selection` 记录选择策略、身份与驱动，
 `frontend.gpu.sdl` 单独记录 SDL renderer 的实际设备及是否跨适配器。SDL D3D11 仍自行选择设备，
 其 CPU 帧上传与主 guest GPU 可不同，不声称已实现统一的 SDL 设备绑定。
-`runtime.gpu.device` 使用真实 ANGLE context 的设备身份和未改写的 GL_RENDERER 记日志，
+`runtime.gpu.device` 使用真实 ANGLE context 的设备身份和未改写的 GL_RENDERER 记日志，没有设备身份的平台只记 GL_RENDERER，
 不使用模拟 Android 设备的 GPU 文案替代真实硬件。
 非故障停止在调用 guest 关闭回调前先隐藏窗口，避免回调期间停在冻结画面；隐藏失败只记 warn。
 
 VFS 装配、持久实例选择、MCP/诊断、Clock、输入与退出不变量沿用父模块契约。
+每次运行最先写出 `frontend.session` 记录：OGPlay 版本与开始时间、宿主系统、完整运行参数，解析 Manifest 后再记游戏包名、版本、
+SDK 和 APK 大小；前三条不依赖 APK，打不开 APK 时仍在。收集失败只记 warn，不影响启动。
 启动或运行故障的 `frontend.run_apk.fault` 保留多行异常诊断；MemoryFault 另保留 address/access/reason/thread_id 与 access_origin 结构化字段，thread_id=0 在文本中标为宿主侧访问，增强文本同用于运行报告，不改变异常类型或 what()。会话结束时 `frontend.run_apk.unimplemented`
 逐条告警 DexVM 与 runtime 进程两份能力账本的未实现命中，字段含 `ledger`（`dexvm` / `process`）、次数和可用的首个 LR；进程快照在 owner 销毁前捕获，覆盖正常与故障收尾。
 `frontend.run_apk.google_play` 以 info 逐条汇总账本中 `google_play.` 前缀的 Play 交互及次数。
@@ -51,7 +53,7 @@ teardown 之前判定，用户关闭后 onDestroy 等退出错误不改变它：
 无呈现帧为 no_frame、否则 exited；其余运行故障为 fault，无呈现帧为 no_frame，用户/宿主关闭为 closed；
 未写即析构为 startup_failed。
 
-`--run-report <file>`：非 preflight 时 RunGame 开局原子写未完成报告（started_at），结束写 finished、
+`--run-report <file>`：非 preflight 时 RunGame 开局原子写未完成报告（version、started_at），结束写 finished、
 同一 end（会话未到判定点即失败时，进入运行循环或已有 guest 退出按 ClassifyRunEnd，否则 startup_failed）、退出码
 （异常退出为 null）、呈现帧、首个故障/启动失败文本与 closed/exited 后的 teardown 错误（exit_error）。
 通用建议列表 `suggestions` 仅由运行事实产生：结束时 DexVM 账本的

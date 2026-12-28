@@ -1,7 +1,9 @@
 #include "ogplay/base/logger.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstdio>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
@@ -18,6 +20,25 @@ std::string Hex(const std::uint64_t value) {
     std::ostringstream output;
     output << "0x" << std::hex << value;
     return output.str();
+}
+
+// Time of day in UTC; frontend.session and last-run.json carry the date.
+std::string TimeText(const std::chrono::system_clock::time_point wall) {
+    const auto time = std::chrono::floor<std::chrono::milliseconds>(wall);
+    const std::chrono::hh_mm_ss clock(time - std::chrono::floor<std::chrono::days>(time));
+    std::array<char, 32> text{};
+    std::snprintf(text.data(), text.size(), "%02d:%02d:%02d.%03dZ", static_cast<int>(clock.hours().count()),
+                  static_cast<int>(clock.minutes().count()), static_cast<int>(clock.seconds().count()),
+                  static_cast<int>(clock.subseconds().count()));
+    return text.data();
+}
+
+// Continuation lines are indented, so a line that starts at column 0 is always a record of its own.
+void AppendIndented(std::ostringstream& output, const std::string_view text) {
+    for (const char character : text) {
+        output << character;
+        if (character == '\n') output << "  ";
+    }
 }
 
 std::string RenderFieldText(const FieldValue& value,
@@ -86,18 +107,48 @@ void WriteUtf8(const std::filesystem::path& path, const std::string_view content
 
 }  // namespace
 
+std::string RepeatFolder::Accept(const LogRecord& record, const std::string_view rendered_text) {
+    if (last_ && last_->level == record.level && last_->category == record.category &&
+        last_->message == record.message && last_->fields == record.fields) {
+        ++pending_;
+        last_->wall = record.wall;
+        // A wall clock set back must not silence the count.
+        if (record.wall >= written_ && record.wall - written_ < kInterval) return {};
+        written_ = record.wall;
+        return Flush();
+    }
+    auto output = Flush();
+    last_ = record;
+    written_ = record.wall;
+    return output.append(rendered_text).append(1, '\n');
+}
+
+std::string RepeatFolder::Flush() {
+    if (pending_ == 0) return {};
+    std::ostringstream output;
+    output << TimeText(last_->wall) << ' ' << ToString(last_->level) << ' ' << last_->category
+           << " previous record repeated count=" << std::exchange(pending_, 0) << '\n';
+    return output.str();
+}
+
 ConsoleSink::ConsoleSink(std::FILE* stream, const LogFormat format)
     : stream_(stream), format_(format) {
     if (stream_ == nullptr) throw std::invalid_argument("console sink stream must not be null");
 }
 
-void ConsoleSink::Consume(const LogRecord&,
-                          const std::string_view rendered_text,
-                          const std::string_view rendered_json) {
-    const auto output = format_ == LogFormat::jsonl ? rendered_json : rendered_text;
-    std::scoped_lock lock(mutex_);
+ConsoleSink::~ConsoleSink() {
+    const auto output = repeats_.Flush();
     static_cast<void>(std::fwrite(output.data(), sizeof(char), output.size(), stream_));
-    static_cast<void>(std::fwrite("\n", sizeof(char), 1, stream_));
+    std::fflush(stream_);
+}
+
+void ConsoleSink::Consume(const LogRecord& record, const std::string_view rendered_text,
+                          const std::string_view rendered_json) {
+    std::scoped_lock lock(mutex_);
+    const auto output =
+        format_ == LogFormat::jsonl ? std::string(rendered_json) + '\n' : repeats_.Accept(record, rendered_text);
+    if (output.empty()) return;
+    static_cast<void>(std::fwrite(output.data(), sizeof(char), output.size(), stream_));
     std::fflush(stream_);
 }
 
@@ -111,19 +162,23 @@ public:
     std::ofstream output;
     LogFormat format;
     std::mutex mutex;
+    RepeatFolder repeats;
 };
 
 FileSink::FileSink(std::filesystem::path path, const LogFormat format)
     : impl_(std::make_unique<Impl>(path, format)) {}
 
-FileSink::~FileSink() = default;
+FileSink::~FileSink() {
+    impl_->output << impl_->repeats.Flush();
+}
 
-void FileSink::Consume(const LogRecord&,
-                       const std::string_view rendered_text,
+void FileSink::Consume(const LogRecord& record, const std::string_view rendered_text,
                        const std::string_view rendered_json) {
-    const auto output = impl_->format == LogFormat::jsonl ? rendered_json : rendered_text;
     std::scoped_lock lock(impl_->mutex);
-    impl_->output << output << '\n';
+    const auto output = impl_->format == LogFormat::jsonl ? std::string(rendered_json) + '\n'
+                                                          : impl_->repeats.Accept(record, rendered_text);
+    if (output.empty()) return;
+    impl_->output << output;
     impl_->output.flush();
 }
 
@@ -291,8 +346,9 @@ std::string Logger::RenderText(const LogRecord& record) const {
         symbols = symbol_provider_;
     }
     std::ostringstream output;
-    output << ToString(record.level) << " [f=" << record.frame << "] "
-           << record.category << " " << record.message;
+    output << TimeText(record.wall) << ' ' << ToString(record.level) << " [f=" << record.frame << "] "
+           << record.category << " ";
+    AppendIndented(output, record.message);
     for (const auto& field : record.fields) {
         const auto rendered = RenderFieldText(field.value, symbols.get());
         output << " " << field.key << "=";
@@ -301,10 +357,7 @@ std::string Logger::RenderText(const LogRecord& record) const {
             continue;
         }
         output << '\n' << "  ";
-        for (const char character : rendered) {
-            output << character;
-            if (character == '\n') output << "  ";
-        }
+        AppendIndented(output, rendered);
     }
     return output.str();
 }

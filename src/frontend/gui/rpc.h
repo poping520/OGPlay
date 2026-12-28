@@ -27,6 +27,10 @@ inline constexpr std::string_view kOgplayRepositoryUrl = "https://github.com/pop
 // The release page the About page's update button opens.
 inline constexpr std::string_view kOgplayLatestReleaseUrl = "https://github.com/poping520/OGPlay/releases/latest";
 
+// The issue form (.github/ISSUE_TEMPLATE/game-issue.yml); the host adds the title and nothing else.
+inline constexpr std::string_view kOgplayGameIssueUrl =
+    "https://github.com/poping520/OGPlay/issues/new?template=game-issue.yml&title=";
+
 // Host operations are explicit callbacks; the RPC model has no SDL/WebView dependency.
 struct GuiRpcHost final {
     std::function<LibraryViewContext(const std::vector<LibraryEntry>&)> context;

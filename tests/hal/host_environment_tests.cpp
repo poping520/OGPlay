@@ -1,10 +1,12 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <array>
 #include <filesystem>
 #include <string>
 
 #include "ogplay/hal/host_environment.h"
+#include "ogplay/hal/host_system.h"
 
 #if defined(__linux__) && !defined(__ANDROID__)
 #include <SDL3/SDL_hints.h>
@@ -22,6 +24,14 @@ TEST_CASE("host application identity validates before changing the process ident
     CHECK(std::string(identity) == "OGPlay.Test-1");
     SDL_ResetHint(SDL_HINT_APP_ID);
 #endif
+}
+
+TEST_CASE("host system facts name the operating system and the machine size") {
+    const auto host = ogplay::hal::DescribeHostSystem();
+    CHECK(std::any_of(host.os.begin(), host.os.end(), [](const char c) { return c >= '0' && c <= '9'; }));
+    CHECK((host.architecture == "arm64" || host.architecture == "x86_64"));
+    CHECK(host.logical_cores > 0);
+    CHECK(host.memory_mib > 0);
 }
 
 TEST_CASE("host environment overrides restore nested process state") {

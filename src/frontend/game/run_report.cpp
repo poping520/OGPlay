@@ -55,6 +55,7 @@ void WriteLastRunReport(const std::filesystem::path& file, LastRunReport report)
     const auto root = writer.Object();
     writer.AddUnsignedInteger(root, "schema", kSchema);
     writer.AddBool(root, "finished", report.finished);
+    AddOptional(writer, root, "version", report.version);
     writer.AddString(root, "started_at", report.started_at);
     AddOptional(writer, root, "ended_at", report.ended_at);
     writer.AddString(root, "end", report.end);
@@ -114,6 +115,8 @@ std::optional<LastRunReport> LoadLastRunReport(const std::filesystem::path& file
     if (!optional_text(ended, report.ended_at) || !optional_text(fault, report.error) ||
         !optional_text(exit_error, report.exit_error) || !code)
         return std::nullopt;
+    // Optional since schema 1 began without it.
+    if (const auto version = member("version"); version && !optional_text(version, report.version)) return std::nullopt;
     if (!code->IsNull()) {
         if (!code->Integer()) return std::nullopt;
         report.exit_code = *code->Integer();

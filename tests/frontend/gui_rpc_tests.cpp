@@ -1639,3 +1639,26 @@ TEST_CASE("gui_rpc setting schema has its wording in the web UI source catalog")
         CHECK_MESSAGE(keys.contains(key), key);
     }
 }
+
+TEST_CASE("GUI RPC builds the diagnostic report and opens the issue form with only a title") {
+    Fixture fixture;
+    const auto call = [&](const std::string& method, const std::string& extra = "") {
+        return Decode(fixture.rpc.Handle(R"({"jsonrpc":"2.0","id":1,"method":")" + method +
+                                         R"(","params":{"installation_id":"org.example.game")" + extra + "}}"));
+    };
+    auto built = call("library.diagnostic_report");
+    const auto result = built.Root().Member("result");
+    REQUIRE(result);
+    const std::string title(*result->Member("title")->String());
+    CHECK_FALSE(title.empty());
+    // The placeholder APK is no APK: that fact is reported as unavailable and the rest stays.
+    CHECK(result->Member("markdown")->String()->find("**APK**: unavailable") != std::string_view::npos);
+    CHECK(result->Member("markdown")->String()->find("`org.example.game`") != std::string_view::npos);
+    CHECK(call("library.open_issue").Root().Member("result")->Member("opened")->Bool() == true);
+    CHECK(fixture.opened_url.starts_with(
+        "https://github.com/poping520/OGPlay/issues/new?template=game-issue.yml&title="));
+    CHECK(fixture.opened_url.find(' ') == std::string::npos);
+    fixture.opened_url.clear();
+    CHECK(call("library.open_issue", R"(,"url":"https://example.com")").Root().Member("error"));
+    CHECK(fixture.opened_url.empty());
+}

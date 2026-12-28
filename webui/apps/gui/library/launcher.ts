@@ -15,7 +15,8 @@ import { useCart3D, type CartMode } from '../cartridge/cartridge3d';
 // filters, settings and skin, the 3D cartridge bundle, running instances, entry actions, and the import, data-hint,
 // removal and clear-data flows with their errors. Each layout keeps only how it shows them.
 // One queued notice: a failed action or host message (titled 操作提示 by the layouts), or a game that crashed.
-export interface Notice { title?: string; text: string }
+// `game` names the entry a crash belongs to, whose diagnostic report the notice offers.
+export interface Notice { title?: string; text: string; game?: string }
 export interface GameExit { installation_id: string; exit_code: number; log_tail: string }
 // The library shows game cartridges or app icons (the simple view). The choice belongs to this device, remembered
 // across launches; both layouts start with icons.
@@ -33,6 +34,7 @@ export function useLauncher() {
   const [dashboards, setDashboards] = useState<DashboardInfo[]>([]);
   const [removing, setRemoving] = useState<LibraryItem | null>(null);
   const [clearing, setClearing] = useState<LibraryItem | null>(null);
+  const [diagnosing, setDiagnosing] = useState<string | null>(null);
   const [licenseHint, setLicenseHint] = useState<string | null>(null);
   const [dataHint, setDataHint] = useState<{ id: string; hint: DataHint } | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -53,8 +55,8 @@ export function useLauncher() {
   const inFlight = useRef(false);
   const generation = useRef(0);
   const items = useMemo(() => visibleItems(library.items, query, filter, sort), [library.items, query, filter, sort]);
-  const report = (reason: unknown, title?: string) =>
-    setErrors(queue => [...queue, { title, text: reason instanceof Error ? reason.message : String(reason) }]);
+  const report = (reason: unknown, title?: string, game?: string) =>
+    setErrors(queue => [...queue, { title, game, text: reason instanceof Error ? reason.message : String(reason) }]);
   const applySettings = (value: Settings) => {
     settingsRef.current = value; setSettings(value); applyLanguage(value); remember('ogplay.skin', value.values.settings_style);
     setMotion(value.values.ui_motion !== false);
@@ -106,7 +108,7 @@ export function useLauncher() {
       const showExitLog = () => {
         if (detail.exit_code === 0 || settingsRef.current?.values.show_exit_log === false) return;
         const name = libraryRef.current.items.find(item => item.installation_id === detail.installation_id)?.display_name ?? detail.installation_id;
-        report(`${t('library.exit.logTail', { name, code: detail.exit_code })}\n\n${detail.log_tail}`, t('library.exit.title'));
+        report(`${t('library.exit.logTail', { name, code: detail.exit_code })}\n\n${detail.log_tail}`, t('library.exit.title'), detail.installation_id);
       };
       // ADR-0146: what the run failed to find may point at a better data mount.
       const requestDataHint = () => void rpc<DataHint>('library.data_hint', { installation_id: detail.installation_id })
@@ -210,7 +212,7 @@ export function useLauncher() {
     licenseHint, closeLicenseHint: () => setLicenseHint(null), applyLicenseHint,
     dataHint, closeDataHint: () => setDataHint(null), applyDataHint,
     removing, requestRemoval, cancelRemoval: () => setRemoving(null), remove,
-    clearing, setClearing, clearData,
+    clearing, setClearing, clearData, diagnosing, setDiagnosing,
   };
 }
 export type Launcher = ReturnType<typeof useLauncher>;

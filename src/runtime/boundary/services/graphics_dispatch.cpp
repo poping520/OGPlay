@@ -252,6 +252,10 @@ void LogCompressedTextureCapabilities(gles::AngleFrame& frame, base::Logger* log
                        {"requested_luid", frame.Backend().adapter_luid.value_or(0)},
                        {"renderer", frame.GetString(0x1f01U)}},
                       {base::RateLimitMode::none});
+    } else {
+        // No adapter identity on this host: the unmodified renderer string still names the real GPU.
+        logger->Write(base::LogLevel::info, "runtime.gpu.device", "ANGLE host renderer", {},
+                      {{"renderer", frame.GetString(0x1f01U)}});
     }
     const auto& capabilities = frame.TextureCapabilities();
     const auto list = [](const auto& formats) {

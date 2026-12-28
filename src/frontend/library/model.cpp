@@ -16,6 +16,7 @@
 #include <system_error>
 #include <utility>
 
+#include "ogplay/app/diagnostic_report.h"
 #include "ogplay/base/text.h"
 #include "ogplay/runtime/vfs/sandbox_store.h"
 #include "ogplay/runtime/vfs/vfs.h"
@@ -868,6 +869,14 @@ std::vector<LibraryEntry> LibraryStore::LoadEntries() const {
 }
 
 namespace {
+
+// Hashed here, on the import thread, so a diagnostic report need not wait for it. Reports compute a missing one.
+void RecordApkSha256(const std::filesystem::path& entry_directory) noexcept {
+    try {
+        static_cast<void>(LibraryApkSha256(entry_directory));
+    } catch (...) { /* never a reason to refuse the game */
+    }
+}
 void WriteIcon(const std::filesystem::path& path, const std::span<const std::byte> png) {
     std::ofstream icon(path, std::ios::binary | std::ios::trunc);
     if (!icon) throw std::runtime_error("cannot create icon cache");
@@ -939,6 +948,7 @@ std::string LibraryStore::Import(const LibraryImport& request, bool new_instance
     try {
         std::filesystem::create_directory(temporary / "app");
         std::filesystem::copy_file(request.source_apk, LibraryApkPath(temporary), std::filesystem::copy_options::none);
+        RecordApkSha256(temporary);
         if (!request.icon_png.empty()) WriteIcon(LibraryIconPath(temporary), request.icon_png);
         const auto pack = temporary / "data";
         if (staged_data) staged_data->Publish(pack);
@@ -1077,6 +1087,7 @@ void LibraryStore::Replace(const std::string_view key, const LibraryImport& requ
     try {
         std::filesystem::create_directory(temporary / "app");
         std::filesystem::copy_file(request.source_apk, LibraryApkPath(temporary), std::filesystem::copy_options::none);
+        RecordApkSha256(temporary);
         if (!request.icon_png.empty()) WriteIcon(LibraryIconPath(temporary), request.icon_png);
         if (staged_data) staged_data->Publish(pack);
         if (replace_data && request.external_mode == ExternalDataMode::move)

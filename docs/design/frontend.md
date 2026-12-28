@@ -137,6 +137,9 @@ closed/exited 与 startup_failed/fault/crashed/no_frame 区分，
 退出码与运行报告分别保留原始事实，报告读取失败不会把一个正常库条目标记成 APK 损坏。
 报告用于整理库和提出挂载建议，不能代替 title gate。
 
+用户反馈问题时，启动器和 CLI 从运行报告、日志与库条目生成一份 Markdown 诊断报告，
+用户看过全文后自行复制到 GitHub；OGPlay 不上传任何内容。最近几次运行的日志与报告按设置保留。
+
 运行锁比最近报告更能说明进程是否仍活跃；报告则描述已结束运行的结果。
 两者用途分开，使旧失败报告不会阻止正常启动，也不会被当成当前进程状态。
 格式与分类以 [library 契约](../../src/frontend/library/MODULE.md)为准。

@@ -28,7 +28,8 @@ ogplay_desktop_app，手机外壳见 `frontend/android` 和 `frontend/ios`。
   入口由 desktop/main 分派；GUI 日志由桌面配置。
   原生窗口、导航限制和目录打开经 `hal::WebViewHost`，不直接包含 Windows/WebView2 API。
 - `GuiRpcService::Handle`：复用 `app::JsonRpcDispatcher` 注入模式；同步分派
-  `library.list`、`library.launch`、`library.open_dir`、`library.remove`、`library.clear_data`、`library.storage`、`library.apk_info`，以及导入任务与对话框 RPC。
+  `library.list`、`library.launch`、`library.open_dir`、`library.remove`、`library.clear_data`、`library.storage`、`library.apk_info`、
+  `library.diagnostic_report`、`library.open_issue`，以及导入任务与对话框 RPC。
   宿主上下文、进程、目录打开、分析、选择器与 UTC 时间通过显式回调注入。
 - `library.analyze {path, apk?}` / `library.upload.begin/chunk/finish`：原生路径或拖放字节进入独立快照，
   单体和压缩包内的 APK 均按游戏库大小限制预检；分块 base64 最大 256 KiB，严格顺序/总长度检查（拖放只收 APK）。`analyze` 按文件头区分 APK 与
@@ -147,6 +148,9 @@ ogplay_desktop_app，手机外壳见 `frontend/android` 和 `frontend/ios`。
   删除 Demo 时同时关闭该项并返回 `demo_hidden`；`settings.set` 把它由关改开时立即补入。
 - `library.storage` 只在请求时（安装信息弹窗）统计 APK、数据包目录与 storage/data（游戏数据，`data_bytes`）的普通文件字节数，
   不跟随链接，尚不存在为 null；storage/sdcard 内游戏写的文件不计入游戏数据；有数据包时同时返回生效的 guest 挂载位置。`library.list` 不做目录统计。
+- `library.diagnostic_report {installation_id}` 返回 `{title, markdown}`（内容见 [library](../library/MODULE.md)），页面全文展示后由用户复制；
+  `library.open_issue {installation_id}` 只打开固定的 `kOgplayGameIssueUrl` 并附标题，页面不传网址，报告经剪贴板粘贴。
+  模板名须与 `.github/ISSUE_TEMPLATE/game-issue.yml` 一致。入口为异常退出弹窗、上次运行失败行和游戏菜单，桌面与手机布局共用对话框。
 - `library.apk_info` 只在请求时（安装信息弹窗、游戏设置页）读库内 APK 清单，返回 `{min_sdk, target_sdk, abis, device_presets}`（前三项与导入摘要同形），库元数据不记录这些字段。
 - GUI 日志覆盖写入 `<library-root>/logs/gui.log`，桌面入口同时保留 stderr sink。
   `frontend.user_data` 记录有效根与便携模式状态，便携启动时若标准根存在则附记其路径。
@@ -158,7 +162,7 @@ ogplay_desktop_app，手机外壳见 `frontend/android` 和 `frontend/ios`。
   不再声称 ANGLE present 次数；未完成前关闭窗口视为失败。
 - 100ms 宿主事件计时器回收进程，不忙轮询。退出 0 静默，非零结构化退出码及有界 UTF-8
   日志尾部经前端队列呈现；不据此推断兼容性。
-- 子进程使用宿主绝对 EXE 路径和 `--run-game`，不查找 CLI，stdin 关闭、stdout 继承、stderr 覆盖 run/last-run.log；显式传递
+- 子进程使用宿主绝对 EXE 路径和 `--run-game`，不查找 CLI，stdin 关闭、stdout 继承、stderr 写入 run/last-run.log（先按 log_retention 轮换旧日志）；显式传递
   `--sandbox-dir <实例>/storage`、`--library-root` 与 `--installation-id`；单实例/移除由 OS 运行锁判定，进程表仅补充。
 - 仅 Windows 在全局和游戏显示设置提供图形后端和动态枚举的硬件显卡，使用共享继承和重置机制，下次启动生效。
   其他平台不显示、不传递该项。预留选项只保存，

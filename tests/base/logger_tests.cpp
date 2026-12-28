@@ -1,6 +1,8 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -111,16 +113,60 @@ TEST_CASE("guest addresses are symbolized in text and JSON") {
 
 TEST_CASE("multiline text fields are rendered as indented blocks") {
     ogplay::base::Logger logger;
-    logger.Write(ogplay::base::LogLevel::error, "cpu.fault", "guest fault", {},
+    logger.Write(ogplay::base::LogLevel::error, "cpu.fault", "guest fault\nsecond line", {},
                  {{"reason", std::string{"outer\n  inner"}}});
 
-    const auto record = logger.Snapshot().front();
-    CHECK(logger.RenderText(record) ==
-          "error [f=0] cpu.fault guest fault reason=\n"
-          "  outer\n"
-          "    inner");
+    auto record = logger.Snapshot().front();
+    using namespace std::chrono_literals;
+    record.wall = std::chrono::sys_days{std::chrono::year{2026} / 12 / 28} + 9h + 5min + 7s + 42ms;
+    CHECK(logger.RenderText(record) == "09:05:07.042Z error [f=0] cpu.fault guest fault\n"
+                                       "  second line reason=\n"
+                                       "  outer\n"
+                                       "    inner");
     CHECK(logger.RenderJson(record).find("outer\\n  inner") !=
           std::string::npos);
+}
+
+TEST_CASE("text sinks fold consecutive equal records and keep reporting the count") {
+    using namespace std::chrono_literals;
+    ogplay::base::RepeatFolder folder;
+    ogplay::base::LogRecord record;
+    record.wall = std::chrono::sys_days{std::chrono::year{2026} / 12 / 28} + 1h;
+    record.level = ogplay::base::LogLevel::error;
+    record.category = "guest.egl";
+    record.message = "clock unavailable";
+    record.fields = {{"code", std::uint64_t{7}}};
+    CHECK(folder.Accept(record, "first") == "first\n");
+
+    // Time, frame and thread do not make a record different.
+    record.wall += 1s;
+    record.frame = 9;
+    record.guest_thread = 3;
+    CHECK(folder.Accept(record, "second").empty());
+    record.wall += 4s;
+    CHECK(folder.Accept(record, "third") == "01:00:05.000Z error guest.egl previous record repeated count=2\n");
+
+    record.wall += 1s;
+    CHECK(folder.Accept(record, "fourth").empty());
+    record.fields = {{"code", std::uint64_t{8}}};
+    CHECK(folder.Accept(record, "other") == "01:00:06.000Z error guest.egl previous record repeated count=1\nother\n");
+    CHECK(folder.Flush().empty());
+}
+
+TEST_CASE("file sink writes the pending repeat count when it closes") {
+    const auto path = std::filesystem::temp_directory_path() / "ogplay-repeat-sink-test.log";
+    std::filesystem::remove(path);
+    {
+        ogplay::base::Logger logger;
+        logger.AddSink(std::make_shared<ogplay::base::FileSink>(path));
+        for (int i = 0; i < 3; ++i)
+            logger.Write(ogplay::base::LogLevel::error, "ogplay.test", "same record");
+        CHECK(logger.Snapshot().size() == 3);
+    }
+    const auto text = ReadUtf8(path);
+    CHECK(std::count(text.begin(), text.end(), '\n') == 2);
+    CHECK(text.find("previous record repeated count=2") != std::string::npos);
+    std::filesystem::remove(path);
 }
 
 TEST_CASE("diagnostic bundle contains ring, session and unimplemented state") {

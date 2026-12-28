@@ -16,7 +16,7 @@ import { CartViewer } from '../cartridge/cart-viewer';
 import { ImportWizard } from '../import/import-wizard';
 import { DataHintDialog } from '../import/data-hint';
 import { LicenseHintDialog } from '../library/license-hint';
-import { ClearDataDialog, InstallInfoDialog, RemoveGameDialog, dataPackPlace } from '../library/game-dialogs';
+import { ClearDataDialog, DiagnosticsDialog, InstallInfoDialog, RemoveGameDialog, dataPackPlace } from '../library/game-dialogs';
 import { CopyPath } from '../shared/copy';
 import { FolderRows } from '../shared/folders';
 import { Backdrop, Cartridge } from '../cartridge/cartridge';
@@ -203,6 +203,7 @@ export function PhoneApp() {
       onConfirm={() => void clearData(clearing)} onClose={() => { if (!busy) setClearing(null); }} />}
     {removing && <RemoveGameDialog item={removing} busy={busy} onConfirm={withSaves => void launcher.remove(removing, withSaves)}
       onClose={() => { if (!busy) launcher.cancelRemoval(); }} />}
+    {launcher.diagnosing && find(launcher.diagnosing) && <DiagnosticsDialog item={find(launcher.diagnosing)!} onClose={() => launcher.setDiagnosing(null)} />}
     {info && find(info) && <InstallInfoDialog item={find(info)!} busy={busy} onClose={() => setInfo('')} />}
     {sheet?.kind === 'sort' && <Sheet title={t('library.sort.label')} onClose={() => setSheet(null)}>{sorts.map(([key, label]) =>
       <SheetItem key={key} label={t(label)} checked={key === sort} onClick={() => { setSort(key); setSheet(null); }} />)}</Sheet>}
@@ -219,7 +220,9 @@ export function PhoneApp() {
       <SheetItem label={t('library.running.closeAndStart', { name: find(sheet.to)!.display_name })} note={t('library.running.oneAtATime')} danger disabled={busy}
         onClick={() => { const from = find(sheet.from)!, to = find(sheet.to)!; setSheet(null); void stopThenStart(from, to); }} />
       <SheetItem label={t('common.cancel')} onClick={() => setSheet(null)} /></Sheet>}
-    {!importing && errors.length > 0 && <Modal title={errors[0].title ?? t('common.notice')} onDismiss={launcher.dismissError}><pre>{errors[0].text}</pre></Modal>}
+    {!importing && errors.length > 0 && <Modal title={errors[0].title ?? t('common.notice')} onDismiss={launcher.dismissError}
+      action={errors[0].game && library.items.some(game => game.installation_id === errors[0].game) &&
+        <button onClick={() => { launcher.setDiagnosing(errors[0].game!); launcher.dismissError(); }}>{t('library.diagnostics.title')}</button>}><pre>{errors[0].text}</pre></Modal>}
   </>;
 
   const leaveSettings = () => { pop(); void refresh().catch(launcher.report); };
@@ -339,6 +342,7 @@ function GamePage({ page, launcher, game, icons, back, more, start, settings, vi
           <div class="ph-state"><i class="led ready" /><b>{t('library.lastRun.success')} · {new Date(game.last_run.ended_at ?? game.last_run.started_at).toLocaleString()}</b></div>}
         {lastRun && <div class="ph-state danger"><i class="led danger" />
           <div><b>{lastRun.label}</b>{lastRun.error && <small>{lastRun.error}</small>}</div></div>}
+        {lastRun && <button class="pill ph-fix" onClick={() => launcher.setDiagnosing(game.installation_id)}>{t('library.diagnostics.title')}</button>}
         {game.status === 'damaged' && !game.running && <button class="pill ph-fix" disabled={busy} onClick={() => launcher.requestRemoval(game)}>{t('library.deleteAndReimport')}</button>}
         <div class="ph-facts">
           <FolderRows label={t('library.info.gameDirectory')} path={game.game_directory} busy={busy} places={pack ? [pack] : []} />
@@ -371,6 +375,7 @@ function GameSheet({ launcher, game, close, start, settings, view, info, stop }:
     <SheetItem label={t('common.gameSettings')} note={t('common.appliesNextLaunch')} disabled={busy || importing} onClick={then(() => settings(game))} />
     {view && <SheetItem label={t('library.viewCartridge')} note={t('library.viewCartridgeHint')} onClick={then(() => view(game))} />}
     <SheetItem label={t('common.installInfo')} onClick={then(() => info(game))} />
+    <SheetItem label={t('library.diagnostics.title')} note={t('library.diagnostics.hint')} onClick={then(() => launcher.setDiagnosing(game.installation_id))} />
     <SheetItem label={t('common.clearGameData')} note={t('library.clearDataHint')} danger disabled={busy || importing || game.running}
       onClick={then(() => launcher.setClearing(game))} />
     <SheetItem label={t('common.deleteGame')} note={t('library.savesDeletedOnDelete')} danger disabled={busy || importing || game.running} onClick={then(() => launcher.requestRemoval(game))} />

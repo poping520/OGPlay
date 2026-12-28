@@ -74,6 +74,8 @@ constexpr std::string_view kLibraryHelp =
     "  refresh-icons                 Re-extract every library icon from its APK\n"
     "  data-hint <installation> [--external-dir <dir>]\n"
     "                                Suggest a data mount from the last run\n"
+    "  report <installation>         Diagnostic report for a GitHub issue; --human\n"
+    "                                prints the Markdown itself\n"
     "  settings get <installation>\n"
     "  settings set <installation> <key>=<value>... [--unset <key>]...\n"
     "  run <installation> [--mode normal|preflight|diagnostic]"

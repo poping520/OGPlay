@@ -19,6 +19,8 @@ struct LaunchPlan final {
     std::string package;
     std::vector<std::string> argv;
     std::filesystem::path log_path;
+    // Runs whose log stays, this one included (log_retention); 0 for a preflight, which is no run.
+    std::uint32_t kept_runs{};
     std::optional<std::uint16_t> mcp_port;
     bool dashboard_auto_open{};
     // Key editor service (ADR-0134): the MCP port when MCP is on, else --key-editor-port.

@@ -7,6 +7,7 @@
 
 #include <stdexcept>
 #include <algorithm>
+#include "ogplay/app/diagnostic_report.h"
 #include "ogplay/app/host.h"
 #include <string>
 #include <utility>
@@ -94,6 +95,9 @@ void GuiProcessManager::Launch(const LaunchPlan& plan) {
     tracker_.Begin(plan.package, plan.log_path);
     SDL_IOStream* error_stream{};
     try {
+        if (!app::RotateRunLogs(plan.log_path.parent_path(), plan.kept_runs))
+            logger_.Write(app::LogLevel::warn, "frontend.gui.launch", "earlier run logs could not be kept", {},
+                          {{"package", plan.package}});
         const auto log_path = PathUtf8(plan.log_path);
         error_stream = SDL_IOFromFile(log_path.c_str(), "wb");
         if (error_stream == nullptr) ThrowSdl("SDL_IOFromFile");

@@ -4,6 +4,9 @@ struct SDL_Window;
 
 namespace ogplay::hal {
 
+struct HostSystemInfo;
+// Fills os, device and cpu; host_system.cpp adds what is the same on every host.
+void DescribeHostPlatform(HostSystemInfo& info);
 void ApplyX11WindowIdentity(SDL_Window* window);
 struct CloseConfirmation;
 [[nodiscard]] bool ShowLinuxCloseDialog(SDL_Window* owner, const CloseConfirmation& text);

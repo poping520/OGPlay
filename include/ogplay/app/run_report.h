@@ -16,6 +16,8 @@ namespace ogplay::app {
 // report still unfinished while nothing runs the entry means the process died mid-run.
 struct LastRunReport final {
     bool finished{};
+    // The OGPlay build that ran the game; absent in reports of older builds.
+    std::optional<std::string> version;
     std::string started_at;
     std::optional<std::string> ended_at;
     // ADR-0146 run end (startup_failed, fault, crashed, no_frame, closed, exited); empty while unfinished.

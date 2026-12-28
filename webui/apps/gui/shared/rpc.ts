@@ -26,6 +26,8 @@ export interface LibraryStorage { apk_bytes: number | null; external_bytes: numb
 /** `library.apk_info`: the installed APK's SDK range, lib/ ABIs and the device presets that suit it (recommended first, empty for most
  *  games), read when the install info dialog or the game's settings open. */
 export interface LibraryApkInfo { min_sdk: number | null; target_sdk: number | null; abis: string[]; device_presets: string[] }
+/** `library.diagnostic_report`: the Markdown a user pastes into a GitHub issue, with its title. */
+export interface DiagnosticReport { title: string; markdown: string }
 declare global {
   interface Window { rpc?: (request: string) => Promise<unknown>; __ogplaySmoke?: number }
 }

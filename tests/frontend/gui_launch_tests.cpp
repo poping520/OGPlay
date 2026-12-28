@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "frontend/gui/launch.h"
+#include "ogplay/app/diagnostic_report.h"
 #include "ogplay/app/library.h"
 
 namespace {
@@ -187,6 +188,7 @@ TEST_CASE("GUI LaunchPlan emits only the documented run-apk arguments") {
     const auto plan =
         ogplay::frontend::BuildLaunchPlan(cli, temporary.path, Entry(entry_dir, external), {.profiles_dir = profiles});
     REQUIRE(plan.argv.size() == 43);
+    CHECK(plan.kept_runs == 3);
     CHECK(plan.argv[1] == "--run-game");
     CHECK(plan.argv[3] == "--profiles-dir");
     CHECK(plan.argv[5] == "--external-dir");
@@ -759,4 +761,56 @@ TEST_CASE("gui_launch app language inherits global settings with an explicit fol
     SetSetting(config, "device_preset", std::string("gt-i9500"));
     CHECK(ResolveLaunch(store, entry, config).options.device_preset == "gt-i9500");
     CHECK_THROWS(SetSetting(config, "device_preset", std::string("pixel")));
+}
+
+TEST_CASE("run logs rotate with their reports and keep the configured number") {
+    TemporaryDirectory temporary;
+    const auto& run = temporary.path;
+    const auto read = [&](const char* name) {
+        std::ifstream input(run / name);
+        std::string text;
+        std::getline(input, text);
+        return text;
+    };
+    for (const auto* text : {"1", "2", "3", "4"}) {
+        REQUIRE(ogplay::app::RotateRunLogs(run, 3));
+        Write(run / "last-run.log", text);
+        Write(run / "last-run.json", text);
+    }
+    for (const std::string extension : {".log", ".json"}) {
+        CHECK(read(("last-run" + extension).c_str()) == "4");
+        CHECK(read(("last-run.1" + extension).c_str()) == "3");
+        CHECK(read(("last-run.2" + extension).c_str()) == "2");
+        CHECK_FALSE(std::filesystem::exists(run / ("last-run.3" + extension)));
+    }
+    // A preflight is no run; a lower limit also removes what the higher one kept.
+    CHECK(ogplay::app::RotateRunLogs(run, 0));
+    CHECK(read("last-run.log") == "4");
+    CHECK(ogplay::app::RotateRunLogs(run, 1));
+    CHECK(std::filesystem::is_empty(run));
+}
+
+TEST_CASE("run log excerpt keeps start, fault and end within its limit") {
+    std::string log;
+    for (int i = 0; i < 5000; ++i)
+        log += i == 2500 ? "t error [f=1] frontend.run_apk.fault the fault\n" : "line " + std::to_string(i) + "\n";
+    const auto excerpt = ogplay::app::ExcerptRunLog(log, 50'000);
+    CHECK(excerpt.starts_with("line 0\n"));
+    CHECK(excerpt.ends_with("line 4999\n"));
+    CHECK(excerpt.find("line 2499\nt error [f=1] frontend.run_apk.fault the fault\nline 2501\n") != std::string::npos);
+    CHECK(excerpt.find("lines omitted") != std::string::npos);
+    // Too small for everything: the fault stays.
+    const auto small = ogplay::app::ExcerptRunLog(log, 400);
+    CHECK(small.size() <= 400);
+    CHECK(small.find("the fault") != std::string::npos);
+    CHECK(ogplay::app::ExcerptRunLog(std::string(1'000'000, 'x'), 2000).size() <= 2000);
+}
+
+TEST_CASE("diagnostic report hides user folders and leaves guest paths alone") {
+    using ogplay::app::RedactUserPaths;
+    CHECK(RedactUserPaths("/srv/people/ann/lib /srv/people/anna/lib", "/srv/people/ann") ==
+          "~/lib /srv/people/anna/lib");
+    CHECK(RedactUserPaths("a=/home/bob b=D:/Users/Bob Lee/x", "") == "a=~ b=~/x");
+    CHECK(RedactUserPaths("/data/home/save /data/data/org.example/files", "/data") ==
+          "/data/home/save /data/data/org.example/files");
 }

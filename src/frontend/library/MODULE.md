@@ -6,7 +6,7 @@
 检视、图标刷新及安装信息查询借用 HAL 只读文件映射，解析期间由调用方持有映射。
 
 库根 library/.lock：导入、移除、配置写入及运行租约获取持排他锁；读全局/实例设置与运行探测持共享锁。两者有界等待约 2 秒，超时报 busy 并提示重试；List 只非阻塞尝试清理锁，冲突时跳过残留，busy 不得记为条目损坏。配置读取不改写文件，主文件缺失时只读 `.bak`，下次保存重新发布。运行租约在排他库锁内获取实例 run/.running.lock，保持至 RunGame 返回/异常；移除与单实例检查用同一 OS 锁。锁文件不得主动 unlink。
-每个实例一个目录 `library/<id>/`：`instance.toml`（导入事实）、`settings.toml`、`input.toml`；`app/`（base.apk、icon.png）；
+每个实例一个目录 `library/<id>/`：`instance.toml`（导入事实）、`settings.toml`、`input.toml`；`app/`（base.apk、icon.png、apk.sha256 哈希缓存）；
 `storage/`（SandboxStore：identity.toml、data/、sdcard/，含复制入库的数据包）；`run/`（last-run.*、.running.lock）。
 路径只经 `LibraryApkPath`/`LibraryIconPath`/`LibraryStoragePath`/`LibraryRunPath` 取得。只剩 `storage/`、没有
 instance.toml 的目录是已删除条目留下的存储，不列出、不可删除，由同包下次导入沿用（ReusableInstallationId 取最小编号，
@@ -87,10 +87,17 @@ needs_data（示例与最深共同目录只取扩展文件），否则缺失 ≥
 `data_mount_hint` 关闭、报告缺失/损坏/旧 schema 或与当前挂载不符时为 none；用户新选目录单独评估。
 CLI `library data-hint` 同源。
 
+诊断报告（`app/diagnostic_report.h`）：GUI、CLI 共用 `BuildDiagnosticReport`，生成供 GitHub issue 粘贴的 Markdown，字段名固定英文，
+总长不超过 `kDiagnosticReportMaximumBytes`。内容为构建、宿主、游戏与 APK 哈希、非默认设置、最近运行及日志摘录（开头、首个故障前后、末尾，
+空间不足时故障优先）；单项读取失败写明 unavailable，不影响其余。用户目录一律写成 `~`，不含账号、计算机名或令牌；只返回文本，不上传。
+APK SHA-256 在导入/覆盖时算好存入 `app/apk.sha256`（与 app/ 一同替换），旧条目首次生成报告时补算。
+日志保留：运行写文件前由启动方调用 `RotateRunLogs`，`last-run.log/.json` 依次改名为 `last-run.1.*` 等，按全局 `log_retention`（默认 3，含本次）
+删除多余；preflight 不轮换。轮换失败只告警，不阻止启动。
+
 运行结果：ResolveLaunch 在非 preflight 时同时传 `run/last-run.json`（`--run-report`）。报告由游戏进程写，
 格式、失败判定与列表 JSON（`LastRunJson`）只在 `app/run_report.h` 定义：未完成且无运行锁为 interrupted；
 startup_failed/fault/crashed/no_frame、interrupted 或带 exit_error 为失败。schema 1 的 `suggestions` 为通用建议字符串列表，
-缺字段视为空；读取器忽略未知字段，新增此字段不升级 schema，旧构建仍可读取。LastRunJson 向 GUI/CLI 输出同一列表。
+缺字段视为空；`version` 为运行该游戏的 OGPlay 版本，旧报告没有；读取器忽略未知字段，新增此字段不升级 schema，旧构建仍可读取。LastRunJson 向 GUI/CLI 输出同一列表。
 读不出的报告视为无运行信息，不改变条目状态。
 导入前 GuessDataMount 只看宿主路径：最内层 `Android/data|obb|media`、`sdcard`、`emulated/0`
 之下的部分映射到 /sdcard 下，目录名等于包名时映射 Android/data（含 .obb 为 Android/obb），其余为

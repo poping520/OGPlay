@@ -24,6 +24,7 @@ enum class RateLimitMode : std::uint8_t { automatic, none, first_and_count, ever
 
 struct GuestAddress {
     std::uint64_t value{};
+    bool operator==(const GuestAddress&) const = default;
 };
 
 struct SymbolizedAddress {
@@ -45,6 +46,7 @@ using FieldValue = std::variant<std::int64_t, std::uint64_t, double, bool, std::
 struct LogField {
     std::string key;
     FieldValue value;
+    bool operator==(const LogField&) const = default;
 };
 
 struct LogRecord {
@@ -81,9 +83,30 @@ public:
                          std::string_view rendered_json) = 0;
 };
 
+// Folds consecutive records that differ only in time, frame and thread, for the text sinks. The first one is written
+// as is; the rest become a count, written before the next different record, when the sink closes, and at least every
+// kInterval while they keep coming, so a process that dies mid-run loses little of it.
+class RepeatFolder final {
+public:
+    static constexpr std::chrono::seconds kInterval{5};
+
+    // What to write for this record: empty, the record, the pending count, or the count and then the record.
+    [[nodiscard]] std::string Accept(const LogRecord& record, std::string_view rendered_text);
+    // The pending count, if any; the next equal record keeps folding.
+    [[nodiscard]] std::string Flush();
+
+private:
+    std::optional<LogRecord> last_;
+    std::chrono::system_clock::time_point written_{};
+    std::uint64_t pending_{};
+};
+
 class ConsoleSink final : public LogSink {
 public:
     explicit ConsoleSink(std::FILE* stream = stderr, LogFormat format = LogFormat::text);
+    ~ConsoleSink() override;
+    ConsoleSink(const ConsoleSink&) = delete;
+    ConsoleSink& operator=(const ConsoleSink&) = delete;
     void Consume(const LogRecord& record,
                  std::string_view rendered_text,
                  std::string_view rendered_json) override;
@@ -92,6 +115,7 @@ private:
     std::FILE* stream_;
     LogFormat format_;
     std::mutex mutex_;
+    RepeatFolder repeats_;
 };
 
 class FileSink final : public LogSink {

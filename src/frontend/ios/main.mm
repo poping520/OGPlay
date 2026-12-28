@@ -5,6 +5,7 @@
 #include <SDL3/SDL_main.h>
 #include <unistd.h>
 
+#include "ogplay/app/diagnostic_report.h"
 #include "ogplay/app/game_run.h"
 #include "launcher.h"
 
@@ -62,6 +63,8 @@ int RunSelectedGame(const ogplay::frontend::LaunchPlan& plan) {
     const std::vector<std::string_view> args(plan.argv.begin(), plan.argv.end());
     auto options = ogplay::app::ParseGameRunArgs(args);
     std::filesystem::create_directories(plan.log_path.parent_path());
+    if (!ogplay::app::RotateRunLogs(plan.log_path.parent_path(), plan.kept_runs))
+        NSLog(@"OGPlay could not keep the earlier run logs");
     ogplay::app::LogConfig logging;
     logging.file = plan.log_path;
     // CoreAudio owns AVAudioSession activation and interruption recovery.

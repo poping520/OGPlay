@@ -116,9 +116,9 @@ fd 写入或截断提交并释放 VFS 锁后，再刷新相交字节与 EOF 门�
 ```text
 library/<installation-id>/
   instance.toml  settings.toml  input.toml
-  app/        base.apk icon.png
+  app/        base.apk icon.png apk.sha256
   storage/    identity.toml  data/  sdcard/
-  run/        last-run.*  .running.lock
+  run/        last-run.*  last-run.<n>.*  .running.lock
 ```
 
 installation id 是安装层分配的实例身份，package 仍保存真实 Android 包名。

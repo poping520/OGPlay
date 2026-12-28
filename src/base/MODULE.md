@@ -8,7 +8,11 @@
 
 - `ogplay::base::Logger`：结构化记录、环形缓冲、限流、sink、符号化与诊断包。
 - `Sha256`：对只读 bytes 计算确定的十六进制 SHA-256，供 Loader 与受审运行资源校验共用。
-- `ConsoleSink` / `FileSink`：文本或 JSONL 输出；Agent 通过 Logger 快照读取同源记录。
+- `ConsoleSink` / `FileSink`：文本或 JSONL 输出；Agent 通过 Logger 快照读取同源记录。文本行以 UTC 时间 `HH:MM:SS.mmmZ` 开头，
+  日期见 `frontend.session` 的 `started_at`；多行消息和字段的续行缩进两格，行首顶格的都是独立记录。
+- `RepeatFolder`：文本 sink 合并级别、类别、消息和字段都相同的连续记录，只写第一条，其余以
+  `previous record repeated count=N` 汇总，在出现不同记录、sink 关闭或持续重复满 5 秒时写出。
+  JSONL 与环形缓冲保留每条记录。
 - `GuestSymbolProvider`：由 Loader 提供的地址符号化抽象，base 不依赖 ELF 实现。
 - `GpuStateProvider`：图形实现注入统计、渲染目标、能力与有界 trace 的强类型只读快照；
   base 不依赖 GLES 或 Agent。

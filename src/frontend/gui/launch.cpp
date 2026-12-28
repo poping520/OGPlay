@@ -54,6 +54,7 @@ LaunchPlan BuildLaunchPlan(const std::filesystem::path& game_executable, const s
     const auto args = app::FormatGameRunArgs(resolved.options);
     plan.argv.insert(plan.argv.end(), args.begin(), args.end());
     plan.log_path = std::filesystem::absolute(LibraryRunPath(entry.directory) / "last-run.log").lexically_normal();
+    if (mode != LaunchMode::preflight) plan.kept_runs = std::get<std::uint32_t>(Setting(config, "log_retention"));
     return plan;
 }
 

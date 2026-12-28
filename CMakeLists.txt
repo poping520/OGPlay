@@ -183,6 +183,7 @@ ogplay_add_module(ogplay_hal Hal
     src/hal/fs.cpp
     src/hal/gpu_adapter.cpp
     src/hal/host_network.cpp
+    src/hal/host_system.cpp
     src/hal/sdl_audio_output.cpp
     src/hal/native_window.cpp
     src/hal/sdl_window_input.cpp
@@ -209,6 +210,7 @@ if(WIN32)
         src/hal/windows/host_events.cpp
         src/hal/windows/host_read_file.cpp
         src/hal/windows/host_replace_file.cpp
+        src/hal/windows/host_system.cpp
         src/hal/windows/host_text.cpp
         src/hal/windows/host_trust.cpp
         src/hal/windows/native_socket.cpp
@@ -243,6 +245,7 @@ elseif(APPLE)
         src/hal/darwin/host_environment.cpp
         src/hal/darwin/host_read_file.cpp
         src/hal/darwin/host_resolver.cpp
+        src/hal/darwin/host_system.cpp
         src/hal/darwin/host_trust.cpp
         src/hal/darwin/packed_rgb_surface_storage.mm
         src/hal/darwin/rgb_surface_storage.cpp
@@ -253,7 +256,7 @@ elseif(UNIX)
     target_sources(ogplay_hal PRIVATE src/hal/rgb_surface_storage.cpp)
     if(ANDROID)
         target_link_libraries(ogplay_hal PRIVATE android)
-        target_sources(ogplay_hal PRIVATE src/hal/android/host_paths.cpp src/hal/android/web_content.cpp src/hal/android/motion_sensors.cpp
+        target_sources(ogplay_hal PRIVATE src/hal/android/host_paths.cpp src/hal/android/host_system.cpp src/hal/android/web_content.cpp src/hal/android/motion_sensors.cpp
             src/hal/android/close_dialog.cpp src/hal/android/host_text.cpp src/hal/android/launcher_task.cpp src/hal/android/host_resolver.cpp src/hal/android/native_surface.cpp)
     else()
         find_package(PkgConfig REQUIRED)
@@ -261,7 +264,7 @@ elseif(UNIX)
         pkg_check_modules(GTK3 REQUIRED IMPORTED_TARGET gtk+-3.0)
         pkg_check_modules(FONTCONFIG REQUIRED IMPORTED_TARGET fontconfig)
         pkg_check_modules(WEBKITGTK REQUIRED IMPORTED_TARGET webkit2gtk-4.1)
-        target_sources(ogplay_hal PRIVATE src/hal/linux/host_paths.cpp src/hal/linux/host_resolver.cpp
+        target_sources(ogplay_hal PRIVATE src/hal/linux/host_paths.cpp src/hal/linux/host_resolver.cpp src/hal/linux/host_system.cpp
             src/hal/linux/web_content.cpp src/hal/linux/close_dialog.cpp src/hal/linux/host_text.cpp)
         target_link_libraries(ogplay_hal PRIVATE X11::X11 PkgConfig::GTK3 PkgConfig::FONTCONFIG PkgConfig::WEBKITGTK)
     endif()
@@ -764,7 +767,7 @@ add_library(ogplay_library STATIC
     src/frontend/library/running_icon.cpp src/frontend/library/demos.cpp
     src/frontend/library/archive_plan.cpp src/frontend/library/archive_zip.cpp
     src/frontend/library/archive_7z.cpp src/frontend/library/data_layout.cpp
-    src/frontend/library/screen_settings.cpp
+    src/frontend/library/screen_settings.cpp src/frontend/library/diagnostic_report.cpp
     "${OGPLAY_GENERATED_DIR}/ogplay/app/gbk_table.h")
 add_custom_command(
     OUTPUT "${OGPLAY_GENERATED_DIR}/ogplay/app/gbk_table.h"
@@ -772,7 +775,8 @@ add_custom_command(
         --output "${OGPLAY_GENERATED_DIR}/ogplay/app/gbk_table.h"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_gbk_table.py"
     VERBATIM)
-target_link_libraries(ogplay_library PRIVATE OGPlay::Runtime OGPlay::Session OGPlay::Agent OGPlay::Raster ogplay_7z)
+target_link_libraries(ogplay_library PRIVATE
+    OGPlay::Runtime OGPlay::Session OGPlay::Agent OGPlay::Raster OGPlay::Version ogplay_7z)
 target_include_directories(ogplay_library PRIVATE "${OGPLAY_GENERATED_DIR}")
 target_include_directories(ogplay_library SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb")
 target_compile_definitions(ogplay_library PRIVATE ogplay_core_EXPORTS)

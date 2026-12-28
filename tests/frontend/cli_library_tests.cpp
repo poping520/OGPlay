@@ -3,6 +3,7 @@
 #include "frontend/cli/commands.h"
 #include "apk_fixture.h"
 #include "ogplay/app/json.h"
+#include "ogplay/app/diagnostic_report.h"
 #include "ogplay/app/library.h"
 #include "ogplay/app/run_report.h"
 #include <algorithm>
@@ -360,4 +361,45 @@ TEST_CASE("DVM-315 CLI reports known non standard runtime failures and preserves
         "\nerror [ogplay]\n  dexvm::VmJavaThrow\n    exception: Ljava/lang/IllegalStateException;\n    message: startup callback failed\n");
     CHECK(report(std::make_exception_ptr(std::runtime_error("old failure"))) == "\nerror [ogplay]\n  old failure\n");
     CHECK(report(std::make_exception_ptr(7)) == "\nerror [ogplay]\n  unknown CLI failure\n");
+}
+
+TEST_CASE("CLI library report names the game, its APK, the run and the fault without the user's folder") {
+    Fixture f;
+    JsonSuccess(f.Run({"import", f.Text("sample.apk")}));
+    const auto entry = f.root / "library/org.example.game";
+    // A game that never ran has a report too.
+    const auto fresh = f.Run({"report", "org.example.game", "--human"});
+    CHECK(fresh.code == 0);
+    CHECK(fresh.out.find("**Last run**: none recorded") != std::string::npos);
+    CHECK(fresh.out.find("<details>") == std::string::npos);
+    JsonSuccess(f.Run({"settings", "set", "org.example.game", "cpu_cores=2"}));
+    ogplay::app::WriteLastRunReport(entry / "run/last-run.json",
+                                    {.finished = true,
+                                     .version = "0.0.1-old",
+                                     .started_at = "2026-11-08T10:00:00Z",
+                                     .ended_at = "2026-11-08T10:01:05Z",
+                                     .end = "fault",
+                                     .presented = 12,
+                                     .error = "cannot open /Users/someone/game.apk @octocat"});
+    std::ofstream(entry / "run/last-run.log")
+        << "10:00:00.000Z info [f=0] runtime.gpu.device ANGLE host renderer renderer=ANGLE (Test GPU)\n"
+           "10:01:05.000Z error [f=12] frontend.run_apk.fault cannot open C:\\Users\\some one\\game.apk ```\n";
+    const auto report = f.Run({"report", "org.example.game", "--human"});
+    CHECK(report.code == 0);
+    for (const std::string_view expected :
+         {"`0.0.1-old` (launcher now ", "`org.example.game`", "`cpu_cores=2`", "`ANGLE (Test GPU)`",
+          "**fault**, started `2026-11-08T10:00:00Z`, ran 65 s, 12 frames presented", "cannot open ~/game.apk",
+          "cannot open ~\\game.apk", "````text\n"})
+        CHECK_MESSAGE(report.out.find(expected) != std::string::npos, expected);
+    for (const std::string_view hidden : {"someone", "some one"})
+        CHECK_MESSAGE(report.out.find(hidden) == std::string::npos, hidden);
+    // The import hashed the APK; the report shows that value.
+    std::ifstream cache(entry / "app/apk.sha256");
+    std::string hash;
+    REQUIRE(static_cast<bool>(cache >> hash));
+    CHECK(hash.size() == 64);
+    CHECK(report.out.find(hash) != std::string::npos);
+    const auto json = f.Run({"report", "org.example.game"});
+    JsonSuccess(json);
+    CHECK(json.out.find("\"title\":") != std::string::npos);
 }

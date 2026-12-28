@@ -1,0 +1,51 @@
+name: Game problem / 游戏问题
+description: A game crashes, freezes, shows wrong graphics or runs slowly / 游戏闪退、卡死、画面异常或运行缓慢
+body:
+  - type: markdown
+    attributes:
+      value: |
+        In OGPlay, right-click the game (or open **More**) and choose **Diagnostic report**, then paste the copied text below.
+        在 OGPlay 中右键游戏（或打开「更多」），选择「诊断信息」，把复制的内容粘贴到下面。
+        Please do not attach the APK or game data. / 请不要上传 APK 或游戏数据。
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Problem / 问题类型
+      options:
+        - Does not start / 无法启动
+        - Crashes or quits / 闪退
+        - Freezes or black screen / 卡死或黑屏
+        - Wrong graphics / 画面异常
+        - Sound / 声音问题
+        - Input or controls / 操作或按键
+        - Slow or stuttering / 性能问题
+        - Other / 其他
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happens / 问题描述
+      description: What you did, what you expected and what happened. Screenshots help. / 做了什么、期望什么、实际发生了什么，最好附上截图。
+    validations:
+      required: true
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: How often / 出现频率
+      options:
+        - Every time / 每次都出现
+        - Sometimes / 偶尔出现
+        - Once / 只出现过一次
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostic report / 诊断信息
+      description: Paste it as it is; it already names the game, your OGPlay version and your system. / 直接粘贴即可，其中已包含游戏、OGPlay 版本和系统信息。
+    validations:
+      required: true
+  - type: input
+    id: source
+    attributes:
+      label: Where the APK comes from / APK 来源
+      description: Optional, for example the store or the version it was made for. No download links to pirated copies. / 选填，例如来自哪个商店。请不要贴盗版下载链接。

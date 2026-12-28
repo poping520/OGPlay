@@ -15,7 +15,7 @@ import { CartViewer } from './cartridge/cart-viewer';
 import { ImportWizard } from './import/import-wizard';
 import { DataHintDialog } from './import/data-hint';
 import { LicenseHintDialog } from './library/license-hint';
-import { ClearDataDialog, InstallInfoDialog, RemoveGameDialog } from './library/game-dialogs';
+import { ClearDataDialog, DiagnosticsDialog, InstallInfoDialog, RemoveGameDialog } from './library/game-dialogs';
 import { Backdrop, Cartridge } from './cartridge/cartridge';
 import { Hero3D, TileCart } from './cartridge/cartridge3d';
 import { Modal } from './library/modal';
@@ -57,6 +57,7 @@ export function App() {
   const dragDepth = useRef(0);
   const item = items.find(game => game.installation_id === selected) ?? items[0];
   const instance = item && dashboards.find(value => value.installation_id === item.installation_id);
+  const diagnosed = library.items.find(game => game.installation_id === launcher.diagnosing);
   const runningCount = library.items.filter(game => game.running).length;
   // The icon desktop needs games to show; loading and the empty library keep the hero's messages and welcome.
   const desk = view === 'icons' && !loading && library.items.length > 0;
@@ -185,6 +186,7 @@ export function App() {
     {has('open_directory') &&
       <button role="menuitem" disabled={busy} onClick={() => { closeMenus(); void act('library.open_dir', game, 'game'); }}>{t('common.openGameFolder')}</button>}
     <button role="menuitem" onClick={() => { closeMenus(); setInfoOpen(true); }}>{t('common.installInfo')}</button>
+    <button role="menuitem" onClick={() => { closeMenus(); launcher.setDiagnosing(game.installation_id); }}>{t('library.diagnostics.title')}<small>{t('library.diagnostics.hint')}</small></button>
     <hr />
       <button role="menuitem" class="danger" disabled={busy || importing || game.running} title={game.running ? t('library.clear.running') : undefined} onClick={() => { closeMenus(); setClearing(game); }}>{t('common.clearGameData')}<small>{t('library.clearDataHint')}</small></button>
     <button role="menuitem" class="danger" disabled={busy || importing || game.running} title={game.running ? t('library.delete.running') : undefined} onClick={() => requestRemoval(game)}>{t('common.deleteGame')}<small>{t('library.savesDeletedOnDelete')}</small></button>
@@ -242,7 +244,8 @@ export function App() {
       <div class="state"><span class={`led ${game.running ? 'running' : status.tone}`} /><span>{desk && game.running ? t('library.status.running') : status.label}{detail ? ` · ${detail}` : ''}{runtime}</span>{fix}</div>
       {lastRun && <div class="state last-run" title={lastRun.error || undefined}><span class="led danger" />
         <b>{lastRun.label}</b>
-        {has('open_directory') && <button class="link" disabled={busy} onClick={() => void act('library.open_dir', game, 'log')}>{t('library.lastRun.log')}</button>}</div>}
+        {has('open_directory') && <button class="link" disabled={busy} onClick={() => void act('library.open_dir', game, 'log')}>{t('library.lastRun.log')}</button>}
+        <button class="link" onClick={() => launcher.setDiagnosing(game.installation_id)}>{t('library.diagnostics.title')}</button></div>}
     </div>;
   };
   const noMatch = () => <div class="hero-text"><h1 class="small">{query ? t('library.filter.emptyMatches') : t('library.filter.emptyCategory')}</h1>
@@ -361,6 +364,7 @@ export function App() {
     {clearing && <ClearDataDialog item={library.items.find(game => game.installation_id === clearing.installation_id) ?? clearing} busy={busy}
       onConfirm={() => void clearData(clearing)} onClose={() => { if (!busy) setClearing(null); }} />}
     {removing && <RemoveGameDialog item={removing} busy={busy} onConfirm={withSaves => void remove(removing, withSaves)} onClose={() => { if (!busy) launcher.cancelRemoval(); }} />}
+    {diagnosed && <DiagnosticsDialog item={diagnosed} onClose={() => launcher.setDiagnosing(null)} />}
     {infoOpen && item && <InstallInfoDialog item={item} busy={busy} openDir={has('open_directory') ? kind => void act('library.open_dir', item, kind) : undefined} onClose={() => setInfoOpen(false)} />}
     {dashboardListOpen && <Modal title={t('library.runningGames')} onDismiss={() => setDashboardListOpen(false)}>
       {dashboards.length === 0 ? <p>{t('library.noRunningGames')}</p> : dashboards.map(instance => <section key={instance.installation_id}>
@@ -373,6 +377,8 @@ export function App() {
     </Modal>}
     {context && library.items.some(game => game.installation_id === context.id) &&
       contextMenu(library.items.find(game => game.installation_id === context.id)!, context.x, context.y)}
-    {!importing && errors.length > 0 && <Modal title={errors[0].title ?? t('common.notice')} onDismiss={launcher.dismissError}><pre>{errors[0].text}</pre></Modal>}
+    {!importing && errors.length > 0 && <Modal title={errors[0].title ?? t('common.notice')} onDismiss={launcher.dismissError}
+      action={errors[0].game && library.items.some(game => game.installation_id === errors[0].game) &&
+        <button onClick={() => { launcher.setDiagnosing(errors[0].game!); launcher.dismissError(); }}>{t('library.diagnostics.title')}</button>}><pre>{errors[0].text}</pre></Modal>}
   </div>;
 }

@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { ComponentChildren } from 'preact';
-import { rpc, type LibraryApkInfo, type LibraryItem, type LibraryStorage } from '../shared/rpc';
+import { rpc, type DiagnosticReport, type LibraryApkInfo, type LibraryItem, type LibraryStorage } from '../shared/rpc';
 import { apkTargetTags } from '../import/import';
 import { externalText, profileText, statuses, storageText, versionLabel } from './library';
 import { t } from '../shared/i18n';
-import { CopyPath } from '../shared/copy';
+import { CopyPath, copyText } from '../shared/copy';
 import { FolderRows, relativePath, type FolderPlace } from '../shared/folders';
 
 // Dialogs about one library entry, in the import wizard's console look: the same head, game card and pill buttons.
@@ -86,6 +86,40 @@ export function InstallInfoDialog({ item, busy, openDir, onClose }: {
       places={[{ label: t('settings.game.gameData'), name: `${relativePath(item.game_directory, item.data_directory)}/`, path: item.data_directory,
         open: openDir && (() => openDir('data')) }, ...(packPlace ? [packPlace] : [])]} />
     <div class="modal-actions"><button autoFocus onClick={onClose}>{t('common.close')}</button></div>
+  </dialog>;
+}
+
+/** What a user attaches to an issue about one entry: shown in full before it is copied, and sent only by pasting it.
+ *  The report is too long for a link, so GitHub's form opens with its title and the clipboard carries the rest. */
+export function DiagnosticsDialog({ item, onClose }: { item: LibraryItem; onClose: () => void }) {
+  const dialog = useModal();
+  const text = useRef<HTMLPreElement>(null);
+  const [report, setReport] = useState<DiagnosticReport>();
+  const [failure, setFailure] = useState('');
+  const [copied, setCopied] = useState<'' | 'done' | 'failed'>('');
+  const fail = (reason: unknown) => setFailure(reason instanceof Error ? reason.message : String(reason));
+  useEffect(() => {
+    let live = true;
+    rpc<DiagnosticReport>('library.diagnostic_report', { installation_id: item.installation_id })
+      .then(value => { if (live) setReport(value); }, reason => { if (live) fail(reason); });
+    return () => { live = false; };
+  }, [item.installation_id]);
+  const copy = async () => { if (report && text.current) setCopied(await copyText(report.markdown, text.current) ? 'done' : 'failed'); };
+  const openIssue = async () => {
+    await copy();
+    await rpc('library.open_issue', { installation_id: item.installation_id }).catch(fail);
+  };
+  return <dialog ref={dialog} class="import-wizard diagnostics" aria-label={t('library.diagnostics.title')} onCancel={event => { event.preventDefault(); onClose(); }}>
+    <header class="iw-head"><h2>{t('library.diagnostics.title')}</h2></header>
+    <p class="dg-lead">{t('library.diagnostics.lead', { name: item.display_name })}</p>
+    <pre ref={text} class="dg-text" tabIndex={0} aria-busy={!report && !failure}>{report?.markdown ?? (failure ? '' : t('library.diagnostics.loading'))}</pre>
+    <p class="dg-note" role="status">{failure || (copied === 'done' ? t('library.diagnostics.copied') : copied === 'failed' ? t('library.diagnostics.copyFailed') : '')}</p>
+    <div class="modal-actions">
+      <button autoFocus onClick={onClose}>{t('common.close')}</button>
+      <span class="iw-spacer" />
+      <button disabled={!report} onClick={() => void copy()}>{t('library.diagnostics.copy')}</button>
+      <button class="primary" disabled={!report} onClick={() => void openIssue()}>{t('library.diagnostics.openIssue')}</button>
+    </div>
   </dialog>;
 }
 

@@ -1,6 +1,7 @@
 #include "frontend/gui/rpc.h"
 #include "frontend/gui/rpc_error.h"
 #include "ogplay/app/apk_inspect.h"
+#include "ogplay/app/diagnostic_report.h"
 #include "ogplay/app/library.h"
 #include "ogplay/app/run_report.h"
 
@@ -34,6 +35,20 @@ std::string RequiredString(app::JsonValue params, std::string_view key) {
     if (!value || value->empty() || value->find('\0') != std::string_view::npos)
         throw std::invalid_argument(std::string(key) + " requires a nonempty string");
     return std::string(*value);
+}
+
+std::string EncodeUrlComponent(std::string_view text) {
+    constexpr std::string_view digits = "0123456789ABCDEF";
+    std::string result;
+    for (const char character : text) {
+        const auto byte = static_cast<unsigned char>(character);
+        if ((byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9') ||
+            byte == '-' || byte == '_' || byte == '.' || byte == '~')
+            result.push_back(character);
+        else
+            result.append({'%', digits[byte >> 4U], digits[byte & 15U]});
+    }
+    return result;
 }
 
 // message stays diagnostic text; message_id/params name the catalog message the page shows instead, and
@@ -312,7 +327,8 @@ app::ConsoleResponse GuiRpcService::Request(std::string_view method, app::JsonVa
             return ImportRequest(method, params);
         if (method != "library.list" && method != "library.launch" && method != "library.open_dir" &&
             method != "library.remove" && method != "library.clear_data" && method != "library.storage" &&
-            method != "library.apk_info" && method != "library.resume" && method != "library.stop")
+            method != "library.apk_info" && method != "library.resume" && method != "library.stop" &&
+            method != "library.diagnostic_report" && method != "library.open_issue")
             return Error(-32601, "unknown method", "host.next.useSupportedMethod");
         if (method == "library.list")
             CheckFields(params, {});
@@ -323,7 +339,7 @@ app::ConsoleResponse GuiRpcService::Request(std::string_view method, app::JsonVa
         else if (method == "library.clear_data")
             CheckFields(params, {"installation_id", "confirmed"});
         else if (method == "library.storage" || method == "library.apk_info" || method == "library.resume" ||
-                 method == "library.stop")
+                 method == "library.stop" || method == "library.diagnostic_report" || method == "library.open_issue")
             CheckFields(params, {"installation_id"});
         else
             CheckFields(params, {"installation_id", "kind"});
@@ -497,6 +513,16 @@ app::ConsoleResponse GuiRpcService::Request(std::string_view method, app::JsonVa
                 for (const auto& preset : targets.device_presets)
                     writer.Append(presets, writer.String(preset));
                 writer.Add(result, "device_presets", presets);
+            } else if (method == "library.diagnostic_report") {
+                const auto report = BuildDiagnosticReport(store_, key);
+                writer.AddString(result, "title", report.title);
+                writer.AddString(result, "markdown", report.markdown);
+            } else if (method == "library.open_issue") {
+                // The report is too long for a URL: the page has it copied, the form only gets its title.
+                if (!host_.open_url) throw GuiTextError({"host.error.noOpenUrl"});
+                host_.open_url(std::string(kOgplayGameIssueUrl) +
+                               EncodeUrlComponent(BuildDiagnosticReport(store_, key).title));
+                writer.AddBool(result, "opened", true);
             } else if (method == "library.resume" || method == "library.stop") {
                 const auto tile =
                     std::find_if(tiles.begin(), tiles.end(), [&](const auto& item) { return item.key == key; });

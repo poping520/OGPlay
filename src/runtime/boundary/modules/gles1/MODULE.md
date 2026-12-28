@@ -11,6 +11,8 @@ Matrix palette 四入口、32 矩阵、最多 4 权重通过受检 RAM/VBO 数�
 关闭 lighting 时跳过法线求逆，开启时每个 Context 首次遇到奇异法线变换记录 modelview。
 矩阵栈上溢、下溢分别报 0x0503、0x0504，栈保持不变。DrawArrays 与 DrawElements
 先校验参数，count 为零或未启用 GL_VERTEX_ARRAY 时不绘制。
+每个采样器变体的 Program 在创建时定位 uniform，按位比较并跳过已成功上传的相同值。
+各项在上传成功后独立更新，Reset 随 Program 一起清空记录。
 fog 只混合 RGB，二维纹理坐标保留
 投影 Q，双面 PRIMARY_COLOR 使用实际面颜色。DrawArrays 与 flat 展开不受 16 位索引限制。
 light position 与 spot direction 在设置时按当前 modelview 分别执行位置变换和

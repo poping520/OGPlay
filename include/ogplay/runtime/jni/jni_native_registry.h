@@ -45,6 +45,7 @@ public:
     JniNativeRegistry(JniNativeRegistry&&) noexcept;
     JniNativeRegistry& operator=(JniNativeRegistry&&) noexcept;
 
+    [[nodiscard]] std::uint64_t Generation() const noexcept;
     void RegisterNatives(JniObjectIdentity java_class,
                          std::span<const JniNativeMethod> methods);
     // Returns the previous target, if any, from the same locked update.

@@ -77,6 +77,8 @@ Bionic、syscall、execution 或 integration。
   interrupt generation 并唤醒全部当前 waiter，被唤醒者以 `interrupted` 失败且不得取得
   ownership，之后新的 `Enter` 使用新 generation 仍可正常竞争；`Shutdown` 只在 table 即将
   永久销毁时调用，唤醒全部 waiter 并让当前与后续 `Enter` 一律以 `shut_down` 失败。
+- `JniNativeRegistry::Generation` 在每项注册或重绑写入后、注销移除映射后递增。
+  guest 批量注册中途失败时，已生效的条目也会使旧版本失效。
 - `BuildJniNativeExportNames` 严格验证 class/method/descriptor，并按 JNI 规范同时产出
   short 与含参数 descriptor 的 long 名；Unicode 必须先转为 UTF-16 code unit 再转义。
 - object descriptor、DexVM internal class name 与 JNI native signature 共用

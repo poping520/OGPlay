@@ -1458,17 +1458,6 @@ public:
         }
     }
 
-    [[nodiscard]] std::optional<A32GuestCallResult> TryInvokeRegisteredNative(const JniObjectIdentity java_class,
-                                                                              const std::string_view name,
-                                                                              const std::string_view descriptor,
-                                                                              const A32GuestCallFrame& frame) {
-        const auto target = natives_.Resolve(java_class, std::string(name), std::string(descriptor));
-        if (!target.has_value()) return std::nullopt;
-        auto resolved = frame;
-        resolved.target = *target;
-        return Invoke(resolved);
-    }
-
     SupervisorCallProgress HandleBoundary(cpu::Cpu& cpu, const cpu::RunResult& stopped) {
         if ((stopped.reason != cpu::RunStopReason::supervisor_call &&
              stopped.reason != cpu::RunStopReason::host_call_fault) ||
@@ -3282,11 +3271,6 @@ private:
     bool jni_library_initialized_{};
     bool running_{};
     mutable std::mutex dynamic_link_mutex_;
-    // Resolved Java_ exports keyed by long JNI name, guarded by dynamic_link_mutex_.
-    // The namespace only grows; a new module may supply a preferred long name, so
-    // any growth clears the cache. Misses are not cached.
-    mutable std::unordered_map<std::string, memory::GuestAddress> native_export_cache_;
-    mutable std::size_t native_export_cache_modules_{};
     std::recursive_mutex native_load_mutex_;
     std::function<AndroidGuestApplicationLoad(std::string_view, std::uint64_t)> native_library_load_;
     std::set<std::size_t> constructors_started_;
@@ -3295,18 +3279,47 @@ private:
     std::optional<GuestSignalTimerScope> signal_timer_scope_;
 
 public:
+    [[nodiscard]] std::optional<memory::GuestAddress>
+    ResolveNative(NativeMethodBinding& method, const std::optional<JniObjectIdentity> identity, bool& registered) {
+        // Snapshot before resolution. A concurrent write must leave this result stale.
+        const auto generation = natives_.Generation();
+        std::size_t modules;
+        {
+            std::scoped_lock lock(dynamic_link_mutex_);
+            modules = loaded_.link_namespace.modules.size();
+            if (!method.target_.IsNull() && method.generation_ == generation && method.modules_ == modules &&
+                method.identity_ == identity) {
+                registered = method.registered_;
+                return method.target_;
+            }
+        }
+
+        std::optional<memory::GuestAddress> target;
+        if (identity) {
+            // Class hooks may enter the VM. Never call them under the linker lock.
+            static_cast<void>(Classes().ClassName(*identity));
+            registered = true;
+            target = natives_.Resolve(*identity, method.name, method.descriptor);
+            registered = target.has_value();
+        }
+        std::scoped_lock lock(dynamic_link_mutex_);
+        if (!target) target = FindNativeExport(method.class_name, method.name, method.descriptor);
+        if (target) {
+            method.target_ = *target;
+            method.registered_ = registered;
+            method.identity_ = identity;
+            method.modules_ = modules;
+            method.generation_ = generation;
+        }
+        return target;
+    }
+
+private:
     [[nodiscard]] std::optional<memory::GuestAddress> FindNativeExport(const std::string_view class_name,
                                                                        const std::string_view method_name,
                                                                        const std::string_view descriptor) const {
-        auto names = BuildJniNativeExportNames(class_name, method_name, descriptor);
-        std::scoped_lock lock(dynamic_link_mutex_);
+        const auto names = BuildJniNativeExportNames(class_name, method_name, descriptor);
         const auto& modules = loaded_.link_namespace.modules;
-        if (native_export_cache_modules_ != modules.size()) {
-            native_export_cache_.clear();
-            native_export_cache_modules_ = modules.size();
-        }
-        if (const auto cached = native_export_cache_.find(names.long_name); cached != native_export_cache_.end())
-            return cached->second;
         for (const auto* candidate : {&names.long_name, &names.short_name}) {
             for (const auto& module : modules) {
                 for (std::size_t index = 0; index < module.symbols.symbols.size(); ++index) {
@@ -3315,7 +3328,6 @@ public:
                         continue;
                     }
                     const auto target = loader::Elf32SymbolRuntimeAddress(module, symbol);
-                    native_export_cache_.emplace(std::move(names.long_name), target);
                     return target;
                 }
             }
@@ -3366,13 +3378,15 @@ A32GuestCallResult AndroidGuestProcess::Invoke(const A32GuestCallFrame& frame) {
     }
 }
 
-std::optional<A32GuestCallResult> AndroidGuestProcess::TryInvokeRegisteredNative(const JniObjectIdentity java_class,
-                                                                                 const std::string_view name,
-                                                                                 const std::string_view descriptor,
-                                                                                 const A32GuestCallFrame& frame) {
-    const auto class_name = impl_->Classes().ClassName(java_class);
+std::optional<A32GuestCallResult> AndroidGuestProcess::TryInvokeNative(NativeMethodBinding& method,
+                                                                       const std::optional<JniObjectIdentity> identity,
+                                                                       A32GuestCallFrame frame) {
+    bool registered = false;
     try {
-        return impl_->TryInvokeRegisteredNative(java_class, name, descriptor, frame);
+        const auto target = impl_->ResolveNative(method, identity, registered);
+        if (!target) return std::nullopt;
+        frame.target = *target;
+        if (registered) return impl_->Invoke(frame);
     } catch (const A32GuestCallCancelled&) {
         throw;
     } catch (const A32GuestCallExit&) {
@@ -3380,12 +3394,15 @@ std::optional<A32GuestCallResult> AndroidGuestProcess::TryInvokeRegisteredNative
     } catch (const A32GuestHostCallError&) {
         throw;
     } catch (const std::exception& error) {
+        if (!registered) throw;
         throw AndroidGuestProcessError("registered JNI native invocation failed:\n"
                                        "  class=" +
-                                       class_name + "\n  method=" + std::string(name) + "\n  descriptor=" +
-                                       std::string(descriptor) + "\n  guest_thread=" + std::to_string(frame.thread_id) +
-                                       "\n  cause:\n" + IndentDiagnostic(error.what(), "    "));
+                                       impl_->Classes().ClassName(*identity) + "\n  method=" + method.name +
+                                       "\n  descriptor=" + method.descriptor +
+                                       "\n  guest_thread=" + std::to_string(frame.thread_id) + "\n  cause:\n" +
+                                       IndentDiagnostic(error.what(), "    "));
     }
+    return Invoke(frame);
 }
 
 void AndroidGuestProcess::PrepareDexVmThread(const std::uint64_t thread_id, const std::uint32_t allocation_slot) {
@@ -3595,12 +3612,6 @@ std::optional<std::string> AndroidGuestProcess::ProcessEnvironmentValue(const st
 
 std::vector<GuestProcessEnvironmentEntry> AndroidGuestProcess::ProcessEnvironmentEntries() const {
     return impl_->ProcessEnvironmentEntries();
-}
-
-std::optional<memory::GuestAddress> AndroidGuestProcess::FindNativeExport(const std::string_view class_name,
-                                                                          const std::string_view method_name,
-                                                                          const std::string_view descriptor) const {
-    return impl_->FindNativeExport(class_name, method_name, descriptor);
 }
 
 void AndroidGuestProcess::InitializeJniLibrary() {
@@ -3871,12 +3882,13 @@ A32GuestCallResult AndroidGuestCallSession::Invoke(const A32GuestCallFrame& fram
     }
 }
 
-std::optional<A32GuestCallResult> AndroidGuestCallSession::TryInvokeRegisteredNative(const JniObjectIdentity java_class,
-                                                                                     const std::string_view name,
-                                                                                     const std::string_view descriptor,
-                                                                                     const A32GuestCallFrame& frame) {
+std::optional<A32GuestCallResult>
+AndroidGuestCallSession::TryInvokeNative(NativeMethodBinding& method, const std::optional<JniObjectIdentity> identity,
+                                         A32GuestCallFrame frame) {
     try {
-        return process_->TryInvokeRegisteredNative(java_class, name, descriptor, frame);
+        return process_->TryInvokeNative(method, identity, frame);
+    } catch (const JniNativeExportError&) {
+        throw;
     } catch (const A32GuestCallCancelled&) {
         throw;
     } catch (const A32GuestCallExit&) {
@@ -4012,12 +4024,6 @@ const GuestMemorySnapshot& AndroidGuestCallSession::MemorySnapshot() const noexc
 
 AndroidGuestProcess& AndroidGuestCallSession::Process() noexcept {
     return *process_;
-}
-
-std::optional<memory::GuestAddress> AndroidGuestCallSession::FindNativeExport(std::string_view class_name,
-                                                                              std::string_view method_name,
-                                                                              std::string_view descriptor) const {
-    return process_->FindNativeExport(class_name, method_name, descriptor);
 }
 
 void AndroidGuestCallSession::InitializeJniLibrary() {

@@ -264,6 +264,16 @@ public:
         }
         std::scoped_lock lock(mutex_);
         static_cast<void>(RequireClass(target));
+        bool has_interfaces = false;
+        for (auto current = source;;) {
+            if (current == target) return true;
+            const auto& entry = RequireClass(current);
+            has_interfaces |= !entry.interfaces.empty();
+            if (!entry.superclass) break;
+            current = *entry.superclass;
+        }
+        if (!has_interfaces) return false;
+
         std::vector<JniObjectIdentity> pending{source};
         std::unordered_set<std::uint64_t> visited;
         while (!pending.empty()) {

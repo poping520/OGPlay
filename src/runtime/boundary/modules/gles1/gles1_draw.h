@@ -42,6 +42,8 @@ public:
     explicit AndroidBoundaryGles1DrawState(bool allow_single_stage_texcoord_fallback = true,
                                            base::Logger* logger = nullptr);
     void Reset() noexcept;
+
+    [[nodiscard]] std::size_t UniformUploadCountForTesting() const noexcept { return uniform_uploads_; }
     void SetEnabled(std::uint32_t array, std::uint32_t client_texture,
                     bool enabled);
     void SetPointer(std::uint32_t array, std::uint32_t client_texture,
@@ -80,10 +82,90 @@ public:
                       std::uint32_t indices, std::uint64_t thread_id);
 
 private:
+    template <class T>
+    struct Uniform final {
+        std::int32_t location{-1};
+        std::optional<T> uploaded;
+    };
+
+    using Vector = std::array<float, 4>;
+    using MatrixColumns = std::array<Uniform<Vector>, 4>;
+
+    struct MaterialUniforms final {
+        Uniform<Vector> ambient;
+        Uniform<Vector> diffuse;
+        Uniform<Vector> specular;
+        Uniform<Vector> emission;
+        Uniform<float> shininess;
+    };
+
+    struct LightUniforms final {
+        Uniform<float> enabled;
+        Uniform<Vector> ambient;
+        Uniform<Vector> diffuse;
+        Uniform<Vector> specular;
+        Uniform<Vector> position;
+        Uniform<Vector> spot_direction;
+        Uniform<Vector> attenuation;
+        Uniform<float> spot_exponent;
+        Uniform<float> spot_cutoff_cos;
+    };
+
+    struct ClipUniforms final {
+        Uniform<Vector> plane;
+        Uniform<float> enabled;
+    };
+
+    struct StageUniforms final {
+        Uniform<float> texture_enabled;
+        Uniform<std::int32_t> texture_environment;
+        Uniform<std::int32_t> texture_format;
+        Uniform<Vector> environment_color;
+        Uniform<std::int32_t> combine_rgb;
+        Uniform<std::int32_t> combine_alpha;
+        Uniform<float> rgb_scale;
+        Uniform<float> alpha_scale;
+        Uniform<std::int32_t> sampler;
+        MatrixColumns matrix;
+        std::array<Uniform<std::int32_t>, 3> source_rgb;
+        std::array<Uniform<std::int32_t>, 3> source_alpha;
+        std::array<Uniform<std::int32_t>, 3> operand_rgb;
+        std::array<Uniform<std::int32_t>, 3> operand_alpha;
+    };
+
     struct Program final {
         std::uint32_t name{};
         std::array<std::int32_t, 4U + kGles1MaximumDrawTextureUnits> attributes{};
-        std::map<std::string, std::int32_t> uniforms;
+        MatrixColumns modelview, projection;
+        MaterialUniforms front, back;
+        std::array<LightUniforms, 8> lights;
+        std::array<ClipUniforms, 6> clips;
+        std::array<StageUniforms, kGles1MaximumDrawTextureUnits> stages;
+        Uniform<std::array<float, 9>> normal_matrix;
+        Uniform<Vector> current_color;
+        Uniform<Vector> current_normal;
+        Uniform<Vector> global_ambient;
+        Uniform<float> light_model_two_side;
+        Uniform<float> color_material;
+        Uniform<float> normalize_normal;
+        Uniform<float> rescale_normal;
+        Uniform<float> has_color;
+        Uniform<float> has_normal;
+        Uniform<float> has_point_size;
+        Uniform<float> lighting;
+        Uniform<float> point_size;
+        Uniform<float> point_size_min;
+        Uniform<float> point_size_max;
+        Uniform<Vector> point_distance_attenuation;
+        Uniform<float> fog_enabled;
+        Uniform<std::int32_t> fog_mode;
+        Uniform<float> fog_density;
+        Uniform<float> fog_start;
+        Uniform<float> fog_end;
+        Uniform<Vector> fog_color;
+        Uniform<float> alpha_enabled;
+        Uniform<std::int32_t> alpha_function;
+        Uniform<float> alpha_reference;
         std::array<std::uint32_t, 5U + kGles1MaximumDrawTextureUnits> buffers{};
     };
 
@@ -103,7 +185,7 @@ private:
                        std::uint32_t maximum_index, std::uint64_t thread_id,
                        std::span<const std::uint32_t> flat_vertices = {},
                        std::span<const std::uint32_t> flat_provoking = {});
-    void ApplyUniforms(gles::AngleFrame& frame, const Program& program, const AndroidBoundaryGles1State& core,
+    void ApplyUniforms(gles::AngleFrame& frame, Program& program, const AndroidBoundaryGles1State& core,
                        const AndroidBoundaryGles1LegacyState& legacy, std::span<const std::uint32_t> texture_units,
                        const std::array<std::uint32_t, kGles1MaximumDrawTextureUnits>& sampled_targets,
                        std::optional<float> draw_depth = std::nullopt);
@@ -119,6 +201,7 @@ private:
     std::vector<std::uint16_t> draw_array_indices_;
     std::vector<std::uint32_t> flat_vertices_;
     std::vector<std::uint32_t> flat_provoking_;
+    std::size_t uniform_uploads_{};
     std::uint32_t current_palette_matrix_{};
     bool allow_single_stage_texcoord_fallback_{true};
     base::Logger* logger_{};

@@ -1,5 +1,6 @@
 #include "ogplay/runtime/jni/jni_native_registry.h"
 
+#include <atomic>
 #include <compare>
 #include <map>
 #include <mutex>
@@ -68,6 +69,8 @@ JniNativeRegistryErrorReason JniNativeRegistryError::Reason() const noexcept {
 
 class JniNativeRegistry::Impl final {
 public:
+    [[nodiscard]] std::uint64_t Generation() const noexcept { return generation_.load(std::memory_order_acquire); }
+
     void Register(const JniObjectIdentity java_class,
                   const std::span<const JniNativeMethod> methods) {
         ValidateClass(java_class);
@@ -98,6 +101,7 @@ public:
         if (found == classes_.end()) return 0;
         const auto count = found->second.size();
         classes_.erase(found);
+        generation_.fetch_add(1, std::memory_order_release);
         return count;
     }
 
@@ -132,15 +136,20 @@ public:
 private:
     using MethodMap = std::map<MethodKey, memory::GuestAddress>;
 
-    static std::optional<memory::GuestAddress> Upsert(MethodMap& destination, const JniNativeMethod& method) {
+    std::optional<memory::GuestAddress> Upsert(MethodMap& destination, const JniNativeMethod& method) {
         const auto [entry, inserted] =
             destination.try_emplace(MethodKey{method.name, method.descriptor}, method.target);
-        if (inserted) return std::nullopt;
-        const auto previous = entry->second;
-        entry->second = method.target;
+        std::optional<memory::GuestAddress> previous;
+        if (!inserted) {
+            previous = entry->second;
+            entry->second = method.target;
+        }
+        // Publish every write, including the successful prefix of a failed batch.
+        generation_.fetch_add(1, std::memory_order_release);
         return previous;
     }
 
+    std::atomic<std::uint64_t> generation_{};
     mutable std::mutex mutex_;
     std::map<ClassKey, MethodMap> classes_;
 };
@@ -150,6 +159,10 @@ JniNativeRegistry::~JniNativeRegistry() = default;
 JniNativeRegistry::JniNativeRegistry(JniNativeRegistry&&) noexcept = default;
 JniNativeRegistry& JniNativeRegistry::operator=(
     JniNativeRegistry&&) noexcept = default;
+
+std::uint64_t JniNativeRegistry::Generation() const noexcept {
+    return impl_->Generation();
+}
 
 void JniNativeRegistry::RegisterNatives(
     const JniObjectIdentity java_class,

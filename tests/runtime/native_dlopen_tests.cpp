@@ -464,6 +464,7 @@ TEST_CASE("native export lookup prefers a long name from a library loaded after 
         std::fill(where, where + old.size(), std::byte{});
         for (std::size_t i = 0; i < name.size(); ++i)
             where[static_cast<std::ptrdiff_t>(i)] = static_cast<std::byte>(name[i]);
+        Put32(bytes, 0x1008, name == "Java_A_f" ? 1U : 2U);
         return bytes;
     };
     loader::ApkNativeLibraryInventory inventory{{
@@ -472,18 +473,37 @@ TEST_CASE("native export lookup prefers a long name from a library loaded after 
     }};
     const auto selected = loader::SelectApkNativeLibraries(inventory, loader::AndroidArmAbi::armeabi_v7a);
     runtime::NativeLibraryLoader libraries(*fixture.process, selected);
-    const auto lookup = [&] { return fixture.process->FindNativeExport("A", "f", "()I"); };
+    runtime::NativeMethodBinding binding("A", "f", "()I");
+    std::optional<runtime::JniObjectIdentity> identity;
+    const auto call = [&] { return fixture.process->TryInvokeNative(binding, identity, {memory::GuestAddress{}}); };
+    const auto expect = [&](std::uint32_t value) {
+        const auto result = call();
+        REQUIRE(result);
+        CHECK(result->return_value == value);
+    };
 
-    // A miss is not cached: the export resolves once its library loads.
-    CHECK_FALSE(lookup());
+    CHECK_FALSE(call());
     const auto short_library = libraries.LoadLibrary("short", 7);
     const auto short_export = fixture.process->FindModuleExport(short_library.module_index, "Java_A_f");
-    CHECK(lookup() == short_export);
-    CHECK(lookup() == short_export);
+    expect(1);
+    expect(1);
 
-    // The long JNI name wins globally, so a later library invalidates the cached short hit.
     const auto long_library = libraries.LoadLibrary("long", 7);
     const auto long_export = fixture.process->FindModuleExport(long_library.module_index, "Java_A_f__");
-    CHECK(lookup() == long_export);
-    CHECK(lookup() == long_export);
+    expect(2);
+    expect(2);
+
+    auto& registry = fixture.process->Natives();
+    const auto owner = fixture.process->Classes().RegisterClass({"A", {}, {}, {}});
+    CHECK_FALSE(registry.RegisterNative(owner, {"f", "()I", short_export}));
+    expect(2);  // Mapping exists but the bridge has not published the class identity yet.
+    identity = owner;
+    expect(1);
+    CHECK(registry.RegisterNative(owner, {"f", "()I", long_export}) == short_export);
+    expect(2);
+    const std::array methods{runtime::JniNativeMethod{"f", "()I", short_export}};
+    registry.RegisterNatives(owner, methods);
+    expect(1);
+    CHECK(registry.UnregisterNatives(owner) == 1U);
+    expect(2);
 }

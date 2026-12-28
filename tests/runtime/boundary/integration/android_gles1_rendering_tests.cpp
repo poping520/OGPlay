@@ -248,6 +248,29 @@ TEST_CASE("GLES1 multi-stage draw uses the current coordinate of a unit without 
     fixture.boundary.CloseManagedSurface();
 }
 
+TEST_CASE("GLES1 unchanged fixed draws skip all uniform uploads") {
+    if (!ogplay::gles::IsNativeAngleEglAvailable()) return;
+    using namespace ogplay::runtime::detail;
+    auto frame = ogplay::gles::AngleFrame::CreatePbuffer({kNativeRenderer, ogplay::gles::AngleDevice::hardware}, 4, 4);
+    AndroidBoundaryGles1State core;
+    core.Shared().SetViewport({0, 0, 4, 4});
+    AndroidBoundaryGles1LegacyState legacy;
+    AndroidBoundaryGles1DrawState draw;
+    const auto render = [&] {
+        draw.DrawTexture(frame, core, legacy, {0, 0, 0, 4, 4});
+        return draw.UniformUploadCountForTesting();
+    };
+    legacy.SetColor(std::array{1.F, 0.F, 0.F, 1.F});
+    const auto initial = render();
+    REQUIRE(initial > 0);
+    CHECK(render() == initial);
+    legacy.SetColor(std::array{1.F, -0.F, 0.F, 1.F});
+    CHECK(render() == initial + 1);
+    CHECK(render() == initial + 1);
+    draw.Reset();
+    CHECK(render() == initial);
+}
+
 TEST_CASE("GLES1 cube map textures bind upload and sample the fixed pipeline") {
     BoundaryFixture fixture;
     if (!ogplay::gles::IsNativeAngleEglAvailable()) return;
@@ -407,6 +430,34 @@ TEST_CASE("GLES1 cube map textures bind upload and sample the fixed pipeline") {
     }
     CHECK(found_red_pixel);
     CHECK_FALSE(found_blue_pixel);
+
+    // Change the current color in both variants. The cube samples red with MODULATE.
+    const auto gl = [&](std::string_view symbol, std::array<std::uint32_t, 4> args = {}) {
+        return fixture.Call("libGLESv1_CM.so", symbol, args);
+    };
+    gl("glDisableClientState", {ogplay::runtime::detail::kGles1ColorArray});
+    gl("glTexEnvi", {ogplay::runtime::detail::kGles1TextureEnvironment,
+                     ogplay::runtime::detail::kGles1TextureEnvironmentMode, 0x2100U});
+    const auto render = [&](bool cube, std::uint32_t red, std::uint32_t green) {
+        gl(cube ? "glEnable" : "glDisable", {0x8513U});
+        gl("glColor4ub", {red, green, 0, 255});
+        gl("glClearColor", {0, 0, std::bit_cast<std::uint32_t>(1.F), 0});
+        gl("glClear", {0x4000U});
+        gl("glDrawArrays", {4, 0, 3});
+        REQUIRE(gl("glGetError") == 0);
+        fixture.boundary.PresentManagedSurface();
+        const auto image = fixture.boundary.TakeLatestFrame();
+        REQUIRE(image);
+        const auto center = (image->height / 2 * image->width + image->width / 2) * 4;
+        CHECK(image->rgba8[center] == red);
+        CHECK(image->rgba8[center + 1] == (cube ? 0U : green));
+        CHECK(image->rgba8[center + 2] == 0U);
+    };
+    render(false, 0, 255);
+    render(true, 0, 255);
+    render(false, 255, 255);
+    render(true, 255, 255);
+    render(false, 0, 255);
 }
 
 TEST_CASE("GLES1 lighting preserves diffuse material alpha for blending") {

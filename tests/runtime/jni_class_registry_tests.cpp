@@ -89,6 +89,7 @@ TEST_CASE("JNI class registry follows interface graphs") {
     CHECK(classes.IsAssignableFrom(right, derived));
     CHECK(classes.IsAssignableFrom(root, derived));
     CHECK_FALSE(classes.IsAssignableFrom(diamond, root));
+    CHECK_FALSE(classes.IsAssignableFrom(left, right));
     CHECK(classes.GetMethodId(diamond, "run", "()I", false) ==
           classes.GetMethodId(root, "run", "()I", false));
     CHECK(classes.GetMethodId(derived, "run", "()I", false) ==

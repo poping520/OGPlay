@@ -146,35 +146,6 @@ namespace dx = ogplay::runtime::dexvm;
     return result;
 }
 
-struct DescriptorWalk final {
-    const std::string& descriptor;
-    std::size_t index{1};  // past '('
-
-    [[nodiscard]] bool Done() const { return descriptor[index] == ')'; }
-
-    [[nodiscard]] char Next() {
-        const char shorty = descriptor[index];
-        if (shorty == 'L' || shorty == '[') {
-            while (descriptor[index] == '[')
-                ++index;
-            if (descriptor[index] == 'L') {
-                index = descriptor.find(';', index) + 1;
-            } else {
-                ++index;
-            }
-            return 'L';
-        }
-        ++index;
-        return shorty;
-    }
-};
-
-[[nodiscard]] char ReturnShorty(const std::string& descriptor) {
-    const auto close = descriptor.find(')');
-    const char first = descriptor[close + 1];
-    return (first == '[') ? 'L' : first;
-}
-
 void BindPlatformCoreHandlers(std::vector<dx::IntrinsicClassDecl>& catalog,
                               const std::shared_ptr<DexVmAndroidContext>& android_context) {
     struct Binding final {
@@ -401,6 +372,7 @@ public:
     std::unique_ptr<dx::VmThreadRuntime> threads;
 
     std::unordered_map<std::uint32_t, JniObjectIdentity> class_identities;
+    std::unordered_map<std::uint32_t, NativeMethodBinding> native_bindings;
     std::unordered_map<std::uint64_t, dx::DexClassId> native_class_ids;
     std::unordered_map<std::uint32_t, dx::VmFieldId> field_identities;
     std::unordered_map<std::uint32_t, dx::VmMethodId> jni_to_vm_methods;
@@ -1502,7 +1474,13 @@ public:
         } local_frame{&environment, process_thread};
 
         const auto& owner_class = linker.Class(method.owner);
-        const auto class_name = owner_class.descriptor.substr(1, owner_class.descriptor.size() - 2);
+        auto& binding =
+            native_bindings
+                .try_emplace(method.id.Value(),
+                             std::string_view(owner_class.descriptor).substr(1, owner_class.descriptor.size() - 2),
+                             method.name, method.descriptor)
+                .first->second;
+        const auto& class_name = binding.class_name;
 
         // AAPCS soft-float marshaling (04 §1 table): r0 = JNIEnv, r1 =
         // receiver or jclass, arguments from r2, 64-bit values on even
@@ -1515,7 +1493,6 @@ public:
             words.push_back(PublishLocal(receiver, process_thread).Value());
         }
 
-        DescriptorWalk walk{method.descriptor};
         std::size_t argument_index = 0;
         std::vector<std::uint32_t> stack;
         const auto push_word = [&](const std::uint32_t word) {
@@ -1538,13 +1515,11 @@ public:
                 stack.push_back(static_cast<std::uint32_t>(bits >> 32U));
             }
         };
-        while (!walk.Done()) {
-            const char shorty = walk.Next();
+        for (const auto kind : method.shape.parameter_kinds) {
             const auto& value = arguments[argument_index++];
-            switch (shorty) {
-            case 'J':
-            case 'D': push_pair(value.wide); break;
-            case 'L': push_word(PublishLocal(value.ref, process_thread).Value()); break;
+            switch (kind) {
+            case dx::ValueKind::wide: push_pair(value.wide); break;
+            case dx::ValueKind::ref: push_word(PublishLocal(value.ref, process_thread).Value()); break;
             default: push_word(value.cat1); break;
             }
         }
@@ -1561,8 +1536,8 @@ public:
         frame.thread_id = process_thread;
         frame.context_token = vm->CurrentContextToken();
         frame.native_class = class_name;
-        frame.native_method = method.name;
-        frame.native_descriptor = method.descriptor;
+        frame.native_method = binding.name;
+        frame.native_descriptor = binding.descriptor;
         // JNI native frames participate in watchdog renewal, but only
         // boundaries reporting observable advancement earn a new budget.
         frame.renewable_native_frame = true;
@@ -1611,28 +1586,16 @@ public:
         };
         try {
             const NativeTiming native_timing{native_start};
-            bool invoked = false;
-            if (identity) {
-                const auto registered =
-                    session->TryInvokeRegisteredNative(*identity, method.name, method.descriptor, frame);
-                if (registered.has_value()) {
-                    result = *registered;
-                    invoked = true;
-                }
-            }
+            const auto invoked = session->TryInvokeNative(binding, identity, frame);
             if (!invoked) {
-                const auto target = session->FindNativeExport(class_name, method.name, method.descriptor);
-                if (!target.has_value()) {
-                    if (ledger != nullptr) {
-                        ledger->RecordUnimplemented("dexvm.native." + class_name + "." + method.name, 0);
-                    }
-                    throw dx::VmJavaThrow{"Ljava/lang/UnsatisfiedLinkError;",
-                                          "native method has no registered mapping or export: " + class_name + "." +
-                                              method.name + method.descriptor};
+                if (ledger != nullptr) {
+                    ledger->RecordUnimplemented("dexvm.native." + class_name + "." + binding.name, 0);
                 }
-                frame.target = *target;
-                result = session->Invoke(frame);
+                throw dx::VmJavaThrow{"Ljava/lang/UnsatisfiedLinkError;",
+                                      "native method has no registered mapping or export: " + class_name + "." +
+                                          binding.name + binding.descriptor};
             }
+            result = *invoked;
         } catch (const A32GuestCallCancelled&) {
             execution_lock.ReacquireAfterBlocking(execution_depth, notify_blocking);
             // Native-attached JNI contexts must unwind all the way to the
@@ -1686,7 +1649,7 @@ public:
         }
         native_diagnostic.threw = false;
 
-        const char shorty = ReturnShorty(method.descriptor);
+        const char shorty = method.return_shorty;
         switch (shorty) {
         case 'V': return dx::VmValue::Void();
         case 'J':

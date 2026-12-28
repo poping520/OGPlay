@@ -11,6 +11,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 #include "gles1_fixed.h"
@@ -247,6 +248,7 @@ void AndroidBoundaryGles1DrawState::Reset() noexcept {
             {.size = 4, .type = kFloat};
     }
     programs_ = {};
+    uniform_uploads_ = 0;
     current_palette_matrix_ = 0U;
     warned_singular_modelview_ = false;
     warned_incomplete_textures_.clear();
@@ -444,69 +446,89 @@ AndroidBoundaryGles1DrawState::EnsureProgram(
         program.attributes[index] =
             frame.GetAttribLocation(program.name, attribute_names[index]);
     }
-    constexpr std::array common_uniforms{
-        "u_modelview0", "u_modelview1", "u_modelview2", "u_modelview3",
-        "u_projection0", "u_projection1", "u_projection2", "u_projection3",
-        "u_normal_matrix", "u_current_color", "u_current_normal",
-        "u_global_ambient", "u_material_front_ambient",
-        "u_material_front_diffuse", "u_material_front_specular",
-        "u_material_front_emission", "u_material_front_shininess",
-        "u_material_back_ambient", "u_material_back_diffuse",
-        "u_material_back_specular", "u_material_back_emission",
-        "u_material_back_shininess", "u_light_model_two_side",
-        "u_color_material", "u_normalize_normal", "u_rescale_normal",
-        "u_has_color", "u_has_normal", "u_has_point_size", "u_lighting", "u_point_size",
-        "u_point_size_min", "u_point_size_max", "u_point_distance_attenuation",
-        "u_fog_enabled",
-        "u_fog_mode", "u_fog_density", "u_fog_start", "u_fog_end",
-        "u_fog_color", "u_alpha_enabled", "u_alpha_function",
-        "u_alpha_reference"};
-    for (const auto* name : common_uniforms) {
-        program.uniforms[name] = frame.GetUniformLocation(program.name, name);
+    const auto locate = [&](auto& slot, const std::string& name) {
+        slot.location = frame.GetUniformLocation(program.name, name);
+    };
+    const auto columns = [&](MatrixColumns& slots, const std::string& prefix) {
+        for (std::size_t i = 0; i < slots.size(); ++i)
+            locate(slots[i], prefix + std::to_string(i));
+    };
+    columns(program.modelview, "u_modelview");
+    columns(program.projection, "u_projection");
+    const auto material = [&](MaterialUniforms& m, const std::string& prefix) {
+        locate(m.ambient, prefix + "_ambient");
+        locate(m.diffuse, prefix + "_diffuse");
+        locate(m.specular, prefix + "_specular");
+        locate(m.emission, prefix + "_emission");
+        locate(m.shininess, prefix + "_shininess");
+    };
+    material(program.front, "u_material_front");
+    material(program.back, "u_material_back");
+    for (std::size_t i = 0; i < program.lights.size(); ++i) {
+        auto& light = program.lights[i];
+        const auto suffix = "[" + std::to_string(i) + "]";
+        locate(light.enabled, "u_light_enabled" + suffix);
+        locate(light.ambient, "u_light_ambient" + suffix);
+        locate(light.diffuse, "u_light_diffuse" + suffix);
+        locate(light.specular, "u_light_specular" + suffix);
+        locate(light.position, "u_light_position" + suffix);
+        locate(light.spot_direction, "u_light_spot_direction" + suffix);
+        locate(light.attenuation, "u_light_attenuation" + suffix);
+        locate(light.spot_exponent, "u_light_spot_exponent" + suffix);
+        locate(light.spot_cutoff_cos, "u_light_spot_cutoff_cos" + suffix);
     }
-    for (std::size_t plane = 0; plane < 6U; ++plane) {
-        const auto suffix = "[" + std::to_string(plane) + "]";
-        for (const auto* base : {"u_clip_plane", "u_clip_enabled"}) {
-            const auto name = std::string{base} + suffix;
-            program.uniforms[name] = frame.GetUniformLocation(program.name, name);
+    for (std::size_t i = 0; i < program.clips.size(); ++i) {
+        auto& clip = program.clips[i];
+        const auto suffix = "[" + std::to_string(i) + "]";
+        locate(clip.plane, "u_clip_plane" + suffix);
+        locate(clip.enabled, "u_clip_enabled" + suffix);
+    }
+    for (std::size_t i = 0; i < program.stages.size(); ++i) {
+        auto& stage = program.stages[i];
+        const auto suffix = "[" + std::to_string(i) + "]";
+        locate(stage.texture_enabled, "u_texture_enabled" + suffix);
+        locate(stage.texture_environment, "u_texture_environment" + suffix);
+        locate(stage.texture_format, "u_texture_format" + suffix);
+        locate(stage.environment_color, "u_environment_color" + suffix);
+        locate(stage.combine_rgb, "u_combine_rgb" + suffix);
+        locate(stage.combine_alpha, "u_combine_alpha" + suffix);
+        locate(stage.rgb_scale, "u_rgb_scale" + suffix);
+        locate(stage.alpha_scale, "u_alpha_scale" + suffix);
+        const auto sampler = "u_texture" + std::to_string(i);
+        locate(stage.sampler, sampler);
+        columns(stage.matrix, sampler + "_matrix");
+        for (std::size_t j = 0; j < 3; ++j) {
+            locate(stage.source_rgb[j], "u_source_rgb" + std::to_string(j) + suffix);
+            locate(stage.source_alpha[j], "u_source_alpha" + std::to_string(j) + suffix);
+            locate(stage.operand_rgb[j], "u_operand_rgb" + std::to_string(j) + suffix);
+            locate(stage.operand_alpha[j], "u_operand_alpha" + std::to_string(j) + suffix);
         }
     }
-    for (std::size_t light = 0; light < 8U; ++light) {
-        const auto suffix = "[" + std::to_string(light) + "]";
-        for (const auto* base : {"u_light_enabled", "u_light_ambient",
-                                 "u_light_diffuse", "u_light_specular",
-                                 "u_light_position", "u_light_spot_direction",
-                                 "u_light_attenuation", "u_light_spot_exponent",
-                                 "u_light_spot_cutoff_cos"}) {
-            const auto name = std::string{base} + suffix;
-            program.uniforms[name] = frame.GetUniformLocation(program.name, name);
-        }
-    }
-    constexpr std::array stage_uniforms{
-        "u_texture_enabled", "u_texture_environment", "u_texture_format",
-        "u_environment_color", "u_combine_rgb", "u_combine_alpha",
-        "u_source_rgb0", "u_source_rgb1", "u_source_rgb2",
-        "u_source_alpha0", "u_source_alpha1", "u_source_alpha2",
-        "u_operand_rgb0", "u_operand_rgb1", "u_operand_rgb2",
-        "u_operand_alpha0", "u_operand_alpha1", "u_operand_alpha2",
-        "u_rgb_scale", "u_alpha_scale"};
-    for (std::size_t stage = 0; stage < kGles1MaximumDrawTextureUnits; ++stage) {
-        const auto suffix = std::to_string(stage);
-        const auto sampler = std::string{"u_texture"} + suffix;
-        program.uniforms[sampler] =
-            frame.GetUniformLocation(program.name, sampler);
-        for (std::size_t column = 0; column < 4U; ++column) {
-            const auto name = std::string{"u_texture"} + suffix + "_matrix" +
-                              std::to_string(column);
-            program.uniforms[name] =
-                frame.GetUniformLocation(program.name, name);
-        }
-        for (const auto* base : stage_uniforms) {
-            const auto name = std::string{base} + "[" + suffix + "]";
-            program.uniforms[name] =
-                frame.GetUniformLocation(program.name, name);
-        }
-    }
+    locate(program.normal_matrix, "u_normal_matrix");
+    locate(program.current_color, "u_current_color");
+    locate(program.current_normal, "u_current_normal");
+    locate(program.global_ambient, "u_global_ambient");
+    locate(program.light_model_two_side, "u_light_model_two_side");
+    locate(program.color_material, "u_color_material");
+    locate(program.normalize_normal, "u_normalize_normal");
+    locate(program.rescale_normal, "u_rescale_normal");
+    locate(program.has_color, "u_has_color");
+    locate(program.has_normal, "u_has_normal");
+    locate(program.has_point_size, "u_has_point_size");
+    locate(program.lighting, "u_lighting");
+    locate(program.point_size, "u_point_size");
+    locate(program.point_size_min, "u_point_size_min");
+    locate(program.point_size_max, "u_point_size_max");
+    locate(program.point_distance_attenuation, "u_point_distance_attenuation");
+    locate(program.fog_enabled, "u_fog_enabled");
+    locate(program.fog_mode, "u_fog_mode");
+    locate(program.fog_density, "u_fog_density");
+    locate(program.fog_start, "u_fog_start");
+    locate(program.fog_end, "u_fog_end");
+    locate(program.fog_color, "u_fog_color");
+    locate(program.alpha_enabled, "u_alpha_enabled");
+    locate(program.alpha_function, "u_alpha_function");
+    locate(program.alpha_reference, "u_alpha_reference");
     const auto buffers = frame.GeneratePrivateBuffers(program.buffers.size(), kArrayBuffer);
     std::ranges::copy(buffers, program.buffers.begin());
     return program;
@@ -723,7 +745,7 @@ void AndroidBoundaryGles1DrawState::PrepareArrays(
 }
 
 void AndroidBoundaryGles1DrawState::ApplyUniforms(
-    gles::AngleFrame& frame, const Program& program, const AndroidBoundaryGles1State& core,
+    gles::AngleFrame& frame, Program& program, const AndroidBoundaryGles1State& core,
     const AndroidBoundaryGles1LegacyState& legacy, const std::span<const std::uint32_t> texture_units,
     const std::array<std::uint32_t, kGles1MaximumDrawTextureUnits>& sampled_targets,
     const std::optional<float> draw_depth) {
@@ -750,136 +772,111 @@ void AndroidBoundaryGles1DrawState::ApplyUniforms(
                 {.mode = ogplay::base::RateLimitMode::none});
         }
     }
-    const auto uniform = [&program](const std::string_view name) {
-        return program.uniforms.at(std::string{name});
+    // Compare the GL payload bit for bit (including signed zeros and NaN payloads).
+    // Commit each slot only after ANGLE succeeds, even if a later stage throws.
+    const auto upload = [&]<class T>(Uniform<T>& slot, const T& value) {
+        if (slot.uploaded && std::memcmp(&*slot.uploaded, &value, sizeof(T)) == 0) return;
+        if constexpr (std::is_same_v<T, float>)
+            frame.Uniform1f(slot.location, value);
+        else if constexpr (std::is_same_v<T, std::int32_t>)
+            frame.Uniform1i(slot.location, value);
+        else if constexpr (std::is_same_v<T, Vector>)
+            frame.Uniform4f(slot.location, value[0], value[1], value[2], value[3]);
+        else
+            frame.UniformMatrix3(slot.location, 1, false, value);
+        slot.uploaded = value;
+        ++uniform_uploads_;
     };
-    const auto set_matrix = [&frame, &uniform](const std::string_view prefix,
-                                               const Gles1Matrix& value) {
-        for (std::size_t column = 0; column < 4U; ++column) {
-            const auto name = std::string{prefix} + std::to_string(column);
-            frame.Uniform4f(uniform(name), value[column * 4U],
-                            value[column * 4U + 1U], value[column * 4U + 2U],
-                            value[column * 4U + 3U]);
+    const auto vector = [&](Uniform<Vector>& slot, float x, float y, float z, float w) {
+        upload(slot, Vector{x, y, z, w});
+    };
+    const auto set_matrix = [&](MatrixColumns& slots, const Gles1Matrix& value) {
+        for (std::size_t column = 0; column < slots.size(); ++column) {
+            vector(slots[column], value[column * 4U], value[column * 4U + 1U], value[column * 4U + 2U],
+                   value[column * 4U + 3U]);
         }
     };
-    set_matrix("u_modelview", modelview);
-    set_matrix("u_projection", projection);
-    frame.UniformMatrix3(uniform("u_normal_matrix"), 1, false, normal);
+    set_matrix(program.modelview, modelview);
+    set_matrix(program.projection, projection);
+    upload(program.normal_matrix, normal);
     const bool normalize = !draw_depth.has_value() && core.Capability(0x0BA1U);
     const bool rescale = !draw_depth.has_value() && core.Capability(0x803AU);
-    frame.Uniform1f(uniform("u_normalize_normal"), normalize ? 1.0F : 0.0F);
+    upload(program.normalize_normal, normalize ? 1.0F : 0.0F);
     const float rescale_factor = rescale
         ? std::sqrt(modelview[2] * modelview[2] +
                     modelview[6] * modelview[6] +
                     modelview[10] * modelview[10])
         : 1.0F;
-    frame.Uniform1f(uniform("u_rescale_normal"), rescale_factor);
+    upload(program.rescale_normal, rescale_factor);
     const auto& color = legacy.Color();
-    frame.Uniform4f(uniform("u_current_color"), color[0], color[1], color[2],
-                    color[3]);
+    vector(program.current_color, color[0], color[1], color[2], color[3]);
     const auto& current_normal = legacy.Normal();
-    frame.Uniform4f(uniform("u_current_normal"), current_normal[0],
-                    current_normal[1], current_normal[2], 0.0F);
+    vector(program.current_normal, current_normal[0], current_normal[1], current_normal[2], 0.0F);
     const auto& fixed = core.Fixed();
-    const auto set4 = [&frame, &uniform](const std::string_view name,
-                                         const std::vector<float>& value) {
-        frame.Uniform4f(uniform(name), value[0], value[1], value[2], value[3]);
+    const auto set4 = [&](Uniform<Vector>& slot, const std::vector<float>& value) {
+        vector(slot, value[0], value[1], value[2], value[3]);
     };
-    set4("u_global_ambient", fixed.LightModel(kGles1LightModelAmbient));
-    const auto set_material = [&fixed, &set4, &frame, &uniform](
-                                  const std::string_view prefix,
-                                  const std::uint32_t face) {
-        set4(std::string{prefix} + "_ambient", fixed.Material(face, 0x1200U));
-        set4(std::string{prefix} + "_diffuse", fixed.Material(face, 0x1201U));
-        set4(std::string{prefix} + "_specular", fixed.Material(face, 0x1202U));
-        set4(std::string{prefix} + "_emission", fixed.Material(face, 0x1600U));
-        frame.Uniform1f(uniform(std::string{prefix} + "_shininess"),
-                        fixed.Material(face, 0x1601U)[0]);
+    set4(program.global_ambient, fixed.LightModel(kGles1LightModelAmbient));
+    const auto set_material = [&](MaterialUniforms& m, const std::uint32_t face) {
+        set4(m.ambient, fixed.Material(face, 0x1200U));
+        set4(m.diffuse, fixed.Material(face, 0x1201U));
+        set4(m.specular, fixed.Material(face, 0x1202U));
+        set4(m.emission, fixed.Material(face, 0x1600U));
+        upload(m.shininess, fixed.Material(face, 0x1601U)[0]);
     };
-    set_material("u_material_front", 0x0404U);
-    set_material("u_material_back", 0x0405U);
-    frame.Uniform1f(uniform("u_light_model_two_side"),
-                    fixed.LightModel(0x0B52U)[0] != 0.0F ? 1.0F : 0.0F);
-    frame.Uniform1f(uniform("u_color_material"),
-                    core.Capability(0x0B57U) ? 1.0F : 0.0F);
-    for (std::size_t index = 0; index < 8U; ++index) {
+    set_material(program.front, 0x0404U);
+    set_material(program.back, 0x0405U);
+    upload(program.light_model_two_side, fixed.LightModel(0x0B52U)[0] != 0.0F ? 1.0F : 0.0F);
+    upload(program.color_material, core.Capability(0x0B57U) ? 1.0F : 0.0F);
+    for (std::size_t index = 0; index < program.lights.size(); ++index) {
         const auto light = 0x4000U + static_cast<std::uint32_t>(index);
-        const auto suffix = "[" + std::to_string(index) + "]";
-        const auto indexed = [&suffix](const std::string_view name) {
-            return std::string{name} + suffix;
-        };
-        frame.Uniform1f(uniform(indexed("u_light_enabled")),
-                        core.Capability(light) ? 1.0F : 0.0F);
-        for (const auto [name, pname] :
-             {std::pair{"u_light_ambient", 0x1200U},
-              std::pair{"u_light_diffuse", 0x1201U},
-              std::pair{"u_light_specular", 0x1202U},
-              std::pair{"u_light_position", 0x1203U}}) {
-            const auto& value = fixed.Light(light, pname);
-            frame.Uniform4f(uniform(indexed(name)), value[0], value[1],
-                            value[2], value[3]);
-        }
+        auto& slots = program.lights[index];
+        upload(slots.enabled, core.Capability(light) ? 1.0F : 0.0F);
+        set4(slots.ambient, fixed.Light(light, 0x1200U));
+        set4(slots.diffuse, fixed.Light(light, 0x1201U));
+        set4(slots.specular, fixed.Light(light, 0x1202U));
+        set4(slots.position, fixed.Light(light, 0x1203U));
         const auto& direction = fixed.Light(light, 0x1204U);
-        frame.Uniform4f(uniform(indexed("u_light_spot_direction")),
-                        direction[0], direction[1], direction[2], 0.0F);
+        vector(slots.spot_direction, direction[0], direction[1], direction[2], 0.0F);
         const auto& constant = fixed.Light(light, 0x1207U);
         const auto& linear = fixed.Light(light, 0x1208U);
         const auto& quadratic = fixed.Light(light, 0x1209U);
-        frame.Uniform4f(uniform(indexed("u_light_attenuation")),
-                        constant[0], linear[0], quadratic[0], 0.0F);
-        frame.Uniform1f(uniform(indexed("u_light_spot_exponent")),
-                        fixed.Light(light, 0x1205U)[0]);
+        vector(slots.attenuation, constant[0], linear[0], quadratic[0], 0.0F);
+        upload(slots.spot_exponent, fixed.Light(light, 0x1205U)[0]);
         const auto cutoff = fixed.Light(light, 0x1206U)[0];
-        frame.Uniform1f(uniform(indexed("u_light_spot_cutoff_cos")),
-                        cutoff == 180.0F ? -1.0F
-                                         : std::cos(cutoff * std::numbers::pi_v<float> / 180.0F));
+        upload(slots.spot_cutoff_cos, cutoff == 180.0F ? -1.0F : std::cos(cutoff * std::numbers::pi_v<float> / 180.0F));
     }
-    frame.Uniform1f(uniform("u_has_color"),
-                    (!draw_depth.has_value() && Array(kGles1ColorArray, kTexture0).enabled) ? 1.0F : 0.0F);
-    frame.Uniform1f(uniform("u_has_normal"), (!draw_depth.has_value() &&
-                                              (core.Capability(0x8840U) || Array(kGles1NormalArray, kTexture0).enabled))
-                                                 ? 1.0F
-                                                 : 0.0F);
-    frame.Uniform1f(uniform("u_has_point_size"),
-                    (!draw_depth.has_value() && Array(kGles1PointSizeArray, kTexture0).enabled) ? 1.0F : 0.0F);
-    frame.Uniform1f(uniform("u_lighting"), (!draw_depth.has_value() && core.Capability(0x0B50U)) ? 1.0F : 0.0F);
-    frame.Uniform1f(uniform("u_point_size"), fixed.PointSize());
-    frame.Uniform1f(uniform("u_point_size_min"),
-                    fixed.PointParameter(0x8126U));
-    frame.Uniform1f(uniform("u_point_size_max"),
-                    fixed.PointParameter(0x8127U));
+    upload(program.has_color, (!draw_depth.has_value() && Array(kGles1ColorArray, kTexture0).enabled) ? 1.0F : 0.0F);
+    upload(program.has_normal,
+           (!draw_depth.has_value() && (core.Capability(0x8840U) || Array(kGles1NormalArray, kTexture0).enabled))
+               ? 1.0F
+               : 0.0F);
+    upload(program.has_point_size,
+           (!draw_depth.has_value() && Array(kGles1PointSizeArray, kTexture0).enabled) ? 1.0F : 0.0F);
+    upload(program.lighting, (!draw_depth.has_value() && core.Capability(0x0B50U)) ? 1.0F : 0.0F);
+    upload(program.point_size, fixed.PointSize());
+    upload(program.point_size_min, fixed.PointParameter(0x8126U));
+    upload(program.point_size_max, fixed.PointParameter(0x8127U));
     const auto& attenuation = fixed.PointDistanceAttenuation();
-    frame.Uniform4f(uniform("u_point_distance_attenuation"), attenuation[0],
-                    attenuation[1], attenuation[2], 0.0F);
-    for (std::size_t index = 0; index < 6U; ++index) {
-        const auto suffix = "[" + std::to_string(index) + "]";
+    vector(program.point_distance_attenuation, attenuation[0], attenuation[1], attenuation[2], 0.0F);
+    for (std::size_t index = 0; index < program.clips.size(); ++index) {
         const auto& plane = legacy.ClipPlane(0x3000U +
                                              static_cast<std::uint32_t>(index));
-        frame.Uniform4f(uniform("u_clip_plane" + suffix), plane[0], plane[1],
-                        plane[2], plane[3]);
-        frame.Uniform1f(
-            uniform("u_clip_enabled" + suffix),
-            (!draw_depth.has_value() && core.Capability(0x3000U + static_cast<std::uint32_t>(index))) ? 1.0F : 0.0F);
+        vector(program.clips[index].plane, plane[0], plane[1], plane[2], plane[3]);
+        upload(program.clips[index].enabled,
+               (!draw_depth.has_value() && core.Capability(0x3000U + static_cast<std::uint32_t>(index))) ? 1.0F : 0.0F);
     }
     for (std::size_t stage = 0; stage < kGles1MaximumDrawTextureUnits; ++stage) {
-        const auto suffix = std::to_string(stage);
-        const auto indexed = [&suffix](const std::string_view name) {
-            return std::string{name} + "[" + suffix + "]";
-        };
-        frame.Uniform1f(uniform(indexed("u_texture_enabled")),
-                        stage < texture_units.size() ? 1.0F : 0.0F);
+        auto& slots = program.stages[stage];
+        upload(slots.texture_enabled, stage < texture_units.size() ? 1.0F : 0.0F);
         // Inactive stages park their sampler on the first texture-less unit
         // so a cube variant never mixes sampler types on one unit, which
         // GLES rejects with INVALID_OPERATION at draw time.
-        frame.Uniform1i(uniform(std::string{"u_texture"} + suffix),
-                        stage < texture_units.size()
-                            ? static_cast<std::int32_t>(
-                                  texture_units[stage] - kTexture0)
-                            : static_cast<std::int32_t>(
-                                  kGles1MaximumDrawTextureUnits));
+        upload(slots.sampler, stage < texture_units.size() ? static_cast<std::int32_t>(texture_units[stage] - kTexture0)
+                                                           : static_cast<std::int32_t>(kGles1MaximumDrawTextureUnits));
         if (stage >= texture_units.size()) continue;
         const auto texture = texture_units[stage];
-        set_matrix(std::string{"u_texture"} + suffix + "_matrix",
+        set_matrix(slots.matrix,
                    draw_depth.has_value() ? Gles1IdentityMatrix() : MatrixFor(core, kGles1Texture, texture));
         const auto environment = static_cast<std::uint32_t>(
             legacy.TextureEnvironment(
@@ -891,56 +888,39 @@ void AndroidBoundaryGles1DrawState::ApplyUniforms(
                 "GLES1 draw does not implement texture environment mode " +
                 std::to_string(environment));
         }
-        frame.Uniform1i(uniform(indexed("u_texture_environment")),
-                        static_cast<std::int32_t>(environment));
+        upload(slots.texture_environment, static_cast<std::int32_t>(environment));
         const auto base_format = core.TextureBaseFormat(texture, sampled_targets[stage]).value();
-        frame.Uniform1i(uniform(indexed("u_texture_format")),
-                        static_cast<std::int32_t>(ClassifyTextureFormat(base_format)));
+        upload(slots.texture_format, static_cast<std::int32_t>(ClassifyTextureFormat(base_format)));
         const auto value = [&legacy, texture](const std::uint32_t pname) {
             return legacy.TextureEnvironment(texture, pname)[0];
         };
         const auto& environment_color = legacy.TextureEnvironment(
             texture, kGles1TextureEnvironmentColor);
-        frame.Uniform4f(uniform(indexed("u_environment_color")),
-                        environment_color[0], environment_color[1],
-                        environment_color[2], environment_color[3]);
-        frame.Uniform1i(uniform(indexed("u_combine_rgb")),
-                        static_cast<std::int32_t>(value(kGles1CombineRgb)));
-        frame.Uniform1i(uniform(indexed("u_combine_alpha")),
-                        static_cast<std::int32_t>(value(kGles1CombineAlpha)));
-        const auto set3 = [&frame, &uniform, &indexed, &value](
-                              const std::string_view base,
-                              const std::uint32_t first) {
-            for (std::size_t index = 0; index < 3U; ++index) {
-                frame.Uniform1i(
-                    uniform(indexed(std::string{base} + std::to_string(index))),
-                    static_cast<std::int32_t>(
-                        value(first + static_cast<std::uint32_t>(index))));
-            }
+        vector(slots.environment_color, environment_color[0], environment_color[1], environment_color[2],
+               environment_color[3]);
+        upload(slots.combine_rgb, static_cast<std::int32_t>(value(kGles1CombineRgb)));
+        upload(slots.combine_alpha, static_cast<std::int32_t>(value(kGles1CombineAlpha)));
+        const auto set3 = [&](auto& parameters, const std::uint32_t first) {
+            for (std::size_t index = 0; index < parameters.size(); ++index)
+                upload(parameters[index], static_cast<std::int32_t>(value(first + static_cast<std::uint32_t>(index))));
         };
-        set3("u_source_rgb", kGles1Source0Rgb);
-        set3("u_source_alpha", kGles1Source0Alpha);
-        set3("u_operand_rgb", kGles1Operand0Rgb);
-        set3("u_operand_alpha", kGles1Operand0Alpha);
-        frame.Uniform1f(uniform(indexed("u_rgb_scale")),
-                        value(kGles1RgbScale));
-        frame.Uniform1f(uniform(indexed("u_alpha_scale")),
-                        value(kGles1AlphaScale));
+        set3(slots.source_rgb, kGles1Source0Rgb);
+        set3(slots.source_alpha, kGles1Source0Alpha);
+        set3(slots.operand_rgb, kGles1Operand0Rgb);
+        set3(slots.operand_alpha, kGles1Operand0Alpha);
+        upload(slots.rgb_scale, value(kGles1RgbScale));
+        upload(slots.alpha_scale, value(kGles1AlphaScale));
     }
-    frame.Uniform1f(uniform("u_fog_enabled"),
-                    core.Capability(0x0B60U) ? 1.0F : 0.0F);
+    upload(program.fog_enabled, core.Capability(0x0B60U) ? 1.0F : 0.0F);
     const auto fog_mode = fixed.Fog(kGles1FogMode)[0];
-    frame.Uniform1i(uniform("u_fog_mode"),
-                    fog_mode == 0x0800U ? 1 : fog_mode == 0x0801U ? 2 : 0);
-    frame.Uniform1f(uniform("u_fog_density"), fixed.Fog(kGles1FogDensity)[0]);
-    frame.Uniform1f(uniform("u_fog_start"), fixed.Fog(0x0B63U)[0]);
-    frame.Uniform1f(uniform("u_fog_end"), fixed.Fog(0x0B64U)[0]);
-    set4("u_fog_color", fixed.Fog(kGles1FogColor));
-    frame.Uniform1f(uniform("u_alpha_enabled"),
-                    core.Capability(0x0BC0U) ? 1.0F : 0.0F);
-    frame.Uniform1i(uniform("u_alpha_function"),
-                    static_cast<std::int32_t>(legacy.AlphaFunction()));
-    frame.Uniform1f(uniform("u_alpha_reference"), legacy.AlphaReference());
+    upload(program.fog_mode, fog_mode == 0x0800U ? 1 : fog_mode == 0x0801U ? 2 : 0);
+    upload(program.fog_density, fixed.Fog(kGles1FogDensity)[0]);
+    upload(program.fog_start, fixed.Fog(0x0B63U)[0]);
+    upload(program.fog_end, fixed.Fog(0x0B64U)[0]);
+    set4(program.fog_color, fixed.Fog(kGles1FogColor));
+    upload(program.alpha_enabled, core.Capability(0x0BC0U) ? 1.0F : 0.0F);
+    upload(program.alpha_function, static_cast<std::int32_t>(legacy.AlphaFunction()));
+    upload(program.alpha_reference, legacy.AlphaReference());
 }
 
 void AndroidBoundaryGles1DrawState::DrawArrays(

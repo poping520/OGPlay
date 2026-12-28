@@ -99,10 +99,12 @@ Android API 的详细行为以 [dexvm_android](dexvm_android/MODULE.md)为准；
 
 - FindLibraryExport 按库身份查询完整的已加载命名空间；缺库或导出返回 optional，
   不隐式加载。
-- FindNativeExport 先长名后短名扫描整个命名空间，查找与缓存都在 `dynamic_link_mutex_` 下进行：
-  - 命中结果按 JNI 长名缓存。命名空间只增不减，模块数一变化就清空缓存，因为后加载的库可能提供优先级更高的长名。
-  - 未找到的结果不缓存。
-  - 结果与 RegisterNatives 无关：bridge 每次调用都先查注册表，再查导出。创建 VM 前经现有加载入口准备随附 JNI 库的 ICU 依赖闭包；版本查询遵循 VM 锁释放/恢复协议。
+- bridge 按 VM 内稳定的 `VmMethodId` 保存 native 方法信息和成功解析的地址。释放执行锁后，
+  `TryInvokeNative` 核对类的可选 JNI identity、注册表版本和只增不减的命名空间模块数。
+  任一变化都重新解析，先查 RegisterNatives，再由 FindNativeExport 在整个命名空间先查长名、再查短名。
+  未命中不缓存。缓存读写、模块计数和导出扫描受 `dynamic_link_mutex_` 保护，类查询、注册表查询和
+  guest 调用在该锁外执行。写回沿用解析前的版本和模块数，并发更新后下一次调用会重新解析。
+- 创建 VM 前经现有加载入口准备随附 JNI 库的 ICU 依赖闭包；版本查询遵循 VM 锁释放/恢复协议。
 
 - 锁顺序：持有 VM 执行锁时，禁止获取进程 `guest_call_mutex_`、`native_load_mutex_`
   或 DexVM native context 的 `call_mutex`。进入可能等待这些锁或执行 guest 的边界前，

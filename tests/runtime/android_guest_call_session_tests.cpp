@@ -1645,10 +1645,10 @@ TEST_CASE("native fault record retains Java identity across nested faults and re
         inner.native_method = native_method;
         inner.native_descriptor = native_descriptor;
         try {
-            if (registered)
-                static_cast<void>(
-                    process->TryInvokeRegisteredNative(java_class, native_method, native_descriptor, inner));
-            else
+            if (registered) {
+                NativeMethodBinding binding(native_class, native_method, native_descriptor);
+                static_cast<void>(process->TryInvokeNative(binding, java_class, inner));
+            } else
                 static_cast<void>(process->Invoke(inner));
         } catch (const AndroidGuestProcessError&) {
             if (wrap_rejection) {

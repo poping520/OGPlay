@@ -278,6 +278,26 @@ struct GuestNativeHeapStats final {
     std::uint64_t free;
 };
 
+// One stable slot per linked method, owned by its VM bridge. Only the
+// process may access the mutable resolution, under its dynamic linker lock.
+class NativeMethodBinding final {
+public:
+    NativeMethodBinding(std::string_view owner, std::string_view method, std::string_view signature)
+        : class_name(owner), name(method), descriptor(signature) {}
+
+    const std::string class_name;
+    const std::string name;
+    const std::string descriptor;
+
+private:
+    friend class AndroidGuestProcess;
+    std::optional<JniObjectIdentity> identity_;
+    std::uint64_t generation_{};
+    std::size_t modules_{};
+    memory::GuestAddress target_{};
+    bool registered_{};
+};
+
 class AndroidGuestProcess final : public base::GpuStateProvider {
 public:
     static constexpr std::uint64_t kRootThreadId = kGuestMainThreadId;
@@ -293,10 +313,8 @@ public:
     [[nodiscard]] std::vector<base::CapabilityWarningHit> CapabilityWarnings() const;
     [[nodiscard]] std::vector<base::UnimplementedHit> Unimplemented() const;
     [[nodiscard]] std::optional<std::vector<base::UnimplementedHit>> TryUnimplemented(std::size_t limit = 128) const;
-    [[nodiscard]] std::optional<A32GuestCallResult> TryInvokeRegisteredNative(JniObjectIdentity java_class,
-                                                                              std::string_view name,
-                                                                              std::string_view descriptor,
-                                                                              const A32GuestCallFrame& frame);
+    [[nodiscard]] std::optional<A32GuestCallResult>
+    TryInvokeNative(NativeMethodBinding& method, std::optional<JniObjectIdentity> identity, A32GuestCallFrame frame);
     void PrepareDexVmThread(std::uint64_t thread_id, std::uint32_t allocation_slot);
     void ReleaseDexVmThread(std::uint64_t thread_id) noexcept;
     memory::GuestAddress PrepareThreadLooper(std::uint64_t thread_id);
@@ -363,8 +381,6 @@ public:
     void WriteStandardStream(bool error, std::span<const std::byte> bytes, std::uint64_t thread);
     [[nodiscard]] std::optional<std::string> ProcessEnvironmentValue(std::string_view name) const;
     [[nodiscard]] std::vector<GuestProcessEnvironmentEntry> ProcessEnvironmentEntries() const;
-    [[nodiscard]] std::optional<memory::GuestAddress>
-    FindNativeExport(std::string_view class_name, std::string_view method_name, std::string_view descriptor) const;
     void OpenManagedSurface();
     void BindManagedSurfaceOnCallingThread();
     void ReleaseManagedSurfaceFromCallingThread();
@@ -480,12 +496,10 @@ public:
 
     [[nodiscard]] A32GuestCallResult Invoke(const A32GuestCallFrame& frame);
     void RethrowAsyncFailure();
-    // Empty means no RegisterNatives mapping. Once a target is resolved, any
+    // Empty means no registration or JNI export. Once a target is resolved, any
     // execution failure is propagated and must not be treated as a miss.
-    [[nodiscard]] std::optional<A32GuestCallResult> TryInvokeRegisteredNative(JniObjectIdentity java_class,
-                                                                              std::string_view name,
-                                                                              std::string_view descriptor,
-                                                                              const A32GuestCallFrame& frame);
+    [[nodiscard]] std::optional<A32GuestCallResult>
+    TryInvokeNative(NativeMethodBinding& method, std::optional<JniObjectIdentity> identity, A32GuestCallFrame frame);
     void PrepareDexVmThread(std::uint64_t thread_id, std::uint32_t allocation_slot);
     void ReleaseDexVmThread(std::uint64_t thread_id) noexcept;
     memory::GuestAddress PrepareThreadLooper(std::uint64_t thread_id);
@@ -516,11 +530,6 @@ public:
     [[nodiscard]] const GuestCpuConfig& CpuConfig() const noexcept;
     [[nodiscard]] const GuestMemorySnapshot& MemorySnapshot() const noexcept;
     [[nodiscard]] AndroidGuestProcess& Process() noexcept;
-    // Resolves a Java_ native export (long then short JNI name) across the
-    // loaded guest namespace; empty when the method is not exported. Hits are
-    // cached until another module joins the namespace.
-    [[nodiscard]] std::optional<memory::GuestAddress>
-    FindNativeExport(std::string_view class_name, std::string_view method_name, std::string_view descriptor) const;
     void InitializeJniLibrary();
     void OpenManagedSurface();
     void BindManagedSurfaceOnCallingThread();

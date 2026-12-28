@@ -317,7 +317,9 @@ TEST_CASE("guest RegisterNatives commits entries before a registration failure")
         fixture.WriteMethod(0x20cU, 0x140U, 0x160U, 0U);
         expects_exception = false;
     }
+    const auto generation = fixture.natives.Generation();
     CHECK(fixture.Call("RegisterNatives", class_ref.Value(), fixture.data.Add(0x200U).Value(), 3U) == 0xffffffffU);
+    CHECK(fixture.natives.Generation() != generation);
     CHECK(fixture.environment.ExceptionCheck(fixture.thread_id) == expects_exception);
     const auto diagnostics = logger.Snapshot(base::LogLevel::warn, "runtime.jni.registration");
     REQUIRE(diagnostics.size() == 1);

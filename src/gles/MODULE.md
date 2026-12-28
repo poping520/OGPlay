@@ -350,8 +350,8 @@ shader、texture 和 buffer 与全部 guest share group 隔离，因此不用在
 RGBA8888/RGB888/RGB565 原生 pbuffer 均直接绑纹理，实测不翻转；不引入整帧 CPU 搬运。RGB IOSurface
 在宿主内部绑定为纹理；packed RGB565 直接导入已有 EGLImage 为宿主纹理，生产者先 flush，
 不产生整帧中间拷贝，也不扩大 guest texture-binding 支持。不具备采样入口的存储回到 CPU。
-浮层只更新变化的预乘 RGBA 纹理（FPS 小块或含控制提示的整屏纹理），与源图使用同一逻辑采样位置，避免独立缩放矩形
-在非整数比例下移动字形。
+浮层只更新变化的预乘 RGBA 纹理（FPS 小块或含控制提示的整屏纹理）。与源图同密度的浮层使用同一锐利采样位置，避免独立缩放矩形
+在非整数比例下移动字形；自带更高像素尺寸的浮层按未锐化的逻辑位置采样，尺寸等于输出时逐像素对应。
 
 窗口 surface 在一次 Present 外始终不 current。维护回调只在当前 GL owner 线程运行，
 看到原生窗口代际失效便销毁窗口 surface 并归还 attachment；线程换手前退役旧 attachment，

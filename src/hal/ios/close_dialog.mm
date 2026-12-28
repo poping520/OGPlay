@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 
 #include "../close_dialog_style.h"
+#include "../darwin/rounded_font.h"
 #include "game_window.h"
 
 #include <SDL3/SDL.h>
@@ -11,6 +12,7 @@
 // Touch layout of the desktop close dialog (hal/macos/close_dialog.mm). Lengths are points.
 namespace {
 using namespace ogplay::hal::close_dialog;
+using ogplay::hal::darwin::RoundedFont;
 
 constexpr CGFloat kCardWidth = 404;
 constexpr CGFloat kMinCardWidth = 300;
@@ -38,24 +40,6 @@ UIColor* Rgb(const std::uint32_t hex, const CGFloat alpha = 1) {
 NSString* Text(const std::string_view value) {
     NSString* text = [[NSString alloc] initWithBytes:value.data() length:value.size() encoding:NSUTF8StringEncoding];
     return text ? text : @"";
-}
-
-// The rounded face has no CJK: name the face of the dialog's language, so kanji and Traditional Chinese are not
-// drawn with Simplified Chinese glyph forms.
-UIFont* RoundedFont(const CGFloat size, const UIFontWeight weight, NSString* language) {
-    NSString* cjk = @"PingFang SC";
-    if ([language hasPrefix:@"zh-TW"]) cjk = @"PingFang TC";
-    if ([language hasPrefix:@"ja"]) cjk = @"Hiragino Sans";
-    if ([language hasPrefix:@"ko"]) cjk = @"Apple SD Gothic Neo";
-    UIFont* base = [UIFont systemFontOfSize:size weight:weight];
-    UIFontDescriptor* rounded = [base.fontDescriptor fontDescriptorWithDesign:UIFontDescriptorSystemDesignRounded];
-    if (!rounded) rounded = base.fontDescriptor;
-    UIFontDescriptor* fallback = [UIFontDescriptor fontDescriptorWithFontAttributes:@{
-        UIFontDescriptorFamilyAttribute : cjk,
-        UIFontDescriptorTraitsAttribute : @{UIFontWeightTrait : @(weight)},
-    }];
-    rounded = [rounded fontDescriptorByAddingAttributes:@{UIFontDescriptorCascadeListAttribute : @[ fallback ]}];
-    return [UIFont fontWithDescriptor:rounded size:size];
 }
 
 NSAttributedString* Styled(NSString* text, UIFont* font, UIColor* color, const CGFloat line_height = 0) {

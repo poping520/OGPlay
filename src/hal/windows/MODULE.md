@@ -35,6 +35,7 @@
   拉丁字体用 `data/fonts` 的 SN Pro，不可用时为 Segoe UI，按文案 language 选字体回退区域）。卡片是逐像素透明的分层窗口，禁用游戏窗口并以另一分层窗口压暗；
   默认焦点在取消，方向键/Tab 切换，回车/空格确认焦点按钮，Esc 与 Alt+F4 取消，游玩时按住的按键（重复消息）不作答。
   无 HWND 或无法创建/重绘时抛错，由调用方按 `ConfirmClose` 契约处理。
+- `host_text.cpp`：DirectWrite + Direct2D 软件绘制的 `RasterizeHostText`；`launcher_font.h` 的字体加载与关闭确认框共用。
 - `SetHostApplicationIdentity`：`SetCurrentProcessExplicitAppUserModelID`，游戏进程与启动器分属不同任务栏组。
   未设置 RelaunchCommand 等窗口属性，固定到任务栏的游戏按钮行为未定义（未验）。
   Dashboard 按实例使用独立 WebView，仅允许指定 loopback 端口 `/dash/`、禁止新窗口，

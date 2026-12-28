@@ -1,4 +1,5 @@
 #include "../close_dialog_style.h"
+#include "../darwin/rounded_font.h"
 #include "game_window.h"
 
 #import <AppKit/AppKit.h>
@@ -13,6 +14,7 @@
 // colour of the running icon, with the launcher's pill buttons and key badges. Lengths are points.
 namespace {
 using namespace ogplay::hal::close_dialog;
+using ogplay::hal::darwin::RoundedFont;
 using namespace ogplay::hal::close_dialog::desktop;
 
 NSColor* Rgb(const std::uint32_t hex, const CGFloat alpha = 1) {
@@ -25,25 +27,6 @@ NSColor* Rgb(const std::uint32_t hex, const CGFloat alpha = 1) {
 NSString* Text(const std::string_view value) {
     NSString* text = [[NSString alloc] initWithBytes:value.data() length:value.size() encoding:NSUTF8StringEncoding];
     return text ? text : @"";
-}
-
-// The rounded face has no CJK: name the face of the dialog's language, so kanji and Traditional Chinese are not
-// drawn with Simplified Chinese glyph forms.
-NSFont* RoundedFont(const CGFloat size, const NSFontWeight weight, NSString* language) {
-    NSString* cjk = @"PingFang SC";
-    if ([language hasPrefix:@"zh-TW"]) cjk = @"PingFang TC";
-    if ([language hasPrefix:@"ja"]) cjk = @"Hiragino Sans";
-    if ([language hasPrefix:@"ko"]) cjk = @"Apple SD Gothic Neo";
-    NSFont* base = [NSFont systemFontOfSize:size weight:weight];
-    NSFontDescriptor* rounded = [base.fontDescriptor fontDescriptorWithDesign:NSFontDescriptorSystemDesignRounded];
-    if (!rounded) rounded = base.fontDescriptor;
-    NSFontDescriptor* fallback = [NSFontDescriptor fontDescriptorWithFontAttributes:@{
-        NSFontFamilyAttribute : cjk,
-        NSFontTraitsAttribute : @{NSFontWeightTrait : @(weight)},
-    }];
-    rounded = [rounded fontDescriptorByAddingAttributes:@{NSFontCascadeListAttribute : @[ fallback ]}];
-    NSFont* font = [NSFont fontWithDescriptor:rounded size:size];
-    return font ? font : base;
 }
 
 NSAttributedString* Styled(NSString* text, NSFont* font, NSColor* color, const CGFloat line_height = 0,

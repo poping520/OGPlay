@@ -29,6 +29,10 @@ WindowBorders GameWindowBorders(void* nswindow) noexcept {
     }
 }
 
+double GameWindowScale(void* nswindow) noexcept {
+    return nswindow == nullptr ? 1.0 : ((__bridge NSWindow*)nswindow).backingScaleFactor;
+}
+
 }  // namespace ogplay::hal::macos
 
 #import <QuartzCore/CAMetalLayer.h>

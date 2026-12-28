@@ -13,6 +13,7 @@ macOS 与 iOS 共享的 Darwin 宿主实现，只依赖公共 HAL 类型、SDL �
   新建的 B5G6R5 纹理在交给 ANGLE 导入前完成一次全幅清黑，失败则不交付。
   HAL 管理存储生命周期，配置是否可用由 gles 实际导入、绘制与读回探测决定。
 
+- `rounded_font.h` 是关闭确认框与 `host_text.mm`（CoreText 实现的 `RasterizeHostText`）共用的系统圆体，按语言指定中日韩回退字体。
 - `HostUserDataDirectory` 在 iOS 使用应用容器内的 `Documents/OGPlay`，macOS 使用 `~/Library/Application Support/OGPlay`。
 - `HostExecutableDirectory` 通过 dyld 查询并规范化；宿主环境覆盖使用 POSIX
   `setenv`/`unsetenv` 并遵守公共 HAL 的作用域恢复契约。

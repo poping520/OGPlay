@@ -7,11 +7,7 @@
 #include <vector>
 
 namespace ogplay::gles {
-struct PresentationOverlay {
-    hal::DisplayRect area;
-    std::vector<std::uint8_t> rgba8;  // top-left, premultiplied, transparent background
-    std::uint64_t generation{};
-};
+using PresentationOverlay = hal::FrameOverlay;
 
 // An unshared host context on the guest GL thread. No presenter object belongs
 // to a guest context or share group, including shader/program names.

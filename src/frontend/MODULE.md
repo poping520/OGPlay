@@ -138,16 +138,18 @@ ogplay 拥有桌面模式分派、GUI/RPC 和自身子进程管理，ogplay-cli 
   紧跟宿主文本的按键（SDL 在文本前送出产生它的原始按键，输入法组字吃掉的键不送）只以文本交付；
   无组字、不带 Ctrl/Alt/Meta 的回车与小键盘 Enter 每次按下为一次软键盘 Enter；两者的重复与抬起
   都留在宿主，文本输入结束后也一样。其他键照常交给按键映射。
-  F1 切换提示叠加层：`DrawControlHints` 在呈现副本上绘制 `ControlMapper::Hints` 的区域与键名，
-  滑动按实际方向画箭头、键名在箭头末端，
-  有准星时快捷键下方由 `PointerHintLine` 给出锁定键（如 `~ LOCK MOUSE`、`~ FREE MOUSE`，无锁定键时 `NO MOUSE LOCK KEY`）
-  （内置 5×7 ASCII 字形），guest 帧、MCP 截图与 `control.frame` 不含叠加层；切换在下一帧生效。
+  F1 切换提示叠加层：`ControlHintsTexture` 把 `ControlMapper::Hints` 的区域、键帽与快捷键胶囊画成一张透明图，
+  尺寸为画面在窗口中的实际像素，低分辨率游戏上文字仍清晰。滑动按实际方向画箭头、键帽在箭头末端，
+  有准星时快捷键下方由 `PointerHintFor` 给出锁定键与锁定/放开/未设置状态。文字经 `hal::RasterizeHostText` 用系统字体，
+  文案由 `HintWords` 传入（`app::Text`，随界面语言）；Apple 宿主的修饰键等显示 ⌃⌥⇧⌘ 符号，其他宿主显示键帽文字。
+  配色与关闭确认框一致，胶囊放不下时换行并避开 FPS 计数。guest 帧、MCP 截图与 `control.frame` 不含叠加层；
+  切换在下一帧生效，宿主无法绘制文字时记错误日志并关闭提示。
 - FPS 计数（`--fps-overlay top-left|top-right|bottom-left|bottom-right`，省略不显示）：`DrawFrameRate` 在呈现画面一角的
   深色半透明圆角底板上只画数字（与窗口标题同一测量，0.5 秒更新，测得前为 `--`）。字体是内嵌的 SN Pro SemiBold
   数字子集（`counter_font.inc`，由 `tools/counter_font.py` 从 webui 的 SN Pro 生成），stb_truetype 按尺寸生成一次
   有向距离场并缓存，数字按等宽格居中；黄绿色加深色描边以适应亮色画面，高约短边的 1/30，并内缩短边的 1/30
   避开手机圆角/挖孔。
-  独占帧就地绘制，经 `SavedArea` 在呈现后恢复该区域，不整帧复制；共享帧或 F1 提示打开时画在呈现副本上，
+  独占帧就地绘制，经 `SavedArea` 在呈现后恢复该区域，不整帧复制；共享帧画在呈现副本上，F1 提示打开时画进提示图，
   与提示同在左上时提示横幅下移。同样不进入 guest 帧与 MCP 截图。
   F2：最近 3 秒内有启动器以 `control.status {client:"launcher"}` 轮询时计入 `edit_requests` 交给
   启动器打开，否则用默认浏览器打开 `/controls/#token=…`。`control.status` 同时报告

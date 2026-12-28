@@ -540,6 +540,41 @@ TEST_CASE("SDL dummy window rotates its launch request until the user resizes it
     host->Close();
 }
 
+TEST_CASE("a frame overlay covers its area at its own density and leaves with null") {
+    using namespace ogplay::hal;
+    auto host = CreateSdlWindowInput(VideoBackend::dummy);
+    host->Open({.title = "OGPlay overlay", .width = 40, .height = 20, .hidden = true});
+    const auto shown = host->ShownFrame(4, 2);
+    CHECK(shown.width == 40);
+    CHECK(shown.height == 20);
+    std::vector<std::uint8_t> frame(4 * 2 * 4, 100);
+    // The right half of the frame, five output pixels to a texel: opaque red over transparent.
+    std::vector<std::uint8_t> picture(4 * 4 * 4, 0);
+    for (std::size_t at = 0; at < 2 * 4 * 4; at += 4)
+        picture[at] = picture[at + 3] = 255;
+    host->SetFrameOverlay(std::make_shared<const FrameOverlay>(
+        FrameOverlay{.area = {2, 0, 2, 2}, .rgba8 = std::move(picture), .width = 4, .height = 4}));
+    auto* renderer = SDL_GetRenderer(SDL_GetWindowFromID(host->State().id));
+    REQUIRE(renderer);
+    const auto pixel = [&](const int x, const int y) {
+        const std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> image(SDL_RenderReadPixels(renderer, nullptr),
+                                                                                SDL_DestroySurface);
+        REQUIRE(image);
+        std::array<std::uint8_t, 4> value{};
+        REQUIRE(SDL_ReadSurfacePixel(image.get(), x, y, &value[0], &value[1], &value[2], &value[3]));
+        return std::array<int, 3>{value[0], value[1], value[2]};
+    };
+    host->PresentRgba8(frame, 4, 2);
+    CHECK(pixel(30, 3) == std::array<int, 3>{255, 0, 0});
+    CHECK(pixel(30, 17) == std::array<int, 3>{100, 100, 100});
+    CHECK(pixel(10, 3) == std::array<int, 3>{100, 100, 100});
+    host->SetFrameOverlay(nullptr);
+    host->PresentRgba8(frame, 4, 2);
+    CHECK(pixel(30, 3) == std::array<int, 3>{100, 100, 100});
+    host->Close();
+    CHECK(host->ShownFrame(4, 2).width == 0);
+}
+
 TEST_CASE("SDL window presents exact RGBA8 frames") {
     auto host = OpenDummyWindow();
     const std::vector<std::uint8_t> pixels{

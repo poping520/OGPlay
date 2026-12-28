@@ -200,13 +200,16 @@ if(WIN32)
         src/hal/windows/host_events.cpp
         src/hal/windows/host_read_file.cpp
         src/hal/windows/host_replace_file.cpp
+        src/hal/windows/host_text.cpp
         src/hal/windows/host_trust.cpp
         src/hal/windows/native_socket.cpp
         src/hal/windows/shared_library.cpp
         src/hal/windows/virtual_memory.cpp
         src/hal/windows/window_icon.cpp)
 elseif(APPLE)
-    target_sources(ogplay_hal PRIVATE src/hal/darwin/web_content.mm)
+    target_sources(ogplay_hal PRIVATE src/hal/darwin/web_content.mm src/hal/darwin/host_text.mm)
+    set_source_files_properties(src/hal/darwin/host_text.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_link_libraries(ogplay_hal PRIVATE "-framework CoreText" "-framework CoreGraphics")
     if(IOS)
         target_sources(ogplay_hal PRIVATE src/hal/ios/to_chars.cpp
             src/hal/ios/motion_sensors.cpp src/hal/ios/close_dialog.mm src/hal/ios/game_window.mm)
@@ -242,7 +245,7 @@ elseif(UNIX)
     if(ANDROID)
         target_link_libraries(ogplay_hal PRIVATE android)
         target_sources(ogplay_hal PRIVATE src/hal/android/host_paths.cpp src/hal/android/web_content.cpp src/hal/android/motion_sensors.cpp
-            src/hal/android/close_dialog.cpp src/hal/android/launcher_task.cpp src/hal/android/host_resolver.cpp src/hal/android/native_surface.cpp)
+            src/hal/android/close_dialog.cpp src/hal/android/host_text.cpp src/hal/android/launcher_task.cpp src/hal/android/host_resolver.cpp src/hal/android/native_surface.cpp)
     else()
         find_package(PkgConfig REQUIRED)
         find_package(X11 REQUIRED)
@@ -250,7 +253,7 @@ elseif(UNIX)
         pkg_check_modules(FONTCONFIG REQUIRED IMPORTED_TARGET fontconfig)
         pkg_check_modules(WEBKITGTK REQUIRED IMPORTED_TARGET webkit2gtk-4.1)
         target_sources(ogplay_hal PRIVATE src/hal/linux/host_paths.cpp src/hal/linux/host_resolver.cpp
-            src/hal/linux/web_content.cpp src/hal/linux/close_dialog.cpp)
+            src/hal/linux/web_content.cpp src/hal/linux/close_dialog.cpp src/hal/linux/host_text.cpp)
         target_link_libraries(ogplay_hal PRIVATE X11::X11 PkgConfig::GTK3 PkgConfig::FONTCONFIG PkgConfig::WEBKITGTK)
     endif()
     target_sources(ogplay_hal PRIVATE

@@ -3,10 +3,9 @@
 #include "ogplay/hal/clock.h"
 #include "ogplay/hal/host_environment.h"
 #include "ogplay/hal/window_input.h"
+#include "typesetter.h"
 
 #include <SDL3/SDL.h>
-#include <fontconfig/fontconfig.h>
-#include <pango/pangocairo.h>
 
 #include <algorithm>
 #include <array>
@@ -21,6 +20,7 @@ namespace ogplay::hal {
 namespace {
 using namespace close_dialog;
 using namespace close_dialog::desktop;
+using namespace linux_text;
 
 void Check(bool success) {
     if (!success) throw std::runtime_error(std::string("Linux close dialog: ") + SDL_GetError());
@@ -53,51 +53,12 @@ void Rounded(cairo_t* cr, double x, double y, double w, double h, double r) {
     cairo_close_path(cr);
 }
 
-template <auto Release>
-struct Releaser {
-    void operator()(auto* object) const { Release(object); }
-};
-
 using Surface = std::unique_ptr<cairo_surface_t, Releaser<cairo_surface_destroy>>;
 using Context = std::unique_ptr<cairo_t, Releaser<cairo_destroy>>;
 using Pattern = std::unique_ptr<cairo_pattern_t, Releaser<cairo_pattern_destroy>>;
-using Font = std::unique_ptr<PangoFontDescription, Releaser<pango_font_description_free>>;
-using FontOptions = std::unique_ptr<cairo_font_options_t, Releaser<cairo_font_options_destroy>>;
 using Attributes = std::unique_ptr<PangoAttrList, Releaser<pango_attr_list_unref>>;
 using Texture = std::unique_ptr<SDL_Texture, Releaser<SDL_DestroyTexture>>;
 using Cursor = std::unique_ptr<SDL_Cursor, Releaser<SDL_DestroyCursor>>;
-template <typename T>
-using Object = std::unique_ptr<T, Releaser<g_object_unref>>;
-
-// Pango over a font map of its own: the map reads the fonts once, and the launcher's Latin face (staged with the
-// runtime data) must be among them. Without it, and for other scripts, the system's sans serif is used; the language
-// picks the CJK glyph forms.
-class Typesetter {
-public:
-    explicit Typesetter(std::string_view language) {
-        [[maybe_unused]] static const auto added = FcConfigAppFontAddFile(
-            FcConfigGetCurrent(),
-            reinterpret_cast<const FcChar8*>((HostExecutableDirectory() / "data/fonts/sn-pro-wght.ttf").c_str()));
-        map_.reset(pango_cairo_font_map_new());
-        context_.reset(pango_font_map_create_context(map_.get()));
-        pango_context_set_language(context_.get(), pango_language_from_string(std::string(language).c_str()));
-        // Grey antialiasing: the popup is transparent. Unhinted, so text keeps its width at every scale.
-        const FontOptions options(cairo_font_options_create());
-        cairo_font_options_set_antialias(options.get(), CAIRO_ANTIALIAS_GRAY);
-        cairo_font_options_set_hint_style(options.get(), CAIRO_HINT_STYLE_NONE);
-        cairo_font_options_set_hint_metrics(options.get(), CAIRO_HINT_METRICS_OFF);
-        pango_cairo_context_set_font_options(context_.get(), options.get());
-        pango_context_set_round_glyph_positions(context_.get(), FALSE);
-    }
-
-    void Target(cairo_t* cr) const { pango_cairo_update_context(cr, context_.get()); }
-
-    [[nodiscard]] PangoContext* Get() const { return context_.get(); }
-
-private:
-    Object<PangoFontMap> map_;
-    Object<PangoContext> context_;
-};
 
 struct Label {
     Object<PangoLayout> layout;
@@ -106,7 +67,7 @@ struct Label {
     // One line, cut with an ellipsis at `room`; with `line` set, wrapped at `room` in lines of that height.
     Label(const Typesetter& type, std::string_view value, float size, PangoWeight weight, double room, float line = 0)
         : layout(pango_layout_new(type.Get())) {
-        const Font font(pango_font_description_from_string("SN Pro, Sans"));
+        const Font font(pango_font_description_from_string(kFaces));
         pango_font_description_set_absolute_size(font.get(), static_cast<double>(size) * PANGO_SCALE);
         pango_font_description_set_weight(font.get(), weight);
         pango_layout_set_font_description(layout.get(), font.get());

@@ -39,6 +39,21 @@ enum class UiText : std::uint16_t {
     pick_data_dir,
     pick_apk,
     key_editor_window_title,
+    // The key hints over a running game: short, they share one line.
+    hint_hide,
+    hint_key_settings,
+    hint_fullscreen,
+    hint_lock_mouse,
+    hint_free_mouse,
+    hint_no_lock_key,
+    hint_mode,
+    hint_space,
+    hint_mouse,
+    hint_mouse_left,
+    hint_mouse_right,
+    hint_mouse_middle,
+    hint_mouse_side,
+    hint_wheel,
     count
 };
 [[nodiscard]] OGPLAYCORE_API std::string_view Text(UiLanguage, UiText);

@@ -21,6 +21,7 @@
 ## 启动器切换
 
 `close_dialog.cpp` 在 SDL 线程经 JNI 调用 `GameActivity.confirmClose` 并等待回答，对话框无法显示时抛错。
+`host_text.cpp` 在 SDL 线程经 JNI 调用 `GameActivity.textMask`，由 `HostText.java` 用与对话框相同的字体绘制按键提示的文字。
 `launcher_task.cpp` 经 JNI 调用 `GameActivity.showLibrary`，供关闭确认框的“回到游戏库”选项把启动器任务带到前台；
 游戏随后按切到后台处理而暂停，失败时留在游戏内。SDL 窗口代码只包含它的平台无关声明，`<jni.h>` 不出现在 hal 根目录。
 

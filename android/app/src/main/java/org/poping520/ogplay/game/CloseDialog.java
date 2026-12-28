@@ -14,7 +14,6 @@ import android.graphics.Path;
 import android.graphics.RadialGradient;
 import android.graphics.RectF;
 import android.graphics.Shader;
-import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.os.Build;
 import android.os.Bundle;
@@ -32,8 +31,6 @@ import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.view.animation.PathInterpolator;
 import android.widget.Button;
-
-import java.util.Locale;
 
 /**
  * The close confirmation in the launcher's look over the dimmed game: a night-blue card lit by the game icon's colour,
@@ -161,22 +158,9 @@ final class CloseDialog extends Dialog {
     }
 
     private TextPaint paint(float size, int weight, int color) {
-        TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
-        paint.setTypeface(typeface(weight));
-        paint.setTextSize(size * textScale);
+        TextPaint paint = HostText.paint(getContext(), size * textScale, weight, content.language);
         paint.setColor(color);
-        paint.setTextLocale(Locale.forLanguageTag(content.language)); // picks the CJK glyph forms
         return paint;
-    }
-
-    // The launcher's Latin face (staged with the runtime data); other scripts come from the system's fonts.
-    private Typeface typeface(int weight) {
-        Typeface face = new Typeface.Builder(getContext().getAssets(), "data/fonts/sn-pro-wght.ttf")
-                .setFontVariationSettings("'wght' " + weight)
-                .setWeight(weight)
-                .setFallback("sans-serif")
-                .build();
-        return face != null ? face : Typeface.create(Typeface.SANS_SERIF, weight, false);
     }
 
     private static float height(TextPaint paint) {

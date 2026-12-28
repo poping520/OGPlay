@@ -1,5 +1,7 @@
 #include "ogplay/frontend/control_overlay.h"
 #include "ogplay/frontend/host_shortcuts.h"
+#include "ogplay/hal/host_environment.h"
+#include "ogplay/hal/host_text.h"
 
 #include <algorithm>
 #include <array>
@@ -16,43 +18,14 @@
 namespace ogplay::frontend {
 namespace {
 
-using Rows = std::array<std::uint8_t, 7>;
-// 5x7 ASCII glyphs; bit 4 is the left column. \x01..\x04 are up, down, left, right arrows.
-constexpr std::array<std::pair<char, Rows>, 55> kGlyphs{{
-    {'A', {0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11}},    {'B', {0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E}},
-    {'C', {0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E}},    {'D', {0x1E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1E}},
-    {'E', {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F}},    {'F', {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10}},
-    {'G', {0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F}},    {'H', {0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11}},
-    {'I', {0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E}},    {'J', {0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C}},
-    {'K', {0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11}},    {'L', {0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F}},
-    {'M', {0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11}},    {'N', {0x11, 0x11, 0x19, 0x15, 0x13, 0x11, 0x11}},
-    {'O', {0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E}},    {'P', {0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10}},
-    {'Q', {0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D}},    {'R', {0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11}},
-    {'S', {0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E}},    {'T', {0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04}},
-    {'U', {0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E}},    {'V', {0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04}},
-    {'W', {0x11, 0x11, 0x11, 0x15, 0x15, 0x15, 0x0A}},    {'X', {0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11}},
-    {'Y', {0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04}},    {'Z', {0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F}},
-    {'0', {0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E}},    {'1', {0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E}},
-    {'2', {0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F}},    {'3', {0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E}},
-    {'4', {0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02}},    {'5', {0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E}},
-    {'6', {0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E}},    {'7', {0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08}},
-    {'8', {0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E}},    {'9', {0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C}},
-    {'-', {0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00}},    {'=', {0x00, 0x00, 0x1F, 0x00, 0x1F, 0x00, 0x00}},
-    {'[', {0x0E, 0x08, 0x08, 0x08, 0x08, 0x08, 0x0E}},    {']', {0x0E, 0x02, 0x02, 0x02, 0x02, 0x02, 0x0E}},
-    {'\\', {0x00, 0x10, 0x08, 0x04, 0x02, 0x01, 0x00}},   {';', {0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x04, 0x08}},
-    {'\'', {0x0C, 0x04, 0x08, 0x00, 0x00, 0x00, 0x00}},   {'`', {0x08, 0x04, 0x02, 0x00, 0x00, 0x00, 0x00}},
-    {',', {0x00, 0x00, 0x00, 0x00, 0x0C, 0x04, 0x08}},    {'.', {0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C}},
-    {'/', {0x00, 0x01, 0x02, 0x04, 0x08, 0x10, 0x00}},    {':', {0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00}},
-    {'_', {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F}},    {'+', {0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00}},
-    {'~', {0x00, 0x00, 0x08, 0x15, 0x02, 0x00, 0x00}},    {'\x01', {0x04, 0x0E, 0x15, 0x04, 0x04, 0x04, 0x04}},
-    {'\x02', {0x04, 0x04, 0x04, 0x04, 0x15, 0x0E, 0x04}}, {'\x03', {0x00, 0x04, 0x08, 0x1F, 0x08, 0x04, 0x00}},
-    {'\x04', {0x00, 0x04, 0x02, 0x1F, 0x02, 0x04, 0x00}},
-}};
-
 using Color = std::array<std::uint8_t, 3>;
 constexpr Color kZone{124, 156, 255};
-constexpr Color kText{255, 255, 255};
 constexpr Color kShade{0, 0, 0};
+// The launcher's console skin (webui/packages/ui-kit/theme.css), as in the close dialog: cream key badges and light
+// text on night blue, yellow for the key that matters now.
+constexpr Color kNight{18, 23, 38}, kInk{242, 244, 250};
+constexpr Color kKey{246, 233, 210}, kKeyInk{58, 47, 34};
+constexpr Color kYellow{255, 194, 26}, kYellowInk{42, 32, 0};
 
 struct Canvas final {
     std::span<std::uint8_t> pixels;
@@ -73,46 +46,139 @@ struct Canvas final {
             pixels[offset + channel] = static_cast<std::uint8_t>(mixed / 255U);
         }
     }
-    void Fill(const std::int64_t x, const std::int64_t y, const std::int64_t w, const std::int64_t h,
-              const Color color, const std::uint8_t alpha) const {
-        for (auto row = std::max<std::int64_t>(y, 0); row < std::min<std::int64_t>(y + h, static_cast<std::int64_t>(height)); ++row)
-            for (auto column = std::max<std::int64_t>(x, 0); column < std::min<std::int64_t>(x + w, static_cast<std::int64_t>(width)); ++column)
-                Blend(column, row, color, alpha);
+};
+
+// An anti-aliased rounded rectangle; positions are pixel edges.
+void Plate(const Canvas& canvas, const float left, const float top, const float width, const float height,
+           const float radius, const Color color, const std::uint8_t alpha) {
+    const auto x0 = std::max<std::int64_t>(0, static_cast<std::int64_t>(std::floor(left)));
+    const auto y0 = std::max<std::int64_t>(0, static_cast<std::int64_t>(std::floor(top)));
+    const auto x1 = std::min<std::int64_t>(canvas.width, static_cast<std::int64_t>(std::ceil(left + width)));
+    const auto y1 = std::min<std::int64_t>(canvas.height, static_cast<std::int64_t>(std::ceil(top + height)));
+    for (auto y = y0; y < y1; ++y)
+        for (auto x = x0; x < x1; ++x) {
+            const float px = static_cast<float>(x) + 0.5F - left, py = static_cast<float>(y) + 0.5F - top;
+            const float dx = std::max({radius - px, px - (width - radius), 0.0F});
+            const float dy = std::max({radius - py, py - (height - radius), 0.0F});
+            const float coverage = std::clamp(radius - std::hypot(dx, dy) + 0.5F, 0.0F, 1.0F);
+            if (coverage > 0)
+                canvas.Blend(x, y, color, static_cast<std::uint8_t>(std::lround(coverage * static_cast<float>(alpha))));
+        }
+}
+
+// Every length of the hints derives from the text size.
+struct HintFace final {
+    float size;
+    std::string_view language;
+
+    [[nodiscard]] float KeyHeight() const { return size * 1.6F; }
+
+    [[nodiscard]] hal::TextMask Set(const std::string_view text, const hal::TextWeight weight) const {
+        return hal::RasterizeHostText(text, size, weight, language);
     }
 };
 
-[[nodiscard]] const Rows* Glyph(const char character) {
-    const auto upper = character >= 'a' && character <= 'z' ? static_cast<char>(character - 'a' + 'A') : character;
-    for (const auto& [name, rows] : kGlyphs) if (name == upper) return &rows;
-    return nullptr;
+// Centred by the capitals' height, which suits CJK too.
+void Write(const Canvas& canvas, const hal::TextMask& text, const float left, const float center_y, const float size,
+           const Color color) {
+    const auto x0 = static_cast<std::int64_t>(std::lround(left)) - text.origin;
+    const auto y0 = static_cast<std::int64_t>(std::lround(center_y + size * 0.35F)) - text.baseline;
+    for (std::uint32_t row = 0; row < text.height; ++row)
+        for (std::uint32_t column = 0; column < text.width; ++column)
+            if (const auto coverage = text.coverage[static_cast<std::size_t>(row) * text.width + column]; coverage != 0)
+                canvas.Blend(x0 + column, y0 + row, color, coverage);
 }
 
-[[nodiscard]] std::int64_t TextWidth(const std::string_view text, const std::int64_t scale) {
-    return text.empty() ? 0 : static_cast<std::int64_t>(text.size()) * 6 * scale - scale;
-}
+// A key badge: a single letter makes a circle.
+struct Badge final {
+    hal::TextMask text;
+    float width{};
 
-void Text(const Canvas& canvas, const std::string_view text, const std::int64_t left, const std::int64_t top,
-          const std::int64_t scale) {
-    for (std::size_t index = 0; index < text.size(); ++index) {
-        const auto* rows = Glyph(text[index]);
-        if (rows == nullptr) continue;
-        const auto x0 = left + static_cast<std::int64_t>(index) * 6 * scale;
-        for (std::int64_t row = 0; row < 7; ++row)
-            for (std::int64_t column = 0; column < 5; ++column)
-                if (((*rows)[static_cast<std::size_t>(row)] >> (4 - column)) & 1U)
-                    canvas.Fill(x0 + column * scale, top + row * scale, scale, scale, kText, 255);
+    Badge(const HintFace& face, const std::string_view key)
+        : text(face.Set(key, hal::TextWeight::heavy)),
+          width(std::max(face.KeyHeight(), text.advance + face.size * 0.9F)) {}
+
+    void Draw(const Canvas& canvas, const HintFace& face, const float left, const float center_y,
+              const bool accent) const {
+        const float height = face.KeyHeight();
+        Plate(canvas, left, center_y - height / 2.0F, width, height, height / 2.0F, accent ? kYellow : kKey, 255);
+        Write(canvas, text, left + (width - text.advance) / 2.0F, center_y, face.size, accent ? kYellowInk : kKeyInk);
+    }
+};
+
+// The keys of one zone side by side, centred on a point and kept inside the frame.
+void Badges(const Canvas& canvas, const HintFace& face, const std::span<const std::string> keys, const float center_x,
+            const float center_y) {
+    if (keys.empty()) return;
+    const float gap = face.size * 0.25F, half_height = face.KeyHeight() / 2.0F;
+    std::vector<Badge> badges;
+    float width = -gap;
+    for (const auto& key : keys)
+        width += badges.emplace_back(face, key).width + gap;
+    const auto inside = [](const float center, const float half, const std::uint32_t extent) {
+        return std::clamp(center, half, std::max(half, static_cast<float>(extent) - half));
+    };
+    float left = inside(center_x, width / 2.0F, canvas.width) - width / 2.0F;
+    const float middle = inside(center_y, half_height, canvas.height);
+    for (const auto& badge : badges) {
+        badge.Draw(canvas, face, left, middle, false);
+        left += badge.width + gap;
     }
 }
 
-// Centered text on a dark plate so labels stay readable over any game art.
-void Label(const Canvas& canvas, const std::string_view text, const float center_x, const float center_y,
-           const std::int64_t scale) {
-    if (text.empty()) return;
-    const auto width = TextWidth(text, scale), height = 7 * scale;
-    const auto left = static_cast<std::int64_t>(std::lround(center_x)) - width / 2;
-    const auto top = static_cast<std::int64_t>(std::lround(center_y)) - height / 2;
-    canvas.Fill(left - 2 * scale, top - 2 * scale, width + 4 * scale, height + 4 * scale, kShade, 150);
-    Text(canvas, text, left, top, scale);
+// Keys and what they do, on the banner.
+struct BannerItem final {
+    std::vector<std::string> keys;
+    std::string text;
+    bool accent{};
+};
+
+// Night-blue pills from the top left corner down, wrapped where the next item would pass `right`. Returns the bottom.
+float Banner(const Canvas& canvas, const HintFace& face, const std::span<const BannerItem> items, const float left,
+             const float top, const float right) {
+    const float size = face.size, key_gap = size * 0.25F, text_gap = size * 0.45F, item_gap = size * 1.1F;
+    const float pad = size * 0.35F, end_pad = size * 0.9F, height = face.KeyHeight() + 2.0F * pad;
+
+    struct Set final {
+        std::vector<Badge> badges;
+        hal::TextMask text;
+        float width{};
+        bool accent{};
+    };
+
+    std::vector<Set> row;
+    float row_width = 0, y = top;
+    const auto flush = [&] {
+        if (row.empty()) return;
+        const float lead = row.front().badges.empty() ? end_pad : pad;
+        Plate(canvas, left, y, lead + row_width + end_pad, height, height / 2.0F, kNight, 200);
+        float x = left + lead;
+        for (const auto& item : row) {
+            float pen = x;
+            for (const auto& badge : item.badges) {
+                badge.Draw(canvas, face, pen, y + height / 2.0F, item.accent);
+                pen += badge.width + key_gap;
+            }
+            if (!item.badges.empty()) pen += text_gap - key_gap;
+            Write(canvas, item.text, pen, y + height / 2.0F, size, kInk);
+            x += item.width + item_gap;
+        }
+        y += height + size * 0.4F;
+        row.clear();
+        row_width = 0;
+    };
+    for (const auto& item : items) {
+        Set set{.badges = {}, .text = face.Set(item.text, hal::TextWeight::semibold), .accent = item.accent};
+        for (const auto& key : item.keys)
+            set.width += set.badges.emplace_back(face, key).width + key_gap;
+        if (!item.keys.empty()) set.width += text_gap - key_gap;
+        set.width += set.text.advance;
+        if (!row.empty() && left + pad + row_width + item_gap + set.width + end_pad > right) flush();
+        row_width += (row.empty() ? 0.0F : item_gap) + set.width;
+        row.push_back(std::move(set));
+    }
+    flush();
+    return y;
 }
 
 // The frame-rate counter is set in SN Pro SemiBold (the rounded face the launcher uses where SF Pro Rounded is not
@@ -186,6 +252,12 @@ struct CounterLayout final {
     const CounterFace* face;
     std::int64_t text_width, text_height, pad_x, pad_y, inset;
 };
+
+// Rounded phone corners and cutouts clip a few percent of the short side.
+[[nodiscard]] std::int64_t ScreenInset(const std::uint32_t width, const std::uint32_t height) {
+    return std::max<std::int64_t>(4, static_cast<std::int64_t>(std::min(width, height)) / 30);
+}
+
 [[nodiscard]] CounterLayout Layout(const std::uint32_t width, const std::uint32_t height, const std::string_view text) {
     const auto short_side = static_cast<std::int64_t>(std::min(width, height));
     const auto text_height = std::max<std::int64_t>(12, short_side / 30);
@@ -198,12 +270,15 @@ struct CounterLayout final {
                           : character == '-'           ? face->glyphs[at].advance
                                                        : face->cell;
         }
-    // Rounded phone corners and cutouts clip a few percent of the short side.
-    return {face, std::lround(text_width), text_height, std::lround(static_cast<float>(text_height) * 0.55F),
-            std::lround(static_cast<float>(text_height) * 0.35F), std::max<std::int64_t>(4, short_side / 30)};
+    return {face,
+            std::lround(text_width),
+            text_height,
+            std::lround(static_cast<float>(text_height) * 0.55F),
+            std::lround(static_cast<float>(text_height) * 0.35F),
+            ScreenInset(width, height)};
 }
 
-void Zone(const Canvas& canvas, const input::ResolvedZoneView& zone, const std::int64_t stroke) {
+void Zone(const Canvas& canvas, const input::ResolvedZoneView& zone, const float stroke) {
     const auto left = static_cast<std::int64_t>(std::floor(zone.center_x - zone.half_width));
     const auto right = static_cast<std::int64_t>(std::ceil(zone.center_x + zone.half_width));
     const auto top = static_cast<std::int64_t>(std::floor(zone.center_y - zone.half_height));
@@ -218,8 +293,10 @@ void Zone(const Canvas& canvas, const input::ResolvedZoneView& zone, const std::
             } else {
                 inside = std::min(zone.half_width - std::abs(dx), zone.half_height - std::abs(dy));
             }
-            if (inside < 0) continue;
-            canvas.Blend(x, y, kZone, inside < static_cast<float>(stroke) ? 220 : 56);
+            const float edge = std::clamp(inside + 0.5F, 0.0F, 1.0F);
+            if (edge <= 0) continue;
+            const float outline = std::clamp(stroke - inside + 0.5F, 0.0F, 1.0F);
+            canvas.Blend(x, y, kZone, static_cast<std::uint8_t>(std::lround(edge * (56.0F + 164.0F * outline))));
         }
     }
 }
@@ -269,116 +346,144 @@ void Arrow(const Canvas& canvas, const float x0, const float y0, const float x1,
 
 }  // namespace
 
-std::string HintLabel(const input::InputSource& source) {
+std::string HintLabel(const input::InputSource& source, const HintWords& words) {
     const auto text = input::FormatInputSource(source);
     const auto name = std::string_view(text).substr(text.find(':') + 1);
-    if (source.kind == input::SourceKind::mouse_motion) return "MOUSE";
-    if (source.kind == input::SourceKind::wheel) return source.code > 0 ? "WH\x01" : "WH\x02";
+    const auto word = [](const std::string_view first, const std::string_view second) {
+        return std::string(first) + std::string(second);
+    };
+    if (source.kind == input::SourceKind::mouse_motion) return std::string(words.mouse);
+    if (source.kind == input::SourceKind::wheel) return word(words.wheel, source.code > 0 ? "↑" : "↓");
     if (source.kind == input::SourceKind::mouse_button) {
-        if (name == "left") return "LMB";
-        if (name == "right") return "RMB";
-        if (name == "middle") return "MMB";
-        std::string upper(name);
-        std::ranges::transform(upper, upper.begin(), [](const char c) { return static_cast<char>(c >= 'a' && c <= 'z' ? c - 32 : c); });
-        return upper;
+        if (name == "left") return std::string(words.mouse_left);
+        if (name == "right") return std::string(words.mouse_right);
+        if (name == "middle") return std::string(words.mouse_middle);
+        return word(words.mouse_side, name == "x1" ? " 1" : " 2");
     }
-    constexpr std::array<std::pair<std::string_view, std::string_view>, 31> kShort{{
-        {"up", "\x01"},        {"down", "\x02"},       {"left", "\x03"},      {"right", "\x04"},
-        {"space", "SPC"},      {"enter", "ENT"},       {"escape", "ESC"},     {"backspace", "BS"},
-        {"tab", "TAB"},        {"caps_lock", "CAP"},   {"left_shift", "LSH"}, {"right_shift", "RSH"},
-        {"left_ctrl", "LCT"},  {"right_ctrl", "RCT"},  {"left_alt", "LAL"},   {"right_alt", "RAL"},
-        {"page_up", "PGU"},    {"page_down", "PGD"},   {"home", "HOM"},       {"end", "END"},
-        {"insert", "INS"},     {"delete", "DEL"},      {"minus", "-"},        {"equals", "="},
-        {"left_bracket", "["}, {"right_bracket", "]"}, {"backslash", "\\"},   {"semicolon", ";"},
-        {"apostrophe", "'"},   {"grave", "~"},         {"comma", ","},
-    }};
-    for (const auto& [key, label] : kShort) if (key == name) return std::string(label);
-    if (name == "period") return ".";
-    if (name == "slash") return "/";
+    if (name == "space") return std::string(words.space);
+
+    // Apple keyboards and their system fonts carry signs for these keys; elsewhere the caps are lettered.
+    struct Cap final {
+        std::string_view name, apple, other;
+    };
+
+    static constexpr auto kCaps = std::to_array<Cap>({
+        {"up", "↑", "↑"},
+        {"down", "↓", "↓"},
+        {"left", "←", "←"},
+        {"right", "→", "→"},
+        {"left_shift", "⇧", "Shift"},
+        {"right_shift", "R⇧", "R Shift"},
+        {"left_ctrl", "⌃", "Ctrl"},
+        {"right_ctrl", "R⌃", "R Ctrl"},
+        {"left_alt", "⌥", "Alt"},
+        {"right_alt", "R⌥", "R Alt"},
+        {"caps_lock", "⇪", "Caps"},
+        {"enter", "⏎", "Enter"},
+        {"backspace", "⌫", "Bksp"},
+        {"tab", "Tab", "Tab"},
+        {"escape", "Esc", "Esc"},
+        {"page_up", "PgUp", "PgUp"},
+        {"page_down", "PgDn", "PgDn"},
+        {"home", "Home", "Home"},
+        {"end", "End", "End"},
+        {"insert", "Ins", "Ins"},
+        {"delete", "Del", "Del"},
+        {"minus", "-", "-"},
+        {"equals", "=", "="},
+        {"left_bracket", "[", "["},
+        {"right_bracket", "]", "]"},
+        {"backslash", "\\", "\\"},
+        {"semicolon", ";", ";"},
+        {"apostrophe", "'", "'"},
+        {"grave", "~", "~"},
+        {"comma", ",", ","},
+        {"period", ".", "."},
+        {"slash", "/", "/"},
+    });
+    const bool apple = hal::HostPlatformName() == "Darwin";
+    for (const auto& cap : kCaps)
+        if (cap.name == name) return std::string(apple ? cap.apple : cap.other);
     std::string upper(name);
-    std::ranges::transform(upper, upper.begin(), [](const char c) { return static_cast<char>(c >= 'a' && c <= 'z' ? c - 32 : c); });
+    std::ranges::transform(upper, upper.begin(),
+                           [](const char c) { return static_cast<char>(c >= 'a' && c <= 'z' ? c - 32 : c); });
     return upper;
 }
 
-std::string PointerHintLine(const input::ControlMapper& mapper) {
-    if (!mapper.LookActive()) return {};
-    std::string keys;
+std::optional<PointerHint> PointerHintFor(const input::ControlMapper& mapper, const HintWords& words) {
+    if (!mapper.LookActive()) return std::nullopt;
+    PointerHint hint;
     for (const auto& source : mapper.LockSources())
-        keys += (keys.empty() ? "" : "/") + HintLabel(source);
-    if (keys.empty()) return "NO MOUSE LOCK KEY";
-    return keys + (mapper.WantsRelativePointer() ? " FREE MOUSE" : " LOCK MOUSE");
+        hint.keys.push_back(HintLabel(source, words));
+    hint.locked = mapper.WantsRelativePointer();
+    return hint;
 }
 
-static void PaintControlHints(const Canvas& canvas, const std::uint32_t width, const std::uint32_t height,
-                              const std::span<const input::ControlHint> hints, const std::string_view mode,
-                              const std::string_view pointer_line, const std::uint32_t top) {
-    const std::int64_t scale = std::max<std::int64_t>(1, static_cast<std::int64_t>(height) / 280);
-    for (const auto& hint : hints) Zone(canvas, hint.zone, scale + 1);
+static std::vector<BannerItem> BannerItems(const HintWords& words, const std::string_view mode) {
+    std::vector<BannerItem> items{{{"F1"}, std::string(words.hide)}, {{"F2"}, std::string(words.key_settings)}};
+    if (const auto shortcut = GameFullscreenShortcut(); shortcut != FullscreenShortcut::none)
+        items.push_back({{shortcut == FullscreenShortcut::f11 ? "F11" : "⌃⌘F"}, std::string(words.fullscreen)});
+    if (mode != input::kDefaultMode) items.push_back({{}, std::string(words.mode) + " " + std::string(mode)});
+    return items;
+}
+
+static void PaintControlHints(const Canvas& canvas, const std::span<const input::ControlHint> hints,
+                              const HintWords& words, const std::string_view mode,
+                              const std::optional<PointerHint>& pointer, const std::optional<ScreenCorner> counter) {
+    const auto short_side = static_cast<float>(std::min(canvas.width, canvas.height));
+    const HintFace face{std::max(12.0F, std::round(short_side / 36.0F)), words.language};
+    const float stroke = std::max(1.5F, short_side / 270.0F);
+    for (const auto& hint : hints)
+        Zone(canvas, hint.zone, stroke);
     for (const auto& hint : hints) {
         if (hint.swipe)
             Arrow(canvas, hint.zone.center_x, hint.zone.center_y, hint.zone.center_x + hint.swipe_x,
-                  hint.zone.center_y + hint.swipe_y, static_cast<float>(scale + 1), hint.sources.size() == 2);
+                  hint.zone.center_y + hint.swipe_y, stroke, hint.sources.size() == 2);
     }
     for (const auto& hint : hints) {
         const auto& zone = hint.zone;
+        std::vector<std::string> keys;
+        for (const auto& source : hint.sources)
+            keys.push_back(HintLabel(source, words));
         if (hint.swipe) {
-            // Each key sits just past the arrowhead it swipes to, kept inside the frame.
+            // Each key sits just past the arrowhead it swipes to.
             const float length = std::hypot(hint.swipe_x, hint.swipe_y);
-            const float unit = static_cast<float>(scale);
-            for (std::size_t i = 0; i < hint.sources.size(); ++i) {
-                const auto text = HintLabel(hint.sources[i]);
-                const float half_width = static_cast<float>(TextWidth(text, scale)) / 2.0F + 2.0F * unit;
-                const float half_height = 5.5F * unit;
-                const auto place = [&](const float center, const float offset, const float half,
-                                       const std::uint32_t extent) {
-                    const float past = length > 0 ? offset / length * (half + 3.0F * unit) : 0.0F;
-                    const float wanted = i == 0 ? center + offset + past : center - past;
-                    return std::clamp(wanted, half, std::max(half, static_cast<float>(extent) - half));
-                };
-                Label(canvas, text, place(zone.center_x, hint.swipe_x, half_width, width),
-                      place(zone.center_y, hint.swipe_y, half_height, height), scale);
+            const float past = length > 0 ? 1.0F + (face.KeyHeight() / 2.0F + face.size * 0.5F) / length : 1.0F;
+            for (std::size_t i = 0; i < keys.size(); ++i) {
+                const float along = i == 0 ? past : 1.0F - past;
+                Badges(canvas, face, std::span(keys).subspan(i, 1), zone.center_x + hint.swipe_x * along,
+                       zone.center_y + hint.swipe_y * along);
             }
-            continue;
-        }
-        if (hint.stick && hint.sources.size() == 4) {
-            constexpr std::array<std::pair<float, float>, 4> kDirections{{{0.0F, -1.0F}, {-1.0F, 0.0F}, {0.0F, 1.0F}, {1.0F, 0.0F}}};
+        } else if (hint.stick && keys.size() == 4) {
+            constexpr std::array<std::pair<float, float>, 4> kDirections{
+                {{0.0F, -1.0F}, {-1.0F, 0.0F}, {0.0F, 1.0F}, {1.0F, 0.0F}}};
             for (std::size_t i = 0; i < 4; ++i)
-                Label(canvas, HintLabel(hint.sources[i]), zone.center_x + kDirections[i].first * zone.half_width * 0.6F,
-                      zone.center_y + kDirections[i].second * zone.half_height * 0.6F, scale);
-            continue;
-        }
-        std::string text;
-        for (const auto& source : hint.sources) text += (text.empty() ? "" : "/") + HintLabel(source);
-        Label(canvas, text, zone.center_x, zone.center_y, scale);
-    }
-    std::string banner = "F1 HIDE KEYS  F2 EDIT KEYS";
-    if (mode != input::kDefaultMode) banner += "  MODE " + std::string(mode);
-    float line_y = static_cast<float>(top) + 8.0F * static_cast<float>(scale);
-    const auto line = [&](std::string_view text) {
-        Label(canvas, text, static_cast<float>(TextWidth(text, scale)) / 2.0F + 6.0F * static_cast<float>(scale),
-              line_y, scale);
-        line_y += 12.0F * static_cast<float>(scale);
-    };
-    if (const auto shortcut = GameFullscreenShortcut(); shortcut != FullscreenShortcut::none) {
-        const std::string_view fullscreen =
-            shortcut == FullscreenShortcut::f11 ? "F11 FULLSCREEN" : "CTRL+CMD+F FULLSCREEN";
-        const auto first_line = banner.size();
-        banner += "  ";
-        banner += fullscreen;
-        if (TextWidth(banner, scale) + 8 * scale > width) {
-            line(std::string_view(banner).substr(0, first_line));
-            banner = fullscreen;
+                Badges(canvas, face, std::span(keys).subspan(i, 1),
+                       zone.center_x + kDirections[i].first * zone.half_width * 0.62F,
+                       zone.center_y + kDirections[i].second * zone.half_height * 0.62F);
+        } else {
+            Badges(canvas, face, keys, zone.center_x, zone.center_y);
         }
     }
-    line(banner);
-    line(pointer_line);
-}
-
-void DrawControlHints(const std::span<std::uint8_t> rgba8, const std::uint32_t width, const std::uint32_t height,
-                      const std::span<const input::ControlHint> hints, const std::string_view mode,
-                      const std::string_view pointer_line, const std::uint32_t top) {
-    if (rgba8.size() < static_cast<std::size_t>(width) * height * 4U) return;
-    PaintControlHints({rgba8, width, height}, width, height, hints, mode, pointer_line, top);
+    // The banner keeps clear of a counter in either top corner; "000" stands for any rate.
+    const auto inset = static_cast<float>(ScreenInset(canvas.width, canvas.height));
+    float top = inset, right = static_cast<float>(canvas.width) - inset;
+    if (counter == ScreenCorner::top_left || counter == ScreenCorner::top_right) {
+        const auto area = FrameRateArea(canvas.width, canvas.height, "000", *counter);
+        if (counter == ScreenCorner::top_left)
+            top = static_cast<float>(area.y + area.height) + face.size * 0.4F;
+        else if (area.width != 0)
+            right = static_cast<float>(area.x) - face.size * 0.5F;
+    }
+    top = Banner(canvas, face, BannerItems(words, mode), inset, top, right);
+    if (pointer) {
+        const BannerItem item{pointer->keys,
+                              std::string(pointer->keys.empty() ? words.no_lock_key
+                                          : pointer->locked     ? words.free_mouse
+                                                                : words.lock_mouse),
+                              true};
+        Banner(canvas, face, std::span(&item, 1), inset, top, right);
+    }
 }
 
 std::string FrameRateText(const std::optional<double> fps) {
@@ -463,23 +568,33 @@ gles::PresentationOverlay FrameRateTexture(std::uint32_t width, std::uint32_t he
     return result;
 }
 
-gles::PresentationOverlay ControlHintsTexture(std::uint32_t width, std::uint32_t height,
-                                              std::span<const input::ControlHint> hints, std::string_view mode,
-                                              std::string_view pointer_line, std::optional<ScreenCorner> corner,
-                                              std::string_view fps, std::uint64_t generation) {
-    gles::PresentationOverlay result{
-        {0, 0, width, height}, std::vector<std::uint8_t>(static_cast<std::size_t>(width) * height * 4), generation};
-    const Canvas canvas{result.rgba8, width, height, 0, 0, true};
-    std::uint32_t top{};
-    if (corner) {
-        PaintFrameRate(canvas, width, height, fps, *corner);
-        if (*corner == ScreenCorner::top_left) {
-            const auto area = FrameRateArea(width, height, fps, *corner);
-            top = area.y + area.height;
-        }
+gles::PresentationOverlay ControlHintsTexture(const std::uint32_t frame_width, const std::uint32_t frame_height,
+                                              const std::uint32_t width, const std::uint32_t height,
+                                              const std::span<const input::ControlHint> hints, const HintWords& words,
+                                              const std::string_view mode, const std::optional<PointerHint>& pointer,
+                                              const std::optional<ScreenCorner> counter) {
+    gles::PresentationOverlay result{.area = {0, 0, frame_width, frame_height},
+                                     .rgba8 = std::vector<std::uint8_t>(static_cast<std::size_t>(width) * height * 4),
+                                     .width = width,
+                                     .height = height};
+    if (result.rgba8.empty() || frame_width == 0 || frame_height == 0) return result;
+    const float scale_x = static_cast<float>(width) / static_cast<float>(frame_width);
+    const float scale_y = static_cast<float>(height) / static_cast<float>(frame_height);
+    std::vector<input::ControlHint> scaled(hints.begin(), hints.end());
+    for (auto& hint : scaled) {
+        hint.zone.center_x *= scale_x;
+        hint.zone.half_width *= scale_x;
+        hint.swipe_x *= scale_x;
+        hint.zone.center_y *= scale_y;
+        hint.zone.half_height *= scale_y;
+        hint.swipe_y *= scale_y;
     }
-    PaintControlHints(canvas, width, height, hints, mode, pointer_line, top);
+    PaintControlHints({result.rgba8, width, height, 0, 0, true}, scaled, words, mode, pointer, counter);
     return result;
+}
+
+void AddFrameRate(gles::PresentationOverlay& hints, const std::string_view text, const ScreenCorner corner) {
+    PaintFrameRate({hints.rgba8, hints.width, hints.height, 0, 0, true}, hints.width, hints.height, text, corner);
 }
 
 void SavedArea::Save(const std::span<const std::uint8_t> rgba8, const std::uint32_t width, const OverlayArea area) {

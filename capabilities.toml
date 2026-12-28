@@ -156,7 +156,7 @@ note = "ADR-0142：仅内置直通/Esc 默认与用户 input.toml 两层，用�
 [frontend.key_hints]
 status = "partial"
 test = "tests/frontend/key_hints_tests.cpp; tests/input/control_mapper_tests.cpp#INP-4; tests/hal/window_input_tests.cpp#SDL desktop fullscreen; tests/frontend/control_requests_tests.cpp#control.get; webui/apps/controls/controls.test.ts"
-note = "F1 在呈现副本上绘制当前模式有效区域与键名，下一帧生效，guest 帧、MCP 与编辑器截图不含叠加层。宿主截留 F1、F2、Cmd/Win 及 Ctrl/Cmd 组合键，按下与抬起归属一致。游戏全屏键与编辑器按平台区分，macOS 使用 ⌃⌘F，F11 可绑定，已实测。Windows/Linux 保留 F11 切换全屏，未实测。移动端不显示全屏键。"
+note = "F1 在画面上叠加当前模式有效区域、键名与快捷键，用系统字体和界面语言，按窗口像素绘制，下一帧生效，Windows/Linux/Android/iOS 的新样式未实测，guest 帧、MCP 与编辑器截图不含叠加层。宿主截留 F1、F2、Cmd/Win 及 Ctrl/Cmd 组合键，按下与抬起归属一致。游戏全屏键与编辑器按平台区分，macOS 使用 ⌃⌘F，F11 可绑定，已实测。Windows/Linux 保留 F11 切换全屏，未实测。移动端不显示全屏键。"
 
 [frontend.key_editor_session]
 status = "partial"

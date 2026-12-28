@@ -825,6 +825,28 @@ public:
         ++present_count_;
     }
 
+    DisplayRect ShownFrame(const std::uint32_t width, const std::uint32_t height) const override {
+        int output_width{}, output_height{};
+        if (!window_ || width == 0 || height == 0 ||
+            !SDL_GetWindowSizeInPixels(window_, &output_width, &output_height) || output_width <= 0 ||
+            output_height <= 0)
+            return {};
+        double scale = 1.0;
+        // SDL's window is not a high-density one here, but the GPU target's layer is.
+        if constexpr (kMacHost)
+            if (BackendName() == "cocoa")
+                scale = macos::GameWindowScale(SDL_GetPointerProperty(SDL_GetWindowProperties(window_),
+                                                                      SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr));
+        return FitDisplayRect(width, height, static_cast<std::uint32_t>(std::lround(output_width * scale)),
+                              static_cast<std::uint32_t>(std::lround(output_height * scale)));
+    }
+
+    void SetFrameOverlay(std::shared_ptr<const FrameOverlay> overlay) override {
+        if (overlay == overlay_) return;
+        overlay_ = std::move(overlay);
+        DestroyOverlayTexture();
+    }
+
 private:
     void DrawFrameTexture() {
         int output_width{};
@@ -846,6 +868,38 @@ private:
         if (!SDL_RenderTexture(renderer_, texture_, nullptr, &destination)) {
             throw SdlError("SDL_RenderTexture");
         }
+        DrawOverlay(destination);
+    }
+
+    void DrawOverlay(const SDL_FRect& frame) {
+        if (!overlay_ || overlay_->rgba8.empty()) return;
+        const auto& area = overlay_->area;
+        const auto width = overlay_->width != 0 ? overlay_->width : area.width;
+        const auto height = overlay_->height != 0 ? overlay_->height : area.height;
+        if (overlay_texture_ == nullptr) {
+            if (overlay_->rgba8.size() != static_cast<std::size_t>(width) * height * 4)
+                throw std::invalid_argument("frame overlay byte count does not match dimensions");
+            overlay_texture_ = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC,
+                                                 static_cast<int>(width), static_cast<int>(height));
+            if (overlay_texture_ == nullptr) throw SdlError("SDL_CreateTexture for the frame overlay");
+            if (!SDL_SetTextureBlendMode(overlay_texture_, SDL_BLENDMODE_BLEND_PREMULTIPLIED) ||
+                !SDL_SetTextureScaleMode(overlay_texture_, SDL_SCALEMODE_LINEAR) ||
+                !SDL_UpdateTexture(overlay_texture_, nullptr, overlay_->rgba8.data(), static_cast<int>(width * 4))) {
+                DestroyOverlayTexture();
+                throw SdlError("frame overlay texture");
+            }
+        }
+        const float scale_x = frame.w / static_cast<float>(texture_width_);
+        const float scale_y = frame.h / static_cast<float>(texture_height_);
+        const SDL_FRect destination{
+            frame.x + static_cast<float>(area.x) * scale_x, frame.y + static_cast<float>(area.y) * scale_y,
+            static_cast<float>(area.width) * scale_x, static_cast<float>(area.height) * scale_y};
+        if (!SDL_RenderTexture(renderer_, overlay_texture_, nullptr, &destination))
+            throw SdlError("SDL_RenderTexture for the frame overlay");
+    }
+
+    void DestroyOverlayTexture() noexcept {
+        if (overlay_texture_ != nullptr) SDL_DestroyTexture(std::exchange(overlay_texture_, nullptr));
     }
 
     // The picture last presented, redrawn because a flip chain's back buffer is undefined after a present.
@@ -1030,6 +1084,7 @@ private:
             SDL_DestroyTexture(texture_);
             texture_ = nullptr;
         }
+        DestroyOverlayTexture();  // they share the renderer
         texture_width_ = 0;
         texture_height_ = 0;
     }
@@ -1295,6 +1350,8 @@ private:
     std::shared_ptr<windows::WindowIcons> win32_icons_{std::make_shared<windows::WindowIcons>()};
 #endif
     SDL_Texture* texture_{};
+    SDL_Texture* overlay_texture_{};  // the picture of overlay_, made on the next present
+    std::shared_ptr<const FrameOverlay> overlay_;
     std::atomic<bool> render_device_reset_{};
     std::uint32_t texture_width_{};
     std::uint32_t texture_height_{};

@@ -121,9 +121,9 @@ CPU 首帧成功呈现或一次性像素交付后解除 capture_timeout，重新
 时静止的软件 UI 也能上屏。
 
 GPU 路径累加实际成功的 EGL window swap 数，更新同一 FrameRateSampler，并回收残留
-FrameService 帧；主循环不再 SDL present。FPS 小纹理由原 CPU 字形及布局生成；F1 打开时改为整屏透明纹理，按原绘制顺序合入 FPS、
-提示区域与文字，沿用 CPU 的位置、尺寸与避让。均使用预乘 alpha 和同一内容缩放矩形，
-仅文字、提示内容/模式、可见性或逻辑尺寸变化时上传。F1 不触发 CPU 路径。
+FrameService 帧；主循环不再 SDL present。FPS 小纹理由原 CPU 字形及布局生成；F1 打开时改为窗口像素密度的整屏透明图，
+含提示与 FPS；CPU 路径经 `WindowInput::SetFrameOverlay` 叠加同一张图，不复制整帧。均使用预乘 alpha 和同一内容缩放矩形，
+仅文字、提示内容/模式、可见性、逻辑尺寸或窗口像素尺寸变化时上传，FPS 变化不重绘提示。F1 不触发 CPU 路径。
 CPU 路径的原帧、MCP/editor 快照与 guest 像素不加入浮层。
 
 macOS 与 iOS 的 GPU 目标在主线程异步准备；呈现仍由原 guest GL 线程完成。基于统一 Clock 的

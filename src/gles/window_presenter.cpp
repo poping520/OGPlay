@@ -28,7 +28,8 @@ struct WindowPresenter::Impl {
     EGLSurface output{EGL_NO_SURFACE};
     EGLContext context{EGL_NO_CONTEXT};
     GLuint program{}, source_texture{}, overlay_texture{}, vertices{};
-    GLint sampler{}, source_size{}, source_scale{}, overlay_area{}, overlay_enabled{}, source_flipped{};
+    GLint sampler{}, source_size{}, source_scale{}, overlay_area{}, overlay_enabled{}, overlay_dense{},
+        source_flipped{};
     GLint source_rgb565{};
     bool normalize_rgb565{};
     std::weak_ptr<EglSurfaceResources> format_source;
@@ -121,7 +122,7 @@ struct WindowPresenter::Impl {
         constexpr const char* fragment =
             "precision highp float;uniform sampler2D image;uniform sampler2D hud;varying vec2 uv;"
             "uniform vec2 sourceSize;uniform vec2 scale;uniform vec4 hudArea;"
-            "uniform bool hasHud;uniform bool flipped;uniform bool rgb565;"
+            "uniform bool hasHud;uniform bool denseHud;uniform bool flipped;uniform bool rgb565;"
             // Packed RGB565 sampling can expand bits differently from ANGLE's
             // normalized ReadPixels conversion. Match the CPU path's 8-bit rounding.
             "vec3 rgb(vec2 at){return floor(floor(texture2D(image,at/sourceSize).rgb*vec3(31.,63.,31.)+.5)"
@@ -134,7 +135,8 @@ struct WindowPresenter::Impl {
             "if(rgb565){vec2 b=floor(at-.5)+.5;vec2 t=at-b;"
             "c=vec4(mix(mix(rgb(b),rgb(b+vec2(1.,0.)),t.x),mix(rgb(b+vec2(0.,1.)),rgb(b+vec2(1.)),t.x),t.y),1.);}"
             "else c=texture2D(image,at/sourceSize);"
-            "if(hasHud){vec2 h=vec2(at.x,flipped?at.y:sourceSize.y-at.y)-hudArea.xy;"
+            // A HUD in source pixels is sharpened with them; a denser one is sampled as it is.
+            "if(hasHud){vec2 s=denseHud?p:at;vec2 h=vec2(s.x,flipped?s.y:sourceSize.y-s.y)-hudArea.xy;"
             "if(h.x>=0.&&h.y>=0.&&h.x<hudArea.z&&h.y<hudArea.w){"
             "vec4 o=texture2D(hud,h/hudArea.zw);c=o+c*(1.-o.a);}}gl_FragColor=c;}";
         const auto shader = [&](GLenum type, const char* text) {
@@ -176,6 +178,7 @@ struct WindowPresenter::Impl {
         source_scale = glGetUniformLocation(program, "scale");
         overlay_area = glGetUniformLocation(program, "hudArea");
         overlay_enabled = glGetUniformLocation(program, "hasHud");
+        overlay_dense = glGetUniformLocation(program, "denseHud");
         source_flipped = glGetUniformLocation(program, "flipped");
         source_rgb565 = glGetUniformLocation(program, "rgb565");
         glGenTextures(1, &source_texture);
@@ -382,10 +385,12 @@ bool WindowPresenter::Present(const std::shared_ptr<EglSurfaceResources>& source
         glActiveTexture(GL_TEXTURE1);
         p.Texture(p.overlay_texture);
         if (!overlay.rgba8.empty()) {
+            const auto overlay_width = overlay.width != 0 ? overlay.width : overlay.area.width;
+            const auto overlay_height = overlay.height != 0 ? overlay.height : overlay.area.height;
+            glUniform1i(p.overlay_dense, overlay_width != overlay.area.width || overlay_height != overlay.area.height);
             if (p.overlay_generation != overlay.generation) {
-                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, static_cast<GLsizei>(overlay.area.width),
-                             static_cast<GLsizei>(overlay.area.height), 0, GL_RGBA, GL_UNSIGNED_BYTE,
-                             overlay.rgba8.data());
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, static_cast<GLsizei>(overlay_width),
+                             static_cast<GLsizei>(overlay_height), 0, GL_RGBA, GL_UNSIGNED_BYTE, overlay.rgba8.data());
                 p.overlay_generation = overlay.generation;
             }
             glUniform4f(p.overlay_area, static_cast<float>(overlay.area.x), static_cast<float>(overlay.area.y),

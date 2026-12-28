@@ -9,6 +9,9 @@ namespace ogplay::hal::macos {
 // `nswindow` is SDL's Cocoa window pointer, null when the backend has none (borders are then zero).
 [[nodiscard]] WindowBorders GameWindowBorders(void* nswindow) noexcept;
 
+// Pixels per point of the screen the window is on, the scale of the GPU target's layer; 1 without a window.
+[[nodiscard]] double GameWindowScale(void* nswindow) noexcept;
+
 // Launcher-styled close confirmation over the dimmed game window. Blocks the AppKit owner; true only when the
 // user chose to close. Throws without a window.
 [[nodiscard]] bool ShowCloseDialog(void* nswindow, const CloseConfirmation& text);

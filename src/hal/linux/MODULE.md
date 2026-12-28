@@ -28,6 +28,7 @@ Android 复用本目录的公共 POSIX 实现，修改时须同时兼容 Bionic�
   Cairo/Pango 按 `../close_dialog_style.h` 绘制遮罩与卡片，不读回游戏画面；拉丁字体用 `data/fonts` 的 SN Pro，经 fontconfig 加入本进程，
   缺失时为系统无衬线体。模态期间暂停相对鼠标模式；
   默认选中取消，Tab 或左右键切换，回车或空格选择，Esc 或再次请求关闭取消，忽略键盘自动重复。
+- `host_text.cpp`：Pango/Cairo 实现的 `RasterizeHostText`，不需要显示连接；`typesetter.h` 与关闭确认框共用。未装中日韩字体时由 Pango 画缺字框。
 - `host_resolver.cpp`：glibc 的 `ResolveCancellable` 使用 getaddrinfo_a(GAI_NOWAIT)，以 10 ms 间隔检查完成和取消；gai_cancel 无法中止已执行的 NSS 查询时，完成通知持有请求并最终释放，不阻塞取消方。Bionic 无 getaddrinfo_a，由 `hal/android` 保持同步路径。
 - `host_trust.cpp`：Linux 与 Android 的 `VerifyServerChainWithHostRoots`，OpenSSL 按下条载入的系统信任根校验。
 - Linux 系统信任优先读取 SSL_CERT_FILE 与 SSL_CERT_DIR（冒号分隔目录），再依次尝试 Debian、RHEL、通用 cert.pem、Fedora ca-trust、openSUSE 的证书包；成功加载总包后不再扫描两个系统 CA 目录。Android cacerts 与系统路径顺序不变。首次加载以 hal.tls.roots 记录根数量与来源。

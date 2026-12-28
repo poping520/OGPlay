@@ -46,6 +46,20 @@ constexpr auto kText = std::to_array<Entry>({
     {UiText::pick_data_dir, {"选择游戏数据包目录", "Choose Game Data Folder", "選擇遊戲資料包資料夾", "ゲームデータフォルダを選択", "게임 데이터 폴더 선택", "Выберите папку с данными игры", "Elige la carpeta de datos del juego", "Escolha a pasta de dados do jogo", "Choisir le dossier de données du jeu"}},
     {UiText::pick_apk, {"选择 APK 或游戏压缩包", "Choose an APK or game archive", "選擇 APK 或遊戲壓縮檔", "APK またはゲームのアーカイブを選択", "APK 또는 게임 압축 파일 선택", "Выберите APK или архив с игрой", "Elige un APK o un archivo comprimido del juego", "Escolha um APK ou um arquivo compactado do jogo", "Choisir un APK ou une archive de jeu"}},
     {UiText::key_editor_window_title, {"OGPlay 按键设置", "OGPlay Key Settings", "OGPlay 按鍵設定", "OGPlay キー設定", "OGPlay 키 설정", "OGPlay — настройка клавиш", "OGPlay: configuración de teclas", "OGPlay – Configuração de teclas", "OGPlay – Configuration des touches"}},
+    {UiText::hint_hide, {"隐藏提示", "Hide", "隱藏提示", "ヒントを隠す", "안내 숨기기", "Скрыть", "Ocultar", "Ocultar", "Masquer"}},
+    {UiText::hint_key_settings, {"按键设置", "Keys", "按鍵設定", "キー設定", "키 설정", "Клавиши", "Teclas", "Teclas", "Touches"}},
+    {UiText::hint_fullscreen, {"全屏", "Full Screen", "全螢幕", "全画面", "전체 화면", "Весь экран", "Pantalla completa", "Tela cheia", "Plein écran"}},
+    {UiText::hint_lock_mouse, {"锁定鼠标", "Lock Mouse", "鎖定滑鼠", "マウスをロック", "마우스 잠금", "Захватить мышь", "Bloquear ratón", "Travar mouse", "Capturer la souris"}},
+    {UiText::hint_free_mouse, {"放开鼠标", "Free Mouse", "放開滑鼠", "ロックを解除", "잠금 해제", "Отпустить мышь", "Liberar ratón", "Soltar mouse", "Libérer la souris"}},
+    {UiText::hint_no_lock_key, {"未设置鼠标锁定键", "No Mouse Lock Key", "未設定滑鼠鎖定鍵", "マウスのロックキー未設定", "마우스 잠금 키 없음", "Клавиша захвата мыши не задана", "Sin tecla para bloquear el ratón", "Sem tecla para travar o mouse", "Aucune touche pour capturer la souris"}},
+    {UiText::hint_mode, {"模式", "Mode", "模式", "モード", "모드", "Режим", "Modo", "Modo", "Mode"}},
+    {UiText::hint_space, {"空格", "Space", "空白", "スペース", "스페이스", "Пробел", "Espacio", "Espaço", "Espace"}},
+    {UiText::hint_mouse, {"鼠标", "Mouse", "滑鼠", "マウス", "마우스", "Мышь", "Ratón", "Mouse", "Souris"}},
+    {UiText::hint_mouse_left, {"左键", "LMB", "左鍵", "左クリック", "좌클릭", "ЛКМ", "Clic izq.", "Clique esq.", "Clic gauche"}},
+    {UiText::hint_mouse_right, {"右键", "RMB", "右鍵", "右クリック", "우클릭", "ПКМ", "Clic der.", "Clique dir.", "Clic droit"}},
+    {UiText::hint_mouse_middle, {"中键", "MMB", "中鍵", "中クリック", "휠 클릭", "СКМ", "Clic central", "Clique central", "Clic central"}},
+    {UiText::hint_mouse_side, {"侧键", "Side", "側鍵", "サイド", "사이드", "Боковая", "Lateral", "Lateral", "Latéral"}},
+    {UiText::hint_wheel, {"滚轮", "Wheel", "滾輪", "ホイール", "휠", "Колесо", "Rueda", "Roda", "Molette"}},
 });
 // clang-format on
 

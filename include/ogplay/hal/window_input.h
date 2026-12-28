@@ -128,6 +128,15 @@ struct DisplayRect final {
 [[nodiscard]] DisplayRect FitDisplayRect(std::uint32_t source_width, std::uint32_t source_height,
                                          std::uint32_t target_width, std::uint32_t target_height);
 
+// A picture over the presented frame. `area` is in frame pixels; the picture itself may be denser, up to one pixel per
+// output pixel.
+struct FrameOverlay final {
+    DisplayRect area;
+    std::vector<std::uint8_t> rgba8;  // top-left, premultiplied, transparent background
+    std::uint64_t generation{};
+    std::uint32_t width{}, height{};  // of the picture; zero: as large as `area`
+};
+
 struct MappedDisplayPoint final {
     float x{};
     float y{};
@@ -244,6 +253,10 @@ public:
 
     virtual bool CpuPresentationReady() const { return true; }
     virtual void PresentRgba8(std::span<const std::uint8_t> pixels, std::uint32_t width, std::uint32_t height) = 0;
+    // The size a frame of these dimensions is shown at, in output pixels; empty while there is no window to show it.
+    [[nodiscard]] virtual DisplayRect ShownFrame(std::uint32_t width, std::uint32_t height) const = 0;
+    // Shown over every frame PresentRgba8 presents from now on; null removes it.
+    virtual void SetFrameOverlay(std::shared_ptr<const FrameOverlay> overlay) = 0;
 };
 
 [[nodiscard]] std::unique_ptr<WindowInput> CreateSdlWindowInput(VideoBackend backend = VideoBackend::automatic);

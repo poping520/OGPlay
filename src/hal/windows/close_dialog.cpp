@@ -1,4 +1,5 @@
 #include "game_window.h"
+#include "launcher_font.h"
 
 #include "../close_dialog_style.h"
 #include "ogplay/hal/clock.h"
@@ -30,7 +31,6 @@ using namespace close_dialog;
 using namespace close_dialog::desktop;
 
 constexpr float kUnbounded = 10000.0F;
-constexpr const wchar_t* kFace = L"SN Pro";
 constexpr UINT_PTR kAnimationTimer = 1;
 
 constexpr int kNoButton = -1;
@@ -39,16 +39,6 @@ constexpr int kCloseButton = 1;
 
 void Check(const HRESULT result, const char* const operation) {
     if (FAILED(result)) throw std::runtime_error(std::string(operation) + " failed: " + std::to_string(result));
-}
-
-std::wstring Wide(const std::string_view text) {
-    if (text.empty()) return {};
-    const auto size =
-        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0);
-    if (size == 0) throw std::invalid_argument("close confirmation text is not UTF-8");
-    std::wstring result(static_cast<std::size_t>(size), L'\0');
-    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), result.data(), size);
-    return result;
 }
 
 ATOM RegisterDialogClass(const wchar_t* const name, const WNDPROC procedure, const HBRUSH background) {
@@ -217,35 +207,14 @@ private:
         D2D1_RECT_F bounds{};  // relative to the card
     };
 
-    // The launcher's Latin face, staged with the runtime data. Older systems that cannot load a variable font from a
-    // file, and a missing file, leave the collection empty: Segoe UI then stands in.
-    [[nodiscard]] ComPtr<IDWriteFontCollection1> LoadFace() const {
-        ComPtr<IDWriteFactory5> factory;
-        ComPtr<IDWriteFontFile> file;
-        ComPtr<IDWriteFontSetBuilder1> builder;
-        ComPtr<IDWriteFontSet> set;
-        ComPtr<IDWriteFontCollection1> fonts;
-        UINT32 index{};
-        BOOL found{};
-        const auto path = HostExecutableDirectory() / L"data" / L"fonts" / L"sn-pro-wght.ttf";
-        if (FAILED(write_factory_.As(&factory)) ||
-            FAILED(factory->CreateFontFileReference(path.c_str(), nullptr, file.GetAddressOf())) ||
-            FAILED(factory->CreateFontSetBuilder(builder.GetAddressOf())) || FAILED(builder->AddFontFile(file.Get())) ||
-            FAILED(builder->CreateFontSet(set.GetAddressOf())) ||
-            FAILED(factory->CreateFontCollectionFromFontSet(set.Get(), fonts.GetAddressOf())) ||
-            FAILED(fonts->FindFamilyName(kFace, &index, &found)) || !found)
-            return {};
-        return fonts;
-    }
-
     // One line, cut with an ellipsis at `room`; with `line` set, wrapped at `room` in lines of that height.
     [[nodiscard]] Text Set(const std::string_view value, const float size, const DWRITE_FONT_WEIGHT weight,
                            const float room, const float line = 0.0F) const {
         // The wording's locale makes DirectWrite fall back to that language's face for CJK (Microsoft YaHei UI for
         // zh-CN, JhengHei for zh-TW, Yu Gothic for ja, Malgun Gothic for ko).
-        const auto locale = Wide(text_.language.empty() ? std::string_view("zh-CN") : text_.language);
+        const auto locale = WideText(text_.language.empty() ? std::string_view("zh-CN") : text_.language);
         ComPtr<IDWriteTextFormat> format;
-        Check(write_factory_->CreateTextFormat(face_ != nullptr ? kFace : L"Segoe UI", face_.Get(), weight,
+        Check(write_factory_->CreateTextFormat(face_ != nullptr ? kLauncherFace : L"Segoe UI", face_.Get(), weight,
                                                DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size,
                                                locale.c_str(), format.GetAddressOf()),
               "IDWriteFactory::CreateTextFormat");
@@ -260,7 +229,7 @@ private:
             const DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
             Check(format->SetTrimming(&trimming, ellipsis.Get()), "IDWriteTextFormat::SetTrimming");
         }
-        const auto wide = Wide(value);
+        const auto wide = WideText(value);
         Text text;
         Check(write_factory_->CreateTextLayout(wide.c_str(), static_cast<UINT32>(wide.size()), format.Get(), room,
                                                kUnbounded, text.layout.GetAddressOf()),
@@ -278,7 +247,7 @@ private:
         Check(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
                                   reinterpret_cast<IUnknown**>(write_factory_.GetAddressOf())),
               "DWriteCreateFactory");
-        face_ = LoadFace();
+        face_ = LoadLauncherFace(write_factory_.Get());
 
         const auto window_width = static_cast<float>(area.right - area.left) / density;
         const auto window_height = static_cast<float>(area.bottom - area.top) / density;
@@ -360,8 +329,8 @@ private:
                                       (std::max)(work.top, work.bottom - card_height));
         size_ = {card_width + margin * 2, card_height + margin * 2};
         position_ = {left - margin, top - margin};
-        dialog_ = CreateWindowExW(WS_EX_LAYERED, MAKEINTRESOURCEW(dialog_class), Wide(text_.title).c_str(), WS_POPUP,
-                                  position_.x, position_.y, size_.cx, size_.cy, owner_, nullptr,
+        dialog_ = CreateWindowExW(WS_EX_LAYERED, MAKEINTRESOURCEW(dialog_class), WideText(text_.title).c_str(),
+                                  WS_POPUP, position_.x, position_.y, size_.cx, size_.cy, owner_, nullptr,
                                   GetModuleHandleW(nullptr), this);
         if (dialog_ == nullptr) throw std::runtime_error("Cannot create close confirmation window");
         canvas_ = std::make_unique<Canvas>(size_);

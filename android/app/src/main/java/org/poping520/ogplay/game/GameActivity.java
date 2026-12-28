@@ -124,6 +124,13 @@ public final class GameActivity extends SDLActivity {
         return arguments != null ? arguments : new String[0];
     }
 
+    /** Text for the key hints (hal/android/host_text.cpp), called on the SDL thread; see HostText.mask. */
+    @SuppressWarnings("unused")
+    public Object[] textMask(byte[] text, float pixels, int weight, byte[] language) {
+        return HostText.mask(this, new String(text, StandardCharsets.UTF_8), pixels, weight,
+                new String(language, StandardCharsets.UTF_8));
+    }
+
     /**
      * The native close confirmation (hal/android/close_dialog.cpp), called on the SDL thread, which waits for the
      * player. texts holds UTF-8: title, game name, message, close, cancel, library, language tag; icon is a square

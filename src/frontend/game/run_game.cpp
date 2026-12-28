@@ -1024,12 +1024,29 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
         };
         Write(mcp_manual_step ? "OGPlay: APK guest execution started in MCP manual-step mode.\n"
                               : "OGPlay: APK guest execution started; close the window to stop.\n");
-        // F1 hints are drawn on a host copy; the guest frame and MCP/editor snapshots stay clean.
+        // F1 hints are a picture of their own over the frame; the guest frame and MCP/editor snapshots stay clean.
         HostShortcutFilter host_keys;
         HostTextKeyFilter host_text_keys;
         bool hints_visible{};
+        const HintWords hint_words{
+            .language = app::UiLanguageTag(language),
+            .hide = app::Text(language, app::UiText::hint_hide),
+            .key_settings = app::Text(language, app::UiText::hint_key_settings),
+            .fullscreen = app::Text(language, app::UiText::hint_fullscreen),
+            .lock_mouse = app::Text(language, app::UiText::hint_lock_mouse),
+            .free_mouse = app::Text(language, app::UiText::hint_free_mouse),
+            .no_lock_key = app::Text(language, app::UiText::hint_no_lock_key),
+            .mode = app::Text(language, app::UiText::hint_mode),
+            .space = app::Text(language, app::UiText::hint_space),
+            .mouse = app::Text(language, app::UiText::hint_mouse),
+            .mouse_left = app::Text(language, app::UiText::hint_mouse_left),
+            .mouse_right = app::Text(language, app::UiText::hint_mouse_right),
+            .mouse_middle = app::Text(language, app::UiText::hint_mouse_middle),
+            .mouse_side = app::Text(language, app::UiText::hint_mouse_side),
+            .wheel = app::Text(language, app::UiText::hint_wheel),
+        };
         SavedArea fps_area;
-        std::vector<std::uint8_t> hint_frame;
+        std::vector<std::uint8_t> fps_frame;
         // A look binding holds the pointer in relative mode while the guest runs normally; editing,
         // suspension, background and failure give the cursor back.
         bool pointer_relative{};
@@ -1081,10 +1098,13 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
         const auto drop_handoff_frame = [&] {
             if (handoff_frame) guest->RecycleFrame(std::move(*std::exchange(handoff_frame, std::nullopt)));
         };
+        // The hints without the counter, whose figures change twice a second.
+        gles::PresentationOverlay hint_picture;
+        hal::DisplayRect hint_shown;
+        std::string hint_key;
         std::string overlay_text;
         std::uint32_t overlay_width{}, overlay_height{};
         bool overlay_hints{};
-        std::string overlay_hint_key;
         std::optional<std::uint64_t> freeze_sequence;
         std::uint64_t freeze_requested_ns{};
         const auto freeze_capture_pending = [&] {
@@ -1093,43 +1113,80 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
             const auto pixels = mcp_frames->PixelSequence();
             return !metadata || pixels == 0 || pixels < metadata->sequence;
         };
+        const auto sync_overlay = [&] {
+            bool changed = overlay_text != fps_text || overlay_width != guest_width || overlay_height != guest_height ||
+                           overlay_hints != hints_visible;
+            if (hints_visible) {
+                // Without a window to show it the picture stays as it is.
+                auto shown = window->ShownFrame(guest_width, guest_height);
+                if (shown.width == 0) shown = hint_shown;
+                if (shown.width == 0) shown = {0, 0, guest_width, guest_height};
+                const auto hints = control_mapper.Hints();
+                const auto pointer = PointerHintFor(control_mapper, hint_words);
+                std::string key(control_mapper.Mode());
+                if (pointer) {
+                    key += pointer->locked ? ":locked" : ":free";
+                    for (const auto& lock : pointer->keys)
+                        key += ":" + lock;
+                }
+                for (const auto& hint : hints) {
+                    key += ":" + hint.zone.name + ":" + std::to_string(hint.zone.center_x) + ":" +
+                           std::to_string(hint.zone.center_y) + ":" + std::to_string(hint.zone.half_width) + ":" +
+                           std::to_string(hint.zone.half_height) + ":" + std::to_string(hint.zone.circle) + ":" +
+                           std::to_string(hint.stick) + ":" + std::to_string(hint.swipe) + ":" +
+                           std::to_string(hint.swipe_x) + ":" + std::to_string(hint.swipe_y);
+                    for (const auto& source : hint.sources)
+                        key += ":" + input::FormatInputSource(source);
+                }
+                if (changed || shown.width != hint_shown.width || shown.height != hint_shown.height ||
+                    key != hint_key) {
+                    if (hint_picture.rgba8.empty() || overlay_width != guest_width || overlay_height != guest_height ||
+                        shown.width != hint_shown.width || shown.height != hint_shown.height || key != hint_key) {
+                        try {
+                            hint_picture =
+                                ControlHintsTexture(guest_width, guest_height, shown.width, shown.height, hints,
+                                                    hint_words, control_mapper.Mode(), pointer, fps_corner);
+                        } catch (const std::exception& error) {
+                            hints_visible = false;
+                            logger.Write(base::LogLevel::error, "frontend.run_apk.key_hints",
+                                         "cannot draw the key hints", {}, {{"reason", std::string(error.what())}},
+                                         kUnrestrictedLog);
+                        }
+                        hint_shown = shown;
+                        hint_key = std::move(key);
+                    }
+                    changed = true;
+                }
+            }
+            if (!hints_visible) hint_picture = {};
+            if (!changed) return;
+            overlay_text = fps_text;
+            overlay_width = guest_width;
+            overlay_height = guest_height;
+            overlay_hints = hints_visible;
+            std::shared_ptr<gles::PresentationOverlay> overlay;
+            if (hints_visible) {
+                overlay = std::make_shared<gles::PresentationOverlay>(hint_picture);
+                overlay->generation = ++overlay_generation;
+                if (fps_corner) AddFrameRate(*overlay, fps_text, *fps_corner);
+            }
+            // The CPU path draws a counter without hints into the frame itself.
+            window->SetFrameOverlay(overlay);
+            if (!direct_presentation) return;
+            if (!overlay)
+                overlay = std::make_shared<gles::PresentationOverlay>(
+                    fps_corner
+                        ? FrameRateTexture(guest_width, guest_height, fps_text, *fps_corner, ++overlay_generation)
+                        : gles::PresentationOverlay{});
+            direct_presentation->SetOverlay(std::move(overlay));
+        };
         const auto sync_direct_presentation = [&] {
             if (!direct_presentation) return;
             std::string reason;
             if (host_background || mcp_lifecycle != agent::McpLifecycleState::running)
                 reason = "background_or_suspended";
             direct_presentation->SetConsumer(std::move(reason));
-            std::string hint_key;
-            std::vector<input::ControlHint> hints;
-            if (hints_visible) {
-                hints = control_mapper.Hints();
-                hint_key = std::string(control_mapper.Mode()) + ":" + PointerHintLine(control_mapper);
-                for (const auto& hint : hints) {
-                    hint_key += ":" + hint.zone.name + ":" + std::to_string(hint.zone.center_x) + ":" +
-                                std::to_string(hint.zone.center_y) + ":" + std::to_string(hint.zone.half_width) + ":" +
-                                std::to_string(hint.zone.half_height) + ":" + std::to_string(hint.zone.circle) + ":" +
-                                std::to_string(hint.stick) + ":" + std::to_string(hint.swipe) + ":" +
-                                std::to_string(hint.swipe_x) + ":" + std::to_string(hint.swipe_y);
-                    for (const auto& source : hint.sources)
-                        hint_key += ":" + input::FormatInputSource(source);
-                }
-            }
-            if (overlay_text != fps_text || overlay_width != guest_width || overlay_height != guest_height ||
-                overlay_hints != hints_visible || overlay_hint_key != hint_key) {
-                overlay_text = fps_text;
-                overlay_width = guest_width;
-                overlay_height = guest_height;
-                overlay_hints = hints_visible;
-                overlay_hint_key = std::move(hint_key);
-                auto overlay =
-                    hints_visible ? ControlHintsTexture(guest_width, guest_height, hints, control_mapper.Mode(),
-                                                        PointerHintLine(control_mapper), fps_corner, fps_text,
-                                                        ++overlay_generation)
-                    : fps_corner
-                        ? FrameRateTexture(guest_width, guest_height, fps_text, *fps_corner, ++overlay_generation)
-                        : gles::PresentationOverlay{};
-                direct_presentation->SetOverlay(std::make_shared<gles::PresentationOverlay>(std::move(overlay)));
-            }
+            sync_overlay();
         };
         const auto present_latest = [&] {
             sync_direct_presentation();
@@ -1152,7 +1209,7 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                 }
                 if (direct_presentation->OwnsWindow()) {
                     // CPU overlay composition resumes from a fresh fallback frame.
-                    std::vector<std::uint8_t>{}.swap(hint_frame);
+                    std::vector<std::uint8_t>{}.swap(fps_frame);
                     if (auto frame = guest->TakeLatestFrame()) {
                         if (frame->consumer_only) {
                             PublishPresentedFrame(mcp_frames.get(), std::move(*frame), *guest);
@@ -1206,20 +1263,13 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                 guest_height = frame->height;
                 control_mapper.SetSurface(guest_width, guest_height);
                 // Overlays go on the presented picture only: MCP captures and the recycled frame stay clean.
-                if (hints_visible || (fps_corner && frame->shared_rgba8)) {
-                    hint_frame.assign(frame->Pixels().begin(), frame->Pixels().end());
-                    std::uint32_t hints_top{};
-                    if (fps_corner) {
-                        DrawFrameRate(hint_frame, frame->width, frame->height, fps_text, *fps_corner);
-                        if (*fps_corner == ScreenCorner::top_left) {
-                            const auto area = FrameRateArea(frame->width, frame->height, fps_text, *fps_corner);
-                            hints_top = area.y + area.height;
-                        }
-                    }
-                    if (hints_visible)
-                        DrawControlHints(hint_frame, frame->width, frame->height, control_mapper.Hints(),
-                                         control_mapper.Mode(), PointerHintLine(control_mapper), hints_top);
-                    window->PresentRgba8(hint_frame, frame->width, frame->height);
+                sync_overlay();
+                if (hints_visible) {
+                    window->PresentRgba8(frame->Pixels(), frame->width, frame->height);  // under the overlay
+                } else if (fps_corner && frame->shared_rgba8) {
+                    fps_frame.assign(frame->Pixels().begin(), frame->Pixels().end());
+                    DrawFrameRate(fps_frame, frame->width, frame->height, fps_text, *fps_corner);
+                    window->PresentRgba8(fps_frame, frame->width, frame->height);
                 } else if (fps_corner) {
                     // The frame is ours: draw on it and put back the few rows the counter covers.
                     fps_area.Save(frame->rgba8, frame->width,

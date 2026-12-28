@@ -24,7 +24,13 @@ public:
     [[nodiscard]] ogplay::hal::AudioStreamConfig Config() const override {
         return {48000U, 2U, ogplay::hal::AudioSampleFormat::signed_16_le};
     }
-    [[nodiscard]] bool IsStarted() const override { return started_; }
+
+    [[nodiscard]] bool IsStarted() const override {
+        ++checks_;
+        return started_;
+    }
+
+    [[nodiscard]] unsigned Checks() const { return checks_; }
     [[nodiscard]] std::uint64_t QueuedFrames() const override {
         return queued_frames_.load(std::memory_order_relaxed);
     }
@@ -42,7 +48,8 @@ public:
 
 private:
     bool fail_submit_{};
-    bool started_{};
+    std::atomic<bool> started_{};
+    mutable std::atomic<unsigned> checks_{};
     std::atomic<std::uint32_t> submits_{};
     std::atomic<std::uint64_t> queued_frames_{};
 };
@@ -162,7 +169,6 @@ TEST_CASE("session audio pump preserves mixer failures") {
 
 TEST_CASE("session audio pump suspends realtime submit") {
     FakeAudioOutput output;
-    output.Start();
     ogplay::session::AudioOutputPump pump(
         [](const std::span<std::int16_t> buffer, const std::uint32_t) {
             buffer[0] = 2;
@@ -170,18 +176,42 @@ TEST_CASE("session audio pump suspends realtime submit") {
             return 1U;
         },
         &output, 48000U, 2U);
-    pump.StartRealtime();
-    const auto deadline =
-        std::chrono::steady_clock::now() + std::chrono::seconds(2);
-    while (output.Submits() == 0U &&
-           std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    const auto wait_until = [](auto condition) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (!condition()) {
+            if (std::chrono::steady_clock::now() >= deadline) return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return true;
+    };
+    SUBCASE("Running device") {
+        output.Start();
+        pump.StartRealtime();
+        REQUIRE(wait_until([&] { return output.Submits() > 0U; }));
+        pump.SetSuspended(true);
+        REQUIRE(wait_until([&] { return !output.IsStarted(); }));
+        const auto frozen = output.Submits();
+        const auto checks = output.Checks();
+        REQUIRE(wait_until([&] { return output.Checks() >= checks + 3; }));
+        CHECK(output.Submits() == frozen);
+        SUBCASE("Resume on the same worker") {}
+        SUBCASE("Restart worker while suspended") {
+            pump.Stop();
+            pump.StartRealtime();
+        }
+        pump.SetSuspended(false);
+        REQUIRE(wait_until([&] { return output.IsStarted() && output.Submits() > frozen; }));
     }
-    REQUIRE(output.Submits() > 0U);
-    pump.SetSuspended(true);
-    const auto frozen = output.Submits();
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    CHECK(output.Submits() == frozen);
+    SUBCASE("Never started") {
+        pump.SetSuspended(true);
+        pump.StartRealtime();
+        REQUIRE(wait_until([&] { return output.Checks() >= 3; }));
+        pump.SetSuspended(false);
+        const auto checks = output.Checks();
+        REQUIRE(wait_until([&] { return output.Checks() >= checks + 3; }));
+        CHECK_FALSE(output.IsStarted());
+        CHECK(output.Submits() == 0U);
+    }
     pump.Stop();
 }
 

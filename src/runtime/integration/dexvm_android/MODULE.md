@@ -462,8 +462,8 @@ WMS 在单逻辑显示上管理应用窗口、子窗口及 Toast 的 frame、层
 期间丢弃新输入，关闭后触摸从下一次 DOWN 恢复。焦点变化走现有 WMS 回调。
 同 app token 的 base application 放在既有 Dialog 之下，子窗口沿所属根窗口排序。
 本地服务前台通知按 token 和 ComponentName 验证，非零 id 配 null 通知抛 IAE；通知展示调用 RecordUiDegraded。
-AMS 结束 Activity 时先隐藏其 app token，再调度 pause、stop 和 destroy。宿主关闭沿 suspend 隐藏
-栈中 token，完成 pause、保存状态及 stop 后结束进程。WMS 仅向仍登记的窗口派发焦点变化。
+AMS 结束 Activity 时先隐藏其 app token，再调度 pause、stop 和 destroy。宿主关闭沿 suspend 先调度 pause，
+再隐藏栈中 token，完成 pause、保存状态及 stop 后结束进程。WMS 仅向仍登记的窗口派发焦点变化。
 ROM 自己测量、定位和绘制 View。PopupWindow 的锚点与 gravity 是 WindowSession 的布局输入。
 系统 inset 为零，窗口动画缩放为零。多显示、系统装饰和非单位窗口矩阵超出支持范围。
 显示宽高变化先取消当前触摸捕获，再更新 WMS 几何并经 IWindow.resized 请求 ROM relayout。

@@ -494,6 +494,25 @@ TEST_CASE("P3 AMS singleTop reuses the Activity below a finishing caller") {
     CHECK_FALSE(x.f.context->exit_requested.load());
 }
 
+TEST_CASE("P3 AMS suspend and shutdown schedule pause before focus loss and wait for pause confirmation") {
+    Fixture x;
+    x.Start();
+    x.Resumed();
+    const auto token = x.Top();
+    x.AddFocusedWindow(token);
+    x.trace->calls.clear();
+    SUBCASE("Suspend") {
+        RequestRomActivitySuspend(x.f.vm, x.f.context, true);
+    }
+    SUBCASE("Host shutdown") {
+        QueueAndroidActivityRequest(*x.f.context, {DexVmAndroidContext::HostActivityRequest::Kind::shutdown, {}, {}});
+        PumpAndroidHostRequests(x.f.vm, x.f.context);
+    }
+    CHECK(x.trace->calls == std::vector<std::string>{"schedulePauseActivity", "focusLost"});
+    x.Paused(token);
+    CHECK(x.trace->calls == std::vector<std::string>{"schedulePauseActivity", "focusLost", "scheduleStopActivity"});
+}
+
 TEST_CASE("P3 AMS host shutdown waits for stop confirmation and keeps the Activity") {
     Fixture x;
     x.Start();

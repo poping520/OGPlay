@@ -31,12 +31,7 @@ void AudioOutputPump::StartRealtime() {
     worker_ = std::jthread([this](const std::stop_token stop) {
         while (!stop.stop_requested()) {
             try {
-                if (device_failed_.load(std::memory_order_relaxed) || suspended_.load(std::memory_order_relaxed) ||
-                    output_ == nullptr || !output_->IsStarted()) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
-                    continue;
-                }
-                PumpRealtimeOnce();
+                if (RealtimeDeviceReady()) PumpRealtimeOnce();
                 std::this_thread::sleep_for(std::chrono::milliseconds(2));
             } catch (...) {
                 RecordWorkerFailure(std::current_exception());
@@ -44,6 +39,27 @@ void AudioOutputPump::StartRealtime() {
             }
         }
     });
+}
+
+bool AudioOutputPump::RealtimeDeviceReady() {
+    if (!output_) return false;
+    try {
+        if (suspended_.load(std::memory_order_relaxed)) {
+            if (output_->IsStarted()) {
+                output_->Stop();
+                stopped_for_suspend_ = true;
+            }
+            return false;
+        }
+        if (stopped_for_suspend_) {
+            output_->Start();
+            stopped_for_suspend_ = false;
+        }
+        return output_->IsStarted();
+    } catch (...) {
+        device_failed_.store(true, std::memory_order_relaxed);
+        throw;
+    }
 }
 
 void AudioOutputPump::RecordWorkerFailure(std::exception_ptr failure) noexcept {

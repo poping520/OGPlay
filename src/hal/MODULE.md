@@ -184,7 +184,8 @@
   加载与解析失败返回 nullptr，句柄不卸载，函数指针到进程退出前保持有效。
 - `hal::GraphicsPresenter`：不暴露 SDL/EGL/平台句柄的 drawable 与 present 契约。
 - `hal::AudioOutput`：格式、启动停止、帧队列与交错样本提交契约。
-- `hal::CreateSdlAudioOutput`：按受检 stream config 打开 SDL3 默认播放设备；支持显式 dummy
+- `hal::CreateSdlAudioOutput`：按受检 stream config 打开 SDL3 默认播放设备并暂停，
+  Stop 关闭设备并保留流和排队数据，Start 在关闭后重新打开设备。支持显式 dummy
   backend 契约测试，提交前后均以完整 frame 计量队列，不暴露 SDL 类型。
 - `hal::FromChars`：locale-free 浮点解析，契约对齐 `std::from_chars` 的 general/hex。
   macOS 15 的 libc++ 未导出浮点 `from_chars` 符号，因此 macOS HAL 走 `strtof_l`/

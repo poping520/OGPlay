@@ -73,9 +73,10 @@ guest 主线程在独立宿主线程持续执行 ROM Looper.loop。session 提�
 - `Session::OpenEmpty/Close/State/Step/UntilFrame/Pause/Resume`：确定性会话原语。
 - `AndroidAppProcess` 将 context 的 primary output 帧数/采样率经 boundary 构造选项注入
   OpenSL PCM 预取配置，与 ROM AudioSystem 设备参数同源，不提供隐式默认。
-- `AudioOutputPump`：会话拥有的音频消费；实时 worker 按设备队列补 PCM，离线路径按
+- `AudioOutputPump`：会话拥有的音频消费；实时 worker 按设备队列补 PCM，挂起时关闭已启动的设备，
+  恢复时只重开由 pump 挂起时关闭的设备。离线路径按
   统一 Clock 差值换算帧数并保留不足一帧的余数。frontend 只注入 HAL 输出。设备
-  Submit/水位查询失败时置位 `DeviceFailed` 并停止继续提交。设备、mixer 和 callback
+  启停、Submit 或水位查询失败时置位 `DeviceFailed` 并停止继续提交。设备、mixer 和 callback
   异常统一先调用显式 FailureInterrupt 唤醒 producer，再保存原异常并交还主循环。
   未注入 `sound_resource_loader` 时默认走 `LoadEncodedAudioWindow`。
   MCP 手动步进按 lifecycle Clock tick 差推进离线混音；许可 step 正在执行且 PCM writer
@@ -153,7 +154,7 @@ native 清理失败仍继续关闭进程和 surface；前端保留运行首错�
 本地视频与软件 Canvas/EGL 通过各自的 ROM Surface 进入窗口合成器。
 
 ADR-0095/0115：进程 Stop 显式区分 host shutdown、guest exit 与运行 fault，
-退出事实优先。健康宿主关闭复用 AMS 的 suspend 路径，前台失焦、pause、保存状态、stop 并隐藏窗口和 Surface。
+退出事实优先。健康宿主关闭复用 AMS 的 suspend 路径，先调度 pause，再失焦、保存状态、stop 并隐藏窗口和 Surface。
 保存状态的时序由 ROM 决定，targetSdk 低于 Honeycomb 时在 onPause 前保存。
 所有 Activity 均收到 ROM 的 stop 确认且主队列空闲后，视为进程被杀。已 suspended 时不重复派发 pause 和 stop。
 等待预算为 API19 ActivityStack STOP_TIMEOUT（10 秒，按宿主稳定时钟计，独立于逐帧回调预算）。

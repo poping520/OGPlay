@@ -40,6 +40,7 @@ public:
 
 private:
     void PumpRealtimeOnce();
+    bool RealtimeDeviceReady();
     void RecordWorkerFailure(std::exception_ptr failure) noexcept;
 
     Mix mix_;
@@ -52,6 +53,7 @@ private:
     std::mutex failure_mutex_;
     std::exception_ptr worker_failure_;
     std::jthread worker_;
+    bool stopped_for_suspend_{};  // realtime worker only, survives worker restarts
     std::atomic<bool> suspended_{};
     bool manual_step_active_{};               // guarded by mutex_
     std::uint64_t manual_frames_advanced_{};  // deducted from later Clock allowance

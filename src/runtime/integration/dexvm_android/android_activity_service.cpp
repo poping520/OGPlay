@@ -691,19 +691,23 @@ void RequestRomActivitySuspend(dx::Interpreter& vm, const Context& context, bool
     if (s.suspended == suspend || (!suspend && s.host_closing)) return;
     s.suspended = suspend;
     if (suspend) {
-        EnsureVisibility(vm, context, s);
         const auto tokens = Tokens(s);
         const auto roots = vm.ProtectReferences(tokens);
         for (const auto token : tokens) {
-            if (!s.suspended) break;
+            if (!s.suspended) return;
             auto* r = Find(s, token);
             if (!r || r->destroying) continue;
             if (r->resumed || r->launching || r->pausing) {
                 r->suspend_stop_required = true;
                 Pause(vm, s, token);
-            } else {
-                Stop(vm, context, s, token);
             }
+        }
+        if (!s.suspended) return;
+        EnsureVisibility(vm, context, s);
+        for (const auto token : tokens) {
+            if (!s.suspended) return;
+            const auto* r = Find(s, token);
+            if (r && !r->resumed && !r->launching && !r->pausing) Stop(vm, context, s, token);
         }
     } else if (s.external_cover || s.pending.empty()) {
         Resume(vm, context, s);

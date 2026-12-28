@@ -70,28 +70,22 @@ public:
         if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
             throw SdlError("SDL_InitSubSystem(SDL_INIT_AUDIO)");
         }
-        initialized_ = true;
-        const SDL_AudioSpec spec{
-            SdlFormat(config.format), static_cast<int>(config.channels),
-            static_cast<int>(config.sample_rate)};
-        stream_ = SDL_OpenAudioDeviceStream(
-            SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
-        if (stream_ == nullptr) {
-            const auto error = SdlError("SDL_OpenAudioDeviceStream");
+        spec_ = {SdlFormat(config.format), static_cast<int>(config.channels), static_cast<int>(config.sample_rate)};
+        try {
+            stream_ = SDL_CreateAudioStream(&spec_, &spec_);
+            if (!stream_) throw SdlError("SDL_CreateAudioStream");
+            OpenPaused();
+        } catch (...) {
+            if (stream_) SDL_DestroyAudioStream(stream_);
             SDL_QuitSubSystem(SDL_INIT_AUDIO);
-            initialized_ = false;
-            throw error;
+            throw;
         }
     }
 
     ~SdlAudioOutput() override {
-        if (stream_ != nullptr) {
-            if (started_) {
-                static_cast<void>(SDL_PauseAudioStreamDevice(stream_));
-            }
-            SDL_DestroyAudioStream(stream_);
-        }
-        if (initialized_) SDL_QuitSubSystem(SDL_INIT_AUDIO);
+        Stop();
+        SDL_DestroyAudioStream(stream_);
+        SDL_QuitSubSystem(SDL_INIT_AUDIO);
     }
 
     [[nodiscard]] AudioStreamConfig Config() const override {
@@ -105,16 +99,16 @@ public:
     }
     void Start() override {
         if (started_) return;
-        if (!SDL_ResumeAudioStreamDevice(stream_)) {
-            throw SdlError("SDL_ResumeAudioStreamDevice");
+        if (!device_) OpenPaused();
+        if (!SDL_ResumeAudioDevice(device_)) {
+            const auto error = SdlError("SDL_ResumeAudioDevice");
+            Stop();
+            throw error;
         }
         started_ = true;
     }
     void Stop() override {
-        if (!started_) return;
-        if (!SDL_PauseAudioStreamDevice(stream_)) {
-            throw SdlError("SDL_PauseAudioStreamDevice");
-        }
+        if (device_) SDL_CloseAudioDevice(std::exchange(device_, 0));
         started_ = false;
     }
     void Submit(const std::span<const std::byte> interleaved_samples) override {
@@ -133,10 +127,24 @@ public:
     }
 
 private:
+    void OpenPaused() {
+        const auto device = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec_);
+        if (!device) throw SdlError("SDL_OpenAudioDevice");
+        // A new logical device is running. Pause before binding queued PCM.
+        const bool paused = SDL_PauseAudioDevice(device);
+        if (!paused || !SDL_BindAudioStream(device, stream_)) {
+            const auto error = SdlError(paused ? "SDL_BindAudioStream" : "SDL_PauseAudioDevice");
+            SDL_CloseAudioDevice(device);
+            throw error;
+        }
+        device_ = device;
+    }
+
     AudioStreamConfig config_;
     std::size_t frame_bytes_{};
     SDL_AudioStream* stream_{};
-    bool initialized_{};
+    SDL_AudioSpec spec_{};
+    SDL_AudioDeviceID device_{};
     bool started_{};
 };
 

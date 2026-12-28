@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <stdexcept>
+#include <vector>
 
 #include "ogplay/hal/audio.h"
 
@@ -20,12 +21,23 @@ TEST_CASE("SDL dummy audio output queues complete PCM frames") {
     CHECK(output->QueuedFrames() == 4U);
     CHECK_THROWS_AS(output->Submit(std::span{samples}.first(15U)),
                     std::invalid_argument);
+    const std::vector<std::byte> backlog(48000U * 4U);
+    output->Submit(backlog);
     output->Start();
     CHECK(output->IsStarted());
     output->Start();
     output->Stop();
     CHECK_FALSE(output->IsStarted());
+    const auto queued = output->QueuedFrames();
+    REQUIRE(queued > 0U);
     output->Stop();
+    output->Submit(samples);
+    CHECK(output->QueuedFrames() == queued + 4U);
+    output->Start();
+    CHECK(output->IsStarted());
+    output->Submit(samples);
+    output->Stop();
+    CHECK(output->QueuedFrames() > 0U);
 }
 
 TEST_CASE("SDL audio output rejects invalid stream configs") {

@@ -315,6 +315,39 @@ TEST_CASE("ROM BitmapDrawable ColorDrawable and ShapeDrawable draw into a Bitmap
     CHECK(Pixel(f, bitmap, 7, 2) == 0xff6fc851U);
 }
 
+TEST_CASE("ROM Canvas scaled bitmap dithers only on RGB_565 and preserves Paint flags") {
+    AndroidValueVm f;
+    const auto source = Bitmap(f, 2, 1);
+    const auto paint = f.New("Landroid/graphics/Paint;");
+    f.On(source, "setPixel", "(III)V", {V::Int(0), V::Int(0), Color(0xff18324a)});
+    f.On(source, "setPixel", "(III)V", {V::Int(1), V::Int(0), Color(0xffe9dbcb)});
+    f.On(source, "setDensity", "(I)V", {V::Int(100)});
+    for (bool reduced : {false, true}) {
+        std::array<std::array<std::uint32_t, 128>, 2> pixels{};
+        for (int enabled : {0, 1}) {
+            const auto target =
+                f.Static(kBitmap, "createBitmap", "(IILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;",
+                         {V::Int(16), V::Int(8),
+                          Enum(f, "Landroid/graphics/Bitmap$Config;", reduced ? "RGB_565" : "ARGB_8888")})
+                    .ref;
+            const auto canvas = Canvas(f, target);
+            const auto roots = f.vm.ProtectReferences(std::array{source, paint, target, canvas});
+            f.On(canvas, "setDensity", "(I)V", {V::Int(800)});
+            f.On(paint, "setDither", "(Z)V", {V::Int(enabled)});
+            const auto flags = f.On(paint, "getFlags", "()I").AsInt();
+            f.On(canvas, "drawBitmap", "(Landroid/graphics/Bitmap;FFLandroid/graphics/Paint;)V",
+                 {V::Ref(source), V::Float(0), V::Float(0), V::Ref(paint)});
+            CHECK(f.On(paint, "isDither", "()Z").AsInt() == enabled);
+            CHECK(f.On(paint, "getFlags", "()I").AsInt() == flags);
+            for (int i = 0; i < 128; ++i)
+                pixels[static_cast<std::size_t>(enabled)][static_cast<std::size_t>(i)] =
+                    Pixel(f, target, i % 16, i / 16);
+        }
+        CHECK(pixels[0].front() != pixels[0].back());
+        CHECK((pixels[0] != pixels[1]) == reduced);
+    }
+}
+
 TEST_CASE("ROM Canvas draws bitmap colors, transformed bitmaps, meshes and indexed vertices") {
     AndroidValueVm f;
     const auto target = Bitmap(f, 12, 6);

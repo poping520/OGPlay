@@ -88,7 +88,8 @@ TEST_CASE("frame loop only idle-sleeps when no guest frame was presented") {
 TEST_CASE("capped frame wait presents late readbacks before the next publication") {
     using ogplay::frontend::PresentCappedFramesUntil;
     std::uint64_t now{}, latest{}, published{}, superseded{};
-    std::vector<std::uint64_t> frames, times;
+    std::vector<std::uint64_t> frames, times, pumps;
+    ogplay::frontend::HostEventPumpGate gate{4'000'000};
     const auto publish = [&] {
         if (latest) ++superseded;
         latest = ++published;
@@ -104,6 +105,7 @@ TEST_CASE("capped frame wait presents late readbacks before the next publication
         },
         [] { return true; },
         [&](std::uint64_t ns) {
+            if (gate.ShouldPump(now)) pumps.push_back(now);
             CHECK(ns <= 1'000'000);
             CHECK(now + ns <= 5'500'000);
             const auto before = now;
@@ -113,6 +115,7 @@ TEST_CASE("capped frame wait presents late readbacks before the next publication
         });
     CHECK(frames == std::vector<std::uint64_t>{1, 2});
     CHECK(times == std::vector<std::uint64_t>{2'000'000, 4'100'000});
+    CHECK(pumps == std::vector<std::uint64_t>{0, 4'200'000});
     CHECK(superseded == 0);
     CHECK(now == 5'500'000);
 }

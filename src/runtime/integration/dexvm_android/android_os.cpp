@@ -1971,6 +1971,7 @@ Decl Declare_android_os_MessageQueue_Natives(const Context& context) {
             const auto depth = execution.ReleaseForBlocking(observe_blocking);
             const auto ready = [&] {
                 return queue->wake || queue->destroyed || context->scheduler_shutdown ||
+                       call.vm.ExecutionDeadlineExpired(queue->context_token) ||
                        call.vm.NativeSignalDeliverable(signal_thread) ||
                        (queue->context_token == 1U &&
                         (context->UptimeMillis() >= context->toast_deadline_millis.load() || context->AlarmDue() ||
@@ -1985,6 +1986,7 @@ Decl Declare_android_os_MessageQueue_Natives(const Context& context) {
             {
                 std::scoped_lock lock(context->scheduler_mutex);
                 queue->idling = timeout != 0;
+                queue->poll_looper = looper;
                 queue->poll_deadline_millis = timeout < 0 ? std::numeric_limits<std::int64_t>::max() : deadline;
             }
             context->scheduler_changed.notify_all();
@@ -1995,7 +1997,17 @@ Decl Declare_android_os_MessageQueue_Natives(const Context& context) {
                 });
             } else {
                 std::unique_lock lock(context->scheduler_mutex);
-                base::OffCpuWait([&] { return context->scheduler_changed.wait(lock, ready); });
+                while (!ready()) {
+                    const auto end = call.vm.ExecutionDeadlineNs(queue->context_token);
+                    if (!end) {
+                        base::OffCpuWait([&] { context->scheduler_changed.wait(lock); });
+                    } else {
+                        const auto ticks = hal::Clock::SteadyTimestampNs();
+                        if (ticks >= end) break;
+                        base::OffCpuWait(
+                            [&] { context->scheduler_changed.wait_for(lock, std::chrono::nanoseconds(end - ticks)); });
+                    }
+                }
             }
             bool stopped{};
             {
@@ -2012,6 +2024,7 @@ Decl Declare_android_os_MessageQueue_Natives(const Context& context) {
             }
             execution.ReacquireAfterBlocking(depth, observe_blocking);
             if (stopped) throw dx::DexVmError(dx::DexVmErrorReason::thread_stopped, "MessageQueue shutdown");
+            call.vm.CheckExecutionDeadline();
             // Like an epoll_wait interrupted on device: run the handlers, then
             // return to MessageQueue.next, which polls again.
             if (call.vm.NativeSignalDeliverable(signal_thread))

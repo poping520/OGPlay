@@ -155,10 +155,18 @@ struct PipeReadiness final {
     std::condition_variable changed;
     std::uint64_t generation{};
 
+    std::vector<std::weak_ptr<base::WaitEvent>> observers;
+
+    void NotifyObservers() {
+        for (const auto& weak : observers)
+            if (const auto event = weak.lock()) event->Notify();
+    }
+
     void Notify() {
         {
             std::scoped_lock lock(mutex);
             ++generation;
+            NotifyObservers();
         }
         changed.notify_all();
     }

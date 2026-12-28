@@ -19,7 +19,7 @@ build\windows-msvc\Release\ogplay-cli.exe run-apk <apk> --mcp
 等终端打印 `OGPlay: MCP ready at http://127.0.0.1:15971/mcp` 再发第一个工具调用。
 Agent 侧的端点是配死的，所以固定用 `--mcp`（端口 15971）；`--mcp-port <1..65535>`
 只在需要避开端口冲突时用，用了就得同步改 Agent 配置。两个开关互斥，端口被占会
-明确启动失败。
+明确启动失败。仅开 MCP 时仍可查看线程和 Java 栈，需要 DexVM 指令追踪时请同时加 `--diag`。
 
 Agent 里看不到这些工具，通常是会话没起来、已经退出，或端口与配置不一致。
 

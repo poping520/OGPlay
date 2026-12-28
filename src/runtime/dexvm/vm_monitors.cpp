@@ -17,15 +17,25 @@
 #include <unordered_set>
 #include <utility>
 
+#include "ogplay/hal/clock.h"
 #include "ogplay/runtime/dexvm/vm_threads.h"
 
 namespace ogplay::runtime::dexvm {
 namespace {
 
-// Parked threads re-evaluate their Clock deadline on this cadence. It is a
-// scheduler wakeup, not a time source: every deadline decision below is
-// made against the injected unified Clock.
-constexpr auto kDeadlinePoll = std::chrono::milliseconds(2);
+enum class ParkKind { monitor, thread };
+
+struct Park {
+    ParkKind kind;
+    std::int64_t deadline;
+    std::condition_variable cv{};
+    bool signaled{};
+
+    void Wake() {
+        signaled = true;
+        cv.notify_one();
+    }
+};
 
 struct Monitor final {
     std::uint64_t owner{};
@@ -64,7 +74,93 @@ public:
     std::int64_t stall_uptime{};
     mutable std::mutex mutex;
     mutable std::mutex clock_advance_mutex;
-    std::condition_variable changed;
+    // Leaf lock: a waiter registers before dropping its predicate lock. No
+    // predicate lock, execution lock or advance callback is acquired under it.
+    std::mutex park_mutex;
+    std::vector<Park*> parks;
+    bool stalled{};
+
+    Park* Leader() {
+        Park* first = nullptr;
+        if (stalled) {
+            for (auto* p : parks)
+                if (p->deadline && (!first || p->deadline < first->deadline)) first = p;
+        }
+        return first;
+    }
+
+    void SetStalled(bool value) {
+        const std::lock_guard lock(park_mutex);
+        if (stalled == value) return;
+        stalled = value;
+        if (auto* leader = Leader()) leader->cv.notify_one();
+    }
+
+    void Wake(ParkKind kind = ParkKind::monitor) {
+        const std::lock_guard lock(park_mutex);
+        for (auto* p : parks)
+            if (p->kind == kind) p->Wake();
+    }
+
+    void Wait(std::unique_lock<std::mutex>& state, std::uint64_t owner, ParkKind kind, const VmMonotonicMillis& clock,
+              std::int64_t deadline) {
+        using namespace std::chrono;
+        const auto steady = vm->ExecutionDeadlineNs(owner);
+        Park park{kind, deadline};
+        std::unique_lock lock(park_mutex);
+        if (deadline && deadline <= clock()) return;
+        parks.push_back(&park);
+        state.unlock();
+
+        // A supplied Clock callback may throw with the registry unlocked.
+        // Never leave a stack pointer behind, including on that path.
+        struct Registration {
+            Impl& table;
+            Park& park;
+            std::unique_lock<std::mutex>& lock;
+            std::unique_lock<std::mutex>& state;
+
+            ~Registration() {
+                if (!lock.owns_lock()) lock.lock();
+                const bool handoff = table.Leader() == &park;
+                std::erase(table.parks, &park);
+                if (handoff) {
+                    if (auto* next = table.Leader()) next->cv.notify_one();
+                }
+                lock.unlock();
+                state.lock();
+            }
+        } registration{*this, park, lock, state};
+
+        base::OffCpuScope off_cpu;
+        // A stall needs one ticking source even if the first timeout is far
+        // away. Re-elect the earliest waiter as parks enter and leave.
+        while (!park.signaled) {
+            auto delay = nanoseconds::max();
+            if (steady) {
+                const auto now = hal::Clock::SteadyTimestampNs();
+                if (now >= steady) break;
+                delay = nanoseconds(std::min<std::uint64_t>(steady - now, INT64_MAX));
+            }
+            if (deadline) {
+                const auto left = deadline - clock();
+                if (left <= 0) break;
+                // Clock advances notify due parks. This only rechecks, so back off
+                // while the Clock is paused just short of the deadline.
+                delay = std::min(delay, nanoseconds(milliseconds(std::clamp<std::int64_t>(left, 10, 86400000))));
+            }
+            const bool tick = Leader() == &park;
+            if (tick) delay = std::min(delay, nanoseconds(milliseconds(4)));
+            if (delay == nanoseconds::max()) {
+                park.cv.wait(lock);
+            } else if (park.cv.wait_for(lock, delay) == std::cv_status::timeout) {
+                if (!tick || Leader() != &park) break;
+                lock.unlock();
+                static_cast<void>(vm->Monitors().TryAdvanceClockForTimedPark(owner, deadline));
+                lock.lock();
+            }
+        }
+    }
     std::unordered_map<std::uint32_t, std::unique_ptr<Monitor>> monitors;
     std::unordered_set<std::uint64_t> interrupted;
     // Contexts that have been woken out of a wait set and must not be
@@ -105,11 +201,11 @@ public:
         }
     }
 
-    // Every parked thread shares `changed`, so releasing a monitor broadcasts
+    // Releasing a monitor broadcasts
     // only when a queued entrant could now own it. Entrants queue and recheck
     // CanAcquire under mutex, so skipping the broadcast cannot lose a wakeup.
     void RemoveEntryWaiter(Monitor& monitor, const std::uint64_t owner) {
-        if (std::erase(monitor.entry_waiters, owner) != 0 && !monitor.entry_waiters.empty()) changed.notify_all();
+        if (std::erase(monitor.entry_waiters, owner) != 0 && !monitor.entry_waiters.empty()) Wake();
     }
 
     // Takes ownership of the monitor in entry order, parking behind earlier waiters.
@@ -133,11 +229,8 @@ public:
                         return shutting_down || MonitorFor(object).CanAcquire(owner) ||
                                vm->ExecutionDeadlineExpired(owner) || vm->NativeSignalDeliverable(signal_thread);
                     };
-                    if (vm->HasExecutionDeadline(owner)) {
-                        while (!ready())
-                            base::OffCpuWait([&] { return changed.wait_for(parked, kDeadlinePoll); });
-                    } else
-                        base::OffCpuWait([&] { return changed.wait(parked, ready); });
+                    while (!ready())
+                        Wait(parked, owner, ParkKind::monitor, {}, 0);
                 }
                 lock.ReacquireAfterBlocking(depth);
                 SetMonitorWaitState(owner, VmThreadWaitState::none);
@@ -217,6 +310,7 @@ void VmMonitorTable::ObserveClockDriverBlocking(const bool blocked) {
     const std::lock_guard guard(impl_->clock_advance_mutex);
     if (blocked && !impl_->ClockDriverStalled()) impl_->BeginClockDriverStall();
     impl_->driver_blocked = blocked;
+    impl_->SetStalled(impl_->ClockDriverStalled() && impl_->realtime);
 }
 
 void VmMonitorTable::ChangeClockDriverWait(const bool entered) {
@@ -227,6 +321,7 @@ void VmMonitorTable::ChangeClockDriverWait(const bool entered) {
     } else {
         --impl_->driver_wait_depth;
     }
+    impl_->SetStalled(impl_->ClockDriverStalled() && impl_->realtime);
 }
 
 VmClockDriverWaitScope::VmClockDriverWaitScope(VmMonitorTable* const monitors) : monitors_(monitors) {
@@ -283,7 +378,7 @@ void VmMonitorTable::Exit(const VmObjectRef object, const std::uint64_t owner) {
         monitor.owner = 0;
         if (monitor.entry_waiters.empty()) return;
     }
-    impl_->changed.notify_all();
+    impl_->Wake();
 }
 
 std::optional<std::int64_t> VmMonitorTable::BlockingOwnerDeadlineMillis(std::uint64_t entrant) const {
@@ -377,7 +472,7 @@ VmWaitOutcome VmMonitorTable::Wait(const VmObjectRef object, const std::uint64_t
         impl_->woken.erase(owner);
         has_entrant = !monitor.entry_waiters.empty();
     }
-    if (has_entrant) impl_->changed.notify_all();
+    if (has_entrant) impl_->Wake();
 
     auto outcome = VmWaitOutcome::notified;
     const auto signal_thread = impl_->vm->NativeSignalThread(owner);
@@ -426,19 +521,7 @@ VmWaitOutcome VmMonitorTable::Wait(const VmObjectRef object, const std::uint64_t
                 parked.lock();
                 continue;
             }
-            if (timed || impl_->vm->HasExecutionDeadline(owner)) {
-                // Deadline decisions stay with the unified Clock; this only
-                // schedules the next re-check.
-                base::OffCpuWait([&] { return impl_->changed.wait_for(parked, kDeadlinePoll); });
-                // Recheck the real-time allowance on every poll.
-                if (timed) {
-                    parked.unlock();
-                    static_cast<void>(TryAdvanceClockForTimedPark(owner, deadline));
-                    parked.lock();
-                }
-            } else {
-                base::OffCpuWait([&] { return impl_->changed.wait(parked); });
-            }
+            impl_->Wait(parked, owner, ParkKind::monitor, clock, deadline);
         }
     }
     lock.ReacquireAfterBlocking(depth);
@@ -495,7 +578,7 @@ void VmMonitorTable::Notify(const VmObjectRef object, const std::uint64_t owner)
         monitor.wait_set.pop_front();
         impl_->woken.insert(waiter.token);
     }
-    impl_->changed.notify_all();
+    impl_->Wake();
 }
 
 void VmMonitorTable::NotifyAll(const VmObjectRef object, const std::uint64_t owner) {
@@ -511,7 +594,7 @@ void VmMonitorTable::NotifyAll(const VmObjectRef object, const std::uint64_t own
         }
         monitor.wait_set.clear();
     }
-    impl_->changed.notify_all();
+    impl_->Wake();
 }
 
 void VmMonitorTable::NotifyForGc(const VmObjectRef object) {
@@ -523,14 +606,35 @@ void VmMonitorTable::NotifyForGc(const VmObjectRef object) {
             impl_->woken.insert(waiter.token);
         monitor.wait_set.clear();
     }
-    impl_->changed.notify_all();
+    impl_->Wake();
+}
+
+void VmMonitorTable::ParkThread(std::unique_lock<std::mutex>& state, std::uint64_t owner,
+                                const VmMonotonicMillis& clock, std::int64_t deadline) {
+    impl_->Wait(state, owner, ParkKind::thread, clock, deadline);
+}
+
+void VmMonitorTable::WakeThreadWaiters() {
+    impl_->Wake(ParkKind::thread);
+}
+
+std::size_t VmMonitorTable::NotifyClockAdvanced(std::int64_t uptime_millis) {
+    const std::lock_guard lock(impl_->park_mutex);
+    std::size_t count{};
+    for (auto* p : impl_->parks) {
+        if (!p->signaled && p->deadline && p->deadline <= uptime_millis) {
+            p->Wake();
+            ++count;
+        }
+    }
+    return count;
 }
 
 void VmMonitorTable::WakeParked() {
     {
         const std::lock_guard guard(impl_->mutex);
     }
-    impl_->changed.notify_all();
+    impl_->Wake();
 }
 
 void VmMonitorTable::Interrupt(const std::uint64_t owner) {
@@ -538,7 +642,7 @@ void VmMonitorTable::Interrupt(const std::uint64_t owner) {
         const std::lock_guard guard(impl_->mutex);
         impl_->interrupted.insert(owner);
     }
-    impl_->changed.notify_all();
+    impl_->Wake();
 }
 
 bool VmMonitorTable::Interrupted(const std::uint64_t owner) const {
@@ -571,7 +675,7 @@ void VmMonitorTable::ReleaseAll(const std::uint64_t owner) {
         impl_->woken.erase(owner);
         impl_->interrupted.erase(owner);
     }
-    impl_->changed.notify_all();
+    impl_->Wake();
 }
 
 void VmMonitorTable::Shutdown() {
@@ -579,7 +683,7 @@ void VmMonitorTable::Shutdown() {
         const std::lock_guard guard(impl_->mutex);
         impl_->shutting_down = true;
     }
-    impl_->changed.notify_all();
+    impl_->Wake();
 }
 
 bool VmMonitorTable::ShuttingDown() const {

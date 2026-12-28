@@ -186,6 +186,54 @@ TEST_CASE("P3 ROM Surface native dirty lock retains pixels and publishes immutab
     f.Static(control, "nativeDestroy", "(I)V", {V::Int(handle)});
 }
 
+TEST_CASE("ROM opaque Surface draws a scaled bitmap identically with dither on") {
+    auto fixture = WindowVm();
+    auto& f = *fixture;
+    f.context->surface_width = 16;
+    f.context->surface_height = 8;
+    const auto session = f.New("Landroid/view/SurfaceSession;");
+    const auto session_root = f.vm.ProtectReferences(std::array{session});
+    // PixelFormat.RGBX_8888, the usual format of an opaque game window.
+    const auto handle =
+        f.Static(control, "nativeCreate", "(Landroid/view/SurfaceSession;Ljava/lang/String;IIII)I",
+                 {V::Ref(session), V::Ref(f.vm.NewStringUtf8("opaque")), V::Int(16), V::Int(8), V::Int(2), V::Int(0)})
+            .AsInt();
+    const auto token = f.Static(surface, "nativeCreateFromSurfaceControl", "(I)I", {V::Int(handle)}).AsInt();
+    const auto config =
+        f.Static("Landroid/graphics/Bitmap$Config;", "valueOf", "(Ljava/lang/String;)Landroid/graphics/Bitmap$Config;",
+                 {V::Ref(f.vm.NewStringUtf8("ARGB_8888"))});
+    const auto source =
+        f.Static("Landroid/graphics/Bitmap;", "createBitmap",
+                 "(IILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;", {V::Int(2), V::Int(1), config})
+            .ref;
+    const auto canvas = f.New("Landroid/graphics/Canvas;"), paint = f.New("Landroid/graphics/Paint;"),
+               dest = f.New("Landroid/graphics/Rect;", "(IIII)V", {V::Int(0), V::Int(0), V::Int(16), V::Int(8)});
+    const auto roots = f.vm.ProtectReferences(std::array{source, canvas, paint, dest});
+    f.On(source, "setPixel", "(III)V", {V::Int(0), V::Int(0), V::Int(static_cast<int>(0xff18324aU))});
+    f.On(source, "setPixel", "(III)V", {V::Int(1), V::Int(0), V::Int(static_cast<int>(0xffe9dbcbU))});
+    f.On(paint, "setFilterBitmap", "(Z)V", {V::Int(1)});
+    std::vector<std::vector<std::uint8_t>> frames;
+    for (const int dither : {0, 1}) {
+        f.On(paint, "setDither", "(Z)V", {V::Int(dither)});
+        const auto locked =
+            f.Static(surface, "nativeLockCanvas", "(ILandroid/graphics/Canvas;Landroid/graphics/Rect;)I",
+                     {V::Int(token), V::Ref(canvas), V::Ref(VmObjectRef{})})
+                .AsInt();
+        f.On(canvas, "drawBitmap",
+             "(Landroid/graphics/Bitmap;Landroid/graphics/Rect;Landroid/graphics/Rect;Landroid/graphics/Paint;)V",
+             {V::Ref(source), V::Ref(VmObjectRef{}), V::Ref(dest), V::Ref(paint)});
+        f.Static(surface, "nativeUnlockCanvasAndPost", "(ILandroid/graphics/Canvas;)V",
+                 {V::Int(locked), V::Ref(canvas)});
+        f.Static(surface, "nativeRelease", "(I)V", {V::Int(locked)});
+        const auto& pixels = f.context->rom_windows->system.Layers().front().pixels->rgba8;
+        frames.emplace_back(pixels.begin(), pixels.end());
+    }
+    CHECK(frames[0].front() != frames[0][60]);
+    CHECK(frames[0] == frames[1]);
+    f.Static(surface, "nativeRelease", "(I)V", {V::Int(token)});
+    f.Static(control, "nativeDestroy", "(I)V", {V::Int(handle)});
+}
+
 TEST_CASE("P3 VelocityTracker ROM computes API19 lsq2 and preserves lift velocity") {
     for (const auto backend : ogplay::test::InterpreterBackends()) {
         auto fixture = WindowVm(backend);

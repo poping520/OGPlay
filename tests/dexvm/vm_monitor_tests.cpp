@@ -618,11 +618,13 @@ TEST_CASE("dexvm timed wait ends on the unified Clock deadline") {
     vm.threads.Start(thread_object, "timed-waiter", vm.threads.AllocateThreadId());
     REQUIRE(WaitFor([&] { return vm.interpreter.Monitors().WaitingCount(lock) == 1U; }));
 
-    // Still parked well before the deadline.
-    vm.clock_millis.store(49);
+    for (int ms = 1; ms < 50; ++ms) {
+        vm.clock_millis = ms;
+        CHECK(vm.interpreter.Monitors().NotifyClockAdvanced(ms) == 0);
+    }
     CHECK(vm.interpreter.Monitors().WaitingCount(lock) == 1U);
-
-    vm.clock_millis.store(50);
+    vm.clock_millis = 57;
+    vm.threads.NotifyClockAdvanced();
     vm.threads.Join(thread_object);
     CHECK(!vm.threads.TakeFailure().has_value());
     CHECK(vm.interpreter.Monitors().WaitingCount(lock) == 0U);
@@ -660,6 +662,7 @@ TEST_CASE("dexvm Object.wait rounds a nonzero nanos onto the deadline") {
     CHECK(vm.interpreter.Monitors().WaitingCount(lock) == 1U);
 
     vm.clock_millis.store(1);
+    vm.threads.NotifyClockAdvanced();
     vm.threads.Join(thread_object);
     CHECK(!vm.threads.TakeFailure().has_value());
     CHECK(vm.interpreter.Monitors().WaitingCount(lock) == 0U);
@@ -822,8 +825,16 @@ TEST_CASE("native signals run on threads waiting or executing in Java and the wa
             CHECK(bridge.handler_host.load() == root_host);
             CHECK(bridge.held_lock.load());
         };
-        on_root([&] { vm.threads.Sleep(1000); }, [&] { vm.clock_millis += 1000; });
-        on_root([&] { vm.threads.Join(spinner, 1000); }, [&] { vm.clock_millis += 1000; });
+        on_root([&] { vm.threads.Sleep(1000); },
+                [&] {
+                    vm.clock_millis += 1000;
+                    vm.threads.NotifyClockAdvanced();
+                });
+        on_root([&] { vm.threads.Join(spinner, 1000); },
+                [&] {
+                    vm.clock_millis += 1000;
+                    vm.threads.NotifyClockAdvanced();
+                });
         on_root([&] { vm.threads.Join(spinner); },
                 [&] { vm.interpreter.RequestStop(vm.interpreter.ExecutionContext(token_of(spinner))); });
         CHECK(!vm.threads.IsAlive(spinner));

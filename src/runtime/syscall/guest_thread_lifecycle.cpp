@@ -36,6 +36,7 @@ public:
     mutable GuestCpuTicks previous_process_ticks;
     GuestThreadAttributes initial_attributes;
     mutable std::mutex mutex;
+    std::weak_ptr<base::WaitEvent> exit_event;
     std::map<std::uint64_t, GuestThreadRuntimeState> states;
 };
 
@@ -221,6 +222,11 @@ void GuestThreadLifecycle::SetClearChildTid(
     state.clear_child_tid = address;
 }
 
+void GuestThreadLifecycle::SetExitEvent(std::weak_ptr<base::WaitEvent> event) {
+    std::scoped_lock lock(impl_->mutex);
+    impl_->exit_event = std::move(event);
+}
+
 void GuestThreadLifecycle::RequestExit(const std::uint64_t thread_id,
                                        const std::int32_t exit_code) {
     RequestExit(thread_id, exit_code,
@@ -239,6 +245,7 @@ void GuestThreadLifecycle::RequestExit(const std::uint64_t thread_id,
     state.exit_code = exit_code;
     state.status = GuestThreadStatus::exit_requested;
     state.exit_request = request;
+    if (auto event = impl_->exit_event.lock()) event->Notify();
 }
 
 void GuestThreadLifecycle::RequestExitGroup(
@@ -267,6 +274,7 @@ void GuestThreadLifecycle::RequestExitGroup(
         state.status = GuestThreadStatus::exit_requested;
         state.exit_request = request;
     }
+    if (auto event = impl_->exit_event.lock()) event->Notify();
 }
 
 GuestThreadRuntimeState GuestThreadLifecycle::CompleteExit(

@@ -417,6 +417,7 @@ public:
     [[nodiscard]] bool SignalDeliverable(std::uint64_t thread_id) const;
     void DeliverSignals(std::uint64_t thread_id, std::uint64_t context_token);
     void SetSignalObserver(std::function<void()> observer);
+    void SetLooperDeadline(std::function<std::uint64_t(std::uint64_t)> deadline);
     [[nodiscard]] std::optional<std::int32_t> NativeExitCode() const;
     // Read-only process termination signal; does not change native exit admission.
     [[nodiscard]] std::optional<std::uint32_t> NativeTerminationSignal() const;

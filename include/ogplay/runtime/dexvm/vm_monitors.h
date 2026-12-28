@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <vector>
 
@@ -101,6 +102,11 @@ public:
     void Interrupt(std::uint64_t owner);
     // Parked threads re-evaluate their wake predicates without a lost wakeup.
     void WakeParked();
+    // Called under the thread runtime state lock. Zero denotes an untimed park.
+    void ParkThread(std::unique_lock<std::mutex>& state, std::uint64_t owner, const VmMonotonicMillis& clock,
+                    std::int64_t deadline);
+    void WakeThreadWaiters();
+    std::size_t NotifyClockAdvanced(std::int64_t uptime_millis);
     [[nodiscard]] bool Interrupted(std::uint64_t owner) const;
     [[nodiscard]] bool ClearInterrupt(std::uint64_t owner);
 

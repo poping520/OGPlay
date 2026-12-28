@@ -84,7 +84,7 @@ BoundaryResult AndroidModule::AInputQueue_attachLooper(const A32CallFrame& call)
     queue.looper = call.Pointer<void>(1).Address();
     queue.ident = args[2];
     queue.data = call.Argument(4);
-    ready_.notify_all();
+    ready_->Notify();
     return 0;
 }
 

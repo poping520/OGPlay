@@ -90,8 +90,7 @@ public:
     // VMThread.sleep / dvmThreadSleep. This parks the current execution
     // context without releasing any Java monitor owned by the caller.
     void Sleep(std::int64_t timeout_millis);
-    // The time source moved; timed sleepers recheck their deadline now instead of
-    // at the next poll.
+    // Notify only parks whose guest deadlines have arrived.
     void NotifyClockAdvanced() noexcept;
     // Parked threads re-evaluate their wake predicates without a lost wakeup.
     void WakeParked();
@@ -135,6 +134,7 @@ public:
 
     // Teardown: request every live thread to unwind, wake every parked
     // thread, then join all host threads. Idempotent.
+    void SetParkWakeObserver(std::function<void()> observer);
     void SetShutdownObserver(std::function<void()> observer);
     void Shutdown();
     // Non-blocking half of Shutdown; safe from a guest worker/native exit.

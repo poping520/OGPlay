@@ -1,4 +1,5 @@
 #pragma once
+#include "ogplay/base/wait_event.h"
 #include "ogplay/runtime/common/obb_metadata.h"
 
 #include "ogplay/runtime/common/guest_address_layout.h"
@@ -168,6 +169,10 @@ struct AndroidLooperHooks final {
     std::function<std::int32_t(std::uint64_t, memory::GuestAddress, std::int32_t, std::uint32_t, memory::GuestAddress)>
         invoke_callback{};
     std::function<void(std::int32_t, bool)> signal_pipe{};
+    // Shared with descriptor and thread lifecycle sources when available.
+    std::shared_ptr<base::WaitEvent> readiness{};
+    std::function<bool(std::uint64_t)> signal_deliverable{};
+    std::function<std::uint64_t(std::uint64_t)> execution_deadline{};
 };
 
 // Immutable snapshot of the Java MotionEvent that owns this mNativePtr, or null.

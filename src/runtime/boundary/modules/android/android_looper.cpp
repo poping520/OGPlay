@@ -21,7 +21,7 @@ std::int32_t AndroidModule::AddLooperFdLocked(memory::GuestAddress handle, std::
     const auto available = looper_hooks_.poll_events(fd);
     if (!available || (*available & 16U) != 0) return -1;
     looper.requests[fd] = {ident, events, data, callback, ++looper.generation, std::move(on_readable)};
-    ready_.notify_all();
+    ready_->Notify();
     return 1;
 }
 
@@ -51,7 +51,7 @@ void AndroidModule::RetireThreadLooperLocked(std::uint64_t tid) {
         resource.input.looper = memory::GuestAddress{};
         resource.input_attached = false;
     }
-    ready_.notify_all();
+    ready_->Notify();
 }
 
 void AndroidModule::SweepLoopers() {
@@ -95,14 +95,11 @@ void AndroidModule::WakeThreadLooper(std::uint64_t tid) {
     std::scoped_lock lock(mutex_);
     if (const auto found = thread_loopers_.find(tid); found != thread_loopers_.end())
         RequireLooper(found->second).wake = true;
-    ready_.notify_all();
+    ready_->Notify();
 }
 
 void AndroidModule::NotifyLooperPollers() {
-    // The Java deadline predicate is checked while holding this mutex. Pair
-    // this notification with that check so a Clock step cannot be lost.
-    std::scoped_lock lock(mutex_);
-    ready_.notify_all();
+    ready_->Notify();
 }
 
 void AndroidModule::RetireThreadLooper(std::uint64_t tid) {
@@ -116,7 +113,7 @@ void AndroidModule::ShutdownLoopers() {
     RetireSensorQueues(std::nullopt);
     while (!thread_loopers_.empty())
         RetireThreadLooperLocked(thread_loopers_.begin()->first);
-    ready_.notify_all();
+    ready_->Notify();
 }
 
 std::uint32_t AndroidModule::PollAll(const std::array<std::uint32_t, 4>& args, std::uint64_t tid,
@@ -131,8 +128,10 @@ std::uint32_t AndroidModule::PollAll(const std::array<std::uint32_t, 4>& args, s
             services_.Write32(args[i], 0, tid);
         return std::bit_cast<std::uint32_t>(result);
     };
-    std::unique_lock lock(mutex_);
     for (;;) {
+        const auto generation = ready_->Observe();
+        const auto steady = looper_hooks_.execution_deadline ? looper_hooks_.execution_deadline(tid) : 0;
+        std::unique_lock lock(mutex_);
         SweepLoopers();
         const auto found = thread_loopers_.find(tid);
         if (loopers_shutdown_ || found == thread_loopers_.end()) return negative_result(-4);
@@ -216,12 +215,30 @@ std::uint32_t AndroidModule::PollAll(const std::array<std::uint32_t, 4>& args, s
             return negative_result(-1);
         }
         if (interrupted && interrupted()) return negative_result(-1);
+        if (!interrupted && looper_hooks_.signal_deliverable && looper_hooks_.signal_deliverable(tid))
+            return negative_result(-1);
         if (callback_invoked && timeout == 0) continue;
-        const auto elapsed_ms = (looper_clock_.Ticks() - started) / 1000000U;
-        if (timeout >= 0 && elapsed_ms >= static_cast<std::uint32_t>(timeout)) return negative_result(-3);
-        // Polling also observes direct VFS operations and thread exit, which do
-        // not necessarily enter a syscall observer. Clock owns all time readings.
-        if (!callback_invoked) base::OffCpuWait([&] { return ready_.wait_for(lock, std::chrono::milliseconds(2)); });
+        using namespace std::chrono;
+        auto delay = nanoseconds::max();
+        if (timeout >= 0) {
+            const auto elapsed = nanoseconds(looper_clock_.Ticks() - started);
+            if (elapsed >= milliseconds(timeout)) return negative_result(-3);
+            delay = milliseconds(timeout) - elapsed;
+        }
+        if (steady) {
+            const auto now = hal::Clock::SteadyTimestampNs();
+            if (now >= steady) return negative_result(-1);
+            delay = std::min(delay, nanoseconds(std::min<std::uint64_t>(steady - now, INT64_MAX)));
+        }
+        if (callback_invoked) continue;
+        // Sensor streams expose only pull-based HasEvents. Standalone hooks
+        // without a shared event cannot publish fd and exit transitions.
+        if ((!looper_hooks_.readiness && (looper_hooks_.thread_running || !looper.requests.empty())) ||
+            std::ranges::any_of(sensor_queues_,
+                                [&](const auto& pair) { return pair.second.looper == handle && pair.second.stream; }))
+            delay = std::min(delay, nanoseconds(milliseconds(10)));
+        lock.unlock();
+        base::OffCpuWait([&] { ready_->Wait(generation, delay); });
     }
 }
 
@@ -261,7 +278,7 @@ BoundaryResult AndroidModule::ALooper_wake(const A32CallFrame& call) {
     SweepLoopers();
     auto& looper = RequireLooper(call.Pointer<void>(0).Address());
     looper.wake = true;
-    ready_.notify_all();
+    ready_->Notify();
     return 0;
 }
 

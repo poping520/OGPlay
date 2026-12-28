@@ -364,6 +364,7 @@ bool Interpreter::HasExecutionDeadline(const std::uint64_t context) const {
 
 void Interpreter::SetDefaultExecutionDeadline(const std::uint64_t deadline_ns) noexcept {
     impl_->default_execution->deadline_ns.store(deadline_ns, std::memory_order_relaxed);
+    NotifyNativeSignal();  // Re-arm any already parked steady waits.
 }
 
 void Interpreter::CheckExecutionDeadline(const std::uint64_t context) const {

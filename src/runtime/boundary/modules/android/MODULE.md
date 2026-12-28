@@ -43,14 +43,16 @@ memory、base/hal；VFS 和线程存活事实通过 AndroidLooperHooks 注入，
 - 每个 guest 线程至多关联一个 Looper；forThread 不创建，prepare 幂等且沿用首次 options。
   句柄单调分配、不复用；线程持有一个内部引用，acquire/release 管理额外引用。
 - 线程退役移除关联和事件登记；持有额外引用的对象保留到 release。Java/native 线程身份
-  由 integration 关联，Java MessageQueue 使用同一个 Looper 的 poll 和 wake 位。Clock 步进只通知
-  poll 重新判断 Java deadline。进程 shutdown 唤醒所有等待，后续 poll 返回 POLL_ERROR。
+  由 integration 关联，Java MessageQueue 使用同一个 Looper 的 poll 和 wake 位。Clock 跨过队列、定时工作、
+  toast、alarm 或串行广播的截止时间才通知 poll 复查，steady 执行期限独立生效。进程 shutdown 唤醒所有等待，后续 poll 返回 POLL_ERROR。
 - fd 登记按 Looper 隔离；支持注入的真实 VFS pipe 就绪查询，轮询不消费 pipe 数据。
   add/removeFd 可替换/删除登记；错误、挂断、失效事件始终报告。pollOnce 在原 guest
   线程派发 callback，回调返回 0 时只移除当次登记。pollAll 继续处理 callback，直到取得 ident、
   wake、超时或错误。未支持的 fd 或缺少回调执行 hook 的登记返回 -1。
 - wake 返回 POLL_WAKE(-1)，超时返回 POLL_TIMEOUT(-3)，无关联返回 POLL_ERROR(-4)。
-  outFd/outEvents/outData 允许为空；正超时判断通过统一 Clock，轮询可观察线程退出。
+  outFd/outEvents/outData 允许为空；正超时判断通过统一 Clock。poll 在检查前读取事件序号，
+  VFS 就绪、线程退出、输入、显式 wake、可投递信号及关闭通过同一事件唤醒。仅有拉取式
+  传感器流或未接入事件的独立 fd/线程 hook 时，每 10 ms 复查。
 - NativeActivity InputQueue 绑定具体 Looper，仅所属线程可 poll 到对应输入；callback
   模式明确失败。NativeActivity 的窗口、IME 与 finish 命令只通过活动注册上的显式 hook
   入队并唤醒所属 Java MessageQueue。登记退役后拒绝旧地址，派发由上层在队列线程完成。

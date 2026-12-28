@@ -79,6 +79,7 @@ Decl Declare_android_graphics_NinePatch_Natives(const Context& context) {
                         canvas.scale(scale, scale);
                         bounds = SkRect::MakeWH(bounds.width() / scale, bounds.height() / scale);
                     }
+                    PrepareBitmapPaint(paint.paint, canvas, bitmap.SkiaBitmap().colorType());
                     patch->Draw(&canvas, bounds, bitmap.SkiaBitmap(), paint.paint, paint.Sampling());
                 });
                 return V::Void();

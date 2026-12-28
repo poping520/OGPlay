@@ -193,23 +193,22 @@ TEST_CASE("dexvm diagnostics stay disabled unless explicitly configured") {
 
     std::vector<DexVmThreadStack> live_stacks;
     auto builder = IntrinsicClassBuilder::Class("Ldiagnostics/Host;");
-    builder.StaticMethod("capture", "()I",
-                         [&live_stacks](IntrinsicContext& context) {
-                             live_stacks = context.vm.StackSnapshot();
-                             const auto found = std::find_if(
-                                 live_stacks.begin(), live_stacks.end(),
-                                 [](const auto& stack) {
-                                     return !stack.frames.empty();
-                                 });
-                             return VmValue::Int(
-                                 found == live_stacks.end()
-                                     ? 0
-                                     : static_cast<std::int32_t>(
-                                           found->frames.size()));
-                         });
+    builder.StaticMethod("capture", "()I", [&live_stacks](IntrinsicContext& context) {
+        const auto trace = context.vm.TryTrace(128);
+        const auto stacks = context.vm.TryStackSnapshot();
+        const auto records = context.vm.Threads().TrySnapshot();
+        CHECK((trace && trace->empty()));
+        CHECK((records && !records->empty()));
+        if (stacks) live_stacks = *stacks;
+        const auto found = std::find_if(live_stacks.begin(), live_stacks.end(),
+                                        [](const auto& stack) { return !stack.frames.empty(); });
+        return VmValue::Int(found == live_stacks.end() ? 0 : static_cast<std::int32_t>(found->frames.size()));
+    });
     std::vector<IntrinsicClassDecl> catalog;
     catalog.push_back(std::move(builder).Build());
     Vm live(config, JavaObjectModelConfig{}, std::move(catalog));
+    VmThreadRuntime threads(live.interpreter);
+    threads.SetRootThreadObject(live.interpreter.NewIntrinsicInstance("Ljava/lang/Thread;"));
     ExpectInt(live.CallStatic("LDiagnosticsProbe;", "capture", "()I"), 1);
     const auto running = std::find_if(
         live_stacks.begin(), live_stacks.end(),

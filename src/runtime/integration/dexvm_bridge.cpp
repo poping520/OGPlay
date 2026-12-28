@@ -2348,6 +2348,16 @@ DexVmGuestBridge::DexVmGuestBridge(AndroidGuestCallSession& session, std::vector
         if (!android_context->standalone_dex_path.empty()) {
             vm.ClassLoaders().SetApplicationLoaderFactory([&vm] { return vm.ClassLoaders().SystemLoader(); });
         }
+        session.Process().SetLooperDeadline([bridge_state](std::uint64_t tid) -> std::uint64_t {
+            std::uint64_t token{};
+            {
+                std::scoped_lock lock(bridge_state->thread_contexts_mutex);
+                auto it = bridge_state->process_thread_to_token.find(tid);
+                if (it == bridge_state->process_thread_to_token.end()) return 0;
+                token = it->second;
+            }
+            return bridge_state->vm->ExecutionDeadlineNs(token);
+        });
         session.Process().SetSignalObserver([&vm] { vm.NotifyNativeSignal(); });
         try {
             PrepareAndroidMainLooper(*impl_->vm, android_context);
@@ -2359,6 +2369,7 @@ DexVmGuestBridge::DexVmGuestBridge(AndroidGuestCallSession& session, std::vector
             }
         } catch (...) {
             // The process outlives this constructor's VM state when startup fails.
+            session.Process().SetLooperDeadline({});
             session.Process().SetSignalObserver({});
             android_context->threads = nullptr;
             android_context->clock_monitors = nullptr;
@@ -2442,6 +2453,7 @@ DexVmGuestBridge::~DexVmGuestBridge() {
     if (impl_->threads) impl_->threads->Shutdown();
     if (impl_->android_context) impl_->android_context->clock_monitors = nullptr;
     if (impl_->vm) impl_->vm->SetClassInitializationPendingSource({});
+    impl_->session->Process().SetLooperDeadline({});
     impl_->session->Process().SetSignalObserver({});
     impl_->session->Process().SetBitmapHooks({});
     if (impl_->android_context) {

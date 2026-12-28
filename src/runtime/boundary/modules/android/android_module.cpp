@@ -17,7 +17,7 @@ BoundaryCallServices& AndroidModule::CallServices() noexcept {
 }
 
 void AndroidModule::NotifyFileWrite() {
-    ready_.notify_all();
+    ready_->Notify();
 }
 
 void AndroidModule::SetAssetManagerHooks(AndroidAssetManagerHooks hooks) {
@@ -203,7 +203,7 @@ void AndroidModule::PushInput(const AndroidBoundaryInput& input) {
             throw std::runtime_error("input queue event budget exhausted");
         target->pending.push_back({std::make_shared<const AndroidBoundaryInput>(std::move(snapshot)), {}});
     }
-    ready_.notify_all();
+    ready_->Notify();
 }
 
 void AndroidModule::PushQueueInput(memory::GuestAddress queue, const AndroidBoundaryInput& input,
@@ -217,7 +217,7 @@ void AndroidModule::PushQueueInput(memory::GuestAddress queue, const AndroidBoun
         target.pending.push_back(
             {std::make_shared<const AndroidBoundaryInput>(std::move(snapshot)), std::move(finish)});
     }
-    ready_.notify_all();
+    ready_->Notify();
 }
 
 }  // namespace ogplay::runtime

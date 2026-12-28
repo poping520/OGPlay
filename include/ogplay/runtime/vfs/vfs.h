@@ -1,4 +1,5 @@
 #pragma once
+#include "ogplay/base/wait_event.h"
 
 #include "ogplay/runtime/common/guest_filesystem_stats.h"
 
@@ -515,6 +516,7 @@ public:
     [[nodiscard]] std::optional<std::size_t> PipeBuffered(std::int32_t descriptor) const;
     // Counter bumped after a pipe write or a pipe descriptor close. Read it before
     // PipePollEvents, then WaitPipeReadiness with that value so no change is lost.
+    void ObservePipeReadiness(const std::shared_ptr<base::WaitEvent>& event);
     [[nodiscard]] std::uint64_t PipeReadinessGeneration() const;
     // Returns once the counter differs from `observed` or `timeout` elapses.
     void WaitPipeReadiness(std::uint64_t observed, std::chrono::nanoseconds timeout) const;

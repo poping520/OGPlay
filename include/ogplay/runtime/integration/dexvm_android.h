@@ -980,6 +980,7 @@ struct DexVmAndroidContext final {
         std::uint64_t context_token{};
         bool wake{}, idling{}, destroyed{};
         std::int64_t poll_deadline_millis{};
+        dexvm::VmObjectRef poll_looper{};
     };
 
     std::uint32_t next_message_queue_token{1};

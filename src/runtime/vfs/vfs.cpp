@@ -1554,7 +1554,13 @@ std::shared_ptr<OpenFile> VirtualFileSystem::Impl::DetachDescriptorLocked(Descri
 void VirtualFileSystem::Impl::RetireOpenFile(const std::shared_ptr<OpenFile>& open) {
     // Pipe ends signal their peers when the open description retires
     // (PipeEnd); a still-shared description keeps the end open.
-    if (open->pipe_state || open->endpoint || open->object) return;
+    if (open->pipe_state || open->object) {
+        // Closing/replacing a dup invalidates this fd even if its peer survives.
+        std::scoped_lock lock(pipe_readiness_->mutex);
+        pipe_readiness_->NotifyObservers();
+        return;
+    }
+    if (open->endpoint) return;
     std::scoped_lock operation(open->mutex);
     if (!open->file) return;
     {
@@ -2368,6 +2374,13 @@ void VirtualFileSystem::SetNonBlocking(const std::int32_t descriptor, const bool
 
 VfsIoContext VirtualFileSystem::IoContext(const std::int32_t descriptor) const {
     return impl_->IoContext(descriptor);
+}
+
+void VirtualFileSystem::ObservePipeReadiness(const std::shared_ptr<base::WaitEvent>& event) {
+    auto& readiness = *impl_->pipe_readiness_;
+    std::scoped_lock lock(readiness.mutex);
+    std::erase_if(readiness.observers, [](const auto& weak) { return weak.expired(); });
+    readiness.observers.emplace_back(event);
 }
 
 std::uint64_t VirtualFileSystem::PipeReadinessGeneration() const {

@@ -2587,8 +2587,13 @@ dx::VmObjectRef BroadcastField(dx::IntrinsicContext& call, dx::VmObjectRef objec
 }
 
 void SetBroadcastDeadline(DexVmAndroidContext& context, std::int64_t deadline) {
-    std::scoped_lock lock(context.scheduler_mutex);
-    context.serial_broadcast_deadline_millis.store(deadline);
+    bool due;
+    {
+        std::scoped_lock lock(context.scheduler_mutex);
+        context.serial_broadcast_deadline_millis.store(deadline);
+        due = deadline <= context.UptimeMillis();
+    }
+    if (due) NotifyAndroidScheduler(context);
 }
 
 void ClearBroadcastWait(DexVmAndroidContext& context) {

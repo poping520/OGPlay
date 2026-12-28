@@ -1,4 +1,5 @@
 #pragma once
+#include "ogplay/base/wait_event.h"
 
 #include "ogplay/base/cpu_time.h"
 
@@ -105,6 +106,7 @@ public:
     GuestThreadLifecycle(const GuestThreadLifecycle&) = delete;
     GuestThreadLifecycle& operator=(const GuestThreadLifecycle&) = delete;
 
+    void SetExitEvent(std::weak_ptr<base::WaitEvent> event);
     void SetCpuTimeClock(std::function<std::uint64_t()> now);
     [[nodiscard]] std::shared_ptr<base::CpuTimeAccount> CpuTimeAccount(std::uint64_t thread_id) const;
     [[nodiscard]] base::CpuTimeSnapshot CpuTime(std::optional<std::uint64_t> thread_id = {}) const;

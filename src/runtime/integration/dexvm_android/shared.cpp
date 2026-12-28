@@ -17,6 +17,7 @@
 #include <utility>
 
 #include "catalog.h"
+#include "ogplay/runtime/dexvm/vm_monitors.h"
 #include "ogplay/runtime/boundary/android_boundary_hle.h"
 #include "ogplay/runtime/integration/native_library_loader.h"
 
@@ -754,13 +755,40 @@ void NotifyAndroidScheduler(DexVmAndroidContext& context) {
 
 void AdvanceAndroidClock(DexVmAndroidContext& context, const std::int64_t delta_nanos) {
     if (delta_nanos <= 0) return;
+    bool due = false;
+    std::int64_t now;
     {
         std::scoped_lock lock(context.scheduler_mutex);
-        context.uptime_nanos.fetch_add(delta_nanos);
+        const auto before = context.uptime_nanos.fetch_add(delta_nanos) / 1'000'000;
+        now = context.UptimeMillis();
+        // Deadline changes and poll registration share scheduler_mutex. A
+        // deadline already due on insertion is handled by the producer wake.
+        const auto crossed = [&](std::int64_t deadline) { return before < deadline && deadline <= now; };
+        if (now != before) {
+            for (const auto& [_, queue] : context.message_queues) {
+                if (!queue->idling) continue;
+                const auto rtc = context.alarm_deadlines[1].load();
+                if (crossed(queue->poll_deadline_millis) ||
+                    (queue->context_token == 1 &&
+                     (crossed(context.toast_deadline_millis.load()) ||
+                      crossed(context.serial_broadcast_deadline_millis.load()) ||
+                      crossed(context.alarm_deadlines[0].load()) ||
+                      (context.wall_epoch_millis + before < rtc && rtc <= context.wall_epoch_millis + now))) ||
+                    std::ranges::any_of(context.scheduled_work, [&](const auto& work) {
+                        return work.looper == queue->poll_looper && crossed(work.deadline_millis);
+                    })) {
+                    due = true;
+                    break;
+                }
+            }
+        }
     }
     context.egl.pace_changed.notify_all();
-    NotifyAndroidScheduler(context);
-    if (auto* const threads = context.threads) threads->NotifyClockAdvanced();
+    if (due) NotifyAndroidScheduler(context);
+    if (context.clock_monitors)
+        context.clock_monitors->NotifyClockAdvanced(now);
+    else if (context.threads)
+        context.threads->NotifyClockAdvanced();
 }
 
 void AdvanceAndroidClockForDriverSleep(DexVmAndroidContext& context, const std::int64_t slept_nanos) {
@@ -790,6 +818,15 @@ void ShutdownAndroidScheduler(DexVmAndroidContext& context) {
 
 void RegisterAndroidSchedulerStateTable(dx::Interpreter& vm, const std::shared_ptr<DexVmAndroidContext>& context) {
     if (context == nullptr) return;
+    vm.Threads().SetParkWakeObserver([weak = std::weak_ptr<DexVmAndroidContext>(context)] {
+        if (const auto current = weak.lock()) {
+            // Pair signal/deadline changes with the standalone queue predicate.
+            {
+                std::scoped_lock lock(current->scheduler_mutex);
+            }
+            NotifyAndroidScheduler(*current);
+        }
+    });
     vm.Threads().SetShutdownObserver([weak = std::weak_ptr<DexVmAndroidContext>(context)] {
         if (const auto current = weak.lock()) ShutdownAndroidScheduler(*current);
     });

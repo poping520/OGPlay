@@ -20,6 +20,16 @@ raster::Paint CanvasPaintPeer(DexVmAndroidContext& context, const raster::Canvas
     if (paint.shader) paint.paint.setShader(paint.shader->Resolve(paint.Sampling()));
     return paint;
 }
+
+void PrepareBitmapPaint(SkPaint& paint, const SkCanvas& canvas, SkColorType source) {
+    // API 19 only needs bitmap dithering for reduced precision destinations.
+    // An alpha mask still draws the caller's shader, which may be a gradient.
+    if (!paint.isDither() || (source == kAlpha_8_SkColorType && paint.getShader())) return;
+    const auto type = canvas.imageInfo().colorType();
+    // Opaque Surfaces are RGB_888x.
+    if (type == kRGBA_8888_SkColorType || type == kBGRA_8888_SkColorType || type == kRGB_888x_SkColorType)
+        paint.setDither(false);
+}
 }  // namespace skia
 
 namespace {

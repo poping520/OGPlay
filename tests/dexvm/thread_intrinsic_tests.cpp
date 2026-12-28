@@ -786,8 +786,10 @@ TEST_CASE("dexvm timed join returns at the injected monotonic deadline") {
     std::thread clock_driver([&] {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
         vm.clock_millis.store(49);
+        vm.threads.NotifyClockAdvanced();
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
         vm.clock_millis.store(50);
+        vm.threads.NotifyClockAdvanced();
     });
     RequireOk(vm.Virtual(thread, "join", "(JI)V", {VmValue::Long(49), VmValue::Int(1)}));
     clock_driver.join();
@@ -804,6 +806,7 @@ TEST_CASE("dexvm timed self join follows the Clock instead of throwing") {
     std::thread clock_driver([&] {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
         vm.clock_millis.store(1);
+        vm.threads.NotifyClockAdvanced();
     });
     RequireOk(vm.Virtual(root, "join", "(J)V", {VmValue::Long(1)}));
     clock_driver.join();
@@ -861,6 +864,29 @@ TEST_CASE("dexvm root timed join catches up without an external pump") {
     CHECK(vm.threads.IsAlive(sleeper));
 }
 
+TEST_CASE("dexvm Thread.join wakes when a native attachment detaches") {
+    ThreadVm vm;
+    const auto thread = vm.New("Ljava/lang/Thread;");
+    RequireOk(vm.Construct(thread, "Ljava/lang/Thread;", "()V"));
+    auto context = vm.interpreter.CreateExecutionContext();
+    vm.threads.RegisterNativeContext(context, false);
+    static_cast<void>(vm.threads.SetNativeThreadObject(context.Token(), thread));
+    std::atomic<bool> joined{}, lost{};
+    std::thread native([&] {
+        static_cast<void>(WaitFor([&] { return vm.threads.RootIsJoining(); }));
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        vm.threads.DetachNativeContext(context.Token());
+        if (WaitFor([&] { return joined.load(); })) return;
+        lost = true;
+        vm.threads.WakeParked();
+    });
+    vm.threads.Join(thread);
+    joined = true;
+    native.join();
+    CHECK_FALSE(lost.load());
+    vm.interpreter.DiscardExecutionContext(context);
+}
+
 // Worker contexts normally stay frame-driven. Without a blocked-driver
 // signal they must not consume the root fast-forward hook.
 TEST_CASE("dexvm worker Thread.sleep parks on the clock, not the advance") {
@@ -875,10 +901,13 @@ TEST_CASE("dexvm worker Thread.sleep parks on the clock, not the advance") {
             return thread.object == sleeper.Value() && thread.wait_state == VmThreadWaitState::sleeping;
         });
     }));
-    while (vm.threads.IsAlive(sleeper)) {
-        vm.clock_millis += 10;
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    for (int ms = 1; ms < 100; ++ms) {
+        vm.clock_millis = ms;
+        CHECK(vm.interpreter.Monitors().NotifyClockAdvanced(ms) == 0);
     }
+    CHECK(vm.threads.IsAlive(sleeper));
+    vm.clock_millis = 150;
+    vm.threads.NotifyClockAdvanced();
     RequireOk(vm.Virtual(sleeper, "join", "()V"));
     CHECK(vm.Observed("LThreadSleeper;") == 1);
     CHECK(advances.load() == 0);

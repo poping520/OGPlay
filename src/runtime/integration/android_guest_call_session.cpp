@@ -870,6 +870,8 @@ public:
 
         process_memory_ = InitializeApi19GuestProcess(address_space_, memory_bus_, loaded_.link_namespace,
                                                       {kRootThreadId, "ogplay-profile", initial_environment_.get()});
+        filesystem_->ObservePipeReadiness(looper_event_);
+        lifecycle_.SetExitEvent(looper_event_);
         lifecycle_.SetInitialComm(kGuestApplicationName);
         lifecycle_.Register(kRootThreadId, process_memory_.thread_pointer);
         direct_memory_access_ = {
@@ -1290,7 +1292,16 @@ public:
 
     void SetSignalObserver(std::function<void()> observer) {
         if (dispatcher_.signal_binding->runtime)
-            dispatcher_.signal_binding->runtime->SetSendObserver(std::move(observer));
+            dispatcher_.signal_binding->runtime->SetSendObserver(
+                [event = looper_event_, observer = std::move(observer)] {
+                    event->Notify();
+                    if (observer) observer();
+                });
+    }
+
+    void SetLooperDeadline(std::function<std::uint64_t(std::uint64_t)> deadline) {
+        std::scoped_lock lock(deadline_mutex_);
+        looper_deadline_ = std::move(deadline);
     }
 
     void PrepareDexVmThread(const std::uint64_t thread_id, const std::uint32_t allocation_slot,
@@ -1618,6 +1629,14 @@ public:
         };
         options.ledger = &owner->ledger_;
         options.monotonic_nanos = [owner] { return (*owner->dispatcher_.uptime_nanos_binding)(); };
+        options.loopers.readiness = owner->looper_event_;
+        options.loopers.signal_deliverable = [owner](std::uint64_t tid) {
+            return owner->AnySignalPending() && owner->SignalDeliverable(tid);
+        };
+        options.loopers.execution_deadline = [owner](std::uint64_t tid) {
+            std::scoped_lock lock(owner->deadline_mutex_);
+            return owner->looper_deadline_ ? owner->looper_deadline_(tid) : 0;
+        };
         options.loopers.create_pipe = [owner]() -> std::optional<std::array<std::int32_t, 2>> {
             try {
                 const auto pipe = owner->filesystem_->CreatePipe();
@@ -2294,6 +2313,7 @@ public:
         BindAndroidThreadSyscalls(dispatcher_, futex_table_, memory_bus_, cleanup_wait_limit, account_wait);
         dispatcher_.signal_binding->logger = logger_;
         BindAndroidSignalSyscalls(dispatcher_, address_space_, &lifecycle_, GuestCpuEnvironment::ClassifyUserUndefined);
+        SetSignalObserver({});
         signal_timer_scope_.emplace(dispatcher_.signal_binding->runtime);
         BindAndroidProcessSyscalls(dispatcher_, address_space_, [this](const GuestVmaAnnotation& annotation) {
             std::scoped_lock lock(vma_mutex_);
@@ -3137,6 +3157,9 @@ private:
     memory::CheckedMemoryBus memory_bus_{address_space_};
     // Shared media service must outlive OpenSL players and their prepare tasks.
     audio::EncodedMusicMixer encoded_music_;
+    std::shared_ptr<base::WaitEvent> looper_event_ = std::make_shared<base::WaitEvent>();
+    std::mutex deadline_mutex_;
+    std::function<std::uint64_t(std::uint64_t)> looper_deadline_;
     AndroidBoundaryHle boundary_;
     GuestJniAbi guest_jni_;
     base::CapabilityLedger ledger_;
@@ -4296,6 +4319,10 @@ bool AndroidGuestProcess::SignalDeliverable(const std::uint64_t thread_id) const
 
 void AndroidGuestProcess::DeliverSignals(const std::uint64_t thread_id, const std::uint64_t context_token) {
     impl_->DeliverSignals(thread_id, context_token);
+}
+
+void AndroidGuestProcess::SetLooperDeadline(std::function<std::uint64_t(std::uint64_t)> deadline) {
+    impl_->SetLooperDeadline(std::move(deadline));
 }
 
 void AndroidGuestProcess::SetSignalObserver(std::function<void()> observer) {

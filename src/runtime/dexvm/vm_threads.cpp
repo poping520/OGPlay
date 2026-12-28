@@ -75,6 +75,7 @@ public:
     std::uint64_t progress_generation{};
     bool shutting_down{};
     std::function<void()> shutdown_observer;
+    std::function<void()> park_wake_observer;
     bool root_finished{};  // standalone main returned (dvmDetachCurrentThread)
     std::string failure;
 
@@ -164,16 +165,7 @@ public:
                     guard.lock();
                     continue;
                 }
-                if (timeout_millis.has_value() || vm->HasExecutionDeadline(self)) {
-                    base::OffCpuWait([&] { return changed.wait_for(guard, std::chrono::milliseconds(2)); });
-                    if (timeout_millis.has_value()) {
-                        guard.unlock();
-                        static_cast<void>(monitors.TryAdvanceClockForTimedPark(self, deadline));
-                        guard.lock();
-                    }
-                } else {
-                    base::OffCpuWait([&] { return changed.wait(guard); });
-                }
+                monitors.ParkThread(guard, self, clock, deadline);
             }
         }
         lock.ReacquireAfterBlocking(depth);
@@ -256,6 +248,7 @@ public:
             }
         }
         if (final_status == VmThreadStatus::failed) vm->Monitors().Shutdown();
+        vm->Monitors().WakeThreadWaiters();
         changed.notify_all();
     }
 };
@@ -344,6 +337,7 @@ void VmThreadRuntime::DetachNativeContext(const std::uint64_t token) {
         }
         ++impl_->progress_generation;
     }
+    impl_->vm->Monitors().WakeThreadWaiters();
     impl_->changed.notify_all();
 }
 
@@ -419,6 +413,7 @@ void VmThreadRuntime::FinishRootThread() {
         const std::lock_guard guard(impl_->mutex);
         impl_->root_finished = true;
     }
+    impl_->vm->Monitors().WakeThreadWaiters();
     impl_->changed.notify_all();
 }
 
@@ -509,12 +504,7 @@ void VmThreadRuntime::Sleep(const std::int64_t timeout_millis) {
                 guard.lock();
                 continue;
             }
-            base::OffCpuWait([&] { return impl_->changed.wait_for(guard, std::chrono::milliseconds(2)); });
-            {
-                guard.unlock();
-                static_cast<void>(monitors.TryAdvanceClockForTimedPark(self, deadline));
-                guard.lock();
-            }
+            monitors.ParkThread(guard, self, clock, deadline);
         }
     }
     lock.ReacquireAfterBlocking(depth);
@@ -532,13 +522,23 @@ void VmThreadRuntime::Sleep(const std::int64_t timeout_millis) {
 }
 
 void VmThreadRuntime::NotifyClockAdvanced() noexcept {
-    impl_->changed.notify_all();
+    auto& monitors = impl_->vm->Monitors();
+    if (auto clock = monitors.TimeSource()) monitors.NotifyClockAdvanced(clock());
+}
+
+void VmThreadRuntime::SetParkWakeObserver(std::function<void()> observer) {
+    const std::lock_guard guard(impl_->mutex);
+    impl_->park_wake_observer = std::move(observer);
 }
 
 void VmThreadRuntime::WakeParked() {
+    std::function<void()> observer;
     {
         const std::lock_guard guard(impl_->mutex);
+        observer = impl_->park_wake_observer;
     }
+    if (observer) observer();
+    impl_->vm->Monitors().WakeThreadWaiters();
     impl_->changed.notify_all();
 }
 
@@ -559,7 +559,7 @@ void VmThreadRuntime::Interrupt(const VmObjectRef thread_object) {
     // The monitor table owns the interrupt flag so a thread parked in
     // Object.wait and one parked in join observe the same fact.
     impl_->vm->Monitors().Interrupt(token);
-    impl_->changed.notify_all();
+    WakeParked();
 }
 
 bool VmThreadRuntime::IsInterrupted(const VmObjectRef thread_object) const {
@@ -790,6 +790,7 @@ void VmThreadRuntime::RequestShutdown() {
     }
     if (observer) observer();
     impl_->vm->Monitors().Shutdown();
+    impl_->vm->Monitors().WakeThreadWaiters();
     impl_->changed.notify_all();
 }
 
@@ -822,6 +823,7 @@ void VmThreadRuntime::Shutdown() {
     }
     if (observer) observer();
     impl_->vm->Monitors().Shutdown();
+    impl_->vm->Monitors().WakeThreadWaiters();
     impl_->changed.notify_all();
 
     // Joining needs the children to make progress, so the caller must not

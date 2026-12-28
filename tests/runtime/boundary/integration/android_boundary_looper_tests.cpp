@@ -17,6 +17,7 @@
 #include "ogplay/hal/clock.h"
 #include <future>
 #include "ogplay/runtime/vfs/vfs.h"
+#include "ogplay/runtime/syscall/guest_thread_lifecycle.h"
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -137,6 +138,53 @@ TEST_CASE("BND45 Android looper identity references and thread isolation") {
     // Slow route exposes structured errors from an invalid/stale identity.
     CHECK_THROWS(f.Call("libandroid.so", "ALooper_wake", {first}));
     CHECK_THROWS(f.Call("libandroid.so", "ALooper_release", {third}));
+}
+
+TEST_CASE("BND45 infinite Looper wakes on direct pipe write and lifecycle exit") {
+    using namespace ogplay;
+    runtime::VirtualFileSystem fs;
+    runtime::GuestThreadLifecycle lifecycle;
+    lifecycle.Register(10);
+    auto event = std::make_shared<base::WaitEvent>();
+    fs.ObservePipeReadiness(event);
+    lifecycle.SetExitEvent(event);
+    std::atomic<int> checks{};
+    runtime::AndroidLooperHooks hooks;
+    hooks.readiness = event;
+    hooks.thread_running = [&](auto tid) { return lifecycle.State(tid).status == runtime::GuestThreadStatus::running; };
+    hooks.poll_events = [&](int fd) {
+        ++checks;
+        return fs.PipePollEvents(fd);
+    };
+    BoundaryFixture f(1, nullptr, {}, true, hooks);
+    const auto pipe = fs.CreatePipe();
+    const auto looper = FastBoundaryCall(f, "libandroid.so", "ALooper_prepare", {1}, 10);
+    f.bus.Write32(f.stack, 0);
+    f.bus.Write32(f.stack.Add(4), 0);
+    REQUIRE(FastBoundaryCall(f, "libandroid.so", "ALooper_addFd",
+                             {looper, static_cast<unsigned>(pipe.read_descriptor), 7, 1}, 10) == 1);
+    checks = 0;
+    auto poll = std::async(std::launch::async, [&] {
+        return static_cast<int>(FastBoundaryCall(f, "libandroid.so", "ALooper_pollAll", {UINT32_MAX}, 10));
+    });
+    for (int i = 0; !checks && i < 500; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    CHECK(poll.wait_for(std::chrono::milliseconds(20)) == std::future_status::timeout);
+    CHECK(checks == 1);
+    int expected{};
+    SUBCASE("direct pipe write") {
+        CHECK(fs.Write(pipe.write_descriptor, std::array{std::byte{1}}) == 1);
+        expected = 7;
+    }
+    SUBCASE("owner exits") {
+        lifecycle.RequestExit(10, 0);
+        expected = -4;
+    }
+    if (poll.wait_for(std::chrono::seconds(1)) != std::future_status::ready) {
+        f.boundary.ShutdownLoopers();
+        FAIL_CHECK("lost Looper wake");
+    }
+    CHECK(poll.get() == expected);
 }
 
 TEST_CASE("BND45 Android looper wake timeout shutdown and owner exit unblock waits") {

@@ -148,6 +148,7 @@ struct SchedulerVm final {
     std::atomic<std::int32_t> async_background{};
     std::atomic<std::int32_t> async_post{};
     std::atomic<std::int32_t> idle_calls{};
+    std::map<std::uint64_t, std::int32_t> priorities;
     Interpreter vm;
     VmThreadRuntime threads;
 
@@ -171,6 +172,16 @@ struct SchedulerVm final {
               model, nullptr, ledger, {.backend = backend}),
           threads(vm) {
         context->threads = &threads;
+        // ROM HandlerThread and AsyncTask set their own nice level before dispatch.
+        context->thread_nice = [this](std::uint64_t token, int tid) -> std::optional<int> {
+            if (tid != 0) return std::nullopt;
+            return priorities[token];
+        };
+        context->set_thread_nice = [this](std::uint64_t token, int tid, int nice) {
+            if (tid != 0) return false;
+            priorities[token] = nice;
+            return true;
+        };
         vm.Monitors().SetTimeSource([state = context] { return state->UptimeMillis(); });
         RegisterAndroidSchedulerStateTable(vm, context);
         PrepareAndroidMainLooper(vm, context);
@@ -778,6 +789,30 @@ TEST_CASE("ROM MessageQueue barriers pass asynchronous messages and protect the 
             REQUIRE(rejected.exception.IsValid());
             CHECK(f.linker.Class(rejected.exception_class).descriptor == "Ljava/lang/RuntimeException;");
         }
+    }
+}
+
+TEST_CASE("Android Clock only notifies polling queues when crossing deadlines") {
+    DexVmAndroidContext context;
+    context.uptime_nanos = 0;
+    int wakes{};
+    context.notify_native_loopers = [&] { ++wakes; };
+    auto queue = std::make_shared<DexVmAndroidContext::MessageQueueState>();
+    queue->context_token = 1;
+    queue->idling = true;
+    queue->poll_deadline_millis = 50;
+    context.message_queues.emplace(1, queue);
+    context.toast_deadline_millis = 100;
+    context.alarm_deadlines[0] = 150;
+    context.alarm_deadlines[1] = context.wall_epoch_millis + 200;
+    context.serial_broadcast_deadline_millis = 250;
+    context.scheduled_work.emplace_back().deadline_millis = 300;
+    for (int i = 0; i < 6; ++i) {
+        for (int j = 0; j < 40; ++j)
+            AdvanceAndroidClock(context, 1'000'000);
+        CHECK(wakes == i);
+        AdvanceAndroidClock(context, 11'000'000);
+        CHECK(wakes == i + 1);
     }
 }
 

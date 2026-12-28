@@ -161,7 +161,7 @@ void AndroidModule::UpdateSensorQueueSignal(SensorQueue& queue) {
     if (queue.signaled == available) return;
     looper_hooks_.signal_pipe(queue.pipe[available ? 1 : 0], available);
     queue.signaled = available;
-    if (available) ready_.notify_all();
+    if (available) ready_->Notify();
 }
 
 AndroidModule::SensorQueue& AndroidModule::RequireSensorQueue(std::uint32_t key, std::uint64_t thread) {

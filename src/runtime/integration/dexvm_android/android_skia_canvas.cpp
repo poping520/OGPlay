@@ -519,10 +519,11 @@ Decl Declare_android_graphics_Canvas_Natives(const Context& context) {
         [context, with_token](dx::IntrinsicContext& c) {
             const dx::IntrinsicCall a(c);
             const auto image = ImageFromBitmap(*context, a.Int(1));
-            const auto& paint = CanvasPaintPeer(*context, with_token(c), a.Int(4));
+            auto paint = CanvasPaintPeer(*context, with_token(c), a.Int(4));
             const int density = a.Int(5), screen = a.Int(6), bitmap = a.Int(7);
             const bool scale = density && bitmap && density != bitmap;
             Draw(with_token(c), [&](SkCanvas& canvas) {
+                PrepareBitmapPaint(paint.paint, canvas, image->colorType());
                 if (scale) {
                     const auto ratio = static_cast<float>(density) / static_cast<float>(bitmap);
                     canvas.translate(a.Float(2), a.Float(3));
@@ -542,8 +543,9 @@ Decl Declare_android_graphics_Canvas_Natives(const Context& context) {
             const auto image = ImageFromBitmap(*context, a.Int(1));
             const auto source = a.Ref(2).IsValid() ? ReadRect(c.vm, a.Ref(2)) : image->bounds();
             const auto dest = floats ? ReadRectF(c.vm, a.Ref(3)) : SkRect::Make(ReadRect(c.vm, a.Ref(3)));
-            const auto& paint = CanvasPaintPeer(*context, with_token(c), a.Int(4));
+            auto paint = CanvasPaintPeer(*context, with_token(c), a.Int(4));
             Draw(with_token(c), [&](SkCanvas& canvas) {
+                PrepareBitmapPaint(paint.paint, canvas, image->colorType());
                 canvas.drawImageRect(image, SkRect::Make(source), dest,
                                      paint.Sampling(a.Int(5) && a.Int(5) != a.Int(6)), &paint.paint,
                                      SkCanvas::kStrict_SrcRectConstraint);
@@ -563,8 +565,9 @@ Decl Declare_android_graphics_Canvas_Natives(const Context& context) {
             const dx::IntrinsicCall a(c);
             if (a.Int(6) <= 0 || a.Int(7) <= 0) return V::Void();
             const auto image = ImageFromColors(c.vm, a);
-            const auto& paint = CanvasPaintPeer(*context, with_token(c), a.Int(9));
+            auto paint = CanvasPaintPeer(*context, with_token(c), a.Int(9));
             Draw(with_token(c), [&](SkCanvas& canvas) {
+                PrepareBitmapPaint(paint.paint, canvas, image->colorType());
                 canvas.drawImage(image, a.Float(4), a.Float(5), paint.Sampling(), &paint.paint);
             });
             return V::Void();
@@ -575,8 +578,9 @@ Decl Declare_android_graphics_Canvas_Natives(const Context& context) {
         [context, with_token, matrix](dx::IntrinsicContext& c) {
             const dx::IntrinsicCall a(c);
             const auto image = ImageFromBitmap(*context, a.Int(1));
-            const auto& paint = CanvasPaintPeer(*context, with_token(c), a.Int(3));
+            auto paint = CanvasPaintPeer(*context, with_token(c), a.Int(3));
             Draw(with_token(c), [&](SkCanvas& canvas) {
+                PrepareBitmapPaint(paint.paint, canvas, image->colorType());
                 canvas.concat(matrix(a.Int(2)));
                 canvas.drawImage(image, 0, 0, paint.Sampling(), &paint.paint);
             });
@@ -592,8 +596,10 @@ Decl Declare_android_graphics_Canvas_Natives(const Context& context) {
             paint.paint.setShader(image->makeShader(SkTileMode::kClamp, SkTileMode::kClamp, paint.Sampling()));
             const auto vertices = BitmapMesh(c.vm, a, *image);
             if (!vertices) throw std::bad_alloc{};
-            Draw(with_token(c),
-                 [&](SkCanvas& canvas) { canvas.drawVertices(vertices, SkBlendMode::kModulate, paint.paint); });
+            Draw(with_token(c), [&](SkCanvas& canvas) {
+                PrepareBitmapPaint(paint.paint, canvas, image->colorType());
+                canvas.drawVertices(vertices, SkBlendMode::kModulate, paint.paint);
+            });
             return V::Void();
         },
         kStaticNative);

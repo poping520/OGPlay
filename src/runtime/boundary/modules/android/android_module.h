@@ -262,7 +262,8 @@ private:
     SensorQueue& RequireSensorQueue(std::uint32_t key, std::uint64_t thread);
     [[noreturn]] void SensorFailure(std::string_view message, std::uint64_t thread);
     mutable std::mutex mutex_;
-    std::condition_variable ready_;
+    std::shared_ptr<base::WaitEvent> ready_{looper_hooks_.readiness ? looper_hooks_.readiness
+                                                                    : std::make_shared<base::WaitEvent>()};
     AndroidMotionEventLookup motion_event_lookup_;
     InputQueueState standalone_input_;
     memory::GuestAddress next_input_{guest_layout::kInputHandleBegin};

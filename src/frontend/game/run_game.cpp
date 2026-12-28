@@ -637,6 +637,7 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
         RunApkGuestCallProgress call_progress{logger};
         HostEventThreadGate event_thread_gate;
         constexpr std::uint64_t kGuestCallEventPumpHz = 250U;
+        HostEventPumpGate capped_ui_gate{4'000'000};
         HostEventPumpGate pump_gate{frame_rate_clock.TicksPerSecond() / kGuestCallEventPumpHz};
         const auto runtime_progress = [&logger](const std::string_view stage) {
             logger.Write(base::LogLevel::info, "runtime.guest_session", stage, {}, {}, kUnrestrictedLog);
@@ -679,7 +680,7 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                                                     ? runtime::dexvm::InterpreterBackend::threaded
                                                     : runtime::dexvm::InterpreterBackend::switch_dispatch;
         }
-        if (diagnostic_state && bridge_config.interpreter.diagnostics.trace_capacity == 0U) {
+        if (diagnostics_enabled && bridge_config.interpreter.diagnostics.trace_capacity == 0U) {
             bridge_config.interpreter.diagnostics.trace_capacity = 256U;
         }
         const std::string backend_source = dexvm_interpreter.has_value() ? "command_line" : "default";
@@ -1596,7 +1597,9 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                         static_cast<void>(present_measured());
                     },
                     [&] { return !quit && !guest->ExitRequested() && !runtime::SessionExitRequested(*dex_context); },
-                    [](const std::uint64_t ns) { hal::WaitHostEvents(ns, true); });
+                    [&](const std::uint64_t ns) {
+                        hal::WaitHostEvents(ns, capped_ui_gate.ShouldPump(hal::Clock::SteadyTimestampNs()));
+                    });
             } catch (const std::exception& error) {
                 const auto description = DescribeRunFault(error);
                 if (!failure) {

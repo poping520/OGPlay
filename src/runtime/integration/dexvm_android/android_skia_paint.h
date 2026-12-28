@@ -6,6 +6,7 @@ namespace ogplay::runtime::android_intrinsics::skia {
 
 raster::Paint& PaintPeer(DexVmAndroidContext& context, int token);
 raster::Paint CanvasPaintPeer(DexVmAndroidContext& context, const raster::Canvas& target, int token);
+void PrepareBitmapPaint(SkPaint& paint, const SkCanvas& canvas, SkColorType source);
 void CheckCanvasBitmap(const raster::Bitmap& bitmap);
 void CheckCanvasTarget(const raster::Canvas& target);
 

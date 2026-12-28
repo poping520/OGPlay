@@ -182,8 +182,7 @@ void AppendFaultInstruction(std::string& rendered, const Frame& frame) {
     }
     rendered += " frames=" + std::to_string(frames.size()) + " shown=" + std::to_string(shown);
     if (!frames.empty()) {
-        // toString diagnostics may push an interpreted frame and reallocate
-        // execution.frames, so retain a stable copy of the fault registers.
+        // Nested toString frames cannot move or reuse this active register span.
         const auto fault_frame = frames.back();
         AppendFaultInstruction(rendered, fault_frame);
         AppendFaultInvokeArguments(rendered, fault_frame, vm);
@@ -558,7 +557,7 @@ void Interpreter::Impl::PushInterpretedFrame(InterpreterExecutionState& executio
     frame.method = &method;
     frame.fast_ip = 0;
     frame.synchronized_monitor = MethodMonitor(method, arguments);
-    frame.regs.assign(code.info.registers_size, Slot{});
+    execution.PrepareRegisters(frame, code.info.registers_size);
     // Arguments occupy the trailing registers (Dalvik ins convention).
     std::uint32_t reg = static_cast<std::uint32_t>(code.info.registers_size) - method.ins_words;
     for (const auto& value : arguments) {
@@ -603,8 +602,8 @@ VmValue Interpreter::Impl::InvokeIntrinsic(const LinkedMethod& method, const VmO
                                            const std::span<const VmValue> arguments, const GapSurveyChannel channel) {
     const auto handler = method.implementation;
     const auto owner_id = method.owner;
-    const auto name = method.name;
-    const auto descriptor = method.descriptor;
+    const auto& name = method.name;
+    const auto& descriptor = method.descriptor;
     const auto return_shorty = method.return_shorty;
     const auto vm_kind = [](const ValueKind kind) {
         switch (kind) {
@@ -755,7 +754,7 @@ VmCallOutcome Interpreter::Impl::Run(InterpreterExecutionState& execution, const
     while (frames.size() > entry_depth) {
         try {
             if (config.backend == InterpreterBackend::threaded) {
-                StepThreaded(execution);
+                StepThreaded(execution, entry_depth);
             } else {
                 Step(execution);
             }
@@ -1147,6 +1146,7 @@ VmCallOutcome Interpreter::Call(const VmMethodId method_id, const std::span<cons
 
             if ((impl_->linker->Method(method_id).access_flags & kAccNative) != 0) {
                 Frame frame;
+                execution.PrepareRegisters(frame, 0);
                 frame.method = &impl_->linker->Method(method_id);
                 frames.push_back(std::move(frame));
                 native_frame.pushed = true;

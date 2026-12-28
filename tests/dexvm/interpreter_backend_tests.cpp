@@ -24,6 +24,7 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -519,4 +520,85 @@ TEST_CASE("dexvm threaded wide microbenchmark reports switch comparison") {
 TEST_CASE("dexvm threaded type microbenchmark reports switch comparison") {
     ReportThreadedMicrobenchmark("DEXVM_TYPE_BENCH", "LTypeLoop;", "run",
                                  "(I)I", 200, 200);
+}
+
+TEST_CASE("dexvm warm array, field and divide faults preserve switch diagnostics and ticks") {
+    const auto run = [](InterpreterBackend backend) {
+        InterpreterConfig config;
+        config.backend = backend;
+        config.diagnostics.trace_capacity = 256;
+        Vm vm(config);
+        const auto type = vm.linker.ResolveDescriptor("LCounter;");
+        vm.linker.EnsureClassLinked(type);
+        const auto object = vm.model.NewInstance(type, vm.linker.Class(type).instance_slots);
+        ExpectInt(vm.CallStatic("LFrameProbe;", "field", "(LCounter;)I", {VmValue::Ref(object)}), 0);
+        ExpectInt(vm.CallStatic("LFrameProbe;", "element", "(I)I", {VmValue::Int(0)}), 0);
+        ExpectInt(vm.CallStatic("LArith;", "divide", "(II)I", {VmValue::Int(8), VmValue::Int(2)}), 4);
+        std::vector<std::string> errors;
+        for (const auto& fault : {vm.CallStatic("LFrameProbe;", "field", "(LCounter;)I", {VmValue::Ref(VmObjectRef{})}),
+                                  vm.CallStatic("LFrameProbe;", "element", "(I)I", {VmValue::Int(-1)}),
+                                  vm.CallStatic("LArith;", "divide", "(II)I", {VmValue::Int(8), VmValue::Int(0)})}) {
+            REQUIRE(fault.exception.IsValid());
+            errors.push_back(vm.linker.Class(fault.exception_class).descriptor + fault.exception_message);
+        }
+        std::vector<std::uint64_t> ticks;
+        for (const auto& event : vm.interpreter.Trace("instruction", 256))
+            ticks.push_back(event.tick);
+        return std::tuple{errors, ticks, vm.interpreter.Stats().executed_instructions};
+    };
+    CHECK(run(InterpreterBackend::threaded) == run(InterpreterBackend::switch_dispatch));
+}
+
+TEST_CASE("dexvm virtual call site follows receiver changes and invoke-super") {
+    InterpreterConfig config;
+    config.backend = InterpreterBackend::threaded;
+    Vm vm(config);
+    for (const auto* descriptor : {"LCounter;", "LDoubler;", "LCounter;"}) {
+        const auto type = vm.linker.ResolveDescriptor(descriptor);
+        vm.linker.EnsureClassLinked(type);
+        const auto object = vm.model.NewInstance(type, vm.linker.Class(type).instance_slots);
+        ExpectInt(vm.CallStatic("LFrameProbe;", "dispatch", "(LCounter;)I", {VmValue::Ref(object)}),
+                  std::string_view(descriptor) == "LCounter;" ? 100 : 200);
+    }
+}
+
+TEST_CASE("dexvm register blocks survive recursion and guest stack overflow recovery") {
+    InterpreterConfig config;
+    config.backend = InterpreterBackend::threaded;
+    config.max_frames = 80;
+    Vm vm(config);
+    for (const auto depth : {64, 96, 64}) {
+        ExpectInt(vm.CallStatic("LFrameProbe;", "checkedSum", "(I)I", {VmValue::Int(depth)}), depth == 96 ? -1 : 2080);
+    }
+}
+
+TEST_CASE("dexvm nested GC keeps caller registers and drops reused callee references") {
+    VmObjectRef stale;
+    auto host = IntrinsicClassBuilder::Class("Lframe/Host;");
+    host.StaticMethod("remember", "(Ljava/lang/Object;)V", [&](IntrinsicContext& context) {
+        stale = context.arguments.front().ref;
+        return VmValue::Void();
+    });
+    host.StaticMethod("collect", "()V", [&](IntrinsicContext& context) {
+        CHECK(context.vm.Model().IsValidRef(stale));
+        static_cast<void>(context.vm.CollectGarbage("register-reuse"));
+        CHECK_FALSE(context.vm.Model().IsValidRef(stale));
+        return VmValue::Void();
+    });
+    InterpreterConfig config;
+    config.backend = InterpreterBackend::threaded;
+    Vm vm(config, {}, {std::move(host).Build()});
+    ExpectInt(vm.CallStatic("LFrameProbe;", "roots", "()I"), 7);
+    CHECK(stale.IsValid());
+}
+
+TEST_CASE("dexvm synchronized interpreted throw releases monitor before caller resumes") {
+    InterpreterConfig config;
+    config.backend = InterpreterBackend::threaded;
+    Vm vm(config);
+    auto& method = vm.linker.MutableMethod(vm.Static("LThrower;", "fail", "()V"));
+    method.access_flags |= kAccSynchronized;
+    const auto lock = vm.model.ClassObject(method.owner);
+    ExpectInt(vm.CallStatic("LThrower;", "catchAcrossFrames", "()I"), 4);
+    CHECK_FALSE(vm.interpreter.Monitors().IsOwner(lock, kRootLifecycleToken));
 }

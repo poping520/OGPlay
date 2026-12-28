@@ -1970,3 +1970,77 @@
     return v0
     .catch Ljava/lang/OutOfMemoryError; :start :end :handler
 .end method
+
+.class public LFrameProbe;
+.super Ljava/lang/Object;
+
+.method public static dispatch(LCounter;)I
+.registers 1
+    invoke-virtual {v0}, LCounter;->describe()I
+    move-result v0
+    return v0
+.end method
+
+.method public static field(LCounter;)I
+.registers 1
+    iget v0, v0, LCounter;->value:I
+    return v0
+.end method
+
+.method public static element(I)I
+.registers 2
+    const/4 v0, 1
+    new-array v0, v0, [I
+    aget v0, v0, v1
+    return v0
+.end method
+
+.method public static sum(I)I
+.registers 64
+    if-eqz v63, :base
+    add-int/lit8 v0, v63, -1
+    invoke-static {v0}, LFrameProbe;->sum(I)I
+    move-result v0
+    add-int v0, v0, v63
+    return v0
+    :base
+    return v63
+.end method
+
+.method public static checkedSum(I)I
+.registers 2
+    :start
+    invoke-static {v1}, LFrameProbe;->sum(I)I
+    move-result v0
+    :end
+    return v0
+    :overflow
+    move-exception v0
+    const/4 v0, -1
+    return v0
+    .catch Ljava/lang/StackOverflowError; :start :end :overflow
+.end method
+
+.method public static leaveReference()V
+.registers 2
+    new-instance v1, LCounter;
+    invoke-static {v1}, Lframe/Host;->remember(Ljava/lang/Object;)V
+    return-void
+.end method
+
+.method public static reuse()V
+.registers 2
+    invoke-static {}, Lframe/Host;->collect()V
+    return-void
+.end method
+
+.method public static roots()I
+.registers 2
+    new-instance v0, LCounter;
+    const/4 v1, 7
+    iput v1, v0, LCounter;->value:I
+    invoke-static {}, LFrameProbe;->leaveReference()V
+    invoke-static {}, LFrameProbe;->reuse()V
+    iget v0, v0, LCounter;->value:I
+    return v0
+.end method

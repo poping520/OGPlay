@@ -6,6 +6,7 @@
 // frames.back(). ticks/executed stay local until a sync point.
 
 #include "interpreter_internal.h"
+#include "interp_arith_ops.h"
 
 #include <algorithm>
 #include <array>
@@ -297,7 +298,7 @@ bool TryNioFastOp(Interpreter& vm, std::uint32_t encoded, const FastInvoke& invo
 
 }  // namespace
 
-void Interpreter::Impl::StepThreaded(InterpreterExecutionState& execution) {
+void Interpreter::Impl::StepThreaded(InterpreterExecutionState& execution, const std::size_t entry_depth) {
     auto& frames = execution.frames;
     auto& pending_exception = execution.pending_exception;
     auto& exit_result = execution.exit_result;
@@ -311,25 +312,35 @@ void Interpreter::Impl::StepThreaded(InterpreterExecutionState& execution) {
         return;
     }
 
-    Frame* frame_ptr = &frames.back();
-    Slot* regs = frame_ptr->regs.data();
-    const bool needs_build = !frame_ptr->method->fast_code;
-    if (needs_build) {
-        static_cast<void>(linker->FastCodeFor(frame_ptr->method->id));
-        ++stats.fast_code_builds;
-        stats.fast_code_bytes += frame_ptr->method->fast_code->storage_bytes;
-        frame_ptr = &frames.back();
-        regs = frame_ptr->regs.data();
-    }
-    const FastCode* code_ptr = frame_ptr->method->fast_code.get();
-    const auto dex_unit = *frame_ptr->method->dex_unit;
-    const auto entry_depth = frames.size();
+    const bool tracing = !trace_ring.empty();
+    Frame* frame_ptr{};
+    Slot* regs{};
+    const FastCode* code_ptr{};
+    DexUnitId dex_unit{};
     std::uint64_t ticks = execution.ticks;
     const std::uint64_t tick_limit =
         execution.unbounded_ticks ? std::numeric_limits<std::uint64_t>::max() : config.tick_budget;
     std::uint64_t executed = 0;
     const FastInstruction* insn = nullptr;
     std::uint32_t ip = kInvalidFastIndex;
+
+    // On an exceptional exit a nested Run may already have advanced
+    // execution.ticks after a sync. Only publish outstanding local work.
+    struct FlushOnExit {
+        InterpreterExecutionState& state;
+        InterpreterStats& stats;
+        const std::uint64_t& ticks;
+        const std::uint64_t& executed;
+
+        ~FlushOnExit() {
+            if (executed) {
+                stats.executed_instructions += executed;
+                state.ticks = ticks;
+            }
+        }
+    } flush{execution, stats, ticks, executed};
+
+#include "interp_threaded_direct.inc"
 
     const auto resolve_ip = [&]() {
         if (frame_ptr->fast_ip != kInvalidFastIndex) {
@@ -368,7 +379,7 @@ void Interpreter::Impl::StepThreaded(InterpreterExecutionState& execution) {
 
 #define OGPLAY_RECORD_TRACE(...)                                                                                       \
     do {                                                                                                               \
-        if (!trace_ring.empty()) {                                                                                     \
+        if (tracing) {                                                                                                 \
             execution.ticks = ticks;                                                                                   \
             RecordTrace(__VA_ARGS__);                                                                                  \
         }                                                                                                              \
@@ -386,16 +397,8 @@ void Interpreter::Impl::StepThreaded(InterpreterExecutionState& execution) {
         if (insn->handler == FastHandler::bridge) goto bridge;                                                         \
         ticks += 1U;                                                                                                   \
         ++executed;                                                                                                    \
-        if (execution.stop_requested.load(std::memory_order_relaxed)) {                                                \
-            OGPLAY_SYNC_EXECUTION();                                                                                   \
-            throw DexVmError(DexVmErrorReason::thread_stopped,                                                         \
-                             "dexvm thread stopped at teardown after " + std::to_string(ticks) + " ticks");            \
-        }                                                                                                              \
-        if (ticks > tick_limit) {                                                                                      \
-            OGPLAY_SYNC_EXECUTION();                                                                                   \
-            throw DexVmError(DexVmErrorReason::budget_exhausted,                                                       \
-                             "dexvm tick budget exhausted after " + std::to_string(ticks) + " ticks");                 \
-        }                                                                                                              \
+        if (execution.stop_requested.load(std::memory_order_relaxed)) goto stopped;                                    \
+        if (ticks > tick_limit) goto exhausted;                                                                        \
         OGPLAY_RECORD_TRACE(DexVmTraceKind::instruction, execution, frame_ptr->method, insn->dex_pc, insn->opcode);    \
     } while (0)
 
@@ -441,36 +444,56 @@ void Interpreter::Impl::StepThreaded(InterpreterExecutionState& execution) {
     goto reload;
 
 reload:
-    if (pending_exception.IsValid() || frames.size() != entry_depth) {
+    if (pending_exception.IsValid() || frames.size() <= entry_depth) {
         goto yield;
     }
     frame_ptr = &frames.back();
     regs = frame_ptr->regs.data();
+    dex_unit = *frame_ptr->method->dex_unit;
     code_ptr = frame_ptr->method->fast_code.get();
+    if (!code_ptr) {
+        code_ptr = &linker->FastCodeFor(frame_ptr->method->id);
+        ++stats.fast_code_builds;
+        stats.fast_code_bytes += code_ptr->storage_bytes;
+    }
     resolve_ip();
     OGPLAY_DISPATCH_AT();
 
 #if !defined(__GNUC__) || defined(_MSC_VER)
 fetch_at:
     OGPLAY_FETCH_AND_TICK();
-    switch (insn->handler) {
-    case FastHandler::straight: goto straight;
-    case FastHandler::object_checked:
-    case FastHandler::object_fast: goto object;
-    case FastHandler::invoke_checked:
-    case FastHandler::invoke_fast: goto invoke;
-    case FastHandler::bridge: goto bridge;
-    default: FailCode("unknown FastHandler in threaded dispatch");
+    switch (insn->opcode) {
+#define OGPLAY_OP(hex) case 0x##hex:
+#else
+#define OGPLAY_OP(hex) op_##hex:
+#endif
+#include "interp_threaded_op_stubs.inc"
+#undef OGPLAY_OP
+#if !defined(__GNUC__) || defined(_MSC_VER)
+    default:
+#else
+op_invalid:
+#endif
+        FailCode("undefined opcode in threaded dispatch");
+#if !defined(__GNUC__) || defined(_MSC_VER)
     }
 #endif
 
-straight:
-    {
-        Frame& frame = *frame_ptr;
-        const FastInstruction& instruction = *insn;
-        const auto opcode = instruction.opcode;
-#include "interp_threaded_straight.inc"
-    }
+stopped:
+    OGPLAY_SYNC_EXECUTION();
+    throw DexVmError(DexVmErrorReason::thread_stopped,
+                     "dexvm thread stopped at teardown after " + std::to_string(ticks) + " ticks");
+exhausted:
+    OGPLAY_SYNC_EXECUTION();
+    throw DexVmError(DexVmErrorReason::budget_exhausted,
+                     "dexvm tick budget exhausted after " + std::to_string(ticks) + " ticks");
+
+arithmetic_slow:
+    OGPLAY_SYNC_EXECUTION();
+    if (!ExecuteArithmetic(*frame_ptr, insn->opcode, 0, insn)) FailCode("invalid arithmetic opcode");
+    ticks = execution.ticks;
+    if (pending_exception.IsValid()) goto yield;
+    OGPLAY_DISPATCH_NEXT();
 
 object:
     {
@@ -498,8 +521,6 @@ bridge:
 yield:
     OGPLAY_SYNC_EXECUTION();
     return;
-
-#include "interp_threaded_op_stubs.inc"
 
 #undef OGPLAY_DISPATCH_TO
 #undef OGPLAY_DISPATCH_NEXT

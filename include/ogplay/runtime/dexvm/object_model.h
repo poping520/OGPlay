@@ -145,6 +145,9 @@ public:
 
     void SetInstanceAllocationObserver(std::function<void(VmObjectRef)> observer);
     [[nodiscard]] VmObjectRef NewInstance(DexClassId java_class, std::uint16_t slot_count);
+    // Threaded success paths. Misses leave storage untouched for checked execution.
+    [[nodiscard]] std::span<Slot> TryInstanceSlots(VmObjectRef ref);
+    [[nodiscard]] bool TryArrayAccess(VmObjectRef ref, std::uint32_t index, std::uint8_t opcode, std::uint64_t& bits);
     [[nodiscard]] std::span<Slot> InstanceSlots(VmObjectRef ref);
 
     [[nodiscard]] VmObjectRef NewHostBacked(DexClassId java_class, std::uint64_t host_state);

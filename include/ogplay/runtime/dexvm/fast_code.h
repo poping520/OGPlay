@@ -57,6 +57,9 @@ enum class FastPayloadKind : std::uint8_t {
     array_data,
 };
 
+struct LinkedClass;
+struct LinkedMethod;
+
 struct FastInstruction final {
     mutable FastHandler handler{FastHandler::bridge};
     std::uint8_t opcode{};
@@ -64,6 +67,7 @@ struct FastInstruction final {
     std::uint16_t a{};
     std::uint16_t b{};
     std::uint16_t c{};
+    mutable LinkedClass* static_owner{};  // Stable linker deque entry, never a storage pointer.
     std::uint64_t extra{};
     std::uint32_t dex_pc{};
     std::uint32_t branch_target{kInvalidFastIndex};
@@ -78,6 +82,10 @@ struct FastInvoke final {
     bool is_range{};
     std::vector<std::uint16_t> registers;
     mutable std::uint32_t resolved_method{kInvalidFastIndex};
+    // Linker deque entries stay live across class loading. Never cache kind or handler.
+    mutable const LinkedMethod* target{};
+    mutable const LinkedClass* static_owner{};
+    mutable std::uint32_t receiver_class{};
     mutable bool is_static{};
     mutable StringFastOp fast_op{};
     mutable std::uint32_t nio_fast_op{};

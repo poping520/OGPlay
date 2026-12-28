@@ -372,6 +372,10 @@
         if (field.slot + (field.is_wide ? 2U : 1U) > slots.size()) {
             FailCode("field slot out of range: " + field.name);
         }
+        const auto variant = (opcode - 0x52U) % 7U;
+        if (!field.is_unimplemented && field.is_wide == (variant == 1) && field.is_ref == (variant == 2)) {
+            instruction.resolved_aux = field.slot;
+        }
         const bool is_get = opcode <= 0x58U;
         if (is_get) {
             if (field.is_wide) {
@@ -411,9 +415,16 @@
         EnsureInitialized(execution, field.owner);
         ticks = execution.ticks;
         if (pending_exception.IsValid()) goto yield;
-        auto& storage = linker->MutableClass(field.owner).static_storage;
+        auto& declaring = linker->MutableClass(field.owner);
+        auto& storage = declaring.static_storage;
         if (field.slot + (field.is_wide ? 2U : 1U) > storage.size()) {
             FailCode("static slot out of range: " + field.name);
+        }
+        const auto variant = (opcode - 0x60U) % 7U;
+        if (!field.is_unimplemented && field.is_wide == (variant == 1) && field.is_ref == (variant == 2) &&
+            declaring.clinit_state == ClinitState::initialized) {
+            instruction.static_owner = &declaring;
+            instruction.resolved_aux = field.slot;
         }
         const bool is_get = opcode <= 0x66U;
         if (is_get) {

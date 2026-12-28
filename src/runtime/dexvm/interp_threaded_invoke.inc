@@ -67,13 +67,13 @@ if (instruction.handler == FastHandler::invoke_checked) {
     instruction.handler = FastHandler::invoke_fast;
 }
 
-if (invoke.fast_op != StringFastOp::none && trace_ring.empty() &&
+if (invoke.fast_op != StringFastOp::none && !tracing &&
     TryStringFastOp(invoke.fast_op, *model, invoke, regs, frame.last_result)) {
     execution.exit_result = VmValue::Void();
     OGPLAY_DISPATCH_NEXT();
 }
 
-if (invoke.nio_fast_op != 0 && !config.disable_nio_fast_ops && trace_ring.empty() &&
+if (invoke.nio_fast_op != 0 && !config.disable_nio_fast_ops && !tracing &&
     TryNioFastOp(*owner, invoke.nio_fast_op, invoke, regs, frame.last_result)) {
     execution.exit_result = VmValue::Void();
     OGPLAY_DISPATCH_NEXT();
@@ -100,35 +100,113 @@ bool continue_same_frame = false;
         }
         ++register_cursor;
     }
-    const auto named_id = VmMethodId(invoke.resolved_method);
-    const auto kind = invoke.base_opcode == 0x6eU   ? InvokeKind::virtual_call
-                      : invoke.base_opcode == 0x6fU ? InvokeKind::super_call
-                      : invoke.base_opcode == 0x70U ? InvokeKind::private_direct
-                      : invoke.base_opcode == 0x71U ? InvokeKind::static_call
-                                                    : InvokeKind::interface_call;
-    const auto slot = invoke.vtable_index >= 0
-                          ? std::optional<std::uint16_t>(static_cast<std::uint16_t>(invoke.vtable_index))
-                          : std::nullopt;
-    const auto target_id = SelectInvokeTarget(named_id, kind, slot, receiver, frame.method->owner);
-    const auto target_fast_op = linker->Method(target_id).fast_op;
-    if (invoke.fast_op == StringFastOp::none && target_fast_op != StringFastOp::none && trace_ring.empty() &&
+    const bool dynamic = invoke.base_opcode == 0x6e || invoke.base_opcode == 0x72;
+    const auto receiver_class = dynamic ? model->ObjectClass(receiver) : DexClassId{};
+    const auto* target = invoke.target;
+    if (!target || invoke.receiver_class != receiver_class.Value()) {
+        const auto kind = invoke.base_opcode == 0x6eU   ? InvokeKind::virtual_call
+                          : invoke.base_opcode == 0x6fU ? InvokeKind::super_call
+                          : invoke.base_opcode == 0x70U ? InvokeKind::private_direct
+                          : invoke.base_opcode == 0x71U ? InvokeKind::static_call
+                                                        : InvokeKind::interface_call;
+        const auto slot = invoke.vtable_index >= 0
+                              ? std::optional<std::uint16_t>(static_cast<std::uint16_t>(invoke.vtable_index))
+                              : std::nullopt;
+        const auto selected =
+            SelectInvokeTarget(VmMethodId(invoke.resolved_method), kind, slot, receiver, frame.method->owner);
+        target = &linker->Method(selected);
+        if (target->kind != MethodKind::abstract && !target->survey_synthesized) {
+            if (target->is_static) invoke.static_owner = &linker->ClassHeader(target->owner);
+            invoke.receiver_class = receiver_class.Value();
+            invoke.target = target;
+        }
+    }
+    const auto target_id = target->id;
+    const auto target_fast_op = target->fast_op;
+    if (invoke.fast_op == StringFastOp::none && target_fast_op != StringFastOp::none && !tracing &&
         TryStringFastOp(target_fast_op, *model, invoke, regs, frame.last_result)) {
         OGPLAY_DISPATCH_NEXT();
     }
-    const auto nio_op = linker->Method(target_id).nio_fast_op;
-    if (invoke.nio_fast_op == 0 && nio_op != 0 && !invoke.is_static && !config.disable_nio_fast_ops &&
-        trace_ring.empty() && TryNioFastOp(*owner, nio_op, invoke, regs, frame.last_result)) {
+    const auto nio_op = target->nio_fast_op;
+    if (invoke.nio_fast_op == 0 && nio_op != 0 && !invoke.is_static && !config.disable_nio_fast_ops && !tracing &&
+        TryNioFastOp(*owner, nio_op, invoke, regs, frame.last_result)) {
         OGPLAY_DISPATCH_NEXT();
     }
-    if (nio_op != 0 && invoke.is_static && !config.disable_nio_fast_ops && trace_ring.empty()) {
+    if (nio_op != 0 && invoke.is_static && !config.disable_nio_fast_ops && !tracing) {
         OGPLAY_SYNC_EXECUTION();
-        EnsureInitialized(execution, linker->Method(target_id).owner);
+        EnsureInitialized(execution, target->owner);
         ticks = execution.ticks;
         if (pending_exception.IsValid()) goto yield;
         if (TryNioFastOp(*owner, nio_op, invoke, regs, frame.last_result)) {
             OGPLAY_DISPATCH_NEXT();
         }
     }
+    // Keep the caller at the invoke pc until normal return. No frame
+    // becomes visible to GC or exception unwinding until all inputs are valid.
+    if (target->kind == MethodKind::interpreted && !target->constructor_inputs &&
+        !(target->access_flags & kAccSynchronized) && target->ins_words == invoke.registers.size() &&
+        target->is_static == invoke.is_static && frames.size() < config.max_frames) {
+        const auto copy_inputs = [&](Slot* dest) {
+            std::size_t word = 0;
+            if (!invoke.is_static) {
+                SetFastRef(dest, 0, receiver);
+                ++word;
+            }
+            for (const auto kind : invoke.argument_shorty) {
+                const auto source = invoke.registers[word];
+                if (kind == 'J' || kind == 'D') {
+                    const auto value = GetFastWide(regs, source);
+                    SetFastWide(dest, static_cast<std::uint32_t>(word), value);
+                    word += 2;
+                } else {
+                    if (kind == 'L') {
+                        const auto value = GetFastRef(regs, source);
+                        SetFastRef(dest, static_cast<std::uint32_t>(word), value);
+                    } else {
+                        const auto value = GetFastCat1(regs, source);
+                        SetFastCat1(dest, static_cast<std::uint32_t>(word), value);
+                    }
+                    ++word;
+                }
+            }
+        };
+        const bool initialize = target->is_static &&
+                                (!invoke.static_owner || invoke.static_owner->clinit_state != ClinitState::initialized);
+        Frame callee;
+        callee.method = target;
+        callee.fast_ip = 0;
+        const auto prepare = [&] {
+            execution.PrepareRegisters(callee, target->code->info.registers_size);
+            return callee.regs.last(target->ins_words);
+        };
+        if (target->prechecked && !initialize) {
+            auto inputs = prepare();
+            if (!inputs.empty()) copy_inputs(inputs.data());
+        } else {
+            // Check arguments before linking/verification. A 35c can list a
+            // zero twice as int then null, so never re-read normalized tags.
+            // Range invokes encode at most 255 words. During <clinit> the
+            // caller's active registers still root every input reference.
+            std::array<Slot, 255> inputs;
+            copy_inputs(inputs.data());
+            if (initialize) {
+                linker->EnsureClassLinked(target->owner);
+                OGPLAY_SYNC_EXECUTION();
+                EnsureInitialized(execution, target->owner);
+                ticks = execution.ticks;
+                if (pending_exception.IsValid()) goto yield;
+            }
+            linker->PrecheckMethod(target_id);
+            std::copy_n(inputs.begin(), target->ins_words, prepare().begin());
+        }
+        frames.push_back(callee);
+        frame.pending_advance = instruction.width;
+        frame.fast_ip = ip + 1U;
+        ++stats.method_calls;
+        OGPLAY_RECORD_TRACE(DexVmTraceKind::method_enter, execution, target, 0);
+        goto reload;
+    }
+
     VmValue small_storage[8];
     std::vector<VmValue> large_storage;
     VmValue* argument_storage = small_storage;
@@ -153,9 +231,9 @@ bool continue_same_frame = false;
     }
     const std::span<const VmValue> arguments(argument_storage, argument_count);
 
-    const auto callee_static = linker->Method(target_id).is_static;
-    const auto callee_kind = linker->Method(target_id).kind;
-    const auto callee_owner = linker->Method(target_id).owner;
+    const auto callee_static = target->is_static;
+    const auto callee_kind = target->kind;
+    const auto callee_owner = target->owner;
     linker->EnsureClassLinked(callee_owner);
     if (callee_static) {
         OGPLAY_SYNC_EXECUTION();
@@ -169,18 +247,19 @@ bool continue_same_frame = false;
         linker->PrecheckMethod(target_id);
         frame_ptr->fast_ip = ip + 1U;
         OGPLAY_SYNC_EXECUTION();
-        PushInterpretedFrame(execution, linker->Method(target_id), arguments, instruction.width);
-        goto yield;
+        PushInterpretedFrame(execution, *target, arguments, instruction.width);
+        ticks = execution.ticks;
+        goto reload;
     case MethodKind::intrinsic: {
-        const auto& method = linker->Method(target_id);
+        const auto& method = *target;
         const auto rest = method.is_static ? arguments : arguments.subspan(1);
         const MethodMonitorScope monitor(*this, method, arguments);
         OGPLAY_RECORD_TRACE(DexVmTraceKind::method_enter, execution, &method, frame.pc);
         OGPLAY_SYNC_EXECUTION();
         try {
-            frame.last_result = InvokeIntrinsic(linker->Method(target_id), receiver, rest);
+            frame.last_result = InvokeIntrinsic(*target, receiver, rest);
             ticks = execution.ticks;
-            OGPLAY_RECORD_TRACE(DexVmTraceKind::method_exit, execution, &linker->Method(target_id), frame.pc);
+            OGPLAY_RECORD_TRACE(DexVmTraceKind::method_exit, execution, target, frame.pc);
         } catch (const VmJavaThrow& thrown) {
             ticks = execution.ticks;
             if (thrown.existing.IsValid())
@@ -199,7 +278,7 @@ bool continue_same_frame = false;
         break;
     }
     case MethodKind::native: {
-        const auto& method = linker->Method(target_id);
+        const auto& method = *target;
         if (bridge == nullptr) {
             if (ledger != nullptr) {
                 ledger->RecordUnimplemented("dexvm.native_bridge", 0);
@@ -216,10 +295,10 @@ bool continue_same_frame = false;
         OGPLAY_RECORD_TRACE(DexVmTraceKind::method_enter, execution, &method, frame.pc);
         OGPLAY_SYNC_EXECUTION();
         try {
-            frame.last_result = InvokeNativeWithResources(linker->Method(target_id), receiver, rest);
+            frame.last_result = InvokeNativeWithResources(*target, receiver, rest);
             ticks = execution.ticks;
-            OGPLAY_RECORD_TRACE(DexVmTraceKind::native_exit, execution, &linker->Method(target_id), frame.pc);
-            OGPLAY_RECORD_TRACE(DexVmTraceKind::method_exit, execution, &linker->Method(target_id), frame.pc);
+            OGPLAY_RECORD_TRACE(DexVmTraceKind::native_exit, execution, target, frame.pc);
+            OGPLAY_RECORD_TRACE(DexVmTraceKind::method_exit, execution, target, frame.pc);
         } catch (...) {
             ticks = execution.ticks;
             OGPLAY_RECORD_TRACE(DexVmTraceKind::native_exit, execution, nullptr, frame.pc, 0, 1);
@@ -231,8 +310,8 @@ bool continue_same_frame = false;
         break;
     }
     case MethodKind::abstract:
-        RecordUnimplementedAbstract(linker->Method(target_id), receiver);
-        throw JavaLinkageError(JavaLinkageKind::abstract_method, linker->Method(target_id).name);
+        RecordUnimplementedAbstract(*target, receiver);
+        throw JavaLinkageError(JavaLinkageKind::abstract_method, target->name);
     }
 }
 if (continue_same_frame) {

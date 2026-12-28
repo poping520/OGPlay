@@ -625,6 +625,86 @@ VmObjectRef JavaObjectModel::NewInstance(const DexClassId java_class, const std:
     return ref;
 }
 
+std::span<Slot> JavaObjectModel::TryInstanceSlots(VmObjectRef ref) {
+    const auto& record = impl_->At(ref);
+    if (record.kind != VmObjectKind::vm_instance && record.kind != VmObjectKind::class_object) return {};
+    return impl_->instance_storage[record.storage];
+}
+
+bool JavaObjectModel::TryArrayAccess(VmObjectRef ref, std::uint32_t index, std::uint8_t opcode, std::uint64_t& bits) {
+    const auto& record = impl_->At(ref);
+    const bool put = opcode >= 0x4b;
+    const auto get = put ? opcode - 7 : opcode;
+    if (get == 0x46) {
+        if (record.kind != VmObjectKind::object_array || (put && bits != 0)) return false;
+        if (auto* arrays = impl_->interop.object_arrays) {
+            if (index >= static_cast<std::uint32_t>(arrays->Length(record.identity))) return false;
+            const auto i = static_cast<JniSize>(index);
+            if (put)
+                arrays->Set(record.identity, i, std::nullopt);
+            else {
+                const auto value = arrays->Get(record.identity, i);
+                bits = value ? FromIdentity(value->object).Value() : 0;
+            }
+        } else {
+            auto& elements = impl_->fallback_object_arrays[record.storage].elements;
+            if (index >= elements.size()) return false;
+            if (put)
+                elements[index] = VmObjectRef{};
+            else
+                bits = elements[index].Value();
+        }
+        return true;
+    }
+    if (record.kind != VmObjectKind::primitive_array || !record.primitive_view) return false;
+    using K = JniPrimitiveKind;
+    const auto kind = record.primitive_kind;
+    switch (get) {
+    case 0x44:
+        if (kind != K::integer && kind != K::float_value) return false;
+        break;
+    case 0x45:
+        if (kind != K::long_integer && kind != K::double_value) return false;
+        break;
+    case 0x47:
+        if (kind != K::boolean) return false;
+        break;
+    case 0x48:
+        if (kind != K::byte) return false;
+        break;
+    case 0x49:
+        if (kind != K::character) return false;
+        break;
+    case 0x4a:
+        if (kind != K::short_integer) return false;
+        break;
+    default: return false;
+    }
+    return std::visit(
+        [&](const auto& view) {
+            if (index >= view.Size()) return false;
+            using T = decltype(view.Read(index));
+            if (put) {
+                if constexpr (std::is_same_v<T, float>)
+                    view.Write(index, std::bit_cast<float>(static_cast<std::uint32_t>(bits)));
+                else if constexpr (std::is_same_v<T, double>)
+                    view.Write(index, std::bit_cast<double>(bits));
+                else
+                    view.Write(index, static_cast<T>(bits));
+            } else {
+                const auto value = view.Read(index);
+                if constexpr (std::is_same_v<T, float>)
+                    bits = std::bit_cast<std::uint32_t>(value);
+                else if constexpr (std::is_same_v<T, double>)
+                    bits = std::bit_cast<std::uint64_t>(value);
+                else
+                    bits = static_cast<std::uint64_t>(value);
+            }
+            return true;
+        },
+        *record.primitive_view);
+}
+
 std::span<Slot> JavaObjectModel::InstanceSlots(const VmObjectRef ref) {
     auto& record = impl_->At(ref);
     if (record.kind != VmObjectKind::vm_instance && record.kind != VmObjectKind::class_object) {

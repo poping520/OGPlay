@@ -6,6 +6,7 @@
 // Internal interpreter state shared by the kernel translation units and
 // intrinsic class files. Not installed; include order is private.
 
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <deque>
@@ -44,7 +45,10 @@ struct VmThreadSnapshot;
 
 struct Frame final {
     const LinkedMethod* method{};
-    std::vector<Slot> regs;
+    std::span<Slot> regs;
+    // The top frame owns the arena cursor. Pop/unwind restores it implicitly.
+    std::uint32_t register_block{};
+    std::uint32_t register_end{};
     std::uint32_t pc{};
     std::uint32_t pending_advance{};  // caller pc advance after callee return
     // FastCode index for the next instruction in this frame. Invalidated on
@@ -65,6 +69,28 @@ struct InterpreterExecutionState final {
     // Deque keeps outer-frame references valid across nested pushes
     // (new-instance triggering <clinit>, native re-entry, ...).
     std::deque<Frame> frames;
+    std::vector<std::vector<Slot>> register_blocks;
+
+    // Only the next inactive block may grow. Moving a vector preserves its
+    // allocation, including the spans of all suspended callers.
+    void PrepareRegisters(Frame& frame, std::uint32_t count) {
+        auto block = frames.empty() ? 0U : frames.back().register_block;
+        auto start = frames.empty() ? 0U : frames.back().register_end;
+        if (start && start + count > register_blocks[block].size()) {
+            ++block;
+            start = 0;
+        }
+        if (count) {
+            if (block == register_blocks.size()) register_blocks.emplace_back();
+            auto& storage = register_blocks[block];
+            if (storage.size() < count) storage.resize(std::max(1024U, count));
+            frame.regs = std::span<Slot>(storage).subspan(start, count);
+            std::fill(frame.regs.begin(), frame.regs.end(), Slot{});
+        }
+        frame.register_block = block;
+        frame.register_end = start + count;
+    }
+
     VmObjectRef pending_exception;
     DexClassId pending_exception_class;
     VmValue exit_result;
@@ -400,10 +426,8 @@ public:
     // Executes one instruction of the top frame. Returns true when the
     // frame stack changed (push/pop) or pc was redirected.
     void Step(InterpreterExecutionState& execution);
-    // FastCode steady-state loop. Same-frame handlers stay in this function
-    // via included fragments; frame push/pop and pending exceptions return
-    // to Run() for the shared unwind path.
-    void StepThreaded(InterpreterExecutionState& execution);
+    // Return at the current Run boundary or for shared exception unwinding.
+    void StepThreaded(InterpreterExecutionState& execution, std::size_t entry_depth);
 
     [[nodiscard]] bool ExecuteArithmetic(Frame& frame, std::uint8_t opcode, std::uint16_t unit,
                                          const FastInstruction* decoded = nullptr);

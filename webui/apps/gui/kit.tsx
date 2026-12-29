@@ -15,8 +15,9 @@ export const editable = (target: EventTarget | null) => target instanceof HTMLEl
 // Launcher skin from the global settings_style: the ui-kit restyles a view whose root carries `skin-glass`.
 export type Skin = 'console' | 'glass';
 export const skinOf = (style: unknown): Skin => style === 'glass' ? 'glass' : 'console';
-// Way back to the library, first after the brand on every full-screen view (settings pages, cartridge viewer).
-export function Back({ disabled, onClick }: { disabled?: boolean; onClick: () => void }) {
+// Way back, first after the brand on every full-screen view (settings pages, cartridge viewer): to the library, or to
+// what `label` says when the view has pages of its own.
+export function Back({ disabled, label, onClick }: { disabled?: boolean; label?: string; onClick: () => void }) {
   return <button class="back" disabled={disabled} onClick={onClick}><Key>B</Key>
-    <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg>{t('common.backToLibrary')}</button>;
+    <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg>{label ?? t('common.backToLibrary')}</button>;
 }

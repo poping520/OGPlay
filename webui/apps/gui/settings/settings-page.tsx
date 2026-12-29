@@ -3,10 +3,10 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { rpc } from '../shared/rpc';
 import { pickPath } from '../import/import';
 import { factRows, groups, isLauncherGroup, overlayFields, playFieldDisabled, settingsError, shownFields, type Settings } from './settings';
-import { Note, Paths, SettingsFrame, useAutoSave, useToast } from './settings-ui';
+import { NavList, NavRow, Note, SettingsFrame, useAutoSave, useToast, type SubPage } from './settings-ui';
 import { FolderRows, relativePath } from '../shared/folders';
 import { IconPreview } from './icon-preview';
-import { Credits } from './credits';
+import { CreditList, CreditPage, CreditsRow, type CreditNode } from './credits';
 import { StarCard } from './star-card';
 import { UpdateCard } from './update-card';
 import { useUpdate } from '../shared/update';
@@ -15,8 +15,12 @@ import { groupAvailable, has } from '../shared/features';
 import { skinOf } from '../kit';
 import { resolvedLanguage, setLanguage, t } from '../shared/i18n';
 
+// Pages opened from the About group, each over the one before it.
+type AboutPage = { kind: 'credits' } | { kind: 'project'; node: CreditNode } | { kind: 'facts' };
+
 export function SettingsPage({ onBack, onSaved }: { onBack: () => void; onSaved: (settings: Settings) => void }) {
   const [group, setGroup] = useState<string>('general');
+  const [pages, setPages] = useState<AboutPage[]>([]);
   const [busy, setBusy] = useState(false);
   const [toast, say] = useToast();
   const update = useUpdate();
@@ -40,8 +44,16 @@ export function SettingsPage({ onBack, onSaved }: { onBack: () => void; onSaved:
   useEffect(() => () => { const latest = store.latest(); if (latest) setLanguage(resolvedLanguage(latest.values.language, latest.system_language)); }, []);
   const openLibrary = () => void run(async () => { await rpc('settings.open_dir', { kind: 'library' }); });
   const actions = (...buttons: ComponentChildren[]) => <div class="acts">{buttons}</div>;
-  // The version is the update card's current version; the other facts stay folded.
-  const { ogplay_version: _version, ...facts } = saved?.facts ?? {};
+  // The version is on OGPlay's card; the other facts have a page of their own.
+  const { ogplay_version: version, ...facts } = saved?.facts ?? {};
+  const artifacts = factRows(facts);
+  const open = (page: AboutPage) => setPages(current => [...current, page]);
+  const openProject = (node: CreditNode) => open({ kind: 'project', node });
+  const subPage = (page: AboutPage): SubPage => page.kind === 'project'
+    ? { key: page.node.project.id, title: page.node.project.name, content: <CreditPage node={page.node} open={openProject} /> }
+    : page.kind === 'credits' ? { key: 'credits', title: t('settings.credits.title'), content: <CreditList open={openProject} /> }
+    : { key: 'facts', title: t('settings.facts.title'), content: artifacts.map(([label, value]) =>
+        <section key={label}><h3 class="page-h">{label}</h3><pre class="page-pre">{value}</pre></section>) };
   const top: Record<string, ComponentChildren> = saved ? {
     // Closing the launcher window is a desktop matter; the phone has no window to close and shows no such note.
     ...(__OGPLAY_PHONE__ ? {} : { general: <Note icon="info" title={t('settings.global.keepRunning')}><p>{t('settings.global.keepRunningNote')}</p></Note> }),
@@ -53,11 +65,11 @@ export function SettingsPage({ onBack, onSaved }: { onBack: () => void; onSaved:
         places={[{ label: t('settings.global.config'), name: relativePath(saved.library_root, saved.config_path), path: saved.config_path }]} /></Note>,
     device: <Note icon="device" title="Android 4.4.4 · API 19"><p>{t('settings.game.deviceNote')}{saved.reserved_visible && t('settings.game.presetNote')}</p></Note>,
     google: <Note icon="google" title={t('settings.googleTitle')}><p>{t('settings.googleNote')}</p></Note>,
-    about: <><StarCard onError={fail} /><Note icon="about" title="OGPlay"><p>{t('settings.global.about')}</p>
-      {factRows(facts).map(([label, value]) => <details key={label} class="fact"><summary>{label}</summary><pre>{value}</pre></details>)}
-      {actions(<button class="mini" disabled>{t('settings.global.exportDiagnostics')}<em>{t('settings.notAvailableYet')}</em></button>)}</Note>
-      <UpdateCard onError={fail} />
-      <Credits /></>,
+    about: <><UpdateCard version={version ?? t('common.unknown')} onError={fail} /><StarCard onError={fail} />
+      <NavList>
+        <CreditsRow onClick={() => open({ kind: 'credits' })} />
+        {artifacts.length > 0 && <NavRow icon="data" title={t('settings.facts.title')} onClick={() => open({ kind: 'facts' })} />}
+      </NavList></>,
   } : {};
   const end: Record<string, ComponentChildren> = {
     audio: <Note icon="audio"><p>{t('settings.global.audioNote')}</p></Note>,
@@ -70,7 +82,8 @@ export function SettingsPage({ onBack, onSaved }: { onBack: () => void; onSaved:
   const resetKeys = saved ? shownFields(saved.fields, saved.reserved_visible).filter(field => draft[field.key] !== field.initial).map(field => field.key) : [];
   return <SettingsFrame skin={skin} crumb={<b>{t('settings.global.title')}</b>} idle={t('settings.global.subtitle')} resetLabel={t('settings.restoreDefaults')}
     resetTitle={t('settings.confirmRestoreDefaults', { n: resetKeys.length })} resetKeys={resetKeys} busy={busy} saving={store.saving} loaded={!!saved}
-    groupsTitle={t('settings.global.title')} groups={groups.filter(([key]) => groupAvailable(key))} group={group} setGroup={setGroup} badges={{ about: !!update?.available }} fields={overlayFields(screenFields(saved?.fields ?? [], draft, display), draft)} reservedVisible={saved?.reserved_visible ?? true}
+    groupsTitle={t('settings.global.title')} groups={groups.filter(([key]) => groupAvailable(key))} group={group} setGroup={next => { setGroup(next); setPages([]); }}
+    pages={pages.map(subPage)} closePage={() => setPages(current => current.slice(0, -1))} badges={{ about: !!update?.available }} fields={overlayFields(screenFields(saved?.fields ?? [], draft, display), draft)} reservedVisible={saved?.reserved_visible ?? true}
     model={field => ({ value: draft[field.key] ?? field.initial, disabled: busy || playFieldDisabled(field, draft) })}
     change={(field, value) => store.edit(current => ({ ...current, [field.key]: value }))}
     browse={field => void run(async () => { const path = await pickPath('directory'); if (path) store.edit(current => ({ ...current, [field.key]: path })); })}

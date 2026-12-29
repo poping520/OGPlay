@@ -3,6 +3,10 @@ import { changedKeys, displayValue, factRows, fieldMeta, globalOnlyInSharedGroup
 import { gameGroups } from './game-settings';
 import { SETTING_ICONS, SHARED_ICONS } from './setting-icons';
 import { creditSummary, creditTree, type CreditProject } from './credits';
+import { reflow } from './license-text';
+import { checkedTime, updateSummary } from './update-card';
+import { setLanguage } from '../shared/i18n';
+const [creditsData] = Object.values(import.meta.glob('../../../../data/credits.json', { query: '?raw', import: 'default', eager: true })) as string[];
 const field = (key: string, initial: string | number | boolean, choices: string[] = []): SettingField =>
   ({ key, initial, choices, min: 1, max: 4, group: 'general', unit: '', reserved: '', scope: 'shared', directory: false, hidden: false });
 describe('settings drafts', () => {
@@ -123,9 +127,54 @@ describe('open-source credits', () => {
     expect(tree[0].children[1].children.map(node => node.project.id)).toEqual(['zycore']);
   });
   it('counts nested dependencies in the row summary', () => {
-    expect(creditSummary(tree[0])).toBe('1.0 · MIT · 3 个依赖');
-    expect(creditSummary(tree[1])).toBe('1.0 · MIT');
-    expect(creditSummary(tree[2])).toBe('1.0 · MIT · 1 个依赖');
+    expect(creditSummary(tree[0])).toBe('MIT · 3 个依赖');
+    expect(creditSummary(tree[1])).toBe('MIT');
+    expect(creditSummary(tree[2])).toBe('MIT · 1 个依赖');
+  });
+  it('joins wrapped license lines and keeps list items, headings, credits and tables apart', () => {
+    const text = [
+      '                    Sample License', '                 https://sample.example.org/license/', '',
+      '  Copyright (c) 2011 First Author of the Sample Project <first@example.org>',
+      '  Copyright (c) 2012 Second Author', '',
+      '  Redistribution is allowed for any purpose, with or without changes, as',
+      '  long as these conditions are met:',
+      '  1. The origin of the sample must not be misrepresented; you must not say',
+      '     that you wrote it.',
+      '  2. This notice stays.', '',
+      '  First Author          Second Author', '  =====================================',
+    ].join('\n');
+    expect(reflow(text).map(block => [block.kind, block.indent, block.gap, block.text])).toEqual([
+      ['text', 18, false, 'Sample License'],
+      ['text', 15, false, 'https://sample.example.org/license/'],
+      ['text', 0, true, 'Copyright (c) 2011 First Author of the Sample Project <first@example.org>'],
+      ['text', 0, false, 'Copyright (c) 2012 Second Author'],
+      ['text', 0, true, 'Redistribution is allowed for any purpose, with or without changes, as long as these conditions are met:'],
+      ['text', 0, false, '1. The origin of the sample must not be misrepresented; you must not say that you wrote it.'],
+      ['text', 0, false, '2. This notice stays.'],
+      ['table', 0, true, 'First Author          Second Author'],
+      ['rule', 0, false, '====================================='],
+    ]);
+  });
+  it('drops nothing but line breaks, indentation and comment marks from the shipped licenses', () => {
+    const bare = (text: string) => text.replace(/^(?:[ \t]*(?:\/\/+|\*|#)(?=\s|$))+/gm, '').replace(/\s+/g, '');
+    const { projects } = JSON.parse(creditsData) as { projects: { notices: { text?: string }[] }[] };
+    const texts = projects.flatMap(item => item.notices).flatMap(notice => notice.text ?? []);
+    expect(texts.length).toBeGreaterThan(30);
+    for (const text of texts) expect(bare(reflow(text).map(block => block.text).join('\n'))).toBe(bare(text));
+  });
+});
+describe('OGPlay card', () => {
+  const status = { current: '0.7.0-dev.1', latest: '0.6.0', checked_at: 1, checking: false, failed: false, available: false };
+  it('names the latest release only when it is an update', () => {
+    expect(updateSummary(status)).toBe('已是最新版本。');
+    expect(updateSummary({ ...status, latest: '0.8.0', available: true })).toContain('0.8.0');
+  });
+  it('writes the time of the last check in the interface language', () => {
+    const time = new Date(2026, 11, 28, 19, 16).getTime();
+    expect(checkedTime(time)).toBe('2026/12/28 19:16');
+    setLanguage('en-US');
+    expect(checkedTime(time)).toMatch(/^12\/28\/2026, 07:16\sPM$/);
+    setLanguage('zh-CN');
   });
 });
 describe('fps overlay rows', () => {

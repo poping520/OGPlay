@@ -32,6 +32,7 @@ const ICON: Record<string, string> = {
   data: '<path d="M21 8v12H3V8"/><path d="M1 4h22v4H1zM10 12h4"/>',
   compatibility: '<path d="M10 3h4v3a2 2 0 1 0 0 4v0h3v4h-3a2 2 0 1 0 0 4v3h-4v-3a2 2 0 1 0-4 0v3H3v-7h3a2 2 0 1 0 0-4H3V6h7z"/>',
   about: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v0"/>',
+  credits: '<path d="M12 20.5 4.2 12.9a4.9 4.9 0 0 1 7-6.9l.8.8.8-.8a4.9 4.9 0 0 1 7 6.9z"/>',
   update: '<path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4"/><path d="M12 8v7M9 12l3 3 3-3"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v0"/>',
 };
@@ -39,7 +40,7 @@ const ICON: Record<string, string> = {
 const TINT: Record<string, [string, string]> = {
   general: ['#ff8be0', '#c13dff'], display: ['#ffd36e', '#ff6a3d'], data: ['#9bf3b4', '#16a34a'], input: ['#b9c3ff', '#5b4cf0'],
   audio: ['#7ff5cf', '#10a39a'], device: ['#86e3ff', '#5b4cf0'], google: ['#9bf3b4', '#0ea5e9'], performance: ['#ffd36e', '#ff4f7b'], network: ['#9fd0ff', '#2563eb'],
-  diagnostics: ['#ffb1c1', '#e11d5c'], developer: ['#d2c2ff', '#7c3aed'], about: ['#fff07a', '#f59e0b'], update: ['#9bf3b4', '#16a34a'], compatibility: ['#f7b5ff', '#a21caf'],
+  diagnostics: ['#ffb1c1', '#e11d5c'], developer: ['#d2c2ff', '#7c3aed'], about: ['#fff07a', '#f59e0b'], credits: ['#ffb1c1', '#e11d5c'], update: ['#9bf3b4', '#16a34a'], compatibility: ['#f7b5ff', '#a21caf'],
   info: ['#9fd0ff', '#2563eb'], warn: ['#ffd36e', '#ff8a3d'],
 };
 // `glyph` draws a setting's own icon (setting-icons.ts) on its group's chip.
@@ -54,6 +55,14 @@ export function Note({ icon, title, warn = false, children }: { icon: string; ti
 }
 export function Paths({ rows }: { rows: [string, string][] }) {
   return <dl class="paths">{rows.map(([label, path]) => <Fragment key={label}><dt>{label}</dt><dd>{path}</dd></Fragment>)}</dl>;
+}
+
+// Rows that open a page of their own (SubPage). `data-nav` marks what the console's ↑/↓ and A reach on a page without
+// setting rows.
+export function NavList({ children }: { children: ComponentChildren }) { return <div class="nav-list">{children}</div>; }
+export function NavRow({ icon, title, note, onClick }: { icon?: string; title: string; note?: string; onClick: () => void }) {
+  return <button type="button" class="nav-row" data-nav onClick={onClick}>{icon && <GroupIcon name={icon} />}
+    <span><b>{title}</b>{note && <small>{note}</small>}</span><NextIcon /></button>;
 }
 
 // ---------------------------------------------------------------- controls
@@ -364,6 +373,8 @@ export function useAutoSave<T extends SavedSettings>({ load, write, check, accep
 }
 
 // ---------------------------------------------------------------- frame
+/** A page opened from a group: it takes the place of the group's rows until it is closed. */
+export interface SubPage { key: string; title: string; content: ComponentChildren }
 export interface FrameProps {
   skin: Skin;
   art?: string;                                  // game icon for the console backdrop
@@ -380,7 +391,9 @@ export interface FrameProps {
   groupsTitle: string;
   groups: readonly (readonly [string, string])[];
   group: string;
-  setGroup: (group: string) => void;
+  setGroup: (group: string) => void;             // also closes the open pages
+  pages?: SubPage[];                             // open in this group, the last on top
+  closePage?: () => void;                        // back: closes the top one
   badges?: Record<string, boolean>;               // groups marked with a dot (About: an OGPlay update)
   fields: SettingField[];                        // all fields of the page
   reservedVisible: boolean;                      // false in release builds: reserved rows (and groups left empty) hidden
@@ -436,7 +449,36 @@ function ConsoleFrame(props: FrameProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const visible = fields.filter(field => field.group === group);
   const [, title] = props.groups.find(([key]) => key === group) ?? props.groups[0];
-  const selectGroup = (next: string) => { props.setGroup(next); setFocus(0); main.current?.scrollTo({ top: 0 }); };
+  const pages = props.pages ?? [], page = pages.at(-1), depth = pages.length;
+  // Where each open page was left: its scroll offset and which of its `data-nav` elements had the focus.
+  const left = useRef<{ scroll: number; nav: number }[]>([]), lastDepth = useRef(0);
+  const navs = () => Array.from(main.current!.querySelectorAll<HTMLElement>('[data-nav]')).filter(element => !(element as HTMLButtonElement).disabled);
+  // Read while the page being left is still in the document.
+  if (depth !== lastDepth.current && main.current)
+    left.current[lastDepth.current] = { scroll: main.current.scrollTop, nav: navs().indexOf(document.activeElement as HTMLElement) };
+  useLayoutEffect(() => {
+    if (depth === lastDepth.current) return;
+    if (depth > lastDepth.current) left.current.length = depth;                  // a page just opened starts at its top
+    lastDepth.current = depth;
+    const { scroll, nav } = left.current[depth] ?? { scroll: 0, nav: -1 };
+    navs()[nav]?.focus({ preventScroll: true });
+    main.current!.scrollTop = scroll;
+  }, [depth]);
+  const selectGroup = (next: string) => { props.setGroup(next); setFocus(0); left.current = []; main.current?.scrollTo({ top: 0 }); };
+  const back = () => { if (page) props.closePage?.(); else props.back(); };
+  // Without setting rows ↑/↓ move between the page's buttons, and scroll while the next one is out of sight.
+  const moveNav = (step: 1 | -1) => {
+    const box = main.current!.getBoundingClientRect(), items = navs(), at = items.indexOf(document.activeElement as HTMLElement);
+    const away = (element: HTMLElement) => {
+      const rect = element.getBoundingClientRect();
+      return step > 0 ? rect.top - box.bottom : box.top - rect.bottom;
+    };
+    const next = at < 0 ? step > 0 ? items.find(item => item.getBoundingClientRect().bottom > box.top) : undefined
+      : away(items[at]) > 0 ? items[at] : items[at + step];
+    if (!next || away(next) > 60) { main.current!.scrollBy({ top: step * 120, behavior: scrollBehavior() }); return; }
+    next.focus({ preventScroll: true });
+    next.scrollIntoView({ block: 'nearest', behavior: scrollBehavior() });
+  };
   useEffect(() => { if (confirm) dialog.current?.showModal(); else dialog.current?.close(); }, [confirm]);
   useEffect(() => { if (focus >= visible.length) setFocus(0); }, [visible.length]);
   // Keyboard mirrors the gamepad legend in the footer.
@@ -453,11 +495,11 @@ function ConsoleFrame(props: FrameProps) {
         if (!(event.target instanceof HTMLInputElement && event.target.type === 'range')) return;
         if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
       }
-      const focus = focusRef.current, field = visible[focus];
+      const focus = focusRef.current, field = page ? undefined : visible[focus];
       const at = groups.findIndex(([key]) => key === group);
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-        if (!visible.length) return;
         event.preventDefault();
+        if (!field) { moveNav(event.key === 'ArrowDown' ? 1 : -1); return; }
         const next = (focus + (event.key === 'ArrowDown' ? 1 : visible.length - 1)) % visible.length;
         setFocus(next);
         requestAnimationFrame(() => main.current?.querySelectorAll('[data-row]')[next]?.scrollIntoView({ block: 'nearest', behavior: scrollBehavior() }));
@@ -469,11 +511,14 @@ function ConsoleFrame(props: FrameProps) {
       } else if ((event.key === 'Enter' || event.key === 'a') && field) {
         event.preventDefault();
         activateRow(main.current?.querySelectorAll('[data-row]')[focus], field, props.model(field), value => props.change(field, value));
+      } else if (event.key === 'a' && navs().includes(document.activeElement as HTMLElement)) {
+        event.preventDefault();
+        (document.activeElement as HTMLElement).click();
       } else if ((event.key === 'q' || event.key === 'e') && groups.length) {
         selectGroup(groups[(at + (event.key === 'e' ? 1 : groups.length - 1)) % groups.length][0]);
       } else if (event.key === 'i' && field && props.restoreInherit && !props.model(field).disabled && props.model(field).inherit?.overridden) props.restoreInherit(field);
       else if (event.key === 'x') askReset();
-      else if (event.key === 'Escape' || event.key === 'b') props.back();
+      else if (event.key === 'Escape' || event.key === 'b') back();
     };
     window.addEventListener('keydown', keydown);
     return () => window.removeEventListener('keydown', keydown);
@@ -491,7 +536,7 @@ function ConsoleFrame(props: FrameProps) {
     <SettingsBackdrop icon={props.art ?? ''} />
     <header class="cfg-top">
       <Brand />
-      <Back disabled={props.busy} onClick={props.back} />
+      <Back disabled={props.busy} label={page && t('common.back')} onClick={back} />
       <span class="crumb">{props.crumb}</span>
       <span class="spacer" />
       <span class={`save-state ${props.saving ? 'on' : ''}`} role="status"><i />{props.saving ? t('settings.saving') : props.idle}</span>
@@ -509,11 +554,11 @@ function ConsoleFrame(props: FrameProps) {
       <div class="cfg-file">{props.fileLabel}<span title={props.filePath}><span dir="ltr">{props.filePath}</span></span></div>
     </aside>
     <main class="cfg-main" ref={main}>
-      <div class="head"><div><div class="kicker"><i />{props.kicker}</div><h1>{t(title)}</h1></div>
+      <div class={`head ${page ? 'sub' : ''}`}><div><div class="kicker"><i />{props.kicker}{page && ` · ${t(title)}`}</div><h1>{page?.title ?? t(title)}</h1></div>
         <div class="legend">{props.restoreInherit && <span><i class="l-inh" />{t('settings.customized')}</span>}{fields.some(field => fieldMeta(field).reserved) && <span><i class="l-pending" />{t('settings.reservedLegend')}</span>}</div></div>
-      <div class="rows" key={group} aria-busy={props.busy}>
+      <div class="rows" key={page ? `${group}/${page.key}` : group} aria-busy={props.busy}>
         {props.error && <Note icon="info" title={t('settings.actionFailed')} warn><pre role="alert">{props.error}</pre></Note>}
-        {props.loaded ? <>{props.top}{rows}{props.end}</> : !props.error && <Note icon="info" title={props.busy ? t('settings.loading') : t('settings.unavailable')} />}
+        {props.loaded ? page ? page.content : <>{props.top}{rows}{props.end}</> : !props.error && <Note icon="info" title={props.busy ? t('settings.loading') : t('settings.unavailable')} />}
       </div>
     </main>
     <footer class="cfg-foot">
@@ -535,7 +580,8 @@ function ConsoleFrame(props: FrameProps) {
 }
 
 // Phone settings: a list of groups (with the game card, reload and reset on a per-game page), each opening its rows
-// on a page of its own; back returns from a group to the list, then leaves. Rows, controls, saving and the reset
+// on a page of its own; pages opened from a group (props.pages) lie over it in turn, and back takes them off one by
+// one, then returns to the list, then leaves. Held sideways, the list stays beside whichever of them is on top. Rows, controls, saving and the reset
 // confirmation are the console frame's.
 function PhoneFrame(props: FrameProps) {
   const { skin, group } = props;
@@ -544,27 +590,38 @@ function PhoneFrame(props: FrameProps) {
   const groups = props.loaded ? shownGroups(props.groups, props.fields, fields) : [];
   const [open, setOpen] = useState(false);
   const [confirm, setConfirm] = useState(false);
-  const main = useRef<HTMLElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
-  const listMain = useRef<HTMLElement>(null), listLevel = useRef<HTMLDivElement>(null), groupLevel = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLDivElement>(null);
-  const listScroll = useRef(0);
+  // Level 0 is the group list, 1 the group, 2 and up the pages opened from it. Only the top one is rendered, and the
+  // one below while it is dragged away, so each level's scroll offset is kept here.
+  const pages = props.pages ?? [];
+  const depth = pages.length ? 1 + pages.length : open || wide ? 1 : 0;
+  const levels = useRef(new Map<number, HTMLElement>()), mains = useRef(new Map<number, HTMLElement>());
+  const scrolls = useRef<number[]>([]), last = useRef({ depth, wide });
+  const keep = (map: Map<number, HTMLElement>, level: number) => (element: HTMLElement | null) => { if (element) map.set(level, element); else map.delete(level); };
   const visible = fields.filter(field => field.group === group);
   const [, title] = props.groups.find(([key]) => key === group) ?? props.groups[0];
   const askReset = () => { if (!props.busy && props.loaded && props.resetKeys.length) setConfirm(true); };
   const confirmReset = () => { setConfirm(false); props.reset(); };
   const openGroup = (key: string) => {
-    listScroll.current = listMain.current?.scrollTop ?? 0;
-    props.setGroup(key); setOpen(true); main.current?.scrollTo({ top: 0 });
+    scrolls.current.length = Math.min(scrolls.current.length, 1);
+    props.setGroup(key); setOpen(true); if (wide) mains.current.get(depth)?.scrollTo({ top: 0 });
   };
   const back = () => {
-    if (!open || wide) props.back(); else setOpen(false);
+    if (pages.length) props.closePage?.(); else if (!open || wide) props.back(); else setOpen(false);
   };
-  // A group is dragged away from the left edge to the list it came from; the list itself, with the whole page (phone-app.tsx).
-  const peek = useEdgeBack({ depth: open && !wide ? 1 : 0, ready: !props.busy, shared: true, back,
-    area: () => frame.current, top: () => groupLevel.current, under: () => listLevel.current });
-  const showGroup = open || wide, showList = !showGroup || peek;
-  useLayoutEffect(() => { if (showList) listMain.current?.scrollTo({ top: listScroll.current }); }, [showList]);
+  // The top level is dragged away from the left edge to the one it came from; the list itself, with the whole page
+  // (phone-app.tsx). Beside the list only an opened page can be dragged off: the column it fills.
+  const peek = useEdgeBack({ depth: wide && !pages.length ? 0 : depth, ready: !props.busy, shared: true, back,
+    area: () => frame.current, top: () => (wide ? mains : levels).current.get(depth) ?? null, under: () => wide ? null : levels.current.get(depth - 1) ?? null }) && !wide;
+  // Read while the level being left is still in the document.
+  if (depth !== last.current.depth || wide !== last.current.wide)
+    scrolls.current[last.current.depth] = mains.current.get(last.current.depth)?.scrollTop ?? 0;
+  useLayoutEffect(() => {
+    if (depth > last.current.depth) scrolls.current[depth] = 0;                  // a level just opened starts at its top
+    last.current = { depth, wide };
+    for (const [level, element] of mains.current) element.scrollTop = scrolls.current[level] ?? 0;
+  }, [depth, peek, wide]);
   useEffect(() => { if (confirm) dialog.current?.showModal(); else dialog.current?.close(); }, [confirm]);
   useEffect(() => dragToClose(dialog.current!), []);
   // The back key arrives as Esc (phone-app.tsx); a focused field only gives up its keyboard.
@@ -608,17 +665,21 @@ function PhoneFrame(props: FrameProps) {
     {props.error && <Note icon="info" title={t('settings.actionFailed')} warn><pre role="alert">{props.error}</pre></Note>}
     {props.loaded ? loaded : !props.error && <Note icon="info" title={props.busy ? t('settings.loading') : t('settings.unavailable')} />}
   </>;
+  // One level below the top is rendered only while the top one is dragged off it.
+  const levelView = (level: number) => {
+    const page = level > 1 ? pages[level - 2] : undefined, heading = !level ? props.groupsTitle : page?.title ?? t(title);
+    const body = page?.content ?? <>{props.top}{rows}{props.end}</>;
+    return <div key={wide ? 'wide' : level} ref={keep(levels.current, level)} class="cfg-level" inert={level < depth}>
+      {bar(wide ? props.groupsTitle : heading)}
+      {wide && props.loaded && <aside class="cfg-list">{list}</aside>}
+      <main class="cfg-main" ref={keep(mains.current, level)}>{content(!level ? list
+        : <div class="rows" key={page ? `${group}/${page.key}` : group} aria-busy={props.busy}>{wide && <h2 class="cfg-group">{heading}</h2>}{body}</div>)}</main>
+    </div>;
+  };
   return <div ref={frame} class={`cfg cfg-phone skin-${skin}`} style={props.tint ? shellStyle(props.tint) : {}}>
     <SettingsBackdrop icon={props.art ?? ''} />
-    {showList && <div key="list" ref={listLevel} class="cfg-level" inert={showGroup}>
-      {bar(props.groupsTitle)}
-      <main class="cfg-main" ref={listMain}>{content(list)}</main>
-    </div>}
-    {showGroup && <div key="group" ref={groupLevel} class="cfg-level">
-      {bar(wide ? props.groupsTitle : t(title))}
-      {wide && props.loaded && <aside class="cfg-list">{list}</aside>}
-      <main class="cfg-main" ref={main}>{content(<div class="rows" key={group} aria-busy={props.busy}>{wide && <h2 class="cfg-group">{t(title)}</h2>}{props.top}{rows}{props.end}</div>)}</main>
-    </div>}
+    {peek && depth > 0 && levelView(depth - 1)}
+    {levelView(depth)}
     <dialog ref={dialog} class="ph-sheet" aria-label={props.resetLabel} onCancel={event => { event.preventDefault(); setConfirm(false); }}>
       <i class="ph-grip" aria-hidden="true" />
       <h2>{props.resetTitle}</h2>

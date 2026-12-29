@@ -15,7 +15,7 @@ export function StarCard({ onError }: { onError: (message: string) => void }) {
     setSpin(value => value + 1);
     void rpc('about.open_repository').catch(reason => onError(reason instanceof Error ? reason.message : String(reason)));
   };
-  return <button type="button" class="star-card" onClick={open}>
+  return <button type="button" class="star-card" data-nav onClick={open}>
     <span class="star-orb" aria-hidden="true">
       <svg key={spin} class={`star-glyph${spin ? ' spun' : ''}`} viewBox="0 0 24 24"><path d={STAR} /></svg>
       {[0, 1, 2].map(index => <svg key={index} class={`star-spark s${index}`} viewBox="0 0 10 10"><path d={SPARK} /></svg>)}

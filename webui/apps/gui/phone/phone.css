@@ -240,6 +240,17 @@
 .cfg-phone .note:has(.folders, .paths) > div > :not(b) { grid-column: 1 / -1; }
 .cfg-phone .paths { grid-template-columns: minmax(0, 1fr); gap: 2px; margin-top: 12px; }
 .cfg-phone .paths dd + dt { margin-top: 8px; }
+.cfg-phone .about-ogplay { flex-direction: column; align-items: stretch; gap: 12px; }
+.cfg.cfg-phone .about-ogplay .mini { align-self: flex-start; height: 40px; padding: 0 18px; font-size: 14px; }
+/* opened pages: reading text on the page itself, without a card around it */
+.cfg.cfg-phone .nav-row { min-height: 60px; padding: 10px 14px 10px 16px; }
+.cfg.cfg-phone .nav-row:hover { background: none; }
+.cfg.cfg-phone .nav-row:active { background: var(--glass2); }
+.cfg-phone .rows > .paths { margin-top: 4px; }
+.cfg-phone .license-text { font-size: 14px; }
+.cfg-phone details.fact { padding: 0 4px; border-radius: 0; background: none; border-bottom: 1px solid var(--line); }
+.cfg-phone details.fact summary { padding: 14px 0; font-size: 14px; overflow-wrap: anywhere; }
+.cfg-phone details.fact > .license-text { margin: 0; padding-bottom: 18px; }
 /* folder rows stack: label, then the path on its own line with its note under it; places hang off the tree line */
 .cfg-phone .folders { gap: 10px; margin-top: 12px; }
 .cfg-phone .folders .fr { grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; min-height: 0; position: relative; }

@@ -18,6 +18,6 @@ Android 与 iOS 构建（入口 `phone/main.tsx`）唯一的界面：竖屏触�
   游戏库与设置加载结束后，经 `ogplayTakeExit` 领取本次退出信息，派发 `ogplay-exit` 交给共用启动器处理。冷启动和页面重载不重放已处理的退出。
 - 返回键（`ogplay-back`）：最上层弹窗/面板 → 整屏视图（按 Esc 交给它；设置页先从分组回到分组列表）→ 游戏页（分栏时跳过）→ 搜索 → 筛选，
   均无则不取消，由宿主退出。
-- 设置页的手机排布在 `settings/settings-ui.tsx`（`PhoneFrame`：分组列表 → 单组页，宽控件占整行，选项多时用底部面板）。
+- 设置页的手机排布在 `settings/settings-ui.tsx`（`PhoneFrame`：分组列表 → 单组页 → 分组的子页面，分栏时子页面占内容栏，宽控件占整行，选项多时用底部面板）。
 
 验证：npm run check；Android 真机（root，push 后 pm install）截图核对游戏库、游戏页、操作面板、设置两级页、导入向导与返回键。

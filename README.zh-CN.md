@@ -1,11 +1,11 @@
 <div align="center">
 
-<img src="assets/pic/logo.webp" width="640" alt="OGPlay">
+<img src="assets/pic/logo.webp" width="640" alt="OGPlay: Run classic Android games on any device">
 
 **让经典 Android 游戏在现代设备上重新运行**
 
 [![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-1f6feb)](LICENSE)
-![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-6e7781)
+![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20iOS-6e7781)
 ![Status](https://img.shields.io/badge/status-alpha-f0883e)
 
 [![下载最新版本](https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC-2ea44f?style=for-the-badge)](https://github.com/poping520/OGPlay/releases/latest)
@@ -32,6 +32,9 @@ OGPlay 是一个 Android 老游戏兼容层，让经典安卓游戏在现代设�
 - **macOS：** 13.3 及以上，Apple 芯片和 Intel
 - **Linux：** Ubuntu 24.04 x64（DEB 安装包）
 - **Android：** 10 及以上，ARM64
+- **iOS：** 14.0 及以上，ARM64。根据设备选择一个 IPA：
+  - **普通版**（`*-ios-arm64.ipa`）需自行签名安装，无需越狱，无需 JIT。使用自研的 [FastArm](src/fastarm/README.zh-CN.md) 解释器运行游戏的 ARMv7 代码，性能可满足大多数游戏的需要。
+  - **TrollStore 版**（`*-ios-arm64-trollstore.ipa`）适用于支持 TrollStore 的设备或具备 JIT 权限的越狱设备。使用 TrollStore 时，请选择 **Open with JIT** 启动。
 
 点击“导入游戏”，选择 APK 或 ZIP、RAR、7z 游戏压缩包，有数据包就一起选上，然后点击“开始游戏”。存档保存在本地。桌面版还可以把 APK 直接拖进窗口，并支持自定义键位。
 
@@ -41,7 +44,7 @@ OGPlay 是一个 Android 老游戏兼容层，让经典安卓游戏在现代设�
 
 **游戏库界面**：
 
-![OGPlay 游戏库界面](assets/pic/library-store.webp)
+![OGPlay 桌面版与手机版游戏库界面](assets/pic/library-store.webp)
 
 **游戏运行效果**：
 
@@ -51,7 +54,7 @@ OGPlay 是一个 Android 老游戏兼容层，让经典安卓游戏在现代设�
 
 目前已测试兼容 **120 多款游戏**，具体游戏及测试结果见[兼容列表](https://poping520.github.io/ogplay-site/compat/)。
 
-其他游戏也可能兼容，但尚未测试。同一游戏的不同版本也可能表现不同。
+测试结果仅适用于相应的设备、平台和游戏版本，其他组合的表现可能不同。未列出的游戏也可能兼容。
 
 OGPlay 主要面向 2010–2016 年的安卓老游戏，当前适配范围如下：
 
@@ -70,7 +73,6 @@ OGPlay 主要面向 2010–2016 年的安卓老游戏，当前适配范围如下
 
 感谢每一位关注 OGPlay 的朋友！这是一个业余时间开发的项目，更新可能会比较慢，还请大家理解。欢迎在 [Issues](https://github.com/poping520/OGPlay/issues) 反馈游戏的运行情况。
 
-- 适配 iOS 平台。
 - 支持手柄操作。
 - 运行时面板。
 - 游玩时长等数据统计。
@@ -81,14 +83,15 @@ OGPlay 主要面向 2010–2016 年的安卓老游戏，当前适配范围如下
 - 支持同时期的 iOS 游戏。
 - 支持更多游戏平台。
 
-iOS 平台、iOS 游戏与其他游戏平台支持均为未来计划，尚未开工，不属于当前可用功能。
+目前 OGPlay 在所有平台上都只运行 Android 游戏。
 
 ## 工作原理
 
 OGPlay 不模拟整台手机，只运行游戏自身的进程，再把它需要的系统功能接到你的电脑或手机上。
 
 - **Java 代码：** 由自有的 DexVM 解释执行，并尽量复用 Android 4.4 的原版框架代码。
-- **ARM 原生库：** 由 Dynarmic 动态翻译成当前设备的指令，通过 JNI 与 Java 代码互相调用。
+- **ARM 原生库：** 默认由 Dynarmic 动态翻译执行，iOS 普通版使用自研的 [FastArm](src/fastarm/README.zh-CN.md) 解释器。两种方式均通过 JNI 与 Java 代码互相调用。
+  在 M1 Pro 的测试中，OGPlay 以 FastArm 为 CPU 后端时，综合性能（游戏帧率）约为使用 Dynarmic JIT 时的 70%–85%。帧率包含图形、系统服务等共同开销，因此这不是两者的纯 CPU 性能之比，[测试数据](src/fastarm/README.zh-CN.md#性能)见 FastArm 文档。
 - **图形与视频：** 游戏的 OpenGL ES 画面由 ANGLE 渲染，安卓原生界面由 Skia 绘制，视频由 FFmpeg 解码。
 - **窗口、输入与声音：** 由 SDL3 负责。
 - **文件与存档：** 由虚拟文件系统管理，每个游戏相互独立。
@@ -98,7 +101,7 @@ flowchart TD
     A[APK 与数据包] --> B[Java 字节码]
     A --> C[ARM 原生库]
     B --> D[DexVM 解释执行]
-    C --> E[Dynarmic 动态翻译]
+    C --> E[Dynarmic 动态翻译<br>或 FastArm 解释执行]
     D <-->|JNI| E
     D --> F[Android 4.4 原版框架]
     F --> G[兼容层]

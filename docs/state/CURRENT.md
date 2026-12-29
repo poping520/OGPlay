@@ -104,7 +104,7 @@ Linux x64 第一阶段：release CLI 与 dev 单元测试可构建，HAL、WebVi
   Dynarmic 约 105 FPS，FastArm 约 78 FPS。
 - iOS（[ios](../../ios/MODULE.md)）：普通签名默认使用 [FastArm](../../src/fastarm/MODULE.md)，iPhone 15 Pro Max（17.3.1）无调试器实测《糖果铺》和《神庙逃亡 2》交互、退出与同进程再启动。
   同机 FastArm Release 运行 MC3，越过 EGL 选配置错误，显示 Gameloft 片头，600 帧后按测试设置退出，退出码 0；菜单与关卡未验（`.local/ios-mc3-fix/mc3.log`）。
-  TrollStore/越狱 Dynarmic 移植已验收（2026-12-19），暂不发布版本，IPA 由 `ios/scripts/package_ipa.sh` 本地生成；缺口见 [IOS-1](KNOWN-ISSUES.md#ios-host)。iPhone 11、iOS 16.2 经 TrollStore Open with JIT 启动《糖果铺》，
+  TrollStore/越狱 Dynarmic 移植已验收（2026-12-19），`ios/scripts/package_ipa.sh` 支持普通版和 TrollStore 版，普通版 IPA 重签安装待验；缺口见 [IOS-1](KNOWN-ISSUES.md#ios-host)。iPhone 11、iOS 16.2 经 TrollStore Open with JIT 启动《糖果铺》，
   标题、触摸、声音和切后台恢复已验，TLS、CoreMotion、离屏 WKWebView 自检通过。手机启动器已真机导入并启动 Azkend 和 The Blockheads，
   The Blockheads 平放启动可自动转为横屏，左缘右滑确认退出后返回竖屏启动器，同进程再次启动已验。详情页可见正常结束或中断记录。
 - Android（[AND-1](KNOWN-ISSUES.md)）：一加 7 Pro 上 Demo 标题画面与触摸已验，退出、切后台、屏幕方向未验。

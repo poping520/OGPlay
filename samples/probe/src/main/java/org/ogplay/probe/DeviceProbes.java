@@ -370,7 +370,8 @@ final class DeviceProbes {
                 boolean filesChild = app.dataDir != null && app.dataDir.equals(context.getFilesDir().getParent());
                 boolean installed = false;
                 for (PackageInfo candidate : pm.getInstalledPackages(0)) installed |= name.equals(candidate.packageName);
-                boolean ok = first.versionCode == 1 && "1.0".equals(first.versionName)
+                boolean ok = first.versionCode == ProbeSession.VERSION_CODE
+                        && ProbeSession.VERSION_NAME.equals(first.versionName)
                         && signatures > 0 && stable && match == PackageManager.SIGNATURE_MATCH
                         && hasDex && libraryPresent && filesChild && installed;
                 return check(ok, obj("name", name, "version_code", first.versionCode, "version_name", first.versionName,
@@ -378,7 +379,8 @@ final class DeviceProbes {
                                 "source_dir", app.sourceDir, "source_has_dex", hasDex, "source_error", sourceError,
                                 "native_library_dir", app.nativeLibraryDir, "jni_library_present", libraryPresent,
                                 "data_dir", app.dataDir, "files_is_child", filesChild, "in_installed_list", installed),
-                        obj("version_code", 1, "version_name", "1.0", "signatures_present_and_stable", true,
+                        obj("version_code", ProbeSession.VERSION_CODE, "version_name", ProbeSession.VERSION_NAME,
+                                "signatures_present_and_stable", true,
                                 "self_signature_result", PackageManager.SIGNATURE_MATCH, "source_has_dex", true,
                                 "jni_library_present", true, "files_is_child", true, "in_installed_list", true),
                         "PackageManager metadata matches the installed APK, signature and application paths");

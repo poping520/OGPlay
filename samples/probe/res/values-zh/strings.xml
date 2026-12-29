@@ -117,6 +117,9 @@
     <string name="category_crypto">Crypto</string>
     <string name="motion_live">传感器实时</string>
     <string name="bench_title">3D 性能测试</string>
+    <string name="crash_test">崩溃测试</string>
+    <string name="crash_java">Java：未捕获异常</string>
+    <string name="crash_native">Native：空指针写入 (SIGSEGV)</string>
     <string name="xhook_test">xHook 测试</string>
     <string name="xhook_rule">strlen() 计算字符串的字节数，\"Hello\" 长度为 5。\nHook 将返回值乘以 2，预期得到 10。</string>
     <string name="xhook_before">Hook 前</string>

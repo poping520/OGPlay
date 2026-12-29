@@ -23,6 +23,14 @@ JNIEXPORT void JNICALL Java_org_ogplay_probe_NativeProbe_abortProcess(JNIEnv* en
     abort();
 }
 
+// Deliberate null write for the crash test. The volatile pointer keeps the compiler from folding it into a trap.
+JNIEXPORT void JNICALL Java_org_ogplay_probe_NativeProbe_writeNull(JNIEnv* env, jclass type) {
+    (void)env;
+    (void)type;
+    int* volatile target = NULL;
+    *target = 1;
+}
+
 JNIEXPORT jstring JNICALL Java_org_ogplay_probe_NativeProbe_machine(JNIEnv* env, jclass type) {
     (void)type;
     struct utsname value;

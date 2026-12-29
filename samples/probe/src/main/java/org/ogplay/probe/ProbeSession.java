@@ -20,7 +20,10 @@ import org.json.JSONObject;
 import static org.ogplay.probe.Probe.obj;
 
 final class ProbeSession {
-    static final String VERSION = "1.0 (1)";
+    // Keep in step with AndroidManifest.xml; the package probes compare against these.
+    static final int VERSION_CODE = 2;
+    static final String VERSION_NAME = "1.1.0";
+    static final String VERSION = VERSION_NAME + " (" + VERSION_CODE + ")";
     static final String TAG = "OGProbe";
     private final File directory = new File(Environment.getExternalStorageDirectory(), "OGPlayProbe");
     private final File progress = new File(directory, "progress.json");

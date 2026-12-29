@@ -18,6 +18,11 @@ python3 tools/conformance/probe_tests.py selftest
 
 “传感器实时”页显示 Java/NDK 加速度、重力、旋转矢量和方向值，以及两种换轴写法的小球；可切换 Activity 请求方向、停用订阅并通过 OGMotion 日志核对运动输入。旧游戏写死的横屏换轴在 reverseLandscape（270°）会与规范写法反向，页面忠实展示并注明这一差异。
 
+## 崩溃测试
+
+在首页点“崩溃测试”，选择 **Java：未捕获异常** 或 **Native：空指针写入 (SIGSEGV)**，Probe 会立即因自身错误崩溃，
+每次位置相同，可用来检查异常退出提示、运行日志和诊断信息。不影响已保存的测试结果。
+
 ## xHook 测试
 
 在首页点 **xHook**，页面并排显示测试阶段和 `strlen("Hello")` 的实测返回值。

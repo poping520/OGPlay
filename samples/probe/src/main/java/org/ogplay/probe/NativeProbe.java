@@ -34,4 +34,5 @@ final class NativeProbe {
     static native float[] motionRead();
     static native void motionClose();
     static native void abortProcess();
+    static native void writeNull();
 }

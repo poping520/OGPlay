@@ -6,6 +6,7 @@
 
 ## 公共边界
 
+- 版本号写在 manifest 与 `ProbeSession`，两处同步修改；包信息探针据此校验，报告中的版本变化后旧进度和旧报告不再沿用。
 - `org.ogplay.probe`，manifest 声明 minSdk 9、targetSdk 19，验收目标为 API 19、`armeabi-v7a`。首页 Activity 声明竖屏；辅助测试 Activity 保留各探针要求的方向行为。
 - Java 7 和 framework 控件，英文和简体中文资源随设备配置切换；探针分类名称与分类通过计数固定使用英文。原生探针使用 NDK，静态链接 libc++。
 - 探针按设备、服务、运行时、加密、存储、媒体、图形、UI 和原生分类。断言依据 API 19 的实现语义、独立来源的一致性和 runner 下发的配置。Crypto 通过公开 JCA 接口校验，provider 名作为观测，服务清单使用 `info`。
@@ -15,6 +16,12 @@
 
 传感器实时页为独立 MotionActivity，供 AVD/真机交互检查 Java/NDK 同源运动输入和方向换轴；
 约 2 Hz 的 OGMotion JSON 日志是观测通道，不新增探针 ID 或修改报告/基线。页面暂停或手动停用时释放 Java/NDK 订阅。
+
+### 崩溃测试
+
+首页“崩溃测试”供检查宿主的崩溃记录与诊断反馈：选择后在主线程抛出未捕获的 `IllegalStateException`，或在 `libogprobe.so`
+中写空指针（SIGSEGV）。它是 Probe 自身的故意错误，不占用探针 ID，不写入报告、检查点或基线，测试运行中禁用。
+runner 的崩溃续跑仍由 `selftest.crash` 覆盖。
 
 ### xHook
 

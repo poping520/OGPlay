@@ -266,7 +266,8 @@ final class ServiceSystemProbes {
                 if (applications != null) for (ApplicationInfo item : applications) listedApplication |= self.equals(item.packageName);
                 boolean uidListed = false;
                 if (uidPackages != null) for (String item : uidPackages) uidListed |= self.equals(item);
-                s.require("package_version", info != null && info.versionCode == 1 && "1.0".equals(info.versionName))
+                s.require("package_version", info != null && info.versionCode == ProbeSession.VERSION_CODE
+                                && ProbeSession.VERSION_NAME.equals(info.versionName))
                         .require("billing_query_empty", billing != null && billing.isEmpty())
                         .require("install_times", info != null && info.firstInstallTime > 0 && info.lastUpdateTime >= info.firstInstallTime)
                         .require("activities_listed", probeActivity)

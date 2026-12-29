@@ -126,6 +126,9 @@
     <string name="category_crypto" translatable="false">Crypto</string>
     <string name="motion_live">Live sensors</string>
     <string name="bench_title">3D benchmark</string>
+    <string name="crash_test">Crash test</string>
+    <string name="crash_java">Java: uncaught exception</string>
+    <string name="crash_native">Native: null pointer write (SIGSEGV)</string>
     <string name="xhook_title" translatable="false">xHook</string>
     <string name="xhook_test">xHook test</string>
     <string name="xhook_rule">strlen() counts bytes. \"Hello\" has 5 bytes.\nThe hook should double the result to 10.</string>

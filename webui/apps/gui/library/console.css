@@ -45,10 +45,14 @@
 /* GUI-23: a failed last run is a second pill on the status row, so the hero keeps its height. */
 .state-row { display: flex; align-items: center; gap: 10px; max-width: min(760px, 100%); margin-top: 4px; }
 .state-row > .state { min-width: 0; margin-top: 0; }
-.state.last-run { overflow: hidden; }
 .state.last-run { flex: 0 1 auto; min-width: 0; border: 1px solid color-mix(in srgb, var(--danger) 30%, transparent);
   background: color-mix(in srgb, var(--danger) 10%, transparent); }
-.state.last-run > b { flex: none; white-space: nowrap; }
+/* Tight on width, the time goes first (it wraps onto the hidden second line), then the outcome ellipsizes; the
+   diagnostics link keeps its full width. */
+.state.last-run > .led, .state.last-run > .link { flex: none; }
+.state.last-run > .run-text { display: flex; flex: 0 1 auto; flex-wrap: wrap; column-gap: .35em; height: 1.5em; line-height: 1.5; overflow: hidden; white-space: nowrap; }
+.run-text > * { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.run-text > span::before { content: '· '; }
 .console .link { color: var(--accent); font-weight: 900; white-space: nowrap; }
 .console .link:hover { text-decoration: underline; }
 .hero-text > .state:last-child { margin-top: 22px; }
@@ -135,6 +139,9 @@
 .dock-title b { overflow: hidden; font-size: 18px; font-weight: 900; line-height: 1.25; white-space: nowrap; text-overflow: ellipsis; }
 .dock-title .mono { overflow: hidden; color: var(--muted); font-size: 12px; white-space: nowrap; text-overflow: ellipsis; }
 .dock .state-row { flex: 1 1 0; min-width: 0; margin-top: 0; }
+/* a failed last run keeps room for its link in a narrow window; the title, which ellipsizes, gives way first */
+.dock-title:has(+ .state-row > .last-run) { flex-shrink: 3; }
+.dock .state-row:has(> .last-run) { flex-basis: 240px; }
 .dock .state { white-space: nowrap; overflow: hidden; }
 .dock .state > span:not(.led) { overflow: hidden; text-overflow: ellipsis; }
 .dock .cta { flex: none; gap: 10px; margin: 0; }

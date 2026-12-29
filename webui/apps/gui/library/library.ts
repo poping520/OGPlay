@@ -58,9 +58,9 @@ const runOutcomes: Record<string, string> = {
   startup_failed: 'library.lastRun.failedToStart', fault: 'library.lastRun.error', crashed: 'library.lastRun.crashed',
   no_frame: 'library.lastRun.noFrames', interrupted: 'library.lastRun.cutOff',
 };
-/** The failed last run in the launcher language: what happened and when; the host's error text is only the tooltip.
+/** The failed last run in the launcher language: what happened and when, apart and as one label; the host's error text is only the tooltip.
  *  Null when the last run went well. */
-export function lastRunText(item: LibraryItem): { label: string; error: string } | null {
+export function lastRunText(item: LibraryItem): { outcome: string; when: string; label: string; error: string } | null {
   const run = item.last_run;
   if (!run?.failed) return null;
   const outcome = t(runOutcomes[run.outcome] ?? 'library.lastRun.exitError');
@@ -68,7 +68,7 @@ export function lastRunText(item: LibraryItem): { label: string; error: string }
   const when = Number.isFinite(time)
     ? new Date(time).toLocaleString(undefined, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
   return {
-    label: when ? `${outcome} · ${when}` : outcome,
+    outcome, when, label: when ? `${outcome} · ${when}` : outcome,
     error: run.error ?? run.exit_error ?? '',
   };
 }

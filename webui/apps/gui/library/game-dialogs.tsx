@@ -91,7 +91,7 @@ export function InstallInfoDialog({ item, busy, openDir, onClose }: {
 
 /** What a user attaches to an issue about one entry: shown in full before it is copied, and sent only by pasting it.
  *  The report is too long for a link, so GitHub's form opens with its title and the clipboard carries the rest. */
-export function DiagnosticsDialog({ item, onClose }: { item: LibraryItem; onClose: () => void }) {
+export function DiagnosticsDialog({ item, canOpenLog, onClose }: { item: LibraryItem; canOpenLog?: boolean; onClose: () => void }) {
   const dialog = useModal();
   const text = useRef<HTMLPreElement>(null);
   const [report, setReport] = useState<DiagnosticReport>();
@@ -104,21 +104,28 @@ export function DiagnosticsDialog({ item, onClose }: { item: LibraryItem; onClos
       .then(value => { if (live) setReport(value); }, reason => { if (live) fail(reason); });
     return () => { live = false; };
   }, [item.installation_id]);
+  // The report is what to look at first, so the dialog itself takes the initial focus instead of a button.
+  useEffect(() => dialog.current!.focus(), []);
   const copy = async () => { if (report && text.current) setCopied(await copyText(report.markdown, text.current) ? 'done' : 'failed'); };
   const openIssue = async () => {
     await copy();
     await rpc('library.open_issue', { installation_id: item.installation_id }).catch(fail);
   };
-  return <dialog ref={dialog} class="import-wizard diagnostics" aria-label={t('library.diagnostics.title')} onCancel={event => { event.preventDefault(); onClose(); }}>
+  return <dialog ref={dialog} tabIndex={-1} class="import-wizard diagnostics" aria-label={t('library.diagnostics.title')} onCancel={event => { event.preventDefault(); onClose(); }}>
     <header class="iw-head"><h2>{t('library.diagnostics.title')}</h2></header>
     <p class="dg-lead">{t('library.diagnostics.lead', { name: item.display_name })}</p>
-    <pre ref={text} class="dg-text" tabIndex={0} aria-busy={!report && !failure}>{report?.markdown ?? (failure ? '' : t('library.diagnostics.loading'))}</pre>
+    <div class="dg-box">
+      <pre ref={text} class="dg-text" tabIndex={0} aria-busy={!report && !failure}>{report?.markdown ?? (failure ? '' : t('library.diagnostics.loading'))}</pre>
+      {report && <button class="dg-copy" aria-label={t('library.diagnostics.copy')} title={t('library.diagnostics.copy')} onClick={() => void copy()}>
+        <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true">{copied === 'done' ? <path d="M5 12.5l4.5 4.5L19 7" />
+          : <><rect x="9" y="9" width="11" height="11" rx="2.5" /><path d="M5.5 15A1.5 1.5 0 0 1 4 13.5v-7A2.5 2.5 0 0 1 6.5 4h7A1.5 1.5 0 0 1 15 5.5" /></>}</svg></button>}
+    </div>
     <p class="dg-note" role="status">{failure || (copied === 'done' ? t('library.diagnostics.copied') : copied === 'failed' ? t('library.diagnostics.copyFailed') : '')}</p>
     <div class="modal-actions">
-      <button autoFocus onClick={onClose}>{t('common.close')}</button>
+      {canOpenLog && <button onClick={() => void rpc('library.open_dir', { installation_id: item.installation_id, kind: 'log' }).catch(fail)}>{t('library.diagnostics.openLog')}</button>}
       <span class="iw-spacer" />
-      <button disabled={!report} onClick={() => void copy()}>{t('library.diagnostics.copy')}</button>
       <button class="primary" disabled={!report} onClick={() => void openIssue()}>{t('library.diagnostics.openIssue')}</button>
+      <button onClick={onClose}>{t('common.close')}</button>
     </div>
   </dialog>;
 }

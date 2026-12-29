@@ -307,6 +307,13 @@
 .console .diagnostics .dg-lead { margin: 14px 0 10px; color: var(--soft); font-size: 13px; line-height: 1.6; }
 .console .diagnostics .dg-text { max-height: min(46vh, 460px); min-height: 120px; margin: 0; padding: 12px 14px; overflow: auto; border-radius: 14px; background: var(--glass);
   font: 11.5px/1.6 var(--code); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.console .diagnostics:focus { outline: none; }
+.diagnostics .dg-box { position: relative; }
+/* over the scrolling text, clear of its scrollbar */
+.console .diagnostics .dg-copy { position: absolute; top: 8px; right: 16px; display: grid; place-items: center; width: 32px; height: 32px; margin: 0; padding: 0; border-radius: 10px;
+  background: color-mix(in srgb, var(--bg) 60%, transparent); color: var(--soft); backdrop-filter: blur(8px); }
+.console .diagnostics .dg-copy:hover { color: var(--ink); }
+.diagnostics .dg-copy .glyph { width: 16px; height: 16px; }
 .console .diagnostics .dg-note { min-height: 20px; margin: 10px 0 0; font-size: 12.5px; line-height: 20px; }
 .console .diagnostics .modal-actions { margin-top: 10px; }
 .install-info .folders { gap: 4px; margin-top: 10px; padding: 8px 16px; border-radius: 14px; background: var(--glass); }

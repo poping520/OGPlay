@@ -240,11 +240,11 @@ export function App() {
     const fix = game.status === 'missing_external' ? <button class="link" onClick={() => openGameSettings(game)}>{t('library.chooseDataPack')}</button> :
       game.status === 'damaged' && !game.running ? <button class="link" onClick={() => requestRemoval(game)}>{t('library.deleteAndReimport')}</button> : null;
     const runtime = instance ? ` · PID ${instance.process_id}${instance.port ? t('library.mcpPort', { port: instance.port }) : ''}` : '';
+    // A failed last run takes the place of a bare 就绪 (开始游戏 already says so); a state with a reason or fix stays.
     return <div class="state-row">
-      <div class="state"><span class={`led ${game.running ? 'running' : status.tone}`} /><span>{desk && game.running ? t('library.status.running') : status.label}{detail ? ` · ${detail}` : ''}{runtime}</span>{fix}</div>
-      {lastRun && <div class="state last-run" title={lastRun.error || undefined}><span class="led danger" />
-        <b>{lastRun.label}</b>
-        {has('open_directory') && <button class="link" disabled={busy} onClick={() => void act('library.open_dir', game, 'log')}>{t('library.lastRun.log')}</button>}
+      {!(lastRun && game.status === 'ready') && <div class="state"><span class={`led ${game.running ? 'running' : status.tone}`} /><span>{desk && game.running ? t('library.status.running') : status.label}{detail ? ` · ${detail}` : ''}{runtime}</span>{fix}</div>}
+      {lastRun && <div class="state last-run" title={lastRun.error ? `${lastRun.label}\n${lastRun.error}` : lastRun.label}><span class="led danger" />
+        <span class="run-text"><b>{lastRun.outcome}</b>{lastRun.when && <span>{lastRun.when}</span>}</span>
         <button class="link" onClick={() => launcher.setDiagnosing(game.installation_id)}>{t('library.diagnostics.title')}</button></div>}
     </div>;
   };
@@ -364,7 +364,7 @@ export function App() {
     {clearing && <ClearDataDialog item={library.items.find(game => game.installation_id === clearing.installation_id) ?? clearing} busy={busy}
       onConfirm={() => void clearData(clearing)} onClose={() => { if (!busy) setClearing(null); }} />}
     {removing && <RemoveGameDialog item={removing} busy={busy} onConfirm={withSaves => void remove(removing, withSaves)} onClose={() => { if (!busy) launcher.cancelRemoval(); }} />}
-    {diagnosed && <DiagnosticsDialog item={diagnosed} onClose={() => launcher.setDiagnosing(null)} />}
+    {diagnosed && <DiagnosticsDialog item={diagnosed} canOpenLog={has('open_directory')} onClose={() => launcher.setDiagnosing(null)} />}
     {infoOpen && item && <InstallInfoDialog item={item} busy={busy} openDir={has('open_directory') ? kind => void act('library.open_dir', item, kind) : undefined} onClose={() => setInfoOpen(false)} />}
     {dashboardListOpen && <Modal title={t('library.runningGames')} onDismiss={() => setDashboardListOpen(false)}>
       {dashboards.length === 0 ? <p>{t('library.noRunningGames')}</p> : dashboards.map(instance => <section key={instance.installation_id}>

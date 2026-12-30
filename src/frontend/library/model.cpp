@@ -266,6 +266,10 @@ std::filesystem::path LibraryRunPath(const std::filesystem::path& entry_director
     return entry_directory / "run";
 }
 
+std::filesystem::path LibraryPlayPath(const std::filesystem::path& entry_directory) {
+    return entry_directory / "play";
+}
+
 std::filesystem::path LibraryStorageDirectory(const std::filesystem::path& entry_directory,
                                               const std::string_view guest_dir) {
     ValidateExternalGuestDirectory(guest_dir);
@@ -1163,11 +1167,12 @@ void LibraryStore::Remove(const std::string_view key, const bool delete_saves) {
             RemoveTree(target);
             return;
         }
-        // Everything but storage goes; instance.toml last, so a failure leaves a visible entry to retry.
+        // Everything but storage and the play history goes, so a later import of the game goes on with both;
+        // instance.toml last, so a failure leaves a visible entry to retry.
         std::vector<std::filesystem::path> doomed;
         for (const auto& child : std::filesystem::directory_iterator(target)) {
             const auto name = child.path().filename();
-            if (name != "storage" && name != kInstanceFile) doomed.push_back(child.path());
+            if (name != "storage" && name != "play" && name != kInstanceFile) doomed.push_back(child.path());
         }
         for (const auto& path : doomed)
             RemoveTree(path);

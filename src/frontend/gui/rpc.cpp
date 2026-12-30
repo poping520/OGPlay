@@ -4,6 +4,7 @@
 #include "ogplay/app/diagnostic_report.h"
 #include "ogplay/app/game_data.h"
 #include "ogplay/app/library.h"
+#include "ogplay/app/play_history.h"
 #include "ogplay/app/run_report.h"
 
 #include <algorithm>
@@ -453,6 +454,7 @@ app::ConsoleResponse GuiRpcService::Request(std::string_view method, app::JsonVa
                     writer.Add(item, "last_run", LastRunJson(writer, *last_run, tile.running));
                 else
                     writer.AddNull(item, "last_run");
+                writer.Add(item, "play", PlayTotalsJson(writer, LoadPlayTotals(LibraryPlayPath(entry->directory))));
                 writer.Append(items, item);
             }
             writer.Add(result, "items", items);

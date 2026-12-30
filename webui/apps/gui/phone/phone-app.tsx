@@ -7,9 +7,8 @@ import { t } from '../shared/i18n';
 import { has, hostPlatform } from '../shared/features';
 import { useUpdate } from '../shared/update';
 import { useWide } from '../shared/wide';
-import { externalText, filters as allFilters, lastRunText, profileText, statusDetail, statusOf, visibleItems } from '../library/library';
+import { externalText, filters as allFilters, lastRunText, playText, profileText, sorts, statusDetail, statusOf, visibleItems } from '../library/library';
 import { useLauncher, type GameExit, type Launcher } from '../library/launcher';
-import { sorts } from '../library/sort-menu';
 import { SettingsPage } from '../settings/settings-page';
 import { GameSettingsPage } from '../settings/game-settings-page';
 import { CartViewer } from '../cartridge/cart-viewer';
@@ -315,7 +314,7 @@ function GamePage({ page, launcher, game, icons, back, more, start, settings, vi
 }) {
   const { busy, importing, cart3d, items } = launcher;
   const status = statusOf(game), tone = game.running ? 'running' : status.tone;
-  const detail = game.status === 'running' ? '' : statusDetail(game), profile = profileText(game), external = externalText(game), lastRun = game.running ? null : lastRunText(game);
+  const detail = game.status === 'running' ? '' : statusDetail(game), profile = profileText(game), external = externalText(game), lastRun = game.running ? null : lastRunText(game), play = playText(game);
   const pack = dataPackPlace(game);
   const position = items.findIndex(entry => entry.installation_id === game.installation_id) + 1;
   return <div ref={page} class="ph-page ph-game">
@@ -352,6 +351,8 @@ function GamePage({ page, launcher, game, icons, back, more, start, settings, vi
         {game.status === 'damaged' && !game.running && <button class="pill ph-fix" disabled={busy} onClick={() => launcher.requestRemoval(game)}>{t('library.deleteAndReimport')}</button>}
         <div class="ph-facts">
           <FolderRows label={t('library.info.gameDirectory')} path={game.game_directory} busy={busy} places={pack ? [pack] : []} />
+          {play && <div class="folders"><div class="fr"><span class="fr-label">{t('library.play.title')}</span>
+            <span class="fr-path">{play.label}</span></div></div>}
           {game.imported_at && <div class="folders"><div class="fr"><span class="fr-label">{t('library.info.importedAt')}</span>
             <span class="fr-path">{game.imported_at.slice(0, 10)}</span></div></div>}
         </div>

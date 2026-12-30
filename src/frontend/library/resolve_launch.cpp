@@ -115,6 +115,7 @@ ResolvedLaunch ResolveLaunch(const LibraryStore& store, const LibraryEntry& sour
         const auto run = std::filesystem::absolute(LibraryRunPath(entry.directory)).lexically_normal();
         o.missing_data_report = run / "last-run-missing.json";
         o.run_report = run / "last-run.json";
+        o.play_history = std::filesystem::absolute(LibraryPlayPath(entry.directory)).lexically_normal();
     }
     // The window is named in the launcher's language, like the library tile.
     o.ui_language = ResolveUiLanguage(std::get<std::string>(Setting(global, "language")));

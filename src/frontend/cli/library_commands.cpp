@@ -9,6 +9,7 @@
 #include "ogplay/app/host.h"
 #include "ogplay/app/json.h"
 #include "ogplay/app/library.h"
+#include "ogplay/app/play_history.h"
 #include "ogplay/app/run_report.h"
 #include <algorithm>
 #include <charconv>
@@ -313,6 +314,7 @@ Value EntryJson(JsonWriter& writer, const EntryState& state) {
         writer.Add(item, "last_run", LastRunJson(writer, *state.last_run, state.running));
     else
         writer.AddNull(item, "last_run");
+    writer.Add(item, "play", PlayTotalsJson(writer, LoadPlayTotals(LibraryPlayPath(entry.directory))));
     return item;
 }
 

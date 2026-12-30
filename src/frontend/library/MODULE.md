@@ -7,12 +7,12 @@
 
 库根 library/.lock：导入、移除、配置写入及运行租约获取持排他锁；读全局/实例设置与运行探测持共享锁。两者有界等待约 2 秒，超时报 busy 并提示重试；List 只非阻塞尝试清理锁，冲突时跳过残留，busy 不得记为条目损坏。配置读取不改写文件，主文件缺失时只读 `.bak`，下次保存重新发布。运行租约在排他库锁内获取实例 run/.running.lock，保持至 RunGame 返回/异常；移除与单实例检查用同一 OS 锁。锁文件不得主动 unlink。
 每个实例一个目录 `library/<id>/`：`instance.toml`（导入事实）、`settings.toml`、`input.toml`；`app/`（base.apk、icon.png、apk.sha256 哈希缓存）；
-`storage/`（SandboxStore：identity.toml、data/、sdcard/，含复制入库的数据包）；`run/`（last-run.*、.running.lock）。
-路径只经 `LibraryApkPath`/`LibraryIconPath`/`LibraryStoragePath`/`LibraryRunPath` 取得。只剩 `storage/`、没有
+`storage/`（SandboxStore：identity.toml、data/、sdcard/，含复制入库的数据包）；`run/`（last-run.*、.running.lock）；`play/`（游玩记录，见下）。
+路径只经 `LibraryApkPath`/`LibraryIconPath`/`LibraryStoragePath`/`LibraryRunPath`/`LibraryPlayPath` 取得。只剩 `storage/`（及 `play/`）、没有
 instance.toml 的目录是已删除条目留下的存储，不列出、不可删除，由同包下次导入沿用（ReusableInstallationId 取最小编号，
 ADR-0145）；新 id 取库内同包目录的最小空缺编号（首份裸名，后续 `-2`、`-3`）。导入在 `library/.<pkg>.N.importing`
 内建 app、存储（SandboxStore::Create）并放入数据包，最后整体改名发布；沿用存储时只移入 app、设置与数据包，instance.toml 最后写入。
-删除条目默认只留 `storage/`（存档与复制的数据包），`delete_saves` 时整目录删除；引用的外部目录从不删除。
+删除条目默认只留 `storage/`（存档与复制的数据包）与 `play/`，重新导入后接着累计，`delete_saves` 时整目录删除；引用的外部目录从不删除。
 `Replace` 按 installation id 覆盖同包名实例，不校验版本或签名；持排他库锁与实例运行锁，运行中拒绝。
 替换 app/ 与 instance.toml（新 APK 无图标则不再有图标），保留存储与其他实例；不带数据包时原样保留设置及数据包位置，
 带数据包时 copy/move 合并进存储（同名覆盖、其余保留）并记录新位置，link 写入设置，其他游戏设置保留。
@@ -99,6 +99,20 @@ APK SHA-256 在导入/覆盖时算好存入 `app/apk.sha256`（与 app/ 一同�
 startup_failed/fault/crashed/no_frame、interrupted 或带 exit_error 为失败。schema 1 的 `suggestions` 为通用建议字符串列表，
 缺字段视为空；`version` 为运行该游戏的 OGPlay 版本，旧报告没有；读取器忽略未知字段，新增此字段不升级 schema，旧构建仍可读取。LastRunJson 向 GUI/CLI 输出同一列表。
 读不出的报告视为无运行信息，不改变条目状态。
+
+游玩记录（`app/play_history.h`）：ResolveLaunch 在非 preflight 时传 `--play-history`，只有持运行锁的游戏进程写，读取方从不写。
+- `play/sessions.jsonl` 每次运行追加一行，是唯一不能重建的文件，**行格式冻结**：
+  `{"start":1798599089,"tz":480,"end":1798600919,"secs":1800,"exit":"closed","ver":"0.7.0"}`。
+  `start` 为首帧时间（UTC Unix 秒，兼作记录标识），`secs` 为单调时钟累计的游玩秒数（不等于 end − start），两者必需；
+  可选 `tz`（开始时东偏分钟数）、`end`（关闭或最后存盘时间）、`exit`（closed/exited/fault/crashed/interrupted）、`ver`（OGPlay 版本）。
+  已写入的行不改写、不迁移；只能新增可选字段，已有字段的含义与单位不变；读取忽略未知字段，跳过坏行与缺必需字段的行。
+  固定样本在 play_history_tests，不得修改。次数、累计、按日汇总等可算出的值不写入。
+- `play/current.json` 为进行中的一次，内容即进程此刻消失时应追加的那一行（exit 为 interrupted）；结束时追加进记录后删除，
+  遗留的由下次运行首帧时追加。读取时计入总数，与记录末行 `start` 相同则只算一次。
+- `play/summary.json` 是记录前 `log_bytes` 字节的累计缓存，格式可改、可随时删除；缺失、不符时重算，落后时只补读新增部分。
+  列表只经 `LoadPlayTotals` 读取，不随历史变长而变慢。
+覆盖安装与清除存档不影响游玩记录，`delete_saves` 时随目录删除。
+
 导入前 GuessDataMount 只看宿主路径：最内层 `Android/data|obb|media`、`sdcard`、`emulated/0`
 之下的部分映射到 /sdcard 下，目录名等于包名时映射 Android/data（含 .obb 为 Android/obb），其余为
 `/sdcard/<目录名>`（Gameloft 早期游戏为 `/sdcard/gameloft/games/<目录名>`）；顶层含 Android/ 或 gameloft/

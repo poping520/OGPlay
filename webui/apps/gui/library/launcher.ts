@@ -4,7 +4,7 @@ import { gameName, resolvedLanguage, setLanguage, t, uiText, useLanguage, type U
 import { recall, remember } from '../shared/prefs';
 import { setMotion } from '../shared/motion';
 import { has } from '../shared/features';
-import { playLicenseCompatUpdate, shouldSuggestPlayLicenseCompat, validatePackageSelection, visibleItems, type Filter, type Sort } from './library';
+import { playLicenseCompatUpdate, shouldSuggestPlayLicenseCompat, validatePackageSelection, sortOf, visibleItems, type Filter, type Sort } from './library';
 import type { GameSettings } from '../settings/game-settings';
 import type { Settings } from '../settings/settings';
 import type { DataHint } from '../import/import';
@@ -23,6 +23,8 @@ export interface GameExit { installation_id: string; exit_code: number; log_tail
 export type LibraryView = 'carts' | 'icons';
 const VIEW_KEY = __OGPLAY_PHONE__ ? 'ogplay.phone.view' : 'ogplay.console.view';
 const DEFAULT_VIEW: LibraryView = 'icons';
+// The sort order is remembered the same way; the search and the category are not, so a launch always shows every game.
+const SORT_KEY = 'ogplay.sort';
 export interface DashboardInfo { installation_id: string; process_id: number; port: number | null; status: string; detail_id: string; key_editor_status: string; key_editor_detail_id: string }
 
 export function useLauncher() {
@@ -43,7 +45,8 @@ export function useLauncher() {
   const settingsRef = useRef<Settings | null>(null);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
-  const [sort, setSort] = useState<Sort>('name');
+  const [sort, setSortState] = useState<Sort>(() => sortOf(recall(SORT_KEY)));
+  const setSort = (next: Sort) => { setSortState(next); remember(SORT_KEY, next); };
   const [view, setViewState] = useState<LibraryView>(() => { const value = recall(VIEW_KEY); return value === 'carts' || value === 'icons' ? value : DEFAULT_VIEW; });
   const setView = (next: LibraryView) => { setViewState(next); remember(VIEW_KEY, next); };
   const [errors, setErrors] = useState<Notice[]>([]);

@@ -912,6 +912,7 @@ TEST_CASE("re-import adopts storage left by a removed entry and keeps its id") {
     CHECK(store.Import({.source_apk = source, .metadata = Metadata()}, true) == "org.example.game-2");
     Write(storage / "data" / "save.bin", "progress");
     Write(storage / "sdcard" / "Pack" / "level.bin", "old level");
+    Write(storage.parent_path() / "play" / "sessions.jsonl", "{\"start\":5,\"secs\":7}\n");
     const auto identity = Read(storage / "identity.toml");
 
     store.Remove("org.example.game-2");
@@ -926,6 +927,7 @@ TEST_CASE("re-import adopts storage left by a removed entry and keeps its id") {
                         .external_guest_dir = "/sdcard/pack"},
                        true) == "org.example.game-2");
     CHECK(Read(storage / "data" / "save.bin") == "progress");
+    CHECK(std::filesystem::exists(storage.parent_path() / "play" / "sessions.jsonl"));
     CHECK(Read(storage / "identity.toml") == identity);
     CHECK(Read(storage / "sdcard" / "Pack" / "level.bin") == "new level");
     CHECK(Read(storage / "sdcard" / "Pack" / "extra.bin") == "extra");

@@ -51,6 +51,7 @@ TEST_CASE("Game run args round trip every value and optional field") {
     o.library_root = "/library";
     o.missing_data_report = "/missing.json";
     o.run_report = "/last-run.json";
+    o.play_history = "/library/org.example.app-1/play";
     o.window_title = "狂野之血 · Title";
     o.window_icon = "/library/org.example.app-1/app/icon.png";
     o.window_icon_style = RunningIconStyle::cradle;

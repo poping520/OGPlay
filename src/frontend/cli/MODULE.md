@@ -16,7 +16,7 @@ list 可选 `--filter all|attention|launchable`：attention = 条目损坏/缺�
 不加载 Profile 目录。list 每项只给 installation_id、package、display_name、version_name、status
 （ready|running|damaged|data_missing|last_run_failed，按此优先级取第一项）；show <installation-id|package>
 给单个条目全部字段：另含 directory、damaged/damage_reason、localized_names、version_code、running、data_missing、
-launchable、attention、status、log 及与 GUI 同源的 last_run。
+launchable、attention、status、log 及与 GUI 同源的 last_run、play（游玩次数、秒数、首末时间，无记录为 null）。
 report <installation-id|package> 输出诊断报告 `{title, markdown}`，`--human` 直接打印 Markdown；内容与 GUI 同源。
 settings set 经库内原子 patch 合并/撤销覆盖，校验和预留字段语义与 GUI 共用。仅 Windows 的 library settings 展示和允许修改或重置 angle_backend 和 gpu_adapter，其他平台保留已有值。Windows 的 library run 接受与 run-apk 相同的 `--angle-backend d3d11|vulkan`，仅本次覆盖库设置。
 library run 当前进程内 ResolveLaunch → RunGame，状态行写 stderr、结果 JSON 写 stdout，运行锁由共享服务持有。

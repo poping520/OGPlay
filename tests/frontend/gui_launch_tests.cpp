@@ -187,7 +187,7 @@ TEST_CASE("GUI LaunchPlan emits only the documented run-apk arguments") {
     std::filesystem::create_directories(external);
     const auto plan =
         ogplay::frontend::BuildLaunchPlan(cli, temporary.path, Entry(entry_dir, external), {.profiles_dir = profiles});
-    REQUIRE(plan.argv.size() == 43);
+    REQUIRE(plan.argv.size() == 45);
     CHECK(plan.kept_runs == 3);
     CHECK(plan.argv[1] == "--run-game");
     CHECK(plan.argv[3] == "--profiles-dir");
@@ -225,11 +225,13 @@ TEST_CASE("GUI LaunchPlan emits only the documented run-apk arguments") {
     CHECK(plan.argv[37] == "--run-report");
     CHECK(plan.argv[38] ==
           std::filesystem::absolute(entry_dir / "run" / "last-run.json").lexically_normal().generic_string());
+    CHECK(plan.argv[39] == "--play-history");
+    CHECK(plan.argv[40] == std::filesystem::absolute(entry_dir / "play").lexically_normal().generic_string());
     // The window caption shows the library name, not the stored base.apk.
-    CHECK(plan.argv[39] == "--ui-language");
-    CHECK(plan.argv[40] == ogplay::app::UiLanguageTag(ogplay::app::SystemUiLanguage()));
-    CHECK(plan.argv[41] == "--window-title");
-    CHECK(plan.argv[42] == "Game");
+    CHECK(plan.argv[41] == "--ui-language");
+    CHECK(plan.argv[42] == ogplay::app::UiLanguageTag(ogplay::app::SystemUiLanguage()));
+    CHECK(plan.argv[43] == "--window-title");
+    CHECK(plan.argv[44] == "Game");
     CHECK(plan.package == "org.example.game");
     CHECK(plan.log_path == std::filesystem::absolute(entry_dir / "run" / "last-run.log"));
 }

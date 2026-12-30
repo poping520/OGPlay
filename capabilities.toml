@@ -203,6 +203,11 @@ status = "partial"
 test = "tests/frontend/cli_library_tests.cpp#GUI-23; tests/frontend/game_run_args_tests.cpp; tests/frontend/gui_launch_tests.cpp; webui/apps/gui/library/library.test.ts"
 note = "库启动的游戏进程开局写未完成的 last-run.json，结束写结局、退出码、呈现帧、首错与退出错误；进程中途消失即视为中断。启动失败/故障/崩溃/无帧/中断/退出错误计为失败，与条目问题同入“待排查”分类及 CLI `library list --filter attention`。CLI 不判 Profile 目录；OGPlay.app 内点击与 Windows 未验。"
 
+[frontend.play_history]
+status = "partial"
+test = "tests/frontend/play_history_tests.cpp; tests/frontend/library_store_tests.cpp; tests/frontend/cli_library_tests.cpp#library show; tests/frontend/game_run_args_tests.cpp; tests/frontend/gui_launch_tests.cpp; webui/apps/gui/library/library.test.ts"
+note = "库启动的游戏从首帧起计时，每次运行向 play/sessions.jsonl 追加一行，被强杀的运行按最后存盘计入。启动器显示时长、次数与最近日期并可按其排序，CLI library show 输出同一累计。无统计详情页与重置入口；Windows、Linux、Android、iOS 未实测。"
+
 [frontend.gui_language]
 status = "partial"
 test = "tests/frontend/ui_text_tests.cpp; webui/packages/ui-kit/icu.test.ts; tests/frontend/game_run_args_tests.cpp; tests/frontend/gui_launch_tests.cpp; tests/frontend/gui_rpc_tests.cpp; tests/frontend/control_requests_tests.cpp; webui/apps/gui/shared/i18n.test.ts; webui/apps/controls/i18n.test.ts; frontend.gui_webui_manifest; frontend.gui_smoke; frontend.gui_library_smoke"

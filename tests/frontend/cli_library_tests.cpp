@@ -213,6 +213,11 @@ TEST_CASE("CLI library show resolves an installation id or a unique package") {
     JsonSuccess(by_id);
     CHECK(by_id.out.find("\"directory\"") != std::string::npos);
     CHECK(by_id.out.find("\"last_run\":null") != std::string::npos);
+    CHECK(by_id.out.find("\"play\":null") != std::string::npos);
+    std::filesystem::create_directories(f.root / "library/org.example.game/play");
+    std::ofstream(f.root / "library/org.example.game/play/sessions.jsonl") << "{\"start\":5,\"end\":13,\"secs\":7}\n";
+    CHECK(f.Run({"show", "org.example.game"})
+              .out.find(R"("play":{"runs":1,"seconds":7,"first_played":5,"last_played":13})") != std::string::npos);
     JsonSuccess(f.Run({"import", f.Text("sample.apk"), "--new-instance"}));
     // org.example.game is now both an id and a shared package: the id wins.
     const auto exact = f.Run({"show", "org.example.game"});

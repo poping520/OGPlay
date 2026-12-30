@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { playLicenseCompatUpdate, shouldSuggestPlayLicenseCompat, cycle, externalText, lastRunText, profileText, shellPalette, statusDetail, storageText, vividIconColor, validatePackageSelection, versionLabel, visibleItems } from './library';
+import { playLicenseCompatUpdate, shouldSuggestPlayLicenseCompat, cycle, externalText, lastRunText, playText, profileText, shellPalette, statusDetail, storageText, vividIconColor, validatePackageSelection, sortOf, versionLabel, visibleItems } from './library';
 import type { LastRun, LibraryItem } from '../shared/rpc';
 import { setLanguage } from '../shared/i18n';
 
@@ -7,7 +7,7 @@ const item = (id: string, values: Partial<LibraryItem> = {}): LibraryItem => ({
   installation_id: id, display_name: id, localized_names: {}, package: 'org.example.game',
   version_code: 1, version_name: '1.0', imported_at: null, game_directory: '/game', data_directory: '/game/storage', log_directory: '/game/run',
   status: 'ready', damage_reason: null, running: false, can_launch: true, icon: '', builtin_demo: false,
-  profile: null, external: { status: 'unavailable', value: '', owned: false }, last_run: null, game_data_undo: false, ...values,
+  profile: null, external: { status: 'unavailable', value: '', owned: false }, last_run: null, play: null, game_data_undo: false, ...values,
 });
 const run = (values: Partial<LastRun>): LastRun => ({
   outcome: 'closed', failed: false, started_at: '2026-11-08T10:00:00Z', ended_at: '2026-11-08T10:05:00Z',
@@ -21,6 +21,19 @@ describe('library presentation', () => {
     expect(visibleItems(items, 'no match', 'all', 'name')).toEqual([]);
     expect(visibleItems([item('one', { display_name: '糖果铺', localized_names: { en: 'Sweet Shop' } })], 'sweet', 'all', 'name'))
       .toHaveLength(1);
+  });
+  it('finds a game by the initials of any of its names', () => {
+    const items = [
+      item('second', { display_name: 'Dungeon Hunter 2 HD' }), item('third', { display_name: 'Dungeon Hunter 3' }),
+      item('fourth', { display_name: '地牢猎手4', localized_names: { en: 'Dungeon Hunter 4' } }),
+      item('creed', { display_name: "Assassin's Creed" }),
+    ];
+    const found = (query: string) => visibleItems(items, query, 'all', 'name').map(x => x.installation_id).sort();
+    expect(found('DH2')).toEqual(['second']);
+    expect(found('dh')).toEqual(['fourth', 'second', 'third']);
+    expect(found('dh 4')).toEqual(['fourth']);
+    expect(found('ac')).toEqual(['creed']);
+    expect(found('h2')).toEqual([]);
   });
   it('keeps a running entry under attention when damage controls the badge', () => {
     const damaged = item('one', { status: 'damaged', running: true, can_launch: false });
@@ -42,6 +55,34 @@ describe('library presentation', () => {
     expect(visibleItems(items, '', 'all', 'newest').map(x => x.installation_id)).toEqual(['newer', 'older', 'unknown']);
     expect(visibleItems(items, '', 'all', 'oldest').map(x => x.installation_id)).toEqual(['older', 'newer', 'unknown']);
     expect(items[0].installation_id).toBe('unknown');
+  });
+  it('sorts by the last play and the time played, games without records last', () => {
+    const play = (seconds: number, last_played: number) => ({ runs: 1, seconds, first_played: 0, last_played });
+    const items = [
+      item('never'), item('long', { play: play(9000, Date.parse('2026-12-01T00:00:00Z') / 1000) }),
+      item('late', { play: play(60, Date.parse('2026-12-20T00:00:00Z') / 1000) }),
+      item('unrecorded', { last_run: run({ ended_at: '2026-12-10T00:00:00Z' }) }),
+    ];
+    const order = (sort: 'recent' | 'playtime') => visibleItems(items, '', 'all', sort).map(x => x.installation_id);
+    expect(order('recent')).toEqual(['late', 'unrecorded', 'long', 'never']);
+    expect(order('playtime')).toEqual(['long', 'late', 'never', 'unrecorded']);
+  });
+  it('words the time played, the runs and the last day', () => {
+    const now = new Date(2026, 11, 30, 0, 10);
+    const label = (seconds: number, runs: number, last: Date) =>
+      playText(item('one', { play: { runs, seconds, first_played: 0, last_played: last.getTime() / 1000 } }), now)?.label;
+    expect(playText(item('never'), now)).toBeNull();
+    expect(label(45210, 42, new Date(2026, 11, 29, 23, 50))).toBe('12.5 小时 · 42 次 · 昨天');
+    expect(label(59, 1, now)).toBe('不到 1 分钟 · 1 次 · 今天');
+    expect(label(3599, 1, new Date(2026, 11, 31))).toBe('59 分钟 · 1 次 · 今天');
+    expect(label(3600, 1, new Date(2026, 8, 1))).toMatch(/^1 小时 · 1 次 · 2026/);
+    setLanguage('ru-RU');
+    expect(label(45210, 42, now)).toBe('12,5 ч · 42 запуска · сегодня');
+    setLanguage('zh-CN');
+  });
+  it('restores a remembered sort order and falls back to the name', () => {
+    for (const key of ['name', 'recent', 'playtime', 'newest', 'oldest']) expect(sortOf(key)).toBe(key);
+    expect([null, '', 'size'].map(sortOf)).toEqual(['name', 'name', 'name']);
   });
   it('preserves zero version codes and damaged metadata', () => {
     expect(versionLabel(item('zero', { version_code: 0 }))).toBe('1.0 (0)');

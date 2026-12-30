@@ -1,10 +1,14 @@
 import type { GameSettings } from '../settings/game-settings';
 import type { LastRun, LibraryItem, LibraryStorage } from '../shared/rpc';
 import { formatBytes } from '../import/import';
-import { t } from '../shared/i18n';
+import { language, t } from '../shared/i18n';
 
 export type Filter = 'all' | 'launchable' | 'attention';
-export type Sort = 'name' | 'newest' | 'oldest';
+export const sorts = [['name', 'library.sort.name'], ['recent', 'library.sort.recent'], ['playtime', 'library.sort.playtime'],
+  ['newest', 'library.sort.newest'], ['oldest', 'library.sort.oldest']] as const;
+export type Sort = typeof sorts[number][0];
+/** The remembered sort order; by name when nothing valid was remembered. */
+export function sortOf(value: string | null): Sort { return sorts.find(([key]) => key === value)?.[0] ?? 'name'; }
 export const filters: readonly (readonly [Filter, string])[] = [['all', 'library.filter.all'], ['launchable', 'library.filter.launchable'], ['attention', 'library.filter.attention']];
 export const statuses: Record<string, { label: string; tone: string }> = {
   damaged: { label: 'library.status.damaged', tone: 'danger' },
@@ -72,24 +76,49 @@ export function lastRunText(item: LibraryItem): { outcome: string; when: string;
     error: run.error ?? run.exit_error ?? '',
   };
 }
+/** How long, how often and when last a game was played, in the launcher language; null before its first recorded run. */
+export function playText(item: LibraryItem, now = new Date()): { time: string; count: string; runs: string; when: string; label: string } | null {
+  if (!item.play) return null;
+  const minutes = Math.floor(item.play.seconds / 60), last = new Date(item.play.last_played * 1000);
+  const number = (value: number) => new Intl.NumberFormat(language(), { maximumFractionDigits: 1 }).format(value);
+  const time = minutes < 1 ? t('library.play.underMinute') : minutes < 60 ? t('library.play.minutes', { n: number(minutes) }) :
+    t('library.play.hours', { n: number(Math.floor(minutes / 6) / 10) });
+  const day = (date: Date) => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86_400_000;
+  const days = Math.max(0, day(now) - day(last));
+  const when = days < 30 ? new Intl.RelativeTimeFormat(language(), { numeric: 'auto' }).format(-days, 'day') : last.toLocaleDateString(language());
+  const runs = t('library.play.runs', { n: item.play.runs });
+  return { time, count: number(item.play.runs), runs, when, label: `${time} · ${runs} · ${when}` };
+}
+/** First letters of a name's words with its numbers kept whole: "Dungeon Hunter 2 HD" gives "dh2hd". */
+function initials(name: string): string {
+  const words = name.toLocaleLowerCase().replace(/['’]/g, '').match(/\p{N}+|[\p{L}\p{M}]+/gu) ?? [];
+  return words.map(word => /^\p{N}/u.test(word) ? word : [...word][0]).join('');
+}
+/** Each search term must occur in the item's text or, from two characters on, start the initials of one of its names. */
 export function visibleItems(items: LibraryItem[], query: string, filter: Filter, sort: Sort): LibraryItem[] {
   const terms = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
-  const time = (item: LibraryItem) => {
-    const parsed = Date.parse(item.imported_at ?? '');
+  const date = (value: string | null | undefined) => {
+    const parsed = Date.parse(value ?? '');
     return Number.isFinite(parsed) ? parsed : null;
   };
+  // What the order compares, larger first except for 'oldest'; games without it go last.
+  const rank = (item: LibraryItem) => sort === 'playtime' ? item.play?.seconds ?? null :
+    // Games last run by a version that did not record play yet still have that run's report.
+    sort === 'recent' ? (item.play ? item.play.last_played * 1000 : date(item.last_run?.ended_at ?? item.last_run?.started_at)) :
+    date(item.imported_at);
   return items.filter(item => {
-    const text = [item.display_name, ...Object.values(item.localized_names), item.package, item.installation_id, versionLabel(item)]
+    const names = [item.display_name, ...Object.values(item.localized_names)];
+    const text = [...names, item.package, item.installation_id, versionLabel(item)]
       .join(' ').toLocaleLowerCase();
-    return terms.every(term => text.includes(term)) &&
+    return terms.every(term => text.includes(term) || (term.length > 1 && names.some(name => initials(name).startsWith(term)))) &&
       (filter === 'all' || (filter === 'launchable' && item.can_launch) ||
        (filter === 'attention' && (!['ready', 'running'].includes(item.status) || !!item.last_run?.failed)));
   }).sort((left, right) => {
     if (sort !== 'name') {
-      const a = time(left), b = time(right);
+      const a = rank(left), b = rank(right);
       if (a === null && b !== null) return 1;
       if (a !== null && b === null) return -1;
-      if (a !== null && b !== null && a !== b) return sort === 'newest' ? b - a : a - b;
+      if (a !== null && b !== null && a !== b) return sort === 'oldest' ? a - b : b - a;
     }
     return left.display_name.localeCompare(right.display_name, 'zh-CN', { numeric: true }) ||
       left.installation_id.localeCompare(right.installation_id);

@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { Glyph } from '../../../packages/ui-kit/glyph';
 import { t } from '../shared/i18n';
-import type { Sort } from './library';
+import { sorts, type Sort } from './library';
 
 // Sort picker in the 'common.more' menu style: a native <select> opens the system menu, which no skin can restyle.
-export const sorts: readonly (readonly [Sort, string])[] = [['name', 'library.sort.name'], ['newest', 'library.sort.newest'], ['oldest', 'library.sort.oldest']];
 export function SortMenu({ value, change }: { value: Sort; change: (value: Sort) => void }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);

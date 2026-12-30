@@ -60,6 +60,11 @@ teardown 之前判定，用户关闭后 onDestroy 等退出错误不改变它：
 `google_play.license.local_rejected` 计数大于 0 则含 `play_license_compat`，其余为空；preflight 不写报告。
 文本截断至 4 KiB 并保证 UTF-8；写失败只记 warn，不改变运行结果。
 
+`--play-history <dir>`：`PlayRecorder` 从首次呈现起计时，格式见 [游戏库](../library/MODULE.md)。宿主后台、会话挂起、编辑器冻结
+与故障后不计；桌面窗口失焦或最小化时游戏仍在运行，照常计。主循环两轮间隔最多计 30 秒（排除宿主休眠）。
+每 60 秒及暂停时存盘，判定 end 后、teardown 之前定稿。首帧前结束的运行、preflight、手动步进与 --exit-after-frames 不记录；
+写失败只记 warn。
+
 `--window-title <name>`：窗口标题为 `OGPlay · <name>`（不含 FPS，帧率只由 `--fps-overlay` 画面计数显示），缺省用 APK 文件名；限 1～256 字节可打印 UTF-8。
 库启动由 ResolveLaunch 传入游戏库显示名称。
 `--window-icon <png> [--window-icon-style badge|cradle]`：建窗前以 `ComposeRunningIcons` 合成

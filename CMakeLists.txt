@@ -768,7 +768,7 @@ add_library(ogplay_library STATIC
     src/frontend/library/archive_plan.cpp src/frontend/library/archive_zip.cpp
     src/frontend/library/archive_7z.cpp src/frontend/library/archive_tar.cpp
     src/frontend/library/data_layout.cpp src/frontend/library/game_data.cpp
-    src/frontend/library/game_data_export.cpp
+    src/frontend/library/game_data_export.cpp src/frontend/library/play_history.cpp
     src/frontend/library/screen_settings.cpp src/frontend/library/diagnostic_report.cpp
     "${OGPLAY_GENERATED_DIR}/ogplay/app/gbk_table.h")
 add_custom_command(

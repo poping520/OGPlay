@@ -7,7 +7,7 @@ import { t, tj } from './shared/i18n';
 import { scrollBehavior } from './shared/motion';
 import { has } from './shared/features';
 import { useUpdate } from './shared/update';
-import { cycle, externalText, filters, lastRunText, profileText, statusDetail, statusOf, versionLabel, visibleItems } from './library/library';
+import { cycle, externalText, filters, lastRunText, playText, profileText, statusDetail, statusOf, versionLabel, visibleItems } from './library/library';
 import { useLauncher } from './library/launcher';
 import { SettingsPage } from './settings/settings-page';
 import { GameSettingsPage } from './settings/game-settings-page';
@@ -254,10 +254,21 @@ export function App() {
   const noMatch = () => <div class="hero-text"><h1 class="small">{query ? t('library.filter.emptyMatches') : t('library.filter.emptyCategory')}</h1>
     <div class="sub">{t('library.filter.emptyHint')}</div><div class="cta"><button class="pill" onClick={resetFilters}><Key>B</Key>{t('library.filter.clear')}</button></div></div>;
   // Under the icon desktop: the selected game, its status and the same actions as the hero.
+  // Its middle shows the play totals in place of a bare 就绪; a failed last run or a state with a reason or fix takes that room.
+  const dockMiddle = (game: LibraryItem) => {
+    const play = playText(game);
+    if (!play || game.running || game.status !== 'ready' || lastRunText(game)) return stateRow(game);
+    return <div class="dock-play" title={`${t('library.play.title')} · ${play.label}`}>
+      <div><b>{play.time}</b><small>{t('library.play.title')}</small></div>
+      <div><b>{play.count}</b><small>{t('library.play.count')}</small></div>
+      <div><b>{play.when}</b><small>{t('library.play.last')}</small></div>
+      <div class="brief"><b>{play.time} · {play.runs}</b><small>{t('library.play.last')} {play.when}</small></div>
+    </div>;
+  };
   const dock = (game: LibraryItem) => <section class="dock" aria-label={t('library.gameDetails')}>
     <GameIcon game={game} />
     <div class="dock-title"><b title={game.display_name}>{game.display_name}</b><span class="mono">{game.package || t('library.packageUnavailable')} · {versionLabel(game)}</span></div>
-    {stateRow(game)}
+    {dockMiddle(game)}
     <div class="cta">{actions(game)}</div>
   </section>;
   const hero = () => {
@@ -270,7 +281,7 @@ export function App() {
       <div class="showcase"><button class="ghost-cart" aria-label={t('library.empty.chooseFile')} disabled={importing} onClick={startImport}>＋</button><div class="floor" /></div>
     </>;
     if (!item) return noMatch();
-    const status = statusOf(item), profile = profileText(item), external = externalText(item);
+    const status = statusOf(item), profile = profileText(item), external = externalText(item), play = playText(item);
     const position = items.indexOf(item) + 1;
     return <>
       <div class="hero-text" key={item.installation_id}>
@@ -281,6 +292,7 @@ export function App() {
           <div title={item.version_code === null ? undefined : `versionCode ${item.version_code}`}><b>{item.version_name || (item.version_code === null ? t('library.status.metadataUnavailable') : String(item.version_code))}</b><small>{item.version_name && item.version_code !== null ? t('library.versionCode', { code: item.version_code }) : t('common.version')}</small></div>
           {profile && <div title={profile.detail}><b>{profile.value}</b><small>Profile</small></div>}
           <div title={external.detail}><b>{external.value}</b><small>{t('common.dataPack')}</small></div>
+          {play && <div title={`${t('library.play.title')} · ${play.label}`}><b>{play.time}</b><small>{play.runs} · {play.when}</small></div>}
         </div>
         {stateRow(item)}
         <div class="cta">{actions(item)}</div>

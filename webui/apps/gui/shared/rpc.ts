@@ -8,6 +8,8 @@ export interface LastRun {
   outcome: string; failed: boolean; started_at: string; ended_at: string | null;
   exit_code: number | null; presented: number; error: string | null; exit_error: string | null; suggestions: string[];
 }
+/** Totals of the game's recorded runs, the one in progress included; times are Unix seconds. */
+export interface PlayTotals { runs: number; seconds: number; first_played: number; last_played: number }
 export interface LibraryItem {
   installation_id: string; display_name: string; package: string;
   localized_names: Record<string, string>;
@@ -19,6 +21,8 @@ export interface LibraryItem {
   /** library/<id>, its storage/ (saves and copied data) and its run/ (last-run log and report). */
   game_directory: string; data_directory: string; log_directory: string;
   last_run: LastRun | null;
+  /** Null before the first recorded run. */
+  play: PlayTotals | null;
   /** The data from before the last game data import is still kept. */
   game_data_undo: boolean;
 }

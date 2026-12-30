@@ -56,6 +56,7 @@
 #include "ogplay/runtime/integration/android_guest_call_session.h"
 #include "ogplay/session/profile_apk.h"
 #include "ogplay/frontend/user_data_dir.h"
+#include "ogplay/app/play_history.h"
 #include "ogplay/app/run_report.h"
 #include "ogplay/runtime/dexvm/gap_survey.h"
 #include "ogplay/runtime/dexvm/interpreter.h"
@@ -258,7 +259,8 @@ MakeGuestSensorSource(const std::shared_ptr<hal::MotionSensors>& motion_sensors,
 }  // namespace
 
 static int RunGameSession(GameRunOptions options, base::Logger& logger, bool status_to_stderr,
-                          RunApkExitState& exit_state, SessionOutcome& outcome, base::CapabilityLedger& dexvm_ledger,
+                          RunApkExitState& exit_state, SessionOutcome& outcome, app::PlayRecorder& play,
+                          base::CapabilityLedger& dexvm_ledger,
                           std::vector<base::UnimplementedHit>& process_unimplemented) {
     const auto Write = [stream = status_to_stderr ? stderr : stdout](std::string_view text) {
         static_cast<void>(std::fwrite(text.data(), sizeof(char), text.size(), stream));
@@ -294,10 +296,10 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
           mcp_port, key_editor_port, dexvm_interpreter, diagnostic_directory, diagnostic_teardown_timeout,
           diagnostics_enabled, angle_backend, requested_gpu, supersample_factor, max_fps, surface_width, surface_height,
           density_dpi, cpu_config, mcp_manual_step, preflight, survey_gaps_output, sandbox_directory, installation_id,
-          ephemeral_sandbox, input_config_path, library_root, missing_data_report, run_report, window_title,
-          window_icon, window_icon_style, ui_language, app_language, surface_size_explicit, surface_adaptation,
-          surface_resolution, density_auto, fps_overlay, google_play, play_license, play_license_compat,
-          play_billing_available, network, device_preset] = std::move(options);
+          ephemeral_sandbox, input_config_path, library_root, missing_data_report, run_report, play_history,
+          window_title, window_icon, window_icon_style, ui_language, app_language, surface_size_explicit,
+          surface_adaptation, surface_resolution, density_auto, fps_overlay, google_play, play_license,
+          play_license_compat, play_billing_available, network, device_preset] = std::move(options);
     if (density_auto) density_dpi = app::AutoDensityDpi({surface_width, surface_height});
     const auto language = ui_language ? *ui_language : app::SystemUiLanguage();
     const auto guest_language = app_language.value_or(language);
@@ -1414,6 +1416,9 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
         bool host_text_input{};
         while (!quit && !guest->ExitRequested() && !(dex_context && runtime::SessionExitRequested(*dex_context))) {
             if (pump_linux_web_content) hal::PumpWebContentEvents();
+            play.Tick(hal::Clock::SteadyTimestampNs(), presented != 0,
+                      !host_background && !failure && !control_frozen &&
+                          mcp_lifecycle == agent::McpLifecycleState::running);
             const bool wants_text = !host_background && !failure &&
                                     mcp_lifecycle == agent::McpLifecycleState::running &&
                                     dex_context->host_ime_visible.load();
@@ -1739,6 +1744,8 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
         // Judged before teardown: an onDestroy error after the user closed a running game is not a failed run.
         const auto run_end = ClassifyRunEnd(exit_state, failure != nullptr);
         outcome.end = run_end;
+        // Closed here, not after teardown: a hang or a kill during the guest's shutdown is no interrupted play.
+        play.Finish(hal::Clock::SteadyTimestampNs(), RunEndName(run_end));
         control_channel->Close();
         ReleaseCapturedFrame(mcp_frames.get(), *guest);
         // onPause may join an AudioTrack producer. Keep its consumer alive even
@@ -1856,12 +1863,20 @@ int RunGame(GameRunOptions options, base::Logger& logger, bool status_to_stderr)
     report.started_at = hal::Clock::UtcTimestamp();
     LogSessionStart(logger, options, report.started_at);
     if (report_path) WriteRunReport(logger, *report_path, report);
+    // Automation that steps or limits the run is not play.
+    const bool played = !options.preflight && !options.mcp_manual_step && !options.exit_after_frames;
+    app::PlayRecorder play(
+        played ? options.play_history : std::nullopt, *report.version, [&logger](const std::string& message) {
+            logger.Write(base::LogLevel::warn, "frontend.play_history", message, {}, {}, kUnrestrictedLog);
+        });
     const auto finish = [&](const std::optional<int> code, const std::exception_ptr& failure) {
-        if (!report_path) return;
         const auto end = outcome.end                                     ? *outcome.end
                          : !failure                                      ? ClassifyRunEnd(exit_state, false)
                          : outcome.loop_entered || exit_state.guest_exit ? ClassifyRunEnd(exit_state, true)
                                                                          : RunEnd::startup_failed;
+        // Only a session that threw before it judged its own end is still open.
+        play.Finish(hal::Clock::SteadyTimestampNs(), RunEndName(end));
+        if (!report_path) return;
         report.finished = true;
         report.ended_at = hal::Clock::UtcTimestamp();
         report.end = std::string(RunEndName(end));
@@ -1880,7 +1895,7 @@ int RunGame(GameRunOptions options, base::Logger& logger, bool status_to_stderr)
         WriteRunReport(logger, *report_path, report);
     };
     try {
-        const auto code = RunGameSession(std::move(options), logger, status_to_stderr, exit_state, outcome,
+        const auto code = RunGameSession(std::move(options), logger, status_to_stderr, exit_state, outcome, play,
                                          dexvm_ledger, process_unimplemented);
         log_unimplemented();
         finish(code, nullptr);

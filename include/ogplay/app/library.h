@@ -101,11 +101,13 @@ struct LibraryEntry final {
 };
 
 // One directory per instance, library/<id>/: instance.toml, settings.toml and input.toml; app/ (base.apk,
-// icon.png); storage/ (the instance's Android data, see SandboxStore); run/ (last-run.*, .running.lock).
+// icon.png); storage/ (the instance's Android data, see SandboxStore); run/ (last-run.*, .running.lock);
+// play/ (how often and how long it was played, see play_history.h).
 [[nodiscard]] OGPLAYCORE_API std::filesystem::path LibraryApkPath(const std::filesystem::path& entry_directory);
 [[nodiscard]] OGPLAYCORE_API std::filesystem::path LibraryIconPath(const std::filesystem::path& entry_directory);
 [[nodiscard]] OGPLAYCORE_API std::filesystem::path LibraryStoragePath(const std::filesystem::path& entry_directory);
 [[nodiscard]] OGPLAYCORE_API std::filesystem::path LibraryRunPath(const std::filesystem::path& entry_directory);
+[[nodiscard]] OGPLAYCORE_API std::filesystem::path LibraryPlayPath(const std::filesystem::path& entry_directory);
 // The host directory holding guest_dir (/sdcard or below) in the entry's storage; existing host
 // directories are matched ignoring ASCII case, like the guest does.
 [[nodiscard]] OGPLAYCORE_API std::filesystem::path LibraryStorageDirectory(const std::filesystem::path& entry_directory,

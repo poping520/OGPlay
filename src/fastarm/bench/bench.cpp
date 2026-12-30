@@ -1,5 +1,7 @@
 #include "bench.h"
 
+#include "machine.h"
+
 #include "fastarm/cpu.h"
 
 #include <algorithm>
@@ -9,6 +11,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #pragma STDC FP_CONTRACT OFF
@@ -26,9 +30,6 @@ namespace {
 
 #include "guest_programs.inc"
 
-constexpr std::uint32_t kDataBase = 0x20000000;
-constexpr std::uint32_t kDataSize = 0x00200000;
-constexpr std::uint32_t kStackTop = kDataBase + kDataSize;
 constexpr std::uint32_t kFootprintBase = 0x00100000;
 constexpr std::uint32_t kFootprintFunctions = 2048;
 constexpr std::uint32_t kSmallFootprintBase = 0x00180000;
@@ -38,6 +39,7 @@ constexpr std::uint32_t kRepeatedFootprintBase = 0x00200000;
 constexpr std::uint32_t kRepeats = 16;
 constexpr std::uint32_t kShortFunction = kSmallFootprintBase + 4 * (5 + kSmallFootprintFunctions);
 constexpr std::uint64_t kTickBudget = 50000;  // what an embedder may run at a time
+constexpr std::uint32_t kSvcBase = 0x00500000;
 constexpr std::uint32_t kWideBase = 0x01000000;
 constexpr std::uint32_t kWideCopies = 16;
 constexpr std::uint32_t kCopyStride = 0x10000;
@@ -125,20 +127,6 @@ std::uint32_t NativeCall(std::uint32_t n, std::uint32_t*) {
     }
     return r;
 }
-
-using NativeFunction = std::uint32_t (*)(std::uint32_t, std::uint32_t*);
-
-struct Benchmark {
-    const char* name;
-    const char* kind;
-    std::uint32_t entry;
-    std::uint32_t check_iterations;
-    NativeFunction native;                     // null: the reference interpreter is the oracle
-    std::uint64_t budget = ~std::uint64_t{0};  // of each Run
-    bool one_call = false;                     // an iteration is a Run from `entry`, and not a loop in the guest
-    bool after_vfp = false;                    // the Cpu has run VFP code before
-    std::uint32_t fpscr = 0;                   // modes left behind by that
-};
 
 // Every program exists for A32 and, named t-*, for Thumb with the same result: time per iteration compares the two.
 constexpr Benchmark kBenchmarks[] = {
@@ -438,59 +426,29 @@ std::vector<std::uint32_t> BuildWideGame(bool thumb) {
     return words;
 }
 
-class Machine {
+class FastArm final : public Engine {
 public:
-    explicit Machine(Backend backend) : data_(AllocatePages(kDataSize)), cpu_(memory_, nullptr, {.backend = backend}) {
-        ok_ = memory_.Map(GuestAddress{kDataBase}, data_.get(), kDataSize, Permission::Read | Permission::Write);
-        AddCode(kGuestBase, std::vector(std::begin(kGuestImage), std::end(kGuestImage)));
-        AddCode(kFootprintBase, BuildFootprint(kFootprintFunctions));
-        AddCode(kSmallFootprintBase, BuildFootprint(kSmallFootprintFunctions));
-        AddCode(kRepeatedFootprintBase, BuildFootprint(kFootprintFunctions, kRepeats));
-        AddCode(kWideBase, BuildWideGame(false));
-        AddCode(kThumbBase, std::vector(std::begin(kThumbImage), std::end(kThumbImage)));
-        AddCode(kThumbFootprintBase, BuildThumbFootprint(kFootprintFunctions));
-        AddCode(kThumbSmallFootprintBase, BuildThumbFootprint(kSmallFootprintFunctions));
-        AddCode(kThumbRepeatedFootprintBase, BuildThumbFootprint(kFootprintFunctions, kRepeats));
-        AddCode(kThumbWideBase, BuildWideGame(true));
-        std::vector<std::uint16_t> function;
-        for (std::uint32_t i = 0; i < kFootprintBody; ++i)
-            AppendThumb(BuildFootprint(kSmallFootprintFunctions)[(kShortFunction - kSmallFootprintBase) / 4 + i],
-                        function);
-        function.push_back(0x4770);
-        AddCode(kThumbShortFunction, function);
+    FastArm(Backend backend, bool svc)
+        : cpu_(memory_, svc ? &host_ : nullptr, {.backend = backend, .register_svc = svc ? SupervisorCall : nullptr}) {}
+
+    bool Map(std::uint32_t base, std::uint8_t* pages, std::size_t size, bool writable) override {
+        return memory_.Map(GuestAddress{base}, pages, size,
+                           Permission::Read | (writable ? Permission::Write : Permission::Execute));
     }
 
-    struct Outcome {
-        bool ok;
-        std::uint32_t value;
-        std::uint64_t instructions;
-        double seconds;
-    };
+    void SetFpscr(std::uint32_t value) override { cpu_.Vfp().fpscr = value; }
 
-    // Gives the Cpu the history that the benchmark asks for.
-    void Prepare(const Benchmark& benchmark) {
-        if (std::string(benchmark.name).ends_with("entry-neon")) {
-            ok_ = ok_ && Execute({"", "", k_neon_all, 1, nullptr}, 1).ok;
-            ClearData();
-            return;
-        }
-        if (!benchmark.after_vfp) return;
-        for (const std::uint32_t entry : {std::uint32_t{k_vfp_all}, std::uint32_t{t_vfp_all}})
-            ok_ = ok_ && Execute({"", "", entry, 1, nullptr}, 1).ok;
-        cpu_.Vfp().fpscr = benchmark.fpscr;
-        ClearData();
+    void Invalidate(std::uint32_t address, std::size_t size) override {
+        cpu_.InvalidateCode(GuestAddress{address}, size);
     }
 
-    void ClearData() { std::memset(data_.get(), 0, kDataSize); }
-
-    Outcome Execute(const Benchmark& benchmark, std::uint32_t iterations) {
+    Outcome Execute(const Benchmark& benchmark, std::uint32_t iterations, std::uint32_t exit) override {
         CpuState& state = cpu_.State();
         state = {};
         state.regs[0] = iterations;
         state.regs[1] = kDataBase;
         state.regs[13] = kStackTop;
         const bool thumb = (benchmark.entry & 1) != 0;
-        const std::uint32_t exit = thumb ? kThumbBase | 1 : kGuestBase;  // svc #0
         const auto enter = [&] {
             state.regs[14] = exit;
             state.regs[15] = benchmark.entry;
@@ -508,11 +466,78 @@ public:
             if (result.reason != StopReason::SupervisorCall) break;
         }
         const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
-        return {ok_ && result.reason == StopReason::SupervisorCall && state.regs[13] == kStackTop, state.regs[0],
-                executed, elapsed.count()};
+        return {result.reason == StopReason::SupervisorCall && state.regs[13] == kStackTop, state.regs[0], executed,
+                elapsed.count()};
     }
 
-    [[nodiscard]] const CpuStats& Stats() const { return cpu_.Stats(); }
+private:
+    static SupervisorAction SupervisorCall(Host&, std::span<std::uint32_t, 16> regs, std::uint32_t,
+                                           std::uint32_t immediate) {
+        if (immediate != 1) return SupervisorAction::Stop;
+        ++regs[0];
+        return SupervisorAction::Continue;
+    }
+
+    AddressSpace memory_;
+    Host host_;
+    Cpu cpu_;
+};
+
+class Machine {
+public:
+    explicit Machine(Backend backend, bool svc = false) : Machine(std::make_unique<FastArm>(backend, svc)) {}
+
+    explicit Machine(std::unique_ptr<Engine> engine) : data_(AllocatePages(kDataSize)), engine_(std::move(engine)) {
+        ok_ = engine_->Map(kDataBase, data_.get(), kDataSize, true);
+        AddCode(kGuestBase, std::vector(std::begin(kGuestImage), std::end(kGuestImage)));
+        AddCode(kFootprintBase, BuildFootprint(kFootprintFunctions));
+        AddCode(kSmallFootprintBase, BuildFootprint(kSmallFootprintFunctions));
+        AddCode(kRepeatedFootprintBase, BuildFootprint(kFootprintFunctions, kRepeats));
+        AddCode(kWideBase, BuildWideGame(false));
+        AddCode(kThumbBase, std::vector(std::begin(kThumbImage), std::end(kThumbImage)));
+        AddCode(kThumbFootprintBase, BuildThumbFootprint(kFootprintFunctions));
+        AddCode(kThumbSmallFootprintBase, BuildThumbFootprint(kSmallFootprintFunctions));
+        AddCode(kThumbRepeatedFootprintBase, BuildThumbFootprint(kFootprintFunctions, kRepeats));
+        AddCode(kThumbWideBase, BuildWideGame(true));
+        std::vector<std::uint16_t> function;
+        for (std::uint32_t i = 0; i < kFootprintBody; ++i)
+            AppendThumb(BuildFootprint(kSmallFootprintFunctions)[(kShortFunction - kSmallFootprintBase) / 4 + i],
+                        function);
+        function.push_back(0x4770);
+        AddCode(kThumbShortFunction, function);
+        AddCode(kSvcBase, std::vector<std::uint32_t>{
+                              0xE1A02000,  // mov r2, r0
+                              0xE3A00000,  // mov r0, #0
+                              0xEF000001,  // svc #1: increment r0
+                              0xE2522001,  // subs r2, r2, #1
+                              0x1AFFFFFC,  // bne back to svc
+                              0xE12FFF1E,  // bx lr
+                          });
+    }
+
+    // Gives the Cpu the history that the benchmark asks for.
+    void Prepare(const Benchmark& benchmark) {
+        if (std::string(benchmark.name).ends_with("entry-neon")) {
+            ok_ = ok_ && Execute({"", "", k_neon_all, 1, nullptr}, 1).ok;
+            ClearData();
+            return;
+        }
+        if (!benchmark.after_vfp) return;
+        for (const std::uint32_t entry : {std::uint32_t{k_vfp_all}, std::uint32_t{t_vfp_all}})
+            ok_ = ok_ && Execute({"", "", entry, 1, nullptr}, 1).ok;
+        engine_->SetFpscr(benchmark.fpscr);
+        ClearData();
+    }
+
+    void ClearData() { std::memset(data_.get(), 0, kDataSize); }
+
+    Outcome Execute(const Benchmark& benchmark, std::uint32_t iterations) {
+        const std::uint32_t exit = (benchmark.entry & 1) ? kThumbBase | 1 : kGuestBase;  // svc #0
+        if (!ok_) return {};
+        return engine_->Execute(benchmark, iterations, exit);
+    }
+
+    void Invalidate(std::uint32_t address, std::size_t size) { engine_->Invalidate(address, size); }
 
 private:
     template <typename Unit>
@@ -520,13 +545,12 @@ private:
         const std::size_t size = (code.size() * sizeof(Unit) + 0x3FFF) & ~std::size_t{0x3FFF};
         PageBuffer& pages = code_.emplace_back(AllocatePages(size));
         std::memcpy(pages.get(), code.data(), code.size() * sizeof(Unit));
-        ok_ = ok_ && memory_.Map(GuestAddress{base}, pages.get(), size, Permission::Read | Permission::Execute);
+        ok_ = ok_ && engine_->Map(base, pages.get(), size, false);
     }
 
-    AddressSpace memory_;
     std::vector<PageBuffer> code_;
     PageBuffer data_;
-    Cpu cpu_;
+    std::unique_ptr<Engine> engine_;
     bool ok_ = false;
 };
 
@@ -570,6 +594,145 @@ double Median(std::vector<double> values) {
     return values[values.size() / 2];
 }
 
+#if FASTARM_BENCH_DYNARMIC
+// Replay the default backend's calibration as well: some programs carry data from one run to the next.
+std::string CompareDynarmic(const Benchmark& benchmark, const Outcome& reference, std::uint32_t calibrated,
+                            std::uint32_t iterations, const std::vector<Outcome>& expected, bool& ok) {
+    // The benchmark configuration has no global exclusive monitor.
+    if (std::string_view(benchmark.name).ends_with("exclusive")) return "-";
+    Machine machine(CreateDynarmic());
+    machine.Prepare(benchmark);
+    std::uint32_t n = benchmark.check_iterations;
+    Outcome outcome = machine.Execute(benchmark, n);
+    if (outcome.unsupported) return "-";
+    if (!outcome.ok || outcome.value != reference.value) {
+        ok = false;
+        return "-";
+    }
+    while (n < calibrated) {
+        n *= 2;
+        outcome = machine.Execute(benchmark, n);
+        if (outcome.unsupported) return "-";
+        if (!outcome.ok) {
+            ok = false;
+            return "-";
+        }
+    }
+    std::vector<double> fast_times, dyn_times;
+    for (const Outcome& run : expected) {
+        outcome = machine.Execute(benchmark, iterations);
+        if (outcome.unsupported) return "-";
+        ok = ok && outcome.ok && outcome.value == run.value;
+        fast_times.push_back(run.seconds);
+        dyn_times.push_back(outcome.seconds);
+    }
+    return Format("%.2f", Median(fast_times) / Median(dyn_times));
+}
+#endif
+
+constexpr Benchmark kLatency[] = {
+    {"translate", "ns/guest instruction", kFootprintBase, 1, nullptr},
+    {"svc", "ns/round trip", kSvcBase, 10000, nullptr},
+    {"invalidate", "ns/invalidation", kSmallFootprintBase, 1, nullptr},
+};
+
+// Each round runs the same group once. Only the invalidating pass pays for dropping and rebuilding code.
+Outcome RunGroup(Machine& machine, const Benchmark& benchmark, bool invalidate) {
+    constexpr std::uint32_t kRounds = 4 * kSmallFootprintFunctions;
+    machine.ClearData();
+    std::uint32_t checksum = 0;
+    const auto start = std::chrono::steady_clock::now();
+    for (std::uint32_t i = 0; i < kRounds; ++i) {
+        if (invalidate) {
+            const std::uint32_t function = i % kSmallFootprintFunctions;
+            machine.Invalidate(kShortFunction + function * (kFootprintBody + 1) * 4, 8);
+        }
+        const Outcome outcome = machine.Execute(benchmark, 1);
+        if (!outcome.ok) return outcome;
+        checksum = checksum * 31 + outcome.value;
+    }
+    const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
+    return {true, checksum, 0, elapsed.count() / kRounds};
+}
+
+template <typename Create>
+double MeasureLatency(const Benchmark& benchmark, const Options& options, const Outcome& reference,
+                      std::uint32_t iterations, Create create, bool& ok) {
+    std::vector<double> times;
+    if (benchmark.entry == kFootprintBase) {
+        for (int i = 0; i < options.repeats; ++i) {
+            Machine machine(create());
+            const Outcome cold = machine.Execute(benchmark, 1);
+            machine.ClearData();
+            const Outcome hot = machine.Execute(benchmark, 1);
+            ok = ok && cold.ok && hot.ok && cold.value == reference.value && hot.value == reference.value;
+            times.push_back((cold.seconds - hot.seconds) * 1e9 / reference.instructions);
+        }
+    } else {
+        Machine machine(create());
+        const Outcome warm = machine.Execute(benchmark, benchmark.check_iterations);
+        ok = ok && warm.ok;
+        for (int i = 0; i < options.repeats; ++i) {
+            if (benchmark.entry == kSvcBase) {
+                const Outcome run = machine.Execute(benchmark, iterations);
+                ok = ok && run.ok && run.value == iterations;
+                times.push_back(run.seconds * 1e9 / iterations);
+            } else {
+                const Outcome hot = RunGroup(machine, benchmark, false);
+                const Outcome changed = RunGroup(machine, benchmark, true);
+                ok = ok && hot.ok && changed.ok && hot.value == reference.value && changed.value == reference.value;
+                times.push_back((changed.seconds - hot.seconds) * 1e9);
+            }
+        }
+    }
+    return Median(times);
+}
+
+bool RunLatency(const Options& options, const std::function<void(const std::string&)>& print) {
+    bool first = true;
+    bool all_ok = true;
+    for (const Benchmark& benchmark : kLatency) {
+        if (!Selected(benchmark.name, options.filter)) continue;
+        if (first) {
+            std::string header = Format("%-14s %12s", "latency", BackendName(DefaultBackend()));
+#if FASTARM_BENCH_DYNARMIC
+            header += "     Dynarmic  FastArm/Dynarmic";
+#endif
+            print(header + "  unit");
+            first = false;
+        }
+        const bool svc = benchmark.entry == kSvcBase;
+        Machine oracle(Backend::Reference, svc);
+        const Outcome reference = benchmark.entry == kSmallFootprintBase
+                                      ? RunGroup(oracle, benchmark, false)
+                                      : oracle.Execute(benchmark, benchmark.check_iterations);
+        bool ok = reference.ok && (!svc || reference.value == benchmark.check_iterations);
+        std::uint32_t iterations = benchmark.check_iterations;
+        if (svc) {
+            Machine calibration(DefaultBackend(), true);
+            const Outcome sample = calibration.Execute(benchmark, iterations);
+            ok = ok && sample.ok && sample.value == iterations;
+            iterations =
+                static_cast<std::uint32_t>(std::clamp(iterations * options.seconds / sample.seconds, 1.0, 4e9));
+        }
+        const double time = MeasureLatency(
+            benchmark, options, reference, iterations,
+            [svc] { return std::make_unique<FastArm>(DefaultBackend(), svc); }, ok);
+        std::string line = Format("%-14s %12.1f", benchmark.name, time);
+#if FASTARM_BENCH_DYNARMIC
+        bool dyn_ok = true;
+        const double dyn = MeasureLatency(benchmark, options, reference, iterations, CreateDynarmic, dyn_ok);
+        line += Format(" %12.1f %17.2f", dyn, time / dyn);
+        ok = ok && dyn_ok;
+#endif
+        line += Format("  %s", benchmark.kind);
+        if (!ok) line += "  WRONG RESULT";
+        print(line);
+        all_ok = all_ok && ok;
+    }
+    return all_ok;
+}
+
 }  // namespace
 
 Options ParseOptions(int argc, const char* const* argv) {
@@ -606,12 +769,20 @@ bool Run(const Options& options, const std::function<void(const std::string&)>& 
     std::string header = Format("%-14s", "benchmark");
     for (const Backend backend : backends)
         header += Format(" %10s", BackendName(backend));
-    print(header + "   best  cyc/insn  x native   ns/iteration  speed vs a32");
+    header += "   best  cyc/insn  x native   ns/iteration";
+#if FASTARM_BENCH_DYNARMIC
+    header += "  FastArm/Dynarmic";
+#endif
+    bool print_header = true;
     double arm_time = 0;  // per iteration of the last A32 program, which is called `arm_name`
     std::string arm_name;
 
     for (const Benchmark& benchmark : kBenchmarks) {
         if (!Selected(benchmark.name, options.filter)) continue;
+        if (print_header) {
+            print(header + "  speed vs a32");
+            print_header = false;
+        }
         std::string line = Format("%-14s", benchmark.name);
         std::string details;
         bool first = true;
@@ -621,25 +792,32 @@ bool Run(const Options& options, const std::function<void(const std::string&)>& 
             // Correctness at a small size, against the oracle of this benchmark.
             const std::uint32_t check = benchmark.check_iterations;
             oracle.ClearData();
-            const Machine::Outcome reference = oracle.Execute(benchmark, check);
-            const Machine::Outcome checked = machine.Execute(benchmark, check);
+            const Outcome reference = oracle.Execute(benchmark, check);
+            const Outcome checked = machine.Execute(benchmark, check);
             bool ok = checked.ok && reference.ok && checked.value == reference.value &&
                       checked.instructions == reference.instructions;
             if (benchmark.native != nullptr) ok = ok && checked.value == benchmark.native(check, native_words);
 
             // Calibrate, then time.
             std::uint32_t iterations = check;
-            Machine::Outcome outcome = checked;
+            Outcome outcome = checked;
             while (outcome.seconds < options.seconds / 8 && iterations < (1U << 30)) {
                 iterations *= 2;
                 outcome = machine.Execute(benchmark, iterations);
             }
+#if FASTARM_BENCH_DYNARMIC
+            const std::uint32_t calibrated = iterations;
+            std::vector<Outcome> timed;
+#endif
             iterations =
                 static_cast<std::uint32_t>(std::clamp(iterations * options.seconds / outcome.seconds, 1.0, 4e9));
             std::vector<double> rates;
             for (int i = 0; i < options.repeats; ++i) {
                 outcome = machine.Execute(benchmark, iterations);
                 ok = ok && outcome.ok;
+#if FASTARM_BENCH_DYNARMIC
+                if (first) timed.push_back(outcome);
+#endif
                 rates.push_back(static_cast<double>(outcome.instructions) / outcome.seconds / 1e6);
             }
             const double median = Median(rates);
@@ -658,6 +836,16 @@ bool Run(const Options& options, const std::function<void(const std::string&)>& 
                     static_cast<double>(outcome.instructions) / median * 1000 / static_cast<double>(iterations);
                 details = Format(" %6.0f  %8.2f  %8.1f  %13.1f", *std::max_element(rates.begin(), rates.end()),
                                  clock * 1000 / median, ratio, time);
+#if FASTARM_BENCH_DYNARMIC
+                bool dyn_ok = true;
+                const std::string comparison =
+                    CompareDynarmic(benchmark, reference, calibrated, iterations, timed, dyn_ok);
+                details += Format(" %17s", comparison.c_str());
+                if (!dyn_ok) {
+                    all_ok = false;
+                    details += "  WRONG RESULT (Dynarmic)";
+                }
+#endif
                 const std::string name = benchmark.name;
                 if (!name.starts_with("t-")) {
                     arm_time = time;
@@ -674,6 +862,7 @@ bool Run(const Options& options, const std::function<void(const std::string&)>& 
         }
         print(line + details);
     }
+    if (!RunLatency(options, print)) all_ok = false;
     print(all_ok ? "results verified" : "RESULTS WRONG");
     return all_ok;
 }

@@ -1,0 +1,157 @@
+# 任务：FastArm JIT 后端
+
+目标：在 FastArm 内开发 ARMv7 → arm64、x64 的自研 JIT，稳定后逐平台取代 Dynarmic。
+依赖：[fastarm](../../src/fastarm/MODULE.md)、[解释器](../../src/fastarm/src/interpreter/MODULE.md)、[cpu](../../src/cpu/MODULE.md)、
+[memory](../../src/memory/MODULE.md)。
+范围：A32/T16/T32、VFPv3-D32、NEON，指令覆盖与现有 FastArm 相同；宿主为 macOS、Android、iOS（TrollStore/越狱）arm64 与
+Windows、Linux x64。
+不含：普通签名 iOS（继续用解释器）、A64 guest、SWP/VFPv4、解释器与 JIT 之间的运行时切换。
+
+## 当前状态与下一步
+
+J1 完成（2026-12-30）：trace 收集、标志与 LR 分析在 `fastarm_core` 的 `trace.*`，解释器已改用；`fastarm_bench` 可与 Dynarmic 对比。
+JIT 尚无代码，Dynarmic 仍是默认后端。基线已用录制重放和 Probe 3D 测得，不再为基线启动游戏。下一步是 J2。
+
+## 开发期验证
+
+开发期不启动真实游戏，游戏只在 J6 验收时测试。日常按由快到慢的顺序，前一级通过才跑下一级：
+
+| 级别 | 用途 | 命令 | 耗时 |
+| --- | --- | --- | --- |
+| 差分测试 | 正确性 | `build/fastarm/fastarm_tests`，可加 `fastarm_dynarmic_oracle` | 1 分钟内 |
+| bench | 单类代码的速度 | `build/fastarm/fastarm_bench --quick <名称>` | 每项数秒 |
+| 录制重放 | 真实游戏代码的正确性和冷、热速度 | `.local/fastarm-jit/replay/run.sh` | 全部 10 份、两种后端约 20 秒 |
+| Probe 3D 分项 | 接入 OGPlay 后的各类负载 | `python3 .local/fastarm-jit/probe.py <dyn\|fa> suite 3` | 每个后端 10～15 秒 |
+| Probe 3D 整轮 | 接入后的整体帧率 | `python3 .local/fastarm-jit/probe.py <dyn\|fa> pass 2` | 每个后端约 1 分钟 |
+
+- 构建时加 `-DFASTARM_DYNARMIC_BUILD=$PWD/build/release`，bench 会多出与 Dynarmic 的耗时比。game-wide 每次计时不要短于 0.1 秒，
+  否则初始化占比过大。
+- 每次改动只跑能反映它的项目，不逐级跑满。计时期间不并行编译。
+- 现有 bench 不够用时直接增加新项，不用跑游戏代替。已知缺口：多线程共享缓存的并发执行与失效、
+  比 game-wide 更接近真实游戏的大代码量。
+- 录制含游戏内存，只在本机 `.local/`，不入库。没有录制的机器用 bench 和 Probe 3D。重放器对录制的边界段可能多执行一个块，
+  因此 probe-play 有 18 段与录制不符，其余录制的核心寄存器全部一致。
+
+## 依据
+
+宿主 M1 Pro。基准为 `src/fastarm/bench` 的 A32 程序，Dynarmic 使用 OGPlay 的页表、预算和缓存配置（2026-12-30）。
+耗时以 Dynarmic 为 1，越低越快：
+
+| 负载 | FastArm | 原生 arm64 | Dynarmic 每条客体指令周期 |
+| --- | ---: | ---: | ---: |
+| game | 1.85 | 0.20 | 0.92 |
+| game-wide（16 份 game） | 0.69 | — | 5.81 |
+| mixed | 1.19 | 0.35 | 1.82 |
+| vfp | 2.19 | 0.34 | 0.94 |
+| neon | 0.25 | 0.03 | 7.95 |
+| entry（宿主调用短函数） | 0.23 | — | 23.3 |
+
+- 翻译一条客体指令，Dynarmic 约 2.2～2.8 µs，FastArm 约 0.15 µs。一次 SVC 往返分别约 42 ns 和 9 ns。
+  失效 8 字节并重新翻译分别约 37～41 µs 和 6 µs。
+- Dynarmic 的 NEON 弱项集中在单精度：neon-f32 耗时约为 FastArm 的 10 倍，整数与交错访存相近或更快。
+- Dynarmic 生成代码约为每条已执行客体指令 70 字节。game 中约 23% 是页表查找，33% 是访存慢路径，14% 是寄存器在内存中存取。
+  game-wide 生成 1.3 MB，L1 指令缓存为 192 KB，这很可能是它变慢的主因，没有用性能计数器证实。
+- 《Wild Blood》主线程 99% 的执行分布在约 8 万条不同指令上，Temple Run 约 6.7 万条，Xenowerk 约 2.8 万条。
+- Xenowerk 每帧约 1.4 万次 SVC，FastArm 空回调往返约 13 ns。
+- Temple Run 录制中 93 次 cacheflush 有 79 次只有 4 或 12 字节，整体失效代价很高。
+- Dynarmic 每个线程各有代码缓存，首次执行的停顿会触发 [Unity 4 启动竞态](../state/KNOWN-ISSUES.md)。
+- 帧时间占比：P8 抽样中，解释器占客体主线程的 62%（《Wild Blood》菜单）和 47%（MC3 菜单）。假设两种后端的宿主开销相同，
+  反推 Dynarmic 的客体代码约占帧时间的 58% 和 38%。客体代码加速到 2 倍时，帧率上限约提高 40% 和 24%。
+- 手写访存循环中，平坦映射比页表快约 40%（顺序拷贝）或没有差别（随机访问）。Dynarmic 的平坦映射路径每次访存都读写 FPSR，
+  不能用来评估这项收益。
+
+录制重放，Dynarmic 与 FastArm 交替运行，每份 6 遍，首遍为冷启动，其余取中位数。单位 ms，越低越快：
+
+| 录制 | Dynarmic 冷 | 热 | FastArm 冷 | 热 | 热态 FastArm / Dynarmic |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 《Wild Blood》游戏 | 592 | 50.4 | 114 | 70.0 | 1.39 |
+| 《Wild Blood》加载 | 122 | 27.1 | 52 | 44.4 | 1.64 |
+| MC3 菜单 | 191 | 33.2 | 76 | 61.6 | 1.86 |
+| Xenowerk 游戏 | 310 | 35.7 | 83 | 62.4 | 1.75 |
+| Temple Run 游戏 | 1681 | 1464 | 306 | 290 | 0.20 |
+| Probe 旧版，主线程 / GL 线程 | 109 / 67 | 11.7 / 24.7 | 34 / 30 | 20.8 / 26.0 | 1.78 / 1.05 |
+| Probe 现版，三个线程 | 204 / 77 / 237 | 33.9 / 34.5 / 40.0 | 84 / 45 / 83 | 61.0 / 36.6 / 62.0 | 1.80 / 1.06 / 1.55 |
+
+- 热态下 Dynarmic 通常更快，除 Temple Run 外 FastArm 耗时的几何平均是它的 1.5 倍。冷启动相反，FastArm 只要它的 36%。
+- 《Wild Blood》游戏的热态仍约为每条客体指令 4 个周期，Probe 主线程约 1.2 个，差距来自代码量。
+- Temple Run 每遍有约 100 次代码失效。Dynarmic 每次失效的代价远高于解释器，具体原因未剖析。
+
+Probe 3D 分项（ms，Dynarmic / FastArm）：脚本 301 / 675，物理 1136 / 2189，人群 166 / 342，动画 172 / 118，
+粒子 6.8 / 10.2，动态代码 91 / 71。整轮为 114.5 / 81.3 FPS（2026-12-29）。
+
+P3～P8 的采集与录制说明见提交 `ae6228ec6` 中的 `docs/tasks/FASTARM.md`。录制在 `.local/fastarm-p9/work/`，
+查看 Dynarmic 生成代码和访存方式对比的工具在 `.local/fastarm-jit/dynarmic-bench/`。
+
+## 已定决定
+
+1. **位置**：`src/fastarm/src/jit/`，其下分 `arm64/`、`x64/`，构建目标为 `fastarm_jit`，只依赖 `fastarm_core`。
+   解释器目标和普通 iOS 包不链接它。
+2. **输入**：从 `Decoded` 加活跃性分析结果生成代码，不使用解释器的微操作。IR 保持线性、贴近客体指令，不引入 SSA。
+3. **代码体积是首要指标**，与单循环速度同等对待。慢路径放在公共桩，不在每处访存展开。
+4. **arm64 寄存器**：r0～r14 与 NZCV 固定在宿主寄存器，块间直接跳转不写回。预算检查和访存检查不得破坏 NZCV。
+5. **x64 寄存器**：固定最热的几个，其余在 trace 内分配，在每个可能故障处记录恢复信息。
+6. **代码缓存**：同一地址空间的全部线程共享。生成代码只经上下文寄存器访问线程数据，不嵌入线程地址。
+   翻译加锁，执行与已链接的跳转不加锁。范围失效先摘除入口和链接，确认没有线程仍在其中后才回收内存。
+7. **宿主回调**：SVC 返回后按客体 PC 重新取得入口，宿主栈不保留可能失效的代码地址。
+8. **数据故障始终精确**，不设非精确模式。预算、停止原因和退休数沿用 `Cpu::Run` 的语义，预算尾部由参考解释器补足。
+9. **未实现的指令由参考解释器执行**，不停止运行。JIT 覆盖率用计数器观察。
+10. **访存先用现有偏移页表**。平坦映射须解决 4 KiB 客体页与 16 KiB 宿主页的权限冲突，留到 J7。
+11. **汇编器**：arm64 用 oaknut，x64 用 xbyak，不自写。目前两者随 Dynarmic 子模块提供，移除 Dynarmic 前改为独立依赖。
+12. **后端选择**沿用 `guest_backend.h` 的编译期选定，不做运行时切换。
+
+## 步骤
+
+各步依次进行，J2～J5 可跨多次会话。性能门槛是初始目标，可依据实测调整一次，并在此记录理由。
+重放耗时均指热态相对同机 Dynarmic 的几何平均，Temple Run 因失效代价悬殊单列。
+
+### J2 arm64 整数
+- 可执行内存管理（macOS `MAP_JIT`、Android 与 iOS 双映射经接口注入）、共享缓存、链接、间接跳转与返回预测、按范围失效。
+- 整数、访存、分支、独占访问；VFP/NEON 经参考解释器执行。
+- 定位工具：可限定只对某段客体地址使用 JIT，其余由参考解释器执行，配合脚本二分定位译错的块。
+- 判据：
+  - `fastarm_tests` 的随机差分、故障、预算切分、失效和多 CPU 用例加入 JIT 并通过。
+  - bench 增加多线程共享缓存的并发执行与失效项目。
+  - game 耗时不超过 Dynarmic 的 60%，game-wide 不超过 50%；entry 与 svc 不慢于解释器；
+    invalidate 不超过 Dynarmic 的 30%。
+  - 生成代码平均不超过每条客体指令 24 字节，翻译不超过 0.4 µs/条。
+
+### J3 x64 可行性原型
+- 只覆盖整数、访存与分支，用于检验前端和寄存器分配没有依赖 arm64 的假设。不接入 OGPlay，不设性能门槛。
+- 判据：整数随机差分在 Windows（MSVC）和 Linux 通过，参考解释器在这两个宿主上同样通过。
+
+### J4 arm64 VFP 与 NEON
+- S/D/Q 视图在 trace 内分配，出口写回。FPSR 异常标志留在宿主寄存器，FPSCR 模式与 NEON 固定模式之间按需切换。
+- 判据：浮点与 NEON 差分零差异（沿用已记录的 Dynarmic 偏差）；vfp、neon 不慢于 Dynarmic；
+  录制重放逐段一致；热态耗时不超过 Dynarmic 的 65%，冷启动不超过其 40%，Temple Run 不慢于解释器。
+
+### J5 接入 OGPlay（arm64）
+- 新增 `src/cpu` 适配器和构建选项，依次接 macOS、Android、iOS TrollStore。
+- 覆盖映射屏障、跨线程失效、嵌套调用、信号现场、执行配额和线程退役。
+- 判据：现有 `tests/cpu` 与受影响的 runtime 定向测试通过；Probe 兼容性测试结果与 Dynarmic 相同；
+  Probe 3D 各分项不慢于 Dynarmic，整轮帧率高于它，画面正确；Android 真机跑通 Probe 3D。
+
+### J6 游戏验收与 arm64 默认启用
+- 游戏测试集中在这一步：《Wild Blood》、MC3、Temple Run、Xenowerk 与一款 Unity 4 游戏，同一场景与 Dynarmic 对比；
+  Android 真机至少两款。发现的问题先补成 bench 或差分用例再修复。
+- 默认后端切换为 JIT，Dynarmic 保留为构建选项和测试对照。
+- 判据：上述游戏帧率不低、画面正确、退出 0；由用户确认切换；问题均可用构建选项回退对照。稳定后再移除 arm64 的 Dynarmic 补丁。
+
+### J7 x64 后端与后续优化
+- x64 补齐 VFP/NEON 并接入 Windows、Linux，判据与 J4～J6 相同。重点核对 NaN 传播与默认 NaN 符号、浮点转整数饱和、
+  清零模式和 MXCSR 异常标志。Linux 只在 VMware 内验证，不作为物理机性能数据。
+- 平坦映射、热点二次优化仅在剖析数据表明有收益时进行，各自单独评估。
+
+## 风险与未决
+
+- **工程周期**：两个后端加浮点语义，工作量远大于解释器。每一步都能独立停止，Dynarmic 在 J6 之前不受影响。
+- **共享缓存的并发失效**是正确性风险最高的部分，J2 须有专门的多线程压力用例，不能只靠单线程差分。
+- **弱内存序**：arm64 宿主沿用客体顺序；x64 宿主更强，但编译期重排访存仍须避免。
+- **Android 可执行内存**：不同系统版本的 SELinux 限制未核实，J2 结束前在目标真机上确认双映射可用。
+- **公共 API**：共享缓存需要一个进程级对象，形式（独立类型或并入 `AddressSpace`）在 J2 开始时确定。
+
+## 验收边界
+
+- 完成条件：J6 满足，且 x64 达到 J7 的判据，或用户决定 x64 继续使用 Dynarmic。
+- 未列出的游戏、长时运行、降频与功耗不在验收内，实际未测的如实记录。
+- 完成后把契约移入 `src/fastarm/src/jit/MODULE.md`，缺口移入 KNOWN-ISSUES，更新能力账本与
+  [guest 执行环境](../design/guest-execution.md)，删除本文件。

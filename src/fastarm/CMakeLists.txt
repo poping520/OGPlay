@@ -26,6 +26,7 @@ add_library(fastarm_core STATIC
     src/decode.cpp
     src/neon.cpp
     src/reference.cpp
+    src/trace.cpp
     src/vfp.cpp)
 target_include_directories(fastarm_core PUBLIC include PRIVATE src)
 
@@ -90,16 +91,21 @@ if(NOT IOS)
     add_test(NAME fastarm_tests COMMAND fastarm_tests)
 endif()
 
-set(FASTARM_DYNARMIC_BUILD "" CACHE PATH "OGPlay build tree with a built Dynarmic; adds fastarm_dynarmic_oracle")
+set(FASTARM_DYNARMIC_BUILD "" CACHE PATH "OGPlay build tree with a built Dynarmic; adds the oracle and benchmark comparison")
 if(FASTARM_DYNARMIC_BUILD AND NOT IOS)
     set(_dynarmic "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/dynarmic")
     set(_dynarmic_build "${FASTARM_DYNARMIC_BUILD}/_deps/dynarmic-build")
     add_executable(fastarm_dynarmic_oracle tests/dynarmic_oracle.cpp)
+    target_link_libraries(fastarm_dynarmic_oracle PRIVATE fastarm)
+    target_sources(fastarm_bench_core PRIVATE bench/dynarmic.cpp)
+    target_compile_definitions(fastarm_bench_core PRIVATE FASTARM_BENCH_DYNARMIC=1)
     # The OGPlay build patches config.h; its copy must win or the ABI differs.
-    target_include_directories(fastarm_dynarmic_oracle SYSTEM PRIVATE
-        "${FASTARM_DYNARMIC_BUILD}/generated/dynarmic-read-pages"
-        "${_dynarmic}/src" "${_dynarmic}/externals/mcl/include")
-    target_link_libraries(fastarm_dynarmic_oracle PRIVATE fastarm
-        "${_dynarmic_build}/src/dynarmic/libdynarmic.a" "${_dynarmic_build}/externals/mcl/src/libmcl.a"
-        "${_dynarmic_build}/externals/fmt/libfmt.a")
+    foreach(_target fastarm_dynarmic_oracle fastarm_bench_core)
+        target_include_directories(${_target} SYSTEM PRIVATE
+            "${FASTARM_DYNARMIC_BUILD}/generated/dynarmic-read-pages"
+            "${_dynarmic}/src" "${_dynarmic}/externals/mcl/include")
+        target_link_libraries(${_target} PRIVATE
+            "${_dynarmic_build}/src/dynarmic/libdynarmic.a" "${_dynarmic_build}/externals/mcl/src/libmcl.a"
+            "${_dynarmic_build}/externals/fmt/libfmt.a")
+    endforeach()
 endif()

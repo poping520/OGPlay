@@ -11,7 +11,7 @@ JIT 后端也将在本模块内开发，尚未实现。OGPlay 选择 FastArm 时
 | 目录 | CMake 目标 | 内容 |
 | --- | --- | --- |
 | `include/fastarm/` | — | 公共 API，各执行引擎共用 |
-| `src/` | `fastarm_core` | 译码、指令语义（参考解释器、VFP、NEON）、地址空间、执行现场 |
+| `src/` | `fastarm_core` | 译码、trace 收集与分析、指令语义（参考解释器、VFP、NEON）、地址空间、执行现场 |
 | `src/interpreter/` | `fastarm` | `Cpu` 与解释器，契约见[解释器](src/interpreter/MODULE.md) |
 
 - 使用者链接 `fastarm`，它带入 `fastarm_core`。
@@ -97,6 +97,9 @@ cmake -S src/fastarm -B build/fastarm -G Ninja -DCMAKE_BUILD_TYPE=Release && cma
   VQRSHL、64 位 VQADD 和倒数修正另用定值用例验证，D 形式估算忽略对照未用通道多报的 DZC。
 - `fastarm_bench`：性能基准，`t-` 前缀为同一工作的 Thumb-2 版本，跨指令集以每次迭代的时间比较。`entry-vfp`、`entry-fz`、
   `entry-neon` 在 `entry` 前分别预跑浮点、不同模式的浮点、NEON。另有整数、单精度、交错、综合向量和独占递增负载。
-  每项先与原生 C/C++ 结果（footprint 为参考解释器）核对再计时。
+  每项先与原生 C/C++ 结果（footprint 为参考解释器）核对再计时。非 iOS 构建设置 `FASTARM_DYNARMIC_BUILD` 后，
+  增列默认 FastArm 后端与 Dynarmic 的耗时比，大于 1 表示 FastArm 较慢，`-` 表示 Dynarmic 无法运行该项。
+  耗时项目单列中位数，支持同样的名称筛选。`translate` 用新 Cpu 首次执行 footprint 与热执行的差值计算每条客体指令的翻译耗时，
+  `svc` 测量寄存器回调的单次往返，`invalidate` 测量每轮执行 128 个函数前失效其中 8 字节带来的额外耗时（含重新翻译）。
 - `bench/ios/run_device.sh <udid> <team>`：构建、安装并运行真机 Release 原型。
 - 客体基准源码在 `bench/guest/`，改动后运行其中的 `build.py` 更新 `guest_programs.inc`。

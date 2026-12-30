@@ -22,60 +22,6 @@ constexpr unsigned T = kTempRegister;
 // A trace needs at most this many slots: header, ops of every instruction, and LINK stubs.
 constexpr std::uint32_t kMaxTraceSlots = kMaxTraceInstructions * 16 + 16;
 
-enum FlagMask : std::uint8_t { kFlagNZ = 1, kFlagC = 2, kFlagV = 4, kFlagAll = 7 };
-
-// How the trace proceeds after an instruction.
-enum class Flow : std::uint8_t {
-    Next,
-    Follow,       // direct jump to `target`, continue there
-    Leave,        // direct jump to `target`, trace ends
-    SideExit,     // conditional jump to `target`, trace continues with the next instruction
-    Return,       // indirect jump predicted to go to `target`, continue there under a guard
-    KnownReturn,  // same, but the target is proven
-    Indirect,     // indirect jump; ends the trace unless conditional
-};
-
-struct Instruction : Decoded {
-    std::uint32_t raw = 0;
-    std::uint32_t target = 0;
-    Flow flow = Flow::Next;
-    std::uint8_t it_state = 0;           // its own ITSTATE
-    std::uint8_t live_flags = kFlagAll;  // flags the host has to hold after this instruction
-    std::uint8_t stale_flags = 0;        // flags the host does not hold where it may stop here; a recipe has them
-    bool dead_link = false;              // a call whose return address is overwritten before anything can see it
-};
-
-constexpr std::uint8_t ConditionReads(unsigned condition) {
-    switch (condition >> 1) {
-    case 0:
-    case 2: return kFlagNZ;
-    case 1: return kFlagC;
-    case 3: return kFlagV;
-    case 4: return kFlagNZ | kFlagC;
-    case 5:
-    case 6: return kFlagNZ | kFlagV;
-    default: return 0;
-    }
-}
-
-// Accesses memory, so it may fault or run a hook that ends the trace.
-constexpr bool IsTransfer(Class cls) {
-    return cls == Class::Single || cls == Class::SingleExtra || cls == Class::Dual || cls == Class::Multiple ||
-           cls == Class::TableBranch || cls == Class::VfpSingle || cls == Class::VfpMultiple;
-}
-
-// Flags an instruction writes if its condition passes. The carry of a shift by register is missing: the amount decides.
-std::uint8_t FlagWrites(const Decoded& insn) {
-    if (insn.cls == Class::Multiply) return Bit(insn.word, 20) ? kFlagNZ : 0;
-    if (insn.cls == Class::VfpFlags) return kFlagAll;
-    if (insn.cls != Class::DataProcessing) return 0;
-    const DataFields f(insn.word);
-    if (!f.s) return 0;
-    if (!f.Logical()) return kFlagAll;
-    const bool shifter_carry = f.immediate ? Bits(insn.word, 11, 8) != 0 : !f.register_shift && !f.PlainRegister();
-    return shifter_carry ? kFlagNZ | kFlagC : kFlagNZ;
-}
-
 // Words of the VFP register file, as a set.
 std::uint64_t VfpWords(unsigned first, bool wide) {
     return std::uint64_t{wide ? 3U : 1U} << first;
@@ -164,88 +110,10 @@ VfpType Forwarded(VfpType type, std::uint32_t payload, std::uint32_t result) {
     }
 }
 
-struct FlagEffects {
-    std::uint8_t reads = 0;
-    std::uint8_t writes = 0;
-};
-
-// `recoverable`: flags that need not be held for the case that the trace ends here, see FlagRecipe.
-FlagEffects EffectsOf(const Instruction& insn, std::uint8_t recoverable) {
-    FlagEffects effects{.writes = FlagWrites(insn)};
-    const unsigned condition = insn.word >> 28;
-    const auto stop = static_cast<std::uint8_t>(kFlagAll & ~recoverable);
-    if (insn.cls == Class::DataProcessing) {
-        const DataFields f(insn.word);
-        if (f.UsesCarry() || f.Rrx()) effects.reads |= kFlagC;
-    } else if (insn.cls == Class::Slow || insn.cls == Class::Helper ||
-               (insn.cls >= Class::Exclusive && insn.cls <= Class::NeonMemory) || insn.cls == Class::VfpControl) {
-        effects.reads = kFlagAll;
-    } else if (IsTransfer(insn.cls)) {
-        effects.reads = stop;
-        const bool indexed = insn.cls == Class::Single && Bit(insn.word, 25);
-        if (indexed && Bits(insn.word, 6, 5) == 3 && Bits(insn.word, 11, 7) == 0) effects.reads |= kFlagC;  // RRX
-    }
-    switch (insn.flow) {
-    case Flow::Next:
-    case Flow::Follow:
-    case Flow::KnownReturn: break;
-    case Flow::Return: effects.reads |= stop; break;
-    default: effects.reads = kFlagAll; break;
-    }
-    if (condition < 14) {
-        effects.writes = 0;
-        effects.reads |= ConditionReads(condition);
-    }
-    return effects;
-}
-
-// How a flag could be computed again from the registers behind the instruction that set it.
-struct FlagOrigin {
-    FlagSource source;
-    std::uint32_t needs = 0;  // registers that must not change; bit 31: impossible
-};
-
-constexpr std::uint32_t kImpossible = 1U << 31;
-
-FlagOrigin OriginOf(const Instruction& insn, std::uint8_t flag) {
-    FlagOrigin origin{
-        {.word = insn.word | 14U << 28, .imm = insn.imm, .flags = flag, .cls = insn.cls, .inverted = insn.inverted},
-        kImpossible};
-    if (insn.word >> 28 < 14) return origin;
-    const std::uint32_t written = MayWrite(insn.word, insn.cls);
-    if (insn.cls == Class::DataProcessing) {
-        const DataFields f(insn.word);
-        const RegisterUse use = DataUse(insn.word);
-        const std::uint32_t reads = use.reads;
-        if (!f.UsesCarry() && !f.Rrx() && (reads >> 15) == 0) {
-            if ((reads & written) == 0) {
-                origin.needs = reads;
-                return origin;
-            }
-            // The overwritten operand follows from the result.
-            const bool first = f.rn == f.rd && (f.immediate || f.rm != f.rd);
-            const bool second = f.rm == f.rd && f.rn != f.rd && !f.immediate;
-            const bool simple = f.immediate || f.PlainRegister();
-            const bool add = f.opcode == 4;
-            const bool subtract = f.opcode == 2;
-            if (simple && (first || second) && (add || subtract || (f.opcode == 3 && f.immediate))) {
-                origin.source.restore = first ? FlagSource::Restore::First : FlagSource::Restore::Second;
-                origin.needs = reads | written;
-                return origin;
-            }
-        }
-    }
-    if (flag == kFlagNZ && written != 0) {
-        origin.source.restore = FlagSource::Restore::Result;
-        origin.needs = written;
-    }
-    return origin;
-}
-
 class TraceBuilder {
 public:
     TraceBuilder(const InstructionSource& memory, const Kernel& kernel, std::uint64_t* ops, OpInfo* info,
-                 std::vector<FlagRecipe>& recipes, std::vector<Absorbed>& absorbed, std::vector<CompactOp>& packs,
+                 std::vector<StoredRecipe>& recipes, std::vector<Absorbed>& absorbed, std::vector<CompactOp>& packs,
                  std::uint32_t header, bool compact)
         : memory_(memory), kernel_(kernel), ops_(ops), info_(info), recipes_(recipes), absorbed_(absorbed),
           packs_(packs), header_(header), next_(header + 1), published_(compact ? kAllPublished : 0),
@@ -253,23 +121,28 @@ public:
 
     // Returns the number of guest instructions, zero when the first one cannot be fetched.
     std::uint32_t Build(std::uint32_t pc, std::span<std::uint32_t> recent_forms) {
-        if (!Collect(pc)) return 0;
+        if (!Collect(trace_, memory_, pc)) return 0;
         if (compact_ && RepeatedBody(recent_forms)) {
             compact_ = false;
             published_ = 0;
         }
         SinkFlags();
         SinkCompares();
-        FindDeadLinks();
-        AnalyzeFlags();
-        info_[header_] = {.pc = pc, .ordinal = static_cast<std::uint8_t>(count_)};
+        FindDeadLinks(trace_);
+        AnalyzeFlags(trace_, this, [](void* data) -> FlagRecipe& {
+            auto& builder = *static_cast<TraceBuilder*>(data);
+            auto& stored = builder.recipes_.emplace_back();
+            stored.header = builder.header_;
+            return stored.recipe;
+        });
+        info_[header_] = {.pc = pc, .ordinal = static_cast<std::uint8_t>(trace_.count)};
         packs_.clear();
         ops_[header_] = 0;
-        while (ordinal_ < count_)
+        while (ordinal_ < trace_.count)
             EmitNext();
-        if (fall_through_) {
-            ordinal_ = count_ - 1;
-            EmitJump(resume_pc_);
+        if (trace_.fall_through) {
+            ordinal_ = trace_.count - 1;
+            EmitJump(trace_.resume_pc);
         }
         for (std::uint32_t i = 0; i < pending_count_; ++i) {
             const Pending& link = pending_[i];
@@ -279,7 +152,7 @@ public:
             ++next_;
         }
         if (compact_) EncodeCompact();
-        return count_;
+        return trace_.count;
     }
 
     [[nodiscard]] std::uint32_t End() const noexcept { return next_; }
@@ -289,9 +162,9 @@ public:
     // Enters all guest code this form depends on, including instructions that left no op.
     void AddTo(CodeIndex& index) const {
         std::uint32_t previous = ~0U;  // neighbours mostly share a granule
-        for (std::uint32_t i = 0; i < count_; ++i) {
-            const std::uint32_t first = instructions_[i].pc >> CodeIndex::kGranuleBits;
-            const std::uint32_t last = ((instructions_[i].next & ~1U) - 1) >> CodeIndex::kGranuleBits;
+        for (std::uint32_t i = 0; i < trace_.count; ++i) {
+            const std::uint32_t first = trace_.instructions[i].pc >> CodeIndex::kGranuleBits;
+            const std::uint32_t last = ((trace_.instructions[i].next & ~1U) - 1) >> CodeIndex::kGranuleBits;
             if (first != previous) index.Add(first, header_);
             if (last != first) index.Add(last, header_);
             previous = last;
@@ -317,10 +190,10 @@ private:
     // A collision only affects the choice of form. Each trace still gets its own
     // operands, links and invalidation records.
     bool RepeatedBody(std::span<std::uint32_t> recent_forms) const noexcept {
-        if (count_ < 6) return false;
-        std::uint32_t signature = count_;
-        for (std::uint32_t i = 0; i < count_; ++i) {
-            const auto& insn = instructions_[i];
+        if (trace_.count < 6) return false;
+        std::uint32_t signature = trace_.count;
+        for (std::uint32_t i = 0; i < trace_.count; ++i) {
+            const auto& insn = trace_.instructions[i];
             // The tail after a trap or side exit might never run (including padding).
             // Leave these traces to the execution samples.
             if (insn.cls == Class::Slow || insn.flow == Flow::SideExit) return false;
@@ -331,146 +204,31 @@ private:
         if (std::exchange(slot, signature) == signature) return true;
 
         // Estimate the number of distinct adjacent instruction pairs within the trace.
-        if (count_ < 24) return false;
+        if (trace_.count < 24) return false;
         std::array<std::uint64_t, 4> seen{};
-        for (std::uint32_t i = 1; i < count_; ++i) {
-            const auto pair = std::uint64_t{instructions_[i - 1].raw} << 32 | instructions_[i].raw;
+        for (std::uint32_t i = 1; i < trace_.count; ++i) {
+            const auto pair = std::uint64_t{trace_.instructions[i - 1].raw} << 32 | trace_.instructions[i].raw;
             const auto bit = pair * 0x9E3779B97F4A7C15ULL >> 56;
             seen[bit / 64] |= std::uint64_t{1} << (bit % 64);
         }
         unsigned distinct = 0;
         for (auto bits : seen)
             distinct += std::popcount(bits);
-        return distinct * 2 <= count_;
-    }
-
-    bool InTrace(std::uint32_t pc) const {
-        for (std::uint32_t i = 0; i < count_; ++i) {
-            if (instructions_[i].pc == pc) return true;
-        }
-        return false;
-    }
-
-    static bool IsReturn(std::uint32_t word, Class cls) {
-        constexpr unsigned kLr = 14;
-        constexpr unsigned kSp = 13;
-        switch (cls) {
-        case Class::BranchRegister: return Bits(word, 7, 4) == 1 && Bits(word, 3, 0) == kLr;
-        case Class::DataProcessing: return (word & 0x0FFFFFFF) == 0x01A0F00E;  // mov pc, lr
-        case Class::Single:
-        case Class::Multiple: return Bits(word, 19, 16) == kSp;
-        default: return false;
-        }
-    }
-
-    static bool WritesPc(std::uint32_t word, Class cls) {
-        switch (cls) {
-        case Class::BranchRegister: return true;
-        case Class::DataProcessing: return !DataFields(word).Compare() && Bits(word, 15, 12) == 15;
-        case Class::Single: return Bits(word, 15, 12) == 15;
-        case Class::Multiple: return Bit(word, 20) && Bit(word, 15);
-        case Class::TableBranch: return true;
-        default: return false;
-        }
-    }
-
-    // Can the trace take the whole IT block behind the IT instruction at `pc`? Traces start and end outside of blocks.
-    bool FitsItBlock(const Decoded& insn) const {
-        const std::uint32_t size = 4 - static_cast<std::uint32_t>(std::countr_zero(insn.it & 15U));
-        if (count_ + 1 + size > kMaxTraceInstructions) return false;
-        std::uint32_t pc = insn.next;
-        for (std::uint32_t i = 0; i < size; ++i) {
-            std::uint32_t raw = 0;
-            if (!memory_.Fetch(pc, raw)) return false;
-            pc += raw >> 16 != 0 ? 4 : 2;
-        }
-        return true;
-    }
-
-    bool Collect(std::uint32_t pc) {
-        std::uint32_t raw = 0;
-        std::uint32_t it = 0;
-        bool lr_known = false;
-        std::uint32_t lr_value = 0;
-        std::uint32_t returns[kMaxTraceInstructions];
-        std::uint32_t return_count = 0;
-        const auto stop_at = [this](std::uint32_t address) {
-            fall_through_ = true;
-            resume_pc_ = address;
-        };
-        while (true) {
-            if (count_ == kMaxTraceInstructions || !memory_.Fetch(pc, raw)) {
-                stop_at(pc);
-                return count_ != 0;
-            }
-            Instruction insn{Decode(pc, raw, it)};
-            insn.cls = Classify(insn);
-            insn.raw = raw;
-            insn.it_state = static_cast<std::uint8_t>(it);
-            const bool always = insn.word >> 28 == 14;
-            std::uint32_t following = insn.next;
-            bool ends = false;
-            if (it == 0 && insn.it != 0 && !FitsItBlock(insn)) {
-                stop_at(count_ != 0 ? pc : insn.next);
-                if (count_ != 0) return true;
-                insn.cls = Class::Slow;  // leaves the kernel with the ITSTATE set
-                ends = true;
-            } else if (insn.cls == Class::Branch) {
-                insn.target = insn.imm;
-                if (!always) {
-                    insn.flow = Flow::SideExit;
-                } else if (insn.target == pc || InTrace(insn.target)) {
-                    insn.flow = Flow::Leave;
-                    ends = true;
-                } else {
-                    insn.flow = Flow::Follow;
-                    following = insn.target;
-                }
-            } else if (insn.cls == Class::CompareBranch) {
-                insn.target = insn.imm;
-                insn.flow = Flow::SideExit;
-            } else if (WritesPc(insn.word, insn.cls)) {
-                insn.flow = Flow::Indirect;
-                ends = always;
-                if (always && return_count != 0 && IsReturn(insn.word, insn.cls)) {
-                    // MOV PC, LR stays in Thumb state even if an A32 call left the address.
-                    const std::uint32_t state = insn.cls == Class::DataProcessing && insn.Thumb() ? 1 : 0;
-                    insn.target = returns[--return_count] | state;
-                    const bool reads_lr = insn.cls == Class::BranchRegister || insn.cls == Class::DataProcessing;
-                    const bool known = reads_lr && lr_known && (lr_value | state) == insn.target;
-                    insn.flow = known ? Flow::KnownReturn : Flow::Return;
-                    following = insn.target;
-                    ends = false;
-                }
-            } else if (insn.cls == Class::Slow && always && Bits(insn.word, 27, 20) == 0x7F) {
-                ends = true;  // UDF and neighbours; whatever follows is not code
-                stop_at(insn.next);
-            }
-            if (insn.flow == Flow::Follow && Bit(insn.word, 24)) {
-                returns[return_count++] = insn.next;
-                lr_known = true;
-                lr_value = insn.next;
-            } else if (Bit(MayWrite(insn.word, insn.cls), 14)) {
-                lr_known = false;
-            }
-            it = insn.it;
-            instructions_[count_++] = insn;
-            if (ends) return true;
-            pc = following;
-        }
+        return distinct * 2 <= trace_.count;
     }
 
     // Moves a flag-setting instruction down to the conditional branch that uses it when only independent register
     // operations lie between, so that both can share a dispatch.
     void SinkFlags() {
         constexpr std::uint32_t kReach = 4;
-        for (std::uint32_t branch = 2; branch < count_; ++branch) {
-            if (instructions_[branch].cls != Class::Branch || instructions_[branch].flow != Flow::SideExit) continue;
+        for (std::uint32_t branch = 2; branch < trace_.count; ++branch) {
+            if (trace_.instructions[branch].cls != Class::Branch || trace_.instructions[branch].flow != Flow::SideExit)
+                continue;
             std::uint32_t reads = 0;
             std::uint32_t writes = 0;
             bool compares = false;
             for (std::uint32_t i = branch; i-- > 0 && branch - i <= kReach + 1;) {
-                const Instruction insn = instructions_[i];
+                const Instruction insn = trace_.instructions[i];
                 if (insn.flow != Flow::Next) break;
                 if (insn.cls == Class::VfpFlags && insn.word >> 28 == 14 && !compares) {
                     MoveDown(i, branch - 1);
@@ -493,17 +251,17 @@ private:
     }
 
     void MoveDown(std::uint32_t from, std::uint32_t to) {
-        std::rotate(instructions_ + from, instructions_ + from + 1, instructions_ + to + 1);
+        std::rotate(trace_.instructions + from, trace_.instructions + from + 1, trace_.instructions + to + 1);
     }
 
     // Moves a VFP comparison down to the instruction that fetches its result, for the same reason.
     void SinkCompares() {
         constexpr std::uint32_t kReach = 4;
-        for (std::uint32_t flags = 1; flags < count_; ++flags) {
-            if (instructions_[flags].cls != Class::VfpFlags) continue;
+        for (std::uint32_t flags = 1; flags < trace_.count; ++flags) {
+            if (trace_.instructions[flags].cls != Class::VfpFlags) continue;
             std::uint64_t writes = 0;
             for (std::uint32_t i = flags; i-- > 0 && flags - i <= kReach + 1;) {
-                const Instruction& insn = instructions_[i];
+                const Instruction& insn = trace_.instructions[i];
                 if (insn.flow != Flow::Next || !UseOf(insn.word, insn.cls).pure) break;
                 writes |= VfpWrites(insn);
                 if (insn.cls != Class::VfpCompare) continue;
@@ -514,86 +272,9 @@ private:
         }
     }
 
-    void FindDeadLinks() {
-        constexpr std::uint32_t kLinkRegister = 1U << 14;
-        bool overwritten = false;
-        for (std::uint32_t i = count_; i-- > 0;) {
-            Instruction& insn = instructions_[i];
-            if (insn.cls == Class::Branch && insn.flow == Flow::Follow) {
-                if (!Bit(insn.word, 24)) continue;
-                insn.dead_link = overwritten;
-                overwritten = true;
-            } else if (insn.flow == Flow::KnownReturn &&
-                       (insn.cls == Class::BranchRegister || insn.cls == Class::DataProcessing)) {
-                continue;  // folded
-            } else {
-                const RegisterUse use = UseOf(insn.word, insn.cls);
-                overwritten = overwritten && insn.flow == Flow::Next && use.pure && (use.reads & kLinkRegister) == 0;
-            }
-        }
-    }
-
-    // Finds the flags the host must hold after each instruction. Most flags that Thumb code sets are overwritten unread,
-    // but a load or store between may fault and show them. If they can be computed from the registers as they are
-    // there, the fault does so and the code in the trace does not have to.
-    void AnalyzeFlags() {
-        constexpr std::uint8_t kFlags[] = {kFlagNZ, kFlagC, kFlagV};
-        std::uint8_t recoverable[kMaxTraceInstructions];
-        std::uint8_t setters[kMaxTraceInstructions][3];
-        std::uint32_t needs[] = {kImpossible, kImpossible, kImpossible};
-        std::uint8_t setter[3] = {};
-        for (std::uint32_t i = 0; i < count_; ++i) {
-            const Instruction& insn = instructions_[i];
-            const auto valid = [&needs] {
-                unsigned mask = 0;
-                for (unsigned f = 0; f < 3; ++f)
-                    mask |= needs[f] < kImpossible ? kFlags[f] : 0U;
-                return static_cast<std::uint8_t>(mask);
-            };
-            recoverable[i] = valid();
-            std::copy(std::begin(setter), std::end(setter), setters[i]);
-            const std::uint32_t written = MayWrite(insn.word, insn.cls);
-            for (std::uint32_t& registers : needs)
-                registers = (registers & written) != 0 ? kImpossible : registers;
-            // A failed guard shows the registers as they are after the instruction.
-            if (insn.flow == Flow::Return) recoverable[i] = valid();
-            const std::uint8_t flags = FlagWrites(insn);
-            const bool unknown = insn.cls == Class::Slow || insn.cls == Class::Helper;
-            const bool shift = insn.cls == Class::DataProcessing && DataFields(insn.word).register_shift;
-            for (unsigned f = 0; f < 3; ++f) {
-                if ((flags & kFlags[f]) != 0) {
-                    needs[f] = OriginOf(insn, kFlags[f]).needs;
-                    setter[f] = static_cast<std::uint8_t>(i);
-                } else if (unknown || (flags != 0 && shift && kFlags[f] == kFlagC)) {
-                    needs[f] = kImpossible;
-                }
-            }
-        }
-        std::uint8_t live = kFlagAll;
-        for (std::uint32_t i = count_; i-- > 0;) {
-            Instruction& insn = instructions_[i];
-            insn.live_flags = live;
-            const FlagEffects effects = EffectsOf(insn, recoverable[i]);
-            live = static_cast<std::uint8_t>((live & ~effects.writes) | effects.reads);
-            if (IsTransfer(insn.cls) || insn.flow == Flow::Return) {
-                insn.stale_flags = static_cast<std::uint8_t>(kFlagAll & ~live);
-            }
-        }
-        for (std::uint32_t i = 0; i < count_; ++i) {
-            const std::uint8_t stale = instructions_[i].stale_flags;
-            if (stale == 0) continue;
-            FlagRecipe recipe{.header = header_, .ordinal = i};
-            for (unsigned f = 0; f < 3; ++f) {
-                if ((stale & kFlags[f]) != 0)
-                    recipe.sources[f] = OriginOf(instructions_[setters[i][f]], kFlags[f]).source;
-            }
-            recipes_.push_back(recipe);
-        }
-    }
-
     // Emits at least one instruction.
     void EmitNext() {
-        if (!EmitConditionalGroup()) EmitSome(count_);
+        if (!EmitConditionalGroup()) EmitSome(trace_.count);
     }
 
     // Emits at least one instruction before `limit`.
@@ -615,7 +296,7 @@ private:
 
     void EmitNonVfp() {
         const std::uint32_t first = next_;
-        const Instruction& insn = instructions_[ordinal_];
+        const Instruction& insn = trace_.instructions[ordinal_];
         EmitInstruction(insn);
         Unpublish(insn);
         if (!UseOf(insn.word, insn.cls).pure) vfp_result_ = kNoResult;  // the slow path does not preserve it
@@ -624,12 +305,12 @@ private:
 
     // Several instructions under one condition, as in an IT block, share a branch if one of them needs it anyway.
     bool EmitConditionalGroup() {
-        const unsigned condition = instructions_[ordinal_].word >> 28;
+        const unsigned condition = trace_.instructions[ordinal_].word >> 28;
         if (condition >= 14) return false;
         std::uint32_t end = ordinal_;
         bool branches = false;
-        while (end < count_) {
-            const Instruction& insn = instructions_[end];
+        while (end < trace_.count) {
+            const Instruction& insn = trace_.instructions[end];
             if (insn.word >> 28 != condition || insn.cls == Class::Helper || insn.cls == Class::Slow ||
                 insn.flow != Flow::Next) {
                 break;
@@ -656,8 +337,8 @@ private:
     }
 
     OpInfo InstructionInfo(std::uint32_t ordinal) const {
-        assert(ordinal < count_);
-        const Instruction& insn = instructions_[ordinal];
+        assert(ordinal < trace_.count);
+        const Instruction& insn = trace_.instructions[ordinal];
         return {.pc = insn.pc,
                 .insn = insn.raw,
                 .ordinal = static_cast<std::uint8_t>(ordinal),
@@ -739,9 +420,9 @@ private:
     // that needs it, because changing the format costs more.
     std::uint32_t CallEnd(std::uint32_t limit) const {
         std::uint32_t end = ordinal_;
-        if (!compact_ || !NeedsCall(instructions_[ordinal_])) return end;
+        if (!compact_ || !NeedsCall(trace_.instructions[ordinal_])) return end;
         for (std::uint32_t i = ordinal_; i < limit; ++i) {
-            const Instruction& insn = instructions_[i];
+            const Instruction& insn = trace_.instructions[i];
             if (NeedsCall(insn)) {
                 end = i + 1;
             } else if (insn.flow != Flow::Next || (insn.cls != Class::DataProcessing && insn.cls != Class::Single &&
@@ -1162,14 +843,14 @@ private:
     }
 
     bool StartsVfp(std::uint32_t limit) const {
-        return ordinal_ < limit && kernel_.fused && IsVfp(instructions_[ordinal_].cls) &&
-               Condition(instructions_[ordinal_]) == 14;
+        return ordinal_ < limit && kernel_.fused && IsVfp(trace_.instructions[ordinal_].cls) &&
+               Condition(trace_.instructions[ordinal_]) == 14;
     }
 
     // Emits all VFP instructions up to the first other one.
     void EmitVfpRun(std::uint32_t limit) {
         while (StartsVfp(limit)) {
-            const Instruction& insn = instructions_[ordinal_];
+            const Instruction& insn = trace_.instructions[ordinal_];
             VfpElement element;
             if (EncodeVfp(insn, element)) {
                 EmitVfpGroups(limit);
@@ -1198,7 +879,7 @@ private:
             info_[next_ - 1].last = true;
             ++ordinal_;
             for (std::uint32_t i = first; i < ordinal_; ++i)
-                Unpublish(instructions_[i]);
+                Unpublish(trace_.instructions[i]);
         }
     }
 
@@ -1249,7 +930,7 @@ private:
     // Compact traces have an op for every element.
     void EmitVfpElements(std::uint32_t limit) {
         VfpElement element;
-        while (StartsVfp(limit) && EncodeVfp(instructions_[ordinal_], element)) {
+        while (StartsVfp(limit) && EncodeVfp(trace_.instructions[ordinal_], element)) {
             const std::uint32_t d = element.payload >> 24;
             if (element.base == 15) {
                 Emit(element.wide ? OpId::D_LOAD_A : OpId::S_LOAD_A, d, 0, 0, element.address);
@@ -1273,7 +954,7 @@ private:
         VfpElement elements[kMaxTraceInstructions];
         unsigned total = 0;
         const std::uint32_t start = ordinal_;
-        while (StartsVfp(limit) && EncodeVfp(instructions_[ordinal_], elements[total]) &&
+        while (StartsVfp(limit) && EncodeVfp(trace_.instructions[ordinal_], elements[total]) &&
                elements[total].wide == elements[0].wide) {
             ++total;
             ++ordinal_;
@@ -1410,8 +1091,8 @@ private:
         const std::uint32_t m = f.op == VfpOp::CompareZero ? zero : VfpIndex(f.m, f.wide);
         const unsigned variant = (f.wide ? 2U : 0U) + (f.option ? 1U : 0U);
         const std::uint32_t next = ordinal_ + 1;
-        const bool fetched =
-            next < limit && instructions_[next].cls == Class::VfpFlags && Condition(instructions_[next]) == 14;
+        const bool fetched = next < limit && trace_.instructions[next].cls == Class::VfpFlags &&
+                             Condition(trace_.instructions[next]) == 14;
         const std::uint32_t n = VfpIndex(f.d, f.wide);
         unsigned in_v0 = 0;  // the first operand, or the second
         if (fetched) in_v0 = vfp_result_ == VfpResult(n, f.wide) ? 1 : vfp_result_ == VfpResult(m, f.wide) ? 2 : 0;
@@ -1425,7 +1106,7 @@ private:
         const unsigned rt = Bits(word, 15, 12);
         const std::uint32_t index = VfpIndex(VfpMoveWord(word), false);
         if (const std::uint32_t next = ordinal_ + 1; next < limit) {
-            const Instruction& second = instructions_[next];
+            const Instruction& second = trace_.instructions[next];
             const unsigned other = Bits(second.word, 15, 12);
             if (second.cls == Class::VfpMove && Condition(second) == 14 && Bit(second.word, 20) == load) {
                 const std::uint32_t both = index | VfpIndex(VfpMoveWord(second.word), false) << 8;
@@ -2036,7 +1717,7 @@ private:
     const Kernel& kernel_;
     std::uint64_t* ops_;
     OpInfo* info_;
-    std::vector<FlagRecipe>& recipes_;
+    std::vector<StoredRecipe>& recipes_;
     std::vector<Absorbed>& absorbed_;
     std::vector<CompactOp>& packs_;  // the ops of a compact trace
     std::uint32_t header_;
@@ -2053,16 +1734,13 @@ private:
     MicroOp last_op_{};
     bool compact_;
     std::uint32_t ordinal_ = 0;
-    std::uint32_t count_ = 0;
     unsigned group_condition_ = 14;  // already tested by a SKIP around the current instruction
-    bool fall_through_ = false;
-    std::uint32_t resume_pc_ = 0;
     std::uint32_t merge_barrier_ = 0;
     std::uint32_t last_movw_ = 0;
     unsigned last_movw_register_ = 0;
     std::uint32_t last_movw_value_ = 0;
     std::uint32_t pending_count_ = 0;
-    Instruction instructions_[kMaxTraceInstructions];
+    Trace trace_;
     Pending pending_[kMaxTraceInstructions + 1];
 };
 
@@ -2266,38 +1944,12 @@ Decoded Translator::AbsorbedBy(std::uint32_t op) const {
 void Translator::RecoverFlags(std::uint32_t op, const std::uint32_t* registers, std::uint32_t& nzcv) const {
     const OpInfo& info = info_[op];
     if (!info.stale) return;
-    auto recipe = std::upper_bound(recipes_.begin(), recipes_.end(), op,
-                                   [](std::uint32_t value, const FlagRecipe& r) { return value < r.header; });
+    auto stored = std::upper_bound(recipes_.begin(), recipes_.end(), op,
+                                   [](std::uint32_t value, const StoredRecipe& r) { return value < r.header; });
     do {
-        --recipe;
-    } while (recipe->ordinal != info.ordinal);
-    for (const FlagSource& source : recipe->sources) {
-        if (source.flags == 0) continue;
-        Context context{};
-        std::copy(registers, registers + 15, context.regs);
-        const DataFields f(source.word);
-        const std::uint32_t mask = (source.flags & kFlagNZ ? 3U << 30 : 0) | (source.flags & kFlagC ? 1U << 29 : 0) |
-                                   (source.flags & kFlagV ? 1U << 28 : 0);
-        if (source.restore == FlagSource::Restore::Result) {
-            const unsigned rd = source.cls == Class::Multiply ? f.rn : f.rd;
-            const std::uint32_t value = registers[rd];
-            context.nzcv = (value & 1U << 31) | (value == 0 ? 1U << 30 : 0);
-        } else {
-            const std::uint32_t result = registers[f.rd];
-            const std::uint32_t second = f.immediate ? source.imm : registers[f.rm];
-            if (source.restore == FlagSource::Restore::First) {
-                context.regs[f.rn] = f.opcode == 4   ? result - second
-                                     : f.opcode == 2 ? result + second
-                                                     : second - result;
-            } else if (source.restore == FlagSource::Restore::Second) {
-                context.regs[f.rm] = f.opcode == 4 ? result - registers[f.rn] : registers[f.rn] - result;
-            }
-            (void)ReferenceStep(
-                context, nullptr,
-                {.word = source.word, .imm = source.imm, .cls = source.cls, .inverted = source.inverted});
-        }
-        nzcv = (nzcv & ~mask) | (context.nzcv & mask);
-    }
+        --stored;
+    } while (stored->recipe.ordinal != info.ordinal);
+    fastarm::RecoverFlags(stored->recipe, registers, nzcv);
 }
 
 void Translator::Flush() noexcept {

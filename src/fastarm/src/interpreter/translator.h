@@ -6,6 +6,7 @@
 #include "compact.h"
 #include "decode.h"
 #include "kernels.h"
+#include "trace.h"
 
 #include <array>
 #include <cstdlib>
@@ -14,9 +15,6 @@
 #include <vector>
 
 namespace fastarm {
-
-// Upper bound of guest instructions in one trace, and so of the budget overshoot inside a kernel.
-inline constexpr std::uint32_t kMaxTraceInstructions = 64;
 
 // Cold data for each op slot.
 struct OpInfo {
@@ -34,28 +32,9 @@ struct OpInfo {
 
 static_assert(sizeof(OpInfo) == 12 && kMaxTraceInstructions < 256);
 
-// An instruction whose flags can be computed from registers it left behind.
-struct FlagSource {
-    enum class Restore : std::uint8_t {
-        None,    // execute it again
-        First,   // same, after computing the first operand from the result that replaced it
-        Second,  // same for the second operand
-        Result,  // N and Z of the result
-    };
-
-    std::uint32_t word = 0;
-    std::uint32_t imm = 0;
-    std::uint8_t flags = 0;  // those wanted, as FlagMask
-    Class cls{};
-    bool inverted = false;
-    Restore restore = Restore::None;
-};
-
-// Where a trace may stop, flags that will be overwritten unread are not worth holding. This tells how to get them back.
-struct FlagRecipe {
+struct StoredRecipe {
     std::uint32_t header = 0;
-    std::uint32_t ordinal = 0;
-    std::array<FlagSource, 3> sources;  // for N and Z, C, V
+    FlagRecipe recipe;
 };
 
 // A shift done by the op of the load that replaces its result. It has to run on its own if the load cannot complete.
@@ -170,7 +149,7 @@ private:
     std::unique_ptr<std::uint64_t[], Free> arena_;
     std::uint64_t* ops_;
     std::unique_ptr<OpInfo[], Free> info_;
-    std::vector<FlagRecipe> recipes_;  // by header, then ordinal
+    std::vector<StoredRecipe> recipes_;  // by header, then ordinal
     std::vector<Absorbed> absorbed_;   // by op
     std::vector<CompactOp> packs_;     // of the trace being built
     std::unordered_map<std::uint32_t, Trace> traces_;

@@ -670,7 +670,16 @@ public:
             }
             value = reversed;
         }
-        std::memcpy(reservation_->Base() + address.Value(), &value, sizeof(value));
+        auto* target = reservation_->Base() + address.Value();
+        // A CPU may concurrently fetch a patched instruction through its cached execute page.
+        if constexpr (sizeof(UInt) == 2 || sizeof(UInt) == 4) {
+            if (address.Value() % sizeof(UInt) == 0 &&
+                Allows(pages_[address.Value() / page_size_], AccessType::execute)) {
+                std::atomic_ref(*reinterpret_cast<UInt*>(target)).store(value, std::memory_order_relaxed);
+                return;
+            }
+        }
+        std::memcpy(target, &value, sizeof(value));
     }
 
     template <typename UInt>

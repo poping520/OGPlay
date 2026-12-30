@@ -61,6 +61,7 @@ struct Translation {
 
 struct Region {
     std::deque<Translation> records;
+    std::size_t bytes{};
 };
 
 // Only the owner writes sequence. Odd values identify distinct visits, even values are quiescent.
@@ -131,7 +132,7 @@ struct JitCache::Impl final : InstructionSource {
 
     // Concurrent code writers use aligned atomic words. Use the same load for speculative
     // collection and budget-tail steps, including Thumb instructions split across pages.
-    bool ReadInstruction(std::uint32_t pc, std::uint32_t& raw) const noexcept {
+    bool Fetch(std::uint32_t pc, std::uint32_t& raw) const noexcept override {
         const auto word = [&](std::uint32_t address, std::uint32_t& value) {
             const auto page = address >> AddressSpace::kPageBits;
             if (!memory.executable_[page]) return false;
@@ -153,11 +154,19 @@ struct JitCache::Impl final : InstructionSource {
         return true;
     }
 
-    bool Fetch(std::uint32_t pc, std::uint32_t& raw) const noexcept override {
-        const std::uint64_t address = pc & ~1U;
-        if (address < first || address >= end || !ReadInstruction(pc, raw)) return false;
-        return address + ((pc & 1) && raw <= 0xFFFF ? 2 : 4) <= end;
-    }
+    // The translation filter must not restrict a reference step outside the JIT range.
+    struct Filter final : InstructionSource {
+        Filter(const Impl& cache, const InstructionSource& source) : cache(cache), source(source) {}
+
+        bool Fetch(std::uint32_t pc, std::uint32_t& raw) const noexcept override {
+            const std::uint64_t address = pc & ~1U;
+            if (address < cache.first || address >= cache.end || !source.Fetch(pc, raw)) return false;
+            return address + ((pc & 1) && raw <= 0xFFFF ? 2 : 4) <= cache.end;
+        }
+
+        const Impl& cache;
+        const InstructionSource& source;
+    };
 
     void Publish(std::span<const std::uint32_t> words) {
         code.BeginWrite();
@@ -250,13 +259,16 @@ struct JitCache::Impl final : InstructionSource {
         entries.clear();
         coverage.clear();
         ClearJumps();
-        for (auto& region : regions)
+        for (auto& region : regions) {
             region.records.clear();
+            region.bytes = 0;
+        }
         active = 0;
         used = header;
         reused = true;
         epoch.store(++serial, std::memory_order_seq_cst);
         generation.store(current, std::memory_order_release);
+        ++flushes;
         ++stats.flushes;
     }
 
@@ -283,16 +295,18 @@ struct JitCache::Impl final : InstructionSource {
                     std::this_thread::yield();
             }
             region.records.clear();
+            region.bytes = 0;
             reused = true;
+            ++flushes;
             ++stats.flushes;
         }
         used = header + active * region_size;
         if (region_count > 2) Retire(regions[(active + 1) % region_count]);
     }
 
-    Translation* Translate(std::uint32_t pc, CpuStats& stats) {
+    Translation* Translate(std::uint32_t pc, CpuStats& stats, const InstructionSource& source) {
         Trace trace;
-        if (!Collect(trace, *this, pc)) return nullptr;
+        if (!Collect(trace, Filter{*this, source}, pc)) return nullptr;
         Trim(trace, entries);
         const auto recipes = jit::Analyze(trace);
         // Even the trial emission must reach the common stubs.
@@ -315,6 +329,8 @@ struct JitCache::Impl final : InstructionSource {
             reused = false;
         }
         entries.emplace(pc, &record);
+        ++translations;
+        regions[active].bytes += size;
         ++stats.traces;
         stats.translated_instructions += trace.count;
         stats.translated_bytes += size;
@@ -335,7 +351,8 @@ struct JitCache::Impl final : InstructionSource {
         return 0;
     }
 
-    std::uint32_t Resolve(std::uint32_t pc, std::uint32_t link, Visitor& visitor, CpuStats& stats) {
+    std::uint32_t Resolve(std::uint32_t pc, std::uint32_t link, Visitor& visitor, CpuStats& stats,
+                          const InstructionSource& source) {
         // A competing translator can publish our target while we wait. A probe may
         // update visitor.epoch, so keep the original visit for validating the source.
         const auto source_epoch = visitor.epoch;
@@ -348,7 +365,7 @@ struct JitCache::Impl final : InstructionSource {
         }
         if (!guard.owns_lock()) guard.lock();
         const auto it = entries.find(pc);
-        auto* dst = it == entries.end() ? Translate(pc, stats) : it->second;
+        auto* dst = it == entries.end() ? Translate(pc, stats, source) : it->second;
         if (!dst) return 0;
         auto& slot = jumps[jit::JumpIndex(pc)];
         const auto target = (std::uint64_t{dst->entry} << 32) | pc;
@@ -375,6 +392,7 @@ struct JitCache::Impl final : InstructionSource {
     std::atomic<std::uint64_t> epoch{0};
     std::atomic<std::uint64_t> code_change{0};
     std::uint64_t serial = 0;
+    std::uint64_t translations{}, flushes{};
     jit::Stubs stubs;
     std::uint32_t header = 0;
     std::uint32_t used = 0;
@@ -392,8 +410,9 @@ struct JitCache::Impl final : InstructionSource {
 };
 
 struct JitCpu::Impl : Context {
-    Impl(JitCache::Impl& cache, Host* host, decltype(CpuOptions::register_svc) svc, bool divide)
-        : Context{}, cache(cache), host(host), register_svc(svc) {
+    Impl(JitCache::Impl& cache, Host* host, decltype(CpuOptions::register_svc) svc, bool divide,
+         const InstructionSource* source)
+        : Context{}, cache(cache), instructions(source ? *source : cache), host(host), register_svc(svc) {
         read_table = cache.memory.ReadTable();
         write_table = cache.memory.WriteTable();
         exclusive.versions = cache.memory.monitor_.get();
@@ -485,7 +504,7 @@ struct JitCpu::Impl : Context {
         if (!link) {
             if (const auto hit = cache.Probe(pc, visitor)) return hit;
         }
-        return cache.Resolve(pc, link, visitor, stats);
+        return cache.Resolve(pc, link, visitor, stats, instructions);
     }
 
     // Only a nonzero return keeps the visit open. The epoch from BEFORE entry protects
@@ -539,7 +558,7 @@ struct JitCpu::Impl : Context {
                 link = 0;
                 if (!resume) {
                     std::uint32_t raw;
-                    if (!cache.ReadInstruction(regs[15], raw)) {
+                    if (!instructions.Fetch(regs[15], raw)) {
                         stopped = true;
                         result.reason = StopReason::FetchFault;
                         return;
@@ -598,6 +617,7 @@ struct JitCpu::Impl : Context {
     }
 
     JitCache::Impl& cache;
+    const InstructionSource& instructions;
     Host* host;
     decltype(CpuOptions::register_svc) register_svc;
     std::atomic<bool> halt{false};
@@ -610,8 +630,18 @@ JitCache::JitCache(AddressSpace& memory, CodeMemory& code, GuestAddress first, s
 
 JitCache::~JitCache() = default;
 
-JitCpu::JitCpu(JitCache& cache, Host* host, decltype(CpuOptions::register_svc) register_svc, bool integer_divide)
-    : impl_(std::make_unique<Impl>(*cache.impl_, host, register_svc, integer_divide)) {}
+std::optional<JitCache::Stats> JitCache::TryStats() const {
+    const std::unique_lock lock(impl_->mutex, std::try_to_lock);
+    if (!lock) return std::nullopt;
+    std::size_t bytes = impl_->header;
+    for (const auto& region : impl_->regions)
+        bytes += region.bytes;
+    return Stats{impl_->translations, bytes, impl_->code.Size(), impl_->flushes};
+}
+
+JitCpu::JitCpu(JitCache& cache, Host* host, decltype(CpuOptions::register_svc) register_svc, bool integer_divide,
+               const InstructionSource* instructions)
+    : impl_(std::make_unique<Impl>(*cache.impl_, host, register_svc, integer_divide, instructions)) {}
 
 JitCpu::~JitCpu() = default;
 

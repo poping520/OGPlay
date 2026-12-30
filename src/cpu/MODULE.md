@@ -10,9 +10,9 @@
   可快照的 guest thread pointer；完整核心/扩展寄存器组支持等尺寸批量导入，供 JIT
   状态快照避免逐槽虚调用开销。
 - `Cpu::Run(ticks) -> RunResult`：以统一预算运行，返回停止原因和已消费 tick。
-- `Cpu::InvalidateCodeRange(GuestRange)`：发布同进程代码变更。Dynarmic 和 FastArm 向共享 context
+- `Cpu::InvalidateCodeRange(GuestRange)`：发布同进程代码变更。Dynarmic 和 FastArm 解释器向共享 context
   中所有存活 CPU 排队范围失效并中断正在运行的 peer，由各自执行线程处理缓存；注册与
-  退役串行化。`InterpreterCpu` 直接取指，无缓存可清；其他未实现后端明确失败。内部失效的零 tick
+  退役串行化。FastArm JIT 直接失效共享缓存，不暂停或遍历 CPU。`InterpreterCpu` 直接取指，无缓存可清；其他未实现后端明确失败。内部失效的零 tick
   中断自行续跑，不作为 guest 无进展错误；不修改 guest 寄存器或模拟 CPU 时间。
 - Dynarmic 通过 MemoryBus 映射订阅对每个实例排队范围失效，包括独立 context；映射移除、
   权限撤销、地址复用及快照恢复不能继续执行旧块。退役先解绑订阅；CPU 创建失败也释放
@@ -25,15 +25,23 @@
 - `InterpreterCpu`：确定性逐指令后端；当前覆盖 A32/T32 标量算术、条件、控制流及
   word/byte 单次 load/store 基础集。
 - `guest_backend.h` 在编译期选定 `GuestCpu` 和 `GuestExecutionContext`，默认 Dynarmic，
-  Apple arm64 可用 `OGPLAY_USE_FASTARM=ON` 选择静态解释器。无运行时探测或后端切换。
-- `FastArmCpu` 每线程持有执行核、翻译缓存、独占预约和小型取指页缓存。状态切换导入寄存器、
+  Apple arm64 可用 `OGPLAY_USE_FASTARM=ON` 选择静态解释器。仅 macOS arm64 可再开
+  `OGPLAY_FASTARM_JIT=ON` 选择 JIT。无运行时探测或后端切换。
+- `FastArmCpu` 每线程持有执行核、独占预约和小型取指页缓存。状态切换导入寄存器、
   CPSR、FPSCR、TPIDRURO，保留 FPEXC 和线程号，清除预约；仅切分预算不清除预约。
   适配器为 Bionic 启用可选 SDIV/UDIV。每条退休指令计一个 tick。数据异常始终精确；SVC 借用 live 寄存器，允许宿主调用期间进入嵌套 CPU。
 - `FastArmExecutionContext` 绑定一个进程总线，所有 CPU 共享偏移页表、独占版本表和可选配额。
-  直接表按映射变更增量转换，未提供映射屏障的总线只走受检访问。写方先阻止进入并中断、等待活跃
-  CPU，在更新映射时清空取指页缓存并排队清除预约。cacheflush 只排队代码失效。每 CPU 最多合并
-  16 段，再多则覆盖整个地址空间。各 CPU 自行在执行前处理，包含快速宿主回调返回点。
-  执行期间无进程锁，SVC 回调期间退出访存保护，允许映射变更和等待其他线程。
+  直接表按映射范围增量转换，无映射屏障时只走受检访问。取指源属于执行线程，翻译和预算尾部单步
+  均按执行权限访问。只有实际取指失败才提交故障，保留地址、原因及当前线程号。
+- FastArm 映射写方持屏障注册锁，`Pause` 取得进程 CPU 列表锁，阻止进入，通知活跃 CPU 停止并等其离开。
+  等待时不持账本锁或缓存锁。翻译可持缓存锁经 `InstructionPage` 取账本锁。写方改完映射并释放账本锁后
+  才在 `Refresh` 更新数据页表、失效译文，清空每 CPU 的取指页缓存并标记下次进入清除独占预约。
+  首次注册在 CPU 入列前同步全表。CPU 注册和退役分别取得缓存锁和列表锁，二者不嵌套。
+  SVC 在生成代码、缓存访问期和映射访问期之外分派，可嵌套执行、退役和重映射。继续时先重新进入屏障。
+- 解释器每 CPU 私有翻译缓存。映射刷新和 cacheflush 在暂停期间向各 CPU 排队，最多合并 16 段，
+  再多覆盖整个地址空间，所属线程在进入时处理。JIT 每进程一份 32 MiB 可执行内存和一个
+  [共享缓存](../fastarm/src/jit/MODULE.md)。`SetDataPage` 不改代次，每个刷新范围只失效一次。
+  cacheflush 只取缓存锁，不清预约。调用线程恢复执行即见新代码，活跃 peer 最迟在当前执行片结束后可见。
 - `DynarmicCpu`：ARMv7 A32/T32 动态翻译后端；通过 `MemoryBus` 回调及其受保护数据页表
   访存，并与解释器共享状态、tick、停止、fault 及 TPIDRURO 契约。code cache 为
   64 MiB（Dynarmic 上限 128 MiB，映射惰性提交）：16 MiB 会被真实标题稳定期打满，
@@ -127,7 +135,8 @@
 
 `tests/cpu/` 的解释器/JIT 指令级对拍。
 
-`DynarmicExecutionContext::TrySnapshot` 只 try-lock 复制最多 128 个活跃 processor 的最近完成 Run 缓存发布值；带发布 Clock 时间戳，未发布不等于零。Windows x64 通过构建目录的受检 Dynarmic 扩展读取 code capacity/used/full flush，不修改固定 submodule；其他后端返回 unavailable。
+`DynarmicExecutionContext::TrySnapshot` 只 try-lock 复制最多 128 个活跃 processor 的最近完成 Run 缓存发布值；带发布 Clock 时间戳，未发布不等于零。Windows x64 通过构建目录的受检 Dynarmic 扩展读取 code capacity/used/full flush，不修改固定 submodule；FastArm JIT 用缓存锁的 try-lock 返回一行进程快照，processor_id 固定为 0，
+`shared_translations` 是累计翻译次数。解释器或锁忙时返回 unavailable。
 
 固定 Dynarmic 的构建树 overlay 准入 A32 ASIMD VADDHN/VRADDHN/VSUBHN/VRSUBHN 与
 VQDMULL/VQDMLAL/VQDMLSL（含 scalar），复用上游向量 IR、饱和与 QC 后端；输入 hash 变化拒绝构建。

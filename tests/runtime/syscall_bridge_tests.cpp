@@ -3,7 +3,7 @@
 #include <cstdint>
 
 #include "ogplay/cpu/interpreter.h"
-#include "ogplay/cpu/dynarmic.h"
+#include "ogplay/cpu/guest_backend.h"
 #include "ogplay/memory/address_space.h"
 #include "ogplay/memory/bus.h"
 #include "ogplay/runtime/syscall/syscall_bridge.h"
@@ -24,8 +24,8 @@ TEST_CASE("ARM cacheflush publishes patched ARM and Thumb code to all process CP
         if (thumb) bus.Write16(code.Add(2), 0xdf01U);
         else bus.Write32(code.Add(4), 0xef000001U);
         bus.Write32(code.Add(64), 0xef000000U); // cacheflush SVC, ARM
-        auto context = std::make_shared<cpu::DynarmicExecutionContext>(3);
-        cpu::DynarmicCpu first(bus, context), second(bus, context);
+        auto context = std::make_shared<cpu::GuestExecutionContext>(3);
+        cpu::GuestCpu first(bus, context), second(bus, context);
         const auto execute = [&](cpu::Cpu& processor) {
             cpu::A32State state;
             state.SetRegister(cpu::CoreRegister::pc, code.Value());
@@ -36,7 +36,10 @@ TEST_CASE("ARM cacheflush publishes patched ARM and Thumb code to all process CP
         };
         CHECK(execute(first) == 1);
         CHECK(execute(second) == 1);
-        { cpu::DynarmicCpu retired(bus, context); CHECK(execute(retired) == 1); }
+        {
+            cpu::GuestCpu retired(bus, context);
+            CHECK(execute(retired) == 1);
+        }
         base::CapabilityLedger ledger;
         auto dispatcher = runtime::CreateAndroidArmSyscallDispatcher(ledger);
         runtime::BindAndroidArmPrivateSyscalls(dispatcher, memory,
@@ -65,7 +68,7 @@ TEST_CASE("ARM cacheflush publishes patched ARM and Thumb code to all process CP
         CHECK(flush(0x10000, 0x10004, 0) == 0);
         CHECK(execute(first) == 2);
         CHECK(execute(second) == 2);
-        cpu::DynarmicCpu replacement(bus, context);
+        cpu::GuestCpu replacement(bus, context);
         CHECK(execute(replacement) == 2);
         patch(3);
         CHECK(flush(0x10000, 0x10004, 0) == 0);

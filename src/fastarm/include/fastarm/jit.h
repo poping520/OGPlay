@@ -2,6 +2,8 @@
 
 #include "fastarm/cpu.h"
 
+#include <optional>
+
 namespace fastarm {
 
 // Caller-owned storage for one cache (1 KiB to 128 MiB). Both aliases start at offset zero and are instruction aligned.
@@ -33,6 +35,13 @@ public:
     // Does not clear exclusive reservations.
     void InvalidateCode(GuestAddress start, std::size_t size);
 
+    struct Stats {
+        std::uint64_t translations, used_bytes, capacity_bytes, flushes;
+    };
+
+    // Nonblocking process totals. Used bytes include stubs and retired code awaiting region reuse.
+    [[nodiscard]] std::optional<Stats> TryStats() const;
+
 private:
     friend class JitCpu;
     struct Impl;
@@ -42,8 +51,10 @@ private:
 // One guest thread. Same execution contract as Cpu. Translation counters credit the CPU that did the work.
 class JitCpu {
 public:
+    // Optional per-CPU source for both trace collection and reference steps. All sources must
+    // describe the same executable bytes, but fault reporting belongs to the calling CPU.
     explicit JitCpu(JitCache& cache, Host* host = nullptr, decltype(CpuOptions::register_svc) register_svc = nullptr,
-                    bool integer_divide = false);
+                    bool integer_divide = false, const InstructionSource* instructions = nullptr);
     ~JitCpu();
     JitCpu(const JitCpu&) = delete;
     JitCpu& operator=(const JitCpu&) = delete;

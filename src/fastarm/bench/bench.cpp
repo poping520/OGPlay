@@ -4,7 +4,7 @@
 
 #include "fastarm/cpu.h"
 #if FASTARM_BENCH_JIT
-#include "code_memory.h"
+#include "fastarm/code_memory.h"
 
 #include <array>
 #include <atomic>

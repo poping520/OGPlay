@@ -7,7 +7,7 @@
 #include <vector>
 #include "ogplay/base/logger.h"
 #include "ogplay/cpu/interpreter.h"
-#include "ogplay/cpu/dynarmic.h"
+#include "ogplay/cpu/guest_backend.h"
 #include "ogplay/runtime/execution/guest_thread_runner.h"
 #include <cstddef>
 #include <cstdint>
@@ -306,7 +306,7 @@ TEST_CASE("ARM signal one-shot SIGSEGV preserves the action and defers custom re
 }
 
 TEST_CASE_TEMPLATE("ARM SIGSEGV retains NOCLDSTOP and unknown flags without changing SIGINFO delivery", Cpu,
-                   cpu::InterpreterCpu, cpu::DynarmicCpu) {
+                   cpu::InterpreterCpu, cpu::GuestCpu) {
     SignalFixture<Cpu> f;
     bool realtime = false;
     SUBCASE("legacy action") {}
@@ -346,8 +346,8 @@ TEST_CASE_TEMPLATE("ARM SIGSEGV retains NOCLDSTOP and unknown flags without chan
     CHECK_FALSE(f.dispatcher.signal_binding->runtime->Pending(2));
 }
 
-TEST_CASE_TEMPLATE("ARM signal handlers restore core Thumb VFP and mask state", Cpu,
-                   cpu::InterpreterCpu, cpu::DynarmicCpu) {
+TEST_CASE_TEMPLATE("ARM signal handlers restore core Thumb VFP and mask state", Cpu, cpu::InterpreterCpu,
+                   cpu::GuestCpu) {
     std::uint32_t send_number = 268;
     SUBCASE("tkill") { send_number = 238; }
     SUBCASE("tgkill") {}
@@ -385,7 +385,7 @@ TEST_CASE_TEMPLATE("ARM signal handlers restore core Thumb VFP and mask state", 
 }
 
 TEST_CASE_TEMPLATE("BND-57 synchronous SIGILL signal handler resumes an A32 or Thumb guest call", Cpu,
-                   cpu::InterpreterCpu, cpu::DynarmicCpu) {
+                   cpu::InterpreterCpu, cpu::GuestCpu) {
     SignalFixture<Cpu> f;
     constexpr GuestAddress stack_top{0x24000}, return_trap{0x100f0}, report{0x20080};
     f.Code(return_trap.Value(), {0xef000001});
@@ -444,7 +444,7 @@ TEST_CASE_TEMPLATE("BND-57 synchronous SIGILL signal handler resumes an A32 or T
 }
 
 TEST_CASE_TEMPLATE("synchronous SIGSEGV reports a precise data fault and resumes guest code", Cpu, cpu::InterpreterCpu,
-                   cpu::DynarmicCpu) {
+                   cpu::GuestCpu) {
     SignalFixture<Cpu> f;
     constexpr GuestAddress stack_top{0x24000}, return_trap{0x100f0}, report{0x20080};
     f.Code(return_trap.Value(), {0xef000001});
@@ -584,11 +584,13 @@ TEST_CASE("signal stack overflow and invalid sigreturn frames fail explicitly") 
     const auto sp = frame.cpu_state->Register(CoreRegister::sp);
     SUBCASE("misaligned SP") {
         frame.cpu_state->SetRegister(CoreRegister::sp, sp + 4);
-        CHECK_THROWS_WITH_AS(f.dispatcher.Dispatch(frame), "sigreturn unaligned stack", runtime::SyscallError);
+        CHECK_THROWS_WITH_AS(static_cast<void>(f.dispatcher.Dispatch(frame)), "sigreturn unaligned stack",
+                             runtime::SyscallError);
     }
     SUBCASE("invalid VFP magic") {
         f.memory.Write32(GuestAddress{sp + 128 + 232}, 0);
-        CHECK_THROWS_WITH_AS(f.dispatcher.Dispatch(frame), "sigreturn invalid VFP context", runtime::SyscallError);
+        CHECK_THROWS_WITH_AS(static_cast<void>(f.dispatcher.Dispatch(frame)), "sigreturn invalid VFP context",
+                             runtime::SyscallError);
     }
     SUBCASE("relocated guest frame and current TLS") {
         std::array<std::byte, 880> bytes{};
@@ -604,7 +606,7 @@ TEST_CASE("signal stack overflow and invalid sigreturn frames fail explicitly") 
 }
 
 TEST_CASE("data faults without a deliverable SIGSEGV keep the original CPU stop") {
-    SignalFixture<cpu::DynarmicCpu> f;
+    SignalFixture<cpu::GuestCpu> f;
     f.Code(0x10100, {0xe12fff1e});
     SUBCASE("default disposition") {}
     SUBCASE("blocked SIGSEGV") {
@@ -626,7 +628,7 @@ TEST_CASE("data faults without a deliverable SIGSEGV keep the original CPU stop"
 }
 
 TEST_CASE_TEMPLATE("BND-57 ineligible synchronous signals preserve the original CPU stop", Cpu, cpu::InterpreterCpu,
-                   cpu::DynarmicCpu) {
+                   cpu::GuestCpu) {
     SignalFixture<Cpu> f;
     std::uint32_t instruction = 0xec510f1e;
     SUBCASE("default disposition") {}
@@ -670,7 +672,7 @@ TEST_CASE("BND-57 interpreter does not deliver SIGILL for an unsupported non-cop
 }
 
 TEST_CASE("BND-57 sigreturn retries an undefined Thumb instruction with its original IT state") {
-    SignalFixture<cpu::DynarmicCpu> f;
+    SignalFixture<cpu::GuestCpu> f;
     f.Code(0x10000, {0xde00bf08});              // it eq; udf #0
     f.Code(0x10100, {0xe5832000, 0xe12fff1e});  // str r2,[r3]; bx lr
     f.Action(4, 0x10100, 0x80000004);           // SA_RESETHAND | SA_SIGINFO
@@ -732,8 +734,8 @@ TEST_CASE("ARM signal pending coalesces inherits mask and retires thread state")
     CHECK_FALSE(f.dispatcher.signal_binding->runtime->Pending(2));
 }
 
-TEST_CASE_TEMPLATE("ARM signals suspend and resume a real blocked guest thread", Cpu,
-                   cpu::InterpreterCpu, cpu::DynarmicCpu) {
+TEST_CASE_TEMPLATE("ARM signals suspend and resume a real blocked guest thread", Cpu, cpu::InterpreterCpu,
+                   cpu::GuestCpu) {
     SignalFixture<Cpu> f;
     SUBCASE("tkill") { f.send_number = 238; }
     SUBCASE("tgkill") {}
@@ -775,7 +777,6 @@ TEST_CASE_TEMPLATE("ARM signals suspend and resume a real blocked guest thread",
     CHECK(worker.get().return_value == 0);
     CHECK_FALSE(f.dispatcher.signal_binding->runtime->Pending(2));
 }
-
 
 TEST_CASE("ARM signal alternate stack nesting and guest context edits are honored") {
     SignalFixture<cpu::InterpreterCpu> f;
@@ -872,7 +873,7 @@ TEST_CASE("ARM signal rt suspend restores old mask and cancels on shutdown") {
 }
 
 TEST_CASE("ARM tkill validates target and signal without treating arguments as tgkill") {
-    SignalFixture<cpu::DynarmicCpu> f;
+    SignalFixture<cpu::GuestCpu> f;
     CHECK(f.Call(238, {2, 0, 999}, 1) == 0);
     CHECK_FALSE(f.dispatcher.signal_binding->runtime->Pending(2));
     CHECK(f.Call(238, {0, 0}, 1) == -3);
@@ -928,8 +929,8 @@ TEST_CASE("ARM nanosleep pending signals return checked remainder without consum
     CHECK(f.dispatcher.signal_binding->runtime->Pending(2));
 }
 
-TEST_CASE_TEMPLATE("ARM nanosleep delivers suspend and resume handlers without SA_RESTART", Cpu,
-                   cpu::InterpreterCpu, cpu::DynarmicCpu) {
+TEST_CASE_TEMPLATE("ARM nanosleep delivers suspend and resume handlers without SA_RESTART", Cpu, cpu::InterpreterCpu,
+                   cpu::GuestCpu) {
     std::promise<void> admitted;
     auto entered = admitted.get_future();
     SignalFixture<Cpu> f{[&](std::uint64_t, std::chrono::nanoseconds) { admitted.set_value(); }};

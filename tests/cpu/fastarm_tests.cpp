@@ -2,6 +2,8 @@
 
 #include <array>
 #include <atomic>
+#include <barrier>
+#include <cstdlib>
 #include <future>
 #include <stdexcept>
 #include <thread>
@@ -305,7 +307,9 @@ TEST_CASE("FastArm live hook can reenter, remap and invalidate a suspended trace
                                auto& nested = hook.pool.Acquire(call.thread_id, 0, s);
                                if (nested.Run(1000).immediate != 1 || call.pc != code) return HostCallResult::fault;
                                call.registers[1] = nested.GetState().Register(CoreRegister::r2);
+                               hook.pool.ReleaseThread(call.thread_id);
                                hook.m.memory.ReplaceAnonymous({data, 4096}, rw);
+                               hook.m.cpu.InvalidateCodeRange({code, 4});
                                std::uint32_t patch = 0xe3a0002a;
                                hook.m.memory.WriteMapped(code.Add(4), std::as_bytes(std::span(&patch, 1)));
                                return HostCallResult::handled;
@@ -317,11 +321,10 @@ TEST_CASE("FastArm live hook can reenter, remap and invalidate a suspended trace
     CHECK(r.pc == code.Add(8));
     CHECK(m.cpu.GetState().Register(CoreRegister::r0) == 42);
     CHECK(m.cpu.GetState().Register(CoreRegister::r1) == m.state.ThreadPointer().Value());
-    h.pool.ReleaseThread(19);
     CHECK(h.pool.Stats().instances == 0);
 }
 
-TEST_CASE("FastArm active peer quiesces before backing removal or cacheflush") {
+TEST_CASE("FastArm active peer observes backing removal or cacheflush") {
     Machine m{{0xe5901000, 0xeafffffd}};  // ldr r1,[r0]; b loop
     FastArmCpu publisher(m.bus, m.context);
     m.memory.Protect({code, 4096}, rw | PageProtection::execute);
@@ -350,6 +353,107 @@ TEST_CASE("FastArm active peer quiesces before backing removal or cacheflush") {
         CHECK(r.fault->reason == memory::FaultReason::unmapped);
     }
 }
+
+#ifdef OGPLAY_FASTARM_JIT
+TEST_CASE("FastArm JIT shares translations across CPUs and retains them across unrelated mappings") {
+    Machine m{{0xe3a00001, 0xef000003}};
+    FastArmCpu peer(m.bus, m.context);
+    auto translations = [&] {
+        const auto snapshot = m.context->TrySnapshot();
+        REQUIRE(snapshot);
+        REQUIRE(snapshot->size() == 1);
+        const auto& cache = snapshot->front();
+        REQUIRE(cache.shared_translations);
+        return *cache.shared_translations;
+    };
+    REQUIRE(m.cpu.Run(1000).immediate == 3);
+    const auto initial = translations();
+    REQUIRE(initial > 0);
+    m.memory.Map({data.Add(4096), 4096}, rw);
+    m.memory.Protect({data, 4096}, PageProtection::read);
+    peer.SetState(m.state);
+    REQUIRE(peer.Run(1000).immediate == 3);
+    CHECK(translations() == initial);
+    m.cpu.SetState(m.state);
+    REQUIRE(m.cpu.Run(1000).immediate == 3);
+    CHECK(translations() == initial);
+
+    // BNE back to the SVC path. Collect speculates past the page, only the fall-through faults.
+    const std::uint32_t branch = 0x1afffbff;
+    m.memory.WriteMapped(code.Add(4092), std::as_bytes(std::span(&branch, 1)));
+    m.state.SetRegister(CoreRegister::pc, code.Add(4092).Value());
+    m.cpu.SetState(m.state);
+    REQUIRE(m.cpu.Run(1000).immediate == 3);
+    m.state.SetThreadId(20);
+    m.state.SetCpsr(m.state.Cpsr() | (1U << 30));
+    peer.SetState(m.state);
+    const auto stop = peer.Run(1000);
+    REQUIRE(stop.fault);
+    CHECK(stop.fault->address == code.Add(4096));
+    CHECK(stop.fault->access == memory::AccessType::execute);
+    CHECK(stop.fault->reason == memory::FaultReason::unmapped);
+    CHECK(stop.fault->thread_id == 20);
+}
+
+TEST_CASE("FastArm JIT remaps a running peer's code from SVC and reuses the same PC") {
+    Machine m{{0xeafffffe, 0xef000002}};
+    FastArmCpu writer(m.bus, m.context);
+    auto state = m.state;
+    state.SetThreadId(20);
+    state.SetRegister(CoreRegister::pc, code.Add(4).Value());
+    writer.SetState(state);
+    writer.SetHostCallHook({[](void* user, std::uint32_t, A32HostCallContext&) noexcept {
+                                auto& space = *static_cast<memory::AddressSpace*>(user);
+                                const std::array patch{0xe3a0002aU, 0xef000008U};
+                                space.ReplaceAnonymous({code, 4096}, rx, std::as_bytes(std::span(patch)));
+                                return HostCallResult::unhandled;
+                            },
+                            &m.memory});
+    REQUIRE(m.cpu.Run(1000).reason == RunStopReason::budget_exhausted);
+    auto running = std::async(std::launch::async, [&] { return m.cpu.Run(UINT64_C(10000000000)); });
+    REQUIRE(running.wait_for(std::chrono::milliseconds(10)) == std::future_status::timeout);
+    REQUIRE(writer.Run(1000).immediate == 2);
+    if (running.wait_for(std::chrono::seconds(3)) != std::future_status::ready) m.cpu.RequestHalt();
+    REQUIRE(running.get().immediate == 8);
+    CHECK(m.cpu.GetState().Register(CoreRegister::r0) == 42);
+    writer.SetState(m.state);
+    REQUIRE(writer.Run(1000).immediate == 8);
+    CHECK(writer.GetState().Register(CoreRegister::r0) == 42);
+}
+
+TEST_CASE("FastArm JIT concurrent translation and mapping barriers make progress") {
+    Machine m{{0xef000001, 0xef000002}};
+    FastArmCpu peer(m.bus, m.context);
+    std::promise<void> finished;
+    std::thread watchdog([done = finished.get_future()] {
+        if (done.wait_for(std::chrono::seconds(10)) != std::future_status::ready) std::abort();
+    });
+    std::barrier start(3);
+    auto run = [&](FastArmCpu& cpu, unsigned index) {
+        auto state = m.state;
+        state.SetThreadId(19 + index);
+        state.SetRegister(CoreRegister::pc, code.Add(4 * index).Value());
+        start.arrive_and_wait();
+        for (unsigned i = 0; i < 256; ++i) {
+            cpu.SetState(state);
+            if (cpu.Run(1000).immediate != 1 + index) return false;
+            cpu.InvalidateCodeRange({code.Add(4 * index), 4});
+        }
+        return true;
+    };
+    auto a = std::async(std::launch::async, run, std::ref(m.cpu), 0);
+    auto b = std::async(std::launch::async, run, std::ref(peer), 1);
+    start.arrive_and_wait();
+    for (unsigned i = 0; i < 256; ++i) {
+        m.memory.Protect({data, 4096}, i % 2 ? rw : PageProtection::read);
+        m.cpu.InvalidateCodeRange({code, 8});
+    }
+    CHECK(a.get());
+    CHECK(b.get());
+    finished.set_value();
+    watchdog.join();
+}
+#endif
 
 TEST_CASE("FastArm budget releases admission before supervisor dispatch and halt cancels waits") {
     auto b = std::make_shared<ExecutionBudget>(ExecutionBudgetConfig{1, 0});

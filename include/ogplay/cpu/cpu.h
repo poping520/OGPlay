@@ -12,6 +12,7 @@ namespace ogplay::cpu {
 
 struct CpuCacheSnapshot final {
     std::uint64_t processor_id{}, capacity_bytes{}, used_bytes{}, flushes{}, captured_at_steady_ns{};
+    std::optional<std::uint64_t> shared_translations{};
 };
 
 using DynarmicCacheSnapshot = CpuCacheSnapshot;

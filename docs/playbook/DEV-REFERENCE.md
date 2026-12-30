@@ -143,6 +143,18 @@ BootDex 配方扩充：核对依赖/native/overlay 冲突，`build_bootdex.py bu
 （`tests/interpreter_backends.h`）默认只跑 threaded，Probe/JNI/Dalvik 一致性 runner 默认也只跑 threaded。
 switch 或双后端（`OGPLAY_TEST_BACKENDS=all`、`--backend switch`、`--interpreter switch`）仅在用户明确要求时运行。
 
+### ARM 客体执行后端
+
+桌面默认使用 Dynarmic。Apple arm64 设 `-DOGPLAY_USE_FASTARM=ON` 选择 FastArm 解释器。
+`OGPLAY_FASTARM_JIT` 默认关闭，仅 macOS arm64 且已选 FastArm 时可开启。两个选项均在配置期生效，
+与 DexVM 的 threaded/switch 选择独立。解释器及普通 iOS 包不链接 `fastarm_jit`。
+
+```sh
+cmake -S . -B build/jit-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DOGPLAY_BUILD_TESTS=OFF \
+  -DOGPLAY_USE_FASTARM=ON -DOGPLAY_FASTARM_JIT=ON
+cmake --build build/jit-release --target ogplay-cli
+```
+
 ## dexasm 夹具与 AOSP 源码对照
 
 `tools/dexasm.py` 接受受限文本 IR，输出确定性的 DEX 035；不承诺 smali 兼容。

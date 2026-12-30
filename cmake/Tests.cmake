@@ -336,6 +336,9 @@ set(OGPLAY_TEST_SOURCES
 )
 if(OGPLAY_USE_FASTARM)
     list(APPEND OGPLAY_TEST_SOURCES tests/cpu/fastarm_tests.cpp)
+    if(OGPLAY_FASTARM_JIT)
+        set_source_files_properties(tests/cpu/fastarm_tests.cpp PROPERTIES COMPILE_DEFINITIONS OGPLAY_FASTARM_JIT=1)
+    endif()
 endif()
 if(OGPLAY_ENABLE_DYNARMIC)
     list(APPEND OGPLAY_TEST_SOURCES

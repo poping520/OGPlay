@@ -17,8 +17,11 @@ neon 0.12，neon-f32 0.05，exclusive 0.56，call 0.28，svc 0.34，invalidate 0
 每 1 ms 失效一个热函数时下降约 6%～7%。
 录制热态：《Wild Blood》游戏 0.57、加载 0.65，MC3 0.56，Xenowerk 0.54，Temple Run 0.16，probe-play 0.70，sky-s1.5 0.55，
 除 Temple Run 外 9 份的几何平均为 0.60。冷启动为 0.15～0.36。
-生成代码约每条客体指令 11～19 字节。未接入 OGPlay，Dynarmic 仍是默认后端。
-下一步是 J5-A（接入 macOS）。J3 不影响 arm64 上线，改到 J7 开头进行。
+生成代码约每条客体指令 11～19 字节。Dynarmic 仍是默认后端。
+J5-A 完成（2026-12-30）：macOS 用 `OGPLAY_FASTARM_JIT=ON` 构建选用 JIT，进程共享一份 32 MiB 缓存。
+Probe 3D 分项（ms，Dynarmic / JIT）：脚本 317 / 176，物理 1175 / 723，人群 175 / 108，动画 172 / 56，粒子 3.4 / 3.4，
+动态代码 88 / 60。整轮 113 / 154 FPS。CPU、runtime 定向测试和线程、内存映射相关的 Probe 用例与 Dynarmic 结果一致。
+下一步是 J5-B（Android 与 iOS TrollStore）。J3 不影响 arm64 上线，改到 J7 开头进行。
 译文复用已有后缀已复核，保留：sky 两份录制热态快 7%～9%，其余持平，代价是 sha1、fib 慢约 10% 和 5%。
 
 ## 开发期验证
@@ -141,7 +144,7 @@ J2-C（多线程共享、并发失效、按范围失效）已完成。字宽独�
   录制重放逐段一致；热态耗时不超过 Dynarmic 的 65%，冷启动不超过其 40%，Temple Run 不慢于解释器。
 
 ### J5 接入 OGPlay（arm64）
-- 新增 `src/cpu` 适配器和构建选项，依次接 macOS（J5-A）、Android 与 iOS TrollStore（J5-B）。
+- 新增 `src/cpu` 适配器和构建选项，依次接 macOS（J5-A，已完成）、Android 与 iOS TrollStore（J5-B）。
 - 覆盖映射屏障、跨线程失效、嵌套调用、信号现场、执行配额和线程退役。
 - 判据：现有 `tests/cpu` 与受影响的 runtime 定向测试通过；Probe 兼容性测试结果与 Dynarmic 相同；
   Probe 3D 各分项不慢于 Dynarmic，整轮帧率高于它，画面正确；Android 真机跑通 Probe 3D。

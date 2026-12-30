@@ -569,6 +569,9 @@ ControlResponse DashboardService::Request(std::string_view method, base::JsonVal
                                         writer.AddUnsignedInteger(row, "capacity_bytes", cache.capacity_bytes);
                                         writer.AddUnsignedInteger(row, "used_bytes", cache.used_bytes);
                                         writer.AddUnsignedInteger(row, "flushes", cache.flushes);
+                                        if (cache.shared_translations)
+                                            writer.AddUnsignedInteger(row, "shared_translations",
+                                                                      *cache.shared_translations);
                                         writer.AddUnsignedInteger(row, "captured_at_steady_ns",
                                                                   cache.captured_at_steady_ns);
                                     } else {
@@ -578,7 +581,10 @@ ControlResponse DashboardService::Request(std::string_view method, base::JsonVal
                                     }
                                     writer.Append(value, row);
                                 }
-                                section(name, "partial", 0, "last completed run; maximum 128 processors", value);
+                                if (s->size() == 1 && s->front().shared_translations)
+                                    section(name, "complete", 0, "shared process cache", value);
+                                else
+                                    section(name, "partial", 0, "last completed run; maximum 128 processors", value);
                                 continue;
                             }
                     } else if (name == "libraries") {

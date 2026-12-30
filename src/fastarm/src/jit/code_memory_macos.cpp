@@ -1,4 +1,7 @@
-#include "code_memory.h"
+#include "fastarm/code_memory.h"
+
+#include <cerrno>
+#include <system_error>
 
 #include <libkern/OSCacheControl.h>
 #include <pthread.h>
@@ -11,9 +14,12 @@ class MacCode final : public CodeMemory {
 public:
     explicit MacCode(std::size_t size) : size_(size) {
         void* memory = mmap(nullptr, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
-        if (memory == MAP_FAILED) throw std::bad_alloc();
+        if (memory == MAP_FAILED) throw std::system_error(errno, std::generic_category(), "mmap(MAP_JIT)");
         data_ = static_cast<std::uint32_t*>(memory);
     }
+
+    MacCode(const MacCode&) = delete;
+    MacCode& operator=(const MacCode&) = delete;
 
     ~MacCode() override { munmap(data_, size_); }
 

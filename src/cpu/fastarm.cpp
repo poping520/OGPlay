@@ -2,14 +2,14 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cstring>
 #include <exception>
 #include <mutex>
 #include <utility>
 
-#include "fastarm/cpu.h"
+#include "fastarm/code_memory.h"
 #include "ogplay/base/perf_counters.h"
 #include "ogplay/cpu/execution_budget.h"
+#include "ogplay/hal/clock.h"
 
 namespace ogplay::cpu {
 namespace {
@@ -19,14 +19,16 @@ using memory::GuestAddress;
 using memory::GuestRange;
 constexpr std::uint32_t kThumb = 1U << 5;
 
-// Only the owner touches the translator. The writer can update the inbox
-// while the owner is idle or suspended inside a host call.
-struct Processor {
-    fastarm::Cpu& cpu;
+using Snapshot = std::optional<std::vector<CpuCacheSnapshot>>;
+using Svc = decltype(fastarm::CpuOptions::register_svc);
+
+template <class Cpu>
+struct ProcessorState {
+    explicit ProcessorState(Cpu& cpu) : cpu(cpu) {}
+
+    Cpu& cpu;
     std::atomic_bool active{false};
     bool clear_exclusive{};
-    std::size_t count{};
-
     struct Page {
         const std::byte* base{};
         std::uint32_t tag{};
@@ -34,17 +36,53 @@ struct Processor {
 
     mutable std::array<Page, 16> instructions{};
 
+    void Apply() {
+        if (clear_exclusive) {
+            cpu.ClearExclusive();
+            clear_exclusive = false;
+        }
+    }
+};
+
+#ifdef OGPLAY_FASTARM_JIT
+using Processor = ProcessorState<fastarm::JitCpu>;
+
+struct Engine {
+    using Cpu = fastarm::JitCpu;
+    fastarm::AddressSpace space;
+    std::unique_ptr<fastarm::CodeMemory> code = fastarm::AllocateCode(32U << 20);
+    fastarm::JitCache cache{space, *code};
+
+    Cpu MakeCpu(fastarm::Host& host, const fastarm::InstructionSource& source, Svc svc) {
+        return Cpu(cache, &host, svc, true, &source);
+    }
+
+    Snapshot TrySnapshot() const {
+        const auto stats = cache.TryStats();
+        if (!stats) return std::nullopt;
+        return std::vector<CpuCacheSnapshot>{{0, stats->capacity_bytes, stats->used_bytes, stats->flushes,
+                                              hal::Clock::SteadyTimestampNs(), stats->translations}};
+    }
+
+    static constexpr bool shared = true;
+
+    void Invalidate(GuestRange range, const std::vector<Processor*>&) {
+        cache.InvalidateCode(fastarm::GuestAddress{range.Start().Value()}, range.Size());
+    }
+};
+#else
+// Only the interpreter's owner may touch its private translator.
+struct Processor : ProcessorState<fastarm::Cpu> {
+    using ProcessorState::ProcessorState;
+
+    std::size_t count{};
     struct Range {
         std::uint64_t start, end;
     };
 
     std::array<Range, 16> ranges{};
 
-    void Queue(GuestRange range, bool mapping) noexcept {
-        if (mapping && !clear_exclusive) {
-            instructions = {};
-            clear_exclusive = true;
-        }
+    void Queue(GuestRange range) noexcept {
         const Range next{range.Start().Value(), range.EndExclusive()};
         if (count) {
             auto& last = ranges[count - 1];
@@ -62,8 +100,8 @@ struct Processor {
     }
 
     void Apply() {
-        if (clear_exclusive) cpu.ClearExclusive();
-        clear_exclusive = false;
+        ProcessorState::Apply();
+        if (!count) return;
         for (std::size_t i = 0; i < count; ++i) {
             const auto [start, end] = ranges[i];
             cpu.InvalidateCode(fastarm::GuestAddress{static_cast<std::uint32_t>(start)}, end - start);
@@ -71,6 +109,26 @@ struct Processor {
         count = 0;
     }
 };
+
+struct Engine {
+    using Cpu = fastarm::Cpu;
+    fastarm::AddressSpace space;
+
+    Cpu MakeCpu(fastarm::Host& host, const fastarm::InstructionSource& source, Svc svc) {
+        return Cpu(space, &host, {.instructions = &source, .integer_divide = true, .register_svc = svc});
+    }
+
+    Snapshot TrySnapshot() const { return std::nullopt; }
+
+    static constexpr bool shared = false;
+
+    void Invalidate(GuestRange range, const std::vector<Processor*>& processors) {
+        for (auto* p : processors)
+            p->Queue(range);
+    }
+};
+#endif
+
 }  // namespace
 
 class FastArmExecutionContext::Impl final : public memory::MappingBarrier {
@@ -89,7 +147,11 @@ public:
             if (!fenced) {
                 // A bus without a pre-mutation fence can only be used through checked accesses.
                 reads_ = writes_ = nullptr;
-                subscription_ = bus.ObserveMappingChanges([this](GuestRange range) { Invalidate(range, true); });
+                subscription_ = bus.ObserveMappingChanges([this](GuestRange range) {
+                    Pause();
+                    Refresh(range);
+                    Resume();
+                });
             }
         });
         if (&bus != bus_) throw std::invalid_argument("FastArm CPUs must share one process memory bus");
@@ -114,7 +176,7 @@ public:
             Leave(processor);
             const std::scoped_lock wait(mutex_);
         }
-        if (processor.count) processor.Apply();
+        processor.Apply();
     }
 
     void Leave(Processor& processor) noexcept {
@@ -138,6 +200,7 @@ public:
 
     void Refresh(GuestRange range) noexcept override {
         static_assert(fastarm::AddressSpace::kPageBits == memory::kGuestPageBits);
+        auto& space = engine.space;
         if (reads_ || writes_) {
             const auto first = range.Start().Value() >> memory::kGuestPageBits;
             const auto last = (range.EndExclusive() - 1) >> memory::kGuestPageBits;
@@ -149,18 +212,21 @@ public:
                     space.SetDataPage(fastarm::GuestAddress{page << memory::kGuestPageBits}, read, write);
             }
         }
-        for (auto* p : processors_)
-            p->Queue(range, true);
+        engine.Invalidate(range, processors_);
+        for (auto* p : processors_) {
+            p->instructions = {};
+            p->clear_exclusive = true;
+        }
     }
 
-    void Invalidate(GuestRange range, bool mapping = false) noexcept {
-        Pause();
-        for (auto* p : processors_)
-            p->Queue(range, mapping);
-        Resume();
+    void Invalidate(GuestRange range) {
+        // Only private translators need a pause to publish to their owners.
+        if constexpr (!Engine::shared) Pause();
+        engine.Invalidate(range, processors_);
+        if constexpr (!Engine::shared) Resume();
     }
 
-    fastarm::AddressSpace space;
+    Engine engine;
     bool fenced{};
     const std::shared_ptr<ExecutionBudget> budget;
 
@@ -184,15 +250,14 @@ FastArmExecutionContext::~FastArmExecutionContext() {
 }
 
 std::optional<std::vector<CpuCacheSnapshot>> FastArmExecutionContext::TrySnapshot() const {
-    return std::nullopt;  // No JIT cache.
+    return impl_->engine.TrySnapshot();
 }
 
 class FastArmCpu::Impl final : public fastarm::Host, public fastarm::InstructionSource {
 public:
     Impl(memory::MemoryBus& memory_bus, std::shared_ptr<FastArmExecutionContext> owner)
         : bus(memory_bus), context(std::move(owner)), process(*context->impl_),
-          cpu(process.space, this, {.instructions = this, .integer_divide = true, .register_svc = &Supervisor}),
-          processor{cpu} {
+          cpu(process.engine.MakeCpu(*this, *this, &Supervisor)), processor{cpu} {
         process.Register(processor, bus);
     }
 
@@ -215,9 +280,10 @@ public:
             }
             page = {base, tag};
         }
-        T value;
-        std::memcpy(&value, page.base + (address.Value() & ((1U << shift) - 1)), sizeof(T));
-        return value;
+        const auto offset = address.Value() & ((1U << shift) - 1);
+        const auto* value = reinterpret_cast<const T*>(page.base + offset);
+        // Apple libc++ does not support atomic_ref<const T>. Only load through this view.
+        return std::atomic_ref(const_cast<T&>(*value)).load(std::memory_order_relaxed);
     }
 
     // Translation can look beyond an untaken branch. Keep speculative failures
@@ -255,7 +321,7 @@ public:
         } catch (const memory::MemoryFault& e) {
             data_fault = CpuFault{e.Address(), e.Access(), e.Reason(), e.ThreadId()};
         } catch (...) {
-            // Never unwind through the static assembly kernel.
+            // Never unwind through an execution kernel.
             error = std::current_exception();
         }
         return false;
@@ -430,7 +496,7 @@ public:
     memory::MemoryBus& bus;
     std::shared_ptr<FastArmExecutionContext> context;
     FastArmExecutionContext::Impl& process;
-    fastarm::Cpu cpu;
+    Engine::Cpu cpu;
     std::atomic_bool halt{false};
     std::uint64_t tid{}, handled{};
     std::uint32_t fpexc{};

@@ -2,8 +2,8 @@
 
 ## 职责
 
-自研 ARMv7 A32/Thumb-2 执行引擎，可单独构建。解释器支持普通 iOS arm64，arm64 JIT 目前仅用于独立验证。
-OGPlay 选择 FastArm 时由 [cpu 适配器](../cpu/MODULE.md)链接解释器。
+自研 ARMv7 A32/Thumb-2 执行引擎，可单独构建。解释器支持普通 iOS arm64，macOS arm64 可选择 JIT。
+OGPlay 的 [cpu 适配器](../cpu/MODULE.md) 在编译期链接所选引擎。
 宿主验证范围见[当前状态](../../docs/state/CURRENT.md)，性能限制见[已知问题](../../docs/state/KNOWN-ISSUES.md#fastarm-performance)。
 
 ## 结构

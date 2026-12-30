@@ -7,9 +7,9 @@ import { Glyph, type GlyphName } from '../../../packages/ui-kit/glyph';
 export function DialogHead({ glyph, title, danger, children }: { glyph: GlyphName; title: string; danger?: boolean; children?: ComponentChildren }) {
   return <header class="iw-head"><span class={`gd-ic ${danger ? 'danger' : ''}`}><Glyph name={glyph} /></span><h2>{title}</h2>{children}</header>;
 }
-/** A section's glyph, name and one-line summary. */
-export function SectionTitle({ glyph, title, note }: { glyph: GlyphName; title: string; note?: string }) {
-  return <div class="iw-title iw-mark"><Glyph name={glyph} /><b>{title}</b>{note && <small>{note}</small>}</div>;
+/** A section's glyph, name, what kind it is and one-line summary. */
+export function SectionTitle({ glyph, title, tag, note }: { glyph: GlyphName; title: string; tag?: string; note?: string }) {
+  return <div class="iw-title iw-mark"><Glyph name={glyph} /><b>{title}{tag && <span class="gd-tag">{tag}</span>}</b>{note && <small>{note}</small>}</div>;
 }
 /** What cannot be taken back, or replaces everything. */
 export function Warning({ title, text }: { title: string; text: string }) {

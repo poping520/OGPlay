@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { rpc, type LibraryItem } from '../shared/rpc';
 import { t, uiText } from '../shared/i18n';
 import { formatBytes, pause, pickSource } from '../import/import';
-import { describeGameData, gameDataPlace, gameDataWarnings, gameDataWorking, type GameDataCandidate, type GameDataItem, type GameDataJob, type GameDataListing } from './game-data';
+import { describeGameData, fromTitanium, gameDataPlace, gameDataWarnings, gameDataWorking, type GameDataCandidate, type GameDataItem, type GameDataJob, type GameDataListing } from './game-data';
 import { Part, SectionTitle, Warning } from './dialog-parts';
 
 const SHOWN = 12;
@@ -136,7 +136,8 @@ export function GameDataDialog({ item, onDone, onClose }: {
       </Part>
       {review && <>
         <section class="iw-data">
-          <SectionTitle glyph="save" title={t('gameData.found')} note={listing ? t('gameData.chooseRoot') : candidate ? describeGameData(candidate) : ''} />
+          <SectionTitle glyph="save" title={t('gameData.found')} tag={!listing && candidate && fromTitanium(candidate, label) ? t('gameData.titanium') : ''}
+            note={listing ? t('gameData.chooseRoot') : candidate ? describeGameData(candidate) : ''} />
           {!listing && candidates.length > 1 && <div class="iw-choices" role="radiogroup" aria-label={t('gameData.found')}>{candidates.map((value, index) =>
             <button key={index} role="radio" aria-checked={index === chosen} class={index === chosen ? 'on' : ''} disabled={busy}
               onClick={() => { setChosen(index); setAccepted(false); }}><code>{gameDataPlace(value) || label}</code><small>{formatBytes(value.bytes)}</small></button>)}</div>}

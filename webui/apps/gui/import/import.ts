@@ -13,6 +13,8 @@ export interface ImportSummary {
   archive?: ArchiveSummary | null;
   /** Game data of this package packed with the game (a Titanium Backup, an OGPlay export). */
   game_data?: GameDataCandidate | null;
+  /** Game data the user picked on its own; it goes before any that came along. */
+  picked_game_data?: GameDataCandidate | null;
   /** A new copy would take over saves kept from a removed one. */
   saves_kept?: boolean;
 }

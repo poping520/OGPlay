@@ -24,6 +24,19 @@ export interface GameDataListing { directory: string; entries: GameDataItem[]; e
 
 export const gameDataWorking = (state: GameDataJob['state']) => state === 'opening' || state === 'importing' || state === 'exporting' || state === 'saving';
 export const describeGameData = (value: { files: number; bytes: number }) => t('import.fileCount', { files: value.files, size: formatBytes(value.bytes) });
+/** Whether a candidate is a Titanium Backup, which names its files <package>-<date>-<time>.tar.gz; `chosen` is the picked file's name. */
+export const fromTitanium = (candidate: GameDataCandidate, chosen = '') => {
+  const name = (candidate.archive || chosen).split(/[\\/]/).pop()!;
+  return !!candidate.package && name.startsWith(`${candidate.package}-`) && /-\d{8}-\d{6}\.tar\.gz$/i.test(name);
+};
+/** The backup's file name, or the directory when the game's own archive holds the data as such; empty when it is the whole choice. */
+export const gameDataSource = (candidate: GameDataCandidate) => candidate.archive.split('/').pop() || candidate.root;
+/** The names at the top of a candidate that hold something, the first `most`, and how many more there are. */
+export function gameDataNames(candidate: GameDataCandidate, most = 6): { names: string[]; more: number } {
+  const filled = candidate.entries.filter(item => item.files > 0);
+  const unlisted = candidate.entry_count - candidate.entries.length;
+  return { names: filled.slice(0, most).map(item => item.name + (item.directory ? '/' : '')), more: Math.max(0, filled.length - most) + unlisted };
+}
 /** Where a candidate was found, as one line; empty when it is the whole choice. */
 export const gameDataPlace = (candidate: GameDataCandidate) => [candidate.archive, candidate.root].filter(Boolean).join(' › ');
 

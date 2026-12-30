@@ -62,7 +62,9 @@ ogplay_desktop_app，手机外壳见 `frontend/android` 和 `frontend/ios`。
   （顶层条目最多列 200 个，`entry_count` 为总数）；没有候选时页面用 list 逐级选目录。export 先在任务目录生成完整 ZIP，再由宿主 `save`
   回调交给系统保存界面，取消保存即为 cancelled。
   导入向导的摘要与 `data_pack` 结果带 `game_data`（随游戏打包的同包名备份或 null），`library.import {game_data:true}` 一并导入，
-  备份先于入库解出；`saves_kept` 表示新增会沿用已删除实例留下的存档。只含游戏数据的“数据包”拒绝。`library.list` 项的 `game_data_undo` 表示可撤销。
+  备份先于入库解出；`saves_kept` 表示新增会沿用已删除实例留下的存档。只含游戏数据的“数据包”拒绝。
+  `library.game_data_pick {job, path?}` 为待入库的 APK 单独选游戏数据（省略 path 即取消），读取期间任务回到 analyzing，poll 的摘要以
+  `picked_game_data` 给出，优先于随游戏打包的；认不出目录或属于其他包名时由那次 poll 报错，分析结果保留。`library.list` 项的 `game_data_undo` 表示可撤销。
 - `dialog.pick {kind:file|directory|game_data|game_data_directory}` / `dialog.poll {dialog}`：异步原生选择器，取消返回 null；结果带 `label`
   （宿主 `label` 回调给出的显示名，默认即路径）。选择句柄而非宿主路径的平台（Android）经 `label`/`open_tree`
   回调提供显示名、推断挂载用的路径和文件列表；`library.external.inspect` 对句柄按列表描述，不扫描磁盘。

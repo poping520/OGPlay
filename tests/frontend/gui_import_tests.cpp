@@ -295,6 +295,29 @@ TEST_CASE("GUI RPC moves game data in with a game, out to a file the user names,
     CHECK(summary->Member("game_data")->Member("files")->UnsignedInteger() == 1);
     CHECK(summary->Member("saves_kept")->Bool() == false);
     CHECK(summary->Member("archive")->Member("extras")->Size() == 0);
+    // Picked on its own it goes before what came along; a bad pick changes nothing.
+    const auto pick = [&](const std::string& id, const std::filesystem::path& path) {
+        call("library.game_data_pick", "{\"job\":\"" + id + "\",\"path\":" + path_param(path) + "}");
+        for (;;) {
+            auto result = raw("library.job.poll", "{\"job\":\"" + id + "\"}");
+            if (result.Root().Member("error") ||
+                result.Root().Member("result")->Member("state")->String() != "analyzing")
+                return result;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+    const auto unknown = temporary.path / "unknown.zip";
+    test::WriteZip(unknown, {{"stuff/readme.txt", "x"}});
+    CHECK(pick("1", other).Root().Member("error")->Member("message_id")->String() == "host.error.gameDataPackage");
+    CHECK(pick("1", unknown).Root().Member("error")->Member("message_id")->String() == "host.error.gameDataUnknown");
+    const auto own = temporary.path / "own.zip";
+    test::WriteZip(own, {{data + "files/a.sav", "picked"}, {data + "files/b.sav", "more"}});
+    const auto taken = pick("1", own);
+    const auto chosen = taken.Root().Member("result")->Member("summary");
+    CHECK(chosen->Member("picked_game_data")->Member("files")->UnsignedInteger() == 2);
+    CHECK(chosen->Member("game_data")->Member("files")->UnsignedInteger() == 1);
+    const auto dropped = call("library.game_data_pick", R"({"job":"1"})");
+    CHECK(dropped.Root().Member("result")->Member("summary")->Member("picked_game_data")->IsNull());
     const auto imported =
         settle("library.job.poll", call("library.import", R"({"job":"1","new_instance":true,"game_data":true})"));
     REQUIRE(state(imported) == "imported");
@@ -344,6 +367,21 @@ TEST_CASE("GUI RPC moves game data in with a game, out to a file the user names,
     CHECK(state(refused) == "failed");
     CHECK(refused.Root().Member("result")->Member("failure")->Member("id")->String() == "host.error.gameDataPackage");
     CHECK(content() == "played");
+
+    // A plain APK takes the game data picked beside it.
+    const auto plain = temporary.path / "game.apk";
+    std::ofstream(plain, std::ios::binary)
+        .write(reinterpret_cast<const char*>(apk.data()), static_cast<std::streamsize>(apk.size()));
+    REQUIRE(state(settle("library.job.poll", call("library.analyze", "{\"path\":" + path_param(plain) + "}"))) ==
+            "ready");
+    REQUIRE(state(pick("2", own)) == "ready");
+    const auto second =
+        settle("library.job.poll", call("library.import", R"({"job":"2","new_instance":true,"game_data":true})"));
+    REQUIRE(state(second) == "imported");
+    const auto id2 = std::string(*second.Root().Member("result")->Member("installation_id")->String());
+    std::ifstream input(LibraryStoragePath(store.EntriesRoot() / id2) / "data/files/a.sav", std::ios::binary);
+    CHECK(std::string(std::istreambuf_iterator<char>(input), {}) == "picked");
+    input.close();
     // Only the lock files stay behind.
     for (const auto& left : std::filesystem::directory_iterator(store.Root() / "import-staging"))
         CHECK(left.path().extension() == ".lock");

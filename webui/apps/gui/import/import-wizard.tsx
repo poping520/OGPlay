@@ -4,7 +4,7 @@ import { apkTargetTags, archivePreview, describeData, formatBytes, guestPathErro
 import { MountField } from './mount-preview';
 import { gameName, t, uiText } from '../shared/i18n';
 import { has } from '../shared/features';
-import { describeGameData, takesGameData } from '../library/game-data';
+import { describeGameData, fromTitanium, gameDataNames, gameDataSource, takesGameData } from '../library/game-data';
 import { DialogHead, Part, SectionTitle } from '../library/dialog-parts';
 import { Switch } from '../../../packages/ui-kit/switch';
 import { Glyph } from '../../../packages/ui-kit/glyph';
@@ -46,6 +46,8 @@ export function ImportWizard({ file, defaultExternal = '', onClose, onImported }
   const [usePreset, setUsePreset] = useState(true);
   // Null follows the target: game data is taken unless the target has data of its own.
   const [gameDataChoice, setGameDataChoice] = useState<boolean | null>(null);
+  // What the user picked as game data, as they know it; what is in it is the job's.
+  const [gameDataLabel, setGameDataLabel] = useState('');
   // Touch layout: data copied so far, and the data pack's details as last folded or unfolded by the user.
   const [percent, setPercent] = useState<number | null>(null);
   const [dataOpen, setDataOpen] = useState<boolean | null>(null);
@@ -166,13 +168,29 @@ export function ImportWizard({ file, defaultExternal = '', onClose, onImported }
       setDataPack(null); setExtras([]); setGuestEdited(false); setExternalMode('copy'); setDataOpen(null);
     });
   }
+  // The host reads the pick for the analyzed package; one it cannot take leaves the job as it was.
+  async function pickGameData(kind: 'game_data' | 'game_data_directory') {
+    await run(async () => {
+      const picked = await pickSource(kind);
+      if (!picked) return;
+      setStage(t('gameData.reading'));
+      try {
+        setJob(await poll(await rpc<ImportJob>('library.game_data_pick', { job: activeJob.current, path: picked.path })));
+        setGameDataLabel(picked.label);
+      } finally { if (!disposed.current) setStage(''); }
+    });
+  }
+  const clearGameData = () => run(async () => { setJob(await rpc<ImportJob>('library.game_data_pick', { job: activeJob.current })); });
   const existing = summary?.existing ?? [];
   const target = targetOverride ?? existing[0]?.installation_id ?? NEW_INSTANCE;
   const replacing = existing.length > 0 && target !== NEW_INSTANCE;
   const preset = summary ? importPreset(summary, replacing ? target : null) : null;
-  // The host gives the picked data pack's game data, else the APK archive's; without a pack only the latter is left.
-  const gameData = dataPack ? dataPack.game_data : summary?.game_data;
-  const useGameData = !!gameData && (gameDataChoice ?? takesGameData(summary!, replacing));
+  // Picked on its own it is taken; else the host gives the picked data pack's, else the APK archive's, and there is a choice.
+  const pickedGameData = summary?.picked_game_data;
+  const gameData = pickedGameData ?? (dataPack ? dataPack.game_data : summary?.game_data);
+  const useGameData = !!pickedGameData || !!gameData && (gameDataChoice ?? takesGameData(summary!, replacing));
+  // Whether an overwrite, chosen or not yet, would also replace the game's data.
+  const replacesSaves = !!pickedGameData || !!gameData && gameDataChoice === true;
   const canImport = summary && job?.state === 'ready' && !guestError &&
     (!dataPack || !!dataPack.data || extras.length > 0);
   // What the host made of the picked data pack, shown above its mount.
@@ -206,10 +224,30 @@ export function ImportWizard({ file, defaultExternal = '', onClose, onImported }
     <label class="iw-switch"><span><b>{preset.label}</b><small>{t('import.useDevicePreset')}</small></span>
       <Switch on={usePreset} disabled={busy} onChange={setUsePreset} /></label>
   </section>;
-  const gameDataSection = gameData && <section class="iw-data iw-preset">
-    <SectionTitle glyph="save" title={t('gameData.found')} note={describeGameData(gameData)} />
-    <label class="iw-switch"><span><b>{t('gameData.importWithGame')}</b><small>{t(replacing || summary!.saves_kept ? 'gameData.importOverExisting' : 'gameData.importWithGameHint')}</small></span>
-      <Switch on={useGameData} disabled={busy} onChange={setGameDataChoice} /></label>
+  const gameDataContents = gameData ? gameDataNames(gameData) : { names: [], more: 0 };
+  const overwritesGameData = replacing || !!summary?.saves_kept;
+  const gameDataTag = gameData && fromTitanium(gameData, pickedGameData ? gameDataLabel : '') ? t('gameData.titanium') : '';
+  const gameDataFacts = gameData && <dl class="gd-facts">
+    {(gameData.archive || !pickedGameData) && <><dt>{t('gameData.source')}</dt><dd title={gameData.archive || gameData.root}>{gameDataSource(gameData)}</dd></>}
+    <dt>{t('gameData.contents')}</dt><dd>{gameDataContents.names.map(name => <span key={name}>{name}</span>)}
+      {gameDataContents.more > 0 && <small>{t('gameData.moreEntries', { n: gameDataContents.more })}</small>}</dd>
+  </dl>;
+  const gameDataSection = <section class="iw-data iw-preset">
+    {!gameData ? <Part row glyph="save" name={t('settings.game.gameData')} actions={<>
+      <button disabled={busy} onClick={() => void pickGameData('game_data_directory')}>{t('import.chooseFolder')}</button>
+      <button disabled={busy} onClick={() => void pickGameData('game_data')}>{t('import.chooseArchive')}</button>
+    </>}><p class="gd-text">{t('gameData.pickHint')}</p></Part>
+      : <SectionTitle glyph="save" title={t(pickedGameData ? 'settings.game.gameData' : 'gameData.found')} tag={gameDataTag} note={describeGameData(gameData)} />}
+    {pickedGameData && <div class="iw-pick">
+      <span class="iw-host" title={gameDataLabel}><span><bdi>{gameDataLabel}</bdi></span></span>
+      <button disabled={busy} onClick={() => void clearGameData()}>{t('import.clear')}</button>
+    </div>}
+    {gameData && <div class="gd-card">
+      {!pickedGameData && <label class="iw-switch"><span><b>{t('gameData.importWithGame')}</b><small>{t(overwritesGameData ? 'gameData.importOverExisting' : 'gameData.importWithGameHint')}</small></span>
+        <Switch on={useGameData} disabled={busy} onChange={setGameDataChoice} /></label>}
+      {gameDataFacts}
+    </div>}
+    {pickedGameData && overwritesGameData && <p class="gd-text warn">{t('gameData.importOverExisting')}</p>}
   </section>;
   // Arrow keys move between the options and choose as they go, as in any radio group.
   const chooseByArrow = (event: KeyboardEvent) => {
@@ -283,7 +321,7 @@ export function ImportWizard({ file, defaultExternal = '', onClose, onImported }
                 class={target === item.installation_id ? 'on' : ''} disabled={busy} onClick={() => setTarget(item.installation_id)}>
                 <span><b>{t('import.replaceInstance', { name: gameName(item) })}</b>
                   <small class={change.older ? 'iw-version warn' : 'iw-version'}>{change.text}</small>
-                  <small>{t(withData ? 'import.keepSavesReplaceData' : 'import.keepAllReplaceApk')}</small>
+                  <small>{t(replacesSaves ? 'import.keepSettingsReplaceSaves' : withData ? 'import.keepSavesReplaceData' : 'import.keepAllReplaceApk')}</small>
                 </span></button>;
             })}
             <button role="radio" aria-checked={target === NEW_INSTANCE} class={target === NEW_INSTANCE ? 'on' : ''} disabled={busy}

@@ -1,10 +1,9 @@
-import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { Glyph, type GlyphName } from '../../../packages/ui-kit/glyph';
 import { rpc, type LibraryItem } from '../shared/rpc';
 import { t, uiText } from '../shared/i18n';
 import { formatBytes, pause, pickSource } from '../import/import';
 import { describeGameData, gameDataPlace, gameDataWarnings, gameDataWorking, type GameDataCandidate, type GameDataItem, type GameDataJob, type GameDataListing } from './game-data';
+import { Part, SectionTitle, Warning } from './dialog-parts';
 
 const SHOWN = 12;
 
@@ -19,14 +18,6 @@ function Entries({ items, count, open, disabled }: { items: GameDataItem[]; coun
     {!all && !open && items.length > SHOWN && <li><button onClick={() => setAll(true)}>{t('gameData.showAll', { n: count })}</button></li>}
     {(all || open) && count > items.length && <li><span>{t('gameData.moreEntries', { n: count - items.length })}</span></li>}
   </ul>;
-}
-
-/** One thing the dialog can do: its glyph beside its name, what it does and its buttons. */
-function Part({ glyph, name, actions, children }: { glyph: GlyphName; name: string; actions: ComponentChildren; children: ComponentChildren }) {
-  return <section class="gd-part">
-    <span class="gd-ic"><Glyph name={glyph} /></span>
-    <div><b>{name}</b>{children}<div class="gd-links">{actions}</div></div>
-  </section>;
 }
 
 /** Exports one game's data, imports other data over it and undoes that. `onDone` refreshes the library after its data changed. */
@@ -145,7 +136,7 @@ export function GameDataDialog({ item, onDone, onClose }: {
       </Part>
       {review && <>
         <section class="iw-data">
-          <div class="iw-title"><b>{t('gameData.found')}</b><small>{listing ? t('gameData.chooseRoot') : candidate ? describeGameData(candidate) : ''}</small></div>
+          <SectionTitle glyph="save" title={t('gameData.found')} note={listing ? t('gameData.chooseRoot') : candidate ? describeGameData(candidate) : ''} />
           {!listing && candidates.length > 1 && <div class="iw-choices" role="radiogroup" aria-label={t('gameData.found')}>{candidates.map((value, index) =>
             <button key={index} role="radio" aria-checked={index === chosen} class={index === chosen ? 'on' : ''} disabled={busy}
               onClick={() => { setChosen(index); setAccepted(false); }}><code>{gameDataPlace(value) || label}</code><small>{formatBytes(value.bytes)}</small></button>)}</div>}
@@ -173,7 +164,7 @@ export function GameDataDialog({ item, onDone, onClose }: {
           : <p key={warning.text} class="gd-text warn">{warning.text}</p>)}
         {candidate?.identity && <label class="iw-check gd-plain"><input type="checkbox" checked={identity} disabled={busy} onChange={event => setIdentity(event.currentTarget.checked)} />
           <span>{t('gameData.identity')}<small>{t('gameData.identityHint')}</small></span></label>}
-        <p class="rg-warn"><b>{t('gameData.replacesAll')}</b>{t('gameData.replacesAllHint')}</p>
+        <Warning title={t('gameData.replacesAll')} text={t('gameData.replacesAllHint')} />
       </>}
       {undoable && !review && <Part glyph="undo" name={t('gameData.undoTitle')} actions={undoing
         ? <><button disabled={busy} onClick={() => setUndoing(false)}>{t('common.cancel')}</button>

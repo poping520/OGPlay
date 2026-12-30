@@ -375,17 +375,17 @@ function GameSheet({ launcher, game, close, start, settings, view, info, stop }:
   const then = (action: () => void) => () => { close(); action(); };
   return <Sheet title={game.display_name} onClose={close}>
     {game.running ? <>
-      <SheetItem label={t('library.running.back')} disabled={busy} onClick={then(() => start(game))} />
-      <SheetItem label={t('library.running.close')} note={t('library.running.unsavedLost')} danger disabled={busy} onClick={then(() => stop(game))} />
-    </> : <SheetItem label={t('library.play')} disabled={busy || !game.can_launch} note={game.can_launch ? undefined : statusDetail(game)} onClick={then(() => start(game))} />}
-    <SheetItem label={t('common.gameSettings')} note={t('common.appliesNextLaunch')} disabled={busy || importing} onClick={then(() => settings(game))} />
-    {view && <SheetItem label={t('library.viewCartridge')} note={t('library.viewCartridgeHint')} onClick={then(() => view(game))} />}
-    <SheetItem label={t('common.installInfo')} onClick={then(() => info(game))} />
-    <SheetItem label={t('library.diagnostics.title')} note={t('library.diagnostics.hint')} onClick={then(() => launcher.setDiagnosing(game.installation_id))} />
-    <SheetItem label={t('gameData.menu')} note={t('gameData.menuHint')} disabled={busy || importing || game.running}
+      <SheetItem glyph="play" label={t('library.running.back')} disabled={busy} onClick={then(() => start(game))} />
+      <SheetItem glyph="stop" label={t('library.running.close')} note={t('library.running.unsavedLost')} danger disabled={busy} onClick={then(() => stop(game))} />
+    </> : <SheetItem glyph="play" label={t('library.play')} disabled={busy || !game.can_launch} note={game.can_launch ? undefined : statusDetail(game)} onClick={then(() => start(game))} />}
+    <SheetItem glyph="settings" label={t('common.gameSettings')} note={t('common.appliesNextLaunch')} disabled={busy || importing} onClick={then(() => settings(game))} />
+    {view && <SheetItem glyph="cartridge" label={t('library.viewCartridge')} note={t('library.viewCartridgeHint')} onClick={then(() => view(game))} />}
+    <SheetItem glyph="info" label={t('common.installInfo')} onClick={then(() => info(game))} />
+    <SheetItem glyph="diagnostics" label={t('library.diagnostics.title')} note={t('library.diagnostics.hint')} onClick={then(() => launcher.setDiagnosing(game.installation_id))} />
+    <SheetItem glyph="transfer" label={t('gameData.menu')} note={t('gameData.menuHint')} disabled={busy || importing || game.running}
       onClick={then(() => launcher.setGameData(game))} />
-    <SheetItem label={t('common.clearGameData')} note={t('library.clearDataHint')} danger disabled={busy || importing || game.running}
+    <SheetItem glyph="erase" label={t('common.clearGameData')} note={t('library.clearDataHint')} danger disabled={busy || importing || game.running}
       onClick={then(() => launcher.setClearing(game))} />
-    <SheetItem label={t('common.deleteGame')} note={t('library.savesDeletedOnDelete')} danger disabled={busy || importing || game.running} onClick={then(() => launcher.requestRemoval(game))} />
+    <SheetItem glyph="trash" label={t('common.deleteGame')} note={t('library.savesDeletedOnDelete')} danger disabled={busy || importing || game.running} onClick={then(() => launcher.requestRemoval(game))} />
   </Sheet>;
 }

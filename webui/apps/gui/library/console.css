@@ -59,10 +59,12 @@
 .cta { display: flex; align-items: center; gap: 12px; margin-top: clamp(18px, 3vh, 28px); }
 .menu { position: absolute; left: 0; bottom: calc(100% + 10px); z-index: 10; min-width: 220px; padding: 6px; border-radius: 16px; background: rgba(20,26,42,.96);
   border: 1px solid var(--line); box-shadow: 0 20px 50px rgba(0,0,0,.5); backdrop-filter: blur(16px); animation: rise .18s cubic-bezier(.2,.8,.2,1); }
-.console .menu button { display: block; width: 100%; padding: 9px 12px; border-radius: 10px; text-align: left; font-weight: 800; font-size: 13px; }
+.console .menu button { display: flex; align-items: center; gap: 12px; width: 100%; padding: 9px 12px; border-radius: 10px; text-align: left; font-weight: 800; font-size: 13px; }
 .console .menu button:hover:not(:disabled) { background: var(--glass2); }
 .console .menu button:disabled { opacity: .4; cursor: not-allowed; }
 .console .menu button.danger { color: #ffb4ae; }
+.menu button .glyph { width: 18px; height: 18px; color: var(--soft); }
+.menu button.danger .glyph { color: inherit; }
 .console .menu small { display: block; margin-top: 1px; color: var(--muted); font-size: 11px; font-weight: 700; }
 .menu hr { margin: 6px 4px; border: 0; border-top: 1px solid var(--line); }
 .showcase { position: relative; height: clamp(250px, 50vh, 470px); display: grid; place-items: center; perspective: 1500px; }

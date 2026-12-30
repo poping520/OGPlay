@@ -5,6 +5,7 @@ import { MountField } from './mount-preview';
 import { gameName, t, uiText } from '../shared/i18n';
 import { has } from '../shared/features';
 import { describeGameData, takesGameData } from '../library/game-data';
+import { DialogHead, Part, SectionTitle } from '../library/dialog-parts';
 import { Switch } from '../../../packages/ui-kit/switch';
 import { Glyph } from '../../../packages/ui-kit/glyph';
 
@@ -184,7 +185,7 @@ export function ImportWizard({ file, defaultExternal = '', onClose, onImported }
     return ['', t('import.packageFolderFound', { package: pack.package })];
   };
   const extrasList = (from: ArchiveData, caption: string) => from.extras.length > 0 && <div class="iw-extras">
-    <div class="iw-title"><b>{t('import.otherContents')}</b><small>{t(caption)}</small></div>
+    <SectionTitle glyph="folder" title={t('import.otherContents')} note={t(caption)} />
     {from.extras.map(extra => <label key={extra.name} class="iw-check">
       <input type="checkbox" checked={extras.includes(extra.name)} disabled={busy}
         onChange={event => { const on = event.currentTarget.checked; setExtras(list => on ? [...list, extra.name] : list.filter(name => name !== extra.name)); }} />
@@ -194,19 +195,19 @@ export function ImportWizard({ file, defaultExternal = '', onClose, onImported }
   const led = error || job?.state === 'failed' ? 'danger' : committing || busy ? 'running' : summary ? 'ready' : '';
   const sourceName = label.split(/[\\/]/).pop();
   const apkChoices = archive && archive.apks.length > 1 && <>
-    <div class="iw-title"><b>{t('import.package')}</b><small>{t('import.archiveApkCount', { n: archive.apks.length })}</small></div>
+    <SectionTitle glyph="file" title={t('import.package')} note={t('import.archiveApkCount', { n: archive.apks.length })} />
     <div class="iw-choices" role="radiogroup" aria-label={t('import.chooseImportApk')}>{archive.apks.map(item =>
       <button key={item.path} role="radio" aria-checked={item.path === archive.apk} class={item.path === archive.apk ? 'on' : ''} disabled={busy}
         onClick={() => { if (item.path !== archive.apk) void chooseApk(item.path); }}>
         <code>{item.path}</code><small>{formatBytes(item.size)}</small></button>)}</div>
   </>;
   const presetSection = preset && <section class="iw-data iw-preset">
-    <div class="iw-title"><b>{t('setting.device_preset.label')}</b><small>{t('devicePreset.madeForTegra')}</small></div>
+    <SectionTitle glyph="device" title={t('setting.device_preset.label')} note={t('devicePreset.madeForTegra')} />
     <label class="iw-switch"><span><b>{preset.label}</b><small>{t('import.useDevicePreset')}</small></span>
       <Switch on={usePreset} disabled={busy} onChange={setUsePreset} /></label>
   </section>;
   const gameDataSection = gameData && <section class="iw-data iw-preset">
-    <div class="iw-title"><b>{t('gameData.found')}</b><small>{describeGameData(gameData)}</small></div>
+    <SectionTitle glyph="save" title={t('gameData.found')} note={describeGameData(gameData)} />
     <label class="iw-switch"><span><b>{t('gameData.importWithGame')}</b><small>{t(replacing || summary!.saves_kept ? 'gameData.importOverExisting' : 'gameData.importWithGameHint')}</small></span>
       <Switch on={useGameData} disabled={busy} onChange={setGameDataChoice} /></label>
   </section>;
@@ -255,7 +256,7 @@ export function ImportWizard({ file, defaultExternal = '', onClose, onImported }
   const [tone, note] = dataPack ? packNote(dataPack) : ['', t(archive?.data ? 'import.foundInArchive' : 'import.noDataInArchive')];
   const open = !__OGPLAY_PHONE__ || !!guestError || (dataOpen ?? (!existing.length || !!tone || !plan?.data || plan.extras.length > 0));
   return <dialog ref={dialog} tabIndex={-1} class="import-wizard" aria-label={t('common.importGame')} onCancel={event => { event.preventDefault(); void close(); }}>
-    <header class="iw-head"><h2>{t('common.importGame')}</h2></header>
+    <DialogHead glyph="import" title={t('common.importGame')} />
     <div class="iw-body">
       <div class="iw-card">
         {summary && <section class="iw-game">
@@ -274,7 +275,7 @@ export function ImportWizard({ file, defaultExternal = '', onClose, onImported }
       {summary && <>
         {apkChoices && <section class="iw-data">{apkChoices}</section>}
         {existing.length > 0 && <section class="iw-data iw-target">
-          <div class="iw-title"><b>{t('import.target')}</b><small>{t('import.targetHint', { n: existing.length })}</small></div>
+          <SectionTitle glyph="copies" title={t('import.target')} note={t('import.targetHint', { n: existing.length })} />
           <div class="iw-choices" role="radiogroup" aria-label={t('import.target')} onKeyDown={chooseByArrow}>
             {existing.map(item => {
               const change = versionChange(item, summary);
@@ -290,16 +291,15 @@ export function ImportWizard({ file, defaultExternal = '', onClose, onImported }
           </div>
         </section>}
         <section class="iw-data">
-          <div class="iw-title"><b>{t('common.dataPack')}</b>{!plan && <small>{t(archive ? 'import.noDataInArchive' : 'import.noneChosen')}</small>}</div>
-          {!archiveData && (dataPack
-            ? <div class="iw-pick">
-              <span class="iw-host" title={chosenLabel}><span><bdi>{chosenLabel}</bdi></span></span>
-              <button disabled={busy} onClick={() => void clearData()}>{t('import.clear')}</button>
-            </div>
-            : <div class="iw-pick iw-sources">
+          {plan ? <SectionTitle glyph="box" title={t('common.dataPack')} />
+            : <Part row glyph="box" name={t('common.dataPack')} actions={<>
               <button disabled={busy} onClick={() => void pickData('directory')}>{t('import.chooseFolder')}</button>
               <button disabled={busy} onClick={() => void pickData('file')}>{t('import.chooseArchive')}</button>
-            </div>)}
+            </>}><p class="gd-text">{t(archive ? 'import.noDataInArchive' : 'import.noneChosen')}</p></Part>}
+          {dataPack && <div class="iw-pick">
+            <span class="iw-host" title={chosenLabel}><span><bdi>{chosenLabel}</bdi></span></span>
+            <button disabled={busy} onClick={() => void clearData()}>{t('import.clear')}</button>
+          </div>}
           {plan ? <>
             <div class="iw-pack">
               {__OGPLAY_PHONE__

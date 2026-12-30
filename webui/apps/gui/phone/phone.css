@@ -171,10 +171,8 @@
 :root[data-layout="phone"] dialog[class="import-wizard"] .iw-title b { font-size: 16px; }
 :root[data-layout="phone"] dialog[class="import-wizard"] .iw-pick { background: var(--glass); }
 :root[data-layout="phone"] dialog[class="import-wizard"] .iw-pick button { height: 38px; }
-:root[data-layout="phone"] dialog[class="import-wizard"] .iw-sources { gap: 8px; height: auto; padding: 0; background: none; }
-:root[data-layout="phone"] dialog[class="import-wizard"] .iw-sources button { flex: 1; height: 46px; background: var(--glass); font-size: 14px; }
 :root[data-layout="phone"] dialog[class="import-wizard"] .iw-choices { gap: 8px; margin: 10px 0 0; }
-:root[data-layout="phone"] dialog[class="import-wizard"] .iw-choices button { align-items: flex-start; gap: 12px; padding: 13px 16px 13px 14px; border-radius: 16px; background: var(--glass); }
+:root[data-layout="phone"] dialog[class="import-wizard"] .iw-choices button { gap: 12px; padding: 13px 16px 13px 14px; border-radius: 16px; background: var(--glass); }
 :root[data-layout="phone"] dialog[class="import-wizard"] .iw-target .iw-choices b { font-size: 15px; line-height: 20px; }
 :root[data-layout="phone"] dialog[class="import-wizard"] .iw-target .iw-choices small { font-size: 13px; line-height: 1.45; }
 /* the data pack is one card: its result in a row, then the mount position heading the files that appear there */
@@ -188,6 +186,9 @@
 :root[data-layout="phone"] dialog[class="import-wizard"] .iw-fold[aria-expanded="true"] .glyph { transform: rotate(180deg); }
 /* game data: buttons share the card's width at touch height */
 .gd-head { margin-bottom: 6px; }
+:root[data-layout="phone"] dialog[class="import-wizard"] .iw-mark { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 10px; }
+:root[data-layout="phone"] dialog[class="import-wizard"] .iw-mark small { grid-column: 2; }
+:root[data-layout="phone"] .gd-part.gd-row > .gd-links { flex: 1 1 100%; margin-left: 54px; }
 :root[data-layout="phone"] .gd-part .gd-links button { flex: 1; height: 44px; padding: 0 12px; font-size: 14px; }
 .iw-place { padding: 2px 16px 14px; border-top: 1px solid var(--line); }
 .iw-place-head { display: flex; align-items: center; min-height: 40px; color: var(--soft); font-size: 13px; font-weight: 600; }
@@ -229,7 +230,10 @@
 :root .ph-item small { display: block; margin-top: 2px; color: var(--muted); font-size: 12.5px; font-weight: 600; line-height: 1.4; }
 .ph-item.danger b { color: #ffb4ae; }
 .ph-item[aria-checked=true] b { color: var(--accent); }
-.ph-item .glyph { width: 20px; height: 20px; color: var(--accent); stroke-width: 2.6; }
+.ph-item .glyph { width: 22px; height: 22px; color: var(--soft); }
+.ph-item.danger .glyph { color: #ffb4ae; }
+.ph-check { display: flex; flex: none; }
+.ph-item .ph-check .glyph { width: 20px; height: 20px; color: var(--accent); stroke-width: 2.6; }
 :root[data-layout="phone"] .ph-sheet .ph-item:disabled { opacity: .4; }
 
 /* settings (settings-ui.tsx PhoneFrame): group list, then one group's rows; wide controls go under their label */

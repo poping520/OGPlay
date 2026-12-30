@@ -172,7 +172,7 @@
 
 /* import wizard: same pills, fields and segments as the settings pages */
 .console dialog.import-wizard { width: min(640px, calc(100vw - 48px)); max-height: calc(100vh - 48px); overflow-y: auto; padding: 26px 28px 22px; scrollbar-width: thin; }
-.import-wizard .iw-head { display: flex; align-items: center; gap: 16px; }
+.import-wizard .iw-head { display: flex; align-items: center; gap: 14px; }
 .import-wizard .iw-head h2 { font-size: 20px; font-weight: 900; }
 .import-wizard .iw-stage { display: inline-flex; align-items: center; gap: 8px; min-width: 0; margin-left: auto; padding: 5px 12px; border-radius: 999px; background: var(--glass);
   color: var(--soft); font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -193,6 +193,7 @@
 .iw-title { display: flex; align-items: baseline; gap: 10px; }
 .iw-title b { flex: none; font-size: 15px; font-weight: 900; }
 .iw-title small { color: var(--soft); font-size: 13px; font-weight: 500; }
+.iw-title .glyph { align-self: flex-start; width: 18px; height: 18px; margin: 2px -2px 0 0; color: var(--accent); }
 .iw-pick { display: flex; align-items: center; gap: 6px; height: 44px; margin-top: 10px; padding: 0 5px 0 16px; border-radius: 999px; background: rgba(0,0,0,.28); }
 .iw-host { flex: 1; min-width: 0; color: var(--accent); font: 13px var(--code); }
 .iw-host.empty { color: var(--soft); font: 500 13px var(--font); }
@@ -223,7 +224,7 @@
 .import-wizard .iw-check input { flex: none; width: auto; margin: 3px 0 0; accent-color: var(--accent); }
 /* one of several: a card each with a radio mark, filled in the accent when chosen */
 .iw-choices { display: grid; gap: 6px; margin: 10px 0 0; }
-.console .import-wizard .iw-choices button { display: flex; align-items: flex-start; gap: 12px; height: auto; margin: 0; padding: 11px 16px 11px 14px; border: 1px solid transparent;
+.console .import-wizard .iw-choices button { display: flex; align-items: center; gap: 12px; height: auto; margin: 0; padding: 11px 16px 11px 14px; border: 1px solid transparent;
   border-radius: 12px; background: var(--glass); text-align: left; white-space: normal; }
 .import-wizard .iw-choices button::before { content: ""; flex: none; box-sizing: border-box; width: 20px; height: 20px; border: 2px solid var(--muted); border-radius: 50%; }
 .import-wizard .iw-choices button.on::before { border: 6px solid var(--accent); }
@@ -277,10 +278,16 @@
 .import-wizard .gd-part .iw-file { margin-top: 4px; }
 .gd-ic { display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: 12px; background: var(--glass2); color: var(--accent); }
 .gd-ic .glyph { width: 21px; height: 21px; }
+.gd-ic.danger { background: rgba(255,90,82,.16); color: #ff8a83; }
+/* text on the left, buttons at the far end; they wrap below it when there is no room */
+.gd-row { flex-wrap: wrap; align-items: center; margin-top: 0; }
+.gd-row > div:not(.gd-links) { flex: 1 1 160px; }
+.gd-part.gd-row > .gd-links { flex: 0 1 auto; margin-top: 0; }
 .gd-part .gd-links { margin-top: 14px; }
 .import-wizard .gd-part .gd-links button { border: 0; background: var(--glass2); }
 .import-wizard .gd-part .gd-links button:hover:not(:disabled) { background: rgba(255,255,255,.16); }
-.import-wizard .gd-part .gd-links button.danger { background: var(--danger); color: #fff; }
+.import-wizard .gd-part .gd-links button.danger { background: var(--danger); color: #2b0705; }
+.import-wizard .gd-part .gd-links button.danger:hover:not(:disabled) { background: #ff7a73; }
 .gd-text b { display: block; color: var(--ink); font-size: 15px; }
 .gd-text code { display: block; margin: 4px 0; color: var(--accent); overflow-wrap: anywhere; }
 .gd-place { margin: 8px 0 0; color: var(--accent); font: 13px var(--code); overflow-wrap: anywhere; }
@@ -305,7 +312,7 @@
 /* the import wizard in a desktop window: title and buttons stay put, the middle scrolls */
 [data-layout="console"] dialog[class="import-wizard"] { width: min(660px, calc(100vw - 48px)); padding: 0; overflow: hidden; }
 [data-layout="console"] dialog[class="import-wizard"][open] { display: flex; flex-direction: column; }
-[data-layout="console"] dialog[class="import-wizard"]:focus, .import-wizard .iw-body:focus { outline: none; }
+dialog.import-wizard:focus, .import-wizard .iw-body:focus { outline: none; }
 [data-layout="console"] dialog[class="import-wizard"] .iw-head { flex: none; padding: 24px 28px 16px; }
 [data-layout="console"] dialog[class="import-wizard"] .iw-head h2 { margin: 0; }
 [data-layout="console"] dialog[class="import-wizard"] .iw-body { flex: 0 1 auto; min-height: 0; padding: 0 28px 22px; overflow-y: auto; scrollbar-width: thin; }
@@ -324,7 +331,6 @@
 [data-layout="console"] dialog[class="import-wizard"] .iw-target .iw-choices small { font-size: 12.5px; line-height: 20px; }
 [data-layout="console"] dialog[class="import-wizard"] .iw-target .iw-choices small:not(.iw-version) { grid-column: 1 / -1; }
 [data-layout="console"] dialog[class="import-wizard"] .iw-pick { background: var(--glass); }
-[data-layout="console"] dialog[class="import-wizard"] .iw-sources { gap: 8px; height: auto; padding: 0; background: none; }
 [data-layout="console"] dialog[class="import-wizard"] .iw-pack { margin-top: 10px; }
 [data-layout="console"] dialog[class="import-wizard"] .iw-fold > span { display: flex; align-items: baseline; gap: 16px; padding: 11px 16px; }
 [data-layout="console"] dialog[class="import-wizard"] .iw-fold b { flex: 1; min-width: 0; font-size: 13px; font-weight: 700; overflow-wrap: anywhere; }
@@ -392,7 +398,8 @@
 .ii-usage { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
 .ii-usage.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .ii-usage > div { padding: 12px 16px; border-radius: 14px; background: var(--glass); }
-.ii-usage small { display: block; color: var(--soft); font-size: 13px; font-weight: 600; }
+.ii-usage small { display: flex; align-items: center; gap: 7px; color: var(--soft); font-size: 13px; font-weight: 600; }
+.ii-usage .glyph { width: 16px; height: 16px; color: var(--accent); }
 .ii-usage b { display: block; margin-top: 4px; color: var(--ink); font: 800 17px var(--code); font-variant-numeric: tabular-nums; }
 .ii-usage[aria-busy="true"] b { color: var(--muted); }
 /* directories: a card like the facts, labels in the facts' column and type; a clicked path wraps, unlike the dialog's buttons */
@@ -417,10 +424,10 @@
 /* remove game: what goes and what stays side by side, the saves opt-in turns red when ticked */
 .rg-scope { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 14px; }
 .rg-col { padding: 12px 16px; border-radius: 14px; background: var(--glass); }
-.rg-col small { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; font-weight: 800; }
-.rg-col small::before { content: ''; width: 7px; height: 7px; border-radius: 50%; }
-.rg-col.gone small::before { background: var(--danger); box-shadow: 0 0 8px var(--danger); }
-.rg-col.kept small::before { background: var(--ready); box-shadow: 0 0 8px var(--ready); }
+.rg-col small { display: flex; align-items: center; gap: 8px; color: var(--ink); font-size: 13px; font-weight: 900; }
+.rg-col .glyph { width: 20px; height: 20px; padding: 4px; border-radius: 50%; stroke-width: 3.4; }
+.rg-col.gone .glyph { background: rgba(255,90,82,.2); color: #ff8a83; }
+.rg-col.kept .glyph { background: rgba(61,220,132,.18); color: var(--ready); }
 .rg-col ul { margin: 8px 0 0; padding: 0; list-style: none; }
 .rg-col li { color: var(--soft); font-size: 13px; font-weight: 700; line-height: 1.85; }
 .rg-note { margin: 12px 4px 0; color: var(--soft); font-size: 12.5px; font-weight: 700; line-height: 1.6; }
@@ -430,8 +437,10 @@
 .rg-saves b { display: block; font-size: 14px; font-weight: 900; }
 .rg-saves small { display: block; margin-top: 2px; color: var(--muted); font-size: 12.5px; font-weight: 700; }
 .rg-saves.on small { color: #ffb4ae; }
-.rg-warn { margin: 14px 0 0; padding: 12px 16px; border: 1px solid rgba(255,90,82,.45); border-radius: 14px; background: rgba(255,90,82,.1); color: #ffb4ae;
+.rg-warn { display: flex; gap: 12px; margin: 14px 0 0; padding: 12px 16px; border: 1px solid rgba(255,90,82,.45); border-radius: 14px; background: rgba(255,90,82,.1); color: #ffb4ae;
   font-size: 12.5px; font-weight: 700; line-height: 1.6; }
+.rg-warn .glyph { width: 20px; height: 20px; margin-top: 1px; color: #ff8a83; }
+.import-wizard .rg-warn p { margin: 0; color: inherit; }
 .rg-warn b { display: block; color: var(--ink); font-size: 14px; font-weight: 900; }
 .console dialog button.danger { background: var(--danger); border-color: var(--danger); color: #2b0705; }
 .console dialog button.danger:hover:not(:disabled) { background: #ff7a73; border-color: #ff7a73; }

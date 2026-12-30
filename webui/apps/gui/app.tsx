@@ -182,17 +182,17 @@ export function App() {
   </div>;
   // The game's own entries: the 'common.more' menu, and its right-click menu after the actions.
   const menuEntries = (game: LibraryItem) => <>
-    {game.running && <button role="menuitem" disabled={busy || importing} onClick={() => openGameSettings(game)}>{t('common.gameSettings')}<small>{t('common.appliesNextLaunch')}</small></button>}
-    <button role="menuitem" disabled={!canView} onClick={openViewer}>{t('library.viewCartridge')}<small>{canView ? t('library.viewCartridgeHint') : t('cartridge.needs3d')}</small></button>
+    {game.running && <button role="menuitem" disabled={busy || importing} onClick={() => openGameSettings(game)}><Glyph name="settings" /><span>{t('common.gameSettings')}<small>{t('common.appliesNextLaunch')}</small></span></button>}
+    <button role="menuitem" disabled={!canView} onClick={openViewer}><Glyph name="cartridge" /><span>{t('library.viewCartridge')}<small>{canView ? t('library.viewCartridgeHint') : t('cartridge.needs3d')}</small></span></button>
     {/* One folder holds the game, its data and its logs. */}
     {has('open_directory') &&
-      <button role="menuitem" disabled={busy} onClick={() => { closeMenus(); void act('library.open_dir', game, 'game'); }}>{t('common.openGameFolder')}</button>}
-    <button role="menuitem" onClick={() => { closeMenus(); setInfoOpen(true); }}>{t('common.installInfo')}</button>
-    <button role="menuitem" onClick={() => { closeMenus(); launcher.setDiagnosing(game.installation_id); }}>{t('library.diagnostics.title')}<small>{t('library.diagnostics.hint')}</small></button>
+      <button role="menuitem" disabled={busy} onClick={() => { closeMenus(); void act('library.open_dir', game, 'game'); }}><Glyph name="folder" /><span>{t('common.openGameFolder')}</span></button>}
+    <button role="menuitem" onClick={() => { closeMenus(); setInfoOpen(true); }}><Glyph name="info" /><span>{t('common.installInfo')}</span></button>
+    <button role="menuitem" onClick={() => { closeMenus(); launcher.setDiagnosing(game.installation_id); }}><Glyph name="diagnostics" /><span>{t('library.diagnostics.title')}<small>{t('library.diagnostics.hint')}</small></span></button>
     <hr />
-    <button role="menuitem" disabled={busy || importing || game.running} title={game.running ? t('gameData.running') : undefined} onClick={() => { closeMenus(); launcher.setGameData(game); }}>{t('gameData.menu')}<small>{t('gameData.menuHint')}</small></button>
-      <button role="menuitem" class="danger" disabled={busy || importing || game.running} title={game.running ? t('library.clear.running') : undefined} onClick={() => { closeMenus(); setClearing(game); }}>{t('common.clearGameData')}<small>{t('library.clearDataHint')}</small></button>
-    <button role="menuitem" class="danger" disabled={busy || importing || game.running} title={game.running ? t('library.delete.running') : undefined} onClick={() => requestRemoval(game)}>{t('common.deleteGame')}<small>{t('library.savesDeletedOnDelete')}</small></button>
+    <button role="menuitem" disabled={busy || importing || game.running} title={game.running ? t('gameData.running') : undefined} onClick={() => { closeMenus(); launcher.setGameData(game); }}><Glyph name="transfer" /><span>{t('gameData.menu')}<small>{t('gameData.menuHint')}</small></span></button>
+    <button role="menuitem" class="danger" disabled={busy || importing || game.running} title={game.running ? t('library.clear.running') : undefined} onClick={() => { closeMenus(); setClearing(game); }}><Glyph name="erase" /><span>{t('common.clearGameData')}<small>{t('library.clearDataHint')}</small></span></button>
+    <button role="menuitem" class="danger" disabled={busy || importing || game.running} title={game.running ? t('library.delete.running') : undefined} onClick={() => requestRemoval(game)}><Glyph name="trash" /><span>{t('common.deleteGame')}<small>{t('library.savesDeletedOnDelete')}</small></span></button>
   </>;
   const moreMenu = (game: LibraryItem) => <div class="more">
     <button class="pill" aria-haspopup="menu" aria-expanded={menuOpen} onClick={() => setMenuOpen(open => !open)}><Key>…</Key>{t('common.more')}</button>
@@ -203,11 +203,11 @@ export function App() {
     const running = dashboards.find(value => value.installation_id === game.installation_id);
     return <ContextMenu x={x} y={y}>
       {game.running ? <>
-        {has('dashboard') && running?.port && <button role="menuitem" disabled={busy || running.status !== 'ready'} onClick={() => { closeMenus(); void act('dashboard.open', game); }}>{t('library.openDashboard')}</button>}
-        {has('key_editor') && <button role="menuitem" disabled={busy || running?.key_editor_status !== 'ready'} onClick={() => { closeMenus(); openControls(game); }}>{t('common.keySettings')}</button>}
+        {has('dashboard') && running?.port && <button role="menuitem" disabled={busy || running.status !== 'ready'} onClick={() => { closeMenus(); void act('dashboard.open', game); }}><Glyph name="dashboard" /><span>{t('library.openDashboard')}</span></button>}
+        {has('key_editor') && <button role="menuitem" disabled={busy || running?.key_editor_status !== 'ready'} onClick={() => { closeMenus(); openControls(game); }}><Glyph name="keys" /><span>{t('common.keySettings')}</span></button>}
       </> : <>
-        <button role="menuitem" disabled={busy || !game.can_launch} onClick={() => { closeMenus(); launch(game); }}>{t('library.play')}{!game.can_launch && <small>{statusDetail(game)}</small>}</button>
-        <button role="menuitem" disabled={busy || importing} onClick={() => openGameSettings(game)}>{t('common.gameSettings')}<small>{t('common.appliesNextLaunch')}</small></button>
+        <button role="menuitem" disabled={busy || !game.can_launch} onClick={() => { closeMenus(); launch(game); }}><Glyph name="play" /><span>{t('library.play')}{!game.can_launch && <small>{statusDetail(game)}</small>}</span></button>
+        <button role="menuitem" disabled={busy || importing} onClick={() => openGameSettings(game)}><Glyph name="settings" /><span>{t('common.gameSettings')}<small>{t('common.appliesNextLaunch')}</small></span></button>
       </>}
       {(!game.running || has('dashboard') || has('key_editor')) && <hr />}
       {menuEntries(game)}

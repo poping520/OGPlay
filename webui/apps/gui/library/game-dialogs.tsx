@@ -6,6 +6,8 @@ import { externalText, profileText, statuses, storageText, versionLabel } from '
 import { t } from '../shared/i18n';
 import { CopyPath, copyText } from '../shared/copy';
 import { FolderRows, relativePath, type FolderPlace } from '../shared/folders';
+import { Glyph } from '../../../packages/ui-kit/glyph';
+import { DialogHead, Warning } from './dialog-parts';
 
 // Dialogs about one library entry, in the import wizard's console look: the same head, game card and pill buttons.
 
@@ -62,8 +64,8 @@ export function InstallInfoDialog({ item, busy, openDir, onClose }: {
   }, [item.installation_id]);
   const measured = typeof storage === 'object' ? storage : undefined;
   return <dialog ref={dialog} class="import-wizard install-info" aria-label={t('common.installInfo')} onCancel={event => { event.preventDefault(); onClose(); }}>
-    <header class="iw-head"><h2>{t('common.installInfo')}</h2>
-      <span class="iw-stage"><i class={`led ${item.running ? 'running' : status.tone}`} />{t(item.running ? 'library.status.running' : status.label)}</span></header>
+    <DialogHead glyph="info" title={t('common.installInfo')}>
+      <span class="iw-stage"><i class={`led ${item.running ? 'running' : status.tone}`} />{t(item.running ? 'library.status.running' : status.label)}</span></DialogHead>
     <GameCard item={item}><div class="mono">{versionLabel(item)}</div>
       {(targets.length > 0 || profile) && <ul class="iw-tags">{targets.map(text => <li key={text}>{text}</li>)}
         {profile && <li title={profile.detail}>Profile · {profile.value}</li>}</ul>}</GameCard>
@@ -77,9 +79,9 @@ export function InstallInfoDialog({ item, busy, openDir, onClose }: {
       <dt>{t('library.info.importedAt')}</dt><dd title={item.imported_at ?? undefined}>{importedAt(item.imported_at)}</dd>
     </dl>
     <div class={`ii-usage ${hasExternal ? '' : 'two'}`} aria-busy={storage === undefined}>
-      <div><small>APK</small><b>{storageText(storage, measured?.apk_bytes, 'library.info.fileMissing')}</b></div>
-      {hasExternal && <div><small>{t('common.dataPack')}</small><b>{storageText(storage, measured?.external_bytes, 'library.info.directoryUnavailable')}</b></div>}
-      <div><small>{t('library.info.gameData')}</small><b>{storageText(storage, measured?.data_bytes, 'library.info.notCreated')}</b></div>
+      <div><small><Glyph name="file" />APK</small><b>{storageText(storage, measured?.apk_bytes, 'library.info.fileMissing')}</b></div>
+      {hasExternal && <div><small><Glyph name="box" />{t('common.dataPack')}</small><b>{storageText(storage, measured?.external_bytes, 'library.info.directoryUnavailable')}</b></div>}
+      <div><small><Glyph name="save" />{t('library.info.gameData')}</small><b>{storageText(storage, measured?.data_bytes, 'library.info.notCreated')}</b></div>
     </div>
     <FolderRows label={t('library.info.gameDirectory')} path={item.game_directory} busy={busy}
       open={openDir && (() => openDir('game'))}
@@ -112,7 +114,7 @@ export function DiagnosticsDialog({ item, canOpenLog, onClose }: { item: Library
     await rpc('library.open_issue', { installation_id: item.installation_id }).catch(fail);
   };
   return <dialog ref={dialog} tabIndex={-1} class="import-wizard diagnostics" aria-label={t('library.diagnostics.title')} onCancel={event => { event.preventDefault(); onClose(); }}>
-    <header class="iw-head"><h2>{t('library.diagnostics.title')}</h2></header>
+    <DialogHead glyph="diagnostics" title={t('library.diagnostics.title')} />
     <p class="dg-lead">{t('library.diagnostics.lead', { name: item.display_name })}</p>
     <div class="dg-box">
       <pre ref={text} class="dg-text" tabIndex={0} aria-busy={!report && !failure}>{report?.markdown ?? (failure ? '' : t('library.diagnostics.loading'))}</pre>
@@ -124,8 +126,8 @@ export function DiagnosticsDialog({ item, canOpenLog, onClose }: { item: Library
     <div class="modal-actions">
       {canOpenLog && <button onClick={() => void rpc('library.open_dir', { installation_id: item.installation_id, kind: 'log' }).catch(fail)}>{t('library.diagnostics.openLog')}</button>}
       <span class="iw-spacer" />
-      <button class="primary" disabled={!report} onClick={() => void openIssue()}>{t('library.diagnostics.openIssue')}</button>
       <button onClick={onClose}>{t('common.close')}</button>
+      <button class="primary" disabled={!report} onClick={() => void openIssue()}>{t('library.diagnostics.openIssue')}</button>
     </div>
   </dialog>;
 }
@@ -137,12 +139,12 @@ export function RemoveGameDialog({ item, busy, onConfirm, onClose }: {
   const dialog = useModal();
   const [saves, setSaves] = useState(true);
   return <dialog ref={dialog} class="import-wizard remove-game" aria-label={t('common.deleteGame')} onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
-    <header class="iw-head"><h2>{t('library.delete.confirmTitle', { name: item.display_name })}</h2></header>
+    <DialogHead glyph="trash" danger title={t('common.deleteGame')} />
     <GameCard item={item}><div class="mono">{item.installation_id}</div><ul class="iw-tags"><li>{versionLabel(item)}</li></ul></GameCard>
     <div class="rg-scope">
-      <div class="rg-col gone"><small>{t('library.delete.willDelete')}</small><ul>
+      <div class="rg-col gone"><small><Glyph name="cross" />{t('library.delete.willDelete')}</small><ul>
         <li>{t('library.delete.libraryApk')}</li><li>{t('library.delete.copiedDataPack')}</li><li>{t('library.delete.settingsAndLogs')}</li>{saves && <li>{t('library.delete.saves')}</li>}</ul></div>
-      <div class="rg-col kept"><small>{t('library.delete.kept')}</small><ul>
+      <div class="rg-col kept"><small><Glyph name="check" />{t('library.delete.kept')}</small><ul>
         <li>{t('library.delete.linkedData')}</li><li>{t('library.delete.originalApk')}</li>{!saves && <li>{t('library.delete.savesRestored')}</li>}</ul></div>
     </div>
     {item.builtin_demo && <p class="rg-note">{t('library.demoGameNote')}</p>}
@@ -165,15 +167,15 @@ export function ClearDataDialog({ item, busy, onConfirm, onExport, onClose }: {
 }) {
   const dialog = useModal();
   return <dialog ref={dialog} class="import-wizard remove-game" aria-label={t('common.clearGameData')} onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
-    <header class="iw-head"><h2>{t('library.clear.title', { name: item.display_name })}</h2></header>
+    <DialogHead glyph="erase" danger title={t('common.clearGameData')} />
     <GameCard item={item}><div class="mono">{item.installation_id}</div><ul class="iw-tags"><li>{versionLabel(item)}</li></ul></GameCard>
     <div class="rg-scope">
-      <div class="rg-col gone"><small>{t('library.clear.willClear')}</small><ul>
+      <div class="rg-col gone"><small><Glyph name="cross" />{t('library.clear.willClear')}</small><ul>
         <li>{t('library.clear.saves')}</li><li>{t('library.clear.inGameSettings')}</li><li>{t('library.clear.files')}</li></ul></div>
-      <div class="rg-col kept"><small>{t('library.delete.kept')}</small><ul>
+      <div class="rg-col kept"><small><Glyph name="check" />{t('library.delete.kept')}</small><ul>
         <li>{t('library.clear.gameAndData')}</li><li>{t('library.clear.settingsAndKeys')}</li><li>{t('library.clear.logs')}</li><li>{t('library.clear.deviceId')}</li></ul></div>
     </div>
-    <p class="rg-warn" role="alert"><b>{t('library.clear.irreversible')}</b>{t('library.clear.backupHint')}</p>
+    <Warning title={t('library.clear.irreversible')} text={t('library.clear.backupHint')} />
     <div class="modal-actions">
       <button autoFocus disabled={busy} onClick={onClose}>{t('common.cancel')}</button>
       <button disabled={busy || item.running} onClick={onExport}>{t('gameData.exportMenu')}</button>

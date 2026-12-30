@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # 默认打出普通版 .ipa（需自行重签）和 TrollStore/越狱版 .tipa。传 standard 或 trollstore 可单独打包。
+# TrollStore 版默认使用 Dynarmic，OGPLAY_IOS_TROLLSTORE_CPU=jit 改用 FastArm JIT，文件名带 -jit。
 # 测试版的 <版本> 形如 0.7.0-dev.57+b5b82aa5f（见 cmake/BuildVersion.cmake），Info.plist 始终只写纯数字 versionName。
 #
 # xcodebuild 不签名，随后用 codesign 自内向外签名：嵌入的 framework/dylib 只做 ad-hoc 签名，
@@ -24,6 +25,9 @@ case "$#:${1:-}" in
     1:standard|1:trollstore) variants=("$1") ;;
     *) fail "用法：$0 [standard|trollstore]" ;;
 esac
+trollstore_cpu="${OGPLAY_IOS_TROLLSTORE_CPU:-dynarmic}"
+[[ "$trollstore_cpu" == dynarmic || "$trollstore_cpu" == jit ]] ||
+    fail "OGPLAY_IOS_TROLLSTORE_CPU 只能是 dynarmic 或 jit"
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 for tool in cmake xcodebuild codesign zip ditto plutil; do
@@ -46,8 +50,9 @@ out_dir=$(cd "$out_dir" && pwd)
 package_ipa() {
     local variant=$1 cpu=fastarm suffix=.ipa
     if [[ "$variant" == trollstore ]]; then
-        cpu=dynarmic
+        cpu=$trollstore_cpu
         suffix=-trollstore.tipa
+        [[ "$cpu" == dynarmic ]] || suffix=-trollstore-$cpu.tipa
     fi
     local xcode_dir="$build_dir/xcode/$cpu"
     local built_app stage app item signed key ipa

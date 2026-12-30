@@ -17,6 +17,8 @@ val projectVersion = providers.exec {
     commandLine(cmake.path, "-DROOT=$repositoryRoot", "-P", repositoryRoot.resolve("cmake/BuildVersion.cmake").path)
 }.standardOutput.asText.get().trim()
 val projectVersionCode = versionProperties.getProperty("versionCode").toInt()
+val ogplayCpu = providers.gradleProperty("ogplayCpu").orElse("dynarmic").get()
+require(ogplayCpu in setOf("dynarmic", "jit")) { "ogplayCpu must be dynarmic or jit" }
 
 val stagedAssets = layout.buildDirectory.dir("generated/ogplay-assets").get().asFile
 val releaseSigningPropertiesFile = rootProject.projectDir.resolve("keystore/release-signing.properties")
@@ -48,6 +50,9 @@ android {
                     "-DOGPLAY_BUILD_TESTS=OFF",
                     "-DOGPLAY_RUNTIME_DATA_DIR=$stagedAssets/data",
                 )
+                if (ogplayCpu == "jit") {
+                    arguments += listOf("-DOGPLAY_USE_FASTARM=ON", "-DOGPLAY_FASTARM_JIT=ON")
+                }
                 targets += listOf("ogplay_android", "ogplay_launcher", "ogplay_stage_data")
             }
         }

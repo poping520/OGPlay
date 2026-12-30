@@ -9,7 +9,7 @@
 #include "ogplay/app/game_run.h"
 #include "launcher.h"
 
-#ifndef OGPLAY_USE_FASTARM
+#ifdef OGPLAY_IOS_JIT
 extern "C" int csops(pid_t, unsigned int, void*, size_t);
 #endif
 
@@ -20,7 +20,7 @@ void RunIosHostSelfTest(const std::filesystem::path& docs);
 #endif
 
 namespace {
-#ifndef OGPLAY_USE_FASTARM
+#ifdef OGPLAY_IOS_JIT
 bool JitReady() {
     constexpr uint32_t debugged = 0x10000000;
     uint32_t flags{};
@@ -46,7 +46,7 @@ UIWindow* Status(NSString* message) {
 }
 
 int RunSelectedGame(const ogplay::frontend::LaunchPlan& plan) {
-#ifndef OGPLAY_USE_FASTARM
+#ifdef OGPLAY_IOS_JIT
     if (!JitReady()) {
         UIWindow* status = Status(@"请在 TrollStore 中选择 OGPlay → Open with JIT");
         while (!JitReady() || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
@@ -56,9 +56,9 @@ int RunSelectedGame(const ogplay::frontend::LaunchPlan& plan) {
         }
         status.hidden = YES;
     }
-    NSLog(@"OGPlay starting game with Dynarmic");
+    NSLog(@"OGPlay starting game with " OGPLAY_IOS_JIT);
 #else
-    NSLog(@"OGPlay starting game with FastArm");
+    NSLog(@"OGPlay starting game with the FastArm interpreter");
 #endif
     const std::vector<std::string_view> args(plan.argv.begin(), plan.argv.end());
     auto options = ogplay::app::ParseGameRunArgs(args);

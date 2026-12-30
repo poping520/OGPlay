@@ -29,6 +29,12 @@
       "cacheVariables": { "OGPLAY_USE_FASTARM": "ON", "OGPLAY_ENABLE_DYNARMIC": "OFF" }
     },
     {
+      "name": "ios-fastarm-jit",
+      "inherits": "ios-fastarm",
+      "binaryDir": "${sourceDir}/ios/build/native/jit/Release",
+      "cacheVariables": { "OGPLAY_FASTARM_JIT": "ON" }
+    },
+    {
       "name": "base",
       "hidden": true,
       "generator": "Ninja",

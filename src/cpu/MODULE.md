@@ -25,8 +25,9 @@
 - `InterpreterCpu`：确定性逐指令后端；当前覆盖 A32/T32 标量算术、条件、控制流及
   word/byte 单次 load/store 基础集。
 - `guest_backend.h` 在编译期选定 `GuestCpu` 和 `GuestExecutionContext`，默认 Dynarmic，
-  Apple arm64 可用 `OGPLAY_USE_FASTARM=ON` 选择静态解释器。仅 macOS arm64 可再开
-  `OGPLAY_FASTARM_JIT=ON` 选择 JIT。无运行时探测或后端切换。
+  Apple arm64 可用 `OGPLAY_USE_FASTARM=ON` 选择静态解释器。macOS、Android 和 iOS arm64 同时开启
+  `OGPLAY_USE_FASTARM` 和 `OGPLAY_FASTARM_JIT` 选择 JIT。Android 不支持单选 FastArm 解释器，
+  选择 JIT 时不构建 Dynarmic。无运行时探测或后端切换。
 - `FastArmCpu` 每线程持有执行核、独占预约和小型取指页缓存。状态切换导入寄存器、
   CPSR、FPSCR、TPIDRURO，保留 FPEXC 和线程号，清除预约；仅切分预算不清除预约。
   适配器为 Bionic 启用可选 SDIV/UDIV。每条退休指令计一个 tick。数据异常始终精确；SVC 借用 live 寄存器，允许宿主调用期间进入嵌套 CPU。

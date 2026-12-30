@@ -4,7 +4,8 @@
 
 namespace fastarm {
 
-// macOS arm64 MAP_JIT storage. Each write window is local to the calling thread.
+// Platform storage for one JIT cache. The aliases may differ. Use BeginWrite/EndWrite
+// around each change and execute only through ExecuteAddress. OS failures throw std::system_error.
 [[nodiscard]] std::unique_ptr<CodeMemory> AllocateCode(std::size_t size);
 
 }  // namespace fastarm

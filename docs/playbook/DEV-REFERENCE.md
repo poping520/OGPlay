@@ -145,8 +145,8 @@ switch 或双后端（`OGPLAY_TEST_BACKENDS=all`、`--backend switch`、`--inter
 
 ### ARM 客体执行后端
 
-桌面默认使用 Dynarmic。Apple arm64 设 `-DOGPLAY_USE_FASTARM=ON` 选择 FastArm 解释器。
-`OGPLAY_FASTARM_JIT` 默认关闭，仅 macOS arm64 且已选 FastArm 时可开启。两个选项均在配置期生效，
+桌面和 Android 默认使用 Dynarmic。Apple arm64 设 `-DOGPLAY_USE_FASTARM=ON` 选择 FastArm 解释器。
+`OGPLAY_FASTARM_JIT` 默认关闭，仅 macOS、Android 和 iOS arm64 且已选 FastArm 时可开启。两个选项均在配置期生效，
 与 DexVM 的 threaded/switch 选择独立。解释器及普通 iOS 包不链接 `fastarm_jit`。
 
 ```sh
@@ -154,6 +154,26 @@ cmake -S . -B build/jit-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DOGPLAY_BUI
   -DOGPLAY_USE_FASTARM=ON -DOGPLAY_FASTARM_JIT=ON
 cmake --build build/jit-release --target ogplay-cli
 ```
+
+Android 应用从仓库根目录构建。省略 `-PogplayCpu` 或指定 `dynarmic` 沿用默认构建参数。
+`jit` 同时传入上面两个 ON 选项，Android 只开 `OGPLAY_USE_FASTARM` 会在配置时失败。
+
+```sh
+(cd android && ./gradlew :app:assembleRelease)
+(cd android && ./gradlew :app:assembleRelease -PogplayCpu=jit)
+```
+
+两个 APK 使用同一输出路径，需对照时先复制第一份。独立测试与 bench 使用 NDK 静态 STL，
+包含供对照的解释器。将两者推到真机可执行的临时目录运行，应用内双映射须另验。
+
+```sh
+cmake -S src/fastarm -B build/fastarm-android -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/30.0.16248370/build/cmake/android.toolchain.cmake" \
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DANDROID_STL=c++_static
+cmake --build build/fastarm-android --target fastarm_jit_tests fastarm_bench
+```
+
+iOS 仅 TrollStore 版可用 JIT，用 `OGPLAY_IOS_TROLLSTORE_CPU=jit ios/scripts/package_ipa.sh trollstore` 打包。
 
 ## dexasm 夹具与 AOSP 源码对照
 

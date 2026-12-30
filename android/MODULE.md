@@ -31,6 +31,9 @@ SDL block-on-pause 关闭，暂停 guest/Clock 和按需资源由既有前端生
 ## 构建约定
 
 - `minSdk` 29、`targetSdk`/`compileSdk` 36，只打 `arm64-v8a`；NDK 固定 r30。
+- 默认使用 Dynarmic。Gradle 属性 `ogplayCpu=jit` 仅为应用选择 [FastArm JIT](../src/fastarm/src/jit/MODULE.md)，
+  不链接 Dynarmic 或 FastArm 静态解释器。应用进程须允许同一 memfd 的 RW、RX 双映射，
+  验证须覆盖 `:game` 的 SELinux 域。构建命令见[开发参考](../docs/playbook/DEV-REFERENCE.md#arm-客体执行后端)。
 - 版本统一取自根 `version.properties`：`versionName` 是显示版本号，`versionCode` 是每次发布递增的
   整数（1–2100000000）；CMake 与 Gradle 各自读取该文件，不互相解析构建脚本。APK 的 versionName 与文件名用
   `cmake/BuildVersion.cmake` 的构建版本，测试版为下一次版本的 `-dev` 预发布号；versionCode 不随测试版变化。

@@ -5,6 +5,7 @@ repo=$(dirname "$SRCROOT")
 build="$OGPLAY_NATIVE_DIR"
 case "$OGPLAY_CPU" in
     fastarm) preset=ios-fastarm ;;
+    jit) preset=ios-fastarm-jit ;;
     dynarmic) preset=ios-arm64 ;;
     *) echo "error: unknown OGPLAY_CPU $OGPLAY_CPU" >&2; exit 1 ;;
 esac

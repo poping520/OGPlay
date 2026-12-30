@@ -21,7 +21,12 @@ neon 0.12，neon-f32 0.05，exclusive 0.56，call 0.28，svc 0.34，invalidate 0
 J5-A 完成（2026-12-30）：macOS 用 `OGPLAY_FASTARM_JIT=ON` 构建选用 JIT，进程共享一份 32 MiB 缓存。
 Probe 3D 分项（ms，Dynarmic / JIT）：脚本 317 / 176，物理 1175 / 723，人群 175 / 108，动画 172 / 56，粒子 3.4 / 3.4，
 动态代码 88 / 60。整轮 113 / 154 FPS。CPU、runtime 定向测试和线程、内存映射相关的 Probe 用例与 Dynarmic 结果一致。
-下一步是 J5-B（Android 与 iOS TrollStore）。J3 不影响 arm64 上线，改到 J7 开头进行。
+J5-B 完成（2026-12-30）：Android 用 `-PogplayCpu=jit` 选用 JIT，memfd 双映射已在 Android 15 应用进程内验证。
+PJZ110 上 Probe 3D 整轮 40.7 / 46.9 FPS，每帧 CPU 时间 28.0 / 23.0 ms，提升小于 macOS，原因未剖析，留到 J6。
+J5-C 已接入（2026-12-30）：iOS TrollStore 版用 `OGPLAY_IOS_TROLLSTORE_CPU=jit` 打包选用 JIT，`vm_remap` 双映射。
+iPad Pro（A12Z，iPadOS 16.2）上 Probe 3D 第一个场景的实时读数为 Dynarmic 80～95、JIT 110～120 FPS。
+整轮与分项成绩、前后台恢复、退出后同进程再次进入游戏未验。
+下一步是 J7（x64），从 J3 的整数原型开始。J6 游戏验收放到最后，默认后端在此之前保持 Dynarmic。
 译文复用已有后缀已复核，保留：sky 两份录制热态快 7%～9%，其余持平，代价是 sha1、fib 慢约 10% 和 5%。
 
 ## 开发期验证
@@ -114,7 +119,7 @@ P3～P8 的采集与录制说明见提交 `ae6228ec6` 中的 `docs/tasks/FASTARM
 
 ## 步骤
 
-各步依次进行（J3 改在 J7 开头），J2～J5 可跨多次会话。性能门槛是初始目标，可依据实测调整一次，并在此记录理由。
+顺序为 J5、J7（以 J3 开头）、J6，J2～J5 可跨多次会话。性能门槛是初始目标，可依据实测调整一次，并在此记录理由。
 重放耗时均指热态相对同机 Dynarmic 的几何平均，Temple Run 因失效代价悬殊单列。
 
 ### J2 arm64 整数
@@ -144,7 +149,7 @@ J2-C（多线程共享、并发失效、按范围失效）已完成。字宽独�
   录制重放逐段一致；热态耗时不超过 Dynarmic 的 65%，冷启动不超过其 40%，Temple Run 不慢于解释器。
 
 ### J5 接入 OGPlay（arm64）
-- 新增 `src/cpu` 适配器和构建选项，依次接 macOS（J5-A，已完成）、Android 与 iOS TrollStore（J5-B）。
+- 新增 `src/cpu` 适配器和构建选项，依次接 macOS（J5-A）、Android（J5-B）、iOS TrollStore（J5-C），均已接入。
 - 覆盖映射屏障、跨线程失效、嵌套调用、信号现场、执行配额和线程退役。
 - 判据：现有 `tests/cpu` 与受影响的 runtime 定向测试通过；Probe 兼容性测试结果与 Dynarmic 相同；
   Probe 3D 各分项不慢于 Dynarmic，整轮帧率高于它，画面正确；Android 真机跑通 Probe 3D。

@@ -1,13 +1,18 @@
 # 模块：FastArm JIT
 
 独立目标 `fastarm_jit` 只链接 `fastarm_core`。公共接口见 [jit.h](../../include/fastarm/jit.h)，
-客体状态、异常和回调遵守 [FastArm 契约](../../MODULE.md)。macOS arm64 可由 [OGPlay 适配器](../../../cpu/MODULE.md) 选用。
+客体状态、异常和回调遵守 [FastArm 契约](../../MODULE.md)。macOS、Android 和已获 JIT 授权的 iOS arm64 可由 [OGPlay 适配器](../../../cpu/MODULE.md) 选用。
 
 ## 缓存与链接
 
 - 调用方持有 `AddressSpace` 与 `CodeMemory`，其生命周期覆盖一个 `JitCache` 和借用它的所有 `JitCpu`。
   写入只用写别名，入口、继续地址和返回地址以执行别名为基准。写完由调用方发布并刷新指令缓存。
-  macOS 使用 `AllocateCode` 申请 MAP_JIT，写保护只在当前线程的写入窗口内关闭，OGPlay、bench 和测试共享实现。
+  OGPlay、bench 和测试共用 `AllocateCode`。macOS 使用 MAP_JIT，写保护只在当前线程的写入窗口内关闭。
+- Android 通过系统调用创建 memfd，按宿主页大小向上取整并从偏移零共享映射为 RW 和 RX，随后关闭 fd。
+  `Size()` 仍为请求长度。发布、补链和撤链只写 RW，`EndWrite` 刷新 RX 的同一字节区间。
+  不创建 RWX 映射。分配失败释放已取得的资源并抛出带 errno 的 `std::system_error`，不回退。
+- iOS 先申请 RW 匿名内存，再以 `vm_remap` 共享到第二个地址并改为 RX，其余契约与 Android 相同。
+  进程须先具备 CS_DEBUGGED，检查由[前端](../../../frontend/ios/MODULE.md#游戏入口)负责。`vm_remap` 失败时抛出带 Mach 错误文本的异常。
 - 每个 `JitCpu` 可借用独立的 `InstructionSource`，所有来源须对应相同的可执行内容。翻译用发起查找的
   CPU 取指，过滤区间仅限制 trace。单步（含预算尾部）直接使用本 CPU 来源，实际取指失败才返回
   `FetchFault`。未注入时仍按 `AddressSpace` 的执行权限用对齐原子字取指。缓存不保存发起翻译的 CPU 或取指源。

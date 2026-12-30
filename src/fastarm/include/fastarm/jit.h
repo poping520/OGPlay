@@ -18,14 +18,20 @@ public:
 
 // Shared translations for one address space. The memory and code must outlive this cache, which must
 // outlive its CPUs. Only instructions wholly inside [first, end) use generated code (untagged byte addresses).
-// Temporary restriction: invalidation, mapping generation changes and code exhaustion reset the entire
-// cache. All other CPUs sharing it must be stopped at these points, including during callbacks.
+// CPUs may run concurrently. Mapping changes still require quiescence, including during callbacks.
+// The first CPU to observe a new mapping generation discards the old translations.
 class JitCache {
 public:
     JitCache(AddressSpace& memory, CodeMemory& code, GuestAddress first = {}, std::uint64_t end = 1ULL << 32);
     ~JitCache();
     JitCache(const JitCache&) = delete;
     JitCache& operator=(const JitCache&) = delete;
+
+    // Any thread, including Host callbacks. Write code first (aligned atomic words for concurrent
+    // changes), then invalidate the changed byte range, clipped at 4 GiB. All subsequent Runs and
+    // the calling CPU's next instruction see the change. Other CPUs may finish their current slice.
+    // Does not clear exclusive reservations.
+    void InvalidateCode(GuestAddress start, std::size_t size);
 
 private:
     friend class JitCpu;
@@ -45,6 +51,7 @@ public:
     [[nodiscard]] CpuState& State() noexcept;
     [[nodiscard]] VfpState& Vfp() noexcept;
     RunResult Run(std::uint64_t budget);
+    // Thread-safe shorthand for invalidating the shared cache.
     void InvalidateCode(GuestAddress start, std::size_t size);
     void ClearExclusive() noexcept;
     void RequestHalt() noexcept;

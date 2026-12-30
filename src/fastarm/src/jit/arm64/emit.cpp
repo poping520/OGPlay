@@ -1,9 +1,12 @@
 #include "code.h"
+#include "vfp.h"
 
 #include <oaknut/oaknut.hpp>
 
+#include <algorithm>
 #include <array>
 #include <bit>
+#include <type_traits>
 
 namespace fastarm::jit {
 namespace {
@@ -14,6 +17,17 @@ using namespace oaknut::util;
 // x19 = Context, x20/x21 = read/write tables, x22 = remaining budget, x23 = jump table,
 // x24 = execution base. x15-x17, x25-x26 are scratch. x18 is reserved, x30 identifies a cold site.
 constexpr auto Flags = SystemReg::NZCV;
+
+bool ReferenceConversion(const VfpFields& f) {
+    switch (f.op) {
+    case VfpOp::FromHalf:
+    case VfpOp::ToHalf:
+    case VfpOp::FromFixed:
+    case VfpOp::ToFixed: return true;
+    case VfpOp::ToInt: return !f.option;
+    default: return false;
+    }
+}
 
 struct Emitter : VectorCodeGenerator {
     Emitter(Block& block, const Trace& trace, Stubs stubs, std::uint32_t start)
@@ -389,6 +403,310 @@ struct Emitter : VectorCodeGenerator {
         if ((!pre || Bit(w, 21)) && moved.index() != base.index()) MOV(base, moved);
     }
 
+    // A trace owns V0-V7 and V16-V30. V31 holds the separately rounded product.
+    // The youngest slots include all operands of the current instruction, so replacing
+    // the oldest cannot destroy a source before the instruction has read it.
+    struct Slot {
+        std::uint64_t words = 0;
+        unsigned age = 0;
+    };
+
+    std::array<Slot, 23> slots{};
+    unsigned vfp_age = 0;
+    bool prepared = false;
+
+    template <typename V>
+    V Bind(unsigned word, bool read) {
+        const auto mask = std::uint64_t{std::is_same_v<V, DReg> ? 3U : 1U} << word;
+        unsigned selected = 0;
+        for (unsigned i = 0; i < slots.size(); ++i) {
+            auto& slot = slots[i];
+            if (slot.words == mask) {
+                slot.age = ++vfp_age;
+                return V(i < 8 ? i : i + 8);
+            }
+            // Keep only one view of any word, including on a read miss.
+            if (slot.words & mask) slot = {};
+            if (slot.age < slots[selected].age) selected = i;
+        }
+        slots[selected] = {mask, ++vfp_age};
+        const V reg(selected < 8 ? selected : selected + 8);
+        if (read) LDR(reg, X19, FA_CTX_VFP + 4 * word);
+        return reg;
+    }
+
+    void ForgetVfp() {
+        if (vfp_age) {
+            slots = {};
+            vfp_age = 0;
+        }
+    }
+
+    void PrepareVfp(const VfpFields& f) {
+        if (prepared || ReferenceConversion(f)) return;
+        switch (f.op) {
+        case VfpOp::Move:
+        case VfpOp::Immediate:
+        case VfpOp::Abs:
+        case VfpOp::Neg: return;
+        default: break;
+        }
+        // Dominate both successors of a predicated operation.
+        Label ready;
+        LDR(X16, X19, FA_CTX_VFP_ACTIVE);
+        CBNZ(X16, ready);
+        BL(To(stubs.vfp));
+        l(ready);
+        prepared = true;
+    }
+
+    template <typename V>
+    void Compare(const VfpFields& f, bool preserve) {
+        const V d = Bind<V>(f.d, true);
+        if (preserve) MRS(X17, Flags);
+        if (f.op == VfpOp::CompareZero) {
+            if (f.option)
+                FCMPE(d, 0.0);
+            else
+                FCMP(d, 0.0);
+        } else {
+            const V m = Bind<V>(f.m, true);
+            if (f.option)
+                FCMPE(d, m);
+            else
+                FCMP(d, m);
+        }
+        MRS(X16, Flags);
+        STR(W16, X19, FA_CTX_FPSCR_NZCV);
+        if (preserve) MSR(Flags, X17);
+    }
+
+    template <typename V>
+    bool VfpData(const VfpFields& f, std::uint32_t w) {
+        if (ReferenceConversion(f)) return false;
+        const auto offset = FA_CTX_VFP + 4 * f.d;
+        switch (f.op) {
+        case VfpOp::ToInt: {
+            const V m = Bind<V>(f.m, true);
+            const auto d = Bind<SReg>(f.d, false);
+            if constexpr (std::is_same_v<V, DReg>) {
+                if (f.is_signed)
+                    FCVTZS(W16, m);
+                else
+                    FCVTZU(W16, m);
+                FMOV(d, W16);
+            } else {
+                if (f.is_signed)
+                    FCVTZS(d, m);
+                else
+                    FCVTZU(d, m);
+            }
+            STR(d, X19, offset);
+            return true;
+        }
+        case VfpOp::FromInt: {
+            const auto m = Bind<SReg>(f.m, true);
+            const V d = Bind<V>(f.d, false);
+            if constexpr (std::is_same_v<V, DReg>) {
+                FMOV(W16, m);
+                if (f.is_signed)
+                    SCVTF(d, W16);
+                else
+                    UCVTF(d, W16);
+            } else {
+                if (f.is_signed)
+                    SCVTF(d, m);
+                else
+                    UCVTF(d, m);
+            }
+            STR(d, X19, offset);
+            return true;
+        }
+        case VfpOp::ToDouble:
+        case VfpOp::ToSingle: {
+            using OtherPrecision = std::conditional_t<std::is_same_v<V, DReg>, SReg, DReg>;
+            const V m = Bind<V>(f.m, true);
+            const auto d = Bind<OtherPrecision>(f.d, false);
+            FCVT(d, m);
+            STR(d, X19, offset);
+            return true;
+        }
+        case VfpOp::Immediate: {
+            const V d = Bind<V>(f.d, false);
+            FMOV(d, FImm8(Bits(w, 19, 16) << 4 | (w & 15)));
+            STR(d, X19, offset);
+            return true;
+        }
+        default: break;
+        }
+
+        const V m = Bind<V>(f.m, true);
+        const V n = f.op <= VfpOp::Div ? Bind<V>(f.n, true) : m;
+        const V d = Bind<V>(f.d, f.op <= VfpOp::Nmls);
+        switch (f.op) {
+        case VfpOp::Mla:
+        case VfpOp::Mls:
+        case VfpOp::Nmla:
+        case VfpOp::Nmls: {
+            // FNMUL flips the sign *after* rounding, including NaNs. FSUB would
+            // propagate an unnegated NaN. The accumulator is always the first addend.
+            const V product(31);
+            if (f.op == VfpOp::Mls || f.op == VfpOp::Nmla)
+                FNMUL(product, n, m);
+            else
+                FMUL(product, n, m);
+            if (f.op == VfpOp::Nmla || f.op == VfpOp::Nmls) FNEG(d, d);
+            FADD(d, d, product);
+            break;
+        }
+        case VfpOp::Add: FADD(d, n, m); break;
+        case VfpOp::Sub: FSUB(d, n, m); break;
+        case VfpOp::Mul: FMUL(d, n, m); break;
+        case VfpOp::Nmul: FNMUL(d, n, m); break;
+        case VfpOp::Div: FDIV(d, n, m); break;
+        case VfpOp::Move: FMOV(d, m); break;
+        case VfpOp::Abs: FABS(d, m); break;
+        case VfpOp::Neg: FNEG(d, m); break;
+        case VfpOp::Sqrt: FSQRT(d, m); break;
+        default: return false;
+        }
+        STR(d, X19, offset);
+        return true;
+    }
+
+    void MoveVfp(const Instruction& insn) {
+        const auto w = insn.word;
+        const WReg rt(Bits(w, 15, 12)), rn(Bits(w, 19, 16));
+        const bool load = Bit(w, 20);
+        const bool pair = insn.cls == Class::VfpMovePair;
+        const bool wide = pair && Bit(w, 8);
+        const unsigned word = pair ? VfpWord(w & 15, Bit(w, 5), wide) : VfpMoveWord(w);
+        if (wide) {
+            const auto d = Bind<DReg>(word, load);
+            if (load) {
+                FMOV(X16, d);
+                MOV(rt, W16);
+                LSR(rn.toX(), X16, 32);
+            } else {
+                ORR(X16, rt.toX(), rn.toX(), LogShift::LSL, 32);
+                FMOV(d, X16);
+                STR(d, X19, FA_CTX_VFP + 4 * word);
+            }
+            return;
+        }
+        for (unsigned i = 0; i <= unsigned(pair); ++i) {
+            const auto s = Bind<SReg>(word + i, load);
+            if (load)
+                FMOV(i ? rn : rt, s);
+            else {
+                FMOV(s, i ? rn : rt);
+                STR(s, X19, FA_CTX_VFP + 4 * (word + i));
+            }
+        }
+    }
+
+    // Consecutive accesses may be in any order. Check the enclosing interval,
+    // then keep the guest order (including repeated destinations).
+    template <typename V>
+    unsigned VfpSingles(unsigned i, Label& slow) {
+        constexpr bool wide = std::is_same_v<V, DReg>;
+        constexpr int size = wide ? 8 : 4;
+        const auto* group = trace.instructions + i;
+        const auto w = group->word;
+        const auto rn = Bits(w, 19, 16);
+        const bool load = Bit(w, 20);
+        const auto displacement = [](const Instruction& insn) {
+            const int offset = insn.imm;
+            return Bit(insn.word, 23) ? offset : -offset;
+        };
+        int low = displacement(*group), high = low;
+        unsigned count = 1;
+        if (rn != 15 && w >> 28 == 14 && !group->it_state) {
+            while (i + count < trace.count) {
+                const auto& next = group[count];
+                if (next.cls != Class::VfpSingle || next.it_state || next.word >> 28 != 14 ||
+                    Bits(next.word, 19, 16) != rn || Bit(next.word, 20) != load || Bit(next.word, 8) != wide)
+                    break;
+                const int offset = displacement(next);
+                if ((offset - low) % size) break;  // scaled host offset
+                low = std::min(low, offset);
+                high = std::max(high, offset);
+                ++count;
+            }
+        }
+        WReg address = W25;
+        if (rn == 15)
+            MOV(address, group->pc_operand + low);
+        else if (low > 0)
+            ADD(address, WReg(rn), low);
+        else if (low < 0)
+            SUB(address, WReg(rn), -low);
+        else
+            address = WReg(rn);
+        CheckPage(address, load, high - low + size, slow);
+        if (count > 1) ADD(X16, X16, address.toX());
+        for (unsigned j = 0; j < count; ++j) {
+            const auto word = group[j].word;
+            const auto first = VfpWord(Bits(word, 15, 12), Bit(word, 22), wide);
+            const auto reg = Bind<V>(first, !load);
+            const unsigned offset = displacement(group[j]) - low;
+            if (load) {
+                if (count == 1)
+                    LDR(reg, X16, address.toX());
+                else
+                    LDR(reg, X16, offset);
+                STR(reg, X19, FA_CTX_VFP + 4 * first);
+            } else if (count == 1)
+                STR(reg, X16, address.toX());
+            else
+                STR(reg, X16, offset);
+        }
+        return count;
+    }
+
+    template <typename V>
+    void VfpMultiple(const Instruction& insn, Label& slow) {
+        constexpr bool wide = std::is_same_v<V, DReg>;
+        constexpr unsigned step = wide ? 2 : 1;
+        const auto w = insn.word;
+        const auto rn = Bits(w, 19, 16);
+        const bool load = Bit(w, 20), up = Bit(w, 23);
+        const unsigned first = VfpWord(Bits(w, 15, 12), Bit(w, 22), wide);
+        // An odd double list still includes the extra word in the base adjustment.
+        const unsigned count = (w & 255) & ~(step - 1);
+        const WReg base(rn == 15 ? 26 : rn);
+        if (rn == 15) MOV(base, insn.pc_operand);
+        WReg address = base;
+        if (!up) {
+            address = W25;
+            SUB(address, base, insn.imm);
+        }
+        CheckPage(address, load, count * 4, slow);
+        ADD(X16, X16, address.toX());
+        for (unsigned i = 0; i < count; i += 2 * step) {
+            const auto r = Bind<V>(first + i, !load);
+            if (i + step < count) {
+                const auto s = Bind<V>(first + i + step, !load);
+                if (load) {
+                    LDP(r, s, X16, i * 4);
+                    STR(r, X19, FA_CTX_VFP + 4 * (first + i));
+                    STR(s, X19, FA_CTX_VFP + 4 * (first + i + step));
+                } else
+                    STP(r, s, X16, i * 4);
+            } else if (load) {
+                LDR(r, X16, i * 4);
+                STR(r, X19, FA_CTX_VFP + 4 * (first + i));
+            } else
+                STR(r, X16, i * 4);
+        }
+        if (Bit(w, 21)) {
+            if (up)
+                ADD(base, base, insn.imm);
+            else
+                MOV(base, address);
+        }
+    }
+
     void SetQ() {
         LDR(W16, X19, FA_CTX_NZCV);
         ORR(W16, W16, 1U << 27);
@@ -552,6 +870,29 @@ struct Emitter : VectorCodeGenerator {
 
 }  // namespace
 
+std::vector<FlagRecipe> Analyze(Trace& trace) {
+    // Other reference exits (Slow, Helper, Exclusive through NeonMemory and VfpControl)
+    // already demand all flags in EffectsOf. Transfers and return guards have recipes.
+    // A conversion can also lose its continuation, even though it never calls the host.
+    std::array<unsigned, kMaxTraceInstructions> conversions;
+    unsigned count = 0;
+    for (unsigned i = 0; i < trace.count; ++i) {
+        auto& insn = trace.instructions[i];
+        if (insn.cls == Class::VfpData && ReferenceConversion(DecodeVfpData(insn.word))) {
+            conversions[count++] = i;
+            insn.cls = Class::Slow;
+        }
+    }
+    FindDeadLinks(trace);
+    std::vector<FlagRecipe> recipes;
+    AnalyzeFlags(trace, &recipes,
+                 [](void* p) -> FlagRecipe& { return static_cast<std::vector<FlagRecipe>*>(p)->emplace_back(); });
+    // Only the analyses see a barrier. Both the emitter and ReferenceStep need the real class.
+    for (unsigned i = 0; i < count; ++i)
+        trace.instructions[conversions[i]].cls = Class::VfpData;
+    return recipes;
+}
+
 Block Emit(const Trace& trace, std::span<const FlagRecipe> recipes, Stubs stubs, std::uint32_t start) {
     Block block;
     block.words.reserve(8 * trace.count + 8);
@@ -562,6 +903,8 @@ Block Emit(const Trace& trace, std::span<const FlagRecipe> recipes, Stubs stubs,
         Label label;
         Label guard;
         bool unconditional_step = false;
+        bool redispatch = false;
+        bool slow_next = false;
         std::uint32_t resume = 0;
     };
 
@@ -587,6 +930,11 @@ Block Emit(const Trace& trace, std::span<const FlagRecipe> recipes, Stubs stubs,
             const WReg rd(fields.rd);
             a.CSEL(rd, move ? WReg(fields.rm) : W15, rd, static_cast<Cond>(cond));
             continue;
+        }
+        VfpFields fp;
+        if (insn.cls == Class::VfpData || insn.cls == Class::VfpCompare) {
+            fp = DecodeVfpData(w);
+            a.PrepareVfp(fp);
         }
         Label skip;
         if (cond < 14) a.B(static_cast<Cond>(cond ^ 1), skip);
@@ -630,14 +978,59 @@ Block Emit(const Trace& trace, std::span<const FlagRecipe> recipes, Stubs stubs,
             a.Memory(insn, cold[i].label);
             cold[i].resume = a.Here();
             break;
+        case Class::VfpSingle: {
+            const auto count = Bit(w, 8) ? a.VfpSingles<DReg>(i, cold[i].label) : a.VfpSingles<SReg>(i, cold[i].label);
+            // Keep one adjacent BL per member for precise retirement and faults.
+            for (unsigned j = 0; j < count; ++j) {
+                cold[i + j].resume = a.Here();
+                cold[i + j].slow_next = j + 1 < count;
+            }
+            i += count - 1;
+            break;
+        }
+        case Class::VfpMultiple:
+            if (Bit(w, 8))
+                a.VfpMultiple<DReg>(insn, cold[i].label);
+            else
+                a.VfpMultiple<SReg>(insn, cold[i].label);
+            cold[i].resume = a.Here();
+            break;
+        case Class::VfpMove:
+        case Class::VfpMovePair: a.MoveVfp(insn); break;
+        case Class::VfpCompare: {
+            const bool forward = cond == 14 && i + 1 < trace.count &&
+                                 trace.instructions[i + 1].cls == Class::VfpFlags &&
+                                 trace.instructions[i + 1].word >> 28 == 14;
+            if (fp.wide)
+                a.Compare<DReg>(fp, insn.live_flags != 0);
+            else
+                a.Compare<SReg>(fp, insn.live_flags != 0);
+            if (forward) ++i;
+            break;
+        }
+        case Class::VfpFlags:
+            a.LDR(W16, X19, FA_CTX_FPSCR_NZCV);
+            a.MSR(Flags, X16);
+            break;
+        case Class::VfpData:
+            if (fp.wide ? a.VfpData<DReg>(fp, w) : a.VfpData<SReg>(fp, w)) break;
+            [[fallthrough]];
         default:
             if (a.Other(insn)) break;
+            a.ForgetVfp();
             // Consecutive unconditional reference steps need only one round trip.
             cold[i].unconditional_step = cond == 14 && !insn.it_state && !insn.it;
-            if (!i || !cold[i - 1].unconditional_step || !cold[i].unconditional_step) a.B(cold[i].label);
+            if (i && cold[i - 1].unconditional_step && cold[i].unconditional_step)
+                cold[i - 1].slow_next = true;
+            else
+                a.B(cold[i].label);
             cold[i].resume = a.Here();
             break;
         }
+        // A failed check with live V registers cannot jump back into this
+        // trace after C++. Redispatch from the PC following the reference step.
+        if (IsTransfer(insn.cls) && a.vfp_age) cold[i].redispatch = true;
+        if (cond < 14 && IsVfp(insn.cls)) a.ForgetVfp();
         if (insn.flow == Flow::Return) {
             a.MOV(W16, insn.target);
             a.EOR(W16, W15, W16);
@@ -661,8 +1054,9 @@ Block Emit(const Trace& trace, std::span<const FlagRecipe> recipes, Stubs stubs,
         }
         if (cold[i].resume) {
             a.l(cold[i].label);
-            if (cold[i].unconditional_step && i + 1 < trace.count && cold[i + 1].unconditional_step)
-                site.exit = Exit::SlowNext;
+            if (cold[i].slow_next) site.exit = Exit::SlowNext;
+            // VMRS/VMSR restores the host environment and may change vector mode.
+            if (cold[i].redispatch || insn.cls == Class::VfpControl) site.resume = 0;
             a.Leave(site);
         }
         if (insn.flow == Flow::Return) {
@@ -702,11 +1096,11 @@ Stubs EmitStubs(std::vector<std::uint32_t>& words) {
     a.LDR(W14, X19, 56);
     a.BR(X17);
 
-    // Same fold as JumpSlot. A single acquire observes a matching tag and offset together.
+    // Same fold as JumpIndex. A single acquire observes a matching tag and offset together.
     stubs.indirect = a.offset();
     Label miss;
     a.EOR(W16, W15, W15, LogShift::LSR, FA_JUMP_CACHE_FOLD);
-    a.UBFX(W16, W16, 1, FA_JUMP_CACHE_BITS);
+    a.UBFX(W16, W16, 1, kJumpBits);
     a.ADD(X16, X23, X16, AddSubShift::LSL, 3);
     a.LDAR(X16, X16);
     a.EOR(W17, W16, W15);
@@ -728,6 +1122,26 @@ Stubs EmitStubs(std::vector<std::uint32_t>& words) {
     for (int i = 0; i < 8; i += 2)
         a.LDP(XReg(19 + i), XReg(20 + i), SP, 16 + 8 * i);
     a.LDP(X29, X30, SP, POST_INDEXED, 80);
+    a.RET();
+    // Shared scalar environment prologue. Keep NZCV and all cached V registers.
+    stubs.vfp = a.offset();
+    Label control_ready, status_ready;
+    a.LDR(W17, X19, FA_CTX_FPSCR);
+    a.MRS(X16, SystemReg::FPCR);
+    a.STR(X16, X19, FA_CTX_HOST_FPCR);
+    a.AND(W25, W17, kFpscrControl);
+    a.EOR(X16, X16, X25);
+    a.CBZ(X16, control_ready);
+    a.MSR(SystemReg::FPCR, X25);
+    a.l(control_ready);
+    a.MRS(X16, SystemReg::FPSR);
+    a.STR(X16, X19, FA_CTX_HOST_FPSR);
+    a.BIC(X16, X16, X17);
+    a.CBZ(X16, status_ready);
+    a.MSR(SystemReg::FPSR, XZR);
+    a.l(status_ready);
+    a.MOV(X16, 1);
+    a.STR(X16, X19, FA_CTX_VFP_ACTIVE);
     a.RET();
     return stubs;
 }

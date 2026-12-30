@@ -68,6 +68,7 @@ public:
 private:
     friend class Cpu;
     friend class JitCpu;
+    friend class JitCache;
     // Eight-byte reservation granules. Hash collisions can only make a store-exclusive fail spuriously.
     static constexpr unsigned kMonitorSlots = 4096;
     std::unique_ptr<std::atomic<std::uint64_t>[]> monitor_ =

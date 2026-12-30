@@ -7,8 +7,10 @@
 #include <algorithm>
 #include <cstring>
 #include <deque>
+#include <map>
 #include <mutex>
 #include <stdexcept>
+#include <thread>
 #include <unordered_map>
 
 namespace fastarm {
@@ -32,9 +34,59 @@ void ClassifyPcTransfer(Instruction& insn) {
     }
 }
 
+// A trace can cover several disjoint runs (calls, returns and folded branches).
+// No run is longer than 4 * kMaxTraceInstructions, so interval queries have a bounded look-behind.
+struct Translation;
+
+struct Span {
+    std::uint32_t last;
+    Translation* owner;
+};
+
+using Coverage = std::multimap<std::uint32_t, Span>;
+using Entries = std::unordered_map<std::uint32_t, Translation*>;
+
+struct Incoming {
+    std::uint32_t offset;
+    std::uint32_t original;
+};
+
+struct Translation {
+    std::uint32_t pc;
+    std::uint32_t entry;
+    std::vector<jit::Site> sites;
+    std::vector<Coverage::iterator> ranges;
+    std::vector<Incoming> incoming;
+};
+
+struct Region {
+    std::deque<Translation> records;
+};
+
+// Only the owner writes sequence. Odd values identify distinct visits, even values are quiescent.
+// The writer remembers one visit per CPU for the single region awaiting reuse.
+struct Visitor {
+    std::atomic<std::uint64_t> sequence{0};
+    std::uint64_t next = 0;
+    std::uint64_t pending = 0;
+    std::uint64_t epoch = 0;
+
+    void Enter(const std::atomic<std::uint64_t>& published, const std::atomic<std::uint64_t>& code_change) {
+        sequence.store(++next, std::memory_order_seq_cst);
+        const auto current = published.load(std::memory_order_seq_cst);
+        if (current != epoch) {
+            // Discard prefetched branches to retired code before following any shared entry.
+            if (epoch < code_change.load(std::memory_order_relaxed)) __asm__ volatile("isb" ::: "memory");
+            epoch = current;
+        }
+    }
+
+    void Leave() { sequence.store(++next, std::memory_order_release); }
+};
+
 // Reuse an existing suffix outside inlined calls and IT blocks. A back edge to
 // the entry gets a local conditional branch and needs no refund.
-void Trim(Trace& trace, const std::unordered_map<std::uint32_t, std::uint32_t>& entries) {
+void Trim(Trace& trace, const Entries& entries) {
     unsigned depth = 0;
     for (unsigned i = 0; i < trace.count; ++i) {
         auto& insn = trace.instructions[i];
@@ -69,12 +121,38 @@ struct JitCache::Impl final : InstructionSource {
         stubs = jit::EmitStubs(words);
         Publish(words);
         header = used;
+        region_count = std::clamp<std::size_t>((code.Size() - header) / (32U << 10), 2, regions.size());
+        region_size = (code.Size() - header) / region_count & ~3U;
         ClearJumps();
+    }
+
+    // Concurrent code writers use aligned atomic words. Use the same load for speculative
+    // collection and budget-tail steps, including Thumb instructions split across pages.
+    bool ReadInstruction(std::uint32_t pc, std::uint32_t& raw) const noexcept {
+        const auto word = [&](std::uint32_t address, std::uint32_t& value) {
+            const auto page = address >> AddressSpace::kPageBits;
+            if (!memory.executable_[page]) return false;
+            auto* p = reinterpret_cast<std::uint32_t*>(memory.ReadTable()[page] + (address & ~3U));
+            value = std::atomic_ref(*p).load(std::memory_order_relaxed);
+            return true;
+        };
+        if (!(pc & 1)) return !(pc & 2) && word(pc, raw);
+        std::uint32_t pair;
+        if (!word(pc, pair)) return false;
+        raw = (pair >> ((pc & 2) * 8)) & 0xFFFF;
+        if (raw < 0xE800) return true;
+        if (pc & 2) {
+            if (!word(pc + 2, pair)) return false;
+            raw = (raw << 16) | (pair & 0xFFFF);
+        } else {
+            raw = (raw << 16) | (pair >> 16);
+        }
+        return true;
     }
 
     bool Fetch(std::uint32_t pc, std::uint32_t& raw) const noexcept override {
         const std::uint64_t address = pc & ~1U;
-        if (address < first || address >= end || !memory.Fetch(pc, raw)) return false;
+        if (address < first || address >= end || !ReadInstruction(pc, raw)) return false;
         return address + ((pc & 1) && raw <= 0xFFFF ? 2 : 4) <= end;
     }
 
@@ -85,89 +163,229 @@ struct JitCache::Impl final : InstructionSource {
         used += words.size_bytes();
     }
 
-    // Give every empty slot a tag that hashes elsewhere, including the slot for PC zero.
-    void ClearJumps() {
-        static_assert(JumpSlot(2) != JumpSlot(0));
-        for (auto& slot : jumps)
-            slot.store(0, std::memory_order_relaxed);
-        jumps[JumpSlot(0)].store(2, std::memory_order_relaxed);
+    std::uint32_t Patch(std::uint32_t offset, std::uint32_t word) {
+        code.BeginWrite();
+        auto instruction = std::atomic_ref(code.WriteAddress()[offset / 4]);
+        const auto previous = instruction.load(std::memory_order_relaxed);
+        instruction.store(word, std::memory_order_release);
+        code.EndWrite(offset, 4);
+        return previous;
     }
 
-    // Only at a quiescent point. Keep the stubs, which contain no trace addresses.
-    void Reset(CpuStats& stats) {
-        used = header;
+    // Give every empty slot a tag that hashes elsewhere, including the slot for PC zero.
+    void ClearJumps() {
+        static_assert(jit::JumpIndex(0) == 0 && jit::JumpIndex(2) != 0);
+        jumps[0].store(2, std::memory_order_relaxed);
+        for (unsigned i = 1; i < jit::kJumpCount; ++i)
+            jumps[i].store(0, std::memory_order_relaxed);
+    }
+
+    void Index(Translation& record, const Trace& trace) {
+        for (unsigned i = 0; i < trace.count;) {
+            const auto begin = trace.instructions[i].pc & ~1U;
+            std::uint32_t after;
+            do {
+                after = trace.instructions[i++].next & ~1U;
+            } while (after > begin && i < trace.count && (trace.instructions[i].pc & ~1U) == after);
+            if (after && after < begin) {  // T32 straddling the top of the address space
+                record.ranges.push_back(coverage.emplace(0, Span{after - 1, &record}));
+                after = 0;
+            }
+            record.ranges.push_back(coverage.emplace(begin, Span{after - 1, &record}));
+        }
+    }
+
+    void Remove(Translation& record) {
+        const auto it = entries.find(record.pc);
+        if (it == entries.end() || it->second != &record) return;
+        entries.erase(it);
+        auto& slot = jumps[jit::JumpIndex(record.pc)];
+        if (static_cast<std::uint32_t>(slot.load(std::memory_order_relaxed)) == record.pc)
+            slot.store(jit::JumpIndex(record.pc) == jit::JumpIndex(0) ? 2 : 0, std::memory_order_release);
+        for (auto span : record.ranges)
+            coverage.erase(span);
+        // A dead source must never be patched after its offset has been recycled.
+        for (const auto& site : record.sites) {
+            if (site.exit != jit::Exit::Link) continue;
+            const auto dst = entries.find(site.resume);
+            if (dst != entries.end())
+                std::erase_if(dst->second->incoming, [&](Incoming in) { return in.offset == site.offset; });
+        }
+        for (auto in : record.incoming)
+            Patch(in.offset, in.original);
+        if (!record.incoming.empty()) code_change.store(serial + 1, std::memory_order_relaxed);
+    }
+
+    void Invalidate(GuestAddress start, std::size_t size) {
+        if (!size) return;
+        const auto begin = Value(start);
+        const auto last = begin + std::min<std::size_t>(size - 1, UINT32_MAX - begin);
+        std::lock_guard guard(mutex);
+        if (!begin && last == UINT32_MAX) {
+            // No live source survives. Old code and Site arrays still belong to their regions.
+            entries.clear();
+            coverage.clear();
+            ClearJumps();
+        } else {
+            constexpr auto reach = kMaxTraceInstructions * 4 - 1;
+            std::vector<Translation*> victims;
+            for (auto it = coverage.lower_bound(begin > reach ? begin - reach : 0);
+                 it != coverage.end() && it->first <= last; ++it) {
+                if (it->second.last >= begin) victims.push_back(it->second.owner);
+            }
+            if (victims.empty()) return;
+            for (auto* record : victims)
+                Remove(*record);
+        }
+        epoch.store(++serial, std::memory_order_seq_cst);
+    }
+
+    // Mapping changes require quiescence, but several CPUs may discover the same change together.
+    void Synchronize(std::uint64_t current, CpuStats& stats) {
+        std::lock_guard guard(mutex);
+        if (generation.load(std::memory_order_relaxed) == current) return;
         entries.clear();
-        records.clear();
+        coverage.clear();
         ClearJumps();
-        generation = memory.Generation();
-        ++epoch;
+        for (auto& region : regions)
+            region.records.clear();
+        active = 0;
+        used = header;
+        reused = true;
+        epoch.store(++serial, std::memory_order_seq_cst);
+        generation.store(current, std::memory_order_release);
         ++stats.flushes;
     }
 
-    std::uint32_t Translate(std::uint32_t pc, CpuStats& stats) {
+    void Retire(Region& region) {
+        if (region.records.empty()) return;
+        for (auto& record : region.records)
+            Remove(record);
+        // Paired SC store/load with Visitor::Enter: either the reader sees the detach,
+        // or this snapshot observes its visit. Later visits cannot reach the retired region.
+        epoch.store(++serial, std::memory_order_seq_cst);
+        for (auto* v : visitors)
+            v->pending = v->sequence.load(std::memory_order_seq_cst);
+    }
+
+    void Advance(CpuStats& stats) {
+        active = (active + 1) % region_count;
+        auto& region = regions[active];
+        if (region_count == 2) Retire(region);
+        if (!region.records.empty()) {
+            // Nobody waits for the lock or calls the host with a live visit.
+            for (auto* v : visitors) {
+                if (!(v->pending & 1)) continue;
+                while (v->sequence.load(std::memory_order_acquire) == v->pending)
+                    std::this_thread::yield();
+            }
+            region.records.clear();
+            reused = true;
+            ++stats.flushes;
+        }
+        used = header + active * region_size;
+        if (region_count > 2) Retire(regions[(active + 1) % region_count]);
+    }
+
+    Translation* Translate(std::uint32_t pc, CpuStats& stats) {
         Trace trace;
-        if (!Collect(trace, *this, pc)) return 0;
+        if (!Collect(trace, *this, pc)) return nullptr;
         Trim(trace, entries);
-        FindDeadLinks(trace);
-        std::vector<FlagRecipe> recipes;
-        AnalyzeFlags(trace, &recipes,
-                     [](void* p) -> FlagRecipe& { return static_cast<std::vector<FlagRecipe>*>(p)->emplace_back(); });
-        // Even the trial emission below must reach the common stubs. TBNZ's local span bounds a trace.
-        if (used > (128U << 20) - (32U << 10)) Reset(stats);
+        const auto recipes = jit::Analyze(trace);
+        // Even the trial emission must reach the common stubs.
+        if (used > (128U << 20) - (32U << 10)) Advance(stats);
         auto block = jit::Emit(trace, recipes, stubs, used);
         const auto size = block.words.size() * 4;
-        if (size > code.Size() - header) return 0;  // a single trace does not fit even after reset
-        if (used + size > code.Size()) {
-            Reset(stats);
+        if (size > region_size) return nullptr;
+        if (used + size > header + (active + 1) * region_size) {
+            Advance(stats);
             block = jit::Emit(trace, recipes, stubs, used);
         }
-        const auto entry = used;
-        for (const auto& site : block.sites)
-            sites[site.offset / 4] = &records.emplace_back(site);
+        auto& record = regions[active].records.emplace_back(Translation{pc, used, std::move(block.sites), {}, {}});
+        Index(record, trace);
+        for (const auto& site : record.sites)
+            std::atomic_ref(sites[site.offset / 4]).store(&site, std::memory_order_release);
         Publish(block.words);
-        entries.emplace(pc, entry);
+        if (reused) {
+            code_change.store(serial + 1, std::memory_order_relaxed);
+            epoch.store(++serial, std::memory_order_seq_cst);
+            reused = false;
+        }
+        entries.emplace(pc, &record);
         ++stats.traces;
         stats.translated_instructions += trace.count;
         stats.translated_bytes += size;
-        return entry;
+        return &record;
     }
 
-    std::uint32_t Lookup(std::uint32_t pc, std::uint32_t link, CpuStats& stats) {
-        auto& slot = jumps[JumpSlot(pc)];
-        const auto hit = slot.load(std::memory_order_acquire);
-        if (!link && static_cast<std::uint32_t>(hit) == pc) return hit >> 32;
+    const jit::Site* SiteAt(std::size_t index) {
+        // A patched B can bypass the C++ jump-slot acquire.
+        return std::atomic_ref(sites[index]).load(std::memory_order_acquire);
+    }
 
-        std::lock_guard guard(mutex);
-        const auto before = epoch;
-        const auto it = entries.find(pc);
-        const auto entry = it == entries.end() ? Translate(pc, stats) : it->second;
-        if (!entry) return 0;
-        slot.store((std::uint64_t{entry} << 32) | pc, std::memory_order_release);
-        if (link && before == epoch) {
-            const auto branch = jit::DirectBranch(static_cast<std::int32_t>(entry) - static_cast<std::int32_t>(link));
-            code.BeginWrite();
-            std::atomic_ref(code.WriteAddress()[link / 4]).store(branch, std::memory_order_release);
-            code.EndWrite(link, 4);
+    // A hit hands the open visit to the caller. Never carry a failed probe into a lock wait.
+    std::uint32_t Probe(std::uint32_t pc, Visitor& visitor) const {
+        visitor.Enter(epoch, code_change);
+        const auto hit = jumps[jit::JumpIndex(pc)].load(std::memory_order_acquire);
+        if (static_cast<std::uint32_t>(hit) == pc) return hit >> 32;
+        visitor.Leave();
+        return 0;
+    }
+
+    std::uint32_t Resolve(std::uint32_t pc, std::uint32_t link, Visitor& visitor, CpuStats& stats) {
+        // A competing translator can publish our target while we wait. A probe may
+        // update visitor.epoch, so keep the original visit for validating the source.
+        const auto source_epoch = visitor.epoch;
+        std::unique_lock guard(mutex, std::defer_lock);
+        if (shared.load(std::memory_order_relaxed)) {
+            constexpr unsigned spin_limit = 8192;
+            for (unsigned i = 0; i < spin_limit && !guard.try_lock(); ++i) {
+                if (const auto hit = Probe(pc, visitor)) return hit;
+            }
         }
-        return entry;
+        if (!guard.owns_lock()) guard.lock();
+        const auto it = entries.find(pc);
+        auto* dst = it == entries.end() ? Translate(pc, stats) : it->second;
+        if (!dst) return 0;
+        auto& slot = jumps[jit::JumpIndex(pc)];
+        const auto target = (std::uint64_t{dst->entry} << 32) | pc;
+        if (slot.load(std::memory_order_relaxed) != target) slot.store(target, std::memory_order_release);
+        // The visit began before executing the source, not on exit. Check AFTER Translate,
+        // which can itself detach the source or reuse its address.
+        if (link && source_epoch == serial) {
+            auto& incoming = dst->incoming;
+            if (std::none_of(incoming.begin(), incoming.end(), [&](Incoming in) { return in.offset == link; })) {
+                incoming.push_back({link, 0});
+                const auto delta = static_cast<std::int32_t>(dst->entry) - static_cast<std::int32_t>(link);
+                incoming.back().original = Patch(link, jit::DirectBranch(delta));
+            }
+        }
+        visitor.Enter(epoch, code_change);
+        return dst->entry;
     }
 
     AddressSpace& memory;
     CodeMemory& code;
     const std::uint32_t first;
     const std::uint64_t end;
-    std::uint64_t generation;
-    std::uint64_t epoch = 0;
+    std::atomic<std::uint64_t> generation;
+    std::atomic<std::uint64_t> epoch{0};
+    std::atomic<std::uint64_t> code_change{0};
+    std::uint64_t serial = 0;
     jit::Stubs stubs;
     std::uint32_t header = 0;
     std::uint32_t used = 0;
+    std::uint32_t region_count = 0, region_size = 0, active = 0;
+    bool reused = false;
     std::mutex mutex;
-    std::unordered_map<std::uint32_t, std::uint32_t> entries;
-    // Stable records, indexed only at published BLs. Neither readers nor linked jumps take the translation lock.
-    std::deque<jit::Site> records;
+    std::vector<Visitor*> visitors;
+    std::atomic<bool> shared{false};  // contention hint only, never used to decide reclamation
+    std::array<Region, 8> regions;
+    Entries entries;
+    Coverage coverage;
     std::unique_ptr<const jit::Site*[]> sites;
     static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
-    std::atomic<std::uint64_t> jumps[kJumpCacheSize]{};
+    std::atomic<std::uint64_t> jumps[jit::kJumpCount]{};
 };
 
 struct JitCpu::Impl : Context {
@@ -178,6 +396,15 @@ struct JitCpu::Impl : Context {
         exclusive.versions = cache.memory.monitor_.get();
         integer_divide = divide;
         generation = cache.memory.Generation();
+        std::lock_guard guard(cache.mutex);
+        cache.visitors.push_back(&visitor);
+        cache.shared.store(cache.visitors.size() > 1, std::memory_order_relaxed);
+    }
+
+    ~Impl() {
+        std::lock_guard guard(cache.mutex);
+        std::erase(cache.visitors, &visitor);
+        cache.shared.store(cache.visitors.size() > 1, std::memory_order_relaxed);
     }
 
     void Import() {
@@ -209,18 +436,22 @@ struct JitCpu::Impl : Context {
         return action;
     }
 
+    void Service(std::uint32_t imm, std::uint32_t raw) {
+        --budget;
+        if (Supervisor(imm) == SupervisorAction::Continue) return;
+        result.svc_immediate = imm;
+        result.reason = StopReason::SupervisorCall;
+        result.instruction = raw;
+        stopped = true;
+    }
+
     // Charges a single step. Even a continuing SVC must redispatch by guest PC.
     bool Step(const Decoded& insn, std::uint32_t raw) {
         const auto step = ReferenceStep(*this, host, insn);
         regs[15] = step.next_pc;
         switch (step.status) {
         case StepStatus::Ok: --budget; return !step.wrote_pc && step.next_pc == insn.next && ItOf(nzcv) == insn.it;
-        case StepStatus::Supervisor:
-            --budget;
-            if (Supervisor(step.svc_immediate) == SupervisorAction::Continue) return false;
-            result.svc_immediate = step.svc_immediate;
-            result.reason = StopReason::SupervisorCall;
-            break;
+        case StepStatus::Supervisor: Service(step.svc_immediate, raw); return false;
         case StepStatus::Breakpoint:
             result.svc_immediate = step.svc_immediate;
             result.reason = StopReason::Breakpoint;
@@ -243,28 +474,49 @@ struct JitCpu::Impl : Context {
             generation = current;
             exclusive.size = 0;
         }
-        if (cache.generation != current) cache.Reset(stats);
+        if (cache.generation.load(std::memory_order_acquire) != current) cache.Synchronize(current, stats);
     }
 
-    // The caller has refunded the entire suffix. Each successful step consumes one
-    // instruction, so only the suffix after the last step needs to be charged again.
+    std::uint32_t Lookup(std::uint32_t link) {
+        const auto pc = regs[15];
+        if (!link) {
+            if (const auto hit = cache.Probe(pc, visitor)) return hit;
+        }
+        return cache.Resolve(pc, link, visitor, stats);
+    }
+
+    // Only a nonzero return keeps the visit open. The epoch from BEFORE entry protects
+    // against invalidation while still in generated code, as well as inside the hook.
     std::uint32_t Slow(const jit::Site* site) {
-        const auto epoch = cache.epoch;
+        const auto epoch = visitor.epoch;
         for (;;) {
             ++stats.slow_executions;
             const auto insn = site->instruction;
             if (insn.stale_flags) RecoverFlags(site->recipe, regs, nzcv);
+            visitor.Leave();
+            // The generated exit already tested the condition. An unconditional SVC
+            // outside IT has no register effects other than advancing the guest PC.
+            if ((insn.word >> 24) == 0xEF && !insn.it_state) {
+                regs[15] = insn.next;
+                Service(insn.word & 0xFFFFFF, insn.raw);
+                return 0;
+            }
             nzcv = WithIt(nzcv, insn.it_state);
             regs[15] = insn.pc;
-            if (!Step(insn, insn.raw) || epoch != cache.epoch || generation != cache.memory.Generation() ||
-                (!insn.it_state && insn.it))
+            if (!Step(insn, insn.raw) || generation != cache.memory.Generation() || (!insn.it_state && insn.it) ||
+                (vfp.fpscr & kFpscrLength))
                 return 0;
+            visitor.Enter(cache.epoch, cache.code_change);
+            if (epoch != visitor.epoch || !site->resume) {
+                visitor.Leave();
+                return 0;
+            }
             nzcv = WithIt(nzcv, 0);
             if (site->exit != jit::Exit::SlowNext) {
                 budget -= site->refund - 1;
                 return site->resume;
             }
-            site = cache.sites[site->offset / 4 + 1];
+            site = cache.SiteAt(site->offset / 4 + 1);
         }
     }
 
@@ -277,11 +529,14 @@ struct JitCpu::Impl : Context {
         while (!stopped && (resume || budget > 0)) {
             if (!resume) {
                 Synchronize();
-                if (!tail && !ItOf(nzcv)) resume = cache.Lookup(regs[15], link, stats);
+                if (!tail && !ItOf(nzcv) && !(vfp.fpscr & kFpscrLength)) {
+                    HookScope::RestoreHost(*this);
+                    resume = Lookup(link);
+                }
                 link = 0;
                 if (!resume) {
                     std::uint32_t raw;
-                    if (!cache.memory.Fetch(regs[15], raw)) {
+                    if (!cache.ReadInstruction(regs[15], raw)) {
                         stopped = true;
                         result.reason = StopReason::FetchFault;
                         return;
@@ -294,10 +549,10 @@ struct JitCpu::Impl : Context {
             resume = 0;
             if (!ret) {
                 ++stats.indirect_misses;
+                visitor.Leave();
                 continue;
             }
-            // No generated frame survives a hook. Copy the instruction before the hook can discard its cache.
-            const auto& site = *cache.sites[ret - base - 1];
+            const auto& site = *cache.SiteAt(ret - base - 1);
             budget += site.refund;
             if (site.exit == jit::Exit::Budget) {
                 regs[15] = site.resume;
@@ -307,11 +562,12 @@ struct JitCpu::Impl : Context {
                 link = site.offset;
                 ++stats.link_exits;
             } else if (site.exit == jit::Exit::Guard) {
-                // The return has retired. Its actual target is already in regs[15].
                 if (site.instruction.stale_flags) RecoverFlags(site.recipe, regs, nzcv);
             } else {
                 resume = Slow(&site);
+                continue;
             }
+            visitor.Leave();
         }
     }
 
@@ -330,6 +586,7 @@ struct JitCpu::Impl : Context {
             const auto slice = std::min(limit - result.executed, kSlice);
             budget = slice;
             RunSlice();
+            HookScope::RestoreHost(*this);
             result.executed += slice - budget;
         }
         Export();
@@ -341,6 +598,7 @@ struct JitCpu::Impl : Context {
     Host* host;
     decltype(CpuOptions::register_svc) register_svc;
     std::atomic<bool> halt{false};
+    Visitor visitor;
     CpuStats stats;
 };
 
@@ -366,8 +624,12 @@ RunResult JitCpu::Run(std::uint64_t budget) {
     return impl_->Run(budget);
 }
 
-void JitCpu::InvalidateCode(GuestAddress, std::size_t size) {
-    if (size) impl_->cache.Reset(impl_->stats);
+void JitCache::InvalidateCode(GuestAddress start, std::size_t size) {
+    impl_->Invalidate(start, size);
+}
+
+void JitCpu::InvalidateCode(GuestAddress start, std::size_t size) {
+    impl_->cache.Invalidate(start, size);
 }
 
 void JitCpu::ClearExclusive() noexcept {

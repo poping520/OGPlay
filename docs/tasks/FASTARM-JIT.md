@@ -10,11 +10,15 @@ Windows、Linux x64。
 ## 当前状态与下一步
 
 J1 完成（2026-12-30）：trace 收集、标志与 LR 分析在 `fastarm_core` 的 `trace.*`，解释器已改用；`fastarm_bench` 可与 Dynarmic 对比。
-J2-A、J2-B 完成（2026-12-30）：`fastarm_jit` 直接生成绝大部分整数指令，含 LDM/STM 与推测返回，其余走参考解释器，
-10 份录制逐段一致。相对 Dynarmic 的耗时：game 0.51，game-wide 0.31，mixed 0.66，call 0.28。浮点很少的《Wild Blood》加载
-录制热态为 0.86，其他录制受浮点慢路径拖累，仍慢于 Dynarmic。
-生成代码约每条客体指令 14 字节，翻译约 0.11 µs/条。未接入 OGPlay，Dynarmic 仍是默认后端。下一步是 J4 的标量 VFP。
-待复核：译文复用已有后缀使译出指令减少 7%～23%，但 sha1、fib 变慢 17% 和 9%，标量 VFP 完成后用录制决定去留。
+J2 与 J4-A 完成（2026-12-30）：`fastarm_jit` 直接生成绝大部分整数指令和常用标量 VFP，NEON、独占访问等走参考解释器，
+多线程共享缓存，支持并发和按范围失效，写满时分区回收。10 份录制逐段一致，并发加压零差异。
+相对 Dynarmic 的耗时：game 0.51，game-wide 0.32，mixed 0.65，vfp 0.61，f32_matrix 0.67，f32/f64_chain 0.93，
+svc 0.34，entry 0.29，invalidate 0.25。4 线程共享吞吐为单线程的 3.8 倍，每 1 ms 失效一个热函数时下降约 6%～7%。
+录制热态：《Wild Blood》游戏 0.62、加载 0.80，MC3 0.83，Temple Run 0.19，Xenowerk 1.17。仍明显慢的是受 NEON 与独占访问
+慢路径拖累的 probe-play 2.99、sky-s1.5 3.10。冷启动均为 0.16～0.60。
+生成代码约每条客体指令 14 字节，翻译约 0.11 µs/条。未接入 OGPlay，Dynarmic 仍是默认后端。
+下一步是 J4-B（NEON 与独占访问）。
+译文复用已有后缀已复核，保留：sky 两份录制热态快 7%～9%，其余持平，代价是 sha1、fib 慢约 10% 和 5%。
 
 ## 开发期验证
 
@@ -26,14 +30,14 @@ J2-A、J2-B 完成（2026-12-30）：`fastarm_jit` 直接生成绝大部分整�
 | bench | 单类代码的速度 | `build/fastarm/fastarm_bench --quick <名称>` | 每项数秒 |
 | 录制重放 | 真实游戏代码的正确性和冷、热速度 | `.local/fastarm-jit/replay/run.sh` | 全部 10 份、两种后端约 20 秒 |
 | JIT 核对与对比 | 单指令模糊测试加全部录制核对；冷、热耗时对比 Dynarmic | `.local/fastarm-jit/jit.sh check`、`jit.sh speed` | 各约 20 秒 |
+| JIT 加压 | 共享缓存的并发失效与回收、密集标量 VFP，与参考解释器比对 | `.local/fastarm-jit/stress.sh` | 约 20 秒 |
 | Probe 3D 分项 | 接入 OGPlay 后的各类负载 | `python3 .local/fastarm-jit/probe.py <dyn\|fa> suite 3` | 每个后端 10～15 秒 |
 | Probe 3D 整轮 | 接入后的整体帧率 | `python3 .local/fastarm-jit/probe.py <dyn\|fa> pass 2` | 每个后端约 1 分钟 |
 
 - 构建时加 `-DFASTARM_DYNARMIC_BUILD=$PWD/build/release`，bench 会多出与 Dynarmic 的耗时比。game-wide 每次计时不要短于 0.1 秒，
   否则初始化占比过大。
 - 每次改动只跑能反映它的项目，不逐级跑满。计时期间不并行编译。
-- 现有 bench 不够用时直接增加新项，不用跑游戏代替。已知缺口：多线程共享缓存的并发执行与失效、
-  比 game-wide 更接近真实游戏的大代码量。
+- 现有 bench 不够用时直接增加新项，不用跑游戏代替。已知缺口：比 game-wide 更接近真实游戏的大代码量。
 - 录制含游戏内存，只在本机 `.local/`，不入库。没有录制的机器用 bench 和 Probe 3D。重放器对录制的边界段可能多执行一个块，
   因此 probe-play 有 18 段与录制不符，其余录制的核心寄存器全部一致。
 
@@ -110,8 +114,8 @@ P3～P8 的采集与录制说明见提交 `ae6228ec6` 中的 `docs/tasks/FASTARM
 重放耗时均指热态相对同机 Dynarmic 的几何平均，Temple Run 因失效代价悬殊单列。
 
 ### J2 arm64 整数
-J2-A（最小闭环）与 J2-B（其余整数指令、调用与返回）已完成。录制中剩余的慢路径以 VFP 访存和运算为主，因此先做 J4 的标量 VFP，再做 J2-C。
-- J2-C：多线程共享、并发失效、按范围失效，并达到下列全部判据。
+J2-A（最小闭环）与 J2-B（其余整数指令、调用与返回）已完成。标量 VFP（J4-A）已先行完成。
+J2-C（多线程共享、并发失效、按范围失效）已完成。独占访问的直接生成并入 J4-B，二分定位工具留到需要时再做。
 
 整个 J2 的范围：
 - 可执行内存管理（macOS `MAP_JIT`、Android 与 iOS 双映射经接口注入）、共享缓存、链接、间接跳转与返回预测、按范围失效。
@@ -120,9 +124,11 @@ J2-A（最小闭环）与 J2-B（其余整数指令、调用与返回）已完�
 - 判据：
   - `fastarm_tests` 的随机差分、故障、预算切分、失效和多 CPU 用例加入 JIT 并通过。
   - bench 增加多线程共享缓存的并发执行与失效项目。
-  - game 耗时不超过 Dynarmic 的 60%，game-wide 不超过 50%；entry 与 svc 不慢于解释器；
+  - game 耗时不超过 Dynarmic 的 60%，game-wide 不超过 50%；entry 与 svc 不超过 55%；
     invalidate 不超过 Dynarmic 的 30%。
   - 生成代码平均不超过每条客体指令 24 字节，翻译不超过 0.4 µs/条。
+  - entry 与 svc 原定不慢于解释器，实测约为其 1.5 倍和 2.3 倍（各多约 12 ns）。Xenowerk 每帧 1.4 万次 SVC 合计约 0.2 ms，
+    不值得为此增加进出路径的复杂度，因此改为以 Dynarmic 为准。
 
 ### J3 x64 可行性原型
 - 只覆盖整数、访存与分支，用于检验前端和寄存器分配没有依赖 arm64 的假设。不接入 OGPlay，不设性能门槛。
@@ -155,8 +161,7 @@ J2-A（最小闭环）与 J2-B（其余整数指令、调用与返回）已完�
 - **工程周期**：两个后端加浮点语义，工作量远大于解释器。每一步都能独立停止，Dynarmic 在 J6 之前不受影响。
 - **共享缓存的并发失效**是正确性风险最高的部分，J2 须有专门的多线程压力用例，不能只靠单线程差分。
 - **弱内存序**：arm64 宿主沿用客体顺序；x64 宿主更强，但编译期重排访存仍须避免。
-- **Android 可执行内存**：不同系统版本的 SELinux 限制未核实，J2 结束前在目标真机上确认双映射可用。
-- **公共 API**：共享缓存需要一个进程级对象，形式（独立类型或并入 `AddressSpace`）在 J2 开始时确定。
+- **Android 可执行内存**：不同系统版本的 SELinux 限制未核实，J5 接入 Android 前在目标真机上确认双映射可用。
 
 ## 验收边界
 

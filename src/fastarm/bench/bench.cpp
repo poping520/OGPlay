@@ -5,6 +5,12 @@
 #include "fastarm/cpu.h"
 #if FASTARM_BENCH_JIT
 #include "code_memory.h"
+
+#include <array>
+#include <atomic>
+#include <barrier>
+#include <numeric>
+#include <thread>
 #endif
 
 #include <algorithm>
@@ -667,6 +673,109 @@ double Replay(std::unique_ptr<Engine> engine, const Benchmark& benchmark, const 
 }
 #endif
 
+#if FASTARM_BENCH_JIT
+// One copy of the executable image and jump table, disjoint worlds and stacks.
+// Time complete batches against a common wall clock. The maintenance CPU contributes no instructions.
+bool RunShared(const Options& options, Machine& oracle, const std::function<void(const std::string&)>& print) {
+    const bool shared = Selected("shared", options.filter);
+    const bool invalidate = Selected("shared-invalidate", options.filter);
+    if (!shared && !invalidate) return true;
+    using Clock = std::chrono::steady_clock;
+    constexpr unsigned frames = 4;
+    constexpr Benchmark wide{"game-wide", "", kWideBase, frames, nullptr};
+    oracle.ClearData();
+    const auto expected = oracle.Execute(wide, frames);
+    if (!expected.ok) return false;
+    const auto words = BuildWideGame(false);
+    const auto bytes = words.size() * 4;
+    auto image = AllocatePages(bytes);
+    std::memcpy(image.get(), words.data(), bytes);
+    auto data = AllocatePages(5 * kDataSize);
+    AddressSpace memory;
+    if (!memory.Map(GuestAddress{kWideBase}, image.get(), bytes, Permission::Read | Permission::Execute) ||
+        !memory.Map(GuestAddress{kDataBase}, data.get(), 5 * kDataSize, Permission::Read | Permission::Write))
+        return false;
+    auto code = AllocateCode(64U << 20);
+    JitCache cache(memory, *code);
+    constexpr auto copy = kWideBase + kCopyStride;
+    constexpr auto entity = copy + k_game_entity - kGuestBase;
+    constexpr auto entity_words = 41;  // through pop {r4-r6, pc} in the A32 guest image
+    static_assert(kGuestImage[(k_game_entity - kGuestBase) / 4 + entity_words - 1] == 0xE8BD8070);
+    const auto execute = [&](JitCpu& cpu, unsigned n, std::uint32_t pc, unsigned arg) {
+        auto& state = cpu.State();
+        state = {};
+        const auto base = kDataBase + n * kDataSize;
+        state.regs[0] = arg;
+        state.regs[1] = base;
+        state.regs[13] = base + kDataSize;
+        state.regs[14] = copy;  // svc #0
+        state.regs[15] = pc;
+        const auto result = cpu.Run(100'000'000);
+        return result.reason == StopReason::SupervisorCall && state.regs[13] == base + kDataSize &&
+               (pc != kWideBase || (state.regs[0] == expected.value && result.executed == expected.instructions));
+    };
+    JitCpu maintenance(cache);
+    if (!execute(maintenance, 4, copy + k_game_frames - kGuestBase, 0) || !execute(maintenance, 4, entity, 1))
+        return false;
+    std::atomic<bool> ok{true};
+    const auto measure = [&](unsigned count, bool rewrite) {
+        std::vector<double> samples;
+        for (int repeat = 0; repeat < options.repeats; ++repeat) {
+            Clock::time_point start;
+            std::barrier ready(count + 1, [&]() noexcept { start = Clock::now(); });
+            std::array<std::uint64_t, 4> batches{};
+            std::array<Clock::time_point, 4> ends;
+            std::vector<std::thread> workers;
+            const auto duration = std::chrono::duration<double>(options.seconds);
+            for (unsigned i = 0; i < count; ++i) {
+                workers.emplace_back([&, i] {
+                    JitCpu cpu(cache);
+                    if (!execute(cpu, i, kWideBase, frames)) ok = false;
+                    ready.arrive_and_wait();
+                    std::uint64_t completed = 0;
+                    Clock::time_point end;
+                    do {
+                        if (!execute(cpu, i, kWideBase, frames)) {
+                            ok = false;
+                            break;
+                        }
+                        ++completed;
+                        end = Clock::now();
+                    } while (end - start < duration);
+                    batches[i] = completed;
+                    ends[i] = end;
+                });
+            }
+            ready.arrive_and_wait();
+            if (rewrite) {
+                const auto period = std::chrono::milliseconds(1);
+                for (auto tick = start + period; tick - start < duration; tick += period) {
+                    std::this_thread::sleep_until(tick);
+                    cache.InvalidateCode(GuestAddress{entity}, entity_words * 4);
+                    if (!execute(maintenance, 4, entity, 1)) ok = false;
+                }
+            }
+            for (auto& worker : workers)
+                worker.join();
+            const std::chrono::duration<double> elapsed = *std::max_element(ends.begin(), ends.begin() + count) - start;
+            const auto total = std::accumulate(batches.begin(), batches.end(), std::uint64_t{0});
+            samples.push_back(total * expected.instructions / elapsed.count() / 1e6);
+        }
+        return Median(samples);
+    };
+    const double one = shared ? measure(1, false) : 0;
+    const double four = measure(4, false);
+    if (shared)
+        print(Format("shared             1 thread %.1f MIPS   4 threads %.1f MIPS   %.2fx", one, four, four / one));
+    if (invalidate) {
+        const double concurrent = measure(4, true);
+        print(Format("shared-invalidate  4 threads %.1f -> %.1f MIPS   drop %.2f%%", four, concurrent,
+                     100 * (1 - concurrent / four)));
+    }
+    return ok.load();
+}
+#endif
+
 constexpr Benchmark kLatency[] = {
     {"translate", "ns/guest instruction", kFootprintBase, 1, nullptr},
     {"svc", "ns/round trip", kSvcBase, 10000, nullptr},
@@ -942,6 +1051,7 @@ bool Run(const Options& options, const std::function<void(const std::string&)>& 
     }
     if (!RunLatency(options, totals, print)) all_ok = false;
 #if FASTARM_BENCH_JIT
+    if (!RunShared(options, oracle, print)) all_ok = false;
     if (totals.instructions)
         print(Format("JIT %.2f bytes/guest instruction", double(totals.bytes) / totals.instructions));
 #endif

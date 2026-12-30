@@ -36,7 +36,9 @@ struct Block {
 struct Stubs {
     std::uint32_t leave;
     std::uint32_t indirect;
-    std::uint32_t vfp;
+    std::uint32_t vfp, neon, check_neon;
+    std::uint32_t vmrs, vmsr;
+    std::uint32_t ldrex, strex;
 };
 
 // Returns the execution address after a BL, or zero on an indirect miss (target in regs[15]).

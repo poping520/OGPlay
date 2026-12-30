@@ -10,14 +10,15 @@ Windows、Linux x64。
 ## 当前状态与下一步
 
 J1 完成（2026-12-30）：trace 收集、标志与 LR 分析在 `fastarm_core` 的 `trace.*`，解释器已改用；`fastarm_bench` 可与 Dynarmic 对比。
-J2 与 J4-A 完成（2026-12-30）：`fastarm_jit` 直接生成绝大部分整数指令和常用标量 VFP，NEON、独占访问等走参考解释器，
+J2 与 J4 完成（2026-12-30）：`fastarm_jit` 直接生成绝大部分整数、标量 VFP、NEON 指令和字宽独占访问，其余走参考解释器。
 多线程共享缓存，支持并发和按范围失效，写满时分区回收。10 份录制逐段一致，并发加压零差异。
-相对 Dynarmic 的耗时：game 0.51，game-wide 0.32，mixed 0.65，vfp 0.61，f32_matrix 0.67，f32/f64_chain 0.93，
-svc 0.34，entry 0.29，invalidate 0.25。4 线程共享吞吐为单线程的 3.8 倍，每 1 ms 失效一个热函数时下降约 6%～7%。
-录制热态：《Wild Blood》游戏 0.62、加载 0.80，MC3 0.83，Temple Run 0.19，Xenowerk 1.17。仍明显慢的是受 NEON 与独占访问
-慢路径拖累的 probe-play 2.99、sky-s1.5 3.10。冷启动均为 0.16～0.60。
-生成代码约每条客体指令 14 字节，翻译约 0.11 µs/条。未接入 OGPlay，Dynarmic 仍是默认后端。
-下一步是 J4-B（NEON 与独占访问）。
+相对 Dynarmic 的耗时：game 0.52，game-wide 0.30，mixed 0.63，vfp 0.62，neon-int 0.85（T32 0.97），neon-pairs 0.42，
+neon 0.12，neon-f32 0.05，exclusive 0.56，call 0.28，svc 0.34，invalidate 0.23。4 线程共享吞吐为单线程的 3.9 倍，
+每 1 ms 失效一个热函数时下降约 6%～7%。
+录制热态：《Wild Blood》游戏 0.57、加载 0.65，MC3 0.56，Xenowerk 0.54，Temple Run 0.16，probe-play 0.70，sky-s1.5 0.55，
+除 Temple Run 外 9 份的几何平均为 0.60。冷启动为 0.15～0.36。
+生成代码约每条客体指令 11～19 字节。未接入 OGPlay，Dynarmic 仍是默认后端。
+下一步是 J5-A（接入 macOS）。J3 不影响 arm64 上线，改到 J7 开头进行。
 译文复用已有后缀已复核，保留：sky 两份录制热态快 7%～9%，其余持平，代价是 sha1、fib 慢约 10% 和 5%。
 
 ## 开发期验证
@@ -110,12 +111,12 @@ P3～P8 的采集与录制说明见提交 `ae6228ec6` 中的 `docs/tasks/FASTARM
 
 ## 步骤
 
-各步依次进行，J2～J5 可跨多次会话。性能门槛是初始目标，可依据实测调整一次，并在此记录理由。
+各步依次进行（J3 改在 J7 开头），J2～J5 可跨多次会话。性能门槛是初始目标，可依据实测调整一次，并在此记录理由。
 重放耗时均指热态相对同机 Dynarmic 的几何平均，Temple Run 因失效代价悬殊单列。
 
 ### J2 arm64 整数
 J2-A（最小闭环）与 J2-B（其余整数指令、调用与返回）已完成。标量 VFP（J4-A）已先行完成。
-J2-C（多线程共享、并发失效、按范围失效）已完成。独占访问的直接生成并入 J4-B，二分定位工具留到需要时再做。
+J2-C（多线程共享、并发失效、按范围失效）已完成。字宽独占访问已随 J4-B 直接生成，二分定位工具留到需要时再做。
 
 整个 J2 的范围：
 - 可执行内存管理（macOS `MAP_JIT`、Android 与 iOS 双映射经接口注入）、共享缓存、链接、间接跳转与返回预测、按范围失效。
@@ -130,17 +131,17 @@ J2-C（多线程共享、并发失效、按范围失效）已完成。独占访�
   - entry 与 svc 原定不慢于解释器，实测约为其 1.5 倍和 2.3 倍（各多约 12 ns）。Xenowerk 每帧 1.4 万次 SVC 合计约 0.2 ms，
     不值得为此增加进出路径的复杂度，因此改为以 Dynarmic 为准。
 
-### J3 x64 可行性原型
+### J3 x64 可行性原型（J7 开头进行）
 - 只覆盖整数、访存与分支，用于检验前端和寄存器分配没有依赖 arm64 的假设。不接入 OGPlay，不设性能门槛。
 - 判据：整数随机差分在 Windows（MSVC）和 Linux 通过，参考解释器在这两个宿主上同样通过。
 
-### J4 arm64 VFP 与 NEON
-- S/D/Q 视图在 trace 内分配，出口写回。FPSR 异常标志留在宿主寄存器，FPSCR 模式与 NEON 固定模式之间按需切换。
+### J4 arm64 VFP 与 NEON（已完成）
+- S/D/Q 视图在 trace 内分配，每次写都立即存入上下文。FPSR 异常标志留在宿主寄存器，FPSCR 模式与 NEON 固定模式之间按需切换。
 - 判据：浮点与 NEON 差分零差异（沿用已记录的 Dynarmic 偏差）；vfp、neon 不慢于 Dynarmic；
   录制重放逐段一致；热态耗时不超过 Dynarmic 的 65%，冷启动不超过其 40%，Temple Run 不慢于解释器。
 
 ### J5 接入 OGPlay（arm64）
-- 新增 `src/cpu` 适配器和构建选项，依次接 macOS、Android、iOS TrollStore。
+- 新增 `src/cpu` 适配器和构建选项，依次接 macOS（J5-A）、Android 与 iOS TrollStore（J5-B）。
 - 覆盖映射屏障、跨线程失效、嵌套调用、信号现场、执行配额和线程退役。
 - 判据：现有 `tests/cpu` 与受影响的 runtime 定向测试通过；Probe 兼容性测试结果与 Dynarmic 相同；
   Probe 3D 各分项不慢于 Dynarmic，整轮帧率高于它，画面正确；Android 真机跑通 Probe 3D。

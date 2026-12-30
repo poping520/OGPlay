@@ -1,5 +1,6 @@
 #include "code.h"
 #include "vfp.h"
+#include "simd.h"
 
 #include <oaknut/oaknut.hpp>
 
@@ -29,9 +30,9 @@ bool ReferenceConversion(const VfpFields& f) {
     }
 }
 
-struct Emitter : VectorCodeGenerator {
+struct Emitter : arm64::SimdEmitter {
     Emitter(Block& block, const Trace& trace, Stubs stubs, std::uint32_t start)
-        : VectorCodeGenerator(block.words), block(block), trace(trace), stubs(stubs), start(start) {}
+        : SimdEmitter(block.words), block(block), trace(trace), stubs(stubs), start(start) {}
 
     std::uint32_t Here() const { return start + offset(); }
 
@@ -41,6 +42,13 @@ struct Emitter : VectorCodeGenerator {
         site.offset = Here();
         block.sites.push_back(site);
         BL(To(stubs.leave));
+    }
+
+    // The stub can branch directly to leave with this BL's LR. On failure
+    // the original operands and all flags are intact. Never resume across a hook.
+    void LeaveVia(std::uint32_t stub, const Instruction& insn, unsigned refund) {
+        block.sites.push_back({Exit::Slow, Here(), 0, refund, insn});
+        BL(To(stub));
     }
 
     void Link(std::uint32_t target) {
@@ -403,47 +411,49 @@ struct Emitter : VectorCodeGenerator {
         if ((!pre || Bit(w, 21)) && moved.index() != base.index()) MOV(base, moved);
     }
 
-    // A trace owns V0-V7 and V16-V30. V31 holds the separately rounded product.
-    // The youngest slots include all operands of the current instruction, so replacing
-    // the oldest cannot destroy a source before the instruction has read it.
-    struct Slot {
-        std::uint64_t words = 0;
-        unsigned age = 0;
-    };
+    enum class Mode { Unknown, Scalar, Neon };
+    Mode mode = Mode::Unknown;
 
-    std::array<Slot, 23> slots{};
-    unsigned vfp_age = 0;
-    bool prepared = false;
-
-    template <typename V>
-    V Bind(unsigned word, bool read) {
-        const auto mask = std::uint64_t{std::is_same_v<V, DReg> ? 3U : 1U} << word;
-        unsigned selected = 0;
-        for (unsigned i = 0; i < slots.size(); ++i) {
-            auto& slot = slots[i];
-            if (slot.words == mask) {
-                slot.age = ++vfp_age;
-                return V(i < 8 ? i : i + 8);
-            }
-            // Keep only one view of any word, including on a read miss.
-            if (slot.words & mask) slot = {};
-            if (slot.age < slots[selected].age) selected = i;
-        }
-        slots[selected] = {mask, ++vfp_age};
-        const V reg(selected < 8 ? selected : selected + 8);
-        if (read) LDR(reg, X19, FA_CTX_VFP + 4 * word);
-        return reg;
+    // HookScope enters scalar mode with 1 or 65. Bit 1 marks the fixed SIMD mode.
+    // Both bits may be set when the two control words coincide.
+    void Prepare(Mode needed) {
+        if (mode == needed) return;
+        Label ready;
+        LDR(X16, X19, FA_CTX_VFP_ACTIVE);
+        TBNZ(X16, needed == Mode::Scalar ? 0 : 1, ready);
+        BL(To(needed == Mode::Scalar ? stubs.vfp : stubs.neon));
+        l(ready);
+        mode = needed;
     }
 
-    void ForgetVfp() {
-        if (vfp_age) {
-            slots = {};
-            vfp_age = 0;
+    // A single binary operation between scalar runs can often keep scalar FPCR.
+    // Do not pay for operand tests in a stream of vector arithmetic.
+    void PrepareNeon(const NeonFields& f, unsigned i) {
+        if (!NeedsNeonMode(f.op) || mode == Mode::Neon) return;
+        using enum NeonOp;
+        if (mode == Mode::Scalar && f.op <= FPMin && f.op != FMla && f.op != FMls && !f.scalar) {
+            for (++i; i < trace.count; ++i) {
+                const auto& next = trace.instructions[i];
+                if (next.cls == Class::NeonData && NeedsNeonMode(DecodeNeon(next.word).op)) break;
+                if (next.cls != Class::VfpData && next.cls != Class::VfpCompare) continue;
+                const auto operands = [&]<typename V>() {
+                    MOV(VReg_16B(29), VReg_16B(Bind<V>(2 * f.n, true).index()));
+                    MOV(VReg_16B(30), VReg_16B(Bind<V>(2 * f.m, true).index()));
+                };
+                if (f.count == 4)
+                    operands.template operator()<QReg>();
+                else
+                    operands.template operator()<DReg>();
+                BL(To(stubs.check_neon));
+                mode = Mode::Unknown;
+                return;
+            }
         }
+        Prepare(Mode::Neon);
     }
 
     void PrepareVfp(const VfpFields& f) {
-        if (prepared || ReferenceConversion(f)) return;
+        if (ReferenceConversion(f)) return;
         switch (f.op) {
         case VfpOp::Move:
         case VfpOp::Immediate:
@@ -452,12 +462,7 @@ struct Emitter : VectorCodeGenerator {
         default: break;
         }
         // Dominate both successors of a predicated operation.
-        Label ready;
-        LDR(X16, X19, FA_CTX_VFP_ACTIVE);
-        CBNZ(X16, ready);
-        BL(To(stubs.vfp));
-        l(ready);
-        prepared = true;
+        Prepare(Mode::Scalar);
     }
 
     template <typename V>
@@ -842,7 +847,8 @@ struct Emitter : VectorCodeGenerator {
             case 4: DSB(BarrierOp::ISH); break;
             case 5: DMB(BarrierOp::ISH); break;
             case 6: ISB(); break;
-            default: return false;  // CLREX
+            case 1: STR(WZR, X19, FA_CTX_SIZE); break;  // CLREX
+            default: return false;
             }
             break;
         case Class::Extend: {
@@ -931,6 +937,11 @@ Block Emit(const Trace& trace, std::span<const FlagRecipe> recipes, Stubs stubs,
             a.CSEL(rd, move ? WReg(fields.rm) : W15, rd, static_cast<Cond>(cond));
             continue;
         }
+        NeonFields simd;
+        if (insn.cls == Class::NeonData) {
+            simd = DecodeNeon(w);
+            a.PrepareNeon(simd, i);
+        }
         VfpFields fp;
         if (insn.cls == Class::VfpData || insn.cls == Class::VfpCompare) {
             fp = DecodeVfpData(w);
@@ -978,6 +989,17 @@ Block Emit(const Trace& trace, std::span<const FlagRecipe> recipes, Stubs stubs,
             a.Memory(insn, cold[i].label);
             cold[i].resume = a.Here();
             break;
+        case Class::VfpControl: {
+            const WReg rt(Bits(w, 15, 12));
+            if (Bit(w, 20)) {
+                a.BL(a.To(stubs.vmrs));
+                a.MOV(rt, W15);
+            } else {
+                a.MOV(W15, rt);
+                a.LeaveVia(stubs.vmsr, insn, refund + 1);
+            }
+            break;
+        }
         case Class::VfpSingle: {
             const auto count = Bit(w, 8) ? a.VfpSingles<DReg>(i, cold[i].label) : a.VfpSingles<SReg>(i, cold[i].label);
             // Keep one adjacent BL per member for precise retirement and faults.
@@ -1016,7 +1038,27 @@ Block Emit(const Trace& trace, std::span<const FlagRecipe> recipes, Stubs stubs,
             if (fp.wide ? a.VfpData<DReg>(fp, w) : a.VfpData<SReg>(fp, w)) break;
             [[fallthrough]];
         default:
+            if (insn.cls == Class::NeonData && a.Neon(simd, w)) break;
+            if (insn.cls == Class::NeonMemory && a.NeonMemory(w, cold[i].label)) {
+                cold[i].resume = a.Here();
+                cold[i].redispatch = true;
+                break;
+            }
+            if ((insn.cls == Class::NeonDuplicate || insn.cls == Class::Slow) && a.NeonCore(w)) break;
+            if (insn.cls == Class::Exclusive && !Bits(w, 22, 21)) {
+                const bool load = Bit(w, 20);
+                const WReg base(Bits(w, 19, 16));
+                if (insn.imm)
+                    a.ADD(W15, base, insn.imm);
+                else
+                    a.MOV(W15, base);
+                if (!load) a.MOV(W25, WReg(w & 15));
+                a.LeaveVia(load ? stubs.ldrex : stubs.strex, insn, refund + 1);
+                a.MOV(WReg(Bits(w, 15, 12)), W15);
+                break;
+            }
             if (a.Other(insn)) break;
+            a.mode = Emitter::Mode::Unknown;
             a.ForgetVfp();
             // Consecutive unconditional reference steps need only one round trip.
             cold[i].unconditional_step = cond == 14 && !insn.it_state && !insn.it;
@@ -1029,8 +1071,8 @@ Block Emit(const Trace& trace, std::span<const FlagRecipe> recipes, Stubs stubs,
         }
         // A failed check with live V registers cannot jump back into this
         // trace after C++. Redispatch from the PC following the reference step.
-        if (IsTransfer(insn.cls) && a.vfp_age) cold[i].redispatch = true;
-        if (cond < 14 && IsVfp(insn.cls)) a.ForgetVfp();
+        if (IsTransfer(insn.cls) && (a.vfp_age || a.mode == Emitter::Mode::Neon)) cold[i].redispatch = true;
+        if (cond < 14 && (insn.cls >= Class::NeonData || insn.cls == Class::Slow)) a.ForgetVfp();
         if (insn.flow == Flow::Return) {
             a.MOV(W16, insn.target);
             a.EOR(W16, W15, W16);
@@ -1055,8 +1097,7 @@ Block Emit(const Trace& trace, std::span<const FlagRecipe> recipes, Stubs stubs,
         if (cold[i].resume) {
             a.l(cold[i].label);
             if (cold[i].slow_next) site.exit = Exit::SlowNext;
-            // VMRS/VMSR restores the host environment and may change vector mode.
-            if (cold[i].redispatch || insn.cls == Class::VfpControl) site.resume = 0;
+            if (cold[i].redispatch) site.resume = 0;
             a.Leave(site);
         }
         if (insn.flow == Flow::Return) {
@@ -1075,6 +1116,209 @@ std::uint32_t DirectBranch(std::int32_t distance) {
     CodeGenerator(&word).B(distance);
     return word;
 }
+
+namespace {
+void EmitEnvironment(VectorCodeGenerator& a, Stubs& stubs) {
+    // X16 is the previous active mask. Save the embedder's state only on first use.
+    Label enter, active, control_ready, different;
+    stubs.vfp = a.offset();
+    a.MOV(W25, 1);
+    a.B(enter);
+    stubs.neon = a.offset();
+    a.MOV(W25, 2);
+    a.l(enter);
+    a.MRS(X17, SystemReg::FPCR);
+    a.LDR(W26, X19, FA_CTX_FPSCR);
+    a.CBNZ(X16, active);
+    a.STR(X17, X19, FA_CTX_HOST_FPCR);
+    a.MRS(X16, SystemReg::FPSR);
+    a.STR(X16, X19, FA_CTX_HOST_FPSR);
+    a.BIC(X16, X16, X26);
+    a.CBZ(X16, active);
+    a.MSR(SystemReg::FPSR, XZR);
+    a.l(active);
+    constexpr unsigned fixed = 0x03000000;
+    a.AND(W26, W26, kFpscrControl);
+    // StandardFPSCRValue retains AHP, even though these operations use only F32.
+    constexpr unsigned ahp = 1U << 26;
+    a.EOR(W16, W26, fixed);
+    a.AND(W16, W16, kFpscrControl & ~ahp);
+    a.CBNZ(W16, different);
+    a.MOV(W25, 3);
+    a.l(different);
+    Label scalar;
+    a.TBZ(W25, 1, scalar);
+    a.AND(W26, W26, ahp);
+    a.ORR(W26, W26, fixed);
+    a.l(scalar);
+    a.EOR(X17, X17, X26);
+    a.CBZ(X17, control_ready);
+    a.MSR(SystemReg::FPCR, X26);
+    a.l(control_ready);
+    a.STR(X25, X19, FA_CTX_VFP_ACTIVE);
+    a.RET();
+
+    // Both inputs must be zero or have magnitude in [2^-51, 2^126).
+    // Doubling the raw bits drops the sign. Subtracting the lower bound
+    // maps zero to 0xb4000000 and all smaller nonzero magnitudes above it.
+    // Neither a product nor cancellation can then be tiny. No NaN, infinity
+    // or subnormal can enter, and rounding must already be nearest-even.
+    stubs.check_neon = a.offset();
+    Label switch_mode, keep;
+    a.LDR(W16, X19, FA_CTX_FPSCR);
+    a.AND(W16, W16, 3U << 22);
+    a.CBNZ(W16, switch_mode);
+    const VReg_4S high(28), x(29), y(30), limit(31);
+    a.ADD(x, x, x);
+    a.ADD(y, y, y);
+    a.UMAX(high, x, y);
+    a.MOVI(limit, 76, LslSymbol::LSL, 24);
+    a.SUB(x, x, limit);
+    a.SUB(y, y, limit);
+    a.UMAX(x, x, y);
+    a.MOVI(limit, 180, LslSymbol::LSL, 24);
+    a.CMHI(x, x, limit);
+    a.MOVI(limit, 253, LslSymbol::LSL, 24);
+    a.CMHS(high, high, limit);
+    a.ORR(VReg_16B(29), VReg_16B(29), VReg_16B(28));
+    a.UMAXV(S29, x);
+    a.FMOV(W16, S29);
+    a.CBZ(W16, keep);
+    a.l(switch_mode);
+    a.LDR(X16, X19, FA_CTX_VFP_ACTIVE);
+    a.TBZ(X16, 1, std::ptrdiff_t(stubs.neon) - a.offset());
+    a.l(keep);
+    a.RET();
+
+    stubs.vmrs = a.offset();
+    Label complete;
+    a.LDR(W15, X19, FA_CTX_FPSCR);
+    a.LDR(W16, X19, FA_CTX_FPSCR_NZCV);
+    a.LDR(X17, X19, FA_CTX_VFP_ACTIVE);
+    a.ORR(W15, W15, W16);
+    a.CBZ(X17, complete);
+    a.MRS(X16, SystemReg::FPSR);
+    // Guest FPSR contains only cumulative exception bits (including QC).
+    a.MOV(W17, kFpscrFlags);
+    a.AND(W16, W16, W17);
+    a.ORR(W15, W15, W16);
+    a.l(complete);
+    a.RET();
+
+    stubs.vmsr = a.offset();
+    Label done;
+    constexpr unsigned modes = kFpscrControl | kFpscrLength | (3U << 20);
+    a.LDR(W16, X19, FA_CTX_FPSCR);
+    a.MOV(W17, modes);
+    a.EOR(W16, W16, W15);
+    a.AND(W16, W16, W17);
+    a.CBNZ(W16, std::ptrdiff_t(stubs.leave) - a.offset());
+    a.MOV(W17, modes | kFpscrFlags);
+    a.AND(W16, W15, W17);
+    a.STR(W16, X19, FA_CTX_FPSCR);
+    a.AND(W16, W15, 0xF0000000);
+    a.STR(W16, X19, FA_CTX_FPSCR_NZCV);
+    a.LDR(X16, X19, FA_CTX_VFP_ACTIVE);
+    a.CBZ(X16, done);
+    a.MSR(SystemReg::FPSR, XZR);
+    a.l(done);
+    a.RET();
+}
+
+// W15 = address in, value/status out. W25 = desired word. Fail to the caller's
+// slow site before consuming a reservation or writing a guest register.
+void EmitExclusive(VectorCodeGenerator& a, Stubs& stubs) {
+    const auto leave = [&] { return std::ptrdiff_t(stubs.leave) - a.offset(); };
+    const auto alignment = [&] {
+        a.AND(W16, W15, 3);
+        a.CBNZ(W16, leave());
+    };
+    const auto slot = [&] {
+        a.LDR(X26, X19, FA_CTX_MONITOR);
+        a.UBFX(W16, W15, 3, FA_MONITOR_BITS);
+        a.ADD(X26, X26, X16, AddSubShift::LSL, 3);
+    };
+    stubs.ldrex = a.offset();
+    alignment();
+    a.LSR(W16, W15, AddressSpace::kPageBits);
+    a.LDR(X17, X20, X16, IndexExt::LSL, 3);
+    a.CBZ(X17, leave());
+    slot();
+    a.LDAR(X16, X26);
+    a.LDR(W17, X17, X15);
+    a.STR(X16, X19, FA_CTX_VERSION);
+    a.STR(X17, X19, FA_CTX_EXPECTED);
+    a.STR(W15, X19, FA_CTX_ADDRESS);
+    a.MOV(W15, W17);
+    a.MOV(W17, 4);
+    a.BIC(W16, W17, W16, LogShift::LSL, 2);  // odd version invalidates the reservation
+    a.STR(W16, X19, FA_CTX_SIZE);
+    a.RET();
+
+    stubs.strex = a.offset();
+    Label failed, finish;
+    alignment();
+    a.LDR(X16, X19, FA_CTX_ADDRESS);
+    a.MOVK(X15, {4, MovImm16Shift::SHL_32});
+    a.EOR(X16, X16, X15);
+    a.CBNZ(X16, failed);
+    a.LSR(W16, W15, AddressSpace::kPageBits);
+    a.LDR(X17, X21, X16, IndexExt::LSL, 3);
+    a.LDR(X16, X20, X16, IndexExt::LSL, 3);
+    a.CBZ(X17, leave());
+    a.EOR(X16, X16, X17);
+    a.CBNZ(X16, leave());
+    a.ADD(X17, X17, W15, AddSubExt::UXTW);
+    slot();
+    a.FMOV(S31, W25);
+    a.LDR(X25, X19, FA_CTX_VERSION);
+    a.ADD(X16, X25, 1);
+#if defined(__ARM_FEATURE_ATOMICS)
+    a.MOV(X15, X25);
+    a.CASAL(X15, X16, X26);
+    a.EOR(X15, X15, X25);
+    a.CBNZ(X15, failed);
+    a.LDR(W16, X19, FA_CTX_EXPECTED);
+    a.FMOV(W15, S31);
+    a.CASAL(W16, W15, X17);
+    a.LDR(W15, X19, FA_CTX_EXPECTED);
+    a.EOR(W15, W15, W16);
+#else
+    // Lost host exclusivity alone must not fail a strong compare-exchange.
+    Label claim, stale, exchange, changed, publish;
+    a.l(claim);
+    a.LDAXR(X15, X26);
+    a.EOR(X15, X15, X25);
+    a.CBNZ(X15, stale);
+    a.STLXR(W15, X16, X26);
+    a.CBNZ(W15, claim);
+    a.l(exchange);
+    a.LDR(W16, X19, FA_CTX_EXPECTED);
+    a.LDAXR(W15, X17);
+    a.EOR(W15, W15, W16);
+    a.CBNZ(W15, changed);
+    a.FMOV(W16, S31);
+    a.STLXR(W15, W16, X17);
+    a.CBNZ(W15, exchange);
+    a.B(publish);
+    a.l(stale);
+    a.CLREX();
+    a.B(failed);
+    a.l(changed);
+    a.CLREX();
+    a.l(publish);
+#endif
+    // Publish even on a value mismatch once this CPU has claimed the slot.
+    a.ADD(X25, X25, 2);
+    a.STLR(X25, X26);
+    a.CBZ(W15, finish);
+    a.l(failed);
+    a.MOV(W15, 1);
+    a.l(finish);
+    a.STR(WZR, X19, FA_CTX_SIZE);
+    a.RET();
+}
+}  // namespace
 
 Stubs EmitStubs(std::vector<std::uint32_t>& words) {
     VectorCodeGenerator a(words);
@@ -1123,26 +1367,8 @@ Stubs EmitStubs(std::vector<std::uint32_t>& words) {
         a.LDP(XReg(19 + i), XReg(20 + i), SP, 16 + 8 * i);
     a.LDP(X29, X30, SP, POST_INDEXED, 80);
     a.RET();
-    // Shared scalar environment prologue. Keep NZCV and all cached V registers.
-    stubs.vfp = a.offset();
-    Label control_ready, status_ready;
-    a.LDR(W17, X19, FA_CTX_FPSCR);
-    a.MRS(X16, SystemReg::FPCR);
-    a.STR(X16, X19, FA_CTX_HOST_FPCR);
-    a.AND(W25, W17, kFpscrControl);
-    a.EOR(X16, X16, X25);
-    a.CBZ(X16, control_ready);
-    a.MSR(SystemReg::FPCR, X25);
-    a.l(control_ready);
-    a.MRS(X16, SystemReg::FPSR);
-    a.STR(X16, X19, FA_CTX_HOST_FPSR);
-    a.BIC(X16, X16, X17);
-    a.CBZ(X16, status_ready);
-    a.MSR(SystemReg::FPSR, XZR);
-    a.l(status_ready);
-    a.MOV(X16, 1);
-    a.STR(X16, X19, FA_CTX_VFP_ACTIVE);
-    a.RET();
+    EmitEnvironment(a, stubs);
+    EmitExclusive(a, stubs);
     return stubs;
 }
 

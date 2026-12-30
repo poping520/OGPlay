@@ -1006,11 +1006,8 @@ bool Run(const Options& options, const std::function<void(const std::string&)>& 
                                  clock * 1000 / median, ratio, time);
 #if FASTARM_BENCH_DYNARMIC
                 bool dyn_ok = true;
-                // The Dynarmic configuration has no global exclusive monitor.
                 const double dyn =
-                    std::string_view(benchmark.name).ends_with("exclusive")
-                        ? 0
-                        : Replay(CreateDynarmic(), benchmark, reference, calibrated, iterations, timed, false, dyn_ok);
+                    Replay(CreateDynarmic(), benchmark, reference, calibrated, iterations, timed, false, dyn_ok);
                 std::vector<double> fast_times;
                 for (const auto& run : timed)
                     fast_times.push_back(run.seconds);

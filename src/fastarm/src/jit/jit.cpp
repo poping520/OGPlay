@@ -119,9 +119,12 @@ struct JitCache::Impl final : InstructionSource {
         sites = std::make_unique_for_overwrite<const jit::Site*[]>(code.Size() / 4);
         std::vector<std::uint32_t> words;
         stubs = jit::EmitStubs(words);
+        if (words.size() * 4 >= code.Size()) throw std::invalid_argument("JIT stubs exceed buffer");
         Publish(words);
         header = used;
         region_count = std::clamp<std::size_t>((code.Size() - header) / (32U << 10), 2, regions.size());
+        // In a minimal buffer keep enough space for a full trace of simple instructions.
+        if (code.Size() - header < 2 * (kMaxTraceInstructions * 4 + 16)) region_count = 1;
         region_size = (code.Size() - header) / region_count & ~3U;
         ClearJumps();
     }
@@ -271,7 +274,7 @@ struct JitCache::Impl final : InstructionSource {
     void Advance(CpuStats& stats) {
         active = (active + 1) % region_count;
         auto& region = regions[active];
-        if (region_count == 2) Retire(region);
+        if (region_count <= 2) Retire(region);
         if (!region.records.empty()) {
             // Nobody waits for the lock or calls the host with a live visit.
             for (auto* v : visitors) {

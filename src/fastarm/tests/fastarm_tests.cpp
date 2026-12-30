@@ -1,6 +1,7 @@
 #include "fastarm/cpu.h"
 #include "kernels.h"
 #include "neon.h"
+#include "random_neon.h"
 #include "random_program.h"
 #include "translator.h"
 
@@ -576,12 +577,8 @@ void NeonDifferential(std::uint64_t programs) {
     for (std::uint64_t i = 0; i < programs; i++) {
         const bool thumb = i & 1;
         std::vector<std::uint32_t> code;
-        while (code.size() < 48) {
-            auto w = 0xF2000000U | (random.Next() & 0x1FFFFFF);
-            if (DecodeNeon(w).op == NeonOp::Invalid) continue;
-            if (thumb) w = std::rotl(0xEF000000U | (w & 0xFFFFFF) | ((w & 0x1000000) << 4), 16);
-            code.push_back(w);
-        }
+        while (code.size() < 48)
+            code.push_back(test::EncodeNeon(test::RandomNeon(random), thumb));
         code.push_back(thumb ? 0xDF00 : 0xEF000000);
         for (auto& v : ref.cpu.Vfp().regs)
             v = random.Below(2) ? test::InterestingValue(random) : random.Next();

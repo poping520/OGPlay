@@ -1,4 +1,5 @@
 #include "code_memory.h"
+#include "random_neon.h"
 #include "random_program.h"
 
 #include <algorithm>
@@ -375,6 +376,327 @@ void VfpTransfers() {
     }
 }
 
+// All architectural state remains observable at the SVC, including cumulative
+// flags from a single instruction. Do not let a budget-tail step mask a JIT miss.
+struct SimdFixture {
+    struct Hooks final : Host {
+        VfpState* file = nullptr;
+        unsigned calls = 0;
+
+        bool ReadMemory(GuestAddress address, std::uint32_t size, std::uint32_t& value) override {
+            if (Value(address) < kDataBase + kDataSize + 4096) return false;
+            ++calls;
+            if (!(Value(address) & 15)) file->fpscr ^= 0x00400000;
+            file->regs[2] = 1;
+            value = (Value(address) * 31U) >> (32 - size * 8);
+            return true;
+        }
+    } ref_hooks, jit_hooks;
+
+    Image<> a, b;
+    std::unique_ptr<CodeMemory> code = AllocateCode(2 << 20);
+    JitCache cache{b.memory, *code};
+    JitCpu jit{cache, &jit_hooks};
+    Cpu ref{a.memory, &ref_hooks, {.backend = Backend::Reference}};
+    Random random{1337};
+
+    SimdFixture() {
+        ref_hooks.file = &ref.Vfp();
+        jit_hooks.file = &jit.Vfp();
+        for (auto& value : a.data)
+            value = random.Next();
+        b.data = a.data;
+    }
+
+    void Load(unsigned count) {
+        std::copy_n(a.code.begin(), count, b.code.begin());
+        jit.InvalidateCode(GuestAddress{kCodeBase}, count * 4);
+    }
+
+    unsigned Run(bool thumb, unsigned offset, unsigned base, std::uint32_t word) {
+        CpuState state;
+        for (auto& r : state.regs)
+            r = random.Next();
+        state.thread_pointer = random.Next();
+        state.regs[9] = base;
+        state.regs[15] = kCodeBase + offset * 4;
+        state.cpsr = (random.Next() & 0xF80F0000) | (thumb ? 0x30 : 0x10);
+        const auto fpscr = random.Next() & 0xFFF0009F;
+        state.regs[4] = (fpscr & 0x07F00000) | (random.Next() & 0xF808FFFF);
+        ref.State() = jit.State() = state;
+        ref.Vfp() = jit.Vfp() = {RandomVfpRegisters(random), fpscr};
+        const auto before = jit.Stats().slow_executions;
+        const auto control = Fpcr(), status = Fpsr();
+        const auto expected = ref.Run(512);
+        const auto actual = jit.Run(512);
+        if (!Same(expected, actual) || ref.State().regs != jit.State().regs || ref.State().cpsr != jit.State().cpsr ||
+            ref.State().thread_pointer != jit.State().thread_pointer || !Same(ref.Vfp(), jit.Vfp()) ||
+            a.data != b.data || ref_hooks.calls != jit_hooks.calls || control != Fpcr() || status != Fpsr()) {
+            std::ostringstream text;
+            text << (thumb ? "T32" : "A32") << " SIMD " << std::hex << word << " at " << base << " fpscr " << fpscr
+                 << " retired " << expected.executed << "/" << actual.executed;
+            ReportVfp(text, ref.Vfp(), jit.Vfp());
+            throw std::runtime_error(text.str());
+        }
+        return jit.Stats().slow_executions - before;
+    }
+};
+
+void NeonInstructions() {
+    SimdFixture fixture;
+    auto& random = fixture.random;
+    std::vector<std::uint32_t> words;
+    for (unsigned i = 0; i < 32768; ++i)
+        words.push_back(RandomNeon(random));
+    // Enumerate same-length, scalar, miscellaneous, shift and modified-immediate
+    // opcodes with even registers. Include both D and Q and the largest shifts.
+    for (unsigned u : {0U, 1U << 24})
+        for (unsigned q : {0U, 64U})
+            for (unsigned op = 0; op < 32; ++op) {
+                const unsigned code = (op >> 1) * 256 + (op & 1) * 16;
+                const unsigned prefix = 0xF2000004 | u | q;
+                for (unsigned size = 0; size < 4; ++size) {
+                    words.push_back(prefix | (size << 20) | 2 << 16 | code);
+                    words.push_back(prefix | 1 << 23 | (size << 20) | 2 << 16 | code);
+                    words.push_back(prefix | 0xB00000 | size << 18 | (op << 7));
+                    words.push_back(prefix | 0xB20000 | size << 18 | (op << 7));
+                }
+                for (unsigned shift : {0U, 8U, 16U, 32U, 64U})
+                    words.push_back(prefix | 0x800010 | (shift & 63) << 16 | (shift & 64) << 1 | (op & 15) << 8 |
+                                    (op >> 4) << 5);
+            }
+    for (unsigned i = 0; i < 128; ++i)
+        words.push_back(0xEE021B10 | (i >> 3) << 20 | (i & 7) << 5);
+    words.insert(words.end(), {0xEEF13A10, 0xEEE14A10, 0xEEE15A10, 0xE1992F9F, 0xE1891F92});
+    const auto memory_begin = words.size();
+    for (unsigned i = 0; i < 1024; ++i)
+        for (unsigned rm : {13U, 15U, 2U}) {
+            const auto word = 0xF4090000U | (i & 255) << 4 | (i & 256) << 13 | (i & 512) << 14 | rm;
+            NeonTransfer t;
+            if (DecodeNeonTransfer(word, t)) {
+                words.push_back(word);
+                words.push_back(word | 1 << 12);
+            }
+        }
+
+    for (bool thumb : {false, true}) {
+        for (unsigned begin = 0; begin < words.size(); begin += 512) {
+            const unsigned count = std::min<unsigned>(512, words.size() - begin);
+            for (unsigned i = 0; i < count; ++i) {
+                auto w = words[begin + i];
+                if (thumb && w == 0xE1992F9F) w = 0xE8592F00;
+                if (thumb && w == 0xE1891F92) w = 0xE8492100;
+                fixture.a.code[i * 2] = EncodeNeon(w, thumb);
+                fixture.a.code[i * 2 + 1] = thumb ? 0xDF00 : 0xEF000000;
+            }
+            fixture.Load(2 * count);
+            for (unsigned i = 0; i < count; ++i) {
+                const auto w = words[begin + i];
+                const auto slow = fixture.Run(thumb, i * 2, kDataBase, w);
+                if (begin + i >= memory_begin) {
+                    Check(slow == 1, "direct NEON transfer");
+                    NeonTransfer t;
+                    DecodeNeonTransfer(w, t);
+                    const auto odd = fixture.Run(thumb, i * 2, kDataBase + 1, w);
+                    if (t.alignment == 1) Check(odd == 1, "unaligned NEON transfer");
+                    fixture.Run(thumb, i * 2, kDataBase + 4095, w);
+                    fixture.Run(thumb, i * 2, kDataBase + kDataSize - 1, w);
+                } else if ((w >> 25) == 0x79) {
+                    const auto op = DecodeNeon(w).op;
+                    using enum NeonOp;
+                    if ((op >= FAdd && op <= FPMin) || (op >= FGtZ && op <= FNeg) || op == FromFixed || op == ToFixed ||
+                        (op >= Add && op <= Mul) || (op >= PAdd && op <= Mlal) || op == Mlsl || op == Mull ||
+                        op == PadDL || op == PadAL || (op >= Shr && op <= Sli) || (op >= Swp && op <= MovN) ||
+                        op == Ext || (op >= Dup && op <= BicImm) || op == Shll || op == Rev)
+                        Check(slow == 1, "direct NEON data");
+                } else if (w == 0xEEF13A10 || w == 0xEEE14A10 || w == 0xE1992F9F || w == 0xE1891F92)
+                    Check(slow == 1, "direct control or exclusive");
+            }
+        }
+    }
+}
+
+void MixedSimd() {
+    SimdFixture fixture;
+    auto& random = fixture.random;
+    for (unsigned i = 0; i < 3000; ++i) {
+        const bool thumb = i & 1;
+        unsigned count = 0;
+        auto& code = fixture.a.code;
+        const auto emit = [&](std::uint32_t word) { code[count++] = EncodeNeon(word, thumb); };
+        const auto conditional = [&](std::uint32_t word) {
+            if (!thumb) {
+                emit(word & 0x0FFFFFFF);
+                return;
+            }
+            const auto raw = EncodeNeon(word, true);
+            code[count++] = 0xBF08 | raw << 16;  // IT EQ
+            code[count++] = 0xBF000000 | (raw >> 16);
+        };
+        // Exercise the operand check, then a conditional join with live S/D/Q aliases.
+        emit(0xEE320A04);  // vadd s0,s4,s8
+        emit(i & 2 ? 0xF2220F44 : 0xF2020D44);
+        emit(0xEE310B02);  // vadd d0,d1,d2
+        conditional(0xEE001A10);
+        emit(0xF2020D44);
+        emit(0xF4296A8F);  // vld1.32 {d6,d7},[r9]
+        emit(0xF2020D44);
+        emit(0xEEF13A10);
+        emit(0xEEE14A10);
+        emit(0xEEF15A10);
+        for (unsigned j = 0; j < 70; ++j) {
+            switch (random.Below(10)) {
+            case 0: conditional(thumb ? RandomNeon(random) : 0xEE310A01); break;
+            case 1: emit(thumb ? 0xF1000001 : 0xE2800001); break;  // add r0,r0,#1
+            case 2: emit(0xEEF13A10); break;
+            case 3: emit(0xEEE14A10); break;
+            case 4: emit(random.Below(2) ? 0xF429038F : 0xF409028F); break;
+            case 5: emit(0xF2020D44); break;
+            case 6: emit(0xEE310A01); break;
+            case 7: emit(RandomVfp(random, 9, false)); break;
+            default: emit(RandomNeon(random)); break;
+            }
+        }
+        code[count++] = thumb ? 0xDF00 : 0xEF000000;
+        fixture.Load(count);
+        constexpr unsigned offsets[] = {0, 3, 4091, kDataSize - 7, kDataSize + 4096};
+        fixture.Run(thumb, 0, kDataBase + offsets[(i / 2) % 5], i);
+    }
+    Check(fixture.jit_hooks.calls != 0, "NEON hook not reached");
+}
+
+void SimdStatus() {
+    Image image;
+    auto code = AllocateCode(16384);
+    JitCache cache(image.memory, *code);
+    JitCpu cpu(cache);
+    image.code = {0xEE320A04,  // vadd s0,s4,s8
+                  0xF2020D44,  // vadd q0,q1,q2
+                  0xEEF13A10,  // vmrs r3,fpscr
+                  0xEEE14A10,  // vmsr fpscr,r4
+                  0xEEF15A10,  // vmrs r5,fpscr
+                  0xEF000000};
+    const auto host_control = Fpcr(), host_status = Fpsr();
+    for (unsigned mode : {0U, 0x03000000U, 0x00400000U}) {
+        for (unsigned change : {0U, 0x100000U, 0x10000U, 0x01000000U}) {
+            auto& r = cpu.State().regs;
+            auto& fp = cpu.Vfp();
+            fp = {};
+            fp.regs[4] = 0x80000001;  // flush to negative zero
+            fp.regs[8] = 0x80000000;
+            fp.regs[5] = 0xFF800001;  // signalling NaN
+            fp.fpscr = mode | 0xA8000002;
+            r[15] = kCodeBase;
+            r[4] = (mode ^ change) | 0x50000000;
+            const auto before = cpu.Stats().slow_executions;
+            const auto result = cpu.Run(100);
+            Check(result.executed == 6 && fp.regs[0] == 0x80000000 && fp.regs[1] == 0x7FC00000 &&
+                      r[3] == (mode | 0xA8000083) && r[4] == r[5] && fp.fpscr == r[5] && Fpcr() == host_control &&
+                      Fpsr() == host_status,
+                  "NEON flags, signed zero and VMSR replacement");
+            if (change != 0x10000U)
+                Check(cpu.Stats().slow_executions == before + 1 + (change != 0), "VMSR control guard");
+        }
+    }
+}
+
+void ConcurrentExclusive(bool mixed) {
+    Image image;
+    auto code = AllocateCode(65536);
+    JitCache cache(image.memory, *code);
+    image.code = {0xE1902F9F, 0xE2822001, 0xE1801F92, 0xE3510000, 0x1AFFFFFA, 0xE2533001, 0x1AFFFFF8, 0xEF000000};
+    constexpr unsigned iterations = 20000;
+    std::barrier start(4);
+    std::array<std::thread, 4> workers;
+    std::array<bool, 4> ok{};
+    for (unsigned i = 0; i < 4; ++i) {
+        workers[i] = std::thread([&, i] {
+            const auto run = [&](auto& cpu) {
+                auto& r = cpu.State().regs;
+                r[0] = kDataBase;
+                r[3] = iterations;
+                r[15] = kCodeBase;
+                start.arrive_and_wait();
+                // A descheduled owner may leave competitors spinning on an odd version.
+                for (unsigned slice = 0; slice < 64; ++slice) {
+                    const auto result = cpu.Run(1000000);
+                    if (result.reason != StopReason::BudgetExhausted)
+                        return result.reason == StopReason::SupervisorCall;
+                    std::this_thread::yield();
+                }
+                return false;
+            };
+            if (mixed && !i) {
+                Cpu ref(image.memory, nullptr, {.backend = Backend::Reference});
+                ok[i] = run(ref);
+            } else {
+                JitCpu jit(cache);
+                ok[i] = run(jit) && jit.Stats().slow_executions <= 1;
+            }
+        });
+    }
+    for (auto& worker : workers)
+        worker.join();
+    Check(std::all_of(ok.begin(), ok.end(), [](bool done) { return done; }) &&
+              image.data[0] == iterations * workers.size(),
+          "shared exclusive counter");
+}
+
+void ExclusiveReservation() {
+    Image image;
+    auto code = AllocateCode(16384);
+    JitCache cache(image.memory, *code);
+    JitCpu cpu(cache);
+    Cpu peer(image.memory, nullptr, {.backend = Backend::Reference});
+    // A self-loop gives the first Run an exact one-trace budget. Follow it
+    // with a separate STREX entry so both halves execute in generated code.
+    image.code = {0xE1902F9F, 0xEAFFFFFD, 0xE1801F92, 0xEF000000, 0xF57FF01F, 0xE1801F92, 0xEF000000};
+    auto& r = cpu.State().regs;
+    for (unsigned i = 0; i < 6; ++i) {
+        r[0] = kDataBase;
+        r[15] = kCodeBase;
+        const auto slow = cpu.Stats().slow_executions;
+        const auto load = cpu.Run(i == 5 ? 1 : 2);
+        Check(load.reason == StopReason::BudgetExhausted && r[2] == image.data[0], "LDREX budget");
+        r[15] = kCodeBase + (i == 1 ? 16 : 8);
+        if (i == 0) cpu.InvalidateCode(GuestAddress{kCodeBase}, sizeof(image.code));
+        if (i == 2) cpu.ClearExclusive();
+        if (i == 3) ++image.data[0];
+        if (i == 4) {
+            peer.State().regs[0] = kDataBase;
+            peer.State().regs[15] = kCodeBase;
+            peer.Run(1);
+            peer.State().regs[15] = kCodeBase + 8;
+            Check(peer.Run(5).reason == StopReason::SupervisorCall && !peer.State().regs[1], "same-value peer store");
+        }
+        r[2] += 7;
+        const auto old = image.data[0];
+        const bool success = i == 0 || i == 5;
+        Check(cpu.Run(10).reason == StopReason::SupervisorCall && r[1] == !success &&
+                  image.data[0] == (success ? old + 7 : old) && cpu.Stats().slow_executions == slow + 1,
+              "STREX reservation");
+    }
+    // T32 word offset, nonzero NZCV and both misaligned fault directions.
+    image.code = {std::rotl(0xE8502F02U, 16), std::rotl(0xE8402102U, 16), 0xDF00};
+    cpu.InvalidateCode(GuestAddress{kCodeBase}, sizeof(image.code));
+    image.data[2] = 123;
+    cpu.State().cpsr = 0xB0000030;
+    r[15] = kCodeBase;
+    const auto before = cpu.Stats().slow_executions;
+    Check(cpu.Run(10).executed == 3 && r[2] == 123 && !r[1] && cpu.State().cpsr == 0xB0000030 &&
+              cpu.Stats().slow_executions == before + 1,
+          "T32 exclusive offset");
+    for (unsigned i = 0; i < 2; ++i) {
+        r[0] = kDataBase + 1;
+        r[15] = kCodeBase + i * 4;
+        const auto saved = r;
+        const auto fault = cpu.Run(10);
+        Check(fault.reason == StopReason::MemoryFault && fault.fault_address == GuestAddress{kDataBase + 9} &&
+                  fault.fault_access == (i ? AccessType::Write : AccessType::Read) && r == saved,
+              "unaligned exclusive");
+    }
+}
+
 void MultipleTransfers() {
     constexpr auto page = AddressSpace::kPageSize;
     for (bool load : {false, true}) {
@@ -737,6 +1059,13 @@ int main(int argc, char** argv) {
     fastarm::test::ConversionFaultFlags();
     fastarm::test::VfpTransfers();
     fastarm::test::Report("JIT VFP environment and slow resume passed");
+    fastarm::test::NeonInstructions();
+    fastarm::test::MixedSimd();
+    fastarm::test::SimdStatus();
+    fastarm::test::ConcurrentExclusive(false);
+    fastarm::test::ConcurrentExclusive(true);
+    fastarm::test::ExclusiveReservation();
+    fastarm::test::Report("JIT NEON, mixed FP modes and shared exclusives passed");
     fastarm::test::SingleInstructions(rounds, seed);
     fastarm::test::Differential(false);
     fastarm::test::Differential(true);

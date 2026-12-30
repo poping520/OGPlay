@@ -2,9 +2,11 @@
 
 #include <dynarmic/interface/A32/a32.h>
 #include <dynarmic/interface/A32/config.h>
+#include <dynarmic/interface/exclusive_monitor.h>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <optional>
 
@@ -15,6 +17,12 @@ class DynarmicEngine final : public Engine, public Dynarmic::A32::UserCallbacks 
 public:
     DynarmicEngine() {
         Dynarmic::A32::UserConfig config{this};
+        // Use the same monitor and inline page-table path as the runtime, with one guest CPU.
+        config.global_monitor = &monitor_;
+#if defined(__aarch64__)
+        config.exclusive_processor_bound = &bound_;
+        config.inline_exclusive_memory = true;
+#endif
         config.arch_version = Dynarmic::A32::ArchVersion::v7;
         config.always_little_endian = true;
         config.code_cache_size = 64U << 20;
@@ -104,6 +112,32 @@ private:
 
     void MemoryWrite64(std::uint32_t address, std::uint64_t value) override { Write(address, value); }
 
+    template <typename T>
+    bool Exchange(std::uint32_t address, T value, T expected) {
+        auto* page = write_[address >> 12];
+        if (!page || address % sizeof(T)) {
+            Fail();
+            return false;
+        }
+        return std::atomic_ref(*reinterpret_cast<T*>(page + (address & 4095))).compare_exchange_strong(expected, value);
+    }
+
+    bool MemoryWriteExclusive8(std::uint32_t a, std::uint8_t v, std::uint8_t old) override {
+        return Exchange(a, v, old);
+    }
+
+    bool MemoryWriteExclusive16(std::uint32_t a, std::uint16_t v, std::uint16_t old) override {
+        return Exchange(a, v, old);
+    }
+
+    bool MemoryWriteExclusive32(std::uint32_t a, std::uint32_t v, std::uint32_t old) override {
+        return Exchange(a, v, old);
+    }
+
+    bool MemoryWriteExclusive64(std::uint32_t a, std::uint64_t v, std::uint64_t old) override {
+        return Exchange(a, v, old);
+    }
+
     bool PreciseDataFaults() override { return false; }
 
     void Fail() {
@@ -141,6 +175,10 @@ private:
     bool stopped_ = false;
     bool failed_ = false;
     bool unsupported_ = false;
+    Dynarmic::ExclusiveMonitor monitor_{1};
+#if defined(__aarch64__)
+    std::atomic<std::size_t> bound_{1};
+#endif
     std::unique_ptr<Dynarmic::A32::Jit> jit_;
 };
 

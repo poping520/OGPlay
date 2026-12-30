@@ -534,6 +534,8 @@ namespace ogplay::runtime::android_intrinsics {
 namespace {
 using Ref = dx::VmObjectRef;
 using V = dx::VmValue;
+constexpr auto kBatchProvider = "Lorg/ogplay/framework/DownloadsBatchProvider;";
+constexpr auto kBatchConstructor = "(Landroid/content/IContentProvider;Ljava/lang/String;)V";
 
 [[noreturn]] void Invalid(std::string text) {
     throw dx::VmJavaThrow{"Ljava/lang/IllegalArgumentException;", std::move(text)};
@@ -842,6 +844,58 @@ void PumpLocalDownloads(dx::Interpreter& vm, const Context& context) {
     }
 }
 
+// ContentProviderOperation.apply requires a ContentProvider, not an IContentProvider.
+// Keep back references, expected counts and assertion queries in the ROM implementation.
+Decl Declare_DownloadsBatchProvider_Class() {
+    constexpr auto base = "Landroid/content/ContentProvider;";
+    auto builder = dx::IntrinsicClassBuilder::Class(kBatchProvider, base);
+    const auto provider = builder.BoundInstanceField("provider", "Landroid/content/IContentProvider;", dx::kAccPrivate);
+    const auto caller = builder.BoundInstanceField("caller", "Ljava/lang/String;", dx::kAccPrivate);
+    builder.Constructor(kBatchConstructor, [=](dx::IntrinsicContext& call) {
+        const auto type = call.vm.Linker().ResolveDescriptor(base);
+        const auto result =
+            call.vm.Call(*call.vm.Linker().FindDirectMethod(type, "<init>", "()V"), std::array{V::Ref(call.receiver)});
+        if (result.exception.IsValid()) throw dx::VmJavaThrow{"", "", result.exception};
+        dx::IntrinsicCall fields(call);
+        fields.SetRef(provider, call.arguments[0].ref);
+        fields.SetRef(caller, call.arguments[1].ref);
+        return V::Void();
+    });
+    builder.OverrideMethod("onCreate", "()Z", [](dx::IntrinsicContext&) { return V::Int(1); });
+    builder.OverrideMethod("getType", "(Landroid/net/Uri;)Ljava/lang/String;", [provider](dx::IntrinsicContext& call) {
+        return CallAndroidMethod(call.vm, dx::IntrinsicCall(call).GetRef(provider), "getType",
+                                 "(Landroid/net/Uri;)Ljava/lang/String;", {call.arguments[0]});
+    });
+    const auto forward = [=](const char* name, const char* signature, bool cancellation = false) {
+        return [=](dx::IntrinsicContext& call) {
+            dx::IntrinsicCall fields(call);
+            std::vector<V> args{V::Ref(fields.GetRef(caller))};
+            args.insert(args.end(), call.arguments.begin(), call.arguments.end());
+            if (cancellation) args.push_back(V::Ref(Ref{}));
+            return CallAndroidMethod(call.vm, fields.GetRef(provider), name, signature, std::move(args));
+        };
+    };
+    builder.OverrideMethod(
+        "insert", "(Landroid/net/Uri;Landroid/content/ContentValues;)Landroid/net/Uri;",
+        forward("insert", "(Ljava/lang/String;Landroid/net/Uri;Landroid/content/ContentValues;)Landroid/net/Uri;"));
+    builder.OverrideMethod(
+        "update", "(Landroid/net/Uri;Landroid/content/ContentValues;Ljava/lang/String;[Ljava/lang/String;)I",
+        forward(
+            "update",
+            "(Ljava/lang/String;Landroid/net/Uri;Landroid/content/ContentValues;Ljava/lang/String;[Ljava/lang/String;)I"));
+    builder.OverrideMethod(
+        "delete", "(Landroid/net/Uri;Ljava/lang/String;[Ljava/lang/String;)I",
+        forward("delete", "(Ljava/lang/String;Landroid/net/Uri;Ljava/lang/String;[Ljava/lang/String;)I"));
+    builder.OverrideMethod(
+        "query",
+        "(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;",
+        forward(
+            "query",
+            "(Ljava/lang/String;Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;Landroid/os/ICancellationSignal;)Landroid/database/Cursor;",
+            true));
+    return std::move(builder).Build();
+}
+
 Decl Declare_local_DownloadsProvider_Class(const Context& context) {
     auto builder = dx::IntrinsicClassBuilder::Class("Lorg/ogplay/framework/LocalDownloadsProvider;",
                                                     "Landroid/os/Binder;", {"Landroid/content/IContentProvider;"});
@@ -854,6 +908,42 @@ Decl Declare_local_DownloadsProvider_Class(const Context& context) {
     });
     builder.VirtualMethod("asBinder", "()Landroid/os/IBinder;",
                           [](dx::IntrinsicContext& call) { return V::Ref(call.receiver); });
+    const auto batch = [context](dx::IntrinsicContext& call, const char* name, const char* signature) {
+        Caller(call, context);
+        const auto adapter =
+            NewPlatformObject(call.vm, kBatchProvider, kBatchConstructor, {V::Ref(call.receiver), call.arguments[0]});
+        const auto root = call.vm.ProtectReferences(std::array{adapter});
+        return CallAndroidMethod(call.vm, adapter, name, signature,
+                                 std::vector<V>(call.arguments.begin() + 1, call.arguments.end()));
+    };
+    builder.VirtualMethod("bulkInsert", "(Ljava/lang/String;Landroid/net/Uri;[Landroid/content/ContentValues;)I",
+                          [batch](dx::IntrinsicContext& call) {
+                              return batch(call, "bulkInsert", "(Landroid/net/Uri;[Landroid/content/ContentValues;)I");
+                          });
+    builder.VirtualMethod(
+        "applyBatch", "(Ljava/lang/String;Ljava/util/ArrayList;)[Landroid/content/ContentProviderResult;",
+        [batch](dx::IntrinsicContext& call) {
+            return batch(call, "applyBatch", "(Ljava/util/ArrayList;)[Landroid/content/ContentProviderResult;");
+        });
+    // DownloadProvider inherits the API 19 ContentProvider defaults for these optional operations.
+    builder.VirtualMethod(
+        "call", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Landroid/os/Bundle;)Landroid/os/Bundle;",
+        [context](dx::IntrinsicContext& call) {
+            Caller(call, context);
+            return V::Ref(Ref{});
+        });
+    builder.VirtualMethod("getStreamTypes", "(Landroid/net/Uri;Ljava/lang/String;)[Ljava/lang/String;",
+                          [](dx::IntrinsicContext&) { return V::Ref(Ref{}); });
+    builder.VirtualMethod("canonicalize", "(Ljava/lang/String;Landroid/net/Uri;)Landroid/net/Uri;",
+                          [context](dx::IntrinsicContext& call) {
+                              Caller(call, context);
+                              return V::Ref(Ref{});
+                          });
+    builder.VirtualMethod("uncanonicalize", "(Ljava/lang/String;Landroid/net/Uri;)Landroid/net/Uri;",
+                          [context](dx::IntrinsicContext& call) {
+                              Caller(call, context);
+                              return call.arguments[1];
+                          });
     builder.VirtualMethod(
         "insert", "(Ljava/lang/String;Landroid/net/Uri;Landroid/content/ContentValues;)Landroid/net/Uri;",
         [context](dx::IntrinsicContext& call) {

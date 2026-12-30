@@ -394,6 +394,9 @@ ROM API19 `DownloadManager` 保持原样，AMS 对 authority `downloads` 返回
 `org.ogplay.framework.LocalDownloadsProvider` 本地 IContentProvider（与 LocalSettingsProvider 同装配）。
 只服务当前包的公共 DownloadManager 请求：insert、投影/ID/status 选择及排序 query、deleted/restart update、
 delete、getType、只读 openFile 及 ContentResolver 所需的 asset/typed-asset 包装、addCompletedDownload。
+`bulkInsert` 和 `applyBatch` 经临时 ContentProvider 子类交给 API 19 ROM 顺序执行，保留结果回引、断言和
+预期行数检查，各项仍经相同调用包和单项操作校验，失败不回滚已完成项。
+按原版默认行为，`call`、`getStreamTypes`、`canonicalize` 返回 null，`uncanonicalize` 返回原 URI。
 列、内部状态与客户端转换以 pinned `packages/providers/DownloadProvider` 和 ROM 为准；不实现
 DownloadProvider 进程、DownloadService、系统通知栏 UI、跨应用下载或 Downloads 应用。
 

@@ -248,6 +248,96 @@ struct DownloadsFixture {
 };
 }  // namespace
 
+TEST_CASE("API19 downloads provider inherits optional ContentProvider defaults") {
+    DownloadsFixture fixture(false);
+    auto& f = fixture.f;
+    const auto uri = fixture.Uri("content://downloads/my_downloads/1");
+    const auto root = f.vm.ProtectReferences(std::array{uri});
+    const auto resolver = fixture.resolver;
+    constexpr auto transform = "(Landroid/net/Uri;)Landroid/net/Uri;";
+    CHECK_FALSE(f.On(resolver, "canonicalize", transform, {V::Ref(uri)}).ref.IsValid());
+    CHECK(f.On(resolver, "uncanonicalize", transform, {V::Ref(uri)}).ref == uri);
+    CHECK_FALSE(f.On(resolver, "getStreamTypes", "(Landroid/net/Uri;Ljava/lang/String;)[Ljava/lang/String;",
+                     {V::Ref(uri), fixture.String("*/*")})
+                    .ref.IsValid());
+    CHECK_FALSE(f.On(resolver, "call",
+                     "(Landroid/net/Uri;Ljava/lang/String;Ljava/lang/String;Landroid/os/Bundle;)Landroid/os/Bundle;",
+                     {V::Ref(uri), fixture.String("unknown"), V::Ref(Ref{}), V::Ref(Ref{})})
+                    .ref.IsValid());
+}
+
+TEST_CASE("API19 downloads provider delegates bulk and mixed operations to ROM ContentProvider") {
+    DownloadsFixture fixture(false);
+    auto& f = fixture.f;
+    const auto uri = fixture.Uri("content://downloads/my_downloads");
+    const auto uri_root = f.vm.ProtectReferences(std::array{uri});
+    const auto request = fixture.Request("/ok", "");
+    const auto request_root = f.vm.ProtectReferences(std::array{request});
+    const auto values = f.On(request, "toContentValues", "(Ljava/lang/String;)Landroid/content/ContentValues;",
+                             {fixture.String(f.context->package_name)})
+                            .ref;
+    const auto values_root = f.vm.ProtectReferences(std::array{values});
+
+    SUBCASE("bulk insert enforces the same grants as insert") {
+        const auto rows = android_intrinsics::NewServiceArray(f.vm, "[Landroid/content/ContentValues;", 2);
+        const auto root = f.vm.ProtectReferences(std::array{rows});
+        f.model.SetObjectElement(rows, 0, values);
+        f.model.SetObjectElement(rows, 1, values);
+        constexpr auto bulk = "(Landroid/net/Uri;[Landroid/content/ContentValues;)I";
+        f.context->granted_permissions.erase("android.permission.INTERNET");
+        const auto denied = f.OnOutcome(fixture.resolver, "bulkInsert", bulk, {V::Ref(uri), V::Ref(rows)});
+        REQUIRE(denied.exception.IsValid());
+        CHECK(f.linker.Class(denied.exception_class).descriptor == "Ljava/lang/SecurityException;");
+        f.context->granted_permissions.insert("android.permission.INTERNET");
+        CHECK(f.On(fixture.resolver, "bulkInsert", bulk, {V::Ref(uri), V::Ref(rows)}).AsInt() == 2);
+        CHECK(fixture.Query(1).exists);
+        CHECK(fixture.Query(2).exists);
+    }
+
+    SUBCASE("selection back references and expected counts use preceding results") {
+        const auto ops = f.New("Ljava/util/ArrayList;");
+        const auto ops_root = f.vm.ProtectReferences(std::array{ops});
+        const auto add = [&](const char* factory, int expected) {
+            const auto builder =
+                f.Static("Landroid/content/ContentProviderOperation;", factory,
+                         "(Landroid/net/Uri;)Landroid/content/ContentProviderOperation$Builder;", {V::Ref(uri)})
+                    .ref;
+            const auto root = f.vm.ProtectReferences(std::array{builder});
+            if (expected < 0) {
+                f.On(builder, "withValues",
+                     "(Landroid/content/ContentValues;)Landroid/content/ContentProviderOperation$Builder;",
+                     {V::Ref(values)});
+            } else {
+                const auto args = android_intrinsics::NewServiceArray(f.vm, "[Ljava/lang/String;", 1);
+                const auto args_root = f.vm.ProtectReferences(std::array{args});
+                f.model.SetObjectElement(args, 0, fixture.String("0").ref);
+                f.On(builder, "withSelection",
+                     "(Ljava/lang/String;[Ljava/lang/String;)Landroid/content/ContentProviderOperation$Builder;",
+                     {fixture.String("_id=?"), V::Ref(args)});
+                f.On(builder, "withSelectionBackReference", "(II)Landroid/content/ContentProviderOperation$Builder;",
+                     {V::Int(0), V::Int(0)});
+                f.On(builder, "withExpectedCount", "(I)Landroid/content/ContentProviderOperation$Builder;",
+                     {V::Int(expected)});
+            }
+            const auto op = f.On(builder, "build", "()Landroid/content/ContentProviderOperation;");
+            f.On(ops, "add", "(Ljava/lang/Object;)Z", {op});
+        };
+        constexpr auto batch = "(Ljava/lang/String;Ljava/util/ArrayList;)[Landroid/content/ContentProviderResult;";
+        add("newInsert", -1);
+        add("newAssertQuery", 1);
+        add("newDelete", 1);
+        const auto results =
+            f.On(fixture.resolver, "applyBatch", batch, {fixture.String("downloads"), V::Ref(ops)}).ref;
+        REQUIRE(f.model.ArrayLength(results) == 3);
+        CHECK_FALSE(fixture.Query(1).exists);
+        add("newAssertQuery", 1);
+        const auto failed =
+            f.OnOutcome(fixture.resolver, "applyBatch", batch, {fixture.String("downloads"), V::Ref(ops)});
+        REQUIRE(failed.exception.IsValid());
+        CHECK(f.linker.Class(failed.exception_class).descriptor == "Landroid/content/OperationApplicationException;");
+    }
+}
+
 TEST_CASE("API19 downloads provider streams progress completion broadcast and file bytes") {
     DownloadsFixture f;
     const auto id = f.Enqueue();

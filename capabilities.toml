@@ -551,7 +551,7 @@ note = "runtime/net：socket 为 VFS 描述符对象，ARM socket syscall 与 Po
 [dexvm.download_manager]
 status = "partial"
 test = "tests/runtime/android_downloads_tests.cpp"
-note = "ROM DownloadManager 经当前包本地 downloads provider；会话内表，INTERNET/外部存储权限、投影/筛选/排序、进度/完成广播、只读打开、删除/restart、addCompletedDownload；宿主 HTTP/HTTPS GET 经 runtime/net 流式写 VFS，离线等待模拟 Wi-Fi。无跨应用、持久队列或系统 UI；macOS 原包 HTTP→HTTPS 地图下载解压通过，续传/重试及跨平台边界未验。"
+note = "ROM DownloadManager 经当前包本地 downloads provider；支持 ROM 顺序批量插入和批处理，会话内表，INTERNET/外部存储权限、投影/筛选/排序、进度/完成广播、只读打开、删除/restart、addCompletedDownload；宿主 HTTP/HTTPS GET 经 runtime/net 流式写 VFS，离线等待模拟 Wi-Fi。无跨应用、持久队列或系统 UI；macOS 原包 HTTP→HTTPS 地图下载解压通过，续传/重试及跨平台边界未验。"
 
 [runtime.syscall_poll]
 status = "partial"

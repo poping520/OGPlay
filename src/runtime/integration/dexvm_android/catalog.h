@@ -245,6 +245,7 @@ void RegisterSkiaStateTables(dx::Interpreter& vm, const Context& context);
 [[nodiscard]] Decl Declare_local_VibratorService_Class(const Context& context);
 [[nodiscard]] Decl Declare_android_os_Process_Natives(const Context& context);
 [[nodiscard]] Decl Declare_local_SettingsProvider_Class(const Context& context);
+[[nodiscard]] Decl Declare_DownloadsBatchProvider_Class();
 [[nodiscard]] Decl Declare_local_DownloadsProvider_Class(const Context& context);
 void PumpLocalDownloads(dx::Interpreter& vm, const Context& context);
 void StopLocalDownloads(DexVmAndroidContext& context);

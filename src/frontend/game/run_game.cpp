@@ -683,9 +683,6 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
         constexpr std::uint64_t kGuestCallEventPumpHz = 250U;
         HostEventPumpGate capped_ui_gate{4'000'000};
         HostEventPumpGate pump_gate{frame_rate_clock.TicksPerSecond() / kGuestCallEventPumpHz};
-        const auto runtime_progress = [&logger](const std::string_view stage) {
-            logger.Write(base::LogLevel::info, "runtime.guest_session", stage, {}, {}, kUnrestrictedLog);
-        };
         const auto pump_host_events = [&] {
             // DexVM Java threads reuse the native guest-call observer. SDL
             // event pumping and the progress gate it mutates belong only to
@@ -694,6 +691,10 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
             if (pump_gate.ShouldPump(frame_rate_clock.Ticks())) {
                 window->PumpEvents();
             }
+        };
+        const auto runtime_progress = [&](const std::string_view stage) {
+            pump_host_events();
+            logger.Write(base::LogLevel::info, "runtime.guest_session", stage, {}, {}, kUnrestrictedLog);
         };
         const auto guest_slice_observer = [&](const std::uint64_t consumed_ticks) {
             if (!event_thread_gate.IsOwnerThread()) return;
@@ -750,6 +751,9 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
         logger.Write(base::LogLevel::info, "frontend.run_apk", "Application DEX group loaded", {},
                      {{"dex_count", static_cast<std::uint64_t>(1U + app_request.secondary_dex_bytes.size())}},
                      kUnrestrictedLog);
+        // Explorer queries the HWND icon after Show. Service pending window messages
+        // during startup, before guest execution starts pumping events.
+        pump_host_events();
         app_request.context = dex_context;
         app_request.api_level = api_level;
         app_request.surface_width = surface_width;

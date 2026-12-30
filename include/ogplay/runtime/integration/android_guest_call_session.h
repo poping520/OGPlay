@@ -1,4 +1,5 @@
 #pragma once
+#include "ogplay/runtime/boundary/google_account.h"
 #include "ogplay/runtime/boundary/device_locale.h"
 
 #include "ogplay/base/capability_ledger.h"
@@ -88,6 +89,7 @@ struct AndroidGuestPlatformConfig final {
     // Installed Play Store and GMS for a signed-in user who cancels every purchase and sign-in.
     // Off removes the Google Play environment.
     bool google_play{true};
+    std::string google_account{ogplay::runtime::kDefaultGoogleAccount};
     // LVL response code: 0 LICENSED, 1 NOT_LICENSED or 0x101 ERROR_CONTACTING_SERVER.
     std::int32_t play_license_response{1};
     bool play_license_compat{};

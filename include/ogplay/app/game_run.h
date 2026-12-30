@@ -1,4 +1,5 @@
 #pragma once
+#include "ogplay/runtime/boundary/google_account.h"
 
 #include <chrono>
 #include <cstdint>
@@ -118,6 +119,7 @@ struct GameRunOptions final {
     // Installed Play Store and GMS for a signed-in user who cancels every purchase and sign-in; off removes
     // Google packages.
     bool google_play{true};
+    std::string google_account{ogplay::runtime::kDefaultGoogleAccount};
     // Launcher google_play_license: the LVL answer "not-licensed", "licensed" or "error-contacting-server".
     std::string play_license{"not-licensed"};
     // Accept this session's local LICENSED response through system RSA/SHA-1 verification.

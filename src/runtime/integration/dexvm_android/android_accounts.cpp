@@ -27,15 +27,30 @@ Decl Declare_local_AccountService_Class(const Context& context) {
         "getAuthenticatorTypes", "()[Landroid/accounts/AuthenticatorDescription;", [](dx::IntrinsicContext& call) {
             return dx::VmValue::Ref(NewServiceArray(call.vm, "[Landroid/accounts/AuthenticatorDescription;", 0));
         });
-    const auto read_accounts = [context](dx::IntrinsicContext& call) {
+    const auto read_accounts = [context](dx::IntrinsicContext& call, std::size_t type_index) {
         RequireServicePermission(context, "GET_ACCOUNTS");
-        return dx::VmValue::Ref(NewServiceArray(call.vm, kAccounts, 0));
+        const auto type = call.arguments[type_index].ref;
+        constexpr auto google = "com.google";
+        if (!context->google_play || context->google_account.empty() ||
+            (type.IsValid() && call.vm.StringUtf8(type) != google))
+            return dx::VmValue::Ref(NewServiceArray(call.vm, kAccounts, 0));
+
+        const auto accounts = NewServiceArray(call.vm, kAccounts, 1);
+        const auto accounts_root = call.vm.ProtectReferences(std::array{accounts});
+        const auto name = call.vm.NewStringUtf8(context->google_account);
+        const auto roots = call.vm.ProtectReferences(std::array{name});
+        const auto account =
+            NewPlatformObject(call.vm, "Landroid/accounts/Account;", "(Ljava/lang/String;Ljava/lang/String;)V",
+                              {dx::VmValue::Ref(name), MakeString(call, google)});
+        call.vm.Model().SetObjectElement(accounts, 0, account);
+        return dx::VmValue::Ref(accounts);
     };
-    builder.VirtualMethod("getAccounts", "(Ljava/lang/String;)[Landroid/accounts/Account;", read_accounts);
+    builder.VirtualMethod("getAccounts", "(Ljava/lang/String;)[Landroid/accounts/Account;",
+                          [read_accounts](dx::IntrinsicContext& call) { return read_accounts(call, 0); });
     builder.VirtualMethod("getAccountsAsUser", "(Ljava/lang/String;I)[Landroid/accounts/Account;",
                           [read_accounts](dx::IntrinsicContext& call) {
                               RequireAccountUser(call, 1);
-                              return read_accounts(call);
+                              return read_accounts(call, 0);
                           });
     DenyServiceMethod(builder, "getAccountsByTypeForPackage",
                       "(Ljava/lang/String;Ljava/lang/String;)[Landroid/accounts/Account;", "INTERACT_ACROSS_USERS");
@@ -102,7 +117,7 @@ Decl Declare_local_AccountService_Class(const Context& context) {
         [read_accounts](dx::IntrinsicContext& call) {
             RequireArgument(call, 0, "response");
             RequireArgument(call, 1, "accountType");
-            const auto accounts = read_accounts(call).ref;
+            const auto accounts = read_accounts(call, 1).ref;
             const auto features = call.arguments[2].ref;
             if (features.IsValid() && call.vm.Model().ArrayLength(features) != 0)
                 return AccountError(call, 1, "bind failure");

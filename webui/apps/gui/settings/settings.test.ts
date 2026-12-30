@@ -189,15 +189,16 @@ describe('play license and billing rows', () => {
   it('keeps every Play row visible and disabled while Google Play is off', () => {
     const fields = [
       field('google_play', true),
+      field('google_play_account', 'OGPlayer@example.com'),
       field('google_play_license', 'not-licensed', ['not-licensed', 'licensed', 'error-contacting-server']),
       field('google_play_billing', 'available', ['available', 'unavailable']),
     ];
     expect(overlayFields(fields, { google_play: false })).toEqual(fields);
     expect(overlayFields(fields, { google_play: true })).toEqual(fields);
-    expect(fields.map(item => playFieldDisabled(item, { google_play: false }))).toEqual([false, true, true]);
-    expect(fields.map(item => playFieldDisabled(item, { google_play: true }))).toEqual([false, false, false]);
-    expect(displayValue(fields[1], 'error-contacting-server')).toBe('暂时无法验证');
-    expect(displayValue(fields[2], 'unavailable')).toBe('不可用');
+    expect(fields.map(item => playFieldDisabled(item, { google_play: false }))).toEqual([false, true, true, true]);
+    expect(fields.map(item => playFieldDisabled(item, { google_play: true }))).toEqual([false, false, false, false]);
+    expect(displayValue(fields[2], 'error-contacting-server')).toBe('暂时无法验证');
+    expect(displayValue(fields[3], 'unavailable')).toBe('不可用');
   });
 
   it('keeps the license helper row and preference while disabling it', () => {

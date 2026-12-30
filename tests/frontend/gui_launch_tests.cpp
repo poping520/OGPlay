@@ -430,6 +430,37 @@ TEST_CASE("GUI enables local Play license verification only for effective licens
     CHECK(ParseGameRunArgs(views).play_license_compat);
 }
 
+TEST_CASE("GUI inherits and overrides the simulated Google account including an empty name") {
+    using namespace ogplay::frontend;
+    using namespace ogplay::app;
+    TemporaryDirectory tree;
+    const auto cli = tree.path / "ogplay", directory = tree.path / "library" / "org.example.game";
+    Write(cli, "exe");
+    Write(directory / "app/base.apk", "apk");
+    auto entry = Entry(directory, {});
+    entry.external_dir.reset();
+    LibraryConfig global;
+    const auto launch = [&] {
+        const auto args = BuildLaunchPlan(cli, tree.path, entry, global).argv;
+        REQUIRE(args.size() >= 3);
+        const std::vector<std::string_view> views(args.begin() + 2, args.end());
+        return ParseGameRunArgs(views);
+    };
+    CHECK(launch().google_account == "OGPlayer@example.com");
+    SetSetting(global, "google_play_account", std::string("custom@example.org"));
+    CHECK(launch().google_account == "custom@example.org");
+    SaveGameSettings(directory, {{{"google_play_account", std::string()}}});
+    CHECK(launch().google_account.empty());
+    SaveGameSettings(directory, {{{"google_play_account", std::string("game@example.org")}}});
+    CHECK(launch().google_account == "game@example.org");
+    SetSetting(global, "google_play", false);
+    const auto disabled = BuildLaunchPlan(cli, tree.path, entry, global).argv;
+    CHECK(std::find(disabled.begin(), disabled.end(), "game@example.org") == disabled.end());
+    CHECK_THROWS_AS(SetSetting(global, "google_play_account", std::string("bad name")), std::invalid_argument);
+    const std::array<std::string_view, 3> invalid{"game.apk", "--google-account", "--no-google-play"};
+    CHECK_THROWS_AS(static_cast<void>(ParseGameRunArgs(invalid)), std::invalid_argument);
+}
+
 TEST_CASE("GUI passes the Play billing answer only when it is unavailable") {
     using namespace ogplay::frontend;
     using namespace ogplay::app;

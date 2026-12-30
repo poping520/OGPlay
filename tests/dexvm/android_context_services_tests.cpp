@@ -2130,8 +2130,13 @@ TEST_CASE("ROM SmsMessage decodes a GSM deliver PDU without a phone process") {
 
 TEST_CASE("Local AccountManager enforces caller permissions and completes missing authenticator requests") {
     int error{};
+    VmObjectRef result_bundle{};
     auto response_type = IntrinsicClassBuilder::Class("Ltest/AccountResponse;", "Ljava/lang/Object;",
                                                       {"Landroid/accounts/IAccountManagerResponse;"});
+    response_type.VirtualMethod("onResult", "(Landroid/os/Bundle;)V", [&](IntrinsicContext& call) {
+        result_bundle = call.arguments[0].ref;
+        return VmValue::Void();
+    });
     response_type.VirtualMethod("onError", "(ILjava/lang/String;)V", [&](IntrinsicContext& call) {
         error = call.arguments[0].AsInt();
         CHECK(call.vm.StringUtf8(call.arguments[1].ref) == "bind failure");
@@ -2153,6 +2158,45 @@ TEST_CASE("Local AccountManager enforces caller permissions and completes missin
     f.context->granted_permissions.insert("android.permission.GET_ACCOUNTS");
     const auto list = f.On(service, "getAccounts", accounts, {VmValue::Ref(account_type)}).ref;
     CHECK(f.model.ArrayLength(list) == 0);
+    const auto google = f.vm.NewStringUtf8("com.google");
+    const auto google_root = f.vm.ProtectReferences(std::array{google});
+    const auto query = [&](VmObjectRef type) {
+        return f.On(service, "getAccounts", accounts, {VmValue::Ref(type)}).ref;
+    };
+    const auto check_account = [&](VmObjectRef array, std::string_view name) {
+        REQUIRE(f.model.ArrayLength(array) == 1);
+        const auto account = f.model.GetObjectElement(array, 0);
+        const auto type = f.model.ObjectClass(account);
+        CHECK(f.linker.Class(type).descriptor == "Landroid/accounts/Account;");
+        const auto read = [&](const char* key) {
+            const auto field = f.linker.FindFieldRecursive(type, key, "Ljava/lang/String;");
+            REQUIRE(field.has_value());
+            return f.vm.StringUtf8(VmObjectRef{f.model.InstanceSlots(account)[f.linker.Field(*field).slot].bits});
+        };
+        CHECK(read("name") == name);
+        CHECK(read("type") == "com.google");
+    };
+    check_account(query(VmObjectRef{}), "OGPlayer@example.com");
+    f.context->google_account = "test@example.org";
+    check_account(query(google), "test@example.org");
+    check_account(f.On(service, "getAccountsAsUser", "(Ljava/lang/String;I)[Landroid/accounts/Account;",
+                       {VmValue::Ref(google), VmValue::Int(0)})
+                      .ref,
+                  "test@example.org");
+    f.On(service, "getAccountsByFeatures",
+         "(Landroid/accounts/IAccountManagerResponse;Ljava/lang/String;[Ljava/lang/String;)V",
+         {VmValue::Ref(response), VmValue::Ref(google), VmValue::Ref(VmObjectRef{})});
+    REQUIRE(result_bundle.IsValid());
+    const auto bundle_root = f.vm.ProtectReferences(std::array{result_bundle});
+    check_account(f.On(result_bundle, "getParcelableArray", "(Ljava/lang/String;)[Landroid/os/Parcelable;",
+                       {VmValue::Ref(f.vm.NewStringUtf8("accounts"))})
+                      .ref,
+                  "test@example.org");
+    f.context->google_play = false;
+    CHECK(f.model.ArrayLength(query(google)) == 0);
+    f.context->google_play = true;
+    f.context->google_account.clear();
+    CHECK(f.model.ArrayLength(query(VmObjectRef{})) == 0);
 
     const auto features = android_intrinsics::NewServiceArray(f.vm, "[Ljava/lang/String;", 1);
     f.model.SetObjectElement(features, 0, account_type);

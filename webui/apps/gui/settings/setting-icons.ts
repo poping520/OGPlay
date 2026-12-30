@@ -25,6 +25,7 @@ export const SETTING_ICONS: Record<string, string> = {
   external_dir: DATA_PACK,
   external_guest_dir: '<path d="M7 3h8l4 4v12a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M9 7v3M12 7v3M15 8v2"/>',
   google_play: '<path d="M6 3l13 9-13 9z"/><path d="M10 12l2 2 3-4"/>',
+  google_play_account: '<circle cx="12" cy="7.5" r="4"/><path d="M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2"/>',
   google_play_license: '<path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/>',
   google_play_license_compat: '<circle cx="8" cy="15" r="4"/><path d="m11 12 8-8h2v3h-3v3h-3M6 15h.01"/>',
   google_play_billing: '<path d="M3 5h2l2.5 10h11L21 8H6.5"/><circle cx="9" cy="19" r="1.5"/><circle cx="17" cy="19" r="1.5"/>',

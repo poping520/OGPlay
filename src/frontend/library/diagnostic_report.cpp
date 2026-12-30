@@ -108,7 +108,7 @@ std::string ChangedSettings(const LibraryStore& store, const LibraryEntry& entry
     for (const auto& field : GameSettingDefinitions()) {
         if (!field.reserved.empty() || field.key == "external_dir" || field.key == "external_guest_dir") continue;
         const auto value = EffectiveGameSetting(saved, global, entry, field.key);
-        if (value == field.initial) continue;
+        if (value == field.initial || field.key == "google_play_account") continue;
         result += (result.empty() ? "" : ", ") + Code(field.key + "=" + ValueText(value));
     }
     return result.empty() ? "none" : result;

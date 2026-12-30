@@ -1,4 +1,5 @@
 #include "ogplay/app/library.h"
+#include "ogplay/runtime/boundary/google_account.h"
 #include "ogplay/app/host.h"
 #include "ogplay/base/text.h"
 #include "ogplay/session/device_preset.h"
@@ -570,6 +571,18 @@ const std::vector<SettingDefinition>& SettingDefinitions() {
          "",
          "",
          false},
+        {"google_play_account",
+         "google",
+         "Simulated Google account",
+         std::string(runtime::kDefaultGoogleAccount),
+         {},
+         0,
+         0,
+         "Games with account permission can read this name. Use a fictional address. Leave blank for no account.",
+         false,
+         "",
+         "",
+         false},
         {"google_play_license",
          "google",
          "Play license result",
@@ -801,6 +814,8 @@ void ValidateSettingValue(const SettingDefinition& field, const SettingValue& va
             throw std::invalid_argument(field.key + ": outside allowed range");
     }
     if (const auto text = std::get_if<std::string>(&value)) {
+        if (field.key == "google_play_account" && !runtime::ValidGoogleAccountName(*text))
+            throw std::invalid_argument("google_play_account: use up to 254 bytes without spaces or a leading dash");
         if (field.key == "external_guest_dir") ValidateExternalGuestDirectory(*text);
         if (text->size() > 32768 || !base::IsValidUtf8(*text) ||
             std::any_of(text->begin(), text->end(), [](unsigned char c) { return c < 0x20; }))

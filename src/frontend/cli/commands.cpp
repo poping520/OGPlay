@@ -141,6 +141,8 @@ constexpr std::string_view kRunApkHelp =
     "                                (default gt-i9300; gt-i9100, gt-i9500, gt-i9505, sm-g900f;\n"
     "                                NVIDIA Tegra: nexus-7-2012, tegranote-p1640)\n"
     "    --no-google-play           No Play Store or Google services framework on the device\n"
+    "    --google-account <name>    Simulated account visible to games (default OGPlayer@example.com)\n"
+    "    --no-google-account        Keep Play services without an account\n"
     "    --play-license <licensed|not-licensed|error-contacting-server>\n"
     "    --play-license-compat (accept local licensed responses; requires Play and licensed)\n"
     "                                LVL license check answer (default not-licensed)\n"

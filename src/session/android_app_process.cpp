@@ -281,6 +281,7 @@ public:
         const auto android_id = request.platform.android_id;
         const auto strict_webview_errors = request.platform.strict_webview_errors;
         const auto google_play = request.platform.google_play;
+        const auto google_account = request.platform.google_account;
         const auto play_license_response = request.platform.play_license_response;
         const auto play_license_compat = request.platform.play_license_compat;
         const auto play_billing_available = request.platform.play_billing_available;
@@ -425,6 +426,7 @@ public:
                     context->target_sdk_version = manifest.target_sdk.value_or(0U);
                     context->strict_webview_errors = strict_webview_errors;
                     context->google_play = google_play;
+                    context->google_account = google_account;
                     context->play_license_response = play_license_response;
                     context->play_license_compat = google_play && play_license_response == 0 && play_license_compat;
                     context->play_billing_available = play_billing_available;

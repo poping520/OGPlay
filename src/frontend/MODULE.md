@@ -76,6 +76,8 @@ ogplay 拥有桌面模式分派、GUI/RPC 和自身子进程管理，ogplay-cli 
   选择 LVL 授权验证的回答（CLI 默认 not-licensed；对应 `google_play_license`，启动器默认 licensed，与 CLI 默认不同才传递）。
   `--play-license-compat` 对应 `google_play_license_compat`（默认 false），仅在商店开启且回答 licensed 时认可本会话本地响应；
   GUI 按生效值满足这两个条件才传递，隐藏/禁用选项不删除已保存的偏好，运行时再次检查前置条件。更改在下次游戏启动时生效。
+  `--google-account <name>` 指定本地模拟 Google 账户（默认 `OGPlayer@example.com`），`--no-google-account` 保留 Play 服务但不提供账户。
+  对应全局或游戏的 `google_play_account`，空串表示无账户，关闭 Play 时忽略。自定义名称会传给游戏，启动参数日志脱敏，诊断设置摘要省略该项。
   `--play-billing available|unavailable`（默认 available）选择应用内购买回答，unavailable 供个别游戏改回计费不可用（对应 `google_play_billing`，仅 unavailable 时传递）。
 - `--network disabled|loopback|allow`（启动器 `network_policy`，设置默认 allow；CLI 默认 disabled）选择 socket 栈模式：disabled 为
   Wi-Fi 开启未连接的离线设备，allow 经宿主出口真实联网并报告已连接 Wi-Fi。

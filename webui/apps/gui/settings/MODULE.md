@@ -47,9 +47,10 @@ AdaptSurfaceToDisplay/AutoDensityDpi，两端用例一致）计算，不经宿�
 不保存状态，已入库的游戏同样适用，读取失败则不提示。
 “FPS 位置”行只在“显示 FPS”开启时出现（`overlayFields`，游戏页同样按生效值判断）。
 
-“Google 服务”组收纳全部 Play 选项，页顶说明卡写明共同前提（不连接 Google 帐号、购买和 Play 游戏登录自动取消、
+“Google 服务”组收纳全部 Play 选项，页顶说明卡写明共同前提（不连接真实 Google 账户、购买和 Play 游戏登录自动取消、
 只提供限制跟踪的广告 ID），各行只写自身作用。`google_play`（“Google Play 服务”，全局可设、游戏可覆盖）为总开关，默认开启，
 关闭时启动参数传递 `--no-google-play`。文案和英译随宿主字段定义保持一致。
+“模拟 Google 账户”（`google_play_account`）为可编辑的名称，全局默认 `OGPlayer@example.com`，游戏可覆盖。空串明确表示无账户，清除游戏覆盖则继承全局。
 “Play 授权结果”（`google_play_license`）同样全局可设、游戏可覆盖，可选已授权（默认）、未授权、暂时无法验证。
 其下“强制游戏认可‘已授权’”（`google_play_license_compat`，默认关闭）始终显示，授权结果生效值不是已授权时禁用，
 与其他设置行左右对齐、不加缩进或边条。“Play 内购”（`google_play_billing`）同样全局可设、游戏可覆盖，可用（默认）或不可用，

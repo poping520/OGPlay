@@ -1,4 +1,5 @@
 #pragma once
+#include "ogplay/runtime/boundary/google_account.h"
 
 #include "ogplay/hal/fs.h"
 #include "ogplay/runtime/integration/surface_stream.h"
@@ -427,6 +428,7 @@ struct DexVmAndroidContext final {
     // Installed Play Store and up-to-date GMS for a signed-in user who backs out of every purchase
     // and sign-in prompt.
     bool google_play{true};
+    std::string google_account{ogplay::runtime::kDefaultGoogleAccount};
     // LVL server response code the local LicensingService reports: 0 LICENSED,
     // 1 NOT_LICENSED (signed data with an invalid signature) or 0x101
     // ERROR_CONTACTING_SERVER (no signed data).

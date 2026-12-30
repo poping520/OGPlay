@@ -172,6 +172,14 @@ GameRunOptions ParseGameRunArgs(std::span<const std::string_view> args) {
             options.exit_after_frames = ParsePositive(args[++index], option);
         } else if (option == "--no-google-play") {
             options.google_play = false;
+        } else if (option == "--no-google-account") {
+            options.google_account.clear();
+        } else if (option == "--google-account" && index + 1 < args.size()) {
+            const auto name = args[++index];
+            if (!base::IsValidUtf8(name) || !runtime::ValidGoogleAccountName(name))
+                throw std::invalid_argument(
+                    "--google-account requires a name of up to 254 bytes without spaces or a leading dash");
+            options.google_account = name;
         } else if (option == "--play-license" && index + 1 < args.size()) {
             const auto value = args[++index];
             if (value != "licensed" && value != "not-licensed" && value != "error-contacting-server")
@@ -517,6 +525,12 @@ std::vector<std::string> FormatGameRunArgs(const GameRunOptions& o) {
     if (o.max_fps) add("--max-fps", std::to_string(o.max_fps));
     if (o.fps_overlay) add("--fps-overlay", std::string(OverlayCornerName(*o.fps_overlay)));
     if (!o.google_play) args.emplace_back("--no-google-play");
+    else if (o.google_account.empty())
+        args.emplace_back("--no-google-account");
+    else if (o.google_account != runtime::kDefaultGoogleAccount) {
+        args.emplace_back("--google-account");
+        args.emplace_back(o.google_account);
+    }
     if (o.play_license != "not-licensed") {
         args.emplace_back("--play-license");
         args.emplace_back(o.play_license);

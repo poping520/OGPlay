@@ -17,21 +17,41 @@ namespace {
 constexpr std::uint32_t kThumb = 1U << 5;
 constexpr std::uint64_t kSlice = 1U << 18;
 
-// End before an unproven return's predicted successor. A back edge to the entry gets a local conditional
-// branch and needs no refund. SVC always leaves the generated stack, even when the hook continues.
-void Trim(Trace& trace) {
+// The shared classifier leaves STM with PC and A32 PC-relative dual transfers
+// to the interpreter. Both have a constant PC operand and preserve control flow.
+void ClassifyPcTransfer(Instruction& insn) {
+    const auto w = insn.word;
+    if (insn.cls != Class::Slow || insn.Thumb() || w >> 28 == 15) return;
+    const auto rn = Bits(w, 19, 16);
+    if (Bits(w, 27, 25) == 4 && !Bit(w, 22) && !Bit(w, 20) && Bit(w, 15) && rn != 15) {
+        if (Bit(w, 21) && Bit(w, rn) && (w & ((1U << rn) - 1))) return;
+        insn.cls = Class::Multiple;
+    } else if (Bits(w, 27, 25) == 0 && Bit(w, 24) && !Bit(w, 21) && !Bit(w, 20) && rn == 15 && (w & 0xD0) == 0xD0 &&
+               (Bit(w, 22) || (w & 15) != 15)) {
+        insn.cls = Class::Dual;
+    }
+}
+
+// Reuse an existing suffix outside inlined calls and IT blocks. A back edge to
+// the entry gets a local conditional branch and needs no refund.
+void Trim(Trace& trace, const std::unordered_map<std::uint32_t, std::uint32_t>& entries) {
+    unsigned depth = 0;
     for (unsigned i = 0; i < trace.count; ++i) {
         auto& insn = trace.instructions[i];
-        if (insn.flow == Flow::Return) {
-            insn.flow = Flow::Indirect;
-            trace.fall_through = false;
-        } else if ((insn.flow == Flow::SideExit && insn.target == trace.instructions[0].pc) ||
-                   insn.word >> 24 == 0xEF) {
+        if (i && !depth && !insn.it_state && entries.contains(insn.pc)) {
             trace.fall_through = true;
-            trace.resume_pc = insn.next;
-        } else {
-            continue;
+            trace.resume_pc = insn.pc;
+            trace.count = i;
+            return;
         }
+        ClassifyPcTransfer(insn);
+        const auto w = insn.word;
+        if (insn.flow == Flow::Follow && Bit(w, 24)) ++depth;
+        if (insn.flow == Flow::KnownReturn || insn.flow == Flow::Return) --depth;
+        const bool back_edge = insn.flow == Flow::SideExit && insn.target == trace.instructions[0].pc;
+        if (!back_edge && w >> 24 != 0xEF) continue;
+        trace.fall_through = true;
+        trace.resume_pc = insn.next;
         trace.count = i + 1;
         return;
     }
@@ -49,6 +69,7 @@ struct JitCache::Impl final : InstructionSource {
         stubs = jit::EmitStubs(words);
         Publish(words);
         header = used;
+        ClearJumps();
     }
 
     bool Fetch(std::uint32_t pc, std::uint32_t& raw) const noexcept override {
@@ -64,13 +85,20 @@ struct JitCache::Impl final : InstructionSource {
         used += words.size_bytes();
     }
 
+    // Give every empty slot a tag that hashes elsewhere, including the slot for PC zero.
+    void ClearJumps() {
+        static_assert(JumpSlot(2) != JumpSlot(0));
+        for (auto& slot : jumps)
+            slot.store(0, std::memory_order_relaxed);
+        jumps[JumpSlot(0)].store(2, std::memory_order_relaxed);
+    }
+
     // Only at a quiescent point. Keep the stubs, which contain no trace addresses.
     void Reset(CpuStats& stats) {
         used = header;
         entries.clear();
         records.clear();
-        for (auto& slot : jumps)
-            slot.store(0, std::memory_order_relaxed);
+        ClearJumps();
         generation = memory.Generation();
         ++epoch;
         ++stats.flushes;
@@ -79,7 +107,7 @@ struct JitCache::Impl final : InstructionSource {
     std::uint32_t Translate(std::uint32_t pc, CpuStats& stats) {
         Trace trace;
         if (!Collect(trace, *this, pc)) return 0;
-        Trim(trace);
+        Trim(trace, entries);
         FindDeadLinks(trace);
         std::vector<FlagRecipe> recipes;
         AnalyzeFlags(trace, &recipes,
@@ -107,7 +135,7 @@ struct JitCache::Impl final : InstructionSource {
     std::uint32_t Lookup(std::uint32_t pc, std::uint32_t link, CpuStats& stats) {
         auto& slot = jumps[JumpSlot(pc)];
         const auto hit = slot.load(std::memory_order_acquire);
-        if (!link && static_cast<std::uint32_t>(hit) == pc && hit) return hit >> 32;
+        if (!link && static_cast<std::uint32_t>(hit) == pc) return hit >> 32;
 
         std::lock_guard guard(mutex);
         const auto before = epoch;
@@ -218,6 +246,28 @@ struct JitCpu::Impl : Context {
         if (cache.generation != current) cache.Reset(stats);
     }
 
+    // The caller has refunded the entire suffix. Each successful step consumes one
+    // instruction, so only the suffix after the last step needs to be charged again.
+    std::uint32_t Slow(const jit::Site* site) {
+        const auto epoch = cache.epoch;
+        for (;;) {
+            ++stats.slow_executions;
+            const auto insn = site->instruction;
+            if (insn.stale_flags) RecoverFlags(site->recipe, regs, nzcv);
+            nzcv = WithIt(nzcv, insn.it_state);
+            regs[15] = insn.pc;
+            if (!Step(insn, insn.raw) || epoch != cache.epoch || generation != cache.memory.Generation() ||
+                (!insn.it_state && insn.it))
+                return 0;
+            nzcv = WithIt(nzcv, 0);
+            if (site->exit != jit::Exit::SlowNext) {
+                budget -= site->refund - 1;
+                return site->resume;
+            }
+            site = cache.sites[site->offset / 4 + 1];
+        }
+    }
+
     void RunSlice() {
         const auto* base = cache.code.ExecuteAddress();
         const auto enter = reinterpret_cast<jit::Enter>(reinterpret_cast<std::uintptr_t>(base));
@@ -256,19 +306,11 @@ struct JitCpu::Impl : Context {
                 regs[15] = site.resume;
                 link = site.offset;
                 ++stats.link_exits;
+            } else if (site.exit == jit::Exit::Guard) {
+                // The return has retired. Its actual target is already in regs[15].
+                if (site.instruction.stale_flags) RecoverFlags(site.recipe, regs, nzcv);
             } else {
-                ++stats.slow_executions;
-                const auto insn = site.instruction;
-                const auto epoch = cache.epoch;
-                if (insn.stale_flags) RecoverFlags(site.recipe, regs, nzcv);
-                nzcv = WithIt(nzcv, insn.it_state);
-                regs[15] = insn.pc;
-                if (Step(insn, insn.raw) && epoch == cache.epoch && generation == cache.memory.Generation() &&
-                    !(insn.it_state == 0 && insn.it != 0)) {
-                    nzcv = WithIt(nzcv, 0);
-                    resume = site.resume;
-                    budget -= site.refund - 1;
-                }
+                resume = Slow(&site);
             }
         }
     }

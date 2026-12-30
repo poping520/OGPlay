@@ -8,12 +8,13 @@
 namespace fastarm::jit {
 
 // All offsets are in bytes from the execution base. A BL identifies its site by the address just after it.
-enum class Exit { Budget, Link, Slow };
+// SlowNext continues at the next BL's metadata if the reference step falls through.
+enum class Exit { Budget, Link, Slow, SlowNext, Guard };
 
 struct Site {
     Exit exit;
     std::uint32_t offset;
-    std::uint32_t resume;  // guest pc for Budget/Link, code offset for Slow
+    std::uint32_t resume;  // guest pc for Budget/Link, code offset for Slow, unused for Guard
     std::uint32_t refund;
     Instruction instruction{};
     FlagRecipe recipe{};

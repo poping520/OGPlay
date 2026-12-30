@@ -2,8 +2,8 @@
 
 #include <oaknut/oaknut.hpp>
 
-#include <algorithm>
 #include <array>
+#include <bit>
 
 namespace fastarm::jit {
 namespace {
@@ -125,12 +125,14 @@ struct Emitter : VectorCodeGenerator {
         const DataFields f(insn.word);
         const auto live = f.s ? insn.live_flags : 0;
         if (f.Compare() && !live) return;
+        if (f.Compare() && !f.Logical()) d = WZR;
         const bool carry = f.Logical() && (live & kFlagC) && ((FlagWrites(insn) & kFlagC) || f.register_shift);
         const WReg n(f.rn == 15 ? 26 : f.rn);
         WReg m(f.rm == 15 ? 17 : f.rm);
         if (f.UsesRn() && f.rn == 15) MOV(n, insn.pc_operand);
         unsigned amount = 0;
         AddSubShift shift = AddSubShift::LSL;
+        LogShift logical_shift = LogShift::LSL;
         const bool add = f.opcode == 4 || f.opcode == 11;
         const bool sub = f.opcode == 2 || f.opcode == 10;
         if (f.immediate) {
@@ -179,6 +181,9 @@ struct Emitter : VectorCodeGenerator {
             if ((add || sub) && f.shift_type < 3 && f.shift_amount && f.rd != f.rn) {
                 shift = static_cast<AddSubShift>(f.shift_type);
                 amount = f.shift_amount;
+            } else if (f.Logical() && f.UsesRn() && f.shift_amount) {
+                logical_shift = static_cast<LogShift>(f.shift_type);
+                amount = f.shift_amount;
             } else {
                 const auto dest = f.opcode == 13 ? d : W17;
                 Shift(dest, m, f.shift_type, f.shift_amount);
@@ -187,9 +192,9 @@ struct Emitter : VectorCodeGenerator {
         }
         switch (f.opcode) {
         case 0:
-        case 8: AND(d, n, m); break;
+        case 8: AND(d, n, m, logical_shift, amount); break;
         case 1:
-        case 9: EOR(d, n, m); break;
+        case 9: EOR(d, n, m, logical_shift, amount); break;
         case 2:
         case 10:
             if (live)
@@ -230,23 +235,107 @@ struct Emitter : VectorCodeGenerator {
             return;
         case 12:
             if (insn.inverted)
-                ORN(d, n, m);
+                ORN(d, n, m, logical_shift, amount);
             else
-                ORR(d, n, m);
+                ORR(d, n, m, logical_shift, amount);
             break;
         case 13:
             if (d.index() != m.index()) MOV(d, m);
             break;
-        case 14: BIC(d, n, m); break;
+        case 14: BIC(d, n, m, logical_shift, amount); break;
         default: MVN(d, m); break;
         }
         LogicalFlags(d, live, carry);
     }
 
+    // X16 receives the page bias. The last word's page offset carries into bit 12
+    // exactly on a crossing, and adding a multiple of four preserves the alignment bits.
+    void CheckPage(WReg address, bool load, unsigned size, Label& slow) {
+        LSR(W16, address, AddressSpace::kPageBits);
+        LDR(X16, load ? X20 : X21, X16, IndexExt::LSL, 3);
+        if (size > 4) {
+            AND(W17, address, AddressSpace::kPageSize - 1);
+            ADD(W17, W17, size - 4);
+            AND(W17, W17, ~(AddressSpace::kPageSize - 4));
+            CBNZ(W17, slow);
+        } else if (size == 4) {
+            AND(W17, address, 3);
+            CBNZ(W17, slow);
+        } else if (size == 2)
+            TBNZ(address, 0, slow);
+        CBZ(X16, slow);
+    }
+
+    void Pair(bool load, WReg first, WReg second, unsigned offset) {
+        if (load)
+            LDP(first, second, X16, offset);
+        else
+            STP(first, second, X16, offset);
+    }
+
+    void Multiple(const Instruction& insn, Label& slow) {
+        const auto w = insn.word;
+        const WReg base(Bits(w, 19, 16));
+        const bool pre = Bit(w, 24), up = Bit(w, 23), load = Bit(w, 20);
+        auto list = w & 0xFFFF;
+        const unsigned size = 4 * std::popcount(list);
+        WReg address = base;
+        if (up && pre) {
+            ADD(W25, base, 4);
+            address = W25;
+        } else if (!up) {
+            SUB(W25, base, pre ? size : size - 4);
+            address = W25;
+        }
+        CheckPage(address, load, size, slow);
+        ADD(X16, X16, address.toX());
+        // W15 is the destination for a loaded PC, or the PC operand for STM.
+        if (!load && Bit(list, 15)) MOV(W15, insn.pc_operand);
+        const auto take = [&] {
+            const WReg reg(std::countr_zero(list));
+            list &= list - 1;
+            return reg;
+        };
+        for (unsigned offset = 0; offset < size; offset += 8) {
+            const auto first = take();
+            if (list)
+                Pair(load, first, take(), offset);
+            else if (load)
+                LDR(first, X16, offset);
+            else
+                STR(first, X16, offset);
+        }
+        if (Bit(w, 21)) {
+            if (up)
+                ADD(base, base, size);
+            else if (pre)
+                MOV(base, address);
+            else
+                SUB(base, base, size);
+        }
+    }
+
+    void TableBranch(const Instruction& insn, Label& slow) {
+        const auto w = insn.word;
+        const bool half = Bit(w, 20);
+        const auto rn = Bits(w, 19, 16);
+        MOV(W26, insn.pc_operand);
+        ADD(W25, rn == 15 ? W26 : WReg(rn), WReg(w & 15), AddSubShift::LSL, half ? 1 : 0);
+        CheckPage(W25, true, half ? 2 : 1, slow);
+        if (half)
+            LDRH(W15, X16, X25);
+        else
+            LDRB(W15, X16, X25);
+        ADD(W15, W26, W15, AddSubShift::LSL, 1);
+        ORR(W15, W15, 1);
+    }
+
     void Memory(const Instruction& insn, Label& slow) {
         const auto w = insn.word;
-        const bool extra = insn.cls == Class::SingleExtra;
-        const bool pre = Bit(w, 24), up = Bit(w, 23), load = Bit(w, 20);
+        const bool dual = insn.cls == Class::Dual;
+        const bool extra = insn.cls == Class::SingleExtra || dual;
+        const bool pre = Bit(w, 24), up = Bit(w, 23);
+        const bool load = dual ? !Bit(w, 5) : Bit(w, 20);
         const auto rn = Bits(w, 19, 16);
         const WReg base(rn == 15 ? 26 : rn);
         const WReg rt(Bits(w, 15, 12));
@@ -254,7 +343,7 @@ struct Emitter : VectorCodeGenerator {
         WReg moved = W25;
         if (extra ? !Bit(w, 22) : Bit(w, 25)) {
             WReg index(w & 15);
-            unsigned amount = extra ? Bits(w, 11, 8) : Bits(w, 11, 7);
+            unsigned amount = dual ? 0 : extra ? Bits(w, 11, 8) : Bits(w, 11, 7);
             unsigned type = extra ? 0 : Bits(w, 6, 5);
             if (type == 3 || (type && !amount)) {
                 Shift(W17, index, type, amount);
@@ -273,17 +362,13 @@ struct Emitter : VectorCodeGenerator {
             SUB(moved, base, insn.imm);
 
         const WReg address = pre ? moved : base;
-        const unsigned size = extra ? (Bits(w, 6, 5) == 2 ? 1 : 2) : (Bit(w, 22) ? 1 : 4);
-        LSR(W16, address, AddressSpace::kPageBits);
-        LDR(X16, load ? X20 : X21, X16, IndexExt::LSL, 3);
-        if (size == 4) {
-            AND(W17, address, 3);
-            CBNZ(W17, slow);
-        } else if (size == 2)
-            TBNZ(address, 0, slow);
-        CBZ(X16, slow);
+        const unsigned size = dual ? 8 : extra ? (Bits(w, 6, 5) == 2 ? 1 : 2) : (Bit(w, 22) ? 1 : 4);
+        CheckPage(address, load, size, slow);
         const auto index = address.toX();
-        if (load) {
+        if (dual) {
+            ADD(X16, X16, index);
+            Pair(load, rt, WReg(Bits(w, 11, 8)), 0);
+        } else if (load) {
             if (size == 4)
                 LDR(rt, X16, index);
             else if (size == 2) {
@@ -304,17 +389,56 @@ struct Emitter : VectorCodeGenerator {
         if ((!pre || Bit(w, 21)) && moved.index() != base.index()) MOV(base, moved);
     }
 
-    void Other(const Instruction& insn) {
+    void SetQ() {
+        LDR(W16, X19, FA_CTX_NZCV);
+        ORR(W16, W16, 1U << 27);
+        STR(W16, X19, FA_CTX_NZCV);
+    }
+
+    void Saturate(WReg d, WReg m, bool is_unsigned, unsigned bits, bool right, unsigned amount) {
+        // ASR #32 and ASR #31 both replicate the sign bit throughout the word.
+        const unsigned asr = right ? (amount ? amount : 31) : 0;
+        if (asr)
+            ASR(d, m, asr);
+        else if (amount || d.index() != m.index())
+            LSL(d, m, amount);
+
+        // Above the magnitude bits, USAT requires zeros and SSAT requires copies of the sign.
+        // After a sufficiently large ASR only negative inputs to USAT can overflow.
+        Label done;
+        if (bits + asr >= 31) {
+            if (!is_unsigned) return;
+            TBZ(d, 31, done);
+            MOV(d, WZR);
+        } else {
+            if (!is_unsigned) EOR(W16, d, d, LogShift::ASR, 31);
+            LSR(W16, is_unsigned ? d : W16, bits);
+            CBZ(W16, done);
+            MOV(W16, (1U << bits) - 1);
+            if (is_unsigned)
+                BIC(d, W16, d, LogShift::ASR, 31);
+            else
+                EOR(d, W16, d, LogShift::ASR, 31);
+        }
+        SetQ();
+        l(done);
+    }
+
+    bool Other(const Instruction& insn) {
         const auto w = insn.word;
         const WReg n(Bits(w, 19, 16)), d(Bits(w, 15, 12)), m(w & 15);
-        if (insn.cls == Class::MoveWide) {
+        const WReg s(Bits(w, 11, 8));
+        const auto amount = Bits(w, 11, 7);
+        switch (insn.cls) {
+        case Class::MoveWide: {
             const auto imm = (Bits(w, 19, 16) << 12) | (w & 0xFFF);
             if (Bit(w, 22))
                 MOVK(d, {static_cast<std::uint16_t>(imm), MovImm16Shift::SHL_16});
             else
                 MOV(d, imm);
-        } else if (insn.cls == Class::Multiply) {
-            const WReg s(Bits(w, 11, 8));
+            break;
+        }
+        case Class::Multiply:
             if (Bit(w, 22))
                 MSUB(n, m, s, d);
             else if (Bit(w, 21))
@@ -322,7 +446,88 @@ struct Emitter : VectorCodeGenerator {
             else
                 MUL(n, m, s);
             if (Bit(w, 20)) LogicalFlags(n, insn.live_flags, false);
-        } else {
+            break;
+        case Class::MultiplyLong: {
+            // Read the entire accumulator before publishing either half, even on operand overlap.
+            const bool accumulate = Bit(w, 21);
+            if (accumulate) ORR(X16, d.toX(), n.toX(), LogShift::LSL, 32);
+            if (Bit(w, 22))
+                SMADDL(X16, m, s, accumulate ? X16 : XZR);
+            else
+                UMADDL(X16, m, s, accumulate ? X16 : XZR);
+            MOV(d, W16);
+            LSR(n.toX(), X16, 32);
+            break;
+        }
+        case Class::HalfMultiply: {
+            const auto op = Bits(w, 22, 21);
+            const bool accumulate = op == 0 || (op == 1 && !Bit(w, 5));
+            SBFX(W16, s, Bit(w, 6) ? 16 : 0, 16);
+            if (op == 1) {
+                SMULL(X16, m, W16);
+                UBFX(accumulate ? X16 : n.toX(), X16, 16, 32);
+            } else {
+                SBFX(W17, m, Bit(w, 5) ? 16 : 0, 16);
+                MUL(accumulate ? W16 : n, W17, W16);
+            }
+            if (accumulate) {
+                // Q is sticky and lives with the non-NZCV bits in Context.
+                Label done;
+                MRS(X17, Flags);
+                ADDS(n, d, W16);
+                B(VC, done);
+                SetQ();
+                l(done);
+                MSR(Flags, X17);
+            }
+            break;
+        }
+        case Class::HighMultiply:
+            SMULL(X16, m, s);
+            LSR(n.toX(), X16, 32);
+            break;
+        case Class::Unary:
+            if (!Bit(w, 26))
+                CLZ(d, m);
+            else if (Bit(w, 7)) {
+                REV16(d, m);
+                if (Bit(w, 22)) SXTH(d, d);
+            } else if (Bit(w, 22))
+                RBIT(d, m);
+            else
+                REV(d, m);
+            break;
+        case Class::Saturate: Saturate(d, m, Bit(w, 22), Bits(w, 20, 16), Bit(w, 6), amount); break;
+        case Class::Pack:
+            if (Bit(w, 6)) {
+                ASR(W16, m, amount ? amount : 31);
+                if (d.index() != n.index()) MOV(d, n);
+                BFXIL(d, W16, 0, 16);
+            } else {
+                LSL(W16, m, amount);
+                BFXIL(W16, n, 0, 16);
+                MOV(d, W16);
+            }
+            break;
+        case Class::ExtractField: {
+            const auto msb = amount + Bits(w, 20, 16);
+            if (Bit(w, 22))
+                UBFM(d, m, amount, msb);
+            else
+                SBFM(d, m, amount, msb);
+            break;
+        }
+        case Class::InsertField: BFM(d, m.index() == 15 ? WZR : m, (32 - amount) & 31, Bits(w, 20, 16) - amount); break;
+        case Class::ThreadPointer: LDR(d, X19, FA_CTX_THREAD_POINTER); break;
+        case Class::Barrier:
+            switch (Bits(w, 7, 4)) {
+            case 4: DSB(BarrierOp::ISH); break;
+            case 5: DMB(BarrierOp::ISH); break;
+            case 6: ISB(); break;
+            default: return false;  // CLREX
+            }
+            break;
+        case Class::Extend: {
             const auto rotate = Bits(w, 11, 10) * 8;
             const auto out = n.index() == 15 ? d : W17;
             const unsigned width = Bit(w, 20) ? 16 : 8;
@@ -332,7 +537,11 @@ struct Emitter : VectorCodeGenerator {
             else
                 SBFX(out, rotate ? W16 : m, 0, width);
             if (n.index() != 15) ADD(d, n, out);
+            break;
         }
+        default: return false;
+        }
+        return true;
     }
 
     Block& block;
@@ -341,46 +550,9 @@ struct Emitter : VectorCodeGenerator {
     std::uint32_t start;
 };
 
-// In straight-line ALU runs, defer updates to a shifted accumulator past independent work.
-// Never cross an observation point: the original ordinals still identify every exit and fault.
-auto Schedule(const Trace& trace) {
-    std::array<const Instruction*, kMaxTraceInstructions> order{};
-    for (unsigned i = 0; i < trace.count; ++i)
-        order[i] = &trace.instructions[i];
-    const auto uses = [](const Instruction& insn) {
-        return insn.cls == Class::DataProcessing ? UseOf(insn.word, insn.cls) : RegisterUse{};
-    };
-    for (unsigned i = 1; i + 1 < trace.count; ++i) {
-        auto* current = order.data() + i;
-        const auto use = uses(**current);
-        if (!use.pure) continue;
-        const DataFields f((*current)->word);
-        if (f.rd != f.rn || f.immediate || f.PlainRegister() || (f.opcode != 2 && f.opcode != 4)) continue;
-        const auto independent = [&](const RegisterUse& a, const RegisterUse& b) {
-            return b.pure && !(a.writes & (b.reads | b.writes)) && !(a.reads & b.writes);
-        };
-        if (!independent(use, uses(*current[1]))) continue;
-        std::swap(current[0], current[1]);
-        // A preceding update of the same accumulator may be independent of all intervening instructions.
-        for (auto* prev = current; prev != order.data();) {
-            --prev;
-            const auto prior = uses(**prev);
-            if (!prior.pure) break;
-            if (!(prior.writes & use.writes)) continue;
-            if (std::all_of(prev + 1, current + 1,
-                            [&](const Instruction* insn) { return independent(prior, uses(*insn)); }))
-                std::rotate(prev, prev + 1, current + 1);
-            break;
-        }
-        ++i;
-    }
-    return order;
-}
-
 }  // namespace
 
 Block Emit(const Trace& trace, std::span<const FlagRecipe> recipes, Stubs stubs, std::uint32_t start) {
-    const auto order = Schedule(trace);
     Block block;
     block.words.reserve(8 * trace.count + 8);
     Emitter a(block, trace, stubs, start);
@@ -388,6 +560,8 @@ Block Emit(const Trace& trace, std::span<const FlagRecipe> recipes, Stubs stubs,
 
     struct Cold {
         Label label;
+        Label guard;
+        bool unconditional_step = false;
         std::uint32_t resume = 0;
     };
 
@@ -395,7 +569,7 @@ Block Emit(const Trace& trace, std::span<const FlagRecipe> recipes, Stubs stubs,
     a.SUB(X22, X22, trace.count);
     a.TBNZ(X22, 63, budget);
     for (unsigned i = 0; i < trace.count; ++i) {
-        const auto& insn = *order[i];
+        const auto& insn = trace.instructions[i];
         if (insn.flow == Flow::KnownReturn || insn.cls == Class::Nop) continue;
         const auto w = insn.word;
         const auto cond = w >> 28;
@@ -408,14 +582,14 @@ Block Emit(const Trace& trace, std::span<const FlagRecipe> recipes, Stubs stubs,
         // Predicate a register result with CSEL, avoiding a branch for data-dependent conditions.
         const DataFields fields(w);
         if (cond < 14 && insn.cls == Class::DataProcessing && !fields.s && fields.rd != 15) {
-            a.Data(insn, W15);
+            const bool move = fields.opcode == 13 && !fields.immediate && fields.PlainRegister() && fields.rm != 15;
+            if (!move) a.Data(insn, W15);
             const WReg rd(fields.rd);
-            a.CSEL(rd, W15, rd, static_cast<Cond>(cond));
+            a.CSEL(rd, move ? WReg(fields.rm) : W15, rd, static_cast<Cond>(cond));
             continue;
         }
         Label skip;
         if (cond < 14) a.B(static_cast<Cond>(cond ^ 1), skip);
-        bool indirect = insn.flow == Flow::Indirect;
         switch (insn.cls) {
         case Class::Branch:
             if (Bit(w, 24) && !insn.dead_link) a.MOV(W14, insn.next);
@@ -438,25 +612,37 @@ Block Emit(const Trace& trace, std::span<const FlagRecipe> recipes, Stubs stubs,
             a.MOV(W15, WReg(w & 15));
             if (Bit(w, 5)) a.MOV(W14, insn.next);
             break;
-        case Class::MoveWide:
-        case Class::Extend:
-        case Class::Multiply: a.Other(insn); break;
         case Class::DataProcessing:
             a.Data(insn, WReg(fields.Compare() ? 15 : fields.rd));
-            if (indirect && insn.Thumb()) a.ORR(W15, W15, 1);
+            if (insn.flow != Flow::Next && insn.Thumb()) a.ORR(W15, W15, 1);
             break;
+        case Class::Multiple:
+            a.Multiple(insn, cold[i].label);
+            cold[i].resume = a.Here();
+            break;
+        case Class::TableBranch:
+            a.TableBranch(insn, cold[i].label);
+            cold[i].resume = a.Here();
+            break;
+        case Class::Dual:
         case Class::Single:
         case Class::SingleExtra:
             a.Memory(insn, cold[i].label);
             cold[i].resume = a.Here();
             break;
         default:
-            a.B(cold[i].label);
+            if (a.Other(insn)) break;
+            // Consecutive unconditional reference steps need only one round trip.
+            cold[i].unconditional_step = cond == 14 && !insn.it_state && !insn.it;
+            if (!i || !cold[i - 1].unconditional_step || !cold[i].unconditional_step) a.B(cold[i].label);
             cold[i].resume = a.Here();
-            indirect = false;  // the reference step redispatches if the PC changes
             break;
         }
-        if (indirect) {
+        if (insn.flow == Flow::Return) {
+            a.MOV(W16, insn.target);
+            a.EOR(W16, W15, W16);
+            a.CBNZ(W16, cold[i].guard);
+        } else if (insn.flow == Flow::Indirect) {
             if (refund) a.ADD(X22, X22, refund);
             a.B(a.To(stubs.indirect));
         }
@@ -466,14 +652,26 @@ Block Emit(const Trace& trace, std::span<const FlagRecipe> recipes, Stubs stubs,
     a.l(budget);
     a.Leave({Exit::Budget, 0, trace.instructions[0].pc, trace.count});
     for (unsigned i = 0; i < trace.count; ++i) {
-        if (!cold[i].resume) continue;
-        a.l(cold[i].label);
-        Site site{Exit::Slow, 0, cold[i].resume, trace.count - i, trace.instructions[i]};
-        if (site.instruction.stale_flags) {
+        const auto& insn = trace.instructions[i];
+        if (!cold[i].resume && insn.flow != Flow::Return) continue;
+        Site site{Exit::Slow, 0, cold[i].resume, trace.count - i, insn};
+        if (insn.stale_flags) {
             site.recipe = recipes.front();
             recipes = recipes.subspan(1);
         }
-        a.Leave(site);
+        if (cold[i].resume) {
+            a.l(cold[i].label);
+            if (cold[i].unconditional_step && i + 1 < trace.count && cold[i + 1].unconditional_step)
+                site.exit = Exit::SlowNext;
+            a.Leave(site);
+        }
+        if (insn.flow == Flow::Return) {
+            // A load fault and a failed prediction share one recipe but differ by one retirement.
+            a.l(cold[i].guard);
+            site.exit = Exit::Guard;
+            --site.refund;
+            a.Leave(site);
+        }
     }
     return block;
 }
@@ -513,17 +711,14 @@ Stubs EmitStubs(std::vector<std::uint32_t>& words) {
     a.LDAR(X16, X16);
     a.EOR(W17, W16, W15);
     a.CBNZ(W17, miss);
-    a.CBZ(X16, miss);
     a.ADD(X16, X24, X16, AddSubShift::LSR, 32);
     a.BR(X16);
     a.l(miss);
-    a.STR(W15, X19, 60);
     a.MOV(X30, XZR);
 
     stubs.leave = a.offset();
-    for (int i = 0; i < 14; i += 2)
+    for (int i = 0; i < 16; i += 2)
         a.STP(WReg(i), WReg(i + 1), X19, i * 4);
-    a.STR(W14, X19, 56);
     a.MRS(X16, Flags);
     a.LDR(W17, X19, FA_CTX_NZCV);
     a.BFXIL(W16, W17, 0, 28);

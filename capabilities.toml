@@ -205,8 +205,8 @@ note = "库启动的游戏进程开局写未完成的 last-run.json，结束写�
 
 [frontend.play_history]
 status = "partial"
-test = "tests/frontend/play_history_tests.cpp; tests/frontend/library_store_tests.cpp; tests/frontend/cli_library_tests.cpp#library show; tests/frontend/game_run_args_tests.cpp; tests/frontend/gui_launch_tests.cpp; webui/apps/gui/library/library.test.ts"
-note = "库启动的游戏从首帧起计时，每次运行向 play/sessions.jsonl 追加一行，被强杀的运行按最后存盘计入。启动器显示时长、次数与最近日期并可按其排序，CLI library show 输出同一累计。无统计详情页与重置入口；Windows、Linux、Android、iOS 未实测。"
+test = "tests/frontend/play_history_tests.cpp; tests/frontend/library_store_tests.cpp; tests/frontend/cli_library_tests.cpp#library show; tests/frontend/game_run_args_tests.cpp; tests/frontend/gui_launch_tests.cpp; tests/frontend/gui_rpc_tests.cpp; webui/apps/gui/library/library.test.ts; webui/apps/gui/stats/stats.test.ts"
+note = "库启动的游戏从首帧起计时，每次运行向 play/sessions.jsonl 追加一行，被强杀的运行按最后存盘计入。启动器显示时长、次数与最近日期并可按其排序，统计页（桌面与手机，单个或全部游戏）按 30 天/12 个月画图并列出运行记录，CLI library show 输出同一累计。无重置入口；Windows、Linux、Android、iOS 未实测。"
 
 [frontend.gui_language]
 status = "partial"

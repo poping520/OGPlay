@@ -29,7 +29,7 @@ ogplay_desktop_app，手机外壳见 `frontend/android` 和 `frontend/ios`。
   原生窗口、导航限制和目录打开经 `hal::WebViewHost`，不直接包含 Windows/WebView2 API。
 - `GuiRpcService::Handle`：复用 `app::JsonRpcDispatcher` 注入模式；同步分派
   `library.list`、`library.launch`、`library.open_dir`、`library.remove`、`library.clear_data`、`library.storage`、`library.apk_info`、
-  `library.diagnostic_report`、`library.open_issue`，以及导入任务与对话框 RPC。
+  `library.play_history`、  `library.diagnostic_report`、`library.open_issue`，以及导入任务与对话框 RPC。
   宿主上下文、进程、目录打开、分析、选择器与 UTC 时间通过显式回调注入。
 - `library.analyze {path, apk?}` / `library.upload.begin/chunk/finish`：原生路径或拖放字节进入独立快照，
   单体和压缩包内的 APK 均按游戏库大小限制预检；分块 base64 最大 256 KiB，严格顺序/总长度检查（拖放只收 APK）。`analyze` 按文件头区分 APK 与
@@ -160,6 +160,8 @@ ogplay_desktop_app，手机外壳见 `frontend/android` 和 `frontend/ios`。
 - `library.diagnostic_report {installation_id}` 返回 `{title, markdown}`（内容见 [library](../library/MODULE.md)），页面全文展示后由用户复制；
   `library.open_issue {installation_id}` 只打开固定的 `kOgplayGameIssueUrl` 并附标题，页面不传网址，报告经剪贴板粘贴。
   模板名须与 `.github/ISSUE_TEMPLATE/game-issue.yml` 一致。入口为异常退出弹窗、上次运行失败行和游戏菜单，桌面与手机布局共用对话框。
+- `library.play_history {installation_id?}` 只在请求时（运行统计页）读完整运行记录，返回 `{history}`（内容见 [library](../library/MODULE.md)）；
+  不带 ID 时为列表可见的全部游戏，隐藏的内置 Demo 不计。
 - `library.apk_info` 只在请求时（安装信息弹窗、游戏设置页）读库内 APK 清单，返回 `{min_sdk, target_sdk, abis, device_presets}`（前三项与导入摘要同形），库元数据不记录这些字段。
 - GUI 日志覆盖写入 `<library-root>/logs/gui.log`，桌面入口同时保留 stderr sink。
   `frontend.user_data` 记录有效根与便携模式状态，便携启动时若标准根存在则附记其路径。

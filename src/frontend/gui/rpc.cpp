@@ -332,10 +332,12 @@ app::ConsoleResponse GuiRpcService::Request(std::string_view method, app::JsonVa
         if (method != "library.list" && method != "library.launch" && method != "library.open_dir" &&
             method != "library.remove" && method != "library.clear_data" && method != "library.storage" &&
             method != "library.apk_info" && method != "library.resume" && method != "library.stop" &&
-            method != "library.diagnostic_report" && method != "library.open_issue")
+            method != "library.diagnostic_report" && method != "library.open_issue" && method != "library.play_history")
             return Error(-32601, "unknown method", "host.next.useSupportedMethod");
         if (method == "library.list")
             CheckFields(params, {});
+        else if (method == "library.play_history")
+            CheckFields(params, {"installation_id"});
         else if (method == "library.launch")
             CheckFields(params, {"installation_id", "mode"});
         else if (method == "library.remove")
@@ -349,7 +351,9 @@ app::ConsoleResponse GuiRpcService::Request(std::string_view method, app::JsonVa
             CheckFields(params, {"installation_id", "kind"});
 
         // Validate request shape before any library IO or host callback.
-        const auto key = method == "library.list" ? std::string{} : RequiredString(params, "installation_id");
+        const bool whole_library =
+            method == "library.list" || (method == "library.play_history" && !params.Member("installation_id"));
+        const auto key = whole_library ? std::string{} : RequiredString(params, "installation_id");
         const auto kind = method == "library.open_dir" ? RequiredString(params, "kind") : std::string{};
         if (!kind.empty() && kind != "game" && kind != "data" && kind != "log" && kind != "external")
             throw std::invalid_argument("kind must be game, data, log or external");
@@ -395,7 +399,7 @@ app::ConsoleResponse GuiRpcService::Request(std::string_view method, app::JsonVa
             return entry.metadata && std::find(demos.begin(), demos.end(), entry.metadata->package) != demos.end();
         };
         // Hidden demos leave the list only; their entries, saves and ids stay as they are.
-        if (method == "library.list" && !demos.empty() &&
+        if (whole_library && !demos.empty() &&
             !std::get<bool>(Setting(LoadLibraryConfig(store_.Root()), "show_demo_games")))
             std::erase_if(entries, is_demo);
         const auto context = host_.context(entries);
@@ -459,6 +463,11 @@ app::ConsoleResponse GuiRpcService::Request(std::string_view method, app::JsonVa
             }
             writer.Add(result, "items", items);
             writer.AddString(result, "library_root", PathUtf8(store_.Root()));
+        } else if (method == "library.play_history" && whole_library) {
+            std::vector<std::pair<std::string, std::filesystem::path>> games;
+            for (const auto& entry : entries)
+                games.emplace_back(entry.key, LibraryPlayPath(entry.directory));
+            writer.Add(result, "history", PlayHistoryJson(writer, games, HostPlayWallTime().timezone));
         } else {
             const auto entry =
                 std::find_if(entries.begin(), entries.end(), [&](const auto& item) { return item.key == key; });
@@ -487,6 +496,10 @@ app::ConsoleResponse GuiRpcService::Request(std::string_view method, app::JsonVa
                 store_.ClearSaves(key);
                 writer.AddString(result, "installation_id", key);
                 writer.AddBool(result, "cleared", true);
+            } else if (method == "library.play_history") {
+                writer.Add(
+                    result, "history",
+                    PlayHistoryJson(writer, {{key, LibraryPlayPath(entry->directory)}}, HostPlayWallTime().timezone));
             } else if (method == "library.storage") {
                 // Measured on request (the install info dialog), never for the list: data packs can be large.
                 const bool external = entry->external_dir.has_value();

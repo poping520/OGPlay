@@ -11,6 +11,7 @@ import { cycle, externalText, filters, lastRunText, playText, profileText, statu
 import { useLauncher } from './library/launcher';
 import { SettingsPage } from './settings/settings-page';
 import { GameSettingsPage } from './settings/game-settings-page';
+import { StatsPage } from './stats/stats-page';
 import { CartViewer } from './cartridge/cart-viewer';
 import { ImportWizard } from './import/import-wizard';
 import { DataHintDialog } from './import/data-hint';
@@ -29,7 +30,7 @@ import './library/library.css';
 import './library/console.css';
 
 // Console layout (desktop windows, Android tablets): the library screen, handing the window to a full-screen view
-// (global or per-game settings, cartridge viewer) while one is open. The state it shows is useLauncher's. The library
+// (global or per-game settings, statistics, cartridge viewer) while one is open. The state it shows is useLauncher's. The library
 // is the cartridge hero and rail, or in the icon view (the simple one) a desktop of app icons over the selected game's bar.
 export function App() {
   const [splash, setSplash] = useState(true);
@@ -50,6 +51,7 @@ export function App() {
   const [, setReadyTileCount] = useState(0);
   const [selected, setSelected] = useState('');
   const [gameSettingsId, setGameSettingsId] = useState('');
+  const [statsId, setStatsId] = useState<string | null>(null);   // the statistics page's game, '' for all
   const [dragging, setDragging] = useState(false);
   const search = useRef<HTMLInputElement>(null);
   const strip = useRef<HTMLDivElement>(null);
@@ -89,13 +91,14 @@ export function App() {
   const openViewer = () => { if (canView) { closeMenus(); withViewer(() => setViewing(true)); } };
   const openGameSettings = (game: LibraryItem) => { if (!busy && !importing) { closeMenus(); setGameSettingsId(game.installation_id); } };
 
+  const openStats = (game: LibraryItem) => { closeMenus(); setStatsId(game.installation_id); };
   const launch = (game: LibraryItem) => { if (game.can_launch && !game.running) void act('library.launch', game); };
 
   // Keyboard stands in for the gamepad legend: ←/→ select (↑/↓ by a row on the icon desktop), Enter = A, Esc = B, X/Y shortcuts, Q/E = L/R; ⌘K/Ctrl+K
-  // searches and ⌘O/Ctrl+O imports from anywhere in the library.
+  // searches, ⌘O/Ctrl+O imports and F5/⌘R/Ctrl+R reads the library again from anywhere in it.
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
-      if (settingsOpen || gameSettingsId || viewing) return;   // full-screen views own the keyboard while open
+      if (settingsOpen || gameSettingsId || statsId !== null || viewing) return;   // full-screen views own the keyboard while open
       if (event.key === 'Escape') {
         if (menuOpen || context) { closeMenus(); return; }
         if (searchOpen && !query && document.activeElement === search.current) { setSearchOpen(false); search.current?.blur(); }
@@ -103,6 +106,11 @@ export function App() {
         return;
       }
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); openSearch(); return; }
+      if (event.key === 'F5' || (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'r') {
+        event.preventDefault();
+        if (!busy && !importing) void refresh().catch(report);
+        return;
+      }
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'o') {
         event.preventDefault();
         if (!importing && !document.querySelector('dialog[open]')) startImport();
@@ -136,13 +144,19 @@ export function App() {
     window.addEventListener('keydown', keydown);
     return () => window.removeEventListener('keydown', keydown);
   });
+  // Changes made elsewhere meanwhile (the command line, the file manager) show once the window is back in front.
+  useEffect(() => {
+    const focus = () => { if (!busy && !importing) void refresh().catch(() => undefined); };
+    window.addEventListener('focus', focus);
+    return () => window.removeEventListener('focus', focus);
+  }, [busy, importing]);
   // The Android back key (the host's cancelable ogplay-back): the top dialog first, then a full-screen view, the menu
   // or the filters; when nothing here uses it, the host leaves the launcher.
   useEffect(() => {
     const back = (event: Event) => {
       const dialogs = document.querySelectorAll<HTMLDialogElement>('dialog[open]');
       if (dialogs.length) dialogs[dialogs.length - 1].dispatchEvent(new Event('cancel', { cancelable: true }));
-      else if (settingsOpen || gameSettingsId || viewing) window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+      else if (settingsOpen || gameSettingsId || statsId !== null || viewing) window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
       else if (menuOpen || context) closeMenus();
       else if (searchOpen || query || filter !== 'all') { resetFilters(); search.current?.blur(); }
       else return;
@@ -173,6 +187,10 @@ export function App() {
     clearData={() => { const game = library.items.find(entry => entry.installation_id === gameSettingsId); setGameSettingsId(''); if (game) setClearing(game); }}
     moveData={() => { const game = library.items.find(entry => entry.installation_id === gameSettingsId); setGameSettingsId(''); if (game) launcher.setGameData(game); }} />;
 
+  // A game started there runs from the library, where its state and errors show.
+  if (statsId !== null) return <StatsPage id={statsId} items={library.items} skin={skin} busy={busy || importing} select={setStatsId} onBack={() => setStatsId(null)}
+    start={game => { setStatsId(null); setSelected(game.installation_id); launch(game); }} />;
+
   const importKeys = /Mac|iP(hone|ad|od)/.test(navigator.platform) ? '⌘O' : 'Ctrl+O';
   const filterLabel = t(filters.find(([value]) => value === filter)![1]);
   const railHead = <div class="rail-head"><b>{filterLabel}</b><span role="status">{t('library.gameCount', { n: items.length })}{query ? t('library.search.summary', { query }) : ''}</span>
@@ -187,6 +205,7 @@ export function App() {
     {/* One folder holds the game, its data and its logs. */}
     {has('open_directory') &&
       <button role="menuitem" disabled={busy} onClick={() => { closeMenus(); void act('library.open_dir', game, 'game'); }}><Glyph name="folder" /><span>{t('common.openGameFolder')}</span></button>}
+    <button role="menuitem" onClick={() => openStats(game)}><Glyph name="stats" /><span>{t('stats.title')}</span></button>
     <button role="menuitem" onClick={() => { closeMenus(); setInfoOpen(true); }}><Glyph name="info" /><span>{t('common.installInfo')}</span></button>
     <button role="menuitem" onClick={() => { closeMenus(); launcher.setDiagnosing(game.installation_id); }}><Glyph name="diagnostics" /><span>{t('library.diagnostics.title')}<small>{t('library.diagnostics.hint')}</small></span></button>
     <hr />
@@ -258,12 +277,12 @@ export function App() {
   const dockMiddle = (game: LibraryItem) => {
     const play = playText(game);
     if (!play || game.running || game.status !== 'ready' || lastRunText(game)) return stateRow(game);
-    return <div class="dock-play" title={`${t('library.play.title')} · ${play.label}`}>
+    return <button class="dock-play" title={t('stats.title')} onClick={() => openStats(game)}>
       <div><b>{play.time}</b><small>{t('library.play.title')}</small></div>
       <div><b>{play.count}</b><small>{t('library.play.count')}</small></div>
       <div><b>{play.when}</b><small>{t('library.play.last')}</small></div>
       <div class="brief"><b>{play.time} · {play.runs}</b><small>{t('library.play.last')} {play.when}</small></div>
-    </div>;
+    </button>;
   };
   const dock = (game: LibraryItem) => <section class="dock" aria-label={t('library.gameDetails')}>
     <GameIcon game={game} />
@@ -292,7 +311,7 @@ export function App() {
           <div title={item.version_code === null ? undefined : `versionCode ${item.version_code}`}><b>{item.version_name || (item.version_code === null ? t('library.status.metadataUnavailable') : String(item.version_code))}</b><small>{item.version_name && item.version_code !== null ? t('library.versionCode', { code: item.version_code }) : t('common.version')}</small></div>
           {profile && <div title={profile.detail}><b>{profile.value}</b><small>Profile</small></div>}
           <div title={external.detail}><b>{external.value}</b><small>{t('common.dataPack')}</small></div>
-          {play && <div title={`${t('library.play.title')} · ${play.label}`}><b>{play.time}</b><small>{play.runs} · {play.when}</small></div>}
+          {play && <button title={t('stats.title')} onClick={() => openStats(item)}><b>{play.time}</b><small>{play.runs} · {play.when}</small></button>}
         </div>
         {stateRow(item)}
         <div class="cta">{actions(item)}</div>
@@ -329,7 +348,7 @@ export function App() {
         <button class={`running-pill ${runningCount ? 'live' : ''}`} disabled={!has('dashboard')} onClick={() => setDashboardListOpen(true)}><span class={`led ${runningCount ? 'running' : 'idle'}`} />{t('library.runningCount', { n: runningCount })}</button>
         <button class="round" aria-label={view === 'icons' ? t('library.viewCartridges') : t('library.viewIcons')} title={view === 'icons' ? t('library.viewCartridges') : t('library.viewIcons')}
           disabled={!library.items.length} onClick={() => setView(view === 'icons' ? 'carts' : 'icons')}><Glyph name={view === 'icons' ? 'cartridge' : 'icons'} /></button>
-        <button class="round" aria-label={t('library.refresh.label')} title={t('library.refresh.short')} disabled={busy || loading} onClick={() => void refresh().catch(report)}><Glyph name="reload" /></button>
+        <button class="round" aria-label={t('stats.title')} title={t('stats.title')} disabled={!library.items.length} onClick={() => { closeMenus(); setStatsId(''); }}><Glyph name="stats" /></button>
         <button class="round" aria-label={settingsLabel} title={settingsLabel} disabled={busy || importing} onClick={() => setSettingsOpen(true)}><Glyph name="settings" />{update?.available && <i class="update-dot" aria-hidden="true" />}</button>
         <Clock />
       </div>

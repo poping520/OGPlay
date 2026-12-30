@@ -4,9 +4,12 @@
 #include "ogplay/hal/fs.h"
 
 #include <algorithm>
+#include <chrono>
 #include <ctime>
 #include <fstream>
 #include <iterator>
+#include <map>
+#include <sstream>
 #include <stdexcept>
 #include <system_error>
 #include <utility>
@@ -120,6 +123,18 @@ void WriteSummary(const std::filesystem::path& directory, const Summary& summary
     return session;
 }
 
+// Every recorded run in the order it was written, as LoadPlayTotals counts them.
+[[nodiscard]] std::vector<PlaySession> LoadPlaySessions(const std::filesystem::path& directory) {
+    std::vector<PlaySession> sessions;
+    std::istringstream log(ReadFrom(directory / kSessions));
+    for (std::string line; std::getline(log, line);)
+        if (auto session = ParsePlaySession(line)) sessions.push_back(std::move(*session));
+    if (auto session = ParsePlaySession(ReadFrom(directory / kCurrent));
+        session && (sessions.empty() || session->start != sessions.back().start))
+        sessions.push_back(std::move(*session));
+    return sessions;
+}
+
 // Moves current.json into the log. Every step can be the last one: the log line counts once, whatever is left behind.
 void AppendCurrent(const std::filesystem::path& directory) {
     const auto log = directory / kSessions;
@@ -191,6 +206,59 @@ JsonWriter::Value PlayTotalsJson(JsonWriter& writer, const PlayTotals& totals) {
     writer.AddInteger(object, "first_played", totals.first_played);
     writer.AddInteger(object, "last_played", totals.last_played);
     return object;
+}
+
+JsonWriter::Value PlayHistoryJson(JsonWriter& writer,
+                                  const std::vector<std::pair<std::string, std::filesystem::path>>& games,
+                                  const std::int32_t timezone, const std::size_t limit) {
+    struct Day final {
+        std::int64_t seconds{};
+        std::uint64_t runs{};
+    };
+
+    std::map<std::int64_t, Day> days;
+    std::vector<std::pair<PlaySession, const std::string*>> newest;
+    std::int64_t longest{};
+    for (const auto& [key, directory] : games) {
+        for (auto& session : LoadPlaySessions(directory)) {
+            const auto local = std::chrono::sys_seconds{std::chrono::seconds(session.start)} +
+                               std::chrono::minutes(session.timezone.value_or(timezone));
+            auto& day = days[std::chrono::floor<std::chrono::days>(local).time_since_epoch().count()];
+            day.seconds += session.seconds;
+            ++day.runs;
+            longest = std::max(longest, session.seconds);
+            newest.emplace_back(std::move(session), &key);
+        }
+    }
+    const auto shown = std::min(limit, newest.size());
+    std::partial_sort(newest.begin(), newest.begin() + static_cast<std::ptrdiff_t>(shown), newest.end(),
+                      [](const auto& left, const auto& right) { return left.first.start > right.first.start; });
+
+    const auto result = writer.Object();
+    writer.AddInteger(result, "longest", longest);
+    const auto day_values = writer.Array();
+    for (const auto& [day, sum] : days) {
+        const auto value = writer.Array();
+        writer.Append(value, writer.Integer(day));
+        writer.Append(value, writer.Integer(sum.seconds));
+        writer.Append(value, writer.UnsignedInteger(sum.runs));
+        writer.Append(day_values, value);
+    }
+    writer.Add(result, "days", day_values);
+    const auto sessions = writer.Array();
+    for (std::size_t index = 0; index < shown; ++index) {
+        const auto& [session, key] = newest[index];
+        const auto value = writer.Object();
+        writer.AddString(value, "installation_id", *key);
+        writer.AddInteger(value, "start", session.start);
+        writer.AddInteger(value, "end", session.end.value_or(session.start + session.seconds));
+        writer.AddInteger(value, "timezone", session.timezone.value_or(timezone));
+        writer.AddInteger(value, "seconds", session.seconds);
+        writer.AddString(value, "exit", session.exit);
+        writer.Append(sessions, value);
+    }
+    writer.Add(result, "sessions", sessions);
+    return result;
 }
 
 PlayWallTime HostPlayWallTime() {

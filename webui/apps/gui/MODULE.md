@@ -14,6 +14,7 @@ GUI 制品在 manifest 标记目标平台；Windows、Linux 与 Android 构建�
 | `library/` | 两种布局共用的启动器状态（`launcher.ts`），游戏库主界面及其菜单、弹窗、闪屏（[MODULE](library/MODULE.md)） |
 | `phone/` | 触屏布局：手机竖屏与平板横屏分栏（[MODULE](phone/MODULE.md)） |
 | `import/` | 导入向导、数据包挂载与运行后数据建议（[MODULE](import/MODULE.md)） |
+| `stats/` | 运行统计页：桌面整页与手机页（[MODULE](stats/MODULE.md)） |
 | `settings/` | 全局与每实例设置页（[MODULE](settings/MODULE.md)） |
 | `cartridge/` | CSS/3D 卡带、卡带展示及独立的 cart3d 包（[MODULE](cartridge/MODULE.md)） |
 | `assets/` | logo 与卡带模型、AO 贴图 |
@@ -38,9 +39,10 @@ Android 与 iOS 构建（入口 `phone/main.tsx`）为触屏布局（`phone/`，
 
 ## 启动器外壳
 
-`app.tsx` 持有游戏库、运行实例与设置状态，渲染主界面；全局设置、每实例设置与卡带展示打开时整窗交给对应视图，
+`app.tsx` 持有游戏库、运行实例与设置状态，渲染主界面；全局设置、每实例设置、运行统计与卡带展示打开时整窗交给对应视图，
 全屏视图打开时主界面不响应按键。键盘对应手柄提示：←/→ 选择、Enter 主操作、Esc 返回、X 按键设置、Y 游戏设置、
-V 查看卡带、Q/E 切换分类、⌘K 或 / 搜索、⌘O 导入（Windows 用 Ctrl）。
+V 查看卡带、Q/E 切换分类、⌘K 或 / 搜索、⌘O 导入、⌘R 或 F5 重读游戏库（Windows 用 Ctrl）。
+没有刷新按钮：启动、每次操作、游戏退出和窗口回到前台时自动重读。
 启动器页面屏蔽 WebView 自带右键菜单（重新载入等），仅文本输入框与已选文字保留（剪切/拷贝/粘贴）。
 运行实例/选中实例可打开宿主核对 PID 后就绪的独立 Dashboard 窗口，以及就绪后的“按键设置”窗口（`controls.open`，ADR-0134）。
 退出日志提示与导入目录预填读取全局值。

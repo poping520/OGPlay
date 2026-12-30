@@ -10,6 +10,11 @@ export interface LastRun {
 }
 /** Totals of the game's recorded runs, the one in progress included; times are Unix seconds. */
 export interface PlayTotals { runs: number; seconds: number; first_played: number; last_played: number }
+/** `library.play_history`: the runs of one game or the whole library. `days` holds [day, seconds, runs], oldest first,
+ *  where day counts from 1970-01-01 in the calendar the player had; `sessions` the newest runs, newest first. */
+export interface PlayHistory { longest: number; days: [number, number, number][]; sessions: PlaySession[] }
+/** Times are Unix seconds, `timezone` minutes east of UTC. */
+export interface PlaySession { installation_id: string; start: number; end: number; timezone: number; seconds: number; exit: string }
 export interface LibraryItem {
   installation_id: string; display_name: string; package: string;
   localized_names: Record<string, string>;

@@ -8,6 +8,8 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace ogplay::app {
 
@@ -52,6 +54,15 @@ struct PlayWallTime final {
     std::int64_t unix_seconds{};
     std::int32_t timezone{};
 };
+
+// The runs of one game or of several together, for the statistics page: whole logs are read, so only on request.
+//   longest   seconds of the longest run
+//   days      [day, seconds, runs] for each day with runs, oldest first; day counts from 1970-01-01 in the time zone of
+//             the run's start (`timezone` when it has none), and a run past midnight belongs to the day it started
+//   sessions  the newest runs first, at most `limit`; installation_id is the game's key
+[[nodiscard]] OGPLAYCORE_API JsonWriter::Value
+PlayHistoryJson(JsonWriter& writer, const std::vector<std::pair<std::string, std::filesystem::path>>& games,
+                std::int32_t timezone, std::size_t limit = 1000);
 
 [[nodiscard]] OGPLAYCORE_API PlayWallTime HostPlayWallTime();
 

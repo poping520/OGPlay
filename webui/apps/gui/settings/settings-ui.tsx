@@ -33,6 +33,7 @@ const ICON: Record<string, string> = {
   compatibility: '<path d="M10 3h4v3a2 2 0 1 0 0 4v0h3v4h-3a2 2 0 1 0 0 4v3h-4v-3a2 2 0 1 0-4 0v3H3v-7h3a2 2 0 1 0 0-4H3V6h7z"/>',
   about: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v0"/>',
   credits: '<path d="M12 20.5 4.2 12.9a4.9 4.9 0 0 1 7-6.9l.8.8.8-.8a4.9 4.9 0 0 1 7 6.9z"/>',
+  stats: '<rect x="3.5" y="3.5" width="17" height="17" rx="4"/><path d="M8 16v-3M12 16V8M16 16v-5.2"/>',
   update: '<path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4"/><path d="M12 8v7M9 12l3 3 3-3"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v0"/>',
 };
@@ -41,7 +42,7 @@ const TINT: Record<string, [string, string]> = {
   general: ['#ff8be0', '#c13dff'], display: ['#ffd36e', '#ff6a3d'], data: ['#9bf3b4', '#16a34a'], input: ['#b9c3ff', '#5b4cf0'],
   audio: ['#7ff5cf', '#10a39a'], device: ['#86e3ff', '#5b4cf0'], google: ['#9bf3b4', '#0ea5e9'], performance: ['#ffd36e', '#ff4f7b'], network: ['#9fd0ff', '#2563eb'],
   diagnostics: ['#ffb1c1', '#e11d5c'], developer: ['#d2c2ff', '#7c3aed'], about: ['#fff07a', '#f59e0b'], credits: ['#ffb1c1', '#e11d5c'], update: ['#9bf3b4', '#16a34a'], compatibility: ['#f7b5ff', '#a21caf'],
-  info: ['#9fd0ff', '#2563eb'], warn: ['#ffd36e', '#ff8a3d'],
+  info: ['#9fd0ff', '#2563eb'], stats: ['#ffd36e', '#ff6a3d'], warn: ['#ffd36e', '#ff8a3d'],
 };
 // `glyph` draws a setting's own icon (setting-icons.ts) on its group's chip.
 export function GroupIcon({ name, tone = name, glyph }: { name: string; tone?: string; glyph?: string }) {
@@ -424,7 +425,7 @@ export function SettingsFrame(props: FrameProps) {
 }
 
 // The game's icon, blurred once into a small bitmap as on the library (cartridge.tsx), or the brand glow.
-function SettingsBackdrop({ icon }: { icon: string }) {
+export function SettingsBackdrop({ icon }: { icon: string }) {
   const art = useBackdropArt(icon);                    // null while it is being made: the plain page colour shows
   return <div class="cfg-bg glass-sky" aria-hidden="true">
     {art !== null && <div class={`art ${art ? '' : 'plain'}`} style={art ? { backgroundImage: `url("${art}")` } : {}} />}

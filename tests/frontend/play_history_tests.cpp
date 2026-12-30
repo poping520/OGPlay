@@ -185,3 +185,25 @@ TEST_CASE("A play history that cannot be written only warns") {
     recorder.Finish(f.steady, "closed");
     CHECK(f.warnings.size() == 3);
 }
+
+TEST_CASE("Play history sums runs by the player's own day and lists the newest first") {
+    Fixture f;
+    // 23:50 at UTC+8 and past midnight; then a run at that midnight, and one without a time zone, on the next day.
+    f.Write("sessions.jsonl", "{\"start\":1798559400,\"tz\":480,\"end\":1798561200,\"secs\":1700,\"exit\":\"closed\"}\n"
+                              "broken\n{\"start\":1798563000,\"secs\":60}\n");
+    f.Write("current.json", "{\"start\":1798563000,\"secs\":60}");  // already in the log
+    const auto other = f.root / "other";
+    std::filesystem::create_directories(other);
+    std::ofstream(other / "current.json") << R"({"start":1798560000,"tz":480,"secs":300,"exit":"interrupted"})";
+    const auto history = [](const std::vector<std::pair<std::string, std::filesystem::path>>& games,
+                            const std::size_t limit) {
+        JsonWriter writer;
+        return writer.Serialize(PlayHistoryJson(writer, games, 480, limit));
+    };
+    CHECK(history({{"none", f.root / "none"}}, 9) == R"({"longest":0,"days":[],"sessions":[]})");
+    CHECK(
+        history({{"a", f.directory}, {"b", other}}, 2) ==
+        R"({"longest":1700,"days":[[20816,1700,1],[20817,360,2]],"sessions":[)"
+        R"({"installation_id":"a","start":1798563000,"end":1798563060,"timezone":480,"seconds":60,"exit":""},)"
+        R"({"installation_id":"b","start":1798560000,"end":1798560300,"timezone":480,"seconds":300,"exit":"interrupted"}]})");
+}

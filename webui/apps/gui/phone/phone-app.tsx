@@ -11,6 +11,7 @@ import { externalText, filters as allFilters, lastRunText, playText, profileText
 import { useLauncher, type GameExit, type Launcher } from '../library/launcher';
 import { SettingsPage } from '../settings/settings-page';
 import { GameSettingsPage } from '../settings/game-settings-page';
+import { PhoneStatsPage } from '../stats/phone-stats-page';
 import { CartViewer } from '../cartridge/cart-viewer';
 import { ImportWizard } from '../import/import-wizard';
 import { DataHintDialog } from '../import/data-hint';
@@ -44,7 +45,9 @@ declare global {
 // actions at the thumb, full-screen settings and import, bottom sheets for menus and confirmations. Pages stack;
 // the back key closes the top dialog first, then the top page. State and actions are useLauncher's, as on the console.
 // A wide window (shared/wide.ts: a tablet held sideways) shows the library and the picked game's page side by side.
-type Page = { kind: 'home' } | { kind: 'game'; id: string } | { kind: 'settings' } | { kind: 'game-settings'; id: string } | { kind: 'viewer'; id: string };
+type Page = { kind: 'home' } | { kind: 'game'; id: string } | { kind: 'settings' } | { kind: 'game-settings'; id: string } | { kind: 'viewer'; id: string }
+  | { kind: 'stats'; id: string } | { kind: 'all-stats' };
+const isStats = (page: Page | undefined) => page?.kind === 'stats' || page?.kind === 'all-stats';
 type SheetState = { kind: 'actions'; id: string } | { kind: 'sort' } | { kind: 'stop'; id: string }
   | { kind: 'switch'; from: string; to: string } | null;
 // Waiting for a game asked to quit before the next one starts (Android runs one game at a time).
@@ -120,6 +123,11 @@ export function PhoneApp() {
   const closeSearch = () => { setQuery(''); setSearchOpen(false); search.current?.blur(); };
   const openSearch = () => { setSearchOpen(true); requestAnimationFrame(() => search.current?.focus()); };
   const openGameSettings = (game: LibraryItem) => { if (!busy && !importing) push({ kind: 'game-settings', id: game.installation_id }); };
+  // The statistics of a game and of all games lead to each other: the page just left is gone back to, not opened again.
+  const openStats = (id: string) => {
+    const next: Page = id ? { kind: 'stats', id } : { kind: 'all-stats' };
+    if (JSON.stringify(stack[stack.length - 2]) === JSON.stringify(next)) pop(); else push(next);
+  };
   const openViewer = (game: LibraryItem) => withViewer(() => push({ kind: 'viewer', id: game.installation_id }));
   // Android runs one game at a time, in its own task: a running game is gone back to (it keeps its place), and
   // starting another first asks whether to go back to the running one or close it.
@@ -155,7 +163,7 @@ export function PhoneApp() {
       if (dialogs.length) dialogs[dialogs.length - 1].dispatchEvent(new Event('cancel', { cancelable: true }));
       else if (page.kind === 'settings' || page.kind === 'game-settings' || page.kind === 'viewer')
         window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
-      else if (page.kind === 'game' && !wide) pop();
+      else if (isStats(page) || page.kind === 'game' && !wide) pop();
       else if (searchOpen || query) closeSearch();
       else if (filter !== 'all') setFilter('all');
       else return;
@@ -170,18 +178,19 @@ export function PhoneApp() {
   // Settings and the viewer take the whole window, as on the console (the back key reaches them as Esc); the page they
   // were opened from is rendered under them only while a drag from the left edge uncovers it.
   const viewed = page.kind === 'viewer' ? find(page.id) : undefined;
-  const full = page.kind === 'settings' || page.kind === 'game-settings' || !!(viewed && viewer);
-  const base = full ? stack[stack.length - 2] : page;
+  const full = page.kind === 'settings' || page.kind === 'game-settings' || isStats(page) || !!(viewed && viewer);
+  const under = stack[stack.length - 2], base = full ? isStats(under) ? stack.filter(entry => !isStats(entry)).pop()! : under : page;
   // Side by side, the first game stands in until one is picked; turned upright again, only a picked one keeps its page.
   const split = wide && library.items.length > 0;
   const game = base.kind === 'game' ? find(base.id) : split ? items[0] : undefined;
   const open = (id: string) => setStack([{ kind: 'home' }, { kind: 'game', id }]);
   const consoleView = useRef<HTMLDivElement>(null), homeView = useRef<HTMLDivElement>(null), gameView = useRef<HTMLDivElement>(null);
-  const fullView = useRef<HTMLDivElement>(null), homeList = useRef<HTMLElement>(null);
+  const fullView = useRef<HTMLDivElement>(null), statsViews = useRef<(HTMLDivElement | null)[]>([]), homeList = useRef<HTMLElement>(null);
   const peek = useEdgeBack({
     depth: full || game && !split ? stack.length : 0, shared: !full,
-    top: () => full ? fullView.current : gameView.current, under: () => full ? consoleView.current : homeView.current,
-    back: () => { if (full) window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })); else pop(); },
+    top: () => isStats(page) ? statsViews.current[stack.length - 1] : full ? fullView.current : gameView.current,
+    under: () => isStats(under) ? statsViews.current[stack.length - 2] : full ? consoleView.current : homeView.current,
+    back: () => { if (full && !isStats(page)) window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })); else pop(); },
   });
   const home = split || !game || !full && peek, homeUnder = home && !!game && !split;
   // The library comes back where it was left.
@@ -210,7 +219,10 @@ export function PhoneApp() {
     {launcher.diagnosing && find(launcher.diagnosing) && <DiagnosticsDialog item={find(launcher.diagnosing)!} onClose={() => launcher.setDiagnosing(null)} />}
     {info && find(info) && <InstallInfoDialog item={find(info)!} busy={busy} onClose={() => setInfo('')} />}
     {sheet?.kind === 'sort' && <Sheet title={t('library.sort.label')} onClose={() => setSheet(null)}>{sorts.map(([key, label]) =>
-      <SheetItem key={key} label={t(label)} checked={key === sort} onClick={() => { setSort(key); setSheet(null); }} />)}</Sheet>}
+      <SheetItem key={key} label={t(label)} checked={key === sort} onClick={() => { setSort(key); setSheet(null); }} />)}
+      <h2>{t('library.view.label')}</h2>
+      {([['icons', t('library.view.icons')], ['carts', t('library.view.carts')]] as const).map(([key, label]) =>
+        <SheetItem key={key} label={label} checked={key === view} onClick={() => { setView(key); setSheet(null); }} />)}</Sheet>}
     {sheet?.kind === 'actions' && find(sheet.id) && <GameSheet launcher={launcher} game={find(sheet.id)!} close={() => setSheet(null)}
       start={launch} settings={openGameSettings} view={canView ? openViewer : undefined} info={game => setInfo(game.installation_id)}
       stop={game => setSheet({ kind: 'stop', id: game.installation_id })} />}
@@ -237,18 +249,17 @@ export function PhoneApp() {
     viewed && viewer && <CartViewer api={viewer} items={items.some(game => game === viewed) ? items : [viewed]} selected={viewed} skin={skin}
       select={id => setStack(current => [...current.slice(0, -1), { kind: 'viewer', id }])} onBack={pop} />;
 
-  return <>{(!full || peek) && <div key="library" ref={consoleView} class={`console phone skin-${skin} ${split ? 'ph-split' : ''}`} inert={full}>
+  return <>{(!full || peek && !isStats(under)) && <div key="library" ref={consoleView} class={`console phone skin-${skin} ${split ? 'ph-split' : ''}`} inert={full}>
     <Backdrop item={game} skin={skin} still={splash || full} />
     {/* The viewer holds the one 3D canvas, so a game page under it keeps its stage empty until the viewer is gone. */}
     {game && <GamePage key={game.installation_id} page={gameView} launcher={page.kind === 'viewer' && full && cart3d ? { ...launcher, cart3d: 'waiting' } : launcher} game={game} icons={view === 'icons'} back={split ? undefined : pop} more={() => setSheet({ kind: 'actions', id: game.installation_id })}
-      start={launch} settings={openGameSettings} view={canView ? openViewer : undefined} />}
+      start={launch} settings={openGameSettings} view={canView ? openViewer : undefined} stats={openStats} />}
     {home && <div ref={homeView} class="ph-page ph-home" inert={homeUnder}>
       <header class="ph-bar">
         <Brand />
         <span class="ph-spacer" />
-        {library.items.length > 0 && <button class="ph-icon" aria-label={view === 'carts' ? t('library.viewIcons') : t('library.viewCartridges')}
-          onClick={() => setView(view === 'carts' ? 'icons' : 'carts')}><Glyph name={view === 'carts' ? 'icons' : 'cartridge'} /></button>}
         <button class="ph-icon" aria-label={t('library.search.label')} aria-pressed={searchOpen || !!query} onClick={() => searchOpen || query ? closeSearch() : openSearch()}><Glyph name="search" /></button>
+        {library.items.length > 0 && <button class="ph-icon" aria-label={t('stats.title')} onClick={() => openStats('')}><Glyph name="stats" /></button>}
         <button class="ph-icon" aria-label={update?.available ? t('library.settingsUpdate') : t('common.settings')} disabled={busy || importing} onClick={() => push({ kind: 'settings' })}><Glyph name="settings" />{update?.available && <i class="update-dot" aria-hidden="true" />}</button>
       </header>
       {(searchOpen || query) && <div class="ph-search">
@@ -262,7 +273,7 @@ export function PhoneApp() {
           {filters.map(([value, label]) => <button key={value} aria-pressed={filter === value} onClick={() => setFilter(value)}>
             {t(label)}<span class="count">{visibleItems(library.items, '', value, 'name').length}</span></button>)}
           <span class="ph-spacer" />
-          <button class="sort" aria-label={`${t('library.sort.label')} · ${t(sorts.find(([key]) => key === sort)![1])}`} onClick={() => setSheet({ kind: 'sort' })}>
+          <button class="sort" aria-label={`${t('library.sort.label')} · ${t('library.view.label')} · ${t(sorts.find(([key]) => key === sort)![1])}`} onClick={() => setSheet({ kind: 'sort' })}>
             {t(sorts.find(([key]) => key === sort)![1])}<Glyph name="down" /></button>
         </nav>
         {running && <button class="ph-running" disabled={busy} onClick={() => resume(running)}>
@@ -297,7 +308,11 @@ export function PhoneApp() {
     </div>}
     {!full && overlays}
   </div>}
-  {full && <div key="full" ref={fullView} class="ph-full">{fullPage}</div>}</>;
+  {/* Statistics pages stay in the document under the one opened from them, so each keeps its place and its chart. */}
+  {stack.map((entry, index) => isStats(entry) && <div key={`stats-${index}`} ref={element => { statsViews.current[index] = element; }} class="ph-full" inert={entry !== page}
+    style={{ visibility: entry === page || peek && entry === under ? '' : 'hidden' }}>
+    <PhoneStatsPage game={entry.kind === 'stats' ? find(entry.id) : undefined} items={library.items} skin={skin} open={openStats} onBack={pop} /></div>)}
+  {full && !isStats(page) && <div key="full" ref={fullView} class="ph-full">{fullPage}</div>}</>;
 }
 
 interface GameActions {
@@ -309,8 +324,8 @@ interface GameActions {
 // not plain ready (the play button says that), the folders as the library-tagged tree the settings pages use. The 3D cartridge turns under a drag; a tap opens the viewer. Picked from the icon view,
 // the page leads with the game's icon instead, as the library did; the cartridge stays one tap away in "⋯". Beside
 // the library there is nothing to go back to: `back` is left out.
-function GamePage({ page, launcher, game, icons, back, more, start, settings, view }: GameActions & {
-  page: Ref<HTMLDivElement>; launcher: Launcher; game: LibraryItem; icons: boolean; back?: () => void; more: () => void;
+function GamePage({ page, launcher, game, icons, back, more, start, settings, view, stats }: GameActions & {
+  page: Ref<HTMLDivElement>; launcher: Launcher; game: LibraryItem; icons: boolean; back?: () => void; more: () => void; stats: (id: string) => void;
 }) {
   const { busy, importing, cart3d, items } = launcher;
   const status = statusOf(game), tone = game.running ? 'running' : status.tone;
@@ -351,8 +366,8 @@ function GamePage({ page, launcher, game, icons, back, more, start, settings, vi
         {game.status === 'damaged' && !game.running && <button class="pill ph-fix" disabled={busy} onClick={() => launcher.requestRemoval(game)}>{t('library.deleteAndReimport')}</button>}
         <div class="ph-facts">
           <FolderRows label={t('library.info.gameDirectory')} path={game.game_directory} busy={busy} places={pack ? [pack] : []} />
-          {play && <div class="folders"><div class="fr"><span class="fr-label">{t('library.play.title')}</span>
-            <span class="fr-path">{play.label}</span></div></div>}
+          {play && <button class="folders" onClick={() => stats(game.installation_id)}><div class="fr"><span class="fr-label">{t('library.play.title')}</span>
+            <span class="fr-path">{play.label}</span><NextIcon /></div></button>}
           {game.imported_at && <div class="folders"><div class="fr"><span class="fr-label">{t('library.info.importedAt')}</span>
             <span class="fr-path">{game.imported_at.slice(0, 10)}</span></div></div>}
         </div>

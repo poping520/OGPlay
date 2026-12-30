@@ -36,7 +36,9 @@
   text-shadow: 0 6px 40px rgba(0,0,0,.4); overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
 .hero-text h1.small { font-size: clamp(30px, 3.4vw, 42px); }
 .stats { display: flex; gap: clamp(22px, 2.6vw, 38px); margin: clamp(16px, 3vh, 28px) 0 clamp(14px, 2.4vh, 22px); }
-.stats > div { min-width: 0; max-width: 220px; }
+.stats > * { min-width: 0; max-width: 220px; }
+.stats > button { margin: -6px -12px; padding: 6px 12px; border-radius: 14px; text-align: left; }
+.stats > button:hover, .dock-play:hover { background: var(--glass); }
 .stats b { display: block; font-size: 22px; font-weight: 900; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .console .stats small { display: block; color: var(--muted); font-size: 12px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .state { display: inline-flex; align-items: center; gap: 10px; max-width: min(620px, 100%); margin-top: 4px; padding: 8px 14px; border-radius: 12px; background: var(--glass);
@@ -147,7 +149,7 @@
 .dock .state { white-space: nowrap; overflow: hidden; }
 .dock .state > span:not(.led) { overflow: hidden; text-overflow: ellipsis; }
 /* the totals never shrink, the title ellipsizes instead; a narrow window folds the three columns into .brief */
-.dock-play { flex: 1 0 auto; display: flex; gap: 28px; }
+.dock-play { flex: 1 0 auto; display: flex; gap: 28px; margin: 0 -12px; padding: 6px 12px; border-radius: 14px; text-align: left; }
 .dock-play > .brief { display: none; }
 .dock-play b, .console .dock-play small { display: block; white-space: nowrap; }
 .dock-play b { font-size: 16px; font-weight: 900; line-height: 1.3; }

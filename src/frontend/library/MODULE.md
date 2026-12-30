@@ -111,6 +111,8 @@ startup_failed/fault/crashed/no_frame、interrupted 或带 exit_error 为失败�
   遗留的由下次运行首帧时追加。读取时计入总数，与记录末行 `start` 相同则只算一次。
 - `play/summary.json` 是记录前 `log_bytes` 字节的累计缓存，格式可改、可随时删除；缺失、不符时重算，落后时只补读新增部分。
   列表只经 `LoadPlayTotals` 读取，不随历史变长而变慢。
+- `PlayHistoryJson` 供统计页读完整记录：最长一次、按日汇总 `[日, 秒, 次]` 与最近 1000 次运行。日按每次运行开始时的时区归属
+  （记录无 `tz` 时用本机当前时区），跨午夜的运行算开始那天；一个或多个游戏同一格式。
 覆盖安装与清除存档不影响游玩记录，`delete_saves` 时随目录删除。
 
 导入前 GuessDataMount 只看宿主路径：最内层 `Android/data|obb|media`、`sdcard`、`emulated/0`

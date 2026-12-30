@@ -76,18 +76,22 @@ export function lastRunText(item: LibraryItem): { outcome: string; when: string;
     error: run.error ?? run.exit_error ?? '',
   };
 }
+/** A played time in one unit: minutes below an hour, else hours to one decimal. */
+export function playTime(seconds: number): string {
+  const minutes = Math.floor(seconds / 60);
+  const number = (value: number) => new Intl.NumberFormat(language(), { maximumFractionDigits: 1 }).format(value);
+  return minutes < 1 ? t('library.play.underMinute') : minutes < 60 ? t('library.play.minutes', { n: number(minutes) }) :
+    t('library.play.hours', { n: number(Math.floor(minutes / 6) / 10) });
+}
 /** How long, how often and when last a game was played, in the launcher language; null before its first recorded run. */
 export function playText(item: LibraryItem, now = new Date()): { time: string; count: string; runs: string; when: string; label: string } | null {
   if (!item.play) return null;
-  const minutes = Math.floor(item.play.seconds / 60), last = new Date(item.play.last_played * 1000);
-  const number = (value: number) => new Intl.NumberFormat(language(), { maximumFractionDigits: 1 }).format(value);
-  const time = minutes < 1 ? t('library.play.underMinute') : minutes < 60 ? t('library.play.minutes', { n: number(minutes) }) :
-    t('library.play.hours', { n: number(Math.floor(minutes / 6) / 10) });
+  const time = playTime(item.play.seconds), last = new Date(item.play.last_played * 1000);
   const day = (date: Date) => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86_400_000;
   const days = Math.max(0, day(now) - day(last));
   const when = days < 30 ? new Intl.RelativeTimeFormat(language(), { numeric: 'auto' }).format(-days, 'day') : last.toLocaleDateString(language());
   const runs = t('library.play.runs', { n: item.play.runs });
-  return { time, count: number(item.play.runs), runs, when, label: `${time} · ${runs} · ${when}` };
+  return { time, count: new Intl.NumberFormat(language()).format(item.play.runs), runs, when, label: `${time} · ${runs} · ${when}` };
 }
 /** First letters of a name's words with its numbers kept whole: "Dungeon Hunter 2 HD" gives "dh2hd". */
 function initials(name: string): string {

@@ -618,6 +618,28 @@ TEST_CASE("GUI RPC measures APK, data pack and game data storage on request") {
             .Member("error"));
 }
 
+TEST_CASE("GUI RPC reads play history for one game or the whole library") {
+    Fixture fixture;
+    const auto play = fixture.root / "library/org.example.game/play";
+    std::filesystem::create_directories(play);
+    std::ofstream(play / "sessions.jsonl") << "{\"start\":1798599089,\"tz\":480,\"secs\":1800,\"exit\":\"closed\"}\n";
+    const auto call = [&](const std::string& params) {
+        return Decode(
+            fixture.rpc.Handle(R"({"jsonrpc":"2.0","id":1,"method":"library.play_history","params":)" + params + "}"));
+    };
+    for (const std::string params : {"{}", R"({"installation_id":"org.example.game"})"}) {
+        const auto response = call(params);
+        const auto result = response.Root().Member("result");
+        REQUIRE(result);
+        const auto session = result->Member("history")->Member("sessions")->Element(0);
+        REQUIRE(session);
+        CHECK(session->Member("installation_id")->String() == "org.example.game");
+        CHECK(session->Member("seconds")->Integer() == 1800);
+    }
+    CHECK(call(R"({"installation_id":"nope"})").Root().Member("error")->Member("code")->Integer() == -32004);
+    CHECK(call(R"({"limit":1})").Root().Member("error"));
+}
+
 TEST_CASE("GUI RPC reads the installed APK's SDK range and ABIs on request") {
     Fixture fixture;
     const auto apk_info = [&] {

@@ -133,6 +133,9 @@
 .ph-facts { margin: 14px 0 0; padding-top: 4px; border-top: 1px solid var(--line); }
 .ph-facts .folders { gap: 0; margin-top: 4px; }
 .ph-facts .folders .fr { align-items: baseline; padding: 6px 0; }
+.ph-facts button.folders { width: 100%; text-align: left; }
+.ph-facts button.folders .fr { align-items: center; min-height: 44px; }
+.ph-facts .ph-next { width: 18px; height: 18px; color: var(--dim); stroke-width: 2.4; }
 .ph-facts .fr-path { color: var(--ink); font: 12.5px/1.5 var(--code); }
 .ph-actions { flex: none; display: flex; gap: 10px; padding: 10px 16px calc(14px + var(--safe-bottom));
   background: linear-gradient(transparent, color-mix(in srgb, var(--bg) 88%, transparent) 35%); }
@@ -218,6 +221,7 @@
 /* bottom sheet (parts.tsx Sheet): grip, title, entries of at least 56px */
 :root[data-layout="phone"] .ph-sheet[open] { padding: 8px 10px calc(12px + var(--safe-bottom)); }
 .ph-grip { display: block; width: 40px; height: 4px; margin: 0 auto 8px; border-radius: 4px; background: var(--glass2); }
+:root[data-layout="phone"] .ph-sheet .ph-list > h2 { margin: 10px 0 0; padding: 14px 12px 8px; border-top: 1px solid var(--line); font-size: 17px; }
 :root[data-layout="phone"] .ph-sheet[open] > h2 { margin: 0; padding: 6px 12px 10px; overflow: hidden; font-size: 17px; white-space: nowrap; text-overflow: ellipsis; }
 :root[data-layout="phone"] .ph-sheet[open] > :is(p, ul) { margin: 0 12px 10px; }
 :root[data-layout="phone"] .ph-sheet[open] .modal-actions { margin: 12px 4px 0; }

@@ -1,0 +1,95 @@
+/* Play statistics (stats/): the figures, the chart and the runs, on the desktop inside the settings pages' frame and on
+   the phone as a page of its own. One series, so one colour: the skin's accent. */
+.st { width: 100%; max-width: 980px; }
+.st :is(h1, h2, p, b, em, i, u) { margin: 0; font-style: normal; text-decoration: none; }
+.st-head { display: flex; align-items: center; gap: 18px; padding: 6px 0 20px; }
+.st-head > div { flex: 1; min-width: 0; }
+.st-head .app-icon { flex: none; width: 64px; border-radius: 16px; }
+.st-head .app-icon b { font-size: 28px; }
+.st-head h1 { overflow: hidden; font-size: 32px; font-weight: 900; line-height: 1.2; letter-spacing: -.01em; white-space: nowrap; text-overflow: ellipsis; }
+.st-head p { margin-top: 2px; color: var(--muted); font-size: 13px; font-weight: 700; }
+.st-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.st-tile { min-width: 0; padding: 14px 18px 13px; border-radius: 18px; background: var(--glass); }
+.st-tile > * { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.st-tile span, .st-tile em { color: var(--muted); font-size: 12px; font-weight: 700; }
+.st .st-tile b { margin: 3px 0 2px; font-size: 24px; font-weight: 900; line-height: 1.25; }
+.st .st-tile b i { margin-left: 4px; color: var(--soft); font-size: 14px; font-weight: 800; }
+.st-card { margin-top: 10px; padding: 16px 18px 14px; border-radius: 18px; background: var(--glass); }
+.st-cap { display: flex; align-items: center; gap: 12px; }
+.st-cap > div:first-child { flex: 1 1 auto; min-width: 0; }
+.st-cap h2 { font-size: 15px; font-weight: 800; line-height: 1.4; }
+.st-cap p { color: var(--muted); font-size: 12px; font-weight: 700; }
+.st-chart { position: relative; height: 168px; margin: 26px 0 24px 34px; }
+.st-chart .g { position: absolute; left: 0; right: 0; height: 1px; background: rgba(255,255,255,.08); }
+.st-chart .g span { position: absolute; right: calc(100% + 8px); top: -8px; color: var(--muted); font-size: 11px; font-weight: 700; line-height: 16px; white-space: nowrap; }
+.st-bars { position: absolute; inset: 0; display: flex; }
+.st-bars > div { position: relative; flex: 1; min-width: 0; }
+.st-bars > div.tip { background: rgba(255,255,255,.05); }
+.st-bars i { position: absolute; bottom: 0; left: 50%; width: min(24px, calc(100% - 6px)); transform: translateX(-50%); border-radius: 4px 4px 0 0; background: var(--accent); }
+.st-bars span { position: absolute; top: calc(100% + 6px); left: 50%; transform: translateX(-50%); color: var(--muted); font-size: 11px; font-weight: 700; line-height: 16px; white-space: nowrap; }
+.st-bars.days > :last-child > span { left: auto; right: 0; transform: none; }
+.st-bars b { position: absolute; left: 50%; transform: translate(-50%, -4px); font-size: 11px; font-weight: 800; line-height: 16px; white-space: nowrap; }
+.st-bars em { position: absolute; z-index: 3; bottom: calc(100% - 34px); left: 50%; transform: translateX(-50%); padding: 7px 11px; border-radius: 10px; background: #f2f4fa; box-shadow: 0 8px 20px rgba(0,0,0,.4);
+  color: #090c16; font-size: 12px; font-weight: 800; line-height: 1.45; white-space: nowrap; pointer-events: none; }
+.st-bars .r { left: auto; right: 0; } .st-bars .l { left: 0; }
+.st-bars b:is(.l, .r) { transform: translateY(-4px); } .st-bars em:is(.l, .r) { transform: none; }
+.st-list { margin: 8px -8px 0; }
+.st-row { display: grid; grid-template-columns: 150px minmax(0, 1fr) 170px 120px; align-items: center; gap: 14px; min-height: 40px; padding: 5px 8px; font-size: 13px; font-weight: 700; }
+.st-row.all { grid-template-columns: minmax(0, 1fr) 210px 170px 120px; }
+.st-list > * + * { border-top: 1px solid var(--line); }
+.st-row .t { color: var(--soft); white-space: nowrap; }
+.st-row .d { font-size: 14px; font-weight: 900; text-align: right; white-space: nowrap; }
+.st-row .x { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+.st-row .x.bad { color: var(--ink); }
+.st-row .n { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.st-row .app-icon { flex: none; width: 28px; border-radius: 8px; }
+.st-row > b, .st-row .n > b { overflow: hidden; font-weight: 800; white-space: nowrap; text-overflow: ellipsis; }
+.st-more { display: block; width: 100%; height: 40px; margin-top: 4px; border-radius: 12px; color: var(--accent); font-size: 13px; font-weight: 800; text-align: center; }
+.st-more:hover { background: var(--glass); }
+.st-end { padding: 12px 0 4px; color: var(--muted); font-size: 12px; font-weight: 700; text-align: center; }
+.st-empty { padding: 40px 24px; text-align: center; }
+.st-empty b { font-size: 17px; font-weight: 900; }
+.st-empty p { margin-top: 4px; color: var(--muted); font-weight: 700; }
+.st-empty pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+
+/* desktop: the games at the side */
+.cfg .groups .app-icon { flex: none; width: 32px; border-radius: 9px; }
+.cfg .groups .app-icon b { font-size: 16px; }
+.cfg .groups .nm { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.cfg .groups .nm + .n { flex: none; opacity: .75; font-size: 12px; }
+.cfg .groups .groups-h { flex: none; padding: 14px 6px 8px; }
+@media (max-width: 1100px) { .st-row { grid-template-columns: 110px minmax(0, 1fr) 140px 110px; } .st-row.all { grid-template-columns: minmax(0, 1fr) 180px 120px 100px; } }
+
+/* phone */
+.phone .st { max-width: 980px; margin: 0 auto; padding: 4px 16px calc(24px + var(--safe-bottom)); }
+:root:not([data-wide]) .phone .st-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.phone .st-tile { padding: 12px 14px 11px; border-radius: 16px; }
+.phone .st-tile b { font-size: 22px; }
+.phone .st-card { padding: 14px 14px 10px; border-radius: 16px; }
+/* The sum under both the title and the range, so its length never moves the chart. */
+.phone .st-cap { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; }
+.phone .st-cap > div:first-child { display: contents; }
+.phone .st-cap p { grid-area: 2 / 1 / auto / -1; font-size: 12px; }
+.phone .st-cap .seg { padding: 3px; }
+.phone .st-cap .seg button { height: 32px; padding: 0 9px; font-size: 12px; }
+.phone .st-chart { height: 140px; margin: 24px 0 24px 30px; }
+.phone .st-bars i { width: min(24px, calc(100% - 3px)); border-radius: 3px 3px 0 0; }
+:root:not([data-wide]) .phone .st-bars.months > div:nth-last-child(even) > span { display: none; }
+.phone .st-list { margin: 6px 0 0; }
+.st-hist { display: flex; align-items: center; gap: 12px; min-height: 56px; }
+.st-hist > div { flex: 1; min-width: 0; }
+.st-hist b { display: block; font-size: 14.5px; font-weight: 800; }
+.st-hist span { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12.5px; font-weight: 700; }
+.st-hist .bad { color: var(--ink); }
+.st-hist em { font-size: 14.5px; font-weight: 900; white-space: nowrap; }
+.st-rank { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; align-items: center; gap: 12px; width: 100%; min-height: 58px; padding: 8px 0; text-align: left; }
+.st-rank .app-icon { width: 40px; border-radius: 11px; }
+.st-rank .app-icon b { font-size: 18px; }
+.st-rank > span:not(.app-icon) { min-width: 0; }
+.st-rank > span:not(.app-icon) > b { display: block; overflow: hidden; font-size: 14.5px; font-weight: 800; white-space: nowrap; text-overflow: ellipsis; }
+.st .st-rank u { display: block; height: 6px; min-width: 3px; margin-top: 6px; border-radius: 0 3px 3px 0; background: var(--accent); }
+.st-rank em { font-size: 14px; font-weight: 900; text-align: right; white-space: nowrap; }
+.phone .st-rank em small { display: block; color: var(--muted); font-size: 12px; font-weight: 700; }
+.st-title { display: flex; flex: 1; align-items: center; gap: 10px; min-width: 0; }
+.st-title .app-icon { flex: none; width: 34px; border-radius: 10px; }
+.st-all { flex: none; height: 40px; padding: 0 14px; border-radius: 999px; background: var(--glass); color: var(--soft); font-size: 13.5px; font-weight: 800; }

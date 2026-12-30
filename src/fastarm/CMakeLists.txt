@@ -1,4 +1,4 @@
-# FastArm: standalone ARMv7 interpreter library. Configure directly for tests and benchmarks.
+# FastArm: standalone ARMv7 execution library. Configure directly for tests and benchmarks.
 cmake_minimum_required(VERSION 3.25)
 project(FastArm LANGUAGES C CXX ASM)
 
@@ -19,25 +19,40 @@ if(_fastarm_arch MATCHES "^(arm64|aarch64)$" AND NOT MSVC)
     set(_fastarm_arm64 1)
 endif()
 
-add_library(fastarm STATIC
+# Decoding, instruction semantics and the guest address space: what every execution engine needs. It has no include path
+# to the engines, and it never runs guest code by itself.
+add_library(fastarm_core STATIC
     src/address_space.cpp
-    src/compact.cpp
-    src/cpu.cpp
     src/decode.cpp
     src/neon.cpp
-    src/kernel_goto.cpp
-    src/kernel_tail.cpp
     src/reference.cpp
-    src/translator.cpp
     src/vfp.cpp)
+target_include_directories(fastarm_core PUBLIC include PRIVATE src)
+
+# The interpreter behind fastarm::Cpu. No executable memory and no generated code: an engine that needs them is a target
+# of its own, which this one must not link.
+add_library(fastarm STATIC
+    src/interpreter/compact.cpp
+    src/interpreter/cpu.cpp
+    src/interpreter/kernel_goto.cpp
+    src/interpreter/kernel_tail.cpp
+    src/interpreter/translator.cpp)
+target_include_directories(fastarm PRIVATE src src/interpreter)
+target_link_libraries(fastarm PUBLIC fastarm_core)
 if(_fastarm_arm64)
-    target_sources(fastarm PRIVATE src/kernel_arm64.S src/kernel_arm64.cpp)
-    set_source_files_properties(src/kernel_arm64.S PROPERTIES OBJECT_DEPENDS
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/micro_ops.def;${CMAKE_CURRENT_SOURCE_DIR}/src/kernel_neon.inc;${CMAKE_CURRENT_SOURCE_DIR}/src/kernel_compact.inc;${CMAKE_CURRENT_SOURCE_DIR}/src/compact_shapes.def;${CMAKE_CURRENT_SOURCE_DIR}/src/neon_ops.def;${CMAKE_CURRENT_SOURCE_DIR}/src/context.h")
+    target_sources(fastarm PRIVATE src/interpreter/kernel_arm64.S src/interpreter/kernel_arm64.cpp)
+    set(_fastarm_kernel_inputs src/context.h)
+    foreach(_file compact_shapes.def kernel_compact.inc kernel_neon.inc micro_ops.def neon_ops.def)
+        list(APPEND _fastarm_kernel_inputs src/interpreter/${_file})
+    endforeach()
+    list(TRANSFORM _fastarm_kernel_inputs PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
+    set_source_files_properties(src/interpreter/kernel_arm64.S PROPERTIES OBJECT_DEPENDS "${_fastarm_kernel_inputs}")
 endif()
-target_include_directories(fastarm PUBLIC include PRIVATE src)
-target_compile_definitions(fastarm PRIVATE FASTARM_HAS_ARM64_KERNEL=${_fastarm_arm64})
-target_compile_options(fastarm PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
+
+foreach(_target fastarm_core fastarm)
+    target_compile_definitions(${_target} PRIVATE FASTARM_HAS_ARM64_KERNEL=${_fastarm_arm64})
+    target_compile_options(${_target} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
+endforeach()
 
 if(NOT FASTARM_BUILD_TOOLS)
     return()
@@ -69,7 +84,7 @@ if(NOT IOS)
     enable_testing()
     add_executable(fastarm_tests tests/fastarm_tests.cpp)
     target_link_libraries(fastarm_tests PRIVATE fastarm)
-    target_include_directories(fastarm_tests PRIVATE src)
+    target_include_directories(fastarm_tests PRIVATE src src/interpreter)
     target_compile_definitions(fastarm_tests PRIVATE FASTARM_HAS_ARM64_KERNEL=${_fastarm_arm64})
     target_compile_options(fastarm_tests PRIVATE -Wall -Wextra)
     add_test(NAME fastarm_tests COMMAND fastarm_tests)

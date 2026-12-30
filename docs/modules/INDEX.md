@@ -12,7 +12,8 @@ MODULE.md；能力状态见 [能力账本](../../capabilities.toml)。
 | [`src/audio`](../../src/audio/MODULE.md) | audio |
 | [`src/base`](../../src/base/MODULE.md) | base |
 | [`src/cpu`](../../src/cpu/MODULE.md) | cpu |
-| [`src/fastarm`](../../src/fastarm/MODULE.md) | fastarm（ARMv7 解释器，iOS 普通版默认后端） |
+| [`src/fastarm`](../../src/fastarm/MODULE.md) | fastarm（ARMv7 执行引擎，iOS 普通版默认后端） |
+| [`src/fastarm/src/interpreter`](../../src/fastarm/src/interpreter/MODULE.md) | fastarm 解释器 |
 | [`src/frontend`](../../src/frontend/MODULE.md) | frontend |
 | [`android`](../../android/MODULE.md) | Android 宿主工程 |
 | [`src/frontend/android`](../../src/frontend/android/MODULE.md) | Android 原生入口 |

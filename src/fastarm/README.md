@@ -2,15 +2,19 @@
 
 [简体中文](README.zh-CN.md) | English
 
-FastArm is OGPlay’s own ARMv7 interpreter, written in C++20 and AArch64 assembly. It never generates machine code at run time,
-so it can run 32-bit ARM code where JIT is not allowed, such as in an ordinary iOS app that you sign yourself.
+FastArm is OGPlay’s own ARMv7 execution engine, written in C++20 and AArch64 assembly. For now it consists of an interpreter,
+which never generates machine code at run time, so it can run 32-bit ARM code where JIT is not allowed, such as in an
+ordinary iOS app that you sign yourself.
 
 The standard iOS build of [OGPlay](../../README.md) uses it to run the games’ native libraries. Other builds use
-[Dynarmic](../../third_party/dynarmic) for dynamic translation by default. The FastArm core depends only on the C++ standard library
+[Dynarmic](../../third_party/dynarmic) for dynamic translation by default. FastArm depends only on the C++ standard library
 and can also be built and used on its own.
 
-This document covers what FastArm is for, how fast it is, and how to use it. The API contract, internal structure, and invariants are in
-[MODULE.md](MODULE.md) (Chinese).
+A JIT backend is planned in the same module but does not exist yet. It will be a separate build target, so the interpreter
+will remain usable where JIT is not allowed.
+
+This document covers what FastArm is for, how fast it is, and how to use it. The API contract and module structure are in
+[MODULE.md](MODULE.md), and the interpreter’s internals and invariants in [its own contract](src/interpreter/MODULE.md) (both in Chinese).
 
 ## Performance
 
@@ -126,7 +130,8 @@ For differential testing against Dynarmic, on-device benchmarks, and updating th
 | Path | Contents |
 | --- | --- |
 | `include/fastarm/` | Public API |
-| `src/` | Decoder, translator, execution kernels, and reference interpreter |
+| `src/` | Decoder, instruction semantics (including the reference interpreter), and address space; build target `fastarm_core` |
+| `src/interpreter/` | Translator and execution kernels; build target `fastarm` |
 | `tests/` | Randomized differential tests and the optional comparison with Dynarmic |
 | `bench/` | Benchmarks, with the on-device version in `bench/ios/` |
 

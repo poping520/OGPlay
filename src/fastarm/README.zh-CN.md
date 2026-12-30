@@ -2,13 +2,16 @@
 
 简体中文 | [English](README.md)
 
-FastArm 是 OGPlay 自研的 ARMv7 解释器，用 C++20 和 AArch64 汇编编写。它不在运行时生成机器码，
+FastArm 是 OGPlay 自研的 ARMv7 执行引擎，用 C++20 和 AArch64 汇编编写。目前只有解释器，它不在运行时生成机器码，
 因此可以在不允许 JIT 的环境中运行 32 位 ARM 代码，例如自行签名安装的普通 iOS 应用。
 
 [OGPlay](../../README.zh-CN.md) 的 iOS 普通版用它执行游戏的原生库，其他版本默认使用 [Dynarmic](../../third_party/dynarmic) 动态翻译。
-FastArm 核心只依赖 C++ 标准库，也可以单独构建和使用。
+FastArm 只依赖 C++ 标准库，也可以单独构建和使用。
 
-本文介绍用途、性能和用法。接口约定、内部结构和不变量见 [MODULE.md](MODULE.md)。
+JIT 后端计划在同一模块内开发，尚未实现。它会是单独的构建目标，不影响解释器在禁止 JIT 的环境中使用。
+
+本文介绍用途、性能和用法。接口约定和模块结构见 [MODULE.md](MODULE.md)，
+解释器的内部结构和不变量见[解释器契约](src/interpreter/MODULE.md)。
 
 ## 性能
 
@@ -122,7 +125,8 @@ cmake --preset release -B build/fastarm-release -DOGPLAY_USE_FASTARM=ON && cmake
 | 路径 | 内容 |
 | --- | --- |
 | `include/fastarm/` | 公共 API |
-| `src/` | 译码、翻译器、执行核和参考解释器 |
+| `src/` | 译码、指令语义（含参考解释器）和地址空间，构建目标 `fastarm_core` |
+| `src/interpreter/` | 翻译器和执行核，构建目标 `fastarm` |
 | `tests/` | 随机程序差分测试，以及可选的 Dynarmic 对照 |
 | `bench/` | 性能基准，`bench/ios/` 为真机版本 |
 

@@ -14,6 +14,8 @@ MODULE.md；能力状态见 [能力账本](../../capabilities.toml)。
 | [`src/cpu`](../../src/cpu/MODULE.md) | cpu |
 | [`src/fastarm`](../../src/fastarm/MODULE.md) | fastarm（ARMv7 执行引擎，iOS 普通版默认后端） |
 | [`src/fastarm/src/interpreter`](../../src/fastarm/src/interpreter/MODULE.md) | fastarm 解释器 |
+| [`src/fastarm/src/jit`](../../src/fastarm/src/jit/MODULE.md) | FastArm JIT 共享缓存与执行 |
+| [`src/fastarm/src/jit/arm64`](../../src/fastarm/src/jit/arm64/MODULE.md) | FastArm arm64 代码生成 |
 | [`src/frontend`](../../src/frontend/MODULE.md) | frontend |
 | [`android`](../../android/MODULE.md) | Android 宿主工程 |
 | [`src/frontend/android`](../../src/frontend/android/MODULE.md) | Android 原生入口 |

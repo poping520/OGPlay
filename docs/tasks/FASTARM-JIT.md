@@ -10,7 +10,8 @@ Windows、Linux x64。
 ## 当前状态与下一步
 
 J1 完成（2026-12-30）：trace 收集、标志与 LR 分析在 `fastarm_core` 的 `trace.*`，解释器已改用；`fastarm_bench` 可与 Dynarmic 对比。
-JIT 尚无代码，Dynarmic 仍是默认后端。基线已用录制重放和 Probe 3D 测得，不再为基线启动游戏。下一步是 J2。
+J2-A 完成（2026-12-30）：`fastarm_jit` 可翻译、链接并执行整数代码，其余指令走参考解释器，10 份录制逐段一致。
+生成代码约每条客体指令 11 字节，翻译约 0.12 µs/条。未接入 OGPlay，Dynarmic 仍是默认后端。下一步是 J2-B。
 
 ## 开发期验证
 
@@ -21,6 +22,7 @@ JIT 尚无代码，Dynarmic 仍是默认后端。基线已用录制重放和 Pro
 | 差分测试 | 正确性 | `build/fastarm/fastarm_tests`，可加 `fastarm_dynarmic_oracle` | 1 分钟内 |
 | bench | 单类代码的速度 | `build/fastarm/fastarm_bench --quick <名称>` | 每项数秒 |
 | 录制重放 | 真实游戏代码的正确性和冷、热速度 | `.local/fastarm-jit/replay/run.sh` | 全部 10 份、两种后端约 20 秒 |
+| JIT 核对与对比 | 单指令模糊测试加全部录制核对；冷、热耗时对比 Dynarmic | `.local/fastarm-jit/jit.sh check`、`jit.sh speed` | 各约 20 秒 |
 | Probe 3D 分项 | 接入 OGPlay 后的各类负载 | `python3 .local/fastarm-jit/probe.py <dyn\|fa> suite 3` | 每个后端 10～15 秒 |
 | Probe 3D 整轮 | 接入后的整体帧率 | `python3 .local/fastarm-jit/probe.py <dyn\|fa> pass 2` | 每个后端约 1 分钟 |
 
@@ -105,6 +107,12 @@ P3～P8 的采集与录制说明见提交 `ae6228ec6` 中的 `docs/tasks/FASTARM
 重放耗时均指热态相对同机 Dynarmic 的几何平均，Temple Run 因失效代价悬殊单列。
 
 ### J2 arm64 整数
+分三份依次做。J2-A 已完成。慢路径在录制中的占比（除 Wild Blood 加载外）：VFP 访存 18%～44%，VFP 运算 22%～32%，LDM/STM 14%～33%，
+其余各类多在 6% 以下。因此 J2-B 完成后先做 J4 的标量 VFP，再做 J2-C。
+- J2-B：LDM/STM 与其余整数指令、调用与返回预测。判据为 call 不慢于 Dynarmic，mixed、game 不超过其 80%。
+- J2-C：多线程共享、并发失效、按范围失效，并达到下列全部判据。
+
+整个 J2 的范围：
 - 可执行内存管理（macOS `MAP_JIT`、Android 与 iOS 双映射经接口注入）、共享缓存、链接、间接跳转与返回预测、按范围失效。
 - 整数、访存、分支、独占访问；VFP/NEON 经参考解释器执行。
 - 定位工具：可限定只对某段客体地址使用 JIT，其余由参考解释器执行，配合脚本二分定位译错的块。

@@ -107,6 +107,7 @@ struct CpuStats {
     std::uint64_t link_exits = 0;
     std::uint64_t indirect_misses = 0;
     std::uint64_t slow_executions = 0;
+    std::uint64_t translated_bytes = 0;  // generated trace code, excluding shared stubs
 };
 
 // One guest thread. Not thread safe except RequestHalt().

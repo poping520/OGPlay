@@ -3,6 +3,9 @@
 #include "machine.h"
 
 #include "fastarm/cpu.h"
+#if FASTARM_BENCH_JIT
+#include "code_memory.h"
+#endif
 
 #include <algorithm>
 #include <bit>
@@ -426,11 +429,9 @@ std::vector<std::uint32_t> BuildWideGame(bool thumb) {
     return words;
 }
 
-class FastArm final : public Engine {
+template <typename CpuType>
+class FastArmEngine : public Engine {
 public:
-    FastArm(Backend backend, bool svc)
-        : cpu_(memory_, svc ? &host_ : nullptr, {.backend = backend, .register_svc = svc ? SupervisorCall : nullptr}) {}
-
     bool Map(std::uint32_t base, std::uint8_t* pages, std::size_t size, bool writable) override {
         return memory_.Map(GuestAddress{base}, pages, size,
                            Permission::Read | (writable ? Permission::Write : Permission::Execute));
@@ -470,7 +471,7 @@ public:
                 elapsed.count()};
     }
 
-private:
+protected:
     static SupervisorAction SupervisorCall(Host&, std::span<std::uint32_t, 16> regs, std::uint32_t,
                                            std::uint32_t immediate) {
         if (immediate != 1) return SupervisorAction::Stop;
@@ -480,8 +481,44 @@ private:
 
     AddressSpace memory_;
     Host host_;
-    Cpu cpu_;
+    CpuType& cpu_;
+
+    explicit FastArmEngine(CpuType& cpu) : cpu_(cpu) {}
 };
+
+class FastArm final : public FastArmEngine<Cpu> {
+public:
+    FastArm(Backend backend, bool svc)
+        : FastArmEngine(cpu),
+          cpu(memory_, svc ? &host_ : nullptr, {.backend = backend, .register_svc = svc ? SupervisorCall : nullptr}) {}
+
+private:
+    Cpu cpu;
+};
+
+struct JitTotals {
+    std::uint64_t instructions = 0;
+    std::uint64_t bytes = 0;
+};
+
+#if FASTARM_BENCH_JIT
+class JitEngine final : public FastArmEngine<JitCpu> {
+public:
+    explicit JitEngine(JitTotals& totals, bool svc = false)
+        : FastArmEngine(cpu), totals_(totals), cpu(cache_, svc ? &host_ : nullptr, svc ? SupervisorCall : nullptr) {}
+
+    ~JitEngine() override {
+        totals_.instructions += cpu.Stats().translated_instructions;
+        totals_.bytes += cpu.Stats().translated_bytes;
+    }
+
+private:
+    JitTotals& totals_;
+    std::unique_ptr<CodeMemory> code_ = AllocateCode(64U << 20);
+    JitCache cache_{memory_, *code_};
+    JitCpu cpu;
+};
+#endif
 
 class Machine {
 public:
@@ -594,39 +631,39 @@ double Median(std::vector<double> values) {
     return values[values.size() / 2];
 }
 
-#if FASTARM_BENCH_DYNARMIC
+#if FASTARM_BENCH_DYNARMIC || FASTARM_BENCH_JIT
 // Replay the default backend's calibration as well: some programs carry data from one run to the next.
-std::string CompareDynarmic(const Benchmark& benchmark, const Outcome& reference, std::uint32_t calibrated,
-                            std::uint32_t iterations, const std::vector<Outcome>& expected, bool& ok) {
-    // The benchmark configuration has no global exclusive monitor.
-    if (std::string_view(benchmark.name).ends_with("exclusive")) return "-";
-    Machine machine(CreateDynarmic());
+double Replay(std::unique_ptr<Engine> engine, const Benchmark& benchmark, const Outcome& reference,
+              std::uint32_t calibrated, std::uint32_t iterations, const std::vector<Outcome>& expected,
+              bool check_count, bool& ok) {
+    Machine machine(std::move(engine));
     machine.Prepare(benchmark);
     std::uint32_t n = benchmark.check_iterations;
     Outcome outcome = machine.Execute(benchmark, n);
-    if (outcome.unsupported) return "-";
-    if (!outcome.ok || outcome.value != reference.value) {
+    if (outcome.unsupported) return 0;
+    if (!outcome.ok || outcome.value != reference.value ||
+        (check_count && outcome.instructions != reference.instructions)) {
         ok = false;
-        return "-";
+        return 0;
     }
     while (n < calibrated) {
         n *= 2;
         outcome = machine.Execute(benchmark, n);
-        if (outcome.unsupported) return "-";
+        if (outcome.unsupported) return 0;
         if (!outcome.ok) {
             ok = false;
-            return "-";
+            return 0;
         }
     }
-    std::vector<double> fast_times, dyn_times;
+    std::vector<double> times;
     for (const Outcome& run : expected) {
         outcome = machine.Execute(benchmark, iterations);
-        if (outcome.unsupported) return "-";
-        ok = ok && outcome.ok && outcome.value == run.value;
-        fast_times.push_back(run.seconds);
-        dyn_times.push_back(outcome.seconds);
+        if (outcome.unsupported) return 0;
+        ok = ok && outcome.ok && outcome.value == run.value &&
+             (!check_count || outcome.instructions == run.instructions);
+        times.push_back(outcome.seconds);
     }
-    return Format("%.2f", Median(fast_times) / Median(dyn_times));
+    return Median(times);
 }
 #endif
 
@@ -688,7 +725,8 @@ double MeasureLatency(const Benchmark& benchmark, const Options& options, const 
     return Median(times);
 }
 
-bool RunLatency(const Options& options, const std::function<void(const std::string&)>& print) {
+bool RunLatency(const Options& options, [[maybe_unused]] JitTotals& totals,
+                const std::function<void(const std::string&)>& print) {
     bool first = true;
     bool all_ok = true;
     for (const Benchmark& benchmark : kLatency) {
@@ -697,6 +735,12 @@ bool RunLatency(const Options& options, const std::function<void(const std::stri
             std::string header = Format("%-14s %12s", "latency", BackendName(DefaultBackend()));
 #if FASTARM_BENCH_DYNARMIC
             header += "     Dynarmic  FastArm/Dynarmic";
+#endif
+#if FASTARM_BENCH_JIT
+            header += "          JIT";
+#if FASTARM_BENCH_DYNARMIC
+            header += "  JIT/Dynarmic";
+#endif
 #endif
             print(header + "  unit");
             first = false;
@@ -724,6 +768,14 @@ bool RunLatency(const Options& options, const std::function<void(const std::stri
         const double dyn = MeasureLatency(benchmark, options, reference, iterations, CreateDynarmic, dyn_ok);
         line += Format(" %12.1f %17.2f", dyn, time / dyn);
         ok = ok && dyn_ok;
+#endif
+#if FASTARM_BENCH_JIT
+        const double jit = MeasureLatency(
+            benchmark, options, reference, iterations, [&] { return std::make_unique<JitEngine>(totals, svc); }, ok);
+        line += Format(" %12.1f", jit);
+#if FASTARM_BENCH_DYNARMIC
+        line += Format(" %13.2f", jit / dyn);
+#endif
 #endif
         line += Format("  %s", benchmark.kind);
         if (!ok) line += "  WRONG RESULT";
@@ -773,6 +825,13 @@ bool Run(const Options& options, const std::function<void(const std::string&)>& 
 #if FASTARM_BENCH_DYNARMIC
     header += "  FastArm/Dynarmic";
 #endif
+#if FASTARM_BENCH_JIT
+    header += "        JIT";
+#if FASTARM_BENCH_DYNARMIC
+    header += "  JIT/Dynarmic";
+#endif
+#endif
+    JitTotals totals;
     bool print_header = true;
     double arm_time = 0;  // per iteration of the last A32 program, which is called `arm_name`
     std::string arm_name;
@@ -805,7 +864,7 @@ bool Run(const Options& options, const std::function<void(const std::string&)>& 
                 iterations *= 2;
                 outcome = machine.Execute(benchmark, iterations);
             }
-#if FASTARM_BENCH_DYNARMIC
+#if FASTARM_BENCH_DYNARMIC || FASTARM_BENCH_JIT
             const std::uint32_t calibrated = iterations;
             std::vector<Outcome> timed;
 #endif
@@ -815,7 +874,7 @@ bool Run(const Options& options, const std::function<void(const std::string&)>& 
             for (int i = 0; i < options.repeats; ++i) {
                 outcome = machine.Execute(benchmark, iterations);
                 ok = ok && outcome.ok;
-#if FASTARM_BENCH_DYNARMIC
+#if FASTARM_BENCH_DYNARMIC || FASTARM_BENCH_JIT
                 if (first) timed.push_back(outcome);
 #endif
                 rates.push_back(static_cast<double>(outcome.instructions) / outcome.seconds / 1e6);
@@ -838,12 +897,31 @@ bool Run(const Options& options, const std::function<void(const std::string&)>& 
                                  clock * 1000 / median, ratio, time);
 #if FASTARM_BENCH_DYNARMIC
                 bool dyn_ok = true;
-                const std::string comparison =
-                    CompareDynarmic(benchmark, reference, calibrated, iterations, timed, dyn_ok);
-                details += Format(" %17s", comparison.c_str());
+                // The Dynarmic configuration has no global exclusive monitor.
+                const double dyn =
+                    std::string_view(benchmark.name).ends_with("exclusive")
+                        ? 0
+                        : Replay(CreateDynarmic(), benchmark, reference, calibrated, iterations, timed, false, dyn_ok);
+                std::vector<double> fast_times;
+                for (const auto& run : timed)
+                    fast_times.push_back(run.seconds);
+                details += dyn ? Format(" %17.2f", Median(fast_times) / dyn) : Format(" %17s", "-");
                 if (!dyn_ok) {
                     all_ok = false;
                     details += "  WRONG RESULT (Dynarmic)";
+                }
+#endif
+#if FASTARM_BENCH_JIT
+                bool jit_ok = true;
+                const double jit = Replay(std::make_unique<JitEngine>(totals), benchmark, reference, calibrated,
+                                          iterations, timed, true, jit_ok);
+                details += Format(" %10.1f", jit ? outcome.instructions / jit / 1e6 : 0);
+#if FASTARM_BENCH_DYNARMIC
+                details += dyn ? Format(" %13.2f", jit / dyn) : Format(" %13s", "-");
+#endif
+                if (!jit_ok || !jit) {
+                    all_ok = false;
+                    details += "  WRONG RESULT (JIT)";
                 }
 #endif
                 const std::string name = benchmark.name;
@@ -862,7 +940,11 @@ bool Run(const Options& options, const std::function<void(const std::string&)>& 
         }
         print(line + details);
     }
-    if (!RunLatency(options, print)) all_ok = false;
+    if (!RunLatency(options, totals, print)) all_ok = false;
+#if FASTARM_BENCH_JIT
+    if (totals.instructions)
+        print(Format("JIT %.2f bytes/guest instruction", double(totals.bytes) / totals.instructions));
+#endif
     print(all_ok ? "results verified" : "RESULTS WRONG");
     return all_ok;
 }

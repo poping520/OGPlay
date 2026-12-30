@@ -2,16 +2,16 @@
 
 [简体中文](README.zh-CN.md) | English
 
-FastArm is OGPlay’s own ARMv7 execution engine, written in C++20 and AArch64 assembly. For now it consists of an interpreter,
-which never generates machine code at run time, so it can run 32-bit ARM code where JIT is not allowed, such as in an
+FastArm is OGPlay’s own ARMv7 execution engine, written in C++20 and AArch64 assembly. Its interpreter
+never generates machine code at run time, so it can run 32-bit ARM code where JIT is not allowed, such as in an
 ordinary iOS app that you sign yourself.
 
 The standard iOS build of [OGPlay](../../README.md) uses it to run the games’ native libraries. Other builds use
 [Dynarmic](../../third_party/dynarmic) for dynamic translation by default. FastArm depends only on the C++ standard library
 and can also be built and used on its own.
 
-A JIT backend is planned in the same module but does not exist yet. It will be a separate build target, so the interpreter
-will remain usable where JIT is not allowed.
+A JIT backend is under development in the same module and is not part of OGPlay yet. It is a separate build target, so the
+interpreter remains usable where JIT is not allowed.
 
 This document covers what FastArm is for, how fast it is, and how to use it. The API contract and module structure are in
 [MODULE.md](MODULE.md), and the interpreter’s internals and invariants in [its own contract](src/interpreter/MODULE.md) (both in Chinese).

@@ -2,8 +2,8 @@
 
 ## 职责
 
-自研 ARMv7 A32/Thumb-2 执行引擎，可单独构建。目前只有解释器，面向不能 JIT 的宿主（首个目标：普通 iOS arm64）。
-JIT 后端也将在本模块内开发，尚未实现。OGPlay 选择 FastArm 时由 [cpu 适配器](../cpu/MODULE.md)链接。
+自研 ARMv7 A32/Thumb-2 执行引擎，可单独构建。解释器支持普通 iOS arm64，arm64 JIT 目前仅用于独立验证。
+OGPlay 选择 FastArm 时由 [cpu 适配器](../cpu/MODULE.md)链接解释器。
 宿主验证范围见[当前状态](../../docs/state/CURRENT.md)，性能限制见[已知问题](../../docs/state/KNOWN-ISSUES.md#fastarm-performance)。
 
 ## 结构
@@ -13,8 +13,9 @@ JIT 后端也将在本模块内开发，尚未实现。OGPlay 选择 FastArm 时
 | `include/fastarm/` | — | 公共 API，各执行引擎共用 |
 | `src/` | `fastarm_core` | 译码、trace 收集与分析、指令语义（参考解释器、VFP、NEON）、地址空间、执行现场 |
 | `src/interpreter/` | `fastarm` | `Cpu` 与解释器，契约见[解释器](src/interpreter/MODULE.md) |
+| `src/jit/` | `fastarm_jit` | `JitCache`、`JitCpu` 与 arm64 代码生成，契约见 [JIT](src/jit/MODULE.md) |
 
-- 使用者链接 `fastarm`，它带入 `fastarm_core`。
+- 使用者链接所选引擎，各引擎均带入 `fastarm_core`。
 - 依赖只能由执行引擎指向 `fastarm_core`。后者没有执行引擎目录的包含路径，引擎之间也不互相包含内部头文件。
 - `context.h` 的 `Context` 是参考解释器与解释器执行核共用的现场，字段偏移由汇编固定，其中含解释器专用字段。
 - JIT 后端须放在独立目录和独立 CMake 目标，只依赖 `fastarm_core`，自带代码缓存和运行时，不使用解释器的微操作。
@@ -22,7 +23,7 @@ JIT 后端也将在本模块内开发，尚未实现。OGPlay 选择 FastArm 时
 
 ## 边界
 
-- 库代码只依赖 C++20 标准库；不依赖 OGPlay、Dynarmic、Android 或宿主平台框架。`bench/ios` 只用 UIKit 显示报告，
+- 库代码使用 C++20 标准库，arm64 JIT 额外私有包含 oaknut 头文件；不链接 OGPlay、Dynarmic 或宿主平台框架。`bench/ios` 只用 UIKit 显示报告，
   `tests/dynarmic_oracle.cpp` 是可选对照，二者都不进入库。
 - `fastarm_core` 和 `fastarm` 不申请可执行内存，不在运行时生成宿主指令。
 - 支持范围：ARMv7-A 用户态整数指令的 A32、T16、T32 编码，含 DSP、饱和、并行整数（Q、GE）、位操作、IT 块、APSR 读写、
@@ -88,6 +89,7 @@ JIT 后端也将在本模块内开发，尚未实现。OGPlay 选择 FastArm 时
 cmake -S src/fastarm -B build/fastarm -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build/fastarm
 ```
 
+- `fastarm_jit_tests`：macOS arm64 下的 JIT 随机整数差分、SVC 和共享缓存验证，计时列见 [JIT](src/jit/MODULE.md)。
 - `fastarm_tests`：接口契约，以及各执行核与参考解释器的随机程序差分（寄存器、标志、浮点状态、内存、故障、退休数、任意预算切分）；
   另测局部改写、NEON 随机序列、宿主环境恢复、结构访存故障和多 CPU 并发独占提交。
 - `fastarm_dynarmic_oracle <程序数> <单指令数>`：参考解释器与 Dynarmic 差分，浮点程序逐条锁步；另逐条核对全部 16 位编码和随机 32 位 Thumb 编码，需 `-DFASTARM_DYNARMIC_BUILD=<含 Dynarmic 的 OGPlay 构建目录>`。

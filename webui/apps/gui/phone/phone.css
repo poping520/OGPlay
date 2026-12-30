@@ -155,18 +155,52 @@
 :root[data-layout="phone"] dialog[open] .modal-actions .iw-spacer { display: none; }
 /* opaque underneath: the glass skin's translucent dialog surface would show the library through a full-screen page */
 :root[data-layout="phone"] dialog[class="import-wizard"][open] { height: 100dvh; max-height: 100dvh; padding-top: calc(18px + var(--safe-top)); border-radius: 0;
-  display: flex; flex-direction: column; background-color: var(--bg); }
-:root[data-layout="phone"] dialog[class="import-wizard"][open] .modal-actions { position: sticky; bottom: calc(-18px - var(--safe-bottom)); margin: auto -20px calc(-18px - var(--safe-bottom));
-  padding: 14px 20px calc(18px + var(--safe-bottom)); background: inherit; }
-:root[data-layout="phone"] .import-wizard .iw-head { flex-wrap: wrap; gap: 8px 12px; }
-:root[data-layout="phone"] .import-wizard .iw-stage { margin-left: 0; }
-:root[data-layout="phone"] .import-wizard .iw-game { align-items: flex-start; gap: 14px; padding: 14px; }
-:root[data-layout="phone"] .import-wizard .iw-game img, :root[data-layout="phone"] .import-wizard .iw-icon { width: 60px; height: 60px; border-radius: 14px; }
-:root[data-layout="phone"] .console .import-wizard :is(.iw-pick, .iw-source) button { height: 38px; }
+  display: flex; flex-direction: column; background-color: var(--bg); scroll-padding-bottom: calc(100px + var(--safe-bottom)); /* a focused field stays clear of the pinned buttons */ }
+:root[data-layout="phone"] dialog[class="import-wizard"] .iw-head h2 { margin: 0; }
+:root[data-layout="phone"] dialog[class="import-wizard"] .iw-body { display: contents; }
+/* one card says what is imported and from where; source and package lines stay quiet next to the choices below */
+.iw-card { flex: none; margin-top: 14px; border-radius: 18px; background: var(--glass); }
+:root[data-layout="phone"] dialog[class="import-wizard"] .iw-game { align-items: flex-start; gap: 14px; margin: 0; padding: 14px 16px; border-radius: 0; background: none; }
+:root[data-layout="phone"] dialog[class="import-wizard"] :is(.iw-game img, .iw-icon) { width: 60px; height: 60px; border-radius: 14px; }
+:root[data-layout="phone"] dialog[class="import-wizard"] .iw-meta { margin: 6px 0 0; color: var(--soft); font-size: 12px; font-weight: 600; line-height: 1.45; }
+:root[data-layout="phone"] dialog[class="import-wizard"] .iw-source { gap: 12px; margin: 0; padding: 0 6px 0 16px; }
+:root[data-layout="phone"] dialog[class="import-wizard"] .iw-game + .iw-source { border-top: 1px solid var(--line); }
+:root[data-layout="phone"] dialog[class="import-wizard"] .iw-source button { height: 44px; padding: 0 10px; background: none; color: var(--accent); font-size: 14px; }
+:root[data-layout="phone"] dialog[class="import-wizard"] .iw-data { margin-top: 22px; }
+:root[data-layout="phone"] dialog[class="import-wizard"] .iw-title { flex-direction: column; gap: 3px; }
+:root[data-layout="phone"] dialog[class="import-wizard"] .iw-title b { font-size: 16px; }
+:root[data-layout="phone"] dialog[class="import-wizard"] .iw-pick { background: var(--glass); }
+:root[data-layout="phone"] dialog[class="import-wizard"] .iw-pick button { height: 38px; }
+:root[data-layout="phone"] dialog[class="import-wizard"] .iw-sources { gap: 8px; height: auto; padding: 0; background: none; }
+:root[data-layout="phone"] dialog[class="import-wizard"] .iw-sources button { flex: 1; height: 46px; background: var(--glass); font-size: 14px; }
+:root[data-layout="phone"] dialog[class="import-wizard"] .iw-choices { gap: 8px; margin: 10px 0 0; }
+:root[data-layout="phone"] dialog[class="import-wizard"] .iw-choices button { align-items: flex-start; gap: 12px; padding: 13px 16px 13px 14px; border-radius: 16px; background: var(--glass); }
+:root[data-layout="phone"] dialog[class="import-wizard"] .iw-target .iw-choices b { font-size: 15px; line-height: 20px; }
+:root[data-layout="phone"] dialog[class="import-wizard"] .iw-target .iw-choices small { font-size: 13px; line-height: 1.45; }
+/* the data pack is one card: its result in a row, then the mount position heading the files that appear there */
+:root[data-layout="phone"] dialog[class="import-wizard"] .iw-pack { margin-top: 10px; border-radius: 16px; background: var(--glass); }
+:root[data-layout="phone"] dialog[class="import-wizard"] .iw-fold { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 56px; margin: 0; padding: 10px 16px; border: 0; border-radius: 16px;
+  background: none; color: var(--ink); text-align: left; white-space: normal; }
+:root[data-layout="phone"] dialog[class="import-wizard"] .iw-fold > span { display: grid; flex: 1; gap: 3px; min-width: 0; }
+:root[data-layout="phone"] dialog[class="import-wizard"] .iw-fold b { font-size: 14px; font-weight: 700; line-height: 1.4; overflow-wrap: anywhere; }
+:root[data-layout="phone"] dialog[class="import-wizard"] .iw-fold small { color: var(--soft); font-size: 13px; font-weight: 500; }
+:root[data-layout="phone"] dialog[class="import-wizard"] .iw-fold .glyph { flex: none; width: 20px; height: 20px; color: var(--soft); transition: transform .16s; }
+:root[data-layout="phone"] dialog[class="import-wizard"] .iw-fold[aria-expanded="true"] .glyph { transform: rotate(180deg); }
+.iw-place { padding: 2px 16px 14px; border-top: 1px solid var(--line); }
+.iw-place-head { display: flex; align-items: center; min-height: 40px; color: var(--soft); font-size: 13px; font-weight: 600; }
+:root[data-layout="phone"] dialog[class="import-wizard"] .iw-place-head button { height: 40px; margin: 0 -10px 0 auto; padding: 0 10px; border: 0; background: none; color: var(--accent); font-size: 13px; }
+/* progress, errors and the buttons stay at the bottom edge while the rest scrolls */
+:root[data-layout="phone"] dialog[class="import-wizard"] .iw-foot { position: sticky; bottom: calc(-18px - var(--safe-bottom)); z-index: 1; flex: none; margin: auto -20px calc(-18px - var(--safe-bottom));
+  padding: 14px 20px calc(18px + var(--safe-bottom)); background: inherit; box-shadow: 0 2px var(--bg); /* covers the hairline a fractional scale leaves below it */ }
+:root[data-layout="phone"] dialog[class="import-wizard"] .iw-foot pre { max-height: 26dvh; margin: 0 0 12px; overflow: auto; }
+:root[data-layout="phone"] dialog[class="import-wizard"] .iw-foot .iw-stage { display: flex; align-items: baseline; margin: 0 0 12px; padding: 0; border-radius: 0; background: none; line-height: 1.45; white-space: normal; }
+:root[data-layout="phone"] dialog[class="import-wizard"] .iw-foot .iw-stage > span { min-width: 0; overflow-wrap: anywhere; }
+:root[data-layout="phone"] dialog[class="import-wizard"][open] .iw-foot .modal-actions { flex-wrap: nowrap; margin: 0; }
+:root[data-layout="phone"] dialog[class="import-wizard"][open] .iw-foot .modal-actions button.primary { flex: 2; }
+:root[data-layout="phone"] dialog[class="import-wizard"] .iw-bar { height: 6px; margin: 0 0 14px; overflow: hidden; border-radius: 6px; background: var(--glass2); }
 :root[data-layout="phone"] .iw-pick { height: 50px; }
 :root[data-layout="phone"] .iw-row > span { width: 100%; }
 :root[data-layout="phone"] .import-wizard .iw-note { margin-left: 0; }
-:root[data-layout="phone"] .iw-txt { height: 46px; }
 :root[data-layout="phone"] .rg-scope { grid-template-columns: 1fr; }
 :root[data-layout="phone"] .dh-move { grid-template-columns: minmax(0, 1fr); }
 :root[data-layout="phone"] .dh-move > span { transform: rotate(90deg); justify-self: start; }

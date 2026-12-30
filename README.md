@@ -30,9 +30,9 @@ Download OGPlay from the [latest release](https://github.com/poping520/OGPlay/re
 - **macOS:** 13.3 or later, Apple silicon and Intel
 - **Linux:** Ubuntu 24.04 x64 (DEB package)
 - **Android:** 10 or later, ARM64
-- **iOS:** 14.0 or later, ARM64. Choose one IPA for your device:
+- **iOS:** 14.0 or later, ARM64. Choose one package for your device:
   - **Standard** (`*-ios-arm64.ipa`) requires you to sign the IPA before installing it. No jailbreak or JIT is required. OGPlay’s own [FastArm](src/fastarm/README.md) interpreter runs the game’s ARMv7 code, with enough performance for most games.
-  - **TrollStore** (`*-ios-arm64-trollstore.ipa`) requires a device with TrollStore or a jailbroken device with JIT access. In TrollStore, launch OGPlay with **Open with JIT**.
+  - **TrollStore** (`*-ios-arm64-trollstore.tipa`) requires a device with TrollStore or a jailbroken device with JIT access. In TrollStore, launch OGPlay with **Open with JIT**.
 
 Click “Import game” and choose an APK or a ZIP, RAR, or 7z game archive, select its data package too if it has one, then click “Play”. Saves are stored locally. On desktop, you can also drag an APK into the window and customize key mappings.
 

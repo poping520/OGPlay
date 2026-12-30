@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { archivePreview, describeData, formatBytes, guestPathError, importingStage, importPreset, normalizeGuestPath, upload, type ArchiveSummary, type Call } from './import';
+import { archivePreview, describeData, formatBytes, guestPathError, importingStage, importPercent, importPreset, normalizeGuestPath, upload, versionChange, type ArchiveSummary, type Call } from './import';
 describe('APK transfer', () => {
   it('rejects unsupported, empty and oversized files before contacting the host', async () => {
     const call: Call = async () => { throw new Error('unexpected RPC'); };
@@ -81,5 +81,18 @@ describe('archive data preview', () => {
     expect(archivePreview(archive, ['picture'])).toEqual({ path: '/sdcard', truncated: false, entry_count: 2, files: 3, bytes: 14,
       entries: [{ name: 'Android', directory: true }, { name: 'picture', directory: true }] });
     expect(archivePreview(archive, ['save.bin'])?.entries[1]).toEqual({ name: 'save.bin', directory: false });
+  });
+});
+describe('touch import layout', () => {
+  it('words the version change of an overwrite and flags an older package', () => {
+    const version = (version_name: string, version_code: number) => ({ version_name, version_code });
+    expect(versionChange(version('1.3', 20), version('1.3', 20))).toEqual({ text: '已安装 1.3 (20)，版本相同', older: false });
+    expect(versionChange(version('1.2', 18), version('1.3', 20))).toEqual({ text: '1.2 (18) → 1.3 (20)', older: false });
+    expect(versionChange(version('1.4', 22), version('1.3', 20))).toEqual({ text: '1.4 (22) → 1.3 (20)，比已安装的旧', older: true });
+  });
+  it('reports a percent only once the total is known', () => {
+    expect(importPercent({ job: '1', state: 'importing' })).toBeNull();
+    expect(importPercent({ job: '1', state: 'importing', progress: { copied_bytes: 0, total_bytes: 0 } })).toBeNull();
+    expect(importPercent({ job: '1', state: 'importing', progress: { copied_bytes: 1, total_bytes: 3 } })).toBe(33);
   });
 });

@@ -32,9 +32,9 @@ OGPlay 是一个 Android 老游戏兼容层，让经典安卓游戏在现代设�
 - **macOS：** 13.3 及以上，Apple 芯片和 Intel
 - **Linux：** Ubuntu 24.04 x64（DEB 安装包）
 - **Android：** 10 及以上，ARM64
-- **iOS：** 14.0 及以上，ARM64。根据设备选择一个 IPA：
+- **iOS：** 14.0 及以上，ARM64。根据设备选择一个安装包：
   - **普通版**（`*-ios-arm64.ipa`）需自行签名安装，无需越狱，无需 JIT。使用自研的 [FastArm](src/fastarm/README.zh-CN.md) 解释器运行游戏的 ARMv7 代码，性能可满足大多数游戏的需要。
-  - **TrollStore 版**（`*-ios-arm64-trollstore.ipa`）适用于支持 TrollStore 的设备或具备 JIT 权限的越狱设备。使用 TrollStore 时，请选择 **Open with JIT** 启动。
+  - **TrollStore 版**（`*-ios-arm64-trollstore.tipa`）适用于支持 TrollStore 的设备或具备 JIT 权限的越狱设备。使用 TrollStore 时，请选择 **Open with JIT** 启动。
 
 点击“导入游戏”，选择 APK 或 ZIP、RAR、7z 游戏压缩包，有数据包就一起选上，然后点击“开始游戏”。存档保存在本地。桌面版还可以把 APK 直接拖进窗口，并支持自定义键位。
 

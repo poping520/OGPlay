@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 默认打出普通版（需自行重签）和 TrollStore/越狱版。传 standard 或 trollstore 可单独打包。
+# 默认打出普通版 .ipa（需自行重签）和 TrollStore/越狱版 .tipa。传 standard 或 trollstore 可单独打包。
 # 测试版的 <版本> 形如 0.7.0-dev.57+b5b82aa5f（见 cmake/BuildVersion.cmake），Info.plist 始终只写纯数字 versionName。
 #
 # xcodebuild 不签名，随后用 codesign 自内向外签名：嵌入的 framework/dylib 只做 ad-hoc 签名，
@@ -44,10 +44,10 @@ mkdir -p "$out_dir"
 out_dir=$(cd "$out_dir" && pwd)
 
 package_ipa() {
-    local variant=$1 cpu=fastarm suffix=""
+    local variant=$1 cpu=fastarm suffix=.ipa
     if [[ "$variant" == trollstore ]]; then
         cpu=dynarmic
-        suffix=-trollstore
+        suffix=-trollstore.tipa
     fi
     local xcode_dir="$build_dir/xcode/$cpu"
     local built_app stage app item signed key ipa
@@ -100,7 +100,7 @@ package_ipa() {
         done
     fi
 
-    ipa="$out_dir/OGPlay-v$build_version-ios-arm64$suffix.ipa"
+    ipa="$out_dir/OGPlay-v$build_version-ios-arm64$suffix"
     (cd "$stage" && zip -qry -X package.ipa Payload)
     mv -f "$stage/package.ipa" "$ipa"
     echo "$ipa"

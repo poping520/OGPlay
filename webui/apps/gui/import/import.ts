@@ -50,12 +50,25 @@ export function formatBytes(value: number): string {
   while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
   return `${unit ? value.toFixed(1) : value} ${units[unit]}`;
 }
+/** Whole percent of a running commit's data copy; null before a total is known. */
+export function importPercent(job: ImportJob): number | null {
+  const progress = job.progress;
+  return progress?.total_bytes ? Math.min(100, Math.floor(progress.copied_bytes / progress.total_bytes * 100)) : null;
+}
+type Version = Pick<ExistingInstance, 'version_name' | 'version_code'>;
+export const versionText = (value: Version) => `${value.version_name || t('common.version')} (${value.version_code})`;
+/** What overwriting `installed` does to its version; an older package is worth a warning. */
+export function versionChange(installed: Version, next: Version): { text: string; older: boolean } {
+  const from = versionText(installed), to = versionText(next);
+  if (from === to) return { text: t('import.sameVersion', { version: from }), older: false };
+  const older = next.version_code < installed.version_code;
+  return { text: older ? t('import.olderVersion', { from, to }) : `${from} → ${to}`, older };
+}
 /** Stage text while a commit runs; byte counts appear once data copying (or unpacking an archive) reports a total. */
 export function importingStage(job: ImportJob, unpacking = false): string {
   if (job.state === 'failed') return t('import.failed');
-  const progress = job.progress;
-  if (!progress || !progress.total_bytes) return t('import.adding');
-  const percent = Math.min(100, Math.floor(progress.copied_bytes / progress.total_bytes * 100));
+  const progress = job.progress, percent = importPercent(job);
+  if (!progress || percent === null) return t('import.adding');
   const params = { percent, copied: formatBytes(progress.copied_bytes), total: formatBytes(progress.total_bytes) };
   return unpacking ? t('import.unpackingData', params) : t('import.copyingData', params);
 }

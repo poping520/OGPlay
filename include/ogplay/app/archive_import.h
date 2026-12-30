@@ -33,6 +33,11 @@ class OGPLAYCORE_API ImportSource {
 public:
     virtual ~ImportSource();
     [[nodiscard]] virtual const std::vector<ImportFile>& Files() const = 0;
+    // Directories the source lists on its own, empty ones included, spelled like file paths; a source that only
+    // knows files has none.
+    [[nodiscard]] virtual const std::vector<std::string>& Directories() const;
+    // Links and special files left out of Files().
+    [[nodiscard]] virtual std::size_t Skipped() const;
     virtual void Extract(std::span<const ImportExtraction> files, ImportProgress* progress) = 0;
 };
 
@@ -96,9 +101,10 @@ struct DataDirectoryPlan final {
                                                                  std::string_view base, std::string_view package);
 
 // A host data directory as an import source: its regular files, extracted by clone or copy. A directory that
-// overlaps the library, or holds symbolic links or special files, is refused.
+// overlaps the library, or holds symbolic links or special files, is refused; skip_links leaves those out instead.
 [[nodiscard]] OGPLAYCORE_API std::unique_ptr<ImportSource> OpenDataDirectory(const std::filesystem::path& directory,
-                                                                             const std::filesystem::path& library_root);
+                                                                             const std::filesystem::path& library_root,
+                                                                             bool skip_links = false);
 
 // A private directory under the library root (same volume, so its contents can be moved into an entry) for
 // one import's snapshot and extracted data: <root>/import-staging/work-N, alive while its OS lock is held.

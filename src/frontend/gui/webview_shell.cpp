@@ -6,6 +6,7 @@
 #include <charconv>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -29,6 +30,22 @@ using namespace ogplay::app;
 namespace {
 std::filesystem::path Utf8Path(std::string_view text) {
     return std::filesystem::path(std::u8string_view(reinterpret_cast<const char8_t*>(text.data()), text.size()));
+}
+
+// Puts an exported file where the user chose, over what the save dialog let them replace. A failure part way leaves
+// that file as it was.
+void SaveExportedFile(const std::filesystem::path& file, const std::filesystem::path& destination) {
+    std::error_code error;
+    std::filesystem::rename(file, destination, error);
+    if (!error) return;
+    auto partial = destination;
+    partial += ".ogplay-part";
+    std::filesystem::copy_file(file, partial, std::filesystem::copy_options::overwrite_existing, error);
+    if (!error) std::filesystem::rename(partial, destination, error);
+    if (!error) return;
+    std::error_code ignored;
+    std::filesystem::remove(partial, ignored);
+    throw GuiTextError({"host.error.gameDataWrite"});
 }
 
 hal::WebViewShellText ShellText(UiLanguage language) {
@@ -184,8 +201,27 @@ int RunGuiCommand(int argc, const char* const argv[], app::Logger& logger) {
             if (!SDL_OpenURL(std::string(url).c_str()))
                 throw std::runtime_error(std::string("SDL_OpenURL failed: ") + SDL_GetError());
         };
-        host.pick = [&](bool directory) {
-            return view->PickPath(directory, Text(language, directory ? UiText::pick_data_dir : UiText::pick_apk));
+        host.pick = [&](GuiPick kind) {
+            // Game archives (.gpk is a ZIP); .tar.gz is Titanium Backup's.
+            static constexpr std::array<std::string_view, 5> games{"apk", "zip", "rar", "7z", "gpk"};
+            static constexpr std::array<std::string_view, 5> game_data{"zip", "rar", "7z", "gz", "tgz"};
+            const bool data = kind == GuiPick::game_data || kind == GuiPick::game_data_directory;
+            return view->PickPath(kind == GuiPick::directory || kind == GuiPick::game_data_directory,
+                                  Text(language, kind == GuiPick::directory ? UiText::pick_data_dir
+                                                 : data                     ? UiText::pick_game_data
+                                                                            : UiText::pick_apk),
+                                  data ? game_data : games);
+        };
+        host.save = [&](const std::filesystem::path& file) {
+            const auto name = file.filename().u8string();
+            auto chosen = view->SavePath({reinterpret_cast<const char*>(name.data()), name.size()},
+                                         Text(language, UiText::save_game_data));
+            return std::async(std::launch::async,
+                              [file, chosen = std::move(chosen)]() mutable -> std::optional<std::filesystem::path> {
+                                  const auto destination = chosen.get();
+                                  if (destination) SaveExportedFile(file, *destination);
+                                  return destination;
+                              });
         };
         host.minimize = [&] { view->Minimize(); };
         host.dashboards = [&] { return processes.Dashboards(); };

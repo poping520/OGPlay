@@ -68,7 +68,7 @@ struct Fixture {
              result.manifest.version_code = 0;
              return result;
          },
-         [](bool) {
+         [](frontend::GuiPick) {
              return std::async(std::launch::deferred,
                                []() -> std::optional<std::filesystem::path> { return std::nullopt; });
          },

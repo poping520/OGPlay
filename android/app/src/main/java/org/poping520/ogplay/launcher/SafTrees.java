@@ -25,7 +25,7 @@ final class SafTrees {
 
     private static final class Tree {
         final Uri uri;
-        List<String[]> files;   // {path, size, document id}
+        List<String[]> files;   // {path, size, document id}; a directory's size is "d"
         Map<String, String> documents;
 
         Tree(Uri uri) {
@@ -56,7 +56,7 @@ final class SafTrees {
         return path.isEmpty() ? root : root + "/" + path;
     }
 
-    /** "size\tpath\n" for every file below the handle (UTF-8); null for an unknown handle or an unreadable tree. */
+    /** "size\tpath\n" for every file and "d\tpath\n" for every directory below the handle (UTF-8); null for an unknown handle or an unreadable tree. */
     byte[] list(String handle) {
         Tree tree = find(handle);
         if (tree == null) return null;
@@ -70,7 +70,9 @@ final class SafTrees {
                     return null;
                 }
                 Map<String, String> documents = new HashMap<>();
-                for (String[] file : files) documents.put(file[0], file[2]);
+                for (String[] file : files) {
+                    if (file[2] != null) documents.put(file[0], file[2]);
+                }
                 tree.files = files;
                 tree.documents = documents;
             }
@@ -115,6 +117,7 @@ final class SafTrees {
                 if (!safeName(name)) continue;
                 String path = prefix.isEmpty() ? name : prefix + "/" + name;
                 if (DocumentsContract.Document.MIME_TYPE_DIR.equals(type)) {
+                    files.add(new String[] {path, "d", null});
                     walk(tree, child, path, files);
                 } else {
                     files.add(new String[] {path, String.valueOf(cursor.isNull(3) ? 0 : cursor.getLong(3)), child});

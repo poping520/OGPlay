@@ -2,6 +2,7 @@
 #include "frontend/gui/rpc_error.h"
 #include "ogplay/app/apk_inspect.h"
 #include "ogplay/app/diagnostic_report.h"
+#include "ogplay/app/game_data.h"
 #include "ogplay/app/library.h"
 #include "ogplay/app/run_report.h"
 
@@ -325,6 +326,7 @@ app::ConsoleResponse GuiRpcService::Request(std::string_view method, app::JsonVa
             method == "library.external.inspect" || method == "library.data_pack" || method == "library.import" ||
             method.starts_with("library.job.") || method.starts_with("library.upload."))
             return ImportRequest(method, params);
+        if (method.starts_with("library.game_data.")) return GameDataRequest(method, params);
         if (method != "library.list" && method != "library.launch" && method != "library.open_dir" &&
             method != "library.remove" && method != "library.clear_data" && method != "library.storage" &&
             method != "library.apk_info" && method != "library.resume" && method != "library.stop" &&
@@ -435,6 +437,7 @@ app::ConsoleResponse GuiRpcService::Request(std::string_view method, app::JsonVa
                     writer.AddNull(item, "damage_reason");
                 writer.AddBool(item, "running", tile.running);
                 writer.AddBool(item, "can_launch", tile.can_launch);
+                writer.AddBool(item, "game_data_undo", CanUndoGameDataImport(entry->directory));
                 writer.AddBool(item, "builtin_demo", is_demo(*entry));
                 writer.AddString(item, "icon",
                                  tile.icon_png.empty() ? std::string{}

@@ -309,19 +309,44 @@ public:
 
     void CloseKeyEditor(std::string_view instance) override { editors_.erase(std::string(instance)); }
 
-    std::future<Selection> PickPath(bool directory, std::string_view title) override {
+    std::future<Selection> PickPath(bool directory, std::string_view title,
+                                    std::span<const std::string_view> extensions) override {
         if (picker_) throw std::runtime_error("File chooser already open");
         picker_.reset(gtk_file_chooser_native_new(
             std::string(title).c_str(), GTK_WINDOW(main_.widget),
             directory ? GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER : GTK_FILE_CHOOSER_ACTION_OPEN, nullptr, nullptr));
         if (!directory) {
             auto* filter = gtk_file_filter_new();
-            gtk_file_filter_set_name(filter, "APK, ZIP, RAR, 7z, GPK");
-            for (const auto* pattern :
-                 {"*.[aA][pP][kK]", "*.[zZ][iI][pP]", "*.[rR][aA][rR]", "*.7[zZ]", "*.[gG][pP][kK]"})
-                gtk_file_filter_add_pattern(filter, pattern);
+            std::string name;
+            for (const auto extension : extensions) {
+                name.append(name.empty() ? "" : ", ").append(extension);
+                // Patterns are case sensitive: *.[aA][pP][kK].
+                std::string pattern = "*.";
+                for (const char c : extension) {
+                    const auto upper = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+                    if (upper == c)
+                        pattern.push_back(c);
+                    else
+                        pattern.append({'[', c, upper, ']'});
+                }
+                gtk_file_filter_add_pattern(filter, pattern.c_str());
+            }
+            gtk_file_filter_set_name(filter, name.c_str());
             gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(picker_.get()), filter);
         }
+        selection_ = {};
+        auto result = selection_.get_future();
+        g_signal_connect(picker_.get(), "response", G_CALLBACK(Selected), this);
+        gtk_native_dialog_show(GTK_NATIVE_DIALOG(picker_.get()));
+        return result;
+    }
+
+    std::future<Selection> SavePath(std::string_view name, std::string_view title) override {
+        if (picker_) throw std::runtime_error("File chooser already open");
+        picker_.reset(gtk_file_chooser_native_new(std::string(title).c_str(), GTK_WINDOW(main_.widget),
+                                                  GTK_FILE_CHOOSER_ACTION_SAVE, nullptr, nullptr));
+        gtk_file_chooser_set_do_overwrite_confirmation(GTK_FILE_CHOOSER(picker_.get()), TRUE);
+        gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(picker_.get()), std::string(name).c_str());
         selection_ = {};
         auto result = selection_.get_future();
         g_signal_connect(picker_.get(), "response", G_CALLBACK(Selected), this);

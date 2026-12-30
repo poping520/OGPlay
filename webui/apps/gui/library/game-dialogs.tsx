@@ -160,8 +160,8 @@ export function RemoveGameDialog({ item, busy, onConfirm, onClose }: {
 }
 
 /** 'common.clearGameData': resets the entry's sandbox to how it was at import; always asks, since nothing can bring it back. */
-export function ClearDataDialog({ item, busy, onConfirm, onClose }: {
-  item: LibraryItem; busy: boolean; onConfirm: () => void; onClose: () => void;
+export function ClearDataDialog({ item, busy, onConfirm, onExport, onClose }: {
+  item: LibraryItem; busy: boolean; onConfirm: () => void; onExport: () => void; onClose: () => void;
 }) {
   const dialog = useModal();
   return <dialog ref={dialog} class="import-wizard remove-game" aria-label={t('common.clearGameData')} onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
@@ -176,6 +176,7 @@ export function ClearDataDialog({ item, busy, onConfirm, onClose }: {
     <p class="rg-warn" role="alert"><b>{t('library.clear.irreversible')}</b>{t('library.clear.backupHint')}</p>
     <div class="modal-actions">
       <button autoFocus disabled={busy} onClick={onClose}>{t('common.cancel')}</button>
+      <button disabled={busy || item.running} onClick={onExport}>{t('gameData.exportMenu')}</button>
       <span class="iw-spacer" />
       <button class="danger" disabled={busy || item.running} title={item.running ? t('library.clear.running') : undefined} onClick={onConfirm}>{t('library.clear.confirm')}</button>
     </div>

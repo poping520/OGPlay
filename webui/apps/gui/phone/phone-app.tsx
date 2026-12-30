@@ -17,6 +17,7 @@ import { ImportWizard } from '../import/import-wizard';
 import { DataHintDialog } from '../import/data-hint';
 import { LicenseHintDialog } from '../library/license-hint';
 import { ClearDataDialog, DiagnosticsDialog, InstallInfoDialog, RemoveGameDialog, dataPackPlace } from '../library/game-dialogs';
+import { GameDataDialog } from '../library/game-data-dialog';
 import { CopyPath } from '../shared/copy';
 import { FolderRows } from '../shared/folders';
 import { Backdrop, Cartridge } from '../cartridge/cartridge';
@@ -200,7 +201,11 @@ export function PhoneApp() {
     {dataHint && <DataHintDialog id={dataHint.id} initial={dataHint.hint} name={find(dataHint.id)?.display_name ?? dataHint.id}
       onClose={launcher.closeDataHint} onApplied={launcher.applyDataHint} />}
     {clearing && <ClearDataDialog item={find(clearing.installation_id) ?? clearing} busy={busy}
-      onConfirm={() => void clearData(clearing)} onClose={() => { if (!busy) setClearing(null); }} />}
+      onConfirm={() => void clearData(clearing)} onExport={() => launcher.setGameData(clearing)}
+      onClose={() => { if (!busy) setClearing(null); }} />}
+    {/* After the clear dialog, so an export asked for there opens on top of it. */}
+    {launcher.gameData && <GameDataDialog item={find(launcher.gameData.installation_id) ?? launcher.gameData}
+      onDone={launcher.refresh} onClose={() => launcher.setGameData(null)} />}
     {removing && <RemoveGameDialog item={removing} busy={busy} onConfirm={withSaves => void launcher.remove(removing, withSaves)}
       onClose={() => { if (!busy) launcher.cancelRemoval(); }} />}
     {launcher.diagnosing && find(launcher.diagnosing) && <DiagnosticsDialog item={find(launcher.diagnosing)!} onClose={() => launcher.setDiagnosing(null)} />}
@@ -228,7 +233,8 @@ export function PhoneApp() {
   const leaveSettings = () => { pop(); void refresh().catch(launcher.report); };
   const fullPage = page.kind === 'settings' ? <SettingsPage onBack={leaveSettings} onSaved={applySettings} /> :
     page.kind === 'game-settings' ? <GameSettingsPage id={page.id} item={find(page.id)} skin={skin} cart3d={cart3d} icons={view === 'icons'}
-      onBack={leaveSettings} clearData={() => { const game = find(page.id); pop(); if (game) setClearing(game); }} /> :
+      onBack={leaveSettings} clearData={() => { const game = find(page.id); pop(); if (game) setClearing(game); }}
+      moveData={() => { const game = find(page.id); pop(); if (game) launcher.setGameData(game); }} /> :
     viewed && viewer && <CartViewer api={viewer} items={items.some(game => game === viewed) ? items : [viewed]} selected={viewed} skin={skin}
       select={id => setStack(current => [...current.slice(0, -1), { kind: 'viewer', id }])} onBack={pop} />;
 
@@ -376,6 +382,8 @@ function GameSheet({ launcher, game, close, start, settings, view, info, stop }:
     {view && <SheetItem label={t('library.viewCartridge')} note={t('library.viewCartridgeHint')} onClick={then(() => view(game))} />}
     <SheetItem label={t('common.installInfo')} onClick={then(() => info(game))} />
     <SheetItem label={t('library.diagnostics.title')} note={t('library.diagnostics.hint')} onClick={then(() => launcher.setDiagnosing(game.installation_id))} />
+    <SheetItem label={t('gameData.menu')} note={t('gameData.menuHint')} disabled={busy || importing || game.running}
+      onClick={then(() => launcher.setGameData(game))} />
     <SheetItem label={t('common.clearGameData')} note={t('library.clearDataHint')} danger disabled={busy || importing || game.running}
       onClick={then(() => launcher.setClearing(game))} />
     <SheetItem label={t('common.deleteGame')} note={t('library.savesDeletedOnDelete')} danger disabled={busy || importing || game.running} onClick={then(() => launcher.requestRemoval(game))} />

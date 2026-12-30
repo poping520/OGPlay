@@ -4,6 +4,7 @@
 #include "ogplay/app/archive_import.h"
 #include "ogplay/app/data_hint.h"
 #include "ogplay/app/diagnostic_report.h"
+#include "ogplay/app/game_data.h"
 #include "ogplay/app/game_run.h"
 #include "ogplay/app/host.h"
 #include "ogplay/app/json.h"
@@ -108,6 +109,45 @@ std::string_view Fallback(ApplicationVisualFallback value) {
         "icon_entry_unavailable",   "icon_decode_failed",          "label_attribute_missing", "label_literal_empty",
         "label_control_characters", "label_resources_unavailable", "label_resource_missing"};
     return names[static_cast<std::size_t>(value)];
+}
+
+Value GameDataItemsJson(JsonWriter& writer, const std::vector<GameDataItem>& items) {
+    const auto result = writer.Array();
+    for (const auto& item : items) {
+        const auto value = writer.Object();
+        writer.AddString(value, "name", item.name);
+        writer.AddBool(value, "directory", item.directory);
+        writer.AddUnsignedInteger(value, "files", item.files);
+        writer.AddUnsignedInteger(value, "bytes", item.bytes);
+        writer.Append(result, value);
+    }
+    return result;
+}
+
+Value GameDataJson(JsonWriter& writer, const GameDataCandidate& candidate) {
+    const auto result = writer.Object();
+    if (candidate.archive.empty())
+        writer.AddNull(result, "archive");
+    else
+        writer.AddString(result, "archive", candidate.archive);
+    writer.AddString(result, "root", candidate.root.empty() ? "." : candidate.root);
+    if (candidate.package.empty())
+        writer.AddNull(result, "package");
+    else
+        writer.AddString(result, "package", candidate.package);
+    writer.AddUnsignedInteger(result, "files", candidate.files);
+    writer.AddUnsignedInteger(result, "bytes", candidate.bytes);
+    writer.AddBool(result, "device_identity", candidate.android_id.has_value());
+    writer.Add(result, "entries", GameDataItemsJson(writer, candidate.entries));
+    return result;
+}
+
+// The game data packed with a game, prepared before the game is added so a bad backup stops the import.
+std::optional<StagedGameData> StageAttached(const LibraryStore& store, std::string_view package, GameDataSource* source,
+                                            bool wanted) {
+    if (!wanted) return std::nullopt;
+    if (!source) throw std::invalid_argument("--with-game-data: no game data of this package was found");
+    return StagedGameData(store.Root(), package, *source, source->Candidates().front(), false, nullptr);
 }
 
 // What `library import` would take from a game archive before its APK is read (data planned without a package).
@@ -354,7 +394,7 @@ int RunLibraryCommand(std::span<const char* const> raw_args) {
         std::optional<std::filesystem::path> external;
         std::optional<std::string> inner_apk;
         std::vector<std::string> extras;
-        bool new_instance{}, link_external{};
+        bool new_instance{}, link_external{}, with_game_data{};
         if (command == "inspect")
             end();
         else
@@ -368,6 +408,8 @@ int RunLibraryCommand(std::span<const char* const> raw_args) {
                     link_external = true;
                 else if (option == "--apk" && !inner_apk)
                     inner_apk = std::string(require());
+                else if (option == "--with-game-data" && !with_game_data)
+                    with_game_data = true;
                 else if (option == "--include")
                     extras.emplace_back(require());
                 else
@@ -379,7 +421,7 @@ int RunLibraryCommand(std::span<const char* const> raw_args) {
         if (DetectImportSource(source) == ImportSourceKind::archive) {
             // A game archive: its APK and data are extracted next to the library and the data moved in.
             if (external || link_external) throw std::invalid_argument("--external-dir does not apply to an archive");
-            const auto archive = OpenArchive(source);
+            const std::shared_ptr<ImportSource> archive = OpenArchive(source);
             const auto& files = archive->Files();
             auto plan = PlanArchive(files, {});
             if (command == "inspect") {
@@ -401,15 +443,21 @@ int RunLibraryCommand(std::span<const char* const> raw_args) {
                 archive->Extract(std::span(&extraction, 1), nullptr);
                 const auto inspection = InspectApk(extraction.destination, profiles);
                 plan = PlanArchive(files, inspection.manifest.package);
+                const auto game_data = GameDataSource::FindAttached(archive, inspection.manifest.package, store.Root());
+                if (game_data) ExcludeGameData(plan, files, *game_data);
+                auto staged = StageAttached(store, inspection.manifest.package, game_data.get(), with_game_data);
                 const auto mount = ExtractArchiveData(*archive, plan, extras, work.Path() / "data", nullptr);
                 const auto request =
                     BuildLibraryImport(inspection, mount.empty() ? std::nullopt : std::optional(work.Path() / "data"),
                                        app::UtcTimestamp(), mount.empty() ? "/sdcard" : mount, ExternalDataMode::move);
                 const auto id = store.Import(request, new_instance);
+                if (staged) static_cast<void>(ImportGameData(store, id, std::move(*staged), true));
                 result = writer.Object();
                 writer.AddString(result, "installation_id", id);
                 writer.AddString(result, "package", inspection.manifest.package);
                 AddRecommendedPreset(writer, result, inspection, config);
+                writer.AddBool(result, "game_data_found", game_data != nullptr);
+                writer.AddBool(result, "game_data_imported", staged.has_value());
                 writer.AddString(result, "apk", files[apk].path);
                 if (mount.empty())
                     writer.AddNull(result, "external_guest_dir");
@@ -426,11 +474,19 @@ int RunLibraryCommand(std::span<const char* const> raw_args) {
                 const auto request =
                     BuildLibraryImport(inspection, external, app::UtcTimestamp(), "/sdcard",
                                        link_external ? ExternalDataMode::link : ExternalDataMode::copy);
+                std::unique_ptr<GameDataSource> game_data;
+                if (external)
+                    game_data = GameDataSource::FindAttached(OpenDataDirectory(*external, store.Root(), true),
+                                                             inspection.manifest.package, store.Root());
+                auto staged = StageAttached(store, inspection.manifest.package, game_data.get(), with_game_data);
                 const auto id = store.Import(request, new_instance);
+                if (staged) static_cast<void>(ImportGameData(store, id, std::move(*staged), true));
                 result = writer.Object();
                 writer.AddString(result, "installation_id", id);
                 writer.AddString(result, "package", inspection.manifest.package);
                 AddRecommendedPreset(writer, result, inspection, config);
+                writer.AddBool(result, "game_data_found", game_data != nullptr);
+                writer.AddBool(result, "game_data_imported", staged.has_value());
             }
         }
     } else if (command == "remove") {
@@ -448,6 +504,77 @@ int RunLibraryCommand(std::span<const char* const> raw_args) {
         result = writer.Object();
         writer.AddString(result, "installation_id", id);
         writer.AddBool(result, "removed", true);
+    } else if (command == "export-data") {
+        const auto id = ResolveEntry(store, require()).key;
+        const auto destination = Path(require());
+        end();
+        const auto exported = ExportGameData(store, id, destination, app::UtcTimestamp());
+        result = writer.Object();
+        writer.AddString(result, "installation_id", id);
+        writer.AddString(result, "path", Text(destination));
+        writer.AddUnsignedInteger(result, "files", exported.files);
+        writer.AddUnsignedInteger(result, "bytes", exported.bytes);
+    } else if (command == "import-data") {
+        const auto entry = ResolveEntry(store, require());
+        const auto source = Path(require());
+        std::optional<std::string> root;
+        bool confirmed{}, other_package{}, keep_identity{};
+        while (index < args.size()) {
+            const auto option = require();
+            if (option == "--yes" && !confirmed)
+                confirmed = true;
+            else if (option == "--root" && !root)
+                root = std::string(require());
+            else if (option == "--allow-package-mismatch" && !other_package)
+                other_package = true;
+            else if (option == "--keep-identity" && !keep_identity)
+                keep_identity = true;
+            else
+                throw std::invalid_argument("unknown or duplicate import-data option: " + std::string(option));
+        }
+        if (!entry.metadata) throw LibraryError(LibraryErrorCode::corrupt_config, "damaged library entry");
+        const auto& package = entry.metadata->package;
+        const auto game_data = GameDataSource::Open(source, package, store.Root());
+        result = writer.Object();
+        writer.AddString(result, "installation_id", entry.key);
+        if (!confirmed) {
+            // What an import would take, for choosing --root.
+            const auto candidates = writer.Array();
+            for (const auto& candidate : game_data->Candidates())
+                writer.Append(candidates, GameDataJson(writer, candidate));
+            writer.Add(result, "candidates", candidates);
+            writer.Add(result, "entries",
+                       GameDataItemsJson(writer, game_data->List({}).value_or(std::vector<GameDataItem>{})));
+            Write(stdout, writer.Serialize(result, human) + "\n");
+            throw std::invalid_argument(
+                "library import-data requires --yes; it replaces the game's whole data directory");
+        }
+        if (!root && game_data->Candidates().empty()) {
+            std::string names;
+            const auto top = game_data->List({}).value_or(std::vector<GameDataItem>{});
+            for (const auto& item : top)
+                names.append(names.empty() ? "" : ", ").append(item.name).append(item.directory ? "/" : "");
+            throw std::invalid_argument("cannot tell which directory is /data/data/" + package +
+                                        "; name it with --root <dir> (\".\" is the top: " + names + ")");
+        }
+        const auto candidate = !root          ? game_data->Candidates().front()
+                               : *root == "." ? game_data->At({})
+                                              : game_data->At(*root);
+        StagedGameData staged(store.Root(), package, *game_data, candidate, other_package, nullptr);
+        const auto undo = ImportGameData(store, entry.key, std::move(staged), !keep_identity);
+        writer.Add(result, "source", GameDataJson(writer, candidate));
+        writer.AddUnsignedInteger(result, "skipped", game_data->Skipped());
+        writer.AddBool(result, "undo_available", undo);
+    } else if (command == "undo-import-data") {
+        const auto id = ResolveEntry(store, require()).key;
+        if (require() != "--yes")
+            throw std::invalid_argument(
+                "library undo-import-data requires --yes; it deletes what was imported and played since");
+        end();
+        UndoGameDataImport(store, id);
+        result = writer.Object();
+        writer.AddString(result, "installation_id", id);
+        writer.AddBool(result, "undone", true);
     } else if (command == "refresh-icons") {
         end();
         const auto refreshed = store.RefreshIcons();

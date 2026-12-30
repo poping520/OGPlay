@@ -14,6 +14,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
+import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
 import android.util.Log;
 import android.view.View;
@@ -40,6 +41,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Collections;
@@ -60,6 +62,7 @@ public final class LauncherActivity extends Activity implements LauncherBridge.H
     private static final String BRIDGE_SCRIPT = "ogplay-android-bridge.js";
     private static final int PICK_FILE = 1;
     private static final int PICK_DIRECTORY = 2;
+    private static final int SAVE_FILE = 3;
     private static final long POLL_INTERVAL_MS = 500;
     private static final int TABLET_WIDTH_DP = 600;
     // A normal start shows only the page's splash; the status line appears when the runtime data takes longer (the
@@ -120,6 +123,7 @@ public final class LauncherActivity extends Activity implements LauncherBridge.H
     private LauncherBridge bridge;
     private volatile File pageRoot;
     private long pendingPick;
+    private File pendingSave;
     private ParcelFileDescriptor pickedFile;
     private SafTrees trees;
     private int insetTop;
@@ -356,14 +360,59 @@ public final class LauncherActivity extends Activity implements LauncherBridge.H
     }
 
     @Override
+    public void saveFile(long token, File file) {
+        main.post(() -> {
+            if (pendingPick != 0) bridge.pickResult(pendingPick, null, null);
+            pendingPick = token;
+            pendingSave = file;
+            try {
+                startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("application/zip")
+                        .putExtra(Intent.EXTRA_TITLE, file.getName()), SAVE_FILE);
+            } catch (ActivityNotFoundException error) {
+                Log.e(TAG, "no app can save a file", error);
+                pendingPick = 0;
+                bridge.saveFailed(token);
+            }
+        });
+    }
+
+    // The new document already exists, empty; one that could not be filled is removed again.
+    private void saveTo(long token, File file, Uri uri) {
+        try (InputStream input = new FileInputStream(file);
+             OutputStream output = getContentResolver().openOutputStream(uri, "wt")) {
+            if (output == null) throw new IOException("cannot open " + uri);
+            byte[] buffer = new byte[1 << 16];
+            for (int count; (count = input.read(buffer)) > 0; ) output.write(buffer, 0, count);
+        } catch (IOException | RuntimeException error) {
+            Log.e(TAG, "cannot save the exported file", error);
+            try {
+                DocumentsContract.deleteDocument(getContentResolver(), uri);
+            } catch (IOException | RuntimeException ignored) {
+                Log.w(TAG, "cannot remove the incomplete file", ignored);
+            }
+            bridge.saveFailed(token);
+            return;
+        }
+        String name = displayName(uri);
+        bridge.pickResult(token, name, name);
+    }
+
+    @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if ((requestCode != PICK_FILE && requestCode != PICK_DIRECTORY) || pendingPick == 0) return;
+        if ((requestCode != PICK_FILE && requestCode != PICK_DIRECTORY && requestCode != SAVE_FILE) || pendingPick == 0) return;
         long token = pendingPick;
         pendingPick = 0;
         Uri uri = resultCode == RESULT_OK && data != null ? data.getData() : null;
         if (uri == null) {
             bridge.pickResult(token, null, null);
+            return;
+        }
+        if (requestCode == SAVE_FILE) {
+            File file = pendingSave;
+            io.execute(() -> saveTo(token, file, uri));
             return;
         }
         if (requestCode == PICK_DIRECTORY) {

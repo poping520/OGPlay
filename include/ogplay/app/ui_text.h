@@ -38,6 +38,8 @@ enum class UiText : std::uint16_t {
     tray_quit,
     pick_data_dir,
     pick_apk,
+    pick_game_data,
+    save_game_data,
     key_editor_window_title,
     // The key hints over a running game: short, they share one line.
     hint_hide,

@@ -26,8 +26,8 @@ struct DataItem final {
     return !relative.empty() && *relative.begin() != "..";
 }
 
-[[nodiscard]] std::vector<DataItem> ScanDataPack(const std::filesystem::path& source,
-                                                 std::uint64_t& total) {
+[[nodiscard]] std::vector<DataItem> ScanDataPack(const std::filesystem::path& source, std::uint64_t& total,
+                                                 std::size_t* skipped = nullptr) {
     std::vector<DataItem> items;
     std::error_code error;
     for (std::filesystem::recursive_directory_iterator iterator(source, error), end;
@@ -42,6 +42,9 @@ struct DataItem final {
             if (error) break;
             items.push_back({std::move(relative), false, size});
             total += size;
+        } else if (skipped != nullptr) {
+            // Recursion does not follow directory links, so a skipped link brings nothing in.
+            ++*skipped;
         } else {
             // Following links could copy data outside the selected directory.
             throw LibraryError(LibraryErrorCode::invalid_argument,
@@ -151,17 +154,25 @@ void SweepStaleStaging(const std::filesystem::path& parent) {
 // A picked data directory read in place: its regular files, cloned or copied into an import's work directory.
 class DataDirectorySource final : public ImportSource {
 public:
-    explicit DataDirectorySource(std::filesystem::path root) : root_(std::move(root)) {
+    DataDirectorySource(std::filesystem::path root, bool skip_links) : root_(std::move(root)) {
         std::uint64_t total = 0;
-        for (auto& item : ScanDataPack(root_, total)) {
-            if (item.directory) continue;
+        for (auto& item : ScanDataPack(root_, total, skip_links ? &skipped_ : nullptr)) {
             const auto text = item.relative.generic_u8string();
-            files_.push_back({std::string(reinterpret_cast<const char*>(text.data()), text.size()), item.size});
+            std::string name(reinterpret_cast<const char*>(text.data()), text.size());
+            if (item.directory) {
+                directories_.push_back(std::move(name));
+                continue;
+            }
+            files_.push_back({std::move(name), item.size});
             paths_.push_back(std::move(item.relative));
         }
     }
 
     [[nodiscard]] const std::vector<ImportFile>& Files() const override { return files_; }
+
+    [[nodiscard]] const std::vector<std::string>& Directories() const override { return directories_; }
+
+    [[nodiscard]] std::size_t Skipped() const override { return skipped_; }
 
     void Extract(std::span<const ImportExtraction> work, ImportProgress* progress) override {
         std::uint64_t remaining = 0;
@@ -194,12 +205,14 @@ private:
     std::filesystem::path root_;
     std::vector<ImportFile> files_;
     std::vector<std::filesystem::path> paths_;
+    std::vector<std::string> directories_;
+    std::size_t skipped_{};
 };
 
 }  // namespace
 
 std::unique_ptr<ImportSource> OpenDataDirectory(const std::filesystem::path& directory,
-                                                const std::filesystem::path& library_root) {
+                                                const std::filesystem::path& library_root, const bool skip_links) {
     std::error_code error;
     const auto source = std::filesystem::weakly_canonical(directory, error);
     const auto root = error ? std::filesystem::path{} : std::filesystem::weakly_canonical(library_root, error);
@@ -209,7 +222,7 @@ std::unique_ptr<ImportSource> OpenDataDirectory(const std::filesystem::path& dir
     if (source == root || Contains(source, root) || Contains(root, source))
         throw LibraryError(LibraryErrorCode::invalid_argument, "data pack folder and library contain each other",
                            UiMessage{"host.error.dataContainsLibrary"}, directory);
-    return std::make_unique<DataDirectorySource>(source);
+    return std::make_unique<DataDirectorySource>(source, skip_links);
 }
 
 void ThrowImportCancelled() {

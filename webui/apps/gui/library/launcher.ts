@@ -34,6 +34,7 @@ export function useLauncher() {
   const [dashboards, setDashboards] = useState<DashboardInfo[]>([]);
   const [removing, setRemoving] = useState<LibraryItem | null>(null);
   const [clearing, setClearing] = useState<LibraryItem | null>(null);
+  const [gameData, setGameData] = useState<LibraryItem | null>(null);
   const [diagnosing, setDiagnosing] = useState<string | null>(null);
   const [licenseHint, setLicenseHint] = useState<string | null>(null);
   const [dataHint, setDataHint] = useState<{ id: string; hint: DataHint } | null>(null);
@@ -212,7 +213,7 @@ export function useLauncher() {
     licenseHint, closeLicenseHint: () => setLicenseHint(null), applyLicenseHint,
     dataHint, closeDataHint: () => setDataHint(null), applyDataHint,
     removing, requestRemoval, cancelRemoval: () => setRemoving(null), remove,
-    clearing, setClearing, clearData, diagnosing, setDiagnosing,
+    clearing, setClearing, clearData, gameData, setGameData, diagnosing, setDiagnosing,
   };
 }
 export type Launcher = ReturnType<typeof useLauncher>;

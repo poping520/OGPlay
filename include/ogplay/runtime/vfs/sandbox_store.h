@@ -97,6 +97,10 @@ public:
     [[nodiscard]] std::string EnsureSerialNumber(std::span<const std::byte> entropy);
     [[nodiscard]] std::optional<std::string> SerialNumber() const;
 
+    // Gives the storage the device identity its data was made with (both 16 lowercase hex digits); an absent value
+    // keeps the stored one.
+    void SetIdentity(const std::optional<std::string>& android_id, const std::optional<std::string>& serialno);
+
     // Host filename translation, exposed for its own tests: guest path
     // segments become host-safe names losslessly in both directions.
     [[nodiscard]] static std::string EscapeSegment(std::string_view segment);

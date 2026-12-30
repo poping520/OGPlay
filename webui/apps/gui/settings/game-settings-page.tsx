@@ -25,10 +25,11 @@ function Argv({ argv }: { argv: string[] }) {
   </Fragment>)}</pre>;
 }
 
-// `clearData` returns to the library, whose confirmation dialog clears the saves.
+// `clearData` and `moveData` return to the library, whose dialogs clear, export or import the game data.
 // `icons` follows the library's view: the game's icon there, its cartridge otherwise.
-export function GameSettingsPage({ id, item, skin, cart3d, icons, onBack, clearData }: {
+export function GameSettingsPage({ id, item, skin, cart3d, icons, onBack, clearData, moveData }: {
   id: string; item?: LibraryItem; skin: Skin; cart3d: Cart3D | 'waiting' | null; icons: boolean; onBack: () => void; clearData: () => void;
+  moveData: () => void;
 }) {
   const [group, setGroup] = useState<string>(gameGroups[0][0]);
   const [mode, setMode] = useState<string>('normal');
@@ -94,7 +95,8 @@ export function GameSettingsPage({ id, item, skin, cart3d, icons, onBack, clearD
           { label: t('settings.game.config'), name: relativePath(item.game_directory, saved.config_path), path: saved.config_path }]} />
         : <Paths rows={[[t('settings.game.config'), saved.config_path]]} />}
       <div class="acts end">
-        {saved.reserved_visible && <button class="mini" disabled>{t('settings.game.exportImportSaves')}<em>{t('settings.reservedTag')}</em></button>}
+        <button class="mini" disabled={busy || !item || item.running} title={item?.running ? t('gameData.running') : undefined}
+          onClick={() => store.afterSave(moveData)}>{t('gameData.menu')}</button>
         <button class="mini" disabled={busy || !item || item.running} title={item?.running ? t('library.clear.running') : undefined}
           onClick={() => store.afterSave(clearData)}>{t('library.clear.menu')}</button></div></Note>,
   } : {};

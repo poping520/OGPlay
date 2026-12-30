@@ -271,7 +271,7 @@ poll/select/epoll、dup/fork/cloexec/O_NONBLOCK 均复用描述符对象路径�
 ```
 
 `identity.toml` 校验 package，`ANDROID_ID` 与 `serialno`（`ro.serialno`）各取独立 64 位熵，均为 16 位
-小写十六进制，缺失时首次启动生成并写回。缺 identity、未知 schema/键、未知顶层项（含旧 `meta.toml`、
+小写十六进制，缺失时首次启动生成并写回；`SetIdentity` 供游戏数据导入恢复原标识。缺 identity、未知 schema/键、未知顶层项（含旧 `meta.toml`、
 `internal/` 等布局）明确失败，不迁移、不以空存储降级；顶层 tmp 残留清理并计数。
 
 映射唯一集中在 `SandboxStore`：`/data/data/<package>/...` → `data/...`，`/sdcard/...` → `sdcard/...`，

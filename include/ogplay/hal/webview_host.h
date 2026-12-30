@@ -88,7 +88,12 @@ public:
     virtual void OpenKeyEditor(std::string_view instance, std::uint16_t port, std::string_view token,
                                std::string_view title) = 0;
     virtual void CloseKeyEditor(std::string_view instance) = 0;
-    virtual std::future<std::optional<std::filesystem::path>> PickPath(bool directory, std::string_view title) = 0;
+    // extensions (lower case, no dot) narrow the files offered; they do not apply to directories.
+    virtual std::future<std::optional<std::filesystem::path>>
+    PickPath(bool directory, std::string_view title, std::span<const std::string_view> extensions) = 0;
+    // Where to save a file, name being the suggestion. The system has asked before an existing file is chosen.
+    virtual std::future<std::optional<std::filesystem::path>> SavePath(std::string_view name,
+                                                                       std::string_view title) = 0;
 };
 
 [[nodiscard]] std::unique_ptr<WebViewHost> CreateWebViewHost(WebViewHostOptions options, WebViewHostCallbacks callbacks,

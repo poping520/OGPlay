@@ -16,6 +16,7 @@ import { ImportWizard } from './import/import-wizard';
 import { DataHintDialog } from './import/data-hint';
 import { LicenseHintDialog } from './library/license-hint';
 import { ClearDataDialog, DiagnosticsDialog, InstallInfoDialog, RemoveGameDialog } from './library/game-dialogs';
+import { GameDataDialog } from './library/game-data-dialog';
 import { Backdrop, Cartridge } from './cartridge/cartridge';
 import { Hero3D, TileCart } from './cartridge/cartridge3d';
 import { Modal } from './library/modal';
@@ -169,7 +170,8 @@ export function App() {
   if (gameSettingsId) return <GameSettingsPage id={gameSettingsId} item={library.items.find(game => game.installation_id === gameSettingsId)}
     skin={skin} cart3d={cart3d} icons={view === 'icons'}
     onBack={() => { setGameSettingsId(''); void refresh().catch(report); }}
-    clearData={() => { const game = library.items.find(entry => entry.installation_id === gameSettingsId); setGameSettingsId(''); if (game) setClearing(game); }} />;
+    clearData={() => { const game = library.items.find(entry => entry.installation_id === gameSettingsId); setGameSettingsId(''); if (game) setClearing(game); }}
+    moveData={() => { const game = library.items.find(entry => entry.installation_id === gameSettingsId); setGameSettingsId(''); if (game) launcher.setGameData(game); }} />;
 
   const importKeys = /Mac|iP(hone|ad|od)/.test(navigator.platform) ? '⌘O' : 'Ctrl+O';
   const filterLabel = t(filters.find(([value]) => value === filter)![1]);
@@ -188,6 +190,7 @@ export function App() {
     <button role="menuitem" onClick={() => { closeMenus(); setInfoOpen(true); }}>{t('common.installInfo')}</button>
     <button role="menuitem" onClick={() => { closeMenus(); launcher.setDiagnosing(game.installation_id); }}>{t('library.diagnostics.title')}<small>{t('library.diagnostics.hint')}</small></button>
     <hr />
+    <button role="menuitem" disabled={busy || importing || game.running} title={game.running ? t('gameData.running') : undefined} onClick={() => { closeMenus(); launcher.setGameData(game); }}>{t('gameData.menu')}<small>{t('gameData.menuHint')}</small></button>
       <button role="menuitem" class="danger" disabled={busy || importing || game.running} title={game.running ? t('library.clear.running') : undefined} onClick={() => { closeMenus(); setClearing(game); }}>{t('common.clearGameData')}<small>{t('library.clearDataHint')}</small></button>
     <button role="menuitem" class="danger" disabled={busy || importing || game.running} title={game.running ? t('library.delete.running') : undefined} onClick={() => requestRemoval(game)}>{t('common.deleteGame')}<small>{t('library.savesDeletedOnDelete')}</small></button>
   </>;
@@ -362,7 +365,10 @@ export function App() {
       name={library.items.find(game => game.installation_id === dataHint.id)?.display_name ?? dataHint.id}
       onClose={launcher.closeDataHint} onApplied={launcher.applyDataHint} />}
     {clearing && <ClearDataDialog item={library.items.find(game => game.installation_id === clearing.installation_id) ?? clearing} busy={busy}
-      onConfirm={() => void clearData(clearing)} onClose={() => { if (!busy) setClearing(null); }} />}
+      onConfirm={() => void clearData(clearing)} onExport={() => launcher.setGameData(clearing)} onClose={() => { if (!busy) setClearing(null); }} />}
+    {/* After the clear dialog, so an export asked for there opens on top of it. */}
+    {launcher.gameData && <GameDataDialog item={library.items.find(game => game.installation_id === launcher.gameData!.installation_id) ?? launcher.gameData}
+      onDone={launcher.refresh} onClose={() => launcher.setGameData(null)} />}
     {removing && <RemoveGameDialog item={removing} busy={busy} onConfirm={withSaves => void remove(removing, withSaves)} onClose={() => { if (!busy) launcher.cancelRemoval(); }} />}
     {diagnosed && <DiagnosticsDialog item={diagnosed} canOpenLog={has('open_directory')} onClose={() => launcher.setDiagnosing(null)} />}
     {infoOpen && item && <InstallInfoDialog item={item} busy={busy} openDir={has('open_directory') ? kind => void act('library.open_dir', item, kind) : undefined} onClose={() => setInfoOpen(false)} />}

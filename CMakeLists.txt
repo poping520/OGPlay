@@ -766,7 +766,9 @@ add_library(ogplay_library STATIC
     src/frontend/library/external_data.cpp src/frontend/library/data_hint.cpp
     src/frontend/library/running_icon.cpp src/frontend/library/demos.cpp
     src/frontend/library/archive_plan.cpp src/frontend/library/archive_zip.cpp
-    src/frontend/library/archive_7z.cpp src/frontend/library/data_layout.cpp
+    src/frontend/library/archive_7z.cpp src/frontend/library/archive_tar.cpp
+    src/frontend/library/data_layout.cpp src/frontend/library/game_data.cpp
+    src/frontend/library/game_data_export.cpp
     src/frontend/library/screen_settings.cpp src/frontend/library/diagnostic_report.cpp
     "${OGPLAY_GENERATED_DIR}/ogplay/app/gbk_table.h")
 add_custom_command(
@@ -776,7 +778,8 @@ add_custom_command(
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_gbk_table.py"
     VERBATIM)
 target_link_libraries(ogplay_library PRIVATE
-    OGPlay::Runtime OGPlay::Session OGPlay::Agent OGPlay::Raster OGPlay::Version ogplay_7z)
+    OGPlay::Runtime OGPlay::Session OGPlay::Agent OGPlay::Raster OGPlay::Version ogplay_7z
+    ogplay_zlib)
 target_include_directories(ogplay_library PRIVATE "${OGPLAY_GENERATED_DIR}")
 target_include_directories(ogplay_library SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb")
 target_compile_definitions(ogplay_library PRIVATE ogplay_core_EXPORTS)
@@ -848,7 +851,7 @@ ogplay_set_project_warnings(ogplay_core)
 add_library(ogplay_launcher_rpc STATIC EXCLUDE_FROM_ALL
     src/frontend/gui/launch.cpp src/frontend/gui/dashboard.cpp
     src/frontend/gui/rpc.cpp src/frontend/gui/rpc_import.cpp
-    src/frontend/gui/rpc_settings.cpp src/frontend/gui/rpc_data_hint.cpp src/frontend/gui/view_model.cpp
+    src/frontend/gui/rpc_settings.cpp src/frontend/gui/rpc_data_hint.cpp src/frontend/gui/rpc_game_data.cpp src/frontend/gui/view_model.cpp
     src/frontend/gui/credits.cpp src/frontend/gui/platform.cpp src/frontend/gui/launcher_services.cpp
     src/frontend/gui/update_check.cpp)
 target_link_libraries(ogplay_launcher_rpc PUBLIC ogplay_core PRIVATE OGPlay::Version)

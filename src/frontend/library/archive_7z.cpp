@@ -130,14 +130,25 @@ public:
                 throw LibraryError(LibraryErrorCode::invalid_argument,
                                    "unsafe archive path: " + DecodeArchiveName(name),
                                    UiMessage{"host.error.archiveUnsafePath", {{"path", DecodeArchiveName(name)}}});
-            if (entry.directory || entry.special || name.ends_with('/') || name.ends_with('\\') || normalized->empty())
+            if (normalized->empty()) continue;
+            if (entry.directory || name.ends_with('/') || name.ends_with('\\')) {
+                directories_.push_back(*normalized);
                 continue;
+            }
+            if (entry.special) {
+                ++skipped_;
+                continue;
+            }
             files_.push_back({*normalized, entry.size});
             indices_.push_back(i);
         }
     }
 
     const std::vector<ImportFile>& Files() const override { return files_; }
+
+    const std::vector<std::string>& Directories() const override { return directories_; }
+
+    std::size_t Skipped() const override { return skipped_; }
 
     void Extract(std::span<const ImportExtraction> files, ImportProgress* progress) override {
         ThrowIfImportCancelled(progress);
@@ -166,6 +177,8 @@ private:
     std::unique_ptr<ogplay_7z_archive, decltype(&ogplay_7z_close)> handle_{nullptr, ogplay_7z_close};
     std::vector<ImportFile> files_;
     std::vector<uint32_t> indices_;
+    std::vector<std::string> directories_;
+    std::size_t skipped_{};
 };
 
 }  // namespace

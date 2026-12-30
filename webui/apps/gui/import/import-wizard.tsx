@@ -4,6 +4,7 @@ import { apkTargetTags, archivePreview, describeData, formatBytes, guestPathErro
 import { MountField } from './mount-preview';
 import { gameName, t, uiText } from '../shared/i18n';
 import { has } from '../shared/features';
+import { describeGameData, takesGameData } from '../library/game-data';
 import { Switch } from '../../../packages/ui-kit/switch';
 import { Glyph } from '../../../packages/ui-kit/glyph';
 
@@ -42,6 +43,8 @@ export function ImportWizard({ file, defaultExternal = '', onClose, onImported }
   // in for the APK archive's.
   const [dataPack, setDataPack] = useState<(DataPack & { label: string }) | null>(null);
   const [usePreset, setUsePreset] = useState(true);
+  // Null follows the target: game data is taken unless the target has data of its own.
+  const [gameDataChoice, setGameDataChoice] = useState<boolean | null>(null);
   // Touch layout: data copied so far, and the data pack's details as last folded or unfolded by the user.
   const [percent, setPercent] = useState<number | null>(null);
   const [dataOpen, setDataOpen] = useState<boolean | null>(null);
@@ -86,7 +89,7 @@ export function ImportWizard({ file, defaultExternal = '', onClose, onImported }
       if (!dialog.current?.open) dialog.current?.showModal();
       if (activeJob.current) await rpc('library.job.cancel', { job: activeJob.current });
       activeJob.current = ''; setJob(null); setTarget(null); setExternalGuest('/sdcard'); setGuestEdited(false); setExternalMode('copy');
-      setExtras([]); setDataPack(null); setDataOpen(null); setUsePreset(true);
+      setExtras([]); setDataPack(null); setDataOpen(null); setUsePreset(true); setGameDataChoice(null);
       let initial: ImportJob;
       if (dropped) {
         setStage(t('import.readingDropped'));
@@ -110,7 +113,7 @@ export function ImportWizard({ file, defaultExternal = '', onClose, onImported }
   async function chooseApk(apk: string) {
     await run(async () => {
       if (activeJob.current) await rpc('library.job.cancel', { job: activeJob.current });
-      activeJob.current = ''; setJob(null); setTarget(null); setExtras([]); setDataPack(null); setDataOpen(null); setGuestEdited(false); setUsePreset(true);
+      activeJob.current = ''; setJob(null); setTarget(null); setExtras([]); setDataPack(null); setDataOpen(null); setGuestEdited(false); setUsePreset(true); setGameDataChoice(null);
       setStage(t('import.analyzingPackage'));
       const initial = await rpc<ImportJob>('library.analyze', { path: source, apk });
       activeJob.current = initial.job;
@@ -166,6 +169,9 @@ export function ImportWizard({ file, defaultExternal = '', onClose, onImported }
   const target = targetOverride ?? existing[0]?.installation_id ?? NEW_INSTANCE;
   const replacing = existing.length > 0 && target !== NEW_INSTANCE;
   const preset = summary ? importPreset(summary, replacing ? target : null) : null;
+  // The host gives the picked data pack's game data, else the APK archive's; without a pack only the latter is left.
+  const gameData = dataPack ? dataPack.game_data : summary?.game_data;
+  const useGameData = !!gameData && (gameDataChoice ?? takesGameData(summary!, replacing));
   const canImport = summary && job?.state === 'ready' && !guestError &&
     (!dataPack || !!dataPack.data || extras.length > 0);
   // What the host made of the picked data pack, shown above its mount.
@@ -199,6 +205,11 @@ export function ImportWizard({ file, defaultExternal = '', onClose, onImported }
     <label class="iw-switch"><span><b>{preset.label}</b><small>{t('import.useDevicePreset')}</small></span>
       <Switch on={usePreset} disabled={busy} onChange={setUsePreset} /></label>
   </section>;
+  const gameDataSection = gameData && <section class="iw-data iw-preset">
+    <div class="iw-title"><b>{t('gameData.found')}</b><small>{describeGameData(gameData)}</small></div>
+    <label class="iw-switch"><span><b>{t('gameData.importWithGame')}</b><small>{t(replacing || summary!.saves_kept ? 'gameData.importOverExisting' : 'gameData.importWithGameHint')}</small></span>
+      <Switch on={useGameData} disabled={busy} onChange={setGameDataChoice} /></label>
+  </section>;
   // Arrow keys move between the options and choose as they go, as in any radio group.
   const chooseByArrow = (event: KeyboardEvent) => {
     const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[event.key];
@@ -224,7 +235,7 @@ export function ImportWizard({ file, defaultExternal = '', onClose, onImported }
         : replacing ? {} : { external_guest_dir: '/sdcard' };
       const unpacking = archiveData || dataPack?.kind === 'archive';
       const initial = await rpc<ImportJob>('library.import', { job: activeJob.current, ...(replacing ? { replace: target } : { new_instance: true }),
-        ...(preset && usePreset ? { device_preset: preset.id } : {}), ...params });
+        ...(preset && usePreset ? { device_preset: preset.id } : {}), ...(useGameData ? { game_data: true } : {}), ...params });
       const result = await poll(initial, value => { setStage(importingStage(value, unpacking)); setPercent(importPercent(value)); }); setJob(result);
       if (result.state === 'cancelled') { activeJob.current = ''; setStage(t('import.cancelled')); return; }
       if (result.state !== 'imported' || !result.installation_id) throw new Error(t('import.noResult'));
@@ -307,6 +318,7 @@ export function ImportWizard({ file, defaultExternal = '', onClose, onImported }
             {open && !linking && extrasList(plan, plan.data || archiveData ? 'import.extrasDefault' : 'import.extrasTicked')}
           </> : archive && extrasList(archive, 'import.extrasDefault')}
         </section>
+        {gameDataSection}
         {presetSection}
       </>}
     </div>

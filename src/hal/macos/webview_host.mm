@@ -169,7 +169,9 @@ public:
                            "try{sessionStorage.setItem('ogplay.controls.token','" + std::string(token) + "')}catch(e){}");
     }
     void CloseKeyEditor(std::string_view instance) override { CloseLoopbackWindow(key_editors_, instance); }
-    std::future<std::optional<std::filesystem::path>> PickPath(bool directory, std::string_view title) override {
+
+    std::future<std::optional<std::filesystem::path>> PickPath(bool directory, std::string_view title,
+                                                               std::span<const std::string_view> extensions) override {
         auto promise = std::make_shared<std::promise<std::optional<std::filesystem::path>>>();
         auto result = promise->get_future();
         NSOpenPanel* panel = [NSOpenPanel openPanel];
@@ -180,10 +182,9 @@ public:
         panel.message = Text(title);
         panel.title = Text(title);
         if (!directory) {
-            // APKs and the game archives (ZIP/RAR/7z, .gpk) the library imports.
             NSMutableArray<UTType*>* types = [NSMutableArray array];
-            for (NSString* extension in @[@"apk", @"zip", @"rar", @"7z", @"gpk"])
-                if (UTType* type = [UTType typeWithFilenameExtension:extension]) [types addObject:type];
+            for (const auto extension : extensions)
+                if (UTType* type = [UTType typeWithFilenameExtension:Text(extension)]) [types addObject:type];
             if (types.count) panel.allowedContentTypes = types;
         }
         // The sheet completes asynchronously on the main thread; the RPC callback never blocks.
@@ -193,6 +194,28 @@ public:
         };
         if (NSWindow* owner = Window(view_)) [panel beginSheetModalForWindow:owner completionHandler:done];
         else done([panel runModal]);
+        return result;
+    }
+
+    std::future<std::optional<std::filesystem::path>> SavePath(std::string_view name, std::string_view title) override {
+        auto promise = std::make_shared<std::promise<std::optional<std::filesystem::path>>>();
+        auto result = promise->get_future();
+        NSSavePanel* panel = [NSSavePanel savePanel];
+        panel.nameFieldStringValue = Text(name);
+        panel.canCreateDirectories = YES;
+        panel.message = Text(title);
+        panel.title = Text(title);
+        void (^done)(NSModalResponse) = ^(NSModalResponse response) {
+            if (response != NSModalResponseOK || !panel.URL) {
+                promise->set_value(std::nullopt);
+                return;
+            }
+            promise->set_value(std::filesystem::path(panel.URL.fileSystemRepresentation));
+        };
+        if (NSWindow* owner = Window(view_))
+            [panel beginSheetModalForWindow:owner completionHandler:done];
+        else
+            done([panel runModal]);
         return result;
     }
 

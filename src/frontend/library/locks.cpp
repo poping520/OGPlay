@@ -1,4 +1,5 @@
 #include "locks.h"
+#include "game_data.h"
 #include <chrono>
 #include <thread>
 namespace ogplay::app {
@@ -53,6 +54,9 @@ RunningLease::RunningLease(const std::filesystem::path& root, std::string_view i
     auto library = RequireLibraryLock(root);
     auto running = TryRunningLock(LibraryStore(root), id);
     if (!running) throw LibraryError(LibraryErrorCode::running, "instance_running: game is already running; stop it before launching or removing it");
+    // Before the game opens its storage: a data directory an interrupted import moved away comes back.
+    RecoverGameData(LibraryStore(root).EntriesRoot() /
+                    std::filesystem::path(std::u8string_view(reinterpret_cast<const char8_t*>(id.data()), id.size())));
     impl_ = std::make_unique<Impl>(std::move(*running));
 }
 RunningLease::~RunningLease() = default;

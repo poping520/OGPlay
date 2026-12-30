@@ -19,6 +19,8 @@ export interface LibraryItem {
   /** library/<id>, its storage/ (saves and copied data) and its run/ (last-run log and report). */
   game_directory: string; data_directory: string; log_directory: string;
   last_run: LastRun | null;
+  /** The data from before the last game data import is still kept. */
+  game_data_undo: boolean;
 }
 export interface Library { items: LibraryItem[]; library_root: string }
 /** `library.storage`: bytes on disk (null when not there yet) and where the data pack mounts in the guest. */

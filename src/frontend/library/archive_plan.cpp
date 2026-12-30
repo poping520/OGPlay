@@ -195,6 +195,15 @@ void AppendUtf8(std::string& output, char32_t value) {
 
 ImportSource::~ImportSource() = default;
 
+const std::vector<std::string>& ImportSource::Directories() const {
+    static const std::vector<std::string> none;
+    return none;
+}
+
+std::size_t ImportSource::Skipped() const {
+    return 0;
+}
+
 std::string DecodeArchiveName(std::string_view bytes) {
     if (ValidUtf8(bytes)) return std::string(bytes);
     std::string result;

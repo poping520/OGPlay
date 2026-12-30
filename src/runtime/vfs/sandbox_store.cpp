@@ -805,6 +805,15 @@ std::string SandboxStore::EnsureSerialNumber(const std::span<const std::byte> en
     return impl_->serialno;
 }
 
+void SandboxStore::SetIdentity(const std::optional<std::string>& android_id,
+                               const std::optional<std::string>& serialno) {
+    if ((android_id && !IsAndroidId(*android_id)) || (serialno && !IsAndroidId(*serialno)))
+        throw VfsError(kEinval, "device identity must be 16 lowercase hex digits");
+    if (android_id) impl_->android_id = *android_id;
+    if (serialno) impl_->serialno = *serialno;
+    impl_->WriteIdentity();
+}
+
 std::optional<std::string> SandboxStore::SerialNumber() const {
     if (impl_->serialno.empty()) return std::nullopt;
     return impl_->serialno;

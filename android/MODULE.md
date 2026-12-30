@@ -10,7 +10,8 @@ Android 宿主工程（Gradle 根），只含 Java 外壳和打包配置。C++ �
   `window.rpc`，经 `LauncherBridge` 进入 `libogplay_launcher`。返回键先交给页面的 `ogplay-back` 事件，页面未处理才退出。
   文件与目录用 SAF（`ACTION_OPEN_DOCUMENT` 不限类型 / `ACTION_OPEN_DOCUMENT_TREE`）选取后不复制：文件保持打开
   （只留最近一个）、以 `/proc/self/fd/<n>` 交给原生层；目录登记为 `SafTrees` 句柄，原生导入时列出并逐个打开文件。
-  启动时清掉旧版本留在 cache 的副本。系统不允许选存储根、Download 根及 `Android/data|obb`，需选其下的目录。
+  启动时清掉旧版本留在 cache 的副本。导出文件用 `ACTION_CREATE_DOCUMENT` 询问位置后由 Java 侧写入，写入失败删除未完成的文件。
+  系统不允许选存储根、Download 根及 `Android/data|obb`，需选其下的目录。
   Android 的 webui 构建只有触屏布局：手机锁竖屏，平板（最小宽度 ≥ 600dp）跟随用户旋转、横屏为分栏布局，视口固定设备宽度、不可缩放；API 30+ 全面屏绘制，
   状态栏/导航栏高度经 `__ogplayInsets` 写成 CSS `--safe-top/--safe-bottom`，只有软键盘缩小视图，WebView 不再收到 insets。
   debug 包开启 WebView 远程调试（chrome://inspect）。启动只显示页面自己的闪屏：窗口底色与页面一致，Android 12+ 的

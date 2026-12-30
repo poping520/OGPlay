@@ -1,5 +1,6 @@
 #include "ogplay/app/library.h"
 #include "external_data.h"
+#include "game_data.h"
 #include "locks.h"
 #include "screen_settings.h"
 
@@ -1153,6 +1154,8 @@ void LibraryStore::Remove(const std::string_view key, const bool delete_saves) {
     if (!running)
         throw LibraryError(LibraryErrorCode::running,
                            "instance_running: game is running; stop it before removing this instance", target);
+    // The storage that stays must hold the data an interrupted import set aside.
+    if (!delete_saves) RecoverGameData(target);
     // The library lock prevents another launch while the directory is removed.
     running.reset();
     try {
@@ -1192,12 +1195,15 @@ void LibraryStore::ClearSaves(const std::string_view key) {
     if (!running)
         throw LibraryError(LibraryErrorCode::running,
                            "instance_running: game is running; stop it before clearing its saves", found->directory);
+    RecoverGameData(found->directory);
     const auto storage = LibraryStoragePath(found->directory);
     // A copied data pack is game data, not a save.
     std::vector<std::string> keep;
     if (found->metadata->data_dir) keep.push_back(*found->metadata->data_dir);
     try {
         runtime::SandboxStore::Open(storage, key, found->metadata->package)->Clear(keep);
+        // Cleared data is gone for good, the copy kept for undoing an import included.
+        DiscardGameDataBackup(found->directory);
     } catch (const runtime::VfsError& error) {
         throw LibraryError(LibraryErrorCode::io_error, std::string("cannot clear saves: ") + error.what(), storage);
     }

@@ -22,6 +22,7 @@ UIWindow* ogplay::frontend::CreateIosWindow() {
 namespace fs = std::filesystem;
 using Pick = std::promise<std::optional<fs::path>>;
 using ogplay::frontend::GameExit;
+using ogplay::frontend::GuiPick;
 using ogplay::frontend::LaunchPlan;
 
 @interface OGLauncher : UIViewController <WKURLSchemeHandler, WKScriptMessageHandlerWithReply, WKNavigationDelegate,
@@ -272,8 +273,9 @@ struct Library {
     [self notifyIncoming];
 }
 
-- (void)choose:(BOOL)directory promise:(std::shared_ptr<Pick>)promise {
-    if (!directory && _incoming.count) {
+- (void)choose:(GuiPick)kind promise:(std::shared_ptr<Pick>)promise {
+    // A file another app handed over is a game to import, never game data.
+    if (kind == GuiPick::file && _incoming.count) {
         NSURL* url = _incoming.firstObject;
         [_incoming removeObjectAtIndex:0];
         [_importFiles addObject:url];
@@ -281,9 +283,17 @@ struct Library {
         [self notifyIncoming];
         return;
     }
+    const BOOL directory = kind == GuiPick::directory || kind == GuiPick::game_data_directory;
     auto* picker =
         [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[ directory ? UTTypeFolder : UTTypeData ]
                                                                     asCopy:!directory];
+    picker.delegate = self;
+    _pick = promise;
+    [self presentViewController:picker animated:YES completion:nil];
+}
+
+- (void)save:(NSURL*)file promise:(std::shared_ptr<Pick>)promise {
+    auto* picker = [[UIDocumentPickerViewController alloc] initForExportingURLs:@[ file ] asCopy:YES];
     picker.delegate = self;
     _pick = promise;
     [self presentViewController:picker animated:YES completion:nil];
@@ -321,10 +331,18 @@ struct Library {
         });
     };
     __weak OGLauncher* owner = self;
-    host.pick = [owner](bool directory) {
+    host.pick = [owner](GuiPick kind) {
         auto answer = std::make_shared<Pick>();
         dispatch_async(dispatch_get_main_queue(), ^{
-            [owner choose:directory promise:answer];
+            [owner choose:kind promise:answer];
+        });
+        return answer->get_future();
+    };
+    host.save = [owner](const fs::path& file) {
+        auto answer = std::make_shared<Pick>();
+        NSURL* url = [NSURL fileURLWithFileSystemRepresentation:file.c_str() isDirectory:NO relativeToURL:nil];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [owner save:url promise:answer];
         });
         return answer->get_future();
     };

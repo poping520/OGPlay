@@ -1,5 +1,6 @@
 import { t, type UiText } from '../shared/i18n';
 import { rpc } from '../shared/rpc';
+import type { GameDataCandidate } from '../library/game-data';
 export interface ImportSummary {
   display_name: string; localized_names: Record<string, string>; package: string; version_name: string; version_code: number;
   min_sdk: number | null; target_sdk: number | null; abis: string[]; icon: string;
@@ -10,6 +11,10 @@ export interface ImportSummary {
   existing: ExistingInstance[];
   /** A game archive's contents; null for a plain APK. */
   archive?: ArchiveSummary | null;
+  /** Game data of this package packed with the game (a Titanium Backup, an OGPlay export). */
+  game_data?: GameDataCandidate | null;
+  /** A new copy would take over saves kept from a removed one. */
+  saves_kept?: boolean;
 }
 export interface ExistingInstance {
   installation_id: string; display_name: string; localized_names: Record<string, string>; version_name: string; version_code: number;
@@ -28,7 +33,7 @@ export interface ArchiveData {
 }
 /** A data pack picked apart from the APK: a directory (planned by its package directories; `package` is the one
  *  used, null when the whole directory is taken) or an archive. */
-export interface DataPack extends ArchiveData { kind: 'directory' | 'archive'; package?: string | null }
+export interface DataPack extends ArchiveData { kind: 'directory' | 'archive'; package?: string | null; game_data?: GameDataCandidate | null }
 export interface ImportJob {
   job: string; state: 'uploading' | 'analyzing' | 'ready' | 'importing' | 'imported' | 'cancelled' | 'failed';
   summary?: ImportSummary; installation_id?: string; failure?: UiText;
@@ -87,8 +92,9 @@ export function archivePreview(archive: ArchiveData, extras: string[]): DataDire
 }
 export type Call = <T>(method: string, params?: Record<string, unknown>) => Promise<T>;
 export const pause = () => new Promise<void>(resolve => setTimeout(resolve, 150));
+export type PickKind = 'file' | 'directory' | 'game_data' | 'game_data_directory';
 /** A host pick: `path` goes back to the host, `label` is what to show (a SAF pick's path is only a handle). */
-export async function pickSource(kind: 'file' | 'directory', call: Call = rpc): Promise<{ path: string; label: string } | null> {
+export async function pickSource(kind: PickKind, call: Call = rpc): Promise<{ path: string; label: string } | null> {
   const { dialog } = await call<{ dialog: string }>('dialog.pick', { kind });
   for (;;) {
     const result = await call<{ pending: boolean; path: string | null; label?: string }>('dialog.poll', { dialog });

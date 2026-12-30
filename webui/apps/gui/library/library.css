@@ -263,6 +263,40 @@
 .iw-place .iw-tree li { display: flex; gap: 8px; padding: 2px 0; }
 .iw-place .iw-tree i { flex: none; margin: 0; font-family: var(--code); }
 .iw-place .iw-tree code { min-width: 0; font: inherit; }
+/* game data export and import (game-data-dialog.tsx) */
+.import-wizard .gd-text { margin: 12px 0 0; color: var(--soft); font-size: 13px; font-weight: 500; line-height: 1.6; }
+.import-wizard .gd-text.warn { color: var(--warning); }
+.gd-head img, .gd-letter { flex: none; width: 48px; height: 48px; border-radius: 12px; }
+.gd-letter { display: grid; place-items: center; background: var(--glass2); color: var(--muted); font-size: 20px; font-weight: 900; }
+.gd-head > div:last-child { min-width: 0; }
+.import-wizard .gd-head p { margin: 2px 0 0; overflow: hidden; color: var(--soft); font-size: 13px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.gd-part { display: flex; gap: 14px; flex: none; margin-top: 12px; padding: 16px; border-radius: 16px; background: var(--glass); }
+.gd-part > div { flex: 1; min-width: 0; }
+.gd-part b { color: var(--ink); font-size: 15px; font-weight: 900; line-height: 20px; }
+.import-wizard .gd-part .gd-text { margin-top: 4px; }
+.import-wizard .gd-part .iw-file { margin-top: 4px; }
+.gd-ic { display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: 12px; background: var(--glass2); color: var(--accent); }
+.gd-ic .glyph { width: 21px; height: 21px; }
+.gd-part .gd-links { margin-top: 14px; }
+.import-wizard .gd-part .gd-links button { border: 0; background: var(--glass2); }
+.import-wizard .gd-part .gd-links button:hover:not(:disabled) { background: rgba(255,255,255,.16); }
+.import-wizard .gd-part .gd-links button.danger { background: var(--danger); color: #fff; }
+.gd-text b { display: block; color: var(--ink); font-size: 15px; }
+.gd-text code { display: block; margin: 4px 0; color: var(--accent); overflow-wrap: anywhere; }
+.gd-place { margin: 8px 0 0; color: var(--accent); font: 13px var(--code); overflow-wrap: anywhere; }
+.gd-entries { max-height: 300px; margin: 10px 0 0; padding: 4px 0; overflow-y: auto; border-radius: 14px; background: var(--glass); list-style: none; scrollbar-width: thin; }
+.import-wizard .gd-entries li > * { display: flex; align-items: baseline; gap: 12px; box-sizing: border-box; width: 100%; height: auto; margin: 0; padding: 7px 16px; border: 0; border-radius: 0; background: none; font-size: 13px; text-align: left; }
+.import-wizard .gd-entries li > button { color: var(--accent); }
+.gd-entries code { flex: 1; min-width: 0; font: 13px/20px var(--code); overflow-wrap: anywhere; white-space: normal; }
+.gd-entries small { flex: none; color: var(--soft); font-size: 12px; }
+.gd-path { display: flex; flex-wrap: wrap; align-items: center; margin-top: 10px; font: 13px var(--code); }
+.import-wizard .gd-path button { min-width: 0; height: 32px; margin: 0; padding: 0 4px; border: 0; background: none; color: var(--accent); font: inherit; overflow-wrap: anywhere; white-space: normal; }
+.import-wizard .gd-path button:disabled { opacity: 1; color: var(--ink); }
+.gd-path button + button::before { content: '/'; margin-right: 8px; color: var(--dim); }
+.gd-links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.import-wizard .gd-links button { height: 36px; margin: 0; padding: 0 14px; font-size: 13px; }
+.import-wizard .gd-plain { background: var(--glass); }
+.gd-plain small { display: block; margin-top: 2px; font-weight: 500; }
 /* data copied so far; the short bar runs to and fro until a total is known */
 .iw-bar i { display: block; height: 100%; border-radius: inherit; background: var(--accent); transition: width .15s linear; }
 .iw-bar.busy i { width: 35%; animation: iw-bar 1.2s ease-in-out infinite alternate; }
@@ -271,7 +305,7 @@
 /* the import wizard in a desktop window: title and buttons stay put, the middle scrolls */
 [data-layout="console"] dialog[class="import-wizard"] { width: min(660px, calc(100vw - 48px)); padding: 0; overflow: hidden; }
 [data-layout="console"] dialog[class="import-wizard"][open] { display: flex; flex-direction: column; }
-[data-layout="console"] dialog[class="import-wizard"]:focus { outline: none; }
+[data-layout="console"] dialog[class="import-wizard"]:focus, .import-wizard .iw-body:focus { outline: none; }
 [data-layout="console"] dialog[class="import-wizard"] .iw-head { flex: none; padding: 24px 28px 16px; }
 [data-layout="console"] dialog[class="import-wizard"] .iw-head h2 { margin: 0; }
 [data-layout="console"] dialog[class="import-wizard"] .iw-body { flex: 0 1 auto; min-height: 0; padding: 0 28px 22px; overflow-y: auto; scrollbar-width: thin; }

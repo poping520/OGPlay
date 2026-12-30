@@ -66,7 +66,8 @@
 - `WebViewHost::OpenKeyEditor/CloseKeyEditor`：同上规则的按键设置窗口，仅允许 `/controls/`；
   完整窗口标题由上层传入；十六进制令牌经 `webview_init` 写入页面 sessionStorage，不出现在地址中。
 - `OpenUrlInBrowser`：经 SDL 用默认浏览器打开 http(s) 地址，失败抛出。
-- `WebViewHost::PickPath`：接受上层提供的 UTF-8 标题，返回文件/目录选择 future，取消返回空；原生句柄不跨接口。
+- `WebViewHost::PickPath`：接受上层提供的 UTF-8 标题与文件扩展名，返回文件/目录选择 future，取消返回空；原生句柄不跨接口。
+  `SavePath` 以建议文件名询问保存位置，覆盖已有文件由系统界面确认；写文件由调用方负责。
 - `Clock::SteadyTimestampNs`：宿主诊断采集时刻，steady epoch 纳秒，与 guest ticks 分开。
 - `Clock::UtcTimestamp`：仅宿主元数据使用的 UTC 时间，guest 时间仍为 Clock ticks。
 - `Clock::HostUnixTimeMillis`：宿主 UTC 墙钟毫秒，只在会话开始时读取一次以确定 guest 墙钟原点；

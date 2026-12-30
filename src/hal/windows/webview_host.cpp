@@ -460,11 +460,18 @@ public:
 
     void CloseKeyEditor(std::string_view instance) override { CloseLoopbackWindow(key_editors_, instance); }
 
-    std::future<std::optional<std::filesystem::path>> PickPath(bool directory, std::string_view title) override {
+    std::future<std::optional<std::filesystem::path>> PickPath(bool directory, std::string_view title,
+                                                               std::span<const std::string_view> extensions) override {
         const auto owner = static_cast<HWND>(webview_get_native_handle(view_, WEBVIEW_NATIVE_HANDLE_KIND_UI_WINDOW));
         // A separate STA keeps modal Shell UI out of the WebView message callback.
+        std::wstring name, pattern;
+        for (const auto extension : extensions) {
+            name += (name.empty() ? L"" : L", ") + Wide(extension);
+            pattern += (pattern.empty() ? L"*." : L";*.") + Wide(extension);
+        }
         return std::async(
-            std::launch::async, [owner, directory, title = Wide(title)]() -> std::optional<std::filesystem::path> {
+            std::launch::async,
+            [owner, directory, title = Wide(title), name, pattern]() -> std::optional<std::filesystem::path> {
                 Check(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE));
                 struct Apartment {
                     ~Apartment() { CoUninitialize(); }
@@ -475,25 +482,52 @@ public:
                 Check(dialog->GetOptions(&flags));
                 Check(dialog->SetOptions(flags | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST |
                                          (directory ? FOS_PICKFOLDERS : FOS_FILEMUSTEXIST)));
-                if (!directory) {
-                    const COMDLG_FILTERSPEC filters[]{{L"APK / ZIP / RAR / 7z", L"*.apk;*.zip;*.rar;*.7z;*.gpk"}};
+                if (!directory && !pattern.empty()) {
+                    const COMDLG_FILTERSPEC filters[]{{name.c_str(), pattern.c_str()}};
                     Check(dialog->SetFileTypes(1, filters));
                 }
-                Check(dialog->SetTitle(title.c_str()));
-                const auto result = dialog->Show(owner);
-                if (result == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return std::nullopt;
-                Check(result);
-                Microsoft::WRL::ComPtr<IShellItem> item;
-                Check(dialog->GetResult(&item));
-                PWSTR path{};
-                Check(item->GetDisplayName(SIGDN_FILESYSPATH, &path));
-                const std::filesystem::path selected(path);
-                CoTaskMemFree(path);
-                return selected;
+                return ShowFileDialog(*dialog.Get(), owner, title);
+            });
+    }
+
+    std::future<std::optional<std::filesystem::path>> SavePath(std::string_view name, std::string_view title) override {
+        const auto owner = static_cast<HWND>(webview_get_native_handle(view_, WEBVIEW_NATIVE_HANDLE_KIND_UI_WINDOW));
+        return std::async(
+            std::launch::async,
+            [owner, title = Wide(title), name = Wide(name)]() -> std::optional<std::filesystem::path> {
+                Check(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE));
+                struct Apartment {
+                    ~Apartment() { CoUninitialize(); }
+                } apartment;
+                Microsoft::WRL::ComPtr<IFileSaveDialog> dialog;
+                Check(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)));
+                FILEOPENDIALOGOPTIONS flags{};
+                Check(dialog->GetOptions(&flags));
+                Check(dialog->SetOptions(flags | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_OVERWRITEPROMPT));
+                const COMDLG_FILTERSPEC filters[]{{L"ZIP", L"*.zip"}};
+                Check(dialog->SetFileTypes(1, filters));
+                Check(dialog->SetDefaultExtension(L"zip"));
+                Check(dialog->SetFileName(name.c_str()));
+                return ShowFileDialog(*dialog.Get(), owner, title);
             });
     }
 
 private:
+    static std::optional<std::filesystem::path> ShowFileDialog(IFileDialog& dialog, HWND owner,
+                                                               const std::wstring& title) {
+        Check(dialog.SetTitle(title.c_str()));
+        const auto result = dialog.Show(owner);
+        if (result == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return std::nullopt;
+        Check(result);
+        Microsoft::WRL::ComPtr<IShellItem> item;
+        Check(dialog.GetResult(&item));
+        PWSTR path{};
+        Check(item->GetDisplayName(SIGDN_FILESYSPATH, &path));
+        const std::filesystem::path selected(path);
+        CoTaskMemFree(path);
+        return selected;
+    }
+
     static void Rpc(const char* id, const char* args, void* user) noexcept {
         auto& self = *static_cast<NativeWebView*>(user);
         try {

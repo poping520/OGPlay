@@ -99,15 +99,24 @@ class Launcher;
 // descriptor and copied from it.
 class SafTreeSource final : public app::ImportSource {
 public:
-    SafTreeSource(Launcher& launcher, std::string handle, std::vector<app::ImportFile> files)
-        : launcher_(launcher), handle_(std::move(handle)), files_(std::move(files)) {}
+    struct Listing final {
+        std::vector<app::ImportFile> files;
+        std::vector<std::string> directories;
+    };
+
+    SafTreeSource(Launcher& launcher, std::string handle, Listing listing)
+        : launcher_(launcher), handle_(std::move(handle)), files_(std::move(listing.files)),
+          directories_(std::move(listing.directories)) {}
     const std::vector<app::ImportFile>& Files() const override { return files_; }
+
+    const std::vector<std::string>& Directories() const override { return directories_; }
     void Extract(std::span<const app::ImportExtraction> files, app::ImportProgress* progress) override;
 
 private:
     Launcher& launcher_;
     std::string handle_;
     std::vector<app::ImportFile> files_;
+    std::vector<std::string> directories_;
 };
 
 class Launcher final {
@@ -118,14 +127,15 @@ public:
         const auto bridge_class = env->GetObjectClass(bridge);
         launch_method_ = env->GetMethodID(bridge_class, "launchGame", "([Ljava/lang/String;)V");
         pick_method_ = env->GetMethodID(bridge_class, "pickPath", "(JZ)V");
+        save_method_ = env->GetMethodID(bridge_class, "saveFile", "(J[B)V");
         list_tree_method_ = env->GetMethodID(bridge_class, "listTree", "([B)[B");
         open_tree_file_method_ = env->GetMethodID(bridge_class, "openTreeFile", "([B[B)I");
         resume_method_ = env->GetMethodID(bridge_class, "resumeGame", "()V");
         stop_method_ = env->GetMethodID(bridge_class, "stopGame", "()V");
         open_url_method_ = env->GetMethodID(bridge_class, "openUrl", "(Ljava/lang/String;)V");
         env->DeleteLocalRef(bridge_class);
-        if (!launch_method_ || !pick_method_ || !list_tree_method_ || !open_tree_file_method_ || !resume_method_ ||
-            !stop_method_ || !open_url_method_)
+        if (!launch_method_ || !pick_method_ || !save_method_ || !list_tree_method_ || !open_tree_file_method_ ||
+            !resume_method_ || !stop_method_ || !open_url_method_)
             throw std::runtime_error("LauncherBridge callbacks are missing");
 
         const auto root = app::DefaultLibraryRoot();
@@ -163,7 +173,10 @@ public:
         host.open_directory = [](const std::filesystem::path&) {
             throw frontend::GuiTextError({"host.error.noHostFolders"});
         };
-        host.pick = [this](bool directory) { return Pick(directory); };
+        host.pick = [this](GuiPick kind) {
+            return Pick(kind == GuiPick::directory || kind == GuiPick::game_data_directory);
+        };
+        host.save = [this](const std::filesystem::path& file) { return Save(file); };
         host.label = [this](const std::filesystem::path& path) {
             std::lock_guard lock(picks_mutex_);
             const auto found = labels_.find(PathUtf8(path));
@@ -232,12 +245,17 @@ public:
         return writer.Serialize(events);
     }
 
-    void PickResult(jlong token, std::optional<std::filesystem::path> path, std::string label = {}) {
+    // An answer without a path is a cancelled one, unless failure names what went wrong.
+    void PickResult(jlong token, std::optional<std::filesystem::path> path, std::string label = {},
+                    const char* failure = nullptr) {
         std::lock_guard lock(picks_mutex_);
         if (path && !label.empty()) labels_[PathUtf8(*path)] = std::move(label);
         const auto found = picks_.find(token);
         if (found == picks_.end()) return;
-        found->second.set_value(std::move(path));
+        if (failure)
+            found->second.set_exception(std::make_exception_ptr(frontend::GuiTextError({failure})));
+        else
+            found->second.set_value(std::move(path));
         picks_.erase(found);
     }
 
@@ -272,7 +290,7 @@ private:
         return env;
     }
 
-    std::vector<app::ImportFile> ListTree(const std::string& handle) {
+    SafTreeSource::Listing ListTree(const std::string& handle) {
         JNIEnv* env = AttachedEnv();
         const auto handle_bytes = Bytes(env, handle);
         const auto listing = static_cast<jbyteArray>(env->CallObjectMethod(bridge_, list_tree_method_, handle_bytes));
@@ -284,7 +302,7 @@ private:
         if (!listing) throw frontend::GuiTextError({"host.error.readPickedFolder"});
         const auto text = FromJava(env, listing);
         env->DeleteLocalRef(listing);
-        std::vector<app::ImportFile> files;
+        SafTreeSource::Listing result;
         for (std::size_t start = 0; start < text.size();) {
             const auto end = std::min(text.find('\n', start), text.size());
             const auto line = std::string_view(text).substr(start, end - start);
@@ -293,9 +311,12 @@ private:
             if (tab == std::string_view::npos) continue;
             const auto path = app::NormalizeArchivePath(line.substr(tab + 1));
             if (!path || path->empty()) continue;
-            files.push_back({*path, std::stoull(std::string(line.substr(0, tab)))});
+            if (line.substr(0, tab) == "d")
+                result.directories.push_back(*path);
+            else
+                result.files.push_back({*path, std::stoull(std::string(line.substr(0, tab)))});
         }
-        return files;
+        return result;
     }
 
     struct Tracked final {
@@ -357,8 +378,12 @@ private:
                       {{"installation_id", plan.package}});
     }
 
-    std::future<std::optional<std::filesystem::path>> Pick(bool directory) {
-        std::future<std::optional<std::filesystem::path>> result;
+    using Picked = std::future<std::optional<std::filesystem::path>>;
+
+    // A request the activity answers through nativePickResult under the token given to it.
+    template <class Call>
+    Picked Ask(Call call) {
+        Picked result;
         jlong token{};
         {
             std::lock_guard lock(picks_mutex_);
@@ -366,7 +391,7 @@ private:
             result = picks_[token].get_future();
         }
         JNIEnv* env = Env();
-        env->CallVoidMethod(bridge_, pick_method_, token, static_cast<jboolean>(directory));
+        call(env, token);
         if (env->ExceptionCheck()) {
             env->ExceptionDescribe();
             env->ExceptionClear();
@@ -375,10 +400,26 @@ private:
         return result;
     }
 
+    Picked Pick(bool directory) {
+        return Ask([&](JNIEnv* env, jlong token) {
+            env->CallVoidMethod(bridge_, pick_method_, token, static_cast<jboolean>(directory));
+        });
+    }
+
+    // The activity asks where, then copies the file there; it answers with the document's name.
+    Picked Save(const std::filesystem::path& file) {
+        return Ask([&](JNIEnv* env, jlong token) {
+            const auto path = Bytes(env, PathUtf8(file));
+            env->CallVoidMethod(bridge_, save_method_, token, path);
+            env->DeleteLocalRef(path);
+        });
+    }
+
     JavaVM* vm_{};
     jobject bridge_{};
     jmethodID launch_method_{};
     jmethodID pick_method_{};
+    jmethodID save_method_{};
     jmethodID list_tree_method_{};
     jmethodID open_tree_file_method_{};
     jmethodID resume_method_{};
@@ -475,6 +516,11 @@ JNIEXPORT void JNICALL Java_org_poping520_ogplay_launcher_LauncherBridge_nativeP
     std::optional<std::filesystem::path> picked;
     if (path) picked = Utf8Path(FromJava(env, path));
     FromHandle(handle)->PickResult(token, std::move(picked), label ? FromJava(env, label) : std::string{});
+}
+
+JNIEXPORT void JNICALL Java_org_poping520_ogplay_launcher_LauncherBridge_nativeSaveFailed(JNIEnv*, jclass, jlong handle,
+                                                                                          jlong token) {
+    FromHandle(handle)->PickResult(token, std::nullopt, {}, "host.error.gameDataWrite");
 }
 
 JNIEXPORT void JNICALL Java_org_poping520_ogplay_launcher_LauncherBridge_nativeDestroy(JNIEnv*, jclass,

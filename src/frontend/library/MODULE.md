@@ -139,6 +139,17 @@ Gameloft 早期游戏（包名含 gameloft，不区分大小写）在没有其�
 名与挂载点对应时向上引用，否则把所选目录引用在它自己的位置。CLI `library inspect|import <压缩包> [--apk <成员>]
 [--include <extra>]…` 同源。
 
+游戏数据（`ogplay/app/game_data.h`）：即 `/data/data/<包名>` 整个目录，不判断哪些文件是存档，不含游戏写在 `/sdcard` 的文件。
+导入来源为宿主目录、ZIP/RAR/7z 或 `.tar.gz`（只为钛备份；`archive_tar.cpp` 支持 ustar/GNU 长名/pax，校验 CRC；加密备份与其他格式明确拒绝）。
+链接与特殊文件跳过并计数，空目录保留。根目录只认：`data/data/<包>`、`data/user/<n>/<包>` 之下；以包名命名或（穿过一层包装的）来源顶层，
+且含 `shared_prefs`/`databases`/`app_*`。只有 `files` 的目录不自动采用（与 Android/data 数据包无法区分），由用户逐级指定。
+多个钛备份按文件名取最新；来自其他包名时须显式允许。来源内的备份不计入该压缩包或目录的数据包与 extras（`ExcludeGameData`）。
+导入为整体替换：先解到 `import-staging`（同 SandboxStore 的名称、大小写冲突与配额规则），再换入。原数据连同 identity 留一份在条目
+`data-backup/` 供撤销，至下次导入或 `ClearSaves` 为止；换入过程用 `data-backup.pending/`，中断时由下次 RunningLease、清空、移除或导入先恢复。
+导出为 ZIP：`data/data/<包>/…`（宿主转义名，不含顶层 cache/code_cache/lib）与 `ogplay-data.toml`（schema 1：包名、版本号、
+导出时间、ANDROID_ID、serialno）；无 ZIP64，超过 4 GiB 或 65535 项拒绝。导入 OGPlay 导出时默认同时恢复设备标识，可保留现有标识。
+全部操作持实例运行锁，运行中拒绝。CLI `library export-data|import-data|undo-import-data` 与 `import --with-game-data` 同源。
+
 图标：入库与导入分析按 API19 设备配置将 application icon 引用链解析到最终 drawable，再从 `sdkVersion` ≤ 19 的全部密度变体中选面积最大且可解码的 PNG（跳过 XML、.9.png），
 存方形 RGBA PNG，不放大、超过 kLauncherIconMaxSize（256）才缩小。`RefreshIcons`/CLI `library refresh-icons`
 在库锁内按当前规则从各条目 APK 副本重提 app/icon.png，原子替换，读不出的条目保留原图标。

@@ -45,6 +45,8 @@ constexpr auto kText = std::to_array<Entry>({
     {UiText::tray_quit, {"退出 OGPlay", "Quit OGPlay", "結束 OGPlay", "OGPlay を終了", "OGPlay 종료", "Завершить OGPlay", "Salir de OGPlay", "Encerrar OGPlay", "Quitter OGPlay"}},
     {UiText::pick_data_dir, {"选择游戏数据包目录", "Choose Game Data Folder", "選擇遊戲資料包資料夾", "ゲームデータフォルダを選択", "게임 데이터 폴더 선택", "Выберите папку с данными игры", "Elige la carpeta de datos del juego", "Escolha a pasta de dados do jogo", "Choisir le dossier de données du jeu"}},
     {UiText::pick_apk, {"选择 APK 或游戏压缩包", "Choose an APK or game archive", "選擇 APK 或遊戲壓縮檔", "APK またはゲームのアーカイブを選択", "APK 또는 게임 압축 파일 선택", "Выберите APK или архив с игрой", "Elige un APK o un archivo comprimido del juego", "Escolha um APK ou um arquivo compactado do jogo", "Choisir un APK ou une archive de jeu"}},
+    {UiText::pick_game_data, {"选择游戏数据", "Choose Game Data", "選擇遊戲資料", "ゲームデータを選択", "게임 데이터 선택", "Выберите данные игры", "Elige los datos del juego", "Escolha os dados do jogo", "Choisir les données du jeu"}},
+    {UiText::save_game_data, {"导出游戏数据", "Export Game Data", "匯出遊戲資料", "ゲームデータを書き出す", "게임 데이터 내보내기", "Экспорт данных игры", "Exportar datos del juego", "Exportar dados do jogo", "Exporter les données du jeu"}},
     {UiText::key_editor_window_title, {"OGPlay 按键设置", "OGPlay Key Settings", "OGPlay 按鍵設定", "OGPlay キー設定", "OGPlay 키 설정", "OGPlay — настройка клавиш", "OGPlay: configuración de teclas", "OGPlay – Configuração de teclas", "OGPlay – Configuration des touches"}},
     {UiText::hint_hide, {"隐藏提示", "Hide", "隱藏提示", "ヒントを隠す", "안내 숨기기", "Скрыть", "Ocultar", "Ocultar", "Masquer"}},
     {UiText::hint_key_settings, {"按键设置", "Keys", "按鍵設定", "キー設定", "키 설정", "Клавиши", "Teclas", "Teclas", "Touches"}},

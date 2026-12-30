@@ -186,6 +186,9 @@
 :root[data-layout="phone"] dialog[class="import-wizard"] .iw-fold small { color: var(--soft); font-size: 13px; font-weight: 500; }
 :root[data-layout="phone"] dialog[class="import-wizard"] .iw-fold .glyph { flex: none; width: 20px; height: 20px; color: var(--soft); transition: transform .16s; }
 :root[data-layout="phone"] dialog[class="import-wizard"] .iw-fold[aria-expanded="true"] .glyph { transform: rotate(180deg); }
+/* game data: buttons share the card's width at touch height */
+.gd-head { margin-bottom: 6px; }
+:root[data-layout="phone"] .gd-part .gd-links button { flex: 1; height: 44px; padding: 0 12px; font-size: 14px; }
 .iw-place { padding: 2px 16px 14px; border-top: 1px solid var(--line); }
 .iw-place-head { display: flex; align-items: center; min-height: 40px; color: var(--soft); font-size: 13px; font-weight: 600; }
 :root[data-layout="phone"] dialog[class="import-wizard"] .iw-place-head button { height: 40px; margin: 0 -10px 0 auto; padding: 0 10px; border: 0; background: none; color: var(--accent); font-size: 13px; }

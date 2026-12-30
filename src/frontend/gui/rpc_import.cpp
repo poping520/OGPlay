@@ -2,6 +2,7 @@
 #include "frontend/gui/rpc_error.h"
 #include "ogplay/app/data_hint.h"
 #include "ogplay/app/encoding.h"
+#include "ogplay/app/game_data.h"
 #include <algorithm>
 #include <chrono>
 #include <cctype>
@@ -233,6 +234,11 @@ std::pair<std::filesystem::path, std::string> LinkedDataDirectory(const std::fil
     return {linked, mount};
 }
 
+// A picked directory is planned before its game data is known: true when nothing else is in it.
+bool Empty(const ArchivePlan& plan) {
+    return plan.data.empty() && plan.extras.empty();
+}
+
 template <class T>
 bool Ready(std::future<T>& value) {
     return value.valid() && value.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
@@ -245,6 +251,7 @@ struct Analyzed final {
     std::shared_ptr<ImportSource> archive;
     ArchivePlan plan;
     std::size_t apk{};
+    std::shared_ptr<GameDataSource> game_data;  // a Titanium Backup or the like packed with the game
 };
 
 struct GuiRpcService::ImportState {
@@ -265,6 +272,8 @@ struct GuiRpcService::ImportState {
     ArchivePlan data_plan;
     std::optional<std::filesystem::path> data_directory;
     std::string data_base;
+    // Game data found in the APK's archive, and in the separately picked data pack, which goes first.
+    std::shared_ptr<GameDataSource> game_data, pack_game_data;
     std::future<Analyzed> analyzing;
     std::future<std::string> committing;
     std::shared_ptr<ImportProgress> progress;
@@ -292,7 +301,11 @@ struct GuiRpcService::ImportState {
         data_plan = {};
         data_directory.reset();
         data_base.clear();
+        game_data.reset();
+        pack_game_data.reset();
     }
+
+    const std::shared_ptr<GameDataSource>& GameData() const { return pack_game_data ? pack_game_data : game_data; }
 
     void Update() {
         try {
@@ -302,6 +315,7 @@ struct GuiRpcService::ImportState {
                 archive = std::move(value.archive);
                 plan = std::move(value.plan);
                 apk = value.apk;
+                game_data = std::move(value.game_data);
                 state = "ready";
             }
             // A cancel that arrives after publication loses; the import stands.
@@ -357,7 +371,7 @@ struct GuiRpcService::ImportState {
 };
 
 bool GuiRpcService::ImportBusy() const {
-    return import_ && import_->committing.valid();
+    return (import_ && import_->committing.valid()) || GameDataBusy();
 }
 
 bool GuiRpcService::SettingsBusy() const {
@@ -384,7 +398,7 @@ app::ConsoleResponse GuiRpcService::ImportRequest(std::string_view method, app::
         Fields(params, {"job", "offset", "data"});
     else if (method == "library.import")
         Fields(params, {"job", "external_dir", "external_guest_dir", "external_mode", "new_instance", "replace",
-                        "extras", "device_preset"});
+                        "extras", "device_preset", "game_data"});
     else if (method == "library.job.poll" || method == "library.job.cancel" || method == "library.upload.finish")
         Fields(params, {"job"});
     else
@@ -393,10 +407,17 @@ app::ConsoleResponse GuiRpcService::ImportRequest(std::string_view method, app::
     const auto root = writer.Object(), result = writer.Object();
     if (method == "dialog.pick") {
         const auto kind = String(params, "kind");
-        if (kind != "file" && kind != "directory") throw std::invalid_argument("kind must be file or directory");
+        static const std::map<std::string, GuiPick, std::less<>> kinds{
+            {"file", GuiPick::file},
+            {"directory", GuiPick::directory},
+            {"game_data", GuiPick::game_data},
+            {"game_data_directory", GuiPick::game_data_directory}};
+        const auto pick = kinds.find(kind);
+        if (pick == kinds.end())
+            throw std::invalid_argument("kind must be file, directory, game_data or game_data_directory");
         if (!host_.pick) throw GuiTextError({"host.error.noPicker"});
         if (job.dialog_pending) throw GuiTextError({"host.error.pickerOpen"});
-        job.picking = host_.pick(kind == "directory");
+        job.picking = host_.pick(pick->second);
         job.dialog = std::to_string(++job.serial);
         job.dialog_pending = true;
         job.picked.reset();
@@ -444,6 +465,7 @@ app::ConsoleResponse GuiRpcService::ImportRequest(std::string_view method, app::
         job.data_plan = {};
         job.data_directory.reset();
         job.data_base.clear();
+        job.pack_game_data.reset();
         if (params.Member("path")) {
             const auto path = Path(String(params, "path"));
             const auto& package = job.analysis->manifest.package;
@@ -454,6 +476,14 @@ app::ConsoleResponse GuiRpcService::ImportRequest(std::string_view method, app::
             ArchivePlan plan;
             std::optional<std::string> owner;
             std::string base;
+            std::shared_ptr<GameDataSource> game_data;
+            // Game data in the pack is no part of it; a pack of nothing else belongs to the game's own import.
+            const auto take_game_data = [&] {
+                game_data = GameDataSource::FindAttached(source, package, store_.Root());
+                if (!game_data) return;
+                ExcludeGameData(plan, source->Files(), *game_data);
+                if (Empty(plan)) throw GuiArgumentError({"host.error.gameDataOnly"});
+            };
             if (directory) {
                 // Directories go by the package's own directories inside them, placed by where the directory sits.
                 const auto shown = host_.label ? host_.label(path) : std::string{};
@@ -464,6 +494,7 @@ app::ConsoleResponse GuiRpcService::ImportRequest(std::string_view method, app::
                 if (planned.plan.data.empty() && planned.plan.extras.empty())
                     throw GuiArgumentError({"host.error.dataEmpty"});
                 plan = std::move(planned.plan);
+                take_game_data();
                 if (!planned.package.empty()) owner = std::move(planned.package);
             } else {
                 const auto kind = DetectImportSource(path);
@@ -472,6 +503,7 @@ app::ConsoleResponse GuiRpcService::ImportRequest(std::string_view method, app::
                 source = OpenArchive(path);
                 plan = PlanArchive(source->Files(), package);
                 if (plan.data.empty() && plan.extras.empty()) throw GuiArgumentError({"host.error.archiveNothing"});
+                take_game_data();
             }
             writer.AddString(result, "kind", directory ? "directory" : "archive");
             if (owner)
@@ -479,6 +511,11 @@ app::ConsoleResponse GuiRpcService::ImportRequest(std::string_view method, app::
             else
                 writer.AddNull(result, "package");
             DescribeArchiveData(writer, result, *source, plan);
+            job.pack_game_data = std::move(game_data);
+            if (const auto& attached = job.GameData())
+                writer.Add(result, "game_data", GameDataJson(writer, attached->Candidates().front()));
+            else
+                writer.AddNull(result, "game_data");
             job.data_source = std::move(source);
             job.data_plan = std::move(plan);
             if (directory && !handle) job.data_directory = path;
@@ -493,7 +530,8 @@ app::ConsoleResponse GuiRpcService::ImportRequest(std::string_view method, app::
             if (params.Member("apk")) inner = String(params, "apk");
             job.Reserve(store_.Root());
             const auto snapshot = job.directory / "source.apk";
-            job.analyzing = std::async(std::launch::async, [snapshot, source, inner, analyze = host_.analyze] {
+            job.analyzing = std::async(std::launch::async, [snapshot, source, inner, analyze = host_.analyze,
+                                                            library = store_.Root()] {
                 Analyzed result;
                 const auto kind = DetectImportSource(source);
                 if (kind == ImportSourceKind::unknown) throw GuiArgumentError({"host.error.chooseApkOrArchive"});
@@ -519,7 +557,10 @@ app::ConsoleResponse GuiRpcService::ImportRequest(std::string_view method, app::
                 const ImportExtraction extraction{result.apk, snapshot};
                 archive->Extract(std::span(&extraction, 1), nullptr);
                 result.analysis = analyze(snapshot);
-                result.plan = PlanArchive(files, result.analysis.manifest.package);
+                const auto& package = result.analysis.manifest.package;
+                result.plan = PlanArchive(files, package);
+                result.game_data = GameDataSource::FindAttached(archive, package, library);
+                if (result.game_data) ExcludeGameData(result.plan, files, *result.game_data);
                 result.archive = std::move(archive);
                 return result;
             });
@@ -603,6 +644,12 @@ app::ConsoleResponse GuiRpcService::ImportRequest(std::string_view method, app::
                         job.analysis->device_presets.end())
                         throw std::invalid_argument("device_preset does not suit this APK");
                 }
+                std::shared_ptr<GameDataSource> game_data;
+                if (const auto wanted = params.Member("game_data")) {
+                    if (!wanted->Bool()) throw std::invalid_argument("game_data requires a boolean");
+                    if (*wanted->Bool()) game_data = job.GameData();
+                    if (*wanted->Bool() && !game_data) throw std::invalid_argument("no game data was found");
+                }
                 std::vector<std::string> extras;
                 if (const auto list = params.Member("extras")) {
                     if (!list->IsArray()) throw std::invalid_argument("extras requires an array of names");
@@ -660,16 +707,25 @@ app::ConsoleResponse GuiRpcService::ImportRequest(std::string_view method, app::
                     static_cast<void>(BuildLibraryImport(*job.analysis, std::nullopt, host_.timestamp(), *guest));
                 auto store = store_;
                 job.progress = std::make_shared<ImportProgress>();
-                job.committing =
-                    std::async(std::launch::async, [store, ready, analysis = *job.analysis, external, mode, guest,
-                                                    archive = archive_data ? data_source : nullptr, plan = data_plan,
-                                                    extras, tree, replace, device_preset, data = job.directory / "data",
-                                                    timestamp = host_.timestamp(), progress = job.progress]() mutable {
+                job.committing = std::async(
+                    std::launch::async, [store, ready, analysis = *job.analysis, external, mode, guest,
+                                         archive = archive_data ? data_source : nullptr, plan = data_plan, extras, tree,
+                                         replace, device_preset, game_data, data = job.directory / "data",
+                                         timestamp = host_.timestamp(), progress = job.progress]() mutable {
+                        // Unpacked before the game is added, so an unreadable backup adds nothing.
+                        std::optional<StagedGameData> staged;
+                        if (game_data)
+                            staged.emplace(store.Root(), analysis.manifest.package, *game_data,
+                                           game_data->Candidates().front(), false, nullptr);
                         const auto commit = [&](LibraryImport request) {
                             request.device_preset = device_preset;
-                            if (!replace) return store.Import(request, true, progress.get());
-                            store.Replace(*replace, request, progress.get());
-                            return *replace;
+                            auto id = replace.value_or("");
+                            if (replace)
+                                store.Replace(*replace, request, progress.get());
+                            else
+                                id = store.Import(request, true, progress.get());
+                            if (staged) static_cast<void>(ImportGameData(store, id, std::move(*staged), true));
+                            return id;
                         };
                         if (ready) return commit(*ready);
                         auto source = external;
@@ -795,6 +851,12 @@ app::ConsoleResponse GuiRpcService::ImportRequest(std::string_view method, app::
             } else {
                 writer.AddNull(summary, "archive");
             }
+            if (const auto& attached = job.GameData())
+                writer.Add(summary, "game_data", GameDataJson(writer, attached->Candidates().front()));
+            else
+                writer.AddNull(summary, "game_data");
+            // Saves kept from a removed installation come back with a new one: they are what game data would replace.
+            writer.AddBool(summary, "saves_kept", store_.ReusableInstallationId(analysis.manifest.package).has_value());
             writer.Add(result, "summary", summary);
         }
     }

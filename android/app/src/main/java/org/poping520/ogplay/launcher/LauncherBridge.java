@@ -3,6 +3,7 @@ package org.poping520.ogplay.launcher;
 import android.util.Log;
 import android.webkit.JavascriptInterface;
 
+import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -32,7 +33,10 @@ final class LauncherBridge {
 
         void pickPath(long token, boolean directory);
 
-        /** "size\tpath\n" lines for a picked directory handle; null when unknown or unreadable. */
+        /** Asks where to save a file of the app and copies it there; answered as a pick, or by saveFailed. */
+        void saveFile(long token, File file);
+
+        /** "size\tpath\n" lines, "d\tpath\n" for directories, for a picked directory handle; null when unknown or unreadable. */
         byte[] listTree(String handle);
 
         /** A detached descriptor for one listed file, or -1. */
@@ -91,6 +95,13 @@ final class LauncherBridge {
         });
     }
 
+    /** The file could not be written where the user chose. */
+    void saveFailed(long token) {
+        run(() -> {
+            if (handle != 0) nativeSaveFailed(handle, token);
+        });
+    }
+
     // Work arriving after close (a late picker result, a queued page call) has nobody to answer.
     private void run(Runnable task) {
         try {
@@ -145,6 +156,16 @@ final class LauncherBridge {
         }
     }
 
+    @SuppressWarnings("unused")
+    private void saveFile(long token, byte[] path) {
+        try {
+            host.saveFile(token, new File(new String(path, StandardCharsets.UTF_8)));
+        } catch (RuntimeException error) {
+            Log.e(TAG, "save dialog unavailable", error);
+            saveFailed(token);
+        }
+    }
+
     // Called from native import threads (any thread): a picked directory's listing and files.
     @SuppressWarnings("unused")
     private byte[] listTree(byte[] handle) {
@@ -163,6 +184,8 @@ final class LauncherBridge {
     private static native String nativePoll(long handle);
 
     private static native void nativePickResult(long handle, long token, byte[] path, byte[] label);
+
+    private static native void nativeSaveFailed(long handle, long token);
 
     private static native void nativeDestroy(long handle);
 }

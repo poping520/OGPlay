@@ -109,6 +109,14 @@ struct Emitter : arm64::SimdEmitter {
         BL(To(stubs.leave));
     }
 
+    // An unconditional SVC ends its trace. Unlike BL, ADR leaves the host's return
+    // predictor alone, so that the RET of the stub goes back to C++ as predicted.
+    void LeaveForService(const Instruction& insn) {
+        dw(0x1000005E);  // ADR X30, #8: just past the B, where a BL would leave it
+        block.sites.push_back({Exit::Slow, Here(), 0, 1, insn});
+        B(To(stubs.leave));
+    }
+
     // The stub can branch directly to leave with this BL's LR. On failure
     // the original operands and all flags are intact. Never resume across a hook.
     void LeaveVia(std::uint32_t stub, const Instruction& insn, unsigned refund) {
@@ -469,9 +477,11 @@ struct Emitter : arm64::SimdEmitter {
         const bool up = Bit(w, 23), load = Bit(w, 20);
         auto list = w & 0xFFFF;
         const unsigned size = 4 * std::popcount(list);
+        const bool pre = Bit(w, 24);
         const XReg ptr(cached.reg ? cached.reg : 16);
+        WReg address = base;
         if (!cached.reg) {
-            const auto address = Address(base, Describe(insn).offset);
+            address = Address(base, Describe(insn).offset);
             CheckPage(address, load, size, slow);
             ADD(X16, X16, address.toX());
         }
@@ -494,6 +504,8 @@ struct Emitter : arm64::SimdEmitter {
         if (Bit(w, 21)) {
             if (up)
                 ADD(base, base, size);
+            else if (pre && !cached.reg)
+                MOV(base, address);
             else
                 SUB(base, base, size);
         }
@@ -826,8 +838,9 @@ struct Emitter : arm64::SimdEmitter {
         const WReg base(rn == 15 ? 26 : rn);
         if (rn == 15) MOV(base, insn.pc_operand);
         const XReg ptr(cached.reg ? cached.reg : 16);
+        WReg address = base;
         if (!cached.reg) {
-            const auto address = Address(base, up ? 0 : -int(insn.imm));
+            address = Address(base, up ? 0 : -int(insn.imm));
             CheckPage(address, load, count * 4, slow);
             ADD(X16, X16, address.toX());
         }
@@ -850,6 +863,8 @@ struct Emitter : arm64::SimdEmitter {
         if (Bit(w, 21)) {
             if (up)
                 ADD(base, base, insn.imm);
+            else if (!cached.reg)
+                MOV(base, address);
             else
                 SUB(base, base, insn.imm);
         }
@@ -1059,6 +1074,7 @@ void Emit(Block& block, const Trace& trace, std::span<const FlagRecipe> recipes,
 
     std::array<Cold, kMaxTraceInstructions> cold;
     std::uint64_t pending = 0;
+    bool service = false;
     static_assert(kMaxTraceInstructions <= 64);
     a.SUB(X22, X22, trace.count);
     a.TBNZ(X22, 63, budget);
@@ -1068,6 +1084,7 @@ void Emit(Block& block, const Trace& trace, std::span<const FlagRecipe> recipes,
         const auto w = insn.word;
         const auto cond = w >> 28;
         const auto refund = trace.count - i - 1;
+        service = !refund && w >> 24 == 0xEF && !insn.it_state;
         if (insn.cls == Class::Branch && cond < 14 && !Bit(w, 24) && !refund &&
             insn.target == trace.instructions[0].pc) {
             a.B(static_cast<Cond>(cond), a.To(start));
@@ -1204,6 +1221,10 @@ void Emit(Block& block, const Trace& trace, std::span<const FlagRecipe> recipes,
                 break;
             }
             if (a.Other(insn)) break;
+            if (service) {
+                a.LeaveForService(insn);
+                break;
+            }
             a.mode = Emitter::Mode::Unknown;
             a.ForgetVfp();
             // Consecutive unconditional reference steps need only one round trip.
@@ -1237,7 +1258,7 @@ void Emit(Block& block, const Trace& trace, std::span<const FlagRecipe> recipes,
         }
         a.l(skip);
     }
-    if (trace.fall_through) a.Link(trace.resume_pc);
+    if (trace.fall_through && !service) a.Link(trace.resume_pc);
     a.l(budget);
     a.Leave({Exit::Budget, 0, trace.instructions[0].pc, trace.count});
     for (; pending; pending &= pending - 1) {

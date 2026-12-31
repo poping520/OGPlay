@@ -433,7 +433,9 @@ struct JitCache::Impl final : InstructionSource {
     std::vector<FlagRecipe> recipes;
     std::unique_ptr<const jit::Site*[]> sites;
     static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
-    std::atomic<std::uint64_t> jumps[jit::kJumpCount]{};
+    // Every return probes this table. Unrelated members must not shift it within a cache line,
+    // which alone changes recursive code by 5% on an M1.
+    alignas(128) std::atomic<std::uint64_t> jumps[jit::kJumpCount]{};
 };
 
 struct JitCpu::Impl : Context {

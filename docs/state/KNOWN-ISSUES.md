@@ -11,6 +11,10 @@
   在跨页读、写回调主动设置宿主 FE_INVALID 时，VMRS 和 FPSCR 均读到 3（预期 2），页内路径通过。
   `56929b3d` 回调基线与 Linux 独立读表版本均复现，证据见 `.local/linux-l2/{baseline-fp,tests-with-fp}.log`。
 
+- **Temple Run 1.6.2 启动竞争**（状态：active）：macOS Dynarmic 下启动约 2 秒时偶发 SIGSEGV，30 余次启动中约 8 次。
+  界面线程调用 `nativeActivityIndicatorStyle` 时 Unity 的设置对象尚未创建，`libunity.so+0x3dfae4` 读空指针加 0x78。
+  FastArm JIT 下 20 余次启动未出现，但竞争仍在。未查明原机为何不触发。
+
 <a id="fastarm-performance"></a>
 
 - **FastArm 性能**：M1 Pro 上，P8 相对 P7 的《Wild Blood》国王村和 MC3 第一关帧率分别提高 18.6% 和 5.0%，

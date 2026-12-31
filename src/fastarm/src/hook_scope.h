@@ -3,6 +3,10 @@
 #include "context.h"
 #include "vfp.h"
 
+#if defined(_M_X64) || defined(__x86_64__)
+#include <xmmintrin.h>
+#endif
+
 namespace fastarm {
 
 // Around every call of a Host hook: FPSCR is complete, and the floating-point environment is the embedder's again if the
@@ -43,6 +47,12 @@ public:
         if (value != context.host_fpsr) __asm__ volatile("msr fpsr, %0" : : "r"(context.host_fpsr));
         __asm__ volatile("mrs %0, fpcr" : "=r"(value));
         if (value != context.host_fpcr) __asm__ volatile("msr fpcr, %0" : : "r"(context.host_fpcr));
+#elif defined(_M_X64) || defined(__x86_64__)
+        if (!context.vfp_active) return;
+        context.vfp_active = 0;
+        const auto csr = _mm_getcsr();
+        context.vfp.fpscr |= (csr & 1) | ((csr >> 1) & 0x1E);  // discard DE
+        _mm_setcsr(static_cast<unsigned>(context.host_fpcr));
 #endif
     }
 
@@ -57,6 +67,12 @@ private:
         context.vfp_active = (value & kFpscrRounding) == 0 ? FA_NEON_VISITS + 1 : 1;
         if (value != context.host_fpcr) __asm__ volatile("msr fpcr, %0" : : "r"(value));
         if ((context.host_fpsr & ~std::uint64_t{context.vfp.fpscr}) != 0) __asm__ volatile("msr fpsr, xzr");
+#elif defined(_M_X64) || defined(__x86_64__)
+        if (context.vfp.fpscr & (1U << 24)) return;  // the hook enabled FZ
+        context.host_fpcr = _mm_getcsr();
+        const unsigned mode = context.vfp.fpscr >> 22 & 3;
+        _mm_setcsr(0x1F80 | ((mode & 1) << 14) | ((mode & 2) << 12));
+        context.vfp_active = 1;
 #endif
     }
 

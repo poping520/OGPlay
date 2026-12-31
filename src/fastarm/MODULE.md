@@ -3,7 +3,7 @@
 ## 职责
 
 自研 ARMv7 A32/Thumb-2 执行引擎，可单独构建。解释器支持普通 iOS arm64，macOS arm64 可选择 JIT。
-Windows、Linux 和 macOS x64 可单独构建整数 JIT、解释器、测试和基准。x64 JIT 尚未接入 OGPlay。
+Windows、Linux 和 macOS x64 可单独构建整数与标量 VFP JIT、解释器、测试和基准。x64 JIT 尚未接入 OGPlay。
 OGPlay 的 [cpu 适配器](../cpu/MODULE.md) 在编译期链接所选引擎。
 宿主验证范围见[当前状态](../../docs/state/CURRENT.md)，性能限制见[已知问题](../../docs/state/KNOWN-ISSUES.md#fastarm-performance)。
 
@@ -51,7 +51,7 @@ OGPlay 的 [cpu 适配器](../cpu/MODULE.md) 在编译期链接所选引擎。
   `InvalidateCode` 可在 `Host` 回调内调用，只移除译自该范围的代码，回调返回后的下一条指令即生效。范围按 64 字节块保守扩大；
   客体改写代码而没有报告时，何时看到新代码不作保证。`Map/Unmap` 改变代次、单次回调内超过 16 个范围仍整体清空。
 - `RunResult`：停止原因及陷阱、数据故障的原始编码；SVC 与 BKPT 的立即数在 `svc_immediate`，BKPT 停在指令本身，不计入执行数。
-- `Host`：可选回调，处理 SVC 与没有直接映射的访存，只在慢路径调用，期间 FPCR 是调用 `Run` 时的值。多字写先询问全部未映射的字，都被接受后才写已映射的
+- `Host`：可选回调，处理 SVC 与没有直接映射的访存，只在慢路径调用，期间宿主浮点控制位是调用 `Run` 时的值。多字写先询问全部未映射的字，都被接受后才写已映射的
   内存；回调对被拒绝之前的字所做的事由宿主负责，不会撤销。
   `CpuOptions::register_svc` 可替代完整 SVC 回调，直接借用 16 个寄存器和只读 CPSR。
   PC 已前进且去掉 Thumb 标记，回调内通过借用视图访问寄存器，返回时保持原指令集。

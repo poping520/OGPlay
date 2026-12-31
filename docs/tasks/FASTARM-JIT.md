@@ -33,7 +33,12 @@ exclusive 1.26，call 2.51，svc 1.17，invalidate 0.12。x64 没有汇编执行
 J7-A2 完成（2026-12-31）：x64 整数后端在 Windows（MSVC）上通过全部 JIT 测试，10 份录制逐段一致。Mac 上用 Rosetta 复核了 System V 约定，
 录制、随机加压和 6 线程并发失效均零差异，arm64 译文逐字节不变。Linux 尚未构建或运行。VFP、NEON 和独占访问走参考解释器。
 Windows 上相对 Dynarmic 的耗时：game 0.66，game-wide 0.58，mixed 0.75，call 0.34，svc 2.10，invalidate 0.55。录制译文平均 27.4 字节/条。
-下一步是 J7-A3。J6 游戏验收放到最后，默认后端在此之前保持 Dynarmic。
+J7-A3 完成（2026-12-31）：x64 直接生成字宽 LDREX/STREX，译文压缩为录制平均 22.7 字节/条。Windows 上三个并发程序累计 12 分钟、41 亿条指令零差异，
+独占访问加压计数精确。Linux x64（Ubuntu 24.04，Clang 18，VMware）两项测试与并发加压通过。
+Windows 上相对 Dynarmic 的耗时：game 0.51，game-wide 0.51，mixed 0.73，call 0.25，exclusive 0.21，svc 1.72，invalidate 0.41。
+svc 绝对耗时 11.8 ns，Dynarmic 为 6.9 ns，按 Xenowerk 每帧 1.4 万次计约多 0.07 ms。invalidate 为 16.8 µs，Dynarmic 为 41.3 µs。
+4 线程共享吞吐为单线程的 4.0 倍，每 1 ms 失效一个热函数时下降约 10%。
+下一步是 J7-B1（x64 标量 VFP）。J6 游戏验收放到最后，默认后端在此之前保持 Dynarmic。
 译文复用已有后缀已复核，保留：sky 两份录制热态快 7%～9%，其余持平，代价是 sha1、fib 慢约 10% 和 5%。
 
 ## 开发期验证
@@ -78,6 +83,8 @@ Windows 上相对 Dynarmic 的耗时：game 0.66，game-wide 0.58，mixed 0.75�
   game-wide 生成 1.3 MB，L1 指令缓存为 192 KB，这很可能是它变慢的主因，没有用性能计数器证实。
 - 10 份录制的动态统计：访存占 25%～44%，写标志占 7%～29%，条件执行占 4%～19%，VFP 占 0～29%。
   读写最多的客体寄存器是 r0～r3、r4、r13，其次是 r5、r6，r7～r11 和 r14 多数低于 4%，个别录制的热循环例外。
+- 10 份录制中标量 VFP 数据运算的 FPSCR 控制位全部为 0。NaN 和非规格化操作数、下溢结果合计低于 0.2%。
+  占比最大的是 VMLA、VMUL、VADD、VSUB、VCMP 和 VMOV，单精度为主。只有 probe-play 频繁读写 FPSCR（约每 100 条指令一次）。
 - 《Wild Blood》主线程 99% 的执行分布在约 8 万条不同指令上，Temple Run 约 6.7 万条，Xenowerk 约 2.8 万条。
 - Xenowerk 每帧约 1.4 万次 SVC，FastArm 空回调往返约 13 ns。
 - Temple Run 录制中 93 次 cacheflush 有 79 次只有 4 或 12 字节，整体失效代价很高。
@@ -127,6 +134,8 @@ P3～P8 的采集与录制说明见提交 `ae6228ec6` 中的 `docs/tasks/FASTARM
 12. **后端选择**沿用 `guest_backend.h` 的编译期选定，不做运行时切换。
 13. **x64 最低指令集**为 AVX2、BMI1、BMI2 和 LZCNT，只写一条代码路径，不支持更老的 CPU。创建 JIT 缓存时检测，缺少则明确失败。
     默认后端切换到 JIT 时须在用户文档写明，并在启动时给出提示。
+14. **x64 浮点**：快速路径只处理 FPSCR.FZ 为 0 的情况，用 SSE 计算后检查结果。结果为 NaN，或乘、除、收窄的结果绝对值等于最小规格化数时，
+    整条交给参考解释器。这样 NaN 选择、默认 NaN 符号和舍入前下溢判定都精确。FZ 为 1 时标量 VFP 走参考解释器。
 
 ## 步骤
 
@@ -173,10 +182,13 @@ J2-C（多线程共享、并发失效、按范围失效）已完成。字宽独�
 ### J7 x64 后端与后续优化
 - J7-A1（已完成）：MSVC 移植，共用层去除 4 字节定长假设，Windows 基线。
 - J7-A2（已完成）：x64 整数后端，含访存、分支、链接、返回预测、公共桩和 Windows 可执行内存。Linux 验证移到 J7-A3。
-- J7-A3：字宽独占访问、真实 x64 上的长时间并发加压、Linux 验证与优化。
+- J7-A3（已完成）：字宽独占访问、真实 x64 上的长时间并发加压、Linux 验证与优化。
   判据（Windows，相对 Dynarmic 的耗时）：game 0.60，game-wide 0.50，mixed 0.70，call 0.35，svc 1.20，invalidate 0.40，exclusive 0.70。
   录制译文平均不超过 24 字节/条。svc 若剖析后确实达不到，记录原因，不为此增加进出路径的复杂度。
-- J7-B：标量 VFP 与 NEON。
+  game-wide、mixed、invalidate 各差 0.01～0.03，svc 受现场切换和活动序号的全屏障限制，均未达到。
+- J7-B1：x64 标量 VFP。判据：浮点差分零差异，以参考解释器为准，含累计异常标志。各 VFP bench 不慢于 Dynarmic，整数项不退化。
+- J7-B2：x64 NEON 与录制性能验收。判据：NEON 各项不慢于 Dynarmic，录制热态耗时不超过 Dynarmic 的 65%，冷启动不超过 40%。
+  未决：NEON 固定使用清零模式，SSE 的清零标志与 ARM 不同，精确标志的代价须先评估。
 - J7-C：接入 OGPlay 的 Windows 和 Linux 构建，跑 Probe 3D。
 - x64 补齐 VFP/NEON 并接入 Windows、Linux，判据与 J4～J6 相同。重点核对 NaN 传播与默认 NaN 符号、浮点转整数饱和、
   清零模式和 MXCSR 异常标志。Linux 只在 VMware 内验证，不作为物理机性能数据。

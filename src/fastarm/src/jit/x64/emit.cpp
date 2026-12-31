@@ -1,4 +1,5 @@
 #include "code.h"
+#include "vfp.h"
 
 #include <xbyak/xbyak.h>
 
@@ -34,6 +35,19 @@ Features Cpuid(unsigned leaf) {
 #endif
 }
 
+#ifndef __APPLE__
+bool AvxState() {
+    if (!Bit(Cpuid(1).c, 27)) return false;
+#ifdef _MSC_VER
+    return (_xgetbv(0) & 6) == 6;
+#else
+    unsigned lo, hi;
+    __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
+    return (lo & 6) == 6;
+#endif
+}
+#endif
+
 void CheckCpu() {
     const auto extended = Cpuid(0).a >= 7 ? Cpuid(7).b : 0U;
     const auto amd = Cpuid(0x80000000).a >= 0x80000001 ? Cpuid(0x80000001).c : 0U;
@@ -42,8 +56,23 @@ void CheckCpu() {
     if (!Bit(extended, 3)) missing += " BMI1";
     if (!Bit(extended, 8)) missing += " BMI2";
     if (!Bit(amd, 5)) missing += " LZCNT";
+#ifndef __APPLE__  // Rosetta supports VEX but does not expose XGETBV.
+    if (!AvxState()) missing += " OS AVX state";
+#endif
     if (!missing.empty()) throw std::runtime_error("FastArm JIT missing CPU features:" + missing);
 }
+
+// RIP-relative, shared by all traces. The sign masks are read as 128-bit operands.
+struct Constants {
+    std::uint64_t sign[2] = {0x80000000, 1ULL << 63};
+    std::uint64_t magnitude[2] = {0x7FFFFFFF, (1ULL << 63) - 1};
+    std::uint64_t minimum[2] = {0x00800000, 0x0010000000000000};
+    std::uint64_t lower[2] = {0xBF800000, 0xBFF0000000000000};  // -1
+    std::uint64_t upper[2] = {0x4F800000, 0x41F0000000000000};  // 2^32
+    // CF + 2*ZF indexes greater, less, equal, unordered. Keep both flag encodings.
+    std::uint32_t nzcv[4] = {0x20000000, 0x80000000, 0x60000000, 0x30000000};
+    std::uint16_t canonical[4] = {0x0100, 0x8000, 0x4100, 0x0101};
+};
 
 // Xbyak writes into caller storage, never into executable memory.
 using Scratch = std::array<std::byte, kMaxTraceBytes>;
@@ -176,7 +205,74 @@ struct Assembler : CodeGenerator {
             pop(saved[i]);
         ret();
         Exclusive(stubs);
+        Environment(stubs);
+        stubs.constants = static_cast<unsigned>(getSize());
+        constexpr Constants constants;
+        db(reinterpret_cast<const std::uint8_t*>(&constants), sizeof(constants));
         return stubs;
+    }
+
+    // Only volatile integer temporaries. CF requests reference execution.
+    void Environment(Stubs& stubs) {
+        const auto active = byte[rbx + FA_CTX_VFP_ACTIVE];
+        const auto fpscr = dword[rbx + FA_CTX_FPSCR];
+        const auto flags = dword[rbx + FA_CTX_FPSCR_NZCV];
+        const auto temp = dword[rbx + FA_CTX_HOST_FPSR];
+        Label fail, complete, done;
+        stubs.vfp = static_cast<unsigned>(getSize());
+        mov(edx, fpscr);
+        bt(edx, 24);
+        jc(fail);
+        stmxcsr(ptr[rbx + FA_CTX_HOST_FPCR]);
+        shr(edx, 22);
+        mov(ecx, edx);
+        and_(edx, 1);
+        shl(edx, 14);
+        and_(ecx, 2);
+        shl(ecx, 12);
+        or_(edx, ecx);
+        or_(edx, 0x1F80);  // mask exceptions, DAZ and FTZ off, CF clear
+        mov(temp, edx);
+        ldmxcsr(temp);
+        mov(active, 1);
+        L(fail);
+        ret();
+
+        stubs.vmrs = static_cast<unsigned>(getSize());
+        mov(edx, fpscr);
+        or_(edx, flags);
+        cmp(active, 0);
+        je(complete);
+        stmxcsr(temp);
+        mov(ecx, temp);
+        mov(r11d, ecx);
+        and_(r11d, 1);
+        shr(ecx, 1);
+        and_(ecx, 0x1E);
+        or_(edx, r11d);
+        or_(edx, ecx);
+        L(complete);
+        ret();
+
+        stubs.vmsr = static_cast<unsigned>(getSize());
+        mov(ecx, fpscr);
+        xor_(ecx, edx);
+        test(ecx, kFpscrControl | kFpscrLength | (3U << 20));
+        jz(done);
+        stc();
+        ret();
+        L(done);
+        mov(ecx, edx);
+        and_(edx, 0xF0000000);
+        mov(flags, edx);
+        and_(ecx, kFpscrMask & 0x0FFFFFFF);
+        mov(fpscr, ecx);
+        cmp(active, 0);
+        je(complete);
+        stmxcsr(temp);
+        and_(temp, ~0x3FU);
+        ldmxcsr(temp);
+        ret();
     }
 
     // EDX = address in, word/status out. R11D = desired word. CF requests
@@ -259,12 +355,13 @@ struct Assembler : CodeGenerator {
 };
 
 struct Cold {
-    unsigned alignment = 0, slow = 0, guard = 0;
+    unsigned check = 0, slow = 0, guard = 0;
     unsigned resume = 0, patch = 0;
-    bool unconditional = false, chain = false;
+    unsigned enter = 0;
+    bool unconditional = false, chain = false, redispatch = false;
 
-    // Chained members need no branch. Exclusive calls need no continuation.
-    bool HasSlowSite() const { return slow || resume; }
+    // Chained members need no branch. A failed guard can have no continuation.
+    bool HasSlowSite() const { return enter || slow || resume; }
 };
 
 struct Emitter : Assembler {
@@ -274,7 +371,17 @@ struct Emitter : Assembler {
     Block& block;
     Stubs stubs;
     unsigned start;
-    bool flags_ready = false;
+    bool flags_ready = false, compare_ready = false;
+    bool scalar = false;
+
+    struct View {
+        std::uint64_t words = 0;
+        unsigned age = 0;
+    };
+
+    std::array<View, 5> views{};
+    unsigned age = 0;
+    unsigned pinned = 0;
 
     unsigned Here() const { return start + static_cast<unsigned>(getSize()); }
 
@@ -327,6 +434,18 @@ struct Emitter : Assembler {
     // Arithmetic saves AX without disturbing the next Jcc. CMP AL, -127
     // recreates OF from V without changing AL. SAHF leaves OF alone.
     void Branch(unsigned cond, Label& target, LabelType distance = T_AUTO) {
+        // UCOMIS sets CF, ZF and PF together for unordered. ARM treats
+        // that as VS, LT and LE. Other predicates use canonical AX.
+        if (compare_ready) {
+            switch (cond) {
+            case 6: jp(target, distance); return;
+            case 7: jnp(target, distance); return;
+            case 10: jae(target, distance); return;
+            case 11: jb(target, distance); return;
+            case 12: ja(target, distance); return;
+            case 13: jbe(target, distance); return;
+            }
+        }
         if (!flags_ready) {
             if (ConditionReads(cond) & kFlagV) cmp(al, 0x81);
             if (cond != 6 && cond != 7) sahf();
@@ -773,22 +892,22 @@ struct Emitter : Assembler {
         Write(d, edx);
     }
 
-    // EDX is the wrapped guest address. R11D may hold pending writeback.
+    // The guest address is already wrapped. R11D may hold pending writeback.
     // The page bias in RCX can be used directly with RDX for a single transfer.
-    void CheckPage(bool load, unsigned size, Cold& exit) {
+    void CheckPage(bool load, unsigned size, Cold& exit, Reg32 address) {
         if (size > 4) {
-            mov(ecx, edx);
+            mov(ecx, address);
             and_(ecx, AddressSpace::kPageSize - 1);
             add(ecx, size - 4);
             test(ecx, ~(AddressSpace::kPageSize - 4U));
             jnz(getCurr());
-            exit.alignment = Here() - 4;
+            exit.check = Here() - 4;
         } else if (size > 1) {
-            test(dl, size - 1);
+            test(address.cvt8(), size - 1);
             jnz(getCurr());
-            exit.alignment = Here() - 4;
+            exit.check = Here() - 4;
         }
-        mov(ecx, edx);
+        mov(ecx, address);
         shr(ecx, AddressSpace::kPageBits);
         mov(rcx, ptr[(load ? r12 : r13) + rcx * 8]);
         test(rcx, rcx);
@@ -831,7 +950,7 @@ struct Emitter : Assembler {
         if (Bit(w, 21)) lea(r11d, ptr[rdx + (up ? int(size) : -int(size))]);
         if (up && pre) add(edx, 4);
         if (!up) sub(edx, pre ? size : size - 4);
-        CheckPage(load, size, exit);
+        CheckPage(load, size, exit, edx);
         add(rcx, rdx);
         for (unsigned offset = 0; list; offset += 4) {
             const unsigned r = std::countr_zero(list);
@@ -853,7 +972,7 @@ struct Emitter : Assembler {
             add(edx, Guest(rn));
         else
             add(edx, Slot(rn));
-        CheckPage(true, half ? 2 : 1, exit);
+        CheckPage(true, half ? 2 : 1, exit, edx);
         Transfer(true, 15, rcx + rdx, half ? 2 : 1);
         lea(edx, ptr[rdx * 2 + static_cast<std::int32_t>(insn.pc_operand | 1)]);
     }
@@ -884,7 +1003,7 @@ struct Emitter : Assembler {
         if (count < 2) return 0;
         Read(edx, rn);
         if (low) add(edx, static_cast<unsigned>(low));
-        CheckPage(load, high - low + 4, exit);
+        CheckPage(load, high - low + 4, exit, edx);
         add(rcx, rdx);
         for (unsigned i = 0; i < count; ++i)
             Transfer(load, Bits(insns[i].word, 15, 12), rcx + (offset(insns[i]) - low));
@@ -929,7 +1048,7 @@ struct Emitter : Assembler {
         }
         if (pre && wb) mov(r11d, edx);
         const unsigned size = dual ? 8 : extra ? (Bits(w, 6, 5) == 2 ? 1 : 2) : Bit(w, 22) ? 1 : 4;
-        CheckPage(load, size, exit);
+        CheckPage(load, size, exit, edx);
         if (dual) {
             add(rcx, rdx);
             Transfer(load, rt, rcx);
@@ -943,6 +1062,427 @@ struct Emitter : Assembler {
         if (wb) Write(rn, r11d);
     }
 
+    static bool ReferenceConversion(const VfpFields& f) {
+        return f.op == VfpOp::FromHalf || f.op == VfpOp::ToHalf || f.op == VfpOp::FromFixed || f.op == VfpOp::ToFixed ||
+               (f.op == VfpOp::ToInt && !f.option);
+    }
+
+    static bool NeedsScalar(VfpOp op) {
+        return op != VfpOp::Move && op != VfpOp::Abs && op != VfpOp::Neg && op != VfpOp::Immediate;
+    }
+
+    void Prepare(Cold& exit) {
+        if (scalar) return;
+        // Dominate both arms of a predicate. FZ fails before the predicate,
+        // so ReferenceStep evaluates the original condition in that case.
+        Label ready;
+        cmp(byte[rbx + FA_CTX_VFP_ACTIVE], 0);
+        jne(ready);
+        call(Target(stubs.vfp));
+        jc(getCurr());
+        exit.enter = Here() - 4;
+        L(ready);
+        flags_ready = compare_ready = false;
+        scalar = true;
+    }
+
+    void Forget() {
+        if (age) views = {};
+        age = 0;
+    }
+
+    Address File(unsigned first) const { return ptr[rbx + FA_CTX_VFP + 4 * first]; }
+
+    // XMM0..4 are write-through. Bind all sources before the destination,
+    // so even a change of width may reuse a source register on the last use.
+    Xmm Bind(unsigned first, bool wide, bool read) {
+        const auto mask = std::uint64_t{wide ? 3U : 1U} << first;
+        unsigned oldest = pinned;
+        for (unsigned i = 0; i < views.size(); ++i) {
+            auto& v = views[i];
+            if (v.words == mask) {
+                v.age = ++age;
+                return Xmm(i);
+            }
+            if (v.words & mask) v = {};
+            if (i >= pinned && v.age < views[oldest].age) oldest = i;
+        }
+        views[oldest] = {mask, ++age};
+        const Xmm reg(oldest);
+        if (read) {
+            if (wide)
+                vmovsd(reg, File(first));
+            else
+                vmovss(reg, File(first));
+        }
+        return reg;
+    }
+
+    void Store(unsigned first, bool wide, Xmm reg) {
+        if (wide)
+            vmovsd(File(first), reg);
+        else
+            vmovss(File(first), reg);
+    }
+
+    Address Constant(unsigned offset, bool wide = false) const {
+        return ptr[rip + Target(stubs.constants + offset + (wide ? 8 : 0))];
+    }
+
+    void Compare(const VfpFields& f, bool forward) {
+        const auto d = Bind(f.d, f.wide, true);
+        const auto m = f.op == VfpOp::CompareZero ? xmm5 : Bind(f.m, f.wide, true);
+        if (f.op == VfpOp::CompareZero) vxorps(xmm5, xmm5, xmm5);
+        xor_(ecx, ecx);
+        xor_(edx, edx);
+        if (f.wide) {
+            if (f.option)
+                vcomisd(d, m);
+            else
+                vucomisd(d, m);
+        } else {
+            if (f.option)
+                vcomiss(d, m);
+            else
+                vucomiss(d, m);
+        }
+        setc(cl);
+        setz(dl);
+        lea(ecx, ptr[rcx + rdx * 2]);
+        lea(r11, Constant(offsetof(Constants, nzcv)));
+        mov(edx, ptr[r11 + rcx * 4]);
+        mov(ptr[rbx + FA_CTX_FPSCR_NZCV], edx);
+        if (forward) {
+            constexpr auto delta = offsetof(Constants, canonical) - offsetof(Constants, nzcv);
+            movzx(eax, word[r11 + rcx * 2 + delta]);
+            compare_ready = true;
+        }
+    }
+
+    void VfpFlags() {
+        mov(edx, ptr[rbx + FA_CTX_FPSCR_NZCV]);
+        mov(eax, edx);
+        shr(eax, 16);
+        and_(eax, 0xC000);
+        bt(edx, 29);
+        setc(cl);
+        or_(ah, cl);
+        bt(edx, 28);
+        setc(al);
+    }
+
+    // The guest detects tininess before rounding. At the boundary replay
+    // the whole instruction, even if the rounded product is later added.
+    // UCOMIS sets ZF on unordered too, without raising invalid for a qNaN.
+    void CheckMinimum(Xmm value, bool wide, Xmm scratch) {
+        vandps(scratch, value, Constant(offsetof(Constants, magnitude), wide));
+        const auto minimum = Constant(offsetof(Constants, minimum), wide);
+        if (wide)
+            vucomisd(scratch, minimum);
+        else
+            vucomiss(scratch, minimum);
+        je(getCurr());
+    }
+
+    void CheckNan(Xmm value, bool wide) {
+        if (wide)
+            vucomisd(value, value);
+        else
+            vucomiss(value, value);
+        jp(getCurr());
+    }
+
+    void ToIntValue(const VfpFields& f, Xmm m, Cold& exit) {
+        if (f.is_signed) {
+            if (f.wide)
+                vcvttsd2si(edx, m);
+            else
+                vcvttss2si(edx, m);
+            cmp(edx, 0x80000000);
+            je(getCurr());
+        } else {
+            // Saturation raises IOC instead of IXC. Never speculatively
+            // truncate an out-of-range fraction, even into a 64-bit register.
+            const auto lo = Constant(offsetof(Constants, lower), f.wide);
+            const auto hi = Constant(offsetof(Constants, upper), f.wide);
+            if (f.wide)
+                vucomisd(m, lo);
+            else
+                vucomiss(m, lo);
+            jbe(getCurr());  // includes unordered
+            exit.check = Here() - 4;
+            if (f.wide)
+                vucomisd(m, hi);
+            else
+                vucomiss(m, hi);
+            jae(getCurr());
+        }
+        exit.slow = Here() - 4;
+        if (!f.is_signed) {
+            if (f.wide)
+                vcvttsd2si(rdx, m);
+            else
+                vcvttss2si(rdx, m);
+        }
+        const auto d = Bind(f.d, false, false);
+        vmovd(d, edx);
+        Store(f.d, false, d);
+    }
+
+    void VfpData(const VfpFields& f, Cold& exit) {
+        using enum VfpOp;
+        const bool wide = f.wide;
+        if (f.op == Immediate) {
+            const auto d = Bind(f.d, wide, false);
+            mov(edx, f.immediate);
+            vmovd(d, edx);
+            if (wide) vpsllq(d, d, 32);
+            Store(f.d, wide, d);
+            return;
+        }
+        // Fold an uncached multiplier into the instruction instead of
+        // displacing an accumulator or another live view.
+        const bool multiply = f.op <= VfpOp::Nmul;
+        const auto words = std::uint64_t{wide ? 3U : 1U} << f.m;
+        const bool fold = multiply && f.n != f.m && f.d != f.m &&
+                          std::none_of(views.begin(), views.end(), [words](View v) { return v.words == words; });
+        const auto m = fold ? xmm5 : Bind(f.m, wide && f.op != FromInt, true);
+        if (f.op == ToInt) return ToIntValue(f, m, exit);
+        const auto n = f.op <= Div ? Bind(f.n, wide, true) : m;
+        const bool acc = f.op <= Nmls;
+        const bool out = f.op == ToDouble || (wide && f.op != ToSingle);
+        const auto d = Bind(f.d, out, acc);
+        const auto sign = Constant(offsetof(Constants, sign), wide);
+        switch (f.op) {
+        case Move:
+            if (d != m) vmovaps(d, m);
+            break;
+        case Abs: vandps(d, m, Constant(offsetof(Constants, magnitude), wide)); break;
+        case Neg: vxorps(d, m, sign); break;
+        case FromInt:
+            vmovd(edx, m);
+            vxorps(d, d, d);
+            if (wide) {
+                if (f.is_signed)
+                    vcvtsi2sd(d, d, edx);
+                else
+                    vcvtsi2sd(d, d, rdx);
+            } else {
+                if (f.is_signed)
+                    vcvtsi2ss(d, d, edx);
+                else
+                    vcvtsi2ss(d, d, rdx);
+            }
+            break;
+        case ToDouble: vcvtss2sd(d, m, m); break;
+        case ToSingle: vcvtsd2ss(d, m, m); break;
+        case Sqrt:
+            if (wide)
+                vsqrtsd(d, m, m);
+            else
+                vsqrtss(d, m, m);
+            break;
+        case Div:
+            if (wide)
+                vdivsd(d, n, m);
+            else
+                vdivss(d, n, m);
+            break;
+        case Add:
+            if (wide)
+                vaddsd(d, n, m);
+            else
+                vaddss(d, n, m);
+            break;
+        case Sub:
+            if (wide)
+                vsubsd(d, n, m);
+            else
+                vsubss(d, n, m);
+            break;
+        case Mul:
+        case Nmul:
+        case Mla:
+        case Mls:
+        case Nmla:
+        case Nmls: {
+            const auto product = acc ? xmm5 : d;
+            const auto mem = File(f.m);
+            const Operand& rhs = fold ? static_cast<const Operand&>(mem) : static_cast<const Operand&>(m);
+            if (wide)
+                vmulsd(product, n, rhs);
+            else
+                vmulss(product, n, rhs);
+            if (acc) {
+                // Two roundings. Check the product after its last use, so
+                // the magnitude test can reuse XMM5 without evicting a view.
+                if (f.op == Nmla) vxorps(d, d, sign);
+                const auto left = f.op == Nmls ? product : d;
+                const auto right = f.op == Nmls ? d : product;
+                if (f.op == Mla) {
+                    if (wide)
+                        vaddsd(d, left, right);
+                    else
+                        vaddss(d, left, right);
+                } else {
+                    if (wide)
+                        vsubsd(d, left, right);
+                    else
+                        vsubss(d, left, right);
+                }
+                CheckMinimum(product, wide, xmm5);
+                exit.check = Here() - 4;
+            }
+            break;
+        }
+        default: throw std::logic_error("unexpected scalar VFP operation");
+        }
+        if (NeedsScalar(f.op) && f.op != FromInt) {
+            if (f.op == Mul || f.op == Nmul || f.op == Div || f.op == ToSingle)
+                CheckMinimum(d, out, xmm5);
+            else
+                CheckNan(d, out);
+            exit.slow = Here() - 4;
+            if (f.op == Nmul) vxorps(d, d, sign);
+        }
+        Store(f.d, out, d);
+    }
+
+    void MoveVfp(const Instruction& insn) {
+        const unsigned w = insn.word;
+        const bool pair = insn.cls == Class::VfpMovePair;
+        const unsigned first = pair ? VfpWord(w & 15, Bit(w, 5), Bit(w, 8)) : VfpMoveWord(w);
+        const bool load = Bit(w, 20);
+        for (unsigned i = 0; i <= unsigned(pair); ++i) {
+            const auto r = i ? Bits(w, 19, 16) : Bits(w, 15, 12);
+            const auto reg = Bind(first + i, false, load);
+            const auto core = Fixed(r) ? Guest(r) : edx;
+            if (load) {
+                vmovd(core, reg);
+                Write(r, core);
+            } else {
+                Read(core, r);
+                vmovd(reg, core);
+                Store(first + i, false, reg);
+            }
+        }
+    }
+
+    void VfpTransfer(unsigned first, bool wide, bool load, const RegExp& address) {
+        const auto reg = Bind(first, wide, !load);
+        if (load) {
+            if (wide)
+                vmovsd(reg, ptr[address]);
+            else
+                vmovss(reg, ptr[address]);
+            Store(first, wide, reg);
+        } else if (wide)
+            vmovsd(ptr[address], reg);
+        else
+            vmovss(ptr[address], reg);
+    }
+
+    unsigned VfpSingles(const Trace& trace, unsigned i, Cold& exit) {
+        const auto* group = trace.instructions + i;
+        const auto w = group->word, rn = Bits(w, 19, 16);
+        const bool load = Bit(w, 20), wide = Bit(w, 8);
+        const auto offset = [](const Instruction& insn) { return Bit(insn.word, 23) ? int(insn.imm) : -int(insn.imm); };
+        int low = offset(*group), high = low;
+        unsigned count = 1;
+        if (rn != 15 && w >> 28 == 14 && !group->it_state) {
+            for (; i + count < trace.count; ++count) {
+                const auto& next = group[count];
+                if (next.cls != Class::VfpSingle || next.it_state || next.word >> 28 != 14 ||
+                    Bits(next.word, 19, 16) != rn || Bit(next.word, 20) != load || Bit(next.word, 8) != wide)
+                    break;
+                const int disp = offset(next);
+                if (disp < low) low = disp;
+                if (disp > high) high = disp;
+            }
+        }
+        if (count == 1 && !low && !wide && Fixed(rn)) {
+            const auto base = Guest(rn);
+            CheckPage(load, 4, exit, base);
+            VfpTransfer(VfpWord(Bits(w, 15, 12), Bit(w, 22), false), false, load, rcx + base.cvt64());
+            return 1;
+        }
+        if (rn == 15)
+            mov(edx, group->pc_operand + low);
+        else if (low && Fixed(rn))
+            lea(edx, ptr[Guest(rn).cvt64() + low]);
+        else {
+            Read(edx, rn);
+            if (low) add(edx, static_cast<unsigned>(low));
+        }
+        CheckPage(load, high - low + (wide ? 8 : 4), exit, edx);
+        if (count > 1) add(rcx, rdx);
+        for (unsigned j = 0; j < count; ++j) {
+            const auto op = group[j].word;
+            const auto first = VfpWord(Bits(op, 15, 12), Bit(op, 22), wide);
+            VfpTransfer(first, wide, load, count == 1 ? rcx + rdx : rcx + (offset(group[j]) - low));
+        }
+        return count;
+    }
+
+    void VfpMultiple(const Instruction& insn, Cold& exit) {
+        const auto w = insn.word, rn = Bits(w, 19, 16);
+        const bool load = Bit(w, 20), wide = Bit(w, 8), up = Bit(w, 23);
+        const unsigned first = VfpWord(Bits(w, 15, 12), Bit(w, 22), wide);
+        const unsigned count = (w & 255) & ~unsigned(wide);
+        if (rn == 15)
+            mov(edx, insn.pc_operand);
+        else
+            Read(edx, rn);
+        // Odd D lists adjust the base by one more word than they transfer.
+        if (!up) sub(edx, insn.imm);
+        CheckPage(load, count * 4, exit, edx);
+        add(rcx, rdx);
+        for (unsigned j = 0; j < count; j += wide ? 2 : 1)
+            VfpTransfer(first + j, wide, load, rcx + j * 4);
+        if (Bit(w, 21)) {
+            if (up) add(edx, insn.imm);
+            Write(rn, edx);
+        }
+    }
+
+    // For a local loop with uniform operand width throughout, keep up to
+    // two live-ins in fixed slots. All paths that can drop these bindings
+    // leave the trace. Three other slots suffice for a multiply-add.
+    void LoopInputs(const Trace& trace) {
+        std::uint64_t inputs = 0, written = 0;
+        unsigned width = 0;
+        for (unsigned i = 0; i < trace.count; ++i) {
+            const auto& op = trace.instructions[i];
+            if (op.cls < Class::NeonData && op.cls != Class::Slow && op.cls != Class::Helper &&
+                op.cls != Class::Exclusive)
+                continue;
+            if (op.word >> 28 != 14 ||
+                (op.cls != Class::VfpData && op.cls != Class::VfpSingle && op.cls != Class::VfpCompare))
+                return;
+            const bool wide = Bit(op.word, 8);
+            width |= wide ? 2 : 1;
+            if (width == 3) return;
+            const auto bit = [](unsigned first) { return std::uint64_t{1} << first; };
+            if (op.cls == Class::VfpSingle) {
+                if (Bit(op.word, 20)) written |= bit(VfpWord(Bits(op.word, 15, 12), Bit(op.word, 22), wide));
+                continue;
+            }
+            const auto f = DecodeVfpData(op.word);
+            if (f.op > VfpOp::CompareZero) return;
+            if (f.op <= VfpOp::Div) inputs |= bit(f.n) & ~written;
+            if (f.op != VfpOp::Immediate && f.op != VfpOp::CompareZero) inputs |= bit(f.m) & ~written;
+            if (f.op <= VfpOp::Nmls || op.cls == Class::VfpCompare) inputs |= bit(f.d) & ~written;
+            if (op.cls == Class::VfpData) written |= bit(f.d);
+        }
+        while (inputs && pinned < 2) {
+            const auto carried = inputs & written;
+            const auto first = std::countr_zero(carried ? carried : inputs);
+            Bind(first, width == 2, true);
+            inputs &= ~(std::uint64_t{1} << first);
+            ++pinned;
+        }
+    }
+
     void Generate(const Trace& trace, std::span<const FlagRecipe> recipes) {
         std::array<Cold, kMaxTraceInstructions> cold;
         Cold tail;
@@ -950,7 +1490,10 @@ struct Emitter : Assembler {
         const auto pc = trace.instructions[0].pc;
         Label entry;
         const auto& last = trace.instructions[trace.count - 1];
-        if (last.cls == Class::Branch && last.target == pc && last.word >> 28 < 14) L(entry);
+        if (last.cls == Class::Branch && last.target == pc && last.word >> 28 < 14) {
+            LoopInputs(trace);
+            L(entry);
+        }
         sub(r15, trace.count);
         js(getCurr());
         const unsigned budget = Here() - 4;
@@ -963,9 +1506,15 @@ struct Emitter : Assembler {
                 Branch(cond, entry);
                 continue;
             }
+            VfpFields fp;
+            if (insn.cls == Class::VfpCompare || insn.cls == Class::VfpData) {
+                fp = DecodeVfpData(w);
+                if (!ReferenceConversion(fp) && NeedsScalar(fp.op)) Prepare(exit);
+            }
             Label skip;
-            if (cond < 14) Branch(cond ^ 1, skip, insn.cls == Class::Multiple ? T_NEAR : T_AUTO);
-            flags_ready = false;
+            const bool large = insn.cls == Class::Multiple || insn.cls == Class::VfpMultiple;
+            if (cond < 14) Branch(cond ^ 1, skip, large ? T_NEAR : T_AUTO);
+            flags_ready = compare_ready = false;
             switch (insn.cls) {
             case Class::Branch:
                 if (Bit(w, 24) && !insn.dead_link) Immediate(14, insn.next);
@@ -1000,8 +1549,11 @@ struct Emitter : Assembler {
                 TableBranch(insn, exit);
                 exit.resume = Here();
                 break;
+            case Class::VfpMultiple: VfpMultiple(insn, exit); break;
+            case Class::VfpSingle:
             case Class::Single:
-                if (const auto count = Words(trace, i, exit)) {
+                if (const auto count =
+                        insn.cls == Class::VfpSingle ? VfpSingles(trace, i, exit) : Words(trace, i, exit)) {
                     for (unsigned n = 0; n < count; ++n) {
                         cold[i + n].resume = Here();
                         cold[i + n].chain = n + 1 < count;
@@ -1019,6 +1571,35 @@ struct Emitter : Assembler {
             case Class::MultiplyLong:
             case Class::HalfMultiply:
             case Class::HighMultiply: Multiply(insn); break;
+            case Class::VfpMove:
+            case Class::VfpMovePair: MoveVfp(insn); break;
+            case Class::VfpFlags: VfpFlags(); break;
+            case Class::VfpCompare: {
+                const bool forward = cond == 14 && refund && trace.instructions[i + 1].cls == Class::VfpFlags &&
+                                     trace.instructions[i + 1].word >> 28 == 14;
+                Compare(fp, forward);
+                if (forward) ++i;
+                break;
+            }
+            case Class::VfpControl: {
+                const auto rt = Bits(w, 15, 12);
+                if (Bit(w, 20)) {
+                    call(Target(stubs.vmrs));
+                    Write(rt, edx);
+                } else {
+                    Read(edx, rt);
+                    call(Target(stubs.vmsr));
+                    jc(getCurr());
+                    exit.slow = Here() - 4;
+                }
+                break;
+            }
+            case Class::VfpData:
+                if (!ReferenceConversion(fp)) {
+                    VfpData(fp, exit);
+                    break;
+                }
+                [[fallthrough]];
             default:
                 if (WordExclusive(insn)) {
                     const bool load = Bit(w, 20);
@@ -1037,6 +1618,8 @@ struct Emitter : Assembler {
                     Other(insn);
                     break;
                 }
+                Forget();
+                scalar = false;
                 exit.unconditional = cond == 14 && !insn.it_state && !insn.it;
                 if (i && cold[i - 1].unconditional && exit.unconditional)
                     cold[i - 1].chain = true;
@@ -1047,6 +1630,10 @@ struct Emitter : Assembler {
                 exit.resume = Here();
                 break;
             }
+            // A hook can change the register file or enable FZ. Keep
+            // SlowNext for earlier members, redispatch after the last one.
+            if (IsTransfer(insn.cls) && (scalar || age)) cold[i].redispatch = true;
+            if (cond < 14 && IsVfp(insn.cls)) Forget();
             if (insn.flow == Flow::Return) {
                 cmp(edx, insn.target);
                 jne(getCurr());
@@ -1057,7 +1644,7 @@ struct Emitter : Assembler {
                 Stub(stubs.indirect);
             }
             if (cond < 14 || insn.cls == Class::CompareBranch) L(skip);
-            if (cond < 14) flags_ready = false;
+            if (cond < 14) flags_ready = compare_ready = false;
         }
         if (trace.fall_through) Link(tail, trace.resume_pc == pc);
         first_site = Here();
@@ -1079,14 +1666,21 @@ struct Emitter : Assembler {
             auto& exit = cold[i];
             const auto& insn = trace.instructions[i];
             emit_link(exit, insn.target);
-            if (!exit.HasSlowSite() && insn.flow != Flow::Return) continue;
-            Site site{exit.chain ? Exit::SlowNext : Exit::Slow, 0, exit.resume, trace.count - i, insn};
+            // A compare or integer conversion may need a recipe only
+            // when it is the first user of the floating-point environment.
+            if (!exit.HasSlowSite() && insn.flow != Flow::Return) {
+                if (insn.stale_flags) recipes = recipes.subspan(1);
+                continue;
+            }
+            Site site{exit.chain ? Exit::SlowNext : Exit::Slow, 0, exit.redispatch ? 0U : exit.resume, trace.count - i,
+                      insn};
             if (insn.stale_flags) {
                 site.recipe = recipes.front();
                 recipes = recipes.subspan(1);
             }
             if (exit.HasSlowSite()) {
-                Resolve(exit.alignment);
+                Resolve(exit.enter);
+                Resolve(exit.check);
                 Resolve(exit.slow);
                 Leave(site);
             }
@@ -1107,7 +1701,8 @@ struct Emitter : Assembler {
     static bool Reference(const Instruction& insn) {
         const auto cls = insn.cls;
         return cls == Class::Slow || cls == Class::Helper || (cls == Class::Exclusive && !WordExclusive(insn)) ||
-               cls >= Class::NeonData;
+               (cls >= Class::NeonData && cls <= Class::NeonMemory) ||
+               (cls == Class::VfpData && ReferenceConversion(DecodeVfpData(insn.word)));
     }
 };
 
@@ -1129,7 +1724,12 @@ std::vector<FlagRecipe> Analyze(Trace& trace) {
     for (unsigned i = 0; i < trace.count; ++i) {
         auto& cls = trace.instructions[i].cls;
         original[i] = cls;
+        // Like VLDR these have no core writes, are not pure for LR
+        // elimination, and can expose the pre-instruction NZCV on exit.
         if (Emitter::Reference(trace.instructions[i])) cls = Class::Slow;
+        else if (cls == Class::VfpCompare ||
+                 (cls == Class::VfpData && Emitter::NeedsScalar(DecodeVfpData(trace.instructions[i].word).op)))
+            cls = Class::VfpSingle;
     }
     FindDeadLinks(trace);
     std::vector<FlagRecipe> recipes;

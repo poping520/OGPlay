@@ -9,7 +9,7 @@ namespace fastarm::jit {
 
 inline constexpr std::size_t kMinCodeBytes = 1024;
 inline constexpr std::size_t kMaxCodeBytes = 128U << 20;
-inline constexpr std::size_t kMaxTraceBytes = 32U << 10;
+inline constexpr std::size_t kMaxTraceBytes = 48U << 10;  // 64 full VFP lists, including write-through stores
 inline constexpr std::size_t kCodeAlignment = 4;
 
 constexpr std::size_t SimpleTraceBytes(std::size_t count) {
@@ -27,6 +27,10 @@ struct Stubs {
     std::uint32_t indirect;
     std::uint32_t ldrex;
     std::uint32_t strex;
+    std::uint32_t vfp;
+    std::uint32_t vmrs;
+    std::uint32_t vmsr;
+    std::uint32_t constants;
 };
 
 // Each logical site is backed by at least MOV CL, imm8 + JMP rel8. Shared tails consume no slots.

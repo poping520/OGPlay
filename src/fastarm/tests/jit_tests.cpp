@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <atomic>
 #include <barrier>
+#include <bit>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -283,7 +284,7 @@ void FloatingEnvironment() {
     cpu.Vfp().fpscr = 0x00800000;
     const auto result = cpu.Run(100);
     Check(result.reason == StopReason::SupervisorCall && result.executed == 7 && cpu.State().regs[0] == 42 &&
-              cpu.Vfp().regs[8] == 1 && cpu.Vfp().fpscr == 0 && cpu.Stats().slow_executions == (kX64 ? 7 : 3),
+              cpu.Vfp().regs[8] == 1 && cpu.Vfp().fpscr == 0 && cpu.Stats().slow_executions == (kX64 ? 4 : 3),
           "SVC mode change");
     Check(Fpcr() == hooks.control && Fpsr() == hooks.status, "host environment after Run");
 }
@@ -332,6 +333,126 @@ void ConversionFaultFlags() {
     }
 }
 
+// Exercise both sides of the x64 result checks with known bit patterns.
+// The SVC is the only unconditional reference step.
+void ScalarVfp() {
+    Image image;
+    auto code = AllocateCode(1 << 20);
+    JitCache cache(image.memory, *code);
+    JitCpu jit(cache);
+    Cpu ref(image.memory, nullptr, {.backend = Backend::Reference});
+    const auto run = [&](VfpState fp, bool replay, unsigned retired = 3) {
+        CpuState state{};
+        state.regs[15] = kCodeBase;
+        state.cpsr = 0xC8000010;
+        ref.State() = jit.State() = state;
+        ref.Vfp() = jit.Vfp() = fp;
+        const auto before = jit.Stats().slow_executions;
+        const auto control = Fpcr(), status = Fpsr();
+        const auto a = ref.Run(32), b = jit.Run(32);
+        Check(Same(a, b) && b.executed == retired && b.reason == StopReason::SupervisorCall &&
+                  ref.State().regs == jit.State().regs && ref.State().cpsr == jit.State().cpsr &&
+                  Same(ref.Vfp(), jit.Vfp()) && Fpcr() == control && Fpsr() == status,
+              "scalar VFP result and environment");
+        Check(jit.Stats().slow_executions == before + 1 + (kX64 && replay), "scalar VFP execution path");
+    };
+    const auto program = [&](unsigned word) {
+        image.code = {word, 0xEEF13A10, 0xEF000000};  // VMRS r3, FPSCR
+        cache.InvalidateCode(GuestAddress{kCodeBase}, 4);
+    };
+    const auto put = [](VfpState& fp, unsigned at, std::uint64_t value) {
+        fp.regs[at] = static_cast<unsigned>(value);
+        fp.regs[at + 1] = static_cast<unsigned>(value >> 32);
+    };
+    for (unsigned word : {0xEE210A02U, 0xEE010A02U, 0xEE810A02U, 0xEE210B02U, 0xEE010B02U, 0xEE810B02U, 0xEEB70BC2U}) {
+        program(word);
+        const bool narrow = word == 0xEEB70BC2, wide = word & 0x100;
+        const bool divide = (word & 0x00F00000) == 0x00800000;
+        for (unsigned sign : {0U, 1U}) {
+            for (unsigned mode = 0; mode < 4; ++mode) {
+                VfpState fp{};
+                fp.fpscr = mode << 22;
+                const auto negative = std::uint64_t{sign} << (wide ? 63 : 31);
+                if (narrow) {
+                    put(fp, 4, negative | 0x380FFFFFE0000000ULL);
+                } else {
+                    put(fp, 2, negative | (wide ? 0x001FFFFFFFFFFFFFULL : 0x00FFFFFFU));
+                    put(fp, 4,
+                        wide ? (divide ? 0x4000000000000000ULL : 0x3FE0000000000000ULL)
+                             : (divide ? 0x40000000U : 0x3F000000U));
+                    if ((word & 0x00F00000) == 0) put(fp, 0, wide ? 0x3FF0000000000000ULL : 0x3F800000U);
+                }
+                run(fp, mode == 0 || mode == 1 + sign);
+                Check(jit.Vfp().fpscr == (fp.fpscr | 0x18) && jit.State().regs[3] == jit.Vfp().fpscr,
+                      "tininess before rounding: UFC and IXC");
+            }
+        }
+    }
+    for (unsigned dn : {0U, 1U << 25}) {
+        VfpState fp{};
+        fp.fpscr = dn;
+        program(0xEE310A02);  // VADD s0,s2,s4
+        fp.regs[2] = 0x7FC01234;
+        fp.regs[4] = 0xFF801234;
+        run(fp, true);
+        Check(jit.Vfp().regs[0] == (dn ? 0x7FC00000 : 0xFFC01234), "signalling NaN priority");
+        fp.regs[2] = 0x7F800000;
+        fp.regs[4] = 0xFF800000;
+        run(fp, true);
+        Check(jit.Vfp().regs[0] == 0x7FC00000, "positive default NaN");
+    }
+    program(0xEEBC0BC2);  // VCVT.U32.F64 s0,d2
+    for (double input : {-0.5, -1.5, 4294967295.5, 4294967296.5}) {
+        VfpState fp{};
+        put(fp, 4, std::bit_cast<std::uint64_t>(input));
+        const bool invalid = input <= -1 || input >= 4294967296.0;
+        run(fp, invalid);
+        Check(jit.Vfp().fpscr == (invalid ? 1U : 16U), "unsigned invalid versus inexact");
+    }
+    for (unsigned compare : {0xEEB40A41U, 0xEEB40AC1U}) {
+        for (unsigned cond = 0; cond < 14; ++cond) {
+            image.code = {compare, 0xEEF1FA10, (cond << 28) | 0x03A01001, 0xEF000000};
+            cache.InvalidateCode(GuestAddress{kCodeBase}, 16);
+            for (unsigned arg : {0xBF800000U, 0U, 0x3F800000U, 0x7FC00001U, 0xFF800001U}) {
+                VfpState fp{};
+                fp.regs[0] = arg;
+                run(fp, false, 4);
+            }
+        }
+    }
+    image.code = {0xEE810A02,  // vdiv s0,s2,s4
+                  0xEEF13A10,  // vmrs r3,fpscr
+                  0xEEE10A10,  // vmsr fpscr,r0 (clear exceptions)
+                  0xEEF14A10,  // vmrs r4,fpscr
+                  0xEF000000};
+    cache.InvalidateCode(GuestAddress{kCodeBase}, 20);
+    VfpState div{};
+    div.regs[2] = 0x3F800000;
+    div.fpscr = 0x68000010;
+    run(div, false, 5);
+    Check(jit.State().regs[3] == 0x68000012 && jit.State().regs[4] == 0 && jit.Vfp().fpscr == 0,
+          "VMRS merges and VMSR clears active exceptions");
+
+    if (kX64) {
+        // The second CMP kills the first on success. NaN forces a new
+        // trace starting at the faulting LDR, with no recipe for that CMP.
+        image.code = {0xE3500001, 0xEE310A02, 0xE5941000, 0xE3500000, 0xEF000000};
+        cache.InvalidateCode(GuestAddress{kCodeBase}, 20);
+        jit.State() = {};
+        jit.State().regs[15] = kCodeBase;
+        jit.State().regs[0] = 0x80000000;
+        jit.State().cpsr = 0xC8000010;
+        jit.Vfp() = {};
+        jit.Vfp().regs[2] = 0x7FC00123;
+        const auto before = jit.Stats();
+        const auto result = jit.Run(10);
+        Check(result.reason == StopReason::MemoryFault && result.executed == 2 && result.instruction == image.code[2] &&
+                  jit.State().regs[15] == kCodeBase + 8 && jit.State().cpsr == 0x38000010 &&
+                  jit.Stats().traces == before.traces + 2 && jit.Stats().slow_executions == before.slow_executions + 2,
+              "NZCV on NaN redispatch before fault");
+    }
+}
+
 void VfpResume() {
     Image image;
     auto code = AllocateCode(16384);
@@ -347,7 +468,7 @@ void VfpResume() {
     const auto result = cpu.Run(100);
     const auto& regs = cpu.Vfp().regs;
     Check(result.reason == StopReason::SupervisorCall && result.executed == 5 && regs[4] == 0x3F800000 &&
-              regs[5] == 0x40000000 && regs[6] == 0x40000000 && cpu.Stats().slow_executions == (kX64 ? 5 : 2),
+              regs[5] == 0x40000000 && regs[6] == 0x40000000 && cpu.Stats().slow_executions == 2,
           "S/D overlap after slow VFP");
 }
 
@@ -381,7 +502,7 @@ void VfpTransfers() {
                           "VFP transfer fault state");
                 } else {
                     Check(result.reason == StopReason::SupervisorCall && result.executed == (multiple ? 2 : 3) &&
-                              cpu.Stats().slow_executions == slow + (kX64 ? result.executed : 1) &&
+                              cpu.Stats().slow_executions == slow + 1 &&
                               regs[4] == kDataBase + offset + (multiple ? 16 : 0),
                           "word-aligned VFP transfer path");
                 }
@@ -530,7 +651,7 @@ void NeonInstructions() {
                         op == Ext || (op >= Dup && op <= BicImm) || op == Shll || op == Rev)
                         Check(slow == (kX64 ? 2 : 1), "NEON data");
                 } else if (w == 0xEEF13A10 || w == 0xEEE14A10)
-                    Check(slow == (kX64 ? 2 : 1), "VFP control");
+                    Check(slow == 1, "VFP control");
                 else if (w == 0xE1992F9F || w == 0xE1891F92)
                     Check(slow == 1, "word exclusive");
             }
@@ -617,7 +738,8 @@ void SimdStatus() {
                       Fpsr() == host_status,
                   "NEON flags, signed zero and VMSR replacement");
             if (change != 0x10000U)
-                Check(cpu.Stats().slow_executions == before + (kX64 ? 6 : 1 + (change != 0)), "VMSR control guard");
+                Check(cpu.Stats().slow_executions == before + 1 + (change != 0) + (kX64 ? 1 + ((mode >> 24) & 1) : 0),
+                      "VMSR control guard");
         }
     }
 }
@@ -1231,6 +1353,7 @@ int main(int argc, char** argv) {
     fastarm::test::PredictedReturn();
     fastarm::test::Report("JIT multiple transfers and predicted returns passed");
     fastarm::test::FloatingEnvironment();
+    fastarm::test::ScalarVfp();
     fastarm::test::VfpResume();
     fastarm::test::ConversionFaultFlags();
     fastarm::test::VfpTransfers();

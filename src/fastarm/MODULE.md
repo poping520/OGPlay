@@ -3,7 +3,7 @@
 ## 职责
 
 自研 ARMv7 A32/Thumb-2 执行引擎，可单独构建。解释器支持普通 iOS arm64，macOS arm64 可选择 JIT。
-Windows x64 支持以 MSVC 单独构建参考解释器、解释器、测试和基准，尚未启用 JIT 或接入 OGPlay。
+Windows、Linux 和 macOS x64 可单独构建整数 JIT、解释器、测试和基准。x64 JIT 尚未接入 OGPlay。
 OGPlay 的 [cpu 适配器](../cpu/MODULE.md) 在编译期链接所选引擎。
 宿主验证范围见[当前状态](../../docs/state/CURRENT.md)，性能限制见[已知问题](../../docs/state/KNOWN-ISSUES.md#fastarm-performance)。
 
@@ -14,7 +14,7 @@ OGPlay 的 [cpu 适配器](../cpu/MODULE.md) 在编译期链接所选引擎。
 | `include/fastarm/` | — | 公共 API，各执行引擎共用 |
 | `src/` | `fastarm_core` | 译码、trace 收集与分析、指令语义（参考解释器、VFP、NEON）、地址空间、执行现场 |
 | `src/interpreter/` | `fastarm` | `Cpu` 与解释器，契约见[解释器](src/interpreter/MODULE.md) |
-| `src/jit/` | `fastarm_jit` | `JitCache`、`JitCpu` 与 arm64 代码生成，契约见 [JIT](src/jit/MODULE.md) |
+| `src/jit/` | `fastarm_jit` | `JitCache`、`JitCpu` 与 arm64、x64 代码生成，契约见 [JIT](src/jit/MODULE.md) |
 
 - 使用者链接所选引擎，各引擎均带入 `fastarm_core`。
 - 依赖只能由执行引擎指向 `fastarm_core`。后者没有执行引擎目录的包含路径，引擎之间也不互相包含内部头文件。
@@ -24,7 +24,7 @@ OGPlay 的 [cpu 适配器](../cpu/MODULE.md) 在编译期链接所选引擎。
 
 ## 边界
 
-- 库代码使用 C++20 标准库，arm64 JIT 额外私有包含 oaknut 头文件；不链接 OGPlay、Dynarmic 或宿主平台框架。`bench/ios` 只用 UIKit 显示报告，
+- 库代码使用 C++20 标准库，JIT 额外私有包含 oaknut（arm64）或 Xbyak（x64）头文件；不链接 OGPlay、Dynarmic 或宿主平台框架。`bench/ios` 只用 UIKit 显示报告，
   `tests/dynarmic_oracle.cpp` 是可选对照，二者都不进入库。
 - `fastarm_core` 和 `fastarm` 不申请可执行内存，不在运行时生成宿主指令。
 - 支持范围：ARMv7-A 用户态整数指令的 A32、T16、T32 编码，含 DSP、饱和、并行整数（Q、GE）、位操作、IT 块、APSR 读写、
@@ -91,7 +91,7 @@ OGPlay 的 [cpu 适配器](../cpu/MODULE.md) 在编译期链接所选引擎。
 cmake -S src/fastarm -B build/fastarm -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build/fastarm
 ```
 
-- `fastarm_jit_tests`：macOS arm64 下的 JIT 随机整数差分、SVC 和共享缓存验证，计时列见 [JIT](src/jit/MODULE.md)。
+- `fastarm_jit_tests`：arm64 与 x64 的 JIT 随机差分、SVC 和共享缓存验证，计时列见 [JIT](src/jit/MODULE.md)。
 - `fastarm_tests`：接口契约，以及各执行核与参考解释器的随机程序差分（寄存器、标志、浮点状态、内存、故障、退休数、任意预算切分）；
   另测局部改写、NEON 随机序列、宿主环境恢复、结构访存故障和多 CPU 并发独占提交。
 - `fastarm_dynarmic_oracle <程序数> <单指令数>`：参考解释器与 Dynarmic 差分，浮点程序逐条锁步；另逐条核对全部 16 位编码和随机 32 位 Thumb 编码，需 `-DFASTARM_DYNARMIC_BUILD=<含 Dynarmic 的 OGPlay 构建目录>`。

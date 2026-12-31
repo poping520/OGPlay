@@ -1,4 +1,5 @@
 #include "fastarm/code_memory.h"
+#include "../page_buffer.h"
 #include "random_neon.h"
 #include "random_program.h"
 
@@ -14,6 +15,9 @@
 #include <string>
 #include <thread>
 #include <vector>
+#if defined(_M_X64) || defined(__x86_64__)
+#include <xmmintrin.h>
+#endif
 
 namespace fastarm::test {
 namespace {
@@ -30,8 +34,11 @@ void Check(bool ok, const char* message) {
 template <std::size_t CodeWords = 1024>
 struct Image {
     AddressSpace memory;
-    alignas(4096) std::array<std::uint32_t, CodeWords> code{};
-    alignas(4096) std::array<std::uint32_t, kDataSize / 4> data{};
+    using Code = std::array<std::uint32_t, CodeWords>;
+    using Data = std::array<std::uint32_t, kDataSize / 4>;
+    PageBuffer code_pages = AllocatePages(sizeof(Code)), data_pages = AllocatePages(sizeof(Data));
+    Code& code = *std::construct_at(reinterpret_cast<Code*>(code_pages.get()));
+    Data& data = *std::construct_at(reinterpret_cast<Data*>(data_pages.get()));
 
     Image() {
         Check(memory.Map(GuestAddress{kCodeBase}, code.data(), sizeof(code), Permission::Read | Permission::Execute),
@@ -211,6 +218,18 @@ void SingleInstructions(unsigned rounds, unsigned first_seed) {
     Report(std::to_string(3ULL * slots * rounds) + " single-instruction runs, 0 differences");
 }
 
+#if defined(_M_X64) || defined(__x86_64__)
+constexpr bool kX64 = true;
+
+std::uint64_t Fpcr() {
+    return _mm_getcsr() & ~0x3FU;
+}
+
+std::uint64_t Fpsr() {
+    return _mm_getcsr() & 0x3FU;
+}
+#else
+constexpr bool kX64 = false;
 std::uint64_t Fpcr() {
     std::uint64_t value;
     __asm__ volatile("mrs %0, fpcr" : "=r"(value));
@@ -222,6 +241,7 @@ std::uint64_t Fpsr() {
     __asm__ volatile("mrs %0, fpsr" : "=r"(value));
     return value;
 }
+#endif
 
 void FloatingEnvironment() {
     Image image;
@@ -263,7 +283,7 @@ void FloatingEnvironment() {
     cpu.Vfp().fpscr = 0x00800000;
     const auto result = cpu.Run(100);
     Check(result.reason == StopReason::SupervisorCall && result.executed == 7 && cpu.State().regs[0] == 42 &&
-              cpu.Vfp().regs[8] == 1 && cpu.Vfp().fpscr == 0 && cpu.Stats().slow_executions == 3,
+              cpu.Vfp().regs[8] == 1 && cpu.Vfp().fpscr == 0 && cpu.Stats().slow_executions == (kX64 ? 7 : 3),
           "SVC mode change");
     Check(Fpcr() == hooks.control && Fpsr() == hooks.status, "host environment after Run");
 }
@@ -327,7 +347,7 @@ void VfpResume() {
     const auto result = cpu.Run(100);
     const auto& regs = cpu.Vfp().regs;
     Check(result.reason == StopReason::SupervisorCall && result.executed == 5 && regs[4] == 0x3F800000 &&
-              regs[5] == 0x40000000 && regs[6] == 0x40000000 && cpu.Stats().slow_executions == 2,
+              regs[5] == 0x40000000 && regs[6] == 0x40000000 && cpu.Stats().slow_executions == (kX64 ? 5 : 2),
           "S/D overlap after slow VFP");
 }
 
@@ -361,7 +381,7 @@ void VfpTransfers() {
                           "VFP transfer fault state");
                 } else {
                     Check(result.reason == StopReason::SupervisorCall && result.executed == (multiple ? 2 : 3) &&
-                              cpu.Stats().slow_executions == slow + 1 &&
+                              cpu.Stats().slow_executions == slow + (kX64 ? result.executed : 1) &&
                               regs[4] == kDataBase + offset + (multiple ? 16 : 0),
                           "word-aligned VFP transfer path");
                 }
@@ -413,7 +433,7 @@ struct SimdFixture {
         jit.InvalidateCode(GuestAddress{kCodeBase}, count * 4);
     }
 
-    unsigned Run(bool thumb, unsigned offset, unsigned base, std::uint32_t word) {
+    std::uint64_t Run(bool thumb, unsigned offset, unsigned base, std::uint32_t word) {
         CpuState state;
         for (auto& r : state.regs)
             r = random.Next();
@@ -481,7 +501,7 @@ void NeonInstructions() {
 
     for (bool thumb : {false, true}) {
         for (unsigned begin = 0; begin < words.size(); begin += 512) {
-            const unsigned count = std::min<unsigned>(512, words.size() - begin);
+            const unsigned count = static_cast<unsigned>(std::min<std::size_t>(512, words.size() - begin));
             for (unsigned i = 0; i < count; ++i) {
                 auto w = words[begin + i];
                 if (thumb && w == 0xE1992F9F) w = 0xE8592F00;
@@ -494,11 +514,11 @@ void NeonInstructions() {
                 const auto w = words[begin + i];
                 const auto slow = fixture.Run(thumb, i * 2, kDataBase, w);
                 if (begin + i >= memory_begin) {
-                    Check(slow == 1, "direct NEON transfer");
+                    Check(slow == (kX64 ? 2 : 1), "NEON transfer");
                     NeonTransfer t;
                     DecodeNeonTransfer(w, t);
                     const auto odd = fixture.Run(thumb, i * 2, kDataBase + 1, w);
-                    if (t.alignment == 1) Check(odd == 1, "unaligned NEON transfer");
+                    if (t.alignment == 1) Check(odd == (kX64 ? 2 : 1), "unaligned NEON transfer");
                     fixture.Run(thumb, i * 2, kDataBase + 4095, w);
                     fixture.Run(thumb, i * 2, kDataBase + kDataSize - 1, w);
                 } else if ((w >> 25) == 0x79) {
@@ -508,9 +528,9 @@ void NeonInstructions() {
                         (op >= Add && op <= Mul) || (op >= PAdd && op <= Mlal) || op == Mlsl || op == Mull ||
                         op == PadDL || op == PadAL || (op >= Shr && op <= Sli) || (op >= Swp && op <= MovN) ||
                         op == Ext || (op >= Dup && op <= BicImm) || op == Shll || op == Rev)
-                        Check(slow == 1, "direct NEON data");
+                        Check(slow == (kX64 ? 2 : 1), "NEON data");
                 } else if (w == 0xEEF13A10 || w == 0xEEE14A10 || w == 0xE1992F9F || w == 0xE1891F92)
-                    Check(slow == 1, "direct control or exclusive");
+                    Check(slow == (kX64 ? 2 : 1), "control or exclusive");
             }
         }
     }
@@ -595,7 +615,7 @@ void SimdStatus() {
                       Fpsr() == host_status,
                   "NEON flags, signed zero and VMSR replacement");
             if (change != 0x10000U)
-                Check(cpu.Stats().slow_executions == before + 1 + (change != 0), "VMSR control guard");
+                Check(cpu.Stats().slow_executions == before + (kX64 ? 6 : 1 + (change != 0)), "VMSR control guard");
         }
     }
 }
@@ -631,7 +651,9 @@ void ConcurrentExclusive(bool mixed) {
                 ok[i] = run(ref);
             } else {
                 JitCpu jit(cache);
-                ok[i] = run(jit) && jit.Stats().slow_executions <= 1;
+                const bool completed = run(jit);
+                const auto slow = jit.Stats().slow_executions;
+                ok[i] = completed && (kX64 ? slow >= 2 * iterations : slow <= 1);
             }
         });
     }
@@ -649,7 +671,7 @@ void ExclusiveReservation() {
     JitCpu cpu(cache);
     Cpu peer(image.memory, nullptr, {.backend = Backend::Reference});
     // A self-loop gives the first Run an exact one-trace budget. Follow it
-    // with a separate STREX entry so both halves execute in generated code.
+    // with a separate STREX entry so both halves enter the JIT.
     image.code = {0xE1902F9F, 0xEAFFFFFD, 0xE1801F92, 0xEF000000, 0xF57FF01F, 0xE1801F92, 0xEF000000};
     auto& r = cpu.State().regs;
     for (unsigned i = 0; i < 6; ++i) {
@@ -673,7 +695,8 @@ void ExclusiveReservation() {
         const auto old = image.data[0];
         const bool success = i == 0 || i == 5;
         Check(cpu.Run(10).reason == StopReason::SupervisorCall && r[1] == !success &&
-                  image.data[0] == (success ? old + 7 : old) && cpu.Stats().slow_executions == slow + 1,
+                  image.data[0] == (success ? old + 7 : old) &&
+                  cpu.Stats().slow_executions == slow + (kX64 ? (i == 5 ? 2 : 3) : 1),
               "STREX reservation");
     }
     // T32 word offset, nonzero NZCV and both misaligned fault directions.
@@ -684,7 +707,7 @@ void ExclusiveReservation() {
     r[15] = kCodeBase;
     const auto before = cpu.Stats().slow_executions;
     Check(cpu.Run(10).executed == 3 && r[2] == 123 && !r[1] && cpu.State().cpsr == 0xB0000030 &&
-              cpu.Stats().slow_executions == before + 1,
+              cpu.Stats().slow_executions == before + (kX64 ? 3 : 1),
           "T32 exclusive offset");
     for (unsigned i = 0; i < 2; ++i) {
         r[0] = kDataBase + 1;
@@ -695,6 +718,63 @@ void ExclusiveReservation() {
                   fault.fault_access == (i ? AccessType::Write : AccessType::Read) && r == saved,
               "unaligned exclusive");
     }
+}
+
+// Keep the shifter carry, both arithmetic polarities and a conditional
+// flag writer observable across a join. Include nonzero high count bytes.
+void ShiftAndCarry() {
+    Image image;
+    auto code = AllocateCode(16384);
+    JitCache cache(image.memory, *code);
+    JitCpu jit(cache);
+    Cpu ref(image.memory, nullptr, {.backend = Backend::Reference});
+    for (unsigned type = 0; type < 4; ++type) {
+        image.code = {0xE1B07110 | (type << 5),  // movs r7, r0, <shift> r1
+                      0xE0B38004,                // adcs r8, r3, r4
+                      0x80D85004,                // sbcshi r5, r8, r4
+                      0x90A86004,                // adcls r6, r8, r4
+                      0xE0D32004,                // sbcs r2, r3, r4
+                      0x80A22004,                // adchi r2, r2, r4
+                      0xEF000000};
+        jit.InvalidateCode(GuestAddress{kCodeBase}, sizeof(image.code));
+        for (auto count : {0U, 1U, 31U, 32U, 33U, 64U, 255U, 256U, 287U}) {
+            for (auto x : {0U, 1U, 0x80000000U, 0xFFFFFFFFU}) {
+                CpuState s{};
+                s.regs[0] = 0x80000003;
+                s.regs[1] = count;
+                s.regs[3] = x;
+                s.regs[4] = 0x80000000;
+                s.regs[15] = kCodeBase;
+                s.cpsr = 0x180F0010 | ((x & 1) << 29);
+                ref.State() = jit.State() = s;
+                const auto before = jit.Stats().slow_executions;
+                const auto expected = ref.Run(16);
+                const auto result = jit.Run(16);
+                Check(Same(expected, result) && result.executed == 7 && ref.State().regs == jit.State().regs &&
+                          ref.State().cpsr == jit.State().cpsr && jit.Stats().slow_executions == before + 1,
+                      "shift carry and conditional arithmetic");
+            }
+        }
+    }
+}
+
+void WrappedAddress() {
+    Image image;
+    auto code = AllocateCode(4096);
+    JitCache cache(image.memory, *code);
+    JitCpu cpu(cache);
+    image.code = {0xE7B9B00A,  // ldr r11, [r9, r10]!
+                  0xE589B004,  // str r11, [r9, #4]
+                  0xEF000000};
+    image.data[0] = 0x12345678;
+    auto& r = cpu.State().regs;
+    r[9] = 0xFFFFFFFC;
+    r[10] = kDataBase + 4;
+    r[15] = kCodeBase;
+    const auto result = cpu.Run(16);
+    Check(result.reason == StopReason::SupervisorCall && result.executed == 3 && r[9] == kDataBase &&
+              r[11] == image.data[0] && image.data[1] == image.data[0] && cpu.Stats().slow_executions == 1,
+          "32-bit indexed address wrap and writeback");
 }
 
 void MultipleTransfers() {
@@ -1009,7 +1089,7 @@ void ConcurrentMapping() {
     Check(image.memory.Map(GuestAddress{kCodeBase}, image.data.data(), 4096, Permission::Read | Permission::Execute),
           "remap code");
     std::barrier start(4);
-    std::atomic<unsigned> valid{0}, resets{0};
+    std::atomic<std::uint64_t> valid{0}, resets{0};
     std::vector<std::thread> workers;
     for (unsigned i = 0; i < 4; ++i) {
         workers.emplace_back([&] {
@@ -1057,6 +1137,8 @@ int main(int argc, char** argv) {
     const unsigned rounds = argc > 1 ? std::stoul(argv[1]) : 128;
     const unsigned seed = argc > 2 ? std::stoul(argv[2]) : 1;
     fastarm::test::Check(argc <= 3 && rounds, "usage: fastarm_jit_tests [rounds [first_seed]]");
+    fastarm::test::ShiftAndCarry();
+    fastarm::test::WrappedAddress();
     fastarm::test::MultipleTransfers();
     fastarm::test::PredictedReturn();
     fastarm::test::Report("JIT multiple transfers and predicted returns passed");

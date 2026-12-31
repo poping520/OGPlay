@@ -11,9 +11,9 @@
 namespace fastarm {
 namespace {
 
-class AndroidCode final : public CodeMemory {
+class LinuxCode final : public CodeMemory {
 public:
-    explicit AndroidCode(std::size_t size) : size_(size) {
+    explicit LinuxCode(std::size_t size) : size_(size) {
         const std::size_t page = getpagesize();
         if (size > SIZE_MAX - (page - 1)) throw std::system_error(EOVERFLOW, std::generic_category(), "JIT allocation");
         mapped_ = (size + page - 1) / page * page;
@@ -44,10 +44,10 @@ public:
         execute_ = static_cast<std::byte*>(rx);
     }
 
-    AndroidCode(const AndroidCode&) = delete;
-    AndroidCode& operator=(const AndroidCode&) = delete;
+    LinuxCode(const LinuxCode&) = delete;
+    LinuxCode& operator=(const LinuxCode&) = delete;
 
-    ~AndroidCode() override {
+    ~LinuxCode() override {
         munmap(execute_, mapped_);
         munmap(write_, mapped_);
     }
@@ -73,7 +73,7 @@ private:
 }  // namespace
 
 std::unique_ptr<CodeMemory> AllocateCode(std::size_t size) {
-    return std::make_unique<AndroidCode>(size);
+    return std::make_unique<LinuxCode>(size);
 }
 
 }  // namespace fastarm

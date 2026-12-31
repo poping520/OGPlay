@@ -51,10 +51,6 @@ constexpr std::size_t NextSlowIndex(std::size_t offset) {
 }
 
 // Replace the entire BL with B. The patch field must be aligned for a single atomic store.
-constexpr std::uint32_t PatchOffset(std::uint32_t site) {
-    return site;
-}
-
 std::uint32_t PatchValue(std::uint32_t site, std::uint32_t target);
 
 inline void SynchronizeInstructions() {

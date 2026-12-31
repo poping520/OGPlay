@@ -27,6 +27,9 @@ struct Site {
     std::uint32_t refund;
     Instruction instruction{};
     FlagRecipe recipe{};
+    std::uint32_t patch = 0;  // separate hot displacement, or zero for an in-place branch
+
+    std::uint32_t PatchOffset() const { return patch ? patch : offset; }
 };
 
 struct Block {
@@ -34,7 +37,7 @@ struct Block {
     std::vector<Site> sites;
 };
 
-// Returns the address following the exit call, or zero on an indirect miss (target in regs[15]).
+// Returns a site address (arm64: following the exit call), or zero on an indirect miss (target in regs[15]).
 using Enter = const std::byte* (*)(Context*, const std::byte*, const std::byte*, const void*);
 std::vector<FlagRecipe> Analyze(Trace& trace);
 Stubs EmitStubs(CodeBuffer& code);

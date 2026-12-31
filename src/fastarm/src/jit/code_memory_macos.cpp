@@ -29,10 +29,16 @@ public:
 
     std::size_t Size() const noexcept override { return size_; }
 
-    void BeginWrite() noexcept override { pthread_jit_write_protect_np(0); }
+    void BeginWrite() noexcept override {
+#if !defined(__x86_64__)
+        pthread_jit_write_protect_np(0);
+#endif
+    }
 
     void EndWrite(std::size_t offset, std::size_t size) noexcept override {
+#if !defined(__x86_64__)
         pthread_jit_write_protect_np(1);
+#endif
         sys_icache_invalidate(data_ + offset, size);
     }
 

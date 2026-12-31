@@ -123,10 +123,11 @@ struct JitCache::Impl final : InstructionSource {
         if (buffer.Bytes().size() >= code.Size()) throw std::invalid_argument("JIT stubs exceed buffer");
         Publish(buffer.Bytes());
         header = used;
-        region_count = std::clamp<std::size_t>((code.Size() - header) / (32U << 10), 2, regions.size());
+        region_count = static_cast<std::uint32_t>(
+            std::clamp<std::size_t>((code.Size() - header) / (32U << 10), 2, regions.size()));
         // In a minimal buffer keep enough space for a full trace of simple instructions.
         if (code.Size() - header < 2 * jit::SimpleTraceBytes(kMaxTraceInstructions)) region_count = 1;
-        region_size = (code.Size() - header) / region_count;
+        region_size = static_cast<std::uint32_t>((code.Size() - header) / region_count);
         region_size -= region_size % jit::kCodeAlignment;
         ClearJumps();
     }
@@ -173,7 +174,7 @@ struct JitCache::Impl final : InstructionSource {
         code.BeginWrite();
         std::memcpy(code.WriteAddress() + used, bytes.data(), bytes.size());
         code.EndWrite(used, bytes.size());
-        used += bytes.size();
+        used += static_cast<std::uint32_t>(bytes.size());
     }
 
     std::uint32_t Patch(std::uint32_t offset, std::uint32_t word) {
@@ -223,8 +224,7 @@ struct JitCache::Impl final : InstructionSource {
             if (site.exit != jit::Exit::Link) continue;
             const auto dst = entries.find(site.resume);
             if (dst != entries.end())
-                std::erase_if(dst->second->incoming,
-                              [&](Incoming in) { return in.offset == jit::PatchOffset(site.offset); });
+                std::erase_if(dst->second->incoming, [&](Incoming in) { return in.offset == site.PatchOffset(); });
         }
         for (auto in : record.incoming)
             Patch(in.offset, in.original);
@@ -349,7 +349,7 @@ struct JitCache::Impl final : InstructionSource {
     std::uint32_t Probe(std::uint32_t pc, Visitor& visitor) const {
         visitor.Enter(epoch, code_change);
         const auto hit = jumps[jit::JumpIndex(pc)].load(std::memory_order_acquire);
-        if (static_cast<std::uint32_t>(hit) == pc) return hit >> 32;
+        if (static_cast<std::uint32_t>(hit) == pc) return static_cast<std::uint32_t>(hit >> 32);
         visitor.Leave();
         return 0;
     }
@@ -377,10 +377,9 @@ struct JitCache::Impl final : InstructionSource {
         // which can itself detach the source or reuse its address.
         if (link && source_epoch == serial) {
             auto& incoming = dst->incoming;
-            const auto offset = jit::PatchOffset(link);
-            if (std::none_of(incoming.begin(), incoming.end(), [&](Incoming in) { return in.offset == offset; })) {
-                incoming.push_back({offset, 0});
-                incoming.back().original = Patch(offset, jit::PatchValue(link, dst->entry));
+            if (std::none_of(incoming.begin(), incoming.end(), [&](Incoming in) { return in.offset == link; })) {
+                incoming.push_back({link, 0});
+                incoming.back().original = Patch(link, jit::PatchValue(link, dst->entry));
             }
         }
         visitor.Enter(epoch, code_change);
@@ -435,7 +434,7 @@ struct JitCpu::Impl : Context {
     void Import() {
         std::copy(state.regs.begin(), state.regs.end(), regs);
         const bool thumb = state.cpsr & kThumb;
-        regs[15] = (regs[15] & ~1U) | thumb;
+        regs[15] = (regs[15] & ~1U) | unsigned(thumb);
         nzcv = state.cpsr & ~(thumb ? kThumb : kThumb | kItMask);
     }
 
@@ -584,7 +583,7 @@ struct JitCpu::Impl : Context {
                 tail = true;
             } else if (site.exit == jit::Exit::Link) {
                 regs[15] = site.resume;
-                link = site.offset;
+                link = site.PatchOffset();
                 ++stats.link_exits;
             } else if (site.exit == jit::Exit::Guard) {
                 if (site.instruction.stale_flags) RecoverFlags(site.recipe, regs, nzcv);

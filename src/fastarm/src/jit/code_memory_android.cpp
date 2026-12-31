@@ -40,8 +40,8 @@ public:
             munmap(rw, mapped_);
             throw std::system_error(error, std::generic_category(), "mmap(fastarm-jit RX)");
         }
-        write_ = static_cast<std::uint32_t*>(rw);
-        execute_ = static_cast<std::uint32_t*>(rx);
+        write_ = static_cast<std::byte*>(rw);
+        execute_ = static_cast<std::byte*>(rx);
     }
 
     AndroidCode(const AndroidCode&) = delete;
@@ -52,9 +52,9 @@ public:
         munmap(write_, mapped_);
     }
 
-    std::uint32_t* WriteAddress() noexcept override { return write_; }
+    std::byte* WriteAddress() noexcept override { return write_; }
 
-    const std::uint32_t* ExecuteAddress() const noexcept override { return execute_; }
+    const std::byte* ExecuteAddress() const noexcept override { return execute_; }
 
     std::size_t Size() const noexcept override { return size_; }
 
@@ -67,7 +67,7 @@ public:
 
 private:
     std::size_t size_, mapped_;
-    std::uint32_t *write_, *execute_;
+    std::byte *write_, *execute_;
 };
 
 }  // namespace

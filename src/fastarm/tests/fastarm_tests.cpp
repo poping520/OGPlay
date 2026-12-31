@@ -1,4 +1,5 @@
 #include "fastarm/cpu.h"
+#include "../page_buffer.h"
 #include "kernels.h"
 #include "neon.h"
 #include "random_neon.h"
@@ -50,16 +51,9 @@ std::string Hex(std::uint32_t value) {
 constexpr std::size_t kCodeSize = 0x4000;
 
 struct Pages {
-    explicit Pages(std::size_t size)
-        : data(static_cast<std::uint8_t*>(std::aligned_alloc(AddressSpace::kPageSize, size))), size(size) {
-        std::memset(data, 0, size);
-    }
+    explicit Pages(std::size_t bytes) : storage(AllocatePages(bytes)), data(storage.get()), size(bytes) {}
 
-    ~Pages() { std::free(data); }
-
-    Pages(const Pages&) = delete;
-    Pages& operator=(const Pages&) = delete;
-
+    PageBuffer storage;
     std::uint8_t* data;
     std::size_t size;
 };
@@ -343,6 +337,13 @@ void VfpContractTests(Backend backend) {
         Check(vfp.fpscr == (0x60C00000 | kInexact) && machine.cpu.State().cpsr >> 28 == 6, name + "flags after a hook");
         Check(std::fegetround() == FE_UPWARD, name + "host rounding mode");
     }
+    {  // The normalized product has bit 127 set. Shifting it right past the high limb must zero-fill.
+        vfp = {};
+        vfp.regs[7] = 8;
+        vfp.regs[9] = 0x3A000000;                           // 2^-11
+        const auto result = run({0xEE231AA4, 0xEF000000});  // vmul.f32 s2, s7, s9; svc #0
+        Check(result.executed == 2 && vfp.regs[2] == 0 && vfp.fpscr == (8 | kInexact), name + "tiny product");
+    }
     {  // values from and to a device, used by the instruction behind
         vfp = {};
         vfp.regs[8] = bits(1.0F);
@@ -535,7 +536,7 @@ void NeonTests(Backend backend) {
           name + "standard mode and host restoration");
 
     for (unsigned i = 0; i < 24; i++)
-        m.low.data[i] = i + 1;
+        m.low.data[i] = static_cast<std::uint8_t>(i + 1);
     r[0] = kDataBase;
     r[1] = kDataBase + 64;
     result = run({0xF420044D, 0xF401044D, 0xEF000000});
@@ -1286,7 +1287,7 @@ void ContractTests(Backend backend) {
             bool ok = run(cpu, 0, 0x2000000) == StopReason::FetchFault;
             for (const std::uint32_t target : {kSecond, kFirst}) {
                 ok = ok && run(cpu, 0, kCodeBase + 4 * target) == StopReason::SupervisorCall &&
-                     cpu.State().regs[1] == (target == kFirst ? 42 : 43);
+                     cpu.State().regs[1] == (target == kFirst ? 42U : 43U);
             }
             flushed = flushed || (full && cpu.Stats().flushes == 1);
             Check(ok, name + " stale jump cache after fault, " + std::to_string(count) + " traces");

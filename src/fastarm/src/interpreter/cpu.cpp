@@ -112,7 +112,12 @@ struct Cpu::Impl : KernelOwner {
     }
 
     // Apart, so that Finish stays small enough to be inlined.
-    [[gnu::noinline]] SupervisorAction CallSupervisor(std::uint32_t immediate) {
+#if defined(_MSC_VER)
+    __declspec(noinline)
+#else
+    [[gnu::noinline]]
+#endif
+    SupervisorAction CallSupervisor(std::uint32_t immediate) {
         if (options.register_svc) {
             const HookScope scope(*this, HookScope::After::Host);
             const auto thumb = regs[15] & 1U;

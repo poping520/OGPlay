@@ -1,6 +1,7 @@
 #include "vfp.h"
 
 #include "decode.h"
+#include "int128.h"
 #include "neon.h"
 
 #include <bit>
@@ -8,7 +9,7 @@
 namespace fastarm {
 namespace {
 
-__extension__ using Wide = unsigned __int128;
+using Wide = detail::UInt128;
 
 enum Exception : std::uint32_t {
     kInvalid = 1U << 0,
@@ -414,7 +415,7 @@ std::uint32_t FloatEstimate(std::uint32_t y, bool sqrt, std::uint32_t& flags) {
         flags |= kUnderflow;
         return sign;
     }
-    const unsigned input = (256 + Bits(y, 22, 15)) >> (sqrt && (exp & 1));
+    const unsigned input = (256 + Bits(y, 22, 15)) >> unsigned(sqrt && (exp & 1));
     const unsigned exponent = sqrt ? (380 - exp) / 2 : 253 - exp;
     return sign | (exponent << 23) | ((Estimate(input, sqrt) & 255) << 15);
 }
@@ -429,7 +430,7 @@ std::uint32_t NeonFloat(const NeonFields& f, std::uint32_t x, std::uint32_t y, s
         fpscr |= kInputDenormal;
         return a & 0x80000000;
     };
-    const auto run = [&]() -> std::uint32_t {
+    const auto run = [&]() -> std::uint64_t {
         switch (f.op) {
         case Recpe:
         case Rsqrte:
@@ -495,7 +496,7 @@ std::uint32_t NeonFloat(const NeonFields& f, std::uint32_t x, std::uint32_t y, s
         default: return -(order == 2);
         }
     };
-    const auto result = run();
+    const auto result = static_cast<std::uint32_t>(run());
     fpscr |= calc.Exceptions();
     return result;
 }

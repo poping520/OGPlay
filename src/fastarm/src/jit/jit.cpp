@@ -77,7 +77,7 @@ struct Visitor {
         const auto current = published.load(std::memory_order_seq_cst);
         if (current != epoch) {
             // Discard prefetched branches to retired code before following any shared entry.
-            if (epoch < code_change.load(std::memory_order_relaxed)) __asm__ volatile("isb" ::: "memory");
+            if (epoch < code_change.load(std::memory_order_relaxed)) jit::SynchronizeInstructions();
             epoch = current;
         }
     }
@@ -115,18 +115,19 @@ void Trim(Trace& trace, const Entries& entries) {
 struct JitCache::Impl final : InstructionSource {
     Impl(AddressSpace& memory, CodeMemory& code, GuestAddress first, std::uint64_t end)
         : memory(memory), code(code), first(Value(first)), end(end), generation(memory.Generation()) {
-        // B and BL reach +/-128 MiB. Keep both aliases at the same byte offset throughout.
-        if (code.Size() < 1024 || code.Size() > (128U << 20)) throw std::invalid_argument("invalid JIT buffer size");
-        sites = std::make_unique_for_overwrite<const jit::Site*[]>(code.Size() / 4);
-        std::vector<std::uint32_t> words;
-        stubs = jit::EmitStubs(words);
-        if (words.size() * 4 >= code.Size()) throw std::invalid_argument("JIT stubs exceed buffer");
-        Publish(words);
+        if (code.Size() < jit::kMinCodeBytes || code.Size() > jit::kMaxCodeBytes)
+            throw std::invalid_argument("invalid JIT buffer size");
+        sites = std::make_unique_for_overwrite<const jit::Site*[]>(jit::SiteSlots(code.Size()));
+        jit::CodeBuffer buffer;
+        stubs = jit::EmitStubs(buffer);
+        if (buffer.Bytes().size() >= code.Size()) throw std::invalid_argument("JIT stubs exceed buffer");
+        Publish(buffer.Bytes());
         header = used;
         region_count = std::clamp<std::size_t>((code.Size() - header) / (32U << 10), 2, regions.size());
         // In a minimal buffer keep enough space for a full trace of simple instructions.
-        if (code.Size() - header < 2 * (kMaxTraceInstructions * 4 + 16)) region_count = 1;
-        region_size = (code.Size() - header) / region_count & ~3U;
+        if (code.Size() - header < 2 * jit::SimpleTraceBytes(kMaxTraceInstructions)) region_count = 1;
+        region_size = (code.Size() - header) / region_count;
+        region_size -= region_size % jit::kCodeAlignment;
         ClearJumps();
     }
 
@@ -168,19 +169,20 @@ struct JitCache::Impl final : InstructionSource {
         const InstructionSource& source;
     };
 
-    void Publish(std::span<const std::uint32_t> words) {
+    void Publish(std::span<const std::byte> bytes) {
         code.BeginWrite();
-        std::memcpy(code.WriteAddress() + used / 4, words.data(), words.size_bytes());
-        code.EndWrite(used, words.size_bytes());
-        used += words.size_bytes();
+        std::memcpy(code.WriteAddress() + used, bytes.data(), bytes.size());
+        code.EndWrite(used, bytes.size());
+        used += bytes.size();
     }
 
     std::uint32_t Patch(std::uint32_t offset, std::uint32_t word) {
         code.BeginWrite();
-        auto instruction = std::atomic_ref(code.WriteAddress()[offset / 4]);
-        const auto previous = instruction.load(std::memory_order_relaxed);
-        instruction.store(word, std::memory_order_release);
-        code.EndWrite(offset, 4);
+        static_assert(std::atomic_ref<std::uint32_t>::is_always_lock_free);
+        auto field = std::atomic_ref(*reinterpret_cast<std::uint32_t*>(code.WriteAddress() + offset));
+        const auto previous = field.load(std::memory_order_relaxed);
+        field.store(word, std::memory_order_release);
+        code.EndWrite(offset, sizeof(word));
         return previous;
     }
 
@@ -221,7 +223,8 @@ struct JitCache::Impl final : InstructionSource {
             if (site.exit != jit::Exit::Link) continue;
             const auto dst = entries.find(site.resume);
             if (dst != entries.end())
-                std::erase_if(dst->second->incoming, [&](Incoming in) { return in.offset == site.offset; });
+                std::erase_if(dst->second->incoming,
+                              [&](Incoming in) { return in.offset == jit::PatchOffset(site.offset); });
         }
         for (auto in : record.incoming)
             Patch(in.offset, in.original);
@@ -310,9 +313,9 @@ struct JitCache::Impl final : InstructionSource {
         Trim(trace, entries);
         const auto recipes = jit::Analyze(trace);
         // Even the trial emission must reach the common stubs.
-        if (used > (128U << 20) - (32U << 10)) Advance(stats);
+        if (used > jit::kMaxCodeBytes - jit::kMaxTraceBytes) Advance(stats);
         auto block = jit::Emit(trace, recipes, stubs, used);
-        const auto size = block.words.size() * 4;
+        const auto size = block.code.Bytes().size();
         if (size > region_size) return nullptr;
         if (used + size > header + (active + 1) * region_size) {
             Advance(stats);
@@ -321,8 +324,8 @@ struct JitCache::Impl final : InstructionSource {
         auto& record = regions[active].records.emplace_back(Translation{pc, used, std::move(block.sites), {}, {}});
         Index(record, trace);
         for (const auto& site : record.sites)
-            std::atomic_ref(sites[site.offset / 4]).store(&site, std::memory_order_release);
-        Publish(block.words);
+            std::atomic_ref(sites[jit::SiteIndex(site.offset)]).store(&site, std::memory_order_release);
+        Publish(block.code.Bytes());
         if (reused) {
             code_change.store(serial + 1, std::memory_order_relaxed);
             epoch.store(++serial, std::memory_order_seq_cst);
@@ -338,7 +341,7 @@ struct JitCache::Impl final : InstructionSource {
     }
 
     const jit::Site* SiteAt(std::size_t index) {
-        // A patched B can bypass the C++ jump-slot acquire.
+        // A direct link can bypass the C++ jump-slot acquire.
         return std::atomic_ref(sites[index]).load(std::memory_order_acquire);
     }
 
@@ -374,10 +377,10 @@ struct JitCache::Impl final : InstructionSource {
         // which can itself detach the source or reuse its address.
         if (link && source_epoch == serial) {
             auto& incoming = dst->incoming;
-            if (std::none_of(incoming.begin(), incoming.end(), [&](Incoming in) { return in.offset == link; })) {
-                incoming.push_back({link, 0});
-                const auto delta = static_cast<std::int32_t>(dst->entry) - static_cast<std::int32_t>(link);
-                incoming.back().original = Patch(link, jit::DirectBranch(delta));
+            const auto offset = jit::PatchOffset(link);
+            if (std::none_of(incoming.begin(), incoming.end(), [&](Incoming in) { return in.offset == offset; })) {
+                incoming.push_back({offset, 0});
+                incoming.back().original = Patch(offset, jit::PatchValue(link, dst->entry));
             }
         }
         visitor.Enter(epoch, code_change);
@@ -538,7 +541,7 @@ struct JitCpu::Impl : Context {
                 budget -= site->refund - 1;
                 return site->resume;
             }
-            site = cache.SiteAt(site->offset / 4 + 1);
+            site = cache.SiteAt(jit::NextSlowIndex(site->offset));
         }
     }
 
@@ -567,14 +570,14 @@ struct JitCpu::Impl : Context {
                     continue;
                 }
             }
-            const auto* ret = enter(this, base + resume / 4, base, cache.jumps);
+            const auto* ret = enter(this, base + resume, base, cache.jumps);
             resume = 0;
             if (!ret) {
                 ++stats.indirect_misses;
                 visitor.Leave();
                 continue;
             }
-            const auto& site = *cache.SiteAt(ret - base - 1);
+            const auto& site = *cache.SiteAt(jit::ReturnSiteIndex(ret - base));
             budget += site.refund;
             if (site.exit == jit::Exit::Budget) {
                 regs[15] = site.resume;

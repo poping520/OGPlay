@@ -1,19 +1,28 @@
 #include "kernel_cpp.h"
 
-// Computed-goto dispatch: one function, one indirect branch per handler, guest registers in Context.
+#if defined(FASTARM_SWITCH_DISPATCH) || (!defined(__GNUC__) && !defined(__clang__))
+#define FASTARM_USE_SWITCH 1
+#else
+#define FASTARM_USE_SWITCH 0
+#endif
+
+// Both dispatchers use the same op numbers, labels and handler bodies.
 namespace fastarm {
 namespace {
 
 using namespace cpp_kernel;
 
 void RunGoto(Context* ctx) {
+#if !FASTARM_USE_SWITCH
     static const void* const kHandlers[] = {
 #define FASTARM_OP(name, arity) &&L_##name,
 #include "micro_ops.def"
 #undef FASTARM_OP
-        &&L_BCC_0, &&L_BCC_1, &&L_BCC_2, &&L_BCC_3,  &&L_BCC_4,  &&L_BCC_5,  &&L_BCC_6,
-        &&L_BCC_7, &&L_BCC_8, &&L_BCC_9, &&L_BCC_10, &&L_BCC_11, &&L_BCC_12, &&L_BCC_13,
+#define ENTRY(index) &&L_BCC_##index,
+        FASTARM_CONDITIONS(ENTRY)
+#undef ENTRY
     };
+#endif
     std::uint64_t* ip = ctx->ip;
     std::uint64_t w = 0;
     std::int64_t budget = ctx->budget;
@@ -23,12 +32,20 @@ void RunGoto(Context* ctx) {
     std::uint32_t v = 0;
     UnpackFlags(ctx->nzcv, n, z, c, v);
 
+#if FASTARM_USE_SWITCH
+#define DISPATCH(step)                                                                                                 \
+    do {                                                                                                               \
+        ip += (step);                                                                                                  \
+        goto dispatch;                                                                                                 \
+    } while (false)
+#else
 #define DISPATCH(step)                                                                                                 \
     do {                                                                                                               \
         ip += (step);                                                                                                  \
         w = *ip;                                                                                                       \
         goto* kHandlers[w & 0xFF];                                                                                     \
     } while (false)
+#endif
 #define NEXT DISPATCH(1)
 #define NEXT_AFTER_SLOT DISPATCH(2)
 #define HANDLER(name) L_##name:
@@ -43,6 +60,21 @@ void RunGoto(Context* ctx) {
     } while (false)
 
     NEXT;
+#if FASTARM_USE_SWITCH
+dispatch:
+    w = *ip;
+    switch (w & 0xFF) {
+#define FASTARM_OP(name, arity)                                                                                        \
+    case static_cast<unsigned>(OpId::name): GO(name);
+#include "micro_ops.def"
+#undef FASTARM_OP
+#define BCC_CASE(i)                                                                                                    \
+    case kPortableOps + i: GO(BCC_##i);
+        FASTARM_CONDITIONS(BCC_CASE)
+#undef BCC_CASE
+    default: std::abort();
+    }
+#endif
 #include "kernel_cpp.inc"
 }
 

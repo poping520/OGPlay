@@ -1,20 +1,32 @@
 #pragma once
 
+#include "decode.h"
 #include "direct_memory.h"
 #include "fastarm/address_space.h"
 #include "kernels.h"
 
 #include <bit>
 #include <cstddef>
+#include <cstdlib>
 
 // Private to the C++ kernels.
 namespace fastarm::cpp_kernel {
 
+// MSVC has no may_alias. Direct page accesses still go through the same
+// naturally aligned, lock-free atomic_ref loads and stores as the reference core.
+#if defined(_MSC_VER) && !defined(__clang__)
+using GuestWord = std::uint32_t;
+using GuestHalf = std::uint16_t;
+using GuestSignedHalf = std::int16_t;
+#else
 using GuestWord [[gnu::may_alias]] = std::uint32_t;
 using GuestHalf [[gnu::may_alias]] = std::uint16_t;
 using GuestSignedHalf [[gnu::may_alias]] = std::int16_t;
+#endif
 using GuestByte = std::uint8_t;
 using GuestSignedByte = std::int8_t;
+
+#define FASTARM_CONDITIONS(X) X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13)
 
 inline constexpr unsigned kPortableOps = 0
 #define FASTARM_OP(name, arity) +1
@@ -43,8 +55,23 @@ inline void UnpackFlags(std::uint32_t cpsr, std::uint32_t& n, std::uint32_t& z, 
     v = cpsr << 3;
 }
 
-[[gnu::always_inline]] inline bool Condition(unsigned condition, std::uint32_t n, std::uint32_t z, std::uint32_t c,
-                                             std::uint32_t v) noexcept {
+inline std::uint32_t ReverseBits(std::uint32_t x) {
+#if defined(__clang__)
+    return __builtin_bitreverse32(x);
+#else
+    x = ((x & 0x55555555U) << 1) | ((x >> 1) & 0x55555555U);
+    x = ((x & 0x33333333U) << 2) | ((x >> 2) & 0x33333333U);
+    x = ((x & 0x0F0F0F0FU) << 4) | ((x >> 4) & 0x0F0F0F0FU);
+    return ReverseBytes(x);
+#endif
+}
+
+#if defined(_MSC_VER)
+__forceinline
+#else
+[[gnu::always_inline]] inline
+#endif
+    bool Condition(unsigned condition, std::uint32_t n, std::uint32_t z, std::uint32_t c, std::uint32_t v) noexcept {
     switch (condition) {
     case 0: return z == 0;
     case 1: return z != 0;

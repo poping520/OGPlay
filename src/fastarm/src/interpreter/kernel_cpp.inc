@@ -124,10 +124,10 @@ SIMPLE(UXTH, RA = RB & 0xFFFF)
 SIMPLE(SXTB, RA = static_cast<std::uint32_t>(static_cast<std::int8_t>(RB)))
 SIMPLE(SXTH, RA = static_cast<std::uint32_t>(static_cast<std::int16_t>(RB)))
 SIMPLE(CLZ, RA = static_cast<std::uint32_t>(std::countl_zero(RB)))
-SIMPLE(REV, RA = __builtin_bswap32(RB))
-SIMPLE(REV16, RA = std::rotr(__builtin_bswap32(RB), 16))
-SIMPLE(REVSH, RA = static_cast<std::uint32_t>(static_cast<std::int32_t>(__builtin_bswap32(RB)) >> 16))
-SIMPLE(RBIT, RA = __builtin_bitreverse32(RB))
+SIMPLE(REV, RA = ReverseBytes(RB))
+SIMPLE(REV16, RA = std::rotr(ReverseBytes(RB), 16))
+SIMPLE(REVSH, RA = static_cast<std::uint32_t>(static_cast<std::int32_t>(ReverseBytes(RB)) >> 16))
+SIMPLE(RBIT, RA = ReverseBits(RB))
 SIMPLE(MULXY, RT = static_cast<std::uint32_t>((static_cast<std::int32_t>(RA << (OP_IMM & 31)) >> 16) *
                                               (static_cast<std::int32_t>(RB << (OP_IMM >> 8)) >> 16)))
 SIMPLE(MULWY, RT = static_cast<std::uint32_t>((std::int64_t{static_cast<std::int32_t>(RA)} *
@@ -172,7 +172,7 @@ SIMPLE(SETCI, c = OP_IMM)
         const std::uintptr_t bias = ctx->write_table[address >> AddressSpace::kPageBits];                              \
         if (bias == 0 || (address & (sizeof(type) - 1)) != 0) [[unlikely]]                                             \
             GO(SLOW);                                                                                                  \
-        StoreAligned<type>(bias + address, RA);                                                                        \
+        StoreAligned<type>(bias + address, static_cast<type>(RA));                                                     \
         writeback;                                                                                                     \
         NEXT;                                                                                                          \
     }
@@ -287,7 +287,11 @@ BRANCH_IF(BCC_12, z != 0 && ((n ^ v) >> 31) == 0)
 BRANCH_IF(BCC_13, z == 0 || ((n ^ v) >> 31) != 0)
 
 HANDLER(BCC) {
+#ifdef _MSC_VER
+    __assume(false);
+#else
     __builtin_unreachable();
+#endif
 }
 
 HANDLER(LINK) {

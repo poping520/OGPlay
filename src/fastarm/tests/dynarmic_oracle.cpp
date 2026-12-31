@@ -2,7 +2,10 @@
 // Built only when FASTARM_DYNARMIC_BUILD names an OGPlay build tree that already contains Dynarmic.
 
 #include "fastarm/cpu.h"
+#include "../page_buffer.h"
 #include "random_program.h"
+#include "neon.h"
+#include "vfp.h"
 
 #include <dynarmic/interface/A32/a32.h>
 #include <dynarmic/interface/A32/config.h>
@@ -108,9 +111,11 @@ bool IsVfp(std::uint32_t word, bool thumb) {
 
 int main(int argc, char** argv) {
     const std::uint64_t programs = argc > 1 ? std::strtoull(argv[1], nullptr, 10) : 20000;
+    auto code_pages = AllocatePages(kCodeSize);
+    auto data_pages = AllocatePages(kDataSize);
+    auto* code = code_pages.get();
+    auto* data = data_pages.get();
     AddressSpace memory;
-    auto* code = static_cast<std::uint8_t*>(std::aligned_alloc(4096, kCodeSize));
-    auto* data = static_cast<std::uint8_t*>(std::aligned_alloc(4096, kDataSize));
     if (!memory.Map(GuestAddress{kCodeBase}, code, kCodeSize, Permission::Read | Permission::Execute) ||
         !memory.Map(GuestAddress{kDataBase}, data, kDataSize, Permission::Read | Permission::Write)) {
         return 1;
@@ -151,6 +156,59 @@ int main(int argc, char** argv) {
                jit.ExtRegs() == cpu.Vfp().regs && ((jit.Fpscr() ^ cpu.Vfp().fpscr) & fpscr_mask) == 0 &&
                std::memcmp(oracle.data.data(), data, kDataSize) == 0;
     };
+    // ARM DDI 0406C A2.7. The x64 backend accumulates MXCSR status, which
+    // differs from ARM exceptions even with matching results. Never relax a
+    // register, mode, QC, memory or control-flow comparison. See MODULE.md.
+#if defined(_M_X64) || defined(__x86_64__)
+    constexpr bool x64 = true;
+#else
+    constexpr bool x64 = false;
+#endif
+    unsigned integer_ixc = 0, vfp_flags = 0, neon_flags = 0;
+    const auto known_flags = [&](std::uint32_t word, bool neon) {
+        if (!x64) return false;
+        const auto dyn = jit.Fpscr(), ref = cpu.Vfp().fpscr;
+        const auto extra = dyn & ~ref & 0x9F, missing = ref & ~dyn & 0x9F;
+        if (!(extra | missing)) return false;
+        const auto lanes = neon ? DecodeNeon(word) : NeonFields{};
+        const auto vector = lanes.op;
+        if (neon && vector < NeonOp::FAdd) return false;
+        if (!neon && (word & 0x0F000E10) != 0x0E000A00) return false;
+        const auto vfp = neon ? VfpFields{} : DecodeVfpData(word);
+        const auto scalar = vfp.op;
+        const bool convert = neon ? vector == NeonOp::ToFixed : scalar == VfpOp::ToFixed || scalar == VfpOp::ToInt;
+        const bool flush = neon || (ref & (1U << 24));
+        // DAZ loses IDC. FTZ sets IXC as well as UFC when it flushes a result.
+        unsigned lost = flush ? 0x80 : 0;
+        unsigned added = flush && (ref & 8) ? 0x10 : 0;
+        // ARM tests tininess before rounding. SSE can miss UFC when a tiny
+        // product or conversion rounds to the minimum normal, including inside a MAC.
+        const auto& regs = cpu.Vfp().regs;
+        if (!neon && !flush && (ref & 0x10)) {
+            const bool mac = scalar >= VfpOp::Mla && scalar <= VfpOp::Nmls;
+            const bool multiply = scalar == VfpOp::Mul || scalar == VfpOp::Nmul;
+            const bool minimum = vfp.wide && multiply ? (regs[vfp.d + 1] & 0x7FFFFFFF) == 0x00100000 && !regs[vfp.d]
+                                                      : (regs[vfp.d] & 0x7FFFFFFF) == 0x00800000;
+            if (mac || (minimum && (multiply || scalar == VfpOp::ToSingle))) lost |= 8;
+        }
+        if (convert) {
+            // Clamping before conversion loses IOC or IXC. Scaling to fixed
+            // point can raise OFC and IXC instead of the saturation exception.
+            lost |= 0x11;
+            if (ref & 1) added |= 0x10;
+            if ((ref & 1) && (neon || scalar == VfpOp::ToFixed)) added |= 4;
+        }
+        // SSE min/max signals invalid for quiet NaNs too.
+        if (vector >= NeonOp::FMax && vector <= NeonOp::FPMin) {
+            for (unsigned i = 0; i < lanes.count; ++i)
+                if (regs[2 * lanes.d + i] == 0x7FC00000) added |= 1;
+        }
+        if ((extra & ~added) || (missing & ~lost) || !same_state(0xFFF7009F & ~(extra | missing))) return false;
+        ++(neon ? neon_flags : vfp_flags);
+        // Keep a known exception discrepancy from propagating through a later VMRS.
+        jit.SetFpscr(ref);
+        return true;
+    };
     const auto report_state = [&] {
         Report("  cpsr " + Hex(jit.Cpsr()) + " / " + Hex(cpu.State().cpsr));
         for (unsigned i = 0; i < 16; ++i) {
@@ -181,10 +239,16 @@ int main(int argc, char** argv) {
                     const std::uint32_t pc = cpu.State().regs[15];
                     const std::uint32_t before = cpu.Vfp().fpscr;
                     if (cpu.Run(1).reason != StopReason::BudgetExhausted) break;
-                    (void)jit.Step();
                     std::uint32_t raw = 0;
                     std::memcpy(&raw, code + (pc - kCodeBase), 4);
                     if (thumb) raw = raw << 16 | raw >> 16;
+                    // A VMSR can enable short vectors even in a scalar test program.
+                    // VCVTB/T remain scalar. Prevent Dynarmic from repeating them.
+                    const auto length = before & kFpscrLength;
+                    const bool scalar_half = length && IsVfp(raw, thumb) && (raw & 0x0FBE0F50) == 0x0EB20A40;
+                    if (scalar_half) jit.SetFpscr(before & ~kFpscrLength);
+                    (void)jit.Step();
+                    if (scalar_half) jit.SetFpscr(jit.Fpscr() | length);
                     if (oracle.refused) {
                         // Short vectors are unpredictable for some registers, and two values of Stride always are.
                         if (!IsVfp(raw, thumb) || (before & 0x00370000) != 0) break;
@@ -200,6 +264,7 @@ int main(int argc, char** argv) {
                         jit.Regs()[raw >> 8 & 15] = cpu.State().regs[raw >> 8 & 15];
                     }
                     if (same_state()) continue;
+                    if (IsVfp(raw, thumb) && known_flags(raw, false)) continue;
                     ++mismatches;
                     Report("MISMATCH seed " + std::to_string(seed) + " step " + std::to_string(step) + " at " +
                            Hex(pc) + ", next word " + Hex(raw) + ", fpscr before " + Hex(before));
@@ -220,6 +285,11 @@ int main(int argc, char** argv) {
             ++compared;
             instructions += result.executed;
             if (oracle.stopped && same_state()) continue;
+            // Even an integer branch to an SVC can set IXC during block lookup under guest MXCSR.
+            if (x64 && oracle.stopped && jit.Fpscr() == 0x10 && cpu.Vfp().fpscr == 0 && same_state(0xF7F7008F)) {
+                ++integer_ixc;
+                continue;
+            }
             ++mismatches;
             Report("MISMATCH seed " + std::to_string(seed));
             start(program, seed);
@@ -343,6 +413,7 @@ int main(int argc, char** argv) {
             ++executed;
             if ((raw & 0x0FBE0ED0) == 0x0EBE0A40) jit.SetFpscr(cpu.Vfp().fpscr);  // as above
             if (reason == StopReason::MemoryFault || same_state()) continue;
+            if (known_flags(raw, false)) continue;
         }
         ++mismatches;
         Report("MISMATCH vfp instruction " + Hex(raw) + (thumb ? " thumb" : " a32") +
@@ -400,7 +471,7 @@ int main(int argc, char** argv) {
         const bool estimate = (word & 0xFFBF0F50) == 0xF3BB0500;
         const bool extra_dzc = estimate && (jit.Fpscr() & 2) && !(cpu.Vfp().fpscr & 2);
         if (!oracle.refused && result.reason == StopReason::BudgetExhausted &&
-            same_state(extra_dzc ? 0xFFF7009D : 0xFFF7009F)) {
+            (same_state(extra_dzc ? 0xFFF7009D : 0xFFF7009F) || (!transfer && known_flags(word, true)))) {
             ++executed;
             continue;
         }
@@ -410,6 +481,9 @@ int main(int argc, char** argv) {
     }
     Report("single NEON instructions: " + std::to_string(executed) + " compared, " + std::to_string(rejected) +
            " refused, " + std::to_string(excluded) + " outside oracle, " + std::to_string(mismatches) + " mismatches");
+    if (x64)
+        Report("Dynarmic x64 FPSCR differences: integer IXC " + std::to_string(integer_ixc) + ", VFP " +
+               std::to_string(vfp_flags) + ", NEON " + std::to_string(neon_flags));
     if (argc > 3) {
         for (const auto& [form, count] : refused)
             Report("  " + form + " x" + std::to_string(count));

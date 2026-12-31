@@ -1,6 +1,7 @@
 # 模块：FastArm arm64 代码生成
 
 按 [JIT 执行约定](../MODULE.md) 实现 [code.h](../code.h) 的入口桩、trace 和直接分支编码。
+[architecture.h](architecture.h) 用字节视图提供 oaknut 的输出，每个指令字对应一个站点槽。
 oaknut 仅作私有头文件依赖，生成阶段使用相对偏移，代码发布由上层负责。
 
 - 按 trace 原顺序生成整数运算、长乘与乘加、半字乘法、高位乘法、扩展、反转、打包与位域操作，

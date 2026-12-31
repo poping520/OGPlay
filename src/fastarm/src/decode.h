@@ -8,6 +8,10 @@
 // the decoder asks for the instruction set again; a trace may even contain both.
 namespace fastarm {
 
+inline std::uint32_t ReverseBytes(std::uint32_t x) {
+    return (x << 24) | ((x << 8) & 0x00FF0000U) | ((x >> 8) & 0x0000FF00U) | (x >> 24);
+}
+
 constexpr std::uint32_t Bits(std::uint32_t value, unsigned high, unsigned low) {
     return (value >> low) & ((std::uint64_t{1} << (high - low + 1)) - 1);
 }

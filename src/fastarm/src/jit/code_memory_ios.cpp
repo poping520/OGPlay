@@ -40,8 +40,8 @@ public:
             munmap(rw, mapped_);
             throw std::system_error(error, std::generic_category(), "mprotect(JIT RX)");
         }
-        write_ = static_cast<std::uint32_t*>(rw);
-        execute_ = reinterpret_cast<std::uint32_t*>(rx);
+        write_ = static_cast<std::byte*>(rw);
+        execute_ = reinterpret_cast<std::byte*>(rx);
     }
 
     IosCode(const IosCode&) = delete;
@@ -52,21 +52,21 @@ public:
         munmap(write_, mapped_);
     }
 
-    std::uint32_t* WriteAddress() noexcept override { return write_; }
+    std::byte* WriteAddress() noexcept override { return write_; }
 
-    const std::uint32_t* ExecuteAddress() const noexcept override { return execute_; }
+    const std::byte* ExecuteAddress() const noexcept override { return execute_; }
 
     std::size_t Size() const noexcept override { return size_; }
 
     void BeginWrite() noexcept override {}
 
     void EndWrite(std::size_t offset, std::size_t size) noexcept override {
-        sys_icache_invalidate(execute_ + offset / 4, size);
+        sys_icache_invalidate(execute_ + offset, size);
     }
 
 private:
     std::size_t size_, mapped_;
-    std::uint32_t *write_, *execute_;
+    std::byte *write_, *execute_;
 };
 
 }  // namespace

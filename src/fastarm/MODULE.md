@@ -3,6 +3,7 @@
 ## 职责
 
 自研 ARMv7 A32/Thumb-2 执行引擎，可单独构建。解释器支持普通 iOS arm64，macOS arm64 可选择 JIT。
+Windows x64 支持以 MSVC 单独构建参考解释器、解释器、测试和基准，尚未启用 JIT 或接入 OGPlay。
 OGPlay 的 [cpu 适配器](../cpu/MODULE.md) 在编译期链接所选引擎。
 宿主验证范围见[当前状态](../../docs/state/CURRENT.md)，性能限制见[已知问题](../../docs/state/KNOWN-ISSUES.md#fastarm-performance)。
 
@@ -54,7 +55,7 @@ OGPlay 的 [cpu 适配器](../cpu/MODULE.md) 在编译期链接所选引擎。
   内存；回调对被拒绝之前的字所做的事由宿主负责，不会撤销。
   `CpuOptions::register_svc` 可替代完整 SVC 回调，直接借用 16 个寄存器和只读 CPSR。
   PC 已前进且去掉 Thumb 标记，回调内通过借用视图访问寄存器，返回时保持原指令集。
-- `Backend`：`Arm64Threaded` 为默认执行核；`ComputedGoto`、`TailCall` 为可移植对照；`Reference` 逐条译码，是语义基准。
+- `Backend`：arm64 默认用 `Arm64Threaded`，其他宿主默认用 `ComputedGoto`。可用性见[解释器](src/interpreter/MODULE.md)。`Reference` 逐条译码，是语义基准。
 
 ## 共享内存与独占访问
 
@@ -78,6 +79,7 @@ OGPlay 的 [cpu 适配器](../cpu/MODULE.md) 在编译期链接所选引擎。
   运行时无须检查指令集。
 - 浮点语义以 `vfp.cpp` 的整数实现为准，它不依赖也不影响宿主浮点环境。`VMLA` 一类舍入两次，不得用宿主的融合乘加；
   NaN 的选择依赖操作数顺序，不得交换。
+  VFP、NEON 在支持 `__int128` 的编译器上用原生整数，MSVC 用双 64 位实现。定义 `FASTARM_PORTABLE_INT128` 可强制使用后者。
 - 回调一律经 `HookScope`，期间是宿主的浮点环境：内存回调返回前换回客体环境，SVC 之后等下一次浮点运算再切换。
   执行核内调用的其他 C++ 代码不切换，不得使用浮点运算。
 - 一条客体指令在最后一个可能失败的步骤之前不得提交任何寄存器或内存，保证慢路径可从头重做、故障精确。
@@ -94,12 +96,17 @@ cmake -S src/fastarm -B build/fastarm -G Ninja -DCMAKE_BUILD_TYPE=Release && cma
   另测局部改写、NEON 随机序列、宿主环境恢复、结构访存故障和多 CPU 并发独占提交。
 - `fastarm_dynarmic_oracle <程序数> <单指令数>`：参考解释器与 Dynarmic 差分，浮点程序逐条锁步；另逐条核对全部 16 位编码和随机 32 位 Thumb 编码，需 `-DFASTARM_DYNARMIC_BUILD=<含 Dynarmic 的 OGPlay 构建目录>`。
   Dynarmic 拒绝而 FastArm 执行的 VFP 指令算作失败；另用随机 VFP 编码核对两者的取舍，并检查拒绝时状态不变。
-  已知的 Dynarmic 偏差不参与比较：同一次执行中 FPSCR 模式变化不传给已链接的块（因此锁步）、短向量模式下的半精度转换、
-  16 位定点转换的异常标志。随机 NEON 仅送入 FastArm 接受且对照可执行的编码，单列对照排除项和拒绝项。
+  Dynarmic 的已链接块可能漏掉 FPSCR 模式变化，因此浮点程序使用锁步。16 位定点转换不比较异常标志。
+  随机 NEON 仅送入 FastArm 接受且对照可执行的编码，单列对照排除项和拒绝项。
+  x64 单列 Dynarmic 的 FPSCR 差异，寄存器结果、访存与控制流仍须一致。整数跨块执行可能多报 IXC；
+  浮点清零时可能漏报 IDC 或多报 IXC，微小乘积或窄化结果舍入到最小正规数时可能漏报 UFC。
+  浮点转整数或定点的饱和、缩放可导致 IOC、IXC、OFC 差异，向量最大最小值遇静默 NaN 可能多报 IOC。
+  锁步时核对这些差异后同步异常标志，防止影响后续 VMRS。Dynarmic 会重复短向量模式下的半精度转换，对照时临时清除 Len。
   VQRSHL、64 位 VQADD 和倒数修正另用定值用例验证，D 形式估算忽略对照未用通道多报的 DZC。
 - `fastarm_bench`：性能基准，`t-` 前缀为同一工作的 Thumb-2 版本，跨指令集以每次迭代的时间比较。`entry-vfp`、`entry-fz`、
   `entry-neon` 在 `entry` 前分别预跑浮点、不同模式的浮点、NEON。另有整数、单精度、交错、综合向量和独占递增负载。
-  每项先与原生 C/C++ 结果（footprint 为参考解释器）核对再计时。非 iOS 构建设置 `FASTARM_DYNARMIC_BUILD` 后，
+  各项计时前先与参考解释器核对，有原生 C/C++ 对照的再与其核对。MSVC 下 NEON 向量项无原生对照。
+  非 iOS 构建设置 `FASTARM_DYNARMIC_BUILD` 后，
   增列默认 FastArm 后端与 Dynarmic 的耗时比，大于 1 表示 FastArm 较慢，`-` 表示 Dynarmic 无法运行该项。
   耗时项目单列中位数，支持同样的名称筛选。`translate` 用新 Cpu 首次执行 footprint 与热执行的差值计算每条客体指令的翻译耗时，
   `svc` 测量寄存器回调的单次往返，`invalidate` 测量每轮执行 128 个函数前失效其中 8 字节带来的额外耗时（含重新翻译）。

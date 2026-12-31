@@ -2,6 +2,10 @@
 // and consume each pass so the compiler cannot elide the loads and stores.
 #include <stdint.h>
 
+#if defined(_MSC_VER) && !defined(__clang__)
+// No vector extensions in cl. Use the reference interpreter for these checks.
+constexpr auto neon_int = nullptr, neon_f32 = nullptr, neon_pairs = nullptr, neon_all = nullptr;
+#else
 typedef uint32_t U4 __attribute__((vector_size(16)));
 typedef float F4 __attribute__((vector_size(16)));
 
@@ -65,9 +69,19 @@ uint32_t neon_all(uint32_t n, uint32_t* data) {
     return result ^ neon_pairs(n, data);
 }
 
+#endif
+
 uint32_t exclusive(uint32_t n, uint32_t* data) {
+#if defined(_MSC_VER) && !defined(__clang__)
+    std::atomic_ref<uint32_t> value(*data);
+    value.store(0, std::memory_order_relaxed);
+    for (uint32_t i = 0; i < n; ++i)
+        value.fetch_add(1, std::memory_order_relaxed);
+    return value.load(std::memory_order_relaxed);
+#else
     __atomic_store_n(data, 0, __ATOMIC_RELAXED);
     for (uint32_t i = 0; i < n; ++i)
         __atomic_fetch_add(data, 1, __ATOMIC_RELAXED);
     return __atomic_load_n(data, __ATOMIC_RELAXED);
+#endif
 }

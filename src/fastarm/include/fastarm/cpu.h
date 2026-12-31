@@ -74,7 +74,7 @@ public:
 
 enum class Backend : std::uint8_t {
     Reference,      // decodes and executes one instruction at a time; correctness oracle
-    ComputedGoto,   // portable C++, guest registers in memory
+    ComputedGoto,   // C++ computed goto (switch on MSVC), guest registers in memory
     TailCall,       // portable C++, musttail handlers, guest registers in memory
     Arm64Threaded,  // AArch64 assembly, guest registers and flags pinned to the host's
 };

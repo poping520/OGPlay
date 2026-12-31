@@ -229,9 +229,9 @@ private:
             if (size == 4)
                 StoreAligned<std::uint32_t>(host, value);
             else if (size == 2)
-                StoreAligned<std::uint16_t>(host, value);
+                StoreAligned(host, std::uint16_t(value));
             else
-                StoreAligned<std::uint8_t>(host, value);
+                StoreAligned(host, std::uint8_t(value));
             return true;
         }
         std::uintptr_t targets[4];
@@ -244,7 +244,7 @@ private:
         }
         if (i == size) {
             for (i = 0; i < size; ++i)
-                StoreAligned<std::uint8_t>(targets[i], value >> (8 * i));
+                StoreAligned(targets[i], std::uint8_t(value >> (8 * i)));
             return true;
         }
         if (host_ != nullptr && WriteHook(address, size, value)) return true;
@@ -674,7 +674,7 @@ private:
             return true;
         }
         if (rn != 15 || Bits(insn_, 11, 8) != 15) return false;
-        const std::uint32_t reversed = __builtin_bswap32(m);
+        const std::uint32_t reversed = ReverseBytes(m);
         if (op1 == 0x0B && op2 == 1) {  // REV
             regs_[rd] = reversed;
         } else if (op1 == 0x0B && op2 == 5) {  // REV16

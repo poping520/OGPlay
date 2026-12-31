@@ -1027,7 +1027,12 @@ void ConcurrentMapping() {
 
 void Exhaustion() {
     Image image;
-    auto code = AllocateCode(1024);
+    // A trailing byte cannot hold a patch field. Recycling must leave it untouched.
+    auto code = AllocateCode(1025);
+    constexpr auto sentinel = std::byte{0xA5};
+    code->BeginWrite();
+    code->WriteAddress()[1024] = sentinel;
+    code->EndWrite(1024, 1);
     JitCache cache(image.memory, *code);
     JitCpu cpu(cache);
     image.code.fill(0xE2800001);  // add r0, r0, #1
@@ -1037,6 +1042,7 @@ void Exhaustion() {
     Check(result.reason == StopReason::SupervisorCall && result.executed == 1024 && cpu.State().regs[0] == 1023 &&
               cpu.Stats().flushes > 0,
           "cache exhaustion");
+    Check(code->ExecuteAddress()[1024] == sentinel, "wrote past aligned code region");
 }
 
 }  // namespace

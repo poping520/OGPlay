@@ -1,5 +1,7 @@
 #include "neon.h"
 
+#include "int128.h"
+
 #include <algorithm>
 #include <bit>
 #include <cstring>
@@ -59,7 +61,7 @@ bool NeonMove(VfpState& file, std::uint32_t w, std::uint32_t& core) {
     if (!load && u) {
         const bool q = Bit(w, 21);
         if (Bit(w, 6) || (b && h) || (q && (d & 1))) return false;
-        for (unsigned i = 0; i < (q ? 16 : 8); i += size)
+        for (unsigned i = 0; i < (q ? 16U : 8U); i += size)
             std::memcpy(reg + i, &core, size);
     } else {
         if (!b && !h && (u || Bit(w, 6))) return false;
@@ -77,7 +79,7 @@ bool NeonMove(VfpState& file, std::uint32_t w, std::uint32_t& core) {
 namespace {
 using enum NeonOp;
 using U64 = std::uint64_t;
-using I128 = __int128;
+using I128 = detail::Int128;
 
 bool Immediate(NeonFields& f, unsigned mode, unsigned value, bool invert) {
     if (mode == 15 && invert) return false;
@@ -356,7 +358,7 @@ I128 Calculate(const NeonFields& f, unsigned i, const std::uint8_t* d, const std
         const auto a = Lane(n, i, 2 * b, true), y = Lane(m, i, 2 * b, true);
         return (a + (op == AddHN ? y : -y) + (u ? (I128{1} << (b - 1)) : 0)) >> b;
     }
-    if (op == ToHalf) return NeonFloat(f, 0, Lane(m, i, 32, true), 0, flags);
+    if (op == ToHalf) return NeonFloat(f, 0, std::uint32_t(Lane(m, i, 32, true)), 0, flags);
     if ((op >= ShrN && op <= QShrN) || (op >= MovN && op <= QMovN)) {
         const bool uns = (op == QShrN || op == QMovN) && u;
         auto x = Lane(m, i, 2 * b, uns);
@@ -375,15 +377,15 @@ I128 Calculate(const NeonFields& f, unsigned i, const std::uint8_t* d, const std
     const auto y = pair ? Lane(p, 2 * i % f.count + 1, b, u) : Lane(m, f.scalar ? shift : i, b, u && !sign);
     const auto diff = x < y ? y - x : x - y;
     const auto mask = (I128{1} << b) - 1;
-    if (op >= FAdd) return NeonFloat(f, x, y, acc, flags);
+    if (op >= FAdd) return NeonFloat(f, std::uint32_t(x), std::uint32_t(y), std::uint32_t(acc), flags);
     switch (op) {
     case HAdd: return (x + y) >> 1;
     case RHAdd: return (x + y + 1) >> 1;
     case HSub: return (x - y) >> 1;
     case QAdd: return Sat(x + y, b, u, flags);
     case QSub: return Sat(x - y, b, u, flags);
-    case Gt: return -(x > y);
-    case Ge: return -(x >= y);
+    case Gt: return -int(x > y);
+    case Ge: return -int(x >= y);
     case Shl:
     case QShl:
     case RShl:
@@ -404,8 +406,8 @@ I128 Calculate(const NeonFields& f, unsigned i, const std::uint8_t* d, const std
     case Sub:
     case SubL:
     case SubW: return x - y;
-    case Test: return -((x & y) != 0);
-    case Eq: return -(x == y);
+    case Test: return -int((x & y) != 0);
+    case Eq: return -int(x == y);
     case Mla:
     case Mlal: return acc + x * y;
     case Mls:
@@ -451,13 +453,13 @@ I128 Calculate(const NeonFields& f, unsigned i, const std::uint8_t* d, const std
     case QNeg: return Sat((op == QAbs && y > 0) ? y : -y, b, false, flags);
     case Abs: return y < 0 ? -y : y;
     case Neg: return -y;
-    case GtZ: return -(y > 0);
-    case GeZ: return -(y >= 0);
-    case EqZ: return -(y == 0);
-    case LeZ: return -(y <= 0);
-    case LtZ: return -(y < 0);
+    case GtZ: return -int(y > 0);
+    case GeZ: return -int(y >= 0);
+    case EqZ: return -int(y == 0);
+    case LeZ: return -int(y <= 0);
+    case LtZ: return -int(y < 0);
     case Recpe:
-    case Rsqrte: return NeonFloat(f, 0, y, 0, flags);
+    case Rsqrte: return NeonFloat(f, 0, std::uint32_t(y), 0, flags);
     default: std::abort();
     }
 }
@@ -491,9 +493,9 @@ bool ExecuteNeon(Context& ctx, std::uint32_t w) {
     }
     const bool wide = (f.op >= AddL && f.op <= PMull && f.op != AddHN && f.op != SubHN) || f.op == Shll ||
                       f.op == FromHalf || f.op == PadDL || f.op == PadAL;
-    const unsigned out = f.bits << wide;
+    const unsigned out = f.bits << unsigned(wide);
     for (unsigned i = 0; i < f.count; i++) {
-        const U64 value = Calculate(f, i, d, n, m, out, ctx.vfp.fpscr);
+        const U64 value = U64(Calculate(f, i, d, n, m, out, ctx.vfp.fpscr));
         std::memcpy(result + i * out / 8, &value, out / 8);
     }
     std::memcpy(d, result, f.count * out / 8);

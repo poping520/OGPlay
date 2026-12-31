@@ -32,7 +32,7 @@ bool ReferenceConversion(const VfpFields& f) {
 
 struct Emitter : arm64::SimdEmitter {
     Emitter(Block& block, const Trace& trace, Stubs stubs, std::uint32_t start)
-        : SimdEmitter(block.words), block(block), trace(trace), stubs(stubs), start(start) {}
+        : SimdEmitter(block.code.words), block(block), trace(trace), stubs(stubs), start(start) {}
 
     std::uint32_t Here() const { return start + offset(); }
 
@@ -901,7 +901,7 @@ std::vector<FlagRecipe> Analyze(Trace& trace) {
 
 Block Emit(const Trace& trace, std::span<const FlagRecipe> recipes, Stubs stubs, std::uint32_t start) {
     Block block;
-    block.words.reserve(8 * trace.count + 8);
+    block.code.words.reserve(8 * trace.count + 8);
     Emitter a(block, trace, stubs, start);
     Label budget;
 
@@ -1111,7 +1111,8 @@ Block Emit(const Trace& trace, std::span<const FlagRecipe> recipes, Stubs stubs,
     return block;
 }
 
-std::uint32_t DirectBranch(std::int32_t distance) {
+std::uint32_t PatchValue(std::uint32_t site, std::uint32_t target) {
+    const auto distance = static_cast<std::int32_t>(target) - static_cast<std::int32_t>(site);
     std::uint32_t word;
     CodeGenerator(&word).B(distance);
     return word;
@@ -1320,8 +1321,8 @@ void EmitExclusive(VectorCodeGenerator& a, Stubs& stubs) {
 }
 }  // namespace
 
-Stubs EmitStubs(std::vector<std::uint32_t>& words) {
-    VectorCodeGenerator a(words);
+Stubs EmitStubs(CodeBuffer& code) {
+    VectorCodeGenerator a(code.words);
     Stubs stubs{};
     a.STP(X29, X30, SP, PRE_INDEXED, -80);
     a.MOV(X29, SP);

@@ -228,7 +228,7 @@ void FindDeadLinks(Trace& trace) {
 // but a load or store between may fault and show them. If they can be computed from the registers as they are
 // there, the fault does so and the code in the trace does not have to.
 void AnalyzeFlags(Trace& trace, void* data, FlagRecipe& (*add_recipe)(void*)) {
-    constexpr std::uint8_t kFlags[] = {kFlagNZ, kFlagC, kFlagV};
+    static constexpr std::uint8_t kFlags[] = {kFlagNZ, kFlagC, kFlagV};
     std::uint8_t recoverable[kMaxTraceInstructions];
     std::uint8_t setters[kMaxTraceInstructions][3];
     std::uint32_t needs[] = {kImpossible, kImpossible, kImpossible};

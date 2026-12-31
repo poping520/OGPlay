@@ -774,7 +774,12 @@ uint32_t GUEST(game_frames)(uint32_t n, uint32_t* m) {
         for (uint32_t i = 0; i < kEntities; ++i)
             GUEST(game_entity)(i, m);
         Collide(w);
-        if ((w->frame & 3) == 0) w->hash += FindPath(w, Random(w) & 255, Random(w) & 255);
+        if ((w->frame & 3) == 0) {
+            // The guest draws the start first. Function argument evaluation order varies by compiler.
+            const uint32_t from = Random(w) & 255;
+            const uint32_t to = Random(w) & 255;
+            w->hash += FindPath(w, from, to);
+        }
         Animate(w);
         UpdateParticles(w);
         MoveCamera(w);

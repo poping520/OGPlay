@@ -1,10 +1,10 @@
 #include "kernel_cpp.h"
 
+#if __has_cpp_attribute(clang::musttail)
 // Handlers share one signature and rarely use all of it.
 #pragma clang diagnostic ignored "-Wunused-parameter"
 
 // Tail-call dispatch: one function per handler, hot state in argument registers, guest registers in Context.
-#if __has_cpp_attribute(clang::musttail)
 
 #if __has_attribute(preserve_none)
 #define FASTARM_HANDLER_ABI __attribute__((preserve_none))
@@ -27,7 +27,6 @@ using Handler = FASTARM_HANDLER_ABI void (*)(PARAMETERS);
 #define FASTARM_OP(name, arity) FASTARM_HANDLER_ABI void H_##name(PARAMETERS);
 #include "micro_ops.def"
 #undef FASTARM_OP
-#define FASTARM_CONDITIONS(X) X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13)
 #define DECLARE(index) FASTARM_HANDLER_ABI void H_BCC_##index(PARAMETERS);
 FASTARM_CONDITIONS(DECLARE)
 #undef DECLARE

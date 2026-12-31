@@ -3,6 +3,7 @@
 #include "machine.h"
 
 #include "fastarm/cpu.h"
+#include "../page_buffer.h"
 #if FASTARM_BENCH_JIT
 #include "fastarm/code_memory.h"
 
@@ -24,7 +25,18 @@
 #include <utility>
 #include <vector>
 
+#if defined(_MSC_VER) && !defined(__clang__)
+#include <atomic>
+#include <cmath>
+#pragma fp_contract(off)
+// Only the host compilation of the shared C sources needs these spellings.
+#define _Static_assert static_assert
+#define __attribute__(attr) __declspec attr
+#define __builtin_memcpy std::memcpy
+#define __builtin_sqrtf std::sqrt
+#else
 #pragma STDC FP_CONTRACT OFF
+#endif
 namespace native {
 #define GUEST(name) name
 #include "guest/mixed.c"
@@ -32,6 +44,12 @@ namespace native {
 #include "guest/game.c"
 #include "guest/vfp.c"
 #include "guest/neon.c"
+#if defined(_MSC_VER) && !defined(__clang__)
+#undef _Static_assert
+#undef __attribute__
+#undef __builtin_memcpy
+#undef __builtin_sqrtf
+#endif
 }  // namespace native
 
 namespace fastarm::bench {
@@ -217,19 +235,6 @@ constexpr Benchmark kBenchmarks[] = {
 };
 
 // ---- Guest machine ---------------------------------------------------------------------------------------------
-
-struct FreeDeleter {
-    void operator()(std::uint8_t* pointer) const { std::free(pointer); }
-};
-
-using PageBuffer = std::unique_ptr<std::uint8_t, FreeDeleter>;
-
-PageBuffer AllocatePages(std::size_t size) {
-    // 16 KiB: the host page size of Apple devices.
-    auto* pointer = static_cast<std::uint8_t*>(std::aligned_alloc(0x4000, size));
-    std::memset(pointer, 0, size);
-    return PageBuffer(pointer);
-}
 
 // Straight-line functions with random registers and operations, so few handlers and branches repeat.
 // Each function is followed by repeats - 1 copies.

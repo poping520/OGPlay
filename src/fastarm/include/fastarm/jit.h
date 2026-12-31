@@ -2,17 +2,18 @@
 
 #include "fastarm/cpu.h"
 
+#include <cstddef>
 #include <optional>
 
 namespace fastarm {
 
-// Caller-owned storage for one cache (1 KiB to 128 MiB). Both aliases start at offset zero and are instruction aligned.
+// Caller-owned storage for one cache (arm64: 1 KiB to 128 MiB). Both aliases start at byte offset zero and are 4-byte aligned.
 // EndWrite publishes the changed byte range, including instruction cache maintenance on the execution alias.
 class CodeMemory {
 public:
     virtual ~CodeMemory() = default;
-    virtual std::uint32_t* WriteAddress() noexcept = 0;
-    virtual const std::uint32_t* ExecuteAddress() const noexcept = 0;
+    virtual std::byte* WriteAddress() noexcept = 0;
+    virtual const std::byte* ExecuteAddress() const noexcept = 0;
     virtual std::size_t Size() const noexcept = 0;
     virtual void BeginWrite() noexcept = 0;
     virtual void EndWrite(std::size_t offset, std::size_t size) noexcept = 0;

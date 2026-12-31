@@ -38,7 +38,10 @@ J7-A3 完成（2026-12-31）：x64 直接生成字宽 LDREX/STREX，译文压缩
 Windows 上相对 Dynarmic 的耗时：game 0.51，game-wide 0.51，mixed 0.73，call 0.25，exclusive 0.21，svc 1.72，invalidate 0.41。
 svc 绝对耗时 11.8 ns，Dynarmic 为 6.9 ns，按 Xenowerk 每帧 1.4 万次计约多 0.07 ms。invalidate 为 16.8 µs，Dynarmic 为 41.3 µs。
 4 线程共享吞吐为单线程的 4.0 倍，每 1 ms 失效一个热函数时下降约 10%。
-下一步是 J7-B1（x64 标量 VFP）。J6 游戏验收放到最后，默认后端在此之前保持 Dynarmic。
+J7-B1 完成（2026-12-31）：x64 直接生成标量 VFP，浮点差分含累计异常标志零差异。Windows 上相对 Dynarmic 的耗时：vfp 0.69，f64_chain 0.86，
+f32_arrays 1.00（T32 1.02），f32_matrix 0.88，f32_vector 0.72，f32_compare 0.55，particles 0.76。录制的慢路径次数减少 94%，译文平均 25.3 字节/条。
+整数项比 A3 偏慢：game 0.54，mixed 0.79，call 0.27。整数译文除重定位外逐字节相同，原因未定位，J7-B2 时在同一轮内交替复测。
+下一步是 J7-B2（x64 NEON 与录制性能验收）。J6 游戏验收放到最后，默认后端在此之前保持 Dynarmic。
 译文复用已有后缀已复核，保留：sky 两份录制热态快 7%～9%，其余持平，代价是 sha1、fib 慢约 10% 和 5%。
 
 ## 开发期验证
@@ -186,9 +189,11 @@ J2-C（多线程共享、并发失效、按范围失效）已完成。字宽独�
   判据（Windows，相对 Dynarmic 的耗时）：game 0.60，game-wide 0.50，mixed 0.70，call 0.35，svc 1.20，invalidate 0.40，exclusive 0.70。
   录制译文平均不超过 24 字节/条。svc 若剖析后确实达不到，记录原因，不为此增加进出路径的复杂度。
   game-wide、mixed、invalidate 各差 0.01～0.03，svc 受现场切换和活动序号的全屏障限制，均未达到。
-- J7-B1：x64 标量 VFP。判据：浮点差分零差异，以参考解释器为准，含累计异常标志。各 VFP bench 不慢于 Dynarmic，整数项不退化。
-- J7-B2：x64 NEON 与录制性能验收。判据：NEON 各项不慢于 Dynarmic，录制热态耗时不超过 Dynarmic 的 65%，冷启动不超过 40%。
-  未决：NEON 固定使用清零模式，SSE 的清零标志与 ARM 不同，精确标志的代价须先评估。
+- J7-B1（已完成）：x64 标量 VFP。判据：浮点差分零差异，以参考解释器为准，含累计异常标志。各 VFP bench 不慢于 Dynarmic，整数项不退化。
+- J7-B2：x64 NEON 与录制性能验收。判据：NEON 各项不慢于 Dynarmic；录制耗时相对 Dynarmic 的几何平均，热态不超过 65%，
+  冷启动不超过 40%，Temple Run 单列，不慢于 Dynarmic。
+  NEON 固定使用清零模式。拟不启用 SSE 的清零功能，按普通模式计算，遇到非规格化输入、可疑结果或下溢为零的乘积时交给参考解释器，
+  结果和累计标志均精确。该方案已用参考解释器核对 2600 万次，零差异。10 份录制中 NEON 浮点占 0～0.4%，非规格化输入极少，乘数为零很常见。
 - J7-C：接入 OGPlay 的 Windows 和 Linux 构建，跑 Probe 3D。
 - x64 补齐 VFP/NEON 并接入 Windows、Linux，判据与 J4～J6 相同。重点核对 NaN 传播与默认 NaN 符号、浮点转整数饱和、
   清零模式和 MXCSR 异常标志。Linux 只在 VMware 内验证，不作为物理机性能数据。

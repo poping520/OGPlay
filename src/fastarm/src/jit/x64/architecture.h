@@ -28,6 +28,7 @@ struct Stubs {
     std::uint32_t ldrex;
     std::uint32_t strex;
     std::uint32_t vfp;
+    std::uint32_t neon;
     std::uint32_t vmrs;
     std::uint32_t vmsr;
     std::uint32_t constants;

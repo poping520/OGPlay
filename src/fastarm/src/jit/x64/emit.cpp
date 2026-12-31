@@ -1,4 +1,5 @@
 #include "code.h"
+#include "simd.h"
 #include "vfp.h"
 
 #include <xbyak/xbyak.h>
@@ -77,8 +78,8 @@ struct Constants {
 // Xbyak writes into caller storage, never into executable memory.
 using Scratch = std::array<std::byte, kMaxTraceBytes>;
 
-struct Assembler : CodeGenerator {
-    explicit Assembler(Scratch& scratch) : CodeGenerator(scratch.size(), scratch.data()) {}
+struct Assembler : x64::SimdEmitter {
+    explicit Assembler(Scratch& scratch) : SimdEmitter(scratch.size(), scratch.data()) {}
 
     void Finish(CodeBuffer& code) {
         nop((0U - getSize()) % kCodeAlignment);
@@ -223,18 +224,41 @@ struct Assembler : CodeGenerator {
         mov(edx, fpscr);
         bt(edx, 24);
         jc(fail);
-        stmxcsr(ptr[rbx + FA_CTX_HOST_FPCR]);
+        Label install, first, load;
+        mov(r11d, 1);
         shr(edx, 22);
-        mov(ecx, edx);
-        and_(edx, 1);
-        shl(edx, 14);
-        and_(ecx, 2);
-        shl(ecx, 12);
+        and_(edx, 3);
+        jnz(first);
+        mov(r11b, 3);
+        L(first);
+        // Map RMode 0,1,2,3 to MXCSR.RC 0,2,1,3.
+        imul(edx, edx, 5 << 12);
+        and_(edx, 3 << 13);
+        jmp(install);
+
+        stubs.neon = static_cast<unsigned>(getSize());
+        mov(r11d, 2);
+        test(fpscr, 7U << 22);  // scalar is compatible only with RN and FZ clear
+        jnz(load);
+        inc(r11d);
+        L(load);
+        xor_(edx, edx);
+        L(install);
+        Label fresh, apply;
+        cmp(active, 0);
+        je(fresh);
+        vstmxcsr(temp);
+        mov(ecx, temp);
+        and_(ecx, 0x3F);
         or_(edx, ecx);
+        jmp(apply);
+        L(fresh);
+        vstmxcsr(ptr[rbx + FA_CTX_HOST_FPCR]);
+        L(apply);
         or_(edx, 0x1F80);  // mask exceptions, DAZ and FTZ off, CF clear
         mov(temp, edx);
-        ldmxcsr(temp);
-        mov(active, 1);
+        vldmxcsr(temp);
+        mov(active, r11b);
         L(fail);
         ret();
 
@@ -355,13 +379,14 @@ struct Assembler : CodeGenerator {
 };
 
 struct Cold {
+    x64::VectorExit vector;
     unsigned check = 0, slow = 0, guard = 0;
     unsigned resume = 0, patch = 0;
     unsigned enter = 0;
     bool unconditional = false, chain = false, redispatch = false;
 
     // Chained members need no branch. A failed guard can have no continuation.
-    bool HasSlowSite() const { return enter || slow || resume; }
+    bool HasSlowSite() const { return enter || slow || resume || vector.used; }
 };
 
 struct Emitter : Assembler {
@@ -372,16 +397,8 @@ struct Emitter : Assembler {
     Stubs stubs;
     unsigned start;
     bool flags_ready = false, compare_ready = false;
-    bool scalar = false;
-
-    struct View {
-        std::uint64_t words = 0;
-        unsigned age = 0;
-    };
-
-    std::array<View, 5> views{};
-    unsigned age = 0;
-    unsigned pinned = 0;
+    enum class Mode { Unknown, Scalar, Neon };
+    Mode mode = Mode::Unknown;
 
     unsigned Here() const { return start + static_cast<unsigned>(getSize()); }
 
@@ -409,6 +426,13 @@ struct Emitter : Assembler {
         const auto index = static_cast<unsigned>(block.sites.size());
         site.offset = first_site + index * kSiteBytes;
         block.sites.push_back(site);
+        // With just a budget and one exit, two immediate offsets are
+        // smaller than a shared tail. Keep a full simple trace in 1 KiB.
+        if (site_count == 2) {
+            mov(ecx, site.offset);
+            Stub(stubs.leave);
+            return;
+        }
         const unsigned member = index % group;
         const unsigned remaining = std::min<unsigned>(group - member, site_count - index);
         const auto* tail = getCurr() + remaining * kSiteBytes;
@@ -1062,6 +1086,81 @@ struct Emitter : Assembler {
         if (wb) Write(rn, r11d);
     }
 
+    bool NeonMemory(unsigned w, Cold& exit) {
+        NeonTransfer t;
+        if (!DecodeNeonTransfer(w, t)) return false;
+        const bool load = Bit(w, 21);
+        const unsigned rn = Bits(w, 19, 16), rm = w & 15, size = t.Size();
+        Read(edx, rn);
+        if (t.alignment > 1) {
+            test(dl, t.alignment - 1);
+            jnz(getCurr());
+            exit.enter = Here() - 4;
+        }
+        if (size > t.alignment) {
+            lea(ecx, ptr[rdx + size - 1]);
+            xor_(ecx, edx);
+            test(ecx, AddressSpace::kPageSize);
+            jnz(getCurr());
+            exit.check = Here() - 4;
+        }
+        CheckPage(load, 1, exit, edx);
+        add(rcx, rdx);
+        Structures(t, load);
+        if (rm != 15) {
+            if (rm == 13)
+                add(edx, size);
+            else if (Fixed(rm))
+                add(edx, Guest(rm));
+            else
+                add(edx, Slot(rm));
+            Write(rn, edx);
+        }
+        return true;
+    }
+
+    bool NeonCore(unsigned w) {
+        const unsigned rt = Bits(w, 15, 12), d = Bits(w, 19, 16) + 16 * Bit(w, 7);
+        if ((w >> 28) == 15 || (w & 0x0F000F1F) != 0x0E000B10 || rt == 15) return false;
+        const bool load = Bit(w, 20), u = Bit(w, 23), b = Bit(w, 22), h = Bit(w, 5);
+        Keep({});
+        const auto core = Fixed(rt) ? Guest(rt) : edx;
+        if (!load && u) {
+            const bool q = Bit(w, 21);
+            if (Bit(w, 6) || (b && h) || (q && (d & 1))) return false;
+            const auto r = Temp(true);
+            Read(core, rt);
+            vmovd(r, core);
+            Broadcast(r, r, b ? 8 : h ? 16 : 32);
+            Commit(d, q, r);
+        } else {
+            if (!b && !h) return false;
+            const auto r = Vector(d, false);
+            const auto lane = static_cast<std::uint8_t>((4 * Bit(w, 21) + 2 * Bit(w, 6) + (b && h)) / (b ? 1 : 2));
+            if (load) {
+                if (b)
+                    vpextrb(core, r, lane);
+                else
+                    vpextrw(core, r, lane);
+                if (!u) {
+                    if (b)
+                        movsx(core, core.cvt8());
+                    else
+                        movsx(core, core.cvt16());
+                }
+                Write(rt, core);
+            } else {
+                Read(core, rt);
+                if (b)
+                    vpinsrb(r, r, core, lane);
+                else
+                    vpinsrw(r, r, core, lane);
+                Commit(d, false, r);
+            }
+        }
+        return true;
+    }
+
     static bool ReferenceConversion(const VfpFields& f) {
         return f.op == VfpOp::FromHalf || f.op == VfpOp::ToHalf || f.op == VfpOp::FromFixed || f.op == VfpOp::ToFixed ||
                (f.op == VfpOp::ToInt && !f.option);
@@ -1071,58 +1170,22 @@ struct Emitter : Assembler {
         return op != VfpOp::Move && op != VfpOp::Abs && op != VfpOp::Neg && op != VfpOp::Immediate;
     }
 
-    void Prepare(Cold& exit) {
-        if (scalar) return;
+    void Prepare(Cold& exit, Mode needed) {
+        if (mode == needed) return;
+        const bool scalar = needed == Mode::Scalar;
         // Dominate both arms of a predicate. FZ fails before the predicate,
         // so ReferenceStep evaluates the original condition in that case.
         Label ready;
-        cmp(byte[rbx + FA_CTX_VFP_ACTIVE], 0);
+        test(byte[rbx + FA_CTX_VFP_ACTIVE], scalar ? 1 : 2);
         jne(ready);
-        call(Target(stubs.vfp));
-        jc(getCurr());
-        exit.enter = Here() - 4;
+        call(Target(scalar ? stubs.vfp : stubs.neon));
+        if (scalar) {
+            jc(getCurr());
+            exit.enter = Here() - 4;
+        }
         L(ready);
         flags_ready = compare_ready = false;
-        scalar = true;
-    }
-
-    void Forget() {
-        if (age) views = {};
-        age = 0;
-    }
-
-    Address File(unsigned first) const { return ptr[rbx + FA_CTX_VFP + 4 * first]; }
-
-    // XMM0..4 are write-through. Bind all sources before the destination,
-    // so even a change of width may reuse a source register on the last use.
-    Xmm Bind(unsigned first, bool wide, bool read) {
-        const auto mask = std::uint64_t{wide ? 3U : 1U} << first;
-        unsigned oldest = pinned;
-        for (unsigned i = 0; i < views.size(); ++i) {
-            auto& v = views[i];
-            if (v.words == mask) {
-                v.age = ++age;
-                return Xmm(i);
-            }
-            if (v.words & mask) v = {};
-            if (i >= pinned && v.age < views[oldest].age) oldest = i;
-        }
-        views[oldest] = {mask, ++age};
-        const Xmm reg(oldest);
-        if (read) {
-            if (wide)
-                vmovsd(reg, File(first));
-            else
-                vmovss(reg, File(first));
-        }
-        return reg;
-    }
-
-    void Store(unsigned first, bool wide, Xmm reg) {
-        if (wide)
-            vmovsd(File(first), reg);
-        else
-            vmovss(File(first), reg);
+        mode = needed;
     }
 
     Address Constant(unsigned offset, bool wide = false) const {
@@ -1506,13 +1569,19 @@ struct Emitter : Assembler {
                 Branch(cond, entry);
                 continue;
             }
+            NeonFields simd;
+            if (insn.cls == Class::NeonData) {
+                simd = DecodeNeon(w);
+                if (NeedsNeon(simd.op)) Prepare(exit, Mode::Neon);
+            }
             VfpFields fp;
             if (insn.cls == Class::VfpCompare || insn.cls == Class::VfpData) {
                 fp = DecodeVfpData(w);
-                if (!ReferenceConversion(fp) && NeedsScalar(fp.op)) Prepare(exit);
+                if (!ReferenceConversion(fp) && NeedsScalar(fp.op)) Prepare(exit, Mode::Scalar);
             }
             Label skip;
-            const bool large = insn.cls == Class::Multiple || insn.cls == Class::VfpMultiple;
+            const bool large = insn.cls == Class::NeonData || insn.cls == Class::NeonMemory ||
+                               insn.cls == Class::Multiple || insn.cls == Class::VfpMultiple;
             if (cond < 14) Branch(cond ^ 1, skip, large ? T_NEAR : T_AUTO);
             flags_ready = compare_ready = false;
             switch (insn.cls) {
@@ -1601,6 +1670,9 @@ struct Emitter : Assembler {
                 }
                 [[fallthrough]];
             default:
+                if (insn.cls == Class::NeonData && Neon(simd, exit.vector)) break;
+                if (insn.cls == Class::NeonMemory && NeonMemory(w, exit)) break;
+                if ((insn.cls == Class::NeonDuplicate || insn.cls == Class::Slow) && NeonCore(w)) break;
                 if (WordExclusive(insn)) {
                     const bool load = Bit(w, 20);
                     Read(edx, Bits(w, 19, 16));
@@ -1619,7 +1691,7 @@ struct Emitter : Assembler {
                     break;
                 }
                 Forget();
-                scalar = false;
+                mode = Mode::Unknown;
                 exit.unconditional = cond == 14 && !insn.it_state && !insn.it;
                 if (i && cold[i - 1].unconditional && exit.unconditional)
                     cold[i - 1].chain = true;
@@ -1632,8 +1704,8 @@ struct Emitter : Assembler {
             }
             // A hook can change the register file or enable FZ. Keep
             // SlowNext for earlier members, redispatch after the last one.
-            if (IsTransfer(insn.cls) && (scalar || age)) cold[i].redispatch = true;
-            if (cond < 14 && IsVfp(insn.cls)) Forget();
+            if (IsTransfer(insn.cls) && (mode != Mode::Unknown || age)) cold[i].redispatch = true;
+            if (cond < 14 && (insn.cls >= Class::NeonData || insn.cls == Class::Slow)) Forget();
             if (insn.flow == Flow::Return) {
                 cmp(edx, insn.target);
                 jne(getCurr());
@@ -1647,6 +1719,16 @@ struct Emitter : Assembler {
             if (cond < 14) flags_ready = compare_ready = false;
         }
         if (trace.fall_through) Link(tail, trace.resume_pc == pc);
+        // A flushed product can raise IXC on x86 but only UFC on ARM.
+        // Restore the pre-instruction flags before the ordinary slow exit.
+        for (unsigned i = 0; i < trace.count; ++i) {
+            auto& exit = cold[i];
+            if (!exit.vector.rollback) continue;
+            L(exit.vector.fail);
+            vldmxcsr(ptr[rbx + FA_CTX_HOST_FPSR]);
+            jmp(getCurr(), T_NEAR);
+            exit.slow = Here() - 4;
+        }
         first_site = Here();
         site_count = 1 + (tail.patch != 0);
         for (unsigned i = 0; i < trace.count; ++i)
@@ -1679,6 +1761,7 @@ struct Emitter : Assembler {
                 recipes = recipes.subspan(1);
             }
             if (exit.HasSlowSite()) {
+                if (exit.vector.used && !exit.vector.rollback) L(exit.vector.fail);
                 Resolve(exit.enter);
                 Resolve(exit.check);
                 Resolve(exit.slow);
@@ -1691,6 +1774,7 @@ struct Emitter : Assembler {
                 Leave(site);
             }
         }
+        Literals();
         Finish(block.code);
     }
 

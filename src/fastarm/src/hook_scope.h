@@ -72,7 +72,7 @@ private:
         context.host_fpcr = _mm_getcsr();
         const unsigned mode = context.vfp.fpscr >> 22 & 3;
         _mm_setcsr(0x1F80 | ((mode & 1) << 14) | ((mode & 2) << 12));
-        context.vfp_active = 1;
+        context.vfp_active = mode == 0 ? 3 : 1;
 #endif
     }
 

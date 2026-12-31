@@ -257,6 +257,7 @@ void FloatingEnvironment() {
             Check(Fpcr() == control && Fpsr() == status, "host environment in memory hook");
             Check(cpu->Vfp().fpscr == 0x20800002, "VCMP and division flags in memory hook");
             cpu->Vfp().fpscr = 0x01000000;  // flush inputs to zero
+            cpu->Vfp().regs[12] = 0x3F800000;
             cpu->Vfp().regs[2] = 1;
             value = 42;
             return true;
@@ -265,7 +266,8 @@ void FloatingEnvironment() {
         SupervisorAction OnSupervisorCall(CpuState&, std::uint32_t imm) override {
             Check(Fpcr() == control && Fpsr() == status, "host environment in SVC");
             if (!imm) return SupervisorAction::Stop;
-            Check(cpu->Vfp().fpscr == 0x01000080 && cpu->Vfp().regs[6] == 0, "memory hook mode change");
+            Check(cpu->Vfp().fpscr == 0x01000080 && cpu->Vfp().regs[6] == 0 && cpu->Vfp().regs[16] == 0x40000000,
+                  "memory hook mode change");
             cpu->Vfp().fpscr = 0;
             return SupervisorAction::Continue;
         }
@@ -276,6 +278,7 @@ void FloatingEnvironment() {
     image.code = {0xEE810A02,              // vdiv s0, s2, s4
                   0xEEB50A40,              // vcmp s0, #0
                   0xE5940000,              // ldr r0, [r4] (hook)
+                  0xF2068D46,              // vadd q4,q3,q3 after the hook enabled FZ
                   0xEE313A02,              // vadd s6, s2, s4
                   0xEF000001, 0xEE314A02,  // vadd s8, s2, s4
                   0xEF000000};
@@ -283,7 +286,7 @@ void FloatingEnvironment() {
     cpu.Vfp().regs[2] = 0x3F800000;
     cpu.Vfp().fpscr = 0x00800000;
     const auto result = cpu.Run(100);
-    Check(result.reason == StopReason::SupervisorCall && result.executed == 7 && cpu.State().regs[0] == 42 &&
+    Check(result.reason == StopReason::SupervisorCall && result.executed == 8 && cpu.State().regs[0] == 42 &&
               cpu.Vfp().regs[8] == 1 && cpu.Vfp().fpscr == 0 && cpu.Stats().slow_executions == (kX64 ? 4 : 3),
           "SVC mode change");
     Check(Fpcr() == hooks.control && Fpsr() == hooks.status, "host environment after Run");
@@ -369,6 +372,26 @@ void ScalarVfp() {
         const bool narrow = word == 0xEEB70BC2, wide = word & 0x100;
         const bool divide = (word & 0x00F00000) == 0x00800000;
         for (unsigned sign : {0U, 1U}) {
+            // Just below the normal boundary, but already normal if
+            // rounded to the destination precision with unbounded exponent.
+            if (!divide) {
+                VfpState edge{};
+                const auto negative = std::uint64_t{sign} << (wide ? 63 : 31);
+                if (narrow) {
+                    put(edge, 4, negative | 0x380FFFFFFFFFFFFFULL);
+                } else {
+                    put(edge, 2, negative | (wide ? 0x0010000000000001ULL : 0x00800001U));
+                    put(edge, 4, wide ? 0x3FEFFFFFFFFFFFFEULL : 0x3F7FFFFEU);
+                }
+                run(edge, true);
+                const bool out64 = wide && !narrow;
+                const auto minimum =
+                    (std::uint64_t{sign} << (out64 ? 63 : 31)) | (out64 ? 0x0010000000000000ULL : 0x00800000U);
+                const auto& result = jit.Vfp();
+                Check(result.regs[0] == static_cast<unsigned>(minimum) && (!out64 || result.regs[1] == minimum >> 32) &&
+                          result.fpscr == 0x18 && jit.State().regs[3] == 0x18,
+                      "rounding up to the smallest normal loses UFC");
+            }
             for (unsigned mode = 0; mode < 4; ++mode) {
                 VfpState fp{};
                 fp.fpscr = mode << 22;
@@ -554,7 +577,7 @@ struct SimdFixture {
         jit.InvalidateCode(GuestAddress{kCodeBase}, count * 4);
     }
 
-    std::uint64_t Run(bool thumb, unsigned offset, unsigned base, std::uint32_t word) {
+    std::uint64_t Run(bool thumb, unsigned offset, unsigned base, std::uint32_t word, bool zeros = false) {
         CpuState state;
         for (auto& r : state.regs)
             r = random.Next();
@@ -566,6 +589,7 @@ struct SimdFixture {
         state.regs[4] = (fpscr & 0x07F00000) | (random.Next() & 0xF808FFFF);
         ref.State() = jit.State() = state;
         ref.Vfp() = jit.Vfp() = {RandomVfpRegisters(random), fpscr};
+        if (zeros) ref.Vfp().regs = jit.Vfp().regs = {};
         const auto before = jit.Stats().slow_executions;
         const auto control = Fpcr(), status = Fpsr();
         const auto expected = ref.Run(512);
@@ -635,21 +659,29 @@ void NeonInstructions() {
                 const auto w = words[begin + i];
                 const auto slow = fixture.Run(thumb, i * 2, kDataBase, w);
                 if (begin + i >= memory_begin) {
-                    Check(slow == (kX64 ? 2 : 1), "NEON transfer");
+                    Check(slow == 1, "NEON transfer");
                     NeonTransfer t;
                     DecodeNeonTransfer(w, t);
                     const auto odd = fixture.Run(thumb, i * 2, kDataBase + 1, w);
-                    if (t.alignment == 1) Check(odd == (kX64 ? 2 : 1), "unaligned NEON transfer");
+                    Check(odd == 1, "unaligned transfer or alignment fault");
                     fixture.Run(thumb, i * 2, kDataBase + 4095, w);
                     fixture.Run(thumb, i * 2, kDataBase + kDataSize - 1, w);
                 } else if ((w >> 25) == 0x79) {
                     const auto op = DecodeNeon(w).op;
                     using enum NeonOp;
-                    if ((op >= FAdd && op <= FPMin) || (op >= FGtZ && op <= FNeg) || op == FromFixed || op == ToFixed ||
-                        (op >= Add && op <= Mul) || (op >= PAdd && op <= Mlal) || op == Mlsl || op == Mull ||
-                        op == PadDL || op == PadAL || (op >= Shr && op <= Sli) || (op >= Swp && op <= MovN) ||
-                        op == Ext || (op >= Dup && op <= BicImm) || op == Shll || op == Rev)
-                        Check(slow == (kX64 ? 2 : 1), "NEON data");
+                    const bool checked = (op >= FAdd && op <= FPMin) || (op >= FGtZ && op <= FLtZ) || op == ToFixed;
+                    if (kX64 && checked) {
+                        // Keep the random special values above, then require
+                        // direct execution on a known admissible input.
+                        Check(fixture.Run(thumb, i * 2, kDataBase, w, true) == 1, "NEON zero inputs");
+                    } else if (checked || op == FAbs || op == FNeg || op == FromFixed || op == HAdd || op == RHAdd ||
+                               op == HSub || op == Gt || op == Ge || op == Shl || op == RShl ||
+                               (op >= Max && op <= Mul) || op == PMax || op == PMin || (op >= PAdd && op <= Mlal) ||
+                               op == Mlsl || op == Mull || op == PadDL || op == PadAL || (op >= Shr && op <= Sli) ||
+                               op == ShrN || (op >= Swp && op <= MovN) || (op >= Cls && op <= Mvn) ||
+                               (op >= GtZ && op <= Neg) || op == Ext || (op >= Dup && op <= BicImm) || op == Shll ||
+                               op == Rev)
+                        Check(slow == 1, "NEON data");
                 } else if (w == 0xEEF13A10 || w == 0xEEE14A10)
                     Check(slow == 1, "VFP control");
                 else if (w == 0xE1992F9F || w == 0xE1891F92)
@@ -706,6 +738,88 @@ void MixedSimd() {
         fixture.Run(thumb, 0, kDataBase + offsets[(i / 2) % 5], i);
     }
     Check(fixture.jit_hooks.calls != 0, "NEON hook not reached");
+}
+
+void NeonFloatEdges() {
+    SimdFixture fixture;
+    auto& jit = fixture.jit;
+    auto& ref = fixture.ref;
+    const auto run = [&](std::initializer_list<unsigned> words, VfpState fp, unsigned replays) {
+        std::copy(words.begin(), words.end(), fixture.a.code.begin());
+        fixture.a.code[words.size()] = 0xEF000000;
+        fixture.Load(static_cast<unsigned>(words.size() + 1));
+        CpuState state{};
+        state.regs[15] = kCodeBase;
+        state.cpsr = 0xB0000010;
+        jit.State() = ref.State() = state;
+        jit.Vfp() = ref.Vfp() = fp;
+        const auto before = jit.Stats().slow_executions;
+        const auto control = Fpcr(), status = Fpsr();
+        const auto a = ref.Run(32), b = jit.Run(32);
+        Check(Same(a, b) && b.reason == StopReason::SupervisorCall && b.executed == words.size() + 1 &&
+                  ref.State().regs == jit.State().regs && ref.State().cpsr == jit.State().cpsr &&
+                  Same(ref.Vfp(), jit.Vfp()) && control == Fpcr() && status == Fpsr(),
+              "NEON result and environment");
+        Check(jit.Stats().slow_executions == before + 1 + (kX64 ? replays : 0), "NEON result guard");
+    };
+    constexpr unsigned mul = 0xF3020D54, mla = 0xF2020D54, add = 0xF2020D44;
+    VfpState fp{};
+    auto& v = fp.regs;
+    v[4] = 0x3FC00000;
+    v[8] = 0x40000000;
+    v[5] = 0x80000000;
+    v[9] = 0x3F800000;
+    v[6] = v[10] = 0x3F800000;
+    v[7] = 0x3F800000;
+    // Move the exceptional lane through all four positions, retaining
+    // ordinary products and signed zero in the same instruction.
+    for (auto op : {mul, mla}) {
+        run({op}, fp, 0);
+        for (unsigned lane = 0; lane < 4; ++lane) {
+            for (auto pair : {std::pair{0x00800000U, 0x00800000U}, std::pair{0x00000001U, 0x40000000U},
+                              std::pair{0x7FC01234U, 0x3F800000U}, std::pair{0x00800001U, 0x3F7FFFFEU}}) {
+                auto input = fp;
+                input.regs[4 + lane] = pair.first;
+                input.regs[8 + lane] = pair.second;
+                run({op}, input, 1);
+                if (pair.first == 0x00800000) Check(jit.Vfp().fpscr == 8, "flushed product must not add IXC");
+            }
+        }
+    }
+    // Mix a zero factor and actual underflow in the same vector. A
+    // previous inexact must survive the speculative multiply rollback.
+    auto mixed = fp;
+    mixed.regs[6] = mixed.regs[10] = 0x00800000;
+    mixed.regs[7] = 0x7FC00001;
+    mixed.regs[11] = 1;
+    run({mul}, mixed, 1);
+    mixed.regs[7] = 0x3F800000;
+    mixed.regs[11] = 0;
+    mixed.regs[12] = 0x3F800000;
+    mixed.regs[16] = 0x33800000;
+    run({0xF206AD48, mul}, mixed, 1);
+    Check(jit.Vfp().fpscr == 0x18, "prior IXC lost on NEON rollback");
+    v[4] = v[9] = 0;
+    v[5] = v[8] = 0x80000000;
+    run({0xF2020F44, 0xF2226F44}, fp, 0);  // vmax q0,q1,q2; vmin q3,q1,q2
+    Check(!jit.Vfp().regs[0] && !jit.Vfp().regs[1] && jit.Vfp().regs[12] == 0x80000000 &&
+              jit.Vfp().regs[13] == 0x80000000,
+          "NEON min and max signed zeros");
+    v[4] = 0x7FC00001;
+    run({0xF2020F44}, fp, 1);
+    Check(!jit.Vfp().fpscr, "quiet NaN must not signal invalid");
+    // VEXT leaves D3 in the high half of the cached D2 view.
+    v[4] = v[8] = 0x3F800000;
+    v[6] = 0x7F800001;
+    run({0xF2B22003, 0xF2020D04}, fp, 0);
+    Check(!jit.Vfp().fpscr && jit.Vfp().regs[0] == 0x40000000, "inactive D lanes affected FPSCR");
+    v[6] = 0;
+    v[8] = 0x33800000;  // half an ulp at 1.0
+    for (unsigned mode : {0U, 0x01000000U, 0x00400000U, 0x01400000U}) {
+        fp.fpscr = mode;
+        run({0xEE326A04, add, 0xEE327A04, add, 0xEEF13A10}, fp, mode >> 24 ? 2 : 0);
+        Check(jit.Vfp().regs[0] == 0x3F800000 && jit.State().regs[3] == (mode | 16), "NEON rounding mode");
+    }
 }
 
 void SimdStatus() {
@@ -1361,6 +1475,7 @@ int main(int argc, char** argv) {
     fastarm::test::NeonInstructions();
     fastarm::test::MixedSimd();
     fastarm::test::SimdStatus();
+    fastarm::test::NeonFloatEdges();
     fastarm::test::ConcurrentExclusive(false);
     fastarm::test::ConcurrentExclusive(true);
     fastarm::test::ExclusiveReservation();

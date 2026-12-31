@@ -432,14 +432,14 @@ struct JitCpu::Impl : Context {
     }
 
     void Import() {
-        std::copy(state.regs.begin(), state.regs.end(), regs);
+        std::memcpy(regs, state.regs.data(), sizeof(regs));
         const bool thumb = state.cpsr & kThumb;
         regs[15] = (regs[15] & ~1U) | unsigned(thumb);
         nzcv = state.cpsr & ~(thumb ? kThumb : kThumb | kItMask);
     }
 
     void Export() {
-        std::copy_n(regs, 16, state.regs.begin());
+        std::memcpy(state.regs.data(), regs, sizeof(regs));
         state.regs[15] &= ~1U;
         state.cpsr = nzcv | (regs[15] & 1) * kThumb;
     }

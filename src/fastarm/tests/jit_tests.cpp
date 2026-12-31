@@ -1100,6 +1100,102 @@ void WordSequence() {
     }
 }
 
+void SharedPageChecks() {
+    constexpr auto page = AddressSpace::kPageSize;
+    constexpr auto other = kDataBase + 2 * page;
+    constexpr auto hook = kDataBase + kDataSize;
+
+    struct Remap : Host {
+        Image<>& image;
+
+        explicit Remap(Image<>& image) : image(image) {}
+
+        bool ReadMemory(GuestAddress address, std::uint32_t size, std::uint32_t& value) override {
+            if (Value(address) != hook || size != 4) return false;
+            auto* p = image.data.data() + 2 * page / 4;
+            image.memory.SetDataPage(GuestAddress{kDataBase}, p, p);
+            value = 42;
+            return true;
+        }
+    };
+
+    Image a, b;
+    Remap ha(a), hb(b);
+    auto code = AllocateCode(1 << 18);
+    JitCache cache(b.memory, *code);
+    JitCpu jit(cache, &hb);
+    Cpu ref(a.memory, &ha, {.backend = Backend::Reference});
+
+    enum Mapping { Normal, ReadOnly, Split, Missing };
+
+    for (bool thumb : {false, true}) {
+        const auto run = [&](std::initializer_list<std::uint32_t> arm, std::initializer_list<std::uint16_t> t16,
+                             unsigned offset, Mapping mapping = Normal, bool fault = false, bool direct = false) {
+            a.code.fill(thumb ? 0xDF00DF00 : 0xEF000000);
+            if (thumb)
+                std::memcpy(a.code.data(), t16.begin(), t16.size() * 2);
+            else
+                std::copy(arm.begin(), arm.end(), a.code.begin());
+            b.code = a.code;
+            jit.InvalidateCode(GuestAddress{kCodeBase}, sizeof(b.code));
+            for (int pass = 0; pass < 2; ++pass) {
+                for (auto* image : {&a, &b}) {
+                    auto* p = image->data.data();
+                    image->data.fill(0xAAAAAAAA);
+                    p[0] = other;
+                    p[2 * page / 4] = 0xDEADBEEF;
+                    image->memory.SetDataPage(GuestAddress{kDataBase}, p,
+                                              mapping == ReadOnly ? nullptr
+                                              : mapping == Split  ? p + 2 * page / 4
+                                                                  : p);
+                    auto* next = mapping == Missing ? nullptr : p + page / 4;
+                    image->memory.SetDataPage(GuestAddress{kDataBase + page}, next, next);
+                }
+                CpuState state{};
+                state.regs = {kDataBase + offset, 0x11223344, 0, hook, other};
+                state.regs[15] = kCodeBase;
+                state.cpsr = thumb ? 0x70000030 : 0x70000010;
+                ref.State() = jit.State() = state;
+                const auto before = jit.Stats();
+                const auto expected = ref.Run(64);
+                const auto actual = jit.Run(64);
+                Check(expected.reason == (fault ? StopReason::MemoryFault : StopReason::SupervisorCall) &&
+                          Same(expected, actual) && ref.State().regs == jit.State().regs &&
+                          ref.State().cpsr == jit.State().cpsr && a.data == b.data,
+                      "shared page check state and effects");
+                if (!kX64 && !pass && direct && (mapping == Split || offset == page - 4))
+                    Check(jit.Stats().traces == before.traces + 2, "missing grouped check and individual retry");
+                if (!kX64 && pass && direct)
+                    Check(jit.Stats().slow_executions == before.slow_executions + 1 &&
+                              jit.Stats().traces == before.traces,
+                          "shared page check repeatedly left generated code");
+            }
+        };
+        // STR, STR pre-indexed with writeback. A later fault preserves the first store and the original base.
+        run({0xE5801000, 0xE5A01004}, {0x6001, 0xF840, 0x1F04}, page - 4, Missing, true);
+        Check(b.data[page / 4 - 1] == 0x11223344 && jit.State().regs[0] == kDataBase + page - 4,
+              "shared page check writeback before fault");
+        run({0xE5801000, 0xE5902004}, {0x6001, 0x6842}, page - 4, Normal, false, true);
+        run({0xE5801000, 0xE5902004}, {0x6001, 0x6842}, page - 6, Missing, true);
+        run({0xE5C01000, 0xE5902000}, {0x7001, 0x6802}, page - 2);
+        // Post-index, then subtract four and read back the value just stored.
+        run({0xE4801004, 0xE2400004, 0xE5902000}, {0xF840, 0x1B04, 0x3804, 0x6802}, 8, Normal, false, true);
+        // Load, store and reload the same address, with independent read and write mappings.
+        for (auto mapping : {ReadOnly, Split, Normal})
+            run({0xE5902000, 0xE5801000, 0xE5906000}, {0x6802, 0x6001, 0x6806}, 0, mapping, mapping == ReadOnly, true);
+        run({0xE5902000, 0xE5935000, 0xE5906000}, {0x6802, 0x681D, 0x6806}, 0);
+        Check(jit.State().regs[2] == other && jit.State().regs[5] == 42 && jit.State().regs[6] == 0xDEADBEEF,
+              "shared page check reused a pointer after remapping");
+        // LDR r0,[r0] and MOVEQ r0,r4 (in IT on Thumb) both end the old base's lifetime.
+        run({0xE5902000, 0xE5900000, 0xE5906000}, {0x6802, 0x6800, 0x6806}, 0);
+        run({0xE5902000, 0xE8900003, 0xE5906000}, {0x6802, 0xE890, 0x0003, 0x6806}, 0);
+        run({0xE5902000, 0x01A00004, 0xE5906000}, {0x6802, 0xBF08, 0x4620, 0x6806}, 0);
+        // Taken BEQ skips a store to a read-only page.
+        run({0xE5902000, 0x0A000000, 0xE5801000}, {0x6802, 0xD000, 0x6001}, 0, ReadOnly, false, true);
+        run({0xE5C01000, 0xE5D02001}, {0x7001, 0x7842}, 1, Normal, false, true);
+    }
+}
+
 void MultipleTransfers() {
     constexpr auto page = AddressSpace::kPageSize;
     for (bool load : {false, true}) {
@@ -1491,6 +1587,7 @@ int main(int argc, char** argv) {
     fastarm::test::ShiftAndCarry();
     fastarm::test::WrappedAddress();
     fastarm::test::WordSequence();
+    fastarm::test::SharedPageChecks();
     fastarm::test::MultipleTransfers();
     fastarm::test::PredictedReturn();
     fastarm::test::Report("JIT multiple transfers and predicted returns passed");

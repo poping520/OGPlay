@@ -315,11 +315,13 @@ struct JitCache::Impl final : InstructionSource {
         if (region_count > 2) Retire(regions[(active + 1) % region_count]);
     }
 
-    Translation* Translate(std::uint32_t pc, CpuStats& stats, const InstructionSource& source) {
+    Translation* Translate(std::uint32_t pc, CpuStats& stats, const InstructionSource& source, bool group = true) {
         Trace trace;
         if (!Collect(trace, Filter{*this, source}, pc)) return nullptr;
         Trim(trace, entries, coverage);
         jit::Analyze(trace, recipes);
+        // Leave room for a translation with individual checks even on a retry.
+        block.group_transfers = group && region_size >= jit::kMaxTraceBytes;
         // Even the trial emission must reach the common stubs.
         if (used > jit::kMaxCodeBytes - jit::kMaxTraceBytes) Advance(stats);
         jit::Emit(block, trace, recipes, stubs, used);
@@ -346,6 +348,18 @@ struct JitCache::Impl final : InstructionSource {
         stats.translated_instructions += trace.count;
         stats.translated_bytes += size;
         return &record;
+    }
+
+    // A failed speculative range check is not a fault. Replace the source once,
+    // so a loop at a page edge subsequently runs ordinary checks in generated code.
+    bool Retry(std::uint32_t pc, std::uint64_t epoch_seen, CpuStats& stats, const InstructionSource& source) {
+        std::lock_guard guard(mutex);
+        if (epoch_seen != serial) return false;
+        const auto it = entries.find(pc);
+        if (it == entries.end()) return false;
+        Remove(*it->second);
+        epoch.store(++serial, std::memory_order_seq_cst);
+        return Translate(pc, stats, source, false) != nullptr;
     }
 
     const jit::Site* SiteAt(std::size_t index) {
@@ -528,16 +542,17 @@ struct JitCpu::Impl : Context {
             ++stats.slow_executions;
             const auto insn = site->instruction;
             if (insn.stale_flags) RecoverFlags(site->recipe, regs, nzcv);
+            const bool retry = site->exit == jit::Exit::Retry;
+            const auto pc = site->resume;
             visitor.Leave();
-            // The generated exit already tested the condition. An unconditional SVC
-            // outside IT has no register effects other than advancing the guest PC.
-            if ((insn.word >> 24) == 0xEF && !insn.it_state) {
-                regs[15] = insn.next;
-                Service(insn.word & 0xFFFFFF, insn.raw);
-                return 0;
-            }
             nzcv = WithIt(nzcv, insn.it_state);
             regs[15] = insn.pc;
+            if (retry) {
+                HookScope::RestoreHost(*this);
+                // If concurrent invalidation wins, still make progress with the copied instruction.
+                if (!cache.Retry(pc, epoch, stats, instructions)) Step(insn, insn.raw);
+                return 0;
+            }
             if (!Step(insn, insn.raw) || generation != cache.memory.Generation() || (!insn.it_state && insn.it) ||
                 (vfp.fpscr & kFpscrLength))
                 return 0;
@@ -598,6 +613,15 @@ struct JitCpu::Impl : Context {
                 ++stats.link_exits;
             } else if (site.exit == jit::Exit::Guard) {
                 if (site.instruction.stale_flags) RecoverFlags(site.recipe, regs, nzcv);
+            } else if ((site.instruction.word >> 24) == 0xEF && !site.instruction.it_state) {
+                // An unconditional SVC has no continuation or retry state. Copy only
+                // the callback arguments and leave the visit before calling the host.
+                ++stats.slow_executions;
+                regs[15] = site.instruction.next;
+                const auto imm = site.instruction.word & 0xFFFFFF, raw = site.instruction.raw;
+                visitor.Leave();
+                Service(imm, raw);
+                continue;
             } else {
                 resume = Slow(&site);
                 continue;

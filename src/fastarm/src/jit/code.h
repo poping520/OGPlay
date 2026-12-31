@@ -18,12 +18,12 @@ constexpr std::uint32_t JumpIndex(std::uint32_t pc) {
 
 // All offsets are in bytes from the execution base. The host maps return addresses to site indices.
 // SlowNext continues at the next site's metadata if the reference step falls through.
-enum class Exit { Budget, Link, Slow, SlowNext, Guard };
+enum class Exit { Budget, Link, Slow, SlowNext, Guard, Retry };
 
 struct Site {
     Exit exit;
     std::uint32_t offset;
-    std::uint32_t resume;  // guest pc for Budget/Link, code offset for Slow (0: redispatch), unused for Guard
+    std::uint32_t resume;  // guest pc for Budget/Link, code offset for Slow (0: redispatch), trace PC for Retry
     std::uint32_t refund;
     Instruction instruction{};
     FlagRecipe recipe{};
@@ -34,6 +34,7 @@ struct Site {
 
 // Scratch output, overwritten by every Emit. Its owner reuses the storage.
 struct Block {
+    bool group_transfers = true;
     CodeBuffer code;
     std::vector<Site> sites;
 };

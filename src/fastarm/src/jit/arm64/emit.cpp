@@ -17,7 +17,8 @@ using arm64::Forward;
 
 // w0-w14 = r0-r14 (always zero extended), NZCV = guest NZCV. w15 also carries indirect targets.
 // x19 = Context, x20/x21 = read/write tables, x22 = remaining budget, x23 = jump table,
-// x24 = execution base. x15-x17, x25-x26 are scratch. x18 is reserved, x30 identifies a cold site.
+// x24 = execution base, x27-x28 = checked host pointers.
+// x15-x17, x25-x26 are scratch. x18 is reserved, x30 identifies a cold site.
 constexpr auto Flags = SystemReg::NZCV;
 
 bool ReferenceConversion(const VfpFields& f) {
@@ -50,6 +51,49 @@ bool IsJumpTable(const Instruction& insn) {
     return insn.cls == Class::TableBranch || (insn.cls == Class::Single && Bit(insn.word, 25)) ||
            (insn.cls == Class::DataProcessing && f.UsesRn() && f.rn == 15);
 }
+
+// Only immediate transfers have a reusable displacement. Scale is the ARM64
+// offset unit (a double VFP register still only requires guest word alignment).
+struct Transfer {
+    int offset;
+    int size;
+    int scale;
+    bool load;
+};
+
+Transfer Describe(const Instruction& insn) {
+    const auto w = insn.word;
+    const bool up = Bit(w, 23), pre = Bit(w, 24), load = Bit(w, 20);
+    const int imm = static_cast<int>(insn.imm);
+    const int offset = up ? imm : -imm;
+    switch (insn.cls) {
+    case Class::Single:
+    case Class::SingleExtra:
+    case Class::Dual: {
+        const bool extra = insn.cls != Class::Single;
+        const bool dual = insn.cls == Class::Dual;
+        if (extra ? !Bit(w, 22) : Bit(w, 25)) return {};
+        const int size = dual ? 8 : extra ? (Bits(w, 6, 5) == 2 ? 1 : 2) : (Bit(w, 22) ? 1 : 4);
+        return {pre ? offset : 0, size, dual ? 4 : size, dual ? !Bit(w, 5) : load};
+    }
+    case Class::Multiple: {
+        const int size = 4 * std::popcount(w & 65535);
+        return {up ? (pre ? 4 : 0) : (pre ? -size : 4 - size), size, 4, load};
+    }
+    case Class::VfpSingle: {
+        const int size = Bit(w, 8) ? 8 : 4;
+        return {offset, size, size, load};
+    }
+    case Class::VfpMultiple: return {up ? 0 : -imm, imm & (Bit(w, 8) ? ~7 : ~3), Bit(w, 8) ? 8 : 4, load};
+    default: return {};
+    }
+}
+
+struct Cached {
+    unsigned reg = 0;
+    unsigned offset = 0;
+    bool first = false;
+};
 
 struct Emitter : arm64::SimdEmitter {
     Emitter(Block& block, const Trace& trace, Stubs stubs, std::uint32_t start)
@@ -291,47 +335,146 @@ struct Emitter : arm64::SimdEmitter {
         LogicalFlags(d, live, carry);
     }
 
-    // X16 receives the page bias. The last word's page offset carries into bit 12
-    // exactly on a crossing, and adding a multiple of four preserves the alignment bits.
-    void CheckPage(WReg address, bool load, unsigned size, Forward& slow) {
+    // The last aligned unit of the interval carries into bit 12 exactly on
+    // a crossing. Rounding its offset down preserves the low alignment bits.
+    void CheckPage(WReg address, bool load, unsigned size, Forward& slow, unsigned align = 0, bool mixed = false) {
+        if (!align) align = std::min(size, 4U);
         LSR(W16, address, AddressSpace::kPageBits);
+        if (mixed) LDR(X26, load ? X21 : X20, X16, IndexExt::LSL, 3);
         LDR(X16, load ? X20 : X21, X16, IndexExt::LSL, 3);
-        if (size > 4) {
+        const unsigned last = (size - 1) & ~(align - 1);
+        if (last) {
             AND(W17, address, AddressSpace::kPageSize - 1);
-            ADD(W17, W17, size - 4);
-            AND(W17, W17, ~(AddressSpace::kPageSize - 4));
+            ADD(W17, W17, last);
+            AND(W17, W17, ~(AddressSpace::kPageSize - align));
             CBNZ(W17, slow);
-        } else if (size == 4) {
+        } else if (align == 4) {
             AND(W17, address, 3);
             CBNZ(W17, slow);
-        } else if (size == 2)
+        } else if (align == 2)
             TBNZ(address, 0, slow);
         CBZ(X16, slow);
+        if (mixed) {
+            EOR(X26, X26, X16);
+            CBNZ(X26, slow);
+        }
     }
 
-    void Pair(bool load, WReg first, WReg second, unsigned offset) {
-        if (load)
-            LDP(first, second, X16, offset);
+    WReg Address(WReg base, int offset) {
+        if (!offset) return base;
+        if (offset > 0)
+            ADD(W25, base, offset);
         else
-            STP(first, second, X16, offset);
+            SUB(W25, base, -offset);
+        return W25;
     }
 
-    void Multiple(const Instruction& insn, Forward& slow) {
+    unsigned ends[2]{};
+    int offsets[kMaxTraceInstructions];
+    std::uint8_t pointer[kMaxTraceInstructions]{};
+    int lows[2];
+
+    bool Live(unsigned i) const { return ends[0] > i || ends[1] > i; }
+
+    // Track only definite constant changes. MayWrite includes the base even
+    // for a single or dual transfer without writeback, so handle those here.
+    static bool Adjust(const Instruction& insn, unsigned rn, int& delta) {
+        const auto w = insn.word;
+        const auto base = Bits(w, 19, 16);
+        const bool always = w >> 28 == 14 && !insn.it_state;
+        if (insn.cls == Class::DataProcessing) {
+            if (Bits(w, 15, 12) != rn) return true;
+            const DataFields f(w);
+            if (f.Compare()) return true;
+            if (!always || base != rn || !f.immediate || (f.opcode != 2 && f.opcode != 4) || insn.imm > 4095)
+                return false;
+            delta += f.opcode == 4 ? int(insn.imm) : -int(insn.imm);
+            return true;
+        }
+        int amount = insn.imm;
+        if (insn.cls >= Class::Single && insn.cls <= Class::Dual) {
+            const bool dual = insn.cls == Class::Dual;
+            if ((dual ? !Bit(w, 5) : Bit(w, 20)) && (Bits(w, 15, 12) == rn || (dual && Bits(w, 11, 8) == rn)))
+                return false;
+            if (base != rn || (Bit(w, 24) && !Bit(w, 21))) return true;
+            if (insn.cls == Class::Single ? Bit(w, 25) : !Bit(w, 22)) return false;
+        } else if (insn.cls == Class::Multiple || insn.cls == Class::VfpMultiple) {
+            if (insn.cls == Class::Multiple) {
+                if (Bit(w, 20) && Bit(w, rn)) return false;
+                amount = 4 * std::popcount(w & 65535);
+            }
+            if (base != rn || !Bit(w, 21)) return true;
+        } else
+            return !Bit(MayWrite(w, insn.cls), rn);
+        if (!always) return false;
+        delta += Bit(w, 23) ? amount : -amount;
+        return true;
+    }
+
+    // Reserve a pointer only up to its last use. Record offsets relative to
+    // the initial guest base, even if a later member writes the base back.
+    Cached GroupAccess(unsigned i, Forward& retry) {
+        if (pointer[i]) return {pointer[i], unsigned(offsets[i] - lows[pointer[i] - 27])};
+        const auto& insn = trace.instructions[i];
+        const unsigned rn = Bits(insn.word, 19, 16);
+        if (!block.group_transfers || rn == 15 || insn.it_state || insn.word >> 28 != 14) return {};
+        const unsigned slot = ends[0] > i;
+        if (ends[slot] > i) return {};
+        const auto t = Describe(insn);
+        if (!t.size) return {};
+        unsigned last = i;
+        int low = t.offset, high = t.offset + t.size, scale = t.scale;
+        bool mixed = false;
+        int delta = 0;
+        for (unsigned j = i + 1; j < trace.count; ++j) {
+            if (!Adjust(trace.instructions[j - 1], rn, delta)) break;
+            const auto& next = trace.instructions[j];
+            if (Bits(next.word, 19, 16) != rn || next.it_state || next.word >> 28 != 14) continue;
+            auto m = Describe(next);
+            if (!m.size) continue;
+            m.offset += delta;
+            const int start = std::min(low, m.offset);
+            const int end = std::max(high, m.offset + m.size);
+            // Bound speculative crossings and keep every scaled offset encodable, including pairs.
+            if (end - start > 96 || start < -4095 || ((low - start) & (scale - 1)) ||
+                ((m.offset - start) & (m.scale - 1)))
+                break;
+            low = start;
+            high = end;
+            scale = std::max(scale, m.scale);
+            mixed |= m.load != t.load;
+            last = j;
+            pointer[j] = 27 + slot;
+            offsets[j] = m.offset;
+        }
+        if (last == i) return {};
+        ends[slot] = last;
+        lows[slot] = low;
+        const auto address = Address(WReg(rn), low);
+        CheckPage(address, t.load, high - low, retry, std::min(scale, 4), mixed);
+        ADD(XReg(27 + slot), X16, address.toX());
+        return {27 + slot, unsigned(t.offset - low), true};
+    }
+
+    void Pair(bool load, WReg first, WReg second, XReg ptr, unsigned offset) {
+        if (load)
+            LDP(first, second, ptr, offset);
+        else
+            STP(first, second, ptr, offset);
+    }
+
+    void Multiple(const Instruction& insn, Forward& slow, Cached cached) {
         const auto w = insn.word;
         const WReg base(Bits(w, 19, 16));
-        const bool pre = Bit(w, 24), up = Bit(w, 23), load = Bit(w, 20);
+        const bool up = Bit(w, 23), load = Bit(w, 20);
         auto list = w & 0xFFFF;
         const unsigned size = 4 * std::popcount(list);
-        WReg address = base;
-        if (up && pre) {
-            ADD(W25, base, 4);
-            address = W25;
-        } else if (!up) {
-            SUB(W25, base, pre ? size : size - 4);
-            address = W25;
+        const XReg ptr(cached.reg ? cached.reg : 16);
+        if (!cached.reg) {
+            const auto address = Address(base, Describe(insn).offset);
+            CheckPage(address, load, size, slow);
+            ADD(X16, X16, address.toX());
         }
-        CheckPage(address, load, size, slow);
-        ADD(X16, X16, address.toX());
         // W15 is the destination for a loaded PC, or the PC operand for STM.
         if (!load && Bit(list, 15)) MOV(W15, insn.pc_operand);
         const auto take = [&] {
@@ -342,17 +485,15 @@ struct Emitter : arm64::SimdEmitter {
         for (unsigned offset = 0; offset < size; offset += 8) {
             const auto first = take();
             if (list)
-                Pair(load, first, take(), offset);
+                Pair(load, first, take(), ptr, cached.offset + offset);
             else if (load)
-                LDR(first, X16, offset);
+                LDR(first, ptr, cached.offset + offset);
             else
-                STR(first, X16, offset);
+                STR(first, ptr, cached.offset + offset);
         }
         if (Bit(w, 21)) {
             if (up)
                 ADD(base, base, size);
-            else if (pre)
-                MOV(base, address);
             else
                 SUB(base, base, size);
         }
@@ -373,7 +514,7 @@ struct Emitter : arm64::SimdEmitter {
         ORR(W15, W15, 1);
     }
 
-    void Memory(const Instruction& insn, Forward& slow) {
+    void Memory(const Instruction& insn, Forward& slow, Cached cached) {
         const auto w = insn.word;
         const bool dual = insn.cls == Class::Dual;
         const bool extra = insn.cls == Class::SingleExtra || dual;
@@ -382,9 +523,13 @@ struct Emitter : arm64::SimdEmitter {
         const auto rn = Bits(w, 19, 16);
         const WReg base(rn == 15 ? 26 : rn);
         const WReg rt(Bits(w, 15, 12));
+        const unsigned size = dual ? 8 : extra ? (Bits(w, 6, 5) == 2 ? 1 : 2) : (Bit(w, 22) ? 1 : 4);
+        const bool writeback = !pre || Bit(w, 21);
         if (rn == 15) MOV(base, insn.pc_operand & ~3U);
         WReg moved = W25;
-        if (extra ? !Bit(w, 22) : Bit(w, 25)) {
+        if (cached.reg)
+            moved = base;
+        else if (extra ? !Bit(w, 22) : Bit(w, 25)) {
             WReg index(w & 15);
             unsigned amount = dual ? 0 : extra ? Bits(w, 11, 8) : Bits(w, 11, 7);
             unsigned type = extra ? 0 : Bits(w, 6, 5);
@@ -405,31 +550,43 @@ struct Emitter : arm64::SimdEmitter {
             SUB(moved, base, insn.imm);
 
         const WReg address = pre ? moved : base;
-        const unsigned size = dual ? 8 : extra ? (Bits(w, 6, 5) == 2 ? 1 : 2) : (Bit(w, 22) ? 1 : 4);
-        CheckPage(address, load, size, slow);
-        const auto index = address.toX();
+        if (!cached.reg) CheckPage(address, load, size, slow);
         if (dual) {
-            ADD(X16, X16, index);
-            Pair(load, rt, WReg(Bits(w, 11, 8)), 0);
-        } else if (load) {
-            if (size == 4)
-                LDR(rt, X16, index);
-            else if (size == 2) {
-                if (Bit(w, 6))
-                    LDRSH(rt, X16, index);
+            if (!cached.reg) ADD(X16, X16, address.toX());
+            Pair(load, rt, WReg(Bits(w, 11, 8)), XReg(cached.reg ? cached.reg : 16), cached.offset);
+        } else {
+            const auto transfer = [&](XReg ptr, auto index) {
+                if (load) {
+                    if (size == 4)
+                        LDR(rt, ptr, index);
+                    else if (size == 2) {
+                        if (Bit(w, 6))
+                            LDRSH(rt, ptr, index);
+                        else
+                            LDRH(rt, ptr, index);
+                    } else if (extra)
+                        LDRSB(rt, ptr, index);
+                    else
+                        LDRB(rt, ptr, index);
+                } else if (size == 4)
+                    STR(rt, ptr, index);
+                else if (size == 2)
+                    STRH(rt, ptr, index);
                 else
-                    LDRH(rt, X16, index);
-            } else if (extra)
-                LDRSB(rt, X16, index);
+                    STRB(rt, ptr, index);
+            };
+            if (cached.reg)
+                transfer(XReg(cached.reg), cached.offset);
             else
-                LDRB(rt, X16, index);
-        } else if (size == 4)
-            STR(rt, X16, index);
-        else if (size == 2)
-            STRH(rt, X16, index);
-        else
-            STRB(rt, X16, index);
-        if ((!pre || Bit(w, 21)) && moved.index() != base.index()) MOV(base, moved);
+                transfer(X16, address.toX());
+        }
+        if (writeback && cached.reg && insn.imm) {
+            if (up)
+                ADD(base, base, insn.imm);
+            else
+                SUB(base, base, insn.imm);
+        } else if (writeback && moved.index() != base.index())
+            MOV(base, moved);
     }
 
     enum class Mode { Unknown, Scalar, Neon };
@@ -631,67 +788,33 @@ struct Emitter : arm64::SimdEmitter {
         }
     }
 
-    // Consecutive accesses may be in any order. Check the enclosing interval,
-    // then keep the guest order (including repeated destinations).
     template <typename V>
-    unsigned VfpSingles(unsigned i, Forward& slow) {
-        constexpr bool wide = std::is_same_v<V, DReg>;
-        constexpr int size = wide ? 8 : 4;
-        const auto* group = trace.instructions + i;
-        const auto w = group->word;
+    void VfpSingle(const Instruction& insn, Forward& slow, Cached cached) {
+        const auto w = insn.word;
         const auto rn = Bits(w, 19, 16);
-        const bool load = Bit(w, 20);
-        const auto displacement = [](const Instruction& insn) {
-            const int offset = insn.imm;
-            return Bit(insn.word, 23) ? offset : -offset;
-        };
-        int low = displacement(*group), high = low;
-        unsigned count = 1;
-        if (rn != 15 && w >> 28 == 14 && !group->it_state) {
-            while (i + count < trace.count) {
-                const auto& next = group[count];
-                if (next.cls != Class::VfpSingle || next.it_state || next.word >> 28 != 14 ||
-                    Bits(next.word, 19, 16) != rn || Bit(next.word, 20) != load || Bit(next.word, 8) != wide)
-                    break;
-                const int offset = displacement(next);
-                if ((offset - low) % size) break;  // scaled host offset
-                low = std::min(low, offset);
-                high = std::max(high, offset);
-                ++count;
-            }
-        }
-        WReg address = W25;
-        if (rn == 15)
-            MOV(address, group->pc_operand + low);
-        else if (low > 0)
-            ADD(address, WReg(rn), low);
-        else if (low < 0)
-            SUB(address, WReg(rn), -low);
-        else
-            address = WReg(rn);
-        CheckPage(address, load, high - low + size, slow);
-        if (count > 1) ADD(X16, X16, address.toX());
-        for (unsigned j = 0; j < count; ++j) {
-            const auto word = group[j].word;
-            const auto first = VfpWord(Bits(word, 15, 12), Bit(word, 22), wide);
-            const auto reg = Bind<V>(first, !load);
-            const unsigned offset = displacement(group[j]) - low;
-            if (load) {
-                if (count == 1)
-                    LDR(reg, X16, address.toX());
-                else
-                    LDR(reg, X16, offset);
-                STR(reg, X19, FA_CTX_VFP + 4 * first);
-            } else if (count == 1)
-                STR(reg, X16, address.toX());
+        const auto t = Describe(insn);
+        const auto first = VfpWord(Bits(w, 15, 12), Bit(w, 22), std::is_same_v<V, DReg>);
+        const auto reg = Bind<V>(first, !t.load);
+        if (!cached.reg) {
+            WReg address = W25;
+            if (rn == 15)
+                MOV(address, insn.pc_operand + t.offset);
             else
-                STR(reg, X16, offset);
-        }
-        return count;
+                address = Address(WReg(rn), t.offset);
+            CheckPage(address, t.load, t.size, slow);
+            if (t.load)
+                LDR(reg, X16, address.toX());
+            else
+                STR(reg, X16, address.toX());
+        } else if (t.load)
+            LDR(reg, XReg(cached.reg), cached.offset);
+        else
+            STR(reg, XReg(cached.reg), cached.offset);
+        if (t.load) STR(reg, X19, FA_CTX_VFP + 4 * first);
     }
 
     template <typename V>
-    void VfpMultiple(const Instruction& insn, Forward& slow) {
+    void VfpMultiple(const Instruction& insn, Forward& slow, Cached cached) {
         constexpr bool wide = std::is_same_v<V, DReg>;
         constexpr unsigned step = wide ? 2 : 1;
         const auto w = insn.word;
@@ -702,34 +825,33 @@ struct Emitter : arm64::SimdEmitter {
         const unsigned count = (w & 255) & ~(step - 1);
         const WReg base(rn == 15 ? 26 : rn);
         if (rn == 15) MOV(base, insn.pc_operand);
-        WReg address = base;
-        if (!up) {
-            address = W25;
-            SUB(address, base, insn.imm);
+        const XReg ptr(cached.reg ? cached.reg : 16);
+        if (!cached.reg) {
+            const auto address = Address(base, up ? 0 : -int(insn.imm));
+            CheckPage(address, load, count * 4, slow);
+            ADD(X16, X16, address.toX());
         }
-        CheckPage(address, load, count * 4, slow);
-        ADD(X16, X16, address.toX());
         for (unsigned i = 0; i < count; i += 2 * step) {
             const auto r = Bind<V>(first + i, !load);
             if (i + step < count) {
                 const auto s = Bind<V>(first + i + step, !load);
                 if (load) {
-                    LDP(r, s, X16, i * 4);
+                    LDP(r, s, ptr, cached.offset + i * 4);
                     STR(r, X19, FA_CTX_VFP + 4 * (first + i));
                     STR(s, X19, FA_CTX_VFP + 4 * (first + i + step));
                 } else
-                    STP(r, s, X16, i * 4);
+                    STP(r, s, ptr, cached.offset + i * 4);
             } else if (load) {
-                LDR(r, X16, i * 4);
+                LDR(r, ptr, cached.offset + i * 4);
                 STR(r, X19, FA_CTX_VFP + 4 * (first + i));
             } else
-                STR(r, X16, i * 4);
+                STR(r, ptr, cached.offset + i * 4);
         }
         if (Bit(w, 21)) {
             if (up)
                 ADD(base, base, insn.imm);
             else
-                MOV(base, address);
+                SUB(base, base, insn.imm);
         }
     }
 
@@ -928,6 +1050,7 @@ void Emit(Block& block, const Trace& trace, std::span<const FlagRecipe> recipes,
     struct Cold {
         Forward label;
         Forward guard;
+        bool retry = false;
         bool unconditional_step = false;
         bool redispatch = false;
         bool slow_next = false;
@@ -935,6 +1058,8 @@ void Emit(Block& block, const Trace& trace, std::span<const FlagRecipe> recipes,
     };
 
     std::array<Cold, kMaxTraceInstructions> cold;
+    std::uint64_t pending = 0;
+    static_assert(kMaxTraceInstructions <= 64);
     a.SUB(X22, X22, trace.count);
     a.TBNZ(X22, 63, budget);
     for (unsigned i = 0; i < trace.count; ++i) {
@@ -995,20 +1120,38 @@ void Emit(Block& block, const Trace& trace, std::span<const FlagRecipe> recipes,
             a.Data(insn, WReg(fields.Compare() ? 15 : fields.rd));
             if (insn.flow != Flow::Next && insn.Thumb()) a.ORR(W15, W15, 1);
             break;
-        case Class::Multiple:
-            a.Multiple(insn, cold[i].label);
-            cold[i].resume = a.Here();
-            break;
         case Class::TableBranch:
             a.TableBranch(insn, cold[i].label);
             cold[i].resume = a.Here();
             break;
+        case Class::Multiple:
         case Class::Dual:
         case Class::Single:
         case Class::SingleExtra:
-            a.Memory(insn, cold[i].label);
-            cold[i].resume = a.Here();
+        case Class::VfpSingle:
+        case Class::VfpMultiple: {
+            auto& exit = cold[i];
+            const auto cached = a.GroupAccess(i, exit.label);
+            if (insn.cls == Class::Multiple)
+                a.Multiple(insn, exit.label, cached);
+            else if (insn.cls == Class::VfpSingle) {
+                if (Bit(w, 8))
+                    a.VfpSingle<DReg>(insn, exit.label, cached);
+                else
+                    a.VfpSingle<SReg>(insn, exit.label, cached);
+            } else if (insn.cls == Class::VfpMultiple) {
+                if (Bit(w, 8))
+                    a.VfpMultiple<DReg>(insn, exit.label, cached);
+                else
+                    a.VfpMultiple<SReg>(insn, exit.label, cached);
+            } else
+                a.Memory(insn, exit.label, cached);
+            if (!cached.reg || cached.first) {
+                exit.retry = cached.first;
+                exit.resume = a.Here();
+            }
             break;
+        }
         case Class::VfpControl: {
             const WReg rt(Bits(w, 15, 12));
             if (Bit(w, 20)) {
@@ -1020,23 +1163,6 @@ void Emit(Block& block, const Trace& trace, std::span<const FlagRecipe> recipes,
             }
             break;
         }
-        case Class::VfpSingle: {
-            const auto count = Bit(w, 8) ? a.VfpSingles<DReg>(i, cold[i].label) : a.VfpSingles<SReg>(i, cold[i].label);
-            // Keep one adjacent BL per member for precise retirement and faults.
-            for (unsigned j = 0; j < count; ++j) {
-                cold[i + j].resume = a.Here();
-                cold[i + j].slow_next = j + 1 < count;
-            }
-            i += count - 1;
-            break;
-        }
-        case Class::VfpMultiple:
-            if (Bit(w, 8))
-                a.VfpMultiple<DReg>(insn, cold[i].label);
-            else
-                a.VfpMultiple<SReg>(insn, cold[i].label);
-            cold[i].resume = a.Here();
-            break;
         case Class::VfpMove:
         case Class::VfpMovePair: a.MoveVfp(insn); break;
         case Class::VfpCompare: {
@@ -1089,9 +1215,11 @@ void Emit(Block& block, const Trace& trace, std::span<const FlagRecipe> recipes,
             cold[i].resume = a.Here();
             break;
         }
-        // A failed check with live V registers cannot jump back into this
-        // trace after C++. Redispatch from the PC following the reference step.
-        if (IsTransfer(insn.cls) && (a.vfp_age || a.mode == Emitter::Mode::Neon)) cold[i].redispatch = true;
+        // A C++ exit cannot resume with live host pointers, V registers or an assumed NEON mode.
+        if (cold[i].resume || insn.flow == Flow::Return) {
+            pending |= std::uint64_t{1} << i;
+            if (a.Live(i) || a.vfp_age || a.mode == Emitter::Mode::Neon) cold[i].redispatch = true;
+        }
         if (cond < 14 && (insn.cls >= Class::NeonData || insn.cls == Class::Slow)) a.ForgetVfp();
         if (insn.flow == Flow::Return) {
             a.MOV(W16, insn.target);
@@ -1112,18 +1240,24 @@ void Emit(Block& block, const Trace& trace, std::span<const FlagRecipe> recipes,
     if (trace.fall_through) a.Link(trace.resume_pc);
     a.l(budget);
     a.Leave({Exit::Budget, 0, trace.instructions[0].pc, trace.count});
-    for (unsigned i = 0; i < trace.count; ++i) {
+    for (; pending; pending &= pending - 1) {
+        const unsigned i = std::countr_zero(pending);
         const auto& insn = trace.instructions[i];
-        if (!cold[i].resume && insn.flow != Flow::Return) continue;
         Site site{Exit::Slow, 0, cold[i].resume, trace.count - i, insn};
         if (insn.stale_flags) {
+            // A cached transfer has no slow site but may still have a flag recipe.
+            while (recipes.front().ordinal < i)
+                recipes = recipes.subspan(1);
             site.recipe = recipes.front();
-            recipes = recipes.subspan(1);
         }
         if (cold[i].resume) {
             a.l(cold[i].label);
             if (cold[i].slow_next) site.exit = Exit::SlowNext;
             if (cold[i].redispatch) site.resume = 0;
+            if (cold[i].retry) {
+                site.exit = Exit::Retry;
+                site.resume = trace.instructions[0].pc;
+            }
             a.Leave(site);
         }
         if (insn.flow == Flow::Return) {
@@ -1349,9 +1483,9 @@ void EmitExclusive(VectorCodeGenerator& a, Stubs& stubs) {
 Stubs EmitStubs(CodeBuffer& code) {
     VectorCodeGenerator a(code.words);
     Stubs stubs{};
-    a.STP(X29, X30, SP, PRE_INDEXED, -80);
+    a.STP(X29, X30, SP, PRE_INDEXED, -96);
     a.MOV(X29, SP);
-    for (int i = 0; i < 8; i += 2)
+    for (int i = 0; i < 10; i += 2)
         a.STP(XReg(19 + i), XReg(20 + i), SP, 16 + 8 * i);
     a.MOV(X19, X0);
     a.MOV(X17, X1);
@@ -1380,9 +1514,9 @@ Stubs EmitStubs(CodeBuffer& code) {
     a.STR(W16, X19, FA_CTX_NZCV);
     a.STR(X22, X19, FA_CTX_BUDGET);
     a.MOV(X0, X30);
-    for (int i = 0; i < 8; i += 2)
+    for (int i = 0; i < 10; i += 2)
         a.LDP(XReg(19 + i), XReg(20 + i), SP, 16 + 8 * i);
-    a.LDP(X29, X30, SP, POST_INDEXED, 80);
+    a.LDP(X29, X30, SP, POST_INDEXED, 96);
     a.RET();
     EmitEnvironment(a, stubs);
     EmitExclusive(a, stubs);

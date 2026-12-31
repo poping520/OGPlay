@@ -2,6 +2,7 @@
 
 #include <xbyak/xbyak.h>
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <stdexcept>
@@ -174,14 +175,96 @@ struct Assembler : CodeGenerator {
         for (auto i = std::size(saved); i-- > 0;)
             pop(saved[i]);
         ret();
+        Exclusive(stubs);
         return stubs;
+    }
+
+    // EDX = address in, word/status out. R11D = desired word. CF requests
+    // redispatch via the caller's slow site, with all guest state still intact.
+    void Exclusive(Stubs& stubs) {
+        constexpr unsigned slot_mask = ((1U << FA_MONITOR_BITS) - 1) << 3;
+        Label slow, unmapped, failed, stale, finish;
+        stubs.ldrex = static_cast<unsigned>(getSize());
+        test(dl, 3);
+        jnz(slow);
+        mov(ecx, edx);
+        shr(ecx, AddressSpace::kPageBits);
+        mov(r11, ptr[r12 + rcx * 8]);
+        test(r11, r11);
+        jz(slow);
+        mov(ecx, edx);
+        and_(ecx, slot_mask);
+        add(rcx, ptr[rbx + FA_CTX_MONITOR]);
+        mov(rcx, ptr[rcx]);  // acquire before the data load on x86
+        mov(ptr[rbx + FA_CTX_ADDRESS], edx);
+        mov(edx, ptr[r11 + rdx]);
+        mov(ptr[rbx + FA_CTX_VERSION], rcx);
+        mov(ptr[rbx + FA_CTX_EXPECTED], rdx);
+        not_(ecx);
+        and_(ecx, 1);
+        shl(ecx, 2);  // width four only for an even version, CF is clear
+        mov(ptr[rbx + FA_CTX_SIZE], ecx);
+        ret();
+
+        L(unmapped);
+        pop(rax);
+        L(slow);
+        stc();
+        ret();
+
+        stubs.strex = static_cast<unsigned>(getSize());
+        test(dl, 3);
+        jnz(slow);
+        cmp(ptr[rbx + FA_CTX_ADDRESS], edx);
+        jne(failed, T_NEAR);
+        cmp(dword[rbx + FA_CTX_SIZE], 4);
+        jne(failed);
+        push(rax);  // CMPXCHG borrows AX, including canonical NZCV
+        mov(ecx, edx);
+        shr(ecx, AddressSpace::kPageBits);
+        mov(rax, ptr[r13 + rcx * 8]);
+        test(rax, rax);
+        jz(unmapped);
+        cmp(rax, ptr[r12 + rcx * 8]);
+        jne(unmapped);
+        lea(rcx, ptr[rax + rdx]);
+        and_(edx, slot_mask);
+        add(rdx, ptr[rbx + FA_CTX_MONITOR]);
+        push(r15);
+        mov(rax, ptr[rbx + FA_CTX_VERSION]);
+        lea(r15, ptr[rax + 1]);
+        lock();
+        cmpxchg(qword[rdx], r15);
+        jne(stale);
+        mov(eax, ptr[rbx + FA_CTX_EXPECTED]);
+        lock();
+        cmpxchg(dword[rcx], r11d);
+        setne(cl);
+        inc(r15);
+        mov(ptr[rdx], r15);  // release even on data mismatch
+        movzx(edx, cl);
+        pop(r15);
+        pop(rax);
+        jmp(finish);
+        L(stale);
+        pop(r15);
+        pop(rax);
+        L(failed);
+        mov(edx, 1);
+        L(finish);
+        mov(dword[rbx + FA_CTX_SIZE], 0);
+        clc();
+        ret();
     }
 };
 
 struct Cold {
-    Label slow, guard, link;
+    unsigned alignment = 0, slow = 0, guard = 0;
     unsigned resume = 0, patch = 0;
     bool unconditional = false, chain = false;
+
+    // Chained members need no branch. Exclusive calls need no continuation.
+    bool HasSlowSite() const { return slow || resume; }
 };
 
 struct Emitter : Assembler {
@@ -191,31 +274,54 @@ struct Emitter : Assembler {
     Block& block;
     Stubs stubs;
     unsigned start;
-    Label entry;
     bool flags_ready = false;
 
     unsigned Here() const { return start + static_cast<unsigned>(getSize()); }
 
-    void Stub(unsigned offset) {
-        // Resolve relative to the scratch buffer. Only the displacement survives publication.
-        jmp(reinterpret_cast<const void*>(reinterpret_cast<std::uintptr_t>(getCode()) + offset - start), T_NEAR);
+    // These forward rel32 fields have one user each. Resolve them in scratch
+    // storage without allocating an Xbyak label and map entries per branch.
+    void Resolve(unsigned field) {
+        if (field) rewrite(field - start, PatchValue(field, Here()), 4);
     }
 
+    const void* Target(unsigned offset) const {
+        return reinterpret_cast<const void*>(reinterpret_cast<std::uintptr_t>(getCode()) + offset - start);
+    }
+
+    void Stub(unsigned offset) {
+        // Resolve relative to the scratch buffer. Only the displacement survives publication.
+        jmp(Target(offset), T_NEAR);
+    }
+
+    unsigned first_site = 0, site_count = 0;
+
     void Leave(Site site) {
-        site.offset = Here();
+        // Logical offsets stay contiguous across tails, so SlowNext always
+        // advances one slot. Each group fits in the reach of a short jump.
+        constexpr unsigned group = 128 / kSiteBytes;
+        const auto index = static_cast<unsigned>(block.sites.size());
+        site.offset = first_site + index * kSiteBytes;
         block.sites.push_back(site);
-        mov(ecx, site.offset);
-        Stub(stubs.leave);
+        const unsigned member = index % group;
+        const unsigned remaining = std::min<unsigned>(group - member, site_count - index);
+        const auto* tail = getCurr() + remaining * kSiteBytes;
+        mov(cl, member * kSiteBytes);
+        jmp(tail, T_SHORT);
+        if (remaining == 1) {
+            movzx(ecx, cl);
+            add(ecx, site.offset - member * kSiteBytes);
+            Stub(stubs.leave);
+        }
     }
 
     void Link(Cold& cold, bool local) {
         if (local) {
-            jmp(entry);
+            jmp(getCode(), T_AUTO);
             return;
         }
         nop((3 - Here()) & 3);
         cold.patch = Here() + 1;
-        jmp(cold.link, T_NEAR);
+        jmp(getCurr(), T_NEAR);
     }
 
     // Arithmetic saves AX without disturbing the next Jcc. CMP AL, -127
@@ -372,9 +478,14 @@ struct Emitter : Assembler {
         const auto imm = invert ? ~insn.imm : insn.imm;
 
         // Three-operand additions need no intermediate copy, even when Rd aliases Rm.
-        if (!live && f.opcode == 4 && Fixed(f.rn) && plain && Fixed(f.rm)) {
+        if (!live && f.opcode == 4 && !f.immediate && !f.register_shift && !invert && !f.shift_type &&
+            f.shift_amount <= 3 && f.rm != 15 && f.rn != 15 && (Fixed(f.rn) || Fixed(f.rm))) {
             const auto out = Fixed(f.rd) ? Guest(f.rd) : edx;
-            lea(out, ptr[Guest(f.rn).cvt64() + Guest(f.rm).cvt64()]);
+            if (!Fixed(f.rn)) Read(edx, f.rn);
+            if (!Fixed(f.rm)) Read(edx, f.rm);
+            const auto base = Fixed(f.rn) ? Guest(f.rn).cvt64() : rdx;
+            const auto index = Fixed(f.rm) ? Guest(f.rm).cvt64() : rdx;
+            lea(out, ptr[base + index * (1 << f.shift_amount)]);
             Write(f.rd, out);
             return;
         }
@@ -383,6 +494,16 @@ struct Emitter : Assembler {
             lea(dst, ptr[Guest(f.rn).cvt64() + displacement]);
             Write(f.rd, dst);
             return;
+        }
+        if (!live && !f.UsesRn() && !Fixed(f.rd) && f.rd != 15) {
+            if (f.immediate) {
+                Immediate(f.rd, imm);
+                return;
+            }
+            if (plain && Fixed(f.rm)) {
+                Write(f.rd, Guest(f.rm));
+                return;
+            }
         }
         if (f.immediate) {
             if (carry) mov(ah, insn.imm >> 31);
@@ -563,10 +684,12 @@ struct Emitter : Assembler {
                 Immediate(d, imm);
                 return;
             }
-            Read(edx, d);
-            movzx(edx, dx);
-            or_(edx, imm << 16);
-            break;
+            const auto dst = Fixed(d) ? Guest(d) : edx;
+            Read(dst, d);
+            movzx(dst, dst.cvt16());
+            or_(dst, imm << 16);
+            Write(d, dst);
+            return;
         }
         case Class::Unary:
             Read(edx, m);
@@ -577,6 +700,13 @@ struct Emitter : Assembler {
             Saturate(w);
             break;
         case Class::Extend:
+            if (n == 15 && Fixed(d) && Fixed(m) && Bit(w, 22) && !Bits(w, 11, 10)) {
+                if (Bit(w, 20))
+                    movzx(Guest(d), Guest(m).cvt16());
+                else
+                    movzx(Guest(d), Guest(m).cvt8());
+                return;
+            }
             Read(edx, m);
             if (const auto rotate = Bits(w, 11, 10)) ror(edx, static_cast<std::uint8_t>(rotate * 8));
             if (Bit(w, 22)) {
@@ -644,28 +774,29 @@ struct Emitter : Assembler {
     }
 
     // EDX is the wrapped guest address. R11D may hold pending writeback.
-    // On success RCX is the host address, and EDX is free for data or PC.
-    void CheckPage(bool load, unsigned size, Label& slow) {
+    // The page bias in RCX can be used directly with RDX for a single transfer.
+    void CheckPage(bool load, unsigned size, Cold& exit) {
         if (size > 4) {
             mov(ecx, edx);
             and_(ecx, AddressSpace::kPageSize - 1);
             add(ecx, size - 4);
             test(ecx, ~(AddressSpace::kPageSize - 4U));
-            jnz(slow, T_NEAR);
+            jnz(getCurr());
+            exit.alignment = Here() - 4;
         } else if (size > 1) {
             test(dl, size - 1);
-            jnz(slow, T_NEAR);
+            jnz(getCurr());
+            exit.alignment = Here() - 4;
         }
         mov(ecx, edx);
         shr(ecx, AddressSpace::kPageBits);
         mov(rcx, ptr[(load ? r12 : r13) + rcx * 8]);
         test(rcx, rcx);
-        jz(slow, T_NEAR);
-        add(rcx, rdx);
+        jz(getCurr());
+        exit.slow = Here() - 4;
     }
 
-    void Transfer(bool load, unsigned r, unsigned offset, unsigned size = 4, bool sign = false) {
-        const auto address = rcx + offset;
+    void Transfer(bool load, unsigned r, const RegExp& address, unsigned size = 4, bool sign = false) {
         const auto reg = Fixed(r) ? Guest(r) : edx;
         if (load) {
             if (size == 4)
@@ -691,7 +822,7 @@ struct Emitter : Assembler {
         }
     }
 
-    void Multiple(const Instruction& insn, Label& slow) {
+    void Multiple(const Instruction& insn, Cold& exit) {
         const unsigned w = insn.word, rn = Bits(w, 19, 16);
         const bool pre = Bit(w, 24), up = Bit(w, 23), load = Bit(w, 20);
         unsigned list = w & 0xFFFF;
@@ -700,17 +831,18 @@ struct Emitter : Assembler {
         if (Bit(w, 21)) lea(r11d, ptr[rdx + (up ? int(size) : -int(size))]);
         if (up && pre) add(edx, 4);
         if (!up) sub(edx, pre ? size : size - 4);
-        CheckPage(load, size, slow);
+        CheckPage(load, size, exit);
+        add(rcx, rdx);
         for (unsigned offset = 0; list; offset += 4) {
             const unsigned r = std::countr_zero(list);
             list &= list - 1;
             if (r == 15 && !load) mov(edx, insn.pc_operand);
-            Transfer(load, r, offset);
+            Transfer(load, r, rcx + offset);
         }
         if (Bit(w, 21)) Write(rn, r11d);
     }
 
-    void TableBranch(const Instruction& insn, Label& slow) {
+    void TableBranch(const Instruction& insn, Cold& exit) {
         const unsigned w = insn.word, rn = Bits(w, 19, 16);
         const bool half = Bit(w, 20);
         Read(edx, w & 15);
@@ -721,12 +853,45 @@ struct Emitter : Assembler {
             add(edx, Guest(rn));
         else
             add(edx, Slot(rn));
-        CheckPage(true, half ? 2 : 1, slow);
-        Transfer(true, 15, 0, half ? 2 : 1);
+        CheckPage(true, half ? 2 : 1, exit);
+        Transfer(true, 15, rcx + rdx, half ? 2 : 1);
         lea(edx, ptr[rdx * 2 + static_cast<std::int32_t>(insn.pc_operand | 1)]);
     }
 
-    void Memory(const Instruction& insn, Label& slow) {
+    // One check for the entire span, including gaps and descending offsets.
+    // Keep each original site: a failed check starts at the first instruction.
+    unsigned Words(const Trace& trace, unsigned first, Cold& exit) {
+        const auto* insns = &trace.instructions[first];
+        const unsigned w = insns->word, rn = Bits(w, 19, 16);
+        const bool load = Bit(w, 20);
+        if (rn == 15) return 0;
+        const auto offset = [](const Instruction& insn) { return Bit(insn.word, 23) ? int(insn.imm) : -int(insn.imm); };
+        int low = offset(*insns), high = low;
+        unsigned count = 0;
+        for (; first + count < trace.count; ++count) {
+            const auto& next = insns[count];
+            const auto op = next.word;
+            if (next.cls != Class::Single || next.flow != Flow::Next || next.it_state || next.it || op >> 28 != 14 ||
+                Bit(op, 25) || !Bit(op, 24) || Bit(op, 22) || Bit(op, 21) || Bit(op, 20) != load ||
+                Bits(op, 19, 16) != rn || (load && Bits(op, 15, 12) == rn))
+                break;
+            const int disp = offset(next);
+            constexpr int limit = AddressSpace::kPageSize - 4;
+            if ((disp - low) % 4 || disp - low > limit || high - disp > limit) break;
+            if (disp < low) low = disp;
+            if (disp > high) high = disp;
+        }
+        if (count < 2) return 0;
+        Read(edx, rn);
+        if (low) add(edx, static_cast<unsigned>(low));
+        CheckPage(load, high - low + 4, exit);
+        add(rcx, rdx);
+        for (unsigned i = 0; i < count; ++i)
+            Transfer(load, Bits(insns[i].word, 15, 12), rcx + (offset(insns[i]) - low));
+        return count;
+    }
+
+    void Memory(const Instruction& insn, Cold& exit) {
         const unsigned w = insn.word, rn = Bits(w, 19, 16), rt = Bits(w, 15, 12);
         const bool dual = insn.cls == Class::Dual;
         const bool extra = dual || insn.cls == Class::SingleExtra;
@@ -734,10 +899,15 @@ struct Emitter : Assembler {
         const bool wb = !pre || Bit(w, 21);
         const bool indexed = extra ? !Bit(w, 22) : Bit(w, 25);
         const auto displacement = static_cast<std::int32_t>(up ? insn.imm : 0U - insn.imm);
-        if (!indexed && rn == 15) {
+        if (indexed && !extra && pre && up && Fixed(rn) && Fixed(w & 15) && !Bits(w, 11, 9) && !Bits(w, 6, 5)) {
+            lea(edx, ptr[Guest(rn).cvt64() + Guest(w & 15).cvt64() * (1 << Bits(w, 11, 7))]);
+        } else if (!indexed && rn == 15) {
             mov(edx, (insn.pc_operand & ~3U) + displacement);
         } else if (!indexed && pre && Fixed(rn)) {
-            lea(edx, ptr[Guest(rn).cvt64() + displacement]);
+            if (displacement)
+                lea(edx, ptr[Guest(rn).cvt64() + displacement]);
+            else
+                Read(edx, rn);
         } else {
             if (rn == 15)
                 mov(edx, insn.pc_operand & ~3U);
@@ -759,23 +929,31 @@ struct Emitter : Assembler {
         }
         if (pre && wb) mov(r11d, edx);
         const unsigned size = dual ? 8 : extra ? (Bits(w, 6, 5) == 2 ? 1 : 2) : Bit(w, 22) ? 1 : 4;
-        CheckPage(load, size, slow);
+        CheckPage(load, size, exit);
         if (dual) {
-            Transfer(load, rt, 0);
-            Transfer(load, Bits(w, 11, 8), 4);
-        } else
-            Transfer(load, rt, 0, size, extra && Bit(w, 6));
+            add(rcx, rdx);
+            Transfer(load, rt, rcx);
+            Transfer(load, Bits(w, 11, 8), rcx + 4);
+        } else if (!load && !Fixed(rt)) {
+            add(rcx, rdx);  // EDX is needed for the store value
+            Transfer(false, rt, rcx, size);
+        } else {
+            Transfer(load, rt, rcx + rdx, size, extra && Bit(w, 6));
+        }
         if (wb) Write(rn, r11d);
     }
 
     void Generate(const Trace& trace, std::span<const FlagRecipe> recipes) {
         std::array<Cold, kMaxTraceInstructions> cold;
         Cold tail;
-        Label budget;
+
         const auto pc = trace.instructions[0].pc;
-        L(entry);
+        Label entry;
+        const auto& last = trace.instructions[trace.count - 1];
+        if (last.cls == Class::Branch && last.target == pc && last.word >> 28 < 14) L(entry);
         sub(r15, trace.count);
-        js(budget, T_NEAR);
+        js(getCurr());
+        const unsigned budget = Here() - 4;
         for (unsigned i = 0; i < trace.count; ++i) {
             const auto& insn = trace.instructions[i];
             if (insn.cls == Class::Nop || insn.flow == Flow::KnownReturn) continue;
@@ -815,17 +993,26 @@ struct Emitter : Assembler {
                 if (insn.flow != Flow::Next && insn.Thumb()) or_(edx, 1);
                 break;
             case Class::Multiple:
-                Multiple(insn, exit.slow);
+                Multiple(insn, exit);
                 exit.resume = Here();
                 break;
             case Class::TableBranch:
-                TableBranch(insn, exit.slow);
+                TableBranch(insn, exit);
                 exit.resume = Here();
                 break;
-            case Class::Dual:
             case Class::Single:
+                if (const auto count = Words(trace, i, exit)) {
+                    for (unsigned n = 0; n < count; ++n) {
+                        cold[i + n].resume = Here();
+                        cold[i + n].chain = n + 1 < count;
+                    }
+                    i += count - 1;
+                    break;
+                }
+                [[fallthrough]];
+            case Class::Dual:
             case Class::SingleExtra:
-                Memory(insn, exit.slow);
+                Memory(insn, exit);
                 exit.resume = Here();
                 break;
             case Class::Multiply:
@@ -833,35 +1020,56 @@ struct Emitter : Assembler {
             case Class::HalfMultiply:
             case Class::HighMultiply: Multiply(insn); break;
             default:
-                if (!Reference(insn.cls)) {
+                if (WordExclusive(insn)) {
+                    const bool load = Bit(w, 20);
+                    Read(edx, Bits(w, 19, 16));
+                    if (insn.imm) add(edx, insn.imm);
+                    if (!load) Read(r11d, w & 15);
+                    const auto stub = load ? stubs.ldrex : stubs.strex;
+                    call(Target(stub));
+                    jc(getCurr());
+                    exit.slow = Here() - 4;
+                    Write(Bits(w, 15, 12), edx);
+                    // A hook can change the mapping. Redispatch by guest PC.
+                    break;
+                }
+                if (!Reference(insn)) {
                     Other(insn);
                     break;
                 }
                 exit.unconditional = cond == 14 && !insn.it_state && !insn.it;
                 if (i && cold[i - 1].unconditional && exit.unconditional)
                     cold[i - 1].chain = true;
-                else
-                    jmp(exit.slow, T_NEAR);
+                else {
+                    jmp(getCurr(), T_NEAR);
+                    exit.slow = Here() - 4;
+                }
                 exit.resume = Here();
                 break;
             }
             if (insn.flow == Flow::Return) {
                 cmp(edx, insn.target);
-                jne(exit.guard, T_NEAR);
+                jne(getCurr());
+                exit.guard = Here() - 4;
                 flags_ready = false;
             } else if (insn.flow == Flow::Indirect) {
                 if (refund) add(r15, refund);
                 Stub(stubs.indirect);
             }
-            L(skip);
+            if (cond < 14 || insn.cls == Class::CompareBranch) L(skip);
             if (cond < 14) flags_ready = false;
         }
         if (trace.fall_through) Link(tail, trace.resume_pc == pc);
-        L(budget);
+        first_site = Here();
+        site_count = 1 + (tail.patch != 0);
+        for (unsigned i = 0; i < trace.count; ++i)
+            site_count += (cold[i].patch != 0) + cold[i].HasSlowSite() + (cold[i].guard != 0);
+        block.sites.reserve(site_count);
+        Resolve(budget);
         Leave({Exit::Budget, 0, pc, trace.count});
         const auto emit_link = [&](Cold& exit, unsigned target) {
             if (!exit.patch) return;
-            L(exit.link);
+            Resolve(exit.patch);
             Site link{Exit::Link, 0, target, 0};
             link.patch = exit.patch;
             Leave(link);
@@ -871,18 +1079,19 @@ struct Emitter : Assembler {
             auto& exit = cold[i];
             const auto& insn = trace.instructions[i];
             emit_link(exit, insn.target);
-            if (!exit.resume && insn.flow != Flow::Return) continue;
+            if (!exit.HasSlowSite() && insn.flow != Flow::Return) continue;
             Site site{exit.chain ? Exit::SlowNext : Exit::Slow, 0, exit.resume, trace.count - i, insn};
             if (insn.stale_flags) {
                 site.recipe = recipes.front();
                 recipes = recipes.subspan(1);
             }
-            if (exit.resume) {
-                L(exit.slow);
+            if (exit.HasSlowSite()) {
+                Resolve(exit.alignment);
+                Resolve(exit.slow);
                 Leave(site);
             }
             if (insn.flow == Flow::Return) {
-                L(exit.guard);
+                Resolve(exit.guard);
                 site.exit = Exit::Guard;
                 --site.refund;  // the return retired, unlike a failed load
                 Leave(site);
@@ -891,8 +1100,14 @@ struct Emitter : Assembler {
         Finish(block.code);
     }
 
-    static bool Reference(Class cls) {
-        return cls == Class::Slow || cls == Class::Helper || cls == Class::Exclusive || cls >= Class::NeonData;
+    static bool WordExclusive(const Instruction& insn) {
+        return insn.cls == Class::Exclusive && !Bits(insn.word, 22, 21);
+    }
+
+    static bool Reference(const Instruction& insn) {
+        const auto cls = insn.cls;
+        return cls == Class::Slow || cls == Class::Helper || (cls == Class::Exclusive && !WordExclusive(insn)) ||
+               cls >= Class::NeonData;
     }
 };
 
@@ -914,7 +1129,7 @@ std::vector<FlagRecipe> Analyze(Trace& trace) {
     for (unsigned i = 0; i < trace.count; ++i) {
         auto& cls = trace.instructions[i].cls;
         original[i] = cls;
-        if (Emitter::Reference(cls)) cls = Class::Slow;
+        if (Emitter::Reference(trace.instructions[i])) cls = Class::Slow;
     }
     FindDeadLinks(trace);
     std::vector<FlagRecipe> recipes;

@@ -25,10 +25,12 @@ struct CodeBuffer {
 struct Stubs {
     std::uint32_t leave;
     std::uint32_t indirect;
+    std::uint32_t ldrex;
+    std::uint32_t strex;
 };
 
-// Every exit occupies at least mov ecx, imm32 + jmp rel32. No alignment needed between sites.
-inline constexpr unsigned kSiteBytes = 10;
+// Each logical site is backed by at least MOV CL, imm8 + JMP rel8. Shared tails consume no slots.
+inline constexpr unsigned kSiteBytes = 4;
 
 constexpr std::size_t SiteIndex(std::size_t offset) {
     return offset / kSiteBytes;

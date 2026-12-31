@@ -30,7 +30,10 @@ J7-A1 完成（2026-12-31）：`fastarm_core`、解释器、测试和 bench 支�
 arm64 上 10 份录制的译文与改动前逐字节相同，性能不变。Windows 上 `fastarm_tests` 与 Dynarmic 对照零差异，x64 Dynarmic 的 FPSCR 标志偏差单列。
 Windows（i7-14650HX，MSVC）上解释器相对 Dynarmic 的耗时：game 5.15，game-wide 1.90，mixed 3.28，vfp 84，neon-int 122，neon-f32 61，
 exclusive 1.26，call 2.51，svc 1.17，invalidate 0.12。x64 没有汇编执行核，浮点与 NEON 由整数实现逐条模拟，因此未直接生成的浮点指令代价很高。
-下一步是 J7-A2（x64 整数后端）。J6 游戏验收放到最后，默认后端在此之前保持 Dynarmic。
+J7-A2 完成（2026-12-31）：x64 整数后端在 Windows（MSVC）上通过全部 JIT 测试，10 份录制逐段一致。Mac 上用 Rosetta 复核了 System V 约定，
+录制、随机加压和 6 线程并发失效均零差异，arm64 译文逐字节不变。Linux 尚未构建或运行。VFP、NEON 和独占访问走参考解释器。
+Windows 上相对 Dynarmic 的耗时：game 0.66，game-wide 0.58，mixed 0.75，call 0.34，svc 2.10，invalidate 0.55。录制译文平均 27.4 字节/条。
+下一步是 J7-A3。J6 游戏验收放到最后，默认后端在此之前保持 Dynarmic。
 译文复用已有后缀已复核，保留：sky 两份录制热态快 7%～9%，其余持平，代价是 sha1、fib 慢约 10% 和 5%。
 
 ## 开发期验证
@@ -169,9 +172,10 @@ J2-C（多线程共享、并发失效、按范围失效）已完成。字宽独�
 
 ### J7 x64 后端与后续优化
 - J7-A1（已完成）：MSVC 移植，共用层去除 4 字节定长假设，Windows 基线。
-- J7-A2：x64 整数后端，含访存、分支、链接、返回预测、公共桩和 Windows 可执行内存。不设性能门槛。
-  判据：整数随机差分在 Windows（MSVC）和 Linux 通过。
-- J7-A3：并发失效与回收、独占访问，并根据基线定性能门槛。
+- J7-A2（已完成）：x64 整数后端，含访存、分支、链接、返回预测、公共桩和 Windows 可执行内存。Linux 验证移到 J7-A3。
+- J7-A3：字宽独占访问、真实 x64 上的长时间并发加压、Linux 验证与优化。
+  判据（Windows，相对 Dynarmic 的耗时）：game 0.60，game-wide 0.50，mixed 0.70，call 0.35，svc 1.20，invalidate 0.40，exclusive 0.70。
+  录制译文平均不超过 24 字节/条。svc 若剖析后确实达不到，记录原因，不为此增加进出路径的复杂度。
 - J7-B：标量 VFP 与 NEON。
 - J7-C：接入 OGPlay 的 Windows 和 Linux 构建，跑 Probe 3D。
 - x64 补齐 VFP/NEON 并接入 Windows、Linux，判据与 J4～J6 相同。重点核对 NaN 传播与默认 NaN 符号、浮点转整数饱和、

@@ -529,8 +529,10 @@ void NeonInstructions() {
                         op == PadDL || op == PadAL || (op >= Shr && op <= Sli) || (op >= Swp && op <= MovN) ||
                         op == Ext || (op >= Dup && op <= BicImm) || op == Shll || op == Rev)
                         Check(slow == (kX64 ? 2 : 1), "NEON data");
-                } else if (w == 0xEEF13A10 || w == 0xEEE14A10 || w == 0xE1992F9F || w == 0xE1891F92)
-                    Check(slow == (kX64 ? 2 : 1), "control or exclusive");
+                } else if (w == 0xEEF13A10 || w == 0xEEE14A10)
+                    Check(slow == (kX64 ? 2 : 1), "VFP control");
+                else if (w == 0xE1992F9F || w == 0xE1891F92)
+                    Check(slow == 1, "word exclusive");
             }
         }
     }
@@ -653,7 +655,7 @@ void ConcurrentExclusive(bool mixed) {
                 JitCpu jit(cache);
                 const bool completed = run(jit);
                 const auto slow = jit.Stats().slow_executions;
-                ok[i] = completed && (kX64 ? slow >= 2 * iterations : slow <= 1);
+                ok[i] = completed && slow <= 1;
             }
         });
     }
@@ -662,6 +664,47 @@ void ConcurrentExclusive(bool mixed) {
     Check(std::all_of(ok.begin(), ok.end(), [](bool done) { return done; }) &&
               image.data[0] == iterations * workers.size(),
           "shared exclusive counter");
+}
+
+void ExclusiveCallbacks() {
+    struct Monitor final : Host {
+        unsigned reads = 0, stores = 0;
+
+        bool ReadExclusive(GuestAddress addr, std::uint32_t size, std::uint64_t& value) override {
+            ++reads;
+            value = 123;
+            return Value(addr) == kDataBase && size == 4;
+        }
+
+        bool CompareExchange(GuestAddress addr, std::uint32_t size, std::uint64_t expected, std::uint64_t desired,
+                             bool& exchanged) override {
+            ++stores;
+            exchanged = expected == 123;
+            return Value(addr) == kDataBase && size == 4 && desired == 124;
+        }
+    };
+
+    for (bool direct_read : {false, true}) {
+        Image image;
+        Monitor host;
+        image.code = {0xE1902F9F, 0xE2822001, 0xE1801F92, 0xEF000000};
+        image.data[0] = 123;
+        auto* other = image.data.data() + AddressSpace::kPageSize / 4;
+        image.memory.SetDataPage(GuestAddress{kDataBase}, direct_read ? image.data.data() : nullptr, other);
+        auto code = AllocateCode(16384);
+        JitCache cache(image.memory, *code);
+        JitCpu cpu(cache, &host);
+        auto& state = cpu.State();
+        state.regs[0] = kDataBase;
+        state.regs[15] = kCodeBase;
+        state.cpsr = 0xB0000010;
+        const auto result = cpu.Run(16);
+        Check(result.reason == StopReason::SupervisorCall && result.executed == 4 && state.regs[1] == 0 &&
+                  state.regs[2] == 124 && state.cpsr == 0xB0000010 && host.reads == unsigned(!direct_read) &&
+                  host.stores == 1 && image.data[0] == 123 && *other == 0 &&
+                  cpu.Stats().slow_executions == 2 + host.reads && cpu.Stats().traces == 2 + host.reads,
+              "exclusive callback or redispatch");
+    }
 }
 
 void ExclusiveReservation() {
@@ -695,8 +738,7 @@ void ExclusiveReservation() {
         const auto old = image.data[0];
         const bool success = i == 0 || i == 5;
         Check(cpu.Run(10).reason == StopReason::SupervisorCall && r[1] == !success &&
-                  image.data[0] == (success ? old + 7 : old) &&
-                  cpu.Stats().slow_executions == slow + (kX64 ? (i == 5 ? 2 : 3) : 1),
+                  image.data[0] == (success ? old + 7 : old) && cpu.Stats().slow_executions == slow + 1,
               "STREX reservation");
     }
     // T32 word offset, nonzero NZCV and both misaligned fault directions.
@@ -707,7 +749,7 @@ void ExclusiveReservation() {
     r[15] = kCodeBase;
     const auto before = cpu.Stats().slow_executions;
     Check(cpu.Run(10).executed == 3 && r[2] == 123 && !r[1] && cpu.State().cpsr == 0xB0000030 &&
-              cpu.Stats().slow_executions == before + (kX64 ? 3 : 1),
+              cpu.Stats().slow_executions == before + 1,
           "T32 exclusive offset");
     for (unsigned i = 0; i < 2; ++i) {
         r[0] = kDataBase + 1;
@@ -775,6 +817,51 @@ void WrappedAddress() {
     Check(result.reason == StopReason::SupervisorCall && result.executed == 3 && r[9] == kDataBase &&
               r[11] == image.data[0] && image.data[1] == image.data[0] && cpu.Stats().slow_executions == 1,
           "32-bit indexed address wrap and writeback");
+}
+
+void WordSequence() {
+    // The first 36 operations retire before a protected page. SlowNext must
+    // cross an x64 exit group without losing a step or changing its refund.
+    constexpr unsigned page = AddressSpace::kPageSize;
+    for (bool load : {false, true}) {
+        Image image;
+        auto code = AllocateCode(16384);
+        JitCache cache(image.memory, *code);
+        JitCpu cpu(cache);
+        for (unsigned i = 0; i < 40; ++i)
+            image.code[i] = (load ? 0xE5901000U : 0xE5801000U) | (4 * i);
+        image.code[40] = 0xEF000000;
+        for (unsigned mode = 0; mode < 3; ++mode) {
+            const bool fault = mode == 2;
+            if (fault)
+                Check(image.memory.Map(GuestAddress{kDataBase + page}, image.data.data() + page / 4, page,
+                                       load ? Permission::Write : Permission::Read),
+                      "word sequence protection");
+            const auto index = mode ? page / 4 - 36 : 0;
+            for (unsigned i = 0; i < 40; ++i)
+                image.data[index + i] = i;
+            auto& r = cpu.State().regs;
+            r[0] = kDataBase + index * 4;
+            r[1] = 123;
+            r[15] = kCodeBase;
+            const auto slow = cpu.Stats().slow_executions;
+            const auto result = cpu.Run(64);
+            const unsigned done = fault ? 36 : 40;
+            Check(result.reason == (fault ? StopReason::MemoryFault : StopReason::SupervisorCall) &&
+                      result.executed == done + !fault && r[15] == kCodeBase + 4 * result.executed &&
+                      r[1] == (load ? done - 1 : 123),
+                  "word sequence retirement");
+            if (fault)
+                Check(result.instruction == image.code[done] && Value(result.fault_address) == kDataBase + page &&
+                          result.fault_access == (load ? AccessType::Read : AccessType::Write),
+                      "word sequence fault");
+            for (unsigned i = 0; i < 40; ++i)
+                Check(image.data[index + i] == (!load && i < done ? 123 : i), "word sequence effects");
+            if (kX64)
+                Check(cpu.Stats().slow_executions == slow + (mode ? result.executed + fault : 1),
+                      "word sequence shared check");
+        }
+    }
 }
 
 void MultipleTransfers() {
@@ -1139,6 +1226,7 @@ int main(int argc, char** argv) {
     fastarm::test::Check(argc <= 3 && rounds, "usage: fastarm_jit_tests [rounds [first_seed]]");
     fastarm::test::ShiftAndCarry();
     fastarm::test::WrappedAddress();
+    fastarm::test::WordSequence();
     fastarm::test::MultipleTransfers();
     fastarm::test::PredictedReturn();
     fastarm::test::Report("JIT multiple transfers and predicted returns passed");
@@ -1153,6 +1241,7 @@ int main(int argc, char** argv) {
     fastarm::test::ConcurrentExclusive(false);
     fastarm::test::ConcurrentExclusive(true);
     fastarm::test::ExclusiveReservation();
+    fastarm::test::ExclusiveCallbacks();
     fastarm::test::Report("JIT NEON, mixed FP modes and shared exclusives passed");
     fastarm::test::SingleInstructions(rounds, seed);
     fastarm::test::Differential(false);

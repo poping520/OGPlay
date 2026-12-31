@@ -1180,6 +1180,34 @@ void PredictedReturn() {
     }
 }
 
+void SharedBranchTarget() {
+    Image image;
+    auto code = AllocateCode(16384);
+    JitCache cache(image.memory, *code);
+    JitCpu cpu(cache);
+    // Two independent branches to the same MOV / SVC pair.
+    image.code = {0xEA000001, 0xEA000000, 0xE7F000F0, 0xE3A00003, 0xEF000000};
+    const auto run = [&](unsigned index, unsigned value) {
+        cpu.State().regs[15] = kCodeBase + index * 4;
+        cpu.State().regs[0] = 0;
+        const auto result = cpu.Run(100);
+        Check(result.reason == StopReason::SupervisorCall && result.executed == (index == 3 ? 2U : 3U) &&
+                  cpu.State().regs[0] == value,
+              "shared branch target");
+    };
+    run(0, 3);
+    run(1, 3);
+#if defined(_M_X64) || defined(__x86_64__)
+    const auto before = cpu.Stats().traces;
+    run(3, 3);
+    Check(cpu.Stats().traces == before, "second branch did not share the suffix");
+#endif
+    image.code[3] = 0xE3A00007;
+    cache.InvalidateCode(GuestAddress{kCodeBase + 12}, 4);
+    run(1, 7);
+    run(0, 7);
+}
+
 void SupervisorAndInvalidation() {
     Image image;
     auto code = AllocateCode(16384);
@@ -1484,6 +1512,7 @@ int main(int argc, char** argv) {
     fastarm::test::SingleInstructions(rounds, seed);
     fastarm::test::Differential(false);
     fastarm::test::Differential(true);
+    fastarm::test::SharedBranchTarget();
     fastarm::test::SupervisorAndInvalidation();
     fastarm::test::Exhaustion();
     fastarm::test::Report("JIT SVC, shared cache, invalidation and exhaustion passed");

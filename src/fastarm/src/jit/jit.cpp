@@ -87,15 +87,23 @@ struct Visitor {
 
 // Reuse an existing suffix outside inlined calls and IT blocks. A back edge to
 // the entry gets a local conditional branch and needs no refund.
-void Trim(Trace& trace, const Entries& entries) {
+void Trim(Trace& trace, const Entries& entries, [[maybe_unused]] const Coverage& coverage) {
     unsigned depth = 0;
     for (unsigned i = 0; i < trace.count; ++i) {
         auto& insn = trace.instructions[i];
-        if (i && !depth && !insn.it_state && entries.contains(insn.pc)) {
-            trace.fall_through = true;
-            trace.resume_pc = insn.pc;
-            trace.count = i;
-            return;
+        if (i && !depth && !insn.it_state) {
+            bool reuse = entries.contains(insn.pc);
+#if defined(_M_X64) || defined(__x86_64__)
+            // A second branch into an inlined run merits a standalone entry. Otherwise
+            // every rewritten caller emits another copy of the same suffix.
+            if (!reuse && trace.instructions[i - 1].flow == Flow::Follow) reuse = coverage.contains(insn.pc & ~1U);
+#endif
+            if (reuse) {
+                trace.fall_through = true;
+                trace.resume_pc = insn.pc;
+                trace.count = i;
+                return;
+            }
         }
         ClassifyPcTransfer(insn);
         const auto w = insn.word;
@@ -310,7 +318,7 @@ struct JitCache::Impl final : InstructionSource {
     Translation* Translate(std::uint32_t pc, CpuStats& stats, const InstructionSource& source) {
         Trace trace;
         if (!Collect(trace, Filter{*this, source}, pc)) return nullptr;
-        Trim(trace, entries);
+        Trim(trace, entries, coverage);
         const auto recipes = jit::Analyze(trace);
         // Even the trial emission must reach the common stubs.
         if (used > jit::kMaxCodeBytes - jit::kMaxTraceBytes) Advance(stats);

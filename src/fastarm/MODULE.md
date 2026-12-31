@@ -3,7 +3,8 @@
 ## 职责
 
 自研 ARMv7 A32/Thumb-2 执行引擎，可单独构建。解释器支持普通 iOS arm64，macOS arm64 可选择 JIT。
-Windows、Linux 和 macOS x64 可单独构建整数、标量 VFP 与 NEON JIT、解释器、测试和基准。x64 JIT 尚未接入 OGPlay。
+Windows、Linux 和 macOS x64 可单独构建整数、标量 VFP 与 NEON JIT、解释器、测试和基准。
+其中 Windows 和 Linux x64 可在 OGPlay 中选用 JIT，要求 AVX2、BMI1、BMI2、LZCNT 及系统 AVX 状态支持。
 OGPlay 的 [cpu 适配器](../cpu/MODULE.md) 在编译期链接所选引擎。
 宿主验证范围见[当前状态](../../docs/state/CURRENT.md)，性能限制见[已知问题](../../docs/state/KNOWN-ISSUES.md#fastarm-performance)。
 

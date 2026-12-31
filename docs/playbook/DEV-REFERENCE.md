@@ -146,13 +146,29 @@ switch 或双后端（`OGPLAY_TEST_BACKENDS=all`、`--backend switch`、`--inter
 ### ARM 客体执行后端
 
 桌面和 Android 默认使用 Dynarmic。Apple arm64 设 `-DOGPLAY_USE_FASTARM=ON` 选择 FastArm 解释器。
-`OGPLAY_FASTARM_JIT` 默认关闭，仅 macOS、Android 和 iOS arm64 且已选 FastArm 时可开启。两个选项均在配置期生效，
+`OGPLAY_FASTARM_JIT` 默认关闭，已选 FastArm 时支持 macOS、Android、获 JIT 授权的 iOS arm64
+及 Windows、Linux x64。两个选项均在配置期生效，
 与 DexVM 的 threaded/switch 选择独立。解释器及普通 iOS 包不链接 `fastarm_jit`。
 
 ```sh
 cmake -S . -B build/jit-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DOGPLAY_BUILD_TESTS=OFF \
   -DOGPLAY_USE_FASTARM=ON -DOGPLAY_FASTARM_JIT=ON
 cmake --build build/jit-release --target ogplay-cli
+```
+
+Windows 和 Linux x64 选择 FastArm 必须同时开启两个选项。最低要求为 AVX2、BMI1、BMI2、LZCNT
+和系统 XMM/YMM 状态支持。启动时缺失特性会报错退出。以下为独立的 Release CLI 构建，
+关闭测试时不构建 Dynarmic，开启桌面测试时两种引擎同时链接。
+
+```powershell
+cmake --preset windows-msvc -B build/jit-win -DOGPLAY_BUILD_GUI=OFF -DOGPLAY_BUILD_TESTS=OFF -DOGPLAY_USE_FASTARM=ON -DOGPLAY_FASTARM_JIT=ON
+cmake --build build/jit-win --config Release --target ogplay-cli
+```
+
+```sh
+CC=clang-18 CXX=clang++-18 cmake --preset release -B build/jit-linux -DOGPLAY_BUILD_GUI=OFF \
+  -DOGPLAY_BUILD_TESTS=OFF -DOGPLAY_USE_FASTARM=ON -DOGPLAY_FASTARM_JIT=ON
+cmake --build build/jit-linux --target ogplay-cli
 ```
 
 Android 应用从仓库根目录构建。省略 `-PogplayCpu` 或指定 `dynarmic` 沿用默认构建参数。

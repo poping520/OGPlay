@@ -1,7 +1,8 @@
 # 模块：FastArm JIT
 
 独立目标 `fastarm_jit` 只链接 `fastarm_core`。公共接口见 [jit.h](../../include/fastarm/jit.h)，
-客体状态、异常和回调遵守 [FastArm 契约](../../MODULE.md)。macOS、Android 和已获 JIT 授权的 iOS arm64 可由 [OGPlay 适配器](../../../cpu/MODULE.md) 选用。
+客体状态、异常和回调遵守 [FastArm 契约](../../MODULE.md)。[OGPlay 适配器](../../../cpu/MODULE.md)
+支持 macOS、Android、已获 JIT 授权的 iOS arm64，以及 Windows 和 Linux x64。
 
 ## 缓存与链接
 
@@ -22,7 +23,8 @@
   CPU 取指，过滤区间仅限制 trace。单步（含预算尾部）直接使用本 CPU 来源，实际取指失败才返回
   `FetchFault`。未注入时仍按 `AddressSpace` 的执行权限用对齐原子字取指。缓存不保存发起翻译的 CPU 或取指源。
 - 按带 Thumb 标记的 PC 取 trace。地址过滤按去标记后的字节区间 `[first, end)` 限制收集，跨界指令整条单步。
-  `Collect` 后保留可证明的返回和带检查的推测返回。内联调用和 IT 块之外遇到已有入口时复用后缀，
+  `Collect` 后保留可证明的返回和带检查的推测返回。内联调用和 IT 块之外遇到已有入口时复用后缀。
+  x64 直接分支目标若已作为其他译文的连续区间起点被索引，也在此截断，按需为目标建立共享入口。
   再按最终指令序列做 `FindDeadLinks` 和 `AnalyzeFlags`。凡可在单步后重新分派的出口，NZCV 必须完整或可由配方恢复。
   仅在 JIT 分析期间将部分参考路径视为慢指令，x64 还将可能回退的标量运算视为可恢复标志的传输指令。
   生成站点和参考单步保留原始指令类别。
@@ -60,7 +62,7 @@
 
 ## x64 执行
 
-- Windows、Linux 和 macOS x86_64 的独立后端要求 AVX2、BMI1、BMI2 和 LZCNT。
+- Windows、Linux 和 macOS x86_64 后端要求 AVX2、BMI1、BMI2 和 LZCNT。macOS x86_64 仅支持独立构建。
   寄存器映射、标志、调用约定和生成范围见 [x64](x64/MODULE.md)。
 - 预算、故障、返回预测、单步续点和代次检查沿用共享协议。冷区站点以译文内连续分配的逻辑偏移标识，
   直接出口只原子修改热区 JMP 的对齐位移。间接跳转未命中时返回空指针。

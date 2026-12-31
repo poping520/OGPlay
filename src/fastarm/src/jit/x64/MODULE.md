@@ -9,7 +9,8 @@ macOS 不执行 XGETBV，以兼容 Rosetta。
 
 - Windows x64 用 RCX、RDX、R8、R9，System V 用 RDI、RSI、RDX、RCX，依次传 Context、入口、
   执行基址和间接表。公共桩保存 RBX、RBP、R12～R15，Windows 另保存 RDI、RSI。
-  执行基址与间接表留在栈上。译文不嵌入线程地址，不调用 C++，无 Windows 展开信息，接入时再评估。
+  执行基址与间接表留在栈上。译文不嵌入线程地址，不调用 C++，无 Windows 展开信息。
+  SVC、访存回调和嵌套执行均在译文返回 C++ 后处理，宿主异常不得穿过译文。
 - r0～r5 和 r13 分别固定在 EDI、ESI、R8D、R9D、R10D、R14D 和 EBP。按录制中的访问频率保留热寄存器，
   其余 r6～r12、r14 直接使用 Context 短位移操作数，不跨指令缓存，给移位、成组访存与写回留出临时寄存器。
   RBX 指向 Context，R12、R13 分别指向读、写偏移表，R15 为有符号预算。RCX、RDX、R11 为临时寄存器，

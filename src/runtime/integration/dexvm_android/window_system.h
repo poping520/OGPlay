@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ogplay/base/layered_frame.h"
 #include "ogplay/runtime/boundary/android_boundary_hle.h"
 #include "ogplay/video/video_player.h"
 
@@ -52,10 +53,16 @@ struct WindowLayer {
 };
 
 struct WindowComposition {
-    // A null image denotes FrameService's lazy black base. A single full-screen
-    // opaque producer is returned by lease, without visiting or copying pixels.
+    // Neither picture denotes FrameService's lazy black base. A single full-screen
+    // opaque producer is returned by lease; anything else as leased layers for the
+    // renderer to blend. No pixels are visited or copied here.
     std::shared_ptr<const video::VideoFrame> pixels;
-    bool blank{true}, borrowed{}, borrowed_egl{};
+    std::shared_ptr<const base::LayeredFrame> layers;
+    bool blank{true}, borrowed_egl{};
+    // Blank only because the application being opened has no picture yet.
+    bool opening{};
+
+    const std::vector<std::uint8_t>& Rgba8() const { return layers ? layers->Flatten() : pixels->rgba8; }
 };
 
 struct WindowInputDelivery {
@@ -99,7 +106,8 @@ public:
     std::vector<WindowLayer> Layers() const;
     WindowComposition Compose() const;
     std::uint64_t CertifyEgl(WindowId window, std::uint32_t width, std::uint32_t height) const;
-    std::optional<WindowComposition> ComposeIfChanged(std::uint64_t& revision) const;
+    // Also records which applications have shown a picture, for WindowComposition::opening.
+    std::optional<WindowComposition> ComposeIfChanged(std::uint64_t& revision);
     std::vector<WindowInputDelivery> Dispatch(const AndroidBoundaryInput& input);
     std::vector<WindowInputDelivery> CancelTouch();
     std::vector<WindowInputDelivery> CancelWindowTouch(WindowId window);
@@ -109,6 +117,8 @@ public:
     void SetInTouchMode(bool value);
     void UpdateSurfaces(std::span<const SurfaceUpdate> updates);
     void SetApplicationVisible(std::uint32_t token, bool visible);
+    // Another application is about to become visible; between hiding one and showing the next.
+    void SetApplicationOpening(bool opening);
     std::vector<WindowInputDelivery> SetApplicationCovered(bool covered);
 
 private:
@@ -126,7 +136,13 @@ private:
     };
 
     std::vector<WindowLayer> ReadLayers() const;
-    WindowComposition Compose(std::vector<WindowLayer> layers, WindowRect display) const;
+    static WindowComposition Compose(std::vector<WindowLayer> layers, WindowRect display);
+
+    struct Application {
+        bool visible{};
+        bool shown{};  // contributed a picture since it became visible
+    };
+
     Window& Require(WindowId window);
     const Window& Require(WindowId window) const;
     bool Visible(WindowId window) const;
@@ -139,11 +155,11 @@ private:
     int width_, height_;
     mutable std::mutex mutex_;
     std::map<WindowId, Window> windows_;
-    std::map<std::uint32_t, bool> application_visibility_;
+    std::map<std::uint32_t, Application> applications_;
     std::uint32_t next_window_{1};
     std::uint64_t revision_{}, composition_generation_{};
     bool in_touch_mode_{true};
-    bool application_covered_{};
+    bool application_covered_{}, application_opening_{};
     WindowId touch_target_{};
     std::optional<AndroidBoundaryInput> last_touch_;
     bool drop_touch_tail_{};

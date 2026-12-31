@@ -316,9 +316,13 @@ void DexActivityLifecycle::CollectPendingFrame() {
     // thread-safe, so collecting late GPU pixels never reacquires the VM lock.
     if (frame_windows_ && context.session) {
         if (const auto frame = frame_windows_->system.ComposeIfChanged(window_revision_)) {
-            if (frame->pixels) {
+            if (!frame->blank) {
                 defer_blank_until_ns_ = 0;
-                context.session->PublishSharedFrame(frame->pixels);
+                if (frame->layers)
+                    context.session->PublishLayeredFrame(frame->layers);
+                else
+                    context.session->PublishSharedFrame(frame->pixels);
+                picture_shown_ = true;
                 if (!reported_borrow_ && frame->borrowed_egl && bindings_.logger) {
                     reported_borrow_ = true;
                     bindings_.logger->Write(base::LogLevel::info, "runtime.window.compose",
@@ -326,6 +330,9 @@ void DexActivityLifecycle::CollectPendingFrame() {
                 }
                 posted_frame_ = true;
                 blank_frame_ = false;
+            } else if (frame->opening && picture_shown_) {
+                // Like API 19 WMS, the outgoing Activity's picture stays until the next one has drawn.
+                // Any window or visibility change is a new revision, so this is judged again then.
             } else if (posted_frame_ && !blank_frame_) {
                 if (defer_blank_until_ns_ && hal::Clock::SteadyTimestampNs() < defer_blank_until_ns_) {
                     // Retry even if no layer changes before expiry. Never delay real pixels, including black.
@@ -345,6 +352,8 @@ void DexActivityLifecycle::RecomposeFrame(std::uint64_t defer_blank_until_ns) no
     // WindowSystem revisions only grow, so this never equals a live revision.
     window_revision_ = std::numeric_limits<std::uint64_t>::max();
     blank_frame_ = false;
+    // The GPU path or a surface rebuild replaced what the window showed.
+    picture_shown_ = false;
 }
 
 LifecycleFrameState DexActivityLifecycle::StepFrame() {

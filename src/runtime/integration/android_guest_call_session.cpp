@@ -2766,6 +2766,10 @@ public:
         boundary_.PublishSharedFrame(std::move(pixels));
     }
 
+    void PublishLayeredFrame(std::shared_ptr<const base::LayeredFrame> layers) {
+        boundary_.PublishLayeredFrame(std::move(layers));
+    }
+
     void PublishBlankFrame(std::uint8_t alpha) { boundary_.PublishBlankFrame(alpha); }
 
     void SetFrameReadbackFilter(FrameReadbackFilter covered) { boundary_.SetFrameReadbackFilter(std::move(covered)); }
@@ -3701,6 +3705,10 @@ void AndroidGuestProcess::PublishSharedFrame(std::shared_ptr<const video::VideoF
     impl_->PublishSharedFrame(std::move(pixels));
 }
 
+void AndroidGuestProcess::PublishLayeredFrame(std::shared_ptr<const base::LayeredFrame> layers) {
+    impl_->PublishLayeredFrame(std::move(layers));
+}
+
 void AndroidGuestProcess::PublishBlankFrame(std::uint8_t alpha) {
     impl_->PublishBlankFrame(alpha);
 }
@@ -4108,6 +4116,10 @@ void AndroidGuestCallSession::PublishSoftwareFrame(std::vector<std::uint8_t> rgb
 
 void AndroidGuestCallSession::PublishSharedFrame(std::shared_ptr<const video::VideoFrame> pixels) {
     process_->PublishSharedFrame(std::move(pixels));
+}
+
+void AndroidGuestCallSession::PublishLayeredFrame(std::shared_ptr<const base::LayeredFrame> layers) {
+    process_->PublishLayeredFrame(std::move(layers));
 }
 
 void AndroidGuestCallSession::PublishBlankFrame(std::uint8_t alpha) {

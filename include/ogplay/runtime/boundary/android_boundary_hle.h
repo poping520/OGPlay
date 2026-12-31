@@ -19,6 +19,7 @@
 #include "ogplay/audio/open_sles_pcm_mixer.h"
 #include "ogplay/cpu/cpu.h"
 #include "ogplay/base/gpu_state.h"
+#include "ogplay/base/layered_frame.h"
 #include "ogplay/gles/angle_backend.h"
 #include "ogplay/gles/egl_lifecycle.h"
 #include "ogplay/gles/compressed_texture_capabilities.h"
@@ -96,8 +97,11 @@ struct AndroidBoundaryFrame final {
     std::vector<std::uint8_t> rgba8;
     std::shared_ptr<const std::vector<std::uint8_t>> shared_rgba8{};
     bool consumer_only{};
+    // Instead of pixels: Pixels() blends them on the CPU once, which presentation avoids.
+    std::shared_ptr<const base::LayeredFrame> layers{};
 
     [[nodiscard]] std::span<const std::uint8_t> Pixels() const {
+        if (layers) return layers->Flatten();
         return shared_rgba8 ? std::span<const std::uint8_t>(*shared_rgba8) : std::span<const std::uint8_t>(rgba8);
     }
 };
@@ -304,6 +308,7 @@ public:
     // same frame store and sequence as GL presents.
     void PublishSoftwareFrame(std::vector<std::uint8_t> rgba8);
     void PublishSharedFrame(std::shared_ptr<const video::VideoFrame> pixels);
+    void PublishLayeredFrame(std::shared_ptr<const base::LayeredFrame> layers);
     void PublishBlankFrame(std::uint8_t alpha);
     void RecycleFrame(AndroidBoundaryFrame&& frame);
     // Explicit upper-layer coverage certificate; true suppresses only host

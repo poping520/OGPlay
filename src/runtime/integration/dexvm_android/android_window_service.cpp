@@ -96,6 +96,10 @@ void SetRomApplicationVisibility(dx::Interpreter& vm, const Context& context, dx
     FocusChanged(vm, context, s, focus);
 }
 
+void SetRomApplicationOpening(const Context& context, bool opening) {
+    if (context->rom_windows) context->rom_windows->system.SetApplicationOpening(opening);
+}
+
 void SetRomApplicationCovered(dx::Interpreter& vm, const Context& context, bool covered) {
     if (!context->rom_windows) return;
     auto& s = *context->rom_windows;

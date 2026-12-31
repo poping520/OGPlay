@@ -15,6 +15,7 @@
 #include <string_view>
 #include <vector>
 
+#include "ogplay/base/layered_frame.h"
 #include "ogplay/base/version.h"
 
 namespace ogplay::agent {
@@ -27,8 +28,10 @@ struct FrameSnapshot final {
     std::uint64_t sequence{};
     std::vector<std::uint8_t> rgba8;
     std::shared_ptr<const std::vector<std::uint8_t>> shared_rgba8{};
+    std::shared_ptr<const base::LayeredFrame> layers{};  // instead of pixels; blended when a capture reads them
 
     [[nodiscard]] std::span<const std::uint8_t> Pixels() const {
+        if (layers) return layers->Flatten();
         return shared_rgba8 ? std::span<const std::uint8_t>(*shared_rgba8) : std::span<const std::uint8_t>(rgba8);
     }
 };

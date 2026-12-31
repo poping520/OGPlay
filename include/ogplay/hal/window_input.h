@@ -1,4 +1,5 @@
 #pragma once
+#include "ogplay/base/layered_frame.h"
 #include "ogplay/hal/gpu_adapter.h"
 #include "ogplay/hal/native_window.h"
 
@@ -253,9 +254,12 @@ public:
 
     virtual bool CpuPresentationReady() const { return true; }
     virtual void PresentRgba8(std::span<const std::uint8_t> pixels, std::uint32_t width, std::uint32_t height) = 0;
+    // The same frame from its layers, blended by the window's renderer. A layer whose picture is the one its
+    // producer last presented is not uploaded again.
+    virtual void PresentLayers(const base::LayeredFrame& frame) = 0;
     // The size a frame of these dimensions is shown at, in output pixels; empty while there is no window to show it.
     [[nodiscard]] virtual DisplayRect ShownFrame(std::uint32_t width, std::uint32_t height) const = 0;
-    // Shown over every frame PresentRgba8 presents from now on; null removes it.
+    // Shown over every frame presented from now on; null removes it.
     virtual void SetFrameOverlay(std::shared_ptr<const FrameOverlay> overlay) = 0;
 };
 

@@ -143,9 +143,9 @@ void PublishPresentedFrame(agent::FrameSnapshotStore* frames, runtime::AndroidBo
         guest.RecycleFrame(std::move(frame));
         return;
     }
-    auto previous = frames->Publish(
-        {frame.width, frame.height, frame.sequence, std::move(frame.rgba8), std::move(frame.shared_rgba8)});
-    if (previous.has_value()) {
+    auto previous = frames->Publish({frame.width, frame.height, frame.sequence, std::move(frame.rgba8),
+                                     std::move(frame.shared_rgba8), std::move(frame.layers)});
+    if (previous.has_value() && !previous->layers) {
         guest.RecycleFrame({previous->width, previous->height, previous->sequence, std::move(previous->rgba8),
                             std::move(previous->shared_rgba8)});
     }
@@ -154,7 +154,7 @@ void PublishPresentedFrame(agent::FrameSnapshotStore* frames, runtime::AndroidBo
 template <typename Guest>
 void ReleaseCapturedFrame(agent::FrameSnapshotStore* frames, Guest& guest) {
     if (frames == nullptr) return;
-    if (auto frame = frames->Take(); frame.has_value()) {
+    if (auto frame = frames->Take(); frame.has_value() && !frame->layers) {
         guest.RecycleFrame(
             {frame->width, frame->height, frame->sequence, std::move(frame->rgba8), std::move(frame->shared_rgba8)});
     }
@@ -1094,8 +1094,6 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
             .mouse_side = app::Text(language, app::UiText::hint_mouse_side),
             .wheel = app::Text(language, app::UiText::hint_wheel),
         };
-        SavedArea fps_area;
-        std::vector<std::uint8_t> fps_frame;
         // A look binding holds the pointer in relative mode while the guest runs normally; editing,
         // suspension, background and failure give the cursor back.
         bool pointer_relative{};
@@ -1218,16 +1216,12 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                 overlay = std::make_shared<gles::PresentationOverlay>(hint_picture);
                 overlay->generation = ++overlay_generation;
                 if (fps_corner) AddFrameRate(*overlay, fps_text, *fps_corner);
-            }
-            // The CPU path draws a counter without hints into the frame itself.
-            window->SetFrameOverlay(overlay);
-            if (!direct_presentation) return;
-            if (!overlay)
+            } else if (fps_corner) {
                 overlay = std::make_shared<gles::PresentationOverlay>(
-                    fps_corner
-                        ? FrameRateTexture(guest_width, guest_height, fps_text, *fps_corner, ++overlay_generation)
-                        : gles::PresentationOverlay{});
-            direct_presentation->SetOverlay(std::move(overlay));
+                    FrameRateTexture(guest_width, guest_height, fps_text, *fps_corner, ++overlay_generation));
+            }
+            window->SetFrameOverlay(overlay);
+            if (direct_presentation) direct_presentation->SetOverlay(std::move(overlay));
         };
         const auto sync_direct_presentation = [&] {
             if (!direct_presentation) return;
@@ -1257,8 +1251,6 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                     drop_handoff_frame();
                 }
                 if (direct_presentation->OwnsWindow()) {
-                    // CPU overlay composition resumes from a fresh fallback frame.
-                    std::vector<std::uint8_t>{}.swap(fps_frame);
                     if (auto frame = guest->TakeLatestFrame()) {
                         if (frame->consumer_only) {
                             PublishPresentedFrame(mcp_frames.get(), std::move(*frame), *guest);
@@ -1313,22 +1305,10 @@ static int RunGameSession(GameRunOptions options, base::Logger& logger, bool sta
                 control_mapper.SetSurface(guest_width, guest_height);
                 // Overlays go on the presented picture only: MCP captures and the recycled frame stay clean.
                 sync_overlay();
-                if (hints_visible) {
-                    window->PresentRgba8(frame->Pixels(), frame->width, frame->height);  // under the overlay
-                } else if (fps_corner && frame->shared_rgba8) {
-                    fps_frame.assign(frame->Pixels().begin(), frame->Pixels().end());
-                    DrawFrameRate(fps_frame, frame->width, frame->height, fps_text, *fps_corner);
-                    window->PresentRgba8(fps_frame, frame->width, frame->height);
-                } else if (fps_corner) {
-                    // The frame is ours: draw on it and put back the few rows the counter covers.
-                    fps_area.Save(frame->rgba8, frame->width,
-                                  FrameRateArea(frame->width, frame->height, fps_text, *fps_corner));
-                    DrawFrameRate(frame->rgba8, frame->width, frame->height, fps_text, *fps_corner);
-                    window->PresentRgba8(frame->rgba8, frame->width, frame->height);
-                    fps_area.Restore(frame->rgba8, frame->width);
-                } else {
+                if (frame->layers)
+                    window->PresentLayers(*frame->layers);
+                else
                     window->PresentRgba8(frame->Pixels(), frame->width, frame->height);
-                }
                 ++presented;
                 did_present = true;
                 if (awaiting_resume_frame) {

@@ -16,6 +16,7 @@ std::string_view ToString(const PerfCounter counter) noexcept {
     case PerfCounter::present_readback_ns: return "present_readback_ns";
     case PerfCounter::present_uploads: return "present_uploads";
     case PerfCounter::present_upload_ns: return "present_upload_ns";
+    case PerfCounter::present_flattens: return "present_flattens";
     case PerfCounter::dxt_decodes: return "dxt_decodes";
     case PerfCounter::dxt_pixels: return "dxt_pixels";
     case PerfCounter::dxt_decode_ns: return "dxt_decode_ns";

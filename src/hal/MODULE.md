@@ -157,8 +157,11 @@
   Android 固定使用 SDL Vulkan 渲染器：ANGLE Vulkan display 把当前上下文写进 bionic `TLS_SLOT_OPENGL`，
   与 Mali 原生 GLES 驱动共用该槽，同线程的 SDL GLES2 渲染会全黑；不得改回系统 GLES 渲染器。该渲染器恢复前台时会重建设备，
   收到 `SDL_EVENT_RENDER_DEVICE_RESET/LOST` 后，下一帧之前会丢弃并重建帧纹理。
-- `hal::WindowInput::SetFrameOverlay`：之后每次 `PresentRgba8` 在画面上叠加的预乘 RGBA 图，null 移除；`FrameOverlay::area` 用画面像素，
-  图本身可更密。`ShownFrame` 给出某尺寸画面在窗口中的输出像素大小（macOS 按屏幕缩放换算），无窗口时为空。
+- `hal::WindowInput::PresentLayers`：由 SDL 渲染器把 `base::LayeredFrame` 混合到画面尺寸的目标纹理，再按 `PresentRgba8` 的方式
+  缩放和叠加浮层。每个 producer 一张纹理，像素对象未变时不重传，图层离开画面即释放。软件渲染器遇到 alpha 无意义的图层，以及
+  忽略 alpha 又要求淡化的图层，退回 `Flatten` 后走 `PresentRgba8`。
+- `hal::WindowInput::SetFrameOverlay`：之后每次呈现在画面上叠加的预乘 RGBA 图，null 移除；`FrameOverlay::area` 用画面像素，
+  图本身可更密，同密度时与画面同为锐利缩放。`ShownFrame` 给出某尺寸画面在窗口中的输出像素大小（macOS 按屏幕缩放换算），无窗口时为空。
 - `hal::RasterizeHostText`：用关闭确认框的字体把一行 UTF-8 文字转为 8 位覆盖率，供宿主自绘的叠加层使用，language 选择中日韩字形。
   Apple 用系统圆体，其他宿主拉丁字用 `data/fonts` 的 SN Pro，其余文字用系统字体；只在 SDL 线程调用，失败抛错。
 - `hal::WindowInput::DisplaySize`：新窗口将打开的显示器（已开窗时为窗口所在显示器）当前模式的像素尺寸，可在建窗前查询；无显示器时为空。

@@ -35,6 +35,12 @@ void ValidateFrame(const FrameSnapshot& frame) {
     if (frame.width == 0 || frame.height == 0) {
         throw std::invalid_argument("frame dimensions must be positive");
     }
+    if (frame.layers) {
+        // Reading the pixels would blend them; layered frames check their pictures when made.
+        if (frame.layers->Width() != frame.width || frame.layers->Height() != frame.height)
+            throw std::invalid_argument("frame layers do not match its dimensions");
+        return;
+    }
     const auto pixels = static_cast<std::uint64_t>(frame.width) * frame.height;
     if (pixels > kMaximumFrameBytes / 4U || frame.Pixels().size() != pixels * 4U) {
         throw std::invalid_argument("frame RGBA8 layout does not match dimensions");
@@ -323,10 +329,11 @@ base::JsonWriter::Value CaptureResult(base::JsonWriter& writer, FrameSnapshotSto
     if (!frame) return ToolError(writer, "No presented guest frame is available.");
 
     if (overlay == CaptureOverlay::kCoordinates) {
-        if (frame->shared_rgba8) {
+        if (frame->shared_rgba8 || frame->layers) {
             const auto pixels = frame->Pixels();
             frame->rgba8.assign(pixels.begin(), pixels.end());
             frame->shared_rgba8.reset();
+            frame->layers.reset();
         }
         DrawCoordinateOverlay(frame->width, frame->height, frame->rgba8);
     }

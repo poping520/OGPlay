@@ -100,6 +100,7 @@ private:
     bool surface_open_{}, suspended_{}, realtime_{true}, stop_completed_{};
     std::uint64_t defer_blank_until_ns_{};
     bool posted_frame_{}, blank_frame_{}, reported_borrow_{};
+    bool picture_shown_{};  // the host window still shows the last posted picture
 };
 
 }  // namespace ogplay::session

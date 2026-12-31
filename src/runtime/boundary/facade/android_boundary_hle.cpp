@@ -554,6 +554,10 @@ public:
         frame_service_.PublishSharedFrame(std::move(pixels));
     }
 
+    void PublishLayeredFrame(std::shared_ptr<const base::LayeredFrame> layers) {
+        frame_service_.PublishLayeredFrame(std::move(layers));
+    }
+
     void PublishBlankFrame(std::uint8_t alpha) { frame_service_.PublishBlankFrame(alpha); }
 
     void RecycleFrame(AndroidBoundaryFrame&& frame) { frame_service_.RecycleFrame(std::move(frame)); }
@@ -1290,6 +1294,10 @@ void AndroidBoundaryHle::PublishSoftwareFrame(std::vector<std::uint8_t> rgba8) {
 
 void AndroidBoundaryHle::PublishSharedFrame(std::shared_ptr<const video::VideoFrame> pixels) {
     impl_->PublishSharedFrame(std::move(pixels));
+}
+
+void AndroidBoundaryHle::PublishLayeredFrame(std::shared_ptr<const base::LayeredFrame> layers) {
+    impl_->PublishLayeredFrame(std::move(layers));
 }
 
 void AndroidBoundaryHle::PublishBlankFrame(std::uint8_t alpha) {

@@ -24,6 +24,7 @@ enum class PerfCounter : std::uint8_t {
     present_readback_ns,  // time the producing thread spent on the readback
     present_uploads,      // frames uploaded to the host window
     present_upload_ns,
+    present_flattens,  // layered frames blended on the CPU: captures, or a renderer that cannot
     dxt_decodes,
     dxt_pixels,
     dxt_decode_ns,

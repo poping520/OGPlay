@@ -1,6 +1,7 @@
 #include "dexvm/boot_dex.h"
 #include "native_library_fixture.h"
 #include "frontend/game/run_game_vfs.h"
+#include "runtime/integration/dexvm_android/rom_activity.h"
 #include "runtime/integration/dexvm_android/rom_window.h"
 
 #include <algorithm>
@@ -289,6 +290,53 @@ TEST_CASE("P3 ROM ActivityThread delivers results and orders suspend and restart
     fixture.Click(100, 150);
     fixture.Step(2);
     CHECK(fixture.Read("WidgetsActivity", "result") == 41);
+}
+
+TEST_CASE("P3 ROM Activity switches keep the last picture until the next Activity has drawn") {
+    // Realtime steps do not wait for the launch, so the host sees every state between the two Activities.
+    RomWindowApp fixture("WidgetsActivity", true);
+    unsigned pictures{}, blanks{};
+    const auto step = [&] {
+        REQUIRE(fixture.app->ActivityLifecycle().StepFrame().state == session::LifecycleRunState::running);
+        // Window pictures are leased; only the synthetic background owns its bytes.
+        if (auto frame = fixture.app->NativeProcess().TakeLatestFrame())
+            ++(frame->layers || frame->shared_rgba8 ? pictures : blanks);
+        hal::SleepPreciseNs(1'000'000);
+    };
+    // Steps on until the Activity on top has drawn and settled.
+    const auto settle = [&](std::size_t depth) {
+        const auto resumed = [&] {
+            const dexvm::VmExecutionLockScope lock(fixture.app->DexVm().Vm().ExecutionLock());
+            const auto& stack = fixture.context->rom_activities->stack;
+            return stack.size() == depth && stack.back().resumed;
+        };
+        for (unsigned i = 0; i < 3000 && !resumed(); ++i)
+            step();
+        REQUIRE(resumed());
+        for (unsigned i = 0; i < 100; ++i)
+            step();
+    };
+    const auto click = [&](float y) {
+        for (const bool down : {true, false}) {
+            fixture.app->ActivityLifecycle().QueueInput(
+                {.type = AndroidBoundaryInputType::pointer_button, .x = 40, .y = y, .pressed = down});
+            step();
+        }
+    };
+    const auto depth = [&] {
+        const dexvm::VmExecutionLockScope lock(fixture.app->DexVm().Vm().ExecutionLock());
+        return fixture.context->rom_activities->stack.size();
+    };
+    settle(1);
+    click(312);
+    for (unsigned i = 0; i < 3000 && depth() != 2; ++i)
+        step();
+    settle(2);
+    click(150);
+    settle(1);
+    CHECK(fixture.Read("WidgetsActivity", "result") == 41);
+    CHECK(pictures >= 3);
+    CHECK(blanks == 0);
 }
 
 TEST_CASE("P3 ROM Activity exit takes focus from the dialog before pause and destroy") {

@@ -12,6 +12,8 @@
 
 #include <SDL3/SDL.h>
 #include <atomic>
+#include "ogplay/base/layered_frame.h"
+#include "ogplay/base/perf_counters.h"
 #include "ogplay/hal/window_input.h"
 #include "../../src/hal/close_dialog_style.h"
 #include "../../src/hal/ios/game_window.h"
@@ -574,6 +576,105 @@ TEST_CASE("a frame overlay covers its area at its own density and leaves with nu
     host->Close();
     CHECK(host->ShownFrame(4, 2).width == 0);
 }
+
+namespace {
+// The picture as the window shows it, one output pixel per frame pixel.
+std::vector<std::uint8_t> ShownPixels(const ogplay::hal::WindowInput& host) {
+    auto* renderer = SDL_GetRenderer(SDL_GetWindowFromID(host.State().id));
+    REQUIRE(renderer);
+    const std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> raw(SDL_RenderReadPixels(renderer, nullptr),
+                                                                          SDL_DestroySurface);
+    REQUIRE(raw);
+    const std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> image(
+        SDL_ConvertSurface(raw.get(), SDL_PIXELFORMAT_RGBA32), SDL_DestroySurface);
+    REQUIRE(image);
+    std::vector<std::uint8_t> pixels;
+    for (int y = 0; y < image->h; ++y) {
+        const auto* row = static_cast<const std::uint8_t*>(image->pixels) + y * image->pitch;
+        pixels.insert(pixels.end(), row, row + image->w * 4);
+    }
+    return pixels;
+}
+
+std::shared_ptr<const std::vector<std::uint8_t>> Gradient(int width, int height, int seed) {
+    std::vector<std::uint8_t> pixels;
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x)
+            for (const int value : {x * 7 + seed, y * 11 + seed, (x + y) * 5, (x * 13 + y * 3 + seed) % 256})
+                pixels.push_back(static_cast<std::uint8_t>(value));
+    return std::make_shared<const std::vector<std::uint8_t>>(std::move(pixels));
+}
+
+void CheckLayersMatchFlattened(ogplay::hal::WindowInput& host, int width, int height) {
+    using ogplay::base::FrameLayer;
+    const ogplay::base::LayerRect all{0, 0, width, height};
+    const auto w = static_cast<std::uint32_t>(width), h = static_cast<std::uint32_t>(height);
+    const FrameLayer game{.producer = 1,
+                          .rgba8 = Gradient(width, height, 3),
+                          .width = w,
+                          .height = h,
+                          .frame = all,
+                          .crop = all,
+                          .opaque = true};
+    FrameLayer hud{
+        .producer = 2, .rgba8 = Gradient(width, height, 90), .width = w, .height = h, .frame = all, .crop = all};
+    hud.holes = {{4, 2, 20, 9}, {15, 5, 30, 12}};
+    const FrameLayer faded{.producer = 3,
+                           .rgba8 = Gradient(10, 8, 40),
+                           .width = 10,
+                           .height = 8,
+                           .frame = {-3, 6, 7, 14},
+                           .crop = {1, 1, 9, 8},
+                           .alpha = 0.5F};
+    const auto check = [&](std::vector<FrameLayer> layers) {
+        const ogplay::base::LayeredFrame frame(w, h, std::move(layers));
+        // A GPU window reads back its next buffer; by then every buffer of its swap chain holds this frame.
+        for (int i = 0; i < 4; ++i)
+            host.PresentLayers(frame);
+        const auto shown = ShownPixels(host);
+        const auto& expected = frame.Flatten();
+        REQUIRE(shown.size() == expected.size());
+        int worst = 0;
+        for (std::size_t i = 0; i < shown.size(); ++i)
+            worst = std::max(worst, std::abs(int{shown[i]} - int{expected[i]}));
+        INFO("largest channel difference " << worst);
+        CHECK(worst <= 1);
+    };
+    check({game, hud, faded});
+    hud.rgba8 = Gradient(width, height, 17);  // one producer posts, the other keeps its texture
+    check({game, hud});
+    check({game, faded});
+    check({hud});
+}
+}  // namespace
+
+TEST_CASE("window layers blend like the flattened frame") {
+    auto host = ogplay::hal::CreateSdlWindowInput(ogplay::hal::VideoBackend::dummy);
+    host->Open({.title = "OGPlay layers", .width = 64, .height = 48, .hidden = true});
+    CheckLayersMatchFlattened(*host, 64, 48);
+    host->Close();
+}
+
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+TEST_CASE("Metal window layers blend like the flattened frame and upload only new pictures") {
+    SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+    auto host = ogplay::hal::CreateSdlWindowInput();
+    if (host->BackendName() != "cocoa") return;
+    host->Open({.title = "OGPlay layers", .width = 200, .height = 160, .hidden = true});
+    auto* renderer = SDL_GetRenderer(SDL_GetWindowFromID(host->State().id));
+    REQUIRE(renderer);
+    CHECK(std::string_view(SDL_GetRendererName(renderer)) != SDL_SOFTWARE_RENDERER);
+    int width{}, height{};
+    REQUIRE(SDL_GetCurrentRenderOutputSize(renderer, &width, &height));
+    const auto uploads = [] {
+        return ogplay::base::PerfSnapshot()[static_cast<std::size_t>(ogplay::base::PerfCounter::present_uploads)];
+    };
+    const auto before = uploads();
+    CheckLayersMatchFlattened(*host, width, height);
+    CHECK(uploads() - before == 6);  // three pictures, a new HUD, and two that come back after leaving
+    host->Close();
+}
+#endif
 
 TEST_CASE("SDL window presents exact RGBA8 frames") {
     auto host = OpenDummyWindow();

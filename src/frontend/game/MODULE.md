@@ -118,7 +118,7 @@ Linux X11、Wayland 不限帧实时循环在每轮开头泵送 WebKitGTK 事件�
 Android 后台期间空闲等待为 50 ms，每秒约 20 次唤醒，前台通知、MCP 请求和退出广播增加的轮询延迟最多为 50 ms。
 
 Android、macOS、iOS、Windows、Linux X11 和 Wayland 实时窗口按 HAL 发布的平台事实显式传入原生平台类型，并选择可窗口化 display。后台/挂起、超采样及
-不符合单一全屏不透明 EGL 图层认证的合成保留 CPU 路径。MCP 会话与编辑器端口本身不要求
+不符合单一全屏不透明 EGL 图层认证的合成保留 CPU 路径：EGL 图层仍读回并上传，多个图层由 `WindowInput::PresentLayers` 在 GPU 上混合。MCP 会话与编辑器端口本身不要求
 像素；输入只读最新 GPU 呈现元数据，exit-after-frames 使用实际 CPU/GPU 成功呈现计数，
 诊断状态/栈快照不读取画面。这两类模式不因启用而切 CPU；目前退出参数没有保存末帧的消费者。
 MCP 与 control.frame 在 HTTP worker 请求像素，按 agent 的 500 + 1,500 ms 规则等待/回退。
@@ -129,7 +129,7 @@ CPU 首帧成功呈现或一次性像素交付后解除 capture_timeout，重新
 
 GPU 路径累加实际成功的 EGL window swap 数，更新同一 FrameRateSampler，并回收残留
 FrameService 帧；主循环不再 SDL present。FPS 小纹理由原 CPU 字形及布局生成；F1 打开时改为窗口像素密度的整屏透明图，
-含提示与 FPS；CPU 路径经 `WindowInput::SetFrameOverlay` 叠加同一张图，不复制整帧。均使用预乘 alpha 和同一内容缩放矩形，
+含提示与 FPS；CPU 路径经 `WindowInput::SetFrameOverlay` 叠加同一张图（含单独的 FPS），不复制或改写帧。均使用预乘 alpha 和同一内容缩放矩形，
 仅文字、提示内容/模式、可见性、逻辑尺寸或窗口像素尺寸变化时上传，FPS 变化不重绘提示。F1 不触发 CPU 路径。
 CPU 路径的原帧、MCP/editor 快照与 guest 像素不加入浮层。
 
@@ -149,7 +149,7 @@ GPU 拥有窗口时释放空闲的 CPU 浮层合成暂存；保留最近读回�
 支持 Android Vulkan、macOS 和 iOS Metal 与 Windows D3D11/Vulkan 的 RGBA8888/RGB888/RGB565 backing，格式按 ANGLE 探测结果提供。
 Linux X11 和 Wayland 使用 SDL 的原生 display 与 Vulkan，源格式按 ANGLE 实际配置支持 RGBA8888、RGB888 和 RGB565。
 Linux 与 Windows Vulkan 窗口 display 初始化失败时重试 headless，呈现资源失败时由原有流程交还 SDL。
-多图层 GPU 合成、独立呈现线程及 vsync 主循环仍不支持。认证来自 WindowSystem，不以游戏名或帧存储形式判定。
+多图层直接呈现（免读回）、独立呈现线程及 vsync 主循环仍不支持。认证来自 WindowSystem，不以游戏名或帧存储形式判定。
 性能复核采用同会话 HEAD Release 基线、MC3 同一标题/菜单、限 60 帧；macOS 取 20 秒进程 CPU
 时间与 sample/top、上屏间隔和 footprint；非性能步骤允许噪声但超过 5% 必须先调查。
 Android 首阶段 MC3 门槛为至少 4 对独立启动、每次 3×20 s，按启动配对的 instructions 降幅

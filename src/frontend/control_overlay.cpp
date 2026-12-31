@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstring>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -522,7 +521,7 @@ static void PaintFrameRate(const Canvas& canvas, const std::uint32_t width, cons
             if (coverage > 0)
                 canvas.Blend(area.x + column, area.y + row, kShade, static_cast<std::uint8_t>(std::lround(coverage * 190.0F)));
         }
-    // Figures sit centred in equal cells; everything stays inside the plate so SavedArea covers it.
+    // Figures sit centred in equal cells; everything stays inside the plate.
     const auto right = static_cast<std::int64_t>(area.x + area.width), bottom = static_cast<std::int64_t>(area.y + area.height);
     const float baseline = static_cast<float>(area.y + layout.pad_y) + face.ascent;
     float pen = static_cast<float>(area.x + layout.pad_x);
@@ -550,12 +549,6 @@ static void PaintFrameRate(const Canvas& canvas, const std::uint32_t width, cons
                     canvas.Blend(x, y, kCounterText, static_cast<std::uint8_t>(std::lround(coverage * 255.0F)));
             }
     }
-}
-
-void DrawFrameRate(const std::span<std::uint8_t> rgba8, const std::uint32_t width, const std::uint32_t height,
-                   const std::string_view text, const ScreenCorner corner) {
-    if (rgba8.size() < static_cast<std::size_t>(width) * height * 4) return;
-    PaintFrameRate({rgba8, width, height}, width, height, text, corner);
 }
 
 gles::PresentationOverlay FrameRateTexture(std::uint32_t width, std::uint32_t height, std::string_view text,
@@ -595,25 +588,6 @@ gles::PresentationOverlay ControlHintsTexture(const std::uint32_t frame_width, c
 
 void AddFrameRate(gles::PresentationOverlay& hints, const std::string_view text, const ScreenCorner corner) {
     PaintFrameRate({hints.rgba8, hints.width, hints.height, 0, 0, true}, hints.width, hints.height, text, corner);
-}
-
-void SavedArea::Save(const std::span<const std::uint8_t> rgba8, const std::uint32_t width, const OverlayArea area) {
-    const auto end = (static_cast<std::size_t>(area.y) + area.height) * width * 4U;
-    area_ = area.width != 0 && area.height != 0 && area.x + area.width <= width && end <= rgba8.size()
-                ? area
-                : OverlayArea{};
-    const auto row_bytes = static_cast<std::size_t>(area_.width) * 4U;
-    pixels_.resize(row_bytes * area_.height);
-    for (std::uint32_t row = 0; row < area_.height; ++row)
-        std::memcpy(pixels_.data() + row * row_bytes,
-                    rgba8.data() + ((static_cast<std::size_t>(area_.y) + row) * width + area_.x) * 4U, row_bytes);
-}
-
-void SavedArea::Restore(const std::span<std::uint8_t> rgba8, const std::uint32_t width) const {
-    const auto row_bytes = static_cast<std::size_t>(area_.width) * 4U;
-    for (std::uint32_t row = 0; row < area_.height; ++row)
-        std::memcpy(rgba8.data() + ((static_cast<std::size_t>(area_.y) + row) * width + area_.x) * 4U,
-                    pixels_.data() + row * row_bytes, row_bytes);
 }
 
 }  // namespace ogplay::frontend

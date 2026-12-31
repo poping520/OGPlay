@@ -90,6 +90,19 @@ void FrameService::PublishSharedFrame(std::shared_ptr<const video::VideoFrame> p
         AndroidBoundaryFrame{pixels->width, pixels->height, ++frame_sequence_, {}, {std::move(pixels), storage}};
 }
 
+void FrameService::PublishLayeredFrame(std::shared_ptr<const base::LayeredFrame> layers) {
+    if (!layers) throw std::invalid_argument("layered frame is missing");
+    ResetReadback();
+    AndroidBoundaryFrame frame{layers->Width(), layers->Height(), 0, {}};
+    frame.layers = std::move(layers);
+    std::scoped_lock lock(mutex_);
+    blank_alpha_.reset();
+    composed_width_ = frame.width;
+    composed_height_ = frame.height;
+    frame.sequence = ++frame_sequence_;
+    latest_frame_ = std::move(frame);
+}
+
 void FrameService::PublishBlankFrame(const std::uint8_t alpha) {
     ResetReadback();
     std::scoped_lock lock(mutex_);
@@ -209,7 +222,7 @@ void FrameService::SetReadbackFilter(FrameReadbackFilter covered) {
 }
 
 void FrameService::RecycleFrame(AndroidBoundaryFrame&& frame) {
-    if (frame.shared_rgba8) return;
+    if (frame.shared_rgba8 || frame.layers) return;
     // Returned frames may predate a configuration change. Storage is untyped
     // bytes and is resized by its next producer; validate the returned frame,
     // rather than requiring the initial display orientation.

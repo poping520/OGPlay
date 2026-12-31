@@ -114,15 +114,15 @@ TEST_CASE("P3 compositor ignores alpha for opaque formats and honors translucent
     const auto top = w.Add(a, true);
     CHECK(w.Layers().size() == 1);  // never-posted windows have no layer
     w.Post(top, Solid(2, 1, {255, 0, 0, 0}), false);
-    CHECK(w.Compose().pixels->rgba8 == std::vector<std::uint8_t>{255, 0, 0, 255, 255, 0, 0, 255});
+    CHECK(w.Compose().Rgba8() == std::vector<std::uint8_t>{255, 0, 0, 255, 255, 0, 0, 255});
     a.format = 1;
     w.Relayout(top, a, 2, 1, true);
-    CHECK(w.Compose().pixels->rgba8 == std::vector<std::uint8_t>{0, 0, 255, 255, 0, 0, 255, 255});
+    CHECK(w.Compose().Rgba8() == std::vector<std::uint8_t>{0, 0, 255, 255, 0, 0, 255, 255});
     w.Post(top, Solid(2, 1, {255, 0, 0, 128}), false);
-    CHECK(w.Compose().pixels->rgba8 == std::vector<std::uint8_t>{128, 0, 127, 255, 128, 0, 127, 255});
+    CHECK(w.Compose().Rgba8() == std::vector<std::uint8_t>{128, 0, 127, 255, 128, 0, 127, 255});
     a.alpha = 0.5f;
     w.Relayout(top, a, 2, 1, true);
-    CHECK(w.Compose().pixels->rgba8 == std::vector<std::uint8_t>{64, 0, 191, 255, 64, 0, 191, 255});
+    CHECK(w.Compose().Rgba8() == std::vector<std::uint8_t>{64, 0, 191, 255, 64, 0, 191, 255});
 }
 
 TEST_CASE("P3 compositor transparent exclusion crop and video leases") {
@@ -132,10 +132,10 @@ TEST_CASE("P3 compositor transparent exclusion crop and video leases") {
     const auto video = w.Add({}, true);
     w.Post(video, Solid(2, 1, {255, 0, 0, 255}), false, true);
     w.SetTransparentRegion(video, {{0, 0, 1, 1}});
-    CHECK(w.Compose().pixels->rgba8 == std::vector<std::uint8_t>{0, 0, 255, 255, 255, 0, 0, 255});
+    CHECK(w.Compose().Rgba8() == std::vector<std::uint8_t>{0, 0, 255, 255, 255, 0, 0, 255});
     w.SetTransparentRegion(video, {});
     w.SetCrop(video, {0, 0, 1, 1});
-    CHECK(w.Compose().pixels->rgba8 == std::vector<std::uint8_t>{255, 0, 0, 255, 0, 0, 255, 255});
+    CHECK(w.Compose().Rgba8() == std::vector<std::uint8_t>{255, 0, 0, 255, 0, 0, 255, 255});
     const auto leased = w.Layers().back().pixels;
     w.Post(video, Solid(2, 1, {0, 255, 0, 255}), false, true);
     CHECK(leased->rgba8[0] == 255);
@@ -154,11 +154,76 @@ TEST_CASE("P3 compositor full-screen GL beneath transparent app uses shared fast
     w.Post(app, Solid(1280, 720, {0, 0, 0, 0}), false);
     w.SetTransparentRegion(app, {{0, 0, 1280, 720}});
     const auto composition = w.Compose();
-    CHECK(composition.borrowed);
     CHECK_FALSE(composition.blank);
     CHECK(composition.pixels == image);
     w.Remove(app);
     CHECK(w.Compose().blank);
+}
+
+TEST_CASE("compositor leases software layers over a full-screen GL producer for the renderer") {
+    WindowSystem w(4, 2);
+    const auto app = w.Add({.format = -3}, true);
+    WindowAttributes a;
+    a.type = 1001;
+    a.parent = app;
+    const auto gl = w.Add(a, true);
+    const auto game = Solid(4, 2, {10, 20, 30, 0});
+    const auto hud = Solid(4, 2, {250, 0, 0, 128});
+    w.Post(gl, game, false, true, false, true);
+    w.Post(app, hud, false);
+    w.SetTransparentRegion(app, {{1, 0, 3, 1}});
+    const auto composition = w.Compose();
+    REQUIRE(composition.layers);
+    const auto& layers = composition.layers->Layers();
+    REQUIRE(layers.size() == 2);
+    CHECK(layers[0].rgba8.get() == &game->rgba8);
+    CHECK(layers[0].opaque);
+    CHECK_FALSE(layers[0].solid);  // an EGL buffer keeps whatever alpha the game wrote
+    CHECK(layers[1].rgba8.get() == &hud->rgba8);
+    const auto& mixed = composition.Rgba8();
+    const auto pixel = [&](std::size_t x, std::size_t y) {
+        const auto* at = mixed.data() + (y * 4 + x) * 4;
+        return std::array<int, 4>{at[0], at[1], at[2], at[3]};
+    };
+    CHECK(pixel(1, 0) == std::array{10, 20, 30, 255});
+    CHECK(pixel(2, 0) == std::array{10, 20, 30, 255});
+    CHECK(pixel(0, 0) == std::array{130, 10, 15, 255});
+    CHECK(pixel(3, 0) == pixel(0, 0));
+    CHECK(pixel(1, 1) == pixel(0, 0));
+}
+
+TEST_CASE("compositor reports an opening application until its first picture") {
+    WindowSystem w(2, 1);
+    std::uint64_t revision{};
+    const auto composed = [&] {
+        auto result = w.ComposeIfChanged(revision);
+        REQUIRE(result);
+        return *result;
+    };
+    w.SetApplicationVisible(1, true);
+    const auto first = w.Add({.type = 1, .application_token = 1}, true);
+    w.Post(first, Solid(2, 1, {9, 9, 9, 255}), false, true);
+    CHECK_FALSE(composed().blank);
+    // Finished with its successor still queued.
+    w.SetApplicationOpening(true);
+    w.SetApplicationVisible(1, false);
+    CHECK(composed().opening);
+    w.SetApplicationVisible(2, true);
+    w.SetApplicationOpening(false);
+    const auto second = w.Add({.type = 1, .application_token = 2}, true);
+    CHECK(composed().opening);
+    // Its own picture is shown, black included; later blank frames are its own too.
+    w.Post(second, Solid(2, 1, {0, 0, 0, 255}), false, true);
+    CHECK_FALSE(composed().blank);
+    w.Remove(second);
+    auto blank = composed();
+    CHECK(blank.blank);
+    CHECK_FALSE(blank.opening);
+    // Shown again later, it opens anew. Nothing visible and nothing queued is not an opening.
+    w.SetApplicationVisible(2, false);
+    CHECK_FALSE(composed().opening);
+    w.SetApplicationVisible(2, true);
+    CHECK(composed().opening);
 }
 
 TEST_CASE("P3 WMS input outside target capture and focus keys") {

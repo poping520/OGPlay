@@ -178,6 +178,7 @@ ogplay_add_module(ogplay_base Base
     src/base/encoding.cpp
     src/base/frame_compare.cpp
     src/base/json.cpp
+    src/base/layered_frame.cpp
     src/base/logger.cpp
     src/base/perf_counters.cpp
     src/base/software_surface.cpp

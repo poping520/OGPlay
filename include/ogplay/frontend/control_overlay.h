@@ -45,11 +45,9 @@ struct OverlayArea final {
 // small to hold it.
 [[nodiscard]] OverlayArea FrameRateArea(std::uint32_t width, std::uint32_t height, std::string_view text,
                                         ScreenCorner corner);
-// Draws the counter into FrameRateArea and changes no pixel outside it.
+// The counter as a transparent picture of FrameRateArea, in frame pixels.
 gles::PresentationOverlay FrameRateTexture(std::uint32_t width, std::uint32_t height, std::string_view text,
                                            ScreenCorner corner, std::uint64_t generation);
-void DrawFrameRate(std::span<std::uint8_t> rgba8, std::uint32_t width, std::uint32_t height, std::string_view text,
-                   ScreenCorner corner);
 
 // The F1 key hints (ADR-0134) as a transparent picture of width x height for a whole guest frame: zones, their keys,
 // the host shortcuts, any non-default mode and the mouse lock line. Hints are in guest frame pixels; the picture has
@@ -62,17 +60,5 @@ gles::PresentationOverlay ControlHintsTexture(std::uint32_t frame_width, std::ui
                                               std::optional<ScreenCorner> counter);
 // Adds the frame-rate counter to that picture.
 void AddFrameRate(gles::PresentationOverlay& hints, std::string_view text, ScreenCorner corner);
-
-// The pixels of one area kept aside, for drawing on a frame in place and putting the frame back afterwards
-// (a whole-frame copy per present costs far more than the few rows the counter covers).
-class SavedArea final {
-public:
-    void Save(std::span<const std::uint8_t> rgba8, std::uint32_t width, OverlayArea area);
-    void Restore(std::span<std::uint8_t> rgba8, std::uint32_t width) const;
-
-private:
-    OverlayArea area_{};
-    std::vector<std::uint8_t> pixels_;
-};
 
 }  // namespace ogplay::frontend

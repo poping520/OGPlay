@@ -412,6 +412,7 @@ public:
     [[nodiscard]] std::optional<AndroidBoundaryFrame> TakeLatestFrame();
     void PublishSoftwareFrame(std::vector<std::uint8_t> rgba8);
     void PublishSharedFrame(std::shared_ptr<const video::VideoFrame> pixels);
+    void PublishLayeredFrame(std::shared_ptr<const base::LayeredFrame> layers);
     void PublishBlankFrame(std::uint8_t alpha);
     void RecycleFrame(AndroidBoundaryFrame&& frame);
     void SetFrameReadbackFilter(FrameReadbackFilter covered);
@@ -550,6 +551,7 @@ public:
     [[nodiscard]] std::optional<AndroidBoundaryFrame> TakeLatestFrame();
     void PublishSoftwareFrame(std::vector<std::uint8_t> rgba8);
     void PublishSharedFrame(std::shared_ptr<const video::VideoFrame> pixels);
+    void PublishLayeredFrame(std::shared_ptr<const base::LayeredFrame> layers);
     void PublishBlankFrame(std::uint8_t alpha);
     void RecycleFrame(AndroidBoundaryFrame&& frame);
     void SetFrameReadbackFilter(FrameReadbackFilter covered);

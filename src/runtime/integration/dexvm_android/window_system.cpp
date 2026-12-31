@@ -88,8 +88,8 @@ const WindowSystem::Window& WindowSystem::Require(WindowId id) const {
 
 bool WindowSystem::Visible(WindowId id) const {
     const auto& window = Require(id);
-    const auto app = application_visibility_.find(window.attrs.application_token);
-    return window.visible && (app == application_visibility_.end() || app->second) &&
+    const auto app = applications_.find(window.attrs.application_token);
+    return window.visible && (app == applications_.end() || app->second.visible) &&
            (!window.attrs.parent.value || Visible(window.attrs.parent));
 }
 
@@ -97,7 +97,17 @@ void WindowSystem::SetApplicationVisible(std::uint32_t token, bool visible) {
     std::scoped_lock lock(mutex_);
     ++revision_;
     ++composition_generation_;
-    application_visibility_.insert_or_assign(token, visible);
+    auto& app = applications_[token];
+    app.shown = app.shown && app.visible && visible;
+    app.visible = visible;
+}
+
+void WindowSystem::SetApplicationOpening(bool opening) {
+    std::scoped_lock lock(mutex_);
+    if (application_opening_ == opening) return;
+    application_opening_ = opening;
+    // The layers stay as certified; only a pending blank picture is judged again.
+    ++revision_;
 }
 
 WindowRect WindowSystem::Layout(const WindowAttributes& a, int requested_width, int requested_height) const {
@@ -319,20 +329,32 @@ WindowComposition WindowSystem::Compose() const {
     return Compose(std::move(layers), display);
 }
 
-std::optional<WindowComposition> WindowSystem::ComposeIfChanged(std::uint64_t& revision) const {
+std::optional<WindowComposition> WindowSystem::ComposeIfChanged(std::uint64_t& revision) {
     std::vector<WindowLayer> layers;
     WindowRect display;
+    bool opening{};
     {
         std::scoped_lock lock(mutex_);
         if (revision == revision_) return std::nullopt;
         layers = ReadLayers();
+        for (const auto& layer : layers) {
+            const auto& window = Require(layer.window);
+            const auto& root = window.attrs.parent.value ? Require(window.attrs.parent) : window;
+            if (const auto app = applications_.find(root.attrs.application_token); app != applications_.end())
+                app->second.shown = true;
+        }
+        opening = application_opening_ || std::ranges::any_of(applications_, [](const auto& app) {
+                      return app.second.visible && !app.second.shown;
+                  });
         display = {0, 0, width_, height_};
         revision = revision_;
     }
-    return Compose(std::move(layers), display);
+    auto composition = Compose(std::move(layers), display);
+    composition.opening = composition.blank && opening;
+    return composition;
 }
 
-WindowComposition WindowSystem::Compose(std::vector<WindowLayer> layers, WindowRect display) const {
+WindowComposition WindowSystem::Compose(std::vector<WindowLayer> layers, WindowRect display) {
     if (layers.empty()) return {};
     // Discard everything below the topmost certified covering opaque layer.
     for (std::size_t i = layers.size(); i-- > 0;) {
@@ -343,63 +365,38 @@ WindowComposition WindowSystem::Compose(std::vector<WindowLayer> layers, WindowR
             break;
         }
     }
+    WindowComposition result;
+    result.blank = false;
     if (layers.size() == 1) {
         const auto& l = layers.front();
         if (l.frame == display && l.crop == display && l.transparent.empty() && l.alpha == 1 && l.opaque_pixels &&
             l.pixels->width == static_cast<unsigned>(display.Width()) &&
-            l.pixels->height == static_cast<unsigned>(display.Height()))
-            return {l.pixels, false, true, l.egl};
-    }
-    auto result = std::make_shared<video::VideoFrame>();
-    result->width = static_cast<unsigned>(display.Width());
-    result->height = static_cast<unsigned>(display.Height());
-    result->rgba8.resize(static_cast<std::size_t>(display.Width()) * static_cast<std::size_t>(display.Height()) * 4);
-    auto& out = result->rgba8;
-    for (std::size_t i = 3; i < out.size(); i += 4)
-        out[i] = 255;
-    for (const auto& l : layers) {
-        const auto area = Intersect(display, {l.frame.left + l.crop.left, l.frame.top + l.crop.top,
-                                              l.frame.left + l.crop.right, l.frame.top + l.crop.bottom});
-        const bool opaque = !HasAlpha(l.format) || l.opaque_pixels;
-        const auto wa = static_cast<unsigned>(std::lround(l.alpha * 255));
-        for (int y = area.top; y < area.bottom; ++y) {
-            const auto sy = static_cast<std::uint64_t>(y - l.frame.top) * l.pixels->height /
-                            static_cast<unsigned>(l.frame.Height());
-            if (opaque && wa == 255 && l.transparent.empty() &&
-                l.pixels->width == static_cast<unsigned>(l.frame.Width())) {
-                auto* dst = out.data() + (static_cast<std::size_t>(y) * static_cast<unsigned>(display.Width()) +
-                                          static_cast<unsigned>(area.left)) *
-                                             4;
-                const auto* src = l.pixels->rgba8.data() +
-                                  (sy * l.pixels->width + static_cast<unsigned>(area.left - l.frame.left)) * 4;
-                std::copy_n(src, static_cast<std::size_t>(area.Width()) * 4, dst);
-                if (!l.opaque_pixels)
-                    for (int x = 0; x < area.Width(); ++x)
-                        dst[x * 4 + 3] = 255;
-                continue;
-            }
-            for (int x = area.left; x < area.right; ++x) {
-                if (std::ranges::any_of(l.transparent, [&](const auto& r) {
-                        return r.Contains(static_cast<float>(x - l.frame.left), static_cast<float>(y - l.frame.top));
-                    }))
-                    continue;
-                const auto sx = static_cast<std::uint64_t>(x - l.frame.left) * l.pixels->width /
-                                static_cast<unsigned>(l.frame.Width());
-                const auto si = static_cast<std::size_t>((sy * l.pixels->width + sx) * 4);
-                const auto di =
-                    (static_cast<std::size_t>(y) * static_cast<unsigned>(display.Width()) + static_cast<unsigned>(x)) *
-                    4;
-                const auto a = opaque ? wa : (l.pixels->rgba8[si + 3] * wa + 127) / 255;
-                for (std::size_t c = 0; c < 3; ++c) {
-                    const auto sc = l.pixels->rgba8[si + c];
-                    const auto color = l.premultiplied && !opaque ? sc * wa : sc * a;
-                    out[di + c] =
-                        static_cast<std::uint8_t>(std::min(255U, (color + out[di + c] * (255 - a) + 127) / 255));
-                }
-            }
+            l.pixels->height == static_cast<unsigned>(display.Height())) {
+            result.pixels = l.pixels;
+            result.borrowed_egl = l.egl;
+            return result;
         }
     }
-    return {std::move(result), false, false};
+    const auto rect = [](const WindowRect& r) { return base::LayerRect{r.left, r.top, r.right, r.bottom}; };
+    std::vector<base::FrameLayer> pictures;
+    for (auto& l : layers) {
+        base::FrameLayer picture{.producer = l.window.value,
+                                 .rgba8 = {l.pixels, &l.pixels->rgba8},
+                                 .width = l.pixels->width,
+                                 .height = l.pixels->height,
+                                 .frame = rect(l.frame),
+                                 .crop = rect(l.crop),
+                                 .alpha = l.alpha,
+                                 .opaque = !HasAlpha(l.format) || l.opaque_pixels,
+                                 .solid = l.opaque_pixels && !l.egl,
+                                 .premultiplied = l.premultiplied};
+        for (const auto& hole : l.transparent)
+            picture.holes.push_back(rect(hole));
+        pictures.push_back(std::move(picture));
+    }
+    result.layers = std::make_shared<const base::LayeredFrame>(
+        static_cast<std::uint32_t>(display.Width()), static_cast<std::uint32_t>(display.Height()), std::move(pictures));
+    return result;
 }
 
 WindowId WindowSystem::FocusLocked() const {

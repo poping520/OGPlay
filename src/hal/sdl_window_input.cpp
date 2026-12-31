@@ -336,6 +336,7 @@ public:
                 auto* closing = std::exchange(window_, nullptr);
                 auto* renderer = std::exchange(renderer_, nullptr);
                 auto* texture = std::exchange(texture_, nullptr);
+                layer_textures_.clear();  // freed with their renderer
                 hwnd_target_->CloseWhenDetached([closing, renderer, texture, icons = win32_icons_] {
                     SDL_DestroyTexture(texture);
                     SDL_DestroyRenderer(renderer);
@@ -813,16 +814,38 @@ public:
 
         ServicePresentationWindow();
         if (!renderer_) return;
-        EnsureFrameTexture(width, height);
-        const auto upload_start = Clock::SteadyTimestampNs();
-        if (!SDL_UpdateTexture(texture_, nullptr, pixels.data(), static_cast<int>(row_bytes))) {
-            throw SdlError("SDL_UpdateTexture");
+        EnsureFrameTexture(width, height, SDL_TEXTUREACCESS_STREAMING);
+        UploadPixels(texture_, pixels, width);
+        ShowFrameTexture();
+    }
+
+    void PresentLayers(const base::LayeredFrame& frame) override {
+        if (window_ == nullptr) throw std::logic_error("frame presentation requires an open window");
+        ServicePresentationWindow();
+        if (!renderer_) return;
+        if (!CanBlend(frame)) return PresentRgba8(frame.Flatten(), frame.Width(), frame.Height());
+        EnsureFrameTexture(frame.Width(), frame.Height(), SDL_TEXTUREACCESS_TARGET);
+        // Every upload precedes the target switch, so tiled GPUs keep one pass per target.
+        for (const auto& layer : frame.Layers())
+            UpdateLayerTexture(layer);
+        std::erase_if(layer_textures_, [&](const auto& entry) {
+            const bool shown =
+                std::ranges::any_of(frame.Layers(), [&](const auto& layer) { return layer.producer == entry.first; });
+            if (!shown) SDL_DestroyTexture(entry.second.texture);
+            return !shown;
+        });
+        if (!SDL_SetRenderTarget(renderer_, texture_)) throw SdlError("SDL_SetRenderTarget");
+        try {
+            if (!SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 255) || !SDL_RenderClear(renderer_))
+                throw SdlError("clear the frame target");
+            for (const auto& layer : frame.Layers())
+                DrawLayer(layer, frame);
+        } catch (...) {
+            SDL_SetRenderTarget(renderer_, nullptr);
+            throw;
         }
-        base::PerfAdd(base::PerfCounter::present_uploads);
-        base::PerfAdd(base::PerfCounter::present_upload_ns, Clock::SteadyTimestampNs() - upload_start);
-        DrawFrameTexture();
-        if (!SDL_RenderPresent(renderer_)) throw SdlError("SDL_RenderPresent");
-        ++present_count_;
+        if (!SDL_SetRenderTarget(renderer_, nullptr)) throw SdlError("SDL_SetRenderTarget for the window");
+        ShowFrameTexture();
     }
 
     DisplayRect ShownFrame(const std::uint32_t width, const std::uint32_t height) const override {
@@ -848,6 +871,87 @@ public:
     }
 
 private:
+    struct LayerTexture {
+        SDL_Texture* texture{};
+        std::uint32_t width{}, height{};
+        std::weak_ptr<const std::vector<std::uint8_t>> picture;  // what it holds, without a lease on it
+    };
+
+    // Colour replaces, the target's alpha stays opaque: for pictures whose alpha is meaningless.
+    static SDL_BlendMode ReplaceColor() {
+        return SDL_ComposeCustomBlendMode(SDL_BLENDFACTOR_ONE, SDL_BLENDFACTOR_ZERO, SDL_BLENDOPERATION_ADD,
+                                          SDL_BLENDFACTOR_ZERO, SDL_BLENDFACTOR_ONE, SDL_BLENDOPERATION_ADD);
+    }
+
+    // SDL's software renderer has no custom blending, and no fixed mode fades a picture while ignoring its alpha.
+    bool CanBlend(const base::LayeredFrame& frame) const {
+        const auto* name = SDL_GetRendererName(renderer_);
+        const bool software = name && std::string_view(name) == SDL_SOFTWARE_RENDERER;
+        return std::ranges::none_of(frame.Layers(), [&](const base::FrameLayer& layer) {
+            return layer.opaque && !layer.solid && (software || layer.alpha != 1);
+        });
+    }
+
+    void UploadPixels(SDL_Texture* texture, std::span<const std::uint8_t> pixels, std::uint32_t width) {
+        const auto started = Clock::SteadyTimestampNs();
+        if (!SDL_UpdateTexture(texture, nullptr, pixels.data(), static_cast<int>(width * 4)))
+            throw SdlError("SDL_UpdateTexture");
+        base::PerfAdd(base::PerfCounter::present_uploads);
+        base::PerfAdd(base::PerfCounter::present_upload_ns, Clock::SteadyTimestampNs() - started);
+    }
+
+    void ShowFrameTexture() {
+        DrawFrameTexture();
+        if (!SDL_RenderPresent(renderer_)) throw SdlError("SDL_RenderPresent");
+        ++present_count_;
+    }
+
+    void UpdateLayerTexture(const base::FrameLayer& layer) {
+        auto& cached = layer_textures_[layer.producer];
+        if (cached.texture && (cached.width != layer.width || cached.height != layer.height)) {
+            SDL_DestroyTexture(cached.texture);
+            cached = {};
+        }
+        if (!cached.texture) {
+            cached.texture = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING,
+                                               static_cast<int>(layer.width), static_cast<int>(layer.height));
+            if (!cached.texture) throw SdlError("SDL_CreateTexture for a frame layer");
+            cached.width = layer.width;
+            cached.height = layer.height;
+            if (!SDL_SetTextureScaleMode(cached.texture, SDL_SCALEMODE_NEAREST))
+                throw SdlError("SDL_SetTextureScaleMode for a frame layer");
+        } else if (!cached.picture.owner_before(layer.rgba8) && !layer.rgba8.owner_before(cached.picture)) {
+            return;
+        }
+        cached.picture.reset();  // a failed upload leaves unknown contents
+        UploadPixels(cached.texture, *layer.rgba8, layer.width);
+        cached.picture = layer.rgba8;
+    }
+
+    void DrawLayer(const base::FrameLayer& layer, const base::LayeredFrame& frame) {
+        auto* texture = layer_textures_.at(layer.producer).texture;
+        const auto mode = layer.opaque && !layer.solid           ? ReplaceColor()
+                          : layer.opaque && layer.alpha == 1     ? SDL_BLENDMODE_NONE
+                          : layer.premultiplied && !layer.opaque ? SDL_BLENDMODE_BLEND_PREMULTIPLIED
+                                                                 : SDL_BLENDMODE_BLEND;
+        const float color = mode == SDL_BLENDMODE_BLEND_PREMULTIPLIED ? layer.alpha : 1.0F;
+        if (!SDL_SetTextureBlendMode(texture, mode) || !SDL_SetTextureAlphaModFloat(texture, layer.alpha) ||
+            !SDL_SetTextureColorModFloat(texture, color, color, color))
+            throw SdlError("frame layer blending");
+        const float scale_x = static_cast<float>(layer.width) / static_cast<float>(layer.frame.Width());
+        const float scale_y = static_cast<float>(layer.height) / static_cast<float>(layer.frame.Height());
+        for (const auto& region : layer.Regions(frame.Width(), frame.Height())) {
+            const SDL_FRect source{static_cast<float>(region.left - layer.frame.left) * scale_x,
+                                   static_cast<float>(region.top - layer.frame.top) * scale_y,
+                                   static_cast<float>(region.Width()) * scale_x,
+                                   static_cast<float>(region.Height()) * scale_y};
+            const SDL_FRect target{static_cast<float>(region.left), static_cast<float>(region.top),
+                                   static_cast<float>(region.Width()), static_cast<float>(region.Height())};
+            if (!SDL_RenderTexture(renderer_, texture, &source, &target))
+                throw SdlError("SDL_RenderTexture for a frame layer");
+        }
+    }
+
     void DrawFrameTexture() {
         int output_width{};
         int output_height{};
@@ -883,7 +987,10 @@ private:
                                                  static_cast<int>(width), static_cast<int>(height));
             if (overlay_texture_ == nullptr) throw SdlError("SDL_CreateTexture for the frame overlay");
             if (!SDL_SetTextureBlendMode(overlay_texture_, SDL_BLENDMODE_BLEND_PREMULTIPLIED) ||
-                !SDL_SetTextureScaleMode(overlay_texture_, SDL_SCALEMODE_LINEAR) ||
+                // As dense as the frame: scaled exactly like it, as the GPU presenter does.
+                !SDL_SetTextureScaleMode(overlay_texture_, width == area.width && height == area.height
+                                                               ? SDL_SCALEMODE_PIXELART
+                                                               : SDL_SCALEMODE_LINEAR) ||
                 !SDL_UpdateTexture(overlay_texture_, nullptr, overlay_->rgba8.data(), static_cast<int>(width * 4))) {
                 DestroyOverlayTexture();
                 throw SdlError("frame overlay texture");
@@ -1085,18 +1192,22 @@ private:
             texture_ = nullptr;
         }
         DestroyOverlayTexture();  // they share the renderer
+        for (auto& [_, layer] : layer_textures_)
+            SDL_DestroyTexture(layer.texture);
+        layer_textures_.clear();
         texture_width_ = 0;
         texture_height_ = 0;
     }
 
-    void EnsureFrameTexture(const std::uint32_t width, const std::uint32_t height) {
+    // Uploaded whole, or the target its layers are blended into.
+    void EnsureFrameTexture(const std::uint32_t width, const std::uint32_t height, const SDL_TextureAccess access) {
         if (render_device_reset_.exchange(false, std::memory_order_relaxed)) DestroyFrameTexture();
-        if (texture_ != nullptr && texture_width_ == width && texture_height_ == height) {
+        if (texture_ != nullptr && texture_width_ == width && texture_height_ == height && texture_access_ == access) {
             return;
         }
         DestroyFrameTexture();
-        texture_ = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING,
-                                     static_cast<int>(width), static_cast<int>(height));
+        texture_ = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_RGBA32, access, static_cast<int>(width),
+                                     static_cast<int>(height));
         if (texture_ == nullptr) throw SdlError("SDL_CreateTexture");
         if (!SDL_SetTextureBlendMode(texture_, SDL_BLENDMODE_NONE)) {
             DestroyFrameTexture();
@@ -1110,6 +1221,7 @@ private:
         }
         texture_width_ = width;
         texture_height_ = height;
+        texture_access_ = access;
     }
 
     [[nodiscard]] bool IsOwnedWindow(const SDL_WindowID id) const noexcept {
@@ -1350,6 +1462,8 @@ private:
     std::shared_ptr<windows::WindowIcons> win32_icons_{std::make_shared<windows::WindowIcons>()};
 #endif
     SDL_Texture* texture_{};
+    SDL_TextureAccess texture_access_{};
+    std::map<std::uint64_t, LayerTexture> layer_textures_;  // by producer; exist only beside texture_
     SDL_Texture* overlay_texture_{};  // the picture of overlay_, made on the next present
     std::shared_ptr<const FrameOverlay> overlay_;
     std::atomic<bool> render_device_reset_{};

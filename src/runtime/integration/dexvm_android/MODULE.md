@@ -465,6 +465,9 @@ WMS 在单逻辑显示上管理应用窗口、子窗口及 Toast 的 frame、层
 期间丢弃新输入，关闭后触摸从下一次 DOWN 恢复。焦点变化走现有 WMS 回调。
 同 app token 的 base application 放在既有 Dialog 之下，子窗口沿所属根窗口排序。
 本地服务前台通知按 token 和 ComponentName 验证，非零 id 配 null 通知抛 IAE；通知展示调用 RecordUiDegraded。
+切换 Activity 时，新的可见 app token 贡献首个图层之前（含后继启动仍在排队），没有图层的合成标为 `opening`，会话不发布空白帧，
+宿主窗口留住上一幅画面。对应 API19 WMS 等 opening app 画完才切换；这里不设其 5 秒超时，也不改变生命周期、焦点与输入。
+首个图层出现后的空白照常发布，包括应用自己的黑色画面。GPU 直接呈现交还窗口后没有可保留的画面，此时仍为黑色。
 AMS 结束 Activity 时先隐藏其 app token，再调度 pause、stop 和 destroy。宿主关闭沿 suspend 先调度 pause，
 再隐藏栈中 token，完成 pause、保存状态及 stop 后结束进程。WMS 仅向仍登记的窗口派发焦点变化。
 ROM 自己测量、定位和绘制 View。PopupWindow 的锚点与 gravity 是 WindowSession 的布局输入。
@@ -478,7 +481,7 @@ IWindowManager.getRotation/watchRotation 返回值与 DisplayInfo.rotation 共�
 重建窗口沿已有 remove/add 与 Surface 退役路径，EGL backing 随 ROM Surface 生命周期重建。
 带 RELAYOUT_DEFER_SURFACE_DESTROY 的隐藏保留旧 Surface 有效性，ROM 完成 surfaceDestroyed
 和 transferFrom 后，由 performDeferredDestroy 退役；窗口移除同时清理延迟持有的引用。
-合成器在同一锁内取得显示矩形及图层快照，像素处理期间不持有窗口锁。
+合成器在同一锁内取得显示矩形及图层快照，不在此处理像素：单个全屏不透明图层借用原像素，其余交出 `LayeredFrame`，由宿主渲染器混合。
 
 ROM Surface 和 SurfaceControl 的 native 使用分型句柄。Skia 软件 Canvas 保持 backing；首次锁定或尺寸变化
 请求全量重画，其余保留 dirty 外像素。每次 post 发布不可变图层，合成器使用 crop、透明区、format

@@ -209,12 +209,11 @@ TEST_CASE("the hint banner wraps on narrow frames and leaves the frame-rate coun
     CHECK(rows(1280, 720, std::nullopt, ScreenCorner::top_left).first >= counter.y + counter.height);
 }
 
-TEST_CASE("the FPS counter sits in its corner of the presented copy and the frame can be put back") {
+TEST_CASE("the FPS counter sits in its corner of the presented frame") {
     using OverlayCorner = frontend::ScreenCorner;
     CHECK(frontend::FrameRateText(59.6) == "60");
     CHECK(frontend::FrameRateText(std::nullopt) == "--");
     constexpr std::uint32_t width = 1280, height = 720;
-    const std::vector<std::uint8_t> guest(static_cast<std::size_t>(width) * height * 4U, 10);
     for (const auto corner :
          {OverlayCorner::top_left, OverlayCorner::top_right, OverlayCorner::bottom_left, OverlayCorner::bottom_right}) {
         const auto area = frontend::FrameRateArea(width, height, "60", corner);
@@ -226,26 +225,10 @@ TEST_CASE("the FPS counter sits in its corner of the presented copy and the fram
         CHECK((bottom ? height - area.y - area.height : area.y) >= 16);
         CHECK((right ? area.x >= width / 2 : area.x + area.width <= width / 2));
         CHECK((bottom ? area.y >= height / 2 : area.y + area.height <= height / 2));
-        auto frame = guest;
-        frontend::SavedArea saved;
-        saved.Save(frame, width, area);
-        frontend::DrawFrameRate(frame, width, height, "60", corner);
-        std::size_t changed_inside{}, changed_outside{};
-        for (std::uint32_t y = 0; y < height; ++y)
-            for (std::uint32_t x = 0; x < width; ++x) {
-                const bool inside = x >= area.x && x < area.x + area.width && y >= area.y && y < area.y + area.height;
-                if (frame[(static_cast<std::size_t>(y) * width + x) * 4U] != 10) ++(inside ? changed_inside : changed_outside);
-            }
-        CHECK(changed_inside > area.width * area.height / 2);
-        CHECK(changed_outside == 0);
-        saved.Restore(frame, width);
-        CHECK(frame == guest);
     }
-    // Too small a frame, or a short buffer, is left alone.
+    // Too small a frame goes without.
     CHECK(frontend::FrameRateArea(40, 20, "60", OverlayCorner::top_left) == frontend::OverlayArea{});
-    std::vector<std::uint8_t> small(16, 10);
-    frontend::DrawFrameRate(small, width, height, "60", OverlayCorner::top_left);
-    CHECK(std::ranges::all_of(small, [](const std::uint8_t value) { return value == 10; }));
+    CHECK(frontend::FrameRateTexture(40, 20, "60", OverlayCorner::top_left, 1).rgba8.empty());
 }
 
 TEST_CASE("INP-4 hint labels name keys as the host's keyboard shows them") {
@@ -291,7 +274,7 @@ TEST_CASE("INP-10 the hint banner names the mouse lock keys for a crosshair") {
     CHECK_FALSE(frontend::PointerHintFor(input::ControlMapper{}, kWords));
 }
 
-TEST_CASE("GPU present FPS texture uses CPU bounds and transparent premultiplied pixels") {
+TEST_CASE("GPU present FPS texture has its area and transparent premultiplied pixels") {
     using namespace ogplay::frontend;
     constexpr unsigned width = 640, height = 480;
     for (auto corner :
@@ -303,17 +286,12 @@ TEST_CASE("GPU present FPS texture uses CPU bounds and transparent premultiplied
         CHECK(texture.area.width == area.width);
         CHECK(texture.area.height == area.height);
         REQUIRE(texture.rgba8.size() == static_cast<std::size_t>(area.width) * area.height * 4);
-        std::vector<std::uint8_t> black(static_cast<std::size_t>(width) * height * 4, 0);
-        DrawFrameRate(black, width, height, "60", corner);
         bool transparent = false, opaque = false;
         for (unsigned y = 0; y < area.height; ++y)
             for (unsigned x = 0; x < area.width; ++x) {
                 const auto i = (static_cast<std::size_t>(y) * area.width + x) * 4;
-                const auto j = (static_cast<std::size_t>(area.y + y) * width + area.x + x) * 4;
-                for (unsigned c = 0; c < 3; ++c) {
-                    CHECK(texture.rgba8[i + c] == black[j + c]);
+                for (unsigned c = 0; c < 3; ++c)
                     CHECK(texture.rgba8[i + c] <= texture.rgba8[i + 3]);
-                }
                 transparent |= texture.rgba8[i + 3] == 0;
                 opaque |= texture.rgba8[i + 3] > 240;
             }

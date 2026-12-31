@@ -33,6 +33,9 @@
   共享词法校验，供 session、input 与前端复用。
 - `atomic_shared_ptr.h`：`AtomicSharedPtr` 原子发布/获取 shared_ptr；标准库提供
   `std::atomic<std::shared_ptr>` 时使用它，否则（libc++）退回 `std::atomic_load/store`。
+- `LayeredFrame`：一帧的不可变 RGBA8 图层清单（自下而上，底为不透明黑），只租借像素。`FrameLayer::Regions` 给出裁剪和透明区之外
+  实际绘制的矩形，GPU 与 CPU 混合共用；`Flatten` 首次调用时在 CPU 上混合一次并缓存，线程安全，只供截图和无法混合的渲染器使用，
+  次数记入 `present_flattens`。
 - `perf_counters.h`：进程级单调性能计数器 `PerfAdd/PerfSnapshot`，每项独占缓存行、relaxed 原子累加，
   只供诊断读取差值，不参与行为判断；耗时由调用方用 hal Clock 计量后累加纳秒。
 - `version.h`：`Version()` 返回构建版本，是界面、`--version`、更新检查与 MCP 的唯一来源。`versionName` 尚无同名 git 标签或

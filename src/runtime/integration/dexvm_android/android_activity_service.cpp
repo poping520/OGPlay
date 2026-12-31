@@ -143,12 +143,18 @@ ActivityWindowStyle ReadActivityWindowStyle(dx::Interpreter& vm, const Context& 
 void EnsureVisibility(dx::Interpreter& vm, const Context& context, RomActivityState& s) {
     const auto tokens = Tokens(s);
     const auto roots = vm.ProtectReferences(tokens);
+    const auto active = [&](const Record& item) {
+        return !item.finishing && !item.destroying && !s.background_tasks.contains(item.task);
+    };
+    // The top Activity is hidden before the one below appears, or while its successor is still queued.
+    const auto opening = [&](bool changing) {
+        return !s.suspended && !s.host_closing &&
+               (!s.pending.empty() || (changing && std::ranges::any_of(s.stack, active)));
+    };
+    SetRomApplicationOpening(context, opening(true));
     for (const auto token : tokens | std::views::reverse) {
         auto* r = Find(s, token);
         if (!r) continue;
-        const auto active = [&](const Record& item) {
-            return !item.finishing && !item.destroying && !s.background_tasks.contains(item.task);
-        };
         // A nested launch or removal can change occlusion above the next token.
         bool visible = !s.suspended && !s.host_closing && active(*r) && !r->suspend_stop_required;
         for (auto it = s.stack.rbegin(); visible && it->token != token; ++it)
@@ -161,6 +167,7 @@ void EnsureVisibility(dx::Interpreter& vm, const Context& context, RomActivitySt
         if (r && r != TopRunning(s) && r->visible == visible && !r->destroying && (r->stopping || r->stopped))
             Send(vm, s, "scheduleWindowVisibility", "(Landroid/os/IBinder;Z)V", {V::Ref(token), V::Int(visible)});
     }
+    SetRomApplicationOpening(context, opening(false));
 }
 
 void Stop(dx::Interpreter& vm, const Context& context, RomActivityState& s, Ref token) {
@@ -476,6 +483,7 @@ void Launch(dx::Interpreter& vm, const Context& context, const DexVmAndroidConte
     }
     context->requested_activity_orientation.store(r.orientation);
     s.stack.push_back(std::move(r));
+    SetRomApplicationVisibility(vm, context, token, true);
     EnsureVisibility(vm, context, s);
     if (!Find(s, token)) return;
     const auto resources = [&] {

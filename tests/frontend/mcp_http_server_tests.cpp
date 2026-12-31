@@ -1,5 +1,6 @@
 #include "doctest/doctest.h"
 
+#include "ogplay/base/perf_counters.h"
 #include "ogplay/agent/control_editor.h"
 #include "ogplay/agent/mcp_protocol.h"
 #include "ogplay/agent/mcp_session_control.h"
@@ -8,6 +9,7 @@
 #include "frontend/gui/dashboard.h"
 #include "ogplay/hal/diagnostic_trigger.h"
 
+#include <algorithm>
 #include <boost/asio.hpp>
 
 #include <array>
@@ -65,6 +67,35 @@ std::string Request(const std::uint16_t port, const std::string_view method,
 }
 
 }  // namespace
+
+TEST_CASE("publishing a layered frame leaves blending to the capture that reads it") {
+    using namespace ogplay;
+    const auto flattened = [] {
+        return base::PerfSnapshot()[static_cast<std::size_t>(base::PerfCounter::present_flattens)];
+    };
+    const auto before = flattened();
+    const base::LayerRect all{0, 0, 2, 1};
+    auto layers = std::make_shared<const base::LayeredFrame>(
+        2, 1,
+        std::vector<base::FrameLayer>{{.producer = 1,
+                                       .rgba8 = std::make_shared<const std::vector<std::uint8_t>>(
+                                           std::vector<std::uint8_t>{1, 2, 3, 0, 4, 5, 6, 0}),
+                                       .width = 2,
+                                       .height = 1,
+                                       .frame = all,
+                                       .crop = all,
+                                       .opaque = true}});
+    agent::FrameSnapshotStore frames;
+    CHECK_THROWS_AS(static_cast<void>(frames.Publish({.width = 1, .height = 1, .sequence = 1, .layers = layers})),
+                    std::invalid_argument);
+    static_cast<void>(frames.Publish({.width = 2, .height = 1, .sequence = 1, .layers = layers}));
+    CHECK(flattened() == before);
+    const auto frame = frames.Latest();
+    REQUIRE(frame);
+    CHECK(std::ranges::equal(frame->Pixels(), std::vector<std::uint8_t>{1, 2, 3, 255, 4, 5, 6, 255}));
+    CHECK(frame->Pixels().size() == 8);
+    CHECK(flattened() == before + 1);
+}
 
 TEST_CASE("MCP HTTP binds loopback and serves protocol responses") {
     ogplay::agent::FrameSnapshotStore frames;

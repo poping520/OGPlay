@@ -1802,7 +1802,7 @@ void SynchronizeInstructions() {
 #endif
 }
 
-std::vector<FlagRecipe> Analyze(Trace& trace) {
+void Analyze(Trace& trace, std::vector<FlagRecipe>& recipes) {
     // Even a register-only reference step can lose its continuation on invalidation.
     std::array<Class, kMaxTraceInstructions> original;
     for (unsigned i = 0; i < trace.count; ++i) {
@@ -1816,12 +1816,11 @@ std::vector<FlagRecipe> Analyze(Trace& trace) {
             cls = Class::VfpSingle;
     }
     FindDeadLinks(trace);
-    std::vector<FlagRecipe> recipes;
+    recipes.clear();
     AnalyzeFlags(trace, &recipes,
                  [](void* p) -> FlagRecipe& { return static_cast<std::vector<FlagRecipe>*>(p)->emplace_back(); });
     for (unsigned i = 0; i < trace.count; ++i)
         trace.instructions[i].cls = original[i];
-    return recipes;
 }
 
 Stubs EmitStubs(CodeBuffer& code) {
@@ -1833,12 +1832,11 @@ Stubs EmitStubs(CodeBuffer& code) {
     return stubs;
 }
 
-Block Emit(const Trace& trace, std::span<const FlagRecipe> recipes, Stubs stubs, std::uint32_t start) {
+void Emit(Block& block, const Trace& trace, std::span<const FlagRecipe> recipes, Stubs stubs, std::uint32_t start) {
     Scratch scratch;
-    Block block;
+    block.sites.clear();
     Emitter a(scratch, block, stubs, start);
     a.Generate(trace, recipes);
-    return block;
 }
 
 }  // namespace fastarm::jit

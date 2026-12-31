@@ -319,17 +319,17 @@ struct JitCache::Impl final : InstructionSource {
         Trace trace;
         if (!Collect(trace, Filter{*this, source}, pc)) return nullptr;
         Trim(trace, entries, coverage);
-        const auto recipes = jit::Analyze(trace);
+        jit::Analyze(trace, recipes);
         // Even the trial emission must reach the common stubs.
         if (used > jit::kMaxCodeBytes - jit::kMaxTraceBytes) Advance(stats);
-        auto block = jit::Emit(trace, recipes, stubs, used);
+        jit::Emit(block, trace, recipes, stubs, used);
         const auto size = block.code.Bytes().size();
         if (size > region_size) return nullptr;
         if (used + size > header + (active + 1) * region_size) {
             Advance(stats);
-            block = jit::Emit(trace, recipes, stubs, used);
+            jit::Emit(block, trace, recipes, stubs, used);
         }
-        auto& record = regions[active].records.emplace_back(Translation{pc, used, std::move(block.sites), {}, {}});
+        auto& record = regions[active].records.emplace_back(Translation{pc, used, block.sites, {}, {}});
         Index(record, trace);
         for (const auto& site : record.sites)
             std::atomic_ref(sites[jit::SiteIndex(site.offset)]).store(&site, std::memory_order_release);
@@ -414,6 +414,9 @@ struct JitCache::Impl final : InstructionSource {
     std::array<Region, 8> regions;
     Entries entries;
     Coverage coverage;
+    // Translation scratch, kept for its capacity.
+    jit::Block block;
+    std::vector<FlagRecipe> recipes;
     std::unique_ptr<const jit::Site*[]> sites;
     static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
     std::atomic<std::uint64_t> jumps[jit::kJumpCount]{};

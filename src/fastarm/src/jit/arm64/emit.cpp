@@ -13,6 +13,7 @@ namespace fastarm::jit {
 namespace {
 using namespace oaknut;
 using namespace oaknut::util;
+using arm64::Forward;
 
 // w0-w14 = r0-r14 (always zero extended), NZCV = guest NZCV. w15 also carries indirect targets.
 // x19 = Context, x20/x21 = read/write tables, x22 = remaining budget, x23 = jump table,
@@ -28,6 +29,26 @@ bool ReferenceConversion(const VfpFields& f) {
     case VfpOp::ToInt: return !f.option;
     default: return false;
     }
+}
+
+// Jump to the translation of w15, or fall through on a miss. Same fold as JumpIndex.
+// A single acquire observes a matching tag and offset together.
+void EmitLookup(VectorCodeGenerator& a) {
+    a.EOR(W16, W15, W15, LogShift::LSR, FA_JUMP_CACHE_FOLD);
+    a.UBFX(W16, W16, 1, kJumpBits);
+    a.ADD(X16, X23, X16, AddSubShift::LSL, 3);
+    a.LDAR(X16, X16);
+    a.EOR(W17, W16, W15);
+    a.CBNZ(W17, std::ptrdiff_t{12});
+    a.ADD(X16, X24, X16, AddSubShift::LSR, 32);
+    a.BR(X16);
+}
+
+// A switch, as opposed to a call, return or import stub.
+bool IsJumpTable(const Instruction& insn) {
+    const DataFields f(insn.word);
+    return insn.cls == Class::TableBranch || (insn.cls == Class::Single && Bit(insn.word, 25)) ||
+           (insn.cls == Class::DataProcessing && f.UsesRn() && f.rn == 15);
 }
 
 struct Emitter : arm64::SimdEmitter {
@@ -63,7 +84,7 @@ struct Emitter : arm64::SimdEmitter {
     void VariableShift(const DataFields& f, WReg rs, bool carry) {
         const WReg m(f.rm);
         UXTB(W16, rs);
-        Label done, small;
+        Forward done, small;
         if (carry) CSET(W25, CS);
         MOV(W17, m);
         CBZ(W16, done);
@@ -272,7 +293,7 @@ struct Emitter : arm64::SimdEmitter {
 
     // X16 receives the page bias. The last word's page offset carries into bit 12
     // exactly on a crossing, and adding a multiple of four preserves the alignment bits.
-    void CheckPage(WReg address, bool load, unsigned size, Label& slow) {
+    void CheckPage(WReg address, bool load, unsigned size, Forward& slow) {
         LSR(W16, address, AddressSpace::kPageBits);
         LDR(X16, load ? X20 : X21, X16, IndexExt::LSL, 3);
         if (size > 4) {
@@ -295,7 +316,7 @@ struct Emitter : arm64::SimdEmitter {
             STP(first, second, X16, offset);
     }
 
-    void Multiple(const Instruction& insn, Label& slow) {
+    void Multiple(const Instruction& insn, Forward& slow) {
         const auto w = insn.word;
         const WReg base(Bits(w, 19, 16));
         const bool pre = Bit(w, 24), up = Bit(w, 23), load = Bit(w, 20);
@@ -337,7 +358,7 @@ struct Emitter : arm64::SimdEmitter {
         }
     }
 
-    void TableBranch(const Instruction& insn, Label& slow) {
+    void TableBranch(const Instruction& insn, Forward& slow) {
         const auto w = insn.word;
         const bool half = Bit(w, 20);
         const auto rn = Bits(w, 19, 16);
@@ -352,7 +373,7 @@ struct Emitter : arm64::SimdEmitter {
         ORR(W15, W15, 1);
     }
 
-    void Memory(const Instruction& insn, Label& slow) {
+    void Memory(const Instruction& insn, Forward& slow) {
         const auto w = insn.word;
         const bool dual = insn.cls == Class::Dual;
         const bool extra = insn.cls == Class::SingleExtra || dual;
@@ -418,7 +439,7 @@ struct Emitter : arm64::SimdEmitter {
     // Both bits may be set when the two control words coincide.
     void Prepare(Mode needed) {
         if (mode == needed) return;
-        Label ready;
+        Forward ready;
         LDR(X16, X19, FA_CTX_VFP_ACTIVE);
         TBNZ(X16, needed == Mode::Scalar ? 0 : 1, ready);
         BL(To(needed == Mode::Scalar ? stubs.vfp : stubs.neon));
@@ -613,7 +634,7 @@ struct Emitter : arm64::SimdEmitter {
     // Consecutive accesses may be in any order. Check the enclosing interval,
     // then keep the guest order (including repeated destinations).
     template <typename V>
-    unsigned VfpSingles(unsigned i, Label& slow) {
+    unsigned VfpSingles(unsigned i, Forward& slow) {
         constexpr bool wide = std::is_same_v<V, DReg>;
         constexpr int size = wide ? 8 : 4;
         const auto* group = trace.instructions + i;
@@ -670,7 +691,7 @@ struct Emitter : arm64::SimdEmitter {
     }
 
     template <typename V>
-    void VfpMultiple(const Instruction& insn, Label& slow) {
+    void VfpMultiple(const Instruction& insn, Forward& slow) {
         constexpr bool wide = std::is_same_v<V, DReg>;
         constexpr unsigned step = wide ? 2 : 1;
         const auto w = insn.word;
@@ -728,7 +749,7 @@ struct Emitter : arm64::SimdEmitter {
 
         // Above the magnitude bits, USAT requires zeros and SSAT requires copies of the sign.
         // After a sufficiently large ASR only negative inputs to USAT can overflow.
-        Label done;
+        Forward done;
         if (bits + asr >= 31) {
             if (!is_unsigned) return;
             TBZ(d, 31, done);
@@ -795,7 +816,7 @@ struct Emitter : arm64::SimdEmitter {
             }
             if (accumulate) {
                 // Q is sticky and lives with the non-NZCV bits in Context.
-                Label done;
+                Forward done;
                 MRS(X17, Flags);
                 ADDS(n, d, W16);
                 B(VC, done);
@@ -876,7 +897,7 @@ struct Emitter : arm64::SimdEmitter {
 
 }  // namespace
 
-std::vector<FlagRecipe> Analyze(Trace& trace) {
+void Analyze(Trace& trace, std::vector<FlagRecipe>& recipes) {
     // Other reference exits (Slow, Helper, Exclusive through NeonMemory and VfpControl)
     // already demand all flags in EffectsOf. Transfers and return guards have recipes.
     // A conversion can also lose its continuation, even though it never calls the host.
@@ -890,24 +911,23 @@ std::vector<FlagRecipe> Analyze(Trace& trace) {
         }
     }
     FindDeadLinks(trace);
-    std::vector<FlagRecipe> recipes;
+    recipes.clear();
     AnalyzeFlags(trace, &recipes,
                  [](void* p) -> FlagRecipe& { return static_cast<std::vector<FlagRecipe>*>(p)->emplace_back(); });
     // Only the analyses see a barrier. Both the emitter and ReferenceStep need the real class.
     for (unsigned i = 0; i < count; ++i)
         trace.instructions[conversions[i]].cls = Class::VfpData;
-    return recipes;
 }
 
-Block Emit(const Trace& trace, std::span<const FlagRecipe> recipes, Stubs stubs, std::uint32_t start) {
-    Block block;
-    block.code.words.reserve(8 * trace.count + 8);
+void Emit(Block& block, const Trace& trace, std::span<const FlagRecipe> recipes, Stubs stubs, std::uint32_t start) {
+    block.code.words.clear();
+    block.sites.clear();
     Emitter a(block, trace, stubs, start);
-    Label budget;
+    Forward budget;
 
     struct Cold {
-        Label label;
-        Label guard;
+        Forward label;
+        Forward guard;
         bool unconditional_step = false;
         bool redispatch = false;
         bool slow_next = false;
@@ -947,7 +967,7 @@ Block Emit(const Trace& trace, std::span<const FlagRecipe> recipes, Stubs stubs,
             fp = DecodeVfpData(w);
             a.PrepareVfp(fp);
         }
-        Label skip;
+        Forward skip;
         if (cond < 14) a.B(static_cast<Cond>(cond ^ 1), skip);
         switch (insn.cls) {
         case Class::Branch:
@@ -1079,7 +1099,13 @@ Block Emit(const Trace& trace, std::span<const FlagRecipe> recipes, Stubs stubs,
             a.CBNZ(W16, cold[i].guard);
         } else if (insn.flow == Flow::Indirect) {
             if (refund) a.ADD(X22, X22, refund);
-            a.B(a.To(stubs.indirect));
+            // The host predicts calls better by their own BR, but data-dependent switches by a common one.
+            if (IsJumpTable(insn)) {
+                a.B(a.To(stubs.indirect));
+            } else {
+                EmitLookup(a);
+                a.B(a.To(stubs.indirect_miss));
+            }
         }
         a.l(skip);
     }
@@ -1108,7 +1134,6 @@ Block Emit(const Trace& trace, std::span<const FlagRecipe> recipes, Stubs stubs,
             a.Leave(site);
         }
     }
-    return block;
 }
 
 std::uint32_t PatchValue(std::uint32_t site, std::uint32_t target) {
@@ -1341,18 +1366,9 @@ Stubs EmitStubs(CodeBuffer& code) {
     a.LDR(W14, X19, 56);
     a.BR(X17);
 
-    // Same fold as JumpIndex. A single acquire observes a matching tag and offset together.
     stubs.indirect = a.offset();
-    Label miss;
-    a.EOR(W16, W15, W15, LogShift::LSR, FA_JUMP_CACHE_FOLD);
-    a.UBFX(W16, W16, 1, kJumpBits);
-    a.ADD(X16, X23, X16, AddSubShift::LSL, 3);
-    a.LDAR(X16, X16);
-    a.EOR(W17, W16, W15);
-    a.CBNZ(W17, miss);
-    a.ADD(X16, X24, X16, AddSubShift::LSR, 32);
-    a.BR(X16);
-    a.l(miss);
+    EmitLookup(a);
+    stubs.indirect_miss = a.offset();
     a.MOV(X30, XZR);
 
     stubs.leave = a.offset();

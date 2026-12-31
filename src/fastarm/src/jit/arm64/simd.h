@@ -1,5 +1,6 @@
 #pragma once
 
+#include "code.h"
 #include "neon.h"
 
 #include <oaknut/oaknut.hpp>
@@ -13,8 +14,52 @@ namespace fastarm::jit::arm64 {
 using namespace oaknut;
 using namespace oaknut::util;
 
+// Target of forward branches within a trace. Nearly every memory access has one,
+// and oaknut::Label would allocate its list of references.
+struct Forward {
+    struct Branch {
+        std::uint32_t offset;
+        std::uint32_t shift;  // of the displacement in the instruction word
+    };
+
+    std::array<Branch, 4> branches;
+    unsigned count = 0;
+};
+
 struct SimdEmitter : VectorCodeGenerator {
+    using VectorCodeGenerator::B;
+    using VectorCodeGenerator::CBNZ;
+    using VectorCodeGenerator::CBZ;
+    using VectorCodeGenerator::l;
+    using VectorCodeGenerator::TBNZ;
+    using VectorCodeGenerator::TBZ;
     using VectorCodeGenerator::VectorCodeGenerator;
+
+    void B(Forward& to) { B(Refer(to, 0)); }
+
+    void B(Cond cond, Forward& to) { B(cond, Refer(to, 5)); }
+
+    void CBZ(auto reg, Forward& to) { CBZ(reg, Refer(to, 5)); }
+
+    void CBNZ(auto reg, Forward& to) { CBNZ(reg, Refer(to, 5)); }
+
+    void TBZ(RReg reg, unsigned bit, Forward& to) { TBZ(reg, bit, Refer(to, 5)); }
+
+    void TBNZ(RReg reg, unsigned bit, Forward& to) { TBNZ(reg, bit, Refer(to, 5)); }
+
+    void l(const Forward& to) {
+        static_assert(kMaxTraceBytes <= 32U << 10);  // reach of TBZ
+        for (unsigned i = 0; i < to.count; ++i) {
+            const auto [at, shift] = to.branches[i];
+            set_at_offset(at, static_cast<std::uint32_t>(offset() - at) / 4 << shift, ~0U);
+        }
+    }
+
+    // Records the branch emitted next, which starts out with a zero displacement.
+    std::ptrdiff_t Refer(Forward& to, std::uint32_t shift) {
+        to.branches.at(to.count++) = {static_cast<std::uint32_t>(offset()), shift};
+        return 0;
+    }
 
     // A trace owns V0-V7 and V16-V27. V28-V31 are scratch for operand
     // checks. V31 also holds separately rounded products and shuffle results.
@@ -197,7 +242,7 @@ struct SimdEmitter : VectorCodeGenerator {
             STR(r, X16, offset);
     }
 
-    bool NeonMemory(std::uint32_t w, Label& slow) {
+    bool NeonMemory(std::uint32_t w, Forward& slow) {
         NeonTransfer t;
         if (!DecodeNeonTransfer(w, t)) return false;
         const bool load = Bit(w, 21);

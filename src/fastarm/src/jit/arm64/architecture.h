@@ -26,7 +26,7 @@ struct CodeBuffer {
 
 struct Stubs {
     std::uint32_t leave;
-    std::uint32_t indirect;
+    std::uint32_t indirect, indirect_miss;
     std::uint32_t vfp, neon, check_neon;
     std::uint32_t vmrs, vmsr;
     std::uint32_t ldrex, strex;

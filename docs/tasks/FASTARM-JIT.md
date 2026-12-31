@@ -47,7 +47,18 @@ Windows 上相对 Dynarmic 的耗时：neon-int 0.42（T32 0.80），neon-f32 0.
 录制除 Temple Run 外 9 份的几何平均，冷启动 0.27，热态 0.646，其中 probe-gl 0.83、sky-s1.2 0.81，主要受 SVC 往返限制，其余 0.55～0.79。
 Temple Run 热态 0.22。热态距 0.65 的门槛很近，属于测量波动可以改变结论的范围。
 x64 Dynarmic 的 FastDispatch 和 ReturnStackBuffer 不检查预算，会越过录制的段边界，重放用的副本补了检查，耗时约多 2%。
-下一步是 J7-C（接入 OGPlay 的 Windows 和 Linux 构建）。J6 游戏验收放到最后，默认后端在此之前保持 Dynarmic。
+J7-C 完成（2026-12-31）：Windows 和 Linux x64 同时开启两个构建选项即选用 JIT，默认仍为 Dynarmic。缺少 CPU 特性时启动报错退出。
+Windows（i7-14650HX，RTX 4060 Ti）上 Probe 3D 分项（ms，Dynarmic / JIT，三次中位数）：脚本 404 / 220，物理 1479 / 918，人群 215 / 151，
+动画 148 / 53，粒子 8.4 / 3.2，动态代码 80 / 41。整轮 104.7 / 144.1 FPS，每帧 CPU 时间 11.25 / 7.96 ms。
+进程工作集比 Dynarmic 多约 62～75 MiB，来源未剖析。Linux 只验功能，在 VMware 中跑完 Probe 3D 六项。
+x64 遇到已被其他译文内联的直接分支目标时，改为建立共享入口，动态代码项由 121.7 ms 降到 41.1 ms，缓存不再回收。
+Mac 上用 Rosetta 复核，差分、加压、并发失效和 10 份录制零差异，录制耗时的几何平均再降 2%（冷）和 3%（热），arm64 译文逐字节不变。
+x64 Dynarmic 有 4 个浮点状态用例失败，默认构建同样失败，与 JIT 无关。
+arm64 优化（2026-12-31）：间接调用和返回改为就地查表，跳转表仍共用一个跳转点，翻译时复用临时缓冲并去掉前向标签的堆分配。M1 Pro 上录制（除 Temple Run 外 9 份）的
+几何平均热态耗时降 2.4%，冷启动降 13%，Temple Run 降 30%。game-wide 快约 20%，翻译和失效快约 22%。
+跳转表若也就地查表，目标随机的 switch 会慢约 10%，录制平均快不到 1%，因此不采用。x64 译文逐字节不变。
+同次剖析：访存检查和查页表约占热态耗时的 19%（去掉后的上限），是剩余空间最大的一项。
+下一步是 J6 游戏验收，默认后端在此之前保持 Dynarmic。
 译文复用已有后缀已复核，保留：sky 两份录制热态快 7%～9%，其余持平，代价是 sha1、fib 慢约 10% 和 5%。
 
 ## 开发期验证
@@ -200,7 +211,7 @@ J2-C（多线程共享、并发失效、按范围失效）已完成。字宽独�
 - J7-B2（已完成）：x64 NEON 与录制性能验收。判据：NEON 各项不慢于 Dynarmic；录制耗时相对 Dynarmic 的几何平均，热态不超过 65%，
   冷启动不超过 40%，Temple Run 单列，不慢于 Dynarmic。
   NEON 固定使用清零模式，实现方式见“已定决定”第 14 条。10 份录制中 NEON 浮点占 0～0.4%，非规格化输入极少，乘数为零很常见。
-- J7-C：接入 OGPlay 的 Windows 和 Linux 构建，跑 Probe 3D。x64 与 Android 一样只允许选 JIT，不开放单选解释器，默认仍为 Dynarmic。
+- J7-C（已完成）：接入 OGPlay 的 Windows 和 Linux 构建，跑 Probe 3D。x64 与 Android 一样只允许选 JIT，不开放单选解释器，默认仍为 Dynarmic。
   判据：`tests/cpu` 与受影响的 runtime 定向测试通过，线程、内存映射相关的 Probe 用例与 Dynarmic 一致；
   Windows 上 Probe 3D 各分项不慢于 Dynarmic，整轮帧率高于它，画面正确，正常退出。Linux 只验功能，不设性能门槛。
 - x64 补齐 VFP/NEON 并接入 Windows、Linux，判据与 J4～J6 相同。重点核对 NaN 传播与默认 NaN 符号、浮点转整数饱和、

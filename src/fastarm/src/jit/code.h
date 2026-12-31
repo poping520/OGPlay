@@ -8,7 +8,7 @@
 
 namespace fastarm::jit {
 
-// The indirect stub uses the same fold and field width. Keep the interpreter's table independent.
+// Generated indirect jumps use the same fold and field width. Keep the interpreter's table independent.
 inline constexpr unsigned kJumpBits = 16;
 inline constexpr unsigned kJumpCount = 1U << kJumpBits;
 
@@ -32,6 +32,7 @@ struct Site {
     std::uint32_t PatchOffset() const { return patch ? patch : offset; }
 };
 
+// Scratch output, overwritten by every Emit. Its owner reuses the storage.
 struct Block {
     CodeBuffer code;
     std::vector<Site> sites;
@@ -39,8 +40,8 @@ struct Block {
 
 // Returns a site address (arm64: following the exit call), or zero on an indirect miss (target in regs[15]).
 using Enter = const std::byte* (*)(Context*, const std::byte*, const std::byte*, const void*);
-std::vector<FlagRecipe> Analyze(Trace& trace);
+void Analyze(Trace& trace, std::vector<FlagRecipe>& recipes);
 Stubs EmitStubs(CodeBuffer& code);
-Block Emit(const Trace& trace, std::span<const FlagRecipe> recipes, Stubs stubs, std::uint32_t start);
+void Emit(Block& block, const Trace& trace, std::span<const FlagRecipe> recipes, Stubs stubs, std::uint32_t start);
 
 }  // namespace fastarm::jit

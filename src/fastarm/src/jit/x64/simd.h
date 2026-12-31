@@ -1,5 +1,6 @@
 #pragma once
 
+#include "architecture.h"
 #include "neon.h"
 
 #include <xbyak/xbyak.h>
@@ -13,13 +14,53 @@
 namespace fastarm::jit::x64 {
 using namespace Xbyak;
 
+// x86 condition codes, in opcode order.
+enum class Cc { O, NO, B, AE, E, NE, BE, A, S, NS, P, NP, L, GE, LE, G };
+
+struct Forward {
+    // At most six branches share a target (three inputs, product and sum in VMLA).
+    struct Field {
+        std::uint16_t end;
+        std::uint8_t width;
+    };
+
+    std::array<Field, 6> fields;
+    unsigned count = 0;
+};
+
 struct VectorExit {
-    Label fail;
-    bool used = false, rollback = false;
+    Forward fail;
+    bool rollback = false;
 };
 
 struct SimdEmitter : CodeGenerator {
     using CodeGenerator::CodeGenerator;
+
+    void Refer(Forward& to, unsigned width) {
+        static_assert(kMaxTraceBytes <= UINT16_MAX);
+        if (to.count == to.fields.size()) throw std::logic_error("too many forward branches");
+        db(std::uint64_t{0}, width);
+        to.fields[to.count++] = {static_cast<std::uint16_t>(getSize()), static_cast<std::uint8_t>(width)};
+    }
+
+    void JccOpcode(Cc cc, bool large) {
+        if (large) db(0x0F);
+        db((large ? 0x80 : 0x70) + static_cast<int>(cc));
+    }
+
+    void Jump(Cc cc, Forward& to, bool large = false) {
+        JccOpcode(cc, large);
+        Refer(to, large ? 4 : 1);
+    }
+
+    void Resolve(const Forward& to) {
+        for (unsigned i = 0; i < to.count; ++i) {
+            const auto [end, width] = to.fields[i];
+            const auto disp = getSize() - end;
+            if (width == 1 && disp > 127) throw std::logic_error("short branch out of range");
+            rewrite(end - width, disp, width);
+        }
+    }
 
     struct View {
         std::uint64_t words = 0;
@@ -73,32 +114,39 @@ struct SimdEmitter : CodeGenerator {
 
     using Mask = std::array<std::uint8_t, 16>;
 
-    struct Literal {
-        Mask bytes;
-        Label label;
+    struct LiteralUse {
+        unsigned end;
+        unsigned index;
+        unsigned trailing;
     };
 
-    std::vector<Literal> literals;
+    std::vector<Mask> literals;
+    std::vector<LiteralUse> literal_uses;
 
-    Address Pattern(const Mask& bytes) {
-        for (const auto& item : literals)
-            if (item.bytes == bytes) return ptr[rip + item.label];
-        literals.push_back({bytes, {}});
-        return ptr[rip + literals.back().label];
-    }
-
-    Address Splat(std::uint64_t value, unsigned bits = 32) {
+    static Mask Splat(std::uint64_t value, unsigned bits = 32) {
         Mask bytes;
         for (unsigned i = 0; i < 16; ++i)
             bytes[i] = static_cast<std::uint8_t>(value >> ((8 * i) % bits));
-        return Pattern(bytes);
+        return bytes;
+    }
+
+    // RIP is relative to the instruction end, including any immediate after disp32.
+    void WithLiteral(const Mask& bytes, auto emit, unsigned trailing = 0) {
+        const auto index = static_cast<unsigned>(std::find(literals.begin(), literals.end(), bytes) - literals.begin());
+        if (index == literals.size()) literals.push_back(bytes);
+        emit(ptr[rip]);
+        literal_uses.push_back({static_cast<unsigned>(getSize()), index, trailing});
+    }
+
+    void AndLiteral(Xmm dst, Xmm src, const Mask& bytes) {
+        WithLiteral(bytes, [&](const Address& a) { vpand(dst, src, a); });
     }
 
     void Literals() {
-        for (auto& item : literals) {
-            L(item.label);
-            db(item.bytes.data(), 16);
-        }
+        for (const auto& use : literal_uses)
+            rewrite(use.end - use.trailing - 4, getSize() + use.index * sizeof(Mask) - use.end, 4);
+        for (const auto& bytes : literals)
+            db(bytes.data(), bytes.size());
     }
 
     // A source stays live for the instruction even if an overlapping view
@@ -205,7 +253,7 @@ struct SimdEmitter : CodeGenerator {
         const unsigned bytes = bits / 8;
         for (unsigned i = 0; i < 16; ++i)
             mask[i] = static_cast<std::uint8_t>(i < 8 ? i + (i / bytes + high) * bytes : 128);
-        vpshufb(r, m, Pattern(mask));
+        WithLiteral(mask, [&](const Address& a) { vpshufb(r, m, a); });
     }
 
     void ShiftLanes(Xmm r, Xmm m, unsigned bits, unsigned shift, bool left, bool u) {
@@ -216,12 +264,12 @@ struct SimdEmitter : CodeGenerator {
             else
                 vpsrlw(r, m, k);
             const unsigned mask = left ? (255U << k) & 255 : 255U >> k;
-            vpand(r, r, Splat(mask, 8));
+            AndLiteral(r, r, Splat(mask, 8));
             if (!left && !u) {
                 const auto sign = Temp();
                 vpxor(sign, sign, sign);
                 vpcmpgtb(sign, sign, m);
-                vpand(sign, sign, Splat(255 ^ mask, 8));
+                AndLiteral(sign, sign, Splat(255 ^ mask, 8));
                 vpor(r, r, sign);
             }
         } else if (bits == 16) {
@@ -262,7 +310,7 @@ struct SimdEmitter : CodeGenerator {
             // Add the last discarded bit after shifting to avoid overflow.
             const auto carry = Temp();
             ShiftLanes(carry, m, f.bits, f.shift - 1, false, true);
-            vpand(carry, carry, Splat(1, f.bits));
+            AndLiteral(carry, carry, Splat(1, f.bits));
             Sum(r, r, carry, f.bits);
         }
         Keep({r});
@@ -271,7 +319,7 @@ struct SimdEmitter : CodeGenerator {
             const auto part = Temp();
             const auto all = UINT64_MAX >> (64 - f.bits);
             const auto mask = left ? all << f.shift : f.shift == 64 ? 0 : all >> f.shift;
-            vpand(part, d, Splat(~mask, f.bits));
+            AndLiteral(part, d, Splat(~mask, f.bits));
             vpor(r, r, part);
         }
         if (op == Sra || op == RSra) Sum(r, r, Vector(f.d, q), f.bits);
@@ -335,7 +383,7 @@ struct SimdEmitter : CodeGenerator {
             else
                 vpsravd(value, value, count);
             if (f.op == RShl) {
-                vpand(count, value, Splat(1, wide ? 64 : 32));
+                AndLiteral(count, value, Splat(1, wide ? 64 : 32));
                 if (wide) {
                     vpsrlq(value, value, 1);
                     if (!f.u) {
@@ -350,7 +398,7 @@ struct SimdEmitter : CodeGenerator {
             }
             if (pos) vpslld(value, value, static_cast<std::uint8_t>(pos));
             vpor(r, r, value);
-            if (pos + bits < 32) vpand(r, r, Splat((1U << (pos + bits)) - 1));
+            if (pos + bits < 32) AndLiteral(r, r, Splat((1U << (pos + bits)) - 1));
         }
     }
 
@@ -367,7 +415,7 @@ struct SimdEmitter : CodeGenerator {
             const auto shift = op == ShrN ? f.shift : b;
             if ((op == ShrN && f.round) || ((op == AddHN || op == SubHN) && f.u)) {
                 const auto bias = Temp();
-                vmovdqu(bias, Splat(1ULL << (shift - 1), 2 * b));
+                WithLiteral(Splat(1ULL << (shift - 1), 2 * b), [&](const Address& a) { vmovdqu(bias, a); });
                 Sum(r, m, bias, 2 * b);
                 m = r;
             }
@@ -506,16 +554,16 @@ struct SimdEmitter : CodeGenerator {
         }
         const Mask pop = {0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4};
         const auto lut = Temp();
-        vmovdqu(lut, Pattern(pop));
+        WithLiteral(pop, [&](const Address& a) { vmovdqu(lut, a); });
         vpsrlw(tmp, m, 4);
-        vpand(tmp, tmp, Splat(15, 8));
-        vpand(r, m, Splat(15, 8));
+        AndLiteral(tmp, tmp, Splat(15, 8));
+        AndLiteral(r, m, Splat(15, 8));
         vpshufb(tmp, lut, tmp);
         vpshufb(r, lut, r);
         vpaddb(r, r, tmp);
         if (b >= 16) {
-            vpmaddubsw(r, r, Splat(1, 8));
-            if (b == 32) vpmaddwd(r, r, Splat(1, 16));
+            WithLiteral(Splat(1, 8), [&](const Address& a) { vpmaddubsw(r, r, a); });
+            if (b == 32) WithLiteral(Splat(1, 16), [&](const Address& a) { vpmaddwd(r, r, a); });
         }
         if (f.op == NeonOp::Cls) {
             vpcmpeqd(tmp, tmp, tmp);
@@ -550,7 +598,7 @@ struct SimdEmitter : CodeGenerator {
                 vpmullw(high, high, other);
                 vpsllw(high, high, 8);
                 vpmullw(r, n, m);
-                vpand(r, r, Splat(255, 16));
+                AndLiteral(r, r, Splat(255, 16));
                 vpor(r, r, high);
             } else if (b == 16)
                 vpmullw(r, n, m);
@@ -578,7 +626,7 @@ struct SimdEmitter : CodeGenerator {
             if (op == HSub) {
                 vpandn(common, m, n);
                 ShiftLanes(r, diff, b, 1, false, f.u);
-                vpand(diff, diff, Splat(1, b));
+                AndLiteral(diff, diff, Splat(1, b));
                 Sum(r, r, diff, b);
             } else {
                 if (op == RHAdd)
@@ -661,11 +709,11 @@ struct SimdEmitter : CodeGenerator {
             Mask mask;
             for (unsigned i = 0; i < 16; ++i)
                 mask[i] = static_cast<std::uint8_t>(i ^ ((f.shift - b) / 8));
-            vpshufb(r, m, Pattern(mask));
+            WithLiteral(mask, [&](const Address& a) { vpshufb(r, m, a); });
             break;
         }
-        case FAbs: return vpand(r, m, Splat(0x7FFFFFFF));
-        case FNeg: return vpxor(r, m, Splat(0x80000000));
+        case FAbs: return AndLiteral(r, m, Splat(0x7FFFFFFF));
+        case FNeg: return WithLiteral(Splat(0x80000000), [&](const Address& a) { vpxor(r, m, a); });
         default: throw std::logic_error("unexpected NEON integer operation");
         }
     }
@@ -683,8 +731,7 @@ struct SimdEmitter : CodeGenerator {
 
     void Reject(Xmm mask, VectorExit& exit) {
         vptest(mask, mask);
-        jnz(exit.fail, T_NEAR);
-        exit.used = true;
+        Jump(Cc::NE, exit.fail, true);
     }
 
     void CheckInput(Xmm v, Xmm tmp, VectorExit& exit) {
@@ -693,8 +740,8 @@ struct SimdEmitter : CodeGenerator {
         // 0x7f000000 exactly when 0 < u < 2*FLT_MIN.
         const auto bias = Splat(0x7F000000);
         vpslld(tmp, v, 1);
-        vpaddd(tmp, tmp, bias);
-        vpcmpgtd(tmp, tmp, bias);
+        WithLiteral(bias, [&](const Address& a) { vpaddd(tmp, tmp, a); });
+        WithLiteral(bias, [&](const Address& a) { vpcmpgtd(tmp, tmp, a); });
         Reject(tmp, exit);
         if (v != xmm5) views[v.getIdx()].checked = true;
     }
@@ -704,25 +751,24 @@ struct SimdEmitter : CodeGenerator {
         // above the same signed threshold. Zero needs a second check.
         const auto mask = Temp(), zero = Temp(), valid = Temp();
         vpslld(mask, r, 1);
-        vpaddd(mask, mask, Splat(0x7EFFFFFE));
-        vpcmpgtd(mask, mask, Splat(0x7DFFFFFE));
-        Label done;
+        WithLiteral(Splat(0x7EFFFFFE), [&](const Address& a) { vpaddd(mask, mask, a); });
+        WithLiteral(Splat(0x7DFFFFFE), [&](const Address& a) { vpcmpgtd(mask, mask, a); });
+        Forward done;
         vptest(mask, mask);
-        jz(done);
+        Jump(Cc::E, done);
         vpxor(zero, zero, zero);
         vcmpps(valid, r, zero, 0);
         if (product) {
             // Every suspect result must be zero AND have a zero factor.
             vptest(valid, mask);
-            jnc(exit.fail, T_NEAR);
+            Jump(Cc::AE, exit.fail, true);
             vcmpps(valid, n, zero, 0);
             vcmpps(zero, m, zero, 0);
             vpor(valid, valid, zero);
         }
         vptest(valid, mask);
-        jnc(exit.fail, T_NEAR);
-        L(done);
-        exit.used = true;
+        Jump(Cc::AE, exit.fail, true);
+        Resolve(done);
     }
 
     void Convert(const NeonFields& f, Xmm r, Xmm m, VectorExit& exit) {
@@ -731,14 +777,14 @@ struct SimdEmitter : CodeGenerator {
             if (f.u) {
                 // Two exact 16-bit conversions. Only the addition can round.
                 vpsrld(tmp, m, 16);
-                vpand(r, m, Splat(65535));
+                AndLiteral(r, m, Splat(65535));
                 vcvtdq2ps(tmp, tmp);
                 vcvtdq2ps(r, r);
-                vmulps(tmp, tmp, Splat(0x47800000));
+                WithLiteral(Splat(0x47800000), [&](const Address& a) { vmulps(tmp, tmp, a); });
                 vaddps(r, tmp, r);
             } else
                 vcvtdq2ps(r, m);
-            if (f.shift) vmulps(r, r, Splat((127 - f.shift) << 23));
+            if (f.shift) WithLiteral(Splat((127 - f.shift) << 23), [&](const Address& a) { vmulps(r, r, a); });
         } else {
             CheckInput(m, tmp, exit);
             if (f.u) {
@@ -746,10 +792,12 @@ struct SimdEmitter : CodeGenerator {
                 vcmpps(tmp, m, tmp, 0x11);  // LT_OQ allows -0
                 Reject(tmp, exit);
             }
-            vpand(tmp, m, Splat(0x7FFFFFFF));
-            vcmpps(tmp, tmp, Splat((158 - f.shift) << 23), 0x15);  // NLT_UQ, including NaNs
+            AndLiteral(tmp, m, Splat(0x7FFFFFFF));
+            WithLiteral(
+                Splat((158 - f.shift) << 23), [&](const Address& a) { vcmpps(tmp, tmp, a, 0x15); },
+                1);  // NLT_UQ, including NaNs
             Reject(tmp, exit);
-            if (f.shift) vmulps(tmp, m, Splat((127 + f.shift) << 23));
+            if (f.shift) WithLiteral(Splat((127 + f.shift) << 23), [&](const Address& a) { vmulps(tmp, m, a); });
             vcvttps2dq(r, f.shift ? tmp : m);
         }
     }
@@ -813,8 +861,8 @@ struct SimdEmitter : CodeGenerator {
         } else {
             if (op == FACge || op == FACgt) {
                 const auto tmp = Temp();
-                vpand(tmp, n, Splat(0x7FFFFFFF));
-                vpand(r, m, Splat(0x7FFFFFFF));
+                AndLiteral(tmp, n, Splat(0x7FFFFFFF));
+                AndLiteral(r, m, Splat(0x7FFFFFFF));
                 n = tmp;
                 m = r;
             } else if (op >= FGtZ) {
@@ -833,7 +881,7 @@ struct SimdEmitter : CodeGenerator {
         }
         Keep({r});
         CheckResult(r, n, m, false, exit);
-        if (op == FAbd) vpand(r, r, Splat(0x7FFFFFFF));
+        if (op == FAbd) AndLiteral(r, r, Splat(0x7FFFFFFF));
     }
 
     bool Neon(const NeonFields& f, VectorExit& exit) {
@@ -857,7 +905,7 @@ struct SimdEmitter : CodeGenerator {
             if (!f.immediate)
                 vpxor(r, r, r);
             else
-                vmovdqu(r, Splat(f.immediate, 64));
+                WithLiteral(Splat(f.immediate, 64), [&](const Address& a) { vmovdqu(r, a); });
             if (op == OrrImm) vpor(r, r, Vector(f.d, q));
             if (op == BicImm) vpandn(r, r, Vector(f.d, q));
             Commit(f.d, q, r);

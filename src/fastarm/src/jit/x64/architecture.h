@@ -2,8 +2,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <span>
-#include <vector>
 
 namespace fastarm::jit {
 
@@ -17,7 +17,12 @@ constexpr std::size_t SimpleTraceBytes(std::size_t count) {
 }
 
 struct CodeBuffer {
-    std::vector<std::byte> bytes;
+    CodeBuffer();
+    ~CodeBuffer();
+
+    struct Storage;
+    std::unique_ptr<Storage> storage;
+    std::span<const std::byte> bytes;
 
     std::span<const std::byte> Bytes() const { return bytes; }
 };

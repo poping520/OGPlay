@@ -19,6 +19,8 @@
 namespace fastarm::jit {
 namespace {
 using namespace Xbyak;
+using x64::Cc;
+using x64::Forward;
 
 struct Features {
     unsigned a, b, c, d;
@@ -84,8 +86,7 @@ struct Assembler : x64::SimdEmitter {
     void Finish(CodeBuffer& code) {
         nop((0U - getSize()) % kCodeAlignment);
         ready();
-        const auto* begin = getCode<const std::byte*>();
-        code.bytes.assign(begin, begin + getSize());
+        code.bytes = {getCode<const std::byte*>(), getSize()};
     }
 
     static bool Fixed(unsigned r) { return r <= 5 || r == 13; }
@@ -386,14 +387,14 @@ struct Cold {
     bool unconditional = false, chain = false, redispatch = false;
 
     // Chained members need no branch. A failed guard can have no continuation.
-    bool HasSlowSite() const { return enter || slow || resume || vector.used; }
+    bool HasSlowSite() const { return enter || slow || resume || vector.fail.count; }
 };
 
 struct Emitter : Assembler {
-    Emitter(Scratch& scratch, Block& output, Stubs common, unsigned base)
-        : Assembler(scratch), block(output), stubs(common), start(base) {}
+    using Assembler::Assembler;
+    using SimdEmitter::Resolve;
 
-    Block& block;
+    Block* block;
     Stubs stubs;
     unsigned start;
     bool flags_ready = false, compare_ready = false;
@@ -423,9 +424,9 @@ struct Emitter : Assembler {
         // Logical offsets stay contiguous across tails, so SlowNext always
         // advances one slot. Each group fits in the reach of a short jump.
         constexpr unsigned group = 128 / kSiteBytes;
-        const auto index = static_cast<unsigned>(block.sites.size());
+        const auto index = static_cast<unsigned>(block->sites.size());
         site.offset = first_site + index * kSiteBytes;
-        block.sites.push_back(site);
+        block->sites.push_back(site);
         // With just a budget and one exit, two immediate offsets are
         // smaller than a shared tail. Keep a full simple trace in 1 KiB.
         if (site_count == 2) {
@@ -457,45 +458,37 @@ struct Emitter : Assembler {
 
     // Arithmetic saves AX without disturbing the next Jcc. CMP AL, -127
     // recreates OF from V without changing AL. SAHF leaves OF alone.
-    void Branch(unsigned cond, Label& target, LabelType distance = T_AUTO) {
+    Cc BranchCondition(unsigned cond) {
         // UCOMIS sets CF, ZF and PF together for unordered. ARM treats
         // that as VS, LT and LE. Other predicates use canonical AX.
         if (compare_ready) {
             switch (cond) {
-            case 6: jp(target, distance); return;
-            case 7: jnp(target, distance); return;
-            case 10: jae(target, distance); return;
-            case 11: jb(target, distance); return;
-            case 12: ja(target, distance); return;
-            case 13: jbe(target, distance); return;
+            case 6: return Cc::P;
+            case 7: return Cc::NP;
+            case 10: return Cc::AE;
+            case 11: return Cc::B;
+            case 12: return Cc::A;
+            case 13: return Cc::BE;
             }
         }
         if (!flags_ready) {
             if (ConditionReads(cond) & kFlagV) cmp(al, 0x81);
             if (cond != 6 && cond != 7) sahf();
         }
-        switch (cond) {
-        case 0: je(target, distance); break;
-        case 1: jne(target, distance); break;
-        case 2: jc(target, distance); break;
-        case 3: jnc(target, distance); break;
-        case 4: js(target, distance); break;
-        case 5: jns(target, distance); break;
-        case 6: jo(target, distance); break;
-        case 7: jno(target, distance); break;
-        case 8:
-            cmc();
-            ja(target, distance);
-            break;
-        case 9:
-            cmc();
-            jbe(target, distance);
-            break;
-        case 10: jge(target, distance); break;
-        case 11: jl(target, distance); break;
-        case 12: jg(target, distance); break;
-        case 13: jle(target, distance); break;
-        }
+        if (cond == 8 || cond == 9) cmc();
+        static constexpr Cc codes[] = {Cc::E,  Cc::NE, Cc::B,  Cc::AE, Cc::S, Cc::NS, Cc::O,
+                                       Cc::NO, Cc::A,  Cc::BE, Cc::GE, Cc::L, Cc::G,  Cc::LE};
+        return codes[cond];
+    }
+
+    void BackEdge(Cc cc, unsigned entry) {
+        const int disp = static_cast<int>(entry) - static_cast<int>(getSize());
+        const bool large = disp - 2 < -128;
+        JccOpcode(cc, large);
+        if (large)
+            dd(disp - 6);
+        else
+            db(disp - 2);
     }
 
     // If requested, capture carry before the ALU overwrites CF. The caller
@@ -534,15 +527,15 @@ struct Emitter : Assembler {
             movzx(ecx, Guest(rs).cvt8());
         else
             movzx(ecx, byte[rbx + 4 * rs]);
-        Label done, small;
+        Forward done, small;
         test(ecx, ecx);
-        jz(done);  // zero preserves both the operand and the original carry
+        Jump(Cc::E, done);  // zero preserves both the operand and the original carry
         if (f.shift_type == 3) {
             ror(r11d, cl);
             if (carry) bt(r11d, 31);  // nonzero multiples of 32 too
         } else {
             cmp(ecx, 32);
-            jb(small);
+            Jump(Cc::B, small);
             if (f.shift_type == 2) {
                 sar(r11d, 31);
                 if (carry) bt(r11d, 31);
@@ -556,8 +549,9 @@ struct Emitter : Assembler {
                 xor_(r11d, r11d);
             }
             if (carry && f.shift_type == 2) setc(ah);
-            jmp(done);
-            L(small);
+            db(0xEB);  // JMP rel8
+            Refer(done, 1);
+            Resolve(small);
             if (f.shift_type == 0)
                 shl(r11d, cl);
             else if (f.shift_type == 1)
@@ -566,7 +560,7 @@ struct Emitter : Assembler {
                 sar(r11d, cl);
         }
         if (carry) setc(ah);
-        L(done);
+        Resolve(done);
         mov(ecx, r11d);
     }
 
@@ -704,10 +698,10 @@ struct Emitter : Assembler {
     }
 
     void SetQOnOverflow() {
-        Label done;
-        jno(done);
+        Forward done;
+        Jump(Cc::NO, done);
         or_(dword[rbx + FA_CTX_NZCV], 1U << 27);
-        L(done);
+        Resolve(done);
     }
 
     void Saturate(unsigned w) {
@@ -717,17 +711,17 @@ struct Emitter : Assembler {
         if (!u && bits == 31) return;
         const unsigned high = (1U << bits) - 1;
         const unsigned low = u ? 0 : ~high;
-        Label done;
+        Forward done;
         mov(ecx, edx);
         if (low) sub(ecx, low);
         cmp(ecx, high - low);
-        jbe(done);
+        Jump(Cc::BE, done);
         mov(ecx, low);
         test(edx, edx);
         mov(edx, high);
         cmovs(edx, ecx);
         or_(dword[rbx + FA_CTX_NZCV], 1U << 27);
-        L(done);
+        Resolve(done);
     }
 
     void Multiply(const Instruction& insn) {
@@ -1175,15 +1169,15 @@ struct Emitter : Assembler {
         const bool scalar = needed == Mode::Scalar;
         // Dominate both arms of a predicate. FZ fails before the predicate,
         // so ReferenceStep evaluates the original condition in that case.
-        Label ready;
+        Forward ready;
         test(byte[rbx + FA_CTX_VFP_ACTIVE], scalar ? 1 : 2);
-        jne(ready);
+        Jump(Cc::NE, ready);
         call(Target(scalar ? stubs.vfp : stubs.neon));
         if (scalar) {
             jc(getCurr());
             exit.enter = Here() - 4;
         }
-        L(ready);
+        Resolve(ready);
         flags_ready = compare_ready = false;
         mode = needed;
     }
@@ -1546,17 +1540,30 @@ struct Emitter : Assembler {
         }
     }
 
-    void Generate(const Trace& trace, std::span<const FlagRecipe> recipes) {
+    void Generate(Block& output, const Trace& trace, std::span<const FlagRecipe> recipes, Stubs common, unsigned base) {
+        // Only the separate stub assembler uses Xbyak labels. Start over here
+        // even after an exception or a trial emission at the end of a region.
+        setSize(0);
+        block = &output;
+        block->sites.clear();
+        block->code.bytes = {};
+        stubs = common;
+        start = base;
+        flags_ready = compare_ready = false;
+        mode = Mode::Unknown;
+        first_site = site_count = 0;
+        views = {};
+        age = pinned = busy = 0;
+        literals.clear();
+        literal_uses.clear();
+
         std::array<Cold, kMaxTraceInstructions> cold;
         Cold tail;
 
         const auto pc = trace.instructions[0].pc;
-        Label entry;
         const auto& last = trace.instructions[trace.count - 1];
-        if (last.cls == Class::Branch && last.target == pc && last.word >> 28 < 14) {
-            LoopInputs(trace);
-            L(entry);
-        }
+        if (last.cls == Class::Branch && last.target == pc && last.word >> 28 < 14) LoopInputs(trace);
+        const auto entry = static_cast<unsigned>(getSize());
         sub(r15, trace.count);
         js(getCurr());
         const unsigned budget = Here() - 4;
@@ -1566,7 +1573,7 @@ struct Emitter : Assembler {
             const unsigned w = insn.word, cond = w >> 28, refund = trace.count - i - 1;
             auto& exit = cold[i];
             if (insn.cls == Class::Branch && cond < 14 && !Bit(w, 24) && !refund && insn.target == pc) {
-                Branch(cond, entry);
+                BackEdge(BranchCondition(cond), entry);
                 continue;
             }
             NeonFields simd;
@@ -1579,10 +1586,10 @@ struct Emitter : Assembler {
                 fp = DecodeVfpData(w);
                 if (!ReferenceConversion(fp) && NeedsScalar(fp.op)) Prepare(exit, Mode::Scalar);
             }
-            Label skip;
+            Forward skip;
             const bool large = insn.cls == Class::NeonData || insn.cls == Class::NeonMemory ||
                                insn.cls == Class::Multiple || insn.cls == Class::VfpMultiple;
-            if (cond < 14) Branch(cond ^ 1, skip, large ? T_NEAR : T_AUTO);
+            if (cond < 14) Jump(BranchCondition(cond ^ 1), skip, large);
             flags_ready = compare_ready = false;
             switch (insn.cls) {
             case Class::Branch:
@@ -1595,10 +1602,7 @@ struct Emitter : Assembler {
             case Class::CompareBranch:
                 Read(edx, Bits(w, 19, 16));
                 test(edx, edx);
-                if (Bit(w, 20))
-                    jz(skip);
-                else
-                    jnz(skip);
+                Jump(Bit(w, 20) ? Cc::E : Cc::NE, skip);
                 if (refund) add(r15, refund);
                 Link(exit, insn.target == pc);
                 break;
@@ -1715,7 +1719,7 @@ struct Emitter : Assembler {
                 if (refund) add(r15, refund);
                 Stub(stubs.indirect);
             }
-            if (cond < 14 || insn.cls == Class::CompareBranch) L(skip);
+            if (cond < 14 || insn.cls == Class::CompareBranch) Resolve(skip);
             if (cond < 14) flags_ready = compare_ready = false;
         }
         if (trace.fall_through) Link(tail, trace.resume_pc == pc);
@@ -1724,7 +1728,7 @@ struct Emitter : Assembler {
         for (unsigned i = 0; i < trace.count; ++i) {
             auto& exit = cold[i];
             if (!exit.vector.rollback) continue;
-            L(exit.vector.fail);
+            Resolve(exit.vector.fail);
             vldmxcsr(ptr[rbx + FA_CTX_HOST_FPSR]);
             jmp(getCurr(), T_NEAR);
             exit.slow = Here() - 4;
@@ -1733,7 +1737,7 @@ struct Emitter : Assembler {
         site_count = 1 + (tail.patch != 0);
         for (unsigned i = 0; i < trace.count; ++i)
             site_count += (cold[i].patch != 0) + cold[i].HasSlowSite() + (cold[i].guard != 0);
-        block.sites.reserve(site_count);
+        block->sites.reserve(site_count);
         Resolve(budget);
         Leave({Exit::Budget, 0, pc, trace.count});
         const auto emit_link = [&](Cold& exit, unsigned target) {
@@ -1761,7 +1765,7 @@ struct Emitter : Assembler {
                 recipes = recipes.subspan(1);
             }
             if (exit.HasSlowSite()) {
-                if (exit.vector.used && !exit.vector.rollback) L(exit.vector.fail);
+                if (exit.vector.fail.count && !exit.vector.rollback) Resolve(exit.vector.fail);
                 Resolve(exit.enter);
                 Resolve(exit.check);
                 Resolve(exit.slow);
@@ -1775,7 +1779,7 @@ struct Emitter : Assembler {
             }
         }
         Literals();
-        Finish(block.code);
+        Finish(block->code);
     }
 
     static bool WordExclusive(const Instruction& insn) {
@@ -1823,20 +1827,25 @@ void Analyze(Trace& trace, std::vector<FlagRecipe>& recipes) {
         trace.instructions[i].cls = original[i];
 }
 
+struct CodeBuffer::Storage {
+    Scratch scratch;
+    Emitter emitter{scratch};
+};
+
+CodeBuffer::CodeBuffer() : storage(std::make_unique_for_overwrite<Storage>()) {}
+
+CodeBuffer::~CodeBuffer() = default;
+
 Stubs EmitStubs(CodeBuffer& code) {
     CheckCpu();
-    Scratch scratch;
-    Assembler a(scratch);
+    Assembler a(code.storage->scratch);
     auto stubs = a.Common();
     a.Finish(code);
     return stubs;
 }
 
 void Emit(Block& block, const Trace& trace, std::span<const FlagRecipe> recipes, Stubs stubs, std::uint32_t start) {
-    Scratch scratch;
-    block.sites.clear();
-    Emitter a(scratch, block, stubs, start);
-    a.Generate(trace, recipes);
+    block.code.storage->emitter.Generate(block, trace, recipes, stubs, start);
 }
 
 }  // namespace fastarm::jit

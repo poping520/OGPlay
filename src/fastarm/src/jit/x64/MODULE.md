@@ -5,6 +5,9 @@
 BMI2 和独立的 LZCNT 位，缺失时抛出列出特性的异常。标量 VFP 与 NEON 使用 128 位 VEX 编码。Windows 和 Linux 还检查 OSXSAVE 及 XCR0 的 XMM、YMM 位。
 macOS 不执行 XGETBV，以兼容 Rosetta。
 
+每个 `JitCache` 在缓存锁内复用译文生成器和临时缓冲，只有独立的公共桩生成器使用 Xbyak 标签。
+每次生成前重置写入位置、寄存器视图、浮点模式、标志、文字池和站点，异常后重试或换分区重发也从干净状态开始。
+
 ## 调用约定与现场
 
 - Windows x64 用 RCX、RDX、R8、R9，System V 用 RDI、RSI、RDX、RCX，依次传 Context、入口、

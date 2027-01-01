@@ -39,10 +39,15 @@ OGPlay 的 [cpu 适配器](../cpu/MODULE.md) 在编译期链接所选引擎。
 
 ## 公共 API（`include/fastarm/`）
 
-- `AddressSpace`：4 GiB 客体空间的读、写两张页表（4 KiB 页），表项为 `宿主页 - 客体页`，零表示不可直接访问。
-  后备内存归调用方。映射变化不得与正在执行客体代码的 `Cpu` 并发。
-  使用外部 `InstructionSource` 时，可在所有 CPU 停稳后用 `SetDataPage` 独立更新读写偏移。
-  该接口不推进映射代次，调用方负责失效受影响的代码、清除独占预约并保证 backing 有效。
+- `AddressSpace` 管理 4 GiB 客体空间，页大小为 4 KiB。后备内存归调用方，映射和基址变化要求所有 CPU 停稳。
+  参考解释器、C++ 执行核与 x64 JIT 使用读、写两张偏移表，表项为 `宿主页 - 客体页`，零表示该方向没有直接映射。
+  arm64 JIT 和汇编执行核另用每页一字节的权限表，位 0 可读，位 1 可写，其余位为零。
+  `SetDirectBase(void* host)` 指定客体地址 0 的宿主地址，默认或传入空指针时禁用快速路径。
+  基址不变时保留权限，变化时只清空权限表，调用方须重新发布需要加速的页。
+  `Map`、`Unmap` 和 `SetDataPage` 同步更新偏移和权限，读写分别仅在对应非零偏移等于基址时置位。
+  未置位的访问由参考解释器按偏移表处理，必要时调用宿主或报告故障。
+  使用外部 `InstructionSource` 时，`SetDataPage` 按页独立发布读写宿主地址，空指针撤销对应映射，并清除该页内部取指权限。
+  它和 `SetDirectBase` 均不推进映射代次，调用方负责失效受影响的代码、清除独占预约并保证后备内存有效。
   取指可能是翻译期试探，只有返回 `FetchFault` 才提交故障。
 - `CpuState`：指令集由 CPSR.T 决定，`regs[15]` 的 bit 0 被忽略；ITSTATE 位于 CPSR，可在 IT 块内停止和续跑。
   宿主为各线程设置 `thread_pointer`（TPIDRURO）。

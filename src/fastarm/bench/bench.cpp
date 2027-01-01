@@ -443,6 +443,8 @@ std::vector<std::uint32_t> BuildWideGame(bool thumb) {
 template <typename CpuType>
 class FastArmEngine : public Engine {
 public:
+    void SetDirectBase(void* base) override { memory_.SetDirectBase(base); }
+
     bool Map(std::uint32_t base, std::uint8_t* pages, std::size_t size, bool writable) override {
         return memory_.Map(GuestAddress{base}, pages, size,
                            Permission::Read | (writable ? Permission::Write : Permission::Execute));
@@ -535,8 +537,10 @@ class Machine {
 public:
     explicit Machine(Backend backend, bool svc = false) : Machine(std::make_unique<FastArm>(backend, svc)) {}
 
-    explicit Machine(std::unique_ptr<Engine> engine) : data_(AllocatePages(kDataSize)), engine_(std::move(engine)) {
-        ok_ = engine_->Map(kDataBase, data_.get(), kDataSize, true);
+    explicit Machine(std::unique_ptr<Engine> engine)
+        : data_(arena_.Allocate(GuestAddress{kDataBase}, kDataSize)), engine_(std::move(engine)) {
+        engine_->SetDirectBase(arena_.Base());
+        ok_ = engine_->Map(kDataBase, data_, kDataSize, true);
         AddCode(kGuestBase, std::vector(std::begin(kGuestImage), std::end(kGuestImage)));
         AddCode(kFootprintBase, BuildFootprint(kFootprintFunctions));
         AddCode(kSmallFootprintBase, BuildFootprint(kSmallFootprintFunctions));
@@ -577,7 +581,7 @@ public:
         ClearData();
     }
 
-    void ClearData() { std::memset(data_.get(), 0, kDataSize); }
+    void ClearData() { std::memset(data_, 0, kDataSize); }
 
     Outcome Execute(const Benchmark& benchmark, std::uint32_t iterations) {
         const std::uint32_t exit = (benchmark.entry & 1) ? kThumbBase | 1 : kGuestBase;  // svc #0
@@ -591,13 +595,13 @@ private:
     template <typename Unit>
     void AddCode(std::uint32_t base, const std::vector<Unit>& code) {
         const std::size_t size = (code.size() * sizeof(Unit) + 0x3FFF) & ~std::size_t{0x3FFF};
-        PageBuffer& pages = code_.emplace_back(AllocatePages(size));
-        std::memcpy(pages.get(), code.data(), code.size() * sizeof(Unit));
-        ok_ = ok_ && engine_->Map(base, pages.get(), size, false);
+        auto* pages = arena_.Allocate(GuestAddress{base}, size);
+        std::memcpy(pages, code.data(), code.size() * sizeof(Unit));
+        ok_ = ok_ && engine_->Map(base, pages, size, false);
     }
 
-    std::vector<PageBuffer> code_;
-    PageBuffer data_;
+    PageArena arena_;
+    std::uint8_t* data_;
     std::unique_ptr<Engine> engine_;
     bool ok_ = false;
 };
@@ -693,12 +697,14 @@ bool RunShared(const Options& options, Machine& oracle, const std::function<void
     if (!expected.ok) return false;
     const auto words = BuildWideGame(false);
     const auto bytes = words.size() * 4;
-    auto image = AllocatePages(bytes);
-    std::memcpy(image.get(), words.data(), bytes);
-    auto data = AllocatePages(5 * kDataSize);
+    PageArena arena;
+    auto* image = arena.Allocate(GuestAddress{kWideBase}, bytes);
+    std::memcpy(image, words.data(), bytes);
+    auto* data = arena.Allocate(GuestAddress{kDataBase}, 5 * kDataSize);
     AddressSpace memory;
-    if (!memory.Map(GuestAddress{kWideBase}, image.get(), bytes, Permission::Read | Permission::Execute) ||
-        !memory.Map(GuestAddress{kDataBase}, data.get(), 5 * kDataSize, Permission::Read | Permission::Write))
+    memory.SetDirectBase(arena.Base());
+    if (!memory.Map(GuestAddress{kWideBase}, image, bytes, Permission::Read | Permission::Execute) ||
+        !memory.Map(GuestAddress{kDataBase}, data, 5 * kDataSize, Permission::Read | Permission::Write))
         return false;
     auto code = AllocateCode(64U << 20);
     JitCache cache(memory, *code);

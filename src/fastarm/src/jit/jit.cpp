@@ -444,6 +444,8 @@ struct JitCpu::Impl : Context {
         : Context{}, cache(cache), instructions(source ? *source : cache), host(host), register_svc(svc) {
         read_table = cache.memory.ReadTable();
         write_table = cache.memory.WriteTable();
+        permissions = cache.memory.permissions_.get();
+        direct_base = &cache.memory.direct_base_;
         exclusive.versions = cache.memory.monitor_.get();
         integer_divide = divide;
         generation = cache.memory.Generation();

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <stdexcept>
 #include <type_traits>
 
 namespace fastarm::jit {
@@ -16,7 +17,7 @@ using namespace oaknut::util;
 using arm64::Forward;
 
 // w0-w14 = r0-r14 (always zero extended), NZCV = guest NZCV. w15 also carries indirect targets.
-// x19 = Context, x20/x21 = read/write tables, x22 = remaining budget, x23 = jump table,
+// x19 = Context, x20/x21 = permission bytes/direct base, x22 = remaining budget, x23 = jump table,
 // x24 = execution base, x27-x28 = checked host pointers.
 // x15-x17, x25-x26 are scratch. x18 is reserved, x30 identifies a cold site.
 constexpr auto Flags = SystemReg::NZCV;
@@ -348,8 +349,7 @@ struct Emitter : arm64::SimdEmitter {
     void CheckPage(WReg address, bool load, unsigned size, Forward& slow, unsigned align = 0, bool mixed = false) {
         if (!align) align = std::min(size, 4U);
         LSR(W16, address, AddressSpace::kPageBits);
-        if (mixed) LDR(X26, load ? X21 : X20, X16, IndexExt::LSL, 3);
-        LDR(X16, load ? X20 : X21, X16, IndexExt::LSL, 3);
+        LDRB(W16, X20, X16);
         const unsigned last = (size - 1) & ~(align - 1);
         if (last) {
             AND(W17, address, AddressSpace::kPageSize - 1);
@@ -361,11 +361,8 @@ struct Emitter : arm64::SimdEmitter {
             CBNZ(W17, slow);
         } else if (align == 2)
             TBNZ(address, 0, slow);
-        CBZ(X16, slow);
-        if (mixed) {
-            EOR(X26, X26, X16);
-            CBNZ(X26, slow);
-        }
+        if (load || mixed) TBZ(W16, 0, slow);
+        if (!load || mixed) TBZ(W16, 1, slow);
     }
 
     WReg Address(WReg base, int offset) {
@@ -460,7 +457,7 @@ struct Emitter : arm64::SimdEmitter {
         lows[slot] = low;
         const auto address = Address(WReg(rn), low);
         CheckPage(address, t.load, high - low, retry, std::min(scale, 4), mixed);
-        ADD(XReg(27 + slot), X16, address.toX());
+        ADD(XReg(27 + slot), X21, address.toX());
         return {27 + slot, unsigned(t.offset - low), true};
     }
 
@@ -483,7 +480,7 @@ struct Emitter : arm64::SimdEmitter {
         if (!cached.reg) {
             address = Address(base, Describe(insn).offset);
             CheckPage(address, load, size, slow);
-            ADD(X16, X16, address.toX());
+            ADD(X16, X21, address.toX());
         }
         // W15 is the destination for a loaded PC, or the PC operand for STM.
         if (!load && Bit(list, 15)) MOV(W15, insn.pc_operand);
@@ -519,9 +516,9 @@ struct Emitter : arm64::SimdEmitter {
         ADD(W25, rn == 15 ? W26 : WReg(rn), WReg(w & 15), AddSubShift::LSL, half ? 1 : 0);
         CheckPage(W25, true, half ? 2 : 1, slow);
         if (half)
-            LDRH(W15, X16, X25);
+            LDRH(W15, X21, X25);
         else
-            LDRB(W15, X16, X25);
+            LDRB(W15, X21, X25);
         ADD(W15, W26, W15, AddSubShift::LSL, 1);
         ORR(W15, W15, 1);
     }
@@ -564,7 +561,7 @@ struct Emitter : arm64::SimdEmitter {
         const WReg address = pre ? moved : base;
         if (!cached.reg) CheckPage(address, load, size, slow);
         if (dual) {
-            if (!cached.reg) ADD(X16, X16, address.toX());
+            if (!cached.reg) ADD(X16, X21, address.toX());
             Pair(load, rt, WReg(Bits(w, 11, 8)), XReg(cached.reg ? cached.reg : 16), cached.offset);
         } else {
             const auto transfer = [&](XReg ptr, auto index) {
@@ -590,7 +587,7 @@ struct Emitter : arm64::SimdEmitter {
             if (cached.reg)
                 transfer(XReg(cached.reg), cached.offset);
             else
-                transfer(X16, address.toX());
+                transfer(X21, address.toX());
         }
         if (writeback && cached.reg && insn.imm) {
             if (up)
@@ -815,9 +812,9 @@ struct Emitter : arm64::SimdEmitter {
                 address = Address(WReg(rn), t.offset);
             CheckPage(address, t.load, t.size, slow);
             if (t.load)
-                LDR(reg, X16, address.toX());
+                LDR(reg, X21, address.toX());
             else
-                STR(reg, X16, address.toX());
+                STR(reg, X21, address.toX());
         } else if (t.load)
             LDR(reg, XReg(cached.reg), cached.offset);
         else
@@ -842,7 +839,7 @@ struct Emitter : arm64::SimdEmitter {
         if (!cached.reg) {
             address = Address(base, up ? 0 : -int(insn.imm));
             CheckPage(address, load, count * 4, slow);
-            ADD(X16, X16, address.toX());
+            ADD(X16, X21, address.toX());
         }
         for (unsigned i = 0; i < count; i += 2 * step) {
             const auto r = Bind<V>(first + i, !load);
@@ -1289,6 +1286,8 @@ void Emit(Block& block, const Trace& trace, std::span<const FlagRecipe> recipes,
             a.Leave(site);
         }
     }
+    // TBZ targets are instructions within this buffer, at most 32 KiB - 4 bytes ahead.
+    if (block.code.Bytes().size() > kMaxTraceBytes) throw std::length_error("arm64 trace exceeds TBZ range");
 }
 
 std::uint32_t PatchValue(std::uint32_t site, std::uint32_t target) {
@@ -1422,11 +1421,11 @@ void EmitExclusive(VectorCodeGenerator& a, Stubs& stubs) {
     stubs.ldrex = a.offset();
     alignment();
     a.LSR(W16, W15, AddressSpace::kPageBits);
-    a.LDR(X17, X20, X16, IndexExt::LSL, 3);
-    a.CBZ(X17, leave());
+    a.LDRB(W17, X20, X16);
+    a.TBZ(W17, 0, leave());
     slot();
     a.LDAR(X16, X26);
-    a.LDR(W17, X17, X15);
+    a.LDR(W17, X21, X15);
     a.STR(X16, X19, FA_CTX_VERSION);
     a.STR(X17, X19, FA_CTX_EXPECTED);
     a.STR(W15, X19, FA_CTX_ADDRESS);
@@ -1444,12 +1443,10 @@ void EmitExclusive(VectorCodeGenerator& a, Stubs& stubs) {
     a.EOR(X16, X16, X15);
     a.CBNZ(X16, failed);
     a.LSR(W16, W15, AddressSpace::kPageBits);
-    a.LDR(X17, X21, X16, IndexExt::LSL, 3);
-    a.LDR(X16, X20, X16, IndexExt::LSL, 3);
-    a.CBZ(X17, leave());
-    a.EOR(X16, X16, X17);
-    a.CBNZ(X16, leave());
-    a.ADD(X17, X17, W15, AddSubExt::UXTW);
+    a.LDRB(W17, X20, X16);
+    a.EOR(W17, W17, 3);
+    a.CBNZ(W17, leave());
+    a.ADD(X17, X21, W15, AddSubExt::UXTW);
     slot();
     a.FMOV(S31, W25);
     a.LDR(X25, X19, FA_CTX_VERSION);
@@ -1512,7 +1509,9 @@ Stubs EmitStubs(CodeBuffer& code) {
     a.MOV(X17, X1);
     a.MOV(X24, X2);
     a.MOV(X23, X3);
-    a.LDP(X20, X21, X19, FA_CTX_READ_TABLE);
+    a.LDR(X20, X19, FA_CTX_PERMISSIONS);
+    a.LDR(X21, X19, FA_CTX_DIRECT_BASE);
+    a.LDR(X21, X21);
     a.LDR(X22, X19, FA_CTX_BUDGET);
     a.LDR(W16, X19, FA_CTX_NZCV);
     a.MSR(Flags, X16);

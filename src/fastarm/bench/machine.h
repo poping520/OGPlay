@@ -36,6 +36,8 @@ struct Outcome {
 class Engine {
 public:
     virtual ~Engine() = default;
+
+    virtual void SetDirectBase(void*) {}
     virtual bool Map(std::uint32_t base, std::uint8_t* pages, std::size_t size, bool writable) = 0;
     virtual void SetFpscr(std::uint32_t value) = 0;
     virtual void Invalidate(std::uint32_t address, std::size_t size) = 0;

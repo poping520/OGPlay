@@ -21,6 +21,8 @@
 #define FA_CTX_ADDRESS 632
 #define FA_CTX_SIZE 636
 #define FA_CTX_CONDITIONS 640
+#define FA_CTX_PERMISSIONS 672
+#define FA_CTX_DIRECT_BASE 680
 #define FA_CTX_VFP 304
 #define FA_CTX_FPSCR (FA_CTX_VFP + 256)
 #define FA_CTX_VFP_ZERO (FA_CTX_VFP + 272)
@@ -125,6 +127,8 @@ struct Context {
     std::uint32_t vfp_result[2] = {};  // register of the last VLDR or VSTR in the reference interpreter
     Reservation exclusive;
     std::uint16_t conditions[16] = {};  // by condition, the set of NZCV values that pass it
+    const std::uint8_t* permissions = nullptr;
+    const std::uintptr_t* direct_base = nullptr;  // stable address, reload the value on entry and after callbacks
 };
 
 static_assert(offsetof(Context, state) + offsetof(CpuState, thread_pointer) == FA_CTX_THREAD_POINTER);
@@ -135,6 +139,8 @@ static_assert(offsetof(Context, exclusive) + offsetof(Reservation, address) == F
 static_assert(offsetof(Context, exclusive) + offsetof(Reservation, size) == FA_CTX_SIZE);
 static_assert(offsetof(Context, regs) == FA_CTX_REGS);
 static_assert(offsetof(Context, conditions) == FA_CTX_CONDITIONS);
+static_assert(offsetof(Context, permissions) == FA_CTX_PERMISSIONS);
+static_assert(offsetof(Context, direct_base) == FA_CTX_DIRECT_BASE);
 static_assert(offsetof(Context, nzcv) == FA_CTX_NZCV);
 static_assert(offsetof(Context, exit) == FA_CTX_EXIT);
 static_assert(offsetof(Context, budget) == FA_CTX_BUDGET);

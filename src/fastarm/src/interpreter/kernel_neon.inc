@@ -105,12 +105,15 @@ fa_neon_start:
     and     w16, w15, #3
     cbnz    w16, 9f
     lsr     w16, w15, #12
-    ldr     x16, [x22, x16, lsl #3]
+    ldrb    w16, [x22, x16]
     ldr     x26, [x25, #FA_CTX_MONITOR]
-    cbz     x16, 9f
+    tbz     w16, #FA_READ_BIT, 9f
     ubfx    w17, w15, #3, #FA_MONITOR_BITS
     add     x26, x26, x17, lsl #3
     ldar    x17, [x26]
+    // Wait for the permission byte. An earlier load can overtake the previous STREX and has to be replayed.
+    bic     x16, x16, #3
+    add     x16, x23, x16
     ldr     w\a, [x16, x15]
     str     x17, [x25, #FA_CTX_VERSION]
     str     x\a, [x25, #FA_CTX_EXPECTED]
@@ -135,12 +138,10 @@ fa_neon_start:
     eor     x16, x16, x15
     cbnz    x16, 7f
     lsr     w16, w15, #12
-    ldr     x17, [x23, x16, lsl #3]
-    ldr     x16, [x22, x16, lsl #3]
-    cbz     x17, 9f
-    eor     x16, x16, x17
-    cbnz    x16, 9f
-    add     x17, x17, w15, uxtw
+    ldrb    w17, [x22, x16]
+    eor     w17, w17, #3
+    cbnz    w17, 9f
+    add     x17, x23, w15, uxtw
     ldr     x26, [x25, #FA_CTX_MONITOR]
     ubfx    w15, w15, #3, #FA_MONITOR_BITS
     add     x26, x26, x15, lsl #3
@@ -362,21 +363,17 @@ fa_store_exclusive:
     .irp a, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
     TABLE_ENTRY
     lsr     w16, w\a, #12
-    .if \load
-    ldr     x16, [x22,x16,lsl #3]
-    .else
-    ldr     x16, [x23,x16,lsl #3]
-    .endif
+    ldrb    w16, [x22, x16]
     add     w26, w\a, #(8*\count-1)
     eor     w26, w26, w\a
     lsr     w26, w26, #12
     and     w15, w\a, w17, lsr #8
     orr     w26, w26, w15
     cbnz    w26, 9f
-    cbz     x16, 9f
+    tbz     w16, #(1 - \load), 9f
     and     x17, x17, #255
     add     x17, x25, x17, lsl #3
-    add     x16, x16, x\a
+    add     x16, x23, x\a
     .if \load
     .if \count==1
     ldr     d0, [x16]
@@ -421,19 +418,15 @@ fa_store_exclusive:
     TABLE_ENTRY
     lsr     w16, w\a, #12
     and     w26, w\a, #3
-    .if \load
-    ldr     x16, [x22,x16,lsl #3]
-    .else
-    ldr     x16, [x23,x16,lsl #3]
-    .endif
+    ldrb    w16, [x22, x16]
     cbnz    w26, 9f
-    cbz     x16, 9f
+    tbz     w16, #(1 - \load), 9f
     .if \load
-    ldr     s0, [x16,x\a]
+    ldr     s0, [x23,x\a]
     str     s0, [x25,x17]
     .else
     ldr     s0, [x25,x17]
-    str     s0, [x16,x\a]
+    str     s0, [x23,x\a]
     .endif
     SLOW_TAIL
     .endr
@@ -444,21 +437,17 @@ fa_store_exclusive:
 .macro INTERLEAVE load, count, shape, bytes, r
     TABLE_ENTRY
     lsr     w16, w15, #12
-    .if \load
-    ldr     x16, [x22,x16,lsl #3]
-    .else
-    ldr     x16, [x23,x16,lsl #3]
-    .endif
+    ldrb    w16, [x22, x16]
     add     w26, w15, #(\bytes*\count-1)
     eor     w26, w26, w15
     lsr     w26, w26, #12
     and     w30, w15, w17, lsr #8
     orr     w26, w26, w30
     cbnz    w26, 9f
-    cbz     x16, 9f
+    tbz     w16, #(1 - \load), 9f
     and     x17, x17, #255
     add     x17, x25, x17, lsl #3
-    add     x16, x16, x15
+    add     x16, x23, x15
     .if \load
     .if \count==2
     ld2     {v0.\shape,v1.\shape}, [x16]

@@ -23,7 +23,24 @@ void AddressSpace::Free::operator()(void* pointer) const noexcept {
 
 AddressSpace::AddressSpace()
     : read_(AllocateTable<std::uintptr_t>()), write_(AllocateTable<std::uintptr_t>()),
-      executable_(AllocateTable<std::uint8_t>()) {}
+      executable_(AllocateTable<std::uint8_t>()), permissions_(AllocateTable<std::uint8_t>()) {}
+
+void AddressSpace::SetDirectBase(void* host) noexcept {
+    const auto base = reinterpret_cast<std::uintptr_t>(host);
+    if (base == direct_base_) return;
+    if (direct_base_) {
+        // Do not dirty untouched table pages on restore. The first publication starts with a zero table.
+        for (std::size_t page = 0; page < kPageCount; ++page)
+            if (permissions_[page]) permissions_[page] = 0;
+    }
+    direct_base_ = base;
+}
+
+void AddressSpace::PublishData(std::size_t page, std::uintptr_t read, std::uintptr_t write) noexcept {
+    read_[page] = read;
+    write_[page] = write;
+    if (direct_base_) permissions_[page] = (read == direct_base_ ? 1 : 0) | (write == direct_base_ ? 2 : 0);
+}
 
 bool AddressSpace::Map(GuestAddress guest, void* host, std::size_t size, Permission permission) {
     if (host == nullptr) return false;
@@ -44,8 +61,7 @@ bool AddressSpace::Update(GuestAddress guest, std::uint8_t* host, std::size_t si
     for (std::uint64_t offset = 0; offset < size; offset += kPageSize) {
         const std::size_t page = static_cast<std::size_t>((start + offset) >> kPageBits);
         const std::uintptr_t bias = host_bits - static_cast<std::uintptr_t>(start);
-        read_[page] = Has(permission, Permission::Read) ? bias : 0;
-        write_[page] = Has(permission, Permission::Write) ? bias : 0;
+        PublishData(page, Has(permission, Permission::Read) ? bias : 0, Has(permission, Permission::Write) ? bias : 0);
         executable_[page] = Has(permission, Permission::Execute) && Has(permission, Permission::Read) ? 1 : 0;
     }
     ++generation_;
@@ -55,8 +71,8 @@ bool AddressSpace::Update(GuestAddress guest, std::uint8_t* host, std::size_t si
 void AddressSpace::SetDataPage(GuestAddress guest, const void* read, void* write) noexcept {
     const auto page = Value(guest) >> kPageBits;
     const auto base = page << kPageBits;
-    read_[page] = read ? reinterpret_cast<std::uintptr_t>(read) - base : 0;
-    write_[page] = write ? reinterpret_cast<std::uintptr_t>(write) - base : 0;
+    PublishData(page, read ? reinterpret_cast<std::uintptr_t>(read) - base : 0,
+                write ? reinterpret_cast<std::uintptr_t>(write) - base : 0);
     executable_[page] = 0;
 }
 

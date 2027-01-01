@@ -156,8 +156,8 @@
     .noaltmacro
 .endm
 
-.macro C_FAULT_IF_ZERO reg
-    C_TO_TAIL fault, cbz, \reg
+.macro C_CHECK_PERMISSION bit
+    C_TO_TAIL fault, tbz, w7, #\bit
 .endm
 .macro C_FAULT_IF_NOT_ZERO reg
     C_TO_TAIL fault, cbnz, \reg
@@ -644,27 +644,27 @@
 
 // ---- Memory --------------------------------------------------------------------------------------------------
 
-// x7 = host address - guest address, for the guest address in x6, whose upper half may be anything.
-.macro C_TRANSLATE table, align
+// Check the low 32 bits of x6. The upper half may be anything.
+.macro C_TRANSLATE bit, align
     ubfx    x7, x6, #12, #20
     .if \align
     and     w16, w6, #\align
     .endif
-    ldr     x7, [\table, x7, lsl #3]
+    ldrb    w7, [x22, x7]
     .if \align
     C_FAULT_IF_NOT_ZERO w16
     .endif
-    C_FAULT_IF_ZERO x7
+    C_CHECK_PERMISSION \bit
 .endm
 .macro C_LOAD_AT insn, align
-    C_TRANSLATE x22, \align
-    \insn   w8, [x7, w6, uxtw]
+    C_TRANSLATE FA_READ_BIT, \align
+    \insn   w8, [x23, w6, uxtw]
     C_WRITE_A w8
 .endm
 .macro C_STORE_AT insn, align
-    C_TRANSLATE x23, \align
+    C_TRANSLATE FA_WRITE_BIT, \align
     C_READ_A w4
-    \insn   w4, [x7, w6, uxtw]
+    \insn   w4, [x23, w6, uxtw]
 .endm
 .macro C_ADDRESS_I
     C_READ_B w6
@@ -776,31 +776,31 @@
 .endm
 
 // x6 = lowest address, w5 = size - 4: the same checks as GROUP_BODY. Leaves the host address in x15.
-.macro C_GROUP_CHECK table
+.macro C_GROUP_CHECK bit
     add     w4, w6, w5
     ubfx    x7, x6, #12, #20
     eor     w4, w4, w6
     and     w5, w6, #3
-    ldr     x7, [\table, x7, lsl #3]
+    ldrb    w7, [x22, x7]
     orr     w4, w5, w4, lsr #12
-    C_FAULT_IF_ZERO x7
+    C_CHECK_PERMISSION \bit
     C_FAULT_IF_NOT_ZERO w4
-    add     x15, x7, w6, uxtw
+    add     x15, x23, w6, uxtw
 .endm
-.macro C_GROUP table
+.macro C_GROUP bit
     C_READ_A w6
     sbfx    x4, x0, #32, #16
     lsr     x5, x0, #48
     add     w6, w6, w4
-    C_GROUP_CHECK \table
+    C_GROUP_CHECK \bit
 .endm
 .macro C_GROUP_R
-    C_GROUP x22
+    C_GROUP FA_READ_BIT
 .endm
 .macro C_GROUP_W
-    C_GROUP x23
+    C_GROUP FA_WRITE_BIT
 .endm
-.macro C_GROUP_WRITEBACK table, down, a
+.macro C_GROUP_WRITEBACK bit, down, a
     .ifnb \a
     ldr     w12, [x25, #(4 * \a)]
     .else
@@ -815,7 +815,7 @@
     add     w12, w12, w11
     .endif
     sub     w5, w11, #4
-    C_GROUP_CHECK \table
+    C_GROUP_CHECK \bit
     .ifnb \a
     str     w12, [x25, #(4 * \a)]
     .else
@@ -823,13 +823,13 @@
     .endif
 .endm
 .macro C_GROUP_LDMIA
-    C_GROUP_WRITEBACK x22, 0
+    C_GROUP_WRITEBACK FA_READ_BIT, 0
 .endm
 .macro C_GROUP_STMIA
-    C_GROUP_WRITEBACK x23, 0
+    C_GROUP_WRITEBACK FA_WRITE_BIT, 0
 .endm
 .macro C_GROUP_STMDB
-    C_GROUP_WRITEBACK x23, 1
+    C_GROUP_WRITEBACK FA_WRITE_BIT, 1
 .endm
 .macro C_LDP
     ldp     w4, w5, [x15], #8
@@ -850,11 +850,11 @@
     str     w4, [x15], #4
 .endm
 .macro C_PUSH2
-    C_GROUP_WRITEBACK x23, 1, 13
+    C_GROUP_WRITEBACK FA_WRITE_BIT, 1, 13
     C_STP
 .endm
 .macro C_POP2
-    C_GROUP_WRITEBACK x22, 0, 13
+    C_GROUP_WRITEBACK FA_READ_BIT, 0, 13
     C_LDP
 .endm
 
@@ -960,8 +960,8 @@
     ubfx    x7, x0, #32, #8
     ror     x5, x5, x7
     add     x6, x6, x5
-    C_TRANSLATE x22, 3
-    ldr     w15, [x7, w6, uxtw]
+    C_TRANSLATE FA_READ_BIT, 3
+    ldr     w15, [x23, w6, uxtw]
     lsr     x17, x0, #40
     C_LEAVE_HANDLER
     b       fa_c_indirect
@@ -971,9 +971,9 @@
     lsr     x5, x0, #32
     add     w6, w5, w4, lsl #\shift
     ubfx    x7, x6, #12, #20
-    ldr     x7, [x22, x7, lsl #3]
-    C_FAULT_IF_ZERO x7
-    \insn   w15, [x7, x6]
+    ldrb    w7, [x22, x7]
+    C_CHECK_PERMISSION FA_READ_BIT
+    \insn   w15, [x23, x6]
     ldr     w17, [x19, #(c_offset + 8)]
     add     w15, w5, w15, lsl #1
     orr     w15, w15, #1
@@ -1019,11 +1019,13 @@
 .macro C_LDREX
     C_ADDRESS_I
     mov     w15, w6
-    C_TRANSLATE x22, 3
+    C_TRANSLATE FA_READ_BIT, 3
     ldr     x9, [x25, #FA_CTX_MONITOR]
     ubfx    w8, w15, #3, #FA_MONITOR_BITS
     add     x9, x9, x8, lsl #3
     ldar    x8, [x9]
+    bic     x7, x7, #3                  // as in LDREX_BODY
+    add     x7, x23, x7
     ldr     w4, [x7, w6, uxtw]
     str     x8, [x25, #FA_CTX_VERSION]
     str     x4, [x25, #FA_CTX_EXPECTED]
@@ -1051,46 +1053,46 @@
     add     w6, w6, w17, sxth
     lsr     w17, w17, #24
 .endm
-.macro C_VFP_TRANSLATE r, table
+.macro C_VFP_TRANSLATE r, bit
     .ifc \r, d
     lsr     w7, w6, #12
     add     w5, w6, #4
-    ldr     x7, [\table, x7, lsl #3]
+    ldrb    w7, [x22, x7]
     eor     w5, w5, w6
     bfi     w5, w6, #0, #2
     and     w5, w5, #0xfffff003
     C_FAULT_IF_NOT_ZERO w5
-    C_FAULT_IF_ZERO x7
+    C_CHECK_PERMISSION \bit
     .else
-    C_TRANSLATE \table, 3
+    C_TRANSLATE \bit, 3
     .endif
 .endm
 .macro C_VFP_LOAD r, sh
     lsr     x17, x0, #32
     C_VFP_ADDRESS \r
-    C_VFP_TRANSLATE \r, x22
-    ldr     \r\()0, [x7, w6, uxtw]
+    C_VFP_TRANSLATE \r, FA_READ_BIT
+    ldr     \r\()0, [x23, w6, uxtw]
     VFP_STORE_D \r, \sh
 .endm
 .macro C_VFP_LOAD_ABSOLUTE r, sh        // imm = address, a:b = register index
     lsr     x6, x0, #32
     ubfx    x17, x0, #4, #8
-    C_VFP_TRANSLATE \r, x22
-    ldr     \r\()0, [x7, w6, uxtw]
+    C_VFP_TRANSLATE \r, FA_READ_BIT
+    ldr     \r\()0, [x23, w6, uxtw]
     VFP_STORE_D \r, \sh
 .endm
 .macro C_VFP_STORE r, sh
     lsr     x17, x0, #32
     C_VFP_ADDRESS \r
-    C_VFP_TRANSLATE \r, x23
+    C_VFP_TRANSLATE \r, FA_WRITE_BIT
     ldr     \r\()0, [x25, x17, lsl #\sh]
-    str     \r\()0, [x7, w6, uxtw]
+    str     \r\()0, [x23, w6, uxtw]
 .endm
 .macro C_VFP_STORE_LAST r, sh
     lsr     x17, x0, #32
     C_VFP_ADDRESS \r
-    C_VFP_TRANSLATE \r, x23
-    str     \r\()0, [x7, w6, uxtw]
+    C_VFP_TRANSLATE \r, FA_WRITE_BIT
+    str     \r\()0, [x23, w6, uxtw]
 .endm
 .macro C_VFP op, args:vararg
     lsr     x17, x0, #32
@@ -1290,8 +1292,10 @@ fa_c_slow:
     mov     x1, x19
     bl      SYMBOL(fastarm_slow_exec)
     cbz     x0, fa_c_stopped
+    ldr     x23, [x25, #FA_CTX_DIRECT_BASE]
     mov     x19, x0
     ldr     d0, [x25, #FA_CTX_VFP_RESULT]
+    ldr     x23, [x23]
     C_LOAD_STATUS
     C_NEXT
 fa_c_stopped:

@@ -48,6 +48,8 @@ struct Cpu::Impl : KernelOwner {
         exclusive.versions = memory.monitor_.get();
         read_table = memory.ReadTable();
         write_table = memory.WriteTable();
+        permissions = memory.permissions_.get();
+        direct_base = &memory.direct_base_;
         jump_cache = translator.JumpCache();
         ops = translator.Ops();
         generation = memory.Generation();

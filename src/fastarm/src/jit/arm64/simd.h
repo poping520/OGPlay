@@ -249,7 +249,7 @@ struct SimdEmitter : VectorCodeGenerator {
         const WReg base(Bits(w, 19, 16));
         const unsigned size = t.Size(), rm = w & 15;
         LSR(W16, base, AddressSpace::kPageBits);
-        LDR(X16, load ? X20 : X21, X16, IndexExt::LSL, 3);
+        LDRB(W16, X20, X16);
         // A transfer spans at most 32 bytes. Bit 12 toggles on every crossing,
         // including wraparound at 4 GiB. Only an explicit qualifier requires alignment.
         if (t.alignment > 1) {
@@ -261,8 +261,8 @@ struct SimdEmitter : VectorCodeGenerator {
             EOR(W17, W17, base);
             TBNZ(W17, AddressSpace::kPageBits, slow);
         }
-        CBZ(X16, slow);
-        ADD(X16, X16, base.toX());
+        TBZ(W16, load ? 0 : 1, slow);
+        ADD(X16, X21, base.toX());
         if (!t.single && t.structures == 1) {
             const auto pairs = (t.d & 1) ? 0 : t.registers / 2;
             if (pairs) Consecutive<QReg>(t.d, pairs, load, 0);

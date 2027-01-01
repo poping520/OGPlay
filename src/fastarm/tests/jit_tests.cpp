@@ -34,14 +34,15 @@ void Check(bool ok, const char* message) {
 
 template <std::size_t CodeWords = 1024>
 struct Image {
+    PageArena arena;
     AddressSpace memory;
     using Code = std::array<std::uint32_t, CodeWords>;
     using Data = std::array<std::uint32_t, kDataSize / 4>;
-    PageBuffer code_pages = AllocatePages(sizeof(Code)), data_pages = AllocatePages(sizeof(Data));
-    Code& code = *std::construct_at(reinterpret_cast<Code*>(code_pages.get()));
-    Data& data = *std::construct_at(reinterpret_cast<Data*>(data_pages.get()));
+    Code& code = *std::construct_at(reinterpret_cast<Code*>(arena.Allocate(GuestAddress{kCodeBase}, sizeof(Code))));
+    Data& data = *std::construct_at(reinterpret_cast<Data*>(arena.Allocate(GuestAddress{kDataBase}, sizeof(Data))));
 
     Image() {
+        memory.SetDirectBase(arena.Base());
         Check(memory.Map(GuestAddress{kCodeBase}, code.data(), sizeof(code), Permission::Read | Permission::Execute),
               "code map");
         Check(memory.Map(GuestAddress{kDataBase}, data.data(), sizeof(data), Permission::Read | Permission::Write),
@@ -1119,14 +1120,16 @@ void SharedPageChecks() {
         }
     };
 
-    Image a, b;
-    Remap ha(a), hb(b);
+    Image a, b, c;
+    Remap ha(a), hb(b), hc(c);
     auto code = AllocateCode(1 << 18);
     JitCache cache(b.memory, *code);
     JitCpu jit(cache, &hb);
     Cpu ref(a.memory, &ha, {.backend = Backend::Reference});
 
-    enum Mapping { Normal, ReadOnly, Split, Missing };
+    Cpu interpreter(c.memory, &hc);
+
+    enum Mapping { Normal, ReadOnly, Split, Alias, Missing };
 
     for (bool thumb : {false, true}) {
         const auto run = [&](std::initializer_list<std::uint32_t> arm, std::initializer_list<std::uint16_t> t16,
@@ -1136,39 +1139,53 @@ void SharedPageChecks() {
                 std::memcpy(a.code.data(), t16.begin(), t16.size() * 2);
             else
                 std::copy(arm.begin(), arm.end(), a.code.begin());
-            b.code = a.code;
+            c.code = b.code = a.code;
+            interpreter.InvalidateCode(GuestAddress{kCodeBase}, sizeof(c.code));
             jit.InvalidateCode(GuestAddress{kCodeBase}, sizeof(b.code));
             for (int pass = 0; pass < 2; ++pass) {
-                for (auto* image : {&a, &b}) {
+                for (auto* image : {&a, &b, &c}) {
                     auto* p = image->data.data();
                     image->data.fill(0xAAAAAAAA);
                     p[0] = other;
                     p[2 * page / 4] = 0xDEADBEEF;
-                    image->memory.SetDataPage(GuestAddress{kDataBase}, p,
-                                              mapping == ReadOnly ? nullptr
-                                              : mapping == Split  ? p + 2 * page / 4
-                                                                  : p);
-                    auto* next = mapping == Missing ? nullptr : p + page / 4;
-                    image->memory.SetDataPage(GuestAddress{kDataBase + page}, next, next);
+                    auto* alias = p + 2 * page / 4;
+                    image->memory.SetDataPage(GuestAddress{kDataBase}, mapping == Alias ? alias : p,
+                                              mapping == ReadOnly                    ? nullptr
+                                              : mapping == Split || mapping == Alias ? alias
+                                                                                     : p);
+                    auto* next = p + page / 4;
+                    if (mapping == Missing)
+                        Check(image->memory.Unmap(GuestAddress{kDataBase + page}, page), "unmap next page");
+                    else
+                        image->memory.SetDataPage(GuestAddress{kDataBase + page}, next, next);
                 }
                 CpuState state{};
                 state.regs = {kDataBase + offset, 0x11223344, 0, hook, other};
                 state.regs[15] = kCodeBase;
                 state.cpsr = thumb ? 0x70000030 : 0x70000010;
-                ref.State() = jit.State() = state;
+                interpreter.State() = ref.State() = jit.State() = state;
                 const auto before = jit.Stats();
+                const auto slow = interpreter.Stats().slow_executions;
                 const auto expected = ref.Run(64);
                 const auto actual = jit.Run(64);
                 Check(expected.reason == (fault ? StopReason::MemoryFault : StopReason::SupervisorCall) &&
                           Same(expected, actual) && ref.State().regs == jit.State().regs &&
                           ref.State().cpsr == jit.State().cpsr && a.data == b.data,
                       "shared page check state and effects");
-                if (!kX64 && !pass && direct && (mapping == Split || offset == page - 4))
+                const auto interpreted = interpreter.Run(1000);
+                Check(Same(expected, interpreted) && ref.State().regs == interpreter.State().regs &&
+                          ref.State().cpsr == interpreter.State().cpsr && a.data == c.data,
+                      "interpreter page check state and effects");
+                if (!kX64 && !pass && direct && (mapping == Split || mapping == Alias || offset == page - 4))
                     Check(jit.Stats().traces == before.traces + 2, "missing grouped check and individual retry");
-                if (!kX64 && pass && direct)
-                    Check(jit.Stats().slow_executions == before.slow_executions + 1 &&
+                if (!kX64 && pass && direct) {
+                    // One SVC or fault, plus each transfer whose backing is outside the reservation at this address.
+                    const unsigned exits = mapping == Alias ? 4 : mapping == Split ? 2 : 1;
+                    Check(jit.Stats().slow_executions == before.slow_executions + exits &&
                               jit.Stats().traces == before.traces,
-                          "shared page check repeatedly left generated code");
+                          "unexpected JIT page fallback");
+                    Check(interpreter.Stats().slow_executions == slow + exits, "unexpected interpreter page fallback");
+                }
             }
         };
         // STR, STR pre-indexed with writeback. A later fault preserves the first store and the original base.
@@ -1181,7 +1198,7 @@ void SharedPageChecks() {
         // Post-index, then subtract four and read back the value just stored.
         run({0xE4801004, 0xE2400004, 0xE5902000}, {0xF840, 0x1B04, 0x3804, 0x6802}, 8, Normal, false, true);
         // Load, store and reload the same address, with independent read and write mappings.
-        for (auto mapping : {ReadOnly, Split, Normal})
+        for (auto mapping : {ReadOnly, Split, Alias, Normal})
             run({0xE5902000, 0xE5801000, 0xE5906000}, {0x6802, 0x6001, 0x6806}, 0, mapping, mapping == ReadOnly, true);
         run({0xE5902000, 0xE5935000, 0xE5906000}, {0x6802, 0x681D, 0x6806}, 0);
         Check(jit.State().regs[2] == other && jit.State().regs[5] == 42 && jit.State().regs[6] == 0xDEADBEEF,
@@ -1194,6 +1211,56 @@ void SharedPageChecks() {
         run({0xE5902000, 0x0A000000, 0xE5801000}, {0x6802, 0xD000, 0x6001}, 0, ReadOnly, false, true);
         run({0xE5C01000, 0xE5D02001}, {0x7001, 0x7842}, 1, Normal, false, true);
     }
+}
+
+void ChangeDirectBase() {
+    struct Switch : Host {
+        Image<>* current;
+        Image<>* replacement;
+
+        SupervisorAction OnSupervisorCall(CpuState&, std::uint32_t imm) override {
+            if (!imm) return SupervisorAction::Stop;
+            auto& memory = current->memory;
+            auto* data = replacement->data.data();
+            memory.SetDirectBase(replacement->arena.Base());
+            memory.SetDataPage(GuestAddress{kDataBase}, data, data);
+            memory.SetDirectBase(replacement->arena.Base());  // must preserve the newly published permission
+            return SupervisorAction::Continue;
+        }
+    } host;
+
+    Image first, second;
+    host.current = &first;
+    host.replacement = &second;
+    // LDR before SVC, then load the republished page and a page still backed by the old reservation.
+    first.code = {0xE5901000, 0xEF000001, 0xE5902000, 0xE5934000, 0xEF000000};
+    constexpr auto page = AddressSpace::kPageSize;
+    first.data[0] = 11;
+    second.data[0] = 22;
+    first.data[page / 4] = 33;
+    second.data[page / 4] = 44;
+    auto code = AllocateCode(1 << 16);
+    JitCache cache(first.memory, *code);
+    JitCpu jit(cache, &host);
+    Cpu interpreter(first.memory, &host);
+    const auto run = [&](auto& cpu) {
+        first.memory.SetDirectBase(first.arena.Base());
+        auto* p = first.data.data();
+        first.memory.SetDataPage(GuestAddress{kDataBase}, p, p);
+        first.memory.SetDataPage(GuestAddress{kDataBase + page}, p + page / 4, p + page / 4);
+        auto& r = cpu.State().regs;
+        r[0] = kDataBase;
+        r[3] = kDataBase + page;
+        r[15] = kCodeBase;
+        const auto before = cpu.Stats().slow_executions;
+        const auto result = cpu.Run(1000);
+        Check(result.reason == StopReason::SupervisorCall && result.executed == 5 && r[1] == 11 && r[2] == 22 &&
+                  r[4] == 33,
+              "stale direct base after SVC");
+        if (!kX64) Check(cpu.Stats().slow_executions == before + 3, "direct permissions after base change");
+    };
+    run(jit);
+    run(interpreter);
 }
 
 void MultipleTransfers() {
@@ -1588,6 +1655,7 @@ int main(int argc, char** argv) {
     fastarm::test::WrappedAddress();
     fastarm::test::WordSequence();
     fastarm::test::SharedPageChecks();
+    fastarm::test::ChangeDirectBase();
     fastarm::test::MultipleTransfers();
     fastarm::test::PredictedReturn();
     fastarm::test::Report("JIT multiple transfers and predicted returns passed");

@@ -204,12 +204,20 @@ public:
         if (reads_ || writes_) {
             const auto first = range.Start().Value() >> memory::kGuestPageBits;
             const auto last = (range.EndExclusive() - 1) >> memory::kGuestPageBits;
+            bool base_set = false;
             for (auto page = first; page <= last; ++page) {
-                const auto* read = reads_ ? (*reads_)[page] : nullptr;
+                auto* read = reads_ ? (*reads_)[page] : nullptr;
                 auto* write = writes_ ? (*writes_)[page] : nullptr;
+                const auto address = page << memory::kGuestPageBits;
+                // All published pages share one reservation. Restore republishes the whole range.
+                if (!base_set && (read || write)) {
+                    space.SetDirectBase(
+                        reinterpret_cast<void*>(reinterpret_cast<std::uintptr_t>(read ? read : write) - address));
+                    base_set = true;
+                }
                 // Keep demand-zero tables sparse even on initial attachment and restore.
                 if (read || write || space.ReadTable()[page] || space.WriteTable()[page])
-                    space.SetDataPage(fastarm::GuestAddress{page << memory::kGuestPageBits}, read, write);
+                    space.SetDataPage(fastarm::GuestAddress{address}, read, write);
             }
         }
         engine.Invalidate(range, processors_);

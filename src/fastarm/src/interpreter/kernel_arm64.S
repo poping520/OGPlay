@@ -8,7 +8,7 @@
 //   NZCV     guest flags: no handler may clobber them, hence eor/cbnz instead of cmp
 //   w16/w17  entry: handler offset / imm of the current op; scratch afterwards
 //   x19      current op            x20  handler base        x21  remaining budget
-//   x22/x23  read / write table    x24  jump cache, ops     x25  Context
+//   x22/x23  permissions / base    x24  jump cache, ops     x25  Context
 //   x26/x30  scratch               x27  Context::vfp_active x28  header of the running trace
 //   v0-v5    scratch; the guest's VFP registers stay in Context. v0 also keeps the result of a VFP op for the next one.
 //   FPCR     the guest's modes, FPSR its cumulative flags since fa_vfp_start, both only if x27 is not zero. A handler that
@@ -282,14 +282,17 @@ fa_\name\()_end:
 
 // ---- Memory --------------------------------------------------------------------------------------------------
 
-// w17 = address; leaves the page bias in x16. `align` is the natural alignment mask, 0 for bytes.
-.macro TRANSLATE address, table, align
+#define FA_READ_BIT 0
+#define FA_WRITE_BIT 1
+
+// Check the permission bit for the guest address. `align` is the natural alignment mask, 0 for bytes.
+.macro TRANSLATE address, bit, align
     lsr     w16, \address, #12
-    ldr     x16, [\table, x16, lsl #3]
+    ldrb    w16, [x22, x16]
     .if \align
     and     w26, \address, #\align
     .endif
-    cbz     x16, 9f
+    tbz     w16, #\bit, 9f
     .if \align
     cbnz    w26, 9f
     .endif
@@ -305,59 +308,59 @@ fa_\name\()_end:
     ror     x17, x\c, x17
     add     w17, w\b, w17
     \pair
-    \insn   w\a, [x16, x17]
+    \insn   w\a, [x23, x17]
     SLOW_TAIL
 .endm
 
-.macro MEM_I a, b, insn, table, align, u0
+.macro MEM_I a, b, insn, bit, align, u0
     add     w17, w\b, w17
-    TRANSLATE w17, \table, \align
-    \insn   w\a, [x16, x17]
+    TRANSLATE w17, \bit, \align
+    \insn   w\a, [x23, x17]
     SLOW_TAIL
 .endm
 
-.macro MEM_POST a, b, insn, table, align, u0
-    TRANSLATE w\b, \table, \align
-    \insn   w\a, [x16, x\b]
+.macro MEM_POST a, b, insn, bit, align, u0
+    TRANSLATE w\b, \bit, \align
+    \insn   w\a, [x23, x\b]
     add     w\b, w\b, w17
     SLOW_TAIL
 .endm
 
-.macro MEM_PRE a, b, insn, table, align, u0
+.macro MEM_PRE a, b, insn, bit, align, u0
     add     w17, w\b, w17
-    TRANSLATE w17, \table, \align
-    \insn   w\a, [x16, x17]
+    TRANSLATE w17, \bit, \align
+    \insn   w\a, [x23, x17]
     mov     w\b, w17
     SLOW_TAIL
 .endm
 
 .macro READ_WORD
-    TRANSLATE w17, x22, 3
+    TRANSLATE w17, FA_READ_BIT, 3
 .endm
 .macro READ_HALF
-    TRANSLATE w17, x22, 1
+    TRANSLATE w17, FA_READ_BIT, 1
 .endm
 .macro WRITE_HALF
-    TRANSLATE w17, x23, 1
+    TRANSLATE w17, FA_WRITE_BIT, 1
 .endm
 .macro READ_BYTE
-    TRANSLATE w17, x22, 0
+    TRANSLATE w17, FA_READ_BIT, 0
 .endm
 .macro WRITE_WORD
-    TRANSLATE w17, x23, 3
+    TRANSLATE w17, FA_WRITE_BIT, 3
 .endm
 
-.macro GROUP_BODY a, table, u0
+.macro GROUP_BODY a, bit, u0
     add     w26, w\a, w17, sxth
     lsr     w16, w26, #12
-    ldr     x16, [\table, x16, lsl #3]
+    ldrb    w16, [x22, x16]
     add     w17, w26, w17, lsr #16
     eor     w17, w17, w26
     and     w15, w26, #3
     orr     w17, w15, w17, lsr #12
-    cbz     x16, 9f
+    tbz     w16, #\bit, 9f
     cbnz    w17, 9f
-    add     x15, x16, x26
+    add     x15, x23, x26
     SLOW_TAIL
 .endm
 
@@ -511,22 +514,22 @@ fa_\name\()_end:
 .endm
 
 // Same checks as GROUP_BODY with w26 = lowest address and w17 = size.
-.macro GROUP_WRITEBACK a, table, down
+.macro GROUP_WRITEBACK a, bit, down
     .if \down
     sub     w26, w\a, w17
     .else
     mov     w26, w\a
     .endif
     lsr     w16, w26, #12
-    ldr     x16, [\table, x16, lsl #3]
+    ldrb    w16, [x22, x16]
     sub     w15, w17, #4
     add     w15, w26, w15
     eor     w15, w15, w26
     lsr     w15, w15, #12
     bfi     w15, w26, #20, #2
-    cbz     x16, 9f
+    tbz     w16, #\bit, 9f
     cbnz    w15, 9f
-    add     x15, x16, x26
+    add     x15, x23, x26
     .if \down
     mov     w\a, w26
     .else
@@ -534,8 +537,8 @@ fa_\name\()_end:
     .endif
 .endm
 
-.macro GROUP_WRITEBACK_BODY a, table, down
-    GROUP_WRITEBACK \a, \table, \down
+.macro GROUP_WRITEBACK_BODY a, bit, down
+    GROUP_WRITEBACK \a, \bit, \down
     SLOW_TAIL
 .endm
 
@@ -558,16 +561,16 @@ fa_\name\()_end:
 .endm
 
 .macro LDR_A_BODY a, u0, u1
-    TRANSLATE w17, x22, 3
-    ldr     w\a, [x16, x17]
+    TRANSLATE w17, FA_READ_BIT, 3
+    ldr     w\a, [x23, x17]
     SLOW_TAIL
 .endm
 
 .macro JUMP_TABLE_BODY a, b, u0, u1, u2, u3
     ror     x17, x\b, x17
     add     w17, w\a, w17
-    TRANSLATE w17, x22, 3
-    ldr     w15, [x16, x17]
+    TRANSLATE w17, FA_READ_BIT, 3
+    ldr     w15, [x23, x17]
     ldr     w17, [x19, #4]
     lsr     w17, w17, #8
     b       fa_indirect
@@ -579,9 +582,9 @@ fa_\name\()_end:
     mov     w26, w17
     add     w17, w17, w\a, lsl #\shift
     lsr     w16, w17, #12
-    ldr     x16, [x22, x16, lsl #3]
-    cbz     x16, 9f
-    \insn   w15, [x16, x17]
+    ldrb    w16, [x22, x16]
+    tbz     w16, #FA_READ_BIT, 9f
+    \insn   w15, [x23, x17]
     ldr     w17, [x19, #8]
     add     w15, w26, w15, lsl #1
     orr     w15, w15, #1
@@ -590,8 +593,8 @@ fa_\name\()_end:
 .endm
 
 // sp, T and equal registers are not encodable.
-.macro SP_PAIR_BODY a, b, table, insn, down, u0
-    GROUP_WRITEBACK 13, \table, \down
+.macro SP_PAIR_BODY a, b, bit, insn, down, u0
+    GROUP_WRITEBACK 13, \bit, \down
     .if (\a == \b) || (\a == 13) || (\b == 13) || (\a == 15) || (\b == 15)
     brk     #1
     .else
@@ -770,22 +773,24 @@ fa_\name\()_end:
     .endif
 .endm
 
-// w26 = address. Leaves the page bias in x16 and the register index in x17. A doubleword only needs the alignment of a
+// w26 = address. Leaves the register index in x17. A doubleword only needs the alignment of a
 // word and must not cross a page.
-.macro VFP_TRANSLATE i, r, table
+.macro VFP_TRANSLATE i, r, bit
     lsr     w16, w26, #12
     lsr     w17, w17, #24
     .ifc \r, d
     add     w30, w26, #4
     eor     w30, w30, w26
     bfi     w30, w26, #0, #2
-    ldr     x16, [\table, x16, lsl #3]
+    ldrb    w16, [x22, x16]
     and     w30, w30, #0xfffff003
     .else
-    ldr     x16, [\table, x16, lsl #3]
+    ldrb    w16, [x22, x16]
     and     w30, w26, #3
     .endif
-    VFP_BRANCH_FAULT \i, cbz, x16
+    // The shared VFP fault labels can be out of TBZ range.
+    and     w16, w16, #(1 << \bit)
+    VFP_BRANCH_FAULT \i, cbz, w16
     VFP_BRANCH_FAULT \i, cbnz, w30
 .endm
 
@@ -797,22 +802,22 @@ fa_\name\()_end:
 
 .macro VFP_ELEMENT_L i, r, sh
     VFP_ADDRESS
-    VFP_TRANSLATE \i, \r, x22
-    ldr     \r\()0, [x16, x26]
+    VFP_TRANSLATE \i, \r, FA_READ_BIT
+    ldr     \r\()0, [x23, x26]
     VFP_STORE_D \r, \sh
 .endm
 
 .macro VFP_ELEMENT_S i, r, sh
     VFP_ADDRESS
-    VFP_TRANSLATE \i, \r, x23
+    VFP_TRANSLATE \i, \r, FA_WRITE_BIT
     ldr     \r\()0, [x25, x17, lsl #\sh]
-    str     \r\()0, [x16, x26]
+    str     \r\()0, [x23, x26]
 .endm
 
 .macro VFP_ELEMENT_SP i, r, sh
     VFP_ADDRESS
-    VFP_TRANSLATE \i, \r, x23
-    str     \r\()0, [x16, x26]
+    VFP_TRANSLATE \i, \r, FA_WRITE_BIT
+    str     \r\()0, [x23, x26]
 .endm
 
 // n or m is the value in v0: only the other operand is left to load, into v1.
@@ -993,8 +998,8 @@ fa_\name\()_end:
 .macro VFP_LOAD_BODY a, r, sh
     str     w\a, [x25, #(4 * \a)]
     add     w26, w\a, w17, sxth
-    VFP_TRANSLATE 0, \r, x22
-    ldr     \r\()0, [x16, x26]
+    VFP_TRANSLATE 0, \r, FA_READ_BIT
+    ldr     \r\()0, [x23, x26]
     VFP_STORE_D \r, \sh
     NEXT
 .endm
@@ -1002,9 +1007,9 @@ fa_\name\()_end:
 .macro VFP_STORE_BODY a, r, sh
     str     w\a, [x25, #(4 * \a)]
     add     w26, w\a, w17, sxth
-    VFP_TRANSLATE 0, \r, x23
+    VFP_TRANSLATE 0, \r, FA_WRITE_BIT
     ldr     \r\()0, [x25, x17, lsl #\sh]
-    str     \r\()0, [x16, x26]
+    str     \r\()0, [x23, x26]
     NEXT
 .endm
 
@@ -1023,8 +1028,8 @@ fa_\name\()_end:
     mov     w26, w17
     str     w17, [x25, #FA_CTX_LITERAL_BASE]
     ldr     w17, [x19, #12]
-    VFP_TRANSLATE 1, \r, x22
-    ldr     \r\()0, [x16, x26]
+    VFP_TRANSLATE 1, \r, FA_READ_BIT
+    ldr     \r\()0, [x23, x26]
     VFP_STORE_D \r, \sh
     NEXT_AFTER_SLOT
 .endm
@@ -1393,7 +1398,9 @@ SYMBOL(fastarm_arm64_run):
     stp     x27, x28, [sp, #80]
     mov     x25, x0
     adr     x20, fa_base
-    ldp     x22, x23, [x25, #FA_CTX_READ_TABLE]
+    ldr     x22, [x25, #FA_CTX_PERMISSIONS]
+    ldr     x23, [x25, #FA_CTX_DIRECT_BASE]
+    ldr     x23, [x23]
     ldr     x24, [x25, #FA_CTX_JUMP_CACHE]
     ldr     x19, [x25, #FA_CTX_IP]      // always a trace header
     ldr     w16, [x25, #FA_CTX_EXIT]    // is it in compact form?
@@ -1410,8 +1417,10 @@ fa_slow:
     mov     x1, x19
     bl      SYMBOL(fastarm_slow_exec)
     cbz     x0, 1f
+    ldr     x23, [x25, #FA_CTX_DIRECT_BASE]
     mov     x19, x0
     ldr     d0, [x25, #FA_CTX_VFP_RESULT]
+    ldr     x23, [x23]
     LOAD_GUEST
     NEXT
 1:  ldr     x27, [x25, #FA_CTX_VFP_ACTIVE]
@@ -1516,8 +1525,8 @@ fa_base:
     FAMILY1 TSTI0, TSTI0_BODY
     FAMILY1 SETC, SETC_BODY
     FAMILY1 HIGH, HIGH_BODY
-    FAMILY1 GROUP_R, GROUP_BODY, x22
-    FAMILY1 GROUP_W, GROUP_BODY, x23
+    FAMILY1 GROUP_R, GROUP_BODY, FA_READ_BIT
+    FAMILY1 GROUP_W, GROUP_BODY, FA_WRITE_BIT
     FAMILY1 LDR1, ONE, ldr
     FAMILY1 STR1, ONE, str
 
@@ -1569,22 +1578,22 @@ fa_base:
     FAMILY2 UBFX, FIELD, lsr
     FAMILY2 SBFX, FIELD, asr
 
-    FAMILY2 LDR_I, MEM_I, ldr, x22, 3
-    FAMILY2 LDRB_I, MEM_I, ldrb, x22, 0
-    FAMILY2 LDRH_I, MEM_I, ldrh, x22, 1
-    FAMILY2 LDRSB_I, MEM_I, ldrsb, x22, 0
-    FAMILY2 LDRSH_I, MEM_I, ldrsh, x22, 1
-    FAMILY2 STR_I, MEM_I, str, x23, 3
-    FAMILY2 STRB_I, MEM_I, strb, x23, 0
-    FAMILY2 STRH_I, MEM_I, strh, x23, 1
-    FAMILY2 LDR_POST, MEM_POST, ldr, x22, 3
-    FAMILY2 LDRB_POST, MEM_POST, ldrb, x22, 0
-    FAMILY2 STR_POST, MEM_POST, str, x23, 3
-    FAMILY2 STRB_POST, MEM_POST, strb, x23, 0
-    FAMILY2 LDR_PRE, MEM_PRE, ldr, x22, 3
-    FAMILY2 LDRB_PRE, MEM_PRE, ldrb, x22, 0
-    FAMILY2 STR_PRE, MEM_PRE, str, x23, 3
-    FAMILY2 STRB_PRE, MEM_PRE, strb, x23, 0
+    FAMILY2 LDR_I, MEM_I, ldr, FA_READ_BIT, 3
+    FAMILY2 LDRB_I, MEM_I, ldrb, FA_READ_BIT, 0
+    FAMILY2 LDRH_I, MEM_I, ldrh, FA_READ_BIT, 1
+    FAMILY2 LDRSB_I, MEM_I, ldrsb, FA_READ_BIT, 0
+    FAMILY2 LDRSH_I, MEM_I, ldrsh, FA_READ_BIT, 1
+    FAMILY2 STR_I, MEM_I, str, FA_WRITE_BIT, 3
+    FAMILY2 STRB_I, MEM_I, strb, FA_WRITE_BIT, 0
+    FAMILY2 STRH_I, MEM_I, strh, FA_WRITE_BIT, 1
+    FAMILY2 LDR_POST, MEM_POST, ldr, FA_READ_BIT, 3
+    FAMILY2 LDRB_POST, MEM_POST, ldrb, FA_READ_BIT, 0
+    FAMILY2 STR_POST, MEM_POST, str, FA_WRITE_BIT, 3
+    FAMILY2 STRB_POST, MEM_POST, strb, FA_WRITE_BIT, 0
+    FAMILY2 LDR_PRE, MEM_PRE, ldr, FA_READ_BIT, 3
+    FAMILY2 LDRB_PRE, MEM_PRE, ldrb, FA_READ_BIT, 0
+    FAMILY2 STR_PRE, MEM_PRE, str, FA_WRITE_BIT, 3
+    FAMILY2 STRB_PRE, MEM_PRE, strb, FA_WRITE_BIT, 0
     FAMILY2 LDP, PAIR, ldp
     FAMILY2 STP, PAIR, stp
 
@@ -1622,11 +1631,11 @@ fa_MOVCC_end:
     FAMILY1 TBB, TABLE_BRANCH_BODY, ldrb, 0
     FAMILY1 TBH, TABLE_BRANCH_BODY, ldrh, 1
     FAMILY2 JUMP_TABLE, JUMP_TABLE_BODY
-    FAMILY2 PUSH2, SP_PAIR_BODY, x23, stp, 1
-    FAMILY2 POP2, SP_PAIR_BODY, x22, ldp, 0
-    FAMILY1 GROUP_LDMIA, GROUP_WRITEBACK_BODY, x22, 0
-    FAMILY1 GROUP_STMIA, GROUP_WRITEBACK_BODY, x23, 0
-    FAMILY1 GROUP_STMDB, GROUP_WRITEBACK_BODY, x23, 1
+    FAMILY2 PUSH2, SP_PAIR_BODY, FA_WRITE_BIT, stp, 1
+    FAMILY2 POP2, SP_PAIR_BODY, FA_READ_BIT, ldp, 0
+    FAMILY1 GROUP_LDMIA, GROUP_WRITEBACK_BODY, FA_READ_BIT, 0
+    FAMILY1 GROUP_STMIA, GROUP_WRITEBACK_BODY, FA_WRITE_BIT, 0
+    FAMILY1 GROUP_STMDB, GROUP_WRITEBACK_BODY, FA_WRITE_BIT, 1
     FAMILY_ACC CMPI_BCC, CMPI_BCC_BODY, BCC_BODY
     FAMILY_ACC SUBSI_BCC, SUBSI_BCC_BODY, BCC_BODY
     FAMILY_ACC TSTI_BCC, TSTI_BCC_BODY, TAKE_BRANCH

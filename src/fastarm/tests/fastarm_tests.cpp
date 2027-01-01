@@ -55,9 +55,9 @@ std::string Hex(std::uint32_t value) {
 constexpr std::size_t kCodeSize = 0x4000;
 
 struct Pages {
-    explicit Pages(std::size_t bytes) : storage(AllocatePages(bytes)), data(storage.get()), size(bytes) {}
+    Pages(PageArena& arena, std::uint32_t address, std::size_t bytes)
+        : data(arena.Allocate(GuestAddress{address}, bytes)), size(bytes) {}
 
-    PageBuffer storage;
     std::uint8_t* data;
     std::size_t size;
 };
@@ -65,10 +65,10 @@ struct Pages {
 struct Machine {
     explicit Machine(Backend backend, Host* host = nullptr, std::uint32_t code_cache_ops = 1U << 20)
         : cpu(memory, host, {.backend = backend, .code_cache_ops = code_cache_ops, .profile_interval = 20}) {
+        memory.SetDirectBase(arena.Base());
         Check(memory.Map(GuestAddress{kCodeBase}, code.data, code.size,
                          Permission::Read | Permission::Write | Permission::Execute),
               "map code");
-        // Two separately allocated halves: the host pages of the middle boundary are not contiguous.
         Check(memory.Map(GuestAddress{kDataBase}, low.data, low.size, Permission::Read | Permission::Write), "map low");
         Check(memory.Map(GuestAddress{kDataBase + kDataSize / 2}, high.data, high.size,
                          Permission::Read | Permission::Write),
@@ -99,10 +99,11 @@ struct Machine {
         cpu.InvalidateCode(GuestAddress{kCodeBase + offset}, sizeof(unit));
     }
 
+    PageArena arena;
     AddressSpace memory;
-    Pages code{kCodeSize};
-    Pages low{kDataSize / 2};
-    Pages high{kDataSize / 2};
+    Pages code{arena, kCodeBase, kCodeSize};
+    Pages low{arena, kDataBase, kDataSize / 2};
+    Pages high{arena, kDataBase + kDataSize / 2, kDataSize / 2};
     Cpu cpu;
 };
 
@@ -1217,8 +1218,8 @@ void ContractTests(Backend backend) {
     {  // a 32-bit instruction over a page boundary, with and without its second half
         Machine machine(backend);
         auto& state = machine.cpu.State();
-        Pages pages(0x2000);
         constexpr std::uint32_t kPage = 0x30000000;
+        Pages pages(machine.arena, kPage, 0x2000);
         const std::uint16_t code[] = {0x2101, 0xBF08, 0xF04F, 0x0205, 0xDF00};  // movs; it eq; mov.w r2, #5; svc
         std::memcpy(pages.data + 0x1000 - 6, code, sizeof(code));
         for (const bool mapped : {false, true}) {
@@ -1283,8 +1284,8 @@ void ContractTests(Backend backend) {
             for (const std::uint32_t store :
                  {0xE8A20003U, 0xE8A20013U, 0xE1C200F0U}) {  // stmia r2!, {r0, r1(, r4)}; strd
                 Machine machine(backend, host);
-                Pages page(0x4000);
                 constexpr std::uint32_t kEnd = 0x40000000;  // the hook accepts only the word here
+                Pages page(machine.arena, kEnd - 0x4000, 0x4000);
                 Check(machine.memory.Map(GuestAddress{kEnd - 0x4000}, page.data, page.size,
                                          Permission::Read | Permission::Write),
                       "map store page");
@@ -1340,7 +1341,9 @@ void ContractTests(Backend backend) {
     }
     if (backend != Backend::Reference) {  // a fault when the arena is full must not leave stale indirect-branch entries
         AddressSpace memory;
-        Pages code(0x4000);
+        PageArena arena;
+        memory.SetDirectBase(arena.Base());
+        Pages code(arena, kCodeBase, 0x4000);
         Check(memory.Map(GuestAddress{kCodeBase}, code.data, code.size, Permission::Read | Permission::Execute),
               "map stale code");
         constexpr std::uint32_t kFirst = 2048;
@@ -1384,7 +1387,9 @@ void ContractTests(Backend backend) {
     {  // arena flush while running: many traces in a minimal cache
         AddressSpace memory;
         constexpr std::uint32_t kFunctions = 4096;
-        Pages code(kFunctions * 8 + 0x1000);
+        PageArena arena;
+        memory.SetDirectBase(arena.Base());
+        Pages code(arena, kCodeBase, kFunctions * 8 + 0x1000);
         Check(memory.Map(GuestAddress{kCodeBase}, code.data, code.size, Permission::Read | Permission::Execute),
               "map arena code");
         std::vector<std::uint32_t> words;

@@ -45,6 +45,10 @@ public:
 
     AddressSpace();
 
+    // Optional host address of guest zero for arm64 data accesses. Set only with all CPUs quiescent.
+    // Changing it clears direct permissions, not the offset tables. Republish pages to enable the fast path.
+    void SetDirectBase(void* host) noexcept;
+
     // Guest address, host pointer and size must be page aligned; returns false otherwise or when the range wraps.
     [[nodiscard]] bool Map(GuestAddress guest, void* host, std::size_t size, Permission permission);
     [[nodiscard]] bool Unmap(GuestAddress guest, std::size_t size);
@@ -58,11 +62,13 @@ public:
     [[nodiscard]] bool Fetch(std::uint32_t pc, std::uint32_t& instruction) const noexcept override;
 
     // For embedders with a separate InstructionSource and their own range invalidation.
-    // Called only while all CPUs are quiescent. Null pointers force the slow path.
+    // Called only while all CPUs are quiescent.
+    // Null pointers leave the corresponding access to the slow path and the Host.
+    // Each non-null page updates its offset and enables direct access only at the configured base.
     // Does not advance Generation: the embedder must invalidate code and clear reservations.
     void SetDataPage(GuestAddress guest, const void* read, void* write) noexcept;
 
-    // Incremented by every mapping change; each Cpu drops its translations when it sees a new value.
+    // Incremented by Map and Unmap; each Cpu drops its translations when it sees a new value.
     [[nodiscard]] std::uint64_t Generation() const noexcept { return generation_; }
 
 private:
@@ -80,9 +86,13 @@ private:
 
     bool Update(GuestAddress guest, std::uint8_t* host, std::size_t size, Permission permission);
 
+    void PublishData(std::size_t page, std::uintptr_t read, std::uintptr_t write) noexcept;
+
     std::unique_ptr<std::uintptr_t[], Free> read_;
     std::unique_ptr<std::uintptr_t[], Free> write_;
     std::unique_ptr<std::uint8_t[], Free> executable_;
+    std::unique_ptr<std::uint8_t[], Free> permissions_;
+    std::uintptr_t direct_base_ = 0;
     std::uint64_t generation_ = 1;
 };
 

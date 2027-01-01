@@ -3,6 +3,7 @@
 // Layout shared by the C++ and assembly kernels. Offsets are checked by static_assert below.
 #define FA_MONITOR_BITS 12
 #define FA_CTX_REGS 0
+#define FA_CTX_GROUP_BASE 64
 #define FA_CTX_NZCV 72
 #define FA_CTX_EXIT 76
 #define FA_CTX_BUDGET 80
@@ -91,7 +92,7 @@ struct Reservation {
 
 struct Context {
     std::uint32_t regs[16];  // [15] has the format of Decoded::pc; in compact traces it is T
-    std::uint32_t reserved[2];
+    std::uintptr_t group_base;  // x64 JIT scratch: checked host pointer, valid only inside a transfer group
     std::uint32_t nzcv;   // full CPSR except T; ITSTATE is zero inside the kernels, which only touch bits 31:28
     std::uint32_t exit;   // set by the kernel; on entry, whether the trace at ip is in compact form
     std::int64_t budget;  // remaining instructions; a trace may overshoot by at most its length
@@ -138,6 +139,7 @@ static_assert(offsetof(Context, exclusive) + offsetof(Reservation, value) == FA_
 static_assert(offsetof(Context, exclusive) + offsetof(Reservation, address) == FA_CTX_ADDRESS);
 static_assert(offsetof(Context, exclusive) + offsetof(Reservation, size) == FA_CTX_SIZE);
 static_assert(offsetof(Context, regs) == FA_CTX_REGS);
+static_assert(offsetof(Context, group_base) == FA_CTX_GROUP_BASE && sizeof(Context::group_base) == 8);
 static_assert(offsetof(Context, conditions) == FA_CTX_CONDITIONS);
 static_assert(offsetof(Context, permissions) == FA_CTX_PERMISSIONS);
 static_assert(offsetof(Context, direct_base) == FA_CTX_DIRECT_BASE);

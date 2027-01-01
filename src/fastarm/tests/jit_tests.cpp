@@ -1122,7 +1122,8 @@ void SharedPageChecks() {
 
     Image a, b, c;
     Remap ha(a), hb(b), hc(c);
-    auto code = AllocateCode(1 << 18);
+    // Each cache region must accommodate a maximum-size trace to enable grouped checks.
+    auto code = AllocateCode(kX64 ? 1 << 19 : 1 << 18);
     JitCache cache(b.memory, *code);
     JitCpu jit(cache, &hb);
     Cpu ref(a.memory, &ha, {.backend = Backend::Reference});
@@ -1176,15 +1177,19 @@ void SharedPageChecks() {
                 Check(Same(expected, interpreted) && ref.State().regs == interpreter.State().regs &&
                           ref.State().cpsr == interpreter.State().cpsr && a.data == c.data,
                       "interpreter page check state and effects");
-                if (!kX64 && !pass && direct && (mapping == Split || mapping == Alias || offset == page - 4))
-                    Check(jit.Stats().traces == before.traces + 2, "missing grouped check and individual retry");
-                if (!kX64 && pass && direct) {
-                    // One SVC or fault, plus each transfer whose backing is outside the reservation at this address.
-                    const unsigned exits = mapping == Alias ? 4 : mapping == Split ? 2 : 1;
+                if (!pass && direct && mapping != ReadOnly) {
+                    const bool retry = mapping == Split || offset == page - 4 || (!kX64 && mapping == Alias);
+                    Check(jit.Stats().traces == before.traces + 1 + retry, "unexpected grouped check retry count");
+                }
+                if (pass && direct) {
+                    // x64 bias tables can address both aliases directly after any retry.
+                    const unsigned exits = kX64 ? 1 : mapping == Alias ? 4 : mapping == Split ? 2 : 1;
                     Check(jit.Stats().slow_executions == before.slow_executions + exits &&
                               jit.Stats().traces == before.traces,
                           "unexpected JIT page fallback");
-                    Check(interpreter.Stats().slow_executions == slow + exits, "unexpected interpreter page fallback");
+                    if (!kX64)
+                        Check(interpreter.Stats().slow_executions == slow + exits,
+                              "unexpected interpreter page fallback");
                 }
             }
         };
@@ -1193,6 +1198,8 @@ void SharedPageChecks() {
         Check(b.data[page / 4 - 1] == 0x11223344 && jit.State().regs[0] == kDataBase + page - 4,
               "shared page check writeback before fault");
         run({0xE5801000, 0xE5902004}, {0x6001, 0x6842}, page - 4, Normal, false, true);
+        // The strictest alignment belongs to the word, not the lowest byte.
+        run({0xE5C01000, 0xE5902003}, {0x7001, 0xF8D0, 0x2003}, page - 7, Normal, false, true);
         run({0xE5801000, 0xE5902004}, {0x6001, 0x6842}, page - 6, Missing, true);
         run({0xE5C01000, 0xE5902000}, {0x7001, 0x6802}, page - 2);
         // Post-index, then subtract four and read back the value just stored.

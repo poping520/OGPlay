@@ -18,6 +18,10 @@
 #include <string>
 #include <thread>
 
+#if defined(_M_X64) || defined(__x86_64__)
+#include <xmmintrin.h>
+#endif
+
 #if FASTARM_HAS_ARM64_KERNEL
 extern "C" const std::uint32_t fastarm_arm64_families[][2];
 #endif
@@ -576,8 +580,50 @@ void NeonTests(Backend backend) {
               r[3] == 0x00400091 && fp.fpscr == r[3],
           name + "standard mode and host restoration");
 
+#if defined(_M_X64) || defined(__x86_64__)
+    for (const unsigned mode : {0x00400000U, 0x01400000U}) {
+        fp = {};
+        fp.fpscr = mode;  // round up, with and without FZ
+        fp.regs[0] = fp.regs[4] = 0x3F800000;
+        fp.regs[8] = 0x33800000;
+        fp.regs[6] = 0x7F800001;  // outside D2
+        const auto before = m.cpu.Stats().slow_executions;
+        const auto host = _mm_getcsr();
+        _mm_setcsr(0xBF81);  // round down, FTZ, invalid flag
+        // Scalar divide by zero, NEON add at half an ulp, VMRS, scalar add at half an ulp.
+        result = run({0xEE801A20, 0xF2020D04, 0xEEF13A10, 0xEE321A04, 0xEF000000});
+        const auto after = _mm_getcsr();
+        _mm_setcsr(host);
+        Check(result.executed == 5 && after == 0xBF81 && fp.regs[0] == 0x3F800000 && fp.regs[2] == 0x3F800001 &&
+                  r[3] == (mode | 0x12) && fp.fpscr == r[3],
+              name + "scalar and D rounding, cumulative flags and host MXCSR");
+        if (backend != Backend::Reference)
+            Check(m.cpu.Stats().slow_executions == before + 1 + (mode >> 24 ? 2 : 0),
+                  name + "only SVC and FZ scalars replay");
+    }
+    fp = {};
+    fp.regs[0] = 0x3F800000;
+    fp.regs[4] = fp.regs[8] = 0x00800000;
+    // VDIV sets DZC. VMLA flushes FLT_MIN squared to zero with UFC, without the trial multiply's IXC.
+    result = run({0xEE801A20, 0xF2020D54, 0xEEF13A10, 0xEF000000});
+    Check(result.executed == 4 && fp.regs[0] == 0x3F800000 && r[3] == 0xA && fp.fpscr == r[3],
+          name + "rollback of flushed intermediate product");
+#endif
+
     for (unsigned i = 0; i < 24; i++)
         m.low.data[i] = static_cast<std::uint8_t>(i + 1);
+#if defined(_M_X64) || defined(__x86_64__)
+    // VLD1 with a register increment and no alignment qualifier, VST1 with 64-bit alignment and post-increment.
+    r[0] = kDataBase + 1;
+    r[1] = kDataBase + 96;
+    r[2] = 12;
+    const auto slow = m.cpu.Stats().slow_executions;
+    result = run({0xF4200A82, 0xF4010A5D, 0xEF000000});
+    Check(result.executed == 3 && r[0] == kDataBase + 13 && r[1] == kDataBase + 112 &&
+              !std::memcmp(m.low.data + 1, m.low.data + 96, 16) &&
+              (backend == Backend::Reference || m.cpu.Stats().slow_executions == slow + 1),
+          name + "direct unaligned VLD1 and aligned VST1");
+#endif
     r[0] = kDataBase;
     r[1] = kDataBase + 64;
     result = run({0xF420044D, 0xF401044D, 0xEF000000});

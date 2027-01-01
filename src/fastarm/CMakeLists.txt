@@ -62,6 +62,11 @@ add_library(fastarm STATIC
     src/interpreter/translator.cpp)
 target_include_directories(fastarm PRIVATE src src/interpreter)
 target_link_libraries(fastarm PUBLIC fastarm_core)
+if(MSVC AND _fastarm_arch MATCHES "^(x64|AMD64|amd64|x86_64)$")
+    # Every op passes through the one dispatch of the switch. On Intel CPUs before Ice Lake a jump across a 32-byte
+    # boundary is not cached there, and with it all guest code is up to a quarter slower, depending on the layout.
+    set_source_files_properties(src/interpreter/kernel_goto.cpp PROPERTIES COMPILE_OPTIONS /QIntel-jcc-erratum)
+endif()
 if(_fastarm_arm64)
     target_sources(fastarm PRIVATE src/interpreter/kernel_arm64.S src/interpreter/kernel_arm64.cpp)
     set(_fastarm_kernel_inputs src/context.h)

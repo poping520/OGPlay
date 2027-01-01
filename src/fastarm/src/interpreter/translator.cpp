@@ -792,6 +792,36 @@ private:
         const unsigned rt = Bits(w, 15, 12), rn = Bits(w, 19, 16);
         const bool wide = Bit(w, 8);
         switch (insn.cls) {
+        case Class::NeonMemory: {
+            NeonTransfer t{};
+            if (DecodeNeonTransfer(w, t) && t.structures == 1 && !t.single) {
+                // Contiguous D registers. Keep the element width for atomic direct accesses.
+                Emit(Bit(w, 21) ? OpId::X_VLD1 : OpId::X_VST1, 2 * t.d, rn, w & 15,
+                     t.Size() | (t.bytes << 8) | ((t.alignment - 1) << 16));
+            } else
+                Emit(OpId::SLOW, 0, 0, 0);
+            break;
+        }
+        case Class::NeonData: {
+            using enum NeonOp;
+            const auto f = DecodeNeon(w);
+            switch (f.op) {
+            case FAdd:
+            case FSub:
+            case FMul:
+            case FMla:
+            case FMls:
+            case FMin:
+            case FMax:
+            case FAbs:
+            case FNeg:
+                Emit(Plus(f.scalar ? OpId::X_NEON_LANE_D : OpId::X_NEON_D, f.count == 4), 2 * f.d, 2 * f.n,
+                     2 * f.m + (f.scalar ? f.shift : 0), static_cast<unsigned>(f.op));
+                break;
+            default: Emit(OpId::SLOW, 0, 0, 0); break;
+            }
+            break;
+        }
         case Class::ThreadPointer: Emit(OpId::X_TLS, rt, 0, 0); break;
         case Class::Barrier: Emit(Bits(w, 7, 4) == 1 ? OpId::X_CLREX : OpId::X_BARRIER, 0, 0, 0); break;
         case Class::Exclusive:
@@ -839,7 +869,8 @@ private:
         const unsigned condition = Condition(insn);
         if (insn.cls == Class::Nop) return;
 #if defined(_M_X64) || defined(__x86_64__)
-        if (IsVfp(insn.cls) || (insn.cls >= Class::Exclusive && insn.cls <= Class::ThreadPointer)) {
+        if (IsVfp(insn.cls) || (insn.cls >= Class::Exclusive && insn.cls <= Class::NeonData) ||
+            insn.cls == Class::NeonMemory) {
             const auto skip = condition < 14 ? BeginSkip(condition) : 0;
             EmitCppExtension(insn);
             if (condition < 14) EndSkip(skip);

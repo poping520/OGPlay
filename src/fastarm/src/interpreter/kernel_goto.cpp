@@ -6,6 +6,13 @@
 #define FASTARM_USE_SWITCH 0
 #endif
 
+// Encode only produces ids with a handler, so the single dispatch of the switch needs no range check.
+#if defined(_MSC_VER) && !defined(__clang__)
+#define FASTARM_UNREACHABLE __assume(false)
+#else
+#define FASTARM_UNREACHABLE __builtin_unreachable()
+#endif
+
 // Both dispatchers use the same op numbers, labels and handler bodies.
 namespace fastarm {
 namespace {
@@ -79,7 +86,7 @@ dispatch:
     case DispatchId(OpId::name): GO(name);
 #include "cpp_ops.def"
 #undef FASTARM_CPP_OP
-    default: std::abort();
+    default: FASTARM_UNREACHABLE;
     }
 #endif
 #include "kernel_cpp.inc"

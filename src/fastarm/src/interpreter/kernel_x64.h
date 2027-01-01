@@ -3,6 +3,7 @@
 #include "direct_memory.h"
 #include "fastarm/address_space.h"
 #include "hook_scope.h"
+#include "neon.h"
 
 #include <cstring>
 #include <emmintrin.h>
@@ -15,13 +16,17 @@ namespace fastarm::cpp_kernel {
 #define FASTARM_NOINLINE [[gnu::noinline]]
 #endif
 
-// Same scalar mode as HookScope::EnterGuest. Only the first operation after a return to the host pays for the switch.
-FASTARM_NOINLINE inline bool EnterScalar(Context& ctx) {
-    if (ctx.vfp.fpscr & (1U << 24)) return false;
-    ctx.host_fpcr = _mm_getcsr();
-    const unsigned mode = ctx.vfp.fpscr >> 22 & 3;
-    _mm_setcsr(0x1F80 | ((mode & 1) << 14) | ((mode & 2) << 12));
-    ctx.vfp_active = mode == 0 ? 3 : 1;
+inline constexpr unsigned kScalar = 1, kNeon = 2;
+
+// Only the first switch saves the host. Both guest modes accumulate exceptions in the same MXCSR bits.
+FASTARM_NOINLINE inline bool EnterFp(Context& ctx, unsigned requested) {
+    const unsigned control = ctx.vfp.fpscr >> 22 & 7;  // FZ:RMode
+    if (requested == kScalar && (control & 4)) return false;
+    const auto csr = _mm_getcsr();
+    if (!ctx.vfp_active) ctx.host_fpcr = csr;
+    const unsigned mode = requested == kScalar ? control : 0;
+    _mm_setcsr(0x1F80 | ((mode & 1) << 14) | ((mode & 2) << 12) | (ctx.vfp_active ? csr & 0x3F : 0));
+    ctx.vfp_active = control == 0 ? kScalar | kNeon : requested;
     return true;
 }
 
@@ -76,6 +81,128 @@ FASTARM_NOINLINE inline bool StoreExclusive(Context& ctx, std::uint32_t address,
     }
     r.size = 0;
     status = !stored;
+    return true;
+}
+
+template <bool load, class Unit>
+void TransferUnits(std::uint8_t* file, std::uintptr_t host, unsigned size) {
+    for (unsigned i = 0; i < size; i += sizeof(Unit)) {
+        if constexpr (load) {
+            const auto value = LoadAligned<Unit>(host + i);
+            std::memcpy(file + i, &value, sizeof(value));
+        } else {
+            Unit value;
+            std::memcpy(&value, file + i, sizeof(value));
+            StoreAligned(host + i, value);
+        }
+    }
+}
+
+template <bool load>
+FASTARM_NOINLINE bool TransferNeon(Context& ctx, unsigned d, unsigned rn, unsigned rm, unsigned imm) {
+    const unsigned size = imm & 255, bytes = (imm >> 8) & 255;
+    const auto address = ctx.regs[rn];
+    if (address & (imm >> 16)) return false;
+    if ((address & (AddressSpace::kPageSize - 1)) > AddressSpace::kPageSize - size) return false;
+    const auto bias = (load ? ctx.read_table : ctx.write_table)[address >> AddressSpace::kPageBits];
+    if (!bias) return false;
+
+    // Match the reference transfer unit, including byte accesses for unaligned elements.
+    auto* file = reinterpret_cast<std::uint8_t*>(ctx.vfp.regs.data() + d);
+    if (bytes >= 4 && !(address & 3))
+        TransferUnits<load, std::uint32_t>(file, bias + address, size);
+    else if (bytes == 2 && !(address & 1))
+        TransferUnits<load, std::uint16_t>(file, bias + address, size);
+    else
+        TransferUnits<load, std::uint8_t>(file, bias + address, size);
+    if (rm != 15) ctx.regs[rn] = address + (rm == 13 ? size : ctx.regs[rm]);
+    return true;
+}
+
+template <bool q>
+__m128 LoadNeon(const std::uint32_t* file) {
+    if constexpr (q) return _mm_castsi128_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(file)));
+    // Repeat the D lanes even for vector-by-scalar operations (zero padding could multiply zero by infinity).
+    const auto lo = _mm_castsi128_ps(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(file)));
+    return _mm_movelh_ps(lo, lo);
+}
+
+inline __m128i TwiceMagnitude(__m128 x) {
+    return _mm_slli_epi32(_mm_castps_si128(x), 1);
+}
+
+inline __m128i DenormalMask(__m128 x) {
+    // Bias the unsigned interval 0 < 2*abs(bits) < 2*FLT_MIN to the top of the signed range.
+    const auto bias = _mm_set1_epi32(0x7F000000);
+    return _mm_cmpgt_epi32(_mm_add_epi32(TwiceMagnitude(x), bias), bias);
+}
+
+inline __m128i NanMask(__m128 x) {
+    const auto magnitude = _mm_and_si128(_mm_castps_si128(x), _mm_set1_epi32(0x7FFFFFFF));
+    return _mm_cmpgt_epi32(magnitude, _mm_set1_epi32(0x7F800000));
+}
+
+template <bool product = false>
+bool ReplayNeon(__m128 result, __m128 x = _mm_setzero_ps(), __m128 y = _mm_setzero_ps()) {
+    // As in the x64 JIT, rotate NaNs and magnitudes <= FLT_MIN into one signed range.
+    const auto magnitude = TwiceMagnitude(result);
+    const auto suspect =
+        _mm_cmpgt_epi32(_mm_add_epi32(magnitude, _mm_set1_epi32(0x7EFFFFFE)), _mm_set1_epi32(0x7DFFFFFE));
+    if (!_mm_movemask_epi8(suspect)) return false;
+    const auto zero = _mm_setzero_si128();
+    auto valid = _mm_cmpeq_epi32(magnitude, zero);
+    if constexpr (product) {
+        const auto zero_factor =
+            _mm_or_si128(_mm_cmpeq_epi32(TwiceMagnitude(x), zero), _mm_cmpeq_epi32(TwiceMagnitude(y), zero));
+        valid = _mm_and_si128(valid, zero_factor);
+    }
+    return _mm_movemask_epi8(_mm_andnot_si128(valid, suspect)) != 0;
+}
+
+template <bool q, bool scalar>
+FASTARM_NOINLINE bool NeonArithmetic(Context& ctx, unsigned d, unsigned n, unsigned m, NeonOp op) {
+    using enum NeonOp;
+    auto* file = ctx.vfp.regs.data();
+    __m128 y;
+    if constexpr (scalar)
+        y = _mm_castsi128_ps(_mm_set1_epi32(static_cast<int>(file[m])));
+    else
+        y = LoadNeon<q>(file + m);
+    __m128 result;
+    if (!scalar && (op == FAbs || op == FNeg)) {
+        const auto sign = _mm_set1_ps(-0.0F);
+        result = op == FAbs ? _mm_andnot_ps(sign, y) : _mm_xor_ps(sign, y);
+    } else {
+        if (!(ctx.vfp_active & kNeon)) EnterFp(ctx, kNeon);
+        const auto x = LoadNeon<q>(file + n);
+        if (_mm_movemask_epi8(_mm_or_si128(DenormalMask(x), DenormalMask(y)))) return false;
+        if (!scalar && (op == FMin || op == FMax)) {
+            // Compare bits before MINPS/MAXPS, which would signal invalid even for quiet NaNs.
+            if (_mm_movemask_epi8(_mm_or_si128(NanMask(x), NanMask(y)))) return false;
+            result = op == FMin ? _mm_or_ps(_mm_min_ps(x, y), _mm_min_ps(y, x))
+                                : _mm_and_ps(_mm_max_ps(x, y), _mm_max_ps(y, x));
+        } else if (!scalar && (op == FAdd || op == FSub)) {
+            result = op == FAdd ? _mm_add_ps(x, y) : _mm_sub_ps(x, y);
+            if (ReplayNeon(result)) return false;
+        } else {
+            const auto acc = op == FMul ? _mm_setzero_ps() : LoadNeon<q>(file + d);
+            if (op != FMul && _mm_movemask_epi8(DenormalMask(acc))) return false;
+            // A flushed product can set IXC on x86 alone. Undo the trial before replaying either stage.
+            const auto saved = _mm_getcsr();
+            const auto product = _mm_mul_ps(x, y);
+            bool replay = ReplayNeon<true>(product, x, y);
+            result = product;
+            if (!replay && op != FMul) {
+                result = op == FMla ? _mm_add_ps(acc, product) : _mm_sub_ps(acc, product);
+                replay = ReplayNeon(result);
+            }
+            if (replay) {
+                _mm_setcsr(saved);
+                return false;
+            }
+        }
+    }
+    std::memcpy(file + d, &result, q ? 16 : 8);
     return true;
 }
 

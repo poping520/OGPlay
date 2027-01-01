@@ -388,7 +388,7 @@ FP_TRANSFER(X_STR_D, write_table, true, WRITE_WORD)
 
 // A slow instruction or a callback may have restored the host environment since the previous op.
 #define SCALAR_ENV                                                                                                     \
-    if (!ctx->vfp_active && !EnterScalar(*ctx)) [[unlikely]]                                                           \
+    if (!(ctx->vfp_active & kScalar) && !EnterFp(*ctx, kScalar)) [[unlikely]]                                          \
     GO(SLOW)
 
 #define SCALAR(name, F, expression, replay)                                                                            \
@@ -493,4 +493,28 @@ SIMPLE(X_IMM_D, FP(OP_A) = 0; FP(OP_A + 1) = OP_IMM)
 #undef ACCUMULATE
 #undef SCALAR_ENV
 #undef FP
+
+HANDLER(X_VLD1) {
+    if (!TransferNeon<true>(*ctx, OP_A, OP_B, OP_C, OP_IMM)) [[unlikely]]
+        GO(SLOW);
+    NEXT;
+}
+
+HANDLER(X_VST1) {
+    if (!TransferNeon<false>(*ctx, OP_A, OP_B, OP_C, OP_IMM)) [[unlikely]]
+        GO(SLOW);
+    NEXT;
+}
+
+#define NEON_ARITHMETIC(name, q, scalar)                                                                               \
+    HANDLER(name) {                                                                                                    \
+        if (!NeonArithmetic<q, scalar>(*ctx, OP_A, OP_B, OP_C, static_cast<NeonOp>(OP_IMM))) [[unlikely]]              \
+            GO(SLOW);                                                                                                  \
+        NEXT;                                                                                                          \
+    }
+NEON_ARITHMETIC(X_NEON_D, false, false)
+NEON_ARITHMETIC(X_NEON_Q, true, false)
+NEON_ARITHMETIC(X_NEON_LANE_D, false, true)
+NEON_ARITHMETIC(X_NEON_LANE_Q, true, true)
+#undef NEON_ARITHMETIC
 #endif

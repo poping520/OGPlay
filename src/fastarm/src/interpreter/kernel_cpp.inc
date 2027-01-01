@@ -319,3 +319,178 @@ HANDLER(SLOW) {
     UnpackFlags(ctx->nzcv, n, z, c, v);
     NEXT;
 }
+
+#if defined(_M_X64) || defined(__x86_64__)
+HANDLER(X_LDREX) {
+    if (!LoadExclusive(*ctx, RB + OP_IMM, RA)) [[unlikely]]
+        GO(SLOW);
+    NEXT;
+}
+
+HANDLER(X_STREX) {
+    if (!StoreExclusive(*ctx, RB + OP_IMM, RC, RA)) [[unlikely]]
+        GO(SLOW);
+    NEXT;
+}
+
+SIMPLE(X_CLREX, ctx->exclusive.size = 0)
+SIMPLE(X_BARRIER, std::atomic_thread_fence(std::memory_order_seq_cst))
+SIMPLE(X_TLS, RA = ctx->state.thread_pointer)
+SIMPLE(X_FLAGS, UnpackFlags(ctx->fpscr_nzcv, n, z, c, v))
+SIMPLE(X_VMRS, RA = ReadFpscr(*ctx))
+
+HANDLER(X_VMSR) {
+    if (RA & kFpscrLength) [[unlikely]]
+        GO(SLOW);
+    WriteFpscr(*ctx, RA);
+    NEXT;
+}
+
+#define FP(index) ctx->vfp.regs[index]
+SIMPLE(X_GET, RA = FP(OP_B))
+SIMPLE(X_PUT, FP(OP_B) = RA)
+SIMPLE(X_GET2, RA = FP(OP_B); RC = FP(OP_B + 1))
+SIMPLE(X_PUT2, FP(OP_B) = RA; FP(OP_B + 1) = RC)
+
+// GROUP_R/W checked the entire block. Writeback, if any, follows this op.
+HANDLER(X_LDM) {
+    for (unsigned i = 0; i < OP_B; ++i)
+        FP(OP_A + i) = LoadAligned<GuestWord>(ctx->temp + 4 * i);
+    NEXT;
+}
+
+HANDLER(X_STM) {
+    for (unsigned i = 0; i < OP_B; ++i)
+        StoreAligned<GuestWord>(ctx->temp + 4 * i, FP(OP_A + i));
+    NEXT;
+}
+
+#define FP_TRANSFER(name, table, wide, transfer)                                                                       \
+    HANDLER(name) {                                                                                                    \
+        const std::uint32_t address = RB + OP_IMM;                                                                     \
+        const auto bias = ctx->table[address >> AddressSpace::kPageBits];                                              \
+        if (!bias || (address & 3) ||                                                                                  \
+            (wide && (address & (AddressSpace::kPageSize - 1)) > AddressSpace::kPageSize - 8)) [[unlikely]]            \
+            GO(SLOW);                                                                                                  \
+        transfer(0);                                                                                                   \
+        if constexpr (wide) transfer(1);                                                                               \
+        NEXT;                                                                                                          \
+    }
+#define READ_WORD(i) FP(OP_A + i) = LoadAligned<GuestWord>(bias + address + 4 * i)
+#define WRITE_WORD(i) StoreAligned<GuestWord>(bias + address + 4 * i, FP(OP_A + i))
+FP_TRANSFER(X_LDR_S, read_table, false, READ_WORD)
+FP_TRANSFER(X_LDR_D, read_table, true, READ_WORD)
+FP_TRANSFER(X_STR_S, write_table, false, WRITE_WORD)
+FP_TRANSFER(X_STR_D, write_table, true, WRITE_WORD)
+#undef READ_WORD
+#undef WRITE_WORD
+#undef FP_TRANSFER
+
+// A slow instruction or a callback may have restored the host environment since the previous op.
+#define SCALAR_ENV                                                                                                     \
+    if (!ctx->vfp_active && !EnterScalar(*ctx)) [[unlikely]]                                                           \
+    GO(SLOW)
+
+#define SCALAR(name, F, expression, replay)                                                                            \
+    HANDLER(name) {                                                                                                    \
+        SCALAR_ENV;                                                                                                    \
+        const auto bits = F::Raw(expression);                                                                          \
+        if (replay<F>(bits)) [[unlikely]]                                                                              \
+            GO(SLOW);                                                                                                  \
+        F::Write(&FP(OP_A), bits);                                                                                     \
+        NEXT;                                                                                                          \
+    }
+
+#define FP_BINARY(name, op, replay)                                                                                    \
+    SCALAR(name##_S, Single, Single::op(Single::Load(&FP(OP_B)), Single::Load(&FP(OP_C))), replay)                     \
+    SCALAR(name##_D, Double, Double::op(Double::Load(&FP(OP_B)), Double::Load(&FP(OP_C))), replay)
+
+FP_BINARY(X_ADD, Add, IsNan)
+FP_BINARY(X_SUB, Sub, IsNan)
+FP_BINARY(X_MUL, Mul, ReplayRounded)
+FP_BINARY(X_DIV, Div, ReplayRounded)
+SCALAR(X_SQRT_S, Single, Single::Sqrt(Single::Load(&FP(OP_C))), IsNan)
+SCALAR(X_SQRT_D, Double, Double::Sqrt(Double::Load(&FP(OP_C))), IsNan)
+SCALAR(X_TO_SINGLE, Single, _mm_cvtsd_ss(_mm_setzero_ps(), Double::Load(&FP(OP_C))), ReplayRounded)
+SCALAR(X_TO_DOUBLE, Double, _mm_cvtss_sd(_mm_setzero_pd(), Single::Load(&FP(OP_C))), IsNan)
+#undef FP_BINARY
+#undef SCALAR
+
+// The product has its own rounding and exception check before the second operation.
+#define ACCUMULATE(name, F, expression)                                                                                \
+    HANDLER(name) {                                                                                                    \
+        SCALAR_ENV;                                                                                                    \
+        const auto product = F::Mul(F::Load(&FP(OP_B)), F::Load(&FP(OP_C)));                                           \
+        if (ReplayRounded<F>(F::Raw(product))) [[unlikely]]                                                            \
+            GO(SLOW);                                                                                                  \
+        const auto bits = F::Raw(expression);                                                                          \
+        if (IsNan<F>(bits)) [[unlikely]]                                                                               \
+            GO(SLOW);                                                                                                  \
+        F::Write(&FP(OP_A), bits);                                                                                     \
+        NEXT;                                                                                                          \
+    }
+
+#define COMPARE(name, F, rhs)                                                                                          \
+    HANDLER(name) {                                                                                                    \
+        SCALAR_ENV;                                                                                                    \
+        const auto x = F::Load(&FP(OP_A));                                                                             \
+        const auto y = rhs;                                                                                            \
+        if (F::Unordered(x, y)) [[unlikely]] {                                                                         \
+            /* CMPUNORD raises invalid for signalling NaNs. VCMPE also raises it for quiet NaNs. */                    \
+            if (OP_B) _mm_setcsr(_mm_getcsr() | 1);                                                                    \
+            ctx->fpscr_nzcv = 0x30000000;                                                                              \
+        } else {                                                                                                       \
+            ctx->fpscr_nzcv = F::Equal(x, y) ? 0x60000000 : F::Less(x, y) ? 0x80000000 : 0x20000000;                   \
+        }                                                                                                              \
+        NEXT;                                                                                                          \
+    }
+
+#define SCALAR_OPS(F, suffix, zero)                                                                                    \
+    ACCUMULATE(X_MLA_##suffix, F, F::Add(F::Load(&FP(OP_A)), product))                                                 \
+    ACCUMULATE(X_MLS_##suffix, F, F::Sub(F::Load(&FP(OP_A)), product))                                                 \
+    ACCUMULATE(X_NMLA_##suffix, F, F::Sub(F::Neg(F::Load(&FP(OP_A))), product))                                        \
+    ACCUMULATE(X_NMLS_##suffix, F, F::Sub(product, F::Load(&FP(OP_A))))                                                \
+    ACCUMULATE(X_NMUL_##suffix, F, F::Neg(product))                                                                    \
+    COMPARE(X_CMP_##suffix, F, F::Load(&FP(OP_C)))                                                                     \
+    COMPARE(X_CMPZ_##suffix, F, zero)                                                                                  \
+    SIMPLE(X_MOV_##suffix, F::Write(&FP(OP_A), F::Read(&FP(OP_C))))                                                    \
+    SIMPLE(X_ABS_##suffix, F::Write(&FP(OP_A), F::Read(&FP(OP_C)) & ~F::kSign))                                        \
+    SIMPLE(X_NEG_##suffix, F::Write(&FP(OP_A), F::Read(&FP(OP_C)) ^ F::kSign))                                         \
+    HANDLER(X_FROM_S32_##suffix) {                                                                                     \
+        SCALAR_ENV;                                                                                                    \
+        F::Write(&FP(OP_A), F::Raw(F::FromSigned(static_cast<std::int32_t>(FP(OP_C)))));                               \
+        NEXT;                                                                                                          \
+    }                                                                                                                  \
+    HANDLER(X_FROM_U32_##suffix) {                                                                                     \
+        SCALAR_ENV;                                                                                                    \
+        F::Write(&FP(OP_A), F::Raw(F::FromUnsigned(FP(OP_C))));                                                        \
+        NEXT;                                                                                                          \
+    }                                                                                                                  \
+    HANDLER(X_TO_S32_##suffix) {                                                                                       \
+        SCALAR_ENV;                                                                                                    \
+        const int value = F::ToSigned(F::Load(&FP(OP_C)));                                                             \
+        if (value == INT32_MIN) [[unlikely]]                                                                           \
+            GO(SLOW);                                                                                                  \
+        FP(OP_A) = static_cast<std::uint32_t>(value);                                                                  \
+        NEXT;                                                                                                          \
+    }                                                                                                                  \
+    HANDLER(X_TO_U32_##suffix) {                                                                                       \
+        SCALAR_ENV;                                                                                                    \
+        const auto x = F::Load(&FP(OP_C));                                                                             \
+        /* Saturation raises IOC instead of IXC. Check before truncating even into 64 bits. */                         \
+        if (IsNan<F>(F::Raw(x)) || !F::InRange(x)) [[unlikely]]                                                        \
+            GO(SLOW);                                                                                                  \
+        FP(OP_A) = F::ToUnsigned(x);                                                                                   \
+        NEXT;                                                                                                          \
+    }
+
+SCALAR_OPS(Single, S, _mm_setzero_ps())
+SCALAR_OPS(Double, D, _mm_setzero_pd())
+SIMPLE(X_IMM_S, FP(OP_A) = OP_IMM)
+SIMPLE(X_IMM_D, FP(OP_A) = 0; FP(OP_A + 1) = OP_IMM)
+#undef SCALAR_OPS
+#undef COMPARE
+#undef ACCUMULATE
+#undef SCALAR_ENV
+#undef FP
+#endif

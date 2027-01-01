@@ -5,6 +5,10 @@
 #include "fastarm/address_space.h"
 #include "kernels.h"
 
+#if defined(_M_X64) || defined(__x86_64__)
+#include "kernel_x64.h"
+#endif
+
 #include <bit>
 #include <cstddef>
 #include <cstdlib>
@@ -34,9 +38,24 @@ inline constexpr unsigned kPortableOps = 0
 #undef FASTARM_OP
     ;
 
+// The C++ tables omit the specialised and compact ops. Keep the original BCC numbers.
+inline constexpr unsigned kCppOps = 0
+#define FASTARM_CPP_OP(name) +1
+#include "cpp_ops.def"
+#undef FASTARM_CPP_OP
+    ;
+
+inline constexpr unsigned kFirstCppOp = static_cast<unsigned>(OpId::Count) - kCppOps;
+static_assert(kPortableOps + 14 + kCppOps <= 256);
+
+constexpr unsigned DispatchId(OpId id) noexcept {
+    const auto index = static_cast<unsigned>(id);
+    return index < kFirstCppOp ? index : kPortableOps + 14 + (index - kFirstCppOp);
+}
+
 // Word layout: id, a, b, c, imm32. Conditional branches get one id per condition after the portable ops.
 inline std::uint64_t Encode(const MicroOp& op) noexcept {
-    std::uint64_t id = static_cast<std::uint64_t>(op.id);
+    std::uint64_t id = DispatchId(op.id);
     if (op.id == OpId::BCC) id = std::uint64_t{kPortableOps} + op.a;
     return id | (std::uint64_t{op.a} << 8) | (std::uint64_t{op.b} << 16) | (std::uint64_t{op.c} << 24) |
            (std::uint64_t{op.imm} << 32);

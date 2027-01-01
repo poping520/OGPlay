@@ -756,9 +756,96 @@ private:
         Emit(OpId::SLOW, 0, 0, 0);
     }
 
+#if defined(_M_X64) || defined(__x86_64__)
+    static OpId ScalarOp(const VfpFields& f) {
+        using enum VfpOp;
+        switch (f.op) {
+        case Add: return Plus(OpId::X_ADD_S, f.wide);
+        case Sub: return Plus(OpId::X_SUB_S, f.wide);
+        case Mul: return Plus(OpId::X_MUL_S, f.wide);
+        case Div: return Plus(OpId::X_DIV_S, f.wide);
+        case Nmul: return Plus(OpId::X_NMUL_S, f.wide);
+        case Mla: return Plus(OpId::X_MLA_S, f.wide);
+        case Mls: return Plus(OpId::X_MLS_S, f.wide);
+        case Nmla: return Plus(OpId::X_NMLA_S, f.wide);
+        case Nmls: return Plus(OpId::X_NMLS_S, f.wide);
+        case Sqrt: return Plus(OpId::X_SQRT_S, f.wide);
+        case Move: return Plus(OpId::X_MOV_S, f.wide);
+        case Abs: return Plus(OpId::X_ABS_S, f.wide);
+        case Neg: return Plus(OpId::X_NEG_S, f.wide);
+        case Immediate: return Plus(OpId::X_IMM_S, f.wide);
+        case Compare: return Plus(OpId::X_CMP_S, f.wide);
+        case CompareZero: return Plus(OpId::X_CMPZ_S, f.wide);
+        case ToSingle: return OpId::X_TO_SINGLE;
+        case ToDouble: return OpId::X_TO_DOUBLE;
+        case FromInt: return Plus(f.is_signed ? OpId::X_FROM_S32_S : OpId::X_FROM_U32_S, f.wide);
+        case ToInt:
+            if (f.option) return Plus(f.is_signed ? OpId::X_TO_S32_S : OpId::X_TO_U32_S, f.wide);
+            return OpId::HELPER;
+        default: return OpId::HELPER;
+        }
+    }
+
+    void EmitCppExtension(const Instruction& insn) {
+        const auto w = insn.word;
+        const bool load = Bit(w, 20);
+        const unsigned rt = Bits(w, 15, 12), rn = Bits(w, 19, 16);
+        const bool wide = Bit(w, 8);
+        switch (insn.cls) {
+        case Class::ThreadPointer: Emit(OpId::X_TLS, rt, 0, 0); break;
+        case Class::Barrier: Emit(Bits(w, 7, 4) == 1 ? OpId::X_CLREX : OpId::X_BARRIER, 0, 0, 0); break;
+        case Class::Exclusive:
+            if (Bits(w, 22, 21) == 0)
+                Emit(load ? OpId::X_LDREX : OpId::X_STREX, rt, rn, w & 15, insn.imm);
+            else
+                Emit(OpId::SLOW, 0, 0, 0);
+            break;
+        case Class::VfpFlags: Emit(OpId::X_FLAGS, 0, 0, 0); break;
+        case Class::VfpControl: Emit(load ? OpId::X_VMRS : OpId::X_VMSR, rt, 0, 0); break;
+        case Class::VfpMove: Emit(load ? OpId::X_GET : OpId::X_PUT, rt, VfpMoveWord(w), 0); break;
+        case Class::VfpMovePair:
+            Emit(load ? OpId::X_GET2 : OpId::X_PUT2, rt, VfpWord(w & 15, Bit(w, 5), wide), rn);
+            break;
+        case Class::VfpSingle:
+        case Class::VfpMultiple: {
+            const unsigned d = VfpWord(rt, Bit(w, 22), wide);
+            const bool up = Bit(w, 23);
+            if (rn == 15) Emit(OpId::MOVI, T, 0, 0, insn.pc_operand);
+            const auto offset = up ? insn.imm : 0U - insn.imm;
+            if (insn.cls == Class::VfpSingle) {
+                Emit(Plus(load ? OpId::X_LDR_S : OpId::X_STR_S, wide), d, rn, 0, offset);
+                break;
+            }
+            // FLDMX/FSTMX include a skipped word in the displacement.
+            const unsigned words = (w & 255) & (wide ? ~1U : ~0U);
+            Emit(load ? OpId::GROUP_R : OpId::GROUP_W, rn, 0, 0, (up ? 0 : offset & 0xFFFF) | ((insn.imm - 4) << 16));
+            Emit(load ? OpId::X_LDM : OpId::X_STM, d, words, 0);
+            if (Bit(w, 21)) Emit(OpId::ADDI, rn, rn, 0, offset);
+            break;
+        }
+        case Class::VfpData:
+        case Class::VfpCompare: {
+            const auto f = DecodeVfpData(w);
+            const OpId id = ScalarOp(f);
+            Emit(id, f.d, insn.cls == Class::VfpCompare ? f.option : f.n, f.m, id == OpId::HELPER ? w : f.immediate);
+            break;
+        }
+        default: std::abort();
+        }
+    }
+#endif
+
     void EmitInstruction(const Instruction& insn) {
         const unsigned condition = Condition(insn);
         if (insn.cls == Class::Nop) return;
+#if defined(_M_X64) || defined(__x86_64__)
+        if (IsVfp(insn.cls) || (insn.cls >= Class::Exclusive && insn.cls <= Class::ThreadPointer)) {
+            const auto skip = condition < 14 ? BeginSkip(condition) : 0;
+            EmitCppExtension(insn);
+            if (condition < 14) EndSkip(skip);
+            return;
+        }
+#endif
         if (insn.cls >= Class::Exclusive && insn.cls <= Class::NeonMemory && kernel_.fused) {
             const auto skip = condition < 14 ? BeginSkip(condition) : 0;
             EmitExtension(insn);

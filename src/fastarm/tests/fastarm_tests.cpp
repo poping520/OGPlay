@@ -344,6 +344,47 @@ void VfpContractTests(Backend backend) {
         const auto result = run({0xEE231AA4, 0xEF000000});  // vmul.f32 s2, s7, s9; svc #0
         Check(result.executed == 2 && vfp.regs[2] == 0 && vfp.fpscr == (8 | kInexact), name + "tiny product");
     }
+    {  // The product rounds to the smallest normal. The final sum is far from the boundary.
+        vfp = {};
+        vfp.regs[0] = bits(1.0F);
+        vfp.regs[2] = 0x00800001;
+        vfp.regs[4] = 0x3F7FFFFE;
+        const auto result = run({0xEE010A02, 0xEF000000});  // vmla.f32 s0, s2, s4
+        Check(result.executed == 2 && vfp.regs[0] == bits(1.0F) && vfp.fpscr == (8 | kInexact),
+              name + "tininess before rounding the intermediate product");
+    }
+    for (const auto nan : {0x7FC01234U, 0x7F801234U}) {
+        vfp = {};
+        vfp.regs[0] = nan;
+        const auto result = run({
+            0xEEB50A40,  // vcmp s0, #0
+            0xEEF13A10,  // vmrs r3, fpscr
+            0xEEB40AC1,  // vcmpe s0, s2
+            0xEF000000,
+        });
+        const bool signalling = (nan & 0x00400000) == 0;
+        Check(result.executed == 4 && machine.cpu.State().regs[3] == (0x30000000U | signalling) &&
+                  vfp.fpscr == 0x30000001,
+              name + "unordered comparison exceptions");
+    }
+    {  // VMRS observes active exceptions. VMSR replaces them and changes the rounding for the next division.
+        vfp = {};
+        vfp.regs[0] = bits(1.0F);
+        vfp.regs[3] = bits(3.0F);
+        auto& regs = machine.cpu.State().regs;
+        regs[0] = 0x60C00001;
+        const auto result = run({
+            0xEE801A20,  // vdiv s2, s0, s1 (divide by zero)
+            0xEEF13A10,  // vmrs r3, fpscr
+            0xEEE10A10,  // vmsr fpscr, r0
+            0xEE802A21,  // vdiv s4, s0, s3
+            0xEEF14A10,  // vmrs r4, fpscr
+            0xEF000000,
+        });
+        Check(result.executed == 6 && regs[3] == 2 && regs[4] == (regs[0] | kInexact) && vfp.regs[4] == 0x3EAAAAAA &&
+                  vfp.fpscr == regs[4],
+              name + "replace and accumulate FPSCR exceptions");
+    }
     {  // values from and to a device, used by the instruction behind
         vfp = {};
         vfp.regs[8] = bits(1.0F);

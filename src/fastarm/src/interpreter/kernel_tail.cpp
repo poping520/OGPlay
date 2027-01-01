@@ -30,6 +30,9 @@ using Handler = FASTARM_HANDLER_ABI void (*)(PARAMETERS);
 #define DECLARE(index) FASTARM_HANDLER_ABI void H_BCC_##index(PARAMETERS);
 FASTARM_CONDITIONS(DECLARE)
 #undef DECLARE
+#define FASTARM_CPP_OP(name) FASTARM_HANDLER_ABI void H_##name(PARAMETERS);
+#include "cpp_ops.def"
+#undef FASTARM_CPP_OP
 
 constexpr Handler kHandlers[] = {
 #define FASTARM_OP(name, arity) H_##name,
@@ -38,6 +41,9 @@ constexpr Handler kHandlers[] = {
 #define ENTRY(index) H_BCC_##index,
     FASTARM_CONDITIONS(ENTRY)
 #undef ENTRY
+#define FASTARM_CPP_OP(name) H_##name,
+#include "cpp_ops.def"
+#undef FASTARM_CPP_OP
 };
 
 #define DISPATCH(step)                                                                                                 \

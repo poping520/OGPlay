@@ -21,6 +21,9 @@ void RunGoto(Context* ctx) {
 #define ENTRY(index) &&L_BCC_##index,
         FASTARM_CONDITIONS(ENTRY)
 #undef ENTRY
+#define FASTARM_CPP_OP(name) &&L_##name,
+#include "cpp_ops.def"
+#undef FASTARM_CPP_OP
     };
 #endif
     std::uint64_t* ip = ctx->ip;
@@ -72,6 +75,10 @@ dispatch:
     case kPortableOps + i: GO(BCC_##i);
         FASTARM_CONDITIONS(BCC_CASE)
 #undef BCC_CASE
+#define FASTARM_CPP_OP(name)                                                                                           \
+    case DispatchId(OpId::name): GO(name);
+#include "cpp_ops.def"
+#undef FASTARM_CPP_OP
     default: std::abort();
     }
 #endif

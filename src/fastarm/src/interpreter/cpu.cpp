@@ -281,6 +281,9 @@ struct Cpu::Impl : KernelOwner {
         }
         do {
             kernel.run(this);
+#if defined(_M_X64) || defined(__x86_64__)
+            HookScope::RestoreHost(*this);
+#endif
             const auto index = static_cast<std::uint32_t>(ip - ops);
             if (exit == FA_EXIT_STOP) break;
             if (exit == FA_EXIT_BUDGET) {

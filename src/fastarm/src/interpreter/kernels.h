@@ -13,6 +13,9 @@ enum class OpId : std::uint16_t {
 #define FASTARM_COMPACT_OP(name) name,
 #include "micro_ops.def"
 #undef FASTARM_OP
+#define FASTARM_CPP_OP(name) name,
+#include "cpp_ops.def"
+#undef FASTARM_CPP_OP
     Count
 };
 

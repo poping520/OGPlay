@@ -624,6 +624,9 @@ void Interpreter::RegisterIntrinsicStateTable(IntrinsicStateTableHooks hooks) {
     if (hooks.name.empty() || !hooks.sweep) {
         throw DexVmError(DexVmErrorReason::invalid_operand, "intrinsic state table needs a name and sweep hook");
     }
+    // A collection keeps one bit per table.
+    if (impl_->intrinsic_state_tables.size() == 64U)
+        throw DexVmError(DexVmErrorReason::invalid_operand, "too many intrinsic state tables");
     const auto duplicate = std::find_if(impl_->intrinsic_state_tables.begin(), impl_->intrinsic_state_tables.end(),
                                         [&](const auto& registered) { return registered.name == hooks.name; });
     if (duplicate != impl_->intrinsic_state_tables.end()) {
@@ -633,10 +636,60 @@ void Interpreter::RegisterIntrinsicStateTable(IntrinsicStateTableHooks hooks) {
     impl_->intrinsic_state_tables.push_back(std::move(hooks));
 }
 
-void Interpreter::Impl::TraceIntrinsicSideTables(const VmObjectRef owner_ref, const VmRootVisitor& visitor) const {
-    for (const auto& table : intrinsic_state_tables) {
-        if (table.trace) table.trace(owner_ref, visitor);
+Interpreter::Impl::StateTableIndex::StateTableIndex(const std::vector<IntrinsicStateTableHooks>& tables)
+    : tables_(tables) {
+    for (std::size_t table = 0; table < tables.size(); ++table) {
+        const auto bit = std::uint64_t{1} << table;
+        if (!tables[table].owners && !tables[table].owns_type) every_object_ |= bit;
+        if (!tables[table].owners) continue;
+        tables[table].owners([&](const VmObjectRef owner) {
+            if (!owner.IsValid()) return;
+            if (owner.Value() >= owned_.size()) owned_.resize(static_cast<std::size_t>(owner.Value()) + 1U);
+            owned_[owner.Value()] = true;
+            by_owner_[owner.Value()] |= bit;
+        });
     }
+}
+
+std::uint64_t Interpreter::Impl::StateTableIndex::Tables(const VmObjectRef object, const DexClassId type) {
+    auto result = every_object_;
+    if (type.IsValid()) {
+        const auto index = static_cast<std::size_t>(type.Value());
+        if (index >= by_type_.size()) by_type_.resize(index + 1U);
+        auto& cached = by_type_[index];
+        if (!cached) {
+            cached = 0;
+            for (std::size_t table = 0; table < tables_.size(); ++table)
+                if (tables_[table].owns_type && tables_[table].owns_type(type)) *cached |= std::uint64_t{1} << table;
+        }
+        result |= *cached;
+    }
+    if (object.Value() < owned_.size() && owned_[object.Value()]) result |= by_owner_.at(object.Value());
+    return result;
+}
+
+std::function<void(VmObjectRef, const VmRootVisitor&)> Interpreter::Impl::StateTableTracer() const {
+    return [this, index = std::make_shared<StateTableIndex>(intrinsic_state_tables)](const VmObjectRef owner_ref,
+                                                                                     const VmRootVisitor& visitor) {
+        for (auto tables = index->Tables(owner_ref, model->ObjectClass(owner_ref)); tables != 0; tables &= tables - 1)
+            if (const auto& table = intrinsic_state_tables[static_cast<std::size_t>(std::countr_zero(tables))];
+                table.trace)
+                table.trace(owner_ref, visitor);
+    };
+}
+
+JavaObjectModel::WeakSlotOf Interpreter::Impl::WeakSlots(const bool clear_soft_references) const {
+    const auto reference = linker->FindClass("Ljava/lang/ref/Reference;");
+    if (!reference) return {};
+    const auto referent = linker->FindFieldRecursive(*reference, "referent", "Ljava/lang/Object;");
+    if (!referent) return {};
+    const auto soft = linker->FindClass("Ljava/lang/ref/SoftReference;");
+    return [this, reference = *reference, slot = static_cast<std::int32_t>(linker->Field(*referent).slot), soft,
+            clear_soft_references](const DexClassId type) {
+        const bool weak = linker->IsAssignable(reference, type) &&
+                          (clear_soft_references || !soft || !linker->IsAssignable(*soft, type));
+        return weak ? slot : -1;
+    };
 }
 
 GcMarkResult Interpreter::MarkReachable(const bool clear_soft_references) {
@@ -645,23 +698,11 @@ GcMarkResult Interpreter::MarkReachable(const bool clear_soft_references) {
     VisitRoots([&](const VmObjectRef ref) {
         if (ref.IsValid()) roots.push_back(ref);
     });
-    const auto reference = impl_->linker->FindClass("Ljava/lang/ref/Reference;");
-    const auto soft = impl_->linker->FindClass("Ljava/lang/ref/SoftReference;");
-    std::optional<VmFieldId> referent;
-    if (reference) referent = impl_->linker->FindFieldRecursive(*reference, "referent", "Ljava/lang/Object;");
-    return impl_->model->MarkReachable(
-        roots,
-        [this](const VmObjectRef owner, const VmRootVisitor& visitor) {
-            impl_->TraceIntrinsicSideTables(owner, visitor);
-        },
-        [this, reference, referent, soft, clear_soft_references](DexClassId owner, std::size_t slot) {
-            return reference && referent && owner.IsValid() && slot == impl_->linker->Field(*referent).slot &&
-                   impl_->linker->IsAssignable(*reference, owner) &&
-                   (clear_soft_references || !soft || !impl_->linker->IsAssignable(*soft, owner));
-        });
+    return impl_->model->MarkReachable(roots, impl_->StateTableTracer(), impl_->WeakSlots(clear_soft_references));
 }
 
-void Interpreter::Impl::ProcessReferences(const GcMarkResult& mark, const ReferencePhase phase) {
+std::vector<VmObjectRef> Interpreter::Impl::ProcessReferences(const GcMarkResult& mark, const ReferencePhase phase) {
+    std::vector<VmObjectRef> zombies;
     // The collector holds VmExecutionLock: publish cleared weak referents and
     // queue links without entering guest code or parking on a guest monitor.
     const auto phantom_class = linker->FindClass("Ljava/lang/ref/PhantomReference;");
@@ -676,26 +717,30 @@ void Interpreter::Impl::ProcessReferences(const GcMarkResult& mark, const Refere
         if (referent) {
             // Classify once per type and mark pass. Keep handle order within each
             // group and publish ordinary references before finalizers or phantoms.
-            enum class Kind { other, ordinary, finalizer, phantom };
-            std::unordered_map<std::uint32_t, Kind> kinds;
+            using Kind = ReferenceKind;
             std::vector<VmObjectRef> ordinary, deferred;
             for (std::size_t i = 0; i < mark.marked.size(); ++i) {
                 if (!mark.marked[i]) continue;
                 const auto object = VmObjectRef(static_cast<std::uint32_t>(i + 1));
                 const auto type = model->ObjectClass(object);
                 if (!type.IsValid()) continue;
-                auto [it, added] = kinds.try_emplace(type.Value(), Kind::other);
-                if (added && linker->IsAssignable(*reference, type)) {
-                    if (finalizer_class && linker->IsAssignable(*finalizer_class, type))
-                        it->second = Kind::finalizer;
-                    else if (phantom_class && linker->IsAssignable(*phantom_class, type))
-                        it->second = Kind::phantom;
-                    else
-                        it->second = Kind::ordinary;
+                const auto type_index = static_cast<std::size_t>(type.Value());
+                if (type_index >= reference_kinds.size()) reference_kinds.resize(type_index + 1U);
+                auto& type_kind = reference_kinds[type_index];
+                if (!type_kind) {
+                    type_kind = Kind::other;
+                    if (linker->IsAssignable(*reference, type)) {
+                        if (finalizer_class && linker->IsAssignable(*finalizer_class, type))
+                            type_kind = Kind::finalizer;
+                        else if (phantom_class && linker->IsAssignable(*phantom_class, type))
+                            type_kind = Kind::phantom;
+                        else
+                            type_kind = Kind::ordinary;
+                    }
                 }
-                if (it->second == Kind::ordinary)
+                if (*type_kind == Kind::ordinary)
                     ordinary.push_back(object);
-                else if (it->second == (phase == ReferencePhase::before_remark ? Kind::finalizer : Kind::phantom))
+                else if (*type_kind == (phase == ReferencePhase::before_remark ? Kind::finalizer : Kind::phantom))
                     deferred.push_back(object);
             }
             const auto process = [&](VmObjectRef reference_object, bool is_finalizer) {
@@ -706,6 +751,7 @@ void Interpreter::Impl::ProcessReferences(const GcMarkResult& mark, const Refere
                     const auto zombie = linker->FindFieldRecursive(*finalizer_class, "zombie", "Ljava/lang/Object;");
                     if (!zombie) throw DexVmError(DexVmErrorReason::unresolved_reference, "finalizer zombie field");
                     slots[linker->Field(*zombie).slot] = target;
+                    zombies.push_back(VmObjectRef(target.bits));
                 }
                 target = {0, SlotTag::ref};
                 // Clearing an unqueued WeakReference must not depend on the
@@ -726,34 +772,36 @@ void Interpreter::Impl::ProcessReferences(const GcMarkResult& mark, const Refere
                 process(object, phase == ReferencePhase::before_remark);
         }
     }
+    return zombies;
 }
 
-GcSweepResult Interpreter::SweepGarbage(const GcMarkResult& mark) {
+GcSweepResult Interpreter::SweepGarbage(const GcMarkResult& mark, const bool defer_storage) {
     VmExecutionLockScope lock_scope(impl_->execution_lock);
     impl_->QueueFieldNativeResources(&mark);
-    impl_->ProcessReferences(mark, Impl::ReferencePhase::sweep);
+    static_cast<void>(impl_->ProcessReferences(mark, Impl::ReferencePhase::sweep));
+    const auto dead = [&](const VmObjectRef ref) { return ref.IsValid() && !mark.IsMarked(ref); };
+    impl_->monitors->ReleaseDeadForGc(dead);
+    if (impl_->gc_integration.clear_weak_references)
+        impl_->gc_integration.clear_weak_references(
+            [&](const JniObjectIdentity identity) { return dead(impl_->model->FindIdentity(identity)); });
+    Impl::StateTableIndex index(impl_->intrinsic_state_tables);
     return impl_->model->Sweep(
-        mark, GcSweepHooks{[this](const VmObjectRef ref, const VmObjectKind kind, const DexClassId java_class,
-                                  const std::uint64_t host_state) -> bool {
-                               bool destructor_ran = false;
-                               if (kind == VmObjectKind::host_backed && java_class.IsValid()) {
-                                   const auto& linked = impl_->linker->Class(java_class);
-                                   if (linked.host_state_destructor) {
-                                       linked.host_state_destructor(host_state);
-                                       destructor_ran = true;
-                                   }
-                               }
-                               for (const auto& table : impl_->intrinsic_state_tables) {
-                                   table.sweep(ref);
-                               }
-                               impl_->monitors->ReleaseObjectForGc(ref);
-                               return destructor_ran;
-                           },
-                           [this](VmObjectRef, const JniObjectIdentity identity) {
-                               if (impl_->gc_integration.clear_weak_references) {
-                                   impl_->gc_integration.clear_weak_references(identity);
-                               }
-                           }});
+        mark,
+        GcSweepHooks{[this, &index](const VmObjectRef ref, const VmObjectKind kind, const DexClassId java_class,
+                                    const std::uint64_t host_state) -> bool {
+            bool destructor_ran = false;
+            if (kind == VmObjectKind::host_backed && java_class.IsValid()) {
+                const auto& linked = impl_->linker->Class(java_class);
+                if (linked.host_state_destructor) {
+                    linked.host_state_destructor(host_state);
+                    destructor_ran = true;
+                }
+            }
+            for (auto tables = index.Tables(ref, java_class); tables != 0; tables &= tables - 1)
+                impl_->intrinsic_state_tables[static_cast<std::size_t>(std::countr_zero(tables))].sweep(ref);
+            return destructor_ran;
+        }},
+        defer_storage);
 }
 
 VmValue Interpreter::Impl::InvokeNativeWithResources(const LinkedMethod& method, const VmObjectRef receiver,
@@ -867,6 +915,7 @@ void Interpreter::TrackGuestNativeResourceField(VmFieldId field_id, VmMethodId c
     }
     impl_->guest_native_resource_fields.push_back(
         {field_id, cleanup, invalid_token, reset_on_clone, std::move(host_cleanup)});
+    impl_->native_field_rules.clear();
     if (method.kind == MethodKind::native) {
         impl_->native_owner_classes.clear();
         // Registration is cold; seed owners which predate this field rule.
@@ -879,17 +928,21 @@ void Interpreter::Impl::VisitNativeResourceFields(Visitor&& visit) const {
     if (guest_native_resource_fields.empty()) return;
     // Match inherited fields once per concrete type. Read the current token
     // from every owner, including unreachable aliases awaiting sweep.
-    std::unordered_map<std::uint32_t, std::vector<const GuestNativeResourceField*>> matches;
     model->VisitLiveObjects([&](VmObjectRef owner) {
         if (model->Kind(owner) != VmObjectKind::vm_instance) return;
         const auto type = model->ObjectClass(owner);
         if (!type.IsValid()) return;
-        auto [it, added] = matches.try_emplace(type.Value());
-        if (added) {
-            for (const auto& rule : guest_native_resource_fields)
-                if (linker->IsAssignable(linker->Field(rule.field).owner, type)) it->second.push_back(&rule);
+        const auto type_index = static_cast<std::size_t>(type.Value());
+        if (type_index >= native_field_rules.size()) native_field_rules.resize(type_index + 1U);
+        auto& rules = native_field_rules[type_index];
+        if (!rules) {
+            rules.emplace();
+            for (std::size_t rule = 0; rule < guest_native_resource_fields.size(); ++rule)
+                if (linker->IsAssignable(linker->Field(guest_native_resource_fields[rule].field).owner, type))
+                    rules->push_back(rule);
         }
-        for (const auto* rule : it->second) {
+        for (const auto index : *rules) {
+            const auto* rule = &guest_native_resource_fields[index];
             const auto slot = linker->Field(rule->field).slot;
             auto slots = model->InstanceSlots(owner);
             const auto token = std::bit_cast<std::int64_t>(std::uint64_t(slots[slot].bits) |
@@ -1080,7 +1133,8 @@ void Interpreter::RunFinalization() {
     }
 }
 
-GcSweepResult Interpreter::CollectGarbage(const std::string_view trigger, const bool clear_soft_references) {
+GcSweepResult Interpreter::CollectGarbage(const std::string_view trigger, const bool clear_soft_references,
+                                          const bool defer_storage) {
     VmExecutionLockScope lock_scope(impl_->execution_lock);
     auto& execution = impl_->Execution();
 
@@ -1099,13 +1153,18 @@ GcSweepResult Interpreter::CollectGarbage(const std::string_view trigger, const 
             EnsureFinalizerDaemons();
     }
     auto mark = MarkReachable(clear_soft_references);
-    impl_->ProcessReferences(mark, Impl::ReferencePhase::before_remark);
-    mark = MarkReachable(clear_soft_references);
-    const auto swept = SweepGarbage(mark);
+    // Clearing referents and linking queues reaches no new object. Only referents that
+    // finalizers resurrect need marking, on top of the first pass.
+    if (const auto zombies = impl_->ProcessReferences(mark, Impl::ReferencePhase::before_remark); !zombies.empty()) {
+        impl_->model->ExtendMark(mark, zombies, impl_->StateTableTracer(), impl_->WeakSlots(clear_soft_references));
+        impl_->model->TallyMark(mark);
+    }
+    const auto swept = SweepGarbage(mark, defer_storage);
     impl_->model->AdjustTargetAfterGc();
     ReleaseGuestNativeResources();
     impl_->RecordTrace(DexVmTraceKind::gc_end, execution, nullptr, 0, 0, swept.freed_bytes);
-    impl_->stats.gc_pause_ns += hal::Clock::SteadyTimestampNs() - gc_started;
+    const auto pause_ns = hal::Clock::SteadyTimestampNs() - gc_started;
+    impl_->stats.gc_pause_ns += pause_ns;
     ++impl_->stats.gc_collections;
     impl_->stats.gc_freed_bytes += swept.freed_bytes;
     impl_->stats.gc_host_destructors_run += swept.host_destructors_run;
@@ -1122,7 +1181,7 @@ GcSweepResult Interpreter::CollectGarbage(const std::string_view trigger, const 
                                  " live_objects=" + std::to_string(mark.live_objects) +
                                  " freed_objects=" + std::to_string(swept.freed_objects) +
                                  " host_destructors_run=" + std::to_string(swept.host_destructors_run) +
-                                 " pause_ticks=" + std::to_string(pause_ticks));
+                                 " pause_us=" + std::to_string(pause_ns / 1000U));
     }
     return swept;
 }
@@ -1130,7 +1189,7 @@ GcSweepResult Interpreter::CollectGarbage(const std::string_view trigger, const 
 void Interpreter::Impl::PollExecutionSafepoint(const InterpreterExecutionState& execution) {
     owner->CheckExecutionDeadline();
     if (model->HasPendingGcRequest() && !execution.collecting_gc && !execution.constructing_throwable)
-        static_cast<void>(owner->CollectGarbage("deferred-allocation", false));
+        static_cast<void>(owner->CollectGarbage("deferred-allocation", false, true));
     if (bridge != nullptr && bridge->AnySignalPending() && yield_forbidden_depth == 0 && !execution.collecting_gc &&
         !execution.constructing_throwable && bridge->SignalDeliverable(bridge->SignalThread(execution.token)))
         bridge->DeliverSignals(execution.token);
@@ -1138,10 +1197,16 @@ void Interpreter::Impl::PollExecutionSafepoint(const InterpreterExecutionState& 
 }
 
 void Interpreter::Impl::PrepareSafeAllocation(const std::uint64_t request_bytes, const std::string_view trigger) {
+    // Spread the storage of swept objects over later allocations. Four per allocation
+    // finishes long before the heap can fill again.
+    constexpr std::uint32_t kAllocationsPerReclaim = 16;
+    constexpr std::size_t kObjectsPerReclaim = 64;
+    if (model->StoragePending() && ++allocations_since_reclaim % kAllocationsPerReclaim == 0)
+        model->ReclaimStorage(kObjectsPerReclaim);
     if (!model->ShouldCollectFor(request_bytes)) return;
     const auto& execution = Execution();
     if (execution.collecting_gc || execution.constructing_throwable) return;
-    static_cast<void>(owner->CollectGarbage(trigger, false));
+    static_cast<void>(owner->CollectGarbage(trigger, false, true));
     if (model->GrowFor(request_bytes)) return;
     static_cast<void>(owner->CollectGarbage(std::string(trigger) + "-before-oom", true));
     static_cast<void>(model->GrowFor(request_bytes));

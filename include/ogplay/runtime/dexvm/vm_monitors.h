@@ -124,7 +124,7 @@ public:
     [[nodiscard]] VmMonitorSnapshot Snapshot(VmObjectRef object) const;
     [[nodiscard]] std::optional<bool> TryInterrupted(std::uint64_t owner) const;
     [[nodiscard]] std::optional<std::vector<VmMonitorDiagnosticSnapshot>> TrySnapshotAll() const;
-    void ReleaseObjectForGc(VmObjectRef object);
+    void ReleaseDeadForGc(const std::function<bool(VmObjectRef)>& dead);
 
 private:
     friend class VmClockDriverWaitScope;

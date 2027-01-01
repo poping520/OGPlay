@@ -158,6 +158,9 @@ struct JavaPayloadAllocationContext final {
     std::function<std::function<void()>(std::uint64_t)> reserve;
     std::function<void(std::uint64_t)> refund;
     std::function<bool()> emergency;
+    // Frees storage the owner no longer needs after the provider refused an
+    // allocation. Returns whether there was any, so the caller may retry once.
+    std::function<bool()> reclaim{};
 };
 
 class JavaPayloadEmergencyExhausted final : public std::runtime_error {

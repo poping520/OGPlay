@@ -233,6 +233,10 @@ void RegisterGraphicsStateTables(dx::Interpreter& vm, const Context& context) {
                                             vm.Model().InstanceSlots(object)[vm.Linker().Field(*field).slot].bits};
                                         store->interpolators.erase(handle);
                                     },
-                                    {}});
+                                    {},
+                                    {},
+                                    [&vm](const dx::DexClassId type) {
+                                        return vm.Linker().Class(type).descriptor == "Landroid/graphics/Interpolator;";
+                                    }});
 }
 }  // namespace ogplay::runtime::android_intrinsics

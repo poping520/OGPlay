@@ -207,7 +207,7 @@ IntrinsicClassDecl Declare_java_lang_Runtime_Overrides(const CoreIntrinsicServic
     builder.VirtualMethod(
         "gc", "()V",
         [](IntrinsicContext& c) {
-            static_cast<void>(c.vm.CollectGarbage("Runtime.gc"));
+            static_cast<void>(c.vm.CollectGarbage("Runtime.gc", false, true));
             return VmValue::Void();
         },
         kAccPublic | kAccNative);

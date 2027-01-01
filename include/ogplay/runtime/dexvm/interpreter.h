@@ -325,11 +325,18 @@ struct IntrinsicStateTableHooks final {
     std::function<void(VmObjectRef, const VmRootVisitor&)> trace;
     std::function<void(VmObjectRef)> sweep;
     std::function<void(VmObjectRef, VmObjectRef)> clone;
+    // Which objects can have state, so a collection does not ask every table about
+    // every object: owners lists them by handle, owns_type selects classes whose own
+    // fields locate the state. A table with neither is asked about every object.
+    std::function<void(const VmRootVisitor&)> owners{};
+    std::function<bool(DexClassId)> owns_type{};
 };
 
 struct InterpreterGcIntegration final {
     std::function<void(const std::function<void(JniObjectIdentity)>&)> visit_jni_roots;
-    std::function<void(JniObjectIdentity)> clear_weak_references;
+    // Called once per collection, before any object is released. Drop every
+    // identity-keyed host record whose object dead() reports.
+    std::function<void(const std::function<bool(JniObjectIdentity)>& dead)> clear_weak_references;
     std::function<void(const VmRootVisitor&)> visit_session_roots;
 };
 
@@ -519,12 +526,12 @@ public:
 
     [[nodiscard]] std::size_t RegisteredIntrinsicSideTableCount() const noexcept;
     [[nodiscard]] GcMarkResult MarkReachable(bool clear_soft_references = false);
-    [[nodiscard]] GcSweepResult SweepGarbage(const GcMarkResult& mark);
+    [[nodiscard]] GcSweepResult SweepGarbage(const GcMarkResult& mark, bool defer_storage = false);
     void RegisterFinalizable(VmObjectRef object);
     void EnsureFinalizerDaemons();
     void RunFinalization();
     [[nodiscard]] GcSweepResult CollectGarbage(std::string_view trigger = "explicit_test",
-                                               bool clear_soft_references = false);
+                                               bool clear_soft_references = false, bool defer_storage = false);
     [[nodiscard]] RootScope ProtectReferences(std::span<const VmObjectRef> references);
 
     // Helpers shared with intrinsic handlers.

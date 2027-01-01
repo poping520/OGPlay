@@ -1379,7 +1379,7 @@ TEST_CASE("guest JNI class hierarchy references and DefineClass warning") {
     static_cast<void>(f.CallEnvironment("DeleteLocalRef", 401, local.Value()));
     CHECK_THROWS_WITH(static_cast<void>(f.CallEnvironment("GetObjectRefType", 401, local.Value())),
                       "JNI ReportJniError: use of deleted local reference");
-    f.environment.ClearWeakReferencesTo(child);
+    f.environment.ClearWeakReferences([&](const auto identity) { return identity == child; });
     CHECK(f.CallEnvironment("GetObjectRefType", 401, weak.Value()) == 3U);
     static_cast<void>(f.CallEnvironment("DeleteWeakGlobalRef", 401, weak.Value()));
     CHECK(f.CallEnvironment("GetObjectRefType", 401, weak.Value()) == 0U);

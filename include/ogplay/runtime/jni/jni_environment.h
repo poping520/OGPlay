@@ -144,7 +144,7 @@ public:
     [[nodiscard]] std::optional<JniReferenceSnapshot> TrySnapshot() const { return references_.TrySnapshot(); }
     [[nodiscard]] std::size_t GlobalReferenceCount() const;
     void VisitReferenceRoots(const JniReferenceTable::RootVisitor& visitor) const;
-    void ClearWeakReferencesTo(JniObjectIdentity object);
+    void ClearWeakReferences(const std::function<bool(JniObjectIdentity)>& dead);
 
     void Throw(std::uint64_t thread_id, JniReference throwable);
     // VM owner materializes/publishes a real local Throwable; standalone JNI

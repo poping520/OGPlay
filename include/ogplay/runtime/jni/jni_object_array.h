@@ -5,6 +5,7 @@
 #include <memory>
 #include <optional>
 #include <stdexcept>
+#include <vector>
 
 #include "ogplay/runtime/jni/jni.h"
 #include "ogplay/runtime/jni/jni_class_registry.h"
@@ -61,6 +62,8 @@ public:
         JniObjectIdentity array) const;
     [[nodiscard]] std::optional<JniObjectValue> Get(
         JniObjectIdentity array, JniSize index) const;
+    // Appends the identity of every non-null element under one lock.
+    void AppendElements(JniObjectIdentity array, std::vector<JniObjectIdentity>& elements) const;
     void Set(JniObjectIdentity array, JniSize index,
              std::optional<JniObjectValue> value);
     // Range checked, overlap-safe movement within the same typed array.

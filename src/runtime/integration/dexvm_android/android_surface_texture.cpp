@@ -110,7 +110,11 @@ void RegisterAndroidSurfaceStreamStateTable(dx::Interpreter& vm, const std::shar
                                             context->surface_textures.erase(found);
                                         }
                                     },
-                                    {}});
+                                    {},
+                                    [context](const dx::VmRootVisitor& visit) {
+                                        for (const auto& [owner, state] : context->surface_textures)
+                                            visit(dx::VmObjectRef(owner));
+                                    }});
 }
 
 void ReleaseAndroidSurfaceStreams(DexVmAndroidContext& context) {

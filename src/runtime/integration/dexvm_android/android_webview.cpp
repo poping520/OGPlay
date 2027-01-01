@@ -114,7 +114,17 @@ Decl Declare_org_ogplay_webview_HostWebEngine_Natives(const Context& context) {
                                                   std::lock_guard sweep_lock(owners->mutex);
                                                   owners->Erase(owner.Value());
                                               },
-                                              {}});
+                                              {},
+                                              [owners](const dx::VmRootVisitor& visit) {
+                                                  std::lock_guard owners_lock(owners->mutex);
+                                                  const auto each = [&](const auto& states) {
+                                                      for (const auto& [owner, state] : states)
+                                                          visit(dx::VmObjectRef(owner));
+                                                  };
+                                                  each(owners->callbacks);
+                                                  each(owners->views);
+                                                  each(owners->proxy_views);
+                                              }});
             context->dispatch_web_content_event = [weak = std::weak_ptr<Owners>(owners)](dx::Interpreter& vm,
                                                                                          std::uint64_t generation) {
                 dx::VmObjectRef runnable;

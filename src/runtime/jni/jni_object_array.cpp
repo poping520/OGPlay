@@ -1,8 +1,8 @@
 #include "ogplay/runtime/jni/jni_object_array.h"
 
 #include <algorithm>
-#include <map>
 #include <mutex>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -80,6 +80,12 @@ public:
         std::scoped_lock lock(mutex_);
         const auto& entry = Require(array);
         return entry.elements[CheckedIndex(entry, index)];
+    }
+
+    void AppendElements(const JniObjectIdentity array, std::vector<JniObjectIdentity>& elements) const {
+        std::scoped_lock lock(mutex_);
+        for (const auto& value : Require(array).elements)
+            if (value.has_value()) elements.push_back(value->object);
     }
 
     void Set(const JniObjectIdentity array, const JniSize index,
@@ -185,7 +191,7 @@ private:
 
     const JniClassRegistry* classes_{};
     mutable std::mutex mutex_;
-    std::map<std::uint64_t, Entry> arrays_;
+    std::unordered_map<std::uint64_t, Entry> arrays_;
 };
 
 JniObjectArrayStore::JniObjectArrayStore(const JniClassRegistry& classes)
@@ -223,6 +229,11 @@ JniObjectIdentity JniObjectArrayStore::ElementClass(
 std::optional<JniObjectValue> JniObjectArrayStore::Get(
     const JniObjectIdentity array, const JniSize index) const {
     return impl_->Get(array, index);
+}
+
+void JniObjectArrayStore::AppendElements(const JniObjectIdentity array,
+                                         std::vector<JniObjectIdentity>& elements) const {
+    impl_->AppendElements(array, elements);
 }
 void JniObjectArrayStore::Set(const JniObjectIdentity array,
                               const JniSize index,

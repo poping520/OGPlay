@@ -99,6 +99,10 @@ public:
         hooks.sweep = [this](const VmObjectRef owner) {
             static_cast<void>(Erase(owner));
         };
+        hooks.owners = [this](const VmRootVisitor& visit) {
+            for (const auto& [owner, state] : states_)
+                visit(owner);
+        };
         if (clone_policy_ == OwnedStateClonePolicy::clone_state) {
             hooks.clone = [this](const VmObjectRef source,
                                  const VmObjectRef destination) {

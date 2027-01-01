@@ -115,7 +115,13 @@ void RegisterSkiaStateTables(dx::Interpreter& vm, const Context& context) {
                  type = klass.super;
              }
          },
-         {}});
+         {},
+         {},
+         [&vm](const dx::DexClassId owner) {
+             for (auto type = std::optional{owner}; type && type->IsValid(); type = vm.Linker().Class(*type).super)
+                 if (vm.Linker().Class(*type).descriptor.starts_with("Landroid/graphics/")) return true;
+             return false;
+         }});
 }
 
 std::optional<std::array<float, 9>> AndroidMatrixSnapshot(DexVmAndroidContext& context, int token) {

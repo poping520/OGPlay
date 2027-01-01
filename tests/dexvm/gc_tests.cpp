@@ -329,7 +329,10 @@ TEST_CASE("DexVM sweeper releases stores reuses handles and is idempotent") {
     const auto before = fixture.model.AllocatedBytes();
     std::vector<JniObjectIdentity> weak_clears;
     fixture.vm.SetGcIntegration({{},
-                                 [&](const JniObjectIdentity identity) { weak_clears.push_back(identity); },
+                                 [&](const std::function<bool(JniObjectIdentity)>& is_dead) {
+                                     for (const auto identity : {string_identity, fixture.model.ToIdentity(survivor)})
+                                         if (is_dead(identity)) weak_clears.push_back(identity);
+                                 },
                                  [survivor](const VmRootVisitor& visit) { visit(survivor); }});
 
     const auto first = fixture.vm.CollectGarbage();
@@ -340,7 +343,7 @@ TEST_CASE("DexVM sweeper releases stores reuses handles and is idempotent") {
     CHECK_FALSE(fixture.model.IsValidRef(dead));
     CHECK_THROWS_AS(static_cast<void>(fixture.model.Kind(dead)), DexVmError);
     CHECK_THROWS_AS(static_cast<void>(fixture.model.Length(string_identity)), JniStringError);
-    CHECK(std::ranges::find(weak_clears, string_identity) != weak_clears.end());
+    CHECK(weak_clears == std::vector{string_identity});
 
     const auto reused = fixture.vm.NewIntrinsicInstance("Lgc/RootBox;");
     CHECK(reused == dead_string);
@@ -353,6 +356,52 @@ TEST_CASE("DexVM sweeper releases stores reuses handles and is idempotent") {
     const auto second = fixture.vm.CollectGarbage();
     CHECK(second.freed_objects == 0);
     CHECK(second.freed_bytes == 0);
+}
+
+TEST_CASE("DexVM deferred sweep retires objects at once and recycles their storage later") {
+    GcVm fixture;
+    const auto bytes = fixture.linker.ResolveDescriptor("[B");
+    const auto survivor = fixture.model.NewPrimitiveArray(bytes, JniPrimitiveKind::byte, 8);
+    fixture.model.SetPrimitiveElement(survivor, 3, 42);
+    const auto box = fixture.vm.NewIntrinsicInstance("Lgc/RootBox;");
+    const auto before = fixture.model.AllocatedBytes();
+    std::vector<VmObjectRef> dead;
+    std::vector<JniObjectIdentity> identities;
+    for (int i = 0; i < 100; ++i) {
+        dead.push_back(fixture.model.NewPrimitiveArray(bytes, JniPrimitiveKind::byte, 16));
+        identities.push_back(fixture.model.ToIdentity(dead.back()));
+    }
+    fixture.vm.SetGcIntegration({{}, {}, [&](const VmRootVisitor& visit) {
+                                     visit(survivor);
+                                     visit(box);
+                                 }});
+
+    const auto swept = fixture.vm.CollectGarbage("deferred", false, true);
+    CHECK(swept.freed_objects == dead.size());
+    CHECK(fixture.model.AllocatedBytes() == before);
+    CHECK(fixture.model.StoragePending());
+    for (std::size_t i = 0; i < dead.size(); ++i) {
+        CHECK_FALSE(fixture.model.IsValidRef(dead[i]));
+        CHECK_FALSE(fixture.model.FindIdentity(identities[i]).IsValid());
+    }
+    std::size_t visited{};
+    fixture.model.VisitLiveObjects([&](const VmObjectRef ref) {
+        ++visited;
+        CHECK(std::ranges::find(dead, ref) == dead.end());
+    });
+    CHECK(visited == fixture.model.ObjectCount());
+
+    // A handle returns only once its storage has been reclaimed.
+    const auto fresh = fixture.model.NewPrimitiveArray(bytes, JniPrimitiveKind::byte, 16);
+    CHECK(std::ranges::find(dead, fresh) == dead.end());
+    fixture.model.ReclaimStorage(1);
+    CHECK(fixture.model.NewPrimitiveArray(bytes, JniPrimitiveKind::byte, 16) == dead.front());
+    fixture.model.ReclaimStorage();
+    CHECK_FALSE(fixture.model.StoragePending());
+    CHECK(fixture.model.GetPrimitiveElement(survivor, 3) == 42);
+    // The next collection finishes leftovers and frees only the two new arrays.
+    CHECK(fixture.vm.CollectGarbage("explicit").freed_objects == 2);
+    CHECK(fixture.model.AllocatedBytes() == before);
 }
 
 TEST_CASE("DexVM host state destructor runs exactly once only after death") {

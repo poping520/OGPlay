@@ -489,4 +489,15 @@ void IoRuntime::Sweep(const VmObjectRef owner) {
     descriptors_.erase(owner.Value());
 }
 
+void IoRuntime::VisitOwners(const std::function<void(VmObjectRef)>& visit) const {
+    const auto each = [&](const auto& states) {
+        for (const auto& [owner, state] : states)
+            visit(VmObjectRef(owner));
+    };
+    each(inputs_);
+    each(outputs_);
+    each(file_streams_);
+    each(descriptors_);
+}
+
 }  // namespace ogplay::runtime::dexvm

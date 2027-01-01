@@ -483,16 +483,39 @@ public:
 
     // Utility: convert modified-UTF8-ish ASCII to UTF-16 and back.
     [[nodiscard]] VmObjectRef InternDexString(DexUnitId unit, std::uint32_t string_index);
-    void TraceIntrinsicSideTables(VmObjectRef owner, const VmRootVisitor& visitor) const;
+
+    // Answers which state tables concern an object, for the span of one mark or sweep.
+    class StateTableIndex final {
+    public:
+        explicit StateTableIndex(const std::vector<IntrinsicStateTableHooks>& tables);
+        // One bit per table in registration order.
+        [[nodiscard]] std::uint64_t Tables(VmObjectRef object, DexClassId type);
+
+    private:
+        const std::vector<IntrinsicStateTableHooks>& tables_;
+        std::uint64_t every_object_{};
+        std::vector<std::optional<std::uint64_t>> by_type_;
+        std::vector<bool> owned_;  // filters the map lookup below
+        std::unordered_map<std::uint32_t, std::uint64_t> by_owner_;
+    };
+
+    [[nodiscard]] std::function<void(VmObjectRef, const VmRootVisitor&)> StateTableTracer() const;
+    [[nodiscard]] JavaObjectModel::WeakSlotOf WeakSlots(bool clear_soft_references) const;
     VmValue InvokeNativeWithResources(const LinkedMethod& method, VmObjectRef receiver,
                                       std::span<const VmValue> arguments);
     void RetireClosedNativeResource(VmMethodId cleanup, std::span<const VmValue> arguments);
     enum class ReferencePhase { before_remark, sweep };
-    void ProcessReferences(const GcMarkResult& mark, ReferencePhase phase);
+    enum class ReferenceKind : std::uint8_t { other, ordinary, finalizer, phantom };
+    // Both are fixed once a class has instances, so they outlive one collection.
+    std::vector<std::optional<ReferenceKind>> reference_kinds;                        // by class id
+    mutable std::vector<std::optional<std::vector<std::size_t>>> native_field_rules;  // by class id
+    // Returns the objects that finalization keeps alive for one more collection.
+    std::vector<VmObjectRef> ProcessReferences(const GcMarkResult& mark, ReferencePhase phase);
     bool finalizer_daemons_started{};
     bool starting_finalizer_daemons{};
     std::unordered_map<std::uint32_t, bool> finalizable_classes;
     void PrepareSafeAllocation(std::uint64_t request_bytes, std::string_view trigger);
+    std::uint32_t allocations_since_reclaim{};
 };
 
 // Primitive element kind for array opcode descriptors ("Z", "B", ..."D"),

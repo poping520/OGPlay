@@ -491,14 +491,12 @@ public:
         return std::nullopt;
     }
 
-    void ClearWeakReferencesTo(const JniObjectIdentity object) {
-        ValidateObject(object);
+    void ClearWeakReferences(const std::function<bool(JniObjectIdentity)>& dead) {
         std::scoped_lock lock(mutex_);
         if (weak_count_ == 0) return;
         for (auto& [handle, entry] : entries_) {
             static_cast<void>(handle);
-            if (entry.kind == JniReferenceKind::weak_global &&
-                entry.object == object) {
+            if (entry.kind == JniReferenceKind::weak_global && entry.object.has_value() && dead(*entry.object)) {
                 entry.object.reset();
             }
         }
@@ -819,8 +817,8 @@ std::optional<JniReferenceKind> JniReferenceTable::Kind(const std::uint64_t thre
     return impl_->Kind(thread, reference);
 }
 
-void JniReferenceTable::ClearWeakReferencesTo(const JniObjectIdentity object) {
-    impl_->ClearWeakReferencesTo(object);
+void JniReferenceTable::ClearWeakReferences(const std::function<bool(JniObjectIdentity)>& dead) {
+    impl_->ClearWeakReferences(dead);
 }
 
 void JniReferenceTable::VisitRoots(const RootVisitor& visitor) const {

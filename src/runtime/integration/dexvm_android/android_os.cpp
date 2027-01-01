@@ -1712,7 +1712,11 @@ void RegisterAndroidValueStateTables(dexvm::Interpreter& vm, const std::shared_p
                  visit(pending->second.intent);
          },
          [context](const dexvm::VmObjectRef owner) { context->pending_intents.erase(owner.Value()); },
-         {}});
+         {},
+         [context](const dexvm::VmRootVisitor& visit) {
+             for (const auto& [owner, record] : context->pending_intents)
+                 visit(dexvm::VmObjectRef(owner));
+         }});
     // The original Parcel.init owns the token in Java. Read that field for GC
     // instead of keeping a second owner-to-token table in the host.
     const auto parcel_type = vm.Linker().FindClass("Landroid/os/Parcel;");
@@ -1739,7 +1743,9 @@ void RegisterAndroidValueStateTables(dexvm::Interpreter& vm, const std::shared_p
              [context, parcel_token](dexvm::VmObjectRef ref) {
                  if (!context->parcel_backings.empty()) context->parcel_backings.erase(parcel_token(ref));
              },
-             {}});
+             {},
+             {},
+             [parcel = *parcel_type](const dexvm::DexClassId type) { return type == parcel; }});
     }
 }
 

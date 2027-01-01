@@ -956,7 +956,21 @@ void RegisterAndroidSchedulerStateTable(dx::Interpreter& vm, const std::shared_p
                         work.token == owner;
              });
          },
-         {}});
+         {},
+         [context](const dx::VmRootVisitor& visit) {
+             std::scoped_lock lock(context->scheduler_mutex);
+             for (const auto& [_, receiver] : context->display_receivers)
+                 visit(receiver.receiver);
+             for (const auto& [looper, state] : context->loopers) {
+                 visit(dx::VmObjectRef(looper));
+                 visit(state.thread);
+             }
+             for (const auto& [_, looper] : context->thread_loopers)
+                 visit(looper);
+             for (const auto& work : context->scheduled_work)
+                 for (const auto ref : {work.looper, work.owner, work.target, work.payload, work.token})
+                     visit(ref);
+         }});
 }
 
 bool SessionExitRequested(const DexVmAndroidContext& context) {

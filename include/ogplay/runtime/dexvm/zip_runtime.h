@@ -35,8 +35,9 @@ public:
   void Close(VmObjectRef owner) noexcept;
   [[nodiscard]] bool Contains(VmObjectRef owner) const noexcept;
   void Sweep(VmObjectRef owner) noexcept;
+  void VisitOwners(const std::function<void(VmObjectRef)>& visit) const;
 
-private:
+  private:
   class Impl;
   std::unique_ptr<Impl> impl_;
 };

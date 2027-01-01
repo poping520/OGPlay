@@ -275,8 +275,8 @@ void JniEnvironment::VisitReferenceRoots(const JniReferenceTable::RootVisitor& v
         visitor(object);
 }
 
-void JniEnvironment::ClearWeakReferencesTo(const JniObjectIdentity object) {
-    references_.ClearWeakReferencesTo(object);
+void JniEnvironment::ClearWeakReferences(const std::function<bool(JniObjectIdentity)>& dead) {
+    references_.ClearWeakReferences(dead);
 }
 
 JniInt JniEnvironment::GetVersion(const std::uint64_t thread_id) const {

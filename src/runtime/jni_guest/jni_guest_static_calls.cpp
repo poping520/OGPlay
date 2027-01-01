@@ -53,14 +53,21 @@ public:
         }
     }
 
-    void Forget(const JniObjectIdentity object, bool require_registered) {
+    void Forget(const JniObjectIdentity object) {
         if (object.value == 0U) {
             throw JniGuestBindingError("JNI guest object identity is invalid");
         }
         std::scoped_lock lock(mutex_);
-        if (objects_.erase(Key(object)) == 0U && require_registered) {
+        if (objects_.erase(Key(object)) == 0U) {
             throw JniGuestBindingError("JNI guest object is not registered");
         }
+    }
+
+    void ForgetDead(const std::function<bool(JniObjectIdentity)>& dead) {
+        std::scoped_lock lock(mutex_);
+        std::erase_if(objects_, [&](const auto& entry) {
+            return dead({static_cast<JniObjectDomain>(entry.first.first), entry.first.second});
+        });
     }
 
     [[nodiscard]] JniObjectIdentity ClassOf(const JniObjectIdentity object) const {
@@ -148,11 +155,11 @@ void JniGuestObjectRegistry::Register(const JniObjectIdentity object, const JniO
 }
 
 void JniGuestObjectRegistry::Forget(const JniObjectIdentity object) {
-    impl_->Forget(object, true);
+    impl_->Forget(object);
 }
 
-void JniGuestObjectRegistry::ForgetIfRegistered(const JniObjectIdentity object) {
-    impl_->Forget(object, false);
+void JniGuestObjectRegistry::ForgetDead(const std::function<bool(JniObjectIdentity)>& dead) {
+    impl_->ForgetDead(dead);
 }
 
 void JniGuestObjectRegistry::EnsureRegistered(const JniObjectIdentity object, const JniObjectIdentity java_class) {

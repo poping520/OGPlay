@@ -108,4 +108,9 @@ void ZipRuntime::Sweep(const VmObjectRef owner) noexcept {
   impl_->streams.erase(owner.Value());
 }
 
+void ZipRuntime::VisitOwners(const std::function<void(VmObjectRef)>& visit) const {
+    for (const auto& [owner, stream] : impl_->streams)
+        visit(VmObjectRef(owner));
+}
+
 } // namespace ogplay::runtime::dexvm

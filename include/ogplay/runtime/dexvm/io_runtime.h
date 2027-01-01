@@ -211,6 +211,7 @@ public:
     void WriteFile(std::string_view path, std::span<const std::byte> bytes);
 
     void Sweep(VmObjectRef owner);
+    void VisitOwners(const std::function<void(VmObjectRef)>& visit) const;
 
 private:
     struct InputHandle final {

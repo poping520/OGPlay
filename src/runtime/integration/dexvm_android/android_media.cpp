@@ -1024,7 +1024,17 @@ void RegisterAndroidAudioTrackStateTable(dexvm::Interpreter& vm, const std::shar
                  context->sound_pools.erase(pool);
              }
          },
-         {}});
+         {},
+         [context](const dexvm::VmRootVisitor& visit) {
+             const auto each = [&](const auto& states) {
+                 for (const auto& [owner, state] : states)
+                     visit(dexvm::VmObjectRef(owner));
+             };
+             each(context->media_natives);
+             each(context->audio_tracks);
+             each(context->media_players);
+             each(context->sound_pools);
+         }});
 }
 }  // namespace ogplay::runtime
 

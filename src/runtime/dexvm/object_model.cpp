@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <exception>
 #include <limits>
 #include <string>
 #include "ogplay/runtime/dexvm/interpreter.h"
@@ -111,6 +112,8 @@ public:
 
     std::vector<Record> records;
     std::vector<std::uint32_t> free_records;
+    std::vector<std::uint32_t> dead_records;  // swept in record order, storage not reclaimed yet
+    std::size_t reclaimed_records{};          // prefix of dead_records already done
     std::unordered_map<JniObjectIdentity, std::uint32_t, IdentityHash> by_identity;
     std::vector<std::vector<Slot>> instance_storage;
     std::vector<std::uint32_t> free_instance_storage;
@@ -290,7 +293,12 @@ JavaObjectModel::JavaObjectModel(JniPrimitiveArrayStore& arrays, JavaObjectModel
             return undo;
         },
         [state = impl_.get()](std::uint64_t bytes) { state->allocated_bytes -= bytes; },
-        [state = impl_.get()] { return state->EmergencyBudget() != nullptr; }};
+        [state = impl_.get()] { return state->EmergencyBudget() != nullptr; },
+        [this] {
+            const bool pending = StoragePending();
+            ReclaimStorage();
+            return pending;
+        }};
     arrays.SetAllocationContext(std::move(allocation_context));
 }
 
@@ -335,7 +343,8 @@ VmObjectRef JavaObjectModel::FromIdentity(const JniObjectIdentity identity) {
     if (identity == JniObjectIdentity{}) return VmObjectRef{};
     const auto found = impl_->by_identity.find(identity);
     if (found != impl_->by_identity.end()) {
-        return VmObjectRef(found->second + 1);
+        if (impl_->records[found->second].occupied) return VmObjectRef(found->second + 1);
+        ReclaimStorage();  // The swept object's identity is free for a new import.
     }
     // A published jclass is the class mirror wherever it surfaces, including
     // elements of object arrays that native code filled.
@@ -429,7 +438,9 @@ VmObjectRef JavaObjectModel::ResolveJniRoot(JniObjectIdentity identity) {
 
 VmObjectRef JavaObjectModel::FindIdentity(const JniObjectIdentity identity) const noexcept {
     const auto found = impl_->by_identity.find(identity);
-    return found == impl_->by_identity.end() ? VmObjectRef{} : VmObjectRef(found->second + 1U);
+    return found == impl_->by_identity.end() || !impl_->records[found->second].occupied
+               ? VmObjectRef{}
+               : VmObjectRef(found->second + 1U);
 }
 
 void JavaObjectModel::VisitLiveObjects(const RootVisitor& visitor) const {
@@ -455,40 +466,34 @@ void JavaObjectModel::VisitPermanentRoots(const RootVisitor& visitor) const {
 GcMarkResult
 JavaObjectModel::MarkReachable(const std::vector<VmObjectRef>& roots,
                                const std::function<void(VmObjectRef, const RootVisitor&)>& trace_host_edges,
-                               const std::function<bool(DexClassId, std::size_t)>& is_weak_slot) {
-    // JNI may have populated an object array without entering dexvm for each
-    // element. Import those identities before sizing the mark bitmap so the
-    // array edge set is complete and stable for this collection.
-    if (impl_->interop.object_arrays != nullptr) {
-        // Import can reallocate records or reuse a slot before the scan position.
-        std::vector<JniObjectIdentity> pending;
-        for (const auto& record : impl_->records)
-            if (record.occupied && record.kind == VmObjectKind::object_array) pending.push_back(record.identity);
-        while (!pending.empty()) {
-            const auto identity = pending.back();
-            pending.pop_back();
-            const auto length = impl_->interop.object_arrays->Length(identity);
-            for (JniSize element = 0; element < length; ++element) {
-                const auto value = impl_->interop.object_arrays->Get(identity, element);
-                if (!value || FindIdentity(value->object).IsValid()) continue;
-                const auto child = FromIdentity(value->object);
-                if (child.IsValid() && Kind(child) == VmObjectKind::object_array) pending.push_back(value->object);
-            }
-        }
-    }
+                               const WeakSlotOf& weak_slot) {
+    ReclaimStorage();
     GcMarkResult result;
     result.marked.assign(impl_->records.size(), false);
+    auto seeds = roots;
+    impl_->arrays->VisitAccessRoots([&](JniObjectIdentity id) { seeds.push_back(FindIdentity(id)); });
+    ExtendMark(result, seeds, trace_host_edges, weak_slot);
+    ImportDeadArrayElements(result);
+    TallyMark(result);
+    return result;
+}
+
+void JavaObjectModel::ExtendMark(GcMarkResult& result, const std::vector<VmObjectRef>& seeds,
+                                 const std::function<void(VmObjectRef, const RootVisitor&)>& trace_host_edges,
+                                 const WeakSlotOf& weak_slot) {
+    constexpr std::int32_t kUnknown = -2;
+    std::vector<std::int32_t> weak_slots;  // by class id
+    std::vector<JniObjectIdentity> elements;
     std::vector<VmObjectRef> gray;
     const RootVisitor mark = [&](const VmObjectRef ref) {
-        if (!ref.IsValid() || ref.Value() > impl_->records.size()) return;
+        if (!ref.IsValid() || ref.Value() > result.marked.size()) return;
         const auto index = static_cast<std::size_t>(ref.Value() - 1U);
         if (result.marked[index]) return;
         result.marked[index] = true;
         gray.push_back(ref);
     };
-    for (const auto root : roots)
-        mark(root);
-    impl_->arrays->VisitAccessRoots([&](JniObjectIdentity id) { mark(FindIdentity(id)); });
+    for (const auto seed : seeds)
+        mark(seed);
     while (!gray.empty()) {
         const auto ref = gray.back();
         gray.pop_back();
@@ -501,20 +506,33 @@ JavaObjectModel::MarkReachable(const std::vector<VmObjectRef>& roots,
         }
         switch (record.kind) {
         case VmObjectKind::vm_instance:
-        case VmObjectKind::class_object:
-            for (std::size_t index = 0; index < impl_->instance_storage[record.storage].size(); ++index) {
-                const auto& slot = impl_->instance_storage[record.storage][index];
-                if (slot.tag == SlotTag::ref && (!is_weak_slot || !is_weak_slot(record.java_class, index)))
-                    mark(VmObjectRef(slot.bits));
+        case VmObjectKind::class_object: {
+            std::int32_t weak = -1;
+            if (weak_slot && record.java_class.IsValid()) {
+                const auto type = static_cast<std::size_t>(record.java_class.Value());
+                if (type >= weak_slots.size()) weak_slots.resize(type + 1U, kUnknown);
+                if (weak_slots[type] == kUnknown) weak_slots[type] = weak_slot(record.java_class);
+                weak = weak_slots[type];
             }
+            const auto& slots = impl_->instance_storage[record.storage];
+            for (std::size_t index = 0; index < slots.size(); ++index)
+                if (slots[index].tag == SlotTag::ref && static_cast<std::int32_t>(index) != weak)
+                    mark(VmObjectRef(slots[index].bits));
             break;
+        }
         case VmObjectKind::object_array:
             if (impl_->interop.object_arrays != nullptr) {
-                for (JniSize index = 0; index < impl_->interop.object_arrays->Length(record.identity); ++index) {
-                    const auto value = impl_->interop.object_arrays->Get(record.identity, index);
-                    if (value.has_value()) {
-                        mark(FindIdentity(value->object));
+                // JNI may have stored elements the VM has not seen. Importing one can
+                // reallocate records, so nothing below uses the record again.
+                elements.clear();
+                impl_->interop.object_arrays->AppendElements(record.identity, elements);
+                for (const auto identity : elements) {
+                    auto child = FindIdentity(identity);
+                    if (!child.IsValid()) {
+                        child = FromIdentity(identity);
+                        result.marked.resize(impl_->records.size(), false);
                     }
+                    mark(child);
                 }
             } else {
                 for (const auto element : impl_->fallback_object_arrays[record.storage].elements) {
@@ -522,7 +540,7 @@ JavaObjectModel::MarkReachable(const std::vector<VmObjectRef>& roots,
                 }
             }
             break;
-        case VmObjectKind::host_backed: break;
+        case VmObjectKind::host_backed:
         case VmObjectKind::primitive_array:
         case VmObjectKind::external: break;
         }
@@ -531,21 +549,48 @@ JavaObjectModel::MarkReachable(const std::vector<VmObjectRef>& roots,
         // hook remains valid for future host-backed declarations as well.
         if (trace_host_edges) trace_host_edges(ref, mark);
     }
+}
+
+void JavaObjectModel::ImportDeadArrayElements(GcMarkResult& mark) {
+    // An array the VM has never seen can be held only by an unreachable array.
+    // Give it a record so this collection frees its storage too.
+    if (impl_->interop.object_arrays == nullptr) return;
+    std::vector<JniObjectIdentity> pending, elements;
+    for (std::size_t index = 0; index < impl_->records.size(); ++index) {
+        const auto& record = impl_->records[index];
+        if (record.occupied && record.kind == VmObjectKind::object_array && !mark.marked[index])
+            pending.push_back(record.identity);
+    }
+    while (!pending.empty()) {
+        const auto identity = pending.back();
+        pending.pop_back();
+        elements.clear();
+        impl_->interop.object_arrays->AppendElements(identity, elements);
+        for (const auto element : elements) {
+            if (FindIdentity(element).IsValid()) continue;
+            const auto child = FromIdentity(element);
+            if (child.IsValid() && Kind(child) == VmObjectKind::object_array) pending.push_back(element);
+        }
+    }
+    mark.marked.resize(impl_->records.size(), false);
+}
+
+void JavaObjectModel::TallyMark(GcMarkResult& mark) const {
+    mark.live_bytes = mark.garbage_bytes = mark.live_objects = mark.garbage_objects = 0;
     for (std::size_t index = 0; index < impl_->records.size(); ++index) {
         if (!impl_->records[index].occupied) continue;
         const auto bytes = impl_->records[index].reserved_bytes;
-        if (result.marked[index]) {
-            ++result.live_objects;
-            result.live_bytes += bytes;
+        if (mark.marked[index]) {
+            ++mark.live_objects;
+            mark.live_bytes += bytes;
         } else {
-            ++result.garbage_objects;
-            result.garbage_bytes += bytes;
+            ++mark.garbage_objects;
+            mark.garbage_bytes += bytes;
         }
     }
-    return result;
 }
 
-GcSweepResult JavaObjectModel::Sweep(const GcMarkResult& mark, const GcSweepHooks& hooks) {
+GcSweepResult JavaObjectModel::Sweep(const GcMarkResult& mark, const GcSweepHooks& hooks, const bool defer_storage) {
     if (mark.marked.size() != impl_->records.size()) {
         Fail(DexVmErrorReason::internal_invariant, "GC mark bitmap does not match the object record table");
     }
@@ -558,14 +603,54 @@ GcSweepResult JavaObjectModel::Sweep(const GcMarkResult& mark, const GcSweepHook
         if (hooks.before_release && hooks.before_release(ref, record.kind, record.java_class, record.host_state)) {
             ++result.host_destructors_run;
         }
+        impl_->dead_records.push_back(static_cast<std::uint32_t>(index));
+        record.occupied = false;
+        impl_->allocated_bytes -= record.reserved_bytes;
+        --impl_->object_count;
+        result.freed_bytes += record.reserved_bytes;
+        ++result.freed_objects;
+    }
+    if (!defer_storage) ReclaimStorage();
+    return result;
+}
+
+bool JavaObjectModel::StoragePending() const noexcept {
+    return !impl_->dead_records.empty();
+}
+
+void JavaObjectModel::ReclaimStorage(const std::size_t maximum_objects) {
+    auto& dead = impl_->dead_records;
+    if (dead.empty()) return;
+    const auto begin = impl_->reclaimed_records;
+    const auto end = begin + std::min(maximum_objects, dead.size() - begin);
+    std::vector<JniObjectIdentity> payloads;
+    for (auto position = begin; position < end; ++position) {
+        auto& record = impl_->records[dead[position]];
+        if (record.kind != VmObjectKind::primitive_array) continue;
+        // The store releases a payload only after the record's view of it is gone.
+        record.primitive_view.reset();
+        payloads.push_back(record.identity);
+    }
+    std::size_t deleted{};
+    std::exception_ptr failure;
+    try {
+        impl_->arrays->DeleteAll(payloads, deleted, false);
+    } catch (...) {
+        failure = std::current_exception();
+    }
+    std::size_t payload{};
+    for (auto position = begin; position < end; ++position) {
+        const auto index = dead[position];
+        auto& record = impl_->records[index];
         switch (record.kind) {
         case VmObjectKind::primitive_array:
-            record.primitive_view.reset();
-            try {
-                impl_->arrays->Delete(record.identity);
-            } catch (...) {
+            if (payload++ >= deleted) {
+                // Someone still uses the payload. Keep the object whole for the report.
                 record.primitive_view = impl_->arrays->View(record.identity);
-                throw;
+                record.occupied = true;
+                impl_->allocated_bytes += record.reserved_bytes;
+                ++impl_->object_count;
+                continue;
             }
             break;
         case VmObjectKind::vm_instance:
@@ -586,18 +671,15 @@ GcSweepResult JavaObjectModel::Sweep(const GcMarkResult& mark, const GcSweepHook
         case VmObjectKind::host_backed:
         case VmObjectKind::external: break;
         }
-        if (hooks.release_external_state) {
-            hooks.release_external_state(ref, record.identity);
-        }
         impl_->by_identity.erase(record.identity);
-        result.freed_bytes += record.reserved_bytes;
-        ++result.freed_objects;
-        if (record.kind != VmObjectKind::primitive_array) impl_->allocated_bytes -= record.reserved_bytes;
-        --impl_->object_count;
-        record.occupied = false;
-        impl_->free_records.push_back(static_cast<std::uint32_t>(index));
+        impl_->free_records.push_back(index);
     }
-    return result;
+    impl_->reclaimed_records = end;
+    if (end == dead.size()) {
+        dead.clear();
+        impl_->reclaimed_records = 0;
+    }
+    if (failure) std::rethrow_exception(failure);
 }
 
 void JavaObjectModel::SetInstanceAllocationObserver(std::function<void(VmObjectRef)> observer) {

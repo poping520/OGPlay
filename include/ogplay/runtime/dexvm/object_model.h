@@ -63,7 +63,9 @@ struct JavaObjectModelConfig final {
     std::uint64_t heap_growth_limit_bytes{96ULL * 1024ULL * 1024ULL};
     std::uint64_t maximum_heap_bytes{256ULL * 1024ULL * 1024ULL};
     std::uint32_t target_utilization_percent{75};
-    std::uint64_t min_free_bytes{512ULL * 1024ULL};
+    // The profile's own minimum is 512 KiB. Collections stop the VM here, so they keep
+    // the largest gap that profile allows and run less often.
+    std::uint64_t min_free_bytes{8ULL * 1024ULL * 1024ULL};
     std::uint64_t max_free_bytes{8ULL * 1024ULL * 1024ULL};
 };
 
@@ -96,7 +98,6 @@ struct GcMarkResult final {
 
 struct GcSweepHooks final {
     std::function<bool(VmObjectRef, VmObjectKind, DexClassId, std::uint64_t)> before_release;
-    std::function<void(VmObjectRef, JniObjectIdentity)> release_external_state;
 };
 
 struct GcSweepResult final {
@@ -137,11 +138,24 @@ public:
     void VisitPermanentRoots(const RootVisitor& visitor) const;
     // Inspection under the VM execution lock; visitor must not allocate objects.
     void VisitLiveObjects(const RootVisitor& visitor) const;
+    // The reference slot a class does not keep alive, or a negative value. Asked once per class.
+    using WeakSlotOf = std::function<std::int32_t(DexClassId)>;
     [[nodiscard]] GcMarkResult
     MarkReachable(const std::vector<VmObjectRef>& roots,
                   const std::function<void(VmObjectRef, const RootVisitor&)>& trace_host_edges,
-                  const std::function<bool(DexClassId, std::size_t)>& is_weak_slot = {});
-    [[nodiscard]] GcSweepResult Sweep(const GcMarkResult& mark, const GcSweepHooks& hooks);
+                  const WeakSlotOf& weak_slot = {});
+    // Marks everything reachable from seeds on top of an earlier mark of the same
+    // collection. Totals are stale until TallyMark.
+    void ExtendMark(GcMarkResult& mark, const std::vector<VmObjectRef>& seeds,
+                    const std::function<void(VmObjectRef, const RootVisitor&)>& trace_host_edges,
+                    const WeakSlotOf& weak_slot = {});
+    void TallyMark(GcMarkResult& mark) const;
+    // Dead handles and identities stop resolving and the heap charge is returned at
+    // once. With defer_storage their host storage waits for ReclaimStorage, which
+    // also recycles the handles; the next mark finishes whatever is left.
+    [[nodiscard]] GcSweepResult Sweep(const GcMarkResult& mark, const GcSweepHooks& hooks, bool defer_storage = false);
+    [[nodiscard]] bool StoragePending() const noexcept;
+    void ReclaimStorage(std::size_t maximum_objects = SIZE_MAX);
 
     void SetInstanceAllocationObserver(std::function<void(VmObjectRef)> observer);
     [[nodiscard]] VmObjectRef NewInstance(DexClassId java_class, std::uint16_t slot_count);
@@ -242,6 +256,7 @@ public:
 
 private:
     friend struct ConscryptResourceTestAccess;
+    void ImportDeadArrayElements(GcMarkResult& mark);
     mutable std::size_t live_object_visits_{};
     [[nodiscard]] VmObjectRef RequireJniString(JniObjectIdentity identity) const;
     class Impl;

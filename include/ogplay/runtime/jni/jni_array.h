@@ -6,6 +6,7 @@
 #include <optional>
 #include "ogplay/runtime/jni/java_payload.h"
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <variant>
 #include <vector>
@@ -104,6 +105,10 @@ public:
     [[nodiscard]] JniObjectIdentity New(JniPrimitiveKind kind,
                                         JniSize length);
     void Delete(JniObjectIdentity array);
+    // Deletes in order under one allocation guard. A failure leaves that array and
+    // the rest in place; deleted reports how many were removed. Without refund the
+    // caller has already returned the heap charge.
+    void DeleteAll(std::span<const JniObjectIdentity> arrays, std::size_t& deleted, bool refund = true);
     [[nodiscard]] JniSize Length(JniObjectIdentity array) const;
     [[nodiscard]] JniPrimitiveKind Kind(JniObjectIdentity array) const;
     [[nodiscard]] JniPrimitiveArrayData Region(JniObjectIdentity array,

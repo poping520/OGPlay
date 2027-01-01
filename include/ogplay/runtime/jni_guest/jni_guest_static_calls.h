@@ -32,8 +32,7 @@ public:
     // Idempotent publication; a conflicting runtime class is an error.
     void EnsureRegistered(JniObjectIdentity object, JniObjectIdentity java_class);
     void Forget(JniObjectIdentity object);
-    // Most Java objects have no JNI class entry when collected.
-    void ForgetIfRegistered(JniObjectIdentity object);
+    void ForgetDead(const std::function<bool(JniObjectIdentity)>& dead);
     // Authoritative fallback for objects owned by shared semantic stores.
     // Called outside the registry lock; unknown identities must return nullopt.
     // Install before use; clear only after guest threads have stopped.

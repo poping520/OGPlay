@@ -440,15 +440,17 @@ std::size_t VmMonitorTable::WaitingCount(const VmObjectRef object) const {
     return found->second->wait_set.size();
 }
 
-void VmMonitorTable::ReleaseObjectForGc(const VmObjectRef object) {
+void VmMonitorTable::ReleaseDeadForGc(const std::function<bool(VmObjectRef)>& dead) {
     const std::lock_guard guard(impl_->mutex);
-    const auto found = impl_->monitors.find(object.Value());
-    if (found == impl_->monitors.end()) return;
-    const auto& monitor = *found->second;
-    if (monitor.owner != 0 || monitor.recursion != 0 || !monitor.wait_set.empty() || !monitor.entry_waiters.empty()) {
-        throw DexVmError(DexVmErrorReason::internal_invariant, "GC reached an owned or waited-on object monitor");
-    }
-    impl_->monitors.erase(found);
+    std::erase_if(impl_->monitors, [&](const auto& entry) {
+        if (!dead(VmObjectRef(entry.first))) return false;
+        const auto& monitor = *entry.second;
+        if (monitor.owner != 0 || monitor.recursion != 0 || !monitor.wait_set.empty() ||
+            !monitor.entry_waiters.empty()) {
+            throw DexVmError(DexVmErrorReason::internal_invariant, "GC reached an owned or waited-on object monitor");
+        }
+        return true;
+    });
 }
 
 VmWaitOutcome VmMonitorTable::Wait(const VmObjectRef object, const std::uint64_t owner,

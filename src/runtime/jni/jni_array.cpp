@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <limits>
-#include <map>
 #include <mutex>
+#include <span>
+#include <unordered_map>
+#include <unordered_set>
 #include <type_traits>
 #include <utility>
 
@@ -75,13 +77,14 @@ public:
         bool pin_warned{};
     };
 
-    using Iterator = std::map<std::uint64_t, ArrayEntry>::iterator;
-    using ConstIterator = std::map<std::uint64_t, ArrayEntry>::const_iterator;
+    using Iterator = std::unordered_map<std::uint64_t, ArrayEntry>::iterator;
+    using ConstIterator = std::unordered_map<std::uint64_t, ArrayEntry>::const_iterator;
     JavaPayloadProvider& provider;
     JniArrayAllocationContext context;
     JniArrayAllocationStatistics stats;
     mutable std::mutex mutex_;
-    std::map<std::uint64_t, ArrayEntry> arrays_;
+    std::unordered_map<std::uint64_t, ArrayEntry> arrays_;
+    std::unordered_set<std::uint64_t> accessed_;  // arrays with active_accesses
     std::function<void(std::uint64_t, std::uint64_t)> teardown_observer;
 
     static std::size_t Width(JniPrimitiveKind kind) {
@@ -164,7 +167,16 @@ public:
                 rollback = context.reserve(32 + bytes);
                 charged = true;
             }
-            payload = provider.Allocate(static_cast<std::size_t>(bytes), context.emergency && context.emergency());
+            const auto allocate = [&] {
+                return provider.Allocate(static_cast<std::size_t>(bytes), context.emergency && context.emergency());
+            };
+            try {
+                payload = allocate();
+            } catch (const std::bad_alloc&) {
+                // Swept arrays may still hold the space this one needs.
+                if (!context.reclaim || !context.reclaim()) throw;
+                payload = allocate();
+            }
             ArrayEntry entry{kind, length, *payload, MakeView(*payload, kind), 0, charged};
             const auto identity = AllocateJniHostObjectIdentity();
             std::scoped_lock lock(mutex_);
@@ -189,27 +201,48 @@ public:
     }
 
     void Delete(JniObjectIdentity array) {
+        std::size_t deleted{};
+        DeleteAll({&array, 1}, deleted, true);
+    }
+
+    void DeleteAll(std::span<const JniObjectIdentity> arrays, std::size_t& deleted, const bool refund) {
         const auto guard = context.enter ? context.enter() : nullptr;
         std::uint64_t charge{};
-        {
+        const auto settle = [&] {
+            if (refund && charge && context.refund) context.refund(charge);
+        };
+        deleted = 0;
+        try {
             std::scoped_lock lock(mutex_);
-            const auto found = Require(array);
-            auto& e = found->second;
-            if (e.active_accesses)
-                Fail(JniArrayErrorReason::access_still_active, "JNI array still has active elements access");
-            const auto bytes = e.payload.Bytes();
-            e.view.reset();
-            try {
-                provider.Release(e.payload);
-            } catch (...) {
-                e.view = MakeView(e.payload, e.kind);
-                throw;
+            for (const auto array : arrays) {
+                charge += DeleteLocked(array);
+                ++deleted;
             }
-            if (e.charged) charge = bytes + 32;
-            stats.live_bytes -= bytes;
-            arrays_.erase(found);
+        } catch (...) {
+            settle();
+            throw;
         }
-        if (charge && context.refund) context.refund(charge);
+        settle();
+    }
+
+    // Returns the heap charge to refund.
+    std::uint64_t DeleteLocked(JniObjectIdentity array) {
+        const auto found = Require(array);
+        auto& e = found->second;
+        if (e.active_accesses)
+            Fail(JniArrayErrorReason::access_still_active, "JNI array still has active elements access");
+        const auto bytes = e.payload.Bytes();
+        e.view.reset();
+        try {
+            provider.Release(e.payload);
+        } catch (...) {
+            e.view = MakeView(e.payload, e.kind);
+            throw;
+        }
+        const auto charge = e.charged ? bytes + 32 : 0;
+        stats.live_bytes -= bytes;
+        arrays_.erase(found);
+        return charge;
     }
 
     JniSize Length(JniObjectIdentity array) const {
@@ -240,6 +273,7 @@ public:
         const auto address = e.payload.Address();  // host-copy is explicitly unsupported.
         if (e.active_accesses == std::numeric_limits<std::size_t>::max()) throw std::bad_alloc{};
         if (!e.active_accesses) {
+            accessed_.insert(array.value);
             ++stats.pinned_arrays;
             stats.pinned_bytes += e.payload.Bytes();
         }
@@ -259,6 +293,7 @@ public:
         --e.active_accesses;
         --stats.pin_count;
         if (!e.active_accesses) {
+            accessed_.erase(array.value);
             --stats.pinned_arrays;
             stats.pinned_bytes -= e.payload.Bytes();
         }
@@ -280,6 +315,11 @@ JniObjectIdentity JniPrimitiveArrayStore::New(const JniPrimitiveKind kind,
 }
 void JniPrimitiveArrayStore::Delete(const JniObjectIdentity array) {
     impl_->Delete(array);
+}
+
+void JniPrimitiveArrayStore::DeleteAll(std::span<const JniObjectIdentity> arrays, std::size_t& deleted,
+                                       const bool refund) {
+    impl_->DeleteAll(arrays, deleted, refund);
 }
 JniSize JniPrimitiveArrayStore::Length(const JniObjectIdentity array) const {
     return impl_->Length(array);
@@ -355,8 +395,8 @@ void JniPrimitiveArrayStore::VisitAccessRoots(const std::function<void(JniObject
     std::vector<JniObjectIdentity> roots;
     {
         std::scoped_lock lock(impl_->mutex_);
-        for (const auto& [id, e] : impl_->arrays_)
-            if (e.active_accesses) roots.push_back({JniObjectDomain::host, id});
+        for (const auto id : impl_->accessed_)
+            roots.push_back({JniObjectDomain::host, id});
     }
     for (const auto root : roots)
         visit(root);

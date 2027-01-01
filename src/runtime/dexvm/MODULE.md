@@ -131,8 +131,10 @@ Android MessageQueue 的队列等待由此在 VM 线程回收时展开。
 - BorrowByteArray 在 VM 锁内为宿主消费者借用稳定 byte[]。最后一份借用释放前，数组是
   GC 强根且 backing 不移动。消费者释放借用时丢弃所有指针和跨度，借用必须早于 VM teardown 退役。
 - GC 是分配驱动的精确 STW mark-sweep；roots 包括 frame、结果/异常、static、JNI、Thread、
-  intern/Class 与 integration roots。JNI 强根中的未登记对象数组及其嵌套数组在标记前按 identity 导入。
-  持 guest ref 的 intrinsic 状态用具名 state table trace/sweep；
+  intern/Class 与 integration roots。JNI 强根中的未登记对象数组在标记前按 identity 导入，数组中未登记的
+  元素在标记到该数组时导入，只被死数组引用的元素也登记，以便同次回收。
+  持 guest ref 的 intrinsic 状态用具名 state table trace/sweep。表用 `owners` 列出有状态的对象，或用 `owns_type`
+  声明状态由哪些类的字段定位，GC 只对这些对象回调；两者都不提供时逐对象询问。漏报的对象不会被 trace 或 sweep。
   嵌套调用的新引用用 `RootScope`。Weak/SoftReference、JNI weak、intern 与 identity hash 遵循
   API 19；异常构造的 64 KiB 应急区按执行上下文计，用深度计数和 RAII 恢复，嵌套不补额度；
   其他上下文的普通分配一律走普通堆账本。allocation context 在 VM 执行锁内通过显式
@@ -148,7 +150,7 @@ Android MessageQueue 的队列等待由此在 VM 线程回收时展开。
   外部宿主 GC 遇到绑定到其他宿主的默认 execution 时只扫堆，将 guest 清理留队，
   由合法 execution 所有者的后续 GC/退出释放，不借用活动 Java 栈。
 - System.gc/Runtime.gc 显式调用同一 STW 收集器，普通回收保留 SoftReference、压力回收清软引用。
-  weak/soft 清理先于 finalizer 保活，phantom 在复标记后清理/入队；入队唤醒原版队列等待者，
+  weak/soft 清理先于 finalizer 保活。复标记只从 finalizer 保活的对象继续，phantom 在其后清理/入队；入队唤醒原版队列等待者，
   无队列的引用同样清空。新 invoke 前废弃旧 result 槽，不能将过期返回值当强根。
 - 对象模型完成实例分配后通过显式 observer 调用 FinalizerReference.add，解释器只识别真正
   覆盖 finalize 的类；Java referent/zombie/list 是唯一状态。原版 Daemons 用真实 guest/host
@@ -168,6 +170,10 @@ Android MessageQueue 的队列等待由此在 VM 线程回收时展开。
 - 堆按 ADR-0172 采用 API19 1 GiB 设备档位，区分 initial target、growth limit 与 maximum：安全分配点越过当前目标先 GC，再增长，
   越过增长上限时执行 before-OOM GC 后才失败；GC 后按 live set、利用率和 min/max free 调整目标。
   非安全点分配抬高软目标时登记 GC 请求，在分配或字节码轮询安全点执行。
+  min free 取该档位的 max free（8 MiB）而非原值 512 KiB，以减少停顿次数。
+- 停顿内完成标记、引用处理、state table/monitor/JNI weak 清理和记账，死对象的句柄与 identity 立即失效。
+  安全点分配触发的 GC 和 Runtime.gc 将宿主存储留给 `ReclaimStorage`，在后续分配中分批释放，句柄此后才可复用；
+  下次标记前清完剩余部分，payload provider 拒绝分配时先清完再重试一次。其余显式 GC 在返回前清完。
 - Throwable 栈以方法身份与 DEX PC 保存，物化时读取同 DEX unit 的 source/debug_info；无调试信息保留未知位置，真实 native 入口保留 Native Method 帧。check-cast 的 CCE 消息使用可读类名与数组维度。
 - `Interpreter::Call` 返回值或未捕获 Java 异常；寄存器带类别 tag，默认 512 帧。invoke 只有
   interpreted/intrinsic/native bridge 三路；缺实现记账失败。致命故障附有界 guest stack、指令、

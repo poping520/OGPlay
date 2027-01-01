@@ -897,15 +897,21 @@ Interpreter::Interpreter(DexClassLinker& linker, JavaObjectModel& model, NativeM
         {"throwable",
          {},
          [state = impl_.get()](const VmObjectRef owner) { state->throwables.erase(owner.Value()); },
-         {}});
+         {},
+         [state = impl_.get()](const VmRootVisitor& visit) {
+             for (const auto& [owner, throwable] : state->throwables)
+                 visit(VmObjectRef(owner));
+         }});
     RegisterIntrinsicStateTable({"io",
                                  {},  // File resources and decoders contain no Java references.
                                  [state = impl_.get()](const VmObjectRef owner) { state->io.Sweep(owner); },
-                                 [](const VmObjectRef, const VmObjectRef) {}});
+                                 [](const VmObjectRef, const VmObjectRef) {},
+                                 [state = impl_.get()](const VmRootVisitor& visit) { state->io.VisitOwners(visit); }});
     RegisterIntrinsicStateTable({"zip",
                                  {},
                                  [state = impl_.get()](const VmObjectRef owner) { state->zip.Sweep(owner); },
-                                 [](const VmObjectRef, const VmObjectRef) {}});
+                                 [](const VmObjectRef, const VmObjectRef) {},
+                                 [state = impl_.get()](const VmRootVisitor& visit) { state->zip.VisitOwners(visit); }});
     RegisterIntrinsicStateTable({"native-bignums",
                                  {},
                                  [state = impl_.get(), &model](VmObjectRef owner) {
@@ -919,17 +925,27 @@ Interpreter::Interpreter(DexClassLinker& linker, JavaObjectModel& model, NativeM
                                                         (static_cast<std::uint64_t>(slots[slot + 1].bits) << 32U);
                                      state->big_ints.Sweep(token);
                                  },
-                                 {}});
-    RegisterIntrinsicStateTable({"guest-native-resources",
                                  {},
-                                 [state = impl_.get()](VmObjectRef owner) {
-                                     state->ForgetNativeResourceOwner(owner);
-                                     const auto found = state->guest_native_resources.find(owner.Value());
-                                     if (found == state->guest_native_resources.end()) return;
-                                     state->pending_guest_cleanup.push_back(found->second);
-                                     state->guest_native_resources.erase(found);
-                                 },
-                                 {}});
+                                 {},
+                                 [state = impl_.get()](const DexClassId type) {
+                                     return state->linker->FindClass("Ljava/math/BigInt;") == type;
+                                 }});
+    RegisterIntrinsicStateTable(
+        {"guest-native-resources",
+         {},
+         [state = impl_.get()](VmObjectRef owner) {
+             state->ForgetNativeResourceOwner(owner);
+             const auto found = state->guest_native_resources.find(owner.Value());
+             if (found == state->guest_native_resources.end()) return;
+             state->pending_guest_cleanup.push_back(found->second);
+             state->guest_native_resources.erase(found);
+         },
+         {},
+         [state = impl_.get()](const VmRootVisitor& visit) {
+             for (const auto& [owner, resource] : state->guest_native_resources)
+                 visit(VmObjectRef(owner));
+         },
+         [state = impl_.get()](const DexClassId type) { return state->native_owner_classes.contains(type.Value()); }});
     if (const auto decimal = linker.FindClass("Llibcore/icu/NativeDecimalFormat;"); decimal.has_value()) {
         const auto address = linker.FindFieldRecursive(*decimal, "address", "J");
         const auto close = linker.FindDirectMethod(*decimal, "close", "(J)V");

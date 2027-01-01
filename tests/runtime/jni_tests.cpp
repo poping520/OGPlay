@@ -166,7 +166,7 @@ TEST_CASE("JNI global and weak references share identity without hiding errors")
     CHECK_THROWS_AS(references.DeleteWeakGlobal(global),
                     ogplay::runtime::JniReferenceError);
 
-    references.ClearWeakReferencesTo(object);
+    references.ClearWeakReferences([&](const auto identity) { return identity == object; });
     CHECK_FALSE(references.Resolve(7, weak).has_value());
     CHECK(references.IsSameObject(7, weak, ogplay::runtime::JniReference{}));
     references.DeleteWeakGlobal(weak);

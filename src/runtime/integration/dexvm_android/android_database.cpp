@@ -473,7 +473,11 @@ void RegisterAndroidDatabaseStateTables(dexvm::Interpreter& vm, const std::share
              }
          },
          [context](const dexvm::VmObjectRef owner) { context->sqlite_helpers.erase(owner.Value()); },
-         {}});
+         {},
+         [context](const dexvm::VmRootVisitor& visit) {
+             for (const auto& [owner, helper] : context->sqlite_helpers)
+                 visit(dexvm::VmObjectRef(owner));
+         }});
 }
 
 void ReleaseAndroidDatabaseResources(const std::shared_ptr<DexVmAndroidContext>& context) {

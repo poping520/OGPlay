@@ -351,7 +351,13 @@ void RegisterAndroidOwnerAttachedStateTable(dx::Interpreter& vm, const std::shar
                                         context->broadcast_receivers.erase(key);
                                         context->bitmaps.erase(key);
                                     },
-                                    {}});
+                                    {},
+                                    [context](const dx::VmRootVisitor& visit) {
+                                        for (const auto& [owner, receivers] : context->broadcast_receivers)
+                                            visit(dx::VmObjectRef(owner));
+                                        for (const auto& [owner, bitmap] : context->bitmaps)
+                                            visit(dx::VmObjectRef(owner));
+                                    }});
 }
 
 class DexVmGuestBridge::Impl final {
@@ -393,7 +399,7 @@ public:
     std::unordered_map<std::uint64_t, dx::InterpreterExecutionContext> native_attachments;
 
     DexVmGuestBridge* owner{};
-    std::unordered_map<std::uint64_t, memory::GuestAddress> asset_managers;
+    std::unordered_map<std::uint64_t, std::pair<JniObjectIdentity, memory::GuestAddress>> asset_managers;
 
     memory::GuestAddress AssetManagerObject(dx::VmObjectRef object) {
         if (!object.IsValid()) throw dx::VmJavaThrow{"Ljava/lang/NullPointerException;", "assetManager is null"};
@@ -402,11 +408,12 @@ public:
         if (!android_context)
             throw dx::VmJavaThrow{"Ljava/lang/IllegalStateException;", "AssetManager context is missing"};
         const auto source = ResolveResourceAssetManager(*vm, *android_context, object);
-        const auto identity = model->ToIdentity(object).value;
-        if (const auto found = asset_managers.find(identity); found != asset_managers.end()) return found->second;
+        const auto identity = model->ToIdentity(object);
+        if (const auto found = asset_managers.find(identity.value); found != asset_managers.end())
+            return found->second.second;
         const auto manager = session->Process().RegisterAssetManager(source);
         try {
-            asset_managers.emplace(identity, manager);
+            asset_managers.emplace(identity.value, std::pair{identity, manager});
         } catch (...) {
             session->Process().UnregisterAssetManager(manager);
             throw;
@@ -2082,14 +2089,15 @@ DexVmGuestBridge::DexVmGuestBridge(AndroidGuestCallSession& session, std::vector
         dx::InterpreterGcIntegration{[&session](const std::function<void(JniObjectIdentity)>& visit) {
                                          session.Environment().VisitReferenceRoots(visit);
                                      },
-                                     [&session, bridge_state](const JniObjectIdentity identity) {
-                                         if (const auto found = bridge_state->asset_managers.find(identity.value);
-                                             found != bridge_state->asset_managers.end()) {
-                                             session.Process().UnregisterAssetManager(found->second);
-                                             bridge_state->asset_managers.erase(found);
-                                         }
-                                         session.Environment().ClearWeakReferencesTo(identity);
-                                         session.Objects().ForgetIfRegistered(identity);
+                                     [&session, bridge_state](const std::function<bool(JniObjectIdentity)>& dead) {
+                                         std::erase_if(bridge_state->asset_managers, [&](const auto& entry) {
+                                             const auto& [object, manager] = entry.second;
+                                             if (!dead(object)) return false;
+                                             session.Process().UnregisterAssetManager(manager);
+                                             return true;
+                                         });
+                                         session.Environment().ClearWeakReferences(dead);
+                                         session.Objects().ForgetDead(dead);
                                      },
                                      [android_context](const dx::VmRootVisitor& visit) {
                                          if (android_context) VisitAndroidSessionRoots(*android_context, visit);
@@ -2428,7 +2436,7 @@ DexVmGuestBridge::~DexVmGuestBridge() {
     impl_->session->Process().SetMotionEventLookup({});
     impl_->session->Process().SetAssetManagerHooks({});
     for (const auto& [_, manager] : impl_->asset_managers)
-        impl_->session->Process().UnregisterAssetManager(manager);
+        impl_->session->Process().UnregisterAssetManager(manager.second);
     impl_->asset_managers.clear();
     if (impl_->android_context) {
         for (const auto& [_, bitmap] : impl_->android_context->bitmaps) {

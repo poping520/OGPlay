@@ -224,7 +224,7 @@ TEST_CASE("cooperative onPause can start Java workers before VM shutdown and joi
             }
             if (timeout) {
                 // Keep the hung case shorter than the API 19 stop timeout.
-                f.app->ActivityLifecycle().SetShutdownBudgetForTesting(2'000'000'000);
+                f.app->ActivityLifecycle().SetStopBudgetForTesting(2'000'000'000);
                 CHECK_THROWS_WITH(static_cast<void>(f.app->Stop()),
                                   doctest::Contains("ROM Activity shutdown exceeded its Clock deadline"));
                 const auto hits = f.ledger.Unimplemented();

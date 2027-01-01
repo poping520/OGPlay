@@ -201,6 +201,35 @@ TEST_CASE("WebView host engine renders local HTML, scripts, storage, XHR and lin
     }
 }
 
+TEST_CASE("WebView host events cannot reach an engine condemned by GC before its finalizer runs") {
+    auto available = ogplay::hal::CreateWebContent(false);
+    if (!available) return;
+    available.reset();
+    AndroidValueVm f;
+    PrepareAndroidMainLooper(f.vm, f.context);
+    const auto fieldRef = [&](VmObjectRef object, const char* name, const char* descriptor) {
+        const auto field = f.linker.FindFieldRecursive(f.model.ObjectClass(object), name, descriptor);
+        REQUIRE(field);
+        return VmObjectRef{f.model.InstanceSlots(object)[f.linker.Field(*field).slot].bits};
+    };
+    const auto activity = f.New("Landroid/app/Activity;");
+    const auto view = f.New("Landroid/webkit/WebView;", "(Landroid/content/Context;)V", {VmValue::Ref(activity)});
+    // Finalizers need the execution lock, so the engine stays between collection and finalization.
+    const VmExecutionLockScope execution(f.vm.ExecutionLock());
+    const auto engine = fieldRef(fieldRef(view, "mProvider", "Landroid/webkit/WebViewProvider;"), "engine",
+                                 "Lorg/ogplay/webview/WebEngine;");
+    const auto poll = fieldRef(engine, "poll", "Lorg/ogplay/webview/HostWebEngine$Poll;");
+    const auto owner = fieldRef(poll, "owner", "Ljava/lang/ref/WeakReference;");
+    REQUIRE(fieldRef(owner, "referent", "Ljava/lang/Object;") == engine);
+    const auto witness = f.New("Ljava/lang/ref/WeakReference;", "(Ljava/lang/Object;)V", {VmValue::Ref(engine)});
+    const auto roots = f.vm.ProtectReferences(std::array{witness});
+    static_cast<void>(f.vm.CollectGarbage("webview-condemned"));
+    REQUIRE_FALSE(fieldRef(witness, "referent", "Ljava/lang/Object;").IsValid());
+    REQUIRE(f.model.ObjectClass(poll).IsValid());  // resurrected with its engine
+    CHECK_FALSE(fieldRef(owner, "referent", "Ljava/lang/Object;").IsValid());
+    CHECK_FALSE(f.OnOutcome(poll, "run", "()V").exception.IsValid());
+}
+
 TEST_CASE("WebView host records unsupported transparent snapshot backgrounds") {
     auto web = ogplay::hal::CreateWebContent(false);
     if (!web) {

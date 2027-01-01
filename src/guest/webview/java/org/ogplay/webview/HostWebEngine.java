@@ -40,7 +40,7 @@ final class HostWebEngine implements WebEngine, Runnable {
     private final Handler handler;
     private final Settings settings;
     private final Events events;
-    private final Runnable poll;
+    private final Poll poll;
     private HandlerThread ioThread, bridgeThread;
     private Handler ioHandler, bridgeHandler;
     private final JavaBridge bridge;
@@ -48,7 +48,9 @@ final class HostWebEngine implements WebEngine, Runnable {
     private String bridgeScript = "";
 
     private static final class Poll implements Runnable {
-        private final WeakReference<HostWebEngine> owner;
+        // Also held by engines: a reference reachable only through its engine would survive the
+        // collection that condemns it, and host events would reach an engine being finalized.
+        final WeakReference<HostWebEngine> owner;
 
         Poll(HostWebEngine engine) { owner = new WeakReference<HostWebEngine>(engine); }
 
@@ -109,7 +111,7 @@ final class HostWebEngine implements WebEngine, Runnable {
         engine.bridgeThread.start();
         engine.bridgeHandler = new Handler(engine.bridgeThread.getLooper());
         synchronized (engines) {
-            engines.add(new WeakReference<HostWebEngine>(engine));
+            engines.add(engine.poll.owner);
         }
         engine.configure();
         return engine;

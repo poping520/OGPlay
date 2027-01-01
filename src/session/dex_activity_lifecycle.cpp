@@ -129,38 +129,54 @@ void DexActivityLifecycle::CheckGuest() {
     if (bindings_.check_main_thread) bindings_.check_main_thread();
 }
 
-void DexActivityLifecycle::AwaitIdle(std::uint64_t budget_ns, bool startup) {
-    auto deadline = hal::Clock::SteadyTimestampNs() + budget_ns;
-    const auto hard_deadline = deadline + (startup ? 2 * kStartupBudgetNs : 0);
-    std::int64_t last_owner_deadline{};
+bool DexActivityLifecycle::IdleBy(std::uint64_t deadline_ns) {
     while (!runtime::AndroidMainQueueIdle(*bindings_.context)) {
         // Synchronous guest CookieManager queries can need WebKit's main queue
         // before Activity.onCreate returns. Keep that queue live during startup.
         hal::PumpWebContentEvents();
         CheckGuest();
-        const auto now = hal::Clock::SteadyTimestampNs();
-        if (now >= deadline) {
-            // A worker may hold a lock needed by onCreate while doing a timed park
-            // for a callback queued on this same Looper. Let the guest timeout run
-            // and allow one callback budget to unwind, without re-entering Java.
-            if (now >= hard_deadline) Fail("ROM main MessageQueue did not become idle");
-            const auto until = bindings_.bridge->Vm().Monitors().BlockingOwnerDeadlineMillis(dx::kRootLifecycleToken);
-            const auto uptime = bindings_.context->UptimeMillis();
-            if (!until || *until <= last_owner_deadline || *until < uptime ||
-                *until - uptime > static_cast<std::int64_t>((hard_deadline - now) / 1'000'000))
-                Fail("ROM main MessageQueue did not become idle");
-            last_owner_deadline = *until;
-            const auto remaining = static_cast<std::uint64_t>(*until - uptime);
-            deadline = std::min(hard_deadline, now + remaining * 1'000'000 + kCallbackBudgetNs);
-            if (bindings_.logger)
-                bindings_.logger->Write(base::LogLevel::warn, "session.lifecycle.startup_wait",
-                                        "main Looper blocked by a timed monitor owner", {},
-                                        {{"remaining_ms", std::to_string(remaining)}},
-                                        {.mode = base::RateLimitMode::none});
-        }
+        if (hal::Clock::SteadyTimestampNs() >= deadline_ns) return false;
         hal::SleepPreciseNs(150'000);
     }
     CheckGuest();
+    return true;
+}
+
+void DexActivityLifecycle::AwaitIdle(std::uint64_t budget_ns, bool startup) {
+    auto deadline = hal::Clock::SteadyTimestampNs() + budget_ns;
+    const auto hard_deadline = deadline + (startup ? 2 * kStartupBudgetNs : 0);
+    std::int64_t last_owner_deadline{};
+    while (!IdleBy(deadline)) {
+        // A worker may hold a lock needed by onCreate while doing a timed park
+        // for a callback queued on this same Looper. Let the guest timeout run
+        // and allow one callback budget to unwind, without re-entering Java.
+        const auto now = hal::Clock::SteadyTimestampNs();
+        if (now >= hard_deadline) Fail("ROM main MessageQueue did not become idle");
+        const auto until = bindings_.bridge->Vm().Monitors().BlockingOwnerDeadlineMillis(dx::kRootLifecycleToken);
+        const auto uptime = bindings_.context->UptimeMillis();
+        if (!until || *until <= last_owner_deadline || *until < uptime ||
+            *until - uptime > static_cast<std::int64_t>((hard_deadline - now) / 1'000'000))
+            Fail("ROM main MessageQueue did not become idle");
+        last_owner_deadline = *until;
+        const auto remaining = static_cast<std::uint64_t>(*until - uptime);
+        deadline = std::min(hard_deadline, now + remaining * 1'000'000 + kCallbackBudgetNs);
+        if (bindings_.logger)
+            bindings_.logger->Write(base::LogLevel::warn, "session.lifecycle.startup_wait",
+                                    "main Looper blocked by a timed monitor owner", {},
+                                    {{"remaining_ms", std::to_string(remaining)}}, {.mode = base::RateLimitMode::none});
+    }
+}
+
+bool DexActivityLifecycle::SettleSwitch(std::uint64_t deadline_ns, std::string_view transition) {
+    if (hal::Clock::SteadyTimestampNs() < deadline_ns && IdleBy(deadline_ns)) return true;
+    // Android never ends a process for a slow Activity callback. A realtime session goes on
+    // while the main thread finishes; deterministic stepping cannot continue from here.
+    if (!realtime_) Fail("ROM Activity " + std::string(transition) + " exceeded its Clock deadline");
+    if (bindings_.logger)
+        bindings_.logger->Write(base::LogLevel::warn, "session.lifecycle.slow_switch",
+                                "main Looper still busy; continuing without waiting", {},
+                                {{"transition", std::string(transition)}}, {.mode = base::RateLimitMode::none});
+    return false;
 }
 
 LifecycleFrameState DexActivityLifecycle::Start() {
@@ -188,22 +204,18 @@ LifecycleFrameState DexActivityLifecycle::Suspend() {
     if (state_ != LifecycleRunState::running || suspended_) Fail("Activity lifecycle cannot suspend");
     runtime::SetAndroidClockMode(*bindings_.context, runtime::AndroidUptime::Mode::stepped);
     CancelInput();
-    const auto deadline = hal::Clock::SteadyTimestampNs() + kCallbackBudgetNs;
+    const auto deadline = hal::Clock::SteadyTimestampNs() + stop_budget_ns_;
     runtime::QueueAndroidActivityRequest(*bindings_.context, {ActivityRequest::Kind::suspend, {}, {}});
-    const auto await_idle = [&] {
-        const auto now = hal::Clock::SteadyTimestampNs();
-        if (now >= deadline) Fail("ROM Activity suspend exceeded its Clock deadline");
-        AwaitIdle(deadline - now);
-    };
-    do {
-        await_idle();
+    while (SettleSwitch(deadline, "suspend")) {
         // A polling queue can still have stop messages behind a traversal barrier.
         // Advance the unified clock and deliver vsync until ROM acknowledges every stop.
         runtime::AdvanceAndroidFrameClock(*bindings_.context, kNanosPerFrame);
         runtime::QueueAndroidDisplayFrame(bindings_.bridge->Vm().ExecutionLock(), *bindings_.context);
         runtime::AdvanceEglSwapPacer(*bindings_.context);
-        await_idle();
-    } while (!runtime::AndroidActivitiesStopped(bindings_.bridge->Vm(), *bindings_.context));
+        if (!SettleSwitch(deadline, "suspend") ||
+            runtime::AndroidActivitiesStopped(bindings_.bridge->Vm(), *bindings_.context))
+            break;
+    }
     suspended_ = true;
     if (bindings_.flush_persistent_state) bindings_.flush_persistent_state();
     return State();
@@ -211,11 +223,13 @@ LifecycleFrameState DexActivityLifecycle::Suspend() {
 
 LifecycleFrameState DexActivityLifecycle::Resume() {
     if (state_ != LifecycleRunState::running || !suspended_) Fail("Activity lifecycle cannot resume");
+    const auto deadline = hal::Clock::SteadyTimestampNs() + kCallbackBudgetNs;
     runtime::QueueAndroidActivityRequest(*bindings_.context, {ActivityRequest::Kind::resume, {}, {}});
-    AwaitIdle(kCallbackBudgetNs);
-    runtime::QueueAndroidDisplayFrame(bindings_.bridge->Vm().ExecutionLock(), *bindings_.context);
-    runtime::AdvanceEglSwapPacer(*bindings_.context);
-    AwaitIdle(kCallbackBudgetNs);
+    if (SettleSwitch(deadline, "resume")) {
+        runtime::QueueAndroidDisplayFrame(bindings_.bridge->Vm().ExecutionLock(), *bindings_.context);
+        runtime::AdvanceEglSwapPacer(*bindings_.context);
+        static_cast<void>(SettleSwitch(deadline, "resume"));
+    }
     suspended_ = false;
     if (realtime_) runtime::SetAndroidClockMode(*bindings_.context, runtime::AndroidUptime::Mode::following);
     producer_wait_started_ns_ = 0;
@@ -266,8 +280,8 @@ void DexActivityLifecycle::SetEglProducerWaitBudgetForTesting(std::uint64_t budg
     manual_producer_budget_ns_ = budget_ns;
 }
 
-void DexActivityLifecycle::SetShutdownBudgetForTesting(std::uint64_t budget_ns) noexcept {
-    shutdown_budget_ns_ = budget_ns;
+void DexActivityLifecycle::SetStopBudgetForTesting(std::uint64_t budget_ns) noexcept {
+    stop_budget_ns_ = budget_ns;
 }
 
 bool DexActivityLifecycle::ProducersReady(bool wait) {
@@ -417,7 +431,7 @@ LifecycleFrameState DexActivityLifecycle::Stop(DexProcessStopReason reason) {
     if (bindings_.diagnostics) bindings_.diagnostics->SetLifecyclePhase("teardown.guest_callbacks", true);
     if (live && reason == DexProcessStopReason::host_shutdown && state_ == LifecycleRunState::running) {
         attempt([&] {
-            const auto deadline = hal::Clock::SteadyTimestampNs() + shutdown_budget_ns_;
+            const auto deadline = hal::Clock::SteadyTimestampNs() + stop_budget_ns_;
             vm.SetDefaultExecutionDeadline(deadline);
             runtime::ShutdownEglSwapPacer(context);
             if (!suspended_) CancelInput();

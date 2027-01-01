@@ -57,6 +57,8 @@ Runnable；空闲时不再安排 16 ms 消息。owner 表、回调登记和清�
 GC owner sweep 在发起收集的 guest 对应宿主线程、持 VM execution lock 时执行；原生对象退役排到宿主主队列。
 guest finalizer/显式 destroy 还会退出各实例的 IO 与 JavaBridge HandlerThread。显式 destroy 可 recycle
 仍存活的 Bitmap；finalizer 只清除引用，不能重入可能已被 GC owner sweep 退役的图形 peer。
+轮询 Runnable 的弱引用同时登记在静态 engines 表，引擎被判不可达的那次 GC 即清除它；只经引擎自身可达的弱引用会随
+终结链复活而保留 referent，宿主事件就会进入 Bitmap 已先被终结的引擎。
 
 HAL ARGB 帧经复用的 guest int[] 转入 Bitmap，在 ViewDelegate.onDraw 经 Canvas/Skia 合成；
 同尺寸不再每帧分配 int[]，宿主像素 vector 也回收复用。快照仍需宿主到 guest 及 Bitmap 像素复制，

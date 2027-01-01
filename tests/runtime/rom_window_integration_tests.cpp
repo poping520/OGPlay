@@ -293,6 +293,55 @@ TEST_CASE("P3 ROM ActivityThread delivers results and orders suspend and restart
     CHECK(fixture.Read("WidgetsActivity", "result") == 41);
 }
 
+TEST_CASE("P3 ROM slow Activity callbacks do not end a realtime session") {
+    using namespace dexvm;
+    RomWindowApp fixture("WidgetsActivity", true);
+    auto& lifecycle = fixture.app->ActivityLifecycle();
+    auto& vm = fixture.app->DexVm().Vm();
+    auto& linker = vm.Linker();
+    std::atomic<bool> release{};
+    std::atomic<int> entered{}, finished{};
+    const auto base = linker.ResolveDescriptor("Landroid/app/Activity;");
+    const auto super_slot = linker.FindVtableIndex(base, "onResume", "()V");
+    REQUIRE(super_slot);
+    const auto type = linker.ResolveDescriptor("Lorg/ogplay/fixture/window/WidgetsActivity;");
+    const auto slot = linker.FindVtableIndex(type, "onResume", "()V");
+    REQUIRE(slot);
+    {
+        const VmExecutionLockScope execution(vm.ExecutionLock());
+        auto& method = linker.MutableMethod(linker.Class(type).vtable[*slot]);
+        method.kind = MethodKind::intrinsic;
+        method.implementation = [&, super = linker.Class(base).vtable[*super_slot]](IntrinsicContext& call) {
+            REQUIRE_FALSE(vm.Call(super, std::array{VmValue::Ref(call.receiver)}).exception.IsValid());
+            ++entered;
+            // Like a game that waits for its server on the main thread.
+            const auto depth = vm.ExecutionLock().ReleaseForBlocking();
+            const auto give_up = hal::Clock::SteadyTimestampNs() + 20'000'000'000;
+            while (!release && hal::Clock::SteadyTimestampNs() < give_up)
+                hal::SleepPreciseNs(1'000'000);
+            vm.ExecutionLock().ReacquireAfterBlocking(depth);
+            ++finished;
+            return VmValue::Void();
+        };
+    }
+    static_cast<void>(lifecycle.Suspend());
+    CHECK(lifecycle.Resume().state == session::LifecycleRunState::running);
+    REQUIRE(entered == 1);
+    CHECK(finished == 0);
+    fixture.Step(3);
+    // Leaving again before the callback returned is an ordinary switch, in the order requested.
+    lifecycle.SetStopBudgetForTesting(50'000'000);
+    CHECK(lifecycle.Suspend().state == session::LifecycleRunState::running);
+    CHECK(finished == 0);
+    release = true;
+    CHECK(lifecycle.Resume().state == session::LifecycleRunState::running);
+    CHECK(entered == 2);
+    CHECK(finished == 2);
+    fixture.Step(2);
+    lifecycle.SetStopBudgetForTesting(10'000'000'000);
+    CHECK(fixture.app->Stop().state == session::LifecycleRunState::stopped);
+}
+
 TEST_CASE("P3 ROM Activity switches keep the last picture until the next Activity has drawn") {
     // Realtime steps do not wait for the launch, so the host sees every state between the two Activities.
     RomWindowApp fixture("WidgetsActivity", true);

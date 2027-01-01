@@ -40,8 +40,8 @@
   `ResolveLauncherComponent` 按声明序选择 enabled MAIN+LAUNCHER 过滤器，并使用最后声明的
   enabled 组件配置把 alias 映射到已声明 target，no-launcher/非法 alias 以 typed error 失败。Activity/`activity-alias`
   各自保存独立 `meta-data`，不与 application 或兄弟组件合并；
-  保留 `android:exported`：显式布尔写入事实，缺省时按 API 19 在有 intent-filter 时为
-  true。`application` icon 保留
+  Activity、`activity-alias` 和 receiver 丢弃没有 action 的 intent-filter，Service 和 Provider 保留。
+  前三者保留显式的 `android:exported`，缺省时仅在丢弃后仍有过滤器时为 true。`application` icon 保留
   resource id，label 严格区分 resource id 与字面量；继续按声明序提取去重的
   `uses-permission` 与 application `meta-data`。metadata 按 API19 Bundle 保存 string、float、
   boolean、全部 INT 范围（含 color）；dimension/fraction 等非 RIGID 类型记录 diagnostics 后忽略。
@@ -76,7 +76,7 @@
   stopWithTask/isolatedProcess/singleUser flags；singleUser 强制 exported=false。
   服务不参与 Launcher 选择，本层不执行服务解析、实例化或生命周期。
   receiver 独立保存规范类名、enabled/exported、继承或覆盖的 process/permission 与自身
-  `meta-data`；exported 缺省取决于 intent-filter 是否存在。receiver 不混入 Activity 列表。
+  `meta-data`。receiver 不混入 Activity 列表。
   service/receiver 与 Activity 一样保留所有同名声明，不合并配置或过滤器；运行时按名取后项，
   intent 查询保留逐声明匹配并按组件去重。provider 保存规范类名、authority、enabled/exported、
   process、读写权限、URI 授权标志、initOrder 和自身 meta-data，供进程内 ActivityThread 安装。

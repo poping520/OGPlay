@@ -436,6 +436,7 @@ std::vector<std::byte> StartupManifest(const std::optional<std::string>& applica
                                      "action",
                                      "category",
                                      "service",
+                                     "receiver",
                                      "data",
                                      "theme",
                                      "exported",
@@ -1022,15 +1023,29 @@ TEST_CASE("DVM-180 Manifest resolves Activity exported from attribute or intent-
     alias.name = ".Alias";
     alias.target = ".Target";
     alias.filters = {{std::string(kLauncher)}};
-    const auto facts = ParseAndroidBinaryManifest(StartupManifest(
-        std::nullopt, {filtered, private_activity, forced_private, forced_public, alias_target, alias}));
+    const auto facts =
+        ParseAndroidBinaryManifest(StartupManifest(std::nullopt, {filtered,
+                                                                  private_activity,
+                                                                  forced_private,
+                                                                  forced_public,
+                                                                  alias_target,
+                                                                  alias,
+                                                                  {"receiver", ".Receiver", {}, true, alias.filters},
+                                                                  {"service", ".Service", {}, true, alias.filters}}));
     REQUIRE(facts.activity_components.size() == 6);
     CHECK(facts.activity_components[0].exported == true);
     CHECK(facts.activity_components[1].exported == false);
     CHECK(facts.activity_components[2].exported == false);
     CHECK(facts.activity_components[3].exported == true);
     CHECK(facts.activity_components[4].exported == false);
-    CHECK(facts.activity_components[5].exported == true);
+    CHECK(facts.activity_components[5].exported == false);
+    CHECK(facts.activity_components[5].intent_filters.empty());
+    REQUIRE(facts.receiver_components.size() == 1);
+    CHECK(facts.receiver_components[0].intent_filters.empty());
+    CHECK_FALSE(AndroidManifestReceiverExported(facts.receiver_components[0]));
+    REQUIRE(facts.service_components.size() == 1);
+    REQUIRE(facts.service_components[0].intent_filters.size() == 1);
+    CHECK(facts.service_components[0].intent_filters[0].actions.empty());
     CHECK(AndroidManifestActivityExported(facts.activity_components[0]));
     CHECK_FALSE(AndroidManifestActivityExported(facts.activity_components[1]));
 }
@@ -1393,11 +1408,15 @@ TEST_CASE("WU11 Manifest resolves typed references using API19 resources") {
         scalar.Start("application");
         scalar.Start("receiver", {scalar.Text("name", ".R")});
         scalar.Start("intent-filter", {scalar.Text("priority", text)});
+        scalar.Start("action", {scalar.Text("name", "example.TEST")});
+        scalar.End("action");
         scalar.End("intent-filter");
         scalar.End("receiver");
         scalar.End("application");
         scalar.End("manifest");
-        CHECK(ParseAndroidBinaryManifest(scalar.Bytes()).receiver_components[0].intent_filters[0].priority == expected);
+        const auto parsed = ParseAndroidBinaryManifest(scalar.Bytes());
+        REQUIRE(parsed.receiver_components[0].intent_filters.size() == 1);
+        CHECK(parsed.receiver_components[0].intent_filters[0].priority == expected);
     }
     for (const auto text : {" 17", "17 ", "-2147483648", "0x80000000"}) {
         Api19Manifest scalar;

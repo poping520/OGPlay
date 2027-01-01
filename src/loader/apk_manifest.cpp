@@ -1277,7 +1277,9 @@ AndroidManifestFacts ParseAndroidBinaryManifest(const std::span<const std::byte>
                                 : current_receiver ? facts.receiver_components[*current_receiver].intent_filters
                                 : current_service  ? facts.service_components[*current_service].intent_filters
                                                    : facts.activity_components[*current_component].intent_filters;
-                filters.push_back(std::move(*current_intent_filter));
+                if (current_service || current_provider || !current_intent_filter->actions.empty()) {
+                    filters.push_back(std::move(*current_intent_filter));
+                }
                 current_intent_filter.reset();
             } else if ((name == "activity" || name == "activity-alias") && elements.size() == 3 &&
                        current_component.has_value()) {

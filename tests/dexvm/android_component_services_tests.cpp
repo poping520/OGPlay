@@ -185,7 +185,11 @@ TEST_CASE("DVM-112 resolveService matches and sorts current-package service filt
         absent();
         f.context->application_enabled = true;
         const auto empty = f.New("Landroid/content/Intent;");
+        const auto empty_root = f.vm.ProtectReferences(std::array{empty});
         CHECK(QueryListSize(f, query_all(empty)) == 0);
+        f.On(empty, "setPackage", "(Ljava/lang/String;)Landroid/content/Intent;",
+             {VmValue::Ref(f.vm.NewStringUtf8("example"))});
+        CHECK(QueryListSize(f, query_all(empty)) == 2);
         f.On(intent, "addCategory", "(Ljava/lang/String;)Landroid/content/Intent;",
              {VmValue::Ref(f.vm.NewStringUtf8("example.EXTRA"))});
         CHECK(QueryListSize(f, query_all(intent)) == 1);
@@ -794,7 +798,21 @@ TEST_CASE("PackageManager resolves explicit components and matches local activit
         AndroidValueVm f(backend);
         f.context->package_name = "fixture";
         f.context->activity_inventory_known = true;
-        f.context->activity_components = {{.name = "fixture.Local"}, {.name = "fixture.Disabled", .enabled = false}};
+        f.context->activity_components = {
+            {.name = "fixture.Local",
+             .intent_filters = {{.actions = {"fixture.OPEN"},
+                                 .categories = {"android.intent.category.DEFAULT"},
+                                 .has_data = true,
+                                 .data = {{.mime_type = "image/*",
+                                           .scheme = "content",
+                                           .host = "fixture",
+                                           .path_prefix = "/photos/"}}}}},
+            {.name = "fixture.Disabled", .enabled = false, .intent_filters = {{.actions = {"fixture.DISABLED"}}}},
+            {.name = "fixture.Launcher",
+             .intent_filters = {{.actions = {"android.intent.action.MAIN"},
+                                 .categories = {"android.intent.category.LAUNCHER"}}}},
+            {.name = "fixture.Default",
+             .intent_filters = {{.actions = {"fixture.DEFAULT"}, .categories = {"android.intent.category.DEFAULT"}}}}};
         const auto manager = ogplay::runtime::android_intrinsics::CallAndroidMethod(
                                  f.vm, ogplay::test::MakeRomAppContext(f.vm, f.context), "getPackageManager",
                                  "()Landroid/content/pm/PackageManager;")
@@ -809,13 +827,32 @@ TEST_CASE("PackageManager resolves explicit components and matches local activit
         const auto unsupported = [&](const VmCallOutcome& outcome) {
             CHECK(outcome.exception_class == f.linker.ResolveDescriptor("Ljava/lang/UnsupportedOperationException;"));
         };
-        CHECK(QueryListSize(f, query()) == 0);
-        f.context->activity_components[0].intent_filters = {
-            {.actions = {"fixture.OPEN"},
-             .categories = {"android.intent.category.DEFAULT"},
-             .has_data = true,
-             .data = {{.mime_type = "image/*", .scheme = "content", .host = "fixture", .path_prefix = "/photos/"}}}};
         const auto text = [&](const char* value) { return VmValue::Ref(f.vm.NewStringUtf8(value)); };
+        const auto ref_field = [&](VmObjectRef object, const char* name, const char* type) {
+            const auto field = f.linker.FindFieldRecursive(f.model.ObjectClass(object), name, type);
+            REQUIRE(field);
+            return VmObjectRef{
+                static_cast<std::uint32_t>(f.model.InstanceSlots(object)[f.linker.Field(*field).slot].bits)};
+        };
+        const auto activity_names = [&](int flags) {
+            const auto result = query(flags);
+            const auto root = f.vm.ProtectReferences(std::array{result.value.ref});
+            const int size = QueryListSize(f, result);
+            std::vector<std::string> names;
+            for (int i = 0; i < size; ++i) {
+                const auto item = f.On(result.value.ref, "get", "(I)Ljava/lang/Object;", {VmValue::Int(i)}).ref;
+                const auto info = ref_field(item, "activityInfo", "Landroid/content/pm/ActivityInfo;");
+                names.emplace_back(f.vm.StringUtf8(ref_field(info, "name", "Ljava/lang/String;")));
+            }
+            return names;
+        };
+        CHECK(QueryListSize(f, query(0)) == 0);
+        f.On(intent, "setPackage", "(Ljava/lang/String;)Landroid/content/Intent;", {text("fixture")});
+        CHECK(activity_names(0) == std::vector<std::string>{"fixture.Default", "fixture.Launcher"});
+        CHECK(activity_names(kMatchDefaultOnly) == std::vector<std::string>{"fixture.Default"});
+        f.On(intent, "setPackage", "(Ljava/lang/String;)Landroid/content/Intent;", {text("external")});
+        CHECK(QueryListSize(f, query(0)) == 0);
+        f.On(intent, "setPackage", "(Ljava/lang/String;)Landroid/content/Intent;", {VmValue::Ref(VmObjectRef{})});
         f.On(intent, "setAction", "(Ljava/lang/String;)Landroid/content/Intent;", {text("fixture.OPEN")});
         const auto uri = f.Static("Landroid/net/Uri;", "parse", "(Ljava/lang/String;)Landroid/net/Uri;",
                                   {text("content://fixture/photos/1")})

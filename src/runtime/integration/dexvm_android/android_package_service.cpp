@@ -1043,15 +1043,17 @@ std::vector<IntentComponentMatch> MatchInstalledIntentComponents(dx::Interpreter
         selector.IsValid())
         intent = selector;
     const auto package = CallAndroidMethod(vm, intent, "getPackage", "()Ljava/lang/String;").ref;
+    bool package_scoped = false;
     if (package.IsValid()) {
         const auto name = vm.StringUtf8(package);
         if (name != context->package_name && !(allow_empty_package && name.empty())) return {};
+        package_scoped = !name.empty();
     }
     const auto action = CallAndroidMethod(vm, intent, "getAction", "()Ljava/lang/String;");
     const auto scheme = CallAndroidMethod(vm, intent, "getScheme", "()Ljava/lang/String;");
     const auto data = CallAndroidMethod(vm, intent, "getData", "()Landroid/net/Uri;");
     const auto categories = CallAndroidMethod(vm, intent, "getCategories", "()Ljava/util/Set;");
-    if (!action.ref.IsValid() && !scheme.ref.IsValid() && !resolved_type.IsValid()) return {};
+    if (!package_scoped && !action.ref.IsValid() && !scheme.ref.IsValid() && !resolved_type.IsValid()) return {};
     const auto log_tag = vm.NewStringUtf8("PackageManager");
     const auto tag_root = vm.ProtectReferences(std::array{log_tag});
 

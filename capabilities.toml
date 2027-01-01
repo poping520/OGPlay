@@ -2012,7 +2012,7 @@ note = "显式组件按 getReceiverInfo 投影。Intent 或 selector 指向未�
 [dexvm.activity_query]
 status = "partial"
 test = "tests/dexvm/android_component_services_tests.cpp#PackageManager resolves explicit components and matches local activity filters"
-note = "显式组件缺失或包未安装时返回空列表，resolveIntent 返回 null。本包隐式查询使用 ROM IntentFilter 匹配 action/category、MIME、scheme、authority 和路径，按优先级、DEFAULT 与匹配分排序，resolveIntent 取首项。"
+note = "显式组件缺失或包未安装时返回空列表，resolveIntent 返回 null。隐式查询的 action、scheme、type 全为空时，指定本包则遍历本包过滤器，未指定包名则返回空列表。使用 ROM IntentFilter 匹配 action/category、MIME、scheme、authority 和路径，按优先级、DEFAULT 与匹配分排序，resolveIntent 取首项。"
 
 [dexvm.receiver_info]
 status = "partial"

@@ -340,7 +340,7 @@ TEST_CASE("P3 ROM Activity switches keep the last picture until the next Activit
     CHECK(blanks == 0);
 }
 
-TEST_CASE("P3 ROM Activity exit takes focus from the dialog before pause and destroy") {
+TEST_CASE("P3 ROM Activity finish takes dialog focus before pause while host close pauses first") {
     for (const bool finish : {false, true}) {
         INFO("finish=" << finish);
         constexpr auto activity = "ExitFocusActivity";
@@ -361,12 +361,16 @@ TEST_CASE("P3 ROM Activity exit takes focus from the dialog before pause and des
         const auto lost = fixture.Read(activity, "dialogLost");
         const auto paused = fixture.Read(activity, "paused");
         CHECK(lost > dialog_gained);
-        CHECK(lost < paused);
         if (finish) {
+            // AMS hides the finishing Activity before it schedules pause.
+            CHECK(lost < paused);
             CHECK(paused < fixture.Read(activity, "destroyed"));
             CHECK(fixture.Windows() == 0);
         } else {
-            // Host close stops the process without Activity.onDestroy; window records remain hidden.
+            // Host close follows suspend: pause is scheduled before the windows are hidden.
+            CHECK(paused > dialog_gained);
+            CHECK(paused < lost);
+            // The process stops without Activity.onDestroy; window records remain hidden.
             CHECK(fixture.Read(activity, "destroyed") == 0);
             CHECK(fixture.Windows() == 2);
             CHECK(fixture.context->activities_stopped_for_shutdown);

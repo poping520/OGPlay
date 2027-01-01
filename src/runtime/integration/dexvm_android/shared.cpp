@@ -753,14 +753,90 @@ void NotifyAndroidScheduler(DexVmAndroidContext& context) {
     if (context.notify_native_loopers) context.notify_native_loopers();
 }
 
-void AdvanceAndroidClock(DexVmAndroidContext& context, const std::int64_t delta_nanos) {
-    if (delta_nanos <= 0) return;
+std::uint64_t AndroidUptime::HostNow() const noexcept {
+    const auto* source = source_.load(std::memory_order_acquire);
+    return source ? (*source)() : hal::Clock::SteadyTimestampNs();
+}
+
+AndroidUptime::Reading AndroidUptime::Sample(Mode mode, std::uint64_t host) const noexcept {
+    constexpr std::uint64_t cap = 100'000'000;
+    const auto base = published_.load(std::memory_order_relaxed);
+    if (mode == Mode::stepped) return {base, false, false};
+    const auto anchor = anchor_.load(std::memory_order_relaxed);
+    const auto elapsed = host > anchor ? host - anchor : 0;
+    const bool capped = mode == Mode::following && elapsed >= cap;
+    return {base + static_cast<std::int64_t>(capped ? cap : elapsed), true, capped};
+}
+
+AndroidUptime::Reading AndroidUptime::Read() const noexcept {
+    for (;;) {
+        const auto version = sequence_.load(std::memory_order_acquire);
+        if (version & 1) continue;
+        const auto mode = mode_.load(std::memory_order_relaxed);
+        const auto reading = Sample(mode, mode == Mode::stepped ? 0 : HostNow());
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (sequence_.load(std::memory_order_relaxed) == version) return reading;
+    }
+}
+
+AndroidUptime::Publication AndroidUptime::Publish(std::int64_t delta, std::int64_t minimum, std::optional<Mode> mode) {
+    // Exclude readers before sampling host time: a later sample on the old
+    // timeline must not escape while freezing or resetting a capped interval.
+    sequence_.fetch_add(1, std::memory_order_acq_rel);
+    std::atomic_thread_fence(std::memory_order_release);
+    const auto old = mode_.load(std::memory_order_relaxed);
+    const auto next = mode.value_or(old);
+    const auto host = old == Mode::stepped && next == Mode::stepped ? 0 : HostNow();
+    const auto before = published_.load(std::memory_order_relaxed);
+    const auto now = std::max(Sample(old, host).nanos + delta, minimum);
+    published_.store(now, std::memory_order_relaxed);
+    anchor_.store(host, std::memory_order_relaxed);
+    mode_.store(next, std::memory_order_relaxed);
+    sequence_.fetch_add(1, std::memory_order_release);
+    return {before, now, host};
+}
+
+void AndroidUptime::SetSourceForTesting(Source source) {
+    // The lifecycle freezes the clock before replacing its host time domain.
+    const Source* next =
+        source ? test_sources_.emplace_back(std::make_unique<Source>(std::move(source))).get() : nullptr;
+    source_.store(next, std::memory_order_release);
+}
+
+namespace {
+enum class ClockUpdate { advance, publish, frame, sleep, target };
+
+std::uint64_t UpdateAndroidClock(DexVmAndroidContext& context, ClockUpdate update, std::int64_t value = 0,
+                                 std::optional<AndroidUptime::Mode> mode = {}) {
     bool due = false;
-    std::int64_t now;
+    AndroidUptime::Publication publication;
     {
         std::scoped_lock lock(context.scheduler_mutex);
-        const auto before = context.uptime_nanos.fetch_add(delta_nanos) / 1'000'000;
-        now = context.UptimeMillis();
+        const bool following = context.uptime_nanos.Following();
+        if (mode && context.uptime_nanos.GetMode() == *mode) return 0;
+        if (mode) context.driver_sleep_credit_nanos = 0;
+        std::int64_t delta = 0, minimum = 0;
+        switch (update) {
+        case ClockUpdate::advance: delta = value; break;
+        case ClockUpdate::publish: break;
+        case ClockUpdate::target: minimum = value; break;
+        case ClockUpdate::sleep:
+            if (!following) {
+                context.driver_sleep_credit_nanos += value;
+                delta = value;
+            }
+            break;
+        case ClockUpdate::frame:
+            if (!following) {
+                delta = value - std::exchange(context.driver_sleep_credit_nanos, 0);
+                if (delta <= 0) return 0;
+            }
+            break;
+        }
+        publication = context.uptime_nanos.Publish(delta, minimum, mode);
+        if (!mode && publication.before == publication.now) return publication.host;
+        const auto before = publication.before / 1'000'000;
+        const auto now = publication.now / 1'000'000;
         // Deadline changes and poll registration share scheduler_mutex. A
         // deadline already due on insertion is handled by the producer wake.
         const auto crossed = [&](std::int64_t deadline) { return before < deadline && deadline <= now; };
@@ -768,7 +844,7 @@ void AdvanceAndroidClock(DexVmAndroidContext& context, const std::int64_t delta_
             for (const auto& [_, queue] : context.message_queues) {
                 if (!queue->idling) continue;
                 const auto rtc = context.alarm_deadlines[1].load();
-                if (crossed(queue->poll_deadline_millis) ||
+                if (queue->waiting_at_clock_cap || crossed(queue->poll_deadline_millis) ||
                     (queue->context_token == 1 &&
                      (crossed(context.toast_deadline_millis.load()) ||
                       crossed(context.serial_broadcast_deadline_millis.load()) ||
@@ -784,21 +860,38 @@ void AdvanceAndroidClock(DexVmAndroidContext& context, const std::int64_t delta_
         }
     }
     context.egl.pace_changed.notify_all();
-    if (due) NotifyAndroidScheduler(context);
-    if (context.clock_monitors)
-        context.clock_monitors->NotifyClockAdvanced(now);
-    else if (context.threads)
+    if (due || mode) NotifyAndroidScheduler(context);
+    if (context.clock_monitors) {
+        if (mode) context.clock_monitors->SetClockFollowing(*mode != AndroidUptime::Mode::stepped);
+        context.clock_monitors->NotifyClockAdvanced(publication.now / 1'000'000);
+    } else if (context.threads)
         context.threads->NotifyClockAdvanced();
+    return publication.host;
+}
+}  // namespace
+
+void SetAndroidClockMode(DexVmAndroidContext& context, AndroidUptime::Mode mode) {
+    UpdateAndroidClock(context, ClockUpdate::publish, 0, mode);
 }
 
-void AdvanceAndroidClockForDriverSleep(DexVmAndroidContext& context, const std::int64_t slept_nanos) {
-    if (slept_nanos <= 0) return;
-    context.driver_sleep_credit_nanos.fetch_add(slept_nanos);
-    AdvanceAndroidClock(context, slept_nanos);
+std::uint64_t PublishAndroidClock(DexVmAndroidContext& context) {
+    return UpdateAndroidClock(context, ClockUpdate::publish);
 }
 
-void AdvanceAndroidFrameClock(DexVmAndroidContext& context, const std::int64_t frame_nanos) {
-    AdvanceAndroidClock(context, frame_nanos - context.driver_sleep_credit_nanos.exchange(0));
+void AdvanceAndroidClockTo(DexVmAndroidContext& context, std::int64_t uptime_millis) {
+    UpdateAndroidClock(context, ClockUpdate::target, uptime_millis * 1'000'000);
+}
+
+void AdvanceAndroidClock(DexVmAndroidContext& context, std::int64_t delta_nanos) {
+    if (delta_nanos > 0) UpdateAndroidClock(context, ClockUpdate::advance, delta_nanos);
+}
+
+void AdvanceAndroidClockForDriverSleep(DexVmAndroidContext& context, std::int64_t slept_nanos) {
+    if (slept_nanos > 0) UpdateAndroidClock(context, ClockUpdate::sleep, slept_nanos);
+}
+
+void AdvanceAndroidFrameClock(DexVmAndroidContext& context, std::int64_t frame_nanos) {
+    UpdateAndroidClock(context, ClockUpdate::frame, frame_nanos);
 }
 
 void ShutdownAndroidScheduler(DexVmAndroidContext& context) {

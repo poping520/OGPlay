@@ -214,7 +214,8 @@ Android MessageQueue 的队列等待由此在 VM 线程回收时展开。
   明确失败，禁止读取宿主墙钟。
   存在 entry waiter 时，guest monitor 按 FIFO 交接，释放者不能插队。释放 monitor 仅在仍有 entry waiter 时广播，
   notifyAll 仅在等待集非空时广播。monitor 与 sleep/join 在释放各自条件锁前登记等待，
-  Clock 推进后在登记锁内只通知已到期的等待者。宿主超时只触发复查，手动步进也须发布通知。
+  Clock 发布后在登记锁内只通知已到期的等待者。跟随模式下 wait、sleep、join 和 park 按距 guest 截止时间的
+  剩余时长做宿主限时等待，到点自行复查，读数未变时恢复至少 10 ms 的复查间隔。手动步进仍须发布通知。
   `BlockingOwnerDeadlineMillis` 仅在直接持锁者处于限时等待集时返回其 guest uptime 截止值，不代替等待或派发回调。
   ADR-0171：生命周期停摆时由最早到期的限时等待者每隔至多 4 ms 复查并补时，离开时交接。
   补时上限为起点 uptime 加注入的真实流逝时间及自身截止时间，恢复后不补时、不回拨。

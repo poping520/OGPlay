@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstdint>
 #include <future>
+#include <latch>
 #include <memory>
 #include <optional>
 #include <string>
@@ -792,6 +793,106 @@ TEST_CASE("ROM MessageQueue barriers pass asynchronous messages and protect the 
     }
 }
 
+TEST_CASE("Android Clock follows host reads between publications and freezes without catch-up") {
+    std::uint64_t host = 500;
+    DexVmAndroidContext context;
+    auto& clock = context.uptime_nanos;
+    clock.SetSourceForTesting([&] { return host; });
+    const auto initial = clock.load();
+    SetAndroidClockMode(context, AndroidUptime::Mode::following);
+    host += 12'345'678;
+    CHECK(clock.load() == initial + 12'345'678);
+    CHECK(context.WallTimeMillis() == context.wall_epoch_millis + initial / 1'000'000 + 12);
+    host += 200'000'000;
+    CHECK(clock.load() == initial + 100'000'000);
+    PublishAndroidClock(context);
+    CHECK(clock.load() == initial + 100'000'000);
+    host += 5'000'000;
+    AdvanceAndroidClockForDriverSleep(context, 5'000'000);
+    CHECK(clock.load() == initial + 105'000'000);
+    host += 123;
+    SetAndroidClockMode(context, AndroidUptime::Mode::stepped);
+    host += 500'000'000;
+    CHECK(clock.load() == initial + 105'000'123);
+    AdvanceAndroidFrameClock(context, 16'000'000);
+    CHECK(clock.load() == initial + 121'000'123);
+}
+
+TEST_CASE("Android Clock stays monotonic across concurrent reads and publications") {
+    std::atomic<std::uint64_t> host{};
+    DexVmAndroidContext context;
+    context.uptime_nanos.SetSourceForTesting([&] { return host.load(); });
+    SetAndroidClockMode(context, AndroidUptime::Mode::following);
+    std::latch started(4);
+    std::atomic<bool> done{}, backwards{};
+    std::vector<std::jthread> readers;
+    for (int i = 0; i < 4; ++i)
+        readers.emplace_back([&] {
+            auto previous = context.uptime_nanos.load();
+            started.count_down();
+            do {
+                const auto current = context.uptime_nanos.load();
+                if (current < previous) backwards = true;
+                previous = current;
+            } while (!done.load());
+        });
+    started.wait();
+    for (int i = 0; i < 10'000; ++i) {
+        host += i % 8 ? 100'001 : 150'000'000;
+        PublishAndroidClock(context);
+    }
+    done = true;
+    readers.clear();
+    CHECK_FALSE(backwards.load());
+}
+
+TEST_CASE("ROM MessageQueue wakes for delayed messages and earlier Looper work without Clock publication") {
+    for (bool native : {false, true}) {
+        INFO("native=" << native);
+        std::atomic<std::int64_t> fired{};
+        ogplay::test::android_value::AndroidValueVm f;
+        auto& context = *f.context;
+        if (!native) context.poll_native_looper = {};
+        context.dispatch_web_content_event = [&](Interpreter&, std::uint64_t) {
+            fired = context.UptimeMillis();
+            return VmCallOutcome{VmValue::Void(), VmObjectRef{}, DexClassId{}, {}, {}};
+        };
+        const auto thread = f.New("Landroid/os/HandlerThread;", "(Ljava/lang/String;)V",
+                                  {VmValue::Ref(f.vm.NewStringUtf8("timed-poll"))});
+        const auto root = f.vm.ProtectReferences(std::array{thread});
+        f.On(thread, "start", "()V");
+        const auto looper = f.On(thread, "getLooper", "()Landroid/os/Looper;").ref;
+        const auto handler = f.New("Landroid/os/Handler;", "(Landroid/os/Looper;)V", {VmValue::Ref(looper)});
+        const auto roots = f.vm.ProtectReferences(std::array{handler, looper});
+        SetAndroidClockMode(context, AndroidUptime::Mode::following);
+        const auto start = context.UptimeMillis();
+        REQUIRE(f.On(handler, "sendEmptyMessageDelayed", "(IJ)Z", {VmValue::Int(7), VmValue::Long(60)}).AsInt());
+        REQUIRE(WaitFor([&] {
+            std::scoped_lock lock(context.scheduler_mutex);
+            for (const auto& [_, queue] : context.message_queues)
+                if (queue->poll_looper == looper && queue->idling && queue->poll_deadline_millis < INT64_MAX)
+                    return true;
+            return false;
+        }));
+        const auto due = context.UptimeMillis() + 5;
+        {
+            std::scoped_lock lock(context.scheduler_mutex);
+            auto& work = context.scheduled_work.emplace_back();
+            work.looper = looper;
+            work.kind = DexVmAndroidContext::ScheduledWorkKind::web_content_event;
+            work.deadline_millis = due;
+        }
+        NotifyAndroidScheduler(context);
+        REQUIRE(WaitFor([&] { return fired.load() != 0; }));
+        CHECK(fired.load() >= due);
+        CHECK(fired.load() < start + 60);
+        REQUIRE(WaitFor([&] { return !f.On(handler, "hasMessages", "(I)Z", {VmValue::Int(7)}).AsInt(); }));
+        CHECK(context.UptimeMillis() >= start + 60);
+        f.On(thread, "quit", "()Z");
+        f.On(thread, "join", "()V");
+    }
+}
+
 TEST_CASE("Android Clock only notifies polling queues when crossing deadlines") {
     DexVmAndroidContext context;
     context.uptime_nanos = 0;
@@ -896,7 +997,7 @@ TEST_CASE("ROM MessageQueue and NDK Looper consume the same native wake") {
     std::atomic_uint32_t returned{};
     ogplay::test::android_value::AndroidValueVm fixture(InterpreterBackend::switch_dispatch);
     const auto poll = fixture.context->poll_native_looper;
-    fixture.context->poll_native_looper = [&](std::uint64_t current, const std::function<bool()>& ready) {
+    fixture.context->poll_native_looper = [&](std::uint64_t current, const auto& ready) {
         token = current;
         poll(current, ready);
         ++returned;

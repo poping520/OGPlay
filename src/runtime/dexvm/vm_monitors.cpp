@@ -67,6 +67,7 @@ public:
     VmMonotonicMillis now;
     VmMonotonicNanos now_nanos;
     VmClockAdvance advance;
+    VmClockAdvanceMode advance_mode{};
     VmMonotonicMillis realtime;
     bool driver_blocked{};
     std::size_t driver_wait_depth{};
@@ -78,7 +79,7 @@ public:
     // predicate lock, execution lock or advance callback is acquired under it.
     std::mutex park_mutex;
     std::vector<Park*> parks;
-    bool stalled{};
+    bool stalled{}, following{};
 
     Park* Leader() {
         Park* first = nullptr;
@@ -135,6 +136,7 @@ public:
         base::OffCpuScope off_cpu;
         // A stall needs one ticking source even if the first timeout is far
         // away. Re-elect the earliest waiter as parks enter and leave.
+        std::optional<std::int64_t> last_timeout_start;
         while (!park.signaled) {
             auto delay = nanoseconds::max();
             if (steady) {
@@ -142,19 +144,28 @@ public:
                 if (now >= steady) break;
                 delay = nanoseconds(std::min<std::uint64_t>(steady - now, INT64_MAX));
             }
+            std::optional<std::int64_t> start;
             if (deadline) {
-                const auto left = deadline - clock();
+                if (following) start = now_nanos();
+                const auto left = deadline - (start ? *start / 1'000'000 : clock());
                 if (left <= 0) break;
-                // Clock advances notify due parks. This only rechecks, so back off
-                // while the Clock is paused just short of the deadline.
-                delay = std::min(delay, nanoseconds(milliseconds(std::clamp<std::int64_t>(left, 10, 86400000))));
+                auto remaining = nanoseconds(milliseconds(std::min<std::int64_t>(left, 86400000)));
+                if (start) remaining -= nanoseconds(*start % 1'000'000);
+                // A stepped or capped clock may stay just short of the deadline.
+                if (!start || start == last_timeout_start)
+                    remaining = std::max(remaining, nanoseconds(milliseconds(10)));
+                delay = std::min(delay, remaining);
             }
             const bool tick = Leader() == &park;
             if (tick) delay = std::min(delay, nanoseconds(milliseconds(4)));
             if (delay == nanoseconds::max()) {
                 park.cv.wait(lock);
             } else if (park.cv.wait_for(lock, delay) == std::cv_status::timeout) {
-                if (!tick || Leader() != &park) break;
+                last_timeout_start = start;
+                if (!tick || Leader() != &park) {
+                    if (start && following) continue;
+                    break;
+                }
                 lock.unlock();
                 static_cast<void>(vm->Monitors().TryAdvanceClockForTimedPark(owner, deadline));
                 lock.lock();
@@ -261,6 +272,7 @@ VmMonitorTable::~VmMonitorTable() = default;
 
 void VmMonitorTable::SetTimeSource(VmMonotonicMillis source) {
     const std::lock_guard guard(impl_->mutex);
+    const std::lock_guard parks(impl_->park_mutex);
     impl_->now = source;
     impl_->now_nanos = source ? VmMonotonicNanos{[source = std::move(source)] {
         const auto millis = source();
@@ -275,6 +287,7 @@ void VmMonitorTable::SetTimeSource(VmMonotonicMillis source) {
 
 void VmMonitorTable::SetNanoTimeSource(VmMonotonicNanos source) {
     const std::lock_guard guard(impl_->mutex);
+    const std::lock_guard parks(impl_->park_mutex);
     impl_->now_nanos = source;
     impl_->now =
         source ? VmMonotonicMillis{[source = std::move(source)] { return source() / 1'000'000; }} : VmMonotonicMillis{};
@@ -290,9 +303,17 @@ VmMonotonicMillis VmMonitorTable::TimeSource() const {
     return impl_->now;
 }
 
-void VmMonitorTable::SetClockAdvance(VmClockAdvance advance) {
+void VmMonitorTable::SetClockFollowing(bool following) {
+    const std::lock_guard guard(impl_->park_mutex);
+    impl_->following = following;
+    for (auto* park : impl_->parks)
+        if (park->deadline) park->cv.notify_one();
+}
+
+void VmMonitorTable::SetClockAdvance(VmClockAdvance advance, VmClockAdvanceMode mode) {
     const std::lock_guard guard(impl_->mutex);
     impl_->advance = std::move(advance);
+    impl_->advance_mode = mode;
 }
 
 void VmMonitorTable::SetRealtimeSource(VmMonotonicMillis source) {
@@ -336,10 +357,12 @@ bool VmMonitorTable::TryAdvanceClockForTimedPark(const std::uint64_t, const std:
     base::OffCpuScope off_cpu;
     const std::lock_guard advance_guard(impl_->clock_advance_mutex);
     VmClockAdvance advance;
+    VmClockAdvanceMode mode;
     VmMonotonicMillis now;
     {
         const std::lock_guard guard(impl_->mutex);
         advance = impl_->advance;
+        mode = impl_->advance_mode;
         now = impl_->now;
     }
     if (!now) return false;
@@ -348,7 +371,7 @@ bool VmMonitorTable::TryAdvanceClockForTimedPark(const std::uint64_t, const std:
     if (!advance || !impl_->realtime || !impl_->ClockDriverStalled()) return false;
     const auto elapsed = std::max<std::int64_t>(0, impl_->realtime() - impl_->stall_realtime);
     const auto allowed = std::min(deadline_millis, impl_->stall_uptime + elapsed);
-    if (allowed > current) advance(allowed - current);
+    if (allowed > current) advance(mode == VmClockAdvanceMode::target ? allowed : allowed - current);
     return now() >= deadline_millis;
 }
 

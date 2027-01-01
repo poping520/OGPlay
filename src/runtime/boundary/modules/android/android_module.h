@@ -42,7 +42,7 @@ public:
     [[nodiscard]] BoundaryCallServices& CallServices() noexcept;
     void NotifyFileWrite();
     memory::GuestAddress PrepareThreadLooper(std::uint64_t thread_id, std::uint32_t opts = 0);
-    void PollThreadLooper(std::uint64_t thread_id, const std::function<bool()>& interrupted);
+    void PollThreadLooper(std::uint64_t thread_id, const AndroidLooperPollDelay& poll_delay);
     void WakeThreadLooper(std::uint64_t thread_id);
     void NotifyLooperPollers();
 
@@ -77,7 +77,7 @@ public:
 
 private:
     std::uint32_t PollAll(const std::array<std::uint32_t, 4>& args, std::uint64_t thread_id,
-                          const std::function<bool()>& interrupted = {}, bool all = false);
+                          const AndroidLooperPollDelay& poll_delay = {}, bool all = false);
 
     struct Looper {
         std::uint64_t owner{};

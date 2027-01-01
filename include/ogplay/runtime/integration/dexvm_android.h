@@ -17,6 +17,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
@@ -296,6 +297,56 @@ struct SimulatedDeviceState final {
     std::set<dexvm::VmObjectRef> mount_listeners;
 };
 
+// Writers are serialized by scheduler_mutex. Readers may already hold any
+// scheduler, monitor or pacing lock and must never publish or notify.
+class AndroidUptime final {
+public:
+    enum class Mode { stepped, following, unbounded };
+
+    struct Reading {
+        std::int64_t nanos;
+        bool following, capped;
+    };
+
+    struct Publication {
+        std::int64_t before, now;
+        std::uint64_t host;
+    };
+
+    [[nodiscard]] Reading Read() const noexcept;
+
+    [[nodiscard]] std::int64_t load() const noexcept { return Read().nanos; }
+
+    [[nodiscard]] Mode GetMode() const noexcept { return mode_.load(); }
+
+    [[nodiscard]] bool Following() const noexcept { return GetMode() != Mode::stepped; }
+
+    Publication Publish(std::int64_t delta, std::int64_t minimum, std::optional<Mode> mode);
+    void SetSourceForTesting(std::function<std::uint64_t()> source);
+
+    // Direct initialization by stepped-clock fixtures only.
+    operator std::int64_t() const noexcept { return load(); }
+
+    void store(std::int64_t value) { published_.store(value); }
+
+    void operator=(std::int64_t value) { store(value); }
+
+    std::int64_t fetch_add(std::int64_t delta) { return published_.fetch_add(delta); }
+
+    void operator+=(std::int64_t delta) { fetch_add(delta); }
+
+private:
+    using Source = std::function<std::uint64_t()>;
+    std::uint64_t HostNow() const noexcept;
+    Reading Sample(Mode mode, std::uint64_t host) const noexcept;
+    std::atomic<std::uint64_t> sequence_{}, anchor_{};
+    std::atomic<std::int64_t> published_{kDefaultAndroidDeviceUptimeMillis * 1'000'000};
+    std::atomic<Mode> mode_{Mode::stepped};
+    // Keep replaced callbacks alive for concurrent readers retrying a snapshot.
+    std::vector<std::unique_ptr<Source>> test_sources_;
+    std::atomic<const Source*> source_{};
+};
+
 struct DexVmAndroidContext final {
     std::atomic_bool process_stopping{};
     // Set from the owning native process before linking/startup. No host query.
@@ -542,15 +593,15 @@ struct DexVmAndroidContext final {
     // Guest-visible external root. Filesystem capacity comes from guest VFS.
     std::string external_storage_root{"/sdcard"};
 
-    // Deterministic time published by the lifecycle driver (unified Clock).
+    // The independent stall budget also applies during manual stepping.
     // Source can be replaced with RealtimeClock(NowFunction) by deterministic tests.
     std::shared_ptr<hal::Clock> stall_clock = std::make_shared<hal::RealtimeClock>(1000);
     dexvm::VmMonitorTable* clock_monitors{};
     std::thread::id clock_driver = std::this_thread::get_id();
-    std::atomic<std::int64_t> uptime_nanos{kDefaultAndroidDeviceUptimeMillis * 1'000'000};
+    AndroidUptime uptime_nanos;
     // Native sleeps of the clock driver already advanced uptime; the next frame advance
     // subtracts them so the clock does not count the same host interval twice.
-    std::atomic<std::int64_t> driver_sleep_credit_nanos{0};
+    std::int64_t driver_sleep_credit_nanos{};
 
     [[nodiscard]] std::int64_t UptimeMillis() const noexcept { return uptime_nanos.load() / 1'000'000; }
 
@@ -732,10 +783,6 @@ struct DexVmAndroidContext final {
         std::condition_variable pace_changed;
         std::optional<std::thread::id> pace_driver;
         std::uint64_t pace_generation{};
-        // Set while the lifecycle follows host time between steps. A swap whose
-        // generation arrived before 1 ms of uptime then stays unsettled until the
-        // Clock catches up; otherwise it waits for the next generation.
-        std::atomic<bool> pace_follows_host{false};
 
         struct Producer {
             bool waiting{}, blocked{};
@@ -911,7 +958,7 @@ struct DexVmAndroidContext final {
     std::function<dexvm::VmCallOutcome(dexvm::Interpreter&, std::uint64_t)> dispatch_web_content_event;
     std::function<void()> stop_web_content;
     std::function<void(std::uint64_t)> prepare_native_looper;
-    std::function<void(std::uint64_t, const std::function<bool()>&)> poll_native_looper;
+    std::function<void(std::uint64_t, const std::function<std::chrono::nanoseconds()>&)> poll_native_looper;
     std::function<void(std::uint64_t)> wake_native_looper;
     std::function<void()> notify_native_loopers;
     // Resolve the VM execution token to the same process TID used by JNI.
@@ -980,7 +1027,7 @@ struct DexVmAndroidContext final {
 
     struct MessageQueueState final {
         std::uint64_t context_token{};
-        bool wake{}, idling{}, destroyed{};
+        bool wake{}, idling{}, destroyed{}, waiting_at_clock_cap{};
         std::int64_t poll_deadline_millis{};
         dexvm::VmObjectRef poll_looper{};
     };
@@ -1192,6 +1239,9 @@ void QueueAndroidMediaTick(DexVmAndroidContext& context);
 [[nodiscard]] bool AndroidActivitiesStopped(dexvm::Interpreter& vm, const DexVmAndroidContext& context);
 [[nodiscard]] bool TryBeginAndroidProcessStop(DexVmAndroidContext& context);
 void NotifyAndroidScheduler(DexVmAndroidContext& context);
+void SetAndroidClockMode(DexVmAndroidContext& context, AndroidUptime::Mode mode);
+std::uint64_t PublishAndroidClock(DexVmAndroidContext& context);
+void AdvanceAndroidClockTo(DexVmAndroidContext& context, std::int64_t uptime_millis);
 void AdvanceAndroidClock(DexVmAndroidContext& context, std::int64_t delta_nanos);
 // A native sleep on the clock driver thread lets uptime pass inside one step.
 void AdvanceAndroidClockForDriverSleep(DexVmAndroidContext& context, std::int64_t slept_nanos);

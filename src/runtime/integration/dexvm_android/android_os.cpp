@@ -1969,19 +1969,28 @@ Decl Declare_android_os_MessageQueue_Natives(const Context& context) {
             // can own an EGL producer, and a real poll wait settles that frame.
             const bool observe_blocking = call.vm.CurrentContextToken() != 1U && timeout != 0;
             const auto depth = execution.ReleaseForBlocking(observe_blocking);
-            const auto ready = [&] {
-                return queue->wake || queue->destroyed || context->scheduler_shutdown ||
-                       call.vm.ExecutionDeadlineExpired(queue->context_token) ||
-                       call.vm.NativeSignalDeliverable(signal_thread) ||
-                       (queue->context_token == 1U &&
-                        (context->UptimeMillis() >= context->toast_deadline_millis.load() || context->AlarmDue() ||
-                         context->UptimeMillis() >= context->serial_broadcast_deadline_millis.load())) ||
-                       std::ranges::any_of(context->scheduled_work,
-                                           [&](const auto& work) {
-                                               return work.looper == looper &&
-                                                      work.deadline_millis <= context->UptimeMillis();
-                                           }) ||
-                       (timeout >= 0 && context->UptimeMillis() >= deadline);
+            using std::chrono::nanoseconds;
+            // Called with scheduler_mutex held on both poll paths. A producer
+            // wake can change the earliest deadline without making it due yet.
+            const auto poll_delay = [&] {
+                queue->waiting_at_clock_cap = false;
+                if (queue->wake || queue->destroyed || context->scheduler_shutdown ||
+                    call.vm.ExecutionDeadlineExpired(queue->context_token) ||
+                    call.vm.NativeSignalDeliverable(signal_thread) ||
+                    (queue->context_token == 1U &&
+                     (context->UptimeMillis() >= context->toast_deadline_millis.load() || context->AlarmDue() ||
+                      context->UptimeMillis() >= context->serial_broadcast_deadline_millis.load())))
+                    return nanoseconds::zero();
+                auto next = queue->poll_deadline_millis;
+                for (const auto& work : context->scheduled_work)
+                    if (work.looper == looper) next = std::min(next, work.deadline_millis);
+                if (next == std::numeric_limits<std::int64_t>::max()) return nanoseconds::max();
+                const auto reading = context->uptime_nanos.Read();
+                if (next <= reading.nanos / 1'000'000) return nanoseconds::zero();
+                const auto left = next - reading.nanos / 1'000'000;
+                queue->waiting_at_clock_cap = reading.capped;
+                if (!reading.following || reading.capped) return nanoseconds::max();
+                return nanoseconds(std::min<std::int64_t>(left, INT32_MAX) * 1'000'000 - reading.nanos % 1'000'000);
             };
             {
                 std::scoped_lock lock(context->scheduler_mutex);
@@ -1993,26 +2002,31 @@ Decl Declare_android_os_MessageQueue_Natives(const Context& context) {
             if (context->poll_native_looper) {
                 context->poll_native_looper(call.vm.CurrentContextToken(), [&] {
                     std::scoped_lock lock(context->scheduler_mutex);
-                    return ready();
+                    return poll_delay();
                 });
             } else {
                 std::unique_lock lock(context->scheduler_mutex);
-                while (!ready()) {
-                    const auto end = call.vm.ExecutionDeadlineNs(queue->context_token);
-                    if (!end) {
-                        base::OffCpuWait([&] { context->scheduler_changed.wait(lock); });
-                    } else {
+                for (;;) {
+                    auto delay = poll_delay();
+                    if (delay == nanoseconds::zero()) break;
+                    if (const auto end = call.vm.ExecutionDeadlineNs(queue->context_token)) {
                         const auto ticks = hal::Clock::SteadyTimestampNs();
                         if (ticks >= end) break;
-                        base::OffCpuWait(
-                            [&] { context->scheduler_changed.wait_for(lock, std::chrono::nanoseconds(end - ticks)); });
+                        delay = std::min(delay, nanoseconds(end - ticks));
                     }
+                    base::OffCpuWait([&] {
+                        if (delay == nanoseconds::max())
+                            context->scheduler_changed.wait(lock);
+                        else
+                            context->scheduler_changed.wait_for(lock, delay);
+                    });
                 }
             }
             bool stopped{};
             {
                 std::unique_lock lock(context->scheduler_mutex);
                 queue->idling = false;
+                queue->waiting_at_clock_cap = false;
                 queue->wake = false;
                 // A host stop claimed this idle main queue. Keep it parked until
                 // the teardown path closes the scheduler.

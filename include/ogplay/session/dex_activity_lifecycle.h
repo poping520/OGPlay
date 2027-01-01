@@ -89,9 +89,8 @@ private:
     AndroidInputTimeline input_timeline_;
     hal::FixedStepClock clock_;
     hal::FramePacer display_pacer_;
-    std::function<std::uint64_t()> realtime_now_ns_;
     LifecycleRunState state_{LifecycleRunState::ready};
-    std::uint64_t frame_{}, window_revision_{}, previous_step_ns_{}, producer_wait_started_ns_{};
+    std::uint64_t frame_{}, window_revision_{}, producer_wait_started_ns_{};
     // Android never holds the UI for its GL thread. Realtime steps release a producer that renders
     // without swapping (paused render loops, long loading frames) after a quarter second, so the
     // host keeps running; manual steps keep a long budget for deterministic captures.

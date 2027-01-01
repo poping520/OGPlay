@@ -367,11 +367,14 @@ Android API 的详细行为以 [dexvm_android](dexvm_android/MODULE.md)为准；
   宿主 Stop 仍为取消，不自动运行 hook；详见 [相关说明](../../../docs/design/dexvm.md)。
 - wait/sleep/timed join 共用注入 monotonic Clock。Java 与 syscall 共用会话纳秒 uptime，
   currentTimeMillis 与原生墙钟查询共用会话墙钟原点（`wall_epoch_millis`，生产会话为启动时宿主 UTC 减去初始
-  uptime，测试默认固定纪元）。时钟驱动线程上的原生 nanosleep 与到期的
-  futex 限时等待经 `native_sleep_observer` 推进 uptime，下一次帧推进扣除该额度。
+  uptime，测试默认固定纪元）。步进模式读已发布的 uptime；跟随模式叠加自上次发布以来的宿主单调时间，
+  实时会话最多叠加 100 ms，超出部分丢弃，独立 dex-run 不设上限。读取在同一快照内采样宿主时间，
+  不加锁、不分配、不推进或通知。写入由 scheduler_mutex 串行化，发布或切换模式时同步更新基准，读数不回退。
+  驱动线程上的原生 nanosleep 与到期的 futex 限时等待经 `native_sleep_observer` 在跟随模式只发布当前读数，
+  在步进模式推进 uptime，下一次帧推进扣除该额度。
   ADR-0171：blocking observer 统一跟踪生命周期驱动停摆并转发 EGL pacer；无 EGL 亦适用。
   root/worker 限时等待仅补至停摆起点 uptime 加注入 RealtimeClock 的真实流逝时间，
-  不超过自身 deadline；root join/退出 hook 同规则，恢复后按帧推进且不回拨。
+  不超过自身 deadline，已跟随的时间不重复补；root join/退出 hook 同规则，驱动恢复后停止补时。
 - ROM 主 Looper 在独立 guest/宿主线程执行；MessageQueue native 负责 poll/wake 与 Clock 等待，
   lifecycle safe point 排入服务请求并等待进展，消息和 detached View.post 引用由 ROM 对象图保活。后台任务必须保留真实异常，不能以 null 结果伪造正常完成。
 

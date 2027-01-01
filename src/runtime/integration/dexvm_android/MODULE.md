@@ -521,11 +521,11 @@ mapped Buffer/active/uniform-block/transform-feedback/String[] 专用编组。�
 GLSurfaceView 使用 ROM GLThread、EGLContext 和 EGLImpl。Surface 与 SurfaceHolder 解析出对应
 窗口端点，EGL window surface 使用现有 ANGLE Context、swap 节流和资源退役。
 SurfaceTexture 继续使用 SurfaceStream。底层保留独立的 EGL 错误和 context-loss 语义。
-会话每次放行显示帧后，在再次推进 Clock 前等已登记的 Java EGL 窗口生产者完成 swap，
+会话每次放行显示帧后，在下一步发布 Clock 前等已登记的 Java EGL 窗口生产者完成 swap，
 或进入执行锁观察到的真实阻塞、解绑、退役或退出。线程运行时等待状态补齐解除阻塞通知到重新取得 VM 锁之间的窗口，不能将排队取得锁误认为仍在渲染。JNI 渲染与 swap 的图形读回虽释放 VM 锁，仍算生产中；JNI 内的 futex waiter 为明确阻塞。Java 线程退出即退役其生产者；
-pacer 自身的等待也不作为普通 guest 阻塞。同一生产者的 paced swap 正常返回要求新一代
-显示放行且 uptime 比进入 swap 时至少前进 1 ms，毫秒时钟也能观察到推进。换代时不足：手动步进报告已就绪并等待下一代；
-实时会话保持未就绪，由会话继续跟随宿主时间，uptime 追上后即放行，不再多等一代。原生拥有线程只记录 swap 计时，不加入 Java 生产者登记。
+pacer 自身的等待也不作为普通 guest 阻塞。正常 swap 要求新一代显示放行。步进模式下 uptime 须比进入 swap 时
+至少前进 1 ms，不足时报告已就绪并等待下一代。跟随模式下首次换代即放行，此后距同一线程上次放行须满 1 ms，
+不足时保持未就绪，只等剩余时长。原生拥有线程只记录 swap 计时，不加入 Java 生产者登记。
 主线程进入 guest 等待时，swap 释放 VM 锁并作有界宿主定时等待，复用 monitor 的停滞 Clock 预算：
 uptime 不超过停滞起点加真实已过时间，放行截止为进入 swap 后 1 ms 与上次放行后一个显示周期的较大值。
 手动与实时会话均使用独立的宿主实时 stall Clock；驱动恢复后回到换代条件。未装配实时停滞源的独立 VM
@@ -533,12 +533,14 @@ uptime 不超过停滞起点加真实已过时间，放行截止为进入 swap �
 允许继续步进。登记的 Java 生产者也可在 native 方法中直接调用 `eglSwapBuffers`（游戏常跳过 Java swap）：
 同一宿主线程对登记 surface 的成功原生 swap 与 Java swap 等价，计为该帧完成并等待下一次放行；节流未生效时改用帧率上限。
 未登记的原生 EGL 边界线程沿自身 FramePacer；原生拥有的 JNI 附着线程调用 EGL 时保留原有单向 pacer，均不纳入 Java 线程的双向同步，避免其进程级循环反向依赖 Clock。只有活的 EGL window surface 登记生产者，pbuffer 不参与帧等待。
-等待生产者时不持 VM 锁。实时不限帧时条件等待切片为 3 ms，仍需满足 swap 最小 uptime 间隔时沿用 1 ms；切片超时只触发复查和跟时，不直接放行 swap。到达等待预算（实时步进 250 ms，手动步进 30 秒）后，按生产者记录一次等待时长并放行 Clock，
+等待生产者时不持 VM 锁。实时不限帧时条件等待切片为 3 ms，其他情况为 1 ms；切片超时只触发复查和发布，不直接放行 swap。到达等待预算（实时步进 250 ms，手动步进 30 秒）后，按生产者记录一次等待时长并放行 Clock，
 该生产者在下一次 swap 或可观测阻塞后重新参与双向同步。
 
 Handler、Looper、MessageQueue 和 Choreographer 由 ROM 执行。主 Looper 持续派发；宿主推进 Clock，
 排队 vsync 和设备请求，并唤醒 MessageQueue native 等待。同步屏障、异步消息和 idle 回调由 ROM 排序。
 Java 与 NDK ALooper 共用同一线程的 boundary Looper 与 wake。独立 VM 测试可使用条件变量等待。
+跟随模式下两条 MessageQueue poll 路径均按 poll 超时与本 Looper 最早的 scheduled_work 截止时间中较早者
+限时等待，每次唤醒重新计算剩余时长，到期自行复查；达到跟随上限后等待下一次发布或事件。
 
 ## 媒体、Dialog 与 WebView
 

@@ -39,7 +39,8 @@ inline constexpr std::uint64_t kRootLifecycleToken = 1U;
 
 // Catch-up is capped by elapsed real time during a lifecycle-driver stall.
 // Both sources are injected; dexvm never reads a host clock.
-using VmClockAdvance = std::function<void(std::int64_t delta_millis)>;
+enum class VmClockAdvanceMode { delta, target };
+using VmClockAdvance = std::function<void(std::int64_t millis)>;
 
 struct VmMonitorSnapshot final {
     std::uint64_t owner{};
@@ -71,7 +72,8 @@ public:
     [[nodiscard]] VmMonotonicMillis TimeSource() const;
 
     // Publishes deterministic-clock park coordination (see VmClockAdvance).
-    void SetClockAdvance(VmClockAdvance advance);
+    void SetClockAdvance(VmClockAdvance advance, VmClockAdvanceMode mode = VmClockAdvanceMode::delta);
+    void SetClockFollowing(bool following);
     void SetRealtimeSource(VmMonotonicMillis source);
     [[nodiscard]] bool HasTimedParkClockSource() const;
     void ObserveClockDriverBlocking(bool blocked);

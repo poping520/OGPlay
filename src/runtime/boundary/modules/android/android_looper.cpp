@@ -87,8 +87,8 @@ memory::GuestAddress AndroidModule::PrepareThreadLooper(std::uint64_t tid, std::
     return handle;
 }
 
-void AndroidModule::PollThreadLooper(std::uint64_t tid, const std::function<bool()>& interrupted) {
-    static_cast<void>(PollAll({UINT32_MAX, 0, 0, 0}, tid, interrupted));
+void AndroidModule::PollThreadLooper(std::uint64_t tid, const AndroidLooperPollDelay& poll_delay) {
+    static_cast<void>(PollAll({UINT32_MAX, 0, 0, 0}, tid, poll_delay));
 }
 
 void AndroidModule::WakeThreadLooper(std::uint64_t tid) {
@@ -117,7 +117,7 @@ void AndroidModule::ShutdownLoopers() {
 }
 
 std::uint32_t AndroidModule::PollAll(const std::array<std::uint32_t, 4>& args, std::uint64_t tid,
-                                     const std::function<bool()>& interrupted, bool all) {
+                                     const AndroidLooperPollDelay& poll_delay, bool all) {
     const auto timeout = std::bit_cast<std::int32_t>(args[0]);
     for (std::size_t i = 1; i < args.size(); ++i)
         if (args[i] != 0)
@@ -156,7 +156,7 @@ std::uint32_t AndroidModule::PollAll(const std::array<std::uint32_t, 4>& args, s
             if (request == looper.requests.end()) request = looper.requests.begin();
             const auto [fd, item] = *request++;
             // ROM MessageQueue consumes managed readiness after reacquiring the VM lock.
-            if (item.on_readable && !interrupted) continue;
+            if (item.on_readable && !poll_delay) continue;
             const auto available = looper_hooks_.poll_events(fd);
             const auto events = available ? (*available & (item.events | 28U)) : 16U;
             if (events == 0) continue;
@@ -214,16 +214,16 @@ std::uint32_t AndroidModule::PollAll(const std::array<std::uint32_t, 4>& args, s
             RequireLooper(handle).wake = false;
             return negative_result(-1);
         }
-        if (interrupted && interrupted()) return negative_result(-1);
-        if (!interrupted && looper_hooks_.signal_deliverable && looper_hooks_.signal_deliverable(tid))
+        using namespace std::chrono;
+        auto delay = poll_delay ? poll_delay() : nanoseconds::max();
+        if (delay <= nanoseconds::zero()) return negative_result(-1);
+        if (!poll_delay && looper_hooks_.signal_deliverable && looper_hooks_.signal_deliverable(tid))
             return negative_result(-1);
         if (callback_invoked && timeout == 0) continue;
-        using namespace std::chrono;
-        auto delay = nanoseconds::max();
         if (timeout >= 0) {
             const auto elapsed = nanoseconds(looper_clock_.Ticks() - started);
             if (elapsed >= milliseconds(timeout)) return negative_result(-3);
-            delay = milliseconds(timeout) - elapsed;
+            delay = std::min(delay, milliseconds(timeout) - elapsed);
         }
         if (steady) {
             const auto now = hal::Clock::SteadyTimestampNs();

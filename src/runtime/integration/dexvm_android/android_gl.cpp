@@ -691,18 +691,8 @@ bool EglProducersSettled(DexVmAndroidContext& context, bool wait) {
     // Native futex residency has no VM-lock transition. Poll only to recheck that
     // exact wait state and the caller's Clock deadline; no elapsed-time heuristic.
     if (!wait) return settled();
-    // In uncapped realtime, allow rendering to overlap a longer interruptible
-    // slice. Refreshing uptime just before swap would leave almost the entire
-    // minimum Clock interval to wait after the generation is granted.
-    auto slice = std::chrono::milliseconds(1);
-    if (context.frame_period_ns == 0 && egl.pace_follows_host.load(std::memory_order_relaxed)) {
-        const auto now = context.uptime_nanos.load();
-        const bool needs_clock = std::ranges::any_of(egl.producers, [&](const auto& item) {
-            const auto it = egl.swap_timing.find(item.first);
-            return it != egl.swap_timing.end() && now - it->second.entered_uptime_nanos < kMillis;
-        });
-        if (!needs_clock) slice = std::chrono::milliseconds(3);
-    }
+    const auto slice =
+        std::chrono::milliseconds(context.frame_period_ns == 0 && context.uptime_nanos.Following() ? 3 : 1);
     return base::OffCpuWait([&] { return egl.pace_changed.wait_for(lock, slice, settled); });
 }
 
@@ -828,22 +818,22 @@ bool PaceEglSwap(DexVmAndroidContext& context, dexvm::VmExecutionLock& execution
                 if (egl.pace_generation != observed) {
                     observed = egl.pace_generation;
                     granted = true;
-                    if (!egl.pace_follows_host.load(std::memory_order_relaxed) &&
-                        context.uptime_nanos.load() < target) {
-                        // Stepped Clock: a late frame missed this VSYNC. Report it
-                        // settled again and wait for the next generation.
+                }
+                if (granted) {
+                    const auto reading = context.uptime_nanos.Read();
+                    if (reading.following) {
+                        if (!previous || reading.nanos >= *previous + kMillis) break;
+                        const auto remaining = *previous + kMillis - reading.nanos;
+                        base::OffCpuWait(
+                            [&] { return egl.pace_changed.wait_for(lock, std::chrono::nanoseconds(remaining)); });
+                    } else {
+                        if (reading.nanos >= target) break;
+                        // A stepped producer that missed this VSYNC settles until the next generation.
                         granted = false;
                         if (const auto it = egl.producers.find(thread); it != egl.producers.end())
                             it->second.waiting = true;
                         egl.pace_changed.notify_all();
                     }
-                }
-                if (granted) {
-                    if (context.uptime_nanos.load() >= target) break;
-                    // Host-following Clock: stay unsettled so the driver keeps
-                    // following host time; release as soon as uptime catches up.
-                    // The bounded wait covers a Clock notification racing this check.
-                    base::OffCpuWait([&] { return egl.pace_changed.wait_for(lock, std::chrono::milliseconds(1)); });
                 } else {
                     base::OffCpuWait([&] {
                         if (hal::HasThreadWindowMaintenance())

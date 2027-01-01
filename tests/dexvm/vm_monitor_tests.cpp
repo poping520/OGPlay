@@ -536,42 +536,66 @@ TEST_CASE("native-owned EGL swaps keep millisecond pacing outside the producer h
     DetachEglSwapPacer(context, execution);
 }
 
-TEST_CASE("host-following EGL swap pacing releases a granted generation once uptime catches up") {
+TEST_CASE("host-following EGL swap pacing measures the minimum interval from the previous release") {
     MonitorVm vm;
+    std::atomic<std::uint64_t> host{};
     DexVmAndroidContext context;
     context.uptime_nanos = 0;
-    context.egl.pace_follows_host = true;
+    context.uptime_nanos.SetSourceForTesting([&] { return host.load(); });
+    SetAndroidClockMode(context, AndroidUptime::Mode::following);
     auto& execution = vm.interpreter.ExecutionLock();
     AttachEglSwapPacer(context, execution);
-    constexpr std::uint32_t kSurface = 3;
-    std::atomic<bool> released{};
-    std::atomic<std::int64_t> released_at{-1};
+    std::array<std::int64_t, 3> released{};
+    std::atomic<std::size_t> count{};
     std::thread worker([&] {
         VmExecutionLockScope guard(execution);
-        CHECK(PaceEglSwap(context, execution, 7, kSurface, 9));
-        released_at = context.uptime_nanos.load();
-        released = true;
+        for (std::size_t i = 0; i < released.size(); ++i) {
+            if (i == 1) host = 2'000'000;
+            if (i == 2) host = 2'750'000;
+            CHECK(PaceEglSwap(context, execution, 7, 3, 9));
+            released[i] = context.uptime_nanos.load();
+            ++count;
+        }
     });
-    CHECK(WaitFor([&] {
+    const auto waiting = [&] {
         std::scoped_lock lock(context.egl.pace_mutex);
         const auto it = context.egl.producers.find(worker.get_id());
         return it != context.egl.producers.end() && it->second.waiting;
-    }));
-    // The generation arrives before the producer's uptime has moved 1 ms.
-    AdvanceEglSwapPacer(context);
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    CHECK_FALSE(released.load());
-    // It stays unsettled so the realtime driver keeps following host time.
-    CHECK_FALSE(EglProducersSettled(context, false));
-    AdvanceAndroidClock(context, 500'000);
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    CHECK_FALSE(released.load());
-    // No further generation is needed once uptime catches up.
-    AdvanceAndroidClock(context, 500'000);
-    CHECK(WaitFor([&] { return released.load(); }));
+    };
+    for (std::size_t i = 0; i < released.size(); ++i) {
+        CHECK(WaitFor(waiting));
+        AdvanceEglSwapPacer(context);
+        if (i == 2) {
+            CHECK_FALSE(EglProducersSettled(context, false));
+            host = 2'999'999;
+            CHECK(count.load() == 2);
+            host = 3'000'000;
+        }
+        if (!WaitFor([&] { return count.load() == i + 1; })) {
+            ShutdownEglSwapPacer(context);
+            break;
+        }
+    }
     worker.join();
-    CHECK(released_at.load() == 1'000'000);
+    CHECK(released == std::array<std::int64_t, 3>{0, 2'000'000, 3'000'000});
     DetachEglSwapPacer(context, execution);
+}
+
+TEST_CASE("dexvm Object.wait expires on the following Clock without publication or a 10 ms floor") {
+    DexVmAndroidContext context;
+    MonitorVm vm;
+    auto& monitors = vm.interpreter.Monitors();
+    context.clock_monitors = &monitors;
+    monitors.SetNanoTimeSource([&] { return context.uptime_nanos.load(); });
+    const auto object = vm.Lock();
+    monitors.Enter(object, kRootLifecycleToken);
+    SetAndroidClockMode(context, AndroidUptime::Mode::following);
+    const auto start = context.uptime_nanos.load();
+    CHECK(monitors.Wait(object, kRootLifecycleToken, 2) == VmWaitOutcome::timed_out);
+    const auto end = context.uptime_nanos.load();
+    CHECK(end / 1'000'000 >= start / 1'000'000 + 2);
+    CHECK(end - start < 10'000'000);
+    monitors.Exit(object, kRootLifecycleToken);
 }
 
 TEST_CASE("dexvm wait restores the full recursion depth before returning") {

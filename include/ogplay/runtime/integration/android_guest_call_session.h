@@ -320,7 +320,7 @@ public:
     void PrepareDexVmThread(std::uint64_t thread_id, std::uint32_t allocation_slot);
     void ReleaseDexVmThread(std::uint64_t thread_id) noexcept;
     memory::GuestAddress PrepareThreadLooper(std::uint64_t thread_id);
-    void PollThreadLooper(std::uint64_t thread_id, const std::function<bool()>& interrupted);
+    void PollThreadLooper(std::uint64_t thread_id, const AndroidLooperPollDelay& poll_delay);
     void WakeThreadLooper(std::uint64_t thread_id);
     void NotifyLooperPollers();
     [[nodiscard]] dexvm::GuestMemoryAccess GuestMemoryAccess() const;
@@ -506,7 +506,7 @@ public:
     void PrepareDexVmThread(std::uint64_t thread_id, std::uint32_t allocation_slot);
     void ReleaseDexVmThread(std::uint64_t thread_id) noexcept;
     memory::GuestAddress PrepareThreadLooper(std::uint64_t thread_id);
-    void PollThreadLooper(std::uint64_t thread_id, const std::function<bool()>& interrupted);
+    void PollThreadLooper(std::uint64_t thread_id, const AndroidLooperPollDelay& poll_delay);
     void WakeThreadLooper(std::uint64_t thread_id);
     void NotifyLooperPollers();
     [[nodiscard]] memory::GuestAddress GuestEnvironment() const noexcept;

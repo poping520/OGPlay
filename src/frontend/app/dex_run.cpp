@@ -326,14 +326,11 @@ int RunDex(const DexRunOptions& options, const DexConsole& console) {
     // single Android monotonic clock that Thread.sleep/wait and System time read.
     vm.Monitors().SetClockAdvance({});
     vm.Monitors().SetRealtimeSource({});
+    runtime::SetAndroidClockMode(*context, runtime::AndroidUptime::Mode::unbounded);
     std::jthread clock_driver([context](const std::stop_token stop) {
-        hal::RealtimeClock clock;
-        auto last = clock.Ticks();
         while (!stop.stop_requested()) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            const auto now = clock.Ticks();
-            runtime::AdvanceAndroidClock(*context, static_cast<std::int64_t>(now - last));
-            last = now;
+            runtime::PublishAndroidClock(*context);
         }
     });
 

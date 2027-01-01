@@ -5,6 +5,7 @@
 #include <doctest/doctest.h>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <future>
 #include <bit>
 #include <limits>
@@ -367,9 +368,9 @@ TEST_CASE("DVM-336 receiver initializes on its own Looper thread and rejects a f
 
 TEST_CASE("frame-rate cap gates display frames while lifecycle steps keep the logical clock") {
     Frames f(InterpreterBackend::switch_dispatch);
+    auto host = std::make_shared<std::atomic<std::uint64_t>>(1'000'000'000);
+    f.f.app->ActivityLifecycle().SetRealtimeTimeSourceForTesting([host] { return host->load(); });
     f.f.app->ActivityLifecycle().SetRealtimeVideoClock(true);
-    f.f.app->ActivityLifecycle().SetRealtimeTimeSourceForTesting(
-        [now = std::uint64_t{1'000'000'000}]() mutable { return now += 16'000'000; });
     const auto choreographer = f.Choreographer();
     const auto callback = f.New("Lfixture/FrameProbe;", "()V");
     const auto roots = f.vm.ProtectReferences(std::array{choreographer, callback});
@@ -381,6 +382,7 @@ TEST_CASE("frame-rate cap gates display frames while lifecycle steps keep the lo
     });
     f.Post(choreographer, callback);
     const auto step_and_wait = [&] {
+        *host += 16'000'000;
         f.Step();
         const auto deadline = hal::Clock::SteadyTimestampNs() + 2'000'000'000;
         while (!runtime::AndroidMainQueueIdle(*f.f.context) && hal::Clock::SteadyTimestampNs() < deadline)

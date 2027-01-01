@@ -506,8 +506,8 @@ public:
 
     memory::GuestAddress PrepareThreadLooper(std::uint64_t tid) { return android_module_.PrepareThreadLooper(tid); }
 
-    void PollThreadLooper(std::uint64_t tid, const std::function<bool()>& interrupted) {
-        android_module_.PollThreadLooper(tid, interrupted);
+    void PollThreadLooper(std::uint64_t tid, const AndroidLooperPollDelay& poll_delay) {
+        android_module_.PollThreadLooper(tid, poll_delay);
     }
 
     void WakeThreadLooper(std::uint64_t tid) { android_module_.WakeThreadLooper(tid); }
@@ -1439,8 +1439,8 @@ void AndroidBoundaryHle::UnregisterAssetManager(memory::GuestAddress manager) {
 }  // namespace ogplay::runtime
 
 namespace ogplay::runtime {
-void AndroidBoundaryHle::PollThreadLooper(std::uint64_t tid, const std::function<bool()>& interrupted) {
-    impl_->PollThreadLooper(tid, interrupted);
+void AndroidBoundaryHle::PollThreadLooper(std::uint64_t tid, const AndroidLooperPollDelay& poll_delay) {
+    impl_->PollThreadLooper(tid, poll_delay);
 }
 
 void AndroidBoundaryHle::WakeThreadLooper(std::uint64_t tid) {

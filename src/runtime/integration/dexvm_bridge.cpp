@@ -1848,8 +1848,8 @@ DexVmGuestBridge::DexVmGuestBridge(AndroidGuestCallSession& session, std::vector
             static_cast<void>(bridge_state->session->PrepareThreadLooper(bridge_state->ProcessThreadForToken(token)));
         };
         android_context->poll_native_looper = [bridge_state](std::uint64_t token,
-                                                             const std::function<bool()>& interrupted) {
-            bridge_state->session->PollThreadLooper(bridge_state->ProcessThreadForToken(token), interrupted);
+                                                             const AndroidLooperPollDelay& poll_delay) {
+            bridge_state->session->PollThreadLooper(bridge_state->ProcessThreadForToken(token), poll_delay);
         };
         android_context->wake_native_looper = [bridge_state](std::uint64_t token) {
             std::optional<std::uint64_t> thread;
@@ -1992,9 +1992,11 @@ DexVmGuestBridge::DexVmGuestBridge(AndroidGuestCallSession& session, std::vector
     if (android_context != nullptr) {
         android_context->threads = impl_->threads.get();
         impl_->vm->Monitors().SetNanoTimeSource([android_context] { return android_context->uptime_nanos.load(); });
-        impl_->vm->Monitors().SetClockAdvance([android_context](const std::int64_t delta_millis) {
-            AdvanceAndroidClock(*android_context, delta_millis * 1'000'000);
-        });
+        impl_->vm->Monitors().SetClockAdvance(
+            [android_context](const std::int64_t target_millis) {
+                AdvanceAndroidClockTo(*android_context, target_millis);
+            },
+            dx::VmClockAdvanceMode::target);
         impl_->vm->Monitors().SetRealtimeSource(
             [android_context] { return static_cast<std::int64_t>(android_context->stall_clock->Ticks()); });
         android_context->clock_monitors = &impl_->vm->Monitors();

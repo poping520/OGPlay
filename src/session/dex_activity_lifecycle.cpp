@@ -19,7 +19,6 @@ namespace dx = runtime::dexvm;
 using ActivityRequest = runtime::DexVmAndroidContext::HostActivityRequest;
 
 constexpr std::int64_t kNanosPerFrame = 16'000'000;
-constexpr std::uint64_t kMaxCatchUpMillis = 100;
 constexpr std::uint64_t kCallbackBudgetNs = 2'000'000'000;
 constexpr std::uint64_t kStartupBudgetNs = 10'000'000'000;
 
@@ -169,13 +168,12 @@ LifecycleFrameState DexActivityLifecycle::Start() {
     try {
         if (bindings_.open_surface) bindings_.open_surface();
         surface_open_ = true;
-        bindings_.context->egl.pace_follows_host = realtime_;
         runtime::AttachEglSwapPacer(*bindings_.context, bindings_.bridge->Vm().ExecutionLock());
         runtime::QueueAndroidActivityRequest(
             *bindings_.context,
             {ActivityRequest::Kind::launch, bindings_.launcher_descriptor, bindings_.launcher_component_name});
         AwaitIdle(kStartupBudgetNs, true);
-        previous_step_ns_ = realtime_now_ns_ ? realtime_now_ns_() : hal::Clock::SteadyTimestampNs();
+        if (realtime_) runtime::SetAndroidClockMode(*bindings_.context, runtime::AndroidUptime::Mode::following);
         state_ = LifecycleRunState::running;
         if (bindings_.diagnostics) bindings_.diagnostics->SetLifecyclePhase("running", false);
     } catch (...) {
@@ -188,6 +186,7 @@ LifecycleFrameState DexActivityLifecycle::Start() {
 
 LifecycleFrameState DexActivityLifecycle::Suspend() {
     if (state_ != LifecycleRunState::running || suspended_) Fail("Activity lifecycle cannot suspend");
+    runtime::SetAndroidClockMode(*bindings_.context, runtime::AndroidUptime::Mode::stepped);
     CancelInput();
     const auto deadline = hal::Clock::SteadyTimestampNs() + kCallbackBudgetNs;
     runtime::QueueAndroidActivityRequest(*bindings_.context, {ActivityRequest::Kind::suspend, {}, {}});
@@ -218,14 +217,16 @@ LifecycleFrameState DexActivityLifecycle::Resume() {
     runtime::AdvanceEglSwapPacer(*bindings_.context);
     AwaitIdle(kCallbackBudgetNs);
     suspended_ = false;
-    previous_step_ns_ = realtime_now_ns_ ? realtime_now_ns_() : hal::Clock::SteadyTimestampNs();
+    if (realtime_) runtime::SetAndroidClockMode(*bindings_.context, runtime::AndroidUptime::Mode::following);
     producer_wait_started_ns_ = 0;
     return State();
 }
 
 void DexActivityLifecycle::SetRealtimeVideoClock(bool enabled) noexcept {
     realtime_ = enabled;
-    if (bindings_.context) bindings_.context->egl.pace_follows_host = enabled;
+    if (state_ == LifecycleRunState::running && !suspended_)
+        runtime::SetAndroidClockMode(*bindings_.context, enabled ? runtime::AndroidUptime::Mode::following
+                                                                 : runtime::AndroidUptime::Mode::stepped);
 }
 
 void DexActivityLifecycle::QueueInput(const runtime::AndroidBoundaryInput& input) {
@@ -250,9 +251,14 @@ void DexActivityLifecycle::CancelInput() {
 }
 
 void DexActivityLifecycle::SetRealtimeTimeSourceForTesting(std::function<std::uint64_t()> now_ns) {
-    realtime_now_ns_ = std::move(now_ns);
-    if (state_ == LifecycleRunState::running)
-        previous_step_ns_ = realtime_now_ns_ ? realtime_now_ns_() : hal::Clock::SteadyTimestampNs();
+    auto& context = *bindings_.context;
+    const bool following = context.uptime_nanos.Following();
+    if (following) runtime::SetAndroidClockMode(context, runtime::AndroidUptime::Mode::stepped);
+    {
+        std::scoped_lock lock(context.scheduler_mutex);
+        context.uptime_nanos.SetSourceForTesting(std::move(now_ns));
+    }
+    if (following) runtime::SetAndroidClockMode(context, runtime::AndroidUptime::Mode::following);
 }
 
 void DexActivityLifecycle::SetEglProducerWaitBudgetForTesting(std::uint64_t budget_ns) noexcept {
@@ -279,16 +285,7 @@ bool DexActivityLifecycle::ProducersReady(bool wait) {
 }
 
 std::uint64_t DexActivityLifecycle::FollowHostTime() {
-    // Realtime uptime follows host time, independent of the step rate; the frame-rate cap only
-    // paces steps. A stalled interval catches up at most kMaxCatchUpMillis. Native sleeps of the
-    // driver since the last advance already moved uptime and are netted out.
-    const auto now = realtime_now_ns_ ? realtime_now_ns_() : hal::Clock::SteadyTimestampNs();
-    if (!realtime_) return now;
-    const auto elapsed_ns = now > previous_step_ns_ ? now - previous_step_ns_ : 0U;
-    previous_step_ns_ = std::max(previous_step_ns_, now);
-    runtime::AdvanceAndroidFrameClock(*bindings_.context,
-                                      static_cast<std::int64_t>(std::min(elapsed_ns, kMaxCatchUpMillis * 1'000'000U)));
-    return now;
+    return realtime_ ? runtime::PublishAndroidClock(*bindings_.context) : 0;
 }
 
 void DexActivityLifecycle::AwaitProducers() {
@@ -405,6 +402,7 @@ LifecycleFrameState DexActivityLifecycle::StepFrame() {
 LifecycleFrameState DexActivityLifecycle::Stop(DexProcessStopReason reason) {
     if (stop_completed_) return State();
     auto& context = *bindings_.context;
+    runtime::SetAndroidClockMode(context, runtime::AndroidUptime::Mode::stepped);
     auto& vm = bindings_.bridge->Vm();
     auto& session = bindings_.bridge->Session();
     std::exception_ptr failure;

@@ -5,6 +5,7 @@
 #include "ogplay/runtime/common/guest_address_layout.h"
 #include "ogplay/runtime/boundary/device_locale.h"
 
+#include <chrono>
 #include <string>
 #include <cstdint>
 #include "ogplay/gles/external_texture.h"
@@ -43,6 +44,10 @@ struct VideoFrame;
 
 namespace ogplay::runtime {
 class DirectPresentation;
+
+// Recomputed under the Looper lock on each readiness check. Zero returns
+// to Java, max waits for an event, a finite delay schedules a recheck.
+using AndroidLooperPollDelay = std::function<std::chrono::nanoseconds()>;
 
 enum class AndroidBoundaryInputType : std::uint8_t {
     key,
@@ -290,7 +295,7 @@ public:
     [[nodiscard]] bool Handle(cpu::Cpu& cpu, const cpu::RunResult& stopped);
     void NotifyFileWrite();
     memory::GuestAddress PrepareThreadLooper(std::uint64_t thread_id);
-    void PollThreadLooper(std::uint64_t thread_id, const std::function<bool()>& interrupted);
+    void PollThreadLooper(std::uint64_t thread_id, const AndroidLooperPollDelay& poll_delay);
     void WakeThreadLooper(std::uint64_t thread_id);
     void NotifyLooperPollers();
     void RetireThreadLooper(std::uint64_t thread_id);

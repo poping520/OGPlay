@@ -1423,8 +1423,8 @@ public:
 
     memory::GuestAddress PrepareThreadLooper(std::uint64_t tid) { return boundary_.PrepareThreadLooper(tid); }
 
-    void PollThreadLooper(std::uint64_t tid, const std::function<bool()>& interrupted) {
-        boundary_.PollThreadLooper(tid, interrupted);
+    void PollThreadLooper(std::uint64_t tid, const AndroidLooperPollDelay& poll_delay) {
+        boundary_.PollThreadLooper(tid, poll_delay);
     }
 
     void WakeThreadLooper(std::uint64_t tid) { boundary_.WakeThreadLooper(tid); }
@@ -4303,16 +4303,16 @@ void AndroidGuestProcess::UnregisterAssetManager(memory::GuestAddress manager) {
 }  // namespace ogplay::runtime
 
 namespace ogplay::runtime {
-void AndroidGuestProcess::PollThreadLooper(std::uint64_t tid, const std::function<bool()>& interrupted) {
-    impl_->PollThreadLooper(tid, interrupted);
+void AndroidGuestProcess::PollThreadLooper(std::uint64_t tid, const AndroidLooperPollDelay& poll_delay) {
+    impl_->PollThreadLooper(tid, poll_delay);
 }
 
 void AndroidGuestProcess::WakeThreadLooper(std::uint64_t tid) {
     impl_->WakeThreadLooper(tid);
 }
 
-void AndroidGuestCallSession::PollThreadLooper(std::uint64_t tid, const std::function<bool()>& interrupted) {
-    process_->PollThreadLooper(tid, interrupted);
+void AndroidGuestCallSession::PollThreadLooper(std::uint64_t tid, const AndroidLooperPollDelay& poll_delay) {
+    process_->PollThreadLooper(tid, poll_delay);
 }
 
 void AndroidGuestCallSession::WakeThreadLooper(std::uint64_t tid) {

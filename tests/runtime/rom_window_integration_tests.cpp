@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -32,6 +33,7 @@ struct RomWindowApp {
     base::Logger logger;
     VirtualFileSystem filesystem;
     std::shared_ptr<DexVmAndroidContext> context;
+    std::atomic<std::uint64_t> host_ns{1'000'000'000};
     std::unique_ptr<session::AndroidAppProcess> app;
     std::optional<AndroidBoundaryFrame> image;
 
@@ -95,15 +97,14 @@ struct RomWindowApp {
         app = session::AndroidAppProcess::Create(std::move(request));
         app->ActivityLifecycle().SetRealtimeVideoClock(realtime);
         // Realtime steps retain the fractional nanosecond increment in the published clock.
-        if (realtime)
-            app->ActivityLifecycle().SetRealtimeTimeSourceForTesting(
-                [now = std::uint64_t{1'000'000'000}]() mutable { return now += 16'000'001; });
+        if (realtime) app->ActivityLifecycle().SetRealtimeTimeSourceForTesting([this] { return host_ns.load(); });
         app->StartApplication();
         REQUIRE(app->StartLauncherActivity().state == session::LifecycleRunState::running);
     }
 
     void Step(unsigned frames = 1) {
         for (unsigned i = 0; i < frames; ++i) {
+            host_ns += 16'000'001;
             REQUIRE(app->ActivityLifecycle().StepFrame().state == session::LifecycleRunState::running);
             if (auto frame = app->NativeProcess().TakeLatestFrame()) image = std::move(frame);
         }
@@ -701,10 +702,12 @@ TEST_CASE("P3 slow EGL producer releases the Clock until it swaps again") {
             REQUIRE(hal::Clock::SteadyTimestampNs() < deadline);
         if (realtime) {
             // The held producer may poll native time; realtime uptime keeps following host
-            // time while the step waits (each fake host read is one 16 ms interval).
+            // time while the step waits.
+            fixture.host_ns += 16'000'001;
             CHECK_FALSE(lifecycle.ReadyForFrame(true));
             CHECK(fixture.context->UptimeMillis() == ticks + 32);
             hal::SleepPreciseNs(budget_ns);
+            fixture.host_ns += 16'000'001;
             CHECK(lifecycle.ReadyForFrame(true));
         }
         const auto draws = fixture.Read("GlActivity", "draws");

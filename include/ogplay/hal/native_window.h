@@ -13,8 +13,9 @@ namespace ogplay::hal {
 enum class NativeWindowPlatform { none, window, layer, hwnd, x11, wayland };
 
 // Host-only producer handoff. SDL owns publication; a GL thread owns each
-// attachment. Invalidate waits for attachments; UI owners use the nonblocking
-// BeginInvalidation/Detached pair. Neither path waits for SDL or a VM.
+// attachment. Invalidate runs the attachment's retire callback and waits for it;
+// UI owners use the nonblocking BeginInvalidation/Detached pair. Neither path
+// waits for SDL or a VM.
 class NativeWindow final {
 public:
     struct Target {
@@ -34,7 +35,9 @@ public:
     void Publish(void* handle, std::uint64_t surface_generation, bool prepare_on_owner = false,
                  bool flip_texture_y = true, std::uint32_t pixel_width = 0, std::uint32_t pixel_height = 0,
                  void* display = nullptr);
-    Target Attach();
+    // retire runs on a thread calling Invalidate, without the publication lock. It
+    // may detach at once, so a GL thread parked in a guest wait keeps its output.
+    Target Attach(std::function<void()> retire = {});
     void Detach();
     bool Current(Target target) const;
     void Invalidate();
@@ -68,6 +71,7 @@ private:
     Target target_;
     std::uint64_t surface_generation_{};
     unsigned attachments_{};
+    std::function<void()> retire_;
     bool requested_{}, returning_{}, available_{true};
     std::exception_ptr preparation_failure_;
     std::uint64_t allowed_generation_{};
@@ -77,10 +81,10 @@ private:
     std::size_t present_cursor_{};
 };
 
-// Maintenance executes only on the registered GL thread. Park retires the
-// output before an arbitrary guest wait; polling services a pending invalidation.
-void SetThreadWindowMaintenance(std::function<void(bool)> callback);
-void ServiceThreadWindowMaintenance(bool park = false) noexcept;
+// Maintenance executes only on the registered GL thread and retires an output
+// whose window was invalidated. An ordinary guest wait keeps a current output.
+void SetThreadWindowMaintenance(std::function<void()> callback);
+void ServiceThreadWindowMaintenance() noexcept;
 bool HasThreadWindowMaintenance() noexcept;
 
 // Android's Java callbacks call these before/after SDL's own surface callbacks.

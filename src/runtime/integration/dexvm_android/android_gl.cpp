@@ -163,15 +163,6 @@ namespace {
     }
 }
 
-[[nodiscard]] dx::VmValue ManagedGlResult(const std::string_view descriptor, const std::uint32_t result) {
-    const auto returns = descriptor.substr(descriptor.find(')') + 1U);
-    if (returns == "V") return dx::VmValue::Void();
-    if (returns == "I" || returns == "Z") {
-        return dx::VmValue::Int(static_cast<std::int32_t>(result));
-    }
-    throw dx::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;", "Java GLES return adapter is unavailable"};
-}
-
 [[nodiscard]] std::int32_t ManagedGlQueryInt(dx::IntrinsicContext& call, const Context& context,
                                              const gles::GlesApi api, const std::string_view name,
                                              const std::uint32_t object, const std::uint32_t parameter) {
@@ -229,9 +220,160 @@ memory::GuestAddress JavaIntOutputAddress(dx::IntrinsicContext& call, dx::VmObje
                        static_cast<std::size_t>(terminator - output.begin()));
 }
 
+// A Java GLES method's signature and catalog entry, parsed once when the class is declared.
+struct GlesBinding final {
+    enum class Argument : std::uint8_t { word, wide, string, array, reference };
+    enum class Result : std::uint8_t { none, word, unsupported };
+
+    gles::GlesApi api;
+    std::string name, descriptor;
+    std::optional<gles::GlesThunkId> function;
+    std::vector<std::string> types;
+    std::vector<Argument> arguments;
+    std::vector<std::uint32_t> element_sizes;  // zero except for primitive arrays
+    Result result;
+    bool copy_back;
+
+    GlesBinding(const gles::GlesApi gles_api, std::string method, std::string signature)
+        : api(gles_api), name(std::move(method)), descriptor(std::move(signature)),
+          function(gles::FindGlesFunction(api, name)), types(GlParameterTypes(descriptor)),
+          copy_back(GlWritesPointer(name)) {
+        for (const auto& type : types) {
+            std::uint32_t element_size = 0;
+            auto argument = Argument::reference;
+            if (type == "J" || type == "D") {
+                argument = Argument::wide;
+            } else if (type.size() == 1U) {
+                argument = Argument::word;
+            } else if (type == "Ljava/lang/String;") {
+                argument = Argument::string;
+            } else if (type.front() == '[' && type.size() == 2U) {
+                argument = Argument::array;
+                element_size = ArrayElementSize(type[1]);
+            }
+            arguments.push_back(argument);
+            element_sizes.push_back(element_size);
+        }
+        const auto returns = descriptor.substr(descriptor.find(')') + 1U);
+        result = returns == "V" ? Result::none : returns == "I" || returns == "Z" ? Result::word : Result::unsupported;
+    }
+};
+
+// ABI words of one call. Alignment padding at most doubles the parameter count.
+struct GlesWords final {
+    std::array<std::uint32_t, 32> values;
+    std::size_t size{};
+
+    void Push(const std::uint32_t word) {
+        if (size == values.size()) throw std::invalid_argument("Java GLES call has too many ABI words");
+        values[size++] = word;
+    }
+};
+
+dx::IntrinsicHandler DirectGlesHandler(const Context& context, std::shared_ptr<const GlesBinding> binding) {
+    return [context, binding = std::move(binding)](dx::IntrinsicContext& call) {
+        if (context->session == nullptr) ModelFailure(call, "guest session is absent");
+        using Argument = GlesBinding::Argument;
+        const auto& method = *binding;
+        if (!method.function.has_value()) {
+            Record(call, "dexvm.java_gles." + method.name + method.descriptor);
+            throw dx::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;",
+                                  "Java GLES method is outside the native API 19 catalog"};
+        }
+        GlesWords words;
+        std::vector<dx::TemporaryGuestMemory> strings;
+        for (std::size_t index = 0; index < method.arguments.size(); ++index) {
+            const auto argument = method.arguments[index];
+            const auto& value = call.arguments[index];
+            if (argument == Argument::word) {
+                words.Push(value.cat1);
+                continue;
+            }
+            if (argument == Argument::wide) {
+                if ((words.size & 1U) != 0U) words.Push(0U);
+                words.Push(static_cast<std::uint32_t>(value.wide));
+                words.Push(static_cast<std::uint32_t>(value.wide >> 32U));
+                continue;
+            }
+            if (!value.ref.IsValid()) {
+                words.Push(0U);
+                continue;
+            }
+            if (argument == Argument::string) {
+                const auto text = call.vm.StringUtf8(value.ref);
+                strings.push_back(
+                    context->session->GuestMemory().Borrow(std::as_bytes(std::span{text.c_str(), text.size() + 1U})));
+                words.Push(strings.back().Address().Value());
+                continue;
+            }
+            if (argument == Argument::array) {
+                std::int32_t offset{};
+                const auto array_index = index;
+                if (index + 1U < method.types.size() && method.types[index + 1U] == "I") {
+                    offset = call.arguments[++index].AsInt();
+                }
+                const auto length = call.vm.Model().ArrayLength(value.ref);
+                if (offset < 0 || offset > length) {
+                    throw dx::VmJavaThrow{"Ljava/lang/IllegalArgumentException;",
+                                          "Java GLES array offset is outside the array"};
+                }
+                words.Push(call.vm.Model()
+                               .PrimitiveArrayAddress(value.ref)
+                               .Add(static_cast<std::uint32_t>(offset) * method.element_sizes[array_index])
+                               .Value());
+                continue;
+            }
+            if (!call.vm.Buffers().IsBuffer(value.ref)) {
+                Record(call, "dexvm.java_gles.argument." + method.types[index]);
+                throw dx::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;",
+                                      "Java GLES reference argument is unsupported"};
+            }
+            const auto view = call.vm.Buffers().Read(value.ref);
+            if (method.copy_back && view.read_only)
+                throw dx::VmJavaThrow{"Ljava/nio/ReadOnlyBufferException;", "read-only GLES output"};
+            if (!view.current_address)
+                throw dx::VmJavaThrow{"Ljava/lang/IllegalArgumentException;", "GLES Buffer has no payload"};
+            words.Push(view.current_address->Value());
+        }
+        std::uint32_t result{};
+        try {
+            result = context->session->InvokeManagedGles(
+                method.api, *method.function, std::span{words.values}.first(words.size), EglThreadId(call, context));
+        } catch (const std::invalid_argument&) {
+            Record(call, "dexvm.java_gles.signature." + method.name + method.descriptor);
+            throw dx::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;",
+                                  "Java GLES signature has no native adapter"};
+        }
+        switch (method.result) {
+        case GlesBinding::Result::none: return dx::VmValue::Void();
+        case GlesBinding::Result::word: return dx::VmValue::Int(static_cast<std::int32_t>(result));
+        case GlesBinding::Result::unsupported: break;
+        }
+        throw dx::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;", "Java GLES return adapter is unavailable"};
+    };
+}
+
 dx::IntrinsicHandler JavaGlesHandler(const Context& context, const gles::GlesApi api, std::string name,
                                      std::string descriptor) {
-    return [context, api, name = std::move(name), descriptor = std::move(descriptor)](dx::IntrinsicContext& call) {
+    auto direct = DirectGlesHandler(context, std::make_shared<const GlesBinding>(api, name, descriptor));
+    // These return objects or take string arrays; their other overloads still fall through to the direct call.
+    constexpr std::array<std::string_view, 14> kAdapted{"glGetString",
+                                                        "glGetStringi",
+                                                        "glFenceSync",
+                                                        "glMapBufferRange",
+                                                        "glGetProgramInfoLog",
+                                                        "glGetShaderInfoLog",
+                                                        "glGetShaderSource",
+                                                        "glGetActiveAttrib",
+                                                        "glGetActiveUniform",
+                                                        "glGetTransformFeedbackVarying",
+                                                        "glGetActiveUniformBlockName",
+                                                        "glGetUniformIndices",
+                                                        "glTransformFeedbackVaryings",
+                                                        "glShaderSource"};
+    if (std::ranges::find(kAdapted, name) == kAdapted.end()) return direct;
+    return [context, api, name = std::move(name), descriptor = std::move(descriptor),
+            direct = std::move(direct)](dx::IntrinsicContext& call) {
         if (context->session == nullptr) ModelFailure(call, "guest session is absent");
         if (name == "glGetString")
             return NativeGlesString(call, context, api, name, std::array{call.arguments[0].cat1});
@@ -416,103 +558,7 @@ dx::IntrinsicHandler JavaGlesHandler(const Context& context, const gles::GlesApi
                 }));
             return dx::VmValue::Void();
         }
-        const auto native = gles::FindGlesFunction(api, name);
-        if (!native.has_value()) {
-            Record(call, "dexvm.java_gles." + name + descriptor);
-            throw dx::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;",
-                                  "Java GLES method is outside the native API 19 catalog"};
-        }
-        const auto types = GlParameterTypes(descriptor);
-        std::vector<std::uint32_t> arguments;
-        const bool copy_back = GlWritesPointer(name);
-        std::function<std::uint32_t(std::size_t)> marshal;
-        marshal = [&](const std::size_t index) -> std::uint32_t {
-            if (index == types.size()) {
-                return NativeGles(call, context, api, name, arguments);
-            }
-            const auto& type = types[index];
-            const auto& value = call.arguments[index];
-            if (type == "J" || type == "D") {
-                const bool padded = (arguments.size() & 1U) != 0U;
-                if (padded) arguments.push_back(0U);
-                arguments.push_back(static_cast<std::uint32_t>(value.wide));
-                arguments.push_back(static_cast<std::uint32_t>(value.wide >> 32U));
-                const auto result = marshal(index + 1U);
-                arguments.pop_back();
-                arguments.pop_back();
-                if (padded) arguments.pop_back();
-                return result;
-            }
-            if (type.size() == 1U) {
-                arguments.push_back(value.cat1);
-                const auto result = marshal(index + 1U);
-                arguments.pop_back();
-                return result;
-            }
-            if (!value.ref.IsValid()) {
-                arguments.push_back(0U);
-                const auto result = marshal(index + 1U);
-                arguments.pop_back();
-                return result;
-            }
-            if (type == "Ljava/lang/String;") {
-                auto text = call.vm.StringUtf8(value.ref);
-                std::vector<std::byte> bytes;
-                bytes.reserve(text.size() + 1U);
-                for (const auto character : text) {
-                    bytes.push_back(static_cast<std::byte>(character));
-                }
-                bytes.push_back(std::byte{});
-                return context->session->GuestMemory().WithTemporaryGuestMemory(
-                    bytes, false, [&](const memory::GuestAddress address) {
-                        arguments.push_back(address.Value());
-                        const auto result = marshal(index + 1U);
-                        arguments.pop_back();
-                        return result;
-                    });
-            }
-            if (call.vm.Buffers().IsBuffer(value.ref)) {
-                const auto view = call.vm.Buffers().Read(value.ref);
-                if (copy_back && view.read_only)
-                    throw dx::VmJavaThrow{"Ljava/nio/ReadOnlyBufferException;", "read-only GLES output"};
-                if (!view.current_address)
-                    throw dx::VmJavaThrow{"Ljava/lang/IllegalArgumentException;", "GLES Buffer has no payload"};
-                arguments.push_back(view.current_address->Value());
-                const auto result = marshal(index + 1U);
-                arguments.pop_back();
-                return result;
-            }
-            if (type.front() == '[' && type.size() == 2U) {
-                const auto size = ArrayElementSize(type[1]);
-                std::int32_t offset{};
-                std::size_t next = index + 1U;
-                if (next < types.size() && types[next] == "I") {
-                    offset = call.arguments[next].AsInt();
-                    ++next;
-                }
-                const auto length = call.vm.Model().ArrayLength(value.ref);
-                if (offset < 0 || offset > length) {
-                    throw dx::VmJavaThrow{"Ljava/lang/IllegalArgumentException;",
-                                          "Java GLES array offset is outside the array"};
-                }
-                const auto address =
-                    call.vm.Model().PrimitiveArrayAddress(value.ref).Add(static_cast<std::uint32_t>(offset) * size);
-                arguments.push_back(address.Value());
-                const auto result = marshal(next);
-                arguments.pop_back();
-                return result;
-            }
-            Record(call, "dexvm.java_gles.argument." + type);
-            throw dx::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;",
-                                  "Java GLES reference argument is unsupported"};
-        };
-        try {
-            return ManagedGlResult(descriptor, marshal(0U));
-        } catch (const std::invalid_argument&) {
-            Record(call, "dexvm.java_gles.signature." + name + descriptor);
-            throw dx::VmJavaThrow{"Ljava/lang/UnsupportedOperationException;",
-                                  "Java GLES signature has no native adapter"};
-        }
+        return direct(call);
     };
 }
 
@@ -643,7 +689,7 @@ void AttachEglSwapPacer(DexVmAndroidContext& context, dexvm::VmExecutionLock& ex
 void AttachAndroidClockObserver(DexVmAndroidContext& context, dexvm::VmExecutionLock& execution_lock) {
     execution_lock.SetBlockingObserver(
         &context, [](void* opaque, const std::thread::id thread, const bool blocked) noexcept {
-            if (blocked) hal::ServiceThreadWindowMaintenance(true);
+            if (blocked) hal::ServiceThreadWindowMaintenance();
             auto& context = *static_cast<DexVmAndroidContext*>(opaque);
             if (thread == context.clock_driver && context.clock_monitors)
                 context.clock_monitors->ObserveClockDriverBlocking(blocked);

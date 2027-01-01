@@ -2698,6 +2698,11 @@ public:
         return boundary_.InvokeManagedGles(api, name, arguments, thread_id);
     }
 
+    std::uint32_t InvokeManagedGles(const gles::GlesApi api, const gles::GlesThunkId function,
+                                    const std::span<const std::uint32_t> arguments, const std::uint64_t thread_id) {
+        return boundary_.InvokeManagedGles(api, function, arguments, thread_id);
+    }
+
     std::uint32_t InvokeManagedEgl(const std::string_view name, const std::span<const std::uint32_t> arguments,
                                    const std::uint64_t thread_id) {
         return boundary_.InvokeManagedEgl(name, arguments, thread_id);
@@ -3670,6 +3675,12 @@ std::uint32_t AndroidGuestProcess::InvokeManagedGles(const gles::GlesApi api, co
     return impl_->InvokeManagedGles(api, name, arguments, thread_id);
 }
 
+std::uint32_t AndroidGuestProcess::InvokeManagedGles(const gles::GlesApi api, const gles::GlesThunkId function,
+                                                     const std::span<const std::uint32_t> arguments,
+                                                     const std::uint64_t thread_id) {
+    return impl_->InvokeManagedGles(api, function, arguments, thread_id);
+}
+
 std::uint32_t AndroidGuestProcess::InvokeManagedEgl(const std::string_view name,
                                                     const std::span<const std::uint32_t> arguments,
                                                     const std::uint64_t thread_id) {
@@ -4076,6 +4087,12 @@ std::uint32_t AndroidGuestCallSession::InvokeManagedGles(const gles::GlesApi api
                                                          const std::span<const std::uint32_t> arguments,
                                                          const std::uint64_t thread_id) {
     return process_->InvokeManagedGles(api, name, arguments, thread_id);
+}
+
+std::uint32_t AndroidGuestCallSession::InvokeManagedGles(const gles::GlesApi api, const gles::GlesThunkId function,
+                                                         const std::span<const std::uint32_t> arguments,
+                                                         const std::uint64_t thread_id) {
+    return process_->InvokeManagedGles(api, function, arguments, thread_id);
 }
 
 std::uint32_t AndroidGuestCallSession::InvokeManagedEgl(const std::string_view name,

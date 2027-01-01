@@ -260,12 +260,11 @@ bool WindowPresenter::Present(const std::shared_ptr<EglSurfaceResources>& source
     if (p.thread != std::this_thread::get_id()) {
         Retire();
         p.thread = std::this_thread::get_id();
-        hal::SetThreadWindowMaintenance([weak = std::weak_ptr(shared_from_this())](bool park) {
+        hal::SetThreadWindowMaintenance([weak = weak_from_this()] {
             if (const auto self = weak.lock()) {
                 std::scoped_lock lock(self->impl_->mutex);
                 if (self->impl_->thread == std::this_thread::get_id() &&
-                    ((park && !self->impl_->target.prepare_on_owner && !self->impl_->target.pixel_width) ||
-                     !self->impl_->window->Current(self->impl_->target)))
+                    !self->impl_->window->Current(self->impl_->target))
                     self->Retire();
             }
         });
@@ -276,7 +275,18 @@ bool WindowPresenter::Present(const std::shared_ptr<EglSurfaceResources>& source
     if (p.failure) std::rethrow_exception(std::exchange(p.failure, {}));
     if (p.output == EGL_NO_SURFACE) {
         if (p.preparing) return false;
-        p.target = p.window->Attach();
+        // Android invalidates on its Java thread and may do so while this thread is
+        // parked in a guest wait. The output is noncurrent outside Present, so that
+        // thread retires it here. Owner-prepared and fixed-size targets keep their
+        // platform's own handoff.
+        p.target = p.window->Attach([weak = weak_from_this()] {
+            if (const auto self = weak.lock()) {
+                auto& state = *self->impl_;
+                std::scoped_lock retire_lock(state.mutex);
+                if (!state.target.prepare_on_owner && !state.target.pixel_width && !state.window->Current(state.target))
+                    self->Retire();
+            }
+        });
         if (!p.target.handle) return false;
         if (p.target.display != p.display->Info().backend.native_display) {
             Retire();

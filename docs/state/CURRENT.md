@@ -32,6 +32,7 @@ Linux x64 第一阶段：release CLI 与 dev 单元测试可构建，HAL、WebVi
 | 游戏 | 平台 | 到达点 | 阻塞 / 待办 | 任务 |
 | --- | --- | --- | --- | --- |
 | Green Farm 3 4.2.1 | macOS | Release 临时沙盒启动 `S800x480.GloftGF2F`，呈现 60 帧，退出 0 | 主菜单、交互、声音、长时运行及跨平台未验 | — |
+| Green Farm 3 4.2.1 | Android | Release 存档副本，一加 13 进入收割教学场景，约 53 FPS，GPU 直呈 | 每次 GC 仍有约 125 ms 长帧；[切后台恢复可能退出](KNOWN-ISSUES.md#title-validation)。证据 `.local/gf2f-phase1/` | — |
 | Sandstorm 3.1.1 (`com.gameloft.android.GAND.GloftMCHP`) | macOS | Release/threaded 沙盒副本，片头后到达“TOUCH THE SCREEN TO CONTINUE”标题页，呈现 1,637 帧，退出 0 | 主菜单、关卡内贴图与光照、跨平台未验。证据 `.local/gloftmchp-texcoord/` | 无 |
 | Machinarium (`air.net.machinarium.Machinarium.GP`) | macOS | Release/threaded 全新沙盒触发 Play 登录后进入标题页，8～14 秒呈现计数从 793 增至 1,941，退出 0 | 关卡和跨平台未验。证据 `.local/machinarium-black/after-fix/` | — |
 | Fruit Ninja THD 1.2.0、Backbreaker THD 1.1.0 | Android | Pixel 8 Pro，Tegra 4，独立测试入口加载 Release 原生库，DXT 软解恢复前者菜单、计时模式切水果与得分，后者进入球场，两者退出 0 | 未验完整关卡和长时运行。证据 `.local/dxt/` | — |

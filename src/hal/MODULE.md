@@ -279,11 +279,12 @@ SDL owner 不等待 GL 线程，确认旧 attachment 已归还且窗口重新可
 原生连接与窗口句柄的生命周期归 SDL，呈现方不得关闭连接或销毁窗口。
 
 Android Java 外壳在调用 SDL 的 surface changed/destroyed 回调前调用失效屏障：禁止发布
-和新 attachment，等待 GL owner 销毁旧 EGL window surface 并 Detach，然后才进入 SDL
-回调。屏障不持有 SDL 的 Android Activity mutex，不等待 SDL owner 或 guest 生命周期。
+和新 attachment，由屏障线程执行 `Attach` 登记的退役回调（与在途 Present 互斥），销毁旧 EGL
+window surface 并 Detach，然后才进入 SDL 回调。GL 线程停在 guest 等待中也能立即退役，
+因此普通阻塞不释放 attachment，避免游戏每帧短睡眠时重建 surface。屏障不持有 SDL 的 Android Activity mutex，不等待 SDL owner 或 guest 生命周期。
 created/changed 完成后才重新允许匹配新代际的句柄发布；旧指针即使地址复用也不能重新认证。
 线程维护回调仅做宿主资源退役，不执行 guest；pacer/VM 等待按原条件继续，不能借维护放行
-swap 或推进 Clock。Android 窗口在 VM 声明的阻塞、native descriptor/futex/nanosleep 等待前及线程退出主动释放 attachment，避免后台挂起死锁。
+swap 或推进 Clock。各平台只在目标已失效时退役。
 
 macOS 与 iOS 通过非阻塞 `BeginInvalidation/Detached` 退役发布代际；UI owner 在 attachment
 归还后才能移除原生 layer。`QueueOwnerWork/ServiceOwnerWork` 在不持 publication 锁时

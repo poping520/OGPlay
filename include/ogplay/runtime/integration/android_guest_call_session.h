@@ -393,6 +393,10 @@ public:
     [[nodiscard]] std::uint32_t InvokeManagedGles(gles::GlesApi api, std::string_view name,
                                                   std::span<const std::uint32_t> arguments,
                                                   std::uint64_t thread_id = 0);
+    // For callers that resolved the catalog entry once, such as Java bindings.
+    [[nodiscard]] std::uint32_t InvokeManagedGles(gles::GlesApi api, gles::GlesThunkId function,
+                                                  std::span<const std::uint32_t> arguments,
+                                                  std::uint64_t thread_id = 0);
     [[nodiscard]] std::uint32_t InvokeManagedEgl(std::string_view name, std::span<const std::uint32_t> arguments,
                                                  std::uint64_t thread_id = 0);
     gles::ExternalTextureContext UseExternalTexture(const gles::ExternalTextureCall& call);
@@ -541,6 +545,10 @@ public:
     [[nodiscard]] std::string ManagedEglString(std::uint32_t parameter);
     void LatchManagedEglError(std::uint64_t thread_id, std::uint32_t error);
     [[nodiscard]] std::uint32_t InvokeManagedGles(gles::GlesApi api, std::string_view name,
+                                                  std::span<const std::uint32_t> arguments,
+                                                  std::uint64_t thread_id = 0);
+    // For callers that resolved the catalog entry once, such as Java bindings.
+    [[nodiscard]] std::uint32_t InvokeManagedGles(gles::GlesApi api, gles::GlesThunkId function,
                                                   std::span<const std::uint32_t> arguments,
                                                   std::uint64_t thread_id = 0);
     [[nodiscard]] std::uint32_t InvokeManagedEgl(std::string_view name, std::span<const std::uint32_t> arguments,

@@ -1,12 +1,16 @@
 #include "ogplay/runtime/jni/host_copy_payload_provider.h"
 #include "boot_dex.h"
 #include "ogplay/runtime/integration/java_payload_provider.h"
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
 #include <vector>
 #include <fstream>
 #include <iterator>
+#include <new>
+#include <span>
+#include <utility>
 #include <tuple>
 #include <cstring>
 
@@ -641,4 +645,58 @@ TEST_CASE("NIO ROM scalar calls and exceptions are bit exact with fast calls dis
         else
             CHECK(actual == expected);
     }
+}
+
+TEST_CASE("Temporary guest memory reuses mapped blocks without sharing nested ones") {
+    std::vector<std::byte> arena(8U << 20U);
+    std::uint32_t next = 0x1000U;
+    std::vector<std::uint32_t> allocated, released;
+    bool exhausted = false;
+    dx::GuestMemoryRuntime runtime;
+    runtime.SetAccess({[&](std::uint32_t size) {
+                           if (exhausted && released.empty()) throw std::bad_alloc{};
+                           allocated.push_back(size);
+                           return memory::GuestAddress(std::exchange(next, next + size));
+                       },
+                       [&](memory::GuestAddress, std::uint32_t size) { released.push_back(size); },
+                       {},
+                       [&](memory::GuestAddress address, std::span<std::byte> out) {
+                           std::memcpy(out.data(), arena.data() + address.Value(), out.size());
+                       },
+                       [&](memory::GuestAddress address, std::span<const std::byte> in) {
+                           std::memcpy(arena.data() + address.Value(), in.data(), in.size());
+                       },
+                       {}});
+    const std::array outer{std::byte{1}, std::byte{2}}, inner{std::byte{3}, std::byte{4}};
+    for (int round = 0; round < 3; ++round) {
+        std::vector<std::byte> copied;
+        static_cast<void>(runtime.WithTemporaryGuestMemory(
+            outer, true,
+            [&](memory::GuestAddress first) {
+                const auto second = runtime.Borrow(inner);
+                CHECK(second.Address() != first);
+                return 0U;
+            },
+            &copied));
+        CHECK(std::ranges::equal(copied, outer));
+    }
+    CHECK(allocated == std::vector<std::uint32_t>{4096U, 4096U});
+    CHECK(released.empty());
+    CHECK(runtime.Borrow({}).Address().IsNull());
+
+    // Requests above the largest cached block keep their exact mapping and return it.
+    const std::vector<std::byte> large((1U << 20U) + 1U);
+    {
+        const auto lease = runtime.Borrow(large);
+    }
+    CHECK(allocated.back() == large.size());
+    CHECK(released == std::vector<std::uint32_t>{static_cast<std::uint32_t>(large.size())});
+
+    // An exhausted arena first takes back idle blocks.
+    released.clear();
+    exhausted = true;
+    {
+        const auto lease = runtime.Borrow(large);
+    }
+    CHECK(released == std::vector<std::uint32_t>{4096U, 4096U, static_cast<std::uint32_t>(large.size())});
 }

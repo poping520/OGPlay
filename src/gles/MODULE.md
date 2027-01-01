@@ -355,8 +355,9 @@ RGBA8888/RGB888/RGB565 原生 pbuffer 均直接绑纹理，实测不翻转；不
 
 窗口 surface 在一次 Present 外始终不 current。维护回调只在当前 GL owner 线程运行，
 看到原生窗口代际失效便销毁窗口 surface 并归还 attachment；线程换手前退役旧 attachment，
-线程退出后由 owner 清理仍保活的非 current surface。Android 普通 guest 阻塞前主动退役；
-非阻塞 UI owner 的目标在普通等待时保留有效 attachment，使异步准备可以完成。
+线程退出后由 owner 清理仍保活的非 current surface。有效目标在普通 guest 等待时一律保留
+surface 和 attachment。Android 目标失效时，由失效线程经 `NativeWindow::Attach` 登记的回调在呈现器锁内退役；
+由 owner 准备或固定像素尺寸的目标不在失效线程执行 EGL，仍按各平台的交接规则退役。
 pacer/VM 锁等待和执行安全点处理失效请求。
 维护不获取 VM、graphics 或 SDL 锁。宿主 GL/EGL 错误由上层记录并回退，不进入 guest error 槽。
 

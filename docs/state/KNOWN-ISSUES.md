@@ -104,6 +104,11 @@
 - **Minecraft 改包偶发崩溃**：启动时在 `libc.so+0x2a86e` 读空地址，LR 指向 `libsupport.so+0x60c0`。
   推测后台线程在库名初始化前使用了它，线程创建位置尚未确认。与扩展表的 `strcmp` 崩溃分开跟踪，证据见 `.local/ams-gc-es2/mc1.log`。
 
+- **Green Farm 3 切后台恢复时退出**（Android）：游戏在 onResume 主线程同步请求 eve.gameloft.com 并轮询到有响应，
+  服务器慢于恢复的 2 秒回调预算时，会话以 `ROM main MessageQueue did not become idle` 结束；断网时恢复只需 0.1～0.2 秒。
+  断网时另见 `invalid or retired graphics native handle` 退出，抛出位置的 Java 调用栈尚未取得。
+  两者在第一阶段性能修改前后均可复现，证据 `.local/gf2f-phase1/`。
+
 - **NVIDIA THD 游戏**：检查 GPU 厂商的游戏需选 Tegra 预设。无原生 DXT 时走软件解码，Pixel 8 Pro 已验证
   Fruit Ninja THD 计时模式和 Backbreaker THD 球场画面。iOS 与长时内存占用未验。
   Puddle 停在拇指玩渠道启动图：渠道 SDK 绑定声明在 `:helper` 进程的 `LogService` 后一直等连接回调，按 ADR-0170 绑定返回 false。

@@ -308,7 +308,10 @@ Android MessageQueue 的队列等待由此在 VM 线程回收时展开。
 - NioBufferAccess 只缓存链接后的字段槽，按 ROM 字段取得 cursor、字节序、只读性、backing 与
   当前 guest 地址。宿主同步借用数组 payload，调用者保证 reachability 和 VM/映射寿命；
   primitive array 的 Bytes 不复制、不 pin，不允许跨 VM 解锁或 GC 保存跨度。
-  GuestMemoryRuntime 仅提供受检同步地址解析和必定释放的临时映射，不持 Buffer 引用。
+  GuestMemoryRuntime 仅提供受检同步地址解析和调用期临时存储，不持 Buffer 引用。临时存储由
+  `Borrow` 租约必定归还：不超过 1 MiB 的块按 2 的幂分级，归还后保持映射供后续调用复用，
+  空闲总量有上限，arena 耗尽时先收回；更大的请求每次映射和释放。调用者只能依赖请求长度内的内容，
+  不能保留归还后的地址。
 - threaded 的 NIO 成功调用快路径覆盖 Buffer 游标/基础构造、具体 Buffer 标量与 Memory
   标量 native；类型/越界/只读/mark 等无法证明成功时执行原方法。测试可单独关闭 NIO 快路径；
   trace 时关闭，switch 不接入。状态只写回 ROM 字段，浮点保留原始位型。

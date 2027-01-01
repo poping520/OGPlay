@@ -6,10 +6,10 @@
 namespace ogplay::hal {
 namespace {
 struct ThreadMaintenance {
-    std::function<void(bool)> callback;
+    std::function<void()> callback;
 
     ~ThreadMaintenance() {
-        if (callback) callback(true);
+        if (callback) callback();
     }
 };
 
@@ -61,16 +61,18 @@ void NativeWindow::Publish(void* handle, std::uint64_t surface_generation, bool 
     target_ = {handle, target_.generation + 1, prepare_on_owner, flip_texture_y, pixel_width, pixel_height, display};
 }
 
-NativeWindow::Target NativeWindow::Attach() {
+NativeWindow::Target NativeWindow::Attach(std::function<void()> retire) {
     std::scoped_lock lock(mutex_);
     if (!requested_ || returning_ || !target_.handle || attachments_) return {};
     ++attachments_;
+    retire_ = std::move(retire);
     return target_;
 }
 
 void NativeWindow::Detach() {
     std::scoped_lock lock(mutex_);
     if (attachments_) --attachments_;
+    retire_ = {};
     detached_.notify_all();
 }
 
@@ -148,6 +150,11 @@ void NativeWindow::Invalidate() {
     available_ = false;
     target_.handle = nullptr;
     ++target_.generation;
+    if (auto retire = retire_) {
+        lock.unlock();
+        retire();
+        lock.lock();
+    }
     detached_.wait(lock, [&] { return attachments_ == 0; });
 }
 
@@ -177,13 +184,13 @@ void NativeWindow::Reclaimed() {
     ++target_.generation;
 }
 
-void SetThreadWindowMaintenance(std::function<void(bool)> callback) {
-    if (maintenance.callback) maintenance.callback(true);
+void SetThreadWindowMaintenance(std::function<void()> callback) {
+    if (maintenance.callback) maintenance.callback();
     maintenance.callback = std::move(callback);
 }
 
-void ServiceThreadWindowMaintenance(bool park) noexcept {
-    if (maintenance.callback) maintenance.callback(park);
+void ServiceThreadWindowMaintenance() noexcept {
+    if (maintenance.callback) maintenance.callback();
 }
 
 bool HasThreadWindowMaintenance() noexcept {

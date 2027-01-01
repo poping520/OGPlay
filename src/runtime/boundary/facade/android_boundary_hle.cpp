@@ -18,7 +18,9 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_map>
 #include <utility>
+#include <vector>
 
 #include "ogplay/gles/angle_frame.h"
 #include "ogplay/gles/gles_dispatch.h"
@@ -386,26 +388,22 @@ public:
         if (!function.has_value()) {
             throw std::invalid_argument("managed GLES entry is outside the API 19 catalog: " + std::string(name));
         }
-        const auto& metadata = gles::DescribeGlesFunction(api, *function);
-        if (arguments.size() != metadata.abi_word_count) {
-            throw std::invalid_argument("managed GLES argument count does not match catalog: " + std::string(name));
+        return InvokeManagedGles(api, *function, arguments, thread_id);
+    }
+
+    [[nodiscard]] std::uint32_t InvokeManagedGles(const gles::GlesApi api, const gles::GlesThunkId function,
+                                                  const std::span<const std::uint32_t> arguments,
+                                                  const std::uint64_t thread_id) {
+        const auto& entry = managed_gles_.at(static_cast<std::size_t>(api)).at(static_cast<std::size_t>(function));
+        if (arguments.size() != entry.abi_word_count) {
+            throw std::invalid_argument("managed GLES argument count does not match catalog: " +
+                                        std::string(gles::DescribeGlesFunction(api, function).name));
         }
         if (guest_graphics_retired_.load(std::memory_order_acquire)) return 0U;
-        const std::string_view library =
-            (api == gles::GlesApi::gles2 || api == gles::GlesApi::gles3 || api == gles::GlesApi::gles2_extensions)
-                ? "libGLESv2.so"
-                : "libGLESv1_CM.so";
-        const auto found = std::ranges::find_if(descriptors_, [&](const auto& descriptor) {
-            return descriptor.library == library && descriptor.name == name;
-        });
-        if (found == descriptors_.end()) {
-            throw std::logic_error("managed GLES catalog entry has no boundary binding: " + std::string(name));
-        }
-        const auto index = static_cast<std::size_t>(std::distance(descriptors_.begin(), found));
-        const auto& binding = fast_router_.Entry(index);
+        const auto& binding = fast_router_.Entry(entry.slot);
         const A32CallFrame call(arguments, thread_id);
         const auto result = binding.slow(binding.self, call);
-        RecordGpuCall(index, call.RegisterArguments(), binding.gpu, call.GlError());
+        RecordGpuCall(entry.slot, call.RegisterArguments(), binding.gpu, call.GlError());
         return result.low;
     }
 
@@ -965,6 +963,32 @@ private:
                         [](const auto& entry) { return entry.invoke == nullptr || entry.slow == nullptr; })) {
             throw std::logic_error("boundary seal left an export unbound");
         }
+        ResolveManagedGles();
+    }
+
+    // Managed callers index the catalog by id, so no call repeats a name lookup.
+    void ResolveManagedGles() {
+        std::unordered_map<std::string_view, std::size_t> gles1_slots, gles2_slots;
+        for (std::size_t slot = 0; slot < descriptors_.size(); ++slot) {
+            const auto& descriptor = descriptors_[slot];
+            if (descriptor.library == "libGLESv1_CM.so") gles1_slots.try_emplace(descriptor.name, slot);
+            if (descriptor.library == "libGLESv2.so") gles2_slots.try_emplace(descriptor.name, slot);
+        }
+        for (const auto api : {gles::GlesApi::gles1, gles::GlesApi::gles1_extensions, gles::GlesApi::gles2,
+                               gles::GlesApi::gles3, gles::GlesApi::gles2_extensions}) {
+            const bool gles1 = api == gles::GlesApi::gles1 || api == gles::GlesApi::gles1_extensions;
+            const auto& slots = gles1 ? gles1_slots : gles2_slots;
+            auto& entries = managed_gles_.at(static_cast<std::size_t>(api));
+            entries.reserve(gles::GlesFunctionCount(api));
+            for (std::size_t id = 0; id < gles::GlesFunctionCount(api); ++id) {
+                const auto function = gles::DescribeGlesFunction(api, static_cast<gles::GlesThunkId>(id));
+                const auto found = slots.find(function.name);
+                if (found == slots.end())
+                    throw std::logic_error("managed GLES catalog entry has no boundary binding: " +
+                                           std::string(function.name));
+                entries.push_back({found->second, function.abi_word_count});
+            }
+        }
     }
 
     void InitializeGuestGlDefaults() {
@@ -1133,6 +1157,12 @@ private:
     BionicHleSymbolProvider provider_;
     BoundaryThunkArena thunk_arena_;
     BoundaryFastRouter fast_router_;
+
+    struct ManagedGlesEntry {
+        std::size_t slot{}, abi_word_count{};
+    };
+
+    std::array<std::vector<ManagedGlesEntry>, 5> managed_gles_;  // by GlesApi, then catalog id
     FrameService frame_service_;
     GuestGlContext gl_context_;
     GlApiRouting api_routing_;
@@ -1219,6 +1249,12 @@ std::uint32_t AndroidBoundaryHle::InvokeManagedGles(const gles::GlesApi api, con
                                                     const std::span<const std::uint32_t> arguments,
                                                     const std::uint64_t thread_id) {
     return impl_->InvokeManagedGles(api, name, arguments, thread_id);
+}
+
+std::uint32_t AndroidBoundaryHle::InvokeManagedGles(const gles::GlesApi api, const gles::GlesThunkId function,
+                                                    const std::span<const std::uint32_t> arguments,
+                                                    const std::uint64_t thread_id) {
+    return impl_->InvokeManagedGles(api, function, arguments, thread_id);
 }
 
 std::uint32_t AndroidBoundaryHle::InvokeManagedEgl(const std::string_view name,

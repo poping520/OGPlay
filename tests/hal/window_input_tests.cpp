@@ -1055,6 +1055,28 @@ TEST_CASE("GPU present native window retires attachments before invalidation ret
     CHECK_FALSE(window->Returning());
 }
 
+TEST_CASE("GPU present invalidation retires the output of a parked GL thread itself") {
+    using namespace ogplay::hal;
+    NativeWindow window;
+    window.Request();
+    window.Publish(reinterpret_cast<void*>(std::uintptr_t{1}), 1);
+    NativeWindow::Target target;
+    std::thread::id retired_on;
+    target = window.Attach([&] {
+        CHECK_FALSE(window.Current(target));  // Publication is already withdrawn and its lock is free.
+        retired_on = std::this_thread::get_id();
+        window.Detach();
+    });
+    REQUIRE(window.Current(target));
+    window.Invalidate();
+    CHECK(window.Detached());
+    CHECK(retired_on == std::this_thread::get_id());
+    // A detached attachment leaves no callback behind for the next invalidation.
+    retired_on = {};
+    window.Invalidate();
+    CHECK(retired_on == std::thread::id{});
+}
+
 TEST_CASE("GPU present owner invalidation is nonblocking and publishes immutable layer generations") {
     using namespace ogplay::hal;
     NativeWindow window;
@@ -1201,7 +1223,7 @@ TEST_CASE("GPU present macOS owner preparation survives a parked producer and re
             for (unsigned attempt = 0; attempt < 50; ++attempt) {
                 if (presenter->Present(pixels, overlay)) ++presented;
                 // A normal native/VM wait must not cancel asynchronous owner preparation.
-                hal::ServiceThreadWindowMaintenance(true);
+                hal::ServiceThreadWindowMaintenance();
                 std::this_thread::sleep_for(std::chrono::milliseconds(2));
             }
             if (presented == before) throw std::runtime_error("Metal source format never presented");

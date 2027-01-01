@@ -675,6 +675,25 @@ TEST_CASE("WU-3 EGL14 arrays pbuffer and shared context use native registry") {
                                         {VmValue::Int(program)})
                               .ref)
               .empty());
+    static_cast<void>(vm.CallStatic("Landroid/opengl/GLES20;", "glUseProgram", "(I)V", {VmValue::Int(program)}));
+    const auto location = [&](const char16_t* name) {
+        return vm
+            .CallStatic("Landroid/opengl/GLES20;", "glGetUniformLocation", "(ILjava/lang/String;)I",
+                        {VmValue::Int(program), VmValue::Ref(vm.model.NewString(name))})
+            .AsInt();
+    };
+    const auto scale = location(u"uScale");
+    REQUIRE(scale >= 0);
+    CHECK(location(u"uMissing") == -1);
+    CHECK(location(u"uScale") == scale);
+    static_cast<void>(vm.CallStatic("Landroid/opengl/GLES20;", "glUniform1f", "(IF)V",
+                                    {VmValue::Int(scale), VmValue::Int(std::bit_cast<std::int32_t>(3.0F))}));
+    const auto uniform_value = vm.IntArray({-1, -1});
+    static_cast<void>(
+        vm.CallStatic("Landroid/opengl/GLES20;", "glGetUniformiv", "(II[II)V",
+                      {VmValue::Int(program), VmValue::Int(scale), VmValue::Ref(uniform_value), VmValue::Int(1)}));
+    CHECK(vm.model.GetPrimitiveElement(uniform_value, 0) == UINT32_MAX);
+    CHECK(vm.model.GetPrimitiveElement(uniform_value, 1) == 3U);
     const auto size = vm.IntArray({-1});
     const auto type = vm.IntArray({-1});
     const auto active = vm.CallStatic("Landroid/opengl/GLES20;", "glGetActiveUniform", "(II[II[II)Ljava/lang/String;",

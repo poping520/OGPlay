@@ -39,8 +39,9 @@ TryTrace 只短锁复制有界记录，busy 不等待 graphics 线程。跨线�
 - fast callback 不向 JIT 抛 C++ 异常：按 thread/PC 保存 pending fault，slow consumer 重抛
   原异常。搬运失败保留类别并附 module!symbol、r0-r3、SP、LR、thread；attribute staging
   还报告 descriptor、definition/enable LR。未知地址/SVC 或未绑定函数必须明确失败。
-- managed GLES/EGL 是按 API/name/参数数校验 catalog 的冷适配，直接使用同一 binding、
-  registry、thread current 和 error；不重复定义 native export 或创建第二份图形状态。
+- managed GLES/EGL 按 API/name/参数数校验 catalog，直接使用同一 binding、
+  registry、thread current 和 error；GLES 另可按 catalog id 进入，封印时已解析到 binding，
+  供 Java GLES 在声明类时解析一次签名后直接调用；不重复定义 native export 或创建第二份图形状态。
 - watchdog 仅将成功 eglSwapBuffers、OpenSL BufferQueue.Enqueue 归 advanced，其余保守
   为 idle；新进展类别必须进集中清单并受测，不能把任意 handled 调用当作续期。
 - MSVC C4702 仅在 sealed if-constexpr 模板定义/实例化处局部关闭；全局 /W4 /WX 与明确失败保留。

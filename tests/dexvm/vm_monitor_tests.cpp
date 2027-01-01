@@ -1339,8 +1339,8 @@ TEST_CASE("GPU present surface retirement completes while the GL thread waits fo
     auto gl = std::async(std::launch::async, [&] {
         const auto target = window->Attach();
         bool live = true;
-        hal::SetThreadWindowMaintenance([&](bool park) {
-            if (live && (park || !window->Current(target))) {
+        hal::SetThreadWindowMaintenance([&] {
+            if (live && !window->Current(target)) {
                 live = false;
                 window->Detach();
             }

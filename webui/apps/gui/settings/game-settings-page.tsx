@@ -2,8 +2,8 @@ import { Fragment, type ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { rpc, type LibraryApkInfo, type LibraryItem } from '../shared/rpc';
 import { pickPath } from '../import/import';
-import { choiceLabel, displayValue, overlayFields, playFieldDisabled, shownFields, suggestedPreset } from './settings';
-import { gameGroups, gameSettingsError, inheritAllSettings, inheritSetting, isInstanceOnlySetting, type GameSettings } from './game-settings';
+import { choiceLabel, displayValue, overlayFields, playFieldDisabled, shownFields, suggestedPreset, type SettingValue } from './settings';
+import { changeSetting, gameGroups, gameSettingsError, inheritAllSettings, inheritSetting, isInstanceOnlySetting, type GameSettings } from './game-settings';
 import { statuses, versionLabel } from '../library/library';
 import { useIconColor } from '../cartridge/cartridge';
 import { TileCart } from '../cartridge/cartridge3d';
@@ -43,6 +43,8 @@ export function GameSettingsPage({ id, item, skin, cart3d, icons, onBack, clearD
     check: gameSettingsError, say,
   });
   const { saved, draft, saving, fail } = store;
+  const change = (key: string, value: SettingValue) =>
+    store.edit(values => changeSetting({ values, inherited: store.latest()!.inherited }, key, value));
   const run = async (action: () => Promise<void>) => {
     if (lock.current) return;
     lock.current = true; setBusy(true);
@@ -98,7 +100,7 @@ export function GameSettingsPage({ id, item, skin, cart3d, icons, onBack, clearD
         <button class="mini" disabled={busy || !item || item.running} title={item?.running ? t('gameData.running') : undefined}
           onClick={() => store.afterSave(moveData)}>{t('gameData.menu')}</button>
         <button class="mini" disabled={busy || !item || item.running} title={item?.running ? t('library.clear.running') : undefined}
-          onClick={() => store.afterSave(clearData)}>{t('library.clear.menu')}</button></div></Note>,
+          onClick={() => store.afterSave(clearData)}>{t('common.clearGameData')}</button></div></Note>,
   } : {};
   const reservedVisible = saved?.reserved_visible ?? true;
   // This game's values over the global ones: what decides which screen rows show and the size they give.
@@ -121,7 +123,7 @@ export function GameSettingsPage({ id, item, skin, cart3d, icons, onBack, clearD
     sectionBefore={{ brand: t('settings.game.identityReserved') }}
     after={saved ? { screen_resolution: <ScreenSizeNote values={effective} display={display} />,
       device_preset: preset && presetField && <div class="row-extra device-hint"><p><b>{t('devicePreset.madeForTegra')}</b></p>
-        <button class="mini" disabled={busy} onClick={() => store.edit(current => ({ ...current, device_preset: preset }))}>
+        <button class="mini" disabled={busy} onClick={() => change('device_preset', preset)}>
           {t('settings.useDevicePreset', { name: choiceLabel(presetField, preset) })}</button></div> } : undefined}
     model={field => {
       const overridden = Object.hasOwn(draft, field.key);
@@ -134,9 +136,9 @@ export function GameSettingsPage({ id, item, skin, cart3d, icons, onBack, clearD
           shown: displayValue(field, saved!.inherited[field.key]), fromDefault: field.scope === 'game' },
       };
     }}
-    change={(field, value) => store.edit(current => ({ ...current, [field.key]: value }))}
+    change={(field, value) => change(field.key, value)}
     restoreInherit={field => { if (saved && !busy) store.edit(current => inheritSetting(current, field.key)); }}
-    browse={(field, apply) => void run(async () => { const path = await pickPath('directory'); if (path) { if (apply) apply(path); else store.edit(current => ({ ...current, [field.key]: path })); } })}
+    browse={(field, apply) => void run(async () => { const path = await pickPath('directory'); if (path) { if (apply) apply(path); else change(field.key, path); } })}
     fileLabel={t('settings.game.config')} filePath={saved?.config_path ?? ''} kicker={t('settings.game.crumb')} note={t('settings.savesInstantly')}
     top={top[group]} end={group === 'developer' ? launch : undefined} error={store.error} toast={toast}
     back={() => { if (!busy) store.afterSave(onBack); }}

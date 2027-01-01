@@ -556,7 +556,7 @@ function ConsoleFrame(props: FrameProps) {
     </aside>
     <main class="cfg-main" ref={main}>
       <div class={`head ${page ? 'sub' : ''}`}><div><div class="kicker"><i />{props.kicker}{page && ` · ${t(title)}`}</div><h1>{page?.title ?? t(title)}</h1></div>
-        <div class="legend">{props.restoreInherit && <span><i class="l-inh" />{t('settings.customized')}</span>}{fields.some(field => fieldMeta(field).reserved) && <span><i class="l-pending" />{t('settings.reservedLegend')}</span>}</div></div>
+        <div class="legend">{visible.some(field => props.model(field).inherit?.overridden) && <span><i class="l-inh" />{t('settings.customized')}</span>}{fields.some(field => fieldMeta(field).reserved) && <span><i class="l-pending" />{t('settings.reservedLegend')}</span>}</div></div>
       <div class="rows" key={page ? `${group}/${page.key}` : group} aria-busy={props.busy}>
         {props.error && <Note icon="info" title={t('settings.actionFailed')} warn><pre role="alert">{props.error}</pre></Note>}
         {props.loaded ? page ? page.content : <>{props.top}{rows}{props.end}</> : !props.error && <Note icon="info" title={props.busy ? t('settings.loading') : t('settings.unavailable')} />}

@@ -18,6 +18,10 @@ export function inheritSetting(values: Record<string, SettingValue>, key: string
 // the customized count skips them, and "inherit all" keeps them.
 const instanceOnlySettings = ['external_dir', 'external_guest_dir'];
 export const isInstanceOnlySetting = (key: string) => instanceOnlySettings.includes(key);
+// An edit back to the inherited value drops the override: the game follows the global value again.
+export function changeSetting({ values, inherited }: Pick<GameSettings, 'values' | 'inherited'>, key: string, value: SettingValue): Record<string, SettingValue> {
+  return !isInstanceOnlySetting(key) && value === inherited[key] ? inheritSetting(values, key) : { ...values, [key]: value };
+}
 export function inheritAllSettings(values: Record<string, SettingValue>): Record<string, SettingValue> {
   return Object.fromEntries(Object.entries(values).filter(([key]) => isInstanceOnlySetting(key)));
 }

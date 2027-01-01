@@ -201,13 +201,13 @@ export function App() {
   // The game's own entries: the 'common.more' menu, and its right-click menu after the actions.
   const menuEntries = (game: LibraryItem) => <>
     {game.running && <button role="menuitem" disabled={busy || importing} onClick={() => openGameSettings(game)}><Glyph name="settings" /><span>{t('common.gameSettings')}<small>{t('common.appliesNextLaunch')}</small></span></button>}
-    <button role="menuitem" disabled={!canView} onClick={openViewer}><Glyph name="cartridge" /><span>{t('library.viewCartridge')}<small>{canView ? t('library.viewCartridgeHint') : t('cartridge.needs3d')}</small></span></button>
+    <button role="menuitem" onClick={() => { closeMenus(); setInfoOpen(true); }}><Glyph name="info" /><span>{t('common.installInfo')}</span></button>
     {/* One folder holds the game, its data and its logs. */}
     {has('open_directory') &&
       <button role="menuitem" disabled={busy} onClick={() => { closeMenus(); void act('library.open_dir', game, 'game'); }}><Glyph name="folder" /><span>{t('common.openGameFolder')}</span></button>}
     <button role="menuitem" onClick={() => openStats(game)}><Glyph name="stats" /><span>{t('stats.title')}</span></button>
-    <button role="menuitem" onClick={() => { closeMenus(); setInfoOpen(true); }}><Glyph name="info" /><span>{t('common.installInfo')}</span></button>
     <button role="menuitem" onClick={() => { closeMenus(); launcher.setDiagnosing(game.installation_id); }}><Glyph name="diagnostics" /><span>{t('library.diagnostics.title')}<small>{t('library.diagnostics.hint')}</small></span></button>
+    <button role="menuitem" disabled={!canView} onClick={openViewer}><Glyph name="cartridge" /><span>{t('library.viewCartridge')}<small>{canView ? t('library.viewCartridgeHint') : t('cartridge.needs3d')}</small></span></button>
     <hr />
     <button role="menuitem" disabled={busy || importing || game.running} title={game.running ? t('gameData.running') : undefined} onClick={() => { closeMenus(); launcher.setGameData(game); }}><Glyph name="transfer" /><span>{t('gameData.menu')}<small>{t('gameData.menuHint')}</small></span></button>
     <button role="menuitem" class="danger" disabled={busy || importing || game.running} title={game.running ? t('library.clear.running') : undefined} onClick={() => { closeMenus(); setClearing(game); }}><Glyph name="erase" /><span>{t('common.clearGameData')}<small>{t('library.clearDataHint')}</small></span></button>

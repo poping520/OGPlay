@@ -95,6 +95,11 @@
   Island 原 APK 离线 xpromo→Play Now 开场和 Inotia3 协议滚动→联网新闻→标题均已达，正常退出；完整配置变化/IME/视频矩阵未验。TextToSpeech 未实现。
   Linux 的 NetworkProcess 崩溃时在途请求可失败，恢复前的 WebSocket 可触发 onerror，恢复后页面需重连。
   直接 POST 导航与 WebArchive 未支持，完整 IME、视频及高 DPI 未验。
+  macOS WKWebView 打不开游戏自建的 `http://127.0.0.1:<port>`（Probe `network.webview.guest_server`，报 ERROR_CONNECT）：WebKit 对回环地址
+  直接连接宿主，公开代理接口无法改变；转发端口会放宽宿主监听规则，别名网址不支持页面内写死的回环地址，暂不修，iOS 未测。
+  iOS 17.3.1 的 WebView 无法联网：系统不使用应用设置的代理密码，改由 AuthBrokerAgent 弹框；Probe `network.webview.*` 可稳定复现，
+  证据 `.local/ios-looney-proxy/probe-20270102/`。应用取消证书错误后，API 19 真机只回调 onPageFinished，
+  而 HAL 代码会另报 onReceivedError(-11)，尚未实跑对照。
   复核入口：[WebView 契约](../../src/guest/webview/MODULE.md)、WebView 定向测试及 `.local/webview-host-close/`、`.local/webview-host-windows/`、`.local/webview-host-android/`。
 
 ## 应用差异与验证边界

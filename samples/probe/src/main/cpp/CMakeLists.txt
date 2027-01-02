@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.10)
 project(ogprobe LANGUAGES C CXX)
-add_library(ogprobe SHARED probe.c bionic.c ndk.c cpp.cpp)
+add_library(ogprobe SHARED probe.c bionic.c ndk.c network.c cpp.cpp)
 target_compile_features(ogprobe PRIVATE c_std_11 cxx_std_11)
 target_link_libraries(ogprobe PRIVATE android OpenSLES dl)
 target_compile_options(ogprobe PRIVATE -Wall -Wextra -Werror -fvisibility=hidden)

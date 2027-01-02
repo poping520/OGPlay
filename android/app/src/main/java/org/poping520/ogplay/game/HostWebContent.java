@@ -225,12 +225,18 @@ public final class HostWebContent {
             event("beforeunload", id, message, guestUrl(application ? target : committed));
         });
     }
+    /** A navigation the engine never sees still reports the whole sequence, as API 19 does for a failed main frame. */
+    private void refuse(String target, String code, String reason) {
+        event("started", "", guestUrl(target));
+        event("error", code, guestUrl(target), reason);
+        event("finished", "", guestUrl(target));
+    }
     private void navigate(String url, String headers, byte[] post, boolean application) {
         String target = hostUrl(url);
         authError = 0;
-        if (self(Uri.parse(target))) { event("error", "-1", guestUrl(target), "Proxy listener address is reserved"); return; }
+        if (self(Uri.parse(target))) { refuse(target, "-1", "Proxy listener address is reserved"); return; }
         if (!online && remote(Uri.parse(target)) && !(Uri.parse(target).getHost() != null && localOrigins.containsKey(Uri.parse(target).getHost()))) {
-            event("error", "-2", guestUrl(target), "Network disabled"); return;
+            refuse(target, "-2", "Network disabled"); return;
         }
         unload(target, application, () -> {
             if (post != null) web.postUrl(target, post);

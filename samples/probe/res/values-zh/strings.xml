@@ -148,4 +148,18 @@
     <string name="motion_gravity">重力 (9)</string>
     <string name="motion_vector">旋转矢量 (11)</string>
     <string name="motion_orientation">方向 (3)</string>
+    <string name="network_test">网络测试</string>
+    <string name="network_offline">未联网</string>
+    <string name="network_http">HTTP 示例</string>
+    <string name="network_https">HTTPS 示例</string>
+    <string name="network_direct">直接请求</string>
+    <string name="network_webview">WebView 打开</string>
+    <string name="network_all">全部检测</string>
+    <string name="network_copy">复制结果</string>
+    <string name="network_copied">结果已复制</string>
+    <string name="network_bad_url">请输入 http:// 或 https:// 开头的网址</string>
+    <string name="network_hint">直接请求与 WebView 对比可定位问题：只有 WebView 失败，说明网页引擎或代理有问题。未联网时，全部检测会检查离线行为。</string>
+    <string name="network_running">正在检测 %1$s</string>
+    <string name="network_saved">结果已写入 OGPlayProbe/network.json</string>
+    <string name="network_save_failed">结果保存失败：%1$s</string>
 </resources>

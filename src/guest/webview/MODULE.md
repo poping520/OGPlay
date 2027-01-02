@@ -35,6 +35,7 @@ Linux 暂不支持 WebArchive 与直接携带 POST 数据的导航。
   交给应用的 URL 还原为 guest 原写法。
 - 网络：跟随 `network_policy`。离线时拦截全部远程请求并报 `ERROR_HOST_LOOKUP`；macOS 14+ 的 HTTP(S)/ws/wss 经共享进程内认证代理，
   上游由 `runtime/net` 出口与宿主 OpenSSL 根/主机名校验；13.x 仍由引擎直连并处理 TLS。
+  例外：WKWebView 联网时对 localhost/127.0.0.1 直接连接宿主回环，不经代理和拦截回调，因此到不了 guest 进程内的监听者。
 - 存储目标：localStorage、IndexedDB、Cookie 和缓存按沙盒隔离；当前 macOS 14+ 的持久数据在
   WebKit 标识符 store 中，13.x 只用内存 store。具体生命周期及尚未闭合的删除边界见下文。
 - 线程：引擎调用在宿主 UI 线程执行，事件投递到 View 所属 Looper；JS 接口方法按 Android 语义在

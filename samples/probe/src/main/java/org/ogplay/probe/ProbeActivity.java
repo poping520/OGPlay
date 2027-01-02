@@ -24,9 +24,10 @@ public final class ProbeActivity extends Activity {
     private static final int INK = 0xffedf3fa;
     private static final int MUTED = 0xffa6b5c4;
     private static final int ACCENT = 0xff78c6f0;
-    private static final String[] CATEGORIES = {"device", "services", "runtime", "crypto", "storage", "media", "graphics", "ui", "native"};
+    private static final String[] CATEGORIES = {"device", "services", "runtime", "crypto", "storage", "media", "graphics", "ui", "native", "network"};
     private static final int[] CATEGORY_LABELS = {R.string.category_device, R.string.category_services, R.string.category_runtime,
-            R.string.category_crypto, R.string.category_storage, R.string.category_media, R.string.category_graphics, R.string.category_ui, R.string.category_native};
+            R.string.category_crypto, R.string.category_storage, R.string.category_media, R.string.category_graphics, R.string.category_ui, R.string.category_native,
+            R.string.category_network};
     private static final int[] STATUS_LABELS = {R.string.pass, R.string.fail, R.string.error, R.string.crash,
             R.string.timeout, R.string.skip, R.string.info};
 
@@ -253,6 +254,9 @@ public final class ProbeActivity extends Activity {
             action(R.string.motion_live, true, new Runnable() {
                 public void run() { startActivity(new Intent(ProbeActivity.this, MotionActivity.class)); }
             });
+            action(R.string.network_test, ready && !active, new Runnable() {
+                public void run() { startActivity(new Intent(ProbeActivity.this, NetworkActivity.class)); }
+            });
             action(R.string.device_info, true, new Runnable() {
                 public void run() { devices = true; devicePage.refresh(); render(); }
             });
@@ -293,6 +297,8 @@ public final class ProbeActivity extends Activity {
                 if (color(status) == 0xffff8888) tint = color(status);
                 else if ("timeout".equals(status) && tint == MUTED) tint = color(status);
             }
+            // Registered only by an autorun that asks for them.
+            if (total == 0 && "network".equals(key)) continue;
             if (total > 0 && total == passed) tint = color("pass");
             adapter.rows.add(new Row(key, categoryName(key), getString(R.string.category_count, passed, total), tint));
         }
@@ -440,7 +446,11 @@ public final class ProbeActivity extends Activity {
         return status;
     }
 
-    private static int color(String status) {
+    static int statusLabel(String status) {
+        return STATUS_LABELS[java.util.Arrays.asList(Probe.STATUSES).indexOf(status)];
+    }
+
+    static int color(String status) {
         if ("pass".equals(status)) return 0xff75dda5;
         if ("fail".equals(status) || "error".equals(status) || "crash".equals(status)) return 0xffff8888;
         if ("timeout".equals(status)) return 0xfff7ce78;

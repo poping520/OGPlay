@@ -10,12 +10,23 @@
 - `org.ogplay.probe`，manifest 声明 minSdk 9、targetSdk 19，验收目标为 API 19、`armeabi-v7a`。首页 Activity 声明竖屏；辅助测试 Activity 保留各探针要求的方向行为。
 - Java 7 和 framework 控件，英文和简体中文资源随设备配置切换；探针分类名称与分类通过计数固定使用英文。原生探针使用 NDK，静态链接 libc++。
 - 探针按设备、服务、运行时、加密、存储、媒体、图形、UI 和原生分类。断言依据 API 19 的实现语义、独立来源的一致性和 runner 下发的配置。Crypto 通过公开 JCA 接口校验，provider 名作为观测，服务清单使用 `info`。
-- 网络探针仅连接 127.0.0.1 并查询 localhost。隔离自检由 autorun 显式启用。
+- 默认运行的网络探针仅连接 127.0.0.1 并查询 localhost。访问公网或要求断网的 `network.*` 只在 autorun 的 `network`
+  为 `allow` 或 `disabled` 时注册，不进入基线。隔离自检同样由 autorun 显式启用。
 - SDK/NDK 经参数或环境变量定位。APK、签名密钥和生成物集中在 `out/`。
 - 主 APK 保留 aapt2 生成的资源表。两个固定资源包以 STORED 方式内嵌，包含同一 marker。`runtime.resources.table_control` 加载清零样本，`runtime.resources.aapt2_typespec` 加载新版 aapt2 原始样本，检测宿主是否接受 API 19 读取时忽略的 res1。构建验证两份样本的 res1 和 ZIP 存储方式。静态 libc++ 的 abort 消息在旧 libc 上写入 stderr。
 
 传感器实时页为独立 MotionActivity，供 AVD/真机交互检查 Java/NDK 同源运动输入和方向换轴；
 约 2 Hz 的 OGMotion JSON 日志是观测通道，不新增探针 ID 或修改报告/基线。页面暂停或手动停用时释放 Java/NDK 订阅。
+
+### 网络测试
+
+`network.*` 与首页的 NetworkActivity 共用 NetworkTest，判据以 API 19 行为为准，不按宿主平台放宽。联网组比较直接请求与
+WebView 的结果：直接请求成功而 WebView 失败才判失败，两者都不可达时为 skip。离线组要求立即失败，不等超时。
+证书错误一律取消，不算加载成功。API 19 的 HttpClient 不发送 SNI，公网 HTTPS 服务器可能因此拒绝，故其 HTTPS 结果只记录在 observed，
+不参与判定。预置地址须支持 TLS 1.0 且根证书在 API 19 系统库中，否则真机基准无法通过。
+
+页面可检测任意 http(s) 地址，按当前连接状态选择联网组或离线组，不改变 `report.json`、检查点和基线。结果按报告结构写入
+`OGPlayProbe/network.json`，可供 `probe_tests.py diff` 使用；每步另有一行 `OGNet` JSON 日志。两者只记录协议和主机名，不记录完整地址与正文。
 
 ### 崩溃测试
 

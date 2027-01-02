@@ -33,6 +33,7 @@ final class NativeProbe {
     static native void motionOpen();
     static native float[] motionRead();
     static native void motionClose();
+    static native String connectHost(String host, int port, int timeoutMs);
     static native void abortProcess();
     static native void writeNull();
 }

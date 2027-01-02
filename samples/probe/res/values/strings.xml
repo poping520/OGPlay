@@ -158,4 +158,19 @@
     <string name="motion_gravity">Gravity (9)</string>
     <string name="motion_vector">Rotation vector (11)</string>
     <string name="motion_orientation">Orientation (3)</string>
+    <string name="network_test">Network test</string>
+    <string name="network_offline">Offline</string>
+    <string name="network_http">HTTP sample</string>
+    <string name="network_https">HTTPS sample</string>
+    <string name="network_direct">Direct request</string>
+    <string name="network_webview">Open in WebView</string>
+    <string name="network_all">Check all</string>
+    <string name="network_copy">Copy results</string>
+    <string name="network_copied">Results copied</string>
+    <string name="network_bad_url">Enter an address starting with http:// or https://</string>
+    <string name="network_hint">Compare the direct request with WebView: if only WebView fails, the web engine or its proxy is at fault. Without a connection, Check all verifies offline behavior.</string>
+    <string name="network_running">Checking %1$s</string>
+    <string name="network_saved">Results written to OGPlayProbe/network.json</string>
+    <string name="network_save_failed">Cannot save results: %1$s</string>
+    <string name="category_network" translatable="false">Network</string>
 </resources>

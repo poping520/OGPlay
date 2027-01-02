@@ -16,6 +16,9 @@ python3 tools/conformance/probe_tests.py selftest
 
 `run` 和 `selftest` 默认用 `build/release/ogplay-cli`，解释器默认 threaded。debug 构建只用于排查，不用于常规运行。配置 b 和 `--interpreter switch` 仅在用户要求时运行，switch 的对比用 `--compare-to` 指向 threaded 报告。Windows 可指定 `--cli build/windows-msvc/Release/ogplay-cli.exe`。`--filter device.cpu graphics.gles` 选择 ID 前缀。每次运行需要独立的空 `--out`，省略时自动生成。默认总时限 300 秒，最多重启 8 次。正常运行有能力失败时仍可生成完整报告。
 
+`run --network allow|disabled` 以对应联网设置启动并加入 `network.*`，`device --network` 则要求真机自身已处于该状态。
+联网组访问公网，结果受网络环境影响，不进入基线。手机和平板上从首页“网络测试”手动执行，说明见 [Probe README](../../samples/probe/README.md#网络测试)。
+
 | 配置 | 宽高 px | dpi | CPU 核 | MHz |
 | --- | --- | ---: | ---: | ---: |
 | a | 720 × 1280 | 320 | 2 | 1000 |
@@ -40,6 +43,9 @@ python3 tools/conformance/probe_tests.py diff .local/probe/crypto-device/report.
 ```
 
 runner 将 APK 推到 `/data/local/tmp/`，经 root 的 `pm install -r` 安装，在外部存储下发 autorun，启动首页并等待同 session 的完成检查点。在空的 `--out` 中写入 `report.json`、`summary.md` 和原始 APK 报告。真机使用实际配置，`expect` 为空，无 OGPlay ledger。默认总时限为 3600 秒，可用 `--timeout` 调整。旧版 BC 首次生成默认 DH 密钥对时需搜索 1024 位安全素数，可能耗时数分钟。
+
+较新的系统可用于对照网络和 WebView 行为，但不能当作 API 19 基准。runner 会自动授予权限，并在 API 34 以上允许安装 targetSdk 19。
+只支持 64 位的手机装不上默认 APK，需用 `--apk` 指定含 `arm64-v8a` 库的构建；构建脚本目前只产出 `armeabi-v7a`。
 
 Crypto 的清单记录各 provider 发布的服务，实际变换和语义看对应判据。差分同时包含 provider 名、生成的随机 IV 和其他观测值，能力回归按状态和首个失败判据判断。AndroidKeyStore 依赖进程外守护服务，记在清单的范围说明中。SSLContext 探针只调用查找和初始化。
 

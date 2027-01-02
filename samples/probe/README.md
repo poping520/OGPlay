@@ -18,6 +18,19 @@ python3 tools/conformance/probe_tests.py selftest
 
 “传感器实时”页显示 Java/NDK 加速度、重力、旋转矢量和方向值，以及两种换轴写法的小球；可切换 Activity 请求方向、停用订阅并通过 OGMotion 日志核对运动输入。旧游戏写死的横屏换轴在 reverseLandscape（270°）会与规范写法反向，页面忠实展示并注明这一差异。
 
+## 网络测试
+
+首页点“网络测试”，输入网址后选“直接请求”或“WebView 打开”，也可点“全部检测”。它在各平台的 OGPlay 和 Android 真机上用法相同，
+需要先为游戏开启联网。直接请求成功而 WebView 失败，说明网页引擎或其代理有问题；两者都失败则先检查设备网络。
+网络关闭时，“全部检测”改为检查离线行为。Probe 看不到宿主系统自己的弹窗，需要人工观察屏幕。
+
+命令行使用 `--network`，不加该参数时不会运行这组探针。
+
+```sh
+python3 tools/conformance/probe_tests.py run --network allow --filter network.
+python3 tools/conformance/probe_tests.py run --network disabled --filter network.
+```
+
 ## 崩溃测试
 
 在首页点“崩溃测试”，选择 **Java：未捕获异常** 或 **Native：空指针写入 (SIGSEGV)**，Probe 会立即因自身错误崩溃，

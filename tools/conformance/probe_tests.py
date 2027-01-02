@@ -8,6 +8,7 @@ from collections import Counter, defaultdict
 from datetime import datetime
 import json
 import os
+import platform
 from pathlib import Path
 import re
 import shutil
@@ -31,6 +32,7 @@ CONFIGS = {
 }
 FLAGS = dict(width_px="--surface-width", height_px="--surface-height", density_dpi="--density-dpi",
              cpu_cores="--cpu-cores", cpu_frequency_mhz="--cpu-frequency-mhz")
+NETWORK_HELP = "add the network.* probes for a connected (allow) or an unconnected (disabled) device"
 UI_DEGRADED = re.compile(r"\bfrontend\.run_apk\.ui_degraded (.+?) count=(\d+)(?: |$)")
 TARGET = re.compile(r"(L[\w/$]+;)\s*(?:->|\.)\s*([\w$<>]+)\s*(\([^\s]*\)[\w/$;\[]+|:[\w/$;\[]+)?")
 LEDGER_APIS = {
@@ -134,6 +136,8 @@ def attempt(args: argparse.Namespace, external: Path, number: int, deadline: flo
                "--max-fps", "60", "--dexvm-interpreter", args.interpreter, "--mcp-port", str(sampler.port)]
     for name, value in CONFIGS[args.config].items():
         command.extend((FLAGS[name], str(value)))
+    if getattr(args, "network", None):
+        command.extend(("--network", args.network))
     timed_out = False
     with stdout.open("wb") as output, stderr.open("wb") as errors:
         with subprocess.Popen(command, cwd=ROOT, stdout=output, stderr=errors) as process:
@@ -213,7 +217,7 @@ def compare(report: dict, baseline: dict) -> tuple[list[str], list[str]]:
     regressions = [f"{name}: pass → {current.get(name, 'missing')}"
                    for name in sorted(baseline) if selected(name) and current.get(name) != "pass"]
     additions = sorted(name for name, status in current.items()
-                       if name not in baseline and status == "pass" and not name.startswith("selftest."))
+                       if name not in baseline and status == "pass" and not name.startswith(("selftest.", "network.")))
     return regressions, additions
 
 
@@ -330,6 +334,8 @@ def run_probes(args: argparse.Namespace, selftest: bool = False) -> dict:
     session = uuid4().hex
     config = {"session": session, "filter": args.filter, "expect": CONFIGS[args.config],
               "exit": True, "selftest": selftest}
+    if network := getattr(args, "network", None):
+        config["network"] = network
     write_json(external / "autorun.json", config)
     attempts, ledger, events = [], [], []
     progress, guest, previous = {}, {}, {}
@@ -389,6 +395,7 @@ def run_probes(args: argparse.Namespace, selftest: bool = False) -> dict:
               "summary": summary_counts(results), "results": results,
               "host": {"complete": complete, "config": args.config, "expect": CONFIGS[args.config],
                        "filter": args.filter, "selftest": selftest, "interpreter": args.interpreter,
+                       "platform": f"{platform.system()} {platform.machine()}", "network": network,
                        "selected": selected, "pending": pending, "attempts": attempts,
                        "framework_errors": [event for event in events if event.get("event") == "framework_error"],
                        "ledger": hits_for(results, ledger)}}
@@ -400,7 +407,7 @@ def run_probes(args: argparse.Namespace, selftest: bool = False) -> dict:
 
 
 def run_device(args: argparse.Namespace) -> dict:
-    apk = (SAMPLE / "out/ogplay-probe.apk").resolve(strict=True)
+    apk = args.apk.resolve(strict=True)
     sdk = os.environ.get("ANDROID_SDK_ROOT") or os.environ.get("ANDROID_HOME")
     adb = str(Path(sdk) / "platform-tools" / "adb") if sdk else shutil.which("adb")
     if not adb:
@@ -414,8 +421,10 @@ def run_device(args: argparse.Namespace) -> dict:
     remote_apk = f"/data/local/tmp/ogplay-probe-{session}.apk"
     remote_config = f"{DEVICE_DIR}/autorun-{session}.json"
     config = out / "autorun.json"
-    write_json(config, {"session": session, "filter": args.filter, "expect": {},
-                        "exit": True, "selftest": False})
+    autorun = {"session": session, "filter": args.filter, "expect": {}, "exit": True, "selftest": False}
+    if args.network:
+        autorun["network"] = args.network
+    write_json(config, autorun)
     deadline = time.monotonic() + args.timeout
 
     def call(*command: str, check: bool = True, cleanup: bool = False) -> str:
@@ -436,7 +445,10 @@ def run_device(args: argparse.Namespace) -> dict:
     timed_out = False
     try:
         call("push", str(apk), remote_apk)
-        installed = call("shell", "su", "-c", f"'pm install -r {remote_apk}'")
+        api = int(call("shell", "getprop", "ro.build.version.sdk"))
+        # Newer systems gate runtime permissions and refuse the API 19 target by default.
+        flags = "-r" + (" -g" if api >= 23 else "") + (" --bypass-low-target-sdk-block" if api >= 34 else "")
+        installed = call("shell", "su", "-c", f"'pm install {flags} {remote_apk}'")
         if "Success" not in installed.splitlines():
             raise RuntimeError(f"device APK install failed: {installed}")
         call("shell", "am", "force-stop", PACKAGE)
@@ -486,6 +498,7 @@ def run_device(args: argparse.Namespace) -> dict:
               "summary": summary_counts(results), "results": results,
               "host": {"complete": complete, "config": "device", "expect": {}, "filter": args.filter,
                        "selftest": False, "interpreter": "dalvik", "serial": args.serial,
+                       "platform": "Android", "network": args.network,
                        "selected": selected, "pending": pending, "framework_errors": [], "ledger": [],
                        "attempts": [{"attempt": 1, "exit_code": None, "wall_timeout": timed_out, "stdout": None,
                                      "stderr": None, "ledger_samples": 0, "ledger_truncated": False,
@@ -576,8 +589,11 @@ def main(argv: list[str] | None = None) -> int:
     build.add_argument("--build-tools")
     device = commands.add_parser("device", help="run the APK on an attached root-enabled Android device")
     device.add_argument("--serial", required=True)
+    device.add_argument("--apk", type=Path, default=SAMPLE / "out/ogplay-probe.apk",
+                        help="use a build for the device ABI when it has no armeabi-v7a support")
     device.add_argument("--filter", nargs="+", default=[], metavar="PREFIX")
     device.add_argument("--out", type=Path)
+    device.add_argument("--network", choices=("allow", "disabled"), help=NETWORK_HELP)
     device.add_argument("--timeout", type=positive, default=3600, help="total wall-clock budget in seconds")
     for name, help_text in (("run", "run the APK and summarize evidence"),
                             ("selftest", "verify crash recovery, timeout isolation and continuation")):
@@ -592,6 +608,7 @@ def main(argv: list[str] | None = None) -> int:
         command.add_argument("--restarts", type=int, default=8, help="maximum restarts after the initial launch")
         if name == "run":
             command.add_argument("--filter", nargs="+", default=[], metavar="PREFIX")
+            command.add_argument("--network", choices=("allow", "disabled"), help=NETWORK_HELP)
             command.add_argument("--compare-to", type=Path, help="add status differences against another report to summary.md")
     check_parser = commands.add_parser("check", help="compare against the monotonic pass baseline")
     check_parser.add_argument("--report", type=Path, help="defaults to the latest complete unfiltered run")

@@ -21,8 +21,8 @@ import static org.ogplay.probe.Probe.obj;
 
 final class ProbeSession {
     // Keep in step with AndroidManifest.xml; the package probes compare against these.
-    static final int VERSION_CODE = 2;
-    static final String VERSION_NAME = "1.1.0";
+    static final int VERSION_CODE = 3;
+    static final String VERSION_NAME = "1.2.0";
     static final String VERSION = VERSION_NAME + " (" + VERSION_CODE + ")";
     static final String TAG = "OGProbe";
     private final File directory = new File(Environment.getExternalStorageDirectory(), "OGPlayProbe");
@@ -104,6 +104,7 @@ final class ProbeSession {
             GraphicsProbes.register(probes);
             UiProbes.register(probes);
             NativeProbes.register(probes);
+            if (autorun.has("network")) NetworkProbes.register(probes, autorun.optString("network"));
             // Cross-restart assertions run after the operations which may force a relaunch.
             probes.put(DeviceProbes.IDENTITY, probes.remove(DeviceProbes.IDENTITY));
             probes.put(PhaseOne.PERSIST, probes.remove(PhaseOne.PERSIST));

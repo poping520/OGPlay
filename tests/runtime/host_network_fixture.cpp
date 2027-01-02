@@ -175,6 +175,7 @@ std::unique_ptr<hal::HostSocket> RedirectHostNetwork::Open(const hal::HostAddres
 hal::HostResolveResult RedirectHostNetwork::Resolve(const std::string_view name) {
     ++resolutions_;
     hal::HostResolveResult result;
+    result.failure = hal::HostResolveFailure::unknown_name;
     if (std::find(names_.begin(), names_.end(), name) == names_.end()) return result;
     hal::HostSocketAddress address;
     std::copy(kRedirectAddress.begin(), kRedirectAddress.end(), address.address.begin());

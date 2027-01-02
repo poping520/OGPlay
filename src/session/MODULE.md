@@ -7,6 +7,8 @@ guest 主线程在独立宿主线程持续执行 ROM Looper.loop。session 提�
 
 ## 公共 API
 
+- `/data/local/tmp` 映射到应用私有 cache，使 Bionic `tmpfile()` 可用。API 19 真机的应用不可写该目录；
+  这是有意的宽松处理，因为 libjpeg 等 native 库取不到临时文件时会直接退出进程。
 - `AndroidAppProcess::Create/StartApplication/StartLauncherActivity/Stop`：拥有 Manifest、
   native inventory/ABI、rootless guest process、动态 loader、DexVM、Application root 与
   Activity lifecycle；Create 只准备 API 19 system ELF，不预载 APK `.so`。Manifest MAIN/LAUNCHER

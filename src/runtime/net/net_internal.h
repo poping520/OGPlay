@@ -1,7 +1,7 @@
 #pragma once
 
-// Private state of the guest socket stack, shared by guest_network.cpp and
-// dns_proxy.cpp. Every SocketState field is guarded by Core::mutex.
+// Private state of the guest socket stack, shared by guest_network.cpp,
+// dns_proxy.cpp and dns_server.cpp. Every SocketState field is guarded by Core::mutex.
 
 #include <atomic>
 #include <condition_variable>
@@ -15,6 +15,8 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -50,6 +52,7 @@ inline constexpr int kEaddrinuse = 98;
 inline constexpr int kEaddrnotavail = 99;
 inline constexpr int kEnetunreach = 101;
 inline constexpr int kEconnreset = 104;
+inline constexpr int kEnobufs = 105;
 inline constexpr int kEisconn = 106;
 inline constexpr int kEnotconn = 107;
 inline constexpr int kEtimedout = 110;
@@ -109,6 +112,8 @@ struct SocketState final {
 
     // Host egress; shared so a waiter can poll it without the core lock.
     std::shared_ptr<hal::HostSocket> host;
+    // Datagram only: `host` is connected to `peer`.
+    bool host_connected{};
 
     // Client end of a /dev/socket/dnsproxyd connection.
     std::shared_ptr<DnsProxySession> proxy;
@@ -128,6 +133,28 @@ struct SocketState final {
     std::map<std::pair<int, int>, std::int32_t> int_options;
 };
 
+// One host lookup and the queries waiting for it.
+struct DnsLookup final {
+    struct Client final {
+        std::weak_ptr<SocketState> socket;
+        GuestSocketAddress server;  // As the client addressed it.
+        std::vector<std::byte> query;
+    };
+
+    std::string name;
+    bool reverse{};
+    bool started{};
+    std::vector<Client> clients;
+};
+
+// State of the router's DNS server, guarded by Core::mutex.
+struct DnsServer final {
+    std::vector<std::shared_ptr<DnsLookup>> lookups;
+    std::vector<std::thread> workers;
+    std::size_t idle{};
+    std::condition_variable work;
+};
+
 struct GuestNetworkStack::Core final {
     Core(VirtualFileSystem& filesystem, GuestNetworkConfig network) : vfs(filesystem), config(network) {}
 
@@ -143,6 +170,7 @@ struct GuestNetworkStack::Core final {
     // Bound inet ports by (socket type, port); IPv4 and IPv6 share them.
     std::map<std::pair<int, std::uint16_t>, std::weak_ptr<SocketState>> inet_ports;
     std::uint16_t next_ephemeral{32768};
+    DnsServer dns;
     // Wake signals of open service streams (OpenServiceStream); each only signals.
     std::vector<std::weak_ptr<std::function<void()>>> service_wakes;
 
@@ -175,6 +203,14 @@ struct GuestNetworkStack::Core final {
 
 [[nodiscard]] GuestResolveResult ResolveName(GuestNetworkStack::Core& core, std::string_view name,
                                              const std::function<bool()>& cancelled = {});
+
+// Answers one datagram sent to the router's DNS port: `socket` receives the
+// response later. Returns the sendto result; never waits for the resolver.
+[[nodiscard]] std::int64_t SubmitDnsQueryLocked(GuestNetworkStack::Core& core,
+                                                const std::shared_ptr<SocketState>& socket,
+                                                const GuestSocketAddress& server, std::span<const std::byte> query);
+// Joins the workers. Core::stopped must be set; the core lock must not be held.
+void StopDnsServer(GuestNetworkStack::Core& core);
 
 // Server side of the netd DnsProxyListener protocol (API19 bionic clients:
 // getaddrinfo, gethostbyname, gethostbyaddr). One request per connection.

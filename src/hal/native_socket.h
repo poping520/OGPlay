@@ -74,8 +74,12 @@ void SuppressSigpipeNative(NativeSocket socket);
 // The native socket behind a waiter item; throws invalid_argument for sockets of another HostNetwork.
 [[nodiscard]] NativeSocket NativeOf(const HostWaitItem& item);
 
-// The host's cancellable resolver; hosts without one defer to network's synchronous default.
-[[nodiscard]] HostResolveResult ResolveCancellableNative(HostNetwork& network, std::string_view name,
-                                                         const std::function<bool()>& cancelled);
+// Classifies a getaddrinfo (EAI_*) error.
+[[nodiscard]] HostResolveFailure ResolveFailureOf(int error);
+// getaddrinfo on a detached thread that owns its request, for hosts without a cancellable resolver.
+[[nodiscard]] HostResolveResult ResolveDetached(std::string_view name, const std::function<bool()>& cancelled);
+
+// The host's cancellable resolver.
+[[nodiscard]] HostResolveResult ResolveCancellableNative(std::string_view name, const std::function<bool()>& cancelled);
 
 }  // namespace ogplay::hal::detail

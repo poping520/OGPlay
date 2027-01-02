@@ -7,8 +7,7 @@
 
 namespace ogplay::hal::detail {
 
-HostResolveResult ResolveCancellableNative(HostNetwork&, const std::string_view name,
-                                           const std::function<bool()>& cancelled) {
+HostResolveResult ResolveCancellableNative(const std::string_view name, const std::function<bool()>& cancelled) {
     HostResolveResult result;
     if (cancelled()) return result;
     auto* text = CFStringCreateWithBytes(nullptr, reinterpret_cast<const UInt8*>(name.data()),
@@ -37,6 +36,8 @@ HostResolveResult ResolveCancellableNative(HostNetwork&, const std::string_view 
     if (CFHostStartInfoResolution(host, kCFHostAddresses, &error)) {
         while (!state.done && !cancelled())
             CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true);
+        if (state.done && state.error.error && state.error.domain == kCFStreamErrorDomainNetDB)
+            result.failure = ResolveFailureOf(static_cast<int>(state.error.error));
         if (state.done && !cancelled() && !state.error.error) {
             Boolean resolved{};
             auto addresses = CFHostGetAddressing(host, &resolved);
@@ -48,6 +49,7 @@ HostResolveResult ResolveCancellableNative(HostNetwork&, const std::string_view 
                         result.addresses.push_back(*address);
                 }
             result.found = !result.addresses.empty();
+            result.failure = HostResolveFailure::no_address;
             result.canonical_name = std::string(name);
         }
     }

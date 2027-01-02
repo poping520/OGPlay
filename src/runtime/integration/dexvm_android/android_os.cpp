@@ -6,6 +6,7 @@
 
 #include "ogplay/base/byte_order.h"
 #include "ogplay/runtime/dexvm/io_runtime.h"
+#include "ogplay/runtime/net/guest_network.h"
 #include "ogplay/runtime/vfs/vfs.h"
 #include "ogplay/runtime/integration/native_activity_runtime.h"
 
@@ -155,6 +156,14 @@ constexpr std::array kAndroidProperties{
     AndroidProperty{
         "sys.settings_system_version",
         [](dx::Interpreter&, const Context& context) { return std::to_string(context->settings_system_version); }},
+    // ConnectivityService.updateDnsLocked; absent while no network is connected.
+    AndroidProperty{"net.dns1",
+                    [](dx::Interpreter&, const Context& context) {
+                        if (!IsSimulatedWifiConnected(context)) return std::string{};
+                        const auto& dns = context->network->Config().gateway_ipv4;
+                        return std::to_string(dns[0]) + '.' + std::to_string(dns[1]) + '.' + std::to_string(dns[2]) +
+                               '.' + std::to_string(dns[3]);
+                    }},
     AndroidProperty{"gsm.sim.state", [](dx::Interpreter&, const Context&) { return std::string("ABSENT"); }},
     AndroidProperty{
         "gsm.operator.numeric",

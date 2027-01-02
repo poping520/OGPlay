@@ -387,6 +387,9 @@ public:
                     }
                     request.filesystem->SetApplicationOwner("/data/data/" + manifest.package, context->application_uid);
                     request.filesystem->AddPathAlias("/data/data/" + manifest.package + "/lib", "/data/app-lib");
+                    // Bionic's tmpfile() only tries this directory and /tmp. API 19 applications cannot
+                    // write here and get null; native libraries that then exit run on with the app's cache.
+                    request.filesystem->AddPathAlias("/data/local/tmp", "/data/data/" + manifest.package + "/cache");
                     native_libraries = std::make_unique<runtime::NativeLibraryLoader>(
                         session->Process(), *selected, runtime::SelectBionicProfile(request.api_level),
                         request.system_libraries, request.logger);

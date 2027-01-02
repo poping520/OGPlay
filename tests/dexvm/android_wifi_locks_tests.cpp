@@ -105,6 +105,24 @@ TEST_CASE("DhcpInfo and TrafficStats follow the connected Wi-Fi network") {
             REQUIRE(info.IsValid());
             return f.vm.StringUtf8(f.On(info, "toString", "()Ljava/lang/String;").ref);
         };
+        f.context->granted_permissions.insert("android.permission.ACCESS_NETWORK_STATE");
+        const auto connectivity =
+            f.Static("Landroid/os/ServiceManager;", "getService", "(Ljava/lang/String;)Landroid/os/IBinder;",
+                     {VmValue::Ref(f.vm.NewStringUtf8("connectivity"))})
+                .ref;
+        const auto connectivity_root = f.vm.ProtectReferences(std::array{connectivity});
+        const auto link = [&] {
+            const auto properties =
+                f.On(connectivity, "getLinkProperties", "(I)Landroid/net/LinkProperties;", {VmValue::Int(1)}).ref;
+            REQUIRE(properties.IsValid());
+            return f.vm.StringUtf8(f.On(properties, "toString", "()Ljava/lang/String;").ref);
+        };
+        const auto dns_property = [&] {
+            return f.vm.StringUtf8(f.Static("Landroid/os/SystemProperties;", "get",
+                                            "(Ljava/lang/String;)Ljava/lang/String;",
+                                            {VmValue::Ref(f.vm.NewStringUtf8("net.dns1"))})
+                                       .ref);
+        };
         const auto uid = VmValue::Int(static_cast<std::int32_t>(f.context->application_uid));
         const auto uid_bytes = [&](const char* name, const VmValue& owner) {
             return f.Static("Landroid/net/TrafficStats;", name, "(I)J", {owner}).AsLong();
@@ -114,6 +132,8 @@ TEST_CASE("DhcpInfo and TrafficStats follow the connected Wi-Fi network") {
         };
         CHECK(lease() == "ipaddr 0.0.0.0 gateway 0.0.0.0 netmask 0.0.0.0 dns1 0.0.0.0 dns2 0.0.0.0 "
                          "DHCP server 0.0.0.0 lease 0 seconds");
+        CHECK(dns_property().empty());
+        CHECK(link().find("192.168.1") == std::string::npos);
         CHECK(uid_bytes("getUidRxBytes", uid) == 0);
 
         HostTcpServer server([](const std::intptr_t socket) {
@@ -125,6 +145,13 @@ TEST_CASE("DhcpInfo and TrafficStats follow the connected Wi-Fi network") {
         f.context->network = &stack;
         CHECK(lease() == "ipaddr 192.168.1.100 gateway 192.168.1.1 netmask 255.255.255.0 dns1 192.168.1.1 dns2 0.0.0.0 "
                          "DHCP server 192.168.1.1 lease 86400 seconds");
+        CHECK(dns_property() == "192.168.1.1");
+        const auto connected_link = link();
+        CAPTURE(connected_link);
+        CHECK(connected_link.find("wlan0") != std::string::npos);
+        CHECK(connected_link.find("LinkAddresses: [192.168.1.100/24,]") != std::string::npos);
+        CHECK(connected_link.find("0.0.0.0/0 -> 192.168.1.1") != std::string::npos);
+        CHECK(connected_link.find("DnsAddresses: [192.168.1.1,]") != std::string::npos);
 
         const auto socket = stack.Socket(net::kAfInet, net::kSockStream, 0);
         const auto address =

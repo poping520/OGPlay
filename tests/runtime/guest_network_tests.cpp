@@ -71,6 +71,45 @@ net::GuestSocketAddress Loopback(const std::uint16_t port) {
     return net::GuestSocketAddress::Inet4({127, 0, 0, 1}, port);
 }
 
+// One recursive RFC 1035 question.
+std::string DnsQuery(std::string_view name, const int type) {
+    std::string query("\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00", 12);
+    while (!name.empty()) {
+        const auto label = name.substr(0, name.find('.'));
+        query.push_back(static_cast<char>(label.size()));
+        query.append(label);
+        name.remove_prefix(std::min(name.size(), label.size() + 1));
+    }
+    query.push_back('\0');
+    query.push_back('\0');
+    query.push_back(static_cast<char>(type));
+    return query + std::string("\x00\x01", 2);
+}
+
+// A resolver that finds nothing until released or cancelled.
+class BlockingResolver final : public ogplay::hal::HostNetwork {
+public:
+    std::unique_ptr<ogplay::hal::HostSocket> Open(ogplay::hal::HostAddressFamily, ogplay::hal::HostSocketType,
+                                                  int*) override {
+        return nullptr;
+    }
+
+    ogplay::hal::HostResolveResult Resolve(std::string_view) override { return {}; }
+
+    ogplay::hal::HostResolveResult ResolveCancellable(std::string_view,
+                                                      const std::function<bool()>& cancelled) override {
+        ++lookups;
+        while (!release.load() && !cancelled())
+            std::this_thread::sleep_for(1ms);
+        return {};
+    }
+
+    std::optional<std::string> ReverseLookup(const ogplay::hal::HostSocketAddress&) override { return std::nullopt; }
+
+    std::atomic<bool> release{};
+    std::atomic<int> lookups{};
+};
+
 // Reads a whole dnsproxyd reply: the client closes after one answer.
 std::vector<std::byte> ProxyQuery(NetFixture& f, const std::string& command) {
     const auto fd = f.stack.Socket(net::kAfUnix, net::kSockStream, 0);
@@ -231,6 +270,132 @@ TEST_CASE("NET-03 loopback UDP delivers in process and offline destinations are 
     CHECK_FALSE(f.stack.Resolve("example.com").found);
     CHECK(f.stack.Resolve("localhost").found);
     CHECK(f.stack.Resolve("10.1.2.3").found);
+}
+
+TEST_CASE("NET-09 connected UDP sockets report an unreachable port once") {
+    ogplay::test::host_network::RedirectHostNetwork host({});
+    NetFixture f(net::NetworkMode::online, &host);
+    std::array<std::byte, 64> buffer{};
+    const auto socket_error = [&](const int fd) {
+        std::vector<std::byte> value;
+        REQUIRE(f.stack.GetOption(fd, net::kSolSocket, 4, value) == 0);
+        return std::to_integer<int>(value[0]);
+    };
+    const auto closed = Loopback(53);
+
+    // An unconnected sender never learns about the closed port.
+    const auto plain = f.stack.Socket(net::kAfInet, net::kSockDgram | net::kSockNonBlock, 0);
+    CHECK(f.Send(plain, "x", &closed) == 1);
+    CHECK(f.stack.Receive(plain, buffer, 0, nullptr) == -kEagain);
+
+    const auto connected = f.stack.Socket(net::kAfInet, net::kSockDgram | net::kSockNonBlock, 0);
+    REQUIRE(f.stack.Connect(connected, closed) == 0);
+    CHECK(f.Send(connected, "x") == 1);
+    CHECK((*f.vfs.PipePollEvents(connected) & 4U) != 0);
+    CHECK(f.stack.Receive(connected, buffer, 0, nullptr) == -kEconnrefused);
+    CHECK((*f.vfs.PipePollEvents(connected) & 4U) == 0);
+    CHECK(f.stack.Receive(connected, buffer, 0, nullptr) == -kEagain);
+    // The next send or SO_ERROR consumes the report as well.
+    CHECK(f.Send(connected, "x") == 1);
+    CHECK(f.Send(connected, "x") == -kEconnrefused);
+    CHECK(f.Send(connected, "x") == 1);
+    CHECK(socket_error(connected) == kEconnrefused);
+    CHECK(socket_error(connected) == 0);
+    // A datagram to another closed port says nothing about the peer.
+    const auto other = Loopback(54);
+    CHECK(f.Send(connected, "x", &other) == 1);
+    CHECK(f.stack.Receive(connected, buffer, 0, nullptr) == -kEagain);
+
+    // The host network's report reaches the guest the same way.
+    const auto egress = f.stack.Socket(net::kAfInet, net::kSockDgram, 0);
+    REQUIRE(f.stack.Connect(egress, net::GuestSocketAddress::Inet4(ogplay::test::host_network::kRedirectAddress, 1)) ==
+            0);
+    const std::array timeout{std::byte{2}, std::byte{0}, std::byte{0}, std::byte{0},
+                             std::byte{0}, std::byte{0}, std::byte{0}, std::byte{0}};
+    REQUIRE(f.stack.SetOption(egress, net::kSolSocket, 20, timeout) == 0);
+    CHECK(f.Send(egress, "x") == 1);
+    CHECK(f.stack.Receive(egress, buffer, 0, nullptr) == -kEconnrefused);
+}
+
+TEST_CASE("NET-10 the simulated router answers DNS queries through the host resolver") {
+    ogplay::test::host_network::RedirectHostNetwork host({"game.test"});
+    NetFixture f(net::NetworkMode::online, &host);
+    const auto server = net::GuestSocketAddress::Inet4(f.stack.Config().gateway_ipv4, 53);
+    const auto socket = f.stack.Socket(net::kAfInet, net::kSockDgram, 0);
+    REQUIRE(f.stack.Connect(socket, server) == 0);
+    net::GuestSocketAddress local;
+    REQUIRE(f.stack.LocalName(socket, local) == 0);
+    CHECK(net::FormatNumericAddress(local) == "192.168.1.100");
+    const auto code = [](const std::string& reply) { return reply.at(3) & 0xf; };
+    const auto answers = [](const std::string& reply) { return static_cast<int>(reply.at(7)); };
+    const auto ask = [&](const std::string& query) {
+        CHECK(f.Send(socket, query) == static_cast<std::int64_t>(query.size()));
+        net::GuestSocketAddress from;
+        auto reply = f.Receive(socket, &from);
+        CHECK(net::FormatNumericAddress(from) == "192.168.1.1");
+        CHECK(from.port == 53);
+        REQUIRE(reply.size() >= 12);
+        CHECK(reply.substr(0, 2) == query.substr(0, 2));
+        CHECK((reply[2] & 0x80) != 0);
+        return reply;
+    };
+
+    const auto query = DnsQuery("Game.Test", 1);
+    const auto found = ask(query);
+    CHECK(code(found) == 0);
+    REQUIRE(answers(found) == 1);
+    CHECK(found.substr(12, query.size() - 12) == query.substr(12));
+    CHECK(found.substr(found.size() - 6) == std::string("\x00\x04\xcb\x00\x71\x0a", 6));
+    // The name exists without an IPv6 address: no error, no answer.
+    const auto ipv6 = ask(DnsQuery("game.test", 28));
+    CHECK(code(ipv6) == 0);
+    CHECK(answers(ipv6) == 0);
+    CHECK(code(ask(DnsQuery("missing.test", 1))) == 3);
+    CHECK(code(ask(DnsQuery("game.test", 15))) == 4);
+    CHECK(code(ask(DnsQuery("game.test", 1).substr(0, 20))) == 1);
+    CHECK(answers(ask(DnsQuery("1.0.0.127.in-addr.arpa", 12))) == 1);
+
+    // Only UDP port 53 is simulated, and only while the network is connected.
+    const auto tcp = f.stack.Socket(net::kAfInet, net::kSockStream, 0);
+    CHECK(f.stack.Connect(tcp, server) == -kEconnrefused);
+    NetFixture offline;
+    const auto unreachable = offline.stack.Socket(net::kAfInet, net::kSockDgram, 0);
+    CHECK(offline.Send(unreachable, query, &server) == -kEnetunreach);
+}
+
+TEST_CASE("NET-11 pending DNS lookups are shared, never block the sender and stop with the stack") {
+    BlockingResolver host;
+    NetFixture f(net::NetworkMode::online, &host);
+    const auto server = net::GuestSocketAddress::Inet4(f.stack.Config().gateway_ipv4, 53);
+    const auto socket = f.stack.Socket(net::kAfInet, net::kSockDgram | net::kSockNonBlock, 0);
+    std::array<std::byte, 512> buffer{};
+    for (const auto type : {1, 28, 1})
+        CHECK(f.Send(socket, DnsQuery("slow.test", type), &server) > 0);
+    for (int attempt = 0; attempt < 400 && host.lookups.load() == 0; ++attempt)
+        std::this_thread::sleep_for(5ms);
+    CHECK(f.stack.Receive(socket, buffer, 0, nullptr) == -kEagain);
+    host.release = true;
+    int replies = 0;
+    for (int attempt = 0; attempt < 400 && replies < 2; ++attempt) {
+        if (f.stack.Receive(socket, buffer, 0, nullptr) > 0)
+            ++replies;
+        else
+            std::this_thread::sleep_for(5ms);
+    }
+    CHECK(replies == 2);  // The retransmission got no second answer.
+    CHECK(f.stack.Receive(socket, buffer, 0, nullptr) == -kEagain);
+    CHECK(host.lookups.load() == 1);
+
+    // A client that closed, then a stack that stops during the lookup.
+    host.release = false;
+    CHECK(f.Send(socket, DnsQuery("other.test", 1), &server) > 0);
+    for (int attempt = 0; attempt < 400 && host.lookups.load() < 2; ++attempt)
+        std::this_thread::sleep_for(5ms);
+    f.vfs.Close(socket);
+    const auto start = std::chrono::steady_clock::now();
+    f.stack.Stop();
+    CHECK(std::chrono::steady_clock::now() - start < 2s);
+    CHECK(host.lookups.load() == 2);
 }
 
 TEST_CASE("NET-04 dnsproxyd answers the bionic getaddrinfo and hostent protocol") {

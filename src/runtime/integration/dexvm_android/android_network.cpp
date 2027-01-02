@@ -72,6 +72,40 @@ dx::VmValue CallAndroidStatic(dx::Interpreter& vm, const char* type, const char*
     return outcome.value;
 }
 
+dx::VmObjectRef NewInet4Address(dx::Interpreter& vm, const std::array<std::uint8_t, 4>& address) {
+    const auto bytes = vm.Model().NewPrimitiveArray(vm.Linker().ResolveDescriptor("[B"), JniPrimitiveKind::byte, 4);
+    const auto root = vm.ProtectReferences(std::array{bytes});
+    vm.Model().WriteByteRegion(bytes, 0, std::as_bytes(std::span{address}));
+    return CallAndroidStatic(vm, "Ljava/net/InetAddress;", "getByAddress", "([B)Ljava/net/InetAddress;",
+                             {dx::VmValue::Ref(bytes)})
+        .ref;
+}
+
+// The DHCP lease of the connected Wi-Fi network, the same facts getDhcpInfo
+// and net.dns1 report; empty properties for a network that is not connected.
+dx::VmObjectRef NewLinkProperties(dx::Interpreter& vm, const Context& context, const bool connected) {
+    const auto properties = NewPlatformObject(vm, "Landroid/net/LinkProperties;", "()V", {});
+    if (!connected) return properties;
+    const auto root = vm.ProtectReferences(std::array{properties});
+    const auto call = [&](const char* name, const char* signature, const dx::VmObjectRef argument) {
+        const auto argument_root = vm.ProtectReferences(std::array{argument});
+        static_cast<void>(CallAndroidMethod(vm, properties, name, signature, {dx::VmValue::Ref(argument)}));
+    };
+    const auto& lease = context->network->Config();
+    call("setInterfaceName", "(Ljava/lang/String;)V", vm.NewStringUtf8("wlan0"));
+    const auto device = NewInet4Address(vm, lease.device_ipv4);
+    const auto device_root = vm.ProtectReferences(std::array{device});
+    call("addLinkAddress", "(Landroid/net/LinkAddress;)Z",
+         NewPlatformObject(vm, "Landroid/net/LinkAddress;", "(Ljava/net/InetAddress;I)V",
+                           {dx::VmValue::Ref(device), dx::VmValue::Int(24)}));
+    const auto gateway = NewInet4Address(vm, lease.gateway_ipv4);
+    const auto gateway_root = vm.ProtectReferences(std::array{gateway});
+    call("addRoute", "(Landroid/net/RouteInfo;)V",
+         NewPlatformObject(vm, "Landroid/net/RouteInfo;", "(Ljava/net/InetAddress;)V", {dx::VmValue::Ref(gateway)}));
+    call("addDns", "(Ljava/net/InetAddress;)V", gateway);
+    return properties;
+}
+
 // The SDK compile stubs hide these constructors/setters. The native fact
 // factory invokes the original BootDex methods; it does not reimplement them.
 dx::VmObjectRef NewOfflineNetworkInfo(dx::IntrinsicContext& call, int network_type, std::string_view name,
@@ -191,20 +225,18 @@ Decl Declare_local_ConnectivityService_Class(const Context& context) {
         "getActiveLinkProperties", "()Landroid/net/LinkProperties;", [context](dx::IntrinsicContext& call) {
             static_cast<void>(RequireOfflineConnectivity(call, context, true));
             if (!IsSimulatedWifiConnected(context)) return dx::VmValue::Ref(dx::VmObjectRef{});
-            const auto properties = NewPlatformObject(call.vm, "Landroid/net/LinkProperties;", "()V", {});
-            const auto root = call.vm.ProtectReferences(std::array{properties});
-            static_cast<void>(CallAndroidMethod(call.vm, properties, "setInterfaceName", "(Ljava/lang/String;)V",
-                                                {MakeString(call, "wlan0")}));
-            return dx::VmValue::Ref(properties);
+            return dx::VmValue::Ref(NewLinkProperties(call.vm, context, true));
         });
     builder.VirtualMethod("isNetworkSupported", "(I)Z", [networks](dx::IntrinsicContext& call) {
         return dx::VmValue::Int(networks(call).contains(call.arguments[0].AsInt()));
     });
-    builder.VirtualMethod(
-        "getLinkProperties", "(I)Landroid/net/LinkProperties;", [networks](dx::IntrinsicContext& call) {
-            if (!networks(call).contains(call.arguments[0].AsInt())) return dx::VmValue::Ref(dx::VmObjectRef{});
-            return dx::VmValue::Ref(NewPlatformObject(call.vm, "Landroid/net/LinkProperties;", "()V", {}));
-        });
+    builder.VirtualMethod("getLinkProperties", "(I)Landroid/net/LinkProperties;",
+                          [networks, context](dx::IntrinsicContext& call) {
+                              const auto type = call.arguments[0].AsInt();
+                              if (!networks(call).contains(type)) return dx::VmValue::Ref(dx::VmObjectRef{});
+                              return dx::VmValue::Ref(
+                                  NewLinkProperties(call.vm, context, type == 1 && IsSimulatedWifiConnected(context)));
+                          });
     builder.VirtualMethod(
         "getAllNetworkState", "()[Landroid/net/NetworkState;", [networks, context](dx::IntrinsicContext& call) {
             const auto types = networks(call);
@@ -213,10 +245,10 @@ Decl Declare_local_ConnectivityService_Class(const Context& context) {
             const auto array_root = vm.ProtectReferences(std::array{array});
             JniSize index = 0;
             for (const auto& [type, name] : types) {
-                const auto info =
-                    NewOfflineNetworkInfo(call, type, name, type == 1 && IsSimulatedWifiConnected(context));
+                const bool connected = type == 1 && IsSimulatedWifiConnected(context);
+                const auto info = NewOfflineNetworkInfo(call, type, name, connected);
                 const auto info_root = vm.ProtectReferences(std::array{info});
-                const auto properties = NewPlatformObject(vm, "Landroid/net/LinkProperties;", "()V", {});
+                const auto properties = NewLinkProperties(vm, context, connected);
                 const auto properties_root = vm.ProtectReferences(std::array{properties});
                 const auto capabilities = NewPlatformObject(vm, "Landroid/net/LinkCapabilities;", "()V", {});
                 const auto state = NewPlatformObject(
@@ -438,15 +470,7 @@ Decl Declare_local_WifiService_Class(const Context& context) {
         static_cast<void>(CallAndroidMethod(vm, info, "setLinkSpeed", "(I)V", {dx::VmValue::Int(72)}));
         static_cast<void>(CallAndroidMethod(vm, info, "setMacAddress", "(Ljava/lang/String;)V",
                                             {MakeString(call, "02:00:00:00:00:00")}));
-        const auto& device = context->network->Config().device_ipv4;
-        const auto bytes = vm.Model().NewPrimitiveArray(vm.Linker().ResolveDescriptor("[B"), JniPrimitiveKind::byte, 4);
-        const auto bytes_root = vm.ProtectReferences(std::array{bytes});
-        const std::array address{std::byte{device[0]}, std::byte{device[1]}, std::byte{device[2]},
-                                 std::byte{device[3]}};
-        vm.Model().WriteByteRegion(bytes, 0, address);
-        const auto inet = CallAndroidStatic(vm, "Ljava/net/InetAddress;", "getByAddress", "([B)Ljava/net/InetAddress;",
-                                            {dx::VmValue::Ref(bytes)})
-                              .ref;
+        const auto inet = NewInet4Address(vm, context->network->Config().device_ipv4);
         const auto inet_root = vm.ProtectReferences(std::array{inet});
         static_cast<void>(
             CallAndroidMethod(vm, info, "setInetAddress", "(Ljava/net/InetAddress;)V", {dx::VmValue::Ref(inet)}));
@@ -552,15 +576,15 @@ Decl Declare_local_WifiService_Class(const Context& context) {
             if (!field) throw dx::DexVmError(dx::DexVmErrorReason::internal_invariant, "DhcpInfo field is missing");
             vm.Model().InstanceSlots(info)[vm.Linker().Field(*field).slot] = {value, dx::SlotTag::cat1};
         };
-        // NetworkUtils.inetAddressToInt: the first octet is the low byte. The simulated
-        // /24 router is the .1 host and serves DHCP and DNS.
-        const auto& device = context->network->Config().device_ipv4;
-        const auto address = [&](const std::uint32_t host) {
-            return device[0] | std::uint32_t{device[1]} << 8U | std::uint32_t{device[2]} << 16U | host << 24U;
+        // NetworkUtils.inetAddressToInt: the first octet is the low byte. The
+        // simulated router also serves DHCP and DNS.
+        const auto& lease = context->network->Config();
+        const auto address = [](const std::array<std::uint8_t, 4>& ip) {
+            return ip[0] | std::uint32_t{ip[1]} << 8U | std::uint32_t{ip[2]} << 16U | std::uint32_t{ip[3]} << 24U;
         };
-        set("ipAddress", address(device[3]));
+        set("ipAddress", address(lease.device_ipv4));
         for (const auto* name : {"gateway", "dns1", "serverAddress"})
-            set(name, address(1));
+            set(name, address(lease.gateway_ipv4));
         set("netmask", 0x00FFFFFFU);
         set("leaseDuration", 86400);
         return dx::VmValue::Ref(info);

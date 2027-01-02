@@ -3,8 +3,13 @@
 
 #include <algorithm>
 #include <cstring>
+#include <future>
 #include <limits>
 #include <stdexcept>
+#include <string>
+#include <system_error>
+#include <thread>
+#include <utility>
 #include <vector>
 
 namespace ogplay::hal {
@@ -221,6 +226,62 @@ private:
     std::uint16_t port_;
 };
 
+HostResolveResult ResolveNative(const std::string& name) {
+    HostResolveResult result;
+    if (!NativeNetworkReady()) return result;
+    addrinfo hints{};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = AI_CANONNAME;
+    addrinfo* list{};
+    if (const auto error = ::getaddrinfo(name.c_str(), nullptr, &hints, &list); error != 0) {
+        result.failure = ResolveFailureOf(error);
+        return result;
+    }
+    for (auto* entry = list; entry != nullptr; entry = entry->ai_next) {
+        if (entry->ai_canonname != nullptr && result.canonical_name.empty())
+            result.canonical_name = entry->ai_canonname;
+        if (entry->ai_addr == nullptr) continue;
+        if (auto address = FromNative(entry->ai_addr)) {
+            address->port = 0;
+            if (std::find(result.addresses.begin(), result.addresses.end(), *address) == result.addresses.end())
+                result.addresses.push_back(*address);
+        }
+    }
+    if (list != nullptr) ::freeaddrinfo(list);
+    result.found = !result.addresses.empty();
+    result.failure = HostResolveFailure::no_address;
+    return result;
+}
+
+std::optional<std::string> ReverseLookupNative(const HostSocketAddress& address) {
+    sockaddr_storage storage{};
+    const auto length = ToNative(address, storage);
+    char host[NI_MAXHOST]{};
+    if (::getnameinfo(reinterpret_cast<const sockaddr*>(&storage), static_cast<AddressLength>(length), host,
+                      sizeof(host), nullptr, 0, NI_NAMEREQD) != 0)
+        return std::nullopt;
+    return std::string(host);
+}
+
+// Runs a blocking resolver call that the system cannot cancel. `work` owns
+// everything it uses, so after cancellation it just finishes on its thread.
+template <typename Work>
+auto RunDetached(Work work, const std::function<bool()>& cancelled) -> decltype(work()) {
+    using Result = decltype(work());
+    if (cancelled()) return Result{};
+    std::packaged_task<Result()> task(std::move(work));
+    auto result = task.get_future();
+    try {
+        std::thread(std::move(task)).detach();
+    } catch (const std::system_error&) {
+        return Result{};
+    }
+    while (result.wait_for(std::chrono::milliseconds(10)) != std::future_status::ready)
+        if (cancelled()) return Result{};
+    return cancelled() ? Result{} : result.get();
+}
+
 class SystemNetwork final : public HostNetwork {
 public:
     std::unique_ptr<HostSocket> Open(const HostAddressFamily family, const HostSocketType type, int* error) override {
@@ -247,48 +308,35 @@ public:
     }
 
     HostResolveResult ResolveCancellable(std::string_view name, const std::function<bool()>& cancelled) override {
-        return ResolveCancellableNative(*this, name, cancelled);
+        return ResolveCancellableNative(name, cancelled);
     }
 
-    HostResolveResult Resolve(const std::string_view name) override {
-        HostResolveResult result;
-        if (!NativeNetworkReady()) return result;
-        addrinfo hints{};
-        hints.ai_family = AF_UNSPEC;
-        hints.ai_socktype = SOCK_STREAM;
-        hints.ai_flags = AI_CANONNAME;
-        addrinfo* list{};
-        const std::string text(name);
-        if (::getaddrinfo(text.c_str(), nullptr, &hints, &list) != 0 || list == nullptr) return result;
-        for (auto* entry = list; entry != nullptr; entry = entry->ai_next) {
-            if (entry->ai_canonname != nullptr && result.canonical_name.empty())
-                result.canonical_name = entry->ai_canonname;
-            if (entry->ai_addr == nullptr) continue;
-            if (auto address = FromNative(entry->ai_addr)) {
-                address->port = 0;
-                if (std::find(result.addresses.begin(), result.addresses.end(), *address) == result.addresses.end())
-                    result.addresses.push_back(*address);
-            }
-        }
-        ::freeaddrinfo(list);
-        result.found = !result.addresses.empty();
-        return result;
-    }
+    HostResolveResult Resolve(const std::string_view name) override { return ResolveNative(std::string(name)); }
 
     std::optional<std::string> ReverseLookup(const HostSocketAddress& address) override {
-        sockaddr_storage storage{};
-        const auto length = ToNative(address, storage);
-        char host[NI_MAXHOST]{};
-        if (::getnameinfo(reinterpret_cast<const sockaddr*>(&storage), static_cast<AddressLength>(length), host,
-                          sizeof(host), nullptr, 0, NI_NAMEREQD) != 0)
-            return std::nullopt;
-        return std::string(host);
+        return ReverseLookupNative(address);
+    }
+
+    std::optional<std::string> ReverseLookupCancellable(const HostSocketAddress& address,
+                                                        const std::function<bool()>& cancelled) override {
+        return RunDetached([address] { return ReverseLookupNative(address); }, cancelled);
     }
 };
 
 }  // namespace
 
 namespace detail {
+
+HostResolveFailure ResolveFailureOf(const int error) {
+#ifdef EAI_NODATA
+    if (error == EAI_NODATA) return HostResolveFailure::no_address;
+#endif
+    return error == EAI_NONAME ? HostResolveFailure::unknown_name : HostResolveFailure::temporary;
+}
+
+HostResolveResult ResolveDetached(const std::string_view name, const std::function<bool()>& cancelled) {
+    return RunDetached([text = std::string(name)] { return ResolveNative(text); }, cancelled);
+}
 
 NativeSocket NativeOf(const HostWaitItem& item) {
     if (item.listener != nullptr && item.socket == nullptr)

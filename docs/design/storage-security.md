@@ -175,7 +175,7 @@ Java FileDescriptor 保存逻辑描述符，而不是宿主 fd。
 ARM syscall 与 Java Posix native 看到同一组编号，ROM 的 Socket/IoBridge/okhttp 原样运行。
 AF_UNIX、回环和 netd 的 dnsproxyd 端点在进程内实现，所以离线时游戏看到的是“Wi-Fi 未连接的手机”：
 本地通信正常，外部地址不可达、名字解析失败。只有联网模式才把外部连接交给宿主 socket 与宿主解析器，
-设备对外仍报告模拟的 Wi-Fi 地址；连接性服务与接口表从同一模式派生，不读取宿主网卡。
+设备对外仍报告模拟的 Wi-Fi 地址；游戏自带的解析器从 net.dns1 得到模拟路由器的地址，由同一 socket 栈应答其 DNS 查询；连接性服务与接口表从同一模式派生，不读取宿主网卡。
 
 ## 密码资源与 BKS 状态归属
 

@@ -75,9 +75,16 @@ public:
     [[nodiscard]] virtual HostSocket& ReadinessTarget() { return *this; }
 };
 
+enum class HostResolveFailure : std::uint8_t {
+    temporary,     // No usable answer: no network, server failure, cancelled.
+    unknown_name,  // The name does not exist.
+    no_address,    // The name exists without an address; some hosts report every failure this way.
+};
+
 struct HostResolveResult final {
     // False when the name has no address or the resolver failed.
     bool found{};
+    HostResolveFailure failure{};  // Meaningless when found.
     std::vector<HostSocketAddress> addresses;
     std::string canonical_name;
 };
@@ -91,13 +98,19 @@ public:
     // Blocking host resolver lookup; ports are zero.
     [[nodiscard]] virtual HostResolveResult Resolve(std::string_view name) = 0;
 
-    // macOS uses a cancellable run-loop resolver for proxy lifetime control.
+    // Returns soon after `cancelled` (polled on the calling thread) becomes true,
+    // even while the system resolver is still busy. This default is synchronous.
     [[nodiscard]] virtual HostResolveResult ResolveCancellable(std::string_view name,
                                                                const std::function<bool()>& cancelled) {
         return cancelled && cancelled() ? HostResolveResult{} : Resolve(name);
     }
 
     [[nodiscard]] virtual std::optional<std::string> ReverseLookup(const HostSocketAddress& address) = 0;
+
+    [[nodiscard]] virtual std::optional<std::string> ReverseLookupCancellable(const HostSocketAddress& address,
+                                                                              const std::function<bool()>& cancelled) {
+        return cancelled && cancelled() ? std::nullopt : ReverseLookup(address);
+    }
 };
 
 // A narrow host ingress for an authenticated in-process WebView proxy only.

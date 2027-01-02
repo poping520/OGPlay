@@ -1,6 +1,6 @@
 # 当前状态
 
-更新：2026-12-27。
+更新：2027-01-02。
 
 本文件是项目当前状态的快照：只写“现在怎样”，不写过程。修改时覆盖对应行，不追加流水；
 跨会话在办事项写入任务单，完成后的过程、验证明细及证据留在提交说明中。能力见 [capabilities.toml](../../capabilities.toml)，
@@ -31,6 +31,7 @@ Linux x64 第一阶段：release CLI 与 dev 单元测试可构建，HAL、WebVi
 
 | 游戏 | 平台 | 到达点 | 阻塞 / 待办 | 任务 |
 | --- | --- | --- | --- | --- |
+| Angry Birds 8.0.3 (`com.rovio.angrybirds`) | Android | Release 存档副本，一加 13 联网与离线均进入教学关，渲染线程不再等待身份会话锁（原约 58 秒） | 完整关卡与长时运行未验，证据 `.local/ab35/fix/` | — |
 | Green Farm 3 4.2.1 | macOS | Release 临时沙盒启动 `S800x480.GloftGF2F`，呈现 60 帧，退出 0 | 主菜单、交互、声音、长时运行及跨平台未验 | — |
 | Green Farm 3 4.2.1 | Android | Release 存档副本，一加 13 进入收割教学场景，约 60 FPS，GPU 直呈，单次 GC 约 20 ms | 联网与断网反复切后台均能恢复；旋转和长时运行未验。证据 `.local/gf2f-phase2/`、`.local/gf2f-resume/` | — |
 | Sandstorm 3.1.1 (`com.gameloft.android.GAND.GloftMCHP`) | macOS | Release/threaded 沙盒副本，片头后到达“TOUCH THE SCREEN TO CONTINUE”标题页，呈现 1,637 帧，退出 0 | 主菜单、关卡内贴图与光照、跨平台未验。证据 `.local/gloftmchp-texcoord/` | 无 |

@@ -191,9 +191,8 @@ bool LastReceiveTruncated() {
     return WSAGetLastError() == WSAEMSGSIZE;
 }
 
-HostResolveResult ResolveCancellableNative(HostNetwork& network, const std::string_view name,
-                                           const std::function<bool()>& cancelled) {
-    return network.HostNetwork::ResolveCancellable(name, cancelled);
+HostResolveResult ResolveCancellableNative(const std::string_view name, const std::function<bool()>& cancelled) {
+    return ResolveDetached(name, cancelled);
 }
 
 }  // namespace detail

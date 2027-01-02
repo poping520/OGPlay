@@ -9,8 +9,7 @@
 
 namespace ogplay::hal::detail {
 
-HostResolveResult ResolveCancellableNative(HostNetwork&, const std::string_view name,
-                                           const std::function<bool()>& cancelled) {
+HostResolveResult ResolveCancellableNative(const std::string_view name, const std::function<bool()>& cancelled) {
     HostResolveResult result;
     if (cancelled()) return result;
 
@@ -59,7 +58,10 @@ HostResolveResult ResolveCancellableNative(HostNetwork&, const std::string_view 
     }
     // Finished: the completion notification releases its own reference.
     if (cancelled()) return result;
-    if (::gai_error(&state->request) != 0) return result;
+    if (const auto error = ::gai_error(&state->request); error != 0) {
+        result.failure = ResolveFailureOf(error);
+        return result;
+    }
     for (auto* entry = state->request.ar_result; entry; entry = entry->ai_next) {
         if (entry->ai_canonname && result.canonical_name.empty()) result.canonical_name = entry->ai_canonname;
         if (!entry->ai_addr) continue;
@@ -70,6 +72,7 @@ HostResolveResult ResolveCancellableNative(HostNetwork&, const std::string_view 
         }
     }
     result.found = !result.addresses.empty();
+    result.failure = HostResolveFailure::no_address;
     return result;
 }
 

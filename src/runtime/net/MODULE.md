@@ -4,7 +4,7 @@
 
 guest 进程唯一的 socket 栈。ARM socket syscall 与 `libcore.io.Posix` socket native 共用同一组
 socket 对象与描述符号；AF_UNIX 与回环在进程内实现，其他目的地只在联网模式经宿主出口；
-提供 netd `dnsproxyd` 进程内端点，使原版 Bionic 的代理式解析不改一行即可工作。
+提供两个进程内解析入口：netd `dnsproxyd` 端点供原版 Bionic 使用，模拟路由器的 DNS 服务供游戏自带的解析器使用。
 
 ## 依赖
 
@@ -14,7 +14,7 @@ socket 对象与描述符号；AF_UNIX 与回环在进程内实现，其他目�
 ## 公共 API
 
 - `GuestNetworkStack(vfs, config)`：会话持有，生命周期短于 VFS；`Stop()` 使所有阻塞与后续操作
-  失败（EBADF），会话关闭时调用。
+  失败（EBADF），并取消、等待 DNS 工作线程退出；会话关闭时调用，宿主出口须存活到它返回。
 - `Socket/SocketPair/Bind/Connect/Listen/Accept/LocalName/PeerName/Send/Receive/ShutdownSocket/
   SetOption/GetOption`：Linux ARM 语义，返回值为非负结果或负 Linux errno；描述符是 VFS 对象，
   dup/fork/close-on-exec/O_NONBLOCK/poll 与文件同表。
@@ -28,7 +28,7 @@ socket 对象与描述符号；AF_UNIX 与回环在进程内实现，其他目�
   进程内对端变化或 Stop 时调用 `wake`（任意线程、可能持栈锁，只能发信号）；联网时宿主 socket 只暴露
   给就绪等待。Stop 后全部调用 EBADF。
 - `Traffic()`：创建以来与非回环对端收发的载荷字节数，含 guest socket 与服务流；窥视、回环和 AF_UNIX 不计，
-  宿主 socket 不提供包数与协议头开销。
+  宿主 socket 不提供包数与协议头开销；进程内 DNS 服务的数据报也不计。
 - `NetworkMode`：`disabled`（`network_policy=disabled`，CLI 默认；启动器设置默认 allow）、`loopback`、`online`（`allow`）。
 
 ## 不变量
@@ -44,6 +44,9 @@ socket 对象与描述符号；AF_UNIX 与回环在进程内实现，其他目�
   代理上游仍只经本栈，离线模式额外拒绝代理的所有远程请求（包括 URL 中的回环地址）。
 - 外部流与数据报只在联网模式经 `HostNetwork` 的非阻塞宿主 socket；getsockname 报设备地址与宿主
   分配的端口，不暴露宿主网卡地址。宿主 socket 的就绪无通知，poll/阻塞按 10 ms 片复查。
+- UDP 发送从不因对端无人监听而失败。socket 已 connect 且目的地就是该对端时，端口不可达以一次性
+  ECONNREFUSED 报告：poll 置 POLLERR，由下一次收发或 SO_ERROR 取走；未 connect 的 socket 得不到报告。
+  回环在进程内判定；外部对端把 connect 传给宿主 socket，由宿主网络报告。
 - 阻塞操作不持栈锁访问宿主；按 SO_RCVTIMEO/SO_SNDTIMEO 超时返回 EAGAIN（connect 为 EINPROGRESS），
   以 VFS 线程绑定的中断谓词返回 EINTR。关闭（最后一个打开状态退役）立即唤醒等待方并使其 EBADF；
   对端读端已关闭时写返回 EPIPE，不产生 SIGPIPE。
@@ -55,12 +58,17 @@ socket 对象与描述符号；AF_UNIX 与回环在进程内实现，其他目�
   getaddrinfo/gethostbyname/gethostbyaddr（"222"+记录，失败 "401"）；addrinfo 为 32 位 ARM 布局，
   socktype 为 0 时按 bionic explore 顺序展开 DGRAM/STREAM/RAW。解析失败与 netd 一样由 Bionic 报
   EAI_NODATA。
+- DNS 服务：联网时 `gateway_ipv4`（默认 192.168.1.1，同时是 DHCP 与 DNS 地址）的 UDP 53 端口由进程内应答，
+  不监听宿主端口；该地址的 TCP 53 拒绝连接，其他端口是普通出口。回环 53 端口没有服务，与真机一致。
+  A/AAAA/PTR（仅 IPv4 反查）与 dnsproxyd 共用同一解析路径，TTL 60 秒；其他类型和类返回 NOTIMP，畸形请求 FORMERR，
+  域名不存在 NXDOMAIN，无该族地址返回空应答，其余失败 SERVFAIL。不支持 EDNS，应答按整条记录裁到 512 字节，
+  不置 TC。发送方不等待解析：最多 4 个工作线程，同名在途查询（含重传）共用一次解析，在途上限 64，超出丢弃。
 - 可选 `logger` 记录名字查询与出口 connect（`runtime.net`），不记录载荷。
 
 ## 支持边界
 
 不支持：辅助数据（SCM_RIGHTS）、OOB、raw/packet/netlink socket、AF_UNIX 自动绑定与文件系统节点、
-宿主端口监听与局域网入站、组播成员、对外 IPv6（设备无 IPv6 地址）、宿主代理设置（TUN 模式代理
+DNS over TCP、宿主端口监听与局域网入站、组播成员、对外 IPv6（设备无 IPv6 地址）、宿主代理设置（TUN 模式代理
 对宿主出口透明）。
 
 ## HTTP 下载服务

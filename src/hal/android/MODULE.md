@@ -16,7 +16,7 @@
 - `HostUserDataDirectory` 读取 `OGPLAY_ANDROID_USER_DATA_DIR`，未发布时返回空。
 - `HostPreferredLocale` 读取 `OGPLAY_ANDROID_LOCALE`（`language[-COUNTRY]`），未发布时返回空；
   启动器进程没有 SDLActivity，不能用 SDL 查询 locale。
-- `host_resolver.cpp`：Bionic 没有 getaddrinfo_a，`ResolveCancellable` 保持同步解析，仅在开始前检查取消。
+- `host_resolver.cpp`：Bionic 没有 getaddrinfo_a，`ResolveCancellable` 在分离线程上解析，取消后调用方立即返回。
 
 ## 启动器切换
 

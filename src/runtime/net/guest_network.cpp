@@ -428,6 +428,7 @@ GuestResolveResult ResolveName(GuestNetworkStack::Core& core, const std::string_
         result.canonical_name = "ip6-localhost";
         return result;
     }
+    if (name.empty()) result.failure = hal::HostResolveFailure::unknown_name;
     if (core.config.mode != NetworkMode::online || core.config.host == nullptr || core.stopped.load() || name.empty())
         return result;
     const auto host =
@@ -438,6 +439,7 @@ GuestResolveResult ResolveName(GuestNetworkStack::Core& core, const std::string_
                                   {{"name", std::string(name)},
                                    {"found", host.found},
                                    {"addresses", static_cast<std::uint64_t>(host.addresses.size())}});
+    result.failure = host.failure;
     if (!host.found) return result;
     result.found = true;
     for (const auto& address : host.addresses)
@@ -492,6 +494,51 @@ int AutoBindLocked(GuestNetworkStack::Core& core, const std::shared_ptr<SocketSt
     GuestSocketAddress any;
     any.family = state->domain;
     return BindInetLocked(core, *state, state, any);
+}
+
+// Same host endpoint, whichever family either address is written in.
+bool SameEndpoint(const GuestSocketAddress& left, const GuestSocketAddress& right) {
+    return ToHost(left) == ToHost(right);
+}
+
+// Port 53 of the simulated router, which exists only while Wi-Fi is connected.
+bool IsDnsServer(const GuestNetworkStack::Core& core, const GuestSocketAddress& address) {
+    return address.port == 53 && core.config.mode == NetworkMode::online && core.config.host != nullptr &&
+           Ipv4Of(address) == core.config.gateway_ipv4;
+}
+
+int OpenDatagramHostLocked(GuestNetworkStack::Core& core, SocketState& state, const GuestSocketAddress& target) {
+    int error{};
+    const auto family = Ipv4Of(target) ? hal::HostAddressFamily::inet : hal::HostAddressFamily::inet6;
+    auto host = core.config.host->Open(family, hal::HostSocketType::datagram, &error);
+    if (!host) return error != 0 ? error : -kEnetunreach;
+    if (state.broadcast) static_cast<void>(host->SetOption(hal::HostSocketOption::broadcast, 1));
+    state.host = std::move(host);
+    state.host_connected = false;
+    return 0;
+}
+
+// Connects the host datagram socket too: a host reports port-unreachable only
+// to a connected socket. UDP connect never waits for the network.
+int ConnectDatagramHostLocked(GuestNetworkStack::Core& core, SocketState& state, const GuestSocketAddress& peer) {
+    if (state.host && state.host->Connect(ToHost(peer)) == 0) {
+        state.host_connected = true;
+        return 0;
+    }
+    if (const auto opened = OpenDatagramHostLocked(core, state, peer); opened < 0) return opened;
+    const auto connected = state.host->Connect(ToHost(peer));
+    if (connected < 0) {
+        state.host.reset();
+        return connected;
+    }
+    state.host_connected = true;
+    return 0;
+}
+
+void DisconnectDatagramHostLocked(SocketState& state) {
+    if (!state.host_connected) return;
+    state.host.reset();
+    state.host_connected = false;
 }
 
 // ---- descriptor object -----------------------------------------------------
@@ -796,6 +843,7 @@ std::int64_t GuestSocket::SendDatagram(const std::span<const std::byte> bytes, c
     auto& state = *state_;
     if (state.closed) return -kEbadf;
     if (bytes.size() > kMaxDatagram) return -kEmsgsize;
+    if (state.pending_error != 0) return -std::exchange(state.pending_error, 0);
     GuestSocketAddress target;
     if (destination != nullptr && destination->family != kAfUnspec) {
         target = *destination;
@@ -829,8 +877,15 @@ std::int64_t GuestSocket::SendDatagram(const std::span<const std::byte> bytes, c
     if (IsLoopback(target)) {
         if (const auto bound = AutoBindLocked(core, state_); bound < 0) return bound;
         const auto found = core.inet_ports.find({kSockDgram, target.port});
-        if (const auto receiver = found == core.inet_ports.end() ? nullptr : found->second.lock();
-            receiver && !receiver->closed && receiver->datagram_bytes + bytes.size() <= kLocalQueueCapacity) {
+        const auto receiver = found == core.inet_ports.end() ? nullptr : found->second.lock();
+        if (!receiver || receiver->closed) {
+            // ICMP port unreachable: this send succeeds, and only a socket
+            // connected to that port sees ECONNREFUSED on its next operation.
+            if (state.has_peer && SameEndpoint(state.peer, target)) {
+                state.pending_error = kEconnrefused;
+                core.NotifyLocked();
+            }
+        } else if (receiver->datagram_bytes + bytes.size() <= kLocalQueueCapacity) {
             auto from = state.local;
             if (IsAny(from)) {
                 from = GuestSocketAddress::Inet4({127, 0, 0, 1}, state.local.port);
@@ -842,21 +897,23 @@ std::int64_t GuestSocket::SendDatagram(const std::span<const std::byte> bytes, c
             receiver->datagrams.push_back({std::vector<std::byte>(bytes.begin(), bytes.end()), from});
             core.NotifyLocked();
         }
-        // No receiver: UDP silently drops the datagram.
+        // A full receive queue drops the datagram silently.
         return static_cast<std::int64_t>(bytes.size());
     }
     if (core.config.mode != NetworkMode::online || core.config.host == nullptr) return -kEnetunreach;
-    if (!state.host) {
-        int error{};
-        const auto family = Ipv4Of(target) ? hal::HostAddressFamily::inet : hal::HostAddressFamily::inet6;
-        auto host = core.config.host->Open(family, hal::HostSocketType::datagram, &error);
-        if (!host) return error != 0 ? error : -kEnetunreach;
-        if (state.broadcast) static_cast<void>(host->SetOption(hal::HostSocketOption::broadcast, 1));
-        state.host = std::move(host);
+    if (IsDnsServer(core, target)) {
+        if (const auto bound = AutoBindLocked(core, state_); bound < 0) return bound;
+        return SubmitDnsQueryLocked(core, state_, target, bytes);
     }
+    const bool to_peer = state.has_peer && SameEndpoint(state.peer, target);
+    // Hosts refuse another destination on a connected socket; Linux allows it.
+    if (!to_peer) DisconnectDatagramHostLocked(state);
+    if (!state.host)
+        if (const auto opened = OpenDatagramHostLocked(core, state, target); opened < 0) return opened;
     const auto host = state.host;
+    const bool connected = state.host_connected;
     lock.unlock();
-    return core.CountSent(host->SendTo(bytes, ToHost(target)));
+    return core.CountSent(connected ? host->Send(bytes) : host->SendTo(bytes, ToHost(target)));
 }
 
 std::int64_t GuestSocket::ReceiveDatagram(const std::span<std::byte> bytes, const int flags, GuestSocketAddress* source,
@@ -868,6 +925,7 @@ std::int64_t GuestSocket::ReceiveDatagram(const std::span<std::byte> bytes, cons
     const Deadline deadline(state.receive_timeout_us);
     for (;;) {
         if (state.closed) return -kEbadf;
+        if (state.pending_error != 0) return -std::exchange(state.pending_error, 0);
         if (!state.datagrams.empty()) {
             auto& front = state.datagrams.front();
             const auto size = front.bytes.size();
@@ -891,7 +949,12 @@ std::int64_t GuestSocket::ReceiveDatagram(const std::span<std::byte> bytes, cons
                 if (source != nullptr) *source = FromHost(from, state.domain);
                 return received;
             }
-            if (received != -kEagain) return received;
+            // Winsock reports port-unreachable as a reset, and to unconnected sockets too.
+            if (received == -kEconnreset) {
+                if (state.host_connected) return -kEconnrefused;
+            } else if (received != -kEagain) {
+                return received;
+            }
         }
         if (non_blocking) return -kEagain;
         if (const auto waited = WaitSlice(core, lock, state, context, deadline, true); waited < 0) return waited;
@@ -1094,9 +1157,12 @@ VirtualFileSystem& GuestNetworkStack::FileSystem() const {
 }
 
 void GuestNetworkStack::Stop() {
-    std::scoped_lock lock(core_->mutex);
-    core_->stopped = true;
-    core_->NotifyLocked();
+    {
+        std::scoped_lock lock(core_->mutex);
+        core_->stopped = true;
+        core_->NotifyLocked();
+    }
+    StopDnsServer(*core_);
 }
 
 std::unique_ptr<ServiceStream> GuestNetworkStack::OpenServiceStream(const GuestSocketAddress& address,
@@ -1234,6 +1300,7 @@ int GuestNetworkStack::Connect(const int descriptor, const GuestSocketAddress& a
     if (state->type == kSockDgram) {
         if (address.family == kAfUnspec) {
             state->has_peer = false;
+            DisconnectDatagramHostLocked(*state);
             return 0;
         }
         if (state->domain == kAfUnix) {
@@ -1244,8 +1311,17 @@ int GuestNetworkStack::Connect(const int descriptor, const GuestSocketAddress& a
             if (receiver->type != kSockDgram) return -kEprototype;
         } else {
             if (address.family != kAfInet && address.family != kAfInet6) return -kEafnosupport;
-            if (!IsLoopback(address) && core.config.mode != NetworkMode::online) return -kEnetunreach;
+            if (state->domain == kAfInet && address.family != kAfInet) return -kEafnosupport;
+            const bool in_process = IsLoopback(address) || IsDnsServer(core, address);
+            if (!in_process && (core.config.mode != NetworkMode::online || core.config.host == nullptr))
+                return -kEnetunreach;
             if (const auto bound = AutoBindLocked(core, state); bound < 0) return bound;
+            // Port 0 only selects a source address; some hosts refuse to connect to it.
+            if (in_process || address.port == 0) {
+                DisconnectDatagramHostLocked(*state);
+            } else if (const auto connected = ConnectDatagramHostLocked(core, *state, address); connected < 0) {
+                return connected;
+            }
         }
         state->peer = address;
         state->has_peer = true;
@@ -1300,6 +1376,7 @@ int GuestNetworkStack::Connect(const int descriptor, const GuestSocketAddress& a
     if (state->domain == kAfInet && address.family != kAfInet) return -kEafnosupport;
     if (address.port == 0 && IsLoopback(address)) return -kEconnrefused;
     if (IsLoopback(address)) return ConnectLoopbackLocked(core, state, address);
+    if (IsDnsServer(core, address)) return -kEconnrefused;  // DNS over UDP only.
     if (core.config.mode != NetworkMode::online || core.config.host == nullptr) return -kEnetunreach;
     const auto family = Ipv4Of(address) ? hal::HostAddressFamily::inet : hal::HostAddressFamily::inet6;
     int open_error{};
@@ -1422,6 +1499,9 @@ int GuestNetworkStack::LocalName(const int descriptor, GuestSocketAddress& addre
             const auto device = GuestSocketAddress::Inet4(core_->config.device_ipv4, local.port);
             address = state->domain == kAfInet6 ? FromHost(ToHost(device), kAfInet6) : device;
         }
+    } else if (state->has_peer && IsAny(state->local) && IsDnsServer(*core_, state->peer)) {
+        const auto device = GuestSocketAddress::Inet4(core_->config.device_ipv4, state->local.port);
+        address = FromHost(ToHost(device), state->domain);
     }
     return 0;
 }
@@ -1613,6 +1693,8 @@ int GuestNetworkStack::GetOption(const int descriptor, const int level, const in
                     }
                     core_->NotifyLocked();
                 }
+            } else if (pending == 0 && state->type == kSockDgram && state->host) {
+                pending = -state->host->TakeError();
             }
             value = IntValue(pending);
             return 0;

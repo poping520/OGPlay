@@ -78,7 +78,9 @@
   `CreateHostLoopbackListener` 是仅供 WebView 代理的窄入口，默认绑定 127.0.0.1:0；可显式指定 127/8 内的 IPv4 地址，拒绝非回环绑定；只接受回环来源，
   返回非阻塞 HostSocket；认证由 runtime 负责。普通出口不监听、
   不读取宿主网卡与代理设置；宿主侧系统代理/TUN 对其透明生效。
-  可取消的名字解析在 macOS 使用公开 CFHost run-loop 查询；glibc 使用 getaddrinfo_a，取消后由完成通知回收请求，不遗留调用方线程；Android 保持同步解析。
+  可取消的名字解析在 macOS 使用公开 CFHost run-loop 查询；glibc 使用 getaddrinfo_a，取消后由完成通知回收请求，不遗留调用方线程；
+  Android、Windows 和所有平台的反查在自有请求数据的分离线程上运行，取消后调用方立即返回，线程自行结束。
+  解析失败区分暂时失败、域名不存在与无地址；Android 系统解析器把各种失败都报为无地址。
 - `HostWaiter` / `CreateHostWaiter`：本 HAL 宿主 socket 与回环监听者的可取消就绪等待，带唤醒通道；
   `Wake` 任意线程可调、只发信号且至多累积一次，`Wait` 在就绪、唤醒或超时（可无限）时返回并填写各项就绪。
   POSIX 用 poll 加非阻塞 self-pipe，Windows 用 WSAEventSelect 与手动重置事件。装饰 socket 经

@@ -19,6 +19,7 @@
 
 namespace ogplay::hal {
 class HostNetwork;
+enum class HostResolveFailure : std::uint8_t;
 class HostSocket;
 }
 
@@ -88,6 +89,8 @@ struct GuestSocketAddress final {
 
 struct GuestResolveResult final {
     bool found{};
+    // Why the lookup failed; meaningless when found.
+    hal::HostResolveFailure failure{};
     std::vector<GuestSocketAddress> addresses;
     std::string canonical_name;
 };
@@ -99,6 +102,9 @@ struct GuestNetworkConfig final {
     // Wi-Fi address of the emulated device, reported as the local address
     // of host-backed sockets instead of the host computer's address.
     std::array<std::uint8_t, 4> device_ipv4{192, 168, 1, 100};
+    // The Wi-Fi router, which also serves DHCP and DNS. Online the stack answers
+    // its UDP port 53 in process; its other ports are ordinary egress.
+    std::array<std::uint8_t, 4> gateway_ipv4{192, 168, 1, 1};
     // SO_PEERCRED identity of the guest process.
     std::int32_t pid{};
     std::uint32_t uid{};
